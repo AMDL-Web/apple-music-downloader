@@ -45,7 +45,7 @@ var playerCalls = newPlayerCalls()
 func newPlayerCalls() map[string]playerCall {
 	calls := make(map[string]playerCall)
 	bindPlayer(calls, playerrpc.Resolve, func(s *Server, ctx context.Context, p playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
-		if !catalogIDPattern.MatchString(p.SongID) {
+		if !applemusic.IsPlayableSongID(p.SongID) {
 			return playerrpc.ResolveResult{}, webplayer.ErrInvalidSongID
 		}
 		sf, err := normalizeOptionalStorefront(p.Storefront)
@@ -70,7 +70,7 @@ func newPlayerCalls() map[string]playerCall {
 		return s.player.ResolveVideo(ctx, p)
 	})
 	bindPlayer(calls, playerrpc.Streams, func(s *Server, ctx context.Context, p playerrpc.SongRequest) ([]stereo.Stream, error) {
-		if !catalogIDPattern.MatchString(p.SongID) {
+		if !applemusic.IsPlayableSongID(p.SongID) {
 			return nil, webplayer.ErrInvalidSongID
 		}
 		sf, err := normalizeOptionalStorefront(p.Storefront)
@@ -86,7 +86,7 @@ func newPlayerCalls() map[string]playerCall {
 		return streams, err
 	})
 	bindPlayer(calls, playerrpc.Lyrics, func(s *Server, ctx context.Context, p playerrpc.LyricsRequest) ([]lyrics.ResolvedLine, error) {
-		if !catalogIDPattern.MatchString(p.SongID) {
+		if !applemusic.IsPlayableSongID(p.SongID) {
 			return nil, webplayer.ErrInvalidSongID
 		}
 		sf, err := normalizeOptionalStorefront(p.Storefront)
@@ -220,7 +220,7 @@ func writePlayerError(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.Is(err, webplayer.ErrInvalidSongID) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog id")
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "song_id must be an Apple Music catalog or library song id")
 		return
 	}
 	status, category := http.StatusBadGateway, "play"

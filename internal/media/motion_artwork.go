@@ -38,7 +38,7 @@ func (d *Downloader) startMotionArtworkBackfill(ctx context.Context, jobID strin
 		return
 	}
 	albumID := motionArtworkAlbumID(parsed, tracks)
-	if albumID == "" {
+	if albumID == "" || !applemusic.IsCatalogID(albumID) {
 		return
 	}
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), motionArtworkTimeout)

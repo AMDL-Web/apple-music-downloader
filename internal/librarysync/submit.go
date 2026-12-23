@@ -30,15 +30,23 @@ const maxClientErrorPasses = 3
 // library gave, else the account's region.
 func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, region string, added []applemusic.LibrarySong) (int, []string, error) {
 	type albumInfo struct {
-		name   string
-		artist string
-		songs  int
+		name        string
+		artist      string
+		songs       int
+		hasUploaded bool
 	}
 	order := make([]string, 0, len(added))
 	albums := make(map[string]*albumInfo, len(added))
 	for _, song := range added {
 		if song.LibraryAlbumID == "" {
 			st.logger.Warn("library song has no album; skipping", "song", song.Name, "song_id", song.ID)
+			continue
+		}
+		// Skip withdrawn non-uploaded songs (no catalog pairing and not uploaded)
+		// so they never trigger downloading an entire parent album.
+		if !song.Uploaded && song.CatalogID == "" {
+			st.logger.Info("library song is unavailable (not uploaded and no catalog id); skipping",
+				"song", song.Name, "song_id", song.ID, "library_album_id", song.LibraryAlbumID)
 			continue
 		}
 		info, seen := albums[song.LibraryAlbumID]
@@ -48,6 +56,9 @@ func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, reg
 			order = append(order, song.LibraryAlbumID)
 		}
 		info.songs++
+		if song.Uploaded {
+			info.hasUploaded = true
+		}
 	}
 
 	var pending []string
@@ -57,7 +68,8 @@ func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, reg
 	}
 	storefront := region
 	catalogIDs := make([]string, 0, len(order))
-	libraryIDs := make([]string, 0, len(order))
+	catalogLibIDs := make([]string, 0, len(order))
+	uploadedIDs := make([]string, 0, len(order))
 	seen := map[string]bool{}
 
 	// Optional batch lookup for library albums via GET /v1/me/library/albums?ids=...&include=catalog.
@@ -105,6 +117,15 @@ func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, reg
 		}
 		st.forgetClientErrors(albumID)
 		if !ok {
+			if info.hasUploaded && applemusic.IsLibraryAlbumID(albumID) {
+				if !seen[albumID] {
+					seen[albumID] = true
+					uploadedIDs = append(uploadedIDs, albumID)
+					st.logger.Info("uploaded library addition detected",
+						"album", info.name, "artist", info.artist, "new_songs", info.songs, "library_album_id", albumID)
+				}
+				continue
+			}
 			st.logger.Info("library album has no catalog entry; skipping",
 				"album", info.name, "artist", info.artist, "library_album_id", albumID)
 			continue
@@ -124,34 +145,45 @@ func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, reg
 			storefront = parsed.Storefront
 		}
 		catalogIDs = append(catalogIDs, parsed.ID)
-		libraryIDs = append(libraryIDs, albumID)
+		catalogLibIDs = append(catalogLibIDs, albumID)
 		st.logger.Info("library addition detected",
 			"album", info.name, "artist", info.artist, "new_songs", info.songs, "album_id", parsed.ID)
 	}
-	if len(catalogIDs) == 0 {
-		return 0, pending, nil
-	}
-	outcomes, err := w.jobs.AddAlbums(ctx, domain.SourceLibrarySync, storefront, catalogIDs)
 	queued := 0
-	for i, id := range catalogIDs {
-		outcome, done := outcomes[id]
-		if !done {
-			reason := "not added"
-			if err != nil {
-				reason = err.Error()
-			}
-			st.logger.Warn("library album not added; retrying next pass", "album_id", id, "error", reason)
-			pending = append(pending, describe(libraryIDs[i], reason))
-			continue
+	addedCount := 0
+	submitBatch := func(batchRegion string, ids, libIDs []string) {
+		if len(ids) == 0 {
+			return
 		}
-		switch outcome {
-		case jobs.AddQueued:
-			queued++
-		case jobs.AddTombstoned:
-			st.logger.Info("library album was removed from amdl; not added again", "album_id", id)
+		outcomes, err := w.jobs.AddAlbums(ctx, domain.SourceLibrarySync, batchRegion, ids)
+		addedCount += len(outcomes)
+		for i, id := range ids {
+			outcome, done := outcomes[id]
+			if !done {
+				reason := "not added"
+				if err != nil {
+					reason = err.Error()
+				}
+				st.logger.Warn("library album not added; retrying next pass", "album_id", id, "error", reason)
+				pending = append(pending, describe(libIDs[i], reason))
+				continue
+			}
+			switch outcome {
+			case jobs.AddQueued:
+				queued++
+			case jobs.AddTombstoned:
+				st.logger.Info("library album was removed from amdl; not added again", "album_id", id)
+			}
 		}
 	}
-	st.logger.Info("library sync added albums", "albums", len(outcomes), "queued", queued)
+	// Submit uploaded library albums pinned to their owning account's region
+	// separately from catalog albums so a catalog link in another storefront
+	// can never re-pin uploaded personal albums.
+	submitBatch(region, uploadedIDs, uploadedIDs)
+	submitBatch(storefront, catalogIDs, catalogLibIDs)
+	if addedCount > 0 {
+		st.logger.Info("library sync added albums", "albums", addedCount, "queued", queued)
+	}
 	return queued, pending, nil
 }
 

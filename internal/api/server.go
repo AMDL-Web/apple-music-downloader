@@ -300,6 +300,7 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/apple-library/sync", h(s.appleLibrarySync)},
 		{http.MethodPost, "/api/v1/apple-library/download", h(s.appleLibraryDownload)},
 		{http.MethodGet, "/api/v1/apple-library/{kind}", h(s.appleLibraryList)},
+		{http.MethodGet, "/api/v1/apple-library/albums/{album_id}", h(s.appleLibraryAlbum)},
 		{http.MethodGet, "/api/v1/apple-library/playlists/{playlist_id}/tracks", h(s.appleLibraryPlaylistTracks)},
 		{http.MethodGet, "/api/v1/wrapper/status", h(s.wrapperStatus)},
 		{http.MethodPost, "/api/v1/wrapper/login", h(s.wrapperLogin)},

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -1085,7 +1084,7 @@ func (a *App) trackRowMobile(jobID string, initial domain.JobItem, accent func()
 	stateColMemo := ui.NewMemo(func() s.Color { return stateMemo.Get().col })
 
 	canPlay := func() bool {
-		return a.Player != nil && a.Player.Enabled() && ampapi.IsCatalogID(initial.AdamID) && !restrictedMemo.Get()
+		return a.Player != nil && a.Player.Enabled() && isPlayableSongID(initial.AdamID) && !restrictedMemo.Get()
 	}
 	isCurrent := func() bool {
 		if a.Player == nil {

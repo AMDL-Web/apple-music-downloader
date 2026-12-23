@@ -267,9 +267,9 @@ func TestMigrate17To18To19PreservesBothMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open(v17): %v", err)
 	}
-	if ver := userVersion(t, store.db); ver != 19 {
+	if ver := userVersion(t, store.db); ver != latestSchemaVersion() {
 		store.Close()
-		t.Fatalf("user_version = %d, want 19", ver)
+		t.Fatalf("user_version = %d, want %d", ver, latestSchemaVersion())
 	}
 	plan := explainPlan(t, store.db, appleLibraryScanQuery, "acc-1", "songs")
 	if !strings.Contains(plan, "idx_apple_library_items_order") || strings.Contains(strings.ToUpper(plan), "USE TEMP B-TREE FOR ORDER BY") {
@@ -287,14 +287,14 @@ func TestMigrate17To18To19PreservesBothMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Re-open must be a clean no-op at v19.
+	// Re-open must be a clean no-op at latest schema version.
 	reopened, err := Open(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer reopened.Close()
-	if ver := userVersion(t, reopened.db); ver != 19 {
-		t.Fatalf("reopened user_version = %d, want 19", ver)
+	if ver := userVersion(t, reopened.db); ver != latestSchemaVersion() {
+		t.Fatalf("reopened user_version = %d, want %d", ver, latestSchemaVersion())
 	}
 	assertActivityMatchesLegacy(t, reopened, domain.ResourceAlbum)
 }
@@ -307,8 +307,8 @@ func TestUpsertRecordInitializesActivityAtFromHistoricalRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openStore(t)
-	if ver := userVersion(t, store.db); ver != 19 {
-		t.Fatalf("fresh user_version = %d, want 19", ver)
+	if ver := userVersion(t, store.db); ver != latestSchemaVersion() {
+		t.Fatalf("fresh user_version = %d, want %d", ver, latestSchemaVersion())
 	}
 	t0 := mustTime(t, "2026-11-01T10:00:00Z")
 

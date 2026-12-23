@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -1447,12 +1448,29 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 	})
 }
 
+// appleAlbumOpenable reports whether an Apple library album can open an album
+// page: either paired with a catalog album or a non-empty library-only album
+// (l.*) containing user-uploaded songs.
+func appleAlbumOpenable(it domain.AppleLibraryItem) bool {
+	return it.CatalogID != "" || (ampapi.IsLibraryAlbumID(it.ID) && it.TrackCount > 0)
+}
+
+func appleItemTargetID(kind string, it domain.AppleLibraryItem) string {
+	if it.CatalogID != "" {
+		return it.CatalogID
+	}
+	if kind == "albums" && ampapi.IsLibraryAlbumID(it.ID) && it.TrackCount > 0 {
+		return it.ID
+	}
+	return ""
+}
+
 // appleOpen is what a click on an Apple tile's cover does: an album's opens
 // its page, and a playlist's opens its page with its songs as the library
 // copy has them; nil for a cover that opens nothing.
 func (a *App) appleOpen(kind string, it domain.AppleLibraryItem) func() {
 	switch {
-	case kind == "albums" && it.CatalogID != "":
+	case kind == "albums" && appleAlbumOpenable(it):
 		return func() { a.openAppleAlbum(it) }
 	case kind == "playlists":
 		return func() { a.openApplePlaylist(it) }
@@ -1492,6 +1510,13 @@ func (a *App) applePage(kind string, it domain.AppleLibraryItem) (client.SearchH
 		}
 		return h, store.PageSource{Playlist: it.ID, Account: a.appleLibraryAccount(), Version: it.VersionHash}
 	}
+	if kind == "albums" && it.CatalogID == "" && ampapi.IsLibraryAlbumID(it.ID) {
+		if !ok {
+			h = client.SearchHit{Type: "album", ID: it.ID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, URL: it.URL,
+				TrackCount: it.TrackCount, Resource: a.Store.RecordMark(domain.ResourceAlbum, it.ID)}
+		}
+		return h, store.PageSource{LibraryAlbum: it.ID, Account: a.appleLibraryAccount()}
+	}
 	if !ok {
 		h = client.SearchHit{Type: "album", ID: it.CatalogID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL,
 			Resource: a.Store.RecordMark(domain.ResourceAlbum, it.CatalogID)}
@@ -1499,11 +1524,12 @@ func (a *App) applePage(kind string, it domain.AppleLibraryItem) (client.SearchH
 	return h, store.PageSource{Account: a.appleLibraryAccount()}
 }
 
-// appleHit is the search hit an Apple album or playlist with a catalog page
-// stands for, carrying its record's mark as the last read had it; false for
-// an item amdl cannot download as a hit.
+// appleHit is the search hit an Apple album or playlist stands for, carrying
+// its record's mark as the last read had it; false for an item amdl cannot
+// download as a hit.
 func (a *App) appleHit(kind string, it domain.AppleLibraryItem) (client.SearchHit, bool) {
-	if it.CatalogID == "" || it.URL == "" {
+	targetID := appleItemTargetID(kind, it)
+	if targetID == "" || it.URL == "" {
 		return client.SearchHit{}, false
 	}
 	typ, rk := "album", domain.ResourceAlbum
@@ -1513,11 +1539,11 @@ func (a *App) appleHit(kind string, it domain.AppleLibraryItem) (client.SearchHi
 	case "music-videos":
 		typ, rk = "music-video", domain.ResourceMusicVideo
 	}
-	m := a.Store.Library.Mark(rk, it.CatalogID)
+	m := a.Store.Library.Mark(rk, targetID)
 	if m == nil {
 		m = it.Resource
 	}
-	return client.SearchHit{Type: typ, ID: it.CatalogID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, URL: it.URL,
+	return client.SearchHit{Type: typ, ID: targetID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, URL: it.URL,
 		TrackCount: it.TrackCount, DurationMS: it.DurationMS, Resource: m}, true
 }
 
@@ -1561,7 +1587,8 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 	l := &s.Library
 	ui.DynamicOn(func() appleControlKey {
 		it := curItem()
-		if it.CatalogID != "" {
+		targetID := appleItemTargetID(kind, it)
+		if targetID != "" {
 			rk := domain.ResourceAlbum
 			switch kind {
 			case "playlists":
@@ -1569,8 +1596,8 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 			case "music-videos":
 				rk = domain.ResourceMusicVideo
 			}
-			_ = a.recordRev(domain.ResourceRef{Kind: rk, ID: it.CatalogID})
-			if r := s.RecordMark(rk, it.CatalogID); r != nil && r.ActiveJobID != "" {
+			_ = a.recordRev(domain.ResourceRef{Kind: rk, ID: targetID})
+			if r := s.RecordMark(rk, targetID); r != nil && r.ActiveJobID != "" {
 				_ = a.jobRev(r.ActiveJobID)
 			}
 		}
@@ -1578,18 +1605,18 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 			// The record's own mark, as a search tile's: queued, paused, partly
 			// downloaded (its click adds the rest) or downloaded.
 			if mark, _ := s.HitMark(h); mark != store.MarkNone {
-				return appleControlKey{mode: "hit", name: it.Name, url: it.URL, catalogID: it.CatalogID, mark: mark, hasMark: h.Resource != nil}
+				return appleControlKey{mode: "hit", name: it.Name, url: it.URL, catalogID: targetID, mark: mark, hasMark: h.Resource != nil}
 			}
 		}
 		switch {
-		case it.CatalogID != "" && l.Kept[it.CatalogID]:
-			return appleControlKey{mode: "kept", name: it.Name, catalogID: it.CatalogID}
+		case targetID != "" && l.Kept[targetID]:
+			return appleControlKey{mode: "kept", name: it.Name, catalogID: targetID}
 		case appleLibraryOnly(kind, it), it.URL == "":
 			return appleControlKey{mode: "none"}
 		}
 		st, sent := l.Added[it.URL]
 		slow := sent && st == "" && a.waited(true, a.lib.addedAt[it.URL])
-		return appleControlKey{mode: "add", name: it.Name, url: it.URL, catalogID: it.CatalogID, sent: sent, status: st, slow: slow}
+		return appleControlKey{mode: "add", name: it.Name, url: it.URL, catalogID: targetID, sent: sent, status: st, slow: slow}
 	}, func(ck appleControlKey) {
 		it := ui.Untrack(curItem)
 		c := ui.Current()
@@ -1637,7 +1664,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 			b.Label(locales.TileInQueueLabel(it.Name)).Tooltip(locales.TileInQueue())
 			look = markLook{bg: adaptiveInk.Accent, fg: adaptiveInk.AccentInk, ic: icDown}
 			// As a search tile's mark of a download under way, it opens the page.
-			if kind == "albums" && it.CatalogID != "" {
+			if kind == "albums" && appleAlbumOpenable(it) {
 				b.Style(style.Cursor(style.CursorPointer)).OnClick(func() {
 					cur := ui.Untrack(curItem)
 					a.openingFrom(a.appleFrom(kind, cur))

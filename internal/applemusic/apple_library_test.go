@@ -79,7 +79,7 @@ func TestMapLibraryItem(t *testing.T) {
 			name: "uploaded song without a catalog counterpart",
 			sample: `{"id":"i.Up1","type":"library-songs","attributes":{"name":"My Upload",
 				"playParams":{"id":"i.Up1","kind":"song","isLibrary":true}}}`,
-			want: LibraryItem{ID: "i.Up1", Name: "My Upload"},
+			want: LibraryItem{ID: "i.Up1", Name: "My Upload", Uploaded: true},
 		},
 		{
 			name: "album whose catalog relationship is empty",

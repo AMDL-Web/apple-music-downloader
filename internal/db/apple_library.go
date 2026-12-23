@@ -43,13 +43,15 @@ type AppleLibraryPlaylistState struct {
 
 const appleLibraryColumns = `kind,item_id,catalog_id,url,name,artist_name,album_name,artwork_url,description,
 	genre,release_date,track_count,duration_ms,track_number,disc_number,date_added,last_modified,version_hash,
-	playlist_kind,add_order`
+	playlist_kind,add_order,uploaded`
 
 func scanAppleLibraryItem(rows interface{ Scan(...any) error }) (domain.AppleLibraryItem, error) {
 	var it domain.AppleLibraryItem
+	var uploaded int
 	err := rows.Scan(&it.Kind, &it.ID, &it.CatalogID, &it.URL, &it.Name, &it.ArtistName, &it.AlbumName, &it.ArtworkURL,
 		&it.Description, &it.Genre, &it.ReleaseDate, &it.TrackCount, &it.DurationMS, &it.TrackNumber, &it.DiscNumber,
-		&it.DateAdded, &it.LastModified, &it.VersionHash, &it.PlaylistKind, &it.AddOrder)
+		&it.DateAdded, &it.LastModified, &it.VersionHash, &it.PlaylistKind, &it.AddOrder, &uploaded)
+	it.Uploaded = uploaded != 0
 	return it, err
 }
 
@@ -63,9 +65,13 @@ func appleLibraryFingerprint(it domain.AppleLibraryItem) string {
 		artwork = ""
 	}
 	h := sha256.New()
+	uploaded := "0"
+	if it.Uploaded {
+		uploaded = "1"
+	}
 	for _, v := range []string{it.CatalogID, it.URL, it.Name, it.ArtistName, it.AlbumName, artwork, it.Description,
 		it.Genre, it.ReleaseDate, strconv.Itoa(it.TrackCount), strconv.Itoa(it.DurationMS), strconv.Itoa(it.TrackNumber),
-		strconv.Itoa(it.DiscNumber), it.DateAdded, it.LastModified, it.VersionHash, it.PlaylistKind} {
+		strconv.Itoa(it.DiscNumber), it.DateAdded, it.LastModified, it.VersionHash, it.PlaylistKind, uploaded} {
 		h.Write([]byte(v))
 		h.Write([]byte{0})
 	}
@@ -193,14 +199,14 @@ func (s *Store) UpsertAppleLibraryItems(ctx context.Context, accountID, kind str
 			orderUpdate = `excluded.add_order`
 		}
 		stmt, err := tx.PrepareContext(ctx, `INSERT INTO apple_library_items (account_id,`+appleLibraryColumns+`,fingerprint,seen_run,updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(account_id,kind,item_id) DO UPDATE SET catalog_id=excluded.catalog_id, url=excluded.url, name=excluded.name,
 				artist_name=excluded.artist_name, album_name=excluded.album_name, artwork_url=excluded.artwork_url,
 				description=excluded.description, genre=excluded.genre, release_date=excluded.release_date,
 				track_count=excluded.track_count, duration_ms=excluded.duration_ms, track_number=excluded.track_number,
 				disc_number=excluded.disc_number, date_added=excluded.date_added, last_modified=excluded.last_modified,
 				version_hash=excluded.version_hash, playlist_kind=excluded.playlist_kind, add_order=`+orderUpdate+`,
-				fingerprint=excluded.fingerprint, seen_run=excluded.seen_run,
+				uploaded=excluded.uploaded, fingerprint=excluded.fingerprint, seen_run=excluded.seen_run,
 				updated_at=CASE WHEN fingerprint=excluded.fingerprint THEN updated_at ELSE excluded.updated_at END`)
 		if err != nil {
 			return out, err
@@ -208,10 +214,14 @@ func (s *Store) UpsertAppleLibraryItems(ctx context.Context, accountID, kind str
 		defer stmt.Close()
 		for _, entry := range toUpsert {
 			it := entry.item
+			uploaded := 0
+			if it.Uploaded {
+				uploaded = 1
+			}
 			if _, err := stmt.ExecContext(ctx,
 				accountID, kind, it.ID, it.CatalogID, it.URL, it.Name, it.ArtistName, it.AlbumName, it.ArtworkURL, it.Description,
 				it.Genre, it.ReleaseDate, it.TrackCount, it.DurationMS, it.TrackNumber, it.DiscNumber, it.DateAdded,
-				it.LastModified, it.VersionHash, it.PlaylistKind, it.AddOrder, entry.fp, runID, stamp); err != nil {
+				it.LastModified, it.VersionHash, it.PlaylistKind, it.AddOrder, uploaded, entry.fp, runID, stamp); err != nil {
 				return out, err
 			}
 		}
@@ -375,7 +385,7 @@ func (s *Store) ListAppleLibrary(ctx context.Context, q AppleLibraryQuery) ([]do
 	return items, total, rows.Err()
 }
 
-const appleLibraryScanQuery = `SELECT item_id, catalog_id, url, name, artist_name, album_name
+const appleLibraryScanQuery = `SELECT item_id, catalog_id, url, name, artist_name, album_name, uploaded
 	FROM apple_library_items
 	WHERE account_id=? AND kind=?
 	ORDER BY add_order DESC, name COLLATE NOCASE ASC, item_id ASC`
@@ -398,9 +408,11 @@ func (s *Store) ScanAppleLibrary(ctx context.Context, accountID, kind string, fn
 	defer rows.Close()
 	for rows.Next() {
 		it := domain.AppleLibraryItem{Kind: kind}
-		if err := rows.Scan(&it.ID, &it.CatalogID, &it.URL, &it.Name, &it.ArtistName, &it.AlbumName); err != nil {
+		var uploaded int
+		if err := rows.Scan(&it.ID, &it.CatalogID, &it.URL, &it.Name, &it.ArtistName, &it.AlbumName, &uploaded); err != nil {
 			return err
 		}
+		it.Uploaded = uploaded != 0
 		if err := fn(it); err != nil {
 			return err
 		}
@@ -455,14 +467,18 @@ func (s *Store) ReplaceAppleLibraryPlaylistTracks(ctx context.Context, accountID
 		return err
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO apple_library_playlist_tracks
-		(account_id,playlist_id,position,song_id,catalog_id,url,name,artist_name,album_name,duration_ms,artwork_url) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+		(account_id,playlist_id,position,song_id,catalog_id,url,name,artist_name,album_name,duration_ms,artwork_url,uploaded) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, t := range tracks {
+		uploaded := 0
+		if t.Uploaded {
+			uploaded = 1
+		}
 		if _, err := stmt.ExecContext(ctx, accountID, playlistID, t.Position, t.SongID, t.CatalogID, t.URL, t.Name, t.ArtistName,
-			t.AlbumName, t.DurationMS, t.ArtworkURL); err != nil {
+			t.AlbumName, t.DurationMS, t.ArtworkURL, uploaded); err != nil {
 			return err
 		}
 	}
@@ -486,7 +502,7 @@ func (s *Store) AppleLibraryPlaylistTracks(ctx context.Context, accountID, playl
 	if err != nil {
 		return nil, "", false, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT position,song_id,catalog_id,url,name,artist_name,album_name,duration_ms,artwork_url
+	rows, err := tx.QueryContext(ctx, `SELECT position,song_id,catalog_id,url,name,artist_name,album_name,duration_ms,artwork_url,uploaded
 		FROM apple_library_playlist_tracks WHERE account_id=? AND playlist_id=? ORDER BY position`, accountID, playlistID)
 	if err != nil {
 		return nil, "", false, err
@@ -495,9 +511,11 @@ func (s *Store) AppleLibraryPlaylistTracks(ctx context.Context, accountID, playl
 	tracks = []domain.AppleLibraryTrack{}
 	for rows.Next() {
 		var t domain.AppleLibraryTrack
-		if err := rows.Scan(&t.Position, &t.SongID, &t.CatalogID, &t.URL, &t.Name, &t.ArtistName, &t.AlbumName, &t.DurationMS, &t.ArtworkURL); err != nil {
+		var uploaded int
+		if err := rows.Scan(&t.Position, &t.SongID, &t.CatalogID, &t.URL, &t.Name, &t.ArtistName, &t.AlbumName, &t.DurationMS, &t.ArtworkURL, &uploaded); err != nil {
 			return nil, "", false, err
 		}
+		t.Uploaded = uploaded != 0
 		tracks = append(tracks, t)
 	}
 	return tracks, readAt, true, rows.Err()
@@ -526,8 +544,14 @@ func (s *Store) SetAppleLibraryMeta(ctx context.Context, accountID, key, value s
 // the library playlist playlistID; found is false when none does. A library
 // playlist id (p.…) belongs to one account, so the first match is the one.
 func (s *Store) AppleLibraryPlaylistOwner(ctx context.Context, playlistID string) (accountID string, found bool, err error) {
-	err = s.readDB.QueryRowContext(ctx, `SELECT account_id FROM apple_library_items WHERE kind='playlists' AND item_id=?
-		ORDER BY account_id LIMIT 1`, playlistID).Scan(&accountID)
+	return s.AppleLibraryItemOwner(ctx, "playlists", playlistID)
+}
+
+// AppleLibraryItemOwner reports the account whose cached Apple library holds
+// the item (kind, itemID), e.g. ("albums", "l.*") or ("songs", "i.*").
+func (s *Store) AppleLibraryItemOwner(ctx context.Context, kind, itemID string) (accountID string, found bool, err error) {
+	err = s.readDB.QueryRowContext(ctx, `SELECT account_id FROM apple_library_items WHERE kind=? AND item_id=?
+		ORDER BY account_id LIMIT 1`, kind, itemID).Scan(&accountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

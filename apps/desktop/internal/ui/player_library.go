@@ -31,9 +31,19 @@ func (a *App) libraryPlayButton(label string) ui.Element {
 	)
 }
 
+func appleSongPlayableID(it domain.AppleLibraryItem) string {
+	if it.CatalogID != "" {
+		return it.CatalogID
+	}
+	if it.Uploaded && ampapi.IsLibrarySongID(it.ID) {
+		return it.ID
+	}
+	return ""
+}
+
 func appleSongHit(it domain.AppleLibraryItem) client.SearchHit {
 	return client.SearchHit{
-		Type: "song", ID: it.CatalogID, Name: it.Name, URL: it.URL, Resource: it.Resource,
+		Type: "song", ID: appleSongPlayableID(it), Name: it.Name, URL: it.URL, Resource: it.Resource,
 		ArtistName: it.ArtistName, AlbumName: it.AlbumName, ArtworkURL: it.ArtworkURL, DurationMS: it.DurationMS,
 	}
 }
@@ -100,11 +110,12 @@ func (a *App) playAppleLibrarySong(selected domain.AppleLibraryItem) {
 }
 
 func (a *App) appleSongCurrent(it domain.AppleLibraryItem) bool {
-	if a.Player == nil || !a.Player.Enabled() || it.CatalogID == "" {
+	playID := appleSongPlayableID(it)
+	if a.Player == nil || !a.Player.Enabled() || playID == "" {
 		return false
 	}
 	cur := a.Player.Current()
-	if cur.ID == "" || cur.ID != it.CatalogID {
+	if cur.ID == "" || cur.ID != playID {
 		return false
 	}
 	entry := appleSongEntry(a.appleLibraryAccount(), it)
@@ -143,7 +154,7 @@ func (a *App) appleTilePlay(kind string, item func() domain.AppleLibraryItem) {
 		if !p.Enabled() {
 			return false
 		}
-		return kind == "albums" && ampapi.IsCatalogID(it.CatalogID) || kind == "playlists" && it.ID != ""
+		return kind == "albums" && (ampapi.IsCatalogID(it.CatalogID) || (ampapi.IsLibraryAlbumID(it.ID) && it.TrackCount > 0)) || kind == "playlists" && it.ID != ""
 	}, func() {
 		label := locales.PlayerPlayAll()
 		if kind == "music-videos" {

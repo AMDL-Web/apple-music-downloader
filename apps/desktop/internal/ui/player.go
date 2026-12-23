@@ -810,6 +810,17 @@ func (a *App) detailItemsByAdamID() map[string]*domain.JobItem {
 	return byID
 }
 
+func isPlayableSongID(id string) bool {
+	return ampapi.IsCatalogID(id) || ampapi.IsLibrarySongID(id)
+}
+
+func isPlayableAlbumTrack(t client.AlbumTrack) bool {
+	if ampapi.IsCatalogID(t.ID) {
+		return true
+	}
+	return ampapi.IsLibrarySongID(t.ID) && t.URL != ""
+}
+
 // The primary queue is the track list on screen. A job can be visible
 // while catalog metadata loads and may contain only part of the album.
 func (a *App) firstPlayable() (index int, item string) {
@@ -822,7 +833,7 @@ func (a *App) firstPlayable() (index int, item string) {
 			if (!isVideo && !p.Enabled()) || (isVideo && !p.CanPlayVideo()) {
 				continue
 			}
-			if ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
+			if isPlayableAlbumTrack(t) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
 				return i, ""
 			}
 		}
@@ -833,7 +844,7 @@ func (a *App) firstPlayable() (index int, item string) {
 			if (!isVideo && !p.Enabled()) || (isVideo && !p.CanPlayVideo()) {
 				continue
 			}
-			if ampapi.IsCatalogID(items[i].AdamID) && !jobItemRightsRestricted(&items[i]) {
+			if isPlayableSongID(items[i].AdamID) && !jobItemRightsRestricted(&items[i]) {
 				return -1, items[i].ID
 			}
 		}
@@ -1012,7 +1023,7 @@ func (a *App) pageQueue(page *store.AlbumPage, index int, byAdam map[string]*dom
 	q := make([]listening.Track, 0, len(tracks))
 	start := -1
 	for i, t := range tracks {
-		if ampapi.IsCatalogID(t.ID) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
+		if isPlayableAlbumTrack(t) && !albumTrackRightsRestricted(t, byAdam[t.ID]) {
 			if i == index {
 				start = len(q)
 			}
@@ -1059,7 +1070,7 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 	items := a.Store.JobItems(j.ID)
 	for i := range items {
 		t := items[i]
-		if !ampapi.IsCatalogID(t.AdamID) || jobItemRightsRestricted(&items[i]) {
+		if !isPlayableSongID(t.AdamID) || jobItemRightsRestricted(&items[i]) {
 			continue
 		}
 		if t.ID == item {
@@ -1079,18 +1090,18 @@ func (a *App) jobQueue(item string) ([]listening.Track, int) {
 // Use a song’s album relationship or its own Apple album link. Never
 // borrow a playlist ID or follow an album link for a different track.
 func songAlbumID(album, song, rawURL string) string {
-	if ampapi.IsCatalogID(album) {
+	if ampapi.IsCatalogID(album) || ampapi.IsLibraryAlbumID(album) {
 		return album
 	}
 	u, err := ampapi.ParseURL(rawURL, "album")
-	if err == nil && u.Type == ampapi.TypeAlbum && ampapi.IsCatalogID(u.ID) && (u.TrackID == "" || u.TrackID == song) {
+	if err == nil && u.Type == ampapi.TypeAlbum && (ampapi.IsCatalogID(u.ID) || ampapi.IsLibraryAlbumID(u.ID)) && (u.TrackID == "" || u.TrackID == song) {
 		return u.ID
 	}
 	return ""
 }
 
 func (a *App) canPlaySong(h client.SearchHit) bool {
-	if !a.Player.Enabled() || !ampapi.IsCatalogID(h.ID) {
+	if !a.Player.Enabled() || !isPlayableSongID(h.ID) {
 		return false
 	}
 	_ = a.sig.revRecords.Get()
@@ -1131,7 +1142,7 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string,
 
 func (a *App) playerNumberWithKind(number ui.Element, id string, index int, item string, isVideo bool, playable func() bool) {
 	p := a.Player
-	if p == nil || !ampapi.IsCatalogID(id) {
+	if p == nil || !isPlayableSongID(id) {
 		return
 	}
 	entry := item

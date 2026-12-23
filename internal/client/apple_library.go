@@ -127,6 +127,19 @@ func (c *Client) AppleLibrary(ctx context.Context, kind string, q AppleLibraryQu
 	return p, err
 }
 
+// AppleLibraryAlbum reads a personal library album (l.*) and its tracks: GET
+// /api/v1/apple-library/albums/{album_id}, from the account's copy ("" is the
+// default account's).
+func (c *Client) AppleLibraryAlbum(ctx context.Context, albumID, account string) (Album, error) {
+	var v url.Values
+	if account != "" {
+		v = url.Values{"account": {account}}
+	}
+	var a Album
+	err := c.do(ctx, http.MethodGet, "/api/v1/apple-library/albums/"+url.PathEscape(albumID), v, nil, &a)
+	return a, err
+}
+
 // AppleLibraryPlaylistTracks reads a cached library playlist's tracks: GET
 // /api/v1/apple-library/playlists/{playlist_id}/tracks, from the account's
 // copy ("" is the default account's).

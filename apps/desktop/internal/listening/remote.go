@@ -158,6 +158,35 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 		FallbackReason:   playback.FallbackReason(res.FallbackReason),
 		Loudness:         loudness,
 	}
+	if res.Direct && res.MediaURL != "" {
+		if len(media.Init.Data) >= 4 && string(media.Init.Data[:4]) == "fLaC" {
+			meta.Type = "flac"
+			meta.Codec = "flac"
+		} else if isMP3Bytes(media.Init.Data) {
+			meta.Type = "mp3"
+			meta.Codec = "mp3"
+		}
+		if media.Init.Total > 0 {
+			meta.Size = media.Init.Total
+		}
+		targetURL := res.MediaURL
+		meta.Open = func(ctx context.Context, h http.Header) (*http.Response, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+			if err != nil {
+				return nil, err
+			}
+			// Apple's blobstore CORS headers allow origin * but omit Content-Range
+			// from Access-Control-Expose-Headers, so browser Wasm fetches use a
+			// plain GET 200 instead of 206 Range requests.
+			if runtime.GOOS != "js" {
+				if rng := h.Get("Range"); rng != "" {
+					req.Header.Set("Range", rng)
+				}
+			}
+			return p.directHTTP.Do(req)
+		}
+		return &meta, nil
+	}
 	media.Transform = func(ctx context.Context, w io.Writer, body io.Reader) error {
 		return p.writeAudio(ctx, w, body, req, res)
 	}
@@ -588,4 +617,18 @@ func (p *remoteBinding) openDirectEncryptedReader(ctx context.Context, res playe
 		}
 	}()
 	return pr, func() { _ = pr.Close() }, nil
+}
+
+func isMP3Bytes(b []byte) bool {
+	if len(b) >= 3 && b[0] == 'I' && b[1] == 'D' && b[2] == '3' {
+		return true
+	}
+	if len(b) < 4 {
+		return false
+	}
+	return b[0] == 0xFF && (b[1]&0xE0) == 0xE0 &&
+		((b[1]>>3)&0x03) != 0x01 &&
+		((b[1]>>1)&0x03) == 0x01 &&
+		((b[2]>>4)&0x0F) != 0x0F &&
+		((b[2]>>2)&0x03) != 0x03
 }

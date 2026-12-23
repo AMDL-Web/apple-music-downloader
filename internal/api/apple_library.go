@@ -93,6 +93,23 @@ func (s *Server) appleLibraryList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
+func appleLibraryMarkID(kind string, it domain.AppleLibraryItem) string {
+	if it.CatalogID != "" {
+		return it.CatalogID
+	}
+	switch kind {
+	case string(applemusic.LibrarySongs):
+		if it.Uploaded && applemusic.IsLibrarySongID(it.ID) {
+			return it.ID
+		}
+	case string(applemusic.LibraryAlbums):
+		if applemusic.IsLibraryAlbumID(it.ID) {
+			return it.ID
+		}
+	}
+	return ""
+}
+
 func (s *Server) markAppleLibraryItems(ctx context.Context, kind string, items []domain.AppleLibraryItem) {
 	var typ applemusic.URLType
 	switch kind {
@@ -109,8 +126,8 @@ func (s *Server) markAppleLibraryItems(ctx context.Context, kind string, items [
 	}
 	var ids []string
 	for _, it := range items {
-		if it.CatalogID != "" {
-			ids = append(ids, it.CatalogID)
+		if id := appleLibraryMarkID(kind, it); id != "" {
+			ids = append(ids, id)
 		}
 	}
 	if len(ids) == 0 {
@@ -121,10 +138,99 @@ func (s *Server) markAppleLibraryItems(ctx context.Context, kind string, items [
 		return
 	}
 	for i := range items {
-		if m, ok := marks[items[i].CatalogID]; ok {
-			items[i].Resource = &m
+		if id := appleLibraryMarkID(kind, items[i]); id != "" {
+			if m, ok := marks[id]; ok {
+				items[i].Resource = &m
+			}
 		}
 	}
+}
+
+type libraryAlbumReader interface {
+	LibraryAlbum(ctx context.Context, mediaUserToken, libraryAlbumID string) (applemusic.Collection, error)
+}
+
+// appleLibraryAlbum answers GET /apple-library/albums/{album_id}: reads a
+// personal library album (l.*) and its tracks (including user-uploaded songs)
+// via the account's media-user-token and returns the AlbumResponse schema.
+func (s *Server) appleLibraryAlbum(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("album_id"))
+	if !applemusic.IsLibraryAlbumID(id) || len(id) > 64 {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "album_id must be a library album id (l.…)")
+		return
+	}
+	reader, ok := s.catalog.(libraryAlbumReader)
+	if !ok || s.tokens == nil {
+		writeError(w, http.StatusServiceUnavailable, CodeFeatureUnavailable, "library album reads are not available on this server")
+		return
+	}
+	account := strings.TrimSpace(r.URL.Query().Get("account"))
+	explicitAccount := account != ""
+	storefront := ""
+	if account == "" && s.store != nil {
+		if owner, found, err := s.store.AppleLibraryItemOwner(r.Context(), "albums", id); err == nil && found {
+			account = owner
+		}
+	}
+	if account == "" {
+		account = s.tokens.DefaultAccount()
+	}
+	if account != "" && s.store != nil {
+		acct, err := s.store.GetAccount(r.Context(), account)
+		if err != nil {
+			if explicitAccount {
+				writeAppleLibraryError(w, applelibrary.ErrAccountNotFound, "read apple library album")
+				return
+			}
+		} else {
+			storefront = strings.ToLower(strings.TrimSpace(acct.Region))
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+	defer cancel()
+	pass := s.tokens.BeginPass(ctx, account)
+	if pass == nil {
+		writeAppleLibraryError(w, applelibrary.UnavailableError{Reason: applelibrary.ReasonNoToken}, "read apple library album")
+		return
+	}
+	ctx, release := pass.Bind(ctx)
+	defer release()
+	if storefront == "" {
+		if sf, err := s.browseStorefront(r.URL.Query()); err == nil {
+			storefront = sf
+		}
+	}
+	album, err := reader.LibraryAlbum(ctx, pass.Initial(), id)
+	if err != nil && applemusic.IsUserTokenRejected(err) && pass.Reject() {
+		if refreshed, rerr := pass.Refresh(ctx, pass.Initial()); rerr == nil && refreshed != "" && refreshed != pass.Initial() {
+			album, err = reader.LibraryAlbum(ctx, refreshed, id)
+		}
+	}
+	if err != nil {
+		if applemusic.IsUserTokenRejected(err) {
+			writeAppleLibraryError(w, applelibrary.UnavailableError{Reason: applelibrary.ReasonTokenRefused}, "read apple library album")
+			return
+		}
+		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "library album failed", "album_id", id, "account", account)
+		return
+	}
+	resp := newAlbumResponse(storefront, id, album)
+	for i := range resp.Tracks {
+		if i < len(album.Tracks) && album.Tracks[i].Unavailable {
+			resp.Tracks[i].URL = ""
+			resp.Tracks[i].State = domain.AudioUnavailable
+		}
+	}
+	if resp.Resource = s.resourceMark(ctx, applemusic.TypeAlbum, id); resp.Resource != nil {
+		if states, err := s.store.AlbumTrackStates(ctx, id); err == nil {
+			for i := range resp.Tracks {
+				if st := states[resp.Tracks[i].ID]; st != "" {
+					resp.Tracks[i].State = st
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // appleLibraryPlaylistTracks answers GET
@@ -283,7 +389,7 @@ func (s *Server) appleLibraryDownload(w http.ResponseWriter, r *http.Request) {
 				resp.SkippedUnavailable++
 				continue
 			}
-			if pendingSongs[it.CatalogID] {
+			if markID := appleLibraryMarkID(kind, it); markID != "" && pendingSongs[markID] {
 				resp.SkippedActive++
 				continue
 			}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
@@ -278,11 +279,15 @@ func (m *Manager) addLibraryPlaylist(ctx context.Context, url, playlistID string
 	skipped := 0
 	adds := make([]domain.PendingAdd, 0, len(tracks))
 	for _, track := range tracks {
-		if track.CatalogID == "" {
+		songID := track.CatalogID
+		if songID == "" && track.Uploaded && applemusic.IsLibrarySongID(track.SongID) {
+			songID = track.SongID
+		}
+		if songID == "" {
 			skipped++
 			continue
 		}
-		adds = append(adds, domain.PendingAdd{Kind: domain.PendingSong, CatalogID: track.CatalogID, Source: domain.SourceManual, Overrides: overrides, Storefront: pin, AddedAt: now})
+		adds = append(adds, domain.PendingAdd{Kind: domain.PendingSong, CatalogID: songID, Source: domain.SourceManual, Overrides: overrides, Storefront: pin, AddedAt: now})
 	}
 	if err := m.AddPendingBatch(ctx, adds); err != nil {
 		return storeFailure(url, "add pending", err), true

@@ -257,7 +257,7 @@ func (l *Library) localSongLyrics(parent context.Context, t Track, language stri
 		}
 	}
 	var catalog func(context.Context, string) (string, error)
-	if b.Pool != nil {
+	if b.Pool != nil && ampapi.IsCatalogID(t.ID) {
 		target := normalizeTarget(t.Account, t.Storefront)
 		if binding, _, err := b.Pool.BindPlayback(ctx, target.account, target.storefront); err == nil && binding != nil {
 			catalog = func(ctx context.Context, song string) (string, error) {
@@ -351,6 +351,9 @@ func (l *Library) bindLocal(ctx context.Context, cancel context.CancelFunc, sess
 			return bindStream(st, s.HTTPClient()), nil
 		}
 		catalog = func(ctx context.Context, song string) (string, error) {
+			if !ampapi.IsCatalogID(song) {
+				return "", nil
+			}
 			return owner.binding.Lyrics(ctx, song, amcore.LyricsOptions{Language: commands.LyricLanguage, Script: ampapi.DefaultLyricsScript})
 		}
 	}

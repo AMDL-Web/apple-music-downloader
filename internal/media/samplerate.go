@@ -128,6 +128,16 @@ func readAdoptedAudioInfo(path string) adoptedAudioInfo {
 		return adoptedAudioInfo{}
 	}
 	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".mp3" {
+		if sr, br, ok := probeMP3File(path, 0); ok {
+			out := adoptedAudioInfo{entry: "mp3", codec: "mp3", sampleRate: sr, bitrate: br}
+			if br > 0 {
+				out.quality = fmt.Sprintf("MP3 %d kbps", (br+500)/1000)
+			}
+			return out
+		}
+		return adoptedAudioInfo{}
+	}
 	if ext == ".m4v" || ext == ".mp4" {
 		if vinfo, err := probeMP4VideoInfo(path); err == nil && vinfo.Codec != "" {
 			out := adoptedAudioInfo{

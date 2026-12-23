@@ -61,6 +61,28 @@ func ValidStorefront(s string) bool {
 	return ampapi.ValidStorefront(s)
 }
 
+// IsCatalogID reports whether id is a numeric Apple Music catalog identifier.
+func IsCatalogID(id string) bool {
+	return ampapi.IsCatalogID(id)
+}
+
+// IsLibrarySongID reports whether id is a personal Apple Music library song
+// identifier ("i.<...>").
+func IsLibrarySongID(id string) bool {
+	return ampapi.IsLibrarySongID(id)
+}
+
+// IsLibraryAlbumID reports whether id is a personal Apple Music library album
+// identifier ("l.<...>").
+func IsLibraryAlbumID(id string) bool {
+	return ampapi.IsLibraryAlbumID(id)
+}
+
+// IsPlayableSongID reports whether id is a catalog song ID or a library song ID.
+func IsPlayableSongID(id string) bool {
+	return ampapi.IsCatalogID(id) || ampapi.IsLibrarySongID(id)
+}
+
 // ParseURL parses an Apple Music web link using a typed AlbumTrackURLMode.
 func ParseURL(raw string, mode AlbumTrackURLMode) (ParsedURL, error) {
 	validMode, err := ParseAlbumTrackURLMode(string(mode))
