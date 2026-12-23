@@ -145,13 +145,14 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 		}
 	}
 
+	durationSec := resolveDurationSeconds(res)
 	meta := playback.Stream{
 		Type:             "m4a",
 		Codec:            res.Codec,
 		SampleRate:       res.SampleRate,
 		BitDepth:         res.BitDepth,
 		BitRate:          res.BitRate,
-		Duration:         time.Duration(res.DurationMS) * time.Millisecond,
+		Duration:         time.Duration(durationSec * float64(time.Second)),
 		Atmos:            playerstate.IsAtmos(res.Quality),
 		Quality:          res.Quality,
 		RequestedQuality: res.RequestedQuality,
@@ -234,6 +235,27 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 		return &http.Response{StatusCode: http.StatusOK, Body: &streamReader{pr, cancel}, ContentLength: -1}, nil
 	}
 	return &meta, nil
+}
+
+func resolveDurationSeconds(res playerrpc.ResolveResult) float64 {
+	if res.DurationSeconds > 0 {
+		return res.DurationSeconds
+	}
+	if len(res.Segments) > 0 {
+		var total float64
+		allHaveSec := true
+		for _, seg := range res.Segments {
+			if seg.DurationSeconds <= 0 {
+				allHaveSec = false
+				break
+			}
+			total += seg.DurationSeconds
+		}
+		if allHaveSec && total > 0 {
+			return total
+		}
+	}
+	return float64(res.DurationMS) / 1000.0
 }
 
 type streamReader struct {
@@ -493,7 +515,7 @@ func (p *remoteBinding) writeAudio(ctx context.Context, w io.Writer, body io.Rea
 				yielder.maybeYield()
 			}
 		},
-		DurationSeconds: float64(res.DurationMS) / 1000.0,
+		DurationSeconds: resolveDurationSeconds(res),
 		Check:           ammp4.PlausibilityChecker(res.Codec),
 		ALACRepair:      ammp4.ALACRepairConceal,
 	})

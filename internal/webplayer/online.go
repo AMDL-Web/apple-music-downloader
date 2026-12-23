@@ -339,6 +339,7 @@ func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, store
 		SampleRate:       selection.SampleRate,
 		BitRate:          selection.BitRate,
 		DurationMS:       int64(math.Round(chosen.Media.Duration * 1000)),
+		DurationSeconds:  chosen.Media.Duration,
 		Quality:          selection.ActualQuality,
 		RequestedQuality: selection.RequestedQuality,
 		FallbackReason:   string(selection.FallbackReason),
