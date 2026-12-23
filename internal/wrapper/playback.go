@@ -68,22 +68,23 @@ func mapRemotePlaybackError(err error) error {
 	return err
 }
 
-// PreparePlayback warms remote wrapper region metadata before SelectPlayback
-// when a hybrid setup (at least one ready local login plus an enabled remote
-// wrapper) is asked for an uncovered storefront. Callers should invoke it
-// outside their own mutexes because it may run a bounded GET /status probe.
+// PreparePlayback warms remote decryption backend status best-effort before
+// SelectPlayback / SelectVideoPlayback (including pure-remote mode when status
+// is not yet known) without breaking legacy /status 404 wrappers. Callers
+// should invoke it outside their own mutexes because it may run a bounded
+// GET /status probe.
 func (c *Client) PreparePlayback(ctx context.Context, account, storefront string) {
 	if c == nil || ctx == nil || strings.TrimSpace(account) != "" {
 		return
 	}
 	sf := normalizeStorefront(storefront)
-	if sf == "" || !ampapi.ValidStorefront(sf) {
+	if sf != "" && ampapi.ValidStorefront(sf) && c.HasReadyLocalAccount(sf) {
 		return
 	}
-	if c.HasReadyLocalAccount(sf) || !c.HasReadyLocalAccount("") {
+	if _, rc := c.remoteSnapshot(); rc == nil {
 		return
 	}
-	_, _ = c.routeStorefrontRemoteWithProbe(ctx, sf)
+	c.ensureRemoteStatus(ctx)
 }
 
 // SelectPlayback picks the single local login or active remote wrapper for
@@ -134,9 +135,49 @@ func (c *Client) SelectPlayback(account, storefront string) PlaybackSelection {
 	return PlaybackSelection{}
 }
 
+func remoteSupportsMV(caps amwrapper.Capabilities) bool {
+	return caps.Classic || (caps.WebPlayback && (caps.MVFairPlayKey || caps.SupportsLicense("")))
+}
+
 // SelectVideoPlayback picks the single local login or active remote decryption
-// backend for interactive music-video playback without network I/O.
+// backend for interactive music-video playback without network I/O:
+//  1. Explicit local account stays local.
+//  2. Ready local covering storefront beats remote.
+//  3. Ready remote covering storefront AND supporting MV beats unrelated local.
+//  4. Any ready local beats MV-incapable remote.
+//  5. Any ready MV-capable remote.
+//  6. Fallback to SelectPlayback.
 func (c *Client) SelectVideoPlayback(account, storefront string) PlaybackSelection {
+	if c == nil {
+		return PlaybackSelection{}
+	}
+	acct := strings.TrimSpace(account)
+	sf := normalizeStorefront(storefront)
+
+	exactID, exactSF, anyID, anySF, retry := c.selectLocalPlayback(acct, sf)
+	if acct != "" {
+		if exactID != "" {
+			return PlaybackSelection{AccountID: exactID, Storefront: exactSF, Retry: retry}
+		}
+		if anyID != "" {
+			return PlaybackSelection{AccountID: anyID, Storefront: anySF, Retry: retry}
+		}
+		return PlaybackSelection{}
+	}
+	if exactID != "" {
+		return PlaybackSelection{AccountID: exactID, Storefront: exactSF, Retry: retry}
+	}
+
+	rc, caps, _, remoteOK := c.activeRemoteCaps()
+	if remoteOK && remoteSupportsMV(caps) && sf != "" && ampapi.ValidStorefront(sf) && c.remoteCovers(sf) {
+		return c.remotePlaybackSelection(rc, sf, retry)
+	}
+	if anyID != "" {
+		return PlaybackSelection{AccountID: anyID, Storefront: anySF, Retry: retry}
+	}
+	if remoteOK && remoteSupportsMV(caps) {
+		return c.remotePlaybackSelection(rc, sf, retry)
+	}
 	return c.SelectPlayback(account, storefront)
 }
 
@@ -324,7 +365,8 @@ func (b *PlaybackBinding) M3U8(ctx context.Context, adamID string) (string, erro
 	return u, mapRemotePlaybackError(err)
 }
 
-// InvalidateM3U8 evicts cached master playlist URLs for adamID.
+// InvalidateM3U8 evicts cached master playlist URLs and Classic dispatches for
+// adamID.
 func (b *PlaybackBinding) InvalidateM3U8(ctx context.Context, adamID string) {
 	if b == nil {
 		return
@@ -335,6 +377,7 @@ func (b *PlaybackBinding) InvalidateM3U8(ctx context.Context, adamID string) {
 	}
 	if b.remote != nil {
 		b.remote.InvalidateM3U8(adamID)
+		b.remote.InvalidateClassic(adamID)
 	}
 }
 
@@ -407,34 +450,94 @@ func (b *PlaybackBinding) Reporter(ctx context.Context, transport http.RoundTrip
 	return b.local.Reporter(ctx, transport, onError)
 }
 
+func (b *PlaybackBinding) remoteCaps() (amwrapper.Capabilities, bool) {
+	if !b.Ready() || b.remote == nil || b.client == nil {
+		return amwrapper.Capabilities{}, false
+	}
+	return b.client.remoteCapabilitiesFor(b.remote)
+}
+
+func (b *PlaybackBinding) remoteRegion(ctx context.Context) string {
+	if reg := normalizeStorefront(amwrapper.RegionFromContext(ctx)); reg != "" {
+		return reg
+	}
+	if reg := normalizeStorefront(amcore.RegionFromContext(ctx)); reg != "" {
+		return reg
+	}
+	return normalizeStorefront(b.scope.Storefront)
+}
+
+func (b *PlaybackBinding) remoteCallCtx(ctx context.Context) context.Context {
+	if reg := b.remoteRegion(ctx); reg != "" && ampapi.ValidStorefront(reg) {
+		return amwrapper.WithRegion(ctx, reg)
+	}
+	return ctx
+}
+
 // HasReadyAccount reports whether this foreground binding is backed by an
-// active local login capable of Apple Music video webPlayback and DRM calls.
+// active local login or a live remote decryption backend capable of Apple
+// Music video webPlayback and FairPlay/DRM calls.
 func (b *PlaybackBinding) HasReadyAccount() bool {
-	return b.Ready() && b.local != nil
+	if !b.Ready() {
+		return false
+	}
+	if b.local != nil {
+		return true
+	}
+	caps, ok := b.remoteCaps()
+	return ok && caps.WebPlayback && (caps.MVFairPlayKey || caps.SupportsLicense(""))
 }
 
 // SupportsDRMLicense reports whether this pinned binding supports PlayReady or
 // Widevine license acquisition for keySystem (empty matches any license type).
 func (b *PlaybackBinding) SupportsDRMLicense(keySystem string) bool {
-	return b.Ready() && b.local != nil
+	if !b.Ready() {
+		return false
+	}
+	if b.local != nil {
+		return true
+	}
+	caps, ok := b.remoteCaps()
+	return ok && caps.WebPlayback && caps.SupportsLicense(drmTypeForKeySystem(keySystem))
 }
 
 // SupportsFairPlayMV reports whether this pinned binding supports built-in
 // FairPlay music-video key acquisition.
 func (b *PlaybackBinding) SupportsFairPlayMV() bool {
-	return b.Ready() && b.local != nil
+	if !b.Ready() {
+		return false
+	}
+	if b.local != nil {
+		return true
+	}
+	caps, ok := b.remoteCaps()
+	return ok && caps.WebPlayback && caps.MVFairPlayKey
 }
 
 // CanClassic reports whether this pinned binding currently supports Classic
 // (.m4p / .m4v) dispatch.
 func (b *PlaybackBinding) CanClassic(ctx context.Context) bool {
-	return b.Ready() && b.local != nil
+	if !b.Ready() {
+		return false
+	}
+	if b.local != nil {
+		return true
+	}
+	caps, ok := b.remoteCaps()
+	return ok && caps.Classic
 }
 
 // SupportsMV reports whether this pinned binding supports at least one
 // music-video path (Classic or Enhanced HLS with FairPlay/DRM license).
 func (b *PlaybackBinding) SupportsMV() bool {
-	return b.Ready() && b.local != nil
+	if !b.Ready() {
+		return false
+	}
+	if b.local != nil {
+		return true
+	}
+	caps, ok := b.remoteCaps()
+	return ok && remoteSupportsMV(caps)
 }
 
 // HTTPClient returns the HTTP client configured for this foreground binding.
@@ -451,28 +554,46 @@ func (b *PlaybackBinding) HTTPClient() *http.Client {
 }
 
 // ClassicDispatch resolves Classic non-fragmented assets (.m4p/.m4v) pinned to
-// this bound local login. Decrypt-only remote bindings return nil, nil.
+// this bound local login or capable remote decryption backend.
 func (b *PlaybackBinding) ClassicDispatch(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error) {
 	if !b.Ready() {
 		return nil, ErrUnavailable
 	}
-	if b.local == nil {
+	if b.local != nil {
+		disp, err := b.local.ClassicDispatch(ctx, adamID)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		return disp, nil
+	}
+	if !b.CanClassic(ctx) {
 		return nil, nil
 	}
-	disp, err := b.local.ClassicDispatch(ctx, adamID)
+	reply, err := b.remote.Classic(b.remoteCallCtx(ctx), adamID, amwrapper.ClassicOptions{})
 	if err != nil {
 		return nil, mapError(err)
 	}
-	return disp, nil
+	return classicReplyToDispatch(reply, b.scope.AccountID), nil
 }
 
 // WebPlaybackMusicVideo resolves the multi-DRM HLS master playlist metadata
-// pinned to this bound local login.
+// pinned to this bound local login or capable remote decryption backend.
 func (b *PlaybackBinding) WebPlaybackMusicVideo(ctx context.Context, adamID string) (ampapi.WebPlaybackVideo, error) {
-	if !b.Ready() || b.local == nil {
+	if !b.Ready() {
 		return ampapi.WebPlaybackVideo{}, ErrUnavailable
 	}
-	vid, err := b.local.WebPlaybackMusicVideo(ctx, adamID)
+	if b.local != nil {
+		vid, err := b.local.WebPlaybackMusicVideo(ctx, adamID)
+		if err != nil {
+			return ampapi.WebPlaybackVideo{}, mapError(err)
+		}
+		return vid, nil
+	}
+	caps, ok := b.remoteCaps()
+	if !ok || !caps.WebPlayback {
+		return ampapi.WebPlaybackVideo{}, ErrUnavailable
+	}
+	vid, err := b.remote.WebPlayback(b.remoteCallCtx(ctx), adamID)
 	if err != nil {
 		return ampapi.WebPlaybackVideo{}, mapError(err)
 	}
@@ -480,20 +601,38 @@ func (b *PlaybackBinding) WebPlaybackMusicVideo(ctx context.Context, adamID stri
 }
 
 // InvalidateWebPlaybackMusicVideo evicts cached music-video webPlayback
-// metadata for adamID on this bound local login.
+// metadata for adamID on this pinned binding.
 func (b *PlaybackBinding) InvalidateWebPlaybackMusicVideo(ctx context.Context, adamID string) {
-	if b != nil && b.local != nil {
+	if b == nil {
+		return
+	}
+	if b.local != nil {
 		b.local.InvalidateWebPlaybackMusicVideo(ctx, adamID)
+		return
+	}
+	if b.remote != nil {
+		b.remote.InvalidateWebPlayback(adamID)
 	}
 }
 
 // AcquireDRMLicense exchanges a PlayReady or Widevine license challenge pinned
-// strictly to this bound local login.
+// strictly to this bound local login or capable remote decryption backend.
 func (b *PlaybackBinding) AcquireDRMLicense(ctx context.Context, adamID, keySystem, keyURI string, challenge []byte) ([]byte, error) {
-	if !b.Ready() || b.local == nil {
+	if !b.Ready() {
 		return nil, ErrUnavailable
 	}
-	raw, err := b.local.AcquireDRMLicense(ctx, adamID, keySystem, keyURI, challenge)
+	if b.local != nil {
+		raw, err := b.local.AcquireDRMLicense(ctx, adamID, keySystem, keyURI, challenge)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		return raw, nil
+	}
+	caps, ok := b.remoteCaps()
+	if !ok || !caps.WebPlayback || !caps.SupportsLicense(drmTypeForKeySystem(keySystem)) {
+		return nil, ErrUnavailable
+	}
+	raw, err := b.remote.AcquireLicense(b.remoteCallCtx(ctx), adamID, keySystem, keyURI, challenge)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -501,23 +640,49 @@ func (b *PlaybackBinding) AcquireDRMLicense(ctx context.Context, adamID, keySyst
 }
 
 // AcquireFairPlayMusicVideoKey acquires and unwraps a FairPlay content key
-// pinned strictly to this bound local login.
+// pinned strictly to this bound local login or capable remote decryption
+// backend.
 func (b *PlaybackBinding) AcquireFairPlayMusicVideoKey(ctx context.Context, adamID, keyURI string, opts amcore.FairPlayMusicVideoKeyOptions) (*amcore.KeyMaterial, error) {
-	if !b.Ready() || b.local == nil {
+	if !b.Ready() {
 		return nil, ErrUnavailable
 	}
-	km, err := b.local.AcquireFairPlayMusicVideoKey(ctx, adamID, keyURI, opts)
+	if b.local != nil {
+		km, err := b.local.AcquireFairPlayMusicVideoKey(ctx, adamID, keyURI, opts)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		return km, nil
+	}
+	caps, ok := b.remoteCaps()
+	if !ok || !caps.WebPlayback || !caps.MVFairPlayKey {
+		return nil, ErrUnavailable
+	}
+	k, err := b.remote.MVFairPlayKey(b.remoteCallCtx(ctx), adamID, keyURI, amwrapper.MVKeyOptions{
+		KeyServerURL: opts.KeyServerURL,
+		KeyCertURL:   opts.KeyCertURL,
+	})
 	if err != nil {
 		return nil, mapError(err)
 	}
-	return km, nil
+	return &amcore.KeyMaterial{
+		Key:       k,
+		KeyURI:    strings.TrimSpace(keyURI),
+		ContentIV: k.IVBytes(),
+	}, nil
 }
 
-// InvalidateMusicVideoKey evicts keyURI from this bound local login's
-// in-memory music-video FairPlay key cache.
+// InvalidateMusicVideoKey evicts keyURI from this pinned binding's in-memory
+// music-video FairPlay key cache.
 func (b *PlaybackBinding) InvalidateMusicVideoKey(keyURI string) {
-	if b != nil && b.local != nil {
+	if b == nil {
+		return
+	}
+	if b.local != nil {
 		b.local.InvalidateMusicVideoKey(keyURI)
+		return
+	}
+	if b.remote != nil {
+		b.remote.InvalidateMVKey(keyURI)
 	}
 }
 
@@ -572,4 +737,22 @@ func (r *remoteFairPlayEngine) InvalidateKey(keyURI string) {
 	if r != nil {
 		r.binding.InvalidateKey(keyURI)
 	}
+}
+
+// ClassicDispatch checks live Classic capability on every call and returns
+// amcore.ErrNoClassicAssets (never nil, nil) when unavailable so live
+// classic: true -> false -> true transitions on an existing session never
+// panic and recover cleanly.
+func (r *remoteFairPlayEngine) ClassicDispatch(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error) {
+	if r == nil || r.binding == nil || !r.binding.CanClassic(ctx) {
+		return nil, amcore.ErrNoClassicAssets
+	}
+	disp, err := r.binding.ClassicDispatch(ctx, adamID)
+	if err != nil {
+		return nil, err
+	}
+	if disp == nil || len(disp.Assets) == 0 {
+		return nil, amcore.ErrNoClassicAssets
+	}
+	return disp, nil
 }

@@ -5122,6 +5122,28 @@ components:
           type: boolean
         degraded_reason:
           type: string
+    RemoteCapabilities:
+      type: object
+      required: [key]
+      properties:
+        key:
+          type: boolean
+        key_formats:
+          type: array
+          items:
+            type: string
+        web_playback:
+          type: boolean
+        license:
+          type: boolean
+        license_drm_types:
+          type: array
+          items:
+            type: string
+        mv_fairplay_key:
+          type: boolean
+        classic:
+          type: boolean
     RemoteWrapperStatus:
       type: object
       required: [configured, active, ready, regions]
@@ -5144,6 +5166,8 @@ components:
           type: integer
         compact_key:
           type: boolean
+        capabilities:
+          $ref: '#/components/schemas/RemoteCapabilities'
         error:
           type: string
     ManagedWrapper:

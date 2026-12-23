@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"amdl/internal/config"
@@ -179,6 +180,11 @@ type Client struct {
 	remoteCancel       context.CancelFunc
 	remoteRegions      []string
 	remoteRegionsKnown bool
+	remoteReady        bool
+	remoteCaps         amwrapper.Capabilities
+	remoteCapsKnown    bool
+	remoteLastSeq      uint64
+	remoteStatusSeq    atomic.Uint64
 	remoteProbeAt      time.Time
 	oldRemotes         []*amwrapper.Client
 	maxRemoteParallel  int
@@ -627,6 +633,10 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 	}
 	c.remoteRegions = nil
 	c.remoteRegionsKnown = false
+	c.remoteReady = false
+	c.remoteCaps = amwrapper.Capabilities{}
+	c.remoteCapsKnown = false
+	c.remoteLastSeq = 0
 	c.remoteProbeAt = time.Time{}
 	c.remoteMu.Unlock()
 	if oldCancel != nil {
@@ -667,15 +677,85 @@ func ProbeRemote(ctx context.Context, cfg config.WrapperConfig) (RemoteStatus, e
 		}, mapped
 	}
 	return RemoteStatus{
-		Configured:  true,
-		Active:      true,
-		Address:     rc.Address(),
-		Ready:       st.Ready,
-		Regions:     st.Regions,
-		ClientCount: st.ClientCount,
-		Degraded:    st.Degraded,
-		CompactKey:  rc.SupportsCompactKey(),
+		Configured:   true,
+		Active:       true,
+		Address:      rc.Address(),
+		Ready:        st.Ready,
+		Regions:      append([]string{}, st.Regions...),
+		ClientCount:  st.ClientCount,
+		Degraded:     st.Degraded,
+		CompactKey:   rc.SupportsCompactKey(),
+		Capabilities: toRemoteCapabilities(st.Capabilities),
 	}, nil
+}
+
+func toRemoteCapabilities(caps *amwrapper.Capabilities) *RemoteCapabilities {
+	if caps == nil {
+		return nil
+	}
+	return &RemoteCapabilities{
+		Key:             caps.Key,
+		KeyFormats:      slices.Clone(caps.KeyFormats),
+		WebPlayback:     caps.WebPlayback,
+		License:         caps.License,
+		LicenseDRMTypes: slices.Clone(caps.LicenseDRMTypes),
+		MVFairPlayKey:   caps.MVFairPlayKey,
+		Classic:         caps.Classic,
+	}
+}
+
+func capabilitiesEqual(a, b amwrapper.Capabilities) bool {
+	return a.Key == b.Key &&
+		a.DecryptSample == b.DecryptSample &&
+		a.WebPlayback == b.WebPlayback &&
+		a.License == b.License &&
+		a.MVFairPlayKey == b.MVFairPlayKey &&
+		a.Classic == b.Classic &&
+		slices.Equal(a.KeyFormats, b.KeyFormats) &&
+		slices.Equal(a.LicenseDRMTypes, b.LicenseDRMTypes)
+}
+
+func (c *Client) effectiveRemoteCapsLocked() amwrapper.Capabilities {
+	if !c.remoteReady {
+		return amwrapper.Capabilities{}
+	}
+	return c.remoteCaps.Clone()
+}
+
+func (c *Client) remoteCapabilitiesFor(rc *amwrapper.Client) (amwrapper.Capabilities, bool) {
+	if c == nil || rc == nil {
+		return amwrapper.Capabilities{}, false
+	}
+	c.remoteMu.RLock()
+	defer c.remoteMu.RUnlock()
+	if c.remote != rc || !c.remoteReady {
+		return amwrapper.Capabilities{}, false
+	}
+	return c.remoteCaps.Clone(), true
+}
+
+func (c *Client) activeRemoteCaps() (*amwrapper.Client, amwrapper.Capabilities, []string, bool) {
+	if c == nil {
+		return nil, amwrapper.Capabilities{}, nil, false
+	}
+	c.remoteMu.RLock()
+	defer c.remoteMu.RUnlock()
+	if c.remote == nil || !c.remoteReady {
+		return nil, amwrapper.Capabilities{}, nil, false
+	}
+	return c.remote, c.remoteCaps.Clone(), append([]string(nil), c.remoteRegions...), true
+}
+
+func classicReplyToDispatch(reply *amwrapper.ClassicReply, accountID string) *amcore.ClassicDispatch {
+	if reply == nil {
+		return nil
+	}
+	return amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+		Title:      reply.Title,
+		AccountID:  accountID,
+		CDNHeaders: reply.CDNHeaders,
+		Assets:     reply.Assets,
+	})
 }
 
 // TokenSet reports whether a remote wrapper Bearer token is configured.
@@ -1060,14 +1140,14 @@ func runPooledLocal[T any](
 
 const remoteRegionRetryCooldown = 15 * time.Second
 
-// ensureRemoteRegions lazily probes GET /status once in hybrid mode if no
-// Status call has populated the remote storefront list yet.
+// ensureRemoteRegions lazily probes GET /status once if no Status call has
+// populated the remote storefront list and capability snapshot yet.
 func (c *Client) ensureRemoteRegions(ctx context.Context) {
 	if c == nil {
 		return
 	}
 	c.remoteMu.RLock()
-	known := c.remoteRegionsKnown
+	known := c.remoteRegionsKnown && c.remoteCapsKnown
 	rc := c.remote
 	lastProbe := c.remoteProbeAt
 	c.remoteMu.RUnlock()
@@ -1082,7 +1162,7 @@ func (c *Client) ensureRemoteRegions(ctx context.Context) {
 	defer c.remoteProbeMu.Unlock()
 
 	c.remoteMu.RLock()
-	known = c.remoteRegionsKnown
+	known = c.remoteRegionsKnown && c.remoteCapsKnown
 	rc = c.remote
 	cfg := c.remoteCfg
 	lastProbe = c.remoteProbeAt
@@ -1097,8 +1177,13 @@ func (c *Client) ensureRemoteRegions(ctx context.Context) {
 	}
 	probeCtx, cancel := context.WithTimeout(probeCtx, min(cfg.Timeout(), hybridRemoteStatusTimeout))
 	defer cancel()
+	seq := c.remoteStatusSeq.Add(1)
 	st, err := rc.Status(probeCtx)
-	c.recordRemoteStatus(rc, st, err)
+	c.recordRemoteStatus(seq, rc, st, err)
+}
+
+func (c *Client) ensureRemoteStatus(ctx context.Context) {
+	c.ensureRemoteRegions(ctx)
 }
 
 func (c *Client) remoteCovers(selector string) bool {
@@ -1274,8 +1359,9 @@ func (c *Client) remoteStatus(ctx context.Context, rc *amwrapper.Client, timeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(timeout, hybridRemoteStatusTimeout))
 	defer cancel()
+	seq := c.remoteStatusSeq.Add(1)
 	st, err := rc.Status(ctx)
-	if !c.recordRemoteStatus(rc, st, err) {
+	if !c.recordRemoteStatus(seq, rc, st, err) {
 		return amwrapper.Status{}, ErrUnavailable
 	}
 	if b != nil && err == nil && st.Ready && len(st.Regions) > 0 {
@@ -1374,14 +1460,15 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 			}
 		} else {
 			out.Remote = &RemoteStatus{
-				Configured:  true,
-				Active:      true,
-				Address:     rc.Address(),
-				Ready:       rst.Ready,
-				Regions:     append([]string{}, rst.Regions...),
-				ClientCount: rst.ClientCount,
-				Degraded:    rst.Degraded,
-				CompactKey:  rc.SupportsCompactKey(),
+				Configured:   true,
+				Active:       true,
+				Address:      rc.Address(),
+				Ready:        rst.Ready,
+				Regions:      append([]string{}, rst.Regions...),
+				ClientCount:  rst.ClientCount,
+				Degraded:     rst.Degraded,
+				CompactKey:   rc.SupportsCompactKey(),
+				Capabilities: toRemoteCapabilities(rst.Capabilities),
 			}
 			if rst.Ready && len(rst.Regions) > 0 {
 				out.Regions = mergeRegions(out.Regions, rst.Regions)
@@ -1402,31 +1489,49 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 
 // A status request outlives its configuration when the user changes
 // remotes. Neither its regions nor its error cooldown belong to the new one.
-func (c *Client) recordRemoteStatus(rc *amwrapper.Client, st amwrapper.Status, err error) bool {
+func (c *Client) recordRemoteStatus(seq uint64, rc *amwrapper.Client, st amwrapper.Status, err error) bool {
 	c.remoteMu.Lock()
 	if c.remote != rc {
 		c.remoteMu.Unlock()
 		return false
 	}
-	c.remoteProbeAt = time.Now()
-	if err != nil {
-		// Transient probe errors (for example, a /status timeout) must not wipe
-		// last confirmed storefront coverage and drop active hybrid playback.
+	if seq < c.remoteLastSeq {
 		c.remoteMu.Unlock()
 		return true
 	}
-	prev := append([]string(nil), c.remoteRegions...)
+	c.remoteLastSeq = seq
+	c.remoteProbeAt = time.Now()
+	if err != nil {
+		// Transient probe errors (for example, a /status timeout) must not wipe
+		// last confirmed storefront coverage and capabilities.
+		c.remoteMu.Unlock()
+		return true
+	}
+	prevReady := c.remoteReady
+	prevRegions := append([]string(nil), c.remoteRegions...)
+	prevCaps := c.effectiveRemoteCapsLocked()
 	if st.Ready {
+		c.remoteReady = true
 		c.remoteRegions = append([]string(nil), st.Regions...)
 		c.remoteRegionsKnown = true
+		if st.Capabilities != nil {
+			c.remoteCaps = st.Capabilities.Clone()
+		} else {
+			c.remoteCaps = amwrapper.Capabilities{}
+		}
+		c.remoteCapsKnown = true
 	} else {
-		// An unready status clears active coverage for new routing decisions,
-		// while keeping remoteRegionsKnown false so lazy hybrid probes retry
-		// after remoteRegionRetryCooldown without an explicit Status() call.
+		// An unready status clears both active coverage and capabilities
+		// (fail-closed even if st.Capabilities is non-empty), while keeping
+		// known flags false so lazy probes retry after remoteRegionRetryCooldown.
+		c.remoteReady = false
 		c.remoteRegions = nil
 		c.remoteRegionsKnown = false
+		c.remoteCaps = amwrapper.Capabilities{}
+		c.remoteCapsKnown = false
 	}
-	changed := !slices.Equal(prev, c.remoteRegions)
+	nextCaps := c.effectiveRemoteCapsLocked()
+	changed := prevReady != c.remoteReady || !slices.Equal(prevRegions, c.remoteRegions) || !capabilitiesEqual(prevCaps, nextCaps)
 	c.remoteMu.Unlock()
 	if changed {
 		c.playbackChanged()
@@ -1780,19 +1885,26 @@ func (c *Client) M3U8(ctx context.Context, adamID string) (string, error) {
 }
 
 // ClassicDispatch resolves Classic non-fragmented assets (.m4p/.m4v) and their
-// account-bound key derivation context for adamID via the local native manager.
-// Remote-only wrapper routes return nil, nil without masking local account errors.
+// key derivation context for adamID via an active remote decryption backend
+// advertising classic=true or the local native manager. Remote-only backends
+// without classic support return nil, nil without making unauthorized HTTP calls.
 func (c *Client) ClassicDispatch(ctx context.Context, adamID string) (*amcore.ClassicDispatch, error) {
 	if c == nil {
 		return nil, ErrUnavailable
 	}
-	if c.nativeClassicDispatchFn == nil && c.mgr == nil {
+	if rc, callCtx, useRemote, failClosed := c.routeRemoteForCapability(ctx, func(caps amwrapper.Capabilities) bool {
+		return caps.Classic
+	}); useRemote {
+		reply, err := rc.Classic(callCtx, adamID, amwrapper.ClassicOptions{})
+		if err != nil {
+			return nil, mapError(err)
+		}
+		return classicReplyToDispatch(reply, remoteScopeID(rc)), nil
+	} else if failClosed {
 		return nil, nil
 	}
-	if c.nativeClassicDispatchFn == nil {
-		if _, ok := c.routeRemote(ctx); ok {
-			return nil, nil
-		}
+	if c.nativeClassicDispatchFn == nil && c.mgr == nil {
+		return nil, nil
 	}
 	var (
 		disp *amcore.ClassicDispatch
@@ -1809,13 +1921,15 @@ func (c *Client) ClassicDispatch(ctx context.Context, adamID string) (*amcore.Cl
 	return disp, nil
 }
 
-// InvalidateM3U8 evicts cached master HLS playlist URLs for adamID.
+// InvalidateM3U8 evicts cached master HLS playlist URLs and Classic dispatches
+// for adamID.
 func (c *Client) InvalidateM3U8(ctx context.Context, adamID string) {
 	if c == nil {
 		return
 	}
 	if _, rc := c.remoteSnapshot(); rc != nil {
 		rc.InvalidateM3U8(adamID)
+		rc.InvalidateClassic(adamID)
 	}
 	if c.mgr == nil {
 		return
@@ -2049,6 +2163,9 @@ func (c *Client) StopLease(selector string) {
 func mapError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, amwrapper.ErrNoClassicAssets) {
+		return fmt.Errorf("%w: %v", amcore.ErrNoClassicAssets, err)
 	}
 	var remoteReply *amwrapper.ReplyError
 	if errors.As(err, &remoteReply) {

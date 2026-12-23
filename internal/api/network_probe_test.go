@@ -309,3 +309,52 @@ func TestNetworkProbeRemoteWrapperPrefersNewEmbeddedTokenOverSavedToken(t *testi
 		t.Fatalf("probed locked = (%q, %q), want (https://new.wrapper.example.com, locked-env-token)", lockedProbed.Address, lockedProbed.Token)
 	}
 }
+
+func TestDefaultProbeRemoteWrapperSurfacesCapabilitiesAndWording(t *testing.T) {
+	t.Parallel()
+
+	fullSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"msg":  "SUCCESS",
+			"data": map[string]any{
+				"ready":   true,
+				"regions": []string{"jp", "us"},
+				"capabilities": map[string]any{
+					"key":             true,
+					"keyFormats":      []string{"aes128cbc"},
+					"webPlayback":     true,
+					"license":         true,
+					"licenseDrmTypes": []string{"wv", "pr"},
+					"mvFairPlayKey":   true,
+					"classic":         true,
+				},
+			},
+		})
+	}))
+	defer fullSrv.Close()
+
+	res := defaultProbeRemoteWrapper(context.Background(), config.WrapperConfig{Enabled: true, Address: fullSrv.URL})
+	if !res.Succeeded {
+		t.Fatalf("full probe = %+v, want Succeeded=true", res)
+	}
+	for _, want := range []string{"aes128cbc", "webPlayback", "mvFairPlay", "license(wv,pr)", "classic"} {
+		if !strings.Contains(res.Detail, want) {
+			t.Fatalf("probe detail %q missing %q", res.Detail, want)
+		}
+	}
+
+	unreadySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"msg":  "SUCCESS",
+			"data": map[string]any{"ready": false, "regions": []string{"jp"}},
+		})
+	}))
+	defer unreadySrv.Close()
+
+	unready := defaultProbeRemoteWrapper(context.Background(), config.WrapperConfig{Enabled: true, Address: unreadySrv.URL})
+	if unready.Succeeded || !strings.Contains(unready.Error, "remote decryption backend") || strings.Contains(strings.ToLower(unready.Error), "wrapper") {
+		t.Fatalf("unready probe = %+v, want remote decryption backend wording", unready)
+	}
+}

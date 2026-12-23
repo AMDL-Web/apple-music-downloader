@@ -87,7 +87,7 @@ func (s *Server) testNetwork(w http.ResponseWriter, r *http.Request) {
 			tok = saved.Token
 		}
 		if addr == "" {
-			writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, "wrapper.address is required to test a remote wrapper")
+			writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, "wrapper.address is required to test a remote decryption backend")
 			return
 		}
 		tokLocked := s.lockedKeys()["wrapper.token"] != ""
@@ -436,7 +436,7 @@ func defaultProbeRemoteWrapper(ctx context.Context, cfg config.WrapperConfig) Ne
 			Error:     err.Error(),
 		}
 	}
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 7)
 	if len(st.Regions) > 0 {
 		preview := st.Regions
 		suffix := ""
@@ -451,6 +451,24 @@ func defaultProbeRemoteWrapper(ctx context.Context, cfg config.WrapperConfig) Ne
 	if st.CompactKey {
 		parts = append(parts, "aes128cbc")
 	}
+	if caps := st.Capabilities; caps != nil {
+		if caps.WebPlayback {
+			parts = append(parts, "webPlayback")
+		}
+		if caps.MVFairPlayKey {
+			parts = append(parts, "mvFairPlay")
+		}
+		if caps.License {
+			if len(caps.LicenseDRMTypes) > 0 {
+				parts = append(parts, fmt.Sprintf("license(%s)", strings.Join(caps.LicenseDRMTypes, ",")))
+			} else {
+				parts = append(parts, "license")
+			}
+		}
+		if caps.Classic {
+			parts = append(parts, "classic")
+		}
+	}
 	if !st.Ready {
 		parts = append(parts, "not ready")
 	}
@@ -460,10 +478,10 @@ func defaultProbeRemoteWrapper(ctx context.Context, cfg config.WrapperConfig) Ne
 		Detail:    strings.Join(parts, " · "),
 		Error: func() string {
 			if !st.Ready {
-				return "remote wrapper is reachable but not ready"
+				return "remote decryption backend is reachable but not ready"
 			}
 			if len(st.Regions) == 0 {
-				return "remote wrapper reported no active regions"
+				return "remote decryption backend reported no active regions"
 			}
 			return ""
 		}(),
