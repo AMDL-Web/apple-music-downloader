@@ -279,3 +279,270 @@ func TestHeldHybridDegradedDefaultProbeAccountRegression(t *testing.T) {
 		t.Fatalf("ProbeAccount with degraded local default returned storefront %q, want empty", sf)
 	}
 }
+
+func TestHeldStatus404DowngradeRevokesExtendedCapabilities(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu             sync.Mutex
+		status404      bool
+		hitClassic     atomic.Int32
+		hitWebPlayback atomic.Int32
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		is404 := status404
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/status":
+			if is404 {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready": true, "regions": []string{"jp"},
+					"capabilities": map[string]any{
+						"key": true, "webPlayback": true, "mvFairPlayKey": true, "classic": true,
+					},
+				},
+			})
+		case "/classic":
+			hitClassic.Add(1)
+			http.NotFound(w, r)
+		case "/webplayback":
+			hitWebPlayback.Add(1)
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	var changes atomic.Int32
+	unsub := c.AddPlaybackChangeHandler(func() { changes.Add(1) })
+	defer unsub()
+
+	if _, err := c.Status(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !c.SupportsClassic() || !c.HasReadyAccount() {
+		t.Fatal("initial capabilities not enabled")
+	}
+
+	beforeChanges := changes.Load()
+	mu.Lock()
+	status404 = true
+	mu.Unlock()
+	st, err := c.Status(t.Context())
+	if err != nil {
+		t.Fatalf("Status after /status 404: %v", err)
+	}
+	if st.Remote == nil || st.Remote.Ready {
+		t.Fatalf("expected Remote.Ready=false on /status 404: %+v", st.Remote)
+	}
+	if c.SupportsClassic() || c.HasReadyAccount() || c.SupportsFairPlayMV() || c.SupportsDRMLicense("") {
+		t.Fatal("/status 404 did not revoke cached extended capabilities")
+	}
+	if changes.Load() <= beforeChanges {
+		t.Fatal("/status 404 downgrade did not notify playback subscribers")
+	}
+	if disp, _ := c.ClassicDispatch(amcore.WithRegion(t.Context(), "jp"), "100"); disp != nil {
+		t.Fatalf("ClassicDispatch returned assets after /status 404: %+v", disp)
+	}
+	if _, err := c.WebPlaybackMusicVideo(amcore.WithRegion(t.Context(), "jp"), "100"); err == nil {
+		t.Fatal("WebPlaybackMusicVideo succeeded after /status 404")
+	}
+	if hitClassic.Load() != 0 || hitWebPlayback.Load() != 0 {
+		t.Fatalf("extended endpoints called after /status 404: classic=%d wp=%d", hitClassic.Load(), hitWebPlayback.Load())
+	}
+}
+
+func TestHeldCanceledNewerStatusDoesNotBlockInflightReadyFalse(t *testing.T) {
+	t.Parallel()
+
+	call2Entered := make(chan struct{})
+	releaseCall2 := make(chan struct{})
+	var calls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			http.NotFound(w, r)
+			return
+		}
+		switch calls.Add(1) {
+		case 1:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready": true, "regions": []string{"jp"},
+					"capabilities": map[string]any{"key": true, "classic": true},
+				},
+			})
+		case 2:
+			close(call2Entered)
+			<-releaseCall2
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready": false, "regions": []string{"jp"},
+					"capabilities": map[string]any{"key": true, "classic": true},
+				},
+			})
+		default:
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	if _, err := c.Status(t.Context()); err != nil || !c.SupportsClassic() {
+		t.Fatalf("initial Status failed: err=%v classic=%v", err, c.SupportsClassic())
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = c.Status(t.Context())
+	}()
+	<-call2Entered
+
+	// Newer call #3 is canceled -> transient failure must NOT advance remoteLastSeq.
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _ = c.Status(cancelCtx)
+
+	close(releaseCall2)
+	wg.Wait()
+
+	if c.SupportsClassic() {
+		t.Fatal("newer canceled Status blocked earlier in-flight ready:false downgrade")
+	}
+}
+
+func TestHeldOutOfOrderStatusDoesNotReturnStaleOrPoisonBatch(t *testing.T) {
+	t.Parallel()
+
+	slowEntered := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var calls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			close(slowEntered)
+			<-releaseSlow
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready": true, "regions": []string{"jp"},
+					"capabilities": map[string]any{"key": true, "classic": true},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready": false, "regions": []string{"jp"},
+					"capabilities": map[string]any{"key": true, "classic": false},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	batchCtx := WithStatusBatch(t.Context())
+	var (
+		slowSt  Status
+		slowErr error
+		wg      sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		slowSt, slowErr = c.Status(batchCtx)
+	}()
+	<-slowEntered
+
+	// Newer call #2 settles ready:false first.
+	if fastSt, err := c.Status(t.Context()); err != nil || fastSt.Remote == nil || fastSt.Remote.Ready {
+		t.Fatalf("newer Status = (%+v, %v), want Ready=false", fastSt.Remote, err)
+	}
+
+	// Release slow call #1: caller and batch must observe the newer Ready=false state, never stale Ready=true.
+	close(releaseSlow)
+	wg.Wait()
+	if slowErr != nil || slowSt.Remote == nil || slowSt.Remote.Ready {
+		t.Fatalf("stale slow Status returned (%+v, %v), want Ready=false", slowSt.Remote, slowErr)
+	}
+	if secondBatch, err := c.Status(batchCtx); err != nil || secondBatch.Remote == nil || secondBatch.Remote.Ready {
+		t.Fatalf("WithStatusBatch cached stale Ready=true: (%+v, %v)", secondBatch.Remote, err)
+	}
+}
+
+func TestHeldProbeAccountRespectsExplicitAccountAndStorefront(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0, "msg": "SUCCESS",
+			"data": map[string]any{
+				"ready": true, "regions": []string{"jp", "us"},
+				"capabilities": map[string]any{
+					"key": true, "webPlayback": true, "license": true, "licenseDrmTypes": []string{"wv"},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// Explicit removed local account ID must never redirect to remote.
+	if _, sf := c.ProbeAccount(amcore.WithAccount(t.Context(), "removed-id")); sf != "" {
+		t.Fatalf("ProbeAccount(removed-id) = %q, want empty", sf)
+	}
+	// Explicit covered storefront selects that storefront rather than regions[0].
+	if _, sf := c.ProbeAccount(amcore.WithRegion(t.Context(), "us")); sf != "us" {
+		t.Fatalf("ProbeAccount(us) = %q, want us", sf)
+	}
+	// Uncovered storefront returns empty rather than silently switching regions.
+	if _, sf := c.ProbeAccount(amcore.WithRegion(t.Context(), "de")); sf != "" {
+		t.Fatalf("ProbeAccount(de) = %q, want empty", sf)
+	}
+}

@@ -153,7 +153,7 @@ func (a *App) mvFilePathGroup() {
 func (a *App) mvEffectiveQuality() string {
 	raw := strings.ToLower(strings.TrimSpace(valueText(a.configVal("download.music_video_quality"))))
 	if raw == "" || raw == "best" || raw == "4k" || raw == "2160p" {
-		if a.drmPoolSupported() && a.Store.DRM.Capabilities.Can4K {
+		if _, can4K := a.effectiveDRMCaps(); can4K {
 			return "2160p"
 		}
 		return "1080p"
@@ -174,11 +174,11 @@ func (a *App) mvEffectiveCodec() string {
 func (a *App) mvQualityHelp() (string, bool) {
 	_ = a.sig.revConfig.Get()
 	_ = a.sig.revDRM.Get()
-	caps := a.Store.DRM.Capabilities
-	if !a.drmPoolSupported() || !caps.HasEnabled {
+	hasEnabled, can4K := a.effectiveDRMCaps()
+	if !hasEnabled {
 		return locales.FieldMVQualityHelpNoKey(), false
 	}
-	if !caps.Can4K {
+	if !can4K {
 		return locales.FieldMVQualityHelpNo4K(), false
 	}
 	return locales.FieldMVQualityHelp(), false
@@ -315,10 +315,13 @@ func (a *App) drmKeyPoolGroup() {
 
 		settingsGroupCard("fields-drm-pool").Style(s.Padding(12, padCard, 14, padCard), s.Gap(10)).Children(func() {
 			ui.Show(func() bool { return a.mvSupported() && !a.drmPoolSupported() }, func() {
-				ui.Text(locales.DrmPoolNeedsLicenseBackend()).TooltipTruncated().Style(
-					s.FontSize(11.5), s.TextColor(adaptiveInk.Muted),
-					s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0),
-				)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					ui.Text(locales.DrmPoolNeedsLicenseBackend()).TooltipTruncated().Style(
+						s.FontSize(11.5), s.TextColor(adaptiveInk.Muted),
+						s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0),
+					)
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(adaptiveInk.Line))
+				})
 			})
 			ui.DynamicOn(func() bool {
 				_ = a.sig.revDRM.Get()

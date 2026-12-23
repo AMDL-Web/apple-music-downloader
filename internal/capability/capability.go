@@ -221,7 +221,7 @@ var All = []Capability{
 		Summary:  "Benchmark downloads_dir and temp_dir sequential read/write speeds (writes temporary files; pass --refresh to bypass the cache)",
 		Examples: []string{"amdl system storage-probe", "amdl system storage-probe --refresh"}},
 	{Command: "system test-network", Ops: []string{"testNetworkConfig"}, Safety: Read, Args: []string{"target"},
-		Summary:  "Probe connectivity for catalog_proxy, media_cdn_ip or remote_wrapper (defaults to saved config without exposing credentials; pass --value to test a candidate or --token-stdin for a remote wrapper token)",
+		Summary:  "Probe connectivity for catalog_proxy, media_cdn_ip or remote_wrapper (defaults to saved config without exposing credentials; pass --value to test a candidate or --token-stdin for a remote decryption backend token)",
 		Examples: []string{"amdl system test-network catalog_proxy", "amdl system test-network media_cdn_ip --value 17.253.144.10", "amdl system test-network remote_wrapper"}},
 	{Command: "system restart", Ops: []string{"restartSystem"}, Safety: Write,
 		Summary: "Stop the server and start it again in place, applying the config keys saved for a restart"},

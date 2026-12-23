@@ -201,12 +201,13 @@ curl http://localhost:18080/api/v1/wrapper/status
 ```
 
 Returns `ready`, `logged_in`, `regions`, `login_supported`, `token_set`, and an optional
-`remote` status object when a decrypt-only remote wrapper (`wrapper.address`) is
-configured. `ready` and `login_supported` are `true` whenever the in-process native engine
-is initialized; `logged_in` is `true` when at least one Apple Music account is signed in
-(or an active remote wrapper is ready); `regions` lists each served storefront once (local
-accounts are under [Accounts](#accounts)); `token_set` is `true` when `wrapper.token` is
-configured.
+`remote` status object when a remote decryption backend (`wrapper.address`) is
+configured (including `capabilities` when advertised by extended backends such as Hiro
+Manager, omitted for legacy `wrapper-lite`). `ready` and `login_supported` are `true`
+whenever the in-process native engine is initialized; `logged_in` is `true` when at least
+one Apple Music account is signed in (or an active remote decryption backend is ready);
+`regions` lists each served storefront once (local accounts are under
+[Accounts](#accounts)); `token_set` is `true` when `wrapper.token` is configured.
 
 No response carries a `media-user-token`. The native engine mints and caches each signed-in
 account's token in-process (`session.json`, [configuration.md](configuration.md#the-media-user-token));

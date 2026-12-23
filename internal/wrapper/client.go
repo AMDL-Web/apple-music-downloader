@@ -184,6 +184,9 @@ type Client struct {
 	remoteCaps         amwrapper.Capabilities
 	remoteCapsKnown    bool
 	remoteLastSeq      uint64
+	remoteLastStatus   amwrapper.Status
+	remoteHasStatus    bool
+	remoteLastErr      error
 	remoteStatusSeq    atomic.Uint64
 	remoteProbeAt      time.Time
 	oldRemotes         []*amwrapper.Client
@@ -637,6 +640,9 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 	c.remoteCaps = amwrapper.Capabilities{}
 	c.remoteCapsKnown = false
 	c.remoteLastSeq = 0
+	c.remoteLastStatus = amwrapper.Status{}
+	c.remoteHasStatus = false
+	c.remoteLastErr = nil
 	c.remoteProbeAt = time.Time{}
 	c.remoteMu.Unlock()
 	if oldCancel != nil {
@@ -1179,11 +1185,20 @@ func (c *Client) ensureRemoteRegions(ctx context.Context) {
 	defer cancel()
 	seq := c.remoteStatusSeq.Add(1)
 	st, err := rc.Status(probeCtx)
-	c.recordRemoteStatus(seq, rc, st, err)
+	_, _, _ = c.recordRemoteStatus(seq, rc, st, err)
 }
 
 func (c *Client) ensureRemoteStatus(ctx context.Context) {
 	c.ensureRemoteRegions(ctx)
+}
+
+// PrepareRemoteStatus lazily warms remote decryption backend status once when
+// no local ready account exists and remote capabilities have not been probed.
+func (c *Client) PrepareRemoteStatus(ctx context.Context) {
+	if c == nil || c.HasReadyLocalAccount("") {
+		return
+	}
+	c.ensureRemoteStatus(ctx)
 }
 
 func (c *Client) remoteCovers(selector string) bool {
@@ -1361,13 +1376,14 @@ func (c *Client) remoteStatus(ctx context.Context, rc *amwrapper.Client, timeout
 	defer cancel()
 	seq := c.remoteStatusSeq.Add(1)
 	st, err := rc.Status(ctx)
-	if !c.recordRemoteStatus(seq, rc, st, err) {
+	effSt, effErr, ok := c.recordRemoteStatus(seq, rc, st, err)
+	if !ok {
 		return amwrapper.Status{}, ErrUnavailable
 	}
-	if b != nil && err == nil && st.Ready && len(st.Regions) > 0 {
-		b.remote, b.status = rc, st
+	if b != nil && effErr == nil && effSt.Ready && len(effSt.Regions) > 0 {
+		b.remote, b.status = rc, effSt
 	}
-	return st, err
+	return effSt, effErr
 }
 
 // Status reports authenticated accounts and covered storefronts across the
@@ -1487,30 +1503,77 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return out, nil
 }
 
+func isRemoteStatusUnsupported(err error) bool {
+	var replyErr *amwrapper.ReplyError
+	if !errors.As(err, &replyErr) {
+		return false
+	}
+	return replyErr.HTTPStatus == http.StatusNotFound ||
+		replyErr.HTTPStatus == http.StatusMethodNotAllowed ||
+		replyErr.HTTPStatus == http.StatusNotImplemented
+}
+
+func cloneWrapperStatus(st amwrapper.Status) amwrapper.Status {
+	out := st
+	if st.Regions != nil {
+		out.Regions = append([]string(nil), st.Regions...)
+	}
+	if st.Capabilities != nil {
+		c := st.Capabilities.Clone()
+		out.Capabilities = &c
+	}
+	if st.Instances != nil {
+		out.Instances = append([]amwrapper.Instance(nil), st.Instances...)
+	}
+	return out
+}
+
 // A status request outlives its configuration when the user changes
 // remotes. Neither its regions nor its error cooldown belong to the new one.
-func (c *Client) recordRemoteStatus(seq uint64, rc *amwrapper.Client, st amwrapper.Status, err error) bool {
+func (c *Client) recordRemoteStatus(seq uint64, rc *amwrapper.Client, st amwrapper.Status, err error) (amwrapper.Status, error, bool) {
 	c.remoteMu.Lock()
 	if c.remote != rc {
 		c.remoteMu.Unlock()
-		return false
+		return amwrapper.Status{}, nil, false
 	}
 	if seq < c.remoteLastSeq {
+		if c.remoteHasStatus {
+			eff := cloneWrapperStatus(c.remoteLastStatus)
+			c.remoteMu.Unlock()
+			return eff, nil, true
+		}
+		if c.remoteLastErr != nil {
+			effErr := c.remoteLastErr
+			c.remoteMu.Unlock()
+			return amwrapper.Status{}, effErr, true
+		}
 		c.remoteMu.Unlock()
-		return true
+		return cloneWrapperStatus(st), err, true
+	}
+	c.remoteProbeAt = time.Now()
+	if err != nil && !isRemoteStatusUnsupported(err) {
+		// Transient/canceled probe errors must neither wipe last confirmed
+		// coverage/capabilities nor advance remoteLastSeq past an in-flight
+		// definitive downgrade.
+		c.remoteMu.Unlock()
+		return amwrapper.Status{}, err, true
 	}
 	c.remoteLastSeq = seq
-	c.remoteProbeAt = time.Now()
-	if err != nil {
-		// Transient probe errors (for example, a /status timeout) must not wipe
-		// last confirmed storefront coverage and capabilities.
-		c.remoteMu.Unlock()
-		return true
-	}
 	prevReady := c.remoteReady
 	prevRegions := append([]string(nil), c.remoteRegions...)
 	prevCaps := c.effectiveRemoteCapsLocked()
-	if st.Ready {
+	if err != nil {
+		// Explicit 404/405/501 on /status signals a legacy backend without
+		// status/extended protocol support: fail closed on extended capabilities.
+		c.remoteReady = false
+		c.remoteRegions = nil
+		c.remoteRegionsKnown = false
+		c.remoteCaps = amwrapper.Capabilities{}
+		c.remoteCapsKnown = true
+		c.remoteLastStatus = amwrapper.Status{}
+		c.remoteHasStatus = false
+		c.remoteLastErr = err
+	} else if st.Ready {
 		c.remoteReady = true
 		c.remoteRegions = append([]string(nil), st.Regions...)
 		c.remoteRegionsKnown = true
@@ -1520,6 +1583,9 @@ func (c *Client) recordRemoteStatus(seq uint64, rc *amwrapper.Client, st amwrapp
 			c.remoteCaps = amwrapper.Capabilities{}
 		}
 		c.remoteCapsKnown = true
+		c.remoteLastStatus = cloneWrapperStatus(st)
+		c.remoteHasStatus = true
+		c.remoteLastErr = nil
 	} else {
 		// An unready status clears both active coverage and capabilities
 		// (fail-closed even if st.Capabilities is non-empty), while keeping
@@ -1529,6 +1595,9 @@ func (c *Client) recordRemoteStatus(seq uint64, rc *amwrapper.Client, st amwrapp
 		c.remoteRegionsKnown = false
 		c.remoteCaps = amwrapper.Capabilities{}
 		c.remoteCapsKnown = false
+		c.remoteLastStatus = cloneWrapperStatus(st)
+		c.remoteHasStatus = true
+		c.remoteLastErr = nil
 	}
 	nextCaps := c.effectiveRemoteCapsLocked()
 	changed := prevReady != c.remoteReady || !slices.Equal(prevRegions, c.remoteRegions) || !capabilitiesEqual(prevCaps, nextCaps)
@@ -1536,7 +1605,7 @@ func (c *Client) recordRemoteStatus(seq uint64, rc *amwrapper.Client, st amwrapp
 	if changed {
 		c.playbackChanged()
 	}
-	return true
+	return cloneWrapperStatus(st), err, true
 }
 
 func mergeRegions(primary, secondary []string) []string {

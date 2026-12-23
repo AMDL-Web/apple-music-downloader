@@ -284,7 +284,7 @@ func systemTestNetworkCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		value    string
 		valueSet bool
 	)
-	fs.Func("value", "candidate proxy URL, media CDN IP(s), or remote wrapper URL (omit to probe the saved config without exposing credentials; pass \"\" to test direct/system DNS)", func(s string) error {
+	fs.Func("value", "candidate proxy URL, media CDN IP(s), or remote decryption backend URL (omit to probe the saved config without exposing credentials; pass \"\" to test direct/system DNS)", func(s string) error {
 		value = s
 		valueSet = true
 		return nil

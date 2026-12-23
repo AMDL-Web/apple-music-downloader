@@ -49,6 +49,16 @@ type drmLicenseCapabilityProvider interface {
 	SupportsDRMLicense(keySystem string) bool
 }
 
+type remoteStatusPreparer interface {
+	PrepareRemoteStatus(ctx context.Context)
+}
+
+func prepareLiveRemoteStatus(ctx context.Context, live drm.LiveProvider) {
+	if prep, ok := live.(remoteStatusPreparer); ok && live != nil {
+		prep.PrepareRemoteStatus(ctx)
+	}
+}
+
 func liveSupportsFairPlayMV(live drm.LiveProvider) bool {
 	if live == nil {
 		return false
@@ -74,6 +84,7 @@ func (d *Downloader) fairPlayProviderFor(ctx context.Context) (fairPlayMVKeyProv
 	if live == nil {
 		return nil, false
 	}
+	prepareLiveRemoteStatus(ctx, live)
 	fp, ok := live.(fairPlayMVKeyProvider)
 	if !ok || !liveSupportsFairPlayMV(live) {
 		return nil, false
@@ -1503,6 +1514,7 @@ func (d *Downloader) activeDRMDevicesFor(ctx context.Context) ([]drm.LoadedDevic
 	if d == nil || d.drmStore == nil || live == nil {
 		return nil, drm.Capabilities{}
 	}
+	prepareLiveRemoteStatus(ctx, live)
 	return filterDRMDevicesForLive(d.drmStore.LoadEnabledDevices(), live)
 }
 

@@ -161,8 +161,31 @@ func (c *Client) SupportsClassic() bool {
 func (c *Client) ProbeAccount(ctx context.Context) (context.Context, string) {
 	accounts := c.orderedLocalAccounts()
 	if len(accounts) == 0 {
+		sel, regionOnly := selectorFromContext(ctx)
+		reqSF := ""
+		if sel != "" {
+			normSel := normalizeStorefront(sel)
+			if !ampapi.ValidStorefront(normSel) {
+				// Explicit non-storefront local account selector must never redirect to remote.
+				return ctx, ""
+			}
+			if !regionOnly {
+				// Account selector matching a valid storefront code still honors that storefront.
+				reqSF = normSel
+			} else {
+				reqSF = normSel
+			}
+		}
 		c.ensureRemoteStatus(ctx)
 		if _, caps, regions, ok := c.activeRemoteCaps(); ok && caps.WebPlayback && caps.SupportsLicense("") {
+			if reqSF != "" {
+				for _, r := range regions {
+					if normalizeStorefront(r) == reqSF {
+						return amwrapper.WithRegion(amcore.WithRegion(ctx, reqSF), reqSF), reqSF
+					}
+				}
+				return ctx, ""
+			}
 			for _, r := range regions {
 				if sf := normalizeStorefront(r); sf != "" && ampapi.ValidStorefront(sf) {
 					return amwrapper.WithRegion(amcore.WithRegion(ctx, sf), sf), sf

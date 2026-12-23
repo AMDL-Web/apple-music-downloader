@@ -192,7 +192,7 @@ func (s *Store) Import(ctx context.Context, fileName string, raw []byte, autoVer
 	meta := parsed.meta
 	s.mu.Unlock()
 
-	if autoVerify && live != nil && liveSupportsLicense(live, parsed.meta.Kind.KeySystem()) {
+	if autoVerify && live != nil && liveSupportsLicense(ctx, live, parsed.meta.Kind.KeySystem()) {
 		outcome := s.probeCredentialLive(ctx, live, parsed)
 		updated, aerr := s.applyOutcome(id, outcome)
 		if aerr != nil {

@@ -46,6 +46,7 @@ export function MusicVideoPanel({
   noLocalAccount = false,
   mvSupported = !noLocalAccount,
   drmPoolSupported = !noLocalAccount,
+  drmKindSupported = () => drmPoolSupported,
 }) {
   const drmDisabled = offline || !drmPoolSupported;
   const [snap, setSnap] = useState({
@@ -106,8 +107,11 @@ export function MusicVideoPanel({
 
   const creds = Array.isArray(snap.credentials) ? snap.credentials : [];
   const caps = snap.capabilities || { has_enabled: false, can_4k: false };
-  const hasKey = drmPoolSupported && Boolean(caps.has_enabled);
-  const can4K = drmPoolSupported && Boolean(caps.can_4k);
+  const activeCreds = drmPoolSupported
+    ? creds.filter((c) => c && c.enabled && c.status !== 'rejected' && drmKindSupported(c.kind))
+    : [];
+  const hasKey = drmPoolSupported && (creds.length > 0 ? activeCreds.length > 0 : Boolean(caps.has_enabled));
+  const can4K = drmPoolSupported && (creds.length > 0 ? activeCreds.some((c) => c.max_quality === '2160p') : Boolean(caps.can_4k));
   const maxCreds = snap.max_credentials || 10;
 
   const byId = new Map(creds.map((c) => [c.id, c]));

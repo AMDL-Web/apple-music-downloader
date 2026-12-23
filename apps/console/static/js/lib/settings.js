@@ -792,20 +792,27 @@ function isUsableLocalAccount(a) {
   );
 }
 
-function remoteHasLicense(caps) {
+function remoteSupportsDRMType(caps, kind) {
   if (!caps || !caps.license || !Array.isArray(caps.license_drm_types)) return false;
+  const k = String(kind || '').trim().toLowerCase();
+  const want = k === 'playready' || k === 'pr' ? 'pr' : k === 'widevine' || k === 'wv' ? 'wv' : '';
+  if (!want) return false;
   return caps.license_drm_types.some((t) => {
     const v = String(t || '').trim().toLowerCase();
-    return v === 'wv' || v === 'pr' || v === 'com.widevine.alpha' || v === 'com.microsoft.playready';
+    return v === want || (want === 'pr' && v === 'com.microsoft.playready') || (want === 'wv' && v === 'com.widevine.alpha');
   });
+}
+
+function remoteHasLicense(caps) {
+  return remoteSupportsDRMType(caps, 'widevine') || remoteSupportsDRMType(caps, 'playready');
 }
 
 /** True once wrapper/account state has loaded and no usable local Apple account is signed in. */
 export function localAccountMissing(st) {
-  const wrapper = st && st.wrapper && st.wrapper.data;
-  if (!wrapper) return false;
   const accounts = st && st.accounts && st.accounts.data && st.accounts.data.accounts;
   if (Array.isArray(accounts)) return !accounts.some(isUsableLocalAccount);
+  const wrapper = st && st.wrapper && st.wrapper.data;
+  if (!wrapper) return false;
   return !wrapper.logged_in || Boolean(wrapper.remote && wrapper.remote.active);
 }
 
@@ -814,6 +821,13 @@ export function remoteCapabilities(st) {
   const remote = st && st.wrapper && st.wrapper.data && st.wrapper.data.remote;
   if (!remote || !remote.active || !remote.ready || !remote.capabilities) return null;
   return remote.capabilities;
+}
+
+/** True when DRM license acquisition is supported for a specific credential kind ('playready' | 'widevine'). */
+export function supportsDRMKind(st, kind) {
+  if (!localAccountMissing(st)) return true;
+  const caps = remoteCapabilities(st);
+  return Boolean(caps && caps.web_playback && remoteSupportsDRMType(caps, kind));
 }
 
 /** True when AAC Classic is supported by a usable local account or active remote backend. */

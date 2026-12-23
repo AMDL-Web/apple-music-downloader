@@ -14,6 +14,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/config"
+	"amdl/internal/drm"
 )
 
 // fieldEdit is what Settings remembers about the fields between frames.
@@ -141,9 +142,6 @@ func (a *App) computeLocalAccountMissing() bool {
 		return false
 	}
 	sv := &a.Store.Server
-	if sv.Wrapper == nil {
-		return false
-	}
 	if sv.Accounts != nil {
 		for _, acct := range sv.Accounts {
 			if isUsableLocalAccount(acct) {
@@ -151,6 +149,9 @@ func (a *App) computeLocalAccountMissing() bool {
 			}
 		}
 		return true
+	}
+	if sv.Wrapper == nil {
+		return false
 	}
 	remoteActive := sv.Wrapper.Remote != nil && sv.Wrapper.Remote.Active
 	return !sv.Wrapper.LoggedIn || remoteActive
@@ -167,17 +168,62 @@ func (a *App) remoteCaps() *client.RemoteCapabilities {
 	return w.Remote.Capabilities
 }
 
-func remoteCapsSupportsLicense(caps *client.RemoteCapabilities) bool {
+func remoteCapsSupportsLicenseType(caps *client.RemoteCapabilities, kind drm.Kind) bool {
 	if caps == nil || !caps.License {
 		return false
 	}
+	want := ""
+	switch kind {
+	case drm.KindPlayReady:
+		want = "pr"
+	case drm.KindWidevine:
+		want = "wv"
+	default:
+		return false
+	}
 	for _, dt := range caps.LicenseDRMTypes {
-		switch strings.ToLower(strings.TrimSpace(dt)) {
-		case "wv", "pr", "com.widevine.alpha", "com.microsoft.playready":
+		v := strings.ToLower(strings.TrimSpace(dt))
+		if v == want || (want == "pr" && v == "com.microsoft.playready") || (want == "wv" && v == "com.widevine.alpha") {
 			return true
 		}
 	}
 	return false
+}
+
+func remoteCapsSupportsLicense(caps *client.RemoteCapabilities) bool {
+	return remoteCapsSupportsLicenseType(caps, drm.KindWidevine) || remoteCapsSupportsLicenseType(caps, drm.KindPlayReady)
+}
+
+func (a *App) drmKindSupported(kind drm.Kind) bool {
+	if !a.localAccountMissing() {
+		return true
+	}
+	caps := a.remoteCaps()
+	return caps != nil && caps.WebPlayback && remoteCapsSupportsLicenseType(caps, kind)
+}
+
+func (a *App) effectiveDRMCaps() (hasEnabled, can4K bool) {
+	if a.Store == nil || !a.drmPoolSupported() {
+		return false, false
+	}
+	if !a.localAccountMissing() {
+		return a.Store.DRM.Capabilities.HasEnabled, a.Store.DRM.Capabilities.Can4K
+	}
+	// Subscribe to server revisions so live license_drm_types changes update 4K eligibility.
+	_ = a.sig.revServer.Get()
+	if len(a.Store.DRM.Credentials) == 0 {
+		return a.Store.DRM.Capabilities.HasEnabled, a.Store.DRM.Capabilities.Can4K
+	}
+	for _, c := range a.Store.DRM.Credentials {
+		if !c.Enabled || c.Status == drm.StatusRejected || !a.drmKindSupported(c.Kind) {
+			continue
+		}
+		hasEnabled = true
+		if c.MaxQuality == drm.Quality2160p {
+			can4K = true
+		}
+	}
+	return hasEnabled, can4K
 }
 
 func (a *App) computeClassicSupported() bool {
@@ -863,7 +909,7 @@ func (a *App) selectField(f *configField, off func() bool) {
 			sel := ui.SelectBase(curSig)
 			trigger = settingsSelectRichOptions(f.key, f.Label(), width, curSig, sel, func() []settingsRichChoice {
 				_ = a.sig.revDRM.Get()
-				can4K := a.Store.DRM.Capabilities.Can4K
+				_, can4K := a.effectiveDRMCaps()
 				out := make([]settingsRichChoice, 0, len(f.options))
 				for _, o := range f.options {
 					v := valueText(o.value)

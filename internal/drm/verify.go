@@ -89,9 +89,16 @@ type licenseCapabilityProvider interface {
 	SupportsDRMLicense(keySystem string) bool
 }
 
-func liveSupportsLicense(live LiveProvider, keySystem string) bool {
+type remoteStatusPreparer interface {
+	PrepareRemoteStatus(ctx context.Context)
+}
+
+func liveSupportsLicense(ctx context.Context, live LiveProvider, keySystem string) bool {
 	if live == nil {
 		return false
+	}
+	if prep, ok := live.(remoteStatusPreparer); ok {
+		prep.PrepareRemoteStatus(ctx)
 	}
 	if capProv, ok := live.(licenseCapabilityProvider); ok {
 		return capProv.SupportsDRMLicense(keySystem)
@@ -99,10 +106,14 @@ func liveSupportsLicense(live LiveProvider, keySystem string) bool {
 	return live.HasReadyAccount()
 }
 
+func probeCredentialLiveNeedsNoOnline(ctx context.Context, live LiveProvider, keySystem string) bool {
+	return live == nil || !liveSupportsLicense(ctx, live, keySystem)
+}
+
 func (s *Store) probeCredentialLive(ctx context.Context, live ProbeProvider, parsed *parsedCredential) verifyOutcome {
 	meta := parsed.meta
 	local := verifyOutcome{status: StatusLocalOK, maxQ: meta.MaxQuality, detail: localOKDetail(meta.Kind)}
-	if live == nil || !liveSupportsLicense(live, meta.Kind.KeySystem()) {
+	if probeCredentialLiveNeedsNoOnline(ctx, live, meta.Kind.KeySystem()) {
 		return local
 	}
 	local.incomplete = true

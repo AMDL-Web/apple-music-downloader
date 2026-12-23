@@ -485,6 +485,7 @@ func rawHLSAudioOptions(master *hls.MasterPlaylist, aacOnly bool) []mvstream.Aud
 // initialization and media segments directly, on demand.
 func (d *Downloader) ResolveHLSVideo(ctx context.Context, req mvstream.Request, cfg config.DownloadConfig) (mvstream.Result, error) {
 	live := d.liveProvider(ctx)
+	prepareLiveRemoteStatus(ctx, live)
 	var caps drm.Capabilities
 	if d != nil && d.drmStore != nil && live != nil {
 		snap := d.drmStore.Snapshot()

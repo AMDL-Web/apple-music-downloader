@@ -17,6 +17,7 @@ import {
   supportsClassic,
   supportsMusicVideo,
   supportsDRMPool,
+  supportsDRMKind,
   LOCAL_ACCOUNT_REQUIRED,
   LOCAL_ACCOUNT_ONLY,
 } from '../lib/settings.js';
@@ -421,6 +422,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
           noLocalAccount=${missingLocal}
           mvSupported=${mvSupported}
           drmPoolSupported=${drmPoolSupported}
+          drmKindSupported=${(kind) => supportsDRMKind(st, kind)}
         />`;
     case 'quality': {
       const flacTool = findTool(st.upgrades && st.upgrades.data, TOOL_FLAC);

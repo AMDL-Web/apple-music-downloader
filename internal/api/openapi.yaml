@@ -7021,25 +7021,25 @@ components:
             enabled:
               type: boolean
               description: >-
-                Whether the configured remote wrapper is active (default true).
+                Whether the configured remote decryption backend is active (default true).
                 Turn off to pause remote decryption while keeping wrapper.address
                 and wrapper.token saved.
             address:
               type: string
               description: >-
-                Optional decrypt-only remote wrapper base URL (http:// or https://).
+                Optional remote decryption backend base URL (http:// or https://).
                 Local Apple IDs serve their own storefronts first; uncovered storefronts
-                route directly to the remote wrapper. Embedded userinfo such as
+                route directly to the remote decryption backend. Embedded userinfo such as
                 https://<key>@wrapper.example.com is extracted into wrapper.token on save.
             token:
               type: string
               description: >-
-                Optional Bearer API key sent on remote wrapper requests.
+                Optional Bearer API key sent on remote decryption backend requests.
             timeout_seconds:
               type: integer
               minimum: 0
               maximum: 600
-              description: Per-request timeout in seconds for remote wrapper HTTP calls (0 defaults to 30).
+              description: Per-request timeout in seconds for remote decryption backend HTTP calls (0 defaults to 30).
         catalog:
           type: object
           properties:

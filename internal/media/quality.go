@@ -449,6 +449,9 @@ func (d *Downloader) queryMusicVideoOptions(ctx context.Context, storefront stri
 		hlsByTier map[string]*hlsMVTierProbe
 		hlsErr    error
 	)
+	if !d.cfg.Simulate.Enabled && d.drmLive != nil {
+		prepareLiveRemoteStatus(ctx, d.drmLive)
+	}
 	if !d.cfg.Simulate.Enabled && d.drmLive != nil && d.drmLive.HasReadyAccount() {
 		master, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (*hls.MasterPlaylist, error) {
 			md, merr := d.loadMVMaster(amcore.WithRegion(ctx, storefront), song.ID, nil)
