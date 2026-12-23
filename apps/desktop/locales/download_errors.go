@@ -235,36 +235,36 @@ func DownloadErrAccessDenied(status int) string {
 
 func DownloadErrRemoteWrapperBusy() string {
 	return pickLang(
-		"Remote wrapper decryption slots are busy (timed out)",
-		"远程 Wrapper 解密并发已满，等待超时",
-		"遠端 Wrapper 解密並行已滿，等待逾時",
-		"リモート Wrapper の復号スロットが混雑してタイムアウトしました",
+		"Remote decryption backend slots are busy (timed out)",
+		"远程解密后端并发已满，等待超时",
+		"遠端解密後端並行已滿，等待逾時",
+		"リモート復号バックエンドのスロットが混雑してタイムアウトしました",
 	)
 }
 
 func DownloadErrRemoteWrapperHTTP(status int) string {
 	if status > 0 {
 		return fmt.Sprintf(pickLang(
-			"Remote wrapper returned an error (HTTP %d)",
-			"远程 Wrapper 返回异常（HTTP %d）",
-			"遠端 Wrapper 回傳異常（HTTP %d）",
-			"リモート Wrapper がエラーを返しました（HTTP %d）",
+			"Remote decryption backend returned an error (HTTP %d)",
+			"远程解密后端返回异常（HTTP %d）",
+			"遠端解密後端回傳異常（HTTP %d）",
+			"リモート復号バックエンドがエラーを返しました（HTTP %d）",
 		), status)
 	}
 	return pickLang(
-		"Remote wrapper returned an unexpected response",
-		"远程 Wrapper 返回了异常响应",
-		"遠端 Wrapper 回傳了異常回應",
-		"リモート Wrapper から予期しない応答が返されました",
+		"Remote decryption backend returned an unexpected response",
+		"远程解密后端返回了异常响应",
+		"遠端解密後端回傳了異常回應",
+		"リモート復号バックエンドから予期しない応答が返されました",
 	)
 }
 
 func DownloadErrRemoteWrapperUnreachable() string {
 	return pickLang(
-		"Could not reach remote wrapper — check its address and network",
-		"连接远程 Wrapper 超时或失败，请检查地址与网络",
-		"連線遠端 Wrapper 逾時或失敗，請檢查位址與網路",
-		"リモート Wrapper に接続できませんでした。アドレスとネットワークを確認してください",
+		"Could not reach remote decryption backend — check its address and network",
+		"连接远程解密后端超时或失败，请检查地址与网络",
+		"連線遠端解密後端逾時或失敗，請檢查位址與網路",
+		"リモート復号バックエンドに接続できませんでした。アドレスとネットワークを確認してください",
 	)
 }
 

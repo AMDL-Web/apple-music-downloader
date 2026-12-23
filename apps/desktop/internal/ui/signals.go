@@ -114,6 +114,9 @@ type appSignals struct {
 	revLibrary     *ui.Signal[uint64]
 	revServer      *ui.Signal[uint64]
 	noLocalAccount *ui.Signal[bool]
+	classicCapable *ui.Signal[bool]
+	mvCapable      *ui.Signal[bool]
+	drmPoolCapable *ui.Signal[bool]
 	setupBlocks    *ui.Signal[bool]
 	revConfig      *ui.Signal[uint64]
 	revLogin       *ui.Signal[uint64]
@@ -248,6 +251,9 @@ func (a *App) ensureSignals() {
 	a.sig.revLibrary = ui.NewSignal(uint64(1))
 	a.sig.revServer = ui.NewSignal(uint64(1))
 	a.sig.noLocalAccount = ui.NewSignal(a.computeLocalAccountMissing())
+	a.sig.classicCapable = ui.NewSignal(a.computeClassicSupported())
+	a.sig.mvCapable = ui.NewSignal(a.computeMVSupported())
+	a.sig.drmPoolCapable = ui.NewSignal(a.computeDRMPoolSupported())
 	a.sig.setupBlocks = ui.NewSignal(a.SetupBlocksNavigation())
 	a.sig.revConfig = ui.NewSignal(uint64(1))
 	a.sig.revLogin = ui.NewSignal(uint64(1))
@@ -672,6 +678,9 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		if mask&store.DirtyServer != 0 {
 			bumpSignal(a.sig.revServer)
 			a.sig.noLocalAccount.Set(a.computeLocalAccountMissing())
+			a.sig.classicCapable.Set(a.computeClassicSupported())
+			a.sig.mvCapable.Set(a.computeMVSupported())
+			a.sig.drmPoolCapable.Set(a.computeDRMPoolSupported())
 			a.sig.setupBlocks.Set(a.SetupBlocksNavigation())
 		}
 		if mask&store.DirtyConfig != 0 {

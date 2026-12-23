@@ -403,7 +403,7 @@ function friendlyDownloadError(text) {
   if (lower.includes('returned no lyrics') || lower.includes('no synchronised lyrics') || lower.includes('lyrics: empty document')) {
     return 'No lyrics available on Apple Music for this track';
   }
-  if (lower.includes('no playback slot became free')) return 'Remote wrapper decryption slots are busy (timed out)';
+  if (lower.includes('no playback slot became free')) return 'Remote decryption backend slots are busy (timed out)';
   if (lower.includes('too many requests') || lower.includes('rate limiter cannot admit')) return 'Rate limited by Apple Music (429) — retrying shortly';
   if (lower.includes('transfer stalled') || lower.includes('stalled: no data for') || lower.includes('stalled (no bytes for')) {
     return 'Download stalled (no data received)';

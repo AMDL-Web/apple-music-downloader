@@ -171,13 +171,13 @@ func TestFriendlyDownloadErrorCoversAllErrorCategories(t *testing.T) {
 		{
 			name:   "remote wrapper playback slot busy",
 			raw:    "remote wrapper /m3u8: no playback slot became free within 30s",
-			want:   []string{"Remote wrapper", "busy"},
+			want:   []string{"Remote decryption backend", "busy"},
 			forbid: []string{"/m3u8"},
 		},
 		{
 			name:   "remote wrapper HTTP 502",
 			raw:    "remote wrapper /key: HTTP 502: bad gateway",
-			want:   []string{"Remote wrapper", "502"},
+			want:   []string{"Remote decryption backend", "502"},
 			forbid: []string{"/key"},
 		},
 		{

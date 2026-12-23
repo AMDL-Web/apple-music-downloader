@@ -8,7 +8,18 @@ import { html, useEffect, useRef, useState } from '../ui/preact.js';
 import { probeStorage, putConfig } from '../api.js';
 import { invalidateStatus } from '../ui/system-status.js';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../lib/lyrics-settings.js';
-import { FIELD_GROUP_LABELS, sectionFields, fieldDisabled, fieldByKey, localAccountMissing, LOCAL_ACCOUNT_REQUIRED, LOCAL_ACCOUNT_ONLY } from '../lib/settings.js';
+import {
+  FIELD_GROUP_LABELS,
+  sectionFields,
+  fieldDisabled,
+  fieldByKey,
+  localAccountMissing,
+  supportsClassic,
+  supportsMusicVideo,
+  supportsDRMPool,
+  LOCAL_ACCOUNT_REQUIRED,
+  LOCAL_ACCOUNT_ONLY,
+} from '../lib/settings.js';
 import { crossFieldWarningAction } from '../lib/settings-draft.js';
 import { SETTINGS_GROUPS } from '../lib/settings-sections.js';
 import { bytes, absTime } from '../lib/format.js';
@@ -46,7 +57,7 @@ export const groupDomId = (id) => `settings-group-${id}`;
  * errors, warnings, setValue, revert, showKeys. `after` maps a key to a
  * line under its row.
  */
-function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = false }) {
+function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = false, classicSupported = !noLocalAccount, mvSupported = !noLocalAccount }) {
   if (fields.length === 0) return null;
   return html`<div class=${`field-list ${layout}`}>
     ${fields.map((f) => {
@@ -61,7 +72,7 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
         field = { ...f, help: mediaCDNHelp(form.mediaCDNStatus) };
       } else if (noLocalAccount && f.key === 'download.radio_duration_seconds') {
         field = { ...f, help: LOCAL_ACCOUNT_REQUIRED };
-      } else if (noLocalAccount && f.key === 'download.quality_priority' && Array.isArray(f.options)) {
+      } else if (!classicSupported && f.key === 'download.quality_priority' && Array.isArray(f.options)) {
         field = {
           ...f,
           options: f.options.map((o) =>
@@ -82,7 +93,7 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
         onDismissWarning=${canDismissWarn ? form.dismissFlacPngWarning : null}
         showKeys=${form.showKeys}
         lockedBy=${lockedBy}
-        disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount }) || Boolean(lockedBy)}
+        disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount, classicSupported, mvSupported }) || Boolean(lockedBy)}
         after=${after[f.key]}
         onChange=${(v) => form.setValue(f.key, v)}
         onRevert=${() => form.revert(f.key)}
@@ -353,6 +364,9 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
   // Until the configuration answers, each list of rows holds a skeleton line
   // per field; a failed read says so once, in place of the first list.
   const missingLocal = localAccountMissing(st);
+  const classicSupported = supportsClassic(st);
+  const mvSupported = supportsMusicVideo(st);
+  const drmPoolSupported = supportsDRMPool(st);
   let told = false;
   const fieldRows = (list, after, layout) => {
     if (failed) {
@@ -361,7 +375,15 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
       return failed;
     }
     if (!cfg.loaded) return list.length ? html`<${SkeletonRows} n=${Math.min(list.length, 6)} kind="line" />` : null;
-    return html`<${FieldRows} fields=${list} form=${form} after=${after} layout=${layout} noLocalAccount=${missingLocal} />`;
+    return html`<${FieldRows}
+      fields=${list}
+      form=${form}
+      after=${after}
+      layout=${layout}
+      noLocalAccount=${missingLocal}
+      classicSupported=${classicSupported}
+      mvSupported=${mvSupported}
+    />`;
   };
 
   const members = (group) => fields.filter((f) => f.group === group);
@@ -389,8 +411,17 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
     case 'rules':
       return html`<${RulesPanel} rulesData=${st.rules && st.rules.data} offline=${offline} />`;
     case 'music_video':
-      return html`<${LocalAccountSectionNotice} show=${missingLocal} onSignIn=${() => app.navigate('#/settings/account')} />
-        <${MusicVideoPanel} fields=${fields} cfg=${cfg} form=${form} failed=${failed} offline=${offline} noLocalAccount=${missingLocal} />`;
+      return html`<${LocalAccountSectionNotice} show=${!mvSupported} onSignIn=${() => app.navigate('#/settings/account')} />
+        <${MusicVideoPanel}
+          fields=${fields}
+          cfg=${cfg}
+          form=${form}
+          failed=${failed}
+          offline=${offline}
+          noLocalAccount=${missingLocal}
+          mvSupported=${mvSupported}
+          drmPoolSupported=${drmPoolSupported}
+        />`;
     case 'quality': {
       const flacTool = findTool(st.upgrades && st.upgrades.data, TOOL_FLAC);
       const showPrompt =

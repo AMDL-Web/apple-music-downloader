@@ -124,9 +124,18 @@ func strs(v any) []string {
 	return out
 }
 
+func isUsableLocalAccount(a client.Account) bool {
+	if a.State == client.AccountMissing || a.Locked || a.NeedsLogin || a.DeviceLimitReached {
+		return false
+	}
+	if a.State == client.AccountActive && !a.Enabled {
+		return false
+	}
+	return true
+}
+
 // computeLocalAccountMissing reports whether the backend has answered
-// wrapper/account state and currently has no signed-in local Apple account
-// (signed out or using a decrypt-only remote wrapper).
+// wrapper/account state and currently has no usable local Apple account.
 func (a *App) computeLocalAccountMissing() bool {
 	if a.Store == nil {
 		return false
@@ -135,14 +144,67 @@ func (a *App) computeLocalAccountMissing() bool {
 	if sv.Wrapper == nil {
 		return false
 	}
-	if len(sv.Accounts) > 0 {
-		return false
-	}
 	if sv.Accounts != nil {
+		for _, acct := range sv.Accounts {
+			if isUsableLocalAccount(acct) {
+				return false
+			}
+		}
 		return true
 	}
 	remoteActive := sv.Wrapper.Remote != nil && sv.Wrapper.Remote.Active
 	return !sv.Wrapper.LoggedIn || remoteActive
+}
+
+func (a *App) remoteCaps() *client.RemoteCapabilities {
+	if a.Store == nil {
+		return nil
+	}
+	w := a.Store.Server.Wrapper
+	if w == nil || w.Remote == nil || !w.Remote.Active || !w.Remote.Ready || w.Remote.Capabilities == nil {
+		return nil
+	}
+	return w.Remote.Capabilities
+}
+
+func remoteCapsSupportsLicense(caps *client.RemoteCapabilities) bool {
+	if caps == nil || !caps.License {
+		return false
+	}
+	for _, dt := range caps.LicenseDRMTypes {
+		switch strings.ToLower(strings.TrimSpace(dt)) {
+		case "wv", "pr", "com.widevine.alpha", "com.microsoft.playready":
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) computeClassicSupported() bool {
+	if !a.computeLocalAccountMissing() {
+		return true
+	}
+	caps := a.remoteCaps()
+	return caps != nil && caps.Classic
+}
+
+func (a *App) computeMVSupported() bool {
+	if !a.computeLocalAccountMissing() {
+		return true
+	}
+	caps := a.remoteCaps()
+	if caps == nil {
+		return false
+	}
+	return caps.Classic || (caps.WebPlayback && (caps.MVFairPlayKey || remoteCapsSupportsLicense(caps)))
+}
+
+func (a *App) computeDRMPoolSupported() bool {
+	if !a.computeLocalAccountMissing() {
+		return true
+	}
+	caps := a.remoteCaps()
+	return caps != nil && caps.WebPlayback && remoteCapsSupportsLicense(caps)
 }
 
 // localAccountMissing subscribes to the root-owned noLocalAccount signal so
@@ -153,6 +215,27 @@ func (a *App) localAccountMissing() bool {
 	return a.sig.noLocalAccount.Get()
 }
 
+func (a *App) classicSupported() bool {
+	a.ensureSignals()
+	return a.sig.classicCapable.Get()
+}
+
+func (a *App) classicMissing() bool { return !a.classicSupported() }
+
+func (a *App) mvSupported() bool {
+	a.ensureSignals()
+	return a.sig.mvCapable.Get()
+}
+
+func (a *App) mvMissing() bool { return !a.mvSupported() }
+
+func (a *App) drmPoolSupported() bool {
+	a.ensureSignals()
+	return a.sig.drmPoolCapable.Get()
+}
+
+func (a *App) drmPoolMissing() bool { return !a.drmPoolSupported() }
+
 // fieldOff reports when a prerequisite is missing. A dependent group hides
 // its children together, while standalone controls stay visible and dim.
 func (a *App) fieldOff(f *configField) bool {
@@ -160,10 +243,13 @@ func (a *App) fieldOff(f *configField) bool {
 		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
 	}
-	if f.section == "library_sync" || f.section == "music_video" || f.key == "download.radio_duration_seconds" {
+	if f.section == "library_sync" || f.key == "download.radio_duration_seconds" {
 		if a.localAccountMissing() {
 			return true
 		}
+	}
+	if f.section == "music_video" && !a.mvSupported() {
+		return true
 	}
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth", "download.lossless_format":

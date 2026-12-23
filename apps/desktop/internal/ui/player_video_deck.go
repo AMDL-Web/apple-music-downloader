@@ -962,7 +962,7 @@ func (a *App) videoPreviewReason() string {
 			return r
 		}
 	}
-	if a.localAccountMissing() {
+	if !a.mvSupported() {
 		return "account"
 	}
 	return "unavailable"

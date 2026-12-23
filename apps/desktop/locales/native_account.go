@@ -341,15 +341,15 @@ func SetupStartAccountHint() string {
 }
 
 func FieldGroupRemoteWrapper() string {
-	return pickLang("Remote decryption", "远程解密", "遠端解密", "リモート復号")
+	return pickLang("Remote decryption backend", "远程解密后端", "遠端解密後端", "リモート復号バックエンド")
 }
 
 func FieldWrapperEnabledLabel() string {
-	return pickLang("Use remote wrapper", "启用远程 Wrapper", "啟用遠端 Wrapper", "リモート Wrapper を有効にする")
+	return pickLang("Use remote decryption backend", "启用远程解密后端", "啟用遠端解密後端", "リモート復号バックエンドを有効にする")
 }
 
 func FieldWrapperAddressLabel() string {
-	return pickLang("Remote wrapper URL", "远程 Wrapper 地址", "遠端 Wrapper 位址", "リモート Wrapper URL")
+	return pickLang("Remote decryption backend URL", "远程解密后端地址", "遠端解密後端位址", "リモート復号バックエンド URL")
 }
 
 func FieldRemoteWrapperTokenLabel() string {
@@ -392,10 +392,10 @@ func RemoteWrapperNodes(total, degraded int) string {
 
 func SetupUseRemoteWrapperLink() string {
 	return pickLang(
-		"Add decrypt-only remote wrapper",
-		"添加仅解密远程 Wrapper",
-		"新增僅解密遠端 Wrapper",
-		"復号専用リモート Wrapper を追加",
+		"Add remote decryption backend",
+		"添加远程解密后端",
+		"新增遠端解密後端",
+		"リモート復号バックエンドを追加",
 	)
 }
 
@@ -418,15 +418,15 @@ func SetupSignInOwnAppleIDLink() string {
 }
 
 func SetupRemoteWrapperTitle() string {
-	return pickLang("Connect Remote Wrapper", "连接远程 Wrapper", "連線至遠端 Wrapper", "リモート Wrapper に接続")
+	return pickLang("Connect Remote Decryption Backend", "连接远程解密后端", "連線至遠端解密後端", "リモート復号バックエンドに接続")
 }
 
 func SetupRemoteWrapperSubtitle() string {
 	return pickLang(
-		"Use a remote wrapper for decryption without signing in.",
-		"使用远程 Wrapper 作为解密后端，无需本机登录。",
-		"使用遠端 Wrapper 作為解密後端，無需本機登入。",
-		"本機サインイン不要でリモート Wrapper を復号に使用します。",
+		"Use a remote decryption backend without signing in.",
+		"使用远程解密后端，无需本机登录。",
+		"使用遠端解密後端，無需本機登入。",
+		"本機サインイン不要でリモート復号バックエンドを使用します。",
 	)
 }
 
@@ -581,11 +581,20 @@ func StatusNoAppleIDSignedIn() string {
 
 func StatusRemoteWrapperUnreachable(reason string) string {
 	return fmt.Sprintf(pickLang(
-		"Remote wrapper unreachable: %s",
-		"远程 Wrapper 不可用：%s",
-		"遠端 Wrapper 無法連線：%s",
-		"リモート Wrapper に接続できません: %s",
+		"Remote decryption backend unreachable: %s",
+		"远程解密后端不可用：%s",
+		"遠端解密後端無法連線：%s",
+		"リモート復号バックエンドに接続できません: %s",
 	), reason)
+}
+
+func DrmPoolNeedsLicenseBackend() string {
+	return pickLang(
+		"External DRM keys require a local account or a license-capable remote backend.",
+		"导入外部 DRM 密钥需要本机账号或支持 DRM 许可证的远程解密后端。",
+		"匯入外部 DRM 金鑰需要本機帳號或支援 DRM 授權的遠端解密後端。",
+		"外部 DRM 鍵にはローカルアカウントまたはライセンス対応の遠隔復号バックエンドが必要です。",
+	)
 }
 
 func UpgradeGuideSubtitle() string {

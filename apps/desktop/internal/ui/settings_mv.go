@@ -78,7 +78,7 @@ func (a *App) musicVideoSettings() {
 			})
 			return
 		}
-		a.localAccountSectionNotice("mv-local-account-notice")
+		a.sectionAccountNotice("mv-local-account-notice", a.mvMissing)
 		a.mvQualityGroup()
 		a.set.opening.afterGroup("music_video", func() {
 			a.mvSubtitlesGroup()
@@ -153,7 +153,7 @@ func (a *App) mvFilePathGroup() {
 func (a *App) mvEffectiveQuality() string {
 	raw := strings.ToLower(strings.TrimSpace(valueText(a.configVal("download.music_video_quality"))))
 	if raw == "" || raw == "best" || raw == "4k" || raw == "2160p" {
-		if a.Store.DRM.Capabilities.Can4K {
+		if a.drmPoolSupported() && a.Store.DRM.Capabilities.Can4K {
 			return "2160p"
 		}
 		return "1080p"
@@ -175,7 +175,7 @@ func (a *App) mvQualityHelp() (string, bool) {
 	_ = a.sig.revConfig.Get()
 	_ = a.sig.revDRM.Get()
 	caps := a.Store.DRM.Capabilities
-	if !caps.HasEnabled {
+	if !a.drmPoolSupported() || !caps.HasEnabled {
 		return locales.FieldMVQualityHelpNoKey(), false
 	}
 	if !caps.Can4K {
@@ -314,6 +314,12 @@ func (a *App) drmKeyPoolGroup() {
 		})
 
 		settingsGroupCard("fields-drm-pool").Style(s.Padding(12, padCard, 14, padCard), s.Gap(10)).Children(func() {
+			ui.Show(func() bool { return a.mvSupported() && !a.drmPoolSupported() }, func() {
+				ui.Text(locales.DrmPoolNeedsLicenseBackend()).TooltipTruncated().Style(
+					s.FontSize(11.5), s.TextColor(adaptiveInk.Muted),
+					s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0),
+				)
+			})
 			ui.DynamicOn(func() bool {
 				_ = a.sig.revDRM.Get()
 				return len(a.Store.DRM.Credentials) > 0
@@ -354,7 +360,7 @@ func (a *App) drmPoolHeaderRow() {
 		importing bool
 		verifying bool
 		canPick   bool
-		noLocal   bool
+		locked    bool
 	}
 	ui.DynamicOn(func() headKey {
 		_ = a.sig.revDRM.Get()
@@ -368,7 +374,7 @@ func (a *App) drmPoolHeaderRow() {
 			importing: a.Store.DRM.Importing,
 			verifying: a.Store.DRM.VerifyingAll,
 			canPick:   a.PickDRMFile != nil,
-			noLocal:   a.localAccountMissing(),
+			locked:    !a.drmPoolSupported(),
 		}
 	}, func(hk headKey) {
 		importLbl := locales.DrmPoolImport()
@@ -377,8 +383,8 @@ func (a *App) drmPoolHeaderRow() {
 		} else if hk.count >= hk.maxCount {
 			importLbl = locales.DrmPoolLimitReached()
 		}
-		importOff := hk.importing || hk.count >= hk.maxCount || !hk.canPick || hk.noLocal
-		verifyOff := hk.verifying || hk.noLocal
+		importOff := hk.importing || hk.count >= hk.maxCount || !hk.canPick || hk.locked
+		verifyOff := hk.verifying || hk.locked
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			buttonRooms(buttonPlain, importLbl, icPlus, importOff,
 				locales.DrmPoolImport(), locales.DrmPoolImporting(), locales.DrmPoolLimitReached(),
@@ -392,7 +398,7 @@ func (a *App) drmPoolHeaderRow() {
 				ui.Text(locales.DrmPoolOrderHint()).TooltipTruncated().Style(
 					s.FontSize(12), s.TextColor(adaptiveInk.Muted),
 					s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
-					settingsLabelOpacity(a.localAccountMissing),
+					settingsLabelOpacity(a.drmPoolMissing),
 				)
 				verLbl := locales.DrmPoolVerifyAll()
 				if hk.verifying {
@@ -415,10 +421,10 @@ func (a *App) drmPoolEmptyRow() {
 	type emptyKey struct {
 		importing bool
 		canPick   bool
-		noLocal   bool
+		locked    bool
 	}
 	ui.Row().Key("drm-pool-empty").Style(s.Gap(12), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2), settingsLabelOpacity(a.localAccountMissing)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2), settingsLabelOpacity(a.drmPoolMissing)).Children(func() {
 			ui.Text(locales.DrmPoolEmptyTitle()).Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true))
 			ui.Text(locales.DrmPoolEmptyHelp()).TooltipTruncated().Style(
 				s.FontSize(12), s.TextColor(adaptiveInk.Muted), s.SingleLine(true), s.Ellipsis("…"),
@@ -429,14 +435,14 @@ func (a *App) drmPoolEmptyRow() {
 			return emptyKey{
 				importing: a.Store.DRM.Importing,
 				canPick:   a.PickDRMFile != nil,
-				noLocal:   a.localAccountMissing(),
+				locked:    !a.drmPoolSupported(),
 			}
 		}, func(ek emptyKey) {
 			lbl := locales.DrmPoolImport()
 			if ek.importing {
 				lbl = locales.DrmPoolImporting()
 			}
-			off := ek.importing || !ek.canPick || ek.noLocal
+			off := ek.importing || !ek.canPick || ek.locked
 			buttonRooms(buttonPlain, lbl, icPlus, off,
 				locales.DrmPoolImport(), locales.DrmPoolImporting(),
 			).Key("drm-import-empty-btn").Style(s.Height(30), s.NoShrink(true)).OnClick(func() {
@@ -489,7 +495,7 @@ func (a *App) drmOrderField() {
 		metrics:      drmOrderMetrics,
 		min:          0,
 		state:        &a.set.drmOrder,
-		locked:       a.localAccountMissing,
+		locked:       a.drmPoolMissing,
 		watch: func() {
 			_ = a.sig.revDRM.Get()
 			_ = a.sig.revDRMDrag.Get()
@@ -514,7 +520,7 @@ func (a *App) drmOrderField() {
 		},
 		rowLabel: func(id string) string { return credOf(id).Name },
 		rowOpacity: func(string, func() (bool, int, []string, []string)) float32 {
-			if a.localAccountMissing() {
+			if !a.drmPoolSupported() {
 				return 0.6
 			}
 			return 1
@@ -561,7 +567,7 @@ func (a *App) drmOrderField() {
 			})
 		},
 		beforeToggle: func(id string) {
-			verOff := func() bool { return a.isDRMVerifying(id) || a.localAccountMissing() }
+			verOff := func() bool { return a.isDRMVerifying(id) || !a.drmPoolSupported() }
 			verLbl := func() string { return locales.DrmActionVerify(credOf(id).Name) }
 			verBtn := ui.ButtonBase().Key("drm-verify-"+id).Label(verLbl).Tooltip(verLbl).Disabled(verOff).DimDisabled(false).Style(
 				s.Width(22), s.Height(22), s.Radius(radiusInner),
@@ -590,7 +596,7 @@ func (a *App) drmOrderField() {
 			})
 		},
 		afterToggle: func(id string) {
-			delOff := a.localAccountMissing
+			delOff := a.drmPoolMissing
 			delLbl := func() string { return locales.DrmActionRemove(credOf(id).Name) }
 			del := ui.ButtonBase().Key("drm-remove-"+id).Label(delLbl).Tooltip(delLbl).Disabled(delOff).DimDisabled(false).Style(
 				s.Width(22), s.Height(22), s.Radius(radiusInner),

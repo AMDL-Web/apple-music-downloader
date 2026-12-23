@@ -88,7 +88,7 @@ export function wrapperErrorText(err, step = 'login') {
     case 'account_not_found':
       return { message: 'This account is not signed in.', detail: '' };
     case 'wrapper_unauthorized':
-      return { message: 'The remote wrapper rejected the configured access token.', detail: raw };
+      return { message: 'The remote decryption backend rejected the configured access token.', detail: raw };
     case 'upstream_timeout':
       return { message: 'Apple Music did not answer in time. Try again.', detail: raw };
     case 'upstream_error':
