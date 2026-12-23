@@ -81,7 +81,7 @@ func (a *App) recognizeScreen() {
 			if a.isPhone() {
 				return style.Of(style.Width(style.Fill), style.Padding(8, 16, 28, 16), style.Gap(20))
 			}
-			return style.Of(style.Width(style.Fill), style.MaxWidth(760), style.Padding(12, 20, 32, 20), style.Gap(24))
+			return style.Of(style.Width(style.Fill), style.Padding(12, 18, 32, 18), style.Gap(24))
 		})).Children(func() {
 			ui.DynamicOn(func() uint64 {
 				_ = a.sig.revConn.Get()
@@ -411,7 +411,7 @@ func (a *App) recognizeMatchView(r *store.RecognizeState) {
 func (a *App) recognizeEditionRow(key string, h client.SearchHit) {
 	row := ui.Row().Key(key).Style(
 		style.Width(style.Fill),
-		style.Padding(8, 6),
+		style.Padding(8, 0),
 		style.Gap(12),
 		style.Align(style.Center),
 		style.BorderWidth(0, 0, 1, 0),
@@ -472,7 +472,8 @@ func (a *App) recognizeHistorySection(r *store.RecognizeState) {
 			}
 			btn := ui.ButtonBase().Key(fmt.Sprintf("rec-hist-%d", i)).Style(
 				style.Width(style.Fill),
-				style.Padding(8, 6),
+				style.Padding(8, 8),
+				style.Margin(0, -8),
 				style.Gap(12),
 				style.Align(style.Center),
 				style.Justify(style.Start),
