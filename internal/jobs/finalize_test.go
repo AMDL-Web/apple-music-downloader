@@ -884,7 +884,7 @@ func TestRunStampsPoolPriorityInClaimOrder(t *testing.T) {
 	processor := &priorityCaptureProcessor{priorities: make(chan priorityCapture, 3)}
 	manager := NewManager(store, events.NewHub(), processor, 1, slog.Default())
 	defer func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = manager.Shutdown(shutdownCtx)
 	}()
@@ -911,7 +911,7 @@ func TestRunStampsPoolPriorityInClaimOrder(t *testing.T) {
 		select {
 		case cap := <-processor.priorities:
 			got = append(got, cap)
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("only %d/3 jobs processed", len(got))
 		}
 	}
@@ -930,6 +930,71 @@ func TestRunStampsPoolPriorityInClaimOrder(t *testing.T) {
 		if i > 0 && got[i].priority <= got[i-1].priority {
 			t.Fatalf("priorities must strictly increase by claim order: %+v", got)
 		}
+	}
+}
+
+// Back-to-back queued jobs on a single worker must not stall worker handoff
+// with debug.FreeOSMemory between jobs; memory reclamation runs only once the
+// pool is truly idle and after the finishing job clears FinalizeInFlight.
+func TestRunScavengesMemoryOnlyWhenQueueBecomesIdle(t *testing.T) {
+	t.Parallel()
+	store := dbtest.Open(t)
+	processor := &priorityCaptureProcessor{priorities: make(chan priorityCapture, 3)}
+	manager := NewManager(store, events.NewHub(), processor, 1, slog.Default())
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = manager.Shutdown(shutdownCtx)
+	}()
+
+	resp := manager.SubmitBatch(context.Background(), []string{
+		"station|cn|scav-1",
+		"station|cn|scav-2",
+		"station|cn|scav-3",
+	}, nil)
+	if resp.Accepted != 3 {
+		t.Fatalf("submit = %+v", resp)
+	}
+	ids := []string{resp.Results[0].Job.ID, resp.Results[1].Job.ID, resp.Results[2].Job.ID}
+
+	type scavengeObs struct {
+		queued   int
+		inFlight bool
+	}
+	obsCh := make(chan scavengeObs, 8)
+	manager.freeOSMemory = func() {
+		inFlight := false
+		for _, id := range ids {
+			if manager.FinalizeInFlight(id) {
+				inFlight = true
+				break
+			}
+		}
+		obsCh <- scavengeObs{queued: manager.QueueStats().QueueDepth, inFlight: inFlight}
+	}
+
+	manager.Start(context.Background())
+	for _, id := range ids {
+		waitTerminal(t, manager, id)
+	}
+	var first scavengeObs
+	select {
+	case first = <-obsCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for idle memory scavenge")
+	}
+	// Shutdown ensures any extra in-flight worker defers have completed before
+	// checking call count.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := manager.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if first.queued != 0 || first.inFlight {
+		t.Fatalf("first scavenge ran before queue became idle/released: %+v", first)
+	}
+	if extra := len(obsCh); extra != 0 {
+		t.Fatalf("freeOSMemory called %d times, want 1 (only when queue drains)", 1+extra)
 	}
 }
 

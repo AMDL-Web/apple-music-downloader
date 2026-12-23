@@ -216,33 +216,33 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelCauseFunc, job d
 	ctx = limits.WithPriority(ctx, limits.JobNormalPriority(claimSeq))
 	jobLogger.Info("job started")
 
+	// A download's decrypt/remux pipeline allocates on the order of a track's
+	// size per parallel track; once the job returns, that memory is garbage but
+	// Go's scavenger only hands it back to the OS lazily (MADV_FREE), so RSS
+	// appears stuck at the peak long after the download finished. Force a
+	// scavenge only once the worker pool and wait queue both go idle, and after
+	// releasing the worker slot and waking dispatch so back-to-back queued jobs
+	// never stall on stop-the-world GC.
+	m.active.Add(1)
 	defer func() {
 		cancel(nil)
 		m.stateMu.Lock()
 		delete(m.cancels, jobID)
 		delete(m.remaining, jobID)
 		delete(m.pausedSlots, jobID)
+		idle := m.active.Add(-1) == 0 && len(m.waiting.ids) == 0
 		m.stateMu.Unlock()
 		m.wake.broadcast()
 		m.wakeStreams(jobID)
 		if job.ResourceID != "" {
 			m.pickWake.broadcast()
 		}
-	}()
-
-	// A download's decrypt/remux pipeline allocates on the order of a track's
-	// size per parallel track; once the job returns, that memory is garbage but
-	// Go's scavenger only hands it back to the OS lazily (MADV_FREE), so RSS
-	// appears stuck at the peak long after the download finished. Force a
-	// scavenge once the worker pool goes idle so a machine idling between jobs
-	// actually reclaims it. Gating on the active count (rather than an
-	// unconditional per-job call) means a burst of concurrent completions under
-	// max_running_jobs>1 triggers a single stop-the-world GC when the last job
-	// finishes, not one per job that would stall the others still downloading.
-	m.active.Add(1)
-	defer func() {
-		if m.active.Add(-1) == 0 {
-			debug.FreeOSMemory()
+		if idle {
+			if m.freeOSMemory != nil {
+				m.freeOSMemory()
+			} else {
+				debug.FreeOSMemory()
+			}
 		}
 	}()
 

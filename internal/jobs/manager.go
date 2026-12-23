@@ -67,6 +67,9 @@ type Manager struct {
 	// scavenge so only the last-finishing job of a busy burst triggers it (see
 	// run).
 	active atomic.Int32
+	// test hooks; nil in production.
+	freeOSMemory      func()
+	beforePickRecheck func()
 
 	// waiting is the set of queued jobs, guarded by stateMu. The store holds
 	// their run order; this set counts them for admission and QueueStats.
