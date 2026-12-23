@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -139,38 +138,3 @@ func canDirectCORSFetch(req *http.Request) bool {
 	}
 	return true
 }
-
-// A zero-value Transport uses the streaming Fetch path on js/wasm. Pass
-// only the media range, never API headers or credentials. In particular,
-// do not materialize a whole track in JS before returning its first bytes.
-func directBrowserFetch(req *http.Request) (*http.Response, error) {
-	ctx := req.Context()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	r := req.Clone(ctx)
-	r.Header = make(http.Header)
-	r.Header.Set("js.fetch:mode", "cors")
-	r.Header.Set("js.fetch:credentials", "omit")
-	if rng := req.Header.Get("Range"); rng != "" {
-		r.Header.Set("Range", rng)
-	}
-	res, err := new(http.Transport).RoundTrip(r)
-	if err != nil {
-		return nil, err
-	}
-	// Go cancels Fetch on context cancellation until headers arrive. After
-	// headers, close the reader too, including a pending Read on a stalled CDN.
-	body := res.Body
-	closeBody := sync.OnceValue(body.Close)
-	stop := context.AfterFunc(ctx, func() { _ = closeBody() })
-	res.Body = &mediaBody{Reader: body, close: func() error { stop(); return closeBody() }}
-	return res, nil
-}
-
-type mediaBody struct {
-	io.Reader
-	close func() error
-}
-
-func (b *mediaBody) Close() error { return b.close() }

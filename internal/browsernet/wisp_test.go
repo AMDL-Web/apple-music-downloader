@@ -68,6 +68,28 @@ func (f *fakeWispServer) Close() error {
 	return nil
 }
 
+func TestWispReadReleasesConsumedFrames(t *testing.T) {
+	t.Parallel()
+	st := newWispStream(nil, 1, "example.invalid", 443, 1)
+	st.pushData([]byte("abc"))
+	st.pushData([]byte("def"))
+	// A long-lived stream keeps this backing array even after reslicing.
+	frames := st.readBuf
+	st.remoteClose(wispCloseVoluntary)
+	var prefix [2]byte
+	if _, err := io.ReadFull(st, prefix[:]); err != nil || string(prefix[:]) != "ab" {
+		t.Fatalf("partial read: %q, %v", prefix, err)
+	}
+	if b, err := io.ReadAll(st); err != nil || string(b) != "cdef" {
+		t.Fatalf("drain after remote close: %q, %v", b, err)
+	}
+	for i, frame := range frames {
+		if frame != nil {
+			t.Fatalf("read queue still pins consumed frame %d", i)
+		}
+	}
+}
+
 func TestWispClientMultiplexAndFlowControl(t *testing.T) {
 	t.Parallel()
 

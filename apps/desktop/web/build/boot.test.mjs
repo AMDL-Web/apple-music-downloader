@@ -8,6 +8,33 @@ function source(file) {
   return readFileSync(new URL("./page/" + file, import.meta.url), "utf8");
 }
 
+test("media reads expose only scalars and release the Fetch chunk on drain and cancel", async () => {
+  const page = {};
+  vm.runInNewContext(source("media-reader.js"), page);
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array());
+      controller.enqueue(Uint8Array.of(1, 2, 3));
+      controller.enqueue(Uint8Array.of(4, 5));
+    },
+  });
+  const reader = new page.AMDLMediaReader(stream);
+  const dst = new Uint8Array(2);
+  assert.equal(await reader.fill(), true);
+  assert.equal(reader.copy(dst, 1), 1);
+  assert.equal(dst[0], 1);
+  assert.equal(reader.copy(dst, 10), 2);
+  assert.deepEqual([...dst], [2, 3]);
+  assert.equal(reader.chunk, null);
+  assert.equal(await reader.fill(), true);
+  assert.equal(reader.copy(dst, 1), 1);
+  assert.equal(dst[0], 4);
+  await reader.cancel();
+  assert.equal(reader.chunk, null);
+  assert.equal(reader.copy(dst, 1), 0);
+  assert.equal(await reader.fill(), false);
+});
+
 // A compressed response yields uncompressed bytes. Stream a valid empty
 // module in tiny chunks, with just one opportunity to paint halfway through.
 for (const entry of ["boot.js", "app-boot.js"]) {
@@ -370,7 +397,7 @@ test("app-boot.js forwards defaultTheme and defaultAtmos from __amdlDemo into UI
   assert.equal(capturedEnv.env.BROWSER_DEFAULT_ATMOS, "ec3");
 });
 
-function createAppBootHarness({ showDirectoryPicker } = {}) {
+function createAppBootHarness({ showDirectoryPicker, navigator } = {}) {
   const posted = [];
   const docListeners = new Map();
   class FakePort {
@@ -389,6 +416,7 @@ function createAppBootHarness({ showDirectoryPicker } = {}) {
     terminate() {}
   }
   const page = {
+    navigator,
     Go: class { run() { return Promise.resolve(); } },
     fetch: async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)),
     window: {
@@ -414,6 +442,19 @@ function createAppBootHarness({ showDirectoryPicker } = {}) {
   vm.runInNewContext(source("load-wasm.js") + "\n" + source("app-boot.js"), page);
   return { page, posted, docListeners };
 }
+
+test("ZIP preparation distinguishes desktop-mode iOS from macOS before worker startup", async () => {
+  const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Safari/605.1.15";
+  for (const [userAgent, maxTouchPoints, expected] of [
+    ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148", 5, true],
+    [mac, 5, true],
+    [mac, 0, false],
+  ]) {
+    const { posted } = createAppBootHarness({ navigator: { userAgent, maxTouchPoints } });
+    await setImmediate();
+    assert.equal(posted.find(({ msg }) => msg.type === "connect").msg.deferZipBlobs, expected);
+  }
+});
 
 test("app-boot.js re-queries folder permission on foreground return and falls back on denied/stale handles", async () => {
   let perm = "granted";

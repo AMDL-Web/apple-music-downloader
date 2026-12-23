@@ -144,6 +144,7 @@
     if (cfg.database) {
       self.__amdlDemo = { database: cfg.database };
     }
+    self.__amdlDeferZipBlobs = !!cfg.deferZipBlobs;
     importScripts("{{BROWSER_FS_FILE}}", "{{LOADER_FILE}}");
     if (self.__amdlFS) {
       self.__amdlFS.onChange(function (snap) {
