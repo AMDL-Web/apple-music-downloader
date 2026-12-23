@@ -324,6 +324,7 @@ var v6Indexes = []string{
 	"idx_albums_state", "idx_albums_pick", "idx_tracks_song", "idx_playlists_state", "idx_playlists_pick", "idx_playlist_tracks_song",
 	"idx_files_path", "idx_files_due", "idx_pending_adds_catalog",
 	"idx_apple_library_items_catalog", "idx_apple_library_items_order",
+	"idx_cloud_jobs_queue", "idx_cloud_jobs_account", "idx_cloud_ledger_id",
 }
 
 func TestOpenIsNoOpOnMigratedDatabase(t *testing.T) {

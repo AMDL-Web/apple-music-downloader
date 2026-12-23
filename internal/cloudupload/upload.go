@@ -1,0 +1,397 @@
+package cloudupload
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"amdl/internal/applemusic"
+	"amdl/internal/domain"
+	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
+)
+
+func (s *Service) libraryItems(ctx context.Context, src LibraryUploadSource) ([]JobItem, error) {
+	kind := map[string]domain.ResourceKind{"albums": domain.ResourceAlbum, "playlists": domain.ResourcePlaylist}[src.Kind]
+	if kind == "" || src.ID == "" {
+		return nil, ErrInvalidRequest
+	}
+	files, err := s.deps.Store.ListFiles(ctx, kind, src.ID)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	paths := map[string]string{}
+	for _, f := range files {
+		if f.AudioState == domain.AudioDone && f.Path != "" && paths[f.SongID] == "" {
+			paths[f.SongID] = domain.ResolveStoredPath(s.deps.Store.DownloadsDir(), f.Path)
+			ids = append(ids, f.SongID)
+		}
+	}
+	if len(src.SongIDs) > 0 {
+		ids = src.SongIDs
+	}
+	var items []JobItem
+	for _, id := range ids {
+		if paths[id] == "" {
+			return nil, fmt.Errorf("%w: no completed file for %s", ErrInvalidRequest, id)
+		}
+		items = append(items, JobItem{SourceKind: "library_song", SourceRef: id, LocalPath: paths[id]})
+	}
+	return items, nil
+}
+
+func (s *Service) StartUpload(ctx context.Context, r UploadRequest) (JobDetail, error) {
+	var j JobDetail
+	a, err := s.account(ctx, r.AccountID)
+	if err != nil {
+		return j, err
+	}
+	if (len(r.Paths) == 0) == (r.Library == nil) || r.Quality != "" && r.Quality != QualityVerbatim {
+		return j, ErrInvalidRequest
+	}
+	j.AccountID, j.TargetStorefront, j.Kind = r.AccountID, a.Region, JobKindUploadFiles
+	j.Options = JobOptions{Quality: QualityVerbatim, AllowDuplicate: r.AllowDuplicate, StrictMP4Padding: r.StrictMP4Padding}
+	if r.Library != nil {
+		j.Kind = JobKindUploadLibrary
+		j.Items, err = s.libraryItems(ctx, *r.Library)
+		if err != nil {
+			return JobDetail{}, err
+		}
+	} else {
+		for _, path := range r.Paths {
+			j.Items = append(j.Items, JobItem{SourceKind: "local_file", SourceRef: path, LocalPath: path})
+		}
+	}
+	if len(j.Items) == 0 {
+		return JobDetail{}, ErrInvalidRequest
+	}
+	for k := range j.Items {
+		i := &j.Items[k]
+		if err := validateFile(i.LocalPath, r.StrictMP4Padding); err != nil {
+			return JobDetail{}, err
+		}
+		i.Title = filepath.Base(i.LocalPath)
+	}
+	j.Title = j.Items[0].Title
+	return s.enqueue(ctx, j, jobInput{Metadata: r.Metadata, ArtworkPath: r.ArtworkPath, Cleanup: r.CleanupPathsAfterDone})
+}
+
+func readLimited(path string, maxBytes int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, ErrInvalidRequest
+	}
+	if info.Size() > maxBytes {
+		return nil, ErrFileTooLarge
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, info.Size()+1)
+	n, err := io.ReadFull(f, buf)
+	if n > int(info.Size()) || int64(n) > maxBytes {
+		return nil, ErrFileTooLarge
+	}
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+func override[T any](dst *T, value *T) {
+	if value != nil {
+		*dst = *value
+	}
+}
+func applyMetadata(m *cloudlibrary.UploadMetadata, o *MetadataOverride) {
+	if o == nil {
+		return
+	}
+	override(&m.Title, o.Title)
+	override(&m.Artist, o.Artist)
+	override(&m.Album, o.Album)
+	override(&m.AlbumArtist, o.AlbumArtist)
+	override(&m.Composer, o.Composer)
+	override(&m.Genre, o.Genre)
+	override(&m.Comment, o.Comment)
+	override(&m.Year, o.Year)
+	override(&m.TrackNumber, o.TrackNumber)
+	override(&m.TrackCount, o.TrackCount)
+	override(&m.DiscNumber, o.DiscNumber)
+	override(&m.DiscCount, o.DiscCount)
+	override(&m.Compilation, o.Compilation)
+}
+
+func (s *Service) checkpoint(ctx context.Context, j *JobDetail, i *JobItem, status ItemStatus) error {
+	i.Status, i.UpdatedAt = status, time.Now().UTC()
+	if err := s.deps.Store.SaveCloudItem(context.WithoutCancel(ctx), j.AccountID, *i); err != nil {
+		return err
+	}
+	s.invalidate()
+	return nil
+}
+
+func (s *Service) execute(ctx context.Context, j *JobDetail, in jobInput) error {
+	unlock, err := s.lock(ctx, j.AccountID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cl, rev, err := s.client(ctx, j.AccountID)
+	if err != nil {
+		return err
+	}
+	if j.Kind == JobKindTransfer {
+		if len(in.Songs) != len(j.Items) {
+			return ErrInvalidRequest
+		}
+		if _, err = s.token(ctx, j.AccountID); err != nil {
+			return err
+		}
+	}
+	delta, err := s.reconcile(ctx, cl, j.AccountID, rev)
+	if err != nil {
+		return err
+	}
+	var first error
+	changed := false
+	defer func() {
+		if changed {
+			s.refresh(ctx, j.AccountID)
+		}
+	}()
+	for k := range j.Items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		i := &j.Items[k]
+		if i.Status == ItemCompleted || i.Status == ItemSkipped {
+			continue
+		}
+		i.Error = ""
+		err = s.process(ctx, cl, delta, j, i, in)
+		status := ItemCompleted
+		if err != nil {
+			i.Error = err.Error()
+			if first == nil {
+				first = err
+			}
+			status = ItemFailed
+			switch {
+			case i.Status == ItemUploadedUnconfirmed || i.Status == ItemCleanupFailed:
+				status = i.Status
+				changed = true
+			case ctx.Err() != nil:
+				status = ItemCancelled
+			}
+		} else if i.Outcome != OutcomeReusedExisting {
+			changed = true
+		}
+		if err = s.checkpoint(ctx, j, i, status); err != nil {
+			return err
+		}
+	}
+	if first != nil {
+		return first
+	}
+	if j.ResolvedPlaylistID != "" || j.Options.CreatePlaylistName != "" {
+		changed = true
+		return s.appendPlaylist(ctx, j)
+	}
+	return nil
+}
+
+func confirm(ctx context.Context, cl CloudClient, d cloudlibrary.TrackDelta, i *JobItem) error {
+	lookup := func(tracks []cloudlibrary.TrackItem) bool {
+		for _, t := range tracks {
+			if t.CloudID == i.CloudID && t.UniversalID != "" {
+				i.UniversalID, i.Outcome = t.UniversalID, OutcomeUploaded
+				return true
+			}
+		}
+		return false
+	}
+	if lookup(d.Tracks) {
+		return nil
+	}
+	if d.IsDelta {
+		all, _, err := cl.ListTracks(ctx)
+		if err != nil {
+			return err
+		}
+		if lookup(all) {
+			return nil
+		}
+	}
+	return fmt.Errorf("cloud track %d still awaiting confirmation", i.CloudID)
+}
+
+func (s *Service) process(ctx context.Context, cl CloudClient, d cloudlibrary.TrackDelta, j *JobDetail, i *JobItem, in jobInput) error {
+	if i.Status == ItemUploadedUnconfirmed {
+		return confirm(ctx, cl, d, i)
+	}
+	if i.Status == ItemCleanupFailed {
+		if _, err := cl.DeleteTracks(ctx, []uint32{i.CloudID}, cloudlibrary.DeleteEverywhere); err != nil {
+			return err
+		}
+		i.CloudID = 0
+	}
+	if err := s.checkpoint(ctx, j, i, ItemChecking); err != nil {
+		return err
+	}
+	if i.TargetCatalogID != "" {
+		tok, err := s.token(ctx, j.AccountID)
+		if err != nil {
+			return err
+		}
+		i.UniversalID, err = s.deps.Catalog.AddToLibrary(ctx, tok, "songs", i.TargetCatalogID)
+		if err == nil {
+			i.Outcome = OutcomeCatalogAdded
+		}
+		return err
+	}
+	var audio []byte
+	var err error
+	path := i.LocalPath
+	if j.Kind != JobKindTransfer {
+		audio, err = readLimited(path, MaxUploadFileBytes)
+		if err != nil {
+			return err
+		}
+		i.DedupeKey = fmt.Sprintf("file:%x", sha256.Sum256(audio))
+	}
+	if !j.Options.AllowDuplicate {
+		hit, ok, err := s.deps.Store.CloudUpload(ctx, j.AccountID, i.DedupeKey)
+		if err != nil {
+			return err
+		}
+		if ok {
+			i.CloudID, i.UniversalID, i.Outcome = hit.CloudID, hit.UniversalID, OutcomeReusedExisting
+			i.Title, i.AlbumName, i.ArtistName, i.Format, i.Codec = hit.Title, hit.AlbumName, hit.ArtistName, hit.Format, hit.Codec
+			return nil
+		}
+	}
+	var song applemusic.Song
+	if j.Kind == JobKindTransfer {
+		song = in.Songs[i.Position-1]
+		if err := s.checkpoint(ctx, j, i, ItemDownloading); err != nil {
+			return err
+		}
+		var cleanup func()
+		path, cleanup, err = s.acquire(ctx, j, i, song)
+		if cleanup != nil {
+			defer cleanup()
+		}
+		if err != nil {
+			return err
+		}
+		audio, err = readLimited(path, MaxUploadFileBytes)
+		if err != nil {
+			return err
+		}
+	}
+	req, err := probeAudio(path, audio, j.Options.StrictMP4Padding)
+	if err != nil {
+		return err
+	}
+	m := &req.Metadata
+	i.Codec = map[uint32]string{cloudlibrary.CodecAAC: "aac", cloudlibrary.CodecALAC: "alac", cloudlibrary.CodecMP3: "mp3", cloudlibrary.CodecFLAC: "flac"}[m.AudioCodec]
+	if j.Kind == JobKindTransfer {
+		if i.Codec != codec(j.Options.Quality) {
+			return ErrUnsupportedFormat
+		}
+		m.Title, m.Artist, m.Album, m.AlbumArtist = song.Name, song.ArtistName, song.AlbumName, song.AlbumArtist
+		m.TrackNumber, m.TrackCount, m.DiscNumber, m.DiscCount = song.TrackNumber, song.TrackCount, song.DiscNumber, song.DiscCount
+		m.Genre, m.Composer, m.Year, m.Compilation = song.PrimaryGenre, song.ComposerName, year(song.ReleaseDate), song.IsCompilation
+		if url := cmp.Or(song.ArtworkURL, song.AlbumArtworkURL, j.ArtworkURL); url != "" && len(req.Artwork) == 0 {
+			req.Artwork, err = s.deps.Catalog.FetchCover(ctx, []string{url}, "jpg", "1200x1200")
+			if err != nil {
+				return err
+			}
+		}
+	}
+	applyMetadata(m, in.Metadata)
+	if in.ArtworkPath != "" {
+		req.Artwork, err = readLimited(in.ArtworkPath, 32<<20)
+		if err != nil {
+			return err
+		}
+	}
+	req.Artwork, err = normalizeArtwork(req.Artwork)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(m.Title) == "" {
+		return fmt.Errorf("%w: missing title tag or metadata override", ErrInvalidRequest)
+	}
+	i.Title, i.ArtistName, i.AlbumName, i.DurationMS, i.Format = m.Title, m.Artist, m.Album, m.DurationMS, string(m.Format)
+	if err = s.checkpoint(ctx, j, i, ItemUploading); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	result, err := cl.Upload(ctx, req)
+	if err != nil {
+		var partial *cloudlibrary.PartialUploadError
+		if errors.As(err, &partial) {
+			switch {
+			case partial.AudioUploaded:
+				i.Status, i.CloudID, i.UploadedBytes = ItemUploadedUnconfirmed, partial.CloudID, len(audio)
+			case !partial.CleanedUp:
+				i.Status, i.CloudID = ItemCleanupFailed, partial.CloudID
+			}
+		}
+		return err
+	}
+	i.CloudID, i.UniversalID, i.UploadedBytes, i.Outcome = result.CloudID, result.UniversalID, result.UploadedBytes, OutcomeUploaded
+	return nil
+}
+
+func (s *Service) acquire(ctx context.Context, j *JobDetail, i *JobItem, song applemusic.Song) (string, func(), error) {
+	c := codec(j.Options.Quality)
+	if j.Options.LocalCopy == LocalCopyKeepLocal && s.deps.LocalLibrary != nil {
+		r, err := s.deps.LocalLibrary.EnsureLocalSong(ctx, LocalSongRequest{Storefront: j.SourceStorefront, Song: song, Codec: c})
+		if err != nil {
+			return "", nil, err
+		}
+		if !r.FallbackTempOnly {
+			i.LocalPath = r.Path
+			return r.Path, nil, nil
+		}
+		reason := cmp.Or(r.FallbackReason, "fallback_temp_only")
+		if !strings.Contains(i.Reason, reason) {
+			i.Reason += "; " + reason
+		}
+	}
+	if s.deps.Media == nil {
+		return "", nil, ErrAccountUnavailable
+	}
+	root := ""
+	if s.deps.TempDir != nil {
+		root = s.deps.TempDir()
+	}
+	dir, err := os.MkdirTemp(root, "cloud-song-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() {
+		if err := os.RemoveAll(dir); err != nil {
+			s.deps.Logger.Warn("remove cloud temp directory", "err", err)
+		}
+	}
+	r, err := s.deps.Media.FetchSongToDir(ctx, FetchSongRequest{Storefront: j.SourceStorefront, Song: song, Codec: c, Dir: dir})
+	return r.Path, cleanup, err
+}

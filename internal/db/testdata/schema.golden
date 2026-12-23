@@ -6,6 +6,9 @@ index idx_apple_library_items_catalog on apple_library_items(account_id, kind, c
 index idx_apple_library_items_order on apple_library_items(account_id, kind, add_order DESC, name COLLATE NOCASE, item_id) unique=0 origin=c
 index idx_apple_library_items_seen on apple_library_items(account_id, kind, seen_run) unique=0 origin=c
 index idx_check_runs_scope_finished on check_runs(scope, finished_at) unique=0 origin=c WHERE aborted_reason = '' AND finished_at IS NOT NULL
+index idx_cloud_jobs_account on cloud_jobs(account_id, created_at DESC) unique=0 origin=c
+index idx_cloud_jobs_queue on cloud_jobs(status, created_at) unique=0 origin=c
+index idx_cloud_ledger_id on cloud_upload_ledger(account_id, cloud_id) unique=0 origin=c
 index idx_files_album_path_fold on files(owner_kind, path_fold) unique=0 origin=c WHERE path_fold <> ''
 index idx_files_due on files(audio_state, next_attempt_at) unique=0 origin=c
 index idx_files_path on files(path) unique=1 origin=c WHERE path <> ''
@@ -136,6 +139,74 @@ table check_runs autoincrement
   column checked INTEGER notnull=1 default=0 pk=0
   column missing INTEGER notnull=1 default=0 pk=0
   column aborted_reason TEXT notnull=1 default='' pk=0
+table cloud_account_state
+  column account_id TEXT notnull=1 default=NULL pk=1
+  column persistent_library_id TEXT notnull=1 default=NULL pk=0
+  column last_daap_revision INTEGER notnull=1 default=0 pk=0
+  column updated_at TEXT notnull=1 default=NULL pk=0
+  constraint pk(account_id)
+table cloud_job_items
+  column id TEXT notnull=1 default=NULL pk=1
+  column job_id TEXT notnull=1 default=NULL pk=0
+  column position INTEGER notnull=1 default=NULL pk=0
+  column source_kind TEXT notnull=1 default=NULL pk=0
+  column source_ref TEXT notnull=1 default=NULL pk=0
+  column source_storefront TEXT notnull=1 default='' pk=0
+  column isrc TEXT notnull=1 default='' pk=0
+  column title TEXT notnull=1 default='' pk=0
+  column artist_name TEXT notnull=1 default='' pk=0
+  column album_name TEXT notnull=1 default='' pk=0
+  column duration_ms INTEGER notnull=1 default=0 pk=0
+  column status TEXT notnull=1 default=NULL pk=0
+  column outcome TEXT notnull=1 default='' pk=0
+  column reason TEXT notnull=1 default='' pk=0
+  column cloud_id INTEGER notnull=1 default=0 pk=0
+  column universal_id TEXT notnull=1 default='' pk=0
+  column target_catalog_id TEXT notnull=1 default='' pk=0
+  column local_path TEXT notnull=1 default='' pk=0
+  column uploaded_bytes INTEGER notnull=1 default=0 pk=0
+  column format TEXT notnull=1 default='' pk=0
+  column codec TEXT notnull=1 default='' pk=0
+  column playlist_appended INTEGER notnull=1 default=0 pk=0
+  column error TEXT notnull=1 default='' pk=0
+  column updated_at TEXT notnull=1 default=NULL pk=0
+  column dedupe_key TEXT notnull=1 default='' pk=0
+  constraint pk(id)
+  constraint u(job_id, position)
+  foreign key job_id -> cloud_jobs(id) on update NO ACTION on delete CASCADE
+table cloud_jobs
+  column id TEXT notnull=1 default=NULL pk=1
+  column kind TEXT notnull=1 default=NULL pk=0
+  column account_id TEXT notnull=1 default=NULL pk=0
+  column target_storefront TEXT notnull=1 default=NULL pk=0
+  column source_url TEXT notnull=1 default='' pk=0
+  column source_storefront TEXT notnull=1 default='' pk=0
+  column title TEXT notnull=1 default=NULL pk=0
+  column artist_name TEXT notnull=1 default='' pk=0
+  column artwork_url TEXT notnull=1 default='' pk=0
+  column options_json TEXT notnull=1 default=NULL pk=0
+  column input_json TEXT notnull=1 default='{}' pk=0
+  column resolved_playlist_id TEXT notnull=1 default='' pk=0
+  column status TEXT notnull=1 default=NULL pk=0
+  column error TEXT notnull=1 default='' pk=0
+  column created_at TEXT notnull=1 default=NULL pk=0
+  column started_at TEXT notnull=0 default=NULL pk=0
+  column finished_at TEXT notnull=0 default=NULL pk=0
+  column updated_at TEXT notnull=1 default=NULL pk=0
+  constraint pk(id)
+table cloud_upload_ledger
+  column account_id TEXT notnull=1 default=NULL pk=1
+  column dedupe_key TEXT notnull=1 default=NULL pk=2
+  column source_ref TEXT notnull=1 default=NULL pk=0
+  column cloud_id INTEGER notnull=1 default=NULL pk=0
+  column universal_id TEXT notnull=1 default=NULL pk=0
+  column title TEXT notnull=1 default=NULL pk=0
+  column artist_name TEXT notnull=1 default=NULL pk=0
+  column album_name TEXT notnull=1 default=NULL pk=0
+  column format TEXT notnull=1 default=NULL pk=0
+  column codec TEXT notnull=1 default=NULL pk=0
+  column uploaded_at TEXT notnull=1 default=NULL pk=0
+  constraint pk(account_id, dedupe_key)
 table config_meta
   column key TEXT notnull=0 default=NULL pk=1
   column value TEXT notnull=1 default=NULL pk=0

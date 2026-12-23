@@ -1,0 +1,159 @@
+package cloudupload
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	_ "image/jpeg"
+	"image/png"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	mp4ff "github.com/Eyevinn/mp4ff/mp4"
+	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
+	"github.com/SyngUp/amcore-hiro-go/mp4"
+	"golang.org/x/image/draw"
+)
+
+func normalizeArtwork(data []byte) ([]byte, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	cfg, kind, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || kind != "jpeg" && kind != "png" || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 40000000/cfg.Height {
+		return nil, fmt.Errorf("%w: invalid or oversized artwork", ErrInvalidRequest)
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("%w: artwork: %w", ErrInvalidRequest, err)
+	}
+	if side := max(cfg.Width, cfg.Height); side > MaxArtworkDimension {
+		w, h := max(1, MaxArtworkDimension*cfg.Width/side), max(1, MaxArtworkDimension*cfg.Height/side)
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+		src = dst
+	}
+	var out bytes.Buffer
+	err = png.Encode(&out, src)
+	return out.Bytes(), err
+}
+
+func year(date string) int {
+	if len(date) < 4 {
+		return 0
+	}
+	n, _ := strconv.Atoi(date[:4])
+	return n
+}
+
+func probeAudio(path string, data []byte, strict *bool) (cloudlibrary.UploadRequest, error) {
+	req := cloudlibrary.UploadRequest{Audio: data}
+	m := &req.Metadata
+	m.Filename = filepath.Base(path)
+	ext := strings.ToLower(filepath.Ext(path))
+	if strict != nil && *strict && ext != ".m4a" && ext != ".mp4" {
+		return req, ErrInvalidRequest
+	}
+	var err error
+	switch ext {
+	case ".m4a", ".mp4":
+		err = probeM4A(&req)
+		req.StrictAppleMP4Padding = m.AudioCodec == cloudlibrary.CodecAAC
+		if strict != nil {
+			req.StrictAppleMP4Padding = *strict
+		}
+	case ".flac":
+		err = probeFLAC(&req)
+	case ".mp3":
+		err = probeMP3(&req)
+	default:
+		return req, ErrUnsupportedFormat
+	}
+	if err != nil {
+		return req, fmt.Errorf("%w: %w", ErrUnsupportedFormat, err)
+	}
+	if m.SampleRate <= 0 || m.DurationMS <= 0 {
+		return req, ErrUnsupportedFormat
+	}
+	if m.BitRateKbps == 0 {
+		m.BitRateKbps = max(1, 8*len(data)/m.DurationMS)
+	}
+	return req, nil
+}
+
+func probeM4A(req *cloudlibrary.UploadRequest) error {
+	r := bytes.NewReader(req.Audio)
+	info, err := mp4.ProbeAudioInfo(r, r.Size())
+	if err != nil {
+		return err
+	}
+	m := &req.Metadata
+	m.Format = cloudlibrary.FormatM4A
+	switch info.Codec {
+	case "alac":
+		m.AudioCodec = cloudlibrary.CodecALAC
+	case "mp4a":
+		m.AudioCodec = cloudlibrary.CodecAAC
+	default:
+		return fmt.Errorf("unsupported sample entry %q", info.Codec)
+	}
+	m.SampleRate = info.SampleRate
+	tags, err := mp4.ReadTags(r, r.Size())
+	if err != nil {
+		return err
+	}
+	m.Title, m.Artist, m.Album, m.AlbumArtist = tags.Title, tags.Artist, tags.Album, tags.AlbumArtist
+	m.Genre, m.Composer, m.Year, m.Compilation, m.AlbumID = tags.Genre, tags.Composer, year(tags.Date), tags.Compilation, tags.AlbumID
+	m.TrackNumber, m.TrackCount, m.DiscNumber, m.DiscCount = tags.TrackNumber, tags.TrackTotal, tags.DiscNumber, tags.DiscTotal
+	if len(tags.Pictures) > 0 {
+		req.Artwork = tags.Pictures[0].Data
+	}
+	// ProbeAudioInfo reports sample properties only. Read the movie duration
+	// without parsing sample tables or decoding media payloads.
+	moov := boxBody(req.Audio, "moov")
+	mvhd := boxBody(moov, "mvhd")
+	m.DurationMS = headerDuration(mvhd)
+	if m.DurationMS == 0 {
+		m.DurationMS = headerDuration(boxBody(boxBody(boxBody(moov, "trak"), "mdia"), "mdhd"))
+	}
+	payload, err := cloudlibrary.ExtractMP4MdatPayload(req.Audio)
+	if err != nil {
+		return err
+	}
+	if m.DurationMS > 0 {
+		m.BitRateKbps = max(1, len(payload)*8/m.DurationMS)
+	}
+	return nil
+}
+
+func boxBody(b []byte, name string) []byte {
+	for len(b) >= 8 {
+		h, err := mp4ff.DecodeHeader(bytes.NewReader(b))
+		if err != nil || h.Size > uint64(len(b)) || h.Size < uint64(h.Hdrlen) {
+			return nil
+		}
+		if h.Name == name {
+			return b[h.Hdrlen:h.Size]
+		}
+		b = b[h.Size:]
+	}
+	return nil
+}
+
+func headerDuration(b []byte) int {
+	if len(b) < 20 {
+		return 0
+	}
+	scale, duration := be.Uint32(b[12:]), uint64(be.Uint32(b[16:]))
+	if b[0] == 1 {
+		if len(b) < 32 {
+			return 0
+		}
+		scale, duration = be.Uint32(b[20:]), be.Uint64(b[24:])
+	}
+	if scale == 0 || duration > uint64(scale)*86400 {
+		return 0
+	}
+	return int(duration * 1000 / uint64(scale))
+}
