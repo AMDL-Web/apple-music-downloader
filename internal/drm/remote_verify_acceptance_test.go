@@ -152,7 +152,9 @@ func TestRemoteDecryptionBackendDRMVerificationMatrix(t *testing.T) {
 	}
 
 	// 3. Remote with license=false (e.g. Hiro Manager with license endpoint disabled):
-	// both PlayReady and Widevine skip live probe cleanly with zero /webplayback or /license calls.
+	// a newly imported credential returns clean StatusLocalOK with zero HTTP calls,
+	// while a previously rejected credential preserves its online StatusRejected
+	// decision (never un-rejecting a revoked key without online license evidence).
 	mu.Lock()
 	caps = map[string]any{
 		"key": true, "webPlayback": true, "license": false, "mvFairPlayKey": true, "classic": true,
@@ -163,12 +165,30 @@ func TestRemoteDecryptionBackendDRMVerificationMatrix(t *testing.T) {
 	}
 	beforeWP = hitWebPlayback.Load()
 	beforeWV := hitLicenseWV.Load()
-	wvNoLic, err := st.Verify(t.Context(), cred.ID)
+
+	freshWVD := buildTestWVD(t, widevine.SecurityLevelL3, 22585, "Remote", "FreshL3")
+	freshCred, err := st.Import(t.Context(), "fresh.wvd", freshWVD, true)
 	if err != nil {
-		t.Fatalf("Verify with license=false: %v", err)
+		t.Fatalf("Import fresh wvd with license=false: %v", err)
 	}
-	if wvNoLic.Status != StatusLocalOK || hitWebPlayback.Load() != beforeWP || hitLicenseWV.Load() != beforeWV {
-		t.Fatalf("license=false should skip live DRM verify without HTTP calls: status=%s wpDelta=%d wvDelta=%d",
-			wvNoLic.Status, hitWebPlayback.Load()-beforeWP, hitLicenseWV.Load()-beforeWV)
+	if freshCred.Status != StatusLocalOK || hitWebPlayback.Load() != beforeWP || hitLicenseWV.Load() != beforeWV {
+		t.Fatalf("fresh import with license=false should skip live DRM verify without HTTP calls: status=%s wpDelta=%d wvDelta=%d",
+			freshCred.Status, hitWebPlayback.Load()-beforeWP, hitLicenseWV.Load()-beforeWV)
+	}
+	freshVerify, err := st.Verify(t.Context(), freshCred.ID)
+	if err != nil {
+		t.Fatalf("Verify fresh wvd with license=false: %v", err)
+	}
+	if freshVerify.Status != StatusLocalOK || hitWebPlayback.Load() != beforeWP || hitLicenseWV.Load() != beforeWV {
+		t.Fatalf("fresh verify with license=false should stay StatusLocalOK without HTTP calls: status=%s wpDelta=%d wvDelta=%d",
+			freshVerify.Status, hitWebPlayback.Load()-beforeWP, hitLicenseWV.Load()-beforeWV)
+	}
+	recheckRejected, err := st.Verify(t.Context(), cred.ID)
+	if err != nil {
+		t.Fatalf("Verify already-rejected wvd with license=false: %v", err)
+	}
+	if recheckRejected.Status != StatusRejected || hitWebPlayback.Load() != beforeWP || hitLicenseWV.Load() != beforeWV {
+		t.Fatalf("already-rejected credential must preserve StatusRejected without HTTP calls: status=%s wpDelta=%d wvDelta=%d",
+			recheckRejected.Status, hitWebPlayback.Load()-beforeWP, hitLicenseWV.Load()-beforeWV)
 	}
 }

@@ -1150,9 +1150,9 @@ func SetupUpgradeFactReloginTitle() string {
 
 func SetupUpgradeFactReloginBody() string {
 	return pickLang(
-		"Old sessions are incompatible; sign in next, or skip for remote Wrapper.",
-		"旧凭据与原生引擎不兼容，清理后重登即可；远程 Wrapper 可跳过。",
-		"舊憑證與原生引擎不相容，清理後重登即可；遠端 Wrapper 可略過。",
+		"Old sessions are incompatible; sign in next, or skip for remote backend.",
+		"旧凭据与原生引擎不兼容，清理后重登即可；远程解密后端可跳过。",
+		"舊憑證與原生引擎不相容，清理後重登即可；遠端解密後端可略過。",
 		"旧セッションは非互換のため再サインインが必要です（遠隔時はスキップ）。",
 	)
 }

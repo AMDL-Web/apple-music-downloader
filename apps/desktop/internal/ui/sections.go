@@ -296,21 +296,14 @@ func (a *App) remoteWrapperStatusRow() {
 		}
 		var capTokens []string
 		if r.Ready && r.Capabilities != nil {
-			if r.Capabilities.WebPlayback {
-				capTokens = append(capTokens, "webPlayback")
+			if r.Capabilities.WebPlayback && (r.Capabilities.MVFairPlayKey || remoteCapsSupportsLicense(r.Capabilities)) {
+				capTokens = append(capTokens, "MV")
 			}
-			if r.Capabilities.MVFairPlayKey {
-				capTokens = append(capTokens, "mvFairPlay")
-			}
-			if r.Capabilities.License {
-				if len(r.Capabilities.LicenseDRMTypes) > 0 {
-					capTokens = append(capTokens, fmt.Sprintf("license(%s)", strings.Join(r.Capabilities.LicenseDRMTypes, ",")))
-				} else {
-					capTokens = append(capTokens, "license")
-				}
+			if r.Capabilities.WebPlayback && remoteCapsSupportsLicense(r.Capabilities) {
+				capTokens = append(capTokens, "DRM")
 			}
 			if r.Capabilities.Classic {
-				capTokens = append(capTokens, "classic")
+				capTokens = append(capTokens, "Classic")
 			}
 		}
 		enabled := a.remoteWrapperEnabled()

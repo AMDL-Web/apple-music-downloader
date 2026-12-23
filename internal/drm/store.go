@@ -424,7 +424,7 @@ func (s *Store) applyOutcomeLocked(id string, out verifyOutcome) (Credential, er
 		return Credential{}, ErrNotFound
 	}
 	c := s.creds[idx]
-	if ((out.status == StatusLocalOK && out.incomplete) || out.status == StatusError) && (c.Status == StatusVerified || c.Status == StatusRejected) {
+	if (out.status == StatusLocalOK || out.status == StatusError) && (c.Status == StatusVerified || c.Status == StatusRejected) {
 		// A transient failure or an empty chart cannot overturn online evidence.
 		c.VerifyIncomplete = true
 		if out.status == StatusError {
