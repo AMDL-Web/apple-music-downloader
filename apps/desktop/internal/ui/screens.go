@@ -56,16 +56,7 @@ func (a *App) screens(page func() float32) {
 				if f.moving && !f.growing() {
 					_ = a.sig.revThemes.Get()
 					_ = a.sig.revThemeDraft.Get()
-					if ThemeHasWallpaper(a.activeThemeDef()) {
-						// Over a shared wallpaper stage, detailGround is translucent
-						// rather than opaque; clear the outgoing screen completely by
-						// cross=0.5 before incoming track rows fade in across [0.5, 1]
-						// so two sharp lists never overlap (U-03).
-						return 1 - smoothstep(0, 0.5, f.cross())
-					}
-					if op := f.underShown(); op < 1 {
-						return op
-					}
+					return f.underLayerOpacity(ThemeHasWallpaper(a.activeThemeDef()))
 				}
 				return 1
 			}))
@@ -75,10 +66,7 @@ func (a *App) screens(page func() float32) {
 					if f.moving && !f.growing() && !f.out && !f.still && !f.grow {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						op := f.underShown()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
-							op = 1 - smoothstep(0, 0.5, f.cross())
-						}
+						op := f.underLayerOpacity(ThemeHasWallpaper(a.activeThemeDef()))
 						if op > 0 && op < 1 {
 							return flightBlurRadius(op)
 						}

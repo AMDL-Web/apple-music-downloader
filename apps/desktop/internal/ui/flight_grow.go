@@ -275,8 +275,8 @@ func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *tit
 			}),
 		).Children(func() {
 			c := ui.Current()
-			a.growBackdropShadow.Fn = func(host ui.Rect) widgets.BackdropShadow {
-				return a.heroCoverBackdropShadow(host, true)
+			a.growBackdropShadow.PairFn = func(host ui.Rect) [2]widgets.BackdropShadow {
+				return a.heroCoverBackdropShadows(host, true)
 			}
 			widgets.ShowBackdrop(func() widgets.Backdrop {
 				_ = a.sig.revJobStatus.Get()
