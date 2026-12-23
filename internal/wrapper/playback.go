@@ -595,6 +595,7 @@ func (b *PlaybackBinding) WebPlaybackMusicVideo(ctx context.Context, adamID stri
 	}
 	vid, err := b.remote.WebPlayback(b.remoteCallCtx(ctx), adamID)
 	if err != nil {
+		b.client.syncRemoteCapsFromClient(b.remote)
 		return ampapi.WebPlaybackVideo{}, mapError(err)
 	}
 	return vid, nil
@@ -634,6 +635,7 @@ func (b *PlaybackBinding) AcquireDRMLicense(ctx context.Context, adamID, keySyst
 	}
 	raw, err := b.remote.AcquireLicense(b.remoteCallCtx(ctx), adamID, keySystem, keyURI, challenge)
 	if err != nil {
+		b.client.syncRemoteCapsFromClient(b.remote)
 		return nil, mapError(err)
 	}
 	return raw, nil

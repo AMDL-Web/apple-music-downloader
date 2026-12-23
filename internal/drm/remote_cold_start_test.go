@@ -103,3 +103,87 @@ func TestRemoteColdStartDRMImportAndVerifyLazilyProbeStatus(t *testing.T) {
 			hitStatus.Load()-beforeStatus, hitLicense.Load()-beforeLic)
 	}
 }
+
+func TestRemoteLegacyWrapperAndNativeLiteDRMVerifyUnlocksLiveProbe(t *testing.T) {
+	t.Parallel()
+
+	masterSrv := probeMasterServer(t, probeMaster1080)
+	for _, tc := range []struct {
+		name       string
+		statusData map[string]any
+	}{
+		{
+			name:       "SyngUp_wrapper_lite_no_capabilities",
+			statusData: map[string]any{"regions": []string{"jp"}},
+		},
+		{
+			name: "AMDL_Web_native_lite_partial_capabilities",
+			statusData: map[string]any{
+				"regions": []string{"jp"},
+				"capabilities": map[string]any{
+					"key":        true,
+					"keyFormats": []string{"aes128cbc", "x86"},
+				},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var hitStatus, hitWP, hitLic atomic.Int32
+			remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/status":
+					hitStatus.Add(1)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 0, "msg": "SUCCESS", "data": tc.statusData,
+					})
+				case "/webplayback":
+					hitWP.Add(1)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 0, "msg": "SUCCESS",
+						"data": map[string]any{
+							"adamId": r.URL.Query().Get("adamId"),
+							"m3u8":   masterSrv.URL + "/master.m3u8",
+						},
+					})
+				case "/license":
+					hitLic.Add(1)
+					w.WriteHeader(http.StatusBadGateway)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code": 502,
+						"msg":  "acquireWebPlaybackLicense rejected (status=400 errorCode=-42191: device rejected)",
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer remoteSrv.Close()
+
+			wc, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
+				KeyCacheDir: t.TempDir(),
+				Wrapper:     config.WrapperConfig{Enabled: true, Address: remoteSrv.URL},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer wc.Close()
+
+			live := &remoteVerifyProbeAdapter{Client: wc, chart: []string{"15000001"}}
+			st, err := NewStore(t.TempDir(), live)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+
+			wvd := buildTestWVD(t, widevine.SecurityLevelL3, 22584, "LegacyProbe", "L3")
+			cred, err := st.Import(t.Context(), "legacy.wvd", wvd, true)
+			if err != nil {
+				t.Fatalf("Import(autoVerify=true): %v", err)
+			}
+			if cred.Status != StatusRejected || hitStatus.Load() == 0 || hitWP.Load() == 0 || hitLic.Load() == 0 {
+				t.Fatalf("legacy backend did not execute live DRM verification: status=%s hits(status=%d wp=%d lic=%d)",
+					cred.Status, hitStatus.Load(), hitWP.Load(), hitLic.Load())
+			}
+		})
+	}
+}

@@ -223,6 +223,7 @@ func (c *Client) WebPlaybackMusicVideo(ctx context.Context, adamID string) (ampa
 	}); useRemote {
 		vid, err := rc.WebPlayback(callCtx, adamID)
 		if err != nil {
+			c.syncRemoteCapsFromClient(rc)
 			return ampapi.WebPlaybackVideo{}, mapError(err)
 		}
 		return vid, nil
@@ -274,6 +275,7 @@ func (c *Client) AcquireDRMLicense(ctx context.Context, adamID, keySystem, keyUR
 	}); useRemote {
 		raw, err := rc.AcquireLicense(callCtx, adamID, keySystem, keyURI, challenge)
 		if err != nil {
+			c.syncRemoteCapsFromClient(rc)
 			return nil, mapError(err)
 		}
 		return raw, nil

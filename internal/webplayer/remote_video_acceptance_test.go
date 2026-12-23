@@ -138,16 +138,22 @@ func TestRemoteDecryptionBackendVideoResolutionAndRegionForwarding(t *testing.T)
 		t.Fatalf("MV-capable remote missing asset fallback = (%+v, %v), want preview/unavailable", resUnavail, err)
 	}
 
-	// 3. On legacy wrapper-lite (no MV/Classic capabilities), preview fallback reason must remain "account".
+	// 3. On an audio-only remote backend (explicitly disabling MV/Classic), preview fallback reason must remain "account".
 	mu.Lock()
-	omitCaps = true
-	caps = nil
+	omitCaps = false
+	caps = map[string]any{
+		"key":           true,
+		"webPlayback":   false,
+		"license":       false,
+		"mvFairPlayKey": false,
+		"classic":       false,
+	}
 	mu.Unlock()
 	if _, err := pool.Status(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	resLegacy, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{VideoID: "15000004", Storefront: "jp", Quality: "best"})
-	if err != nil || resLegacy.Protocol != "preview" || resLegacy.FallbackReason != "account" {
-		t.Fatalf("legacy remote fallback = (%+v, %v), want preview/account", resLegacy, err)
+	resAudioOnly, err := svc.ResolveVideo(t.Context(), VideoResolveRequest{VideoID: "15000004", Storefront: "jp", Quality: "best"})
+	if err != nil || resAudioOnly.Protocol != "preview" || resAudioOnly.FallbackReason != "account" {
+		t.Fatalf("audio-only remote fallback = (%+v, %v), want preview/account", resAudioOnly, err)
 	}
 }
