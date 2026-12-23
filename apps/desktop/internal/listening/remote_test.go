@@ -291,6 +291,46 @@ func TestRemoteResolveForbiddenMapsToAccountFailure(t *testing.T) {
 	}
 }
 
+func TestRemoteResolveMapsTransientErrorsAsRetryable(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		status    int
+		body      string
+		wantCode  string
+		retryable bool
+	}{
+		{"503 network", http.StatusServiceUnavailable, `{"error":{"code":"upstream_error","message":"network"}}`, "network", true},
+		{"502 gateway", http.StatusBadGateway, `{"error":{"code":"upstream_error","message":"play"}}`, "network", true},
+		{"504 timeout", http.StatusGatewayTimeout, `{"error":{"code":"upstream_timeout","message":"timeout"}}`, "timeout", true},
+		{"429 rateLimited", http.StatusTooManyRequests, `{"error":{"code":"upstream_rate_limited","message":"rateLimited"}}`, "rateLimited", true},
+		{"503 auth failed not retried", http.StatusServiceUnavailable, `{"error":{"code":"authentication_failed","message":"account"}}`, "internal", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			c, err := client.New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rb := &remoteBinding{ctx: t.Context(), player: c.Player(), directHTTP: srv.Client()}
+			_, err = rb.resolve(t.Context(), normalizeTarget("", "jp"), playback.Request{ID: "123456"}, false)
+			diag := playback.Diagnose(err)
+			if diag.Code != tc.wantCode || diag.Retryable != tc.retryable {
+				t.Fatalf("Diagnose(%v) = {Code:%q Retryable:%v}, want {Code:%q Retryable:%v}",
+					err, diag.Code, diag.Retryable, tc.wantCode, tc.retryable)
+			}
+		})
+	}
+}
+
 type noopSampleDecrypter struct{ err error }
 
 func (d noopSampleDecrypter) DecryptSample([]byte, ammp4.SampleEncryption) error { return d.err }

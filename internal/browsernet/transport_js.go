@@ -80,11 +80,15 @@ func ControlTransport(maxParallel int) *http.Transport {
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return wispClient.DialTLSContext(ctx, network, addr, tlsCfg)
 		},
-		TLSClientConfig:       tlsCfg,
-		ForceAttemptHTTP2:     true,
+		TLSClientConfig:   tlsCfg,
+		ForceAttemptHTTP2: true,
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: 10 * time.Second,
+			PingTimeout:     5 * time.Second,
+		},
 		MaxIdleConns:          max(32, maxParallel*2),
 		MaxIdleConnsPerHost:   max(16, maxParallel),
-		IdleConnTimeout:       25 * time.Second,
+		IdleConnTimeout:       20 * time.Second,
 		TLSHandshakeTimeout:   20 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 	}
@@ -113,6 +117,20 @@ func MediaRoundTripper() http.RoundTripper {
 	return DirectMediaTransport()
 }
 
+// PlaylistRoundTripper returns a direct-first CORS transport for Apple media
+// CDN HLS playlists (audio/video/subtitles) with transparent Wisp fallback on
+// direct fetch errors. Returns nil when browser standalone networking is
+// disabled.
+func PlaylistRoundTripper(maxParallel int) http.RoundTripper {
+	if !Enabled() {
+		return nil
+	}
+	return &directFirstRoundTripper{
+		direct:   DirectMediaTransport(),
+		fallback: ControlTransport(maxParallel),
+	}
+}
+
 // DirectMediaTransport uses streaming Fetch for both browser products, even
 // when the standalone app routes API traffic through a control transport.
 func DirectMediaTransport() http.RoundTripper { return &browserMediaRT{} }
@@ -127,14 +145,4 @@ func (rt *browserMediaRT) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("browsernet: direct media fetch requires unauthenticated GET or HEAD")
 	}
 	return directBrowserFetch(req)
-}
-
-func canDirectCORSFetch(req *http.Request) bool {
-	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		return false
-	}
-	if req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || req.Header.Get("Media-User-Token") != "" {
-		return false
-	}
-	return true
 }

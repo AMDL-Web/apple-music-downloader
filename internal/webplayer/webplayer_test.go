@@ -43,6 +43,10 @@ func TestOnlineQualityErrorMapping(t *testing.T) {
 	if Category(err) != "quality" || StatusCode(err) != http.StatusNotAcceptable || !errors.Is(err, hls.ErrCodecNotFound) {
 		t.Fatalf("missing rendition = %v, want 406 quality with original cause", err)
 	}
+	timeoutErr := classifyOnlineError(context.DeadlineExceeded)
+	if Category(timeoutErr) != "timeout" || StatusCode(timeoutErr) != http.StatusGatewayTimeout || !errors.Is(timeoutErr, context.DeadlineExceeded) {
+		t.Fatalf("deadline = %v, want 504 timeout preserving DeadlineExceeded", timeoutErr)
+	}
 }
 
 func TestWebplayerHistoryForwardsContainer(t *testing.T) {

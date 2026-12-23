@@ -36,12 +36,14 @@ const (
 	wispCloseTimeout     byte = 0x43
 	wispCloseBlocked     byte = 0x47
 
-	wispMaxChunkBytes   = 16 << 10
-	wispMaxFramePayload = wispMaxChunkBytes
-	wispMaxHostBytes    = 253
-	wispDefaultCredits  = 128
-	wispIdleCloseDelay  = 15 * time.Second
-	wispHandshakeTimout = 15 * time.Second
+	wispMaxChunkBytes         = 16 << 10
+	wispMaxFramePayload       = wispMaxChunkBytes
+	wispMaxHostBytes          = 253
+	wispDefaultCredits        = 128
+	wispIdleCloseDelay        = 15 * time.Second
+	wispHandshakeTimout       = 15 * time.Second
+	wispReusedTLSProbeTimeout = 5 * time.Second
+	wispDialRetryDelay        = 100 * time.Millisecond
 )
 
 // WSConn is the minimal binary WebSocket connection interface required by
@@ -59,10 +61,12 @@ type WSDialer func(ctx context.Context, url string, onMessage func([]byte), onCl
 // Wisp v1 WebSocket connection, reconnecting automatically on URL change or
 // transport closure.
 type WispClient struct {
-	urlFn     func() string
-	dialWS    WSDialer
-	idleDelay time.Duration
-	hsTimeout time.Duration
+	urlFn          func() string
+	dialWS         WSDialer
+	idleDelay      time.Duration
+	hsTimeout      time.Duration
+	reusedTLSProbe time.Duration
+	dialRetryDelay time.Duration
 
 	mu      sync.Mutex
 	session *wispSession
@@ -73,10 +77,12 @@ type WispClient struct {
 // WebSocket URL and dialWS to open underlying binary WebSockets.
 func NewWispClient(urlFn func() string, dialWS WSDialer) *WispClient {
 	return &WispClient{
-		urlFn:     urlFn,
-		dialWS:    dialWS,
-		idleDelay: wispIdleCloseDelay,
-		hsTimeout: wispHandshakeTimout,
+		urlFn:          urlFn,
+		dialWS:         dialWS,
+		idleDelay:      wispIdleCloseDelay,
+		hsTimeout:      wispHandshakeTimout,
+		reusedTLSProbe: wispReusedTLSProbeTimeout,
+		dialRetryDelay: wispDialRetryDelay,
 	}
 }
 
@@ -99,9 +105,11 @@ func (c *WispClient) DialContext(ctx context.Context, network, addr string) (net
 }
 
 // DialTLSContext opens a Wisp TCP stream and completes a client TLS handshake
-// inside Go. If a reused idle WebSocket session turns out to be half-open and
-// drops during the handshake (for example after an edge isolate eviction), it
-// tears down that session and retries once over a fresh WebSocket.
+// inside Go. When reusing a cached WebSocket session, the first handshake uses
+// a bounded probe timeout so silently half-open sessions (such as after edge
+// isolate eviction or background tab suspension) fail fast, tear down the dead
+// session, and retry once over a fresh WebSocket. Fresh sessions also retry
+// once on transient transport drops (never on certificate verification errors).
 func (c *WispClient) DialTLSContext(ctx context.Context, network, addr string, baseTLS *tls.Config) (net.Conn, error) {
 	host, _, err := parseWispTarget(network, addr)
 	if err != nil {
@@ -113,16 +121,30 @@ func (c *WispClient) DialTLSContext(ctx context.Context, network, addr string, b
 	if err != nil {
 		return nil, err
 	}
-	tlsConn, err := handshakeWispTLS(ctx, raw, tlsCfg)
+
+	hsCtx := ctx
+	var cancelProbe context.CancelFunc
+	if reused && c.reusedTLSProbe > 0 {
+		hsCtx, cancelProbe = context.WithTimeout(ctx, c.reusedTLSProbe)
+	}
+	tlsConn, err := handshakeWispTLS(hsCtx, raw, tlsCfg)
+	probeTimedOut := cancelProbe != nil && hsCtx.Err() != nil && ctx.Err() == nil
+	if cancelProbe != nil {
+		cancelProbe()
+	}
 	if err == nil {
 		return tlsConn, nil
 	}
 	_ = raw.Close()
 
-	if !reused || ctx.Err() != nil || !shouldRetryHalfOpenTLS(session, err) {
+	if ctx.Err() != nil {
 		return nil, err
 	}
-	// The cached WebSocket died silently while idle; drop it and reconnect once.
+	if !(probeTimedOut || shouldRetryHalfOpenTLS(session, err)) {
+		return nil, err
+	}
+	// The cached or newly opened WebSocket died silently or stalled; drop it
+	// and reconnect once over a fresh session.
 	session.shutdown(err)
 	c.dropSession(session)
 
@@ -169,7 +191,15 @@ func shouldRetryHalfOpenTLS(session *wispSession, err error) bool {
 	if session != nil && session.isClosed() {
 		return true
 	}
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errWispSessionClosed)
+	var te timeoutErr
+	if errors.As(err, &te) {
+		return true
+	}
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, errWispSessionClosed) ||
+		errors.Is(err, errWispStreamTimeout) ||
+		errors.Is(err, errWispRemoteReset)
 }
 
 func parseWispTarget(network, addr string) (string, uint16, error) {
@@ -207,7 +237,18 @@ func (c *WispClient) dialStream(ctx context.Context, network, addr string) (net.
 
 	s, reused, err := c.acquireSession(ctx)
 	if err != nil {
-		return nil, nil, false, err
+		// Retry once on transient initial WebSocket connect/handshake failures
+		// (for example waking a background browser tab after an idle close).
+		if ctx.Err() != nil || c.dialWS == nil {
+			return nil, nil, false, err
+		}
+		if waitErr := sleepWispContext(ctx, c.dialRetryDelay); waitErr != nil {
+			return nil, nil, false, waitErr
+		}
+		s, reused, err = c.acquireSession(ctx)
+		if err != nil {
+			return nil, nil, false, err
+		}
 	}
 	conn, err := s.openStream(ctx, host, port)
 	if err != nil {
@@ -224,6 +265,20 @@ func (c *WispClient) dialStream(ctx context.Context, network, addr string) (net.
 		return nil, nil, false, err
 	}
 	return conn, s, reused, nil
+}
+
+func sleepWispContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func (c *WispClient) resolveURL() string {
@@ -322,7 +377,11 @@ func (c *WispClient) dialSession(ctx context.Context, targetURL string) (*wispSe
 	}
 }
 
-var errWispSessionClosed = errors.New("wisp: session closed")
+var (
+	errWispSessionClosed = errors.New("wisp: session closed")
+	errWispStreamTimeout = errors.New("wisp: stream timed out at relay")
+	errWispRemoteReset   = errors.New("wisp: remote connection reset")
+)
 
 type wispSession struct {
 	client *WispClient
@@ -669,11 +728,11 @@ func closeReasonErr(reason byte) error {
 	case wispCloseUnreachable:
 		return errors.New("wisp: destination unreachable")
 	case wispCloseTimeout:
-		return errors.New("wisp: stream timed out at relay")
+		return errWispStreamTimeout
 	case wispCloseInvalid:
 		return errors.New("wisp: invalid stream request")
 	case wispCloseUnexpected:
-		return errors.New("wisp: remote connection reset")
+		return errWispRemoteReset
 	default:
 		return fmt.Errorf("wisp: stream closed (reason=0x%02x)", reason)
 	}

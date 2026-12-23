@@ -200,8 +200,11 @@ func classifyOnlineError(err error) error {
 	if errors.As(err, &re) {
 		return re
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) {
 		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &ResolveError{Category: "timeout", Status: http.StatusGatewayTimeout, Err: err}
 	}
 	if errors.Is(err, playback.ErrNoEnhancedHLS) {
 		return &ResolveError{Category: "quality", Status: http.StatusNotAcceptable, Err: err}

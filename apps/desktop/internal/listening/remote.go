@@ -118,6 +118,14 @@ func (p *remoteBinding) resolve(ctx context.Context, target playbackTarget, r pl
 				return nil, playback.ErrQualityUnavailable
 			case http.StatusForbidden:
 				return nil, errNoAccount
+			case http.StatusGatewayTimeout:
+				return nil, fmt.Errorf("%w: %w", context.DeadlineExceeded, apiErr)
+			case http.StatusRequestTimeout, http.StatusTooManyRequests:
+				return nil, playback.HTTPFailure(&http.Response{StatusCode: apiErr.Status})
+			default:
+				if apiErr.Status >= 500 && apiErr.Status < 600 && apiErr.Code != "authentication_failed" {
+					return nil, playback.HTTPFailure(&http.Response{StatusCode: apiErr.Status})
+				}
 			}
 		}
 		return nil, err
