@@ -377,3 +377,28 @@ func TestTurnYielderAndYieldingDecrypter(t *testing.T) {
 		t.Fatalf("yielded on error: %d", yields.Load())
 	}
 }
+
+func TestResolveDurationSecondsPrecisionFallback(t *testing.T) {
+	t.Parallel()
+	// Exact DurationSeconds wins over rounded DurationMS (e.g. 253.10667s vs 253107ms).
+	if got := resolveDurationSeconds(playerrpc.ResolveResult{
+		DurationMS:      253107,
+		DurationSeconds: 253.10667,
+	}); got != 253.10667 {
+		t.Fatalf("exact DurationSeconds = %v, want 253.10667", got)
+	}
+	// Legacy server without ResolveResult.DurationSeconds falls back to Segment.DurationSeconds sum.
+	if got := resolveDurationSeconds(playerrpc.ResolveResult{
+		DurationMS: 30001,
+		Segments: []playerrpc.Segment{
+			{DurationMS: 15000, DurationSeconds: 15.00267},
+			{DurationMS: 15001, DurationSeconds: 15.00266},
+		},
+	}); got < 30.00532 || got > 30.00534 {
+		t.Fatalf("segment sum fallback = %v, want ~30.00533", got)
+	}
+	// Fallback to DurationMS when no sub-millisecond timing is present.
+	if got := resolveDurationSeconds(playerrpc.ResolveResult{DurationMS: 252000}); got != 252.0 {
+		t.Fatalf("DurationMS fallback = %v, want 252.0", got)
+	}
+}
