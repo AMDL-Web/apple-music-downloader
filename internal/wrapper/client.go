@@ -752,6 +752,37 @@ func (c *Client) activeRemoteCaps() (*amwrapper.Client, amwrapper.Capabilities, 
 	return c.remote, c.remoteCaps.Clone(), append([]string(nil), c.remoteRegions...), true
 }
 
+// syncRemoteCapsFromClient mirrors any runtime lazy demotion recorded inside
+// amwrapper.Client (e.g. a deprecated relay answering 404/405 on an inferred
+// baseline /webplayback or /license route) into AMDL's cached capability
+// snapshot and notifies playback listeners when capabilities narrow.
+func (c *Client) syncRemoteCapsFromClient(rc *amwrapper.Client) {
+	if c == nil || rc == nil {
+		return
+	}
+	liveCaps := rc.Capabilities()
+	c.remoteMu.Lock()
+	if c.remote != rc || !c.remoteReady {
+		c.remoteMu.Unlock()
+		return
+	}
+	if capabilitiesEqual(c.remoteCaps, liveCaps) {
+		c.remoteMu.Unlock()
+		return
+	}
+	c.remoteCaps = liveCaps.Clone()
+	if c.remoteHasStatus {
+		if liveCaps.Key || liveCaps.WebPlayback || liveCaps.License || liveCaps.MVFairPlayKey || liveCaps.Classic || len(liveCaps.KeyFormats) > 0 {
+			cp := liveCaps.Clone()
+			c.remoteLastStatus.Capabilities = &cp
+		} else {
+			c.remoteLastStatus.Capabilities = nil
+		}
+	}
+	c.remoteMu.Unlock()
+	c.playbackChanged()
+}
+
 func classicReplyToDispatch(reply *amwrapper.ClassicReply, accountID string) *amcore.ClassicDispatch {
 	if reply == nil {
 		return nil
