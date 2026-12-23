@@ -137,6 +137,27 @@ func (l *Library) ImportAccountFiles(parent context.Context, expectedBinding uin
 	return b.ImportAccountFiles(ctx, files, overwrite)
 }
 
+// ImportWrapperDir reads and imports a legacy Wrapper or Native Lite data
+// directory into the embedded backend in-process, atomically verifying that
+// the attached backend binding still matches expectedBinding.
+func (l *Library) ImportWrapperDir(parent context.Context, expectedBinding uint64, srcDir string, overwrite bool) (amcore.WrapperImportResult, error) {
+	if expectedBinding == 0 {
+		return amcore.WrapperImportResult{}, ErrBackendChanged
+	}
+	b := l.acquireBinding(expectedBinding)
+	if b == nil {
+		return amcore.WrapperImportResult{}, ErrBackendChanged
+	}
+	defer b.users.Done()
+	if b.ImportWrapperDir == nil {
+		return amcore.WrapperImportResult{}, errors.New("wrapper import unavailable")
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	defer context.AfterFunc(b.ctx, cancel)()
+	return b.ImportWrapperDir(ctx, srcDir, overwrite)
+}
+
 // ResetLockedAccount removes confirmed credential files of a locked account on
 // the embedded backend in-process so the user can sign in again, atomically
 // verifying that the attached backend binding still matches expectedBinding.

@@ -23,14 +23,15 @@ type fakeActions struct {
 	// revealed is the last path handed to Reveal.
 	revealed string
 	// exportDiagFn overrides ExportDiagnostics when set.
-	exportDiagFn   func(done func(string, string))
-	exportRuleFn   func(string, string, func(bool, error))
-	exportConfigFn func(done func(string, string))
-	importConfigFn func(done func(client.ConfigImportResult, bool, string))
-	localCreds     bool
-	exportCredsFn  func(selector, defaultName string, done func(string, string))
-	importCredsFn  func(done func(AccountImportResult))
-	resetLockedFn  func(selector string, done func(string))
+	exportDiagFn    func(done func(string, string))
+	exportRuleFn    func(string, string, func(bool, error))
+	exportConfigFn  func(done func(string, string))
+	importConfigFn  func(done func(client.ConfigImportResult, bool, string))
+	localCreds      bool
+	exportCredsFn   func(selector, defaultName string, done func(string, string))
+	importCredsFn   func(done func(AccountImportResult))
+	importWrapperFn func(done func(AccountImportResult))
+	resetLockedFn   func(selector string, done func(string))
 	// clipboard is what ClipboardText returns.
 	clipboard string
 	// shown counts ShowWindow calls; onShow runs when ShowWindow is called.
@@ -100,6 +101,12 @@ func (f *fakeActions) ExportAccountBundle(selector, defaultName string, done fun
 func (f *fakeActions) ImportAccountBundle(done func(AccountImportResult)) {
 	if f.importCredsFn != nil {
 		f.importCredsFn(done)
+	}
+}
+
+func (f *fakeActions) ImportWrapperDir(done func(AccountImportResult)) {
+	if f.importWrapperFn != nil {
+		f.importWrapperFn(done)
 	}
 }
 

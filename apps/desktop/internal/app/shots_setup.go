@@ -39,6 +39,7 @@ func (shotActions) ImportPortableConfig(func(client.ConfigImportResult, bool, st
 func (shotActions) CanManageLocalCredentials() bool                                    { return false }
 func (shotActions) ExportAccountBundle(string, string, func(string, string))           {}
 func (shotActions) ImportAccountBundle(func(appui.AccountImportResult))                {}
+func (shotActions) ImportWrapperDir(func(appui.AccountImportResult))                   {}
 func (shotActions) ResetLockedAccount(string, func(string))                            {}
 func (shotActions) ShowWindow()                                                        {}
 func (shotActions) FitPanel(float32)                                                   {}

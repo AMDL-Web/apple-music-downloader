@@ -201,3 +201,75 @@ func TestAccountEmptySignInShowsImportCredentialsOnlyForEmbeddedBackend(t *testi
 		t.Fatalf("empty sign-in card missing Import credentials… for embedded backend: %q", tt.Texts())
 	}
 }
+
+func TestMigrationsWrapperImportVisibilityOverwriteAndExpiredHint(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Remote backend hides local Wrapper / Native Lite import in Settings -> Migrations.
+	aRemote, actRemote := newTestApp(remoteSettings())
+	actRemote.localCreds = false
+	aRemote.Store.Server.Read = time.Now()
+	aRemote.GoSettings("migrations")
+	ttR := ui.NewTester(aRemote.View, 1280, 800)
+	defer ttR.Close()
+	ttR.Frame()
+	if ttR.HasText("Import from Wrapper / Native Lite") {
+		t.Fatalf("remote mode should hide Wrapper / Native Lite import: %q", ttR.Texts())
+	}
+
+	// 2. Embedded backend exposes the row, handles ErrAccountExists overwrite,
+	//    and shows Imported status + expired DEV_TOKEN hint.
+	a, act := newTestApp(remoteSettings())
+	act.localCreds = true
+	a.Store.Server.Read = time.Now()
+	a.GoSettings("migrations")
+	overwriteRetried := false
+	act.importWrapperFn = func(done func(AccountImportResult)) {
+		done(AccountImportResult{
+			Exists: true,
+			RetryOverwrite: func(next func(AccountImportResult)) {
+				overwriteRetried = true
+				next(AccountImportResult{
+					AccountID:   "w1",
+					AccountName: "12345678",
+					Region:      "jp",
+					Warnings:    []string{"DEV_TOKEN has expired; migrated credentials may require refresh"},
+				})
+			},
+		})
+	}
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetReduceMotion(true)
+	tt.Frame()
+
+	if !tt.HasText("Import from Wrapper / Native Lite") {
+		t.Fatalf("missing Wrapper / Native Lite row in Settings -> Migrations: %q", tt.Texts())
+	}
+	if err := tt.Click("Import folder…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Overwrite existing account?") {
+		t.Fatalf("missing overwrite confirmation dialog: %q", tt.Texts())
+	}
+	if a.set.edit.confirm == nil || a.set.edit.confirm.apply == nil {
+		t.Fatal("overwrite confirm not armed")
+	}
+	a.set.edit.confirm.apply()
+	a.set.edit.confirm = nil
+	a.Sync()
+	tt.Frame()
+
+	if !overwriteRetried {
+		t.Fatal("overwrite confirmation did not invoke RetryOverwrite")
+	}
+	if !tt.HasText("Imported · 12345678 · Japan") {
+		t.Fatalf("missing imported status after wrapper migration: %q", tt.Texts())
+	}
+	if !tt.HasText("Account imported; its expired DEV_TOKEN refreshes automatically on use.") {
+		t.Fatalf("missing expired DEV_TOKEN hint: %q", tt.Texts())
+	}
+}

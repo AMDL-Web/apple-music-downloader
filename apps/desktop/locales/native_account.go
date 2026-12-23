@@ -868,10 +868,58 @@ func SettingsNavMigrations() string {
 
 func SettingsMigrationsSub() string {
 	return pickLang(
-		"Optional tools to migrate existing library files in the background.",
-		"按需迁移存量曲库文件，支持后台运行。",
-		"按需遷移現有曲庫檔案，支援背景執行。",
-		"既存のライブラリファイルをバックグラウンドで移行します。",
+		"Migrate library files or import legacy accounts locally.",
+		"按需迁移存量曲库文件，或本地导入旧版账号数据。",
+		"按需遷移現有曲庫檔案，或本機匯入舊版帳號資料。",
+		"曲ライブラリファイルの移行や旧アカウントのローカル取込。",
+	)
+}
+
+func DialogImportWrapperDir() string {
+	return pickLang(
+		"Select Wrapper or Native Lite data folder",
+		"选择 Wrapper 或 Native Lite 数据目录",
+		"選擇 Wrapper 或 Native Lite 資料目錄",
+		"Wrapper / Native Lite のデータフォルダを選択",
+	)
+}
+
+func MigrationWrapperTitle() string {
+	return pickLang(
+		"Import from Wrapper / Native Lite",
+		"从 Wrapper / Native Lite 导入账号",
+		"從 Wrapper / Native Lite 匯入帳號",
+		"Wrapper / Native Lite からアカウント移行",
+	)
+}
+
+func MigrationWrapperSub() string {
+	return pickLang(
+		"Read a legacy data folder locally without modifying source files.",
+		"读取旧版数据目录并本地导入账号，不修改原文件。",
+		"讀取舊版資料目錄並本機匯入帳號，不修改原檔案。",
+		"旧データフォルダを読み取り、元ファイルを変更せず移行。",
+	)
+}
+
+func MigrationWrapperAction() string {
+	return pickLang("Import folder…", "选择目录…", "選擇目錄…", "フォルダを選択…")
+}
+
+func MigrationWrapperImporting() string {
+	return pickLang("Importing…", "导入中…", "匯入中…", "移行中…")
+}
+
+func MigrationWrapperImported(label string) string {
+	return fmt.Sprintf(pickLang("Imported · %s", "已导入 · %s", "已匯入 · %s", "移行済み · %s"), label)
+}
+
+func MigrationWrapperExpiredHint() string {
+	return pickLang(
+		"Account imported; its expired DEV_TOKEN refreshes automatically on use.",
+		"账号已导入，原 DEV_TOKEN 已过期，后续使用将自动刷新。",
+		"帳號已匯入，原 DEV_TOKEN 已過期，後續使用將自動重新整理。",
+		"移行完了。期限切れの DEV_TOKEN は利用時に自動更新されます。",
 	)
 }
 

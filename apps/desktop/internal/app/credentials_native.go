@@ -179,6 +179,87 @@ func (a *App) runAccountBundleImport(gen int, bindingID uint64, files amcore.Acc
 	})
 }
 
+// ImportWrapperDir opens a native folder picker for a legacy Wrapper or Native
+// Lite data directory off the UI thread without holding a backend borrow, then
+// imports the account in-process after re-checking backend generation and
+// binding ID.
+func (a *App) ImportWrapperDir(done func(res appui.AccountImportResult)) {
+	if done == nil {
+		return
+	}
+	if !a.CanManageLocalCredentials() {
+		done(appui.AccountImportResult{Err: "local wrapper import is only available with the embedded backend"})
+		return
+	}
+	gen := a.gen
+	bindingID := a.localPlayer.BindingID()
+	if bindingID == 0 {
+		done(appui.AccountImportResult{Err: listening.ErrBackendChanged.Error()})
+		return
+	}
+	title := locales.DialogImportWrapperDir()
+
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    a.win,
+			Title:     title,
+			Directory: true,
+		})
+		if err != nil {
+			a.post(func() { done(appui.AccountImportResult{Err: err.Error()}) })
+			return
+		}
+		if len(paths) == 0 {
+			a.post(func() { done(appui.AccountImportResult{Cancelled: true}) })
+			return
+		}
+		a.runWrapperDirImport(gen, bindingID, paths[0], false, done)
+	}()
+}
+
+func (a *App) runWrapperDirImport(gen int, bindingID uint64, srcDir string, overwrite bool, done func(appui.AccountImportResult)) {
+	var lp *listening.Library
+	if !a.runOnMain(func() {
+		if gen == a.gen && !a.quitting && a.backend != nil && a.localPlayer != nil && a.demo == nil {
+			lp = a.localPlayer
+		}
+	}) || lp == nil {
+		a.post(func() { done(appui.AccountImportResult{Err: listening.ErrBackendChanged.Error()}) })
+		return
+	}
+
+	res, err := lp.ImportWrapperDir(context.Background(), bindingID, srcDir, overwrite)
+	if err != nil {
+		if !overwrite && errors.Is(err, wrapper.ErrAccountExists) {
+			a.post(func() {
+				done(appui.AccountImportResult{
+					Exists: true,
+					RetryOverwrite: func(nextDone func(appui.AccountImportResult)) {
+						if nextDone == nil {
+							return
+						}
+						go a.runWrapperDirImport(gen, bindingID, srcDir, true, nextDone)
+					},
+				})
+			})
+			return
+		}
+		a.post(func() { done(appui.AccountImportResult{Err: err.Error()}) })
+		return
+	}
+	a.post(func() {
+		if a.store != nil {
+			a.store.RefreshAccounts()
+		}
+		done(appui.AccountImportResult{
+			AccountID:   res.Account.ID,
+			AccountName: res.Account.Name,
+			Region:      res.Account.Region,
+			Warnings:    res.Warnings,
+		})
+	})
+}
+
 // ResetLockedAccount removes confirmed credential files of a locked account on
 // the embedded backend in-process so the user can sign in again.
 func (a *App) ResetLockedAccount(selector string, done func(errText string)) {

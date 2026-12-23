@@ -99,6 +99,8 @@ type settingsForm struct {
 	cliBusyAction string
 	cliErr        string
 	cliCopiedAt   time.Time
+	// Legacy Wrapper / Native Lite account import state in Settings -> Migrations.
+	wrapperImport wrapperImportState
 
 	// First-entry warm gate: hold the previous screen briefly while initial
 	// Server/Config state is fetched so fast local/Wasm answers land directly
