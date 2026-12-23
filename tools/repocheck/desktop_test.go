@@ -874,3 +874,129 @@ func good() {
 		t.Fatalf("findUnbalancedWrappedRows = %v, want [4 5]", hits)
 	}
 }
+
+// bareScrollViewRatchet caps legitimate full-bleed, custom-padded, or
+// focus-fill-only raw ui.ScrollView() call sites outside scroll.go. Any new
+// scrollable form/dialog/popover container must use dialogScroll (which adds
+// 3 DIP negative margin + padding bleed so outward focus rings are never
+// clipped) or scrollArea/scrollPane.
+var bareScrollViewRatchet = map[string]int{
+	"page.go":                 1, // album-mobile full-bleed phone scroll
+	"player_lyrics.go":        1, // fractional-scroll edge-faded lyrics viewport
+	"player_spatial.go":       1, // cinema floating head-model list (focus uses background fill, no outward ring)
+	"player_video_deck.go":    1, // cinema floating stream list (focus uses background fill, no outward ring)
+	"settings.go":             1, // settings-nav sidebar with explicit inner Padding(4, 10, 12, 10)
+	"setup.go":                1, // setup-scroll full-bleed page scroll with outer padding
+	"setup_upgrade_review.go": 1, // read-only hairline-divided file list (no focusable controls)
+	"update_notes_dialog.go":  1, // read-only release notes body with inner Padding(14, padX, 18, padX)
+	"video_detail.go":         1, // video-detail-scroll full-bleed page scroll
+}
+
+func findBareScrollViews(fset *token.FileSet, f *ast.File) []int {
+	var hits []int
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "ScrollView" {
+			return true
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && id.Name == "ui" {
+			hits = append(hits, fset.Position(call.Pos()).Line)
+		}
+		return true
+	})
+	sort.Ints(hits)
+	return hits
+}
+
+// TestDesktopScrollViewPrimitiveGate prevents recurring clipped focus-ring
+// regressions caused by calling bare ui.ScrollView() inside dialogs, sheets,
+// or form popovers without outward clip bleed.
+func TestDesktopScrollViewPrimitiveGate(t *testing.T) {
+	t.Parallel()
+	only := repocheckOnlyFiles()
+	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
+	entries, err := os.ReadDir(uiDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", uiDir, err)
+	}
+
+	fset := token.NewFileSet()
+	counts := map[string]int{}
+	linesByFile := map[string][]int{}
+
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if name == "scroll.go" {
+			continue
+		}
+		if len(only) > 0 && !only[name] {
+			continue
+		}
+		path := filepath.Join(uiDir, name)
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		if hits := findBareScrollViews(fset, f); len(hits) > 0 {
+			counts[name] = len(hits)
+			linesByFile[name] = hits
+		}
+	}
+
+	for name, actual := range counts {
+		allowed := bareScrollViewRatchet[name]
+		if actual > allowed {
+			t.Errorf(
+				"%s has %d bare ui.ScrollView() call(s) (lines %v, ratchet max %d): "+
+					"bare ui.ScrollView() clips 3 DIP outward focus rings on edge controls; "+
+					"use dialogScroll(key, ...) in scroll.go for dialog/form/popover scroll areas, "+
+					"or scrollArea/scrollPane for full pages (only full-bleed/read-only exceptions belong in bareScrollViewRatchet)",
+				name, actual, linesByFile[name], allowed,
+			)
+		}
+	}
+
+	if len(only) == 0 {
+		for name, allowed := range bareScrollViewRatchet {
+			actual := counts[name]
+			if actual < allowed {
+				t.Errorf(
+					"bareScrollViewRatchet[%q] = %d, but only %d site(s) remain — tighten the ratchet in tools/repocheck/desktop_test.go",
+					name, allowed, actual,
+				)
+			}
+		}
+	}
+}
+
+func TestDesktopScrollViewPrimitiveGateDetector(t *testing.T) {
+	t.Parallel()
+	const sample = `package ui
+
+func bad() {
+	ui.ScrollView().Key("cloud-body").Style(style.Width(style.Fill))
+	sc := ui.ScrollView().Style(style.MaxHeight(300))
+	_ = sc
+}
+
+func good() {
+	dialogScroll("cloud-body", style.Width(style.Fill))
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "sample.go", sample, 0)
+	if err != nil {
+		t.Fatalf("parse sample: %v", err)
+	}
+	hits := findBareScrollViews(fset, f)
+	if len(hits) != 2 || hits[0] != 4 || hits[1] != 5 {
+		t.Fatalf("findBareScrollViews = %v, want [4 5]", hits)
+	}
+}

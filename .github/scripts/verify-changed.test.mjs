@@ -6,9 +6,12 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  buildGpuVisualDiffArgs,
   buildPackageGraph,
   computeUiGpuFingerprintFromEntries,
   computeWorkingTreeUiGpuFingerprint,
+  DEFAULT_GPU_DIFF_MIN_COVERAGE,
+  DEFAULT_GPU_DIFF_MIN_STMTS,
   gitBlobSha1,
   isUiGpuStampFile,
   needsWaitExample,
@@ -258,4 +261,25 @@ test('parseGpuVisualDiffSummary extracts V2/V3 timings, scene counts, warnings, 
   assert.match(parsed.summary, /total=116/);
   assert.deepEqual(parsed.warnings, ['warn: unused --ignore pattern(s) matched 0 scenes: foo']);
   assert.deepEqual(parsed.changed, ['[CHANGED] home-idle-1280 (desktop) px=0.120% (120)']);
+});
+
+test('buildGpuVisualDiffArgs enables diff coverage floor for base-vs-head runs and skips it on self-only', () => {
+  assert.deepEqual(
+    buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', { baseRef: 'origin/main' }),
+    [
+      '/tmp/gpu-visual-diff.mjs',
+      '--scenes', 'desktop',
+      '--base', 'origin/main',
+      '--min-diff-coverage', String(DEFAULT_GPU_DIFF_MIN_COVERAGE),
+      '--min-diff-stmts', String(DEFAULT_GPU_DIFF_MIN_STMTS),
+    ],
+  );
+  assert.deepEqual(
+    buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', { baseRef: 'origin/main', minDiffCoverage: 0 }),
+    ['/tmp/gpu-visual-diff.mjs', '--scenes', 'desktop', '--base', 'origin/main'],
+  );
+  assert.deepEqual(
+    buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', { baseRef: null }),
+    ['/tmp/gpu-visual-diff.mjs', '--scenes', 'desktop', '--self-only'],
+  );
 });

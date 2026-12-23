@@ -115,18 +115,19 @@ type gpuDiffManifest struct {
 }
 
 type gpuDiffCaptureOpts struct {
-	ID                      string
-	Group                   string
-	Kind                    string
-	Tags                    []string
-	Description             string
-	Width                   float32
-	Height                  float32
-	Theme                   string
-	ParityPeer              string
-	KeyTexts                []string
-	ToastText               string
-	CheckFocusedInputMargin bool
+	ID                       string
+	Group                    string
+	Kind                     string
+	Tags                     []string
+	Description              string
+	Width                    float32
+	Height                   float32
+	Theme                    string
+	ParityPeer               string
+	KeyTexts                 []string
+	ToastText                string
+	CheckFocusedInputMargin  bool
+	CheckTextFieldFocusRings bool
 }
 
 type gpuDiffSession struct {
@@ -235,6 +236,9 @@ func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
 		}
 	}
 	rec.Issues = evaluateGPUDiffInvariants(tt, opts, access)
+	if opts.CheckFocusedInputMargin || opts.CheckTextFieldFocusRings {
+		rec.Issues = append(rec.Issues, evaluateGPUDiffFocusRings(s.t, tt, s.scale, img, access, opts.CheckTextFieldFocusRings)...)
+	}
 
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
@@ -1120,7 +1124,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 			sess.capture(tt, gpuDiffCaptureOpts{
 				ID: "settings-rule-editor-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
 				Description: "Desktop 1280x800 Settings output rule full editor form",
-				Width:       1280, Height: 800, Theme: theme,
+				Width:       1280, Height: 800, Theme: theme, CheckTextFieldFocusRings: true,
 			})
 		}
 		tt.Key(0, ui.KeyEscape)
@@ -1744,6 +1748,301 @@ func evaluateGPUDiffInvariants(tt *ui.Tester, opts gpuDiffCaptureOpts, nodes []g
 	}
 
 	return issues
+}
+
+// evaluateGPUDiffFocusRings verifies that every visible enabled text field in
+// the current view paints an unclipped 4-sided outward focus ring when focused.
+// It compares a clean unfocused baseline against the focused frame on the real
+// GPU canvas and checks that all four straight outer edge bands (top, bottom,
+// left, right) exhibit continuous focus-ring pixel deltas.
+func evaluateGPUDiffFocusRings(t *testing.T, tt *ui.Tester, scale float32, initialImg *image.RGBA, nodes []gpuDiffAccessNode, requireFields bool) []gpuDiffInvariantIssue {
+	t.Helper()
+	if scale <= 0 {
+		scale = 1
+	}
+	var fields []gpuDiffAccessNode
+	var initialFocused *gpuDiffAccessNode
+	for i := range nodes {
+		n := nodes[i]
+		if n.Focused {
+			cp := n
+			initialFocused = &cp
+		}
+		if n.Role == "textfield" && !n.Disabled && n.Bounds.W >= 24 && n.Bounds.H >= 8 {
+			fields = append(fields, n)
+		}
+	}
+	if len(fields) == 0 {
+		if requireFields {
+			return []gpuDiffInvariantIssue{{
+				Kind:    "missing-textfield",
+				Message: "CheckTextFieldFocusRings enabled but no visible enabled textfield was found",
+			}}
+		}
+		return nil
+	}
+
+	// Pick a non-destructive neutral node far from target to blur a text field
+	// without dismissing a modal dialog.
+	blurAwayFrom := func(target gpuDiffRect) *image.RGBA {
+		var chosen *gpuDiffAccessNode
+		for i := range nodes {
+			n := nodes[i]
+			if n.Disabled || n.Name == "" || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
+				continue
+			}
+			if n.Role != "button" && n.Role != "textfield" && n.Role != "checkbox" && n.Role != "switch" {
+				continue
+			}
+			expanded := ui.Rect{
+				X: target.X - 56,
+				Y: target.Y - 28,
+				W: target.W + 112,
+				H: target.H + 56,
+			}
+			nb := ui.Rect{X: n.Bounds.X, Y: n.Bounds.Y, W: n.Bounds.W, H: n.Bounds.H}
+			if !gpuDiffRectsOverlap(expanded, nb) {
+				cp := n
+				chosen = &cp
+				if n.Role == "button" {
+					break
+				}
+			}
+		}
+		if chosen != nil {
+			if err := tt.Focus(chosen.Name); err == nil {
+				gpuDiffSettle(tt, 2)
+				return testkit.RenderImage(t, tt)
+			}
+		}
+		tt.SetFocused(false)
+		gpuDiffSettle(tt, 2)
+		unfoc := testkit.RenderImage(t, tt)
+		tt.SetFocused(true)
+		gpuDiffSettle(tt, 2)
+		return unfoc
+	}
+
+	var issues []gpuDiffInvariantIssue
+	mutated := false
+	for _, field := range fields {
+		var unfocusedImg *image.RGBA
+		if !mutated && (initialFocused == nil || !gpuDiffRectsOverlap(
+			ui.Rect{X: field.Bounds.X - 56, Y: field.Bounds.Y - 28, W: field.Bounds.W + 112, H: field.Bounds.H + 56},
+			ui.Rect{X: initialFocused.Bounds.X, Y: initialFocused.Bounds.Y, W: initialFocused.Bounds.W, H: initialFocused.Bounds.H},
+		)) {
+			unfocusedImg = initialImg
+		} else {
+			unfocusedImg = blurAwayFrom(field.Bounds)
+			mutated = true
+		}
+
+		// Focus the text field via non-destructive click on its center.
+		cx := field.Bounds.X + field.Bounds.W/2
+		cy := field.Bounds.Y + field.Bounds.H/2
+		tt.ClickAt(ui.Point{X: cx, Y: cy})
+		gpuDiffSettle(tt, 2)
+		mutated = true
+		focusedImg := testkit.RenderImage(t, tt)
+
+		if missing := detectClippedFocusRingEdges(unfocusedImg, focusedImg, field.Bounds, scale); len(missing) > 0 {
+			bb := field.Bounds
+			issues = append(issues, gpuDiffInvariantIssue{
+				Kind:    "focus-ring-clipped",
+				Message: fmt.Sprintf("text-field %q focus ring clipped or missing on edge(s) %s (bounds=%.1f,%.1f %.1fx%.1f)", field.Name, strings.Join(missing, ","), field.Bounds.X, field.Bounds.Y, field.Bounds.W, field.Bounds.H),
+				Bounds:  &bb,
+			})
+		}
+	}
+
+	// Restore initial focus state so downstream roundtrip/Esc parity peers stay clean.
+	if mutated {
+		if initialFocused != nil {
+			if initialFocused.Role == "textfield" {
+				tt.ClickAt(ui.Point{
+					X: initialFocused.Bounds.X + initialFocused.Bounds.W/2,
+					Y: initialFocused.Bounds.Y + initialFocused.Bounds.H/2,
+				})
+			} else if initialFocused.Name != "" {
+				_ = tt.Focus(initialFocused.Name)
+			}
+			gpuDiffSettle(tt, 2)
+		} else {
+			tt.SetFocused(false)
+			tt.SetFocused(true)
+			gpuDiffSettle(tt, 2)
+		}
+	}
+
+	return issues
+}
+
+func detectClippedFocusRingEdges(unfocused, focused *image.RGBA, b gpuDiffRect, scale float32) []string {
+	if unfocused == nil || focused == nil || unfocused.Bounds() != focused.Bounds() {
+		return nil
+	}
+	imgB := focused.Bounds()
+	px := func(dip float32) int {
+		return int(math.Round(float64(dip * scale)))
+	}
+	clampX := func(x int) int { return max(imgB.Min.X, min(imgB.Max.X-1, x)) }
+	clampY := func(y int) int { return max(imgB.Min.Y, min(imgB.Max.Y-1, y)) }
+
+	const minDelta = 18
+	changedAt := func(x, y int) bool {
+		if x < imgB.Min.X || x >= imgB.Max.X || y < imgB.Min.Y || y >= imgB.Max.Y {
+			return false
+		}
+		a := unfocused.RGBAAt(x, y)
+		c := focused.RGBAAt(x, y)
+		dr := absInt(int(a.R) - int(c.R))
+		dg := absInt(int(a.G) - int(c.G))
+		db := absInt(int(a.B) - int(c.B))
+		return max(dr, max(dg, db)) >= minDelta
+	}
+
+	// Sample the middle 50% of each straight edge strictly outside the inner
+	// text bounds so the blinking caret cannot spoof an outer ring.
+	midX0, midX1 := clampX(px(b.X+b.W*0.25)), clampX(px(b.X+b.W*0.75))
+	midY0, midY1 := clampY(px(b.Y+b.H*0.25)), clampY(px(b.Y+b.H*0.75))
+	if midX1 <= midX0 {
+		midX0, midX1 = clampX(px(b.X)), clampX(px(b.X+b.W))
+	}
+	if midY1 <= midY0 {
+		midY0, midY1 = clampY(px(b.Y)), clampY(px(b.Y+b.H))
+	}
+
+	const minCoverage = 0.60
+	var missing []string
+
+	// Top edge: search [1..16] DIP above text bounds.
+	topHits, topTotal := 0, 0
+	topY0, topY1 := px(b.Y-16), px(b.Y-1)
+	for x := midX0; x <= midX1; x++ {
+		topTotal++
+		for y := topY1; y >= topY0; y-- {
+			if changedAt(x, y) {
+				topHits++
+				break
+			}
+		}
+	}
+	if topTotal > 0 && float64(topHits)/float64(topTotal) < minCoverage {
+		missing = append(missing, "top")
+	}
+
+	// Bottom edge: search [1..16] DIP below text bounds.
+	botHits, botTotal := 0, 0
+	botY0, botY1 := px(b.Y+b.H+1), px(b.Y+b.H+16)
+	for x := midX0; x <= midX1; x++ {
+		botTotal++
+		for y := botY0; y <= botY1; y++ {
+			if changedAt(x, y) {
+				botHits++
+				break
+			}
+		}
+	}
+	if botTotal > 0 && float64(botHits)/float64(botTotal) < minCoverage {
+		missing = append(missing, "bottom")
+	}
+
+	// Left edge: search [1..22] DIP left of text bounds (covers fieldPadX=10 + border + 3 DIP ring).
+	leftHits, leftTotal := 0, 0
+	leftX0, leftX1 := px(b.X-22), px(b.X-1)
+	for y := midY0; y <= midY1; y++ {
+		leftTotal++
+		for x := leftX1; x >= leftX0; x-- {
+			if changedAt(x, y) {
+				leftHits++
+				break
+			}
+		}
+	}
+	if leftTotal > 0 && float64(leftHits)/float64(leftTotal) < minCoverage {
+		missing = append(missing, "left")
+	}
+
+	// Right edge: search [1..52] DIP right of text bounds (covers fieldPadX, unit label, or eye button + ring).
+	rightHits, rightTotal := 0, 0
+	rightX0, rightX1 := px(b.X+b.W+1), px(b.X+b.W+52)
+	for y := midY0; y <= midY1; y++ {
+		rightTotal++
+		for x := rightX0; x <= rightX1; x++ {
+			if changedAt(x, y) {
+				rightHits++
+				break
+			}
+		}
+	}
+	if rightTotal > 0 && float64(rightHits)/float64(rightTotal) < minCoverage {
+		missing = append(missing, "right")
+	}
+
+	return missing
+}
+
+func TestDetectClippedFocusRingEdges(t *testing.T) {
+	t.Parallel()
+	const w, h = 240, 120
+	bg := color.RGBA{R: 240, G: 242, B: 246, A: 255}
+	ring := color.RGBA{R: 60, G: 90, B: 225, A: 255}
+	fillBg := func() *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := range h {
+			for x := range w {
+				img.SetRGBA(x, y, bg)
+			}
+		}
+		return img
+	}
+	drawRing := func(top, bottom, left, right bool) *image.RGBA {
+		img := fillBg()
+		// Simulated fieldBox around inner textfield bounds (40,40 160x20):
+		// box is (30,34 180x32), ring is 2px outside at x=27..212, y=31..68.
+		if top {
+			for y := 31; y <= 32; y++ {
+				for x := 27; x <= 212; x++ {
+					img.SetRGBA(x, y, ring)
+				}
+			}
+		}
+		if bottom {
+			for y := 67; y <= 68; y++ {
+				for x := 27; x <= 212; x++ {
+					img.SetRGBA(x, y, ring)
+				}
+			}
+		}
+		if left {
+			for y := 31; y <= 68; y++ {
+				for x := 27; x <= 28; x++ {
+					img.SetRGBA(x, y, ring)
+				}
+			}
+		}
+		if right {
+			for y := 31; y <= 68; y++ {
+				for x := 211; x <= 212; x++ {
+					img.SetRGBA(x, y, ring)
+				}
+			}
+		}
+		return img
+	}
+
+	unfocused := fillBg()
+	bounds := gpuDiffRect{X: 40, Y: 40, W: 160, H: 20}
+
+	if got := detectClippedFocusRingEdges(unfocused, drawRing(true, true, true, true), bounds, 1); len(got) != 0 {
+		t.Fatalf("unclipped ring reported missing edges %v", got)
+	}
+	if got := detectClippedFocusRingEdges(unfocused, drawRing(false, true, false, true), bounds, 1); !slices.Equal(got, []string{"top", "left"}) {
+		t.Fatalf("top+left clipped ring = %v, want [top left]", got)
+	}
+	if got := detectClippedFocusRingEdges(unfocused, drawRing(true, false, false, false), bounds, 1); !slices.Equal(got, []string{"bottom", "left", "right"}) {
+		t.Fatalf("bottom+left+right clipped ring = %v, want [bottom left right]", got)
+	}
 }
 
 func gpuDiffRectsOverlap(a, b ui.Rect) bool {

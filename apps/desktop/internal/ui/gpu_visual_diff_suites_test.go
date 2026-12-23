@@ -427,6 +427,121 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		tt.Close()
 	}
 
+	// G2. Cloud Library upload, cross-region transfer, queue & uploaded tracks modal (cloud_library.go)
+	if sess.wantSuite("desktop", []string{"library", "cloud", "modals", "actions"},
+		"cloud-library-upload-1280",
+		"cloud-library-transfer-empty-1280",
+		"cloud-library-transfer-preview-1280",
+		"cloud-library-queue-1280",
+		"cloud-library-uploaded-1280",
+	) {
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Screen = ScreenLibrary
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Server.Accounts = []client.Account{
+			{ID: "a-jp", Name: "listener-jp@example.com", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a-us", Name: "listener-us@example.com", Region: "us", Enabled: true, AppleLibrary: true, State: client.AccountActive},
+		}
+		a.PickAudioFile = func(func(string, []byte, string)) {}
+		a.openCloud("", nil)
+		a.Store.Cloud.Jobs = []domain.CloudJobSummary{
+			{
+				ID:             "cj-1",
+				AccountID:      a.Store.Cloud.AccountID,
+				Kind:           domain.CloudJobKindUploadFiles,
+				Status:         domain.CloudJobCompleted,
+				Title:          "Fiend.m4a",
+				TotalItems:     1,
+				CompletedItems: 1,
+			},
+			{
+				ID:             "cj-2",
+				AccountID:      a.Store.Cloud.AccountID,
+				Kind:           domain.CloudJobKindTransfer,
+				Status:         domain.CloudJobFailed,
+				Title:          "JP Exclusive EP",
+				Error:          "source download timed out",
+				TotalItems:     4,
+				CompletedItems: 1,
+			},
+		}
+		a.Store.Cloud.Tracks = &domain.CloudTracksResponse{
+			Tracks: []domain.CloudTrack{
+				{CloudID: 101, Title: "Fiend", Artist: "Test Artist", Album: "Fiend - Single", Format: "aac", DurationMS: 214000},
+			},
+		}
+		a.SyncStore()
+
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "cloud-library-upload-1280", Group: "desktop", Kind: "screen", Tags: []string{"library", "cloud", "modals"},
+			Description: "Desktop 1280x800 Cloud Library modal Upload tab",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+
+		// Transfer tab BEFORE preview: top input (link) and bottom input (playlist)
+		// sit directly on the scroll viewport edges — exercises focus ring bleed.
+		a.cloud.tab.Set(cloudTransfer)
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "cloud-library-transfer-empty-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
+			Description: "Desktop 1280x800 Cloud Library Transfer tab (empty, top/bottom focus ring check)",
+			Width:       1280, Height: 800, Theme: theme, CheckTextFieldFocusRings: true,
+		})
+
+		// Transfer tab WITH preview + ALAC compatibility warning.
+		const sampleURL = "https://music.apple.com/jp/album/1440893524"
+		a.cloud.link.Set(sampleURL)
+		a.cloud.quality.Set(1)
+		a.Store.Cloud.PreviewURL = sampleURL
+		a.Store.Cloud.Preview = &domain.CloudTransferPreview{
+			Title:            "Fiend - Single",
+			SourceStorefront: "jp",
+			TargetStorefront: "us",
+			Summary: domain.CloudTransferPreviewSummary{
+				CatalogAdd:    0,
+				Upload:        1,
+				ReuseExisting: 0,
+				Unavailable:   0,
+			},
+		}
+		a.SyncStore()
+		a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
+		gpuDiffSettle(tt, 6)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "cloud-library-transfer-preview-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
+			Description: "Desktop 1280x800 Cloud Library Transfer tab with preview and ALAC warning",
+			Width:       1280, Height: 800, Theme: theme, CheckTextFieldFocusRings: true,
+		})
+
+		// Queue tab.
+		a.cloud.tab.Set(cloudQueue)
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "cloud-library-queue-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
+			Description: "Desktop 1280x800 Cloud Library Queue tab",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+
+		// Uploaded tab + inline rename text input focus check.
+		a.cloud.tab.Set(cloudUploaded)
+		gpuDiffSettle(tt, 5)
+		if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudRename()); ok && !btn.Offscreen {
+			tt.ClickAt(btn.Bounds.Center())
+			gpuDiffSettle(tt, 4)
+		}
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "cloud-library-uploaded-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
+			Description: "Desktop 1280x800 Cloud Library Uploaded tab inline rename focus check",
+			Width:       1280, Height: 800, Theme: theme, CheckTextFieldFocusRings: true,
+		})
+		tt.Close()
+	}
+
 	// H. Tablet 768x1024 Overlay Drawer + Mobile 390x844 Full Adaptive Matrix
 	if sess.wantSuite("mobile", []string{"mobile", "tablet", "player", "settings", "actions"}, "tablet-home-768", "tablet-drawer-open-768", "mobile-player-portrait-390", "mobile-player-lyrics-390", "mobile-player-queue-390", "mobile-player-spatial-390", "mobile-settings-index-390", "mobile-settings-account-390", "mobile-keyboard-inset-390") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, true, true)
