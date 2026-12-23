@@ -658,8 +658,10 @@ func (s *Store) RequeueLostOutputs(ctx context.Context, job domain.Job, lost []d
 		}
 		for _, item := range lost {
 			if job.ResourceID != "" {
+				// If the interruption fell between the item update and
+				// MarkFileDone, RecoverRunningFiles already made it pending.
 				res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state='pending', updated_at=?
-					WHERE last_run_id=? AND audio_state='done' AND `+fileKeyWhere,
+					WHERE last_run_id=? AND audio_state IN ('done','pending') AND `+fileKeyWhere,
 					formatTime(now), job.ID, job.ResourceKind, job.ResourceID, item.AdamID, item.Slot)
 				if err != nil {
 					return struct{}{}, err
@@ -670,9 +672,8 @@ func (s *Store) RequeueLostOutputs(ctx context.Context, job domain.Job, lost []d
 					continue
 				}
 			}
-			item.ResetForRetry()
-			item.UpdatedAt = now
-			if _, err := tx.ExecContext(ctx, updateItemSQL, itemUpdateArgs(item)...); err != nil {
+			if _, err := tx.ExecContext(ctx, resetItemsSQL+` WHERE job_id=? AND id=? AND status IN (?,?)`,
+				string(domain.ItemQueued), formatTime(now), job.ID, item.ID, string(domain.ItemCompleted), string(domain.ItemSkipped)); err != nil {
 				return struct{}{}, err
 			}
 		}

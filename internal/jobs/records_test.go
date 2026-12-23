@@ -983,14 +983,14 @@ func TestRecoverUnfinishedReleasesRunningSlots(t *testing.T) {
 func TestRecoverUnfinishedVolatileAlbumRequeuesOnlyLostOutputs(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2", "3"}}
+	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2", "3", "4"}}
 	m, store := newRecordManager(t, p, config.Default())
 	run := m.SubmitBatch(ctx, []string{"album|us|100"}, nil).Results[0].Job
 	if err := p.ProcessJob(ctx, *run, m); err != nil {
 		t.Fatal(err)
 	}
 	items, err := store.ListItems(ctx, run.ID)
-	if err != nil || len(items) != 3 {
+	if err != nil || len(items) != 4 {
 		t.Fatalf("items: %v, %v", items, err)
 	}
 	for i := range items {
@@ -1007,6 +1007,15 @@ func TestRecoverUnfinishedVolatileAlbumRequeuesOnlyLostOutputs(t *testing.T) {
 	if err := os.WriteFile(items[0].OutputPath, []byte("still available"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// The worker can die after the terminal item update but before reportSlot.
+	slots := p.lastPlan().Slots
+	if err := m.ClaimSlot(ctx, run.ID, slots[2].FileKey, items[2].OutputPath); err != nil {
+		t.Fatal(err)
+	}
+	// A newer owner of the same slot is outside the interrupted delivery.
+	if err := m.SlotDone(ctx, "later-run", slots[3].FileKey, db.FileOutcome{Codec: "alac"}); err != nil {
+		t.Fatal(err)
+	}
 	after := NewManager(store, events.NewHub(), p, 1, slog.Default())
 	after.SetConfig(config.Default)
 	after.SetVolatileOutputs(true)
@@ -1018,7 +1027,7 @@ func TestRecoverUnfinishedVolatileAlbumRequeuesOnlyLostOutputs(t *testing.T) {
 		t.Fatalf("recovered plan: %+v, %v", plan, err)
 	}
 	recovered, err := store.ListItems(ctx, run.ID)
-	if err != nil || len(recovered) != 3 || !recovered[0].Finished() ||
+	if err != nil || len(recovered) != 4 || !recovered[0].Finished() || !recovered[3].Finished() ||
 		recovered[1].Status != domain.ItemQueued || recovered[2].Status != domain.ItemQueued {
 		t.Fatalf("recovered items: %+v, %v", recovered, err)
 	}
