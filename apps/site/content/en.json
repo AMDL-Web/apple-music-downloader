@@ -1,14 +1,13 @@
 {
   "meta": {
-    "title": "AMDL — Self-hosted Apple Music downloader",
-    "description": "Self-hosted pure-Go Apple Music downloader with zero external wrapper or FFmpeg. Saves tagged ALAC, FLAC, Dolby Atmos, and AAC via desktop app, web console, TUI, CLI, and MCP.",
-    "ogAlt": "The AMDL headline beside three album covers, showing Apple Music on your own disk."
+    "title": "AMDL — Apple Music downloader",
+    "description": "Build a local music library in ALAC or FLAC, complete with artwork, tags and synced lyrics. Try AMDL in your browser or download it for macOS, Windows and Linux.",
+    "ogAlt": "AMDL with a vinyl record slipping out of Tycho’s Dive sleeve"
   },
   "ui": {
     "skip": "Skip to content",
     "nav": "Main navigation",
-    "sections": "Sections",
-    "anchor": "Link to this section",
+    "sections": "Menu",
     "theme": "Color theme",
     "themes": {
       "light": "Light",
@@ -21,61 +20,295 @@
     "copy": "Copy code",
     "copied": "Copied",
     "home": "AMDL home",
-    "prev": "Previous view",
-    "next": "Next view"
+    "copyError": "Could not copy. Select the command to copy it manually."
   },
   "nav": {
-    "benchmarks": "Benchmarks",
-    "how": "How it works",
-    "formats": "Formats",
-    "apps": "Ways to use",
-    "install": "Install",
+    "tour": "Product tour",
+    "formats": "Features",
+    "install": "Downloads",
     "docs": "Docs"
   },
-  "header": {
-    "install": "Get AMDL"
-  },
   "hero": {
-    "eyebrow": "Self-hosted · Zero external tools · AGPL-3.0",
-    "title": "Apple Music,\non your own disk",
-    "lead": "Pass a link, search, or query `isrc:`. AMDL downloads, decrypts, verifies, and tags tracks into **finished .m4a or .flac files on your disk** in pure Go — via the native desktop app, web console, terminal UI, CLI, or MCP.",
-    "primaryCta": "Get AMDL",
-    "secondaryCta": "GitHub Releases",
-    "source": "View source",
-    "runsOn": "Runs on",
-    "shelfLabel": "Interactive album shelf with five procedural covers and the saved file card for 01. Glass Weather.m4a in ALAC 24-bit · 96 kHz.",
-    "shelfPrompt": "Select a sleeve to inspect its output file",
-    "sleeves": {
-      "orchard": "The Velvet Orchard · 4-stream Range + lossless tail hedging",
-      "tidal": "Mira Solenne · 2.81 ms pure-Go mux + inline packet check",
-      "glass": "Mira Solenne · 5000px cover · synced LRC · 27.1× faststart",
-      "tide": "Nightjar Coast · pure-Go progressive M4A + CRC-16 frame check",
-      "summer": "青柠电台 · early skip_existing (0 upstream calls) · SQLite v10"
+    "title": "Apple Music,\nsaved locally",
+    "lead": "Lossless ALAC or FLAC, with artwork, tags and synced lyrics.",
+    "demo": "Try live demo",
+    "download": "Download AMDL",
+    "note": "Downloads require an active Apple Music subscription."
+  },
+  "tour": {
+    "title": "Explore AMDL",
+    "try": "Try AMDL in your browser",
+    "shots": [
+      {
+        "tab": "Search",
+        "caption": "Search by artist, paste a link or look up an ISRC.",
+        "alt": "Tycho albums and songs in AMDL search results"
+      },
+      {
+        "tab": "Albums",
+        "caption": "48 ALAC tracks in 6.34 s · 649.5 MB · Two accounts on a 2 Gbps connection",
+        "alt": "A completed 48-track soundtrack with artwork and per-track status"
+      },
+      {
+        "tab": "Queue",
+        "caption": "Keep listening in the sidebar while your albums download.",
+        "alt": "The download queue with a mini-player in the sidebar"
+      },
+      {
+        "tab": "Lyrics",
+        "caption": "Follow each word as it’s sung, with translations and romanization where available.",
+        "alt": "Word-synced lyrics for YOASOBI’s アイドル"
+      },
+      {
+        "tab": "Spatial audio",
+        "caption": "See where each Dolby Atmos sound moves in 3D.",
+        "alt": "Live positions of 15 audio objects in Burning by Hitsujibungaku"
+      },
+      {
+        "tab": "Videos",
+        "caption": "Save music videos with captions, HDR and Dolby Vision where available.",
+        "alt": "YOASOBI’s 祝福 in the widescreen video player"
+      }
+    ]
+  },
+  "formats": {
+    "title": "Features",
+    "skip": "Skip to downloads",
+    "quality": "Lossless audio up to",
+    "selection": "4 albums · 48 tracks",
+    "home": "Home NAS",
+    "tracks": "8 tracks",
+    "sound": {
+      "tab": "Audio",
+      "title": "Hear every detail",
+      "rows": [
+        [
+          "Lossless",
+          "Keep the original ALAC or convert to FLAC."
+        ],
+        [
+          "Fallback",
+          "Set the order for Dolby Atmos, lossless and AAC."
+        ],
+        [
+          "Integrity",
+          "Check audio as it arrives and verify the final file."
+        ],
+        [
+          "Loudness",
+          "Write ReplayGain tags per track or per album."
+        ]
+      ],
+      "guide": "Explore audio processing",
+      "short": "Audio"
+    },
+    "catalog": {
+      "tab": "Downloads",
+      "title": "Get the whole album",
+      "rows": [
+        [
+          "Search",
+          "Find an artist, paste a link or look up an ISRC."
+        ],
+        [
+          "Selection",
+          "Add tracks, albums, playlists, stations or artists."
+        ],
+        [
+          "Accounts",
+          "Match accounts by region and sign in with 2FA."
+        ],
+        [
+          "Queue",
+          "Run jobs in parallel, reorder, resume or retry."
+        ]
+      ],
+      "guide": "Follow a download",
+      "short": "Save"
+    },
+    "player": {
+      "tab": "Playback",
+      "title": "Step inside the mix",
+      "rows": [
+        [
+          "Playback",
+          "Stream as you download or play your local copy."
+        ],
+        [
+          "Spatial audio",
+          "Orbit the room and follow each sound in 3D."
+        ],
+        [
+          "Videos",
+          "Watch in HDR or Dolby Vision with optional subtitles."
+        ],
+        [
+          "Appearance",
+          "Pick a theme, wallpaper or colors from the cover."
+        ]
+      ],
+      "guide": "Try the player online",
+      "short": "Play"
+    },
+    "extras": {
+      "tab": "Lyrics & art",
+      "title": "Follow every word",
+      "rows": [
+        [
+          "Timing",
+          "See synced lyrics, translations and romanization."
+        ],
+        [
+          "Export",
+          "Embed lyrics or save separate LRC and TTML files."
+        ],
+        [
+          "Artwork",
+          "Embed a small cover and save art up to 5000 px."
+        ],
+        [
+          "Motion",
+          "Keep square and portrait cover loops as MP4 files."
+        ]
+      ],
+      "guide": "Explore lyrics and artwork",
+      "short": "Lyrics"
+    },
+    "files": {
+      "tab": "Library",
+      "title": "A place for every track",
+      "rows": [
+        [
+          "Folders",
+          "Group by artist, album and disc, with separate playlists."
+        ],
+        [
+          "Duplicates",
+          "Keep one main copy plus any extra audio formats."
+        ],
+        [
+          "Rules",
+          "Preview file names and tags on tracks in your library."
+        ],
+        [
+          "Upkeep",
+          "Scan for missing files, fill gaps or migrate a library."
+        ]
+      ],
+      "guide": "Build a processing rule",
+      "short": "Files"
+    },
+    "sync": {
+      "tab": "Sync",
+      "title": "Add a song on the go",
+      "rows": [
+        [
+          "Library",
+          "Sync Apple Music songs and playlists per account."
+        ],
+        [
+          "At home",
+          "Turn on auto-download to save the entire album."
+        ],
+        [
+          "Servers",
+          "Refresh Plex, Jellyfin, Emby or Navidrome on completion."
+        ],
+        [
+          "Hooks",
+          "Notify Telegram, Bark or Slack, or run a script."
+        ]
+      ],
+      "guide": "Set up automation",
+      "short": "Sync"
+    },
+    "connect": {
+      "tab": "Connect",
+      "title": "Plug in your tools",
+      "rows": [
+        [
+          "Browser",
+          "Run locally in a tab or use the remote web console."
+        ],
+        [
+          "Terminal",
+          "Use the interactive UI or pipe CLI output as JSON."
+        ],
+        [
+          "HTTP API",
+          "Submit jobs and track live progress over SSE."
+        ],
+        [
+          "MCP",
+          "Let an agent find music, check quality and queue jobs."
+        ]
+      ],
+      "guide": "Explore commands and MCP",
+      "short": "Tools"
+    }
+  },
+  "install": {
+    "title": "Get AMDL",
+    "tabsLabel": "Installation method",
+    "tabs": {
+      "desktop": "Desktop",
+      "cli": "CLI & service",
+      "docker": "Docker / NAS",
+      "web": "Web app"
+    },
+    "installer": "Installer",
+    "portable": "Portable",
+    "desktop": "Open AMDL, sign in with your Apple ID and choose a folder for your music.",
+    "notes": "macOS builds are notarized. Windows installers are unsigned.",
+    "releases": "All releases",
+    "guide": "Install guide",
+    "cli": [
+      "Install the CLI",
+      "Start the service",
+      "Sign in with your Apple ID",
+      "Check your setup"
+    ],
+    "docker": [
+      "Get the Compose file",
+      "Start the container"
+    ],
+    "console": "Open [the local console](http://localhost:18080/console/) and sign in under Settings › Account.",
+    "web": "AMDL runs in your browser. Save to a folder in Chromium or download ZIP files in other browsers.",
+    "host": "Host your own web app"
+  },
+  "apps": {
+    "title": "More ways to use AMDL",
+    "console": "Web console",
+    "terminal": "CLI and terminal UI",
+    "hooks": "Automation hooks",
+    "agents": {
+      "tools": "All 73 MCP capabilities",
+      "groups": {
+        "catalog": "Catalog and quality",
+        "jobs": "Download jobs",
+        "library": "Download records",
+        "apple": "Apple Music library",
+        "system": "Server and accounts"
+      },
+      "config": "Example for a server named nas",
+      "doc": "MCP guide"
     }
   },
   "benchmarks": {
-    "title": "Verified engineering benchmarks",
-    "lead": "Measured on real hardware against historical wrapper and FFmpeg baselines. Every audio output verified bit-exact PCM equivalence.",
-    "tabsLabel": "Verified engineering benchmarks",
-    "more": "Read full benchmarks",
+    "title": "Under the hood",
+    "more": "Test conditions and results",
     "items": {
       "mux": {
-        "title": "Pure-Go mux + verify",
-        "ref": "0 external tools · -74.7% heap",
-        "heading": "24-bit / 48 kHz ALAC streaming mux and inline packet verification",
-        "copy": "Replaces `ffmpeg` subprocesses with a pure-Go progressive M4A muxer across ALAC, Dolby Atmos (`ec3`), AC-3, AAC, and HE-AAC — 0 post-mux `mdat` disk re-reads, with zero-copy 27.1× faststart head-`moov` tagging preserved.",
-        "meta": "Ryzen 9 9900X · 12 s 24-bit/48 kHz ALAC · 1,370 KB → 347 KB heap",
+        "title": "Mux and verify",
+        "meta": "12 s of 24-bit / 48 kHz ALAC · Ryzen 9 9900X",
         "bars": {
           "old": "Historical FFmpeg + disk re-read",
           "new": "Pure-Go + inline verify"
         }
       },
       "native": {
-        "title": "In-process pure-Go cold start",
-        "ref": "0 wrappers · 308 MiB peak RSS",
-        "heading": "Single-process amcore-hiro-go vs historical wrapper baselines",
-        "copy": "`amcore-hiro-go` runs Apple Music provisioning, FairPlay keys, and hardware AES (`12–46 GB/s`, `0 allocs/op`) in one `CGO_ENABLED=0` binary across all 6 desktop and server platforms — zero external wrapper, QEMU, or `native-lite`, up to 10 accounts.",
-        "meta": "4 albums (74 tracks, 3.94 GiB) in 77.39 s · 13.53 s CPU · 34.7–47.1 MiB idle RSS",
+        "title": "Cold start",
+        "meta": "Median startup time · Peak memory for four albums",
         "bars": {
           "bootOld": "Historical v1 container cold start (9900X)",
           "bootNew": "Pure-Go single binary cold start (9900X)",
@@ -84,11 +317,8 @@
         }
       },
       "cdn": {
-        "title": "Hi-Res CDN Range + tail hedge",
-        "ref": "≥16 MiB 4× streams · 100% PCM",
-        "heading": "Live Apple Music CDN 24-bit / 96 kHz Hi-Res transfer time",
-        "copy": "Tracks at or above 16 MiB fan out up to 4 concurrent Range streams with non-destructive tail hedging, eliminating 60–90 s slow-edge stalls while keeping 100% bit-exact PCM SHA-256 across all 14 tested tracks.",
-        "meta": "145 MiB track 2.78× (4.19 s) · 853 MiB 8-track EP 1.58× (22.50 s)",
+        "title": "Hi-Res transfer",
+        "meta": "Single stream vs. four parallel range requests",
         "bars": {
           "trackOld": "164 MiB track (single stream)",
           "trackNew": "164 MiB track (4× Range + hedge)",
@@ -97,11 +327,8 @@
         }
       },
       "sqlite": {
-        "title": "133k-row SQLite v10 lookup",
-        "ref": "<2 ms hot queries · -50% WAL",
-        "heading": "133,000-row library queries and 512 MiB NAS guardrails",
-        "copy": "Schema v10 backs up `amdl.db.v9.bak` before migrating in 43.1 ms and cuts per-track WAL commits by 50%. Pairs with automatic 78% cgroup `GOMEMLIMIT` so low-memory NAS containers stay steady.",
-        "meta": "MilestonesAfter(95k): 94.1 µs → 16.4 µs (5.7×) · all hot queries <2 ms",
+        "title": "Library lookup",
+        "meta": "133,000 rows · SQLite schema v9 vs. v10",
         "bars": {
           "keyOld": "canonical_key lookup (Schema v9)",
           "keyNew": "canonical_key lookup (Schema v10)",
@@ -111,208 +338,11 @@
       }
     }
   },
-  "how": {
-    "title": "From a link to a verified file, entirely in Go",
-    "lead": "Resolve links, 5-shelf artist pages, or `isrc:` queries. AMDL downloads with concurrent Range streams, decrypts in-process via `amcore-hiro-go`, and writes `.m4a` or `.flac` with zero `ffmpeg`.",
-    "link": {
-      "title": "A link, search, or ISRC",
-      "text": "Pass a song, album, playlist, 5-shelf artist, or station link, search the catalog, or look up by `isrc:`.",
-      "note": "Up to 100 links; 64 songs or 12 albums per batch."
-    },
-    "amdl": {
-      "title": "Inside AMDL",
-      "steps": [
-        {
-          "name": "Download",
-          "text": "4-stream concurrent Range + tail hedging for tracks ≥16 MiB."
-        },
-        {
-          "name": "Decrypt",
-          "text": "In-process FairPlay + hardware AES via `amcore-hiro-go`."
-        },
-        {
-          "name": "Mux & verify",
-          "text": "Pure-Go `.m4a` / `.flac` output + inline packet checks; zero `ffmpeg`."
-        },
-        {
-          "name": "Tag",
-          "text": "Zero-copy faststart `moov` embeds tags, 5000px cover, and lyrics."
-        }
-      ],
-      "note": "Zero external wrapper or ffmpeg; auto codec fallback."
-    },
-    "file": {
-      "title": "Files on your disk",
-      "text": "Configurable `library/` tree, rules, early `skip_existing`, and 10 hook presets (Plex, Jellyfin, Emby, Navidrome + 6 notify services) plus exec.",
-      "note": "Early skip_existing checks disk with zero upstream calls."
-    },
-    "label": "Folder tree under library/ where artist folder Mira Solenne contains artist.jpg and album folder Glass Weather with numbered .m4a tracks and cover.jpg.",
-    "more": "Read pipeline docs"
-  },
-  "formats": {
-    "title": "Formats and codec priority",
-    "lead": "Download ALAC up to 24-bit / 192 kHz (or convert losslessly to FLAC in pure Go), or order a fallback chain across Dolby Atmos, Dolby Digital, and AAC — all packet-verified in Go.",
-    "file": {
-      "codec": "Quality",
-      "cover": "Cover art",
-      "lyrics": "Lyrics",
-      "lyricsValue": "Separate tag and `.lrc` timing",
-      "tags": "Tags",
-      "tagsValue": "Rule rewrites, tags, optional ReplayGain",
-      "verify": "Verification",
-      "verifyValue": "Pure-Go inline (`0` ffmpeg)"
-    },
-    "ladder": {
-      "head": "Tried in your priority order"
-    },
-    "rows": {
-      "alac": "Lossless up to 24-bit / 192 kHz (optional pure-Go FLAC output).",
-      "ec3": "Dolby Atmos spatial audio; ETSI CRC-16 frame verification.",
-      "aac": "256 kbps stereo & Classic AAC; raw_data_block header checks.",
-      "he": "Efficient low-bitrate AAC fallback; explicit and reorderable."
-    },
-    "also": "Also available",
-    "caption": "Order codecs in `quality_priority` (`[\"alac\", \"aac\", \"aac-classic\"]` by default). Every stream runs pure-Go Rice, CRC-16, or AAC verification; fallbacks are persisted."
-  },
-  "apps": {
-    "title": "Four ways to use one pure-Go engine",
-    "lead": "One pure-Go engine powers the standalone desktop app, the embedded web console, the interactive terminal UI, the JSON CLI, and a 4-tool MCP server.",
-    "shown": "Mockups use English and fictional music. The desktop app ships natively in English, 简体中文, 繁體中文, and 日本語 with Ed25519 signed auto-updates.",
-    "more": "Also built in:",
-    "desktop": {
-      "tab": "Desktop app",
-      "caption": "Native 4-language app with Ed25519 auto-updates, lossless playback, custom themes & wallpapers, processing rules, one-click CLI, and 384 MiB tray release.",
-      "doc": "Read desktop guide",
-      "label": "Desktop app album page showing Glass Weather mid-download with five of twelve tracks saved and the target library folder path."
-    },
-    "console": {
-      "tab": "Web console",
-      "caption": "Served at `/console/` (`476 KiB` gzip), plus opt-in `/wasm/` UI with pure-Go playback, processing rules with AI prompts, CDN auto-routing, and guided migrations.",
-      "doc": "Read console docs",
-      "label": "Web console Overview page with one failed link under Needs attention, three albums downloading as cards tinted in their cover colors, and one queued link."
-    },
-    "terminal": {
-      "tab": "Terminal",
-      "caption": "Run `amdl` with no arguments for the 20 Hz interactive terminal UI. Scriptable subcommands support `isrc:` lookup, `amdl wrapper login`, and structured JSON output.",
-      "doc": "Read terminal docs",
-      "label": "Terminal UI showing the AMDL banner, Glass Weather downloading track by track, the command prompt, and catalog search results for Mira Solenne."
-    },
-    "agents": {
-      "tab": "Agents (MCP)",
-      "caption": "`amdl mcp` exposes 4 progressive-disclosure tools over stdio covering all 73 capabilities alongside OpenAPI REST/SSE. No tool signs in, so passwords never pass through a model.",
-      "doc": "Read MCP docs",
-      "label": "Chat session where you ask for the new Nightjar Coast album in Dolby Atmos, and the agent invokes search_catalog, start_download, and wait_for_job via call_read and call_write before reporting the saved path.",
-      "chat": {
-        "you": "You",
-        "agent": "Agent",
-        "ask": "Download the new Nightjar Coast album in Dolby Atmos.",
-        "reply": "Downloaded Low Tide Signals (2026) — all 11 tracks in Dolby Atmos saved to `/volume1/music/library/Nightjar Coast/Low Tide Signals/`."
-      },
-      "tools": "All 73 MCP capabilities",
-      "groups": {
-        "catalog": "Catalog and quality",
-        "jobs": "Download jobs",
-        "library": "Download records",
-        "apple": "Apple Music library",
-        "system": "Server and accounts"
-      },
-      "config": "Client config printed by `amdl cli setup`"
-    },
-    "api": {
-      "link": "HTTP API (REST & SSE)"
-    },
-    "hooks": {
-      "link": "Webhooks and shell hooks"
-    }
-  },
-  "install": {
-    "title": "Install on your desktop, terminal, or NAS",
-    "lead": "Requires your own active Apple Music subscription. Single pure-Go binary across all 6 desktop and server platforms — zero external wrapper, QEMU, or `ffmpeg`.",
-    "tabsLabel": "Installation method",
-    "tabs": {
-      "desktop": "Desktop app",
-      "cli": "CLI & Service",
-      "docker": "Docker"
-    },
-    "desktop": {
-      "steps": [
-        {
-          "title": "Download the installer",
-          "text": "Get the installer for your OS from [GitHub Releases]({repo}/releases/latest) (`macOS arm64/amd64 .dmg`, Apple Developer ID signed and notarized; `Windows setup.exe`, `Linux .deb/.tar.gz`) — zero `ffmpeg`."
-        },
-        {
-          "title": "Pick local or remote mode",
-          "text": "On first launch, choose **This computer** for the embedded pure-Go engine, or point the desktop app at a remote NAS running AMDL."
-        },
-        {
-          "title": "Sign in with your Apple ID",
-          "text": "Sign straight in with Apple ID and 2FA inside the app — `amcore-hiro-go` runs provisioning and FairPlay in-process for up to 10 accounts with zero sidecars."
-        },
-        {
-          "title": "Download and stay current",
-          "text": "Paste any link or `isrc:` query to start archiving. Writable installs stay current via Ed25519 signed in-place auto-updates under **Settings › Updates**."
-        }
-      ]
-    },
-    "cli": {
-      "steps": [
-        {
-          "title": "Install the binary",
-          "text": "The script verifies `SHA256SUMS` and installs `amdl` into `~/.local/bin` on macOS and Linux, or `%LOCALAPPDATA%\\Programs\\amdl` on Windows."
-        },
-        {
-          "title": "Start the backend service",
-          "text": "Starts the pure-Go backend at login across macOS, Linux, and Windows (`amd64` / `arm64`) with zero external wrapper. `amdl service status` prints the console URL."
-        },
-        {
-          "title": "Sign in with your Apple ID",
-          "text": "Sign in directly from the terminal with Apple ID and 2FA (up to 10 accounts), or open the web console's **Settings › Account** page."
-        },
-        {
-          "title": "Verify your setup",
-          "text": "No external runtime tools, QEMU, or `ffmpeg` are needed. Run `amdl doctor` at any time to check your local service and signed-in accounts."
-        }
-      ]
-    },
-    "docker": {
-      "steps": [
-        {
-          "title": "Get the Compose file",
-          "text": "In an empty directory, fetch the Compose file, create `data/downloads`, and match `PUID`/`PGID` (`1000:1000` by default). Single pure-Go container — no sidecar or `ffmpeg`."
-        },
-        {
-          "title": "Start the container",
-          "text": "Pulls one unprivileged multi-arch Alpine image (`linux/amd64` + `linux/arm64`) with auto 78% cgroup `GOMEMLIMIT` — zero `--privileged`, `/dev/kvm`, or QEMU."
-        },
-        {
-          "title": "Sign in and download",
-          "text": "Open `http://localhost:18080/`, go to **Settings › Account**, and sign in directly with Apple ID and 2FA (up to 10 accounts). Paste a link into **New download**; files land in `./data/downloads`."
-        }
-      ]
-    },
-    "nas": {
-      "label": "Docker & NAS",
-      "text": "One unprivileged `CGO_ENABLED=0` Alpine container runs natively on `linux/amd64` and `linux/arm64`, including Synology DSM and older kernels — zero glibc floor, user namespaces, or `/dev/kvm`.",
-      "link": "Read deployment guide"
-    },
-    "more": "See the [install guide]({blob}/docs/install.md) and [deployment guide]({blob}/docs/deployment.md). Database migrations back up `amdl.db.v*.bak` automatically; from 1.x, read the [2.0 upgrade guide]({blob}/docs/upgrading-to-2.0.md) first."
-  },
-  "cta": {
-    "title": "Archive Apple Music on your own disk",
-    "button": "Read install guide",
-    "releases": "GitHub Releases"
-  },
   "footer": {
-    "tagline": "Self-hosted pure-Go AGPL-3.0 tool that saves Apple Music to your disk as .m4a or .flac.",
-    "notice": "Requires your own Apple Music subscription. Each install is self-hosted for one person, with no accounts or built-in auth. Catalog reads use Apple's undocumented web-player API, which can change without notice.",
     "docs": {
       "title": "Documentation",
       "install": "Install guide",
       "deployment": "Deployment guide",
-      "cli": "CLI reference",
-      "api": "HTTP API reference",
-      "automation": "Automation hooks",
-      "benchmarks": "Benchmarks",
       "upgrade": "Upgrading to 2.0"
     },
     "project": {

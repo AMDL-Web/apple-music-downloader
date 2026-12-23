@@ -1,37 +1,23 @@
 #!/usr/bin/env node
-// Draws the Open Graph card into a built site: static/og.html with the English
-// hero's words and three album sleeves, shot at 1200 x 630 by headless Chrome, as <out>/og.png. Social
-// sites show a picture, not the page, so this is the site's one image, and it
-// is drawn from the current text on every build. CHROME names the browser
-// binary; otherwise the usual names and install paths are tried.
+// Draw the sharing card with the same album artwork and typography as the site.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { esc } from './blocks.mjs';
-import { sprite } from './covers.mjs';
-import { SHELF_DEFS } from './mocks.mjs';
+import { headline, record } from './build.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const OG_SIZE = { width: 1200, height: 630 };
 
-// Three sleeves fanned on the right: Tidal Rooms and Low Tide Signals behind,
-// Glass Weather in front.
-const OG_SLEEVES = [
-  ['tidal', 'og-tidal'],
-  ['tide', 'og-tide'],
-  ['glass', 'og-glass'],
-];
-
-/** static/og.html filled from a content file's hero. */
 export function ogHtml(c) {
+  const files = path.join(here, 'static');
   const fill = {
-    kicker: esc(c.hero.eyebrow),
-    // The second line in the accent, as the hero sets it.
-    title: c.hero.title.split('\n').map((line, i) => (i ? `<span>${esc(line)}</span>` : esc(line))).join(''),
-    covers: sprite(SHELF_DEFS) + OG_SLEEVES.map(([key, cls]) => `<svg class="sleeve ${cls}" viewBox="0 0 300 300" aria-hidden="true"><use href="#cv-${key}"/></svg>`).join(''),
+    title: headline(c.hero.title),
+    art: record(pathToFileURL(path.join(files, 'art')).href),
+    styles: fs.readFileSync(path.join(files, 'record.css'), 'utf8'),
+    mark: fs.readFileSync(path.join(files, 'favicon.svg'), 'utf8'),
   };
   return fs.readFileSync(path.join(here, 'static', 'og.html'), 'utf8').replace(/\{\{(\w+)\}\}/g, (_, k) => {
     if (!(k in fill)) throw new Error(`static/og.html has an unknown field {{${k}}}`);

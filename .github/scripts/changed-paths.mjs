@@ -64,6 +64,7 @@ export const rules = {
   pages: {
     any: [
       /^apps\/site\//,
+      /^docs\/assets\/desktop-[^/]+\.webp$/,
       /^Makefile$/,
       /^\.github\/workflows\/main\.yml$/,
     ],
