@@ -14,6 +14,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/domain"
+
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 )
 
@@ -115,6 +116,7 @@ func override[T any](dst *T, value *T) {
 		*dst = *value
 	}
 }
+
 func applyMetadata(m *cloudlibrary.UploadMetadata, o *MetadataOverride) {
 	if o == nil {
 		return

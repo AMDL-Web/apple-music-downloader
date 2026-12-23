@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"amdl/internal/applemusic"
+
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 )
 
@@ -33,6 +34,7 @@ func TestMP3ID3AndVariableBitrate(t *testing.T) {
 		}
 	}
 }
+
 func TestProbeInvalidInputs(t *testing.T) {
 	t.Parallel()
 	strict := true
@@ -47,6 +49,7 @@ func TestProbeInvalidInputs(t *testing.T) {
 		}
 	}
 }
+
 func TestArtworkAspectRatio(t *testing.T) {
 	t.Parallel()
 	var b bytes.Buffer
@@ -62,6 +65,7 @@ func TestArtworkAspectRatio(t *testing.T) {
 		t.Fatalf("%+v %v", cfg, err)
 	}
 }
+
 func TestISRCSelection(t *testing.T) {
 	t.Parallel()
 	src := applemusic.Song{AlbumName: "A", ContentRating: "explicit", DurationInMillis: 100000}

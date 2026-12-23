@@ -11,6 +11,7 @@ import (
 
 	"amdl/internal/domain"
 	"amdl/internal/usertoken"
+
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 )
 
@@ -36,6 +37,9 @@ func New(deps Deps) *Service {
 }
 
 func (s *Service) lock(ctx context.Context, account string) (func(), error) {
+	if _, err := s.account(ctx, account); err != nil {
+		return nil, err
+	}
 	v, _ := s.accounts.LoadOrStore(account, make(chan struct{}, 1))
 	sem := v.(chan struct{})
 	select {
@@ -87,9 +91,6 @@ func (s *Service) token(ctx context.Context, id string) (string, error) {
 }
 
 func (s *Service) client(ctx context.Context, id string) (CloudClient, uint32, error) {
-	if _, err := s.account(ctx, id); err != nil {
-		return nil, 0, err
-	}
 	if s.deps.CloudClients == nil {
 		return nil, 0, ErrAccountUnavailable
 	}
@@ -106,6 +107,7 @@ func (s *Service) invalidate() {
 		s.deps.Hub.Invalidate(domain.StateCloudLibrary)
 	}
 }
+
 func (s *Service) refresh(ctx context.Context, id string) {
 	s.invalidate()
 	if s.deps.AppleLibrary != nil {
@@ -213,7 +215,8 @@ func (s *Service) reconcile(ctx context.Context, cl CloudClient, id string, rev 
 }
 
 func validateFile(path string, strict *bool) error {
-	switch strings.ToLower(filepath.Ext(path)) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
 	case ".m4a", ".mp4":
 	case ".flac", ".mp3":
 		if strict != nil && *strict {
@@ -231,6 +234,15 @@ func validateFile(path string, strict *bool) error {
 	}
 	if info.Size() > MaxUploadFileBytes {
 		return ErrFileTooLarge
+	}
+	if ext == ".m4a" || ext == ".mp4" {
+		f, err := os.Open(path)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+		}
+		defer f.Close()
+		_, err = supportedMP4(f, info.Size())
+		return err
 	}
 	return nil
 }

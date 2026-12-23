@@ -256,6 +256,10 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	return c.sendRequest(req, out, okStatus...)
+}
+
+func (c *Client) sendRequest(req *http.Request, out any, okStatus ...int) error {
 	resp, err := c.api.Do(req)
 	if err != nil {
 		return err
@@ -272,7 +276,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("%s %s: decode response: %w", method, path, err)
+		return fmt.Errorf("%s %s: decode response: %w", req.Method, req.URL.Path, err)
 	}
 	return nil
 }

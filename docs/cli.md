@@ -57,6 +57,13 @@ by meaning.
 | `library sync get`, `library sync reset [--account]` | `/library-sync`, `…/reset` | read, destructive |
 | `apple-library list <kind> [--account] [--sort] [--order] [--q] [--limit] [--offset]`, `apple-library tracks <playlist_id> [--account]`, `apple-library status` | `GET /apple-library/{kind}`, `…/playlists/{playlist_id}/tracks`, `…/status` | read |
 | `apple-library sync [--account] [--mode full\|incremental]` | `POST /apple-library/sync` | write |
+| `cloud tracks --account-id <id> [--uploaded-only]`, `cloud edit --account-id <id> --edits <json>` | `GET`, `PATCH /cloud-library/tracks` | read, write |
+| `cloud delete --account-id <id> --cloud-ids <ids> --mode <mode>` | `DELETE /cloud-library/tracks` | destructive |
+| `cloud upload --account-id <id> --paths <paths>` or `--library <json>` | `POST /cloud-library/uploads` | write |
+| `cloud transfer-preview <url> --account-id <id>`, `cloud transfer <url> --account-id <id>` | `POST /cloud-library/transfers/preview`, `POST /cloud-library/transfers` | read, write |
+| `cloud jobs [--account-id] [--status] [--kind] [--limit] [--offset]`, `cloud job <job_id>` | `GET /cloud-library/jobs`, `…/{job_id}` | read |
+| `cloud cancel <job_id>`, `cloud retry <job_id>` | `POST …/{job_id}/cancel`, `POST …/{job_id}/retry` | write |
+| `cloud delete-job <job_id>` | `DELETE /cloud-library/jobs/{job_id}` | destructive |
 | `accounts` | `GET /accounts` | read |
 | `accounts set <account_id> [--library-sync on\|off] [--apple-library on\|off] [--default\|--position <n>]` | `PATCH /accounts/{account_id}` | write |
 | `accounts delete <account_id>` | `DELETE /accounts/{account_id}` | destructive |
@@ -81,7 +88,12 @@ default first: `id`, `name` (the Apple ID), `region`, `default`, `state` (`activ
 `missing` once the engine no longer holds it) and the two switches `library_sync` and
 `apple_library`; add `--fields id,name,region,default,state,library_sync,apple_library` to
 keep just those.
-Wherever a command takes an account (`accounts set` and `delete`, `--account` on
+
+Cloud operations require the exact account ID from `amdl accounts`. The CLI and MCP pass
+it through unchanged. Cloud jobs retain their original target. Upload paths are on the
+server. See [Cloud library](api.md#cloud-library) for transfer defaults and retry behavior.
+
+For other commands that take an account (`accounts set` and `delete`, `--account` on
 `apple-library list`, `tracks`, `sync` and `library sync reset`, `wrapper logout
 --account-id`), it may be given as the account's id, its Apple ID, or its region
 (`jp`, any case). A region names the single active account serving it; with two it is
@@ -311,23 +323,26 @@ nor `--fields`.
 
 To keep upfront context compact (~3.1 KB for the MCP tool listing instead of dozens of flat schemas),
 `amdl mcp` exposes **4 static progressive-disclosure tools** partitioned by safety tier over
-all 71 capabilities in `internal/capability#All`:
+all capabilities in `internal/capability#All`:
 
 - **`search_tools`** (`readOnlyHint: true`): searches capabilities offline by keyword, tool
   name, domain `group` (`catalog`, `jobs`, `library`, `apple`, `system`), or effective
   `safety` (`read`, `write`, `destructive`), returning each match's exact name, caller,
   description, annotations, and OpenAPI-derived `input_schema` (`include_schema` defaults to
   `true` with a `query` and `false` when browsing).
-- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 37
+- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the
   read-only capabilities (`{tool, arguments?}`).
-- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 21
+- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the
   non-destructive write capabilities (`start_download`, `retry_job`, `move_job`,
   `download_resource`, `pause_resource`, `resume_resource`, `check_library`,
+  `edit_cloud_library_tracks`, `create_cloud_library_upload`, `create_cloud_library_transfer`,
+  `cancel_cloud_library_job`, `retry_cloud_library_job`,
   `retry_library_pending`, `sync_apple_library`, `download_apple_library`, `update_account`,
   `set_hooks_enabled`, `set_hook`, `test_hook`, `replay_hook`, `reload_hooks`, `set_rule`, `import_rules`, `reorder_rules`, `cancel_migration`, `dismiss_migration`).
 - **`call_destructive`** (`readOnlyHint: false`, `destructiveHint: true`): invokes any of
-  the 13 destructive or high-impact capabilities (`cancel_job`, `delete_job`, `clear_queue`,
+  the destructive or high-impact capabilities (`cancel_job`, `delete_job`, `clear_queue`,
   `clear_downloads`, `reset_resource`, `delete_resource`, `delete_library_pending`,
+  `delete_cloud_library_tracks`, `delete_cloud_library_job`,
   `reset_library_sync`, `delete_account`, `set_config`, `delete_hook`, `delete_rule`, `run_migration`;
   `set_config`, `cancel_job`, and `run_migration` count as destructive too,
   `apps/amdl/internal/mcpserver#alsoDestructive`).

@@ -164,7 +164,7 @@ func metaTools(reg *registry) []metaToolDef {
 		{
 			tool: &mcp.Tool{
 				Name:        toolCallRead,
-				Description: "Invoke a read-only AMDL capability (catalog search/lookup, job status and wait_for_job, library and Apple library queries, accounts, config, logs). Use search_tools to inspect parameters.",
+				Description: "Invoke a read-only AMDL capability (catalog search/lookup, job status and wait_for_job, library and Apple library queries, cloud transfer previews, accounts, config, logs). Use search_tools to inspect parameters.",
 				InputSchema: readSchema,
 				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(true)},
 			},
@@ -174,7 +174,7 @@ func metaTools(reg *registry) []metaToolDef {
 		{
 			tool: &mcp.Tool{
 				Name:        toolCallWrite,
-				Description: "Invoke a non-destructive write AMDL capability (start_download, retry_job, move_job, download_resource, pause_resource, resume_resource, check_library, sync_apple_library, update_account). Use search_tools to inspect parameters.",
+				Description: "Invoke a non-destructive write AMDL capability (start_download, retry_job, move_job, download_resource, pause_resource, resume_resource, check_library, sync_apple_library, cloud uploads and transfers, update_account). Use search_tools to inspect parameters.",
 				InputSchema: writeSchema,
 				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(true)},
 			},
@@ -184,9 +184,9 @@ func metaTools(reg *registry) []metaToolDef {
 		{
 			tool: &mcp.Tool{
 				Name:        toolCallDestructive,
-				Description: "Invoke a destructive or high-impact AMDL capability (cancel_job, delete_job, clear_queue, clear_downloads, reset_resource, delete_resource, delete_account, set_config). Confirm with the user first.",
+				Description: "Invoke a destructive or high-impact AMDL capability (cancel_job, delete_job, clear_queue, clear_downloads, reset_resource, delete_resource, delete_account, delete_cloud_library_tracks, set_config). Confirm with the user first.",
 				InputSchema: destructiveSchema,
-				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: ptr(true), OpenWorldHint: ptr(true)},
 			},
 			schema: destructiveSchema,
 			run:    reg.callTier(capability.Destructive),
@@ -518,7 +518,7 @@ func tool(c capability.Capability) *mcp.Tool {
 
 // openWorld are the tools that contact Apple's external services rather than
 // only the amdl server's own state.
-var openWorld = map[string]bool{"search_catalog": true, "list_artist_albums": true, "get_album": true, "get_playlist": true, "lookup_link": true, "probe_quality": true, "sync_apple_library": true}
+var openWorld = map[string]bool{"search_catalog": true, "list_artist_albums": true, "get_album": true, "get_playlist": true, "lookup_link": true, "probe_quality": true, "sync_apple_library": true, "list_cloud_library_tracks": true, "edit_cloud_library_tracks": true, "delete_cloud_library_tracks": true, "create_cloud_library_upload": true, "preview_cloud_library_transfer": true, "create_cloud_library_transfer": true, "retry_cloud_library_job": true}
 
 // idempotent are the changing tools that a repeat leaves as the first call did.
 var idempotent = map[string]bool{
@@ -726,8 +726,10 @@ func (h handlers) passthrough(c capability.Capability) runner {
 		if err != nil {
 			return nil, err
 		}
-		if err := h.c.ResolveAccounts(ctx, values); err != nil {
-			return nil, err
+		if !op.ExactAccount() {
+			if err := h.c.ResolveAccounts(ctx, values); err != nil {
+				return nil, err
+			}
 		}
 		req, err := op.Build(values)
 		if err != nil {
@@ -760,7 +762,7 @@ func typed(op capability.Operation, args map[string]any) (map[string]any, error)
 		types[p.Name] = p.Type()
 	}
 	for _, f := range op.BodyFields() {
-		if !f.ObjectArray() {
+		if !f.ObjectArray() && !f.IntegerArray() {
 			t, _ := f.Schema["type"].(string)
 			types[f.Name] = t
 		}

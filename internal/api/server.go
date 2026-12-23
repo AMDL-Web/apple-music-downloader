@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"amdl/internal/cloudupload"
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
@@ -48,6 +49,7 @@ type Deps struct {
 	// AppleLibrary backs /apple-library and the in_apple_library mark on
 	// search hits.
 	AppleLibrary AppleLibraryService
+	CloudLibrary *cloudupload.Service
 	// Catalog backs POST /lookup, GET /search, GET /artists/{id}/albums and
 	// GET /albums/{id}.
 	Catalog CatalogService
@@ -109,6 +111,7 @@ type Server struct {
 	librarySync  LibrarySyncService
 	accounts     AccountsService
 	appleLibrary AppleLibraryService
+	cloud        *cloudupload.Service
 	catalog      CatalogService
 	// accountStorefront is Deps.AccountStorefront.
 	accountStorefront func(ctx context.Context) (string, error)
@@ -177,7 +180,8 @@ func New(deps Deps) (*Server, error) {
 		}
 	}
 	s := &Server{
-		cfg: deps.Config, store: deps.Store, ruleSampleStore: deps.Store, hub: deps.Hub, manager: deps.Manager,
+		cloud: deps.CloudLibrary,
+		cfg:   deps.Config, store: deps.Store, ruleSampleStore: deps.Store, hub: deps.Hub, manager: deps.Manager,
 		logger: deps.Logger, logSystem: deps.Logging,
 		runtimePressure: deps.RuntimePressure,
 		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
@@ -295,6 +299,18 @@ func (s *Server) routes() []route {
 		{http.MethodDelete, "/api/v1/accounts/{account_id}/devices/{guid}", h(s.removeAccountDevice)},
 		{http.MethodGet, "/api/v1/library-sync", h(s.librarySyncStatus)},
 		{http.MethodPost, "/api/v1/library-sync/reset", h(s.librarySyncReset)},
+		{http.MethodGet, "/api/v1/cloud-library/tracks", h(s.cloudTracks)},
+		{http.MethodPatch, "/api/v1/cloud-library/tracks", h(s.cloudTracks)},
+		{http.MethodDelete, "/api/v1/cloud-library/tracks", h(s.cloudTracks)},
+		{http.MethodPost, "/api/v1/cloud-library/uploads", h(s.cloudUpload)},
+		{http.MethodPost, "/api/v1/cloud-library/uploads/file", h(s.cloudFile)},
+		{http.MethodPost, "/api/v1/cloud-library/transfers/preview", h(s.cloudPreview)},
+		{http.MethodPost, "/api/v1/cloud-library/transfers", h(s.cloudTransfer)},
+		{http.MethodGet, "/api/v1/cloud-library/jobs", h(s.cloudJobs)},
+		{http.MethodGet, "/api/v1/cloud-library/jobs/{job_id}", h(s.cloudJob)},
+		{http.MethodPost, "/api/v1/cloud-library/jobs/{job_id}/cancel", h(s.cloudCancel)},
+		{http.MethodPost, "/api/v1/cloud-library/jobs/{job_id}/retry", h(s.cloudRetry)},
+		{http.MethodDelete, "/api/v1/cloud-library/jobs/{job_id}", h(s.cloudDeleteJob)},
 		// The literal status, sync, and download segments are more specific than {kind}.
 		{http.MethodGet, "/api/v1/apple-library/status", h(s.appleLibraryStatus)},
 		{http.MethodPost, "/api/v1/apple-library/sync", h(s.appleLibrarySync)},

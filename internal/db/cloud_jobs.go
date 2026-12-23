@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"amdl/internal/cloudupload/model"
+	"amdl/internal/domain"
 )
 
 // Keep control-plane state, item checkpoints and dedupe writes on the
@@ -23,7 +23,7 @@ func (s *Store) cloudWrite(ctx context.Context, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
-func (s *Store) CreateCloudJob(ctx context.Context, j model.JobDetail, input []byte) error {
+func (s *Store) CreateCloudJob(ctx context.Context, j domain.CloudJobDetail, input []byte) error {
 	opts, err := json.Marshal(j.Options)
 	if err != nil {
 		return err
@@ -50,7 +50,7 @@ const cloudSummary = `SELECT j.id,j.kind,j.account_id,j.target_storefront,j.sour
  count(*) FILTER(WHERE i.status IN ('failed','uploaded_unconfirmed','cleanup_failed'))
  FROM cloud_jobs j LEFT JOIN cloud_job_items i ON i.job_id=j.id `
 
-func scanCloudSummary(r jobScanner) (j model.JobSummary, err error) {
+func scanCloudSummary(r jobScanner) (j domain.CloudJobSummary, err error) {
 	var opts, created, updated string
 	var started, finished sql.NullString
 	err = r.Scan(&j.ID, &j.Kind, &j.AccountID, &j.TargetStorefront, &j.SourceURL, &j.SourceStorefront, &j.Title, &j.ArtistName, &j.ArtworkURL, &opts, &j.ResolvedPlaylistID, &j.Status, &j.Error, &created, &started, &finished, &updated, &j.TotalItems, &j.CompletedItems, &j.UploadedItems, &j.CatalogAddedItems, &j.ReusedItems, &j.SkippedItems, &j.FailedItems)
@@ -63,8 +63,8 @@ func scanCloudSummary(r jobScanner) (j model.JobSummary, err error) {
 	return j, err
 }
 
-func (s *Store) ListCloudJobs(ctx context.Context, f model.JobListFilter) (model.JobListPage, error) {
-	p := model.JobListPage{Limit: f.Limit, Offset: f.Offset, Jobs: []model.JobSummary{}}
+func (s *Store) ListCloudJobs(ctx context.Context, f domain.CloudJobListFilter) (domain.CloudJobListPage, error) {
+	p := domain.CloudJobListPage{Limit: f.Limit, Offset: f.Offset, Jobs: []domain.CloudJobSummary{}}
 	tx, err := s.readTx(ctx)
 	if err != nil {
 		return p, err
@@ -104,7 +104,7 @@ func (s *Store) ListCloudJobs(ctx context.Context, f model.JobListFilter) (model
 
 const cloudItemColumns = `id,job_id,position,source_kind,source_ref,source_storefront,isrc,title,artist_name,album_name,duration_ms,status,outcome,reason,cloud_id,universal_id,target_catalog_id,local_path,uploaded_bytes,format,codec,playlist_appended,error,updated_at,dedupe_key`
 
-func (s *Store) CloudJob(ctx context.Context, id string) (j model.JobDetail, err error) {
+func (s *Store) CloudJob(ctx context.Context, id string) (j domain.CloudJobDetail, err error) {
 	tx, err := s.readTx(ctx)
 	if err != nil {
 		return j, err
@@ -123,7 +123,7 @@ func (s *Store) CloudJob(ctx context.Context, id string) (j model.JobDetail, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var i model.JobItem
+		var i domain.CloudJobItem
 		var updated string
 		if err = rows.Scan(&i.ID, &i.JobID, &i.Position, &i.SourceKind, &i.SourceRef, &i.SourceStorefront, &i.ISRC, &i.Title, &i.ArtistName, &i.AlbumName, &i.DurationMS, &i.Status, &i.Outcome, &i.Reason, &i.CloudID, &i.UniversalID, &i.TargetCatalogID, &i.LocalPath, &i.UploadedBytes, &i.Format, &i.Codec, &i.PlaylistAppended, &i.Error, &updated, &i.DedupeKey); err != nil {
 			return j, err
@@ -142,7 +142,7 @@ func (s *Store) CloudJobInput(ctx context.Context, id string, v any) error {
 	return json.Unmarshal(data, v)
 }
 
-func writeCloudItem(ctx context.Context, tx *sql.Tx, i model.JobItem) error {
+func writeCloudItem(ctx context.Context, tx *sql.Tx, i domain.CloudJobItem) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO cloud_job_items(`+cloudItemColumns+`) VALUES(`+placeholders(25)+`)
  ON CONFLICT(id) DO UPDATE SET title=excluded.title,artist_name=excluded.artist_name,album_name=excluded.album_name,duration_ms=excluded.duration_ms,status=excluded.status,
  outcome=excluded.outcome,reason=excluded.reason,cloud_id=excluded.cloud_id,universal_id=excluded.universal_id,local_path=excluded.local_path,uploaded_bytes=excluded.uploaded_bytes,
@@ -151,7 +151,7 @@ func writeCloudItem(ctx context.Context, tx *sql.Tx, i model.JobItem) error {
 	return err
 }
 
-func (s *Store) SaveCloudItem(ctx context.Context, account string, i model.JobItem) error {
+func (s *Store) SaveCloudItem(ctx context.Context, account string, i domain.CloudJobItem) error {
 	return s.cloudWrite(ctx, func(tx *sql.Tx) error {
 		if err := writeCloudItem(ctx, tx, i); err != nil {
 			return err
@@ -159,7 +159,7 @@ func (s *Store) SaveCloudItem(ctx context.Context, account string, i model.JobIt
 		if _, err := tx.ExecContext(ctx, "UPDATE cloud_jobs SET updated_at=? WHERE id=?", formatTime(i.UpdatedAt), i.JobID); err != nil {
 			return err
 		}
-		if i.Outcome != model.OutcomeUploaded {
+		if i.Outcome != domain.CloudOutcomeUploaded {
 			return nil
 		}
 		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO cloud_upload_ledger(account_id,dedupe_key,source_ref,cloud_id,universal_id,title,artist_name,album_name,format,codec,uploaded_at)
@@ -177,16 +177,16 @@ func (s *Store) NextCloudJob(ctx context.Context) (string, error) {
 	return id, err
 }
 
-func (s *Store) SetCloudJob(ctx context.Context, j model.JobSummary) error {
+func (s *Store) SetCloudJob(ctx context.Context, j domain.CloudJobSummary) error {
 	return s.cloudWrite(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE cloud_jobs SET status=?,error=?,resolved_playlist_id=?,started_at=?,finished_at=?,updated_at=? WHERE id=?`, j.Status, j.Error, j.ResolvedPlaylistID, formatOptionalTime(j.StartedAt), formatOptionalTime(j.FinishedAt), formatTime(j.UpdatedAt), j.ID)
 		if err != nil {
 			return err
 		}
 		switch j.Status {
-		case model.JobCancelled, model.JobFailed:
+		case domain.CloudJobCancelled, domain.CloudJobFailed:
 			_, err = tx.ExecContext(ctx, `UPDATE cloud_job_items SET status=?,error=?,updated_at=? WHERE job_id=? AND status IN ('queued','checking','downloading','uploading')`, j.Status, j.Error, formatTime(j.UpdatedAt), j.ID)
-		case model.JobQueued:
+		case domain.CloudJobQueued:
 			_, err = tx.ExecContext(ctx, `UPDATE cloud_job_items SET status='queued',error='',updated_at=? WHERE job_id=? AND status IN ('failed','cancelled')`, formatTime(j.UpdatedAt), j.ID)
 		}
 		return err

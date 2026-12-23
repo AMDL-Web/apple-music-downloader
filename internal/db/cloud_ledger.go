@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 
-	"amdl/internal/cloudupload/model"
+	"amdl/internal/domain"
 )
 
 func (s *Store) CloudIdentity(ctx context.Context, account string) (string, uint32, error) {
@@ -28,8 +28,8 @@ func (s *Store) CloudIdentity(ctx context.Context, account string) (string, uint
 	return id, rev, err
 }
 
-func (s *Store) CloudUpload(ctx context.Context, account, key string) (model.JobItem, bool, error) {
-	var i model.JobItem
+func (s *Store) CloudUpload(ctx context.Context, account, key string) (domain.CloudJobItem, bool, error) {
+	var i domain.CloudJobItem
 	err := s.readDB.QueryRowContext(ctx, `SELECT cloud_id,universal_id,title,artist_name,album_name,format,codec FROM cloud_upload_ledger WHERE account_id=? AND dedupe_key=?`, account, key).Scan(&i.CloudID, &i.UniversalID, &i.Title, &i.ArtistName, &i.AlbumName, &i.Format, &i.Codec)
 	if errors.Is(err, sql.ErrNoRows) {
 		return i, false, nil

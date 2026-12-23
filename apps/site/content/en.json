@@ -282,7 +282,7 @@
     "terminal": "CLI and terminal UI",
     "hooks": "Automation hooks",
     "agents": {
-      "tools": "All 73 MCP capabilities",
+      "tools": "All 84 MCP capabilities",
       "groups": {
         "catalog": "Catalog and quality",
         "jobs": "Download jobs",

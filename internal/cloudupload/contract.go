@@ -4,7 +4,6 @@
 package cloudupload
 
 import (
-	"amdl/internal/cloudupload/model"
 	"context"
 	"errors"
 	"log/slog"
@@ -28,65 +27,65 @@ const MaxArtworkDimension = 1200
 
 // Re-export the wire contract for service consumers.
 type (
-	QualityMode            = model.QualityMode
-	LocalCopyPolicy        = model.LocalCopyPolicy
-	CatalogPolicy          = model.CatalogPolicy
-	JobKind                = model.JobKind
-	JobStatus              = model.JobStatus
-	ItemStatus             = model.ItemStatus
-	ItemOutcome            = model.ItemOutcome
-	MetadataOverride       = model.MetadataOverride
-	LibraryUploadSource    = model.LibraryUploadSource
-	UploadRequest          = model.UploadRequest
-	TransferRequest        = model.TransferRequest
-	TransferPreviewSummary = model.TransferPreviewSummary
-	TransferPreviewItem    = model.TransferPreviewItem
-	TransferPreview        = model.TransferPreview
-	JobOptions             = model.JobOptions
-	JobSummary             = model.JobSummary
-	JobItem                = model.JobItem
-	JobDetail              = model.JobDetail
-	JobListFilter          = model.JobListFilter
-	JobListPage            = model.JobListPage
-	CloudTrack             = model.CloudTrack
-	TracksResponse         = model.TracksResponse
-	TrackEdit              = model.TrackEdit
-	EditTracksRequest      = model.EditTracksRequest
-	EditTracksResponse     = model.EditTracksResponse
-	DeleteTracksRequest    = model.DeleteTracksRequest
-	DeleteTracksResponse   = model.DeleteTracksResponse
+	QualityMode            = domain.CloudQualityMode
+	LocalCopyPolicy        = domain.CloudLocalCopyPolicy
+	CatalogPolicy          = domain.CloudCatalogPolicy
+	JobKind                = domain.CloudJobKind
+	JobStatus              = domain.CloudJobStatus
+	ItemStatus             = domain.CloudItemStatus
+	ItemOutcome            = domain.CloudItemOutcome
+	MetadataOverride       = domain.CloudMetadataOverride
+	LibraryUploadSource    = domain.CloudLibraryUploadSource
+	UploadRequest          = domain.CloudUploadRequest
+	TransferRequest        = domain.CloudTransferRequest
+	TransferPreviewSummary = domain.CloudTransferPreviewSummary
+	TransferPreviewItem    = domain.CloudTransferPreviewItem
+	TransferPreview        = domain.CloudTransferPreview
+	JobOptions             = domain.CloudJobOptions
+	JobSummary             = domain.CloudJobSummary
+	JobItem                = domain.CloudJobItem
+	JobDetail              = domain.CloudJobDetail
+	JobListFilter          = domain.CloudJobListFilter
+	JobListPage            = domain.CloudJobListPage
+	CloudTrack             = domain.CloudTrack
+	TracksResponse         = domain.CloudTracksResponse
+	TrackEdit              = domain.CloudTrackEdit
+	EditTracksRequest      = domain.CloudEditTracksRequest
+	EditTracksResponse     = domain.CloudEditTracksResponse
+	DeleteTracksRequest    = domain.CloudDeleteTracksRequest
+	DeleteTracksResponse   = domain.CloudDeleteTracksResponse
 )
 
 const (
-	QualityStrictAAC        = model.QualityStrictAAC
-	QualityLosslessALAC     = model.QualityLosslessALAC
-	QualityVerbatim         = model.QualityVerbatim
-	LocalCopyTempOnly       = model.LocalCopyTempOnly
-	LocalCopyKeepLocal      = model.LocalCopyKeepLocal
-	CatalogPreferTarget     = model.CatalogPreferTarget
-	CatalogForceUpload      = model.CatalogForceUpload
-	JobKindUploadFiles      = model.JobKindUploadFiles
-	JobKindUploadLibrary    = model.JobKindUploadLibrary
-	JobKindTransfer         = model.JobKindTransfer
-	JobQueued               = model.JobQueued
-	JobRunning              = model.JobRunning
-	JobCompleted            = model.JobCompleted
-	JobFailed               = model.JobFailed
-	JobCancelled            = model.JobCancelled
-	ItemQueued              = model.ItemQueued
-	ItemChecking            = model.ItemChecking
-	ItemDownloading         = model.ItemDownloading
-	ItemUploading           = model.ItemUploading
-	ItemUploadedUnconfirmed = model.ItemUploadedUnconfirmed
-	ItemCleanupFailed       = model.ItemCleanupFailed
-	ItemCompleted           = model.ItemCompleted
-	ItemSkipped             = model.ItemSkipped
-	ItemFailed              = model.ItemFailed
-	ItemCancelled           = model.ItemCancelled
-	OutcomeCatalogAdded     = model.OutcomeCatalogAdded
-	OutcomeUploaded         = model.OutcomeUploaded
-	OutcomeReusedExisting   = model.OutcomeReusedExisting
-	OutcomeSkipped          = model.OutcomeSkipped
+	QualityStrictAAC        = domain.CloudQualityStrictAAC
+	QualityLosslessALAC     = domain.CloudQualityLosslessALAC
+	QualityVerbatim         = domain.CloudQualityVerbatim
+	LocalCopyTempOnly       = domain.CloudLocalCopyTempOnly
+	LocalCopyKeepLocal      = domain.CloudLocalCopyKeepLocal
+	CatalogPreferTarget     = domain.CloudCatalogPreferTarget
+	CatalogForceUpload      = domain.CloudCatalogForceUpload
+	JobKindUploadFiles      = domain.CloudJobKindUploadFiles
+	JobKindUploadLibrary    = domain.CloudJobKindUploadLibrary
+	JobKindTransfer         = domain.CloudJobKindTransfer
+	JobQueued               = domain.CloudJobQueued
+	JobRunning              = domain.CloudJobRunning
+	JobCompleted            = domain.CloudJobCompleted
+	JobFailed               = domain.CloudJobFailed
+	JobCancelled            = domain.CloudJobCancelled
+	ItemQueued              = domain.CloudItemQueued
+	ItemChecking            = domain.CloudItemChecking
+	ItemDownloading         = domain.CloudItemDownloading
+	ItemUploading           = domain.CloudItemUploading
+	ItemUploadedUnconfirmed = domain.CloudItemUploadedUnconfirmed
+	ItemCleanupFailed       = domain.CloudItemCleanupFailed
+	ItemCompleted           = domain.CloudItemCompleted
+	ItemSkipped             = domain.CloudItemSkipped
+	ItemFailed              = domain.CloudItemFailed
+	ItemCancelled           = domain.CloudItemCancelled
+	OutcomeCatalogAdded     = domain.CloudOutcomeCatalogAdded
+	OutcomeUploaded         = domain.CloudOutcomeUploaded
+	OutcomeReusedExisting   = domain.CloudOutcomeReusedExisting
+	OutcomeSkipped          = domain.CloudOutcomeSkipped
 )
 
 // Sentinel errors returned by Service and mapped by the HTTP API layer.

@@ -6,6 +6,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	"image/png"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -82,21 +83,28 @@ func probeAudio(path string, data []byte, strict *bool) (cloudlibrary.UploadRequ
 	return req, nil
 }
 
+func supportedMP4(r io.ReaderAt, size int64) (mp4.AudioStreamInfo, error) {
+	info, err := mp4.ProbeAudioInfo(r, size)
+	if err != nil {
+		return info, fmt.Errorf("%w: %w", ErrUnsupportedFormat, err)
+	}
+	if info.Codec != "mp4a" && info.Codec != "alac" {
+		return info, fmt.Errorf("%w: sample entry %q", ErrUnsupportedFormat, info.Codec)
+	}
+	return info, nil
+}
+
 func probeM4A(req *cloudlibrary.UploadRequest) error {
 	r := bytes.NewReader(req.Audio)
-	info, err := mp4.ProbeAudioInfo(r, r.Size())
+	info, err := supportedMP4(r, r.Size())
 	if err != nil {
 		return err
 	}
 	m := &req.Metadata
 	m.Format = cloudlibrary.FormatM4A
-	switch info.Codec {
-	case "alac":
+	m.AudioCodec = cloudlibrary.CodecAAC
+	if info.Codec == "alac" {
 		m.AudioCodec = cloudlibrary.CodecALAC
-	case "mp4a":
-		m.AudioCodec = cloudlibrary.CodecAAC
-	default:
-		return fmt.Errorf("unsupported sample entry %q", info.Codec)
 	}
 	m.SampleRate = info.SampleRate
 	tags, err := mp4.ReadTags(r, r.Size())

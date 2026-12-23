@@ -130,6 +130,19 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 				values[name] = n
 				return nil
 			})
+		case "integer-array":
+			fs.Func(flagName(name), usage+"; comma-separated integers", func(s string) error {
+				list, _ := values[name].([]int64)
+				for _, raw := range splitList(s) {
+					n, err := strconv.ParseInt(raw, 10, 64)
+					if err != nil {
+						return fmt.Errorf("%s must contain integers", name)
+					}
+					list = append(list, n)
+				}
+				values[name] = list
+				return nil
+			})
 		case "object-array":
 			fs.Func(flagName(name), usage+"; a JSON array of objects", func(s string) error {
 				var list []map[string]any
@@ -184,7 +197,9 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 				f.Description = ruleBundleUsage
 			}
 		}
-		if f.ObjectArray() {
+		if f.IntegerArray() {
+			typ = "integer-array"
+		} else if f.ObjectArray() {
 			typ = "object-array"
 		}
 		enum, _ := f.Schema["enum"].([]any)
@@ -228,8 +243,10 @@ func passthrough(c capability.Capability) func(fs *flag.FlagSet) func(e *env, ar
 					values["document"] = doc
 				}
 			}
-			if err := e.c.ResolveAccounts(e.ctx, values); err != nil {
-				return err
+			if !op.ExactAccount() {
+				if err := e.c.ResolveAccounts(e.ctx, values); err != nil {
+					return err
+				}
 			}
 			req, err := op.Build(values)
 			if err != nil {

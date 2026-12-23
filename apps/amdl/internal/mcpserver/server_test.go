@@ -233,7 +233,7 @@ func TestSearchToolsDiscoveryAndFilters(t *testing.T) {
 			t.Errorf("destructive tool %s has caller %v", m["tool"], m["caller"])
 		}
 	}
-	for _, must := range []string{"delete_job", "set_config", "cancel_job", "delete_account", "run_migration", "delete_hook", "delete_library_pending", "reset_library_sync"} {
+	for _, must := range []string{"delete_job", "delete_cloud_library_tracks", "set_config", "cancel_job", "delete_account", "run_migration", "delete_hook", "delete_library_pending", "reset_library_sync"} {
 		if !destNames[must] {
 			t.Errorf("destructive filter missing %s (got %v)", must, destNames)
 		}
@@ -245,8 +245,8 @@ func TestSearchToolsDiscoveryAndFilters(t *testing.T) {
 		t.Fatalf("search_tools(group=apple) = %v", appleOut)
 	}
 	appleHits := appleOut["tools"].([]any)
-	if len(appleHits) != 5 {
-		t.Errorf("group=apple returned %d tools, want 5", len(appleHits))
+	if len(appleHits) != 16 {
+		t.Errorf("group=apple returned %d tools, want 16", len(appleHits))
 	}
 	if _, ok := appleHits[0].(map[string]any)["input_schema"]; !ok {
 		t.Error("include_schema=true did not include input_schema")
@@ -808,6 +808,7 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 		args map[string]any
 	}{
 		{"set_rule", map[string]any{"id": "credits", "actions": []any{map[string]any{"processor": "set", "params": map[string]string{"field": "tag", "tag_key": "ORIGINALARTIST", "template": "{artist_raw}"}}}, "conditions": []any{}}},
+		{"delete_cloud_library_tracks", map[string]any{"account_id": "jp", "cloud_ids": []any{12, 42}, "mode": "everywhere"}},
 		{"list_migrations", nil},
 		{"scan_migration", map[string]any{"tool_id": "faststart-m4a-v1", "scope": "db"}},
 		{"run_migration", map[string]any{"tool_id": "alac-to-flac-v1", "scope": "db", "cover_mode": "all_jpeg"}},
@@ -824,6 +825,7 @@ func TestExtendedCapabilitiesReachTheirRoutes(t *testing.T) {
 	}
 	want := []string{
 		`PUT /api/v1/rules/credits {"actions":[{"params":{"field":"tag","tag_key":"ORIGINALARTIST","template":"{artist_raw}"},"processor":"set"}],"conditions":[]}`,
+		`DELETE /api/v1/cloud-library/tracks {"account_id":"jp","cloud_ids":[12,42],"mode":"everywhere"}`,
 		"GET /api/v1/system/upgrades",
 		`POST /api/v1/system/upgrades/faststart-m4a-v1/scan {"scope":"db"}`,
 		`POST /api/v1/system/upgrades/alac-to-flac-v1/run {"cover_mode":"all_jpeg","scope":"db"}`,

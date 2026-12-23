@@ -29,6 +29,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/browserturn"
 	"amdl/internal/buildinfo"
+	"amdl/internal/cloudupload"
 	"amdl/internal/config"
 	"amdl/internal/credstore"
 	"amdl/internal/db"
@@ -587,8 +588,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	defer drmStore.Close()
 	downloader.SetDRM(drmStore, wrapperClient)
+	cloudBridge := cloudHost{wrapper: wrapperClient, tokens: tokens, library: appleLibrary, catalog: catalog, store: store, manager: manager, logger: logger}
+	cloud := cloudupload.New(cloudupload.Deps{Store: store, Hub: hub, Accounts: accountService, CloudClients: cloudBridge, Tokens: cloudBridge, Catalog: catalog, Media: downloader, LocalLibrary: cloudBridge, AppleLibrary: cloudBridge, TempDir: func() string { return cfgStore.Get().Download.TempDir }, Logger: logger})
 	apiServer, err := api.New(api.Deps{
-		Config: cfgStore, Store: store, Hub: hub, Manager: manager,
+		CloudLibrary: cloud,
+		Config:       cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
 		RuntimePressure: func() api.RuntimePressure {
 			return api.RuntimePressure{Pressure: downloader.PressureSnapshot(), Catalog: catalog.PressureSnapshot()}
@@ -637,6 +641,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// until the signal: cancelling Start's context would read as a user cancel.
 	manager.Start(context.Background())
 	var background sync.WaitGroup
+	cloud.Start(backgroundCtx)
+	background.Go(func() { <-backgroundCtx.Done(); closeLogged(logger, "close cloud library", cloud.Close) })
 	// Keeps the scraped music.apple.com web token warm, so requests never pay
 	// the inline scrape.
 	background.Go(func() { catalog.RunTokenRefresher(backgroundCtx) })

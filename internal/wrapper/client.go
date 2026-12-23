@@ -159,6 +159,8 @@ type Status struct {
 // Client wraps an in-process *amcore.Manager together with an optional
 // decrypt-only remote wrapper (*amwrapper.Client).
 type Client struct {
+	cloudMu        sync.Mutex
+	cloudClients   map[string]cloudSession
 	mgr            *amcore.Manager
 	credProtection *credstore.Status
 

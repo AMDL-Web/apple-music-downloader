@@ -91,10 +91,10 @@ func (s *Service) Start(parent context.Context) {
 	}
 	ctx, stop := context.WithCancel(parent)
 	s.stop = stop
+	if err := s.recoverJobs(ctx); err != nil && ctx.Err() == nil {
+		s.deps.Logger.Error("recover cloud jobs", "err", err)
+	}
 	s.wg.Go(func() {
-		if err := s.recoverJobs(ctx); err != nil && ctx.Err() == nil {
-			s.deps.Logger.Error("recover cloud jobs", "err", err)
-		}
 		for ctx.Err() == nil {
 			ran, err := s.dispatch(ctx)
 			if err != nil && ctx.Err() == nil {
@@ -125,9 +125,8 @@ func (s *Service) Close() error {
 	return nil
 }
 
+// recoverJobs runs under mu before the dispatcher starts.
 func (s *Service) recoverJobs(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for {
 		page, err := s.ListJobs(ctx, JobListFilter{Status: JobRunning})
 		if err != nil || len(page.Jobs) == 0 {

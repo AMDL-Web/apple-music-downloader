@@ -30,6 +30,7 @@ tags:
   - name: Downloads
   - name: Search
   - name: Apple library
+  - name: Cloud library
 paths:
   /api/v1/health:
     get:
@@ -1973,6 +1974,262 @@ paths:
           $ref: '#/components/responses/AccountNotFound'
         '500':
           $ref: '#/components/responses/StoreError'
+  /api/v1/cloud-library/tracks:
+    get:
+      tags: [Cloud library]
+      summary: List cloud library tracks for an exact account ID
+      operationId: listCloudLibraryTracks
+      parameters:
+        - {name: account_id, description: Exact account ID from list_accounts. Region and email aliases are rejected., in: query, required: true, schema: {type: string}}
+        - {name: uploaded_only, description: Only return uploaded tracks with match status 3., in: query, required: false, schema: {type: boolean}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudTracksResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+    patch:
+      tags: [Cloud library]
+      summary: Edit metadata on cloud library tracks
+      operationId: editCloudLibraryTracks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CloudEditTracksRequest'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudEditTracksResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+    delete:
+      tags: [Cloud library]
+      summary: Delete tracks from an Apple Music cloud library
+      operationId: deleteCloudLibraryTracks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CloudDeleteTracksRequest'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudDeleteTracksResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/uploads:
+    post:
+      tags: [Cloud library]
+      summary: Upload audio from server paths or local library records
+      operationId: createCloudLibraryUpload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CloudUploadRequest'}
+      responses:
+        '202':
+          description: Cloud job accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudJobDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/uploads/file:
+    post:
+      tags: [Cloud library]
+      summary: Stream one audio file up to 200 MiB
+      operationId: uploadCloudLibraryFile
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [account_id, file]
+              properties:
+                account_id: {type: string, minLength: 1}
+                file: {type: string, format: binary, maxLength: 209715200}
+      responses:
+        '202':
+          description: Cloud job accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudJobDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/transfers/preview:
+    post:
+      tags: [Cloud library]
+      summary: Preview cross-region catalog matches and uploads without writing
+      operationId: previewCloudLibraryTransfer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CloudTransferRequest'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudTransferPreview'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/transfers:
+    post:
+      tags: [Cloud library]
+      summary: Transfer an Apple Music link to the specified account
+      operationId: createCloudLibraryTransfer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CloudTransferRequest'}
+      responses:
+        '202':
+          description: Cloud job accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudJobDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/jobs:
+    get:
+      tags: [Cloud library]
+      summary: List local cloud upload and transfer jobs
+      operationId: listCloudLibraryJobs
+      parameters:
+        - {name: account_id, description: Exact account ID from list_accounts. Region and email aliases are rejected., in: query, required: false, schema: {type: string}}
+        - {name: status, description: Filter by current cloud job state., in: query, required: false, schema: {type: string, enum: [queued, running, completed, failed, cancelled]}}
+        - {name: kind, description: Filter by upload or transfer source., in: query, required: false, schema: {type: string, enum: [upload_files, upload_library, transfer]}}
+        - {name: limit, description: Maximum jobs per page., in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: offset, description: Number of jobs to skip., in: query, required: false, schema: {type: integer, minimum: 0}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudJobListPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/jobs/{job_id}:
+    get:
+      tags: [Cloud library]
+      summary: Show the state of each track in a cloud job
+      operationId: getCloudLibraryJob
+      parameters:
+        - {name: job_id, description: ID returned by a cloud upload or transfer., in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudJobDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+    delete:
+      tags: [Cloud library]
+      summary: Delete a finished cloud job and its staged files
+      operationId: deleteCloudLibraryJob
+      parameters:
+        - {name: job_id, description: ID returned by a cloud upload or transfer., in: path, required: true, schema: {type: string}}
+      responses:
+        '204':
+          description: Job deleted.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/jobs/{job_id}/cancel:
+    post:
+      tags: [Cloud library]
+      summary: Cancel a queued or running cloud job
+      operationId: cancelCloudLibraryJob
+      parameters:
+        - {name: job_id, description: ID returned by a cloud upload or transfer., in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudJobDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/jobs/{job_id}/retry:
+    post:
+      tags: [Cloud library]
+      summary: Retry a failed or cancelled cloud job without repeating completed tracks
+      operationId: retryCloudLibraryJob
+      parameters:
+        - {name: job_id, description: ID returned by a cloud upload or transfer., in: path, required: true, schema: {type: string}}
+      responses:
+        '202':
+          description: Cloud job accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudJobDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
   /api/v1/apple-library/status:
     get:
       tags: [Apple library]
@@ -4660,6 +4917,11 @@ components:
       description: Number of UTC calendar days in the daily series and hook window, ending today; default 14.
       schema: {type: integer, minimum: 1, maximum: 90, default: 14}
   responses:
+    CloudRequestTooLarge:
+      description: request_too_large for JSON above 1 MiB or a streamed audio file above 200 MiB.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
     AppleLibraryUnavailable:
       description: >-
         apple_library_unavailable; there is no usable media-user-token
@@ -4817,6 +5079,267 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    CloudMetadataOverride:
+      description: Override embedded audio tags for every input.
+      type: object
+      additionalProperties: false
+      properties:
+        title: {type: string}
+        artist: {type: string}
+        album: {type: string}
+        album_artist: {type: string}
+        genre: {type: string}
+        composer: {type: string}
+        comment: {type: string}
+        year: {type: integer}
+        track_number: {type: integer}
+        track_count: {type: integer}
+        disc_number: {type: integer}
+        disc_count: {type: integer}
+        compilation: {type: boolean}
+    CloudLibraryUploadSource:
+      description: Select completed songs of a local album or playlist instead of paths.
+      type: object
+      required: [kind, id]
+      additionalProperties: false
+      properties:
+        kind: {type: string, enum: [albums, playlists]}
+        id: {type: string}
+        song_ids: {type: array, items: {type: string}}
+    CloudUploadRequest:
+      type: object
+      required: [account_id]
+      additionalProperties: false
+      oneOf:
+        - required: [paths]
+        - required: [library]
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        paths: {type: array, items: {type: string}, minItems: 1, description: Paths on the backend host. Supply either paths or library.}
+        library: {$ref: '#/components/schemas/CloudLibraryUploadSource'}
+        artwork_path: {type: string, description: Optional JPEG or PNG file on the backend host.}
+        quality: {type: string, enum: [verbatim], description: Upload original encoded audio.}
+        strict_mp4_padding: {type: boolean, description: Use Apple metadata padding for M4A. Defaults to true only for AAC.}
+        allow_duplicate: {type: boolean, description: Bypass the upload ledger and allow duplicate audio.}
+        metadata: {$ref: '#/components/schemas/CloudMetadataOverride'}
+    CloudTransferRequest:
+      type: object
+      required: [account_id, url]
+      additionalProperties: false
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        url: {type: string, description: Apple Music song or album or playlist URL with the source storefront.}
+        quality: {type: string, enum: [strict_aac, lossless_alac], default: strict_aac, description: Strict AAC by default. Direct ALAC upload is unofficial and may have compatibility issues.}
+        local_copy: {type: string, enum: [temp_only, keep_local], description: Keep downloads in the local library or remove temporary files after upload.}
+        catalog_policy: {type: string, enum: [prefer_target_catalog, force_upload], description: Prefer playable target songs or force source uploads.}
+        target_playlist_id: {type: string, description: Existing target library playlist ID. Omit when creating a playlist.}
+        create_playlist_name: {type: string, description: Create a playlist with this name and append tracks in source order.}
+        allow_duplicate: {type: boolean, description: Bypass the upload ledger and allow duplicate audio.}
+    CloudTransferPreviewSummary:
+      type: object
+      required: [total, catalog_add, upload, reuse_existing, local_reuse, unavailable]
+      properties:
+        total: {type: integer}
+        catalog_add: {type: integer}
+        upload: {type: integer}
+        reuse_existing: {type: integer}
+        local_reuse: {type: integer}
+        unavailable: {type: integer}
+    CloudTransferPreviewItem:
+      type: object
+      required: [position, song_id, title, planned_action, reason]
+      properties:
+        position: {type: integer}
+        song_id: {type: string}
+        isrc: {type: string}
+        title: {type: string}
+        artist_name: {type: string}
+        album_name: {type: string}
+        duration_ms: {type: integer}
+        planned_action: {type: string, enum: [catalog_add, upload, reuse_existing, unavailable]}
+        reason: {type: string}
+        target_catalog_id: {type: string}
+        existing_cloud_id: {type: integer}
+        existing_universal_id: {type: string}
+        local_path: {type: string}
+    CloudTransferPreview:
+      type: object
+      required: [account_id, target_storefront, source_url, source_storefront, title, quality, local_copy, catalog_policy, warnings, summary, items]
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        target_storefront: {type: string}
+        source_url: {type: string}
+        source_storefront: {type: string}
+        source_account_id: {type: string}
+        title: {type: string}
+        artist_name: {type: string}
+        artwork_url: {type: string}
+        quality: {type: string, enum: [strict_aac, lossless_alac, verbatim]}
+        local_copy: {type: string, enum: [temp_only, keep_local]}
+        catalog_policy: {type: string, enum: [prefer_target_catalog, force_upload]}
+        warnings: {type: array, items: {type: string}}
+        summary: {$ref: '#/components/schemas/CloudTransferPreviewSummary'}
+        items: {type: array, items: {$ref: '#/components/schemas/CloudTransferPreviewItem'}}
+    CloudJobOptions:
+      type: object
+      properties:
+        quality: {type: string, enum: [strict_aac, lossless_alac, verbatim]}
+        local_copy: {type: string, enum: [temp_only, keep_local]}
+        catalog_policy: {type: string, enum: [prefer_target_catalog, force_upload]}
+        strict_mp4_padding: {type: boolean}
+        allow_duplicate: {type: boolean}
+        target_playlist_id: {type: string}
+        create_playlist_name: {type: string}
+    CloudJobSummary:
+      type: object
+      required: [id, kind, account_id, target_storefront, title, options, status, total_items, completed_items, uploaded_items, catalog_added_items, reused_items, skipped_items, failed_items, created_at, updated_at]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [upload_files, upload_library, transfer]}
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        target_storefront: {type: string}
+        source_url: {type: string}
+        source_storefront: {type: string}
+        title: {type: string}
+        artist_name: {type: string}
+        artwork_url: {type: string}
+        options: {$ref: '#/components/schemas/CloudJobOptions'}
+        resolved_playlist_id: {type: string}
+        status: {type: string, enum: [queued, running, completed, failed, cancelled]}
+        total_items: {type: integer}
+        completed_items: {type: integer}
+        uploaded_items: {type: integer}
+        catalog_added_items: {type: integer}
+        reused_items: {type: integer}
+        skipped_items: {type: integer}
+        failed_items: {type: integer}
+        error: {type: string}
+        created_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    CloudJobItem:
+      type: object
+      required: [id, job_id, position, source_kind, source_ref, title, status, updated_at]
+      properties:
+        id: {type: string}
+        job_id: {type: string}
+        position: {type: integer}
+        source_kind: {type: string}
+        source_ref: {type: string}
+        source_storefront: {type: string}
+        isrc: {type: string}
+        title: {type: string}
+        artist_name: {type: string}
+        album_name: {type: string}
+        duration_ms: {type: integer}
+        status: {type: string, enum: [queued, checking, downloading, uploading, uploaded_unconfirmed, cleanup_failed, completed, skipped, failed, cancelled]}
+        outcome: {type: string, enum: [catalog_added, uploaded, reused_existing, skipped]}
+        reason: {type: string}
+        cloud_id: {type: integer}
+        universal_id: {type: string}
+        target_catalog_id: {type: string}
+        local_path: {type: string}
+        uploaded_bytes: {type: integer}
+        format: {type: string}
+        codec: {type: string}
+        playlist_appended: {type: boolean}
+        error: {type: string}
+        updated_at: {type: string, format: date-time}
+    CloudJobDetail:
+      allOf:
+        - $ref: '#/components/schemas/CloudJobSummary'
+        - type: object
+          required: [items]
+          properties:
+            items: {type: array, items: {$ref: '#/components/schemas/CloudJobItem'}}
+    CloudJobListPage:
+      type: object
+      required: [jobs, total, limit, offset]
+      properties:
+        jobs: {type: array, items: {$ref: '#/components/schemas/CloudJobSummary'}}
+        total: {type: integer}
+        limit: {type: integer}
+        offset: {type: integer}
+    CloudTrack:
+      type: object
+      required: [cloud_id, title, match_status, available]
+      properties:
+        cloud_id: {type: integer}
+        universal_id: {type: string}
+        title: {type: string}
+        artist: {type: string}
+        album: {type: string}
+        album_artist: {type: string}
+        genre: {type: string}
+        year: {type: integer}
+        track_number: {type: integer}
+        track_count: {type: integer}
+        duration_ms: {type: integer}
+        file_size: {type: integer}
+        format: {type: string}
+        sample_rate: {type: integer}
+        bit_rate_kbps: {type: integer}
+        match_status: {type: integer}
+        available: {type: integer}
+        artwork_token: {type: string}
+        album_cloud_id: {type: string}
+    CloudTracksResponse:
+      type: object
+      required: [account_id, revision, tracks]
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        revision: {type: integer}
+        tracks: {type: array, items: {$ref: '#/components/schemas/CloudTrack'}}
+    CloudTrackEdit:
+      type: object
+      required: [cloud_id]
+      additionalProperties: false
+      properties:
+        cloud_id: {type: integer}
+        title: {type: string}
+        artist: {type: string}
+        album: {type: string}
+        album_artist: {type: string}
+        genre: {type: string}
+        composer: {type: string}
+        comment: {type: string}
+        year: {type: integer}
+        track_number: {type: integer}
+        track_count: {type: integer}
+        disc_number: {type: integer}
+        disc_count: {type: integer}
+        compilation: {type: boolean}
+        rating: {type: integer}
+    CloudEditTracksRequest:
+      type: object
+      required: [account_id, edits]
+      additionalProperties: false
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        edits: {type: array, items: {$ref: '#/components/schemas/CloudTrackEdit'}, minItems: 1, description: Partial changes keyed by cloud ID. Omitted fields are preserved.}
+    CloudEditTracksResponse:
+      type: object
+      required: [account_id, revision, updated]
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        revision: {type: integer}
+        updated: {type: integer}
+    CloudDeleteTracksRequest:
+      type: object
+      required: [account_id, cloud_ids, mode]
+      additionalProperties: false
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        cloud_ids: {type: array, minItems: 1, items: {type: integer, minimum: 1, maximum: 4294967295}, description: Cloud IDs from list_cloud_library_tracks.}
+        mode: {type: string, enum: [everywhere, honor_user_setting], description: Choose everywhere to delete unconditionally or honor_user_setting to follow the account preference.}
+    CloudDeleteTracksResponse:
+      type: object
+      required: [account_id, revision, deleted]
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        revision: {type: integer}
+        deleted: {type: integer}
     ErrorResponse:
       type: object
       description: >-
@@ -4881,6 +5404,8 @@ components:
         - job_not_found
         - login_not_found
         - account_not_found
+        - manual_token_forbidden
+        - no_source_account
         - catalog_not_found
         - hook_not_found
         - rule_already_exists
@@ -10079,7 +10604,7 @@ components:
         total: {type: integer, minimum: 0}
     StateDomain:
       type: string
-      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades, themes, drm]
+      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades, themes, drm, cloud_library]
       description: >-
         Control-plane state domain invalidated by a state_invalidated beacon on
         GET /downloads/events.
