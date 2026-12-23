@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -171,22 +174,30 @@ func (s *Server) cloudDeleteJob(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+const maxCloudMetadataBytes = 64 << 10
+
 func (s *Server) cloudFile(w http.ResponseWriter, r *http.Request) {
 	if !s.cloudEnabled(w) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, cloudupload.MaxUploadFileBytes+(1<<20))
+	// Leave room for form fields and multipart framing even when both files
+	// are at their individual limits.
+	const bodyLimit = cloudupload.MaxUploadFileBytes + cloudupload.MaxUploadArtworkBytes + (1 << 20)
+	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 	reader, err := r.MultipartReader()
 	if err != nil {
 		cloudError(w, cloudupload.ErrInvalidRequest)
 		return
 	}
-	var account, path string
+	dir := s.currentConfig().Download.TempDir
+	req := cloudupload.UploadRequest{CleanupPathsAfterDone: true}
+	var staged []string
 	defer func() {
-		if path != "" {
+		for _, path := range staged {
 			_ = os.Remove(path)
 		}
 	}()
+	seen := make(map[string]bool)
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -196,73 +207,130 @@ func (s *Server) cloudFile(w http.ResponseWriter, r *http.Request) {
 			cloudMultipartError(w, err)
 			return
 		}
-		switch part.FormName() {
-		case "account_id":
-			if account != "" || part.FileName() != "" {
-				cloudError(w, cloudupload.ErrInvalidRequest)
-				return
-			}
-			data, err := io.ReadAll(io.LimitReader(part, 1025))
-			if err != nil {
-				cloudMultipartError(w, err)
-				return
-			}
-			if len(data) > 1024 || len(data) == 0 {
-				cloudError(w, cloudupload.ErrInvalidRequest)
-				return
-			}
-			account = string(data)
-		case "file":
-			if path != "" || part.FileName() == "" {
-				cloudError(w, cloudupload.ErrInvalidRequest)
-				return
-			}
-			ext := strings.ToLower(filepath.Ext(part.FileName()))
-			if len(ext) > 8 {
-				cloudError(w, cloudupload.ErrUnsupportedFormat)
-				return
-			}
-			f, err := os.CreateTemp(s.currentConfig().Download.TempDir, "cloud-upload-*"+ext)
-			if err != nil {
-				writeStoreError(w, "stage cloud upload", err)
-				return
-			}
-			path = f.Name()
-			n, err := io.Copy(f, io.LimitReader(part, cloudupload.MaxUploadFileBytes+1))
-			closeErr := f.Close()
-			if n > cloudupload.MaxUploadFileBytes {
-				cloudError(w, cloudupload.ErrFileTooLarge)
-				return
-			}
-			if err != nil {
-				cloudMultipartError(w, err)
-				return
-			}
-			if closeErr != nil {
-				writeStoreError(w, "close cloud upload", closeErr)
-				return
-			}
-		default:
+		name := part.FormName()
+		if seen[name] {
 			cloudError(w, cloudupload.ErrInvalidRequest)
 			return
 		}
+		seen[name] = true
+		switch name {
+		case "file", "artwork":
+			limit := cloudupload.MaxUploadFileBytes
+			if name == "artwork" {
+				limit = cloudupload.MaxUploadArtworkBytes
+			}
+			path, err := stageCloudFile(dir, part, limit)
+			if err != nil {
+				cloudMultipartError(w, err)
+				return
+			}
+			staged = append(staged, path)
+			if name == "file" {
+				req.Paths = []string{path}
+			} else {
+				req.ArtworkPath = path
+			}
+		default:
+			if err := readCloudField(part, &req); err != nil {
+				cloudMultipartError(w, err)
+				return
+			}
+		}
 	}
-	if path == "" || account == "" {
+	if len(req.Paths) == 0 || req.AccountID == "" {
 		cloudError(w, cloudupload.ErrInvalidRequest)
 		return
 	}
-	out, err := s.cloud.StartUpload(r.Context(), cloudupload.UploadRequest{AccountID: account, Paths: []string{path}, CleanupPathsAfterDone: true})
+	out, err := s.cloud.StartUpload(r.Context(), req)
 	if err == nil {
-		path = ""
+		staged = nil // The durable job now owns both files, including across retries.
 	}
-	cloudResult(w, 202, out, err)
+	cloudResult(w, http.StatusAccepted, out, err)
+}
+
+func stageCloudFile(dir string, part *multipart.Part, limit int64) (string, error) {
+	if part.FileName() == "" {
+		return "", cloudupload.ErrInvalidRequest
+	}
+	ext := strings.ToLower(filepath.Ext(part.FileName()))
+	if len(ext) > 8 {
+		return "", cloudupload.ErrUnsupportedFormat
+	}
+	f, err := os.CreateTemp(dir, "cloud-upload-*"+ext)
+	if err != nil {
+		return "", err
+	}
+	n, err := io.Copy(f, io.LimitReader(part, limit+1))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if n > limit {
+		err = &http.MaxBytesError{Limit: limit}
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+func readCloudField(part *multipart.Part, req *cloudupload.UploadRequest) error {
+	if part.FileName() != "" {
+		return cloudupload.ErrInvalidRequest
+	}
+	name := part.FormName()
+	var limit int64
+	switch name {
+	case "account_id":
+		limit = 1024
+	case "strict_mp4_padding", "allow_duplicate":
+		limit = int64(len("false"))
+	case "metadata":
+		limit = maxCloudMetadataBytes
+	default:
+		return cloudupload.ErrInvalidRequest
+	}
+	data, err := io.ReadAll(io.LimitReader(part, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > limit {
+		if name == "metadata" {
+			return &http.MaxBytesError{Limit: limit}
+		}
+		return cloudupload.ErrInvalidRequest
+	}
+	switch name {
+	case "account_id":
+		req.AccountID = string(data)
+	case "strict_mp4_padding", "allow_duplicate":
+		if string(data) != "true" && string(data) != "false" {
+			return cloudupload.ErrInvalidRequest
+		}
+		v := string(data) == "true"
+		if name == "strict_mp4_padding" {
+			req.StrictMP4Padding = &v
+		} else {
+			req.AllowDuplicate = v
+		}
+	case "metadata":
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&req.Metadata); err != nil || req.Metadata == nil {
+			return cloudupload.ErrInvalidRequest
+		}
+		if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+			return cloudupload.ErrInvalidRequest
+		}
+	}
+	return nil
 }
 
 func cloudMultipartError(w http.ResponseWriter, err error) {
 	var large *http.MaxBytesError
 	var fsErr *os.PathError
 	switch {
-	case errors.As(err, &large):
+	case errors.As(err, &large), errors.Is(err, cloudupload.ErrInvalidRequest), errors.Is(err, cloudupload.ErrUnsupportedFormat):
 		cloudError(w, err)
 	case errors.As(err, &fsErr):
 		writeStoreError(w, "stage cloud upload", err)

@@ -2073,9 +2073,30 @@ paths:
             schema:
               type: object
               required: [account_id, file]
+              additionalProperties: false
               properties:
-                account_id: {type: string, minLength: 1}
+                account_id: {type: string, minLength: 1, maxLength: 1024, description: Exact native account ID.}
                 file: {type: string, format: binary, maxLength: 209715200}
+                strict_mp4_padding:
+                  type: string
+                  enum: ['true', 'false']
+                  description: Defaults to true for AAC in MP4 and false otherwise. True requires an MP4 container.
+                allow_duplicate:
+                  type: string
+                  enum: ['true', 'false']
+                  default: 'false'
+                  description: Allow another upload even when the audio is already in the ledger.
+                metadata:
+                  type: string
+                  maxLength: 65536
+                  description: JSON object containing tag overrides, up to 64 KiB encoded as UTF-8.
+                  contentMediaType: application/json
+                  contentSchema: {$ref: '#/components/schemas/CloudMetadataOverride'}
+                artwork:
+                  type: string
+                  format: binary
+                  maxLength: 33554432
+                  description: JPEG or PNG file up to 32 MiB to replace embedded artwork.
       responses:
         '202':
           description: Cloud job accepted.
@@ -4918,7 +4939,7 @@ components:
       schema: {type: integer, minimum: 1, maximum: 90, default: 14}
   responses:
     CloudRequestTooLarge:
-      description: request_too_large for JSON above 1 MiB or a streamed audio file above 200 MiB.
+      description: request_too_large for JSON above 1 MiB, multipart metadata above 64 KiB, artwork above 32 MiB or audio above 200 MiB.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorResponse'}

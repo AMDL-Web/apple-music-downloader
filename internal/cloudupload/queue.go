@@ -197,18 +197,24 @@ func (s *Service) dispatch(parent context.Context) (bool, error) {
 		status = JobFailed
 	}
 	if in.Cleanup && status == JobCompleted {
-		s.cleanup(j)
+		s.cleanup(j, in.ArtworkPath)
 	}
 	return true, s.finish(context.WithoutCancel(ctx), j.JobSummary, status, err)
 }
 
-func (s *Service) cleanup(j JobDetail) {
+func (s *Service) cleanup(j JobDetail, artworkPath string) {
+	remove := func(path string) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.deps.Logger.Warn("remove staged cloud upload", "err", err)
+		}
+	}
 	for _, i := range j.Items {
 		if i.SourceKind == "local_file" {
-			if err := os.Remove(i.LocalPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				s.deps.Logger.Warn("remove staged cloud upload", "err", err)
-			}
+			remove(i.LocalPath)
 		}
+	}
+	if artworkPath != "" {
+		remove(artworkPath)
 	}
 }
 
@@ -275,7 +281,7 @@ func (s *Service) DeleteJob(ctx context.Context, id string) error {
 		return err
 	}
 	if in.Cleanup && j.Status != JobCompleted {
-		s.cleanup(j)
+		s.cleanup(j, in.ArtworkPath)
 	}
 	s.invalidate()
 	return nil

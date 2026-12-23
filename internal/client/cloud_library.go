@@ -3,6 +3,8 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -104,24 +106,74 @@ func (c *Client) RetryCloudLibraryJob(ctx context.Context, jobID string) (domain
 	return out, err
 }
 
-// UploadCloudLibraryFile streams audio between the multipart preamble and
-// final boundary. The caller retains ownership of the source reader.
+// CloudLibraryFileOptions supplies the optional fields of a multipart upload.
+type CloudLibraryFileOptions struct {
+	StrictMP4Padding *bool
+	AllowDuplicate   bool
+	Metadata         *domain.CloudMetadataOverride
+	Artwork          io.Reader
+}
+
+// UploadCloudLibraryFile streams a single audio file with the server defaults.
 func (c *Client) UploadCloudLibraryFile(ctx context.Context, accountID, filename string, audio io.Reader) (domain.CloudJobDetail, error) {
+	return c.UploadCloudLibraryFileWith(ctx, accountID, filename, audio, CloudLibraryFileOptions{})
+}
+
+// UploadCloudLibraryFileWith streams the audio and optional artwork. The caller
+// retains ownership of both readers.
+func (c *Client) UploadCloudLibraryFileWith(ctx context.Context, accountID, filename string, audio io.Reader, opts CloudLibraryFileOptions) (domain.CloudJobDetail, error) {
 	var out domain.CloudJobDetail
+	if audio == nil {
+		return out, errors.New("missing audio reader")
+	}
 	var framing bytes.Buffer
 	mw := multipart.NewWriter(&framing)
 	if err := mw.WriteField("account_id", accountID); err != nil {
 		return out, err
 	}
-	if _, err := mw.CreateFormFile("file", filepath.Base(filename)); err != nil {
+	if opts.StrictMP4Padding != nil {
+		if err := mw.WriteField("strict_mp4_padding", strconv.FormatBool(*opts.StrictMP4Padding)); err != nil {
+			return out, err
+		}
+	}
+	if opts.AllowDuplicate {
+		if err := mw.WriteField("allow_duplicate", "true"); err != nil {
+			return out, err
+		}
+	}
+	if opts.Metadata != nil {
+		raw, err := json.Marshal(opts.Metadata)
+		if err != nil {
+			return out, err
+		}
+		if err = mw.WriteField("metadata", string(raw)); err != nil {
+			return out, err
+		}
+	}
+	// Buffer only form fields and boundaries. Insert each file reader
+	// immediately after its MIME headers, without a writer goroutine.
+	var parts []io.Reader
+	offset := 0
+	addFile := func(field, name string, src io.Reader) error {
+		if _, err := mw.CreateFormFile(field, name); err != nil {
+			return err
+		}
+		parts = append(parts, bytes.NewReader(framing.Bytes()[offset:]), src)
+		offset = framing.Len()
+		return nil
+	}
+	if opts.Artwork != nil {
+		if err := addFile("artwork", "cover", opts.Artwork); err != nil {
+			return out, err
+		}
+	}
+	if err := addFile("file", filepath.Base(filename), audio); err != nil {
 		return out, err
 	}
-	split := framing.Len()
 	if err := mw.Close(); err != nil {
 		return out, err
 	}
-	data := framing.Bytes()
-	body := io.MultiReader(bytes.NewReader(data[:split]), audio, bytes.NewReader(data[split:]))
+	body := io.MultiReader(append(parts, bytes.NewReader(framing.Bytes()[offset:]))...)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/api/v1/cloud-library/uploads/file", nil), body)
 	if err != nil {
 		return out, err

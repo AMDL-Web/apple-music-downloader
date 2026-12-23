@@ -22,6 +22,9 @@ import (
 // uploads (matching Apple's 200 MiB per-song limit).
 const MaxUploadFileBytes int64 = 200 << 20
 
+// MaxUploadArtworkBytes limits a separate artwork file before decoding.
+const MaxUploadArtworkBytes int64 = 32 << 20
+
 // MaxArtworkDimension is the maximum width/height for normalized PNG artwork.
 const MaxArtworkDimension = 1200
 

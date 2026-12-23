@@ -326,7 +326,7 @@ func (s *Service) process(ctx context.Context, cl CloudClient, d cloudlibrary.Tr
 	}
 	applyMetadata(m, in.Metadata)
 	if in.ArtworkPath != "" {
-		req.Artwork, err = readLimited(in.ArtworkPath, 32<<20)
+		req.Artwork, err = readLimited(in.ArtworkPath, MaxUploadArtworkBytes)
 		if err != nil {
 			return err
 		}

@@ -22,14 +22,13 @@ func (c *Client) CloudLibrary(accountID, persistentLibraryID string) (*cloudlibr
 	if strings.TrimSpace(accountID) == "" {
 		return nil, ErrAccountNotFound
 	}
-	if _, remote := c.remoteSnapshot(); remote != nil {
-		return nil, ErrUnavailable
-	}
 	if len(persistentLibraryID) != 16 || strings.Trim(persistentLibraryID, "0123456789ABCDEF") != "" {
 		return nil, cloudlibrary.ErrInvalidRequest
 	}
 	c.cloudMu.Lock()
 	defer c.cloudMu.Unlock()
+	// A remote decryptor may coexist with local accounts. Only the native
+	// manager can supply the exact account for a cloud library session.
 	native, info, err := c.mgr.Account(accountID)
 	if err != nil {
 		return nil, mapError(err)
