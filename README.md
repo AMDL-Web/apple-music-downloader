@@ -22,7 +22,12 @@
 </p>
 
 <p align="center">
-  <a href="https://demo.amdl.dev"><img src="./docs/assets/demo-en.svg" width="185" height="40" alt="Try AMDL online"></a>
+  <a href="https://demo.amdl.dev">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/demo-en.svg">
+      <img src="./docs/assets/demo-en-light.svg" width="185" height="40" alt="Try AMDL online">
+    </picture>
+  </a>
   <br>
   <sub>
     <a href="#quick-start">Download for desktop</a> ·
