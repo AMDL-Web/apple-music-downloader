@@ -157,6 +157,13 @@ test('capability edits also run apps/site tests because site validates MCP tools
   assert.deepEqual(plan.nodeTestFiles, ['apps/site/build.test.mjs']);
 });
 
+test('site checks follow the shared screenshots, downloads and demo origin', () => {
+  for (const file of ['docs/assets/desktop-player.webp', 'README.md', 'README.zh-CN.md', 'workers/web/profiles/demo.json']) {
+    const plan = planVerification([file], SAMPLE_GRAPH, { resolveGlob });
+    assert.ok(plan.mode === 'full' || plan.nodeTestFiles.includes('apps/site/build.test.mjs'), file);
+  }
+});
+
 test('global build/gate files and unknown change sets fall back to full make verify', () => {
   assert.equal(planVerification(['go.mod'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
   assert.equal(planVerification(['Makefile'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');

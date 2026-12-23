@@ -136,7 +136,10 @@ const NODE_TEST_SUITES = [
   },
   {
     name: 'site',
-    triggers: [/^apps\/site\//, /^internal\/capability\//],
+    triggers: [
+      /^apps\/site\//, /^internal\/capability\//, /^docs\/assets\/desktop-[^/]+\.webp$/,
+      /^README(?:\.zh-CN)?\.md$/, /^workers\/web\/profiles\/demo\.json$/,
+    ],
     glob: 'apps/site/*.test.mjs',
   },
   {
