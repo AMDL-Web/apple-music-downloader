@@ -202,6 +202,23 @@ func (a *App) dialogBase(open *ui.Signal[bool], fn func(back, panel ui.Element))
 	})
 }
 
+// dialogFocusRingBleed matches MyGo's default outward focus ring extent
+// (FocusRingOffset=1 + FocusRingWidth=2 = 3 DIP). dialogScroll expands the
+// scroll clip rect by this margin and pads content back by the same amount so
+// edge-aligned controls keep their exact layout bounds without clipped rings.
+const dialogFocusRingBleed = 3
+
+// dialogScroll creates a vertical ScrollView for dialog, sheet, and popover
+// bodies with 3 DIP outward clip bleed so focus rings on edge controls are
+// never clipped. Inside a stretched Column, omit style.Width(style.Fill) so
+// Margin(-dialogFocusRingBleed) expands symmetrically past both edges.
+func dialogScroll(key any, extra ...s.Attr) ui.Element {
+	attrs := make([]s.Attr, 0, len(extra)+2)
+	attrs = append(attrs, s.Margin(-dialogFocusRingBleed), s.Padding(dialogFocusRingBleed))
+	attrs = append(attrs, extra...)
+	return withOptionalKey(ui.ScrollView(), key).Style(attrs...)
+}
+
 func (a *App) wallpaperCards() bool {
 	_ = a.sig.revThemes.Get()
 	_ = a.sig.revThemeDraft.Get()

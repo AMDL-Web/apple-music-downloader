@@ -733,10 +733,7 @@ func (a *App) hookDialog() {
 				return a.hookSheetTitle(d)
 			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 		})
-		// Extend the clip beyond the fields without moving their edges.
-		const ring = 3
-		ui.ScrollView().Key("hook-sheet-scroll").Style(style.Shrink(1), style.MinHeight(0),
-			style.Margin(-ring), style.Padding(ring)).Children(func() {
+		dialogScroll("hook-sheet-scroll", style.Shrink(1), style.MinHeight(0)).Children(func() {
 			ui.DynamicOn(func() hookBodyKey {
 				picking := isPicking()
 				return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace}

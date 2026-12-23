@@ -1017,7 +1017,7 @@ func (a *App) ruleDialog() {
 		})
 		ui.DynamicOn(isPicking, func(picking bool) {
 			if picking {
-				ui.ScrollView().Key("rule-picker-scroll").Style(style.Shrink(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				dialogScroll("rule-picker-scroll", style.Shrink(1), style.MinHeight(0)).Children(func() {
 					a.rulePresetGrid(func(id string) { d.start(id); a.rebuildRule(d) })
 				})
 				return
@@ -1029,8 +1029,8 @@ func (a *App) ruleDialog() {
 							a.ruleJSONEditor(d)
 							return
 						}
-						ui.ScrollView().Key("rule-sheet-scroll").Style(style.Shrink(1), style.MinHeight(0), style.MinWidth(0), style.Grow(1)).Children(func() {
-							ui.Column().Style(style.Padding(3, 4, 3, 3)).Children(func() { a.ruleForm(d) })
+						dialogScroll("rule-sheet-scroll", style.Shrink(1), style.MinHeight(0), style.MinWidth(0), style.Grow(1)).Children(func() {
+							ui.Column().Children(func() { a.ruleForm(d) })
 						})
 					})
 					a.ruleLivePreview(d, split, validation.Get)
@@ -1278,7 +1278,7 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 		if split {
 			renderSamplePicker()
 		}
-		ui.ScrollView().Key("rule-preview-scroll").Style(style.MinHeight(0), style.Shrink(1), style.Grow(1)).Children(func() {
+		dialogScroll("rule-preview-scroll", style.MinHeight(0), style.Shrink(1), style.Grow(1)).Children(func() {
 			ui.Column().Style(style.Gap(13)).Children(func() {
 				if !split {
 					renderSamplePicker()

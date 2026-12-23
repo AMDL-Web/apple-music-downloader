@@ -149,7 +149,7 @@ func regionMenu(sel *ui.Signal[int], regions, labels []string) {
 			}
 		}
 		if len(labels) > 8 {
-			ui.ScrollView().Style(style.MaxHeight(300), style.Width(style.Fill)).Children(func() {
+			dialogScroll("home-region-scroll", style.MaxHeight(300)).Children(func() {
 				ui.Column().Style(style.Gap(1), style.Width(style.Fill)).Children(renderItems)
 			})
 		} else {
