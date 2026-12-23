@@ -231,8 +231,18 @@
   // browser task during sustained media I/O, not during SQLite transactions.
   var ioStart = 0, ioBytes = 0;
   function finishIO(entry, n, callback) {
-    if (typeof window !== "undefined" && typeof performance !== "undefined" &&
-        (isUnder(entry.path, MUSIC_PREFIX) || isUnder(entry.path, "/amdl/temp"))) {
+    if (!isUnder(entry.path, MUSIC_PREFIX) && !isUnder(entry.path, "/amdl/temp")) {
+      return callback(null, n);
+    }
+    // Bound the lifetime of syscall/fs_js scratch arrays, not the files.
+    // The dedicated backend worker has no window and a separate Go heap.
+    if (typeof window === "undefined" && globalThis.__amdlCollectFileBuffers) {
+      ioBytes += n;
+      if (ioBytes >= 32 * 1024 * 1024) {
+        ioBytes = 0;
+        globalThis.__amdlCollectFileBuffers();
+      }
+    } else if (typeof window !== "undefined" && typeof performance !== "undefined") {
       var now = performance.now();
       if (!ioBytes) ioStart = now;
       ioBytes += n;

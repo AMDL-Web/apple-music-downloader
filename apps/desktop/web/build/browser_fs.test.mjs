@@ -34,6 +34,22 @@ function loadBrowserFS(overrides = {}) {
   return { fs: sandbox.fs, process: sandbox.process, api: sandbox.__amdlFS };
 }
 
+test("worker bounds scratch buffers across temporary writes and reads, never during database I/O", async () => {
+  let collections = 0;
+  const { fs, api } = loadBrowserFS({ __amdlCollectFileBuffers() { collections++; } });
+  await api.ready;
+  const buf = new Uint8Array(256 * 1024);
+  for (const path of ["/amdl/test.db", "/amdl/temp/download", "/amdl/music/song.part"]) {
+    const fd = await callAsync(fs.open, path, 66, 0o644);
+    for (let i = 0; i < 64; i++) {
+      await callAsync(fs.write, fd, buf, 0, buf.length, 0);
+      await callAsync(fs.read, fd, buf, 0, buf.length, 0);
+    }
+    await callAsync(fs.close, fd);
+    assert.equal(collections, path.endsWith(".db") ? 0 : path.endsWith("download") ? 1 : 2);
+  }
+});
+
 function folderFS(createWritable) {
   const files = new Map();
   const folder = {

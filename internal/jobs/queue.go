@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"sync"
 	"time"
 
@@ -114,6 +115,13 @@ func (m *Manager) RecoverUnfinished(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if m.volatileOutputs {
+		for _, job := range jobs {
+			if err := m.recoverLostOutputs(ctx, job); err != nil {
+				return 0, err
+			}
+		}
+	}
 	m.submitMu.Lock()
 	defer m.submitMu.Unlock()
 	m.coordMu.Lock()
@@ -161,6 +169,38 @@ func (m *Manager) RecoverUnfinished(ctx context.Context) (int, error) {
 		}
 	}
 	return recovered, nil
+}
+
+// A ZIP-only browser persists the run in IndexedDB, but not the session's
+// files. Never mistake another run's download history for this run's ZIP.
+func (m *Manager) recoverLostOutputs(ctx context.Context, job domain.Job) error {
+	if job.CompletedItems+job.SkippedItems == 0 || m.config().Simulate.Enabled {
+		return nil
+	}
+	plan, err := ParsePlan(job)
+	if err != nil || plan.Scope != ScopeAudio {
+		return nil // Leave invalid plans to the normal run error path.
+	}
+	items, err := m.store.ListItems(ctx, job.ID)
+	if err != nil {
+		return err
+	}
+	var lost []domain.JobItem
+	for _, item := range items {
+		if !item.Finished() || item.OutputPath == "" {
+			continue
+		}
+		if _, err := os.Stat(item.OutputPath); errors.Is(err, os.ErrNotExist) {
+			lost = append(lost, item)
+		} else if err != nil {
+			return err
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	m.logger.Info("rebuilding lost outputs for interrupted delivery", "job_id", job.ID, "items", len(lost))
+	return m.store.RequeueLostOutputs(ctx, job, lost, time.Now().UTC())
 }
 
 // dispatch serializes claims, not processing. A batch of ready slots wakes
