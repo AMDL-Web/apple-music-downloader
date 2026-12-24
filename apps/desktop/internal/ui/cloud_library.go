@@ -1371,7 +1371,7 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 							ui.Show(d.metaExpanded.Get, func() {
 								ui.Column().Style(style.Gap(10), style.Padding(10, 0, 2, 0),
 									style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), a.revealMotion()).Children(func() {
-									a.cloudAlbumMetadataForm(d.albumMeta.Get())
+									ui.DynamicOn(d.albumMeta.Get, a.cloudAlbumMetadataForm)
 								})
 							})
 							// Compact ordered track list for multi-track / album folder upload.
