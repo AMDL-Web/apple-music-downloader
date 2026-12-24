@@ -167,6 +167,8 @@ type App struct {
 	iconDark   bool
 	// stopSafeArea detaches browser safe-area/visualViewport listeners on quit.
 	stopSafeArea func()
+	// stopBrowserDeepLinks detaches browser hashchange listeners on quit.
+	stopBrowserDeepLinks func()
 	// deepLinkMu guards cold-start deep links arriving via OnOpenURL before
 	// ready() finishes building the window and view.
 	deepLinkMu      sync.Mutex
@@ -609,6 +611,7 @@ func (a *App) ready() {
 	if a.opts.Shots != "" {
 		go func() { _ = a.captureScreens(a.opts.Shots) }()
 	}
+	a.stopBrowserDeepLinks = a.watchBrowserDeepLinks()
 	a.drainPendingDeepLink()
 }
 
@@ -1090,6 +1093,10 @@ func (a *App) quit() {
 	if a.stopSafeArea != nil {
 		a.stopSafeArea()
 		a.stopSafeArea = nil
+	}
+	if a.stopBrowserDeepLinks != nil {
+		a.stopBrowserDeepLinks()
+		a.stopBrowserDeepLinks = nil
 	}
 	if a.notch != nil {
 		a.notch.close()

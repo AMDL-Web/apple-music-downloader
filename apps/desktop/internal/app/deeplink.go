@@ -15,6 +15,23 @@ import (
 
 const customURLScheme = "amdl"
 
+// parseBrowserHashDeepLink converts a browser URL fragment of the form
+// "#wrapper-connect?<query>" (or "#wrapper/connect?<query>") into the
+// canonical "amdl://wrapper/connect?<query>" deep link handled by
+// parseDeepLink. Unrelated fragments return ("", false).
+func parseBrowserHashDeepLink(rawHash string) (string, bool) {
+	h := strings.TrimPrefix(strings.TrimSpace(rawHash), "#")
+	if h == "" {
+		return "", false
+	}
+	for _, prefix := range []string{"wrapper-connect?", "wrapper/connect?"} {
+		if len(h) >= len(prefix) && strings.EqualFold(h[:len(prefix)], prefix) {
+			return customURLScheme + "://wrapper/connect?" + h[len(prefix):], true
+		}
+	}
+	return "", false
+}
+
 // shouldUseSingleInstance reports whether this launch should acquire MyGo's
 // single-instance lock so later launches (including OS custom-scheme deep links
 // on Windows and Linux) hand off to the running GUI instance.

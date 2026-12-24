@@ -110,3 +110,61 @@ func TestColdStartDeepLinkBufferedUntilReady(t *testing.T) {
 		t.Fatalf("after drain: readyDone=%v pending=%q", a.readyDone, a.pendingDeepLink)
 	}
 }
+
+func TestParseBrowserHashDeepLink(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		hash       string
+		wantOK     bool
+		wantServer string
+		wantTicket string
+		wantToken  string
+	}{
+		{
+			name:       "standard wrapper-connect ticket hash",
+			hash:       "#wrapper-connect?server=https%3A%2F%2Fhm.amdl.dev&ticket=ctk_web123",
+			wantOK:     true,
+			wantServer: "https://hm.amdl.dev",
+			wantTicket: "ctk_web123",
+		},
+		{
+			name:       "slash alias direct token hash",
+			hash:       "#wrapper/connect?server=https%3A%2F%2Frelay.example.com&token=hm_direct",
+			wantOK:     true,
+			wantServer: "https://relay.example.com",
+			wantToken:  "hm_direct",
+		},
+		{
+			name:       "case insensitive prefix without leading hash",
+			hash:       "WRAPPER-CONNECT?server=https%3A%2F%2Fhm.amdl.dev&ticket=ctk_upper",
+			wantOK:     true,
+			wantServer: "https://hm.amdl.dev",
+			wantTicket: "ctk_upper",
+		},
+		{name: "empty hash", hash: "", wantOK: false},
+		{name: "unrelated route hash", hash: "#/settings/account", wantOK: false},
+		{name: "wrapper-connect without query", hash: "#wrapper-connect", wantOK: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotURL, ok := parseBrowserHashDeepLink(tc.hash)
+			if ok != tc.wantOK {
+				t.Fatalf("parseBrowserHashDeepLink(%q) ok = %v, want %v (url=%q)", tc.hash, ok, tc.wantOK, gotURL)
+			}
+			if !ok {
+				return
+			}
+			req, err := parseDeepLink(gotURL)
+			if err != nil || req == nil {
+				t.Fatalf("parseDeepLink(%q) = (%+v, %v)", gotURL, req, err)
+			}
+			if req.Server != tc.wantServer || req.Ticket != tc.wantTicket || req.Token != tc.wantToken {
+				t.Fatalf("parsed req = %+v, want server=%q ticket=%q token=%q", req, tc.wantServer, tc.wantTicket, tc.wantToken)
+			}
+		})
+	}
+}

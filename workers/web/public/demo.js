@@ -451,8 +451,11 @@ async function bootApp(database) {
   const scripts = [...shell.scripts];
   for (const s of scripts) s.remove();
   // The standalone app must never interpret shared URLs as remote, Wisp or
-  // demo flags. Only locally edited settings may opt in to a relay.
-  history.replaceState(null, "", "/");
+  // demo flags. Only locally edited settings may opt in to a relay, while an
+  // explicit #wrapper-connect? handoff fragment is preserved for app.wasm to
+  // consume and scrub after displaying the confirmation dialog.
+  const connectHash = /^#wrapper[-/]connect\?/i.test(location.hash) ? location.hash : "";
+  history.replaceState(null, "", "/" + connectHash);
   const base = document.createElement("base");
   base.href = path(b);
   document.head.prepend(base);
