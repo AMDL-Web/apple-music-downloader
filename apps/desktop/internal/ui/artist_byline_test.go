@@ -85,6 +85,70 @@ func TestHeroArtistLinksUseIndividualCatalogIDs(t *testing.T) {
 	}
 }
 
+func TestSingleCreditAliasPreservesDisplayTextAndLinksToArtist(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const (
+		display    = "B KOMACHI RUBY(CV: YURIE IGOMA), ARIMA KANA(CV: MEGUMI HAN), MEMCHO (CV: RUMI OKUBO)"
+		artistID   = "1772823618"
+		artistName = "B小町"
+	)
+	credits := []client.ArtistCredit{{ID: artistID, Name: artistName}}
+	for _, tc := range []struct {
+		name   string
+		status domain.JobStatus
+	}{
+		{"album", ""},
+		{"running", domain.JobRunning},
+		{"latest", domain.JobCompleted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, run := demoOver(t, map[string]http.HandlerFunc{
+				"POST /api/v1/lookup": func(w http.ResponseWriter, r *http.Request) {
+					testkit.Reply(w, http.StatusOK, client.Lookup{
+						Type: "album", ID: "1888043999", Storefront: "cn",
+						ArtistName: display, ArtistID: artistID, ArtistCredits: credits,
+					})
+				},
+			})
+			a.PageMotion = false
+			if tc.status == "" {
+				a.OpenAlbum(client.SearchHit{Type: "album", ID: "1888043999", Name: longHeroTitle})
+				p := &a.Store.Search.Album
+				p.Status = store.SearchReady
+				p.Album = client.Album{
+					Storefront: "cn", Title: longHeroTitle,
+					ArtistName: display, ArtistID: artistID, ArtistCredits: credits,
+				}
+			} else {
+				a.Screen = ScreenQueue
+				run(func() bool { return a.Store.Loaded })
+				seedLongArtistJob(a, tc.status, true)
+				a.Sync()
+			}
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			tt.Frame()
+			r, ok := tt.Find(display)
+			if !ok {
+				t.Fatalf("missing full display byline: %q", tt.Texts())
+			}
+			if tc.status != "" {
+				waitForArtistLink(t, tt, "Open "+artistName)
+			} else if _, ok := tt.AccessByRole(ui.RoleLink, "Open "+artistName); !ok {
+				t.Fatalf("missing single-credit alias link %q", "Open "+artistName)
+			}
+			if after, _ := tt.Find(display); after != r {
+				t.Fatalf("alias link shifted byline: %v -> %v", r, after)
+			}
+			tt.ClickAt(r.Center())
+			if got := a.Store.Search.Artist; got.ID != artistID || got.Storefront != "cn" || got.Artist.Name != artistName {
+				t.Fatalf("opened %q (%s) in %s, want %q (%s) in cn", got.Artist.Name, got.ID, got.Storefront, artistName, artistID)
+			}
+		})
+	}
+}
+
 func TestArtistLinksNeverTargetSubstrings(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -111,8 +175,14 @@ func TestArtistLinksNeverTargetSubstrings(t *testing.T) {
 				t.Fatalf("missing byline: %q", tt.Texts())
 			}
 			if len(tc.credits) == 1 {
-				if _, ok := tt.AccessByRole(ui.RoleLink, "Open PINK"); ok {
-					t.Fatal("partial relationship linked a substring of the display name")
+				// A lone credit links the entire preserved display label rather than
+				// slicing or matching a substring inside it (e.g. "PINK" in "BLACKPINK").
+				if _, ok := tt.AccessByRole(ui.RoleLink, "Open PINK"); !ok {
+					t.Fatal("single credit missing whole-byline link")
+				}
+				tt.ClickAt(ui.Point{X: r.X + r.W*0.1, Y: r.Center().Y})
+				if got := a.Store.Search.Artist; got.ID != "22" || got.Artist.Name != "PINK" {
+					t.Fatalf("whole-byline click opened %q (%s)", got.Artist.Name, got.ID)
 				}
 				return
 			}

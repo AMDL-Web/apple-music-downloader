@@ -425,3 +425,52 @@ func TestJobBylineResolvesMusicVideoArtistCredits(t *testing.T) {
 		t.Fatal("music video queue hero missing first artist link")
 	}
 }
+
+func TestPlayerSingleCreditAliasPreservesDisplayTextAndOpensArtist(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const (
+		display    = "B KOMACHI RUBY(CV: YURIE IGOMA), ARIMA KANA(CV: MEGUMI HAN), MEMCHO (CV: RUMI OKUBO)"
+		artistID   = "1772823618"
+		artistName = "B小町"
+	)
+	credits := []ampapi.ArtistCredit{{ID: artistID, Name: artistName}}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/artists/" + artistID + "/albums": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "cn",
+				Artist:     client.SearchHit{ID: artistID, Name: artistName, Type: "artist"},
+			})
+		},
+	})
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	track := listening.Track{
+		ID: "1866463538", Title: "Revenge of B",
+		Artist: display, ArtistID: artistID, ArtistCredits: credits,
+		Album: `Song from Tv Series "【Oshi No Ko】 " Vol.5`, AlbumID: "1866463537",
+		Storefront: "cn",
+	}
+	p.Begin([]listening.Track{track}, listening.Start{})
+	p.Update(listening.Status{ID: track.ID, Playing: true, Duration: time.Minute})
+	p.expanded.Set(true)
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	if _, ok := tt.Find(display); !ok {
+		t.Fatalf("player did not preserve display artist name %q in %q", display, tt.Texts())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleLink, artistName); !ok {
+		t.Fatalf("player missing artist link for %q", artistName)
+	}
+	if err := tt.Click(artistName); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.Screen != ScreenHome || a.Store.Search.Artist.ID != artistID || a.Store.Search.Artist.Artist.Name != artistName {
+		t.Fatalf("opened %q (%s) on screen %v", a.Store.Search.Artist.Artist.Name, a.Store.Search.Artist.ID, a.Screen)
+	}
+	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
+}

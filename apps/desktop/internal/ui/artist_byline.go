@@ -30,17 +30,29 @@ func (b artistByline) separator(i int) string {
 	return ", "
 }
 
+// creditText returns the visible text for credit i. A single authoritative
+// credit preserves Apple Music's display artistName when it differs from the
+// canonical artist entity name (such as localized/romanized aliases or
+// character-voice credits) while still linking the whole byline to that artist.
+func (b artistByline) creditText(i int) string {
+	if len(b.credits) == 1 && b.text != "" {
+		return b.text
+	}
+	return b.credits[i].Name
+}
+
 // Build the flight text and the inline links from the same ordered credits.
-// A lone credit that differs from the display name may be only part of a
-// collaboration. Keep the full label unlinked rather than guess its bounds.
+// A lone catalog credit keeps Apple Music's full display artistName intact and
+// links the whole byline to that artist entity without guessing substrings.
 func (b artistByline) withCredits(credits []client.ArtistCredit) artistByline {
 	if len(credits) == 0 {
 		return b
 	}
 	if len(credits) == 1 {
-		if b.text == "" || b.text == credits[0].Name {
-			b.text, b.credits = credits[0].Name, credits
+		if b.text == "" {
+			b.text = credits[0].Name
 		}
+		b.credits = credits
 		return b
 	}
 	b.credits = credits
@@ -194,16 +206,21 @@ func (a *App) playerArtistLinks(keyPrefix string, b artistByline, textStyle, con
 			if i > 0 {
 				ui.Text(b.separator(i)).Style(textStyle, s.TextColor(deckMuted), s.NoShrink(true), s.Shrink(0))
 			}
+			displayText := b.creditText(i)
 			if !ampapi.IsCatalogID(credit.ID) {
-				ui.Text(credit.Name).Style(textStyle, s.TextColor(deckMuted), s.Shrink(1), s.MinWidth(0))
+				ui.Text(displayText).Style(textStyle, s.TextColor(deckMuted), s.Shrink(1), s.MinWidth(0))
 				continue
 			}
 			cr := credit
+			cr.Name = cmp.Or(cr.Name, displayText)
 			el := ui.ButtonBase().Key(fmt.Sprintf("%s-%d", keyPrefix, i)).Role(ui.RoleLink).Label(cr.Name).
 				Style(s.Shrink(1), s.MinWidth(0), s.Cursor(s.CursorPointer), s.TextColor(deckMuted),
 					s.Hover(s.TextColor(deckWhite), s.Underline(true)),
 					s.FocusVisible(s.Underline(true))).
 				OnClick(func() { onClick(cr) })
+			if displayText != cr.Name {
+				el.Tooltip(locales.TileOpenItem(cr.Name))
+			}
 			if !focusRing {
 				el.FocusRing(false)
 			}
@@ -214,7 +231,7 @@ func (a *App) playerArtistLinks(keyPrefix string, b artistByline, textStyle, con
 				register(el)
 			}
 			el.Children(func() {
-				ui.Text(cr.Name).Style(textStyle, s.Shrink(1), s.MinWidth(0))
+				ui.Text(displayText).Style(textStyle, s.Shrink(1), s.MinWidth(0))
 			})
 		}
 	})
@@ -235,13 +252,15 @@ func (a *App) artistText(read func() artistByline, color func() s.Color) ui.Elem
 				if i > 0 {
 					ui.Text(b.separator(i))
 				}
-				el := ui.Text(credit.Name)
+				displayText := b.creditText(i)
+				el := ui.Text(displayText)
 				if !ampapi.IsCatalogID(credit.ID) {
 					continue
 				}
-				label := locales.TileOpenItem(credit.Name)
+				targetName := cmp.Or(credit.Name, displayText)
+				label := locales.TileOpenItem(targetName)
 				el.Label(label).Tooltip(label).Style(s.TextColor(color)).OnClick(func() {
-					a.openArtistDirect(client.SearchHit{Type: "artist", ID: credit.ID, Name: credit.Name}, b.storefront)
+					a.openArtistDirect(client.SearchHit{Type: "artist", ID: credit.ID, Name: targetName}, b.storefront)
 				})
 			}
 		})
