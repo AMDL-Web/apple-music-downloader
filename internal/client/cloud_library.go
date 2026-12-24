@@ -174,12 +174,6 @@ func (c *Client) UploadCloudLibraryFileWith(ctx context.Context, accountID, file
 		return out, err
 	}
 	body := io.MultiReader(append(parts, bytes.NewReader(framing.Bytes()[offset:]))...)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/api/v1/cloud-library/uploads/file", nil), body)
-	if err != nil {
-		return out, err
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set("Accept", "application/json")
-	err = c.sendRequest(req, &out, http.StatusAccepted)
+	err := c.doRaw(ctx, http.MethodPost, "/api/v1/cloud-library/uploads/file", nil, mw.FormDataContentType(), body, &out, http.StatusAccepted)
 	return out, err
 }
