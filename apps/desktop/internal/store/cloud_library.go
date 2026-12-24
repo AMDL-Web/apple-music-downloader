@@ -132,7 +132,7 @@ func (s *Store) CloseCloudDialog() {
 // PrimeCloudActivity triggers the initial background activity fetch once per
 // connection after eligible cloud accounts appear.
 func (s *Store) PrimeCloudActivity() {
-	if s.CloudActivity.primed || s.client == nil || len(s.CloudAccounts()) == 0 {
+	if s == nil || s.CloudActivity.primed || s.client == nil || len(s.CloudAccounts()) == 0 {
 		return
 	}
 	s.CloudActivity.primed = true

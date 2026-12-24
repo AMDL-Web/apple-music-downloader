@@ -716,7 +716,7 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		if mask&store.DirtyCloudLibrary != 0 {
 			bumpSignal(a.sig.revCloud)
 		}
-		if mask&store.DirtyServer != 0 && !a.Demo && a.BrowserDemo == nil {
+		if mask&store.DirtyServer != 0 && a.Store != nil && !a.Demo && a.BrowserDemo == nil {
 			a.Store.PrimeCloudActivity()
 		}
 		if mask&store.DirtyDRM != 0 {
