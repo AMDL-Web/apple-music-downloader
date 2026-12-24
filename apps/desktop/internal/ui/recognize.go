@@ -30,17 +30,21 @@ const (
 
 var recognizeFileDrop = transfer.DropOptions{Formats: []transfer.Format{transfer.FileList}}
 
-// Progressive probe thresholds (in 16 kHz mono samples): 3.5s, 7s, 11s, 15s.
+// Progressive probe thresholds (in 16 kHz mono samples): 3.5s through 30s.
 var recognizeMicProbeSamples = []int{
 	int(3.5 * recognize.TargetSampleRate),
 	7 * recognize.TargetSampleRate,
 	11 * recognize.TargetSampleRate,
 	15 * recognize.TargetSampleRate,
+	19 * recognize.TargetSampleRate,
+	23 * recognize.TargetSampleRate,
+	27 * recognize.TargetSampleRate,
+	30 * recognize.TargetSampleRate,
 }
 
 const (
-	recognizeMaxMicSamples      = 16 * recognize.TargetSampleRate
-	recognizeMaxListenWall      = 16 * time.Second
+	recognizeMaxMicSamples      = 31 * recognize.TargetSampleRate
+	recognizeMaxListenWall      = 31 * time.Second
 	recognizeSilenceThreshold   = 0.025
 	recognizeSilenceNoticeAfter = 3 * time.Second
 	recognizeCollapsedEditions  = 3
@@ -181,9 +185,22 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 	}
 	a.stopMicRecognition()
 
-	// Avoid capturing AMDL's own local playback when listening to system audio.
-	if source == AudioCaptureSystem && a.Player != nil && a.Player.Playing() {
+	// Pause AMDL's own local playback while listening via microphone or system
+	// audio so it does not interfere with recognition, and resume when done.
+	var pausedTrackID string
+	if a.Player != nil && a.Player.playing.Peek() {
+		pausedTrackID = a.Player.current.Peek().ID
 		a.Player.Pause()
+	}
+	resumedPlayer := false
+	resumePausedPlayer := func() {
+		if resumedPlayer || pausedTrackID == "" {
+			return
+		}
+		resumedPlayer = true
+		if a.Player != nil && !a.Player.playing.Peek() && a.Player.current.Peek().ID == pausedTrackID {
+			a.Player.Resume()
+		}
 	}
 
 	s := a.Store
@@ -218,6 +235,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 			a.micStop = nil
 			fn()
 		}
+		resumePausedPlayer()
 	}
 
 	stopFn, err := a.StartAudioCapture(source, func(chunk []int16, level float32) {
@@ -289,6 +307,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 
 	if err != nil {
 		close(tickDone)
+		resumePausedPlayer()
 		s.FailRecognize(seq, err.Error())
 		a.SyncStore()
 		return
@@ -297,6 +316,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		if stopFn != nil {
 			stopFn()
 		}
+		resumePausedPlayer()
 		return
 	}
 
@@ -780,25 +800,29 @@ func (a *App) recognizeMatchView(r *store.RecognizeState, editionsExpanded *ui.S
 
 				ui.Row().Style(style.Padding(6, 0, 0, 0), style.Gap(8), style.Align(style.Center)).Children(func() {
 					if song != nil {
-						canPlay := a.Player != nil && a.canPlaySong(*song)
-						if canPlay {
-							button(buttonPrimary, locales.RecognizePlay(), icNote).OnClick(func() {
-								a.playSong(*song, "")
+						picked := *song
+						ui.DynamicOn(func() bool {
+							return a.Player != nil && a.canPlaySong(picked)
+						}, func(canPlay bool) {
+							if canPlay {
+								button(buttonPrimary, locales.RecognizePlay(), icNote).OnClick(func() {
+									a.playSong(picked, "")
+								})
+							}
+							dlStyle := buttonPlain
+							if !canPlay {
+								dlStyle = buttonPrimary
+							}
+							button(dlStyle, locales.ActionDownload(), icDown).OnClick(func() {
+								a.openOrDownload(picked)
+								a.Sync()
 							})
-						}
-						dlStyle := buttonPlain
-						if !canPlay {
-							dlStyle = buttonPrimary
-						}
-						button(dlStyle, locales.ActionDownload(), icDown).OnClick(func() {
-							a.openOrDownload(*song)
-							a.Sync()
+							if picked.AlbumID != "" {
+								button(buttonPlain, locales.RecognizeOpenAlbum(), nil).OnClick(func() {
+									a.openRecognizedAlbum(picked)
+								})
+							}
 						})
-						if song.AlbumID != "" {
-							button(buttonPlain, locales.RecognizeOpenAlbum(), nil).OnClick(func() {
-								a.openRecognizedAlbum(*song)
-							})
-						}
 					} else {
 						query := strings.TrimSpace(title + " " + artist)
 						button(buttonPrimary, locales.RecognizeSearchCatalog(), icSearch).OnClick(func() {

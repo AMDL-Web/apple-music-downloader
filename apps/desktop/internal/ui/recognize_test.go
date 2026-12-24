@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -225,6 +226,93 @@ func TestRecognizeMicReleasesOnScreenLeave(t *testing.T) {
 	tt.Frame()
 	if a.Store.Recognize.Listening || stopped.Load() != 1 {
 		t.Fatalf("expected capture stopped on navigation away: listening=%v stopped=%d", a.Store.Recognize.Listening, stopped.Load())
+	}
+	assertNoTesterDiagnostics(t, tt)
+}
+
+func TestRecognizeMicPausesAndResumesPlayer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"POST /api/v1/recognize": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.RecognizeResult{
+				Matched:    true,
+				Storefront: "jp",
+				Match: client.RecognizeMatch{
+					Matched: true, Title: "Idol", Artist: "YOASOBI",
+				},
+				Song: &client.SearchHit{ID: "1707581765", Type: "song", Name: "アイドル", ArtistName: "YOASOBI"},
+			})
+		},
+	})
+	p := NewPlayback()
+	p.Available.Set(true)
+	var cmds []string
+	p.Send = func(cmd string, _ float64) {
+		cmds = append(cmds, cmd)
+		switch cmd {
+		case "pause":
+			p.Update(listening.Status{ID: "9001", Playing: false})
+		case "resume":
+			p.Update(listening.Status{ID: "9001", Playing: true})
+		}
+	}
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "9001", Title: "Background Track"}}, listening.Start{})
+	p.Update(listening.Status{ID: "9001", Playing: true})
+
+	var pushChunk func([]int16, float32)
+	a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+		pushChunk = onChunk
+		return func() {}, nil
+	}
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Loaded && tt.HasText(locales.NavRecognize())
+	})
+	if err := tt.Click(locales.NavRecognize()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.RecognizeListen()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if len(cmds) != 1 || cmds[0] != "pause" || p.Playing() {
+		t.Fatalf("expected player paused when mic starts: cmds=%v playing=%v", cmds, p.Playing())
+	}
+
+	tone := make([]int16, 4*recognize.TargetSampleRate)
+	for i := range tone {
+		tone[i] = int16(18000 * math.Sin(2*math.Pi*440*float64(i)/float64(recognize.TargetSampleRate)))
+	}
+	pushChunk(tone, 0.7)
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Recognize.Result != nil && a.Store.Recognize.Result.Matched
+	})
+
+	if len(cmds) != 2 || cmds[1] != "resume" || !p.Playing() {
+		t.Fatalf("expected player resumed after mic recognition finishes: cmds=%v playing=%v", cmds, p.Playing())
+	}
+
+	// Starting mic when player is already paused must not resume it on stop.
+	p.Update(listening.Status{ID: "9001", Playing: false})
+	cmds = nil
+	if err := tt.Click(locales.RecognizeListenAgain()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.RecognizeStop()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(cmds) != 0 {
+		t.Fatalf("expected no pause/resume when player was already paused, got %v", cmds)
 	}
 	assertNoTesterDiagnostics(t, tt)
 }
