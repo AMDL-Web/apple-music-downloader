@@ -469,6 +469,17 @@ func defaultProbeRemoteWrapper(ctx context.Context, cfg config.WrapperConfig) Ne
 			parts = append(parts, "classic")
 		}
 	}
+	if lim := st.Limits; lim != nil {
+		if lim.MaxConcurrency > 0 {
+			parts = append(parts, fmt.Sprintf("%d concurrent", lim.MaxConcurrency))
+		}
+		if lim.MaxRequestsPerSecond > 0 {
+			parts = append(parts, fmt.Sprintf("%g req/s", lim.MaxRequestsPerSecond))
+		}
+		if lim.Tier != "" {
+			parts = append(parts, lim.Tier)
+		}
+	}
 	if !st.Ready {
 		parts = append(parts, "not ready")
 	}

@@ -642,26 +642,27 @@ func writePNG(t *testing.T, path string, img image.Image) {
 // actions is the app's platform side, doing nothing.
 type actions struct{}
 
-func (actions) ApplySettings(mode.Settings)            {}
-func (actions) TestServer(string, func([]mode.Check))  {}
-func (actions) TestWrapper(string, func([]mode.Check)) {}
-func (actions) Reveal(string)                          {}
-func (actions) CopyText(string)                        {}
-func (actions) ClipboardText() string                  { return "" }
-func (actions) ChooseFolder(string, func(string))      {}
-func (actions) ExportDiagnostics(func(string, string)) {}
-func (actions) ShowWindow()                            {}
-func (actions) FitPanel(float32)                       {}
-func (actions) Starting() bool                         { return false }
-func (actions) StartErr() string                       { return "" }
-func (actions) Shared() string                         { return "" }
-func (actions) Reconnect()                             {}
-func (actions) ChooseFile(string, func(string))        {}
-func (actions) OpenURL(string)                         {}
-func (actions) ChosenLocale() string                   { return "" }
-func (actions) SetLocale(string)                       {}
-func (actions) ClearLegacyWrapper(func(string))        {}
-func (actions) SkipLegacyWrapper()                     {}
+func (actions) ApplySettings(mode.Settings)                                         {}
+func (actions) TestServer(string, func([]mode.Check))                               {}
+func (actions) TestWrapper(string, func([]mode.Check))                              {}
+func (actions) Reveal(string)                                                       {}
+func (actions) CopyText(string)                                                     {}
+func (actions) ClipboardText() string                                               { return "" }
+func (actions) ChooseFolder(string, func(string))                                   {}
+func (actions) ExportDiagnostics(func(string, string))                              {}
+func (actions) ShowWindow()                                                         {}
+func (actions) FitPanel(float32)                                                    {}
+func (actions) Starting() bool                                                      { return false }
+func (actions) StartErr() string                                                    { return "" }
+func (actions) Shared() string                                                      { return "" }
+func (actions) Reconnect()                                                          {}
+func (actions) ChooseFile(string, func(string))                                     {}
+func (actions) OpenURL(string)                                                      {}
+func (actions) ChosenLocale() string                                                { return "" }
+func (actions) SetLocale(string)                                                    {}
+func (actions) ClearLegacyWrapper(func(string))                                     {}
+func (actions) RedeemWrapperTicket(string, string, func(appui.WrapperRedeemResult)) {}
+func (actions) SkipLegacyWrapper()                                                  {}
 
 func (actions) ExportRuleJSON(string, string, func(bool, error))                   {}
 func (actions) ExportPortableConfig(func(string, string))                          {}

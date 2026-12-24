@@ -58,7 +58,7 @@ export const groupDomId = (id) => `settings-group-${id}`;
  * errors, warnings, setValue, revert, showKeys. `after` maps a key to a
  * line under its row.
  */
-function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = false, classicSupported = !noLocalAccount, mvSupported = !noLocalAccount }) {
+function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = false, classicSupported = !noLocalAccount, mvSupported = !noLocalAccount, remoteLimits = null }) {
   if (fields.length === 0) return null;
   return html`<div class=${`field-list ${layout}`}>
     ${fields.map((f) => {
@@ -68,8 +68,14 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
         (f.key === 'download.lossless_format' || f.key === 'download.embed_cover_format') &&
         Boolean(form.warnings[f.key]) &&
         typeof form.dismissFlacPngWarning === 'function';
+      const serverManagedRPS =
+        f.key === 'wrapper.max_requests_per_second' && remoteLimits && Number(remoteLimits.max_requests_per_second) > 0
+          ? Number(remoteLimits.max_requests_per_second)
+          : 0;
       let field = f;
-      if (f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus) {
+      if (serverManagedRPS > 0) {
+        field = { ...f, help: 'Limited by the remote backend.' };
+      } else if (f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus) {
         field = { ...f, help: mediaCDNHelp(form.mediaCDNStatus) };
       } else if (noLocalAccount && f.key === 'download.radio_duration_seconds') {
         field = { ...f, help: LOCAL_ACCOUNT_REQUIRED };
@@ -81,20 +87,21 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
           ),
         };
       }
+      const value = serverManagedRPS > 0 ? serverManagedRPS : form.valueOf(f.key);
       return html`<${SettingsField}
         key=${f.key}
         field=${field}
-        value=${form.valueOf(f.key)}
+        value=${value}
         probeToken=${f.probeTarget === 'remote_wrapper' ? form.valueOf('wrapper.token') : undefined}
         losslessFormat=${f.type === 'template' ? form.valueOf('download.lossless_format') : undefined}
-        changed=${form.dirtyKeys.includes(f.key)}
+        changed=${serverManagedRPS > 0 ? false : form.dirtyKeys.includes(f.key)}
         error=${form.errors[f.key]}
         warning=${form.warnings[f.key]}
         warningAction=${warnAct ? { label: warnAct.label, onClick: () => form.setValue(warnAct.key, warnAct.value) } : null}
         onDismissWarning=${canDismissWarn ? form.dismissFlacPngWarning : null}
         showKeys=${form.showKeys}
         lockedBy=${lockedBy}
-        disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount, classicSupported, mvSupported }) || Boolean(lockedBy)}
+        disabled=${serverManagedRPS > 0 || fieldDisabled(f.key, form.valueOf, { noLocalAccount, classicSupported, mvSupported }) || Boolean(lockedBy)}
         after=${after[f.key]}
         onChange=${(v) => form.setValue(f.key, v)}
         onRevert=${() => form.revert(f.key)}
@@ -368,6 +375,8 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
   const classicSupported = supportsClassic(st);
   const mvSupported = supportsMusicVideo(st);
   const drmPoolSupported = supportsDRMPool(st);
+  const remoteStatus = st.wrapper && st.wrapper.data && st.wrapper.data.remote;
+  const remoteLimits = remoteStatus && remoteStatus.active && remoteStatus.ready && remoteStatus.limits ? remoteStatus.limits : null;
   let told = false;
   const fieldRows = (list, after, layout) => {
     if (failed) {
@@ -384,6 +393,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
       noLocalAccount=${missingLocal}
       classicSupported=${classicSupported}
       mvSupported=${mvSupported}
+      remoteLimits=${remoteLimits}
     />`;
   };
 

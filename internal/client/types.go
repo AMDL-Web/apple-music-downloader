@@ -175,6 +175,17 @@ type RemoteCapabilities struct {
 	Classic         bool     `json:"classic,omitempty"`
 }
 
+// RemoteLimits describes server-declared concurrency and rate ceilings
+// advertised by a remote decryption backend's /status endpoint.
+type RemoteLimits struct {
+	MaxConcurrency        int     `json:"max_concurrency,omitempty"`
+	MaxRequestsPerSecond  float64 `json:"max_requests_per_second,omitempty"`
+	MaxRequestsPerMinute  int     `json:"max_requests_per_minute,omitempty"`
+	EdgeRequestsPerSecond float64 `json:"edge_requests_per_second,omitempty"`
+	Tier                  string  `json:"tier,omitempty"`
+	EffectiveRPS          float64 `json:"effective_requests_per_second,omitempty"`
+}
+
 // RemoteWrapperStatus describes the optional remote decryption backend
 // (SyngUp/wrapper lite, multi-region Hiro Manager relay, or native-lite).
 type RemoteWrapperStatus struct {
@@ -187,6 +198,7 @@ type RemoteWrapperStatus struct {
 	Degraded     int                 `json:"degraded,omitempty"`
 	CompactKey   bool                `json:"compact_key,omitempty"`
 	Capabilities *RemoteCapabilities `json:"capabilities,omitempty"`
+	Limits       *RemoteLimits       `json:"limits,omitempty"`
 	Error        string              `json:"error,omitempty"`
 }
 

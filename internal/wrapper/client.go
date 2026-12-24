@@ -128,6 +128,18 @@ type RemoteCapabilities struct {
 	Classic         bool     `json:"classic,omitempty"`
 }
 
+// RemoteLimits mirrors the server-declared concurrency and rate ceilings
+// returned by GET /status (data.limits), plus the effective active RPS after
+// clamping local wrapper.max_requests_per_second against the server ceiling.
+type RemoteLimits struct {
+	MaxConcurrency        int     `json:"max_concurrency,omitempty"`
+	MaxRequestsPerSecond  float64 `json:"max_requests_per_second,omitempty"`
+	MaxRequestsPerMinute  int     `json:"max_requests_per_minute,omitempty"`
+	EdgeRequestsPerSecond float64 `json:"edge_requests_per_second,omitempty"`
+	Tier                  string  `json:"tier,omitempty"`
+	EffectiveRPS          float64 `json:"effective_requests_per_second,omitempty"`
+}
+
 // RemoteStatus summarizes the configured remote decryption backend.
 type RemoteStatus struct {
 	Configured   bool                `json:"configured"`
@@ -139,6 +151,7 @@ type RemoteStatus struct {
 	Degraded     int                 `json:"degraded,omitempty"`
 	CompactKey   bool                `json:"compact_key,omitempty"`
 	Capabilities *RemoteCapabilities `json:"capabilities,omitempty"`
+	Limits       *RemoteLimits       `json:"limits,omitempty"`
 	Error        string              `json:"error,omitempty"`
 }
 
@@ -610,8 +623,13 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 		c.remoteCfg.MaxRequestsPerSecond != norm.MaxRequestsPerSecond {
 		c.remoteCfg = norm
 		rc := c.remote
+		serverManagedRPS := c.remoteHasStatus && c.remoteLastStatus.Limits != nil && c.remoteLastStatus.Limits.MaxRequestsPerSecond > 0
 		c.remoteMu.Unlock()
-		rc.SetRateLimit(float64(norm.MaxRequestsPerSecond))
+		if serverManagedRPS {
+			rc.SetRateLimit(0)
+		} else {
+			rc.SetRateLimit(float64(norm.MaxRequestsPerSecond))
+		}
 		return nil
 	}
 	c.remoteMu.Unlock()
@@ -674,9 +692,10 @@ func ProbeRemote(ctx context.Context, cfg config.WrapperConfig) (RemoteStatus, e
 		return RemoteStatus{}, errors.New("wrapper address is required")
 	}
 	rc, err := amwrapper.NewClient(amwrapper.Config{
-		Address: norm.Address,
-		Token:   norm.Token,
-		Timeout: norm.Timeout(),
+		Address:   norm.Address,
+		Token:     norm.Token,
+		Timeout:   norm.Timeout(),
+		RateLimit: float64(norm.MaxRequestsPerSecond),
 	})
 	if err != nil {
 		return RemoteStatus{}, err
@@ -695,6 +714,9 @@ func ProbeRemote(ctx context.Context, cfg config.WrapperConfig) (RemoteStatus, e
 			Error:      mapped.Error(),
 		}, mapped
 	}
+	if st.Limits != nil && st.Limits.MaxRequestsPerSecond > 0 {
+		rc.SetRateLimit(0)
+	}
 	return RemoteStatus{
 		Configured:   true,
 		Active:       true,
@@ -705,7 +727,22 @@ func ProbeRemote(ctx context.Context, cfg config.WrapperConfig) (RemoteStatus, e
 		Degraded:     st.Degraded,
 		CompactKey:   rc.SupportsCompactKey(),
 		Capabilities: toRemoteCapabilities(st.Capabilities),
+		Limits:       toRemoteLimits(st.Limits, rc.RateLimit()),
 	}, nil
+}
+
+func toRemoteLimits(lim *amwrapper.Limits, effectiveRPS float64) *RemoteLimits {
+	if lim == nil {
+		return nil
+	}
+	return &RemoteLimits{
+		MaxConcurrency:        lim.MaxConcurrency,
+		MaxRequestsPerSecond:  lim.MaxRequestsPerSecond,
+		MaxRequestsPerMinute:  lim.MaxRequestsPerMinute,
+		EdgeRequestsPerSecond: lim.EdgeRequestsPerSecond,
+		Tier:                  lim.Tier,
+		EffectiveRPS:          effectiveRPS,
+	}
 }
 
 func toRemoteCapabilities(caps *amwrapper.Capabilities) *RemoteCapabilities {
@@ -1338,6 +1375,9 @@ func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 		}
 		return c.routeStorefrontRemoteWithProbe(ctx, sel)
 	}
+	if !c.HasReadyLocalAccount("") {
+		c.ensureRemoteStatus(ctx)
+	}
 	return c.routeStorefrontRemote("")
 }
 
@@ -1529,6 +1569,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 				Degraded:     rst.Degraded,
 				CompactKey:   rc.SupportsCompactKey(),
 				Capabilities: toRemoteCapabilities(rst.Capabilities),
+				Limits:       toRemoteLimits(rst.Limits, rc.RateLimit()),
 			}
 			if rst.Ready && len(rst.Regions) > 0 {
 				out.Regions = mergeRegions(out.Regions, rst.Regions)
@@ -1565,6 +1606,9 @@ func cloneWrapperStatus(st amwrapper.Status) amwrapper.Status {
 	if st.Capabilities != nil {
 		c := st.Capabilities.Clone()
 		out.Capabilities = &c
+	}
+	if st.Limits != nil {
+		out.Limits = st.Limits.Clone()
 	}
 	if st.Instances != nil {
 		out.Instances = append([]amwrapper.Instance(nil), st.Instances...)
@@ -1645,7 +1689,18 @@ func (c *Client) recordRemoteStatus(seq uint64, rc *amwrapper.Client, st amwrapp
 	}
 	nextCaps := c.effectiveRemoteCapsLocked()
 	changed := prevReady != c.remoteReady || !slices.Equal(prevRegions, c.remoteRegions) || !capabilitiesEqual(prevCaps, nextCaps)
+	localRPS := float64(c.remoteCfg.MaxRequestsPerSecond)
+	serverManagedRPS := err == nil && st.Ready && st.Limits != nil && st.Limits.MaxRequestsPerSecond > 0
 	c.remoteMu.Unlock()
+	// When the remote wrapper explicitly advertises a rate limit, let it
+	// govern the client limiter directly (matching the locked Settings input)
+	// instead of silently throttling below it with AMDL's legacy default (5);
+	// restore the local rate limit whenever the server omits maxRequestsPerSecond.
+	if serverManagedRPS {
+		rc.SetRateLimit(0)
+	} else if err == nil || isRemoteStatusUnsupported(err) {
+		rc.SetRateLimit(localRPS)
+	}
 	if changed {
 		c.playbackChanged()
 	}

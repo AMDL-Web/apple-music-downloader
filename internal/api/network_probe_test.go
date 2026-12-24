@@ -329,6 +329,11 @@ func TestDefaultProbeRemoteWrapperSurfacesCapabilitiesAndWording(t *testing.T) {
 					"mvFairPlayKey":   true,
 					"classic":         true,
 				},
+				"limits": map[string]any{
+					"maxConcurrency":       8,
+					"maxRequestsPerSecond": 10,
+					"tier":                 "user",
+				},
 			},
 		})
 	}))
@@ -338,7 +343,7 @@ func TestDefaultProbeRemoteWrapperSurfacesCapabilitiesAndWording(t *testing.T) {
 	if !res.Succeeded {
 		t.Fatalf("full probe = %+v, want Succeeded=true", res)
 	}
-	for _, want := range []string{"aes128cbc", "webPlayback", "mvFairPlay", "license(wv,pr)", "classic"} {
+	for _, want := range []string{"aes128cbc", "webPlayback", "mvFairPlay", "license(wv,pr)", "classic", "8 concurrent", "10 req/s", "user"} {
 		if !strings.Contains(res.Detail, want) {
 			t.Fatalf("probe detail %q missing %q", res.Detail, want)
 		}

@@ -132,20 +132,21 @@ type appSignals struct {
 
 	// Non-store domain revisions: Setup, Updater, and scoped per-feature UI
 	// form/drag revisions (each read only by its own feature subtree).
-	revSetup        *ui.Signal[uint64]
-	revUpdater      *ui.Signal[uint64]
-	revSettingsForm *ui.Signal[uint64]
-	revOrderDrag    *ui.Signal[uint64]
-	revDRMDrag      *ui.Signal[uint64]
-	revQueueDrag    *ui.Signal[uint64]
-	revHookForm     *ui.Signal[uint64]
-	revRuleForm     *ui.Signal[uint64]
-	revTune         *ui.Signal[uint64]
-	revSearchUI     *ui.Signal[uint64]
-	revLibraryUI    *ui.Signal[uint64]
-	revThemeDraft   *ui.Signal[uint64]
-	revWallpaper    *ui.Signal[uint64]
-	revHeroShadow   *ui.Signal[uint64]
+	revSetup          *ui.Signal[uint64]
+	revUpdater        *ui.Signal[uint64]
+	revSettingsForm   *ui.Signal[uint64]
+	revOrderDrag      *ui.Signal[uint64]
+	revDRMDrag        *ui.Signal[uint64]
+	revQueueDrag      *ui.Signal[uint64]
+	revHookForm       *ui.Signal[uint64]
+	revRuleForm       *ui.Signal[uint64]
+	revTune           *ui.Signal[uint64]
+	revSearchUI       *ui.Signal[uint64]
+	revLibraryUI      *ui.Signal[uint64]
+	revThemeDraft     *ui.Signal[uint64]
+	revWallpaper      *ui.Signal[uint64]
+	revHeroShadow     *ui.Signal[uint64]
+	revWrapperConnect *ui.Signal[uint64]
 
 	// Per-key Config value signals created via ui.NewSignalFunc with
 	// slice/map-safe deep equality (never panicking on []any values).
@@ -216,15 +217,16 @@ type appSignals struct {
 	mobileSettingsSection *ui.Signal[string]
 	albumMobilePane       *ui.Signal[int]
 
-	deleteOpen        *ui.Signal[bool]
-	removeOpen        *ui.Signal[bool]
-	clearOpen         *ui.Signal[bool]
-	artistConfirmOpen *ui.Signal[bool]
-	downloadOpen      *ui.Signal[bool]
-	hookOpen          *ui.Signal[bool]
-	ruleOpen          *ui.Signal[bool]
-	tuneOpen          *ui.Signal[bool]
-	updateNotesOpen   *ui.Signal[bool]
+	deleteOpen         *ui.Signal[bool]
+	removeOpen         *ui.Signal[bool]
+	clearOpen          *ui.Signal[bool]
+	artistConfirmOpen  *ui.Signal[bool]
+	downloadOpen       *ui.Signal[bool]
+	hookOpen           *ui.Signal[bool]
+	ruleOpen           *ui.Signal[bool]
+	tuneOpen           *ui.Signal[bool]
+	updateNotesOpen    *ui.Signal[bool]
+	wrapperConnectOpen *ui.Signal[bool]
 
 	fieldTxt      *ui.Signal[string]
 	searchSel     *ui.Signal[string]
@@ -285,6 +287,7 @@ func (a *App) ensureSignals() {
 	a.sig.revThemeDraft = ui.NewSignal(uint64(1))
 	a.sig.revWallpaper = ui.NewSignal(uint64(1))
 	a.sig.revHeroShadow = ui.NewSignal(uint64(1))
+	a.sig.revWrapperConnect = ui.NewSignal(uint64(1))
 	a.sig.configSigs = map[string]*ui.Signal[any]{}
 	a.sig.appRuntime = ui.NewSignal(a.snapshotAppRuntime())
 	a.sig.copiedURL = ui.NewSignal(a.copiedURL)
@@ -333,6 +336,7 @@ func (a *App) ensureSignals() {
 	a.sig.ruleOpen = ui.NewSignal(a.ruleAsk != nil && a.ruleAsk.open)
 	a.sig.tuneOpen = ui.NewSignal(a.tune.open)
 	a.sig.updateNotesOpen = ui.NewSignal(a.updateNotesOpen)
+	a.sig.wrapperConnectOpen = ui.NewSignal(a.wrapperConnect != nil && a.wrapperConnect.open)
 
 	txt := a.fieldTxt
 	if a.Store != nil && txt == "" {
@@ -512,6 +516,7 @@ func (a *App) Sync() {
 		bumpSignal(a.sig.revTune)
 		bumpSignal(a.sig.revSearchUI)
 		bumpSignal(a.sig.revLibraryUI)
+		bumpSignal(a.sig.revWrapperConnect)
 	})
 }
 
@@ -613,6 +618,7 @@ func (a *App) syncAppFields() {
 	a.sig.ruleOpen.Set(a.ruleAsk != nil && a.ruleAsk.open)
 	a.sig.tuneOpen.Set(a.tune.open)
 	a.sig.updateNotesOpen.Set(a.updateNotesOpen)
+	a.sig.wrapperConnectOpen.Set(a.wrapperConnect != nil && a.wrapperConnect.open)
 	a.sig.appRuntime.Set(a.snapshotAppRuntime())
 	a.sig.copiedURL.Set(a.copiedURL)
 	a.sig.dropping.Set(a.dropping)

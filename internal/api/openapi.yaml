@@ -5882,6 +5882,21 @@ components:
           type: boolean
         classic:
           type: boolean
+    RemoteLimits:
+      type: object
+      properties:
+        max_concurrency:
+          type: integer
+        max_requests_per_second:
+          type: number
+        max_requests_per_minute:
+          type: integer
+        edge_requests_per_second:
+          type: number
+        tier:
+          type: string
+        effective_requests_per_second:
+          type: number
     RemoteWrapperStatus:
       type: object
       required: [configured, active, ready, regions]
@@ -5906,6 +5921,8 @@ components:
           type: boolean
         capabilities:
           $ref: '#/components/schemas/RemoteCapabilities'
+        limits:
+          $ref: '#/components/schemas/RemoteLimits'
         error:
           type: string
     ManagedWrapper:
