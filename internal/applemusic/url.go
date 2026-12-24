@@ -78,6 +78,12 @@ func IsLibraryAlbumID(id string) bool {
 	return ampapi.IsLibraryAlbumID(id)
 }
 
+// IsLibraryPlaylistID reports whether id is a personal Apple Music library
+// playlist identifier ("p.<...>").
+func IsLibraryPlaylistID(id string) bool {
+	return ampapi.IsLibraryPlaylistID(id)
+}
+
 // IsPlayableSongID reports whether id is a catalog song ID or a library song ID.
 func IsPlayableSongID(id string) bool {
 	return ampapi.IsCatalogID(id) || ampapi.IsLibrarySongID(id)

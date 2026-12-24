@@ -1329,12 +1329,6 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 	})
 }
 
-// appleLibraryOnly reports whether it is a playlist with no catalog link,
-// whose tracks are added one by one.
-func appleLibraryOnly(kind string, it domain.AppleLibraryItem) bool {
-	return kind == "playlists" && it.CatalogID == ""
-}
-
 func (a *App) appleItemReader(id string) func() domain.AppleLibraryItem {
 	index := appleItemIndex(a.Store.Library.Apple.Items, id)
 	if index < 0 {
@@ -1479,6 +1473,9 @@ func appleItemTargetID(kind string, it domain.AppleLibraryItem) string {
 	if kind == "albums" && ampapi.IsLibraryAlbumID(it.ID) && it.TrackCount > 0 {
 		return it.ID
 	}
+	if kind == "playlists" && ampapi.IsLibraryPlaylistID(it.ID) {
+		return it.ID
+	}
 	return ""
 }
 
@@ -1510,9 +1507,8 @@ func (a *App) appleLibraryAccount() string {
 }
 
 // openApplePlaylist opens a playlist of the Apple library on its page, its
-// songs read from the library copy: a playlist the catalog has downloads
-// whole through its catalog link as its hit's, one only the library has
-// (appleLibraryOnly) song by song.
+// songs read from the library copy: both catalog-paired (pl.*) and library-only
+// (p.*) playlists download whole through their hit link.
 func (a *App) openApplePlaylist(it domain.AppleLibraryItem) {
 	a.openAlbumFrom(a.applePage("playlists", it))
 }
@@ -1628,7 +1624,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 		switch {
 		case targetID != "" && l.Kept[targetID]:
 			return appleControlKey{mode: "kept", name: it.Name, catalogID: targetID}
-		case appleLibraryOnly(kind, it), it.URL == "":
+		case it.URL == "":
 			return appleControlKey{mode: "none"}
 		}
 		st, sent := l.Added[it.URL]

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"amdl/internal/applemusic"
@@ -30,12 +29,11 @@ var ErrJobUnreadable = errors.New("this download's stored settings cannot be rea
 
 // SubmitBatch validates and adds each url independently. An
 // album, an album-track link, a song an album record already lists and a
-// catalog playlist (pl.) become records, and the add queues the record's run
-// in the same step when it needs one; any other song without its album, an
-// artist and a library playlist's songs become pending adds the resolver
-// reads; a station, and a library playlist the Apple library cache does not
-// hold, is a one-off run as before. Two URLs of one request that name the
-// same thing are refused as duplicate_in_request.
+// playlist (catalog pl. or library p.) become records, and the add queues the
+// record's run in the same step when it needs one; any other song without its
+// album and an artist become pending adds the resolver reads; a station is a
+// one-off run as before. Two URLs of one request that name the same thing are
+// refused as duplicate_in_request.
 //
 // An accepted result carries the record's new run, so a caller can wait for
 // it; a record whose run is already active answers duplicate_active with that
@@ -161,13 +159,10 @@ func (m *Manager) submitOne(ctx context.Context, url, key string, valid Validati
 	case "artist":
 		return m.pendingResult(ctx, url, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: valid.ID, Source: domain.SourceManual, Include: opts.ArtistInclude, Overrides: overrides, Storefront: pin, AddedAt: now})
 	case string(domain.ResourcePlaylist):
-		if strings.HasPrefix(valid.ID, "pl.") {
+		if pid := applemusic.ParsePlaylistID(valid.ID); pid.IsCatalog() || pid.IsLibrary() {
 			return addResult(url, domain.ResourcePlaylist, valid.ID)(m.addPlaylist(ctx, db.PlaylistAdd{
 				ID: valid.ID, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
 			}))
-		}
-		if result, ok := m.addLibraryPlaylist(ctx, url, valid.ID, overrides, now); ok {
-			return result
 		}
 	case string(domain.ResourceMusicVideo):
 		return addResult(url, domain.ResourceMusicVideo, valid.ID)(m.addMusicVideo(ctx, db.MusicVideoAdd{
@@ -249,53 +244,6 @@ func (m *Manager) addMusicVideo(ctx context.Context, add db.MusicVideoAdd) (AddO
 		return "", domain.Job{}, err
 	}
 	return m.afterAddLocked(ctx, domain.ResourceMusicVideo, add.ID, domain.TriggerManual, add.Now)
-}
-
-// addLibraryPlaylist adds the songs of a playlist without a catalog id one
-// by one, from the Apple library cache: it has no record of
-// its own. The songs are read in the storefront of the account whose library
-// holds it. A song without a catalog id is skipped. It reports false when the
-// cache does not hold the playlist; the caller downloads it as a one-off run
-// then. TODO(P3): report the skipped songs.
-func (m *Manager) addLibraryPlaylist(ctx context.Context, url, playlistID string, overrides *config.DownloadOverrides, now time.Time) (domain.SubmitResult, bool) {
-	owner, found, err := m.store.AppleLibraryPlaylistOwner(ctx, playlistID)
-	if err != nil {
-		return storeFailure(url, "read the library playlist", err), true
-	}
-	if !found {
-		return domain.SubmitResult{}, false
-	}
-	tracks, _, found, err := m.store.AppleLibraryPlaylistTracks(ctx, owner, playlistID)
-	if err != nil {
-		return storeFailure(url, "read the library playlist", err), true
-	}
-	if !found {
-		return domain.SubmitResult{}, false
-	}
-	pin := ""
-	if a, err := m.store.GetAccount(ctx, owner); err == nil {
-		pin = m.pinFor(a.Region)
-	}
-	skipped := 0
-	adds := make([]domain.PendingAdd, 0, len(tracks))
-	for _, track := range tracks {
-		songID := track.CatalogID
-		if songID == "" && track.Uploaded && applemusic.IsLibrarySongID(track.SongID) {
-			songID = track.SongID
-		}
-		if songID == "" {
-			skipped++
-			continue
-		}
-		adds = append(adds, domain.PendingAdd{Kind: domain.PendingSong, CatalogID: songID, Source: domain.SourceManual, Overrides: overrides, Storefront: pin, AddedAt: now})
-	}
-	if err := m.AddPendingBatch(ctx, adds); err != nil {
-		return storeFailure(url, "add pending", err), true
-	}
-	if skipped > 0 {
-		logging.FromContext(ctx, m.logger).Info("library playlist songs without a catalog id skipped", "playlist_id", playlistID, "skipped", skipped)
-	}
-	return domain.SubmitResult{URL: url, Status: domain.SubmitPending}, true
 }
 
 // Keep duplicate_active ahead of queue_full, including later batch entries.

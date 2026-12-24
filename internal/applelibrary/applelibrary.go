@@ -38,8 +38,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -514,6 +517,13 @@ func (e *Engine) List(ctx context.Context, q Query) (Page, error) {
 			return Page{}, err
 		}
 	}
+	if q.Kind == string(applemusic.LibraryPlaylists) && len(items) > 0 {
+		if sf := e.cachedStorefront(ctx); sf != "" {
+			for i := range items {
+				fillLibraryPlaylistURL(&items[i], sf)
+			}
+		}
+	}
 	return Page{Kind: q.Kind, Items: items, Total: total, Offset: q.Offset, SyncedAt: state.FullAt}, nil
 }
 
@@ -521,9 +531,16 @@ func (e *Engine) List(ctx context.Context, q Query) (Page, error) {
 // read transaction. When zero rows are yielded and the kind has never
 // completed a full sync, it checks whether the library is unavailable.
 func (e *Engine) Scan(ctx context.Context, kind string, fn func(domain.AppleLibraryItem) error) error {
+	var sf string
+	if kind == string(applemusic.LibraryPlaylists) {
+		sf = e.cachedStorefront(ctx)
+	}
 	var count int
 	err := e.store.ScanAppleLibrary(ctx, e.account, kind, func(it domain.AppleLibraryItem) error {
 		count++
+		if sf != "" {
+			fillLibraryPlaylistURL(&it, sf)
+		}
 		return fn(it)
 	})
 	if err != nil {
@@ -533,6 +550,23 @@ func (e *Engine) Scan(ctx context.Context, kind string, fn func(domain.AppleLibr
 		return e.unavailableWhenEmpty(ctx)
 	}
 	return nil
+}
+
+func (e *Engine) cachedStorefront(ctx context.Context) string {
+	if e.account != "" {
+		if a, err := e.store.GetAccount(ctx, e.account); err == nil {
+			if sf := strings.ToLower(strings.TrimSpace(a.Region)); applemusic.ValidStorefront(sf) {
+				return sf
+			}
+		}
+	}
+	return ""
+}
+
+func fillLibraryPlaylistURL(it *domain.AppleLibraryItem, storefront string) {
+	if it.CatalogID == "" && it.URL == "" && applemusic.IsLibraryPlaylistID(it.ID) && storefront != "" {
+		it.URL = fmt.Sprintf("https://music.apple.com/%s/playlist/%s", storefront, url.PathEscape(it.ID))
+	}
 }
 
 func (e *Engine) unavailableWhenEmpty(ctx context.Context) error {

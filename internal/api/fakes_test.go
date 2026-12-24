@@ -160,6 +160,16 @@ func (f *fakeCatalog) Album(_ context.Context, storefront, id string) (applemusi
 	return *f.album, nil
 }
 
+func (f *fakeCatalog) LibraryPlaylist(_ context.Context, token, id string) (applemusic.Collection, error) {
+	f.mu.Lock()
+	f.token = token
+	f.mu.Unlock()
+	if err := f.record("library-playlist", "", id); err != nil || f.playlist == nil {
+		return applemusic.Collection{}, f.missing(err, "library-playlist")
+	}
+	return *f.playlist, nil
+}
+
 func (f *fakeCatalog) Playlist(_ context.Context, storefront, id, mediaUserToken string) (applemusic.Collection, error) {
 	f.token = mediaUserToken
 	if err := f.record("playlist", storefront, id); err != nil || f.playlist == nil {

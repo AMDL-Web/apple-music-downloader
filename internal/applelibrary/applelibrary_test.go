@@ -173,8 +173,8 @@ func TestFullSyncFillsEveryKind(t *testing.T) {
 	kinds := map[string]string{}
 	for _, p := range list(t, e, "playlists", "added", true).Items {
 		kinds[p.ID] = p.PlaylistKind
-		if p.ID == "p.fav" && p.URL != "" {
-			t.Errorf("favorites without a catalog id got url %q", p.URL)
+		if p.ID == "p.fav" && p.URL != "https://music.apple.com/cn/playlist/p.fav" {
+			t.Errorf("favorites without a catalog id got url %q, want library playlist URL", p.URL)
 		}
 	}
 	if kinds["p.fav"] != "favorites" || kinds["p.own"] != "own" || kinds["p.ed"] != "editorial" {

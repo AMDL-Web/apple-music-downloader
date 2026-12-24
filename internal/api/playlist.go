@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"regexp"
+	"strings"
 
+	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
 	"amdl/internal/domain"
 )
@@ -13,13 +15,19 @@ import (
 // digits and dashes, "pl.u-" for one a person shared.
 var playlistIDPattern = regexp.MustCompile(`^pl\.[A-Za-z0-9._-]{1,200}$`)
 
+type libraryPlaylistReader interface {
+	LibraryPlaylist(ctx context.Context, mediaUserToken, libraryPlaylistID string) (applemusic.Collection, error)
+}
+
 // getPlaylist answers GET /playlists/{playlist_id}: the playlist's metadata
 // and its song list, the songs a playlist download takes, in its order, in
-// the AlbumResponse shape (PlaylistResponse).
+// the AlbumResponse shape (PlaylistResponse). Accepts both catalog (pl.*) and
+// personal library (p.*) playlist IDs.
 func (s *Server) getPlaylist(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("playlist_id")
-	if !playlistIDPattern.MatchString(id) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "playlist_id must be an Apple Music catalog playlist id (pl.…)")
+	id := strings.TrimSpace(r.PathValue("playlist_id"))
+	isLibrary := applemusic.IsLibraryPlaylistID(id) && len(id) <= 64
+	if !playlistIDPattern.MatchString(id) && !isLibrary {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "playlist_id must be an Apple Music catalog (pl.…) or library (p.…) playlist id")
 		return
 	}
 	storefront, err := s.browseStorefront(r.URL.Query())
@@ -29,16 +37,66 @@ func (s *Server) getPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 	defer cancel()
-	playlist, err := s.catalog.Playlist(ctx, storefront, id, s.tokens.PlaylistCoverToken(ctx, storefront, id))
-	if err != nil {
-		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "playlist failed", "playlist_id", id, "storefront", storefront)
-		return
+	var playlist applemusic.Collection
+	if isLibrary {
+		reader, ok := s.catalog.(libraryPlaylistReader)
+		if !ok || s.tokens == nil {
+			writeError(w, http.StatusServiceUnavailable, CodeFeatureUnavailable, "library playlist reads are not available on this server")
+			return
+		}
+		account := strings.TrimSpace(r.URL.Query().Get("account"))
+		if account == "" && s.store != nil {
+			if owner, found, oerr := s.store.AppleLibraryItemOwner(r.Context(), "playlists", id); oerr == nil && found {
+				account = owner
+			}
+		}
+		if account == "" {
+			account = s.tokens.AccountFor(storefront)
+		}
+		if account == "" {
+			account = s.tokens.DefaultAccount()
+		}
+		pass := s.tokens.BeginPass(ctx, account)
+		if pass == nil {
+			writeAppleLibraryError(w, applelibrary.UnavailableError{Reason: applelibrary.ReasonNoToken}, "read apple library playlist")
+			return
+		}
+		callCtx, release := pass.Bind(ctx)
+		playlist, err = reader.LibraryPlaylist(callCtx, pass.Initial(), id)
+		if err != nil && applemusic.IsUserTokenRejected(err) && pass.Reject() {
+			if refreshed, rerr := pass.Refresh(callCtx, pass.Initial()); rerr == nil && refreshed != "" && refreshed != pass.Initial() {
+				playlist, err = reader.LibraryPlaylist(callCtx, refreshed, id)
+			}
+		}
+		release()
+		if err != nil {
+			if applemusic.IsUserTokenRejected(err) {
+				writeAppleLibraryError(w, applelibrary.UnavailableError{Reason: applelibrary.ReasonTokenRefused}, "read apple library playlist")
+				return
+			}
+			s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "library playlist failed", "playlist_id", id, "account", account)
+			return
+		}
+	} else {
+		playlist, err = s.catalog.Playlist(ctx, storefront, id, s.tokens.PlaylistCoverToken(ctx, storefront, id))
+		if err != nil {
+			s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "playlist failed", "playlist_id", id, "storefront", storefront)
+			return
+		}
 	}
 	resp := newPlaylistResponse(storefront, id, playlist)
+	for i := range resp.Tracks {
+		if i < len(playlist.Tracks) && playlist.Tracks[i].Unavailable {
+			resp.Tracks[i].URL = ""
+			resp.Tracks[i].State = domain.AudioUnavailable
+		}
+	}
 	if resp.Resource = s.resourceMark(ctx, applemusic.TypePlaylist, id); resp.Resource != nil {
 		if states, err := s.store.RecordTrackStates(ctx, domain.ResourcePlaylist, id); err == nil {
 			for i := range resp.Tracks {
-				resp.Tracks[i].State = states[resp.Tracks[i].ID]
+				if st := states[resp.Tracks[i].ID]; st != "" {
+					resp.Tracks[i].State = st
+				}
 			}
 		}
 	}

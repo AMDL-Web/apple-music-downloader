@@ -3,54 +3,25 @@ package jobs
 import (
 	"context"
 	"testing"
-	"time"
 
 	"amdl/internal/domain"
 )
 
-func TestAddLibraryPlaylistEnqueuesUploadedSongsAndSkipsWithdrawn(t *testing.T) {
+func TestSubmitLibraryPlaylistCreatesPlaylistRecord(t *testing.T) {
 	t.Parallel()
 	manager := newTestManager(t)
 	ctx := context.Background()
-	now := time.Now().UTC()
 
-	const (
-		accountID  = "acct-jp"
-		playlistID = "p.mix1"
-	)
-	if _, err := manager.store.UpsertAppleLibraryItems(ctx, accountID, "playlists", []domain.AppleLibraryItem{
-		{ID: playlistID, Name: "Mixed Playlist", TrackCount: 3},
-	}, "run-1", true); err != nil {
-		t.Fatal(err)
+	const playlistURL = "playlist|cn|p.mix1"
+	resp := manager.SubmitBatch(ctx, []string{playlistURL}, nil)
+	if resp.Accepted != 1 || len(resp.Results) != 1 {
+		t.Fatalf("SubmitBatch = %+v, want 1 accepted", resp)
 	}
-	if err := manager.store.ReplaceAppleLibraryPlaylistTracks(ctx, accountID, playlistID, "v1", []domain.AppleLibraryTrack{
-		{Position: 0, SongID: "i.cat1", CatalogID: "1001", Name: "Catalog Track"},
-		{Position: 1, SongID: "i.up1", Uploaded: true, Name: "Uploaded Track"},
-		{Position: 2, SongID: "i.gone1", Uploaded: false, Name: "Withdrawn Track"},
-	}); err != nil {
-		t.Fatal(err)
+	res := resp.Results[0]
+	if res.Status != domain.SubmitAccepted || res.Resource == nil || res.Resource.Kind != domain.ResourcePlaylist || res.Resource.ID != "p.mix1" {
+		t.Fatalf("result = %+v, want accepted ResourcePlaylist p.mix1", res)
 	}
-
-	res, ok := manager.addLibraryPlaylist(ctx, "https://music.apple.com/jp/library/playlist/"+playlistID, playlistID, nil, now)
-	if !ok || res.Status != domain.SubmitPending {
-		t.Fatalf("addLibraryPlaylist = (%+v, %v), want SubmitPending", res, ok)
-	}
-
-	pending, err := manager.store.ListPending(ctx, domain.PendingAddPending)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotIDs := make(map[string]bool, len(pending))
-	for _, p := range pending {
-		gotIDs[p.CatalogID] = true
-	}
-	if !gotIDs["1001"] {
-		t.Fatalf("expected catalog track 1001 in pending adds, got %+v", gotIDs)
-	}
-	if !gotIDs["i.up1"] {
-		t.Fatalf("expected uploaded track i.up1 in pending adds, got %+v", gotIDs)
-	}
-	if gotIDs["i.gone1"] {
-		t.Fatalf("withdrawn non-uploaded track i.gone1 must be skipped, got %+v", gotIDs)
+	if res.Job == nil || res.Job.ResourceKind != domain.ResourcePlaylist || res.Job.ResourceID != "p.mix1" {
+		t.Fatalf("job = %+v, want playlist record run for p.mix1", res.Job)
 	}
 }

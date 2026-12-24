@@ -249,6 +249,9 @@ func (d *Downloader) JobMetadata(ctx context.Context, target jobs.JobMetadataTar
 		return albumPreviewMetadata(album, sf), nil
 	case string(domain.ResourcePlaylist):
 		readPlaylist := func(storefront string) (applemusic.Collection, error) {
+			if applemusic.IsLibraryPlaylistID(target.ID) {
+				return d.readLibraryPlaylist(ctx, storefront, target.ID)
+			}
 			token := d.tokens.PlaylistCoverToken(ctx, storefront, target.ID)
 			if sc, ok := d.catalog.(playlistSummaryCatalog); ok {
 				return sc.PlaylistSummary(ctx, storefront, target.ID, token)
@@ -256,7 +259,7 @@ func (d *Downloader) JobMetadata(ctx context.Context, target jobs.JobMetadataTar
 			return d.catalog.Playlist(ctx, storefront, target.ID, token)
 		}
 		playlist, err := readPlaylist(sf)
-		if err != nil && ctx.Err() == nil && isCatalogNotFound(err) {
+		if err != nil && ctx.Err() == nil && isCatalogNotFound(err) && !applemusic.IsLibraryPlaylistID(target.ID) {
 			for _, other := range d.otherStorefronts(sf) {
 				found, otherErr := readPlaylist(other)
 				if otherErr != nil {

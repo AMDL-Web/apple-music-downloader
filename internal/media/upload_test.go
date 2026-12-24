@@ -23,10 +23,11 @@ import (
 
 type uploadFakeCatalog struct {
 	fakeDownloaderCatalog
-	libSongs  map[string]applemusic.Song
-	libAlbums map[string]applemusic.Collection
-	assets    map[string]applemusic.UploadAssetInfo
-	assetErr  map[string]error
+	libSongs     map[string]applemusic.Song
+	libAlbums    map[string]applemusic.Collection
+	libPlaylists map[string]applemusic.Collection
+	assets       map[string]applemusic.UploadAssetInfo
+	assetErr     map[string]error
 }
 
 func (f *uploadFakeCatalog) LibrarySongMetadata(_ context.Context, _, id string) (applemusic.Song, error) {
@@ -41,6 +42,13 @@ func (f *uploadFakeCatalog) LibraryAlbum(_ context.Context, _, id string) (apple
 		return a, nil
 	}
 	return applemusic.Collection{}, &ampapi.RequestError{StatusCode: http.StatusNotFound, Path: "/v1/me/library/albums/" + id}
+}
+
+func (f *uploadFakeCatalog) LibraryPlaylist(_ context.Context, _, id string) (applemusic.Collection, error) {
+	if p, ok := f.libPlaylists[id]; ok {
+		return p, nil
+	}
+	return applemusic.Collection{}, &ampapi.RequestError{StatusCode: http.StatusNotFound, Path: "/v1/me/library/playlists/" + id}
 }
 
 func (f *uploadFakeCatalog) UploadAssetInfo(_ context.Context, _, id string) (applemusic.UploadAssetInfo, error) {
@@ -279,5 +287,60 @@ func TestUploadedTrackDownloadFormatsAndTags(t *testing.T) {
 	withdrawnSong := applemusic.Song{ID: "i.gone1", Unavailable: true, DurationInMillis: 240000}
 	if !isCatalogStreamingPlaceholder(withdrawnSong) {
 		t.Fatal("explicitly Unavailable song must be treated as unavailable placeholder")
+	}
+}
+
+func TestLibraryPlaylistResolutionMarksWithdrawnUnavailableAndSkipsMotionCovers(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.MotionCoverFiles = []string{"square"}
+	cfgStore := config.NewStore(cfg)
+	tokens := usertoken.New()
+	defer tokens.Close()
+	if err := tokens.LoadManual(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tokens.SetManual(tokens.DefaultAccount(), strings.Repeat("A", 32), usertoken.ManualOverride); err != nil {
+		t.Fatal(err)
+	}
+
+	cat := &uploadFakeCatalog{
+		fakeDownloaderCatalog: fakeDownloaderCatalog{calls: &callLog{}},
+		libPlaylists: map[string]applemusic.Collection{
+			"p.own1": {
+				ID: "p.own1", Type: applemusic.TypePlaylist, Name: "1",
+				ArtworkURL: "https://store-032.blobstore.apple.com/art/image?X-Amz-Signature=abc",
+				Tracks: []applemusic.Song{
+					{ID: "1407165116", Name: "Catalog Song", ArtistName: "Artist A", DurationInMillis: 165820},
+					{ID: "i.up1", Name: "Uploaded Song", ArtistName: "Indie", Uploaded: true, DurationInMillis: 120000},
+					{ID: "i.gone1", Name: "7 Years", ArtistName: "Lukas Graham", Unavailable: true, DurationInMillis: 237000},
+				},
+			},
+		},
+	}
+	d := NewDownloaderFrom(cfgStore, tokens, cat, fakeDownloaderWrapper{}, nil)
+
+	resolved, err := d.resolveCollection(t.Context(), applemusic.ParsedURL{Storefront: "cn", Type: applemusic.TypePlaylist, ID: "p.own1"}, true)
+	if err != nil {
+		t.Fatalf("resolveCollection(p.own1): %v", err)
+	}
+	if resolved.ID != "p.own1" || resolved.Name != "1" || len(resolved.Tracks) != 3 {
+		t.Fatalf("resolved = %+v", resolved)
+	}
+
+	read := playlistRead(applemusic.Collection{ID: resolved.ID, Name: resolved.Name, Tracks: resolved.Tracks}, "cn")
+	if len(read.Tracks) != 3 {
+		t.Fatalf("playlistRead tracks = %d, want 3", len(read.Tracks))
+	}
+	if read.Tracks[0].Availability != domain.Available || read.Tracks[1].Availability != domain.Available || read.Tracks[2].Availability != domain.Unavailable {
+		t.Fatalf("availabilities = [%q, %q, %q], want [available, available, unavailable]",
+			read.Tracks[0].Availability, read.Tracks[1].Availability, read.Tracks[2].Availability)
+	}
+
+	if err := d.savePlaylistMotionCovers(t.Context(), "cn", "p.own1", t.TempDir(), false); err != nil {
+		t.Fatalf("savePlaylistMotionCovers(p.own1): %v", err)
+	}
+	if got := cat.calls.with("playlist_motion "); len(got) != 0 {
+		t.Fatalf("library playlist must not query catalog motion artwork, got calls %v", got)
 	}
 }

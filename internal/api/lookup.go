@@ -319,7 +319,39 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (
 		resp.TrackCount = len(album.Tracks)
 		resp.ContentRating, resp.AppleDigitalMaster, resp.AudioTraits = album.ContentRating, album.AppleDigitalMaster, album.AudioTraits
 	case applemusic.TypePlaylist:
-		playlist, err := s.catalog.Playlist(ctx, parsed.Storefront, parsed.ID, s.tokens.PlaylistCoverToken(ctx, parsed.Storefront, parsed.ID))
+		var (
+			playlist applemusic.Collection
+			err      error
+		)
+		if applemusic.IsLibraryPlaylistID(parsed.ID) {
+			reader, ok := s.catalog.(libraryPlaylistReader)
+			if !ok || s.tokens == nil {
+				return resp, notDownloadableError{"library playlist preview requires a signed-in account"}
+			}
+			account := ""
+			if s.store != nil {
+				if owner, found, oerr := s.store.AppleLibraryItemOwner(ctx, "playlists", parsed.ID); oerr == nil && found {
+					account = owner
+				}
+			}
+			if account == "" {
+				account = s.tokens.AccountFor(parsed.Storefront)
+			}
+			pass := s.tokens.BeginPass(ctx, account)
+			if pass == nil {
+				return resp, notDownloadableError{"library playlist preview requires a media-user-token"}
+			}
+			callCtx, release := pass.Bind(ctx)
+			playlist, err = reader.LibraryPlaylist(callCtx, pass.Initial(), parsed.ID)
+			if err != nil && applemusic.IsUserTokenRejected(err) && pass.Reject() {
+				if refreshed, rerr := pass.Refresh(callCtx, pass.Initial()); rerr == nil && refreshed != "" && refreshed != pass.Initial() {
+					playlist, err = reader.LibraryPlaylist(callCtx, refreshed, parsed.ID)
+				}
+			}
+			release()
+		} else {
+			playlist, err = s.catalog.Playlist(ctx, parsed.Storefront, parsed.ID, s.tokens.PlaylistCoverToken(ctx, parsed.Storefront, parsed.ID))
+		}
 		if err != nil {
 			return resp, err
 		}

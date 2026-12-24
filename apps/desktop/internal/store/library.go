@@ -641,6 +641,10 @@ func appleItemRecordID(kind string, it domain.AppleLibraryItem) string {
 		if ampapi.IsLibraryAlbumID(it.ID) {
 			return it.ID
 		}
+	case "playlists":
+		if ampapi.IsLibraryPlaylistID(it.ID) {
+			return it.ID
+		}
 	}
 	return ""
 }

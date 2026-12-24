@@ -118,12 +118,26 @@ func (s *Service) source(ctx context.Context, url applemusic.ParsedURL, account 
 	case applemusic.TypeAlbum:
 		return cat.Album(ctx, url.Storefront, url.ID)
 	case applemusic.TypePlaylist:
-		var tok string
-		if strings.HasPrefix(url.ID, "p.") && account != "" {
-			var err error
-			tok, err = s.token(ctx, account)
+		if applemusic.IsLibraryPlaylistID(url.ID) {
+			reader, ok := cat.(interface {
+				LibraryPlaylist(ctx context.Context, mediaUserToken, libraryPlaylistID string) (applemusic.Collection, error)
+			})
+			if !ok {
+				return applemusic.Collection{}, ErrInvalidRequest
+			}
+			if account == "" {
+				return applemusic.Collection{}, ErrNoSourceAccount
+			}
+			tok, err := s.token(ctx, account)
 			if err != nil {
 				return applemusic.Collection{}, err
+			}
+			return reader.LibraryPlaylist(ctx, tok, url.ID)
+		}
+		var tok string
+		if strings.HasPrefix(url.ID, "pl.u-") && account != "" {
+			if t, err := s.token(ctx, account); err == nil {
+				tok = t
 			}
 		}
 		return cat.Playlist(ctx, url.Storefront, url.ID, tok)

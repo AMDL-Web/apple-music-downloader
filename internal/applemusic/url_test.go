@@ -18,6 +18,7 @@ func TestParseWithAlbumTrackMode(t *testing.T) {
 		{"album track as song", albumTrack, "song", ParsedURL{Storefront: "us", Type: TypeSong, ID: "987654321", TrackID: "987654321"}},
 		{"album track as album", albumTrack, "album", ParsedURL{Storefront: "us", Type: TypeAlbum, ID: "123456789", TrackID: "987654321"}},
 		{"playlist", "https://music.apple.com/jp/playlist/foo/pl.abcdef", "song", ParsedURL{Storefront: "jp", Type: TypePlaylist, ID: "pl.abcdef"}},
+		{"library playlist", "https://music.apple.com/cn/playlist/p.LV0Pv0VIlvKWxPY", "song", ParsedURL{Storefront: "cn", Type: TypePlaylist, ID: "p.LV0Pv0VIlvKWxPY"}},
 		{"station", "https://music.apple.com/us/station/foo/ra.978194965", "song", ParsedURL{Storefront: "us", Type: TypeStation, ID: "ra.978194965"}},
 		{"classical album", "https://classical.music.apple.com/cn/album/89286124?l=zh-Hans-CN", "song", ParsedURL{Storefront: "cn", Type: TypeAlbum, ID: "89286124"}},
 		{"classical album track as song", classicalAlbumTrack, "song", ParsedURL{Storefront: "us", Type: TypeSong, ID: "987654321", TrackID: "987654321"}},

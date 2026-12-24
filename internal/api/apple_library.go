@@ -106,6 +106,10 @@ func appleLibraryMarkID(kind string, it domain.AppleLibraryItem) string {
 		if applemusic.IsLibraryAlbumID(it.ID) {
 			return it.ID
 		}
+	case string(applemusic.LibraryPlaylists):
+		if applemusic.IsLibraryPlaylistID(it.ID) {
+			return it.ID
+		}
 	}
 	return ""
 }
