@@ -21,6 +21,7 @@ import (
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 	"amdl/internal/themes"
 )
 
@@ -35,10 +36,13 @@ const (
 // previewQueue buffers async store/artwork/setup callbacks during -preview and
 // drains them deterministically on the render worker goroutine.
 type previewQueue struct {
-	mu     sync.Mutex
-	tasks  []headlessTask
-	closed bool
-	done   chan struct{}
+	mu       sync.Mutex
+	tasks    []headlessTask
+	closed   bool
+	done     chan struct{}
+	libItem  domain.AppleLibraryItem
+	libAlbum client.Album
+	hasLib   bool
 }
 
 func newPreviewQueue() *previewQueue {
@@ -121,21 +125,23 @@ type previewTriggerResult struct {
 	Click    ui.Point
 	HasClick bool
 	ZoomDIP  *ui.Rect
+	StatDIPs []ui.Rect
 }
 
 type previewScene struct {
-	ID              string
-	Label           string
-	Description     string
-	WarmupFrames    int
-	NeedsSearch     bool
-	NeedsAlbumsPage bool
-	NeedsAlbum      bool
-	ThemeOverride   string
-	PresetDefault   string
-	Init            func(a *App) error
-	WarmupStep      func(a *App, frame int, rec *ui.Recorder) error
-	Trigger         func(a *App, rec *ui.Recorder) (previewTriggerResult, error)
+	ID                string
+	Label             string
+	Description       string
+	WarmupFrames      int
+	NeedsSearch       bool
+	NeedsAlbumsPage   bool
+	NeedsAlbum        bool
+	NeedsAppleLibrary bool
+	ThemeOverride     string
+	PresetDefault     string
+	Init              func(a *App) error
+	WarmupStep        func(a *App, frame int, rec *ui.Recorder) error
+	Trigger           func(a *App, rec *ui.Recorder) (previewTriggerResult, error)
 }
 
 var previewSceneRegistry = []previewScene{
@@ -202,7 +208,7 @@ var previewSceneRegistry = []previewScene{
 		ID:            "queue-wall-to-detail",
 		Label:         "队列最近封面墙 → 详情",
 		Description:   "Click a Queue recentWall cover under Album Glass wallpaper to capture the flight into Job Detail",
-		WarmupFrames:  4,
+		WarmupFrames:  24,
 		PresetDefault: "album-glass",
 		Init: func(a *App) error {
 			if _, ok := firstRecentWallJob(a); !ok {
@@ -338,6 +344,111 @@ var previewSceneRegistry = []previewScene{
 				return previewTriggerResult{}, fmt.Errorf("click Overview tab %q: %w", locales.SearchOverview(), err)
 			}
 			return previewTriggerResult{Click: pt, HasClick: true}, nil
+		},
+	},
+	{
+		ID:                "library-album-ready",
+		Label:             "资料库专辑加载四指标同步淡入",
+		Description:       "Open an undownloaded Apple Library album, settle on four dashes, then deliver SearchReady to capture synchronized 4-figure fade-in",
+		WarmupFrames:      90,
+		NeedsAppleLibrary: true,
+		Init: func(a *App) error {
+			if !a.preview.hasLib {
+				return errors.New("library-album-ready requires an undownloaded Apple Library catalog album")
+			}
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenLibrary)
+			a.view.AppleKind("albums")
+			return nil
+		},
+		WarmupStep: func(a *App, frame int, rec *ui.Recorder) error {
+			switch {
+			case frame == 2:
+				it := a.preview.libItem
+				for _, rect := range rec.FindAll(it.Name) {
+					if rect.W > 0 && rect.H > 0 && rect.Y > 120 {
+						rec.ClickAt(rect.Center())
+						a.store.Search.Album.Status = store.SearchLoading
+						a.view.Sync()
+						return nil
+					}
+				}
+				if _, err := rec.Click(it.Name); err != nil {
+					return fmt.Errorf("warmup click Apple Library album %q: %w", it.Name, err)
+				}
+				a.store.Search.Album.Status = store.SearchLoading
+				a.view.Sync()
+			case frame > 2:
+				// Hold SearchLoading until the trigger frame so the opening
+				// cover flight settles cleanly on all four "—" placeholders
+				// even when the backend responds quickly.
+				if a.store.Search.Album.Status != store.SearchLoading {
+					a.store.Search.Album.Status = store.SearchLoading
+					a.view.Sync()
+				}
+			}
+			return nil
+		},
+		Trigger: func(a *App, rec *ui.Recorder) (previewTriggerResult, error) {
+			if !a.preview.hasLib {
+				return previewTriggerResult{}, errors.New("prefetched Apple Library album missing")
+			}
+			labels := []string{
+				locales.AlbumFigureReleased(),
+				locales.AlbumFigureGenre(),
+				locales.AlbumFigureLength(),
+				locales.AlbumFigureTracks(),
+			}
+			var statDIPs []ui.Rect
+			var minX, minY, maxX, maxY float32
+			findHeroStatLabel := func(lbl string, refY float32) (ui.Rect, bool) {
+				for _, cand := range []string{strings.ToUpper(lbl), lbl} {
+					for _, r := range rec.FindAll(cand) {
+						if r.W <= 0 || r.H <= 0 || r.Y < 80 || r.Y > 360 {
+							continue
+						}
+						if refY > 0 && math.Abs(float64(r.Y-refY)) > 16 {
+							continue
+						}
+						return r, true
+					}
+				}
+				return ui.Rect{}, false
+			}
+			var rowY float32
+			for i, lbl := range labels {
+				lr, ok := findHeroStatLabel(lbl, rowY)
+				if !ok {
+					return previewTriggerResult{}, fmt.Errorf("missing stat label %q before SearchReady (texts=%q)", lbl, rec.Texts())
+				}
+				if i == 0 {
+					rowY = lr.Y
+				}
+				cell := ui.Rect{X: lr.X, Y: lr.Y + lr.H + 2, W: 140, H: 28}
+				statDIPs = append(statDIPs, cell)
+				if i == 0 || lr.X < minX {
+					minX = lr.X
+				}
+				if i == 0 || lr.Y < minY {
+					minY = lr.Y
+				}
+				if cell.X+cell.W > maxX {
+					maxX = cell.X + cell.W
+				}
+				if cell.Y+cell.H > maxY {
+					maxY = cell.Y + cell.H
+				}
+			}
+			a.store.Search.Album.Status = store.SearchReady
+			a.store.Search.Album.Album = a.preview.libAlbum
+			a.view.Sync()
+			zoom := ui.Rect{
+				X: max(0, minX-16),
+				Y: max(0, minY-12),
+				W: max(360, (maxX-minX)+32),
+				H: max(64, (maxY-minY)+24),
+			}
+			return previewTriggerResult{ZoomDIP: &zoom, StatDIPs: statDIPs}, nil
 		},
 	},
 	{
@@ -668,6 +779,7 @@ type previewSceneMeta struct {
 	ClickX       *float64 `json:"click_x,omitempty"`
 	ClickY       *float64 `json:"click_y,omitempty"`
 	ZoomROI      string   `json:"zoom_roi,omitempty"`
+	StatROIs     []string `json:"stat_rois,omitempty"`
 	Width        int      `json:"width"`
 	Height       int      `json:"height"`
 	Scale        float32  `json:"scale"`
@@ -925,21 +1037,51 @@ func findReleaseDateButton(rec *ui.Recorder) (string, ui.Rect, bool) {
 	return "", ui.Rect{}, false
 }
 
+func firstUndownloadedAppleAlbum(a *App) (domain.AppleLibraryItem, bool) {
+	var fallback domain.AppleLibraryItem
+	hasFallback := false
+	for _, it := range a.store.Library.Apple.Items {
+		if it.CatalogID == "" {
+			continue
+		}
+		if !hasFallback {
+			fallback = it
+			hasFallback = true
+		}
+		if a.store.AlbumJob(domain.ResourceAlbum, it.CatalogID) != "" {
+			continue
+		}
+		if it.Resource != nil && it.Resource.State == domain.RecordComplete {
+			continue
+		}
+		if m := a.store.Library.Mark(domain.ResourceAlbum, it.CatalogID); m != nil && m.State == domain.RecordComplete {
+			continue
+		}
+		return it, true
+	}
+	return fallback, hasFallback
+}
+
 // warmPreviewData runs a layout-only Recorder pass (zero rasterization) so
 // lazy artwork covers, job details, and optional catalog search results finish
 // loading before deterministic 60fps capture begins.
 func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
-	needsSearch, needsAlbumsPage, needsAlbum := false, false, false
+	needsSearch, needsAlbumsPage, needsAlbum, needsAppleLibrary := false, false, false, false
 	for _, sc := range scenes {
 		needsSearch = needsSearch || sc.NeedsSearch
 		needsAlbumsPage = needsAlbumsPage || sc.NeedsAlbumsPage
 		needsAlbum = needsAlbum || sc.NeedsAlbum
+		needsAppleLibrary = needsAppleLibrary || sc.NeedsAppleLibrary
 	}
 	a.view.Go(appui.ScreenQueue)
 	var detailID string
 	if len(a.store.Jobs) > 0 {
 		detailID = a.store.Jobs[0].ID
 		a.store.OpenDetail(detailID)
+	}
+	if needsAppleLibrary {
+		a.view.Go(appui.ScreenLibrary)
+		a.view.AppleKind("albums")
 	}
 	if needsSearch {
 		query := strings.TrimSpace(a.opts.PreviewQuery)
@@ -969,11 +1111,30 @@ func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
 	lastActivity := start
 	albumOpened := false
 	albumsPageRequested := false
+	libAlbumRequested := false
 	var elapsed time.Duration
 	for time.Since(start) < maxWait {
 		var ran int
 		rec.Do(func() {
 			ran = a.preview.drain(a)
+			if needsAppleLibrary && !a.preview.hasLib {
+				if it, ok := firstUndownloadedAppleAlbum(a); ok {
+					if !libAlbumRequested {
+						a.store.OpenAlbumFrom(client.SearchHit{
+							Type: "album", ID: it.CatalogID, Name: it.Name,
+							ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, URL: it.URL,
+						}, store.PageSource{Account: a.store.Library.AppleAccount})
+						libAlbumRequested = true
+						ran++
+					} else if a.store.Search.Album.Status == store.SearchReady && a.store.Search.Album.ID == it.CatalogID {
+						a.preview.libItem = it
+						a.preview.libAlbum = a.store.Search.Album.Album
+						a.preview.hasLib = true
+						a.store.CloseAlbum()
+						ran++
+					}
+				}
+			}
 			if needsAlbumsPage && !albumsPageRequested {
 				if hg := store.HitGroup(a.store.Search.Result, "albums"); hg != nil && len(hg.Items) > 0 {
 					a.store.FocusGroup("albums")
@@ -985,7 +1146,7 @@ func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
 					ran++
 				}
 			}
-			if needsAlbum && !albumOpened {
+			if needsAlbum && !albumOpened && (!needsAppleLibrary || a.preview.hasLib) {
 				if hit, ok := firstSearchAlbumHit(a); ok {
 					a.view.OpenAlbum(hit)
 					albumOpened = true
@@ -1003,6 +1164,9 @@ func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
 			if j := a.store.Detail(); j != nil && j.Items == nil {
 				ready = false
 			}
+		}
+		if needsAppleLibrary && !a.preview.hasLib {
+			ready = false
 		}
 		if needsSearch {
 			if _, ok := firstSearchAlbumHit(a); !ok {
@@ -1028,9 +1192,18 @@ func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
 	rec.Do(func() {
 		a.preview.drain(a)
 		a.store.CloseDetail()
+		a.store.CloseAlbum()
+		prevMotion := a.view.PageMotion
+		a.view.PageMotion = false
 		a.view.Go(appui.ScreenQueue)
 		a.view.Sync()
+		a.view.PageMotion = prevMotion
 	})
+	// Settle Queue screen state and cover holds after warmup navigation.
+	for range 4 {
+		rec.Frame(elapsed, nil)
+		elapsed += time.Second / 60
+	}
 	return nil
 }
 
@@ -1167,6 +1340,13 @@ func (a *App) recordPreviewScene(
 		zw := min(pxW-zx, max(1, int(math.Round(float64(triggerRes.ZoomDIP.W)*float64(a.shotScale)))))
 		zh := min(pxH-zy, max(1, int(math.Round(float64(triggerRes.ZoomDIP.H)*float64(a.shotScale)))))
 		meta.ZoomROI = fmt.Sprintf("%d,%d,%d,%d", zx, zy, zw, zh)
+	}
+	for _, r := range triggerRes.StatDIPs {
+		sx := max(0, int(math.Round(float64(r.X)*float64(a.shotScale))))
+		sy := max(0, int(math.Round(float64(r.Y)*float64(a.shotScale))))
+		sw := min(pxW-sx, max(1, int(math.Round(float64(r.W)*float64(a.shotScale)))))
+		sh := min(pxH-sy, max(1, int(math.Round(float64(r.H)*float64(a.shotScale)))))
+		meta.StatROIs = append(meta.StatROIs, fmt.Sprintf("%d,%d,%d,%d", sx, sy, sw, sh))
 	}
 
 	rawMeta, err := json.MarshalIndent(meta, "", "  ")
