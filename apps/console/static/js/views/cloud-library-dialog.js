@@ -1,326 +1,626 @@
-// One modal for uploads, cross-region planning and cloud library management.
+// Focused modals and live activity bar for Apple Music Cloud Library:
+// - CloudUploadDialog: local file or downloaded record confirmation with on-demand duplicate prompt & editable metadata
+// - CloudTransferDialog: album/playlist cross-region transfer excluding source account with progressive disclosure
+// - CloudTracksDialog: uploaded track list + full 14-field partial-PATCH metadata editor
+// - CloudActivityStrip: compact active upload/transfer progress strip (replaces explicit Queue tab)
 import { html, useState, useRef, useEffect, useCallback } from '../ui/preact.js';
 import { useApp, Button, Icon, Segmented, Notice, SkeletonRows } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
 import { onStatusReconnect } from '../ui/system-status.js';
 import { accountLabel } from '../lib/accounts.js';
-import { summarizeCloudPreview } from '../lib/cloud-library.js';
+import {
+  eligibleCloudTargets,
+  summarizeCloudPreview,
+  diffCloudTrackEdit,
+  buildUploadMetadataOverride,
+  sha256Hex,
+} from '../lib/cloud-library.js';
 import { bytes, trackLength } from '../lib/format.js';
 import {
   listCloudLibraryJobs, cancelCloudLibraryJob, retryCloudLibraryJob, deleteCloudLibraryJob,
   listCloudLibraryTracks, editCloudLibraryTracks, deleteCloudLibraryTracks,
-  previewCloudLibraryTransfer, createCloudLibraryTransfer, createCloudLibraryUpload, uploadCloudLibraryFile,
+  previewCloudLibraryTransfer, createCloudLibraryTransfer, createCloudLibraryUpload,
+  checkCloudLibraryUpload, uploadCloudLibraryFile,
 } from '../api.js';
 
-const TABS = ['Upload', 'Transfer', 'Queue', 'Uploaded'].map((label) => ({ label, value: label }));
 const QUALITY = [{ value: 'strict_aac', label: 'AAC 256' }, { value: 'lossless_alac', label: 'ALAC' }];
 const LOCAL = [{ value: 'temp_only', label: 'Temp only' }, { value: 'keep_local', label: 'Keep in library' }];
+const RATING_OPTS = [0, 1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: n === 0 ? '—' : `${n}★` }));
+const COMP_OPTS = [{ value: 'false', label: 'No' }, { value: 'true', label: 'Yes' }];
 
 function ErrorMessage({ error }) {
   return error ? html`<${Notice} role="danger" icon="circle-x">${error.message}</${Notice}>` : null;
 }
 
-// Keep at most one read in flight and one queued, even during a burst of
-// progress events. Unmounting the account's panel retires its outstanding read.
-function useCloudList(id, jobs) {
-  const { subscribeFeed, epoch } = useApp();
-  const [state, setState] = useState({ rows: null, error: null });
-  const reload = useRef(null);
-  useEffect(() => {
-    let live = true;
-    let reading = false;
-    let dirty = false;
-    const load = async () => {
-      if (!live) return;
-      if (reading) {
-        dirty = true;
-        return;
-      }
-      reading = true;
-      do {
-        dirty = false;
-        try {
-          const rows = jobs
-            ? (await listCloudLibraryJobs({ account_id: id, limit: 200 })).jobs?.filter((j) => j.account_id === id)
-            : (await listCloudLibraryTracks(id, true)).tracks;
-          if (live) setState({ rows: rows || [], error: null });
-        } catch (error) {
-          if (live) setState((prev) => ({ ...prev, error }));
-        }
-      } while (live && dirty);
-      reading = false;
-    };
-    reload.current = load;
-    load();
-    const off = jobs && subscribeFeed((batch) => {
-      if (batch.some((m) => m.type === 'state_invalidated' && m.invalidation?.domain === 'cloud_library')) load();
-    });
-    const disconnect = onStatusReconnect(load);
-    return () => {
-      live = false;
-      if (off) off();
-      disconnect();
-    };
-  }, [id, jobs, subscribeFeed, epoch]);
-  return { ...state, refresh: useCallback(() => reload.current?.(), []) };
+function TargetAccountRow({ accounts, value, onChange, disabled }) {
+  if (!accounts.length) return null;
+  if (accounts.length === 1) {
+    return html`<div class="cloud-row">
+      <span class="apple-bulk-note">Target account</span>
+      <strong>${accountLabel(accounts[0]) || accounts[0].id}</strong>
+    </div>`;
+  }
+  return html`<label class="cloud-row">Target account
+    <select class="select" aria-label="Target account" value=${value} disabled=${disabled} onChange=${(e) => onChange(e.currentTarget.value)}>
+      ${accounts.map((a) => html`<option key=${a.id} value=${a.id}>${accountLabel(a) || a.id}</option>`)}
+    </select>
+  </label>`;
 }
 
-export function CloudLibraryDialog({ accounts, initialId, record, onClose }) {
+function MetadataFields({ draft, onChange, includeRating = false }) {
+  const set = (key) => (e) => onChange({ ...draft, [key]: e.currentTarget.value });
+  return html`<div class="cloud-meta-grid">
+    <label class="cloud-field cloud-span2"><span>Title</span>
+      <input class="field-input" aria-label="Title" value=${draft.title || ''} onInput=${set('title')} />
+    </label>
+    <label class="cloud-field"><span>Artist</span>
+      <input class="field-input" aria-label="Artist" value=${draft.artist || ''} onInput=${set('artist')} />
+    </label>
+    <label class="cloud-field"><span>Album artist</span>
+      <input class="field-input" aria-label="Album artist" value=${draft.album_artist || ''} onInput=${set('album_artist')} />
+    </label>
+    <label class="cloud-field"><span>Album</span>
+      <input class="field-input" aria-label="Album" value=${draft.album || ''} onInput=${set('album')} />
+    </label>
+    <label class="cloud-field"><span>Genre</span>
+      <input class="field-input" aria-label="Genre" value=${draft.genre || ''} onInput=${set('genre')} />
+    </label>
+    <label class="cloud-field"><span>Year</span>
+      <input class="field-input" aria-label="Year" value=${draft.year || ''} onInput=${set('year')} />
+    </label>
+    <div class="cloud-field"><span>Track</span>
+      <div class="cloud-pair">
+        <input class="field-input" aria-label="Track number" placeholder="#" value=${draft.track_number || ''} onInput=${set('track_number')} />
+        <span>/</span>
+        <input class="field-input" aria-label="Track count" value=${draft.track_count || ''} onInput=${set('track_count')} />
+      </div>
+    </div>
+    <div class="cloud-field"><span>Disc</span>
+      <div class="cloud-pair">
+        <input class="field-input" aria-label="Disc number" placeholder="#" value=${draft.disc_number || ''} onInput=${set('disc_number')} />
+        <span>/</span>
+        <input class="field-input" aria-label="Disc count" value=${draft.disc_count || ''} onInput=${set('disc_count')} />
+      </div>
+    </div>
+    <label class="cloud-field"><span>Composer</span>
+      <input class="field-input" aria-label="Composer" value=${draft.composer || ''} onInput=${set('composer')} />
+    </label>
+    ${includeRating && html`<div class="cloud-field"><span>Rating</span>
+      <${Segmented} size="sm" label="Rating" options=${RATING_OPTS} value=${String(draft.ratingStars || 0)}
+        onChange=${(v) => onChange({ ...draft, ratingStars: Number(v) })} />
+    </div>`}
+    <div class="cloud-field"><span>Compilation</span>
+      <${Segmented} size="sm" label="Compilation" options=${COMP_OPTS} value=${String(Boolean(draft.compilation))}
+        onChange=${(v) => onChange({ ...draft, compilation: v === 'true' })} />
+    </div>
+    <label class="cloud-field cloud-span2"><span>Comment</span>
+      <input class="field-input" aria-label="Comment" value=${draft.comment || ''} onInput=${set('comment')} />
+    </label>
+  </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Local upload confirmation modal (file or downloaded record; no perm switch)
+// ---------------------------------------------------------------------------
+
+export function CloudUploadDialog({ accounts, initialId, record = null, initialFile = null, onClose, onStarted }) {
+  const app = useApp();
   const [id, setId] = useState(() => accounts.find((a) => a.id === initialId)?.id || accounts[0]?.id);
-  const [tab, setTab] = useState('Upload');
-  const [draft, setDraft] = useState({
-    record, file: null, duplicate: false, url: '', quality: 'strict_aac', local: 'temp_only', playlist: '',
-  });
-  const [busy, setBusy] = useState('');
+  const [file, setFile] = useState(initialFile);
+  const [artwork, setArtwork] = useState(null);
+  const [showMeta, setShowMeta] = useState(false);
+  const [meta, setMeta] = useState(() => ({
+    title: initialFile ? initialFile.name.replace(/\.[^.]+$/, '') : '',
+    artist: '', album: '', album_artist: '', genre: '', composer: '', comment: '',
+    year: '', track_number: '', track_count: '', disc_number: '', disc_count: '', compilation: false,
+  }));
+  const [check, setCheck] = useState({ loading: false, data: null, error: null });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const seq = useRef(0);
+  const fileInput = useRef(null);
+  const coverInput = useRef(null);
+
   const valid = accounts.some((a) => a.id === id);
   useEffect(() => {
     if (!valid) onClose();
   }, [valid]);
+
+  // Automatically check cloud ledger for duplicates on target/source change.
+  useEffect(() => {
+    if (!valid || (!record && !file)) return;
+    const current = ++seq.current;
+    setCheck({ loading: true, data: null, error: null });
+    (async () => {
+      try {
+        const body = record
+          ? { account_id: id, library: { kind: record.kind, id: record.id } }
+          : { account_id: id, file_sha256: [await sha256Hex(file)] };
+        const data = await checkCloudLibraryUpload(body);
+        if (current === seq.current) setCheck({ loading: false, data, error: null });
+      } catch (err) {
+        if (current === seq.current) setCheck({ loading: false, data: null, error: err });
+      }
+    })();
+  }, [id, valid, record?.kind, record?.id, file]);
+
   if (!valid) return null;
 
-  return html`<${Dialog} name="cloud-library" className="sheet cloud-dialog" labelledBy="cloud-title" onClose=${onClose}>
-    <div class="sheet-head">
-      <h2 id="cloud-title" class="card-title apple-bulk-title">Cloud library</h2>
-      <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
-    </div>
-    <label class="cloud-row">Target account
-      <select class="select" value=${id} disabled=${Boolean(busy)} onChange=${(e) => setId(e.currentTarget.value)}>
-        ${accounts.map((a) => html`<option key=${a.id} value=${a.id}>${accountLabel(a) || a.id}</option>`)}
-      </select>
-    </label>
-    <${Segmented} label="Cloud library" options=${TABS} value=${tab} onChange=${setTab} />
-    <${CloudPanel} key=${id} id=${id} tab=${tab} setTab=${setTab} busy=${busy} setBusy=${setBusy}
-      draft=${draft} update=${(patch) => setDraft((d) => ({ ...d, ...patch }))} />
-  </${Dialog}>`;
-}
-
-function CloudPanel({ id, tab, setTab, busy, setBusy, draft, update }) {
-  const jobs = useCloudList(id, true);
-  const [error, setError] = useState(null);
-  const [preview, setPreview] = useState(null);
-  const [checking, setChecking] = useState(false);
-  const seq = useRef(0);
-  const { record, file, url, duplicate, quality, local, playlist } = draft;
-  const transfer = {
-    account_id: id, url: url.trim(), quality, local_copy: local,
-    ...(playlist.trim() && { create_playlist_name: playlist.trim() }),
-  };
-  const check = async () => {
-    const current = ++seq.current;
-    setChecking(true);
-    setPreview(null);
-    setError(null);
-    try {
-      const p = await previewCloudLibraryTransfer(transfer);
-      if (current === seq.current) setPreview(p);
-    } catch (err) {
-      if (current === seq.current) setError(err);
-    } finally {
-      if (current === seq.current) setChecking(false);
-    }
-  };
-  const changeLink = (e) => {
-    seq.current++;
-    setChecking(false);
-    setPreview(null);
-    setError(null);
-    update({ url: e.currentTarget.value });
-  };
-  const summary = summarizeCloudPreview(preview);
-  // The backend can still return counts when no account serves the source.
-  const canStart = summary.canStart && preview.account_id === id && Boolean(preview.source_account_id);
-  const submit = async () => {
-    if (busy) return;
-    setBusy(tab);
-    setError(null);
-    try {
-      if (tab === 'Transfer') {
-        if (!canStart) return;
-        await createCloudLibraryTransfer(transfer);
-        setPreview(null);
-      } else {
-        if (record) {
-          await createCloudLibraryUpload({ account_id: id, library: { kind: record.kind, id: record.id }, allow_duplicate: duplicate });
-        } else {
-          await uploadCloudLibraryFile({ accountId: id, file, allowDuplicate: duplicate });
-        }
-        update({ record: null, file: null });
-      }
-      jobs.refresh();
-      setTab('Queue');
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy('');
-    }
-  };
-  const upload = tab === 'Upload';
-  const ready = upload ? record || file : canStart;
-  const labels = upload ? ['Start upload', 'Uploading…'] : ['Start transfer', 'Starting…'];
-
-  return html`<div class="cloud-content">
-    <${ErrorMessage} error=${error} />
-    ${upload ? html`<${CloudUpload} draft=${draft} update=${update} busy=${busy} setError=${setError} />`
-      : tab === 'Transfer' ? html`<div class="cloud-row">
-          <input class="field-input" placeholder="Apple Music link" aria-label="Apple Music link" value=${url} onInput=${changeLink} />
-          <${Button} room=${['Preview', 'Checking…']} disabled=${!url.trim() || checking || Boolean(busy)} onClick=${check}>
-            ${checking ? 'Checking…' : 'Preview'}
-          </${Button}>
-        </div>
-        <div class="cloud-row">Audio quality
-          <${Segmented} size="sm" label="Audio quality" options=${QUALITY} value=${quality} onChange=${(q) => update({ quality: q })} />
-        </div>
-        <div class="cloud-warning" aria-hidden=${quality !== 'lossless_alac'}>
-          <div><${Notice} role="warning">Some devices may not play uploaded ALAC files.</${Notice}></div>
-        </div>
-        <div class="cloud-row">Local files
-          <${Segmented} size="sm" label="Local files" options=${LOCAL} value=${local} onChange=${(v) => update({ local: v })} />
-        </div>
-        <input class="field-input" aria-label="Playlist name (optional)" placeholder="Playlist name (optional)"
-          value=${playlist} onInput=${(e) => update({ playlist: e.currentTarget.value })} />
-        ${preview && html`<div class="apple-bulk-stats">
-          <div class="apple-bulk-row apple-bulk-row-primary">
-            <span class="cloud-truncate">${preview.title}</span><span class="mono">${summary.route}</span>
-          </div>
-          ${summary.rows.map((r) => html`<div key=${r.label} class="apple-bulk-row">${r.label}<span class="mono">${r.count}</span></div>`)}
-        </div>
-        ${preview.warnings?.map((w) => html`<${Notice} role="warning"><div class="cloud-truncate" title=${w}>${w}</div></${Notice}>`)}`}`
-      : tab === 'Queue' ? html`<${CloudJobs} jobs=${jobs} />` : html`<${CloudTracks} id=${id} />`}
-    ${(upload || tab === 'Transfer') && html`<div class="apple-bulk-foot">
-      <${Button} variant="primary" room=${labels} disabled=${!ready || Boolean(busy)} onClick=${submit}>
-        ${labels[busy === tab ? 1 : 0]}
-      </${Button}>
-    </div>`}
-  </div>`;
-}
-
-function CloudUpload({ draft, update, busy, setError }) {
-  const input = useRef(null);
-  const { record, file, duplicate } = draft;
-  const choose = (e) => {
-    const next = e.currentTarget.files[0];
-    if (!next) return;
+  const chooseFile = (e) => {
+    const next = e.currentTarget.files?.[0];
     e.currentTarget.value = '';
-    if (!/\.(m4a|flac|mp3)$/i.test(next.name) || !next.size || next.size > 200 * 1024 * 1024) {
+    if (!next) return;
+    if (!/\.(m4a|mp3|flac)$/i.test(next.name) || !next.size || next.size > 200 * 1024 * 1024) {
       setError(new Error('Choose an M4A, MP3 or FLAC file up to 200 MiB.'));
       return;
     }
     setError(null);
-    update({ file: next });
+    setFile(next);
+    setMeta((m) => ({ ...m, title: next.name.replace(/\.[^.]+$/, '') }));
   };
-  return html`<div class="cloud-content">
-    ${record || file ? html`<div class="cloud-row">
-      <${Icon} name="music" />
-      <strong class="cloud-truncate">${record?.name || file?.name}</strong>
-      ${file && html`<span class="mono">${bytes(file.size)}</span>`}
-      <${Button} variant="ghost" icon="x" aria-label="Clear" disabled=${Boolean(busy)} onClick=${() => update({ file: null, record: null })} />
-    </div>` : html`<div class="cloud-file">
-      <input ref=${input} hidden type="file" accept=".m4a,.mp3,.flac" onChange=${choose} />
-      <${Button} icon="upload" onClick=${() => input.current.click()}>Choose audio file</${Button}>
-      <span class="apple-bulk-note">M4A, MP3, FLAC · max 200 MiB</span>
-    </div>`}
-    <label class="cloud-row">Allow duplicate upload
-      <input type="checkbox" role="switch" class="field-switch" checked=${duplicate} onChange=${(e) => update({ duplicate: e.currentTarget.checked })} />
-    </label>
-  </div>`;
-}
 
-function CloudJobs({ jobs }) {
-  return html`<div class="cloud-list">
-    <${ErrorMessage} error=${jobs.error} />
-    ${jobs.rows?.map((job) => html`<${JobRow} key=${job.id} job=${job} refresh=${jobs.refresh} />`)}
-    ${!jobs.error && !jobs.rows && html`<${SkeletonRows} n=${3} kind="track" />`}
-    ${jobs.rows?.length === 0 && html`<p class="quiet-note">No cloud jobs yet</p>`}
-  </div>`;
-}
+  const chooseCover = (e) => {
+    const next = e.currentTarget.files?.[0];
+    e.currentTarget.value = '';
+    if (!next) return;
+    if (!/\.(jpe?g|png)$/i.test(next.name) || !next.size || next.size > 32 * 1024 * 1024) {
+      setError(new Error('Choose a JPEG or PNG image up to 32 MiB.'));
+      return;
+    }
+    setError(null);
+    setArtwork(next);
+  };
 
-const STATUS = { queued: 'Queued', running: 'Running', failed: 'Failed', cancelled: 'Cancelled', completed: 'Completed' };
+  const dups = check.data?.duplicates?.length || 0;
+  const total = check.data?.total || 0;
+  const partialDups = Boolean(record && dups > 0 && dups < total);
 
-function JobRow({ job, refresh }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-  const act = async (fn) => {
+  const submit = async (allowDuplicate) => {
+    if (busy || (!record && !file)) return;
     setBusy(true);
     setError(null);
     try {
-      await fn(job.id);
-      refresh();
+      if (record) {
+        await createCloudLibraryUpload({ account_id: id, library: { kind: record.kind, id: record.id }, allow_duplicate: allowDuplicate });
+      } else {
+        await uploadCloudLibraryFile({
+          accountId: id, file, allowDuplicate,
+          metadata: showMeta ? buildUploadMetadataOverride(meta) : undefined,
+          artwork: artwork || undefined,
+        });
+      }
+      app.toast?.({ message: `Uploading “${record?.name || meta.title || file.name}” to cloud` });
+      onStarted?.();
+      onClose();
     } catch (err) {
       setError(err);
     } finally {
       setBusy(false);
     }
   };
-  const running = job.status === 'running' || job.status === 'queued';
-  const retryable = job.status === 'failed' || job.status === 'cancelled';
-  return html`<div class="cloud-item">
-    <div class="cloud-row">
-      <div class="cloud-info">
-        <strong class="cloud-truncate" title=${job.title}>${job.title}</strong>
-        <span class="apple-bulk-note">${job.kind === 'transfer' ? 'Transfer' : 'Upload'} · ${STATUS[job.status] || job.status}</span>
-      </div>
-      <span class="mono">${job.completed_items}/${job.total_items}</span>
-      ${running && html`<${Button} size="sm" disabled=${busy} onClick=${() => act(cancelCloudLibraryJob)}>Cancel</${Button}>`}
-      ${retryable && html`<${Button} size="sm" disabled=${busy} onClick=${() => act(retryCloudLibraryJob)}>Retry</${Button}>`}
-      ${(retryable || job.status === 'completed') && html`<${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => act(deleteCloudLibraryJob)}>Delete</${Button}>`}
+
+  return html`<${Dialog} name="cloud-upload" className="sheet cloud-dialog" labelledBy="cloud-upload-title" onClose=${onClose}>
+    <div class="sheet-head">
+      <h2 id="cloud-upload-title" class="card-title apple-bulk-title">Upload to cloud</h2>
+      <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
     </div>
-    ${job.error && html`<div class="cloud-truncate" data-role="danger" title=${job.error}>${job.error}</div>`}
-    <${ErrorMessage} error=${error} />
-  </div>`;
+    <${TargetAccountRow} accounts=${accounts} value=${id} onChange=${setId} disabled=${busy} />
+    <div class="cloud-content">
+      <${ErrorMessage} error=${error || check.error} />
+      ${record
+        ? html`<div class="cloud-source-strip">
+            <${Icon} name="music" />
+            <div class="cloud-info">
+              <strong class="cloud-truncate">${record.name}</strong>
+              <span class="apple-bulk-note">Local library ${record.kind === 'playlists' ? 'playlist' : 'album'}</span>
+            </div>
+          </div>`
+        : html`<input ref=${fileInput} hidden type="file" accept=".m4a,.mp3,.flac" onChange=${chooseFile} />
+          <input ref=${coverInput} hidden type="file" accept=".jpg,.jpeg,.png" onChange=${chooseCover} />
+          ${file
+            ? html`<div class="cloud-source-strip">
+                <${Icon} name="music" />
+                <div class="cloud-info">
+                  <strong class="cloud-truncate">${meta.title || file.name}</strong>
+                  <span class="apple-bulk-note">${bytes(file.size)}${artwork ? ` · Cover: ${artwork.name}` : ''}</span>
+                </div>
+                <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => fileInput.current?.click()}>Change</${Button}>
+              </div>
+              <div class="cloud-row" style="justify-content:flex-start">
+                <${Button} size="sm" icon="image" disabled=${busy} onClick=${() => coverInput.current?.click()}>Replace cover</${Button}>
+                <${Button} size="sm" icon=${showMeta ? 'chevron-up' : 'chevron-down'} disabled=${busy} onClick=${() => setShowMeta((v) => !v)}>Edit metadata</${Button}>
+              </div>
+              ${showMeta && html`<${MetadataFields} draft=${meta} onChange=${setMeta} />`}`
+            : html`<div class="cloud-file">
+                <${Button} icon="upload" onClick=${() => fileInput.current?.click()}>Choose audio file</${Button}>
+                <span class="apple-bulk-note">M4A, MP3, FLAC · max 200 MiB</span>
+              </div>`}`}
+      ${check.loading && html`<p class="apple-bulk-note">Checking cloud library…</p>`}
+      ${!check.loading && dups > 0 && html`<${Notice} role="warning">
+        ${record
+          ? (dups >= total ? 'All tracks are already in this account’s cloud library.' : `${dups} tracks are already in this account’s cloud library.`)
+          : 'This track is already in this account’s cloud library.'}
+      </${Notice}>`}
+    </div>
+    <div class="apple-bulk-foot">
+      <${Button} variant="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
+      ${partialDups
+        ? html`<${Button} disabled=${busy || check.loading} onClick=${() => submit(true)}>Re-upload all</${Button}>
+          <${Button} variant="primary" disabled=${busy || check.loading} onClick=${() => submit(false)}>Upload remaining (${total - dups})</${Button}>`
+        : dups > 0
+          ? html`<${Button} variant="primary" disabled=${busy || check.loading || (!record && !file)} onClick=${() => submit(true)}>${busy ? 'Uploading…' : 'Upload anyway'}</${Button}>`
+          : html`<${Button} variant="primary" disabled=${busy || check.loading || (!record && !file)} onClick=${() => submit(false)}>${busy ? 'Uploading…' : 'Upload'}</${Button}>`}
+    </div>
+  </${Dialog}>`;
 }
 
-function CloudTracks({ id }) {
-  const { rows, error, refresh } = useCloudList(id, false);
-  const [edit, setEdit] = useState(null);
+// ---------------------------------------------------------------------------
+// 2. Cross-region transfer modal (context-bound, excludes source, progressive)
+// ---------------------------------------------------------------------------
+
+export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
+  const app = useApp();
+  const targets = eligibleCloudTargets(accounts, source?.accountId);
+  const [id, setId] = useState(() => targets[0]?.id || '');
+  const [quality, setQuality] = useState('strict_aac');
+  const [localCopy, setLocalCopy] = useState('temp_only');
+  const [playlist, setPlaylist] = useState('');
+  const [state, setState] = useState({ checking: true, preview: null, error: null });
+  const [busy, setBusy] = useState(false);
+  const seq = useRef(0);
+
+  const valid = targets.some((a) => a.id === id);
+  useEffect(() => {
+    if (!valid) onClose();
+  }, [valid]);
+
+  const runPreview = useCallback(async (targetId) => {
+    if (!targetId || !source?.url) return;
+    const current = ++seq.current;
+    setState({ checking: true, preview: null, error: null });
+    try {
+      const preview = await previewCloudLibraryTransfer({
+        account_id: targetId, url: source.url, quality, local_copy: localCopy,
+      });
+      if (current === seq.current) setState({ checking: false, preview, error: null });
+    } catch (error) {
+      if (current === seq.current) setState({ checking: false, preview: null, error });
+    }
+  }, [source?.url]);
+
+  useEffect(() => {
+    if (valid) runPreview(id);
+  }, [id, valid, runPreview]);
+
+  if (!valid) return null;
+
+  const targetAcc = targets.find((a) => a.id === id);
+  const targetRegion = (state.preview?.target_storefront || targetAcc?.region || '').toUpperCase();
+  const sourceRegion = (state.preview?.source_storefront || source?.storefront || '').toUpperCase();
+  const summary = summarizeCloudPreview(state.preview);
+  const isPlaylist = source?.kind === 'playlists';
+
+  let verdict = '';
+  if (state.preview) {
+    const s = state.preview.summary || {};
+    if (summary.missingSource) verdict = `No active ${sourceRegion} account to download restricted tracks.`;
+    else if (summary.allCatalog) verdict = `All ${s.catalog_add} tracks are in ${targetRegion} and can be added directly.`;
+    else if (summary.allUpload) verdict = `Restricted in ${targetRegion}; will download ${s.upload} from ${sourceRegion} and upload.`;
+    else if (s.catalog_add > 0 && s.upload > 0) verdict = `${s.catalog_add} in ${targetRegion}; ${s.upload} restricted and will download & upload.`;
+    else if (s.reuse_existing > 0) verdict = `All tracks are already uploaded to ${targetRegion}.`;
+    else verdict = `No transferable tracks found for ${targetRegion}.`;
+  }
+
+  const submitLabel = summary.allCatalog
+    ? `Add to ${targetRegion} library`
+    : summary.allUpload
+      ? 'Download & upload'
+      : 'Start transfer';
+
+  const submit = async () => {
+    if (busy || !summary.canStart) return;
+    setBusy(true);
+    try {
+      await createCloudLibraryTransfer({
+        account_id: id,
+        url: source.url,
+        quality,
+        local_copy: localCopy,
+        ...(isPlaylist && playlist.trim() ? { create_playlist_name: playlist.trim() } : {}),
+      });
+      app.toast?.({ message: `Transferring “${source.title || state.preview?.title}” to ${targetRegion}` });
+      onStarted?.();
+      onClose();
+    } catch (error) {
+      setState((prev) => ({ ...prev, error }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return html`<${Dialog} name="cloud-transfer" className="sheet cloud-dialog" labelledBy="cloud-transfer-title" onClose=${onClose}>
+    <div class="sheet-head">
+      <h2 id="cloud-transfer-title" class="card-title apple-bulk-title">Transfer to another account</h2>
+      <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
+    </div>
+    <div class="cloud-source-strip">
+      <${Icon} name="music" />
+      <div class="cloud-info">
+        <strong class="cloud-truncate">${source.title}</strong>
+        ${source.artist && html`<span class="apple-bulk-note cloud-truncate">${source.artist}</span>`}
+      </div>
+      ${sourceRegion && html`<span class="mono">From ${sourceRegion}</span>`}
+    </div>
+    <${TargetAccountRow} accounts=${targets} value=${id} onChange=${setId} disabled=${busy} />
+    <div class="cloud-content">
+      ${state.checking
+        ? html`<p class="apple-bulk-note">Checking availability in ${targetRegion || 'target region'}…</p>`
+        : state.error
+          ? html`<${ErrorMessage} error=${state.error} />
+              <div><${Button} size="sm" onClick=${() => runPreview(id)}>Retry</${Button}></div>`
+          : state.preview && html`<div class="apple-bulk-stats">
+              <div class="cloud-verdict">${verdict}</div>
+              ${summary.rows.length > 1 && summary.rows.map((r) => html`<div key=${r.key} class="apple-bulk-row">${r.label}<span class="mono">${r.count}</span></div>`)}
+            </div>
+            ${summary.needsUpload && html`<div class="cloud-row">Upload quality
+                <${Segmented} size="sm" label="Upload quality" options=${QUALITY} value=${quality} onChange=${setQuality} />
+              </div>
+              <div class="cloud-warning" aria-hidden=${quality !== 'lossless_alac'}>
+                <div><${Notice} role="warning">Some Apple Music clients may not play uploaded ALAC files.</${Notice}></div>
+              </div>
+              <div class="cloud-row">Local files
+                <${Segmented} size="sm" label="Local files" options=${LOCAL} value=${localCopy} onChange=${setLocalCopy} />
+              </div>`}
+            ${isPlaylist && summary.canStart && html`<input class="field-input" aria-label="New playlist name (optional)"
+              placeholder="New playlist name (optional)" value=${playlist} onInput=${(e) => setPlaylist(e.currentTarget.value)} />`}`}
+    </div>
+    <div class="apple-bulk-foot">
+      <${Button} variant="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
+      <${Button} variant="primary" disabled=${busy || state.checking || !summary.canStart} onClick=${submit}>
+        ${busy ? 'Starting…' : submitLabel}
+      </${Button}>
+    </div>
+  </${Dialog}>`;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Uploaded tracks manager + full 14-field partial-PATCH metadata editor
+// ---------------------------------------------------------------------------
+
+export function CloudTracksDialog({ accounts, initialId, onClose }) {
+  const [id, setId] = useState(() => accounts.find((a) => a.id === initialId)?.id || accounts[0]?.id);
+  const [state, setState] = useState({ rows: null, error: null });
+  const [editing, setEditing] = useState(null); // { orig, draft }
+  const [deletingId, setDeletingId] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(null);
-  const reset = (next) => {
+
+  const valid = accounts.some((a) => a.id === id);
+  useEffect(() => {
+    if (!valid) onClose();
+  }, [valid]);
+
+  const load = useCallback(async () => {
+    if (!valid) return;
+    setState({ rows: null, error: null });
+    try {
+      const res = await listCloudLibraryTracks(id, true);
+      setState({ rows: res.tracks || [], error: null });
+    } catch (error) {
+      setState({ rows: [], error });
+    }
+  }, [id, valid]);
+
+  useEffect(() => {
+    setEditing(null);
+    setDeletingId(0);
     setFailure(null);
-    setEdit(next);
+    load();
+  }, [load]);
+
+  if (!valid) return null;
+
+  const openEdit = (t) => {
+    setFailure(null);
+    setDeletingId(0);
+    setEditing({
+      orig: t,
+      draft: {
+        title: t.title || '', artist: t.artist || '', album: t.album || '', album_artist: t.album_artist || '',
+        genre: t.genre || '', composer: t.composer || '', comment: t.comment || '',
+        year: t.year ? String(t.year) : '',
+        track_number: t.track_number ? String(t.track_number) : '',
+        track_count: t.track_count ? String(t.track_count) : '',
+        disc_number: t.disc_number ? String(t.disc_number) : '',
+        disc_count: t.disc_count ? String(t.disc_count) : '',
+        compilation: Boolean(t.compilation),
+        ratingStars: Math.min(5, Math.floor((t.rating || 0) / 20)),
+      },
+    });
   };
-  const save = async () => {
+
+  const saveEdit = async () => {
+    if (!editing || busy) return;
+    const { edit, changed } = diffCloudTrackEdit(editing.orig, editing.draft);
+    if (!changed) {
+      setEditing(null);
+      return;
+    }
     setBusy(true);
     setFailure(null);
     try {
-      if (edit.deleting) {
-        await deleteCloudLibraryTracks({ account_id: id, cloud_ids: [edit.cloud_id], mode: 'everywhere' });
-      } else {
-        await editCloudLibraryTracks({ account_id: id, edits: [{ cloud_id: edit.cloud_id, title: edit.title.trim() }] });
-      }
-      setEdit(null);
-      refresh();
+      await editCloudLibraryTracks({ account_id: id, edits: [edit] });
+      setEditing(null);
+      await load();
     } catch (err) {
       setFailure(err);
     } finally {
       setBusy(false);
     }
   };
-  return html`<div class="cloud-list">
-    <${ErrorMessage} error=${error} />
-    ${!error && !rows && html`<${SkeletonRows} n=${3} kind="track" />`}
-    ${rows?.length === 0 && html`<p class="quiet-note">No uploaded tracks</p>`}
-    ${rows?.map((t) => {
-      const active = edit?.cloud_id === t.cloud_id;
-      const deleting = active && edit.deleting;
-      const detail = [t.artist, t.album, t.format?.toUpperCase(), trackLength(t.duration_ms)].filter(Boolean).join(' · ');
-      return html`<div class="cloud-item" key=${t.cloud_id}>
-        <div class="cloud-row">
-          ${active && !deleting
-            ? html`<input class="field-input" aria-label="Track title" value=${edit.title}
-                onInput=${(e) => setEdit({ ...edit, title: e.currentTarget.value })} />`
-            : html`<div class="cloud-info">
-                <strong class="cloud-truncate" title=${t.title}>${t.title}</strong>
-                <span class="apple-bulk-note cloud-truncate" title=${detail}>${deleting ? 'Remove from all devices?' : detail}</span>
-              </div>`}
-          ${active
-            ? html`<${Button} size="sm" variant=${deleting ? 'danger' : 'primary'} disabled=${busy || (!deleting && !edit.title.trim())}
-                onClick=${save}>${deleting ? 'Confirm delete' : 'Save'}</${Button}>
-              <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => reset(null)}>Cancel</${Button}>`
-            : html`<${Button} size="sm" disabled=${busy} onClick=${() => reset({ cloud_id: t.cloud_id, title: t.title })}>Rename</${Button}>
-              <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => reset({ cloud_id: t.cloud_id, deleting: true })}>Delete</${Button}>`}
+
+  const confirmDelete = async (cloudId) => {
+    if (busy) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      await deleteCloudLibraryTracks({ account_id: id, cloud_ids: [cloudId], mode: 'everywhere' });
+      setDeletingId(0);
+      await load();
+    } catch (err) {
+      setFailure(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (editing) {
+    const { changed } = diffCloudTrackEdit(editing.orig, editing.draft);
+    const titleOK = Boolean(String(editing.draft.title || '').trim());
+    return html`<${Dialog} name="cloud-tracks" className="sheet cloud-dialog" labelledBy="cloud-edit-title" onClose=${onClose}>
+      <div class="sheet-head">
+        <div class="cloud-row" style="gap:6px">
+          <${Button} variant="ghost" icon="chevron-left" aria-label="Back" onClick=${() => setEditing(null)} />
+          <h2 id="cloud-edit-title" class="card-title apple-bulk-title">Edit track metadata</h2>
         </div>
-        ${active && html`<${ErrorMessage} error=${failure} />`}
-      </div>`;
-    })}
+        <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
+      </div>
+      <div class="cloud-content">
+        <${ErrorMessage} error=${failure} />
+        <${MetadataFields} draft=${editing.draft} onChange=${(draft) => setEditing({ ...editing, draft })} includeRating=${true} />
+      </div>
+      <div class="apple-bulk-foot">
+        <${Button} variant="ghost" disabled=${busy} onClick=${() => setEditing(null)}>Cancel</${Button}>
+        <${Button} variant="primary" disabled=${busy || !titleOK || !changed} onClick=${saveEdit}>Save</${Button}>
+      </div>
+    </${Dialog}>`;
+  }
+
+  return html`<${Dialog} name="cloud-tracks" className="sheet cloud-dialog" labelledBy="cloud-tracks-title" onClose=${onClose}>
+    <div class="sheet-head">
+      <h2 id="cloud-tracks-title" class="card-title apple-bulk-title">Uploaded tracks</h2>
+      <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
+    </div>
+    ${accounts.length > 1 && html`<${TargetAccountRow} accounts=${accounts} value=${id} onChange=${setId} disabled=${busy} />`}
+    <div class="cloud-content">
+      <${ErrorMessage} error=${state.error || failure} />
+      ${!state.error && state.rows === null && html`<${SkeletonRows} n=${3} kind="track" />`}
+      ${state.rows?.length === 0 && html`<p class="quiet-note">No uploaded tracks yet</p>`}
+      ${state.rows?.map((t) => {
+        const deleting = deletingId === t.cloud_id;
+        const detail = [t.artist, t.album, t.format?.toUpperCase(), trackLength(t.duration_ms)].filter(Boolean).join(' · ');
+        return html`<div class="cloud-item" key=${t.cloud_id}>
+          <div class="cloud-row">
+            <div class="cloud-info">
+              <strong class="cloud-truncate" title=${t.title}>${t.title}</strong>
+              <span class="apple-bulk-note cloud-truncate" title=${detail}>${deleting ? 'Remove from all devices?' : detail}</span>
+            </div>
+            ${deleting
+              ? html`<${Button} size="sm" variant="danger" disabled=${busy} onClick=${() => confirmDelete(t.cloud_id)}>Confirm delete</${Button}>
+                <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => setDeletingId(0)}>Cancel</${Button}>`
+              : html`<${Button} size="sm" disabled=${busy} onClick=${() => openEdit(t)}>Edit</${Button}>
+                <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => setDeletingId(t.cloud_id)}>Delete</${Button}>`}
+          </div>
+        </div>`;
+      })}
+    </div>
+  </${Dialog}>`;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Compact active cloud activity bar (replaces Queue tab)
+// ---------------------------------------------------------------------------
+
+export function CloudActivityStrip({ accounts, trigger = 0 }) {
+  const { subscribeFeed, epoch, toast } = useApp();
+  const [active, setActive] = useState(null);
+  const [failed, setFailed] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const seenRef = useRef(new Set());
+  const dismissedRef = useRef(new Set());
+
+  const refresh = useCallback(async () => {
+    if (!accounts?.length) {
+      setActive(null);
+      setFailed(null);
+      return;
+    }
+    try {
+      const page = await listCloudLibraryJobs({ limit: 30 });
+      const jobs = page.jobs || [];
+      const running = jobs.find((j) => j.status === 'running') || jobs.find((j) => j.status === 'queued') || null;
+      const byId = new Map(jobs.map((j) => [j.id, j]));
+      let nextFailed = null;
+      for (const prevId of seenRef.current) {
+        const cur = byId.get(prevId);
+        if (!cur) continue;
+        if (cur.status === 'completed') {
+          const msg = cur.kind === 'transfer'
+            ? `Transferred “${cur.title}” to ${(cur.target_storefront || '').toUpperCase()}`
+            : `Uploaded “${cur.title}” to cloud`;
+          toast?.({ message: msg, role: 'success' });
+        } else if (cur.status === 'failed' && !dismissedRef.current.has(cur.id)) {
+          nextFailed = cur;
+        }
+      }
+      seenRef.current = new Set(jobs.filter((j) => j.status === 'running' || j.status === 'queued').map((j) => j.id));
+      setActive(running);
+      setFailed((prev) => nextFailed || (prev && byId.get(prev.id)?.status === 'failed' && !dismissedRef.current.has(prev.id) ? byId.get(prev.id) : null));
+    } catch {
+      // Background strip stays quiet on transient errors.
+    }
+  }, [accounts?.length, toast]);
+
+  useEffect(() => {
+    refresh();
+    const off = subscribeFeed?.((batch) => {
+      if (batch.some((m) => m.type === 'state_invalidated' && m.invalidation?.domain === 'cloud_library')) refresh();
+    });
+    const offReconnect = onStatusReconnect(refresh);
+    return () => {
+      off?.();
+      offReconnect();
+    };
+  }, [refresh, subscribeFeed, epoch, trigger]);
+
+  const job = active || failed;
+  if (!job) return null;
+
+  const isFailed = !active && Boolean(failed);
+  const act = async (fn) => {
+    setBusy(true);
+    try {
+      await fn(job.id);
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const dismiss = async () => {
+    dismissedRef.current.add(job.id);
+    setFailed(null);
+    try { await deleteCloudLibraryJob(job.id); } catch { /* best effort */ }
+  };
+
+  const statusText = isFailed
+    ? (job.error || 'Cloud task failed')
+    : job.status === 'queued'
+      ? 'Queued for cloud'
+      : job.kind === 'transfer'
+        ? `To ${(job.target_storefront || '').toUpperCase()} · ${job.completed_items}/${job.total_items}`
+        : `Uploading · ${job.completed_items}/${job.total_items}`;
+
+  return html`<div class="card cloud-active-bar" data-section="cloud-activity">
+    <div class="card-body cloud-row">
+      <${Icon} name=${isFailed ? 'circle-x' : 'upload'} />
+      <div class="cloud-info">
+        <strong class="cloud-truncate">${job.title}</strong>
+        <span class="apple-bulk-note cloud-truncate" data-role=${isFailed ? 'danger' : undefined}>${statusText}</span>
+      </div>
+      ${isFailed
+        ? html`<${Button} size="sm" disabled=${busy} onClick=${() => act(retryCloudLibraryJob)}>Retry</${Button}>
+          <${Button} size="sm" variant="ghost" icon="x" aria-label="Dismiss" disabled=${busy} onClick=${dismiss} />`
+        : html`<${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => act(cancelCloudLibraryJob)}>Cancel</${Button}>`}
+    </div>
   </div>`;
 }

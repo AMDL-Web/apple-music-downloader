@@ -364,6 +364,7 @@ export const listCloudLibraryTracks = (accountId, uploadedOnly = true) =>
 export const editCloudLibraryTracks = (body) => request('PATCH', '/api/v1/cloud-library/tracks', undefined, { body });
 export const deleteCloudLibraryTracks = (body) => request('DELETE', '/api/v1/cloud-library/tracks', undefined, { body });
 export const createCloudLibraryUpload = (body) => request('POST', '/api/v1/cloud-library/uploads', undefined, { body });
+export const checkCloudLibraryUpload = (body) => request('POST', '/api/v1/cloud-library/uploads/check', undefined, { body });
 export const previewCloudLibraryTransfer = (body) =>
   request('POST', '/api/v1/cloud-library/transfers/preview', undefined, { body, timeoutMs: QUALITY_TIMEOUT_MS });
 export const createCloudLibraryTransfer = (body) =>
