@@ -5,10 +5,12 @@ package app
 import (
 	"errors"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall/js"
 
+	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/recognize"
 )
 
@@ -37,15 +39,55 @@ class AMDLMicCaptureProcessor extends AudioWorkletProcessor {
 registerProcessor('amdl-mic-capture', AMDLMicCaptureProcessor);
 `
 
-func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError func(msg string)) (func(), error) {
+func browserUA() string {
+	nav := js.Global().Get("navigator")
+	if nav.IsUndefined() || nav.IsNull() {
+		return ""
+	}
+	return nav.Get("userAgent").String()
+}
+
+func (a *App) canCaptureSystemAudio() bool {
+	nav := js.Global().Get("navigator")
+	if nav.IsUndefined() || nav.IsNull() {
+		return false
+	}
+	md := nav.Get("mediaDevices")
+	if md.IsUndefined() || md.IsNull() || md.Get("getDisplayMedia").Type() != js.TypeFunction {
+		return false
+	}
+	ua := browserUA()
+	// Safari and Firefox do not reliably expose audio tracks via getDisplayMedia.
+	if strings.Contains(ua, "Firefox") {
+		return false
+	}
+	if strings.Contains(ua, "Safari") && !strings.Contains(ua, "Chrome") && !strings.Contains(ua, "Chromium") && !strings.Contains(ua, "Edg") {
+		return false
+	}
+	return true
+}
+
+func (a *App) systemAudioIsTabOnly() bool {
+	// Chromium exposes full system audio on Windows/ChromeOS, while macOS/Linux
+	// primarily support browser tab audio capture via getDisplayMedia.
+	ua := browserUA()
+	return !strings.Contains(ua, "Windows") && !strings.Contains(ua, "CrOS")
+}
+
+func (a *App) startAudioCapture(source appui.AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (func(), error) {
+	isSystem := source == appui.AudioCaptureSystem
 	win := js.Global()
 	nav := win.Get("navigator")
 	mediaDevices := js.Undefined()
 	if !nav.IsUndefined() && !nav.IsNull() {
 		mediaDevices = nav.Get("mediaDevices")
 	}
-	if mediaDevices.IsUndefined() || mediaDevices.IsNull() || mediaDevices.Get("getUserMedia").Type() != js.TypeFunction {
-		return nil, errors.New("browser microphone requires HTTPS or localhost")
+	method := "getUserMedia"
+	if isSystem {
+		method = "getDisplayMedia"
+	}
+	if mediaDevices.IsUndefined() || mediaDevices.IsNull() || mediaDevices.Get(method).Type() != js.TypeFunction {
+		return nil, errors.New("browser audio capture requires HTTPS or localhost")
 	}
 	audioCtxCtor := win.Get("AudioContext")
 	if audioCtxCtor.IsUndefined() || audioCtxCtor.IsNull() {
@@ -163,14 +205,20 @@ func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError 
 		}
 	}
 
-	// Disable voice DSP (echo cancellation / noise suppression / AGC) because
-	// browsers treat nearby music as background noise and strip song harmonics.
-	constraints := map[string]any{
-		"audio": map[string]any{
-			"echoCancellation": false,
-			"noiseSuppression": false,
-			"autoGainControl":  false,
-		},
+	audioConstraints := map[string]any{
+		"echoCancellation": false,
+		"noiseSuppression": false,
+		"autoGainControl":  false,
+	}
+	var constraints map[string]any
+	if isSystem {
+		constraints = map[string]any{
+			"video":       map[string]any{"displaySurface": "browser"},
+			"audio":       audioConstraints,
+			"systemAudio": "include",
+		}
+	} else {
+		constraints = map[string]any{"audio": audioConstraints}
 	}
 
 	var onStream, onStreamErr js.Func
@@ -185,6 +233,38 @@ func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError 
 			return nil
 		}
 		st := args[0]
+		if isSystem {
+			// Immediately drop video tracks; only audio is needed for song recognition.
+			vTracks := st.Call("getVideoTracks")
+			for i := range vTracks.Length() {
+				vt := vTracks.Index(i)
+				vt.Call("stop")
+				st.Call("removeTrack", vt)
+			}
+			aTracks := st.Call("getAudioTracks")
+			if aTracks.Length() == 0 {
+				tracks := st.Call("getTracks")
+				for i := range tracks.Length() {
+					tracks.Index(i).Call("stop")
+				}
+				stop()
+				if onError != nil {
+					go a.post(func() { onError("no audio track shared (enable 'Share audio' in the browser picker)") })
+				}
+				return nil
+			}
+			onEnded := addFunc(js.FuncOf(func(_ js.Value, _ []js.Value) any {
+				if !stopped.Load() {
+					stop()
+					if onError != nil {
+						go a.post(func() { onError("audio sharing stopped") })
+					}
+				}
+				return nil
+			}))
+			aTracks.Index(0).Call("addEventListener", "ended", onEnded)
+		}
+
 		ac := audioCtxCtor.New()
 		if ac.Get("state").String() == "suspended" {
 			ac.Call("resume")
@@ -271,14 +351,18 @@ func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError 
 		if stopped.Load() {
 			return nil
 		}
-		msg := "microphone permission denied or unavailable"
+		msg := "audio permission denied or unavailable"
 		if len(args) > 0 && !args[0].IsUndefined() && !args[0].IsNull() {
 			if name := args[0].Get("name"); !name.IsUndefined() && !name.IsNull() {
 				switch name.String() {
 				case "NotAllowedError", "PermissionDeniedError":
-					msg = "microphone permission denied"
+					if isSystem {
+						msg = "audio sharing cancelled or denied"
+					} else {
+						msg = "microphone permission denied"
+					}
 				case "NotFoundError", "DevicesNotFoundError":
-					msg = "no microphone input device found"
+					msg = "no audio input device found"
 				default:
 					msg = args[0].Call("toString").String()
 				}
@@ -291,6 +375,6 @@ func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError 
 		return nil
 	}))
 
-	mediaDevices.Call("getUserMedia", constraints).Call("then", onStream, onStreamErr)
+	mediaDevices.Call(method, constraints).Call("then", onStream, onStreamErr)
 	return stop, nil
 }

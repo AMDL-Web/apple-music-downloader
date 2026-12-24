@@ -1697,5 +1697,11 @@
   "recognizeShowMoreEditions": "他 {count} 件のバージョンを表示",
   "recognizeShowLessEditions": "折りたたむ",
   "recognizeInLibrary": "ライブラリ内",
-  "recognizeDownloaded": "ダウンロード済み"
+  "recognizeDownloaded": "ダウンロード済み",
+  "recognizeSourceMic": "マイク",
+  "recognizeSourceSystem": "システム音声",
+  "recognizeSourceTab": "タブ音声",
+  "recognizeListeningSystemTitle": "システム音声を聴き取り中…",
+  "recognizeListeningTabTitle": "タブ音声を聴き取り中…",
+  "recognizeSilenceHint": "音声が検出されません・再生中か確認してください"
 }

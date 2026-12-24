@@ -12,6 +12,7 @@ import (
 
 	"github.com/ebitengine/purego"
 
+	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/recognize"
 )
 
@@ -49,7 +50,7 @@ func loadPulseMic() error {
 	micPulseOnce.Do(func() {
 		lib, err := purego.Dlopen("libpulse-simple.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		if err != nil {
-			micPulseErr = fmt.Errorf("microphone unavailable (libpulse-simple.so.0 not found): %w", err)
+			micPulseErr = fmt.Errorf("audio capture unavailable (libpulse-simple.so.0 not found): %w", err)
 			return
 		}
 		purego.RegisterLibFunc(&paMicNew, lib, "pa_simple_new")
@@ -65,7 +66,13 @@ func cstrBytes(s string) *byte {
 	return &b[0]
 }
 
-func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError func(msg string)) (func(), error) {
+func (a *App) canCaptureSystemAudio() bool {
+	return loadPulseMic() == nil
+}
+
+func (a *App) systemAudioIsTabOnly() bool { return false }
+
+func (a *App) startAudioCapture(source appui.AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (func(), error) {
 	if err := loadPulseMic(); err != nil {
 		return nil, err
 	}
@@ -84,14 +91,28 @@ func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError 
 		minReq:    ^uint32(0),
 		fragSize:  chunkBytes,
 	}
+	var (
+		devPtr     *byte
+		streamName = "Song Recognition"
+	)
+	if source == appui.AudioCaptureSystem {
+		// PipeWire and PulseAudio 15+ route @DEFAULT_MONITOR@ to the active
+		// default output sink's loopback monitor without extra permissions.
+		devPtr = cstrBytes("@DEFAULT_MONITOR@")
+		streamName = "System Audio Recognition"
+	}
+
 	var errCode int32
 	appC := cstrBytes("AMDL")
-	streamC := cstrBytes("Song Recognition")
-	handle := paMicNew(nil, appC, paStreamRecord, nil, streamC, &spec, nil, unsafe.Pointer(&attr), &errCode)
+	streamC := cstrBytes(streamName)
+	handle := paMicNew(nil, appC, paStreamRecord, devPtr, streamC, &spec, nil, unsafe.Pointer(&attr), &errCode)
 	if handle == 0 {
 		msg := paMicStrerror(errCode)
 		if msg == "" {
 			msg = fmt.Sprintf("pulse error %d", errCode)
+		}
+		if source == appui.AudioCaptureSystem {
+			return nil, errors.New("system audio capture failed: " + msg)
 		}
 		return nil, errors.New("microphone open failed: " + msg)
 	}

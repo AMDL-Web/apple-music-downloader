@@ -1697,5 +1697,11 @@
   "recognizeShowMoreEditions": "展开其余 {count} 个版本",
   "recognizeShowLessEditions": "收起",
   "recognizeInLibrary": "资料库中",
-  "recognizeDownloaded": "已下载"
+  "recognizeDownloaded": "已下载",
+  "recognizeSourceMic": "麦克风",
+  "recognizeSourceSystem": "系统音频",
+  "recognizeSourceTab": "标签页音频",
+  "recognizeListeningSystemTitle": "正在监听系统音频…",
+  "recognizeListeningTabTitle": "正在监听标签页音频…",
+  "recognizeSilenceHint": "未检测到播放中的声音 · 请确认音源正在播放"
 }

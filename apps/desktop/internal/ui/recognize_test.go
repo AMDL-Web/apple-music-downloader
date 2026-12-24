@@ -90,11 +90,9 @@ func TestRecognizeMicProgressiveMatchAndAutoStop(t *testing.T) {
 		"POST /api/v1/recognize": func(w http.ResponseWriter, r *http.Request) {
 			n := probes.Add(1)
 			if n == 1 {
-				// First probe at 3.5s misses; session must keep listening.
 				testkit.Reply(w, http.StatusOK, client.RecognizeResult{Matched: false})
 				return
 			}
-			// Second probe at 7s matches; hardware mic must be stopped automatically.
 			testkit.Reply(w, http.StatusOK, client.RecognizeResult{
 				Matched:    true,
 				Storefront: "jp",
@@ -123,9 +121,12 @@ func TestRecognizeMicProgressiveMatchAndAutoStop(t *testing.T) {
 
 	var (
 		pushChunk func(pcm []int16, level float32)
+		gotSource AudioCaptureSource
 		stopped   atomic.Int32
 	)
-	a.StartMicCapture = func(onChunk func(pcm []int16, level float32), _ func(string)) (func(), error) {
+	a.CanCaptureSystemAudio = func() bool { return true }
+	a.StartAudioCapture = func(source AudioCaptureSource, onChunk func(pcm []int16, level float32), _ func(string)) (func(), error) {
+		gotSource = source
 		pushChunk = onChunk
 		return func() { stopped.Add(1) }, nil
 	}
@@ -140,15 +141,22 @@ func TestRecognizeMicProgressiveMatchAndAutoStop(t *testing.T) {
 		t.Fatalf("open Recognize: %v", err)
 	}
 	tt.Frame()
+	// Switch to System audio source and start listening.
+	if err := tt.Click(locales.RecognizeSourceSystem()); err != nil {
+		t.Fatalf("select system audio source: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click(locales.RecognizeListen()); err != nil {
 		t.Fatalf("start listening: %v", err)
 	}
 	tt.Frame()
-	if !a.Store.Recognize.Listening || !tt.HasText(locales.RecognizeListeningTitle()) {
-		t.Fatalf("expected listening state; listening=%v texts=%v", a.Store.Recognize.Listening, tt.Texts())
+	if gotSource != AudioCaptureSystem {
+		t.Fatalf("got source %v, want AudioCaptureSystem", gotSource)
+	}
+	if !a.Store.Recognize.Listening || !tt.HasText(locales.RecognizeListeningSystemTitle()) {
+		t.Fatalf("expected system listening state; listening=%v texts=%v", a.Store.Recognize.Listening, tt.Texts())
 	}
 
-	// Feed 4 seconds of rich tone so probe #1 fires at 3.5s.
 	tone := make([]int16, 4*recognize.TargetSampleRate)
 	for i := range tone {
 		ts := float64(i) / float64(recognize.TargetSampleRate)
@@ -160,10 +168,9 @@ func TestRecognizeMicProgressiveMatchAndAutoStop(t *testing.T) {
 		return probes.Load() == 1 && !a.Store.Recognize.ProbeInFlight
 	})
 	if !a.Store.Recognize.Listening || stopped.Load() != 0 {
-		t.Fatalf("mic should stay active after first miss: listening=%v stopped=%d", a.Store.Recognize.Listening, stopped.Load())
+		t.Fatalf("capture should stay active after first miss: listening=%v stopped=%d", a.Store.Recognize.Listening, stopped.Load())
 	}
 
-	// Feed another 4 seconds (total 8s) so probe #2 fires at 7s and matches.
 	pushChunk(tone, 0.85)
 	run(func() bool {
 		tt.Frame()
@@ -173,7 +180,7 @@ func TestRecognizeMicProgressiveMatchAndAutoStop(t *testing.T) {
 		t.Fatal("listening should be false after match")
 	}
 	if stopped.Load() != 1 {
-		t.Fatalf("expected mic stop called once on match, got %d", stopped.Load())
+		t.Fatalf("expected capture stop called once on match, got %d", stopped.Load())
 	}
 	assertNoTesterDiagnostics(t, tt)
 }
@@ -183,7 +190,7 @@ func TestRecognizeMicReleasesOnScreenLeave(t *testing.T) {
 	ui.TakeTurn(t)
 	a, run := demoOver(t, nil)
 	var stopped atomic.Int32
-	a.StartMicCapture = func(func([]int16, float32), func(string)) (func(), error) {
+	a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
 		return func() { stopped.Add(1) }, nil
 	}
 
@@ -204,13 +211,12 @@ func TestRecognizeMicReleasesOnScreenLeave(t *testing.T) {
 	if !a.Store.Recognize.Listening {
 		t.Fatal("expected listening")
 	}
-	// Switching to Home must stop hardware capture immediately.
 	if err := tt.Click(locales.NavHome()); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.Store.Recognize.Listening || stopped.Load() != 1 {
-		t.Fatalf("expected mic stopped on navigation away: listening=%v stopped=%d", a.Store.Recognize.Listening, stopped.Load())
+		t.Fatalf("expected capture stopped on navigation away: listening=%v stopped=%d", a.Store.Recognize.Listening, stopped.Load())
 	}
 	assertNoTesterDiagnostics(t, tt)
 }

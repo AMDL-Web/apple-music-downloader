@@ -1697,5 +1697,11 @@
   "recognizeShowMoreEditions": "展開其餘 {count} 個版本",
   "recognizeShowLessEditions": "收合",
   "recognizeInLibrary": "資料庫中",
-  "recognizeDownloaded": "已下載"
+  "recognizeDownloaded": "已下載",
+  "recognizeSourceMic": "麥克風",
+  "recognizeSourceSystem": "系統音訊",
+  "recognizeSourceTab": "分頁音訊",
+  "recognizeListeningSystemTitle": "正在監聽系統音訊…",
+  "recognizeListeningTabTitle": "正在監聽分頁音訊…",
+  "recognizeSilenceHint": "未偵測到播放中的聲音 · 請確認音源正在播放"
 }

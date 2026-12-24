@@ -11,16 +11,17 @@ import (
 
 	"github.com/ebitengine/purego"
 
+	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/recognize"
 )
 
 const (
-	aqFormatLinearPCM            uint32 = 0x6C70636D // 'lpcm'
-	aqFormatFlagIsSignedInteger  uint32 = 1 << 2
-	aqFormatFlagIsPacked         uint32 = 1 << 3
-	aqMicBuffers                        = 4
-	aqMicChunkSamples                   = recognize.TargetSampleRate / 20 // 50 ms
-	aqMicChunkBytes                     = aqMicChunkSamples * 2
+	aqFormatLinearPCM           uint32 = 0x6C70636D // 'lpcm'
+	aqFormatFlagIsSignedInteger uint32 = 1 << 2
+	aqFormatFlagIsPacked        uint32 = 1 << 3
+	aqMicBuffers                       = 4
+	aqMicChunkSamples                  = recognize.TargetSampleRate / 20 // 50 ms
+	aqMicChunkBytes                    = aqMicChunkSamples * 2
 )
 
 type aqMicASBD struct {
@@ -122,7 +123,16 @@ func loadDarwinMic() error {
 	return aqMicErr
 }
 
-func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), _ func(msg string)) (func(), error) {
+func (a *App) systemAudioIsTabOnly() bool { return false }
+
+func (a *App) startAudioCapture(source appui.AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (func(), error) {
+	if source == appui.AudioCaptureSystem {
+		return a.startDarwinSystemAudioTap(onChunk, onError)
+	}
+	return a.startDarwinMicCapture(onChunk)
+}
+
+func (a *App) startDarwinMicCapture(onChunk func(pcm []int16, level float32)) (func(), error) {
 	if err := loadDarwinMic(); err != nil {
 		return nil, err
 	}

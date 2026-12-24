@@ -20400,3 +20400,75 @@ func RecognizeDownloaded() string {
 func (msgs Messages) RecognizeDownloaded() string {
 	return Catalog.Format(msgs.locale, "recognizeDownloaded", nil)
 }
+
+// RecognizeSourceMic says "Microphone"
+// in the language the app shows.
+func RecognizeSourceMic() string {
+	return Catalog.Say("recognizeSourceMic", nil)
+}
+
+// RecognizeSourceMic says "Microphone"
+// in the language of msgs.
+func (msgs Messages) RecognizeSourceMic() string {
+	return Catalog.Format(msgs.locale, "recognizeSourceMic", nil)
+}
+
+// RecognizeSourceSystem says "System audio"
+// in the language the app shows.
+func RecognizeSourceSystem() string {
+	return Catalog.Say("recognizeSourceSystem", nil)
+}
+
+// RecognizeSourceSystem says "System audio"
+// in the language of msgs.
+func (msgs Messages) RecognizeSourceSystem() string {
+	return Catalog.Format(msgs.locale, "recognizeSourceSystem", nil)
+}
+
+// RecognizeSourceTab says "Tab audio"
+// in the language the app shows.
+func RecognizeSourceTab() string {
+	return Catalog.Say("recognizeSourceTab", nil)
+}
+
+// RecognizeSourceTab says "Tab audio"
+// in the language of msgs.
+func (msgs Messages) RecognizeSourceTab() string {
+	return Catalog.Format(msgs.locale, "recognizeSourceTab", nil)
+}
+
+// RecognizeListeningSystemTitle says "Listening to system audio…"
+// in the language the app shows.
+func RecognizeListeningSystemTitle() string {
+	return Catalog.Say("recognizeListeningSystemTitle", nil)
+}
+
+// RecognizeListeningSystemTitle says "Listening to system audio…"
+// in the language of msgs.
+func (msgs Messages) RecognizeListeningSystemTitle() string {
+	return Catalog.Format(msgs.locale, "recognizeListeningSystemTitle", nil)
+}
+
+// RecognizeListeningTabTitle says "Listening to tab audio…"
+// in the language the app shows.
+func RecognizeListeningTabTitle() string {
+	return Catalog.Say("recognizeListeningTabTitle", nil)
+}
+
+// RecognizeListeningTabTitle says "Listening to tab audio…"
+// in the language of msgs.
+func (msgs Messages) RecognizeListeningTabTitle() string {
+	return Catalog.Format(msgs.locale, "recognizeListeningTabTitle", nil)
+}
+
+// RecognizeSilenceHint says "No audio detected yet · make sure audio is playing"
+// in the language the app shows.
+func RecognizeSilenceHint() string {
+	return Catalog.Say("recognizeSilenceHint", nil)
+}
+
+// RecognizeSilenceHint says "No audio detected yet · make sure audio is playing"
+// in the language of msgs.
+func (msgs Messages) RecognizeSilenceHint() string {
+	return Catalog.Format(msgs.locale, "recognizeSilenceHint", nil)
+}

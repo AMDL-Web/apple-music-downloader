@@ -4486,5 +4486,11 @@
   "recognizeShowMoreEditions": "Show {count} more editions",
   "recognizeShowLessEditions": "Show fewer",
   "recognizeInLibrary": "In Library",
-  "recognizeDownloaded": "Downloaded"
+  "recognizeDownloaded": "Downloaded",
+  "recognizeSourceMic": "Microphone",
+  "recognizeSourceSystem": "System audio",
+  "recognizeSourceTab": "Tab audio",
+  "recognizeListeningSystemTitle": "Listening to system audio…",
+  "recognizeListeningTabTitle": "Listening to tab audio…",
+  "recognizeSilenceHint": "No audio detected yet · make sure audio is playing"
 }

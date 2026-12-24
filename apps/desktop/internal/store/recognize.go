@@ -13,33 +13,38 @@ const maxRecognizeHistory = 12
 // RecognizeHistoryEntry records one matched clip from the current session.
 type RecognizeHistoryEntry struct {
 	FileName string
-	Source   string // "mic" or "file"
+	Source   string // "mic", "system", or "file"
 	At       time.Time
 	Result   client.RecognizeResult
 }
 
-// RecognizeState holds the current audio recognition attempt (file or live mic)
-// and session history.
+// RecognizeState holds the current audio recognition attempt (file, live mic,
+// or system loopback audio) and session history.
 type RecognizeState struct {
-	Busy          bool
-	Listening     bool
-	Stage         string // "decoding", "matching", or "listening"
-	FileName      string
-	FileSize      int64
-	ListenElapsed time.Duration
-	ListenLevel   float32
-	ListenAttempt int
-	ProbeInFlight bool
-	Result        *client.RecognizeResult
-	Err           string
-	History       []RecognizeHistoryEntry
+	Busy           bool
+	Listening      bool
+	Stage          string // "decoding", "matching", or "listening"
+	FileName       string
+	FileSize       int64
+	ListenSource   string // "mic" or "system"
+	ListenElapsed  time.Duration
+	ListenLevel    float32
+	ListenHasAudio bool
+	ListenAttempt  int
+	ProbeInFlight  bool
+	Result         *client.RecognizeResult
+	Err            string
+	History        []RecognizeHistoryEntry
 
 	seq uint64
 }
 
-// BeginRecognizeListen starts a new live microphone listening session and
-// returns its sequence token.
-func (s *Store) BeginRecognizeListen() uint64 {
+// BeginRecognizeListen starts a new live audio capture session ("mic" or
+// "system") and returns its sequence token.
+func (s *Store) BeginRecognizeListen(source string) uint64 {
+	if source != "system" {
+		source = "mic"
+	}
 	r := &s.Recognize
 	r.seq++
 	r.Busy = false
@@ -47,8 +52,10 @@ func (s *Store) BeginRecognizeListen() uint64 {
 	r.Stage = "listening"
 	r.FileName = ""
 	r.FileSize = 0
+	r.ListenSource = source
 	r.ListenElapsed = 0
 	r.ListenLevel = 0
+	r.ListenHasAudio = false
 	r.ListenAttempt = 0
 	r.ProbeInFlight = false
 	r.Result = nil
@@ -57,19 +64,40 @@ func (s *Store) BeginRecognizeListen() uint64 {
 	return r.seq
 }
 
-// UpdateRecognizeListen publishes live elapsed time and normalized audio level
-// for the active listening session.
-func (s *Store) UpdateRecognizeListen(seq uint64, elapsed time.Duration, level float32) {
+// UpdateRecognizeListen publishes live elapsed time, normalized audio level,
+// and whether non-silent audio has been detected for the active session.
+func (s *Store) UpdateRecognizeListen(seq uint64, elapsed time.Duration, level float32, hasAudio bool) {
 	r := &s.Recognize
 	if !r.Listening || seq != r.seq {
 		return
 	}
 	r.ListenElapsed = elapsed
 	r.ListenLevel = level
+	if hasAudio {
+		r.ListenHasAudio = true
+	}
 	s.markDirty(DirtyRecognize)
 }
 
-// StopRecognizeListen ends the active microphone session cleanly without
+// FinishRecognizeNoMatch completes an active listening session as unmatched
+// (for example, when system audio remained silent until timeout).
+func (s *Store) FinishRecognizeNoMatch(seq uint64) {
+	r := &s.Recognize
+	if !r.Listening || seq != r.seq {
+		return
+	}
+	r.seq++
+	r.Listening = false
+	r.Busy = false
+	r.ProbeInFlight = false
+	r.Stage = ""
+	r.ListenLevel = 0
+	r.Result = &client.RecognizeResult{Matched: false}
+	r.Err = ""
+	s.markDirty(DirtyRecognize)
+}
+
+// StopRecognizeListen ends the active live capture session cleanly without
 // setting an error.
 func (s *Store) StopRecognizeListen(seq uint64) {
 	r := &s.Recognize
@@ -87,9 +115,9 @@ func (s *Store) StopRecognizeListen(seq uint64) {
 	s.markDirty(DirtyRecognize)
 }
 
-// ProbeRecognizeListen submits a progressive Shazam signature while the
-// microphone keeps recording. On a match, it finishes the session and invokes
-// onDone so the caller stops hardware capture at once.
+// ProbeRecognizeListen submits a progressive Shazam signature while capture
+// keeps running. On a match, it finishes the session and invokes onDone so the
+// caller stops hardware capture at once.
 func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.RecognizeSignature, final bool, onDone func()) {
 	r := &s.Recognize
 	if !r.Listening || seq != r.seq || r.ProbeInFlight {
@@ -102,6 +130,10 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 		}
 		s.FailRecognize(seq, "Backend is not connected")
 		return
+	}
+	source := r.ListenSource
+	if source == "" {
+		source = "mic"
 	}
 	r.ProbeInFlight = true
 	r.ListenAttempt++
@@ -126,7 +158,6 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 					}
 					return
 				}
-				// Transient probe error on an intermediate window: keep listening for the next window.
 				s.markDirty(DirtyRecognize)
 				return
 			}
@@ -135,7 +166,7 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 				r.Busy = false
 				r.Stage = ""
 				r.ListenLevel = 0
-				s.recordRecognizeResult("", "mic", res)
+				s.recordRecognizeResult("", source, res)
 				if onDone != nil {
 					onDone()
 				}
@@ -171,14 +202,16 @@ func (s *Store) BeginRecognizeDecoding(fileName string, size int64) uint64 {
 	r.Stage = "decoding"
 	r.FileName = fileName
 	r.FileSize = size
+	r.ListenSource = ""
 	r.ListenLevel = 0
+	r.ListenHasAudio = false
 	r.Result = nil
 	r.Err = ""
 	s.markDirty(DirtyRecognize)
 	return r.seq
 }
 
-// FailRecognize records a local decode, microphone, or validation error for seq.
+// FailRecognize records a local decode, capture, or validation error for seq.
 func (s *Store) FailRecognize(seq uint64, msg string) {
 	r := &s.Recognize
 	if seq != 0 && seq != r.seq {
@@ -277,6 +310,7 @@ func (s *Store) recordRecognizeResult(fileName, source string, res client.Recogn
 	copied := res
 	r.Result = &copied
 	r.Err = ""
+	r.ListenSource = source
 	if copied.Matched {
 		entry := RecognizeHistoryEntry{
 			FileName: fileName,
@@ -320,6 +354,7 @@ func (s *Store) SelectRecognizeHistory(idx int) {
 	r.ProbeInFlight = false
 	r.Stage = ""
 	r.FileName = entry.FileName
+	r.ListenSource = entry.Source
 	r.Result = &copied
 	r.Err = ""
 	s.markDirty(DirtyRecognize)
@@ -335,8 +370,10 @@ func (s *Store) ResetRecognize() {
 	r.Stage = ""
 	r.FileName = ""
 	r.FileSize = 0
+	r.ListenSource = ""
 	r.ListenElapsed = 0
 	r.ListenLevel = 0
+	r.ListenHasAudio = false
 	r.Result = nil
 	r.Err = ""
 	s.markDirty(DirtyRecognize)

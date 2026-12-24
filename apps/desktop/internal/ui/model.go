@@ -239,10 +239,17 @@ type App struct {
 	// DecodeRecognizeAudio optionally decodes audio to 16 kHz mono PCM on the
 	// client (used in browser Wasm to avoid uploading raw audio files).
 	DecodeRecognizeAudio func(name string, data []byte, done func(pcm []int16, err string))
-	// StartMicCapture begins live 16 kHz mono microphone capture and returns an
-	// idempotent stop function that immediately releases the hardware input.
-	StartMicCapture func(onChunk func(pcm []int16, level float32), onError func(msg string)) (stop func(), err error)
-	// micStop holds the active microphone capture stop handle, if any.
+	// StartAudioCapture begins live 16 kHz mono capture from either the
+	// microphone or system loopback audio and returns an idempotent stop
+	// function that immediately releases the hardware input.
+	StartAudioCapture func(source AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (stop func(), err error)
+	// CanCaptureSystemAudio reports whether system (or browser tab) audio
+	// loopback capture is supported on the current platform/OS version.
+	CanCaptureSystemAudio func() bool
+	// SystemAudioIsTabOnly indicates browser getDisplayMedia primarily targets
+	// a browser tab (macOS/Linux Chromium) rather than whole-OS system audio.
+	SystemAudioIsTabOnly bool
+	// micStop holds the active capture stop handle, if any.
 	micStop func()
 	micSeq  uint64
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in

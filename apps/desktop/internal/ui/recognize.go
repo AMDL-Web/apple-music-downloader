@@ -18,6 +18,16 @@ import (
 	"amdl/internal/recognize"
 )
 
+// AudioCaptureSource selects the live audio input for song recognition.
+type AudioCaptureSource int
+
+const (
+	// AudioCaptureMic captures from the system microphone.
+	AudioCaptureMic AudioCaptureSource = iota
+	// AudioCaptureSystem captures system loopback audio (or browser tab audio).
+	AudioCaptureSystem
+)
+
 var recognizeFileDrop = transfer.DropOptions{Formats: []transfer.Format{transfer.FileList}}
 
 // Progressive probe thresholds (in 16 kHz mono samples): 3.5s, 7s, 11s, 15s.
@@ -30,17 +40,32 @@ var recognizeMicProbeSamples = []int{
 
 const (
 	recognizeMaxMicSamples      = 16 * recognize.TargetSampleRate
+	recognizeMaxListenWall      = 16 * time.Second
+	recognizeSilenceThreshold   = 0.025
+	recognizeSilenceNoticeAfter = 3 * time.Second
 	recognizeCollapsedEditions  = 3
 	recognizeMicUIThrottleDelay = 60 * time.Millisecond
 )
 
+func (a *App) systemAudioSupported() bool {
+	return a.StartAudioCapture != nil && a.CanCaptureSystemAudio != nil && a.CanCaptureSystemAudio()
+}
+
+func (a *App) systemAudioLabel() string {
+	if a.SystemAudioIsTabOnly {
+		return locales.RecognizeSourceTab()
+	}
+	return locales.RecognizeSourceSystem()
+}
+
 // recognizeScreen renders the standalone song recognition screen supporting
-// both live microphone listening and local audio/video clip matching.
+// live microphone capture, system/tab audio loopback, and local clip matching.
 func (a *App) recognizeScreen() {
 	a.ensureSignals()
 	s := a.Store
 	dragOver := ui.NewSignal(false)
 	editionsExpanded := ui.NewSignal(false)
+	sourceSig := ui.NewSignal(int(AudioCaptureMic))
 
 	ui.Show(func() bool {
 		_ = a.sig.revConn.Get()
@@ -65,12 +90,21 @@ func (a *App) recognizeScreen() {
 		}, func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				offline := a.Store.Conn.Phase == client.Offline
-				if a.StartMicCapture != nil {
-					buttonOff(buttonPrimary, locales.RecognizeListenAgain(), icMic, offline).
-						OnClick(func() {
-							editionsExpanded.Set(false)
-							a.startMicRecognition()
-						})
+				if a.StartAudioCapture != nil {
+					if a.systemAudioSupported() {
+						segmented("recognize-source-top", sourceSig, []string{locales.RecognizeSourceMic(), a.systemAudioLabel()}, nil)
+					}
+					ui.DynamicOn(sourceSig.Get, func(srcIdx int) {
+						ic := icMic
+						if AudioCaptureSource(srcIdx) == AudioCaptureSystem {
+							ic = icHeadset
+						}
+						buttonOff(buttonPrimary, locales.RecognizeListenAgain(), ic, offline).
+							OnClick(func() {
+								editionsExpanded.Set(false)
+								a.startLiveRecognition(AudioCaptureSource(srcIdx))
+							})
+					})
 				}
 				buttonOff(buttonGhost, locales.RecognizeChooseAnother(), icUpload, offline || a.PickRecognizeFile == nil).
 					OnClick(func() {
@@ -129,9 +163,9 @@ func (a *App) recognizeScreen() {
 				case r.Result != nil && r.Result.Matched:
 					a.recognizeMatchView(r, editionsExpanded)
 				case r.Result != nil && !r.Result.Matched:
-					a.recognizeNoMatchView(r, editionsExpanded)
+					a.recognizeNoMatchView(r, sourceSig, editionsExpanded)
 				default:
-					a.recognizeEmptyView(r, dragOver, editionsExpanded)
+					a.recognizeEmptyView(r, dragOver, sourceSig, editionsExpanded)
 				}
 				if len(r.History) > 0 {
 					a.recognizeHistorySection(r, editionsExpanded)
@@ -141,15 +175,27 @@ func (a *App) recognizeScreen() {
 	})
 }
 
-func (a *App) startMicRecognition() {
-	if a.StartMicCapture == nil || a.Store == nil {
+func (a *App) startLiveRecognition(source AudioCaptureSource) {
+	if a.StartAudioCapture == nil || a.Store == nil {
 		return
+	}
+	if source == AudioCaptureSystem && !a.systemAudioSupported() {
+		source = AudioCaptureMic
 	}
 	a.stopMicRecognition()
 
+	// Avoid capturing AMDL's own local playback when listening to system audio.
+	if source == AudioCaptureSystem && a.Player != nil && a.Player.Playing() {
+		a.Player.Pause()
+	}
+
 	s := a.Store
 	sf := s.SearchRegion()
-	seq := s.BeginRecognizeListen()
+	srcTag := "mic"
+	if source == AudioCaptureSystem {
+		srcTag = "system"
+	}
+	seq := s.BeginRecognizeListen(srcTag)
 	a.micSeq = seq
 	a.SyncStore()
 
@@ -158,8 +204,10 @@ func (a *App) startMicRecognition() {
 		nextProbe  int
 		lastUIAt   time.Time
 		lastSec    int
+		hasAudio   bool
 		startedAt  = time.Now()
 		stoppedOut bool
+		tickDone   = make(chan struct{})
 	)
 
 	stopAll := func() {
@@ -167,6 +215,7 @@ func (a *App) startMicRecognition() {
 			return
 		}
 		stoppedOut = true
+		close(tickDone)
 		if a.micSeq == seq && a.micStop != nil {
 			fn := a.micStop
 			a.micStop = nil
@@ -174,9 +223,12 @@ func (a *App) startMicRecognition() {
 		}
 	}
 
-	stopFn, err := a.StartMicCapture(func(chunk []int16, level float32) {
+	stopFn, err := a.StartAudioCapture(source, func(chunk []int16, level float32) {
 		if stoppedOut || a.micSeq != seq || !s.Recognize.Listening {
 			return
+		}
+		if level >= recognizeSilenceThreshold {
+			hasAudio = true
 		}
 		if len(pcmBuf) < recognizeMaxMicSamples {
 			remain := recognizeMaxMicSamples - len(pcmBuf)
@@ -186,10 +238,10 @@ func (a *App) startMicRecognition() {
 			pcmBuf = append(pcmBuf, chunk...)
 		}
 
-		// Derive elapsed duration primarily from captured samples so both real
-		// mics and deterministic tests advance consistently.
+		// Use the larger of captured sample time and wall time so both fast
+		// deterministic tests and silent loopback streams stay accurate.
 		elapsed := time.Duration(len(pcmBuf)) * time.Second / recognize.TargetSampleRate
-		if wall := time.Since(startedAt); wall > elapsed && len(pcmBuf) == 0 {
+		if wall := time.Since(startedAt); wall > elapsed {
 			elapsed = wall
 		}
 		sec := int(elapsed / time.Second)
@@ -197,7 +249,7 @@ func (a *App) startMicRecognition() {
 		if lastUIAt.IsZero() || now.Sub(lastUIAt) >= recognizeMicUIThrottleDelay || sec != lastSec {
 			lastUIAt = now
 			lastSec = sec
-			s.UpdateRecognizeListen(seq, elapsed, level)
+			s.UpdateRecognizeListen(seq, elapsed, level, hasAudio)
 			a.SyncStore()
 		}
 
@@ -209,7 +261,6 @@ func (a *App) startMicRecognition() {
 			window := pcmBuf
 			winMax := recognize.WindowSeconds * recognize.TargetSampleRate
 			if len(window) > winMax {
-				// Use the latest 12s window to avoid button-click noise at t=0.
 				window = window[len(window)-winMax:]
 			}
 			sig := recognize.Generate(window)
@@ -240,6 +291,7 @@ func (a *App) startMicRecognition() {
 	})
 
 	if err != nil {
+		close(tickDone)
 		s.FailRecognize(seq, err.Error())
 		a.SyncStore()
 		return
@@ -250,7 +302,45 @@ func (a *App) startMicRecognition() {
 		}
 		return
 	}
-	a.micStop = stopFn
+
+	// Keep wall clock ticking even when WASAPI loopback emits no packets on silence.
+	if a.sig.ctx != nil {
+		ctx := a.sig.ctx
+		go func() {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-tickDone:
+					return
+				case <-ticker.C:
+					wall := time.Since(startedAt)
+					ctx.Post(func() {
+						if stoppedOut || a.micSeq != seq || !s.Recognize.Listening {
+							return
+						}
+						if wall >= recognizeMaxListenWall && !s.Recognize.ProbeInFlight {
+							stopAll()
+							s.FinishRecognizeNoMatch(seq)
+							a.SyncStore()
+							return
+						}
+						if wall > s.Recognize.ListenElapsed {
+							s.UpdateRecognizeListen(seq, wall, s.Recognize.ListenLevel*0.75, hasAudio)
+							a.SyncStore()
+						}
+					})
+				}
+			}
+		}()
+	}
+
+	a.micStop = func() {
+		stopAll()
+		if stopFn != nil {
+			stopFn()
+		}
+	}
 }
 
 func (a *App) stopMicRecognition() {
@@ -332,12 +422,14 @@ func (a *App) submitRecognizeClip(name string, data []byte) {
 	})
 }
 
-func (a *App) recognizeEmptyView(r *store.RecognizeState, dragOver *ui.Signal[bool], editionsExpanded *ui.Signal[bool]) {
+func (a *App) recognizeEmptyView(r *store.RecognizeState, dragOver *ui.Signal[bool], sourceSig *ui.Signal[int], editionsExpanded *ui.Signal[bool]) {
 	offline := a.Store.Conn.Phase == client.Offline
-	hasMic := a.StartMicCapture != nil
+	hasLive := a.StartAudioCapture != nil
+	hasSys := a.systemAudioSupported()
+
 	zone := ui.Column().Key("recognize-dropzone").Style(
 		style.Width(style.Fill),
-		style.Padding(36, 24),
+		style.Padding(34, 24),
 		style.Gap(14),
 		style.Align(style.Center),
 		style.Radius(radiusCard),
@@ -351,35 +443,45 @@ func (a *App) recognizeEmptyView(r *store.RecognizeState, dragOver *ui.Signal[bo
 		}),
 	)
 	zone.Children(func() {
-		// Interactive pulse medallion: clicking starts listening when mic is available.
-		medallion := ui.ButtonBase().Key("recognize-medallion").Style(
-			style.Width(56), style.Height(56), style.Radius(28),
-			style.Background(adaptiveInk.AccentSoft),
-			style.Align(style.Center), style.Justify(style.Center),
-			style.Cursor(style.CursorPointer),
-		).Label(locales.RecognizeListen())
-		medallion.OnClick(func() {
-			if offline {
-				return
+		ui.DynamicOn(sourceSig.Get, func(srcIdx int) {
+			src := AudioCaptureSource(srcIdx)
+			if !hasSys {
+				src = AudioCaptureMic
 			}
-			editionsExpanded.Set(false)
-			if hasMic {
-				a.startMicRecognition()
-			} else {
-				a.triggerRecognizePick()
-			}
-		})
-		medallion.Children(func() {
 			ic := icRecognize
-			if hasMic {
+			if hasLive {
 				ic = icMic
+				if src == AudioCaptureSystem {
+					ic = icHeadset
+				}
 			}
-			ui.Icon(ic).Style(style.Size(24, 24), style.TextColor(adaptiveInk.Accent))
+
+			// Interactive pulse medallion: clicking starts listening immediately.
+			medallion := ui.ButtonBase().Key("recognize-medallion").Style(
+				style.Width(56), style.Height(56), style.Radius(28),
+				style.Background(adaptiveInk.AccentSoft),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Cursor(style.CursorPointer),
+			).Label(locales.RecognizeListen())
+			medallion.OnClick(func() {
+				if offline {
+					return
+				}
+				editionsExpanded.Set(false)
+				if hasLive {
+					a.startLiveRecognition(src)
+				} else {
+					a.triggerRecognizePick()
+				}
+			})
+			medallion.Children(func() {
+				ui.Icon(ic).Style(style.Size(24, 24), style.TextColor(adaptiveInk.Accent))
+			})
 		})
 
 		title := locales.RecognizeDropTitle()
 		hint := locales.RecognizeDropHint()
-		if hasMic {
+		if hasLive {
 			title = locales.RecognizeEmptyTitle()
 			hint = locales.RecognizeEmptyHint()
 		}
@@ -392,13 +494,27 @@ func (a *App) recognizeEmptyView(r *store.RecognizeState, dragOver *ui.Signal[bo
 			)
 		})
 
-		ui.Row().Style(style.Padding(4, 0, 0, 0), style.Gap(10), style.Align(style.Center)).Children(func() {
-			if hasMic {
-				buttonOff(buttonPrimary, locales.RecognizeListen(), icMic, offline).
-					OnClick(func() {
-						editionsExpanded.Set(false)
-						a.startMicRecognition()
-					})
+		if hasSys {
+			segmented("recognize-source", sourceSig, []string{locales.RecognizeSourceMic(), a.systemAudioLabel()}, nil)
+		}
+
+		ui.Row().Style(style.Padding(2, 0, 0, 0), style.Gap(10), style.Align(style.Center)).Children(func() {
+			if hasLive {
+				ui.DynamicOn(sourceSig.Get, func(srcIdx int) {
+					src := AudioCaptureSource(srcIdx)
+					if !hasSys {
+						src = AudioCaptureMic
+					}
+					ic := icMic
+					if src == AudioCaptureSystem {
+						ic = icHeadset
+					}
+					buttonOff(buttonPrimary, locales.RecognizeListen(), ic, offline).
+						OnClick(func() {
+							editionsExpanded.Set(false)
+							a.startLiveRecognition(src)
+						})
+				})
 				buttonOff(buttonPlain, locales.RecognizePickFile(), icUpload, offline || a.PickRecognizeFile == nil).
 					OnClick(func() {
 						editionsExpanded.Set(false)
@@ -425,9 +541,23 @@ func (a *App) recognizeEmptyView(r *store.RecognizeState, dragOver *ui.Signal[bo
 func (a *App) recognizeListeningView(r *store.RecognizeState) {
 	secs := int(r.ListenElapsed / time.Second)
 	lvl := r.ListenLevel
-	// 5 symmetric bars driven by live microphone RMS level.
 	weights := [5]float32{0.45, 0.78, 1.0, 0.78, 0.45}
 	phase := float64(r.ListenElapsed.Milliseconds()) / 180.0
+
+	title := locales.RecognizeListeningTitle()
+	if r.ListenSource == "system" {
+		if a.SystemAudioIsTabOnly {
+			title = locales.RecognizeListeningTabTitle()
+		} else {
+			title = locales.RecognizeListeningSystemTitle()
+		}
+	}
+	sub := locales.RecognizeListeningHint(fmt.Sprintf("%02d", secs))
+	subColor := adaptiveInk.Muted
+	if r.ListenElapsed >= recognizeSilenceNoticeAfter && !r.ListenHasAudio {
+		sub = locales.RecognizeSilenceHint()
+		subColor = adaptiveInk.Warn
+	}
 
 	ui.Column().Key("recognize-listening").Style(
 		style.Width(style.Fill),
@@ -439,7 +569,6 @@ func (a *App) recognizeListeningView(r *store.RecognizeState) {
 		style.BorderWidth(1),
 		style.BorderColor(adaptiveInk.Accent),
 	).Children(func() {
-		// Live level meter inside the same 56x56 circular footprint (zero layout jump).
 		ui.Row().Style(
 			style.Width(56), style.Height(56), style.Radius(28),
 			style.Background(adaptiveInk.AccentSoft),
@@ -461,11 +590,11 @@ func (a *App) recognizeListeningView(r *store.RecognizeState) {
 		})
 
 		ui.Column().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
-			ui.Text(locales.RecognizeListeningTitle()).Style(
+			ui.Text(title).Style(
 				style.FontSize(15), style.FontWeight(650), style.SingleLine(true),
 			)
-			ui.Text(locales.RecognizeListeningHint(fmt.Sprintf("%02d", secs))).Style(
-				style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true),
+			ui.Text(sub).Style(
+				style.FontSize(12.5), style.TextColor(subColor), style.SingleLine(true),
 			)
 		})
 
@@ -512,9 +641,10 @@ func (a *App) recognizeBusyView(r *store.RecognizeState) {
 	})
 }
 
-func (a *App) recognizeNoMatchView(r *store.RecognizeState, editionsExpanded *ui.Signal[bool]) {
+func (a *App) recognizeNoMatchView(r *store.RecognizeState, sourceSig *ui.Signal[int], editionsExpanded *ui.Signal[bool]) {
 	offline := a.Store.Conn.Phase == client.Offline
-	hasMic := a.StartMicCapture != nil
+	hasLive := a.StartAudioCapture != nil
+	hasSys := a.systemAudioSupported()
 	ui.Column().Key("recognize-nomatch").Style(
 		style.Width(style.Fill),
 		style.Padding(32, 24),
@@ -530,13 +660,26 @@ func (a *App) recognizeNoMatchView(r *store.RecognizeState, editionsExpanded *ui
 		if r.FileName != "" {
 			ui.Text(r.FileName).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"))
 		}
+		if hasSys {
+			segmented("recognize-source-nomatch", sourceSig, []string{locales.RecognizeSourceMic(), a.systemAudioLabel()}, nil)
+		}
 		ui.Row().Style(style.Padding(4, 0, 0, 0), style.Gap(10), style.Align(style.Center)).Children(func() {
-			if hasMic {
-				buttonOff(buttonPrimary, locales.RecognizeListen(), icMic, offline).
-					OnClick(func() {
-						editionsExpanded.Set(false)
-						a.startMicRecognition()
-					})
+			if hasLive {
+				ui.DynamicOn(sourceSig.Get, func(srcIdx int) {
+					src := AudioCaptureSource(srcIdx)
+					if !hasSys {
+						src = AudioCaptureMic
+					}
+					ic := icMic
+					if src == AudioCaptureSystem {
+						ic = icHeadset
+					}
+					buttonOff(buttonPrimary, locales.RecognizeListen(), ic, offline).
+						OnClick(func() {
+							editionsExpanded.Set(false)
+							a.startLiveRecognition(src)
+						})
+				})
 				buttonOff(buttonPlain, locales.RecognizePickFile(), icUpload, offline || a.PickRecognizeFile == nil).
 					OnClick(func() {
 						editionsExpanded.Set(false)
@@ -551,6 +694,16 @@ func (a *App) recognizeNoMatchView(r *store.RecognizeState, editionsExpanded *ui
 			}
 		})
 	})
+}
+
+func (a *App) recognizeSourceDisplay(fileName, source string) string {
+	if fileName != "" {
+		return fileName
+	}
+	if source == "system" {
+		return a.systemAudioLabel()
+	}
+	return locales.RecognizeMicSource()
 }
 
 func (a *App) recognizeMatchView(r *store.RecognizeState, editionsExpanded *ui.Signal[bool]) {
@@ -591,14 +744,9 @@ func (a *App) recognizeMatchView(r *store.RecognizeState, editionsExpanded *ui.S
 			metaParts = append(metaParts, badge)
 		}
 	}
-	if r.FileName != "" {
-		metaParts = append(metaParts, r.FileName)
-	} else {
-		metaParts = append(metaParts, locales.RecognizeMicSource())
-	}
+	metaParts = append(metaParts, a.recognizeSourceDisplay(r.FileName, r.ListenSource))
 
 	ui.Column().Key("recognize-result").Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
-		// Primary matched track hero row (open, borderless layout per U-01).
 		ui.Row().Style(style.Width(style.Fill), style.Gap(18), style.Align(style.Center)).Children(func() {
 			widgets.Cover{
 				ArtTemplate: artURL,
@@ -644,7 +792,6 @@ func (a *App) recognizeMatchView(r *store.RecognizeState, editionsExpanded *ui.S
 					)
 				}
 
-				// Action strip directly under metadata, aligned flush left.
 				ui.Row().Style(style.Padding(6, 0, 0, 0), style.Gap(8), style.Align(style.Center)).Children(func() {
 					if song != nil {
 						canPlay := a.Player != nil && a.canPlaySong(*song)
@@ -678,8 +825,6 @@ func (a *App) recognizeMatchView(r *store.RecognizeState, editionsExpanded *ui.S
 			})
 		})
 
-		// Other matching editions for the same ISRC in this storefront,
-		// collapsed past recognizeCollapsedEditions so compilations never flood the page.
 		if len(res.Editions) > 0 {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 				sectionLabel(locales.RecognizeOtherEditions())
@@ -805,10 +950,7 @@ func (a *App) recognizeHistorySection(r *store.RecognizeState, editionsExpanded 
 				}
 				bg = hitPalette(*res.Song).Bg
 			}
-			sourceLabel := entry.FileName
-			if sourceLabel == "" {
-				sourceLabel = locales.RecognizeMicSource()
-			}
+			sourceLabel := a.recognizeSourceDisplay(entry.FileName, entry.Source)
 			btn := ui.ButtonBase().Key(fmt.Sprintf("rec-hist-%d", i)).Style(
 				style.Width(style.Fill),
 				style.Padding(8, 8),

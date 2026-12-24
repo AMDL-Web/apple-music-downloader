@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/recognize"
 )
 
@@ -42,31 +43,34 @@ var (
 	winIIDIAudioCaptureClient  = winGUID{0xc8adbd64, 0xe71e, 0x48a0, [8]byte{0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}}
 	winSubtypePCM              = winGUID{0x00000001, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 
-	winOle32                = syscall.NewLazyDLL("ole32.dll")
-	winKernel32             = syscall.NewLazyDLL("kernel32.dll")
-	winCoInitializeEx       = winOle32.NewProc("CoInitializeEx")
-	winCoUninitialize       = winOle32.NewProc("CoUninitialize")
-	winCoCreateInstance     = winOle32.NewProc("CoCreateInstance")
-	winCreateEventW         = winKernel32.NewProc("CreateEventW")
-	winSetEvent             = winKernel32.NewProc("SetEvent")
-	winWaitForMultipleObjs  = winKernel32.NewProc("WaitForMultipleObjects")
-	winCloseHandle          = winKernel32.NewProc("CloseHandle")
+	winOle32               = syscall.NewLazyDLL("ole32.dll")
+	winKernel32            = syscall.NewLazyDLL("kernel32.dll")
+	winCoInitializeEx      = winOle32.NewProc("CoInitializeEx")
+	winCoUninitialize      = winOle32.NewProc("CoUninitialize")
+	winCoCreateInstance    = winOle32.NewProc("CoCreateInstance")
+	winCreateEventW        = winKernel32.NewProc("CreateEventW")
+	winSetEvent            = winKernel32.NewProc("SetEvent")
+	winWaitForSingleObj    = winKernel32.NewProc("WaitForSingleObject")
+	winWaitForMultipleObjs = winKernel32.NewProc("WaitForMultipleObjects")
+	winCloseHandle         = winKernel32.NewProc("CloseHandle")
 )
 
 const (
-	winCLSCTXAll                  = 0x17
-	winCOINITMultithreaded        = 0
-	winECapture                   = 1
-	winEConsole                   = 0
-	winWaveFormatExtensibleTag    = 0xfffe
-	winSpeakerFrontCenter         = 0x4
-	winShareModeShared            = 0
-	winStreamFlagsEventCB         = 0x00040000
-	winStreamFlagsAutoConvert     = 0x80000000
-	winStreamFlagsSRCQuality      = 0x08000000
-	winBufferFlagSilent           = 0x2
-	winWaitObject0                = 0
-	winWaitTimeout                = 0x00000102
+	winCLSCTXAll               = 0x17
+	winCOINITMultithreaded     = 0
+	winERender                 = 0
+	winECapture                = 1
+	winEConsole                = 0
+	winWaveFormatExtensibleTag = 0xfffe
+	winSpeakerFrontCenter      = 0x4
+	winShareModeShared         = 0
+	winStreamFlagsLoopback     = 0x00020000
+	winStreamFlagsEventCB      = 0x00040000
+	winStreamFlagsAutoConvert  = 0x80000000
+	winStreamFlagsSRCQuality   = 0x08000000
+	winBufferFlagSilent        = 0x2
+	winWaitObject0             = 0
+	winWaitTimeout             = 0x00000102
 )
 
 //go:uintptrescapes
@@ -88,14 +92,19 @@ func winRelease(obj uintptr) {
 	}
 }
 
-func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError func(msg string)) (func(), error) {
+func (a *App) canCaptureSystemAudio() bool { return true }
+
+func (a *App) systemAudioIsTabOnly() bool { return false }
+
+func (a *App) startAudioCapture(source appui.AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (func(), error) {
+	isLoopback := source == appui.AudioCaptureSystem
 	ready := make(chan error, 1)
 	done := make(chan struct{})
 	var stopped atomic.Bool
 
 	stopEv, _, err := winCreateEventW.Call(0, 1, 0, 0)
 	if stopEv == 0 {
-		return nil, fmt.Errorf("microphone init failed (CreateEvent): %v", err)
+		return nil, fmt.Errorf("audio capture init failed (CreateEvent): %v", err)
 	}
 
 	var stopOnce sync.Once
@@ -141,16 +150,25 @@ func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError 
 			ready <- fmt.Errorf("WASAPI enumerator failed (0x%08x)", uint32(hr))
 			return
 		}
-		if hr := winCOMCall(enumerator, 4, winECapture, winEConsole, uintptr(unsafe.Pointer(&dev))); winFailed(hr) {
+
+		dataFlow := uintptr(winECapture)
+		if isLoopback {
+			dataFlow = winERender
+		}
+		if hr := winCOMCall(enumerator, 4, dataFlow, winEConsole, uintptr(unsafe.Pointer(&dev))); winFailed(hr) {
 			if uint32(hr) == 0x80070490 {
-				ready <- errors.New("no microphone input device found")
+				if isLoopback {
+					ready <- errors.New("no system audio output device found")
+				} else {
+					ready <- errors.New("no microphone input device found")
+				}
 				return
 			}
-			ready <- fmt.Errorf("microphone unavailable (0x%08x)", uint32(hr))
+			ready <- fmt.Errorf("audio device unavailable (0x%08x)", uint32(hr))
 			return
 		}
 		if hr := winCOMCall(dev, 3, uintptr(unsafe.Pointer(&winIIDIAudioClient)), winCLSCTXAll, 0, uintptr(unsafe.Pointer(&client))); winFailed(hr) {
-			ready <- fmt.Errorf("microphone activation failed (0x%08x)", uint32(hr))
+			ready <- fmt.Errorf("audio client activation failed (0x%08x)", uint32(hr))
 			return
 		}
 
@@ -167,49 +185,66 @@ func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError 
 			subFormat:      winSubtypePCM,
 		}
 		const bufDuration = 2_000_000 // 200 ms in 100ns units
-		flags := uintptr(winStreamFlagsEventCB | winStreamFlagsAutoConvert | winStreamFlagsSRCQuality)
+		flags := uintptr(winStreamFlagsAutoConvert | winStreamFlagsSRCQuality)
+		if isLoopback {
+			// Loopback uses timer polling rather than EVENTCALLBACK so drivers
+			// never reject the combination and silent outputs do not stall stop.
+			flags |= winStreamFlagsLoopback
+		} else {
+			flags |= winStreamFlagsEventCB
+		}
 		if hr := winCOMCall(client, 3, winShareModeShared, flags, bufDuration, 0, uintptr(unsafe.Pointer(&wf)), 0); winFailed(hr) {
-			ready <- fmt.Errorf("microphone initialize failed (0x%08x)", uint32(hr))
+			ready <- fmt.Errorf("WASAPI initialize failed (0x%08x)", uint32(hr))
 			return
 		}
 		if hr := winCOMCall(client, 14, uintptr(unsafe.Pointer(&winIIDIAudioCaptureClient)), uintptr(unsafe.Pointer(&capture))); winFailed(hr) {
-			ready <- fmt.Errorf("microphone capture service failed (0x%08x)", uint32(hr))
+			ready <- fmt.Errorf("WASAPI capture service failed (0x%08x)", uint32(hr))
 			return
 		}
 
-		ev, _, evErr := winCreateEventW.Call(0, 0, 0, 0)
-		if ev == 0 {
-			ready <- fmt.Errorf("microphone event failed: %v", evErr)
-			return
-		}
-		dataEv = ev
-		if hr := winCOMCall(client, 13, dataEv); winFailed(hr) {
-			ready <- fmt.Errorf("microphone event bind failed (0x%08x)", uint32(hr))
-			return
+		if !isLoopback {
+			ev, _, evErr := winCreateEventW.Call(0, 0, 0, 0)
+			if ev == 0 {
+				ready <- fmt.Errorf("microphone event failed: %v", evErr)
+				return
+			}
+			dataEv = ev
+			if hr := winCOMCall(client, 13, dataEv); winFailed(hr) {
+				ready <- fmt.Errorf("microphone event bind failed (0x%08x)", uint32(hr))
+				return
+			}
 		}
 		if hr := winCOMCall(client, 10); winFailed(hr) {
-			ready <- fmt.Errorf("microphone start failed (0x%08x)", uint32(hr))
+			ready <- fmt.Errorf("WASAPI start failed (0x%08x)", uint32(hr))
 			return
 		}
 		ready <- nil
 
 		handles := [2]uintptr{stopEv, dataEv}
 		for !stopped.Load() {
-			waitRes, _, _ := winWaitForMultipleObjs.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, 200)
-			if waitRes == winWaitObject0 || stopped.Load() {
-				return
-			}
-			if waitRes != winWaitObject0+1 && waitRes != winWaitTimeout {
-				if !stopped.Load() && onError != nil {
-					a.post(func() { onError("microphone wait failed") })
+			if isLoopback {
+				waitRes, _, _ := winWaitForSingleObj.Call(stopEv, 25)
+				if waitRes == winWaitObject0 || stopped.Load() {
+					return
 				}
-				return
+			} else {
+				waitRes, _, _ := winWaitForMultipleObjs.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, 200)
+				if waitRes == winWaitObject0 || stopped.Load() {
+					return
+				}
+				if waitRes != winWaitObject0+1 && waitRes != winWaitTimeout {
+					if !stopped.Load() && onError != nil {
+						a.post(func() { onError("microphone wait failed") })
+					}
+					return
+				}
 			}
+
 			for !stopped.Load() {
 				var packetFrames uint32
 				if hr := winCOMCall(capture, 5, uintptr(unsafe.Pointer(&packetFrames))); winFailed(hr) {
 					if !stopped.Load() && onError != nil {
-						a.post(func() { onError(fmt.Sprintf("microphone disconnected (0x%08x)", uint32(hr))) })
+						a.post(func() { onError(fmt.Sprintf("audio device disconnected (0x%08x)", uint32(hr))) })
 					}
 					return
 				}
@@ -220,7 +255,7 @@ func (a *App) startMicCapture(onChunk func(pcm []int16, level float32), onError 
 				var numFrames, bufFlags uint32
 				if hr := winCOMCall(capture, 3, uintptr(unsafe.Pointer(&dataPtr)), uintptr(unsafe.Pointer(&numFrames)), uintptr(unsafe.Pointer(&bufFlags)), 0, 0); winFailed(hr) {
 					if !stopped.Load() && onError != nil {
-						a.post(func() { onError(fmt.Sprintf("microphone read failed (0x%08x)", uint32(hr))) })
+						a.post(func() { onError(fmt.Sprintf("audio read failed (0x%08x)", uint32(hr))) })
 					}
 					return
 				}
