@@ -651,3 +651,40 @@ func TestExportAndImportConfig(t *testing.T) {
 		t.Fatalf("ImportConfig result = %+v", res)
 	}
 }
+
+func TestDoRawDecodeResponseError(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Accept"); got != "application/json" {
+			t.Errorf("%s %s Accept = %q, want application/json", r.Method, r.URL.Path, got)
+		}
+		switch r.URL.Path {
+		case "/api/v1/system":
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/cloud-library/uploads/file":
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data;") {
+				t.Errorf("upload Content-Type = %q, want multipart/form-data", r.Header.Get("Content-Type"))
+			}
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("{not-json"))
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	if _, err := c.System(ctx); err == nil || !strings.HasPrefix(err.Error(), "GET /api/v1/system: decode response: ") {
+		t.Fatalf("System decode err = %v, want GET /api/v1/system: decode response: ...", err)
+	}
+	if _, err := c.UploadCloudLibraryFile(ctx, "acct", "song.flac", strings.NewReader("audio")); err == nil ||
+		!strings.HasPrefix(err.Error(), "POST /api/v1/cloud-library/uploads/file: decode response: ") {
+		t.Fatalf("UploadCloudLibraryFile decode err = %v, want POST /api/v1/cloud-library/uploads/file: decode response: ...", err)
+	}
+}
