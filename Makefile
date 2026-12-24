@@ -193,7 +193,7 @@ verify: fmt-check $(COMMON_CHECKS) test node-test lint-workflows lint-shell lint
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto
 
 .PHONY: verify-gpu verify-gpu-publish gpu-diff
-verify-gpu: ## Require hardware GPU motion tests, spatial banding checks, and desktop GPU visual diff parity
+verify-gpu: ## Require hardware GPU motion tests, spatial banding checks, and strict desktop GPU visual diff parity (scoped opt-out: AMDL_GPU_DIFF_ALLOW=<scene-or-tag>)
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu
 
 # Compare local hardware-GPU screenshots, layout bounds, and accessibility trees

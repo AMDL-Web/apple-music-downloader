@@ -16,6 +16,7 @@ import {
   isUiGpuStampFile,
   needsWaitExample,
   parseGoListJson,
+  parseGpuDiffAllowList,
   parseGpuVisualDiffSummary,
   planVerification,
 } from './verify-changed.mjs';
@@ -263,23 +264,46 @@ test('parseGpuVisualDiffSummary extracts V2/V3 timings, scene counts, warnings, 
   assert.deepEqual(parsed.changed, ['[CHANGED] home-idle-1280 (desktop) px=0.120% (120)']);
 });
 
-test('buildGpuVisualDiffArgs enables diff coverage floor for base-vs-head runs and skips it on self-only', () => {
+test('buildGpuVisualDiffArgs enforces strict desktop drift and diff coverage on base-vs-head and skips both on self-only', () => {
   assert.deepEqual(
     buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', { baseRef: 'origin/main' }),
     [
       '/tmp/gpu-visual-diff.mjs',
       '--scenes', 'desktop',
       '--base', 'origin/main',
+      '--strict-desktop',
       '--min-diff-coverage', String(DEFAULT_GPU_DIFF_MIN_COVERAGE),
       '--min-diff-stmts', String(DEFAULT_GPU_DIFF_MIN_STMTS),
     ],
   );
   assert.deepEqual(
-    buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', { baseRef: 'origin/main', minDiffCoverage: 0 }),
+    buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', {
+      baseRef: 'origin/main',
+      minDiffCoverage: 0,
+      allowDesktopDiff: ['album-detail-1280', 'settings-cdn-1048'],
+    }),
+    [
+      '/tmp/gpu-visual-diff.mjs',
+      '--scenes', 'desktop',
+      '--base', 'origin/main',
+      '--strict-desktop',
+      '--ignore', 'album-detail-1280,settings-cdn-1048',
+    ],
+  );
+  assert.deepEqual(
+    buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', { baseRef: 'origin/main', strictDesktop: false, minDiffCoverage: 0 }),
     ['/tmp/gpu-visual-diff.mjs', '--scenes', 'desktop', '--base', 'origin/main'],
   );
   assert.deepEqual(
     buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', { baseRef: null }),
     ['/tmp/gpu-visual-diff.mjs', '--scenes', 'desktop', '--self-only'],
   );
+});
+
+test('parseGpuDiffAllowList accepts scoped scene IDs/tags and rejects blanket desktop wildcards', () => {
+  assert.deepEqual(parseGpuDiffAllowList(''), []);
+  assert.deepEqual(parseGpuDiffAllowList(' album-detail-1280 , settings-cdn-1048 '), ['album-detail-1280', 'settings-cdn-1048']);
+  for (const bad of ['desktop', 'DESKTOP', 'all', '*', 'album-detail-1280,desktop']) {
+    assert.throws(() => parseGpuDiffAllowList(bad), /blanket pattern/);
+  }
 });
