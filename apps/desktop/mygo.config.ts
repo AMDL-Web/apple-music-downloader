@@ -96,6 +96,7 @@ export function buildConfig(
     slug: "amdl-desktop",
     // macOS keys the app's permissions and window state on it: keep it.
     identifier: "me.lyjw.amdl",
+    urlSchemes: ["amdl"],
     version,
     icon: "icon.png",
     out: "build",

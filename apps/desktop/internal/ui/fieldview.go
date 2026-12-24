@@ -524,6 +524,11 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 						}
 						return f.Help()
 					})
+				} else if f.key == "wrapper.max_requests_per_second" {
+					settingsHelp(func() string {
+						_ = a.sig.revServer.Get()
+						return a.wrapperRateLimitHelp(a.configVal(f.key))
+					})
 				} else if help != "" {
 					settingsHelp(func() string { return help })
 				}
@@ -559,6 +564,33 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 			a.flacPNGWarningBanner(f.key)
 		}
 	})
+}
+
+func (a *App) wrapperRateLimitHelp(v any) string {
+	if a.Store != nil {
+		if w := a.Store.Server.Wrapper; w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready && w.Remote.Limits != nil && w.Remote.Limits.MaxRequestsPerSecond > 0 {
+			serverMax := w.Remote.Limits.MaxRequestsPerSecond
+			localRPS := 0.0
+			switch n := v.(type) {
+			case float64:
+				localRPS = n
+			case int:
+				localRPS = float64(n)
+			case int64:
+				localRPS = float64(n)
+			}
+			eff := serverMax
+			if localRPS > 0 && localRPS < serverMax {
+				eff = localRPS
+			}
+			effStr := strconv.FormatFloat(eff, 'f', -1, 64)
+			if localRPS <= 0 || localRPS > serverMax {
+				return locales.FieldWrapperRateLimitServerCapped(effStr)
+			}
+			return locales.FieldWrapperRateLimitServerMax(effStr, strconv.FormatFloat(serverMax, 'f', -1, 64))
+		}
+	}
+	return locales.FieldWrapperRateLimitHelp()
 }
 
 func (a *App) flacSelected() bool {

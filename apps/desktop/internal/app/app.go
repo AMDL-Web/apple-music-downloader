@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
@@ -166,6 +167,11 @@ type App struct {
 	iconDark   bool
 	// stopSafeArea detaches browser safe-area/visualViewport listeners on quit.
 	stopSafeArea func()
+	// deepLinkMu guards cold-start deep links arriving via OnOpenURL before
+	// ready() finishes building the window and view.
+	deepLinkMu      sync.Mutex
+	readyDone       bool
+	pendingDeepLink string
 }
 
 // Run runs the app until it quits.
@@ -234,6 +240,22 @@ func Run(opts Options) error {
 	}
 	if opts.Headless {
 		return a.runHeadless()
+	}
+	if shouldUseSingleInstance(opts) {
+		if !mygo.App.RequestSingleInstanceLock() {
+			return nil
+		}
+		mygo.App.OnSecondInstance(func([]string, string) {
+			a.post(func() { a.ShowWindow() })
+		})
+	}
+	if shouldRegisterURLScheme(opts) && !mygo.App.IsURLSchemeRegistered(customURLScheme) {
+		if err := mygo.App.RegisterURLScheme(customURLScheme); err != nil {
+			a.log.Debug("register url scheme skipped", "scheme", customURLScheme, "error", err)
+		}
+	}
+	if runtime.GOOS != "js" && opts.Shots == "" && opts.Preview == "" && !opts.Headless {
+		mygo.App.OnOpenURL(a.handleOpenURL)
 	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quit() })
 	mygo.App.WhenReady(a.ready)
@@ -587,6 +609,7 @@ func (a *App) ready() {
 	if a.opts.Shots != "" {
 		go func() { _ = a.captureScreens(a.opts.Shots) }()
 	}
+	a.drainPendingDeepLink()
 }
 
 // load reads the app's directories and settings, with the command line's

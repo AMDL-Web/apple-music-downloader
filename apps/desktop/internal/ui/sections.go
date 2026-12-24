@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -271,18 +272,19 @@ func (a *App) remoteWrapperFields(fields []*configField) {
 func (a *App) remoteWrapperStatusRow() {
 	c := ui.Current()
 	type rwStatusKey struct {
-		show        bool
-		active      bool
-		ready       bool
-		address     string
-		regionsText string
-		regionCount int
-		clientCount int
-		degraded    int
-		compactKey  bool
-		capsSummary string
-		errText     string
-		toggleErr   string
+		show          bool
+		active        bool
+		ready         bool
+		address       string
+		regionsText   string
+		regionCount   int
+		clientCount   int
+		degraded      int
+		compactKey    bool
+		capsSummary   string
+		limitsSummary string
+		errText       string
+		toggleErr     string
 	}
 	readStatus := func() rwStatusKey {
 		_ = a.sig.revServer.Get()
@@ -316,20 +318,32 @@ func (a *App) remoteWrapperStatusRow() {
 				capTokens = append(capTokens, "Classic")
 			}
 		}
+		var limitTokens []string
+		if r.Ready && r.Limits != nil {
+			if r.Limits.MaxConcurrency > 0 {
+				limitTokens = append(limitTokens, locales.RemoteWrapperLimitsConcurrency(r.Limits.MaxConcurrency))
+			}
+			if r.Limits.EffectiveRPS > 0 {
+				limitTokens = append(limitTokens, locales.RemoteWrapperLimitsRPS(strconv.FormatFloat(r.Limits.EffectiveRPS, 'f', -1, 64)))
+			} else if r.Limits.MaxRequestsPerSecond > 0 {
+				limitTokens = append(limitTokens, locales.RemoteWrapperLimitsRPS(strconv.FormatFloat(r.Limits.MaxRequestsPerSecond, 'f', -1, 64)))
+			}
+		}
 		enabled := a.remoteWrapperEnabled()
 		return rwStatusKey{
-			show:        true,
-			active:      r.Active && enabled,
-			ready:       r.Ready,
-			address:     r.Address,
-			regionsText: preview,
-			regionCount: len(regions),
-			clientCount: r.ClientCount,
-			degraded:    r.Degraded,
-			compactKey:  r.CompactKey,
-			capsSummary: strings.Join(capTokens, " · "),
-			errText:     r.Error,
-			toggleErr:   a.Store.Config.Failed["wrapper.enabled"],
+			show:          true,
+			active:        r.Active && enabled,
+			ready:         r.Ready,
+			address:       r.Address,
+			regionsText:   preview,
+			regionCount:   len(regions),
+			clientCount:   r.ClientCount,
+			degraded:      r.Degraded,
+			compactKey:    r.CompactKey,
+			capsSummary:   strings.Join(capTokens, " · "),
+			limitsSummary: strings.Join(limitTokens, " · "),
+			errText:       r.Error,
+			toggleErr:     a.Store.Config.Failed["wrapper.enabled"],
 		}
 	}
 	isOpen := func() bool { return readStatus().show }
@@ -466,6 +480,9 @@ func (a *App) remoteWrapperStatusRow() {
 									}
 									if rk.capsSummary != "" {
 										meta = append(meta, rk.capsSummary)
+									}
+									if rk.limitsSummary != "" {
+										meta = append(meta, rk.limitsSummary)
 									}
 									if len(meta) > 0 {
 										ui.Text("· "+strings.Join(meta, " · ")).Style(

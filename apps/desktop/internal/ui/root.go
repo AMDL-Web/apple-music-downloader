@@ -417,6 +417,7 @@ func (a *App) View() {
 	a.hookDialog()
 	a.ruleDialog()
 	a.updateNotesDialog()
+	a.wrapperConnectDialog()
 	a.toast()
 	a.tunePanel()
 	a.scrollbars()

@@ -469,14 +469,14 @@ func (cf *Config) acceptWrite(seq uint64, ans configAnswer) bool {
 	return true
 }
 
-// SetRemoteWrapper saves wrapper.address and optional wrapper.token atomically,
+// SetRemoteWrapper saves wrapper.address and wrapper.token atomically,
 // enabling the remote wrapper unless wrapper.enabled is locked by an override.
 func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
 	patch := map[string]any{"address": address}
 	if s.Config.LockedBy("wrapper.enabled") == "" {
 		patch["enabled"] = true
 	}
-	if token != "" {
+	if s.Config.LockedBy("wrapper.token") == "" {
 		patch["token"] = token
 	}
 	s.saveRemoteWrapper(patch, done)

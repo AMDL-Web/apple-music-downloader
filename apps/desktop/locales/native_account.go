@@ -369,6 +369,129 @@ func FieldWrapperRateLimitHelp() string {
 	)
 }
 
+func FieldWrapperRateLimitServerCapped(effectiveRPS string) string {
+	return fmt.Sprintf(
+		pickLang(
+			"Active: %s req/s (capped by remote backend).",
+			"当前生效：%s 次/秒（受远程后端上限钳制）。",
+			"目前生效：%s 次/秒（受遠端後端上限限制）。",
+			"現在適用: %s 回/秒（リモート上限で制限中）。",
+		),
+		effectiveRPS,
+	)
+}
+
+func FieldWrapperRateLimitServerMax(effectiveRPS, serverMaxRPS string) string {
+	return fmt.Sprintf(
+		pickLang(
+			"Active: %s req/s (server max %s req/s).",
+			"当前生效：%s 次/秒（远程后端上限 %s 次/秒）。",
+			"目前生效：%s 次/秒（遠端後端上限 %s 次/秒）。",
+			"現在適用: %s 回/秒（リモート上限 %s 回/秒）。",
+		),
+		effectiveRPS,
+		serverMaxRPS,
+	)
+}
+
+func RemoteWrapperLimitsConcurrency(n int) string {
+	return fmt.Sprintf(pickLang("%d concurrent", "%d 并发", "%d 並行", "同時 %d"), n)
+}
+
+func RemoteWrapperLimitsRPS(rps string) string {
+	return fmt.Sprintf(pickLang("%s req/s", "%s 次/秒", "%s 次/秒", "%s 回/秒"), rps)
+}
+
+func WrapperConnectTitle() string {
+	return pickLang(
+		"Connect remote decryption backend",
+		"连接远程解密后端",
+		"連線至遠端解密後端",
+		"リモート復号バックエンドに接続",
+	)
+}
+
+func WrapperConnectBody() string {
+	return pickLang(
+		"Review the server domain before connecting AMDL.",
+		"确认服务器域名后再将 AMDL 连接到该远程解密服务。",
+		"確認伺服器網域後再將 AMDL 連線至此遠端解密服務。",
+		"接続前にサーバードメインを確認してください。",
+	)
+}
+
+func WrapperConnectReplaceWarning(existingHost string) string {
+	return fmt.Sprintf(
+		pickLang(
+			"Replaces current remote backend (%s).",
+			"将替换当前远程后端（%s）。",
+			"將取代目前的遠端後端（%s）。",
+			"現在の設定（%s）を置き換えます。",
+		),
+		existingHost,
+	)
+}
+
+func WrapperConnectAction() string {
+	return pickLang("Connect", "连接", "連線", "接続")
+}
+
+func WrapperConnectConnecting() string {
+	return pickLang("Connecting…", "正在连接…", "正在連線…", "接続中…")
+}
+
+func WrapperConnectSuccess(host string) string {
+	return fmt.Sprintf(
+		pickLang("Connected to %s", "已连接到 %s", "已連線至 %s", "%s に接続しました"),
+		host,
+	)
+}
+
+func WrapperConnectInvalidLink() string {
+	return pickLang(
+		"Invalid remote backend connect link",
+		"无效的远程解密后端连接链接",
+		"無效的遠端解密後端連線連結",
+		"無効なリモートバックエンド接続リンクです",
+	)
+}
+
+func WrapperConnectErrExpired() string {
+	return pickLang(
+		"This connect link has expired or was already used.",
+		"该连接链接已过期或已被使用，请重新获取。",
+		"此連線連結已過期或已被使用，請重新取得。",
+		"この接続リンクは期限切れか使用済みです。",
+	)
+}
+
+func WrapperConnectErrForbidden() string {
+	return pickLang(
+		"This remote backend account is suspended.",
+		"该远程后端账号已被封禁或停用。",
+		"此遠端後端帳號已被停用。",
+		"このリモートバックエンドアカウントは停止されています。",
+	)
+}
+
+func WrapperConnectErrRateLimited() string {
+	return pickLang(
+		"Too many attempts. Please wait and try again.",
+		"请求过于频繁，请稍后再试。",
+		"請求過於頻繁，請稍後再試。",
+		"試行回数が多すぎます。しばらくしてから再試行してください。",
+	)
+}
+
+func WrapperConnectErrBadRequest() string {
+	return pickLang(
+		"The server rejected this connect link.",
+		"服务端拒绝了该连接链接，请检查链接是否完整。",
+		"伺服器拒絕了此連線連結，請檢查連結是否完整。",
+		"サーバーがこの接続リンクを拒否しました。",
+	)
+}
+
 func FieldUnitReqPerSec() string {
 	return pickLang("req/s", "次/秒", "次/秒", "回/秒")
 }

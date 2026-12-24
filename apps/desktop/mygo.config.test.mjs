@@ -64,6 +64,7 @@ test('MYGO_UPDATER_DELTAS overrides default delta count and rejects invalid valu
 test('buildConfig omits updates block when no updater key is configured and restricts Linux formats to deb', () => {
   const cfg = buildConfig({ DESKTOP_VERSION: '2.5.3-rc.4' });
   assert.equal('updates' in cfg, false);
+  assert.deepEqual(cfg.urlSchemes, ['amdl']);
   assert.deepEqual(cfg.linux.formats, ['deb']);
   assert.equal(cfg.windows.installerInclude, 'windows/installer.nsh');
   assert.equal(cfg.macos.icon, 'AppIcon.icon');

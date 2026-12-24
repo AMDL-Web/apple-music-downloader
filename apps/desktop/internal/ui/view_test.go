@@ -58,6 +58,7 @@ type fakeActions struct {
 	uninstFontCalls  int
 	installFontFn    func()
 	uninstFontFn     func()
+	redeemTicketFn   func(server, ticket string, done func(WrapperRedeemResult))
 }
 
 func (f *fakeActions) ApplySettings(s mode.Settings)         { f.applied = &s }
@@ -138,6 +139,15 @@ func (f *fakeActions) ClearLegacyWrapper(done func(string)) {
 	}
 	if done != nil {
 		done("")
+	}
+}
+func (f *fakeActions) RedeemWrapperTicket(server, ticket string, done func(WrapperRedeemResult)) {
+	if f.redeemTicketFn != nil {
+		f.redeemTicketFn(server, ticket, done)
+		return
+	}
+	if done != nil {
+		done(WrapperRedeemResult{Err: "not configured"})
 	}
 }
 func (f *fakeActions) SkipLegacyWrapper() { f.legacySkipCalls++ }

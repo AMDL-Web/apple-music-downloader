@@ -147,6 +147,30 @@ type Actions interface {
 	UninstallFontPack()
 	// PlexFontsReady reports whether IBM Plex Sans SC/JP faces are loaded.
 	PlexFontsReady() bool
+	// RedeemWrapperTicket exchanges a one-time connect ticket at
+	// POST <server>/connect/redeem off the UI thread (only after explicit user
+	// confirmation) and calls done on the UI thread.
+	RedeemWrapperTicket(server, ticket string, done func(WrapperRedeemResult))
+}
+
+// WrapperConnectRequest holds a validated amdl://wrapper/connect deep link
+// awaiting explicit user confirmation before any network I/O or config write.
+type WrapperConnectRequest struct {
+	Server string // canonical validated base URL (e.g. https://hm.amdl.dev)
+	Host   string // authoritative host shown in confirmation UI (e.g. hm.amdl.dev)
+	Ticket string // one-time ticket (ticket mode)
+	Token  string // static bearer token (direct mode)
+	Name   string // optional display label hint only
+}
+
+// WrapperRedeemResult reports the outcome of POST <server>/connect/redeem.
+type WrapperRedeemResult struct {
+	Address    string
+	Token      string
+	Name       string
+	Tier       string
+	HTTPStatus int
+	Err        string
 }
 
 // AccountImportResult reports the outcome of an in-process account credential
@@ -454,6 +478,7 @@ type App struct {
 	ruleAsk *ruleSheet
 	// updateNotesOpen shows the in-app structured release notes dialog.
 	updateNotesOpen bool
+	wrapperConnect  *wrapperConnectState
 	// nowShown is the job the sidebar's now card shows, kept while the
 	// card closes after it.
 	nowShown *store.Job
