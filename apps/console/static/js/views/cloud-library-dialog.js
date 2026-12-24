@@ -493,7 +493,7 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
           </div>`}`}
       </div>
       <div class="apple-bulk-foot cloud-upload-foot">
-        <${Button} variant="ghost" icon="music" disabled=${busy} onClick=${() => setViewingTracks(true)}>Uploaded</${Button}>
+        <${Button} icon="music" disabled=${busy} onClick=${() => setViewingTracks(true)}>Uploaded</${Button}>
         <div class="cloud-foot-actions">
           <${Button} variant="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
           ${partialDups

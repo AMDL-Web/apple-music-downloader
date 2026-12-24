@@ -1579,7 +1579,7 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 			accountID string
 		}
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.AlignContent(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true)).Children(func() {
-			button(buttonGhost, locales.CloudUploadedButton(), icNote).Key("cloud-uploaded-open").OnClick(func() {
+			button(buttonPlain, locales.CloudUploadedButton(), icNote).Key("cloud-uploaded-open").OnClick(func() {
 				a.openCloudTracksFromUpload()
 			})
 			ui.Row().Style(style.Align(style.Center), style.AlignContent(style.Center), style.Justify(style.End), style.Gap(8), style.Wrap(true)).Children(func() {
