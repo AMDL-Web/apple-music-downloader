@@ -454,6 +454,57 @@
   gap: var(--s-2);
 }
 
+.cloud-drop-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  min-height: 0;
+  flex: 1;
+}
+
+.cloud-drop-shell > .cloud-content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: -4px;
+  padding: 4px;
+}
+
+.sheet.cloud-dialog.cloud-drag-over {
+  border-color: var(--accent);
+}
+
+.cloud-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: var(--s-2);
+  padding: var(--s-5) var(--s-4);
+  border-radius: var(--r-control);
+  border: 1.5px dashed var(--border-strong, var(--border));
+  background: var(--bg-surface);
+  transition: border-color var(--dur-base) var(--ease-out), background-color var(--dur-base) var(--ease-out);
+}
+
+.cloud-dropzone.is-over {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
+}
+
+.cloud-drop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s-2);
+  margin-top: var(--s-1);
+}
+
+.cloud-batch-list {
+  border-top: var(--row-divider);
+}
+
 .cloud-truncate {
   white-space: nowrap;
   overflow: hidden;
@@ -506,6 +557,18 @@
 
 .cloud-span2 {
   grid-column: 1 / -1;
+}
+
+.cloud-meta-toggles {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-3);
+  flex-wrap: wrap;
+}
+
+.cloud-meta-toggles .seg {
+  width: fit-content;
 }
 
 .cloud-pair {

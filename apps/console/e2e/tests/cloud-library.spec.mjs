@@ -57,7 +57,7 @@ test('library album transfer excludes source account, hides URL/tabs, and reveal
   });
 });
 
-test('library button opens 2-item menu and uploaded tracks support full 14-field partial PATCH edit', async ({ page }) => {
+test('library offers direct Upload to cloud and Uploaded buttons with batch upload and 14-field edit', async ({ page }) => {
   let track = {
     cloud_id: 81, title: 'Sweet Escape', artist: 'sumimi', album: 'Single',
     album_artist: 'sumimi', genre: 'Anime', composer: 'Old', comment: '',
@@ -81,14 +81,36 @@ test('library button opens 2-item menu and uploaded tracks support full 14-field
     }
     return r.fulfill({ json: {} });
   });
+  await page.route('**/api/v1/cloud-library/uploads/check', (r) => {
+    const body = r.request().postDataJSON();
+    return r.fulfill({ json: { account_id: body.account_id, total: body.file_sha256.length, duplicates: [] } });
+  });
+  let batchHit = false;
+  await page.route('**/api/v1/cloud-library/uploads/batch', (r) => {
+    batchHit = true;
+    return r.fulfill({ status: 202, json: { id: 'cj-b1', status: 'queued' } });
+  });
 
   await open(page, '#/library');
+  // Direct "Upload to cloud" opens the upload dialog immediately with drop zone + file/folder pickers (no dropdown menu).
   await page.getByRole('button', { name: 'Upload to cloud' }).click();
-  await expect(page.getByRole('menuitem', { name: 'Choose audio file to upload' })).toBeVisible();
-  await page.getByRole('menuitem', { name: 'View uploaded tracks' }).click();
+  const upModal = page.getByRole('dialog', { name: 'Upload to cloud' });
+  await expect(upModal.getByText('Drop audio files or an album folder')).toBeVisible();
+  await expect(upModal.getByRole('button', { name: 'Choose files' })).toBeVisible();
+  await expect(upModal.getByRole('button', { name: 'Choose folder' })).toBeVisible();
+  await upModal.locator('input[type="file"][accept=".m4a,.mp3,.flac"]').setInputFiles([
+    { name: '01-first.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('FAKE-ONE') },
+    { name: '02-second.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('FAKE-TWO') },
+  ]);
+  await expect(upModal.getByText(/2 tracks · /)).toBeVisible();
+  await upModal.getByRole('button', { name: 'Upload 2 tracks' }).click();
+  await expect(upModal).toBeHidden();
+  expect(batchHit).toBe(true);
 
+  // Direct "Uploaded" button opens uploaded tracks modal with full 14-field partial PATCH edit.
+  await page.getByRole('button', { name: 'Uploaded', exact: true }).click();
   const modal = page.getByRole('dialog', { name: 'Uploaded tracks' });
-  await modal.getByRole('combobox', { name: 'Target account' }).selectOption('a2');
+  await modal.getByRole('combobox', { name: 'Account' }).selectOption('a2');
   await modal.getByRole('button', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit track metadata' });
   await editor.getByRole('textbox', { name: 'Composer' }).fill('Deguchi Ryo');
@@ -120,7 +142,7 @@ test('downloaded record upload checks duplicates on demand without permanent tog
   await expect(modal.getByText('Local mix')).toBeVisible();
   await expect(modal.getByRole('switch')).toHaveCount(0);
   await modal.getByRole('combobox', { name: 'Target account' }).selectOption('a2');
-  await expect(modal.getByText('1 tracks are already in this account’s cloud library.')).toBeVisible();
+  await expect(modal.getByText('1 track is already in this account’s cloud library.')).toBeVisible();
   await modal.getByRole('button', { name: 'Upload remaining (2)' }).click();
   await expect(modal).toBeHidden();
 });

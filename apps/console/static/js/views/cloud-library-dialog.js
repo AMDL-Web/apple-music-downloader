@@ -14,13 +14,17 @@ import {
   diffCloudTrackEdit,
   buildUploadMetadataOverride,
   sha256Hex,
+  collectPickedAudioFiles,
+  collectDroppedAudioEntries,
+  MAX_CLOUD_UPLOAD_FILES,
+  MAX_CLOUD_COVER_BYTES,
 } from '../lib/cloud-library.js';
 import { bytes, trackLength } from '../lib/format.js';
 import {
   listCloudLibraryJobs, cancelCloudLibraryJob, retryCloudLibraryJob, deleteCloudLibraryJob,
   listCloudLibraryTracks, editCloudLibraryTracks, deleteCloudLibraryTracks,
   previewCloudLibraryTransfer, createCloudLibraryTransfer, createCloudLibraryUpload,
-  checkCloudLibraryUpload, uploadCloudLibraryFile,
+  checkCloudLibraryUpload, uploadCloudLibraryFile, uploadCloudLibraryBatch,
 } from '../api.js';
 
 const QUALITY = [{ value: 'strict_aac', label: 'AAC 256' }, { value: 'lossless_alac', label: 'ALAC' }];
@@ -32,16 +36,16 @@ function ErrorMessage({ error }) {
   return error ? html`<${Notice} role="danger" icon="circle-x">${error.message}</${Notice}>` : null;
 }
 
-function TargetAccountRow({ accounts, value, onChange, disabled }) {
+function TargetAccountRow({ label = 'Target account', accounts, value, onChange, disabled }) {
   if (!accounts.length) return null;
   if (accounts.length === 1) {
     return html`<div class="cloud-row">
-      <span class="apple-bulk-note">Target account</span>
+      <span class="apple-bulk-note">${label}</span>
       <strong>${accountLabel(accounts[0]) || accounts[0].id}</strong>
     </div>`;
   }
-  return html`<label class="cloud-row">Target account
-    <select class="select" aria-label="Target account" value=${value} disabled=${disabled} onChange=${(e) => onChange(e.currentTarget.value)}>
+  return html`<label class="cloud-row">${label}
+    <select class="select" aria-label=${label} value=${value} disabled=${disabled} onChange=${(e) => onChange(e.currentTarget.value)}>
       ${accounts.map((a) => html`<option key=${a.id} value=${a.id}>${accountLabel(a) || a.id}</option>`)}
     </select>
   </label>`;
@@ -85,13 +89,79 @@ function MetadataFields({ draft, onChange, includeRating = false }) {
     <label class="cloud-field"><span>Composer</span>
       <input class="field-input" aria-label="Composer" value=${draft.composer || ''} onInput=${set('composer')} />
     </label>
-    ${includeRating && html`<div class="cloud-field"><span>Rating</span>
-      <${Segmented} size="sm" label="Rating" options=${RATING_OPTS} value=${String(draft.ratingStars || 0)}
-        onChange=${(v) => onChange({ ...draft, ratingStars: Number(v) })} />
-    </div>`}
-    <div class="cloud-field"><span>Compilation</span>
-      <${Segmented} size="sm" label="Compilation" options=${COMP_OPTS} value=${String(Boolean(draft.compilation))}
-        onChange=${(v) => onChange({ ...draft, compilation: v === 'true' })} />
+    <div class="cloud-meta-toggles cloud-span2">
+      ${includeRating && html`<div class="cloud-field"><span>Rating</span>
+        <${Segmented} size="sm" label="Rating" options=${RATING_OPTS} value=${String(draft.ratingStars || 0)}
+          onChange=${(v) => onChange({ ...draft, ratingStars: Number(v) })} />
+      </div>`}
+      <div class="cloud-field"><span>Compilation</span>
+        <${Segmented} size="sm" label="Compilation" options=${COMP_OPTS} value=${String(Boolean(draft.compilation))}
+          onChange=${(v) => onChange({ ...draft, compilation: v === 'true' })} />
+      </div>
+    </div>
+    <label class="cloud-field cloud-span2"><span>Comment</span>
+      <input class="field-input" aria-label="Comment" value=${draft.comment || ''} onInput=${set('comment')} />
+    </label>
+  </div>`;
+}
+
+function emptyTrackMeta(file) {
+  return {
+    title: file ? file.name.replace(/\.[^.]+$/, '') : '',
+    artist: '', album: '', album_artist: '', genre: '', composer: '', comment: '',
+    year: '', track_number: '', track_count: '', disc_number: '', disc_count: '', compilation: false,
+  };
+}
+
+function emptyAlbumMeta() {
+  return {
+    album: '', artist: '', album_artist: '', genre: '', composer: '', comment: '', year: '', compilation: '',
+  };
+}
+
+function buildAlbumMetadataOverride(draft) {
+  const out = {};
+  for (const key of ['album', 'artist', 'album_artist', 'genre', 'composer', 'comment']) {
+    const val = String(draft[key] ?? '').trim();
+    if (val) out[key] = val;
+  }
+  const yr = String(draft.year ?? '').trim();
+  if (yr) {
+    const n = Number.parseInt(yr, 10);
+    if (!Number.isNaN(n) && n > 0) out.year = n;
+  }
+  if (draft.compilation === 'true') out.compilation = true;
+  else if (draft.compilation === 'false') out.compilation = false;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function AlbumMetadataFields({ draft, onChange }) {
+  const set = (key) => (e) => onChange({ ...draft, [key]: e.currentTarget.value });
+  const compOpts = [{ value: '', label: '—' }, { value: 'false', label: 'No' }, { value: 'true', label: 'Yes' }];
+  return html`<div class="cloud-meta-grid">
+    <label class="cloud-field"><span>Album</span>
+      <input class="field-input" aria-label="Album" value=${draft.album || ''} onInput=${set('album')} />
+    </label>
+    <label class="cloud-field"><span>Genre</span>
+      <input class="field-input" aria-label="Genre" value=${draft.genre || ''} onInput=${set('genre')} />
+    </label>
+    <label class="cloud-field"><span>Artist</span>
+      <input class="field-input" aria-label="Artist" value=${draft.artist || ''} onInput=${set('artist')} />
+    </label>
+    <label class="cloud-field"><span>Album artist</span>
+      <input class="field-input" aria-label="Album artist" value=${draft.album_artist || ''} onInput=${set('album_artist')} />
+    </label>
+    <label class="cloud-field"><span>Year</span>
+      <input class="field-input" aria-label="Year" value=${draft.year || ''} onInput=${set('year')} />
+    </label>
+    <label class="cloud-field"><span>Composer</span>
+      <input class="field-input" aria-label="Composer" value=${draft.composer || ''} onInput=${set('composer')} />
+    </label>
+    <div class="cloud-meta-toggles cloud-span2">
+      <div class="cloud-field"><span>Compilation</span>
+        <${Segmented} size="sm" label="Compilation" options=${compOpts} value=${draft.compilation || ''}
+          onChange=${(v) => onChange({ ...draft, compilation: v })} />
+      </div>
     </div>
     <label class="cloud-field cloud-span2"><span>Comment</span>
       <input class="field-input" aria-label="Comment" value=${draft.comment || ''} onInput=${set('comment')} />
@@ -100,25 +170,30 @@ function MetadataFields({ draft, onChange, includeRating = false }) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Local upload confirmation modal (file or downloaded record; no perm switch)
+// 1. Local upload modal (files/folder drop + album batch + local record)
 // ---------------------------------------------------------------------------
 
 export function CloudUploadDialog({ accounts, initialId, record = null, initialFile = null, onClose, onStarted }) {
   const app = useApp();
   const [id, setId] = useState(() => accounts.find((a) => a.id === initialId)?.id || accounts[0]?.id);
-  const [file, setFile] = useState(initialFile);
-  const [artwork, setArtwork] = useState(null);
+  const [entries, setEntries] = useState(() =>
+    initialFile ? [{ key: `f-0-${initialFile.name}`, file: initialFile, digest: '', meta: emptyTrackMeta(initialFile), dirty: false }] : [],
+  );
+  const [folderName, setFolderName] = useState('');
+  const [artwork, setArtwork] = useState(null); // { file, fallback }
   const [showMeta, setShowMeta] = useState(false);
-  const [meta, setMeta] = useState(() => ({
-    title: initialFile ? initialFile.name.replace(/\.[^.]+$/, '') : '',
-    artist: '', album: '', album_artist: '', genre: '', composer: '', comment: '',
-    year: '', track_number: '', track_count: '', disc_number: '', disc_count: '', compilation: false,
-  }));
+  const [albumMeta, setAlbumMeta] = useState(emptyAlbumMeta);
+  const [editingKey, setEditingKey] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanNote, setScanNote] = useState('');
   const [check, setCheck] = useState({ loading: false, data: null, error: null });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const seq = useRef(0);
+  const idCounter = useRef(1);
   const fileInput = useRef(null);
+  const folderInput = useRef(null);
   const coverInput = useRef(null);
 
   const valid = accounts.some((a) => a.id === id);
@@ -126,70 +201,170 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
     if (!valid) onClose();
   }, [valid]);
 
-  // Automatically check cloud ledger for duplicates on target/source change.
+  // Automatically hash & check cloud ledger for duplicates on target/source change.
+  const entrySig = entries.map((e) => e.key).join('|');
   useEffect(() => {
-    if (!valid || (!record && !file)) return;
+    if (!valid || (!record && entries.length === 0)) {
+      setCheck({ loading: false, data: null, error: null });
+      return;
+    }
     const current = ++seq.current;
     setCheck({ loading: true, data: null, error: null });
     (async () => {
       try {
-        const body = record
-          ? { account_id: id, library: { kind: record.kind, id: record.id } }
-          : { account_id: id, file_sha256: [await sha256Hex(file)] };
+        let body;
+        if (record) {
+          body = { account_id: id, library: { kind: record.kind, id: record.id } };
+        } else {
+          const digests = [];
+          for (const e of entries) {
+            if (!e.digest) e.digest = await sha256Hex(e.file);
+            digests.push(e.digest);
+          }
+          body = { account_id: id, file_sha256: digests };
+        }
         const data = await checkCloudLibraryUpload(body);
         if (current === seq.current) setCheck({ loading: false, data, error: null });
       } catch (err) {
         if (current === seq.current) setCheck({ loading: false, data: null, error: err });
       }
     })();
-  }, [id, valid, record?.kind, record?.id, file]);
+  }, [id, valid, record?.kind, record?.id, entrySig]);
 
   if (!valid) return null;
 
-  const chooseFile = (e) => {
-    const next = e.currentTarget.files?.[0];
-    e.currentTarget.value = '';
-    if (!next) return;
-    if (!/\.(m4a|mp3|flac)$/i.test(next.name) || !next.size || next.size > 200 * 1024 * 1024) {
-      setError(new Error('Choose an M4A, MP3 or FLAC file up to 200 MiB.'));
+  const ingestCollected = (collected, replace = false) => {
+    const notes = [];
+    if (collected.skipped > 0) notes.push(`Skipped ${collected.skipped} unsupported or oversized files.`);
+    if (collected.truncated) notes.push(`Showing the first ${MAX_CLOUD_UPLOAD_FILES} tracks from this selection.`);
+    setScanNote(notes.join(' · '));
+    if (!collected.files.length) {
+      setError(new Error('No supported M4A, MP3 or FLAC files found.'));
       return;
     }
     setError(null);
-    setFile(next);
-    setMeta((m) => ({ ...m, title: next.name.replace(/\.[^.]+$/, '') }));
+    setEntries((prev) => {
+      const base = replace ? [] : prev;
+      const seen = new Set(base.map((x) => `${x.file.name}:${x.file.size}:${x.file.lastModified}`));
+      const next = [...base];
+      for (const f of collected.files) {
+        const fp = `${f.name}:${f.size}:${f.lastModified}`;
+        if (seen.has(fp) || next.length >= MAX_CLOUD_UPLOAD_FILES) continue;
+        seen.add(fp);
+        next.push({ key: `f-${idCounter.current++}-${f.name}`, file: f, digest: '', meta: emptyTrackMeta(f), dirty: false });
+      }
+      return next;
+    });
+    if (collected.folderName && (replace || !folderName)) setFolderName(collected.folderName);
+    if (collected.folderCover && (!artwork || artwork.fallback)) {
+      setArtwork({ file: collected.folderCover, fallback: true });
+    }
+    if (replace) {
+      setShowMeta(false);
+      setEditingKey('');
+      setAlbumMeta(emptyAlbumMeta());
+    }
+  };
+
+  const onFilesPicked = (replace) => (e) => {
+    const collected = collectPickedAudioFiles(e.currentTarget.files);
+    e.currentTarget.value = '';
+    if (!collected.files.length && !collected.skipped) return;
+    ingestCollected(collected, replace);
+  };
+
+  const onDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(false);
+    if (record || busy) return;
+    setScanning(true);
+    try {
+      const collected = await collectDroppedAudioEntries(e.dataTransfer);
+      ingestCollected(collected, false);
+    } finally {
+      setScanning(false);
+    }
   };
 
   const chooseCover = (e) => {
     const next = e.currentTarget.files?.[0];
     e.currentTarget.value = '';
     if (!next) return;
-    if (!/\.(jpe?g|png)$/i.test(next.name) || !next.size || next.size > 32 * 1024 * 1024) {
+    if (!/\.(jpe?g|png)$/i.test(next.name) || !next.size || next.size > MAX_CLOUD_COVER_BYTES) {
       setError(new Error('Choose a JPEG or PNG image up to 32 MiB.'));
       return;
     }
     setError(null);
-    setArtwork(next);
+    setArtwork({ file: next, fallback: false });
   };
 
+  const clearEntries = () => {
+    setEntries([]);
+    setFolderName('');
+    setArtwork(null);
+    setShowMeta(false);
+    setAlbumMeta(emptyAlbumMeta());
+    setEditingKey('');
+    setScanNote('');
+    setError(null);
+  };
+
+  const removeEntry = (key) => {
+    setEntries((prev) => prev.filter((x) => x.key !== key));
+    if (editingKey === key) setEditingKey('');
+  };
+
+  const dupSet = new Set((check.data?.duplicates || []).map((d) => String(d.key || '').toLowerCase()));
   const dups = check.data?.duplicates?.length || 0;
   const total = check.data?.total || 0;
-  const partialDups = Boolean(record && dups > 0 && dups < total);
+  const multi = Boolean(record || entries.length > 1);
+  const partialDups = Boolean(multi && dups > 0 && dups < total);
+  const totalBytes = entries.reduce((sum, x) => sum + (x.file.size || 0), 0);
+  const batchTitle = albumMeta.album.trim() || folderName || entries[0]?.meta?.title || entries[0]?.file?.name || 'Upload';
 
   const submit = async (allowDuplicate) => {
-    if (busy || (!record && !file)) return;
+    if (busy || (!record && entries.length === 0)) return;
     setBusy(true);
     setError(null);
     try {
       if (record) {
         await createCloudLibraryUpload({ account_id: id, library: { kind: record.kind, id: record.id }, allow_duplicate: allowDuplicate });
+        app.toast?.({ message: `Uploading “${record.name}” to cloud` });
       } else {
-        await uploadCloudLibraryFile({
-          accountId: id, file, allowDuplicate,
-          metadata: showMeta ? buildUploadMetadataOverride(meta) : undefined,
-          artwork: artwork || undefined,
-        });
+        let toSend = entries;
+        if (!allowDuplicate && partialDups) {
+          const filtered = entries.filter((x) => !dupSet.has((x.digest || '').toLowerCase()));
+          if (filtered.length > 0) toSend = filtered;
+        }
+        if (toSend.length === 1) {
+          const item = toSend[0];
+          const ov = item.dirty ? buildUploadMetadataOverride(item.meta) : undefined;
+          await uploadCloudLibraryFile({
+            accountId: id,
+            file: item.file,
+            allowDuplicate,
+            metadata: ov,
+            artwork: artwork && !artwork.fallback ? artwork.file : undefined,
+          });
+          app.toast?.({ message: `Uploading “${item.meta.title || item.file.name}” to cloud` });
+        } else {
+          const shared = buildAlbumMetadataOverride(albumMeta);
+          const itemMetadata = toSend.map((x) => (x.dirty ? buildUploadMetadataOverride(x.meta) : null));
+          const hasItemMeta = itemMetadata.some(Boolean);
+          await uploadCloudLibraryBatch({
+            accountId: id,
+            files: toSend.map((x) => ({ file: x.file, filename: x.file.name })),
+            jobTitle: batchTitle,
+            allowDuplicate,
+            metadata: shared,
+            itemMetadata: hasItemMeta ? itemMetadata : undefined,
+            artwork: artwork?.file || undefined,
+            artworkMode: artwork?.fallback ? 'fallback' : 'replace',
+          });
+          app.toast?.({ message: `Uploading “${batchTitle}” (${toSend.length} tracks) to cloud` });
+        }
       }
-      app.toast?.({ message: `Uploading “${record?.name || meta.title || file.name}” to cloud` });
       onStarted?.();
       onClose();
     } catch (err) {
@@ -199,57 +374,126 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
     }
   };
 
-  return html`<${Dialog} name="cloud-upload" className="sheet cloud-dialog" labelledBy="cloud-upload-title" onClose=${onClose}>
-    <div class="sheet-head">
-      <h2 id="cloud-upload-title" class="card-title apple-bulk-title">Upload to cloud</h2>
-      <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
-    </div>
-    <${TargetAccountRow} accounts=${accounts} value=${id} onChange=${setId} disabled=${busy} />
-    <div class="cloud-content">
-      <${ErrorMessage} error=${error || check.error} />
-      ${record
-        ? html`<div class="cloud-source-strip">
-            <${Icon} name="music" />
-            <div class="cloud-info">
-              <strong class="cloud-truncate">${record.name}</strong>
-              <span class="apple-bulk-note">Local library ${record.kind === 'playlists' ? 'playlist' : 'album'}</span>
-            </div>
-          </div>`
-        : html`<input ref=${fileInput} hidden type="file" accept=".m4a,.mp3,.flac" onChange=${chooseFile} />
-          <input ref=${coverInput} hidden type="file" accept=".jpg,.jpeg,.png" onChange=${chooseCover} />
-          ${file
-            ? html`<div class="cloud-source-strip">
-                <${Icon} name="music" />
-                <div class="cloud-info">
-                  <strong class="cloud-truncate">${meta.title || file.name}</strong>
-                  <span class="apple-bulk-note">${bytes(file.size)}${artwork ? ` · Cover: ${artwork.name}` : ''}</span>
-                </div>
-                <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => fileInput.current?.click()}>Change</${Button}>
-              </div>
-              <div class="cloud-row" style="justify-content:flex-start">
-                <${Button} size="sm" icon="image" disabled=${busy} onClick=${() => coverInput.current?.click()}>Replace cover</${Button}>
-                <${Button} size="sm" icon=${showMeta ? 'chevron-up' : 'chevron-down'} disabled=${busy} onClick=${() => setShowMeta((v) => !v)}>Edit metadata</${Button}>
-              </div>
-              ${showMeta && html`<${MetadataFields} draft=${meta} onChange=${setMeta} />`}`
-            : html`<div class="cloud-file">
-                <${Button} icon="upload" onClick=${() => fileInput.current?.click()}>Choose audio file</${Button}>
-                <span class="apple-bulk-note">M4A, MP3, FLAC · max 200 MiB</span>
-              </div>`}`}
-      ${check.loading && html`<p class="apple-bulk-note">Checking cloud library…</p>`}
-      ${!check.loading && dups > 0 && html`<${Notice} role="warning">
+  const editingItem = editingKey ? entries.find((x) => x.key === editingKey) : null;
+  if (editingItem) {
+    return html`<${Dialog} name="cloud-upload" className="sheet cloud-dialog" labelledBy="cloud-upload-edit-title" onClose=${onClose}>
+      <div class="sheet-head">
+        <div class="cloud-row" style="gap:6px">
+          <${Button} variant="ghost" icon="chevron-left" aria-label="Back" onClick=${() => setEditingKey('')} />
+          <h2 id="cloud-upload-edit-title" class="card-title apple-bulk-title">Edit track metadata</h2>
+        </div>
+        <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
+      </div>
+      <div class="cloud-content">
+        <${MetadataFields} draft=${editingItem.meta} onChange=${(meta) => setEntries((prev) => prev.map((x) => (x.key === editingItem.key ? { ...x, meta, dirty: true } : x)))} />
+      </div>
+      <div class="apple-bulk-foot">
+        <${Button} variant="primary" disabled=${!String(editingItem.meta.title || '').trim()} onClick=${() => setEditingKey('')}>Done</${Button}>
+      </div>
+    </${Dialog}>`;
+  }
+
+  return html`<${Dialog} name="cloud-upload" className=${`sheet cloud-dialog${dragOver ? ' cloud-drag-over' : ''}`} labelledBy="cloud-upload-title" onClose=${onClose}>
+    <div
+      class="cloud-drop-shell"
+      onDragOver=${(e) => { if (!record) { e.preventDefault(); setDragOver(true); } }}
+      onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragOver(false); }}
+      onDrop=${onDrop}
+    >
+      <div class="sheet-head">
+        <h2 id="cloud-upload-title" class="card-title apple-bulk-title">Upload to cloud</h2>
+        <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
+      </div>
+      <${TargetAccountRow} accounts=${accounts} value=${id} onChange=${setId} disabled=${busy} />
+      <div class="cloud-content">
+        ${!record && html`<input ref=${fileInput} hidden type="file" multiple accept=".m4a,.mp3,.flac" onChange=${onFilesPicked(false)} />
+          <input ref=${folderInput} hidden type="file" webkitdirectory multiple onChange=${onFilesPicked(false)} />
+          <input ref=${coverInput} hidden type="file" accept=".jpg,.jpeg,.png" onChange=${chooseCover} />`}
         ${record
-          ? (dups >= total ? 'All tracks are already in this account’s cloud library.' : `${dups} tracks are already in this account’s cloud library.`)
-          : 'This track is already in this account’s cloud library.'}
-      </${Notice}>`}
-    </div>
-    <div class="apple-bulk-foot">
-      <${Button} variant="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
-      ${partialDups
-        ? html`<${Button} disabled=${busy || check.loading} onClick=${() => submit(true)}>Re-upload all</${Button}>
-          <${Button} variant="primary" disabled=${busy || check.loading} onClick=${() => submit(false)}>Upload remaining (${total - dups})</${Button}>`
-        : dups > 0
-          ? html`<${Button} variant="primary" disabled=${busy || check.loading || (!record && !file)} onClick=${() => submit(true)}>${busy ? 'Uploading…' : 'Upload anyway'}</${Button}>`
-          : html`<${Button} variant="primary" disabled=${busy || check.loading || (!record && !file)} onClick=${() => submit(false)}>${busy ? 'Uploading…' : 'Upload'}</${Button}>`}
+          ? html`<div class="cloud-source-strip">
+              <${Icon} name="music" />
+              <div class="cloud-info">
+                <strong class="cloud-truncate">${record.name}</strong>
+                <span class="apple-bulk-note">Local library ${record.kind === 'playlists' ? 'playlist' : 'album'}</span>
+              </div>
+            </div>`
+          : scanning
+            ? html`<p class="apple-bulk-note">Reading audio files…</p>`
+            : entries.length === 0
+              ? html`<div class=${`cloud-dropzone${dragOver ? ' is-over' : ''}`}>
+                  <${Icon} name="upload" />
+                  <strong>Drop audio files or an album folder</strong>
+                  <span class="apple-bulk-note">M4A, MP3 or FLAC · up to 200 MiB per track</span>
+                  <div class="cloud-drop-actions">
+                    <${Button} size="sm" icon="upload" onClick=${() => fileInput.current?.click()}>Choose files</${Button}>
+                    <${Button} size="sm" icon="folder" onClick=${() => folderInput.current?.click()}>Choose folder</${Button}>
+                  </div>
+                </div>`
+              : entries.length === 1
+                ? html`<div class="cloud-source-strip">
+                    <${Icon} name="music" />
+                    <div class="cloud-info">
+                      <strong class="cloud-truncate">${entries[0].meta.title || entries[0].file.name}</strong>
+                      <span class="apple-bulk-note">${bytes(entries[0].file.size)}${artwork ? ` · Cover: ${artwork.file.name}` : ''}</span>
+                    </div>
+                    <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${clearEntries}>Clear</${Button}>
+                  </div>`
+                : html`<div class="cloud-source-strip">
+                    <${Icon} name="music" />
+                    <div class="cloud-info">
+                      <strong class="cloud-truncate">${batchTitle}</strong>
+                      <span class="apple-bulk-note">${entries.length} tracks · ${bytes(totalBytes)}${artwork ? ` · Cover: ${artwork.file.name}` : ''}</span>
+                    </div>
+                    <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${clearEntries}>Clear</${Button}>
+                  </div>`}
+        ${check.loading && html`<p class="apple-bulk-note">Checking cloud library…</p>`}
+        ${!check.loading && dups > 0 && html`<${Notice} role="warning">
+          ${multi
+            ? (dups >= total ? 'All tracks are already in this account’s cloud library.' : `${dups} ${dups === 1 ? 'track is' : 'tracks are'} already in this account’s cloud library.`)
+            : 'This track is already in this account’s cloud library.'}
+        </${Notice}>`}
+        ${scanNote && html`<p class="apple-bulk-note">${scanNote}</p>`}
+        <${ErrorMessage} error=${error || check.error} />
+        ${!record && entries.length > 0 && html`<div class="cloud-row" style="justify-content:flex-start;flex-wrap:wrap">
+            <${Button} size="sm" icon="image" disabled=${busy} onClick=${() => coverInput.current?.click()}>Replace cover</${Button}>
+            <${Button} size="sm" icon="plus" disabled=${busy} onClick=${() => fileInput.current?.click()}>Add files</${Button}>
+            ${entries.length === 1 && html`<${Button} size="sm" icon="folder" disabled=${busy} onClick=${() => folderInput.current?.click()}>Choose folder</${Button}>`}
+            <${Button} size="sm" icon=${showMeta ? 'chevron-up' : 'chevron-down'} disabled=${busy} onClick=${() => setShowMeta((v) => !v)}>
+              ${entries.length > 1 ? 'Edit album info' : 'Edit metadata'}
+            </${Button}>
+          </div>
+          ${showMeta && (entries.length === 1
+            ? html`<${MetadataFields} draft=${entries[0].meta} onChange=${(meta) => setEntries((prev) => [{ ...prev[0], meta, dirty: true }])} />`
+            : html`<${AlbumMetadataFields} draft=${albumMeta} onChange=${setAlbumMeta} />`)}
+          ${entries.length > 1 && html`<div class="cloud-batch-list">
+            ${entries.map((entry, idx) => {
+              const isDup = dupSet.has((entry.digest || '').toLowerCase());
+              return html`<div class="cloud-item" key=${entry.key}>
+                <div class="cloud-row">
+                  <span class="mono apple-bulk-note">${String(idx + 1).padStart(2, '0')}</span>
+                  <div class="cloud-info">
+                    <strong class="cloud-truncate" title=${entry.meta.title || entry.file.name}>${entry.meta.title || entry.file.name}</strong>
+                    <span class="apple-bulk-note cloud-truncate">${bytes(entry.file.size)}</span>
+                  </div>
+                  ${isDup && html`<span class="pill pill-warn">In cloud</span>`}
+                  <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => setEditingKey(entry.key)}>Edit</${Button}>
+                  <${Button} size="sm" variant="ghost" icon="x" aria-label="Remove" disabled=${busy} onClick=${() => removeEntry(entry.key)} />
+                </div>
+              </div>`;
+            })}
+          </div>`}`}
+      </div>
+      <div class="apple-bulk-foot">
+        <${Button} variant="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
+        ${partialDups
+          ? html`<${Button} disabled=${busy || check.loading || scanning} onClick=${() => submit(true)}>Re-upload all</${Button}>
+            <${Button} variant="primary" disabled=${busy || check.loading || scanning} onClick=${() => submit(false)}>Upload remaining (${total - dups})</${Button}>`
+          : dups > 0
+            ? html`<${Button} variant="primary" disabled=${busy || check.loading || scanning || (!record && entries.length === 0)} onClick=${() => submit(true)}>${busy ? 'Uploading…' : 'Upload anyway'}</${Button}>`
+            : html`<${Button} variant="primary" disabled=${busy || check.loading || scanning || (!record && entries.length === 0)} onClick=${() => submit(false)}>
+                ${busy ? 'Uploading…' : (!record && entries.length > 1 ? `Upload ${entries.length} tracks` : 'Upload')}
+              </${Button}>`}
+      </div>
     </div>
   </${Dialog}>`;
 }
@@ -304,11 +548,19 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
   if (state.preview) {
     const s = state.preview.summary || {};
     if (summary.missingSource) verdict = `No active ${sourceRegion} account to download restricted tracks.`;
-    else if (summary.allCatalog) verdict = `All ${s.catalog_add} tracks are in ${targetRegion} and can be added directly.`;
-    else if (summary.allUpload) verdict = `Restricted in ${targetRegion}; will download ${s.upload} from ${sourceRegion} and upload.`;
-    else if (s.catalog_add > 0 && s.upload > 0) verdict = `${s.catalog_add} in ${targetRegion}; ${s.upload} restricted and will download & upload.`;
-    else if (s.reuse_existing > 0) verdict = `All tracks are already uploaded to ${targetRegion}.`;
-    else verdict = `No transferable tracks found for ${targetRegion}.`;
+    else if (summary.allCatalog) {
+      verdict = s.catalog_add === 1
+        ? `This track is in ${targetRegion} and can be added directly.`
+        : `All ${s.catalog_add} tracks are in ${targetRegion} and can be added directly.`;
+    } else if (summary.allUpload) {
+      verdict = `Restricted in ${targetRegion}; will download ${s.upload} from ${sourceRegion} and upload.`;
+    } else if (s.catalog_add > 0 && s.upload > 0) {
+      verdict = `${s.catalog_add} in ${targetRegion}; ${s.upload} restricted and will download & upload.`;
+    } else if (s.reuse_existing > 0) {
+      verdict = `All tracks are already uploaded to ${targetRegion}.`;
+    } else {
+      verdict = `No transferable tracks found for ${targetRegion}.`;
+    }
   }
 
   const submitLabel = summary.allCatalog
@@ -501,7 +753,7 @@ export function CloudTracksDialog({ accounts, initialId, onClose }) {
       <h2 id="cloud-tracks-title" class="card-title apple-bulk-title">Uploaded tracks</h2>
       <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
     </div>
-    ${accounts.length > 1 && html`<${TargetAccountRow} accounts=${accounts} value=${id} onChange=${setId} disabled=${busy} />`}
+    ${accounts.length > 1 && html`<${TargetAccountRow} label="Account" accounts=${accounts} value=${id} onChange=${setId} disabled=${busy} />`}
     <div class="cloud-content">
       <${ErrorMessage} error=${state.error || failure} />
       ${!state.error && state.rows === null && html`<${SkeletonRows} n=${3} kind="track" />`}

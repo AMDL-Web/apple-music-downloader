@@ -95,3 +95,148 @@ export async function sha256Hex(file) {
   const hash = await crypto.subtle.digest('SHA-256', buf);
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+export const MAX_CLOUD_UPLOAD_FILES = 200;
+export const MAX_CLOUD_UPLOAD_BYTES = 200 * 1024 * 1024;
+export const MAX_CLOUD_COVER_BYTES = 32 * 1024 * 1024;
+
+export function isSupportedAudioFile(name) {
+  return /\.(m4a|mp3|flac)$/i.test(String(name || ''));
+}
+
+export function isFolderCoverFile(name) {
+  return /^(cover|folder|front|artwork)\.(jpe?g|png)$/i.test(String(name || ''));
+}
+
+export function shouldSkipFilePath(relPath) {
+  const parts = String(relPath || '').split(/[\\/]/).filter(Boolean);
+  if (!parts.length) return true;
+  return parts.some((seg) => seg.startsWith('.') || seg === '__MACOSX');
+}
+
+export function naturalCompare(a, b) {
+  return String(a || '').localeCompare(String(b || ''), undefined, { numeric: true, sensitivity: 'base' });
+}
+
+export function collectPickedAudioFiles(fileList) {
+  const list = Array.from(fileList || []);
+  const files = [];
+  const rootDirs = new Set();
+  let folderCover = null;
+  let skipped = 0;
+  let truncated = false;
+
+  for (const f of list) {
+    const rel = f.webkitRelativePath || f.name || '';
+    if (shouldSkipFilePath(rel)) continue;
+    const parts = rel.split(/[\\/]/).filter(Boolean);
+    if (parts.length > 1) rootDirs.add(parts[0]);
+    const name = f.name || parts[parts.length - 1] || '';
+    if (!isSupportedAudioFile(name)) {
+      if (!folderCover && isFolderCoverFile(name) && f.size > 0 && f.size <= MAX_CLOUD_COVER_BYTES) {
+        folderCover = f;
+      }
+      continue;
+    }
+    if (!f.size || f.size > MAX_CLOUD_UPLOAD_BYTES) {
+      skipped++;
+      continue;
+    }
+    if (files.length >= MAX_CLOUD_UPLOAD_FILES) {
+      truncated = true;
+      continue;
+    }
+    files.push(f);
+  }
+  files.sort((a, b) => naturalCompare(a.webkitRelativePath || a.name, b.webkitRelativePath || b.name));
+  return {
+    files,
+    folderName: rootDirs.size === 1 ? [...rootDirs][0] : '',
+    folderCover,
+    skipped,
+    truncated,
+  };
+}
+
+function readEntryFile(entry) {
+  return new Promise((resolve, reject) => entry.file(resolve, reject));
+}
+
+function readAllDirectoryEntries(dirEntry) {
+  return new Promise((resolve, reject) => {
+    const reader = dirEntry.createReader();
+    const out = [];
+    const step = () => {
+      reader.readEntries((batch) => {
+        if (!batch.length) resolve(out);
+        else {
+          out.push(...batch);
+          step();
+        }
+      }, reject);
+    };
+    step();
+  });
+}
+
+export async function collectDroppedAudioEntries(dataTransfer) {
+  const items = Array.from(dataTransfer?.items || []);
+  const entries = items
+    .map((it) => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null))
+    .filter(Boolean);
+  if (!entries.length) {
+    return collectPickedAudioFiles(dataTransfer?.files || []);
+  }
+  const files = [];
+  let folderCover = null;
+  let skipped = 0;
+  let truncated = false;
+  const dirEntries = entries.filter((e) => e.isDirectory && !shouldSkipFilePath(e.name));
+  const folderName = entries.length === 1 && dirEntries.length === 1 ? dirEntries[0].name : '';
+
+  const walk = async (entry, prefix) => {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (shouldSkipFilePath(rel)) return;
+    if (entry.isDirectory) {
+      const children = await readAllDirectoryEntries(entry);
+      children.sort((a, b) => naturalCompare(a.name, b.name));
+      for (const child of children) {
+        await walk(child, rel);
+      }
+      return;
+    }
+    if (!entry.isFile) return;
+    if (!isSupportedAudioFile(entry.name)) {
+      if (!folderCover && isFolderCoverFile(entry.name)) {
+        try {
+          const cf = await readEntryFile(entry);
+          if (cf.size > 0 && cf.size <= MAX_CLOUD_COVER_BYTES) folderCover = cf;
+        } catch {
+          // Ignore unreadable cover files.
+        }
+      }
+      return;
+    }
+    try {
+      const f = await readEntryFile(entry);
+      if (!f.size || f.size > MAX_CLOUD_UPLOAD_BYTES) {
+        skipped++;
+        return;
+      }
+      if (files.length >= MAX_CLOUD_UPLOAD_FILES) {
+        truncated = true;
+        return;
+      }
+      Object.defineProperty(f, '_relativePath', { value: rel, configurable: true });
+      files.push(f);
+    } catch {
+      skipped++;
+    }
+  };
+
+  for (const entry of entries) {
+    await walk(entry, '');
+  }
+  files.sort((a, b) => naturalCompare(a._relativePath || a.name, b._relativePath || b.name));
+  return { files, folderName, folderCover, skipped, truncated };
+}

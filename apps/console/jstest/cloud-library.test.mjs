@@ -8,6 +8,7 @@ import {
   createCloudLibraryUpload,
   checkCloudLibraryUpload,
   uploadCloudLibraryFile,
+  uploadCloudLibraryBatch,
   previewCloudLibraryTransfer,
   createCloudLibraryTransfer,
   listCloudLibraryJobs,
@@ -16,7 +17,7 @@ import {
   cancelCloudLibraryJob,
   retryCloudLibraryJob,
 } from '../static/js/api.js';
-import { eligibleCloudAccounts, eligibleCloudTargets, summarizeCloudPreview, diffCloudTrackEdit } from '../static/js/lib/cloud-library.js';
+import { eligibleCloudAccounts, eligibleCloudTargets, summarizeCloudPreview, diffCloudTrackEdit, collectPickedAudioFiles } from '../static/js/lib/cloud-library.js';
 
 function withMockFetch(handler, fn) {
   const orig = globalThis.fetch;
@@ -182,4 +183,48 @@ test('eligibleCloudTargets excludes source account and diffCloudTrackEdit sends 
   assert.deepEqual(edit, {
     cloud_id: 9, composer: 'Deguchi Ryo', comment: 'Note', disc_number: 2, compilation: true, rating: 100,
   });
+});
+
+test('uploadCloudLibraryBatch builds multi-file FormData and collectPickedAudioFiles filters folders cleanly', async () => {
+  const f2 = { name: '10-ten.flac', size: 1024, webkitRelativePath: 'Album/10-ten.flac' };
+  const f1 = { name: '2-two.flac', size: 1024, webkitRelativePath: 'Album/2-two.flac' };
+  const hidden = { name: '._2-two.flac', size: 512, webkitRelativePath: 'Album/._2-two.flac' };
+  const junk = { name: 'notes.txt', size: 100, webkitRelativePath: 'Album/notes.txt' };
+  const cover = { name: 'cover.jpg', size: 2048, webkitRelativePath: 'Album/cover.jpg' };
+  const empty = { name: 'broken.mp3', size: 0, webkitRelativePath: 'Album/broken.mp3' };
+
+  const got = collectPickedAudioFiles([f2, hidden, junk, cover, empty, f1]);
+  assert.equal(got.folderName, 'Album');
+  assert.equal(got.folderCover, cover);
+  assert.equal(got.skipped, 1);
+  assert.deepEqual(got.files.map((x) => x.name), ['2-two.flac', '10-ten.flac']);
+
+  let seenUrl = '';
+  let seenForm = null;
+  await withMockFetch(async (url, init) => {
+    seenUrl = String(url);
+    seenForm = init.body;
+    return { ok: true, status: 202, statusText: 'Accepted', text: async () => JSON.stringify({ id: 'cj-batch-1' }) };
+  }, async () => {
+    const out = await uploadCloudLibraryBatch({
+      accountId: 'acc-us',
+      files: [
+        { file: new Blob(['A']), filename: '01.mp3' },
+        { file: new Blob(['B']), filename: '02.mp3' },
+      ],
+      jobTitle: 'Album',
+      allowDuplicate: false,
+      metadata: { album: 'Album' },
+      itemMetadata: [null, { title: 'Track Two' }],
+      artwork: new Blob(['IMG']),
+      artworkMode: 'fallback',
+    });
+    assert.equal(out.id, 'cj-batch-1');
+  });
+  assert.equal(new URL(seenUrl).pathname, '/api/v1/cloud-library/uploads/batch');
+  assert.equal(seenForm.get('account_id'), 'acc-us');
+  assert.equal(seenForm.get('job_title'), 'Album');
+  assert.equal(seenForm.get('artwork_mode'), 'fallback');
+  assert.equal(seenForm.getAll('file').length, 2);
+  assert.deepEqual(JSON.parse(seenForm.get('item_metadata')), [null, { title: 'Track Two' }]);
 });

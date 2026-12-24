@@ -9,7 +9,6 @@
 import { CloudUploadDialog, CloudTracksDialog, CloudTransferDialog, CloudActivityStrip } from './cloud-library-dialog.js';
 import { eligibleCloudTargets } from '../lib/cloud-library.js';
 import { useCloudAccounts } from '../ui/system-status.js';
-import { MenuButton } from '../ui/menu.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { defaultAppleAccount } from '../lib/accounts.js';
 import {
@@ -153,7 +152,6 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const accounts = useCloudAccounts();
   const [cloudModal, setCloudModal] = useState(null);
   const [cloudTrigger, setCloudTrigger] = useState(0);
-  const filePickerRef = useRef(null);
   const kind = filters.kind;
   const [ids, reloadIds] = useRecordIds(app);
   const [page, setPage] = useState({ items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' });
@@ -221,31 +219,8 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
           <span>${syncing ? 'Syncing…' : last && last.finished_at ? html`Synced <${RelTime} value=${last.finished_at} />${last.ok ? '' : ' · failed'}` : 'Not synced yet'}</span>
         </span>
         <span class="library-check-actions">
-          ${accounts.length > 0 && html`<input ref=${filePickerRef} hidden type="file" accept=".m4a,.mp3,.flac" onChange=${(e) => {
-            const f = e.currentTarget.files?.[0];
-            e.currentTarget.value = '';
-            if (!f) return;
-            if (!/\.(m4a|mp3|flac)$/i.test(f.name) || !f.size || f.size > 200 * 1024 * 1024) {
-              app.toast({ message: 'Choose an M4A, MP3 or FLAC file up to 200 MiB.', role: 'danger' });
-              return;
-            }
-            setCloudModal({ kind: 'upload', file: f });
-          }} />
-          <${MenuButton}
-            size="sm"
-            icon="upload"
-            text="Upload to cloud"
-            label="Upload to cloud"
-            caret=${true}
-            items=${[
-              { id: 'upload', label: 'Choose audio file to upload' },
-              { id: 'tracks', label: 'View uploaded tracks' },
-            ]}
-            onChoose=${(choice) => {
-              if (choice === 'upload') filePickerRef.current?.click();
-              else if (choice === 'tracks') setCloudModal({ kind: 'tracks' });
-            }}
-          />`}
+          ${accounts.length > 0 && html`<${Button} variant="secondary" size="sm" icon="music" onClick=${() => setCloudModal({ kind: 'tracks' })}>Uploaded</${Button}>
+          <${Button} variant="secondary" size="sm" icon="upload" onClick=${() => setCloudModal({ kind: 'upload' })}>Upload to cloud</${Button}>`}
           ${canBulk
             ? html`<${Button} variant="secondary" size="sm" icon="download" onClick=${() => setBulkOpen(true)}>${appleBulkButtonLabel(kind, filters.q)}</${Button}>`
             : null}
