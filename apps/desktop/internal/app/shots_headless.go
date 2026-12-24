@@ -23,8 +23,8 @@ const (
 	defaultShotWidth  = 1280
 	defaultShotHeight = 800
 	defaultShotScale  = 2
-	minHeadedWidth    = 360
-	minHeadedHeight   = 480
+	minHeadedWidth    = 820
+	minHeadedHeight   = 560
 	minShotWidth      = 320
 	minShotHeight     = 240
 	maxShotDim        = 8192
