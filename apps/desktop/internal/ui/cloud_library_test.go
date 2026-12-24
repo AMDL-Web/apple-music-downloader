@@ -123,23 +123,29 @@ func TestCloudLibraryMenuUploadDuplicatePromptAndSidebarCard(t *testing.T) {
 	}))
 
 	mp3 := sampleTestMP3("Sweet Escape")
-	a.PickAudioFile = func(done func(string, []byte, string)) { done("sweet.mp3", mp3, "") }
+	a.PickAudioFiles = func(done func(AudioSelection)) {
+		done(AudioSelection{Files: []PickedAudioFile{{Name: "sweet.mp3", Data: mp3, Size: int64(len(mp3))}}})
+	}
+	a.PickAudioFolder = func(func(AudioSelection)) {}
 	a.Go(ScreenLibrary)
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
-	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 2 && tt.HasText("Upload to cloud") })
+	run(func() bool {
+		tt.Frame()
+		return len(a.Store.CloudAccounts()) == 2 && tt.HasText("Upload to cloud") && tt.HasText("Uploaded")
+	})
 	tt.Frame()
 
-	// Library button opens compact 2-item popover menu (no 4-tab modal).
+	// Library "Upload to cloud" opens the upload dialog directly (zero intermediate menu).
 	if err := tt.Click("Upload to cloud"); err != nil {
-		t.Fatalf("open menu: %v", err)
+		t.Fatalf("open upload dialog: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Choose audio file to upload") || !tt.HasText("View uploaded tracks") {
-		t.Fatalf("expected 2-item cloud menu, got: %q", tt.Texts())
+	if !tt.HasText("Drop audio files or an album folder") || !tt.HasText("Choose files") || !tt.HasText("Choose folder") {
+		t.Fatalf("expected direct upload dialog with drop zone + file/folder buttons, got: %q", tt.Texts())
 	}
-	if err := tt.Click("Choose audio file to upload"); err != nil {
-		t.Fatalf("pick upload: %v", err)
+	if err := tt.Click("Choose files"); err != nil {
+		t.Fatalf("choose files: %v", err)
 	}
 	run(func() bool {
 		tt.Frame()
@@ -155,7 +161,7 @@ func TestCloudLibraryMenuUploadDuplicatePromptAndSidebarCard(t *testing.T) {
 		t.Fatalf("expand metadata: %v", err)
 	}
 	tt.Frame()
-	a.cloud.upload.meta.title.Set("Sweet Edited")
+	a.cloud.upload.items[0].meta.title.Set("Sweet Edited")
 	tt.Frame()
 
 	// Submit duplicate override -> closes dialog and shows left-bottom sidebar card.
@@ -168,6 +174,126 @@ func TestCloudLibraryMenuUploadDuplicatePromptAndSidebarCard(t *testing.T) {
 	})
 	if gotAllowDup != "true" || !strings.Contains(gotMetadata, `"title":"Sweet Edited"`) {
 		t.Fatalf("allow_duplicate=%q metadata=%q", gotAllowDup, gotMetadata)
+	}
+
+	// Clicking "Uploaded" directly opens the uploaded tracks modal (zero submenu).
+	if err := tt.Click("Uploaded"); err != nil {
+		t.Fatalf("open uploaded tracks: %v", err)
+	}
+	run(func() bool { tt.Frame(); return a.sig.cloudOpen.Peek() && tt.HasText("Uploaded tracks") })
+}
+
+func TestCloudFolderDropMultiTrackBatchAndPartialDuplicateSkip(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	mp3One := sampleTestMP3("Track One")
+	mp3Two := sampleTestMP3("Track Two")
+	mp3Three := sampleTestMP3("Track Three")
+
+	var batchFiles []string
+	var batchJobTitle string
+	var batchMeta string
+	var batchItemMeta string
+	var batchAllowDup string
+
+	a, run := demoOver(t, cloudRedesignRoutes(cloudRedesignAccounts(), map[string]http.HandlerFunc{
+		"POST /api/v1/cloud-library/uploads/check": func(w http.ResponseWriter, r *http.Request) {
+			var req domain.CloudUploadCheckRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			// Mark first track as already uploaded so partial-duplicate skip activates.
+			var dups []domain.CloudUploadDuplicate
+			if len(req.FileSHA256) > 0 {
+				dups = append(dups, domain.CloudUploadDuplicate{Key: req.FileSHA256[0], CloudID: 9, Title: "Track One"})
+			}
+			testkit.Reply(w, 200, domain.CloudUploadCheckResponse{
+				AccountID:  req.AccountID,
+				Total:      len(req.FileSHA256),
+				Duplicates: dups,
+			})
+		},
+		"POST /api/v1/cloud-library/uploads/batch": func(w http.ResponseWriter, r *http.Request) {
+			mr, err := r.MultipartReader()
+			if err != nil {
+				t.Error(err)
+			}
+			for {
+				p, err := mr.NextPart()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Error(err)
+					break
+				}
+				b, _ := io.ReadAll(p)
+				switch p.FormName() {
+				case "file":
+					batchFiles = append(batchFiles, p.FileName())
+				case "job_title":
+					batchJobTitle = string(b)
+				case "metadata":
+					batchMeta = string(b)
+				case "item_metadata":
+					batchItemMeta = string(b)
+				case "allow_duplicate":
+					batchAllowDup = string(b)
+				}
+			}
+			testkit.Reply(w, http.StatusAccepted, domain.CloudJobDetail{
+				JobSummary: domain.CloudJobSummary{ID: "batch-1", Kind: domain.CloudJobKindUploadFiles, AccountID: "acc-cn", Title: batchJobTitle, Status: domain.CloudJobRunning, TotalItems: len(batchFiles)},
+			})
+		},
+	}))
+
+	a.ScanAudioPaths = func(paths []string, done func(AudioSelection)) {
+		done(AudioSelection{
+			FolderName: "Sample Album",
+			Files: []PickedAudioFile{
+				{Name: "03-three.mp3", Data: mp3Three, Size: int64(len(mp3Three))},
+				{Name: "01-one.mp3", Data: mp3One, Size: int64(len(mp3One))},
+				{Name: "02-two.mp3", Data: mp3Two, Size: int64(len(mp3Two))},
+			},
+		})
+	}
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 2 })
+
+	// Drop a folder directly onto the window while on Library.
+	if !tt.DropFiles(ui.Point{X: 640, Y: 400}, "/tmp/Sample Album") {
+		t.Fatal("window refused dropped album folder")
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.sig.cloudOpen.Peek() && a.Store.Cloud != nil && !a.Store.Cloud.CheckingDuplicate && tt.HasText("Upload remaining (2)")
+	})
+	tt.Frame()
+	if !tt.HasText("Sample Album") || !tt.HasText("In cloud") || !tt.HasText("Re-upload all") {
+		t.Fatalf("expected album batch summary + In cloud pill + Re-upload all, got: %q", tt.Texts())
+	}
+	// Verify natural sort order (01, 02, 03).
+	items := a.cloud.upload.items
+	if len(items) != 3 || items[0].name != "01-one.mp3" || items[1].name != "02-two.mp3" || items[2].name != "03-three.mp3" {
+		t.Fatalf("unexpected natural sort order: %+v", items)
+	}
+	// Edit shared album info + individual track 2 title.
+	a.cloud.upload.albumMeta.Peek().album.Set("Edited Album")
+	items[1].meta.title.Set("Track Two Edited")
+	tt.Frame()
+
+	// Click "Upload remaining (2)" -> skips duplicate track 1 on the wire and uploads only tracks 2 & 3!
+	if err := tt.Click("Upload remaining (2)"); err != nil {
+		t.Fatalf("click upload remaining: %v", err)
+	}
+	run(func() bool { tt.Frame(); return !a.sig.cloudOpen.Peek() })
+	if len(batchFiles) != 2 || batchFiles[0] != "02-two.mp3" || batchFiles[1] != "03-three.mp3" {
+		t.Fatalf("expected only non-duplicate files [02-two.mp3 03-three.mp3], got %v", batchFiles)
+	}
+	if batchJobTitle != "Edited Album" || !strings.Contains(batchMeta, `"album":"Edited Album"`) || !strings.Contains(batchItemMeta, `"title":"Track Two Edited"`) || batchAllowDup != "" {
+		t.Fatalf("batch metadata mismatch: title=%q meta=%q itemMeta=%q allowDup=%q", batchJobTitle, batchMeta, batchItemMeta, batchAllowDup)
 	}
 }
 

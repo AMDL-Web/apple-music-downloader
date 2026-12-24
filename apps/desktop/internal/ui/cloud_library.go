@@ -2,8 +2,6 @@ package ui
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -188,17 +186,28 @@ func (m *cloudMetaFields) trackEdit(orig domain.CloudTrack) (domain.CloudTrackEd
 }
 
 type cloudUploadDraft struct {
-	// File upload mode (non-empty data) or local library record mode (record.Valid()).
-	name           string
-	data           []byte
-	sha256Hex      string
-	probed         cloudlibrary.UploadMetadata
-	artworkData    []byte // non-nil only when user replaced cover
-	artworkPreview *ui.Bitmap
-	record         *store.Record
-	meta           *cloudMetaFields
-	metaExpanded   *ui.Signal[bool]
-	coverErr       *ui.Signal[string]
+	// Local file/folder mode (items) or local library record mode (record != nil).
+	items           []*cloudUploadItem
+	itemsRev        *ui.Signal[uint64]
+	folderName      *ui.Signal[string]
+	albumMeta       *ui.Signal[*cloudAlbumMetaFields]
+	artworkData     []byte
+	artworkFallback bool // true when artworkData came from folder cover.jpg; false when explicitly replaced
+	artworkPreview  *ui.Signal[*ui.Bitmap]
+	record          *store.Record
+	editingIdx      *ui.Signal[int]
+	metaExpanded    *ui.Signal[bool]
+	scanning        *ui.Signal[bool]
+	dragOver        *ui.Signal[bool]
+	scanErr         *ui.Signal[string]
+	scanNote        *ui.Signal[string]
+	coverErr        *ui.Signal[string]
+	nextSeq         int
+}
+
+func (d *cloudUploadDraft) setItems(next []*cloudUploadItem) {
+	d.items = next
+	d.itemsRev.Set(d.itemsRev.Peek() + 1)
 }
 
 type cloudTransferDraft struct {
@@ -355,68 +364,242 @@ func (a *App) defaultCloudAccount() string {
 	return accounts[0].ID
 }
 
-// pickAndOpenCloudUpload opens the system file chooser first, probes tags and
-// artwork in memory, then opens the confirmation modal with editable metadata.
-func (a *App) pickAndOpenCloudUpload() {
-	if !a.canOpenCloud() || a.PickAudioFile == nil {
-		return
+func newEmptyUploadDraft(record *store.Record) *cloudUploadDraft {
+	return &cloudUploadDraft{
+		itemsRev:       ui.NewSignal(uint64(0)),
+		folderName:     ui.NewSignal(""),
+		albumMeta:      ui.NewSignal[*cloudAlbumMetaFields](nil),
+		artworkPreview: ui.NewSignal[*ui.Bitmap](nil),
+		record:         record,
+		editingIdx:     ui.NewSignal(-1),
+		metaExpanded:   ui.NewSignal(false),
+		scanning:       ui.NewSignal(false),
+		dragOver:       ui.NewSignal(false),
+		scanErr:        ui.NewSignal(""),
+		scanNote:       ui.NewSignal(""),
+		coverErr:       ui.NewSignal(""),
 	}
-	a.PickAudioFile(func(name string, data []byte, err string) {
-		if err != "" {
-			a.Store.CloudNotice(err, true)
-			a.SyncStore()
-			return
-		}
-		if name == "" && len(data) == 0 {
-			return
-		}
-		a.openCloudUploadFile(name, data)
-	})
 }
 
-func (a *App) openCloudUploadFile(name string, data []byte) {
+// openCloudUpload directly opens the upload dialog ready for dropping audio
+// files/folders or picking them with zero intermediate menu.
+func (a *App) openCloudUpload() {
 	if !a.canOpenCloud() {
 		return
 	}
-	if name == "" || len(data) == 0 || int64(len(data)) > domain.MaxCloudUploadFileBytes {
-		a.Store.CloudNotice(locales.CloudInvalidFile(), true)
-		a.SyncStore()
-		return
-	}
-	req, err := cloudprobe.Audio(name, data, nil)
-	if err != nil {
-		a.Store.CloudNotice(locales.CloudInvalidFile(), true)
-		a.SyncStore()
-		return
-	}
-	if strings.TrimSpace(req.Metadata.Title) == "" {
-		base := name
-		if dot := strings.LastIndexByte(base, '.'); dot > 0 {
-			base = base[:dot]
-		}
-		req.Metadata.Title = base
-	}
-	sum := sha256.Sum256(data)
-	digest := hex.EncodeToString(sum[:])
 	id := a.defaultCloudAccount()
 	if id == "" {
 		return
 	}
 	a.Store.OpenCloudDialog(store.CloudModeUpload, id, "")
-	draft := &cloudUploadDraft{
-		name:           name,
-		data:           data,
-		sha256Hex:      digest,
-		probed:         req.Metadata,
-		artworkPreview: decodeCloudBitmap(req.Artwork),
-		meta:           newCloudMetaFromUpload(req.Metadata),
-		metaExpanded:   ui.NewSignal(false),
-		coverErr:       ui.NewSignal(""),
-	}
-	a.cloud = &cloudForm{mode: store.CloudModeUpload, upload: draft}
-	a.Store.CheckCloudUpload(domain.CloudUploadCheckRequest{AccountID: id, FileSHA256: []string{digest}})
+	a.cloud = &cloudForm{mode: store.CloudModeUpload, upload: newEmptyUploadDraft(nil)}
 	a.SyncStore()
 	a.sig.cloudOpen.Set(true)
+}
+
+// openCloudUploadFile opens the upload modal pre-populated with a single
+// in-memory audio file (used by tests and single-file shortcuts).
+func (a *App) openCloudUploadFile(name string, data []byte) {
+	a.openCloudUploadSelection(AudioSelection{
+		Files: []PickedAudioFile{{Name: name, Data: data, Size: int64(len(data))}},
+	})
+}
+
+// openCloudUploadSelection opens the upload modal pre-populated with one or
+// more audio files (or an album folder selection).
+func (a *App) openCloudUploadSelection(sel AudioSelection) {
+	if !a.canOpenCloud() {
+		return
+	}
+	id := a.defaultCloudAccount()
+	if id == "" {
+		return
+	}
+	draft := newEmptyUploadDraft(nil)
+	a.Store.OpenCloudDialog(store.CloudModeUpload, id, "")
+	a.cloud = &cloudForm{mode: store.CloudModeUpload, upload: draft}
+	a.applyUploadSelection(draft, sel, true)
+	a.SyncStore()
+	a.sig.cloudOpen.Set(true)
+}
+
+// openCloudUploadDroppedPaths opens the upload modal and scans dropped OS
+// files/folders off the UI thread.
+func (a *App) openCloudUploadDroppedPaths(paths []string) {
+	if !a.canOpenCloud() || len(paths) == 0 {
+		return
+	}
+	a.openCloudUpload()
+	if a.cloud == nil || a.cloud.upload == nil {
+		return
+	}
+	a.ingestUploadPaths(a.cloud.upload, paths, true)
+}
+
+func (a *App) ingestUploadPaths(d *cloudUploadDraft, paths []string, replace bool) {
+	if d == nil || a.ScanAudioPaths == nil || len(paths) == 0 {
+		return
+	}
+	d.scanning.Set(true)
+	d.scanErr.Set("")
+	a.ScanAudioPaths(paths, func(sel AudioSelection) {
+		if a.cloud == nil || a.cloud.upload != d {
+			return
+		}
+		d.scanning.Set(false)
+		a.applyUploadSelection(d, sel, replace)
+		a.SyncStore()
+	})
+}
+
+func (a *App) triggerPickUploadFiles(d *cloudUploadDraft, replace bool) {
+	if d == nil || a.PickAudioFiles == nil {
+		return
+	}
+	a.PickAudioFiles(func(sel AudioSelection) {
+		if a.cloud == nil || a.cloud.upload != d {
+			return
+		}
+		a.applyUploadSelection(d, sel, replace)
+		a.SyncStore()
+	})
+}
+
+func (a *App) triggerPickUploadFolder(d *cloudUploadDraft, replace bool) {
+	if d == nil || a.PickAudioFolder == nil {
+		return
+	}
+	a.PickAudioFolder(func(sel AudioSelection) {
+		if a.cloud == nil || a.cloud.upload != d {
+			return
+		}
+		a.applyUploadSelection(d, sel, replace)
+		a.SyncStore()
+	})
+}
+
+func (a *App) applyUploadSelection(d *cloudUploadDraft, sel AudioSelection, replace bool) {
+	if d == nil {
+		return
+	}
+	if sel.Err != "" && len(sel.Files) == 0 {
+		d.scanErr.Set(sel.Err)
+		return
+	}
+	existing := d.items
+	if replace {
+		existing = nil
+		d.folderName.Set("")
+		d.editingIdx.Set(-1)
+		d.metaExpanded.Set(false)
+		d.artworkData = nil
+		d.artworkFallback = false
+		d.artworkPreview.Set(nil)
+	}
+	seenKey := make(map[string]bool, len(existing))
+	for _, it := range existing {
+		if it.path != "" {
+			seenKey["p:"+it.path] = true
+		} else if it.sha256Hex != "" {
+			seenKey["h:"+it.sha256Hex+":"+it.name] = true
+		}
+	}
+	next := append([]*cloudUploadItem(nil), existing...)
+	var previewBytes []byte
+	skipped := sel.Skipped
+	truncated := sel.Truncated
+	for _, rawFile := range sel.Files {
+		f, ok := normalizePickedAudio(rawFile)
+		if !ok {
+			skipped++
+			continue
+		}
+		key := "h:" + f.SHA256Hex + ":" + f.Name
+		if f.Path != "" {
+			key = "p:" + f.Path
+		}
+		if seenKey[key] {
+			continue
+		}
+		if len(next) >= domain.MaxCloudUploadBatchFiles {
+			truncated = true
+			break
+		}
+		seenKey[key] = true
+		d.nextSeq++
+		it := newCloudUploadItem("u-"+strconv.Itoa(d.nextSeq), f)
+		next = append(next, it)
+		if len(previewBytes) == 0 && len(f.Artwork) > 0 {
+			previewBytes = f.Artwork
+		}
+	}
+	if len(next) == 0 {
+		d.scanErr.Set(locales.CloudNoAudioFound())
+		return
+	}
+	d.scanErr.Set("")
+	var notes []string
+	if skipped > 0 {
+		notes = append(notes, locales.CloudSkippedFiles(strconv.Itoa(skipped)))
+	}
+	if truncated {
+		notes = append(notes, locales.CloudBatchTruncated(strconv.Itoa(domain.MaxCloudUploadBatchFiles)))
+	}
+	d.scanNote.Set(joinParts(notes))
+
+	sortCloudUploadItems(next)
+	d.setItems(next)
+	if sel.FolderName != "" && (replace || d.folderName.Peek() == "") {
+		d.folderName.Set(sel.FolderName)
+	}
+	if len(next) >= 2 {
+		d.albumMeta.Set(newCloudAlbumMeta(next))
+	} else {
+		d.albumMeta.Set(nil)
+	}
+	// Set cover preview without clobbering an explicit user cover replacement.
+	if len(d.artworkData) == 0 || d.artworkFallback {
+		if len(sel.FolderCover) > 0 {
+			d.artworkData = sel.FolderCover
+			d.artworkFallback = true
+		}
+		if len(previewBytes) > 0 {
+			d.artworkPreview.Set(decodeCloudBitmap(previewBytes))
+		} else if len(sel.FolderCover) > 0 {
+			d.artworkPreview.Set(decodeCloudBitmap(sel.FolderCover))
+		}
+	}
+	a.recheckUploadDraft(d)
+}
+
+func (a *App) recheckUploadDraft(d *cloudUploadDraft) {
+	if d == nil || a.Store.Cloud == nil {
+		return
+	}
+	id := a.Store.Cloud.AccountID
+	if d.record != nil {
+		a.Store.CheckCloudUpload(domain.CloudUploadCheckRequest{
+			AccountID: id,
+			Library:   &domain.CloudLibraryUploadSource{Kind: d.record.Ref.Kind.Plural(), ID: d.record.Ref.ID},
+		})
+		return
+	}
+	items := d.items
+	if len(items) == 0 {
+		a.Store.Cloud.Check = nil
+		a.Store.Cloud.CheckErr = ""
+		a.Store.Cloud.CheckingDuplicate = false
+		return
+	}
+	digests := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.sha256Hex != "" {
+			digests = append(digests, it.sha256Hex)
+		}
+	}
+	if len(digests) > 0 {
+		a.Store.CheckCloudUpload(domain.CloudUploadCheckRequest{AccountID: id, FileSHA256: digests})
+	}
 }
 
 func (a *App) openCloudUploadRecord(r store.Record) {
@@ -428,15 +611,10 @@ func (a *App) openCloudUploadRecord(r store.Record) {
 		return
 	}
 	copyRec := r
+	draft := newEmptyUploadDraft(&copyRec)
 	a.Store.OpenCloudDialog(store.CloudModeUpload, id, "")
-	a.cloud = &cloudForm{
-		mode:   store.CloudModeUpload,
-		upload: &cloudUploadDraft{record: &copyRec, metaExpanded: ui.NewSignal(false), coverErr: ui.NewSignal("")},
-	}
-	a.Store.CheckCloudUpload(domain.CloudUploadCheckRequest{
-		AccountID: id,
-		Library:   &domain.CloudLibraryUploadSource{Kind: r.Ref.Kind.Plural(), ID: r.Ref.ID},
-	})
+	a.cloud = &cloudForm{mode: store.CloudModeUpload, upload: draft}
+	a.recheckUploadDraft(draft)
 	a.SyncStore()
 	a.sig.cloudOpen.Set(true)
 }
@@ -547,7 +725,7 @@ func (a *App) cloudDialog() {
 		if f == nil || s.Cloud == nil {
 			return
 		}
-		width := float32(472)
+		width := float32(500)
 		dialogTitle := locales.CloudUploadTitle()
 		switch f.mode {
 		case store.CloudModeTransfer:
@@ -560,8 +738,23 @@ func (a *App) cloudDialog() {
 		panel.Key("cloud-library").Label(dialogTitle).Style(
 			style.Width(width), style.Padding(padCard), style.Gap(14),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+			style.BorderWidth(1),
+			style.BorderColor(func() style.Color {
+				if f.mode == store.CloudModeUpload && f.upload != nil && f.upload.dragOver.Get() {
+					return adaptiveInk.Accent
+				}
+				return adaptiveInk.Line2
+			}),
 		)
+		if f.mode == store.CloudModeUpload && f.upload != nil && f.upload.record == nil {
+			d := f.upload
+			panel.OnFileDragOver(func(over bool) {
+				d.dragOver.Set(over)
+			}).OnFileDrop(func(paths []string) {
+				d.dragOver.Set(false)
+				a.ingestUploadPaths(d, paths, false)
+			})
+		}
 		switch f.mode {
 		case store.CloudModeTransfer:
 			a.cloudTransferDialog(f.transfer, open)
@@ -573,7 +766,7 @@ func (a *App) cloudDialog() {
 	})
 }
 
-func (a *App) cloudTargetRow(accounts []client.Account, onSwitch func(id string)) {
+func (a *App) cloudTargetRow(rowLabel string, accounts []client.Account, onSwitch func(id string)) {
 	s := a.Store
 	if len(accounts) == 0 || s.Cloud == nil {
 		return
@@ -587,7 +780,7 @@ func (a *App) cloudTargetRow(accounts []client.Account, onSwitch func(id string)
 		}
 	}
 	ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-		label(locales.CloudTarget())
+		label(rowLabel)
 		ui.Spacer()
 		if len(accounts) == 1 {
 			cloudTitle(choices[0].label)
@@ -615,7 +808,7 @@ func (a *App) cloudTargetRow(accounts []client.Account, onSwitch func(id string)
 			}
 			a.SyncStore()
 		})
-		settingsSelect("cloud-account", locales.CloudTarget(), 272, sel, choices)
+		settingsSelect("cloud-account", rowLabel, 272, sel, choices)
 	})
 }
 
@@ -663,7 +856,7 @@ func (a *App) cloudTransferDialog(d *cloudTransferDraft, open *ui.Signal[bool]) 
 
 	ui.DynamicOn(a.sig.revServer.Get, func(_ uint64) {
 		targets := a.cloudTransferTargets(d.source)
-		a.cloudTargetRow(targets, func(nextID string) {
+		a.cloudTargetRow(locales.CloudTarget(), targets, func(nextID string) {
 			s.PreviewCloudTransfer(d.request(nextID))
 		})
 	})
@@ -863,7 +1056,7 @@ func (a *App) cloudTransferDialog(d *cloudTransferDraft, open *ui.Signal[bool]) 
 }
 
 // ---------------------------------------------------------------------------
-// 2. Local upload confirmation modal (probed metadata + cover + duplicate check)
+// 2. Local upload modal (files/folder drop + multi-track album batch + record)
 // ---------------------------------------------------------------------------
 
 func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
@@ -871,233 +1064,611 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 		return
 	}
 	s := a.Store
-	ui.Row().Style(style.Align(style.Center)).Children(func() {
-		ui.Text(locales.CloudUploadTitle()).Style(style.FontSize(16), style.FontWeight(650))
-		ui.Spacer()
-		button(buttonGhost, "", icCross).Label(locales.ActionClose()).Tooltip(locales.ActionClose()).OnClick(func() { open.Set(false) })
-	})
 
-	recheck := func(id string) {
-		if d.record != nil {
-			s.CheckCloudUpload(domain.CloudUploadCheckRequest{
-				AccountID: id,
-				Library:   &domain.CloudLibraryUploadSource{Kind: d.record.Ref.Kind.Plural(), ID: d.record.Ref.ID},
-			})
-		} else if d.sha256Hex != "" {
-			s.CheckCloudUpload(domain.CloudUploadCheckRequest{AccountID: id, FileSHA256: []string{d.sha256Hex}})
+	// Sub-view: edit one individual track's 13 metadata fields inside a multi-track batch.
+	ui.DynamicOn(d.editingIdx.Get, func(editIdx int) {
+		items := d.items
+		if editIdx >= 0 && editIdx < len(items) {
+			a.cloudUploadTrackEditView(d, items[editIdx], open)
+			return
 		}
-	}
 
-	ui.DynamicOn(a.sig.revServer.Get, func(_ uint64) {
-		a.cloudTargetRow(s.CloudAccounts(), recheck)
-	})
+		ui.Row().Style(style.Align(style.Center)).Children(func() {
+			ui.Text(locales.CloudUploadTitle()).Style(style.FontSize(16), style.FontWeight(650))
+			ui.Spacer()
+			button(buttonGhost, "", icCross).Label(locales.ActionClose()).Tooltip(locales.ActionClose()).OnClick(func() { open.Set(false) })
+		})
 
-	coverRev := ui.NewSignal(uint64(0))
-	dialogScroll("cloud-body", style.Shrink(1), style.MinHeight(0)).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-			if d.record != nil {
-				insetRow("cloud-source", style.Padding(9, 11)).Children(func() {
-					iconWell(40, adaptiveInk.Track).Children(func() {
-						ui.Icon(icShelf).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
-					})
-					cloudDetail(recordName(*d.record), locales.CountSongs(d.record.TracksDone), "")
-				})
-			} else {
-				insetRow("cloud-source", style.Padding(9, 11)).Children(func() {
-					ui.DynamicOn(coverRev.Get, func(_ uint64) {
-						if d.artworkPreview != nil {
-							ui.Image(d.artworkPreview).Fit(ui.Cover).Style(
-								style.Width(44), style.Height(44), style.Radius(radiusInner), style.NoShrink(true),
-							)
-						} else {
-							iconWell(44, adaptiveInk.Track).Children(func() {
-								ui.Icon(icNote).Style(style.FontSize(17), style.TextColor(adaptiveInk.Muted))
-							})
-						}
-					})
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-						ui.DynamicOn(d.meta.title.Get, func(t string) {
-							if strings.TrimSpace(t) == "" {
-								t = d.name
-							}
-							cloudTitle(t)
-						})
-						var parts []string
-						if artist := strings.TrimSpace(d.probed.Artist); artist != "" {
-							parts = append(parts, artist)
-						}
-						if f := strings.ToUpper(string(d.probed.Format)); f != "" {
-							parts = append(parts, f)
-						}
-						if d.probed.DurationMS > 0 {
-							parts = append(parts, a.songLength(d.probed.DurationMS))
-						}
-						parts = append(parts, format.Bytes(int64(len(d.data))))
-						cloudNote(joinParts(parts)).Style(style.SingleLine(true), style.Ellipsis("…"))
-					})
-					if a.PickAudioFile != nil {
-						button(buttonGhost, locales.CloudChangeFile(), nil).OnClick(func() {
-							a.pickAndOpenCloudUpload()
-						})
-					}
-				})
-
-				// Lightweight secondary controls: replace cover + collapsible pre-upload metadata editor.
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					if a.PickImageFile != nil {
-						button(buttonPlain, locales.CloudChangeCover(), icImage).OnClick(func() {
-							a.PickImageFile(func(name, _ string, raw []byte, err string) {
-								if err != "" {
-									d.coverErr.Set(err)
-									return
-								}
-								if len(raw) == 0 {
-									return
-								}
-								if int64(len(raw)) > 32<<20 {
-									d.coverErr.Set(locales.CloudInvalidCover())
-									return
-								}
-								norm, perr := cloudprobe.NormalizeArtwork(raw)
-								if perr != nil {
-									d.coverErr.Set(locales.CloudInvalidCover())
-									return
-								}
-								d.coverErr.Set("")
-								d.artworkData = norm
-								d.artworkPreview = decodeCloudBitmap(norm)
-								coverRev.Set(coverRev.Peek() + 1)
-								a.SyncStore()
-							})
-						})
-					}
-					ui.DynamicOn(d.metaExpanded.Get, func(expanded bool) {
-						ic := icChevron
-						if expanded {
-							ic = icChevronUp
-						}
-						button(buttonPlain, locales.CloudEditMetadata(), ic).OnClick(func() {
-							d.metaExpanded.Set(!expanded)
-						})
-					})
-				})
-				ui.DynamicOn(d.coverErr.Get, cloudError)
-
-				ui.Show(d.metaExpanded.Get, func() {
-					ui.Column().Style(style.Gap(10), style.Padding(10, 0, 2, 0),
-						style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), a.revealMotion()).Children(func() {
-						a.cloudMetadataForm(d.meta, false)
-					})
-				})
-			}
-
-			// Automatic duplicate collision status (zero permanent toggle switch).
-			type checkSnap struct {
-				checking  bool
-				check     *domain.CloudUploadCheckResponse
-				checkErr  string
-				actionErr string
-			}
-			ui.DynamicOn(func() checkSnap {
-				_ = a.sig.revCloud.Get()
-				b := s.Cloud
-				if b == nil {
-					return checkSnap{}
-				}
-				return checkSnap{checking: b.CheckingDuplicate, check: b.Check, checkErr: b.CheckErr, actionErr: b.ActionErr}
-			}, func(st checkSnap) {
-				if st.checking {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Spinner().Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
-						cloudNote(locales.CloudCheckingDuplicate())
-					})
-				} else if st.check != nil && len(st.check.Duplicates) > 0 {
-					msg := locales.CloudDuplicateSingle()
-					if d.record != nil {
-						if len(st.check.Duplicates) >= st.check.Total {
-							msg = locales.CloudDuplicateAll()
-						} else {
-							msg = locales.CloudDuplicatePartial(strconv.Itoa(len(st.check.Duplicates)))
-						}
-					}
-					inlineBanner("cloud-duplicate-banner", bannerWarn, a.revealMotion()).Children(func() {
-						cloudNote(msg).Style(style.TextColor(adaptiveInk.Warn))
-					})
-				}
-				cloudError(st.checkErr)
-				cloudError(st.actionErr)
+		ui.DynamicOn(a.sig.revServer.Get, func(_ uint64) {
+			a.cloudTargetRow(locales.CloudTarget(), s.CloudAccounts(), func(_ string) {
+				a.recheckUploadDraft(d)
 			})
 		})
-	})
 
-	// Adaptive footer actions based on duplicate collision check.
-	type submitSnap struct {
-		busy      bool
-		checking  bool
-		total     int
-		dups      int
-		titleOK   bool
-		b         *store.CloudLibrary
-		accountID string
-	}
-	ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
-		button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() { open.Set(false) })
-		ui.DynamicOn(func() submitSnap {
-			_ = a.sig.revCloud.Get()
-			b := s.Cloud
-			titleOK := d.record != nil || strings.TrimSpace(d.meta.title.Get()) != ""
-			if b == nil {
-				return submitSnap{titleOK: titleOK}
+		pickCover := func() {
+			if a.PickImageFile == nil {
+				return
 			}
-			total, dups := 0, 0
-			if b.Check != nil {
-				total, dups = b.Check.Total, len(b.Check.Duplicates)
-			}
-			return submitSnap{
-				busy: b.Pending["submit"], checking: b.CheckingDuplicate,
-				total: total, dups: dups, titleOK: titleOK, b: b, accountID: b.AccountID,
-			}
-		}, func(st submitSnap) {
-			submit := func(allowDup bool) {
-				if s.Cloud != st.b {
+			a.PickImageFile(func(_, _ string, raw []byte, err string) {
+				if err != "" {
+					d.coverErr.Set(err)
 					return
 				}
-				done := func() { open.Set(false) }
-				if d.record != nil {
-					s.UploadCloudRecord(d.record.Ref, allowDup, done)
-				} else {
-					opts := client.CloudLibraryFileOptions{
-						AllowDuplicate: allowDup,
-						Metadata:       d.meta.uploadOverride(d.probed),
+				if len(raw) == 0 {
+					return
+				}
+				if int64(len(raw)) > 32<<20 {
+					d.coverErr.Set(locales.CloudInvalidCover())
+					return
+				}
+				norm, perr := cloudprobe.NormalizeArtwork(raw)
+				if perr != nil {
+					d.coverErr.Set(locales.CloudInvalidCover())
+					return
+				}
+				d.coverErr.Set("")
+				d.artworkData = norm
+				d.artworkFallback = false
+				d.artworkPreview.Set(decodeCloudBitmap(norm))
+				a.SyncStore()
+			})
+		}
+
+		removeTrack := func(id string) {
+			cur := d.items
+			next := make([]*cloudUploadItem, 0, len(cur))
+			for _, it := range cur {
+				if it.id != id {
+					next = append(next, it)
+				}
+			}
+			d.setItems(next)
+			if len(next) >= 2 {
+				d.albumMeta.Set(newCloudAlbumMeta(next))
+			} else {
+				d.albumMeta.Set(nil)
+			}
+			if len(next) == 0 {
+				d.folderName.Set("")
+				d.scanNote.Set("")
+				d.metaExpanded.Set(false)
+				if d.artworkFallback {
+					d.artworkData = nil
+					d.artworkFallback = false
+					d.artworkPreview.Set(nil)
+				}
+			}
+			a.recheckUploadDraft(d)
+			a.SyncStore()
+		}
+
+		clearTracks := func() {
+			d.setItems(nil)
+			d.folderName.Set("")
+			d.albumMeta.Set(nil)
+			d.scanErr.Set("")
+			d.scanNote.Set("")
+			d.coverErr.Set("")
+			d.metaExpanded.Set(false)
+			d.artworkData = nil
+			d.artworkFallback = false
+			d.artworkPreview.Set(nil)
+			a.recheckUploadDraft(d)
+			a.SyncStore()
+		}
+
+		type bodySnap struct {
+			scanning  bool
+			itemsRev  uint64
+			checking  bool
+			check     *domain.CloudUploadCheckResponse
+			checkErr  string
+			actionErr string
+			scanErr   string
+			scanNote  string
+		}
+
+		dialogScroll("cloud-body", style.Shrink(1), style.MinHeight(0)).Children(func() {
+			ui.DynamicOn(func() bodySnap {
+				_ = a.sig.revCloud.Get()
+				b := s.Cloud
+				st := bodySnap{
+					scanning: d.scanning.Get(),
+					itemsRev: d.itemsRev.Get(),
+					scanErr:  d.scanErr.Get(),
+					scanNote: d.scanNote.Get(),
+				}
+				if b != nil {
+					st.checking = b.CheckingDuplicate
+					st.check = b.Check
+					st.checkErr = b.CheckErr
+					st.actionErr = b.ActionErr
+				}
+				return st
+			}, func(st bodySnap) {
+				items := d.items
+				ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+					if d.record != nil {
+						insetRow("cloud-source", style.Padding(9, 11)).Children(func() {
+							iconWell(40, adaptiveInk.Track).Children(func() {
+								ui.Icon(icShelf).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
+							})
+							cloudDetail(recordName(*d.record), locales.CountSongs(d.record.TracksDone), "")
+						})
+					} else if st.scanning {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Justify(style.Center), style.Padding(28, 12)).Children(func() {
+							ui.Spinner().Style(style.FontSize(15), style.TextColor(adaptiveInk.Muted))
+							cloudNote(locales.CloudScanningFiles())
+						})
+						return
+					} else if len(items) == 0 {
+						// Empty interactive drop zone + direct multi-file / folder pickers.
+						insetWell("cloud-dropzone",
+							style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center),
+							style.Padding(24, 18), style.Gap(10),
+							style.BorderWidth(1.5), style.BorderStyle(style.Dashed),
+							style.BorderColor(func() style.Color {
+								if d.dragOver.Get() {
+									return adaptiveInk.Accent
+								}
+								return adaptiveInk.Line2
+							}),
+							style.Background(func() style.Color {
+								if d.dragOver.Get() {
+									return adaptiveInk.AccentSoft
+								}
+								return adaptiveInk.Wash
+							}),
+						).Children(func() {
+							ui.Box().Style(style.Width(42), style.Height(42), style.Radius(radiusFull), style.Background(adaptiveInk.AccentSoft), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+								ui.Icon(icUpload).Style(style.FontSize(19), style.TextColor(adaptiveInk.Accent))
+							})
+							ui.Text(locales.CloudDropTitle()).Style(style.FontSize(14), style.FontWeight(600))
+							cloudNote(locales.CloudDropHint())
+							ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0), style.Wrap(true), style.Align(style.Center), style.AlignContent(style.Center), style.Justify(style.Center)).Children(func() {
+								if a.PickAudioFiles != nil {
+									button(buttonPlain, locales.CloudChooseFiles(), icUpload).Key("cloud-pick-files").OnClick(func() {
+										a.triggerPickUploadFiles(d, false)
+									})
+								}
+								if a.PickAudioFolder != nil {
+									button(buttonPlain, locales.CloudChooseFolder(), icFolder).Key("cloud-pick-folder").OnClick(func() {
+										a.triggerPickUploadFolder(d, false)
+									})
+								}
+							})
+						})
+						cloudError(st.scanErr)
+						cloudError(st.actionErr)
+						return
+					} else if len(items) == 1 {
+						it := items[0]
+						insetRow("cloud-source", style.Padding(9, 11)).Children(func() {
+							a.cloudUploadCoverThumb(d)
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+								ui.DynamicOn(it.meta.title.Get, func(t string) {
+									if strings.TrimSpace(t) == "" {
+										t = it.name
+									}
+									cloudTitle(t)
+								})
+								var parts []string
+								if artist := strings.TrimSpace(it.probed.Artist); artist != "" {
+									parts = append(parts, artist)
+								}
+								if f := strings.ToUpper(string(it.probed.Format)); f != "" {
+									parts = append(parts, f)
+								}
+								if it.probed.DurationMS > 0 {
+									parts = append(parts, a.songLength(it.probed.DurationMS))
+								}
+								parts = append(parts, format.Bytes(it.size))
+								cloudNote(joinParts(parts)).Style(style.SingleLine(true), style.Ellipsis("…"))
+							})
+							if a.PickAudioFiles != nil {
+								button(buttonGhost, locales.CloudChangeFile(), nil).OnClick(func() {
+									a.triggerPickUploadFiles(d, true)
+								})
+							}
+						})
+					} else {
+						// Multi-track / album folder summary strip.
+						var totalSize int64
+						for _, it := range items {
+							totalSize += it.size
+						}
+						insetRow("cloud-source", style.Padding(9, 11)).Children(func() {
+							a.cloudUploadCoverThumb(d)
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+								ui.DynamicOn(func() string {
+									am := d.albumMeta.Get()
+									if am != nil {
+										_ = am.album.Get()
+									}
+									return inferBatchTitle(items, d.folderName.Get(), am)
+								}, cloudTitle)
+								summary := locales.CloudBatchSummary(strconv.Itoa(len(items)), format.Bytes(totalSize))
+								cloudNote(summary).Style(style.SingleLine(true), style.Ellipsis("…"))
+							})
+							button(buttonGhost, locales.CloudClearFiles(), nil).OnClick(clearTracks)
+						})
+					}
+
+					// Automatic duplicate status right below source strip so it stays visible
+					// even when metadata controls or track list are expanded.
+					dupSet := map[string]bool{}
+					if st.check != nil {
+						for _, dup := range st.check.Duplicates {
+							dupSet[strings.ToLower(dup.Key)] = true
+						}
+					}
+					if st.checking {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							ui.Spinner().Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
+							cloudNote(locales.CloudCheckingDuplicate())
+						})
+					} else if st.check != nil && len(st.check.Duplicates) > 0 {
+						msg := locales.CloudDuplicateSingle()
+						if d.record != nil || len(items) > 1 {
+							if len(st.check.Duplicates) >= st.check.Total {
+								msg = locales.CloudDuplicateAll()
+							} else {
+								msg = locales.CloudDuplicatePartial(strconv.Itoa(len(st.check.Duplicates)))
+							}
+						}
+						inlineBanner("cloud-duplicate-banner", bannerWarn, a.revealMotion()).Children(func() {
+							cloudNote(msg).Style(style.TextColor(adaptiveInk.Warn))
+						})
+					}
+					if st.scanNote != "" {
+						cloudNote(st.scanNote)
+					}
+					cloudError(st.scanErr)
+					cloudError(st.checkErr)
+					cloudError(st.actionErr)
+
+					// Secondary actions & editors for file / folder uploads.
+					if d.record == nil && len(items) > 0 {
+						ui.Row().Style(style.Align(style.Center), style.AlignContent(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+							if a.PickImageFile != nil {
+								button(buttonPlain, locales.CloudChangeCover(), icImage).OnClick(pickCover)
+							}
+							if a.PickAudioFiles != nil {
+								button(buttonPlain, locales.CloudAddMore(), icPlus).OnClick(func() {
+									a.triggerPickUploadFiles(d, false)
+								})
+							}
+							if a.PickAudioFolder != nil && len(items) == 1 {
+								button(buttonPlain, locales.CloudChooseFolder(), icFolder).OnClick(func() {
+									a.triggerPickUploadFolder(d, false)
+								})
+							}
+							ui.DynamicOn(d.metaExpanded.Get, func(expanded bool) {
+								ic := icChevron
+								if expanded {
+									ic = icChevronUp
+								}
+								lbl := locales.CloudEditMetadata()
+								if len(items) > 1 {
+									lbl = locales.CloudEditAlbumMeta()
+								}
+								button(buttonPlain, lbl, ic).OnClick(func() {
+									d.metaExpanded.Set(!expanded)
+								})
+							})
+						})
+						ui.DynamicOn(d.coverErr.Get, cloudError)
+
+						if len(items) == 1 {
+							it := items[0]
+							ui.Show(d.metaExpanded.Get, func() {
+								ui.Column().Style(style.Gap(10), style.Padding(10, 0, 2, 0),
+									style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), a.revealMotion()).Children(func() {
+									a.cloudMetadataForm(it.meta, false)
+								})
+							})
+						} else {
+							ui.Show(d.metaExpanded.Get, func() {
+								ui.Column().Style(style.Gap(10), style.Padding(10, 0, 2, 0),
+									style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), a.revealMotion()).Children(func() {
+									a.cloudAlbumMetadataForm(d.albumMeta.Get())
+								})
+							})
+							// Compact ordered track list for multi-track / album folder upload.
+							ui.Column().Style(style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line)).Children(func() {
+								for idx, item := range items {
+									i, it := idx, item
+									isDup := dupSet[strings.ToLower(it.sha256Hex)]
+									cloudListRow(it.id, func() {
+										mono(trackIndexLabel(items, i), 11.5).Style(style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+										var sub []string
+										if artist := strings.TrimSpace(it.meta.artist.Peek()); artist != "" {
+											sub = append(sub, artist)
+										}
+										if f := strings.ToUpper(string(it.probed.Format)); f != "" {
+											sub = append(sub, f)
+										}
+										if it.probed.DurationMS > 0 {
+											sub = append(sub, a.songLength(it.probed.DurationMS))
+										}
+										cloudDetail(it.displayTitle(), joinParts(sub), "")
+										if isDup {
+											pill(pillWarn, nil, locales.CloudTrackExists())
+										}
+										button(buttonGhost, locales.CloudEdit(), nil).OnClick(func() {
+											d.editingIdx.Set(i)
+										})
+										button(buttonGhost, "", icCross).Label(locales.ActionRemove()).Tooltip(locales.ActionRemove()).OnClick(func() {
+											removeTrack(it.id)
+										})
+									})
+								}
+							})
+						}
+					}
+				})
+			})
+		})
+
+		// Adaptive footer actions based on selected count and duplicate check.
+		type submitSnap struct {
+			busy      bool
+			checking  bool
+			scanning  bool
+			itemCount int
+			total     int
+			dups      int
+			ready     bool
+			b         *store.CloudLibrary
+			accountID string
+		}
+		ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
+			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() { open.Set(false) })
+			ui.DynamicOn(func() submitSnap {
+				_ = a.sig.revCloud.Get()
+				_ = d.itemsRev.Get()
+				b := s.Cloud
+				items := d.items
+				scanning := d.scanning.Get()
+				ready := d.record != nil
+				if d.record == nil && len(items) > 0 {
+					ready = true
+					for _, it := range items {
+						if strings.TrimSpace(it.meta.title.Get()) == "" {
+							ready = false
+							break
+						}
+					}
+				}
+				if b == nil {
+					return submitSnap{scanning: scanning, itemCount: len(items), ready: ready}
+				}
+				total, dups := 0, 0
+				if b.Check != nil {
+					total, dups = b.Check.Total, len(b.Check.Duplicates)
+				}
+				return submitSnap{
+					busy: b.Pending["submit"], checking: b.CheckingDuplicate, scanning: scanning,
+					itemCount: len(items), total: total, dups: dups, ready: ready,
+					b: b, accountID: b.AccountID,
+				}
+			}, func(st submitSnap) {
+				submit := func(allowDup bool) {
+					if s.Cloud != st.b {
+						return
+					}
+					done := func() { open.Set(false) }
+					if d.record != nil {
+						s.UploadCloudRecord(d.record.Ref, allowDup, done)
+						a.SyncStore()
+						return
+					}
+					items := d.items
+					if len(items) == 0 {
+						return
+					}
+					toSend := items
+					if !allowDup && st.b != nil && st.b.Check != nil && len(st.b.Check.Duplicates) > 0 && len(st.b.Check.Duplicates) < len(items) {
+						dupSet := make(map[string]bool, len(st.b.Check.Duplicates))
+						for _, dup := range st.b.Check.Duplicates {
+							dupSet[strings.ToLower(dup.Key)] = true
+						}
+						filtered := make([]*cloudUploadItem, 0, len(items))
+						for _, it := range items {
+							if !dupSet[strings.ToLower(it.sha256Hex)] {
+								filtered = append(filtered, it)
+							}
+						}
+						if len(filtered) > 0 {
+							toSend = filtered
+						}
+					}
+					if len(toSend) == 1 {
+						it := toSend[0]
+						opts := client.CloudLibraryFileOptions{
+							AllowDuplicate: allowDup,
+							Metadata:       mergeUploadOverrides(d.albumMeta.Peek().override(), it.meta.uploadOverride(it.probed)),
+						}
+						if len(d.artworkData) > 0 && (!d.artworkFallback || !it.hasArtwork) {
+							opts.Artwork = bytes.NewReader(d.artworkData)
+						}
+						if it.path != "" {
+							s.UploadCloudFileReader(it.name, it.openReader, opts, done)
+						} else {
+							s.UploadCloudFile(it.name, it.data, opts, done)
+						}
+						a.SyncStore()
+						return
+					}
+					files := make([]client.CloudLibraryBatchFile, len(toSend))
+					itemMeta := make([]*domain.CloudMetadataOverride, len(toSend))
+					anyItemMeta := false
+					for i, it := range toSend {
+						item := it
+						files[i] = client.CloudLibraryBatchFile{Filename: item.name, Open: item.openReader}
+						if ov := item.meta.uploadOverride(item.probed); ov != nil {
+							itemMeta[i] = ov
+							anyItemMeta = true
+						}
+					}
+					opts := client.CloudLibraryBatchOptions{
+						AllowDuplicate:  allowDup,
+						JobTitle:        inferBatchTitle(toSend, d.folderName.Peek(), d.albumMeta.Peek()),
+						Metadata:        d.albumMeta.Peek().override(),
+						ArtworkFallback: d.artworkFallback,
+					}
+					if anyItemMeta {
+						opts.ItemMetadata = itemMeta
 					}
 					if len(d.artworkData) > 0 {
 						opts.Artwork = bytes.NewReader(d.artworkData)
 					}
-					s.UploadCloudFile(d.name, d.data, opts, done)
+					s.UploadCloudBatch(files, opts, done)
+					a.SyncStore()
 				}
-				a.SyncStore()
-			}
-			busyLbl := locales.CloudUploading()
-			disabled := st.busy || st.checking || !st.titleOK
+				busyLbl := locales.CloudUploading()
+				disabled := st.busy || st.checking || st.scanning || !st.ready
 
-			// Partial duplicates on a multi-track local record: offer both Skip existing & Re-upload all.
-			if d.record != nil && st.dups > 0 && st.dups < st.total {
-				remaining := st.total - st.dups
-				buttonOff(buttonPlain, locales.CloudUploadAllAgain(), nil, disabled).OnClick(func() { submit(true) })
-				idle := locales.CloudUploadSkipExisting(strconv.Itoa(remaining))
+				// Partial duplicates on multi-track folder/batch or local record: offer Skip existing & Re-upload all.
+				multi := d.record != nil || st.itemCount > 1
+				if multi && st.dups > 0 && st.dups < st.total {
+					remaining := st.total - st.dups
+					buttonOff(buttonPlain, locales.CloudUploadAllAgain(), nil, disabled).OnClick(func() { submit(true) })
+					idle := locales.CloudUploadSkipExisting(strconv.Itoa(remaining))
+					buttonRooms(buttonPrimary, pick(st.busy, busyLbl, idle), nil, disabled, idle, busyLbl).OnClick(func() { submit(false) })
+					return
+				}
+				// Single file or all tracks already exist -> prompt Upload anyway.
+				if st.dups > 0 {
+					idle := locales.CloudUploadAnyway()
+					buttonRooms(buttonPrimary, pick(st.busy, busyLbl, idle), nil, disabled, idle, busyLbl).OnClick(func() { submit(true) })
+					return
+				}
+				idle := locales.CloudStartUpload()
+				if d.record == nil && st.itemCount > 1 {
+					idle = locales.CloudStartUploadCount(strconv.Itoa(st.itemCount))
+				}
 				buttonRooms(buttonPrimary, pick(st.busy, busyLbl, idle), nil, disabled, idle, busyLbl).OnClick(func() { submit(false) })
-				return
-			}
-			// Single file or all tracks already exist -> prompt Upload anyway.
-			if st.dups > 0 {
-				idle := locales.CloudUploadAnyway()
-				buttonRooms(buttonPrimary, pick(st.busy, busyLbl, idle), nil, disabled, idle, busyLbl).OnClick(func() { submit(true) })
-				return
-			}
-			idle := locales.CloudStartUpload()
-			buttonRooms(buttonPrimary, pick(st.busy, busyLbl, idle), nil, disabled, idle, busyLbl).OnClick(func() { submit(false) })
+			})
 		})
 	})
+}
+
+func (a *App) cloudUploadCoverThumb(d *cloudUploadDraft) {
+	ui.DynamicOn(d.artworkPreview.Get, func(bmp *ui.Bitmap) {
+		if bmp != nil {
+			ui.Image(bmp).Fit(ui.Cover).Style(
+				style.Width(44), style.Height(44), style.Radius(radiusInner), style.NoShrink(true),
+			)
+		} else {
+			iconWell(44, adaptiveInk.Track).Children(func() {
+				ui.Icon(icNote).Style(style.FontSize(17), style.TextColor(adaptiveInk.Muted))
+			})
+		}
+	})
+}
+
+func (a *App) cloudUploadTrackEditView(d *cloudUploadDraft, it *cloudUploadItem, open *ui.Signal[bool]) {
+	back := func() { d.editingIdx.Set(-1) }
+	ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+		button(buttonGhost, "", icBack).Label(locales.ActionBack()).Tooltip(locales.ActionBack()).OnClick(back)
+		ui.Text(locales.CloudEditTitle()).Style(style.FontSize(16), style.FontWeight(650))
+		ui.Spacer()
+		button(buttonGhost, "", icCross).Label(locales.ActionClose()).Tooltip(locales.ActionClose()).OnClick(func() { open.Set(false) })
+	})
+	dialogScroll("cloud-upload-edit-body", style.Shrink(1), style.MinHeight(0)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+			a.cloudMetadataForm(it.meta, false)
+		})
+	})
+	ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
+		ui.DynamicOn(func() bool {
+			return strings.TrimSpace(it.meta.title.Get()) != ""
+		}, func(valid bool) {
+			buttonOff(buttonPrimary, locales.CloudDone(), nil, !valid).OnClick(back)
+		})
+	})
+}
+
+func (a *App) cloudAlbumMetadataForm(m *cloudAlbumMetaFields) {
+	if m == nil {
+		return
+	}
+	fieldCol := func(key, title string, sig *ui.Signal[string]) {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+			ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+			box, _ := fieldBox(key, sig, "", false)
+			box.Style(style.Width(style.Fill), style.MinWidth(0))
+		})
+	}
+	ui.Row().Style(style.Gap(10)).Children(func() {
+		fieldCol("cloud-album-album", locales.CloudFieldAlbum(), m.album)
+		fieldCol("cloud-album-genre", locales.CloudFieldGenre(), m.genre)
+	})
+	ui.Row().Style(style.Gap(10)).Children(func() {
+		fieldCol("cloud-album-artist", locales.CloudFieldArtist(), m.artist)
+		fieldCol("cloud-album-album-artist", locales.CloudFieldAlbumArtist(), m.albumArtist)
+	})
+	ui.Row().Style(style.Gap(10)).Children(func() {
+		fieldCol("cloud-album-year", locales.CloudFieldYear(), m.year)
+		fieldCol("cloud-album-composer", locales.CloudFieldComposer(), m.composer)
+	})
+	ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+		ui.Text(locales.CloudFieldCompilation()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+		ui.Spacer()
+		segmented("cloud-album-compilation", m.compilation, []string{"—", locales.CloudNo(), locales.CloudYes()}, nil)
+	})
+	fieldCol("cloud-album-comment", locales.CloudFieldComment(), m.comment)
+}
+
+func mergeUploadOverrides(shared, item *domain.CloudMetadataOverride) *domain.CloudMetadataOverride {
+	if shared == nil {
+		return item
+	}
+	if item == nil {
+		return shared
+	}
+	merged := *shared
+	if item.Title != nil {
+		merged.Title = item.Title
+	}
+	if item.Artist != nil {
+		merged.Artist = item.Artist
+	}
+	if item.Album != nil {
+		merged.Album = item.Album
+	}
+	if item.AlbumArtist != nil {
+		merged.AlbumArtist = item.AlbumArtist
+	}
+	if item.Genre != nil {
+		merged.Genre = item.Genre
+	}
+	if item.Composer != nil {
+		merged.Composer = item.Composer
+	}
+	if item.Comment != nil {
+		merged.Comment = item.Comment
+	}
+	if item.Year != nil {
+		merged.Year = item.Year
+	}
+	if item.TrackNumber != nil {
+		merged.TrackNumber = item.TrackNumber
+	}
+	if item.TrackCount != nil {
+		merged.TrackCount = item.TrackCount
+	}
+	if item.DiscNumber != nil {
+		merged.DiscNumber = item.DiscNumber
+	}
+	if item.DiscCount != nil {
+		merged.DiscCount = item.DiscCount
+	}
+	if item.Compilation != nil {
+		merged.Compilation = item.Compilation
+	}
+	return &merged
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,7 +1693,7 @@ func (a *App) cloudTracksDialog(d *cloudTracksDraft, open *ui.Signal[bool]) {
 		ui.DynamicOn(a.sig.revServer.Get, func(_ uint64) {
 			accounts := s.CloudAccounts()
 			if len(accounts) > 1 {
-				a.cloudTargetRow(accounts, func(_ string) {
+				a.cloudTargetRow(locales.SettingsNavAccount(), accounts, func(_ string) {
 					d.deleting.Set(0)
 				})
 			}
@@ -1288,18 +1859,25 @@ func (a *App) cloudMetadataForm(m *cloudMetaFields, includeRating bool) {
 		pairCol("cloud-meta-disc", locales.CloudFieldDisc(), m.discNum, m.discCnt)
 		fieldCol("cloud-meta-composer", locales.CloudFieldComposer(), m.composer)
 	})
-	ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-		if includeRating {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+	if includeRating {
+		ui.Row().Style(style.Gap(16), style.Align(style.Start)).Children(func() {
+			ui.Column().Style(style.Align(style.Start), style.Gap(4), style.NoShrink(true)).Children(func() {
 				ui.Text(locales.CloudFieldRating()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 				segmented("cloud-meta-rating", m.rating, []string{"—", "1★", "2★", "3★", "4★", "5★"}, nil)
 			})
-		}
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-			ui.Text(locales.CloudFieldCompilation()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+			ui.Spacer()
+			ui.Column().Style(style.Align(style.Start), style.Gap(4), style.NoShrink(true)).Children(func() {
+				ui.Text(locales.CloudFieldCompilation()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+				segmented("cloud-meta-compilation", m.compilation, []string{locales.CloudNo(), locales.CloudYes()}, nil)
+			})
+		})
+	} else {
+		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+			ui.Text(locales.CloudFieldCompilation()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+			ui.Spacer()
 			segmented("cloud-meta-compilation", m.compilation, []string{locales.CloudNo(), locales.CloudYes()}, nil)
 		})
-	})
+	}
 	fieldCol("cloud-meta-comment", locales.CloudFieldComment(), m.comment)
 }
 

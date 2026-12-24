@@ -100,6 +100,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			// Cloud dialogs (460-580 DIP), allowing for card and notice padding.
 			for _, text := range []string{
+				locales.CloudDropHint(), locales.CloudScanningFiles(), locales.CloudNoAudioFound(),
+				locales.CloudSkippedFiles("2"), locales.CloudBatchTruncated("200"),
 				locales.CloudInvalidFile(), locales.CloudInvalidCover(), locales.CloudReadFailed(),
 				locales.CloudCheckingDuplicate(), locales.CloudDuplicateSingle(), locales.CloudDuplicateAll(),
 				locales.CloudDuplicatePartial("2"), locales.CloudCheckingRegion("JP"),

@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"time"
 
@@ -443,6 +444,25 @@ func (s *Store) cloudAction(key string, call func(context.Context, *client.Clien
 func (s *Store) UploadCloudFile(name string, data []byte, opts client.CloudLibraryFileOptions, done func()) {
 	s.cloudAction("submit", func(ctx context.Context, c *client.Client, id string) (domain.CloudJobSummary, error) {
 		j, err := c.WithTimeout(10*time.Minute).UploadCloudLibraryFileWith(ctx, id, name, bytes.NewReader(data), opts)
+		return j.JobSummary, err
+	}, false, done)
+}
+
+func (s *Store) UploadCloudFileReader(name string, open func() (io.ReadCloser, error), opts client.CloudLibraryFileOptions, done func()) {
+	s.cloudAction("submit", func(ctx context.Context, c *client.Client, id string) (domain.CloudJobSummary, error) {
+		rc, err := open()
+		if err != nil {
+			return domain.CloudJobSummary{}, err
+		}
+		defer rc.Close()
+		j, err := c.WithTimeout(10*time.Minute).UploadCloudLibraryFileWith(ctx, id, name, rc, opts)
+		return j.JobSummary, err
+	}, false, done)
+}
+
+func (s *Store) UploadCloudBatch(files []client.CloudLibraryBatchFile, opts client.CloudLibraryBatchOptions, done func()) {
+	s.cloudAction("submit", func(ctx context.Context, c *client.Client, id string) (domain.CloudJobSummary, error) {
+		j, err := c.WithTimeout(30*time.Minute).UploadCloudLibraryBatch(ctx, id, files, opts)
 		return j.JobSummary, err
 	}, false, done)
 }

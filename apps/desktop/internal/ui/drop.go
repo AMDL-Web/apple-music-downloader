@@ -200,3 +200,72 @@ func (a *App) dropZone() {
 		})
 	})
 }
+
+// fileTarget accepts audio files or album folders dropped onto the main window
+// when no cloud dialog is open and at least one native account is eligible.
+func (a *App) fileTarget(root ui.Element) {
+	a.ensureSignals()
+	onDrop := func(paths []string) {
+		a.fileOver = false
+		a.sig.fileOver.Set(false)
+		if a.Screen == ScreenSetup || !a.canOpenCloud() || a.sig.cloudOpen.Peek() || len(paths) == 0 {
+			return
+		}
+		a.openCloudUploadDroppedPaths(paths)
+	}
+	root.OnFileDragOver(func(over bool) {
+		next := over && a.Screen != ScreenSetup && a.canOpenCloud() && !a.sig.cloudOpen.Peek()
+		if a.fileOver != next {
+			a.fileOver = next
+			a.sig.fileOver.Set(next)
+		}
+	})
+	ui.Effect(func() {
+		if a.sig.screen.Get() == ScreenSetup {
+			root.OnFileDrop(nil)
+			return
+		}
+		root.OnFileDrop(onDrop)
+	})
+}
+
+// fileDropZone is the window overlay shown while dragging audio files or an
+// album folder onto the app before the upload dialog opens.
+func (a *App) fileDropZone() {
+	veil := ui.Box().Key("file-drop").Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+		s.Padding(24), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(adaptiveInk.Ground.Alpha(0.72)),
+		s.Enter(s.Opacity(0)),
+		s.Exit(s.Opacity(0)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+	).PassThrough(true)
+	a.wallpaperScrimSurface(veil)
+	veil.Children(func() {
+		wrap := ui.Box().Key("file-drop-card-wrap").Style(
+			s.Width(360), s.MaxWidth(s.Percent(100)), s.Height(176),
+			s.Enter(s.Opacity(0), s.Scale(0.96), s.Y(8)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
+		)
+		wrap.Children(func() {
+			widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+				OffsetY: 24,
+				Blur:    56,
+				Spread:  -12,
+				Radius:  radiusCard,
+				Color:   s.RGBA(0, 0, 0, 0.45),
+				Ground:  s.Transparent,
+			})
+			ui.Column().Key("file-drop-card").Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Gap(12),
+				s.Align(s.Center), s.Justify(s.Center), s.Radius(radiusCard),
+				s.Background(adaptiveInk.Raise), s.BorderWidth(1.5), s.BorderColor(adaptiveInk.Accent), s.BorderStyle(s.Dashed),
+			).Children(func() {
+				ui.Box().Style(s.Width(44), s.Height(44), s.Radius(radiusFull), s.Background(adaptiveInk.AccentSoft), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Icon(icUpload).Style(s.FontSize(22), s.TextColor(adaptiveInk.Accent))
+				})
+				ui.Text(locales.CloudDropToUpload()).Style(s.FontSize(15), s.FontWeight(650))
+			})
+		})
+	})
+}

@@ -444,7 +444,9 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 			{ID: "a-cn", Name: "listener-cn@example.com", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive},
 			{ID: "a-jp", Name: "listener-jp@example.com", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive},
 		}
-		a.PickAudioFile = func(func(string, []byte, string)) {}
+		a.PickAudioFiles = func(func(AudioSelection)) {}
+		a.PickAudioFolder = func(func(AudioSelection)) {}
+		a.ScanAudioPaths = func([]string, func(AudioSelection)) {}
 		a.PickImageFile = func(func(string, string, []byte, string)) {}
 		sampleMP3 := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x10TIT2\x00\x00\x00\x06\x00\x00\x03Fiend"), make([]byte, 834)...)
 		copy(sampleMP3[26:], "\xff\xfb\x90\x00")

@@ -291,6 +291,7 @@ func (a *App) View() {
 
 	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
 	a.linkTarget(root)
+	a.fileTarget(root)
 	a.bindOrderRoot(root)
 	a.bindDRMOrderRoot(root)
 	a.bindQueueRoot(root)
@@ -395,6 +396,11 @@ func (a *App) View() {
 				return a.sig.linkOver.Get() && a.sig.screen.Get() != ScreenHome && a.sig.screen.Get() != ScreenSetup
 			}, func() {
 				a.dropZone()
+			})
+			ui.Show(func() bool {
+				return a.sig.fileOver.Get() && !a.sig.cloudOpen.Get() && a.sig.screen.Get() != ScreenSetup
+			}, func() {
+				a.fileDropZone()
 			})
 		})
 		a.codecDragGhost()
