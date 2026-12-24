@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -270,10 +271,12 @@ func TestWrapperLoginAndTwoStepFailuresEmitSanitizedWarnLogs(t *testing.T) {
 type configurableTestWrapper struct {
 	*fakeWrapperService
 	configured int
+	lastCfg    config.WrapperConfig
 }
 
-func (f *configurableTestWrapper) ConfigureRemote(config.WrapperConfig) error {
+func (f *configurableTestWrapper) ConfigureRemote(cfg config.WrapperConfig) error {
 	f.configured++
+	f.lastCfg = cfg
 	return nil
 }
 func (f *configurableTestWrapper) TokenSet() bool { return false }
@@ -312,4 +315,132 @@ func TestAccountChangesOnlyRetireTheirOwnPass(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnlimitedRemoteWrapperInitializesRateLimitToZeroOnce(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unlimited tier initializes default 5 to 0 once and preserves later manual edit", func(t *testing.T) {
+		t.Parallel()
+		fake := &configurableTestWrapper{fakeWrapperService: &fakeWrapperService{
+			statusResult: wrapper.Status{
+				Ready: true, LoggedIn: true, Regions: []string{"jp"},
+				Remote: &wrapper.RemoteStatus{
+					Configured: true, Active: true, Ready: true,
+					Address: "https://hm.amdl.dev", Regions: []string{"jp"},
+					Limits: &wrapper.RemoteLimits{
+						MaxConcurrency: 64,
+						Tier:           "unlimited",
+						EffectiveRPS:   5,
+					},
+				},
+			},
+		}}
+		s := newServer(t, Deps{Wrapper: fake})
+		routes := s.Routes()
+
+		// 1. Add remote wrapper without specifying max_requests_per_second (stays at legacy default 5).
+		r := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"wrapper":{"enabled":true,"address":"https://hm.amdl.dev","token":"tok_unlim"}}`)
+		if r.Code != http.StatusOK {
+			t.Fatalf("PUT /config status = %d: %s", r.Code, r.Body.String())
+		}
+		if got := s.currentConfig().Wrapper.MaxRequestsPerSecond; got != 5 {
+			t.Fatalf("before /status, max_requests_per_second = %d, want 5", got)
+		}
+
+		// 2. First ready /status reports tier="unlimited" -> initializes max_requests_per_second to 0.
+		sr := requestJSON(t, routes, http.MethodGet, "/api/v1/wrapper/status", "")
+		if sr.Code != http.StatusOK {
+			t.Fatalf("GET /wrapper/status = %d: %s", sr.Code, sr.Body.String())
+		}
+		var statusBody struct {
+			Remote *struct {
+				Limits *struct {
+					EffectiveRPS float64 `json:"effective_requests_per_second"`
+				} `json:"limits"`
+			} `json:"remote"`
+		}
+		if err := json.Unmarshal(sr.Body.Bytes(), &statusBody); err != nil {
+			t.Fatal(err)
+		}
+		if statusBody.Remote == nil || statusBody.Remote.Limits == nil || statusBody.Remote.Limits.EffectiveRPS != 0 {
+			t.Fatalf("expected status effective_requests_per_second=0 after unlimited init, got %s", sr.Body.String())
+		}
+		if got := s.currentConfig().Wrapper.MaxRequestsPerSecond; got != 0 {
+			t.Fatalf("after unlimited /status, max_requests_per_second = %d, want 0", got)
+		}
+		if fake.lastCfg.MaxRequestsPerSecond != 0 {
+			t.Fatalf("ConfigureRemote lastCfg.MaxRequestsPerSecond = %d, want 0", fake.lastCfg.MaxRequestsPerSecond)
+		}
+
+		// 3. Subsequent explicit user edit back to 5 is respected and never overwritten by later /status polls.
+		r = requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"wrapper":{"max_requests_per_second":5}}`)
+		if r.Code != http.StatusOK {
+			t.Fatalf("PUT manual rate status = %d: %s", r.Code, r.Body.String())
+		}
+		sr = requestJSON(t, routes, http.MethodGet, "/api/v1/wrapper/status", "")
+		if sr.Code != http.StatusOK {
+			t.Fatalf("second GET /wrapper/status = %d", sr.Code)
+		}
+		if got := s.currentConfig().Wrapper.MaxRequestsPerSecond; got != 5 {
+			t.Fatalf("after manual edit to 5, max_requests_per_second = %d, want 5", got)
+		}
+	})
+
+	t.Run("legacy wrapper-lite without limits keeps default 5", func(t *testing.T) {
+		t.Parallel()
+		fake := &configurableTestWrapper{fakeWrapperService: &fakeWrapperService{
+			statusResult: wrapper.Status{
+				Ready: true, LoggedIn: true, Regions: []string{"jp"},
+				Remote: &wrapper.RemoteStatus{
+					Configured: true, Active: true, Ready: true,
+					Address: "https://legacy.example.com", Regions: []string{"jp"},
+				},
+			},
+		}}
+		s := newServer(t, Deps{Wrapper: fake})
+		routes := s.Routes()
+
+		r := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"wrapper":{"enabled":true,"address":"https://legacy.example.com","token":"tok_old"}}`)
+		if r.Code != http.StatusOK {
+			t.Fatalf("PUT /config status = %d", r.Code)
+		}
+		if sr := requestJSON(t, routes, http.MethodGet, "/api/v1/wrapper/status", ""); sr.Code != http.StatusOK {
+			t.Fatalf("GET /wrapper/status = %d", sr.Code)
+		}
+		if got := s.currentConfig().Wrapper.MaxRequestsPerSecond; got != 5 {
+			t.Fatalf("legacy wrapper-lite max_requests_per_second = %d, want 5", got)
+		}
+	})
+
+	t.Run("explicit max_requests_per_second on add is not overwritten for unlimited tier", func(t *testing.T) {
+		t.Parallel()
+		fake := &configurableTestWrapper{fakeWrapperService: &fakeWrapperService{
+			statusResult: wrapper.Status{
+				Ready: true, LoggedIn: true, Regions: []string{"jp"},
+				Remote: &wrapper.RemoteStatus{
+					Configured: true, Active: true, Ready: true,
+					Address: "https://hm.amdl.dev", Regions: []string{"jp"},
+					Limits: &wrapper.RemoteLimits{
+						MaxConcurrency: 64,
+						Tier:           "unlimited",
+						EffectiveRPS:   5,
+					},
+				},
+			},
+		}}
+		s := newServer(t, Deps{Wrapper: fake})
+		routes := s.Routes()
+
+		r := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"wrapper":{"enabled":true,"address":"https://hm.amdl.dev","token":"tok_unlim","max_requests_per_second":5}}`)
+		if r.Code != http.StatusOK {
+			t.Fatalf("PUT /config status = %d", r.Code)
+		}
+		if sr := requestJSON(t, routes, http.MethodGet, "/api/v1/wrapper/status", ""); sr.Code != http.StatusOK {
+			t.Fatalf("GET /wrapper/status = %d", sr.Code)
+		}
+		if got := s.currentConfig().Wrapper.MaxRequestsPerSecond; got != 5 {
+			t.Fatalf("explicit max_requests_per_second = %d, want 5", got)
+		}
+	})
 }

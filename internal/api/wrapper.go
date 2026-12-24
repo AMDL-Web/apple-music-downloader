@@ -62,11 +62,60 @@ func (s *Server) wrapperStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, CodeWrapperUnavailable, err.Error())
 		return
 	}
+	s.maybeInitUnlimitedWrapperRate(&status)
 	tokenSet := strings.TrimSpace(s.currentConfig().Wrapper.Token) != ""
 	if cfgAware, ok := s.wrapper.(remoteWrapperConfigurer); ok && cfgAware.TokenSet() {
 		tokenSet = true
 	}
 	writeJSON(w, http.StatusOK, wrapperStatusResponse{Status: status, TokenSet: tokenSet})
+}
+
+// maybeInitUnlimitedWrapperRate initializes wrapper.max_requests_per_second to
+// 0 (unlimited) once when a newly added remote backend explicitly advertises
+// tier="unlimited" with no server RPS cap, while keeping the legacy default (5)
+// intact for older wrapper-lite backends that omit limits.
+func (s *Server) maybeInitUnlimitedWrapperRate(status *wrapper.Status) {
+	if status == nil || status.Remote == nil || !status.Remote.Active || !status.Remote.Ready {
+		return
+	}
+	cur := s.currentConfig().Wrapper
+	if !cur.Enabled || strings.TrimSpace(cur.Address) == "" {
+		return
+	}
+	if !s.consumePendingUnlimitedRateInit(cur.Address, cur.Token) {
+		return
+	}
+	lim := status.Remote.Limits
+	if lim == nil || !strings.EqualFold(strings.TrimSpace(lim.Tier), "unlimited") || lim.MaxRequestsPerSecond > 0 {
+		return
+	}
+	defaultRPS := config.Default().Wrapper.MaxRequestsPerSecond
+	changed := false
+	updated, err := s.cfg.UpdateAndSaveWithLocks(func(current config.Config, lockedMap map[string]string) (config.Config, error) {
+		if lockedMap["wrapper.max_requests_per_second"] != "" {
+			return current, nil
+		}
+		if !current.Wrapper.Enabled || current.Wrapper.Address != cur.Address || current.Wrapper.Token != cur.Token {
+			return current, nil
+		}
+		if current.Wrapper.MaxRequestsPerSecond != defaultRPS {
+			return current, nil
+		}
+		merged := current.Clone()
+		merged.Wrapper.MaxRequestsPerSecond = 0
+		changed = true
+		return merged, nil
+	})
+	if err != nil || !changed {
+		return
+	}
+	if cfgAware, ok := s.wrapper.(remoteWrapperConfigurer); ok {
+		if err := cfgAware.ConfigureRemote(updated.Wrapper); err != nil {
+			s.logger.Warn("apply unlimited remote wrapper rate limit failed", "error", err)
+		}
+	}
+	lim.EffectiveRPS = 0
+	s.invalidateConfigDomains([]string{"wrapper.max_requests_per_second"}, false)
 }
 
 func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {

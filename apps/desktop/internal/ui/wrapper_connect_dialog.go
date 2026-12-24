@@ -110,9 +110,9 @@ func (a *App) confirmWrapperConnect() {
 	seq := st.seq
 	a.Sync()
 
-	saveToken := func(token string) {
+	saveToken := func(token string, maxRPS *int) {
 		// Always persist the user-confirmed req.Server (same-origin pinned).
-		a.Store.SetRemoteWrapper(req.Server, token, func(errMsg string) {
+		a.Store.SetRemoteWrapperWithRateLimit(req.Server, token, maxRPS, func(errMsg string) {
 			if a.wrapperConnect == nil || a.wrapperConnect.seq != seq || !a.wrapperConnect.open {
 				return
 			}
@@ -127,6 +127,9 @@ func (a *App) confirmWrapperConnect() {
 			if a.set.edit.text != nil {
 				delete(a.set.edit.text, "wrapper.address")
 				delete(a.set.edit.text, "wrapper.token")
+				if maxRPS != nil {
+					delete(a.set.edit.text, "wrapper.max_requests_per_second")
+				}
 			}
 			a.su.forceSignIn = false
 			a.su.remoteWrapperMode = false
@@ -156,12 +159,17 @@ func (a *App) confirmWrapperConnect() {
 				a.Sync()
 				return
 			}
-			saveToken(res.Token)
+			var maxRPS *int
+			if strings.EqualFold(strings.TrimSpace(res.Tier), "unlimited") && res.ServerMaxRPS <= 0 {
+				zero := 0
+				maxRPS = &zero
+			}
+			saveToken(res.Token, maxRPS)
 		})
 		return
 	}
 
-	saveToken(req.Token)
+	saveToken(req.Token, nil)
 }
 
 func (a *App) wrapperConnectDialog() {

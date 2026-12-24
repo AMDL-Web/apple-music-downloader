@@ -271,6 +271,106 @@ func TestWrapperConnectDialogExpiredTicketErrorMapsAndDisablesRetry(t *testing.T
 	}
 }
 
+func TestWrapperConnectDialogUnlimitedTierSetsRateLimitZero(t *testing.T) {
+	ui.TakeTurn(t)
+	setTestLocale(t, "en")
+
+	var (
+		putDone      = make(chan struct{}, 2)
+		savedMaxRPS  any
+		hadMaxRPSKey bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
+			var body map[string]map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if wp := body["wrapper"]; wp != nil {
+				savedMaxRPS, hadMaxRPSKey = wp["max_requests_per_second"]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"config": map[string]any{
+					"wrapper": map[string]any{
+						"enabled":                 true,
+						"address":                 "https://hm.amdl.dev",
+						"token":                   "...",
+						"max_requests_per_second": 0,
+					},
+				},
+				"persisted": true,
+			})
+			select {
+			case putDone <- struct{}{}:
+			default:
+			}
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	defer srv.Close()
+
+	cl, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postCh := make(chan func(), 32)
+	drainPosts := func() {
+		for {
+			select {
+			case fn := <-postCh:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+	st := store.New(func(fn func()) { postCh <- fn }, nil)
+	st.Connect(cl)
+	defer st.Close()
+
+	act := &fakeActions{
+		redeemTicketFn: func(_, _ string, done func(WrapperRedeemResult)) {
+			done(WrapperRedeemResult{
+				Address:      "https://hm.amdl.dev",
+				Token:        "hm_unlimited_tok",
+				Tier:         "unlimited",
+				ServerMaxRPS: 0,
+			})
+		},
+	}
+	a := &App{Store: st, Act: act, Settings: mode.Settings{Mode: mode.Standalone}, NoMotion: true, FlatBackdrop: true}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	a.OpenWrapperConnect(WrapperConnectRequest{
+		Server: "https://hm.amdl.dev",
+		Host:   "hm.amdl.dev",
+		Ticket: "ctk_unlim",
+	})
+	tt.Frame()
+	a.confirmWrapperConnect()
+
+	select {
+	case <-putDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for unlimited connect PUT /api/v1/config")
+	}
+	for a.wrapperConnect != nil && a.wrapperConnect.open {
+		select {
+		case fn := <-postCh:
+			fn()
+			drainPosts()
+			tt.Frame()
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for unlimited connect callback")
+		}
+	}
+	if !hadMaxRPSKey || savedMaxRPS != float64(0) {
+		t.Fatalf("unlimited redeem PUT wrapper.max_requests_per_second = (%v, present=%v), want (0, true)", savedMaxRPS, hadMaxRPSKey)
+	}
+}
+
 func TestRemoteWrapperLimitsInputDisabledAndCopySingleLineAllLocales(t *testing.T) {
 	ui.TakeTurn(t)
 
