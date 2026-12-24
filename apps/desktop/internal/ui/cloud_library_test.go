@@ -141,7 +141,10 @@ func TestCloudLibraryMenuUploadDuplicatePromptAndSidebarCard(t *testing.T) {
 	if err := tt.Click("Choose audio file to upload"); err != nil {
 		t.Fatalf("pick upload: %v", err)
 	}
-	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && !a.Store.Cloud.CheckingDuplicate && tt.HasText("Upload anyway") })
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && !a.Store.Cloud.CheckingDuplicate && tt.HasText("Upload anyway")
+	})
 	tt.Frame()
 	if tt.HasText("Allow duplicate upload") {
 		t.Fatal("permanent Allow duplicate upload toggle should be removed")
@@ -212,7 +215,10 @@ func TestCloudTransferExcludesSourceAndProgressiveDisclosure(t *testing.T) {
 		Artist: "Hitsujibungaku", Storefront: "cn", SourceAccountID: "acc-cn", TrackCount: 5,
 	}
 	a.openCloudTransfer(src)
-	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.Preview != nil && tt.HasText("Add to JP library") })
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.Preview != nil && tt.HasText("Add to JP library")
+	})
 	tt.Frame()
 	if tt.HasText("Upload quality") || tt.HasText("Local files") || tt.HasText("Preview") || tt.HasText("Apple Music link") || tt.HasText("Unavailable") {
 		t.Fatalf("all-catalog transfer leaked unneeded controls: %q", tt.Texts())
@@ -224,7 +230,10 @@ func TestCloudTransferExcludesSourceAndProgressiveDisclosure(t *testing.T) {
 	// Re-open with mixed result (3 catalog + 2 restricted): quality & local copy appear, zero counts stay hidden.
 	mode.Store(1)
 	a.openCloudTransfer(src)
-	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.Preview != nil && tt.HasText("Start transfer") })
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.Preview != nil && tt.HasText("Start transfer")
+	})
 	tt.Frame()
 	if !tt.HasText("UPLOAD QUALITY") || !tt.HasText("LOCAL FILES") || tt.HasText("Unavailable") || tt.HasText("Already uploaded") {
 		t.Fatalf("mixed transfer visibility mismatch: %q", tt.Texts())
@@ -274,7 +283,10 @@ func TestCloudUploadedTracksFullMetadataEditPatch(t *testing.T) {
 	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 2 })
 
 	a.openCloudTracks()
-	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.Tracks != nil && tt.HasText("Sweet Escape") })
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.Tracks != nil && tt.HasText("Sweet Escape")
+	})
 	tt.Frame()
 	if tt.HasText("Rename") || !tt.HasText("Edit") {
 		t.Fatalf("expected Edit button instead of Rename, got: %q", tt.Texts())
@@ -356,7 +368,10 @@ func TestCloudRecordMenuPartialDuplicates(t *testing.T) {
 	if err := tt.Click("Upload to cloud…"); err != nil {
 		t.Fatal(err)
 	}
-	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.Check != nil && tt.HasText("Upload remaining (3)") })
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.Check != nil && tt.HasText("Upload remaining (3)")
+	})
 	tt.Frame()
 	if !tt.HasText("Re-upload all") {
 		t.Fatalf("expected Re-upload all alongside Upload remaining (3): %q", tt.Texts())
