@@ -127,9 +127,10 @@ func rankRecognizedHits(hits []*searchHit, m recognize.Match) []*searchHit {
 		filtered = hits
 	}
 	type scored struct {
-		hit   *searchHit
-		owned int
-		score int
+		hit    *searchHit
+		owned  int
+		covers int
+		score  int
 	}
 	items := make([]scored, len(filtered))
 	for i, h := range filtered {
@@ -139,6 +140,13 @@ func rankRecognizedHits(hits []*searchHit, m recognize.Match) []*searchHit {
 		}
 		if h.InAppleLibrary != nil && *h.InAppleLibrary {
 			owned += 1
+		}
+		// Prefer editions whose authoritative duration actually covers the
+		// matched offset (avoids picking e.g. a 90s TV-size edit when Shazam
+		// matched past 90s). Unknown duration (0) is treated as neutral.
+		covers := 1
+		if m.OffsetSec > 0 && h.DurationMS > 0 && float64(h.DurationMS)/1000.0 < m.OffsetSec+1.0 {
+			covers = 0
 		}
 		score := 0
 		if m.AppleMusicID != "" && h.ID == m.AppleMusicID {
@@ -154,9 +162,12 @@ func rankRecognizedHits(hits []*searchHit, m recognize.Match) []*searchHit {
 				score += 1
 			}
 		}
-		items[i] = scored{hit: h, owned: owned, score: score}
+		items[i] = scored{hit: h, owned: owned, covers: covers, score: score}
 	}
 	slices.SortStableFunc(items, func(a, b scored) int {
+		if a.covers != b.covers {
+			return b.covers - a.covers
+		}
 		if a.owned != b.owned {
 			return b.owned - a.owned
 		}
@@ -185,19 +196,29 @@ func (s *Server) resolveRecognizedCatalogSongs(ctx context.Context, primarySF st
 		if sf == "" {
 			continue
 		}
+		var hits []*searchHit
+		hasCanonical := false
 		if m.ISRC != "" {
 			if songs, err := s.catalog.SongsByISRC(ctx, sf, m.ISRC); err == nil && len(songs) > 0 {
-				hits := make([]*searchHit, 0, len(songs))
+				hits = make([]*searchHit, 0, len(songs)+1)
 				for _, song := range songs {
+					if m.AppleMusicID != "" && song.ID == m.AppleMusicID {
+						hasCanonical = true
+					}
 					hits = append(hits, songHit(sf, song))
 				}
-				return sf, hits
 			}
 		}
-		if m.AppleMusicID != "" {
+		// Always merge Shazam's canonical Apple Music ID when SongsByISRC
+		// omitted it (e.g. a Remastered Hi-Res edition issued under a new ISRC
+		// while Shazam's track record still carries the original ISRC).
+		if m.AppleMusicID != "" && !hasCanonical {
 			if song, err := s.catalog.SongMetadata(ctx, sf, m.AppleMusicID); err == nil && song.ID != "" {
-				return sf, []*searchHit{songHit(sf, song)}
+				hits = append([]*searchHit{songHit(sf, song)}, hits...)
 			}
+		}
+		if len(hits) > 0 {
+			return sf, hits
 		}
 	}
 	return primarySF, nil

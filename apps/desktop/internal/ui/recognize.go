@@ -49,7 +49,7 @@ const (
 	recognizeSilenceNoticeAfter = 3 * time.Second
 	recognizeCollapsedEditions  = 3
 	recognizeMicUIThrottleDelay = 60 * time.Millisecond
-	recognizeCaptureLead        = 50 * time.Millisecond
+	recognizeCaptureLead        = 15 * time.Millisecond
 )
 
 func (a *App) systemAudioSupported() bool {
