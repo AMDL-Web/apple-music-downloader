@@ -96,14 +96,32 @@ func TestRunValidatesHeadlessFlags(t *testing.T) {
 	if err := Run(Options{Headless: true, Shots: t.TempDir(), Scale: 0, ScaleSet: true}); err == nil {
 		t.Fatal("expected error for explicit -scale 0")
 	}
-	if err := Run(Options{Shots: t.TempDir(), Size: "320x240"}); err == nil {
-		t.Fatal("expected error for headed -size below window minimum 360x480")
+	if err := Run(Options{Shots: t.TempDir(), Size: "640x480"}); err == nil {
+		t.Fatal("expected error for headed -size below window minimum 820x560")
 	}
 	if err := Run(Options{Only: "queue"}); err == nil {
 		t.Fatal("expected error when -only is set without -shots")
 	}
 	if err := Run(Options{Headless: true, Shots: t.TempDir(), Only: " , "}); err == nil {
 		t.Fatal("expected error for blank -only filter")
+	}
+}
+
+func TestDesktopMainWindowMinSize(t *testing.T) {
+	t.Parallel()
+	a := &App{}
+	opts := a.mainWindowOptions(defaultShotWidth, defaultShotHeight)
+	if opts.MinWidth != 820 || opts.MinHeight != 560 {
+		t.Fatalf("mainWindowOptions min size = %dx%d, want 820x560", opts.MinWidth, opts.MinHeight)
+	}
+	for _, size := range []string{"390x844", "640x480", "819x560", "820x559"} {
+		if err := Run(Options{Shots: t.TempDir(), Size: size}); err == nil {
+			t.Errorf("Run(headed -size %s) succeeded validation, want error below 820x560", size)
+		}
+	}
+	// Headless captures must still allow mobile/narrow dimensions.
+	if w, h, err := parseShotSize("390x844"); err != nil || w != 390 || h != 844 {
+		t.Fatalf("parseShotSize(390x844) = (%d, %d, %v), want (390, 844, nil)", w, h, err)
 	}
 }
 
