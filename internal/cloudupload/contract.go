@@ -23,6 +23,9 @@ import (
 // uploads (matching Apple's 200 MiB per-song limit).
 const MaxUploadFileBytes = domain.MaxCloudUploadFileBytes
 
+// MaxUploadBatchFiles caps the audio track count in one multipart batch upload.
+const MaxUploadBatchFiles = domain.MaxCloudUploadBatchFiles
+
 // MaxUploadArtworkBytes limits a separate artwork file before decoding.
 const MaxUploadArtworkBytes int64 = 32 << 20
 

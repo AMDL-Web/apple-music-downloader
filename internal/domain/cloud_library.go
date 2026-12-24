@@ -6,6 +6,10 @@ import "time"
 // file pickers and the server. The Wasm client cannot import the DB service.
 const MaxCloudUploadFileBytes int64 = 200 << 20
 
+// MaxCloudUploadBatchFiles limits the number of audio files accepted in a
+// single multipart batch upload (e.g. a multi-disc album folder).
+const MaxCloudUploadBatchFiles = 200
+
 // CloudQualityMode selects the audio acquisition / upload compliance strategy.
 type CloudQualityMode string
 
@@ -114,6 +118,10 @@ type CloudUploadRequest struct {
 	AllowDuplicate        bool                      `json:"allow_duplicate,omitempty"`
 	Metadata              *CloudMetadataOverride    `json:"metadata,omitempty"`
 	DisplayName           string                    `json:"-"`
+	DisplayNames          []string                  `json:"-"`
+	JobTitle              string                    `json:"-"`
+	ItemMetadata          []*CloudMetadataOverride  `json:"-"`
+	ArtworkFallback       bool                      `json:"-"`
 	CleanupPathsAfterDone bool                      `json:"-"`
 }
 

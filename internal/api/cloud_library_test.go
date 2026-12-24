@@ -357,3 +357,97 @@ func TestCloudCheckUploadAndFullTrackReadback(t *testing.T) {
 		t.Fatalf("missing readback metadata fields: %+v", got)
 	}
 }
+
+func TestCloudBatchUploadStreamingMetadataFallbackCoverAndCleanup(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.TempDir = t.TempDir()
+	provider := &cloudUploadRecorder{uploaded: make(chan cloudlibrary.UploadRequest, 4)}
+	svc := cloudupload.New(cloudupload.Deps{Store: dbtest.Open(t), Accounts: uploadTestAccounts{}, CloudClients: provider})
+	defer svc.Close()
+	s := &Server{cfg: config.NewStore(cfg), cloud: svc}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/cloud-library/uploads/batch", s.cloudBatch)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	makeMP3 := func(title string) []byte {
+		frameLen := len(title) + 1
+		id3Len := 10 + frameLen
+		hdr := []byte{'I', 'D', '3', 3, 0, 0, 0, 0, 0, byte(id3Len), 'T', 'I', 'T', '2', 0, 0, 0, byte(frameLen), 0, 0, 3}
+		buf := append(hdr, []byte(title)...)
+		payload := make([]byte, 834)
+		copy(payload[0:], "\xff\xfb\x90\x00")
+		copy(payload[417:], "\xff\xfb\x90\x00")
+		return append(buf, payload...)
+	}
+	mp3A := makeMP3("Track One")
+	mp3B := makeMP3("Track Two")
+
+	// Reject mismatched item_metadata length and clean up staged files.
+	t1 := "Override One"
+	if _, err := c.UploadCloudLibraryBatch(ctx, "acct", []client.CloudLibraryBatchFile{
+		{Filename: "01.mp3", Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(mp3A)), nil }},
+		{Filename: "02.mp3", Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(mp3B)), nil }},
+	}, client.CloudLibraryBatchOptions{
+		ItemMetadata: []*domain.CloudMetadataOverride{{Title: &t1}},
+	}); err == nil {
+		t.Fatal("accepted mismatched item_metadata length")
+	}
+	if files, err := os.ReadDir(cfg.Download.TempDir); err != nil || len(files) != 0 {
+		t.Fatalf("staged files leaked after batch rejection: %v %v", files, err)
+	}
+
+	var coverBuf bytes.Buffer
+	if err := png.Encode(&coverBuf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	sharedAlbum := "Shared Album"
+	trackTwoEdited := "Track Two Edited"
+	j, err := c.UploadCloudLibraryBatch(ctx, "acct", []client.CloudLibraryBatchFile{
+		{Filename: "01-one.mp3", Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(mp3A)), nil }},
+		{Filename: "02-two.mp3", Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(mp3B)), nil }},
+	}, client.CloudLibraryBatchOptions{
+		JobTitle:        "Shared Album",
+		Metadata:        &domain.CloudMetadataOverride{Album: &sharedAlbum},
+		ItemMetadata:    []*domain.CloudMetadataOverride{nil, {Title: &trackTwoEdited}},
+		Artwork:         bytes.NewReader(coverBuf.Bytes()),
+		ArtworkFallback: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Title != "Shared Album" || len(j.Items) != 2 || j.Items[0].Title != "01-one.mp3" || j.Items[1].Title != "02-two.mp3" {
+		t.Fatalf("unexpected batch job: %+v", j)
+	}
+
+	svc.Start(ctx)
+	done := testwait.Until(t, 5*time.Second, "batch upload", func() cloudupload.JobDetail {
+		d, err := svc.GetJob(ctx, j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}, func(d cloudupload.JobDetail) bool {
+		return d.Status != cloudupload.JobQueued && d.Status != cloudupload.JobRunning
+	})
+	if done.Status != cloudupload.JobCompleted || done.UploadedItems != 2 {
+		t.Fatalf("done = %+v", done)
+	}
+	first := <-provider.uploaded
+	second := <-provider.uploaded
+	if first.Metadata.Title != "Track One" || first.Metadata.Album != "Shared Album" || len(first.Artwork) == 0 {
+		t.Fatalf("first upload = %+v (art=%d)", first.Metadata, len(first.Artwork))
+	}
+	if second.Metadata.Title != "Track Two Edited" || second.Metadata.Album != "Shared Album" || len(second.Artwork) == 0 {
+		t.Fatalf("second upload = %+v (art=%d)", second.Metadata, len(second.Artwork))
+	}
+	if files, err := os.ReadDir(cfg.Download.TempDir); err != nil || len(files) != 0 {
+		t.Fatalf("staged files leaked after completion: %v %v", files, err)
+	}
+}

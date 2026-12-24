@@ -2133,6 +2133,76 @@ paths:
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/uploads/batch:
+    post:
+      tags: [Cloud library]
+      summary: Stream up to 200 audio files as a single cloud upload job
+      operationId: uploadCloudLibraryBatch
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [account_id, file]
+              additionalProperties: false
+              properties:
+                account_id: {type: string, minLength: 1, maxLength: 1024, description: Exact native account ID.}
+                file:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items: {type: string, format: binary, maxLength: 209715200}
+                job_title: {type: string, maxLength: 512, description: Optional display title for the batch upload job.}
+                strict_mp4_padding:
+                  type: string
+                  enum: ['true', 'false']
+                  description: Defaults to true for AAC in MP4 and false otherwise. True requires an MP4 container.
+                allow_duplicate:
+                  type: string
+                  enum: ['true', 'false']
+                  default: 'false'
+                  description: Allow uploading tracks already present in the cloud ledger.
+                metadata:
+                  type: string
+                  maxLength: 65536
+                  description: Optional shared JSON tag overrides applied to every track before item_metadata.
+                  contentMediaType: application/json
+                  contentSchema: {$ref: '#/components/schemas/CloudMetadataOverride'}
+                item_metadata:
+                  type: string
+                  maxLength: 1048576
+                  description: Optional JSON array of per-track tag overrides aligned with the file parts.
+                  contentMediaType: application/json
+                  contentSchema:
+                    type: array
+                    items:
+                      anyOf:
+                        - {$ref: '#/components/schemas/CloudMetadataOverride'}
+                        - {type: 'null'}
+                artwork:
+                  type: string
+                  format: binary
+                  maxLength: 33554432
+                  description: Optional JPEG or PNG cover up to 32 MiB.
+                artwork_mode:
+                  type: string
+                  enum: ['replace', 'fallback']
+                  default: 'replace'
+                  description: Whether artwork replaces embedded covers or only fills tracks without one.
+      responses:
+        '202':
+          description: Cloud job accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudJobDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
   /api/v1/cloud-library/transfers/preview:
     post:
       tags: [Cloud library]
