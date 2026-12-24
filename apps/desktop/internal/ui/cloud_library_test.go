@@ -12,6 +12,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -509,5 +510,136 @@ func TestCloudRecordMenuPartialDuplicates(t *testing.T) {
 	req := <-uploads
 	if req.AllowDuplicate || req.Library == nil {
 		t.Fatalf("wrong record upload: %+v", req)
+	}
+}
+
+func TestCloudDialogsKeepInnerTransitionsStablyMounted(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	mp3One := sampleTestMP3("Track One")
+	mp3Two := sampleTestMP3("Track Two")
+
+	a, run := demoOver(t, cloudRedesignRoutes(cloudRedesignAccounts(), map[string]http.HandlerFunc{
+		"POST /api/v1/cloud-library/transfers/preview": func(w http.ResponseWriter, r *http.Request) {
+			var req domain.CloudTransferRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			testkit.Reply(w, 200, domain.CloudTransferPreview{
+				AccountID: req.AccountID, SourceAccountID: "acc-cn",
+				SourceStorefront: "cn", TargetStorefront: "jp",
+				Title: "Burning - EP",
+				Summary: domain.CloudTransferPreviewSummary{
+					Total: 5, CatalogAdd: 3, Upload: 2,
+				},
+			})
+		},
+		"POST /api/v1/cloud-library/uploads/check": func(w http.ResponseWriter, r *http.Request) {
+			var req domain.CloudUploadCheckRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			testkit.Reply(w, 200, domain.CloudUploadCheckResponse{
+				AccountID: req.AccountID, Total: len(req.FileSHA256),
+			})
+		},
+	}))
+
+	a.ScanAudioPaths = func(_ []string, done func(AudioSelection)) {
+		done(AudioSelection{
+			FolderName: "Sample Album",
+			Files: []PickedAudioFile{
+				{Name: "01-one.mp3", Data: mp3One, Size: int64(len(mp3One))},
+				{Name: "02-two.mp3", Data: mp3Two, Size: int64(len(mp3Two))},
+			},
+		})
+	}
+
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 2 })
+
+	// 1. Transfer dialog: ActionErr / Pending["submit"] updates must not remount
+	// the upload-options column (containing ALAC revealMotion) or drop focus.
+	a.openCloudTransfer(cloudTransferSource{
+		URL: "https://music.apple.com/cn/album/burning-ep/1753851097", Title: "Burning - EP",
+		Artist: "Hitsujibungaku", Storefront: "cn", SourceAccountID: "acc-cn", TrackCount: 5,
+	})
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.Preview != nil && tt.HasText("ALAC")
+	})
+	if err := tt.Click("ALAC"); err != nil {
+		t.Fatalf("select ALAC: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Focus(locales.CloudKeep()); err != nil {
+		t.Fatalf("focus Keep: %v", err)
+	}
+	tt.Frame()
+	if !tt.Focused(locales.CloudKeep()) {
+		t.Fatal("expected Keep to be focused before cloud state update")
+	}
+
+	a.Store.Cloud.Pending["submit"] = true
+	a.Store.Cloud.ActionErr = "temporary transfer error"
+	a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
+	tt.Frame()
+	if !tt.Focused(locales.CloudKeep()) {
+		t.Fatal("transfer ActionErr/submit update remounted upload-options subtree and dropped focus")
+	}
+	if !tt.HasText("temporary transfer error") {
+		t.Fatalf("expected action error to render, got: %q", tt.Texts())
+	}
+
+	// 2. Upload dialog: duplicate-check / ActionErr updates must not remount the
+	// expanded metadata form or drop focus, and track sub-view roundtrip works.
+	a.sig.cloudOpen.Set(false)
+	tt.Frame()
+	if !tt.DropFiles(ui.Point{X: 640, Y: 400}, "/tmp/Sample Album") {
+		t.Fatal("window refused dropped album folder")
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.sig.cloudOpen.Peek() && a.Store.Cloud != nil && !a.Store.Cloud.CheckingDuplicate && tt.HasText(locales.CloudEditAlbumMeta())
+	})
+	if err := tt.Click(locales.CloudEditAlbumMeta()); err != nil {
+		t.Fatalf("expand album info: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Focus(locales.CloudYes()); err != nil {
+		t.Fatalf("focus Yes in album metadata form: %v", err)
+	}
+	tt.Frame()
+	if !tt.Focused(locales.CloudYes()) {
+		t.Fatal("expected Yes to be focused before duplicate-check update")
+	}
+
+	a.Store.Cloud.CheckingDuplicate = true
+	a.Store.Cloud.ActionErr = "temporary upload error"
+	a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
+	tt.Frame()
+	if !tt.Focused(locales.CloudYes()) {
+		t.Fatal("upload duplicate-check/ActionErr update remounted expanded metadata form and dropped focus")
+	}
+	if !tt.HasText("temporary upload error") {
+		t.Fatalf("expected upload action error to render, got: %q", tt.Texts())
+	}
+
+	// Track edit sub-view switch and return.
+	if err := tt.Click("Edit"); err != nil {
+		t.Fatalf("open track edit sub-view: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Done") {
+		t.Fatalf("expected track edit sub-view with Done button, got: %q", tt.Texts())
+	}
+	if err := tt.Click("Done"); err != nil {
+		t.Fatalf("exit track edit sub-view: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Edit album info") {
+		t.Fatalf("expected return to main upload dialog, got: %q", tt.Texts())
 	}
 }
