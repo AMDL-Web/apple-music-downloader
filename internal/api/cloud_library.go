@@ -113,6 +113,12 @@ func (s *Server) cloudUpload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) cloudCheckUpload(w http.ResponseWriter, r *http.Request) {
+	if s.cloudEnabled(w) {
+		cloudJSON(w, r, 200, s.cloud.CheckUpload)
+	}
+}
+
 func (s *Server) cloudPreview(w http.ResponseWriter, r *http.Request) {
 	if s.cloudEnabled(w) {
 		cloudJSON(w, r, 200, s.cloud.PreviewTransfer)
@@ -174,15 +180,30 @@ func (s *Server) cloudDeleteJob(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-const maxCloudMetadataBytes = 64 << 10
+const (
+	maxCloudMetadataBytes      = 64 << 10
+	maxCloudBatchMetadataBytes = 1 << 20
+	maxCloudBatchBodyBytes     = int64(4) << 30
+)
 
 func (s *Server) cloudFile(w http.ResponseWriter, r *http.Request) {
+	s.cloudMultipart(w, r, false)
+}
+
+func (s *Server) cloudBatch(w http.ResponseWriter, r *http.Request) {
+	s.cloudMultipart(w, r, true)
+}
+
+func (s *Server) cloudMultipart(w http.ResponseWriter, r *http.Request, batch bool) {
 	if !s.cloudEnabled(w) {
 		return
 	}
-	// Leave room for form fields and multipart framing even when both files
-	// are at their individual limits.
-	const bodyLimit = cloudupload.MaxUploadFileBytes + cloudupload.MaxUploadArtworkBytes + (1 << 20)
+	// Leave room for form fields and multipart framing even when files are at
+	// their individual limits.
+	bodyLimit := cloudupload.MaxUploadFileBytes + cloudupload.MaxUploadArtworkBytes + (1 << 20)
+	if batch {
+		bodyLimit = maxCloudBatchBodyBytes
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 	reader, err := r.MultipartReader()
 	if err != nil {
@@ -208,13 +229,17 @@ func (s *Server) cloudFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name := part.FormName()
-		if seen[name] {
+		if (!batch || name != "file") && seen[name] {
 			cloudError(w, cloudupload.ErrInvalidRequest)
 			return
 		}
 		seen[name] = true
 		switch name {
 		case "file", "artwork":
+			if name == "file" && batch && len(req.Paths) >= cloudupload.MaxUploadBatchFiles {
+				cloudError(w, cloudupload.ErrInvalidRequest)
+				return
+			}
 			limit := cloudupload.MaxUploadFileBytes
 			if name == "artwork" {
 				limit = cloudupload.MaxUploadArtworkBytes
@@ -226,13 +251,17 @@ func (s *Server) cloudFile(w http.ResponseWriter, r *http.Request) {
 			}
 			staged = append(staged, path)
 			if name == "file" {
-				req.Paths = []string{path}
-				req.DisplayName = filepath.Base(part.FileName())
+				req.Paths = append(req.Paths, path)
+				base := filepath.Base(part.FileName())
+				req.DisplayNames = append(req.DisplayNames, base)
+				if len(req.Paths) == 1 {
+					req.DisplayName = base
+				}
 			} else {
 				req.ArtworkPath = path
 			}
 		default:
-			if err := readCloudField(part, &req); err != nil {
+			if err := readCloudField(part, &req, batch); err != nil {
 				cloudMultipartError(w, err)
 				return
 			}
@@ -242,9 +271,13 @@ func (s *Server) cloudFile(w http.ResponseWriter, r *http.Request) {
 		cloudError(w, cloudupload.ErrInvalidRequest)
 		return
 	}
+	if len(req.ItemMetadata) > 0 && len(req.ItemMetadata) != len(req.Paths) {
+		cloudError(w, cloudupload.ErrInvalidRequest)
+		return
+	}
 	out, err := s.cloud.StartUpload(r.Context(), req)
 	if err == nil {
-		staged = nil // The durable job now owns both files, including across retries.
+		staged = nil // The durable job now owns all staged files, including across retries.
 	}
 	cloudResult(w, http.StatusAccepted, out, err)
 }
@@ -275,7 +308,7 @@ func stageCloudFile(dir string, part *multipart.Part, limit int64) (string, erro
 	return f.Name(), nil
 }
 
-func readCloudField(part *multipart.Part, req *cloudupload.UploadRequest) error {
+func readCloudField(part *multipart.Part, req *cloudupload.UploadRequest, batch bool) error {
 	if part.FileName() != "" {
 		return cloudupload.ErrInvalidRequest
 	}
@@ -288,6 +321,21 @@ func readCloudField(part *multipart.Part, req *cloudupload.UploadRequest) error 
 		limit = int64(len("false"))
 	case "metadata":
 		limit = maxCloudMetadataBytes
+	case "job_title":
+		if !batch {
+			return cloudupload.ErrInvalidRequest
+		}
+		limit = 512
+	case "artwork_mode":
+		if !batch {
+			return cloudupload.ErrInvalidRequest
+		}
+		limit = int64(len("fallback"))
+	case "item_metadata":
+		if !batch {
+			return cloudupload.ErrInvalidRequest
+		}
+		limit = maxCloudBatchMetadataBytes
 	default:
 		return cloudupload.ErrInvalidRequest
 	}
@@ -296,7 +344,7 @@ func readCloudField(part *multipart.Part, req *cloudupload.UploadRequest) error 
 		return err
 	}
 	if int64(len(data)) > limit {
-		if name == "metadata" {
+		if name == "metadata" || name == "item_metadata" {
 			return &http.MaxBytesError{Limit: limit}
 		}
 		return cloudupload.ErrInvalidRequest
@@ -304,6 +352,17 @@ func readCloudField(part *multipart.Part, req *cloudupload.UploadRequest) error 
 	switch name {
 	case "account_id":
 		req.AccountID = string(data)
+	case "job_title":
+		req.JobTitle = strings.TrimSpace(string(data))
+	case "artwork_mode":
+		switch string(data) {
+		case "replace":
+			req.ArtworkFallback = false
+		case "fallback":
+			req.ArtworkFallback = true
+		default:
+			return cloudupload.ErrInvalidRequest
+		}
 	case "strict_mp4_padding", "allow_duplicate":
 		if string(data) != "true" && string(data) != "false" {
 			return cloudupload.ErrInvalidRequest
@@ -323,6 +382,17 @@ func readCloudField(part *multipart.Part, req *cloudupload.UploadRequest) error 
 		if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 			return cloudupload.ErrInvalidRequest
 		}
+	case "item_metadata":
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		var items []*cloudupload.MetadataOverride
+		if err := decoder.Decode(&items); err != nil || items == nil {
+			return cloudupload.ErrInvalidRequest
+		}
+		if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+			return cloudupload.ErrInvalidRequest
+		}
+		req.ItemMetadata = items
 	}
 	return nil
 }

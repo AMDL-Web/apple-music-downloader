@@ -1547,11 +1547,14 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 	}
 	if link := a.pageURL(p, j); link != "" {
 		if !standaloneMV {
-			ui.Show(a.cloudAvailable, func() {
+			ui.Show(func() bool { return a.cloudTransferAvailable(p, j) }, func() {
 				label := locales.CloudFromPage()
 				button(buttonOnArt, "", icUpload).Label(label).Tooltip(label).OnClick(func() {
-					if live {
-						a.openCloud(link, nil)
+					if !live {
+						return
+					}
+					if src, ok := a.cloudTransferSourceFor(&s.Search.Album, s.Detail()); ok {
+						a.openCloudTransfer(src)
 					}
 				})
 			})

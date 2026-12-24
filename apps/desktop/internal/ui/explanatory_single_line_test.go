@@ -98,9 +98,19 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				boxes = append(boxes, boxCase{where, text, boxW, size, lh, getRef(size, lh)})
 			}
 
-			// Cloud dialog (560 DIP), allowing for card and notice padding.
-			for _, text := range []string{locales.CloudFormats(), locales.CloudInvalidFile(), locales.CloudReadFailed(), locales.CloudAlacWarning(), locales.CloudNoJobs(), locales.CloudNoTracks()} {
-				assertOneLineInBox("Cloud library", text, 480, 12.5, 1.4)
+			// Cloud dialogs (460-580 DIP), allowing for card and notice padding.
+			for _, text := range []string{
+				locales.CloudDropHint(), locales.CloudScanningFiles(), locales.CloudNoAudioFound(),
+				locales.CloudSkippedFiles("2"), locales.CloudBatchTruncated("200"),
+				locales.CloudInvalidFile(), locales.CloudInvalidCover(), locales.CloudReadFailed(),
+				locales.CloudCheckingDuplicate(), locales.CloudDuplicateSingle(), locales.CloudDuplicateAll(),
+				locales.CloudDuplicatePartial("2"), locales.CloudCheckingRegion("JP"),
+				locales.CloudVerdictAllCatalog("5", "JP"), locales.CloudVerdictAllUpload("JP", "5", "CN"),
+				locales.CloudVerdictMixed("3", "JP", "2"), locales.CloudVerdictAlreadyUploaded("JP"),
+				locales.CloudVerdictNoneAvailable("JP"), locales.CloudNoSourceAccount("CN"),
+				locales.CloudAlacWarning(), locales.CloudNoTracks(),
+			} {
+				assertOneLineInBox("Cloud library", text, 420, 12.5, 1.4)
 			}
 			assertOneLineInBox("Cloud delete", locales.CloudDeleteWarning(), 250, 12.5, 1.4)
 

@@ -73,19 +73,35 @@ func (s *Service) StartUpload(ctx context.Context, r UploadRequest) (JobDetail, 
 	if len(j.Items) == 0 {
 		return JobDetail{}, ErrInvalidRequest
 	}
+	if len(r.ItemMetadata) > 0 && len(r.ItemMetadata) != len(j.Items) {
+		return JobDetail{}, ErrInvalidRequest
+	}
 	for k := range j.Items {
 		i := &j.Items[k]
 		if err := validateFile(i.LocalPath, r.StrictMP4Padding); err != nil {
 			return JobDetail{}, err
 		}
-		if len(j.Items) == 1 && strings.TrimSpace(r.DisplayName) != "" {
+		switch {
+		case k < len(r.DisplayNames) && strings.TrimSpace(r.DisplayNames[k]) != "":
+			i.Title = strings.TrimSpace(r.DisplayNames[k])
+		case len(j.Items) == 1 && strings.TrimSpace(r.DisplayName) != "":
 			i.Title = strings.TrimSpace(r.DisplayName)
-		} else {
+		default:
 			i.Title = filepath.Base(i.LocalPath)
 		}
 	}
-	j.Title = j.Items[0].Title
-	return s.enqueue(ctx, j, jobInput{Metadata: r.Metadata, ArtworkPath: r.ArtworkPath, Cleanup: r.CleanupPathsAfterDone})
+	if title := strings.TrimSpace(r.JobTitle); title != "" {
+		j.Title = title
+	} else {
+		j.Title = j.Items[0].Title
+	}
+	return s.enqueue(ctx, j, jobInput{
+		Metadata:        r.Metadata,
+		ItemMetadata:    r.ItemMetadata,
+		ArtworkPath:     r.ArtworkPath,
+		ArtworkFallback: r.ArtworkFallback,
+		Cleanup:         r.CleanupPathsAfterDone,
+	})
 }
 
 func readLimited(path string, maxBytes int64) ([]byte, error) {
@@ -329,7 +345,10 @@ func (s *Service) process(ctx context.Context, cl CloudClient, d cloudlibrary.Tr
 		}
 	}
 	applyMetadata(m, in.Metadata)
-	if in.ArtworkPath != "" {
+	if idx := i.Position - 1; idx >= 0 && idx < len(in.ItemMetadata) {
+		applyMetadata(m, in.ItemMetadata[idx])
+	}
+	if in.ArtworkPath != "" && (!in.ArtworkFallback || len(req.Artwork) == 0) {
 		req.Artwork, err = readLimited(in.ArtworkPath, MaxUploadArtworkBytes)
 		if err != nil {
 			return err

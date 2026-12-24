@@ -10,7 +10,7 @@
 // resource_updated, resource_deleted and check_updated; what it changes it
 // tells the app at once (recordsChanged), ahead of the feed.
 
-import { CloudLibraryDialog } from './cloud-library-dialog.js';
+import { CloudUploadDialog } from './cloud-library-dialog.js';
 import { useCloudAccounts } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { getRecord, pauseRecord, resumeRecord, resetRecord, deleteRecord, downloadRecord, listDownloads } from '../api.js';
@@ -140,7 +140,7 @@ export function RecordDrawer({ record: ref, onClose }) {
               : html`<${RecordBody} upload=${canUpload ? () => setCloud({ kind, id, name: recordTitle(record) }) : null} kind=${kind} record=${record} runs=${runs} reload=${reload} onClose=${onClose} />`}
       </div>
     </aside>
-    ${cloud && cloud.kind === kind && cloud.id === id && html`<${CloudLibraryDialog} accounts=${accounts} record=${cloud} onClose=${() => setCloud(null)} />`}
+    ${cloud && cloud.kind === kind && cloud.id === id && html`<${CloudUploadDialog} accounts=${accounts} record=${cloud} onClose=${() => setCloud(null)} />`}
   </div>`;
 }
 

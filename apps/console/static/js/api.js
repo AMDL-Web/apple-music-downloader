@@ -364,6 +364,7 @@ export const listCloudLibraryTracks = (accountId, uploadedOnly = true) =>
 export const editCloudLibraryTracks = (body) => request('PATCH', '/api/v1/cloud-library/tracks', undefined, { body });
 export const deleteCloudLibraryTracks = (body) => request('DELETE', '/api/v1/cloud-library/tracks', undefined, { body });
 export const createCloudLibraryUpload = (body) => request('POST', '/api/v1/cloud-library/uploads', undefined, { body });
+export const checkCloudLibraryUpload = (body) => request('POST', '/api/v1/cloud-library/uploads/check', undefined, { body });
 export const previewCloudLibraryTransfer = (body) =>
   request('POST', '/api/v1/cloud-library/transfers/preview', undefined, { body, timeoutMs: QUALITY_TIMEOUT_MS });
 export const createCloudLibraryTransfer = (body) =>
@@ -383,4 +384,34 @@ export function uploadCloudLibraryFile({ accountId, file, filename, allowDuplica
   if (artwork) body.append('artwork', artwork);
   body.append('file', file, filename || file.name || 'audio');
   return request('POST', '/api/v1/cloud-library/uploads/file', undefined, { body, timeoutMs: 600000 });
+}
+
+export function uploadCloudLibraryBatch({
+  accountId,
+  files,
+  jobTitle,
+  allowDuplicate,
+  strictMp4Padding,
+  metadata,
+  itemMetadata,
+  artwork,
+  artworkMode,
+}) {
+  const body = new FormData();
+  body.append('account_id', accountId);
+  if (jobTitle) body.append('job_title', jobTitle);
+  if (allowDuplicate != null) body.append('allow_duplicate', String(allowDuplicate));
+  if (strictMp4Padding != null) body.append('strict_mp4_padding', String(strictMp4Padding));
+  if (metadata != null) body.append('metadata', JSON.stringify(metadata));
+  if (Array.isArray(itemMetadata) && itemMetadata.length > 0) body.append('item_metadata', JSON.stringify(itemMetadata));
+  if (artwork) {
+    body.append('artwork', artwork);
+    if (artworkMode) body.append('artwork_mode', artworkMode);
+  }
+  for (const item of files || []) {
+    const file = item?.file || item;
+    const name = item?.filename || file?.name || 'audio';
+    body.append('file', file, name);
+  }
+  return request('POST', '/api/v1/cloud-library/uploads/batch', undefined, { body, timeoutMs: 1800000 });
 }

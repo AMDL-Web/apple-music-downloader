@@ -9,6 +9,7 @@ import (
 	"log/slog"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/cloudprobe"
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/events"
@@ -22,11 +23,14 @@ import (
 // uploads (matching Apple's 200 MiB per-song limit).
 const MaxUploadFileBytes = domain.MaxCloudUploadFileBytes
 
+// MaxUploadBatchFiles caps the audio track count in one multipart batch upload.
+const MaxUploadBatchFiles = domain.MaxCloudUploadBatchFiles
+
 // MaxUploadArtworkBytes limits a separate artwork file before decoding.
 const MaxUploadArtworkBytes int64 = 32 << 20
 
 // MaxArtworkDimension is the maximum width/height for normalized PNG artwork.
-const MaxArtworkDimension = 1200
+const MaxArtworkDimension = cloudprobe.MaxArtworkDimension
 
 // Re-export the wire contract for service consumers.
 type (
@@ -40,6 +44,9 @@ type (
 	MetadataOverride       = domain.CloudMetadataOverride
 	LibraryUploadSource    = domain.CloudLibraryUploadSource
 	UploadRequest          = domain.CloudUploadRequest
+	UploadCheckRequest     = domain.CloudUploadCheckRequest
+	UploadDuplicate        = domain.CloudUploadDuplicate
+	UploadCheckResponse    = domain.CloudUploadCheckResponse
 	TransferRequest        = domain.CloudTransferRequest
 	TransferPreviewSummary = domain.CloudTransferPreviewSummary
 	TransferPreviewItem    = domain.CloudTransferPreviewItem
