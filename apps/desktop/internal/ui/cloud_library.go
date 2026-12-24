@@ -1613,12 +1613,13 @@ func (a *App) cloudAlbumMetadataForm(m *cloudAlbumMetaFields) {
 		fieldCol("cloud-album-year", locales.CloudFieldYear(), m.year)
 		fieldCol("cloud-album-composer", locales.CloudFieldComposer(), m.composer)
 	})
-	ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-		ui.Text(locales.CloudFieldCompilation()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
-		ui.Spacer()
-		segmented("cloud-album-compilation", m.compilation, []string{"—", locales.CloudNo(), locales.CloudYes()}, nil)
+	ui.Row().Style(style.Gap(10), style.Align(style.Start)).Children(func() {
+		fieldCol("cloud-album-comment", locales.CloudFieldComment(), m.comment)
+		ui.Column().Style(style.Align(style.Start), style.Gap(4), style.NoShrink(true)).Children(func() {
+			ui.Text(locales.CloudFieldCompilation()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+			segmented("cloud-album-compilation", m.compilation, []string{"—", locales.CloudNo(), locales.CloudYes()}, nil)
+		})
 	})
-	fieldCol("cloud-album-comment", locales.CloudFieldComment(), m.comment)
 }
 
 func mergeUploadOverrides(shared, item *domain.CloudMetadataOverride) *domain.CloudMetadataOverride {
@@ -1871,14 +1872,16 @@ func (a *App) cloudMetadataForm(m *cloudMetaFields, includeRating bool) {
 				segmented("cloud-meta-compilation", m.compilation, []string{locales.CloudNo(), locales.CloudYes()}, nil)
 			})
 		})
+		fieldCol("cloud-meta-comment", locales.CloudFieldComment(), m.comment)
 	} else {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Text(locales.CloudFieldCompilation()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
-			ui.Spacer()
-			segmented("cloud-meta-compilation", m.compilation, []string{locales.CloudNo(), locales.CloudYes()}, nil)
+		ui.Row().Style(style.Gap(10), style.Align(style.Start)).Children(func() {
+			fieldCol("cloud-meta-comment", locales.CloudFieldComment(), m.comment)
+			ui.Column().Style(style.Align(style.Start), style.Gap(4), style.NoShrink(true)).Children(func() {
+				ui.Text(locales.CloudFieldCompilation()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+				segmented("cloud-meta-compilation", m.compilation, []string{locales.CloudNo(), locales.CloudYes()}, nil)
+			})
 		})
 	}
-	fieldCol("cloud-meta-comment", locales.CloudFieldComment(), m.comment)
 }
 
 // ---------------------------------------------------------------------------
