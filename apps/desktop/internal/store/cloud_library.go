@@ -31,6 +31,7 @@ type CloudActivity struct {
 	seenActive      map[string]domain.CloudJobSummary
 	dismissedFailed map[string]bool
 	loading, dirty  bool
+	primed          bool
 	gen             uint64
 }
 
@@ -126,6 +127,16 @@ func (s *Store) CloseCloudDialog() {
 	}
 	s.Cloud = nil
 	s.markDirty(DirtyCloudLibrary)
+}
+
+// PrimeCloudActivity triggers the initial background activity fetch once per
+// connection after eligible cloud accounts appear.
+func (s *Store) PrimeCloudActivity() {
+	if s.CloudActivity.primed || s.client == nil || len(s.CloudAccounts()) == 0 {
+		return
+	}
+	s.CloudActivity.primed = true
+	s.LoadCloudActivity()
 }
 
 // LoadCloudActivity refreshes live background cloud jobs for the sidebar slot.

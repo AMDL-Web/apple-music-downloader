@@ -522,21 +522,6 @@ func (a *App) cloudDialog() {
 			a.SyncStore()
 		}
 	})
-	// Prime background activity once cloud accounts become available.
-	var activityPrimed bool
-	ui.Watch(func() bool {
-		_ = a.sig.revServer.Get()
-		return a.canOpenCloud()
-	}, func(ok, _ bool) {
-		if !ok {
-			activityPrimed = false
-			return
-		}
-		if !activityPrimed {
-			activityPrimed = true
-			s.LoadCloudActivity()
-		}
-	})
 	ui.Watch(open.Get, func(next, prev bool) {
 		if prev && !next {
 			s.CloseCloudDialog()
