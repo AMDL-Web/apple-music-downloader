@@ -189,6 +189,59 @@ func TestDesktopDialogsAndBlurBandingGate(t *testing.T) {
 							t.Errorf("%s:%d calls ui.%s directly; use a.dialogBase so modal scrims and panels composite in float over wallpaper themes", name, pos.Line, sel.Sel.Name)
 						}
 					}
+					if sel.Sel.Name == "dialogBase" && len(node.Args) >= 2 {
+						if fnLit, ok := node.Args[1].(*ast.FuncLit); ok && fnLit.Type.Params != nil && len(fnLit.Type.Params.List) >= 1 {
+							var panelName string
+							var params []string
+							for _, field := range fnLit.Type.Params.List {
+								for _, pname := range field.Names {
+									params = append(params, pname.Name)
+								}
+							}
+							if len(params) >= 2 && params[1] != "_" {
+								panelName = params[1]
+							}
+							if panelName != "" {
+								ast.Inspect(fnLit.Body, func(inner ast.Node) bool {
+									call, ok := inner.(*ast.CallExpr)
+									if !ok {
+										return true
+									}
+									csel, ok := call.Fun.(*ast.SelectorExpr)
+									if !ok {
+										return true
+									}
+									cpos := fset.Position(call.Pos())
+									if csel.Sel.Name == "glassSurface" && len(call.Args) == 1 {
+										if argID, ok := call.Args[0].(*ast.Ident); ok && argID.Name == panelName {
+											t.Errorf("%s:%d attaches a.glassSurface(%s) inside a.dialogBase; modal panels use opaque adaptiveInk.Dialog from dialogBase", name, cpos.Line, panelName)
+										}
+									}
+									if csel.Sel.Name == "Style" && isChainOnIdent(csel.X, panelName) {
+										for _, arg := range call.Args {
+											ast.Inspect(arg, func(sub ast.Node) bool {
+												bgCall, ok := sub.(*ast.CallExpr)
+												if !ok {
+													return true
+												}
+												bgSel, ok := bgCall.Fun.(*ast.SelectorExpr)
+												if !ok || bgSel.Sel.Name != "Background" || len(bgCall.Args) != 1 {
+													return true
+												}
+												if tokSel, ok := bgCall.Args[0].(*ast.SelectorExpr); ok {
+													if tokX, ok := tokSel.X.(*ast.Ident); ok && tokX.Name == "adaptiveInk" && (tokSel.Sel.Name == "Raise" || tokSel.Sel.Name == "Raise2") {
+														t.Errorf("%s:%d overrides modal panel background with translucent adaptiveInk.%s; inherit dialogBase's opaque adaptiveInk.Dialog", name, fset.Position(bgCall.Pos()).Line, tokSel.Sel.Name)
+													}
+												}
+												return true
+											})
+										}
+									}
+									return true
+								})
+							}
+						}
+					}
 				}
 			case *ast.CompositeLit:
 				sel, ok := node.Type.(*ast.SelectorExpr)
@@ -242,6 +295,24 @@ func TestDesktopDialogsAndBlurBandingGate(t *testing.T) {
 			return true
 		})
 	}
+}
+
+func isChainOnIdent(expr ast.Expr, name string) bool {
+	for expr != nil {
+		switch e := expr.(type) {
+		case *ast.Ident:
+			return e.Name == name
+		case *ast.CallExpr:
+			sel, ok := e.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return false
+			}
+			expr = sel.X
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func numericLiteral(expr ast.Expr) (float64, bool) {

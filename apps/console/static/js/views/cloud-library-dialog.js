@@ -184,6 +184,7 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
   const [showMeta, setShowMeta] = useState(false);
   const [albumMeta, setAlbumMeta] = useState(emptyAlbumMeta);
   const [editingKey, setEditingKey] = useState('');
+  const [viewingTracks, setViewingTracks] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanNote, setScanNote] = useState('');
@@ -374,6 +375,15 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
     }
   };
 
+  if (viewingTracks) {
+    return html`<${CloudTracksDialog}
+      accounts=${accounts} initialId=${id}
+      onAccountChange=${setId}
+      onBack=${() => setViewingTracks(false)}
+      onClose=${onClose}
+    />`;
+  }
+
   const editingItem = editingKey ? entries.find((x) => x.key === editingKey) : null;
   if (editingItem) {
     return html`<${Dialog} name="cloud-upload" className="sheet cloud-dialog" labelledBy="cloud-upload-edit-title" onClose=${onClose}>
@@ -482,16 +492,19 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
             })}
           </div>`}`}
       </div>
-      <div class="apple-bulk-foot">
-        <${Button} variant="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
-        ${partialDups
-          ? html`<${Button} disabled=${busy || check.loading || scanning} onClick=${() => submit(true)}>Re-upload all</${Button}>
-            <${Button} variant="primary" disabled=${busy || check.loading || scanning} onClick=${() => submit(false)}>Upload remaining (${total - dups})</${Button}>`
-          : dups > 0
-            ? html`<${Button} variant="primary" disabled=${busy || check.loading || scanning || (!record && entries.length === 0)} onClick=${() => submit(true)}>${busy ? 'Uploading…' : 'Upload anyway'}</${Button}>`
-            : html`<${Button} variant="primary" disabled=${busy || check.loading || scanning || (!record && entries.length === 0)} onClick=${() => submit(false)}>
-                ${busy ? 'Uploading…' : (!record && entries.length > 1 ? `Upload ${entries.length} tracks` : 'Upload')}
-              </${Button}>`}
+      <div class="apple-bulk-foot cloud-upload-foot">
+        <${Button} icon="music" disabled=${busy} onClick=${() => setViewingTracks(true)}>Uploaded</${Button}>
+        <div class="cloud-foot-actions">
+          <${Button} variant="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
+          ${partialDups
+            ? html`<${Button} disabled=${busy || check.loading || scanning} onClick=${() => submit(true)}>Re-upload all</${Button}>
+              <${Button} variant="primary" disabled=${busy || check.loading || scanning} onClick=${() => submit(false)}>Upload remaining (${total - dups})</${Button}>`
+            : dups > 0
+              ? html`<${Button} variant="primary" disabled=${busy || check.loading || scanning || (!record && entries.length === 0)} onClick=${() => submit(true)}>${busy ? 'Uploading…' : 'Upload anyway'}</${Button}>`
+              : html`<${Button} variant="primary" disabled=${busy || check.loading || scanning || (!record && entries.length === 0)} onClick=${() => submit(false)}>
+                  ${busy ? 'Uploading…' : (!record && entries.length > 1 ? `Upload ${entries.length} tracks` : 'Upload')}
+                </${Button}>`}
+        </div>
       </div>
     </div>
   </${Dialog}>`;
@@ -638,8 +651,12 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
 // 3. Uploaded tracks manager + full 14-field partial-PATCH metadata editor
 // ---------------------------------------------------------------------------
 
-export function CloudTracksDialog({ accounts, initialId, onClose }) {
+export function CloudTracksDialog({ accounts, initialId, onAccountChange, onBack, onClose }) {
   const [id, setId] = useState(() => accounts.find((a) => a.id === initialId)?.id || accounts[0]?.id);
+  const switchAccount = (next) => {
+    setId(next);
+    onAccountChange?.(next);
+  };
   const [state, setState] = useState({ rows: null, error: null });
   const [editing, setEditing] = useState(null); // { orig, draft }
   const [deletingId, setDeletingId] = useState(0);
@@ -749,10 +766,13 @@ export function CloudTracksDialog({ accounts, initialId, onClose }) {
 
   return html`<${Dialog} name="cloud-tracks" className="sheet cloud-dialog" labelledBy="cloud-tracks-title" onClose=${onClose}>
     <div class="sheet-head">
-      <h2 id="cloud-tracks-title" class="card-title apple-bulk-title">Uploaded tracks</h2>
+      <div class="cloud-row" style="gap:6px">
+        ${onBack && html`<${Button} variant="ghost" icon="chevron-left" aria-label="Back" onClick=${onBack} />`}
+        <h2 id="cloud-tracks-title" class="card-title apple-bulk-title">Uploaded tracks</h2>
+      </div>
       <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
     </div>
-    ${accounts.length > 1 && html`<${TargetAccountRow} label="Account" accounts=${accounts} value=${id} onChange=${setId} disabled=${busy} />`}
+    ${accounts.length > 1 && html`<${TargetAccountRow} label="Account" accounts=${accounts} value=${id} onChange=${switchAccount} disabled=${busy} />`}
     <div class="cloud-content">
       <${ErrorMessage} error=${state.error || failure} />
       ${!state.error && state.rows === null && html`<${SkeletonRows} n=${3} kind="track" />`}

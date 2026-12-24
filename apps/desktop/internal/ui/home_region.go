@@ -101,10 +101,9 @@ func regionMenu(sel *ui.Signal[int], regions, labels []string) {
 	})
 	m.Popup(func(panel ui.Element) {
 		panel.Style(
-			style.Padding(padControl), style.Gap(1), style.Radius(radiusMenu), style.MinWidth(184),
+			style.Padding(padControl), style.Gap(1), style.MinWidth(184),
 			style.MaxWidth(style.Percent(92)),
-			style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
+			popoverPanelFrame(radiusMenu),
 		)
 		renderItems := func() {
 			for i, l := range labels {

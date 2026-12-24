@@ -1402,6 +1402,82 @@ func TestDialogWallpaperGlassTransmission(t *testing.T) {
 	}
 }
 
+// Default modal panels built through a.dialogBase must block high-contrast page
+// content underneath (0% bleed-through) across wallpaper/glass themes—even at
+// minimum CardOpacity—while the surrounding modal scrim keeps float32 dithered
+// transmission and opaque floating tokens match the theme's exact RGB tint.
+func TestDialogAndPopoverOpaqueOverWallpaper(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	lowOp := float32(0.55)
+	customLow := *BuiltinThemeByID("album-glass")
+	bgCopy := *customLow.Background
+	bgCopy.CardOpacity = &lowOp
+	customLow.Background = &bgCopy
+
+	cases := []struct {
+		name string
+		th   *themes.Theme
+		dark bool
+	}{
+		{"album-glass-dark", BuiltinThemeByID("album-glass"), true},
+		{"album-glass-light", BuiltinThemeByID("album-glass"), false},
+		{"custom-low-card-opacity-dark", &customLow, true},
+	}
+	for _, tc := range cases {
+		k := CompileTokens(tc.th, tc.dark, s.Color{})
+		th := themeFromTokens(&k, 0)
+		for _, pair := range []struct {
+			label string
+			solid s.Color
+			base  s.Color
+		}{
+			{"Dialog", adaptiveInk.Dialog, adaptiveInk.Raise},
+			{"Popover", adaptiveInk.Popover, adaptiveInk.Raise2},
+			{"SidebarDrawer", adaptiveInk.SidebarDrawer, adaptiveInk.SidebarBg},
+		} {
+			got := th.Resolve(pair.solid)
+			base := th.Resolve(pair.base)
+			if got.A != 255 {
+				t.Errorf("%s %s alpha = %d, want 255", tc.name, pair.label, got.A)
+			}
+			if got.R != base.R || got.G != base.G || got.B != base.B {
+				t.Errorf("%s %s rgb = (%d,%d,%d), want matching tint (%d,%d,%d)", tc.name, pair.label, got.R, got.G, got.B, base.R, base.G, base.B)
+			}
+		}
+
+		a, _ := newTestApp(remoteSettings())
+		a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+		a.SyncStore()
+		open := ui.NewSignal(true)
+		tt := ui.NewTester(func() {
+			ui.Themed(th).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				// High-contrast split behind the dialog simulating bright album art next to dark gaps.
+				ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(128), s.Background(s.RGB(20, 22, 28)))
+				ui.Box().Style(s.Position(s.Absolute), s.Left(128), s.Top(0), s.Bottom(0), s.Width(128), s.Background(s.RGB(240, 235, 220)))
+				a.dialogBase(open, func(_, panel ui.Element) {
+					panel.Key("opaque-dialog").Style(s.Width(120), s.Height(60))
+				})
+			})
+		}, 256, 160)
+		tt.SetScale(2)
+		tt.Frame()
+		im := testImage(t, tt)
+		tt.Close()
+
+		// Center of dialog panel spans x=68..188, y=50..110; left/right halves must match exactly (zero bleed-through).
+		leftPx := im.RGBAAt(100*2, 80*2)
+		rightPx := im.RGBAAt(156*2, 80*2)
+		if leftPx != rightPx {
+			t.Errorf("%s default dialog panel bled background content: left=%v right=%v", tc.name, leftPx, rightPx)
+		}
+		wantDialog := th.Resolve(adaptiveInk.Dialog)
+		if leftPx.R != wantDialog.R || leftPx.G != wantDialog.G || leftPx.B != wantDialog.B {
+			t.Errorf("%s default dialog panel rgb = %v, want %v", tc.name, leftPx, wantDialog)
+		}
+	}
+}
+
 // The scroll view first renders into a transparent layer for the edge
 // fades. An ordinary 8-bit blend rounds away most of a wallpaper's dither.
 // Check that a one-level change behind glass still changes the mean colour,

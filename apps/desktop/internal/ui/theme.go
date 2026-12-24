@@ -105,6 +105,9 @@ type Ink struct {
 	// view code never allocates LightDark slots on render or animation frames.
 	TrackPressed    style.Color
 	SidebarBg       style.Color
+	SidebarDrawer   style.Color
+	Dialog          style.Color
+	Popover         style.Color
 	DetailGround    style.Color
 	ToastOK         style.Color
 	ToastBad        style.Color
@@ -154,6 +157,9 @@ const (
 	custTileDisk
 	custTrackPressed
 	custSidebarBg
+	custSidebarDrawer
+	custDialog
+	custPopover
 	custDetailGround
 	custToastOK
 	custToastBad
@@ -193,6 +199,9 @@ func makeAdaptiveInk() Ink {
 
 		TrackPressed:    cs(custTrackPressed),
 		SidebarBg:       cs(custSidebarBg),
+		SidebarDrawer:   cs(custSidebarDrawer),
+		Dialog:          cs(custDialog),
+		Popover:         cs(custPopover),
 		DetailGround:    cs(custDetailGround),
 		ToastOK:         cs(custToastOK),
 		ToastBad:        cs(custToastBad),
@@ -350,6 +359,17 @@ func themeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 
 	t.Custom[custTrackPressed] = k.Track.Mix(k.Fg, 0.08)
 	t.Custom[custSidebarBg] = sidebarBg
+	// Floating surfaces (modals, popovers, mobile drawer) sit over sharp page
+	// content rather than the blurred wallpaper, so keep the theme's exact tint
+	// at full opacity across all wallpaper/glass themes and CardOpacity values.
+	// Note: style.Color.Alpha scales existing alpha, so set A = 255 explicitly.
+	opaque := func(c style.Color) style.Color {
+		c.A = 255
+		return c
+	}
+	t.Custom[custSidebarDrawer] = opaque(sidebarBg)
+	t.Custom[custDialog] = opaque(k.Raise)
+	t.Custom[custPopover] = opaque(k.Raise2)
 	t.Custom[custDetailGround] = detailGround
 	t.Custom[custToastOK] = k.OK.Mix(k.PillInk, 0.2)
 	t.Custom[custToastBad] = k.Bad.Mix(k.PillInk, 0.2)
