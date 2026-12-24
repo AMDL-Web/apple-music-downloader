@@ -83,22 +83,88 @@ func (c *CatalogClient) SongsByISRC(ctx context.Context, storefront, isrc string
 		language:   c.cfg.Language,
 		id:         code,
 	}
-	val, err := c.cache.Do(ctx, key, searchCacheTTL, songSliceCacheBytes, func(fetchCtx context.Context) (any, error) {
-		songs, err := c.api.SongsByISRC(fetchCtx, storefront, code)
-		if err != nil {
-			return nil, cleanAMPAPIError(err)
-		}
-		for _, song := range songs {
-			if song.ID == "" {
-				continue
+	load := func() (any, error) {
+		return c.cache.Do(ctx, key, searchCacheTTL, songSliceCacheBytes, func(fetchCtx context.Context) (any, error) {
+			songs, err := c.api.SongsByISRC(fetchCtx, storefront, code)
+			if err != nil {
+				return nil, cleanAMPAPIError(err)
 			}
-			songKey := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: song.ID}
-			c.cache.Put(songKey, song, songCacheBytes(song), songCacheTTL)
-		}
-		return songs, nil
-	})
+			for _, song := range songs {
+				if song.ID == "" {
+					continue
+				}
+				c.notePlayback(storefront, song)
+				songKey := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: song.ID}
+				c.cache.Put(songKey, song, songCacheBytes(song), songCacheTTL)
+			}
+			return songs, nil
+		})
+	}
+	val, err := load()
+	if _, fromBatch := unwrapBatchError(err); fromBatch && ctx.Err() == nil {
+		val, err = load()
+	}
 	if err != nil {
+		err, _ = unwrapBatchError(err)
 		return nil, err
 	}
 	return cloneSongSlice(val.([]Song)), nil
+}
+
+// SongsByISRCBatch reads catalog songs for multiple ISRCs in storefront using
+// ampapi.Client.SongsByISRCBatch (chunked at 25 ISRCs per request with bounded
+// concurrency), sharing the process-wide catalog cache with SongsByISRC —
+// including negative misses — and warming the song cache for every returned track.
+func (c *CatalogClient) SongsByISRCBatch(ctx context.Context, storefront string, isrcs []string) (map[string][]Song, error) {
+	keys := make([]catalogCacheKey, 0, len(isrcs))
+	for _, raw := range isrcs {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		code, ok := ampapi.NormalizeISRC(raw)
+		if !ok {
+			return nil, fmt.Errorf("ampapi: invalid ISRC %q", raw)
+		}
+		keys = append(keys, catalogCacheKey{
+			kind:       "isrc",
+			storefront: storefront,
+			language:   c.cfg.Language,
+			id:         code,
+		})
+	}
+	if len(keys) == 0 {
+		return map[string][]Song{}, nil
+	}
+	values, err := c.cache.DoBatch(ctx, keys, searchCacheTTL, songSliceCacheBytes, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
+		byISRC, err := c.api.SongsByISRCBatch(fetchCtx, storefront, catalogIDs(missing))
+		if err != nil {
+			return nil, wrapBatchError(cleanAMPAPIError(err))
+		}
+		fetched := make(map[catalogCacheKey]any, len(missing))
+		for _, k := range missing {
+			songs := byISRC[k.id]
+			if songs == nil {
+				songs = []Song{}
+			}
+			for _, song := range songs {
+				if song.ID == "" {
+					continue
+				}
+				c.notePlayback(storefront, song)
+				songKey := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: song.ID}
+				c.cache.Put(songKey, song, songCacheBytes(song), songCacheTTL)
+			}
+			fetched[k] = songs
+		}
+		return fetched, nil
+	})
+	err, _ = unwrapBatchError(err)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]Song, len(values))
+	for k, v := range values {
+		out[k.id] = cloneSongSlice(v.([]Song))
+	}
+	return out, nil
 }
