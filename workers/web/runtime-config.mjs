@@ -80,7 +80,7 @@ export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
   const wisp = {
     enabled: base.wisp?.enabled !== false,
     url: base.wisp?.url || (base.wisp?.enabled === false ? "disabled" : "same-origin"),
-    allowedHosts: Array.isArray(base.wisp?.allowedHosts) ? [...base.wisp.allowedHosts] : ["*.apple.com", "s.mzstatic.com"],
+    allowedHosts: Array.isArray(base.wisp?.allowedHosts) ? [...base.wisp.allowedHosts] : ["*.apple.com", "s.mzstatic.com", "amp.shazam.com"],
     allowedOrigins: Array.isArray(base.wisp?.allowedOrigins) ? [...base.wisp.allowedOrigins] : ["same-origin"],
   };
   const next = { ...base, wisp };

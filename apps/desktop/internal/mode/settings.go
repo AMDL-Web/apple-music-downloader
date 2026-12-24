@@ -46,6 +46,9 @@ type Settings struct {
 	// ReleaseDateFull expands the album screen's Released figure from the
 	// default four-digit year (YYYY) to the dot-separated full date (YYYY.MM.DD).
 	ReleaseDateFull bool `json:"release_date_full,omitempty"`
+	// RecognizeAutoPlay automatically continues live playback at the matched
+	// real-time timestamp once a live recognition match finishes prefetching.
+	RecognizeAutoPlay bool `json:"recognize_auto_play,omitempty"`
 	// Preferences for the separately installed native audio component.
 	playerstate.AudioPreferences
 	LyricDetail string `json:"player_lyric_detail,omitempty"`

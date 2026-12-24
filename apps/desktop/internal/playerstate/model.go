@@ -31,10 +31,13 @@ type Start struct {
 	// It is separate from the settings default and survives restore.
 	PreferredStream StreamSwitch
 	Position        time.Duration // optional initial resume position for the starting track
-	Files           map[string][]string
-	FileBitrates    map[string]int // encoded bits per second, by completed file
-	Cache           string
-	Volume          float64
+	// SyncAnchor, when live (!At.IsZero()), synchronizes initial playback to a
+	// monotonic wall-clock moment (Offset + now.Sub(At)) right up to audio start.
+	SyncAnchor   player.SyncAnchor
+	Files        map[string][]string
+	FileBitrates map[string]int // encoded bits per second, by completed file
+	Cache        string
+	Volume       float64
 	AudioPreferences
 	Shuffle    bool
 	Repeat     int

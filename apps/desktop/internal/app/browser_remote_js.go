@@ -19,6 +19,7 @@ const (
 	browserSetupDoneKey       = "amdl:wasm:setupDone"
 	browserPlayerPrefsKey     = "amdl:wasm:playerPrefs"
 	browserReleaseDateFullKey = "amdl:wasm:releaseDateFull"
+	browserRecognizeAutoKey   = "amdl:wasm:recognizeAutoPlay"
 	consolePrefCookie         = "amdl_console"
 	consolePrefMaxAge         = "31536000"
 	classicConsoleRelTo       = "../console/"
@@ -298,6 +299,29 @@ func saveBrowserReleaseDateFull(full bool) {
 		storage.Call("setItem", browserReleaseDateFullKey, "1")
 	} else {
 		storage.Call("setItem", browserReleaseDateFullKey, "0")
+	}
+}
+
+func loadBrowserRecognizeAutoPlay() bool {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return false
+	}
+	v := storage.Call("getItem", browserRecognizeAutoKey)
+	return v.Type() == js.TypeString && v.String() == "1"
+}
+
+func saveBrowserRecognizeAutoPlay(on bool) {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	if on {
+		storage.Call("setItem", browserRecognizeAutoKey, "1")
+	} else {
+		storage.Call("setItem", browserRecognizeAutoKey, "0")
 	}
 }
 

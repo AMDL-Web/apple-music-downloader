@@ -8,6 +8,7 @@ test("Store sign-in, provisioning and account initialization use allowed HTTPS h
 		"auth.itunes.apple.com", "gsa.apple.com", "gsas.apple.com", "gsd.apple.com",
 		"sf-api-token-service.itunes.apple.com", "play.itunes.apple.com",
 		"buy.itunes.apple.com", "musicstatus.itunes.apple.com", "amp-api.music.apple.com",
+		"amp.shazam.com",
 	]) {
 		assert.equal(isAllowed(host, 443), true, host);
 	}

@@ -43,6 +43,8 @@ const (
 	ScreenSetup
 	// ScreenLibrary is amdl's records and the Apple Music library.
 	ScreenLibrary
+	// ScreenRecognize identifies songs from audio clips.
+	ScreenRecognize
 )
 
 // Actions are what the screens ask of the app around them.
@@ -260,6 +262,27 @@ type App struct {
 	// ScanAudioPaths recursively scans OS-dropped file and folder paths off
 	// the UI thread and invokes done on the UI thread.
 	ScanAudioPaths func(paths []string, done func(AudioSelection))
+	// PickRecognizeFile opens a native or browser file chooser for audio/video
+	// clips to recognize and invokes done on the UI thread.
+	PickRecognizeFile func(done func(name string, data []byte, err string))
+	// ReadRecognizePath reads a local dropped file path off the UI thread.
+	ReadRecognizePath func(path string, done func(name string, data []byte, err string))
+	// DecodeRecognizeAudio optionally decodes audio to 16 kHz mono PCM on the
+	// client (used in browser Wasm to avoid uploading raw audio files).
+	DecodeRecognizeAudio func(name string, data []byte, done func(pcm []int16, err string))
+	// StartAudioCapture begins live 16 kHz mono capture from either the
+	// microphone or system loopback audio and returns an idempotent stop
+	// function that immediately releases the hardware input.
+	StartAudioCapture func(source AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (stop func(), err error)
+	// CanCaptureSystemAudio reports whether system (or browser tab) audio
+	// loopback capture is supported on the current platform/OS version.
+	CanCaptureSystemAudio func() bool
+	// SystemAudioIsTabOnly indicates browser getDisplayMedia primarily targets
+	// a browser tab (macOS/Linux Chromium) rather than whole-OS system audio.
+	SystemAudioIsTabOnly bool
+	// micStop holds the active capture stop handle, if any.
+	micStop func()
+	micSeq  uint64
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)
@@ -618,6 +641,9 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
 	}
+	if s != ScreenRecognize {
+		a.stopMicRecognition()
+	}
 	if s == ScreenHome && focusHome {
 		a.requestFieldFocus()
 	} else if s == ScreenHome {
@@ -639,6 +665,9 @@ func (a *App) push(s Screen) {
 	}
 	a.closeSidebarDrawer()
 	a.cancelSettingsWarm()
+	if s != ScreenRecognize {
+		a.stopMicRecognition()
+	}
 	if a.Screen == ScreenHome && s != ScreenHome {
 		a.artistFly.snap()
 	}

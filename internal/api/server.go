@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/recognize"
+
 	"amdl/internal/cloudupload"
 	"amdl/internal/config"
 	"amdl/internal/db"
@@ -140,6 +142,7 @@ type Server struct {
 	probeCatalogProxy  func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
 	probeMediaCDNIP    func(ctx context.Context, ip string) NetworkTestResult
 	probeRemoteWrapper func(ctx context.Context, cfg config.WrapperConfig) NetworkTestResult
+	recognizeFn        func(ctx context.Context, sigs []recognize.EncodedSignature) (recognize.Match, error)
 	mediaCDNOpt        *mediaCDNOptimizer
 	mediaCDNAuto       *mediaCDNAuto
 	// storageProbeSem serializes POST /system/storage-probe runs while honoring
@@ -327,6 +330,7 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/quality", h(s.queryQuality)},
 		{http.MethodPost, "/api/v1/lookup", h(s.lookupLink)},
 		{http.MethodGet, "/api/v1/search", h(s.search)},
+		{http.MethodPost, "/api/v1/recognize", h(s.recognizeSignatures)},
 		{http.MethodGet, "/api/v1/artists/{artist_id}/albums", h(s.artistAlbums)},
 		{http.MethodGet, "/api/v1/albums/{album_id}", h(s.getAlbum)},
 		{http.MethodGet, "/api/v1/playlists/{playlist_id}", h(s.getPlaylist)},

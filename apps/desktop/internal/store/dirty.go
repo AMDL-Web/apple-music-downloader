@@ -28,7 +28,8 @@ const (
 	DirtyThemes                            // Themes (Active, Custom, Loading, Saving, Uploading, Err)
 	DirtyDRM                               // DRM (Credentials, Capabilities, Loading, Importing, Verifying, Err)
 	DirtyCloudLibrary
-	DirtyAll DirtyDomain = (1 << 21) - 1
+	DirtyRecognize
+	DirtyAll DirtyDomain = (1 << 22) - 1
 )
 
 // ItemKey identifies a single track item within a job.

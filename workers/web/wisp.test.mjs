@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { handleWisp, isHostAllowed, isOriginAllowed, resolveWispConfig } from "./wisp.mjs";
+import { DEFAULT_ALLOWED_HOSTS, handleWisp, isHostAllowed, isOriginAllowed, resolveWispConfig } from "./wisp.mjs";
 
 test("isHostAllowed enforces TCP 443 and configurable exact or wildcard rules", () => {
   const defaults = ["*.apple.com", "s.mzstatic.com"];
@@ -10,6 +10,10 @@ test("isHostAllowed enforces TCP 443 and configurable exact or wildcard rules", 
   assert.equal(isHostAllowed("a1.mzstatic.com", 443, defaults), false);
   assert.equal(isHostAllowed("amp-api.music.apple.com", 80, defaults), false);
   assert.equal(isHostAllowed("wm.example.com", 443, defaults), false);
+
+  assert.equal(isHostAllowed("amp.shazam.com", 443, DEFAULT_ALLOWED_HOSTS), true);
+  assert.equal(isHostAllowed("www.shazam.com", 443, DEFAULT_ALLOWED_HOSTS), false);
+  assert.equal(isHostAllowed("amp.shazam.com", 80, DEFAULT_ALLOWED_HOSTS), false);
 
   const custom = ["*.apple.com", "s.mzstatic.com", "wm.example.com"];
   assert.equal(isHostAllowed("wm.example.com", 443, custom), true);

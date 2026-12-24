@@ -197,6 +197,7 @@ type Store struct {
 	DRM           DRMState
 	Cloud         *CloudLibrary
 	CloudActivity CloudActivity
+	Recognize     RecognizeState
 	// accountOps counts the account changes waiting for their answer.
 	accountOps int
 	// A poll started before a completed account change cannot publish its

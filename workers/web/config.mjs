@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-export const DEFAULT_ALLOWED_HOSTS = Object.freeze(["*.apple.com", "s.mzstatic.com"]);
+export const DEFAULT_ALLOWED_HOSTS = Object.freeze(["*.apple.com", "s.mzstatic.com", "amp.shazam.com"]);
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze(["same-origin"]);
 export const ALL_CHANNELS = Object.freeze(["stable", "rc", "main"]);
 export const BUILTIN_THEMES = Object.freeze(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);

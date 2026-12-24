@@ -67,6 +67,12 @@ export function buildConfig(
       // it headtrack.Tracker.Start refuses to start (and TCC would SIGABRT).
       NSMotionUsageDescription:
         "AMDL uses headphone motion sensors for Spatial Audio head tracking.",
+      // Required by macOS TCC for AudioQueueNewInput microphone capture.
+      NSMicrophoneUsageDescription:
+        "AMDL uses the microphone to recognize songs playing nearby.",
+      // Required by macOS 14.2+ TCC for Core Audio Process Tap system audio capture.
+      NSAudioCaptureUsageDescription:
+        "AMDL captures system audio to recognize songs playing on your Mac.",
     },
     ...(macosEntitlements ? { entitlements: macosEntitlements } : {}),
     ...(macosProvisioningProfile

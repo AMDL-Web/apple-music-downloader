@@ -257,9 +257,9 @@ func (a *App) scrollPane(key string, gutter float32, children func(scrollViewpor
 		a.watchScroll(key, st)
 		// The album and activity lists already sit inside one glass panel.
 		cards := key != "album" && key != "activity"
-		// Settings has no radial backdrop on non-wallpaper themes, so solid
+		// Settings and Recognize have no radial backdrop on non-wallpaper themes, so solid
 		// edge scrims avoid a full-viewport edgeFade FBO on every scroll frame.
-		solid := key == "settings"
+		solid := key == "settings" || key == "recognize"
 		effectEdges := a.scrollEffect(sc, st, cards, solid)
 		edges := effectEdges
 		if cards {

@@ -660,6 +660,11 @@ func (a *App) currentWallpaperCoverTpl() string {
 		if j := a.heroJob(); j != nil && j.ArtworkURL != "" {
 			return j.ArtworkURL
 		}
+	case ScreenRecognize:
+		_ = a.sig.revRecognize.Get()
+		if r := a.Store.Recognize.Result; r != nil && r.Song != nil && r.Song.ArtworkURL != "" {
+			return r.Song.ArtworkURL
+		}
 	case ScreenHome:
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()

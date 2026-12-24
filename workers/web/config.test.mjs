@@ -20,7 +20,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(selfHosted.wrapperRateLimit, null);
   assert.equal(selfHosted.defaultTheme, "album-glass");
   assert.equal(selfHosted.defaultAtmos, "");
-  assert.deepEqual(selfHosted.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com"]);
+  assert.deepEqual(selfHosted.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com", "amp.shazam.com"]);
   assert.deepEqual(selfHosted.wisp.allowedOrigins, ["same-origin"]);
 
   const demo = loadInstanceConfig({ profile: "demo" });
@@ -32,6 +32,7 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
   assert.equal(demo.upstreamOrigin, "");
   assert.deepEqual(demo.channels, ["main", "stable", "rc"]);
   assert.equal(demo.wisp.url, "same-origin");
+  assert.deepEqual(demo.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com", "amp.shazam.com"]);
   assert.equal(demo.wrapperUrl, "https://demo.amdl.dev/wrapper");
   assert.equal(demo.wrapperRateLimit, 5);
   assert.equal(demo.defaultTheme, "album-glass");
