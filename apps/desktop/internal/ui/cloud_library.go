@@ -736,7 +736,7 @@ func (a *App) cloudDialog() {
 			dialogTitle = locales.CloudUploadedTitle()
 		}
 		panel.Key("cloud-library").Label(dialogTitle).Style(
-			style.Width(width), style.Padding(padCard), style.Gap(14),
+			style.Width(width), style.Padding(padCard), style.Gap(12),
 			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
 			style.BorderWidth(1),
 			style.BorderColor(func() style.Color {
@@ -1187,9 +1187,9 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 				return st
 			}, func(st bodySnap) {
 				items := d.items
-				ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 					if d.record != nil {
-						insetRow("cloud-source", style.Padding(9, 11)).Children(func() {
+						insetRow("cloud-source", style.Padding(8, 11)).Children(func() {
 							iconWell(40, adaptiveInk.Track).Children(func() {
 								ui.Icon(icShelf).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
 							})
@@ -1243,7 +1243,7 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 						return
 					} else if len(items) == 1 {
 						it := items[0]
-						insetRow("cloud-source", style.Padding(9, 11)).Children(func() {
+						insetRow("cloud-source", style.Padding(8, 11)).Children(func() {
 							a.cloudUploadCoverThumb(d)
 							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 								ui.DynamicOn(it.meta.title.Get, func(t string) {
@@ -1277,7 +1277,7 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 						for _, it := range items {
 							totalSize += it.size
 						}
-						insetRow("cloud-source", style.Padding(9, 11)).Children(func() {
+						insetRow("cloud-source", style.Padding(8, 11)).Children(func() {
 							a.cloudUploadCoverThumb(d)
 							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 								ui.DynamicOn(func() string {
@@ -1362,14 +1362,14 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 						if len(items) == 1 {
 							it := items[0]
 							ui.Show(d.metaExpanded.Get, func() {
-								ui.Column().Style(style.Gap(10), style.Padding(10, 0, 2, 0),
+								ui.Column().Style(style.Gap(8), style.Padding(8, 0, 2, 0),
 									style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), a.revealMotion()).Children(func() {
 									a.cloudMetadataForm(it.meta, false)
 								})
 							})
 						} else {
 							ui.Show(d.metaExpanded.Get, func() {
-								ui.Column().Style(style.Gap(10), style.Padding(10, 0, 2, 0),
+								ui.Column().Style(style.Gap(8), style.Padding(8, 0, 2, 0),
 									style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line), a.revealMotion()).Children(func() {
 									ui.DynamicOn(d.albumMeta.Get, a.cloudAlbumMetadataForm)
 								})
@@ -1558,11 +1558,11 @@ func (a *App) cloudUploadCoverThumb(d *cloudUploadDraft) {
 	ui.DynamicOn(d.artworkPreview.Get, func(bmp *ui.Bitmap) {
 		if bmp != nil {
 			ui.Image(bmp).Fit(ui.Cover).Style(
-				style.Width(44), style.Height(44), style.Radius(radiusInner), style.NoShrink(true),
+				style.Width(40), style.Height(40), style.Radius(radiusInner), style.NoShrink(true),
 			)
 		} else {
-			iconWell(44, adaptiveInk.Track).Children(func() {
-				ui.Icon(icNote).Style(style.FontSize(17), style.TextColor(adaptiveInk.Muted))
+			iconWell(40, adaptiveInk.Track).Children(func() {
+				ui.Icon(icNote).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
 			})
 		}
 	})
@@ -1825,14 +1825,14 @@ func (a *App) cloudMetadataForm(m *cloudMetaFields, includeRating bool) {
 		return
 	}
 	fieldCol := func(key, title string, sig *ui.Signal[string]) {
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 			box, _ := fieldBox(key, sig, "", false)
 			box.Style(style.Width(style.Fill), style.MinWidth(0))
 		})
 	}
 	pairCol := func(key, title string, numSig, cntSig *ui.Signal[string]) {
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 				b1, _ := fieldBox(key+"-num", numSig, "#", false)
