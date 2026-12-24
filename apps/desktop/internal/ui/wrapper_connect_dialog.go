@@ -183,21 +183,7 @@ func (a *App) wrapperConnectDialog() {
 		}
 	})
 	a.dialogBase(a.sig.wrapperConnectOpen, func(_, panel ui.Element) {
-		panel.Key("wrapper-connect-dialog").Style(
-			style.Dynamic(func() style.Attr {
-				if a.isPhone() {
-					return style.Width(style.Fill)
-				}
-				return style.Width(460)
-			}),
-			style.Padding(padCard),
-			style.Gap(12),
-			style.Radius(radiusCard),
-			style.Background(adaptiveInk.Raise),
-			style.BorderWidth(1),
-			style.BorderColor(adaptiveInk.Line2),
-		)
-		a.glassSurface(panel)
+		panel.Key("wrapper-connect-dialog").Style(a.dialogWidth(460))
 
 		type dialogSnap struct {
 			open         bool

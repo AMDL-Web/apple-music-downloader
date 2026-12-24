@@ -121,10 +121,7 @@ func (a *App) clearDialog() {
 		includeSig := ui.NewSignal(ask.includeRunning)
 		ui.Watch(includeSig.Get, func(v, _ bool) { ask.includeRunning = v })
 
-		panelAttrs := []s.Attr{
-			s.Width(440), s.Padding(padCard), s.Gap(12), s.Radius(radiusCard),
-			s.Background(adaptiveInk.Raise), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
-		}
+		panelAttrs := []s.Attr{a.dialogWidth(440)}
 		if a.PageMotion {
 			c := ui.Current()
 			panelAttrs = append(panelAttrs, s.Dynamic(func() s.Attr {

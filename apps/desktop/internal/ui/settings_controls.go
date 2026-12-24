@@ -395,14 +395,6 @@ func settingsSelectItemRich(item ui.Element, ch settingsRichChoice, checked func
 }
 
 func settingsSelectPanel(panel ui.Element, width float32) {
-	// Wallpaper themes use translucent fields. A menu floats above other
-	// text and switches, so keep the same tint but block what is beneath.
-	ctx := ui.Current()
-	surface := func() style.Color {
-		color := ctx.Theme().Resolve(adaptiveInk.Raise2)
-		color.A = 255
-		return color
-	}
 	panel.Style(
 		style.MinWidth(width+2*settingsMenuInset), style.Padding(settingsMenuInset-1), style.Gap(1),
 		style.Dynamic(func() style.Attr {
@@ -414,8 +406,6 @@ func settingsSelectPanel(panel ui.Element, width float32) {
 			}
 			return style.Of()
 		}),
-		style.Radius(radiusControl+settingsMenuInset), style.Background(surface),
-		style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-		style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
+		popoverPanelFrame(radiusControl+settingsMenuInset),
 	)
 }

@@ -160,10 +160,11 @@ func lookupHit(url string, l client.Lookup, resource *domain.ResourceMark) clien
 	}
 }
 
-// dropZone is where links dragged over the window land, on a screen
-// without home's field: a card lifted over the page.
-func (a *App) dropZone() {
-	veil := ui.Box().Key("drop").Style(
+// renderDropOverlay renders a full-window drag-and-drop veil with a centered
+// opaque floating card (adaptiveInk.Dialog) so the drop hint reads crisply
+// over sharp page content in wallpaper/glass themes.
+func (a *App) renderDropOverlay(veilKey, wrapKey, cardKey string, ic *ui.SVG, text string) {
+	veil := ui.Box().Key(veilKey).Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 		s.Padding(24), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(adaptiveInk.Ground.Alpha(0.72)),
@@ -173,7 +174,7 @@ func (a *App) dropZone() {
 	).PassThrough(true)
 	a.wallpaperScrimSurface(veil)
 	veil.Children(func() {
-		wrap := ui.Box().Key("drop-card-wrap").Style(
+		wrap := ui.Box().Key(wrapKey).Style(
 			s.Width(360), s.MaxWidth(s.Percent(100)), s.Height(176),
 			s.Enter(s.Opacity(0), s.Scale(0.96), s.Y(8)),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
@@ -187,18 +188,24 @@ func (a *App) dropZone() {
 				Color:   s.RGBA(0, 0, 0, 0.45),
 				Ground:  s.Transparent,
 			})
-			ui.Column().Key("drop-card").Style(
+			ui.Column().Key(cardKey).Style(
 				s.Width(s.Fill), s.Height(s.Fill), s.Gap(12),
 				s.Align(s.Center), s.Justify(s.Center), s.Radius(radiusCard),
-				s.Background(adaptiveInk.Raise), s.BorderWidth(1.5), s.BorderColor(adaptiveInk.Accent), s.BorderStyle(s.Dashed),
+				s.Background(adaptiveInk.Dialog), s.BorderWidth(1.5), s.BorderColor(adaptiveInk.Accent), s.BorderStyle(s.Dashed),
 			).Children(func() {
 				ui.Box().Style(s.Width(44), s.Height(44), s.Radius(radiusFull), s.Background(adaptiveInk.AccentSoft), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Icon(icLink).Style(s.FontSize(22), s.TextColor(adaptiveInk.Accent))
+					ui.Icon(ic).Style(s.FontSize(22), s.TextColor(adaptiveInk.Accent))
 				})
-				ui.Text(locales.HomeDropToDownload()).Style(s.FontSize(15), s.FontWeight(650))
+				ui.Text(text).Style(s.FontSize(15), s.FontWeight(650))
 			})
 		})
 	})
+}
+
+// dropZone is where links dragged over the window land, on a screen
+// without home's field: a card lifted over the page.
+func (a *App) dropZone() {
+	a.renderDropOverlay("drop", "drop-card-wrap", "drop-card", icLink, locales.HomeDropToDownload())
 }
 
 // fileTarget accepts audio files or album folders dropped onto the main window
@@ -232,40 +239,5 @@ func (a *App) fileTarget(root ui.Element) {
 // fileDropZone is the window overlay shown while dragging audio files or an
 // album folder onto the app before the upload dialog opens.
 func (a *App) fileDropZone() {
-	veil := ui.Box().Key("file-drop").Style(
-		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-		s.Padding(24), s.Align(s.Center), s.Justify(s.Center),
-		s.Background(adaptiveInk.Ground.Alpha(0.72)),
-		s.Enter(s.Opacity(0)),
-		s.Exit(s.Opacity(0)),
-		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
-	).PassThrough(true)
-	a.wallpaperScrimSurface(veil)
-	veil.Children(func() {
-		wrap := ui.Box().Key("file-drop-card-wrap").Style(
-			s.Width(360), s.MaxWidth(s.Percent(100)), s.Height(176),
-			s.Enter(s.Opacity(0), s.Scale(0.96), s.Y(8)),
-			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
-		)
-		wrap.Children(func() {
-			widgets.ShowSoftShadowStatic(widgets.SoftShadow{
-				OffsetY: 24,
-				Blur:    56,
-				Spread:  -12,
-				Radius:  radiusCard,
-				Color:   s.RGBA(0, 0, 0, 0.45),
-				Ground:  s.Transparent,
-			})
-			ui.Column().Key("file-drop-card").Style(
-				s.Width(s.Fill), s.Height(s.Fill), s.Gap(12),
-				s.Align(s.Center), s.Justify(s.Center), s.Radius(radiusCard),
-				s.Background(adaptiveInk.Raise), s.BorderWidth(1.5), s.BorderColor(adaptiveInk.Accent), s.BorderStyle(s.Dashed),
-			).Children(func() {
-				ui.Box().Style(s.Width(44), s.Height(44), s.Radius(radiusFull), s.Background(adaptiveInk.AccentSoft), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Icon(icUpload).Style(s.FontSize(22), s.TextColor(adaptiveInk.Accent))
-				})
-				ui.Text(locales.CloudDropToUpload()).Style(s.FontSize(15), s.FontWeight(650))
-			})
-		})
-	})
+	a.renderDropOverlay("file-drop", "file-drop-card-wrap", "file-drop-card", icUpload, locales.CloudDropToUpload())
 }

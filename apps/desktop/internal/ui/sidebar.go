@@ -63,13 +63,18 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 					}
 				}
 			}
+			if isDrawer {
+				return style.Background(adaptiveInk.SidebarDrawer)
+			}
 			if !vib.Get() || a.sig.opaque.Get() || solid {
 				return style.Background(adaptiveInk.SidebarBg)
 			}
 			return style.Attr{}
 		}),
 	)
-	a.glassSurface(col)
+	if !isDrawer {
+		a.glassSurface(col)
+	}
 	col.Children(func() {
 		// The band of the traffic lights and the sidebar button
 		// (sidebarToggle), which drags the window.

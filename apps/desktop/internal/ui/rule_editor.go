@@ -743,8 +743,7 @@ func ruleSelect(key, title, value string, options []string, name func(string) st
 		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(style.MinWidth(210), style.Padding(padControl), style.Gap(1), style.Radius(radiusMenu), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}))
+		panel.Style(style.MinWidth(210), style.Padding(padControl), style.Gap(1), popoverPanelFrame(radiusMenu))
 		for _, o := range options {
 			styleSelectItem(sel.Item(o), name(o), func() bool { return v.Get() == o })
 		}

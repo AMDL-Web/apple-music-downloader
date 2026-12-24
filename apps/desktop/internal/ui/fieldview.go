@@ -1336,11 +1336,7 @@ func (a *App) confirmDialog() {
 		if pc == nil {
 			return
 		}
-		panel.Key("confirm").Style(
-			style.Width(460), style.Padding(padCard), style.Gap(12),
-			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-		)
+		panel.Key("confirm").Style(a.dialogWidth(460))
 		ui.Text(pc.title).Style(style.FontSize(15), style.FontWeight(650))
 		ui.Text(pc.body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
 		if pc.detail != "" {

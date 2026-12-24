@@ -142,7 +142,7 @@ func (a *App) Panel() {
 	vib := c.Vibrancy()
 	c.Root().Style(style.Background(func() style.Color {
 		if !vib.Get() && runtime.GOOS == "windows" {
-			return adaptiveInk.Raise
+			return adaptiveInk.Dialog
 		}
 		return style.Transparent
 	}))
@@ -153,9 +153,9 @@ func (a *App) Panel() {
 			case vib.Get():
 				return style.Attr{}
 			case runtime.GOOS == "windows":
-				return style.Background(adaptiveInk.Raise)
+				return style.Background(adaptiveInk.Dialog)
 			default:
-				return style.Of(style.Background(adaptiveInk.Raise), style.Radius(radiusCard), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2))
+				return style.Of(style.Background(adaptiveInk.Dialog), style.Radius(radiusCard), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2))
 			}
 		}),
 	)

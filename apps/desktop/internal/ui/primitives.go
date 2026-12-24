@@ -33,7 +33,9 @@ import (
 //     iconWellFn(size, bgFn, ...)         primitives.go         reactive-color variant of iconWell
 //     button / buttonOff / buttonRoom / buttonRooms  parts.go
 //     pill / tag / regionTag              parts.go
-//     a.dialogBase(openSig, build)        scroll.go             float wallpaperGlass modal container (never ui.Dialog directly)
+//     a.dialogBase(openSig, build)        scroll.go             canonical modal shell (opaque adaptiveInk.Dialog + float scrim/shadow; never ui.Dialog directly)
+//     a.dialogWidth(desktop)              scroll.go             responsive modal width (Fill on phone, fixed DIP on desktop)
+//     popoverPanelFrame(radius)           primitives.go         canonical opaque floating dropdown/menu surface (adaptiveInk.Popover + Line2 + shadow)
 //     dialogScroll(key, extra...)         scroll.go             dialog/sheet/popover ScrollView with 3 DIP outward focus-ring bleed (never bare ui.ScrollView)
 //     a.glassSurface(el)                  theme.go              wallpaper translucent surface treatment
 //     a.revealMotion / a.settingsReveal   settings_controls.go  in-flow smooth reveal/collapse motion
@@ -198,6 +200,19 @@ func inputRowBox(key any, extra ...style.Attr) ui.Element {
 	)
 	attrs = append(attrs, extra...)
 	return withOptionalKey(ui.Row(), key).Style(attrs...)
+}
+
+// popoverPanelFrame applies the canonical opaque floating surface, hairline
+// border, and elevation shadow shared by dropdown and menu popups over any
+// theme, blocking sharp underlying page content in translucent wallpaper themes.
+func popoverPanelFrame(radius float32) style.Attr {
+	return style.Of(
+		style.Radius(radius),
+		style.Background(adaptiveInk.Popover),
+		style.BorderWidth(1),
+		style.BorderColor(adaptiveInk.Line2),
+		style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
+	)
 }
 
 // iconWellRadius maps a square icon tile size to the nearest theme radius token

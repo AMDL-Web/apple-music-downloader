@@ -150,11 +150,7 @@ func (a *App) libraryBulkDownloadDialog() {
 	}
 
 	a.dialogBase(f.bulkOpen, func(_, panel ui.Element) {
-		panel.Key("library-bulk-download").Style(
-			style.Width(460), style.Padding(padCard), style.Gap(16),
-			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-		)
+		panel.Key("library-bulk-download").Style(a.dialogWidth(460), style.Gap(16))
 		ui.DynamicOn(snap, func(st bulkDialogSnap) {
 			if !st.open {
 				return

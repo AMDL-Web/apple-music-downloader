@@ -148,11 +148,7 @@ func (a *App) syncGuideDialog() {
 		}
 	})
 	a.dialogBase(f.syncGuideOpen, func(_, panel ui.Element) {
-		panel.Key("sync-guide").Style(
-			style.Width(460), style.MaxWidth(style.Percent(100)), style.Padding(padCard), style.Gap(16),
-			style.Radius(radiusCard), style.Background(adaptiveInk.Raise),
-			style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-		)
+		panel.Key("sync-guide").Style(a.dialogWidth(460), style.Gap(16))
 		ui.DynamicOn(a.sig.syncGuide.Get, func(g *syncGuideState) {
 			if g == nil {
 				return

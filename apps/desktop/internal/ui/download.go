@@ -156,10 +156,7 @@ func (a *App) downloadSheet() {
 		}
 	})
 	a.dialogBase(a.sig.downloadOpen, func(_, panel ui.Element) {
-		panel.Key("download").Style(
-			style.Width(420), style.Padding(padCard), style.Gap(16), style.Radius(radiusCard),
-			style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
-		)
+		panel.Key("download").Style(a.dialogWidth(420), style.Gap(16))
 		ui.DynamicOn(a.sig.downloadAsk.Get, func(d *downloadAsk) {
 			if d == nil {
 				return

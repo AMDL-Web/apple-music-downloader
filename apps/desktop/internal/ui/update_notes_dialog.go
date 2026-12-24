@@ -42,22 +42,12 @@ func (a *App) updateNotesDialog() {
 	})
 	a.dialogBase(a.sig.updateNotesOpen, func(_, panel ui.Element) {
 		panel.Key("update-notes-dialog").Style(
-			style.Dynamic(func() style.Attr {
-				if a.isPhone() {
-					return style.Width(style.Fill)
-				}
-				return style.Width(640)
-			}),
+			a.dialogWidth(640),
 			style.MaxHeight(style.Percent(86)),
 			style.Padding(0),
 			style.Gap(0),
-			style.Radius(radiusCard),
-			style.Background(adaptiveInk.Raise),
-			style.BorderWidth(1),
-			style.BorderColor(adaptiveInk.Line2),
 			style.Overflow(style.Clip),
 		)
-		a.glassSurface(panel)
 
 		// Per-open locale selector index, initialized from the active UI locale
 		// and updated via ui.Watch when the release version or UI locale changes.

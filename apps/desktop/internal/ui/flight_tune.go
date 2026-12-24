@@ -672,7 +672,7 @@ func (a *App) tunePanel() {
 						style.Height(30),
 						style.Padding(0, 12), style.Gap(7), style.Radius(radiusFull),
 						style.Align(style.Center), style.Cursor(style.CursorPointer),
-						style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+						style.Background(adaptiveInk.Dialog), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 						style.Hover(style.Background(adaptiveInk.Wash)),
 						style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
 					)
@@ -718,7 +718,7 @@ func (a *App) tunePanel() {
 						return style.Of(style.Right(right), style.Bottom(bottom), style.Width(w))
 					}),
 					style.Padding(12), style.Gap(10), style.Radius(radiusCard),
-					style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+					style.Background(adaptiveInk.Dialog), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 					style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.34)}),
 				).Children(func() {
 					// Header: status indicator, clip title, Live button, Minimize, Close.
