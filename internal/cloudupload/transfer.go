@@ -9,7 +9,36 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/db"
+
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
+
+type batchSongCatalog interface {
+	SongsBatch(ctx context.Context, storefront string, ids []string) (map[string]applemusic.Song, error)
+}
+
+type batchISRCCatalog interface {
+	SongsByISRCBatch(ctx context.Context, storefront string, isrcs []string) (map[string][]applemusic.Song, error)
+}
+
+func isCatalogNotFound(err error) bool {
+	if applemusic.IsNotFound(err) {
+		return true
+	}
+	msg := err.Error()
+	return strings.HasPrefix(msg, "not found:") || strings.HasPrefix(msg, "album not found:")
+}
+
+func classifyTargetSong(song applemusic.Song) (id, reason string) {
+	switch {
+	case playable(song):
+		return song.ID, "target_catalog_playable"
+	case song.DurationInMillis <= 0 && song.EnhancedHLS == "":
+		return "", "target_catalog_placeholder"
+	default:
+		return "", "target_catalog_unconfirmed"
+	}
+}
 
 func playable(song applemusic.Song) bool {
 	return song.ID != "" && !song.IsMusicVideo() && song.DurationInMillis > 0 && song.EnhancedHLS != "" && !strings.HasSuffix(song.EnhancedHLS, ".m4p")
@@ -51,17 +80,16 @@ func matchISRC(src applemusic.Song, candidates []applemusic.Song) (string, bool)
 func (s *Service) target(ctx context.Context, sf string, src applemusic.Song) (string, string, error) {
 	song, err := s.deps.Catalog.SongMetadata(ctx, sf, src.ID)
 	reason := "target_catalog_missing"
-	switch {
-	case err != nil:
-		if !applemusic.IsNotFound(err) && !strings.HasPrefix(err.Error(), "not found:") {
+	if err != nil {
+		if !isCatalogNotFound(err) {
 			return "", "", err
 		}
-	case playable(song):
-		return song.ID, "target_catalog_playable", nil
-	case song.DurationInMillis <= 0 && song.EnhancedHLS == "":
-		reason = "target_catalog_placeholder"
-	default:
-		reason = "target_catalog_unconfirmed"
+	} else {
+		id, r := classifyTargetSong(song)
+		if id != "" {
+			return id, r, nil
+		}
+		reason = r
 	}
 	if src.ISRC != "" {
 		candidates, err := s.deps.Catalog.SongsByISRC(ctx, sf, src.ISRC)
@@ -77,6 +105,197 @@ func (s *Service) target(ctx context.Context, sf string, src applemusic.Song) (s
 		}
 	}
 	return "", reason, nil
+}
+
+type resolvedTarget struct {
+	id        string
+	reason    string
+	idChecked bool
+}
+
+// resolveTargets probes target storefront availability for every playable-source
+// candidate track using a 3-tier batch pipeline while preserving identical
+// per-track classification semantics to target():
+//  1. Album transfers fetch the target album once to resolve shared track IDs
+//     (and identify in-album placeholders) in a single HTTP request.
+//  2. Remaining unchecked track IDs are queried in bulk via SongsBatch (or
+//     deduplicated SongMetadata fallback).
+//  3. Remaining unresolved tracks with an ISRC are queried in bulk via
+//     SongsByISRCBatch (chunked at Apple's 25-ISRC limit, or deduplicated
+//     SongsByISRC fallback) and disambiguated with matchISRC.
+func (s *Service) resolveTargets(ctx context.Context, srcURL applemusic.ParsedURL, targetSF string, tracks []applemusic.Song) ([]resolvedTarget, error) {
+	results := make([]resolvedTarget, len(tracks))
+	active := make([]int, 0, len(tracks))
+	for idx, song := range tracks {
+		if song.ID == "" || song.IsMusicVideo() {
+			continue
+		}
+		results[idx].reason = "target_catalog_missing"
+		active = append(active, idx)
+	}
+	if len(active) == 0 {
+		return results, nil
+	}
+	if len(active) == 1 && srcURL.Type == applemusic.TypeSong {
+		idx := active[0]
+		id, reason, err := s.target(ctx, targetSF, tracks[idx])
+		if err != nil {
+			return nil, err
+		}
+		results[idx] = resolvedTarget{id: id, reason: reason, idChecked: true}
+		return results, nil
+	}
+
+	// Tier 1: Album-level 1-shot lookup in target storefront.
+	if srcURL.Type == applemusic.TypeAlbum && srcURL.ID != "" {
+		targetAlbum, err := s.deps.Catalog.Album(ctx, targetSF, srcURL.ID)
+		if err != nil {
+			if !isCatalogNotFound(err) {
+				return nil, err
+			}
+		} else {
+			byID := make(map[string]applemusic.Song, len(targetAlbum.Tracks))
+			for _, tr := range targetAlbum.Tracks {
+				if tr.ID != "" {
+					byID[tr.ID] = tr
+				}
+			}
+			for _, idx := range active {
+				if ts, ok := byID[tracks[idx].ID]; ok {
+					id, reason := classifyTargetSong(ts)
+					results[idx] = resolvedTarget{id: id, reason: reason, idChecked: true}
+				}
+			}
+		}
+	}
+
+	// Tier 2: Batch song ID lookup for any tracks not yet checked via Tier 1.
+	var uncheckedIDs []string
+	seenID := make(map[string]struct{})
+	for _, idx := range active {
+		if results[idx].idChecked {
+			continue
+		}
+		id := tracks[idx].ID
+		if _, dup := seenID[id]; dup {
+			continue
+		}
+		seenID[id] = struct{}{}
+		uncheckedIDs = append(uncheckedIDs, id)
+	}
+	if len(uncheckedIDs) > 0 {
+		var found map[string]applemusic.Song
+		if batcher, ok := s.deps.Catalog.(batchSongCatalog); ok {
+			var err error
+			found, err = batcher.SongsBatch(ctx, targetSF, uncheckedIDs)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			found = make(map[string]applemusic.Song, len(uncheckedIDs))
+			for _, id := range uncheckedIDs {
+				song, err := s.deps.Catalog.SongMetadata(ctx, targetSF, id)
+				if err != nil {
+					if !isCatalogNotFound(err) {
+						return nil, err
+					}
+					continue
+				}
+				found[id] = song
+			}
+		}
+		for _, idx := range active {
+			if results[idx].idChecked {
+				continue
+			}
+			results[idx].idChecked = true
+			if ts, ok := found[tracks[idx].ID]; ok {
+				id, reason := classifyTargetSong(ts)
+				results[idx].id = id
+				results[idx].reason = reason
+			} else {
+				results[idx].reason = "target_catalog_missing"
+			}
+		}
+	}
+
+	// Tier 3: Batch ISRC fallback for tracks still unresolved after ID checks.
+	var (
+		validISRCs []string
+		seenISRC   = make(map[string]struct{})
+		rawISRCs   []string
+		seenRaw    = make(map[string]struct{})
+	)
+	for _, idx := range active {
+		if results[idx].id != "" || tracks[idx].ISRC == "" {
+			continue
+		}
+		if code, ok := ampapi.NormalizeISRC(tracks[idx].ISRC); ok {
+			if _, dup := seenISRC[code]; !dup {
+				seenISRC[code] = struct{}{}
+				validISRCs = append(validISRCs, code)
+			}
+		} else {
+			raw := tracks[idx].ISRC
+			if _, dup := seenRaw[raw]; !dup {
+				seenRaw[raw] = struct{}{}
+				rawISRCs = append(rawISRCs, raw)
+			}
+		}
+	}
+
+	var isrcCandidates map[string][]applemusic.Song
+	if len(validISRCs) > 0 {
+		if batcher, ok := s.deps.Catalog.(batchISRCCatalog); ok {
+			var err error
+			isrcCandidates, err = batcher.SongsByISRCBatch(ctx, targetSF, validISRCs)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			isrcCandidates = make(map[string][]applemusic.Song, len(validISRCs))
+			for _, code := range validISRCs {
+				songs, err := s.deps.Catalog.SongsByISRC(ctx, targetSF, code)
+				if err != nil && !applemusic.IsNotFound(err) {
+					return nil, err
+				}
+				isrcCandidates[code] = songs
+			}
+		}
+	}
+
+	var rawCandidates map[string][]applemusic.Song
+	if len(rawISRCs) > 0 {
+		rawCandidates = make(map[string][]applemusic.Song, len(rawISRCs))
+		for _, raw := range rawISRCs {
+			songs, err := s.deps.Catalog.SongsByISRC(ctx, targetSF, raw)
+			if err != nil && !applemusic.IsNotFound(err) {
+				return nil, err
+			}
+			rawCandidates[raw] = songs
+		}
+	}
+
+	for _, idx := range active {
+		if results[idx].id != "" || tracks[idx].ISRC == "" {
+			continue
+		}
+		var candidates []applemusic.Song
+		if code, ok := ampapi.NormalizeISRC(tracks[idx].ISRC); ok {
+			candidates = isrcCandidates[code]
+		} else {
+			candidates = rawCandidates[tracks[idx].ISRC]
+		}
+		id, ambiguous := matchISRC(tracks[idx], candidates)
+		if ambiguous {
+			results[idx].id = ""
+			results[idx].reason = "target_catalog_ambiguous"
+		} else if id != "" {
+			results[idx].id = id
+			results[idx].reason = "target_catalog_isrc"
+		}
+	}
+	return results, nil
 }
 
 func codec(q QualityMode) string {
@@ -190,6 +409,13 @@ func (s *Service) plan(ctx context.Context, r TransferRequest, start bool) (Tran
 		return p, nil, err
 	}
 	p.Title, p.ArtistName, p.ArtworkURL = collection.Name, collection.Artist, collection.ArtworkURL
+	var targets []resolvedTarget
+	if p.CatalogPolicy == CatalogPreferTarget {
+		targets, err = s.resolveTargets(ctx, url, p.TargetStorefront, collection.Tracks)
+		if err != nil {
+			return p, nil, err
+		}
+	}
 	for idx, song := range collection.Tracks {
 		i := TransferPreviewItem{Position: idx + 1, SongID: song.ID, ISRC: song.ISRC, Title: song.Name, ArtistName: song.ArtistName, AlbumName: song.AlbumName, DurationMS: song.DurationInMillis, Reason: "force_upload"}
 		switch {
@@ -197,10 +423,7 @@ func (s *Service) plan(ctx context.Context, r TransferRequest, start bool) (Tran
 			i.PlannedAction, i.Reason = "unavailable", "unsupported_source"
 		default:
 			if p.CatalogPolicy == CatalogPreferTarget {
-				i.TargetCatalogID, i.Reason, err = s.target(ctx, p.TargetStorefront, song)
-				if err != nil {
-					return p, nil, err
-				}
+				i.TargetCatalogID, i.Reason = targets[idx].id, targets[idx].reason
 			}
 			switch {
 			case i.TargetCatalogID != "":

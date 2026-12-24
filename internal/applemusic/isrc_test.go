@@ -123,3 +123,65 @@ func TestSongsByISRCEmptyResultAndNotFoundHelper(t *testing.T) {
 		t.Fatal("ErrISRCNotFound must satisfy IsNotFound")
 	}
 }
+
+func TestSongsByISRCBatchSharesCacheAndCachesNegativeMisses(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	client := newTestClient(t, config.CatalogConfig{Language: "en-US"}, func(req *http.Request) *http.Response {
+		hits.Add(1)
+		if req.URL.Path != "/v1/catalog/us/songs" {
+			t.Errorf("path = %q", req.URL.Path)
+		}
+		return jsonResponse(http.StatusOK, `{
+			"data": [
+				{
+					"id": "9001",
+					"type": "songs",
+					"attributes": {
+						"name": "Matched Track",
+						"isrc": "JPU902400001",
+						"durationInMillis": 200000,
+						"extendedAssetUrls": {"enhancedHls": "https://cdn.example/9001.m3u8"}
+					}
+				}
+			],
+			"meta": {
+				"filters": {
+					"isrc": {
+						"JPU902400001": [{"id": "9001", "type": "songs"}],
+						"JPU902400002": []
+					}
+				}
+			}
+		}`)
+	})
+
+	got, err := client.SongsByISRCBatch(context.Background(), "us", []string{"jp-u90-24-00001", "JPU902400002", "JPU902400001"})
+	if err != nil {
+		t.Fatalf("SongsByISRCBatch: %v", err)
+	}
+	if len(got["JPU902400001"]) != 1 || got["JPU902400001"][0].ID != "9001" {
+		t.Fatalf("matched ISRC = %+v", got["JPU902400001"])
+	}
+	if miss, ok := got["JPU902400002"]; !ok || len(miss) != 0 {
+		t.Fatalf("missed ISRC = (%+v, %v), want present empty slice", miss, ok)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits = %d, want 1", hits.Load())
+	}
+
+	// Subsequent single-ISRC, batch-ISRC (including negative miss), and SongMetadata calls must all hit cache.
+	if _, err := client.SongsByISRCBatch(context.Background(), "us", []string{"JPU902400001", "JPU902400002"}); err != nil {
+		t.Fatalf("cached SongsByISRCBatch: %v", err)
+	}
+	if miss, err := client.SongsByISRC(context.Background(), "us", "JPU902400002"); err != nil || len(miss) != 0 {
+		t.Fatalf("cached negative SongsByISRC = (%+v, %v)", miss, err)
+	}
+	if song, err := client.SongMetadata(context.Background(), "us", "9001"); err != nil || song.Name != "Matched Track" {
+		t.Fatalf("warmed SongMetadata = (%+v, %v)", song, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits after cached calls = %d, want 1", hits.Load())
+	}
+}
