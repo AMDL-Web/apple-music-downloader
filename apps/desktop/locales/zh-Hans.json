@@ -1690,7 +1690,6 @@
   "recognizeListenAgain": "继续识曲",
   "recognizeStop": "停止",
   "recognizeListeningTitle": "正在聆听…",
-  "recognizeListeningHint": "{seconds} · 点击停止",
   "recognizeEmptyTitle": "点击识曲",
   "recognizeEmptyHint": "拖入至少 3 秒的音视频片段",
   "recognizeMicSource": "麦克风",

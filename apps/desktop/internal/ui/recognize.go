@@ -303,7 +303,7 @@ func (a *App) recognizeCaption(title string) {
 				if r.ListenElapsed >= recognizeSilenceNoticeAfter && !r.ListenHasAudio {
 					return joinParts([]string{elapsed, locales.RecognizeSilenceHint()})
 				}
-				return locales.RecognizeListeningHint(elapsed)
+				return elapsed
 			case r.Busy:
 				if r.FileSize > 0 {
 					return joinParts([]string{r.FileName, format.Bytes(r.FileSize)})

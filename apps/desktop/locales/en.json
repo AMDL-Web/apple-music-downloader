@@ -4479,7 +4479,6 @@
   "recognizeListenAgain": "Listen",
   "recognizeStop": "Stop",
   "recognizeListeningTitle": "Listening…",
-  "recognizeListeningHint": "{seconds} · Tap to stop",
   "recognizeEmptyTitle": "Tap to identify",
   "recognizeEmptyHint": "Drop an audio or video clip of at least 3 seconds",
   "recognizeMicSource": "Microphone",

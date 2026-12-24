@@ -20305,18 +20305,6 @@ func (msgs Messages) RecognizeListeningTitle() string {
 	return Catalog.Format(msgs.locale, "recognizeListeningTitle", nil)
 }
 
-// RecognizeListeningHint says "{seconds} · Tap to stop"
-// in the language the app shows.
-func RecognizeListeningHint(seconds string) string {
-	return Catalog.Say("recognizeListeningHint", map[string]any{"seconds": seconds})
-}
-
-// RecognizeListeningHint says "{seconds} · Tap to stop"
-// in the language of msgs.
-func (msgs Messages) RecognizeListeningHint(seconds string) string {
-	return Catalog.Format(msgs.locale, "recognizeListeningHint", map[string]any{"seconds": seconds})
-}
-
 // RecognizeEmptyTitle says "Tap to identify"
 // in the language the app shows.
 func RecognizeEmptyTitle() string {

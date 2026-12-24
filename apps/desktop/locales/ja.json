@@ -1690,7 +1690,6 @@
   "recognizeListenAgain": "もう一度聴く",
   "recognizeStop": "停止",
   "recognizeListeningTitle": "聴き取り中…",
-  "recognizeListeningHint": "{seconds} · タップして停止",
   "recognizeEmptyTitle": "タップして曲を認識",
   "recognizeEmptyHint": "3秒以上の音声または動画をドロップ",
   "recognizeMicSource": "マイク",
