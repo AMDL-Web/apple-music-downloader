@@ -365,16 +365,22 @@ var previewSceneRegistry = []previewScene{
 			switch {
 			case frame == 2:
 				it := a.preview.libItem
-				for _, rect := range rec.FindAll(it.Name) {
-					if rect.W > 0 && rect.H > 0 && rect.Y > 120 {
-						rec.ClickAt(rect.Center())
-						a.store.Search.Album.Status = store.SearchLoading
-						a.view.Sync()
-						return nil
+				_, displayTitle := store.AlbumKind(it.Name)
+				for _, target := range []string{displayTitle, it.Name} {
+					if target == "" {
+						continue
+					}
+					for _, rect := range rec.FindAll(target) {
+						if rect.W > 0 && rect.H > 0 && rect.Y > 120 {
+							rec.ClickAt(rect.Center())
+							a.store.Search.Album.Status = store.SearchLoading
+							a.view.Sync()
+							return nil
+						}
 					}
 				}
-				if _, err := rec.Click(it.Name); err != nil {
-					return fmt.Errorf("warmup click Apple Library album %q: %w", it.Name, err)
+				if _, err := rec.Click(displayTitle); err != nil {
+					return fmt.Errorf("warmup click Apple Library album %q (%q): %w", displayTitle, it.Name, err)
 				}
 				a.store.Search.Album.Status = store.SearchLoading
 				a.view.Sync()
