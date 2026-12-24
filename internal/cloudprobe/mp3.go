@@ -1,4 +1,4 @@
-package cloudupload
+package cloudprobe
 
 import (
 	"bytes"

@@ -2061,6 +2061,29 @@ paths:
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/uploads/check:
+    post:
+      tags: [Cloud library]
+      summary: Check whether candidate files or a local record already exist in the cloud ledger
+      operationId: checkCloudLibraryUpload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CloudUploadCheckRequest'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudUploadCheckResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
   /api/v1/cloud-library/uploads/file:
     post:
       tags: [Cloud library]
@@ -5179,6 +5202,34 @@ components:
         strict_mp4_padding: {type: boolean, description: Use Apple metadata padding for M4A. Defaults to true only for AAC.}
         allow_duplicate: {type: boolean, description: Bypass the upload ledger and allow duplicate audio.}
         metadata: {$ref: '#/components/schemas/CloudMetadataOverride'}
+    CloudUploadCheckRequest:
+      type: object
+      required: [account_id]
+      additionalProperties: false
+      oneOf:
+        - required: [file_sha256]
+        - required: [library]
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        file_sha256: {type: array, items: {type: string, pattern: '^[0-9a-fA-F]{64}$'}, minItems: 1, maxItems: 500}
+        library: {$ref: '#/components/schemas/CloudLibraryUploadSource'}
+    CloudUploadDuplicate:
+      type: object
+      required: [key, cloud_id]
+      properties:
+        key: {type: string}
+        cloud_id: {type: integer}
+        universal_id: {type: string}
+        title: {type: string}
+        artist: {type: string}
+        album: {type: string}
+    CloudUploadCheckResponse:
+      type: object
+      required: [account_id, total, duplicates]
+      properties:
+        account_id: {type: string, minLength: 1}
+        total: {type: integer}
+        duplicates: {type: array, items: {$ref: '#/components/schemas/CloudUploadDuplicate'}}
     CloudTransferRequest:
       type: object
       required: [account_id, url]
@@ -5329,9 +5380,15 @@ components:
         album: {type: string}
         album_artist: {type: string}
         genre: {type: string}
+        composer: {type: string}
+        comment: {type: string}
         year: {type: integer}
         track_number: {type: integer}
         track_count: {type: integer}
+        disc_number: {type: integer}
+        disc_count: {type: integer}
+        compilation: {type: boolean}
+        rating: {type: integer}
         duration_ms: {type: integer}
         file_size: {type: integer}
         format: {type: string}

@@ -1,4 +1,4 @@
-package cloudupload
+package cloudprobe
 
 import (
 	"bytes"
@@ -147,7 +147,7 @@ func setTag(m *cloudlibrary.UploadMetadata, k, v string) {
 	case "COMMENT", "COMM":
 		m.Comment = v
 	case "DATE", "YEAR", "TYER", "TDRC":
-		m.Year = year(v)
+		m.Year = Year(v)
 	case "TRACKNUMBER", "TRCK":
 		m.TrackNumber, _ = strconv.Atoi(number)
 		if hasTotal {

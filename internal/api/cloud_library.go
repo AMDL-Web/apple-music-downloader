@@ -113,6 +113,12 @@ func (s *Server) cloudUpload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) cloudCheckUpload(w http.ResponseWriter, r *http.Request) {
+	if s.cloudEnabled(w) {
+		cloudJSON(w, r, 200, s.cloud.CheckUpload)
+	}
+}
+
 func (s *Server) cloudPreview(w http.ResponseWriter, r *http.Request) {
 	if s.cloudEnabled(w) {
 		cloudJSON(w, r, 200, s.cloud.PreviewTransfer)

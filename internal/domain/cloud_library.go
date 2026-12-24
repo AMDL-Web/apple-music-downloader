@@ -117,6 +117,32 @@ type CloudUploadRequest struct {
 	CleanupPathsAfterDone bool                      `json:"-"`
 }
 
+// CloudUploadCheckRequest checks whether local files (by SHA-256 hex digest)
+// or a local library record already exist in an account's cloud upload ledger.
+type CloudUploadCheckRequest struct {
+	AccountID  string                    `json:"account_id"`
+	FileSHA256 []string                  `json:"file_sha256,omitempty"`
+	Library    *CloudLibraryUploadSource `json:"library,omitempty"`
+}
+
+// CloudUploadDuplicate identifies one file or song already present in the cloud ledger.
+type CloudUploadDuplicate struct {
+	Key         string `json:"key"`
+	CloudID     uint32 `json:"cloud_id"`
+	UniversalID string `json:"universal_id,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Artist      string `json:"artist,omitempty"`
+	Album       string `json:"album,omitempty"`
+}
+
+// CloudUploadCheckResponse reports how many items were inspected and which ones
+// already exist in the target account's cloud upload ledger.
+type CloudUploadCheckResponse struct {
+	AccountID  string                 `json:"account_id"`
+	Total      int                    `json:"total"`
+	Duplicates []CloudUploadDuplicate `json:"duplicates"`
+}
+
 // CloudTransferRequest previews or starts an A->B cross-region transfer job.
 type CloudTransferRequest struct {
 	AccountID          string               `json:"account_id"`
@@ -277,9 +303,15 @@ type CloudTrack struct {
 	Album        string `json:"album,omitempty"`
 	AlbumArtist  string `json:"album_artist,omitempty"`
 	Genre        string `json:"genre,omitempty"`
+	Composer     string `json:"composer,omitempty"`
+	Comment      string `json:"comment,omitempty"`
 	Year         uint16 `json:"year,omitempty"`
 	TrackNumber  uint16 `json:"track_number,omitempty"`
 	TrackCount   uint16 `json:"track_count,omitempty"`
+	DiscNumber   uint16 `json:"disc_number,omitempty"`
+	DiscCount    uint16 `json:"disc_count,omitempty"`
+	Compilation  bool   `json:"compilation,omitempty"`
+	Rating       uint8  `json:"rating,omitempty"`
 	DurationMS   uint32 `json:"duration_ms,omitempty"`
 	FileSize     uint32 `json:"file_size,omitempty"`
 	Format       string `json:"format,omitempty"`

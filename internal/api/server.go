@@ -303,6 +303,7 @@ func (s *Server) routes() []route {
 		{http.MethodPatch, "/api/v1/cloud-library/tracks", h(s.cloudTracks)},
 		{http.MethodDelete, "/api/v1/cloud-library/tracks", h(s.cloudTracks)},
 		{http.MethodPost, "/api/v1/cloud-library/uploads", h(s.cloudUpload)},
+		{http.MethodPost, "/api/v1/cloud-library/uploads/check", h(s.cloudCheckUpload)},
 		{http.MethodPost, "/api/v1/cloud-library/uploads/file", h(s.cloudFile)},
 		{http.MethodPost, "/api/v1/cloud-library/transfers/preview", h(s.cloudPreview)},
 		{http.MethodPost, "/api/v1/cloud-library/transfers", h(s.cloudTransfer)},

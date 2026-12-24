@@ -43,6 +43,13 @@ func (c *Client) CreateCloudLibraryUpload(ctx context.Context, req domain.CloudU
 	return out, err
 }
 
+// CheckCloudLibraryUpload calls POST /api/v1/cloud-library/uploads/check.
+func (c *Client) CheckCloudLibraryUpload(ctx context.Context, req domain.CloudUploadCheckRequest) (domain.CloudUploadCheckResponse, error) {
+	var out domain.CloudUploadCheckResponse
+	err := c.do(ctx, http.MethodPost, "/api/v1/cloud-library/uploads/check", nil, req, &out, 200)
+	return out, err
+}
+
 // PreviewCloudLibraryTransfer calls POST /api/v1/cloud-library/transfers/preview.
 func (c *Client) PreviewCloudLibraryTransfer(ctx context.Context, req domain.CloudTransferRequest) (domain.CloudTransferPreview, error) {
 	var out domain.CloudTransferPreview

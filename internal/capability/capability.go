@@ -386,7 +386,8 @@ var All = []Capability{
 
 // NotExposed lists the operations no capability calls, with the reason.
 var NotExposed = map[string]string{
-	"uploadCloudLibraryFile": "Streaming multipart binary input is available through the HTTP client.",
+	"uploadCloudLibraryFile":  "Streaming multipart binary input is available through the HTTP client.",
+	"checkCloudLibraryUpload": "interactive Desktop/Web preflight duplicate lookup for local upload confirmation dialogs",
 	"getMediaCDNOptimize":    "interactive Settings UI polling endpoint for the inline media CDN edge optimizer",
 	"startMediaCDNOptimize":  "interactive Settings UI action for discovering and benchmarking media CDN edges",
 	"cancelMediaCDNOptimize": "interactive Settings UI cancel helper paired with startMediaCDNOptimize",

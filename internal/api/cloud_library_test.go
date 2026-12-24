@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -166,13 +168,17 @@ func postCloudFile(t *testing.T, s *Server, artwork io.Reader, fields ...[2]stri
 type cloudUploadRecorder struct {
 	cloudupload.CloudClient
 	uploaded chan cloudlibrary.UploadRequest
+	tracks   []cloudlibrary.TrackItem
 }
 
 func (c *cloudUploadRecorder) CloudLibrary(string, string) (cloudupload.CloudClient, error) {
 	return c, nil
 }
+func (c *cloudUploadRecorder) ListTracks(context.Context) ([]cloudlibrary.TrackItem, uint32, error) {
+	return c.tracks, 1, nil
+}
 func (c *cloudUploadRecorder) ListTracksDelta(context.Context, uint32) (cloudlibrary.TrackDelta, error) {
-	return cloudlibrary.TrackDelta{}, nil
+	return cloudlibrary.TrackDelta{Tracks: c.tracks, Revision: 1}, nil
 }
 func (c *cloudUploadRecorder) Upload(_ context.Context, r cloudlibrary.UploadRequest) (*cloudlibrary.UploadResult, error) {
 	c.uploaded <- r
@@ -269,5 +275,85 @@ func TestCloudFileRejectsMalformedAndOversizedParts(t *testing.T) {
 				t.Fatalf("leaked: %v, %v", files, err)
 			}
 		})
+	}
+}
+
+func TestCloudCheckUploadAndFullTrackReadback(t *testing.T) {
+	t.Parallel()
+	store := dbtest.Open(t)
+	mp3 := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x10TIT2\x00\x00\x00\x06\x00\x00\x03Sweet"), make([]byte, 834)...)
+	copy(mp3[26:], "\xff\xfb\x90\x00")
+	copy(mp3[26+417:], "\xff\xfb\x90\x00")
+	sum := sha256.Sum256(mp3)
+	digest := hex.EncodeToString(sum[:])
+
+	track := cloudlibrary.TrackItem{
+		CloudID: 77, UniversalID: "i.77", Title: "Sweet Escape", Artist: "sumimi",
+		Album: "Here, the world!", AlbumArtist: "sumimi", Genre: "Anime",
+		Composer: "Deguchi Ryo", Comment: "note", Year: 2025,
+		TrackNumber: 1, TrackCount: 2, DiscNumber: 1, DiscCount: 2,
+		Compilation: true, Rating: 80, MatchStatus: 3, Available: 1,
+	}
+	provider := &cloudUploadRecorder{
+		uploaded: make(chan cloudlibrary.UploadRequest, 1),
+		tracks:   []cloudlibrary.TrackItem{track},
+	}
+	cfg := config.Default()
+	cfg.Download.TempDir = t.TempDir()
+	svc := cloudupload.New(cloudupload.Deps{Store: store, Accounts: uploadTestAccounts{}, CloudClients: provider})
+	defer svc.Close()
+	s := &Server{cfg: config.NewStore(cfg), cloud: svc}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/cloud-library/tracks", s.cloudTracks)
+	mux.HandleFunc("POST /api/v1/cloud-library/uploads/check", s.cloudCheckUpload)
+	mux.HandleFunc("POST /api/v1/cloud-library/uploads/file", s.cloudFile)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	// 1. Before upload: check returns 0 duplicates.
+	res, err := c.CheckCloudLibraryUpload(ctx, domain.CloudUploadCheckRequest{AccountID: "acct", FileSHA256: []string{digest}})
+	if err != nil || res.Total != 1 || len(res.Duplicates) != 0 {
+		t.Fatalf("pre-upload check = %+v, err=%v", res, err)
+	}
+	if _, err := c.CheckCloudLibraryUpload(ctx, domain.CloudUploadCheckRequest{AccountID: "acct", FileSHA256: []string{"not-hex"}}); err == nil {
+		t.Fatal("accepted malformed sha256")
+	}
+
+	// 2. Upload completes and records ledger entry.
+	j, err := c.UploadCloudLibraryFile(ctx, "acct", "sweet.mp3", bytes.NewReader(mp3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Start(ctx)
+	done := testwait.Until(t, 5*time.Second, "upload ledger", func() cloudupload.JobDetail {
+		d, err := svc.GetJob(ctx, j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}, func(d cloudupload.JobDetail) bool { return d.Status == cloudupload.JobCompleted })
+	if done.UploadedItems != 1 {
+		t.Fatalf("done = %+v", done)
+	}
+
+	// 3. After upload: check detects duplicate (case-insensitive hex).
+	res, err = c.CheckCloudLibraryUpload(ctx, domain.CloudUploadCheckRequest{AccountID: "acct", FileSHA256: []string{strings.ToUpper(digest)}})
+	if err != nil || res.Total != 1 || len(res.Duplicates) != 1 || res.Duplicates[0].Key != digest || res.Duplicates[0].CloudID == 0 {
+		t.Fatalf("post-upload check = %+v, err=%v", res, err)
+	}
+
+	// 4. Tracks endpoint exposes all 14 editable metadata fields.
+	list, err := c.ListCloudLibraryTracks(ctx, "acct", true)
+	if err != nil || len(list.Tracks) != 1 {
+		t.Fatalf("tracks = %+v, err=%v", list, err)
+	}
+	got := list.Tracks[0]
+	if got.Composer != "Deguchi Ryo" || got.Comment != "note" || got.DiscNumber != 1 || got.DiscCount != 2 || !got.Compilation || got.Rating != 80 {
+		t.Fatalf("missing readback metadata fields: %+v", got)
 	}
 }
