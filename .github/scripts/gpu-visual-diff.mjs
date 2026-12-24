@@ -992,9 +992,11 @@ export function evaluateDiffCoverageGate(changedLines, { minDiffCoverage = null,
   };
 }
 
-export function matchSceneIgnore(rec, ignoreSet, matchedIgnores) {
+export function matchSceneIgnore(rec, ignoreSet, matchedIgnores, { strictDesktop = false } = {}) {
   if (ignoreSet.size === 0) return false;
-  const keys = [rec.id, rec.baseId, rec.group, rec.kind, ...(rec.tags || [])].filter(Boolean);
+  const keys = strictDesktop
+    ? [rec.id, rec.baseId, ...(rec.tags || [])].filter(Boolean)
+    : [rec.id, rec.baseId, rec.group, rec.kind, ...(rec.tags || [])].filter(Boolean);
   // Also allow canonical ID stripped of -dark / -light suffix for older manifests.
   const stripped = rec.id.replace(/-(?:dark|light)$/, '');
   if (stripped !== rec.id) keys.push(stripped);
@@ -1006,6 +1008,16 @@ export function matchSceneIgnore(rec, ignoreSet, matchedIgnores) {
     }
   }
   return hit;
+}
+
+export function evaluateStrictDesktopIgnoreBypass(scenes, ignoreSet, { strictDesktop = false } = {}) {
+  if (!strictDesktop || !ignoreSet || ignoreSet.size === 0) return null;
+  const desktopScenes = (scenes || []).filter((s) => s.group === 'desktop');
+  if (desktopScenes.length <= 1) return null;
+  if (!desktopScenes.every((s) => matchSceneIgnore(s, ignoreSet, new Set(), { strictDesktop: true }))) {
+    return null;
+  }
+  return `strict-desktop --ignore pattern(s) (${[...ignoreSet].join(', ')}) match all ${desktopScenes.length} desktop scenes; list only the specific scenes or feature tags intentionally changed`;
 }
 
 // resolveCompilePair decides whether a parallel Head+Base compile can proceed.
@@ -1147,7 +1159,7 @@ export async function runGpuVisualDiff(opts) {
 
     for (const hRec of headRun.manifest.scenes) {
       const issues = [...(hRec.issues || [])];
-      const ignored = matchSceneIgnore(hRec, ignoreSet, matchedIgnores);
+      const ignored = matchSceneIgnore(hRec, ignoreSet, matchedIgnores, { strictDesktop: opts.strictDesktop });
 
       let selfParity = null;
       if (hRec.parityPeer && headById.has(hRec.parityPeer)) {
@@ -1278,6 +1290,9 @@ export async function runGpuVisualDiff(opts) {
       fail: sceneResults.filter((s) => s.status === 'FAIL').length,
     };
     const unusedIgnores = [...ignoreSet].filter((k) => !matchedIgnores.has(k));
+    const ignoreBypassError = evaluateStrictDesktopIgnoreBypass(headRun.manifest.scenes, ignoreSet, {
+      strictDesktop: opts.strictDesktop,
+    });
     const summary = {
       mode: baseFallback ? 'self-only-fallback' : (opts.selfOnly ? 'self-only' : 'base-vs-head'),
       baseLabel,
@@ -1302,13 +1317,14 @@ export async function runGpuVisualDiff(opts) {
       },
       coverage,
       diffCovGate,
+      ignoreBypassError,
       outDir: outRoot,
       counts,
       scenes: sceneResults,
     };
 
-    const shouldFail = anyFail || diffCovFailed || (opts.strict && anyChanged) || (opts.strictDesktop && anyDesktopChanged);
-    const keepArtifacts = keepOut || anyFail || diffCovFailed || anyChanged || counts.new > 0;
+    const shouldFail = anyFail || diffCovFailed || Boolean(ignoreBypassError) || (opts.strict && anyChanged) || (opts.strictDesktop && anyDesktopChanged);
+    const keepArtifacts = keepOut || anyFail || diffCovFailed || Boolean(ignoreBypassError) || anyChanged || counts.new > 0;
     if (keepArtifacts) {
       writeFileSync(path.join(outRoot, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', 'utf8');
       writeFileSync(path.join(outRoot, 'report.html'), buildHTMLReport(summary), 'utf8');
@@ -1356,6 +1372,9 @@ function printHumanSummary(summary) {
   }
   if (summary.diffCovGate?.failed) {
     console.log(`  FAIL [diff-coverage] ${summary.diffCovGate.reason}`);
+  }
+  if (summary.ignoreBypassError) {
+    console.log(`  FAIL [strict-desktop] ${summary.ignoreBypassError}`);
   }
   console.log('');
   for (const sc of summary.scenes) {

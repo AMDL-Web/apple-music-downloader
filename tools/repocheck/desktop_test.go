@@ -1097,17 +1097,15 @@ func findTransitionRemounts(fset *token.FileSet, f *ast.File) []int {
 				if found {
 					return false
 				}
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if isDesktopTransitionCall(call) {
-					found = true
-					return false
-				}
-				if id, ok := call.Fun.(*ast.Ident); ok {
-					if fl, exists := closures[id.Name]; exists && !seen[id.Name] {
-						seen[id.Name] = true
+				switch v := n.(type) {
+				case *ast.CallExpr:
+					if isDesktopTransitionCall(v) {
+						found = true
+						return false
+					}
+				case *ast.Ident:
+					if fl, exists := closures[v.Name]; exists && !seen[v.Name] {
+						seen[v.Name] = true
 						if subtreeHasTransition(fl.Body, seen) {
 							found = true
 							return false
@@ -1126,20 +1124,19 @@ func findTransitionRemounts(fset *token.FileSet, f *ast.File) []int {
 				if found {
 					return false
 				}
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if _, ok := isUIDynamicCall(call); ok && len(call.Args) >= 2 {
-					cb := call.Args[len(call.Args)-1]
-					if subtreeHasTransition(cb, map[string]bool{}) {
-						found = true
-						return false
+				switch v := n.(type) {
+				case *ast.CallExpr:
+					if _, ok := isUIDynamicCall(v); ok && len(v.Args) >= 2 {
+						for _, arg := range v.Args[1:] {
+							if subtreeHasTransition(arg, map[string]bool{}) {
+								found = true
+								return false
+							}
+						}
 					}
-				}
-				if id, ok := call.Fun.(*ast.Ident); ok {
-					if fl, exists := closures[id.Name]; exists && !seen[id.Name] {
-						seen[id.Name] = true
+				case *ast.Ident:
+					if fl, exists := closures[v.Name]; exists && !seen[v.Name] {
+						seen[v.Name] = true
 						if bodyHasNestedTransitionedDynamic(fl.Body, seen) {
 							found = true
 							return false
@@ -1160,12 +1157,14 @@ func findTransitionRemounts(fset *token.FileSet, f *ast.File) []int {
 			if !ok || kind != "DynamicOn" || len(call.Args) < 2 {
 				return true
 			}
-			cb := call.Args[len(call.Args)-1]
-			if bodyHasNestedTransitionedDynamic(cb, map[string]bool{}) {
-				line := fset.Position(call.Pos()).Line
-				if !seenLines[line] {
-					seenLines[line] = true
-					hits = append(hits, line)
+			for _, arg := range call.Args[1:] {
+				if bodyHasNestedTransitionedDynamic(arg, map[string]bool{}) {
+					line := fset.Position(call.Pos()).Line
+					if !seenLines[line] {
+						seenLines[line] = true
+						hits = append(hits, line)
+					}
+					break
 				}
 			}
 			return true
@@ -1257,10 +1256,34 @@ func badClosureRemount(a *App) {
 	})
 }
 
-func badDirectNested(a *App) {
+func badDirectClosureArg(a *App) {
+	renderVal := func(bool) {
+		ui.DynamicOn(valKey, func(k string) {
+			row := ui.Row().Key(k)
+			a.restFadeTransition(row)
+		})
+	}
+	ui.DynamicOn(toggle, renderVal)
+}
+
+func badChildrenClosureRef(a *App) {
+	renderVal := func() {
+		ui.DynamicOn(valKey, func(k string) {
+			row := ui.Row().Key(k)
+			a.restFadeTransition(row)
+		})
+	}
+	ui.DynamicOn(toggle, func(bool) {
+		ui.ButtonBase().Children(renderVal)
+	})
+}
+
+func badShowFirstBranch(a *App) {
 	ui.DynamicOn(saving, func(bool) {
 		ui.Show(hasErr, func() {
 			ui.Text("err").Style(a.revealMotion())
+		}, func() {
+			ui.Text("ok")
 		})
 	})
 }
@@ -1283,7 +1306,13 @@ func goodStableSiblingOverlay(a *App) {
 		t.Fatalf("parse sample: %v", err)
 	}
 	hits := findTransitionRemounts(fset, f)
-	if len(hits) != 2 || hits[0] != 10 || hits[1] != 20 {
-		t.Fatalf("findTransitionRemounts = %v, want [10 20]", hits)
+	want := []int{10, 26, 36, 42}
+	if len(hits) != len(want) {
+		t.Fatalf("findTransitionRemounts = %v, want %v", hits, want)
+	}
+	for i := range want {
+		if hits[i] != want[i] {
+			t.Fatalf("findTransitionRemounts = %v, want %v", hits, want)
+		}
 	}
 }

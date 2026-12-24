@@ -162,7 +162,8 @@ func parsePixelROI(raw string) (image.Rectangle, error) {
 }
 
 // checkStatLockstep verifies that sibling hero figures resolving together on
-// SearchReady do not snap on frame 1 or desynchronize across columns (PR #499).
+// SearchReady do not snap on frame 1, flash mid-transition, skip intermediate
+// fade frames, or desynchronize across columns (PR #499).
 func checkStatLockstep(seqs [][][]byte, trigger int) error {
 	if len(seqs) < 2 {
 		return fmt.Errorf("need at least 2 stat columns, got %d", len(seqs))
@@ -172,6 +173,7 @@ func checkStatLockstep(seqs [][][]byte, trigger int) error {
 		return fmt.Errorf("insufficient frames (%d) for trigger %d", nFrames, trigger)
 	}
 	bases := make([]float64, len(seqs))
+	intermediate := make([]int, len(seqs))
 	for i, seq := range seqs {
 		if len(seq) != nFrames {
 			return fmt.Errorf("column %d frame count %d != %d", i, len(seq), nFrames)
@@ -189,36 +191,36 @@ func checkStatLockstep(seqs [][][]byte, trigger int) error {
 		}
 		bases[i] = base
 	}
-	checkAt := func(frame int, minRem, maxSpread float64) error {
+	for frame := trigger; frame < nFrames; frame++ {
 		ratios := make([]float64, len(seqs))
 		lo, hi := 2.0, -1.0
 		for i, seq := range seqs {
 			rem := motionDiff(seq[frame], seq[nFrames-1]) / bases[i]
 			ratios[i] = rem
-			if rem < minRem {
-				return fmt.Errorf("F%d column %d snapped early: remaining=%.2f < %.2f (all=%v)", frame, i, rem, minRem, ratios)
+			if rem > 0.12 && rem < 0.88 && frame < nFrames-2 {
+				intermediate[i]++
+			}
+			if frame == trigger && rem < 0.70 {
+				return fmt.Errorf("F%d column %d snapped early: remaining=%.2f < 0.70 (all=%v)", frame, i, rem, ratios)
+			}
+			if frame > trigger && frame <= trigger+2 && rem < 0.50 {
+				return fmt.Errorf("F%d column %d snapped inside enter-delay trough: remaining=%.2f < 0.50 (all=%v)", frame, i, rem, ratios)
 			}
 			lo = min(lo, rem)
 			hi = max(hi, rem)
 		}
+		maxSpread := 0.30
+		if frame <= trigger+3 {
+			maxSpread = 0.25
+		}
 		if hi-lo > maxSpread {
 			return fmt.Errorf("F%d columns desynced: remaining=%v spread=%.2f > %.2f", frame, ratios, hi-lo, maxSpread)
 		}
-		return nil
 	}
-	// F[trigger] (+0..16ms): restFadeTransition is still fading out "—" and has
-	// not started the 55ms-delayed enter fade; no column may snap to settled.
-	if err := checkAt(trigger, 0.70, 0.25); err != nil {
-		return err
-	}
-	// F[trigger+2] (~+33ms): still inside 55ms enter delay trough; all columns
-	// must remain in lockstep.
-	if err := checkAt(trigger+2, 0.55, 0.25); err != nil {
-		return err
-	}
-	// F[trigger+6] (~+100ms): mid fade-in across all four columns.
-	if err := checkAt(trigger+6, 0.05, 0.30); err != nil {
-		return err
+	for i, count := range intermediate {
+		if count < 2 {
+			return fmt.Errorf("column %d skipped fade transition: only %d intermediate frames (want >= 2)", i, count)
+		}
 	}
 	return nil
 }
@@ -319,7 +321,7 @@ func TestMotionRejectsSingleBadFrame(t *testing.T) {
 
 func TestStatLockstepRejectsSingleSnappingColumn(t *testing.T) {
 	t.Parallel()
-	// 12 frames, trigger=2: normal columns stay near src(20) at F2/F4, fade at F8, settle at dst(100).
+	// 12 frames, trigger=2: normal columns stay near src(20) at F2/F4, fade at F5..F9, settle at dst(100).
 	normal := func() [][]byte {
 		return [][]byte{
 			{20}, {20}, // F0, F1 pre-trigger
@@ -329,12 +331,28 @@ func TestStatLockstepRejectsSingleSnappingColumn(t *testing.T) {
 	if err := checkStatLockstep([][][]byte{normal(), normal(), normal(), normal()}, 2); err != nil {
 		t.Fatalf("expected synchronized columns to pass, got: %v", err)
 	}
-	// Inject PR #499 regression: column 0 snaps immediately to dst(100) on F2.
+	// 1. Inject PR #499 regression: column 0 snaps immediately to dst(100) on F2.
 	snapped := normal()
 	for f := 2; f < len(snapped); f++ {
 		snapped[f] = []byte{100}
 	}
 	if err := checkStatLockstep([][][]byte{snapped, normal(), normal(), normal()}, 2); err == nil {
 		t.Error("checkStatLockstep missed column 0 snapping to settled on trigger frame")
+	}
+	// 2. Single-frame flash on trigger+1 that reverts on trigger+2 must also fail.
+	flash := normal()
+	flash[3] = []byte{100}
+	if err := checkStatLockstep([][][]byte{flash, normal(), normal(), normal()}, 2); err == nil {
+		t.Error("checkStatLockstep missed single-frame flash at trigger+1")
+	}
+	// 3. Delayed simultaneous snap across all 4 columns (zero intermediate fade) must fail.
+	delayedSnap := func() [][]byte {
+		return [][]byte{
+			{20}, {20},
+			{20}, {20}, {20}, {20}, {20}, {20}, {20}, {20}, {100}, {100},
+		}
+	}
+	if err := checkStatLockstep([][][]byte{delayedSnap(), delayedSnap(), delayedSnap(), delayedSnap()}, 2); err == nil {
+		t.Error("checkStatLockstep missed delayed simultaneous snap with zero intermediate fade")
 	}
 }

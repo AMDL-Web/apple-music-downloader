@@ -221,3 +221,39 @@ func diffByte(x, y byte) byte {
 	}
 	return y - x
 }
+
+func TestRunPreviewMixedLibraryAndSearchWarmup(t *testing.T) {
+	outDir := t.TempDir()
+	err := Run(Options{
+		Demo:            true,
+		Theme:           "dark",
+		Lang:            "en",
+		Size:            "1280x800",
+		Scale:           0.5,
+		ScaleSet:        true,
+		Preview:         outDir,
+		PreviewScenes:   "library-album-ready,release-date-toggle",
+		PreviewFPS:      60,
+		PreviewFrames:   6,
+		PreviewTrigger:  2,
+		PreviewFormat:   "png",
+		PreviewRenderer: "cpu",
+		fastShaders:     true,
+	})
+	if err != nil {
+		t.Fatalf("mixed library + search preview warmup failed: %v", err)
+	}
+	for _, id := range []string{"library-album-ready", "release-date-toggle"} {
+		raw, err := os.ReadFile(filepath.Join(outDir, id, "meta.json"))
+		if err != nil {
+			t.Fatalf("read %s meta.json: %v", id, err)
+		}
+		var meta previewSceneMeta
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			t.Fatalf("parse %s meta.json: %v", id, err)
+		}
+		if id == "library-album-ready" && len(meta.StatROIs) != 4 {
+			t.Errorf("library-album-ready stat_rois = %v, want 4 ROIs", meta.StatROIs)
+		}
+	}
+}

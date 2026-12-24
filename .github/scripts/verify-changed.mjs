@@ -663,7 +663,17 @@ async function runPlan(plan) {
 export const DEFAULT_GPU_DIFF_MIN_COVERAGE = 20;
 export const DEFAULT_GPU_DIFF_MIN_STMTS = 20;
 
-const FORBIDDEN_GPU_DIFF_ALLOW_PATTERNS = new Set(['desktop', 'all', '*']);
+const FORBIDDEN_GPU_DIFF_ALLOW_PATTERNS = new Set([
+  'desktop',
+  'mobile',
+  'all',
+  '*',
+  'screen',
+  'action',
+  'settings-auto',
+  'roundtrip',
+  'core',
+]);
 
 export function parseGpuDiffAllowList(raw) {
   const items = String(raw || '')

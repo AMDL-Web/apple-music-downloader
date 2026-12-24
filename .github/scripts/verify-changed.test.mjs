@@ -303,7 +303,7 @@ test('buildGpuVisualDiffArgs enforces strict desktop drift and diff coverage on 
 test('parseGpuDiffAllowList accepts scoped scene IDs/tags and rejects blanket desktop wildcards', () => {
   assert.deepEqual(parseGpuDiffAllowList(''), []);
   assert.deepEqual(parseGpuDiffAllowList(' album-detail-1280 , settings-cdn-1048 '), ['album-detail-1280', 'settings-cdn-1048']);
-  for (const bad of ['desktop', 'DESKTOP', 'all', '*', 'album-detail-1280,desktop']) {
+  for (const bad of ['desktop', 'DESKTOP', 'all', '*', 'screen', 'action', 'settings-auto', 'roundtrip', 'core', 'album-detail-1280,screen']) {
     assert.throws(() => parseGpuDiffAllowList(bad), /blanket pattern/);
   }
 });

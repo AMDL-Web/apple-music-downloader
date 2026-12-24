@@ -465,9 +465,9 @@ var previewSceneRegistry = []previewScene{
 		NeedsSearch:  true,
 		NeedsAlbum:   true,
 		Init: func(a *App) error {
-			hit, ok := firstSearchAlbumHit(a)
+			hit, ok := firstCatalogSearchAlbumHit(a)
 			if !ok {
-				return errors.New("release-date-toggle requires at least one album search result")
+				return errors.New("release-date-toggle requires at least one catalog album search result")
 			}
 			a.view.OpenAlbum(hit)
 			return nil
@@ -983,6 +983,22 @@ func firstSearchAlbumHit(a *App) (client.SearchHit, bool) {
 	return client.SearchHit{}, false
 }
 
+// firstCatalogSearchAlbumHit returns the first album search hit that is not
+// backed by an active download job so catalog figures (including Released)
+// are rendered rather than live download figures.
+func firstCatalogSearchAlbumHit(a *App) (client.SearchHit, bool) {
+	for _, h := range a.store.Search.ShownHits() {
+		if h.Type != "album" {
+			continue
+		}
+		if a.store.AlbumJob(domain.ResourceAlbum, h.ID) != "" {
+			continue
+		}
+		return h, true
+	}
+	return firstSearchAlbumHit(a)
+}
+
 func firstRecentWallJob(a *App) (*store.Job, bool) {
 	finished := a.store.Finished()
 	if len(finished) < 2 {
@@ -1044,15 +1060,9 @@ func findReleaseDateButton(rec *ui.Recorder) (string, ui.Rect, bool) {
 }
 
 func firstUndownloadedAppleAlbum(a *App) (domain.AppleLibraryItem, bool) {
-	var fallback domain.AppleLibraryItem
-	hasFallback := false
 	for _, it := range a.store.Library.Apple.Items {
 		if it.CatalogID == "" {
 			continue
-		}
-		if !hasFallback {
-			fallback = it
-			hasFallback = true
 		}
 		if a.store.AlbumJob(domain.ResourceAlbum, it.CatalogID) != "" {
 			continue
@@ -1065,7 +1075,7 @@ func firstUndownloadedAppleAlbum(a *App) (domain.AppleLibraryItem, bool) {
 		}
 		return it, true
 	}
-	return fallback, hasFallback
+	return domain.AppleLibraryItem{}, false
 }
 
 // warmPreviewData runs a layout-only Recorder pass (zero rasterization) so
@@ -1085,17 +1095,27 @@ func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
 		detailID = a.store.Jobs[0].ID
 		a.store.OpenDetail(detailID)
 	}
-	if needsAppleLibrary {
-		a.view.Go(appui.ScreenLibrary)
-		a.view.AppleKind("albums")
-	}
-	if needsSearch {
+	searchStarted := false
+	startSearch := func() {
+		if searchStarted || !needsSearch {
+			return
+		}
 		query := strings.TrimSpace(a.opts.PreviewQuery)
 		if query == "" {
 			query = defaultPreviewQuery
 		}
 		a.view.Go(appui.ScreenHome)
 		a.store.SetOmniText(query)
+		searchStarted = true
+	}
+	// When both Apple Library and Search are requested (e.g. -preview-scenes all),
+	// keep ScreenLibrary mounted first so the library page loads and prefetches
+	// its album before transitioning to Home for search warmup.
+	if needsAppleLibrary {
+		a.view.Go(appui.ScreenLibrary)
+		a.view.AppleKind("albums")
+	} else {
+		startSearch()
 	}
 	rec := ui.NewRecorder(a.view.View, ui.RecorderOptions{
 		Width:     pxW,
@@ -1137,11 +1157,18 @@ func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
 						a.preview.libAlbum = a.store.Search.Album.Album
 						a.preview.hasLib = true
 						a.store.CloseAlbum()
+						if needsSearch {
+							startSearch()
+						}
 						ran++
 					}
 				}
 			}
-			if needsAlbumsPage && !albumsPageRequested {
+			if needsSearch && !searchStarted && (!needsAppleLibrary || a.preview.hasLib) {
+				startSearch()
+				ran++
+			}
+			if needsAlbumsPage && !albumsPageRequested && searchStarted {
 				if hg := store.HitGroup(a.store.Search.Result, "albums"); hg != nil && len(hg.Items) > 0 {
 					a.store.FocusGroup("albums")
 					if hg.NextOffset > 0 {
@@ -1152,8 +1179,8 @@ func (a *App) warmPreviewData(scenes []previewScene, pxW, pxH int) error {
 					ran++
 				}
 			}
-			if needsAlbum && !albumOpened && (!needsAppleLibrary || a.preview.hasLib) {
-				if hit, ok := firstSearchAlbumHit(a); ok {
+			if needsAlbum && !albumOpened && searchStarted && (!needsAppleLibrary || a.preview.hasLib) {
+				if hit, ok := firstCatalogSearchAlbumHit(a); ok {
 					a.view.OpenAlbum(hit)
 					albumOpened = true
 					ran++
