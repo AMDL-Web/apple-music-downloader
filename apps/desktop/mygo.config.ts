@@ -59,6 +59,7 @@ export function buildConfig(
   const macosSigningIdentity = env.MACOS_SIGNING_IDENTITY?.trim() || "";
   const macosNotaryProfile = env.MACOS_NOTARY_PROFILE?.trim() || "";
   const macosNotaryKeychain = env.NOTARY_KEYCHAIN?.trim() || "";
+  const macosShareExtension = env.MACOS_SHARE_EXTENSION?.trim() || "";
   const macosConfig = {
     icon: "AppIcon.icon",
     dmgBackground: "dmg-background.png",
@@ -79,6 +80,9 @@ export function buildConfig(
       ? { provisioningProfile: macosProvisioningProfile }
       : {}),
     ...(macosSigningIdentity ? { signingIdentity: macosSigningIdentity } : {}),
+    ...(macosShareExtension
+      ? { extensions: [{ path: macosShareExtension }] }
+      : {}),
     ...(macosNotaryProfile
       ? {
           notarize: {

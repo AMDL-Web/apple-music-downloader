@@ -262,6 +262,11 @@
       }
     }
   },
+  "notifyShareStartedTitle": "Download started",
+  "notifyShareAlreadyDownloadedTitle": "Already downloaded",
+  "notifyShareAlreadyQueuedTitle": "Already in queue",
+  "notifyShareFailedTitle": "Could not start download",
+  "notifyShareNoLinkBody": "No Apple Music link found.",
   "panelToday": "Today",
   "panelTracksUnit": "tracks",
   "panelDownloadsFinished": "{count, plural, one {# download finished} other {# downloads finished}}",

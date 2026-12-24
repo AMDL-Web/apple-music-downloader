@@ -78,14 +78,21 @@ test('buildConfig omits updates block when no updater key is configured and rest
   assert.equal('provisioningProfile' in cfg.macos, false);
 });
 
-test('buildConfig wires optional MACOS_ENTITLEMENTS and MACOS_PROVISIONING_PROFILE', () => {
+test('buildConfig wires optional MACOS_ENTITLEMENTS, MACOS_PROVISIONING_PROFILE, and MACOS_SHARE_EXTENSION', () => {
   const cfg = buildConfig({
     DESKTOP_VERSION: '2.8.0',
     MACOS_ENTITLEMENTS: 'macos/entitlements.plist',
     MACOS_PROVISIONING_PROFILE: '/tmp/amdl.provisionprofile',
+    MACOS_SHARE_EXTENSION: 'build/extensions/AMDLShareExtension.appex',
   });
   assert.equal(cfg.macos.entitlements, 'macos/entitlements.plist');
   assert.equal(cfg.macos.provisioningProfile, '/tmp/amdl.provisionprofile');
+  assert.deepEqual(cfg.macos.extensions, [
+    { path: 'build/extensions/AMDLShareExtension.appex' },
+  ]);
+
+  const plain = buildConfig({ DESKTOP_VERSION: '2.8.0' });
+  assert.equal('extensions' in plain.macos, false);
 });
 
 test('macos/entitlements.plist is valid XML 1.0 without forbidden double-hyphen in comments', () => {
@@ -102,4 +109,29 @@ test('macos/entitlements.plist is valid XML 1.0 without forbidden double-hyphen 
   }
   assert.match(raw, /<key>keychain-access-groups<\/key>/);
   assert.match(raw, /<string>2VTXNMR2GL\.me\.lyjw\.amdl<\/string>/);
+});
+
+test('macos/share-extension plists declare sandboxed com.apple.share-services extension', () => {
+  const ent = fs.readFileSync(
+    new URL('./macos/share-extension/entitlements.plist', import.meta.url),
+    'utf8',
+  );
+  for (const match of ent.matchAll(/<!--([\s\S]*?)-->/g)) {
+    assert.equal(
+      match[1].includes('--'),
+      false,
+      `XML comment in share-extension entitlements must not contain "--": ${match[0]}`,
+    );
+  }
+  assert.match(ent, /<key>com\.apple\.security\.app-sandbox<\/key>/);
+  assert.doesNotMatch(ent, /get-task-allow/);
+
+  const info = fs.readFileSync(
+    new URL('./macos/share-extension/Info.plist.in', import.meta.url),
+    'utf8',
+  );
+  assert.match(info, /<string>me\.lyjw\.amdl\.share<\/string>/);
+  assert.match(info, /<string>com\.apple\.share-services<\/string>/);
+  assert.match(info, /<string>ShareViewController<\/string>/);
+  assert.match(info, /<key>NSExtensionActivationSupportsWebURLWithMaxCount<\/key>/);
 });

@@ -29,6 +29,7 @@ const (
 	// distinct ID spawns a 6-minute temporary NIM_ADD tray icon. Reusing one ID
 	// forces mygo to release and reuse the permanent tray icon in place.
 	downloadNotificationID = "amdl/download"
+	shareNotificationID    = "amdl/share"
 
 	maxPendingNotifications = 32
 	maxTrackedClickJobs     = 512
@@ -382,6 +383,35 @@ func (s *Shell) BatchFinished(summary store.BatchSummary) {
 		jobID: jobID,
 	}
 	s.enqueueNotification(req)
+}
+
+// NotifyShare posts an immediate system notification for a background
+// amdl://download handoff (for example from the macOS Share Extension).
+// Clicking the notification opens jobID when present, otherwise the queue.
+func (s *Shell) NotifyShare(title, body, jobID string) {
+	if title == "" && body == "" {
+		return
+	}
+	if s.opts.Notify != nil && !s.opts.Notify() {
+		return
+	}
+	if !s.canNotify() {
+		return
+	}
+	id := shareNotificationID
+	if s.goos == "windows" || s.goos == "js" {
+		id = downloadNotificationID
+	}
+	s.enqueueNotification(notifyRequest{
+		opts: mygo.NotificationOptions{
+			ID:    id,
+			Title: title,
+			Body:  body,
+			Group: "downloads",
+			Image: notificationIconForOS(s.goos, s.dark),
+		},
+		jobID: jobID,
+	})
 }
 
 func (s *Shell) canNotify() bool {

@@ -387,6 +387,38 @@ runs:
                 echo "::error::$dmg is missing NSMotionUsageDescription in Info.plist"
                 exit 1
               fi
+              share_ext="$app/Contents/PlugIns/AMDLShareExtension.appex"
+              if [ ! -d "$share_ext" ]; then
+                echo "::error::$dmg is missing Contents/PlugIns/AMDLShareExtension.appex"
+                exit 1
+              fi
+              share_id=$(plutil -extract CFBundleIdentifier raw -o - "$share_ext/Contents/Info.plist" 2>/dev/null || true)
+              if [ "$share_id" != "me.lyjw.amdl.share" ]; then
+                echo "::error::$dmg Share Extension CFBundleIdentifier = \"$share_id\", want me.lyjw.amdl.share"
+                exit 1
+              fi
+              share_point=$(plutil -extract NSExtension.NSExtensionPointIdentifier raw -o - "$share_ext/Contents/Info.plist" 2>/dev/null || true)
+              if [ "$share_point" != "com.apple.share-services" ]; then
+                echo "::error::$dmg Share Extension NSExtensionPointIdentifier = \"$share_point\", want com.apple.share-services"
+                exit 1
+              fi
+              share_ent=$(codesign -d --entitlements :- "$share_ext" 2>/dev/null || true)
+              if ! grep -Fq 'com.apple.security.app-sandbox' <<< "$share_ent"; then
+                echo "::error::$dmg Share Extension is missing com.apple.security.app-sandbox entitlement"
+                exit 1
+              fi
+              if grep -Fq 'com.apple.security.get-task-allow' <<< "$share_ent"; then
+                echo "::error::$dmg Share Extension unexpectedly carries get-task-allow entitlement"
+                exit 1
+              fi
+              want_macho_arch="$arch"
+              if [ "$want_macho_arch" = "amd64" ]; then
+                want_macho_arch="x86_64"
+              fi
+              if ! lipo -archs "$share_ext/Contents/MacOS/AMDLShareExtension" | grep -qw "$want_macho_arch"; then
+                echo "::error::$dmg Share Extension binary does not contain $want_macho_arch slice"
+                exit 1
+              fi
               if [ ! -f "$WORK/mnt/.background.tiff" ]; then
                 echo "::error::$dmg is missing hidden HiDPI .background.tiff"
                 exit 1

@@ -171,9 +171,9 @@ type App struct {
 	stopBrowserDeepLinks func()
 	// deepLinkMu guards cold-start deep links arriving via OnOpenURL before
 	// ready() finishes building the window and view.
-	deepLinkMu      sync.Mutex
-	readyDone       bool
-	pendingDeepLink string
+	deepLinkMu       sync.Mutex
+	readyDone        bool
+	pendingDeepLinks []string
 }
 
 // Run runs the app until it quits.

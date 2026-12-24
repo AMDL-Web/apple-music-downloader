@@ -1,8 +1,182 @@
 package app
 
 import (
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
 	"testing"
+
+	"amdl/apps/desktop/locales"
+	"amdl/internal/domain"
 )
+
+func TestParseDownloadDeepLink(t *testing.T) {
+	t.Parallel()
+
+	t.Run("single encoded Apple Music album URL", func(t *testing.T) {
+		t.Parallel()
+		const album = "https://music.apple.com/cn/album/%E5%A4%9C%E3%81%AB%E9%A7%86%E3%81%91%E3%82%8B-single/1490256978"
+		raw := "amdl://download?url=" + url.QueryEscape(album)
+		urls, matched, err := parseDownloadDeepLink(raw)
+		if err != nil || !matched {
+			t.Fatalf("parseDownloadDeepLink = (%v, %v, %v), want matched without err", urls, matched, err)
+		}
+		if !slices.Equal(urls, []string{album}) {
+			t.Fatalf("urls = %v, want [%s]", urls, album)
+		}
+	})
+
+	t.Run("multiple url and text params deduplicated in order", func(t *testing.T) {
+		t.Parallel()
+		const (
+			u1 = "https://music.apple.com/jp/album/a/1"
+			u2 = "https://music.apple.com/us/song/b/2"
+		)
+		raw := "amdl://download/?url=" + url.QueryEscape(u1) +
+			"&url=" + url.QueryEscape(u1) +
+			"&text=" + url.QueryEscape("Check out "+u2+" and isrc:usug11901472!")
+		urls, matched, err := parseDownloadDeepLink(raw)
+		if err != nil || !matched {
+			t.Fatalf("parseDownloadDeepLink = (%v, %v, %v)", urls, matched, err)
+		}
+		want := []string{u1, u2, "isrc:USUG11901472"}
+		if !slices.Equal(urls, want) {
+			t.Fatalf("urls = %v, want %v", urls, want)
+		}
+	})
+
+	t.Run("download route with no Apple Music link still matches", func(t *testing.T) {
+		t.Parallel()
+		for _, raw := range []string{
+			"amdl://download",
+			"amdl://download?url=https%3A%2F%2Fexample.com%2Fpage",
+		} {
+			urls, matched, err := parseDownloadDeepLink(raw)
+			if err != nil || !matched || len(urls) != 0 {
+				t.Errorf("parseDownloadDeepLink(%q) = (%v, %v, %v), want (nil, true, nil)", raw, urls, matched, err)
+			}
+		}
+	})
+
+	t.Run("non-download routes do not match", func(t *testing.T) {
+		t.Parallel()
+		for _, raw := range []string{
+			"",
+			"https://music.apple.com/us/album/x/1",
+			"amdl://wrapper/connect?server=https%3A%2F%2Fhm.amdl.dev&ticket=1",
+			"amdl://download/extra?url=https%3A%2F%2Fmusic.apple.com%2Fus%2Falbum%2Fx%2F1",
+		} {
+			urls, matched, err := parseDownloadDeepLink(raw)
+			if err != nil || matched || len(urls) != 0 {
+				t.Errorf("parseDownloadDeepLink(%q) = (%v, %v, %v), want (nil, false, nil)", raw, urls, matched, err)
+			}
+		}
+	})
+
+	t.Run("caps excessive link lists", func(t *testing.T) {
+		t.Parallel()
+		var q strings.Builder
+		q.WriteString("amdl://download?")
+		for i := range maxDirectDownloadLinks + 15 {
+			if i > 0 {
+				q.WriteByte('&')
+			}
+			q.WriteString("url=")
+			q.WriteString(url.QueryEscape(fmt.Sprintf("https://music.apple.com/us/album/a/%d", i+1)))
+		}
+		urls, matched, err := parseDownloadDeepLink(q.String())
+		if err != nil || !matched {
+			t.Fatalf("parseDownloadDeepLink = (%d urls, %v, %v)", len(urls), matched, err)
+		}
+		if len(urls) != maxDirectDownloadLinks {
+			t.Fatalf("len(urls) = %d, want %d", len(urls), maxDirectDownloadLinks)
+		}
+	})
+}
+
+func TestFormatShareSubmitNotification(t *testing.T) {
+	t.Parallel()
+
+	t.Run("single accepted job includes title artist and jobID", func(t *testing.T) {
+		t.Parallel()
+		title, body, jobID := formatShareSubmitNotification(domain.BatchSubmitResponse{
+			Accepted: 1,
+			Results: []domain.SubmitResult{{
+				URL:    "https://music.apple.com/cn/album/x/1490256978",
+				Status: domain.SubmitAccepted,
+				Job: &domain.Job{
+					ID:         "job-42",
+					Title:      "夜に駆ける - Single",
+					ArtistName: "YOASOBI",
+				},
+			}},
+		}, nil)
+		if title != locales.NotifyShareStartedTitle() {
+			t.Fatalf("title = %q, want %q", title, locales.NotifyShareStartedTitle())
+		}
+		if body != "夜に駆ける - Single — YOASOBI" {
+			t.Fatalf("body = %q", body)
+		}
+		if jobID != "job-42" {
+			t.Fatalf("jobID = %q, want job-42", jobID)
+		}
+	})
+
+	t.Run("single already downloaded", func(t *testing.T) {
+		t.Parallel()
+		title, _, jobID := formatShareSubmitNotification(domain.BatchSubmitResponse{
+			Accepted: 1,
+			Results: []domain.SubmitResult{{
+				URL:    "https://music.apple.com/cn/album/x/1490256978",
+				Status: domain.SubmitAlreadyDownloaded,
+			}},
+		}, nil)
+		if title != locales.NotifyShareAlreadyDownloadedTitle() || jobID != "" {
+			t.Fatalf("got (%q, %q), want (%q, \"\")", title, jobID, locales.NotifyShareAlreadyDownloadedTitle())
+		}
+	})
+
+	t.Run("duplicate active routes click to existing job", func(t *testing.T) {
+		t.Parallel()
+		title, body, jobID := formatShareSubmitNotification(domain.BatchSubmitResponse{
+			Rejected: 1,
+			Results: []domain.SubmitResult{{
+				URL:           "https://music.apple.com/cn/album/x/1490256978",
+				Status:        domain.SubmitDuplicateActive,
+				ExistingJobID: "job-running",
+				Error:         &domain.SubmitError{Code: domain.SubmitCodeDuplicateActive, Message: "already downloading"},
+			}},
+		}, nil)
+		if title != locales.NotifyShareAlreadyQueuedTitle() || body != "already downloading" || jobID != "job-running" {
+			t.Fatalf("got (%q, %q, %q)", title, body, jobID)
+		}
+	})
+
+	t.Run("rejected surfaces backend error message", func(t *testing.T) {
+		t.Parallel()
+		title, body, jobID := formatShareSubmitNotification(domain.BatchSubmitResponse{
+			Rejected: 1,
+			Results: []domain.SubmitResult{{
+				URL:    "https://music.apple.com/cn/album/x/404",
+				Status: domain.SubmitInvalid,
+				Error:  &domain.SubmitError{Code: domain.SubmitCodeCatalogNotFound, Message: "album not found"},
+			}},
+		}, nil)
+		if title != locales.NotifyShareFailedTitle() || body != "album not found" || jobID != "" {
+			t.Fatalf("got (%q, %q, %q)", title, body, jobID)
+		}
+	})
+
+	t.Run("transport error", func(t *testing.T) {
+		t.Parallel()
+		title, body, jobID := formatShareSubmitNotification(domain.BatchSubmitResponse{}, errors.New("backend offline"))
+		if title != locales.NotifyShareFailedTitle() || body != "backend offline" || jobID != "" {
+			t.Fatalf("got (%q, %q, %q)", title, body, jobID)
+		}
+	})
+}
 
 func TestParseDeepLink(t *testing.T) {
 	t.Parallel()
@@ -99,15 +273,19 @@ func TestSingleInstanceOptOutForNonInteractiveModes(t *testing.T) {
 func TestColdStartDeepLinkBufferedUntilReady(t *testing.T) {
 	t.Parallel()
 	a := &App{log: newClientLogging("").Logger}
-	const raw = "amdl://wrapper/connect?server=https%3A%2F%2Fhm.amdl.dev&ticket=ctk_cold"
-	a.handleOpenURL(raw)
-	if a.pendingDeepLink != raw {
-		t.Fatalf("pendingDeepLink = %q, want %q", a.pendingDeepLink, raw)
+	const (
+		raw1 = "amdl://download?url=https%3A%2F%2Fmusic.apple.com%2Fcn%2Falbum%2Fx%2F1490256978"
+		raw2 = "amdl://wrapper/connect?server=https%3A%2F%2Fhm.amdl.dev&ticket=ctk_cold"
+	)
+	a.handleOpenURL(raw1)
+	a.handleOpenURL(raw2)
+	if !slices.Equal(a.pendingDeepLinks, []string{raw1, raw2}) {
+		t.Fatalf("pendingDeepLinks = %v, want [%q %q]", a.pendingDeepLinks, raw1, raw2)
 	}
-	// Draining marks readyDone and clears pendingDeepLink without panic even if view is nil.
+	// Draining marks readyDone and clears pendingDeepLinks without panic even if view/store are nil.
 	a.drainPendingDeepLink()
-	if !a.readyDone || a.pendingDeepLink != "" {
-		t.Fatalf("after drain: readyDone=%v pending=%q", a.readyDone, a.pendingDeepLink)
+	if !a.readyDone || len(a.pendingDeepLinks) != 0 {
+		t.Fatalf("after drain: readyDone=%v pending=%v", a.readyDone, a.pendingDeepLinks)
 	}
 }
 
