@@ -163,6 +163,8 @@ func (a *App) backdrop() {
 			_ = a.sig.revOmni.Get()
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
+		case ScreenRecognize:
+			_ = a.sig.revRecognize.Get()
 		case ScreenQueue:
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revNowHandoff.Get()
@@ -357,7 +359,7 @@ func (a *App) heroCoverBackdropShadows(host ui.Rect, forGrow bool) [2]widgets.Ba
 // height would cut across.
 func (a *App) screenBackdrop(k *Tokens, s Screen) widgets.Backdrop {
 	b := paletteBackdrop(k, a.screenPalette(s), s == ScreenHome)
-	if s == ScreenQueue || (s == ScreenAlbum && a.isPhone()) {
+	if s == ScreenQueue || s == ScreenRecognize || (s == ScreenAlbum && a.isPhone()) {
 		b.Height = backdropReach
 	}
 	return b
@@ -373,6 +375,11 @@ func (a *App) screenPalette(s Screen) Palette {
 		return a.pagePalette()
 	case ScreenHome:
 		return a.homePalette()
+	case ScreenRecognize:
+		r := &a.Store.Recognize
+		if r.Result != nil && r.Result.Matched && r.Result.Song != nil && r.Err == "" {
+			return hitPalette(*r.Result.Song)
+		}
 	case ScreenQueue:
 		if j := a.heroJob(); j != nil {
 			// A compact queue hero shows the still cover.

@@ -10,8 +10,6 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
-	"amdl/apps/desktop/internal/store"
-	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -63,15 +61,25 @@ func (a *App) systemAudioLabel() string {
 	return locales.RecognizeSourceSystem()
 }
 
-// recognizeScreen renders the standalone song recognition screen supporting
-// live microphone capture, system/tab audio loopback, and local clip matching.
+// Keep the listening surface mounted across meter updates. Only moving between
+// the capture surface and a different match replaces the scroll contents.
 func (a *App) recognizeScreen() {
 	a.ensureSignals()
 	s := a.Store
-	dragOver := ui.NewSignal(false)
-	editionsExpanded := ui.NewSignal(false)
-	sourceSig := ui.NewSignal(int(AudioCaptureMic))
-
+	drag := ui.NewSignal(false)
+	source := ui.NewSignal(int(AudioCaptureMic))
+	offline := ui.NewMemo(func() bool {
+		_ = a.sig.revConn.Get()
+		return s.Conn.Phase == client.Offline
+	})
+	match := ui.NewMemo(func() *client.RecognizeResult {
+		_ = a.sig.revRecognize.Get()
+		r := &s.Recognize
+		if r.Result != nil && r.Result.Matched && r.Err == "" {
+			return r.Result
+		}
+		return nil
+	})
 	// Warm M3U8 + FairPlay keys for the matched song so clicking Play starts
 	// immediately instead of waiting on Apple Music manifest/license setup.
 	ui.Watch(func() string {
@@ -93,92 +101,54 @@ func (a *App) recognizeScreen() {
 		s.PrefetchRecognizedPlayback(songID, sf, a.Settings.AudioPreferences.Stream)
 	})
 
-	ui.Show(func() bool {
-		_ = a.sig.revConn.Get()
-		return s.Conn.Phase == client.Offline
-	}, func() {
-		a.offlineBanner()
-	})
-
-	// Title row mirrors ScreenLibrary / ScreenQueue geometry.
-	ui.Row().Style(style.Dynamic(func() style.Attr {
-		if a.isPhone() {
-			return style.Of(style.Padding(12, 16, 8, 16), style.Gap(8))
-		}
-		return style.Of(style.Padding(14, 18, 10, 18), style.Gap(12))
-	}), style.Align(style.Center)).Children(func() {
-		display(locales.NavRecognize(), 22).Style(style.SingleLine(true))
-		ui.Spacer()
-		ui.Show(func() bool {
-			_ = a.sig.revRecognize.Get()
-			r := &s.Recognize
-			return !r.Busy && !r.Listening && (r.Result != nil || r.Err != "")
+	ui.Show(offline.Get, a.offlineBanner)
+	ui.Row().Style(style.Height(56), style.Align(style.Center), style.Gap(8), style.Dynamic(func() style.Attr {
+		return style.Padding(0, pick[float32](a.isPhone(), 16, heroPad))
+	})).Children(func() {
+		ui.Show(func() bool { return match.Get() != nil }, func() {
+			recognizeTool(locales.NavRecognize(), icBack, false).OnClick(func() {
+				s.ResetRecognize()
+				a.SyncStore()
+			})
 		}, func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				offline := a.Store.Conn.Phase == client.Offline
-				if a.StartAudioCapture != nil {
-					if a.systemAudioSupported() {
-						segmented("recognize-source-top", sourceSig, []string{locales.RecognizeSourceMic(), a.systemAudioLabel()}, nil)
-					}
-					ui.DynamicOn(sourceSig.Get, func(srcIdx int) {
-						ic := icMic
-						if AudioCaptureSource(srcIdx) == AudioCaptureSystem {
-							ic = icHeadset
-						}
-						buttonOff(buttonPrimary, locales.RecognizeListenAgain(), ic, offline).
-							OnClick(func() {
-								editionsExpanded.Set(false)
-								a.startLiveRecognition(AudioCaptureSource(srcIdx))
-							})
-					})
-				}
-				buttonOff(buttonGhost, locales.RecognizeChooseAnother(), icUpload, offline || a.PickRecognizeFile == nil).
-					OnClick(func() {
-						editionsExpanded.Set(false)
-						a.triggerRecognizePick()
-					})
+			display(locales.NavRecognize(), 22).Style(style.SingleLine(true))
+		})
+		ui.Spacer()
+		ui.Show(func() bool { return match.Get() != nil }, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), a.fadePresence()).Children(func() {
+				a.recognizeAgain(source, offline.Get)
 			})
 		})
+		ui.Show(func() bool {
+			_ = a.sig.revRecognize.Get()
+			return !s.Recognize.Busy && !s.Recognize.Listening && len(s.Recognize.History) != 0
+		}, func() { ui.Row().Style(a.fadePresence()).Children(a.recognizeHistory) })
 	})
 
-	scroll := a.scrollPane("recognize", scrollGutter, func(_ scrollViewport) {
-		ui.Column().Style(style.Dynamic(func() style.Attr {
-			if a.isPhone() {
-				return style.Of(style.Width(style.Fill), style.Padding(8, 16, 28, 16), style.Gap(20))
+	scroll := a.scrollPane("recognize", 0, func(sc scrollViewport) {
+		ui.Watch(match.Get, func(_, _ *client.RecognizeResult) { sc.ScrollTo(0, 0) })
+		size := sc.Size()
+		ui.DynamicOn(match.Get, func(res *client.RecognizeResult) {
+			body := ui.Column().Key(res).Style(style.Width(style.Fill))
+			if a.PageMotion {
+				body.Style(a.stageSwitchMotion(stageEnterFade, false))
 			}
-			return style.Of(style.Width(style.Fill), style.Padding(12, 18, 32, 18), style.Gap(24))
-		})).Children(func() {
-			ui.DynamicOn(func() uint64 {
-				_ = a.sig.revConn.Get()
-				_ = a.sig.revServer.Get()
-				return a.sig.revRecognize.Get()
-			}, func(_ uint64) {
-				r := &s.Recognize
-				switch {
-				case r.Listening:
-					a.recognizeListeningView(r)
-				case r.Busy:
-					a.recognizeBusyView(r)
-				case r.Result != nil && r.Result.Matched:
-					a.recognizeMatchView(r, editionsExpanded)
-				case r.Result != nil && !r.Result.Matched:
-					a.recognizeNoMatchView(r, sourceSig, editionsExpanded)
-				default:
-					a.recognizeEmptyView(r, dragOver, sourceSig, editionsExpanded)
+			body.Children(func() {
+				if res != nil {
+					a.recognizeMatchView(res)
+					return
 				}
-				if len(r.History) > 0 {
-					a.recognizeHistorySection(r, editionsExpanded)
-				}
+				a.recognizeCapture(source, offline.Get, func() float32 { return size.Get().Height })
 			})
 		})
 	})
 	scroll.Style(style.Grow(1), style.Shrink(1), style.Width(style.Fill))
 	scroll.OnDataDragOver(func(offer transfer.Offer, over bool) {
-		dragOver.Set(over && a.ReadRecognizePath != nil)
+		drag.Set(over && a.ReadRecognizePath != nil && !offline.Peek())
 	})
 	scroll.OnDataDrop(recognizeFileDrop, func(d transfer.Drop) {
-		dragOver.Set(false)
-		if a.ReadRecognizePath == nil {
+		drag.Set(false)
+		if a.ReadRecognizePath == nil || offline.Peek() {
 			return
 		}
 		files, err := d.Data.Files()
@@ -186,7 +156,6 @@ func (a *App) recognizeScreen() {
 			return
 		}
 		a.stopMicRecognition()
-		editionsExpanded.Set(false)
 		a.ReadRecognizePath(files[0], func(name string, data []byte, readErr string) {
 			if readErr != "" {
 				s.FailRecognize(0, readErr)
@@ -195,6 +164,187 @@ func (a *App) recognizeScreen() {
 			}
 			a.submitRecognizeClip(name, data)
 		})
+	})
+	ui.Show(drag.Get, func() {
+		ui.Box().Key("recognize-dropzone").PassThrough(true).Style(
+			style.Position(style.Absolute), style.Top(60), style.Left(16), style.Right(16), style.Bottom(16),
+			style.Align(style.Center), style.Justify(style.Center), style.Radius(radiusCard), style.Background(adaptiveInk.AccentSoft),
+			style.BorderWidth(2), style.BorderColor(adaptiveInk.Accent), a.fadePresence(),
+		).Children(func() {
+			card().Style(style.Padding(14, 24), style.Radius(radiusFull)).Children(func() { display(locales.RecognizeEmptyHint(), 16) })
+		})
+	})
+}
+
+// The secondary controls use the same height and surface as the source
+// selector. At narrow widths retain the accessible name on the icon alone.
+func recognizeTool(label string, icon *ui.SVG, compact bool, rooms ...string) ui.Element {
+	height := func() style.Length { return style.Px(pick[float32](phoneLayout(), 38, groupRow)) }
+	b := buttonRooms(buttonPlain, pick(compact, "", label), icon, false, rooms...).Style(
+		style.Radius(radiusFull), style.BorderWidth(0), style.Background(adaptiveInk.Wash),
+		style.Hover(style.Background(adaptiveInk.Track)),
+		style.Height(height),
+	)
+	if compact {
+		b.Style(style.Padding(0), style.Width(height)).Label(label).Tooltip(label)
+	}
+	return b
+}
+
+func (a *App) recognizeAgain(source *ui.Signal[int], offline func() bool) {
+	ui.DynamicOn(func() bool { return a.pageWidth() < 800 }, func(compact bool) {
+		if a.StartAudioCapture != nil {
+			if a.systemAudioSupported() && !compact {
+				segmented("recognize-source-top", source, []string{locales.RecognizeSourceMic(), a.systemAudioLabel()}, nil)
+			}
+			ui.DynamicOn(source.Get, func(i int) {
+				ic := pick(AudioCaptureSource(i) == AudioCaptureSystem, icHeadset, icMic)
+				recognizeTool(locales.RecognizeListenAgain(), ic, compact).
+					Disabled(offline).OnClick(func() { a.startLiveRecognition(AudioCaptureSource(i)) })
+			})
+		}
+		if a.PickRecognizeFile != nil {
+			recognizeTool(locales.RecognizeChooseAnother(), icFolder, compact).
+				Disabled(offline).OnClick(a.triggerRecognizePick)
+		}
+	})
+}
+
+func (a *App) recognizeCapture(source *ui.Signal[int], offline func() bool, height func() float32) {
+	r := &a.Store.Recognize
+	live := a.StartAudioCapture != nil
+	control := func() string {
+		_ = a.sig.revRecognize.Get()
+		switch {
+		case r.Listening:
+			return locales.RecognizeStop()
+		case !live:
+			return locales.RecognizePickFile()
+		default:
+			return locales.RecognizeListen()
+		}
+	}
+	diameter := func() float32 {
+		if a.isPhone() || height() < 460 {
+			return 136
+		}
+		return 176
+	}
+	ui.Column().Key("recognize-capture").Style(
+		style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center),
+		style.MinHeight(func() style.Length { return style.Px(height()) }),
+		style.Dynamic(func() style.Attr {
+			return style.Padding(0, 0, max(a.pageBottomInset(), min(64, max(0, (height()-430)/3))), 0)
+		}),
+	).Children(func() {
+		a.recognizeWaveButton(diameter, control, func() bool {
+			_ = a.sig.revRecognize.Get()
+			return r.Busy || (!r.Listening && (offline() || (!live && a.PickRecognizeFile == nil)))
+		}, func() {
+			switch {
+			case r.Listening:
+				a.stopMicRecognition()
+			case !live:
+				a.triggerRecognizePick()
+			default:
+				a.startLiveRecognition(AudioCaptureSource(source.Peek()))
+			}
+		})
+		// The caption and controls leave as a single layer. A meter tick may
+		// change the timer, but must never remount this layer or move the key.
+		stage := ui.Box().Style(style.Width(style.Fill), style.Height(142))
+		a.bindSwitchStage(stage, nil, true)
+		stage.Children(func() {
+			ui.DynamicOn(a.recognizeTitle, func(title string) {
+				group := ui.Column().Key(title).Style(style.Width(style.Fill), style.Align(style.Center))
+				if a.PageMotion {
+					group.Style(a.stageSwitchMotion(stageEnterFade, true))
+				}
+				group.Children(func() {
+					a.recognizeCaption(title)
+					if !r.Busy && !r.Listening && live {
+						a.recognizeSources(source, offline)
+					}
+				})
+			})
+		})
+	})
+}
+
+func (a *App) recognizeTitle() string {
+	r := &a.Store.Recognize
+	_ = a.sig.revRecognize.Get()
+	switch {
+	case r.Listening:
+		if r.ListenSource == "system" {
+			return pick(a.SystemAudioIsTabOnly, locales.RecognizeListeningTabTitle(), locales.RecognizeListeningSystemTitle())
+		}
+		return locales.RecognizeListeningTitle()
+	case r.Busy:
+		return pick(r.Stage == "decoding", locales.RecognizeDecoding(), locales.RecognizeMatching())
+	case r.Result != nil && !r.Result.Matched:
+		return locales.RecognizeNoMatchTitle()
+	case a.StartAudioCapture == nil:
+		return locales.RecognizeDropTitle()
+	default:
+		return locales.RecognizeEmptyTitle()
+	}
+}
+
+func (a *App) recognizeCaption(title string) {
+	r := &a.Store.Recognize
+	ui.Column().Style(style.Width(style.Fill), style.Padding(0, 16), style.Align(style.Center), style.Gap(8), style.Height(58)).Children(func() {
+		ui.Text(title).Style(style.FontSize(22), style.FontWeight(700), style.FixedLineHeight(30), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(style.Percent(100)))
+		hint := func() string {
+			_ = a.sig.revRecognize.Get()
+			switch {
+			case r.Listening:
+				elapsed := formatOffsetSeconds(math.Floor(r.ListenElapsed.Seconds()))
+				if r.ListenElapsed >= recognizeSilenceNoticeAfter && !r.ListenHasAudio {
+					return joinParts([]string{elapsed, locales.RecognizeSilenceHint()})
+				}
+				return locales.RecognizeListeningHint(elapsed)
+			case r.Busy:
+				if r.FileSize > 0 {
+					return joinParts([]string{r.FileName, format.Bytes(r.FileSize)})
+				}
+				return r.FileName
+			case r.Err != "":
+				return r.Err
+			case r.Result != nil && !r.Result.Matched:
+				return recognizeFacts(locales.RecognizeNoMatchHint(), r.FileName)
+			case a.StartAudioCapture == nil:
+				return locales.RecognizeDropHint()
+			default:
+				return ""
+			}
+		}
+		ui.Text(hint).TooltipTruncated().Style(style.FontSize(13), style.FontFeatures("tnum"), style.FixedLineHeight(20),
+			style.TextColor(func() style.Color {
+				_ = a.sig.revRecognize.Get()
+				switch {
+				case r.Err != "":
+					return adaptiveInk.Bad
+				case r.Listening && r.ListenElapsed >= recognizeSilenceNoticeAfter && !r.ListenHasAudio:
+					return adaptiveInk.Warn
+				}
+				return adaptiveInk.Muted
+			}), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(style.Percent(100)))
+	})
+}
+
+func (a *App) recognizeSources(source *ui.Signal[int], offline func() bool) {
+	ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+		system := a.systemAudioSupported()
+		if system {
+			segmented("recognize-source", source, []string{locales.RecognizeSourceMic(), a.systemAudioLabel()}, nil)
+		}
+		if a.PickRecognizeFile != nil {
+			ui.DynamicOn(func() bool { return a.pageWidth() < 410 && system }, func(compact bool) {
+				tip := pick(a.ReadRecognizePath != nil, locales.RecognizeEmptyHint(), locales.RecognizeDropHint())
+				recognizeTool(locales.RecognizeChooseAnother(), icFolder, compact).Label(locales.RecognizePickFile()).Tooltip(tip).Disabled(offline).OnClick(a.triggerRecognizePick)
+			})
+		}
 	})
 }
 
@@ -464,266 +614,6 @@ func (a *App) submitRecognizeClip(name string, data []byte) {
 	})
 }
 
-func (a *App) recognizeEmptyView(r *store.RecognizeState, dragOver *ui.Signal[bool], sourceSig *ui.Signal[int], editionsExpanded *ui.Signal[bool]) {
-	offline := a.Store.Conn.Phase == client.Offline
-	hasLive := a.StartAudioCapture != nil
-	hasSys := a.systemAudioSupported()
-
-	zone := card().Key("recognize-dropzone").Style(
-		style.Width(style.Fill),
-		style.Padding(34, 24),
-		style.Gap(14),
-		style.Align(style.Center),
-		style.Dynamic(func() style.Attr {
-			if dragOver.Get() {
-				return style.BorderColor(adaptiveInk.Accent)
-			}
-			return style.BorderColor(adaptiveInk.Line)
-		}),
-	)
-	zone.Children(func() {
-		ui.DynamicOn(sourceSig.Get, func(srcIdx int) {
-			src := AudioCaptureSource(srcIdx)
-			if !hasSys {
-				src = AudioCaptureMic
-			}
-			ic := icRecognize
-			if hasLive {
-				ic = icMic
-				if src == AudioCaptureSystem {
-					ic = icHeadset
-				}
-			}
-
-			// Interactive pulse medallion: clicking starts listening immediately.
-			medallion := ui.ButtonBase().Key("recognize-medallion").Style(
-				style.Width(56), style.Height(56), style.Radius(radiusFull),
-				style.Background(adaptiveInk.AccentSoft),
-				style.Align(style.Center), style.Justify(style.Center),
-				style.Cursor(style.CursorPointer),
-			).Label(locales.RecognizeListen())
-			medallion.OnClick(func() {
-				if offline {
-					return
-				}
-				editionsExpanded.Set(false)
-				if hasLive {
-					a.startLiveRecognition(src)
-				} else {
-					a.triggerRecognizePick()
-				}
-			})
-			medallion.Children(func() {
-				ui.Icon(ic).Style(style.Size(24, 24), style.TextColor(adaptiveInk.Accent))
-			})
-		})
-
-		title := locales.RecognizeDropTitle()
-		hint := locales.RecognizeDropHint()
-		if hasLive {
-			title = locales.RecognizeEmptyTitle()
-			hint = locales.RecognizeEmptyHint()
-		}
-		ui.Column().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
-			ui.Text(title).Style(
-				style.FontSize(15), style.FontWeight(650), style.SingleLine(true),
-			)
-			ui.Text(hint).Style(
-				style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true),
-			)
-		})
-
-		if hasSys {
-			segmented("recognize-source", sourceSig, []string{locales.RecognizeSourceMic(), a.systemAudioLabel()}, nil)
-		}
-
-		ui.Row().Style(style.Padding(2, 0, 0, 0), style.Gap(10), style.Align(style.Center)).Children(func() {
-			if hasLive {
-				ui.DynamicOn(sourceSig.Get, func(srcIdx int) {
-					src := AudioCaptureSource(srcIdx)
-					if !hasSys {
-						src = AudioCaptureMic
-					}
-					ic := icMic
-					if src == AudioCaptureSystem {
-						ic = icHeadset
-					}
-					buttonOff(buttonPrimary, locales.RecognizeListen(), ic, offline).
-						OnClick(func() {
-							editionsExpanded.Set(false)
-							a.startLiveRecognition(src)
-						})
-				})
-				buttonOff(buttonPlain, locales.RecognizePickFile(), icUpload, offline || a.PickRecognizeFile == nil).
-					OnClick(func() {
-						editionsExpanded.Set(false)
-						a.triggerRecognizePick()
-					})
-			} else {
-				buttonOff(buttonPrimary, locales.RecognizePickFile(), icUpload, offline || a.PickRecognizeFile == nil).
-					OnClick(func() {
-						editionsExpanded.Set(false)
-						a.triggerRecognizePick()
-					})
-			}
-		})
-
-		if r.Err != "" {
-			ui.Text(r.Err).Style(
-				style.FontSize(12.5), style.TextColor(adaptiveInk.Bad),
-				style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(style.Percent(100)),
-			)
-		}
-	})
-}
-
-func (a *App) recognizeListeningView(r *store.RecognizeState) {
-	secs := int(r.ListenElapsed / time.Second)
-	lvl := r.ListenLevel
-	weights := [5]float32{0.45, 0.78, 1.0, 0.78, 0.45}
-	phase := float64(r.ListenElapsed.Milliseconds()) / 180.0
-
-	title := locales.RecognizeListeningTitle()
-	if r.ListenSource == "system" {
-		if a.SystemAudioIsTabOnly {
-			title = locales.RecognizeListeningTabTitle()
-		} else {
-			title = locales.RecognizeListeningSystemTitle()
-		}
-	}
-	sub := locales.RecognizeListeningHint(fmt.Sprintf("%02d", secs))
-	subColor := adaptiveInk.Muted
-	if r.ListenElapsed >= recognizeSilenceNoticeAfter && !r.ListenHasAudio {
-		sub = locales.RecognizeSilenceHint()
-		subColor = adaptiveInk.Warn
-	}
-
-	card().Key("recognize-listening").Style(
-		style.Width(style.Fill),
-		style.Padding(36, 24),
-		style.Gap(14),
-		style.Align(style.Center),
-		style.BorderColor(adaptiveInk.Accent),
-	).Children(func() {
-		ui.Row().Style(
-			style.Width(56), style.Height(56), style.Radius(radiusFull),
-			style.Background(adaptiveInk.AccentSoft),
-			style.Align(style.Center), style.Justify(style.Center),
-			style.Gap(3),
-		).Children(func() {
-			for i, w := range weights {
-				idle := float32(0.18 + 0.08*math.Sin(phase+float64(i)*0.9))
-				mag := max(idle, lvl*w)
-				h := float32(8) + mag*22
-				if h > 30 {
-					h = 30
-				}
-				ui.Box().Style(
-					style.Width(3.5), style.Height(h), style.Radius(2),
-					style.Background(adaptiveInk.Accent),
-				)
-			}
-		})
-
-		ui.Column().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
-			ui.Text(title).Style(
-				style.FontSize(15), style.FontWeight(650), style.SingleLine(true),
-			)
-			ui.Text(sub).Style(
-				style.FontSize(12.5), style.TextColor(subColor), style.SingleLine(true),
-			)
-		})
-
-		ui.Box().Style(style.Padding(4, 0, 0, 0)).Children(func() {
-			button(buttonPlain, locales.RecognizeStop(), icCross).
-				OnClick(func() { a.stopMicRecognition() })
-		})
-	})
-}
-
-func (a *App) recognizeBusyView(r *store.RecognizeState) {
-	status := locales.RecognizeMatching()
-	if r.Stage == "decoding" {
-		status = locales.RecognizeDecoding()
-	}
-	meta := r.FileName
-	if r.FileSize > 0 {
-		meta = joinParts([]string{r.FileName, format.Bytes(r.FileSize)})
-	}
-	card().Key("recognize-busy").Style(
-		style.Width(style.Fill),
-		style.Padding(36, 24),
-		style.Gap(12),
-		style.Align(style.Center),
-	).Children(func() {
-		ui.Box().Style(
-			style.Width(56), style.Height(56), style.Radius(radiusFull),
-			style.Background(adaptiveInk.Wash),
-			style.Align(style.Center), style.Justify(style.Center),
-		).Children(func() {
-			ui.Icon(icRecognize).Style(style.Size(24, 24), style.TextColor(adaptiveInk.Accent))
-		})
-		ui.Text(status).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true))
-		if meta != "" {
-			ui.Text(meta).Style(
-				style.FontSize(12.5), style.TextColor(adaptiveInk.Muted),
-				style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(style.Percent(100)),
-			)
-		}
-	})
-}
-
-func (a *App) recognizeNoMatchView(r *store.RecognizeState, sourceSig *ui.Signal[int], editionsExpanded *ui.Signal[bool]) {
-	offline := a.Store.Conn.Phase == client.Offline
-	hasLive := a.StartAudioCapture != nil
-	hasSys := a.systemAudioSupported()
-	card().Key("recognize-nomatch").Style(
-		style.Width(style.Fill),
-		style.Padding(32, 24),
-		style.Gap(12),
-		style.Align(style.Center),
-	).Children(func() {
-		ui.Text(locales.RecognizeNoMatchTitle()).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true))
-		ui.Text(locales.RecognizeNoMatchHint()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
-		if r.FileName != "" {
-			ui.Text(r.FileName).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"))
-		}
-		if hasSys {
-			segmented("recognize-source-nomatch", sourceSig, []string{locales.RecognizeSourceMic(), a.systemAudioLabel()}, nil)
-		}
-		ui.Row().Style(style.Padding(4, 0, 0, 0), style.Gap(10), style.Align(style.Center)).Children(func() {
-			if hasLive {
-				ui.DynamicOn(sourceSig.Get, func(srcIdx int) {
-					src := AudioCaptureSource(srcIdx)
-					if !hasSys {
-						src = AudioCaptureMic
-					}
-					ic := icMic
-					if src == AudioCaptureSystem {
-						ic = icHeadset
-					}
-					buttonOff(buttonPrimary, locales.RecognizeListen(), ic, offline).
-						OnClick(func() {
-							editionsExpanded.Set(false)
-							a.startLiveRecognition(src)
-						})
-				})
-				buttonOff(buttonPlain, locales.RecognizePickFile(), icUpload, offline || a.PickRecognizeFile == nil).
-					OnClick(func() {
-						editionsExpanded.Set(false)
-						a.triggerRecognizePick()
-					})
-			} else {
-				buttonOff(buttonPrimary, locales.RecognizePickFile(), icUpload, offline || a.PickRecognizeFile == nil).
-					OnClick(func() {
-						editionsExpanded.Set(false)
-						a.triggerRecognizePick()
-					})
-			}
-		})
-	})
-}
-
 func (a *App) recognizeSourceDisplay(fileName, source string) string {
 	if fileName != "" {
 		return fileName
@@ -734,159 +624,6 @@ func (a *App) recognizeSourceDisplay(fileName, source string) string {
 	return locales.RecognizeMicSource()
 }
 
-func (a *App) recognizeMatchView(r *store.RecognizeState, editionsExpanded *ui.Signal[bool]) {
-	res := r.Result
-	m := res.Match
-	song := res.Song
-
-	title := m.Title
-	artist := m.Artist
-	album := m.Album
-	artURL := m.CoverURL
-	bg := adaptiveInk.Raise
-	if song != nil {
-		title = song.Name
-		artist = song.ArtistName
-		album = song.AlbumName
-		if song.ArtworkURL != "" {
-			artURL = song.ArtworkURL
-		}
-		bg = hitPalette(*song).Bg
-	}
-
-	var metaParts []string
-	if m.OffsetSec > 0 {
-		metaParts = append(metaParts, locales.RecognizeMatchedAt(formatOffsetSeconds(m.OffsetSec)))
-	}
-	if sf := strings.ToUpper(strings.TrimSpace(res.Storefront)); sf != "" {
-		metaParts = append(metaParts, sf)
-	}
-	if song != nil {
-		if hints := shortHints(song.AudioTraits, 12); hints != "" {
-			metaParts = append(metaParts, hints)
-		}
-		if song.DurationMS > 0 {
-			metaParts = append(metaParts, format.Duration(time.Duration(song.DurationMS)*time.Millisecond))
-		}
-		if badge := recognizeOwnershipText(*song); badge != "" {
-			metaParts = append(metaParts, badge)
-		}
-	}
-	metaParts = append(metaParts, a.recognizeSourceDisplay(r.FileName, r.ListenSource))
-
-	ui.Column().Key("recognize-result").Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(18), style.Align(style.Center)).Children(func() {
-			widgets.Cover{
-				ArtTemplate: artURL,
-				ArtPx:       240,
-				HoldArt:     a.holdArt,
-				ArtKey:      artKey,
-				Placeholder: bg,
-				Size:        116,
-				Radius:      radiusTile,
-				Color:       1,
-				Border:      lightCoverBorder(),
-			}.Show()
-
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6)).Children(func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text(title).Style(
-						style.FontSize(18), style.FontWeight(700),
-						style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1),
-					)
-					if song != nil && song.ContentRating == "explicit" {
-						explicitBadge()
-					}
-				})
-
-				subtitleParts := []string{}
-				if artist != "" {
-					subtitleParts = append(subtitleParts, artist)
-				}
-				if album != "" {
-					subtitleParts = append(subtitleParts, album)
-				}
-				if len(subtitleParts) > 0 {
-					ui.Text(joinParts(subtitleParts)).Style(
-						style.FontSize(13.5), style.TextColor(adaptiveInk.Muted),
-						style.SingleLine(true), style.Ellipsis("…"),
-					)
-				}
-
-				if len(metaParts) > 0 {
-					ui.Text(joinParts(metaParts)).Style(
-						style.FontSize(12), style.TextColor(adaptiveInk.Faint),
-						style.SingleLine(true), style.Ellipsis("…"),
-					)
-				}
-
-				ui.Row().Style(style.Padding(6, 0, 0, 0), style.Gap(8), style.Align(style.Center)).Children(func() {
-					if song != nil {
-						picked := *song
-						ui.DynamicOn(func() bool {
-							return a.Player != nil && a.canPlaySong(picked)
-						}, func(canPlay bool) {
-							if canPlay {
-								button(buttonPrimary, locales.RecognizePlay(), icNote).OnClick(func() {
-									a.playSong(picked, "")
-								})
-							}
-							dlStyle := buttonPlain
-							if !canPlay {
-								dlStyle = buttonPrimary
-							}
-							button(dlStyle, locales.ActionDownload(), icDown).OnClick(func() {
-								a.openOrDownload(picked)
-								a.Sync()
-							})
-							if picked.AlbumID != "" {
-								button(buttonPlain, locales.RecognizeOpenAlbum(), nil).OnClick(func() {
-									a.openRecognizedAlbum(picked)
-								})
-							}
-						})
-					} else {
-						query := strings.TrimSpace(title + " " + artist)
-						button(buttonPrimary, locales.RecognizeSearchCatalog(), icSearch).OnClick(func() {
-							a.Go(ScreenHome)
-							a.Store.SetOmniText(query)
-							a.Sync()
-						})
-					}
-				})
-			})
-		})
-
-		if len(res.Editions) > 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-				sectionLabel(locales.RecognizeOtherEditions())
-				ui.DynamicOn(editionsExpanded.Get, func(expanded bool) {
-					visible := res.Editions
-					hiddenCount := 0
-					if !expanded && len(visible) > recognizeCollapsedEditions {
-						hiddenCount = len(visible) - recognizeCollapsedEditions
-						visible = visible[:recognizeCollapsedEditions]
-					}
-					for i, ed := range visible {
-						a.recognizeEditionRow(fmt.Sprintf("ed-%d-%s", i, ed.ID), ed)
-					}
-					if hiddenCount > 0 {
-						ui.Box().Style(style.Padding(4, 0, 0, 0)).Children(func() {
-							button(buttonGhost, locales.RecognizeShowMoreEditions(fmt.Sprintf("%d", hiddenCount)), icChevron).
-								OnClick(func() { editionsExpanded.Set(true) })
-						})
-					} else if expanded && len(res.Editions) > recognizeCollapsedEditions {
-						ui.Box().Style(style.Padding(4, 0, 0, 0)).Children(func() {
-							button(buttonGhost, locales.RecognizeShowLessEditions(), icChevronUp).
-								OnClick(func() { editionsExpanded.Set(false) })
-						})
-					}
-				})
-			})
-		}
-	})
-}
-
 func recognizeOwnershipText(h client.SearchHit) string {
 	if h.Resource != nil {
 		return locales.RecognizeDownloaded()
@@ -895,136 +632,6 @@ func recognizeOwnershipText(h client.SearchHit) string {
 		return locales.RecognizeInLibrary()
 	}
 	return ""
-}
-
-func (a *App) recognizeEditionLine(h client.SearchHit) string {
-	var parts []string
-	if h.AlbumName != "" {
-		parts = append(parts, h.AlbumName)
-	}
-	if len(h.ReleaseDate) >= 4 {
-		parts = append(parts, h.ReleaseDate[:4])
-	}
-	if hints := shortHints(h.AudioTraits, 12); hints != "" {
-		parts = append(parts, hints)
-	}
-	if h.DurationMS > 0 {
-		parts = append(parts, format.Duration(time.Duration(h.DurationMS)*time.Millisecond))
-	}
-	if own := recognizeOwnershipText(h); own != "" {
-		parts = append(parts, own)
-	}
-	if len(parts) == 0 {
-		return a.songLine(h)
-	}
-	return joinParts(parts)
-}
-
-func (a *App) recognizeEditionRow(key string, h client.SearchHit) {
-	row := ui.Row().Key(key).Style(
-		style.Width(style.Fill),
-		style.Padding(8, 0),
-		style.Gap(12),
-		style.Align(style.Center),
-		style.BorderWidth(0, 0, 1, 0),
-		style.BorderColor(adaptiveInk.Line),
-	)
-	row.Children(func() {
-		widgets.Cover{
-			ArtTemplate: h.ArtworkURL,
-			ArtPx:       80,
-			HoldArt:     a.holdArt,
-			ArtKey:      artKey,
-			Placeholder: hitPalette(h).Bg,
-			Size:        40,
-			Radius:      radiusControl,
-			Color:       1,
-			Border:      lightCoverBorder(),
-		}.Show()
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(h.Name).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-			ui.Text(a.recognizeEditionLine(h)).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
-		})
-		if h.AlbumID != "" {
-			button(buttonGhost, locales.RecognizeOpenAlbum(), nil).OnClick(func() {
-				a.openRecognizedAlbum(h)
-			})
-		}
-		button(buttonGhost, locales.ActionDownload(), icDown).OnClick(func() {
-			a.openOrDownload(h)
-			a.Sync()
-		})
-	})
-}
-
-func (a *App) recognizeHistorySection(r *store.RecognizeState, editionsExpanded *ui.Signal[bool]) {
-	ui.Column().Key("recognize-history").Style(style.Width(style.Fill), style.Gap(6), style.Padding(8, 0, 0, 0)).Children(func() {
-		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			sectionLabel(locales.RecognizeHistory())
-			ui.Spacer()
-			button(buttonGhost, locales.RecognizeClearHistory(), nil).OnClick(func() {
-				a.Store.ClearRecognizeHistory()
-				a.SyncStore()
-			})
-		})
-		for i, entry := range r.History {
-			idx := i
-			res := entry.Result
-			title := res.Match.Title
-			sub := res.Match.Artist
-			art := res.Match.CoverURL
-			bg := adaptiveInk.Raise
-			if res.Song != nil {
-				title = res.Song.Name
-				sub = a.songLine(*res.Song)
-				if res.Song.ArtworkURL != "" {
-					art = res.Song.ArtworkURL
-				}
-				bg = hitPalette(*res.Song).Bg
-			}
-			sourceLabel := a.recognizeSourceDisplay(entry.FileName, entry.Source)
-			btn := ui.ButtonBase().Key(fmt.Sprintf("rec-hist-%d", i)).Style(
-				style.Width(style.Fill),
-				style.Padding(8, 8),
-				style.Margin(0, -8),
-				style.Gap(12),
-				style.Align(style.Center),
-				style.Justify(style.Start),
-				style.Radius(radiusControl),
-				style.Cursor(style.CursorPointer),
-				style.Hover(style.Background(adaptiveInk.Wash)),
-			).Label(title)
-			btn.OnClick(func() {
-				a.stopMicRecognition()
-				editionsExpanded.Set(false)
-				a.Store.SelectRecognizeHistory(idx)
-				a.SyncStore()
-			})
-			btn.Children(func() {
-				widgets.Cover{
-					ArtTemplate: art,
-					ArtPx:       80,
-					HoldArt:     a.holdArt,
-					ArtKey:      artKey,
-					Placeholder: bg,
-					Size:        38,
-					Radius:      radiusControl,
-					Color:       1,
-					Border:      lightCoverBorder(),
-				}.Show()
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-					ui.Text(sub).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
-				})
-				if sourceLabel != "" {
-					ui.Text(sourceLabel).Style(
-						style.FontSize(11.5), style.TextColor(adaptiveInk.Faint),
-						style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(160),
-					)
-				}
-			})
-		}
-	})
 }
 
 func (a *App) openRecognizedAlbum(h client.SearchHit) {
@@ -1052,11 +659,15 @@ func (a *App) openRecognizedAlbum(h client.SearchHit) {
 	a.Sync()
 }
 
-func sectionLabel(text string) {
-	ui.Text(text).Style(
-		style.FontSize(12), style.FontWeight(650),
-		style.TextColor(adaptiveInk.Muted), style.SingleLine(true),
-	)
+// Empty fields (no storefront, no duration, or no library mark) leave no separator.
+func recognizeFacts(parts ...string) string {
+	visible := parts[:0]
+	for _, part := range parts {
+		if part != "" {
+			visible = append(visible, part)
+		}
+	}
+	return joinParts(visible)
 }
 
 func formatOffsetSeconds(sec float64) string {

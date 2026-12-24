@@ -20065,13 +20065,13 @@ func (msgs Messages) NavRecognize() string {
 	return Catalog.Format(msgs.locale, "navRecognize", nil)
 }
 
-// RecognizeDropTitle says "Drop an audio clip or pick a file"
+// RecognizeDropTitle says "Identify a clip"
 // in the language the app shows.
 func RecognizeDropTitle() string {
 	return Catalog.Say("recognizeDropTitle", nil)
 }
 
-// RecognizeDropTitle says "Drop an audio clip or pick a file"
+// RecognizeDropTitle says "Identify a clip"
 // in the language of msgs.
 func (msgs Messages) RecognizeDropTitle() string {
 	return Catalog.Format(msgs.locale, "recognizeDropTitle", nil)
@@ -20101,13 +20101,13 @@ func (msgs Messages) RecognizePickFile() string {
 	return Catalog.Format(msgs.locale, "recognizePickFile", nil)
 }
 
-// RecognizeChooseAnother says "Try another"
+// RecognizeChooseAnother says "Choose file"
 // in the language the app shows.
 func RecognizeChooseAnother() string {
 	return Catalog.Say("recognizeChooseAnother", nil)
 }
 
-// RecognizeChooseAnother says "Try another"
+// RecognizeChooseAnother says "Choose file"
 // in the language of msgs.
 func (msgs Messages) RecognizeChooseAnother() string {
 	return Catalog.Format(msgs.locale, "recognizeChooseAnother", nil)
@@ -20137,25 +20137,25 @@ func (msgs Messages) RecognizeMatching() string {
 	return Catalog.Format(msgs.locale, "recognizeMatching", nil)
 }
 
-// RecognizeNoMatchTitle says "No matching song found"
+// RecognizeNoMatchTitle says "No match found"
 // in the language the app shows.
 func RecognizeNoMatchTitle() string {
 	return Catalog.Say("recognizeNoMatchTitle", nil)
 }
 
-// RecognizeNoMatchTitle says "No matching song found"
+// RecognizeNoMatchTitle says "No match found"
 // in the language of msgs.
 func (msgs Messages) RecognizeNoMatchTitle() string {
 	return Catalog.Format(msgs.locale, "recognizeNoMatchTitle", nil)
 }
 
-// RecognizeNoMatchHint says "Try a clearer 5–12s vocal or chorus clip"
+// RecognizeNoMatchHint says "Try a clearer part of the song"
 // in the language the app shows.
 func RecognizeNoMatchHint() string {
 	return Catalog.Say("recognizeNoMatchHint", nil)
 }
 
-// RecognizeNoMatchHint says "Try a clearer 5–12s vocal or chorus clip"
+// RecognizeNoMatchHint says "Try a clearer part of the song"
 // in the language of msgs.
 func (msgs Messages) RecognizeNoMatchHint() string {
 	return Catalog.Format(msgs.locale, "recognizeNoMatchHint", nil)
@@ -20221,13 +20221,13 @@ func (msgs Messages) RecognizeHistory() string {
 	return Catalog.Format(msgs.locale, "recognizeHistory", nil)
 }
 
-// RecognizePlay says "Preview"
+// RecognizePlay says "Play"
 // in the language the app shows.
 func RecognizePlay() string {
 	return Catalog.Say("recognizePlay", nil)
 }
 
-// RecognizePlay says "Preview"
+// RecognizePlay says "Play"
 // in the language of msgs.
 func (msgs Messages) RecognizePlay() string {
 	return Catalog.Format(msgs.locale, "recognizePlay", nil)
@@ -20305,37 +20305,37 @@ func (msgs Messages) RecognizeListeningTitle() string {
 	return Catalog.Format(msgs.locale, "recognizeListeningTitle", nil)
 }
 
-// RecognizeListeningHint says "Elapsed {seconds}s · stops automatically on match"
+// RecognizeListeningHint says "{seconds} · Tap to stop"
 // in the language the app shows.
 func RecognizeListeningHint(seconds string) string {
 	return Catalog.Say("recognizeListeningHint", map[string]any{"seconds": seconds})
 }
 
-// RecognizeListeningHint says "Elapsed {seconds}s · stops automatically on match"
+// RecognizeListeningHint says "{seconds} · Tap to stop"
 // in the language of msgs.
 func (msgs Messages) RecognizeListeningHint(seconds string) string {
 	return Catalog.Format(msgs.locale, "recognizeListeningHint", map[string]any{"seconds": seconds})
 }
 
-// RecognizeEmptyTitle says "Listen to a song or drop an audio clip"
+// RecognizeEmptyTitle says "Tap to identify"
 // in the language the app shows.
 func RecognizeEmptyTitle() string {
 	return Catalog.Say("recognizeEmptyTitle", nil)
 }
 
-// RecognizeEmptyTitle says "Listen to a song or drop an audio clip"
+// RecognizeEmptyTitle says "Tap to identify"
 // in the language of msgs.
 func (msgs Messages) RecognizeEmptyTitle() string {
 	return Catalog.Format(msgs.locale, "recognizeEmptyTitle", nil)
 }
 
-// RecognizeEmptyHint says "Recognize nearby music via microphone, or pick M4A / MP3 / FLAC / WAV"
+// RecognizeEmptyHint says "Drop an audio or video clip of at least 3 seconds"
 // in the language the app shows.
 func RecognizeEmptyHint() string {
 	return Catalog.Say("recognizeEmptyHint", nil)
 }
 
-// RecognizeEmptyHint says "Recognize nearby music via microphone, or pick M4A / MP3 / FLAC / WAV"
+// RecognizeEmptyHint says "Drop an audio or video clip of at least 3 seconds"
 // in the language of msgs.
 func (msgs Messages) RecognizeEmptyHint() string {
 	return Catalog.Format(msgs.locale, "recognizeEmptyHint", nil)
@@ -20461,13 +20461,13 @@ func (msgs Messages) RecognizeListeningTabTitle() string {
 	return Catalog.Format(msgs.locale, "recognizeListeningTabTitle", nil)
 }
 
-// RecognizeSilenceHint says "No audio detected yet · make sure audio is playing"
+// RecognizeSilenceHint says "No sound detected. Check the source."
 // in the language the app shows.
 func RecognizeSilenceHint() string {
 	return Catalog.Say("recognizeSilenceHint", nil)
 }
 
-// RecognizeSilenceHint says "No audio detected yet · make sure audio is playing"
+// RecognizeSilenceHint says "No sound detected. Check the source."
 // in the language of msgs.
 func (msgs Messages) RecognizeSilenceHint() string {
 	return Catalog.Format(msgs.locale, "recognizeSilenceHint", nil)
