@@ -17,7 +17,7 @@ const DEFAULT_INSTANCE = Object.freeze({
   wisp: {
     enabled: true,
     url: "same-origin",
-    allowedHosts: ["*.apple.com", "s.mzstatic.com"],
+    allowedHosts: ["*.apple.com", "s.mzstatic.com", "amp.shazam.com"],
     allowedOrigins: ["same-origin"],
   },
   seedConfig: null,
