@@ -571,6 +571,10 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 				}
 				slotRects[i] = ui.Rect{X: lr.X, Y: lr.Y + lr.H + 2, W: 140, H: 28}
 			}
+			kickerRect, okKicker := tt.Find("ALBUM")
+			if !okKicker {
+				t.Fatalf("missing hero kicker ALBUM before SearchReady: %q", tt.Texts())
+			}
 			beforeImg := captureFrameForPixelCheck(t, tt)
 
 			tracks := make([]client.AlbumTrack, 7)
@@ -584,9 +588,12 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 			s.Search.Album.Album = client.Album{
 				ID: "1880587450", Title: it.Name, ArtistName: it.ArtistName,
 				ReleaseDate: "2025-05-10", Genre: "Anime",
+				ArtworkBgColor: "f2eeea", ArtworkTextColor1: "161822",
+				ArtworkTextColor2: "555b6e", ArtworkTextColor3: "dcd6d0",
 				AudioTraits: []string{"lossless"}, TrackCount: len(tracks), DiscCount: 1, Tracks: tracks,
 			}
-			a.Sync()
+			s.MarkDirty(store.DirtyAlbum)
+			a.SyncStore()
 
 			// Frame 1 (~17ms): old "—" barely started fading; new values must not have appeared.
 			tt.Frame()
@@ -658,6 +665,29 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 				checkCheckpoint("frame1(~17ms)", f1Img, 0.70, 0, 0.20)
 				checkCheckpoint("frame4(~67ms)", f4Img, 0.50, 0, 0.20)
 				checkCheckpoint("frame8(~133ms)", f8Img, 0.10, 0.70, 0.20)
+
+				// Hero kicker ("ALBUM") must not flash accent blue (#3d58e0)
+				// before SearchReady delivers the cover palette.
+				for _, snap := range []struct {
+					name string
+					img  *image.RGBA
+				}{
+					{"before", beforeImg},
+					{"frame1", f1Img},
+					{"settled", settledImg},
+				} {
+					bnds := snap.img.Bounds()
+					x0, y0 := max(int(kickerRect.X)-1, bnds.Min.X), max(int(kickerRect.Y)-1, bnds.Min.Y)
+					x1, y1 := min(int(math.Ceil(float64(kickerRect.X+kickerRect.W)))+1, bnds.Max.X), min(int(math.Ceil(float64(kickerRect.Y+kickerRect.H)))+1, bnds.Max.Y)
+					for y := y0; y < y1; y++ {
+						for x := x0; x < x1; x++ {
+							px := snap.img.RGBAAt(x, y)
+							if int(px.B)-int(px.R) > 45 {
+								t.Fatalf("hero kicker flashed accent blue on %s at (%d,%d): rgb(%d,%d,%d)", snap.name, x, y, px.R, px.G, px.B)
+							}
+						}
+					}
+				}
 			})
 		})
 	}

@@ -870,7 +870,7 @@ export async function runVerifyGpu(required, opts = {}) {
     logError(motion.output.trim());
     return 1;
   }
-  log(`  ok gpu-motion (8 transitions${gpuRenderer ? ` on ${gpuRenderer}` : ''}, ${(motion.ms / 1000).toFixed(2)}s)`);
+  log(`  ok gpu-motion (8 transitions on ${gpuRenderer}, ${(motion.ms / 1000).toFixed(2)}s)`);
 
   const outDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-banding-'));
   const r = await runCmd('gpu-banding', 'bash', [

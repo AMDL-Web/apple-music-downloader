@@ -82,6 +82,20 @@ func TestHeroColorsAndBackdropKeepContrastAcrossBrightAndDarkCovers(t *testing.T
 		t.Errorf("dark cover catalog colors changed: got (%v, %v, %v), want (%v, %v, %v)",
 			hc.title, hc.meta, hc.label, dark.Text1, dark.Text2, dark.Text3)
 	}
+
+	// Missing artwork palette (e.g. Apple Library album before SearchReady) must
+	// keep the hero kicker on neutral foreground ink rather than flashing theme
+	// accent blue and snapping to dark/light foreground when the palette arrives.
+	for _, k := range []*Tokens{&LightTokens, &DarkTokens} {
+		empty := heroColorsFor(Palette{}, k)
+		if empty.label != k.Fg {
+			t.Errorf("no-palette label (dark=%v) = %v, want neutral k.Fg %v (not k.Accent %v)",
+				k.Dark, empty.label, k.Fg, k.Accent)
+		}
+		if c := Contrast(empty.label, k.Ground); c < 4.5 {
+			t.Errorf("no-palette label contrast (dark=%v) = %.2f < 4.5", k.Dark, c)
+		}
+	}
 }
 
 func TestRenderedBrightAndDarkBackdropsStayReadable(t *testing.T) {

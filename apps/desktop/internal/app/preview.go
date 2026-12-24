@@ -374,7 +374,8 @@ var previewSceneRegistry = []previewScene{
 						if rect.W > 0 && rect.H > 0 && rect.Y > 120 {
 							rec.ClickAt(rect.Center())
 							a.store.Search.Album.Status = store.SearchLoading
-							a.view.Sync()
+							a.store.MarkDirty(store.DirtyAlbum)
+							a.view.SyncStore()
 							return nil
 						}
 					}
@@ -383,14 +384,16 @@ var previewSceneRegistry = []previewScene{
 					return fmt.Errorf("warmup click Apple Library album %q (%q): %w", displayTitle, it.Name, err)
 				}
 				a.store.Search.Album.Status = store.SearchLoading
-				a.view.Sync()
+				a.store.MarkDirty(store.DirtyAlbum)
+				a.view.SyncStore()
 			case frame > 2:
 				// Hold SearchLoading until the trigger frame so the opening
 				// cover flight settles cleanly on all four "—" placeholders
 				// even when the backend responds quickly.
 				if a.store.Search.Album.Status != store.SearchLoading {
 					a.store.Search.Album.Status = store.SearchLoading
-					a.view.Sync()
+					a.store.MarkDirty(store.DirtyAlbum)
+					a.view.SyncStore()
 				}
 			}
 			return nil
@@ -447,7 +450,8 @@ var previewSceneRegistry = []previewScene{
 			}
 			a.store.Search.Album.Status = store.SearchReady
 			a.store.Search.Album.Album = a.preview.libAlbum
-			a.view.Sync()
+			a.store.MarkDirty(store.DirtyAlbum)
+			a.view.SyncStore()
 			zoom := ui.Rect{
 				X: max(0, minX-16),
 				Y: max(0, minY-12),
