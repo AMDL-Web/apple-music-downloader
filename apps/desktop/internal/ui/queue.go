@@ -490,7 +490,11 @@ func (a *App) newHeroColorsLive(c *ui.Context, read func() heroColors) heroColor
 }
 
 func heroColorsFor(pal Palette, k *Tokens) heroColors {
-	h := heroColors{title: k.Fg, meta: k.Muted, label: k.Accent, accent: AccentFor(pal, k), ink: k.Ink}
+	// Keep the no-palette kicker label on the same neutral text ramp as
+	// ReadableOn(pal.Text3, ...) fallback instead of k.Accent so opening an
+	// album without preloaded artwork colors (e.g. from Apple Library) never
+	// flashes theme accent blue before SearchReady delivers the cover palette.
+	h := heroColors{title: k.Fg, meta: k.Muted, label: k.Fg, accent: AccentFor(pal, k), ink: k.Ink}
 	if !pal.OK {
 		return h
 	}

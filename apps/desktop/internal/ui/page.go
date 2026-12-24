@@ -828,48 +828,31 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 				}
 				return bf.figs[i].tooltip
 			})
-			renderVal := func(fg func() style.Color, fillWidth bool) {
-				boxAttrs := []style.Attr{style.MaxWidth(style.Fill)}
-				if fillWidth {
-					boxAttrs = []style.Attr{style.Width(style.Fill)}
+			hot := ui.NewSignal(false)
+			var hotFade *ui.Animated
+			if a.PageMotion {
+				hotFade = ui.AnimateTo(func() float32 {
+					if hot.Get() {
+						return 1
+					}
+					return 0
+				}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+			}
+			fg := func() style.Color {
+				col := hcLive.title.Get()
+				if !toggleMemo.Get() {
+					return col
 				}
-				box := ui.Box().Key("val").Style(boxAttrs...)
-				if fillWidth {
-					box.Tooltip(tooltipMemo.Get)
+				var t float32
+				if hotFade != nil {
+					t = hotFade.Get()
+				} else if hot.Get() {
+					t = 1
 				}
-				box.Children(func() {
-					ui.DynamicOn(valKeyMemo.Get, func(vk statValKey) {
-						if vk.key == "" {
-							return
-						}
-						row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline))
-						a.restFadeTransition(row)
-						row.Children(func() {
-							if vk.key == "live" {
-								ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
-							} else {
-								metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
-								ui.DynamicOn(suffixMemo.Get, func(suffix string) {
-									if suffix == "" {
-										return
-									}
-									el := metaText(suffix, statSize).Key("sfx:"+suffix).Style(
-										style.FontWeight(600),
-										style.TextColor(fg),
-										style.SingleLine(true),
-										style.NoShrink(true),
-									)
-									a.statSuffixTransition(el)
-								})
-							}
-							if vk.unit != "" {
-								metaText(vk.unit, 14).Style(style.TextColor(func() style.Color {
-									return hcLive.meta.Get().Alpha(0.8)
-								}))
-							}
-						})
-					})
-				})
+				if t > 0 {
+					return col.Alpha(1 - 0.24*t)
+				}
+				return col
 			}
 			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.DynamicOn(nameMemo.Get, func(name string) {
@@ -881,44 +864,77 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 					}))
 					a.restFadeTransition(lbl)
 				})
-				ui.DynamicOn(toggleMemo.Get, func(toggle bool) {
-					if !toggle {
-						renderVal(hcLive.title.Get, true)
-						return
-					}
-					hot := ui.NewSignal(false)
-					var hotFade *ui.Animated
-					if a.PageMotion {
-						hotFade = ui.AnimateTo(func() float32 {
-							if hot.Get() {
-								return 1
-							}
-							return 0
-						}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
-					}
-					fg := func() style.Color {
-						col := hcLive.title.Get()
-						var t float32
-						if hotFade != nil {
-							t = hotFade.Get()
-						} else if hot.Get() {
-							t = 1
+				// Keep the value subtree mounted in place when toggle flips
+				// (e.g. Library album SearchReady resolving "—" -> "2025") so
+				// all four figures share one restFadeTransition timeline
+				// instead of remounting Released and snapping on frame 1.
+				ui.Box().Key("val-slot").Style(
+					style.MaxWidth(style.Fill),
+					style.Dynamic(func() style.Attr {
+						if toggleMemo.Get() {
+							return style.AlignSelf(style.Start)
 						}
-						if t > 0 {
-							return col.Alpha(1 - 0.24*t)
-						}
-						return col
-					}
-					btn := ui.ButtonBase().Key("val-toggle").Style(
-						style.Radius(radiusInner),
-						style.Cursor(style.CursorPointer),
-						style.AlignSelf(style.Start),
+						return style.Width(style.Fill)
+					}),
+				).Children(func() {
+					box := ui.Box().Key("val").Style(
 						style.MaxWidth(style.Fill),
-					).Label(fullTextMemo.Get).Tooltip(tooltipMemo.Get)
-					btn.OnHover(func(in bool) { hot.Set(in) })
-					btn.OnClick(a.ToggleReleaseDateFormat)
-					btn.Children(func() {
-						renderVal(fg, false)
+						style.Dynamic(func() style.Attr {
+							if toggleMemo.Get() {
+								return style.Attr{}
+							}
+							return style.Width(style.Fill)
+						}),
+					).AccessHidden(toggleMemo.Get)
+					box.Tooltip(func() string {
+						if toggleMemo.Get() {
+							return ""
+						}
+						return tooltipMemo.Get()
+					})
+					box.Children(func() {
+						ui.DynamicOn(valKeyMemo.Get, func(vk statValKey) {
+							if vk.key == "" {
+								return
+							}
+							row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline))
+							a.restFadeTransition(row)
+							row.Children(func() {
+								if vk.key == "live" {
+									ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+								} else {
+									metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+									ui.DynamicOn(suffixMemo.Get, func(suffix string) {
+										if suffix == "" {
+											return
+										}
+										el := metaText(suffix, statSize).Key("sfx:"+suffix).Style(
+											style.FontWeight(600),
+											style.TextColor(fg),
+											style.SingleLine(true),
+											style.NoShrink(true),
+										)
+										a.statSuffixTransition(el)
+									})
+								}
+								if vk.unit != "" {
+									metaText(vk.unit, 14).Style(style.TextColor(func() style.Color {
+										return hcLive.meta.Get().Alpha(0.8)
+									}))
+								}
+							})
+						})
+					})
+					ui.Show(toggleMemo.Get, func() {
+						ui.OnCleanup(func() { hot.Set(false) })
+						btn := ui.ButtonBase().Key("val-toggle").Style(
+							style.Position(style.Absolute),
+							style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+							style.Radius(radiusInner),
+							style.Cursor(style.CursorPointer),
+						).Label(fullTextMemo.Get).Tooltip(tooltipMemo.Get)
+						btn.OnHover(func(in bool) { hot.Set(in) })
+						btn.OnClick(a.ToggleReleaseDateFormat)
 					})
 				})
 			})
