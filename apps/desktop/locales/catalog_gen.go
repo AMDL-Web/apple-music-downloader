@@ -20256,3 +20256,147 @@ func RecognizeClearHistory() string {
 func (msgs Messages) RecognizeClearHistory() string {
 	return Catalog.Format(msgs.locale, "recognizeClearHistory", nil)
 }
+
+// RecognizeListen says "Listen now"
+// in the language the app shows.
+func RecognizeListen() string {
+	return Catalog.Say("recognizeListen", nil)
+}
+
+// RecognizeListen says "Listen now"
+// in the language of msgs.
+func (msgs Messages) RecognizeListen() string {
+	return Catalog.Format(msgs.locale, "recognizeListen", nil)
+}
+
+// RecognizeListenAgain says "Listen"
+// in the language the app shows.
+func RecognizeListenAgain() string {
+	return Catalog.Say("recognizeListenAgain", nil)
+}
+
+// RecognizeListenAgain says "Listen"
+// in the language of msgs.
+func (msgs Messages) RecognizeListenAgain() string {
+	return Catalog.Format(msgs.locale, "recognizeListenAgain", nil)
+}
+
+// RecognizeStop says "Stop"
+// in the language the app shows.
+func RecognizeStop() string {
+	return Catalog.Say("recognizeStop", nil)
+}
+
+// RecognizeStop says "Stop"
+// in the language of msgs.
+func (msgs Messages) RecognizeStop() string {
+	return Catalog.Format(msgs.locale, "recognizeStop", nil)
+}
+
+// RecognizeListeningTitle says "Listening…"
+// in the language the app shows.
+func RecognizeListeningTitle() string {
+	return Catalog.Say("recognizeListeningTitle", nil)
+}
+
+// RecognizeListeningTitle says "Listening…"
+// in the language of msgs.
+func (msgs Messages) RecognizeListeningTitle() string {
+	return Catalog.Format(msgs.locale, "recognizeListeningTitle", nil)
+}
+
+// RecognizeListeningHint says "Elapsed {seconds}s · stops automatically on match"
+// in the language the app shows.
+func RecognizeListeningHint(seconds string) string {
+	return Catalog.Say("recognizeListeningHint", map[string]any{"seconds": seconds})
+}
+
+// RecognizeListeningHint says "Elapsed {seconds}s · stops automatically on match"
+// in the language of msgs.
+func (msgs Messages) RecognizeListeningHint(seconds string) string {
+	return Catalog.Format(msgs.locale, "recognizeListeningHint", map[string]any{"seconds": seconds})
+}
+
+// RecognizeEmptyTitle says "Listen to a song or drop an audio clip"
+// in the language the app shows.
+func RecognizeEmptyTitle() string {
+	return Catalog.Say("recognizeEmptyTitle", nil)
+}
+
+// RecognizeEmptyTitle says "Listen to a song or drop an audio clip"
+// in the language of msgs.
+func (msgs Messages) RecognizeEmptyTitle() string {
+	return Catalog.Format(msgs.locale, "recognizeEmptyTitle", nil)
+}
+
+// RecognizeEmptyHint says "Recognize nearby music via microphone, or pick M4A / MP3 / FLAC / WAV"
+// in the language the app shows.
+func RecognizeEmptyHint() string {
+	return Catalog.Say("recognizeEmptyHint", nil)
+}
+
+// RecognizeEmptyHint says "Recognize nearby music via microphone, or pick M4A / MP3 / FLAC / WAV"
+// in the language of msgs.
+func (msgs Messages) RecognizeEmptyHint() string {
+	return Catalog.Format(msgs.locale, "recognizeEmptyHint", nil)
+}
+
+// RecognizeMicSource says "Microphone"
+// in the language the app shows.
+func RecognizeMicSource() string {
+	return Catalog.Say("recognizeMicSource", nil)
+}
+
+// RecognizeMicSource says "Microphone"
+// in the language of msgs.
+func (msgs Messages) RecognizeMicSource() string {
+	return Catalog.Format(msgs.locale, "recognizeMicSource", nil)
+}
+
+// RecognizeShowMoreEditions says "Show {count} more editions"
+// in the language the app shows.
+func RecognizeShowMoreEditions(count string) string {
+	return Catalog.Say("recognizeShowMoreEditions", map[string]any{"count": count})
+}
+
+// RecognizeShowMoreEditions says "Show {count} more editions"
+// in the language of msgs.
+func (msgs Messages) RecognizeShowMoreEditions(count string) string {
+	return Catalog.Format(msgs.locale, "recognizeShowMoreEditions", map[string]any{"count": count})
+}
+
+// RecognizeShowLessEditions says "Show fewer"
+// in the language the app shows.
+func RecognizeShowLessEditions() string {
+	return Catalog.Say("recognizeShowLessEditions", nil)
+}
+
+// RecognizeShowLessEditions says "Show fewer"
+// in the language of msgs.
+func (msgs Messages) RecognizeShowLessEditions() string {
+	return Catalog.Format(msgs.locale, "recognizeShowLessEditions", nil)
+}
+
+// RecognizeInLibrary says "In Library"
+// in the language the app shows.
+func RecognizeInLibrary() string {
+	return Catalog.Say("recognizeInLibrary", nil)
+}
+
+// RecognizeInLibrary says "In Library"
+// in the language of msgs.
+func (msgs Messages) RecognizeInLibrary() string {
+	return Catalog.Format(msgs.locale, "recognizeInLibrary", nil)
+}
+
+// RecognizeDownloaded says "Downloaded"
+// in the language the app shows.
+func RecognizeDownloaded() string {
+	return Catalog.Say("recognizeDownloaded", nil)
+}
+
+// RecognizeDownloaded says "Downloaded"
+// in the language of msgs.
+func (msgs Messages) RecognizeDownloaded() string {
+	return Catalog.Format(msgs.locale, "recognizeDownloaded", nil)
+}

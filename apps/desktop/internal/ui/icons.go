@@ -72,4 +72,5 @@ var (
 	icFolder    = icon(`<path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.9l1.4 1.5h4.7a1.3 1.3 0 0 1 1.3 1.3v5.9a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3z"/>`)
 	icSpatial   = icon(`<circle cx="8" cy="8" r="1.9"/><ellipse cx="8" cy="8" rx="5.8" ry="2.6"/><ellipse cx="8" cy="8" rx="2.6" ry="5.8"/>`)
 	icRecognize = icon(`<path d="M2.5 8v0M5.2 5.4v5.2M8 3v10M10.8 5.4v5.2M13.5 8v0"/>`)
+	icMic       = icon(`<rect x="5.8" y="2.2" width="4.4" height="7" rx="2.2"/><path d="M3.6 7.8a4.4 4.4 0 0 0 8.8 0M8 12.2V14M5.8 14h4.4"/>`)
 )

@@ -1685,5 +1685,17 @@
   "recognizeHistory": "最近の認識履歴",
   "recognizePlay": "試聴",
   "recognizeInvalidFile": "非対応の形式、または 64 MiB を超えています",
-  "recognizeClearHistory": "クリア"
+  "recognizeClearHistory": "クリア",
+  "recognizeListen": "聴いて認識",
+  "recognizeListenAgain": "もう一度聴く",
+  "recognizeStop": "停止",
+  "recognizeListeningTitle": "聴き取り中…",
+  "recognizeListeningHint": "{seconds}秒経過・一致すると自動停止します",
+  "recognizeEmptyTitle": "マイクで認識、または音声クリップをドロップ",
+  "recognizeEmptyHint": "周囲の音楽をマイクで認識、または M4A・MP3・FLAC・WAV を選択",
+  "recognizeMicSource": "マイク",
+  "recognizeShowMoreEditions": "他 {count} 件のバージョンを表示",
+  "recognizeShowLessEditions": "折りたたむ",
+  "recognizeInLibrary": "ライブラリ内",
+  "recognizeDownloaded": "ダウンロード済み"
 }

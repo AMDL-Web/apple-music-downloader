@@ -133,3 +133,24 @@ func TestRecognizeFileDecodesWAVAndReturnsMatch(t *testing.T) {
 		t.Fatalf("got %d generated signatures, want 1", gotSigs)
 	}
 }
+
+func TestRankRecognizedHitsFiltersDirtyISRCAndPrefersQualityAndLibrary(t *testing.T) {
+	t.Parallel()
+	inLib := true
+	hits := []*searchHit{
+		{ID: "1", Name: "Cruel Summer", ArtistName: "Taylor Swift", AudioTraits: []string{"lossless"}},
+		{ID: "2", Name: "Fancy (Slowed)", ArtistName: "Random Bootleg", AudioTraits: []string{"lossless"}},
+		{ID: "3", Name: "Cruel Summer", ArtistName: "Taylor Swift", AudioTraits: []string{"lossless", "atmos", "hi-res-lossless"}, InAppleLibrary: &inLib},
+	}
+	got := rankRecognizedHits(hits, recognize.Match{
+		Title:        "Cruel Summer",
+		Artist:       "Taylor Swift",
+		AppleMusicID: "1",
+	})
+	if len(got) != 2 {
+		t.Fatalf("expected dirty ISRC collision filtered out, got %d items: %+v", len(got), got)
+	}
+	if got[0].ID != "3" || got[1].ID != "1" {
+		t.Fatalf("unexpected ranking order: got [%s, %s], want [3, 1]", got[0].ID, got[1].ID)
+	}
+}

@@ -239,6 +239,12 @@ type App struct {
 	// DecodeRecognizeAudio optionally decodes audio to 16 kHz mono PCM on the
 	// client (used in browser Wasm to avoid uploading raw audio files).
 	DecodeRecognizeAudio func(name string, data []byte, done func(pcm []int16, err string))
+	// StartMicCapture begins live 16 kHz mono microphone capture and returns an
+	// idempotent stop function that immediately releases the hardware input.
+	StartMicCapture func(onChunk func(pcm []int16, level float32), onError func(msg string)) (stop func(), err error)
+	// micStop holds the active microphone capture stop handle, if any.
+	micStop func()
+	micSeq  uint64
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)
@@ -596,6 +602,9 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
 	}
+	if s != ScreenRecognize {
+		a.stopMicRecognition()
+	}
 	if s == ScreenHome && focusHome {
 		a.requestFieldFocus()
 	} else if s == ScreenHome {
@@ -617,6 +626,9 @@ func (a *App) push(s Screen) {
 	}
 	a.closeSidebarDrawer()
 	a.cancelSettingsWarm()
+	if s != ScreenRecognize {
+		a.stopMicRecognition()
+	}
 	if a.Screen == ScreenHome && s != ScreenHome {
 		a.artistFly.snap()
 	}

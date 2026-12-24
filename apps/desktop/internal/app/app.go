@@ -282,6 +282,7 @@ func (a *App) initView() error {
 		PickRecognizeFile:    a.pickRecognizeFile,
 		ReadRecognizePath:    a.readRecognizePath,
 		DecodeRecognizeAudio: a.decodeRecognizeAudio,
+		StartMicCapture:      a.startMicCapture,
 		Theme:          a.opts.Theme,
 		Demo:           a.demo != nil,
 		BrowserConsole: a.opts.BrowserConsole,

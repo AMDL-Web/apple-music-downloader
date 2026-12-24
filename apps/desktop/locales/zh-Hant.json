@@ -1685,5 +1685,17 @@
   "recognizeHistory": "最近識別",
   "recognizePlay": "試聽",
   "recognizeInvalidFile": "不支援的音訊格式或檔案超過 64 MiB",
-  "recognizeClearHistory": "清除"
+  "recognizeClearHistory": "清除",
+  "recognizeListen": "開始聽歌識曲",
+  "recognizeListenAgain": "繼續識曲",
+  "recognizeStop": "停止",
+  "recognizeListeningTitle": "正在聆聽…",
+  "recognizeListeningHint": "已聆聽 {seconds} 秒 · 命中後將自動停止",
+  "recognizeEmptyTitle": "聽歌識曲或拖入音訊片段",
+  "recognizeEmptyHint": "透過麥克風即時識別周圍音樂，或選擇 M4A / MP3 / FLAC / WAV 檔案",
+  "recognizeMicSource": "麥克風",
+  "recognizeShowMoreEditions": "展開其餘 {count} 個版本",
+  "recognizeShowLessEditions": "收合",
+  "recognizeInLibrary": "資料庫中",
+  "recognizeDownloaded": "已下載"
 }

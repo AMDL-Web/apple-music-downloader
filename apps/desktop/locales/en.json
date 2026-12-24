@@ -4474,5 +4474,17 @@
   "recognizeHistory": "Recent matches",
   "recognizePlay": "Preview",
   "recognizeInvalidFile": "Unsupported audio clip or file exceeds 64 MiB",
-  "recognizeClearHistory": "Clear"
+  "recognizeClearHistory": "Clear",
+  "recognizeListen": "Listen now",
+  "recognizeListenAgain": "Listen",
+  "recognizeStop": "Stop",
+  "recognizeListeningTitle": "Listening…",
+  "recognizeListeningHint": "Elapsed {seconds}s · stops automatically on match",
+  "recognizeEmptyTitle": "Listen to a song or drop an audio clip",
+  "recognizeEmptyHint": "Recognize nearby music via microphone, or pick M4A / MP3 / FLAC / WAV",
+  "recognizeMicSource": "Microphone",
+  "recognizeShowMoreEditions": "Show {count} more editions",
+  "recognizeShowLessEditions": "Show fewer",
+  "recognizeInLibrary": "In Library",
+  "recognizeDownloaded": "Downloaded"
 }

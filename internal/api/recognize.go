@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/recognize"
@@ -193,12 +195,145 @@ func (s *Server) finishRecognize(w http.ResponseWriter, r *http.Request, request
 	if len(hits) > 0 {
 		s.markAppleLibrary(ctx, resp.Storefront, applemusic.SearchSongs, hits, nil)
 		s.markResources(ctx, hits)
+		hits = rankRecognizedHits(hits, match)
 		resp.Song = hits[0]
 		if len(hits) > 1 {
 			resp.Editions = hits[1:]
 		}
 	}
 	writeJSON(w, 200, resp)
+}
+
+// rankRecognizedHits filters obvious dirty ISRC collisions (unrelated artist
+// and title) while preserving localized CJK/Latin titles, then stably orders
+// editions: downloaded/in-library first, then richer audio quality and Shazam's
+// canonical ID, while preserving ampapi's non-compilation-before-compilation order.
+func rankRecognizedHits(hits []*searchHit, m recognize.Match) []*searchHit {
+	if len(hits) <= 1 {
+		return hits
+	}
+	filtered := make([]*searchHit, 0, len(hits))
+	for _, h := range hits {
+		if isLikelyDirtyISRCCollision(h, m) {
+			continue
+		}
+		filtered = append(filtered, h)
+	}
+	if len(filtered) == 0 {
+		filtered = hits
+	}
+	// Stable sort preserves upstream non-compilation vs compilation order on ties.
+	type scored struct {
+		hit   *searchHit
+		owned int
+		score int
+	}
+	items := make([]scored, len(filtered))
+	for i, h := range filtered {
+		owned := 0
+		if h.Resource != nil {
+			owned += 2
+		}
+		if h.InAppleLibrary != nil && *h.InAppleLibrary {
+			owned += 1
+		}
+		score := 0
+		if m.AppleMusicID != "" && h.ID == m.AppleMusicID {
+			score += 2
+		}
+		for _, trait := range h.AudioTraits {
+			switch trait {
+			case "hi-res-lossless":
+				score += 3
+			case "atmos":
+				score += 2
+			case "lossless":
+				score += 1
+			}
+		}
+		items[i] = scored{hit: h, owned: owned, score: score}
+	}
+	slices.SortStableFunc(items, func(a, b scored) int {
+		if a.owned != b.owned {
+			return b.owned - a.owned
+		}
+		if a.score != b.score {
+			return b.score - a.score
+		}
+		return 0
+	})
+	out := make([]*searchHit, len(items))
+	for i, it := range items {
+		out[i] = it.hit
+	}
+	return out
+}
+
+func isLikelyDirtyISRCCollision(h *searchHit, m recognize.Match) bool {
+	if h == nil || (m.AppleMusicID != "" && h.ID == m.AppleMusicID) {
+		return false
+	}
+	if strings.TrimSpace(m.Artist) == "" || strings.TrimSpace(m.Title) == "" {
+		return false
+	}
+	// If either artist or title shares any normalized token (handling localized
+	// titles where artist matches, or artist aliases where title matches), keep it.
+	if hasTokenOverlap(h.ArtistName, m.Artist) || hasTokenOverlap(h.Name, m.Title) {
+		return false
+	}
+	// When both scripts are non-Latin vs Latin (e.g. Japanese artist vs romanized),
+	// avoid dropping a legitimate localized entry.
+	if hasNonLatin(h.ArtistName) != hasNonLatin(m.Artist) {
+		return false
+	}
+	return true
+}
+
+func hasTokenOverlap(a, b string) bool {
+	ta := normalizeTokens(a)
+	tb := normalizeTokens(b)
+	if len(ta) == 0 || len(tb) == 0 {
+		return false
+	}
+	set := make(map[string]struct{}, len(ta))
+	for _, tok := range ta {
+		set[tok] = struct{}{}
+	}
+	for _, tok := range tb {
+		if _, ok := set[tok]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeTokens(s string) []string {
+	var out []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+	}
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return out
+}
+
+func hasNonLatin(s string) bool {
+	for _, r := range s {
+		if r > 0x024F && unicode.IsLetter(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) resolveRecognizedCatalogSongs(ctx context.Context, primarySF string, m recognize.Match) (string, []*searchHit) {
