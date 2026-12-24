@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/recognize"
@@ -16,8 +17,9 @@ import (
 )
 
 const (
-	recognizeTimeout     = 25 * time.Second
-	recognizeMaxSigsBody = 5
+	recognizeTimeout             = 25 * time.Second
+	recognizeMaxSigsBody         = 5
+	recognizeFallbackParallelism = 4
 )
 
 type recognizeSignaturesRequest struct {
@@ -183,43 +185,140 @@ func rankRecognizedHits(hits []*searchHit, m recognize.Match) []*searchHit {
 	return out
 }
 
+// recognizeFallbackStorefronts returns the ordered fallback storefronts to try
+// after primarySF misses: remaining served storefronts (active local accounts
+// in position order, then ready remote wrapper regions sorted alphabetically),
+// followed by "us" as a final read-only catalog fallback when not already listed.
+func (s *Server) recognizeFallbackStorefronts(primarySF string) []string {
+	primarySF = strings.ToLower(strings.TrimSpace(primarySF))
+	seen := make(map[string]bool, 4)
+	if primarySF != "" {
+		seen[primarySF] = true
+	}
+	var out []string
+	add := func(raw string) {
+		sf := strings.ToLower(strings.TrimSpace(raw))
+		if sf == "" || seen[sf] || !applemusic.ValidStorefront(sf) {
+			return
+		}
+		seen[sf] = true
+		out = append(out, sf)
+	}
+	if s.tokens != nil {
+		for _, sf := range s.tokens.ServedRegions() {
+			add(sf)
+		}
+	}
+	add("us")
+	return out
+}
+
+func (s *Server) lookupRecognizedStorefront(ctx context.Context, sf string, m recognize.Match) []*searchHit {
+	if sf == "" || ctx.Err() != nil {
+		return nil
+	}
+	var hits []*searchHit
+	hasCanonical := false
+	if m.ISRC != "" {
+		if songs, err := s.catalog.SongsByISRC(ctx, sf, m.ISRC); err == nil && len(songs) > 0 {
+			hits = make([]*searchHit, 0, len(songs)+1)
+			for _, song := range songs {
+				if m.AppleMusicID != "" && song.ID == m.AppleMusicID {
+					hasCanonical = true
+				}
+				hits = append(hits, songHit(sf, song))
+			}
+		}
+	}
+	// Always merge Shazam's canonical Apple Music ID when SongsByISRC
+	// omitted it (e.g. a Remastered Hi-Res edition issued under a new ISRC
+	// while Shazam's track record still carries the original ISRC).
+	if m.AppleMusicID != "" && !hasCanonical && ctx.Err() == nil {
+		if song, err := s.catalog.SongMetadata(ctx, sf, m.AppleMusicID); err == nil && song.ID != "" {
+			hits = append([]*searchHit{songHit(sf, song)}, hits...)
+		}
+	}
+	return hits
+}
+
 func (s *Server) resolveRecognizedCatalogSongs(ctx context.Context, primarySF string, m recognize.Match) (string, []*searchHit) {
 	if s.catalog == nil {
 		return primarySF, nil
 	}
-	storefronts := []string{primarySF}
-	if primarySF != "us" {
-		storefronts = append(storefronts, "us")
+	// Fast path: check the primary storefront alone so normal hits never spend
+	// extra catalog quota on fallback storefronts.
+	if hits := s.lookupRecognizedStorefront(ctx, primarySF, m); len(hits) > 0 {
+		return primarySF, hits
+	}
+	fallbacks := s.recognizeFallbackStorefronts(primarySF)
+	if len(fallbacks) == 0 || ctx.Err() != nil {
+		return primarySF, nil
+	}
+	if len(fallbacks) == 1 {
+		if hits := s.lookupRecognizedStorefront(ctx, fallbacks[0], m); len(hits) > 0 {
+			return fallbacks[0], hits
+		}
+		return primarySF, nil
 	}
 
-	for _, sf := range storefronts {
-		if sf == "" {
-			continue
-		}
-		var hits []*searchHit
-		hasCanonical := false
-		if m.ISRC != "" {
-			if songs, err := s.catalog.SongsByISRC(ctx, sf, m.ISRC); err == nil && len(songs) > 0 {
-				hits = make([]*searchHit, 0, len(songs)+1)
-				for _, song := range songs {
-					if m.AppleMusicID != "" && song.ID == m.AppleMusicID {
-						hasCanonical = true
-					}
-					hits = append(hits, songHit(sf, song))
+	type fallbackResult struct {
+		sf   string
+		hits []*searchHit
+	}
+	n := len(fallbacks)
+	results := make([]fallbackResult, n)
+	done := make([]bool, n)
+	cancels := make([]context.CancelFunc, n)
+
+	var (
+		mu      sync.Mutex
+		nextIdx int
+		bestIdx = n
+		wg      sync.WaitGroup
+	)
+	workers := min(n, recognizeFallbackParallelism)
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				if nextIdx >= bestIdx || nextIdx >= n || ctx.Err() != nil {
+					mu.Unlock()
+					return
 				}
+				idx := nextIdx
+				nextIdx++
+				taskCtx, cancel := context.WithCancel(ctx)
+				cancels[idx] = cancel
+				mu.Unlock()
+
+				hits := s.lookupRecognizedStorefront(taskCtx, fallbacks[idx], m)
+				cancel()
+
+				mu.Lock()
+				done[idx] = true
+				if len(hits) > 0 {
+					results[idx] = fallbackResult{sf: fallbacks[idx], hits: hits}
+					if idx < bestIdx {
+						bestIdx = idx
+						// Cancel any in-flight lower-priority storefronts while
+						// letting higher-priority ones (< idx) finish.
+						for j := idx + 1; j < nextIdx; j++ {
+							if !done[j] && cancels[j] != nil {
+								cancels[j]()
+							}
+						}
+					}
+				}
+				mu.Unlock()
 			}
-		}
-		// Always merge Shazam's canonical Apple Music ID when SongsByISRC
-		// omitted it (e.g. a Remastered Hi-Res edition issued under a new ISRC
-		// while Shazam's track record still carries the original ISRC).
-		if m.AppleMusicID != "" && !hasCanonical {
-			if song, err := s.catalog.SongMetadata(ctx, sf, m.AppleMusicID); err == nil && song.ID != "" {
-				hits = append([]*searchHit{songHit(sf, song)}, hits...)
-			}
-		}
-		if len(hits) > 0 {
-			return sf, hits
-		}
+		}()
+	}
+	wg.Wait()
+
+	if bestIdx < n {
+		return results[bestIdx].sf, results[bestIdx].hits
 	}
 	return primarySF, nil
 }

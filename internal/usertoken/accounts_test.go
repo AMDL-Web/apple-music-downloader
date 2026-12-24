@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -168,6 +169,25 @@ func TestDefaultAccountAndRegionSkipInactive(t *testing.T) {
 	}
 	if got := p.Token(cfg); got.Value != "" {
 		t.Fatalf("Token with all inactive = %+v, want empty", got)
+	}
+}
+
+func TestServedRegionsOrdersActiveAccountsThenRemoteSorted(t *testing.T) {
+	t.Parallel()
+	p := New()
+	p.SetAccounts([]Account{
+		{ID: "jp-2", Region: "jp", Position: 3, Active: true},
+		{ID: "disabled", Region: "kr", Position: 1, Active: true, Disabled: true},
+		{ID: "cn-default", Region: "CN", Position: 0, Active: true},
+		{ID: "jp-1", Region: "jp", Position: 2, Active: true},
+		{ID: "inactive", Region: "au", Position: 4, Active: false},
+	})
+	p.SetExtraRegions([]string{"tw", "gb", "jp", " ", "CN"})
+
+	got := p.ServedRegions()
+	want := []string{"cn", "jp", "gb", "tw"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ServedRegions() = %v, want %v", got, want)
 	}
 }
 

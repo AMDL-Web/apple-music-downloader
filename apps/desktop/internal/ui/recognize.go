@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -733,9 +734,18 @@ func (a *App) openRecognizedAlbum(h client.SearchHit) {
 		a.Sync()
 		return
 	}
+	sf := store.LinkStorefront(h.URL)
+	if sf == "" && a.Store != nil && a.Store.Recognize.Result != nil {
+		sf = strings.ToLower(strings.TrimSpace(a.Store.Recognize.Result.Storefront))
+	}
+	var albumURL string
+	if sf != "" {
+		albumURL = fmt.Sprintf("https://music.apple.com/%s/album/%s", sf, h.AlbumID)
+	}
 	a.OpenAlbum(client.SearchHit{
 		Type:              "album",
 		ID:                h.AlbumID,
+		URL:               albumURL,
 		Name:              firstNonEmptyStr(h.AlbumName, h.Name),
 		ArtistName:        h.ArtistName,
 		ArtistID:          h.ArtistID,
