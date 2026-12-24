@@ -18,7 +18,7 @@ func TestRecognizeScreenFlowAndMatchResult(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, run := demoOver(t, map[string]http.HandlerFunc{
-		"POST /api/v1/recognize/file": func(w http.ResponseWriter, r *http.Request) {
+		"POST /api/v1/recognize": func(w http.ResponseWriter, r *http.Request) {
 			testkit.Reply(w, http.StatusOK, client.RecognizeResult{
 				Matched:    true,
 				Storefront: "jp",
@@ -48,6 +48,14 @@ func TestRecognizeScreenFlowAndMatchResult(t *testing.T) {
 	})
 	a.PickRecognizeFile = func(done func(name string, data []byte, err string)) {
 		done("clip.m4a", []byte("fake-clip-bytes"), "")
+	}
+	a.DecodeRecognizeAudio = func(_ string, _ []byte, done func(pcm []int16, err string)) {
+		pcm := make([]int16, 4*recognize.TargetSampleRate)
+		for i := range pcm {
+			ts := float64(i) / float64(recognize.TargetSampleRate)
+			pcm[i] = int16(18000 * math.Sin(2*math.Pi*880*ts))
+		}
+		done(pcm, "")
 	}
 
 	tt := stillTester(a.View, 1280, 800)

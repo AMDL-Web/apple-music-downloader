@@ -24,8 +24,8 @@ func (a *App) pickRecognizeFile(done func(name string, data []byte, err string))
 			Title:  title,
 			Filters: []mygo.FileFilter{{
 				Name:       "Audio & Video Clips",
-				Extensions: []string{"m4a", "mp3", "flac", "wav", "ogg", "opus", "aac", "mp4", "webm", "mov"},
-				MIMETypes:  []string{"audio/*", "video/mp4", "video/webm"},
+				Extensions: []string{"m4a", "mp3", "flac", "wav", "aac", "mp4", "mov"},
+				MIMETypes:  []string{"audio/*", "video/mp4"},
 			}},
 		})
 		if err != nil {
@@ -76,10 +76,19 @@ func (a *App) readRecognizePathSync(path string, done func(name string, data []b
 	a.post(func() { done(name, raw, "") })
 }
 
-func (a *App) decodeRecognizeAudio(_ string, _ []byte, done func(pcm []int16, err string)) {
-	// Native desktop uploads clips directly to POST /api/v1/recognize/file so
-	// both embedded and remote server modes share one decoding path.
-	if done != nil {
-		go a.post(func() { done(nil, "use server decode") })
+// decodeRecognizeAudio decodes audio entirely on the desktop client using
+// MyGo's MP4/ALAC/AAC, FLAC, MP3, and WAV decoders so raw audio never crosses
+// the client/server boundary.
+func (a *App) decodeRecognizeAudio(name string, data []byte, done func(pcm []int16, err string)) {
+	if done == nil {
+		return
 	}
+	go func() {
+		pcm, err := decodeAudioClipTo16k(name, data)
+		if err != nil {
+			a.post(func() { done(nil, err.Error()) })
+			return
+		}
+		a.post(func() { done(pcm, "") })
+	}()
 }

@@ -12,7 +12,7 @@
     "AMDL_DEFAULT_THEME": "album-glass",
     "AMDL_UPSTREAM_ORIGIN": "https://demo.amdl.dev",
     "WISP_ENABLED": "true",
-    "WISP_ALLOWED_HOSTS": "*.apple.com,s.mzstatic.com",
+    "WISP_ALLOWED_HOSTS": "*.apple.com,s.mzstatic.com,amp.shazam.com",
     "WISP_ALLOWED_ORIGINS": "same-origin",
     "PAGE_CACHE_TTL": "60"
   }

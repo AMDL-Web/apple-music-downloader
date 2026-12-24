@@ -24,7 +24,7 @@ func (a *App) pickRecognizeFile(done func(name string, data []byte, err string))
 // 16 kHz mono PCM right on the client, avoiding large uploads. Callers fall
 // back to server-side decoding when the browser does not support a codec (such
 // as ALAC in Chromium).
-func (a *App) decodeRecognizeAudio(_ string, data []byte, done func(pcm []int16, err string)) {
+func (a *App) decodeRecognizeAudio(name string, data []byte, done func(pcm []int16, err string)) {
 	if done == nil {
 		return
 	}
@@ -125,11 +125,21 @@ func (a *App) decodeRecognizeAudio(_ string, data []byte, done func(pcm []int16,
 		onDecoded.Release()
 		onDecodeErr.Release()
 		closeCtx()
-		msg := "decode failed"
-		if len(args) > 0 && !args[0].IsUndefined() && !args[0].IsNull() {
-			msg = args[0].Call("toString").String()
-		}
-		go a.post(func() { done(nil, msg) })
+		// Fall back locally to the pure-Go decoders linked into Wasm (e.g.
+		// ALAC in M4A, which Chromium's Web Audio does not decode natively).
+		go func() {
+			if pcm, err := decodeAudioClipTo16k(name, data); err == nil && len(pcm) > 0 {
+				a.post(func() { done(pcm, "") })
+				return
+			}
+			msg := errClientUnsupportedAudio.Error()
+			if len(args) > 0 && !args[0].IsUndefined() && !args[0].IsNull() {
+				if raw := args[0].Call("toString").String(); raw != "" {
+					msg = raw
+				}
+			}
+			a.post(func() { done(nil, msg) })
+		}()
 		return nil
 	})
 	ctx.Call("decodeAudioData", ab).Call("then", onDecoded, onDecodeErr)

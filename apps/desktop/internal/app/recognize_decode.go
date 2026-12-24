@@ -1,81 +1,155 @@
-//go:build !js
-
-package recognize
+package app
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/egoist/mygo/audio"
+	mygoaac "github.com/egoist/mygo/audio/aac"
+	mygomp4 "github.com/egoist/mygo/audio/mp4"
 	"github.com/tphakala/go-flac/pcm"
 	"github.com/tphakala/go-mp3"
+
+	"amdl/internal/recognize"
 )
 
-const (
-	// MaxAudioFileBytes bounds uploaded audio clips for recognition (64 MiB).
-	MaxAudioFileBytes = 64 << 20
-	// maxDecodeSeconds caps decoded audio length to 5 minutes to bound memory.
-	maxDecodeSeconds = 300
-)
+const maxClientDecodeSeconds = 300
 
-// ErrUnsupportedAudioFormat reports an audio container/codec that could not be decoded.
-var ErrUnsupportedAudioFormat = errors.New("recognize: unsupported audio format")
+var errClientUnsupportedAudio = errors.New("unsupported audio format (supported locally: M4A/ALAC/AAC, MP3, FLAC, WAV)")
 
-// DecodeTo16kMono decodes WAV, FLAC, or MP3 audio bytes in pure Go, falling
-// back to ffmpeg (when installed) for M4A/AAC/ALAC/OGG/Opus/MP4 clips.
-func DecodeTo16kMono(ctx context.Context, filename string, data []byte) ([]int16, error) {
+// decodeAudioClipTo16k decodes WAV, FLAC, MP3, M4A/MP4 (ALAC, AAC, HE-AAC),
+// and ADTS AAC entirely on the client using the Go decoders already linked
+// into apps/desktop (both native desktop and browser Wasm). Raw audio bytes
+// are never sent to the backend.
+func decodeAudioClipTo16k(filename string, data []byte) ([]int16, error) {
 	if len(data) == 0 {
-		return nil, fmt.Errorf("%w: empty audio", ErrUnsupportedAudioFormat)
+		return nil, errClientUnsupportedAudio
 	}
-	if len(data) > MaxAudioFileBytes {
-		return nil, fmt.Errorf("%w: file exceeds %d MiB", ErrUnsupportedAudioFormat, MaxAudioFileBytes>>20)
+	if len(data) > recognize.MaxAudioFileBytes {
+		return nil, fmt.Errorf("audio clip exceeds %d MiB limit", recognize.MaxAudioFileBytes>>20)
 	}
 
 	ext := strings.ToLower(filepath.Ext(filename))
 	switch {
-	case isWAV(data) || ext == ".wav":
-		if samples, err := decodeWAV(data); err == nil {
+	case isWAVClip(data) || ext == ".wav":
+		if samples, err := decodeWAVClip(data); err == nil {
 			return samples, nil
 		}
-	case isFLAC(data) || ext == ".flac":
-		if samples, err := decodeFLAC(data); err == nil {
+	case isFLACClip(data) || ext == ".flac":
+		if samples, err := decodeFLACClip(data); err == nil {
 			return samples, nil
 		}
-	case isMP3(data) || ext == ".mp3":
-		if samples, err := decodeMP3(data); err == nil {
+	case isMP4Clip(data) || ext == ".m4a" || ext == ".mp4" || ext == ".mov":
+		if samples, err := decodeMP4Clip(data); err == nil {
+			return samples, nil
+		}
+	case isMP3Clip(data) || ext == ".mp3":
+		if samples, err := decodeMP3Clip(data); err == nil {
+			return samples, nil
+		}
+	case ext == ".aac":
+		if samples, err := decodeADTSClip(data); err == nil {
 			return samples, nil
 		}
 	}
 
-	return decodeWithFFmpeg(ctx, ext, data)
+	// Content-sniff fallback regardless of extension.
+	if samples, err := decodeMP4Clip(data); err == nil {
+		return samples, nil
+	}
+	if samples, err := decodeFLACClip(data); err == nil {
+		return samples, nil
+	}
+	if samples, err := decodeWAVClip(data); err == nil {
+		return samples, nil
+	}
+	if samples, err := decodeMP3Clip(data); err == nil {
+		return samples, nil
+	}
+	if samples, err := decodeADTSClip(data); err == nil {
+		return samples, nil
+	}
+	return nil, errClientUnsupportedAudio
 }
 
-func isWAV(b []byte) bool {
+func isWAVClip(b []byte) bool {
 	return len(b) >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WAVE"
 }
 
-func isFLAC(b []byte) bool {
+func isFLACClip(b []byte) bool {
 	return len(b) >= 4 && string(b[0:4]) == "fLaC"
 }
 
-func isMP3(b []byte) bool {
+func isMP4Clip(b []byte) bool {
+	return len(b) >= 8 && string(b[4:8]) == "ftyp"
+}
+
+func isMP3Clip(b []byte) bool {
 	if len(b) >= 3 && string(b[0:3]) == "ID3" {
 		return true
 	}
 	return len(b) >= 2 && b[0] == 0xff && (b[1]&0xe0) == 0xe0
 }
 
-func decodeWAV(data []byte) ([]int16, error) {
-	if !isWAV(data) {
-		return nil, fmt.Errorf("%w: not a WAV file", ErrUnsupportedAudioFormat)
+func decodeMyGoAudioDecoder(dec audio.Decoder) ([]int16, error) {
+	ch := dec.Channels()
+	sr := dec.SampleRate()
+	if ch <= 0 || sr <= 0 {
+		return nil, errClientUnsupportedAudio
+	}
+	maxSamples := sr * ch * maxClientDecodeSeconds
+	buf := make([]float32, 4096*ch)
+	var samples []float32
+	for len(samples) < maxSamples {
+		n, err := dec.Read(buf)
+		if n > 0 {
+			remain := maxSamples - len(samples)
+			if n > remain {
+				n = remain
+			}
+			samples = append(samples, buf[:n]...)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			if len(samples) >= recognize.MinClipSeconds*sr*ch {
+				break
+			}
+			return nil, err
+		}
+	}
+	if len(samples) == 0 {
+		return nil, errClientUnsupportedAudio
+	}
+	return recognize.DownmixAndResampleTo16k(samples, ch, sr), nil
+}
+
+func decodeMP4Clip(data []byte) ([]int16, error) {
+	dec, err := mygomp4.NewDecoder(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return decodeMyGoAudioDecoder(dec)
+}
+
+func decodeADTSClip(data []byte) ([]int16, error) {
+	dec, err := mygoaac.NewADTSDecoder(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return decodeMyGoAudioDecoder(dec)
+}
+
+func decodeWAVClip(data []byte) ([]int16, error) {
+	if !isWAVClip(data) {
+		return nil, errClientUnsupportedAudio
 	}
 	var (
 		audioFormat   uint16
@@ -100,7 +174,6 @@ func decodeWAV(data []byte) ([]int16, error) {
 				channels = binary.LittleEndian.Uint16(chunk[2:4])
 				sampleRate = binary.LittleEndian.Uint32(chunk[4:8])
 				bitsPerSample = binary.LittleEndian.Uint16(chunk[14:16])
-				// WAVE_FORMAT_EXTENSIBLE (0xFFFE): read SubFormat GUID's first 2 bytes.
 				if audioFormat == 0xfffe && len(chunk) >= 26 {
 					audioFormat = binary.LittleEndian.Uint16(chunk[24:26])
 				}
@@ -114,21 +187,19 @@ func decodeWAV(data []byte) ([]int16, error) {
 		}
 	}
 	if channels == 0 || sampleRate == 0 || len(pcmBytes) == 0 {
-		return nil, fmt.Errorf("%w: incomplete WAV", ErrUnsupportedAudioFormat)
+		return nil, errClientUnsupportedAudio
 	}
-
 	bytesPerSample := int(bitsPerSample) / 8
 	if bytesPerSample <= 0 {
-		return nil, fmt.Errorf("%w: invalid WAV bit depth %d", ErrUnsupportedAudioFormat, bitsPerSample)
+		return nil, errClientUnsupportedAudio
 	}
 	frameBytes := bytesPerSample * int(channels)
 	totalFrames := len(pcmBytes) / frameBytes
-	maxFrames := int(sampleRate) * maxDecodeSeconds
+	maxFrames := int(sampleRate) * maxClientDecodeSeconds
 	if totalFrames > maxFrames {
 		totalFrames = maxFrames
 	}
 	samples := make([]float32, totalFrames*int(channels))
-
 	switch {
 	case audioFormat == 1 && bitsPerSample == 8:
 		for i := range samples {
@@ -155,13 +226,12 @@ func decodeWAV(data []byte) ([]int16, error) {
 			samples[i] = math.Float32frombits(binary.LittleEndian.Uint32(pcmBytes[i*4 : i*4+4]))
 		}
 	default:
-		return nil, fmt.Errorf("%w: unsupported WAV format %d/%d-bit", ErrUnsupportedAudioFormat, audioFormat, bitsPerSample)
+		return nil, errClientUnsupportedAudio
 	}
-
-	return DownmixAndResampleTo16k(samples, int(channels), int(sampleRate)), nil
+	return recognize.DownmixAndResampleTo16k(samples, int(channels), int(sampleRate)), nil
 }
 
-func decodeFLAC(data []byte) ([]int16, error) {
+func decodeFLACClip(data []byte) ([]int16, error) {
 	dec, err := pcm.NewDecoder(bytes.NewReader(data), pcm.WithConvertTo(16))
 	if err != nil {
 		return nil, err
@@ -170,10 +240,9 @@ func decodeFLAC(data []byte) ([]int16, error) {
 	ch := int(info.Channels)
 	sr := int(info.SampleRate)
 	if ch <= 0 || sr <= 0 {
-		return nil, fmt.Errorf("%w: invalid FLAC stream info", ErrUnsupportedAudioFormat)
+		return nil, errClientUnsupportedAudio
 	}
-
-	maxSamples := sr * ch * maxDecodeSeconds
+	maxSamples := sr * ch * maxClientDecodeSeconds
 	buf := make([]byte, 32768)
 	var samples []float32
 	for len(samples) < maxSamples {
@@ -196,12 +265,12 @@ func decodeFLAC(data []byte) ([]int16, error) {
 		}
 	}
 	if len(samples) == 0 {
-		return nil, fmt.Errorf("%w: empty FLAC audio", ErrUnsupportedAudioFormat)
+		return nil, errClientUnsupportedAudio
 	}
-	return DownmixAndResampleTo16k(samples, ch, sr), nil
+	return recognize.DownmixAndResampleTo16k(samples, ch, sr), nil
 }
 
-func decodeMP3(data []byte) ([]int16, error) {
+func decodeMP3Clip(data []byte) ([]int16, error) {
 	dec := mp3.NewDecoder()
 	frameBuf := make([]float32, mp3.FrameSize*2)
 	var (
@@ -231,68 +300,12 @@ func decodeMP3(data []byte) ([]int16, error) {
 			continue
 		}
 		samples = append(samples, frameBuf[:n*channels]...)
-		if len(samples) >= sampleRate*channels*maxDecodeSeconds {
+		if len(samples) >= sampleRate*channels*maxClientDecodeSeconds {
 			break
 		}
 	}
 	if channels == 0 || sampleRate == 0 || len(samples) == 0 {
-		return nil, fmt.Errorf("%w: invalid MP3 stream", ErrUnsupportedAudioFormat)
+		return nil, errClientUnsupportedAudio
 	}
-	return DownmixAndResampleTo16k(samples, channels, sampleRate), nil
-}
-
-func decodeWithFFmpeg(ctx context.Context, ext string, data []byte) ([]int16, error) {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return nil, fmt.Errorf("%w: install ffmpeg to decode %s files (WAV, FLAC, and MP3 work natively)", ErrUnsupportedAudioFormat, ext)
-	}
-	pattern := "amdl-rec-*"
-	if ext != "" && len(ext) <= 8 && !strings.ContainsAny(ext, `/\`) {
-		pattern += ext
-	}
-	tmp, err := os.CreateTemp("", pattern)
-	if err != nil {
-		return nil, err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return nil, err
-	}
-	if err := tmp.Close(); err != nil {
-		return nil, err
-	}
-
-	cmd := exec.CommandContext(ctx, ffmpegPath,
-		"-v", "error",
-		"-nostdin",
-		"-i", tmpPath,
-		"-vn",
-		"-t", fmt.Sprintf("%d", maxDecodeSeconds),
-		"-ac", "1",
-		"-ar", fmt.Sprintf("%d", TargetSampleRate),
-		"-f", "s16le",
-		"pipe:1",
-	)
-	var out, errBuf bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errBuf
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errBuf.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return nil, fmt.Errorf("%w: %s", ErrUnsupportedAudioFormat, msg)
-	}
-	raw := out.Bytes()
-	if len(raw) < 2 {
-		return nil, fmt.Errorf("%w: no audio stream found", ErrUnsupportedAudioFormat)
-	}
-	n := len(raw) / 2
-	pcmOut := make([]int16, n)
-	for i := range n {
-		pcmOut[i] = int16(binary.LittleEndian.Uint16(raw[i*2 : i*2+2]))
-	}
-	return pcmOut, nil
+	return recognize.DownmixAndResampleTo16k(samples, channels, sampleRate), nil
 }

@@ -382,17 +382,20 @@ func (a *App) submitRecognizeClip(name string, data []byte) {
 	a.SyncStore()
 
 	if a.DecodeRecognizeAudio == nil {
-		s.RecognizeFile(seq, name, data, sf)
+		s.FailRecognize(seq, locales.RecognizeInvalidFile())
 		a.SyncStore()
 		return
 	}
 
-	// Browser Wasm decodes natively via Web Audio and submits compact (~6 KB)
-	// signatures; unsupported codecs (e.g. ALAC in Chromium) fall back cleanly
-	// to POST /api/v1/recognize/file.
+	// All audio decoding happens locally on the client (native Go decoders on
+	// desktop; Web Audio + pure-Go ALAC/FLAC/MP3 fallback in browser Wasm).
+	// Only compact (~6 KB) Shazam signatures are ever sent to POST /api/v1/recognize.
 	a.DecodeRecognizeAudio(name, data, func(pcm []int16, errMsg string) {
 		if errMsg != "" || len(pcm) == 0 {
-			s.RecognizeFile(seq, name, data, sf)
+			if errMsg == "" {
+				errMsg = locales.RecognizeInvalidFile()
+			}
+			s.FailRecognize(seq, errMsg)
 			a.SyncStore()
 			return
 		}
@@ -427,14 +430,11 @@ func (a *App) recognizeEmptyView(r *store.RecognizeState, dragOver *ui.Signal[bo
 	hasLive := a.StartAudioCapture != nil
 	hasSys := a.systemAudioSupported()
 
-	zone := ui.Column().Key("recognize-dropzone").Style(
+	zone := card().Key("recognize-dropzone").Style(
 		style.Width(style.Fill),
 		style.Padding(34, 24),
 		style.Gap(14),
 		style.Align(style.Center),
-		style.Radius(radiusCard),
-		style.Background(adaptiveInk.Raise),
-		style.BorderWidth(1),
 		style.Dynamic(func() style.Attr {
 			if dragOver.Get() {
 				return style.BorderColor(adaptiveInk.Accent)
@@ -458,7 +458,7 @@ func (a *App) recognizeEmptyView(r *store.RecognizeState, dragOver *ui.Signal[bo
 
 			// Interactive pulse medallion: clicking starts listening immediately.
 			medallion := ui.ButtonBase().Key("recognize-medallion").Style(
-				style.Width(56), style.Height(56), style.Radius(28),
+				style.Width(56), style.Height(56), style.Radius(radiusFull),
 				style.Background(adaptiveInk.AccentSoft),
 				style.Align(style.Center), style.Justify(style.Center),
 				style.Cursor(style.CursorPointer),
@@ -559,18 +559,15 @@ func (a *App) recognizeListeningView(r *store.RecognizeState) {
 		subColor = adaptiveInk.Warn
 	}
 
-	ui.Column().Key("recognize-listening").Style(
+	card().Key("recognize-listening").Style(
 		style.Width(style.Fill),
 		style.Padding(36, 24),
 		style.Gap(14),
 		style.Align(style.Center),
-		style.Radius(radiusCard),
-		style.Background(adaptiveInk.Raise),
-		style.BorderWidth(1),
 		style.BorderColor(adaptiveInk.Accent),
 	).Children(func() {
 		ui.Row().Style(
-			style.Width(56), style.Height(56), style.Radius(28),
+			style.Width(56), style.Height(56), style.Radius(radiusFull),
 			style.Background(adaptiveInk.AccentSoft),
 			style.Align(style.Center), style.Justify(style.Center),
 			style.Gap(3),
@@ -614,18 +611,14 @@ func (a *App) recognizeBusyView(r *store.RecognizeState) {
 	if r.FileSize > 0 {
 		meta = joinParts([]string{r.FileName, format.Bytes(r.FileSize)})
 	}
-	ui.Column().Key("recognize-busy").Style(
+	card().Key("recognize-busy").Style(
 		style.Width(style.Fill),
 		style.Padding(36, 24),
 		style.Gap(12),
 		style.Align(style.Center),
-		style.Radius(radiusCard),
-		style.Background(adaptiveInk.Raise),
-		style.BorderWidth(1),
-		style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		ui.Box().Style(
-			style.Width(56), style.Height(56), style.Radius(28),
+			style.Width(56), style.Height(56), style.Radius(radiusFull),
 			style.Background(adaptiveInk.Wash),
 			style.Align(style.Center), style.Justify(style.Center),
 		).Children(func() {
@@ -645,15 +638,11 @@ func (a *App) recognizeNoMatchView(r *store.RecognizeState, sourceSig *ui.Signal
 	offline := a.Store.Conn.Phase == client.Offline
 	hasLive := a.StartAudioCapture != nil
 	hasSys := a.systemAudioSupported()
-	ui.Column().Key("recognize-nomatch").Style(
+	card().Key("recognize-nomatch").Style(
 		style.Width(style.Fill),
 		style.Padding(32, 24),
 		style.Gap(12),
 		style.Align(style.Center),
-		style.Radius(radiusCard),
-		style.Background(adaptiveInk.Raise),
-		style.BorderWidth(1),
-		style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		ui.Text(locales.RecognizeNoMatchTitle()).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true))
 		ui.Text(locales.RecognizeNoMatchHint()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))

@@ -3194,44 +3194,6 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorResponse'}
-  /api/v1/recognize/file:
-    post:
-      tags: [Search]
-      summary: Recognize a track from an uploaded audio clip up to 64 MiB
-      operationId: recognizeFile
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file]
-              properties:
-                storefront: {type: string}
-                file: {type: string, format: binary}
-      responses:
-        '200':
-          description: Recognition outcome with optional Apple Music catalog enrichment.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RecognizeResponse'
-        '400': {$ref: '#/components/responses/BadRequest'}
-        '413':
-          description: request_too_large
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ErrorResponse'}
-        '429':
-          description: rate_limited
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ErrorResponse'}
-        '502':
-          description: upstream_error
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ErrorResponse'}
   /api/v1/search:
     get:
       tags: [Search]

@@ -22,6 +22,8 @@ const (
 	MinClipSeconds = 3
 	// WindowSeconds is the optimal single-signature duration for Shazam matching.
 	WindowSeconds = 12
+	// MaxAudioFileBytes bounds local audio clips decoded on the client (64 MiB).
+	MaxAudioFileBytes = 64 << 20
 
 	sigMagic1          uint32 = 0xcafe2580
 	sigMagic2          uint32 = 0x94119c00

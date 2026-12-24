@@ -3,10 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
-	"math"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -78,59 +75,6 @@ func TestRecognizeSignaturesEnrichesCatalogByISRC(t *testing.T) {
 	}
 	if got.Song.Name != "アイドル" || got.Song.ID != "1707581765" || got.Song.AlbumID != "1707581658" {
 		t.Fatalf("unexpected catalog song: %+v", got.Song)
-	}
-}
-
-func TestRecognizeFileDecodesWAVAndReturnsMatch(t *testing.T) {
-	t.Parallel()
-	srv := newServer(t, Deps{})
-	var gotSigs int
-	srv.recognizeFn = func(_ context.Context, sigs []recognize.EncodedSignature) (recognize.Match, error) {
-		gotSigs = len(sigs)
-		return recognize.Match{Matched: false}, nil
-	}
-
-	// Build a valid 4-second 16 kHz mono WAV clip.
-	const sr = 16000
-	frames := sr * 4
-	dataBytes := frames * 2
-	wav := make([]byte, 44+dataBytes)
-	copy(wav[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(wav[4:8], uint32(36+dataBytes))
-	copy(wav[8:12], "WAVE")
-	copy(wav[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(wav[16:20], 16)
-	binary.LittleEndian.PutUint16(wav[20:22], 1)
-	binary.LittleEndian.PutUint16(wav[22:24], 1)
-	binary.LittleEndian.PutUint32(wav[24:28], sr)
-	binary.LittleEndian.PutUint32(wav[28:32], sr*2)
-	binary.LittleEndian.PutUint16(wav[32:34], 2)
-	binary.LittleEndian.PutUint16(wav[34:36], 16)
-	copy(wav[36:40], "data")
-	binary.LittleEndian.PutUint32(wav[40:44], uint32(dataBytes))
-	for i := range frames {
-		s := int16(18000 * math.Sin(2*math.Pi*440*float64(i)/sr))
-		binary.LittleEndian.PutUint16(wav[44+i*2:], uint16(s))
-	}
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	fw, err := mw.CreateFormFile("file", "clip.wav")
-	if err != nil {
-		t.Fatalf("CreateFormFile: %v", err)
-	}
-	_, _ = fw.Write(wav)
-	_ = mw.Close()
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/recognize/file", &buf)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	srv.Routes().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if gotSigs != 1 {
-		t.Fatalf("got %d generated signatures, want 1", gotSigs)
 	}
 }
 

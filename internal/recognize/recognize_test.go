@@ -2,7 +2,6 @@ package recognize
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -48,7 +47,6 @@ func TestSignatureBinaryRoundTrip(t *testing.T) {
 
 func TestGenerateExtractsPeaksAndSelectsLoudestWindow(t *testing.T) {
 	t.Parallel()
-	// 24 seconds at 16 kHz: first 8s quiet, middle 12s rich chord (440 + 880 + 1760 Hz), last 4s quiet.
 	pcm := make([]int16, 24*TargetSampleRate)
 	for i := 8 * TargetSampleRate; i < 20*TargetSampleRate; i++ {
 		ts := float64(i) / float64(TargetSampleRate)
@@ -83,36 +81,17 @@ func TestGenerateExtractsPeaksAndSelectsLoudestWindow(t *testing.T) {
 	}
 }
 
-func TestDecodeWAVAndResample48kTo16k(t *testing.T) {
+func TestResample48kTo16k(t *testing.T) {
 	t.Parallel()
 	const sr = 48000
 	const dur = 4
-	frames := sr * dur
-	dataBytes := frames * 2 * 2 // stereo 16-bit
-	buf := make([]byte, 44+dataBytes)
-	copy(buf[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataBytes))
-	copy(buf[8:12], "WAVE")
-	copy(buf[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(buf[16:20], 16)
-	binary.LittleEndian.PutUint16(buf[20:22], 1) // PCM
-	binary.LittleEndian.PutUint16(buf[22:24], 2) // stereo
-	binary.LittleEndian.PutUint32(buf[24:28], sr)
-	binary.LittleEndian.PutUint32(buf[28:32], sr*4)
-	binary.LittleEndian.PutUint16(buf[32:34], 4)
-	binary.LittleEndian.PutUint16(buf[34:36], 16)
-	copy(buf[36:40], "data")
-	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataBytes))
-	for i := range frames {
-		s := int16(18000 * math.Sin(2*math.Pi*1000*float64(i)/sr))
-		binary.LittleEndian.PutUint16(buf[44+i*4:], uint16(s))
-		binary.LittleEndian.PutUint16(buf[44+i*4+2:], uint16(s))
+	stereo := make([]float32, sr*dur*2)
+	for i := range sr * dur {
+		s := float32(0.55 * math.Sin(2*math.Pi*1000*float64(i)/sr))
+		stereo[i*2] = s
+		stereo[i*2+1] = s
 	}
-
-	pcm, err := DecodeTo16kMono(context.Background(), "clip.wav", buf)
-	if err != nil {
-		t.Fatalf("DecodeTo16kMono: %v", err)
-	}
+	pcm := DownmixAndResampleTo16k(stereo, 2, sr)
 	wantLen := dur * TargetSampleRate
 	if diff := len(pcm) - wantLen; diff < -16 || diff > 16 {
 		t.Fatalf("got %d samples, want ~%d", len(pcm), wantLen)

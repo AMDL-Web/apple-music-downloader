@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,12 +11,12 @@ import (
 	"unicode"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/browsernet"
 	"amdl/internal/recognize"
 )
 
 const (
 	recognizeTimeout     = 25 * time.Second
-	recognizeMaxWindows  = 3
 	recognizeMaxSigsBody = 5
 )
 
@@ -50,101 +49,6 @@ func (s *Server) recognizeSignatures(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.finishRecognize(w, r, req.Storefront, req.Signatures)
-}
-
-func (s *Server) recognizeFile(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, recognize.MaxAudioFileBytes+(1<<20))
-	mr, err := r.MultipartReader()
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeError(w, 413, CodeRequestTooLarge, "audio clip exceeds 64 MiB limit")
-			return
-		}
-		writeError(w, 400, CodeInvalidRequest, "expected multipart/form-data request")
-		return
-	}
-
-	var (
-		storefront string
-		filename   string
-		audioData  []byte
-	)
-	for {
-		part, err := mr.NextPart()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				writeError(w, 413, CodeRequestTooLarge, "audio clip exceeds 64 MiB limit")
-				return
-			}
-			writeError(w, 400, CodeInvalidRequest, "failed to read multipart upload")
-			return
-		}
-		name := part.FormName()
-		switch name {
-		case "storefront":
-			b, _ := io.ReadAll(io.LimitReader(part, 32))
-			storefront = strings.TrimSpace(string(b))
-		case "file":
-			filename = part.FileName()
-			b, readErr := io.ReadAll(io.LimitReader(part, recognize.MaxAudioFileBytes+1))
-			part.Close()
-			if readErr != nil {
-				var maxErr *http.MaxBytesError
-				if errors.As(readErr, &maxErr) {
-					writeError(w, 413, CodeRequestTooLarge, "audio clip exceeds 64 MiB limit")
-					return
-				}
-				writeError(w, 400, CodeInvalidRequest, "failed to read audio file")
-				return
-			}
-			if len(b) > recognize.MaxAudioFileBytes {
-				writeError(w, 413, CodeRequestTooLarge, "audio clip exceeds 64 MiB limit")
-				return
-			}
-			audioData = b
-			continue
-		}
-		part.Close()
-	}
-
-	if len(audioData) == 0 {
-		writeError(w, 400, CodeInvalidRequest, "file field is required")
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), recognizeTimeout)
-	defer cancel()
-
-	pcm, err := recognize.DecodeTo16kMono(ctx, filename, audioData)
-	if err != nil {
-		writeError(w, 400, CodeInvalidRequest, err.Error())
-		return
-	}
-	wins, err := recognize.SelectWindows(pcm, recognizeMaxWindows)
-	if err != nil {
-		writeError(w, 400, CodeInvalidRequest, err.Error())
-		return
-	}
-	sigs := make([]recognize.EncodedSignature, 0, len(wins))
-	for _, wnd := range wins {
-		sig := recognize.Generate(wnd.Samples)
-		uri, err := sig.EncodeURI()
-		if err != nil {
-			writeError(w, 500, CodeInternalError, "failed to encode audio signature")
-			return
-		}
-		sigs = append(sigs, recognize.EncodedSignature{
-			URI:      uri,
-			SampleMS: sig.DurationMS(),
-			StartSec: wnd.StartSec,
-		})
-	}
-	s.finishRecognize(w, r, storefront, sigs)
 }
 
 func (s *Server) finishRecognize(w http.ResponseWriter, r *http.Request, requestedStorefront string, sigs []recognize.EncodedSignature) {
@@ -222,7 +126,6 @@ func rankRecognizedHits(hits []*searchHit, m recognize.Match) []*searchHit {
 	if len(filtered) == 0 {
 		filtered = hits
 	}
-	// Stable sort preserves upstream non-compilation vs compilation order on ties.
 	type scored struct {
 		hit   *searchHit
 		owned int
@@ -276,13 +179,9 @@ func isLikelyDirtyISRCCollision(h *searchHit, m recognize.Match) bool {
 	if strings.TrimSpace(m.Artist) == "" || strings.TrimSpace(m.Title) == "" {
 		return false
 	}
-	// If either artist or title shares any normalized token (handling localized
-	// titles where artist matches, or artist aliases where title matches), keep it.
 	if hasTokenOverlap(h.ArtistName, m.Artist) || hasTokenOverlap(h.Name, m.Title) {
 		return false
 	}
-	// When both scripts are non-Latin vs Latin (e.g. Japanese artist vs romanized),
-	// avoid dropping a legitimate localized entry.
 	if hasNonLatin(h.ArtistName) != hasNonLatin(m.Artist) {
 		return false
 	}
@@ -368,14 +267,18 @@ func (s *Server) resolveRecognizedCatalogSongs(ctx context.Context, primarySF st
 }
 
 func (s *Server) newShazamClient() *recognize.ShazamClient {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	rt := browsernet.ControlOrDefaultRoundTripper()
 	if rawProxy := strings.TrimSpace(s.currentConfig().Catalog.Proxy); rawProxy != "" {
-		if u, err := url.Parse(rawProxy); err == nil {
-			tr.Proxy = http.ProxyURL(u)
+		if base, ok := rt.(*http.Transport); ok {
+			if u, err := url.Parse(rawProxy); err == nil {
+				cloned := base.Clone()
+				cloned.Proxy = http.ProxyURL(u)
+				rt = cloned
+			}
 		}
 	}
 	return recognize.NewShazamClient(&http.Client{
 		Timeout:   15 * time.Second,
-		Transport: tr,
+		Transport: rt,
 	})
 }

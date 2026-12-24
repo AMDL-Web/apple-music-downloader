@@ -24,7 +24,7 @@ const CLOSE_UNREACHABLE = 0x42;
 const CLOSE_TIMEOUT = 0x43;
 const CLOSE_BLOCKED = 0x47;
 
-export const DEFAULT_ALLOWED_HOSTS = Object.freeze(["*.apple.com", "s.mzstatic.com"]);
+export const DEFAULT_ALLOWED_HOSTS = Object.freeze(["*.apple.com", "s.mzstatic.com", "amp.shazam.com"]);
 export const DEFAULT_ALLOWED_ORIGINS = Object.freeze(["same-origin"]);
 export const WISP_PATHS = new Set(["/wisp", "/wisp/"]);
 

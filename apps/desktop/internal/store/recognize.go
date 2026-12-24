@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"strings"
 	"time"
 
@@ -251,38 +250,6 @@ func (s *Store) RecognizeSignatures(seq uint64, fileName string, size int64, sto
 
 	go func() {
 		res, err := c.RecognizeSignatures(ctx, storefront, sigs)
-		s.postIf(ctx, func() {
-			s.finishRecognize(seq, fileName, res, err)
-		})
-	}()
-}
-
-// RecognizeFile uploads an audio clip to POST /api/v1/recognize/file.
-func (s *Store) RecognizeFile(seq uint64, fileName string, data []byte, storefront string) {
-	r := &s.Recognize
-	if seq == 0 {
-		r.seq++
-		seq = r.seq
-	} else if seq != r.seq {
-		return
-	}
-	c, ctx := s.client, s.ctx
-	if c == nil {
-		s.FailRecognize(seq, "Backend is not connected")
-		return
-	}
-	r.Busy = true
-	r.Listening = false
-	r.Stage = "matching"
-	r.FileName = fileName
-	r.FileSize = int64(len(data))
-	r.Result = nil
-	r.Err = ""
-	s.markDirty(DirtyRecognize)
-
-	payload := append([]byte(nil), data...)
-	go func() {
-		res, err := c.RecognizeFile(ctx, storefront, fileName, bytes.NewReader(payload))
 		s.postIf(ctx, func() {
 			s.finishRecognize(seq, fileName, res, err)
 		})
