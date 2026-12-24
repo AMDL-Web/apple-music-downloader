@@ -172,11 +172,20 @@ func (a *App) OpenURL(url string) {
 func (a *App) RedeemWrapperTicket(server, ticket string, done func(appui.WrapperRedeemResult)) {
 	go func() {
 		res, err := wrapper.RedeemConnectTicket(context.Background(), server, ticket, nil)
+		tier := strings.TrimSpace(res.Tier)
+		var serverMaxRPS float64
+		if res.Limits != nil {
+			if tier == "" {
+				tier = strings.TrimSpace(res.Limits.Tier)
+			}
+			serverMaxRPS = res.Limits.MaxRequestsPerSecond
+		}
 		out := appui.WrapperRedeemResult{
-			Address: res.Address,
-			Token:   res.Token,
-			Name:    res.Name,
-			Tier:    res.Tier,
+			Address:      res.Address,
+			Token:        res.Token,
+			Name:         res.Name,
+			Tier:         tier,
+			ServerMaxRPS: serverMaxRPS,
 		}
 		if err != nil {
 			var re *wrapper.ReplyError

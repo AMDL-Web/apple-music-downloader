@@ -472,12 +472,22 @@ func (cf *Config) acceptWrite(seq uint64, ans configAnswer) bool {
 // SetRemoteWrapper saves wrapper.address and wrapper.token atomically,
 // enabling the remote wrapper unless wrapper.enabled is locked by an override.
 func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
+	s.SetRemoteWrapperWithRateLimit(address, token, nil, done)
+}
+
+// SetRemoteWrapperWithRateLimit saves wrapper.address and wrapper.token
+// atomically, optionally setting wrapper.max_requests_per_second (for example
+// 0 when connecting an explicit "unlimited" tier backend) unless locked.
+func (s *Store) SetRemoteWrapperWithRateLimit(address, token string, maxRPS *int, done func(err string)) {
 	patch := map[string]any{"address": address}
 	if s.Config.LockedBy("wrapper.enabled") == "" {
 		patch["enabled"] = true
 	}
 	if s.Config.LockedBy("wrapper.token") == "" {
 		patch["token"] = token
+	}
+	if maxRPS != nil && s.Config.LockedBy("wrapper.max_requests_per_second") == "" {
+		patch["max_requests_per_second"] = *maxRPS
 	}
 	s.saveRemoteWrapper(patch, done)
 }
@@ -521,6 +531,14 @@ func (s *Store) saveRemoteWrapper(patch map[string]any, done func(string)) {
 		delete(cf.saves, "wrapper.enabled")
 		delete(cf.Saving, "wrapper.enabled")
 		delete(cf.sent, "wrapper.enabled")
+	}
+	if _, hasRPS := patch["max_requests_per_second"]; hasRPS {
+		cf.ForgetRefusal("wrapper.max_requests_per_second")
+		delete(cf.queued, "wrapper.max_requests_per_second")
+		delete(cf.pending, "wrapper.max_requests_per_second")
+		delete(cf.saves, "wrapper.max_requests_per_second")
+		delete(cf.Saving, "wrapper.max_requests_per_second")
+		delete(cf.sent, "wrapper.max_requests_per_second")
 	}
 	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx

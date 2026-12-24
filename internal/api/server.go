@@ -158,6 +158,41 @@ type Server struct {
 	// streams is cancelled by EndStreams; every SSE loop also watches it.
 	streams    context.Context
 	endStreams context.CancelFunc
+	// pendingUnlimitedInit tracks a newly added remote wrapper whose
+	// max_requests_per_second was left at the legacy default (5) so the first
+	// ready /status reporting tier="unlimited" can initialize it to 0 once.
+	wrapperRateInitMu    sync.Mutex
+	pendingUnlimitedInit *wrapperEndpointKey
+}
+
+type wrapperEndpointKey struct {
+	address string
+	token   string
+}
+
+func (s *Server) setPendingUnlimitedRateInit(address, token string) {
+	s.wrapperRateInitMu.Lock()
+	s.pendingUnlimitedInit = &wrapperEndpointKey{address: address, token: token}
+	s.wrapperRateInitMu.Unlock()
+}
+
+func (s *Server) clearPendingUnlimitedRateInit() {
+	s.wrapperRateInitMu.Lock()
+	s.pendingUnlimitedInit = nil
+	s.wrapperRateInitMu.Unlock()
+}
+
+func (s *Server) consumePendingUnlimitedRateInit(address, token string) bool {
+	s.wrapperRateInitMu.Lock()
+	defer s.wrapperRateInitMu.Unlock()
+	if s.pendingUnlimitedInit == nil {
+		return false
+	}
+	match := s.pendingUnlimitedInit.address == address && s.pendingUnlimitedInit.token == token
+	if match {
+		s.pendingUnlimitedInit = nil
+	}
+	return match
 }
 
 // New returns a Server for deps, or an error naming the first required

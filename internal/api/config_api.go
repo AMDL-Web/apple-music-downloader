@@ -280,6 +280,8 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	var prevTempDir string
 	var prevWrapper config.WrapperConfig
 	var changedKeys []string
+	var explicitRPS bool
+	var rpsLocked bool
 	mutated := false
 	updated, err := s.cfg.UpdateAndSaveWithLocks(func(current config.Config, lockedMap map[string]string) (config.Config, error) {
 		mutated = true
@@ -296,12 +298,15 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		var rawWrapper struct {
 			Wrapper *struct {
-				Token *string `json:"token"`
+				Token                *string `json:"token"`
+				MaxRequestsPerSecond *int    `json:"max_requests_per_second"`
 			} `json:"wrapper"`
 		}
 		_ = json.Unmarshal(body, &rawWrapper)
 		explicitToken := rawWrapper.Wrapper != nil && rawWrapper.Wrapper.Token != nil &&
 			*rawWrapper.Wrapper.Token != secretMask && strings.TrimSpace(*rawWrapper.Wrapper.Token) != ""
+		explicitRPS = rawWrapper.Wrapper != nil && rawWrapper.Wrapper.MaxRequestsPerSecond != nil
+		rpsLocked = lockedMap["wrapper.max_requests_per_second"] != ""
 
 		// Preserve saved wrapper credentials when the client sends back the
 		// masked token ("...") or redacted address. Only extract embedded URL
@@ -428,6 +433,14 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	s.applyLoggingConfig()
 	s.configureMediaCDNAuto()
 	if updated.Wrapper != prevWrapper {
+		endpointAddedOrSwitched := updated.Wrapper.Enabled && strings.TrimSpace(updated.Wrapper.Address) != "" &&
+			(updated.Wrapper.Address != prevWrapper.Address || updated.Wrapper.Token != prevWrapper.Token || !prevWrapper.Enabled)
+		switch {
+		case endpointAddedOrSwitched && !explicitRPS && !rpsLocked && updated.Wrapper.MaxRequestsPerSecond == config.Default().Wrapper.MaxRequestsPerSecond:
+			s.setPendingUnlimitedRateInit(updated.Wrapper.Address, updated.Wrapper.Token)
+		case endpointAddedOrSwitched || explicitRPS || !updated.Wrapper.Enabled || strings.TrimSpace(updated.Wrapper.Address) == "":
+			s.clearPendingUnlimitedRateInit()
+		}
 		s.applyWrapperConfig(r.Context())
 	}
 	if len(changedKeys) > 0 {

@@ -165,12 +165,13 @@ type WrapperConnectRequest struct {
 
 // WrapperRedeemResult reports the outcome of POST <server>/connect/redeem.
 type WrapperRedeemResult struct {
-	Address    string
-	Token      string
-	Name       string
-	Tier       string
-	HTTPStatus int
-	Err        string
+	Address      string
+	Token        string
+	Name         string
+	Tier         string
+	ServerMaxRPS float64
+	HTTPStatus   int
+	Err          string
 }
 
 // AccountImportResult reports the outcome of an in-process account credential
