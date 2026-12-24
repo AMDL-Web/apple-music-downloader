@@ -41,8 +41,18 @@ type RecognizeState struct {
 	Err            string
 	History        []RecognizeHistoryEntry
 
-	seq            uint64
-	lastPrefetchID string
+	seq             uint64
+	prefetchKey     string
+	prefetchDone    bool
+	prefetchWaiters []func()
+}
+
+// RecognizeSeq returns the current recognition generation token.
+func (s *Store) RecognizeSeq() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.Recognize.seq
 }
 
 // BeginRecognizeListen starts a new live audio capture session ("mic" or
@@ -122,9 +132,10 @@ func (s *Store) StopRecognizeListen(seq uint64) {
 }
 
 // ProbeRecognizeListen submits a progressive Shazam signature while capture
-// keeps running. On a match, it finishes the session and invokes onDone so the
-// caller stops hardware capture at once.
-func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.RecognizeSignature, final bool, onDone func()) {
+// keeps running. On a match, it finishes the session and invokes onDone with
+// matched=true and the matched result so the caller can stop hardware capture
+// immediately and optionally hand off synced playback.
+func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.RecognizeSignature, final bool, onDone func(matched bool, res client.RecognizeResult)) {
 	r := &s.Recognize
 	if !r.Listening || seq != r.seq || r.ProbeInFlight {
 		return
@@ -132,7 +143,7 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 	c, ctx := s.client, s.ctx
 	if c == nil {
 		if onDone != nil {
-			onDone()
+			onDone(false, client.RecognizeResult{})
 		}
 		s.FailRecognize(seq, "Backend is not connected")
 		return
@@ -160,7 +171,7 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 					r.Err = err.Error()
 					s.markDirty(DirtyRecognize)
 					if onDone != nil {
-						onDone()
+						onDone(false, client.RecognizeResult{})
 					}
 					return
 				}
@@ -174,7 +185,7 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 				r.ListenLevel = 0
 				s.recordRecognizeResult("", source, res)
 				if onDone != nil {
-					onDone()
+					onDone(true, res)
 				}
 				return
 			}
@@ -188,7 +199,7 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 				r.Err = ""
 				s.markDirty(DirtyRecognize)
 				if onDone != nil {
-					onDone()
+					onDone(false, res)
 				}
 				return
 			}
@@ -364,20 +375,48 @@ func (s *Store) ClearRecognizeHistory() {
 // clicking Play starts immediately. Safe to call repeatedly; deduplicates
 // back-to-back requests for the same song/storefront/stream tuple.
 func (s *Store) PrefetchRecognizedPlayback(songID, storefront string, stream playerstate.Stream) {
+	s.PrefetchRecognizedPlaybackWith(songID, storefront, stream, nil)
+}
+
+// PrefetchRecognizedPlaybackWith warms M3U8 and FairPlay keys like
+// PrefetchRecognizedPlayback and invokes onReady on the UI thread as soon as
+// the warm-up finishes (or immediately if already warmed for the same key).
+func (s *Store) PrefetchRecognizedPlaybackWith(songID, storefront string, stream playerstate.Stream, onReady func()) {
 	if s == nil || s.client == nil || s.ctx == nil {
+		if onReady != nil {
+			onReady()
+		}
 		return
 	}
 	songID = strings.TrimSpace(songID)
 	storefront = strings.TrimSpace(storefront)
 	if songID == "" {
+		if onReady != nil {
+			onReady()
+		}
 		return
 	}
 	st := stream.Normalized()
 	key := songID + "|" + storefront + "|" + st.Level + "|" + st.Atmos + "|" + st.Policy
-	if s.Recognize.lastPrefetchID == key {
+	r := &s.Recognize
+	if r.prefetchKey == key {
+		if r.prefetchDone {
+			if onReady != nil {
+				onReady()
+			}
+			return
+		}
+		if onReady != nil {
+			r.prefetchWaiters = append(r.prefetchWaiters, onReady)
+		}
 		return
 	}
-	s.Recognize.lastPrefetchID = key
+	r.prefetchKey = key
+	r.prefetchDone = false
+	r.prefetchWaiters = nil
+	if onReady != nil {
+		r.prefetchWaiters = append(r.prefetchWaiters, onReady)
+	}
 
 	c := s.client
 	parent := s.ctx
@@ -391,6 +430,19 @@ func (s *Store) PrefetchRecognizedPlayback(songID, storefront string, stream pla
 			Atmos:      st.Atmos,
 			Policy:     st.Policy,
 			Ahead:      true,
+		})
+		s.postIf(parent, func() {
+			if r.prefetchKey != key {
+				return
+			}
+			r.prefetchDone = true
+			waiters := r.prefetchWaiters
+			r.prefetchWaiters = nil
+			for _, fn := range waiters {
+				if fn != nil {
+					fn()
+				}
+			}
 		})
 	}()
 }

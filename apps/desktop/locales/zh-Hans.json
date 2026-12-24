@@ -1750,5 +1750,7 @@
   "recognizeSourceTab": "标签页音频",
   "recognizeListeningSystemTitle": "正在监听系统音频…",
   "recognizeListeningTabTitle": "正在监听标签页音频…",
-  "recognizeSilenceHint": "没有听到声音，请检查音源"
+  "recognizeSilenceHint": "没有听到声音，请检查音源",
+  "recognizeAutoPlay": "识曲后自动跟播",
+  "recognizeAutoPlayHint": "命中并预取就绪后，自动从当前实时进度接着播放"
 }

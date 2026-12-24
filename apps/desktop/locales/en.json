@@ -4539,5 +4539,7 @@
   "recognizeSourceTab": "Tab audio",
   "recognizeListeningSystemTitle": "Listening to system audio…",
   "recognizeListeningTabTitle": "Listening to tab audio…",
-  "recognizeSilenceHint": "No sound detected. Check the source."
+  "recognizeSilenceHint": "No sound detected. Check the source.",
+  "recognizeAutoPlay": "Continue playing",
+  "recognizeAutoPlayHint": "Continue playback at the live timestamp right after matching"
 }

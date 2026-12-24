@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/player"
 	"github.com/SyngUp/amcore-hiro-go/queue"
 	"github.com/SyngUp/amcore-hiro-go/subtitles"
 	s "github.com/egoist/mygo/style"
@@ -697,12 +698,21 @@ func (p *Playback) Previous() {
 }
 
 func (p *Playback) play(q []listening.Track, index int) {
+	p.playSynced(q, index, player.SyncAnchor{})
+}
+
+func (p *Playback) playSynced(q []listening.Track, index int, anchor player.SyncAnchor) {
 	if index >= 0 && index < len(q) {
 		st := p.State.Peek()
-		p.Play(q, listening.Start{
+		start := listening.Start{
 			Index: index, Shuffle: st.Shuffle, Repeat: st.Repeat,
 			Origin: q[index].Origin, Account: q[index].Account, Storefront: q[index].Storefront,
-		})
+		}
+		if anchor.IsLive() || anchor.Offset > 0 {
+			start.Position = anchor.PositionAt(time.Now())
+			start.SyncAnchor = anchor
+		}
+		p.Play(q, start)
 	}
 }
 
@@ -1110,6 +1120,10 @@ func (a *App) canPlaySong(h client.SearchHit) bool {
 }
 
 func (a *App) playSong(h client.SearchHit, account string) {
+	a.playSongSynced(h, account, player.SyncAnchor{})
+}
+
+func (a *App) playSongSynced(h client.SearchHit, account string, anchor player.SyncAnchor) {
 	isVideo := h.Type == "music-video"
 	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, ArtistCredits: ampCredits(h.ArtistCredits), Album: h.AlbumName,
 		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: account,
@@ -1117,7 +1131,7 @@ func (a *App) playSong(h client.SearchHit, account string) {
 		Duration:   time.Duration(h.DurationMS) * time.Millisecond, IsVideo: isVideo,
 		Atmos: listening.AtmosHintFromTraits(h.AudioTraits)}
 	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
-	a.Player.play([]listening.Track{t}, 0)
+	a.Player.playSynced([]listening.Track{t}, 0, anchor)
 	if isVideo {
 		a.Player.expanded.Set(true)
 	}

@@ -329,7 +329,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 	overrideFor := func(index int) *streamOverride {
 		return streamOverrideForQueue(index, q.order, start.IDs, overrides, preferred)
 	}
-	playAt := func(index int, position time.Duration, override *streamOverride) {
+	playAt := func(index int, position time.Duration, anchor player.SyncAnchor, override *streamOverride) {
 		p.Stop()
 		if override == nil {
 			override = overrideFor(index)
@@ -345,9 +345,13 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		}
 		songs := q.rotate(start.IDs, index)
 		output.plan.Store(q.snapshot())
+		if anchor.IsLive() {
+			open(-1, func(ctx context.Context) error { return p.PlaySynced(ctx, anchor, songs...) })
+			return
+		}
 		open(-1, func(ctx context.Context) error { return p.PlayAt(ctx, position, songs...) })
 	}
-	playAt(q.indexOf(start.Index), max(0, start.Position), nil)
+	playAt(q.indexOf(start.Index), max(0, start.Position), start.SyncAnchor, nil)
 	orderChanged := true
 	var selectionID uint64
 	var details *playerstate.Details
@@ -419,7 +423,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			if s.Token == 0 || s.Failed {
 				// Only a failed or not-yet-open selection has no live voice.
 				overrides[occurrence] = target
-				playAt(index, 0, &streamOverride{song: songTrackID(s.Song), sw: target, strict: true})
+				playAt(index, 0, player.SyncAnchor{}, &streamOverride{song: songTrackID(s.Song), sw: target, strict: true})
 				return nil
 			}
 			quality, policy := prefs.Stream.Rendition()
@@ -441,7 +445,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 				selectionID = c.SelectionID
 				p.Engine().Pause()
 				retireSwitch()
-				playAt(i, 0, nil)
+				playAt(i, 0, player.SyncAnchor{}, nil)
 			}
 		case "next", "previous":
 			selectionID = c.SelectionID
@@ -465,7 +469,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 				src.preference.Store(nil)
 				open(s.Index, skip)
 			} else {
-				playAt(target, 0, nil)
+				playAt(target, 0, player.SyncAnchor{}, nil)
 			}
 		case "shuffle", "repeat":
 			if c.Action == "shuffle" {

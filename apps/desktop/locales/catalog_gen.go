@@ -21036,3 +21036,27 @@ func RecognizeSilenceHint() string {
 func (msgs Messages) RecognizeSilenceHint() string {
 	return Catalog.Format(msgs.locale, "recognizeSilenceHint", nil)
 }
+
+// RecognizeAutoPlay says "Continue playing"
+// in the language the app shows.
+func RecognizeAutoPlay() string {
+	return Catalog.Say("recognizeAutoPlay", nil)
+}
+
+// RecognizeAutoPlay says "Continue playing"
+// in the language of msgs.
+func (msgs Messages) RecognizeAutoPlay() string {
+	return Catalog.Format(msgs.locale, "recognizeAutoPlay", nil)
+}
+
+// RecognizeAutoPlayHint says "Continue playback at the live timestamp right after matching"
+// in the language the app shows.
+func RecognizeAutoPlayHint() string {
+	return Catalog.Say("recognizeAutoPlayHint", nil)
+}
+
+// RecognizeAutoPlayHint says "Continue playback at the live timestamp right after matching"
+// in the language of msgs.
+func (msgs Messages) RecognizeAutoPlayHint() string {
+	return Catalog.Format(msgs.locale, "recognizeAutoPlayHint", nil)
+}

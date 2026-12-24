@@ -359,3 +359,161 @@ func TestRecognizeMicPausesAndResumesPlayer(t *testing.T) {
 	}
 	assertNoTesterDiagnostics(t, tt)
 }
+
+func TestRecognizeAutoPlayContinuesSyncedAfterPrefetch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	releasePrefetch := make(chan struct{})
+	prefetchStarted := make(chan playerrpc.ResolveRequest, 1)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"POST /api/v1/recognize": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.RecognizeResult{
+				Matched:    true,
+				Storefront: "jp",
+				Match: client.RecognizeMatch{
+					Matched: true, Title: "Idol", Artist: "YOASOBI", OffsetSec: 61.5,
+				},
+				Song: &client.SearchHit{ID: "1707581765", Type: "song", Name: "アイドル", ArtistName: "YOASOBI", DurationMS: 213000},
+			})
+		},
+		"POST " + playerrpc.Path: func(w http.ResponseWriter, r *http.Request) {
+			var call struct {
+				Method string                   `json:"method"`
+				Params playerrpc.ResolveRequest `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&call); err == nil && call.Method == string(playerrpc.Resolve) {
+				select {
+				case prefetchStarted <- call.Params:
+				default:
+				}
+			}
+			<-releasePrefetch
+			testkit.Reply(w, http.StatusOK, playerrpc.Reply[playerrpc.ResolveResult]{
+				Method: string(playerrpc.Resolve),
+				Result: playerrpc.ResolveResult{Codec: "alac"},
+			})
+		},
+	})
+
+	p := NewPlayback()
+	p.Available.Set(true)
+	var cmds []string
+	var startedTracks []listening.Track
+	var startedStart listening.Start
+	playCalled := make(chan struct{}, 1)
+	p.Send = func(cmd string, _ float64) {
+		cmds = append(cmds, cmd)
+		switch cmd {
+		case "pause":
+			p.Update(listening.Status{ID: "9001", Playing: false})
+		case "resume":
+			p.Update(listening.Status{ID: "9001", Playing: true})
+		}
+	}
+	p.Play = func(q []listening.Track, start listening.Start) {
+		startedTracks = q
+		startedStart = start
+		p.Begin(q, start)
+		select {
+		case playCalled <- struct{}{}:
+		default:
+		}
+	}
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "9001", Title: "Previous"}}, listening.Start{})
+	p.Update(listening.Status{ID: "9001", Playing: true})
+
+	var pushChunk func([]int16, float32)
+	a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+		pushChunk = onChunk
+		return func() {}, nil
+	}
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Loaded && tt.HasText(locales.NavRecognize())
+	})
+	if err := tt.Click(locales.NavRecognize()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	// Toggle "Continue playing" on directly from the Recognize screen.
+	if a.Settings.RecognizeAutoPlay {
+		t.Fatal("RecognizeAutoPlay must default to false")
+	}
+	if err := tt.Click(locales.RecognizeAutoPlay()); err != nil {
+		t.Fatalf("click auto-play toggle: %v", err)
+	}
+	tt.Frame()
+	if !a.Settings.RecognizeAutoPlay {
+		t.Fatal("RecognizeAutoPlay was not enabled after clicking toggle")
+	}
+
+	if err := tt.Click(locales.RecognizeListen()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(cmds) != 1 || cmds[0] != "pause" {
+		t.Fatalf("expected previous track paused, got cmds=%v", cmds)
+	}
+
+	tone := make([]int16, 4*recognize.TargetSampleRate)
+	for i := range tone {
+		tone[i] = int16(18000 * math.Sin(2*math.Pi*440*float64(i)/float64(recognize.TargetSampleRate)))
+	}
+	pushChunk(tone, 0.75)
+
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Recognize.Result != nil && a.Store.Recognize.Result.Matched
+	})
+
+	select {
+	case req := <-prefetchStarted:
+		if req.SongID != "1707581765" || !req.Ahead {
+			t.Fatalf("unexpected prefetch request: %+v", req)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for playback prefetch")
+	}
+
+	// While prefetch is still in flight, neither the old track resumed nor the
+	// new track started prematurely.
+	tt.Frame()
+	if len(cmds) != 1 {
+		t.Fatalf("old track must not resume when auto-play matched, got cmds=%v", cmds)
+	}
+	select {
+	case <-playCalled:
+		t.Fatal("synced playback started before prefetch finished")
+	default:
+	}
+
+	// Release prefetch: synced playback must start immediately at the live anchor.
+	close(releasePrefetch)
+	run(func() bool {
+		tt.Frame()
+		select {
+		case <-playCalled:
+			return true
+		default:
+			return len(startedTracks) > 0
+		}
+	})
+	if len(startedTracks) != 1 || startedTracks[0].ID != "1707581765" {
+		t.Fatalf("started tracks = %+v, want song 1707581765", startedTracks)
+	}
+	if !startedStart.SyncAnchor.IsLive() {
+		t.Fatalf("expected live SyncAnchor, got %+v", startedStart.SyncAnchor)
+	}
+	if startedStart.SyncAnchor.Offset != 61500*time.Millisecond {
+		t.Fatalf("SyncAnchor.Offset = %v, want 61.5s", startedStart.SyncAnchor.Offset)
+	}
+	if startedStart.Position < 65*time.Second || startedStart.Position > 70*time.Second {
+		t.Fatalf("initial live Position = %v, want ~65.5s (61.5s offset + 4s window)", startedStart.Position)
+	}
+	assertNoTesterDiagnostics(t, tt)
+}

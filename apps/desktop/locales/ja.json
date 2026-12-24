@@ -1750,5 +1750,7 @@
   "recognizeSourceTab": "タブ音声",
   "recognizeListeningSystemTitle": "システム音声を聴き取り中…",
   "recognizeListeningTabTitle": "タブ音声を聴き取り中…",
-  "recognizeSilenceHint": "音が聞こえません。音源を確認してください"
+  "recognizeSilenceHint": "音が聞こえません。音源を確認してください",
+  "recognizeAutoPlay": "認識後に続きから再生",
+  "recognizeAutoPlayHint": "一致して準備ができたら、現在の再生位置から自動で続きを再生します"
 }

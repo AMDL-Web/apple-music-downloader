@@ -60,6 +60,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 		if s.ReleaseDateFull != prev.ReleaseDateFull {
 			saveBrowserReleaseDateFull(s.ReleaseDateFull)
 		}
+		if s.RecognizeAutoPlay != prev.RecognizeAutoPlay {
+			saveBrowserRecognizeAutoPlay(s.RecognizeAutoPlay)
+		}
 	}
 	// Browser standalone also has a data directory, but restores player
 	// preferences from the same browser storage as remote mode.

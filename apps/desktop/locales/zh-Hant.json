@@ -1750,5 +1750,7 @@
   "recognizeSourceTab": "分頁音訊",
   "recognizeListeningSystemTitle": "正在監聽系統音訊…",
   "recognizeListeningTabTitle": "正在監聽分頁音訊…",
-  "recognizeSilenceHint": "未偵測到聲音，請檢查音源"
+  "recognizeSilenceHint": "未偵測到聲音，請檢查音源",
+  "recognizeAutoPlay": "辨識後自動接播",
+  "recognizeAutoPlayHint": "命中並預取完成後，自動從目前即時進度接著播放"
 }

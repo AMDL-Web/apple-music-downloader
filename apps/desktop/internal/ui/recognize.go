@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/player"
 	"github.com/SyngUp/amcore-hiro-go/recognize"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
@@ -48,6 +49,7 @@ const (
 	recognizeSilenceNoticeAfter = 3 * time.Second
 	recognizeCollapsedEditions  = 3
 	recognizeMicUIThrottleDelay = 60 * time.Millisecond
+	recognizeCaptureLead        = 50 * time.Millisecond
 )
 
 func (a *App) systemAudioSupported() bool {
@@ -68,6 +70,12 @@ func (a *App) recognizeScreen() {
 	s := a.Store
 	drag := ui.NewSignal(false)
 	source := ui.NewSignal(int(AudioCaptureMic))
+	autoPlay := ui.NewSignal(a.Settings.RecognizeAutoPlay)
+	ui.Watch(autoPlay.Get, func(next, _ bool) {
+		if next != a.Settings.RecognizeAutoPlay {
+			a.SetRecognizeAutoPlay(next)
+		}
+	})
 	offline := ui.NewMemo(func() bool {
 		_ = a.sig.revConn.Get()
 		return s.Conn.Phase == client.Offline
@@ -138,7 +146,7 @@ func (a *App) recognizeScreen() {
 					a.recognizeMatchView(res)
 					return
 				}
-				a.recognizeCapture(source, offline.Get, func() float32 { return size.Get().Height })
+				a.recognizeCapture(source, autoPlay, offline.Get, func() float32 { return size.Get().Height })
 			})
 		})
 	})
@@ -210,7 +218,7 @@ func (a *App) recognizeAgain(source *ui.Signal[int], offline func() bool) {
 	})
 }
 
-func (a *App) recognizeCapture(source *ui.Signal[int], offline func() bool, height func() float32) {
+func (a *App) recognizeCapture(source *ui.Signal[int], autoPlay *ui.Signal[bool], offline func() bool, height func() float32) {
 	r := &a.Store.Recognize
 	live := a.StartAudioCapture != nil
 	control := func() string {
@@ -264,6 +272,7 @@ func (a *App) recognizeCapture(source *ui.Signal[int], offline func() bool, heig
 					a.recognizeCaption(title)
 					if !r.Busy && !r.Listening && live {
 						a.recognizeSources(source, offline)
+						a.recognizeAutoPlayToggle(autoPlay)
 					}
 				})
 			})
@@ -348,6 +357,40 @@ func (a *App) recognizeSources(source *ui.Signal[int], offline func() bool) {
 	})
 }
 
+// SetRecognizeAutoPlay persists whether live song recognition should
+// automatically hand off synced playback at the matched real-time timestamp.
+func (a *App) SetRecognizeAutoPlay(on bool) {
+	next := a.Settings
+	next.RecognizeAutoPlay = on
+	a.Settings = next
+	a.set.draft.RecognizeAutoPlay = on
+	if a.Act != nil {
+		a.Act.ApplySettings(next)
+	}
+	a.Sync()
+}
+
+func (a *App) recognizeAutoPlayToggle(on *ui.Signal[bool]) {
+	if a.Player == nil {
+		return
+	}
+	ui.Show(func() bool { return a.Player.Enabled() }, func() {
+		ui.Row().Key("recognize-autoplay").Tooltip(locales.RecognizeAutoPlayHint()).Style(
+			style.Align(style.Center), style.Justify(style.Center),
+			style.Padding(12, 0, 0, 0), style.Gap(8),
+		).Children(func() {
+			toggle("recognize-autoplay-switch", on, locales.RecognizeAutoPlay())
+			ui.Text(locales.RecognizeAutoPlay()).Style(
+				style.FontSize(12.5), style.FontWeight(500),
+				style.TextColor(adaptiveInk.Muted), style.SingleLine(true),
+				style.Cursor(style.CursorPointer),
+			).OnClick(func() {
+				on.Set(!on.Peek())
+			})
+		})
+	})
+}
+
 func (a *App) startLiveRecognition(source AudioCaptureSource) {
 	if a.StartAudioCapture == nil || a.Store == nil {
 		return
@@ -396,7 +439,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		tickDone   = make(chan struct{})
 	)
 
-	stopAll := func() {
+	stopAll := func(resumePlayer bool) {
 		if stoppedOut {
 			return
 		}
@@ -407,7 +450,9 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 			a.micStop = nil
 			fn()
 		}
-		resumePausedPlayer()
+		if resumePlayer {
+			resumePausedPlayer()
+		}
 	}
 
 	stopFn, err := a.StartAudioCapture(source, func(chunk []int16, level float32) {
@@ -440,7 +485,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 			a.SyncStore()
 		}
 
-		// Fire progressive Shazam signature probes at 3.5s, 7s, 11s, 15s.
+		// Fire progressive Shazam signature probes from 3.5s through 30s.
 		if nextProbe < len(recognizeMicProbeSamples) && len(pcmBuf) >= recognizeMicProbeSamples[nextProbe] && !s.Recognize.ProbeInFlight {
 			final := nextProbe == len(recognizeMicProbeSamples)-1
 			nextProbe++
@@ -450,11 +495,13 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 			if len(window) > winMax {
 				window = window[len(window)-winMax:]
 			}
+			winDur := time.Duration(len(window)) * time.Second / recognize.TargetSampleRate
+			windowStartWall := time.Now().Add(-winDur - recognizeCaptureLead)
 			sig := recognize.Generate(window)
 			uri, encErr := sig.EncodeURI()
 			if encErr != nil {
 				if final {
-					stopAll()
+					stopAll(true)
 					s.FailRecognize(seq, encErr.Error())
 					a.SyncStore()
 				}
@@ -463,8 +510,13 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 			s.ProbeRecognizeListen(seq, sf, client.RecognizeSignature{
 				URI:      uri,
 				SampleMS: sig.DurationMS(),
-			}, final, func() {
-				stopAll()
+			}, final, func(matched bool, res client.RecognizeResult) {
+				if matched && a.Settings.RecognizeAutoPlay && res.Song != nil && a.canPlaySongPeek(*res.Song) {
+					stopAll(false)
+					a.continueRecognizedLive(s.RecognizeSeq(), res, windowStartWall)
+					return
+				}
+				stopAll(true)
 			})
 			a.SyncStore()
 		}
@@ -472,7 +524,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		if stoppedOut || a.micSeq != seq {
 			return
 		}
-		stopAll()
+		stopAll(true)
 		s.FailRecognize(seq, errMsg)
 		a.SyncStore()
 	})
@@ -509,7 +561,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 							return
 						}
 						if wall >= recognizeMaxListenWall && !s.Recognize.ProbeInFlight {
-							stopAll()
+							stopAll(true)
 							s.FinishRecognizeNoMatch(seq)
 							a.SyncStore()
 							return
@@ -525,11 +577,51 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 	}
 
 	a.micStop = func() {
-		stopAll()
+		stopAll(true)
 		if stopFn != nil {
 			stopFn()
 		}
 	}
+}
+
+func (a *App) canPlaySongPeek(h client.SearchHit) bool {
+	if a.Player == nil || !a.Player.Available.Peek() || !isPlayableSongID(h.ID) {
+		return false
+	}
+	if a.Store == nil {
+		return true
+	}
+	r := a.Store.HitRecord(h)
+	return r == nil || r.SongState != domain.AudioUnavailable || h.DurationMS > 0
+}
+
+// continueRecognizedLive waits for the matched song's M3U8 + FairPlay key
+// prefetch (or starts immediately for locally downloaded tracks), then hands
+// off playback synchronized to the live wall-clock anchor.
+func (a *App) continueRecognizedLive(matchSeq uint64, res client.RecognizeResult, windowStartWall time.Time) {
+	if res.Song == nil || a.Store == nil || a.Player == nil {
+		return
+	}
+	picked := *res.Song
+	anchor := player.SyncAnchor{
+		Offset: time.Duration(math.Round(res.Match.OffsetSec * float64(time.Second))),
+		At:     windowStartWall,
+	}
+	launch := func() {
+		if a.Store == nil || a.Player == nil || !a.Settings.RecognizeAutoPlay {
+			return
+		}
+		if a.Store.RecognizeSeq() != matchSeq || a.Player.playing.Peek() || !a.Player.Available.Peek() {
+			return
+		}
+		a.playSongSynced(picked, "", anchor)
+	}
+	if rec := a.Store.HitRecord(picked); rec != nil && rec.SongState == domain.AudioDone {
+		launch()
+		return
+	}
+	sf := firstNonEmptyStr(a.Store.PlaybackStorefront(picked.URL, ""), res.Storefront, a.Store.SearchRegion())
+	a.Store.PrefetchRecognizedPlaybackWith(picked.ID, sf, a.Settings.AudioPreferences.Stream, launch)
 }
 
 func (a *App) stopMicRecognition() {
