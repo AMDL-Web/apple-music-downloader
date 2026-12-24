@@ -50,6 +50,17 @@ function mediaCDNHelp(status) {
   }
 }
 
+function wrapperRateLimitHelp(localVal, remoteLimits) {
+  if (!remoteLimits || !(remoteLimits.max_requests_per_second > 0)) return '';
+  const serverMax = Number(remoteLimits.max_requests_per_second);
+  const local = Number(localVal) || 0;
+  const eff = local > 0 && local < serverMax ? local : serverMax;
+  if (local <= 0 || local > serverMax) {
+    return `Active: ${eff} req/s (capped by remote backend).`;
+  }
+  return `Active: ${eff} req/s (server max ${serverMax} req/s).`;
+}
+
 /** The DOM id of a sub-group's block. */
 export const groupDomId = (id) => `settings-group-${id}`;
 
@@ -58,7 +69,7 @@ export const groupDomId = (id) => `settings-group-${id}`;
  * errors, warnings, setValue, revert, showKeys. `after` maps a key to a
  * line under its row.
  */
-function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = false, classicSupported = !noLocalAccount, mvSupported = !noLocalAccount }) {
+function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = false, classicSupported = !noLocalAccount, mvSupported = !noLocalAccount, remoteLimits = null }) {
   if (fields.length === 0) return null;
   return html`<div class=${`field-list ${layout}`}>
     ${fields.map((f) => {
@@ -71,6 +82,9 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
       let field = f;
       if (f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus) {
         field = { ...f, help: mediaCDNHelp(form.mediaCDNStatus) };
+      } else if (f.key === 'wrapper.max_requests_per_second' && remoteLimits) {
+        const limHelp = wrapperRateLimitHelp(form.valueOf(f.key), remoteLimits);
+        if (limHelp) field = { ...f, help: limHelp };
       } else if (noLocalAccount && f.key === 'download.radio_duration_seconds') {
         field = { ...f, help: LOCAL_ACCOUNT_REQUIRED };
       } else if (!classicSupported && f.key === 'download.quality_priority' && Array.isArray(f.options)) {
@@ -368,6 +382,8 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
   const classicSupported = supportsClassic(st);
   const mvSupported = supportsMusicVideo(st);
   const drmPoolSupported = supportsDRMPool(st);
+  const remoteStatus = st.wrapper && st.wrapper.data && st.wrapper.data.remote;
+  const remoteLimits = remoteStatus && remoteStatus.active && remoteStatus.ready && remoteStatus.limits ? remoteStatus.limits : null;
   let told = false;
   const fieldRows = (list, after, layout) => {
     if (failed) {
@@ -384,6 +400,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
       noLocalAccount=${missingLocal}
       classicSupported=${classicSupported}
       mvSupported=${mvSupported}
+      remoteLimits=${remoteLimits}
     />`;
   };
 

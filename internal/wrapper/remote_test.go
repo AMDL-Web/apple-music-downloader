@@ -329,3 +329,108 @@ func TestConfigureRemoteRateLimitAppliesAndUpdatesInPlace(t *testing.T) {
 		t.Fatalf("m3u8Calls = %d, want 1 (in-memory M3U8 cache preserved)", m3u8Calls)
 	}
 }
+
+func TestRemoteLimitsPropagationClampingAndAutoProbe(t *testing.T) {
+	t.Parallel()
+	var (
+		statusCalls int
+		tier        = "demo"
+		maxConc     = 6
+		maxRPS      = 10.0
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/status":
+			statusCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready":   true,
+					"regions": []string{"jp", "us"},
+					"limits": map[string]any{
+						"maxConcurrency":        maxConc,
+						"maxRequestsPerSecond":  maxRPS,
+						"maxRequestsPerMinute":  120,
+						"edgeRequestsPerSecond": 20,
+						"tier":                  tier,
+					},
+				},
+			})
+		case "/m3u8":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"m3u8": "https://cdn.example/demo.m3u8"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Pure-remote client with local MaxRequestsPerSecond=0 (unlimited) and NO prior Status() call
+	//    (mirrors WASM demo.amdl.dev / CLI cold start): first M3U8 auto-probes /status and enforces limits.
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper: config.WrapperConfig{
+			Enabled:              true,
+			Address:              srv.URL,
+			MaxRequestsPerSecond: 0,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	ctx := context.Background()
+	if _, err := c.M3U8(ctx, "101"); err != nil {
+		t.Fatalf("M3U8: %v", err)
+	}
+	if statusCalls != 1 {
+		t.Fatalf("auto-probe /status calls = %d, want 1", statusCalls)
+	}
+	st, err := c.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.Remote == nil || st.Remote.Limits == nil {
+		t.Fatalf("expected Remote.Limits, got %+v", st.Remote)
+	}
+	if st.Remote.Limits.MaxConcurrency != 6 || st.Remote.Limits.MaxRequestsPerSecond != 10 || st.Remote.Limits.EffectiveRPS != 10 || st.Remote.Limits.Tier != "demo" {
+		t.Fatalf("unexpected demo limits: %+v", st.Remote.Limits)
+	}
+
+	// 2. Setting local rate higher (50) remains clamped to server 10 RPS;
+	//    setting lower (5) uses 5 RPS.
+	if err := c.ConfigureRemote(config.WrapperConfig{Enabled: true, Address: srv.URL, MaxRequestsPerSecond: 50}); err != nil {
+		t.Fatal(err)
+	}
+	st, err = c.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Remote.Limits.EffectiveRPS != 10 {
+		t.Fatalf("EffectiveRPS with local=50, server=10 = %v, want 10", st.Remote.Limits.EffectiveRPS)
+	}
+	if err := c.ConfigureRemote(config.WrapperConfig{Enabled: true, Address: srv.URL, MaxRequestsPerSecond: 5}); err != nil {
+		t.Fatal(err)
+	}
+	st, err = c.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Remote.Limits.EffectiveRPS != 5 {
+		t.Fatalf("EffectiveRPS with local=5, server=10 = %v, want 5", st.Remote.Limits.EffectiveRPS)
+	}
+
+	// 3. Upgrade tier on server -> ProbeRemote and Status reflect new limits.
+	tier, maxConc, maxRPS = "sponsor", 16, 20
+	probed, err := ProbeRemote(ctx, config.WrapperConfig{Address: srv.URL, MaxRequestsPerSecond: 30})
+	if err != nil {
+		t.Fatalf("ProbeRemote: %v", err)
+	}
+	if probed.Limits == nil || probed.Limits.MaxConcurrency != 16 || probed.Limits.MaxRequestsPerSecond != 20 || probed.Limits.EffectiveRPS != 20 || probed.Limits.Tier != "sponsor" {
+		t.Fatalf("unexpected ProbeRemote limits: %+v", probed.Limits)
+	}
+}
