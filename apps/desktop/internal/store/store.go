@@ -192,9 +192,9 @@ type Store struct {
 	// DeviceSlots holds the state of the "Manage Devices" dialog.
 	DeviceSlots DeviceSlotsState
 	// Upgrades holds backend-hosted major-upgrade migration tools.
-	Upgrades UpgradesState
-	Themes   ThemesState
-	DRM      DRMState
+	Upgrades  UpgradesState
+	Themes    ThemesState
+	DRM       DRMState
 	Cloud     *CloudLibrary
 	Recognize RecognizeState
 	// accountOps counts the account changes waiting for their answer.

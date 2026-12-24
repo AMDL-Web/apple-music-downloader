@@ -271,25 +271,25 @@ func (a *App) initView() error {
 	}
 	// Shots capture each screen as it settles, not on its way in.
 	a.view = &appui.App{
-		Store:          a.store,
-		Art:            art,
-		Settings:       a.settings,
-		Dirs:           dirs,
-		Act:            a,
-		PickImageFile:  a.pickImageFile,
-		PickDRMFile:    a.pickDRMFile,
-		PickAudioFile:        a.pickAudioFile,
+		Store:                 a.store,
+		Art:                   art,
+		Settings:              a.settings,
+		Dirs:                  dirs,
+		Act:                   a,
+		PickImageFile:         a.pickImageFile,
+		PickDRMFile:           a.pickDRMFile,
+		PickAudioFile:         a.pickAudioFile,
 		PickRecognizeFile:     a.pickRecognizeFile,
 		ReadRecognizePath:     a.readRecognizePath,
 		DecodeRecognizeAudio:  a.decodeRecognizeAudio,
 		StartAudioCapture:     a.startAudioCapture,
 		CanCaptureSystemAudio: a.canCaptureSystemAudio,
 		SystemAudioIsTabOnly:  a.systemAudioIsTabOnly(),
-		Theme:          a.opts.Theme,
-		Demo:           a.demo != nil,
-		BrowserConsole: a.opts.BrowserConsole,
-		PageMotion:     a.opts.Shots == "",
-		EdgeFades:      true,
+		Theme:                 a.opts.Theme,
+		Demo:                  a.demo != nil,
+		BrowserConsole:        a.opts.BrowserConsole,
+		PageMotion:            a.opts.Shots == "",
+		EdgeFades:             true,
 	}
 	if a.opts.BrowserConsole {
 		a.view.SwitchToClassicConsole = switchToClassicConsole
