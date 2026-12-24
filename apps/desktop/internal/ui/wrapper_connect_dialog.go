@@ -238,31 +238,24 @@ func (a *App) wrapperConnectDialog() {
 				)
 			})
 
-			// Authoritative server host block (host is primary; optional name is secondary hint only).
+			// Authoritative server host block: soft tonal surface without inner hard border
+			// or nested icon box (U-01/U-02); host is primary, optional name is secondary hint.
 			insetWell("wrapper-connect-target",
 				style.Width(style.Fill),
 				style.Padding(12, 14),
-				style.Gap(10),
+				style.Gap(12),
 				style.Direction(style.Horizontal),
 				style.Align(style.Center),
-				style.BorderWidth(1),
-				style.BorderColor(adaptiveInk.Line),
 			).Children(func() {
-				ui.Box().Style(
-					style.Width(34), style.Height(34), style.Radius(radiusInner), style.NoShrink(true),
-					style.Background(adaptiveInk.AccentSoft),
-					style.Align(style.Center), style.Justify(style.Center),
-				).Children(func() {
-					ui.Icon(icServer).Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
-				})
+				ui.Icon(icServer).Style(style.FontSize(18), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
 						ui.Text(sn.host).Key("wrapper-connect-host").Style(
 							style.FontSize(14.5), style.FontWeight(650),
 							style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
 						)
 						if sn.name != "" && !strings.EqualFold(sn.name, sn.host) {
-							ui.Text(sn.name).Style(
+							ui.Text("· "+sn.name).Style(
 								style.FontSize(12), style.TextColor(adaptiveInk.Muted),
 								style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
 							)
@@ -281,9 +274,7 @@ func (a *App) wrapperConnectDialog() {
 					warnText = locales.WrapperConnectUpdateWarning(sn.existingHost)
 				}
 				inlineBanner("wrapper-connect-replace", bannerWarn,
-					style.Padding(8, 11),
-					style.BorderWidth(1),
-					style.BorderColor(adaptiveInk.Warn.Alpha(0.28)),
+					style.Padding(9, 12),
 				).Children(func() {
 					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
 					ui.Text(warnText).TooltipTruncated().Style(
