@@ -1338,11 +1338,6 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 									a.triggerPickUploadFiles(d, false)
 								})
 							}
-							if a.PickAudioFolder != nil && len(items) == 1 {
-								button(buttonPlain, locales.CloudChooseFolder(), icFolder).OnClick(func() {
-									a.triggerPickUploadFolder(d, false)
-								})
-							}
 							ui.DynamicOn(d.metaExpanded.Get, func(expanded bool) {
 								ic := icChevron
 								if expanded {

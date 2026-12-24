@@ -457,7 +457,6 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
         ${!record && entries.length > 0 && html`<div class="cloud-row" style="justify-content:flex-start;flex-wrap:wrap">
             <${Button} size="sm" icon="image" disabled=${busy} onClick=${() => coverInput.current?.click()}>Replace cover</${Button}>
             <${Button} size="sm" icon="plus" disabled=${busy} onClick=${() => fileInput.current?.click()}>Add files</${Button}>
-            ${entries.length === 1 && html`<${Button} size="sm" icon="folder" disabled=${busy} onClick=${() => folderInput.current?.click()}>Choose folder</${Button}>`}
             <${Button} size="sm" icon=${showMeta ? 'chevron-up' : 'chevron-down'} disabled=${busy} onClick=${() => setShowMeta((v) => !v)}>
               ${entries.length > 1 ? 'Edit album info' : 'Edit metadata'}
             </${Button}>
