@@ -475,7 +475,7 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
                     <strong class="cloud-truncate" title=${entry.meta.title || entry.file.name}>${entry.meta.title || entry.file.name}</strong>
                     <span class="apple-bulk-note cloud-truncate">${bytes(entry.file.size)}</span>
                   </div>
-                  ${isDup && html`<span class="pill pill-warn">In cloud</span>`}
+                  ${isDup && html`<span class="badge" data-role="warning"><span class="badge-label">In cloud</span></span>`}
                   <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => setEditingKey(entry.key)}>Edit</${Button}>
                   <${Button} size="sm" variant="ghost" icon="x" aria-label="Remove" disabled=${busy} onClick=${() => removeEntry(entry.key)} />
                 </div>
