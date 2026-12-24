@@ -8,11 +8,11 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
+
+	"github.com/SyngUp/amcore-hiro-go/recognize"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/browsernet"
-	"amdl/internal/recognize"
 )
 
 const (
@@ -118,7 +118,7 @@ func rankRecognizedHits(hits []*searchHit, m recognize.Match) []*searchHit {
 	}
 	filtered := make([]*searchHit, 0, len(hits))
 	for _, h := range hits {
-		if isLikelyDirtyISRCCollision(h, m) {
+		if h != nil && recognize.IsLikelyDirtyISRCCollision(h.ID, h.Name, h.ArtistName, m) {
 			continue
 		}
 		filtered = append(filtered, h)
@@ -170,69 +170,6 @@ func rankRecognizedHits(hits []*searchHit, m recognize.Match) []*searchHit {
 		out[i] = it.hit
 	}
 	return out
-}
-
-func isLikelyDirtyISRCCollision(h *searchHit, m recognize.Match) bool {
-	if h == nil || (m.AppleMusicID != "" && h.ID == m.AppleMusicID) {
-		return false
-	}
-	if strings.TrimSpace(m.Artist) == "" || strings.TrimSpace(m.Title) == "" {
-		return false
-	}
-	if hasTokenOverlap(h.ArtistName, m.Artist) || hasTokenOverlap(h.Name, m.Title) {
-		return false
-	}
-	if hasNonLatin(h.ArtistName) != hasNonLatin(m.Artist) {
-		return false
-	}
-	return true
-}
-
-func hasTokenOverlap(a, b string) bool {
-	ta := normalizeTokens(a)
-	tb := normalizeTokens(b)
-	if len(ta) == 0 || len(tb) == 0 {
-		return false
-	}
-	set := make(map[string]struct{}, len(ta))
-	for _, tok := range ta {
-		set[tok] = struct{}{}
-	}
-	for _, tok := range tb {
-		if _, ok := set[tok]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizeTokens(s string) []string {
-	var out []string
-	var cur strings.Builder
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-			cur.Reset()
-		}
-	}
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			cur.WriteRune(r)
-		} else {
-			flush()
-		}
-	}
-	flush()
-	return out
-}
-
-func hasNonLatin(s string) bool {
-	for _, r := range s {
-		if r > 0x024F && unicode.IsLetter(r) {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Server) resolveRecognizedCatalogSongs(ctx context.Context, primarySF string, m recognize.Match) (string, []*searchHit) {

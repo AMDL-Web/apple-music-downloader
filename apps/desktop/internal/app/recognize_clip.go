@@ -4,8 +4,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/SyngUp/amcore-hiro-go/recognize"
+
 	"amdl/apps/desktop/locales"
-	"amdl/internal/recognize"
 )
 
 func validateRecognizeFile(name string, size int64) string {

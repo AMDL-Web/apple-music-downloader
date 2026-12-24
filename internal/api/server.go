@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/recognize"
+
 	"amdl/internal/cloudupload"
 	"amdl/internal/config"
 	"amdl/internal/db"
@@ -19,7 +21,6 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
 	"amdl/internal/playerrpc"
-	"amdl/internal/recognize"
 	"amdl/internal/usertoken"
 )
 

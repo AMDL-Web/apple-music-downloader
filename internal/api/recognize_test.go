@@ -8,8 +8,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/SyngUp/amcore-hiro-go/recognize"
+
 	"amdl/internal/applemusic"
-	"amdl/internal/recognize"
 )
 
 func TestRecognizeSignaturesEnrichesCatalogByISRC(t *testing.T) {

@@ -7,10 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/SyngUp/amcore-hiro-go/recognize"
 	"github.com/egoist/mygo"
 
 	"amdl/apps/desktop/locales"
-	"amdl/internal/recognize"
 )
 
 func (a *App) pickRecognizeFile(done func(name string, data []byte, err string)) {
@@ -74,21 +74,4 @@ func (a *App) readRecognizePathSync(path string, done func(name string, data []b
 		return
 	}
 	a.post(func() { done(name, raw, "") })
-}
-
-// decodeRecognizeAudio decodes audio entirely on the desktop client using
-// MyGo's MP4/ALAC/AAC, FLAC, MP3, and WAV decoders so raw audio never crosses
-// the client/server boundary.
-func (a *App) decodeRecognizeAudio(name string, data []byte, done func(pcm []int16, err string)) {
-	if done == nil {
-		return
-	}
-	go func() {
-		pcm, err := decodeAudioClipTo16k(name, data)
-		if err != nil {
-			a.post(func() { done(nil, err.Error()) })
-			return
-		}
-		a.post(func() { done(pcm, "") })
-	}()
 }

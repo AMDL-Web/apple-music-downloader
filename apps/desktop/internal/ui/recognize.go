@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/recognize"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -14,7 +15,6 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
-	"amdl/internal/recognize"
 )
 
 // AudioCaptureSource selects the live audio input for song recognition.

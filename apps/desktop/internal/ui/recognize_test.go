@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/recognize"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
@@ -15,7 +16,6 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/playerrpc"
-	"amdl/internal/recognize"
 )
 
 func TestRecognizeScreenFlowAndMatchResult(t *testing.T) {
