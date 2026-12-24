@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +23,7 @@ func TestWrapperConnectDialogNoNetworkBeforeConfirmAndTicketRedeemFlow(t *testin
 
 	var (
 		putCalls    atomic.Int32
+		putDone     = make(chan struct{}, 4)
 		savedAddr   string
 		savedToken  string
 		savedEnable any
@@ -52,6 +52,10 @@ func TestWrapperConnectDialogNoNetworkBeforeConfirmAndTicketRedeemFlow(t *testin
 				},
 				"persisted": true,
 			})
+			select {
+			case putDone <- struct{}{}:
+			default:
+			}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/wrapper/status":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ready": true, "logged_in": true, "regions": []string{"jp", "us"}, "login_supported": true,
@@ -76,7 +80,18 @@ func TestWrapperConnectDialogNoNetworkBeforeConfirmAndTicketRedeemFlow(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := store.New(func(fn func()) { fn() }, nil)
+	postCh := make(chan func(), 32)
+	drainPosts := func() {
+		for {
+			select {
+			case fn := <-postCh:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+	st := store.New(func(fn func()) { postCh <- fn }, nil)
 	st.Connect(cl)
 	defer st.Close()
 	st.Server.Wrapper = &client.WrapperStatus{
@@ -159,14 +174,21 @@ func TestWrapperConnectDialogNoNetworkBeforeConfirmAndTicketRedeemFlow(t *testin
 	a.su.remoteWrapperMode = true
 	a.confirmWrapperConnect()
 
-	// Wait deterministically for the async PUT /api/v1/config goroutine to finish.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if putCalls.Load() > 0 && (a.wrapperConnect == nil || !a.wrapperConnect.open) {
-			break
+	// Wait deterministically for the async PUT /api/v1/config goroutine to post back to the UI thread.
+	select {
+	case <-putDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ticket connect PUT /api/v1/config")
+	}
+	for a.wrapperConnect != nil && a.wrapperConnect.open {
+		select {
+		case fn := <-postCh:
+			fn()
+			drainPosts()
+			tt.Frame()
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for ticket connect callback on UI thread")
 		}
-		tt.Frame()
-		time.Sleep(5 * time.Millisecond)
 	}
 	if redeemCalls.Load() != 1 || putCalls.Load() != 1 {
 		t.Fatalf("expected 1 redeem and 1 config PUT, got redeem=%d put=%d", redeemCalls.Load(), putCalls.Load())
@@ -186,13 +208,20 @@ func TestWrapperConnectDialogNoNetworkBeforeConfirmAndTicketRedeemFlow(t *testin
 	})
 	tt.Frame()
 	a.confirmWrapperConnect()
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if putCalls.Load() >= 2 && (a.wrapperConnect == nil || !a.wrapperConnect.open) {
-			break
+	select {
+	case <-putDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for direct token PUT /api/v1/config")
+	}
+	for a.wrapperConnect != nil && a.wrapperConnect.open {
+		select {
+		case fn := <-postCh:
+			fn()
+			drainPosts()
+			tt.Frame()
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for direct token callback on UI thread")
 		}
-		tt.Frame()
-		time.Sleep(5 * time.Millisecond)
 	}
 	if redeemCalls.Load() != 1 || putCalls.Load() != 2 {
 		t.Fatalf("direct mode: redeem=%d put=%d, want 1 and 2", redeemCalls.Load(), putCalls.Load())
@@ -242,7 +271,7 @@ func TestWrapperConnectDialogExpiredTicketErrorMapsAndDisablesRetry(t *testing.T
 	}
 }
 
-func TestRemoteWrapperLimitsHelpAndCopySingleLineAllLocales(t *testing.T) {
+func TestRemoteWrapperLimitsInputDisabledAndCopySingleLineAllLocales(t *testing.T) {
 	ui.TakeTurn(t)
 
 	for _, loc := range []string{"en", "zh-Hans", "zh-Hant", "ja"} {
@@ -265,20 +294,29 @@ func TestRemoteWrapperLimitsHelpAndCopySingleLineAllLocales(t *testing.T) {
 			}
 			a := &App{Store: st}
 
-			// Local 0 (unlimited) -> server cap 10 active.
-			if got := a.wrapperRateLimitHelp(0.0); !strings.Contains(got, "10") || got != locales.FieldWrapperRateLimitServerCapped("10") {
-				t.Errorf("[%s] help(0) = %q", loc, got)
+			var rateField *configField
+			for i := range configFields {
+				if configFields[i].key == "wrapper.max_requests_per_second" {
+					rateField = &configFields[i]
+					break
+				}
 			}
-			// Local 50 (> server 10) -> server cap 10 active.
-			if got := a.wrapperRateLimitHelp(50.0); got != locales.FieldWrapperRateLimitServerCapped("10") {
-				t.Errorf("[%s] help(50) = %q", loc, got)
+			if rateField == nil {
+				t.Fatal("wrapper.max_requests_per_second field missing")
 			}
-			// Local 5 (< server 10) -> active 5, server max 10.
-			if got := a.wrapperRateLimitHelp(5.0); got != locales.FieldWrapperRateLimitServerMax("5", "10") {
-				t.Errorf("[%s] help(5) = %q", loc, got)
+			if got := a.remoteServerMaxRPS(); got != 10 {
+				t.Errorf("[%s] remoteServerMaxRPS() = %v, want 10", loc, got)
+			}
+			if !a.fieldOff(rateField) {
+				t.Errorf("[%s] expected wrapper.max_requests_per_second disabled when server advertises maxRequestsPerSecond", loc)
+			}
+			// When server omits maxRequestsPerSecond (e.g. unlimited tier), field stays editable.
+			st.Server.Wrapper.Remote.Limits.MaxRequestsPerSecond = 0
+			if a.fieldOff(rateField) {
+				t.Errorf("[%s] expected wrapper.max_requests_per_second editable when server omits maxRequestsPerSecond", loc)
 			}
 
-			// Verify all new explanatory strings stay single-line inside dialog/settings widths.
+			// Verify all new explanatory strings stay single-line inside dialog widths.
 			sample := "Ag"
 			if locales.IsCJK(loc) {
 				sample = "中文"
@@ -297,8 +335,6 @@ func TestRemoteWrapperLimitsHelpAndCopySingleLineAllLocales(t *testing.T) {
 				text  string
 				width float32
 			}{
-				{"rate-capped", locales.FieldWrapperRateLimitServerCapped("10"), 460},
-				{"rate-max", locales.FieldWrapperRateLimitServerMax("5", "10"), 460},
 				{"connect-body", locales.WrapperConnectBody(), 412},
 				{"connect-replace", locales.WrapperConnectReplaceWarning("old.example.com"), 380},
 				{"connect-update", locales.WrapperConnectUpdateWarning("hm.amdl.dev"), 380},

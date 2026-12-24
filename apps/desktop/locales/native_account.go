@@ -369,37 +369,8 @@ func FieldWrapperRateLimitHelp() string {
 	)
 }
 
-func FieldWrapperRateLimitServerCapped(effectiveRPS string) string {
-	return fmt.Sprintf(
-		pickLang(
-			"Active: %s req/s (capped by remote backend).",
-			"当前生效：%s 次/秒（受远程后端上限钳制）。",
-			"目前生效：%s 次/秒（受遠端後端上限限制）。",
-			"現在適用: %s 回/秒（リモート上限で制限中）。",
-		),
-		effectiveRPS,
-	)
-}
-
-func FieldWrapperRateLimitServerMax(effectiveRPS, serverMaxRPS string) string {
-	return fmt.Sprintf(
-		pickLang(
-			"Active: %s req/s (server max %s req/s).",
-			"当前生效：%s 次/秒（远程后端上限 %s 次/秒）。",
-			"目前生效：%s 次/秒（遠端後端上限 %s 次/秒）。",
-			"現在適用: %s 回/秒（リモート上限 %s 回/秒）。",
-		),
-		effectiveRPS,
-		serverMaxRPS,
-	)
-}
-
 func RemoteWrapperLimitsConcurrency(n int) string {
 	return fmt.Sprintf(pickLang("%d concurrent", "%d 并发", "%d 並行", "同時 %d"), n)
-}
-
-func RemoteWrapperLimitsRPS(rps string) string {
-	return fmt.Sprintf(pickLang("%s req/s", "%s 次/秒", "%s 次/秒", "%s 回/秒"), rps)
 }
 
 func WrapperConnectTitle() string {
@@ -482,7 +453,7 @@ func WrapperConnectErrForbidden() string {
 		"This remote backend account is suspended.",
 		"该远程后端账号已被封禁或停用。",
 		"此遠端後端帳號已被停用。",
-		"このリモートバックエンドアカウントは停止されています。",
+		"このアカウントは停止されています。",
 	)
 }
 
@@ -491,7 +462,7 @@ func WrapperConnectErrRateLimited() string {
 		"Too many attempts. Please wait and try again.",
 		"请求过于频繁，请稍后再试。",
 		"請求過於頻繁，請稍後再試。",
-		"試行回数が多すぎます。しばらくしてから再試行してください。",
+		"試行が多すぎます。少し待って再試行してください。",
 	)
 }
 

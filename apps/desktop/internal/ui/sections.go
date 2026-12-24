@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -319,15 +318,8 @@ func (a *App) remoteWrapperStatusRow() {
 			}
 		}
 		var limitTokens []string
-		if r.Ready && r.Limits != nil {
-			if r.Limits.MaxConcurrency > 0 {
-				limitTokens = append(limitTokens, locales.RemoteWrapperLimitsConcurrency(r.Limits.MaxConcurrency))
-			}
-			if r.Limits.EffectiveRPS > 0 {
-				limitTokens = append(limitTokens, locales.RemoteWrapperLimitsRPS(strconv.FormatFloat(r.Limits.EffectiveRPS, 'f', -1, 64)))
-			} else if r.Limits.MaxRequestsPerSecond > 0 {
-				limitTokens = append(limitTokens, locales.RemoteWrapperLimitsRPS(strconv.FormatFloat(r.Limits.MaxRequestsPerSecond, 'f', -1, 64)))
-			}
+		if r.Ready && r.Limits != nil && r.Limits.MaxConcurrency > 0 {
+			limitTokens = append(limitTokens, locales.RemoteWrapperLimitsConcurrency(r.Limits.MaxConcurrency))
 		}
 		enabled := a.remoteWrapperEnabled()
 		return rwStatusKey{

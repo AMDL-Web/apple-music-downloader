@@ -50,17 +50,6 @@ function mediaCDNHelp(status) {
   }
 }
 
-function wrapperRateLimitHelp(localVal, remoteLimits) {
-  if (!remoteLimits || !(remoteLimits.max_requests_per_second > 0)) return '';
-  const serverMax = Number(remoteLimits.max_requests_per_second);
-  const local = Number(localVal) || 0;
-  const eff = local > 0 && local < serverMax ? local : serverMax;
-  if (local <= 0 || local > serverMax) {
-    return `Active: ${eff} req/s (capped by remote backend).`;
-  }
-  return `Active: ${eff} req/s (server max ${serverMax} req/s).`;
-}
-
 /** The DOM id of a sub-group's block. */
 export const groupDomId = (id) => `settings-group-${id}`;
 
@@ -79,12 +68,13 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
         (f.key === 'download.lossless_format' || f.key === 'download.embed_cover_format') &&
         Boolean(form.warnings[f.key]) &&
         typeof form.dismissFlacPngWarning === 'function';
+      const serverManagedRPS =
+        f.key === 'wrapper.max_requests_per_second' && remoteLimits && Number(remoteLimits.max_requests_per_second) > 0
+          ? Number(remoteLimits.max_requests_per_second)
+          : 0;
       let field = f;
       if (f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus) {
         field = { ...f, help: mediaCDNHelp(form.mediaCDNStatus) };
-      } else if (f.key === 'wrapper.max_requests_per_second' && remoteLimits) {
-        const limHelp = wrapperRateLimitHelp(form.valueOf(f.key), remoteLimits);
-        if (limHelp) field = { ...f, help: limHelp };
       } else if (noLocalAccount && f.key === 'download.radio_duration_seconds') {
         field = { ...f, help: LOCAL_ACCOUNT_REQUIRED };
       } else if (!classicSupported && f.key === 'download.quality_priority' && Array.isArray(f.options)) {
@@ -95,20 +85,21 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
           ),
         };
       }
+      const value = serverManagedRPS > 0 ? serverManagedRPS : form.valueOf(f.key);
       return html`<${SettingsField}
         key=${f.key}
         field=${field}
-        value=${form.valueOf(f.key)}
+        value=${value}
         probeToken=${f.probeTarget === 'remote_wrapper' ? form.valueOf('wrapper.token') : undefined}
         losslessFormat=${f.type === 'template' ? form.valueOf('download.lossless_format') : undefined}
-        changed=${form.dirtyKeys.includes(f.key)}
+        changed=${serverManagedRPS > 0 ? false : form.dirtyKeys.includes(f.key)}
         error=${form.errors[f.key]}
         warning=${form.warnings[f.key]}
         warningAction=${warnAct ? { label: warnAct.label, onClick: () => form.setValue(warnAct.key, warnAct.value) } : null}
         onDismissWarning=${canDismissWarn ? form.dismissFlacPngWarning : null}
         showKeys=${form.showKeys}
         lockedBy=${lockedBy}
-        disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount, classicSupported, mvSupported }) || Boolean(lockedBy)}
+        disabled=${serverManagedRPS > 0 || fieldDisabled(f.key, form.valueOf, { noLocalAccount, classicSupported, mvSupported }) || Boolean(lockedBy)}
         after=${after[f.key]}
         onChange=${(v) => form.setValue(f.key, v)}
         onRevert=${() => form.revert(f.key)}

@@ -401,8 +401,9 @@ func TestRemoteLimitsPropagationClampingAndAutoProbe(t *testing.T) {
 		t.Fatalf("unexpected demo limits: %+v", st.Remote.Limits)
 	}
 
-	// 2. Setting local rate higher (50) remains clamped to server 10 RPS;
-	//    setting lower (5) uses 5 RPS.
+	// 2. When the server advertises maxRequestsPerSecond (10), both higher (50)
+	//    and default/lower (5) local values follow the server-managed ceiling so
+	//    the backend matches the locked Settings input and never starves at default 5.
 	if err := c.ConfigureRemote(config.WrapperConfig{Enabled: true, Address: srv.URL, MaxRequestsPerSecond: 50}); err != nil {
 		t.Fatal(err)
 	}
@@ -420,17 +421,26 @@ func TestRemoteLimitsPropagationClampingAndAutoProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Remote.Limits.EffectiveRPS != 5 {
-		t.Fatalf("EffectiveRPS with local=5, server=10 = %v, want 5", st.Remote.Limits.EffectiveRPS)
+	if st.Remote.Limits.EffectiveRPS != 10 {
+		t.Fatalf("EffectiveRPS with local=5, server=10 = %v, want 10", st.Remote.Limits.EffectiveRPS)
 	}
 
-	// 3. Upgrade tier on server -> ProbeRemote and Status reflect new limits.
+	// 3. Upgrade tier on server -> ProbeRemote and Status reflect new limits,
+	//    and omitting maxRequestsPerSecond (unlimited tier) restores local 5 RPS.
 	tier, maxConc, maxRPS = "sponsor", 16, 20
-	probed, err := ProbeRemote(ctx, config.WrapperConfig{Address: srv.URL, MaxRequestsPerSecond: 30})
+	probed, err := ProbeRemote(ctx, config.WrapperConfig{Address: srv.URL, MaxRequestsPerSecond: 5})
 	if err != nil {
 		t.Fatalf("ProbeRemote: %v", err)
 	}
 	if probed.Limits == nil || probed.Limits.MaxConcurrency != 16 || probed.Limits.MaxRequestsPerSecond != 20 || probed.Limits.EffectiveRPS != 20 || probed.Limits.Tier != "sponsor" {
 		t.Fatalf("unexpected ProbeRemote limits: %+v", probed.Limits)
+	}
+	tier, maxConc, maxRPS = "unlimited", 32, 0
+	probed, err = ProbeRemote(ctx, config.WrapperConfig{Address: srv.URL, MaxRequestsPerSecond: 5})
+	if err != nil {
+		t.Fatalf("ProbeRemote unlimited: %v", err)
+	}
+	if probed.Limits == nil || probed.Limits.MaxConcurrency != 32 || probed.Limits.MaxRequestsPerSecond != 0 || probed.Limits.EffectiveRPS != 5 || probed.Limits.Tier != "unlimited" {
+		t.Fatalf("unexpected ProbeRemote unlimited limits: %+v", probed.Limits)
 	}
 }

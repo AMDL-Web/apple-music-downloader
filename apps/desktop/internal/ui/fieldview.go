@@ -297,6 +297,9 @@ func (a *App) fieldOff(f *configField) bool {
 	if f.section == "music_video" && !a.mvSupported() {
 		return true
 	}
+	if f.key == "wrapper.max_requests_per_second" && a.remoteServerMaxRPS() > 0 {
+		return true
+	}
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth", "download.lossless_format":
 		return !slices.Contains(strs(a.configVal("download.quality_priority")), "alac")
@@ -524,11 +527,6 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 						}
 						return f.Help()
 					})
-				} else if f.key == "wrapper.max_requests_per_second" {
-					settingsHelp(func() string {
-						_ = a.sig.revServer.Get()
-						return a.wrapperRateLimitHelp(a.configVal(f.key))
-					})
 				} else if help != "" {
 					settingsHelp(func() string { return help })
 				}
@@ -566,31 +564,18 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 	})
 }
 
-func (a *App) wrapperRateLimitHelp(v any) string {
-	if a.Store != nil {
-		if w := a.Store.Server.Wrapper; w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready && w.Remote.Limits != nil && w.Remote.Limits.MaxRequestsPerSecond > 0 {
-			serverMax := w.Remote.Limits.MaxRequestsPerSecond
-			localRPS := 0.0
-			switch n := v.(type) {
-			case float64:
-				localRPS = n
-			case int:
-				localRPS = float64(n)
-			case int64:
-				localRPS = float64(n)
-			}
-			eff := serverMax
-			if localRPS > 0 && localRPS < serverMax {
-				eff = localRPS
-			}
-			effStr := strconv.FormatFloat(eff, 'f', -1, 64)
-			if localRPS <= 0 || localRPS > serverMax {
-				return locales.FieldWrapperRateLimitServerCapped(effStr)
-			}
-			return locales.FieldWrapperRateLimitServerMax(effStr, strconv.FormatFloat(serverMax, 'f', -1, 64))
-		}
+func (a *App) remoteServerMaxRPS() float64 {
+	if a.Store == nil {
+		return 0
 	}
-	return locales.FieldWrapperRateLimitHelp()
+	w := a.Store.Server.Wrapper
+	if w == nil || w.Remote == nil || !w.Remote.Active || !w.Remote.Ready || w.Remote.Limits == nil {
+		return 0
+	}
+	if w.Remote.Limits.MaxRequestsPerSecond > 0 {
+		return w.Remote.Limits.MaxRequestsPerSecond
+	}
+	return 0
 }
 
 func (a *App) flacSelected() bool {
@@ -777,6 +762,12 @@ func (a *App) fieldControl(f *configField, off func() bool) {
 		a.selectField(f, off)
 	case fieldNumber:
 		a.textField(f, func() string {
+			if f.key == "wrapper.max_requests_per_second" {
+				_ = a.sig.revServer.Get()
+				if serverMax := a.remoteServerMaxRPS(); serverMax > 0 {
+					return strconv.FormatFloat(serverMax, 'f', -1, 64)
+				}
+			}
 			return valueText(a.configVal(f.key))
 		}, numberWidth(f), off, func(s string) {
 			n, err := strconv.Atoi(s)
@@ -836,6 +827,9 @@ func rangeText(f *configField) string {
 func (a *App) textField(f *configField, savedFn func() string, width float32, off func() bool, commit func(string)) *ui.TextInputElement {
 	e, cf := &a.set.edit, &a.Store.Config
 	currentText := func() string {
+		if f.key == "wrapper.max_requests_per_second" && a.remoteServerMaxRPS() > 0 {
+			return savedFn()
+		}
 		if txt, editing := e.text[f.key]; editing {
 			return txt
 		}
@@ -856,6 +850,26 @@ func (a *App) textField(f *configField, savedFn func() string, width float32, of
 	if width > 0 {
 		box.Style(style.Grow(0), style.Width(width))
 	}
+	box.Style(
+		style.Background(func() style.Color {
+			if off() {
+				return adaptiveInk.Wash
+			}
+			return adaptiveInk.Raise2
+		}),
+		style.BorderColor(func() style.Color {
+			if off() {
+				return adaptiveInk.Line
+			}
+			return adaptiveInk.Line2
+		}),
+		ui.LiveOpacity(func() float32 {
+			if off() {
+				return 0.6
+			}
+			return 1
+		}),
+	)
 	doCommit := func() {
 		if txt, edited := e.text[f.key]; edited {
 			delete(e.text, f.key)
@@ -1164,6 +1178,9 @@ func (a *App) tokenField(f *configField, off func() bool) {
 		return valueText(a.configVal(f.key))
 	}
 	currentText := func() string {
+		if f.key == "wrapper.max_requests_per_second" && a.remoteServerMaxRPS() > 0 {
+			return savedFn()
+		}
 		if txt, editing := e.text[f.key]; editing {
 			return txt
 		}

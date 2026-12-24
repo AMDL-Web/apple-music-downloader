@@ -15,6 +15,9 @@ func (a *App) controlOff(f *configField) func() bool {
 		if f.section == "music_video" {
 			_ = a.sig.revDRM.Get()
 		}
+		if f.key == "wrapper.max_requests_per_second" {
+			_ = a.sig.revServer.Get()
+		}
 		return a.fieldOff(f) || a.Store.Config.LockedBy(f.key) != ""
 	}
 }

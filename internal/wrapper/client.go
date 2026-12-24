@@ -623,8 +623,13 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 		c.remoteCfg.MaxRequestsPerSecond != norm.MaxRequestsPerSecond {
 		c.remoteCfg = norm
 		rc := c.remote
+		serverManagedRPS := c.remoteHasStatus && c.remoteLastStatus.Limits != nil && c.remoteLastStatus.Limits.MaxRequestsPerSecond > 0
 		c.remoteMu.Unlock()
-		rc.SetRateLimit(float64(norm.MaxRequestsPerSecond))
+		if serverManagedRPS {
+			rc.SetRateLimit(0)
+		} else {
+			rc.SetRateLimit(float64(norm.MaxRequestsPerSecond))
+		}
 		return nil
 	}
 	c.remoteMu.Unlock()
@@ -708,6 +713,9 @@ func ProbeRemote(ctx context.Context, cfg config.WrapperConfig) (RemoteStatus, e
 			Regions:    []string{},
 			Error:      mapped.Error(),
 		}, mapped
+	}
+	if st.Limits != nil && st.Limits.MaxRequestsPerSecond > 0 {
+		rc.SetRateLimit(0)
 	}
 	return RemoteStatus{
 		Configured:   true,
@@ -1681,7 +1689,18 @@ func (c *Client) recordRemoteStatus(seq uint64, rc *amwrapper.Client, st amwrapp
 	}
 	nextCaps := c.effectiveRemoteCapsLocked()
 	changed := prevReady != c.remoteReady || !slices.Equal(prevRegions, c.remoteRegions) || !capabilitiesEqual(prevCaps, nextCaps)
+	localRPS := float64(c.remoteCfg.MaxRequestsPerSecond)
+	serverManagedRPS := err == nil && st.Ready && st.Limits != nil && st.Limits.MaxRequestsPerSecond > 0
 	c.remoteMu.Unlock()
+	// When the remote wrapper explicitly advertises a rate limit, let it
+	// govern the client limiter directly (matching the locked Settings input)
+	// instead of silently throttling below it with AMDL's legacy default (5);
+	// restore the local rate limit whenever the server omits maxRequestsPerSecond.
+	if serverManagedRPS {
+		rc.SetRateLimit(0)
+	} else if err == nil || isRemoteStatusUnsupported(err) {
+		rc.SetRateLimit(localRPS)
+	}
 	if changed {
 		c.playbackChanged()
 	}
