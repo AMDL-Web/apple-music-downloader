@@ -75,7 +75,7 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 		// (sidebarToggle), which drags the window.
 		ui.Box().Style(
 			style.Height(func() style.Length { return style.Px(controlsBand(bar.Get())) }),
-			style.Margin(0, -10, 8, -10),
+			style.Margin(0, -10, 4, -10),
 		).DragWindow()
 		navSel := ui.NewSelector(ui.NewMemo(func() Screen {
 			_ = a.sig.screen.Get()
@@ -265,7 +265,7 @@ func (a *App) navItem(navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, na
 		return navSel.Is(s)
 	}
 	item := ui.ButtonBase().Key(key).Label(name).Style(
-		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(10),
+		style.Height(28), style.Padding(0, 10, 0, 10), style.Gap(10),
 		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start),
 		style.Cursor(style.CursorPointer),
 		style.Pressed(style.Background(adaptiveInk.TrackPressed)),

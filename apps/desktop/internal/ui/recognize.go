@@ -115,34 +115,7 @@ func (a *App) recognizeScreen() {
 		})
 	})
 
-	scroll := ui.ScrollView().Key("recognize-scroll").Style(
-		style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Width(style.Fill),
-	)
-	scroll.OnDataDragOver(func(offer transfer.Offer, over bool) {
-		dragOver.Set(over && a.ReadRecognizePath != nil)
-	})
-	scroll.OnDataDrop(recognizeFileDrop, func(d transfer.Drop) {
-		dragOver.Set(false)
-		if a.ReadRecognizePath == nil {
-			return
-		}
-		files, err := d.Data.Files()
-		if err != nil || len(files) == 0 {
-			return
-		}
-		a.stopMicRecognition()
-		editionsExpanded.Set(false)
-		a.ReadRecognizePath(files[0], func(name string, data []byte, readErr string) {
-			if readErr != "" {
-				s.FailRecognize(0, readErr)
-				a.SyncStore()
-				return
-			}
-			a.submitRecognizeClip(name, data)
-		})
-	})
-
-	scroll.Children(func() {
+	scroll := a.scrollPane("recognize", scrollGutter, func(_ scrollViewport) {
 		ui.Column().Style(style.Dynamic(func() style.Attr {
 			if a.isPhone() {
 				return style.Of(style.Width(style.Fill), style.Padding(8, 16, 28, 16), style.Gap(20))
@@ -171,6 +144,30 @@ func (a *App) recognizeScreen() {
 					a.recognizeHistorySection(r, editionsExpanded)
 				}
 			})
+		})
+	})
+	scroll.Style(style.Grow(1), style.Shrink(1), style.Width(style.Fill))
+	scroll.OnDataDragOver(func(offer transfer.Offer, over bool) {
+		dragOver.Set(over && a.ReadRecognizePath != nil)
+	})
+	scroll.OnDataDrop(recognizeFileDrop, func(d transfer.Drop) {
+		dragOver.Set(false)
+		if a.ReadRecognizePath == nil {
+			return
+		}
+		files, err := d.Data.Files()
+		if err != nil || len(files) == 0 {
+			return
+		}
+		a.stopMicRecognition()
+		editionsExpanded.Set(false)
+		a.ReadRecognizePath(files[0], func(name string, data []byte, readErr string) {
+			if readErr != "" {
+				s.FailRecognize(0, readErr)
+				a.SyncStore()
+				return
+			}
+			a.submitRecognizeClip(name, data)
 		})
 	})
 }

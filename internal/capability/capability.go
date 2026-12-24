@@ -403,6 +403,7 @@ var NotExposed = map[string]string{
 	"installFontPack":         "triggers browser-initiated on-demand download of the same-origin WOFF2 UI font pack; not a CLI or MCP workflow",
 	"uninstallFontPack":       "removes the server-cached same-origin WOFF2 UI font pack from Settings; not a CLI or MCP workflow",
 	"callPlayer":              "playback control RPC is private to the Wasm and remote desktop players; not a CLI or MCP workflow",
+	"recognizeSignatures":     "takes client-extracted acoustic fingerprint URIs from the interactive Desktop/WASM Recognize screen; not a CLI or MCP workflow",
 	"getAppleLibraryAlbum":    "interactive Desktop/WASM album detail read for personal library-only (l.*) albums; not a CLI or MCP workflow",
 	"listThemes":              "syncs Desktop/WASM custom themes and active theme selection; not a CLI or MCP workflow",
 	"putTheme":                "saves a Desktop/WASM custom theme from the interactive Theme Studio; not a CLI or MCP workflow",

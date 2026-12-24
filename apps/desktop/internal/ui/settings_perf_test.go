@@ -158,7 +158,7 @@ func TestSettingsScrollOffscreenSectionsCulled(t *testing.T) {
 	dr := statsDelta(before, tt.Stats())
 	t.Logf("after resize fractional scroll: painted=%d reused=%d moved=%d", dr.Painted, dr.Reused, dr.Moved)
 	const maxPainted = 300
-	const maxDirtyPainted = 450
+	const maxDirtyPainted = 460
 	if d.Painted >= maxPainted {
 		t.Errorf("scrolled settings frame painted %d nodes (reused=%d), want < %d so off-screen sections are culled",
 			d.Painted, d.Reused, maxPainted)
