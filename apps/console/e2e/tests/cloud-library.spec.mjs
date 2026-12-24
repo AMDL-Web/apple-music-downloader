@@ -57,7 +57,7 @@ test('library album transfer excludes source account, hides URL/tabs, and reveal
   });
 });
 
-test('library offers direct Upload to cloud and Uploaded buttons with batch upload and 14-field edit', async ({ page }) => {
+test('library moves Uploaded into Upload modal footer with batch upload and 14-field edit', async ({ page }) => {
   let track = {
     cloud_id: 81, title: 'Sweet Escape', artist: 'sumimi', album: 'Single',
     album_artist: 'sumimi', genre: 'Anime', composer: 'Old', comment: '',
@@ -92,35 +92,45 @@ test('library offers direct Upload to cloud and Uploaded buttons with batch uplo
   });
 
   await open(page, '#/library');
-  // Direct "Upload to cloud" opens the upload dialog immediately with drop zone + file/folder pickers (no dropdown menu).
+  // Top bar only exposes "Upload to cloud"; "Uploaded" now lives in the upload modal's bottom-left footer.
+  await expect(page.getByRole('button', { name: 'Uploaded', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Upload to cloud' }).click();
   const upModal = page.getByRole('dialog', { name: 'Upload to cloud' });
   await expect(upModal.getByText('Drop audio files or an album folder')).toBeVisible();
   await expect(upModal.getByRole('button', { name: 'Choose files' })).toBeVisible();
   await expect(upModal.getByRole('button', { name: 'Choose folder' })).toBeVisible();
+  await expect(upModal.getByRole('button', { name: 'Uploaded', exact: true })).toBeVisible();
   await upModal.locator('input[type="file"][accept=".m4a,.mp3,.flac"]').setInputFiles([
     { name: '01-first.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('FAKE-ONE') },
     { name: '02-second.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('FAKE-TWO') },
   ]);
   await expect(upModal.getByText(/2 tracks · /)).toBeVisible();
+
+  // Clicking "Uploaded" in the upload modal footer switches to Uploaded tracks and Back returns with staged files intact.
+  await upModal.getByRole('button', { name: 'Uploaded', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: 'Uploaded tracks' });
+  await modal.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(upModal.getByText(/2 tracks · /)).toBeVisible();
+
   await upModal.getByRole('button', { name: 'Upload 2 tracks' }).click();
   await expect(upModal).toBeHidden();
   expect(batchHit).toBe(true);
 
-  // Direct "Uploaded" button opens uploaded tracks modal with full 14-field partial PATCH edit.
-  await page.getByRole('button', { name: 'Uploaded', exact: true }).click();
-  const modal = page.getByRole('dialog', { name: 'Uploaded tracks' });
-  await modal.getByRole('combobox', { name: 'Account' }).selectOption('a2');
-  await modal.getByRole('button', { name: 'Edit', exact: true }).click();
+  // Reopen Upload modal -> Uploaded tracks for full 14-field partial PATCH edit & delete.
+  await page.getByRole('button', { name: 'Upload to cloud' }).click();
+  await page.getByRole('dialog', { name: 'Upload to cloud' }).getByRole('button', { name: 'Uploaded', exact: true }).click();
+  const tracksModal = page.getByRole('dialog', { name: 'Uploaded tracks' });
+  await tracksModal.getByRole('combobox', { name: 'Account' }).selectOption('a2');
+  await tracksModal.getByRole('button', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit track metadata' });
   await editor.getByRole('textbox', { name: 'Composer' }).fill('Deguchi Ryo');
   await editor.getByRole('textbox', { name: 'Comment' }).fill('Live note');
   await editor.getByRole('button', { name: '5★', exact: true }).click();
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(modal.getByText('Sweet Escape')).toBeVisible();
-  await modal.getByRole('button', { name: 'Delete', exact: true }).click();
-  await modal.getByRole('button', { name: 'Confirm delete', exact: true }).click();
-  await expect(modal.getByText('No uploaded tracks yet')).toBeVisible();
+  await expect(tracksModal.getByText('Sweet Escape')).toBeVisible();
+  await tracksModal.getByRole('button', { name: 'Delete', exact: true }).click();
+  await tracksModal.getByRole('button', { name: 'Confirm delete', exact: true }).click();
+  await expect(tracksModal.getByText('No uploaded tracks yet')).toBeVisible();
 });
 
 test('downloaded record upload checks duplicates on demand without permanent toggle and updates activity strip via SSE', async ({ page }) => {

@@ -133,9 +133,12 @@ func TestCloudLibraryMenuUploadDuplicatePromptAndSidebarCard(t *testing.T) {
 	defer tt.Close()
 	run(func() bool {
 		tt.Frame()
-		return len(a.Store.CloudAccounts()) == 2 && tt.HasText("Upload to cloud") && tt.HasText("Uploaded")
+		return len(a.Store.CloudAccounts()) == 2 && tt.HasText("Upload to cloud")
 	})
 	tt.Frame()
+	if tt.HasText("Uploaded") {
+		t.Fatalf("library top bar must not show standalone Uploaded button: %q", tt.Texts())
+	}
 
 	// Library "Upload to cloud" opens the upload dialog directly (zero intermediate menu).
 	if err := tt.Click("Upload to cloud"); err != nil {
@@ -145,6 +148,22 @@ func TestCloudLibraryMenuUploadDuplicatePromptAndSidebarCard(t *testing.T) {
 	if !tt.HasText("Drop audio files or an album folder") || !tt.HasText("Choose files") || !tt.HasText("Choose folder") {
 		t.Fatalf("expected direct upload dialog with drop zone + file/folder buttons, got: %q", tt.Texts())
 	}
+	// Uploaded history button lives in the upload modal's bottom-left footer, aligned with Cancel.
+	upBtn, ok := tt.AccessByRole(ui.RoleButton, "Uploaded")
+	if !ok || upBtn.Offscreen {
+		t.Fatalf("expected Uploaded button inside upload dialog footer: %q", tt.Texts())
+	}
+	cancelBtn, ok := tt.AccessByRole(ui.RoleButton, "Cancel")
+	if !ok || cancelBtn.Offscreen {
+		t.Fatalf("expected Cancel button inside upload dialog footer: %q", tt.Texts())
+	}
+	if upBtn.Bounds.X >= cancelBtn.Bounds.X {
+		t.Errorf("Uploaded button should be at bottom-left before Cancel: uploaded=%+v cancel=%+v", upBtn.Bounds, cancelBtn.Bounds)
+	}
+	if diff := upBtn.Bounds.Y - cancelBtn.Bounds.Y; diff < -4 || diff > 4 {
+		t.Errorf("Uploaded and Cancel buttons should share footer baseline: uploaded=%+v cancel=%+v", upBtn.Bounds, cancelBtn.Bounds)
+	}
+
 	if err := tt.Click("Choose files"); err != nil {
 		t.Fatalf("choose files: %v", err)
 	}
@@ -156,6 +175,19 @@ func TestCloudLibraryMenuUploadDuplicatePromptAndSidebarCard(t *testing.T) {
 	if tt.HasText("Allow duplicate upload") {
 		t.Fatal("permanent Allow duplicate upload toggle should be removed")
 	}
+
+	// Clicking bottom-left "Uploaded" switches in-place to Uploaded tracks and Back restores the staged draft.
+	if err := tt.Click("Uploaded"); err != nil {
+		t.Fatalf("open uploaded tracks from upload dialog: %v", err)
+	}
+	run(func() bool { tt.Frame(); return a.sig.cloudOpen.Peek() && tt.HasText("Uploaded tracks") })
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("return from uploaded tracks to upload dialog: %v", err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.sig.cloudOpen.Peek() && tt.HasText("Sweet Escape") && tt.HasText("Upload anyway")
+	})
 
 	// Expand metadata and edit Title before uploading.
 	if err := tt.Click("Edit metadata"); err != nil {
@@ -177,7 +209,11 @@ func TestCloudLibraryMenuUploadDuplicatePromptAndSidebarCard(t *testing.T) {
 		t.Fatalf("allow_duplicate=%q metadata=%q", gotAllowDup, gotMetadata)
 	}
 
-	// Clicking "Uploaded" directly opens the uploaded tracks modal (zero submenu).
+	// Reopening Upload modal -> bottom-left "Uploaded" opens uploaded tracks modal cleanly.
+	if err := tt.Click("Upload to cloud"); err != nil {
+		t.Fatalf("reopen upload dialog: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Uploaded"); err != nil {
 		t.Fatalf("open uploaded tracks: %v", err)
 	}
@@ -641,5 +677,52 @@ func TestCloudDialogsKeepInnerTransitionsStablyMounted(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Edit album info") {
 		t.Fatalf("expected return to main upload dialog, got: %q", tt.Texts())
+	}
+}
+
+func TestCloudUploadFooterSingleRowAllLocales(t *testing.T) {
+	// Not t.Parallel(): setTestLocale mutates process-wide MYGO_LOCALE.
+	ui.TakeTurn(t)
+
+	for _, lang := range []string{"en", "zh-Hans", "zh-Hant", "ja"} {
+		setTestLocale(t, lang)
+		a, run := demoOver(t, cloudRedesignRoutes(cloudRedesignAccounts(), nil))
+		a.PickAudioFiles = func(func(AudioSelection)) {}
+		a.PickAudioFolder = func(func(AudioSelection)) {}
+		a.Go(ScreenLibrary)
+		tt := stillTester(a.View, 1280, 800)
+		tt.SetLocale(lang)
+		run(func() bool {
+			tt.Frame()
+			return len(a.Store.CloudAccounts()) == 2
+		})
+		a.openCloudUpload()
+		tt.Frame()
+
+		upBtn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudUploadedButton())
+		if !ok || upBtn.Offscreen {
+			tt.Close()
+			t.Fatalf("locale %s: missing Uploaded footer button in %q", lang, tt.Texts())
+		}
+		cancelBtn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionCancel())
+		if !ok || cancelBtn.Offscreen {
+			tt.Close()
+			t.Fatalf("locale %s: missing Cancel footer button in %q", lang, tt.Texts())
+		}
+		startBtn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStartUpload())
+		if !ok || startBtn.Offscreen {
+			tt.Close()
+			t.Fatalf("locale %s: missing Upload footer button in %q", lang, tt.Texts())
+		}
+		if upBtn.Bounds.X+upBtn.Bounds.W >= cancelBtn.Bounds.X {
+			t.Errorf("locale %s: Uploaded overlaps Cancel: up=%+v cancel=%+v", lang, upBtn.Bounds, cancelBtn.Bounds)
+		}
+		if diff := upBtn.Bounds.Y - cancelBtn.Bounds.Y; diff < -2 || diff > 2 {
+			t.Errorf("locale %s: Uploaded and Cancel wrapped onto different rows: up=%+v cancel=%+v", lang, upBtn.Bounds, cancelBtn.Bounds)
+		}
+		if diff := cancelBtn.Bounds.Y - startBtn.Bounds.Y; diff < -2 || diff > 2 {
+			t.Errorf("locale %s: Cancel and Upload wrapped onto different rows: cancel=%+v start=%+v", lang, cancelBtn.Bounds, startBtn.Bounds)
+		}
+		tt.Close()
 	}
 }

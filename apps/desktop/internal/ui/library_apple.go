@@ -52,17 +52,12 @@ func (a *App) appleSyncBar(compact func() bool) {
 	ui.Show(a.cloudAvailable, func() {
 		ui.DynamicOn(a.isPhone, func(phone bool) {
 			upLabel := locales.CloudOpen()
-			histLabel := locales.CloudUploadedButton()
 			if phone {
-				button(buttonPlain, "", icNote).Key("cloud-uploaded-open").Label(histLabel).Tooltip(histLabel).
-					Style(style.Width(38), style.Height(38), style.Padding(0)).
-					OnClick(func() { a.openCloudTracks() })
 				button(buttonPlain, "", icUpload).Key("cloud-upload-open").Label(upLabel).Tooltip(upLabel).
 					Style(style.Width(38), style.Height(38), style.Padding(0)).
 					OnClick(func() { a.openCloudUpload() })
 				return
 			}
-			button(buttonPlain, histLabel, icNote).Key("cloud-uploaded-open").OnClick(func() { a.openCloudTracks() })
 			button(buttonPlain, upLabel, icUpload).Key("cloud-upload-open").OnClick(func() { a.openCloudUpload() })
 		})
 	})

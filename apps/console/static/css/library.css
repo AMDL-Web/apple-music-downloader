@@ -385,6 +385,21 @@
   padding-top: var(--s-1);
 }
 
+.apple-bulk-foot.cloud-upload-foot {
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.cloud-foot-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
 /* Cloud library. Keep the account and tab controls above the scrolling body. */
 .overlay-host:has(> .cloud-dialog) {
   align-items: center;
