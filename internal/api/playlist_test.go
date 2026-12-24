@@ -9,6 +9,9 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/client"
+	"amdl/internal/config"
+	"amdl/internal/domain"
+	"amdl/internal/usertoken"
 )
 
 // samplePlaylist is a playlist as applemusic.Playlist maps Apple's answer:
@@ -86,5 +89,60 @@ func TestPlaylistTracksCarryTheirOwnAlbumAndArtwork(t *testing.T) {
 	if first.AlbumName != "First album" || first.ArtworkURL != "song-cover" || first.ArtworkBgColor != "445566" ||
 		second.AlbumName != "" || second.ArtworkURL != "second-cover" || second.ArtworkBgColor != "224466" {
 		t.Fatalf("wrong track metadata: %+v", album.Tracks)
+	}
+}
+
+func TestLibraryPlaylistEndpointAndLookup(t *testing.T) {
+	t.Parallel()
+	tokens := usertoken.New()
+	t.Cleanup(tokens.Close)
+	if err := tokens.LoadManual(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tokens.SetManual(tokens.DefaultAccount(), "test-mut-value-12345678901234567890", usertoken.ManualOverride); err != nil {
+		t.Fatal(err)
+	}
+	catalog := &fakeCatalog{
+		t: t,
+		playlist: &applemusic.Collection{
+			ID: "p.own1", Type: applemusic.TypePlaylist, Name: "1",
+			ArtworkURL: "https://store-032.blobstore.apple.com/art/image?X-Amz-Signature=abc",
+			Tracks: []applemusic.Song{
+				{ID: "1407165116", Name: "Catalog Song", ArtistName: "Artist A", DurationInMillis: 165820},
+				{ID: "i.gone1", Name: "7 Years", ArtistName: "Lukas Graham", Unavailable: true, DurationInMillis: 237000},
+			},
+		},
+	}
+	srv := newServer(t, Deps{Config: config.NewStore(config.Default()), Catalog: catalog, Tokens: tokens, AppleLibrary: &fakeAppleLibrary{}}).Routes()
+
+	rec := requestJSON(t, srv, http.MethodGet, "/api/v1/playlists/p.own1?storefront=cn", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /playlists/p.own1 = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var pl client.Album
+	if err := json.Unmarshal(rec.Body.Bytes(), &pl); err != nil {
+		t.Fatal(err)
+	}
+	if pl.ID != "p.own1" || pl.Title != "1" || len(pl.Tracks) != 2 {
+		t.Fatalf("playlist = %+v", pl)
+	}
+	if pl.Tracks[0].ID != "1407165116" || pl.Tracks[0].URL == "" {
+		t.Fatalf("track[0] = %+v", pl.Tracks[0])
+	}
+	if pl.Tracks[1].ID != "i.gone1" || pl.Tracks[1].URL != "" || pl.Tracks[1].State != domain.AudioUnavailable {
+		t.Fatalf("track[1] = %+v, want unavailable with empty URL", pl.Tracks[1])
+	}
+
+	look := requestJSON(t, srv, http.MethodPost, "/api/v1/lookup", `{"url":"https://music.apple.com/cn/playlist/p.own1"}`)
+	if look.Code != http.StatusOK {
+		t.Fatalf("POST /lookup = %d, body %s", look.Code, look.Body.String())
+	}
+	body := decodeBody(t, look.Body.Bytes())
+	if body["title"] != "1" || body["track_count"] != float64(2) {
+		t.Fatalf("lookup body = %+v", body)
+	}
+
+	if got := appleLibraryMarkID("playlists", domain.AppleLibraryItem{ID: "p.own1"}); got != "p.own1" {
+		t.Fatalf("appleLibraryMarkID(p.own1) = %q, want p.own1", got)
 	}
 }

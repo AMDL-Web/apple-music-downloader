@@ -3601,10 +3601,10 @@ paths:
         - name: playlist_id
           in: path
           required: true
-          description: The playlist's Apple Music catalog id, the id of a playlist search hit ("pl." and Apple's letters, digits and dashes).
+          description: The playlist's Apple Music catalog id ("pl." and Apple's letters, digits and dashes) or personal library playlist id ("p."…).
           schema:
             type: string
-            pattern: '^pl\.[A-Za-z0-9._-]{1,200}$'
+            pattern: '^(?:pl|p)\.[A-Za-z0-9._-]{1,200}$'
         - $ref: '#/components/parameters/BrowseStorefront'
       responses:
         '200':

@@ -154,6 +154,58 @@ func (c *CatalogClient) LibraryAlbum(ctx context.Context, mediaUserToken, librar
 	return col, nil
 }
 
+// LibraryPlaylist fetches a personal library playlist (p.*) and all of its
+// tracks in playlist order, mapping catalog-paired tracks to their catalog IDs,
+// user-uploaded tracks to their library song IDs (i.*), and withdrawn tracks
+// (neither uploaded nor catalog-paired) with Unavailable == true.
+func (c *CatalogClient) LibraryPlaylist(ctx context.Context, mediaUserToken, libraryPlaylistID string) (Collection, error) {
+	detail, err := c.data(ctx, mediaUserToken).Library().Playlist(ctx, libraryPlaylistID)
+	if err != nil {
+		return Collection{}, cleanAMPAPIError(err)
+	}
+	col := Collection{
+		ID:            detail.ID,
+		Type:          TypePlaylist,
+		Name:          detail.Name,
+		Artist:        detail.ArtistName,
+		ArtworkURL:    detail.ArtworkURL,
+		ArtworkColors: detail.ArtworkColors,
+		TrackCount:    detail.TrackCount,
+		Tracks:        make([]Song, 0, len(detail.Tracks)),
+	}
+	for i, it := range detail.Tracks {
+		id := cmp.Or(it.CatalogID, it.ID)
+		var genres []string
+		if it.Genre != "" {
+			genres = []string{it.Genre}
+		}
+		var kind URLType
+		if it.IsVideo {
+			kind = TypeVideo
+		}
+		col.Tracks = append(col.Tracks, Song{
+			ID:                        id,
+			Kind:                      kind,
+			Name:                      it.Name,
+			ArtistName:                it.ArtistName,
+			AlbumName:                 it.AlbumName,
+			ArtworkURL:                it.ArtworkURL,
+			ArtworkColors:             it.ArtworkColors,
+			Uploaded:                  it.Uploaded,
+			Unavailable:               !it.Uploaded && it.CatalogID == "",
+			GenreNames:                genres,
+			PrimaryGenre:              it.Genre,
+			ReleaseDate:               it.ReleaseDate,
+			TrackNumber:               i + 1,
+			DiscNumber:                1,
+			DurationInMillis:          int(it.DurationMS),
+			URL:                       it.CatalogURL,
+			ExtendedAssetURLsResolved: it.Uploaded || it.CatalogID == "",
+		})
+	}
+	return col, nil
+}
+
 // UploadAssetInfo fetches the unencrypted blobstore URL and Apple metadata for
 // an uploaded library song (i.*).
 func (c *CatalogClient) UploadAssetInfo(ctx context.Context, mediaUserToken, librarySongID string) (UploadAssetInfo, error) {

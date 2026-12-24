@@ -727,9 +727,10 @@ func (p *passRun) item(kind applemusic.LibraryKind, raw applemusic.LibraryItem) 
 
 // link is the music.apple.com link a download of the item takes: the catalog
 // link when paired, a library-song link for user-uploaded iCloud songs (i.*),
-// or a library-album link for non-empty library-only albums (l.*). Items with
-// no playable/downloadable counterpart (withdrawn tracks, unshared playlists)
-// return "".
+// a library-album link for non-empty library-only albums (l.*), or a
+// library-playlist link for library-only playlists (p.*). Items with no
+// playable/downloadable counterpart (withdrawn tracks, empty library-only
+// albums) return "".
 func (p *passRun) link(kind applemusic.LibraryKind, raw applemusic.LibraryItem) string {
 	if raw.CatalogID == "" {
 		if p.storefront == "" {
@@ -743,6 +744,10 @@ func (p *passRun) link(kind applemusic.LibraryKind, raw applemusic.LibraryItem) 
 		case applemusic.LibraryAlbums:
 			if applemusic.IsLibraryAlbumID(raw.ID) && raw.TrackCount > 0 {
 				return fmt.Sprintf("https://music.apple.com/%s/album/%s", p.storefront, url.PathEscape(raw.ID))
+			}
+		case applemusic.LibraryPlaylists:
+			if applemusic.IsLibraryPlaylistID(raw.ID) {
+				return fmt.Sprintf("https://music.apple.com/%s/playlist/%s", p.storefront, url.PathEscape(raw.ID))
 			}
 		}
 		return ""

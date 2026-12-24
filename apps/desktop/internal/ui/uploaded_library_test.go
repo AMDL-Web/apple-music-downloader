@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -58,5 +59,23 @@ func TestUploadedSongsAndLibraryAlbumsPlayableAndDownloadable(t *testing.T) {
 	}
 	if isPlayableAlbumTrack(client.AlbumTrack{ID: "i.gone1", URL: ""}) {
 		t.Fatal("withdrawn track without URL on album/playlist page must NOT be playable")
+	}
+
+	libPlaylist := domain.AppleLibraryItem{
+		Kind: "playlists", ID: "p.own1", Name: "1",
+		URL: "https://music.apple.com/cn/playlist/p.own1", PlaylistKind: "own",
+	}
+	if got := appleItemTargetID("playlists", libPlaylist); got != "p.own1" {
+		t.Fatalf("appleItemTargetID(playlist) = %q, want p.own1", got)
+	}
+	ph, pfrom := a.applePage("playlists", libPlaylist)
+	if ph.ID != "p.own1" || ph.URL != libPlaylist.URL || pfrom.Playlist != "p.own1" {
+		t.Fatalf("applePage(playlist) = (%+v, %+v)", ph, pfrom)
+	}
+	a.openApplePlaylist(libPlaylist)
+	tt := stillTester(a.View, 1280, 800)
+	tt.Frame()
+	if _, ok := tt.Find(locales.TileDownloadItem(libPlaylist.Name)); !ok {
+		t.Fatalf("expected %q button on library-only playlist page; texts=%q", locales.TileDownloadItem(libPlaylist.Name), tt.Texts())
 	}
 }

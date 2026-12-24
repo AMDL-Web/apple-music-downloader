@@ -30,6 +30,10 @@ type libraryAlbumReader interface {
 	LibraryAlbum(ctx context.Context, mediaUserToken, libraryAlbumID string) (applemusic.Collection, error)
 }
 
+type libraryPlaylistReader interface {
+	LibraryPlaylist(ctx context.Context, mediaUserToken, libraryPlaylistID string) (applemusic.Collection, error)
+}
+
 type uploadAssetReader interface {
 	UploadAssetInfo(ctx context.Context, mediaUserToken, librarySongID string) (applemusic.UploadAssetInfo, error)
 }
@@ -105,6 +109,20 @@ func (d *Downloader) readLibraryAlbum(ctx context.Context, storefront, albumID s
 	err := d.withLibraryToken(ctx, storefront, "albums", albumID, func(callCtx context.Context, token string) error {
 		var rerr error
 		col, rerr = reader.LibraryAlbum(callCtx, token, albumID)
+		return rerr
+	})
+	return col, err
+}
+
+func (d *Downloader) readLibraryPlaylist(ctx context.Context, storefront, playlistID string) (applemusic.Collection, error) {
+	reader, ok := d.catalog.(libraryPlaylistReader)
+	if !ok {
+		return applemusic.Collection{}, fmt.Errorf("library playlist reads are not supported by this catalog client")
+	}
+	var col applemusic.Collection
+	err := d.withLibraryToken(ctx, storefront, "playlists", playlistID, func(callCtx context.Context, token string) error {
+		var rerr error
+		col, rerr = reader.LibraryPlaylist(callCtx, token, playlistID)
 		return rerr
 	})
 	return col, err

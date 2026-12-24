@@ -349,6 +349,9 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 			}
 			return d.catalog.Album(ctx, storefront, parsed.ID)
 		}
+		if applemusic.IsLibraryPlaylistID(parsed.ID) {
+			return d.readLibraryPlaylist(ctx, storefront, parsed.ID)
+		}
 		return d.catalog.Playlist(ctx, storefront, parsed.ID, d.tokens.PlaylistCoverTokenWait(ctx, storefront, parsed.ID))
 	}
 	collection, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (applemusic.Collection, error) {
@@ -356,7 +359,7 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 	}, func(failure retryFailure) {
 		d.emitRetryEvent(ctx, reporter, job.ID, nil, "resolve_tracks", "", failure)
 	})
-	if err != nil && ctx.Err() == nil && isCatalogNotFound(err) && !applemusic.IsLibraryAlbumID(parsed.ID) {
+	if err != nil && ctx.Err() == nil && isCatalogNotFound(err) && !applemusic.IsLibraryAlbumID(parsed.ID) && !applemusic.IsLibraryPlaylistID(parsed.ID) {
 		for _, other := range d.otherStorefronts(parsed.Storefront) {
 			if d.validateStorefront(ctx, other, "another account's storefront") != nil {
 				continue
@@ -603,9 +606,13 @@ func playlistRead(playlist applemusic.Collection, storefront string) db.Playlist
 		if t.IsMusicVideo() {
 			trackArtwork = t.ArtworkURL
 		}
+		avail := domain.Available
+		if t.Unavailable {
+			avail = domain.Unavailable
+		}
 		read.Tracks = append(read.Tracks, domain.PlaylistTrack{
 			PlaylistID: playlist.ID, SongID: t.ID, Kind: string(t.MediaKind()), Position: i + 1, Name: t.Name, ArtistName: t.ArtistName, AlbumName: t.AlbumName,
-			ArtworkURL: trackArtwork, DurationMS: t.DurationInMillis, HasLyrics: t.HasLyrics,
+			ArtworkURL: trackArtwork, DurationMS: t.DurationInMillis, HasLyrics: t.HasLyrics, Availability: avail,
 		})
 	}
 	return read

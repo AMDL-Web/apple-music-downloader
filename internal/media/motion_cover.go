@@ -61,7 +61,7 @@ func (d *Downloader) saveAlbumMotionCovers(ctx context.Context, storefront, albu
 // savePlaylistMotionCovers saves the configured animated cover variants into
 // playlistDir for Apple Music catalog playlists that carry editorialVideo.
 func (d *Downloader) savePlaylistMotionCovers(ctx context.Context, storefront, playlistID, playlistDir string, replace bool) error {
-	if playlistID == "" || playlistDir == "" || len(d.cfg.Download.MotionCoverFiles) == 0 {
+	if playlistID == "" || applemusic.IsLibraryPlaylistID(playlistID) || playlistDir == "" || len(d.cfg.Download.MotionCoverFiles) == 0 {
 		return nil
 	}
 	return d.saveMotionCovers(ctx, playlistDir, replace, func(resolveCtx context.Context) (applemusic.MotionArtwork, error) {
