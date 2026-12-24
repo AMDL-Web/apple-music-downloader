@@ -9,11 +9,17 @@ import (
 
 	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 
+	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/domain"
 )
 
-const customURLScheme = "amdl"
+const (
+	customURLScheme        = "amdl"
+	maxPendingDeepLinks    = 32
+	maxDirectDownloadLinks = 50
+)
 
 // parseBrowserHashDeepLink converts a browser URL fragment of the form
 // "#wrapper-connect?<query>" (or "#wrapper/connect?<query>") into the
@@ -55,6 +61,53 @@ func shouldRegisterURLScheme(opts Options) bool {
 		return false
 	}
 	return runtime.GOOS == "windows" || runtime.GOOS == "linux"
+}
+
+// parseDownloadDeepLink parses an amdl://download?... deep link (used by the
+// macOS Share Extension, Shortcuts, and external launchers).
+//
+// Supported route:
+//   - amdl://download?url=<music-apple-url>[&url=<music-apple-url>...]
+//   - amdl://download?text=<text-containing-music-apple-links>
+//
+// Returns matched=true when raw targets amdl://download, even when no valid
+// Apple Music links were present so the caller can surface a clear notice.
+func parseDownloadDeepLink(raw string) (urls []string, matched bool, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, false, nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, false, err
+	}
+	if !strings.EqualFold(u.Scheme, customURLScheme) {
+		return nil, false, nil
+	}
+	if !strings.EqualFold(u.Host, "download") || strings.TrimRight(u.Path, "/") != "" {
+		return nil, false, nil
+	}
+	q := u.Query()
+	seen := make(map[string]bool)
+	addFrom := func(values []string) {
+		for _, v := range values {
+			for _, link := range store.FindLinks(v) {
+				if seen[link] {
+					continue
+				}
+				seen[link] = true
+				urls = append(urls, link)
+				if len(urls) >= maxDirectDownloadLinks {
+					return
+				}
+			}
+		}
+	}
+	addFrom(q["url"])
+	if len(urls) < maxDirectDownloadLinks {
+		addFrom(q["text"])
+	}
+	return urls, true, nil
 }
 
 // parseDeepLink parses and strictly validates an incoming amdl:// URL without
@@ -130,13 +183,17 @@ func (a *App) handleOpenURL(rawURL string) {
 	}
 	a.deepLinkMu.Lock()
 	if !a.readyDone {
-		a.pendingDeepLink = rawURL
+		if len(a.pendingDeepLinks) >= maxPendingDeepLinks {
+			copy(a.pendingDeepLinks, a.pendingDeepLinks[1:])
+			a.pendingDeepLinks[len(a.pendingDeepLinks)-1] = rawURL
+		} else {
+			a.pendingDeepLinks = append(a.pendingDeepLinks, rawURL)
+		}
 		a.deepLinkMu.Unlock()
 		return
 	}
 	a.deepLinkMu.Unlock()
 	a.post(func() {
-		a.ShowWindow()
 		a.presentDeepLink(rawURL)
 	})
 }
@@ -144,20 +201,24 @@ func (a *App) handleOpenURL(rawURL string) {
 func (a *App) drainPendingDeepLink() {
 	a.deepLinkMu.Lock()
 	a.readyDone = true
-	rawURL := a.pendingDeepLink
-	a.pendingDeepLink = ""
+	pending := a.pendingDeepLinks
+	a.pendingDeepLinks = nil
 	a.deepLinkMu.Unlock()
-	if rawURL != "" {
-		a.ShowWindow()
+	for _, rawURL := range pending {
 		a.presentDeepLink(rawURL)
 	}
 }
 
 func (a *App) presentDeepLink(rawURL string) {
+	if urls, matched, err := parseDownloadDeepLink(rawURL); err == nil && matched {
+		a.presentDownloadDeepLink(urls)
+		return
+	}
 	req, err := parseDeepLink(rawURL)
 	if err != nil {
 		// Never log raw query parameters (ticket/token may be present).
 		a.log.Warn("ignored invalid deep link", "error", err)
+		a.ShowWindow()
 		if a.store != nil {
 			a.store.AccountNotice(locales.WrapperConnectInvalidLink(), true)
 			if a.view != nil {
@@ -169,5 +230,103 @@ func (a *App) presentDeepLink(rawURL string) {
 	if req == nil || a.view == nil {
 		return
 	}
+	a.ShowWindow()
 	a.view.OpenWrapperConnect(*req)
+}
+
+func (a *App) presentDownloadDeepLink(urls []string) {
+	if a.pendingUpgrade || (a.view != nil && a.view.Screen == appui.ScreenSetup) {
+		a.ShowWindow()
+	}
+	if len(urls) == 0 {
+		if a.store != nil {
+			a.store.ShareNotice(locales.NotifyShareNoLinkBody(), true)
+			if a.view != nil {
+				a.view.SyncStore()
+			}
+		}
+		a.notifyShare(locales.NotifyShareFailedTitle(), locales.NotifyShareNoLinkBody(), "")
+		return
+	}
+	if a.store == nil {
+		return
+	}
+	a.store.SubmitDirect(urls, a.handleShareSubmitResult)
+}
+
+func (a *App) handleShareSubmitResult(res domain.BatchSubmitResponse, err error) {
+	title, body, jobID := formatShareSubmitNotification(res, err)
+	a.notifyShare(title, body, jobID)
+}
+
+func (a *App) notifyShare(title, body, jobID string) {
+	if a.shell != nil {
+		a.shell.NotifyShare(title, body, jobID)
+	}
+}
+
+func formatShareSubmitNotification(res domain.BatchSubmitResponse, err error) (title, body, jobID string) {
+	if err != nil && res.Accepted == 0 && res.Rejected == 0 {
+		return locales.NotifyShareFailedTitle(), err.Error(), ""
+	}
+	if res.AllDuplicates() {
+		if len(res.Results) == 1 {
+			r := res.Results[0]
+			msg := r.URL
+			if r.Error != nil && strings.TrimSpace(r.Error.Message) != "" {
+				msg = strings.TrimSpace(r.Error.Message)
+			}
+			return locales.NotifyShareAlreadyQueuedTitle(), msg, r.ExistingJobID
+		}
+		return locales.NotifyShareAlreadyQueuedTitle(), locales.CountLinks(len(res.Results)), ""
+	}
+	if res.Accepted == 0 && res.Rejected > 0 {
+		msg := locales.NotifyShareNoLinkBody()
+		for _, r := range res.Results {
+			if r.Error != nil && strings.TrimSpace(r.Error.Message) != "" {
+				msg = strings.TrimSpace(r.Error.Message)
+				break
+			}
+		}
+		return locales.NotifyShareFailedTitle(), msg, ""
+	}
+	if len(res.Results) == 1 {
+		r := res.Results[0]
+		switch r.Status {
+		case domain.SubmitAccepted:
+			if r.Job != nil {
+				job := &store.Job{Job: *r.Job}
+				body = job.Name()
+				if by := strings.TrimSpace(job.By()); by != "" {
+					body += " — " + by
+				}
+				return locales.NotifyShareStartedTitle(), body, r.Job.ID
+			}
+			return locales.NotifyShareStartedTitle(), store.BatchNotice(res), ""
+		case domain.SubmitPending:
+			return locales.NotifyShareStartedTitle(), locales.StoreBatchAdding(locales.CountLinks(1)), ""
+		case domain.SubmitAlreadyDownloaded:
+			return locales.NotifyShareAlreadyDownloadedTitle(), locales.StoreBatchAlreadyDownloaded(locales.CountLinks(1)), ""
+		}
+	}
+	if res.Rejected == 0 && allResultsStatus(res.Results, domain.SubmitAlreadyDownloaded) {
+		return locales.NotifyShareAlreadyDownloadedTitle(), locales.StoreBatchAlreadyDownloaded(locales.CountLinks(len(res.Results))), ""
+	}
+	summary := store.BatchNotice(res)
+	if res.Rejected > 0 {
+		summary = locales.StoreBatchRefused(summary, locales.CountLinks(res.Rejected))
+	}
+	return locales.NotifyShareStartedTitle(), summary, ""
+}
+
+func allResultsStatus(results []domain.SubmitResult, want domain.SubmitStatus) bool {
+	if len(results) == 0 {
+		return false
+	}
+	for _, r := range results {
+		if r.Status != want {
+			return false
+		}
+	}
+	return true
 }

@@ -1501,6 +1501,66 @@ func (msgs Messages) NotifyQueueFailedBody(failed int) string {
 	return Catalog.Format(msgs.locale, "notifyQueueFailedBody", map[string]any{"failed": failed})
 }
 
+// NotifyShareStartedTitle says "Download started"
+// in the language the app shows.
+func NotifyShareStartedTitle() string {
+	return Catalog.Say("notifyShareStartedTitle", nil)
+}
+
+// NotifyShareStartedTitle says "Download started"
+// in the language of msgs.
+func (msgs Messages) NotifyShareStartedTitle() string {
+	return Catalog.Format(msgs.locale, "notifyShareStartedTitle", nil)
+}
+
+// NotifyShareAlreadyDownloadedTitle says "Already downloaded"
+// in the language the app shows.
+func NotifyShareAlreadyDownloadedTitle() string {
+	return Catalog.Say("notifyShareAlreadyDownloadedTitle", nil)
+}
+
+// NotifyShareAlreadyDownloadedTitle says "Already downloaded"
+// in the language of msgs.
+func (msgs Messages) NotifyShareAlreadyDownloadedTitle() string {
+	return Catalog.Format(msgs.locale, "notifyShareAlreadyDownloadedTitle", nil)
+}
+
+// NotifyShareAlreadyQueuedTitle says "Already in queue"
+// in the language the app shows.
+func NotifyShareAlreadyQueuedTitle() string {
+	return Catalog.Say("notifyShareAlreadyQueuedTitle", nil)
+}
+
+// NotifyShareAlreadyQueuedTitle says "Already in queue"
+// in the language of msgs.
+func (msgs Messages) NotifyShareAlreadyQueuedTitle() string {
+	return Catalog.Format(msgs.locale, "notifyShareAlreadyQueuedTitle", nil)
+}
+
+// NotifyShareFailedTitle says "Could not start download"
+// in the language the app shows.
+func NotifyShareFailedTitle() string {
+	return Catalog.Say("notifyShareFailedTitle", nil)
+}
+
+// NotifyShareFailedTitle says "Could not start download"
+// in the language of msgs.
+func (msgs Messages) NotifyShareFailedTitle() string {
+	return Catalog.Format(msgs.locale, "notifyShareFailedTitle", nil)
+}
+
+// NotifyShareNoLinkBody says "No Apple Music link found."
+// in the language the app shows.
+func NotifyShareNoLinkBody() string {
+	return Catalog.Say("notifyShareNoLinkBody", nil)
+}
+
+// NotifyShareNoLinkBody says "No Apple Music link found."
+// in the language of msgs.
+func (msgs Messages) NotifyShareNoLinkBody() string {
+	return Catalog.Format(msgs.locale, "notifyShareNoLinkBody", nil)
+}
+
 // PanelToday says "Today"
 // in the language the app shows.
 func PanelToday() string {

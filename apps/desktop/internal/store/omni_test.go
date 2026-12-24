@@ -2,13 +2,16 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 func TestOmniFailedLookupEvictedFromCacheOnRepaste(t *testing.T) {
@@ -249,5 +252,93 @@ func TestOmniLookupRecordsCatalogNotFoundVsTransientErrorCodes(t *testing.T) {
 	s.SetOmniText(rateURL)
 	if len(s.Omni.Links) != 1 || s.Omni.Links[0].State != LinkFailed || s.Omni.Links[0].ErrCode != "upstream_rate_limited" {
 		t.Fatal("removing a sibling discarded the remaining card's rate limit error")
+	}
+}
+
+func TestSubmitDirectBuffersUntilConnectAndPreservesOmniText(t *testing.T) {
+	t.Parallel()
+	const shareURL = "https://music.apple.com/cn/album/test/1490256978"
+
+	var received []string
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			var req domain.DownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			received = append(received, req.URLs...)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(domain.BatchSubmitResponse{
+				Accepted: 1,
+				Results: []domain.SubmitResult{{
+					URL:    shareURL,
+					Status: domain.SubmitAccepted,
+					Job: &domain.Job{
+						ID:         "job-share-1",
+						Title:      "Test Album",
+						ArtistName: "Test Artist",
+						Status:     domain.JobQueued,
+					},
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jobs":[],"counts":{}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	th := testkit.NewThread(t)
+	s := New(th.Post, nil)
+	s.SetAfter(testkit.Soon)
+	s.SetOmniText("draft search query")
+
+	var gotRes domain.BatchSubmitResponse
+	var gotErr error
+	done := false
+	s.SubmitDirect([]string{shareURL}, func(res domain.BatchSubmitResponse, err error) {
+		gotRes, gotErr, done = res, err, true
+	})
+
+	if len(s.pendingDirectSubmits) != 1 {
+		t.Fatalf("pendingDirectSubmits = %d, want 1 before Connect", len(s.pendingDirectSubmits))
+	}
+
+	s.Connect(testkit.Serve(t, h))
+	t.Cleanup(s.Close)
+
+	th.Until(func() bool { return done })
+	if gotErr != nil || gotRes.Accepted != 1 {
+		t.Fatalf("got (%+v, %v), want Accepted=1 without err", gotRes, gotErr)
+	}
+	if !slices.Equal(received, []string{shareURL}) {
+		t.Fatalf("backend received %v, want [%s]", received, shareURL)
+	}
+	if s.Omni.Text != "draft search query" {
+		t.Fatalf("Omni.Text = %q, want preserved %q", s.Omni.Text, "draft search query")
+	}
+	if s.Job("job-share-1") == nil {
+		t.Fatal("submitted job was not upserted into store")
+	}
+}
+
+func TestFailPendingDirectSubmitsNotifiesOnBootFailure(t *testing.T) {
+	t.Parallel()
+	s := New(func(fn func()) { fn() }, nil)
+	var gotErr error
+	s.SubmitDirect([]string{"https://music.apple.com/us/album/x/1"}, func(_ domain.BatchSubmitResponse, err error) {
+		gotErr = err
+	})
+	want := errors.New("backend failed to start")
+	s.FailPendingDirectSubmits(want)
+	if !errors.Is(gotErr, want) {
+		t.Fatalf("callback err = %v, want %v", gotErr, want)
+	}
+	if len(s.pendingDirectSubmits) != 0 {
+		t.Fatalf("pendingDirectSubmits = %d, want 0 after FailPendingDirectSubmits", len(s.pendingDirectSubmits))
 	}
 }

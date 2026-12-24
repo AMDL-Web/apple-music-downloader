@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS only loads app extensions inside the App Sandbox. The containing
+  AMDL.app stays unsandboxed and MyGo preserves these entitlements when
+  re-signing Contents/PlugIns/AMDLShareExtension.appex with Developer ID.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+</dict>
+</plist>

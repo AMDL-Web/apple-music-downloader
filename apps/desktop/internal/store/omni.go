@@ -400,6 +400,85 @@ func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts 
 	}()
 }
 
+// maxPendingDirectSubmits caps background deep-link submits buffered while a
+// cold-started app is still connecting to its backend.
+const maxPendingDirectSubmits = 16
+
+type directSubmitRequest struct {
+	urls []string
+	then func(domain.BatchSubmitResponse, error)
+}
+
+// ShareNotice sets an in-app toast notice for an external share / deep-link
+// action.
+func (s *Store) ShareNotice(text string, failed bool) { s.setNotice(text, failed) }
+
+// SubmitDirect submits urls directly under the backend's default settings
+// without disturbing the home omnibox text. When called during cold start
+// before Connect attaches a backend client, the request is buffered and
+// flushed automatically as soon as Connect runs.
+func (s *Store) SubmitDirect(urls []string, then func(domain.BatchSubmitResponse, error)) {
+	cleaned := make([]string, 0, len(urls))
+	for _, u := range urls {
+		if trimmed := strings.TrimSpace(u); trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	if len(cleaned) == 0 {
+		return
+	}
+	if s.client == nil {
+		if len(s.pendingDirectSubmits) >= maxPendingDirectSubmits {
+			copy(s.pendingDirectSubmits, s.pendingDirectSubmits[1:])
+			s.pendingDirectSubmits[len(s.pendingDirectSubmits)-1] = directSubmitRequest{urls: cleaned, then: then}
+			return
+		}
+		s.pendingDirectSubmits = append(s.pendingDirectSubmits, directSubmitRequest{urls: cleaned, then: then})
+		return
+	}
+	s.submitDirect(cleaned, then)
+}
+
+// FailPendingDirectSubmits drains any buffered SubmitDirect requests with err
+// when the backend failed to start during cold launch.
+func (s *Store) FailPendingDirectSubmits(err error) {
+	if len(s.pendingDirectSubmits) == 0 {
+		return
+	}
+	pending := s.pendingDirectSubmits
+	s.pendingDirectSubmits = nil
+	if err != nil {
+		s.setNotice(err.Error(), true)
+	}
+	for _, req := range pending {
+		if req.then != nil {
+			req.then(domain.BatchSubmitResponse{}, err)
+		}
+	}
+}
+
+func (s *Store) submitDirect(urls []string, then func(domain.BatchSubmitResponse, error)) {
+	s.submit(urls, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
+		switch {
+		case err != nil && res.Accepted == 0 && res.Rejected == 0:
+			s.setNotice(err.Error(), true)
+		case res.Rejected == 0:
+			s.setNotice(batchNotice(res), false)
+		case res.AllDuplicates():
+			s.setNotice(locales.NotifyShareAlreadyQueuedTitle(), false)
+		default:
+			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
+		}
+		if then != nil {
+			then(res, err)
+		}
+	})
+}
+
+// BatchNotice formats a human-readable summary of a batch submit's accepted,
+// pending, and already-downloaded outcomes.
+func BatchNotice(res domain.BatchSubmitResponse) string { return batchNotice(res) }
+
 // batchNotice counts what a submit's taken links became: downloads
 // started, adds waiting for a catalog read, and links already downloaded.
 func batchNotice(res domain.BatchSubmitResponse) string {

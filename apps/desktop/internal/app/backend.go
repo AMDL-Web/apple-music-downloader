@@ -142,6 +142,9 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 			if err != nil {
 				a.startErr = err.Error()
 				a.log.Error("this computer's backend did not start", "error", err)
+				if a.store != nil {
+					a.store.FailPendingDirectSubmits(err)
+				}
 				return
 			}
 			a.useLocal(gen, b, own, shared)
@@ -168,6 +171,9 @@ func (a *App) useLocal(gen int, b local.Backend, own *ownBackend, shared local.R
 	}
 	if err != nil {
 		a.startErr = err.Error()
+		if a.store != nil {
+			a.store.FailPendingDirectSubmits(err)
+		}
 		return
 	}
 	a.store.Connect(c)

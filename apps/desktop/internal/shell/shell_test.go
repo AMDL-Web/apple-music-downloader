@@ -527,3 +527,62 @@ func TestShellSyncThrottlesProgressAndFlushesTransitions(t *testing.T) {
 		t.Fatalf("idle transition did not flush immediately: %+v", updates)
 	}
 }
+
+func TestNotifyShareRoutesClickAndRespectsPlatformID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		goos   string
+		wantID string
+	}{
+		{goos: "darwin", wantID: shareNotificationID},
+		{goos: "windows", wantID: downloadNotificationID},
+	} {
+		t.Run(tc.goos, func(t *testing.T) {
+			t.Parallel()
+			delivered := make(chan notifyRequest, 2)
+			var openedJob string
+			var openedQueue bool
+			s := newShell(Options{
+				Notify:    func() bool { return true },
+				OpenJob:   func(id string) { openedJob = id },
+				OpenQueue: func() { openedQueue = true },
+			}, tc.goos)
+			s.notificationsSupported = func() bool { return true }
+			s.deliverNotification = func(_ context.Context, req notifyRequest) error {
+				delivered <- req
+				return nil
+			}
+			defer s.Close()
+
+			s.NotifyShare("Download started", "Album — Artist", "job-99")
+			select {
+			case req := <-delivered:
+				if req.opts.ID != tc.wantID {
+					t.Fatalf("notification ID = %q, want %q", req.opts.ID, tc.wantID)
+				}
+				if req.opts.Title != "Download started" || req.opts.Body != "Album — Artist" {
+					t.Fatalf("unexpected opts: %+v", req.opts)
+				}
+				s.handleNotificationClick(req.opts.ID)
+				if openedJob != "job-99" || openedQueue {
+					t.Fatalf("click routed to job=%q queue=%v, want job-99", openedJob, openedQueue)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for share notification")
+			}
+
+			openedJob = ""
+			s.NotifyShare("Could not start download", "No Apple Music link found.", "")
+			select {
+			case req := <-delivered:
+				s.handleNotificationClick(req.opts.ID)
+				if openedJob != "" || !openedQueue {
+					t.Fatalf("click without jobID routed to job=%q queue=%v, want queue", openedJob, openedQueue)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for fallback share notification")
+			}
+		})
+	}
+}

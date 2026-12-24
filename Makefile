@@ -324,19 +324,34 @@ DESKTOP_PLATFORMS ?= $(shell $(GO) env GOOS)/$(shell $(GO) env GOARCH)
 DESKTOP_MYGO = cd apps/desktop && DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build
 
 desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine) into apps/desktop/build/
-	@rm -rf apps/desktop/resources/windows-*
-	@for p in $$(printf '%s' '$(DESKTOP_PLATFORMS)' | tr ',' ' '); do \
+	@rm -rf apps/desktop/resources/windows-* apps/desktop/build/extensions
+	@set -e; \
+	darwin_arches=""; \
+	for p in $$(printf '%s' '$(DESKTOP_PLATFORMS)' | tr ',' ' '); do \
 		case "$$p" in \
 			windows/*) \
 				arch="$${p#windows/}"; \
 				mkdir -p "apps/desktop/resources/windows-$$arch/bin"; \
 				echo "desktop: building Windows CLI stub (windows/$$arch)"; \
 				CGO_ENABLED=0 GOOS=windows GOARCH="$$arch" $(GO) build -trimpath -ldflags "-s -w" \
-					-o "apps/desktop/resources/windows-$$arch/bin/amdl.exe" ./apps/desktop/cmd/amdl-stub || exit 1; \
+					-o "apps/desktop/resources/windows-$$arch/bin/amdl.exe" ./apps/desktop/cmd/amdl-stub; \
+				;; \
+			darwin/*) \
+				arch="$${p#darwin/}"; \
+				darwin_arches="$${darwin_arches:+$$darwin_arches,}$$arch"; \
 				;; \
 		esac; \
-	done
-	$(DESKTOP_MYGO) -platform $(DESKTOP_PLATFORMS)
+	done; \
+	share_ext=""; \
+	if [ -n "$$darwin_arches" ] && [ "$$(uname -s)" = "Darwin" ]; then \
+		echo "desktop: building macOS Share Extension ($$darwin_arches)"; \
+		apps/desktop/macos/share-extension/build.sh \
+			--out apps/desktop/build/extensions/AMDLShareExtension.appex \
+			--version "$(patsubst v%,%,$(VERSION))" \
+			--arches "$$darwin_arches"; \
+		share_ext="build/extensions/AMDLShareExtension.appex"; \
+	fi; \
+	cd apps/desktop && MACOS_SHARE_EXTENSION="$$share_ext" DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build -platform $(DESKTOP_PLATFORMS)
 
 desktop-web: ## Build the desktop app's browser demo into apps/desktop/build/web/
 	$(DESKTOP_MYGO) -platform web
