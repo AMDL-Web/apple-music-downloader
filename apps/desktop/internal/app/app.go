@@ -207,7 +207,7 @@ func Run(opts Options) error {
 			return errors.New("-headless is not supported in the browser build")
 		}
 	} else if opts.Size != "" && (shotW < minHeadedWidth || shotH < minHeadedHeight) {
-		return errors.New("headed -size must be at least 360x480; use -headless for smaller captures")
+		return fmt.Errorf("headed -size must be at least %dx%d; use -headless for smaller captures", minHeadedWidth, minHeadedHeight)
 	}
 	clientLogs := newClientLogging("")
 	a := &App{
@@ -278,7 +278,9 @@ func (a *App) initView() error {
 		Act:                   a,
 		PickImageFile:         a.pickImageFile,
 		PickDRMFile:           a.pickDRMFile,
-		PickAudioFile:         a.pickAudioFile,
+		PickAudioFiles:        a.pickAudioFiles,
+		PickAudioFolder:       a.pickAudioFolder,
+		ScanAudioPaths:        a.scanAudioPaths,
 		PickRecognizeFile:     a.pickRecognizeFile,
 		ReadRecognizePath:     a.readRecognizePath,
 		DecodeRecognizeAudio:  a.decodeRecognizeAudio,
@@ -446,21 +448,8 @@ func (a *App) currentReleaseVersion() string {
 	return buildinfo.Get().Version
 }
 
-func (a *App) ready() {
-	if err := a.initView(); err != nil {
-		mygo.Dialog.Error(locales.AppCannotStart(), err.Error())
-		mygo.App.Quit()
-		return
-	}
-	if a.opts.Tune || initialTuneOpen() {
-		a.view.SetTuneOpen(true)
-	}
-	mygo.Theme.SetSource(a.appearance)
-	winW, winH := defaultShotWidth, defaultShotHeight
-	if a.opts.Shots != "" {
-		winW, winH = a.shotW, a.shotH
-	}
-	a.win = mygo.NewWindow(mygo.WindowOptions{
+func (a *App) mainWindowOptions(winW, winH int) mygo.WindowOptions {
+	return mygo.WindowOptions{
 		Title:           "AMDL",
 		Width:           winW,
 		Height:          winH,
@@ -477,7 +466,24 @@ func (a *App) ready() {
 				a.syncMenu()
 			})
 		}),
-	})
+	}
+}
+
+func (a *App) ready() {
+	if err := a.initView(); err != nil {
+		mygo.Dialog.Error(locales.AppCannotStart(), err.Error())
+		mygo.App.Quit()
+		return
+	}
+	if a.opts.Tune || initialTuneOpen() {
+		a.view.SetTuneOpen(true)
+	}
+	mygo.Theme.SetSource(a.appearance)
+	winW, winH := defaultShotWidth, defaultShotHeight
+	if a.opts.Shots != "" {
+		winW, winH = a.shotW, a.shotH
+	}
+	a.win = mygo.NewWindow(a.mainWindowOptions(winW, winH))
 	keepOnScreen(a.win)
 	a.stopSafeArea = a.watchWebSafeArea()
 	mygo.Theme.OnUpdated(func() {

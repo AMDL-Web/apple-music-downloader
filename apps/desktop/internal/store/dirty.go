@@ -53,6 +53,9 @@ func (s *Store) markDirty(d DirtyDomain) {
 	s.dirty.Domains |= d
 }
 
+// MarkDirty records d in the pending dirty mask for the next SyncStore pass.
+func (s *Store) MarkDirty(d DirtyDomain) { s.markDirty(d) }
+
 func (s *Store) markJobDirty(id string) {
 	s.dirty.Domains |= DirtyJobs | DirtySummary
 	if id != "" {

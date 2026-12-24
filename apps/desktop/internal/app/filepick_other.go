@@ -3,13 +3,13 @@
 package app
 
 import (
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 
 	"github.com/egoist/mygo"
 
+	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/drm"
 	"amdl/internal/themes"
@@ -85,52 +85,61 @@ func (a *App) pickDRMFile(done func(name string, data []byte, err string)) {
 	}()
 }
 
-func (a *App) pickAudioFile(done func(string, []byte, string)) {
+func (a *App) pickAudioFiles(done func(appui.AudioSelection)) {
 	if done == nil {
 		return
 	}
-	title := locales.CloudChoose()
+	title := locales.CloudChooseFiles()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: a.win, Title: title,
-			Filters: []mygo.FileFilter{{Name: "M4A, MP3, FLAC", Extensions: []string{"m4a", "mp3", "flac"}, MIMETypes: []string{"audio/mp4", "audio/mpeg", "audio/flac"}}},
+			Parent:   a.win,
+			Title:    title,
+			Multiple: true,
+			Filters:  []mygo.FileFilter{{Name: "M4A, MP3, FLAC", Extensions: []string{"m4a", "mp3", "flac"}, MIMETypes: []string{"audio/mp4", "audio/mpeg", "audio/flac"}}},
 		})
-		fail := func(msg string) { a.post(func() { done("", nil, msg) }) }
 		if err != nil {
-			fail(err.Error())
+			a.post(func() { done(appui.AudioSelection{Err: err.Error()}) })
 			return
 		}
 		if len(paths) == 0 {
 			return
 		}
-		f, err := os.Open(paths[0])
+		sel := scanAudioPathsFS(paths, false)
+		a.post(func() { done(sel) })
+	}()
+}
+
+func (a *App) pickAudioFolder(done func(appui.AudioSelection)) {
+	if done == nil {
+		return
+	}
+	title := locales.CloudChooseFolder()
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    a.win,
+			Title:     title,
+			Directory: true,
+			Multiple:  true,
+		})
 		if err != nil {
-			fail(err.Error())
+			a.post(func() { done(appui.AudioSelection{Err: err.Error()}) })
 			return
 		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			fail(err.Error())
+		if len(paths) == 0 {
 			return
 		}
-		name := filepath.Base(paths[0])
-		if msg := validateAudioFile(name, info.Size()); msg != "" {
-			fail(msg)
-			return
-		}
-		// Allocate once for large files and detect a resize during the read.
-		raw := make([]byte, info.Size()+1)
-		n, err := io.ReadFull(f, raw)
-		if err != nil && err != io.ErrUnexpectedEOF {
-			fail(err.Error())
-			return
-		}
-		if int64(n) != info.Size() {
-			fail(locales.CloudReadFailed())
-			return
-		}
-		raw = raw[:n]
-		a.post(func() { done(name, raw, "") })
+		sel := scanAudioPathsFS(paths, false)
+		a.post(func() { done(sel) })
+	}()
+}
+
+func (a *App) scanAudioPaths(paths []string, done func(appui.AudioSelection)) {
+	if done == nil || len(paths) == 0 {
+		return
+	}
+	copied := append([]string(nil), paths...)
+	go func() {
+		sel := scanAudioPathsFS(copied, false)
+		a.post(func() { done(sel) })
 	}()
 }

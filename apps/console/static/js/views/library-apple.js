@@ -6,7 +6,8 @@
 // link (Favourite Songs, an unshared own playlist) opens its tracks, each added
 // on its own. An artist opens its albums in New download.
 
-import { CloudLibraryDialog } from './cloud-library-dialog.js';
+import { CloudUploadDialog, CloudTracksDialog, CloudTransferDialog, CloudActivityStrip } from './cloud-library-dialog.js';
+import { eligibleCloudTargets } from '../lib/cloud-library.js';
 import { useCloudAccounts } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { defaultAppleAccount } from '../lib/accounts.js';
@@ -149,7 +150,8 @@ export function useAppleStatus(app) {
 export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const app = useApp();
   const accounts = useCloudAccounts();
-  const [cloudOpen, setCloudOpen] = useState(false);
+  const [cloudModal, setCloudModal] = useState(null);
+  const [cloudTrigger, setCloudTrigger] = useState(0);
   const kind = filters.kind;
   const [ids, reloadIds] = useRecordIds(app);
   const [page, setPage] = useState({ items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' });
@@ -217,7 +219,8 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
           <span>${syncing ? 'Syncing…' : last && last.finished_at ? html`Synced <${RelTime} value=${last.finished_at} />${last.ok ? '' : ' · failed'}` : 'Not synced yet'}</span>
         </span>
         <span class="library-check-actions">
-          ${accounts.length > 0 && html`<${Button} size="sm" icon="upload" onClick=${() => setCloudOpen(true)}>Upload to cloud</${Button}>`}
+          ${accounts.length > 0 && html`<${Button} variant="secondary" size="sm" icon="music" onClick=${() => setCloudModal({ kind: 'tracks' })}>Uploaded</${Button}>
+          <${Button} variant="secondary" size="sm" icon="upload" onClick=${() => setCloudModal({ kind: 'upload' })}>Upload to cloud</${Button}>`}
           ${canBulk
             ? html`<${Button} variant="secondary" size="sm" icon="download" onClick=${() => setBulkOpen(true)}>${appleBulkButtonLabel(kind, filters.q)}</${Button}>`
             : null}
@@ -225,7 +228,21 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
         </span>
       </div>
     </div>
-    ${cloudOpen && html`<${CloudLibraryDialog} accounts=${accounts} initialId=${st?.account_id} onClose=${() => setCloudOpen(false)} />`}
+    <${CloudActivityStrip} accounts=${accounts} trigger=${cloudTrigger} />
+    ${cloudModal?.kind === 'upload' && html`<${CloudUploadDialog}
+      accounts=${accounts} initialId=${st?.account_id} initialFile=${cloudModal.file}
+      onStarted=${() => setCloudTrigger((n) => n + 1)}
+      onClose=${() => setCloudModal(null)}
+    />`}
+    ${cloudModal?.kind === 'tracks' && html`<${CloudTracksDialog}
+      accounts=${accounts} initialId=${st?.account_id}
+      onClose=${() => setCloudModal(null)}
+    />`}
+    ${cloudModal?.kind === 'transfer' && html`<${CloudTransferDialog}
+      accounts=${accounts} source=${cloudModal.source}
+      onStarted=${() => setCloudTrigger((n) => n + 1)}
+      onClose=${() => setCloudModal(null)}
+    />`}
     ${bulkOpen
       ? html`<${AppleBulkDownloadDialog}
           kind=${kind}
@@ -246,7 +263,13 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
               : page.items.length === 0
                 ? html`<${Empty} icon="music" title=${filters.q ? 'Nothing matches' : page.syncedAt ? 'Nothing here' : 'Not synced yet'} />`
                 : html`<ul class="apple-list">
-                    ${page.items.map((it) => html`<${AppleRow} key=${it.id} it=${it} kind=${kind} ids=${ids} sent=${sent} add=${add} open=${open === it.id} onOpen=${() => setOpen(open === it.id ? '' : it.id)} />`)}
+                    ${page.items.map((it) => html`<${AppleRow}
+                      key=${it.id} it=${it} kind=${kind} ids=${ids} sent=${sent} add=${add}
+                      open=${open === it.id} onOpen=${() => setOpen(open === it.id ? '' : it.id)}
+                      onTransfer=${(kind === 'albums' || kind === 'playlists') && it.url && eligibleCloudTargets(accounts, st?.account_id).length > 0
+                        ? () => setCloudModal({ kind: 'transfer', source: { url: it.url, title: it.name, artist: it.artist_name, kind, accountId: st?.account_id, storefront: st?.region } })
+                        : null}
+                    />`)}
                   </ul>`}
           ${left > 0
             ? html`<div class="load-more"><${Button} onClick=${() => load(page.items.length)} disabled=${page.more}>${page.more ? 'Loading…' : `Load more (${count(left)} left)`}</${Button}></div>`
@@ -261,7 +284,7 @@ const recordOf = (it, kind, ids) => {
   return id && (kind === 'albums' || kind === 'playlists' || kind === 'music-videos') && ids.has(id) ? id : '';
 };
 
-function AppleRow({ it, kind, ids, sent, add, open, onOpen }) {
+function AppleRow({ it, kind, ids, sent, add, open, onOpen, onTransfer }) {
   const rec = recordOf(it, kind, ids);
   const s = it.url ? sent.get(it.url) : null;
   const sub = [
@@ -286,7 +309,10 @@ function AppleRow({ it, kind, ids, sent, add, open, onOpen }) {
         <span class="apple-title" dir="auto" title=${it.name}>${it.name}</span>
         ${sub ? html`<span class="apple-sub" dir="auto">${sub}</span>` : null}
       </span>
-      <span class="apple-action">${action}</span>
+      <span class="apple-action">
+        ${onTransfer ? html`<${Button} size="sm" variant="ghost" icon="upload" aria-label=${`Transfer ${it.name} to another account`} title="Transfer to another account" onClick=${onTransfer} />` : null}
+        ${action}
+      </span>
     </div>
     ${open ? html`<${PlaylistTracks} id=${it.id} sent=${sent} add=${add} />` : null}
   </li>`;

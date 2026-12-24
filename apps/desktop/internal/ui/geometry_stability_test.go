@@ -39,8 +39,10 @@ func TestButtonRoomsSymmetricAcrossLocales(t *testing.T) {
 			}{
 				{"sync", []string{locales.LibrarySyncNow(), locales.LibrarySyncing()}},
 				{"cloud-upload", []string{locales.CloudStartUpload(), locales.CloudUploading()}},
-				{"cloud-preview", []string{locales.CloudPreview(), locales.CloudChecking()}},
+				{"cloud-upload-count", []string{locales.CloudStartUploadCount("5"), locales.CloudUploading()}},
+				{"cloud-upload-anyway", []string{locales.CloudUploadAnyway(), locales.CloudUploading()}},
 				{"cloud-transfer", []string{locales.CloudStartTransfer(), locales.CloudStarting()}},
+				{"cloud-transfer-catalog", []string{locales.CloudAddToLibrary("JP"), locales.CloudStarting()}},
 				{"disk-speed", []string{locales.StorageActionTestSpeed(), locales.StorageActionRetestSpeed(), locales.StorageActionTesting()}},
 				{"reload", []string{locales.ActionReload(), locales.ActionReloading()}},
 				{"verify", []string{locales.ActionVerify(), locales.ActionVerifying()}},

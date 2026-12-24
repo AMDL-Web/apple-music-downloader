@@ -18,6 +18,19 @@ import (
 	"amdl/internal/playerrpc"
 )
 
+func assertNoTesterDiagnostics(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("Untracked diagnostics: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("OwnedWrites diagnostics: %v", w)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("StaticEffects diagnostics: %v", st)
+	}
+}
+
 func TestRecognizeScreenFlowAndMatchResult(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

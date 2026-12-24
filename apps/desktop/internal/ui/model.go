@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -161,6 +162,31 @@ type AccountImportResult struct {
 	RetryOverwrite func(done func(AccountImportResult))
 }
 
+// PickedAudioFile represents one local audio file picked or dropped for Apple
+// Music Cloud Library upload. Native desktop builds supply Path (streamed
+// lazily from disk); browser/Wasm builds and tests supply Data in memory.
+type PickedAudioFile struct {
+	Name       string
+	Path       string
+	Data       []byte
+	Size       int64
+	SHA256Hex  string
+	Probed     cloudlibrary.UploadMetadata
+	HasArtwork bool
+	Artwork    []byte
+}
+
+// AudioSelection is the normalized result of selecting files, choosing an
+// album folder, or dropping files/folders from the OS.
+type AudioSelection struct {
+	Files       []PickedAudioFile
+	FolderName  string
+	FolderCover []byte
+	Skipped     int
+	Truncated   bool
+	Err         string
+}
+
 // App is the main window's view and the state of its screens. Use it on the
 // UI thread.
 type App struct {
@@ -227,10 +253,15 @@ type App struct {
 	// PickDRMFile opens a native or browser file chooser for PlayReady (.prd)
 	// or Widevine (.wvd) device credentials and invokes done on the UI thread.
 	PickDRMFile func(done func(name string, data []byte, err string))
-	// PickAudioFile opens a native or browser file chooser for M4A/MP3/FLAC
-	// audio files to upload to Apple Music Cloud Library and invokes done on
-	// the UI thread.
-	PickAudioFile func(done func(name string, data []byte, err string))
+	// PickAudioFiles opens a native or browser multi-file chooser for
+	// M4A/MP3/FLAC audio files to upload to Apple Music Cloud Library.
+	PickAudioFiles func(done func(AudioSelection))
+	// PickAudioFolder opens a native or browser folder chooser and recursively
+	// scans M4A/MP3/FLAC audio files inside the selected folder(s).
+	PickAudioFolder func(done func(AudioSelection))
+	// ScanAudioPaths recursively scans OS-dropped file and folder paths off
+	// the UI thread and invokes done on the UI thread.
+	ScanAudioPaths func(paths []string, done func(AudioSelection))
 	// PickRecognizeFile opens a native or browser file chooser for audio/video
 	// clips to recognize and invokes done on the UI thread.
 	PickRecognizeFile func(done func(name string, data []byte, err string))
@@ -412,6 +443,7 @@ type App struct {
 	// dropSince, tracked by monotonic request id dropSeq and store
 	// connection generation dropConnGen.
 	linkOver    bool
+	fileOver    bool
 	dropping    string
 	dropSince   time.Time
 	dropSeq     uint64

@@ -2,7 +2,10 @@ package cloudupload
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -135,9 +138,103 @@ func (s *Service) ListTracks(ctx context.Context, id string, uploadedOnly bool) 
 		if uploadedOnly && t.MatchStatus != 3 {
 			continue
 		}
-		out.Tracks = append(out.Tracks, CloudTrack{CloudID: t.CloudID, UniversalID: t.UniversalID, Title: t.Title, Artist: t.Artist, Album: t.Album, AlbumArtist: t.AlbumArtist, Genre: t.Genre, Year: t.Year, TrackNumber: t.TrackNumber, TrackCount: t.TrackCount, DurationMS: t.DurationMS, FileSize: t.FileSize, Format: t.Format, SampleRate: t.SampleRate, BitRateKbps: t.BitRateKbps, MatchStatus: t.MatchStatus, Available: t.Available, ArtworkToken: t.ArtworkToken, AlbumCloudID: t.AlbumCloudID})
+		out.Tracks = append(out.Tracks, CloudTrack{
+			CloudID: t.CloudID, UniversalID: t.UniversalID, Title: t.Title, Artist: t.Artist, Album: t.Album,
+			AlbumArtist: t.AlbumArtist, Genre: t.Genre, Composer: t.Composer, Comment: t.Comment,
+			Year: t.Year, TrackNumber: t.TrackNumber, TrackCount: t.TrackCount,
+			DiscNumber: t.DiscNumber, DiscCount: t.DiscCount, Compilation: t.Compilation, Rating: t.Rating,
+			DurationMS: t.DurationMS, FileSize: t.FileSize, Format: t.Format, SampleRate: t.SampleRate,
+			BitRateKbps: t.BitRateKbps, MatchStatus: t.MatchStatus, Available: t.Available,
+			ArtworkToken: t.ArtworkToken, AlbumCloudID: t.AlbumCloudID,
+		})
 	}
 	return out, nil
+}
+
+// CheckUpload inspects whether candidate local files (by SHA-256 hex digest)
+// or a local library record already exist in the target account's cloud ledger.
+func (s *Service) CheckUpload(ctx context.Context, r UploadCheckRequest) (UploadCheckResponse, error) {
+	out := UploadCheckResponse{AccountID: r.AccountID, Duplicates: []UploadDuplicate{}}
+	if _, err := s.account(ctx, r.AccountID); err != nil {
+		return out, err
+	}
+	if (len(r.FileSHA256) == 0) == (r.Library == nil) {
+		return out, ErrInvalidRequest
+	}
+	if r.Library != nil {
+		items, err := s.libraryItems(ctx, *r.Library)
+		if err != nil {
+			return out, err
+		}
+		if len(items) == 0 {
+			return out, ErrInvalidRequest
+		}
+		out.Total = len(items)
+		for _, item := range items {
+			digest, err := fileSHA256Hex(item.LocalPath)
+			if err != nil {
+				return out, err
+			}
+			hit, ok, err := s.deps.Store.CloudUpload(ctx, r.AccountID, "file:"+digest)
+			if err != nil {
+				return out, err
+			}
+			if ok {
+				out.Duplicates = append(out.Duplicates, UploadDuplicate{
+					Key: item.SourceRef, CloudID: hit.CloudID, UniversalID: hit.UniversalID,
+					Title: hit.Title, Artist: hit.ArtistName, Album: hit.AlbumName,
+				})
+			}
+		}
+		return out, nil
+	}
+	if len(r.FileSHA256) > 500 {
+		return out, ErrInvalidRequest
+	}
+	out.Total = len(r.FileSHA256)
+	for _, raw := range r.FileSHA256 {
+		digest := strings.ToLower(strings.TrimSpace(raw))
+		if len(digest) != 64 {
+			return out, ErrInvalidRequest
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return out, ErrInvalidRequest
+		}
+		hit, ok, err := s.deps.Store.CloudUpload(ctx, r.AccountID, "file:"+digest)
+		if err != nil {
+			return out, err
+		}
+		if ok {
+			out.Duplicates = append(out.Duplicates, UploadDuplicate{
+				Key: digest, CloudID: hit.CloudID, UniversalID: hit.UniversalID,
+				Title: hit.Title, Artist: hit.ArtistName, Album: hit.AlbumName,
+			})
+		}
+	}
+	return out, nil
+}
+
+func fileSHA256Hex(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return "", ErrInvalidRequest
+	}
+	if info.Size() > MaxUploadFileBytes {
+		return "", ErrFileTooLarge
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, MaxUploadFileBytes+1)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (s *Service) EditTracks(ctx context.Context, r EditTracksRequest) (EditTracksResponse, error) {

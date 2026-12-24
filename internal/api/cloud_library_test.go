@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -166,13 +168,17 @@ func postCloudFile(t *testing.T, s *Server, artwork io.Reader, fields ...[2]stri
 type cloudUploadRecorder struct {
 	cloudupload.CloudClient
 	uploaded chan cloudlibrary.UploadRequest
+	tracks   []cloudlibrary.TrackItem
 }
 
 func (c *cloudUploadRecorder) CloudLibrary(string, string) (cloudupload.CloudClient, error) {
 	return c, nil
 }
+func (c *cloudUploadRecorder) ListTracks(context.Context) ([]cloudlibrary.TrackItem, uint32, error) {
+	return c.tracks, 1, nil
+}
 func (c *cloudUploadRecorder) ListTracksDelta(context.Context, uint32) (cloudlibrary.TrackDelta, error) {
-	return cloudlibrary.TrackDelta{}, nil
+	return cloudlibrary.TrackDelta{Tracks: c.tracks, Revision: 1}, nil
 }
 func (c *cloudUploadRecorder) Upload(_ context.Context, r cloudlibrary.UploadRequest) (*cloudlibrary.UploadResult, error) {
 	c.uploaded <- r
@@ -269,5 +275,179 @@ func TestCloudFileRejectsMalformedAndOversizedParts(t *testing.T) {
 				t.Fatalf("leaked: %v, %v", files, err)
 			}
 		})
+	}
+}
+
+func TestCloudCheckUploadAndFullTrackReadback(t *testing.T) {
+	t.Parallel()
+	store := dbtest.Open(t)
+	mp3 := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x10TIT2\x00\x00\x00\x06\x00\x00\x03Sweet"), make([]byte, 834)...)
+	copy(mp3[26:], "\xff\xfb\x90\x00")
+	copy(mp3[26+417:], "\xff\xfb\x90\x00")
+	sum := sha256.Sum256(mp3)
+	digest := hex.EncodeToString(sum[:])
+
+	track := cloudlibrary.TrackItem{
+		CloudID: 77, UniversalID: "i.77", Title: "Sweet Escape", Artist: "sumimi",
+		Album: "Here, the world!", AlbumArtist: "sumimi", Genre: "Anime",
+		Composer: "Deguchi Ryo", Comment: "note", Year: 2025,
+		TrackNumber: 1, TrackCount: 2, DiscNumber: 1, DiscCount: 2,
+		Compilation: true, Rating: 80, MatchStatus: 3, Available: 1,
+	}
+	provider := &cloudUploadRecorder{
+		uploaded: make(chan cloudlibrary.UploadRequest, 1),
+		tracks:   []cloudlibrary.TrackItem{track},
+	}
+	cfg := config.Default()
+	cfg.Download.TempDir = t.TempDir()
+	svc := cloudupload.New(cloudupload.Deps{Store: store, Accounts: uploadTestAccounts{}, CloudClients: provider})
+	defer svc.Close()
+	s := &Server{cfg: config.NewStore(cfg), cloud: svc}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/cloud-library/tracks", s.cloudTracks)
+	mux.HandleFunc("POST /api/v1/cloud-library/uploads/check", s.cloudCheckUpload)
+	mux.HandleFunc("POST /api/v1/cloud-library/uploads/file", s.cloudFile)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	// 1. Before upload: check returns 0 duplicates.
+	res, err := c.CheckCloudLibraryUpload(ctx, domain.CloudUploadCheckRequest{AccountID: "acct", FileSHA256: []string{digest}})
+	if err != nil || res.Total != 1 || len(res.Duplicates) != 0 {
+		t.Fatalf("pre-upload check = %+v, err=%v", res, err)
+	}
+	if _, err := c.CheckCloudLibraryUpload(ctx, domain.CloudUploadCheckRequest{AccountID: "acct", FileSHA256: []string{"not-hex"}}); err == nil {
+		t.Fatal("accepted malformed sha256")
+	}
+
+	// 2. Upload completes and records ledger entry.
+	j, err := c.UploadCloudLibraryFile(ctx, "acct", "sweet.mp3", bytes.NewReader(mp3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Start(ctx)
+	done := testwait.Until(t, 5*time.Second, "upload ledger", func() cloudupload.JobDetail {
+		d, err := svc.GetJob(ctx, j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}, func(d cloudupload.JobDetail) bool { return d.Status == cloudupload.JobCompleted })
+	if done.UploadedItems != 1 {
+		t.Fatalf("done = %+v", done)
+	}
+
+	// 3. After upload: check detects duplicate (case-insensitive hex).
+	res, err = c.CheckCloudLibraryUpload(ctx, domain.CloudUploadCheckRequest{AccountID: "acct", FileSHA256: []string{strings.ToUpper(digest)}})
+	if err != nil || res.Total != 1 || len(res.Duplicates) != 1 || res.Duplicates[0].Key != digest || res.Duplicates[0].CloudID == 0 {
+		t.Fatalf("post-upload check = %+v, err=%v", res, err)
+	}
+
+	// 4. Tracks endpoint exposes all 14 editable metadata fields.
+	list, err := c.ListCloudLibraryTracks(ctx, "acct", true)
+	if err != nil || len(list.Tracks) != 1 {
+		t.Fatalf("tracks = %+v, err=%v", list, err)
+	}
+	got := list.Tracks[0]
+	if got.Composer != "Deguchi Ryo" || got.Comment != "note" || got.DiscNumber != 1 || got.DiscCount != 2 || !got.Compilation || got.Rating != 80 {
+		t.Fatalf("missing readback metadata fields: %+v", got)
+	}
+}
+
+func TestCloudBatchUploadStreamingMetadataFallbackCoverAndCleanup(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.TempDir = t.TempDir()
+	provider := &cloudUploadRecorder{uploaded: make(chan cloudlibrary.UploadRequest, 4)}
+	svc := cloudupload.New(cloudupload.Deps{Store: dbtest.Open(t), Accounts: uploadTestAccounts{}, CloudClients: provider})
+	defer svc.Close()
+	s := &Server{cfg: config.NewStore(cfg), cloud: svc}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/cloud-library/uploads/batch", s.cloudBatch)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	makeMP3 := func(title string) []byte {
+		frameLen := len(title) + 1
+		id3Len := 10 + frameLen
+		hdr := []byte{'I', 'D', '3', 3, 0, 0, 0, 0, 0, byte(id3Len), 'T', 'I', 'T', '2', 0, 0, 0, byte(frameLen), 0, 0, 3}
+		buf := append(hdr, []byte(title)...)
+		payload := make([]byte, 834)
+		copy(payload[0:], "\xff\xfb\x90\x00")
+		copy(payload[417:], "\xff\xfb\x90\x00")
+		return append(buf, payload...)
+	}
+	mp3A := makeMP3("Track One")
+	mp3B := makeMP3("Track Two")
+
+	// Reject mismatched item_metadata length and clean up staged files.
+	t1 := "Override One"
+	if _, err := c.UploadCloudLibraryBatch(ctx, "acct", []client.CloudLibraryBatchFile{
+		{Filename: "01.mp3", Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(mp3A)), nil }},
+		{Filename: "02.mp3", Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(mp3B)), nil }},
+	}, client.CloudLibraryBatchOptions{
+		ItemMetadata: []*domain.CloudMetadataOverride{{Title: &t1}},
+	}); err == nil {
+		t.Fatal("accepted mismatched item_metadata length")
+	}
+	if files, err := os.ReadDir(cfg.Download.TempDir); err != nil || len(files) != 0 {
+		t.Fatalf("staged files leaked after batch rejection: %v %v", files, err)
+	}
+
+	var coverBuf bytes.Buffer
+	if err := png.Encode(&coverBuf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	sharedAlbum := "Shared Album"
+	trackTwoEdited := "Track Two Edited"
+	j, err := c.UploadCloudLibraryBatch(ctx, "acct", []client.CloudLibraryBatchFile{
+		{Filename: "01-one.mp3", Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(mp3A)), nil }},
+		{Filename: "02-two.mp3", Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(mp3B)), nil }},
+	}, client.CloudLibraryBatchOptions{
+		JobTitle:        "Shared Album",
+		Metadata:        &domain.CloudMetadataOverride{Album: &sharedAlbum},
+		ItemMetadata:    []*domain.CloudMetadataOverride{nil, {Title: &trackTwoEdited}},
+		Artwork:         bytes.NewReader(coverBuf.Bytes()),
+		ArtworkFallback: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Title != "Shared Album" || len(j.Items) != 2 || j.Items[0].Title != "01-one.mp3" || j.Items[1].Title != "02-two.mp3" {
+		t.Fatalf("unexpected batch job: %+v", j)
+	}
+
+	svc.Start(ctx)
+	done := testwait.Until(t, 5*time.Second, "batch upload", func() cloudupload.JobDetail {
+		d, err := svc.GetJob(ctx, j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}, func(d cloudupload.JobDetail) bool {
+		return d.Status != cloudupload.JobQueued && d.Status != cloudupload.JobRunning
+	})
+	if done.Status != cloudupload.JobCompleted || done.UploadedItems != 2 {
+		t.Fatalf("done = %+v", done)
+	}
+	first := <-provider.uploaded
+	second := <-provider.uploaded
+	if first.Metadata.Title != "Track One" || first.Metadata.Album != "Shared Album" || len(first.Artwork) == 0 {
+		t.Fatalf("first upload = %+v (art=%d)", first.Metadata, len(first.Artwork))
+	}
+	if second.Metadata.Title != "Track Two Edited" || second.Metadata.Album != "Shared Album" || len(second.Artwork) == 0 {
+		t.Fatalf("second upload = %+v (art=%d)", second.Metadata, len(second.Artwork))
+	}
+	if files, err := os.ReadDir(cfg.Download.TempDir); err != nil || len(files) != 0 {
+		t.Fatalf("staged files leaked after completion: %v %v", files, err)
 	}
 }

@@ -209,6 +209,7 @@ type appSignals struct {
 	sidebar  *ui.Signal[bool]
 	mainSize *ui.Signal[ui.Size]
 	linkOver *ui.Signal[bool]
+	fileOver *ui.Signal[bool]
 
 	webSafeArea           *ui.Signal[ui.Insets]
 	drawerOpen            *ui.Signal[bool]
@@ -317,6 +318,7 @@ func (a *App) ensureSignals() {
 	a.sig.sidebar = ui.NewSignal(a.SidebarShown())
 	a.sig.mainSize = ui.NewSignal(ui.Size{})
 	a.sig.linkOver = ui.NewSignal(a.linkOver)
+	a.sig.fileOver = ui.NewSignal(a.fileOver)
 	a.sig.webSafeArea = ui.NewSignal(ui.Insets{})
 	a.sig.drawerOpen = ui.NewSignal(false)
 	a.sig.mobileSettingsSection = ui.NewSignal("")
@@ -589,8 +591,9 @@ func (a *App) PanelOpened() {
 }
 
 func (a *App) syncAppFields() {
-	if a.Screen == ScreenSetup && a.linkOver {
+	if a.Screen == ScreenSetup {
 		a.linkOver = false
+		a.fileOver = false
 	}
 	a.sig.screen.Set(a.Screen)
 	a.sig.tab.Set(a.Tab)
@@ -600,6 +603,7 @@ func (a *App) syncAppFields() {
 	a.sig.sidebar.Set(a.SidebarShown())
 	a.sig.setupBlocks.Set(a.SetupBlocksNavigation())
 	a.sig.linkOver.Set(a.linkOver)
+	a.sig.fileOver.Set(a.fileOver)
 	a.sig.deleteOpen.Set(a.deleteOpen)
 	a.sig.removeOpen.Set(a.removeOpen)
 	a.sig.clearOpen.Set(a.clearOpen)
@@ -720,6 +724,9 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		}
 		if mask&store.DirtyRecognize != 0 {
 			bumpSignal(a.sig.revRecognize)
+		}
+		if mask&store.DirtyServer != 0 && a.Store != nil && !a.Demo && a.BrowserDemo == nil {
+			a.Store.PrimeCloudActivity()
 		}
 		if mask&store.DirtyDRM != 0 {
 			bumpSignal(a.sig.revDRM)

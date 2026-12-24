@@ -2061,6 +2061,29 @@ paths:
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/uploads/check:
+    post:
+      tags: [Cloud library]
+      summary: Check whether candidate files or a local record already exist in the cloud ledger
+      operationId: checkCloudLibraryUpload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CloudUploadCheckRequest'}
+      responses:
+        '200':
+          description: Success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudUploadCheckResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
   /api/v1/cloud-library/uploads/file:
     post:
       tags: [Cloud library]
@@ -2097,6 +2120,76 @@ paths:
                   format: binary
                   maxLength: 33554432
                   description: JPEG or PNG file up to 32 MiB to replace embedded artwork.
+      responses:
+        '202':
+          description: Cloud job accepted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CloudJobDetail'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/CloudRequestTooLarge'}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/AppleLibraryUnavailable'}
+  /api/v1/cloud-library/uploads/batch:
+    post:
+      tags: [Cloud library]
+      summary: Stream up to 200 audio files as a single cloud upload job
+      operationId: uploadCloudLibraryBatch
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [account_id, file]
+              additionalProperties: false
+              properties:
+                account_id: {type: string, minLength: 1, maxLength: 1024, description: Exact native account ID.}
+                file:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items: {type: string, format: binary, maxLength: 209715200}
+                job_title: {type: string, maxLength: 512, description: Optional display title for the batch upload job.}
+                strict_mp4_padding:
+                  type: string
+                  enum: ['true', 'false']
+                  description: Defaults to true for AAC in MP4 and false otherwise. True requires an MP4 container.
+                allow_duplicate:
+                  type: string
+                  enum: ['true', 'false']
+                  default: 'false'
+                  description: Allow uploading tracks already present in the cloud ledger.
+                metadata:
+                  type: string
+                  maxLength: 65536
+                  description: Optional shared JSON tag overrides applied to every track before item_metadata.
+                  contentMediaType: application/json
+                  contentSchema: {$ref: '#/components/schemas/CloudMetadataOverride'}
+                item_metadata:
+                  type: string
+                  maxLength: 1048576
+                  description: Optional JSON array of per-track tag overrides aligned with the file parts.
+                  contentMediaType: application/json
+                  contentSchema:
+                    type: array
+                    items:
+                      anyOf:
+                        - {$ref: '#/components/schemas/CloudMetadataOverride'}
+                        - {type: 'null'}
+                artwork:
+                  type: string
+                  format: binary
+                  maxLength: 33554432
+                  description: Optional JPEG or PNG cover up to 32 MiB.
+                artwork_mode:
+                  type: string
+                  enum: ['replace', 'fallback']
+                  default: 'replace'
+                  description: Whether artwork replaces embedded covers or only fills tracks without one.
       responses:
         '202':
           description: Cloud job accepted.
@@ -5208,6 +5301,34 @@ components:
         strict_mp4_padding: {type: boolean, description: Use Apple metadata padding for M4A. Defaults to true only for AAC.}
         allow_duplicate: {type: boolean, description: Bypass the upload ledger and allow duplicate audio.}
         metadata: {$ref: '#/components/schemas/CloudMetadataOverride'}
+    CloudUploadCheckRequest:
+      type: object
+      required: [account_id]
+      additionalProperties: false
+      oneOf:
+        - required: [file_sha256]
+        - required: [library]
+      properties:
+        account_id: {type: string, minLength: 1, description: Exact ID from list_accounts}
+        file_sha256: {type: array, items: {type: string, pattern: '^[0-9a-fA-F]{64}$'}, minItems: 1, maxItems: 500}
+        library: {$ref: '#/components/schemas/CloudLibraryUploadSource'}
+    CloudUploadDuplicate:
+      type: object
+      required: [key, cloud_id]
+      properties:
+        key: {type: string}
+        cloud_id: {type: integer}
+        universal_id: {type: string}
+        title: {type: string}
+        artist: {type: string}
+        album: {type: string}
+    CloudUploadCheckResponse:
+      type: object
+      required: [account_id, total, duplicates]
+      properties:
+        account_id: {type: string, minLength: 1}
+        total: {type: integer}
+        duplicates: {type: array, items: {$ref: '#/components/schemas/CloudUploadDuplicate'}}
     CloudTransferRequest:
       type: object
       required: [account_id, url]
@@ -5358,9 +5479,15 @@ components:
         album: {type: string}
         album_artist: {type: string}
         genre: {type: string}
+        composer: {type: string}
+        comment: {type: string}
         year: {type: integer}
         track_number: {type: integer}
         track_count: {type: integer}
+        disc_number: {type: integer}
+        disc_count: {type: integer}
+        compilation: {type: boolean}
+        rating: {type: integer}
         duration_ms: {type: integer}
         file_size: {type: integer}
         format: {type: string}

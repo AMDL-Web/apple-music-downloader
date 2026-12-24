@@ -648,3 +648,63 @@ test('concurrent stamp removals cannot restore a revoked UI result', async (t) =
   ], { cwd: root })));
   assert.deepEqual(readUiGpuVerificationStamps(root), [{ fingerprint: 'untouched' }]);
 });
+
+test('runVerifyGpu blocks unexpected desktop drift with scoped allowlist hint and rejects blanket wildcards', async (t) => {
+  const { root, defaultProbes } = createFakeRepo(t);
+
+  // 1. Unexpected desktop [CHANGED] scene causes hard fail + actionable hint.
+  const driftStubs = {
+    calls: [],
+    runCmd: async (label, cmd, args) => {
+      driftStubs.calls.push({ label, cmd, args });
+      if (label === 'gpu-motion') {
+        return {
+          label,
+          code: 0,
+          ms: 15,
+          output: [
+            JSON.stringify({ Action: 'output', Test: 'TestGPUMotion', Output: 'gpu-renderer: Vulkan (RTX 5080)\n' }),
+            JSON.stringify({ Action: 'pass', Test: 'TestGPUMotion' }),
+          ].join('\n') + '\n',
+        };
+      }
+      if (label === 'gpu-banding') {
+        writeBandingArtifacts(args[args.indexOf('--out') + 1]);
+        return { label, code: 0, ms: 20, output: makeBandingOutput() };
+      }
+      if (label === 'gpu-visual-diff') {
+        assert.ok(args.includes('--strict-desktop'), 'verify-gpu must enforce --strict-desktop by default');
+        return {
+          label,
+          code: 1,
+          ms: 25,
+          output: [
+            'gpu-visual-diff (base-vs-head) · Base: origin/main (deadbeef) · Head: working-tree',
+            '  Scenes:  total=20 (PASS=19, NEW=0, IGNORED=0, CHANGED=1, FAIL=0)',
+            '  [CHANGED] player-deck-1280 (desktop) px=0.812% (840) rectMax=16DIP moved=1',
+          ].join('\n') + '\n',
+        };
+      }
+      throw new Error(`unexpected command: ${label}`);
+    },
+  };
+  const driftRun = makeVerifyOpts(root, defaultProbes, driftStubs);
+  assert.equal(await runVerifyGpu(true, driftRun.opts), 1);
+  assert.match(driftRun.logs.join('\n'), /AMDL_GPU_DIFF_ALLOW=/);
+
+  // 2. Blanket wildcard AMDL_GPU_DIFF_ALLOW=desktop fails immediately before running probes.
+  const wildStubs = makeStubRunners();
+  const wildRun = makeVerifyOpts(root, defaultProbes, wildStubs, {
+    env: { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '', AMDL_GPU_DIFF_ALLOW: 'desktop' },
+  });
+  assert.equal(await runVerifyGpu(true, wildRun.opts), 1);
+  assert.deepEqual(wildStubs.calls, []);
+  assert.match(wildRun.logs.join('\n'), /blanket pattern/);
+
+  // 3. Changing AMDL_GPU_DIFF_ALLOW changes the GPU cache snapshot key.
+  const snapStrict = await computeVerifyGpuSnapshot({ cwd: root, env: { ...process.env, AMDL_GPU_DIFF_ALLOW: '' }, ...defaultProbes });
+  const snapScoped = await computeVerifyGpuSnapshot({ cwd: root, env: { ...process.env, AMDL_GPU_DIFF_ALLOW: 'album-detail-1280' }, ...defaultProbes });
+  assert.equal(snapStrict.ok, true);
+  assert.equal(snapScoped.ok, true);
+  assert.notEqual(snapStrict.key, snapScoped.key);
+});

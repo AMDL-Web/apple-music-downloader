@@ -14,10 +14,12 @@ import (
 
 // Inputs required after restart are private and never include tokens.
 type jobInput struct {
-	Songs       []applemusic.Song
-	Metadata    *MetadataOverride
-	ArtworkPath string
-	Cleanup     bool
+	Songs           []applemusic.Song
+	Metadata        *MetadataOverride
+	ItemMetadata    []*MetadataOverride
+	ArtworkPath     string
+	ArtworkFallback bool
+	Cleanup         bool
 }
 
 func (s *Service) notify() {
