@@ -276,13 +276,17 @@ func (a *App) wrapperConnectDialog() {
 			})
 
 			if sn.existingHost != "" {
+				warnText := locales.WrapperConnectReplaceWarning(sn.existingHost)
+				if strings.EqualFold(sn.existingHost, sn.host) {
+					warnText = locales.WrapperConnectUpdateWarning(sn.existingHost)
+				}
 				inlineBanner("wrapper-connect-replace", bannerWarn,
 					style.Padding(8, 11),
 					style.BorderWidth(1),
 					style.BorderColor(adaptiveInk.Warn.Alpha(0.28)),
 				).Children(func() {
 					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
-					ui.Text(locales.WrapperConnectReplaceWarning(sn.existingHost)).TooltipTruncated().Style(
+					ui.Text(warnText).TooltipTruncated().Style(
 						style.FontSize(12), style.TextColor(adaptiveInk.Fg), style.LineHeight(1.45),
 						style.SingleLine(true), style.Ellipsis("…"),
 						style.Grow(1), style.Shrink(1), style.MinWidth(0),

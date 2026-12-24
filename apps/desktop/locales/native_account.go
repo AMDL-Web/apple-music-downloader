@@ -432,6 +432,18 @@ func WrapperConnectReplaceWarning(existingHost string) string {
 	)
 }
 
+func WrapperConnectUpdateWarning(existingHost string) string {
+	return fmt.Sprintf(
+		pickLang(
+			"Updates access credentials for %s.",
+			"将更新 %s 的访问凭据。",
+			"將更新 %s 的存取憑證。",
+			"%s のアクセス認証情報を更新します。",
+		),
+		existingHost,
+	)
+}
+
 func WrapperConnectAction() string {
 	return pickLang("Connect", "连接", "連線", "接続")
 }

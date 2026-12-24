@@ -301,6 +301,7 @@ func TestRemoteWrapperLimitsHelpAndCopySingleLineAllLocales(t *testing.T) {
 				{"rate-max", locales.FieldWrapperRateLimitServerMax("5", "10"), 460},
 				{"connect-body", locales.WrapperConnectBody(), 412},
 				{"connect-replace", locales.WrapperConnectReplaceWarning("old.example.com"), 380},
+				{"connect-update", locales.WrapperConnectUpdateWarning("hm.amdl.dev"), 380},
 				{"connect-expired", locales.WrapperConnectErrExpired(), 412},
 				{"connect-forbidden", locales.WrapperConnectErrForbidden(), 412},
 				{"connect-ratelimit", locales.WrapperConnectErrRateLimited(), 412},
