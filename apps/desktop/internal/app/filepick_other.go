@@ -89,7 +89,7 @@ func (a *App) pickAudioFile(done func(string, []byte, string)) {
 	if done == nil {
 		return
 	}
-	title := locales.CloudChoose()
+	title := locales.CloudMenuUpload()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: a.win, Title: title,
