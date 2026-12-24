@@ -527,6 +527,14 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 						}
 						return f.Help()
 					})
+				} else if f.key == "wrapper.max_requests_per_second" {
+					settingsHelp(func() string {
+						_ = a.sig.revServer.Get()
+						if a.remoteServerMaxRPS() > 0 {
+							return locales.FieldWrapperRateLimitServerManaged()
+						}
+						return f.Help()
+					})
 				} else if help != "" {
 					settingsHelp(func() string { return help })
 				}

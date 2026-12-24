@@ -335,6 +335,7 @@ func TestRemoteWrapperLimitsInputDisabledAndCopySingleLineAllLocales(t *testing.
 				text  string
 				width float32
 			}{
+				{"rate-limit-server-managed", locales.FieldWrapperRateLimitServerManaged(), 420},
 				{"connect-body", locales.WrapperConnectBody(), 412},
 				{"connect-replace", locales.WrapperConnectReplaceWarning("old.example.com"), 380},
 				{"connect-update", locales.WrapperConnectUpdateWarning("hm.amdl.dev"), 380},

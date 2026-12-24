@@ -479,6 +479,15 @@ func FieldUnitReqPerSec() string {
 	return pickLang("req/s", "次/秒", "次/秒", "回/秒")
 }
 
+func FieldWrapperRateLimitServerManaged() string {
+	return pickLang(
+		"Limited by the remote backend.",
+		"受当前远程后端限制，不可编辑。",
+		"受目前遠端後端限制，無法編輯。",
+		"リモートバックエンドにより制限されています。",
+	)
+}
+
 func RemoteWrapperConnected() string {
 	return pickLang("Connected", "已连接", "已連線", "接続済み")
 }

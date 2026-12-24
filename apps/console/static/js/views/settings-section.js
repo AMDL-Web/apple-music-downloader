@@ -73,7 +73,9 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
           ? Number(remoteLimits.max_requests_per_second)
           : 0;
       let field = f;
-      if (f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus) {
+      if (serverManagedRPS > 0) {
+        field = { ...f, help: 'Limited by the remote backend.' };
+      } else if (f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus) {
         field = { ...f, help: mediaCDNHelp(form.mediaCDNStatus) };
       } else if (noLocalAccount && f.key === 'download.radio_duration_seconds') {
         field = { ...f, help: LOCAL_ACCOUNT_REQUIRED };
