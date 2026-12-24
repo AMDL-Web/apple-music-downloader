@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -12,6 +14,7 @@ import (
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/playerrpc"
 	"amdl/internal/recognize"
 )
 
@@ -233,6 +236,7 @@ func TestRecognizeMicReleasesOnScreenLeave(t *testing.T) {
 func TestRecognizeMicPausesAndResumesPlayer(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
+	prefetchCh := make(chan playerrpc.ResolveRequest, 1)
 	a, run := demoOver(t, map[string]http.HandlerFunc{
 		"POST /api/v1/recognize": func(w http.ResponseWriter, r *http.Request) {
 			testkit.Reply(w, http.StatusOK, client.RecognizeResult{
@@ -242,6 +246,22 @@ func TestRecognizeMicPausesAndResumesPlayer(t *testing.T) {
 					Matched: true, Title: "Idol", Artist: "YOASOBI",
 				},
 				Song: &client.SearchHit{ID: "1707581765", Type: "song", Name: "アイドル", ArtistName: "YOASOBI"},
+			})
+		},
+		"POST " + playerrpc.Path: func(w http.ResponseWriter, r *http.Request) {
+			var call struct {
+				Method string                   `json:"method"`
+				Params playerrpc.ResolveRequest `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&call); err == nil && call.Method == string(playerrpc.Resolve) {
+				select {
+				case prefetchCh <- call.Params:
+				default:
+				}
+			}
+			testkit.Reply(w, http.StatusOK, playerrpc.Reply[playerrpc.ResolveResult]{
+				Method: string(playerrpc.Resolve),
+				Result: playerrpc.ResolveResult{Codec: "alac"},
 			})
 		},
 	})
@@ -295,6 +315,16 @@ func TestRecognizeMicPausesAndResumesPlayer(t *testing.T) {
 		tt.Frame()
 		return a.Store.Recognize.Result != nil && a.Store.Recognize.Result.Matched
 	})
+	tt.Frame()
+
+	select {
+	case gotPrefetch := <-prefetchCh:
+		if gotPrefetch.SongID != "1707581765" || gotPrefetch.Storefront != "jp" || !gotPrefetch.Ahead {
+			t.Fatalf("unexpected playback prefetch request: %+v", gotPrefetch)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected background playback prefetch Resolve request after match")
+	}
 
 	if len(cmds) != 2 || cmds[1] != "resume" || !p.Playing() {
 		t.Fatalf("expected player resumed after mic recognition finishes: cmds=%v playing=%v", cmds, p.Playing())

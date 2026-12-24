@@ -1,13 +1,19 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"time"
 
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/internal/client"
+	"amdl/internal/playerrpc"
 )
 
-const maxRecognizeHistory = 12
+const (
+	maxRecognizeHistory         = 12
+	recognizePlaybackPrefetchTO = 12 * time.Second
+)
 
 // RecognizeHistoryEntry records one matched clip from the current session.
 type RecognizeHistoryEntry struct {
@@ -35,7 +41,8 @@ type RecognizeState struct {
 	Err            string
 	History        []RecognizeHistoryEntry
 
-	seq uint64
+	seq            uint64
+	lastPrefetchID string
 }
 
 // BeginRecognizeListen starts a new live audio capture session ("mic" or
@@ -350,4 +357,40 @@ func (s *Store) ResetRecognize() {
 func (s *Store) ClearRecognizeHistory() {
 	s.Recognize.History = nil
 	s.markDirty(DirtyRecognize)
+}
+
+// PrefetchRecognizedPlayback warms the Apple Music HLS M3U8 manifest and
+// FairPlay content keys in the background for a newly recognized song so
+// clicking Play starts immediately. Safe to call repeatedly; deduplicates
+// back-to-back requests for the same song/storefront/stream tuple.
+func (s *Store) PrefetchRecognizedPlayback(songID, storefront string, stream playerstate.Stream) {
+	if s == nil || s.client == nil || s.ctx == nil {
+		return
+	}
+	songID = strings.TrimSpace(songID)
+	storefront = strings.TrimSpace(storefront)
+	if songID == "" {
+		return
+	}
+	st := stream.Normalized()
+	key := songID + "|" + storefront + "|" + st.Level + "|" + st.Atmos + "|" + st.Policy
+	if s.Recognize.lastPrefetchID == key {
+		return
+	}
+	s.Recognize.lastPrefetchID = key
+
+	c := s.client
+	parent := s.ctx
+	go func() {
+		ctx, cancel := context.WithTimeout(parent, recognizePlaybackPrefetchTO)
+		defer cancel()
+		_, _ = c.Player().Resolve(ctx, playerrpc.ResolveRequest{
+			SongID:     songID,
+			Storefront: storefront,
+			Level:      st.Level,
+			Atmos:      st.Atmos,
+			Policy:     st.Policy,
+			Ahead:      true,
+		})
+	}()
 }

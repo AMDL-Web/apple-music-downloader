@@ -14,6 +14,7 @@ import (
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 	"amdl/internal/format"
 	"amdl/internal/recognize"
 )
@@ -70,6 +71,27 @@ func (a *App) recognizeScreen() {
 	dragOver := ui.NewSignal(false)
 	editionsExpanded := ui.NewSignal(false)
 	sourceSig := ui.NewSignal(int(AudioCaptureMic))
+
+	// Warm M3U8 + FairPlay keys for the matched song so clicking Play starts
+	// immediately instead of waiting on Apple Music manifest/license setup.
+	ui.Watch(func() string {
+		_ = a.sig.revRecognize.Get()
+		res := s.Recognize.Result
+		if res == nil || !res.Matched || res.Song == nil || a.Player == nil || !a.canPlaySong(*res.Song) {
+			return ""
+		}
+		if r := s.HitRecord(*res.Song); r != nil && r.SongState == domain.AudioDone {
+			return ""
+		}
+		sf := firstNonEmptyStr(s.PlaybackStorefront(res.Song.URL, ""), res.Storefront, s.SearchRegion())
+		return res.Song.ID + "|" + sf
+	}, func(key, _ string) {
+		if key == "" {
+			return
+		}
+		songID, sf, _ := strings.Cut(key, "|")
+		s.PrefetchRecognizedPlayback(songID, sf, a.Settings.AudioPreferences.Stream)
+	})
 
 	ui.Show(func() bool {
 		_ = a.sig.revConn.Get()
