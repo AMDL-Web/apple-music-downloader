@@ -427,13 +427,13 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		tt.Close()
 	}
 
-	// G2. Cloud Library upload, cross-region transfer, queue & uploaded tracks modal (cloud_library.go)
+	// G2. Cloud Library focused modals & left-bottom sidebar activity card (cloud_library.go)
 	if sess.wantSuite("desktop", []string{"library", "cloud", "modals", "actions"},
 		"cloud-library-upload-1280",
-		"cloud-library-transfer-empty-1280",
-		"cloud-library-transfer-preview-1280",
-		"cloud-library-queue-1280",
-		"cloud-library-uploaded-1280",
+		"cloud-library-transfer-catalog-1280",
+		"cloud-library-transfer-mixed-1280",
+		"cloud-library-sidebar-activity-1280",
+		"cloud-library-uploaded-edit-1280",
 	) {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
@@ -441,102 +441,115 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		a.Store.Conn.Phase = client.Live
 		a.Store.Server.Read = gpuDiffFixedNow
 		a.Store.Server.Accounts = []client.Account{
+			{ID: "a-cn", Name: "listener-cn@example.com", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive},
 			{ID: "a-jp", Name: "listener-jp@example.com", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive},
-			{ID: "a-us", Name: "listener-us@example.com", Region: "us", Enabled: true, AppleLibrary: true, State: client.AccountActive},
 		}
 		a.PickAudioFile = func(func(string, []byte, string)) {}
-		a.openCloud("", nil)
-		a.Store.Cloud.Jobs = []domain.CloudJobSummary{
-			{
-				ID:             "cj-1",
-				AccountID:      a.Store.Cloud.AccountID,
-				Kind:           domain.CloudJobKindUploadFiles,
-				Status:         domain.CloudJobCompleted,
-				Title:          "Fiend.m4a",
-				TotalItems:     1,
-				CompletedItems: 1,
-			},
-			{
-				ID:             "cj-2",
-				AccountID:      a.Store.Cloud.AccountID,
-				Kind:           domain.CloudJobKindTransfer,
-				Status:         domain.CloudJobFailed,
-				Title:          "JP Exclusive EP",
-				Error:          "source download timed out",
-				TotalItems:     4,
-				CompletedItems: 1,
-			},
-		}
-		a.Store.Cloud.Tracks = &domain.CloudTracksResponse{
-			Tracks: []domain.CloudTrack{
-				{CloudID: 101, Title: "Fiend", Artist: "Test Artist", Album: "Fiend - Single", Format: "aac", DurationMS: 214000},
-			},
-		}
-		a.SyncStore()
+		a.PickImageFile = func(func(string, string, []byte, string)) {}
+		sampleMP3 := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x10TIT2\x00\x00\x00\x06\x00\x00\x03Fiend"), make([]byte, 834)...)
+		copy(sampleMP3[26:], "\xff\xfb\x90\x00")
+		copy(sampleMP3[26+417:], "\xff\xfb\x90\x00")
 
 		tt := ui.NewTester(a.View, 1280, 800)
 		gpuDiffConfigureTester(tt, theme, scale, true)
-		gpuDiffSettle(tt, 5)
-		sess.capture(tt, gpuDiffCaptureOpts{
-			ID: "cloud-library-upload-1280", Group: "desktop", Kind: "screen", Tags: []string{"library", "cloud", "modals"},
-			Description: "Desktop 1280x800 Cloud Library modal Upload tab",
-			Width:       1280, Height: 800, Theme: theme,
-		})
 
-		// Transfer tab BEFORE preview: top input (link) and bottom input (playlist)
-		// sit directly on the scroll viewport edges — exercises focus ring bleed.
-		a.cloud.tab.Set(cloudTransfer)
-		gpuDiffSettle(tt, 5)
+		// 1. Upload confirmation modal with duplicate collision warning + expanded metadata editor.
+		a.openCloudUploadFile("Fiend.mp3", sampleMP3)
+		a.Store.Cloud.CheckingDuplicate = false
+		a.Store.Cloud.Check = &domain.CloudUploadCheckResponse{
+			AccountID:  "a-cn",
+			Total:      1,
+			Duplicates: []domain.CloudUploadDuplicate{{Key: "dup", CloudID: 101, Title: "Fiend"}},
+		}
+		a.cloud.upload.metaExpanded.Set(true)
+		a.SyncStore()
+		a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
+		gpuDiffSettle(tt, 6)
 		sess.capture(tt, gpuDiffCaptureOpts{
-			ID: "cloud-library-transfer-empty-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
-			Description: "Desktop 1280x800 Cloud Library Transfer tab (empty, top/bottom focus ring check)",
+			ID: "cloud-library-upload-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
+			Description: "Desktop 1280x800 Cloud upload confirmation with duplicate warning and expanded metadata",
 			Width:       1280, Height: 800, Theme: theme, CheckTextFieldFocusRings: true,
 		})
 
-		// Transfer tab WITH preview + ALAC compatibility warning.
-		const sampleURL = "https://music.apple.com/jp/album/1440893524"
-		a.cloud.link.Set(sampleURL)
-		a.cloud.quality.Set(1)
+		// 2. Cross-region transfer modal: all catalog available (quality & local copy hidden).
+		const sampleURL = "https://music.apple.com/cn/album/burning-ep/1753851097"
+		a.openCloudTransfer(cloudTransferSource{
+			URL: sampleURL, Title: "Burning - EP", Artist: "Hitsujibungaku",
+			Storefront: "cn", SourceAccountID: "a-cn", TrackCount: 5,
+		})
+		a.Store.Cloud.Checking = false
 		a.Store.Cloud.PreviewURL = sampleURL
 		a.Store.Cloud.Preview = &domain.CloudTransferPreview{
-			Title:            "Fiend - Single",
-			SourceStorefront: "jp",
-			TargetStorefront: "us",
-			Summary: domain.CloudTransferPreviewSummary{
-				CatalogAdd:    0,
-				Upload:        1,
-				ReuseExisting: 0,
-				Unavailable:   0,
-			},
+			AccountID: "a-jp", SourceAccountID: "a-cn", SourceStorefront: "cn", TargetStorefront: "jp",
+			Title: "Burning - EP", Summary: domain.CloudTransferPreviewSummary{Total: 5, CatalogAdd: 5},
 		}
 		a.SyncStore()
 		a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
 		gpuDiffSettle(tt, 6)
 		sess.capture(tt, gpuDiffCaptureOpts{
-			ID: "cloud-library-transfer-preview-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
-			Description: "Desktop 1280x800 Cloud Library Transfer tab with preview and ALAC warning",
-			Width:       1280, Height: 800, Theme: theme, CheckTextFieldFocusRings: true,
-		})
-
-		// Queue tab.
-		a.cloud.tab.Set(cloudQueue)
-		gpuDiffSettle(tt, 5)
-		sess.capture(tt, gpuDiffCaptureOpts{
-			ID: "cloud-library-queue-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
-			Description: "Desktop 1280x800 Cloud Library Queue tab",
+			ID: "cloud-library-transfer-catalog-1280", Group: "desktop", Kind: "screen", Tags: []string{"library", "cloud", "modals"},
+			Description: "Desktop 1280x800 Cloud transfer modal (all catalog available, minimal)",
 			Width:       1280, Height: 800, Theme: theme,
 		})
 
-		// Uploaded tab + inline rename text input focus check.
-		a.cloud.tab.Set(cloudUploaded)
+		// 3. Cross-region transfer modal: mixed (3 catalog + 2 restricted) with ALAC warning.
+		a.cloud.transfer.quality.Set(1)
+		a.Store.Cloud.Preview = &domain.CloudTransferPreview{
+			AccountID: "a-jp", SourceAccountID: "a-cn", SourceStorefront: "cn", TargetStorefront: "jp",
+			Title: "Burning - EP", Summary: domain.CloudTransferPreviewSummary{Total: 5, CatalogAdd: 3, Upload: 2},
+		}
+		a.SyncStore()
+		a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
+		gpuDiffSettle(tt, 6)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "cloud-library-transfer-mixed-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
+			Description: "Desktop 1280x800 Cloud transfer modal (mixed + ALAC compatibility banner)",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+
+		// 4. Left-bottom sidebar cloud activity card (no Queue tab).
+		a.sig.cloudOpen.Set(false)
+		a.Store.CloudActivity.Active = []domain.CloudJobSummary{
+			{
+				ID: "cj-run", Kind: domain.CloudJobKindTransfer, AccountID: "a-jp",
+				TargetStorefront: "jp", Title: "Burning - EP", Status: domain.CloudJobRunning,
+				TotalItems: 5, CompletedItems: 3,
+			},
+		}
+		a.SyncStore()
+		a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
+		gpuDiffSettle(tt, 8)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "cloud-library-sidebar-activity-1280", Group: "desktop", Kind: "screen", Tags: []string{"library", "cloud"},
+			Description: "Desktop 1280x800 Sidebar left-bottom active cloud transfer card",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+
+		// 5. Uploaded tracks full 14-field metadata editor (focus ring check).
+		a.Store.CloudActivity.Active = nil
+		a.openCloudTracks()
+		a.Store.Cloud.LoadingTracks = false
+		a.Store.Cloud.Tracks = &domain.CloudTracksResponse{
+			AccountID: "a-cn",
+			Tracks: []domain.CloudTrack{
+				{
+					CloudID: 101, Title: "Sweet Escape", Artist: "sumimi", Album: "Here, the world! - Single",
+					AlbumArtist: "sumimi", Genre: "Anime", Composer: "Deguchi Ryo", Comment: "Single edit",
+					Year: 2025, TrackNumber: 2, TrackCount: 2, DiscNumber: 1, DiscCount: 1,
+					Compilation: false, Rating: 80, Format: "m4a", DurationMS: 220000,
+				},
+			},
+		}
+		a.SyncStore()
+		a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
 		gpuDiffSettle(tt, 5)
-		if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudRename()); ok && !btn.Offscreen {
+		if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudEdit()); ok && !btn.Offscreen {
 			tt.ClickAt(btn.Bounds.Center())
-			gpuDiffSettle(tt, 4)
+			gpuDiffSettle(tt, 5)
 		}
 		sess.capture(tt, gpuDiffCaptureOpts{
-			ID: "cloud-library-uploaded-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
-			Description: "Desktop 1280x800 Cloud Library Uploaded tab inline rename focus check",
+			ID: "cloud-library-uploaded-edit-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
+			Description: "Desktop 1280x800 Cloud uploaded track full 14-field metadata editor focus check",
 			Width:       1280, Height: 800, Theme: theme, CheckTextFieldFocusRings: true,
 		})
 		tt.Close()

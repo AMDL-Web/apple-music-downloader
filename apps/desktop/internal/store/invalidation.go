@@ -145,7 +145,7 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 		s.Themes.dirty = true
 		s.LoadThemes()
 	case domain.StateCloudLibrary:
-		s.LoadCloudJobs()
+		s.LoadCloudActivity()
 	case domain.StateDRM:
 		s.DRM.dirty = true
 		s.LoadDRM()
@@ -156,7 +156,7 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 // control-plane slice dirty after an SSE reconnect so any beacons missed
 // during the outage are reconciled on demand.
 func (s *Store) invalidateControlPlane() {
-	s.LoadCloudJobs()
+	s.LoadCloudActivity()
 	var dirty DirtyDomain
 	if !s.accountsRead.IsZero() || s.accountsReading {
 		s.markAccountsDirty()

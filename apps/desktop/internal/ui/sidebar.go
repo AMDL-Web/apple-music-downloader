@@ -104,6 +104,7 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 		// the full sidebar, not the footer that shrinks beneath it.
 		a.playerSlot(gap)
 		ui.Column().Children(func() {
+			a.cloudNowSlot()
 			a.nowSlot()
 			a.upgradeProgressSlot()
 			a.updateSlot()

@@ -58,7 +58,12 @@ func (a *App) appleSyncBar(compact func() bool) {
 			} else {
 				btn = button(buttonPlain, label, icUpload)
 			}
-			btn.OnClick(func() { a.openCloud("", nil) })
+			btn.Key("cloud-library-menu").PopoverMenuButton(func(m *ui.Menu) {
+				if a.PickAudioFile != nil {
+					m.Item(locales.CloudMenuUpload()).OnClick(func() { a.pickAndOpenCloudUpload() })
+				}
+				m.Item(locales.CloudMenuUploaded()).OnClick(func() { a.openCloudTracks() })
+			}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: style.End}})
 		})
 	})
 	a.appleDownloadAllButton()
