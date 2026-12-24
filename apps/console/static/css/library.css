@@ -483,7 +483,7 @@
   gap: var(--s-2);
   padding: var(--s-5) var(--s-4);
   border-radius: var(--r-control);
-  border: 1.5px dashed var(--border-strong, var(--border));
+  border: 1.5px dashed var(--border-control);
   background: var(--bg-surface);
   transition: border-color var(--dur-base) var(--ease-out), background-color var(--dur-base) var(--ease-out);
 }

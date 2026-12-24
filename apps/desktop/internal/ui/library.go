@@ -71,7 +71,11 @@ func (a *App) libraryScreen(_ bool) {
 		if a.sidebarPushOpen() {
 			target = sidebarWidth
 		}
-		return w-target < compactContent
+		limit := float32(compactContent)
+		if a.canOpenCloud() {
+			limit = 920
+		}
+		return w-target < limit
 	}
 	if !s.Library.Open() {
 		s.OpenLibrary()
@@ -96,7 +100,7 @@ func (a *App) libraryScreen(_ bool) {
 		}
 		return style.Of(style.Padding(14, 18, 10, 18), style.Gap(12))
 	}), style.Align(style.Center)).Children(func() {
-		display(locales.NavLibrary(), 22).Style(style.SingleLine(true))
+		display(locales.NavLibrary(), 22).Style(style.SingleLine(true), style.NoShrink(true))
 		ui.Spacer()
 		a.appleSyncBar(isCompact)
 	})
