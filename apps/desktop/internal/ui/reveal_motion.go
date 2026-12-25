@@ -116,9 +116,15 @@ func (a *App) revealDrawer(key string, isOpen func() bool, heightCfg, fadeCfg ui
 	startedOpen := initOpen
 
 	type drawerWatch struct{ open, motion bool }
+	last := drawerWatch{open: initOpen, motion: ui.Untrack(motionOn)}
 	ui.Watch(func() drawerWatch {
 		return drawerWatch{open: isOpen(), motion: motionOn()}
-	}, func(next, prev drawerWatch) {
+	}, func(next, _ drawerWatch) {
+		prev := last
+		last = next
+		if next == prev {
+			return
+		}
 		if !next.motion {
 			startedOpen = false
 			if next.open {

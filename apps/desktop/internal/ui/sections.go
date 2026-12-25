@@ -268,7 +268,6 @@ func (a *App) remoteWrapperFields(fields []*configField) {
 }
 
 func (a *App) remoteWrapperStatusRow() {
-	c := ui.Current()
 	type rwStatusKey struct {
 		show          bool
 		active        bool
@@ -338,29 +337,14 @@ func (a *App) remoteWrapperStatusRow() {
 		}
 	}
 	isOpen := func() bool { return readStatus().show }
-	initProg := float32(0)
-	if ui.Untrack(isOpen) {
-		initProg = 1
-	}
-	drawerProg := ui.NewAnimated(initProg, ui.Animation{
-		Spring: ui.SpringOptions{Duration: 280 * time.Millisecond},
-	})
-	var lastShown rwStatusKey
-	if initKey := ui.Untrack(readStatus); initKey.show {
-		lastShown = initKey
-	}
-	ui.Watch(isOpen, func(open, _ bool) {
-		if open {
-			drawerProg.Set(1)
-		} else {
-			drawerProg.Set(0)
-		}
-	})
-
-	ui.Show(func() bool {
-		return isOpen() || drawerProg.Get() > 0.005
-	}, func() {
+	rwHeightAnim := ui.Animation{Duration: 280 * time.Millisecond, Ease: settingsRevealEase}
+	rwFadeAnim := ui.Animation{Duration: 280 * time.Millisecond, Ease: revealEase}
+	a.revealDrawer("remote-wrapper-status-clip", isOpen, rwHeightAnim, rwFadeAnim, style.Attr{}, func(openProg func() float32) {
 		cf := &a.Store.Config
+		var lastShown rwStatusKey
+		if initKey := ui.Untrack(readStatus); initKey.show {
+			lastShown = initKey
+		}
 		enabledSig := ui.NewSignal(ui.Untrack(a.remoteWrapperEnabled))
 		ui.Watch(a.remoteWrapperEnabled, func(v, _ bool) {
 			enabledSig.Set(v)
@@ -377,160 +361,118 @@ func (a *App) remoteWrapperStatusRow() {
 			_, ok := a.configVal("wrapper.enabled").(bool)
 			return ok
 		}
-		var innerSize ui.Reader[ui.Size]
-		var measuredH float32
-		clip := ui.Column().Key("remote-wrapper-status-clip").Style(
-			style.Overflow(style.Clip),
-			style.Width(style.Fill),
-			style.Height(func() style.Length {
-				p := drawerProg.Get()
-				if p < 0 {
-					p = 0
+		ui.Row().Key("remote-wrapper-status").Style(
+			style.Padding(12, 0, 12, 0), style.Gap(12),
+			style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(8))
 				}
-				if p > 1 {
-					p = 1
-				}
-				if p >= 0.999 && isOpen() {
-					return style.Auto
-				}
-				h := measuredH
-				if innerSize != nil {
-					if cur := innerSize.Get().Height; cur > 0 {
-						h = cur
-						measuredH = cur
-					}
-				}
-				if h <= 0 {
-					h = 68
-				}
-				target := float32(0)
-				if isOpen() {
-					target = h
-				}
-				return style.Px(snapAnimatedHeight(c, h*p, target))
+				return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
 			}),
-		)
-		clip.Children(func() {
-			inner := ui.Column().Style(
-				style.Width(style.Fill),
-				style.NoShrink(true),
-			)
-			innerSize = inner.Size()
-			inner.Children(func() {
-				ui.Row().Key("remote-wrapper-status").Style(
-					style.Padding(12, 0, 12, 0), style.Gap(12),
-					style.Dynamic(func() style.Attr {
-						if a.isPhone() {
-							return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(8))
+			ui.LiveOpacity(func() float32 {
+				return smoothstep(0.15, 0.80, openProg())
+			}),
+		).Children(func() {
+			ui.Column().Style(style.MinWidth(0), style.Gap(4), style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+				}
+				return style.Of(style.Grow(1), style.Shrink(1))
+			})).Children(func() {
+				ui.DynamicOn(func() rwStatusKey {
+					cur := readStatus()
+					if cur.show {
+						lastShown = cur
+						return cur
+					}
+					return lastShown
+				}, func(rk rwStatusKey) {
+					if !rk.show {
+						return
+					}
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						dotCol := adaptiveInk.OK
+						titleCol := adaptiveInk.Fg
+						stateText := locales.RemoteWrapperConnected()
+						switch {
+						case !rk.active:
+							dotCol = adaptiveInk.Faint
+							titleCol = adaptiveInk.Muted
+							stateText = locales.RemoteWrapperPaused()
+						case !rk.ready:
+							dotCol = adaptiveInk.Bad
+							stateText = locales.RemoteWrapperUnavailable()
 						}
-						return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
-					}),
-					ui.LiveOpacity(func() float32 {
-						return smoothstep(0.15, 0.80, drawerProg.Get())
-					}),
-				).Children(func() {
-					ui.Column().Style(style.MinWidth(0), style.Gap(4), style.Dynamic(func() style.Attr {
-						if a.isPhone() {
-							return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(radiusFull), style.Background(dotCol), style.NoShrink(true))
+						ui.Text(stateText).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(titleCol), style.NoShrink(true))
+						if rk.active {
+							var meta []string
+							if rk.compactKey {
+								meta = append(meta, "aes128cbc")
+							}
+							if rk.clientCount > 0 {
+								meta = append(meta, locales.RemoteWrapperNodes(rk.clientCount, rk.degraded))
+							}
+							if rk.capsSummary != "" {
+								meta = append(meta, rk.capsSummary)
+							}
+							if rk.limitsSummary != "" {
+								meta = append(meta, rk.limitsSummary)
+							}
+							if len(meta) > 0 {
+								ui.Text("· "+strings.Join(meta, " · ")).Style(
+									style.FontSize(12), style.TextColor(adaptiveInk.Muted),
+									style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0),
+								)
+							}
 						}
-						return style.Of(style.Grow(1), style.Shrink(1))
-					})).Children(func() {
-						ui.DynamicOn(func() rwStatusKey {
-							cur := readStatus()
-							if cur.show {
-								lastShown = cur
-								return cur
-							}
-							return lastShown
-						}, func(rk rwStatusKey) {
-							if !rk.show {
-								return
-							}
-							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-								dotCol := adaptiveInk.OK
-								titleCol := adaptiveInk.Fg
-								stateText := locales.RemoteWrapperConnected()
-								switch {
-								case !rk.active:
-									dotCol = adaptiveInk.Faint
-									titleCol = adaptiveInk.Muted
-									stateText = locales.RemoteWrapperPaused()
-								case !rk.ready:
-									dotCol = adaptiveInk.Bad
-									stateText = locales.RemoteWrapperUnavailable()
-								}
-								ui.Box().Style(style.Width(7), style.Height(7), style.Radius(radiusFull), style.Background(dotCol), style.NoShrink(true))
-								ui.Text(stateText).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(titleCol), style.NoShrink(true))
-								if rk.active {
-									var meta []string
-									if rk.compactKey {
-										meta = append(meta, "aes128cbc")
-									}
-									if rk.clientCount > 0 {
-										meta = append(meta, locales.RemoteWrapperNodes(rk.clientCount, rk.degraded))
-									}
-									if rk.capsSummary != "" {
-										meta = append(meta, rk.capsSummary)
-									}
-									if rk.limitsSummary != "" {
-										meta = append(meta, rk.limitsSummary)
-									}
-									if len(meta) > 0 {
-										ui.Text("· "+strings.Join(meta, " · ")).Style(
-											style.FontSize(12), style.TextColor(adaptiveInk.Muted),
-											style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0),
-										)
-									}
-								}
-							})
-							switch {
-							case rk.toggleErr != "":
-								ui.Text(rk.toggleErr).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
-							case !rk.active:
-								ui.Text(locales.RemoteWrapperPausedDetail()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
-							case !rk.ready && rk.errText != "":
-								ui.Text(rk.errText).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
-							case rk.regionCount > 0:
-								summary := locales.RemoteWrapperRegionsCount(rk.regionCount)
-								if rk.regionsText != "" {
-									summary += " · " + rk.regionsText
-								}
-								ui.Text(summary).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
-							case rk.address != "":
-								ui.Text(rk.address).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
-							}
-						})
 					})
-					ui.Row().Style(style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						clearBtn := button(buttonGhost, locales.ActionClear(), nil).KeepFocus().Disabled(clearLockedFn).Style(style.Height(30), style.NoShrink(true))
-						clearBtn.OnClick(func() {
-							if clearLockedFn() {
-								return
-							}
-							for _, key := range []string{"wrapper.address", "wrapper.token", "wrapper.max_requests_per_second"} {
-								a.clearFieldDraft(key)
-							}
-							clearBtn.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
-							a.Store.ClearRemoteWrapper()
-							a.Sync()
-						})
-						ui.Show(hasEnabledFn, func() {
-							sw := toggle("wrapper.enabled", enabledSig, locales.FieldWrapperEnabledLabel()).Disabled(enabledLockedFn).OnChange(func() {
-								if enabledLockedFn() {
-									enabledSig.Set(a.remoteWrapperEnabled())
-									return
-								}
-								a.Store.SetConfig("wrapper.enabled", enabledSig.Peek())
-								a.Sync()
-							})
-							sw.Tooltip(func() string {
-								_ = a.sig.revConfig.Get()
-								if src := cf.LockedBy("wrapper.enabled"); src != "" {
-									return lockTooltip(src)
-								}
-								return ""
-							})
-						})
+					switch {
+					case rk.toggleErr != "":
+						ui.Text(rk.toggleErr).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+					case !rk.active:
+						ui.Text(locales.RemoteWrapperPausedDetail()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+					case !rk.ready && rk.errText != "":
+						ui.Text(rk.errText).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
+					case rk.regionCount > 0:
+						summary := locales.RemoteWrapperRegionsCount(rk.regionCount)
+						if rk.regionsText != "" {
+							summary += " · " + rk.regionsText
+						}
+						ui.Text(summary).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+					case rk.address != "":
+						ui.Text(rk.address).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+					}
+				})
+			})
+			ui.Row().Style(style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				clearBtn := button(buttonGhost, locales.ActionClear(), nil).KeepFocus().Disabled(clearLockedFn).Style(style.Height(30), style.NoShrink(true))
+				clearBtn.OnClick(func() {
+					if !ui.Untrack(isOpen) || clearLockedFn() {
+						return
+					}
+					for _, key := range []string{"wrapper.address", "wrapper.token", "wrapper.max_requests_per_second"} {
+						a.clearFieldDraft(key)
+					}
+					clearBtn.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+					a.Store.ClearRemoteWrapper()
+					a.Sync()
+				})
+				ui.Show(hasEnabledFn, func() {
+					sw := toggle("wrapper.enabled", enabledSig, locales.FieldWrapperEnabledLabel()).Disabled(enabledLockedFn).OnChange(func() {
+						if !ui.Untrack(isOpen) || enabledLockedFn() {
+							enabledSig.Set(a.remoteWrapperEnabled())
+							return
+						}
+						a.Store.SetConfig("wrapper.enabled", enabledSig.Peek())
+						a.Sync()
+					})
+					sw.Tooltip(func() string {
+						_ = a.sig.revConfig.Get()
+						if src := cf.LockedBy("wrapper.enabled"); src != "" {
+							return lockTooltip(src)
+						}
+						return ""
 					})
 				})
 			})
