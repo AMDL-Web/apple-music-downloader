@@ -1377,10 +1377,10 @@ func UpgradeWelcomeFactALACRepairTitle() string {
 
 func UpgradeWelcomeFactALACRepairBody() string {
 	return pickLang(
-		"Opt-in zero-trust v2 repair restores Apple ALAC escape-frame damage losslessly.",
-		"可选开启零信任校验修复，下载或批量迁移时无损还原 Apple 转义帧尾损。",
-		"可選開啟零信任校驗修復，下載或批次遷移時無損還原 Apple 轉義幀尾損。",
-		"任意のゼロトラスト検証修復で、Apple 側の ALAC フレーム破損を無劣化復元。",
+		"Opt-in challenge-response repair restores Apple ALAC escape-frame damage losslessly.",
+		"可选开启远程挑战-响应修复，下载或批量迁移时无损还原 Apple 转义帧尾损。",
+		"可選開啟遠端挑戰-回應修復，下載或批次遷移時無損還原 Apple 轉義幀尾損。",
+		"任意のチャレンジ照合修復で、Apple 側の ALAC フレーム破損を無劣化復元。",
 	)
 }
 
@@ -1404,6 +1404,103 @@ func UpgradeWelcomeFactPersonalShareBody() string {
 
 func UpgradeWelcomeOpenQualitySettings() string {
 	return pickLang("Open Quality settings", "前往音质设置", "前往音質設定", "音質設定を開く")
+}
+
+func UpgradeStageALACInfoLabel() string {
+	return pickLang("Remote ALAC Repair", "远程无损 ALAC 修复", "遠端無損 ALAC 修復", "リモート無劣化 ALAC 修復")
+}
+
+func UpgradeWelcomeALACPageTitle() string {
+	return pickLang(
+		"How it works & limitations",
+		"原理与局限",
+		"原理與限制",
+		"仕組みと制限",
+	)
+}
+
+func UpgradeWelcomeALACFlowSend() string {
+	return pickLang("ISRC + anchor + nonce", "仅发 ISRC 与锚点", "僅傳 ISRC 與錨點", "ISRC・アンカー送信")
+}
+
+func UpgradeWelcomeALACFlowReply() string {
+	return pickLang("Patch + proof_sha256", "返回补丁与哈希证明", "回傳補丁與雜湊證明", "パッチ・proof_sha256")
+}
+
+func UpgradeWelcomeALACFlowVerify() string {
+	return pickLang("Local 4-gate verify", "本地四重校验写回", "本地四重校驗寫回", "端末 4 重検証・書込")
+}
+
+func UpgradeWelcomeALACHowChallengeTitle() string {
+	return pickLang(
+		"Challenge-response, no audio uploaded",
+		"挑战-响应校验，不上传音频",
+		"挑戰-回應校驗，不上傳音訊",
+		"音声を送らないチャレンジ照合",
+	)
+}
+
+func UpgradeWelcomeALACHowChallengeBody() string {
+	return pickLang(
+		"Apple clobbers 23 tail bits; AMDL sends only ISRC, anchors, and a random nonce.",
+		"Apple 转义帧尾损覆盖 23 位末采样；本地仅发 ISRC、锚点与随机 nonce。",
+		"Apple 轉義幀尾損覆蓋 23 位末採樣；本地僅傳 ISRC、錨點與隨機 nonce。",
+		"破損した末尾 23bit に対し、ISRC・アンカー・乱数 nonce のみ送信します。",
+	)
+}
+
+func UpgradeWelcomeALACHowVerifyTitle() string {
+	return pickLang(
+		"Four local checks verify the same master",
+		"本地四重校验验证同母带，拦截错源与假冒",
+		"本地四重校驗驗證同母帶，攔截錯源與假冒",
+		"4 重検証で同一マスター確認・誤修復を遮断",
+	)
+}
+
+func UpgradeWelcomeALACHowVerifyBody() string {
+	return pickLang(
+		"Checks proof_sha256, intact high bits, acoustics, and re-decode before patching.",
+		"核验 proof_sha256、未损高位、声学检测与重解码，彻底拦截异母带与盲修。",
+		"核驗 proof_sha256、未損高位、聲學檢測與重解碼，徹底攔截異母帶與盲修。",
+		"proof_sha256・上位ビット・音響・再デコードで別マスターや誤補完を防止。",
+	)
+}
+
+func UpgradeWelcomeALACLimitScopeTitle() string {
+	return pickLang(
+		"Matching masters & standard tail damage",
+		"依赖同母带收录与标准单采样尾损",
+		"依賴同母帶收錄與標準單採樣尾損",
+		"同一マスター収録と標準破損が前提",
+	)
+}
+
+func UpgradeWelcomeALACLimitScopeBody() string {
+	return pickLang(
+		"Needs an ISRC and 16/24-bit tail damage; misses or timeouts fall back to local.",
+		"需有效 ISRC 且仅修 16/24-bit 单采样尾损；未收录或超时自动回退本地修复。",
+		"需有效 ISRC 且僅修 16/24-bit 單採樣尾損；未收錄或逾時自動回退本地修復。",
+		"有効な ISRC と 16/24bit 単一破損が条件。未収録や失敗時はローカル修復へ。",
+	)
+}
+
+func UpgradeWelcomeALACLimitFallbackTitle() string {
+	return pickLang(
+		"Still requires trusting the repair service",
+		"仍需信任所选的远程修复服务端",
+		"仍需信任所選的遠端修復服務端",
+		"修復サーバー自体への信頼は必要",
+	)
+}
+
+func UpgradeWelcomeALACLimitFallbackBody() string {
+	return pickLang(
+		"Lost 23 bits can't be self-proven; enable only with a trusted or self-hosted server.",
+		"丢失的 23 位无法本地自证，仅证服务端持有真母带；请只用可信或自建节点。",
+		"遺失的 23 位無法本地自證，僅證服務端持有真母帶；請只用可信或自建節點。",
+		"欠損 23bit 自体は証明不可。信頼できる公開または自前サーバーでのみ利用。",
+	)
 }
 
 func UpgradeWelcomeChangesTitle() string {

@@ -49,7 +49,7 @@ type ALACRepairTool struct {
 }
 
 func (t *ALACRepairTool) ID() string         { return ToolIDALACRepair }
-func (t *ALACRepairTool) MinVersion() string { return "2.7.4" }
+func (t *ALACRepairTool) MinVersion() string { return "2.8.0" }
 func (t *ALACRepairTool) DefaultOptions() Options {
 	return Options{
 		Scope:           ScopeDB,

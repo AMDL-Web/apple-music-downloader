@@ -39,7 +39,11 @@ func TestSetupUpgradeOptionalTagEditing(t *testing.T) {
 		t.Fatalf("expected welcome stage instead of Faststart wizard: %v", tt.Texts())
 	}
 	if err := tt.Click("Continue"); err != nil {
-		t.Fatalf("advance welcome to final setup stage: %v", err)
+		t.Fatalf("advance welcome to remote ALAC repair page: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("advance remote ALAC repair page to final setup stage: %v", err)
 	}
 	tt.Frame()
 	if tt.HasText("Faster M4A tag editing · Optional") || tt.HasText("Continue") {
@@ -543,7 +547,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 
 		// Stage 1: Faststart M4A (recommended) leads with app icon & welcome title.
 		for _, want := range []string{
-			"Stage 1 of 3 · Faststart M4A",
+			"Stage 1 of 4 · Faststart M4A",
 			"Welcome to AMDL 2.8",
 			"312 / 1420",
 			"Skip guide",
@@ -561,7 +565,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		}
 		tt.Frame()
 		for _, want := range []string{
-			"Stage 2 of 3 · What's New",
+			"Stage 2 of 4 · What's New",
 			"More in AMDL 2.8",
 			"Cloud Library upload & cross-region transfer",
 			"Four-platform song recognition",
@@ -576,13 +580,34 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			}
 		}
 
-		// Continue advances to Stage 3: Quick Setup & upgrade notes.
+		// Continue advances to Stage 3: dedicated Remote ALAC Repair principles & limitations page.
 		if err := tt.Click("Continue"); err != nil {
-			t.Fatalf("What's New -> Quick Setup: %v", err)
+			t.Fatalf("What's New -> Remote ALAC Repair: %v", err)
 		}
 		tt.Frame()
 		for _, want := range []string{
-			"Stage 3 of 3 · Quick Setup",
+			"Stage 3 of 4 · Remote ALAC Repair",
+			"How it works & limitations",
+			"Challenge-response, no audio uploaded",
+			"Four local checks verify the same master",
+			"Matching masters & standard tail damage",
+			"Still requires trusting the repair service",
+			"Back",
+			"Continue",
+			"Skip guide",
+		} {
+			if !tt.HasText(want) {
+				t.Fatalf("stage 3 (Remote ALAC Repair) missing %q in %q", want, tt.Texts())
+			}
+		}
+
+		// Continue advances to Stage 4: Quick Setup & upgrade notes.
+		if err := tt.Click("Continue"); err != nil {
+			t.Fatalf("Remote ALAC Repair -> Quick Setup: %v", err)
+		}
+		tt.Frame()
+		for _, want := range []string{
+			"Stage 4 of 4 · Quick Setup",
 			"Quick setup & upgrade notes",
 			"Remote lossless ALAC repair (optional)",
 			"Open Quality settings",
@@ -591,7 +616,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			"Open AMDL",
 		} {
 			if !tt.HasText(want) {
-				t.Fatalf("stage 3 (Quick Setup) missing %q in %q", want, tt.Texts())
+				t.Fatalf("stage 4 (Quick Setup) missing %q in %q", want, tt.Texts())
 			}
 		}
 		if tt.HasText("macOS Share Extension") {
@@ -672,6 +697,13 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			t.Fatalf("click Continue on What's New: %v", err)
 		}
 		tt.Frame()
+		if a.currentUpgradeStage() != upgradeStageALACInfo {
+			t.Fatalf("expected Remote ALAC Repair page, stage=%q", a.currentUpgradeStage())
+		}
+		if err := tt.Click("Continue"); err != nil {
+			t.Fatalf("click Continue on Remote ALAC Repair: %v", err)
+		}
+		tt.Frame()
 		if err := tt.Click("Open AMDL"); err != nil {
 			t.Fatalf("click Open AMDL: %v", err)
 		}
@@ -701,15 +733,15 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		tt := stillTester(a.View, 1280, 800)
 		defer tt.Close()
 
-		// Blocking legacy cleanup must be Stage 1 of 4 and hide Skip guide until resolved.
-		if !tt.HasText("Stage 1 of 4 · Retire Legacy Wrapper") || tt.HasText("Skip guide") {
-			t.Fatalf("expected blocking legacy stage 1 of 4 without Skip guide, texts=%q", tt.Texts())
+		// Blocking legacy cleanup must be Stage 1 of 5 and hide Skip guide until resolved.
+		if !tt.HasText("Stage 1 of 5 · Retire Legacy Wrapper") || tt.HasText("Skip guide") {
+			t.Fatalf("expected blocking legacy stage 1 of 5 without Skip guide, texts=%q", tt.Texts())
 		}
 		if err := tt.Click("Skip this step"); err != nil {
 			t.Fatalf("skip legacy to faststart: %v", err)
 		}
 		tt.Frame()
-		if a.currentUpgradeStage() != upgradeStageFaststart || !tt.HasText("Stage 2 of 4 · Faststart M4A") || !tt.HasText("Skip guide") {
+		if a.currentUpgradeStage() != upgradeStageFaststart || !tt.HasText("Stage 2 of 5 · Faststart M4A") || !tt.HasText("Skip guide") {
 			t.Fatalf("expected stage 2 Faststart with Skip guide available, stage=%q texts=%q", a.currentUpgradeStage(), tt.Texts())
 		}
 	})
@@ -791,13 +823,20 @@ func TestWelcome28QuickSetupShareExtAndQualitySettings(t *testing.T) {
 	// Dynamic zh-Hans eyebrow derives version from AppVersion.
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
-	if !tt.HasText("阶段 1 / 2 · 2.8 新特性") || !tt.HasText("欢迎升级到 AMDL 2.8") {
+	if !tt.HasText("阶段 1 / 3 · 2.8 新特性") || !tt.HasText("欢迎升级到 AMDL 2.8") {
 		t.Fatalf("expected dynamic 2.8 zh-Hans eyebrow and title, got %q", tt.Texts())
 	}
 	tt.SetLocale("en")
 	tt.Frame()
 
-	// Stage 1 -> Stage 2 (Quick Setup)
+	// Stage 1 -> Stage 2 (Remote ALAC Repair) -> Stage 3 (Quick Setup)
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("advance to Remote ALAC Repair: %v", err)
+	}
+	tt.Frame()
+	if a.currentUpgradeStage() != upgradeStageALACInfo || !tt.HasText("How it works & limitations") {
+		t.Fatalf("expected Stage 2 Remote ALAC Repair page, stage=%q texts=%q", a.currentUpgradeStage(), tt.Texts())
+	}
 	if err := tt.Click("Continue"); err != nil {
 		t.Fatalf("advance to Quick Setup: %v", err)
 	}

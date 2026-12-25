@@ -126,6 +126,15 @@ var setupStages = []setupStage{
 		tt.Frame()
 		_ = tt.Click(locales.UpgradeStepNext())
 	}},
+	{name: "00b-welcome-3", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
+		v.AppVersion = "v2.8.0"
+		v.Settings.LastSeenVersion = "2.7"
+		v.OpenReleaseWelcome(false, true)
+		tt.Frame()
+		_ = tt.Click(locales.UpgradeStepNext())
+		tt.Frame()
+		_ = tt.Click(locales.UpgradeStepNext())
+	}},
 	{name: "00c-wasm-welcome", settings: remoteAddr, show: mode.Remote, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
 		v.AppVersion = "v2.7.0"
 		v.BrowserConsole = true

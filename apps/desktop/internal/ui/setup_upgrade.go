@@ -110,7 +110,7 @@ func (a *App) OpenReleaseUpgrade(includeWelcome bool, legacy *mode.LegacyWrapper
 		stages = append(stages, upgradeStageFaststart)
 	}
 	if includeWelcome {
-		stages = append(stages, upgradeStageWelcome, upgradeStageChanges)
+		stages = append(stages, upgradeStageWelcome, upgradeStageALACInfo, upgradeStageChanges)
 	}
 	a.openUpgradeStages(legacy, stages, first)
 	if includeWelcome {
@@ -222,7 +222,7 @@ func (a *App) OpenUpgradeGuide(first bool) {
 }
 
 func isWelcomePipelineStage(stage upgradePipelineStage) bool {
-	return stage == upgradeStageWelcome || stage == upgradeStageChanges
+	return stage == upgradeStageWelcome || stage == upgradeStageALACInfo || stage == upgradeStageChanges
 }
 
 // setupUpgradePipeline renders the unified multi-version upgrade pipeline:
@@ -340,6 +340,17 @@ func (a *App) setupWelcomePipelineStage() {
 				return
 			}
 
+			if key.stage == upgradeStageALACInfo {
+				ui.Column().Key("welcome-alac-info-stage").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+					upgradePipelineHeader(false, kicker, locales.UpgradeWelcomeALACPageTitle(), "")
+					upgradeWelcomeALACFlowDiagram()
+					upgradeAiryFactListCompact(welcomeALACPrincipleFacts(), 10, 0)
+					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
+					upgradeAiryFactListCompact(welcomeALACLimitFacts(), 10, 0)
+				})
+				return
+			}
+
 			ui.Column().Key("welcome-changes-stage").Style(style.Width(style.Fill), style.Gap(14)).Children(func() {
 				upgradePipelineHeader(false, kicker, locales.UpgradeWelcomeChangesTitle(), "")
 
@@ -446,7 +457,7 @@ func (a *App) setupWelcomePipelineStage() {
 		return footerKey{a.currentUpgradeStage(), f.upgradeStep, f.upgradeStageIdx+1 < len(f.upgradeStages), canBack}
 	}, func(fk footerKey) {
 		switch fk.stage {
-		case upgradeStageWelcome:
+		case upgradeStageWelcome, upgradeStageALACInfo:
 			a.upgradePipelineFooter(
 				fk.canBack, false, func() { a.stepUpgradePipelineBack() },
 				"", false, nil,

@@ -340,6 +340,15 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			a.advanceUpgradeStage()
 			tt.Frame()
+			for _, f := range welcomeALACPrincipleFacts() {
+				assertOneLine(tt, a.uiCtx(), "welcome-alac-how:"+f.Title, f.Body, 13, 1.55)
+			}
+			for _, f := range welcomeALACLimitFacts() {
+				assertOneLine(tt, a.uiCtx(), "welcome-alac-limit:"+f.Title, f.Body, 13, 1.55)
+			}
+
+			a.advanceUpgradeStage()
+			tt.Frame()
 			assertOneLine(tt, a.uiCtx(), "welcome-alac-repair", locales.UpgradeWelcomeALACRepairBody(), 13, 1.55)
 			assertOneLine(tt, a.uiCtx(), "welcome-share-ext", locales.UpgradeWelcomeShareExtBody(), 13, 1.55)
 			assertOneLine(tt, a.uiCtx(), "welcome-db", locales.UpgradeWelcomeDBBody(), 13, 1.55)
