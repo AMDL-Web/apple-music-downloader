@@ -483,7 +483,7 @@ export function loadContent(code) {
 
 export function build({ out, base = '' }) {
   const staticDir = path.join(here, 'static');
-  const read = (rel) => fs.readFileSync(path.join(staticDir, rel), 'utf8');
+  const read = (rel) => fs.readFileSync(path.join(staticDir, rel), 'utf8').replace(/\r\n/g, '\n');
   const shared = {
     css: squeeze(read('record.css') + read('site.css') + read('features.css')),
     js: read('site.js').trim(),

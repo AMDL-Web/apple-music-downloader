@@ -48,7 +48,89 @@ try {
   chrome = findChrome();
 } catch {}
 
+function chromeDumpArgs(profileDir, file, windowSize) {
+  return [
+    '--headless',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--hide-scrollbars',
+    '--force-device-scale-factor=1',
+    `--window-size=${windowSize}`,
+    `--user-data-dir=${profileDir}`,
+    '--dump-dom',
+    pathToFileURL(file).href,
+  ];
+}
+
 describe('Open Graph card', () => {
+  test('findChrome honors CHROME override and detects Linux, macOS, and Windows browsers', () => {
+    assert.equal(findChrome({ CHROME: '/custom/chrome' }, { platform: 'win32', existsSync: () => false }), '/custom/chrome');
+
+    const withFiles = (files) => {
+      const known = new Set(files);
+      return (p) => known.has(p);
+    };
+
+    assert.equal(
+      findChrome({ PATH: '/usr/local/bin:/usr/bin' }, { platform: 'linux', existsSync: withFiles(['/usr/bin/chromium']) }),
+      '/usr/bin/chromium',
+    );
+    assert.equal(
+      findChrome(
+        { PATH: '' },
+        { platform: 'darwin', existsSync: withFiles(['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']) },
+      ),
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    );
+
+    const winEnv = {
+      Path: 'C:\\Windows\\System32;"C:\\Tools\\Browser"',
+      ProgramFiles: 'C:\\Program Files',
+      'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+      LocalAppData: 'C:\\Users\\dev\\AppData\\Local',
+    };
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles([
+          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Users\\dev\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+        ]),
+      }),
+      'C:\\Users\\dev\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+      'user-installed Chrome takes priority over preinstalled Edge',
+    );
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles(['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe']),
+      }),
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    );
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles(['C:\\Program Files (x86)\\Chromium\\Application\\chrome.exe']),
+      }),
+      'C:\\Program Files (x86)\\Chromium\\Application\\chrome.exe',
+    );
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles(['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe']),
+      }),
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    );
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles(['C:\\Tools\\Browser\\chrome.exe']),
+      }),
+      'C:\\Tools\\Browser\\chrome.exe',
+    );
+    assert.throws(() => findChrome({}, { platform: 'win32', existsSync: () => false }), /no Chrome found/);
+  });
+
   test('pngSize reads a PNG header and rejects other files', () => {
     const head = Buffer.alloc(24);
     head.write('\x89PNG\r\n\x1a\n', 0, 'latin1');
@@ -218,10 +300,11 @@ describe('built site', () => {
         .replace('</body>', `<script>${probe}</script></body>`);
       const file = path.join(out, code, 'check.html');
       fs.writeFileSync(file, html);
-      const result = execFileSync(chrome, [
-        '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--window-size=1280,800',
-        `--user-data-dir=${path.join(out, 'profile')}`, '--dump-dom', pathToFileURL(file).href,
-      ], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
+      const result = execFileSync(
+        chrome,
+        chromeDumpArgs(path.join(out, `profile-${code}`), file, '1280,800'),
+        { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
       assert.equal(result.match(/<body>([\s\S]*?)<\/body>/)?.[1].slice(0, 500), 'layout passed', code);
     }
   });
@@ -302,10 +385,11 @@ describe('built site', () => {
       };
       frame.srcdoc = ${src};
     </script>`);
-    const result = execFileSync(chrome, [
-      '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
-      `--user-data-dir=${path.join(out, 'profile')}`, '--dump-dom', pathToFileURL(file).href,
-    ], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    const result = execFileSync(
+      chrome,
+      chromeDumpArgs(path.join(out, 'profile-mobile'), file, '1280,1080'),
+      { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
     assert.equal(result.match(/<body>([\s\S]*?)<\/body>/)?.[1].slice(0, 200), 'resize passed');
   });
 

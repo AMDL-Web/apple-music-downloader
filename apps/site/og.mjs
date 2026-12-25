@@ -25,14 +25,50 @@ export function ogHtml(c) {
   });
 }
 
-export function findChrome(env = process.env) {
-  if (env.CHROME) return env.CHROME;
-  const names = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
-  for (const dir of (env.PATH || '').split(path.delimiter)) {
-    for (const name of names) if (dir && fs.existsSync(path.join(dir, name))) return path.join(dir, name);
+function envValue(env, key) {
+  if (env[key]) return env[key];
+  const lower = key.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === lower && v) return v;
   }
-  const mac = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  if (fs.existsSync(mac)) return mac;
+  return '';
+}
+
+export function findChrome(env = process.env, { platform = process.platform, existsSync = fs.existsSync } = {}) {
+  if (env.CHROME) return env.CHROME;
+  const isWin = platform === 'win32';
+  const pathMod = isWin ? path.win32 : path.posix;
+  const names = isWin
+    ? ['chrome.exe', 'chromium.exe', 'msedge.exe']
+    : ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
+  const rawPath = isWin ? envValue(env, 'PATH') : env.PATH || '';
+  for (const entry of rawPath.split(pathMod.delimiter)) {
+    const dir = isWin ? entry.replace(/^"(.*)"$/, '$1') : entry;
+    for (const name of names) {
+      if (dir && existsSync(pathMod.join(dir, name))) return pathMod.join(dir, name);
+    }
+  }
+  if (isWin) {
+    const roots = [
+      ...new Set(
+        [envValue(env, 'PROGRAMFILES'), envValue(env, 'PROGRAMFILES(X86)'), envValue(env, 'LOCALAPPDATA')].filter(Boolean),
+      ),
+    ];
+    const rels = [
+      ['Google', 'Chrome', 'Application', 'chrome.exe'],
+      ['Chromium', 'Application', 'chrome.exe'],
+      ['Microsoft', 'Edge', 'Application', 'msedge.exe'],
+    ];
+    for (const rel of rels) {
+      for (const root of roots) {
+        const candidate = pathMod.join(root, ...rel);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  } else {
+    const mac = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    if (existsSync(mac)) return mac;
+  }
   throw new Error('no Chrome found for the Open Graph card: set CHROME to its binary');
 }
 
