@@ -11,6 +11,7 @@ import (
 )
 
 func TestJobItemMarshalsOutputPathOnlyWhenFinished(t *testing.T) {
+	absPath := filepath.Join(t.TempDir(), "music", "A", "01.m4a")
 	for _, tc := range []struct {
 		status ItemStatus
 		shown  bool
@@ -18,12 +19,17 @@ func TestJobItemMarshalsOutputPathOnlyWhenFinished(t *testing.T) {
 		{ItemCompleted, true}, {ItemSkipped, true},
 		{ItemFailed, false}, {ItemCancelled, false}, {ItemDownloading, false}, {ItemQueued, false},
 	} {
-		raw, err := json.Marshal(JobItem{ID: "i", Status: tc.status, OutputPath: "/music/A/01.m4a"})
+		raw, err := json.Marshal(JobItem{ID: "i", Status: tc.status, OutputPath: absPath})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Contains(string(raw), `"output_path":"/music/A/01.m4a"`); got != tc.shown {
-			t.Errorf("%s: output_path shown = %v, want %v in %s", tc.status, got, tc.shown, raw)
+		var obj map[string]any
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			t.Fatal(err)
+		}
+		gotVal, has := obj["output_path"]
+		if has != tc.shown || (tc.shown && gotVal != absPath) {
+			t.Errorf("%s: output_path = (%v, %v), want (%q, %v) in %s", tc.status, gotVal, has, absPath, tc.shown, raw)
 		}
 	}
 	relative, err := json.Marshal(JobItem{Status: ItemCompleted, OutputPath: "data/downloads/01.m4a"})

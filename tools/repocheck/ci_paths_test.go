@@ -143,14 +143,14 @@ func TestLightPathsReadByGoTestsAreCovered(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Fatalf("node is needed to apply changed-paths.mjs: %v", err)
 	}
-	script := `import(process.argv[1]).then(m => { for (const p of process.argv.slice(2)) console.log(p + "\t" + m.classify([p]).go) })`
-	args := append([]string{"--input-type=commonjs", "-e", script, "file://" + filepath.Join(root, ".github", "scripts", "changed-paths.mjs")}, paths...)
+	script := `import(require("node:url").pathToFileURL(process.argv[1]).href).then(m => { for (const p of process.argv.slice(2)) console.log(p + "\t" + m.classify([p]).go) })`
+	args := append([]string{"--input-type=commonjs", "-e", script, filepath.Join(root, ".github", "scripts", "changed-paths.mjs")}, paths...)
 	out, err := exec.Command("node", args...).Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
 	light := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n") {
 		if p, goJob, ok := strings.Cut(line, "\t"); ok && goJob == "false" {
 			light[p] = true
 		}
@@ -177,7 +177,8 @@ func lightJobPackages(t *testing.T, root string) func(string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, job, ok := strings.Cut(string(raw), "\n  light:\n")
+	ciText := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	_, job, ok := strings.Cut(ciText, "\n  light:\n")
 	if !ok {
 		t.Fatal("ci.yml has no light job")
 	}

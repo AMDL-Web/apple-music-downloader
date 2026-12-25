@@ -4,7 +4,7 @@
 // and release-notes policy, and parses optional `Release-*` trailers from the
 // commit or merged PR body.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -136,7 +136,7 @@ export function checkReleaseNotesPolicy({
   readNotes = defaultReadNotes,
 }) {
   const prerelease = version.includes('-');
-  const notesPath = path.join(notesDir, `${version}.md`);
+  const notesPath = path.posix.join(String(notesDir).replaceAll('\\', '/'), `${version}.md`);
   const content = readNotes(notesPath);
   const hasNonEmptyNotes = typeof content === 'string' && content.trim().length > 0;
 
@@ -319,7 +319,17 @@ function formatOutputs(res) {
   ].join('\n') + '\n';
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  const normalize = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  try {
+    return normalize(realpathSync(process.argv[1])) === normalize(realpathSync(fileURLToPath(metaUrl)));
+  } catch {
+    return normalize(path.resolve(process.argv[1])) === normalize(fileURLToPath(metaUrl));
+  }
+}
+
+if (isMainModule(import.meta.url)) {
   const repo = process.env.GITHUB_REPOSITORY;
   const sha = process.env.GITHUB_SHA;
   const eventPath = process.env.GITHUB_EVENT_PATH;

@@ -15,6 +15,60 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
 
+function readNormalizedUtf8(filePath) {
+  return fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+}
+
+function resolveBashEnv(env = process.env) {
+  if (process.platform !== 'win32') {
+    return { bashPath: 'bash', env };
+  }
+  const candidates = [];
+  try {
+    const execPath = execFileSync('git', ['--exec-path'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (execPath) {
+      // Git for Windows: <git-root>/mingw64/libexec/git-core -> <git-root>/usr/bin/bash.exe
+      const gitRoot = path.resolve(execPath, '..', '..', '..');
+      candidates.push(path.join(gitRoot, 'usr', 'bin', 'bash.exe'));
+      candidates.push(path.join(gitRoot, 'bin', 'bash.exe'));
+    }
+  } catch {
+    // Fall through to standard Git for Windows locations and PATH.
+  }
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  candidates.push(
+    path.join(programFiles, 'Git', 'usr', 'bin', 'bash.exe'),
+    path.join(programFiles, 'Git', 'bin', 'bash.exe'),
+    path.join(programFilesX86, 'Git', 'usr', 'bin', 'bash.exe'),
+    path.join(programFilesX86, 'Git', 'bin', 'bash.exe'),
+  );
+  for (const dir of (env.PATH || env.Path || '').split(path.delimiter)) {
+    if (!dir) continue;
+    // Skip Windows System32/SysWOW64 bash.exe (WSL launcher, incompatible with Windows temp paths).
+    if (/[/\\]windows[/\\](?:system32|syswow64)[/\\]?$/i.test(dir)) continue;
+    candidates.push(path.join(dir, 'bash.exe'));
+  }
+
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate)) continue;
+    const bashDir = path.dirname(candidate);
+    const usrBinDir =
+      path.basename(bashDir).toLowerCase() === 'bin' &&
+      fs.existsSync(path.join(path.dirname(bashDir), 'usr', 'bin', 'find.exe'))
+        ? path.join(path.dirname(bashDir), 'usr', 'bin')
+        : bashDir;
+    const nextEnv = { ...env };
+    const pathKey = Object.keys(nextEnv).find((k) => k.toLowerCase() === 'path') || 'PATH';
+    nextEnv[pathKey] = `${usrBinDir}${path.delimiter}${nextEnv[pathKey] || ''}`;
+    return { bashPath: candidate, env: nextEnv };
+  }
+  return { bashPath: 'bash', env };
+}
+
 test('isPrereleaseVersion distinguishes stable and prerelease/RC tags and rejects invalid strings', () => {
   assert.equal(isPrereleaseVersion('v2.5.4'), false);
   assert.equal(isPrereleaseVersion('v2.5.4-rc.1'), true);
@@ -227,8 +281,8 @@ test('CLI writes single-line GitHub outputs for RC and stable versions', () => {
 });
 
 test('desktop.yml and release.yml wire desktop-release-matrix outputs consistently', () => {
-  const desktopYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop.yml'), 'utf8');
-  const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
+  const desktopYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/desktop.yml'));
+  const releaseYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/release.yml'));
 
   assert.match(desktopYml, /\.github\/scripts\/desktop-release-matrix\.mjs/);
   assert.match(desktopYml, /FULL_DESKTOP_MATRIX:\s+\$\{\{\s*inputs\.full_desktop_matrix\s*\}\}/);
@@ -253,7 +307,7 @@ test('desktop.yml and release.yml wire desktop-release-matrix outputs consistent
 });
 
 function extractWorkflowStepScript(relPath, stepName) {
-  const yml = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+  const yml = readNormalizedUtf8(path.join(repoRoot, relPath));
   const start = yml.indexOf(`- name: ${stepName}`);
   assert.ok(start > 0, `${stepName} step not found in ${relPath}`);
   const runIdx = yml.indexOf('        run: |\n', start);
@@ -286,14 +340,13 @@ test('release.yml publishes Docker by default without expanding the RC desktop m
     ['v2.6.4', 'auto', true, false],
   ]) {
     const output = path.join(dir, `${version}-${docker}-${draft}`);
-    execFileSync('bash', ['-c', script], {
-      env: {
-        ...process.env, GITHUB_OUTPUT: output, SOURCE_SHA: 'a'.repeat(40),
-        INPUT_VERSION: version, INPUT_PUBLISH_DOCKER: docker,
-        INPUT_DRAFT: String(draft), INPUT_FULL_DESKTOP_MATRIX: 'auto',
-      },
+    const { bashPath, env } = resolveBashEnv({
+      ...process.env, GITHUB_OUTPUT: output, SOURCE_SHA: 'a'.repeat(40),
+      INPUT_VERSION: version, INPUT_PUBLISH_DOCKER: docker,
+      INPUT_DRAFT: String(draft), INPUT_FULL_DESKTOP_MATRIX: 'auto',
     });
-    const meta = fs.readFileSync(output, 'utf8').split('\n');
+    execFileSync(bashPath, ['-c', script], { env });
+    const meta = readNormalizedUtf8(output).split('\n');
     assert.ok(meta.includes(`publish_docker=${expected}`), path.basename(output));
     assert.ok(meta.includes(`full_desktop_matrix=${version !== rc}`), path.basename(output));
   }
@@ -302,12 +355,16 @@ test('release.yml publishes Docker by default without expanding the RC desktop m
 function populateStagedAssets(rootDir, version, plan, signedUpdates = true) {
   const ver = version.replace(/^v/, '');
   const debVer = ver.replace('-', '~');
-  const repoGithub = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const repoGithub = path.resolve(__dirname, '..');
   fs.mkdirSync(path.join(rootDir, '.github'), { recursive: true });
   for (const sub of ['scripts', 'release-notes']) {
     const dest = path.join(rootDir, '.github', sub);
     if (!fs.existsSync(dest)) {
-      fs.symlinkSync(path.join(repoGithub, sub), dest);
+      fs.symlinkSync(
+        path.join(repoGithub, sub),
+        dest,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
     }
   }
   const notesDir = path.join(rootDir, 'staged', 'release-notes');
@@ -388,40 +445,42 @@ function populateStagedAssets(rootDir, version, plan, signedUpdates = true) {
 
 function runStageScript(rootDir, version, plan, signedUpdates = true) {
   const script = extractReleaseScript('Stage and verify all release assets');
-  execFileSync('bash', ['-c', script], {
+  const { bashPath, env } = resolveBashEnv({
+    ...process.env,
+    VERSION: version,
+    SIGNED_UPDATES: String(signedUpdates),
+    DESKTOP_ARTIFACT_DIRS: plan.artifactDirs.join(' '),
+    DESKTOP_UPDATE_TARGETS: plan.updateTargets.join(' '),
+    EXPECTED_DMG: String(plan.expectedCounts.dmg),
+    EXPECTED_EXE: String(plan.expectedCounts.exe),
+    EXPECTED_LINUX_TGZ: String(plan.expectedCounts.linuxTarGz),
+    EXPECTED_LINUX_DEB: String(plan.expectedCounts.linuxDeb),
+    EXPECTED_MANIFESTS: String(plan.expectedCounts.manifests),
+  });
+  execFileSync(bashPath, ['-c', script], {
     cwd: rootDir,
-    env: {
-      ...process.env,
-      VERSION: version,
-      SIGNED_UPDATES: String(signedUpdates),
-      DESKTOP_ARTIFACT_DIRS: plan.artifactDirs.join(' '),
-      DESKTOP_UPDATE_TARGETS: plan.updateTargets.join(' '),
-      EXPECTED_DMG: String(plan.expectedCounts.dmg),
-      EXPECTED_EXE: String(plan.expectedCounts.exe),
-      EXPECTED_LINUX_TGZ: String(plan.expectedCounts.linuxTarGz),
-      EXPECTED_LINUX_DEB: String(plan.expectedCounts.linuxDeb),
-      EXPECTED_MANIFESTS: String(plan.expectedCounts.manifests),
-    },
+    env,
     stdio: 'pipe',
   });
 }
 
 function runDesktopUploadStageScript(rootDir, version, plan, signedUpdates = true) {
   const script = extractWorkflowStepScript('.github/workflows/desktop-upload.yml', 'Stage and verify desktop assets');
-  execFileSync('bash', ['-c', script], {
+  const { bashPath, env } = resolveBashEnv({
+    ...process.env,
+    VERSION: version,
+    SIGNED_UPDATES: String(signedUpdates),
+    DESKTOP_ARTIFACT_DIRS: plan.artifactDirs.join(' '),
+    DESKTOP_UPDATE_TARGETS: plan.updateTargets.join(' '),
+    EXPECTED_DMG: String(plan.expectedCounts.dmg),
+    EXPECTED_EXE: String(plan.expectedCounts.exe),
+    EXPECTED_LINUX_TGZ: String(plan.expectedCounts.linuxTarGz),
+    EXPECTED_LINUX_DEB: String(plan.expectedCounts.linuxDeb),
+    EXPECTED_MANIFESTS: String(plan.expectedCounts.manifests),
+  });
+  execFileSync(bashPath, ['-c', script], {
     cwd: rootDir,
-    env: {
-      ...process.env,
-      VERSION: version,
-      SIGNED_UPDATES: String(signedUpdates),
-      DESKTOP_ARTIFACT_DIRS: plan.artifactDirs.join(' '),
-      DESKTOP_UPDATE_TARGETS: plan.updateTargets.join(' '),
-      EXPECTED_DMG: String(plan.expectedCounts.dmg),
-      EXPECTED_EXE: String(plan.expectedCounts.exe),
-      EXPECTED_LINUX_TGZ: String(plan.expectedCounts.linuxTarGz),
-      EXPECTED_LINUX_DEB: String(plan.expectedCounts.linuxDeb),
-      EXPECTED_MANIFESTS: String(plan.expectedCounts.manifests),
-    },
+    env,
     stdio: 'pipe',
   });
 }
@@ -511,8 +570,8 @@ test('release.yml publish stage step accepts full 6-platform assets for stable a
 });
 
 test('Dockerfile.prebuilt runtime stage stays in sync with deploy/server/Dockerfile', () => {
-  const full = fs.readFileSync(path.join(repoRoot, 'deploy/server/Dockerfile'), 'utf8');
-  const prebuilt = fs.readFileSync(path.join(repoRoot, 'deploy/server/Dockerfile.prebuilt'), 'utf8');
+  const full = readNormalizedUtf8(path.join(repoRoot, 'deploy/server/Dockerfile'));
+  const prebuilt = readNormalizedUtf8(path.join(repoRoot, 'deploy/server/Dockerfile.prebuilt'));
   const runtimeFrom = full.match(/^FROM\s+alpine:\S+/m);
   assert.ok(runtimeFrom, 'deploy/server/Dockerfile must have alpine runtime stage');
   assert.match(prebuilt, new RegExp(`^${runtimeFrom[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
@@ -532,14 +591,14 @@ test('Dockerfile.prebuilt runtime stage stays in sync with deploy/server/Dockerf
 });
 
 test('desktop and release workflows enforce least-privilege permissions and explicit secret scoping', () => {
-  const desktopBuildAction = fs.readFileSync(path.join(repoRoot, '.github/actions/desktop-build/action.yml'), 'utf8');
-  const desktopYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop.yml'), 'utf8');
-  const macosRaceYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-macos-race.yml'), 'utf8');
-  const macosWorkerYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-macos-worker.yml'), 'utf8');
-  const desktopUploadYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/desktop-upload.yml'), 'utf8');
-  const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
-  const mainYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/main.yml'), 'utf8');
-  const dockerYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/docker-publish.yml'), 'utf8');
+  const desktopBuildAction = readNormalizedUtf8(path.join(repoRoot, '.github/actions/desktop-build/action.yml'));
+  const desktopYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/desktop.yml'));
+  const macosRaceYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/desktop-macos-race.yml'));
+  const macosWorkerYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/desktop-macos-worker.yml'));
+  const desktopUploadYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/desktop-upload.yml'));
+  const releaseYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/release.yml'));
+  const mainYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/main.yml'));
+  const dockerYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/docker-publish.yml'));
 
   // desktop-build action must not upload to GitHub Releases or expose an upload input,
   // and none of its callers may pass the removed upload input.

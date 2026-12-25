@@ -103,13 +103,20 @@ func normalizeMusicVideoOptions(d *DownloadConfig) {
 // purpose.
 var formatSpecPattern = regexp.MustCompile(`\{([A-Za-z]+):([^}]*)\}`)
 
+func isAbsolutePathFormat(format string) bool {
+	if filepath.IsAbs(format) || strings.HasPrefix(format, "/") || strings.HasPrefix(format, `\`) {
+		return true
+	}
+	return len(format) >= 2 && format[1] == ':' && ((format[0] >= 'A' && format[0] <= 'Z') || (format[0] >= 'a' && format[0] <= 'z'))
+}
+
 // validatePathFormat checks one *_path_format template beyond non-emptiness.
 // Each segment is sanitized independently at expansion time, so an absolute
 // template or a ".." segment can never escape download.downloads_dir — they
 // collapse to "_" folders instead of failing, which is why they are rejected
 // here instead.
 func validatePathFormat(key, format string) error {
-	if filepath.IsAbs(format) {
+	if isAbsolutePathFormat(format) {
 		return fmt.Errorf("%s must be a relative path inside download.downloads_dir, not an absolute path", key)
 	}
 	for _, segment := range strings.Split(format, "/") {

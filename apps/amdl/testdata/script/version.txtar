@@ -2,7 +2,7 @@
 # with none answering it still succeeds and says why the server part is
 # missing.
 exec amdl version
-stdout '^\{"client":\{"build_date":"[^"]*","commit":"[^"]*","version":"[^"]+"\},"server":\{"error":".*connection refused.*"\}\}$'
+stdout '^\{"client":\{"build_date":"[^"]*","commit":"[^"]*","version":"[^"]+"\},"server":\{"error":".*(?:connection refused|actively refused|connectex:).*"\}\}$'
 ! stderr .
 cp stdout version.json
 

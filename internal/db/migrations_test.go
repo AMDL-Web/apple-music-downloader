@@ -256,7 +256,7 @@ func TestOpenMigrates1xDatabasePreservingRows(t *testing.T) {
 	}
 	for _, f := range files {
 		want := wantFiles[f.SongID]
-		if f.Slot != domain.SlotMain || f.AudioState != domain.AudioDone || f.Path != want.path || f.LastRunID != want.run || f.Codec != want.codec {
+		if f.Slot != domain.SlotMain || f.AudioState != domain.AudioDone || f.Path != filepath.FromSlash(want.path) || f.LastRunID != want.run || f.Codec != want.codec {
 			t.Errorf("pl.u1 file %s = %+v, want %+v", f.SongID, f, want)
 		}
 	}

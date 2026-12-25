@@ -9,11 +9,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -121,6 +123,20 @@ func TestScript(t *testing.T) {
 // one a developer happens to run (make dev listens on the default
 // 127.0.0.1:18080).
 func setupScript(env *testscript.Env) error {
+	// Normalize CRLF in txtar-extracted fixture files (Windows core.autocrlf=true)
+	// so cmp against LF CLI stdout passes portably without affecting -update.
+	if err := filepath.WalkDir(env.WorkDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil || !bytes.Contains(raw, []byte("\r\n")) {
+			return err
+		}
+		return os.WriteFile(path, bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")), 0o666)
+	}); err != nil {
+		return err
+	}
 	home := filepath.Join(env.WorkDir, "home")
 	for k, v := range map[string]string{
 		"HOME":            home,

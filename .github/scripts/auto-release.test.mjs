@@ -12,6 +12,7 @@ import {
 
 const SHA = '1'.repeat(40);
 const withNotes = (entries) => (filePath) => entries[filePath] ?? null;
+const readNormalizedUtf8 = (url) => readFileSync(url, 'utf8').replace(/\r\n/g, '\n');
 
 test('parseReleaseSubject strictly matches stable, RC, and squash PR suffix only', () => {
   assert.deepEqual(parseReleaseSubject('release: v2.6.7'), { version: 'v2.6.7', prNumber: null });
@@ -95,6 +96,9 @@ summary:
 test('checkReleaseNotesPolicy requires structured frontmatter for stable and forbids non-empty notes for RC', () => {
   const stableNotes = withNotes({ '.github/release-notes/v2.6.7.md': sampleStructuredNotes('v2.6.7') });
   assert.doesNotThrow(() => checkReleaseNotesPolicy({ version: 'v2.6.7', readNotes: stableNotes }));
+  assert.doesNotThrow(() =>
+    checkReleaseNotesPolicy({ version: 'v2.6.7', notesDir: '.github\\release-notes', readNotes: stableNotes })
+  );
   assert.throws(
     () => checkReleaseNotesPolicy({ version: 'v2.6.7', readNotes: withNotes({ '.github/release-notes/v2.6.7.md': '## English\nHi\n' }) }),
     /YAML frontmatter/
@@ -287,9 +291,9 @@ test('auto-release trigger commits are excluded from generated changelogs', () =
 });
 
 test('main.yml, ci.yml, and release.yml keep the unified main pipeline contracts in sync', () => {
-  const mainYml = readFileSync(new URL('../workflows/main.yml', import.meta.url), 'utf8');
-  const ciYml = readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8');
-  const releaseYml = readFileSync(new URL('../workflows/release.yml', import.meta.url), 'utf8');
+  const mainYml = readNormalizedUtf8(new URL('../workflows/main.yml', import.meta.url));
+  const ciYml = readNormalizedUtf8(new URL('../workflows/ci.yml', import.meta.url));
+  const releaseYml = readNormalizedUtf8(new URL('../workflows/release.yml', import.meta.url));
 
   assert.match(mainYml, /uses:\s*\.\/\.github\/workflows\/ci\.yml/);
   assert.match(mainYml, /uses:\s*\.\/\.github\/workflows\/release\.yml/);

@@ -33,17 +33,17 @@ func TestHookPresetGridBalanceAndParity(t *testing.T) {
 	}
 
 	// Read console's presetGridCols(0..12) and PRESET_KINDS directly via Node.
-	script := `import(process.argv[1]).then(m => {
+	script := `import(require("node:url").pathToFileURL(process.argv[1]).href).then(m => {
 		const cols = Array.from({length: 13}, (_, i) => m.presetGridCols(i)).join(',');
 		const kinds = m.PRESET_KINDS.map(k => k.id).join(',');
 		console.log(cols + '\n' + kinds);
 	})`
-	jsURL := "file://" + filepath.Join(root, "apps", "console", "static", "js", "lib", "hook-presets.js")
-	out, err := exec.Command("node", "--input-type=commonjs", "-e", script, jsURL).Output()
+	jsPath := filepath.Join(root, "apps", "console", "static", "js", "lib", "hook-presets.js")
+	out, err := exec.Command("node", "--input-type=commonjs", "-e", script, jsPath).Output()
 	if err != nil {
 		t.Fatalf("node hook-presets.js: %v", err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("unexpected node output: %q", string(out))
 	}
@@ -135,7 +135,7 @@ func TestOutputRuleGridBalanceAndParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := `import(process.argv[1]).then(m => {
+	script := `import(require("node:url").pathToFileURL(process.argv[1]).href).then(m => {
         const catalog = JSON.parse(process.argv[2]);
         console.log(JSON.stringify({
             cols: Array.from({length:13},(_,n)=>m.ruleGridCols(n)),
@@ -145,13 +145,13 @@ func TestOutputRuleGridBalanceAndParity(t *testing.T) {
             }),
         }));
     })`
-	jsURL := "file://" + filepath.Join(root, "apps", "console", "static", "js", "lib", "rule-presets.js")
+	jsPath := filepath.Join(root, "apps", "console", "static", "js", "lib", "rule-presets.js")
 	presets := outputrule.Presets()
 	encoded, err := json.Marshal(map[string]any{"presets": presets, "processors": outputrule.All})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("node", "--input-type=commonjs", "-e", script, jsURL, string(encoded)).CombinedOutput()
+	out, err := exec.Command("node", "--input-type=commonjs", "-e", script, jsPath, string(encoded)).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node rule-presets.js: %v %s", err, out)
 	}

@@ -1,7 +1,8 @@
 // Checks that Ready PRs touching visible UI surfaces (Desktop, Console, Site)
 // embed real visual evidence in the PR body (or declare an explicit
 // `<!-- no-visual-change: <reason> -->` waiver for non-visual internal edits).
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const TEST_OR_FIXTURE_RE = /(?:^|\/)(?:testdata\/|.*_test\.go$|.*\.(?:test|spec)\.[cm]?[jt]sx?$)/i;
@@ -276,7 +277,17 @@ async function main() {
   process.exit(1);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+function isMainModule(metaUrl) {
+  if (!process.argv[1]) return false;
+  const normalize = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  try {
+    return normalize(realpathSync(process.argv[1])) === normalize(realpathSync(fileURLToPath(metaUrl)));
+  } catch {
+    return normalize(path.resolve(process.argv[1])) === normalize(fileURLToPath(metaUrl));
+  }
+}
+
+if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     console.error(`::error::pr-ui-evidence failed: ${err?.message || err}`);
     process.exit(1);

@@ -115,6 +115,9 @@ func runGate(t *testing.T, mode string) (string, error) {
 }
 
 func TestLegacyGuestGate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("upgradecheck shell harness targets Linux/macOS")
+	}
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash is not installed")
 	}
@@ -150,6 +153,12 @@ func TestLegacyGuestGate(t *testing.T) {
 }
 
 func TestLegacyGuestGateUsage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("upgradecheck shell harness targets Linux/macOS")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not installed")
+	}
 	for _, args := range [][]string{{}, {"/nonexistent", t.TempDir()}, {"/bin/sh"}} {
 		cmd := exec.Command("bash", append([]string{"legacy-guest.sh"}, args...)...)
 		err := cmd.Run()
@@ -308,6 +317,9 @@ func fakeListener(addr string) net.Listener {
 }
 
 func TestUpgradeCheckConfigBackupSemantics(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("upgradecheck shell harness targets Linux/macOS")
+	}
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash is not installed")
 	}
