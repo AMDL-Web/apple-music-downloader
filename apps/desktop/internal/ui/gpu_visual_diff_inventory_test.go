@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 )
@@ -180,4 +181,25 @@ func TestGPUDiffFilteredInventory(t *testing.T) {
 	if missing := unmatchedGPUDiffFilters(filter, s.records); !slices.Equal(missing, []string{"not-a-scene"}) {
 		t.Errorf("unmatched selectors: %v", missing)
 	}
+}
+
+func TestGPUDiffSessionLocaleCleanup(t *testing.T) {
+	ui.TakeTurn(t)
+	t.Run("gpu-diff-session-cleans-tester-override", func(t *testing.T) {
+		t.Setenv(gpuDiffLocaleEnv, "ja")
+		s := &gpuDiffSession{t: t, scale: 1, listing: true, filter: parseGPUDiffSceneFilter("home-idle-1280"), seenIDs: map[string]bool{}}
+		s.run("dark")
+		if got := locales.Current(); got != "ja" {
+			t.Fatalf("inside gpuDiffSession locales.Current() = %q, want ja", got)
+		}
+	})
+	t.Run("subsequent-test-after-gpu-diff-session", func(t *testing.T) {
+		t.Setenv("MYGO_LOCALE", "zh-Hans")
+		if got := locales.Current(); got != "zh-Hans" {
+			t.Fatalf("leaked locale override after gpuDiffSession cleanup: got %q, want zh-Hans", got)
+		}
+		if got := region.Name("jp"); got == "Japan" || got == "" {
+			t.Fatalf("zh-Hans region.Name(jp) = %q, want localized Chinese name", got)
+		}
+	})
 }

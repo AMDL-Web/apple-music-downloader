@@ -212,23 +212,4 @@ func TestLocaleCleanupOrderIndependence(t *testing.T) {
 			t.Fatalf("zh-Hans region.Name(jp) = %q, want localized Chinese name", got)
 		}
 	})
-	// Subtest 3 simulates a gpuDiffSession run that only sets AMDL_GPU_DIFF_LOCALE
-	// (without setTestLocale) and ends on "ja".
-	t.Run("gpu-diff-session-cleans-tester-override", func(t *testing.T) {
-		t.Setenv(gpuDiffLocaleEnv, "ja")
-		s := &gpuDiffSession{t: t, scale: 1, listing: true, filter: parseGPUDiffSceneFilter("home-idle-1280"), seenIDs: map[string]bool{}}
-		s.run("dark")
-		if got := locales.Current(); got != "ja" {
-			t.Fatalf("inside gpuDiffSession locales.Current() = %q, want ja", got)
-		}
-	})
-	t.Run("subsequent-test-after-gpu-diff-session", func(t *testing.T) {
-		t.Setenv("MYGO_LOCALE", "zh-Hans")
-		if got := locales.Current(); got != "zh-Hans" {
-			t.Fatalf("leaked locale override after gpuDiffSession cleanup: got %q, want zh-Hans", got)
-		}
-		if got := region.Name("jp"); got == "Japan" || got == "" {
-			t.Fatalf("zh-Hans region.Name(jp) = %q, want localized Chinese name", got)
-		}
-	})
 }
