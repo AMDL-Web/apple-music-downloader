@@ -80,9 +80,9 @@ func makeAcceptanceALACMP4(t *testing.T, corruptTail bool) []byte {
 	binary.BigEndian.PutUint32(cookie[24:28], rate)
 
 	entryHdr := make([]byte, 28)
-	binary.BigEndian.PutUint16(entryHdr[6:8], 1)     // data_reference_index
-	binary.BigEndian.PutUint16(entryHdr[16:18], ch)  // channelcount
-	binary.BigEndian.PutUint16(entryHdr[18:20], 16)  // samplesize
+	binary.BigEndian.PutUint16(entryHdr[6:8], 1)    // data_reference_index
+	binary.BigEndian.PutUint16(entryHdr[16:18], ch) // channelcount
+	binary.BigEndian.PutUint16(entryHdr[18:20], 16) // samplesize
 	binary.BigEndian.PutUint32(entryHdr[24:28], rate<<16)
 	entry := box("alac", append(entryHdr, box("alac", cookie)...))
 
