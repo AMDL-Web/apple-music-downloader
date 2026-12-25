@@ -259,8 +259,9 @@ func TestFetchCoverHedgesOntoAlternateEdgeWhenPrimarySlow(t *testing.T) {
 	}
 
 	at := cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{
-		DialContext:  baseDial,
-		LookupIPAddr: lookup,
+		BaseTransport: &http.Transport{},
+		DialContext:   baseDial,
+		LookupIPAddr:  lookup,
 	})
 	client := newTestCatalogClient(config.CatalogConfig{}, nil)
 	client.artworkEdge = at
@@ -303,7 +304,9 @@ func TestFetchCoverBodyStallTimesOut(t *testing.T) {
 	defer stalledSrv.Close()
 
 	client := newTestCatalogClient(config.CatalogConfig{}, nil)
-	client.artworkEdge = cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{})
+	client.artworkEdge = cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{
+		BaseTransport: &http.Transport{},
+	})
 	client.coverPolicy = coverFetchPolicy{
 		TotalBudget:    250 * time.Millisecond,
 		AttemptTimeout: 120 * time.Millisecond,
@@ -407,8 +410,9 @@ func TestFetchCoverFast503DeprioritizesAndRetriesAlternateEdge(t *testing.T) {
 	}
 
 	at := cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{
-		DialContext:  baseDial,
-		LookupIPAddr: lookup,
+		BaseTransport: &http.Transport{},
+		DialContext:   baseDial,
+		LookupIPAddr:  lookup,
 	})
 	client := newTestCatalogClient(config.CatalogConfig{}, nil)
 	client.artworkEdge = at
@@ -493,8 +497,9 @@ func TestFetchCoverStagedHedgingAndRedactedDiagnostics(t *testing.T) {
 	}
 	client := newTestCatalogClient(config.CatalogConfig{}, logSys.Logger)
 	client.artworkEdge = cdnhttp.NewCoverEdgeTransport(cdnhttp.EdgeTransportOptions{
-		DialContext:  baseDial,
-		LookupIPAddr: lookup,
+		BaseTransport: &http.Transport{},
+		DialContext:   baseDial,
+		LookupIPAddr:  lookup,
 	}, cdnhttp.CoverIPPoolOptions{})
 	client.coverPolicy = coverFetchPolicy{
 		TotalBudget:       2 * time.Second,
@@ -573,8 +578,9 @@ func TestFetchCoverSerialFallbackPastMultipleRefusedEdges(t *testing.T) {
 
 	client := newTestCatalogClient(config.CatalogConfig{}, nil)
 	client.artworkEdge = cdnhttp.NewCoverEdgeTransport(cdnhttp.EdgeTransportOptions{
-		DialContext:  baseDial,
-		LookupIPAddr: lookup,
+		BaseTransport: &http.Transport{},
+		DialContext:   baseDial,
+		LookupIPAddr:  lookup,
 	}, cdnhttp.CoverIPPoolOptions{})
 
 	data, err := client.FetchCover(t.Context(), []string{"http://cdn.refused.test/img/{w}x{h}bb.jpg"}, "jpg", "5000x5000")
@@ -674,6 +680,7 @@ func TestFetchCoverIsolatedFromCatalogRequestGate(t *testing.T) {
 	var firstDial atomic.Bool
 	hedgeClient := newTestCatalogClient(config.CatalogConfig{MaxParallelRequests: 2}, nil, withRequestGate(client.RequestGate()))
 	hedgeClient.artworkEdge = cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{
+		BaseTransport: &http.Transport{},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, _, _ := net.SplitHostPort(addr)
 			if host == fastIP {

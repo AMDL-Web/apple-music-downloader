@@ -287,9 +287,13 @@ func TestConfigUpdateCreatesLeafTempDir(t *testing.T) {
 
 func TestStorageProbeCachingRefreshAndSystemSurfacing(t *testing.T) {
 	t.Parallel()
+	mntHDD := filepath.FromSlash("/mnt/hdd")
+	mntHDDMusic := filepath.FromSlash("/mnt/hdd/music")
+	varTmpAMDL := filepath.FromSlash("/var/tmp/amdl")
+
 	cfg := config.Default()
-	cfg.Download.DownloadsDir = "/mnt/hdd/music"
-	cfg.Download.TempDir = "/var/tmp/amdl"
+	cfg.Download.DownloadsDir = mntHDDMusic
+	cfg.Download.TempDir = varTmpAMDL
 
 	freeDL := uint64(500 << 30)
 	totalDL := uint64(1000 << 30)
@@ -299,7 +303,7 @@ func TestStorageProbeCachingRefreshAndSystemSurfacing(t *testing.T) {
 	var probeCalls atomic.Int32
 	server := newServer(t, Deps{Config: config.NewStore(cfg)})
 	server.volumeIDOf = func(p string) string {
-		if p == "/mnt/hdd" {
+		if p == mntHDD {
 			return "mnt:hdd"
 		}
 		return "mnt:root"
@@ -325,7 +329,7 @@ func TestStorageProbeCachingRefreshAndSystemSurfacing(t *testing.T) {
 	}
 	server.probeStorageDir = func(_ context.Context, dir string, _ uint64) storageDirProbe {
 		probeCalls.Add(1)
-		if dir == "/mnt/hdd/music" {
+		if dir == mntHDDMusic {
 			return storageDirProbe{Path: dir, WriteMBps: 95.5, ReadMBps: 112.0, BytesTested: 16 << 20, DurationMS: 310}
 		}
 		return storageDirProbe{Path: dir, WriteMBps: 1480.0, ReadMBps: 2300.0, BytesTested: 16 << 20, DurationMS: 18}

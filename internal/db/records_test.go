@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -109,7 +110,7 @@ func TestAlbumRecordLifecycleKeepsRollupInStep(t *testing.T) {
 	// Claim, finish one track: partial.
 	k11, k12, k13 := mainSlot(domain.ResourceAlbum, "1", "11"), mainSlot(domain.ResourceAlbum, "1", "12"), mainSlot(domain.ResourceAlbum, "1", "13")
 	step("claim 11", store.ClaimPath(ctx, k11, "/music/Artist/Album 1/01 Song 11.m4a", "run-1", now))
-	if f, _ := store.GetFile(ctx, k11); f.AudioState != domain.AudioRunning || f.Path != "Artist/Album 1/01 Song 11.m4a" || f.LastRunID != "run-1" {
+	if f, _ := store.GetFile(ctx, k11); f.AudioState != domain.AudioRunning || f.Path != filepath.FromSlash("Artist/Album 1/01 Song 11.m4a") || f.LastRunID != "run-1" {
 		t.Fatalf("claimed slot = %+v, want running at the path relative to the downloads dir", f)
 	}
 	step("done 11", store.MarkFileDone(ctx, k11, FileOutcome{Codec: "alac", QualityLabel: "24-bit/96 kHz", BitDepth: 24, SampleRate: 96000,
@@ -304,9 +305,10 @@ func TestPlaylistRecordTracksRemovalAndPathClaims(t *testing.T) {
 		t.Fatalf("album copy on the playlist's path: err = %v", err)
 	}
 	// Outside the downloads dir a path is stored absolute.
-	must(t, store.ClaimPath(ctx, mainSlot(domain.ResourceAlbum, "9", "a"), "/elsewhere/a.m4a", "r", now))
-	if f, _ := store.GetFile(ctx, mainSlot(domain.ResourceAlbum, "9", "a")); f.Path != "/elsewhere/a.m4a" {
-		t.Fatalf("path outside the downloads dir = %q", f.Path)
+	outside := filepath.Join(t.TempDir(), "elsewhere", "a.m4a")
+	must(t, store.ClaimPath(ctx, mainSlot(domain.ResourceAlbum, "9", "a"), outside, "r", now))
+	if f, _ := store.GetFile(ctx, mainSlot(domain.ResourceAlbum, "9", "a")); f.Path != outside {
+		t.Fatalf("path outside the downloads dir = %q, want %q", f.Path, outside)
 	}
 	must(t, store.MarkFileDone(ctx, mainSlot(domain.ResourcePlaylist, "pl.1", "a"), FileOutcome{RunID: "r", Now: now}))
 	must(t, store.MarkFileDone(ctx, mainSlot(domain.ResourcePlaylist, "pl.1", "b"), FileOutcome{Path: "/music/Playlists/Mix/02 b.m4a", RunID: "r", Now: now}))
@@ -371,14 +373,18 @@ func TestPendingAddsDedupByKindAndID(t *testing.T) {
 
 func TestStoredPath(t *testing.T) {
 	t.Parallel()
+	root := t.TempDir()
+	music := filepath.Join(root, "music")
+	musicx := filepath.Join(root, "musicx")
+	relWant := filepath.Join("A", "b.m4a")
 	for _, c := range []struct{ dir, path, want string }{
-		{"/music", "/music/A/b.m4a", "A/b.m4a"},
-		{"/music/", "/music/A/../A/b.m4a", "A/b.m4a"},
-		{"/music", "/musicx/b.m4a", "/musicx/b.m4a"},
-		{"/music", "/music", "/music"},
-		{"data/downloads", "data/downloads/A/b.m4a", "A/b.m4a"},
-		{"", "/music/A/b.m4a", "/music/A/b.m4a"},
-		{"/music", "", ""},
+		{music, filepath.Join(music, "A", "b.m4a"), relWant},
+		{music + string(filepath.Separator), filepath.Join(music, "A", "..", "A", "b.m4a"), relWant},
+		{music, filepath.Join(musicx, "b.m4a"), filepath.Join(musicx, "b.m4a")},
+		{music, music, music},
+		{filepath.Join("data", "downloads"), filepath.Join("data", "downloads", "A", "b.m4a"), relWant},
+		{"", filepath.Join(music, "A", "b.m4a"), filepath.Join(music, "A", "b.m4a")},
+		{music, "", ""},
 	} {
 		if got := storedPath(c.dir, c.path); got != c.want {
 			t.Errorf("storedPath(%q, %q) = %q, want %q", c.dir, c.path, got, c.want)
@@ -388,8 +394,8 @@ func TestStoredPath(t *testing.T) {
 			t.Errorf("storedPath1x(%q, %q) = %q, want %q", c.dir, c.path, got, c.want)
 		}
 	}
-	if got := domain.ResolveStoredPath("/music", "A/b.m4a"); got != "/music/A/b.m4a" {
-		t.Errorf("ResolveStoredPath = %q", got)
+	if got, want := domain.ResolveStoredPath(music, relWant), filepath.Join(music, "A", "b.m4a"); got != want {
+		t.Errorf("ResolveStoredPath = %q, want %q", got, want)
 	}
 }
 
@@ -431,7 +437,7 @@ func TestRecordDisplayAndSubtaskWrites(t *testing.T) {
 	must(t, store.SetFileLyricsState(ctx, key, domain.LyricsFetched, now))
 	f, err := store.GetFile(ctx, key)
 	must(t, err)
-	if f.LyricsState != domain.LyricsFetched || f.AudioState != domain.AudioDone || f.Codec != "alac" || f.FileSize != 9 || f.Path != "a/01.m4a" {
+	if f.LyricsState != domain.LyricsFetched || f.AudioState != domain.AudioDone || f.Codec != "alac" || f.FileSize != 9 || f.Path != filepath.FromSlash("a/01.m4a") {
 		t.Fatalf("file after a lyrics refresh = %+v, want only lyrics_state changed", f)
 	}
 	assertRollupsConsistent(t, store)

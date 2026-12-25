@@ -130,8 +130,9 @@ func TestFrames(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%v (go test -run TestFrames -update writes it)", err)
 			}
-			if got != string(want) {
-				t.Errorf("the %d-column frame changed; with -update it is rewritten. got:\n%s\nwant:\n%s", w, got, want)
+			wantStr := strings.ReplaceAll(string(want), "\r\n", "\n")
+			if got != wantStr {
+				t.Errorf("the %d-column frame changed; with -update it is rewritten. got:\n%s\nwant:\n%s", w, got, wantStr)
 			}
 		})
 	}

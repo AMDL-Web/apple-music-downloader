@@ -161,8 +161,9 @@ func TestSchemaOfMigratedDatabasesEqualsFresh(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v (run go test -run TestSchema -update to create it)", err)
 	}
-	if fresh != string(want) {
-		t.Errorf("fresh schema differs from %s (run go test -run TestSchema -update if the change is intended):\n%s", golden, lineDiff(string(want), fresh))
+	wantStr := strings.ReplaceAll(string(want), "\r\n", "\n")
+	if fresh != wantStr {
+		t.Errorf("fresh schema differs from %s (run go test -run TestSchema -update if the change is intended):\n%s", golden, lineDiff(wantStr, fresh))
 	}
 
 	cases := []struct {

@@ -124,7 +124,7 @@ func TestSystemInfo(t *testing.T) {
 		t.Errorf("storage paths = %q, %q", downloads.Path, temp.Path)
 	}
 	switch runtime.GOOS {
-	case "linux", "darwin", "freebsd":
+	case "linux", "darwin", "freebsd", "openbsd", "netbsd", "dragonfly", "windows":
 		if downloads.Error != "" || downloads.FreeBytes == nil || downloads.TotalBytes == nil ||
 			*downloads.TotalBytes == 0 || *downloads.FreeBytes > *downloads.TotalBytes {
 			t.Errorf("downloads_dir = %+v, want free <= total, both set", downloads)

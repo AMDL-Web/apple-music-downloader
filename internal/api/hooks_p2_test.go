@@ -56,6 +56,8 @@ func TestJobHookPayloadAndWebhookReplayRoutes(t *testing.T) {
 	if err := deps.Store.CreateJob(ctx, finishedJob); err != nil {
 		t.Fatalf("CreateJob finished: %v", err)
 	}
+	albumDir := filepath.Join(t.TempDir(), "music", "Test Artist", "Test Album")
+	trackPath := filepath.Join(albumDir, "01 Track One.m4a")
 	if err := deps.Store.CreateItems(ctx, []domain.JobItem{{
 		ID:         "item_1",
 		JobID:      finishedJob.ID,
@@ -66,7 +68,7 @@ func TestJobHookPayloadAndWebhookReplayRoutes(t *testing.T) {
 		Album:      "Test Album",
 		Status:     domain.ItemCompleted,
 		Codec:      "alac",
-		OutputPath: "/music/Test Artist/Test Album/01 Track One.m4a",
+		OutputPath: trackPath,
 	}}); err != nil {
 		t.Fatalf("CreateItems: %v", err)
 	}
@@ -98,7 +100,7 @@ func TestJobHookPayloadAndWebhookReplayRoutes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
-	if payload.Event != "job_finished" || payload.Job.ID != "job_done_1" || len(payload.OutputDirs) != 1 || payload.OutputDirs[0] != "/music/Test Artist/Test Album" {
+	if payload.Event != "job_finished" || payload.Job.ID != "job_done_1" || len(payload.OutputDirs) != 1 || payload.OutputDirs[0] != albumDir || len(payload.Items) != 1 || payload.Items[0].OutputPath != trackPath {
 		t.Fatalf("unexpected payload: %+v", payload)
 	}
 

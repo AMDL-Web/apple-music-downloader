@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -63,7 +64,8 @@ func TestFLACMainSlotSatisfiesALACAndUpdateFileMigrated(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
 
-	store, err := OpenWith(t.TempDir()+"/amdl.db", Options{DownloadsDir: "/music"})
+	musicDir := filepath.Join(t.TempDir(), "music")
+	store, err := OpenWith(filepath.Join(t.TempDir(), "amdl.db"), Options{DownloadsDir: musicDir})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -83,12 +85,13 @@ func TestFLACMainSlotSatisfiesALACAndUpdateFileMigrated(t *testing.T) {
 		t.Fatalf("ApplyAlbumRead: %v", err)
 	}
 
+	alacPath := filepath.Join(musicDir, "library", "Frank Ocean", "Blonde", "01. Nikes.m4a")
 	key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: domain.SlotMain}
-	if err := store.ClaimPath(ctx, key, "/music/library/Frank Ocean/Blonde/01. Nikes.m4a", "run1", now); err != nil {
+	if err := store.ClaimPath(ctx, key, alacPath, "run1", now); err != nil {
 		t.Fatalf("ClaimPath: %v", err)
 	}
 	if err := store.MarkFileDone(ctx, key, FileOutcome{
-		Path:       "/music/library/Frank Ocean/Blonde/01. Nikes.m4a",
+		Path:       alacPath,
 		Codec:      "alac",
 		BitDepth:   24,
 		SampleRate: 96000,
@@ -100,7 +103,7 @@ func TestFLACMainSlotSatisfiesALACAndUpdateFileMigrated(t *testing.T) {
 	}
 
 	// Migrate slot to .flac and verify DB state + DoneFiles.
-	flacPath := "/music/library/Frank Ocean/Blonde/01. Nikes.flac"
+	flacPath := filepath.Join(musicDir, "library", "Frank Ocean", "Blonde", "01. Nikes.flac")
 	before, err := store.DoneFiles(ctx, domain.ResourceAlbum, "alb1")
 	must(t, err)
 	if ok, err := store.UpdateFileMigrated(ctx, before[0], flacPath, "flac", 36000000, now.Add(time.Minute)); err != nil || !ok {
@@ -131,14 +134,14 @@ func TestFLACMainSlotSatisfiesALACAndUpdateFileMigrated(t *testing.T) {
 	// Cross-extension Reset: ClaimPath targeting .m4a on an already-completed
 	// .flac slot must preserve the completed .flac path in SQLite until
 	// MarkFileDone commits, so a failed/cancelled Reset never loses the old path.
-	if err := store.ClaimPath(ctx, key, "/music/library/Frank Ocean/Blonde/01. Nikes.m4a", "run2", now.Add(3*time.Minute)); err != nil {
+	if err := store.ClaimPath(ctx, key, alacPath, "run2", now.Add(3*time.Minute)); err != nil {
 		t.Fatalf("ClaimPath cross-ext reset: %v", err)
 	}
 	var curPath string
 	if err := store.db.QueryRowContext(ctx, `SELECT path FROM files WHERE owner_id = 'alb1' AND song_id = 's1' AND slot = 'main'`).Scan(&curPath); err != nil {
 		t.Fatal(err)
 	}
-	if curPath != "library/Frank Ocean/Blonde/01. Nikes.flac" {
-		t.Fatalf("ClaimPath overwrote completed path early: got %q, want old .flac path preserved", curPath)
+	if want := filepath.FromSlash("library/Frank Ocean/Blonde/01. Nikes.flac"); curPath != want {
+		t.Fatalf("ClaimPath overwrote completed path early: got %q, want %q preserved", curPath, want)
 	}
 }
