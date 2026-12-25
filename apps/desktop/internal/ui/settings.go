@@ -52,11 +52,15 @@ type settingsForm struct {
 	full, laid bool
 	glideTo    float32
 	// draft holds the app's connection settings until Apply, since
-	// applying them connects again.
-	loaded  bool
-	draft   mode.Settings
-	theme   int
-	testing bool
+	// applying them connects again. syncedRemoteURL tracks the last live
+	// RemoteURL absorbed from a.Settings so external switches (Setup) replace
+	// the draft while cancelling Setup or unrelated edits keep unsaved text.
+	loaded          bool
+	draft           mode.Settings
+	syncedRemoteURL string
+	theme           int
+	testing         bool
+	testSeq         uint64
 	// testFrom is when the running test started.
 	testFrom time.Time
 	checks   []mode.Check
@@ -400,6 +404,7 @@ func (a *App) settings() {
 	f.edit.init()
 	if !f.loaded {
 		f.loaded, f.draft = true, a.Settings
+		f.syncedRemoteURL = a.Settings.RemoteURL
 		f.theme = 0
 		for i, n := range themeNames {
 			if n == a.Settings.Theme {
@@ -1546,7 +1551,7 @@ func (a *App) navMark(page string) (*ui.SVG, style.Color) {
 	case "account":
 		if st := accountState(sv.Wrapper, sv.WrapperErr); st.kind == pillBad {
 			return icCross, adaptiveInk.Bad
-		} else if st.problem != "" {
+		} else if st.problem != "" || activeAccountIssue(sv.Accounts) != accountIssueNone {
 			return icWarn, adaptiveInk.Warn
 		}
 	case "server":

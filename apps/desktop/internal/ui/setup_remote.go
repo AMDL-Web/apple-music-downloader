@@ -172,6 +172,9 @@ func (a *App) setupRemote() {
 			next := a.Settings
 			next.Mode, next.RemoteURL = mode.Remote, f.serverAddr
 			a.Act.ApplySettings(next)
+			if a.set.loaded {
+				a.set.syncConnectionSettings(next)
+			}
 			a.leaveSetup(ScreenHome)
 		})
 	})

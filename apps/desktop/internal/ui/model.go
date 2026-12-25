@@ -665,14 +665,44 @@ func (a *App) goScreenAllowed(s Screen, focusHome bool) {
 	a.enterScreenNow(s, focusHome)
 }
 
+// dismissScreenDialogs clears transient screen-scoped modal state when leaving
+// prev so unmounted dialogs never resurrect upon returning, without touching
+// unsaved form drafts.
+func (a *App) dismissScreenDialogs(prev, next Screen) {
+	if prev == next {
+		return
+	}
+	switch prev {
+	case ScreenLibrary:
+		if a.Store != nil && a.Store.Library.Bulk.Open {
+			a.Store.CloseAppleBulkDownload()
+		}
+		if a.lib.bulkOpen != nil && a.lib.bulkOpen.Peek() {
+			a.lib.bulkOpen.Set(false)
+		}
+	case ScreenSettings:
+		a.set.dismissSyncGuide()
+		a.set.edit.closeConfirm()
+		a.dismissAccountSectionDialogs()
+	}
+}
+
+func (a *App) dismissAccountSectionDialogs() {
+	a.set.login.logoutOpen = false
+	if a.set.login.logoutOpenSig != nil && a.set.login.logoutOpenSig.Peek() {
+		a.set.login.logoutOpenSig.Set(false)
+	}
+	if a.Store != nil && a.Store.DeviceSlots.Open {
+		a.Store.CloseDeviceSlots()
+	}
+}
+
 // All navigation paths, including Back and forced setup, retire dialogs
 // and pending recognition callbacks owned by the screen being left.
 func (a *App) setScreen(next Screen) {
 	previous := a.Screen
 	a.Screen = next
-	if next != ScreenSettings {
-		a.set.edit.closeConfirm()
-	}
+	a.dismissScreenDialogs(previous, next)
 	if next != ScreenRecognize && (previous == ScreenRecognize || a.micStop != nil) {
 		a.endRecognition(true)
 	}

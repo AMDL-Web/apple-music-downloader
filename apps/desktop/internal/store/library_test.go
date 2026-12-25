@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -1755,5 +1757,56 @@ func TestBulkDownloadReportsTheQueuedMediaKind(t *testing.T) {
 	settle(func() bool { return !s.Library.Bulk.Open && s.Notice.Text != "" })
 	if want := locales.StoreLibraryBulkQueued(locales.CountMusicVideos(2)); s.Notice.Text != want {
 		t.Fatalf("video batch: got %q, want %q", s.Notice.Text, want)
+	}
+}
+
+func TestAppleBulkDownloadInFlightSubmitBlocksDuplicateAndRecovers(t *testing.T) {
+	t.Parallel()
+	var submitCalls atomic.Int32
+	submitHit, submitGate := make(chan struct{}, 4), make(chan struct{})
+	var rel sync.Once
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/apple-library/download" {
+			_, _ = w.Write([]byte(`{"items":[],"total":0}`))
+			return
+		}
+		var req client.AppleLibraryDownloadRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Preview {
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryDownloadResponse{Kind: req.Kind, Preview: true, Total: 4, Eligible: 4})
+			return
+		}
+		n := submitCalls.Add(1)
+		submitHit <- struct{}{}
+		if n == 1 {
+			<-submitGate
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":"internal","message":"queue busy"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(client.AppleLibraryDownloadResponse{Kind: req.Kind, Total: 4, Eligible: 4, Queued: 4})
+	}))
+	t.Cleanup(func() { rel.Do(func() { close(submitGate) }) })
+
+	s.PreviewAppleBulkDownload("albums", "", "")
+	settle(func() bool { return s.Library.Bulk.Preview != nil })
+	s.ConfirmAppleBulkDownload()
+	testkit.Await(t, submitHit)
+
+	s.CloseAppleBulkDownload()
+	s.PreviewAppleBulkDownload("albums", "", "")
+	settle(func() bool { return s.Library.Bulk.Preview != nil })
+	s.ConfirmAppleBulkDownload()
+	select {
+	case <-submitHit:
+		t.Fatal("duplicate concurrent bulk submit fired")
+	case <-time.After(40 * time.Millisecond):
+	}
+	rel.Do(func() { close(submitGate) })
+	settle(func() bool { return s.Notice.Error && s.Notice.Text != "" })
+	s.ConfirmAppleBulkDownload()
+	settle(func() bool { return !s.Library.Bulk.Open && !s.Notice.Error })
+	if submitCalls.Load() != 2 {
+		t.Fatalf("submitCalls = %d, want 2", submitCalls.Load())
 	}
 }

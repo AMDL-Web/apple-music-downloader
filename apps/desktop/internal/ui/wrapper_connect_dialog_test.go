@@ -2,8 +2,11 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -462,5 +465,240 @@ func TestRemoteWrapperLimitsInputDisabledAndCopySingleLineAllLocales(t *testing.
 				}
 			}
 		})
+	}
+}
+
+func TestWrapperConnectDialogRetryScopingAndStaleCallbacks(t *testing.T) {
+	ui.TakeTurn(t)
+	setTestLocale(t, "en")
+
+	var (
+		mu             sync.Mutex
+		failPut        bool
+		putErrMsg      = "disk full"
+		putGate        chan struct{}
+		putGateHit     chan struct{}
+		savedAddr      string
+		savedToken     string
+		savedMaxRPS    any
+		redeemed       []string
+		pendingRedeems []func(WrapperRedeemResult)
+		holdRedeem     bool
+		putCalls       atomic.Int32
+		putDone        = make(chan struct{}, 16)
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/config" {
+			putCalls.Add(1)
+			var body map[string]map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			fail, errMsg, gate, hit := failPut, putErrMsg, putGate, putGateHit
+			addr := ""
+			if wp := body["wrapper"]; wp != nil {
+				addr, _ = wp["address"].(string)
+				savedAddr = addr
+				savedToken, _ = wp["token"].(string)
+				savedMaxRPS = wp["max_requests_per_second"]
+			}
+			mu.Unlock()
+			if gate != nil {
+				if hit != nil {
+					hit <- struct{}{}
+				}
+				<-gate
+			}
+			if fail {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "internal", "message": errMsg}})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{"config": map[string]any{"wrapper": map[string]any{"enabled": true, "address": addr, "token": "..."}}, "persisted": true})
+			}
+			putDone <- struct{}{}
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	cl, _ := client.New(srv.URL)
+	thread := testkit.NewThread(t)
+	st := store.New(thread.Post, nil)
+	st.Connect(cl)
+	defer st.Close()
+	act := &fakeActions{redeemTicketFn: func(server, ticket string, done func(WrapperRedeemResult)) {
+		mu.Lock()
+		redeemed = append(redeemed, server+"|"+ticket)
+		hold := holdRedeem
+		if hold {
+			pendingRedeems = append(pendingRedeems, done)
+		}
+		mu.Unlock()
+		if !hold {
+			done(WrapperRedeemResult{Address: server, Token: "tok_" + ticket, Tier: "unlimited"})
+		}
+	}}
+	a := &App{Store: st, Act: act, Settings: mode.Settings{Mode: mode.Standalone}, NoMotion: true, FlatBackdrop: true}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	waitSave := func() {
+		t.Helper()
+		testkit.Await(t, putDone)
+		thread.Until(func() bool { return a.wrapperConnect == nil || !a.wrapperConnect.busy })
+		tt.Frame()
+	}
+
+	// 1. Save failure redacts secrets, keeps dialog open, and retry reuses token + unlimited maxRPS=0.
+	mu.Lock()
+	failPut, putErrMsg = true, "save failed: ctk_once tok_ctk_once"
+	mu.Unlock()
+	a.OpenWrapperConnect(WrapperConnectRequest{Server: "https://hm.amdl.dev", Host: "hm.amdl.dev", Ticket: "ctk_once"})
+	tt.Frame()
+	a.confirmWrapperConnect()
+	waitSave()
+	if !a.wrapperConnect.open || a.wrapperConnect.ticketBurned || strings.Contains(a.wrapperConnect.errMsg, "ctk_once") || strings.Contains(a.wrapperConnect.errMsg, "tok_ctk_once") {
+		t.Fatalf("after failed save: open=%v burned=%v err=%q", a.wrapperConnect.open, a.wrapperConnect.ticketBurned, a.wrapperConnect.errMsg)
+	}
+	if s := fmt.Sprintf("%+v", *a.wrapperConnect); strings.Contains(s, "tok_ctk_once") {
+		t.Fatalf("redeemed token leaked in formatted state: %q", s)
+	}
+	mu.Lock()
+	failPut = false
+	mu.Unlock()
+	if err := tt.Click(locales.WrapperConnectAction()); err != nil {
+		t.Fatal(err)
+	}
+	waitSave()
+	mu.Lock()
+	gotRedeemed, gotAddr, gotTok, gotRPS := append([]string(nil), redeemed...), savedAddr, savedToken, savedMaxRPS
+	mu.Unlock()
+	if len(gotRedeemed) != 1 || putCalls.Load() != 2 || gotAddr != "https://hm.amdl.dev" || gotTok != "tok_ctk_once" || gotRPS != float64(0) || a.wrapperConnect.open || a.wrapperConnect.req.Ticket != "" {
+		t.Fatalf("retry result: redeemed=%v puts=%d addr=%q tok=%q rps=%v open=%v ticket=%q", gotRedeemed, putCalls.Load(), gotAddr, gotTok, gotRPS, a.wrapperConnect.open, a.wrapperConnect.req.Ticket)
+	}
+
+	// 2. Cancel, Esc signal, and Replace clear secrets and never reuse across dialogs/hosts/tickets.
+	for _, tc := range []struct {
+		name    string
+		dismiss func()
+		next    WrapperConnectRequest
+	}{
+		{"cancel", func() { _ = tt.Click(locales.ActionCancel()); tt.Frame() }, WrapperConnectRequest{Server: "https://a.example.com", Host: "a.example.com", Ticket: "t1"}},
+		{"signal", func() { a.sig.wrapperConnectOpen.Set(false); tt.Frame() }, WrapperConnectRequest{Server: "https://a.example.com", Host: "a.example.com", Ticket: "t1"}},
+		{"replace", func() {}, WrapperConnectRequest{Server: "https://b.example.com", Host: "b.example.com", Ticket: "t2"}},
+	} {
+		mu.Lock()
+		failPut, redeemed = true, nil
+		mu.Unlock()
+		a.OpenWrapperConnect(WrapperConnectRequest{Server: "https://a.example.com", Host: "a.example.com", Ticket: "t1"})
+		tt.Frame()
+		a.confirmWrapperConnect()
+		waitSave()
+		tc.dismiss()
+		mu.Lock()
+		failPut, redeemed = false, nil
+		mu.Unlock()
+		a.OpenWrapperConnect(tc.next)
+		tt.Frame()
+		a.confirmWrapperConnect()
+		waitSave()
+		mu.Lock()
+		got := append([]string(nil), redeemed...)
+		mu.Unlock()
+		if want := tc.next.Server + "|" + tc.next.Ticket; len(got) != 1 || got[0] != want {
+			t.Fatalf("%s: redeemed=%v, want [%s]", tc.name, got, want)
+		}
+	}
+
+	// 3. Stale async redeem and stale async PUT callbacks after Cancel are ignored.
+	putsBefore := putCalls.Load()
+	mu.Lock()
+	holdRedeem, pendingRedeems = true, nil
+	mu.Unlock()
+	a.OpenWrapperConnect(WrapperConnectRequest{Server: "https://old.example.com", Host: "old.example.com", Ticket: "t_old"})
+	tt.Frame()
+	a.confirmWrapperConnect()
+	a.CloseWrapperConnect()
+	tt.Frame()
+	mu.Lock()
+	late := pendingRedeems[0]
+	pendingRedeems, holdRedeem = nil, false
+	mu.Unlock()
+	late(WrapperRedeemResult{Address: "https://old.example.com", Token: "tok_late", Tier: "user"})
+	if putCalls.Load() != putsBefore || a.wrapperConnect.open {
+		t.Fatalf("stale redeem mutated state: puts=%d->%d open=%v", putsBefore, putCalls.Load(), a.wrapperConnect.open)
+	}
+
+	gate := make(chan struct{})
+	mu.Lock()
+	putGate, failPut, putErrMsg = gate, true, "late put failure"
+	mu.Unlock()
+	a.OpenWrapperConnect(WrapperConnectRequest{Server: "https://tok.example.com", Host: "tok.example.com", Token: "direct_secret"})
+	tt.Frame()
+	a.confirmWrapperConnect()
+	a.CloseWrapperConnect()
+	close(gate)
+	testkit.Await(t, putDone)
+	thread.Until(func() bool { return !st.Config.Saving["wrapper.address"] })
+	if a.wrapperConnect.open || a.wrapperConnect.errMsg != "" || a.wrapperConnect.req.Token != "" {
+		t.Fatalf("stale PUT mutated closed dialog: %+v", a.wrapperConnect)
+	}
+
+	// 4. RISK-03(1)/(3): superseded PUT clears busy without falsely succeeding,
+	// and a real save clears drafts, errors, and refusals for all wrapper keys even when maxRPS == nil.
+	supGate, supHit := make(chan struct{}), make(chan struct{}, 2)
+	var relSup sync.Once
+	defer relSup.Do(func() { close(supGate) })
+	mu.Lock()
+	putGate, putGateHit, failPut, putErrMsg = supGate, supHit, false, ""
+	mu.Unlock()
+	st.Notice = store.Notice{}
+	a.OpenWrapperConnect(WrapperConnectRequest{Server: "https://sup.example.com", Host: "sup.example.com", Token: "sup_tok"})
+	tt.Frame()
+	a.confirmWrapperConnect()
+	testkit.Await(t, supHit)
+	// Supersede while the first PUT is blocked: ClearRemoteWrapper completes immediately.
+	mu.Lock()
+	putGate, putGateHit = nil, nil
+	mu.Unlock()
+	st.ClearRemoteWrapper()
+	testkit.Await(t, putDone)
+	thread.Until(func() bool { return !st.Config.Saving["wrapper.address"] })
+	relSup.Do(func() { close(supGate) })
+	testkit.Await(t, putDone)
+	thread.Until(func() bool { return !a.wrapperConnect.busy })
+	if !a.wrapperConnect.open || a.wrapperConnect.errMsg != "" || st.Notice.Text != "" {
+		t.Fatalf("superseded save falsely succeeded or errored: st=%+v notice=%+v", a.wrapperConnect, st.Notice)
+	}
+
+	// Seed stale drafts, validation errors, and refusals across all 3 wrapper keys + rwSaving,
+	// then complete the connect with maxRPS == nil and verify everything clears.
+	a.set.edit.init()
+	a.su.rwSaving = true
+	for _, k := range []string{"wrapper.address", "wrapper.token", "wrapper.max_requests_per_second"} {
+		a.set.edit.text[k] = "stale"
+		a.set.edit.errs[k] = "stale err"
+		st.Config.Refused[k] = "stale"
+		st.Config.Failed[k] = "stale failed"
+	}
+	a.confirmWrapperConnect()
+	waitSave()
+	if a.wrapperConnect.open || a.su.rwSaving {
+		t.Fatalf("connect did not close cleanly: open=%v rwSaving=%v", a.wrapperConnect.open, a.su.rwSaving)
+	}
+	for _, k := range []string{"wrapper.address", "wrapper.token", "wrapper.max_requests_per_second"} {
+		if _, ok := a.set.edit.text[k]; ok {
+			t.Fatalf("stale draft remained for %s", k)
+		}
+		if _, ok := a.set.edit.errs[k]; ok {
+			t.Fatalf("stale error remained for %s", k)
+		}
+		if _, ok := st.Config.Refused[k]; ok {
+			t.Fatalf("stale refusal remained for %s", k)
+		}
+		if _, ok := st.Config.Failed[k]; ok {
+			t.Fatalf("stale failed reason remained for %s", k)
+		}
 	}
 }

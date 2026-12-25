@@ -54,6 +54,7 @@ type setupForm struct {
 	rwAddr      string
 	rwToken     string
 	rwSaving    bool
+	rwSeq       uint64
 	rwErr       string
 
 	// upgrade holds pre-2.4 local wrapper leftovers when the one-time v2.3 ->
@@ -163,7 +164,7 @@ func (a *App) OpenSetup(m mode.Kind) {
 		}
 	}
 	*f = setupForm{first: a.Settings.Mode == "", back: back, mode: m,
-		serverAddr: a.Settings.RemoteURL}
+		serverAddr: a.Settings.RemoteURL, rwSeq: f.rwSeq + 1}
 	if a.Setup != nil {
 		a.Setup.ForgetServer()
 	}
@@ -198,9 +199,24 @@ func (a *App) leaveSetup(s Screen) {
 	a.goScreenAllowed(s, a.autoFocusHome())
 }
 
+func (a *App) cancelPendingSetupLogin() {
+	if a.Store == nil || (!a.Store.Login.Busy && a.Store.Login.LoginID == "") {
+		return
+	}
+	a.Store.CancelLogin()
+	a.su.login.code = ""
+	a.su.login.sent = false
+	if a.su.login.codeSig != nil {
+		a.su.login.codeSig.Set("")
+	}
+}
+
 // finishFirstSetup leaves the first-run setup screen for Home and marks
 // browser standalone first-run setup complete when applicable.
 func (a *App) finishFirstSetup() {
+	a.cancelPendingSetupLogin()
+	a.su.rwSaving = false
+	a.su.rwSeq++
 	if a.MarkBrowserSetupDone != nil {
 		a.MarkBrowserSetupDone()
 	}
@@ -209,6 +225,9 @@ func (a *App) finishFirstSetup() {
 
 // closeSetup leaves the setup screen for where it was opened from, or home.
 func (a *App) closeSetup() {
+	a.cancelPendingSetupLogin()
+	a.su.rwSaving = false
+	a.su.rwSeq++
 	back := a.su.back
 	if a.su.first || a.Settings.Mode == "" {
 		back = ScreenHome
@@ -556,6 +575,8 @@ func (a *App) setupModeFootnote() {
 						label: locales.SetupBackToAppleIDLink(),
 						onClick: func() {
 							f.remoteWrapperMode = false
+							f.rwSaving = false
+							f.rwSeq++
 							f.rwErr = ""
 							a.Sync()
 						},
@@ -565,6 +586,7 @@ func (a *App) setupModeFootnote() {
 						key:   "setup-use-remote-wrapper",
 						label: locales.SetupUseRemoteWrapperLink(),
 						onClick: func() {
+							a.cancelPendingSetupLogin()
 							f.remoteWrapperMode = true
 							f.rwErr = ""
 							a.Sync()
@@ -578,6 +600,9 @@ func (a *App) setupModeFootnote() {
 					label: locales.SetupUseRemoteLink(),
 					onClick: func() {
 						if f.mode != mode.Remote {
+							a.cancelPendingSetupLogin()
+							f.rwSaving = false
+							f.rwSeq++
 							f.mode = mode.Remote
 							a.Sync()
 						}

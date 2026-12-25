@@ -123,6 +123,7 @@ func (a *App) stepUpgradePipelineBack() bool {
 	f := &a.su
 	if f.upgradeStep > 0 {
 		f.upgradeStep--
+		f.upgradeErr = ""
 		a.Sync()
 		return true
 	}
@@ -135,6 +136,7 @@ func (a *App) stepUpgradePipelineBack() bool {
 		}
 		f.upgradeStageIdx--
 		f.upgradeStep = prev.stepCount() - 1
+		f.upgradeErr = ""
 		a.Sync()
 		return true
 	}
@@ -145,6 +147,7 @@ func (a *App) stepUpgradePipelineBack() bool {
 // cleanly to AMDL when the final stage finishes or is skipped.
 func (a *App) advanceUpgradeStage() {
 	f := &a.su
+	f.upgradeErr = ""
 	if f.upgradeStageIdx+1 < len(f.upgradeStages) {
 		f.upgradeStageIdx++
 		f.upgradeStep = 0

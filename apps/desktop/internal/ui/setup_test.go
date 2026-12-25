@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -415,4 +416,94 @@ func TestSetupUpgradeScreenKeepConfigSkipsToHome(t *testing.T) {
 	if act.legacySkipCalls != 1 || a.su.upgrade != nil || a.Screen != ScreenHome {
 		t.Fatalf("keep did not dismiss to home: skips=%d upgrade=%v screen=%v", act.legacySkipCalls, a.su.upgrade, a.Screen)
 	}
+}
+
+func TestConnectionSettingsSyncAfterSetupAndCancel(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, act := newTestApp(mode.Settings{Mode: mode.Standalone})
+	a.Act = applyingActions{fakeActions: act, app: a}
+	a.Setup = setup.New(func(fn func()) { fn() }, setup.Deps{})
+	a.GoSettings("connection")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	applyRemote := func(addr string) {
+		t.Helper()
+		a.su.serverAddr = addr
+		a.su.serverAddrSig.Set(addr)
+		a.Setup.Server = setup.Server{
+			Address: addr, State: setup.Ready,
+			Reach: setup.Line{State: setup.Ready, Text: "OK"}, Account: setup.Line{State: setup.Ready, Text: "OK"},
+		}
+		a.SyncSetup()
+		tt.Frame()
+		if err := tt.Click(locales.SetupUseThisServer()); err != nil {
+			t.Fatal(err)
+		}
+		a.GoSettings("connection")
+		tt.Frame()
+	}
+	assertConn := func(step, wantURL string, wantApplyDis bool) ui.Point {
+		t.Helper()
+		in, _ := tt.AccessByRole(ui.RoleTextField, locales.SettingsServerAddress())
+		apply, _ := tt.AccessByRole(ui.RoleButton, locales.ActionApply())
+		if in.Value != wantURL || apply.Disabled != wantApplyDis {
+			t.Fatalf("%s: input=%q applyDisabled=%v, want %q %v", step, in.Value, apply.Disabled, wantURL, wantApplyDis)
+		}
+		return in.Bounds.Center()
+	}
+
+	// 1. Standalone -> Remote via Setup absorbs URL and disables Apply.
+	if err := tt.Click(locales.SettingsModeRemote()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	applyRemote("https://srv1.example.com")
+	assertConn("standalone->remote", "https://srv1.example.com", true)
+
+	// 2. Remote(srv1) -> Setup checks -> Remote(srv2) replaces URL and clears stale checks.
+	a.set.checks = []mode.Check{{OK: true, Text: "old"}}
+	a.set.testing, a.set.tested = true, "https://srv1.example.com"
+	if err := tt.Click(locales.SettingsSetupChecks()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	applyRemote("https://srv2.example.com")
+	inCenter := assertConn("remote switch", "https://srv2.example.com", true)
+	if len(a.set.checks) != 0 || a.set.testing {
+		t.Fatalf("stale test kept after switch: checks=%v testing=%v", a.set.checks, a.set.testing)
+	}
+
+	// 3. Editing URL invalidates in-flight test, and Escape from Setup preserves unsaved draft.
+	a.set.testing, a.set.tested = true, "https://srv2.example.com"
+	tt.ClickAt(inCenter)
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("https://draft.example.com")
+	tt.Frame()
+	if a.set.testing || a.set.tested != "" {
+		t.Fatalf("edit kept in-flight test: testing=%v tested=%q", a.set.testing, a.set.tested)
+	}
+	if err := tt.Click(locales.SidebarThisComputer()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	assertConn("escape preserves draft", "https://draft.example.com", false)
+
+	// 4. Genuine switch to Standalone and back to srv2 drops the abandoned draft.
+	if err := tt.Click(locales.SidebarThisComputer()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.ActionStart()); err != nil {
+		t.Fatal(err)
+	}
+	a.OpenSetup(mode.Remote)
+	tt.Frame()
+	applyRemote("https://srv2.example.com")
+	assertConn("abandoned draft dropped", "https://srv2.example.com", true)
 }

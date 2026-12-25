@@ -187,6 +187,7 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 		back:             back,
 		mode:             modeKind,
 		serverAddr:       a.Settings.RemoteURL,
+		rwSeq:            f.rwSeq + 1,
 		upgrade:          legacy,
 		upgradeStages:    stages,
 		upgradeStageIdx:  0,
@@ -564,12 +565,12 @@ func (a *App) setupLegacyPipelineStage() {
 				return
 			}
 			a.Act.SkipLegacyWrapper()
+			f.upgradeErr = ""
 			if f.upgradeStageIdx+1 < len(f.upgradeStages) {
 				a.advanceUpgradeStage()
 				return
 			}
 			f.upgrade = nil
-			f.upgradeErr = ""
 			f.upgradeStages = nil
 			a.leaveSetup(ScreenHome)
 		}
@@ -594,8 +595,7 @@ func (a *App) setupLegacyPipelineStage() {
 				if f.upgradeBusy {
 					return
 				}
-				f.upgradeStep = 0
-				a.Sync()
+				a.stepUpgradePipelineBack()
 			},
 			skipLbl, nk.busy, onSkip,
 			label, nk.busy, func() {
@@ -664,6 +664,23 @@ func (a *App) primaryUpgradeTool() *client.UpgradeTool {
 	return a.upgradeTool(client.UpgradeToolFaststartM4A)
 }
 
+// upgradeToolState normalizes tool state for display and CTA gating when
+// loading/polling upgrades fails or completes without the requested tool.
+func (a *App) upgradeToolState(toolID string) (st string, stalled bool) {
+	t := a.upgradeTool(toolID)
+	if a.Store != nil && !a.Store.Upgrades.Loading && !a.Store.Upgrades.Busy && a.Store.Upgrades.Err != "" &&
+		(t == nil || (t.State == client.UpgradeStateScanning && !a.Store.Upgrades.Polling())) {
+		return client.UpgradeStateFailed, true
+	}
+	if t != nil {
+		return t.State, false
+	}
+	if a.Store != nil && a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
+		return client.UpgradeStateIdle, false
+	}
+	return client.UpgradeStateScanning, false
+}
+
 type setupFootItem struct {
 	key     string
 	label   string
@@ -690,6 +707,7 @@ func (a *App) LeaveUpgradeGuide() {
 
 func (a *App) leaveUpgradeGuide() {
 	a.su.upgrade = nil
+	a.su.upgradeErr = ""
 	a.su.upgradeStages = nil
 	a.su.upgradeStageIdx = 0
 	a.su.upgradeWelcomeFlow = false
@@ -723,10 +741,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 	ui.DynamicOn(func() bodyKey {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
-		st := client.UpgradeStateIdle
-		if t := a.upgradeTool(toolID); t != nil {
-			st = t.State
-		}
+		st, stalled := a.upgradeToolState(toolID)
 		phase := "wizard"
 		if st == client.UpgradeStateRunning {
 			phase = client.UpgradeStateRunning
@@ -740,7 +755,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			phase:        phase,
 			paddingOnly:  a.upgradeTool(toolID).PaddingOnly(),
 			legacyServer: !isFLAC && !a.supportsTagPadding(),
-			scanning:     f.upgradeStep == 0 && st == client.UpgradeStateScanning,
+			scanning:     f.upgradeStep == 0 && st == client.UpgradeStateScanning && !stalled,
 		}
 	}, func(bk bodyKey) {
 		kicker := a.upgradeStageKicker()
@@ -855,6 +870,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		stageIdx     int
 		hasMore      bool
 		state        string
+		loadFailed   bool
 		actionable   int
 		dbPathSync   int
 		hasProbe     bool
@@ -867,7 +883,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
 		t := a.upgradeTool(toolID)
-		st := client.UpgradeStateScanning
+		st, loadFailed := a.upgradeToolState(toolID)
 		act := 0
 		dbSync := 0
 		hasProbe := false
@@ -876,18 +892,15 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		if wantScope != client.UpgradeScopeDir {
 			wantScope = client.UpgradeScopeDB
 		}
-		if t != nil {
-			st = t.State
-			if t.Probe != nil {
-				hasProbe = true
-				act = t.Probe.Actionable
-				dbSync = t.Probe.DBPathSync
-				probeScope := t.Probe.Scope
-				if probeScope == "" {
-					probeScope = client.UpgradeScopeDB
-				}
-				scopeMatches = probeScope == wantScope
+		if t != nil && t.Probe != nil {
+			hasProbe = true
+			act = t.Probe.Actionable
+			dbSync = t.Probe.DBPathSync
+			probeScope := t.Probe.Scope
+			if probeScope == "" {
+				probeScope = client.UpgradeScopeDB
 			}
+			scopeMatches = probeScope == wantScope
 		}
 		canBack := f.upgradeStep > 0 || (f.upgradeStageIdx > 0 && (f.upgradeStages[f.upgradeStageIdx-1] != upgradeStageLegacy || f.upgrade != nil))
 		return ctaKey{
@@ -896,16 +909,31 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			stageIdx:     f.upgradeStageIdx,
 			hasMore:      f.upgradeStageIdx+1 < len(f.upgradeStages),
 			state:        st,
+			loadFailed:   loadFailed,
 			actionable:   act,
 			dbPathSync:   dbSync,
 			hasProbe:     hasProbe,
 			scopeMatches: scopeMatches,
 			paddingOnly:  t.PaddingOnly(),
-			busy:         a.Store.Upgrades.Busy,
+			busy:         a.Store.Upgrades.Busy || a.Store.Upgrades.Loading,
 			canBack:      canBack,
 		}
 	}, func(ck ctaKey) {
 		t := a.upgradeTool(toolID)
+		retryLoad := func() {
+			a.Store.LoadUpgrades(func() {
+				if tool := a.upgradeTool(toolID); tool != nil && tool.State == client.UpgradeStateIdle && tool.Probe == nil && !a.Store.Upgrades.HasActive() {
+					a.Store.ScanUpgrade(tool.ID, a.currentUpgradeOptionsFor(toolID))
+				}
+			})
+		}
+		scanOrReload := func() {
+			if t != nil {
+				a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
+				return
+			}
+			retryLoad()
+		}
 
 		if ck.state == client.UpgradeStateRunning {
 			bgLbl := locales.UpgradeMoveBackgroundAction()
@@ -1026,16 +1054,15 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			disabled := ck.busy
 			var onClick func()
 			switch {
+			case ck.loadFailed:
+				label = locales.ActionRetry()
+				onClick = retryLoad
 			case ck.state == client.UpgradeStateScanning:
 				label = locales.UpgradeScanningBtn()
 				disabled = true
 			case !ck.hasProbe || !ck.scopeMatches:
 				label = locales.UpgradeRescanAction()
-				onClick = func() {
-					if t != nil {
-						a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
-					}
-				}
+				onClick = scanOrReload
 			default:
 				label = locales.UpgradeStepNext()
 				onClick = func() {
@@ -1048,7 +1075,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				true, false, func() { a.stepUpgradePipelineBack() },
 				skipLbl, false, onSkip,
 				label, disabled, onClick,
-				locales.UpgradeScanningBtn(), locales.UpgradeRescanAction(), locales.UpgradeStepNext(),
+				locales.UpgradeScanningBtn(), locales.UpgradeRescanAction(), locales.UpgradeStepNext(), locales.ActionRetry(),
 			)
 			return
 		}
@@ -1059,16 +1086,15 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		disabled := ck.busy
 		var onClick func()
 		switch {
+		case ck.loadFailed:
+			label = locales.ActionRetry()
+			onClick = retryLoad
 		case ck.state == client.UpgradeStateScanning:
 			label = locales.UpgradeScanningBtn()
 			disabled = true
 		case !ck.scopeMatches && (ck.state == client.UpgradeStateIdle || ck.state == client.UpgradeStateFailed || ck.state == client.UpgradeStateCancelled):
 			label = locales.UpgradeRescanAction()
-			onClick = func() {
-				if t != nil {
-					a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
-				}
-			}
+			onClick = scanOrReload
 		case ck.state == client.UpgradeStateFailed || ck.state == client.UpgradeStateCancelled:
 			if isFLAC {
 				if ck.actionable > 0 {
@@ -1123,16 +1149,12 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				}
 			} else {
 				label = locales.UpgradeRescanAction()
-				onClick = func() {
-					if t != nil {
-						a.Store.ScanUpgrade(t.ID, a.currentUpgradeOptionsFor(toolID))
-					}
-				}
+				onClick = scanOrReload
 			}
 		}
 
 		startRoom := locales.UpgradeStartAction(max(ck.actionable, 999))
-		rooms := []string{locales.UpgradeScanningBtn(), locales.UpgradeRescanAction(), locales.UpgradeEnterAMDLAction()}
+		rooms := []string{locales.UpgradeScanningBtn(), locales.UpgradeRescanAction(), locales.UpgradeEnterAMDLAction(), locales.ActionRetry()}
 		if isFLAC {
 			startRoom = locales.UpgradeFLACStartAction(max(ck.actionable, 999))
 			rooms = append(rooms, locales.UpgradeFLACSyncOnlyAction(max(ck.dbPathSync, 999)))
@@ -1183,13 +1205,14 @@ func (a *App) setupToolStatusStrip(toolID string) {
 		ui.Row().Style(style.Width(style.Fill), style.Height(30), style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.DynamicOn(func() string {
 				_ = a.sig.revServer.Get()
-				if t := a.upgradeTool(toolID); t != nil {
-					if t.State == client.UpgradeStateIdle && t.Probe != nil && t.Probe.Actionable == 0 && t.Probe.DBPathSync == 0 {
-						return client.UpgradeStateDone
-					}
-					return t.State
+				st, stalled := a.upgradeToolState(toolID)
+				if stalled {
+					return client.UpgradeStateFailed
 				}
-				return client.UpgradeStateScanning
+				if t := a.upgradeTool(toolID); t != nil && t.State == client.UpgradeStateIdle && t.Probe != nil && t.Probe.Actionable == 0 && t.Probe.DBPathSync == 0 {
+					return client.UpgradeStateDone
+				}
+				return st
 			}, func(st string) {
 				var bg, fg style.Color
 				var ic *ui.SVG
@@ -1218,7 +1241,7 @@ func (a *App) setupToolStatusStrip(toolID string) {
 
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
-				if t := a.upgradeTool(toolID); t != nil && t.State == client.UpgradeStateScanning {
+				if st, _ := a.upgradeToolState(toolID); st == client.UpgradeStateScanning && a.upgradeTool(toolID) != nil {
 					return locales.UpgradeScanningMeta(0, 0)
 				}
 				return a.toolSubText(toolID)
@@ -1244,7 +1267,7 @@ func (a *App) setupToolStatusStrip(toolID string) {
 			ui.DynamicOn(func() string {
 				_ = a.sig.revServer.Get()
 				t := a.upgradeTool(toolID)
-				if t != nil && t.State == client.UpgradeStateScanning {
+				if st, _ := a.upgradeToolState(toolID); t != nil && st == client.UpgradeStateScanning {
 					return "scanning"
 				}
 				if isFLAC && t != nil && t.Probe != nil && t.Probe.OversizedCovers > 0 && t.State != client.UpgradeStateDone {
@@ -1498,9 +1521,13 @@ func (a *App) setupToolOptionsPanel(toolID string) {
 
 func (a *App) toolStatText(toolID string) string {
 	isFLAC := toolID == client.UpgradeToolALACToFLAC
+	st, stalled := a.upgradeToolState(toolID)
+	if stalled {
+		return locales.ActionTestFailed()
+	}
 	t := a.upgradeTool(toolID)
 	if t == nil {
-		if isFLAC {
+		if isFLAC || st != client.UpgradeStateScanning {
 			return ""
 		}
 		return locales.UpgradeScanningStat()
@@ -1549,6 +1576,9 @@ func (a *App) toolStatText(toolID string) string {
 
 func (a *App) toolStatColor(toolID string) style.Color {
 	isFLAC := toolID == client.UpgradeToolALACToFLAC
+	if _, stalled := a.upgradeToolState(toolID); stalled {
+		return adaptiveInk.Bad
+	}
 	t := a.upgradeTool(toolID)
 	if t == nil {
 		return adaptiveInk.Faint
@@ -1570,7 +1600,17 @@ func (a *App) toolStatColor(toolID string) style.Color {
 
 func (a *App) toolSubText(toolID string) string {
 	isFLAC := toolID == client.UpgradeToolALACToFLAC
+	st, stalled := a.upgradeToolState(toolID)
 	t := a.upgradeTool(toolID)
+	if stalled || (t == nil && st != client.UpgradeStateScanning) {
+		if isFLAC {
+			return locales.UpgradeFLACNotScannedSub()
+		}
+		if !a.supportsTagPadding() {
+			return locales.UpgradeLegacyFaststartSub()
+		}
+		return locales.UpgradeGuideSubtitle()
+	}
 	if t == nil {
 		if isFLAC {
 			return locales.UpgradeFLACNotScannedSub()

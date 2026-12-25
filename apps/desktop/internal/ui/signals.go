@@ -101,34 +101,36 @@ type appSignals struct {
 	batch *ui.Store[struct{}]
 
 	// Domain revision signals driven by Store.TakeDirty() in SyncStore().
-	revJobs        *ui.Signal[uint64]
-	revJobStatus   *ui.Signal[uint64]
-	revQueue       *ui.Signal[uint64]
-	revRecords     *ui.Signal[uint64]
-	revSummary     *ui.Signal[uint64]
-	revConn        *ui.Signal[uint64]
-	revSearch      *ui.Signal[uint64]
-	revArtist      *ui.Signal[uint64]
-	revAlbum       *ui.Signal[uint64]
-	revOmni        *ui.Signal[uint64]
-	revLibrary     *ui.Signal[uint64]
-	revServer      *ui.Signal[uint64]
-	noLocalAccount *ui.Signal[bool]
-	classicCapable *ui.Signal[bool]
-	mvCapable      *ui.Signal[bool]
-	drmPoolCapable *ui.Signal[bool]
-	setupBlocks    *ui.Signal[bool]
-	revConfig      *ui.Signal[uint64]
-	revLogin       *ui.Signal[uint64]
-	revHooks       *ui.Signal[uint64]
-	revRules       *ui.Signal[uint64]
-	revNotice      *ui.Signal[uint64]
-	revActivity    *ui.Signal[uint64]
-	revThemes      *ui.Signal[uint64]
-	revDRM         *ui.Signal[uint64]
-	revCloud       *ui.Signal[uint64]
-	revRecognize   *ui.Signal[uint64]
-	cloudOpen      *ui.Signal[bool]
+	revJobs            *ui.Signal[uint64]
+	revJobStatus       *ui.Signal[uint64]
+	revQueue           *ui.Signal[uint64]
+	revRecords         *ui.Signal[uint64]
+	revSummary         *ui.Signal[uint64]
+	revConn            *ui.Signal[uint64]
+	revSearch          *ui.Signal[uint64]
+	revArtist          *ui.Signal[uint64]
+	revAlbum           *ui.Signal[uint64]
+	revOmni            *ui.Signal[uint64]
+	revLibrary         *ui.Signal[uint64]
+	revServer          *ui.Signal[uint64]
+	noLocalAccount     *ui.Signal[bool]
+	librarySyncBusy    *ui.Signal[bool]
+	syncMasterUnloaded *ui.Signal[bool]
+	classicCapable     *ui.Signal[bool]
+	mvCapable          *ui.Signal[bool]
+	drmPoolCapable     *ui.Signal[bool]
+	setupBlocks        *ui.Signal[bool]
+	revConfig          *ui.Signal[uint64]
+	revLogin           *ui.Signal[uint64]
+	revHooks           *ui.Signal[uint64]
+	revRules           *ui.Signal[uint64]
+	revNotice          *ui.Signal[uint64]
+	revActivity        *ui.Signal[uint64]
+	revThemes          *ui.Signal[uint64]
+	revDRM             *ui.Signal[uint64]
+	revCloud           *ui.Signal[uint64]
+	revRecognize       *ui.Signal[uint64]
+	cloudOpen          *ui.Signal[bool]
 
 	// Non-store domain revisions: Setup, Updater, and scoped per-feature UI
 	// form/drag revisions (each read only by its own feature subtree).
@@ -257,6 +259,8 @@ func (a *App) ensureSignals() {
 	a.sig.revLibrary = ui.NewSignal(uint64(1))
 	a.sig.revServer = ui.NewSignal(uint64(1))
 	a.sig.noLocalAccount = ui.NewSignal(a.computeLocalAccountMissing())
+	a.sig.librarySyncBusy = ui.NewSignal(a.computeLibrarySyncBusy())
+	a.sig.syncMasterUnloaded = ui.NewSignal(a.computeSyncMasterUnloaded())
 	a.sig.classicCapable = ui.NewSignal(a.computeClassicSupported())
 	a.sig.mvCapable = ui.NewSignal(a.computeMVSupported())
 	a.sig.drmPoolCapable = ui.NewSignal(a.computeDRMPoolSupported())
@@ -562,6 +566,10 @@ func (a *App) SyncSetup() {
 // SyncUpdater wakes views observing updater.Updater state.
 func (a *App) SyncUpdater() {
 	a.ensureSignals()
+	if a.updateNotesOpen && (a.Updater == nil || a.Updater.Available == nil) {
+		a.updateNotesOpen = false
+		a.sig.updateNotesOpen.Set(false)
+	}
 	bumpSignal(a.sig.revUpdater)
 }
 
@@ -607,6 +615,8 @@ func (a *App) syncAppFields() {
 	a.sig.edgeFades.Set(a.EdgeFades)
 	a.sig.sidebar.Set(a.SidebarShown())
 	a.sig.setupBlocks.Set(a.SetupBlocksNavigation())
+	a.sig.librarySyncBusy.Set(a.computeLibrarySyncBusy())
+	a.sig.syncMasterUnloaded.Set(a.computeSyncMasterUnloaded())
 	a.sig.linkOver.Set(a.linkOver)
 	a.sig.fileOver.Set(a.fileOver)
 	a.sig.deleteOpen.Set(a.deleteOpen)
@@ -617,6 +627,9 @@ func (a *App) syncAppFields() {
 	a.sig.hookOpen.Set(a.hookAsk != nil && a.hookAsk.open)
 	a.sig.ruleOpen.Set(a.ruleAsk != nil && a.ruleAsk.open)
 	a.sig.tuneOpen.Set(a.tune.open)
+	if a.updateNotesOpen && (a.Updater == nil || a.Updater.Available == nil) {
+		a.updateNotesOpen = false
+	}
 	a.sig.updateNotesOpen.Set(a.updateNotesOpen)
 	a.sig.wrapperConnectOpen.Set(a.wrapperConnect != nil && a.wrapperConnect.open)
 	a.sig.appRuntime.Set(a.snapshotAppRuntime())
@@ -694,6 +707,8 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		if mask&store.DirtyServer != 0 {
 			bumpSignal(a.sig.revServer)
 			a.sig.noLocalAccount.Set(a.computeLocalAccountMissing())
+			a.sig.librarySyncBusy.Set(a.computeLibrarySyncBusy())
+			a.sig.syncMasterUnloaded.Set(a.computeSyncMasterUnloaded())
 			a.sig.classicCapable.Set(a.computeClassicSupported())
 			a.sig.mvCapable.Set(a.computeMVSupported())
 			a.sig.drmPoolCapable.Set(a.computeDRMPoolSupported())

@@ -199,7 +199,9 @@ type Store struct {
 	CloudActivity CloudActivity
 	Recognize     RecognizeState
 	// accountOps counts the account changes waiting for their answer.
-	accountOps int
+	accountOps          int
+	librarySyncEnabling bool
+	librarySyncSeq      uint64
 	// A poll started before a completed account change cannot publish its
 	// snapshot, even if the mutation has already left accountOps.
 	accountsVersion uint64
@@ -308,6 +310,8 @@ func (s *Store) reset() {
 	s.Omni.reset()
 	s.Search.reset()
 	s.Server, s.Config, s.Login, s.accountOps = Server{}, Config{}, Login{}, 0
+	s.librarySyncEnabling = false
+	s.librarySyncSeq++
 	s.HookTests, s.hookWrites = nil, nil
 	s.ruleWrites, s.rulesStaleWrites = nil, false
 	s.AccountSubs = map[string]AccountSubState{}

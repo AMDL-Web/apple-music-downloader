@@ -296,6 +296,26 @@ func (a *App) localAccountMissing() bool {
 	return a.sig.noLocalAccount.Get()
 }
 
+func (a *App) computeLibrarySyncBusy() bool {
+	return a.Store != nil && a.Store.LibrarySyncEnabling()
+}
+
+func (a *App) computeSyncMasterUnloaded() bool {
+	return a.Store == nil || (a.Store.Server.Accounts == nil && a.Store.Server.Wrapper == nil)
+}
+
+func (a *App) librarySyncBusy() bool {
+	a.ensureSignals()
+	_ = a.sig.librarySyncBusy.Get()
+	return a.computeLibrarySyncBusy()
+}
+
+func (a *App) syncMasterUnloaded() bool {
+	a.ensureSignals()
+	_ = a.sig.syncMasterUnloaded.Get()
+	return a.computeSyncMasterUnloaded()
+}
+
 func (a *App) classicSupported() bool {
 	a.ensureSignals()
 	return a.sig.classicCapable.Get()
@@ -326,6 +346,14 @@ func (a *App) fieldOff(f *configField) bool {
 	}
 	if f.section == "library_sync" || f.key == "download.radio_duration_seconds" {
 		if a.localAccountMissing() {
+			return true
+		}
+	}
+	if f.key == "library_sync.enabled" {
+		if a.librarySyncBusy() {
+			return true
+		}
+		if on, _ := a.configVal(f.key).(bool); !on && a.syncMasterUnloaded() {
 			return true
 		}
 	}
@@ -807,6 +835,9 @@ func (a *App) fieldControl(f *configField, off func() bool) {
 			next := sig.Peek()
 			if f.key == "library_sync.enabled" && next {
 				sig.Set(false)
+				if a.computeLibrarySyncBusy() || a.computeSyncMasterUnloaded() {
+					return
+				}
 				a.openSyncGuide(syncGuideFromMaster, "")
 				return
 			}

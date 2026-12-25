@@ -26,6 +26,9 @@ type UpgradesState struct {
 // Stale reports whether an SSE invalidation or reconnect marked Upgrades dirty.
 func (u *UpgradesState) Stale() bool { return u.dirty }
 
+// Polling reports whether an active upgrade poll timer is scheduled.
+func (u *UpgradesState) Polling() bool { return u.polling }
+
 // NeedsLoad reports whether Upgrades should be fetched by an observing view:
 // either it has never been loaded/attempted yet, or a newer SSE invalidation
 // or reconnect marked it dirty. A failed load does not loop until invalidated
@@ -256,14 +259,17 @@ func (s *Store) scheduleUpgradePoll(ctx context.Context) {
 				}
 				return
 			}
-			if err == nil {
-				s.Upgrades.Tools = list.Tools
-				s.Upgrades.Loaded = true
-				s.Upgrades.Err = ""
+			if err != nil {
+				s.Upgrades.Err = err.Error()
 				s.markDirty(DirtyServer)
-				if s.Upgrades.HasActive() {
-					s.scheduleUpgradePoll(ctx)
-				}
+				return
+			}
+			s.Upgrades.Tools = list.Tools
+			s.Upgrades.Loaded = true
+			s.Upgrades.Err = ""
+			s.markDirty(DirtyServer)
+			if s.Upgrades.HasActive() {
+				s.scheduleUpgradePoll(ctx)
 			}
 		})
 	})

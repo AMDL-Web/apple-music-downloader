@@ -157,6 +157,27 @@ func (a *App) demoSettings(d *BrowserDemo) {
 	})
 }
 
+// syncConnectionSettings absorbs genuine live connection changes (mode switches
+// or a new active RemoteURL) into the Settings draft and drops stale test state,
+// while keeping unsaved RemoteURL edits across Setup cancel or unrelated updates.
+func (f *settingsForm) syncConnectionSettings(live mode.Settings) {
+	modeChanged := f.draft.Mode != live.Mode
+	urlChanged := f.syncedRemoteURL != live.RemoteURL
+	if !modeChanged && !urlChanged {
+		return
+	}
+	f.draft.Mode = live.Mode
+	f.draft.RemoteURL = live.RemoteURL
+	f.syncedRemoteURL = live.RemoteURL
+	if f.remoteURLSig != nil {
+		f.remoteURLSig.Set(live.RemoteURL)
+	}
+	if modeChanged || f.tested != live.RemoteURL {
+		f.checks, f.testing, f.tested = nil, false, ""
+		f.testSeq++
+	}
+}
+
 func (a *App) connectionSettings() {
 	if a.BrowserDemo != nil {
 		a.demoSettings(a.BrowserDemo)
@@ -179,9 +200,7 @@ func (a *App) connectionSettings() {
 	c := ui.Current()
 	f := &a.set
 	d := &f.draft
-	if d.Mode != a.Settings.Mode {
-		d.Mode, f.checks = a.Settings.Mode, nil
-	}
+	f.syncConnectionSettings(a.Settings)
 	f.ensureSignals()
 	f.remoteURLSig = ui.NewSignal(d.RemoteURL)
 
@@ -190,9 +209,7 @@ func (a *App) connectionSettings() {
 		_ = a.sig.appRuntime.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
-		if d.Mode != a.Settings.Mode {
-			d.Mode, f.checks = a.Settings.Mode, nil
-		}
+		f.syncConnectionSettings(a.Settings)
 		f.remoteURLSig.Set(d.RemoteURL)
 	}, nil)
 
@@ -308,7 +325,8 @@ func (a *App) connectionSettings() {
 					in.Label(locales.SettingsServerAddress())
 					in.OnChange(func() {
 						d.RemoteURL = f.remoteURLSig.Peek()
-						f.checks = nil
+						f.checks, f.testing, f.tested = nil, false, ""
+						f.testSeq++
 						a.Sync()
 					})
 					ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Dynamic(func() style.Attr {
@@ -370,10 +388,12 @@ func (a *App) connectionSettings() {
 
 func (a *App) runTest(addr string, now time.Time) {
 	f := &a.set
+	f.testSeq++
+	seq := f.testSeq
 	f.testing, f.tested, f.testFrom = true, addr, now
 	a.Sync()
 	a.Act.TestServer(addr, func(checks []mode.Check) {
-		if f.tested == addr {
+		if f.tested == addr && f.testSeq == seq {
 			f.testing, f.checks = false, checks
 			a.Sync()
 		}

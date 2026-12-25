@@ -117,6 +117,7 @@ type bulkDialogSnap struct {
 	q                  string
 	loading            bool
 	submitting         bool
+	submitInFlight     bool
 	err                string
 	hasPreview         bool
 	total              int
@@ -141,6 +142,10 @@ func (a *App) libraryBulkDownloadDialog() {
 	})
 	ui.Watch(f.bulkOpen.Get, func(open, prev bool) {
 		if prev && !open && s.Library.Bulk.Open {
+			if s.Library.Bulk.Submitting {
+				f.bulkOpen.Set(true)
+				return
+			}
 			s.CloseAppleBulkDownload()
 			a.Sync()
 		}
@@ -150,13 +155,14 @@ func (a *App) libraryBulkDownloadDialog() {
 		_ = a.sig.revLibrary.Get()
 		b := &s.Library.Bulk
 		out := bulkDialogSnap{
-			open:       b.Open,
-			kind:       b.Kind,
-			q:          b.Q,
-			loading:    b.Loading,
-			submitting: b.Submitting,
-			err:        b.Err,
-			syncing:    s.Library.AppleSyncing(),
+			open:           b.Open,
+			kind:           b.Kind,
+			q:              b.Q,
+			loading:        b.Loading,
+			submitting:     b.Submitting,
+			submitInFlight: b.SubmitInFlight(),
+			err:            b.Err,
+			syncing:        s.Library.AppleSyncing(),
 		}
 		if b.Preview != nil {
 			out.hasPreview = true
@@ -271,15 +277,19 @@ func (a *App) libraryBulkDownloadDialog() {
 			// Tier 3: Footer actions.
 			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(2, 0, 0, 0)).Children(func() {
 				button(buttonPlain, locales.ActionCancel(), nil).Disabled(st.submitting).OnClick(func() {
+					if s.Library.Bulk.Submitting {
+						return
+					}
 					s.CloseAppleBulkDownload()
 					a.Sync()
 				})
+				busy := st.submitting || st.submitInFlight
 				confirmLabel := locales.LibraryBulkConfirm()
 				roomLabel := locales.LibraryBulkQueueing()
-				if st.submitting {
+				if busy {
 					confirmLabel, roomLabel = roomLabel, confirmLabel
 				}
-				buttonRoom(buttonPrimary, confirmLabel, roomLabel, nil, st.loading || st.submitting || !st.hasPreview || st.eligible == 0).OnClick(func() {
+				buttonRoom(buttonPrimary, confirmLabel, roomLabel, nil, st.loading || busy || !st.hasPreview || st.eligible == 0).OnClick(func() {
 					s.ConfirmAppleBulkDownload()
 					a.Sync()
 				})

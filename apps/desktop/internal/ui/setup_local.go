@@ -11,6 +11,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -193,6 +194,9 @@ func (a *App) startLocal() {
 	next := a.Settings
 	next.Mode = mode.Standalone
 	a.Act.ApplySettings(next)
+	if a.set.loaded {
+		a.set.syncConnectionSettings(next)
+	}
 	a.Sync()
 }
 
@@ -496,11 +500,18 @@ func (a *App) setupRemoteWrapper() {
 		if addr == "" || f.rwSaving || !a.localBackendReady() {
 			return
 		}
+		f.rwSeq++
+		seq := f.rwSeq
 		f.rwSaving = true
 		f.rwErr = ""
 		a.Store.SetRemoteWrapper(addr, tok, func(errMsg string) {
+			if f.rwSeq != seq {
+				return
+			}
 			f.rwSaving = false
-			f.rwErr = errMsg
+			if errMsg != store.ErrSaveSuperseded {
+				f.rwErr = errMsg
+			}
 			a.Sync()
 		})
 		a.Sync()
