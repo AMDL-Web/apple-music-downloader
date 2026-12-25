@@ -183,6 +183,45 @@ test('findTrustedGpuVisualStatus enforces allowed creator, latest state, and exa
   );
   assert.equal(ok.ok, true);
   assert.equal(ok.gpu, 'Vulkan (NVIDIA GeForce RTX 5080)');
+
+  // A failed or malformed status must not inherit the bare-fingerprint fallback.
+  for (const desc of [
+    `Verified on CPU ui-tree=${SAMPLE_FP16}`,
+    `GPU verification skipped (ui-tree=${SAMPLE_FP16})`,
+    `ui-tree=${SAMPLE_FP16} ui-tree=ffffffffffffffff`,
+  ]) assert.equal(parseGpuVisualStatusDescription(desc), null);
+
+  // Legacy fp-only and generic hardware descriptions remain accepted, while software renderers fail closed.
+  for (const desc of [
+    `ui-tree=${SAMPLE_FP16}`,
+    `Verified on local hardware GPU (ui-tree=${SAMPLE_FP16})`,
+  ]) {
+    assert.equal(
+      findTrustedGpuVisualStatus(
+        [{ id: 6, context: GPU_VISUAL_STATUS_CONTEXT, state: 'success', description: desc, creator: { login: 'LYJW131' }, created_at: '2026-12-21T10:07:00Z' }],
+        { expectedFp16: SAMPLE_FP16, allowedActors: 'LYJW131' },
+      ).ok,
+      true,
+      desc,
+    );
+  }
+  for (const sw of ['CPU', 'Vulkan (llvmpipe (LLVM 19.1.7, 256 bits))', 'Vulkan (SwiftShader)', 'Direct3D 11 (WARP)']) {
+    const res = findTrustedGpuVisualStatus(
+      [
+        {
+          id: 7,
+          context: GPU_VISUAL_STATUS_CONTEXT,
+          state: 'success',
+          description: `Verified on ${sw} (ui-tree=${SAMPLE_FP16})`,
+          creator: { login: 'LYJW131' },
+          created_at: '2026-12-21T10:08:00Z',
+        },
+      ],
+      { expectedFp16: SAMPLE_FP16, allowedActors: 'LYJW131' },
+    );
+    assert.equal(res.ok, false, sw);
+    assert.match(res.reason, /non-hardware/i, sw);
+  }
 });
 
 test('verifyPullRequestGpuGate polls until background post-push status lands, and fails with maintainer checkout instructions on timeout', async () => {
@@ -291,6 +330,43 @@ test('carryOverMainGpuStatus propagates verified PR status onto squash-merged ma
     posted[0].body.description,
     'Verified on Vulkan (NVIDIA GeForce RTX 5080) (ui-tree=0123456789abcdef, PR #629)',
   );
+
+  // Software-rendered PR status must be rejected cleanly (not carried over and not crashing).
+  const swPosted = [];
+  const swRes = await carryOverMainGpuStatus({
+    repo: 'AMDL-Web/apple-music-downloader',
+    headSha: 'main3333',
+    changedFiles: ['apps/desktop/internal/ui/home.go'],
+    mainFp16: SAMPLE_FP16,
+    allowedActorsRaw: 'LYJW131',
+    fetchStatuses: async (sha) => sha === 'prhead3333'
+      ? [{ id: 21, context: GPU_VISUAL_STATUS_CONTEXT, state: 'success', description: `Verified on Vulkan (llvmpipe) (ui-tree=${SAMPLE_FP16})`, creator: { login: 'LYJW131' }, created_at: '2026-12-21T10:00:00Z' }]
+      : [],
+    fetchPullsForCommit: async () => [{ number: 630, merged_at: '2026-12-21T10:10:00Z', merge_commit_sha: 'main3333', head: { sha: 'prhead3333' } }],
+    postStatus: async (sha, body) => swPosted.push({ sha, body }),
+  });
+  assert.equal(swRes.action, 'missing-pr-status');
+  assert.match(swRes.reason, /non-hardware/i);
+  assert.equal(swPosted.length, 0);
+
+  // Intentional cross-tree squash-merge carry-over remains preserved when PR head fingerprint matches PR status.
+  const crossPosted = [];
+  const crossRes = await carryOverMainGpuStatus({
+    repo: 'AMDL-Web/apple-music-downloader',
+    headSha: 'main4444',
+    changedFiles: ['apps/desktop/internal/ui/home.go'],
+    mainFp16: 'fedcba9876543210',
+    allowedActorsRaw: 'LYJW131',
+    fetchStatuses: async (sha) => sha === 'prhead4444'
+      ? [{ id: 22, context: GPU_VISUAL_STATUS_CONTEXT, state: 'success', description: `Verified on Metal (Apple M4 Max) (ui-tree=${SAMPLE_FP16})`, creator: { login: 'LYJW131' }, created_at: '2026-12-21T10:00:00Z' }]
+      : [],
+    fetchPullsForCommit: async () => [{ number: 631, merged_at: '2026-12-21T10:10:00Z', merge_commit_sha: 'main4444', head: { sha: 'prhead4444' } }],
+    computePrHeadFp16: async () => SAMPLE_FP16,
+    postStatus: async (sha, body) => crossPosted.push({ sha, body }),
+  });
+  assert.equal(crossRes.action, 'carried-over');
+  assert.equal(crossPosted.length, 1);
+  assert.equal(crossPosted[0].body.description, 'Verified on Metal (Apple M4 Max) (ui-tree=fedcba9876543210, PR #631)');
 });
 
 test('parseGitHubRepoSlug parses HTTPS and SSH remote URLs', () => {

@@ -438,14 +438,25 @@ test('skipped, failed, degraded, corrupt, unknown-input, or missing-stamp states
   const { root, defaultProbes } = createFakeRepo(t);
   const env = { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '' };
 
-  // Skipped run writes neither stamp nor cache.
+  // Skipped runs (AMDL_SKIP_GPU_TESTS=1 and legacy alias AMDL_SKIP_GPU_BANDING=1) write neither stamp nor cache in --gpu-auto,
+  // log the accurate env var, and AMDL_SKIP_GPU_BANDING=1 is ignored in forced --gpu mode.
+  for (const skipKey of ['AMDL_SKIP_GPU_TESTS', 'AMDL_SKIP_GPU_BANDING']) {
+    const stubs = makeStubRunners();
+    const { logs, opts } = makeVerifyOpts(root, defaultProbes, stubs, { env: { ...env, [skipKey]: '1' } });
+    assert.equal(await runVerifyGpu(false, opts), 0, skipKey);
+    assert.equal(stubs.calls.length, 0, skipKey);
+    assert.match(logs.join('\n'), new RegExp(`explicitly skipped via ${skipKey}=1`));
+    assert.equal(readUiGpuVerificationStamps(root).length, 0, skipKey);
+    assert.equal(existsSync(resolveVerifyGpuCacheDir(root, env)), false, skipKey);
+  }
   {
     const stubs = makeStubRunners();
-    const { opts } = makeVerifyOpts(root, defaultProbes, stubs, { env: { ...env, AMDL_SKIP_GPU_TESTS: '1' } });
-    assert.equal(await runVerifyGpu(false, opts), 0);
-    assert.equal(stubs.calls.length, 0);
-    assert.equal(readUiGpuVerificationStamps(root).length, 0);
-    assert.equal(existsSync(resolveVerifyGpuCacheDir(root, env)), false);
+    const { opts } = makeVerifyOpts(root, defaultProbes, stubs, { env: { ...env, AMDL_SKIP_GPU_BANDING: '1' } });
+    assert.equal(await runVerifyGpu(true, opts), 0);
+    assert.deepEqual(stubs.calls.map((c) => c.label), ['gpu-motion', 'gpu-banding', 'gpu-visual-diff']);
+    assert.equal(readUiGpuVerificationStamps(root).length, 1);
+    rmSync(join(root, '.git', UI_GPU_STAMP_FILENAME), { force: true });
+    rmSync(resolveVerifyGpuCacheDir(root, env), { recursive: true, force: true });
   }
 
   // Degraded run does not write stamp or cache.
@@ -623,6 +634,62 @@ test('probeLocalGpuDriverEnv works on Linux hosts with /dev/dri even without vul
 
   writeFakeVk('620.0.0.0', 1);
   assert.equal((await probeLocalGpuDriverEnv({ env: { ...process.env, PATH: vkBinDir } })).ok, false);
+
+  // 3. Even without vulkaninfo, Mesa/driver ICD .so binary upgrades and symlink version bumps invalidate the fingerprint.
+  const icdDir = mkdtempSync(join(tmpdir(), 'amdl-fake-icd-'));
+  const libDir = join(icdDir, 'lib');
+  mkdirSync(libDir, { recursive: true });
+  t.after(() => rmSync(icdDir, { recursive: true, force: true }));
+
+  const bareSo = join(libDir, 'libvulkan_fake_mesa.so');
+  writeFileSync(bareSo, 'mesa-radv-25.1.1');
+  const bareIcd = join(icdDir, 'radv_icd.json');
+  writeFileSync(bareIcd, JSON.stringify({ file_format_version: '1.0.1', ICD: { api_version: '1.4.354', library_path: 'libvulkan_fake_mesa.so' } }));
+  const bareEnv = { ...noVkEnv, VK_ICD_FILENAMES: bareIcd, LD_LIBRARY_PATH: libDir };
+  const m1 = await probeLocalGpuDriverEnv({ env: bareEnv });
+  const m2 = await probeLocalGpuDriverEnv({ env: bareEnv });
+  assert.equal(m1.ok, true, m1.reason);
+  assert.equal(m1.fingerprint, m2.fingerprint);
+
+  // Upgrade the .so binary without changing ICD JSON bytes.
+  writeFileSync(bareSo, 'mesa-radv-25.1.2-upgraded-binary');
+  const m3 = await probeLocalGpuDriverEnv({ env: bareEnv });
+  assert.equal(m3.ok, true, m3.reason);
+  assert.notEqual(m3.fingerprint, m1.fingerprint, 'upgrading ICD .so without vulkaninfo must invalidate cache');
+
+  // Symlink version bump (same bytes, new target filename) also invalidates.
+  const v1 = join(libDir, 'libGLX_fake.so.570.10');
+  const v2 = join(libDir, 'libGLX_fake.so.575.20');
+  writeFileSync(v1, 'same-bytes');
+  writeFileSync(v2, 'same-bytes');
+  const sym = join(libDir, 'libGLX_fake.so.0');
+  symlinkSync(v1, sym);
+  const symIcd = join(icdDir, 'nv_icd.json');
+  writeFileSync(symIcd, JSON.stringify({ file_format_version: '1.0.1', ICD: { api_version: '1.4.351', library_path: 'libGLX_fake.so.0' } }));
+  const symEnv = { ...noVkEnv, VK_ICD_FILENAMES: symIcd, LD_LIBRARY_PATH: libDir };
+  const s1 = await probeLocalGpuDriverEnv({ env: symEnv });
+  rmSync(sym);
+  symlinkSync(v2, sym);
+  const s2 = await probeLocalGpuDriverEnv({ env: symEnv });
+  assert.equal(s1.ok, true);
+  assert.equal(s2.ok, true);
+  assert.notEqual(s2.fingerprint, s1.fingerprint, 'retargeting ICD .so symlink without vulkaninfo must invalidate cache');
+
+  // Relative library_path in ICD JSON tracks its target; unresolved foreign-arch library_path does not disable caching.
+  const relSo = join(icdDir, 'libvulkan_rel.so');
+  writeFileSync(relSo, 'rel-v1');
+  const relIcd = join(icdDir, 'rel_icd.json');
+  writeFileSync(relIcd, JSON.stringify({ file_format_version: '1.0.1', ICD: { api_version: '1.4.354', library_path: './libvulkan_rel.so' } }));
+  const r1 = await probeLocalGpuDriverEnv({ env: { ...noVkEnv, VK_ICD_FILENAMES: relIcd } });
+  writeFileSync(relSo, 'rel-v2-longer');
+  const r2 = await probeLocalGpuDriverEnv({ env: { ...noVkEnv, VK_ICD_FILENAMES: relIcd } });
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.notEqual(r2.fingerprint, r1.fingerprint, 'relative ICD library_path binary update must invalidate cache');
+
+  const unresIcd = join(icdDir, 'other_arch_icd.json');
+  writeFileSync(unresIcd, JSON.stringify({ file_format_version: '1.0.1', ICD: { api_version: '1.4.354', library_path: 'libvulkan_nonexistent_arch.so' } }));
+  assert.equal((await probeLocalGpuDriverEnv({ env: { ...noVkEnv, VK_ICD_FILENAMES: unresIcd } })).ok, true);
 });
 
 test('concurrent processes writing the same GPU key leave one complete entry', async (t) => {
@@ -854,6 +921,7 @@ test('software renderers, --renderer auto, motion subtest skips, and structured 
     ['missing coverage', { diffSummaryDoc: makeDoc({ coverage: null }) }],
     ['missing coverage gate', { diffSummaryDoc: makeDoc({ diffCovGate: null }) }],
     ['missing changed counters', { diffSummaryDoc: makeDoc({ coverage: { ...coverage, changedLines: null } }) }],
+    ['spoofed self-only with baseRef', { diffSummaryDoc: makeDoc({ mode: 'self-only', coverage: { ...coverage, changedLines: null } }) }],
     ['impossible coverage', { diffSummaryDoc: makeDoc({ coverage: { ...coverage, coveredStmts: 201 } }) }],
     ['false coverage percentage', { diffSummaryDoc: makeDoc({ coverage: { ...coverage, changedLines: { executableTouched: 100, coveredTouched: 9, pct: 100 } } }) }],
     ['coverage below policy', { diffSummaryDoc: makeDoc({ coverage: { ...coverage, changedLines: { executableTouched: 100, coveredTouched: 9, pct: 9 } } }) }],

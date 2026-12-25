@@ -375,7 +375,10 @@ test('parseCliArgs and runPlan validate and propagate --base across --gpu, --gpu
   };
   assert.equal(await runPlan(scopedPlan, {
     baseRef: 'feat/base',
-    verifyGpu: async (required, opts) => { gpuCalls.push({ required, opts }); return 0; },
+    verifyGpu: async (required, { baseRef }) => {
+      gpuCalls.push({ required, opts: { baseRef } });
+      return 0;
+    },
   }), 0);
   assert.deepEqual(gpuCalls, [{ required: false, opts: { baseRef: 'feat/base' } }]);
 
@@ -389,4 +392,135 @@ test('parseCliArgs and runPlan validate and propagate --base across --gpu, --gpu
       assert.match(dry.stdout, new RegExp(`verify-changed\\.mjs ${flag} --base "feat/custom"`));
     }
   }
+});
+
+test('runPlan annotates final summary when --gpu-auto skipped or degraded, and stays clean on verified pass', async () => {
+  const { runPlan, runVerifyGpu } = verifyChanged;
+  const scopedPlan = {
+    mode: 'scoped', reason: 'ui', files: [], fmtFiles: [], vetHostPkgs: [], vetCrossOS: false, vetWasm: false,
+    mygoVet: false, i18nCheck: false, gpuVisual: true, lintPkgs: [], lintWorkflows: false, lintShellFiles: [],
+    lintReleaseNotes: false, testRunPkgs: [], testCompileOnlyPkgs: [], nodeTestFiles: [], nodeTestEnv: {},
+  };
+  const captureRunPlan = async (verifyGpu) => {
+    const lines = [];
+    const origLog = console.log;
+    console.log = (...a) => lines.push(a.join(' '));
+    try {
+      const code = await runPlan(scopedPlan, { verifyGpu });
+      return { code, lines };
+    } finally {
+      console.log = origLog;
+    }
+  };
+
+  // Skipped via AMDL_SKIP_GPU_BANDING=1 keeps exit 0 (intentional policy) but marks the final line unstamped.
+  const skipped = await captureRunPlan((req, opts) => runVerifyGpu(req, {
+    ...opts,
+    env: { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '1' },
+    log: () => {},
+    error: () => {},
+  }));
+  assert.equal(skipped.code, 0);
+  assert.match(skipped.lines.at(-1) || '', /verify-changed: passed in .*GPU skipped, unstamped/);
+
+  // Normal verified pass keeps clean final summary without degraded/unstamped tag.
+  const clean = await captureRunPlan(async () => 0);
+  assert.equal(clean.code, 0);
+  assert.match(clean.lines.at(-1) || '', /^verify-changed: passed in \d+\.\d{2}s$/);
+});
+
+test('a self-only receipt without a base cannot stamp an automatic or strict run', async (t) => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), 'amdl-no-base-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const { runPlan, runVerifyGpu } = verifyChanged;
+  const scopedPlan = {
+    mode: 'scoped', reason: 'ui', files: [], fmtFiles: [], vetHostPkgs: [], vetCrossOS: false, vetWasm: false,
+    mygoVet: false, i18nCheck: false, gpuVisual: true, lintPkgs: [], lintWorkflows: false, lintShellFiles: [],
+    lintReleaseNotes: false, testRunPkgs: [], testCompileOnlyPkgs: [], nodeTestFiles: [], nodeTestEnv: {},
+  };
+  const selfOnlyDoc = {
+    mode: 'self-only', baseLabel: 'none (self-only)', baseSha: null, baseFallback: null,
+    strictMode: false, scenesFilter: 'desktop',
+    counts: { total: 4, pass: 4, new: 0, ignored: 0, changed: 0, fail: 0 },
+    scenes: ['screen', 'action', 'roundtrip', 'settings-auto'].map((kind, i) => ({
+      id: `s-${i}`, group: 'desktop', kind, status: 'PASS', issues: [],
+    })),
+    coverage: { totalStmts: 100, coveredStmts: 80, pct: 80, changedLines: null },
+    diffCovGate: { failed: false, reason: null }, ignoreBypassError: null, manifestIssues: [],
+  };
+  const makeSelfOnlyRunner = () => async (label, _cmd, args) => {
+    if (label === 'gpu-motion') {
+      return {
+        label, code: 0, ms: 5,
+        output: [
+          JSON.stringify({ Action: 'output', Test: 'TestGPUMotion', Output: 'gpu-renderer: Vulkan (NVIDIA GeForce RTX 5080)\n' }),
+          JSON.stringify({ Action: 'pass', Test: 'TestGPUMotion' }),
+        ].join('\n') + '\n',
+      };
+    }
+    if (label === 'gpu-banding') {
+      const outDir = args[args.indexOf('--out') + 1];
+      const ids = Array.from({ length: 8 }, (_, i) => `banding-s${i}`);
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify({ scenes: ids.map((id) => ({ id })) }));
+      for (const id of ids) {
+        mkdirSync(path.join(outDir, id, 'lint-artifacts'), { recursive: true });
+        writeFileSync(path.join(outDir, id, 'meta.json'), JSON.stringify({ scene_id: id, frames: 1, renderer: 'Vulkan (NVIDIA GeForce RTX 5080)' }));
+        writeFileSync(path.join(outDir, id, 'lint-artifacts', 'report.json'), JSON.stringify({ frameCount: 1, status: 'PASS' }));
+      }
+      return {
+        label, code: 0, ms: 5,
+        output: [
+          ...ids.map((id) => `preview [OK] ${id} | 2560x1600 @2x | 1f @ 60fps | trigger=F0 click=none | Vulkan (NVIDIA GeForce RTX 5080) | 10ms`),
+          ...ids.flatMap((id) => [`=== motion-lint: ${id} ===`, 'motion-lint [PASS] PASS: ok']),
+          'ui-preview [DONE] total=10ms (lint_failures=0)',
+        ].join('\n') + '\n',
+      };
+    }
+    if (label === 'gpu-visual-diff') {
+      const outDir = args[args.indexOf('--out') + 1];
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(selfOnlyDoc));
+      return {
+        label, code: 0, ms: 5,
+        output: 'gpu-visual-diff (self-only) · Base: none (self-only)\n  Scenes:  total=4 (PASS=4, NEW=0, IGNORED=0, CHANGED=0, FAIL=0)\n',
+      };
+    }
+    throw new Error(`unexpected ${label}`);
+  };
+  const lines = [];
+  const origLog = console.log;
+  console.log = (...a) => lines.push(a.join(' '));
+  let code;
+  try {
+    code = await runPlan(scopedPlan, {
+      verifyGpu: (req, opts) => runVerifyGpu(req, {
+        ...opts,
+        cwd, baseRef: null,
+        cacheDir: null,
+        env: { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '', AMDL_GPU_DIFF_MIN_COV: '' },
+        hasLocalGpuEnv: () => ({ ok: true }),
+        requireDiffReceipt: true,
+        runCmd: makeSelfOnlyRunner(),
+        log: () => {},
+        error: () => {},
+      }),
+    });
+  } finally {
+    console.log = origLog;
+  }
+  assert.equal(code, 0, 'no-base --gpu-auto self-only with real summary.json must exit 0 unstamped');
+  assert.match(lines.at(-1) || '', /verify-changed: passed in .*GPU degraded, unstamped/);
+
+  const strictNoBase = await runVerifyGpu(true, {
+    cwd, baseRef: null,
+    cacheDir: null,
+    env: { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '', AMDL_GPU_DIFF_MIN_COV: '' },
+    hasLocalGpuEnv: () => ({ ok: true }),
+    requireDiffReceipt: true,
+    runCmd: makeSelfOnlyRunner(),
+    log: () => {},
+    error: () => {},
+  });
+  assert.equal(strictNoBase, 1);
 });

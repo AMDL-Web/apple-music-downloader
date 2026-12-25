@@ -632,7 +632,15 @@ export async function runPlan(plan, { baseRef, runCmd = runCommand, verifyGpu = 
     console.log(`  ok go test compile-only (${plan.testCompileOnlyPkgs.join(' ')}, ${(r.ms / 1000).toFixed(2)}s)`);
   }
 
-  if (plan.gpuVisual && await verifyGpu(false, baseRef ? { baseRef } : {})) return 1;
+  let gpuNote = '';
+  if (plan.gpuVisual) {
+    const onIncomplete = (status) => {
+      gpuNote = status === 'unstamped'
+        ? ' (GPU verification unstamped)'
+        : ` (GPU ${status}, unstamped)`;
+    };
+    if (await verifyGpu(false, { ...(baseRef && { baseRef }), onIncomplete })) return 1;
+  }
 
   // 6. Relevant Node tests.
   const existingNode = plan.nodeTestFiles.filter((f) => existsSync(f));
@@ -679,7 +687,7 @@ export async function runPlan(plan, { baseRef, runCmd = runCommand, verifyGpu = 
     console.log(`  ok lint-release-notes (${(r.ms / 1000).toFixed(2)}s)`);
   }
 
-  console.log(`verify-changed: passed in ${((performance.now() - start) / 1000).toFixed(2)}s`);
+  console.log(`verify-changed: passed in ${((performance.now() - start) / 1000).toFixed(2)}s${gpuNote}`);
   return 0;
 }
 
@@ -840,7 +848,7 @@ export function parseGpuVisualDiffReceipt(output, outDir = null, {
     if (expectedScenesFilter && doc.scenesFilter !== expectedScenesFilter) return fail(`unexpected scenesFilter "${doc.scenesFilter}"`);
     if (expectedBaseRef && doc.strictMode !== true) return fail('summary.json missing strictMode=true');
     if (doc.diffCovGate?.failed) return fail(`diff coverage gate failed: ${doc.diffCovGate.reason || 'unknown'}`);
-    if (minDiffCoverage > 0) {
+    if (minDiffCoverage > 0 && (expectedBaseRef || mode !== 'self-only')) {
       const reason = checkDiffCoverage(doc, minDiffCoverage);
       if (reason) return fail(reason);
     }
@@ -927,6 +935,7 @@ export async function runVerifyGpu(required, opts = {}) {
   if (!required && (env.AMDL_SKIP_GPU_TESTS === '1' || env.AMDL_SKIP_GPU_BANDING === '1')) {
     const skipVar = env.AMDL_SKIP_GPU_TESTS === '1' ? 'AMDL_SKIP_GPU_TESTS=1' : 'AMDL_SKIP_GPU_BANDING=1';
     log(`  skip verify-gpu (explicitly skipped via ${skipVar})`);
+    opts.onIncomplete?.('skipped');
     return 0;
   }
 
@@ -1131,6 +1140,7 @@ export async function runVerifyGpu(required, opts = {}) {
         ? '  note verify-gpu: AMDL_GPU_DIFF_MIN_COV=0 disables diff coverage; skipping stamp and cache write'
         : '  note verify-gpu: no complete base-vs-head comparison, skipping stamp and cache write',
     );
+    opts.onIncomplete?.('degraded');
     return 0;
   }
 
@@ -1154,6 +1164,7 @@ export async function runVerifyGpu(required, opts = {}) {
       return 1;
     }
     log(`  note verify-gpu: ${detail}; skipping stamp and cache write`);
+    opts.onIncomplete?.('unstamped');
     return 0;
   }
 
@@ -1213,6 +1224,7 @@ export async function runVerifyGpu(required, opts = {}) {
       return 1;
     }
     log('  note verify-gpu: unable to persist verified GPU stamp/cache entry');
+    opts.onIncomplete?.('unstamped');
     return 0;
   }
 

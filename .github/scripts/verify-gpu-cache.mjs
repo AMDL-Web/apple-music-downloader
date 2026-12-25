@@ -292,6 +292,35 @@ export async function probeLocalGpuDriverEnv({ env = process.env } = {}) {
     }
     if (Object.keys(driverVersions).length > 0) info.driverVersions = driverVersions;
 
+    const LINUX_ICD_LIB_DIRS = [
+      '/usr/lib', '/usr/lib64', '/usr/lib/x86_64-linux-gnu', '/usr/lib/aarch64-linux-gnu',
+      '/lib', '/lib64', '/lib/x86_64-linux-gnu', '/lib/aarch64-linux-gnu',
+    ];
+    const resolveVulkanIcdLibrary = (icdJsonPath, libPath) => {
+      const raw = String(libPath || '').trim();
+      if (!raw) return null;
+      const candidates = raw.includes('/')
+        ? [path.resolve(path.dirname(icdJsonPath), raw)]
+        : [
+            ...String(env.LD_LIBRARY_PATH || '').split(path.delimiter).filter(Boolean).map((d) => path.resolve(d, raw)),
+            ...LINUX_ICD_LIB_DIRS.map((d) => path.join(d, raw)),
+          ];
+      for (const candidate of candidates) {
+        try {
+          const st = statSync(candidate, { bigint: true });
+          if (!st.isFile()) continue;
+          return {
+            path: raw,
+            realPath: realpathSync(candidate),
+            size: Number(st.size),
+            mtimeNs: String(st.mtimeNs),
+            ino: String(st.ino),
+          };
+        } catch {}
+      }
+      return { path: raw, kind: 'unresolved' };
+    };
+
     const icdEntries = [];
     const seenIcd = new Set();
     const recordIcd = (candidate) => {
@@ -304,7 +333,15 @@ export async function probeLocalGpuDriverEnv({ env = process.env } = {}) {
         if (st.isDirectory()) {
           for (const n of readdirSync(abs).filter((f) => f.endsWith('.json')).sort()) recordIcd(path.join(abs, n));
         } else if (st.isFile()) {
-          icdEntries.push({ path: abs, kind: 'file', sha256: sha256Buffer(readFileSync(abs)) });
+          const buf = readFileSync(abs);
+          let library = null;
+          try {
+            const parsed = JSON.parse(buf.toString('utf8'));
+            if (typeof parsed?.ICD?.library_path === 'string' && parsed.ICD.library_path.trim()) {
+              library = resolveVulkanIcdLibrary(abs, parsed.ICD.library_path);
+            }
+          } catch {}
+          icdEntries.push({ path: abs, kind: 'file', sha256: sha256Buffer(buf), ...(library ? { library } : {}) });
         }
       } catch (err) {
         icdEntries.push({ path: abs, kind: 'error', message: err.message });

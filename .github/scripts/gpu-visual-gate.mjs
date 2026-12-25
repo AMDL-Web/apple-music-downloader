@@ -370,7 +370,7 @@ export function parseGpuVisualStatusDescription(description) {
       prNumber: full[3] ? Number.parseInt(full[3], 10) : null,
     };
   }
-  const fpOnly = /\bui-tree=([0-9a-f]{16})\b/i.exec(text);
+  const fpOnly = /^ui-tree=([0-9a-f]{16})$/i.exec(text);
   if (!fpOnly) return null;
   return {
     gpu: '',
@@ -411,6 +411,12 @@ export function findTrustedGpuVisualStatus(statuses, { expectedFp16 = null, allo
   const parsed = parseGpuVisualStatusDescription(latest.description);
   if (!parsed) {
     return { ok: false, reason: `"${GPU_VISUAL_STATUS_CONTEXT}" status lacks ui-tree=<16-hex> fingerprint` };
+  }
+  if (parsed.gpu && !isHardwareRenderer(parsed.gpu)) {
+    return {
+      ok: false,
+      reason: `"${GPU_VISUAL_STATUS_CONTEXT}" status names non-hardware renderer "${parsed.gpu}"`,
+    };
   }
   const want = expectedFp16 ? shortUiTree(expectedFp16) : '';
   if (want && parsed.fp16 !== want) {
