@@ -120,6 +120,30 @@ func TestFormatAlacBrokenTag(t *testing.T) {
 	}
 }
 
+func TestFormatAlacRepairedTag(t *testing.T) {
+	t.Parallel()
+	repairedAt := time.Date(2026, 12, 25, 21, 20, 36, 0, time.UTC)
+	dmg := &domain.ALACDamage{
+		DamagedEscapeFrames: 1,
+		FrameIndices:        []int{247},
+		SamplesPerFrame:     4096,
+		RemoteRepaired:      true,
+		RepairedVia:         "repair.amdl.dev",
+	}
+	got := formatAlacRepairedTag(dmg, 44100, repairedAt)
+	want := "result=repaired; repaired=1; frames=#246@22.848; verified=proof_sha256; via=repair.amdl.dev; at=2026-12-25T21:20:36Z; by=amdl"
+	if got != want {
+		t.Fatalf("formatAlacRepairedTag(with via) =\n  %q\nwant:\n  %q", got, want)
+	}
+	dmgNoVia := dmg.Clone()
+	dmgNoVia.RepairedVia = ""
+	gotNoVia := formatAlacRepairedTag(dmgNoVia, 44100, repairedAt)
+	wantNoVia := "result=repaired; repaired=1; frames=#246@22.848; verified=proof_sha256; at=2026-12-25T21:20:36Z; by=amdl"
+	if gotNoVia != wantNoVia {
+		t.Fatalf("formatAlacRepairedTag(no via) =\n  %q\nwant:\n  %q", gotNoVia, wantNoVia)
+	}
+}
+
 func TestReadMP4MetadataAsFLACDeduplicatesAlacBrokenTwin(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

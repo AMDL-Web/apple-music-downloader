@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"amdl/internal/alacrepair"
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
@@ -294,20 +295,31 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	var remoteRepairedDmg *domain.ALACDamage
 	if pendingDamage.HasEscapeDamage() && out.codec == "alac" && out.staged.codec != "flac" && d.cfg.Download.ALACRepairRemoteActive() {
 		if rb, ok := backend.(interface {
-			repairALACRemote(context.Context, stagedFile, applemusic.Song, *domain.ALACDamage) (bool, bool, error)
+			repairALACRemote(context.Context, stagedFile, applemusic.Song, *domain.ALACDamage) (alacrepair.RepairOutcome, bool, error)
 		}); ok {
+			remoteStart := time.Now()
 			remoteSpan := logging.BeginPerfSpan(ctx, d.logger, "alac_remote_repair", "codec", out.codec)
-			repaired, fallbackConcealed, rErr := rb.repairALACRemote(ctx, out.staged, out.song, pendingDamage)
-			if rErr == nil && repaired {
-				remoteSpan.End("outcome", "matched")
+			outcome, fallbackConcealed, rErr := rb.repairALACRemote(ctx, out.staged, out.song, pendingDamage)
+			durMS := time.Since(remoteStart).Milliseconds()
+			if rErr == nil && outcome.Status == "matched" {
+				markMode := d.cfg.Download.EffectiveALACRepairRemoteMark()
+				viaHost := outcome.EndpointHost
+				if viaHost == "" {
+					viaHost = alacrepair.EndpointHost(d.cfg.Download.ALACRepairRemoteURL)
+				}
+				remoteSpan.End("outcome", "matched", "repaired_frames", outcome.RepairedFrames)
 				logging.FromContext(ctx, d.logger).Info("alac remote exact repair applied",
-					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC)
-				if d.cfg.Download.EffectiveALACRepairRemoteMark() == config.ALACRepairRemoteMarkRepaired {
-					marked := pendingDamage.Clone()
-					marked.Concealed = false
-					marked.RemoteRepaired = true
-					marked.RepairedAt = time.Now().UTC().Format(time.RFC3339)
-					remoteRepairedDmg = marked
+					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC,
+					"repaired_frames", outcome.RepairedFrames, "mark", markMode, "via", viaHost,
+					"request_id", outcome.RequestID, "duration_ms", durMS)
+				repairedSnap := pendingDamage.Clone()
+				repairedSnap.Concealed = false
+				repairedSnap.RemoteRepaired = true
+				repairedSnap.RepairedAt = time.Now().UTC().Format(time.RFC3339)
+				repairedSnap.RepairedVia = viaHost
+				d.recordALACRemoteRepaired(ctx, out, repairedSnap, outcome, durMS)
+				if markMode == config.ALACRepairRemoteMarkRepaired {
+					remoteRepairedDmg = repairedSnap
 				}
 				pendingDamage = nil
 				out.staged.pcmLoudness = nil
@@ -316,10 +328,12 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 				if rErr != nil {
 					errMsg = rErr.Error()
 				}
-				remoteSpan.End("outcome", "fallback", "err", errMsg)
+				remoteSpan.End("outcome", "fallback", "status", outcome.Status, "err", errMsg)
 				logging.FromContext(ctx, d.logger).Warn("alac remote repair unavailable; falling back to local policy",
 					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC,
-					"fallback", d.cfg.Download.ALACEscapeRepair, "reason", errMsg)
+					"status", outcome.Status, "reason", outcome.Reason, "request_id", outcome.RequestID,
+					"fallback", d.cfg.Download.ALACEscapeRepair, "concealed", fallbackConcealed,
+					"duration_ms", durMS, "error", errMsg)
 				if fallbackConcealed {
 					pendingDamage.Concealed = true
 					out.staged.pcmLoudness = nil
@@ -626,6 +640,50 @@ func (d *Downloader) recordALACDamage(ctx context.Context, out trackOutput, dmg 
 		Type:    domain.EventALACRepaired,
 		Phase:   out.codec,
 		Message: cp.Summary(out.item.SampleRate),
+		Payload: payload,
+	})
+}
+
+// recordALACRemoteRepaired emits an EventALACRepaired activity log entry when
+// remote v2 challenge-response verification restores damaged ALAC escape frames
+// losslessly during download (regardless of whether the mark mode keeps or
+// clears the persisted damage record).
+func (d *Downloader) recordALACRemoteRepaired(ctx context.Context, out trackOutput, dmg *domain.ALACDamage, outcome alacrepair.RepairOutcome, durMS int64) {
+	if out.reporter == nil || dmg == nil {
+		return
+	}
+	n := dmg.AffectedFrames()
+	if n <= 0 {
+		n = outcome.RepairedFrames
+	}
+	extra := map[string]any{
+		"remote_repaired":       true,
+		"damaged_escape_frames": n,
+		"duration_ms":           durMS,
+	}
+	if len(dmg.FrameIndices) > 0 {
+		extra["frame_indices"] = dmg.FrameIndices
+	}
+	if dmg.SamplesPerFrame > 0 {
+		extra["samples_per_frame"] = dmg.SamplesPerFrame
+	}
+	if outcome.RequestID != "" {
+		extra["request_id"] = outcome.RequestID
+	}
+	sr := out.item.SampleRate
+	if sr <= 0 {
+		sr = out.staged.sampleRate
+	}
+	if sr > 0 {
+		extra["sample_rate"] = sr
+	}
+	payload := domain.MarshalEventPayload(*out.item, extra)
+	_ = out.reporter.Event(ctx, domain.Event{
+		JobID:   out.job.ID,
+		ItemID:  out.item.ID,
+		Type:    domain.EventALACRepaired,
+		Phase:   out.codec,
+		Message: dmg.Summary(sr),
 		Payload: payload,
 	})
 }

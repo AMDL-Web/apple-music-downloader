@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,8 @@ type eventItem struct {
 	DamagedEscapeFrames    int    `json:"damaged_escape_frames"`
 	InvisibleDamagedFrames int    `json:"invisible_damaged_frames"`
 	Concealed              bool   `json:"concealed"`
+	RemoteRepaired         bool   `json:"remote_repaired"`
+	DurationMS             int64  `json:"duration_ms"`
 	FrameIndices           []int  `json:"frame_indices"`
 	SamplesPerFrame        uint32 `json:"samples_per_frame"`
 	FromCodec              string `json:"from_codec"`
@@ -140,8 +143,26 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 			DamagedEscapeFrames:    it.DamagedEscapeFrames,
 			InvisibleDamagedFrames: it.InvisibleDamagedFrames,
 			Concealed:              it.Concealed,
+			RemoteRepaired:         it.RemoteRepaired,
 			FrameIndices:           it.FrameIndices,
 			SamplesPerFrame:        it.SamplesPerFrame,
+		}
+		if it.RemoteRepaired {
+			n := dmg.AffectedFrames()
+			if n <= 0 {
+				n = len(dmg.FrameIndices)
+			}
+			where := formatALACDamageWhere(dmg, it.Rate)
+			var line string
+			if where != "" {
+				line = locales.ActivityTrackALACRemoteRepaired(track, strconv.Itoa(n), where)
+			} else {
+				line = locales.ActivityTrackALACRemoteRepairedPlain(track, strconv.Itoa(n))
+			}
+			if it.DurationMS > 0 {
+				line += fmt.Sprintf(" · %.1fs", float64(it.DurationMS)/1000.0)
+			}
+			return line, ActivityDone, true
 		}
 		if dmg.HasEscapeDamage() {
 			where := formatALACDamageWhere(dmg, it.Rate)

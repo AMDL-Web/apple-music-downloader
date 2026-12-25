@@ -1309,13 +1309,26 @@ func jobTracks(j *store.Job) (done, total int) {
 // "Lyrics again", clean "Add quality" extra-slot runs, and "Download the rest"
 // follow-up runs never hide an existing damaged copy still on disk.
 func trackALACDamage(p *store.AlbumPage, songID string, it *domain.JobItem) (*domain.ALACDamage, int) {
+	var rf *client.RecordFileDamage
+	if p != nil && songID != "" {
+		if v, ok := p.Run.ALACDamage[songID]; ok && v.Damage.HasRecord() {
+			rf = &v
+		}
+	}
+	if p != nil && p.Run.OK && rf != nil && rf.Damage.IsRemoteRepaired() {
+		return rf.Damage, rf.SampleRate
+	}
 	if it != nil && it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
 		return it.ALACDamage, it.SampleRate
 	}
-	if p != nil && songID != "" {
-		if rf, ok := p.Run.ALACDamage[songID]; ok && rf.Damage.HasDamage() {
-			return rf.Damage, rf.SampleRate
-		}
+	if rf != nil && rf.Damage.HasDamage() {
+		return rf.Damage, rf.SampleRate
+	}
+	if it != nil && it.Status == domain.ItemCompleted && it.ALACDamage.IsRemoteRepaired() {
+		return it.ALACDamage, it.SampleRate
+	}
+	if rf != nil {
+		return rf.Damage, rf.SampleRate
 	}
 	return nil, 0
 }
@@ -1339,6 +1352,12 @@ func albumALACStatusBadge(p *store.AlbumPage, j *store.Job) (badge string, warn 
 		for i := range j.Items {
 			it := &j.Items[i]
 			if it.Status == domain.ItemCompleted {
+				if p != nil && p.Run.OK && it.AdamID != "" {
+					if rf, ok := p.Run.ALACDamage[it.AdamID]; ok && rf.Damage.IsRemoteRepaired() {
+						record(rf.Damage)
+						continue
+					}
+				}
 				record(it.ALACDamage)
 			}
 		}
@@ -1371,6 +1390,11 @@ func albumHasEscapeALACDamage(p *store.AlbumPage, j *store.Job) bool {
 		for i := range j.Items {
 			it := &j.Items[i]
 			if it.Status == domain.ItemCompleted && it.ALACDamage.HasEscapeDamage() {
+				if p != nil && p.Run.OK && it.AdamID != "" {
+					if rf, ok := p.Run.ALACDamage[it.AdamID]; ok && rf.Damage.IsRemoteRepaired() {
+						continue
+					}
+				}
 				return true
 			}
 		}
@@ -1643,28 +1667,32 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 				if kind == "" {
 					kind = domain.ResourceAlbum
 				}
-				busy := a.set.albumRepairingID == recID && recID != ""
-				lbl := locales.ActionRepairALAC()
-				if busy {
-					lbl = locales.ActionRepairingALAC()
-				}
-				buttonRooms(buttonOnArt, lbl, icBolt, busy, locales.ActionRepairALAC(), locales.ActionRepairingALAC()).OnClick(func() {
-					if !live || a.set.albumRepairingID != "" || recID == "" {
-						return
+				ui.DynamicOn(func() bool {
+					return a.sig.albumRepairingID.Get() == recID && recID != ""
+				}, func(busy bool) {
+					lbl := locales.ActionRepairALAC()
+					if busy {
+						lbl = locales.ActionRepairingALAC()
 					}
-					a.set.albumRepairingID = recID
-					a.Sync()
-					s.RepairRecordALAC(kind, recID, "", func(res client.RecordALACRepairResult, err error) {
-						a.set.albumRepairingID = ""
-						switch {
-						case err != nil:
-							s.ALACRepairNotice(err.Error(), true)
-						case res.Repaired > 0:
-							s.ALACRepairNotice(locales.AlacRepairSuccess(strconv.Itoa(res.Repaired)), false)
-						default:
-							s.ALACRepairNotice(locales.AlacRepairNoMatch(), false)
+					buttonRooms(buttonOnArt, lbl, icBolt, busy, locales.ActionRepairALAC(), locales.ActionRepairingALAC()).OnClick(func() {
+						if !live || a.sig.albumRepairingID.Peek() != "" || recID == "" {
+							return
 						}
+						a.sig.albumRepairingID.Set(recID)
+						s.ALACRepairNotice(locales.AlacRepairStarting(), false)
 						a.Sync()
+						s.RepairRecordALAC(kind, recID, "", func(res client.RecordALACRepairResult, err error) {
+							a.sig.albumRepairingID.Set("")
+							switch {
+							case err != nil:
+								s.ALACRepairNotice(err.Error(), true)
+							case res.Repaired > 0:
+								s.ALACRepairNotice(locales.AlacRepairSuccess(strconv.Itoa(res.Repaired)), false)
+							default:
+								s.ALACRepairNotice(locales.AlacRepairNoMatch(), false)
+							}
+							a.Sync()
+						})
 					})
 				})
 			})

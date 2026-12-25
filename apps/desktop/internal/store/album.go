@@ -573,12 +573,43 @@ func (s *Store) WatchRun(want bool) {
 	}()
 }
 
+// refreshDetailForRecord reloads the currently viewed terminal job detail when
+// it belongs to (kind, id), so in-place repairs update cached JobItem.ALACDamage
+// immediately without requiring the user to leave and reopen the album page.
+func (s *Store) refreshDetailForRecord(kind domain.ResourceKind, id string) {
+	if s.client == nil || kind == "" || id == "" {
+		return
+	}
+	j := s.Detail()
+	if j == nil || !j.Status.IsTerminal() || j.ResourceKind != kind || j.ResourceID != id {
+		return
+	}
+	jobID, c, ctx := j.ID, s.client, s.ctx
+	go func() {
+		ctx2, cancel := context.WithTimeout(ctx, runWait)
+		defer cancel()
+		d, err := c.Download(ctx2, jobID)
+		if err != nil {
+			return
+		}
+		s.postIf(ctx, func() {
+			if cur := s.byID[jobID]; cur != nil && cur.Status.IsTerminal() {
+				s.applyDetail(jobID, d)
+				if jobID == s.DetailID && s.followers[jobID] == nil {
+					s.follow(cur, true)
+				}
+			}
+		})
+	}()
+}
+
 // ALACRepairNotice displays a transient toast notice for on-demand ALAC repair.
 func (s *Store) ALACRepairNotice(text string, failed bool) { s.setNotice(text, failed) }
 
 // RepairRecordALAC requests remote v2 lossless repair for damaged ALAC tracks
 // of the given album/playlist (or one track when songID is non-empty), then
-// forces a fresh RecordFiles read on success so the album page updates in place.
+// forces a fresh RecordFiles read and terminal job detail reload on success so
+// the album page updates in place.
 func (s *Store) RepairRecordALAC(kind domain.ResourceKind, id, songID string, done func(client.RecordALACRepairResult, error)) {
 	if s.client == nil || kind == "" || id == "" {
 		if done != nil {
@@ -593,10 +624,13 @@ func (s *Store) RepairRecordALAC(kind domain.ResourceKind, id, songID string, do
 		res, err := c.RepairRecordALAC(ctx2, kind, id, songID)
 		s.postIf(ctx, func() {
 			if err == nil {
-				s.Search.Album.runGen++
-				s.Search.Album.Run.Key = ""
-				s.markDirty(DirtyAlbum)
-				s.WatchRun(false)
+				if p := &s.Search.Album; p.ID == id && p.Kind() == kind {
+					p.runGen++
+					p.Run.Key = ""
+					s.markDirty(DirtyAlbum)
+					s.WatchRun(true)
+				}
+				s.refreshDetailForRecord(kind, id)
 			}
 			if done != nil {
 				done(res, err)

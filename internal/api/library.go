@@ -18,6 +18,7 @@ import (
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
+	"amdl/internal/logging"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
@@ -866,9 +867,11 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	markRepaired := dlCfg.EffectiveALACRepairRemoteMark() == config.ALACRepairRemoteMarkRepaired
-	resp := repairRecordALACResponse{Items: []repairRecordALACItem{}}
-	anyUpdated := false
+	markMode := dlCfg.EffectiveALACRepairRemoteMark()
+	markRepaired := markMode == config.ALACRepairRemoteMarkRepaired
+	log := logging.FromContext(r.Context(), s.logger)
+	started := time.Now()
+	var targets []db.DoneFile
 	for _, f := range doneFiles {
 		if songFilter != "" && f.Key.SongID != songFilter {
 			continue
@@ -876,6 +879,15 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		if !f.ALACDamage.HasEscapeDamage() || !strings.EqualFold(filepath.Ext(f.Path), ".m4a") {
 			continue
 		}
+		targets = append(targets, f)
+	}
+	log.Info("alac repair: record repair started",
+		"kind", kind, "id", id, "song_id", songFilter,
+		"candidates", len(targets), "mark", markMode)
+
+	resp := repairRecordALACResponse{Items: []repairRecordALACItem{}}
+	anyUpdated := false
+	for _, f := range targets {
 		var damagedPkts []int
 		for _, idx1 := range f.ALACDamage.FrameIndices {
 			if idx1 > 0 {
@@ -886,6 +898,7 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		if markRepaired {
 			applyOpts.SetAlacRepairedTag = "auto"
 		}
+		trackStart := time.Now()
 		outcome, repairErr := client.RepairFile(
 			r.Context(),
 			f.Path,
@@ -893,6 +906,7 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			ammp4.ALACDamageProbeOptions{DamagedPackets: damagedPkts},
 			applyOpts,
 		)
+		trackDurMS := time.Since(trackStart).Milliseconds()
 		item := repairRecordALACItem{
 			SongID: f.Key.SongID,
 			Status: outcome.Status,
@@ -904,29 +918,56 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			item.RepairedFrames = outcome.RepairedFrames
 			if info, sErr := os.Stat(f.Path); sErr == nil {
 				now := time.Now().UTC()
+				repairedSnap := f.ALACDamage.Clone()
+				repairedSnap.Concealed = false
+				repairedSnap.RemoteRepaired = true
+				repairedSnap.RepairedAt = now.Format(time.RFC3339)
+				repairedSnap.RepairedVia = outcome.EndpointHost
 				var nextDmg *domain.ALACDamage
 				if markRepaired {
-					nextDmg = f.ALACDamage.Clone()
-					nextDmg.Concealed = false
-					nextDmg.RemoteRepaired = true
-					nextDmg.RepairedAt = now.Format(time.RFC3339)
+					nextDmg = repairedSnap
 				}
 				if updated, cErr := s.store.UpdateFileALACDamage(r.Context(), f, nextDmg, info.Size(), now); cErr == nil && updated {
 					anyUpdated = true
+					if ev, ok, evErr := s.store.RecordFileALACRepairEvent(r.Context(), f, repairedSnap, outcome.RequestID, trackDurMS, now); evErr == nil && ok && s.hub != nil {
+						s.hub.Publish(ev)
+					}
+				} else if cErr != nil {
+					log.Warn("alac repair: sync DB state failed",
+						"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path, "error", cErr)
 				}
 			}
+			log.Info("alac repair: track repaired",
+				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
+				"repaired_frames", outcome.RepairedFrames, "mark", markMode, "via", outcome.EndpointHost,
+				"request_id", outcome.RequestID, "duration_ms", trackDurMS)
 		case repairErr == nil && outcome.Status == "clean":
 			resp.Skipped++
+			log.Info("alac repair: track skipped",
+				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
+				"status", outcome.Status, "reason", outcome.Reason,
+				"request_id", outcome.RequestID, "duration_ms", trackDurMS)
 		case errors.Is(repairErr, alacrepair.ErrMissingISRC):
 			resp.Skipped++
 			item.Status = "missing_isrc"
 			item.Reason = repairErr.Error()
+			log.Info("alac repair: track skipped",
+				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
+				"status", item.Status, "reason", item.Reason, "duration_ms", trackDurMS)
 		case repairErr == nil:
 			resp.Skipped++
+			log.Info("alac repair: track skipped",
+				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
+				"status", outcome.Status, "reason", outcome.Reason,
+				"request_id", outcome.RequestID, "duration_ms", trackDurMS)
 		default:
 			resp.Failed++
 			item.Status = "error"
 			item.Error = repairErr.Error()
+			log.Warn("alac repair: track failed",
+				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
+				"status", outcome.Status, "reason", outcome.Reason,
+				"request_id", outcome.RequestID, "duration_ms", trackDurMS, "error", repairErr)
 		}
 		resp.Items = append(resp.Items, item)
 	}
@@ -936,5 +977,9 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			s.hub.Publish(ev)
 		}
 	}
+	log.Info("alac repair: record repair finished",
+		"kind", kind, "id", id, "repaired", resp.Repaired,
+		"skipped", resp.Skipped, "failed", resp.Failed,
+		"duration_ms", time.Since(started).Milliseconds())
 	writeJSON(w, http.StatusOK, resp)
 }

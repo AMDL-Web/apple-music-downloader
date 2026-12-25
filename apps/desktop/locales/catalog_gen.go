@@ -22020,3 +22020,39 @@ func TrackALACRepairedNotePlain(count string) string {
 func (msgs Messages) TrackALACRepairedNotePlain(count string) string {
 	return Catalog.Format(msgs.locale, "trackALACRepairedNotePlain", map[string]any{"count": count})
 }
+
+// ActivityTrackALACRemoteRepaired says "{track}: restored {count} ALAC frame(s) losslessly ({where})"
+// in the language the app shows.
+func ActivityTrackALACRemoteRepaired(track string, count string, where string) string {
+	return Catalog.Say("activityTrackALACRemoteRepaired", map[string]any{"track": track, "count": count, "where": where})
+}
+
+// ActivityTrackALACRemoteRepaired says "{track}: restored {count} ALAC frame(s) losslessly ({where})"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackALACRemoteRepaired(track string, count string, where string) string {
+	return Catalog.Format(msgs.locale, "activityTrackALACRemoteRepaired", map[string]any{"track": track, "count": count, "where": where})
+}
+
+// ActivityTrackALACRemoteRepairedPlain says "{track}: restored {count} ALAC frame(s) losslessly"
+// in the language the app shows.
+func ActivityTrackALACRemoteRepairedPlain(track string, count string) string {
+	return Catalog.Say("activityTrackALACRemoteRepairedPlain", map[string]any{"track": track, "count": count})
+}
+
+// ActivityTrackALACRemoteRepairedPlain says "{track}: restored {count} ALAC frame(s) losslessly"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackALACRemoteRepairedPlain(track string, count string) string {
+	return Catalog.Format(msgs.locale, "activityTrackALACRemoteRepairedPlain", map[string]any{"track": track, "count": count})
+}
+
+// AlacRepairStarting says "Requesting remote lossless ALAC repair…"
+// in the language the app shows.
+func AlacRepairStarting() string {
+	return Catalog.Say("alacRepairStarting", nil)
+}
+
+// AlacRepairStarting says "Requesting remote lossless ALAC repair…"
+// in the language of msgs.
+func (msgs Messages) AlacRepairStarting() string {
+	return Catalog.Format(msgs.locale, "alacRepairStarting", nil)
+}
