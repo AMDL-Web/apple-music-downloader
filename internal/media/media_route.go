@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"sync"
@@ -40,7 +41,7 @@ func (d *Downloader) NewPlaybackTransport() *cdnhttp.EdgeTransport {
 	if d.routes == nil || d.routes.selector == nil {
 		return nil // let the SDK use its normal transport
 	}
-	return newMediaTransport(d.cfg.Download.MaxParallelDownloads, d.routes.selector.CurrentMediaCDNRoute).edge
+	return newGuardedMediaTransport(d.cfg.Download.MaxParallelDownloads, d.routes.selector.CurrentMediaCDNRoute).edge
 }
 
 func (d *Downloader) audioPlaylistClient() *http.Client {
@@ -51,6 +52,9 @@ func (d *Downloader) audioPlaylistClient() *http.Client {
 }
 
 func (d *Downloader) fetchAudioPlaylistText(ctx context.Context, rawURL string) (string, error) {
+	if err := validateMediaURLForClient(rawURL, d.http); err != nil {
+		return "", err
+	}
 	if d.routes == nil || d.cfg.Simulate.Enabled {
 		return downloadText(ctx, d.http, rawURL, d.requestGate)
 	}
@@ -64,6 +68,10 @@ func (d *Downloader) fetchAudioPlaylistText(ctx context.Context, rawURL string) 
 	if err == nil || ctx.Err() != nil {
 		finish(nil)
 		return text, err
+	}
+	if errors.Is(err, ErrUnsafeMediaURL) {
+		finish(nil)
+		return "", err
 	}
 	finish(err)
 	if next := d.routes.selector.CurrentMediaCDNRoute(); next != value {

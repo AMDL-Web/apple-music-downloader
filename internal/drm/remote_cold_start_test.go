@@ -65,6 +65,7 @@ func TestRemoteColdStartDRMImportAndVerifyLazilyProbeStatus(t *testing.T) {
 	// must lazily warm remote /status and run live verification.
 	wc, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
 		KeyCacheDir: t.TempDir(),
+		HTTPClient:  masterSrv.Client(),
 		Wrapper:     config.WrapperConfig{Enabled: true, Address: remoteSrv.URL},
 	})
 	if err != nil {
@@ -161,6 +162,7 @@ func TestRemoteLegacyWrapperAndNativeLiteDRMVerifyUnlocksLiveProbe(t *testing.T)
 
 			wc, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
 				KeyCacheDir: t.TempDir(),
+				HTTPClient:  masterSrv.Client(),
 				Wrapper:     config.WrapperConfig{Enabled: true, Address: remoteSrv.URL},
 			})
 			if err != nil {

@@ -180,6 +180,7 @@ func TestRemoteDecryptionBackendClassicAndMVAcceptance(t *testing.T) {
 
 	wc, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
 		KeyCacheDir: t.TempDir(),
+		HTTPClient:  cdnSrv.Client(),
 		Wrapper:     config.WrapperConfig{Enabled: true, Address: remoteSrv.URL},
 	})
 	if err != nil {

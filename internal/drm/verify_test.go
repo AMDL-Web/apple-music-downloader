@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/widevine"
 )
@@ -428,4 +430,174 @@ func TestProbeNonRegionalErrorStillFails(t *testing.T) {
 	if !strings.Contains(got.VerifyError, "upstream temporarily unavailable") {
 		t.Fatalf("verify error = %q", got.VerifyError)
 	}
+}
+
+func TestProbeRejectsSSRFPlaylistURLsAndRedirects(t *testing.T) {
+	t.Parallel()
+
+	var internalHits atomic.Int32
+	internalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		internalHits.Add(1)
+		_, _ = w.Write([]byte(probeMaster1080))
+	}))
+	defer internalSrv.Close()
+
+	t.Run("default client rejects loopback private and non-http URLs before dialing", func(t *testing.T) {
+		t.Parallel()
+		for _, rawURL := range []string{
+			internalSrv.URL + "/secret.m3u8",
+			"file:///etc/passwd",
+			"http://169.254.169.254/latest/meta-data/",
+			"http://[::1]:18080/api/v1/config",
+			"http://10.0.0.1/admin",
+			"http://localhost:18080/api/v1/config",
+			"http://user:pass@aod.itunes.apple.com/master.m3u8",
+		} {
+			live := &probeFakeLive{
+				ready:     true,
+				masterURL: rawURL,
+				hc:        nil, // exercises default client fallback
+			}
+			st, cred := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+			got, err := st.Verify(t.Context(), cred.ID)
+			if err != nil {
+				t.Fatalf("Verify(%q): %v", rawURL, err)
+			}
+			if got.Status != StatusError {
+				t.Fatalf("Verify(%q) status = %s, want StatusError (detail=%q)", rawURL, got.Status, got.VerifyDetail)
+			}
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback target was dialed %d time(s), want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("proxy transport production client rejects loopback URL before dialing", func(t *testing.T) {
+		t.Parallel()
+		prodClient := cdnhttp.NewProxyHTTPClient(nil, cdnhttp.ProxyOptions{MaxParallel: 2})
+		live := &probeFakeLive{
+			ready:     true,
+			masterURL: internalSrv.URL + "/proxy-secret.m3u8",
+			hc:        prodClient,
+		}
+		st, cred := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+		got, err := st.Verify(t.Context(), cred.ID)
+		if err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+		if got.Status != StatusError {
+			t.Fatalf("status = %s, want StatusError", got.Status)
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback target was dialed %d time(s), want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("302 redirect to loopback or non-http target is rejected before dialing", func(t *testing.T) {
+		t.Parallel()
+		for _, target := range []string{
+			internalSrv.URL + "/redirect-secret.m3u8",
+			"http://169.254.169.254/latest/meta-data/",
+			"file:///etc/passwd",
+		} {
+			redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target, http.StatusFound)
+			}))
+			t.Cleanup(redirectSrv.Close)
+
+			live := &probeFakeLive{
+				ready:     true,
+				masterURL: redirectSrv.URL + "/master.m3u8",
+				hc:        redirectSrv.Client(),
+			}
+			st, cred := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+			got, err := st.Verify(t.Context(), cred.ID)
+			if err != nil {
+				t.Fatalf("Verify(redirect->%q): %v", target, err)
+			}
+			if got.Status != StatusError {
+				t.Fatalf("Verify(redirect->%q) status = %s, want StatusError", target, got.Status)
+			}
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback target was dialed %d time(s) via redirect, want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("poisoned variant URI inside master playlist is rejected before dialing", func(t *testing.T) {
+		t.Parallel()
+		badMaster := "#EXTM3U\n" +
+			"#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028\"\n" +
+			"file:///etc/passwd\n"
+		masterSrv := probeMasterServer(t, badMaster)
+		live := &probeFakeLive{
+			ready:     true,
+			masterURL: masterSrv.URL + "/master.m3u8",
+			hc:        masterSrv.Client(),
+		}
+		st, cred := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+		got, err := st.Verify(t.Context(), cred.ID)
+		if err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+		if got.Status != StatusError || !strings.Contains(got.VerifyError, "unsafe playlist URL") {
+			t.Fatalf("got status=%s err=%q, want StatusError with unsafe playlist URL", got.Status, got.VerifyError)
+		}
+	})
+
+	t.Run("redirect policy allows valid Apple CDN redirects and blocks unsafe pivots", func(t *testing.T) {
+		t.Parallel()
+		check := checkPlaylistRedirect(true, true)
+		makeReq := func(raw string) *http.Request {
+			req, err := http.NewRequest(http.MethodGet, raw, nil)
+			if err != nil {
+				t.Fatalf("NewRequest(%q): %v", raw, err)
+			}
+			return req
+		}
+
+		// Valid Apple CDN redirects succeed and strip sensitive headers cross-origin.
+		upgrade := makeReq("https://aod.itunes.apple.com/master.m3u8")
+		upgrade.Header.Set("Authorization", "Bearer secret")
+		upgrade.Header.Set("Referer", "http://aod.itunes.apple.com/master.m3u8?tok=1")
+		if err := check(upgrade, []*http.Request{makeReq("http://aod.itunes.apple.com/master.m3u8")}); err != nil {
+			t.Fatalf("HTTP->HTTPS same-host upgrade rejected: %v", err)
+		}
+		if upgrade.Header.Get("Authorization") != "" || upgrade.Header.Get("Referer") != "" {
+			t.Fatalf("sensitive headers survived cross-scheme redirect: %+v", upgrade.Header)
+		}
+
+		appleCross := makeReq("https://aod-ssl.itunes.apple.com/master.m3u8")
+		appleCross.Header.Set("Cookie", "secret=1")
+		if err := check(appleCross, []*http.Request{makeReq("https://aod.itunes.apple.com/master.m3u8")}); err != nil {
+			t.Fatalf("Apple CDN cross-host redirect rejected: %v", err)
+		}
+		if appleCross.Header.Get("Cookie") != "" {
+			t.Fatalf("Cookie survived cross-host redirect: %+v", appleCross.Header)
+		}
+
+		// Downgrade, cross-host non-Apple, loopback, private IP, non-HTTP, and hop-limit redirects fail.
+		for _, tc := range []struct {
+			name string
+			prev string
+			next string
+			hops int
+		}{
+			{"downgrade", "https://aod.itunes.apple.com/a", "http://aod.itunes.apple.com/a", 1},
+			{"cross_host_non_apple", "https://aod.itunes.apple.com/a", "https://evil.example/b", 1},
+			{"loopback", "https://aod.itunes.apple.com/a", "http://127.0.0.1:18080/api/v1/config", 1},
+			{"imds", "https://aod.itunes.apple.com/a", "http://169.254.169.254/latest/meta-data/", 1},
+			{"file_scheme", "https://aod.itunes.apple.com/a", "file:///etc/passwd", 1},
+			{"too_many_hops", "https://aod.itunes.apple.com/a", "https://aod.itunes.apple.com/b", maxPlaylistRedirects},
+		} {
+			via := make([]*http.Request, tc.hops)
+			for i := range via {
+				via[i] = makeReq(tc.prev)
+			}
+			err := check(makeReq(tc.next), via)
+			if !errors.Is(err, ErrUnsafePlaylistURL) {
+				t.Errorf("%s: err = %v, want ErrUnsafePlaylistURL", tc.name, err)
+			}
+		}
+	})
 }

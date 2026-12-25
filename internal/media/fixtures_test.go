@@ -48,6 +48,11 @@ func newTestDownloader(lit *Downloader) *Downloader {
 	}
 	if lit.http != nil {
 		d.http = lit.http
+	} else {
+		// Unit tests using newTestDownloader talk to local httptest.Server
+		// fixtures without injecting a custom client; production callers use
+		// NewDownloader / NewDownloaderFrom which keep the SSRF-guarded client.
+		d.http = &http.Client{}
 	}
 	if lit.mp4 != nil {
 		d.mp4 = lit.mp4

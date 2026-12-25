@@ -23,8 +23,10 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/mvstream"
 	"amdl/internal/wrapper"
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	amclassic "github.com/SyngUp/amcore-hiro-go/classic"
 	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -621,4 +623,166 @@ func TestSelectEnhancedStreamQualityAndDecryptClassicAudio(t *testing.T) {
 	if bytes.Contains(decrypted, []byte("M4P ")) || !bytes.Contains(decrypted, []byte("M4A ")) || !bytes.Contains(decrypted, plainSamples[0]) {
 		t.Fatalf("decrypted classic output missing expected patches/samples")
 	}
+}
+
+type ssrfStubLiveProvider struct {
+	vid ampapi.WebPlaybackVideo
+	hc  *http.Client
+}
+
+func (s ssrfStubLiveProvider) HasReadyAccount() bool { return true }
+func (s ssrfStubLiveProvider) WebPlaybackMusicVideo(context.Context, string) (ampapi.WebPlaybackVideo, error) {
+	return s.vid, nil
+}
+func (s ssrfStubLiveProvider) AcquireDRMLicense(context.Context, string, string, string, []byte) ([]byte, error) {
+	return nil, errors.New("unexpected license call")
+}
+func (s ssrfStubLiveProvider) HTTPClient() *http.Client { return s.hc }
+
+func TestRemoteWrapperSSRFBlockedAcrossM3U8ClassicAndMV(t *testing.T) {
+	t.Parallel()
+
+	var internalHits atomic.Int32
+	internalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		internalHits.Add(1)
+		_, _ = w.Write([]byte("#EXTM3U\n"))
+	}))
+	defer internalSrv.Close()
+
+	t.Run("M3U8 rejects loopback private and file URLs on production Downloader", func(t *testing.T) {
+		t.Parallel()
+		for _, badURL := range []string{
+			internalSrv.URL + "/device.m3u8",
+			"file:///etc/passwd",
+			"http://169.254.169.254/latest/meta-data/",
+		} {
+			d := NewDownloaderFrom(config.NewStore(config.Default()), nil, nil, fakeDownloaderWrapper{
+				status: readyWrapper,
+				m3u8:   badURL,
+			}, nil)
+			if _, err := d.selectEnhancedStream(t.Context(), "jp", applemusic.Song{ID: "song-ssrf"}, "alac"); !errors.Is(err, ErrUnsafeMediaURL) || !isNonRetryableError(err) {
+				t.Errorf("selectEnhancedStream(%q) err = %v, want non-retryable ErrUnsafeMediaURL", badURL, err)
+			}
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback server was dialed %d time(s), want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("Classic rejects loopback and file asset URLs on production Downloader", func(t *testing.T) {
+		t.Parallel()
+		for _, badURL := range []string{
+			internalSrv.URL + "/hq.m4p",
+			"file:///etc/passwd",
+			"http://10.0.0.1/secret.m4p",
+		} {
+			disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+				Title: "Evil Classic",
+				Assets: []amclassic.ClassicAsset{{
+					Flavor:        "HQ",
+					FileExtension: "m4p",
+					URL:           badURL,
+					Metadata:      map[string]any{"bitRate": 256, "sampleRate": 44100},
+					Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+				}},
+				DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+					return map[string]amclassic.TrackKey{"audio": {Key: make([]byte, 16), IV: make([]byte, 16)}}, nil
+				},
+			})
+			d := NewDownloaderFrom(config.NewStore(config.Default()), nil, nil, fakeDownloaderWrapper{
+				status:          readyWrapper,
+				classicDispatch: disp,
+			}, nil)
+			if _, err := d.selectEnhancedStream(t.Context(), "jp", applemusic.Song{ID: "classic-ssrf"}, "aac-classic"); !errors.Is(err, ErrUnsafeMediaURL) || !isNonRetryableError(err) {
+				t.Errorf("selectClassicAudioStream(%q) err = %v, want non-retryable ErrUnsafeMediaURL", badURL, err)
+			}
+		}
+		validDisp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
+			Title: "Valid Classic",
+			Assets: []amclassic.ClassicAsset{{
+				Flavor:        "HQ",
+				FileExtension: "m4p",
+				URL:           "https://aod.itunes.apple.com/itunes-assets/hq.m4p",
+				Metadata:      map[string]any{"bitRate": 256, "sampleRate": 44100},
+				Sinfs:         []amclassic.SinfEntry{{ID: 1, Sinf2: []byte{1}}},
+			}},
+			DeriveKeys: func(amclassic.ClassicAsset, bool) (map[string]amclassic.TrackKey, error) {
+				return map[string]amclassic.TrackKey{"audio": {Key: make([]byte, 16), IV: make([]byte, 16)}}, nil
+			},
+		})
+		dValid := NewDownloaderFrom(config.NewStore(config.Default()), nil, nil, fakeDownloaderWrapper{
+			status:          readyWrapper,
+			classicDispatch: validDisp,
+		}, nil)
+		if got, err := dValid.selectEnhancedStream(t.Context(), "jp", applemusic.Song{ID: "classic-ok"}, "aac-classic"); err != nil || got.MediaURI != "https://aod.itunes.apple.com/itunes-assets/hq.m4p" {
+			t.Fatalf("valid Classic Apple CDN asset failed: (%+v, %v)", got, err)
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback server was dialed %d time(s), want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("MV loadMVMaster rejects loopback file and private WebPlayback URLs before dialing", func(t *testing.T) {
+		t.Parallel()
+		for _, vid := range []ampapi.WebPlaybackVideo{
+			{HLSPlaylistURL: internalSrv.URL + "/master.m3u8"},
+			{HLSPlaylistURL: "file:///etc/passwd"},
+			{HLSPlaylistURL: "http://169.254.169.254/latest/meta-data/"},
+			{HLSPlaylistURL: "https://mvod.itunes.apple.com/master.m3u8", KeyServerURL: internalSrv.URL + "/lic"},
+			{HLSPlaylistURL: "https://mvod.itunes.apple.com/master.m3u8", KeyCertURL: "file:///etc/passwd"},
+		} {
+			d := NewDownloaderFrom(config.NewStore(config.Default()), nil, nil, nil, nil)
+			d.drmLive = ssrfStubLiveProvider{vid: vid}
+			if _, err := d.loadMVMaster(t.Context(), "15000001", &mvstream.Catalog{}); !errors.Is(err, ErrUnsafeMediaURL) {
+				t.Errorf("loadMVMaster(%+v) err = %v, want ErrUnsafeMediaURL", vid, err)
+			}
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback server was dialed %d time(s), want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("MV mvRenditions rejects poisoned media playlist segment URIs", func(t *testing.T) {
+		t.Parallel()
+		pl := amhls.EncryptedMediaPlaylist{
+			InitURI: "file:///etc/passwd",
+			Segments: []amhls.Segment{
+				{URI: "https://mvod.itunes.apple.com/seg0.m4s"},
+			},
+		}
+		if err := validateEncryptedPlaylistURLs(pl, newHTTPClient()); !errors.Is(err, ErrUnsafeMediaURL) {
+			t.Fatalf("validateEncryptedPlaylistURLs(file init) err = %v, want ErrUnsafeMediaURL", err)
+		}
+		plLoopback := amhls.EncryptedMediaPlaylist{
+			InitURI: "https://mvod.itunes.apple.com/init.mp4",
+			Segments: []amhls.Segment{
+				{URI: internalSrv.URL + "/seg0.m4s"},
+			},
+		}
+		if err := validateEncryptedPlaylistURLs(plLoopback, newHTTPClient()); !errors.Is(err, ErrUnsafeMediaURL) {
+			t.Fatalf("validateEncryptedPlaylistURLs(loopback seg) err = %v, want ErrUnsafeMediaURL", err)
+		}
+		plValid := amhls.EncryptedMediaPlaylist{
+			InitURI: "https://mvod.itunes.apple.com/init.mp4",
+			Segments: []amhls.Segment{
+				{URI: "https://mvod.itunes.apple.com/seg0.m4s"},
+			},
+		}
+		if err := validateEncryptedPlaylistURLs(plValid, newHTTPClient()); err != nil {
+			t.Fatalf("validateEncryptedPlaylistURLs(valid Apple CDN) err = %v, want nil", err)
+		}
+	})
+
+	t.Run("fetchAudioPlaylistText rejects loopback and file URLs before dialing", func(t *testing.T) {
+		t.Parallel()
+		d := NewDownloaderFrom(config.NewStore(config.Default()), nil, nil, nil, nil)
+		for _, badURL := range []string{internalSrv.URL + "/pl.m3u8", "file:///etc/passwd"} {
+			if _, err := d.fetchAudioPlaylistText(t.Context(), badURL); !errors.Is(err, ErrUnsafeMediaURL) || !isNonRetryableError(err) {
+				t.Errorf("fetchAudioPlaylistText(%q) err = %v, want non-retryable ErrUnsafeMediaURL", badURL, err)
+			}
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback server was dialed %d time(s), want 0", internalHits.Load())
+		}
+	})
 }

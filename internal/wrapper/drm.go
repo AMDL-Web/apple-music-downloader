@@ -2,13 +2,21 @@ package wrapper
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"amdl/internal/config"
+
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 )
 
@@ -17,23 +25,357 @@ const (
 	drmHTTPDialTimeout           = 30 * time.Second
 	drmHTTPTLSHandshakeTimeout   = 15 * time.Second
 	drmHTTPResponseHeaderTimeout = 30 * time.Second
+	maxDRMRedirects              = 5
 )
 
-var defaultDRMHTTPClient = &http.Client{
-	Timeout: drmHTTPTimeout,
-	Transport: &http.Transport{
+// ErrUnsafeRemoteURL reports that a remote wrapper returned or redirected to a
+// disallowed URL (non-HTTP(S), private/loopback IP, or unsafe redirect).
+var ErrUnsafeRemoteURL = errors.New("wrapper: unsafe remote media URL")
+
+type drmProxyAddrKey struct{}
+
+type drmGuardedTransport struct {
+	base *http.Transport
+}
+
+func (t *drmGuardedTransport) SSRFGuarded() bool { return true }
+
+func (t *drmGuardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, fmt.Errorf("%w: missing request URL", ErrUnsafeRemoteURL)
+	}
+	if _, err := validatePublicDRMURL(req.URL.String()); err != nil {
+		return nil, err
+	}
+	if proxyURL, err := http.ProxyFromEnvironment(req); err != nil {
+		return nil, err
+	} else if proxyURL != nil {
+		if proxyAddr := normalizedDRMProxyHostPort(proxyURL); proxyAddr != "" {
+			req = req.WithContext(context.WithValue(req.Context(), drmProxyAddrKey{}, proxyAddr))
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+var defaultDRMHTTPClient = newDefaultDRMHTTPClient()
+
+func newDefaultDRMHTTPClient() *http.Client {
+	baseDialer := &net.Dialer{
+		Timeout:   drmHTTPDialTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+	tr := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   drmHTTPDialTimeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if proxyAddr, ok := ctx.Value(drmProxyAddrKey{}).(string); ok && proxyAddr != "" && addr == proxyAddr {
+				return baseDialer.DialContext(ctx, network, addr)
+			}
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+				if !isPublicDRMIP(ip) {
+					return nil, fmt.Errorf("%w: non-public IP %s", ErrUnsafeRemoteURL, ip.Unmap())
+				}
+				return baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			}
+			canon := canonicalDRMHost(host)
+			if !isValidPublicDRMHostname(canon) {
+				return nil, fmt.Errorf("%w: disallowed host %q", ErrUnsafeRemoteURL, canon)
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("wrapper: no IP addresses resolved for %q", canon)
+			}
+			allowed := make([]netip.Addr, 0, len(ips))
+			for _, ip := range ips {
+				if !isPublicDRMIP(ip) {
+					return nil, fmt.Errorf("%w: %s resolved to non-public IP %s", ErrUnsafeRemoteURL, canon, ip.Unmap())
+				}
+				allowed = append(allowed, ip.Unmap())
+			}
+			var lastErr error
+			for _, ip := range allowed {
+				conn, derr := baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if derr == nil {
+					return conn, nil
+				}
+				lastErr = derr
+			}
+			return nil, lastErr
+		},
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   drmHTTPTLSHandshakeTimeout,
 		ResponseHeaderTimeout: drmHTTPResponseHeaderTimeout,
-	},
+	}
+	return &http.Client{
+		Timeout:       drmHTTPTimeout,
+		Transport:     &drmGuardedTransport{base: tr},
+		CheckRedirect: checkDRMRedirect,
+	}
+}
+
+func normalizedDRMProxyHostPort(u *url.URL) string {
+	if u == nil || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		default:
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
+func canonicalDRMHost(host string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
+func isPublicDRMIP(addr netip.Addr) bool {
+	if !config.IsPublicGlobalIP(addr) {
+		return false
+	}
+	u := addr.Unmap()
+	if u.Is6() {
+		b := u.As16()
+		// Reject IPv6 transition/translation prefixes (Teredo 2001::/32,
+		// 6to4 2002::/16, SIIT ::ffff:0:0:0/96, local NAT64 64:ff9b:1::/48).
+		if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00 {
+			return false
+		}
+		if b[0] == 0x20 && b[1] == 0x02 {
+			return false
+		}
+		if b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
+			b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+			b[8] == 0xff && b[9] == 0xff && b[10] == 0 && b[11] == 0 {
+			return false
+		}
+		if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidPublicDRMHostname(host string) bool {
+	if host == "" || len(host) > 253 || !strings.Contains(host, ".") {
+		return false
+	}
+	if host == "localhost" ||
+		host == "metadata.goog" ||
+		strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") ||
+		strings.HasSuffix(host, ".localdomain") ||
+		strings.HasSuffix(host, ".internal") ||
+		strings.HasSuffix(host, ".home.arpa") ||
+		strings.HasSuffix(host, ".metadata.goog") {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	tld := labels[len(labels)-1]
+	if strings.HasPrefix(tld, "0x") {
+		return false
+	}
+	allDigits := true
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < '0' || tld[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return !allDigits
+}
+
+func isAppleDRMCDNHost(host string) bool {
+	h := canonicalDRMHost(host)
+	if !isValidPublicDRMHostname(h) {
+		return false
+	}
+	for _, suffix := range []string{
+		".apple.com",
+		".cdn-apple.com",
+		".mzstatic.com",
+		".aaplimg.com",
+		".akamaized.net",
+		".akadns.net",
+	} {
+		if len(h) > len(suffix) && strings.HasSuffix(h, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateDRMURLSyntax(rawURL string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.ContainsFunc(trimmed, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return nil, fmt.Errorf("%w: invalid URL syntax", ErrUnsafeRemoteURL)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("%w: malformed URL", ErrUnsafeRemoteURL)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Opaque != "" || u.Host == "" || u.Hostname() == "" {
+		return nil, fmt.Errorf("%w: scheme must be http or https with a host", ErrUnsafeRemoteURL)
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("%w: embedded credentials are not allowed", ErrUnsafeRemoteURL)
+	}
+	if strings.Contains(u.Host, `\`) || strings.HasSuffix(u.Host, ":") {
+		return nil, fmt.Errorf("%w: invalid host or port", ErrUnsafeRemoteURL)
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("%w: invalid port", ErrUnsafeRemoteURL)
+		}
+	}
+	return u, nil
+}
+
+func validatePublicDRMURL(rawURL string) (*url.URL, error) {
+	u, err := validateDRMURLSyntax(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	host := canonicalDRMHost(u.Hostname())
+	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+		if !isPublicDRMIP(ip) {
+			return nil, fmt.Errorf("%w: non-public IP %s", ErrUnsafeRemoteURL, ip.Unmap())
+		}
+		return u, nil
+	}
+	if !isValidPublicDRMHostname(host) {
+		return nil, fmt.Errorf("%w: disallowed host %q", ErrUnsafeRemoteURL, host)
+	}
+	return u, nil
+}
+
+func effectiveDRMPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+func sameDRMOriginOrUpgrade(prev, next *url.URL) bool {
+	if canonicalDRMHost(prev.Hostname()) != canonicalDRMHost(next.Hostname()) {
+		return false
+	}
+	if effectiveDRMPort(prev) == effectiveDRMPort(next) {
+		return true
+	}
+	return strings.EqualFold(prev.Scheme, "http") && effectiveDRMPort(prev) == "80" &&
+		strings.EqualFold(next.Scheme, "https") && effectiveDRMPort(next) == "443"
+}
+
+func isStandardDRMPort(u *url.URL) bool {
+	p := u.Port()
+	return p == "" || p == "80" || p == "443"
+}
+
+func checkDRMRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxDRMRedirects {
+		return fmt.Errorf("%w: too many redirects", ErrUnsafeRemoteURL)
+	}
+	if req == nil || req.URL == nil {
+		return fmt.Errorf("%w: missing redirect URL", ErrUnsafeRemoteURL)
+	}
+	if _, err := validatePublicDRMURL(req.URL.String()); err != nil {
+		return err
+	}
+	if len(via) == 0 || via[len(via)-1] == nil || via[len(via)-1].URL == nil {
+		return nil
+	}
+	prev := via[len(via)-1].URL
+	if strings.EqualFold(prev.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("%w: HTTPS to HTTP redirect downgrade blocked", ErrUnsafeRemoteURL)
+	}
+	if !sameDRMOriginOrUpgrade(prev, req.URL) {
+		if !isAppleDRMCDNHost(prev.Hostname()) || !isAppleDRMCDNHost(req.URL.Hostname()) || !isStandardDRMPort(req.URL) {
+			return fmt.Errorf("%w: cross-host redirect from %s to %s blocked", ErrUnsafeRemoteURL, prev.Host, req.URL.Host)
+		}
+	}
+	if canonicalDRMHost(prev.Hostname()) != canonicalDRMHost(req.URL.Hostname()) ||
+		effectiveDRMPort(prev) != effectiveDRMPort(req.URL) ||
+		!strings.EqualFold(prev.Scheme, req.URL.Scheme) {
+		for _, h := range []string{
+			"Authorization",
+			"Cookie",
+			"Proxy-Authorization",
+			"Media-User-Token",
+			"X-Apple-Music-User-Token",
+			"Referer",
+		} {
+			req.Header.Del(h)
+		}
+	}
+	return nil
+}
+
+func (c *Client) enforcesPublicRemoteURLs() bool {
+	if c == nil || c.httpClient == nil || c.httpClient == http.DefaultClient {
+		return true
+	}
+	switch c.httpClient.Transport.(type) {
+	case *drmGuardedTransport, *cdnhttp.ProxyTransport, *cdnhttp.EdgeTransport:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) validateRemoteWebPlaybackVideo(vid ampapi.WebPlaybackVideo) error {
+	check := validateDRMURLSyntax
+	if c.enforcesPublicRemoteURLs() {
+		check = validatePublicDRMURL
+	}
+	if _, err := check(vid.HLSPlaylistURL); err != nil {
+		return fmt.Errorf("remote webPlayback m3u8: %w", err)
+	}
+	if strings.TrimSpace(vid.KeyServerURL) != "" {
+		if _, err := check(vid.KeyServerURL); err != nil {
+			return fmt.Errorf("remote webPlayback keyServer: %w", err)
+		}
+	}
+	if strings.TrimSpace(vid.KeyCertURL) != "" {
+		if _, err := check(vid.KeyCertURL); err != nil {
+			return fmt.Errorf("remote webPlayback keyCert: %w", err)
+		}
+	}
+	return nil
 }
 
 func drmTypeForKeySystem(keySystem string) string {
@@ -225,6 +567,9 @@ func (c *Client) WebPlaybackMusicVideo(ctx context.Context, adamID string) (ampa
 		if err != nil {
 			c.syncRemoteCapsFromClient(rc)
 			return ampapi.WebPlaybackVideo{}, mapError(err)
+		}
+		if err := c.validateRemoteWebPlaybackVideo(vid); err != nil {
+			return ampapi.WebPlaybackVideo{}, err
 		}
 		return vid, nil
 	} else if failClosed {

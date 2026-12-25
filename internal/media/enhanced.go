@@ -117,7 +117,17 @@ func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, co
 	}
 	if d.wrapper != nil {
 		opts.DeviceManifest = func(mctx context.Context) (string, error) {
-			return d.wrapper.M3U8(amcore.WithRegion(mctx, storefront), song.ID)
+			u, err := d.wrapper.M3U8(amcore.WithRegion(mctx, storefront), song.ID)
+			if err != nil {
+				return "", err
+			}
+			if strings.TrimSpace(u) == "" {
+				return "", nil
+			}
+			if err := validateMediaURLForClient(u, d.audioPlaylistClient()); err != nil {
+				return "", fmt.Errorf("device manifest URL rejected: %w", err)
+			}
+			return u, nil
 		}
 		opts.InvalidateDeviceManifest = func(ictx context.Context) {
 			d.wrapper.InvalidateM3U8(amcore.WithRegion(ictx, storefront), song.ID)
@@ -161,6 +171,11 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 			return selectedMediaInfo{}, fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
 		}
 		return selectedMediaInfo{}, err
+	}
+	if strings.TrimSpace(sel.MediaURI) != "" {
+		if err := validateMediaURLForClient(sel.MediaURI, d.http); err != nil {
+			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, err)
+		}
 	}
 	return selectedMediaInfo{
 		MediaURI:   sel.MediaURI,
@@ -214,6 +229,10 @@ func (d *Downloader) selectClassicAudioStream(ctx context.Context, storefront st
 		if err := ctx.Err(); err != nil {
 			return selectedMediaInfo{}, err
 		}
+		if err := validateMediaURLForClient(asset.URL, d.http); err != nil {
+			lastErr = err
+			continue
+		}
 		keys, kerr := disp.DeriveKeys(asset, false)
 		if kerr != nil {
 			lastErr = kerr
@@ -240,6 +259,9 @@ func (d *Downloader) selectClassicAudioStream(ctx context.Context, storefront st
 		}, nil
 	}
 	if lastErr != nil {
+		if errors.Is(lastErr, ErrUnsafeMediaURL) {
+			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, lastErr)
+		}
 		return selectedMediaInfo{}, fmt.Errorf("derive %s key: %w", codec, lastErr)
 	}
 	return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, codecNotFoundError{Codec: codec})
