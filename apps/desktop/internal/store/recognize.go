@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -164,10 +166,16 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 			}
 			r.ProbeInFlight = false
 			if err != nil {
-				if final || strings.Contains(strings.ToLower(err.Error()), "rate") {
+				var apiErr *client.APIError
+				rateLimited := errors.As(err, &apiErr) &&
+					(apiErr.Status == http.StatusTooManyRequests || apiErr.Code == "upstream_rate_limited")
+				if final || rateLimited {
+					r.seq++
 					r.Listening = false
+					r.Busy = false
 					r.Stage = ""
 					r.ListenLevel = 0
+					r.Result = nil
 					r.Err = err.Error()
 					s.markDirty(DirtyRecognize)
 					if onDone != nil {
@@ -190,6 +198,7 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 				return
 			}
 			if final {
+				r.seq++
 				r.Listening = false
 				r.Busy = false
 				r.Stage = ""
@@ -208,11 +217,28 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 	}()
 }
 
+// BeginRecognizeFile reserves a recognition generation token for an async
+// file picker or drop read. Retire a previous decode even if this picker
+// is cancelled, but keep completed matches visible until a file is chosen.
+func (s *Store) BeginRecognizeFile() uint64 {
+	s.CancelRecognizePending()
+	return s.Recognize.seq
+}
+
 // BeginRecognizeDecoding marks a new file clip recognition attempt in the
 // decoding phase and returns a sequence token so stale callbacks are ignored.
 func (s *Store) BeginRecognizeDecoding(fileName string, size int64) uint64 {
+	seq := s.BeginRecognizeFile()
+	s.BeginRecognizeDecodingFor(seq, fileName, size)
+	return seq
+}
+
+// BeginRecognizeDecodingFor transitions pending request seq into decoding.
+func (s *Store) BeginRecognizeDecodingFor(seq uint64, fileName string, size int64) bool {
 	r := &s.Recognize
-	r.seq++
+	if seq == 0 || seq != r.seq {
+		return false
+	}
 	r.Busy = true
 	r.Listening = false
 	r.ProbeInFlight = false
@@ -220,25 +246,42 @@ func (s *Store) BeginRecognizeDecoding(fileName string, size int64) uint64 {
 	r.FileName = fileName
 	r.FileSize = size
 	r.ListenSource = ""
+	r.ListenElapsed = 0
 	r.ListenLevel = 0
 	r.ListenHasAudio = false
 	r.Result = nil
 	r.Err = ""
 	s.markDirty(DirtyRecognize)
-	return r.seq
+	return true
+}
+
+// CancelRecognizePending invalidates in-flight file/live/auto-play callbacks
+// and clears active Busy/Listening state while keeping Result and History.
+func (s *Store) CancelRecognizePending() {
+	r := &s.Recognize
+	r.seq++
+	wasBusy := r.Busy
+	changed := r.Busy || r.Listening || r.ProbeInFlight || r.Stage != "" || r.ListenLevel != 0
+	r.Busy, r.Listening, r.ProbeInFlight, r.Stage, r.ListenLevel = false, false, false, "", 0
+	if wasBusy {
+		r.FileName, r.FileSize = "", 0
+	}
+	if changed {
+		s.markDirty(DirtyRecognize)
+	}
 }
 
 // FailRecognize records a local decode, capture, or validation error for seq.
+// Zero or stale tokens are ignored so late callbacks cannot clobber newer runs.
 func (s *Store) FailRecognize(seq uint64, msg string) {
 	r := &s.Recognize
-	if seq != 0 && seq != r.seq {
+	if seq == 0 || seq != r.seq {
 		return
 	}
-	r.Busy = false
-	r.Listening = false
-	r.ProbeInFlight = false
-	r.Stage = ""
-	r.ListenLevel = 0
+	r.seq++
+	r.Busy, r.Listening, r.ProbeInFlight, r.Stage = false, false, false, ""
+	r.FileName, r.FileSize, r.ListenElapsed, r.ListenLevel, r.ListenHasAudio = "", 0, 0, 0, false
+	r.Result = nil
 	r.Err = strings.TrimSpace(msg)
 	s.markDirty(DirtyRecognize)
 }
@@ -283,6 +326,8 @@ func (s *Store) finishRecognize(seq uint64, fileName string, res client.Recogniz
 	r.Listening = false
 	r.Stage = ""
 	if err != nil {
+		r.seq++
+		r.Result = nil
 		r.Err = err.Error()
 		s.markDirty(DirtyRecognize)
 		return
@@ -292,6 +337,7 @@ func (s *Store) finishRecognize(seq uint64, fileName string, res client.Recogniz
 
 func (s *Store) recordRecognizeResult(fileName, source string, res client.RecognizeResult) {
 	r := &s.Recognize
+	r.seq++
 	copied := res
 	r.Result = &copied
 	r.Err = ""
@@ -334,12 +380,10 @@ func (s *Store) SelectRecognizeHistory(idx int) {
 	}
 	entry := r.History[idx]
 	copied := entry.Result
-	r.Busy = false
-	r.Listening = false
-	r.ProbeInFlight = false
-	r.Stage = ""
-	r.FileName = entry.FileName
-	r.ListenSource = entry.Source
+	r.seq++
+	r.Busy, r.Listening, r.ProbeInFlight, r.Stage = false, false, false, ""
+	r.FileName, r.FileSize, r.ListenSource = entry.FileName, 0, entry.Source
+	r.ListenElapsed, r.ListenLevel, r.ListenHasAudio = 0, 0, false
 	r.Result = &copied
 	r.Err = ""
 	s.markDirty(DirtyRecognize)

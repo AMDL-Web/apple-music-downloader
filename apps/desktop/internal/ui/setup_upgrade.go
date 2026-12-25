@@ -202,7 +202,7 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 	f.ensureSignals()
 	f.syncSignals()
 	a.Store.CloseDetail()
-	a.Screen = ScreenSetup
+	a.setScreen(ScreenSetup)
 	a.Sync()
 	if hasTools && !a.Store.Upgrades.Loaded && !a.Store.Upgrades.Loading {
 		a.Store.LoadUpgrades(nil)

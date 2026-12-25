@@ -31,7 +31,14 @@ func (a *App) recognizeMatchView(res *client.RecognizeResult) {
 	if m.OffsetSec > 0 {
 		from = joinParts([]string{locales.RecognizeMatchedAt(formatOffsetSeconds(m.OffsetSec)), from})
 	}
-	facts := recognizeFacts(strings.ToUpper(strings.TrimSpace(res.Storefront)), a.songLength(h.DurationMS), recognizeOwnershipText(h))
+	facts := ui.NewMemo(func() string {
+		own := ""
+		if song != nil {
+			own = a.recognizeOwnershipText(*song)
+		}
+		return recognizeFacts(strings.ToUpper(strings.TrimSpace(res.Storefront)), a.songLength(h.DurationMS), own)
+	})
+	qualities := qualityHints(h.AudioTraits)
 	ui.DynamicOn(a.isPhone, func(phone bool) {
 		pad := pick[float32](phone, 16, heroPad)
 		ui.Column().Key("recognize-result").Style(style.Width(style.Fill), style.Dynamic(func() style.Attr { return style.Padding(24, pad, 36+a.pageBottomInset(), pad) }), style.Gap(36)).Children(func() {
@@ -86,16 +93,16 @@ func (a *App) recognizeMatchView(res *client.RecognizeResult) {
 							}
 						})
 					}
-					if facts != "" || len(qualityHints(h.AudioTraits)) > 0 {
+					ui.Show(func() bool { return facts.Get() != "" || len(qualities) > 0 }, func() {
 						ui.Row().Style(style.Align(style.Center), style.Gap(10), style.MaxWidth(style.Percent(100)), style.Wrap(true), style.Justify(pick(phone, style.Center, style.Start))).Children(func() {
-							for _, q := range qualityHints(h.AudioTraits) {
+							for _, q := range qualities {
 								tagFn(localizeQualityHint(q), q == "Hi-Res Lossless", func() style.Color { return adaptiveInk.Muted })
 							}
-							if facts != "" {
-								metaText(facts, 13).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
-							}
+							ui.Show(func() bool { return facts.Get() != "" }, func() {
+								ui.Text(facts.Get).Style(metaStyle(13), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+							})
 						})
-					}
+					})
 					a.recognizeActions(song, h, phone)
 				})
 			})
@@ -119,6 +126,7 @@ func (a *App) recognizeActions(song *client.SearchHit, h client.SearchHit, phone
 	ui.Row().Style(style.Padding(10, 0, 0, 0), style.Gap(8), style.Align(style.Center), style.Justify(pick(phone, style.Center, style.Start)), style.Wrap(true), style.MaxWidth(style.Percent(100))).Children(func() {
 		if song == nil {
 			action(true, locales.RecognizeSearchCatalog(), icSearch).OnClick(func() {
+				a.clearSearchSelection()
 				a.Go(ScreenHome)
 				a.Store.SetOmniText(strings.TrimSpace(h.Name + " " + h.ArtistName))
 				a.Sync()
@@ -129,11 +137,44 @@ func (a *App) recognizeActions(song *client.SearchHit, h client.SearchHit, phone
 			if canPlay {
 				action(true, locales.RecognizePlay(), icPlayerPlay).OnClick(func() { a.playSong(*song, "") })
 			}
-			action(!canPlay, locales.ActionDownload(), icDown).OnClick(func() { a.openOrDownload(*song); a.Sync() })
+			a.recognizeDownloadAction(*song, !canPlay, phone)
 		})
 		if h.AlbumID != "" {
 			action(false, locales.RecognizeOpenAlbum(), icShelf).OnClick(func() { a.openRecognizedAlbum(h) })
 		}
+	})
+}
+
+func (a *App) recognizeDownloadAction(song client.SearchHit, primary, phone bool) {
+	rooms := []string{locales.ActionDownload(), locales.LinkStarting(), locales.TileInQueue(), locales.ActionResume(), locales.ActionDownloadAgain()}
+	ui.DynamicOn(func() tileControlKey {
+		mark, wait := a.recognizeHitState(song)
+		return tileControlKey{mark: mark, wait: wait}
+	}, func(ck tileControlKey) {
+		label, disabled := locales.ActionDownload(), false
+		switch {
+		case ck.wait:
+			label, disabled = locales.LinkStarting(), true
+		case ck.mark == store.MarkActive:
+			label = locales.TileInQueue()
+		case ck.mark == store.MarkPaused:
+			label = locales.ActionResume()
+		case ck.mark == store.MarkDone:
+			label = locales.ActionDownloadAgain()
+		}
+		var b ui.Element
+		if primary {
+			b = buttonRooms(buttonPill, label, icDown, disabled, rooms...)
+		} else {
+			b = recognizeTool(label, icDown, false, rooms...).Disabled(disabled)
+		}
+		b.Style(style.Height(40), style.Padding(0, pick[float32](phone, 14, 20)), style.MinWidth(pick[float32](phone, 84, 104))).
+			OnClick(func() {
+				if !disabled {
+					a.openOrDownload(song)
+					a.Sync()
+				}
+			})
 	})
 }
 
@@ -176,12 +217,50 @@ func (a *App) recognizeArtwork(h client.SearchHit, size func() float32, hero boo
 					style.MaxWidth(func() style.Length { return style.Px(max(0, size()-tileControlSize-24)) })).PassThrough(true)
 			}
 		})
-		download := tileCorner().Label(locales.ActionDownload() + " · " + firstNonEmptyStr(h.AlbumName, h.Name)).
-			Tooltip(locales.ActionDownload()).Style(style.Cursor(style.CursorPointer)).
-			OnClick(func() { a.openOrDownload(h); a.Sync() })
+		a.recognizeEditionControl(h)
+	})
+}
+
+func (a *App) recognizeEditionControl(h client.SearchHit) {
+	itemName := firstNonEmptyStr(h.AlbumName, h.Name)
+	pointed := ui.NewSignal(false)
+	ui.DynamicOn(func() tileControlKey {
+		mark, wait := a.recognizeHitState(h)
+		return tileControlKey{mark: mark, wait: wait}
+	}, func(ck tileControlKey) {
 		look := markLook{glass: true, interactive: true, ic: icDown, fg: adaptiveInk.Fg}
-		look.show(download, true, false)
-		look.fill(download)
+		label, tip := locales.ActionDownload()+" · "+itemName, locales.ActionDownload()
+		switch {
+		case ck.wait:
+			look = markLook{glass: true, fg: adaptiveInk.Fg}
+			label, tip = a.tileActionLabel(tileLabelStarting, itemName), locales.LinkStarting()
+		case ck.mark == store.MarkActive:
+			look = markLook{bg: adaptiveInk.Accent, fg: adaptiveInk.AccentInk, ic: icDown}
+			label, tip = a.tileActionLabel(tileLabelInQueue, itemName), locales.TileInQueue()
+		case ck.mark == store.MarkPaused:
+			look = markLook{bg: adaptiveInk.Raise2, fg: adaptiveInk.Fg, ic: icPause, interactive: true}
+			label, tip = a.tileActionLabel(tileLabelPaused, itemName), locales.TilePaused()
+		case ck.mark == store.MarkDone:
+			look.ok, look.check = adaptiveInk.OK, 1
+			label, tip = a.tileActionLabel(tileLabelInLibraryAgain, itemName), locales.ActionDownloadAgain()
+		}
+		download := tileCorner().Label(label).Tooltip(tip).
+			Style(style.Cursor(style.CursorPointer)).
+			OnHover(func(in bool) { pointed.Set(in) }).
+			OnClick(func() {
+				if !ck.wait {
+					a.openOrDownload(h)
+					a.Sync()
+				}
+			})
+		ui.OnCleanup(func() { pointed.Set(false) })
+		look.style(download)
+		download.Children(func() {
+			look.glyph()
+			if ck.mark == store.MarkDone {
+				ui.Show(func() bool { return !pointed.Get() }, func() { look.doneCheck() })
+			}
+		})
 	})
 }
 
@@ -232,8 +311,11 @@ func (a *App) recognizeEditions(editions []client.SearchHit, songName string, pa
 							if len(h.ReleaseDate) >= 4 {
 								details = append(details, h.ReleaseDate[:4])
 							}
-							details = append(details, a.songLength(h.DurationMS), recognizeOwnershipText(h))
-							metaText(recognizeFacts(details...), 12).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.FixedLineHeight(tileSubLineH)).TooltipTruncated()
+							details = append(details, a.songLength(h.DurationMS))
+							baseFacts, editionHit := recognizeFacts(details...), h
+							ui.Text(func() string {
+								return recognizeFacts(baseFacts, a.recognizeOwnershipText(editionHit))
+							}).Style(metaStyle(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"), style.FixedLineHeight(tileSubLineH)).TooltipTruncated()
 						})
 					})
 				})
@@ -280,6 +362,7 @@ func (a *App) recognizeHistoryRow(i int, entry store.RecognizeHistoryEntry, dism
 			style.Radius(radiusMenu), style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash))).
 		OnClick(func() {
 			dismiss()
+			a.stopMicRecognition()
 			a.Store.SelectRecognizeHistory(i)
 			a.SyncStore()
 		}).Children(func() {

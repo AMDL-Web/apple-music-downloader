@@ -1096,6 +1096,9 @@ func (a *App) quit() {
 		return
 	}
 	a.quitting = true
+	if a.view != nil {
+		a.view.ShutdownRecognition()
+	}
 	if a.stopSafeArea != nil {
 		a.stopSafeArea()
 		a.stopSafeArea = nil

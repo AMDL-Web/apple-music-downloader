@@ -2,20 +2,25 @@ package ui
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/recognize"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 	"amdl/internal/playerrpc"
 )
 
@@ -667,4 +672,441 @@ func TestRecognizeMicImmediateFailureResumesAsyncPausedPlayerAndStopsBeforeResum
 		t.Fatalf("events on manual stop = %v, want %v", events, wantStopEvents)
 	}
 	assertNoTesterDiagnostics(t, tt)
+}
+
+func recognizeTone(sec int) []int16 {
+	pcm := make([]int16, sec*recognize.TargetSampleRate)
+	for i := range pcm {
+		pcm[i] = int16(18000 * math.Sin(2*math.Pi*440*float64(i)/float64(recognize.TargetSampleRate)))
+	}
+	return pcm
+}
+
+func clickAll(t *testing.T, tt *ui.Tester, labels ...string) {
+	t.Helper()
+	for _, label := range labels {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v", label, err)
+		}
+		tt.Frame()
+	}
+}
+
+func openRecognizeScreen(t *testing.T, a *App, run func(func() bool)) *ui.Tester {
+	t.Helper()
+	tt := stillTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	run(func() bool { tt.Frame(); return a.Store.Loaded && tt.HasText(locales.NavRecognize()) })
+	clickAll(t, tt, locales.NavRecognize())
+	return tt
+}
+
+func playingRecognizePlayer(a *App, send func(cmd string)) *Playback {
+	p := NewPlayback()
+	p.Available.Set(true)
+	p.Send = func(cmd string, _ float64) { send(cmd) }
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "9001", Title: "BG"}}, listening.Start{})
+	p.Update(listening.Status{ID: "9001", Playing: true})
+	return p
+}
+
+func idolRecognizeMatch() client.RecognizeResult {
+	return client.RecognizeResult{
+		Matched: true, Storefront: "jp",
+		Match: client.RecognizeMatch{Matched: true, ShazamKey: "idol-1", Title: "Idol", Artist: "YOASOBI", OffsetSec: 50},
+		Song:  &client.SearchHit{ID: "1707581765", Type: "song", Name: "アイドル", ArtistName: "YOASOBI", AlbumName: "THE BOOK 3", AlbumID: "1707581658", DurationMS: 213000, URL: "https://music.apple.com/jp/song/1707581765"},
+	}
+}
+
+func TestRecognizeLateFileCallbacksAndErrorReset(t *testing.T) {
+	t.Parallel()
+
+	t.Run("LatePickDuringListenIgnored", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		var calls, stopped atomic.Int32
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"POST /api/v1/recognize": func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				testkit.Reply(w, http.StatusOK, client.RecognizeResult{Matched: true})
+			},
+		})
+		var p *Playback
+		p = playingRecognizePlayer(a, func(cmd string) { p.Update(listening.Status{ID: "9001", Playing: cmd == "resume"}) })
+		var finishPick func(string, []byte, string)
+		a.PickRecognizeFile = func(done func(string, []byte, string)) { finishPick = done }
+		a.DecodeRecognizeAudio = func(_ string, _ []byte, done func([]int16, string)) { done(recognizeTone(4), "") }
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+			return func() { stopped.Add(1) }, nil
+		}
+		defer a.stopMicRecognition()
+
+		tt := openRecognizeScreen(t, a, run)
+		clickAll(t, tt, locales.RecognizePickFile(), locales.RecognizeListen())
+		finishPick("", nil, "file dialog failed")
+		finishPick("late.m4a", []byte("late"), "")
+		tt.Frame()
+		if !a.Store.Recognize.Listening || a.Store.Recognize.Err != "" || stopped.Load() != 0 || calls.Load() != 0 {
+			t.Fatalf("late pick disrupted listen: listening=%v err=%q stopped=%d calls=%d", a.Store.Recognize.Listening, a.Store.Recognize.Err, stopped.Load(), calls.Load())
+		}
+		clickAll(t, tt, locales.RecognizeStop())
+		if stopped.Load() != 1 || !p.Playing() {
+			t.Fatalf("clean stop failed: stopped=%d playing=%v", stopped.Load(), p.Playing())
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+
+	t.Run("LateDropAfterLeaveAndReturnIgnored", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		var calls atomic.Int32
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"POST /api/v1/recognize": func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				testkit.Reply(w, http.StatusOK, idolRecognizeMatch())
+			},
+		})
+		var finishRead func(string, []byte, string)
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+			return func() {}, nil
+		}
+		a.ReadRecognizePath = func(_ string, done func(string, []byte, string)) { finishRead = done }
+		a.DecodeRecognizeAudio = func(_ string, _ []byte, done func([]int16, string)) { done(recognizeTone(4), "") }
+
+		tt := openRecognizeScreen(t, a, run)
+		dropData, err := transfer.FileData("/virtual/slow.m4a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if op := tt.DropData(ui.Point{X: 520, Y: 260}, dropData, transfer.Copy); op == transfer.None {
+			t.Fatal("Recognize rejected file drop")
+		}
+		tt.Frame()
+		clickAll(t, tt, locales.NavHome())
+		finishRead("slow.m4a", []byte("fake"), "")
+		tt.Frame()
+		clickAll(t, tt, locales.NavRecognize())
+		finishRead("slow.m4a", []byte("fake"), "")
+		tt.Frame()
+		if calls.Load() != 0 || a.Store.Recognize.Busy || a.Store.Recognize.Result != nil {
+			t.Fatalf("late drop ran across leave/return: calls=%d busy=%v result=%+v", calls.Load(), a.Store.Recognize.Busy, a.Store.Recognize.Result)
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+
+	t.Run("FileErrorClearsStaleNoMatchAndSyncPermissionDeniedResumes", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, _ := newTestApp(remoteSettings())
+		a.Screen, a.Store.Conn.Phase = ScreenRecognize, client.Live
+		var cmds []string
+		playingRecognizePlayer(a, func(cmd string) { cmds = append(cmds, cmd) })
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+			return nil, errors.New("NotAllowedError: Permission denied")
+		}
+		a.PickRecognizeFile = func(done func(string, []byte, string)) { done("", nil, locales.RecognizeInvalidFile()) }
+		a.Store.Recognize.Result = &client.RecognizeResult{Matched: false}
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+		tt.Frame()
+		clickAll(t, tt, locales.RecognizePickFile())
+		if !tt.HasText(locales.RecognizeInvalidFile()) || tt.HasText(locales.RecognizeNoMatchTitle()) || a.Store.Recognize.Result != nil {
+			t.Fatalf("stale NoMatch survived file error: result=%+v texts=%v", a.Store.Recognize.Result, tt.Texts())
+		}
+		clickAll(t, tt, locales.RecognizeListen())
+		if !tt.HasText("NotAllowedError: Permission denied") || strings.Join(cmds, ",") != "pause,resume" {
+			t.Fatalf("sync permission denied failed recovery: err=%q cmds=%v", a.Store.Recognize.Err, cmds)
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+}
+
+func TestRecognizeHistoryAutoPlayAndAsyncRestartRaces(t *testing.T) {
+	t.Parallel()
+
+	t.Run("SelectHistoryCancelsPendingAutoPlay", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		release, started := make(chan struct{}), make(chan struct{}, 1)
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"POST /api/v1/recognize": func(w http.ResponseWriter, _ *http.Request) { testkit.Reply(w, http.StatusOK, idolRecognizeMatch()) },
+			"POST " + playerrpc.Path: func(w http.ResponseWriter, _ *http.Request) {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				<-release
+				testkit.Reply(w, http.StatusOK, playerrpc.Reply[playerrpc.ResolveResult]{Method: string(playerrpc.Resolve), Result: playerrpc.ResolveResult{Codec: "alac"}})
+			},
+		})
+		p := NewPlayback()
+		p.Available.Set(true)
+		var playMu sync.Mutex
+		var played []string
+		p.Play = func(q []listening.Track, s listening.Start) {
+			playMu.Lock()
+			for _, tr := range q {
+				played = append(played, tr.ID)
+			}
+			playMu.Unlock()
+			p.Begin(q, s)
+		}
+		a.Player = p
+		a.Store.Recognize.History = []store.RecognizeHistoryEntry{{
+			Source: "mic", Result: client.RecognizeResult{Matched: true, Match: client.RecognizeMatch{Matched: true, ShazamKey: "old", Title: "Old Unmapped", Artist: "Indie"}},
+		}}
+		var pushChunk func([]int16, float32)
+		a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+			pushChunk = onChunk
+			return func() {}, nil
+		}
+
+		tt := openRecognizeScreen(t, a, run)
+		clickAll(t, tt, locales.RecognizeAutoPlay(), locales.RecognizeListen())
+		pushChunk(recognizeTone(4), 0.75)
+		run(func() bool { tt.Frame(); return a.Store.Recognize.Result != nil && a.Store.Recognize.Result.Matched })
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("playback prefetch did not start")
+		}
+		clickAll(t, tt, locales.RecognizeHistory(), "Old Unmapped")
+		settled := false
+		a.Store.PrefetchRecognizedPlaybackWith("1707581765", "jp", a.Settings.AudioPreferences.Stream, func() { settled = true })
+		unblock()
+		run(func() bool { tt.Frame(); return settled })
+		playMu.Lock()
+		defer playMu.Unlock()
+		if len(played) > 0 {
+			t.Fatalf("stale prefetch auto-played %v after history switch", played)
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+
+	t.Run("RapidStopThenListenAsyncResume", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, run := demoOver(t, nil)
+		var events []string
+		p := playingRecognizePlayer(a, func(cmd string) { events = append(events, "player:"+cmd) })
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+			return func() { events = append(events, "capture:stop") }, nil
+		}
+		defer a.stopMicRecognition()
+
+		tt := openRecognizeScreen(t, a, run)
+		clickAll(t, tt, locales.RecognizeListen())
+		p.Update(listening.Status{ID: "9001", Playing: false})
+		clickAll(t, tt, locales.RecognizeStop(), locales.RecognizeListen())
+		if want := "player:pause,capture:stop,player:resume,player:pause"; strings.Join(events, ",") != want {
+			t.Fatalf("events=%v, want [%s]", events, want)
+		}
+		p.Update(listening.Status{ID: "9001", Playing: true})
+		clickAll(t, tt, locales.RecognizeStop())
+		if want := "player:pause,capture:stop,player:resume,player:pause,capture:stop,player:resume"; strings.Join(events, ",") != want {
+			t.Fatalf("events after second stop=%v, want [%s]", events, want)
+		}
+		clickAll(t, tt, locales.NavHome())
+		for _, pl := range []bool{false, true, false} {
+			p.Update(listening.Status{ID: "9001", Playing: pl})
+		}
+		events = nil
+		clickAll(t, tt, locales.NavRecognize(), locales.RecognizeListen(), locales.RecognizeStop())
+		if strings.Join(events, ",") != "capture:stop" {
+			t.Fatalf("events for manually paused track=%v, want [capture:stop]", events)
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+}
+
+func TestRecognizeSourceDownloadStateAndSearchFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("SourceKeptAcrossTabsAndClampedWhenUnsupported", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"POST /api/v1/recognize": func(w http.ResponseWriter, _ *http.Request) { testkit.Reply(w, http.StatusOK, idolRecognizeMatch()) },
+		})
+		act, _ := a.Act.(*fakeActions)
+		var sysOK atomic.Bool
+		sysOK.Store(true)
+		var pushChunk func([]int16, float32)
+		var got []AudioCaptureSource
+		a.CanCaptureSystemAudio = sysOK.Load
+		a.StartAudioCapture = func(src AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+			got = append(got, src)
+			pushChunk = onChunk
+			return func() {}, nil
+		}
+		defer a.stopMicRecognition()
+
+		tt := openRecognizeScreen(t, a, run)
+		clickAll(t, tt, locales.RecognizeSourceSystem(), locales.NavQueue(), locales.NavRecognize(), locales.RecognizeListen())
+		pushChunk(recognizeTone(4), 0.8)
+		run(func() bool { tt.Frame(); return a.Store.Recognize.Result != nil && a.Store.Recognize.Result.Matched })
+		clickAll(t, tt, locales.NavQueue(), locales.NavRecognize(), locales.RecognizeListenAgain())
+		a.stopMicRecognition()
+		tt.Frame()
+		clickAll(t, tt, locales.RecognizeSourceMic(), locales.NavQueue(), locales.NavRecognize(), locales.RecognizeListen())
+		a.stopMicRecognition()
+		tt.Frame()
+		clickAll(t, tt, locales.RecognizeSourceSystem())
+		sysOK.Store(false)
+		clickAll(t, tt, locales.RecognizeListen())
+		a.stopMicRecognition()
+		tt.Frame()
+		clickAll(t, tt, locales.NavQueue(), locales.NavRecognize())
+		want := []AudioCaptureSource{AudioCaptureSystem, AudioCaptureSystem, AudioCaptureMic, AudioCaptureMic}
+		if tt.HasText(locales.RecognizeSourceSystem()) || len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] || got[3] != want[3] {
+			t.Fatalf("sources=%v want=%v texts=%v", got, want, tt.Texts())
+		}
+		if act != nil && act.applied != nil {
+			t.Fatalf("source toggle unexpectedly persisted settings: %+v", act.applied)
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+
+	t.Run("MatchAndEditionsReactToDownloadAndNarrowLayout", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		match := idolRecognizeMatch()
+		song := *match.Song
+		ed := client.SearchHit{ID: "1707589999", Type: "song", Name: "アイドル", ArtistName: "YOASOBI", AlbumName: "Idol - Single", AlbumID: "1707589990", ReleaseDate: "2023-04-12", DurationMS: 213000, URL: "https://music.apple.com/jp/song/1707589999"}
+		match.Editions = []client.SearchHit{ed}
+		var submits atomic.Int32
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"POST /api/v1/downloads": func(w http.ResponseWriter, r *http.Request) {
+				var req domain.DownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				submits.Add(1)
+				if len(req.URLs) > 0 && req.URLs[0] == song.URL {
+					testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: 1, Results: []domain.SubmitResult{{
+						URL: song.URL, Status: domain.SubmitAccepted, Job: &domain.Job{ID: "job-main", Status: domain.JobQueued, ResourceKind: domain.ResourceAlbum, ResourceID: song.AlbumID},
+					}}})
+					return
+				}
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: 1, Results: []domain.SubmitResult{{
+					URL: ed.URL, Status: domain.SubmitAlreadyDownloaded, Job: &domain.Job{ID: "job-ed", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: ed.AlbumID},
+				}}})
+			},
+		})
+		a.Store.Recognize.Result = &match
+		tt := openRecognizeScreen(t, a, run)
+		clickAll(t, tt, locales.ActionDownload())
+		run(func() bool {
+			tt.Frame()
+			m, _ := a.Store.HitMark(song)
+			return submits.Load() == 1 && m == store.MarkActive
+		})
+		if !tt.HasText(locales.TileInQueue()) || tt.HasText(locales.RecognizeDownloaded()) {
+			t.Fatalf("active download mismatch: texts=%v", tt.Texts())
+		}
+		donePayload, _ := json.Marshal(domain.Job{ID: "job-main", Status: domain.JobCompleted, ResourceKind: domain.ResourceAlbum, ResourceID: song.AlbumID})
+		a.Store.ApplyEvent("job-main", domain.Event{ID: 1, JobID: "job-main", Type: domain.EventJobFinished, Payload: donePayload})
+		a.SyncStore()
+		tt.Frame()
+		if !tt.HasText(locales.RecognizeDownloaded()) || !tt.HasText(locales.ActionDownloadAgain()) {
+			t.Fatalf("completed song missing Downloaded/Download again: texts=%v", tt.Texts())
+		}
+		clickAll(t, tt, locales.ActionDownload()+" · "+ed.AlbumName)
+		run(func() bool {
+			tt.Frame()
+			m, _ := a.Store.HitMark(ed)
+			return submits.Load() == 2 && m == store.MarkDone
+		})
+		if _, ok := tt.Find(a.tileActionLabel(tileLabelInLibraryAgain, ed.AlbumName)); !ok || !tt.HasText(recognizeFacts("2023", a.songLength(ed.DurationMS), locales.RecognizeDownloaded())) {
+			t.Fatalf("edition did not reflect MarkDone: texts=%v", tt.Texts())
+		}
+		tt.Resize(390, 844)
+		tt.Frame()
+		if r, ok := tt.Find(locales.ActionDownloadAgain()); !ok || r.X < 0 || r.X+r.W > 390 {
+			t.Fatalf("narrow download action out of bounds: ok=%v rect=%v", ok, r)
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+
+	t.Run("UnmappedSearchCatalogClearsSameTermArtist", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		const term = "Mystery Song Mystery Artist"
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"GET /api/v1/search": func(w http.ResponseWriter, r *http.Request) {
+				testkit.Reply(w, http.StatusOK, client.SearchResult{Term: r.URL.Query().Get("term"), Storefront: "us"})
+			},
+		})
+		a.Store.SetOmniText(term)
+		a.Store.WantSearch(term)
+		a.Store.Search.Artist.ID = "artist-old-99"
+		a.Store.Search.Artist.Artist = client.SearchHit{ID: "artist-old-99", Type: "artist", Name: "Old Artist"}
+		a.Store.Recognize.Result = &client.RecognizeResult{Matched: true, Match: client.RecognizeMatch{Matched: true, ShazamKey: "u1", Title: "Mystery Song", Artist: "Mystery Artist"}}
+
+		tt := openRecognizeScreen(t, a, run)
+		clickAll(t, tt, locales.RecognizeSearchCatalog())
+		if a.Screen != ScreenHome || a.Store.Search.Artist.ID != "" || a.Store.Omni.Text != term {
+			t.Fatalf("Search catalog failed to clear artist: screen=%v artist=%q omni=%q", a.Screen, a.Store.Search.Artist.ID, a.Store.Omni.Text)
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+}
+
+func TestRecognizeInterruptedCapture(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		leave func(*App)
+	}{
+		{"sidebar", func(a *App) { a.Go(ScreenHome) }},
+		{"push", func(a *App) { a.push(ScreenQueue) }},
+		{"back", func(a *App) { a.Back() }},
+		{"setup", func(a *App) { a.OpenSetup(a.Settings.Mode) }},
+		{"upgrade", func(a *App) { a.OpenReleaseWelcome(false, false) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui.TakeTurn(t)
+			a, _ := newTestApp(remoteSettings())
+			a.Screen, a.Store.Conn.Phase = ScreenRecognize, client.Live
+			var stopped int
+			var fail func(string)
+			a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), onError func(string)) (func(), error) {
+				fail = onError
+				return func() { stopped++ }, nil
+			}
+			defer a.stopMicRecognition()
+			a.startLiveRecognition(AudioCaptureMic)
+			if !a.Store.Recognize.Listening {
+				t.Fatal("capture never started")
+			}
+			tc.leave(a)
+			if a.Screen == ScreenRecognize {
+				t.Fatal("navigation never left recognition")
+			}
+			fail("late capture callback")
+			if stopped != 1 || a.Store.Recognize.Listening || a.Store.Recognize.Err != "" {
+				t.Fatalf("stop count %d, listening %t, error %q", stopped, a.Store.Recognize.Listening, a.Store.Recognize.Err)
+			}
+		})
+	}
+}
+
+func TestRecognizeSupersededDecodeAndCancelledPicker(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.Store.Conn.Phase = ScreenRecognize, client.Live
+	var finish func([]int16, string)
+	a.DecodeRecognizeAudio = func(_ string, _ []byte, done func([]int16, string)) { finish = done }
+	a.PickRecognizeFile = func(done func(string, []byte, string)) { done("", nil, "") }
+	a.submitRecognizeClip("first.wav", []byte{1})
+	if !a.Store.Recognize.Busy {
+		t.Fatal("not decoding")
+	}
+	a.triggerRecognizePick()
+	finish(nil, "stale decode")
+	if r := a.Store.Recognize; r.Busy || r.Stage != "" || r.Err != "" {
+		t.Errorf("state after cancellation: busy=%v stage=%q err=%q", r.Busy, r.Stage, r.Err)
+	}
 }

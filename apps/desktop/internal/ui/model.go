@@ -316,8 +316,11 @@ type App struct {
 	// a browser tab (macOS/Linux Chromium) rather than whole-OS system audio.
 	SystemAudioIsTabOnly bool
 	// micStop holds the active capture stop handle, if any.
-	micStop func()
-	micSeq  uint64
+	micStop            func(resumePlayer bool)
+	micSeq             uint64
+	micPlayback        recognizePlayback
+	recognizeSource    AudioCaptureSource
+	recognizeSourceSet bool
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)
@@ -663,6 +666,16 @@ func (a *App) goScreenAllowed(s Screen, focusHome bool) {
 	a.enterScreenNow(s, focusHome)
 }
 
+// All navigation paths, including Back and forced setup, retire capture
+// and outstanding file callbacks before the next screen can accept input.
+func (a *App) setScreen(next Screen) {
+	previous := a.Screen
+	a.Screen = next
+	if next != ScreenRecognize && (previous == ScreenRecognize || a.micStop != nil) {
+		a.endRecognition(true)
+	}
+}
+
 func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	a.closeSidebarDrawer()
 	if s != ScreenAlbum {
@@ -673,12 +686,9 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	}
 	a.fly.instant = true
 	a.trail = nil
-	a.Screen = s
+	a.setScreen(s)
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
-	}
-	if s != ScreenRecognize {
-		a.stopMicRecognition()
 	}
 	if s == ScreenHome && focusHome {
 		a.requestFieldFocus()
@@ -701,16 +711,13 @@ func (a *App) push(s Screen) {
 	}
 	a.closeSidebarDrawer()
 	a.cancelSettingsWarm()
-	if s != ScreenRecognize {
-		a.stopMicRecognition()
-	}
 	if a.Screen == ScreenHome && s != ScreenHome {
 		a.artistFly.snap()
 	}
 	if a.Screen != s && a.Screen != ScreenSetup {
 		a.trail = append(a.trail, a.Screen)
 	}
-	a.Screen = s
+	a.setScreen(s)
 	a.Sync()
 }
 
@@ -760,7 +767,7 @@ func (a *App) Back() {
 			a.focusField = false
 		}
 	}
-	a.Screen = to
+	a.setScreen(to)
 	a.Sync()
 }
 

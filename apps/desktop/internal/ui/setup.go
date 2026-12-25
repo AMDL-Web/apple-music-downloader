@@ -169,7 +169,7 @@ func (a *App) OpenSetup(m mode.Kind) {
 	}
 	f.ensureSignals()
 	a.Store.CloseDetail()
-	a.Screen = ScreenSetup
+	a.setScreen(ScreenSetup)
 	a.Sync()
 }
 

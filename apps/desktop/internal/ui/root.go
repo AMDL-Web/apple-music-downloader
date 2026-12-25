@@ -87,6 +87,7 @@ func (a *App) View() {
 	ui.Watch(hidden.Get, func(h, _ bool) {
 		a.SetWindowHidden(h)
 	})
+	a.watchRecognizePlayback()
 
 	// Redirect away from Library if the last Apple Library account is disabled.
 	ui.Watch(func() bool {
