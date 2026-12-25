@@ -188,7 +188,7 @@ export function applyJobEvents(state, events) {
     // fallback or terminal item event reports the result and its reason.
     if (ev.item_id && ev.type === 'codec_failed') return;
     if (ev.item_id && ev.type === 'operation_exhausted' &&
-        (ev.payload?.operation === 'download' || ev.payload?.operation === 'decrypt')) return;
+        (ev.payload?.operation === 'download' || ev.payload?.operation === 'decrypt' || ev.payload?.operation === 'cover')) return;
     if (!activityIds) {
       activityIds = new Set();
       for (const a of s.activity) activityIds.add(a.id);

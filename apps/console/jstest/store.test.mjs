@@ -25,6 +25,7 @@ test('codec attempts yield one downgrade warning, not a track failure, live and 
     { id: 2, type: 'codec_failed', item_id: 'a', phase: 'aac', message: reason },
     { id: 3, type: 'codec_fallback', item_id: 'a', payload: { id: 'a', requested_codec: 'alac', from_codec: 'aac', to_codec: 'aac-classic', reason } },
     { id: 4, type: 'operation_exhausted', item_id: 'b', phase: 'alac', payload: { operation: 'download', codec: 'alac' } },
+    { id: 41, type: 'operation_exhausted', item_id: 'b', phase: 'cover', payload: { operation: 'cover', error: 'cdnhttp: cover 5000x5000 timed out' } },
     { id: 5, type: 'codec_failed', item_id: 'b', phase: 'alac' },
     { id: 6, type: 'item_failed', item_id: 'b' },
     { id: 7, type: 'operation_exhausted', phase: 'resolve_tracks' },

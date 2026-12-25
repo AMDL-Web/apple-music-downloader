@@ -22,6 +22,7 @@ func TestCodecAttemptsReportOnlyFallbackOrTerminalOutcome(t *testing.T) {
 		})},
 		{Type: domain.EventItemCompleted, ItemID: item.ID},
 		{Type: domain.EventOperationExhausted, ItemID: "other", Phase: "alac", Payload: json.RawMessage(`{"operation":"download","codec":"alac"}`)},
+		{Type: domain.EventOperationExhausted, ItemID: "other", Phase: "cover", Payload: json.RawMessage(`{"operation":"cover","error":"cdnhttp: cover 5000x5000 timed out"}`)},
 		{Type: domain.EventCodecFailed, ItemID: "other", Phase: "alac"},
 		{Type: domain.EventItemFailed, ItemID: "other"},
 		{Type: domain.EventOperationExhausted, Phase: "resolve_tracks"},

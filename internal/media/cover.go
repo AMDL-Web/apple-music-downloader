@@ -42,7 +42,7 @@ type coverFetcher interface {
 
 const (
 	defaultCoverCacheBytes     int64 = 64 << 20
-	constrainedCoverCacheBytes int64 = 12 << 20
+	constrainedCoverCacheBytes int64 = 16 << 20
 )
 
 func coverCacheLimitBytes() int64 {
@@ -106,7 +106,9 @@ func (c *coverCache) fetch(ctx context.Context, artworkURLs []string, format, si
 	cacheable := !coverCacheSkipped(ctx)
 	budget := c.budget
 	if budget <= 0 {
-		budget = applemusic.DefaultCoverTotalBudget
+		// Let FetchCover enforce its 25s base budget on idle/stalled edges and
+		// extend up to DefaultCoverMaxTotalBudget while body bytes keep flowing.
+		budget = applemusic.DefaultCoverMaxTotalBudget
 	}
 	budgetCtx, cancelBudget := context.WithTimeout(ctx, budget)
 	defer cancelBudget()
@@ -490,7 +492,7 @@ func (d *Downloader) prefetchEmbeddedCoversForTracks(ctx context.Context, collec
 	format, size := d.cfg.Download.EffectiveEmbedCoverFormat(), d.cfg.Download.EffectiveEmbedCoverSize()
 	budget := d.covers.budget
 	if budget <= 0 {
-		budget = applemusic.DefaultCoverTotalBudget
+		budget = applemusic.DefaultCoverMaxTotalBudget
 	}
 	log := logging.FromContext(ctx, d.logger)
 	var wg sync.WaitGroup

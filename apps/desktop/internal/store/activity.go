@@ -175,8 +175,10 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		raw := firstNonEmpty(it.Error, stripAttemptPrefix(e.Message))
 		return locales.ActivityRetryingAttempt(target, it.Attempt, it.MaxAttempts) + detail(FriendlyDownloadError(raw)), ActivityWarn, true
 	case domain.EventOperationExhausted:
-		// Download/decrypt exhaust only the current codec's retry budget.
-		if e.ItemID != "" && (it.Operation == "download" || it.Operation == "decrypt") {
+		// Download/decrypt exhaust only the current codec's retry budget; cover
+		// enrichment failure is non-fatal and already emits its own
+		// EventStandaloneCoverFailed warning instead of failing the track.
+		if e.ItemID != "" && (it.Operation == "download" || it.Operation == "decrypt" || it.Operation == "cover") {
 			return "", 0, false
 		}
 		raw := firstNonEmpty(it.Error, stripAttemptPrefix(e.Message))

@@ -30,8 +30,10 @@ const (
 	standaloneCoverGraceTimeout = 2 * time.Second
 	// standaloneCoverBackgroundTimeout bounds detached standalone cover writes
 	// after an audio run completes and detaches them so a wedged upstream
-	// cannot hold a background goroutine indefinitely.
-	standaloneCoverBackgroundTimeout = 30 * time.Second
+	// cannot hold a background goroutine indefinitely. Aligned with
+	// DefaultCoverMaxTotalBudget so slow-but-steady 5000x5000 PNG downloads can
+	// finish cleanly in the background.
+	standaloneCoverBackgroundTimeout = applemusic.DefaultCoverMaxTotalBudget
 )
 
 var errStandaloneCoverTimeout = errors.New("standalone cover background timeout")
