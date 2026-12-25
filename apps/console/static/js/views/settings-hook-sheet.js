@@ -205,7 +205,7 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
   const host = editing ? String(editing.origin || '').replace(/^https?:\/\//, '') : '';
   return html`<${Dialog} name="hook" className="sheet sheet-hook" placement=${phone ? 'bottom' : 'center'} labelledBy="hook-sheet-title" onClose=${close}>
     <div class="sheet-head hook-sheet-head">
-      ${showBack ? html`<${Button} variant="ghost" size="sm" icon="chevron-left" className="hook-back" aria-label="Back" onClick=${back} />` : null}
+      ${showBack ? html`<${Button} variant="ghost" size="sm" icon="chevron-left" className="hook-back" aria-label="Back" disabled=${busy} onClick=${busy ? undefined : back} />` : null}
       <h2 id="hook-sheet-title" class="card-title hook-sheet-title" tabindex="-1" data-autofocus>${title}</h2>
       <${Button} variant="ghost" size="sm" icon="x" aria-label="Close" onClick=${close} />
     </div>

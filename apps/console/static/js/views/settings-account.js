@@ -173,11 +173,12 @@ export function AccountPanel() {
         </section>`
       : null}
     ${res && !(w && w.login_supported === false)
-      ? html`<${LoginForm} onDone=${reload} again=${accounts.length > 0 || showUnlisted} prefillUser=${prefillUser} prefillSeq=${prefillSeq} />`
+      ? html`<${LoginForm} key=${prefillSeq} onDone=${reload} again=${accounts.length > 0 || showUnlisted} prefillUser=${prefillUser} prefillSeq=${prefillSeq} />`
       : null}
     <${TokenForm} accounts=${accounts} ready=${!!accountsRes && !accountsRes.error} />
     ${devicesAccount
       ? html`<${DevicesDialog}
+          key=${devicesAccount.id}
           account=${devicesAccount}
           onClose=${() => setDevicesAccount(null)}
           onChanged=${reload}
@@ -206,34 +207,48 @@ function DevicesDialog({ account, onClose, onChanged, onReauth }) {
   const app = useApp();
   const [state, setState] = useState({ loading: true, data: null, error: null });
   const [removing, setRemoving] = useState('');
+  const live = useRef(true);
+  const loadCtrl = useRef(null);
   const label = accountLabel(account) || account.id;
 
   const load = async () => {
+    loadCtrl.current?.abort();
+    const ctrl = new AbortController();
+    loadCtrl.current = ctrl;
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
-      const data = await listAccountDevices(account.id);
+      const data = await listAccountDevices(account.id, { signal: ctrl.signal });
+      if (ctrl.signal.aborted) return;
       setState({ loading: false, data, error: null });
     } catch (error) {
+      if (ctrl.signal.aborted) return;
       setState((s) => ({ ...s, loading: false, error }));
     }
   };
 
   useEffect(() => {
+    live.current = true;
     load();
+    return () => {
+      live.current = false;
+      loadCtrl.current?.abort();
+    };
   }, [account.id]);
 
   const unbind = async (slot) => {
     if (removing) return;
     setRemoving(slot.guid);
+    setState((s) => (s.error ? { ...s, error: null } : s));
     try {
       await removeAccountDevice(account.id, slot.guid);
+      if (!live.current) return;
       app.toast({ message: `Unbound ${deviceSlotTitle(slot)}`, role: 'success' });
       onChanged();
       await load();
     } catch (error) {
-      setState((s) => ({ ...s, error }));
+      if (live.current) setState((s) => ({ ...s, error }));
     } finally {
-      setRemoving('');
+      if (live.current) setRemoving('');
     }
   };
 
@@ -382,7 +397,7 @@ function LogoutDialog({ account, onClose, onDone }) {
 function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
   const app = useApp();
   const [step, setStep] = useState('credentials');
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(prefillUser);
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [loginId, setLoginId] = useState('');
@@ -394,9 +409,6 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
 
   useEffect(() => {
     if (!prefillSeq) return;
-    setStep('credentials');
-    setFailure(null);
-    if (prefillUser) setUsername(prefillUser);
     if (passRef.current) {
       passRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
       passRef.current.focus();
@@ -566,14 +578,20 @@ const TOKEN_SOURCE = { wrapper: 'from Apple ID sign-in', manual: 'given here', n
  * account listed it targets the wrapper's one account, id wrapper.
  */
 function TokenForm({ accounts, ready }) {
-  const app = useApp();
   const targets = accounts.length ? accounts : [{ id: 'wrapper' }];
   const [id, setId] = useState('');
+  const target = targets.find((a) => a.id === id) || targets[0];
+  // Keep in-flight writes and drafts attached to their owner, even when
+  // a status refresh removes the selected account or changes the default.
+  return html`<${TokenEditor} key=${target.id} target=${target} targets=${targets} setId=${setId} ready=${ready} />`;
+}
+
+function TokenEditor({ target, targets, setId, ready }) {
+  const app = useApp();
   const [token, setToken] = useState('');
   const [mode, setMode] = useState('fallback');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const target = targets.find((a) => a.id === id) || targets[0];
   // Only the selected account needs a cold lookup. Drop replies that race
   // an account switch, a mutation or a newer list snapshot.
   const [detail, setDetail] = useState(null);
@@ -629,7 +647,10 @@ function TokenForm({ accounts, ready }) {
     </p>
     <div class="form-row">
       <label class="field-label" for="token-value">Token</label>
-      <input id="token-value" class="field-input mono" type="password" autocomplete="off" spellcheck="false" value=${token} onInput=${(e) => setToken(e.currentTarget.value)} />
+      <input id="token-value" class="field-input mono" type="password" autocomplete="off" spellcheck="false" value=${token} onInput=${(e) => {
+        setToken(e.currentTarget.value);
+        setError(null);
+      }} />
     </div>
     <div class="form-row">
       <label class="field-label" for="token-mode">Use it</label>

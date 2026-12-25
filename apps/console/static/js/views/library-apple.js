@@ -155,18 +155,31 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const kind = filters.kind;
   const [ids, reloadIds] = useRecordIds(app);
   const [page, setPage] = useState({ items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' });
+  const loadCtrl = useRef(null);
   const key = `${kind}|${filters.q}`;
   const load = (offset) => {
+    loadCtrl.current?.abort();
+    const ctrl = new AbortController();
+    loadCtrl.current = ctrl;
     setPage((s) => ({ ...s, loading: offset === 0 && s.items.length === 0, more: offset > 0 }));
-    return listAppleLibrary(kind, { limit: PAGE, offset, ...(filters.q ? { q: filters.q } : {}) }).then(
-      (r) => setPage((s) => ({ items: offset ? [...s.items, ...r.items] : r.items, total: r.total, loading: false, error: null, more: false, syncedAt: r.synced_at || '' })),
-      (error) => setPage((s) => ({ ...s, loading: false, error, more: false })),
+    return listAppleLibrary(kind, { limit: PAGE, offset, ...(filters.q ? { q: filters.q } : {}) }, { signal: ctrl.signal }).then(
+      (r) => {
+        if (ctrl.signal.aborted) return;
+        setPage((s) => ({ items: offset ? [...s.items, ...r.items] : r.items, total: r.total, loading: false, error: null, more: false, syncedAt: r.synced_at || '' }));
+      },
+      (error) => {
+        if (ctrl.signal.aborted) return;
+        setPage((s) => ({ ...s, loading: false, error, more: false }));
+      },
     );
   };
   useEffect(() => setPage({ items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' }), [key]);
   const wasSyncing = useRef(syncing);
   useEffect(() => {
     load(0);
+    return () => {
+      loadCtrl.current?.abort();
+    };
   }, [key, app.epoch]);
   useEffect(() => {
     if (wasSyncing.current && !syncing) load(0);
@@ -200,6 +213,10 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   };
   const [open, setOpen] = useState('');
   const [bulkOpen, setBulkOpen] = useState(false);
+  useEffect(() => {
+    setOpen('');
+    setBulkOpen(false);
+  }, [kind]);
 
   const st = status.data;
   const unavailable = (st && !st.available) || (page.error && page.error.code === 'apple_library_unavailable');
@@ -364,31 +381,46 @@ function AppleBulkDownloadDialog({ kind, q, syncing, onClose, onQueued }) {
   const app = useApp();
   const [state, setState] = useState({ loading: true, preview: null, error: null });
   const [submitting, setSubmitting] = useState(false);
+  const live = useRef(true);
+  const previewCtrl = useRef(null);
 
   const loadPreview = async () => {
+    previewCtrl.current?.abort();
+    const ctrl = new AbortController();
+    previewCtrl.current = ctrl;
     setState({ loading: true, preview: null, error: null });
     try {
       const body = { kind, preview: true, ...(q ? { q } : {}) };
-      const preview = await downloadAppleLibrary(body);
+      const preview = await downloadAppleLibrary(body, { signal: ctrl.signal });
+      if (ctrl.signal.aborted) return;
       setState({ loading: false, preview, error: null });
     } catch (error) {
+      if (ctrl.signal.aborted) return;
       setState({ loading: false, preview: null, error });
     }
   };
 
   useEffect(() => {
+    live.current = true;
     loadPreview();
+    return () => {
+      live.current = false;
+      previewCtrl.current?.abort();
+    };
   }, [kind, q]);
 
   const confirm = async () => {
     if (submitting || !state.preview || state.preview.eligible === 0) return;
     setSubmitting(true);
+    setState((s) => (s.error ? { ...s, error: null } : s));
     try {
       const body = { kind, preview: false, ...(q ? { q } : {}) };
       const res = await downloadAppleLibrary(body);
+      if (!live.current) return;
       app.toast(appleBulkToast(kind, res));
       onQueued();
     } catch (error) {
+      if (!live.current) return;
       setState((s) => ({ ...s, error }));
       setSubmitting(false);
     }
