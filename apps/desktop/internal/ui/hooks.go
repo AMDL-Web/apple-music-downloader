@@ -12,6 +12,7 @@ import (
 
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/hooks"
 )
 
 type hookEventOption struct {
@@ -42,7 +43,8 @@ const hookTestShown = 10 * time.Second
 
 // hookSheet is the sheet that adds a webhook, or edits one.
 type hookSheet struct {
-	open bool
+	command hooks.Entry
+	open    bool
 	// editing is the hook edited, "" when adding; kind is the service it
 	// looks made for.
 	editing, kind string
@@ -129,7 +131,7 @@ func hookLook(kind string, command bool) (*ui.SVG, style.Color) {
 
 // hookList is the Hooks section: the master switch, then each hook of
 // hooks.yaml. A webhook is switched, tested, edited and deleted here; a
-// command shows where it is edited, the file.
+// command is editable only in a native, owned backend.
 func (a *App) hookList() {
 	ui.Show(func() bool {
 		_ = a.sig.revHooks.Get()
@@ -187,7 +189,7 @@ func (a *App) hookList() {
 					_ = a.sig.revHooks.Get()
 					_ = a.sig.revServer.Get()
 					h := a.Store.Server.Hooks
-					return h != nil && len(h.Entries) > 0 && len(a.Store.Server.HookPresets) > 0
+					return h != nil && len(h.Entries) > 0 && (len(a.Store.Server.HookPresets) > 0 || a.localCommands() != nil)
 				}, func() {
 					button(buttonPlain, locales.HookAddHook(), icPlus).OnClick(func() {
 						a.openHookSheet(nil, "")
@@ -204,10 +206,10 @@ func (a *App) hookList() {
 				ui.Show(func() bool {
 					_ = a.sig.revHooks.Get()
 					_ = a.sig.revServer.Get()
-					return len(a.Store.Server.HookPresets) > 0
+					return (len(a.Store.Server.HookPresets) > 0 || a.localCommands() != nil)
 				}, func() {
 					ui.Column().Key("presets").Style(style.Padding(14, 0, 14, 0)).Children(func() {
-						a.presetGrid(func(id string) { a.openHookSheet(nil, id) })
+						a.presetGrid(true, func(id string) { a.openHookSheet(nil, id) })
 					})
 				})
 			}, func() {
@@ -302,14 +304,14 @@ func (a *App) hookRow(item *ui.Store[hookSnap]) {
 		})
 	}
 	renderControls := func() {
-		if command {
+		if command && (initE.Type != "exec" || a.localCommands() == nil) {
 			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Label(locales.HookEditedInYAML()).Children(func() {
 				ui.Icon(icLock).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
 				mono("hooks.yaml", 11).Style(style.TextColor(adaptiveInk.Faint))
 			})
 			return
 		}
-		a.webhookControls(entryName, item)
+		a.hookRowControls(entryName, item, command)
 	}
 	ui.DynamicOn(a.isPhone, func(phone bool) {
 		if phone {
@@ -358,17 +360,23 @@ func (a *App) hookRow(item *ui.Store[hookSnap]) {
 // and menu.
 const hookControls = 150
 
-func (a *App) webhookControls(name string, item *ui.Store[hookSnap]) {
-	button(buttonGhost, locales.ActionTest(), nil).Label(locales.HookTestLabel(name)).OnClick(func() {
-		a.Store.TestHook(name)
-		a.Sync()
-	})
+func (a *App) hookRowControls(name string, item *ui.Store[hookSnap], command bool) {
+	if !command {
+		button(buttonGhost, locales.ActionTest(), nil).Label(locales.HookTestLabel(name)).OnClick(func() {
+			a.Store.TestHook(name)
+			a.Sync()
+		})
+	}
 	enabledMemo := item.Select(func(h *hookSnap) bool { return h.Enabled })
 	onSig := ui.NewSignal(item.Peek().Enabled)
 	ui.Watch(enabledMemo.Get, func(v, _ bool) {
 		onSig.Set(v)
 	})
 	toggle("on-"+name, onSig, locales.HookToggleOn(name)).OnChange(func() {
+		if command {
+			a.toggleCommand(name, onSig.Peek())
+			return
+		}
 		a.Store.SwitchHook(name, onSig.Peek())
 		a.Sync()
 	})
@@ -382,7 +390,15 @@ func (a *App) webhookControls(name string, item *ui.Store[hookSnap]) {
 			a.openConfirm(&pendingChange{open: true, danger: true, verb: locales.ActionDelete(),
 				title: locales.HookDeleteTitle(name),
 				body:  locales.HookDeleteBody(),
-				apply: func() { a.Store.DeleteHook(name) },
+				apply: func() {
+					if command {
+						if act := a.localCommands(); act != nil {
+							act.EditLocalExecHook(name, nil, a.commandChanged)
+						}
+						return
+					}
+					a.Store.DeleteHook(name)
+				},
 			})
 		})
 	}).Label(locales.AccountMoreActionsFor(name))
@@ -426,6 +442,9 @@ func (a *App) hookSubtitleSnap(h hookSnap, command bool) (string, style.Color, s
 
 // findPreset is the backend's preset with id.
 func (a *App) findPreset(id string) (client.HookPreset, bool) {
+	if id == execPresetID && a.localCommands() != nil {
+		return commandPreset(), true
+	}
 	ps := a.Store.Server.HookPresets
 	if i := slices.IndexFunc(ps, func(p client.HookPreset) bool { return p.ID == id }); i >= 0 {
 		return ps[i], true
@@ -443,7 +462,7 @@ func (a *App) hookPreset(id string) client.HookPreset {
 }
 
 // presetGrid is the services a new hook can call, by kind.
-func (a *App) presetGrid(pick func(id string)) {
+func (a *App) presetGrid(adding bool, pick func(id string)) {
 	ui.DynamicOn(func() string {
 		_ = a.sig.revHooks.Get()
 		_ = a.sig.revServer.Get()
@@ -458,6 +477,7 @@ func (a *App) presetGrid(pick func(id string)) {
 		}
 		return sb.String()
 	}, func(_ string) {
+		presets := a.presetsForGrid(adding)
 		groups := []struct {
 			label string
 			kind  string
@@ -469,18 +489,18 @@ func (a *App) presetGrid(pick func(id string)) {
 					// Up to three a row, one width; 1 takes the full row and 2 or 4
 					// split into two columns so a group does not leave a lone
 					// trailing button (e.g. 2+2 instead of 3+1).
-					cols := presetGridCols(countPresets(a.Store.Server.HookPresets, g.kind))
+					cols := presetGridCols(countPresets(presets, g.kind))
 					ui.Box().Style(style.Columns(func() style.TrackList {
 						if a.isPhone() || a.settingsWidth() < 500 {
 							return style.Repeat(1, style.Fr(1))
 						}
 						return style.Repeat(cols, style.Fr(1))
 					}), style.Gap(8)).Children(func() {
-						for _, p := range a.Store.Server.HookPresets {
+						for _, p := range presets {
 							if p.Kind != g.kind {
 								continue
 							}
-							ic, tile := hookLook(p.Kind, false)
+							ic, tile := hookLook(p.Kind, p.ID == execPresetID)
 							id := p.ID
 							b := ui.ButtonBase().Key("preset-"+p.ID).Label(p.Name).Style(
 								style.Height(36), style.Padding(0, 12, 0, 12), style.Gap(8),
@@ -559,6 +579,9 @@ func (a *App) openHookSheet(e *client.HookEntry, preset string) {
 	}
 	if e != nil {
 		d.editing, d.kind = e.Name, e.Preset
+		if e.Type == "exec" && !a.loadCommand(d, e.Name) {
+			return
+		}
 		d.skipEmpty = e.SkipEmpty
 		if e.DebounceSeconds > 0 {
 			d.debounce = strconv.Itoa(e.DebounceSeconds)
@@ -737,7 +760,7 @@ func (a *App) hookDialog() {
 				return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace}
 			}, func(bk hookBodyKey) {
 				if bk.picking {
-					a.presetGrid(func(id string) { a.choosePreset(d, id) })
+					a.presetGrid(d.editing == "", func(id string) { a.choosePreset(d, id) })
 				} else {
 					a.hookForm(d)
 				}
@@ -798,7 +821,7 @@ func (a *App) hookForm(d *hookSheet) {
 		ui.Text(s).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted))
 	}
 	ui.Column().Style(style.Gap(14)).Children(func() {
-		if d.editing == "" {
+		if d.editing == "" || d.preset == execPresetID {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				formLabel(locales.HookName())
 				in := field("hook-name", d.nameSig, "", true)
@@ -808,7 +831,7 @@ func (a *App) hookForm(d *hookSheet) {
 				})
 			})
 		}
-		if d.editing != "" && !d.replace {
+		if d.editing != "" && !d.replace && d.preset != execPresetID {
 			p := a.hookPreset(d.kind)
 			e := a.hookEntry(d.editing)
 			insetRow("", style.Padding(8, 8, 8, 12), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
@@ -1044,7 +1067,7 @@ func (a *App) saveHook(d *hookSheet) {
 		return
 	}
 	name := d.editing
-	if name == "" {
+	if name == "" || d.preset == execPresetID {
 		if d.nameSig != nil {
 			d.name = d.nameSig.Peek()
 		}
@@ -1054,7 +1077,7 @@ func (a *App) saveHook(d *hookSheet) {
 			d.err = locales.HookErrNameNeeded()
 			a.Sync()
 			return
-		case a.freeHookName(name) != name:
+		case name != d.editing && a.freeHookName(name) != name:
 			d.err = locales.HookErrDuplicateName(name)
 			a.Sync()
 			return
@@ -1081,6 +1104,10 @@ func (a *App) saveHook(d *hookSheet) {
 	w.JobTypes = &types
 	skipEmpty := d.skipEmpty
 	w.SkipEmpty = &skipEmpty
+	if d.preset == execPresetID {
+		a.saveCommand(d, name, w)
+		return
+	}
 	if a.hookSheetIsLibrary(d) {
 		rawDeb := d.debounce
 		if d.debounceSig != nil {

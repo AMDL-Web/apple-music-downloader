@@ -178,7 +178,7 @@ func WriteBootstrapFile(path, listen, dbPath string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(path, append([]byte(bootstrapFileHeader), out...), 0o600)
+	return WriteFileAtomic(path, append([]byte(bootstrapFileHeader), out...), 0o600)
 }
 
 // BackupMigration preserves the original snapshot across retries. Recheck
@@ -199,7 +199,7 @@ func BackupMigration(path string, raw []byte) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(dst, raw, 0o600)
+	return WriteFileAtomic(dst, raw, 0o600)
 }
 
 // LoopbackListen reports whether addr targets a loopback interface.

@@ -60,6 +60,7 @@ import (
 // LocalLibrary borrows the embedded backend's services. None of these
 // capabilities adds a route to the HTTP service.
 type LocalLibrary struct {
+	LocalHooks   *hooks.Editor
 	Store        *db.Store
 	Pool         *wrapper.Client
 	Song         func(context.Context, string, string) (ampapi.Song, error)
@@ -669,7 +670,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 			return [4]string{d.MusicVideoQuality, d.MusicVideoCodec, d.MusicVideoAudio, d.MusicVideoDynamicRange}
 		}
 		detach = opts.AttachLocal(LocalLibrary{
-			Store: store, Pool: wrapperClient, Song: catalog.SongMetadata, SongMotion: apiServer.SongMotion,
+			LocalHooks: hooksEditor,
+			Store:      store, Pool: wrapperClient, Song: catalog.SongMetadata, SongMotion: apiServer.SongMotion,
 			ResolveVideo: webPlayer.ResolveVideo,
 			CaptureVideoPolicy: func() func() bool {
 				prefs, devices := videoPrefs(), drmStore.Snapshot().Credentials

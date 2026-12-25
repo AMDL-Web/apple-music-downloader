@@ -16,6 +16,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/apps/desktop/internal/playerstate"
+	"amdl/internal/hooks"
 	"amdl/internal/server"
 )
 
@@ -365,3 +366,20 @@ func (l *Library) bindLocal(ctx context.Context, cancel context.CancelFunc, sess
 }
 
 func waitOutput(context.Context) error { return nil }
+
+// BorrowLocalHooks pins the embedded backend through the operation. Remote
+// connections have no binding and cannot provide this capability.
+func (l *Library) BorrowLocalHooks(id uint64, fn func(context.Context, *hooks.Editor) error) error {
+	if id == 0 {
+		return ErrBackendChanged
+	}
+	b := l.acquireBinding(id)
+	if b == nil {
+		return ErrBackendChanged
+	}
+	defer b.users.Done()
+	if b.LocalHooks == nil {
+		return ErrBackendChanged
+	}
+	return fn(b.ctx, b.LocalHooks)
+}
