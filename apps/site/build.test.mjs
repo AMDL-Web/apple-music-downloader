@@ -439,7 +439,11 @@ describe('built site', () => {
 
   test('preserve query parameters in Markdown links and on language redirects', () => {
     assert.equal(inline('[go](/?a=1&b=2)'), '<a href="/?a=1&amp;b=2">go</a>');
-    const script = /<script>([\s\S]*?)<\/script>/.exec(pages['index.html'])[1];
+    const open = '<script>';
+    const start = pages['index.html'].indexOf(open);
+    const end = pages['index.html'].indexOf('</script>', start + open.length);
+    assert.ok(start !== -1 && end !== -1, 'root page should contain an inline redirect script');
+    const script = pages['index.html'].slice(start + open.length, end);
     for (const { code } of LANGS) {
       let url;
       vm.runInNewContext(script, {
