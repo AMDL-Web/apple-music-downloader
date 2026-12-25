@@ -254,10 +254,10 @@ func (a *App) alacRepairModeRow(escapeField *configField) {
 	}
 
 	ui.Row().Key("row-alac-repair-mode").Style(
-		style.Padding(12, 0, 12, 0), style.Gap(12), style.Align(style.Center),
+		style.Padding(8, 0), style.MinHeight(settingsRowHeight), style.Gap(12), style.Align(style.Center),
 	).Children(func() {
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-			ui.Text(escapeField.Label()).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg))
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off)).Children(func() {
+			ui.Text(escapeField.Label()).Style(childLabel())
 			settingsHelp(helpFn)
 		})
 		trigger := settingsSelect("alac-repair-mode", escapeField.Label(), width, curSig, choices).Disabled(off)
@@ -298,10 +298,10 @@ func (a *App) alacFallbackRow(escapeField *configField) {
 	off := a.controlOff(escapeField)
 
 	ui.Row().Key("row-alac-repair-fallback").Style(
-		style.Padding(10, 0, 10, 0), style.Gap(12), style.Align(style.Center),
+		style.Padding(8, 0), style.MinHeight(settingsRowHeight), style.Gap(12), style.Align(style.Center),
 	).Children(func() {
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-			ui.Text(locales.FieldALACRepairFallbackLabel()).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(adaptiveInk.Fg))
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off)).Children(func() {
+			ui.Text(locales.FieldALACRepairFallbackLabel()).Style(childLabel())
 			settingsHelp(locales.FieldALACRepairFallbackHelp)
 		})
 		trigger := settingsSelect("alac-repair-fallback", locales.FieldALACRepairFallbackLabel(), width, curSig, choices).Disabled(off)
