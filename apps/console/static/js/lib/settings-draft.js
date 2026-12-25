@@ -392,6 +392,12 @@ export function remoteRateLimitState(base, readValue, remoteStatus, lockedKeys) 
   };
 }
 
+/** Drops a suppressed wrapper.max_requests_per_second entry so it cannot resurrect later. */
+export function clearSuppressedRateLimit(draft, suppressed) {
+  if (!draft || !suppressed || !Object.hasOwn(draft, REMOTE_RATE_LIMIT_KEY)) return draft || {};
+  return Object.fromEntries(Object.entries(draft).filter(([k]) => k !== REMOTE_RATE_LIMIT_KEY));
+}
+
 /** Derives whether a custom select shows its text input and the text inside it. */
 export function viewCustomSelect(state, field, value) {
   const known = field.options.some((o) => o.value === value);

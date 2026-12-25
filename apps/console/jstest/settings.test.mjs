@@ -32,6 +32,7 @@ import {
   REMOTE_RATE_LIMIT_KEY,
   normalizeWrapperAddress,
   remoteRateLimitState,
+  clearSuppressedRateLimit,
 } from '../static/js/lib/settings-draft.js';
 import { templateInvalidSpecs, templateUnknownVars, templateExample, templateKind, formatReleaseDate } from '../static/js/lib/settings-template.js';
 import { wrapperUnreachable } from '../static/js/lib/settings-account.js';
@@ -835,6 +836,17 @@ test('remoteRateLimitState suppresses stale RPS drafts only for the active match
   // Mismatched remote.address or non-positive server limit does not lock local editing.
   assert.equal(remoteRateLimitState(base, read({}), { ...remote, address: 'http://stale:8080' }, {}).serverManagedRPS, 0);
   assert.equal(remoteRateLimitState(base, read({}), { ...remote, limits: { max_requests_per_second: 0 } }, {}).disabled, false);
+
+  // Saving while RPS is suppressed clears the pre-save RPS draft so it cannot resurrect on a later backend switch,
+  // while preserving a newer RPS edit typed while the save was in flight.
+  const preSave = { [REMOTE_RATE_LIMIT_KEY]: 12, 'wrapper.enabled': false };
+  const active = clearSuppressedRateLimit(preSave, true);
+  assert.deepEqual(buildPatch(base, active), { wrapper: { enabled: false } });
+  const cleared = { ...active, [REMOTE_RATE_LIMIT_KEY]: preSave[REMOTE_RATE_LIMIT_KEY] };
+  assert.deepEqual(draftAfterSave(preSave, cleared), {});
+  const editedInFlight = { 'wrapper.address': 'http://other:8080', [REMOTE_RATE_LIMIT_KEY]: 25 };
+  assert.deepEqual(draftAfterSave(editedInFlight, cleared), editedInFlight);
+  assert.deepEqual(pruneCleanDraft({ ...base, 'wrapper.enabled': false }, clearSuppressedRateLimit({ [REMOTE_RATE_LIMIT_KEY]: 12 }, true)), {});
 });
 
 test('localAccountMissing and fieldDisabled gate local-account-only fields in remote-only mode', () => {

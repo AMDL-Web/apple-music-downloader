@@ -102,3 +102,107 @@ test('AccountPanel renders Devices button when local account and ready remote co
   render(null, el2);
   await new Promise((r) => setTimeout(r, 0));
 });
+
+test('AccountPanel hides LoginForm on wrapper_unauthorized instead of contradicting hidden accounts', async (t) => {
+  const dom = setupDom();
+  t.after(dom.restore);
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (String(url).includes('/wrapper/status')) {
+      return new Response(JSON.stringify({ error: { code: 'wrapper_unauthorized', message: '401 unauthorized' } }), {
+        status: 503, headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (String(url).includes('/accounts')) {
+      return Response.json({ accounts: [{ id: 'jp', name: 'jp@example.com', region: 'jp', state: 'active', enabled: true }] });
+    }
+    return Response.json({ source: 'none' });
+  });
+  const { html, render } = await import('../static/js/ui/preact.js');
+  const { AppContext } = await import('../static/js/ui/components.js');
+  const { refreshStatus } = await import('../static/js/ui/system-status.js');
+  const { AccountPanel } = await import('../static/js/views/settings-account.js');
+
+  await refreshStatus('wrapper');
+  await refreshStatus('accounts');
+  const el = dom.root();
+  t.after(() => render(null, el));
+  render(html`<${AppContext.Provider} value=${{ navigate() {}, toast() {}, announce() {} }}><${AccountPanel} /></${AppContext.Provider}>`, el);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(el.textContent, /rejected the configured access token/);
+  assert.equal(dom.walk(el, (n) => String(n.className || '').includes('login-form')).length, 0);
+  assert.equal(dom.walk(el, (n) => String(n.className || '').includes('token-form')).length, 1);
+});
+
+test('SettingsPage drops suppressed wrapper.max_requests_per_second draft on Save so backend switches do not resend stale RPS', async (t) => {
+  const prev = {
+    window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement,
+    getComputedStyle: globalThis.getComputedStyle, requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame, CSS: globalThis.CSS, ResizeObserver: globalThis.ResizeObserver,
+  };
+  const { installMiniDom, tick, jsonRes } = await import('./fixtures/mini-dom.mjs');
+  const { doc } = installMiniDom();
+  let unmount = () => {};
+  t.after(() => { unmount(); Object.assign(globalThis, prev); });
+
+  let serverCfg = {
+    wrapper: { enabled: true, address: 'https://a.example', max_requests_per_second: 5 },
+    download: { quality_priority: ['alac', 'aac', 'aac-classic'] },
+  };
+  const puts = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/api/v1/config') && (init.method || 'GET') === 'PUT') {
+      const body = JSON.parse(init.body);
+      puts.push(body);
+      serverCfg = { ...serverCfg, wrapper: { ...serverCfg.wrapper, ...(body.wrapper || {}) } };
+      return jsonRes({ config: serverCfg, persisted: true, pending_restart: [], locked_keys: {} });
+    }
+    if (u.endsWith('/api/v1/config')) {
+      return jsonRes({ config: serverCfg, persisted: true, pending_restart: [], locked_keys: {} });
+    }
+    return jsonRes({});
+  });
+  const { html, render } = await import('../static/js/ui/preact.js');
+  const { AppContext } = await import('../static/js/ui/components.js');
+  const { primeStatus } = await import('../static/js/ui/system-status.js');
+  const { SettingsPage } = await import('../static/js/views/settings.js');
+
+  primeStatus('wrapper', { ready: true, logged_in: true, regions: ['jp'] });
+  primeStatus('accounts', { accounts: [{ id: 'jp', region: 'jp', state: 'active', enabled: true }] });
+  primeStatus('system', {});
+  primeStatus('health', { status: 'ok' });
+  const el = doc.createElement('div');
+  doc.body.appendChild(el);
+  unmount = () => { render(null, el); el.remove(); };
+  const app = { navigate() {}, toast() {}, announce() {}, conn: { state: 'live' }, counts: {}, simulate: false };
+  render(html`<${AppContext.Provider} value=${app}><${SettingsPage} route=${{ page: 'settings', params: { section: 'account' } }} /></${AppContext.Provider}>`, el);
+  await tick(20);
+
+  const inputOf = (key) => el.querySelector(`[data-key="${key}"] input`);
+  const saveBtn = () => el.querySelectorAll('button').find((b) => b.textContent.trim() === 'Save');
+
+  // 1. Edit RPS to 12, then disable wrapper.enabled and Save: only enabled=false is sent.
+  const rps = inputOf('wrapper.max_requests_per_second');
+  rps.value = '12';
+  rps.fire('input');
+  await tick(5);
+  const en = inputOf('wrapper.enabled');
+  en.checked = false;
+  en.fire('change');
+  await tick(5);
+  saveBtn().click();
+  await tick(20);
+  assert.deepEqual(puts, [{ wrapper: { enabled: false } }]);
+
+  // 2. Re-enable wrapper.enabled and switch to a new backend: stale RPS 12 must not resurrect.
+  en.checked = true;
+  en.fire('change');
+  await tick(5);
+  const addr = inputOf('wrapper.address');
+  addr.value = 'https://b.example';
+  addr.fire('input');
+  await tick(5);
+  saveBtn().click();
+  await tick(20);
+  assert.deepEqual(puts[1], { wrapper: { enabled: true, address: 'https://b.example' } });
+});

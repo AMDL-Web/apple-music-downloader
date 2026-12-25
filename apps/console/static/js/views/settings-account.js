@@ -180,7 +180,7 @@ export function AccountPanel() {
               : null}
         </section>`
       : null}
-    ${res && !(w && w.login_supported === false)
+    ${w && w.login_supported !== false
       ? html`<${LoginForm} key=${prefillSeq} onDone=${reload} again=${accounts.length > 0 || showUnlisted} prefillUser=${prefillUser} prefillSeq=${prefillSeq} />`
       : null}
     <${TokenForm} accounts=${accounts} ready=${!!accountsRes && !accountsRes.error} />

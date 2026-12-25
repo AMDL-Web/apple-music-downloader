@@ -35,6 +35,7 @@ import {
   draftAfterSave,
   REMOTE_RATE_LIMIT_KEY,
   remoteRateLimitState,
+  clearSuppressedRateLimit,
 } from '../lib/settings-draft.js';
 import { punctuated } from '../lib/format.js';
 import { settingsSection, settingsField, settingsTool, settingsHash, parseHash, buildHash } from '../lib/route.js';
@@ -120,14 +121,13 @@ export function SettingsPage({ route }) {
     () => remoteRateLimitState(cfg.base, (k) => (Object.hasOwn(draft, k) ? draft[k] : cfg.base[k]), remoteStatus, cfg.lockedKeys),
     [cfg.base, draft, remoteStatus, cfg.lockedKeys],
   );
-  const omitRL = (obj) => (obj && rateLimit.suppressed && Object.hasOwn(obj, REMOTE_RATE_LIMIT_KEY)
-    ? Object.fromEntries(Object.entries(obj).filter(([k]) => k !== REMOTE_RATE_LIMIT_KEY))
-    : obj || {});
-  const activeDraft = useMemo(() => omitRL(draft), [draft, rateLimit.suppressed]);
+  const suppressedRLRef = useRef(false);
+  suppressedRLRef.current = rateLimit.suppressed;
+  const activeDraft = useMemo(() => clearSuppressedRateLimit(draft, rateLimit.suppressed), [draft, rateLimit.suppressed]);
   const dirtyKeys = useMemo(() => changedKeys(cfg.base, activeDraft), [cfg.base, activeDraft]);
   const dirty = dirtyKeys.length > 0;
   const checks = useMemo(() => validateDraft(Object.fromEntries(dirtyKeys.map((k) => [k, activeDraft[k]]))), [dirtyKeys, activeDraft]);
-  const saveFields = useMemo(() => omitRL(saveError && saveError.fields), [saveError, rateLimit.suppressed]);
+  const saveFields = useMemo(() => clearSuppressedRateLimit(saveError && saveError.fields, rateLimit.suppressed), [saveError, rateLimit.suppressed]);
   const errors = { ...saveFields, ...checks.errors };
   // A saved value keeps its warning; a field under edit has its own; cross-field
   // combinations (such as FLAC output with PNG embedded cover) warn on both keys
@@ -218,7 +218,7 @@ export function SettingsPage({ route }) {
   useEffect(() => {
     if (!configEntry || !configEntry.data || configEntry.data === lastAppliedConfig.current || dirtyRef.current || savingRef.current) return;
     configRead.current++;
-    setDraft((d) => pruneCleanDraft(baseRef.current, d));
+    setDraft((d) => pruneCleanDraft(baseRef.current, clearSuppressedRateLimit(d, suppressedRLRef.current)));
     applyConfigState(configEntry.data);
   }, [configEntry, applyConfigState]);
 
@@ -283,14 +283,17 @@ export function SettingsPage({ route }) {
       setLive(`Not saved: ${labelOf(bad)}. ${checks.errors[bad]}.`);
       return false;
     }
+    const cleared = rateLimit.suppressed && Object.hasOwn(draft, REMOTE_RATE_LIMIT_KEY)
+      ? { ...activeDraft, [REMOTE_RATE_LIMIT_KEY]: draft[REMOTE_RATE_LIMIT_KEY] }
+      : activeDraft;
     const body = buildPatch(cfg.base, activeDraft);
     if (Object.keys(body).length === 0) {
-      setDraft((d) => draftAfterSave(d, activeDraft));
+      setDraft((d) => draftAfterSave(d, cleared));
       return true;
     }
     // Fields stay editable while the request runs; an edit made meanwhile
-    // stays in the draft. Only submitted keys leave the draft on save.
-    const sent = activeDraft;
+    // stays in the draft. Submitted keys and pre-save suppressed RPS leave on save.
+    const sent = cleared;
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);

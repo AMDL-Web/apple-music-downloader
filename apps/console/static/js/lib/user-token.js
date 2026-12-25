@@ -29,7 +29,7 @@ export function localTokenState(status = {}) {
 // subscribed to both feeds the first /accounts response can still be pending.
 export function tokenState(wrapper, accounts) {
   if (wrapper?.error?.status > 0 || (accounts?.error?.status > 0 && accounts.error.status !== 404)) return SIGNED_OUT;
-  const list = accounts?.error ? null : accounts?.data?.accounts;
+  const list = accounts?.error?.status > 0 ? null : accounts?.data?.accounts;
   if (Array.isArray(list) && !list.some(usable)) return SIGNED_OUT;
   if (wrapper?.data === undefined && !wrapper?.error) return UNKNOWN;
   const data = wrapper?.data;

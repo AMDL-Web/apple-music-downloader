@@ -151,9 +151,11 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
         key, items: offset && s.key === key ? [...s.items, ...batch] : batch,
         total, loading: false, error: null, more: false, syncedAt,
       }));
+      return true;
     } catch (error) {
-      if (ctrl.signal.aborted || !live.current) return;
+      if (ctrl.signal.aborted || !live.current) return false;
       setPage((s) => ({ ...(s.key === key ? s : empty), loading: false, error, more: false }));
+      return false;
     } finally {
       if (pending.current?.ctrl === ctrl) pending.current = null;
     }
@@ -186,14 +188,16 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
     if (!live.current) return;
     if (result?.job?.id) app.watchJobs?.([result.job.id]);
     // A submit may finish after its record was removed or a new filter was
-    // selected. Reconcile the current page, not the original request's page.
-    const reconcile = result?.status === 'accepted' && RECORD_KIND[kind];
-    if (reconcile) await refresh.current();
+    // selected. Reconcile only when the accepted resource belongs to this tab's
+    // record kind (not a song added inside an expanded library-only playlist).
+    const resRef = result?.resource || result?.job?.resource;
+    const reconcile = result?.status === 'accepted' && Boolean(RECORD_KIND[kind]) && resRef?.kind === RECORD_KIND[kind] && Boolean(resRef?.id);
+    const refreshed = reconcile ? await refresh.current() : false;
     adding.current.delete(url);
     if (!live.current) return;
     setSent((m) => {
       const next = new Map(m);
-      if (reconcile && result.job?.resource?.id) next.delete(url);
+      if (refreshed) next.delete(url);
       else next.set(url, { busy: false, view: result && resultView(result) });
       return next;
     });

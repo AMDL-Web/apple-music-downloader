@@ -121,6 +121,17 @@ test('tokenState, localAccountMissing, remoteCapabilities, and library_sync fail
   assert.equal(remoteCapabilities(httpErr), null);
   assert.equal(servedRegions({ data: { ready: true, regions: ['us'] } }), null);
   assert.deepEqual(servedRegions({ data: { ready: true, logged_in: true, regions: ['US'] } }), ['us']);
+
+  // Transient network errors (status 0) keep cached accounts in hybrid mode,
+  // while cold-start failures without cached accounts still fail closed.
+  const netErr = new ApiError(0, 'network_error', 'Cannot reach the server.');
+  const timeoutErr = new ApiError(0, 'timeout', 'The server did not answer in time.');
+  assert.equal(tokenState(remoteOnly, { ...localActive, error: netErr }).present, true);
+  assert.equal(tokenState(remoteOnly, { ...localActive, error: timeoutErr }).present, true);
+  assert.equal(tokenState(remoteOnly, { ...emptyAccounts, error: netErr }).present, false);
+  assert.equal(tokenState(remoteOnly, { error: netErr }).present, false);
+  assert.equal(tokenState({ ...remoteOnly, error: netErr }, localActive).present, true);
+  assert.equal(tokenState({ ...remoteOnly, error: netErr }, emptyAccounts).present, false);
 });
 
 test('canManageAccountDevices and showUnlistedAccount allow local management alongside a ready remote backend', () => {

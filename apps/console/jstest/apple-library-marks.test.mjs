@@ -334,3 +334,110 @@ test('late add response cannot revive a deleted record or replace a newer search
     m.unmount();
   }
 });
+
+test('adding a song inside an expanded library-only playlist keeps Added status and avoids playlist reload', async (t) => {
+  let playlistCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/apple-library/playlists/p.fav/tracks') {
+      return jsonRes({
+        items: [
+          { position: 0, name: 'Track One', artist_name: 'Artist', duration_ms: 180000, url: 'https://music.apple.com/jp/album/x/123?i=456' },
+        ],
+      });
+    }
+    if (u.pathname === '/api/v1/apple-library/playlists') {
+      playlistCalls++;
+      return jsonRes({ items: [{ id: 'p.fav', name: 'Favourite Songs', catalog_id: '', url: '' }], total: 1 });
+    }
+    if (u.pathname === '/api/v1/downloads' && init.method === 'POST') {
+      return jsonRes({
+        accepted: 1,
+        rejected: 0,
+        results: [{
+          url: 'https://music.apple.com/jp/album/x/123?i=456',
+          status: 'accepted',
+          resource: { kind: 'album', id: '123' },
+          job: { id: 'job-song-1', type: 'song', status: 'queued', resource: { kind: 'album', id: '123' } },
+        }],
+      }, 202);
+    }
+    return jsonRes({ items: [], total: 0 });
+  });
+  primeStatus('accounts', { accounts: [] });
+  const m = mountLibrary({ kind: 'playlists', q: '' });
+  try {
+    await tick(15);
+    assert.equal(playlistCalls, 1);
+    const tracksBtn = m.host.querySelectorAll('button').find((b) => b.textContent.includes('Tracks'));
+    tracksBtn.click();
+    await tick(15);
+    const addBtn = m.host.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Add Track One');
+    addBtn.click();
+    await tick(20);
+    assert.equal(playlistCalls, 1, 'song add inside a playlist must not reload the playlists list');
+    assert.match(m.host.querySelector('.apple-tracks .status-text')?.textContent || '', /Queued/);
+    assert.equal(Boolean(m.host.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Add Track One')), false);
+  } finally {
+    m.unmount();
+  }
+});
+
+test('album add reconciles overflow resource-only replies and preserves Added when refresh fails', async (t) => {
+  let albumCalls = 0;
+  let failRefresh = false;
+  let postIndex = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/apple-library/albums') {
+      albumCalls++;
+      if (failRefresh) return jsonRes({ error: { code: 'upstream_error', message: 'refresh failed' } }, 503);
+      return jsonRes({
+        items: [
+          {
+            id: 'l.1',
+            catalog_id: '1',
+            name: 'Overflow Album',
+            url: 'https://music.apple.com/jp/album/a/1',
+            resource: albumCalls >= 2 ? { kind: 'album', id: '1', state: 'queued' } : undefined,
+          },
+          {
+            id: 'l.2',
+            catalog_id: '2',
+            name: 'Unrefreshed Album',
+            url: 'https://music.apple.com/jp/album/b/2',
+          },
+        ],
+        total: 2,
+      });
+    }
+    if (u.pathname === '/api/v1/downloads' && init.method === 'POST') {
+      postIndex++;
+      if (postIndex === 1) {
+        // Queue-full deferred add returns result.resource with no job object.
+        return jsonRes({ results: [{ status: 'accepted', resource: { kind: 'album', id: '1' } }] }, 202);
+      }
+      return jsonRes({ results: [{ status: 'accepted', resource: { kind: 'album', id: '2' }, job: { id: 'j2', resource: { kind: 'album', id: '2' } } }] }, 202);
+    }
+    return jsonRes({ items: [], total: 0 });
+  });
+  primeStatus('accounts', { accounts: [] });
+  const m = mountLibrary({ kind: 'albums', q: '' });
+  try {
+    await tick(15);
+    const btn1 = m.host.querySelectorAll('.apple-item')[0].querySelector('button');
+    btn1.click();
+    await tick(20);
+    assert.equal(rowMarked(m.host, 'Overflow Album'), true);
+
+    failRefresh = true;
+    const btn2 = m.host.querySelectorAll('.apple-item')[1].querySelector('button');
+    btn2.click();
+    await tick(20);
+    const row2 = m.host.querySelectorAll('.apple-item')[1];
+    assert.match(row2.querySelector('.status-text')?.textContent || '', /Queued/);
+    assert.equal(Boolean(row2.querySelector('button')), false, 'failed refresh must not revert accepted album to Add');
+  } finally {
+    m.unmount();
+  }
+});
