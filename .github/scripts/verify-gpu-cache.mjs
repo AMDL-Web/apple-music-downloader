@@ -21,14 +21,36 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { probePinnedFontEnv } from './gpu-visual-diff.mjs';
 
-import { computeWorkingTreeUiGpuFingerprint, isUiGpuStampFile } from './gpu-visual-gate.mjs';
+import {
+  canonicalizeGpuDiffAllowList,
+  computeWorkingTreeUiGpuFingerprint,
+  DEFAULT_GPU_DIFF_MIN_COVERAGE,
+  isHardwareRenderer,
+  isUiGpuStampFile,
+  isValidMinDiffCoverage,
+  normalizeStoredAllowList,
+  parseGpuDiffAllowList,
+  parseGpuDiffMinCoverage,
+  sameStringArray,
+  stampMatchesVerifySnapshot,
+} from './gpu-visual-gate.mjs';
+
+export {
+  canonicalizeGpuDiffAllowList,
+  DEFAULT_GPU_DIFF_MIN_COVERAGE,
+  isHardwareRenderer,
+  parseGpuDiffAllowList,
+  parseGpuDiffMinCoverage,
+};
 
 const execFileAsync = promisify(execFile);
 
-export const VERIFY_GPU_CACHE_SCHEMA = 'amdl-verify-gpu-cache-v1';
+export const VERIFY_GPU_CACHE_SCHEMA = 'amdl-verify-gpu-cache-v2';
 export const VERIFY_GPU_CACHE_DIRNAME = 'amdl-verify-gpu-cache';
 export const MIN_GPU_BANDING_SCENES = 8;
+export const DESKTOP_SCENE_KINDS = ['screen', 'action', 'roundtrip', 'settings-auto'];
 const MAX_CACHED_ENTRIES = 32;
 
 const GATE_PROBE_CONFIG_FILES = new Set([
@@ -50,19 +72,22 @@ export const GPU_CACHE_ENV_KEYS = [
   'AMDL_GPU_DIFF_ALLOW', 'AMDL_GPU_DIFF_LOCALE', 'AMDL_GPU_DIFF_MIN_COV',
   'AMDL_GPU_DIFF_SCALE', 'AMDL_GPU_DIFF_SCENES', 'AMDL_GPU_DIFF_THEME',
   'AMDL_SKIP_GPU_BANDING', 'AMDL_SKIP_GPU_TESTS', 'AMDL_VERIFY_UI_REGIONS',
-  'CGO_CFLAGS', 'CGO_ENABLED', 'CGO_LDFLAGS', 'CUDA_VISIBLE_DEVICES', 'DRI_PRIME',
+  'CC', 'CGO_CFLAGS', 'CGO_CPPFLAGS', 'CGO_CXXFLAGS', 'CGO_ENABLED', 'CGO_LDFLAGS',
+  'CUDA_VISIBLE_DEVICES', 'CXX', 'DRI_PRIME', 'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_LIBRARY_PATH',
   'FONTCONFIG_FILE', 'FONTCONFIG_PATH', 'GALLIUM_DRIVER',
   'GOARCH', 'GOEXPERIMENT', 'GOFLAGS', 'GOOS', 'GOTOOLCHAIN', 'GOWORK',
-  'LIBGL_ALWAYS_SOFTWARE', 'MESA_LOADER_DRIVER_OVERRIDE', 'MESA_VK_DEVICE_SELECT',
+  'LD_LIBRARY_PATH', 'LIBGL_ALWAYS_SOFTWARE', 'MESA_LOADER_DRIVER_OVERRIDE', 'MESA_VK_DEVICE_SELECT',
   'MYGO_GPU', 'MYGO_LOCALE', 'MYGO_RENDERER', 'NVIDIA_DRIVER_CAPABILITIES',
   'VK_ADD_LAYER_PATH', 'VK_DRIVER_FILES', 'VK_ICD_FILENAMES', 'VK_INSTANCE_LAYERS',
   'VK_LAYER_PATH', 'VK_LOADER_DRIVERS_DISABLE', 'VK_LOADER_DRIVERS_SELECT',
   'VK_LOADER_LAYERS_DISABLE', 'VK_LOADER_LAYERS_ENABLE',
+  'XDG_DATA_DIRS', 'XDG_DATA_HOME',
   '__NV_PRIME_RENDER_OFFLOAD', '__VK_LAYER_NV_optimus',
 ];
 
 const GO_ENV_FINGERPRINT_KEYS = [
-  'GOOS', 'GOARCH', 'CGO_ENABLED', 'GOWORK', 'GOVERSION', 'GOEXPERIMENT', 'GOTOOLCHAIN', 'GOFLAGS',
+  'GOOS', 'GOARCH', 'CGO_ENABLED', 'CC', 'CXX', 'CGO_CFLAGS', 'CGO_CPPFLAGS', 'CGO_CXXFLAGS', 'CGO_LDFLAGS',
+  'GOWORK', 'GOVERSION', 'GOEXPERIMENT', 'GOTOOLCHAIN', 'GOFLAGS',
 ];
 
 const LOCAL_PKG_FILE_FIELDS = [
@@ -73,7 +98,6 @@ const LOCAL_PKG_FILE_FIELDS = [
 const toPosix = (p) => String(p || '').replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '');
 const sha256Buffer = (buf) => createHash('sha256').update(buf).digest('hex');
 const sha256Json = (obj) => createHash('sha256').update(JSON.stringify(obj)).digest('hex');
-const isHardwareRenderer = (r) => Boolean(typeof r === 'string' && r.trim() && r.trim().toUpperCase() !== 'CPU');
 
 function isWithinDir(targetAbs, baseAbs) {
   const rel = path.relative(baseAbs, targetAbs);
@@ -130,14 +154,15 @@ export function resolveVerifyGpuCacheDir(cwd = process.cwd(), env = process.env)
   }
 }
 
-export function resolveExecutableInPath(cmd, env = process.env) {
+export function resolveExecutableInPath(cmd, env = process.env, cwd = process.cwd()) {
   const name = String(cmd || '').trim();
   if (!name) return null;
   const check = (candidate) => {
     try {
-      if (!statSync(candidate).isFile()) return null;
-      if (process.platform !== 'win32') accessSync(candidate, fsConstants.X_OK);
-      return { resolvedPath: path.resolve(candidate), realPath: realpathSync(candidate) };
+      const abs = path.resolve(cwd, candidate);
+      if (!statSync(abs).isFile()) return null;
+      if (process.platform !== 'win32') accessSync(abs, fsConstants.X_OK);
+      return { resolvedPath: abs, realPath: realpathSync(abs) };
     } catch {
       return null;
     }
@@ -286,7 +311,13 @@ export async function probeLocalGpuDriverEnv({ env = process.env } = {}) {
       }
     };
     const xdgDataHome = env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share');
-    for (const dir of ['/usr/share/vulkan/icd.d', '/etc/vulkan/icd.d', path.join(xdgDataHome, 'vulkan/icd.d')]) {
+    const xdgDataDirs = String(env.XDG_DATA_DIRS || '').trim().split(path.delimiter).filter(Boolean);
+    for (const dir of [
+      '/usr/share/vulkan/icd.d',
+      '/etc/vulkan/icd.d',
+      path.join(xdgDataHome, 'vulkan/icd.d'),
+      ...xdgDataDirs.map((d) => path.join(d, 'vulkan/icd.d')),
+    ]) {
       if (existsSync(dir)) recordIcd(dir);
     }
     for (const key of ['VK_ICD_FILENAMES', 'VK_DRIVER_FILES']) {
@@ -298,7 +329,7 @@ export async function probeLocalGpuDriverEnv({ env = process.env } = {}) {
     const vkInfoBin = resolveExecutableInPath('vulkaninfo', env);
     if (vkInfoBin) {
       try {
-        const { stdout } = await execFileAsync(vkInfoBin.realPath, ['--summary'], {
+        const { stdout } = await execFileAsync(vkInfoBin.resolvedPath, ['--summary'], {
           env,
           timeout: 5000,
           maxBuffer: 4 * 1024 * 1024,
@@ -338,45 +369,168 @@ export async function probeLocalGpuDriverEnv({ env = process.env } = {}) {
   return { ok: false, reason: `unsupported platform for auto GPU cache: ${process.platform}` };
 }
 
-export async function probeLocalToolsEnv({ goBin = 'go', goBuildFlags = [], env = process.env } = {}) {
+const MAX_WRAPPER_SCRIPT_BYTES = 64 * 1024;
+const MAX_WRAPPER_DEPTH = 4;
+
+function tokenizeShellLine(line) {
+  const tokens = [];
+  for (const m of line.matchAll(/(?:^|\s)(#.*)|((?:[^\s'"\\]|\\.|'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*")+)/g)) {
+    if (m[1]) break;
+    tokens.push(m[2].replace(/'([^']*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|\\(.)/g, (_, sq, dq, esc) =>
+      sq ?? (dq !== undefined ? dq.replace(/\\(["\\$`])/g, '$1') : esc),
+    ));
+  }
+  return tokens;
+}
+
+function readSmallShebangScript(absPath) {
+  try {
+    const st = statSync(absPath);
+    if (!st.isFile() || st.size === 0 || st.size > MAX_WRAPPER_SCRIPT_BYTES) return null;
+    const buf = readFileSync(absPath);
+    return buf.length >= 2 && buf[0] === 0x23 && buf[1] === 0x21 ? buf.toString('utf8') : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractWrapperExecTargets(scriptText, scriptDir) {
+  const vars = new Map();
+  const targets = new Set();
+  const expand = (s) => {
+    const out = s.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (m, a, b) => vars.get(a || b) ?? m);
+    return /[$`]/.test(out) ? null : out;
+  };
+  const record = (raw) => {
+    const p = expand(raw);
+    if (p && (p.startsWith('/') || p.startsWith('./') || p.startsWith('../'))) targets.add(path.resolve(scriptDir, p));
+  };
+  for (const rawLine of scriptText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const assign = /^(?:(?:export|local|readonly)\s+)?([A-Za-z_]\w*)=(.+)$/.exec(line);
+    if (assign) {
+      if (/^["']?\$\(dirname\b/.test(assign[2])) vars.set(assign[1], scriptDir);
+      else {
+        const toks = tokenizeShellLine(assign[2]);
+        const val = toks.length === 1 ? expand(toks[0]) : null;
+        if (val !== null) vars.set(assign[1], val);
+      }
+      continue;
+    }
+    const toks = tokenizeShellLine(line);
+    let cmdIdx = 0;
+    while (cmdIdx < toks.length && /^[A-Za-z_]\w*=/.test(toks[cmdIdx])) cmdIdx++;
+    const execIdx = toks[cmdIdx] === 'exec'
+      ? cmdIdx
+      : toks.findIndex((t, i) => t === 'exec' && i > 0 && (toks[i - 1] === 'then' || toks[i - 1] === '&&' || toks[i - 1] === '||' || toks[i - 1].endsWith(';')));
+    if (execIdx !== -1) {
+      let i = execIdx + 1;
+      while (i < toks.length) {
+        if (toks[i] === '-c' || toks[i] === '-l') { i++; continue; }
+        if (toks[i] === '-a') { i += 2; continue; }
+        if (toks[i] === '--') { i++; break; }
+        break;
+      }
+      if (toks[i] === 'env' || toks[i] === '/usr/bin/env') {
+        for (i++; i < toks.length && (toks[i].includes('=') || toks[i].startsWith('-')); i++);
+      }
+      if (i < toks.length) record(toks[i]);
+    } else if (cmdIdx < toks.length && toks.some((t) => t === '$@' || t === '$*')) {
+      record(toks[cmdIdx]);
+    }
+  }
+  return [...targets].sort();
+}
+
+function hashSiblingMotionLintSrc(realPath) {
+  const siblingSrc = path.join(path.dirname(realPath), 'motion-lint-src');
+  if (!existsSync(siblingSrc)) return { ok: true, srcHash: null };
+  try {
+    if (!statSync(siblingSrc).isDirectory()) return { ok: true, srcHash: null };
+    const tree = hashDirectoryTree(siblingSrc);
+    return tree.ok ? { ok: true, srcHash: sha256Json(tree.entries) } : { ok: false, reason: `unable to hash motion-lint-src: ${tree.reason}` };
+  } catch (err) {
+    return { ok: false, reason: `unable to inspect motion-lint-src: ${err.message}` };
+  }
+}
+
+function inspectScriptWrapper(startRealPath, { includeSelf = false, hashLargeTargets = false, includeSiblingMotionLintSrc = false } = {}) {
+  const startText = readSmallShebangScript(startRealPath);
+  if (startText === null) return { ok: true, fingerprint: null };
+  const selfEntry = includeSelf ? hashFileEntry(startRealPath) : null;
+  if (selfEntry && !selfEntry.ok) return selfEntry;
+
+  const visited = new Set([startRealPath]);
+  const targets = [];
+  const walk = (scriptPath, scriptText, depth) => {
+    if (depth >= MAX_WRAPPER_DEPTH) return { ok: true };
+    for (const candidate of extractWrapperExecTargets(scriptText, path.dirname(scriptPath))) {
+      let realTarget = candidate;
+      let exists = false;
+      try { realTarget = realpathSync(candidate); exists = true; } catch {}
+      if (visited.has(realTarget)) continue;
+      visited.add(realTarget);
+      if (!exists) { targets.push({ path: candidate, kind: 'missing' }); continue; }
+      let st;
+      try { st = statSync(realTarget); } catch { targets.push({ path: candidate, realPath: realTarget, kind: 'unreadable' }); continue; }
+      if (!st.isFile()) continue;
+      const nestedText = readSmallShebangScript(realTarget);
+      const fileInfo = (hashLargeTargets || nestedText !== null || st.size <= MAX_WRAPPER_SCRIPT_BYTES)
+        ? hashFileEntry(realTarget)
+        : { ok: true, kind: 'binary-stat', size: st.size, mtimeMs: Math.trunc(st.mtimeMs) };
+      if (!fileInfo.ok) return fileInfo;
+      let srcHash = null;
+      if (includeSiblingMotionLintSrc) {
+        const src = hashSiblingMotionLintSrc(realTarget);
+        if (!src.ok) return src;
+        srcHash = src.srcHash;
+      }
+      targets.push({ path: candidate, realPath: realTarget, file: fileInfo, srcHash });
+      if (nestedText !== null) {
+        const sub = walk(realTarget, nestedText, depth + 1);
+        if (!sub.ok) return sub;
+      }
+    }
+    return { ok: true };
+  };
+  const walked = walk(startRealPath, startText, 0);
+  return walked.ok ? { ok: true, fingerprint: { self: selfEntry, targets } } : walked;
+}
+
+export async function probeLocalToolsEnv({ cwd = process.cwd(), goBin = 'go', goBuildFlags = [], env = process.env } = {}) {
   const probeVersion = async (cmd, args, label) => {
-    const resolved = resolveExecutableInPath(cmd, env);
+    const resolved = resolveExecutableInPath(cmd, env, cwd);
     if (!resolved) return { ok: false, reason: `${label} not found: ${cmd}` };
     try {
-      const { stdout } = await execFileAsync(resolved.realPath, args, { env, timeout: 5000 });
+      const { stdout } = await execFileAsync(resolved.resolvedPath, args, { cwd, env, timeout: 5000 });
       return { ok: true, resolvedPath: resolved.resolvedPath, realPath: resolved.realPath, version: stdout.split(/\r?\n/)[0]?.trim() || '' };
     } catch (err) {
       return { ok: false, reason: `${label} version failed: ${err.message}` };
     }
   };
 
-  const [goInfo, pathGoInfo, bashInfo] = await Promise.all([
+  const [goInfo, bashInfo] = await Promise.all([
     probeVersion(goBin, ['version'], 'go'),
-    goBin !== 'go' ? probeVersion('go', ['version'], 'PATH go') : Promise.resolve({ ok: true, skipped: true }),
     probeVersion('bash', ['--version'], 'bash'),
   ]);
-  for (const res of [goInfo, pathGoInfo, bashInfo]) {
+  for (const res of [goInfo, bashInfo]) {
     if (!res.ok) return res;
   }
 
-  const motionLint = resolveExecutableInPath('motion-lint', env);
+  const goWrapper = inspectScriptWrapper(goInfo.realPath, { includeSelf: true });
+  if (!goWrapper.ok) return { ok: false, reason: `unable to inspect go wrapper: ${goWrapper.reason}` };
+
+  const motionLint = resolveExecutableInPath('motion-lint', env, cwd);
   if (!motionLint) return { ok: false, reason: 'motion-lint not found in PATH' };
   const motionLintFile = hashFileEntry(motionLint.realPath);
   if (!motionLintFile.ok) return { ok: false, reason: `unable to hash motion-lint: ${motionLintFile.reason}` };
-
-  let motionLintSrcHash = null;
-  const siblingSrc = path.join(path.dirname(motionLint.realPath), 'motion-lint-src');
-  if (existsSync(siblingSrc)) {
-    try {
-      if (statSync(siblingSrc).isDirectory()) {
-        const tree = hashDirectoryTree(siblingSrc);
-        if (!tree.ok) return { ok: false, reason: `unable to hash motion-lint-src: ${tree.reason}` };
-        motionLintSrcHash = sha256Json(tree.entries);
-      }
-    } catch (err) {
-      return { ok: false, reason: `unable to inspect motion-lint-src: ${err.message}` };
-    }
-  }
+  const motionLintSrc = hashSiblingMotionLintSrc(motionLint.realPath);
+  if (!motionLintSrc.ok) return motionLintSrc;
+  const motionLintWrapper = inspectScriptWrapper(motionLint.realPath, {
+    includeSelf: false, hashLargeTargets: true, includeSiblingMotionLintSrc: true,
+  });
+  if (!motionLintWrapper.ok) return { ok: false, reason: `unable to inspect motion-lint wrapper: ${motionLintWrapper.reason}` };
 
   let nodeRealPath = process.execPath;
   try { nodeRealPath = realpathSync(process.execPath); } catch {}
@@ -384,16 +538,15 @@ export async function probeLocalToolsEnv({ goBin = 'go', goBuildFlags = [], env 
   return {
     ok: true,
     fingerprint: sha256Json({
-      go: { ...goInfo, buildFlags: goBuildFlags },
-      pathGo: pathGoInfo.skipped ? null : pathGoInfo,
+      go: { ...goInfo, buildFlags: goBuildFlags, wrapper: goWrapper.fingerprint },
       node: { realPath: nodeRealPath, version: process.version },
       bash: bashInfo,
-      motionLint: { ...motionLint, file: motionLintFile, srcHash: motionLintSrcHash },
+      motionLint: { ...motionLint, file: motionLintFile, srcHash: motionLintSrc.srcHash, wrapper: motionLintWrapper.fingerprint },
     }),
   };
 }
 
-export async function listVerifyGpuGoDeps({ cwd = process.cwd(), goBin = 'go', env = process.env } = {}) {
+export async function listVerifyGpuGoDeps({ cwd = process.cwd(), goBin = 'go', goBuildFlags = [], env = process.env } = {}) {
   try {
     const [envRes, listRes] = await Promise.all([
       execFileAsync(
@@ -403,7 +556,7 @@ export async function listVerifyGpuGoDeps({ cwd = process.cwd(), goBin = 'go', e
       ),
       execFileAsync(
         goBin,
-        ['list', '-json', '-deps', '-test', './apps/desktop', './apps/desktop/internal/app', './apps/desktop/internal/ui'],
+        ['list', ...goBuildFlags, '-json', '-deps', '-test', './apps/desktop', './apps/desktop/internal/app', './apps/desktop/internal/ui'],
         { cwd, env, timeout: 30000, maxBuffer: 64 * 1024 * 1024 },
       ),
     ]);
@@ -490,8 +643,21 @@ export async function computeVerifyGpuSnapshot({
   listGoDeps = listVerifyGpuGoDeps,
   probeGpuEnv = probeLocalGpuDriverEnv,
   probeTools = probeLocalToolsEnv,
+  probeFonts = probePinnedFontEnv,
 } = {}) {
-  const resolvedGoBin = goBin ?? (env.GO || 'go');
+  let allowDesktopDiff;
+  let minDiffCoverage;
+  try {
+    allowDesktopDiff = canonicalizeGpuDiffAllowList(parseGpuDiffAllowList(env.AMDL_GPU_DIFF_ALLOW || ''));
+    minDiffCoverage = parseGpuDiffMinCoverage(env.AMDL_GPU_DIFF_MIN_COV, { allowZero: false }).value;
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+
+  const rawGoBin = goBin ?? (env.GO || 'go');
+  const resolvedGoBin = rawGoBin.includes('/') || (process.platform === 'win32' && rawGoBin.includes('\\'))
+    ? path.resolve(cwd, rawGoBin)
+    : rawGoBin;
   const resolvedGoBuildFlags =
     goBuildFlags ?? String(env.GO_BUILD_FLAGS ?? '-trimpath').trim().split(/\s+/).filter(Boolean);
 
@@ -523,14 +689,16 @@ export async function computeVerifyGpuSnapshot({
     return { ok: false, reason: 'unable to compute ui-tree fingerprint' };
   }
 
-  const [depsRes, gpuRes, toolsRes] = await Promise.all([
-    Promise.resolve(listGoDeps({ cwd: repoRootReal, goBin: resolvedGoBin, env })),
+  const [depsRes, gpuRes, toolsRes, fontsRes] = await Promise.all([
+    Promise.resolve(listGoDeps({ cwd: repoRootReal, goBin: resolvedGoBin, goBuildFlags: resolvedGoBuildFlags, env })),
     Promise.resolve(probeGpuEnv({ env })),
-    Promise.resolve(probeTools({ goBin: resolvedGoBin, goBuildFlags: resolvedGoBuildFlags, env })),
+    Promise.resolve(probeTools({ cwd: repoRootReal, goBin: resolvedGoBin, goBuildFlags: resolvedGoBuildFlags, env })),
+    probeFonts({ repoDir: repoRootReal, locale: 'en', env }),
   ]);
   if (!depsRes?.ok) return { ok: false, reason: depsRes?.reason || 'go dependency probe failed' };
   if (!gpuRes?.ok) return { ok: false, reason: gpuRes?.reason || 'GPU/driver probe failed' };
   if (!toolsRes?.ok) return { ok: false, reason: toolsRes?.reason || 'tool environment probe failed' };
+  if (!fontsRes?.ok || !fontsRes.fingerprint) return { ok: false, reason: fontsRes?.reason || 'pinned font environment probe failed' };
 
   const inRepoPkgDirs = new Set();
   for (const pkg of depsRes.packages || []) {
@@ -597,14 +765,12 @@ export async function computeVerifyGpuSnapshot({
   const goWorkPath = String(depsRes.goEnv?.GOWORK || '').trim();
   if (goWorkPath && goWorkPath !== 'off') {
     const absGoWork = path.resolve(repoRootReal, goWorkPath);
-    if (!isWithinDir(absGoWork, repoRootReal)) {
-      const hashed = hashFileEntry(absGoWork);
-      if (!hashed.ok) return { ok: false, reason: `GOWORK unreadable: ${hashed.reason}` };
-      const sumPath = `${absGoWork}.sum`;
-      const sumHashed = existsSync(sumPath) ? hashFileEntry(sumPath) : null;
-      if (sumHashed && !sumHashed.ok) return { ok: false, reason: sumHashed.reason };
-      externalGoWork = { path: absGoWork, file: hashed, sum: sumHashed };
-    }
+    const hashed = hashFileEntry(absGoWork);
+    if (!hashed.ok) return { ok: false, reason: `GOWORK unreadable: ${hashed.reason}` };
+    const sumPath = `${absGoWork}.sum`;
+    const sumHashed = existsSync(sumPath) ? hashFileEntry(sumPath) : null;
+    if (sumHashed && !sumHashed.ok) return { ok: false, reason: sumHashed.reason };
+    externalGoWork = { path: absGoWork, file: hashed, sum: sumHashed };
   }
 
   const safeReal = (p) => {
@@ -620,7 +786,12 @@ export async function computeVerifyGpuSnapshot({
 
   const goEnv = Object.fromEntries(GO_ENV_FINGERPRINT_KEYS.map((k) => [k, depsRes.goEnv?.[k] ?? '']));
   const envSnapshot = Object.fromEntries(
-    GPU_CACHE_ENV_KEYS.map((k) => [k, Object.prototype.hasOwnProperty.call(env, k) ? String(env[k]) : null]),
+    GPU_CACHE_ENV_KEYS.map((k) => {
+      if (k === 'AMDL_GPU_DIFF_ALLOW') return [k, allowDesktopDiff.join(',')];
+      if (k === 'AMDL_GPU_DIFF_MIN_COV') return [k, String(minDiffCoverage)];
+      if (k === 'AMDL_SKIP_GPU_TESTS' || k === 'AMDL_SKIP_GPU_BANDING') return [k, String(env[k] || '')];
+      return [k, Object.prototype.hasOwnProperty.call(env, k) ? String(env[k]) : null];
+    }),
   );
 
   const key = sha256Json({
@@ -628,22 +799,35 @@ export async function computeVerifyGpuSnapshot({
     baseRef: resolvedBaseRef,
     baseSha,
     uiTreeFingerprint,
+    policy: { minDiffCoverage, allowDesktopDiff },
     goBuildFlags: resolvedGoBuildFlags,
     goEnv,
     env: envSnapshot,
     gpuEnv: gpuRes.fingerprint,
     toolsEnv: toolsRes.fingerprint,
+    fontsEnv: fontsRes.fingerprint,
     repoFiles,
     externalGoWork,
     externalDeps: externalDeps.records,
   });
 
-  return { ok: true, key, baseRef: resolvedBaseRef, baseSha, uiTreeFingerprint, repoRoot: repoRootReal };
+  return {
+    ok: true,
+    key,
+    baseRef: resolvedBaseRef,
+    baseSha,
+    uiTreeFingerprint,
+    minDiffCoverage,
+    allowDesktopDiff,
+    repoRoot: repoRootReal,
+    fontsFingerprint: fontsRes.enabled ? fontsRes.fingerprint : null,
+  };
 }
 
 export function parseGpuBandingResult(output, outDir = null, { requireArtifacts = false, minScenes = MIN_GPU_BANDING_SCENES } = {}) {
   const text = String(output || '');
-  if (!/ui-preview \[DONE\].*\blint_failures=0\b/.test(text)) {
+  const doneLines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('ui-preview [DONE]'));
+  if (doneLines.length === 0 || !/\blint_failures=0\b/.test(doneLines.at(-1)) || doneLines.some((l) => /\blint_failures=[1-9]\d*\b/.test(l))) {
     return { ok: false, scenesCount: 0, reason: 'missing ui-preview [DONE] with lint_failures=0' };
   }
   if (/motion-lint \[FAIL\]/.test(text)) {
@@ -731,20 +915,28 @@ export function isValidVerifiedGpuCacheEntry(entry, expectedSnapshot = null) {
 
   const c = entry.checks;
   if (!c || c.gpuMotion !== 'passed' || c.gpuBanding !== 'passed' || c.gpuVisualDiff !== 'passed') return false;
-  if (c.gpuVisualDiffMode !== 'base-vs-head' || !Number.isInteger(c.gpuVisualDiffScenes) || c.gpuVisualDiffScenes <= 0 || c.gpuVisualDiffFail !== 0) {
+  if (c.gpuVisualDiffMode !== 'base-vs-head' || !Number.isInteger(c.gpuVisualDiffScenes) || c.gpuVisualDiffScenes < DESKTOP_SCENE_KINDS.length || c.gpuVisualDiffFail !== 0) {
     return false;
   }
-  if (!Number.isInteger(c.gpuBandingScenes) || c.gpuBandingScenes < MIN_GPU_BANDING_SCENES) {
-    return false;
-  }
+  const { gpuVisualDiffPass: pass, gpuVisualDiffNew: added, gpuVisualDiffIgnored: ignored } = c;
+  if (c.gpuVisualDiffChanged !== 0 || ![pass, added, ignored].every((n) => Number.isInteger(n) && n >= 0) ||
+      pass < 1 || pass + added + ignored !== c.gpuVisualDiffScenes) return false;
+  if (!Number.isInteger(c.gpuBandingScenes) || c.gpuBandingScenes < MIN_GPU_BANDING_SCENES) return false;
+  if (entry.minDiffCoverage !== undefined && !isValidMinDiffCoverage(entry.minDiffCoverage)) return false;
+  const entryAllow = entry.allowDesktopDiff === undefined ? undefined : normalizeStoredAllowList(entry.allowDesktopDiff);
+  if (entryAllow === null || (ignored > 0 && !entryAllow?.length)) return false;
   if (expectedSnapshot) {
-    if (
-      !expectedSnapshot.ok ||
-      entry.key !== expectedSnapshot.key ||
-      entry.baseRef !== expectedSnapshot.baseRef ||
-      entry.baseSha !== expectedSnapshot.baseSha ||
-      entry.uiTreeFingerprint !== expectedSnapshot.uiTreeFingerprint
-    ) {
+    if (!expectedSnapshot.ok || entry.key !== expectedSnapshot.key || entry.baseRef !== expectedSnapshot.baseRef ||
+        entry.baseSha !== expectedSnapshot.baseSha || entry.uiTreeFingerprint !== expectedSnapshot.uiTreeFingerprint) {
+      return false;
+    }
+    if (expectedSnapshot.minDiffCoverage !== undefined &&
+        (!isValidMinDiffCoverage(expectedSnapshot.minDiffCoverage) ||
+         (entry.minDiffCoverage !== undefined && entry.minDiffCoverage !== expectedSnapshot.minDiffCoverage))) {
+      return false;
+    }
+    if (entryAllow !== undefined && Array.isArray(expectedSnapshot.allowDesktopDiff) &&
+        !sameStringArray(entryAllow, canonicalizeGpuDiffAllowList(expectedSnapshot.allowDesktopDiff))) {
       return false;
     }
   }
@@ -759,8 +951,10 @@ export function readVerifiedGpuCacheEntry(cacheDir, snapshot, { stamps = null } 
   try { parsed = JSON.parse(readFileSync(entryPath, 'utf8')); } catch { return null; }
   if (!isValidVerifiedGpuCacheEntry(parsed, snapshot)) return null;
   if (Array.isArray(stamps)) {
-    const matched = stamps.find(
-      (s) => s && s.fingerprint === snapshot.uiTreeFingerprint && isHardwareRenderer(s.gpu) && s.gpu.trim() === parsed.gpu.trim(),
+    if (snapshot.minDiffCoverage !== undefined && parsed.minDiffCoverage !== snapshot.minDiffCoverage) return null;
+    if (Array.isArray(snapshot.allowDesktopDiff) && !Array.isArray(parsed.allowDesktopDiff)) return null;
+    const matched = stamps.find((s) =>
+      stampMatchesVerifySnapshot(s, snapshot, { expectedGpu: parsed.gpu, expectedVerifiedAt: parsed.verifiedAt }),
     );
     if (!matched) return null;
   }
@@ -777,6 +971,26 @@ export function invalidateVerifiedGpuCacheEntry(cacheDir, key) {
   } catch {
     return false;
   }
+}
+
+export function invalidateVerifiedGpuCacheByUiFingerprint(cacheDir, uiTreeFingerprint) {
+  if (!cacheDir || typeof uiTreeFingerprint !== 'string' || !/^[0-9a-f]{64}$/i.test(uiTreeFingerprint) || !existsSync(cacheDir)) {
+    return 0;
+  }
+  let removed = 0;
+  try {
+    for (const name of readdirSync(cacheDir)) {
+      if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
+      const entryPath = path.join(cacheDir, name);
+      try {
+        if (JSON.parse(readFileSync(entryPath, 'utf8'))?.uiTreeFingerprint === uiTreeFingerprint) {
+          rmSync(entryPath, { force: true });
+          removed++;
+        }
+      } catch {}
+    }
+  } catch {}
+  return removed;
 }
 
 export function writeVerifiedGpuCacheEntry(cacheDir, entry) {

@@ -9,7 +9,7 @@
 //   node .github/scripts/gpu-visual-gate.mjs --carry-over-main
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -18,13 +18,83 @@ import { parseAllowedActors } from './auto-release.mjs';
 
 export const GPU_VISUAL_STATUS_CONTEXT = 'GPU Visual Gate';
 export const UI_GPU_STAMP_FILENAME = 'amdl-ui-visual-stamps.json';
+export const UI_GPU_STAMP_VERSION = 2;
 export const DEFAULT_AMDL_REPO = 'AMDL-Web/apple-music-downloader';
+export const DEFAULT_GPU_DIFF_MIN_COVERAGE = 20;
+export const DEFAULT_GPU_DIFF_MIN_STMTS = 20;
+
+const FORBIDDEN_GPU_DIFF_ALLOW_PATTERNS = new Set([
+  'desktop', 'mobile', 'all', '*', 'screen', 'action', 'settings-auto', 'roundtrip', 'core',
+]);
+
+// Single source of truth for hardware GPU renderer classification across
+// verify-changed, verify-gpu-cache, and gpu-visual-gate.
+export function isHardwareRenderer(r) {
+  if (typeof r !== 'string') return false;
+  const trimmed = r.trim();
+  if (!trimmed || /^(?:none|unknown)$/i.test(trimmed)) return false;
+  if (/^(?:vulkan|metal|direct3d(?:\s*11)?|d3d11|opengl|gl)\s*\(\s*\)$/i.test(trimmed)) return false;
+  return !/\b(?:cpu|warp|software|basic render driver|mesa offscreen|osmesa)\b|llvmpipe|lavapipe|swiftshader|softpipe/i.test(trimmed);
+}
+
+export function isValidMinDiffCoverage(n) {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 1 && n <= 100;
+}
+
+export function parseGpuDiffAllowList(raw) {
+  const items = String(raw || '').split(',').map((s) => s.trim()).filter(Boolean);
+  for (const item of items) {
+    if (FORBIDDEN_GPU_DIFF_ALLOW_PATTERNS.has(item.toLowerCase())) {
+      throw new Error(
+        `AMDL_GPU_DIFF_ALLOW cannot use blanket pattern "${item}"; list only the specific desktop scene IDs or feature tags intentionally changed by this PR`,
+      );
+    }
+  }
+  return items;
+}
+
+export function canonicalizeGpuDiffAllowList(items) {
+  return Array.from(new Set((items || []).map((s) => String(s || '').trim()).filter(Boolean))).sort();
+}
+
+export function normalizeStoredAllowList(items) {
+  if (!Array.isArray(items)) return null;
+  for (const item of items) {
+    if (typeof item !== 'string' || !item.trim() || item.includes(',')) return null;
+  }
+  try {
+    return canonicalizeGpuDiffAllowList(parseGpuDiffAllowList(items.join(',')));
+  } catch {
+    return null;
+  }
+}
+
+export function parseGpuDiffMinCoverage(raw, { allowZero = false } = {}) {
+  if (raw === undefined || raw === null || raw === '') {
+    return { value: DEFAULT_GPU_DIFF_MIN_COVERAGE, degraded: false };
+  }
+  const text = String(raw);
+  const trimmed = text.trim();
+  const value = trimmed && /^\d+(?:\.\d+)?$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  if (value === 0) {
+    if (allowZero) return { value: 0, degraded: true };
+    throw new Error('AMDL_GPU_DIFF_MIN_COV=0 disables diff coverage and is not allowed in strict verification/publish mode; expected a number in [1, 100]');
+  }
+  if (!isValidMinDiffCoverage(value)) {
+    throw new Error(`Invalid AMDL_GPU_DIFF_MIN_COV=${JSON.stringify(text)}; expected a number in [1, 100] (or omit for default ${DEFAULT_GPU_DIFF_MIN_COVERAGE})`);
+  }
+  return { value, degraded: false };
+}
+
+export function sameStringArray(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+}
 
 // Paths whose visual rendering, pixel probes, golden stills, motion curves, or
 // spatial banding checks require hardware GPU execution locally (skipped on
 // headless cloud runners via AMDL_SKIP_GPU_TESTS=1).
 export const UI_GPU_STAMP_PATTERNS = [
-  /^apps\/desktop\/internal\/(ui|golden|widgets|motion|artwork|testkit)\//,
+  /^apps\/desktop\/internal\/(ui|golden|widgets|motion|artwork|brand|testkit)\//,
   /^apps\/desktop\/internal\/app\/(?:preview[^/]*|gpu_motion_test)\.go$/,
   /^apps\/desktop\/locales\//,
   /^apps\/desktop\/internal\/mode\//,
@@ -60,11 +130,25 @@ export function shortUiTree(fingerprint) {
   return String(fingerprint || '').trim().toLowerCase().slice(0, 16);
 }
 
+function resolveGitTopLevel(cwd) {
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 export function computeWorkingTreeUiGpuFingerprint(cwd = process.cwd()) {
+  const root = resolveGitTopLevel(cwd);
+  if (!root) return null;
   let raw = '';
   try {
     raw = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-      cwd,
+      cwd: root,
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -72,26 +156,35 @@ export function computeWorkingTreeUiGpuFingerprint(cwd = process.cwd()) {
   } catch {
     return null;
   }
-  const files = raw.split('\0').filter((f) => isUiGpuStampFile(f));
+  const files = Array.from(new Set(raw.split('\0').filter((f) => isUiGpuStampFile(f))));
   const entries = [];
   for (const rel of files) {
-    const abs = path.join(cwd, rel);
-    if (!existsSync(abs)) continue;
+    const abs = path.join(root, rel);
+    let st;
     try {
-      const st = lstatSync(abs);
-      if (!st.isFile()) continue;
-      entries.push({ path: rel, blobSha: gitBlobSha1(readFileSync(abs)) });
+      st = lstatSync(abs);
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      return null;
+    }
+    try {
+      if (st.isSymbolicLink()) {
+        entries.push({ path: rel, blobSha: gitBlobSha1(readlinkSync(abs, 'buffer')) });
+      } else if (st.isFile()) {
+        entries.push({ path: rel, blobSha: gitBlobSha1(readFileSync(abs)) });
+      }
     } catch {
       return null;
     }
   }
+  if (entries.length === 0) return null;
   return computeUiGpuFingerprintFromEntries(entries);
 }
 
 export function computeCommitUiGpuFingerprint(commitSha = 'HEAD', cwd = process.cwd()) {
   let raw = '';
   try {
-    raw = execFileSync('git', ['ls-tree', '-r', '-z', commitSha], {
+    raw = execFileSync('git', ['ls-tree', '-r', '-z', '--full-tree', commitSha], {
       cwd,
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
@@ -111,6 +204,7 @@ export function computeCommitUiGpuFingerprint(commitSha = 'HEAD', cwd = process.
       entries.push({ path: rel, blobSha: meta[2] });
     }
   }
+  if (entries.length === 0) return null;
   return computeUiGpuFingerprintFromEntries(entries);
 }
 
@@ -173,20 +267,69 @@ function updateStamps(cwd, update) {
   }
 }
 
+export function isValidUiGpuStamp(stamp) {
+  if (!stamp || typeof stamp !== 'object' || stamp.version !== UI_GPU_STAMP_VERSION) return false;
+  if (typeof stamp.fingerprint !== 'string' || !/^[0-9a-f]{64}$/i.test(stamp.fingerprint)) return false;
+  if (typeof stamp.snapshotKey !== 'string' || !/^[0-9a-f]{64}$/i.test(stamp.snapshotKey)) return false;
+  if (typeof stamp.baseRef !== 'string' || !stamp.baseRef.trim()) return false;
+  if (typeof stamp.baseSha !== 'string' || !/^[0-9a-f]{40}$/i.test(stamp.baseSha)) return false;
+  if (!isHardwareRenderer(stamp.gpu) || typeof stamp.mode !== 'string' || !stamp.mode.trim()) return false;
+  if (!isValidMinDiffCoverage(stamp.minDiffCoverage) || normalizeStoredAllowList(stamp.allowDesktopDiff) === null) return false;
+  return typeof stamp.at === 'string' && Boolean(stamp.at.trim());
+}
+
+export function stampMatchesVerifySnapshot(stamp, snapshot, { expectedGpu = null, expectedVerifiedAt = null } = {}) {
+  if (!isValidUiGpuStamp(stamp) || !snapshot?.ok) return false;
+  if (stamp.fingerprint !== snapshot.uiTreeFingerprint || stamp.snapshotKey !== snapshot.key) return false;
+  if (stamp.baseRef !== snapshot.baseRef || stamp.baseSha !== snapshot.baseSha) return false;
+  if (snapshot.minDiffCoverage !== undefined && stamp.minDiffCoverage !== snapshot.minDiffCoverage) return false;
+  if (Array.isArray(snapshot.allowDesktopDiff) &&
+      !sameStringArray(canonicalizeGpuDiffAllowList(stamp.allowDesktopDiff), canonicalizeGpuDiffAllowList(snapshot.allowDesktopDiff))) {
+    return false;
+  }
+  if (expectedGpu !== null && (!isHardwareRenderer(expectedGpu) || stamp.gpu.trim() !== expectedGpu.trim())) return false;
+  if (expectedVerifiedAt !== null && (typeof expectedVerifiedAt !== 'string' || !expectedVerifiedAt.trim() || stamp.at !== expectedVerifiedAt)) {
+    return false;
+  }
+  return true;
+}
+
 export function recordUiGpuVerificationStamp(mode, cwdOrOpts = process.cwd()) {
   const opts = typeof cwdOrOpts === 'string' ? { cwd: cwdOrOpts } : (cwdOrOpts || {});
   const cwd = opts.cwd || process.cwd();
   const gpu = String(opts.gpu || '').replace(/\s+/g, ' ').trim();
+  if (!isHardwareRenderer(gpu)) return false;
   const fingerprint = computeWorkingTreeUiGpuFingerprint(cwd);
   if (!fingerprint || (opts.expectedFingerprint && opts.expectedFingerprint !== fingerprint)) return false;
-  return updateStamps(cwd, (stamps) => {
-    const prev = stamps.find((s) => s && s.fingerprint === fingerprint);
-    const entry = { fingerprint, gpu: gpu || prev?.gpu || '', mode, at: new Date().toISOString() };
-    return [
-      entry,
-      ...stamps.filter((s) => s && s.fingerprint && s.fingerprint !== fingerprint),
-    ].slice(0, 32);
-  });
+  const at = typeof opts.at === 'string' && opts.at.trim() ? opts.at.trim() : new Date().toISOString();
+  const hasBinding = ['snapshotKey', 'baseRef', 'baseSha', 'minDiffCoverage', 'allowDesktopDiff'].some((k) => opts[k] !== undefined);
+  let entry;
+  if (hasBinding) {
+    const rawAllow = Array.isArray(opts.allowDesktopDiff)
+      ? opts.allowDesktopDiff
+      : String(opts.allowDesktopDiff || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const allowDesktopDiff = normalizeStoredAllowList(rawAllow);
+    if (allowDesktopDiff === null) return false;
+    entry = {
+      version: UI_GPU_STAMP_VERSION,
+      fingerprint,
+      snapshotKey: typeof opts.snapshotKey === 'string' ? opts.snapshotKey.trim().toLowerCase() : '',
+      baseRef: typeof opts.baseRef === 'string' ? opts.baseRef.trim() : '',
+      baseSha: typeof opts.baseSha === 'string' ? opts.baseSha.trim().toLowerCase() : '',
+      gpu,
+      mode: String(mode || '').trim(),
+      minDiffCoverage: opts.minDiffCoverage,
+      allowDesktopDiff,
+      at,
+    };
+    if (!isValidUiGpuStamp(entry)) return false;
+  } else {
+    entry = { version: 1, fingerprint, gpu, mode: String(mode || '').trim(), at };
+  }
+  return updateStamps(cwd, (stamps) => [
+    entry,
+    ...stamps.filter((s) => s && s.fingerprint && s.fingerprint !== fingerprint),
+  ].slice(0, 32));
 }
 
 export function removeUiGpuVerificationStamp(fingerprint, cwd = process.cwd()) {
@@ -203,7 +346,11 @@ export function formatGpuVisualStatusDescription({ gpu = '', fingerprint, prNumb
   if (!/^[0-9a-f]{16}$/.test(fp16)) {
     throw new Error(`Invalid UI/GPU tree fingerprint "${fingerprint}"`);
   }
-  const cleanGpu = String(gpu || '').replace(/\s+/g, ' ').trim() || 'local hardware GPU';
+  const trimmedGpu = String(gpu || '').replace(/\s+/g, ' ').trim();
+  if (trimmedGpu && !isHardwareRenderer(trimmedGpu)) {
+    throw new Error(`Refusing to format GPU Visual Gate status for non-hardware renderer "${trimmedGpu}"`);
+  }
+  const cleanGpu = trimmedGpu || 'local hardware GPU';
   const prefix = 'Verified on ';
   const suffix = prNumber != null ? ` (ui-tree=${fp16}, PR #${prNumber})` : ` (ui-tree=${fp16})`;
   const maxGpuLen = 140 - prefix.length - suffix.length;
@@ -510,77 +657,132 @@ function fetchPushChangedFiles(repo, beforeSha, headSha) {
   }
 }
 
-async function runCliPublish(shaArg) {
-  const cwd = process.cwd();
+export function resolvePublishPolicy(env = process.env) {
+  const allowDesktopDiff = canonicalizeGpuDiffAllowList(parseGpuDiffAllowList(env.AMDL_GPU_DIFF_ALLOW || ''));
+  const { value: minDiffCoverage } = parseGpuDiffMinCoverage(env.AMDL_GPU_DIFF_MIN_COV, { allowZero: false });
+  return { allowDesktopDiff, minDiffCoverage };
+}
+
+export async function publishGpuVisualStatus({
+  shaArg = '',
+  cwd = process.cwd(),
+  env = process.env,
+  repo = null,
+  baseRef = undefined,
+  snapshotOpts = null,
+  cacheMod = null,
+  runForcedVerify = null,
+  postStatus = null,
+  rerunFailedCi = null,
+  log = console.log,
+} = {}) {
+  const policy = resolvePublishPolicy(env);
   const targetSha = execFileSync('git', ['rev-parse', shaArg || 'HEAD'], {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
   const headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
-
   const commitFp = computeCommitUiGpuFingerprint(targetSha, cwd);
-  if (!commitFp) {
-    throw new Error(`Unable to compute UI/GPU tree fingerprint for ${targetSha}`);
-  }
+  if (!commitFp) throw new Error(`Unable to compute UI/GPU tree fingerprint for ${targetSha}`);
   const fp16 = shortUiTree(commitFp);
 
-  let stamp = readUiGpuVerificationStamps(cwd).find((s) => s && s.fingerprint === commitFp);
-  if (!stamp) {
+  let loadedCacheMod = cacheMod;
+  const loadCacheMod = async () => {
+    if (loadedCacheMod) return loadedCacheMod;
+    try { loadedCacheMod = await import('./verify-gpu-cache.mjs'); return loadedCacheMod; } catch { return null; }
+  };
+
+  const findVerifiedStamp = async () => {
     const workingFp = computeWorkingTreeUiGpuFingerprint(cwd);
     if (targetSha !== headSha || workingFp !== commitFp) {
+      return { stamp: null, workingFp, reason: 'working tree does not match target commit' };
+    }
+    const stamps = readUiGpuVerificationStamps(cwd);
+    const anyForFp = stamps.find((s) => s && s.fingerprint === commitFp);
+    const candidate = stamps.find((s) =>
+      isValidUiGpuStamp(s) &&
+      s.fingerprint === commitFp &&
+      s.minDiffCoverage === policy.minDiffCoverage &&
+      sameStringArray(canonicalizeGpuDiffAllowList(s.allowDesktopDiff), policy.allowDesktopDiff),
+    );
+    if (!candidate) {
+      return {
+        stamp: null,
+        workingFp,
+        reason: anyForFp ? 'existing stamp is legacy, invalid, or used a different verification policy' : 'no local stamp yet',
+      };
+    }
+    const cacheApi = await loadCacheMod();
+    if (!cacheApi?.computeVerifyGpuSnapshot || !cacheApi?.readVerifiedGpuCacheEntry || !cacheApi?.resolveVerifyGpuCacheDir) {
+      return { stamp: null, workingFp, reason: 'verify-gpu-cache.mjs unavailable to verify snapshot' };
+    }
+    const snap = await cacheApi.computeVerifyGpuSnapshot({
+      cwd, env, ...(baseRef !== undefined ? { baseRef } : {}), ...(snapshotOpts || {}),
+    });
+    if (!snap?.ok) return { stamp: null, workingFp, reason: `unable to verify current snapshot (${snap?.reason || 'unknown'})` };
+    if (snap.uiTreeFingerprint !== commitFp || !stampMatchesVerifySnapshot(candidate, snap)) {
+      return { stamp: null, workingFp, reason: 'existing stamp does not match current scripts, dependencies, or baseline' };
+    }
+    const cached = cacheApi.readVerifiedGpuCacheEntry(cacheApi.resolveVerifyGpuCacheDir(cwd, env), snap, { stamps: [candidate] });
+    if (!cached) return { stamp: null, workingFp, reason: 'matching verified GPU cache entry is missing or invalid' };
+    return { stamp: candidate, workingFp, reason: null };
+  };
+
+  let verified = await findVerifiedStamp();
+  if (!verified.stamp) {
+    if (targetSha !== headSha || verified.workingFp !== commitFp) {
       throw new Error(
-        `No local GPU verification stamp found for ${targetSha.slice(0, 12)} (ui-tree=${fp16}), and working tree does not match that commit. Checkout ${targetSha.slice(0, 12)} cleanly and re-run make verify-gpu-publish.`,
+        `No valid local GPU verification stamp found for ${targetSha.slice(0, 12)} (ui-tree=${fp16}), and working tree does not match that commit. Checkout ${targetSha.slice(0, 12)} cleanly and re-run make verify-gpu-publish.`,
       );
     }
-    console.log(`No local GPU stamp yet for ${targetSha.slice(0, 8)} (ui-tree=${fp16}); running hardware GPU verification now...`);
+    log(`No valid local GPU stamp for ${targetSha.slice(0, 8)} (ui-tree=${fp16}; ${verified.reason}); running hardware GPU verification now...`);
     const verifyScript = fileURLToPath(new URL('./verify-changed.mjs', import.meta.url));
-    // Publishing requires a complete comparison. A scoped run could skip the
-    // gate or run it twice when an older base cannot build the current probe.
-    const forcedGpu = spawnSync(process.execPath, [verifyScript, '--gpu'], { cwd, stdio: 'inherit' });
-    if (forcedGpu.error) throw forcedGpu.error;
-    if (forcedGpu.status !== 0) process.exit(forcedGpu.status ?? 1);
-    stamp = readUiGpuVerificationStamps(cwd).find((s) => s && s.fingerprint === commitFp);
-    if (!stamp) {
-      throw new Error(`Hardware GPU verification finished, but no matching stamp was recorded for ui-tree=${fp16}.`);
+    const verifyArgs = [verifyScript, '--gpu', ...(baseRef ? ['--base', baseRef] : [])];
+    const forcedGpu = runForcedVerify
+      ? await runForcedVerify({ cwd, env, verifyScript, verifyArgs })
+      : spawnSync(process.execPath, verifyArgs, { cwd, env, stdio: 'inherit' });
+    if (forcedGpu?.error) throw forcedGpu.error;
+    const exitCode = forcedGpu?.status ?? 1;
+    if (exitCode !== 0) return { published: false, exitCode };
+    verified = await findVerifiedStamp();
+    if (!verified.stamp) {
+      throw new Error(`Hardware GPU verification finished, but no valid matching stamp/cache entry was verified for ui-tree=${fp16} (${verified.reason || 'verification mismatch'}).`);
     }
   }
 
-  const repo = resolveTargetRepoSlug(cwd);
-  const description = formatGpuVisualStatusDescription({
-    gpu: stamp.gpu,
-    fingerprint: commitFp,
+  if (!isHardwareRenderer(verified.stamp.gpu)) {
+    throw new Error(`Refusing to publish GPU Visual Gate for non-hardware renderer "${verified.stamp.gpu || ''}".`);
+  }
+  const targetRepo = repo || resolveTargetRepoSlug(cwd);
+  const description = formatGpuVisualStatusDescription({ gpu: verified.stamp.gpu, fingerprint: commitFp });
+  await (postStatus || postCommitStatus)(targetRepo, targetSha, {
+    state: 'success', context: GPU_VISUAL_STATUS_CONTEXT, description,
   });
-  postCommitStatus(repo, targetSha, {
-    state: 'success',
-    context: GPU_VISUAL_STATUS_CONTEXT,
-    description,
-  });
-  console.log(`Published "${GPU_VISUAL_STATUS_CONTEXT}" on ${repo}@${targetSha.slice(0, 12)}: ${description}`);
+  log(`Published "${GPU_VISUAL_STATUS_CONTEXT}" on ${targetRepo}@${targetSha.slice(0, 12)}: ${description}`);
 
-  // If an open PR run failed waiting on GPU Visual Gate, rerun failed jobs automatically.
-  try {
-    const runs = ghApiJson([`repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}&per_page=5`]);
-    const failedPrRun = (runs?.workflow_runs || []).find(
-      (r) => r && r.event === 'pull_request' && r.status === 'completed' && r.conclusion === 'failure',
-    );
-    if (failedPrRun) {
-      const rerun = spawnSync('gh', ['run', 'rerun', String(failedPrRun.id), '--failed', '-R', repo], {
-        encoding: 'utf8',
-        timeout: 30000,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      if (rerun.status === 0) {
-        console.log(`Triggered rerun of failed CI jobs for run #${failedPrRun.id} (${failedPrRun.html_url || repo}).`);
+  if (rerunFailedCi) {
+    await rerunFailedCi(targetRepo, targetSha);
+  } else {
+    try {
+      const runs = ghApiJson([`repos/${targetRepo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}&per_page=5`]);
+      const failedPrRun = (runs?.workflow_runs || []).find(
+        (r) => r && r.event === 'pull_request' && r.status === 'completed' && r.conclusion === 'failure',
+      );
+      if (failedPrRun) {
+        const rerun = spawnSync('gh', ['run', 'rerun', String(failedPrRun.id), '--failed', '-R', targetRepo], {
+          encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        if (rerun.status === 0) log(`Triggered rerun of failed CI jobs for run #${failedPrRun.id} (${failedPrRun.html_url || targetRepo}).`);
       }
-    }
-  } catch {
-    // Non-fatal convenience step.
+    } catch {}
   }
+  return { published: true, exitCode: 0, repo: targetRepo, sha: targetSha, description, stamp: verified.stamp };
+}
+
+async function runCliPublish(shaArg) {
+  const res = await publishGpuVisualStatus({ shaArg });
+  if (!res.published) process.exit(res.exitCode ?? 1);
 }
 
 async function runCliVerifyPr() {
@@ -663,7 +865,7 @@ async function runCliCarryOverMain() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+async function runCliMain() {
   const mode = process.argv[2];
   try {
     if (mode === '--publish') {
@@ -679,4 +881,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.error(`::error::${err.message}`);
     process.exit(1);
   }
+}
+
+// Avoid top-level await: runCliPublish dynamically imports ./verify-gpu-cache.mjs
+// which statically imports this module; top-level await deadlocks ESM with exit 13.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void runCliMain();
 }

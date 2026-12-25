@@ -14,18 +14,26 @@
 //   node .github/scripts/verify-changed.mjs --files a.go,b.md --dry-run
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, globSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { classify } from './changed-paths.mjs';
+import { matchSceneIgnore, validateManifestStructure } from './gpu-visual-diff.mjs';
 import {
+  canonicalizeGpuDiffAllowList,
   computeCommitUiGpuFingerprint,
   computeUiGpuFingerprintFromEntries,
   computeWorkingTreeUiGpuFingerprint,
+  DEFAULT_GPU_DIFF_MIN_COVERAGE,
+  DEFAULT_GPU_DIFF_MIN_STMTS,
   gitBlobSha1,
+  isHardwareRenderer,
   isUiGpuStampFile,
+  isValidMinDiffCoverage,
+  parseGpuDiffAllowList,
+  parseGpuDiffMinCoverage,
   readUiGpuVerificationStamps,
   recordUiGpuVerificationStamp,
   removeUiGpuVerificationStamp,
@@ -34,6 +42,8 @@ import {
 } from './gpu-visual-gate.mjs';
 import {
   computeVerifyGpuSnapshot,
+  DESKTOP_SCENE_KINDS,
+  invalidateVerifiedGpuCacheByUiFingerprint,
   invalidateVerifiedGpuCacheEntry,
   parseGpuBandingResult,
   readVerifiedGpuCacheEntry,
@@ -47,8 +57,13 @@ export {
   computeCommitUiGpuFingerprint,
   computeUiGpuFingerprintFromEntries,
   computeWorkingTreeUiGpuFingerprint,
+  DEFAULT_GPU_DIFF_MIN_COVERAGE,
+  DEFAULT_GPU_DIFF_MIN_STMTS,
   gitBlobSha1,
+  isHardwareRenderer,
   isUiGpuStampFile,
+  parseGpuDiffAllowList,
+  parseGpuDiffMinCoverage,
   readUiGpuVerificationStamps,
   recordUiGpuVerificationStamp,
   UI_GPU_STAMP_FILENAME,
@@ -69,12 +84,14 @@ const FULL_VERIFY_PATTERNS = [
   /^staticcheck\.conf$/,
   /^\.github\/workflows\/ci\.yml$/,
   /^\.github\/workflows\/main\.yml$/,
+  /^\.github\/scripts\/auto-release\.mjs$/,
   /^\.github\/scripts\/changed-paths\.mjs$/,
   /^\.github\/scripts\/gpu-visual-diff\.mjs$/,
   /^\.github\/scripts\/gpu-visual-gate\.mjs$/,
   /^\.github\/scripts\/test-ui-split\.sh$/,
   /^\.github\/scripts\/verify-changed\.mjs$/,
   /^\.github\/scripts\/verify-gpu-cache\.mjs$/,
+  /^scripts\/ui-preview\.sh$/,
 ];
 
 // Heavy desktop hardware-GPU pixel/golden test packages. We always
@@ -128,6 +145,11 @@ const NODE_TEST_SUITES = [
     name: 'desktop-config',
     triggers: [/^apps\/desktop\/mygo\.config\./],
     glob: 'apps/desktop/*.test.mjs',
+  },
+  {
+    name: 'desktop-web-build',
+    triggers: [/^apps\/desktop\/web\//],
+    glob: 'apps/desktop/web/build/*.test.mjs',
   },
   {
     name: 'console-js',
@@ -523,13 +545,14 @@ function runCommand(label, cmd, args, { cwd, env, capture = false } = {}) {
   });
 }
 
-async function runPlan(plan) {
+export async function runPlan(plan, { baseRef, runCmd = runCommand, verifyGpu = verifyGPU } = {}) {
   const start = performance.now();
   console.log(`verify-changed: mode=${plan.mode} (${plan.reason})`);
 
   if (plan.mode === 'noop') return 0;
   if (plan.mode === 'full') {
-    const res = await runCommand('make verify', 'make', ['verify']);
+    const makeArgs = baseRef ? ['verify', `VERIFY_BASE=${baseRef}`] : ['verify'];
+    const res = await runCmd('make verify', 'make', makeArgs);
     return res.code;
   }
 
@@ -609,7 +632,7 @@ async function runPlan(plan) {
     console.log(`  ok go test compile-only (${plan.testCompileOnlyPkgs.join(' ')}, ${(r.ms / 1000).toFixed(2)}s)`);
   }
 
-  if (plan.gpuVisual && await verifyGPU(false)) return 1;
+  if (plan.gpuVisual && await verifyGpu(false, baseRef ? { baseRef } : {})) return 1;
 
   // 6. Relevant Node tests.
   const existingNode = plan.nodeTestFiles.filter((f) => existsSync(f));
@@ -660,53 +683,25 @@ async function runPlan(plan) {
   return 0;
 }
 
-export const DEFAULT_GPU_DIFF_MIN_COVERAGE = 20;
-export const DEFAULT_GPU_DIFF_MIN_STMTS = 20;
-
-const FORBIDDEN_GPU_DIFF_ALLOW_PATTERNS = new Set([
-  'desktop',
-  'mobile',
-  'all',
-  '*',
-  'screen',
-  'action',
-  'settings-auto',
-  'roundtrip',
-  'core',
-]);
-
-export function parseGpuDiffAllowList(raw) {
-  const items = String(raw || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  for (const item of items) {
-    if (FORBIDDEN_GPU_DIFF_ALLOW_PATTERNS.has(item.toLowerCase())) {
-      throw new Error(
-        `AMDL_GPU_DIFF_ALLOW cannot use blanket pattern "${item}"; list only the specific desktop scene IDs or feature tags intentionally changed by this PR`,
-      );
-    }
-  }
-  return items;
-}
-
 export function buildGpuVisualDiffArgs(diffScript, {
   baseRef = null,
   minDiffCoverage = DEFAULT_GPU_DIFF_MIN_COVERAGE,
   minDiffStmts = DEFAULT_GPU_DIFF_MIN_STMTS,
   strictDesktop = true,
   allowDesktopDiff = [],
+  outDir = null,
 } = {}) {
   const diffArgs = [diffScript, '--scenes', 'desktop'];
   if (baseRef) {
     diffArgs.push('--base', baseRef);
-    if (strictDesktop) {
-      diffArgs.push('--strict-desktop');
-    }
+    if (strictDesktop) diffArgs.push('--strict-desktop');
     if (Array.isArray(allowDesktopDiff) && allowDesktopDiff.length > 0) {
       diffArgs.push('--ignore', allowDesktopDiff.join(','));
     }
-    if (Number.isFinite(minDiffCoverage) && minDiffCoverage > 0) {
+    if (minDiffCoverage !== 0 && !isValidMinDiffCoverage(minDiffCoverage)) {
+      throw new Error(`Invalid minDiffCoverage=${JSON.stringify(minDiffCoverage)}; expected 0 or a finite number in [1, 100]`);
+    }
+    if (minDiffCoverage > 0) {
       diffArgs.push('--min-diff-coverage', String(minDiffCoverage));
       if (Number.isFinite(minDiffStmts) && minDiffStmts > 0) {
         diffArgs.push('--min-diff-stmts', String(minDiffStmts));
@@ -715,17 +710,27 @@ export function buildGpuVisualDiffArgs(diffScript, {
   } else {
     diffArgs.push('--self-only');
   }
+  if (outDir) diffArgs.push('--out', outDir);
   return diffArgs;
 }
 
 export function parseGpuVisualDiffSummary(output) {
   const text = String(output || '');
-  const lines = text.split('\n');
-  const modeMatch = /^gpu-visual-diff \(([^)]+)\)/m.exec(text);
-  const mode = modeMatch ? modeMatch[1].trim() : '';
-  const timings = lines.find((l) => l.includes('Timings:') || l.includes('GPU render:'))?.trim() || '';
-  const scenes = lines.find((l) => l.trim().startsWith('Scenes:'))?.trim() || '';
-  const countsMatch = /Scenes:\s*total=(\d+)\s*\(PASS=(\d+),\s*NEW=(\d+),\s*IGNORED=(\d+),\s*CHANGED=(\d+),\s*FAIL=(\d+)\)/.exec(scenes);
+  const lines = text.split(/\r?\n/);
+  const modeMatches = [];
+  const timingLines = [];
+  const sceneLines = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const m = /^gpu-visual-diff \(([^)]+)\)/.exec(trimmed);
+    if (m) modeMatches.push(m[1].trim());
+    if (trimmed.includes('Timings:') || trimmed.includes('GPU render:')) timingLines.push(trimmed);
+    if (/^Scenes:\s*/.test(trimmed)) sceneLines.push(trimmed);
+  }
+  const mode = modeMatches.at(-1) || '';
+  const timings = timingLines.at(-1) || '';
+  const scenes = sceneLines.at(-1) || '';
+  const countsMatch = /^Scenes:\s*total=(\d+)\s*\(PASS=(\d+),\s*NEW=(\d+),\s*IGNORED=(\d+),\s*CHANGED=(\d+),\s*FAIL=(\d+)\)$/.exec(scenes);
   const counts = countsMatch
     ? {
         total: Number(countsMatch[1]),
@@ -738,7 +743,9 @@ export function parseGpuVisualDiffSummary(output) {
     : null;
   const warnings = lines.filter((l) => l.trim().startsWith('warn:')).map((l) => l.trim());
   const changed = lines.filter((l) => l.trim().startsWith('[CHANGED]')).map((l) => l.trim());
+  const ambiguous = modeMatches.length !== 1 || sceneLines.length !== 1;
   const degraded =
+    modeMatches.some((m) => m !== 'base-vs-head') ||
     (Boolean(mode) && mode !== 'base-vs-head') ||
     /degraded to Head-only/i.test(text) ||
     /failed to compile with current GPU probe/i.test(text);
@@ -746,7 +753,134 @@ export function parseGpuVisualDiffSummary(output) {
     timings.replace(/^Timings:\s*/, ''),
     scenes.replace(/^Scenes:\s*/, ''),
   ].filter(Boolean).join(' | ');
-  return { summary, timings, scenes, warnings, changed, mode, counts, degraded };
+  return { summary, timings, scenes, warnings, changed, mode, counts, degraded, ambiguous };
+}
+
+function isValidDiffCounts(c) {
+  if (!c || typeof c !== 'object') return false;
+  for (const k of ['total', 'pass', 'new', 'ignored', 'changed', 'fail']) {
+    if (!Number.isInteger(c[k]) || c[k] < 0) return false;
+  }
+  return c.total > 0 && c.total === c.pass + c.new + c.ignored + c.changed + c.fail;
+}
+
+// Count the actual captures rather than accepting a summary of a subset.
+// Only the release gate needs the complete desktop matrix. A developer can
+// still compare a single scene with gpu-visual-diff --scenes.
+function checkDesktopCaptures(outDir, doc, allow) {
+  const read = (side) => {
+    const manifest = JSON.parse(readFileSync(path.join(outDir, side, 'manifest.json'), 'utf8'));
+    const checked = validateManifestStructure(manifest, { side });
+    if (!checked.valid) throw new Error(checked.issues[0].message);
+    return checked.byId;
+  };
+  const head = read('head');
+  const base = read('base');
+  const missingKinds = new Set(DESKTOP_SCENE_KINDS);
+  const allowed = new Set(allow);
+  if (head.size !== doc.scenes.length) throw new Error('summary omits captured scenes');
+  for (const id of base.keys()) {
+    if (!head.has(id)) throw new Error(`missing base scene ${id}`);
+  }
+  for (const row of doc.scenes) {
+    const scene = head.get(row.id);
+    if (!scene || scene.group !== 'desktop' || scene.kind !== row.kind ||
+        (scene.parityPeer || '') !== (row.selfParity?.peer || '') ||
+        (row.status === 'NEW') !== !base.has(row.id)) {
+      throw new Error(`summary does not describe captured scene ${row.id}`);
+    }
+    if (row.status === 'IGNORED' && !matchSceneIgnore(scene, allowed, new Set(), { strictDesktop: true })) {
+      throw new Error(`no matching exception for ${row.id}`);
+    }
+    missingKinds.delete(scene.kind);
+  }
+  if (missingKinds.size) throw new Error(`missing desktop coverage: ${[...missingKinds].join(', ')}`);
+}
+
+export function parseGpuVisualDiffReceipt(output, outDir = null, {
+  requireReceipt = false,
+  expectedBaseRef = null,
+  expectedBaseSha = null,
+  expectedFonts = null,
+  expectedScenesFilter = 'desktop',
+  allowDesktopDiff = [],
+} = {}) {
+  const stdoutParsed = parseGpuVisualDiffSummary(output);
+  const fail = (reason, parsed = stdoutParsed) => ({ ok: false, parsed, reason });
+  const summaryPath = outDir ? path.join(outDir, 'summary.json') : null;
+  const hasReceiptFile = Boolean(summaryPath && existsSync(summaryPath));
+  if (requireReceipt && !hasReceiptFile) return fail('missing gpu-visual-diff summary.json receipt');
+
+  let { mode, counts, degraded, summary: summaryText, warnings, changed } = stdoutParsed;
+  if (hasReceiptFile) {
+    let doc;
+    try { doc = JSON.parse(readFileSync(summaryPath, 'utf8')); } catch (err) { return fail(`invalid summary.json: ${err.message}`); }
+    if (!doc || typeof doc !== 'object') return fail('summary.json is not an object');
+    mode = typeof doc.mode === 'string' ? doc.mode.trim() : '';
+    counts = doc.counts;
+    degraded = Boolean(doc.baseFallback) || (Boolean(mode) && mode !== 'base-vs-head');
+    if (!['base-vs-head', 'self-only', 'self-only-fallback'].includes(mode)) return fail('invalid summary.json mode');
+    if (expectedScenesFilter && doc.scenesFilter !== expectedScenesFilter) return fail(`unexpected scenesFilter "${doc.scenesFilter}"`);
+    if (expectedBaseRef && doc.strictMode !== true) return fail('summary.json missing strictMode=true');
+    if (doc.diffCovGate?.failed) return fail(`diff coverage gate failed: ${doc.diffCovGate.reason || 'unknown'}`);
+    if (doc.ignoreBypassError) return fail(`strict-desktop ignore bypass: ${doc.ignoreBypassError}`);
+    if (Array.isArray(doc.manifestIssues) && doc.manifestIssues.length > 0) return fail(`manifest integrity failure (${doc.manifestIssues.length} issue(s))`);
+    for (const key of ['renderer', 'headRenderer', 'baseRenderer']) {
+      if (doc[key] != null && !isHardwareRenderer(doc[key])) return fail(`non-hardware ${key}: ${doc[key]}`);
+    }
+    if (!isValidDiffCounts(counts) || !Array.isArray(doc.scenes) || doc.scenes.length !== counts.total) {
+      return fail('summary.json counts or scenes missing/inconsistent');
+    }
+    const seen = new Set();
+    const tallied = { pass: 0, new: 0, ignored: 0, changed: 0, fail: 0 };
+    const statusMap = { PASS: 'pass', NEW: 'new', IGNORED: 'ignored', CHANGED: 'changed', FAIL: 'fail' };
+    for (const sc of doc.scenes) {
+      const k = statusMap[sc?.status];
+      if (!sc || typeof sc.id !== 'string' || !sc.id.trim() || seen.has(sc.id) || !k) return fail(`invalid/duplicate scene entry: ${sc?.id || ''}`);
+      seen.add(sc.id);
+      if (expectedScenesFilter === 'desktop' && sc.group !== 'desktop') return fail(`non-desktop scene in desktop run: ${sc.id}`);
+      if (sc.renderer != null && !isHardwareRenderer(sc.renderer)) return fail(`non-hardware scene renderer for ${sc.id}: ${sc.renderer}`);
+      if ((Array.isArray(sc.issues) && sc.issues.length > 0) || sc.selfParity?.failed) return fail(`scene ${sc.id} has invariant or self-parity failure`);
+      tallied[k]++;
+    }
+    for (const k of ['pass', 'new', 'ignored', 'changed', 'fail']) {
+      if (tallied[k] !== counts[k]) return fail(`summary.json ${k} count mismatch (${tallied[k]} vs ${counts[k]})`);
+    }
+    if (mode === 'base-vs-head' && expectedScenesFilter === 'desktop') {
+      try { checkDesktopCaptures(outDir, doc, allowDesktopDiff); }
+      catch (err) { return fail(`invalid desktop capture: ${err.message}`); }
+    }
+    if (mode === 'base-vs-head' && expectedBaseRef) {
+      if (expectedBaseSha && doc.baseSha !== expectedBaseSha) return fail('base SHA differs from verification snapshot');
+      if (expectedFonts && doc.fonts?.fingerprint !== expectedFonts) return fail('fonts differ from verification snapshot');
+      const baseLabel = typeof doc.baseLabel === 'string' ? doc.baseLabel.trim() : '';
+      if (!baseLabel || (baseLabel !== expectedBaseRef && !baseLabel.startsWith(`${expectedBaseRef} (`))) {
+        return fail(`summary.json baseLabel "${baseLabel}" does not match "${expectedBaseRef}"`);
+      }
+    }
+    const scenesSummary = `total=${counts.total} (PASS=${counts.pass}, NEW=${counts.new}, IGNORED=${counts.ignored}, CHANGED=${counts.changed}, FAIL=${counts.fail})`;
+    summaryText = stdoutParsed.ambiguous
+      ? scenesSummary
+      : [stdoutParsed.timings.replace(/^Timings:\s*/, ''), scenesSummary].filter(Boolean).join(' | ');
+    changed = doc.scenes.filter((sc) => sc.status === 'CHANGED').map((sc) => `[CHANGED] ${sc.id} (${sc.group})`);
+    if (warnings.length === 0 && Array.isArray(doc.unusedIgnores) && doc.unusedIgnores.length > 0) {
+      warnings = [`warn: unused --ignore pattern(s) matched 0 scenes: ${doc.unusedIgnores.join(', ')}`];
+    }
+  } else {
+    if (stdoutParsed.ambiguous) return fail('ambiguous or duplicate gpu-visual-diff summary lines');
+    if (!isValidDiffCounts(counts)) return fail(stdoutParsed.scenes || 'missing summary');
+    if (changed.length > 0) return fail(`${changed.length} unexpected changed scene(s)`);
+  }
+
+  const parsed = { ...stdoutParsed, mode, counts, degraded, summary: summaryText, warnings, changed };
+  if (counts.total < DESKTOP_SCENE_KINDS.length && expectedScenesFilter === 'desktop') return fail('incomplete desktop scene set', parsed);
+  if (counts.fail !== 0) return fail(`${counts.fail} scene(s) failed`, parsed);
+  if (counts.changed !== 0) return fail(`${counts.changed} unexpected changed scene(s)`, parsed);
+  if (counts.ignored > 0 && allowDesktopDiff.length === 0) return fail(`${counts.ignored} ignored scene(s) without AMDL_GPU_DIFF_ALLOW`, parsed);
+  if (mode === 'base-vs-head' && !degraded && counts.pass <= 0) {
+    return fail(`no unignored base-vs-head scene passed (PASS=0, NEW=${counts.new}, IGNORED=${counts.ignored})`, parsed);
+  }
+  return { ok: true, parsed, reason: null };
 }
 
 // A full local verify and a scoped visual edit use the same strict hardware
@@ -758,113 +892,117 @@ export function parseGpuVisualDiffSummary(output) {
 export async function runVerifyGpu(required, opts = {}) {
   const cwd = opts.cwd || process.cwd();
   const env = opts.env || process.env;
-  const goBin = opts.goBin || env.GO || GO_BIN;
+  const rawGoBin = opts.goBin || env.GO || GO_BIN;
+  const goBin = rawGoBin.includes('/') || (process.platform === 'win32' && rawGoBin.includes('\\'))
+    ? path.resolve(cwd, rawGoBin)
+    : rawGoBin;
   const goBuildFlags = opts.goBuildFlags || (env.GO_BUILD_FLAGS ?? '-trimpath').trim().split(/\s+/).filter(Boolean);
+  const stepEnv = { ...env, GO: goBin, GO_BUILD_FLAGS: goBuildFlags.join(' ') };
   const log = opts.log || console.log;
   const logError = opts.error || console.error;
-  const runCmd = opts.runCmd || ((label, cmd, args, cmdOpts = {}) => runCommand(label, cmd, args, { cwd, env, ...cmdOpts }));
+  const runCmd = opts.runCmd || ((label, cmd, args, cmdOpts = {}) => runCommand(label, cmd, args, { cwd, env: stepEnv, ...cmdOpts }));
   const checkLocalGpuEnv = opts.hasLocalGpuEnv || (() => hasLocalGPUEnv(cwd, env));
 
   if (!required && (env.AMDL_SKIP_GPU_TESTS === '1' || env.AMDL_SKIP_GPU_BANDING === '1')) {
-    log('  skip verify-gpu (explicitly skipped via AMDL_SKIP_GPU_TESTS=1)');
+    const skipVar = env.AMDL_SKIP_GPU_TESTS === '1' ? 'AMDL_SKIP_GPU_TESTS=1' : 'AMDL_SKIP_GPU_BANDING=1';
+    log(`  skip verify-gpu (explicitly skipped via ${skipVar})`);
     return 0;
   }
-  // Revoke the old stamp before an explicit run can fail or be interrupted,
-  // including when a tool or the GPU itself is unavailable.
+
+  const cacheDir = opts.cacheDir !== undefined ? opts.cacheDir : resolveVerifyGpuCacheDir(cwd, env);
   const preUiFp = computeWorkingTreeUiGpuFingerprint(cwd);
-  if (required && preUiFp) removeUiGpuVerificationStamp(preUiFp, cwd);
+  const revokePreUiPass = () => {
+    if (preUiFp) {
+      removeUiGpuVerificationStamp(preUiFp, cwd);
+      if (cacheDir) invalidateVerifiedGpuCacheByUiFingerprint(cacheDir, preUiFp);
+    }
+  };
+  if (required) revokePreUiPass();
+
   let allowDesktopDiff = [];
+  let minDiffCoverage = DEFAULT_GPU_DIFF_MIN_COVERAGE;
+  let coverageDegraded = false;
   try {
     allowDesktopDiff = parseGpuDiffAllowList(env.AMDL_GPU_DIFF_ALLOW || '');
+    const parsedCov = parseGpuDiffMinCoverage(env.AMDL_GPU_DIFF_MIN_COV, { allowZero: !required });
+    minDiffCoverage = parsedCov.value;
+    coverageDegraded = parsedCov.degraded;
   } catch (err) {
-    if (preUiFp) removeUiGpuVerificationStamp(preUiFp, cwd);
+    revokePreUiPass();
     logError(`FAIL verify-gpu: ${err.message}`);
     return 1;
   }
+  const canonicalAllowDesktopDiff = canonicalizeGpuDiffAllowList(allowDesktopDiff);
 
   const canRun = checkLocalGpuEnv();
   if (!canRun.ok) {
-    if (!required && preUiFp) removeUiGpuVerificationStamp(preUiFp, cwd);
+    if (!required) revokePreUiPass();
     logError(`FAIL verify-gpu: hardware GPU required (${canRun.reason})`);
     return 1;
   }
 
   const baseRef = opts.baseRef !== undefined ? opts.baseRef : resolveDefaultBaseRef(cwd);
-  const cacheDir = opts.cacheDir !== undefined ? opts.cacheDir : resolveVerifyGpuCacheDir(cwd, env);
-  const snapshotBaseOpts = {
-    cwd,
-    goBin,
-    goBuildFlags,
-    env,
-    baseRef,
-    ...(opts.snapshotOpts || {}),
-  };
+  const snapshotBaseOpts = { cwd, goBin, goBuildFlags, env, baseRef, ...(opts.snapshotOpts || {}) };
   const preSnap = await computeVerifyGpuSnapshot(snapshotBaseOpts);
 
   const invalidatePriorPass = () => {
-    if (preSnap.ok && cacheDir) {
-      invalidateVerifiedGpuCacheEntry(cacheDir, preSnap.key);
+    if (preSnap.ok && cacheDir) invalidateVerifiedGpuCacheEntry(cacheDir, preSnap.key);
+    if (preUiFp) {
+      removeUiGpuVerificationStamp(preUiFp, cwd);
+      if (required && cacheDir) invalidateVerifiedGpuCacheByUiFingerprint(cacheDir, preUiFp);
     }
   };
 
-  if (!required && preSnap.ok && cacheDir) {
+  if (required && !preSnap.ok) {
+    invalidatePriorPass();
+    logError(`FAIL verify-gpu: unable to snapshot verification inputs (${preSnap.reason || 'snapshot unavailable'})`);
+    return 1;
+  }
+
+  if (!required && !coverageDegraded && preSnap.ok && cacheDir) {
     const stamps = readUiGpuVerificationStamps(cwd);
     const cached = readVerifiedGpuCacheEntry(cacheDir, preSnap, { stamps });
     if (cached) {
       log(
         `  ok verify-gpu (cache hit: reused verified hardware GPU pass on ${cached.gpu}, key=${preSnap.key.slice(0, 12)}, base=${preSnap.baseRef}@${preSnap.baseSha.slice(0, 8)}, verified=${cached.verifiedAt})`,
       );
-      for (const w of cached.diffWarnings || []) {
-        log(`  ${w}`);
-      }
-      if (Array.isArray(cached.diffChanged) && cached.diffChanged.length > 0) {
-        log(
-          `  info gpu-visual-diff: ${cached.diffChanged.length} desktop scene(s) changed vs ${preSnap.baseRef} (run \`make gpu-diff\` to inspect visual diffs; \`STRICT_DESKTOP=1 make gpu-diff\` to enforce zero desktop diff):`,
-        );
-        for (const line of cached.diffChanged.slice(0, 6)) {
-          log(`    ${line}`);
-        }
-      }
+      for (const w of cached.diffWarnings || []) log(`  ${w}`);
       return 0;
     }
   } else if (required && preSnap.ok && cacheDir) {
-    // Explicit forced verification invalidates any prior cached pass for this
-    // key up front so a failed, interrupted, degraded, or incomplete re-run
-    // can never fall back to a stale cache hit.
     invalidateVerifiedGpuCacheEntry(cacheDir, preSnap.key);
   }
 
-  // The publish gate uses the narrower UI fingerprint. Even a dependency-only
-  // cache miss must revoke that stamp before a real rerun can fail or abort.
-  if (!required && preUiFp) removeUiGpuVerificationStamp(preUiFp, cwd);
+  if (!required && preUiFp) {
+    removeUiGpuVerificationStamp(preUiFp, cwd);
+    if (coverageDegraded && cacheDir) invalidateVerifiedGpuCacheByUiFingerprint(cacheDir, preUiFp);
+  }
 
   const motion = await runCmd('gpu-motion', goBin, [
     'test', ...goBuildFlags, '-count=1', '-json', '-run', '^TestGPUMotion$', './apps/desktop/internal/app',
   ], { capture: true });
-  // A skip or an empty -run selection also exits zero.
   let passed = false;
   let motionSkipped = false;
+  let motionFailed = false;
   let gpuRenderer = '';
-  for (const line of motion.output.split('\n')) {
+  let nonHardwareRenderer = false;
+  for (const rawLine of motion.output.split('\n')) {
+    const line = rawLine.trim();
     if (!line.startsWith('{')) continue;
     let event;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      // Combined output may include driver diagnostics. A pass event and
-      // renderer are still mandatory, and on failure we print the raw log.
-      continue;
-    }
-    if (event.Action === 'pass' && event.Test === 'TestGPUMotion') {
-      passed = true;
-    } else if (event.Action === 'skip' && event.Test === 'TestGPUMotion') {
-      motionSkipped = true;
-    } else if (event.Action === 'output' && typeof event.Output === 'string') {
+    try { event = JSON.parse(line); } catch { continue; }
+    if (event.Action === 'pass' && event.Test === 'TestGPUMotion') passed = true;
+    else if (event.Action === 'skip') motionSkipped = true;
+    else if (event.Action === 'fail') motionFailed = true;
+    else if (event.Action === 'output' && typeof event.Output === 'string') {
       const m = /gpu-renderer:\s*(.+)/.exec(event.Output);
-      if (m) gpuRenderer = m[1].trim();
+      if (m) {
+        gpuRenderer = m[1].trim();
+        if (!isHardwareRenderer(gpuRenderer)) nonHardwareRenderer = true;
+      }
     }
   }
-  if (motion.code !== 0 || !passed || motionSkipped || !gpuRenderer || gpuRenderer.toUpperCase() === 'CPU') {
+  if (motion.code !== 0 || !passed || motionSkipped || motionFailed || nonHardwareRenderer || !isHardwareRenderer(gpuRenderer)) {
     invalidatePriorPass();
     logError('FAIL gpu-motion: expected TestGPUMotion to run and pass on a hardware GPU');
     logError(motion.output.trim());
@@ -876,7 +1014,7 @@ export async function runVerifyGpu(required, opts = {}) {
   const r = await runCmd('gpu-banding', 'bash', [
     'scripts/ui-preview.sh', '--demo', '--data', path.join(outDir, 'data'),
     '--scenes', 'banding', '--frames', '1', '--trigger', '0', '--scale', '2',
-    '--renderer', 'gpu', '--no-player', '--lint', '--out', outDir,
+    '--renderer', 'auto', '--no-player', '--lint', '--out', outDir,
   ], { capture: true });
   const bandingCheck = parseGpuBandingResult(r.output, outDir, { requireArtifacts: true });
   if (r.code !== 0 || !bandingCheck.ok) {
@@ -894,20 +1032,34 @@ export async function runVerifyGpu(required, opts = {}) {
   let diffComplete = false;
   let diffParsed = null;
   if (diffScript && existsSync(diffScript)) {
-    const minCovEnv = env.AMDL_GPU_DIFF_MIN_COV;
-    const minDiffCoverage = minCovEnv !== undefined && minCovEnv !== ''
-      ? Number(minCovEnv)
-      : DEFAULT_GPU_DIFF_MIN_COVERAGE;
+    const diffOutDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-diff-receipt-'));
+    const cleanupDiffOutIfEmpty = () => {
+      try {
+        if (existsSync(diffOutDir) && readdirSync(diffOutDir).length === 0) {
+          rmSync(diffOutDir, { recursive: true, force: true });
+          return true;
+        }
+      } catch {}
+      return false;
+    };
     const diffArgs = buildGpuVisualDiffArgs(diffScript, {
       baseRef,
       minDiffCoverage,
       minDiffStmts: DEFAULT_GPU_DIFF_MIN_STMTS,
       strictDesktop: true,
       allowDesktopDiff,
+      outDir: diffOutDir,
     });
-    const gd = await runCmd('gpu-visual-diff', process.execPath, diffArgs, { capture: true });
+    let gd;
+    try {
+      gd = await runCmd('gpu-visual-diff', process.execPath, diffArgs, { capture: true });
+    } catch (err) {
+      rmSync(diffOutDir, { recursive: true, force: true });
+      throw err;
+    }
     diffParsed = parseGpuVisualDiffSummary(gd.output);
     if (gd.code !== 0) {
+      cleanupDiffOutIfEmpty();
       invalidatePriorPass();
       logError(`FAIL gpu-visual-diff (${(gd.ms / 1000).toFixed(2)}s):`);
       if (gd.output.trim()) logError(gd.output.trim());
@@ -921,64 +1073,84 @@ export async function runVerifyGpu(required, opts = {}) {
       }
       return 1;
     }
-    const counts = diffParsed.counts;
-    if (!counts || counts.total === 0 || counts.fail !== 0 ||
-        counts.total !== counts.pass + counts.new + counts.ignored + counts.changed) {
+    const receipt = parseGpuVisualDiffReceipt(gd.output, diffOutDir, {
+      requireReceipt: opts.requireDiffReceipt ?? !opts.runCmd,
+      expectedBaseRef: baseRef,
+      expectedBaseSha: preSnap.baseSha,
+      expectedFonts: preSnap.fontsFingerprint,
+      expectedScenesFilter: 'desktop',
+      allowDesktopDiff: canonicalAllowDesktopDiff,
+    });
+    diffParsed = receipt.parsed;
+    if (!receipt.ok) {
+      const removed = cleanupDiffOutIfEmpty();
       invalidatePriorPass();
-      logError(`FAIL gpu-visual-diff: incomplete or failed scenes (${diffParsed.scenes || 'missing summary'})`);
+      logError(`FAIL gpu-visual-diff: incomplete or invalid receipt (${receipt.reason})${removed ? '' : ` — artifacts kept at ${diffOutDir}`}`);
       return 1;
     }
+    rmSync(diffOutDir, { recursive: true, force: true });
     log(`  ok gpu-visual-diff (${diffParsed.summary || `${(gd.ms / 1000).toFixed(2)}s`})`);
-    for (const w of diffParsed.warnings) {
-      log(`  ${w}`);
-    }
-    if (diffParsed.changed.length > 0) {
-      log(`  info gpu-visual-diff: ${diffParsed.changed.length} desktop scene(s) changed vs ${baseRef} (run \`make gpu-diff\` to inspect visual diffs; \`STRICT_DESKTOP=1 make gpu-diff\` to enforce zero desktop diff):`);
-      for (const line of diffParsed.changed.slice(0, 6)) {
-        log(`    ${line}`);
-      }
-    }
-    diffComplete = Boolean(baseRef && diffParsed.mode === 'base-vs-head' && !diffParsed.degraded);
+    for (const w of diffParsed.warnings) log(`  ${w}`);
+    diffComplete = Boolean(!coverageDegraded && baseRef && diffParsed.mode === 'base-vs-head' && !diffParsed.degraded);
   } else {
     invalidatePriorPass();
     logError('FAIL gpu-visual-diff: script missing');
     return 1;
   }
 
-  // The visual comparison supports a self-only fallback when the base cannot
-  // be built. Keep its result visible but never reuse it for another run.
   if (!diffComplete) {
     invalidatePriorPass();
     if (required) {
       logError('FAIL verify-gpu: a complete base-vs-head comparison is required. Check the base ref and GPU probe compatibility.');
       return 1;
     }
-    log('  note verify-gpu: no complete base-vs-head comparison, skipping stamp and cache write');
+    log(
+      coverageDegraded
+        ? '  note verify-gpu: AMDL_GPU_DIFF_MIN_COV=0 disables diff coverage; skipping stamp and cache write'
+        : '  note verify-gpu: no complete base-vs-head comparison, skipping stamp and cache write',
+    );
     return 0;
   }
 
-  // Compare pre/post snapshots BEFORE recording any new stamp or cache entry.
   const postUiFp = computeWorkingTreeUiGpuFingerprint(cwd);
   const postBaseRef = opts.baseRef !== undefined ? opts.baseRef : resolveDefaultBaseRef(cwd);
   const postSnap = preSnap.ok
     ? await computeVerifyGpuSnapshot({ ...snapshotBaseOpts, baseRef: postBaseRef })
     : null;
   const uiTreeStable = Boolean(preUiFp && postUiFp && preUiFp === postUiFp);
-  const snapshotStable = !preSnap.ok || Boolean(postSnap?.ok && postSnap.key === preSnap.key);
-  if (!uiTreeStable || !snapshotStable) {
-    if (required) invalidatePriorPass();
-    log('  note verify-gpu: inputs changed during verification; skipping stamp and cache write');
+  const snapshotVerified = Boolean(preSnap.ok && postSnap?.ok && postSnap.key === preSnap.key);
+  if (!uiTreeStable || !snapshotVerified) {
+    invalidatePriorPass();
+    if (postUiFp && postUiFp !== preUiFp) removeUiGpuVerificationStamp(postUiFp, cwd);
+    const detail = !preSnap.ok
+      ? `unable to fingerprint verification snapshot (${preSnap.reason || 'unknown'})`
+      : !postSnap?.ok
+        ? `post-run snapshot failed (${postSnap?.reason || 'unknown'})`
+        : 'inputs changed during verification';
+    if (required) {
+      logError(`FAIL verify-gpu: ${detail}; re-run make verify-gpu after inputs settle`);
+      return 1;
+    }
+    log(`  note verify-gpu: ${detail}; skipping stamp and cache write`);
     return 0;
   }
 
+  const verifiedAt = new Date().toISOString();
   const stampRecorded = recordUiGpuVerificationStamp(required ? 'verify-gpu' : 'verify-auto', {
     cwd,
     gpu: gpuRenderer,
     expectedFingerprint: preUiFp,
+    snapshotKey: preSnap.key,
+    baseRef: preSnap.baseRef,
+    baseSha: preSnap.baseSha,
+    minDiffCoverage,
+    allowDesktopDiff: canonicalAllowDesktopDiff,
+    at: verifiedAt,
   });
 
+  let cacheWritten = !cacheDir;
   if (preSnap.ok && cacheDir && stampRecorded) {
-    writeVerifiedGpuCacheEntry(cacheDir, {
+    cacheWritten = writeVerifiedGpuCacheEntry(cacheDir, {
       version: 1,
       schema: VERIFY_GPU_CACHE_SCHEMA,
       key: preSnap.key,
@@ -990,7 +1162,9 @@ export async function runVerifyGpu(required, opts = {}) {
       baseRef: preSnap.baseRef,
       baseSha: preSnap.baseSha,
       uiTreeFingerprint: preSnap.uiTreeFingerprint,
-      verifiedAt: new Date().toISOString(),
+      minDiffCoverage,
+      allowDesktopDiff: canonicalAllowDesktopDiff,
+      verifiedAt,
       checks: {
         gpuMotion: 'passed',
         gpuBanding: 'passed',
@@ -998,6 +1172,10 @@ export async function runVerifyGpu(required, opts = {}) {
         gpuVisualDiff: 'passed',
         gpuVisualDiffMode: diffParsed.mode,
         gpuVisualDiffScenes: diffParsed.counts.total,
+        gpuVisualDiffPass: diffParsed.counts.pass,
+        gpuVisualDiffNew: diffParsed.counts.new,
+        gpuVisualDiffIgnored: diffParsed.counts.ignored,
+        gpuVisualDiffChanged: diffParsed.counts.changed,
         gpuVisualDiffFail: diffParsed.counts.fail,
       },
       diffSummary: diffParsed.summary || '',
@@ -1006,11 +1184,21 @@ export async function runVerifyGpu(required, opts = {}) {
     });
   }
 
+  if (!stampRecorded || !cacheWritten) {
+    invalidatePriorPass();
+    if (required) {
+      logError('FAIL verify-gpu: unable to persist verified GPU stamp/cache entry');
+      return 1;
+    }
+    log('  note verify-gpu: unable to persist verified GPU stamp/cache entry');
+    return 0;
+  }
+
   return 0;
 }
 
-async function verifyGPU(required) {
-  return runVerifyGpu(required);
+async function verifyGPU(required, opts = {}) {
+  return runVerifyGpu(required, opts);
 }
 
 function hasLocalGPUEnv(cwd = process.cwd(), env = process.env) {
@@ -1028,28 +1216,46 @@ function hasLocalGPUEnv(cwd = process.cwd(), env = process.env) {
   return { ok: true };
 }
 
-function parseCliArgs(argv) {
-  const opts = { base: null, dryRun: false, all: false, files: null };
+export function parseCliArgs(argv) {
+  const opts = { mode: 'changed', base: null, dryRun: false, all: false, files: null };
+  const requireVal = (flag, idx) => {
+    if (idx >= argv.length) throw new Error(`${flag} requires a value`);
+    return argv[idx];
+  };
+  const setBase = (val) => {
+    const trimmed = String(val ?? '').trim();
+    if (!trimmed || trimmed.startsWith('-')) throw new Error(`--base requires a valid git ref, got "${val ?? ''}"`);
+    opts.base = trimmed;
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--base') opts.base = argv[++i] || null;
+    if (a === '--gpu' || a === '--gpu-auto') {
+      if (opts.mode !== 'changed') throw new Error(`conflicting mode argument: ${a}`);
+      opts.mode = a === '--gpu' ? 'gpu' : 'gpu-auto';
+    } else if (a === '--base') setBase(requireVal('--base', ++i));
+    else if (a.startsWith('--base=')) setBase(a.slice('--base='.length));
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--all') opts.all = true;
-    else if (a === '--files') opts.files = (argv[++i] || '').split(',').filter(Boolean);
+    else if (a === '--files') opts.files = requireVal('--files', ++i).split(',').filter(Boolean);
+    else if (a.startsWith('--files=')) opts.files = a.slice('--files='.length).split(',').filter(Boolean);
     else throw new Error(`unknown argument: ${a}`);
+  }
+  if (opts.mode !== 'changed' && (opts.dryRun || opts.all || opts.files !== null)) {
+    throw new Error(`--${opts.mode} only accepts --base <ref>`);
   }
   return opts;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const mode = process.argv[2];
-  if (mode === '--gpu' || mode === '--gpu-auto') process.exit(await verifyGPU(mode === '--gpu'));
-  if (mode === '--publish-gpu-status') {
+  if (process.argv[2] === '--publish-gpu-status') {
     const gateScript = fileURLToPath(new URL('./gpu-visual-gate.mjs', import.meta.url));
     const res = await runCommand('publish-gpu-status', process.execPath, [gateScript, '--publish', ...(process.argv.slice(3))]);
     process.exit(res.code);
   }
   const cli = parseCliArgs(process.argv.slice(2));
+  if (cli.mode === 'gpu' || cli.mode === 'gpu-auto') {
+    process.exit(await verifyGPU(cli.mode === 'gpu', cli.base ? { baseRef: cli.base } : {}));
+  }
   const graph = loadRepoGraph();
   const changed = cli.files !== null
     ? { unknown: false, base: 'explicit', files: normalizeFiles(cli.files) }
@@ -1063,6 +1269,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(0);
   }
   if (changed.untracked) suggestWaitExample(changed);
-  const code = await runPlan(plan);
+  const code = await runPlan(plan, { baseRef: cli.base || undefined });
   process.exit(code);
 }

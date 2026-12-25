@@ -6,8 +6,15 @@ set -euo pipefail
 # events and feeds real frame sequences + exact click/trigger metadata directly into
 # motion-player (and optionally motion-lint).
 
-ROOT_DIR="$(git rev-parse --show-toplevel)"
-CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/amdl-preview"
+GO_BIN="${GO:-go}"
+if [[ "$GO_BIN" == */* && "$GO_BIN" != /* ]]; then
+  GO_BIN="$PWD/$GO_BIN"
+fi
+GO_BUILD_FLAGS_RAW="${GO_BUILD_FLAGS--trimpath}"
+GO_BUILD_FLAGS_ARR=()
+if [[ -n "${GO_BUILD_FLAGS_RAW//[[:space:]]/}" ]]; then
+  read -r -a GO_BUILD_FLAGS_ARR <<< "$GO_BUILD_FLAGS_RAW" || true
+fi
 
 REMOTE=""
 DATA_DIR=""
@@ -123,49 +130,67 @@ now_ms() {
 
 T_START="$(now_ms)"
 
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+
 if [[ -z "$OUT_DIR" ]]; then
   OUT_DIR="/tmp/amdl-preview-$(date +%Y%m%d-%H%M%S)"
 fi
-mkdir -p "$OUT_DIR" "$CACHE_ROOT/bin"
+mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
-AFTER_BIN="$CACHE_ROOT/bin/amdl-desktop-after"
-BEFORE_BIN="$CACHE_ROOT/bin/amdl-desktop-before"
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+RUN_TMP_DIR="$(mktemp -d "${TMP_BASE}/amdl-preview-run.XXXXXX")"
+BASE_WT=""
+cleanup() {
+  if [[ -n "$BASE_WT" && -e "$BASE_WT" ]]; then
+    git -C "$ROOT_DIR" worktree remove --force "$BASE_WT" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$RUN_TMP_DIR"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+AFTER_BIN="$RUN_TMP_DIR/amdl-desktop-after"
+BEFORE_BIN="$RUN_TMP_DIR/amdl-desktop-before"
 
 build_bin() {
   local dir="$1"
   local out="$2"
-  (cd "$dir" && go build -o "$out" ./apps/desktop)
+  if [[ ${#GO_BUILD_FLAGS_ARR[@]} -gt 0 ]]; then
+    (cd "$dir" && "$GO_BIN" build "${GO_BUILD_FLAGS_ARR[@]}" -o "$out" ./apps/desktop)
+  else
+    (cd "$dir" && "$GO_BIN" build -o "$out" ./apps/desktop)
+  fi
 }
 
 T_BUILD_START="$(now_ms)"
-BASE_WT=""
 if [[ -n "$BASE_REF" ]]; then
   BASE_SHA="$(git -C "$ROOT_DIR" rev-parse --verify "${BASE_REF}^{commit}")"
   BASE_SHORT="${BASE_SHA:0:8}"
   if [[ -z "$BEFORE_LABEL" ]]; then
     BEFORE_LABEL="Before (${BASE_REF})"
   fi
-  BASE_WT="$CACHE_ROOT/wt-${BASE_SHORT}"
-  if [[ ! -d "$BASE_WT/.git" && ! -f "$BASE_WT/.git" ]]; then
-    mkdir -p "$CACHE_ROOT"
-    git -C "$ROOT_DIR" worktree add --detach --quiet "$BASE_WT" "$BASE_SHA"
-  else
-    git -C "$BASE_WT" checkout --detach --quiet "$BASE_SHA"
-  fi
+  BASE_WT="$RUN_TMP_DIR/wt-${BASE_SHORT}-$$"
+  git -C "$ROOT_DIR" worktree add --detach --quiet "$BASE_WT" "$BASE_SHA"
   build_bin "$ROOT_DIR" "$AFTER_BIN" &
   PID_A=$!
   build_bin "$BASE_WT" "$BEFORE_BIN" &
   PID_B=$!
-  wait "$PID_A"
-  wait "$PID_B"
+  RC_A=0; wait "$PID_A" || RC_A=$?
+  RC_B=0; wait "$PID_B" || RC_B=$?
+  if [[ "$RC_A" -ne 0 || "$RC_B" -ne 0 ]]; then
+    exit 1
+  fi
 else
   build_bin "$ROOT_DIR" "$AFTER_BIN"
 fi
 T_BUILD_END="$(now_ms)"
 
 if [[ "$SCENES" == "list" ]]; then
-  exec "$AFTER_BIN" -preview "$OUT_DIR" -preview-scenes list
+  "$AFTER_BIN" -preview "$OUT_DIR" -preview-scenes list
+  exit 0
 fi
 
 COMMON_FLAGS=(
@@ -203,8 +228,11 @@ if [[ -n "$BASE_REF" ]]; then
   PID_CAP_B=$!
   "$AFTER_BIN" -preview "$AFTER_DIR" "${COMMON_FLAGS[@]}" &
   PID_CAP_A=$!
-  wait "$PID_CAP_B"
-  wait "$PID_CAP_A"
+  RC_CAP_B=0; wait "$PID_CAP_B" || RC_CAP_B=$?
+  RC_CAP_A=0; wait "$PID_CAP_A" || RC_CAP_A=$?
+  if [[ "$RC_CAP_B" -ne 0 || "$RC_CAP_A" -ne 0 ]]; then
+    exit 1
+  fi
 else
   "$AFTER_BIN" -preview "$AFTER_DIR" "${COMMON_FLAGS[@]}"
 fi

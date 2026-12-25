@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
+import { parseArgs as parseGpuVisualDiffArgs } from './gpu-visual-diff.mjs';
+import * as verifyChanged from './verify-changed.mjs';
 import {
   buildGpuVisualDiffArgs,
   buildPackageGraph,
@@ -35,11 +38,14 @@ const SAMPLE_GRAPH = buildPackageGraph([
   { ImportPath: 'amdl/internal/server', Imports: ['amdl/internal/media'], TestGoFiles: ['server_test.go'] },
   { ImportPath: 'amdl/internal/capability', Imports: [], TestGoFiles: ['capability_test.go'] },
   { ImportPath: 'amdl/internal/themes', Imports: [], TestGoFiles: ['themes_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/internal/brand', Imports: [], TestGoFiles: ['brand_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/internal/shell', Imports: ['amdl/apps/desktop/internal/brand'], TestGoFiles: ['shell_test.go'] },
   { ImportPath: 'amdl/apps/desktop/internal/updater', Imports: [], TestGoFiles: ['updater_test.go'] },
   { ImportPath: 'amdl/apps/desktop/internal/listening', Imports: ['amdl/internal/server'], TestGoFiles: ['listening_test.go'] },
-  { ImportPath: 'amdl/apps/desktop/internal/ui', Imports: ['amdl/apps/desktop/internal/listening', 'amdl/apps/desktop/internal/updater', 'amdl/internal/themes'], TestGoFiles: ['ui_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/internal/ui', Imports: ['amdl/apps/desktop/internal/brand', 'amdl/apps/desktop/internal/shell', 'amdl/apps/desktop/internal/listening', 'amdl/apps/desktop/internal/updater', 'amdl/internal/themes'], TestGoFiles: ['ui_test.go'] },
   { ImportPath: 'amdl/apps/desktop/internal/golden', Imports: ['amdl/apps/desktop/internal/ui'], TestGoFiles: ['golden_test.go'] },
   { ImportPath: 'amdl/apps/desktop/internal/app', Imports: ['amdl/apps/desktop/internal/ui'], TestGoFiles: ['app_test.go'] },
+  { ImportPath: 'amdl/apps/desktop/web/build', Imports: [], TestGoFiles: ['main_test.go'] },
   { ImportPath: 'amdl/apps/desktop', Imports: ['amdl/apps/desktop/internal/app'], TestGoFiles: ['main_test.go'] },
   { ImportPath: 'amdl/apps/desktop/locales', Imports: [], TestGoFiles: ['locales_test.go'] },
   { ImportPath: 'amdl/tools/repocheck', Imports: [], TestGoFiles: ['arch_test.go'] },
@@ -50,6 +56,7 @@ const FAKE_GLOBS = {
   '.github/scripts/*.test.mjs': ['.github/scripts/changed-paths.test.mjs', '.github/scripts/verify-changed.test.mjs'],
   '.claude/hooks/*.test.mjs': ['.claude/hooks/guard-commands.test.mjs'],
   'apps/desktop/*.test.mjs': ['apps/desktop/mygo.config.test.mjs'],
+  'apps/desktop/web/build/*.test.mjs': ['apps/desktop/web/build/boot.test.mjs', 'apps/desktop/web/build/browser_fs.test.mjs'],
   'apps/console/jstest/*.test.mjs': ['apps/console/jstest/route.test.mjs'],
   'apps/site/*.test.mjs': ['apps/site/build.test.mjs'],
   'deploy/install/*.test.mjs': ['deploy/install/install.test.mjs'],
@@ -134,9 +141,11 @@ test('desktop non-UI edits (updater) skip executing ui/golden while keeping desk
   assert.deepEqual(plan.testCompileOnlyPkgs, ['./apps/desktop/internal/golden', './apps/desktop/internal/ui']);
 });
 
-test('desktop UI, theme, and locale edits execute heavy UI/golden tests and skip backend cross-OS vet', () => {
+test('desktop UI, brand, theme, and locale edits execute heavy UI/golden tests and skip backend cross-OS vet', () => {
   for (const file of [
     'apps/desktop/internal/ui/flight_parts.go',
+    'apps/desktop/internal/brand/brand.go',
+    'apps/desktop/internal/brand/assets/mark-dark.png',
     'apps/desktop/internal/app/gpu_motion_test.go',
     'apps/desktop/internal/app/preview.go',
     'apps/desktop/locales/en.json',
@@ -152,6 +161,14 @@ test('desktop UI, theme, and locale edits execute heavy UI/golden tests and skip
       assert.ok(plan.testRunPkgs.includes('./apps/desktop/internal/golden'), file);
     }
     assert.deepEqual(plan.testCompileOnlyPkgs, [], file);
+  }
+});
+
+test('desktop web build edits run apps/desktop/web/build Node tests in scoped mode', () => {
+  for (const file of ['apps/desktop/web/build/main.go', 'apps/desktop/web/build/page/browser-fs.js']) {
+    const plan = planVerification([file], SAMPLE_GRAPH, { resolveGlob });
+    assert.equal(plan.mode, 'scoped', file);
+    assert.deepEqual(plan.nodeTestFiles, ['apps/desktop/web/build/boot.test.mjs', 'apps/desktop/web/build/browser_fs.test.mjs'], file);
   }
 });
 
@@ -171,6 +188,7 @@ test('site checks follow the shared screenshots, downloads and demo origin', () 
 test('global build/gate files and unknown change sets fall back to full make verify', () => {
   assert.equal(planVerification(['go.mod'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
   assert.equal(planVerification(['Makefile'], SAMPLE_GRAPH, { resolveGlob }).mode, 'full');
+  assert.match(planVerification(['scripts/ui-preview.sh'], SAMPLE_GRAPH, { resolveGlob }).reason, /global build\/gate file/);
   for (const file of ['scripts/verify-changed.mjs', 'scripts/ci-gate.mjs', 'scripts/windows-tests.mjs',
     'scripts/resolve-release-gates.mjs', 'workflows/release.yml', 'actions/go/action.yml']) {
     assert.equal(planVerification([`.github/${file}`], SAMPLE_GRAPH, { resolveGlob }).mode, 'full', file);
@@ -305,5 +323,70 @@ test('parseGpuDiffAllowList accepts scoped scene IDs/tags and rejects blanket de
   assert.deepEqual(parseGpuDiffAllowList(' album-detail-1280 , settings-cdn-1048 '), ['album-detail-1280', 'settings-cdn-1048']);
   for (const bad of ['desktop', 'DESKTOP', 'all', '*', 'screen', 'action', 'settings-auto', 'roundtrip', 'core', 'album-detail-1280,screen']) {
     assert.throws(() => parseGpuDiffAllowList(bad), /blanket pattern/);
+  }
+});
+
+test('parseGpuDiffMinCoverage and buildGpuVisualDiffArgs enforce valid bounds and real gpu-visual-diff CLI flags', () => {
+  const { parseGpuDiffMinCoverage } = verifyChanged;
+  assert.equal(typeof parseGpuDiffMinCoverage, 'function');
+  assert.deepEqual(parseGpuDiffMinCoverage(undefined), { value: DEFAULT_GPU_DIFF_MIN_COVERAGE, degraded: false });
+  assert.deepEqual(parseGpuDiffMinCoverage(' 35 '), { value: 35, degraded: false });
+  assert.deepEqual(parseGpuDiffMinCoverage('0', { allowZero: true }), { value: 0, degraded: true });
+  assert.throws(() => parseGpuDiffMinCoverage('0', { allowZero: false }), /AMDL_GPU_DIFF_MIN_COV=0/);
+  for (const bad of ['abc', '   ', '-5', '0.5', '101', '20%']) {
+    assert.throws(() => parseGpuDiffMinCoverage(bad, { allowZero: true }), /Invalid AMDL_GPU_DIFF_MIN_COV/, bad);
+  }
+  for (const bad of [Number.NaN, -5, 0.5, 101, 'abc']) {
+    assert.throws(() => buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', { baseRef: 'origin/main', minDiffCoverage: bad }), /minDiffCoverage/i);
+  }
+  const args = buildGpuVisualDiffArgs('/tmp/gpu-visual-diff.mjs', {
+    baseRef: 'origin/main', allowDesktopDiff: ['album-detail-1280'], outDir: '/tmp/amdl-diff-receipt',
+  });
+  const parsed = parseGpuVisualDiffArgs(args.slice(1));
+  assert.equal(parsed.scenes, 'desktop');
+  assert.equal(parsed.base, 'origin/main');
+  assert.equal(parsed.strictDesktop, true);
+  assert.deepEqual(parsed.ignore, ['album-detail-1280']);
+  assert.equal(parsed.out, '/tmp/amdl-diff-receipt');
+});
+
+test('parseCliArgs and runPlan validate and propagate --base across --gpu, --gpu-auto, full, scoped, and Makefile', async () => {
+  const { parseCliArgs, runPlan } = verifyChanged;
+  assert.equal(typeof parseCliArgs, 'function');
+  assert.equal(typeof runPlan, 'function');
+  assert.deepEqual(parseCliArgs(['--gpu', '--base', 'feat/base']), { mode: 'gpu', base: 'feat/base', dryRun: false, all: false, files: null });
+  assert.deepEqual(parseCliArgs(['--base=main', '--gpu-auto']), { mode: 'gpu-auto', base: 'main', dryRun: false, all: false, files: null });
+  for (const bad of [['--base'], ['--base', ''], ['--base', '--dry-run'], ['--gpu', '--unknown'], ['--gpu', '--dry-run'], ['--gpu', '--gpu-auto']]) {
+    assert.throws(() => parseCliArgs(bad), JSON.stringify(bad));
+  }
+
+  const fullCalls = [];
+  assert.equal(await runPlan({ mode: 'full', reason: 'test', files: ['go.mod'] }, {
+    baseRef: 'feat/base',
+    runCmd: async (label, cmd, args) => { fullCalls.push({ label, cmd, args }); return { label, code: 0, ms: 1, output: '' }; },
+  }), 0);
+  assert.deepEqual(fullCalls, [{ label: 'make verify', cmd: 'make', args: ['verify', 'VERIFY_BASE=feat/base'] }]);
+
+  const gpuCalls = [];
+  const scopedPlan = {
+    mode: 'scoped', reason: 'ui', files: [], fmtFiles: [], vetHostPkgs: [], vetCrossOS: false, vetWasm: false,
+    mygoVet: false, i18nCheck: false, gpuVisual: true, lintPkgs: [], lintWorkflows: false, lintShellFiles: [],
+    lintReleaseNotes: false, testRunPkgs: [], testCompileOnlyPkgs: [], nodeTestFiles: [], nodeTestEnv: {},
+  };
+  assert.equal(await runPlan(scopedPlan, {
+    baseRef: 'feat/base',
+    verifyGpu: async (required, opts) => { gpuCalls.push({ required, opts }); return 0; },
+  }), 0);
+  assert.deepEqual(gpuCalls, [{ required: false, opts: { baseRef: 'feat/base' } }]);
+
+  const scriptPath = fileURLToPath(new URL('./verify-changed.mjs', import.meta.url));
+  assert.notEqual(spawnSync(process.execPath, [scriptPath, '--gpu', '--unknown-flag'], { encoding: 'utf8' }).status, 0);
+  if (process.platform !== 'win32') {
+    const repoRoot = path.resolve(path.dirname(scriptPath), '../..');
+    for (const [target, flag] of [['verify', '--gpu-auto'], ['verify-gpu', '--gpu']]) {
+      const dry = spawnSync('make', ['-n', target, 'VERIFY_BASE=feat/custom'], { cwd: repoRoot, encoding: 'utf8' });
+      assert.equal(dry.status, 0, dry.stderr);
+      assert.match(dry.stdout, new RegExp(`verify-changed\\.mjs ${flag} --base "feat/custom"`));
+    }
   }
 });

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import {
+  computeCommitUiGpuFingerprint,
   readUiGpuVerificationStamps,
   recordUiGpuVerificationStamp,
   UI_GPU_STAMP_FILENAME,
@@ -143,6 +145,7 @@ function createFakeRepo(t) {
       ok: true,
       fingerprint: `go=1.27.5|node=v26|flags=${env.GO_BUILD_FLAGS || '-trimpath'}|ml=${readFileSync(motionLintBin, 'utf8').length}:${readFileSync(join(motionLintSrc, 'main.go'), 'utf8')}`,
     }),
+    probeFonts: () => ({ ok: true, fingerprint: 'fonts:pinned-test' }),
   };
 
   return { root, externalDir, binDir, motionLintSrc, motionLintBin, defaultProbes };
@@ -152,14 +155,20 @@ function makeStubRunners({
   motionOk = true,
   motionGpu = 'Vulkan (NVIDIA GeForce RTX 5080)',
   motionSkipped = false,
+  motionExtraEvents = [],
   bandingOk = true,
-  bandingOutput = makeBandingOutput(),
+  bandingOutRenderer = motionGpu,
+  bandingMetaRenderer = motionGpu,
+  bandingOutput = null,
   bandingArtifacts = true,
   diffOk = true,
   diffMode = 'base-vs-head',
   diffDegraded = false,
   diffFailCount = 0,
   diffTotal = 20,
+  diffCounts = null,
+  diffOutputOverride = null,
+  diffSummaryDoc = undefined,
   onStep = null,
 } = {}) {
   const calls = [];
@@ -172,20 +181,37 @@ function makeStubRunners({
         ? [{ Action: 'skip', Test: 'TestGPUMotion' }]
         : [
             { Action: 'output', Test: 'TestGPUMotion', Output: `    gpu_motion_test.go:38: gpu-renderer: ${motionGpu}\n` },
+            ...motionExtraEvents,
             { Action: 'pass', Test: 'TestGPUMotion' },
           ];
       return { label, code: 0, ms: 15, output: events.map((e) => JSON.stringify(e)).join('\n') + '\n' };
     }
     if (label === 'gpu-banding') {
       const outDir = args[args.indexOf('--out') + 1];
-      if (bandingOk && bandingArtifacts) writeBandingArtifacts(outDir);
-      return { label, code: bandingOk ? 0 : 1, ms: 20, output: bandingOutput };
+      if (bandingOk && bandingArtifacts) writeBandingArtifacts(outDir, BANDING_SCENE_IDS, { renderer: bandingMetaRenderer });
+      return { label, code: bandingOk ? 0 : 1, ms: 20, output: bandingOutput ?? makeBandingOutput(BANDING_SCENE_IDS, { renderer: bandingOutRenderer }) };
     }
     if (label === 'gpu-visual-diff') {
+      const outIdx = args.indexOf('--out');
+      if (outIdx !== -1 && diffSummaryDoc !== undefined) {
+        mkdirSync(args[outIdx + 1], { recursive: true });
+        if (Array.isArray(diffSummaryDoc?.scenes)) {
+          const scenes = diffSummaryDoc.scenes.map(({ id, group, kind, selfParity }) =>
+            ({ id, group, kind, parityPeer: selfParity?.peer }));
+          for (const side of ['base', 'head']) {
+            const dir = join(args[outIdx + 1], side);
+            mkdirSync(dir);
+            writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ scenes }));
+          }
+        }
+        writeFileSync(join(args[outIdx + 1], 'summary.json'), typeof diffSummaryDoc === 'string' ? diffSummaryDoc : JSON.stringify(diffSummaryDoc));
+      }
+      if (diffOutputOverride !== null) return { label, code: diffOk ? 0 : 1, ms: 25, output: diffOutputOverride };
+      const c = diffCounts ?? { total: diffTotal, pass: diffTotal - diffFailCount, new: 0, ignored: 0, changed: 0, fail: diffFailCount };
       const lines = [
         `gpu-visual-diff (${diffMode}) · Base: origin/main (deadbeef) · Head: working-tree · theme=dark scale=1x locale=en`,
         '  Timings: compile(parallel)=1.00s · GPU head=100ms base=100ms · diff=20ms · total=1.20s',
-        `  Scenes:  total=${diffTotal} (PASS=${diffTotal - diffFailCount}, NEW=0, IGNORED=0, CHANGED=0, FAIL=${diffFailCount})`,
+        `  Scenes:  total=${c.total} (PASS=${c.pass}, NEW=${c.new}, IGNORED=${c.ignored}, CHANGED=${c.changed}, FAIL=${c.fail})`,
       ];
       if (diffDegraded) {
         lines.push('  warn: base origin/main failed to compile with current GPU probe; degraded to Head-only invariants + self-parity.');
@@ -442,7 +468,7 @@ test('skipped, failed, degraded, corrupt, unknown-input, or missing-stamp states
       version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true,
       degraded: false, skipped: false, gpu: 'Vulkan (NVIDIA GeForce RTX 5080)', baseRef: snap.baseRef,
       baseSha: snap.baseSha, uiTreeFingerprint: snap.uiTreeFingerprint, verifiedAt: new Date().toISOString(),
-      checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffFail: 0 },
+      checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0, gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0 },
     };
     writeFileSync(entryPath, '{broken json', 'utf8');
     assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap), null);
@@ -453,6 +479,10 @@ test('skipped, failed, degraded, corrupt, unknown-input, or missing-stamp states
       { skipped: true },
       { gpu: 'CPU' },
       { checks: { ...validBase.checks, gpuVisualDiffMode: 'self-only' } },
+      { checks: { ...validBase.checks, gpuVisualDiffPass: 0, gpuVisualDiffNew: 20 } },
+      { checks: { ...validBase.checks, gpuVisualDiffChanged: undefined } },
+      { checks: { ...validBase.checks, gpuVisualDiffScenes: 1, gpuVisualDiffPass: 1 } },
+      { checks: { ...validBase.checks, gpuVisualDiffPass: 19, gpuVisualDiffIgnored: 1 } },
       { checks: { ...validBase.checks, gpuBandingScenes: 4 } },
       { checks: { ...validBase.checks, gpuBandingScenes: undefined } },
     ]) {
@@ -606,7 +636,7 @@ test('concurrent processes writing the same GPU key leave one complete entry', a
     version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true,
     degraded: false, skipped: false, gpu: 'Vulkan (NVIDIA GeForce RTX 5080)', baseRef: snap.baseRef,
     baseSha: snap.baseSha, uiTreeFingerprint: snap.uiTreeFingerprint, verifiedAt: new Date().toISOString(),
-    checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffFail: 0 },
+    checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0, gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0 },
     diffSummary: 'total=20', diffWarnings: [], diffChanged: [],
   };
   // Calling a synchronous writer inside Promise.resolve serializes the writes.
@@ -707,4 +737,201 @@ test('runVerifyGpu blocks unexpected desktop drift with scoped allowlist hint an
   assert.equal(snapStrict.ok, true);
   assert.equal(snapScoped.ok, true);
   assert.notEqual(snapStrict.key, snapScoped.key);
+});
+
+test('AMDL_GPU_DIFF_MIN_COV, mid-run mutations, broken snapshots, early failure cache cleanup, and CLI --publish fail closed', async (t) => {
+  const { root, binDir, defaultProbes } = createFakeRepo(t);
+  const cleanEnv = { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '', AMDL_GPU_DIFF_ALLOW: '', AMDL_GPU_DIFF_MIN_COV: '' };
+
+  // Policy normalization: unset/empty/20 and reordered allowlist share identical snapshot keys.
+  const kDefault = await computeVerifyGpuSnapshot({ cwd: root, env: { ...cleanEnv, AMDL_GPU_DIFF_MIN_COV: '20' }, ...defaultProbes });
+  assert.equal(kDefault.key, (await computeVerifyGpuSnapshot({ cwd: root, env: cleanEnv, ...defaultProbes })).key);
+  assert.equal(
+    (await computeVerifyGpuSnapshot({ cwd: root, env: { ...cleanEnv, AMDL_GPU_DIFF_ALLOW: 'b, a' }, ...defaultProbes })).key,
+    (await computeVerifyGpuSnapshot({ cwd: root, env: { ...cleanEnv, AMDL_GPU_DIFF_ALLOW: 'a,b,a' }, ...defaultProbes })).key,
+  );
+
+  // Invalid coverage fails closed in strict and auto modes; 0 fails strict and runs unstamped in auto.
+  for (const bad of ['abc', '   ', '-5', '101', '0.5']) {
+    const stubs = makeStubRunners();
+    assert.equal(await runVerifyGpu(true, makeVerifyOpts(root, defaultProbes, stubs, { env: { ...cleanEnv, AMDL_GPU_DIFF_MIN_COV: bad } }).opts), 1, bad);
+    assert.deepEqual(stubs.calls, []);
+  }
+  assert.equal(await runVerifyGpu(true, makeVerifyOpts(root, defaultProbes, makeStubRunners(), { env: { ...cleanEnv, AMDL_GPU_DIFF_MIN_COV: '0' } }).opts), 1);
+  assert.equal(await runVerifyGpu(false, makeVerifyOpts(root, defaultProbes, makeStubRunners(), { env: { ...cleanEnv, AMDL_GPU_DIFF_MIN_COV: '0' } }).opts), 0);
+  assert.deepEqual(readUiGpuVerificationStamps(root), []);
+
+  // Mid-run UI/dep/base mutations & broken preSnap/postSnap fail forced --gpu with zero stamp.
+  for (const mutate of [
+    () => writeFileSync(join(root, 'apps/desktop/internal/ui/home.go'), 'package ui // mid\n'),
+    () => { git(root, ['commit', '--allow-empty', '-q', '-m', 'moved']); git(root, ['update-ref', 'refs/remotes/origin/main', git(root, ['rev-parse', 'HEAD'])]); },
+  ]) {
+    const stubs = makeStubRunners({ onStep: (s) => { if (s === 'gpu-banding') mutate(); } });
+    assert.equal(await runVerifyGpu(true, makeVerifyOpts(root, defaultProbes, stubs, { env: cleanEnv }).opts), 1);
+    assert.deepEqual(readUiGpuVerificationStamps(root), []);
+  }
+  const broken = { ...defaultProbes, probeGpuEnv: () => ({ ok: false, reason: 'vulkaninfo failed' }) };
+  assert.equal(await runVerifyGpu(true, makeVerifyOpts(root, broken, makeStubRunners(), { env: cleanEnv }).opts), 1);
+  assert.equal(await runVerifyGpu(false, makeVerifyOpts(root, broken, makeStubRunners(), { env: cleanEnv }).opts), 0);
+  assert.deepEqual(readUiGpuVerificationStamps(root), []);
+
+  // Early forced failure removes stale disk cache entry; mismatched stamp cannot revive cache.
+  assert.equal(await runVerifyGpu(false, makeVerifyOpts(root, defaultProbes, makeStubRunners(), { env: cleanEnv }).opts), 0);
+  const snap = await computeVerifyGpuSnapshot({ cwd: root, env: cleanEnv, ...defaultProbes });
+  const cacheDir = resolveVerifyGpuCacheDir(root, cleanEnv);
+  const entryPath = join(cacheDir, `${snap.key}.json`);
+  const [stamp] = readUiGpuVerificationStamps(root);
+  assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap, { stamps: [{ ...stamp, snapshotKey: 'f'.repeat(64) }] }), null);
+  assert.equal(await runVerifyGpu(true, makeVerifyOpts(root, defaultProbes, makeStubRunners(), { env: cleanEnv, hasLocalGpuEnv: () => ({ ok: false, reason: 'no gpu' }) }).opts), 1);
+  assert.equal(existsSync(entryPath), false);
+
+  // CLI --publish exercises dynamic verify-gpu-cache import (no TLA exit 13) and never calls gh on stale/CPU stamps.
+  rmSync(join(root, 'scripts/ui-preview.sh'), { force: true });
+  git(root, ['add', '-A']);
+  git(root, ['commit', '-q', '-m', 'cli-publish-check']);
+  const ghLog = join(binDir, 'gh-cli.log');
+  writeFileSync(join(binDir, 'gh'), `#!/usr/bin/env node\nimport { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(ghLog)}, 'called');\n`);
+  chmodSync(join(binDir, 'gh'), 0o755);
+  const fp = computeCommitUiGpuFingerprint('HEAD', root);
+  const staleV2 = { version: 2, fingerprint: fp, snapshotKey: 'a'.repeat(64), baseRef: 'origin/main', baseSha: git(root, ['rev-parse', 'HEAD']), gpu: 'Vulkan (RTX 5080)', mode: 'verify-gpu', minDiffCoverage: 20, allowDesktopDiff: [], at: '2026-12-25T00:00:00.000Z' };
+  writeFileSync(join(root, '.git', UI_GPU_STAMP_FILENAME), JSON.stringify({ version: 1, stamps: [staleV2] }));
+  const loaderArgs = [];
+  for (let i = 0; i < process.execArgv.length; i++) if (process.execArgv[i] === '--import' && process.execArgv[i + 1]) loaderArgs.push('--import', process.execArgv[++i]);
+  const res = spawnSync(process.execPath, [...loaderArgs, fileURLToPath(new URL('./gpu-visual-gate.mjs', import.meta.url)), '--publish'], {
+    cwd: root, env: { ...cleanEnv, PATH: `${binDir}:${process.env.PATH}`, REPO: 'example/cli' }, encoding: 'utf8',
+  });
+  assert.equal(res.status, 1, `expected exit 1 (not 0 or TLA 13): ${res.stderr}`);
+  assert.equal(existsSync(ghLog), false);
+});
+
+test('software renderers, --renderer auto, motion subtest skips, and structured gpu-visual-diff receipts are enforced', async (t) => {
+  const { root, defaultProbes } = createFakeRepo(t);
+  const cleanEnv = { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '', AMDL_GPU_DIFF_ALLOW: '', AMDL_GPU_DIFF_MIN_COV: '' };
+  const makeDoc = (overrides = {}) => {
+    const counts = overrides.counts ?? { total: 4, pass: 4, new: 0, ignored: 0, changed: 0, fail: 0 };
+    const scenes = overrides.scenes ?? [
+      ...Array.from({ length: counts.pass }, (_, i) => ({ id: `p-${i}`, group: 'desktop', status: 'PASS', issues: [] })),
+      ...Array.from({ length: counts.new }, (_, i) => ({ id: `n-${i}`, group: 'desktop', status: 'NEW', issues: [] })),
+      ...Array.from({ length: counts.ignored }, (_, i) => ({ id: `i-${i}`, group: 'desktop', status: 'IGNORED', issues: [] })),
+      ...Array.from({ length: counts.changed }, (_, i) => ({ id: `c-${i}`, group: 'desktop', status: 'CHANGED', issues: [] })),
+    ];
+    for (const [i, row] of scenes.entries()) row.kind = ['screen', 'action', 'roundtrip', 'settings-auto'][i % 4];
+    if (scenes.length > 2) scenes[2].selfParity = { peer: scenes[0].id, failed: false };
+    const baseSha = git(root, ['rev-parse', 'origin/main']);
+    return { mode: 'base-vs-head', baseSha, baseLabel: `origin/main (${baseSha.slice(0, 8)})`, baseFallback: null, strictMode: true, scenesFilter: 'desktop', counts, scenes, diffCovGate: { failed: false }, ignoreBypassError: null, manifestIssues: [], ...overrides };
+  };
+
+  // Real AMDL GPU (including integrated AMD RADV) passes with --renderer auto, structured receipt, and cleans temp --out.
+  const okDoc = makeDoc({ counts: { total: 4, pass: 3, new: 0, ignored: 1, changed: 0, fail: 0 } });
+  const okStubs = makeStubRunners({
+    motionGpu: 'Vulkan (AMD Ryzen 9 9900X 12-Core Processor (RADV RAPHAEL_MENDOCINO))',
+    diffCounts: okDoc.counts, diffSummaryDoc: okDoc,
+  });
+  assert.equal(await runVerifyGpu(true, makeVerifyOpts(root, defaultProbes, okStubs, { requireDiffReceipt: true, env: { ...cleanEnv, AMDL_GPU_DIFF_ALLOW: 'i-0' } }).opts), 0);
+  const bandingCall = okStubs.calls.find((c) => c.label === 'gpu-banding');
+  assert.equal(bandingCall.args[bandingCall.args.indexOf('--renderer') + 1], 'auto');
+  const diffOut = okStubs.calls.find((c) => c.label === 'gpu-visual-diff').args.at(-1);
+  assert.equal(existsSync(diffOut), false, 'temporary receipt dir must be removed on pass');
+
+  // Negative matrix: software renderers, subtest skip, bad receipts, spoofed stdout, manifestIssues.
+  const badCases = [
+    ['llvmpipe motion', { motionGpu: 'Vulkan (llvmpipe (LLVM 19.1.7, 256 bits))' }],
+    ['WARP banding meta', { bandingMetaRenderer: 'Direct3D 11 (Microsoft Basic Render Driver)' }],
+    ['SwiftShader summary', { diffSummaryDoc: makeDoc({ renderer: 'Vulkan (SwiftShader)' }) }],
+    ['motion subtest skip', { motionExtraEvents: [{ Action: 'skip', Test: 'TestGPUMotion/theme-switch' }] }],
+    ['100% NEW (0 base cmp)', { diffCounts: { total: 20, pass: 0, new: 20, ignored: 0, changed: 0, fail: 0 } }],
+    ['100% IGNORED', { diffCounts: { total: 1, pass: 0, new: 0, ignored: 1, changed: 0, fail: 0 }, allow: 'x' }],
+    ['unauthorized IGNORED', { diffCounts: { total: 20, pass: 19, new: 0, ignored: 1, changed: 0, fail: 0 } }],
+    ['CHANGED>0 exit 0', { diffCounts: { total: 20, pass: 18, new: 0, ignored: 0, changed: 2, fail: 0 } }],
+    ['spoofed multi-summary stdout', { diffOutputOverride: 'gpu-visual-diff (base-vs-head)\n  Scenes: total=20 (PASS=20, NEW=0, IGNORED=0, CHANGED=0, FAIL=0)\ngpu-visual-diff (self-only-fallback)\n  Scenes: total=1 (PASS=0, NEW=0, IGNORED=0, CHANGED=0, FAIL=1)\n' }],
+    ['single passing scene', { diffSummaryDoc: makeDoc({ counts: { total: 1, pass: 1, new: 0, ignored: 0, changed: 0, fail: 0 } }) }],
+    ['exception for another ID', { diffSummaryDoc: okDoc, allow: 'p-0' }],
+    ['missing scene kind', { diffSummaryDoc: { ...okDoc, scenes: okDoc.scenes.map((s) => ({...s, kind:'screen'})) }, allow: 'i-0' }],
+    ['wrong base commit', { diffSummaryDoc: makeDoc({ baseSha: 'b'.repeat(40) }) }],
+    ['wrong scenesFilter', { diffSummaryDoc: makeDoc({ scenesFilter: 'home-idle-1280' }) }],
+    ['manifestIssues non-empty', { diffSummaryDoc: makeDoc({ manifestIssues: [{ kind: 'missing-base-scene' }] }) }],
+    ['missing required summary.json', { requireDiffReceipt: true }],
+  ];
+  for (const [label, cfg] of badCases) {
+    const stubs = makeStubRunners(cfg);
+    assert.equal(await runVerifyGpu(true, makeVerifyOpts(root, defaultProbes, stubs, {
+      requireDiffReceipt: cfg.requireDiffReceipt, env: { ...cleanEnv, AMDL_GPU_DIFF_ALLOW: cfg.allow || '' },
+    }).opts), 1, label);
+    assert.deepEqual(readUiGpuVerificationStamps(root), [], label);
+  }
+  assert.equal(parseGpuBandingResult(`${makeBandingOutput()}ui-preview [DONE] total=1ms (lint_failures=1)\n`).ok, false);
+});
+
+test('ui-preview.sh isolates per-run builds/GO flags; probes handle shims, wrappers, CGO/XDG env, fonts, custom GOWORK, and build tags', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { root, binDir, defaultProbes } = createFakeRepo(t);
+
+  // 1. ui-preview.sh honors GO + GO_BUILD_FLAGS and avoids shared XDG_CACHE_HOME/amdl-preview.
+  const pathGo = join(binDir, 'pgo'), customGo = join(binDir, 'cgo'), xdg = join(binDir, 'xdg'), logF = join(binDir, 'go.jsonl');
+  mkdirSync(pathGo, { recursive: true }); mkdirSync(customGo, { recursive: true }); mkdirSync(xdg, { recursive: true });
+  const fakeGo = (tag) => `#!/usr/bin/env node\nimport { appendFileSync, chmodSync, writeFileSync } from 'node:fs';\nconst a = process.argv.slice(2); appendFileSync(${JSON.stringify(logF)}, JSON.stringify({ tag: ${JSON.stringify(tag)}, a }) + '\\n');\nconst o = a.indexOf('-o'); if (o !== -1) { writeFileSync(a[o + 1], '#!/bin/sh\\necho ok\\n'); chmodSync(a[o + 1], 0o755); }\n`;
+  writeFileSync(join(pathGo, 'go'), fakeGo('old')); chmodSync(join(pathGo, 'go'), 0o755);
+  writeFileSync(join(customGo, 'go'), fakeGo('new')); chmodSync(join(customGo, 'go'), 0o755);
+  const preview = fileURLToPath(new URL('../../scripts/ui-preview.sh', import.meta.url));
+  const runPrev = (args, extra = {}) => new Promise((res, rej) => {
+    const ch = spawn('bash', [preview, ...args], {
+      cwd: root, env: { ...process.env, PATH: `${pathGo}:${process.env.PATH}`, GO: join(customGo, 'go'), GO_BUILD_FLAGS: '-trimpath -tags=t1', XDG_CACHE_HOME: xdg, ...extra }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let err = ''; ch.stderr.on('data', (d) => { err += d; }); ch.on('error', rej); ch.on('close', (code) => res({ code, err }));
+  });
+  const [p1, p2] = await Promise.all([
+    runPrev(['--demo', '--scenes', 'list', '--out', join(binDir, 'o1')]),
+    runPrev(['--demo', '--base', 'HEAD', '--scenes', 'list', '--out', join(binDir, 'o2')]),
+  ]);
+  assert.equal(p1.code, 0, p1.err); assert.equal(p2.code, 0, p2.err);
+  assert.equal(existsSync(join(xdg, 'amdl-preview')), false);
+  const calls = readFileSync(logF, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(calls.every((c) => c.tag === 'new' && c.a.includes('-tags=t1')));
+  assert.equal(git(root, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+
+  // 2. argv0 symlink shim & thin wrapper tracking in probeLocalToolsEnv.
+  const shimDir = join(binDir, 'shim'), extDir = join(binDir, 'ext');
+  mkdirSync(shimDir, { recursive: true }); mkdirSync(extDir, { recursive: true });
+  const multi = join(shimDir, 'multi'), realMl = join(extDir, 'ml-real');
+  writeFileSync(multi, '#!/bin/sh\n[ "$(basename "$0")" = "go" ] && echo "go version go1.27.5 linux/amd64" || exit 1\n');
+  chmodSync(multi, 0o755); symlinkSync(multi, join(shimDir, 'go'));
+  writeFileSync(realMl, '#!/bin/sh\n# v1\nexit 0\n'); chmodSync(realMl, 0o755);
+  writeFileSync(join(shimDir, 'motion-lint'), `#!/bin/sh\nexec ${JSON.stringify(realMl)} "$@"\n`); chmodSync(join(shimDir, 'motion-lint'), 0o755);
+  const shimEnv = { ...process.env, PATH: `${shimDir}:${process.env.PATH}` };
+  const t1 = await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env: shimEnv });
+  assert.equal(t1.ok, true, t1.reason);
+  writeFileSync(realMl, '#!/bin/sh\n# v2\nexit 0\n');
+  assert.notEqual((await probeLocalToolsEnv({ goBin: 'go', goBuildFlags: ['-trimpath'], env: shimEnv })).fingerprint, t1.fingerprint);
+
+  // 3. CGO/loader/XDG env, probeFonts, custom gitignored GOWORK, and build-tag deps invalidate snapshot key.
+  const baseSnap = await computeVerifyGpuSnapshot({ cwd: root, env: process.env, ...defaultProbes });
+  for (const [k, v] of [['CC', 'clang'], ['LD_LIBRARY_PATH', '/opt/l'], ['XDG_DATA_DIRS', '/opt/d']]) {
+    assert.notEqual((await computeVerifyGpuSnapshot({ cwd: root, env: { ...process.env, [k]: v }, ...defaultProbes })).key, baseSnap.key, k);
+  }
+  assert.notEqual((await computeVerifyGpuSnapshot({ cwd: root, env: process.env, ...defaultProbes, probeFonts: () => ({ ok: true, fingerprint: 'fonts:v2' }) })).key, baseSnap.key);
+  assert.equal((await computeVerifyGpuSnapshot({ cwd: root, env: process.env, ...defaultProbes, probeFonts: () => ({ ok: false, reason: 'missing Noto CJK' }) })).ok, false);
+
+  writeFileSync(join(root, '.gitignore'), '.local.work\n');
+  const cw = join(root, '.local.work');
+  writeFileSync(cw, 'go 1.25\nuse .\n');
+  const wp = { ...defaultProbes, listGoDeps: () => ({ ...defaultProbes.listGoDeps(), goEnv: { ...defaultProbes.listGoDeps().goEnv, GOWORK: cw } }) };
+  const w1 = (await computeVerifyGpuSnapshot({ cwd: root, env: process.env, ...wp })).key;
+  writeFileSync(cw, 'go 1.25\nuse (\n\t.\n\t../x\n)\n');
+  assert.notEqual((await computeVerifyGpuSnapshot({ cwd: root, env: process.env, ...wp })).key, w1);
+
+  const tagRepo = mkdtempSync(join(tmpdir(), 'amdl-tags-'));
+  t.after(() => rmSync(tagRepo, { recursive: true, force: true }));
+  git(tagRepo, ['init', '-q', '-b', 'main']); git(tagRepo, ['config', 'user.name', 'T']); git(tagRepo, ['config', 'user.email', 't@e']); git(tagRepo, ['config', 'commit.gpgsign', 'false']);
+  for (const [rel, body] of Object.entries({
+    'go.mod': 'module amdl\n\ngo 1.25\n', 'apps/desktop/main.go': 'package main\nfunc main(){}\n',
+    'apps/desktop/internal/app/a.go': 'package app\n', 'apps/desktop/internal/ui/u.go': 'package ui\n',
+    'apps/desktop/internal/ui/t.go': '//go:build mytag\n\npackage ui\nimport _ "amdl/internal/td"\n', 'internal/td/d.go': 'package td\nconst V = 1\n',
+  })) { const a = join(tagRepo, rel); mkdirSync(join(a, '..'), { recursive: true }); writeFileSync(a, body); }
+  git(tagRepo, ['add', '.']); git(tagRepo, ['commit', '-q', '-m', 'init']); git(tagRepo, ['update-ref', 'refs/remotes/origin/main', git(tagRepo, ['rev-parse', 'HEAD'])]);
+  const tp = { probeGpuEnv: () => ({ ok: true, fingerprint: 'g' }), probeTools: () => ({ ok: true, fingerprint: 't' }), probeFonts: () => ({ ok: true, fingerprint: 'f' }) };
+  const te = { ...process.env, GOWORK: 'off', GO_BUILD_FLAGS: '-trimpath -tags=mytag' };
+  const tk1 = (await computeVerifyGpuSnapshot({ cwd: tagRepo, env: te, ...tp })).key;
+  writeFileSync(join(tagRepo, 'internal/td/d.go'), 'package td\nconst V = 2\n');
+  assert.notEqual((await computeVerifyGpuSnapshot({ cwd: tagRepo, env: te, ...tp })).key, tk1);
 });

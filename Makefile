@@ -190,11 +190,11 @@ i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mism
 # The developer subset omits packaging, the browser build and the vulnerability scan.
 COMMON_CHECKS = vet i18n-check lint
 verify: fmt-check $(COMMON_CHECKS) test node-test lint-workflows lint-shell lint-release-notes ## Run local checks, including GPU tests when available
-	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto
+	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
 .PHONY: verify-gpu verify-gpu-publish gpu-diff
 verify-gpu: ## Require hardware GPU motion tests, spatial banding checks, and strict desktop GPU visual diff parity (scoped opt-out: AMDL_GPU_DIFF_ALLOW=<scene-or-tag>)
-	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu
+	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
 # Compare local hardware-GPU screenshots, layout bounds, and accessibility trees
 # against BASE (default: origin/main) without checked-in golden PNG maintenance.

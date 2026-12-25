@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   compareRGBAImages,
+  createPinnedFontconfig,
   decodePNG,
   diffSceneMetadata,
   encodePNG,
@@ -11,8 +17,12 @@ import {
   matchSceneIgnore,
   parseArgs,
   parseCoverProfile,
+  probePinnedFontEnv,
   resolveCompilePair,
 } from './gpu-visual-diff.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const hasHostLinuxCjk = () => process.platform === 'linux' && probePinnedFontEnv({ repoDir: REPO_ROOT, locale: 'en' }).ok;
 
 function makeSolidImage(w, h, [r, g, b, a = 255]) {
   const data = Buffer.alloc(w * h * 4);
@@ -230,5 +240,122 @@ test('evaluateStrictDesktopIgnoreBypass rejects allowlists that cover every desk
   assert.equal(evaluateStrictDesktopIgnoreBypass(scenes, new Set(['screen']), { strictDesktop: true }), null);
   const bypassErr = evaluateStrictDesktopIgnoreBypass(scenes, new Set(['home', 'album']), { strictDesktop: true });
   assert.match(bypassErr || '', /match all 2 desktop scenes/);
+  const singleBypassErr = evaluateStrictDesktopIgnoreBypass([scenes[0]], new Set(['home']), { strictDesktop: true });
+  assert.match(singleBypassErr || '', /match all 1 desktop scene\b/);
   assert.equal(evaluateStrictDesktopIgnoreBypass(scenes, new Set(['home', 'album']), { strictDesktop: false }), null);
+});
+
+test('createPinnedFontconfig isolates repo JetBrains Mono + CJK sans, respects locale order, and binds real file bytes', {
+  skip: !hasHostLinuxCjk(),
+}, (t) => {
+  const tmp = mkdtempSync(path.join(tmpdir(), 'amdl-pinned-fc-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const en1 = createPinnedFontconfig(REPO_ROOT, path.join(tmp, 'en1'), { locale: 'en' });
+  const en2 = createPinnedFontconfig(REPO_ROOT, path.join(tmp, 'en2'), { locale: 'en' });
+  const ja = createPinnedFontconfig(REPO_ROOT, path.join(tmp, 'ja'), { locale: 'ja' });
+  assert.ok(en1 && existsSync(en1.confPath));
+  assert.equal(en1.fingerprint, en2.fingerprint, 'identical inputs must yield identical pinned font fingerprint');
+  assert.notEqual(en1.fingerprint, ja.fingerprint, 'locale ordering must change font fingerprint');
+
+  const fc = (cfg, cmd, args) =>
+    execFileSync(cmd, args, {
+      env: { ...process.env, FONTCONFIG_FILE: cfg.confPath, FONTCONFIG_PATH: cfg.fcDir, LC_ALL: 'C', LANG: 'C' },
+      encoding: 'utf8',
+    }).trim();
+
+  // Only staged pinned files are visible — zero host font leakage.
+  const listed = [...new Set(fc(en1, 'fc-list', ['--format=%{file}\n']).split('\n').filter(Boolean))];
+  assert.ok(listed.length >= 3);
+  for (const f of listed) assert.ok(f.startsWith(en1.stagedFontsDir + path.sep), `leaked host font: ${f}`);
+
+  // Even for locale=en, Latin + SC + TC + JA glyphs resolve to real faces.
+  for (const cp of ['41', '7b80 4f53', '7e41 9ad4', '3042 30a2 65e5']) {
+    assert.ok(fc(en1, 'fc-list', [`:charset=${cp}`, '--format=%{file}\n']).length > 0, `missing U+${cp}`);
+  }
+  assert.match(fc(en1, 'fc-match', ['--format=%{family}', ':family=sans-serif']), new RegExp(en1.sansFamilies[0]));
+  assert.match(fc(en1, 'fc-match', ['--format=%{family}', ':family=system-ui']), new RegExp(en1.sansFamilies[0]));
+  assert.match(fc(en1, 'fc-match', ['--format=%{family}', ':family=monospace']), /JetBrains Mono/);
+  assert.notEqual(en1.sansFamilies[0], ja.sansFamilies[0], 'ja locale must lead with JP region family');
+
+  // Different CJK weight sets produce different fingerprints (prevents cross-env cache hits).
+  const cjkFiles = en1.files.filter((f) => f.role === 'cjk');
+  if (cjkFiles.length >= 2) {
+    const subDir = path.join(tmp, 'subset-fonts');
+    const subCache = path.join(tmp, 'subset-cache');
+    mkdirSync(subDir, { recursive: true });
+    mkdirSync(subCache, { recursive: true });
+    symlinkSync(cjkFiles[0].realPath, path.join(subDir, cjkFiles[0].basename));
+    const subConf = path.join(tmp, 'subset.conf');
+    writeFileSync(subConf, `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>${subDir}</dir><cachedir>${subCache}</cachedir></fontconfig>\n`);
+    const subProbe = probePinnedFontEnv({ repoDir: REPO_ROOT, locale: 'en', env: { ...process.env, FONTCONFIG_FILE: subConf, FONTCONFIG_PATH: tmp } });
+    assert.equal(subProbe.ok, true, subProbe.reason);
+    assert.notEqual(subProbe.fingerprint, en1.fingerprint);
+  }
+  assert.equal(createPinnedFontconfig(REPO_ROOT, tmp, { platform: 'darwin' }), null);
+});
+
+test('createPinnedFontconfig and probePinnedFontEnv fail closed with actionable hints and deduplicate host fonts', (t) => {
+  const tmp = mkdtempSync(path.join(tmpdir(), 'amdl-pinned-fc-neg-'));
+  const emptyDir = path.join(tmp, 'empty');
+  const emptyConf = path.join(tmp, 'empty.conf');
+  mkdirSync(emptyDir, { recursive: true });
+  writeFileSync(emptyConf, `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>${emptyDir}</dir><cachedir>${tmp}</cachedir></fontconfig>\n`);
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  assert.throws(
+    () => createPinnedFontconfig(REPO_ROOT, tmp, { platform: 'linux', env: { PATH: '/nonexistent' } }),
+    /fontconfig.*fc-list.*noto-fonts-cjk|fonts-noto-cjk/is,
+  );
+  assert.equal(probePinnedFontEnv({ repoDir: REPO_ROOT, platform: 'linux', env: { PATH: '/nonexistent' } }).ok, false);
+
+  const noCjk = (cmd) => (cmd === 'fc-list' ? '/usr/share/fonts/liberation/LiberationSans-Regular.ttf\tLiberation Sans\t80\tFalse\n' : '');
+  assert.throws(() => createPinnedFontconfig(REPO_ROOT, tmp, { platform: 'linux', runFc: noCjk }), /Noto Sans CJK.*noto-fonts-cjk.*fonts-noto-cjk/is);
+  assert.equal(probePinnedFontEnv({ repoDir: REPO_ROOT, platform: 'linux', runFc: noCjk }).ok, false);
+
+  // Partial CJK coverage (missing JA script) and host pollution (PingFang/Serif/Thin) handling.
+  const reg = path.join(REPO_ROOT, 'apps/desktop/internal/ui/fonts/JetBrainsMono-Medium.ttf');
+  const bold = path.join(REPO_ROOT, 'apps/desktop/internal/ui/fonts/JetBrainsMono-SemiBold.ttf');
+  const makeStubFc = (allowJa) => (cmd, args, env) => {
+    if (cmd === 'fc-list' && args[0] === ':slant=0') {
+      return [
+        `${bold}\tPingFang SC\t80\tFalse`,
+        `${bold}\tNoto Serif CJK SC\t80\tFalse`,
+        `${bold}\tNoto Sans CJK SC\t0\tFalse`,
+        `${reg}\tNoto Sans CJK SC\t80\tFalse`,
+        `${bold}\tNoto Sans CJK SC\t80\tFalse`,
+        `${reg}\tNoto Sans CJK JP\t80\tFalse`,
+        `${bold}\tNoto Sans CJK JP\t200\tFalse`,
+      ].join('\n');
+    }
+    const staged = path.join(env.FONTCONFIG_PATH, 'fonts', '00-JetBrainsMono-Medium.ttf');
+    if (cmd === 'fc-list' && args[0] === '--format=%{file}\n') return `${staged}\n`;
+    if (cmd === 'fc-list' && args[0].startsWith(':charset=')) {
+      if (!allowJa && args[0].includes('3042')) return '';
+      return `${staged}\n`;
+    }
+    if (cmd === 'fc-match') {
+      const fam = args[1] === ':family=monospace' ? 'JetBrains Mono' : 'Noto Sans CJK JP';
+      return `${fam}\t${staged}\n`;
+    }
+    throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+  };
+
+  assert.throws(
+    () => createPinnedFontconfig(REPO_ROOT, path.join(tmp, 'partial'), { platform: 'linux', locale: 'ja', runFc: makeStubFc(false) }),
+    /missing required glyph coverage: JA/is,
+  );
+  const ok = createPinnedFontconfig(REPO_ROOT, path.join(tmp, 'dedup'), { platform: 'linux', locale: 'ja', runFc: makeStubFc(true) });
+  assert.equal(ok.tier, 'noto-sans-cjk');
+  assert.deepEqual(ok.sansFamilies, ['Noto Sans CJK JP', 'Noto Sans CJK SC']);
+  assert.deepEqual(ok.cjkFiles, [reg, bold].sort());
+
+  if (process.platform === 'linux') {
+    const emptyProbe = probePinnedFontEnv({ repoDir: REPO_ROOT, env: { ...process.env, FONTCONFIG_FILE: emptyConf, FONTCONFIG_PATH: tmp } });
+    assert.equal(emptyProbe.ok, false);
+    assert.match(emptyProbe.reason, /Noto Sans CJK|fc-list/i);
+  }
+  const darwinProbe = probePinnedFontEnv({ repoDir: REPO_ROOT, platform: 'darwin' });
+  assert.equal(darwinProbe.ok, true);
+  assert.equal(darwinProbe.enabled, false);
 });
