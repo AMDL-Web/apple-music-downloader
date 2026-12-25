@@ -1,7 +1,11 @@
 #!/bin/sh
 # go test -exec runs from each package directory. Only split an unfiltered
-# desktop UI run; in particular, a targeted retry must stay targeted.
+# desktop UI run; in particular, a targeted retry or TEST_UI_SPLIT=0 must stay
+# single-process.
 set -eu
+if [ "${TEST_UI_SPLIT:-1}" = "0" ]; then
+  exec "$@"
+fi
 case "$PWD" in
   */apps/desktop/internal/ui) ;;
   *) exec "$@" ;;
@@ -14,15 +18,30 @@ for arg do
   esac
 done
 
-# MyGo serializes frames per process. A-N takes about half the UI time
-# with regional probes. Go applies the matcher in opposite directions, so
-# even new tests, subtests, fuzz seeds and examples are covered exactly once.
-group='^Test[A-N]'
+# MyGo serializes frames per process. Keep the exact same 4-way RE2-safe
+# disjoint partition as `.github/scripts/test-ui-split.sh` and
+# `.github/scripts/verify-changed.mjs`:
+#   - Shards 1-2 are pure CPU (GPUDiffSettings* vs other GPUDiff*).
+#   - Shards 3-4 split the remaining GPU + CPU tests (only 2 GPU shards).
+#   - Shard 4 skips the exact union of Shards 1-3 so every top-level test,
+#     subtest, Example*, and Fuzz* seed runs exactly once.
+shard1='^TestGPUDiffSettings'
+shard2='^TestGPUDiff[^S]'
+shard3='^Test(GPUVisual|[A-FH-N])'
+shard4_skip='^Test(GPUDiffSettings|GPUDiff[^S]|GPUVisual|[A-FH-N])'
+
 # Go names temporary metadata with the binary hash and a timestamp.
 # Concurrent copies of this binary can pick the same name. Give each its
 # own directory on the output filesystem, then publish completed files.
 tmp=$(mktemp -d "${coverdir:-${TMPDIR:-/tmp}}/.ui-cover.XXXXXX")
+pid1=""
+pid2=""
+pid3=""
+pid4=""
+
 trap 'rm -rf "$tmp"' EXIT
+trap '[ -n "$pid1" ] && kill "$pid1" 2>/dev/null || true; [ -n "$pid2" ] && kill "$pid2" 2>/dev/null || true; [ -n "$pid3" ] && kill "$pid3" 2>/dev/null || true; [ -n "$pid4" ] && kill "$pid4" 2>/dev/null || true; rm -rf "$tmp"; exit 130' INT TERM
+
 run_shard() {
   shard=$1
   shift
@@ -32,13 +51,19 @@ run_shard() {
   fi
   exec "$@"
 }
-run_shard first "$@" -test.run="$group" >"$tmp/run" 2>&1 &
-first=$!
-run_shard second "$@" -test.skip="$group" >"$tmp/skip" 2>&1 &
-second=$!
 
-# Replay whole streams: interleaving test2json records loses test ownership.
-# A normal assertion in one half must not make a crash in the other retryable.
+run_shard s1 "$@" -test.run="$shard1" >"$tmp/ui-1" 2>&1 &
+pid1=$!
+run_shard s2 "$@" -test.run="$shard2" >"$tmp/ui-2" 2>&1 &
+pid2=$!
+run_shard s3 "$@" -test.run="$shard3" >"$tmp/ui-3" 2>&1 &
+pid3=$!
+run_shard s4 "$@" -test.skip="$shard4_skip" >"$tmp/ui-4" 2>&1 &
+pid4=$!
+
+# Replay whole streams in deterministic order: interleaving test2json records
+# loses test ownership. A normal assertion in one shard must not make a crash
+# in another retryable.
 result=0
 finish() {
   status=0
@@ -51,8 +76,12 @@ finish() {
     fi
   fi
 }
-finish "$first" "$tmp/run"
-finish "$second" "$tmp/skip"
+
+finish "$pid1" "$tmp/ui-1"
+finish "$pid2" "$tmp/ui-2"
+finish "$pid3" "$tmp/ui-3"
+finish "$pid4" "$tmp/ui-4"
+
 if [ -n "$coverdir" ]; then
   # Matching metadata hashes identify identical metadata. Counter files
   # include the process ID and must all reach go tool covdata.

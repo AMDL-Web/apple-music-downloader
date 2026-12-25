@@ -88,6 +88,7 @@ const FULL_VERIFY_PATTERNS = [
   /^\.github\/workflows\/main\.yml$/,
   /^\.github\/scripts\/auto-release\.mjs$/,
   /^\.github\/scripts\/changed-paths\.mjs$/,
+  /^\.github\/scripts\/cover-ui\.sh$/,
   /^\.github\/scripts\/gpu-visual-diff\.mjs$/,
   /^\.github\/scripts\/gpu-visual-gate\.mjs$/,
   /^\.github\/scripts\/test-ui-split\.sh$/,
@@ -104,6 +105,66 @@ export const HEAVY_UI_RENDER_PKGS = new Set([
   'amdl/apps/desktop/internal/ui',
   'amdl/apps/desktop/internal/golden',
 ]);
+
+export const DESKTOP_UI_PKG = './apps/desktop/internal/ui';
+
+// Balanced 4-way RE2-safe disjoint partition for `apps/desktop/internal/ui`.
+// Kept identical across verify-changed.mjs, test-ui-split.sh, and cover-ui.sh.
+// Shards 1-2 are pure CPU (`TestGPUDiffSettings*` vs other `TestGPUDiff*`);
+// Shards 3-4 split the remaining GPU + CPU tests so only 2 processes touch
+// the hardware GPU. Shard 4 skips the exact union of Shards 1-3 so every
+// top-level test, subtest, Example*, and Fuzz* seed runs exactly once while
+// preserving Go's native test cache.
+export const DESKTOP_UI_TEST_SHARDS = Object.freeze([
+  Object.freeze({ name: 'ui-1', flag: '-run', pattern: '^TestGPUDiffSettings' }),
+  Object.freeze({ name: 'ui-2', flag: '-run', pattern: '^TestGPUDiff[^S]' }),
+  Object.freeze({ name: 'ui-3', flag: '-run', pattern: '^Test(GPUVisual|[A-FH-N])' }),
+  Object.freeze({ name: 'ui-4', flag: '-skip', pattern: '^Test(GPUDiffSettings|GPUDiff[^S]|GPUVisual|[A-FH-N])' }),
+]);
+
+// Plan `go test` invocations for `pkgs`, sharding `apps/desktop/internal/ui`
+// into 4 parallel processes alongside any remaining non-UI packages unless
+// disabled via `splitUi: false` (`TEST_UI_SPLIT=0`).
+export function planGoTestInvocations(pkgs, {
+  goBin = GO_BIN,
+  buildFlags = GO_BUILD_FLAGS,
+  splitUi = process.env.TEST_UI_SPLIT !== '0',
+} = {}) {
+  const pkgList = Array.isArray(pkgs) ? pkgs.filter(Boolean) : [];
+  if (pkgList.length === 0) return [];
+
+  const uiPkg = splitUi
+    ? pkgList.find((p) => p === DESKTOP_UI_PKG || p === `${MODULE_PATH}/apps/desktop/internal/ui`)
+    : null;
+  if (!uiPkg) {
+    return [{
+      label: 'go test',
+      cmd: goBin,
+      args: ['test', ...buildFlags, ...pkgList],
+      capture: false,
+    }];
+  }
+
+  const otherPkgs = pkgList.filter((p) => p !== uiPkg);
+  const invocations = [];
+  if (otherPkgs.length > 0) {
+    invocations.push({
+      label: 'go test (non-ui)',
+      cmd: goBin,
+      args: ['test', ...buildFlags, ...otherPkgs],
+      capture: true,
+    });
+  }
+  for (const shard of DESKTOP_UI_TEST_SHARDS) {
+    invocations.push({
+      label: `go test (${shard.name})`,
+      cmd: goBin,
+      args: ['test', ...buildFlags, `${shard.flag}=${shard.pattern}`, uiPkg],
+      capture: true,
+    });
+  }
+  return invocations;
+}
 
 // Non-Go / cross-package data files mapped directly to the Go packages that
 // load or validate them.
@@ -547,7 +608,14 @@ function runCommand(label, cmd, args, { cwd, env, capture = false } = {}) {
   });
 }
 
-export async function runPlan(plan, { baseRef, runCmd = runCommand, verifyGpu = verifyGPU } = {}) {
+export async function runPlan(plan, {
+  baseRef,
+  runCmd = runCommand,
+  verifyGpu = verifyGPU,
+  env = process.env,
+  writeOut = (s) => process.stdout.write(s),
+  writeErr = (s) => process.stderr.write(s),
+} = {}) {
   const start = performance.now();
   console.log(`verify-changed: mode=${plan.mode} (${plan.reason})`);
 
@@ -620,9 +688,38 @@ export async function runPlan(plan, { baseRef, runCmd = runCommand, verifyGpu = 
 
   // 4. Scoped Go tests (+ compile-only check on skipped heavy UI render tests).
   if (plan.testRunPkgs.length > 0) {
-    const r = await runCommand('go test', GO_BIN, ['test', ...GO_BUILD_FLAGS, ...plan.testRunPkgs]);
-    if (r.code !== 0) return r.code;
-    console.log(`  ok go test (${plan.testRunPkgs.length} pkgs, ${(r.ms / 1000).toFixed(2)}s)`);
+    const testStart = performance.now();
+    const splitUi = (env.TEST_UI_SPLIT ?? '1') !== '0';
+    const invocations = planGoTestInvocations(plan.testRunPkgs, {
+      goBin: GO_BIN,
+      buildFlags: GO_BUILD_FLAGS,
+      splitUi,
+    });
+    if (invocations.length === 1) {
+      const [inv] = invocations;
+      const r = await runCmd(inv.label, inv.cmd, inv.args);
+      if (r.code !== 0) return r.code;
+      console.log(`  ok go test (${plan.testRunPkgs.length} pkgs, ${(r.ms / 1000).toFixed(2)}s)`);
+    } else {
+      const results = await Promise.all(
+        invocations.map((inv) => runCmd(inv.label, inv.cmd, inv.args, { capture: inv.capture })),
+      );
+      let firstFailureCode = 0;
+      for (const r of results) {
+        if (r.output && r.output.trim()) {
+          const text = r.output.endsWith('\n') ? r.output : `${r.output}\n`;
+          writeOut(text);
+        } else if (r.code !== 0) {
+          writeErr(`FAIL ${r.label} (exit ${r.code})\n`);
+        }
+        if (r.code !== 0 && firstFailureCode === 0) {
+          firstFailureCode = r.code;
+        }
+      }
+      if (firstFailureCode !== 0) return firstFailureCode;
+      const wallMs = performance.now() - testStart;
+      console.log(`  ok go test (${plan.testRunPkgs.length} pkgs, ${DESKTOP_UI_TEST_SHARDS.length} UI shards, ${(wallMs / 1000).toFixed(2)}s)`);
+    }
   }
   if (plan.testCompileOnlyPkgs.length > 0) {
     const r = await runCommand('go test (compile-only)', GO_BIN, ['test', ...GO_BUILD_FLAGS, '-run', '^$', ...plan.testCompileOnlyPkgs], { capture: true });

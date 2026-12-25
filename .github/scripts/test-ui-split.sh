@@ -1,9 +1,10 @@
 #!/bin/sh
 # Runs `go test` across the module while splitting `apps/desktop/internal/ui`
-# into two parallel `go test` processes (`-run` and `-skip` on the same
-# `^Test[A-N]` partition used by cover-ui.sh). Unlike `go test -exec`, invoking
-# `go test` directly with `-run` / `-skip` preserves Go's native test result
-# cache so unchanged reruns hit `(cached)` for non-UI packages and both UI halves.
+# into four parallel `go test` processes using the same balanced 4-way disjoint
+# partition as cover-ui.sh and verify-changed.mjs. Unlike `go test -exec`,
+# invoking `go test` directly with `-run` / `-skip` preserves Go's native test
+# result cache so unchanged reruns hit `(cached)` for non-UI packages and all
+# four UI shards.
 set -eu
 set -f
 
@@ -42,23 +43,39 @@ if [ -z "$ui_pkg" ]; then
   exec "$go_bin" test $build_flags ./...
 fi
 
-# MyGo serializes frames per process. Keep the same `^Test[A-N]` partition as
-# `.github/scripts/cover-ui.sh`: Go applies `-run` and `-skip` in opposite
-# directions, so tests, subtests, fuzz seeds and examples each run exactly once.
-group='^Test[A-N]'
+# MyGo serializes frames per process. Keep the exact same 4-way RE2-safe
+# disjoint partition as `.github/scripts/cover-ui.sh` and
+# `.github/scripts/verify-changed.mjs`:
+#   - Shards 1-2 are pure CPU (GPUDiffSettings* vs other GPUDiff*).
+#   - Shards 3-4 split the remaining GPU + CPU tests (only 2 GPU shards).
+#   - Shard 4 skips the exact union of Shards 1-3 so every top-level test,
+#     subtest, Example*, and Fuzz* seed runs exactly once.
+shard1='^TestGPUDiffSettings'
+shard2='^TestGPUDiff[^S]'
+shard3='^Test(GPUVisual|[A-FH-N])'
+shard4_skip='^Test(GPUDiffSettings|GPUDiff[^S]|GPUVisual|[A-FH-N])'
+
 tmp=$(mktemp -d)
-pid_run=""
-pid_skip=""
+pid1=""
+pid2=""
+pid3=""
+pid4=""
 
 trap 'rm -rf "$tmp"' EXIT
-trap '[ -n "$pid_run" ] && kill "$pid_run" 2>/dev/null || true; [ -n "$pid_skip" ] && kill "$pid_skip" 2>/dev/null || true; rm -rf "$tmp"; exit 130' INT TERM
+trap '[ -n "$pid1" ] && kill "$pid1" 2>/dev/null || true; [ -n "$pid2" ] && kill "$pid2" 2>/dev/null || true; [ -n "$pid3" ] && kill "$pid3" 2>/dev/null || true; [ -n "$pid4" ] && kill "$pid4" 2>/dev/null || true; rm -rf "$tmp"; exit 130' INT TERM
 
 # shellcheck disable=SC2086
-"$go_bin" test $build_flags -run="$group" "$ui_pkg" >"$tmp/ui-run" 2>&1 &
-pid_run=$!
+"$go_bin" test $build_flags -run="$shard1" "$ui_pkg" >"$tmp/ui-1" 2>&1 &
+pid1=$!
 # shellcheck disable=SC2086
-"$go_bin" test $build_flags -skip="$group" "$ui_pkg" >"$tmp/ui-skip" 2>&1 &
-pid_skip=$!
+"$go_bin" test $build_flags -run="$shard2" "$ui_pkg" >"$tmp/ui-2" 2>&1 &
+pid2=$!
+# shellcheck disable=SC2086
+"$go_bin" test $build_flags -run="$shard3" "$ui_pkg" >"$tmp/ui-3" 2>&1 &
+pid3=$!
+# shellcheck disable=SC2086
+"$go_bin" test $build_flags -skip="$shard4_skip" "$ui_pkg" >"$tmp/ui-4" 2>&1 &
+pid4=$!
 
 result=0
 if [ -n "$other_pkgs" ]; then
@@ -79,6 +96,8 @@ finish() {
   fi
 }
 
-finish "$pid_run" "$tmp/ui-run"
-finish "$pid_skip" "$tmp/ui-skip"
+finish "$pid1" "$tmp/ui-1"
+finish "$pid2" "$tmp/ui-2"
+finish "$pid3" "$tmp/ui-3"
+finish "$pid4" "$tmp/ui-4"
 exit "$result"
