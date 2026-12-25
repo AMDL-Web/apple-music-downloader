@@ -1377,7 +1377,7 @@ func UpgradeWelcomeFactALACRepairTitle() string {
 
 func UpgradeWelcomeFactALACRepairBody() string {
 	return pickLang(
-		"Opt-in challenge-response repair restores Apple ALAC escape-frame damage losslessly.",
+		"Opt-in v2 repair restores Apple ALAC escape-frame tail damage losslessly.",
 		"可选开启远程挑战-响应修复，下载或批量迁移时无损还原 Apple 转义帧尾损。",
 		"可選開啟遠端挑戰-回應修復，下載或批次遷移時無損還原 Apple 轉義幀尾損。",
 		"任意のチャレンジ照合修復で、Apple 側の ALAC フレーム破損を無劣化復元。",
@@ -1442,7 +1442,7 @@ func UpgradeWelcomeALACHowChallengeTitle() string {
 
 func UpgradeWelcomeALACHowChallengeBody() string {
 	return pickLang(
-		"Apple clobbers 23 tail bits; AMDL sends only ISRC, anchors, and a random nonce.",
+		"Apple clobbers 23 tail bits; AMDL sends only ISRC, anchors, and a nonce.",
 		"Apple 转义帧尾损覆盖 23 位末采样；本地仅发 ISRC、锚点与随机 nonce。",
 		"Apple 轉義幀尾損覆蓋 23 位末採樣；本地僅傳 ISRC、錨點與隨機 nonce。",
 		"破損した末尾 23bit に対し、ISRC・アンカー・乱数 nonce のみ送信します。",
@@ -1496,7 +1496,7 @@ func UpgradeWelcomeALACLimitFallbackTitle() string {
 
 func UpgradeWelcomeALACLimitFallbackBody() string {
 	return pickLang(
-		"Lost 23 bits can't be self-proven; enable only with a trusted or self-hosted server.",
+		"Lost 23 bits can't be self-proven; use only a trusted or self-hosted server.",
 		"丢失的 23 位无法本地自证，仅证服务端持有真母带；请只用可信或自建节点。",
 		"遺失的 23 位無法本地自證，僅證服務端持有真母帶；請只用可信或自建節點。",
 		"欠損 23bit 自体は証明不可。信頼できる公開または自前サーバーでのみ利用。",
