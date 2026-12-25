@@ -91,7 +91,7 @@ test('external account changes propagate immediately over SSE state_invalidated 
   await expect(page.getByText('Live updates on')).toBeAttached();
   await expect(primary.getByRole('link', { name: 'Library' })).toBeVisible();
   // Sidebar HookProgress subscribes to /hooks on mount; wait for initial load to settle.
-  await expect.poll(() => controlHits.includes('/api/v1/hooks')).toBe(true);
+  await expect.poll(() => [...new Set(controlHits)].sort()).toEqual(['/api/v1/accounts', '/api/v1/hooks', '/api/v1/system']);
 
   // Mutate the account out-of-band (simulating Desktop/CLI) without touching the UI.
   const beforePatch = controlHits.length;
@@ -100,8 +100,10 @@ test('external account changes propagate immediately over SSE state_invalidated 
 
   // Console receives state_invalidated(accounts, system) over SSE and hides Library immediately,
   // fetching only the affected subscribed domains (never hooks/stats/logs/wrapper/library-sync/config).
+  // The SSE coalescer flushes the first frame immediately and batches subsequent frames in a 100ms
+  // window, so poll until both invalidated domains settle before asserting no extra domains ran.
   await expect(primary.getByRole('link', { name: 'Library' })).toBeHidden();
-  expect(new Set(controlHits.slice(beforePatch))).toEqual(new Set(['/api/v1/accounts', '/api/v1/system']));
+  await expect.poll(() => [...new Set(controlHits.slice(beforePatch))].sort()).toEqual(['/api/v1/accounts', '/api/v1/system']);
 
   // Advancing 90s on a non-status page with live SSE feed activity must incur zero control-plane polls.
   const settledCount = controlHits.length;
