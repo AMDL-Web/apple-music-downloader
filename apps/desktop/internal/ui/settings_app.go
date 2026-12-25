@@ -476,7 +476,7 @@ func (a *App) appearancePreferences() {
 				a.Sync()
 			})
 		})
-		if !a.BrowserConsole && runtime.GOOS != "js" {
+		if !a.isBrowserHost() {
 			a.cliSettingRow()
 			a.shareExtensionSettingRow()
 		}
@@ -1062,6 +1062,20 @@ func (a *App) shareExtensionSettingRow() {
 	})
 }
 
+// isBrowserHost reports whether the UI runs inside a browser host rather than
+// as a native desktop binary.
+func (a *App) isBrowserHost() bool {
+	return runtime.GOOS == "js" || a.BrowserConsole || a.BrowserFiles != nil || a.BrowserDemo != nil
+}
+
+func (a *App) hasLocalDataDir() bool {
+	return a.Dirs.Data != "" && !a.isBrowserHost() && !a.Demo
+}
+
+func (a *App) hasWebConsoleURL() bool {
+	return a.BrowserFiles == nil && a.BrowserDemo == nil && !a.Demo
+}
+
 func (a *App) aboutSettings() {
 	info := buildinfo.Get()
 	ver := updater.DisplayVersion(info.Version)
@@ -1084,18 +1098,21 @@ func (a *App) aboutSettings() {
 		}, func() {
 			ui.Text(locales.AboutPlexFontLicense()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 		})
-		if a.Dirs.Data != "" {
+		if a.hasLocalDataDir() {
 			metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(adaptiveInk.Muted))
 		}
-		ui.Text(func() string {
-			_ = a.sig.revSettingsForm.Get()
-			_ = a.sig.appRuntime.Get()
-			return locales.AboutWebConsole(a.consoleURL())
-		}).Style(func() style.Attr {
-			if isCJK() {
-				return style.Of(style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Muted))
-			}
-			return style.Of(style.Font(MonoFont), style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Muted))
-		}())
+		if a.hasWebConsoleURL() {
+			ui.Text(func() string {
+				_ = a.sig.revSettingsForm.Get()
+				_ = a.sig.revConn.Get()
+				_ = a.sig.appRuntime.Get()
+				return locales.AboutWebConsole(a.consoleURL())
+			}).TooltipTruncated().Style(func() style.Attr {
+				if isCJK() {
+					return style.Of(style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.TextColor(adaptiveInk.Muted))
+				}
+				return style.Of(style.Font(MonoFont), style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.TextColor(adaptiveInk.Muted))
+			}())
+		}
 	})
 }

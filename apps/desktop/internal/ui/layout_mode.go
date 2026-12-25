@@ -495,6 +495,7 @@ func (a *App) mobileTabItem(
 	})
 	btn.OnClick(func() {
 		if target == ScreenSettings {
+			a.mobileSettingsPending = ""
 			a.setMobileSettingsSection("")
 		}
 		if a.Screen == ScreenAlbum || a.Screen != target {

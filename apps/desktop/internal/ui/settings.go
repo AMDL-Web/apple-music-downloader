@@ -118,18 +118,21 @@ type settingsForm struct {
 	resume  settingsViewport
 
 	// Reactive signals and mounted element references.
-	pageSig       *ui.Signal[string]
-	themeSig      *ui.Signal[int]
-	remoteURLSig  *ui.Signal[string]
-	demoVersion   *ui.Signal[string]
-	demoDatabase  *ui.Signal[string]
-	demoWisp      *ui.Signal[string]
-	demoSaveError *ui.Signal[bool]
-	browserFiles  *ui.Signal[BrowserFileStatus]
-	syncGuideOpen *ui.Signal[bool]
-	followTick    *ui.Signal[uint64]
-	secEls        map[string]ui.Element
-	secSizes      map[string]ui.Reader[ui.Size]
+	pageSig          *ui.Signal[string]
+	themeSig         *ui.Signal[int]
+	remoteURLSig     *ui.Signal[string]
+	lyricSizeDraft   *ui.Signal[string]
+	lyricSizeDirty   *ui.Signal[bool]
+	lyricSizeInvalid *ui.Signal[bool]
+	demoVersion      *ui.Signal[string]
+	demoDatabase     *ui.Signal[string]
+	demoWisp         *ui.Signal[string]
+	demoSaveError    *ui.Signal[bool]
+	browserFiles     *ui.Signal[BrowserFileStatus]
+	syncGuideOpen    *ui.Signal[bool]
+	followTick       *ui.Signal[uint64]
+	secEls           map[string]ui.Element
+	secSizes         map[string]ui.Reader[ui.Size]
 }
 
 func (f *settingsForm) ensureSignals() {
@@ -141,6 +144,15 @@ func (f *settingsForm) ensureSignals() {
 	}
 	if f.remoteURLSig == nil {
 		f.remoteURLSig = ui.NewSignal(f.draft.RemoteURL)
+	}
+	if f.lyricSizeDraft == nil {
+		f.lyricSizeDraft = ui.NewSignal("")
+	}
+	if f.lyricSizeDirty == nil {
+		f.lyricSizeDirty = ui.NewSignal(false)
+	}
+	if f.lyricSizeInvalid == nil {
+		f.lyricSizeInvalid = ui.NewSignal(false)
 	}
 	if f.syncGuideOpen == nil {
 		f.syncGuideOpen = ui.NewSignal(f.syncGuide != nil && f.syncGuide.open)
@@ -338,15 +350,16 @@ func (a *App) cancelSettingsWarm() {
 		a.set.warmCancel = nil
 	}
 	a.set.warming = false
+	a.mobileSettingsPending = ""
 }
 
 func (a *App) finishSettingsWarm() {
 	if !a.set.warming {
 		return
 	}
+	pending := a.mobileSettingsPending
 	a.cancelSettingsWarm()
-	if pending := a.mobileSettingsPending; pending != "" {
-		a.mobileSettingsPending = ""
+	if pending != "" {
 		a.setMobileSettingsSection(pending)
 		if a.set.pageSig != nil {
 			if pending == "status" {
@@ -482,7 +495,7 @@ func (a *App) mobileSettingsIndex(available func() bool) {
 			style.Gap(14),
 		).Children(func() {
 			display(locales.NavSettings(), 24).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
-			a.mobileSettingsUtilityCard()
+			ui.Show(a.mobileSettingsUtilityVisible, a.mobileSettingsUtilityCard)
 			settingsGroups(available, func(group settingsNavGroup) {
 				var pages []settingsPage
 				for _, p := range group.pages {
@@ -514,6 +527,28 @@ func (a *App) mobileSettingsIndex(available func() bool) {
 	sc.Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
 }
 
+func (a *App) mobileSettingsUtilityVisible() bool {
+	if a.BrowserDemo == nil && a.BrowserFiles == nil {
+		return true
+	}
+	if a.BrowserDemo != nil || (a.BrowserConsole && a.SwitchToClassicConsole != nil) {
+		return true
+	}
+	if !a.isBrowserHost() && a.Updater != nil {
+		_ = a.sig.revUpdater.Get()
+		if a.Updater.HasPrompt() {
+			return true
+		}
+	}
+	if st := a.browserFilesStatus(); st != nil {
+		s := st.Get()
+		if s.Supported && s.State == "prompt" {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) mobileSettingsUtilityCard() {
 	type utilUpdateKey struct {
 		show      bool
@@ -525,20 +560,22 @@ func (a *App) mobileSettingsUtilityCard() {
 	}
 	readUpdate := func() utilUpdateKey {
 		_ = a.sig.revUpdater.Get()
-		if u := a.Updater; u != nil && u.HasPrompt() {
-			title, sub := locales.SidebarUpdateAvailable(), ""
-			breaking := u.IsBreakingUpdate()
-			available := u.State == updater.PhaseAvailable && u.Available != nil
-			if u.State == updater.PhaseReadyToRestart {
-				title = locales.SidebarUpdateReady()
-				sub = locales.SidebarRestartForVersion(u.Installed)
-			} else if u.Available != nil {
-				if breaking {
-					title = locales.SidebarBreakingUpdate()
+		if !a.isBrowserHost() {
+			if u := a.Updater; u != nil && u.HasPrompt() {
+				title, sub := locales.SidebarUpdateAvailable(), ""
+				breaking := u.IsBreakingUpdate()
+				available := u.State == updater.PhaseAvailable && u.Available != nil
+				if u.State == updater.PhaseReadyToRestart {
+					title = locales.SidebarUpdateReady()
+					sub = locales.SidebarRestartForVersion(u.Installed)
+				} else if u.Available != nil {
+					if breaking {
+						title = locales.SidebarBreakingUpdate()
+					}
+					sub = "v" + u.Available.Version
 				}
-				sub = "v" + u.Available.Version
+				return utilUpdateKey{show: true, title: title, sub: sub, breaking: breaking, available: available}
 			}
-			return utilUpdateKey{show: true, title: title, sub: sub, breaking: breaking, available: available}
 		}
 		if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
 			if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
@@ -557,41 +594,43 @@ func (a *App) mobileSettingsUtilityCard() {
 	settingsCard().Key("settings-mobile-utility").Style(style.Padding(0), style.Gap(0), style.Overflow(style.Clip)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 			// Server connection status row.
-			srv := ui.ButtonBase().Key("mobile-util-server").Label(locales.SidebarConnectionSettings()).Style(
-				style.Width(style.Fill), style.MinHeight(56), style.Padding(10, 14), style.Gap(12),
-				style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
-				style.Hover(style.Background(adaptiveInk.Track)),
-				style.Pressed(style.Background(adaptiveInk.TrackPressed)),
-			)
-			srv.OnClick(func() {
-				if activeAccountIssue(a.Store.Server.Accounts) != accountIssueNone {
-					a.setMobileSettingsSection("account")
-					return
-				}
-				a.setMobileSettingsSection("connection")
-			})
-			srv.Children(func() {
-				ui.Box().Style(
-					style.Width(34), style.Height(34), style.Radius(radiusInner), style.NoShrink(true),
-					style.Background(func() style.Color { return stateFn().soft }),
-					style.Align(style.Center), style.Justify(style.Center),
-				).Children(func() {
-					ui.Icon(func() *ui.SVG { return stateFn().icon }).Style(
-						style.FontSize(16),
-						style.TextColor(func() style.Color { return stateFn().fg }),
-					)
+			if a.BrowserDemo == nil && a.BrowserFiles == nil {
+				srv := ui.ButtonBase().Key("mobile-util-server").Label(locales.SidebarConnectionSettings()).Style(
+					style.Width(style.Fill), style.MinHeight(56), style.Padding(10, 14), style.Gap(12),
+					style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(adaptiveInk.Track)),
+					style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+				)
+				srv.OnClick(func() {
+					if activeAccountIssue(a.Store.Server.Accounts) != accountIssueNone {
+						a.setMobileSettingsSection("account")
+						return
+					}
+					a.setMobileSettingsSection("connection")
 				})
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(func() string { return stateFn().host }).Style(
-						style.FontSize(14), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
-					)
-					ui.Text(func() string { return stateFn().word }).Style(
-						style.FontSize(12), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"),
-						style.TextColor(func() style.Color { return stateFn().fg }),
-					)
+				srv.Children(func() {
+					ui.Box().Style(
+						style.Width(34), style.Height(34), style.Radius(radiusInner), style.NoShrink(true),
+						style.Background(func() style.Color { return stateFn().soft }),
+						style.Align(style.Center), style.Justify(style.Center),
+					).Children(func() {
+						ui.Icon(func() *ui.SVG { return stateFn().icon }).Style(
+							style.FontSize(16),
+							style.TextColor(func() style.Color { return stateFn().fg }),
+						)
+					})
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(func() string { return stateFn().host }).Style(
+							style.FontSize(14), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
+						)
+						ui.Text(func() string { return stateFn().word }).Style(
+							style.FontSize(12), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"),
+							style.TextColor(func() style.Color { return stateFn().fg }),
+						)
+					})
+					ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 				})
-				ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-			})
+			}
 
 			// Update prompt row when an update is available.
 			ui.Show(func() bool { return readUpdate().show }, func() {
@@ -679,7 +718,7 @@ func (a *App) mobileSettingsUtilityCard() {
 
 			// Browser demo mode row.
 			if a.BrowserDemo != nil {
-				title := locales.SidebarDemoMode()
+				title := a.BrowserDemo.title()
 				demo := ui.ButtonBase().Key("mobile-util-demo").Label(title).Style(
 					style.Width(style.Fill), style.MinHeight(50), style.Padding(8, 14), style.Gap(12),
 					style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),

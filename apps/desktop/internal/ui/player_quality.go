@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"math"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -241,7 +240,7 @@ func currentStatusStream(st listening.Status) (playerstate.TrackStream, bool) {
 // Browser playback only offers streams. Keep the local slot out of both
 // blocks, including their numbering and drag targets, without mutating defaults.
 func (a *App) qualitySlots(slots []string) []string {
-	if a.BrowserConsole || runtime.GOOS == "js" {
+	if a.isBrowserHost() {
 		if i := slices.Index(slots, playerstate.SlotLocal); i >= 0 {
 			return slices.Concat(slots[:i], slots[i+1:])
 		}

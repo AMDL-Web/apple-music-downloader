@@ -138,13 +138,19 @@ func (a *App) offlineBanner() {
 				}
 				return msg
 			}).Style(style.FontSize(12.5))
-			ui.Row().Style(style.Gap(8)).Children(func() {
-				button(buttonPlain, locales.StateChangeServer(), nil).OnClick(func() {
-					a.GoSettings("connection")
+			if a.canChangeServer() {
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					button(buttonPlain, locales.StateChangeServer(), nil).OnClick(func() {
+						a.GoSettings("connection")
+					})
 				})
-			})
+			}
 		})
 	})
+}
+
+func (a *App) canChangeServer() bool {
+	return !a.BrowserConsole && a.BrowserFiles == nil && a.BrowserDemo == nil
 }
 
 // startFailed explains why the standalone backend did not start.

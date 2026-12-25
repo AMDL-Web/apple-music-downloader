@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -882,7 +881,7 @@ func (a *App) logExportRow() {
 	ui.DynamicOn(func() exportKey {
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
-		isBrowser := a.BrowserConsole || runtime.GOOS == "js"
+		isBrowser := a.isBrowserHost()
 		return exportKey{
 			wait:      a.waited(f.exporting, f.exportSince),
 			exporting: f.exporting,

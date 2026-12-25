@@ -6,7 +6,6 @@
 package ui
 
 import (
-	"runtime"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
@@ -640,7 +639,7 @@ func (a *App) tokensFor(c *ui.Context) *Tokens {
 // browsers do not immediately pop up the on-screen keyboard on entry; explicit
 // actions (tapping the field or pressing Cmd/Ctrl+L) still focus it.
 func (a *App) autoFocusHome() bool {
-	return runtime.GOOS != "js" && !a.BrowserConsole && a.BrowserDemo == nil && !a.isTouchNow()
+	return !a.isBrowserHost() && !a.isTouchNow()
 }
 
 // Go switches the main window to a screen, forgetting where Back would
@@ -677,6 +676,7 @@ func (a *App) setScreen(next Screen) {
 }
 
 func (a *App) enterScreenNow(s Screen, focusHome bool) {
+	a.mobileSettingsPending = ""
 	a.closeSidebarDrawer()
 	if s != ScreenAlbum {
 		a.Store.CloseDetail()
