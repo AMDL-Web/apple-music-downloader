@@ -492,7 +492,7 @@ func TestQueueRowMenuAndMissingTab(t *testing.T) {
 		if resets[0].What != "audio" || !slices.Equal(resets[0].Filter.Flag, []string{store.FilterMissing}) {
 			t.Fatalf("Download missing sent %+v", resets[0])
 		}
-		a.Store.Queue.Summary.Albums.Flags[store.FilterMissing] = 0
+		a.Store.Queue.Summary = &client.LibrarySummary{Albums: client.RecordCounts{Total: 1, States: map[domain.RecordState]int{domain.RecordPartial: 1}, Flags: map[string]int{store.FilterMissing: 0}}}
 		a.Sync()
 		tt.Frame()
 		if tt.HasText(locales.RecordDownloadMissing()) {
