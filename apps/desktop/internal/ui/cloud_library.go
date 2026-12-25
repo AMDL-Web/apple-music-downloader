@@ -1003,7 +1003,13 @@ func (a *App) cloudTargetRow(rowLabel string, accounts []client.Account, onSwitc
 			}
 		})
 		ui.Watch(sel.Get, func(id, _ string) {
-			if s.Cloud == nil || s.Cloud.AccountID == id || !s.CloudAccountEligible(id) {
+			if s.Cloud == nil || s.Cloud.AccountID == id {
+				return
+			}
+			if s.Cloud.Pending["submit"] || !s.CloudAccountEligible(id) {
+				if s.Cloud.AccountID != "" {
+					sel.Set(s.Cloud.AccountID)
+				}
 				return
 			}
 			s.SwitchCloudAccount(id)
@@ -1025,6 +1031,39 @@ func (a *App) cloudTransferDialog(d *cloudTransferDraft, open *ui.Signal[bool]) 
 		return
 	}
 	s := a.Store
+	repreview := func() {
+		if s.Cloud == nil || s.Cloud.Pending["submit"] {
+			return
+		}
+		s.PreviewCloudTransfer(d.request(s.Cloud.AccountID))
+		a.SyncStore()
+	}
+	ui.Watch(d.quality.Get, func(next, prev int) {
+		if next == prev {
+			return
+		}
+		if s.Cloud != nil && s.Cloud.Pending["submit"] {
+			want := pick(s.Cloud.PreviewQuality == domain.CloudQualityLosslessALAC, 1, 0)
+			if next != want {
+				d.quality.Set(want)
+			}
+			return
+		}
+		repreview()
+	})
+	ui.Watch(d.local.Get, func(next, prev int) {
+		if next == prev {
+			return
+		}
+		if s.Cloud != nil && s.Cloud.Pending["submit"] {
+			want := pick(s.Cloud.PreviewLocalCopy == domain.CloudLocalCopyKeepLocal, 1, 0)
+			if next != want {
+				d.local.Set(want)
+			}
+			return
+		}
+		repreview()
+	})
 	ui.Row().Style(style.Align(style.Center)).Children(func() {
 		ui.Text(locales.CloudTransferTitle()).Style(style.FontSize(16), style.FontWeight(650))
 		ui.Spacer()
@@ -1103,7 +1142,10 @@ func (a *App) cloudTransferDialog(d *cloudTransferDraft, open *ui.Signal[bool]) 
 						cloudError(st.previewErr)
 						ui.Row().Children(func() {
 							button(buttonPlain, locales.ActionRetry(), nil).OnClick(func() {
-								s.PreviewCloudTransfer(d.request(st.accountID))
+								if s.Cloud == nil || s.Cloud.Pending["submit"] {
+									return
+								}
+								s.PreviewCloudTransfer(d.request(s.Cloud.AccountID))
 								a.SyncStore()
 							})
 						})
@@ -1176,14 +1218,11 @@ func (a *App) cloudTransferDialog(d *cloudTransferDraft, open *ui.Signal[bool]) 
 				})
 			})
 
-			// Quality + local copy controls appear ONLY when tracks need download & upload.
+			// Quality + local copy controls stay stably mounted when upload/reuse tracks exist so users can switch back.
 			ui.Show(func() bool {
 				_ = a.sig.revCloud.Get()
 				b := s.Cloud
-				if b == nil || b.Checking || b.PreviewErr != "" || b.Preview == nil {
-					return false
-				}
-				return b.Preview.Summary.Upload > 0 && b.Preview.SourceAccountID != ""
+				return b != nil && b.ShowUploadOptions(strings.TrimSpace(d.source.URL))
 			}, func() {
 				ui.Column().Style(style.Gap(10), a.revealMotion()).Children(func() {
 					ui.Row().Style(style.Align(style.Center), style.AlignContent(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
@@ -1208,8 +1247,17 @@ func (a *App) cloudTransferDialog(d *cloudTransferDraft, open *ui.Signal[bool]) 
 			if d.source.IsPlaylist {
 				ui.Show(func() bool {
 					_ = a.sig.revCloud.Get()
+					_ = d.quality.Get()
+					_ = d.local.Get()
 					b := s.Cloud
-					return b != nil && !b.Checking && b.PreviewErr == "" && b.Preview != nil && b.CanTransfer(strings.TrimSpace(d.source.URL))
+					if b == nil {
+						return false
+					}
+					url := strings.TrimSpace(d.source.URL)
+					if b.Checking && b.UploadEligible && b.PreviewURL == url {
+						return true
+					}
+					return b.PreviewErr == "" && b.Preview != nil && b.CanTransfer(url)
 				}, func() {
 					ui.Row().Children(func() {
 						fieldBox("cloud-playlist", d.playlist, locales.CloudPlaylist(), false)
@@ -1220,7 +1268,7 @@ func (a *App) cloudTransferDialog(d *cloudTransferDraft, open *ui.Signal[bool]) 
 			ui.DynamicOn(func() string {
 				_ = a.sig.revCloud.Get()
 				b := s.Cloud
-				if b == nil || b.Checking || b.PreviewErr != "" || b.Preview == nil {
+				if b == nil || b.PreviewErr != "" {
 					return ""
 				}
 				return b.ActionErr
@@ -1239,6 +1287,8 @@ func (a *App) cloudTransferDialog(d *cloudTransferDraft, open *ui.Signal[bool]) 
 		button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() { open.Set(false) })
 		ui.DynamicOn(func() footState {
 			_ = a.sig.revCloud.Get()
+			_ = d.quality.Get()
+			_ = d.local.Get()
 			b := s.Cloud
 			if b == nil {
 				return footState{idle: locales.CloudStartTransfer()}
@@ -1255,7 +1305,7 @@ func (a *App) cloudTransferDialog(d *cloudTransferDraft, open *ui.Signal[bool]) 
 			}
 			return footState{
 				busy:      b.Pending["submit"],
-				ready:     b.CanTransfer(strings.TrimSpace(d.source.URL)),
+				ready:     b.CanTransferRequest(d.request(b.AccountID)),
 				idle:      idle,
 				accountID: b.AccountID,
 				b:         b,

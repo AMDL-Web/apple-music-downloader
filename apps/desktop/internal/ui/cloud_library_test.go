@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1334,4 +1335,193 @@ func TestCloudCoverAndWallpaperAsyncRacesAndModeSwitch(t *testing.T) {
 		tt.Frame()
 		return !a.themeEd.uploading && a.themeEd.draft.Background != nil && a.themeEd.draft.Background.AssetID == "asset-stale.png"
 	})
+}
+
+func TestCloudTransferRechecksOptionsAndLocksDuringSubmit(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var mu sync.Mutex
+	var previews []domain.CloudTransferRequest
+	var submits []domain.CloudTransferRequest
+	alacStarted, alacResponded := make(chan struct{}, 1), make(chan struct{}, 1)
+	submitStarted := make(chan struct{}, 1)
+	releaseAlacTemp := make(chan struct{})
+	releaseSubmit := make(chan struct{})
+	var failAacKeepOnce atomic.Bool
+	failAacKeepOnce.Store(true)
+
+	accounts := append(cloudRedesignAccounts(), client.Account{
+		ID: "acc-us", Name: "us@example.com", Region: "us", Enabled: true, AppleLibrary: true, State: client.AccountActive,
+	})
+	a, run := demoOver(t, cloudRedesignRoutes(accounts, map[string]http.HandlerFunc{
+		"POST /api/v1/cloud-library/transfers/preview": func(w http.ResponseWriter, r *http.Request) {
+			var req domain.CloudTransferRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			previews = append(previews, req)
+			mu.Unlock()
+			if req.Quality == domain.CloudQualityLosslessALAC && req.LocalCopy == domain.CloudLocalCopyTempOnly {
+				alacStarted <- struct{}{}
+				defer func() { alacResponded <- struct{}{} }()
+				select {
+				case <-releaseAlacTemp:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			if req.Quality == domain.CloudQualityStrictAAC && req.LocalCopy == domain.CloudLocalCopyKeepLocal && failAacKeepOnce.CompareAndSwap(true, false) {
+				cloudFailJSON(w, "preview boom")
+				return
+			}
+			sum := domain.CloudTransferPreviewSummary{Total: 2, Upload: 2}
+			if req.Quality == domain.CloudQualityLosslessALAC && req.LocalCopy == domain.CloudLocalCopyKeepLocal {
+				sum = domain.CloudTransferPreviewSummary{Total: 2, ReuseExisting: 2}
+			}
+			testkit.Reply(w, 200, domain.CloudTransferPreview{
+				AccountID: req.AccountID, SourceAccountID: "acc-cn",
+				SourceStorefront: "cn", TargetStorefront: "jp",
+				Quality: req.Quality, LocalCopy: req.LocalCopy,
+				Title: "CN Mix", Summary: sum,
+			})
+		},
+		"POST /api/v1/cloud-library/transfers": func(w http.ResponseWriter, r *http.Request) {
+			var req domain.CloudTransferRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			submits = append(submits, req)
+			mu.Unlock()
+			submitStarted <- struct{}{}
+			select {
+			case <-releaseSubmit:
+			case <-r.Context().Done():
+				return
+			}
+			testkit.Reply(w, http.StatusAccepted, domain.CloudJobDetail{
+				JobSummary: domain.CloudJobSummary{ID: "tr-1", Kind: domain.CloudJobKindTransfer, AccountID: req.AccountID, TargetStorefront: "jp", Title: "CN Mix", Status: domain.CloudJobRunning, TotalItems: 2},
+			})
+		},
+	}))
+
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 3 })
+
+	src := cloudTransferSource{
+		URL: "https://music.apple.com/cn/playlist/cn-mix/pl.u-1", Title: "CN Mix",
+		Artist: "Curator", Storefront: "cn", SourceAccountID: "acc-cn", IsPlaylist: true, TrackCount: 2,
+	}
+	a.openCloudTransfer(src)
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.Preview != nil && tt.HasText("ALAC")
+	})
+	a.cloud.transfer.playlist.Set("My JP Mix")
+	tt.Frame()
+
+	// Click ALAC (blocked preview) then immediately Keep (returns ReuseExisting:2).
+	if err := tt.Click("ALAC"); err != nil {
+		t.Fatalf("click ALAC: %v", err)
+	}
+	tt.Frame()
+	if a.Store.Cloud == nil || !a.Store.Cloud.Checking {
+		t.Fatal("changing quality failed to recheck transfer availability")
+	}
+	testkit.Await(t, alacStarted)
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStartTransfer()); !ok || !btn.Disabled {
+		t.Fatalf("CTA must be disabled while ALAC re-preview is in flight: ok=%v btn=%+v", ok, btn)
+	}
+	if err := tt.Click(locales.CloudKeep()); err != nil {
+		t.Fatalf("click Keep while checking (upload options must stay mounted): %v", err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && !a.Store.Cloud.Checking && a.Store.Cloud.Preview != nil && a.Store.Cloud.Preview.Summary.ReuseExisting == 2
+	})
+	// Release late ALAC+temp_only (Upload:2): must be ignored, verdict stays already-uploaded, AAC 256 stays clickable.
+	close(releaseAlacTemp)
+	testkit.Await(t, alacResponded)
+	tt.Frame()
+	if !tt.HasText(locales.CloudVerdictAlreadyUploaded("JP")) {
+		t.Fatalf("stale ALAC/temp_only overwrote all-reuse verdict: %q", tt.Texts())
+	}
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStartTransfer()); !ok || !btn.Disabled {
+		t.Fatalf("CTA must stay disabled on all-reuse preview: ok=%v btn=%+v", ok, btn)
+	}
+	if !tt.HasText("AAC 256") {
+		t.Fatalf("quality controls disappeared on all-reuse ALAC, trapping user: %q", tt.Texts())
+	}
+
+	// Switch back to AAC 256 -> fails once -> click Retry -> Retry must carry latest (strict_aac + keep_local).
+	if err := tt.Click("AAC 256"); err != nil {
+		t.Fatalf("switch back to AAC 256: %v", err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.PreviewErr != "" && tt.HasText(locales.ActionRetry())
+	})
+	if err := tt.Click(locales.ActionRetry()); err != nil {
+		t.Fatalf("click Retry: %v", err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && !a.Store.Cloud.Checking && a.Store.Cloud.Preview != nil && a.Store.Cloud.Preview.Summary.Upload == 2
+	})
+	mu.Lock()
+	lastPreview := previews[len(previews)-1]
+	preCountBeforeSubmit := len(previews)
+	mu.Unlock()
+	if lastPreview.Quality != domain.CloudQualityStrictAAC || lastPreview.LocalCopy != domain.CloudLocalCopyKeepLocal {
+		t.Fatalf("Retry sent stale options: %+v", lastPreview)
+	}
+	if got := a.cloud.transfer.playlist.Peek(); got != "My JP Mix" {
+		t.Fatalf("playlist draft lost across option transitions: %q", got)
+	}
+
+	// Submit while blocked: duplicate click and ALAC toggle must be rejected; exact 1 submit with right target/options/draft.
+	if err := tt.Click(locales.CloudDownloadAndUpload()); err != nil {
+		t.Fatalf("click submit: %v", err)
+	}
+	tt.Frame()
+	testkit.Await(t, submitStarted)
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStarting()); ok {
+		tt.ClickAt(btn.Bounds.Center())
+	}
+	_ = tt.Click("ALAC")
+	tt.Frame()
+	if a.cloud.transfer.quality.Peek() != 0 {
+		t.Fatalf("quality mutated during in-flight submit: %d", a.cloud.transfer.quality.Peek())
+	}
+	mu.Lock()
+	preCountDuringSubmit := len(previews)
+	subCountDuringSubmit := len(submits)
+	mu.Unlock()
+	if preCountDuringSubmit != preCountBeforeSubmit || subCountDuringSubmit != 1 {
+		t.Fatalf("in-flight submit leaked preview/duplicate submit: previews %d->%d submits=%d", preCountBeforeSubmit, preCountDuringSubmit, subCountDuringSubmit)
+	}
+	close(releaseSubmit)
+	run(func() bool { tt.Frame(); return !a.sig.cloudOpen.Peek() })
+	mu.Lock()
+	finalSub := submits[0]
+	mu.Unlock()
+	if finalSub.AccountID != "acc-jp" || finalSub.Quality != domain.CloudQualityStrictAAC || finalSub.LocalCopy != domain.CloudLocalCopyKeepLocal || finalSub.CreatePlaylistName != "My JP Mix" {
+		t.Fatalf("submitted wrong transfer payload: %+v", finalSub)
+	}
+
+	// Remote / no eligible accounts: transfer unavailable & openCloudTransfer is a no-op.
+	a.Store.Server.Accounts = nil
+	a.SyncStore()
+	tt.Frame()
+	if a.cloudTransferAvailable(&store.AlbumPage{Hit: client.SearchHit{URL: src.URL}, From: store.PageSource{Account: "acc-cn"}}, nil) {
+		t.Fatal("transfer must be unavailable with no accounts")
+	}
+	a.openCloudTransfer(src)
+	if a.Store.Cloud != nil || a.sig.cloudOpen.Peek() {
+		t.Fatal("openCloudTransfer opened with zero eligible accounts")
+	}
 }

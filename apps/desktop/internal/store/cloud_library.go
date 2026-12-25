@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"strings"
@@ -57,6 +58,9 @@ type CloudLibrary struct {
 	LoadingTracks, tracksDirty bool
 	Preview                    *domain.CloudTransferPreview
 	PreviewURL, PreviewErr     string
+	PreviewQuality             domain.CloudQualityMode
+	PreviewLocalCopy           domain.CloudLocalCopyPolicy
+	UploadEligible             bool
 	Checking                   bool
 	previewSeq                 uint64
 	Pending                    map[string]bool
@@ -116,7 +120,7 @@ func (s *Store) OpenCloudDialog(mode CloudDialogMode, accountID, excludeAccountI
 }
 
 func (s *Store) SwitchCloudAccount(id string) {
-	if s.Cloud == nil || s.Cloud.AccountID == id {
+	if s.Cloud == nil || s.Cloud.AccountID == id || s.Cloud.Pending["submit"] {
 		return
 	}
 	s.OpenCloudDialog(s.Cloud.Mode, id, s.Cloud.ExcludeAccountID)
@@ -385,12 +389,19 @@ func (s *Store) LoadCloudTracks() {
 
 func (s *Store) PreviewCloudTransfer(req domain.CloudTransferRequest) {
 	b, c, ctx := s.Cloud, s.client, s.ctx
-	if b == nil || c == nil || req.AccountID != b.AccountID || !s.CloudAccountEligible(req.AccountID) || req.URL == "" {
+	if b == nil || c == nil || b.Pending["submit"] || req.AccountID != b.AccountID || !s.CloudAccountEligible(req.AccountID) || req.URL == "" {
 		return
+	}
+	req.Quality = cmp.Or(req.Quality, domain.CloudQualityStrictAAC)
+	req.LocalCopy = cmp.Or(req.LocalCopy, domain.CloudLocalCopyTempOnly)
+	if b.PreviewURL != req.URL {
+		b.UploadEligible = false
 	}
 	b.previewSeq++
 	seq := b.previewSeq
-	b.Preview, b.PreviewErr, b.Checking, b.PreviewURL = nil, "", true, req.URL
+	b.Preview, b.PreviewErr, b.Checking = nil, "", true
+	b.PreviewURL, b.PreviewQuality, b.PreviewLocalCopy = req.URL, req.Quality, req.LocalCopy
+	b.ActionErr = ""
 	s.markDirty(DirtyCloudLibrary)
 	go func() {
 		p, err := c.WithTimeout(3*time.Minute).PreviewCloudLibraryTransfer(ctx, req)
@@ -403,6 +414,11 @@ func (s *Store) PreviewCloudTransfer(req domain.CloudTransferRequest) {
 				b.PreviewErr = Reason(err)
 			} else {
 				b.Preview = &p
+				if p.SourceAccountID == "" {
+					b.UploadEligible = false
+				} else if p.Summary.Upload > 0 || p.Summary.ReuseExisting > 0 {
+					b.UploadEligible = true
+				}
 			}
 			s.markDirty(DirtyCloudLibrary)
 		})
@@ -411,7 +427,7 @@ func (s *Store) PreviewCloudTransfer(req domain.CloudTransferRequest) {
 
 func (b *CloudLibrary) CanTransfer(url string) bool {
 	p := b.Preview
-	if p == nil || p.AccountID != b.AccountID || b.PreviewURL != url {
+	if b.Checking || b.PreviewErr != "" || p == nil || p.AccountID != b.AccountID || b.PreviewURL != url {
 		return false
 	}
 	if p.Summary.CatalogAdd+p.Summary.Upload == 0 {
@@ -420,6 +436,49 @@ func (b *CloudLibrary) CanTransfer(url string) bool {
 	// Backend StartTransfer requires an active source account for the source
 	// storefront even when all actionable tracks are target-catalog additions.
 	return p.SourceAccountID != ""
+}
+
+// CanTransferRequest reports whether the current completed preview matches req
+// across target account, URL, quality, and local copy mode.
+func (b *CloudLibrary) CanTransferRequest(req domain.CloudTransferRequest) bool {
+	if !b.CanTransfer(req.URL) || req.AccountID != b.AccountID {
+		return false
+	}
+	q, lc := cmp.Or(req.Quality, domain.CloudQualityStrictAAC), cmp.Or(req.LocalCopy, domain.CloudLocalCopyTempOnly)
+	if b.PreviewQuality != "" && b.PreviewQuality != q {
+		return false
+	}
+	if b.PreviewLocalCopy != "" && b.PreviewLocalCopy != lc {
+		return false
+	}
+	if p := b.Preview; p != nil {
+		if p.Quality != "" && p.Quality != q {
+			return false
+		}
+		if p.LocalCopy != "" && p.LocalCopy != lc {
+			return false
+		}
+	}
+	return true
+}
+
+// ShowUploadOptions keeps quality/local-copy controls mounted whenever the
+// transfer involves upload-eligible or already-uploaded restricted tracks,
+// including during option re-checks or errors, so users can always switch back.
+func (b *CloudLibrary) ShowUploadOptions(url string) bool {
+	if b == nil || b.PreviewURL != url {
+		return false
+	}
+	if p := b.Preview; p != nil && b.PreviewErr == "" {
+		if p.SourceAccountID == "" {
+			return false
+		}
+		if p.Summary.Upload > 0 || p.Summary.ReuseExisting > 0 {
+			return true
+		}
+		return b.UploadEligible && (b.PreviewQuality != domain.CloudQualityStrictAAC || b.PreviewLocalCopy != domain.CloudLocalCopyTempOnly)
+	}
+	return b.UploadEligible
 }
 
 func (s *Store) cloudAction(key string, call func(context.Context, *client.Client, string) (domain.CloudJobSummary, error), trackOp bool, done func()) {
@@ -500,7 +559,7 @@ func (s *Store) UploadCloudRecord(ref domain.ResourceRef, duplicate bool, done f
 }
 
 func (s *Store) StartCloudTransfer(req domain.CloudTransferRequest, done func()) {
-	if s.Cloud == nil || req.AccountID != s.Cloud.AccountID || !s.Cloud.CanTransfer(req.URL) {
+	if s.Cloud == nil || s.Cloud.Pending["submit"] || !s.Cloud.CanTransferRequest(req) {
 		return
 	}
 	s.cloudAction("submit", func(ctx context.Context, c *client.Client, _ string) (domain.CloudJobSummary, error) {
