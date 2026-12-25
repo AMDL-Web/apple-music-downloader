@@ -25,11 +25,13 @@ type FileUpdate struct {
 	ALACDamage   string              `json:"alac_damage"`
 	LyricsStatus domain.LyricsStatus `json:"lyrics_status"`
 }
+
 type Notice struct {
 	Level   string `json:"level"`
 	ItemID  string `json:"item_id"`
 	Message string `json:"message"`
 }
+
 type execResult struct {
 	Summary     string       `json:"summary"`
 	FileUpdates []FileUpdate `json:"file_updates"`
@@ -78,6 +80,7 @@ func bounded(s string) string {
 	}
 	return s
 }
+
 func (o *jsonlOutput) finish() error {
 	line := bytes.TrimSpace(o.line)
 	o.line = o.line[:0]

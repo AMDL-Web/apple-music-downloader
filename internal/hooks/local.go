@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 func (ed *Editor) LocalExec(name string) (Entry, error) {
 	for _, e := range ed.d.cfg.Load().Entries {
 		if e.Type == typeExec && e.Name == name {
+			e.Headers = maps.Clone(e.Headers)
 			e.Events = slices.Clone(e.Events)
 			e.JobTypes = slices.Clone(e.JobTypes)
 			on := e.IsEnabled()
@@ -27,7 +29,16 @@ func (ed *Editor) LocalExec(name string) (Entry, error) {
 }
 
 func (ed *Editor) CanEditLocalExec() bool {
-	if ed == nil || ed.hooksPath == "" {
+	if ed == nil {
+		return false
+	}
+	ed.mu.Lock()
+	defer ed.mu.Unlock()
+	return ed.canEditLocalExecLocked()
+}
+
+func (ed *Editor) canEditLocalExecLocked() bool {
+	if ed.hooksPath == "" {
 		return false
 	}
 	dir, err := os.Stat(filepath.Dir(ed.hooksPath))
@@ -44,7 +55,7 @@ func (ed *Editor) CanEditLocalExec() bool {
 func (ed *Editor) EditLocalExec(ctx context.Context, name string, next *Entry) error {
 	ed.mu.Lock()
 	defer ed.mu.Unlock()
-	if !ed.CanEditLocalExec() || next != nil && next.Type != typeExec {
+	if !ed.canEditLocalExecLocked() || next != nil && next.Type != typeExec {
 		return ErrReadOnly
 	}
 	enabled, web, err := ed.loadLocked(ctx)
@@ -83,13 +94,16 @@ func (ed *Editor) EditLocalExec(ctx context.Context, name string, next *Entry) e
 	if err := disk.validate(); err != nil {
 		return err
 	}
-	data, err := yaml.Marshal(disk)
+	data, err := updateCommandYAML(raw, disk, idx, next)
 	if err != nil {
 		return err
 	}
 	saved, err := ParseConfig(data)
 	if err != nil {
 		return err
+	}
+	if len(saved.Entries) != len(disk.Entries) {
+		return errors.New("unexpected hooks.yaml entry count")
 	}
 	commands, _ := SplitEntries(saved)
 	merged, collisions := MergeConfig(enabled, commands, web)
@@ -111,4 +125,58 @@ func (ed *Editor) EditLocalExec(ctx context.Context, name string, next *Entry) e
 		ed.d.invalidate()
 	}
 	return nil
+}
+
+// Keep comments and styles on unrelated entries and the root mapping.
+// ParseConfig validates the edited document again before installation.
+func updateCommandYAML(raw []byte, disk Config, idx int, next *Entry) ([]byte, error) {
+	if len(raw) == 0 {
+		return yaml.Marshal(disk)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("expected a hooks.yaml mapping")
+	}
+	root := doc.Content[0]
+	var entries *yaml.Node
+	for i := 0; i < len(root.Content); i += 2 {
+		if root.Content[i].Value == "entries" {
+			entries = root.Content[i+1]
+			break
+		}
+	}
+	if entries == nil {
+		entries = &yaml.Node{Kind: yaml.SequenceNode}
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "entries"}, entries)
+	}
+	if entries.Kind != yaml.SequenceNode || idx >= len(entries.Content) {
+		return nil, errors.New("expected an entries list in hooks.yaml")
+	}
+	if next == nil {
+		entries.Content = slices.Delete(entries.Content, idx, idx+1)
+	} else {
+		var node yaml.Node
+		if err := node.Encode(next); err != nil {
+			return nil, err
+		}
+		if idx < 0 {
+			entries.Content = append(entries.Content, &node)
+		} else {
+			prev := entries.Content[idx]
+			node.HeadComment, node.FootComment = prev.HeadComment, prev.FootComment
+			for i := 0; i+1 < len(prev.Content); i += 2 {
+				for j := 0; j < len(node.Content); j += 2 {
+					if prev.Content[i].Value == node.Content[j].Value {
+						node.Content[j].HeadComment = prev.Content[i].HeadComment
+						node.Content[j+1].LineComment = prev.Content[i+1].LineComment
+					}
+				}
+			}
+			entries.Content[idx] = &node
+		}
+	}
+	return yaml.Marshal(&doc)
 }

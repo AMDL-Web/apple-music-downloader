@@ -400,7 +400,7 @@ func (c Config) validate() error {
 				return fmt.Errorf("%s: debounce_seconds is supported only for library refresh presets", label)
 			}
 		case typeExec:
-			if time.Duration(e.TimeoutSeconds)*time.Second > maxExecTimeout {
+			if e.TimeoutSeconds > int(maxExecTimeout/time.Second) {
 				return fmt.Errorf("%s: timeout_seconds for exec must be at most %d", label, int(maxExecTimeout/time.Second))
 			}
 			if e.DebounceSeconds > 0 {

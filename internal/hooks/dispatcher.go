@@ -239,7 +239,8 @@ func listingOf(cfg Config) Listing {
 }
 
 func listedEntry(entry Entry) ListedEntry {
-	out := ListedEntry{Protocol: entry.Protocol,
+	out := ListedEntry{
+		Protocol:        entry.Protocol,
 		Name:            entry.Name,
 		Enabled:         entry.IsEnabled(),
 		Type:            entry.Type,
@@ -756,6 +757,7 @@ func (d *Dispatcher) OnIdle(f func(jobID string)) {
 func (d *Dispatcher) record(logger *slog.Logger, entry Entry, jobID string, eventType domain.EventType, message string, extra map[string]any) {
 	d.recordItem(logger, entry, jobID, "", eventType, message, extra)
 }
+
 func (d *Dispatcher) recordItem(logger *slog.Logger, entry Entry, jobID, itemID string, eventType domain.EventType, message string, extra map[string]any) {
 	if d.recorder == nil {
 		return

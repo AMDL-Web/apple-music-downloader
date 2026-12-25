@@ -1,13 +1,14 @@
 package db
 
 import (
-	"amdl/internal/domain"
-	"amdl/internal/pathformat"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
+
+	"amdl/internal/domain"
+	"amdl/internal/pathformat"
 )
 
 // ApplyHookFile commits a verified file and its replayable item snapshot
@@ -40,7 +41,9 @@ func (s *Store) ApplyHookFile(ctx context.Context, before, item domain.JobItem, 
 		if err != nil {
 			return zero, err
 		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
+		if n, err := res.RowsAffected(); err != nil {
+			return zero, err
+		} else if n != 1 {
 			return zero, errors.New("completed item changed while probing")
 		}
 		if err := change.apply(ctx, tx, item.UpdatedAt); err != nil {

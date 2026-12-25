@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,5 +48,34 @@ func TestLocalExecEditsAreAtomicAndIsolated(t *testing.T) {
 	}
 	if got := d.List().Entries; len(got) != 1 || got[0].Name != "web" || len(s.rows) != 1 || s.rows[0].Name != "web" {
 		t.Fatal(got, s.rows)
+	}
+}
+
+func TestLocalEditPreservesOtherYAMLAndDetectsExternalChanges(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "hooks.yaml")
+	raw := []byte("# managed locally\nentries:\n  - name: transcode\n    type: exec\n    events: [job_finished]\n    command: true # keep this note\n")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed := NewEditor(newMemHookStore(true, nil), cfg.Entries, NewDispatcher(cfg, nil, discardLogger()))
+	ed.SetHooksPath(path)
+	next := Entry{Name: "index", Type: "exec", Events: []string{"job_finished"}, Command: "index"}
+	if err := ed.EditLocalExec(t.Context(), "", &next); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(b, []byte("keep this note")) || !bytes.Contains(b, []byte("managed locally")) {
+		t.Fatal(err, string(b))
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.EditLocalExec(t.Context(), "index", nil); err == nil {
+		t.Fatal("stale delete accepted")
 	}
 }

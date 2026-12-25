@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -53,5 +54,42 @@ func TestJSONLCommandStreamsBeforeExit(t *testing.T) {
 	r := &execRunner{progress: func(a ActiveRun) { current = a.Current }}
 	if err := r.Run(t.Context(), Entry{Command: cmd, Protocol: ProtocolJSONL}, Payload{}); err != nil || current != 1 || r.result.Summary != "ok" {
 		t.Fatal(err, current, r.result)
+	}
+}
+
+func TestActiveRunInvalidationsCoalesceAndPreserveConcurrentRuns(t *testing.T) {
+	t.Parallel()
+	d := NewDispatcher(Default(), nil, discardLogger())
+	pulse := make(chan struct{}, 16)
+	d.OnExec(func() { pulse <- struct{}{} }, nil)
+	r1, r2 := &execRunner{}, &execRunner{}
+	stop1 := d.track(r1, "first", "1")
+	stop2 := d.track(r2, "second", "2")
+	if len(pulse) != 2 {
+		t.Fatal("missing start invalidations")
+	}
+	for i := 1; i <= 10; i++ {
+		r1.progress(ActiveRun{Current: i})
+	}
+	if runs := d.List().ActiveRuns; len(runs) != 2 || runs[0].Current != 10 || runs[1].JobID != "2" {
+		t.Fatal(runs)
+	}
+	if len(pulse) != 2 {
+		t.Fatal("unthrottled progress")
+	}
+	<-pulse
+	<-pulse
+	select {
+	case <-pulse:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing trailing progress")
+	}
+	stop1()
+	if runs := d.List().ActiveRuns; len(runs) != 1 || runs[0].JobID != "2" {
+		t.Fatal(runs)
+	}
+	stop2()
+	if len(pulse) != 2 || len(d.List().ActiveRuns) != 0 {
+		t.Fatal("missing completion invalidations")
 	}
 }

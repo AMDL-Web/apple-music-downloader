@@ -1137,7 +1137,10 @@ Errors: `422 config_key_not_mutable` (a startup-only key: `server.listen` or `da
 `GET /api/v1/hooks` returns the master switch plus each entry's name, enabled state, type,
 events and job types. A webhook adds its `method`, `max_attempts`, `origin` (scheme and host)
 and `header_names`; its path, query, header values and body, and a command or working
-directory, are never returned.
+directory, are never returned. An opted-in command adds `protocol: "jsonl_v1"`.
+While these commands run, `active_runs` lists their hook name, job ID, start and update
+timestamps, counters and message. Refresh this snapshot on `hooks` state invalidations.
+See [command output](automation.md#command-output) for the result and notice format.
 
 ```bash
 curl -X PUT http://localhost:18080/api/v1/hooks -d '{"enabled": true}'

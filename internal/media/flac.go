@@ -1,7 +1,6 @@
 package media
 
 import (
-	"amdl/internal/flacprobe"
 	"bufio"
 	"bytes"
 	"context"
@@ -22,6 +21,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/flacprobe"
 	"amdl/internal/limits"
 	"amdl/internal/outputrule"
 
