@@ -108,7 +108,7 @@ func SplitEntries(cfg Config) (execEntries, webhookEntries []Entry) {
 // startup can log an error without failing to boot.
 func MergeConfig(enabled bool, execEntries, webhookEntries []Entry) (Config, []string) {
 	execNames := make(map[string]bool, len(execEntries))
-	entries := make([]Entry, 0, len(execEntries)+len(webhookEntries))
+	entries := make([]Entry, 0, len(execEntries))
 	for _, e := range execEntries {
 		execNames[e.Name] = true
 		entries = append(entries, e)
