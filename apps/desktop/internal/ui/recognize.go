@@ -403,10 +403,19 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 
 	// Pause AMDL's own local playback while listening via microphone or system
 	// audio so it does not interfere with recognition, and resume when done.
-	var pausedTrackID string
+	var (
+		pausedTrackID string
+		pauseSettled  bool
+	)
 	if a.Player != nil && a.Player.playing.Peek() {
 		pausedTrackID = a.Player.current.Peek().ID
 		a.Player.Pause()
+		pauseSettled = !a.Player.playing.Peek()
+	}
+	notePauseSettled := func() {
+		if pausedTrackID != "" && !pauseSettled && a.Player != nil && !a.Player.playing.Peek() {
+			pauseSettled = true
+		}
 	}
 	resumedPlayer := false
 	resumePausedPlayer := func() {
@@ -414,7 +423,13 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 			return
 		}
 		resumedPlayer = true
-		if a.Player != nil && !a.Player.playing.Peek() && a.Player.current.Peek().ID == pausedTrackID {
+		if a.Player == nil || a.Player.current.Peek().ID != pausedTrackID {
+			return
+		}
+		// If Pause() was dispatched asynchronously and capture fails before
+		// the paused status echoes back, playing is still true while the pause
+		// command is in flight; enqueue Resume() behind it so playback recovers.
+		if !a.Player.playing.Peek() || !pauseSettled {
 			a.Player.Resume()
 		}
 	}
@@ -430,14 +445,15 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 	a.SyncStore()
 
 	var (
-		pcmBuf     []int16
-		nextProbe  int
-		lastUIAt   time.Time
-		lastSec    int
-		hasAudio   bool
-		startedAt  = time.Now()
-		stoppedOut bool
-		tickDone   = make(chan struct{})
+		pcmBuf      []int16
+		nextProbe   int
+		lastUIAt    time.Time
+		lastSec     int
+		hasAudio    bool
+		startedAt   = time.Now()
+		stoppedOut  bool
+		tickDone    = make(chan struct{})
+		stopCapture func()
 	)
 
 	stopAll := func(resumePlayer bool) {
@@ -446,9 +462,12 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		}
 		stoppedOut = true
 		close(tickDone)
-		if a.micSeq == seq && a.micStop != nil {
-			fn := a.micStop
+		if a.micSeq == seq {
 			a.micStop = nil
+		}
+		if stopCapture != nil {
+			fn := stopCapture
+			stopCapture = nil
 			fn()
 		}
 		if resumePlayer {
@@ -460,6 +479,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		if stoppedOut || a.micSeq != seq || !s.Recognize.Listening {
 			return
 		}
+		notePauseSettled()
 		if level >= recognizeSilenceThreshold {
 			hasAudio = true
 		}
@@ -544,6 +564,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		resumePausedPlayer()
 		return
 	}
+	stopCapture = stopFn
 
 	// Keep wall clock ticking even when WASAPI loopback emits no packets on silence.
 	if a.sig.ctx != nil {
@@ -561,6 +582,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 						if stoppedOut || a.micSeq != seq || !s.Recognize.Listening {
 							return
 						}
+						notePauseSettled()
 						if wall >= recognizeMaxListenWall && !s.Recognize.ProbeInFlight {
 							stopAll(true)
 							s.FinishRecognizeNoMatch(seq)
@@ -579,9 +601,6 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 
 	a.micStop = func() {
 		stopAll(true)
-		if stopFn != nil {
-			stopFn()
-		}
 	}
 }
 
