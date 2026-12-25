@@ -291,7 +291,8 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 	// Attempt opt-in remote v2 bit-exact lossless repair before recording damage,
 	// writing AlacBroken tags, or transcoding ALAC to FLAC.
-	if pendingDamage.HasDamage() && out.codec == "alac" && out.staged.codec != "flac" && d.cfg.Download.ALACRepairRemoteActive() {
+	var remoteRepairedDmg *domain.ALACDamage
+	if pendingDamage.HasEscapeDamage() && out.codec == "alac" && out.staged.codec != "flac" && d.cfg.Download.ALACRepairRemoteActive() {
 		if rb, ok := backend.(interface {
 			repairALACRemote(context.Context, stagedFile, applemusic.Song, *domain.ALACDamage) (bool, bool, error)
 		}); ok {
@@ -301,6 +302,13 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 				remoteSpan.End("outcome", "matched")
 				logging.FromContext(ctx, d.logger).Info("alac remote exact repair applied",
 					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC)
+				if d.cfg.Download.EffectiveALACRepairRemoteMark() == config.ALACRepairRemoteMarkRepaired {
+					marked := pendingDamage.Clone()
+					marked.Concealed = false
+					marked.RemoteRepaired = true
+					marked.RepairedAt = time.Now().UTC().Format(time.RFC3339)
+					remoteRepairedDmg = marked
+				}
 				pendingDamage = nil
 				out.staged.pcmLoudness = nil
 			} else {
@@ -318,9 +326,22 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 				}
 			}
 		}
+	} else if out.codec == "alac" && out.staged.codec != "flac" && d.cfg.Download.ALACRepairRemoteActive() && d.cfg.Download.ALACEscapeRepair == config.ALACEscapeRepairConceal {
+		// Inline decrypt ran with skipALACRepair=true under remote+conceal.
+		// Normalize any non-escape terminator damage (oversize / dirty padding)
+		// that was skipped inline even when no escape frame was damaged.
+		if nb, ok := backend.(interface {
+			normalizeRemainingALACTerminators(context.Context, stagedFile) error
+		}); ok {
+			if err := nb.normalizeRemainingALACTerminators(ctx, out.staged); err != nil {
+				return fmt.Errorf("normalize ALAC terminators: %w", err)
+			}
+		}
 	}
 	if pendingDamage.HasDamage() {
 		d.recordALACDamage(ctx, out, pendingDamage)
+	} else if remoteRepairedDmg != nil {
+		out.item.ALACDamage = remoteRepairedDmg.Clone()
 	}
 	// AAC variants name no sample rate in the master playlist, so the staged
 	// file's own header fills it. When progressive muxing or verifyWithSampleRate
@@ -343,8 +364,13 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 	if out.item.ALACDamage.HasDamage() {
 		out.staged.alacBroken = formatAlacBrokenTag(out.item.ALACDamage, out.item.BitDepth, out.item.SampleRate, time.Now().UTC())
+		out.staged.alacRepaired = ""
+	} else if out.item.ALACDamage.IsRemoteRepaired() {
+		out.staged.alacBroken = ""
+		out.staged.alacRepaired = formatAlacRepairedTag(out.item.ALACDamage, out.item.SampleRate, time.Now().UTC())
 	} else {
 		out.staged.alacBroken = ""
+		out.staged.alacRepaired = ""
 	}
 	if err := backend.mkdirAll(filepath.Dir(out.outPath)); err != nil {
 		return fmt.Errorf("create output directory: %w", err)

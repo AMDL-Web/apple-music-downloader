@@ -21912,3 +21912,111 @@ func UpgradeALACRepairAllCleanSub(count string) string {
 func (msgs Messages) UpgradeALACRepairAllCleanSub(count string) string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairAllCleanSub", map[string]any{"count": count})
 }
+
+// FieldALACRepairMarkLabel says "After repair"
+// in the language the app shows.
+func FieldALACRepairMarkLabel() string {
+	return Catalog.Say("fieldALACRepairMarkLabel", nil)
+}
+
+// FieldALACRepairMarkLabel says "After repair"
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairMarkLabel() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairMarkLabel", nil)
+}
+
+// FieldALACRepairMarkHelpRepaired says "Clears AlacBroken, writes AlacRepaired, and shows a repaired badge."
+// in the language the app shows.
+func FieldALACRepairMarkHelpRepaired() string {
+	return Catalog.Say("fieldALACRepairMarkHelpRepaired", nil)
+}
+
+// FieldALACRepairMarkHelpRepaired says "Clears AlacBroken, writes AlacRepaired, and shows a repaired badge."
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairMarkHelpRepaired() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairMarkHelpRepaired", nil)
+}
+
+// FieldALACRepairMarkHelpClear says "Removes AlacBroken and clears the database damage record completely."
+// in the language the app shows.
+func FieldALACRepairMarkHelpClear() string {
+	return Catalog.Say("fieldALACRepairMarkHelpClear", nil)
+}
+
+// FieldALACRepairMarkHelpClear says "Removes AlacBroken and clears the database damage record completely."
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairMarkHelpClear() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairMarkHelpClear", nil)
+}
+
+// FieldOptALACRepairMarkRepaired says "Mark as repaired"
+// in the language the app shows.
+func FieldOptALACRepairMarkRepaired() string {
+	return Catalog.Say("fieldOptALACRepairMarkRepaired", nil)
+}
+
+// FieldOptALACRepairMarkRepaired says "Mark as repaired"
+// in the language of msgs.
+func (msgs Messages) FieldOptALACRepairMarkRepaired() string {
+	return Catalog.Format(msgs.locale, "fieldOptALACRepairMarkRepaired", nil)
+}
+
+// FieldOptALACRepairMarkClear says "Clear completely"
+// in the language the app shows.
+func FieldOptALACRepairMarkClear() string {
+	return Catalog.Say("fieldOptALACRepairMarkClear", nil)
+}
+
+// FieldOptALACRepairMarkClear says "Clear completely"
+// in the language of msgs.
+func (msgs Messages) FieldOptALACRepairMarkClear() string {
+	return Catalog.Format(msgs.locale, "fieldOptALACRepairMarkClear", nil)
+}
+
+// AlbumBadgeALACRepaired says "ALAC repaired"
+// in the language the app shows.
+func AlbumBadgeALACRepaired() string {
+	return Catalog.Say("albumBadgeALACRepaired", nil)
+}
+
+// AlbumBadgeALACRepaired says "ALAC repaired"
+// in the language of msgs.
+func (msgs Messages) AlbumBadgeALACRepaired() string {
+	return Catalog.Format(msgs.locale, "albumBadgeALACRepaired", nil)
+}
+
+// TrackStateALACRepaired says "Repaired"
+// in the language the app shows.
+func TrackStateALACRepaired() string {
+	return Catalog.Say("trackStateALACRepaired", nil)
+}
+
+// TrackStateALACRepaired says "Repaired"
+// in the language of msgs.
+func (msgs Messages) TrackStateALACRepaired() string {
+	return Catalog.Format(msgs.locale, "trackStateALACRepaired", nil)
+}
+
+// TrackALACRepairedNote says "Restored {count} ALAC escape frame(s) losslessly at {where} (v2 verified)"
+// in the language the app shows.
+func TrackALACRepairedNote(count string, where string) string {
+	return Catalog.Say("trackALACRepairedNote", map[string]any{"count": count, "where": where})
+}
+
+// TrackALACRepairedNote says "Restored {count} ALAC escape frame(s) losslessly at {where} (v2 verified)"
+// in the language of msgs.
+func (msgs Messages) TrackALACRepairedNote(count string, where string) string {
+	return Catalog.Format(msgs.locale, "trackALACRepairedNote", map[string]any{"count": count, "where": where})
+}
+
+// TrackALACRepairedNotePlain says "Restored {count} ALAC escape frame(s) losslessly (v2 verified)"
+// in the language the app shows.
+func TrackALACRepairedNotePlain(count string) string {
+	return Catalog.Say("trackALACRepairedNotePlain", map[string]any{"count": count})
+}
+
+// TrackALACRepairedNotePlain says "Restored {count} ALAC escape frame(s) losslessly (v2 verified)"
+// in the language of msgs.
+func (msgs Messages) TrackALACRepairedNotePlain(count string) string {
+	return Catalog.Format(msgs.locale, "trackALACRepairedNotePlain", map[string]any{"count": count})
+}

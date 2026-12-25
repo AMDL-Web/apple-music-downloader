@@ -223,6 +223,7 @@ var overrideExclusions = map[string]bool{
 	"download.alac_repair_remote_url":             true,
 	"download.alac_repair_remote_token":           true,
 	"download.alac_repair_remote_timeout_seconds": true,
+	"download.alac_repair_remote_mark":            true,
 	"download.replaygain":                         true,
 	"download.media_cdn_auto":                     true,
 	"download.media_cdn_ip":                       true,

@@ -30,6 +30,8 @@ const (
 // ALACRepairFileStore is the narrow subset of *db.Store used by ALACRepairTool.
 type ALACRepairFileStore interface {
 	DoneFiles(ctx context.Context, kind domain.ResourceKind, id string) ([]db.DoneFile, error)
+	UpdateFileALACDamage(ctx context.Context, file db.DoneFile, dmg *domain.ALACDamage, newSize int64, now time.Time) (bool, error)
+	UpdateFileALACDamageByPath(ctx context.Context, absPath string, dmg *domain.ALACDamage, newSize int64, now time.Time) ([]domain.ResourceRef, error)
 	ClearFileALACDamage(ctx context.Context, file db.DoneFile, newSize int64, now time.Time) (bool, error)
 	ClearFileALACDamageByPath(ctx context.Context, absPath string, newSize int64, now time.Time) ([]domain.ResourceRef, error)
 }
@@ -66,6 +68,9 @@ func (t *ALACRepairTool) scanRoot(opts Options) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("resolve scan directory: %w", err)
 		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+		}
 		info, err := os.Stat(abs)
 		if err != nil {
 			return "", fmt.Errorf("scan directory unavailable: %w", err)
@@ -79,6 +84,9 @@ func (t *ALACRepairTool) scanRoot(opts Options) (string, error) {
 		if d := strings.TrimSpace(t.Config().Download.DownloadsDir); d != "" {
 			abs, err := filepath.Abs(d)
 			if err == nil {
+				if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+					return resolved, nil
+				}
 				return abs, nil
 			}
 			return d, nil
@@ -101,7 +109,7 @@ func (t *ALACRepairTool) collectCandidates(ctx context.Context, opts Options) ([
 		var out []alacRepairCandidate
 		for i := range done {
 			f := done[i]
-			if !f.ALACDamage.HasDamage() {
+			if !f.ALACDamage.HasEscapeDamage() {
 				continue
 			}
 			if !strings.EqualFold(filepath.Ext(f.Path), ".m4a") {
@@ -230,15 +238,7 @@ func (t *ALACRepairTool) Probe(ctx context.Context, opts Options, onProgress fun
 					summary.Compliant++
 				} else {
 					summary.DamagedSources++
-					hasISRC := false
-					for k, v := range ch.Tags.Custom {
-						if strings.EqualFold(k, "ISRC") {
-							if _, ok := alacrepair.NormalizeISRC(v); ok {
-								hasISRC = true
-								break
-							}
-						}
-					}
+					hasISRC := hasValidTagISRC(ch.Tags)
 					if hasISRC {
 						summary.Actionable++
 						summary.EstimatedBytes += info.Size()
@@ -327,6 +327,7 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 	}
 
 	preserveMtime := opts.EffectivePreserveModTime()
+	markRepaired := dlCfg.EffectiveALACRepairRemoteMark() == config.ALACRepairRemoteMarkRepaired
 	workers := t.Concurrency
 	if workers <= 0 {
 		workers = alacRepairRunWorkers
@@ -348,12 +349,19 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 				if ctx.Err() != nil {
 					return
 				}
+				applyOpts := ammp4.ALACExactRepairOptions{
+					ClearAlacBroken: true,
+					PreserveModTime: preserveMtime,
+				}
+				if markRepaired {
+					applyOpts.SetAlacRepairedTag = "auto"
+				}
 				outcome, repairErr := client.RepairFile(
 					ctx,
 					cand.path,
 					alacrepair.TrackMetadata{},
 					ammp4.ALACDamageProbeOptions{DamagedPackets: damagedPacketsFromDB(cand.dbFile)},
-					ammp4.ALACExactRepairOptions{ClearAlacBroken: true, PreserveModTime: preserveMtime},
+					applyOpts,
 				)
 				mu.Lock()
 				switch {
@@ -361,7 +369,7 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 					summary.Migrated++
 					if info, sErr := os.Stat(cand.path); sErr == nil {
 						summary.BytesWritten += info.Size()
-						t.syncDBCleared(ctx, cand, info.Size())
+						t.syncDBRepaired(ctx, cand, outcome, markRepaired, info.Size())
 					}
 				case errors.Is(repairErr, ammp4.ErrALACNotFound),
 					errors.Is(repairErr, alacrepair.ErrMissingISRC),
@@ -415,23 +423,71 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 	return summary, nil
 }
 
-func (t *ALACRepairTool) syncDBCleared(ctx context.Context, cand alacRepairCandidate, newSize int64) {
+func hasValidTagISRC(tags ammp4.TrackTags) bool {
+	for k, v := range tags.Custom {
+		if strings.EqualFold(k, "ISRC") {
+			if _, ok := alacrepair.NormalizeISRC(v); ok {
+				return true
+			}
+		}
+	}
+	for k, vals := range tags.MultiCustom {
+		if strings.EqualFold(k, "ISRC") {
+			for _, v := range vals {
+				if _, ok := alacrepair.NormalizeISRC(v); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func buildRemoteRepairedDamage(prev *domain.ALACDamage, outcome alacrepair.RepairOutcome, now time.Time) *domain.ALACDamage {
+	var next *domain.ALACDamage
+	if prev != nil {
+		next = prev.Clone()
+	} else {
+		next = &domain.ALACDamage{
+			DamagedEscapeFrames: outcome.RepairedFrames,
+			FrameIndices:        append([]int(nil), outcome.FrameIndices1Based...),
+			SamplesPerFrame:     outcome.SamplesPerFrame,
+		}
+	}
+	if next.DamagedEscapeFrames == 0 && outcome.RepairedFrames > 0 {
+		next.DamagedEscapeFrames = outcome.RepairedFrames
+	}
+	next.Concealed = false
+	next.RemoteRepaired = true
+	next.RepairedAt = now.UTC().Format(time.RFC3339)
+	return next
+}
+
+func (t *ALACRepairTool) syncDBRepaired(ctx context.Context, cand alacRepairCandidate, outcome alacrepair.RepairOutcome, markRepaired bool, newSize int64) {
 	if t.Store == nil {
 		return
 	}
 	now := time.Now().UTC()
+	var nextDmg *domain.ALACDamage
+	if markRepaired {
+		var prev *domain.ALACDamage
+		if cand.dbFile != nil {
+			prev = cand.dbFile.ALACDamage
+		}
+		nextDmg = buildRemoteRepairedDamage(prev, outcome, now)
+	}
 	if cand.dbFile != nil {
-		if ok, err := t.Store.ClearFileALACDamage(ctx, *cand.dbFile, newSize, now); err == nil && ok {
+		if ok, err := t.Store.UpdateFileALACDamage(ctx, *cand.dbFile, nextDmg, newSize, now); err == nil && ok {
 			if t.OnRepaired != nil {
 				t.OnRepaired(domain.ResourceRef{Kind: cand.dbFile.Key.OwnerKind, ID: cand.dbFile.Key.OwnerID})
 			}
 			return
 		}
 	}
-	refs, err := t.Store.ClearFileALACDamageByPath(ctx, cand.path, newSize, now)
+	refs, err := t.Store.UpdateFileALACDamageByPath(ctx, cand.path, nextDmg, newSize, now)
 	if err != nil {
 		if t.Logger != nil {
-			t.Logger.Warn("alac repair: sync cleared DB state failed", "path", cand.path, "error", err)
+			t.Logger.Warn("alac repair: sync DB state failed", "path", cand.path, "error", err)
 		}
 		return
 	}

@@ -842,19 +842,38 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Guard against missing records and concurrent modification while a download/reset run is active.
+	switch kind {
+	case domain.ResourceAlbum:
+		if _, err := s.store.GetAlbum(r.Context(), id); err != nil {
+			writeRecordError(w, kind, id, err)
+			return
+		}
+	case domain.ResourcePlaylist:
+		if _, err := s.store.GetPlaylist(r.Context(), id); err != nil {
+			writeRecordError(w, kind, id, err)
+			return
+		}
+	}
+	if err := s.store.RefuseActiveRun(r.Context(), kind, id); err != nil {
+		writeRecordError(w, kind, id, err)
+		return
+	}
+
 	doneFiles, err := s.store.DoneFiles(r.Context(), kind, id)
 	if err != nil {
 		writeStoreError(w, "list record files for ALAC repair", err)
 		return
 	}
 
+	markRepaired := dlCfg.EffectiveALACRepairRemoteMark() == config.ALACRepairRemoteMarkRepaired
 	resp := repairRecordALACResponse{Items: []repairRecordALACItem{}}
-	anyCleared := false
+	anyUpdated := false
 	for _, f := range doneFiles {
 		if songFilter != "" && f.Key.SongID != songFilter {
 			continue
 		}
-		if !f.ALACDamage.HasDamage() || !strings.EqualFold(filepath.Ext(f.Path), ".m4a") {
+		if !f.ALACDamage.HasEscapeDamage() || !strings.EqualFold(filepath.Ext(f.Path), ".m4a") {
 			continue
 		}
 		var damagedPkts []int
@@ -863,12 +882,16 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 				damagedPkts = append(damagedPkts, idx1-1)
 			}
 		}
+		applyOpts := ammp4.ALACExactRepairOptions{ClearAlacBroken: true, PreserveModTime: true}
+		if markRepaired {
+			applyOpts.SetAlacRepairedTag = "auto"
+		}
 		outcome, repairErr := client.RepairFile(
 			r.Context(),
 			f.Path,
 			alacrepair.TrackMetadata{},
 			ammp4.ALACDamageProbeOptions{DamagedPackets: damagedPkts},
-			ammp4.ALACExactRepairOptions{ClearAlacBroken: true, PreserveModTime: true},
+			applyOpts,
 		)
 		item := repairRecordALACItem{
 			SongID: f.Key.SongID,
@@ -880,17 +903,20 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			resp.Repaired++
 			item.RepairedFrames = outcome.RepairedFrames
 			if info, sErr := os.Stat(f.Path); sErr == nil {
-				if cleared, cErr := s.store.ClearFileALACDamage(r.Context(), f, info.Size(), time.Now().UTC()); cErr == nil && cleared {
-					anyCleared = true
+				now := time.Now().UTC()
+				var nextDmg *domain.ALACDamage
+				if markRepaired {
+					nextDmg = f.ALACDamage.Clone()
+					nextDmg.Concealed = false
+					nextDmg.RemoteRepaired = true
+					nextDmg.RepairedAt = now.Format(time.RFC3339)
+				}
+				if updated, cErr := s.store.UpdateFileALACDamage(r.Context(), f, nextDmg, info.Size(), now); cErr == nil && updated {
+					anyUpdated = true
 				}
 			}
 		case repairErr == nil && outcome.Status == "clean":
 			resp.Skipped++
-			if info, sErr := os.Stat(f.Path); sErr == nil {
-				if cleared, cErr := s.store.ClearFileALACDamage(r.Context(), f, info.Size(), time.Now().UTC()); cErr == nil && cleared {
-					anyCleared = true
-				}
-			}
 		case errors.Is(repairErr, alacrepair.ErrMissingISRC):
 			resp.Skipped++
 			item.Status = "missing_isrc"
@@ -905,7 +931,7 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		resp.Items = append(resp.Items, item)
 	}
 
-	if anyCleared {
+	if anyUpdated {
 		if ev, err := s.store.AddRecordChange(context.WithoutCancel(r.Context()), kind, id); err == nil && s.hub != nil {
 			s.hub.Publish(ev)
 		}

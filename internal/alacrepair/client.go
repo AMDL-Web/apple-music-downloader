@@ -37,7 +37,7 @@ const (
 
 // Sentinel errors returned by Client operations.
 var (
-	ErrUnauthorized     = errors.New("alacrepair: unauthorized (HTTP 401)")
+	ErrUnauthorized     = errors.New("alacrepair: unauthorized")
 	ErrProtocolMismatch = errors.New("alacrepair: remote endpoint does not speak protocol v2")
 	ErrResponseTooLarge = errors.New("alacrepair: response exceeded 64 KiB limit")
 	ErrMissingISRC      = errors.New("alacrepair: track has no valid ISRC")
@@ -78,14 +78,17 @@ type ProbeResult struct {
 
 // RepairOutcome describes the result of one remote v2 repair request.
 type RepairOutcome struct {
-	Status         string // "matched", "not_found", "master_mismatch", "unsupported", "clean", "missing_isrc"
-	RequestID      string
-	Reason         string
-	RepairedFrames int
-	ModifiedBytes  int
-	ClearedBroken  bool
-	Patches        []ammp4.ALACSamplePatch
-	Nonce          []byte
+	Status             string // "matched", "not_found", "master_mismatch", "unsupported", "clean", "missing_isrc"
+	RequestID          string
+	Reason             string
+	RepairedFrames     int
+	ModifiedBytes      int
+	ClearedBroken      bool
+	WroteRepaired      bool
+	FrameIndices1Based []int
+	SamplesPerFrame    uint32
+	Patches            []ammp4.ALACSamplePatch
+	Nonce              []byte
 }
 
 // Client talks to a remote v2 ALAC exact-repair service.
@@ -149,14 +152,13 @@ func (c *Client) Probe(ctx context.Context) (ProbeResult, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	latency := time.Since(start).Milliseconds()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return ProbeResult{LatencyMS: latency}, fmt.Errorf("%w (HTTP %d)", ErrUnauthorized, resp.StatusCode)
+	}
 	body, err := readBoundedBody(resp.Body, MaxResponseBytes)
 	if err != nil {
 		return ProbeResult{}, err
-	}
-	latency := time.Since(start).Milliseconds()
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return ProbeResult{LatencyMS: latency}, ErrUnauthorized
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return ProbeResult{LatencyMS: latency}, fmt.Errorf("alacrepair: health check returned HTTP %d", resp.StatusCode)
@@ -326,13 +328,12 @@ func (c *Client) RequestPatches(ctx context.Context, ch *ammp4.ALACTrackChalleng
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return RepairOutcome{}, fmt.Errorf("%w (HTTP %d)", ErrUnauthorized, resp.StatusCode)
+	}
 	body, err := readBoundedBody(resp.Body, MaxResponseBytes)
 	if err != nil {
 		return RepairOutcome{}, err
-	}
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return RepairOutcome{}, ErrUnauthorized
 	}
 
 	var parsed wireRepairResponse
@@ -405,6 +406,9 @@ func (c *Client) RepairFile(
 	if err != nil || outcome.Status != "matched" {
 		return outcome, err
 	}
+	if applyOpts.SetAlacRepairedTag == "auto" {
+		applyOpts.SetAlacRepairedTag = FormatAlacRepairedTag(ch, time.Now().UTC())
+	}
 	res, err := ammp4.ApplyALACExactPatchesFile(ctx, path, ch, outcome.Nonce, outcome.Patches, applyOpts)
 	if err != nil {
 		return outcome, err
@@ -412,7 +416,53 @@ func (c *Client) RepairFile(
 	outcome.RepairedFrames = res.RepairedFrames
 	outcome.ModifiedBytes = res.ModifiedBytes
 	outcome.ClearedBroken = res.ClearedAlacBroken
+	outcome.WroteRepaired = res.WroteAlacRepaired
+	outcome.SamplesPerFrame = ch.Params.MaxSamplesPerFrame
+	if len(ch.Frames) > 0 {
+		outcome.FrameIndices1Based = make([]int, 0, len(ch.Frames))
+		for _, fr := range ch.Frames {
+			outcome.FrameIndices1Based = append(outcome.FrameIndices1Based, fr.Pkt0+1)
+		}
+	}
 	return outcome, nil
+}
+
+// FormatAlacRepairedTag formats the vendor-neutral AlacRepaired tag written
+// when download.alac_repair_remote_mark == "repaired".
+func FormatAlacRepairedTag(ch *ammp4.ALACTrackChallenge, repairedAt time.Time) string {
+	if ch == nil || len(ch.Frames) == 0 {
+		return ""
+	}
+	spf := int64(ch.Params.MaxSamplesPerFrame)
+	if spf <= 0 {
+		spf = 4096
+	}
+	sr := int(ch.Params.SampleRate)
+	limit := min(len(ch.Frames), 50)
+	parts := make([]string, 0, limit)
+	for _, fr := range ch.Frames[:limit] {
+		if sr > 0 {
+			sec := float64(int64(fr.Pkt0)*spf) / float64(sr)
+			parts = append(parts, fmt.Sprintf("#%d@%.3f", fr.Pkt0, sec))
+		} else {
+			parts = append(parts, fmt.Sprintf("#%d", fr.Pkt0))
+		}
+	}
+	framesStr := strings.Join(parts, ",")
+	if len(ch.Frames) > limit {
+		framesStr += ",…"
+	}
+	fields := []string{
+		"result=repaired",
+		fmt.Sprintf("repaired=%d", len(ch.Frames)),
+		"frames=" + framesStr,
+		"verified=proof_sha256",
+	}
+	if !repairedAt.IsZero() {
+		fields = append(fields, "at="+repairedAt.UTC().Format("2006-01-02T15:04:05Z"))
+	}
+	fields = append(fields, "by=amdl")
+	return strings.Join(fields, "; ")
 }
 
 // NormalizeISRC validates and canonicalizes a 12-character ISRC (stripping

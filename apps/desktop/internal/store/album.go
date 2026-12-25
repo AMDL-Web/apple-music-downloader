@@ -588,11 +588,11 @@ func (s *Store) RepairRecordALAC(kind domain.ResourceKind, id, songID string, do
 	}
 	c, ctx := s.client, s.ctx
 	go func() {
-		ctx2, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		ctx2, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		res, err := c.RepairRecordALAC(ctx2, kind, id, songID)
 		s.postIf(ctx, func() {
-			if err == nil && res.Repaired > 0 {
+			if err == nil {
 				s.Search.Album.runGen++
 				s.Search.Album.Run.Key = ""
 				s.markDirty(DirtyAlbum)

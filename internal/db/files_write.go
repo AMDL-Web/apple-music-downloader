@@ -692,6 +692,15 @@ func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, 
 // corresponding run_item row when linked via last_run_id), updates file_size,
 // and refreshes the owning record rollup in one transaction.
 func (s *Store) ClearFileALACDamage(ctx context.Context, file DoneFile, newSize int64, now time.Time) (bool, error) {
+	return s.UpdateFileALACDamage(ctx, file, nil, newSize, now)
+}
+
+// UpdateFileALACDamage replaces persisted alac_damage on a done file slot (and
+// its corresponding run_item row when linked via last_run_id) with next (nil
+// clears the column), updates file_size, and refreshes the owning record rollup
+// in one transaction.
+func (s *Store) UpdateFileALACDamage(ctx context.Context, file DoneFile, next *domain.ALACDamage, newSize int64, now time.Time) (bool, error) {
+	encoded := next.MarshalColumn()
 	return withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
 		var lastRunID string
 		err := tx.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+doneFileWhere, file.matchArgs()...).Scan(&lastRunID)
@@ -706,8 +715,8 @@ func (s *Store) ClearFileALACDamage(ctx context.Context, file DoneFile, newSize 
 			return false, err
 		}
 		stamp := formatTime(now)
-		args := append([]any{newSize, stamp}, file.matchArgs()...)
-		res, err := tx.ExecContext(ctx, `UPDATE files SET alac_damage = '', file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
+		args := append([]any{encoded, newSize, stamp}, file.matchArgs()...)
+		res, err := tx.ExecContext(ctx, `UPDATE files SET alac_damage = ?, file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
 		if err != nil {
 			return false, err
 		}
@@ -717,8 +726,8 @@ func (s *Store) ClearFileALACDamage(ctx context.Context, file DoneFile, newSize 
 		}
 		if lastRunID != "" {
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE run_items SET alac_damage = '', file_size = ?, updated_at = ? WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ?`,
-				newSize, stamp, lastRunID, string(file.Key.OwnerKind), file.Key.OwnerID, file.Key.SongID, itemSlot(file.Key.Slot)); err != nil {
+				`UPDATE run_items SET alac_damage = ?, file_size = ?, updated_at = ? WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ?`,
+				encoded, newSize, stamp, lastRunID, string(file.Key.OwnerKind), file.Key.OwnerID, file.Key.SongID, itemSlot(file.Key.Slot)); err != nil {
 				return false, err
 			}
 		}
@@ -733,15 +742,23 @@ func (s *Store) ClearFileALACDamage(ctx context.Context, file DoneFile, newSize 
 // stored path matches absPath (case/separator folded) and returns the affected
 // owning records so callers can broadcast resource_updated events.
 func (s *Store) ClearFileALACDamageByPath(ctx context.Context, absPath string, newSize int64, now time.Time) ([]domain.ResourceRef, error) {
+	return s.UpdateFileALACDamageByPath(ctx, absPath, nil, newSize, now)
+}
+
+// UpdateFileALACDamageByPath updates alac_damage (nil clears) on every done
+// file slot whose stored path matches absPath (case/separator folded) and
+// returns the affected owning records.
+func (s *Store) UpdateFileALACDamageByPath(ctx context.Context, absPath string, next *domain.ALACDamage, newSize int64, now time.Time) ([]domain.ResourceRef, error) {
 	stored := s.storedPath(absPath)
 	if stored == "" {
 		return nil, nil
 	}
 	fold := pathformat.FoldPath(stored)
+	encoded := next.MarshalColumn()
 	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
 		rows, err := tx.QueryContext(ctx,
-			`SELECT owner_kind, owner_id, song_id, slot, COALESCE(last_run_id, '') FROM files WHERE audio_state = 'done' AND path_fold = ? AND alac_damage <> ''`,
-			fold)
+			`SELECT owner_kind, owner_id, song_id, slot, COALESCE(last_run_id, '') FROM files WHERE audio_state = 'done' AND path_fold = ? AND (alac_damage <> '' OR ? <> '')`,
+			fold, encoded)
 		if err != nil {
 			return nil, err
 		}
@@ -776,14 +793,14 @@ func (s *Store) ClearFileALACDamageByPath(ctx context.Context, absPath string, n
 				return nil, err
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE files SET alac_damage = '', file_size = ?, updated_at = ? WHERE `+fileKeyWhere,
-				append([]any{newSize, stamp}, fileKeyArgs(t.key)...)...); err != nil {
+				`UPDATE files SET alac_damage = ?, file_size = ?, updated_at = ? WHERE `+fileKeyWhere,
+				append([]any{encoded, newSize, stamp}, fileKeyArgs(t.key)...)...); err != nil {
 				return nil, err
 			}
 			if t.lastRunID != "" {
 				if _, err := tx.ExecContext(ctx,
-					`UPDATE run_items SET alac_damage = '', file_size = ?, updated_at = ? WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ?`,
-					newSize, stamp, t.lastRunID, string(t.key.OwnerKind), t.key.OwnerID, t.key.SongID, itemSlot(t.key.Slot)); err != nil {
+					`UPDATE run_items SET alac_damage = ?, file_size = ?, updated_at = ? WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ?`,
+					encoded, newSize, stamp, t.lastRunID, string(t.key.OwnerKind), t.key.OwnerID, t.key.SongID, itemSlot(t.key.Slot)); err != nil {
 					return nil, err
 				}
 			}

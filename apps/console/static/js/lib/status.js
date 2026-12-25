@@ -584,6 +584,12 @@ export function alacDamageView(dmg, sampleRate = 0) {
   }
 
   const loc = where ? ` at ${where}` : '';
+  if (dmg.remote_repaired) {
+    const noun = count === 1 ? 'frame' : 'frames';
+    const badge = count > 0 ? `${count} ${noun} repaired · lossless` : 'ALAC repaired · lossless';
+    const detail = `Verified via v2 proof_sha256 — ${count > 0 ? `${count} ALAC escape ${noun}` : 'damaged ALAC frames'} restored losslessly${loc}`;
+    return { count, remoteRepaired: true, confirmedEscape: false, concealed: false, untouched: false, badge, detail };
+  }
   if (confirmedEscape) {
     const noun = count === 1 ? 'frame' : 'frames';
     const concealed = Boolean(dmg.concealed);

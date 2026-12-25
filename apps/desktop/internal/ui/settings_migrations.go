@@ -40,7 +40,14 @@ func (a *App) migrationsSettings() {
 			a.migrationSettingsRow(client.UpgradeToolALACToFLAC)
 			ui.Show(func() bool {
 				_ = a.sig.revConfig.Get()
-				return a.alacRemoteRepairActive()
+				_ = a.sig.revServer.Get()
+				if a.alacRemoteRepairActive() {
+					return true
+				}
+				if t := a.upgradeTool(client.UpgradeToolALACRepair); t != nil {
+					return t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning
+				}
+				return false
 			}, func() {
 				a.migrationSettingsRow(client.UpgradeToolALACRepair)
 			})

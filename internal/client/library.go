@@ -341,14 +341,15 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 					out.SongStates[t.SongID] = f.AudioState
 				}
 			}
-			if f.ALACDamage.HasDamage() && t.SongID != "" {
+			if f.ALACDamage.HasRecord() && t.SongID != "" {
 				if out.ALACDamage == nil {
 					out.ALACDamage = make(map[string]RecordFileDamage)
 				}
 				cur, exists := out.ALACDamage[t.SongID]
 				if !exists ||
+					(!cur.Damage.HasDamage() && f.ALACDamage.HasDamage()) ||
 					(!cur.Damage.HasEscapeDamage() && f.ALACDamage.HasEscapeDamage()) ||
-					(cur.Damage.HasEscapeDamage() == f.ALACDamage.HasEscapeDamage() && f.Slot == "main") {
+					(cur.Damage.HasEscapeDamage() == f.ALACDamage.HasEscapeDamage() && cur.Damage.HasDamage() == f.ALACDamage.HasDamage() && f.Slot == "main") {
 					out.ALACDamage[t.SongID] = RecordFileDamage{Damage: f.ALACDamage, SampleRate: f.SampleRate}
 				}
 			}

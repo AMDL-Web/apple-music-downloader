@@ -59,6 +59,9 @@ func (p *MP4Processor) writeMetadataWithOptions(ctx context.Context, path string
 			custom[mp4ALACBrokenKey] = rt.alacBroken
 		}
 	}
+	if rt.alacRepaired != "" {
+		custom[mp4ALACRepairedKey] = rt.alacRepaired
+	}
 	for k, v := range rg.mp4CustomMap() {
 		custom[k] = v
 	}

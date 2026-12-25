@@ -708,6 +708,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"alac-repair-url-help":      locales.FieldALACRepairRemoteURLHelp(),
 				"alac-repair-token-help":    locales.FieldALACRepairRemoteTokenHelp(),
 				"alac-repair-fallback-help": locales.FieldALACRepairFallbackHelp(),
+				"alac-repair-mark-rep":      locales.FieldALACRepairMarkHelpRepaired(),
+				"alac-repair-mark-clear":    locales.FieldALACRepairMarkHelpClear(),
 				"alac-repair-prompt-body":   locales.SettingsALACRepairPrompt(),
 				"alac-repair-running":       locales.SettingsALACRepairRunning(),
 				"alac-repair-found":         locales.SettingsALACRepairFound("3"),

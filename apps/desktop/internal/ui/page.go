@@ -1070,7 +1070,7 @@ func (a *App) pageHead(l heroLayout, p *store.AlbumPage, j *store.Job, pal Palet
 	} else if hints := qualityHints(f.traits); len(hints) > 0 {
 		h.quality, h.hi, h.hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
 	}
-	h.alacBadge = albumALACWarningBadge(p, j)
+	h.alacBadge, h.alacWarn = albumALACStatusBadge(p, j)
 	h.fallbackBadge, h.fallbackWarn = albumFallbackBadge(p, j)
 	h.explicit = f.explicit
 	return h
@@ -1320,17 +1320,19 @@ func trackALACDamage(p *store.AlbumPage, songID string, it *domain.JobItem) (*do
 	return nil, 0
 }
 
-// albumALACWarningBadge returns the header warning tag text for an album page,
-// merging completed items from the selected run with persisted file metadata
-// across all slots on disk. Confirmed escape-frame damage takes precedence over
-// patched-only repairs.
-func albumALACWarningBadge(p *store.AlbumPage, j *store.Job) string {
-	var confirmedEscape, patchedOnly bool
+// albumALACStatusBadge returns the header ALAC status pill text and whether it
+// represents an unrepaired warning (warn=true) vs a verified remote lossless
+// repair marker (warn=false). Confirmed escape-frame damage takes precedence
+// over patched-only repairs, which take precedence over repaired markers.
+func albumALACStatusBadge(p *store.AlbumPage, j *store.Job) (badge string, warn bool) {
+	var confirmedEscape, patchedOnly, remoteRepaired bool
 	record := func(dmg *domain.ALACDamage) {
 		if dmg.HasEscapeDamage() {
 			confirmedEscape = true
 		} else if dmg.HasDamage() {
 			patchedOnly = true
+		} else if dmg.IsRemoteRepaired() {
+			remoteRepaired = true
 		}
 	}
 	if j != nil {
@@ -1350,12 +1352,37 @@ func albumALACWarningBadge(p *store.AlbumPage, j *store.Job) string {
 		}
 	}
 	if confirmedEscape {
-		return locales.AlbumBadgeALACDamaged()
+		return locales.AlbumBadgeALACDamaged(), true
 	}
 	if patchedOnly {
-		return locales.AlbumBadgeALACPatched()
+		return locales.AlbumBadgeALACPatched(), true
 	}
-	return ""
+	if remoteRepaired {
+		return locales.AlbumBadgeALACRepaired(), false
+	}
+	return "", false
+}
+
+// albumHasEscapeALACDamage reports whether an album/playlist has at least one
+// confirmed, unrepaired ALAC escape-frame damaged track eligible for remote
+// exact repair.
+func albumHasEscapeALACDamage(p *store.AlbumPage, j *store.Job) bool {
+	if j != nil {
+		for i := range j.Items {
+			it := &j.Items[i]
+			if it.Status == domain.ItemCompleted && it.ALACDamage.HasEscapeDamage() {
+				return true
+			}
+		}
+	}
+	if p != nil {
+		for _, rf := range p.Run.ALACDamage {
+			if rf.Damage.HasEscapeDamage() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // trackCodecFallback returns the effective persisted codec fallback for a
@@ -1597,7 +1624,7 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 				if curJ != nil && !curJ.Status.IsTerminal() {
 					return false
 				}
-				if albumALACWarningBadge(curP, curJ) == "" {
+				if !albumHasEscapeALACDamage(curP, curJ) {
 					return false
 				}
 				recID := curP.ID

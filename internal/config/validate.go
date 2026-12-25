@@ -340,6 +340,11 @@ func (c Config) Validate() error {
 	if c.Download.ALACRepairRemoteTimeoutSeconds < 5 || c.Download.ALACRepairRemoteTimeoutSeconds > 300 {
 		return fmt.Errorf("download.alac_repair_remote_timeout_seconds must be between 5 and 300")
 	}
+	switch c.Download.ALACRepairRemoteMark {
+	case "", ALACRepairRemoteMarkRepaired, ALACRepairRemoteMarkClear:
+	default:
+		return fmt.Errorf("download.alac_repair_remote_mark must be %s or %s", ALACRepairRemoteMarkRepaired, ALACRepairRemoteMarkClear)
+	}
 	switch c.Download.ReplayGain {
 	case ReplayGainOff, ReplayGainTrack, ReplayGainAlbum:
 	default:
@@ -734,16 +739,34 @@ func IsPublicGlobalIP(addr netip.Addr) bool {
 		return false
 	}
 	if addr.Is4() {
-		// Reject RFC 6598 CGNAT (100.64.0.0/10), RFC 2544 benchmark (198.18.0.0/15),
-		// RFC 5737 documentation ranges, and 0.0.0.0/8.
+		// Reject 0.0.0.0/8, RFC 6598 CGNAT (100.64.0.0/10), RFC 5737
+		// documentation blocks (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24),
+		// RFC 2544 benchmark (198.18.0.0/15), and RFC 1112 reserved (240.0.0.0/4).
 		b := addr.As4()
-		if b[0] == 0 {
+		if b[0] == 0 || b[0] >= 240 {
 			return false
 		}
 		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
 			return false
 		}
-		if b[0] == 198 && (b[1] == 18 || b[1] == 19) {
+		if b[0] == 192 && b[1] == 0 && b[2] == 2 {
+			return false
+		}
+		if b[0] == 198 && (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100)) {
+			return false
+		}
+		if b[0] == 203 && b[1] == 0 && b[2] == 113 {
+			return false
+		}
+	} else if addr.Is6() {
+		// Reject NAT64 well-known prefix (64:ff9b::/96) and documentation (2001:db8::/32).
+		b := addr.As16()
+		if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b &&
+			b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+			b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 {
+			return false
+		}
+		if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8 {
 			return false
 		}
 	}

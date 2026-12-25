@@ -6,6 +6,7 @@ import (
 	"path"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -710,6 +711,9 @@ func (a *App) trackRow(initial domain.JobItem, r ui.ListRow, accent func() s.Col
 }
 
 func alacStateLabel(dmg *domain.ALACDamage) string {
+	if dmg.IsRemoteRepaired() {
+		return locales.TrackStateALACRepaired()
+	}
 	if dmg.HasEscapeDamage() {
 		return locales.TrackStateALACDamaged()
 	}
@@ -734,6 +738,12 @@ func formatALACDamageNote(dmg *domain.ALACDamage, sampleRate int) string {
 		if extra := n - limit; extra > 0 {
 			where += fmt.Sprintf(" +%d", extra)
 		}
+	}
+	if dmg.IsRemoteRepaired() {
+		if where != "" {
+			return locales.TrackALACRepairedNote(strconv.Itoa(n), where)
+		}
+		return locales.TrackALACRepairedNotePlain(strconv.Itoa(n))
 	}
 	if dmg.HasEscapeDamage() {
 		switch {
@@ -781,7 +791,7 @@ func formatCodecFallbackNote(fb *domain.CodecFallback) string {
 
 func trackWarningTooltip(dmg *domain.ALACDamage, sampleRate int, fb *domain.CodecFallback) string {
 	var parts []string
-	if dmg.HasDamage() {
+	if dmg.HasRecord() {
 		parts = append(parts, formatALACDamageNote(dmg, sampleRate))
 	}
 	if fb.HasFallback() {
@@ -898,6 +908,8 @@ func trackStateDisplay(it *domain.JobItem) trackStateDisp {
 	case domain.ItemCompleted:
 		if it.ALACDamage.HasDamage() {
 			return trackStateDisp{ic: icWarn, text: alacStateLabel(it.ALACDamage), col: adaptiveInk.Warn}
+		} else if it.ALACDamage.IsRemoteRepaired() {
+			return trackStateDisp{ic: icCheck, text: locales.TrackStateALACRepaired(), col: adaptiveInk.OK}
 		} else if it.CodecFallback.HasFallback() {
 			if it.CodecFallback.IsLossyDowngrade() {
 				return trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: adaptiveInk.Warn}

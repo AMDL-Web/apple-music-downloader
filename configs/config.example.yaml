@@ -450,6 +450,10 @@ download:
   alac_repair_remote_token: ""
   # int (5..300). Per-request timeout in seconds for remote v2 ALAC repair.
   alac_repair_remote_timeout_seconds: 30
+  # enum: repaired, clear. How tracks are marked after a verified remote lossless repair:
+  # "repaired" (default) clears AlacBroken, writes AlacRepaired, and marks the DB row as
+  # remotely repaired; "clear" removes both the tag and DB record completely.
+  alac_repair_remote_mark: "repaired"
   # enum: off, track, album. Built-in pure-Go ReplayGain 2.0 (-18 LUFS, sample peak) loudness
   # analysis and tagging for stereo downloads (excluding multichannel Dolby Atmos / AC-3; MP4
   # container ludt loudness metadata is always preserved). "off" (default) skips ReplayGain tags;

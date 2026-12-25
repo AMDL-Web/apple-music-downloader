@@ -467,6 +467,7 @@ type tagRuleRuntime struct {
 	codec           string
 	quality         string
 	alacBroken      string
+	alacRepaired    string
 	alacDamage      *domain.ALACDamage
 	bitDepth        int
 	sampleRate      int

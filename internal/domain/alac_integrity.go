@@ -67,18 +67,39 @@ type ALACDamage struct {
 	// Packager is the software identifier from the source moov/udta/swre box
 	// when present.
 	Packager string `json:"packager,omitempty"`
+	// RemoteRepaired reports that upstream ALAC escape-frame tail damage was
+	// verified via v2 proof_sha256 and restored losslessly (retained when
+	// download.alac_repair_remote_mark == "repaired").
+	RemoteRepaired bool `json:"remote_repaired,omitempty"`
+	// RepairedAt is the UTC RFC 3339 timestamp when remote lossless repair
+	// succeeded.
+	RepairedAt string `json:"repaired_at,omitempty"`
 }
 
-// HasDamage reports whether d records any damaged or patched ALAC frames.
+// IsRemoteRepaired reports whether d records a track whose upstream ALAC
+// escape-frame tail damage was verified and restored losslessly via a remote
+// v2 repair service.
+func (d *ALACDamage) IsRemoteRepaired() bool {
+	return d != nil && d.RemoteRepaired
+}
+
+// HasRecord reports whether d carries any persisted ALAC integrity record
+// (either unrepaired damage or a verified remote lossless repair marker).
+func (d *ALACDamage) HasRecord() bool {
+	return d != nil && (d.DamagedEscapeFrames > 0 || d.PatchedPackets > 0 || d.RemoteRepaired)
+}
+
+// HasDamage reports whether d records any unrepaired damaged or patched ALAC
+// frames. Returns false once RemoteRepaired is true.
 func (d *ALACDamage) HasDamage() bool {
-	return d != nil && (d.DamagedEscapeFrames > 0 || d.PatchedPackets > 0)
+	return d != nil && !d.RemoteRepaired && (d.DamagedEscapeFrames > 0 || d.PatchedPackets > 0)
 }
 
-// HasEscapeDamage reports whether d records confirmed uncompressed escape-frame
-// tail corruption (where upstream PCM samples were overwritten), as opposed to
-// terminator-only repairs or legacy migrated rows with unconfirmed packet type.
+// HasEscapeDamage reports whether d records confirmed, unrepaired uncompressed
+// escape-frame tail corruption (where upstream PCM samples were overwritten).
+// Returns false once RemoteRepaired is true.
 func (d *ALACDamage) HasEscapeDamage() bool {
-	return d != nil && d.DamagedEscapeFrames > 0
+	return d != nil && !d.RemoteRepaired && d.DamagedEscapeFrames > 0
 }
 
 // Untouched reports whether upstream escape-frame damage was detected and
@@ -115,9 +136,9 @@ func (d *ALACDamage) Clone() *ALACDamage {
 }
 
 // MarshalColumn encodes d as a compact JSON string for SQLite storage, or ""
-// when d records no damage.
+// when d records no damage or repair marker.
 func (d *ALACDamage) MarshalColumn() string {
-	if !d.HasDamage() {
+	if !d.HasRecord() {
 		return ""
 	}
 	raw, err := json.Marshal(d)
@@ -128,14 +149,14 @@ func (d *ALACDamage) MarshalColumn() string {
 }
 
 // ParseALACDamage decodes a SQLite JSON column produced by MarshalColumn,
-// returning nil for empty or damage-free values.
+// returning nil for empty or record-free values.
 func ParseALACDamage(raw string) *ALACDamage {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
 	var d ALACDamage
-	if err := json.Unmarshal([]byte(raw), &d); err != nil || !d.HasDamage() {
+	if err := json.Unmarshal([]byte(raw), &d); err != nil || !d.HasRecord() {
 		return nil
 	}
 	return &d
@@ -154,6 +175,17 @@ func (d *ALACDamage) Timestamps(sampleRate, limit int) []string {
 // Summary returns a concise, human-readable English description of the damage
 // suitable for event messages, logs, and CLI output.
 func (d *ALACDamage) Summary(sampleRate int) string {
+	if d.IsRemoteRepaired() {
+		n := d.AffectedFrames()
+		if n <= 0 {
+			return "ALAC escape-frame tail damage restored losslessly (v2 verified)"
+		}
+		noun := "frames"
+		if n == 1 {
+			noun = "frame"
+		}
+		return fmt.Sprintf("%d ALAC escape %s restored losslessly (v2 verified)", n, noun)
+	}
 	if !d.HasDamage() {
 		return ""
 	}

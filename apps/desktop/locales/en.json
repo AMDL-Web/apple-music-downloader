@@ -4619,5 +4619,14 @@
   "upgradeALACRepairRetryAction": "Retry {count} tracks",
   "upgradeALACRepairRepairedStat": "{count} repaired",
   "upgradeALACRepairNotScannedSub": "Scan library records or a folder to find damaged ALAC tracks.",
-  "upgradeALACRepairAllCleanSub": "All {count} scanned tracks have no damaged ALAC frames."
+  "upgradeALACRepairAllCleanSub": "All {count} scanned tracks have no damaged ALAC frames.",
+  "fieldALACRepairMarkLabel": "After repair",
+  "fieldALACRepairMarkHelpRepaired": "Clears AlacBroken, writes AlacRepaired, and shows a repaired badge.",
+  "fieldALACRepairMarkHelpClear": "Removes AlacBroken and clears the database damage record completely.",
+  "fieldOptALACRepairMarkRepaired": "Mark as repaired",
+  "fieldOptALACRepairMarkClear": "Clear completely",
+  "albumBadgeALACRepaired": "ALAC repaired",
+  "trackStateALACRepaired": "Repaired",
+  "trackALACRepairedNote": "Restored {count} ALAC escape frame(s) losslessly at {where} (v2 verified)",
+  "trackALACRepairedNotePlain": "Restored {count} ALAC escape frame(s) losslessly (v2 verified)"
 }

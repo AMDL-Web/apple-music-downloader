@@ -251,6 +251,14 @@ type DownloadConfig struct {
 	// ALACRepairRemoteTimeoutSeconds bounds one external v2 repair request
 	// (5..300 seconds, default 30).
 	ALACRepairRemoteTimeoutSeconds int `yaml:"alac_repair_remote_timeout_seconds" json:"alac_repair_remote_timeout_seconds"`
+	// ALACRepairRemoteMark controls how tracks are marked after a verified
+	// remote lossless repair succeeds:
+	//   - "repaired" (default): remove AlacBroken, write AlacRepaired, and
+	//     record remote_repaired=true in SQLite so the UI shows a calm
+	//     repaired badge.
+	//   - "clear": remove AlacBroken and clear the database alac_damage record
+	//     completely without writing any repair marker.
+	ALACRepairRemoteMark string `yaml:"alac_repair_remote_mark" json:"alac_repair_remote_mark"`
 	// ReplayGain controls built-in post-download ReplayGain 2.0 (-18 LUFS,
 	// sample peak) loudness analysis and tagging for stereo formats (excluding
 	// multichannel Dolby Atmos / AC-3):
@@ -333,6 +341,20 @@ func (d DownloadConfig) ALACRepairRemoteTimeout() time.Duration {
 	}
 	return time.Duration(d.ALACRepairRemoteTimeoutSeconds) * time.Second
 }
+
+// EffectiveALACRepairRemoteMark returns the normalized post-repair mark policy
+// ("repaired" default or "clear").
+func (d DownloadConfig) EffectiveALACRepairRemoteMark() string {
+	if strings.EqualFold(strings.TrimSpace(d.ALACRepairRemoteMark), ALACRepairRemoteMarkClear) {
+		return ALACRepairRemoteMarkClear
+	}
+	return ALACRepairRemoteMarkRepaired
+}
+
+const (
+	ALACRepairRemoteMarkRepaired = "repaired"
+	ALACRepairRemoteMarkClear    = "clear"
+)
 
 const (
 	// CoverSizeOriginal requests Apple's source-size cover rendition (0x0ss)
@@ -483,6 +505,7 @@ func Default() Config {
 			ALACRepairRemoteURL:            "",
 			ALACRepairRemoteToken:          "",
 			ALACRepairRemoteTimeoutSeconds: 30,
+			ALACRepairRemoteMark:           ALACRepairRemoteMarkRepaired,
 			ReplayGain:                     ReplayGainOff,
 			MediaCDNIP:                     "",
 			RadioDurationSeconds:           30,

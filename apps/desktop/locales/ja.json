@@ -1823,5 +1823,14 @@
   "upgradeALACRepairRetryAction": "{count} 曲を再修復",
   "upgradeALACRepairRepairedStat": "{count} 曲修復済み",
   "upgradeALACRepairNotScannedSub": "DB または指定フォルダをスキャンして修復対象の ALAC 曲を検出します。",
-  "upgradeALACRepairAllCleanSub": "{count} 曲をスキャン済み、破損 ALAC はありません。"
+  "upgradeALACRepairAllCleanSub": "{count} 曲をスキャン済み、破損 ALAC はありません。",
+  "fieldALACRepairMarkLabel": "修復後の表示",
+  "fieldALACRepairMarkHelpRepaired": "AlacBroken を消去し、AlacRepaired タグと修復済みバッジを記録します。",
+  "fieldALACRepairMarkHelpClear": "ファイルタグとデータベースの破損記録を完全に消去します。",
+  "fieldOptALACRepairMarkRepaired": "修復済みとして表示",
+  "fieldOptALACRepairMarkClear": "破損記録を完全消去",
+  "albumBadgeALACRepaired": "ALAC 修復済み",
+  "trackStateALACRepaired": "修復済み",
+  "trackALACRepairedNote": "v2 検証により {count} 個の ALAC 破損フレームを無劣化修復済み（{where}）",
+  "trackALACRepairedNotePlain": "v2 検証により {count} 個の ALAC 破損フレームを無劣化修復済み"
 }

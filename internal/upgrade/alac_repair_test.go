@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -18,6 +19,7 @@ import (
 	"amdl/internal/db"
 	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
+	"amdl/internal/testwait"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
@@ -222,31 +224,76 @@ func TestALACRepairToolDBAndCustomDirModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFile after repair: %v", err)
 	}
-	if fAfter.ALACDamage.HasDamage() {
-		t.Fatalf("expected DB alac_damage cleared, got %+v", fAfter.ALACDamage)
+	if fAfter.ALACDamage.HasDamage() || !fAfter.ALACDamage.IsRemoteRepaired() {
+		t.Fatalf("expected DB alac_damage marked remote_repaired (default), got %+v", fAfter.ALACDamage)
+	}
+	dbRaw, err := os.ReadFile(dbTrackPath)
+	if err != nil {
+		t.Fatalf("ReadFile(dbTrackPath): %v", err)
+	}
+	dbTags, err := ammp4.ReadTags(bytes.NewReader(dbRaw), int64(len(dbRaw)))
+	if err != nil {
+		t.Fatalf("ReadTags(dbTrackPath): %v", err)
+	}
+	if dbTags.Custom["AlacBroken"] != "" {
+		t.Fatalf("expected AlacBroken cleared on dbTrackPath, got %q", dbTags.Custom["AlacBroken"])
+	}
+	if dbTags.Custom["AlacRepaired"] == "" {
+		t.Fatalf("expected AlacRepaired written under default mark=repaired, tags=%+v", dbTags.Custom)
 	}
 	if len(notified) != 1 || notified[0] != (domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"}) {
 		t.Fatalf("expected resource_updated callback for alb-1, got %+v", notified)
 	}
 
-	// Mode 2: ScopeDir on custom external directory.
-	probeDir, err := tool.Probe(ctx, Options{Scope: ScopeDir, Dir: extDir}, nil)
-	if err != nil {
-		t.Fatalf("Probe(dir): %v", err)
+	// Mode 2: ScopeDir on custom external directory via Manager (regression for
+	// mergeOptions preserving Options.Dir instead of falling back to DownloadsDir)
+	// with mark="clear" (no AlacRepaired tag written).
+	cfg.Download.ALACRepairRemoteMark = config.ALACRepairRemoteMarkClear
+	mgr := NewManager(store, nil, tool)
+	defer mgr.Close()
+	if _, err := mgr.StartScan(ToolIDALACRepair, Options{Scope: ScopeDir, Dir: extDir}); err != nil {
+		t.Fatalf("Manager.StartScan(dir): %v", err)
 	}
-	if probeDir.Scanned != 3 || probeDir.Actionable != 1 || probeDir.Unsupported != 1 || probeDir.Compliant != 1 {
-		t.Fatalf("Probe(dir) = %+v, want Scanned=3 Actionable=1 Unsupported=1 Compliant=1", probeDir)
+	waitTool := func(busyState string) ToolSnapshot {
+		t.Helper()
+		return testwait.Until(t, 10*time.Second, "upgrade tool "+busyState, func() ToolSnapshot {
+			snap, err := mgr.Get(ToolIDALACRepair)
+			if err != nil {
+				t.Fatalf("Manager.Get: %v", err)
+			}
+			return snap
+		}, func(snap ToolSnapshot) bool {
+			return snap.State != busyState
+		})
 	}
-	runDir, err := tool.Run(ctx, Options{Scope: ScopeDir, Dir: extDir}, nil)
-	if err != nil {
-		t.Fatalf("Run(dir): %v", err)
+	snapScan := waitTool(StateScanning)
+	if snapScan.Options.Dir != extDir {
+		t.Fatalf("Manager.StartScan dropped Options.Dir: got %q want %q", snapScan.Options.Dir, extDir)
 	}
-	if runDir.Migrated != 1 || runDir.Skipped != 2 || runDir.Failed != 0 {
-		t.Fatalf("Run(dir) = %+v, want Migrated=1 Skipped=2 Failed=0", runDir)
+	if snapScan.Probe == nil || snapScan.Probe.Scanned != 3 || snapScan.Probe.Actionable != 1 || snapScan.Probe.Unsupported != 1 || snapScan.Probe.Compliant != 1 {
+		t.Fatalf("Manager.StartScan(dir) probe = %+v, want Scanned=3 Actionable=1 Unsupported=1 Compliant=1", snapScan.Probe)
+	}
+	if _, err := mgr.StartRun(ToolIDALACRepair, Options{Scope: ScopeDir, Dir: extDir}); err != nil {
+		t.Fatalf("Manager.StartRun(dir): %v", err)
+	}
+	snapRun := waitTool(StateRunning)
+	if snapRun.State != StateDone || snapRun.LastRun == nil || snapRun.LastRun.Migrated != 1 || snapRun.LastRun.Skipped != 2 || snapRun.LastRun.Failed != 0 {
+		t.Fatalf("Manager.Run(dir) = %+v (run=%+v), want Done Migrated=1 Skipped=2 Failed=0", snapRun, snapRun.LastRun)
 	}
 	chAfter, err := ammp4.ExtractALACTrackChallengeFile(ctx, extRepPath, ammp4.ALACDamageProbeOptions{})
 	if err != nil || chAfter.HasDamage() {
 		t.Fatalf("external repaired file still damaged: ch=%+v err=%v", chAfter, err)
+	}
+	extRaw, err := os.ReadFile(extRepPath)
+	if err != nil {
+		t.Fatalf("ReadFile(extRepPath): %v", err)
+	}
+	extTags, err := ammp4.ReadTags(bytes.NewReader(extRaw), int64(len(extRaw)))
+	if err != nil {
+		t.Fatalf("ReadTags(extRepPath): %v", err)
+	}
+	if extTags.Custom["AlacBroken"] != "" || extTags.Custom["AlacRepaired"] != "" {
+		t.Fatalf("expected neither AlacBroken nor AlacRepaired under mark=clear, got %+v", extTags.Custom)
 	}
 }
 

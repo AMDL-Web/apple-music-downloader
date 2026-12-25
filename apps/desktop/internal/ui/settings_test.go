@@ -2077,6 +2077,7 @@ func TestIntegrityRemoteALACRepairProgressiveRevealAndAlbumAction(t *testing.T) 
 			"alac_repair_remote_enabled": false,
 			"alac_repair_remote_url":     "",
 			"alac_repair_remote_token":   "",
+			"alac_repair_remote_mark":    "repaired",
 		},
 	}
 	a.sig.revConfig.Set(a.sig.revConfig.Peek() + 1)
@@ -2085,12 +2086,15 @@ func TestIntegrityRemoteALACRepairProgressiveRevealAndAlbumAction(t *testing.T) 
 	defer tt.Close()
 	tt.Frame()
 
-	// When remote repair is disabled, the nested URL / Token / Fallback rows stay hidden.
+	// When remote repair is disabled, the nested URL / Token / Fallback / Mark rows stay hidden.
 	if tt.HasText(locales.FieldALACRepairRemoteURLLabel()) {
 		t.Fatalf("remote repair URL row visible while remote mode is off: %q", tt.Texts())
 	}
 	if tt.HasText(locales.FieldALACRepairFallbackLabel()) {
 		t.Fatalf("remote repair fallback row visible while remote mode is off: %q", tt.Texts())
+	}
+	if tt.HasText(locales.FieldALACRepairMarkLabel()) {
+		t.Fatalf("remote repair mark row visible while remote mode is off: %q", tt.Texts())
 	}
 
 	// Enabling remote repair reveals the 2nd-level nested rows in place.
@@ -2108,6 +2112,9 @@ func TestIntegrityRemoteALACRepairProgressiveRevealAndAlbumAction(t *testing.T) 
 	}
 	if !tt.HasText(locales.FieldALACRepairFallbackLabel()) {
 		t.Fatalf("remote repair fallback row missing when remote mode is enabled: %q", tt.Texts())
+	}
+	if !tt.HasText(locales.FieldALACRepairMarkLabel()) {
+		t.Fatalf("remote repair mark row missing when remote mode is enabled: %q", tt.Texts())
 	}
 	if !a.alacRemoteRepairActive() {
 		t.Fatal("expected alacRemoteRepairActive() == true when enabled + URL set")

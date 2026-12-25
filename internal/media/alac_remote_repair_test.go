@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -17,6 +18,8 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"strings"
+
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 func TestFinalizeTrackOutputRemoteExactRepairAndFLACAndConcealFallback(t *testing.T) {
@@ -175,8 +178,8 @@ func TestFinalizeTrackOutputRemoteExactRepairAndFLACAndConcealFallback(t *testin
 	if err != nil {
 		t.Fatalf("finalizeTrackOutput(match->FLAC): %v", err)
 	}
-	if item1.ALACDamage.HasDamage() {
-		t.Fatalf("expected ALACDamage cleared after verified remote repair, got %+v", item1.ALACDamage)
+	if item1.ALACDamage.HasDamage() || !item1.ALACDamage.IsRemoteRepaired() {
+		t.Fatalf("expected ALACDamage marked remote_repaired (default), got %+v", item1.ALACDamage)
 	}
 	fFLAC, szFLAC := mustOpenTestFile(t, outFLAC)
 	defer func() { _ = fFLAC.Close() }()
@@ -184,6 +187,7 @@ func TestFinalizeTrackOutputRemoteExactRepairAndFLACAndConcealFallback(t *testin
 	if err != nil {
 		t.Fatalf("readFLACMetadataBlocks: %v", err)
 	}
+	sawAlacRepaired := false
 	for _, b := range blocks {
 		if b.typ != flacBlockVorbisComment {
 			continue
@@ -200,7 +204,83 @@ func TestFinalizeTrackOutputRemoteExactRepairAndFLACAndConcealFallback(t *testin
 			if strings.EqualFold(kv.Key, "ALACBROKEN") {
 				t.Fatalf("repaired FLAC unexpectedly wrote %s=%q", kv.Key, kv.Value)
 			}
+			if strings.EqualFold(kv.Key, "ALACREPAIRED") && kv.Value != "" {
+				sawAlacRepaired = true
+			}
 		}
+	}
+	if !sawAlacRepaired {
+		t.Fatal("expected ALACREPAIRED Vorbis comment under default mark=repaired")
+	}
+
+	// Case 1b: Remote matched + mark=clear + lossless_format=alac -> clears
+	// ALACDamage completely and writes neither AlacBroken nor AlacRepaired.
+	dir1b := t.TempDir()
+	cfg1b := config.Default()
+	cfg1b.Download.DownloadsDir = dir1b
+	cfg1b.Download.TempDir = dir1b
+	cfg1b.Download.EmbedCover = false
+	cfg1b.Download.EmbedLyrics = false
+	cfg1b.Download.CheckIntegrity = true
+	cfg1b.Download.LosslessFormat = config.LosslessFormatALAC
+	cfg1b.Download.ALACEscapeRepair = config.ALACEscapeRepairConceal
+	cfg1b.Download.ALACRepairRemoteEnabled = true
+	cfg1b.Download.ALACRepairRemoteURL = "https://repair.example.com"
+	cfg1b.Download.ALACRepairRemoteMark = config.ALACRepairRemoteMarkClear
+
+	d1b := &Downloader{cfg: cfg1b, mp4: newMP4Processor(cfg1b), alacRepairClient: client1}
+	backend1b := realMedia{d: d1b}
+	staged1b := filepath.Join(dir1b, "staged1b.m4a")
+	if err := os.WriteFile(staged1b, buildDamagedBytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outClearM4A := filepath.Join(dir1b, "out-clear.m4a")
+	item1b := &domain.JobItem{ID: "i1b", AdamID: song.ID, BitDepth: 16, SampleRate: 44100}
+	err = d1b.finalizeTrackOutput(context.Background(), backend1b, trackOutput{
+		job:      domain.Job{ID: "j1b"},
+		item:     item1b,
+		reporter: &recordingReporter{},
+		song:     song,
+		codec:    "alac",
+		quality:  "16-bit/44.1 kHz",
+		staged: stagedFile{
+			path:       staged1b,
+			codec:      "alac",
+			bitDepth:   16,
+			sampleRate: 44100,
+			inlineCheck: &inlineAudioCheck{
+				codec:       "alac",
+				verified:    true,
+				sampleCount: 3,
+				alacDamage: &domain.ALACDamage{
+					DamagedEscapeFrames: 1,
+					FrameIndices:        []int{2},
+					TotalFrames:         3,
+					EscapeFrames:        3,
+					SamplesPerFrame:     frameLen,
+				},
+			},
+		},
+		outPath:         outClearM4A,
+		allowALACRepair: true,
+		labels:          enhancedOutputLabels,
+	}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {})
+	if err != nil {
+		t.Fatalf("finalizeTrackOutput(match->clear M4A): %v", err)
+	}
+	if item1b.ALACDamage != nil {
+		t.Fatalf("expected nil ALACDamage under mark=clear, got %+v", item1b.ALACDamage)
+	}
+	clearRaw, err := os.ReadFile(outClearM4A)
+	if err != nil {
+		t.Fatalf("ReadFile(out-clear.m4a): %v", err)
+	}
+	clearTags, err := ammp4.ReadTags(bytes.NewReader(clearRaw), int64(len(clearRaw)))
+	if err != nil {
+		t.Fatalf("ReadTags(out-clear.m4a): %v", err)
+	}
+	if clearTags.Custom["AlacBroken"] != "" || clearTags.Custom["AlacRepaired"] != "" {
+		t.Fatalf("expected neither AlacBroken nor AlacRepaired under mark=clear, got %+v", clearTags.Custom)
 	}
 
 	// Case 2: Remote master_mismatch + local fallback conceal -> falls back

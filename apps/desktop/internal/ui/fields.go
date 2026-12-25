@@ -263,6 +263,18 @@ var configFields = []configField{
 		placeholder: "https://repair.example.com", probeTarget: "alac_repair_remote"},
 	{key: "download.alac_repair_remote_token", section: "quality", group: "Integrity", kind: fieldToken,
 		labelFn: locales.FieldALACRepairRemoteTokenLabel, helpFn: locales.FieldALACRepairRemoteTokenHelp},
+	{key: "download.alac_repair_remote_mark", section: "quality", group: "Integrity", kind: fieldSelect,
+		labelFn: locales.FieldALACRepairMarkLabel,
+		helpValFn: func(v any) string {
+			if valueText(v) == "clear" {
+				return locales.FieldALACRepairMarkHelpClear()
+			}
+			return locales.FieldALACRepairMarkHelpRepaired()
+		},
+		options: []option{
+			{value: "repaired", labelFn: locales.FieldOptALACRepairMarkRepaired},
+			{value: "clear", labelFn: locales.FieldOptALACRepairMarkClear},
+		}},
 	{key: disabledTagsConfigKey, section: "quality", group: "Integrity", kind: fieldALACBroken,
 		labelFn: locales.FieldALACBrokenLabel},
 	{key: "download.replaygain", section: "quality", group: "Loudness", kind: fieldSelect, labelFn: locales.FieldReplayGainLabel,

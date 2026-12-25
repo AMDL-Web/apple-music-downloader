@@ -246,6 +246,11 @@ ALAC escape-frame tail damage bit-accurately:
   portable config exports and redacted in diagnostic exports.
 - `download.alac_repair_remote_timeout_seconds` (default `30`, range `5..300`): per-request
   HTTP timeout (set in `config.yaml` or via API).
+- `download.alac_repair_remote_mark` (default `"repaired"`, or `"clear"`): controls how
+  verified repaired tracks are recorded — `"repaired"` clears `AlacBroken`, writes
+  `AlacRepaired` (`ALACREPAIRED` on FLAC), and records `remote_repaired: true` in SQLite
+  so the UI displays a calm repaired badge; `"clear"` removes both file tags and database
+  damage records completely.
 - `download.alac_escape_repair` (`"end_only"`, `"conceal"`, or `"none"`): continues to act
   as the local fallback whenever the remote service is unavailable or returns no verified
   match.

@@ -199,7 +199,12 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
       () => repairRecordALAC(kind, record.id),
       (out) => {
         const repaired = out && out.repaired ? out.repaired : 0;
+        const failed = out && out.failed ? out.failed : 0;
+        if (repaired > 0 && failed > 0) {
+          return `Repaired ${count(repaired)} track(s); ${count(failed)} failed`;
+        }
         if (repaired > 0) return `Repaired ${count(repaired)} damaged ALAC ${repaired === 1 ? 'track' : 'tracks'} losslessly`;
+        if (failed > 0) return `ALAC repair failed for ${count(failed)} ${failed === 1 ? 'track' : 'tracks'}`;
         return 'No verified match returned by the remote repair service';
       },
     );
@@ -219,10 +224,12 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
   const doneTracks = record.tracks_done || 0;
   const allFiles = tracks.flatMap((t) => (Array.isArray(t.files) ? t.files : []));
   const alacViews = allFiles.map((f) => alacDamageView(f.alac_damage, f.sample_rate)).filter(Boolean);
-  const confirmedALACViews = alacViews.filter((v) => v.confirmedEscape);
+  const unrepairedALACViews = alacViews.filter((v) => !v.remoteRepaired);
+  const confirmedALACViews = unrepairedALACViews.filter((v) => v.confirmedEscape);
   const hasConfirmedALACDamage = confirmedALACViews.length > 0;
   const allConfirmedALACUntouched = hasConfirmedALACDamage && confirmedALACViews.every((v) => v.untouched);
-  const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
+  const hasALACPatchedOnly = !hasConfirmedALACDamage && unrepairedALACViews.length > 0;
+  const hasALACRemoteRepaired = !hasConfirmedALACDamage && !hasALACPatchedOnly && alacViews.some((v) => v.remoteRepaired);
   const fbSummary = fallbackSummary(allFiles.map((f) => f.codec_fallback));
   const artistId = kind === 'albums' || isMV ? record.artist_id || artistIdFromUrl(record.artist_url) : '';
   const latest = record.active_job_id || runs[0]?.id;
@@ -253,7 +260,9 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
             ? html`<span class="badge" data-role="warning" title=${allConfirmedALACUntouched ? 'Apple Music server-side ALAC escape-frame tail damage detected; kept untouched as configured (not bit-perfect lossless)' : 'Apple Music server-side ALAC escape-frame tail damage detected (not bit-perfect lossless)'}><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
             : hasALACPatchedOnly
               ? html`<span class="badge" data-role="warning" title="Missing ALAC END terminators were patched for decodability (source escape-frame damage unconfirmed)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC patched</span></span>`
-              : null}
+              : hasALACRemoteRepaired
+                ? html`<span class="badge" data-role="success" title="Upstream ALAC escape-frame tail damage verified via v2 proof_sha256 and restored losslessly"><${Icon} name="circle-check" size="sm" /><span class="badge-label">ALAC repaired</span></span>`
+                : null}
           ${fbSummary
             ? html`<span class="badge" data-role=${fbSummary.role} title=${fbSummary.title}><${Icon} name=${fbSummary.isDowngrade ? 'triangle-alert' : 'info'} size="sm" /><span class="badge-label">${fbSummary.badge}</span></span>`
             : null}
@@ -301,7 +310,7 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
           : null}
       </div>
       <div class="drawer-actions-row">
-        ${remoteRepairActive && (hasConfirmedALACDamage || hasALACPatchedOnly)
+        ${remoteRepairActive && hasConfirmedALACDamage
           ? html`<${Button}
               icon="zap"
               room=${['Repair ALAC', 'Repairing…']}

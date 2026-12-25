@@ -121,6 +121,8 @@ test('dependent fields are disabled, never hidden, while what they need is off',
   assert.equal(fieldDisabled('download.alac_repair_remote_url', at({ 'download.check_integrity': true, 'download.alac_repair_remote_enabled': false })), true);
   assert.equal(fieldDisabled('download.alac_repair_remote_url', at({ 'download.check_integrity': true, 'download.alac_repair_remote_enabled': true })), false);
   assert.equal(fieldDisabled('download.alac_repair_remote_token', at({ 'download.check_integrity': false, 'download.alac_repair_remote_enabled': true })), true);
+  assert.equal(fieldDisabled('download.alac_repair_remote_mark', at({ 'download.check_integrity': true, 'download.alac_repair_remote_enabled': false })), true);
+  assert.equal(fieldDisabled('download.alac_repair_remote_mark', at({ 'download.check_integrity': true, 'download.alac_repair_remote_enabled': true })), false);
   assert.equal(alacRepairRemoteActive({ download: { check_integrity: true, alac_repair_remote_enabled: true, alac_repair_remote_url: 'https://repair.example.com' } }), true);
   assert.equal(alacRepairRemoteActive({ download: { check_integrity: true, alac_repair_remote_enabled: false, alac_repair_remote_url: 'https://repair.example.com' } }), false);
   assert.equal(alacRepairRemoteActive({ download: { check_integrity: false, alac_repair_remote_enabled: true, alac_repair_remote_url: 'https://repair.example.com' } }), false);

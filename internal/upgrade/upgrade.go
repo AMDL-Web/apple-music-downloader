@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -291,7 +292,7 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 				if json.Unmarshal([]byte(raw), &ps) == nil {
 					entry.dismissed = ps.Dismissed
 					entry.dismissedAt = ps.DismissedAt
-					if ps.Options.Scope != "" || ps.Options.PreserveModTime != nil || ps.Options.CompressionLevel != nil || ps.Options.CoverMode != "" {
+					if ps.Options.Scope != "" || ps.Options.Dir != "" || ps.Options.PreserveModTime != nil || ps.Options.CompressionLevel != nil || ps.Options.CoverMode != "" {
 						entry.options = mergeOptions(entry.options, ps.Options)
 					}
 					entry.probe = ps.Probe
@@ -664,6 +665,12 @@ func mergeOptions(base, override Options) Options {
 	out := base
 	if override.Scope != "" {
 		out.Scope = override.EffectiveScope()
+		// When the caller supplies an explicit scope (e.g. from API/UI), take
+		// its Dir verbatim so switching back to blank downloads_dir clears any
+		// previously persisted custom folder.
+		out.Dir = strings.TrimSpace(override.Dir)
+	} else if override.Dir != "" {
+		out.Dir = strings.TrimSpace(override.Dir)
 	}
 	if override.PreserveModTime != nil {
 		out.PreserveModTime = BoolPtr(*override.PreserveModTime)

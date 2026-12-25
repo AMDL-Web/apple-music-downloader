@@ -262,6 +262,18 @@ export const FIELDS = [
     defaultValue: '',
   },
   {
+    key: 'download.alac_repair_remote_mark',
+    section: 'quality',
+    group: 'integrity',
+    type: 'select',
+    label: 'After repair',
+    defaultValue: 'repaired',
+    options: [
+      { value: 'repaired', label: 'Mark as repaired', hint: 'Clears AlacBroken, writes AlacRepaired, and shows a repaired badge.' },
+      { value: 'clear', label: 'Clear completely', hint: 'Removes AlacBroken and clears the database damage record completely.' },
+    ],
+  },
+  {
     key: 'download.replaygain',
     section: 'quality',
     group: 'loudness',
@@ -790,6 +802,7 @@ const REQUIRES = {
   'download.alac_repair_remote_enabled': (v) => v('download.check_integrity') === true,
   'download.alac_repair_remote_url': (v) => v('download.check_integrity') === true && v('download.alac_repair_remote_enabled') === true,
   'download.alac_repair_remote_token': (v) => v('download.check_integrity') === true && v('download.alac_repair_remote_enabled') === true,
+  'download.alac_repair_remote_mark': (v) => v('download.check_integrity') === true && v('download.alac_repair_remote_enabled') === true,
   'library_sync.interval_minutes': (v) => v('library_sync.enabled') === true,
   'download.alac_max_sample_rate': (v) => has(v('download.quality_priority'), 'alac'),
   'download.alac_max_bit_depth': (v) => has(v('download.quality_priority'), 'alac'),

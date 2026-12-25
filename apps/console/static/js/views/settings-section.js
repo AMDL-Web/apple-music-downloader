@@ -175,6 +175,7 @@ function IntegrityRows({ form, alacRepairTool, onOpenRepair }) {
   const escapeField = fieldByKey('download.alac_escape_repair');
   const urlField = fieldByKey('download.alac_repair_remote_url');
   const tokenField = fieldByKey('download.alac_repair_remote_token');
+  const markField = fieldByKey('download.alac_repair_remote_mark');
   const checkOn = form.valueOf('download.check_integrity') === true;
   const remoteOn = form.valueOf('download.alac_repair_remote_enabled') === true;
   const escapeVal = form.valueOf('download.alac_escape_repair') || 'end_only';
@@ -286,6 +287,19 @@ function IntegrityRows({ form, alacRepairTool, onOpenRepair }) {
               disabled=${Boolean(form.lockedKeys[escapeField.key])}
               onChange=${(v) => form.setValue(escapeField.key, v)}
               onRevert=${() => form.revert(escapeField.key)}
+            />
+            <${SettingsField}
+              key=${markField.key}
+              field=${markField}
+              value=${form.valueOf(markField.key) || 'repaired'}
+              changed=${form.dirtyKeys.includes(markField.key)}
+              error=${form.errors[markField.key]}
+              warning=${form.warnings[markField.key]}
+              showKeys=${form.showKeys}
+              lockedBy=${form.lockedKeys[markField.key] || ''}
+              disabled=${Boolean(form.lockedKeys[markField.key])}
+              onChange=${(v) => form.setValue(markField.key, v)}
+              onRevert=${() => form.revert(markField.key)}
             />
           </div>`
         : null}

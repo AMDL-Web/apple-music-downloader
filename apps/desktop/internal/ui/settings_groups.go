@@ -168,6 +168,7 @@ func (a *App) integritySettings(fields []*configField) {
 	escapeField := byKey["download.alac_escape_repair"]
 	urlField := byKey["download.alac_repair_remote_url"]
 	tokField := byKey["download.alac_repair_remote_token"]
+	markField := byKey["download.alac_repair_remote_mark"]
 	brokenField := byKey[disabledTagsConfigKey]
 
 	settingsGroupCard("fields-Integrity").Children(func() {
@@ -194,6 +195,9 @@ func (a *App) integritySettings(fields []*configField) {
 						a.childFieldRow(tokField)
 					}
 					a.alacFallbackRow(escapeField)
+					if markField != nil {
+						a.childFieldRow(markField)
+					}
 				})
 			}
 			if brokenField != nil {

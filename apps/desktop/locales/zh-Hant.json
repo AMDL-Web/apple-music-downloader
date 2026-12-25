@@ -1823,5 +1823,14 @@
   "upgradeALACRepairRetryAction": "重試修復 {count} 首",
   "upgradeALACRepairRepairedStat": "已修復 {count} 首",
   "upgradeALACRepairNotScannedSub": "掃描曲庫紀錄或指定資料夾，識別可無損修復的 ALAC 檔案。",
-  "upgradeALACRepairAllCleanSub": "已掃描 {count} 首曲目，未發現需修復的受損 ALAC。"
+  "upgradeALACRepairAllCleanSub": "已掃描 {count} 首曲目，未發現需修復的受損 ALAC。",
+  "fieldALACRepairMarkLabel": "修復後標記",
+  "fieldALACRepairMarkHelpRepaired": "清除損壞標記，寫入已修復標籤並在曲庫顯示已無損修復狀態。",
+  "fieldALACRepairMarkHelpClear": "徹底清除檔案標籤與資料庫中的損壞紀錄，不留修復標記。",
+  "fieldOptALACRepairMarkRepaired": "顯示已無損修復",
+  "fieldOptALACRepairMarkClear": "完全清除損壞標記",
+  "albumBadgeALACRepaired": "ALAC 已無損修復",
+  "trackStateALACRepaired": "已無損修復",
+  "trackALACRepairedNote": "已透過 v2 校驗無損還原 {count} 個 ALAC 受損幀（{where}）",
+  "trackALACRepairedNotePlain": "已透過 v2 校驗無損還原 {count} 個 ALAC 受損幀"
 }

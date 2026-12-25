@@ -4202,10 +4202,26 @@ paths:
                         reason: {type: string}
                         repaired_frames: {type: integer}
                         error: {type: string}
+        '400':
+          description: invalid_json or invalid_request; malformed request body or record kind.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
         '409':
-          $ref: '#/components/responses/FeatureUnavailable'
+          description: feature_unavailable (remote repair disabled or endpoint unset) or run_active (record has an active run).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
-          $ref: '#/components/responses/InvalidConfig'
+          description: invalid_config; configured remote repair endpoint failed URL or SSRF validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/StoreError'
   /api/v1/library/{kind}/{id}/pause:
@@ -8270,6 +8286,15 @@ components:
               description: >-
                 Per-request timeout in seconds for external v2 ALAC repair
                 requests (5..300, default 30).
+            alac_repair_remote_mark:
+              type: string
+              enum: [repaired, clear]
+              default: repaired
+              description: >-
+                Controls post-repair status and tagging after a verified remote
+                lossless ALAC repair: "repaired" (default) clears AlacBroken,
+                writes AlacRepaired, and marks remote_repaired=true in SQLite;
+                "clear" removes both the tag and database damage record entirely.
             replaygain:
               type: string
               enum: [off, track, album]
@@ -11209,6 +11234,13 @@ components:
         packager:
           type: string
           description: Source moov/udta/swre packager software identifier when present.
+        remote_repaired:
+          type: boolean
+          description: True when upstream escape-frame tail damage was verified via v2 proof_sha256 and restored losslessly (retained when download.alac_repair_remote_mark is "repaired").
+        repaired_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when remote lossless repair succeeded.
     CodecFallback:
       type: object
       required: [requested_codec, actual_codec, is_downgrade]
