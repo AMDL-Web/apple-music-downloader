@@ -194,8 +194,13 @@ export function trackNote(item, statusLabel) {
  * dropped and only "Failed" stays. In a run its record's pause ended
  * (`paused`), the cancel reads Paused.
  */
-export function activityRows(activity, paused = false) {
+export function activityRows(activity, paused = false, items = []) {
   const rows = (activity || []).map((entry) => ({ entry, view: paused && entry.type === 'job_cancelled' ? { label: 'Paused', role: 'neutral', text: '' } : activityView(entry) }));
+  for (const { entry, view } of rows) {
+    if (entry.type !== 'hook_notice' || !entry.item_id) continue;
+    const item = items.find((it) => it.id === entry.item_id);
+    if (item?.index > 0) view.text = `Track ${item.index} · ${view.text}`;
+  }
   return rows.filter((r, i) => {
     const next = rows[i + 1];
     return !(r.entry.type === 'operation_exhausted' && next && next.entry.type === 'job_failed' && r.view.text === next.view.text);

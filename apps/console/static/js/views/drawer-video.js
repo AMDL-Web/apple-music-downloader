@@ -57,7 +57,7 @@ function VideoPanel({ record, detail, historical, children }) {
             </div>` : null}` : null}
     </div>` : null}
     ${children}
-    ${detail ? html`<${Activity} activity=${detail.activity} paused=${isPausedRun(job)} />` : null}
+    ${detail ? html`<${Activity} items=${detail.items} activity=${detail.activity} paused=${isPausedRun(job)} />` : null}
   </section>`;
 }
 

@@ -82,6 +82,19 @@
 }
 
 /* Seldom-opened pages (Logs): the same rows at the foot of the sidebar. */
+.hook-progress .nav-label {
+  min-width: 0;
+}
+
+.hook-progress strong,
+.hook-progress small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
 .nav-secondary {
   list-style: none;
   margin: 0;

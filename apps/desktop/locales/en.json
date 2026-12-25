@@ -2604,6 +2604,21 @@
       }
     }
   },
+  "hookWorkdir": "Working directory",
+  "hookTimeout": "Timeout in seconds",
+  "hookProtocol": "Command output",
+  "hookIgnore": "Ignore",
+  "hookTimeoutError": "Enter 1 to 3600 seconds",
+  "hookCommandNeeded": "Enter a command",
+  "hookRunning": "Running",
+  "hookRunCount": "{count} hooks running",
+  "@hookRunCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "hookCommand": "Command",
   "hookCustom": "Custom",
   "hookGroupNotify": "Notify",

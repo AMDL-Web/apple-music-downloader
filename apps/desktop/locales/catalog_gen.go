@@ -12133,6 +12133,102 @@ func (msgs Messages) HookTestFailed(err string) string {
 	return Catalog.Format(msgs.locale, "hookTestFailed", map[string]any{"err": err})
 }
 
+// HookWorkdir says "Working directory"
+// in the language the app shows.
+func HookWorkdir() string {
+	return Catalog.Say("hookWorkdir", nil)
+}
+
+// HookWorkdir says "Working directory"
+// in the language of msgs.
+func (msgs Messages) HookWorkdir() string {
+	return Catalog.Format(msgs.locale, "hookWorkdir", nil)
+}
+
+// HookTimeout says "Timeout in seconds"
+// in the language the app shows.
+func HookTimeout() string {
+	return Catalog.Say("hookTimeout", nil)
+}
+
+// HookTimeout says "Timeout in seconds"
+// in the language of msgs.
+func (msgs Messages) HookTimeout() string {
+	return Catalog.Format(msgs.locale, "hookTimeout", nil)
+}
+
+// HookProtocol says "Command output"
+// in the language the app shows.
+func HookProtocol() string {
+	return Catalog.Say("hookProtocol", nil)
+}
+
+// HookProtocol says "Command output"
+// in the language of msgs.
+func (msgs Messages) HookProtocol() string {
+	return Catalog.Format(msgs.locale, "hookProtocol", nil)
+}
+
+// HookIgnore says "Ignore"
+// in the language the app shows.
+func HookIgnore() string {
+	return Catalog.Say("hookIgnore", nil)
+}
+
+// HookIgnore says "Ignore"
+// in the language of msgs.
+func (msgs Messages) HookIgnore() string {
+	return Catalog.Format(msgs.locale, "hookIgnore", nil)
+}
+
+// HookTimeoutError says "Enter 1 to 3600 seconds"
+// in the language the app shows.
+func HookTimeoutError() string {
+	return Catalog.Say("hookTimeoutError", nil)
+}
+
+// HookTimeoutError says "Enter 1 to 3600 seconds"
+// in the language of msgs.
+func (msgs Messages) HookTimeoutError() string {
+	return Catalog.Format(msgs.locale, "hookTimeoutError", nil)
+}
+
+// HookCommandNeeded says "Enter a command"
+// in the language the app shows.
+func HookCommandNeeded() string {
+	return Catalog.Say("hookCommandNeeded", nil)
+}
+
+// HookCommandNeeded says "Enter a command"
+// in the language of msgs.
+func (msgs Messages) HookCommandNeeded() string {
+	return Catalog.Format(msgs.locale, "hookCommandNeeded", nil)
+}
+
+// HookRunning says "Running"
+// in the language the app shows.
+func HookRunning() string {
+	return Catalog.Say("hookRunning", nil)
+}
+
+// HookRunning says "Running"
+// in the language of msgs.
+func (msgs Messages) HookRunning() string {
+	return Catalog.Format(msgs.locale, "hookRunning", nil)
+}
+
+// HookRunCount says "{count} hooks running"
+// in the language the app shows.
+func HookRunCount(count int) string {
+	return Catalog.Say("hookRunCount", map[string]any{"count": count})
+}
+
+// HookRunCount says "{count} hooks running"
+// in the language of msgs.
+func (msgs Messages) HookRunCount(count int) string {
+	return Catalog.Format(msgs.locale, "hookRunCount", map[string]any{"count": count})
+}
+
 // HookCommand says "Command"
 // in the language the app shows.
 func HookCommand() string {

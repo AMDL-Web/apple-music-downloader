@@ -340,3 +340,18 @@ func TestDescribeLoadBalancedSameAndCrossRegion(t *testing.T) {
 		})
 	}
 }
+
+func TestCommandActivityUsesJobTrackAndNoticeLevel(t *testing.T) {
+	t.Parallel()
+	job := &Job{Items: []domain.JobItem{{ID: "match", Index: 37}}}
+	for _, level := range []string{"info", "warn"} {
+		text, kind, ok := describe(job, domain.Event{Type: domain.EventHookNotice, ItemID: "match", Message: "repaired", Payload: json.RawMessage(`{"level":"` + level + `"}`)})
+		if !ok || !strings.Contains(text, "37") || !strings.Contains(text, "repaired") || (kind == ActivityWarn) != (level == "warn") {
+			t.Fatal(text, kind, ok)
+		}
+	}
+	text, kind, ok := describe(job, domain.Event{Type: domain.EventHookSucceeded, Phase: "repair", Message: "done x3"})
+	if !ok || kind != ActivityDone || !strings.Contains(text, "done x3") {
+		t.Fatal(text, kind)
+	}
+}

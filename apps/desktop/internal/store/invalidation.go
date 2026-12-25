@@ -112,7 +112,7 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 			s.markDirty(DirtyServer)
 		}
 	case domain.StateHooks:
-		if !s.Server.Read.IsZero() || s.Server.Hooks != nil || s.Server.readingDomains&DomainHooks != 0 {
+		if !s.Server.Read.IsZero() || s.Server.Hooks != nil || s.Server.HooksErr != "" || s.Server.readingDomains&DomainHooks != 0 {
 			s.markServerDomainsDirty(DomainHooks)
 			s.markDirty(DirtyServer | DirtyHooks)
 		}
@@ -174,6 +174,9 @@ func (s *Store) invalidateControlPlane() {
 		var domains ServerDomain
 		if s.Server.Wrapper != nil {
 			domains |= DomainSetup
+		}
+		if s.Server.Hooks != nil || s.Server.HooksErr != "" {
+			domains |= DomainHooks
 		}
 		if s.Server.System != nil {
 			domains |= DomainSystem

@@ -281,7 +281,7 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
 
     ${!video && job.status === 'completed' ? html`<${FilesSection} items=${items} />` : null}
 
-    <${DetailsSection} job=${job} activity=${activity} hooks=${hooks} onOpen=${onDetailsOpen} />
+    <${DetailsSection} items=${items} job=${job} activity=${activity} hooks=${hooks} onOpen=${onDetailsOpen} />
   </div>`;
 }
 

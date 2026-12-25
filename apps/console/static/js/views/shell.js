@@ -3,7 +3,8 @@
 // the theme control and the page banners.
 
 import { html } from '../ui/preact.js';
-import { buildHash, queueHash } from '../lib/route.js';
+import { useStatus } from '../ui/system-status.js';
+import { buildHash, queueHash, settingsHash } from '../lib/route.js';
 import { connectionView } from '../lib/status.js';
 import { clockTime, count } from '../lib/format.js';
 import { Icon, Button, Notice } from '../ui/components.js';
@@ -23,6 +24,19 @@ export const NAV = [
 
 /** The primary action: its own button above the nav, `n` or `g n`. */
 export const NEW_DOWNLOAD = { page: 'new', label: 'New download', icon: 'plus', key: 'n' };
+
+function HookProgress() {
+  const { hooks } = useStatus(['hooks']);
+  const runs = hooks?.data?.active_runs;
+  if (!runs?.length) return null;
+  const { hook, job_id, current, total, message } = runs[0];
+  const title = runs.length > 1 ? `${runs.length} hooks running` : hook;
+  const subtitle = [total > 0 && `${current}/${total}`, runs.length > 1 && hook, message].filter(Boolean).join(' · ');
+  return html`<a class="nav-item hook-progress" href=${job_id ? buildHash('queue', {}, job_id) : settingsHash('hooks')} title=${subtitle}>
+    <${Icon} name="activity" size="nav" />
+    <span class="nav-label"><strong>${title}</strong><small>${subtitle || 'Running'}</small></span>
+  </a>`;
+}
 
 export function Sidebar({ route, counts, library }) {
   const active = counts ? counts.queued + counts.running : 0;
@@ -54,6 +68,7 @@ export function Sidebar({ route, counts, library }) {
     <ul class="nav">
       ${NAV.filter((n) => !n.secondary && (n.page !== 'library' || library)).map(navLink)}
     </ul>
+    <${HookProgress} />
     <ul class="nav-secondary">
       ${NAV.filter((n) => n.secondary).map(navLink)}
     </ul>

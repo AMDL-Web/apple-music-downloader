@@ -78,8 +78,8 @@ const when = (value) =>
  * replays it when the drawer opens) plus live events. The list scrolls
  * instead of growing.
  */
-export function Activity({ activity, paused }) {
-  const rows = activityRows(activity, paused);
+export function Activity({ activity, paused, items }) {
+  const rows = activityRows(activity, paused, items);
   if (rows.length === 0) return null;
   return html`<section class="activity" aria-labelledby="activity-title">
     <h4 id="activity-title" class="subsection-title">Activity <span class="muted">(${count(rows.length)} ${rows.length === 1 ? 'event' : 'events'})</span></h4>
@@ -99,7 +99,7 @@ export function Activity({ activity, paused }) {
 }
 
 /** The closed Details: when it ran, the job id, Activity and hooks. */
-export function DetailsSection({ job, activity, hooks, onOpen }) {
+export function DetailsSection({ job, items, activity, hooks, onOpen }) {
   const now = useClock(job.status === 'running' ? 1000 : 0);
   const started = job.started_at ? Date.parse(job.started_at) : null;
   const finished = job.finished_at ? Date.parse(job.finished_at) : null;
@@ -123,7 +123,7 @@ export function DetailsSection({ job, activity, hooks, onOpen }) {
         <code class="mono" title=${job.id}>${job.id}</code>
         <${CopyButton} text=${job.id} label="Copy job ID" />
       </div>
-      ${job.type !== 'music-video' ? html`<${Activity} activity=${activity} paused=${isPausedRun(job)} />` : null}
+      ${job.type !== 'music-video' ? html`<${Activity} items=${items} activity=${activity} paused=${isPausedRun(job)} />` : null}
       <section aria-labelledby="hooks-title">
         <h4 id="hooks-title" class="subsection-title">Hooks</h4>
         ${hooks.length === 0
