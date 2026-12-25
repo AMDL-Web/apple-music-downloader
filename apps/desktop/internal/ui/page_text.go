@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -69,6 +70,15 @@ type pageLabelState struct {
 // during screen switches and active scrolling so it never contends with
 // interactive frames on text.System.mu.
 func (a *App) primeQueueOnShow(c *ui.Context) *atomic.Bool {
+	// ui.Shape warms the shared text system. Testers and Recorders own
+	// private ones, so only preparePageLabels can warm their actual fonts.
+	if mygo.CurrentWindow() == nil {
+		return nil
+	}
+	return a.warmQueueFaces(c)
+}
+
+func (a *App) warmQueueFaces(c *ui.Context) *atomic.Bool {
 	var started bool
 	var stop, bgDone, scrolling atomic.Bool
 	var pauseUntil atomic.Int64

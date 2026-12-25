@@ -67,7 +67,7 @@ func TestQueueFacesDuringWindowClose(t *testing.T) {
 				a.ensureSignals()
 				// Hold the warmer in its scrolling pause until the window closes.
 				a.sig.scrolling.Set(true)
-				done = a.primeQueueOnShow(ui.Current())
+				done = a.warmQueueFaces(ui.Current())
 			}, 320, 180)
 			tt.Frame()
 			if navigate {
@@ -94,5 +94,24 @@ func TestQueueFacesDuringWindowClose(t *testing.T) {
 		if len(ui.Shape("Queue", ui.Font{Size: 13})) == 0 {
 			t.Fatal("foreground shaping failed after closing the window")
 		}
+	}
+}
+
+// Testers and Recorders shape with a private font map. Warming the process
+// font map would race a second, unrelated Pango engine against the capture.
+func TestIsolatedWindowSkipsSharedFontWarmup(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	var done *atomic.Bool
+	tt := ui.NewTester(func() {
+		a.ensureSignals()
+		a.sig.scrolling.Set(true)
+		done = a.primeQueueOnShow(ui.Current())
+	}, 320, 180)
+	defer tt.Close()
+	tt.Frame()
+	if done != nil {
+		t.Fatal("isolated window started a worker for the shared text system")
 	}
 }
