@@ -489,6 +489,24 @@ func (a *App) snapshotAppRuntime() appRuntimeSnap {
 	return snap
 }
 
+func (a *App) syncSettingsConnGen() bool {
+	if a.Store == nil {
+		return false
+	}
+	gen := a.Store.ConnGen()
+	e := &a.set.edit
+	if e.connGen == 0 {
+		e.connGen = gen
+		return false
+	}
+	if e.connGen != gen {
+		e.connGen = gen
+		e.resetForConnection()
+		return true
+	}
+	return false
+}
+
 // Sync mirrors plain fields of App into its reactive signals and wakes view
 // bindings across domains. Safe to call from event handlers, setup/update
 // callers, and tests (never from inside a view body or Effect). Background
@@ -496,6 +514,7 @@ func (a *App) snapshotAppRuntime() appRuntimeSnap {
 func (a *App) Sync() {
 	a.ensureSignals()
 	if a.Store != nil {
+		a.syncSettingsConnGen()
 		if delta := a.Store.TakeDirty(); delta.Reset && a.dropping != "" && a.Store.ConnGen() != a.dropConnGen {
 			a.clearDropState()
 		}
@@ -540,8 +559,13 @@ func (a *App) SyncStore() {
 	if delta.Empty() {
 		return
 	}
-	if delta.Reset && a.dropping != "" && a.Store.ConnGen() != a.dropConnGen {
-		a.clearDropState()
+	if delta.Reset {
+		if a.syncSettingsConnGen() {
+			bumpSignal(a.sig.revSettingsForm)
+		}
+		if a.dropping != "" && a.Store.ConnGen() != a.dropConnGen {
+			a.clearDropState()
+		}
 	}
 	if a.micStop != nil && (delta.Reset || delta.Domains&store.DirtyRecognize != 0) &&
 		(!a.Store.Recognize.Listening || a.Store.RecognizeSeq() != a.micSeq) {

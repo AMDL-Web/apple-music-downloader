@@ -79,8 +79,11 @@ func (a *App) currentMediaCDNValue() string {
 
 func (a *App) applyMediaCDNValue(val string) {
 	before := a.currentMediaCDNValue()
-	a.Store.CheckMediaCDNOptimize(func() {
-		if a.set.cdnOptOpen && a.Store.Config.LockedBy(mediaCDNConfigKey) == "" && before == a.currentMediaCDNValue() {
+	s := a.Store
+	gen := s.ConnGen()
+	s.CheckMediaCDNOptimize(func() {
+		if a.Screen == ScreenSettings && a.set.cdnOptOpen && a.Store == s && s.ConnGen() == gen &&
+			s.Config.LockedBy(mediaCDNConfigKey) == "" && before == a.currentMediaCDNValue() {
 			a.saveMediaCDNValue(val)
 		}
 	})

@@ -489,6 +489,8 @@ type App struct {
 	dropSince   time.Time
 	dropSeq     uint64
 	dropConnGen uint64
+	// A native folder picker can outlive a screen or a setup mode switch.
+	folderPickSeq uint64
 	// hookAsk is the hook sheet that is up, or nil.
 	hookAsk *hookSheet
 	// ruleAsk is the processing-rule sheet that is up, or nil.
@@ -688,6 +690,9 @@ func (a *App) dismissScreenDialogs(prev, next Screen) {
 			a.lib.bulkOpen.Set(false)
 		}
 	case ScreenSettings:
+		if a.Store != nil {
+			a.Store.DismissMediaCDNCheck()
+		}
 		a.set.dismissSyncGuide()
 		a.set.edit.closeConfirm()
 		a.dismissAccountSectionDialogs()
@@ -708,6 +713,9 @@ func (a *App) dismissAccountSectionDialogs() {
 // and pending recognition callbacks owned by the screen being left.
 func (a *App) setScreen(next Screen) {
 	previous := a.Screen
+	if previous != next {
+		a.folderPickSeq++
+	}
 	a.Screen = next
 	a.dismissScreenDialogs(previous, next)
 	if next != ScreenRecognize && (previous == ScreenRecognize || a.micStop != nil) {

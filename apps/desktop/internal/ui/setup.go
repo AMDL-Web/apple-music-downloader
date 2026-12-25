@@ -151,6 +151,7 @@ func (f *setupForm) syncSignals() {
 // Standalone mode (or Remote in demo builds) so local Apple ID sign-in is the
 // primary flow.
 func (a *App) OpenSetup(m mode.Kind) {
+	a.folderPickSeq++
 	f := &a.su
 	back := a.Screen
 	if back == ScreenSetup || back == ScreenAlbum {
@@ -601,6 +602,7 @@ func (a *App) setupModeFootnote() {
 					onClick: func() {
 						if f.mode != mode.Remote {
 							a.cancelPendingSetupLogin()
+							a.folderPickSeq++
 							f.rwSaving = false
 							f.rwSeq++
 							f.mode = mode.Remote

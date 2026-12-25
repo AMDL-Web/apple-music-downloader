@@ -780,9 +780,10 @@ func (a *App) folderRow(appliedFn func() bool) {
 	}
 	title := locales.SetupDownloads()
 	type folderRowKey struct {
-		path  string
-		state setup.State
-		text  string
+		locked bool
+		path   string
+		state  setup.State
+		text   string
 	}
 	ui.DynamicOn(func() folderRowKey {
 		_ = a.sig.revSetup.Get()
@@ -802,7 +803,7 @@ func (a *App) folderRow(appliedFn func() bool) {
 			return folderRowKey{state: setup.Unchecked, text: filepath.Join(a.Dirs.Music, "AMDL")}
 		}
 		line := setup.FolderLine(st)
-		return folderRowKey{path: st.Path, state: line.State, text: line.Text}
+		return folderRowKey{path: st.Path, state: line.State, text: line.Text, locked: a.Store.Config.LockedBy("download.downloads_dir") != ""}
 	}, func(fk folderRowKey) {
 		if fk.path == "" {
 			setupInfoRow("folder", icDisk, adaptiveInk.Wash, adaptiveInk.Muted, title, fk.text, true, nil)
@@ -813,8 +814,8 @@ func (a *App) folderRow(appliedFn func() bool) {
 			wellBg, icColor = adaptiveInk.BadSoft, adaptiveInk.Bad
 		}
 		setupInfoRow("folder", icDisk, wellBg, icColor, title, fk.text, false, func() {
-			button(buttonGhost, locales.ActionChangeEllipsis(), nil).Style(style.Height(30)).OnClick(func() {
-				a.Act.ChooseFolder(fk.path, func(dir string) {
+			buttonOff(buttonGhost, locales.ActionChangeEllipsis(), nil, fk.locked).Style(style.Height(30)).OnClick(func() {
+				a.chooseLocalFolder("download.downloads_dir", fk.path, func(dir string) {
 					a.Store.SetConfig("download.downloads_dir", dir)
 					a.Sync()
 				})

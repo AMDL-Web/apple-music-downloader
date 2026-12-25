@@ -28,6 +28,8 @@ type fieldEdit struct {
 	// confirm is the change its dialog asks about, or nil.
 	confirm    *pendingChange
 	confirmSig *ui.Signal[bool]
+	// Connection that owns the drafts and confirmation state.
+	connGen uint64
 }
 
 // pendingChange is a change that waits for its dialog's confirmation.
@@ -39,12 +41,23 @@ type pendingChange struct {
 	apply  func()
 	// open is the dialog's: Escape and a click beside it clear it too.
 	open bool
+	// configKey and connGen let confirmDialog dismiss stale confirmations when
+	// the target key becomes locked or the backend connection resets.
+	configKey string
+	connGen   uint64
 }
 
 // openConfirm opens the confirmation dialog for pc.
 func (a *App) openConfirm(pc *pendingChange) {
 	e := &a.set.edit
 	e.init()
+	if a.Store != nil {
+		gen := a.Store.ConnGen()
+		if e.connGen == 0 {
+			e.connGen = gen
+		}
+		pc.connGen = gen
+	}
 	pc.open = true
 	e.confirm = pc
 	e.confirmSig.Set(true)
@@ -62,16 +75,37 @@ func (e *fieldEdit) closeConfirm() {
 	}
 }
 
+// resetForConnection drops drafts, validation errors, confirmation modals, and
+// pending folder picker callbacks belonging to a previous backend connection.
+func (e *fieldEdit) resetForConnection() {
+	e.closeConfirm()
+	clear(e.text)
+	clear(e.errs)
+	clear(e.focus)
+}
+
+func (a *App) confirmStale(pc *pendingChange) bool {
+	if pc == nil {
+		return false
+	}
+	if a.Store != nil && pc.connGen != 0 && a.Store.ConnGen() != pc.connGen {
+		return true
+	}
+	return pc.configKey != "" && a.Store != nil && a.Store.Config.LockedBy(pc.configKey) != ""
+}
+
 func (a *App) clearFieldDraft(key string) bool {
 	e, cf := &a.set.edit, &a.Store.Config
 	_, hadDraft := e.text[key]
 	_, hadErr := e.errs[key]
 	_, hadRefused := cf.Refused[key]
 	_, hadFailed := cf.Failed[key]
+	_, hadProbe := cf.Probes[key]
 	delete(e.text, key)
 	delete(e.errs, key)
 	cf.ForgetRefusal(key)
-	return hadDraft || hadErr || hadRefused || hadFailed
+	cf.ClearProbe(key)
+	return hadDraft || hadErr || hadRefused || hadFailed || hadProbe
 }
 
 // confirmField asks before f takes value: a downloads folder or file names
@@ -83,7 +117,7 @@ func (a *App) confirmField(f *configField, value string) {
 	e := &a.set.edit
 	e.init()
 	e.text[f.key] = value
-	pc := &pendingChange{detail: value, open: true,
+	pc := &pendingChange{detail: value, configKey: f.key,
 		title: locales.FieldConfirmNamesTitle(), verb: locales.FieldConfirmNamesVerb(),
 		body: locales.FieldConfirmNamesBody()}
 	if f.kind == fieldPath {
@@ -91,7 +125,7 @@ func (a *App) confirmField(f *configField, value string) {
 		pc.body = locales.FieldConfirmFolderBody()
 	}
 	pc.apply = func() {
-		if a.Store.Config.LockedBy(f.key) != "" {
+		if a.confirmStale(pc) {
 			return
 		}
 		delete(e.text, f.key)
@@ -108,20 +142,21 @@ func (a *App) confirmMoveTempDir(target string) {
 	}
 	e := &a.set.edit
 	e.init()
-	a.openConfirm(&pendingChange{
-		title:  locales.StorageConfirmMoveTitle(),
-		body:   locales.StorageConfirmMoveBody(),
-		verb:   locales.StorageConfirmMoveVerb(),
-		detail: target,
-		open:   true,
-		apply: func() {
-			if a.Store.Config.LockedBy("download.temp_dir") != "" {
-				return
-			}
-			delete(e.text, "download.temp_dir")
-			a.Store.SetConfig("download.temp_dir", target)
-		},
-	})
+	pc := &pendingChange{
+		title:     locales.StorageConfirmMoveTitle(),
+		body:      locales.StorageConfirmMoveBody(),
+		verb:      locales.StorageConfirmMoveVerb(),
+		detail:    target,
+		configKey: "download.temp_dir",
+	}
+	pc.apply = func() {
+		if a.confirmStale(pc) {
+			return
+		}
+		delete(e.text, "download.temp_dir")
+		a.Store.SetConfig("download.temp_dir", target)
+	}
+	a.openConfirm(pc)
 }
 
 func (e *fieldEdit) init() {
@@ -1191,6 +1226,29 @@ func (a *App) selectField(f *configField, off func() bool) {
 	})
 }
 
+// chooseLocalFolder scopes a system picker to its original view, local
+// store and field. The native dialog may outlive any of the three.
+func (a *App) chooseLocalFolder(key, start string, apply func(string)) {
+	s, screen := a.Store, a.Screen
+	available := func() bool {
+		return s != nil && s == a.Store && a.Screen == screen &&
+			a.Settings.Mode == mode.Standalone && a.BrowserFiles == nil &&
+			s.Config.LockedBy(key) == "" && (screen != ScreenSetup || a.su.mode == mode.Standalone)
+	}
+	if !available() {
+		return
+	}
+	a.folderPickSeq++
+	seq, gen := a.folderPickSeq, s.ConnGen()
+	a.Act.ChooseFolder(start, func(dir string) {
+		if dir == "" || seq != a.folderPickSeq || s.ConnGen() != gen || !available() {
+			return
+		}
+		a.folderPickSeq++
+		apply(dir)
+	})
+}
+
 // pathField edits a folder or a file name template. A key that asks first
 // shows Apply and Revert while it differs from the saved value; the others
 // apply on Return or when the field loses the keyboard. A change the backend
@@ -1220,13 +1278,14 @@ func (a *App) pathField(f *configField, off func() bool) {
 			saved := valueText(a.configVal(f.key))
 			draft, edited := e.text[f.key]
 			_, refused := cf.Refused[f.key]
+			isOff := off()
 			return pathBtnsKey{
-				isOff:      off(),
+				isOff:      isOff,
 				testing:    f.probeTarget != "" && cf.Probes[f.key].Testing,
 				cdnOptOpen: f.key == mediaCDNConfigKey && a.set.cdnOptOpen,
 				cdnOptRun:  f.key == mediaCDNConfigKey && cf.MediaCDNOptimize.Running(),
-				showApply:  f.confirm && edited && draft != saved,
-				showRev:    refused && !edited,
+				showApply:  !isOff && f.confirm && edited && draft != saved,
+				showRev:    !isOff && refused && !edited,
 				choose:     f.kind == fieldPath && a.sig.appRuntime.Get().Settings.Mode == mode.Standalone,
 			}
 		}, func(bk pathBtnsKey) {
@@ -1240,6 +1299,9 @@ func (a *App) pathField(f *configField, off func() bool) {
 					}
 				}
 				buttonRooms(buttonPlain, verb, nil, bk.isOff, locales.CdnOptTrigger(), locales.ActionCancel(), locales.CdnOptClose()).KeepFocus().Style(style.Height(32)).OnClick(func() {
+					if ui.Untrack(off) {
+						return
+					}
 					if a.set.cdnOptOpen {
 						a.Store.DismissMediaCDNCheck()
 						if cf.MediaCDNOptimize.Running() {
@@ -1269,31 +1331,41 @@ func (a *App) pathField(f *configField, off func() bool) {
 					verb = locales.ActionTesting()
 				}
 				buttonRooms(buttonPlain, verb, nil, bk.isOff || bk.testing, rooms...).KeepFocus().Style(style.Height(32)).OnClick(func() {
-					if !cf.Probes[f.key].Testing {
-						curVal := valueText(cf.Value(f.key))
-						if draft, edited := e.text[f.key]; edited {
-							curVal = draft
-						}
-						if f.probeTarget == "remote_wrapper" {
-							tok := valueText(cf.Value("wrapper.token"))
-							if draftTok, ok := e.text["wrapper.token"]; ok {
-								tok = draftTok
-							}
-							a.Store.TestNetworkWithToken(f.key, f.probeTarget, curVal, tok)
-						} else {
-							a.Store.TestNetwork(f.key, f.probeTarget, curVal)
-						}
-						a.Sync()
+					if ui.Untrack(off) || cf.Probes[f.key].Testing {
+						return
 					}
+					curVal := valueText(cf.Value(f.key))
+					if draft, edited := e.text[f.key]; edited {
+						curVal = draft
+					}
+					if f.probeTarget == "remote_wrapper" {
+						tok := valueText(cf.Value("wrapper.token"))
+						if draftTok, ok := e.text["wrapper.token"]; ok {
+							tok = draftTok
+						}
+						a.Store.TestNetworkWithToken(f.key, f.probeTarget, curVal, tok)
+					} else {
+						a.Store.TestNetwork(f.key, f.probeTarget, curVal)
+					}
+					a.Sync()
 				})
 			}
 			if bk.choose {
 				buttonOff(buttonPlain, locales.ActionChooseEllipsis(), nil, bk.isOff).KeepFocus().Style(style.Height(32)).OnClick(func() {
-					start := valueText(cf.Value(f.key))
-					if draft, edited := e.text[f.key]; edited {
-						start = draft
+					if ui.Untrack(off) {
+						return
 					}
-					a.Act.ChooseFolder(start, func(dir string) {
+					current := func() string {
+						if draft, edited := e.text[f.key]; edited {
+							return draft
+						}
+						return valueText(cf.Value(f.key))
+					}
+					start := current()
+					a.chooseLocalFolder(f.key, start, func(dir string) {
+						if ui.Untrack(off) || current() != start {
+							return
+						}
 						if dir == valueText(cf.Value(f.key)) {
 							a.clearFieldDraft(f.key)
 							a.Sync()
@@ -1403,6 +1475,9 @@ func (a *App) tokenField(f *configField, off func() bool) {
 		ui.Show(func() bool {
 			_ = a.sig.revConfig.Get()
 			_ = a.sig.revSettingsForm.Get()
+			if off() {
+				return false
+			}
 			_, refused := cf.Refused[f.key]
 			_, edited := e.text[f.key]
 			return refused && !edited
@@ -1483,8 +1558,14 @@ func (a *App) confirmDialog() {
 	e.init()
 	ui.Watch(func() bool {
 		_ = a.sig.revSettingsForm.Get()
-		return e.confirm != nil && e.confirm.open
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revConn.Get()
+		return e.confirm != nil && e.confirm.open && !a.confirmStale(e.confirm)
 	}, func(open, _ bool) {
+		if !open && e.confirm != nil && e.confirm.open && a.confirmStale(e.confirm) {
+			e.closeConfirm()
+			return
+		}
 		e.confirmSig.Set(open)
 	})
 	ui.Watch(e.confirmSig.Get, func(open, prev bool) {
@@ -1519,7 +1600,9 @@ func (a *App) confirmDialog() {
 				ok.Style(style.Background(adaptiveInk.Bad))
 			}
 			ok.OnClick(func() {
-				pc.apply()
+				if !a.confirmStale(pc) {
+					pc.apply()
+				}
 				pc.open = false
 				if e.confirm == pc {
 					e.confirm = nil
