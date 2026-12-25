@@ -266,7 +266,7 @@ func runGPUDiffDialogsSuites(sess *gpuDiffSession, theme string) {
 		a.Store.Conn.Phase, a.Store.Server.Read = client.Live, gpuDiffFixedNow
 		a.Store.Config.Values = map[string]any{"download": map[string]any{
 			"downloads_dir": "/music", "temp_dir": "/scratch",
-			"library_path_format": "library/{AlbumName}/{SongNumber}",
+			"library_path_format":  "library/{AlbumName}/{SongNumber}",
 			"playlist_path_format": "playlists/{PlaylistName}", "station_path_format": "stations/{StationName}",
 		}}
 		a.GoSettings("files")

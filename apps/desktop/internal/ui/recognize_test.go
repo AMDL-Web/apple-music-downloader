@@ -1243,7 +1243,10 @@ func TestRecognizeRateLimitStorefrontBusyCancelAndSettingsWarm(t *testing.T) {
 			return func() { stopped.Add(1) }, nil
 		}
 		a.ReadRecognizePath = func(_ string, done func(string, []byte, string)) { done("clip.wav", []byte{1, 2}, "") }
-		a.DecodeRecognizeAudio = func(_ context.Context, _ string, _ []byte, done func([]int16, string)) { decodes.Add(1); finishDecode = done }
+		a.DecodeRecognizeAudio = func(_ context.Context, _ string, _ []byte, done func([]int16, string)) {
+			decodes.Add(1)
+			finishDecode = done
+		}
 		defer a.stopMicRecognition()
 
 		tt := openRecognizeScreen(t, a, run)
