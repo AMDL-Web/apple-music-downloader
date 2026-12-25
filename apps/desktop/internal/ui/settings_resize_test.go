@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -510,6 +511,35 @@ func TestRenderedHelpChecksEachOccurrence(t *testing.T) {
 	}
 }
 
+func checkWrapperConnectResize(t *testing.T, loc string, refH float32) {
+	t.Helper()
+
+	// Mounted WrapperConnectDialog: single-line at 1280 desktop, completely readable (legal wrap, zero silent ellipsis) and clickable at 390 phone.
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	da, _ := newTestApp(s)
+	da.PageMotion = false
+	da.Store.Server.Wrapper = &client.WrapperStatus{Remote: &client.RemoteWrapperStatus{Configured: true, Address: "https://old.wrapper.example.com"}}
+	da.OpenWrapperConnect(WrapperConnectRequest{Server: "https://hm.amdl.dev", Host: "hm.amdl.dev", Name: "Shared Wrapper"})
+	dtt := stillTester(da.View, 1280, 800)
+	dtt.SetLocale(loc)
+	mobileSettleFrames(dtt, 4)
+	allowDlg := []string{"https://hm.amdl.dev", "hm.amdl.dev", "· Shared Wrapper"}
+	assertRenderedSettingsTextReadable(t, dtt, loc+"/wrapper-dlg-1280", 1280, 800, refH, true, nil, allowDlg)
+	assertNoSettingsTextControlOverlap(t, dtt, loc+"/wrapper-dlg-1280", 800)
+	dtt.Resize(390, 844)
+	mobileSettleFrames(dtt, 4)
+	assertRenderedSettingsTextReadable(t, dtt, loc+"/wrapper-dlg-390", 390, 844, refH, false, nil, allowDlg)
+	assertNoSettingsTextControlOverlap(t, dtt, loc+"/wrapper-dlg-390", 844)
+	for _, bn := range []string{locales.ActionCancel(), locales.WrapperConnectAction()} {
+		if b, ok := dtt.AccessByRole(ui.RoleButton, bn); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > 391 {
+			t.Errorf("[%s/wrapper-dlg-390] button %q unreachable: %+v ok=%v", loc, bn, b, ok)
+		}
+	}
+	dtt.SetLocale("")
+	dtt.Close()
+}
+
 func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 	ui.TakeTurn(t)
 	newApp := func(withDRM bool) *App {
@@ -571,6 +601,8 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 			refH := refEl.LayoutBounds().H
 			mtt.SetLocale("")
 			mtt.Close()
+
+			checkWrapperConnectResize(t, loc, refH)
 
 			// 1. Phone (320, 360, 639): MV stacked rows, non-zero help, rich select & popup item height parity, DRM legibility.
 			for _, w := range []float32{320, 360, 639} {
