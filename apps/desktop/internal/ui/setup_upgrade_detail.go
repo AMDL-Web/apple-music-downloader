@@ -15,6 +15,7 @@ type upgradePipelineStage string
 
 const (
 	upgradeStageWelcome     upgradePipelineStage = "release-welcome"
+	upgradeStageALACInfo    upgradePipelineStage = "release-alac-info"
 	upgradeStageChanges     upgradePipelineStage = "release-changes"
 	upgradeStageWASMWelcome upgradePipelineStage = "wasm-welcome"
 	upgradeStageLegacy      upgradePipelineStage = "legacy-wrapper"
@@ -26,6 +27,8 @@ const (
 func (s upgradePipelineStage) stepCount() int {
 	switch s {
 	case upgradeStageWelcome:
+		return 1
+	case upgradeStageALACInfo:
 		return 1
 	case upgradeStageChanges:
 		return 1
@@ -48,6 +51,8 @@ func (s upgradePipelineStage) label(version string) string {
 	switch s {
 	case upgradeStageWelcome:
 		return locales.UpgradeStageWelcomeLabel(version)
+	case upgradeStageALACInfo:
+		return locales.UpgradeStageALACInfoLabel()
 	case upgradeStageChanges:
 		return locales.UpgradeStageChangesLabel()
 	case upgradeStageWASMWelcome:
@@ -187,7 +192,7 @@ func (a *App) advanceUpgradeStage() {
 		a.Sync()
 		return
 	}
-	if f.upgradeWelcomeFlow || a.currentUpgradeStage() == upgradeStageWelcome || a.currentUpgradeStage() == upgradeStageChanges {
+	if f.upgradeWelcomeFlow || isWelcomePipelineStage(a.currentUpgradeStage()) {
 		a.markReleaseWelcomeSeen()
 	}
 	if a.currentUpgradeStage() == upgradeStageWASMWelcome {
@@ -800,28 +805,94 @@ func alacRepairEffectFacts() []upgradeAiryFact {
 func welcomeHighlightFacts() []upgradeAiryFact {
 	return []upgradeAiryFact{
 		{
-			Icon:  icVideo,
-			Title: locales.UpgradeWelcomeFactMVTitle(),
-			Body:  locales.UpgradeWelcomeFactMVBody(),
+			Icon:  icUpload,
+			Title: locales.UpgradeWelcomeFactCloudTitle(),
+			Body:  locales.UpgradeWelcomeFactCloudBody(),
 			Tone:  "accent",
 		},
 		{
-			Icon:  icNote,
-			Title: locales.UpgradeWelcomeFactCinemaTitle(),
-			Body:  locales.UpgradeWelcomeFactCinemaBody(),
+			Icon:  icRecognize,
+			Title: locales.UpgradeWelcomeFactRecognizeTitle(),
+			Body:  locales.UpgradeWelcomeFactRecognizeBody(),
 			Tone:  "ok",
 		},
 		{
-			Icon:  icLaptop,
-			Title: locales.UpgradeWelcomeFactBrowseTitle(),
-			Body:  locales.UpgradeWelcomeFactBrowseBody(),
+			Icon:  icShield,
+			Title: locales.UpgradeWelcomeFactALACRepairTitle(),
+			Body:  locales.UpgradeWelcomeFactALACRepairBody(),
 			Tone:  "accent",
 		},
 		{
-			Icon:  icGlobe,
-			Title: locales.UpgradeWelcomeFactWASMTitle(),
-			Body:  locales.UpgradeWelcomeFactWASMBody(),
+			Icon:  icLink,
+			Title: locales.UpgradeWelcomeFactPersonalShareTitle(),
+			Body:  locales.UpgradeWelcomeFactPersonalShareBody(),
 			Tone:  "ok",
+		},
+	}
+}
+
+// upgradeWelcomeALACFlowDiagram renders a single-row 3-node editorial flow
+// showing the v2 zero-trust challenge-response roundtrip without outer boxes.
+func upgradeWelcomeALACFlowDiagram() {
+	ui.Row().Key("welcome-alac-flow-diagram").Style(
+		style.Width(style.Fill), style.Align(style.Center),
+		style.Dynamic(func() style.Attr {
+			if layoutModeFor(ui.Current().Size().Get().Width) == LayoutPhone {
+				return style.Of(style.Wrap(true), style.GapX(4), style.GapY(8))
+			}
+			return style.Gap(6)
+		}),
+	).Children(func() {
+		upgradeFlowNode(
+			func() { upgradeMiniAppMark(false) },
+			locales.UpgradeWelcomeALACFlowSend(),
+			adaptiveInk.AccentSoft, adaptiveInk.Accent, style.Color{}, false,
+		)
+		upgradeFlowConnector(true)
+		upgradeFlowNode(
+			func() { ui.Icon(icServer).Style(style.FontSize(13), style.TextColor(adaptiveInk.Fg)) },
+			locales.UpgradeWelcomeALACFlowReply(),
+			adaptiveInk.Wash, adaptiveInk.Fg, style.Color{}, false,
+		)
+		upgradeFlowConnector(true)
+		upgradeFlowNode(
+			func() { ui.Icon(icShield).Style(style.FontSize(13), style.TextColor(adaptiveInk.OK)) },
+			locales.UpgradeWelcomeALACFlowVerify(),
+			adaptiveInk.OKSoft, adaptiveInk.OK, style.Color{}, false,
+		)
+	})
+}
+
+func welcomeALACPrincipleFacts() []upgradeAiryFact {
+	return []upgradeAiryFact{
+		{
+			Icon:  icBolt,
+			Title: locales.UpgradeWelcomeALACHowChallengeTitle(),
+			Body:  locales.UpgradeWelcomeALACHowChallengeBody(),
+			Tone:  "accent",
+		},
+		{
+			Icon:  icShield,
+			Title: locales.UpgradeWelcomeALACHowVerifyTitle(),
+			Body:  locales.UpgradeWelcomeALACHowVerifyBody(),
+			Tone:  "ok",
+		},
+	}
+}
+
+func welcomeALACLimitFacts() []upgradeAiryFact {
+	return []upgradeAiryFact{
+		{
+			Icon:  icWarn,
+			Title: locales.UpgradeWelcomeALACLimitScopeTitle(),
+			Body:  locales.UpgradeWelcomeALACLimitScopeBody(),
+			Tone:  "warn",
+		},
+		{
+			Icon:  icServer,
+			Title: locales.UpgradeWelcomeALACLimitFallbackTitle(),
+			Body:  locales.UpgradeWelcomeALACLimitFallbackBody(),
+			Tone:  "muted",
 		},
 	}
 }

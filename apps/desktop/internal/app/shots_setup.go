@@ -115,16 +115,23 @@ var setupStages = []setupStage{
 		})
 	}},
 	{name: "00b-welcome-1", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
-		v.AppVersion = "v2.7.0"
-		v.Settings.LastSeenVersion = "2.6"
-		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
+		v.AppVersion = "v2.8.0"
+		v.Settings.LastSeenVersion = "2.7"
 		v.OpenReleaseWelcome(false, true)
 	}},
 	{name: "00b-welcome-2", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
-		v.AppVersion = "v2.7.0"
-		v.Settings.LastSeenVersion = "2.6"
-		v.Settings.DismissUpgrade("m4a-tag-padding-notice")
+		v.AppVersion = "v2.8.0"
+		v.Settings.LastSeenVersion = "2.7"
 		v.OpenReleaseWelcome(false, true)
+		tt.Frame()
+		_ = tt.Click(locales.UpgradeStepNext())
+	}},
+	{name: "00b-welcome-3", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, tt *ui.Tester) {
+		v.AppVersion = "v2.8.0"
+		v.Settings.LastSeenVersion = "2.7"
+		v.OpenReleaseWelcome(false, true)
+		tt.Frame()
+		_ = tt.Click(locales.UpgradeStepNext())
 		tt.Frame()
 		_ = tt.Click(locales.UpgradeStepNext())
 	}},

@@ -63,9 +63,11 @@ Downloads require an active **Apple Music subscription**. The desktop app includ
 
 ## Highlights
 
-- **Music and videos.** Download lossless ALAC up to 24-bit/192 kHz, convert to FLAC, or choose Dolby Atmos or AAC. Music videos support HDR, Dolby Vision, and captions. [4K has additional requirements](#limits).
+- **Music and videos.** Download lossless ALAC up to 24-bit/192 kHz (with optional [remote lossless ALAC repair](docs/alac-repair-protocol.md)), convert to FLAC, or choose Dolby Atmos or AAC. Music videos support HDR, Dolby Vision, and captions. [4K has additional requirements](#limits).
 - **Artwork and lyrics.** Save cover art up to 5000 px or download animated artwork. Embed lyrics or save `.lrc` and `.ttml` files with word timing, translations, and romanization.
-- **Library organization.** Download songs, albums, playlists, artist catalogs, and stations. Use `isrc:` to find a specific recording. Preview custom [naming and tagging rules](docs/processing-rules.md) on tracks in your library.
+- **Library organization.** Download songs, albums, personal and catalog playlists, user-uploaded iCloud tracks, artist catalogs, and stations. Use `isrc:` to find a specific recording and preview custom [naming and tagging rules](docs/processing-rules.md) on tracks in your library.
+- **Cloud Library & cross-region transfer.** Upload local audio files, album folders, or downloaded albums to Apple Music iCloud Music Library, edit 14 cloud metadata fields, and transfer albums or playlists across storefronts.
+- **Song recognition & quick capture.** Identify tracks from clips, microphone, or system audio across Desktop and WebAssembly with synced playback, and queue background downloads from the macOS Share menu or `amdl://` deep links.
 - **Automatic sync.** With [library sync](docs/automation.md#library-sync) enabled, adding a song to your Apple Music library on your phone prompts AMDL to download the whole album.
 
 <table>

@@ -819,15 +819,6 @@ func UpgradeTagNewCaption() string {
 		"タグの隣に余白を移し、対応ツールでは先頭だけで曲名や歌詞を編集できます。")
 }
 
-func UpgradeTagNotice() string {
-	return pickLang(
-		"Optimize older files in Settings › Migrations so tag edits skip full rewrites.",
-		"可在设置的「迁移工具」中优化旧歌，改歌名或歌词时只需读写文件头。",
-		"可在設定的「遷移工具」中最佳化舊歌，改歌名或歌詞時只需讀寫檔頭。",
-		"「設定 › 移行ツール」で既存曲を最適化すると、先頭だけの編集で済みます。",
-	)
-}
-
 func UpgradeTagOldBadge() string {
 	return pickLang("After the first migration", "上次迁移后", "上次移轉後", "前回の移行後")
 }
@@ -1339,80 +1330,177 @@ func UpgradeWelcomeMoreTitle(version string) string {
 	return pickLang("What else is new", "本次还有这些更新", "本次還有這些更新", "その他の新機能")
 }
 
-func UpgradeWelcomeFactMVTitle() string {
+func UpgradeWelcomeFactCloudTitle() string {
 	return pickLang(
-		"Music Video downloads & DRM pool",
-		"音乐视频下载与多 DRM 密钥池",
-		"音樂影片下載與多 DRM 金鑰池",
-		"MV ダウンロードとマルチ DRM 鍵管理",
+		"Cloud Library upload & cross-region transfer",
+		"云端资料库上传与跨区迁移",
+		"雲端資料庫上傳與跨區遷移",
+		"クラウドライブラリへのアップロードと地域間移行",
 	)
 }
 
-func UpgradeWelcomeFactMVBody() string {
+func UpgradeWelcomeFactCloudBody() string {
 	return pickLang(
-		"Built-in 1080p HDR / Atmos Enhanced HLS; add PlayReady or Widevine keys for 4K.",
-		"开箱支持 1080p HDR / 全景声增强 HLS，导入 PlayReady / Widevine 密钥可解锁 4K。",
-		"開箱支援 1080p HDR / 全景聲增強 HLS，匯入 PlayReady / Widevine 金鑰可解鎖 4K。",
-		"内蔵の拡張 HLS で 1080p HDR / Atmos に対応、DRM 鍵追加で 4K まで解放。",
+		"Upload folders or albums, edit 14 metadata fields, and transfer across regions.",
+		"支持拖拽文件夹或已下载专辑上传、编辑 14 项元数据与跨商店地区迁移。",
+		"支援拖曳資料夾或已下載專輯上傳、編輯 14 項中繼資料與跨商店地區遷移。",
+		"フォルダや取得済みアルバムをアップロードし、14 項目編集や地域間移行に対応。",
 	)
 }
 
-func UpgradeWelcomeFactCinemaTitle() string {
+func UpgradeWelcomeFactRecognizeTitle() string {
 	return pickLang(
-		"Built-in 16:9 cinema player & PiP",
-		"内置 16:9 影院播放器与画中画",
-		"內建 16:9 劇院播放器與子母畫面",
-		"内蔵 16:9 シネマプレーヤーと PiP",
+		"Four-platform song recognition",
+		"四端听歌识曲与实时续播",
+		"四端聽歌識曲與即時續播",
+		"4 プラットフォーム対応の楽曲認識",
 	)
 }
 
-func UpgradeWelcomeFactCinemaBody() string {
+func UpgradeWelcomeFactRecognizeBody() string {
 	return pickLang(
-		"Watch MVs in Desktop and WebAssembly with PiP, stream switching, and subtitles.",
-		"桌面与网页端均内置影院播放、悬浮画中画、实时切流与同步字幕，支持音视频混排。",
-		"桌面與網頁端均內建劇院播放、懸浮子母畫面、即時切流與同步字幕，支援影音混排。",
-		"デスクトップと WebAssembly で PiP・画質切替・同期字幕付きの MV 再生に対応。",
+		"Identify tracks from clips, mic, or system audio with synced live playback.",
+		"支持音频片段、麦克风与系统内录本地算指纹，跨区匹配并支持实时同步续播。",
+		"支援音訊片段、麥克風與系統內錄本地算指紋，跨區比對並支援即時同步續播。",
+		"ファイル・マイク・システム音声から端末側で照合し、同期再生までシームレスに接続。",
 	)
 }
 
-func UpgradeWelcomeFactBrowseTitle() string {
+func UpgradeWelcomeFactALACRepairTitle() string {
 	return pickLang(
-		"Widescreen browsing & narrow layouts",
-		"宽屏浏览、影院详情与窄屏适配",
-		"寬螢幕瀏覽、劇院詳情與窄螢幕適配",
-		"ワイド画面閲覧とモバイル向け表示",
+		"Remote v2 lossless ALAC repair",
+		"远程 v2 无损 ALAC 修复",
+		"遠端 v2 無損 ALAC 修復",
+		"リモート v2 ロスレス ALAC 修復",
 	)
 }
 
-func UpgradeWelcomeFactBrowseBody() string {
+func UpgradeWelcomeFactALACRepairBody() string {
 	return pickLang(
-		"16:9 MV cards across Search and Library, cinema detail view, and mobile layouts.",
-		"搜索、艺人页与云端资料库新增 16:9 卡片与全出血详情页，并全面适配移动窄屏。",
-		"搜尋、藝人頁與雲端資料庫新增 16:9 卡片與全出血詳情頁，並全面適配行動窄螢幕。",
-		"検索・ライブラリに 16:9 カードと全幅詳細画面を追加し、狭幅表示にも対応。",
+		"Opt-in v2 repair restores Apple ALAC escape-frame tail damage losslessly.",
+		"可选开启远程挑战-响应修复，下载或批量迁移时无损还原 Apple 转义帧尾损。",
+		"可選開啟遠端挑戰-回應修復，下載或批次遷移時無損還原 Apple 轉義幀尾損。",
+		"任意のチャレンジ照合修復で、Apple 側の ALAC フレーム破損を無劣化復元。",
 	)
 }
 
-func UpgradeWelcomeFactWASMTitle() string {
+func UpgradeWelcomeFactPersonalShareTitle() string {
 	return pickLang(
-		"Official WebAssembly Web Console",
-		"WebAssembly 网页控制台正式转正",
-		"WebAssembly 網頁主控台正式轉正",
-		"WebAssembly Web コンソール正式版",
+		"Uploaded songs, personal playlists & Share",
+		"自上传曲目、私密歌单与系统整合",
+		"自上傳曲目、私密歌單與系統整合",
+		"自前アップロード曲・個人プレイリストと連携",
 	)
 }
 
-func UpgradeWelcomeFactWASMBody() string {
+func UpgradeWelcomeFactPersonalShareBody() string {
 	return pickLang(
-		"The /wasm/ console graduates out of Beta; lightweight classic /console/ stays.",
-		"新版 /wasm/ 网页控制台正式移除 Beta 标识，轻量旧版 /console/ 仍保持维护可用。",
-		"新版 /wasm/ 網頁主控台正式移除 Beta 標示，輕量舊版 /console/ 仍保持維護可用。",
-		"/wasm/ Web コンソールが正式版へ移行。軽量な旧 /console/ も継続利用できます。",
+		"Play or download iCloud uploads and private playlists, plus macOS Share & hooks.",
+		"支持播放与下载自上传曲目和私密歌单，新增 macOS 分享扩展、深度链接与本地钩子。",
+		"支援播放與下載自上傳曲目和私密歌單，新增 macOS 分享延伸、深度連結與本地鉤子。",
+		"自前曲や非公開プレイリストの再生・保存に加え、macOS 共有とローカルフックに対応。",
 	)
 }
 
-func UpgradeWelcomeOpenMVSettings() string {
-	return pickLang("Open MV settings", "前往音乐视频设置", "前往音樂影片設定", "MV 設定を開く")
+func UpgradeWelcomeOpenQualitySettings() string {
+	return pickLang("Open Quality settings", "前往音质设置", "前往音質設定", "音質設定を開く")
+}
+
+func UpgradeStageALACInfoLabel() string {
+	return pickLang("Remote ALAC Repair", "远程无损 ALAC 修复", "遠端無損 ALAC 修復", "リモート無劣化 ALAC 修復")
+}
+
+func UpgradeWelcomeALACPageTitle() string {
+	return pickLang(
+		"How it works & limitations",
+		"原理与局限",
+		"原理與限制",
+		"仕組みと制限",
+	)
+}
+
+func UpgradeWelcomeALACFlowSend() string {
+	return pickLang("ISRC + anchor + nonce", "仅发 ISRC 与锚点", "僅傳 ISRC 與錨點", "ISRC・アンカー送信")
+}
+
+func UpgradeWelcomeALACFlowReply() string {
+	return pickLang("Patch + proof_sha256", "返回补丁与哈希证明", "回傳補丁與雜湊證明", "パッチ・proof_sha256")
+}
+
+func UpgradeWelcomeALACFlowVerify() string {
+	return pickLang("Local 4-gate verify", "本地四重校验写回", "本地四重校驗寫回", "端末 4 重検証・書込")
+}
+
+func UpgradeWelcomeALACHowChallengeTitle() string {
+	return pickLang(
+		"Challenge-response, no audio uploaded",
+		"挑战-响应校验，不上传音频",
+		"挑戰-回應校驗，不上傳音訊",
+		"音声を送らないチャレンジ照合",
+	)
+}
+
+func UpgradeWelcomeALACHowChallengeBody() string {
+	return pickLang(
+		"Apple clobbers 23 tail bits; AMDL sends only ISRC, anchors, and a nonce.",
+		"Apple 转义帧尾损覆盖 23 位末采样；本地仅发 ISRC、锚点与随机 nonce。",
+		"Apple 轉義幀尾損覆蓋 23 位末採樣；本地僅傳 ISRC、錨點與隨機 nonce。",
+		"破損した末尾 23bit に対し、ISRC・アンカー・乱数 nonce のみ送信します。",
+	)
+}
+
+func UpgradeWelcomeALACHowVerifyTitle() string {
+	return pickLang(
+		"Four local checks verify the same master",
+		"本地四重校验验证同母带，拦截错源与假冒",
+		"本地四重校驗驗證同母帶，攔截錯源與假冒",
+		"4 重検証で同一マスター確認・誤修復を遮断",
+	)
+}
+
+func UpgradeWelcomeALACHowVerifyBody() string {
+	return pickLang(
+		"Checks proof_sha256, intact high bits, acoustics, and re-decode before patching.",
+		"核验 proof_sha256、未损高位、声学检测与重解码，彻底拦截异母带与盲修。",
+		"核驗 proof_sha256、未損高位、聲學檢測與重解碼，徹底攔截異母帶與盲修。",
+		"proof_sha256・上位ビット・音響・再デコードで別マスターや誤補完を防止。",
+	)
+}
+
+func UpgradeWelcomeALACLimitScopeTitle() string {
+	return pickLang(
+		"Matching masters & standard tail damage",
+		"依赖同母带收录与标准单采样尾损",
+		"依賴同母帶收錄與標準單採樣尾損",
+		"同一マスター収録と標準破損が前提",
+	)
+}
+
+func UpgradeWelcomeALACLimitScopeBody() string {
+	return pickLang(
+		"Needs an ISRC and 16/24-bit tail damage; misses or timeouts fall back to local.",
+		"需有效 ISRC 且仅修 16/24-bit 单采样尾损；未收录或超时自动回退本地修复。",
+		"需有效 ISRC 且僅修 16/24-bit 單採樣尾損；未收錄或逾時自動回退本地修復。",
+		"有効な ISRC と 16/24bit 単一破損が条件。未収録や失敗時はローカル修復へ。",
+	)
+}
+
+func UpgradeWelcomeALACLimitFallbackTitle() string {
+	return pickLang(
+		"Still requires trusting the repair service",
+		"仍需信任所选的远程修复服务端",
+		"仍需信任所選的遠端修復服務端",
+		"修復サーバー自体への信頼は必要",
+	)
+}
+
+func UpgradeWelcomeALACLimitFallbackBody() string {
+	return pickLang(
+		"Lost 23 bits can't be self-proven; use only a trusted or self-hosted server.",
+		"丢失的 23 位无法本地自证，仅证服务端持有真母带；请只用可信或自建节点。",
+		"遺失的 23 位無法本地自證，僅證服務端持有真母帶；請只用可信或自建節點。",
+		"欠損 23bit 自体は証明不可。信頼できる公開または自前サーバーでのみ利用。",
+	)
 }
 
 func UpgradeWelcomeChangesTitle() string {
@@ -1424,56 +1512,47 @@ func UpgradeWelcomeChangesTitle() string {
 	)
 }
 
-func UpgradeWelcomeMVDRMTitle() string {
+func UpgradeWelcomeALACRepairTitle() string {
 	return pickLang(
-		"Unlock 4K (2160p) music videos (optional)",
-		"解锁 4K（2160p）音乐视频（可选）",
-		"解鎖 4K（2160p）音樂影片（可選）",
-		"4K（2160p）ミュージックビデオを解放（任意）",
+		"Remote lossless ALAC repair (optional)",
+		"远程无损 ALAC 修复（可选）",
+		"遠端無損 ALAC 修復（可選）",
+		"リモート無劣化 ALAC 修復（任意）",
 	)
 }
 
-func UpgradeWelcomeMVDRMBody() string {
+func UpgradeWelcomeALACRepairBody() string {
 	return pickLang(
-		"Built-in Enhanced HLS covers 1080p HEVC/HDR/Atmos; only 4K needs SL3000 or L1.",
-		"内置增强 HLS 已支持 1080p HDR/全景声，仅 4K 需导入密钥。",
-		"內建增強 HLS 已支援 1080p HDR/全景聲，僅 4K 需匯入金鑰。",
-		"内蔵の拡張 HLS で 1080p HDR/Atmos に対応、4K のみ鍵が必要。",
+		"Off by default with repair.amdl.dev ready; opt in under Quality settings.",
+		"默认关闭并预填 repair.amdl.dev，可在音质设置的文件校验中按需开启。",
+		"預設關閉並預填 repair.amdl.dev，可在音質設定的檔案驗證中按需開啟。",
+		"既定はオフ（repair.amdl.dev 設定済み）。音質設定のファイル検証から有効化できます。",
 	)
 }
 
-func UpgradeWelcomeNotchTitle() string {
+func UpgradeWelcomeShareExtBody() string {
 	return pickLang(
-		"macOS Notch mini player",
-		"macOS 灵动岛迷你播放器",
-		"macOS 動態島迷你播放器",
-		"macOS ノッチミニプレーヤー",
-	)
-}
-
-func UpgradeWelcomeNotchBody() string {
-	return pickLang(
-		"Show compact artwork and playback controls around the MacBook notch.",
-		"在 MacBook 刘海周围显示迷你封面与播控，随时可在播放设置中调整。",
-		"在 MacBook 瀏海周圍顯示迷你封面與播控，隨時可在播放設定中調整。",
-		"MacBook のノッチ周囲にミニアートと再生操作を表示（設定で変更可）。",
+		"Share links from Apple Music to download silently in the background.",
+		"在 Apple Music 中点「共享 → AMDL」即可静默后台下载，随时可在通用设置调整。",
+		"在 Apple Music 點「分享 → AMDL」即可靜默背景下載，隨時可在一般設定調整。",
+		"Apple Music の共有メニューから AMDL へ送り、バックグラウンドで自動保存。",
 	)
 }
 
 func UpgradeWelcomeDBTitle() string {
 	return pickLang(
-		"Database automatically upgraded to v17",
-		"数据库已自动备份并升级至 v17",
-		"資料庫已自動備份並升級至 v17",
-		"データベースを v17 へ自動更新",
+		"Database upgraded to v21 & remote rate limit",
+		"数据库自动升级至 v21 与远程后端限速",
+		"資料庫自動升級至 v21 與遠端後端限速",
+		"DB の v21 自動更新とリモート制限",
 	)
 }
 
 func UpgradeWelcomeDBBody() string {
 	return pickLang(
-		"amdl.db.v15.bak is saved beside amdl.db if you ever need to roll back.",
-		"首次启动已自动备份 amdl.db.v15.bak，如需回退旧版程序随时可停机还原。",
-		"首次啟動已自動備份 amdl.db.v15.bak，如需回退舊版程式隨時可停機還原。",
-		"初回起動時に amdl.db.v15.bak を保存済み。旧版へ戻す際も復元できます。",
+		"SQLite upgrades automatically; remote backends cap at 5 req/s by default.",
+		"首次启动自动迁移至 v21 并保留数据；远程解密后端默认限速 5 次/秒（0 不限）。",
+		"首次啟動自動遷移至 v21 並保留資料；遠端解密後端預設限速 5 次/秒（0 不限）。",
+		"起動時に v21 へ自動移行。リモート復号バックエンドは既定 5 req/s（0 で無制限）。",
 	)
 }

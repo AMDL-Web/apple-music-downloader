@@ -432,12 +432,12 @@ func runGPUDiffDialogsSuites(sess *gpuDiffSession, theme string) {
 		tt.Close()
 	}
 
-	// 9. Post-update Release Welcome 2-step flow (setup_upgrade.go)
-	if sess.wantSuite("desktop", []string{"setup", "upgrade", "modals", "actions"}, "upgrade-release-welcome-1280", "upgrade-release-changes-1280") {
+	// 9. Post-update Release Welcome multi-step flow (setup_upgrade.go)
+	if sess.wantSuite("desktop", []string{"setup", "upgrade", "modals", "actions"}, "upgrade-release-welcome-1280", "upgrade-release-alac-1280", "upgrade-release-changes-1280") {
 		s := mode.DefaultSettings()
-		s.Mode, s.LastSeenVersion = mode.Standalone, "2.6"
+		s.Mode, s.LastSeenVersion = mode.Standalone, "2.7"
 		a, _ := newTestApp(s)
-		a.Theme, a.AppVersion = theme, "v2.7.0"
+		a.Theme, a.AppVersion = theme, "v2.8.0"
 		a.Store.Conn.Phase, a.Store.Server.Read = client.Live, gpuDiffFixedNow
 		a.OpenReleaseWelcome(false, true)
 		tt := ui.NewTester(a.View, 1280, 800)
@@ -461,8 +461,8 @@ func runGPUDiffDialogsSuites(sess *gpuDiffSession, theme string) {
 				}
 			}
 		}
-		const id1, id2 = "upgrade-release-welcome-1280", "upgrade-release-changes-1280"
-		assertWelcome(id1, upgradeStageWelcome, []string{locales.UpgradeWelcomeFactMVTitle()}, []string{locales.UpgradeStepNext()})
+		const id1, idMid, id2 = "upgrade-release-welcome-1280", "upgrade-release-alac-1280", "upgrade-release-changes-1280"
+		assertWelcome(id1, upgradeStageWelcome, []string{a.currentUpgradeTitle()}, []string{locales.UpgradeStepNext()})
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: id1, Group: "desktop", Kind: "screen", Tags: []string{"setup", "upgrade", "modals"},
 			Description: "Desktop 1280x800 Release Welcome step 1 (What's New highlights)",
@@ -470,13 +470,23 @@ func runGPUDiffDialogsSuites(sess *gpuDiffSession, theme string) {
 		})
 		gpuDiffDialogClick(t, tt, ui.RoleButton, locales.UpgradeStepNext(), id1)
 		gpuDiffSettle(tt, 5)
+		if a.currentUpgradeStage() != upgradeStageChanges {
+			assertWelcome(idMid, a.currentUpgradeStage(), nil, []string{locales.UpgradeStepPrev(), locales.UpgradeStepNext()})
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: idMid, Group: "desktop", Kind: "action", Tags: []string{"setup", "upgrade", "actions"},
+				Description: "Desktop 1280x800 Release Welcome step 2 (Remote ALAC repair principles & limitations)",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+			gpuDiffDialogClick(t, tt, ui.RoleButton, locales.UpgradeStepNext(), idMid)
+			gpuDiffSettle(tt, 5)
+		}
 		assertWelcome(id2, upgradeStageChanges,
-			[]string{locales.UpgradeWelcomeChangesTitle(), locales.UpgradeWelcomeMVDRMTitle(), locales.UpgradeWelcomeDBTitle()},
-			[]string{locales.UpgradeStepPrev(), locales.UpgradeWelcomeOpenMVSettings(), locales.UpgradeEnterAMDLAction()},
+			[]string{locales.UpgradeWelcomeChangesTitle(), locales.UpgradeWelcomeDBTitle()},
+			[]string{locales.UpgradeStepPrev(), locales.UpgradeEnterAMDLAction()},
 		)
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: id2, Group: "desktop", Kind: "action", Tags: []string{"setup", "upgrade", "actions"},
-			Description: "Desktop 1280x800 Release Welcome step 2 (Quick setup & upgrade notes)",
+			Description: "Desktop 1280x800 Release Welcome final step (Quick setup & upgrade notes)",
 			Width:       1280, Height: 800, Theme: theme,
 		})
 		tt.Close()
@@ -534,6 +544,7 @@ func TestGPUVisualDiffDialogsHeadless(t *testing.T) {
 		"settings-device-slots-modal-1280",
 		"wrapper-connect-modal-1280",
 		"upgrade-release-welcome-1280",
+		"upgrade-release-alac-1280",
 		"upgrade-release-changes-1280",
 		"upgrade-wasm-welcome-1280",
 	}

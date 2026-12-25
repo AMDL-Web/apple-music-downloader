@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
@@ -36,9 +36,6 @@ func (a *App) currentUpgradeTitle() string {
 	return locales.SetupUpgradeTitle(upgradeDisplayVersion(a.currentReleaseVersion()))
 }
 
-// This is a one-time release note, not a second backend migration tool.
-const tagPaddingNotice = "m4a-tag-padding-notice"
-
 func (a *App) supportsTagPadding() bool {
 	if a.Settings.Mode != mode.Remote {
 		return true
@@ -58,12 +55,6 @@ func (a *App) alreadyOfferedFaststart() bool {
 		t != nil && (t.Dismissed || t.PaddingOnly() || t.LastRun != nil && t.LastRun.Migrated > 0)
 }
 
-func (a *App) showTagPaddingNotice() bool {
-	return a.supportsTagPadding() && a.alreadyOfferedFaststart() &&
-		!a.Settings.UpgradeDismissed(tagPaddingNotice) &&
-		!slices.Contains(a.su.upgradeStages, upgradeStageFaststart)
-}
-
 // markReleaseWelcomeSeen persists LastSeenVersion (and clears any pending
 // relaunch welcome flag) once the user completes or skips the welcome stage.
 func (a *App) markReleaseWelcomeSeen() {
@@ -73,9 +64,6 @@ func (a *App) markReleaseWelcomeSeen() {
 	ver := a.currentReleaseVersion()
 	next := a.Settings
 	next.MarkReleaseWelcomeSeen(ver)
-	if a.showTagPaddingNotice() || a.supportsTagPadding() && slices.Contains(a.su.upgradeStages, upgradeStageFaststart) {
-		next.DismissUpgrade(tagPaddingNotice)
-	}
 	if next == a.Settings {
 		return
 	}
@@ -122,7 +110,7 @@ func (a *App) OpenReleaseUpgrade(includeWelcome bool, legacy *mode.LegacyWrapper
 		stages = append(stages, upgradeStageFaststart)
 	}
 	if includeWelcome {
-		stages = append(stages, upgradeStageWelcome, upgradeStageChanges)
+		stages = append(stages, upgradeStageWelcome, upgradeStageALACInfo, upgradeStageChanges)
 	}
 	a.openUpgradeStages(legacy, stages, first)
 	if includeWelcome {
@@ -234,7 +222,7 @@ func (a *App) OpenUpgradeGuide(first bool) {
 }
 
 func isWelcomePipelineStage(stage upgradePipelineStage) bool {
-	return stage == upgradeStageWelcome || stage == upgradeStageChanges
+	return stage == upgradeStageWelcome || stage == upgradeStageALACInfo || stage == upgradeStageChanges
 }
 
 // setupUpgradePipeline renders the unified multi-version upgrade pipeline:
@@ -286,11 +274,11 @@ func (a *App) finishWelcomeToSettings(section string) {
 	a.goSettingsAllowed(section)
 }
 
-func (a *App) welcomeOpenMVSettingsButton(key string) {
-	button(buttonPlain, locales.UpgradeWelcomeOpenMVSettings(), icVideo).Key(key).Style(
+func (a *App) welcomeOpenQualitySettingsButton(key string) {
+	button(buttonPlain, locales.UpgradeWelcomeOpenQualitySettings(), icShield).Key(key).Style(
 		style.Height(26), style.Padding(0, 10), style.NoShrink(true),
 	).OnClick(func() {
-		a.finishWelcomeToSettings("music_video")
+		a.finishWelcomeToSettings("quality")
 	})
 }
 
@@ -298,21 +286,30 @@ func (a *App) setupWelcomePipelineStage() {
 	f := &a.su
 	f.ensureSignals()
 
-	notchOn := ui.NewSignal(a.Settings.NotchPlayer)
+	readShareExt := func() shareext.Status {
+		if a.Act == nil {
+			return shareext.Status{State: shareext.StateUnavailable}
+		}
+		return a.Act.ShareExtensionStatus()
+	}
+	shareExtOn := ui.NewSignal(readShareExt().Enabled())
+	shareExtErr := ui.NewSignal("")
+	var shareExtBusy bool
 	ui.WatchFunc(func() bool {
 		_ = a.sig.revSettingsForm.Get()
 		_ = a.sig.appRuntime.Get()
-		return a.Settings.NotchPlayer
+		return readShareExt().Enabled()
 	}, func(on, _ bool) {
-		notchOn.Set(on)
+		if !shareExtBusy {
+			shareExtOn.Set(on)
+		}
 	}, nil)
 
 	type welcomeKey struct {
-		stage  upgradePipelineStage
-		idx    int
-		step   int
-		notice bool
-		notch  bool
+		stage    upgradePipelineStage
+		idx      int
+		step     int
+		shareExt bool
 	}
 	ui.Box().Style(
 		style.Width(style.Fill),
@@ -327,8 +324,8 @@ func (a *App) setupWelcomePipelineStage() {
 		ui.DynamicOn(func() welcomeKey {
 			_ = a.sig.revSetup.Get()
 			_ = a.sig.revServer.Get()
-			notchAvail := a.Player != nil && a.Player.NotchAvailable
-			return welcomeKey{a.currentUpgradeStage(), f.upgradeStageIdx, f.upgradeStep, a.showTagPaddingNotice(), notchAvail}
+			_ = a.sig.appRuntime.Get()
+			return welcomeKey{a.currentUpgradeStage(), f.upgradeStageIdx, f.upgradeStep, readShareExt().Available()}
 		}, func(key welcomeKey) {
 			kicker := a.upgradeStageKicker()
 			if key.stage == upgradeStageWelcome {
@@ -343,38 +340,49 @@ func (a *App) setupWelcomePipelineStage() {
 				return
 			}
 
+			if key.stage == upgradeStageALACInfo {
+				ui.Column().Key("welcome-alac-info-stage").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+					upgradePipelineHeader(false, kicker, locales.UpgradeWelcomeALACPageTitle(), "")
+					upgradeWelcomeALACFlowDiagram()
+					upgradeAiryFactListCompact(welcomeALACPrincipleFacts(), 10, 0)
+					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
+					upgradeAiryFactListCompact(welcomeALACLimitFacts(), 10, 0)
+				})
+				return
+			}
+
 			ui.Column().Key("welcome-changes-stage").Style(style.Width(style.Fill), style.Gap(14)).Children(func() {
 				upgradePipelineHeader(false, kicker, locales.UpgradeWelcomeChangesTitle(), "")
 
-				// 1. Optional 4K/HDR/Atmos Music Video DRM quick link
+				// 1. Optional remote v2 lossless ALAC repair quick link
 				ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
 					iconWell(34, adaptiveInk.AccentSoft, style.Margin(3, 0, 0, 0)).Children(func() {
-						ui.Icon(icVideo).Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
+						ui.Icon(icShield).Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
 					})
 					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-							ui.Text(locales.UpgradeWelcomeMVDRMTitle()).Style(
+							ui.Text(locales.UpgradeWelcomeALACRepairTitle()).Style(
 								style.FontSize(14), style.FontWeight(600), style.TextColor(adaptiveInk.Fg),
 								style.Grow(1), style.Shrink(1), style.MinWidth(0),
 							)
-							a.welcomeOpenMVSettingsButton("welcome-open-mv-settings-btn")
+							a.welcomeOpenQualitySettingsButton("welcome-open-quality-settings-btn")
 						})
-						ui.Text(locales.UpgradeWelcomeMVDRMBody()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
+						ui.Text(locales.UpgradeWelcomeALACRepairBody()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
 					})
 				})
 
-				// 2. macOS-only Notch mini player quick toggle (hidden on Linux/Windows/Wasm)
-				if key.notch {
+				// 2. macOS-only Share Extension quick toggle (hidden on Linux/Windows/Wasm)
+				if key.shareExt {
 					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
 					ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
 						iconWellFn(34, func() style.Color {
-							if notchOn.Get() {
+							if shareExtOn.Get() {
 								return adaptiveInk.OKSoft
 							}
 							return adaptiveInk.Wash
 						}, style.Margin(1, 0, 0, 0)).Children(func() {
-							ui.Icon(icNote).Style(style.FontSize(16), style.TextColor(func() style.Color {
-								if notchOn.Get() {
+							ui.Icon(icLink).Style(style.FontSize(16), style.TextColor(func() style.Color {
+								if shareExtOn.Get() {
 									return adaptiveInk.OK
 								}
 								return adaptiveInk.Muted
@@ -382,30 +390,49 @@ func (a *App) setupWelcomePipelineStage() {
 						})
 						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 							ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-								ui.Text(locales.UpgradeWelcomeNotchTitle()).Style(
+								ui.Text(locales.SettingsShareExtTitle()).Style(
 									style.FontSize(14), style.FontWeight(600), style.TextColor(adaptiveInk.Fg),
 									style.Grow(1), style.Shrink(1), style.MinWidth(0),
 								)
-								toggle("welcome-notch-player", notchOn, locales.UpgradeWelcomeNotchTitle()).
+								toggle("welcome-share-extension", shareExtOn, locales.SettingsShareExtTitle()).
 									Style(style.NoShrink(true)).
 									OnChange(func() {
-										on := notchOn.Peek()
-										a.changePlayback(func(next *mode.Settings) {
-											next.NotchPlayer = on
-											if on {
-												next.NotchGreeted = true
+										if a.Act == nil || shareExtBusy {
+											shareExtOn.Set(readShareExt().Enabled())
+											return
+										}
+										want := shareExtOn.Peek()
+										shareExtBusy = true
+										shareExtErr.Set("")
+										a.Act.SetShareExtensionEnabled(want, func(next shareext.Status, errMsg string) {
+											shareExtBusy = false
+											if errMsg != "" {
+												shareExtErr.Set(errMsg)
+												shareExtOn.Set(readShareExt().Enabled())
+											} else {
+												shareExtErr.Set("")
+												shareExtOn.Set(next.Enabled())
 											}
+											a.Sync()
 										})
 									})
 							})
-							ui.Text(locales.UpgradeWelcomeNotchBody()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
+							ui.Text(locales.UpgradeWelcomeShareExtBody()).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.55))
+							ui.Show(func() bool { return shareExtErr.Get() != "" }, func() {
+								ui.Row().Style(style.Padding(2, 0, 0, 0)).Children(func() {
+									ui.Text(func() string { return shareExtErr.Get() }).Style(
+										style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.4),
+										style.SingleLine(true), style.Ellipsis("…"),
+									)
+								})
+							})
 						})
 					})
 				}
 
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
 
-				// 3. Automatic SQLite v17 migration & backup note
+				// 3. Automatic SQLite v21 upgrade & remote backend rate-limit note
 				upgradeAiryFactListCompact([]upgradeAiryFact{
 					{
 						Icon:  icDisk,
@@ -414,22 +441,6 @@ func (a *App) setupWelcomePipelineStage() {
 						Tone:  "ok",
 					},
 				}, 12, 0)
-
-				if key.notice {
-					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
-					sep := " · "
-					if locales.Current() == "ja" {
-						sep = "・"
-					}
-					upgradeAiryFactListCompact([]upgradeAiryFact{
-						{
-							Icon:  icBolt,
-							Title: locales.UpgradeTagTitle() + sep + locales.UpgradeTagOptional(),
-							Body:  locales.UpgradeTagNotice(),
-							Tone:  "accent",
-						},
-					}, 12, 0)
-				}
 			})
 		})
 	})
@@ -446,7 +457,7 @@ func (a *App) setupWelcomePipelineStage() {
 		return footerKey{a.currentUpgradeStage(), f.upgradeStep, f.upgradeStageIdx+1 < len(f.upgradeStages), canBack}
 	}, func(fk footerKey) {
 		switch fk.stage {
-		case upgradeStageWelcome:
+		case upgradeStageWelcome, upgradeStageALACInfo:
 			a.upgradePipelineFooter(
 				fk.canBack, false, func() { a.stepUpgradePipelineBack() },
 				"", false, nil,
