@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
@@ -41,12 +42,12 @@ func TestSetupUpgradeOptionalTagEditing(t *testing.T) {
 		t.Fatalf("advance welcome to final setup stage: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Faster M4A tag editing · Optional") || tt.HasText("Continue") {
-		t.Fatalf("expected optional tag notice on final welcome step: %v", tt.Texts())
+	if tt.HasText("Faster M4A tag editing · Optional") || tt.HasText("Continue") {
+		t.Fatalf("retired v2.6 tag-padding notice must not appear on 2.8 welcome step: %v", tt.Texts())
 	}
 	a.markReleaseWelcomeSeen()
-	if a.showTagPaddingNotice() || !a.Settings.UpgradeDismissed(client.UpgradeToolFaststartM4A) {
-		t.Fatal("the note should only appear once and must not reset the old dismissal")
+	if !a.Settings.UpgradeDismissed(client.UpgradeToolFaststartM4A) {
+		t.Fatal("completing welcome must not reset the old Faststart dismissal")
 	}
 	a.OpenUpgradeToolGuide(client.UpgradeToolFaststartM4A, false)
 	tt.Frame()
@@ -73,7 +74,7 @@ func TestUpgradeBackgroundAndRemoteCompatibility(t *testing.T) {
 	// In 2.5 a background run left the local dismissal unset, and the
 	// backend might still be connecting when the first frame is drawn.
 	a.OpenReleaseWelcome(true, true)
-	if a.currentUpgradeStage() != upgradeStageWelcome || !a.showTagPaddingNotice() {
+	if a.currentUpgradeStage() != upgradeStageWelcome {
 		t.Fatal("previous wizard must not take over the welcome screen again")
 	}
 	a.Settings.Mode = mode.Remote
@@ -81,12 +82,12 @@ func TestUpgradeBackgroundAndRemoteCompatibility(t *testing.T) {
 		ID:    client.UpgradeToolFaststartM4A,
 		Probe: &client.UpgradeProbeSummary{Scanned: 1, Compliant: 1},
 	}}
-	if a.showTagPaddingNotice() || a.supportsTagPadding() {
+	if a.supportsTagPadding() {
 		t.Fatal("old remote backend cannot offer tag padding migration")
 	}
 	a.Store.Upgrades.Tools[0].SupportsTagPadding = true
-	if !a.showTagPaddingNotice() {
-		t.Fatal("capable backend should enable the optional note")
+	if !a.supportsTagPadding() {
+		t.Fatal("capable backend should report tag padding support")
 	}
 }
 
@@ -527,12 +528,12 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		}
 	}
 
-	t.Run("Faststart leads before 2.7 highlights and quick setup; FLAC stays opt-in tool button", func(t *testing.T) {
+	t.Run("Faststart leads before 2.8 highlights and quick setup; FLAC stays opt-in tool button", func(t *testing.T) {
 		s := mode.DefaultSettings()
 		s.Mode = mode.Standalone
-		s.PendingWelcomeVersion = "2.7"
+		s.PendingWelcomeVersion = "2.8"
 		a, act := newTestApp(s)
-		a.AppVersion = "v2.7.0"
+		a.AppVersion = "v2.8.0"
 		a.Store.Upgrades.Loaded = true
 		a.Store.Upgrades.Tools = fullTools()
 
@@ -543,7 +544,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		// Stage 1: Faststart M4A (recommended) leads with app icon & welcome title.
 		for _, want := range []string{
 			"Stage 1 of 3 · Faststart M4A",
-			"Welcome to AMDL 2.7",
+			"Welcome to AMDL 2.8",
 			"312 / 1420",
 			"Skip guide",
 			"Skip this step",
@@ -554,18 +555,18 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			}
 		}
 
-		// Skipping Faststart goes directly to Stage 2: More in AMDL 2.7 (FLAC is NOT auto-expanded).
+		// Skipping Faststart goes directly to Stage 2: More in AMDL 2.8 (FLAC is NOT auto-expanded).
 		if err := tt.Click("Skip this step"); err != nil {
 			t.Fatalf("skip Faststart -> What's New: %v", err)
 		}
 		tt.Frame()
 		for _, want := range []string{
 			"Stage 2 of 3 · What's New",
-			"More in AMDL 2.7",
-			"Music Video downloads & DRM pool",
-			"Built-in 16:9 cinema player & PiP",
-			"Widescreen browsing & narrow layouts",
-			"Official WebAssembly Web Console",
+			"More in AMDL 2.8",
+			"Cloud Library upload & cross-region transfer",
+			"Four-platform song recognition",
+			"Remote v2 lossless ALAC repair",
+			"Uploaded songs, personal playlists & Share",
 			"Back",
 			"Continue",
 			"Skip guide",
@@ -583,9 +584,9 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		for _, want := range []string{
 			"Stage 3 of 3 · Quick Setup",
 			"Quick setup & upgrade notes",
-			"Unlock 4K (2160p) music videos (optional)",
-			"Open MV settings",
-			"Database automatically upgraded to v17",
+			"Remote lossless ALAC repair (optional)",
+			"Open Quality settings",
+			"Database upgraded to v21 & remote rate limit",
 			"Back",
 			"Open AMDL",
 		} {
@@ -593,8 +594,8 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 				t.Fatalf("stage 3 (Quick Setup) missing %q in %q", want, tt.Texts())
 			}
 		}
-		if tt.HasText("macOS Notch mini player") {
-			t.Fatalf("Notch toggle should stay hidden when NotchAvailable=false")
+		if tt.HasText("macOS Share Extension") {
+			t.Fatalf("Share Extension toggle should stay hidden when unavailable")
 		}
 		if tt.HasText("Skip guide") {
 			t.Fatalf("final Quick Setup page should not show redundant top-right Skip guide")
@@ -607,8 +608,8 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		if a.Screen != ScreenHome || a.upgradePipelineActive() {
 			t.Fatalf("expected ScreenHome after welcome completion, screen=%v active=%v", a.Screen, a.upgradePipelineActive())
 		}
-		if act.applied.LastSeenVersion != "2.7" || act.applied.PendingWelcomeVersion != "" {
-			t.Fatalf("expected LastSeenVersion=2.7 and cleared PendingWelcomeVersion, got %+v", act.applied)
+		if act.applied.LastSeenVersion != "2.8" || act.applied.PendingWelcomeVersion != "" {
+			t.Fatalf("expected LastSeenVersion=2.8 and cleared PendingWelcomeVersion, got %+v", act.applied)
 		}
 	})
 
@@ -616,7 +617,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		s := mode.DefaultSettings()
 		s.Mode = mode.Standalone
 		a, act := newTestApp(s)
-		a.AppVersion = "v2.7.0"
+		a.AppVersion = "v2.8.0"
 		a.Store.Upgrades.Loaded = true
 		a.Store.Upgrades.Tools = fullTools()
 
@@ -631,8 +632,8 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		if a.Screen != ScreenHome || a.upgradePipelineActive() {
 			t.Fatalf("Skip guide should exit directly to ScreenHome, screen=%v active=%v", a.Screen, a.upgradePipelineActive())
 		}
-		if act.applied.LastSeenVersion != "2.7" {
-			t.Fatalf("Skip guide should persist LastSeenVersion=2.7, got %+v", act.applied)
+		if act.applied.LastSeenVersion != "2.8" {
+			t.Fatalf("Skip guide should persist LastSeenVersion=2.8, got %+v", act.applied)
 		}
 	})
 
@@ -640,7 +641,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		s := mode.DefaultSettings()
 		s.Mode = mode.Standalone
 		a, act := newTestApp(s)
-		a.AppVersion = "v2.7.0"
+		a.AppVersion = "v2.8.0"
 		a.Store.Upgrades.Loaded = true
 		tools := fullTools()
 		tools[0].State = client.UpgradeStateRunning
@@ -664,7 +665,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			t.Fatalf("click Background & continue: %v", err)
 		}
 		tt.Frame()
-		if a.currentUpgradeStage() != upgradeStageWelcome || !tt.HasText("More in AMDL 2.7") {
+		if a.currentUpgradeStage() != upgradeStageWelcome || !tt.HasText("More in AMDL 2.8") {
 			t.Fatalf("expected What's New stage after moving running Faststart to background, stage=%q texts=%q", a.currentUpgradeStage(), tt.Texts())
 		}
 		if err := tt.Click("Continue"); err != nil {
@@ -675,8 +676,8 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			t.Fatalf("click Open AMDL: %v", err)
 		}
 		tt.Frame()
-		if a.Screen != ScreenHome || act.applied.LastSeenVersion != "2.7" {
-			t.Fatalf("expected ScreenHome and LastSeenVersion=2.7, screen=%v settings=%+v", a.Screen, act.applied)
+		if a.Screen != ScreenHome || act.applied.LastSeenVersion != "2.8" {
+			t.Fatalf("expected ScreenHome and LastSeenVersion=2.8, screen=%v settings=%+v", a.Screen, act.applied)
 		}
 		if !act.applied.UpgradeDismissed(client.UpgradeToolFaststartM4A) {
 			t.Fatal("sending a migration to the background must dismiss the old wizard")
@@ -687,7 +688,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 		s := mode.DefaultSettings()
 		s.Mode = mode.Standalone
 		a, _ := newTestApp(s)
-		a.AppVersion = "v2.7.0"
+		a.AppVersion = "v2.8.0"
 		a.Store.Upgrades.Loaded = true
 		a.Store.Upgrades.Tools = fullTools()
 		legacy := &mode.LegacyWrapper{
@@ -771,29 +772,27 @@ func TestSetupWASMConsoleWelcomeFlow(t *testing.T) {
 	}
 }
 
-func TestWelcome27QuickSetupNotchAndMVSettings(t *testing.T) {
+func TestWelcome28QuickSetupShareExtAndQualitySettings(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
 	s := mode.DefaultSettings()
 	s.Mode = mode.Standalone
-	s.LastSeenVersion = "2.6"
+	s.LastSeenVersion = "2.7"
 	a, act := newTestApp(s)
+	act.shareExtStatus = shareext.Status{State: shareext.StateDisabled, ExtensionID: shareext.ExtensionID}
 	a.Act = applyingActions{fakeActions: act, app: a}
-	a.AppVersion = "v2.7.0"
-	p := NewPlayback()
-	p.NotchAvailable = true
-	a.Player = p
+	a.AppVersion = "v2.8.0"
 
 	a.OpenReleaseWelcome(false, true)
 	tt := stillTester(a.View, 1280, 800)
 	defer func() { tt.SetLocale(""); tt.Close() }()
 
-	// Dynamic zh-Hans eyebrow derives version from AppVersion instead of hardcoding 2.6.
+	// Dynamic zh-Hans eyebrow derives version from AppVersion.
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
-	if !tt.HasText("阶段 1 / 2 · 2.7 新特性") || !tt.HasText("欢迎升级到 AMDL 2.7") {
-		t.Fatalf("expected dynamic 2.7 zh-Hans eyebrow and title, got %q", tt.Texts())
+	if !tt.HasText("阶段 1 / 2 · 2.8 新特性") || !tt.HasText("欢迎升级到 AMDL 2.8") {
+		t.Fatalf("expected dynamic 2.8 zh-Hans eyebrow and title, got %q", tt.Texts())
 	}
 	tt.SetLocale("en")
 	tt.Frame()
@@ -803,29 +802,42 @@ func TestWelcome27QuickSetupNotchAndMVSettings(t *testing.T) {
 		t.Fatalf("advance to Quick Setup: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("macOS Notch mini player") {
-		t.Fatalf("expected Notch toggle when NotchAvailable=true: %q", tt.Texts())
+	if !tt.HasText("Share extension") {
+		t.Fatalf("expected Share Extension toggle when available: %q", tt.Texts())
 	}
 
-	// Toggle Notch Player on from the welcome screen.
-	if err := tt.Click("macOS Notch mini player"); err != nil {
-		t.Fatalf("toggle Notch player: %v", err)
+	// Failed Share Extension toggle rolls back state and surfaces the error inline.
+	act.setShareExtFn = func(_ bool, done func(shareext.Status, string)) {
+		done(act.shareExtStatus, "pluginkit unavailable")
+	}
+	if err := tt.Click("Share extension"); err != nil {
+		t.Fatalf("toggle Share Extension (error path): %v", err)
 	}
 	tt.Frame()
-	if !a.Settings.NotchPlayer || !a.Settings.NotchGreeted {
-		t.Fatalf("expected NotchPlayer=true NotchGreeted=true, got %+v", a.Settings)
+	if act.shareExtStatus.Enabled() || !tt.HasText("pluginkit unavailable") {
+		t.Fatalf("expected rollback and inline error, status=%+v texts=%q", act.shareExtStatus, tt.Texts())
 	}
 
-	// Click Open MV settings: marks 2.7 welcome seen and navigates to music_video settings.
-	if err := tt.Click("Open MV settings"); err != nil {
-		t.Fatalf("click Open MV settings: %v", err)
+	// Successful toggle enables Share Extension and clears the error.
+	act.setShareExtFn = nil
+	if err := tt.Click("Share extension"); err != nil {
+		t.Fatalf("toggle Share Extension: %v", err)
 	}
 	tt.Frame()
-	if a.Screen != ScreenSettings || a.set.page != "music_video" {
-		t.Fatalf("expected ScreenSettings(music_video), got screen=%v page=%q", a.Screen, a.set.page)
+	if !act.shareExtStatus.Enabled() || tt.HasText("pluginkit unavailable") {
+		t.Fatalf("expected Share Extension enabled without stale error, status=%+v texts=%q", act.shareExtStatus, tt.Texts())
 	}
-	if act.applied == nil || act.applied.LastSeenVersion != "2.7" {
-		t.Fatalf("expected LastSeenVersion=2.7 after opening MV settings, got %+v", act.applied)
+
+	// Click Open Quality settings: marks 2.8 welcome seen and navigates to quality settings.
+	if err := tt.Click("Open Quality settings"); err != nil {
+		t.Fatalf("click Open Quality settings: %v", err)
+	}
+	tt.Frame()
+	if a.Screen != ScreenSettings || a.set.page != "quality" {
+		t.Fatalf("expected ScreenSettings(quality), got screen=%v page=%q", a.Screen, a.set.page)
+	}
+	if act.applied == nil || act.applied.LastSeenVersion != "2.8" {
+		t.Fatalf("expected LastSeenVersion=2.8 after opening Quality settings, got %+v", act.applied)
 	}
 }
 

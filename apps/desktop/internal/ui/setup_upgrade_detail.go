@@ -800,27 +800,27 @@ func alacRepairEffectFacts() []upgradeAiryFact {
 func welcomeHighlightFacts() []upgradeAiryFact {
 	return []upgradeAiryFact{
 		{
-			Icon:  icVideo,
-			Title: locales.UpgradeWelcomeFactMVTitle(),
-			Body:  locales.UpgradeWelcomeFactMVBody(),
+			Icon:  icUpload,
+			Title: locales.UpgradeWelcomeFactCloudTitle(),
+			Body:  locales.UpgradeWelcomeFactCloudBody(),
 			Tone:  "accent",
 		},
 		{
-			Icon:  icNote,
-			Title: locales.UpgradeWelcomeFactCinemaTitle(),
-			Body:  locales.UpgradeWelcomeFactCinemaBody(),
+			Icon:  icRecognize,
+			Title: locales.UpgradeWelcomeFactRecognizeTitle(),
+			Body:  locales.UpgradeWelcomeFactRecognizeBody(),
 			Tone:  "ok",
 		},
 		{
-			Icon:  icLaptop,
-			Title: locales.UpgradeWelcomeFactBrowseTitle(),
-			Body:  locales.UpgradeWelcomeFactBrowseBody(),
+			Icon:  icShield,
+			Title: locales.UpgradeWelcomeFactALACRepairTitle(),
+			Body:  locales.UpgradeWelcomeFactALACRepairBody(),
 			Tone:  "accent",
 		},
 		{
-			Icon:  icGlobe,
-			Title: locales.UpgradeWelcomeFactWASMTitle(),
-			Body:  locales.UpgradeWelcomeFactWASMBody(),
+			Icon:  icLink,
+			Title: locales.UpgradeWelcomeFactPersonalShareTitle(),
+			Body:  locales.UpgradeWelcomeFactPersonalShareBody(),
 			Tone:  "ok",
 		},
 	}

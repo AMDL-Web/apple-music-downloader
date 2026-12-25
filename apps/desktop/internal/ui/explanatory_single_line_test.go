@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -325,12 +326,11 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("faststart-legacy-guide-sub", locales.UpgradeLegacyGuideSubtitle(), 540, 13.5, 1.55)
 			assertOneLineInBox("faststart-legacy-status-sub", locales.UpgradeLegacyFaststartStatusSub("18.4 GiB"), 520, 12, 1.4)
 
-			// 1c. Release Welcome two-stage pipeline (2.7 Highlights -> Quick Setup & Upgrade Notes).
-			a.AppVersion = "v2.7.0"
-			if a.Player == nil {
-				a.Player = NewPlayback()
+			// 1c. Release Welcome two-stage pipeline (2.8 Highlights -> Quick Setup & Upgrade Notes).
+			a.AppVersion = "v2.8.0"
+			if act, ok := a.Act.(*fakeActions); ok {
+				act.shareExtStatus = shareext.Status{State: shareext.StateEnabled, ExtensionID: shareext.ExtensionID}
 			}
-			a.Player.NotchAvailable = true
 			a.Settings.DismissUpgrade(client.UpgradeToolFaststartM4A)
 			a.OpenReleaseWelcome(false, true)
 			tt.Frame()
@@ -340,10 +340,9 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			a.advanceUpgradeStage()
 			tt.Frame()
-			assertOneLine(tt, a.uiCtx(), "welcome-mv-drm", locales.UpgradeWelcomeMVDRMBody(), 13, 1.55)
-			assertOneLine(tt, a.uiCtx(), "welcome-notch", locales.UpgradeWelcomeNotchBody(), 13, 1.55)
+			assertOneLine(tt, a.uiCtx(), "welcome-alac-repair", locales.UpgradeWelcomeALACRepairBody(), 13, 1.55)
+			assertOneLine(tt, a.uiCtx(), "welcome-share-ext", locales.UpgradeWelcomeShareExtBody(), 13, 1.55)
 			assertOneLine(tt, a.uiCtx(), "welcome-db", locales.UpgradeWelcomeDBBody(), 13, 1.55)
-			assertOneLine(tt, a.uiCtx(), "tag-space-note", locales.UpgradeTagNotice(), 13, 1.55)
 
 			// 1d. Legacy Wrapper upgrade wizard: Steps 1, 2.
 			legacy := &mode.LegacyWrapper{
