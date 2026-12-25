@@ -102,8 +102,18 @@ func writeMP4MetadataContextWithPadding(ctx context.Context, path string, tags a
 
 // writeMP4LyricsWithLimit rewrites only the embedded lyrics atom while
 // respecting streamLimit when a tail-moov file requires a streaming faststart
-// remux.
+// remux. Concurrent writes to path are serialized via processOutputLocks.
 func writeMP4LyricsWithLimit(ctx context.Context, path, lyrics string, streamLimit *limits.Semaphore) error {
+	unlock, err := processOutputLocks.acquireContext(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return writeMP4LyricsWithLimitLocked(ctx, path, lyrics, streamLimit)
+}
+
+// writeMP4LyricsWithLimitLocked requires the caller to hold processOutputLocks for path.
+func writeMP4LyricsWithLimitLocked(ctx context.Context, path, lyrics string, streamLimit *limits.Semaphore) error {
 	if streamLimit != nil {
 		if st, err := ammp4.ProbeFaststart(path); err == nil && st.NeedsMigration() {
 			release, err := streamLimit.Acquire(ctx)
@@ -130,7 +140,21 @@ func writeMP4ReplayGainWithLimit(ctx context.Context, path string, rg replayGain
 // writeMP4ReplayGainDirect writes ReplayGain tags to path, skipping the
 // pre-write ProbeFaststart open when knownFaststart confirms the file was
 // already written with a head faststart slot (e.g. freshly muxed in this run).
+// Concurrent writes to path are serialized via processOutputLocks.
 func writeMP4ReplayGainDirect(ctx context.Context, path string, rg replayGainTags, streamLimit *limits.Semaphore, knownFaststart bool) error {
+	if len(rg.mp4CustomMap()) == 0 {
+		return nil
+	}
+	unlock, err := processOutputLocks.acquireContext(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return writeMP4ReplayGainDirectLocked(ctx, path, rg, streamLimit, knownFaststart)
+}
+
+// writeMP4ReplayGainDirectLocked requires the caller to hold processOutputLocks for path.
+func writeMP4ReplayGainDirectLocked(ctx context.Context, path string, rg replayGainTags, streamLimit *limits.Semaphore, knownFaststart bool) error {
 	custom := rg.mp4CustomMap()
 	if len(custom) == 0 {
 		return nil

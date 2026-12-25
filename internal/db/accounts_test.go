@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"amdl/internal/domain"
 )
@@ -291,4 +292,207 @@ func TestResetLegacyAccountsForMigration(t *testing.T) {
 	if counts, err := store.AppleLibraryCounts(ctx, "native-1"); err != nil || counts["albums"] != 1 || counts["playlists"] != 1 {
 		t.Fatalf("re-adopted counts = %v, %v", counts, err)
 	}
+}
+
+func TestAccountSyncMigrationAndDeleteIncludeCloudTables(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	seedCloudForAccount := func(t *testing.T, store *Store, acctID, libID string, rev uint32, jobID, dedupeKey string, cloudID uint32) {
+		t.Helper()
+		ctx := t.Context()
+		if _, err := store.db.ExecContext(ctx,
+			`INSERT INTO cloud_account_state(account_id, persistent_library_id, last_daap_revision, updated_at) VALUES(?, ?, ?, ?)`,
+			acctID, libID, rev, formatTime(now)); err != nil {
+			t.Fatalf("seed cloud_account_state: %v", err)
+		}
+		if err := store.CreateCloudJob(ctx, domain.CloudJobDetail{
+			JobSummary: domain.CloudJobSummary{
+				ID:               jobID,
+				Kind:             domain.CloudJobKindUploadFiles,
+				AccountID:        acctID,
+				TargetStorefront: "us",
+				Title:            "Upload " + acctID,
+				Status:           domain.CloudJobCompleted,
+				CreatedAt:        now,
+				UpdatedAt:        now,
+			},
+			Items: []domain.CloudJobItem{{
+				ID:         jobID + "-item-1",
+				JobID:      jobID,
+				Position:   0,
+				SourceKind: "file",
+				SourceRef:  "/tmp/a.m4a",
+				Title:      "Track",
+				Status:     domain.CloudItemCompleted,
+				Outcome:    domain.CloudOutcomeUploaded,
+				CloudID:    cloudID,
+				DedupeKey:  dedupeKey,
+				UpdatedAt:  now,
+			}},
+		}, []byte(`{}`)); err != nil {
+			t.Fatalf("CreateCloudJob: %v", err)
+		}
+		if err := store.SaveCloudItem(ctx, acctID, domain.CloudJobItem{
+			ID:         jobID + "-item-1",
+			JobID:      jobID,
+			Position:   0,
+			SourceKind: "file",
+			SourceRef:  "/tmp/a.m4a",
+			Title:      "Track",
+			Status:     domain.CloudItemCompleted,
+			Outcome:    domain.CloudOutcomeUploaded,
+			CloudID:    cloudID,
+			DedupeKey:  dedupeKey,
+			UpdatedAt:  now,
+		}); err != nil {
+			t.Fatalf("SaveCloudItem: %v", err)
+		}
+	}
+
+	countRows := func(t *testing.T, store *Store, query string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := store.db.QueryRow(query, args...).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return n
+	}
+
+	t.Run("SyncAccounts replacement preserves cloud identity ledger and jobs", func(t *testing.T) {
+		t.Parallel()
+		store, err := Open(create6Database(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		ctx := t.Context()
+
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen:     []SeenAccount{{ID: "acc-old", Name: "alice@icloud.com", Region: "us"}},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedCloudForAccount(t, store, "acc-old", "DEADBEEF01020304", 42, "cj-old", "file:sha256-aaa", 777)
+
+		// Mark missing, then rediscover under a new native ID with the same Apple ID name.
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{Seen: nil, Complete: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen:     []SeenAccount{{ID: "acc-new", Name: "Alice@iCloud.com", Region: "us"}},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		libID, rev, err := store.CloudIdentity(ctx, "acc-new")
+		if err != nil || libID != "DEADBEEF01020304" || rev != 42 {
+			t.Fatalf("CloudIdentity(acc-new) = (%q, %d, %v), want (DEADBEEF01020304, 42, nil)", libID, rev, err)
+		}
+		hit, ok, err := store.CloudUpload(ctx, "acc-new", "file:sha256-aaa")
+		if err != nil || !ok || hit.CloudID != 777 {
+			t.Fatalf("CloudUpload(acc-new) = (%+v, %v, %v), want cloud_id=777", hit, ok, err)
+		}
+		jobsPage, err := store.ListCloudJobs(ctx, domain.CloudJobListFilter{AccountID: "acc-new", Limit: 10})
+		if err != nil || len(jobsPage.Jobs) != 1 || jobsPage.Jobs[0].ID != "cj-old" || jobsPage.Jobs[0].TotalItems != 1 {
+			t.Fatalf("ListCloudJobs(acc-new) = (%+v, %v), want migrated job cj-old with 1 item", jobsPage, err)
+		}
+		for _, table := range []string{"cloud_account_state", "cloud_upload_ledger", "cloud_jobs"} {
+			if n := countRows(t, store, `SELECT COUNT(*) FROM `+table+` WHERE account_id = 'acc-old'`); n != 0 {
+				t.Fatalf("%s left %d orphaned rows for acc-old", table, n)
+			}
+		}
+	})
+
+	t.Run("ResetLegacyAccountsForMigration transfers default cloud rows and prunes others", func(t *testing.T) {
+		t.Parallel()
+		store, err := Open(create6Database(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		ctx := t.Context()
+
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen: []SeenAccount{
+				{ID: "legacy-1", Name: "one@icloud.com", Region: "us"},
+				{ID: "legacy-2", Name: "two@icloud.com", Region: "jp"},
+			},
+			Adopt:    "legacy-1",
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedCloudForAccount(t, store, "legacy-1", "1111222233334444", 11, "cj-1", "file:one", 101)
+		seedCloudForAccount(t, store, "legacy-2", "5555666677778888", 22, "cj-2", "file:two", 202)
+
+		if err := store.ResetLegacyAccountsForMigration(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_job_items WHERE job_id = 'cj-2'`); n != 0 {
+			t.Fatalf("legacy-2 cloud_job_items left %d orphans after ResetLegacyAccountsForMigration", n)
+		}
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen:     []SeenAccount{{ID: "native-1", Name: "one@icloud.com", Region: "us"}},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		libID, rev, err := store.CloudIdentity(ctx, "native-1")
+		if err != nil || libID != "1111222233334444" || rev != 11 {
+			t.Fatalf("CloudIdentity(native-1) = (%q, %d, %v), want (1111222233334444, 11, nil)", libID, rev, err)
+		}
+		hit, ok, err := store.CloudUpload(ctx, "native-1", "file:one")
+		if err != nil || !ok || hit.CloudID != 101 {
+			t.Fatalf("CloudUpload(native-1) = (%+v, %v, %v), want cloud_id=101", hit, ok, err)
+		}
+		jobsPage, err := store.ListCloudJobs(ctx, domain.CloudJobListFilter{AccountID: "native-1", Limit: 10})
+		if err != nil || len(jobsPage.Jobs) != 1 || jobsPage.Jobs[0].ID != "cj-1" || jobsPage.Jobs[0].TotalItems != 1 {
+			t.Fatalf("ListCloudJobs(native-1) = (%+v, %v), want cj-1 with 1 item", jobsPage, err)
+		}
+	})
+
+	t.Run("DeleteAccount removes all cloud tables including cloud_job_items without touching other accounts", func(t *testing.T) {
+		t.Parallel()
+		store, err := Open(create6Database(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		ctx := t.Context()
+
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen:     []SeenAccount{{ID: "acc-del"}, {ID: "acc-keep"}},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seedCloudForAccount(t, store, "acc-del", "AAAABBBBCCCCDDDD", 7, "cj-del", "file:del", 301)
+		seedCloudForAccount(t, store, "acc-keep", "EEEEFFFF00001111", 9, "cj-keep", "file:keep", 302)
+
+		if err := store.DeleteAccount(ctx, "acc-del"); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"cloud_account_state", "cloud_upload_ledger", "cloud_jobs"} {
+			if n := countRows(t, store, `SELECT COUNT(*) FROM `+table+` WHERE account_id = 'acc-del'`); n != 0 {
+				t.Fatalf("%s left %d orphaned rows after DeleteAccount", table, n)
+			}
+		}
+		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_job_items WHERE job_id = 'cj-del'`); n != 0 {
+			t.Fatalf("cloud_job_items left %d orphaned rows after DeleteAccount", n)
+		}
+		// Ensure acc-keep's cloud state, ledger, jobs, and items stayed intact.
+		libID, rev, err := store.CloudIdentity(ctx, "acc-keep")
+		if err != nil || libID != "EEEEFFFF00001111" || rev != 9 {
+			t.Fatalf("acc-keep CloudIdentity altered: (%q, %d, %v)", libID, rev, err)
+		}
+		if hit, ok, err := store.CloudUpload(ctx, "acc-keep", "file:keep"); err != nil || !ok || hit.CloudID != 302 {
+			t.Fatalf("acc-keep CloudUpload altered: (%+v, %v, %v)", hit, ok, err)
+		}
+		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_job_items WHERE job_id = 'cj-keep'`); n != 1 {
+			t.Fatalf("acc-keep cloud_job_items = %d, want 1", n)
+		}
+	})
 }

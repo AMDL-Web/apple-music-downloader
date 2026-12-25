@@ -297,9 +297,13 @@ func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(R
 					FreeSpaceFn:     t.FreeSpaceFn,
 				})
 				if merr == nil && res.Migrated && t.Store != nil && len(item.cand.files) > 0 {
+					// The file was already atomically rewritten on disk; detach
+					// cancellation so concurrent Cancel cannot leave DB file_size
+					// and remaining-work counts out of sync with disk.
+					dbCtx := context.WithoutCancel(ctx)
 					now := time.Now().UTC()
 					for _, file := range item.cand.files {
-						if err := t.Store.UpdateFileSize(ctx, file, res.NewSize, now); err != nil {
+						if err := t.Store.UpdateFileSize(dbCtx, file, res.NewSize, now); err != nil {
 							merr = err
 							break
 						}

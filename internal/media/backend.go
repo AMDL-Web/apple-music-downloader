@@ -937,6 +937,8 @@ func (m realMedia) transcodeToFLAC(ctx context.Context, staged stagedFile, song 
 	return outStaged, res, cleanup, nil
 }
 
+// rewriteLyrics assumes the caller (trackRun.refreshLyrics) already holds
+// processOutputLocks for path, matching removeStagedFileParts's invariant.
 func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error {
 	// Sweep any crash-leftover "<track>.<digits>.part" for path itself while
 	// leaving staged lyrics sidecars untouched.
@@ -946,7 +948,7 @@ func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error
 		if m.d != nil {
 			commitLimit = m.d.commitLimit
 		}
-		return rewriteFLACLyrics(ctx, path, lyrics, commitLimit)
+		return rewriteFLACLyricsLocked(ctx, path, lyrics, commitLimit)
 	}
 	if existing, ok := readMP4Lyrics(path); ok && existing == lyrics {
 		return nil
@@ -958,7 +960,7 @@ func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error
 	if m.d != nil {
 		commitLimit = m.d.commitLimit
 	}
-	return writeMP4LyricsWithLimit(ctx, path, lyrics, commitLimit)
+	return writeMP4LyricsWithLimitLocked(ctx, path, lyrics, commitLimit)
 }
 
 func (m realMedia) measureLoudness(ctx context.Context, staged stagedFile, codec string, durationMS int) (*trackLoudness, error) {
@@ -1013,6 +1015,11 @@ func (m realMedia) patchReplayGainFast(ctx context.Context, path string, rg repl
 	if !rg.hasAny() {
 		return nil
 	}
+	unlock, err := processOutputLocks.acquireContext(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if !skipPartSweep {
 		removeStagedFileParts(path)
 	}
@@ -1021,9 +1028,9 @@ func (m realMedia) patchReplayGainFast(ctx context.Context, path string, rg repl
 		commitLimit = m.d.commitLimit
 	}
 	if isFLACFilePath(path) || isFLACMagic(path) {
-		return patchFLACReplayGain(ctx, path, rg, commitLimit)
+		return patchFLACReplayGainLocked(ctx, path, rg, commitLimit)
 	}
-	return writeMP4ReplayGainDirect(ctx, path, rg, commitLimit, knownFaststart)
+	return writeMP4ReplayGainDirectLocked(ctx, path, rg, commitLimit, knownFaststart)
 }
 
 func (m realMedia) commit(ctx context.Context, staged stagedFile, outPath string) (int64, error) {

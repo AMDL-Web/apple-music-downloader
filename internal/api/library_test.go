@@ -2,16 +2,28 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"amdl/internal/alacrepair"
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/media"
+	"amdl/internal/testwait"
+	"amdl/internal/upgrade"
+
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 // The record routes read what the store keeps, add through the submit path
@@ -342,4 +354,506 @@ func TestLibraryRepairALACGuards(t *testing.T) {
 	if err != nil || !fAfter.ALACDamage.HasDamage() || fAfter.ALACDamage.PatchedPackets != 1 {
 		t.Fatalf("patched-only DB damage should remain intact, got %+v err=%v", fAfter.ALACDamage, err)
 	}
+}
+
+func writeTestALACForAPIRepair(t *testing.T, path, isrc string, damaged bool) (truthL, truthR []int32) {
+	t.Helper()
+	const frameLen = 4096
+	buildPkt := func(l, r []int32, corruptTail4 []byte) []byte {
+		n := len(l)
+		totalBits := 3 + 4 + 12 + 1 + 2 + 1 + n*2*16 + 3
+		out := make([]byte, (totalBits+7)/8)
+		pos := 0
+		writeBits := func(v uint32, width int) {
+			for i := width - 1; i >= 0; i-- {
+				if (v>>uint(i))&1 != 0 {
+					out[pos>>3] |= 1 << uint(7-(pos&7))
+				}
+				pos++
+			}
+		}
+		writeBits(1, 3)
+		writeBits(0, 4)
+		writeBits(0, 12)
+		writeBits(0, 1)
+		writeBits(0, 2)
+		writeBits(1, 1)
+		for i := 0; i < n; i++ {
+			writeBits(uint32(l[i])&0xffff, 16)
+			writeBits(uint32(r[i])&0xffff, 16)
+		}
+		writeBits(7, 3)
+		if len(corruptTail4) == 4 && len(out) >= 4 {
+			copy(out[len(out)-4:], corruptTail4)
+		}
+		return out
+	}
+	pkts := make([][]byte, 3)
+	for i := range 3 {
+		l := make([]int32, frameLen)
+		r := make([]int32, frameLen)
+		for s := range frameLen {
+			idx := i*frameLen + s
+			l[s] = int32(((idx * 17) % 9000) - 4500)
+			r[s] = int32(((idx * 23) % 9000) - 4500)
+		}
+		truthL = append(truthL, l...)
+		truthR = append(truthR, r...)
+		var tail []byte
+		if damaged && i == 1 {
+			tail = []byte{0x10, 0x40, 0x01, 0x00}
+		}
+		pkts[i] = buildPkt(l, r, tail)
+	}
+	box := func(typ string, payload []byte) []byte {
+		b := make([]byte, 8+len(payload))
+		binary.BigEndian.PutUint32(b[0:4], uint32(len(b)))
+		copy(b[4:8], typ)
+		copy(b[8:], payload)
+		return b
+	}
+	fullBox := func(typ string, ver byte, payload []byte) []byte {
+		p := make([]byte, 4+len(payload))
+		p[0] = ver
+		copy(p[4:], payload)
+		return box(typ, p)
+	}
+	ftyp := box("ftyp", []byte("M4A \x00\x00\x00\x00M4A mp42isom"))
+	cookie := make([]byte, 24)
+	binary.BigEndian.PutUint32(cookie[0:4], uint32(frameLen))
+	cookie[5] = 16
+	cookie[6] = 40
+	cookie[7] = 10
+	cookie[8] = 14
+	cookie[9] = 2
+	binary.BigEndian.PutUint32(cookie[20:24], 44100)
+	alacCfg := fullBox("alac", 0, cookie)
+	entry := make([]byte, 28)
+	binary.BigEndian.PutUint16(entry[6:8], 1)
+	binary.BigEndian.PutUint16(entry[16:18], 2)
+	binary.BigEndian.PutUint16(entry[18:20], 16)
+	binary.BigEndian.PutUint32(entry[24:28], 44100<<16)
+	entry = append(entry, alacCfg...)
+	stsdPayload := make([]byte, 4)
+	binary.BigEndian.PutUint32(stsdPayload, 1)
+	stsd := fullBox("stsd", 0, append(stsdPayload, box("alac", entry)...))
+	sttsPayload := make([]byte, 12)
+	binary.BigEndian.PutUint32(sttsPayload[0:4], 1)
+	binary.BigEndian.PutUint32(sttsPayload[4:8], uint32(len(pkts)))
+	binary.BigEndian.PutUint32(sttsPayload[8:12], uint32(frameLen))
+	stts := fullBox("stts", 0, sttsPayload)
+	stscPayload := make([]byte, 16)
+	binary.BigEndian.PutUint32(stscPayload[0:4], 1)
+	binary.BigEndian.PutUint32(stscPayload[4:8], 1)
+	binary.BigEndian.PutUint32(stscPayload[8:12], uint32(len(pkts)))
+	binary.BigEndian.PutUint32(stscPayload[12:16], 1)
+	stsc := fullBox("stsc", 0, stscPayload)
+	stszPayload := make([]byte, 8+len(pkts)*4)
+	binary.BigEndian.PutUint32(stszPayload[4:8], uint32(len(pkts)))
+	var mdatBody []byte
+	for i, p := range pkts {
+		binary.BigEndian.PutUint32(stszPayload[8+i*4:12+i*4], uint32(len(p)))
+		mdatBody = append(mdatBody, p...)
+	}
+	stsz := fullBox("stsz", 0, stszPayload)
+	buildMoov := func(off uint32) []byte {
+		stcoPayload := make([]byte, 8)
+		binary.BigEndian.PutUint32(stcoPayload[0:4], 1)
+		binary.BigEndian.PutUint32(stcoPayload[4:8], off)
+		stco := fullBox("stco", 0, stcoPayload)
+		stbl := box("stbl", append(append(append(append(stsd, stts...), stsc...), stsz...), stco...))
+		minf := box("minf", append(fullBox("smhd", 0, make([]byte, 4)), stbl...))
+		hdlr := fullBox("hdlr", 0, append([]byte{0, 0, 0, 0, 's', 'o', 'u', 'n'}, make([]byte, 13)...))
+		mdia := box("mdia", append(append(fullBox("mdhd", 0, make([]byte, 20)), hdlr...), minf...))
+		return box("moov", append(fullBox("mvhd", 0, make([]byte, 96)), box("trak", mdia)...))
+	}
+	probeMoov := buildMoov(0)
+	moov := buildMoov(uint32(len(ftyp) + len(probeMoov) + 8))
+	raw := append(append(ftyp, moov...), box("mdat", mdatBody)...)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	custom := map[string]string{"ISRC": isrc}
+	if damaged {
+		custom["AlacBroken"] = "result=damaged; noEnd=1; frames=3; escapes=3; format=16/44100; bad=#1@0.093:noEnd; by=amdl"
+	}
+	if err := ammp4.WriteTags(t.Context(), path, ammp4.TrackTags{Title: filepath.Base(path), Custom: custom}, ammp4.TagWriteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return truthL, truthR
+}
+
+func startAPIMockRepairServer(t *testing.T, truthByISRC map[string][2][]int32, beforeRespond func(isrc string)) *httptest.Server {
+	t.Helper()
+	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ChallengeNonce string `json:"challenge_nonce"`
+			Track          struct {
+				ISRC string `json:"isrc"`
+			} `json:"track"`
+			Frames []struct {
+				Pkt0         int   `json:"pkt0"`
+				TargetSample int64 `json:"target_sample"`
+				CtxLeft      int   `json:"ctx_left"`
+				CtxRight     int   `json:"ctx_right"`
+			} `json:"frames"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if beforeRespond != nil {
+			beforeRespond(req.Track.ISRC)
+		}
+		truth, ok := truthByISRC[req.Track.ISRC]
+		if !ok {
+			_ = json.NewEncoder(w).Encode(map[string]any{"protocol_version": "v2", "status": "not_found"})
+			return
+		}
+		nonce, _ := hex.DecodeString(req.ChallengeNonce)
+		var patches []map[string]any
+		for _, f := range req.Frames {
+			var hdr [12]byte
+			binary.LittleEndian.PutUint32(hdr[0:4], uint32(f.Pkt0))
+			binary.LittleEndian.PutUint32(hdr[4:8], uint32(f.CtxLeft))
+			binary.LittleEndian.PutUint32(hdr[8:12], uint32(f.CtxRight))
+			h := sha256.New()
+			h.Write(nonce)
+			h.Write(hdr[:])
+			var le4 [4]byte
+			for rel := -f.CtxLeft; rel <= f.CtxRight; rel++ {
+				if rel == 0 {
+					continue
+				}
+				s := int(f.TargetSample) + rel
+				binary.LittleEndian.PutUint32(le4[:], uint32(truth[0][s]))
+				h.Write(le4[:])
+				binary.LittleEndian.PutUint32(le4[:], uint32(truth[1][s]))
+				h.Write(le4[:])
+			}
+			patches = append(patches, map[string]any{
+				"pkt0": f.Pkt0, "target_sample": f.TargetSample,
+				"l": truth[0][f.TargetSample], "r": truth[1][f.TargetSample],
+				"proof_sha256": hex.EncodeToString(h.Sum(nil)),
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"protocol_version": "v2",
+			"request_id":       "req-api-ok",
+			"status":           "matched",
+			"patches":          patches,
+		})
+	}))
+}
+
+type blockingUpgradeTool struct {
+	id      string
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingUpgradeTool) ID() string                      { return b.id }
+func (b *blockingUpgradeTool) MinVersion() string              { return "2.5.0" }
+func (b *blockingUpgradeTool) DefaultOptions() upgrade.Options { return upgrade.Options{} }
+func (b *blockingUpgradeTool) Probe(ctx context.Context, _ upgrade.Options, _ func(upgrade.RunProgress)) (upgrade.ProbeSummary, error) {
+	return upgrade.ProbeSummary{}, nil
+}
+func (b *blockingUpgradeTool) Run(ctx context.Context, _ upgrade.Options, _ func(upgrade.RunProgress)) (upgrade.RunSummary, error) {
+	if b.entered != nil {
+		close(b.entered)
+	}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return upgrade.RunSummary{Cancelled: true}, ctx.Err()
+	}
+	return upgrade.RunSummary{}, nil
+}
+
+func TestLibraryRepairALACCoordinatesWithUpgradesAndReconcilesClean(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	t.Run("refuses while upgrade run is active and blocks concurrent upgrade and migration", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		trackPath := filepath.Join(root, "01. Race.m4a")
+		l1, r1 := writeTestALACForAPIRepair(t, trackPath, "JPTES2610001", true)
+
+		reqEntered := make(chan struct{})
+		releaseHTTP := make(chan struct{})
+		var releaseHTTPOnce sync.Once
+		unlockHTTP := func() { releaseHTTPOnce.Do(func() { close(releaseHTTP) }) }
+		t.Cleanup(unlockHTTP)
+		var enterOnce sync.Once
+		srv := startAPIMockRepairServer(t, map[string][2][]int32{"JPTES2610001": {l1, r1}}, func(string) {
+			enterOnce.Do(func() { close(reqEntered) })
+			<-releaseHTTP
+		})
+		defer srv.Close()
+
+		toolEntered := make(chan struct{})
+		toolRelease := make(chan struct{})
+		var releaseToolOnce sync.Once
+		unlockTool := func() { releaseToolOnce.Do(func() { close(toolRelease) }) }
+		t.Cleanup(unlockTool)
+		mgr := upgrade.NewManager(nil, nil, &blockingUpgradeTool{
+			id:      upgrade.ToolIDALACToFLAC,
+			entered: toolEntered,
+			release: toolRelease,
+		})
+		defer mgr.Close()
+
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = root
+		cfg.Download.ALACRepairRemoteEnabled = true
+		cfg.Download.ALACRepairRemoteURL = "https://repair.example.com"
+		s := newServer(t, Deps{Config: config.NewStore(cfg), Upgrades: mgr})
+		s.alacRepairClientFactory = func(_ config.DownloadConfig) (*alacrepair.Client, error) {
+			return alacrepair.NewClient(alacrepair.Config{
+				Endpoint:          srv.URL,
+				HTTPClient:        srv.Client(),
+				SkipURLValidation: true,
+			})
+		}
+		h := s.Routes()
+
+		if _, err := s.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-race", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album:      domain.Album{ID: "alb-race", Name: "Race", ArtistName: "Artist"},
+			Tracks:     []domain.Track{{SongID: "s1", Name: "Track", TrackNumber: 1, SongNumber: 1, Wanted: true, Availability: domain.Available}},
+			Storefront: "jp",
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		info, _ := os.Stat(trackPath)
+		key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-race", SongID: "s1", Slot: domain.SlotMain}
+		if err := s.store.MarkFileDone(ctx, key, db.FileOutcome{
+			Path: trackPath, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: info.Size(),
+			ALACDamage: &domain.ALACDamage{DamagedEscapeFrames: 1, FrameIndices: []int{2}},
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. While an upgrade tool is running, repair-alac must return 409 run_active.
+		if _, err := mgr.StartRun(upgrade.ToolIDALACToFLAC, upgrade.Options{}); err != nil {
+			t.Fatalf("StartRun: %v", err)
+		}
+		<-toolEntered
+		assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/alb-race/repair-alac", ""), http.StatusConflict, CodeRunActive)
+		unlockTool()
+		testwait.Until(t, 5*time.Second, "upgrade run finished", func() upgrade.ToolSnapshot {
+			snap, _ := mgr.Get(upgrade.ToolIDALACToFLAC)
+			return snap
+		}, func(snap upgrade.ToolSnapshot) bool {
+			return snap.State != upgrade.StateRunning
+		})
+
+		// 2. While repair-alac is in flight, both upgrade StartRun and MigrateALACToFLAC must be serialized.
+		repairRec := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			repairRec <- requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/alb-race/repair-alac", "")
+		}()
+		select {
+		case <-reqEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for repair-alac HTTP request")
+		}
+
+		if _, err := mgr.StartRun(upgrade.ToolIDALACToFLAC, upgrade.Options{}); err != upgrade.ErrBusy {
+			unlockHTTP()
+			<-repairRec
+			t.Fatalf("mgr.StartRun during repair-alac = %v, want upgrade.ErrBusy", err)
+		}
+		assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/alb-race/repair-alac", ""), http.StatusConflict, CodeRunActive)
+
+		migrateDone := make(chan error, 1)
+		go func() {
+			_, err := media.MigrateALACToFLAC(ctx, trackPath, media.ALACToFLACMigrateOptions{CompressionLevel: 5})
+			migrateDone <- err
+		}()
+		select {
+		case err := <-migrateDone:
+			unlockHTTP()
+			<-repairRec
+			t.Fatalf("MigrateALACToFLAC bypassed repair-alac output lock (err=%v)", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		unlockHTTP()
+		rec := <-repairRec
+		if rec.Code != http.StatusOK {
+			t.Fatalf("repair-alac status = %d %s", rec.Code, rec.Body.String())
+		}
+		if err := <-migrateDone; err != nil {
+			t.Fatalf("MigrateALACToFLAC after repair-alac: %v", err)
+		}
+		if _, err := os.Stat(trackPath); !os.IsNotExist(err) {
+			t.Fatalf("deleted .m4a resurrected beside .flac (stat err=%v)", err)
+		}
+	})
+
+	t.Run("reconciles stale DB damage when track on disk is already clean", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		cleanPath := filepath.Join(root, "01. AlreadyClean.m4a")
+		writeTestALACForAPIRepair(t, cleanPath, "JPTES2610002", false)
+
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = root
+		cfg.Download.ALACRepairRemoteEnabled = true
+		cfg.Download.ALACRepairRemoteURL = "https://repair.example.com"
+		cfg.Download.ALACRepairRemoteMark = config.ALACRepairRemoteMarkClear
+		s := newServer(t, Deps{Config: config.NewStore(cfg)})
+		h := s.Routes()
+
+		if _, err := s.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-clean-api", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album:      domain.Album{ID: "alb-clean-api", Name: "Clean", ArtistName: "Artist"},
+			Tracks:     []domain.Track{{SongID: "s1", Name: "Track", TrackNumber: 1, SongNumber: 1, Wanted: true, Availability: domain.Available}},
+			Storefront: "jp",
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		info, _ := os.Stat(cleanPath)
+		key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-clean-api", SongID: "s1", Slot: domain.SlotMain}
+		if err := s.store.MarkFileDone(ctx, key, db.FileOutcome{
+			Path: cleanPath, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: info.Size(),
+			ALACDamage: &domain.ALACDamage{DamagedEscapeFrames: 1},
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		rec := requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/alb-clean-api/repair-alac", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("repair-alac clean retry = %d %s", rec.Code, rec.Body.String())
+		}
+		fAfter, err := s.store.GetFile(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fAfter.ALACDamage.HasDamage() || fAfter.ALACDamage.HasEscapeDamage() {
+			t.Fatalf("clean retry failed to reconcile stale DB alac_damage: %+v", fAfter.ALACDamage)
+		}
+	})
+
+	t.Run("stops before second track when active run appears mid-repair and detaches DB sync on cancel", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		track1 := filepath.Join(root, "01. First.m4a")
+		track2 := filepath.Join(root, "02. Second.m4a")
+		l1, r1 := writeTestALACForAPIRepair(t, track1, "JPTES2610011", true)
+		l2, r2 := writeTestALACForAPIRepair(t, track2, "JPTES2610012", true)
+
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = root
+		cfg.Download.ALACRepairRemoteEnabled = true
+		cfg.Download.ALACRepairRemoteURL = "https://repair.example.com"
+		s := newServer(t, Deps{Config: config.NewStore(cfg)})
+
+		var secondTrackRequested bool
+		srv := startAPIMockRepairServer(t, map[string][2][]int32{
+			"JPTES2610011": {l1, r1},
+			"JPTES2610012": {l2, r2},
+		}, func(isrc string) {
+			if isrc == "JPTES2610011" {
+				// Simulate a new download/reset run being queued while track 1 is in flight.
+				_ = s.store.CreateJob(ctx, domain.Job{
+					ID:           "job-mid-repair",
+					Input:        "album|jp|alb-toctou",
+					CanonicalKey: "album|jp|alb-toctou",
+					ResourceKind: domain.ResourceAlbum,
+					ResourceID:   "alb-toctou",
+					Status:       domain.JobQueued,
+					CreatedAt:    now,
+					UpdatedAt:    now,
+				})
+			} else if isrc == "JPTES2610012" {
+				secondTrackRequested = true
+			}
+		})
+		defer srv.Close()
+		s.alacRepairClientFactory = func(_ config.DownloadConfig) (*alacrepair.Client, error) {
+			return alacrepair.NewClient(alacrepair.Config{
+				Endpoint:          srv.URL,
+				HTTPClient:        srv.Client(),
+				SkipURLValidation: true,
+			})
+		}
+
+		if _, err := s.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-toctou", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album: domain.Album{ID: "alb-toctou", Name: "TOCTOU", ArtistName: "Artist"},
+			Tracks: []domain.Track{
+				{SongID: "s1", Name: "First", TrackNumber: 1, SongNumber: 1, Wanted: true, Availability: domain.Available},
+				{SongID: "s2", Name: "Second", TrackNumber: 2, SongNumber: 2, Wanted: true, Availability: domain.Available},
+			},
+			Storefront: "jp",
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			song, path string
+		}{{"s1", track1}, {"s2", track2}} {
+			info, _ := os.Stat(tc.path)
+			key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-toctou", SongID: tc.song, Slot: domain.SlotMain}
+			if err := s.store.MarkFileDone(ctx, key, db.FileOutcome{
+				Path: tc.path, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: info.Size(),
+				ALACDamage: &domain.ALACDamage{DamagedEscapeFrames: 1, FrameIndices: []int{2}},
+				Now:        now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Mid-batch active run must stop repair before track 2 is touched.
+		assertErrorCode(t, requestJSON(t, s.Routes(), http.MethodPost, "/api/v1/library/albums/alb-toctou/repair-alac", ""), http.StatusConflict, CodeRunActive)
+		if secondTrackRequested {
+			t.Fatal("repairRecordALAC proceeded to track 2 after an active run started")
+		}
+		f1, err := s.store.GetFile(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-toctou", SongID: "s1", Slot: domain.SlotMain})
+		if err != nil || !f1.ALACDamage.IsRemoteRepaired() {
+			t.Fatalf("track 1 should have been synced before aborting on track 2: %+v err=%v", f1.ALACDamage, err)
+		}
+
+		// Detached DB sync: syncRepairedRecordFile with an already-cancelled ctx still updates DB.
+		doneFiles, err := s.store.DoneFiles(ctx, domain.ResourceAlbum, "alb-toctou")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s2File db.DoneFile
+		for _, df := range doneFiles {
+			if df.Key.SongID == "s2" {
+				s2File = df
+			}
+		}
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		if !s.syncRepairedRecordFile(cancelledCtx, domain.ResourceAlbum, "alb-toctou", s2File, alacrepair.RepairOutcome{
+			Status:         "matched",
+			RepairedFrames: 1,
+			EndpointHost:   "repair.example.com",
+		}, true, 12, nil) {
+			t.Fatal("syncRepairedRecordFile failed under cancelled HTTP context")
+		}
+		f2, err := s.store.GetFile(ctx, s2File.Key)
+		if err != nil || !f2.ALACDamage.IsRemoteRepaired() {
+			t.Fatalf("track 2 DB sync did not persist under cancelled ctx: %+v err=%v", f2.ALACDamage, err)
+		}
+	})
 }

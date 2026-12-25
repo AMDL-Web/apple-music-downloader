@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -234,5 +235,184 @@ func TestManagerScanRunAndPersist(t *testing.T) {
 	}
 	if !reloaded.Dismissed || reloaded.LastRun == nil || reloaded.LastRun.Migrated != 2 {
 		t.Fatalf("persisted reload mismatch: %+v", reloaded)
+	}
+}
+
+type blockingMetaStore struct {
+	mu           sync.Mutex
+	m            map[string]string
+	calls        int
+	firstEntered chan struct{}
+	releaseFirst chan struct{}
+	failNext     error
+}
+
+func (s *blockingMetaStore) GetConfigMeta(_ context.Context, key string) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.m[key]
+	return v, ok, nil
+}
+
+func (s *blockingMetaStore) SetConfigMeta(ctx context.Context, key, value string) error {
+	s.mu.Lock()
+	s.calls++
+	callNum := s.calls
+	failErr := s.failNext
+	s.mu.Unlock()
+
+	if failErr != nil {
+		return failErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if callNum == 1 && s.firstEntered != nil && s.releaseFirst != nil {
+		close(s.firstEntered)
+		<-s.releaseFirst
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil {
+		s.m = map[string]string{}
+	}
+	s.m[key] = value
+	return nil
+}
+
+func TestManagerPersistsInOrderWithBlockingMetaStore(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	meta := &blockingMetaStore{
+		firstEntered: make(chan struct{}),
+		releaseFirst: make(chan struct{}),
+	}
+	tool := &FaststartTool{DownloadsDir: func() string { return dir }}
+	mgr := NewManager(meta, nil, tool)
+	defer mgr.Close()
+
+	if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDir}); err != nil {
+		t.Fatalf("StartScan: %v", err)
+	}
+	select {
+	case <-meta.firstEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for StartScan SetConfigMeta")
+	}
+
+	// Dismiss arrives while StartScan's SetConfigMeta is in flight.
+	dismissDone := make(chan error, 1)
+	go func() {
+		_, err := mgr.Dismiss(t.Context(), ToolIDFaststartM4A, true)
+		dismissDone <- err
+	}()
+
+	// Readers must remain unblocked while persistence is in flight.
+	if _, err := mgr.Get(ToolIDFaststartM4A); err != nil {
+		t.Fatalf("Manager.Get blocked or failed: %v", err)
+	}
+
+	// Dismiss must wait for StartScan's SetConfigMeta rather than racing ahead.
+	select {
+	case err := <-dismissDone:
+		close(meta.releaseFirst)
+		t.Fatalf("Dismiss bypassed in-flight StartScan persistence (err=%v)", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(meta.releaseFirst)
+
+	if err := <-dismissDone; err != nil {
+		t.Fatalf("Dismiss: %v", err)
+	}
+	waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
+
+	reloaded := NewManager(meta, nil, tool)
+	defer reloaded.Close()
+	snap, err := reloaded.Get(ToolIDFaststartM4A)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.Dismissed {
+		t.Fatalf("stale StartScan persist overwrote Dismissed=true in config_meta: %+v", snap)
+	}
+	if snap.Probe == nil {
+		t.Fatalf("persisted Probe lost after concurrent Dismiss: %+v", snap)
+	}
+}
+
+func TestManagerDismissDoesNotDivergeMemoryOnPersistError(t *testing.T) {
+	t.Parallel()
+	meta := &blockingMetaStore{failNext: errors.New("sqlite write failed")}
+	tool := &FaststartTool{DownloadsDir: func() string { return t.TempDir() }}
+	mgr := NewManager(meta, nil, tool)
+	defer mgr.Close()
+
+	if _, err := mgr.Dismiss(t.Context(), ToolIDFaststartM4A, true); err == nil {
+		t.Fatal("expected Dismiss error when MetaStore fails")
+	}
+	snap, err := mgr.Get(ToolIDFaststartM4A)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Dismissed || snap.DismissedAt != nil {
+		t.Fatalf("failed Dismiss mutated in-memory state: %+v", snap)
+	}
+}
+
+type cancelDuringFaststartStore struct {
+	FileStore
+	cancel          context.CancelFunc
+	mu              sync.Mutex
+	calls           int
+	sawCancelledCtx bool
+}
+
+func (s *cancelDuringFaststartStore) UpdateFileSize(ctx context.Context, file db.DoneFile, size int64, now time.Time) error {
+	s.mu.Lock()
+	s.calls++
+	n := s.calls
+	if ctx.Err() != nil {
+		s.sawCancelledCtx = true
+	}
+	s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := s.FileStore.UpdateFileSize(ctx, file, size, now)
+	if n == 1 && s.cancel != nil {
+		s.cancel()
+	}
+	return err
+}
+
+func TestFaststartRunDetachesDBSyncOnCancel(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	track := filepath.Join(dir, "01. Shared.m4a")
+	if err := os.WriteFile(track, makeMinimalTailMP4(bytes.Repeat([]byte{0xab}, 1024)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key1 := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: domain.SlotMain}
+	key2 := domain.FileKey{OwnerKind: domain.ResourcePlaylist, OwnerID: "pl1", SongID: "s1", Slot: domain.SlotMain}
+	base := &stubFileStore{files: []db.DoneFile{{Key: key1, Path: track}, {Key: key2, Path: track}}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := &cancelDuringFaststartStore{FileStore: base, cancel: cancel}
+	tool := &FaststartTool{Store: store, Concurrency: 1}
+
+	sum, _ := tool.Run(ctx, Options{Scope: ScopeDB}, nil)
+	if store.sawCancelledCtx {
+		t.Fatal("FaststartTool.Run passed cancellable ctx to UpdateFileSize after file was migrated on disk")
+	}
+	if sum.Migrated != 1 {
+		t.Fatalf("sum.Migrated = %d, want 1 (%+v)", sum.Migrated, sum)
+	}
+	if base.updated[key1] <= 0 || base.updated[key2] <= 0 {
+		t.Fatalf("expected both DB rows updated after disk commit, got %+v", base.updated)
+	}
+	if sum.remaining == nil || sum.remaining.Actionable != 0 {
+		t.Fatalf("remaining probe still counts migrated file as actionable: %+v", sum.remaining)
 	}
 }

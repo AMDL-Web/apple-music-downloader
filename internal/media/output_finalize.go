@@ -864,7 +864,76 @@ func finalizeToOutputWithRenameSize(src, dst string, commitLimit *limits.Semapho
 	return commitToOutput(context.Background(), src, dst, commitLimit, rename, nil)
 }
 
+type commitFileOps struct {
+	chmodFile func(*os.File, os.FileMode) error
+	chmodPath func(string, os.FileMode) error
+	syncFile  func(*os.File) error
+}
+
+func (o commitFileOps) fchmod(f *os.File, mode os.FileMode) error {
+	if o.chmodFile != nil {
+		return o.chmodFile(f, mode)
+	}
+	return f.Chmod(mode)
+}
+
+func (o commitFileOps) chmod(path string, mode os.FileMode) error {
+	if o.chmodPath != nil {
+		return o.chmodPath(path, mode)
+	}
+	return os.Chmod(path, mode)
+}
+
+func (o commitFileOps) sync(f *os.File) error {
+	if o.syncFile != nil {
+		return o.syncFile(f)
+	}
+	return f.Sync()
+}
+
+// prepareStagedFileForRename sets mode 0644 (best-effort, ignoring non-fatal
+// filesystem chmod rejections on SMB/exFAT/FAT mounts) and fsyncs src before
+// same-FS rename so dst is never exposed un-fsynced or at 0600 and no
+// post-rename chmod can fail after dst is already committed.
+func prepareStagedFileForRename(src string, ops commitFileOps) error {
+	f, err := os.OpenFile(src, os.O_RDWR, 0)
+	if err != nil {
+		// Fall back to read-only open (e.g. non-regular test sources like
+		// /dev/stdin or read-only files); skip sync/chmod on non-regular
+		// files so EXDEV fallback paths keep working.
+		ro, roErr := os.Open(src)
+		if roErr != nil {
+			return err
+		}
+		defer ro.Close()
+		info, statErr := ro.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		if ops.fchmod(ro, 0o644) != nil {
+			_ = ops.chmod(src, 0o644)
+		}
+		return ops.sync(ro)
+	}
+	defer f.Close()
+	info, statErr := f.Stat()
+	if statErr != nil {
+		return statErr
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	if ops.fchmod(f, 0o644) != nil {
+		_ = ops.chmod(src, 0o644)
+	}
+	return ops.sync(f)
+}
+
 func commitToOutput(ctx context.Context, src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error, pressure *diskPressure) (int64, error) {
+	return commitToOutputWithOps(ctx, src, dst, commitLimit, rename, pressure, commitFileOps{})
+}
+
+func commitToOutputWithOps(ctx context.Context, src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error, pressure *diskPressure, ops commitFileOps) (int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -877,6 +946,9 @@ func commitToOutput(ctx context.Context, src, dst string, commitLimit *limits.Se
 				pressure.commit(wait, time.Since(start)-wait)
 			}
 		}()
+	}
+	if err := prepareStagedFileForRename(src, ops); err != nil {
+		return -1, err
 	}
 	if err := rename(src, dst); err != nil {
 		if !isCrossDeviceRenameError(err) {
@@ -892,19 +964,14 @@ func commitToOutput(ctx context.Context, src, dst string, commitLimit *limits.Se
 			defer release()
 		}
 		recordCommit = true
-		written, chmodDone, err := copyIntoPlaceWithSize(src, dst)
+		written, _, err := copyIntoPlaceWithSizeOps(src, dst, ops)
 		if err != nil {
 			return -1, err
-		}
-		if !chmodDone {
-			if err := os.Chmod(dst, 0o644); err != nil {
-				return -1, err
-			}
 		}
 		return written, nil
 	}
 	recordCommit = true
-	return -1, os.Chmod(dst, 0o644)
+	return -1, nil
 }
 
 // copyIntoPlace materialises src at dst across a filesystem boundary: copy to a
@@ -928,15 +995,24 @@ func copyIntoPlace(src, dst string) error {
 }
 
 func copyIntoPlaceWithSize(src, dst string) (written int64, chmodDone bool, err error) {
+	return copyIntoPlaceWithSizeOps(src, dst, commitFileOps{})
+}
+
+func copyIntoPlaceWithSizeOps(src, dst string, ops commitFileOps) (written int64, chmodDone bool, err error) {
 	staging, err := os.CreateTemp(filepath.Dir(dst), stagingPattern(dst))
 	if err != nil {
 		return 0, false, err
 	}
 	partPath := staging.Name()
-	written, chmodDone, err = copyFileToHandle(src, staging)
+	written, chmodDone, err = copyFileToHandleOps(src, staging, ops)
 	if err != nil {
 		_ = os.Remove(partPath)
 		return 0, false, err
+	}
+	if !chmodDone {
+		// Best-effort path chmod BEFORE rename so non-POSIX mounts (SMB/exFAT/FAT)
+		// never fail after dst is already committed.
+		chmodDone = ops.chmod(partPath, 0o644) == nil
 	}
 	if err := renameReplace(partPath, dst); err != nil {
 		_ = os.Remove(partPath)
@@ -986,7 +1062,7 @@ func isStagedPart(name, outName string) bool {
 	return strings.IndexFunc(middle, func(r rune) bool { return r < '0' || r > '9' }) < 0
 }
 
-func copyFileToHandle(src string, out *os.File) (written int64, chmodDone bool, err error) {
+func copyFileToHandleOps(src string, out *os.File, ops commitFileOps) (written int64, chmodDone bool, err error) {
 	in, err := os.Open(src)
 	if err != nil {
 		_ = out.Close()
@@ -1000,8 +1076,8 @@ func copyFileToHandle(src string, out *os.File) (written int64, chmodDone bool, 
 	}
 	// Apply 0644 on the open handle (fchmod on Unix) before Sync+Close so
 	// cross-volume/SMB commits avoid path-based chmod reopen roundtrips.
-	chmodDone = out.Chmod(0o644) == nil
-	if err := out.Sync(); err != nil {
+	chmodDone = ops.fchmod(out, 0o644) == nil
+	if err := ops.sync(out); err != nil {
 		_ = out.Close()
 		return 0, false, err
 	}
@@ -1055,7 +1131,9 @@ func removeStagedFileParts(outPath string) {
 
 // removeStagedFilePartsBatch drops crash-leftover "<name>.<digits>.part" and
 // legacy "<name>.part" files for every path in paths while calling os.ReadDir
-// at most once per unique parent directory.
+// at most once per unique parent directory. Callers MUST hold
+// processOutputLocks for every path in paths so live staging files of
+// concurrent writers are never swept.
 func removeStagedFilePartsBatch(paths []string) {
 	if len(paths) == 0 {
 		return

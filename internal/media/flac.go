@@ -810,7 +810,18 @@ func readFLACLyricsAndCount(path string) (string, bool, int) {
 
 // rewriteFLACLyrics replaces the LYRICS Vorbis Comment in path while keeping
 // every other tag, picture block, seektable, and audio frame untouched.
+// Concurrent writes to path are serialized via processOutputLocks.
 func rewriteFLACLyrics(ctx context.Context, path, lyrics string, streamLimit *limits.Semaphore) error {
+	unlock, err := processOutputLocks.acquireContext(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return rewriteFLACLyricsLocked(ctx, path, lyrics, streamLimit)
+}
+
+// rewriteFLACLyricsLocked requires the caller to hold processOutputLocks for path.
+func rewriteFLACLyricsLocked(ctx context.Context, path, lyrics string, streamLimit *limits.Semaphore) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -821,7 +832,7 @@ func rewriteFLACLyrics(ctx context.Context, path, lyrics string, streamLimit *li
 	if lyrics != "" {
 		updates = []flacTag{{Key: "LYRICS", Value: lyrics}}
 	}
-	return patchFLACVorbisComments(ctx, path, updates, []string{"LYRICS"}, streamLimit)
+	return patchFLACVorbisCommentsLocked(ctx, path, updates, []string{"LYRICS"}, streamLimit)
 }
 
 func patchFLACReplayGain(ctx context.Context, path string, rg replayGainTags, streamLimit *limits.Semaphore) error {
@@ -830,6 +841,15 @@ func patchFLACReplayGain(ctx context.Context, path string, rg replayGainTags, st
 		return nil
 	}
 	return patchFLACVorbisComments(ctx, path, updates, nil, streamLimit)
+}
+
+// patchFLACReplayGainLocked requires the caller to hold processOutputLocks for path.
+func patchFLACReplayGainLocked(ctx context.Context, path string, rg replayGainTags, streamLimit *limits.Semaphore) error {
+	updates := rg.flacTags()
+	if len(updates) == 0 {
+		return nil
+	}
+	return patchFLACVorbisCommentsLocked(ctx, path, updates, nil, streamLimit)
 }
 
 // flacCommentWindow prefers the small, contiguous comment + padding slot.
@@ -914,8 +934,20 @@ func rewriteFLACCommentWindow(f *os.File, window []flacMetadataBlock, payload []
 }
 
 // patchFLACVorbisComments upserts updates and removes removeKeys (matched
-// case-insensitively) inside the FLAC file's VORBIS_COMMENT block.
+// case-insensitively) inside the FLAC file's VORBIS_COMMENT block, serializing
+// concurrent writers to path through processOutputLocks.
 func patchFLACVorbisComments(ctx context.Context, path string, updates []flacTag, removeKeys []string, streamLimit *limits.Semaphore) error {
+	unlock, err := processOutputLocks.acquireContext(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return patchFLACVorbisCommentsLocked(ctx, path, updates, removeKeys, streamLimit)
+}
+
+// patchFLACVorbisCommentsLocked performs the FLAC metadata edit assuming the
+// caller already holds processOutputLocks for path.
+func patchFLACVorbisCommentsLocked(ctx context.Context, path string, updates []flacTag, removeKeys []string, streamLimit *limits.Semaphore) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

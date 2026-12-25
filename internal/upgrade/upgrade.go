@@ -247,6 +247,7 @@ type toolEntry struct {
 // migration runs at a time while keeping status snapshots lock-free for readers.
 type Manager struct {
 	mu           sync.Mutex
+	persistSem   chan struct{}
 	order        []string
 	tools        map[string]*toolEntry
 	meta         MetaStore
@@ -267,10 +268,11 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 		logger = slog.Default()
 	}
 	m := &Manager{
-		tools:  make(map[string]*toolEntry, len(tools)),
-		meta:   meta,
-		logger: logger,
-		now:    func() time.Time { return time.Now().UTC() },
+		persistSem: make(chan struct{}, 1),
+		tools:      make(map[string]*toolEntry, len(tools)),
+		meta:       meta,
+		logger:     logger,
+		now:        func() time.Time { return time.Now().UTC() },
 	}
 	ctx := context.Background()
 	for _, t := range tools {
@@ -408,6 +410,7 @@ func (m *Manager) StartScan(id string, opts Options) (ToolSnapshot, error) {
 		})
 
 		doneAt := m.now()
+		_ = m.lockPersist(context.Background())
 		m.mu.Lock()
 		if m.activeID == id {
 			m.activeID = ""
@@ -433,6 +436,7 @@ func (m *Manager) StartScan(id string, opts Options) (ToolSnapshot, error) {
 		m.mu.Unlock()
 
 		m.saveState(id, ps)
+		m.unlockPersist()
 		if cb != nil {
 			cb()
 		}
@@ -504,6 +508,7 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 		})
 
 		doneAt := m.now()
+		_ = m.lockPersist(context.Background())
 		m.mu.Lock()
 		if m.activeID == id {
 			m.activeID = ""
@@ -563,6 +568,7 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 		m.mu.Unlock()
 
 		m.saveState(id, ps)
+		m.unlockPersist()
 		if cb != nil {
 			cb()
 		}
@@ -594,35 +600,105 @@ func (m *Manager) Cancel(id string) (ToolSnapshot, error) {
 	return snap, nil
 }
 
+// AcquireExclusive claims the manager's exclusive active slot for an inline
+// library mutation (such as per-record ALAC repair), returning ErrBusy if any
+// upgrade scan, run, or other exclusive operation is already active. The
+// returned context is cancelled if Close is called; callers must invoke the
+// returned release function when finished.
+func (m *Manager) AcquireExclusive(ctx context.Context, id string) (context.Context, func(), error) {
+	if id == "" {
+		id = "external"
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, nil, context.Canceled
+	}
+	if m.activeID != "" {
+		m.mu.Unlock()
+		return nil, nil, ErrBusy
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	m.activeID = id
+	m.activeCancel = cancel
+	m.wg.Add(1)
+	m.mu.Unlock()
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			cancel()
+			m.mu.Lock()
+			if m.activeID == id {
+				m.activeID = ""
+				m.activeCancel = nil
+			}
+			m.mu.Unlock()
+			m.wg.Done()
+		})
+	}
+	return runCtx, release, nil
+}
+
 // Dismiss persists whether tool id's first-run upgrade guide has been dismissed.
 func (m *Manager) Dismiss(ctx context.Context, id string, dismissed bool) (ToolSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := m.lockPersist(ctx); err != nil {
+		return ToolSnapshot{}, err
+	}
+
 	m.mu.Lock()
 	e, ok := m.tools[id]
 	if !ok {
 		m.mu.Unlock()
+		m.unlockPersist()
 		return ToolSnapshot{}, fmt.Errorf("%w: %s", ErrUnknownTool, id)
 	}
-	e.dismissed = dismissed
+	var dismissedAt *time.Time
 	if dismissed {
 		now := m.now()
-		e.dismissedAt = &now
-	} else {
-		e.dismissedAt = nil
+		dismissedAt = &now
 	}
 	ps := persistedFromEntry(e)
-	snap := snapshotOf(e)
-	cb, tr := m.onChange, m.onTransition
+	ps.Dismissed = dismissed
+	if dismissedAt != nil {
+		t := *dismissedAt
+		ps.DismissedAt = &t
+	} else {
+		ps.DismissedAt = nil
+	}
 	m.mu.Unlock()
 
 	if m.meta != nil {
 		raw, err := json.Marshal(ps)
 		if err != nil {
+			m.mu.Lock()
+			snap := snapshotOf(e)
+			m.mu.Unlock()
+			m.unlockPersist()
 			return snap, err
 		}
 		if err := m.meta.SetConfigMeta(ctx, metaKey(id), string(raw)); err != nil {
+			m.mu.Lock()
+			snap := snapshotOf(e)
+			m.mu.Unlock()
+			m.unlockPersist()
 			return snap, err
 		}
 	}
+
+	m.mu.Lock()
+	e.dismissed = dismissed
+	e.dismissedAt = dismissedAt
+	snap := snapshotOf(e)
+	cb, tr := m.onChange, m.onTransition
+	m.mu.Unlock()
+	m.unlockPersist()
+
 	if cb != nil {
 		cb()
 	}
@@ -630,6 +706,27 @@ func (m *Manager) Dismiss(ctx context.Context, id string, dismissed bool) (ToolS
 		tr()
 	}
 	return snap, nil
+}
+
+func (m *Manager) lockPersist(ctx context.Context) error {
+	if m.persistSem == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case m.persistSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) unlockPersist() {
+	if m.persistSem != nil {
+		<-m.persistSem
+	}
 }
 
 // Close cancels any in-flight scan or migration and waits for background

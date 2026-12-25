@@ -18,6 +18,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/media"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
@@ -376,23 +377,61 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 					applyOpts.SetAlacRepairedTag = "auto"
 				}
 				trackStart := time.Now()
-				outcome, repairErr := client.RepairFile(
-					ctx,
-					cand.path,
-					alacrepair.TrackMetadata{},
-					ammp4.ALACDamageProbeOptions{DamagedPackets: damagedPacketsFromDB(cand.dbFile)},
-					applyOpts,
+				var (
+					outcome      alacrepair.RepairOutcome
+					repairErr    error
+					writtenBytes int64
+					activeRun    bool
 				)
+				unlock, lockErr := media.LockOutputPath(ctx, cand.path)
+				if lockErr != nil {
+					repairErr = lockErr
+				} else {
+					if cand.dbFile != nil {
+						if refuser, ok := t.Store.(interface {
+							RefuseActiveRun(context.Context, domain.ResourceKind, string) error
+						}); ok {
+							if err := refuser.RefuseActiveRun(ctx, cand.dbFile.Key.OwnerKind, cand.dbFile.Key.OwnerID); errors.Is(err, db.ErrRunActive) {
+								activeRun = true
+							}
+						}
+					}
+					if !activeRun {
+						outcome, repairErr = client.RepairFile(
+							ctx,
+							cand.path,
+							alacrepair.TrackMetadata{},
+							ammp4.ALACDamageProbeOptions{DamagedPackets: damagedPacketsFromDB(cand.dbFile)},
+							applyOpts,
+						)
+						switch {
+						case repairErr == nil && outcome.Status == "matched":
+							if info, sErr := os.Stat(cand.path); sErr == nil {
+								writtenBytes = info.Size()
+								t.syncDBRepaired(ctx, cand, outcome, markRepaired, info.Size())
+							}
+						case repairErr == nil && outcome.Status == "clean" && cand.dbFile != nil && cand.dbFile.ALACDamage.HasEscapeDamage():
+							if info, sErr := os.Stat(cand.path); sErr == nil {
+								t.reconcileDBClean(ctx, cand, markRepaired, client.EndpointHost(), info.Size())
+							}
+						}
+					}
+					unlock()
+				}
 				trackDurMS := time.Since(trackStart).Milliseconds()
 				var cancelledItem bool
 				mu.Lock()
 				switch {
+				case activeRun:
+					summary.Skipped++
+					if t.Logger != nil {
+						t.Logger.Info("alac repair: track skipped",
+							"path", cand.path, "status", "active_run", "reason", "record has an active run",
+							"duration_ms", trackDurMS)
+					}
 				case repairErr == nil && outcome.Status == "matched":
 					summary.Migrated++
-					if info, sErr := os.Stat(cand.path); sErr == nil {
-						summary.BytesWritten += info.Size()
-						t.syncDBRepaired(ctx, cand, outcome, markRepaired, info.Size())
-					}
+					summary.BytesWritten += writtenBytes
 					if t.Logger != nil {
 						t.Logger.Info("alac repair: track repaired",
 							"path", cand.path, "repaired_frames", outcome.RepairedFrames,
@@ -558,6 +597,91 @@ func (t *ALACRepairTool) syncDBRepaired(ctx context.Context, cand alacRepairCand
 			t.OnRepaired(ref)
 		}
 	}
+}
+
+func (t *ALACRepairTool) reconcileDBClean(ctx context.Context, cand alacRepairCandidate, markRepaired bool, fallbackVia string, newSize int64) {
+	if t.Store == nil || cand.dbFile == nil || !cand.dbFile.ALACDamage.HasEscapeDamage() {
+		return
+	}
+	dbCtx := context.WithoutCancel(ctx)
+	now := time.Now().UTC()
+	nextDmg := ReconcileCleanALACDamage(cand.path, cand.dbFile.ALACDamage, markRepaired, fallbackVia, now)
+	if ok, err := t.Store.UpdateFileALACDamage(dbCtx, *cand.dbFile, nextDmg, newSize, now); err == nil && ok {
+		if t.OnRepaired != nil {
+			t.OnRepaired(domain.ResourceRef{Kind: cand.dbFile.Key.OwnerKind, ID: cand.dbFile.Key.OwnerID})
+		}
+		return
+	}
+	refs, err := t.Store.UpdateFileALACDamageByPath(dbCtx, cand.path, nextDmg, newSize, now)
+	if err != nil {
+		if t.Logger != nil {
+			t.Logger.Warn("alac repair: reconcile clean DB state failed", "path", cand.path, "error", err)
+		}
+		return
+	}
+	if t.OnRepaired != nil {
+		for _, ref := range refs {
+			t.OnRepaired(ref)
+		}
+	}
+}
+
+// ReconcileCleanALACDamage builds the DB alac_damage value for a file that is
+// already clean on disk while amdl.db still holds stale escape-frame damage.
+// When markRepaired is true and the file carries an AlacRepaired tag from an
+// earlier remote repair, RemoteRepaired is preserved; otherwise alac_damage is
+// cleared to nil.
+func ReconcileCleanALACDamage(path string, prev *domain.ALACDamage, markRepaired bool, fallbackVia string, now time.Time) *domain.ALACDamage {
+	if !markRepaired {
+		return nil
+	}
+	hasTag, via := readDiskAlacRepairedVia(path)
+	if !hasTag {
+		return nil
+	}
+	if via == "" {
+		via = fallbackVia
+	}
+	var next *domain.ALACDamage
+	if prev != nil {
+		next = prev.Clone()
+	} else {
+		next = &domain.ALACDamage{}
+	}
+	next.Concealed = false
+	next.RemoteRepaired = true
+	next.RepairedAt = now.UTC().Format(time.RFC3339)
+	next.RepairedVia = via
+	return next
+}
+
+func readDiskAlacRepairedVia(path string) (found bool, via string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false, ""
+	}
+	tags, err := ammp4.ReadTags(f, info.Size())
+	if err != nil {
+		return false, ""
+	}
+	for k, v := range tags.Custom {
+		if !strings.EqualFold(k, "AlacRepaired") || strings.TrimSpace(v) == "" {
+			continue
+		}
+		for _, part := range strings.Split(v, ";") {
+			part = strings.TrimSpace(part)
+			if val, ok := strings.CutPrefix(part, "via="); ok {
+				return true, strings.TrimSpace(val)
+			}
+		}
+		return true, ""
+	}
+	return false, ""
 }
 
 func reportProbeProgress(onProgress func(RunProgress), processed, total int, path string, started *time.Time) {

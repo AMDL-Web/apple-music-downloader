@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 
@@ -785,4 +786,138 @@ func TestFailureSweepKeepsAFinishedTrack(t *testing.T) {
 	f := newReplaceFixture(t)
 	f.media.discardOutput(f.outPath)
 	f.assertFolder(t, f.old)
+}
+
+func TestCommitToOutputSameFSChmodBeforeRename(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "staged.m4a")
+	dst := filepath.Join(dir, "01. Track.m4a")
+	if err := os.WriteFile(src, []byte("audio-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var modeAtRename os.FileMode
+	_, err := commitToOutput(t.Context(), src, dst, nil, func(oldPath, newPath string) error {
+		info, statErr := os.Stat(oldPath)
+		if statErr != nil {
+			return statErr
+		}
+		modeAtRename = info.Mode().Perm()
+		return renameReplace(oldPath, newPath)
+	}, nil)
+	if err != nil {
+		t.Fatalf("commitToOutput: %v", err)
+	}
+	if runtime.GOOS != "windows" && modeAtRename != 0o644 {
+		t.Fatalf("src mode at rename = %o, want 0644 (must chmod before exposing dst)", modeAtRename)
+	}
+	assertMode0644(t, dst)
+}
+
+func TestCommitToOutputSyncAndNonFatalChmodBeforeRename(t *testing.T) {
+	t.Parallel()
+
+	t.Run("same-FS syncs before rename and ignores non-fatal chmod errors", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		src := filepath.Join(dir, "staged.m4a")
+		dst := filepath.Join(dir, "01. SMB.m4a")
+		if err := os.WriteFile(src, []byte("smb-audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var events []string
+		ops := commitFileOps{
+			chmodFile: func(*os.File, os.FileMode) error {
+				events = append(events, "fchmod")
+				return syscall.EPERM
+			},
+			chmodPath: func(string, os.FileMode) error {
+				events = append(events, "chmod")
+				return syscall.EPERM
+			},
+			syncFile: func(f *os.File) error {
+				events = append(events, "sync")
+				return f.Sync()
+			},
+		}
+		_, err := commitToOutputWithOps(t.Context(), src, dst, nil, func(oldPath, newPath string) error {
+			events = append(events, "rename")
+			return renameReplace(oldPath, newPath)
+		}, nil, ops)
+		if err != nil {
+			t.Fatalf("commitToOutputWithOps failed on non-fatal chmod: %v", err)
+		}
+		wantOrder := []string{"fchmod", "chmod", "sync", "rename"}
+		if !slices.Equal(events, wantOrder) {
+			t.Fatalf("event order = %v, want %v (no post-rename chmod)", events, wantOrder)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || string(got) != "smb-audio" {
+			t.Fatalf("dst = (%q, %v), want smb-audio", got, err)
+		}
+	})
+
+	t.Run("same-FS sync failure aborts before exposing dst", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		src := filepath.Join(dir, "staged.m4a")
+		dst := filepath.Join(dir, "01. NeverExposed.m4a")
+		if err := os.WriteFile(src, []byte("audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		renamed := false
+		ops := commitFileOps{
+			syncFile: func(*os.File) error { return syscall.EIO },
+		}
+		_, err := commitToOutputWithOps(t.Context(), src, dst, nil, func(oldPath, newPath string) error {
+			renamed = true
+			return renameReplace(oldPath, newPath)
+		}, nil, ops)
+		if !errors.Is(err, syscall.EIO) {
+			t.Fatalf("commitToOutputWithOps err = %v, want EIO", err)
+		}
+		if renamed {
+			t.Fatal("rename ran despite pre-rename sync failure")
+		}
+		if _, statErr := os.Stat(dst); !os.IsNotExist(statErr) {
+			t.Fatalf("dst should not exist after sync failure: %v", statErr)
+		}
+	})
+
+	t.Run("cross-FS ignores non-fatal chmod before rename without post-rename failure", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		src := filepath.Join(dir, "staged.m4a")
+		dst := filepath.Join(dir, "01. CrossFS.m4a")
+		if err := os.WriteFile(src, []byte("cross-audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var chmodTargetPaths []string
+		ops := commitFileOps{
+			chmodFile: func(*os.File, os.FileMode) error { return syscall.EPERM },
+			chmodPath: func(p string, _ os.FileMode) error {
+				chmodTargetPaths = append(chmodTargetPaths, p)
+				return syscall.EPERM
+			},
+		}
+		written, err := commitToOutputWithOps(t.Context(), src, dst, nil, func(string, string) error {
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.EXDEV}
+		}, nil, ops)
+		if err != nil {
+			t.Fatalf("cross-FS commitToOutputWithOps failed on non-fatal chmod: %v", err)
+		}
+		if written != int64(len("cross-audio")) {
+			t.Fatalf("written = %d, want %d", written, len("cross-audio"))
+		}
+		for _, p := range chmodTargetPaths {
+			if p == dst {
+				t.Fatalf("cross-FS commitToOutput called chmod on committed dst %q after rename", dst)
+			}
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || string(got) != "cross-audio" {
+			t.Fatalf("dst = (%q, %v), want cross-audio", got, err)
+		}
+	})
 }

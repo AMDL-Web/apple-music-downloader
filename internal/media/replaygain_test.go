@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -821,5 +822,126 @@ func TestALACLoudnessObserverEdgeCases(t *testing.T) {
 	pkts := buildSineALACPackets(48000, 16, 1000.0, 0.25, 16)
 	if err := obs2.OnSamples(ctx, pkts, 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("OnSamples(canceled) = %v, want context.Canceled", err)
+	}
+}
+
+func TestFinalizeOneOffAlbumReplayGainRespectsOutputLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	proc := newMP4Processor(config.Default())
+	noopKey := func(int, bool) (ammp4.SampleDecrypter, error) {
+		return ammp4.SampleDecrypterFunc(func([]byte, ammp4.SampleEncryption) error { return nil }), nil
+	}
+	pkts := buildSineALACPackets(48000, 16, 1000.0, math.Pow(10, -14.0/20.0), 12)
+	flacPath := filepath.Join(dir, "01. Track.flac")
+	res, err := proc.decryptToFlatAudioFile(t.Context(), bytes.NewReader(buildTestALACFragmentedMP4WithLudt(t, 48000, 16, [][][]byte{pkts}, nil)), flacPath, noopKey, decryptToFlatOptions{
+		outputFLAC:           true,
+		flacCompressionLevel: 5,
+		measureReplayGain:    true,
+		workers:              2,
+	})
+	if err != nil {
+		t.Fatalf("decrypt to FLAC: %v", err)
+	}
+	song := applemusic.Song{ID: "1", Name: "Track 1", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1, TrackCount: 1}
+	tags := append(buildFLACTags(config.Default().Download, song, ""), res.pcmLoudness.toTrackTags().flacTags()...)
+	if _, err := writeFLACMetadata(t.Context(), flacPath, tags, nil, nil); err != nil {
+		t.Fatalf("writeFLACMetadata: %v", err)
+	}
+
+	// Simulate a concurrent writer holding processOutputLocks with a live .part file.
+	unlock, err := processOutputLocks.acquireContext(t.Context(), flacPath)
+	if err != nil {
+		t.Fatalf("acquire output lock: %v", err)
+	}
+	livePart, err := os.CreateTemp(dir, stagingPattern(flacPath))
+	if err != nil {
+		unlock()
+		t.Fatalf("create live .part: %v", err)
+	}
+	livePartPath := livePart.Name()
+	if err := livePart.Close(); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Download.ReplayGain = config.ReplayGainAlbum
+	d := newTestDownloader(&Downloader{cfg: cfg})
+	d.albumRG = newAlbumReplayGainCollector()
+	d.albumRG.recordDownloadedWithLayout(flacPath, "flac", 1024, res.pcmLoudness, true)
+
+	// While processOutputLocks is held, finalizeOneOffAlbumReplayGain must NOT
+	// sweep the lock holder's live .part file.
+	shortCtx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	d.finalizeOneOffAlbumReplayGain(shortCtx)
+
+	if _, err := os.Stat(livePartPath); err != nil {
+		unlock()
+		t.Fatalf("live .part file was deleted while processOutputLocks was held: %v", err)
+	}
+
+	// Once released, a subsequent finalize acquires the lock, sweeps genuine
+	// orphaned .part leftovers, and patches album ReplayGain tags.
+	unlock()
+	d.finalizeOneOffAlbumReplayGain(t.Context())
+	if _, err := os.Stat(livePartPath); !os.IsNotExist(err) {
+		t.Fatalf("orphaned .part survived unlocked finalize: stat err=%v", err)
+	}
+	gotTags, _ := readFLACVorbisTagMap(t, flacPath)
+	if gotTags["REPLAYGAIN_ALBUM_GAIN"] == "" {
+		t.Fatalf("expected REPLAYGAIN_ALBUM_GAIN written after unlock, got tags=%v", gotTags)
+	}
+}
+
+func TestWriteMP4ReplayGainDirectSerializesWithProcessOutputLocks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	proc := newMP4Processor(config.Default())
+	noopKey := func(int, bool) (ammp4.SampleDecrypter, error) {
+		return ammp4.SampleDecrypterFunc(func([]byte, ammp4.SampleEncryption) error { return nil }), nil
+	}
+	pkts := buildSineALACPackets(48000, 16, 1000.0, math.Pow(10, -14.0/20.0), 12)
+	m4aPath := filepath.Join(dir, "01. Track.m4a")
+	if _, err := proc.decryptToFlatAudioFile(t.Context(), bytes.NewReader(buildTestALACFragmentedMP4WithLudt(t, 48000, 16, [][][]byte{pkts}, nil)), m4aPath, noopKey, decryptToFlatOptions{
+		workers: 2,
+	}); err != nil {
+		t.Fatalf("decrypt to M4A: %v", err)
+	}
+
+	unlock, err := processOutputLocks.acquireContext(t.Context(), m4aPath)
+	if err != nil {
+		t.Fatalf("acquire output lock: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- writeMP4ReplayGainDirect(t.Context(), m4aPath, replayGainTags{
+			AlbumGain: "-4.00 dB",
+			AlbumPeak: "0.900000",
+		}, nil, true)
+	}()
+
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("writeMP4ReplayGainDirect bypassed processOutputLocks (err=%v)", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Simulate MigrateALACToFLAC removing the superseded .m4a before releasing lock.
+	if err := os.Remove(m4aPath); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+
+	err = <-done
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("writeMP4ReplayGainDirect after unlink = %v, want os.ErrNotExist", err)
+	}
+	if _, statErr := os.Stat(m4aPath); !os.IsNotExist(statErr) {
+		t.Fatalf("deleted .m4a was resurrected: stat err=%v", statErr)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +20,8 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
+	"amdl/internal/media"
+	"amdl/internal/upgrade"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
@@ -843,25 +846,40 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Serialize inline ALAC repair with upgrade migrations/repairs (alac-to-flac,
+	// faststart, batch alac-remote-repair, and overlapping repair-alac requests).
+	runCtx := r.Context()
+	if coord, ok := s.upgrades.(interface {
+		AcquireExclusive(context.Context, string) (context.Context, func(), error)
+	}); ok {
+		var releaseUpgrade func()
+		runCtx, releaseUpgrade, err = coord.AcquireExclusive(runCtx, "repair-alac:"+string(kind)+":"+id)
+		if err != nil {
+			writeUpgradeError(w, err)
+			return
+		}
+		defer releaseUpgrade()
+	}
+
 	// Guard against missing records and concurrent modification while a download/reset run is active.
 	switch kind {
 	case domain.ResourceAlbum:
-		if _, err := s.store.GetAlbum(r.Context(), id); err != nil {
+		if _, err := s.store.GetAlbum(runCtx, id); err != nil {
 			writeRecordError(w, kind, id, err)
 			return
 		}
 	case domain.ResourcePlaylist:
-		if _, err := s.store.GetPlaylist(r.Context(), id); err != nil {
+		if _, err := s.store.GetPlaylist(runCtx, id); err != nil {
 			writeRecordError(w, kind, id, err)
 			return
 		}
 	}
-	if err := s.store.RefuseActiveRun(r.Context(), kind, id); err != nil {
+	if err := s.store.RefuseActiveRun(runCtx, kind, id); err != nil {
 		writeRecordError(w, kind, id, err)
 		return
 	}
 
-	doneFiles, err := s.store.DoneFiles(r.Context(), kind, id)
+	doneFiles, err := s.store.DoneFiles(runCtx, kind, id)
 	if err != nil {
 		writeStoreError(w, "list record files for ALAC repair", err)
 		return
@@ -869,7 +887,7 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 
 	markMode := dlCfg.EffectiveALACRepairRemoteMark()
 	markRepaired := markMode == config.ALACRepairRemoteMarkRepaired
-	log := logging.FromContext(r.Context(), s.logger)
+	log := logging.FromContext(runCtx, s.logger)
 	started := time.Now()
 	var targets []db.DoneFile
 	for _, f := range doneFiles {
@@ -888,6 +906,41 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 	resp := repairRecordALACResponse{Items: []repairRecordALACItem{}}
 	anyUpdated := false
 	for _, f := range targets {
+		unlock, lockErr := media.LockOutputPath(runCtx, f.Path)
+		if lockErr != nil {
+			resp.Failed++
+			resp.Items = append(resp.Items, repairRecordALACItem{
+				SongID: f.Key.SongID,
+				Status: "error",
+				Error:  lockErr.Error(),
+			})
+			continue
+		}
+		// Re-verify under the output lock that no download/reset run started
+		// after the initial check and that the DB slot still points to this
+		// damaged .m4a file.
+		if runErr := s.store.RefuseActiveRun(runCtx, kind, id); runErr != nil {
+			unlock()
+			if anyUpdated {
+				if ev, err := s.store.AddRecordChange(context.WithoutCancel(runCtx), kind, id); err == nil && s.hub != nil {
+					s.hub.Publish(ev)
+				}
+			}
+			writeRecordError(w, kind, id, runErr)
+			return
+		}
+		curFile, curErr := s.store.GetFile(runCtx, f.Key)
+		if curErr != nil || curFile.AudioState != domain.AudioDone || !curFile.ALACDamage.HasEscapeDamage() || curFile.Path != f.StoredPath {
+			unlock()
+			resp.Skipped++
+			resp.Items = append(resp.Items, repairRecordALACItem{
+				SongID: f.Key.SongID,
+				Status: "skipped",
+				Reason: "file state changed",
+			})
+			continue
+		}
+
 		var damagedPkts []int
 		for _, idx1 := range f.ALACDamage.FrameIndices {
 			if idx1 > 0 {
@@ -900,7 +953,7 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		}
 		trackStart := time.Now()
 		outcome, repairErr := client.RepairFile(
-			r.Context(),
+			runCtx,
 			f.Path,
 			alacrepair.TrackMetadata{},
 			ammp4.ALACDamageProbeOptions{DamagedPackets: damagedPkts},
@@ -916,26 +969,8 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		case repairErr == nil && outcome.Status == "matched":
 			resp.Repaired++
 			item.RepairedFrames = outcome.RepairedFrames
-			if info, sErr := os.Stat(f.Path); sErr == nil {
-				now := time.Now().UTC()
-				repairedSnap := f.ALACDamage.Clone()
-				repairedSnap.Concealed = false
-				repairedSnap.RemoteRepaired = true
-				repairedSnap.RepairedAt = now.Format(time.RFC3339)
-				repairedSnap.RepairedVia = outcome.EndpointHost
-				var nextDmg *domain.ALACDamage
-				if markRepaired {
-					nextDmg = repairedSnap
-				}
-				if updated, cErr := s.store.UpdateFileALACDamage(r.Context(), f, nextDmg, info.Size(), now); cErr == nil && updated {
-					anyUpdated = true
-					if ev, ok, evErr := s.store.RecordFileALACRepairEvent(r.Context(), f, repairedSnap, outcome.RequestID, trackDurMS, now); evErr == nil && ok && s.hub != nil {
-						s.hub.Publish(ev)
-					}
-				} else if cErr != nil {
-					log.Warn("alac repair: sync DB state failed",
-						"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path, "error", cErr)
-				}
+			if s.syncRepairedRecordFile(runCtx, kind, id, f, outcome, markRepaired, trackDurMS, log) {
+				anyUpdated = true
 			}
 			log.Info("alac repair: track repaired",
 				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
@@ -943,6 +978,9 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 				"request_id", outcome.RequestID, "duration_ms", trackDurMS)
 		case repairErr == nil && outcome.Status == "clean":
 			resp.Skipped++
+			if s.reconcileCleanRecordFile(runCtx, kind, id, f, markRepaired, client.EndpointHost(), log) {
+				anyUpdated = true
+			}
 			log.Info("alac repair: track skipped",
 				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
 				"status", outcome.Status, "reason", outcome.Reason,
@@ -969,11 +1007,12 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 				"status", outcome.Status, "reason", outcome.Reason,
 				"request_id", outcome.RequestID, "duration_ms", trackDurMS, "error", repairErr)
 		}
+		unlock()
 		resp.Items = append(resp.Items, item)
 	}
 
 	if anyUpdated {
-		if ev, err := s.store.AddRecordChange(context.WithoutCancel(r.Context()), kind, id); err == nil && s.hub != nil {
+		if ev, err := s.store.AddRecordChange(context.WithoutCancel(runCtx), kind, id); err == nil && s.hub != nil {
 			s.hub.Publish(ev)
 		}
 	}
@@ -982,4 +1021,60 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		"skipped", resp.Skipped, "failed", resp.Failed,
 		"duration_ms", time.Since(started).Milliseconds())
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) syncRepairedRecordFile(ctx context.Context, kind domain.ResourceKind, id string, f db.DoneFile, outcome alacrepair.RepairOutcome, markRepaired bool, trackDurMS int64, log *slog.Logger) bool {
+	info, sErr := os.Stat(f.Path)
+	if sErr != nil {
+		return false
+	}
+	// The audio file was already atomically repaired on disk; detach HTTP
+	// cancellation so client disconnect does not leave amdl.db stale.
+	dbCtx := context.WithoutCancel(ctx)
+	now := time.Now().UTC()
+	repairedSnap := f.ALACDamage.Clone()
+	repairedSnap.Concealed = false
+	repairedSnap.RemoteRepaired = true
+	repairedSnap.RepairedAt = now.Format(time.RFC3339)
+	repairedSnap.RepairedVia = outcome.EndpointHost
+	var nextDmg *domain.ALACDamage
+	if markRepaired {
+		nextDmg = repairedSnap
+	}
+	updated, cErr := s.store.UpdateFileALACDamage(dbCtx, f, nextDmg, info.Size(), now)
+	if cErr != nil {
+		if log != nil {
+			log.Warn("alac repair: sync DB state failed",
+				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path, "error", cErr)
+		}
+		return false
+	}
+	if updated {
+		if ev, ok, evErr := s.store.RecordFileALACRepairEvent(dbCtx, f, repairedSnap, outcome.RequestID, trackDurMS, now); evErr == nil && ok && s.hub != nil {
+			s.hub.Publish(ev)
+		}
+	}
+	return updated
+}
+
+func (s *Server) reconcileCleanRecordFile(ctx context.Context, kind domain.ResourceKind, id string, f db.DoneFile, markRepaired bool, fallbackVia string, log *slog.Logger) bool {
+	if !f.ALACDamage.HasEscapeDamage() {
+		return false
+	}
+	info, sErr := os.Stat(f.Path)
+	if sErr != nil {
+		return false
+	}
+	dbCtx := context.WithoutCancel(ctx)
+	now := time.Now().UTC()
+	nextDmg := upgrade.ReconcileCleanALACDamage(f.Path, f.ALACDamage, markRepaired, fallbackVia, now)
+	updated, cErr := s.store.UpdateFileALACDamage(dbCtx, f, nextDmg, info.Size(), now)
+	if cErr != nil {
+		if log != nil {
+			log.Warn("alac repair: reconcile clean DB state failed",
+				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path, "error", cErr)
+		}
+		return false
+	}
+	return updated
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"amdl/internal/applemusic"
@@ -751,4 +753,116 @@ func TestPatchFLACConsolidatesDuplicateVorbisCommentBlocksWithoutDroppingTags(t 
 			t.Fatalf("merged ReplayGain tags missing expected entries: %+v", tags)
 		}
 	})
+func TestConcurrentFLACReplayGainAndLyricsPreserveAllTags(t *testing.T) {
+	t.Parallel()
+	picture, _, err := encodeFLACPicturePayload(makeTestJPEG(t, 16, 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment, err := encodeVorbisCommentPayload("vendor", []flacTag{{Key: "CUSTOM", Value: "keep-me"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := []byte("opaque-application-payload")
+
+	var src bytes.Buffer
+	src.WriteString("fLaC")
+	writeBlock := func(kind byte, last bool, data []byte) {
+		t.Helper()
+		if err := writeFLACBlockHeader(&src, kind, last, len(data)); err != nil {
+			t.Fatal(err)
+		}
+		src.Write(data)
+	}
+	writeBlock(flacBlockStreamInfo, false, make([]byte, 34))
+	writeBlock(flacBlockVorbisComment, false, comment)
+	writeBlock(flacBlockPicture, false, picture)
+	writeBlock(2, false, app)
+	writeBlock(flacBlockPadding, true, make([]byte, 4096))
+	audioStart := src.Len()
+	audioTail := []byte("untouched-flac-audio-frames")
+	src.Write(audioTail)
+
+	path := filepath.Join(t.TempDir(), "concurrent.flac")
+	if err := os.WriteFile(path, src.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const iters = 40
+	errCh := make(chan error, 2)
+	var start, wg sync.WaitGroup
+	start.Add(1)
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		start.Wait()
+		for i := range iters {
+			rg := replayGainTags{
+				AlbumGain: fmt.Sprintf("-%d.00 dB", i),
+				AlbumPeak: "0.950000",
+			}
+			if err := patchFLACReplayGain(t.Context(), path, rg, nil); err != nil {
+				errCh <- fmt.Errorf("patchFLACReplayGain[%d]: %w", i, err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		start.Wait()
+		for i := range iters {
+			lyrics := fmt.Sprintf("[00:%02d.00]concurrent-lyrics-%d", i%60, i)
+			if err := rewriteFLACLyrics(t.Context(), path, lyrics, nil); err != nil {
+				errCh <- fmt.Errorf("rewriteFLACLyrics[%d]: %w", i, err)
+				return
+			}
+		}
+	}()
+
+	start.Done()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks, off, err := readFLACMetadataBlocks(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("FLAC metadata corrupted after concurrent edits: %v", err)
+	}
+	if off != int64(audioStart) || !bytes.Equal(data[off:], audioTail) {
+		t.Fatalf("audio frames shifted or altered: off=%d want=%d", off, audioStart)
+	}
+	var gotPic, gotApp []byte
+	gotTags := map[string]string{}
+	for _, b := range blocks {
+		payload := data[b.payloadOff : b.payloadOff+b.payloadLen]
+		switch b.typ {
+		case flacBlockPicture:
+			gotPic = payload
+		case 2:
+			gotApp = payload
+		case flacBlockVorbisComment:
+			_, tags, err := parseVorbisCommentPayload(payload)
+			if err != nil {
+				t.Fatalf("parseVorbisCommentPayload: %v", err)
+			}
+			for _, tag := range tags {
+				gotTags[tag.Key] = tag.Value
+			}
+		}
+	}
+	if !bytes.Equal(gotPic, picture) || !bytes.Equal(gotApp, app) {
+		t.Fatalf("intervening PICTURE/APPLICATION blocks corrupted")
+	}
+	wantGain := fmt.Sprintf("-%d.00 dB", iters-1)
+	wantLyrics := fmt.Sprintf("[00:%02d.00]concurrent-lyrics-%d", (iters-1)%60, iters-1)
+	if gotTags["CUSTOM"] != "keep-me" || gotTags["REPLAYGAIN_ALBUM_GAIN"] != wantGain || gotTags["LYRICS"] != wantLyrics {
+		t.Fatalf("lost or stale tags after concurrent edits: got=%v want CUSTOM=keep-me GAIN=%q LYRICS=%q", gotTags, wantGain, wantLyrics)
+	}
 }
