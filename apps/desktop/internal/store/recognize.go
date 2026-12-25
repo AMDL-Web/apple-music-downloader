@@ -344,6 +344,25 @@ func (s *Store) CancelRecognizePending() {
 	}
 }
 
+// resetRecognizeView cancels in-flight recognition work and clears active
+// result/error state on connection reset while preserving session history and
+// advancing seq monotonically so stale callbacks can never match a later run.
+func (s *Store) resetRecognizeView() {
+	r := &s.Recognize
+	if r.seq == 0 && r.reqCancel == nil && !r.Busy && !r.Listening && !r.ProbeInFlight &&
+		r.Stage == "" && r.FileName == "" && r.FileSize == 0 && r.ListenSource == "" &&
+		r.ListenElapsed == 0 && r.ListenLevel == 0 && !r.ListenHasAudio && r.ListenAttempt == 0 &&
+		r.Result == nil && r.Err == "" {
+		return
+	}
+	s.nextRecognizeSeq()
+	r.Busy, r.Listening, r.ProbeInFlight, r.Stage = false, false, false, ""
+	r.FileName, r.FileSize, r.ListenSource = "", 0, ""
+	r.ListenElapsed, r.ListenLevel, r.ListenHasAudio, r.ListenAttempt = 0, 0, false, 0
+	r.Result = nil
+	r.Err = ""
+}
+
 // FailRecognize records a local decode, capture, or validation error for seq.
 // Zero or stale tokens are ignored so late callbacks cannot clobber newer runs.
 func (s *Store) FailRecognize(seq uint64, msg string) {

@@ -783,3 +783,171 @@ func TestSubmitDirectOfflineConnectNilOverflowAndReconnectIsolation(t *testing.T
 		}
 	})
 }
+
+func TestFeedRetrySnapshotPreservesSubmitAndRespectsAuthority(t *testing.T) {
+	t.Parallel()
+	const (
+		keepURL = "https://music.apple.com/us/album/retry-keep/3001"
+		listURL = "https://music.apple.com/us/album/retry-list/3003"
+		sameURL = "https://music.apple.com/us/album/retry-same/3002"
+	)
+
+	var getCalls, sseCalls atomic.Int32
+	secondGetStarted := make(chan struct{}, 1)
+	secondGetGate := make(chan struct{})
+	var closeSecondGet sync.Once
+
+	hA := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/downloads":
+			switch getCalls.Add(1) {
+			case 1:
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			case 2:
+				select {
+				case secondGetStarted <- struct{}{}:
+				default:
+				}
+				<-secondGetGate
+				testkit.Reply(w, http.StatusOK, client.DownloadList{
+					EventCursor: 2,
+					Downloads: []domain.Job{{
+						ID:     "job-same-id",
+						Status: domain.JobRunning,
+						Title:  "Authoritative Run",
+					}},
+					StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+				})
+			default:
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 2})
+			}
+		case "GET /api/v1/downloads/events":
+			if sseCalls.Add(1) == 1 {
+				// Reject cursor before Live so FollowFeed stays in Connecting
+				// and fetches a fresh snapshot.
+				testkit.Fail(w, http.StatusGone, "cursor_expired", "cursor expired")
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		case "POST /api/v1/downloads":
+			var req struct {
+				URLs []string `json:"urls"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			var results []domain.SubmitResult
+			for _, u := range req.URLs {
+				switch u {
+				case keepURL:
+					j := domain.Job{ID: "job-retry-keep", Status: domain.JobQueued, Title: "Submitted During Retry"}
+					results = append(results, domain.SubmitResult{URL: u, Status: domain.SubmitAccepted, Job: &j})
+				case listURL:
+					j := domain.Job{ID: "job-retry-list", Status: domain.JobQueued, Title: "Queued Without Detail"}
+					results = append(results, domain.SubmitResult{URL: u, Status: domain.SubmitAccepted, Job: &j})
+				case sameURL:
+					j := domain.Job{ID: "job-same-id", Status: domain.JobQueued, Title: "Optimistic Copy"}
+					results = append(results, domain.SubmitResult{URL: u, Status: domain.SubmitAccepted, Job: &j})
+				}
+			}
+			testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: len(results), Results: results})
+		case "GET /api/v1/downloads/job-retry-keep":
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{
+				Job: domain.Job{ID: "job-retry-keep", Status: domain.JobQueued, Title: "Submitted During Retry"},
+			})
+		case "GET /api/v1/downloads/job-same-id":
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{
+				Job: domain.Job{ID: "job-same-id", Status: domain.JobRunning, Title: "Authoritative Run"},
+			})
+		case "GET /api/v1/downloads/job-retry-keep/events", "GET /api/v1/downloads/job-same-id/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	hB := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/downloads":
+			testkit.Reply(w, http.StatusOK, client.DownloadList{
+				EventCursor:  1,
+				Downloads:    []domain.Job{{ID: "job-server-b", Status: domain.JobQueued}},
+				StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+			})
+		case "GET /api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	th := testkit.NewThread(t)
+	s := New(th.Post, nil)
+	s.SetAfter(testkit.Soon)
+	cA := testkit.Serve(t, hA)
+	cB := testkit.Serve(t, hB)
+	s.Connect(cA)
+	t.Cleanup(func() {
+		s.Close()
+		closeSecondGet.Do(func() { close(secondGetGate) })
+	})
+
+	// Wait until initial snapshot applied (submittedBeforeSnap == nil), 410 retried
+	// while still Connecting, and the replacement GET /downloads is in flight.
+	testkit.Await(t, secondGetStarted)
+	th.Drain()
+
+	subDone := false
+	s.SubmitDirect([]string{keepURL, listURL, sameURL}, func(_ domain.BatchSubmitResponse, err error) {
+		if err != nil {
+			t.Errorf("SubmitDirect during retry: %v", err)
+		}
+		subDone = true
+	})
+	th.Until(func() bool {
+		return subDone && s.Job("job-retry-keep") != nil && s.Job("job-retry-list") != nil && s.Job("job-same-id") != nil
+	})
+	s.OpenDetail("job-retry-keep")
+
+	// Release stale replacement snapshot and reach Live.
+	closeSecondGet.Do(func() { close(secondGetGate) })
+	th.Until(func() bool { return s.Conn.Phase == client.Live })
+
+	if s.Job("job-retry-list") == nil || s.Job("job-retry-keep") == nil || s.DetailID != "job-retry-keep" {
+		t.Fatalf("retry snapshot dropped concurrent submit: list=%v keep=%v detail=%q",
+			s.Job("job-retry-list") != nil, s.Job("job-retry-keep") != nil, s.DetailID)
+	}
+	same := s.Job("job-same-id")
+	if same == nil || same.Status != domain.JobRunning || same.Title != "Authoritative Run" {
+		t.Fatalf("same-ID job did not take authoritative snapshot state: %+v", same)
+	}
+
+	// A later authoritative snapshot must not be overridden persistently.
+	s.ApplySnapshot(client.DownloadList{EventCursor: 3})
+	if len(s.Jobs) != 0 || s.Job("job-retry-list") != nil || s.Job("job-retry-keep") != nil || s.Job("job-same-id") != nil {
+		t.Fatalf("later authoritative snapshot left stale jobs: %d", len(s.Jobs))
+	}
+
+	// Switching servers drops all jobs from server A.
+	reSub := false
+	s.SubmitDirect([]string{listURL}, func(_ domain.BatchSubmitResponse, _ error) { reSub = true })
+	th.Until(func() bool { return reSub && s.Job("job-retry-list") != nil })
+	s.Connect(cB)
+	th.Until(func() bool { return s.snapshotIn && s.Job("job-server-b") != nil })
+	if s.Job("job-retry-list") != nil {
+		t.Fatal("server A job survived switch to server B")
+	}
+}

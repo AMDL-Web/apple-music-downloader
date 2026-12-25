@@ -126,8 +126,9 @@ type Store struct {
 	// after runs a function once a pause is over (SetAfter).
 	after func(time.Duration, func())
 
-	client *client.Client
-	ctx    context.Context
+	client         *client.Client
+	lastClientBase string
+	ctx            context.Context
 	cancel context.CancelFunc
 	// AutoRestart restarts the backend as soon as a saved key waits for a
 	// restart: set while the app runs the backend itself.
@@ -325,9 +326,7 @@ func (s *Store) reset() {
 	s.Records.reset()
 	s.Queue.reset()
 	s.Library.reset()
-	if s.Recognize.seq != 0 || s.Recognize.reqCancel != nil || s.Recognize.Busy || s.Recognize.Listening || s.Recognize.ProbeInFlight {
-		s.CancelRecognizePending()
-	}
+	s.resetRecognizeView()
 	s.pendingDirectSubmits = nil
 	s.submittedBeforeSnap = nil
 	s.connGen++
@@ -408,11 +407,17 @@ func (s *Store) Connect(c *client.Client) {
 	if s.client == nil {
 		pendingText = s.Omni.Text
 		pendingDirect = s.pendingDirectSubmits
+	} else {
+		s.lastClientBase = s.client.Base()
 	}
+	switchedBackend := c != nil && s.lastClientBase != "" && c.Base() != s.lastClientBase
 	if s.cancel != nil {
 		s.cancel()
 	}
 	s.reset()
+	if switchedBackend {
+		s.Recognize.History = nil
+	}
 	s.client = c
 	if c == nil {
 		s.ctx, s.cancel = nil, nil
@@ -422,6 +427,7 @@ func (s *Store) Connect(c *client.Client) {
 		s.pendingDirectSubmits = pendingDirect
 		return
 	}
+	s.lastClientBase = c.Base()
 	if runtime.GOOS == "js" && c.StreamYield == nil {
 		c.StreamYield = browserturn.Yield
 	}
@@ -525,7 +531,9 @@ func (s *Store) setConn(st client.ConnState) {
 	switch {
 	case st.Phase == client.Live:
 		s.submittedBeforeSnap = nil
-	case st.Phase == client.Offline || (st.Phase == client.Connecting && prev != client.Connecting):
+	case st.Phase == client.Offline:
+		s.submittedBeforeSnap = make(map[string]struct{})
+	case st.Phase == client.Connecting && (prev != client.Connecting || st.Err != nil || s.submittedBeforeSnap == nil):
 		s.submittedBeforeSnap = make(map[string]struct{})
 	}
 	if prev != client.Live && st.Phase == client.Live {

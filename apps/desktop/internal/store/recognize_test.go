@@ -159,3 +159,129 @@ func TestRecognizeAccountChangeRetiresPendingPickerAndPlayback(t *testing.T) {
 		})
 	}
 }
+
+func TestRecognizeBackendSwitchAndSameClientReconnect(t *testing.T) {
+	t.Parallel()
+	newBackend := func(key, songID, title string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{})
+			case "GET /api/v1/downloads/events":
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				<-r.Context().Done()
+			case "POST /api/v1/recognize":
+				testkit.Reply(w, http.StatusOK, client.RecognizeResult{
+					Matched:    true,
+					Storefront: "us",
+					Match:      client.RecognizeMatch{Matched: true, ShazamKey: key, Title: title, Artist: "Artist"},
+					Song:       &client.SearchHit{Type: "song", ID: songID, Name: title},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		})
+	}
+
+	th := testkit.NewThread(t)
+	s := New(th.Post, nil)
+	cA := testkit.Serve(t, newBackend("key-a", "song-a", "Song A"))
+	cB := testkit.Serve(t, newBackend("key-b", "song-b", "Song B"))
+	s.Connect(cA)
+	t.Cleanup(s.Close)
+
+	sig := client.RecognizeSignature{URI: "data:audio/vnd.shazam.sig;base64,AA==", SampleMS: 4000}
+	seqA := s.BeginRecognizeDecoding("clip-a.m4a", 64)
+	s.RecognizeSignatures(seqA, "clip-a.m4a", 64, "us", []client.RecognizeSignature{sig})
+	th.Until(func() bool { return !s.Recognize.Busy && s.Recognize.Result != nil })
+	if len(s.Recognize.History) != 1 || s.Recognize.Result.Match.ShazamKey != "key-a" {
+		t.Fatalf("unexpected match state: result=%+v hist=%d", s.Recognize.Result, len(s.Recognize.History))
+	}
+
+	// Ordinary navigation / pending cancel preserves both Result and History.
+	seqBeforeNav := s.RecognizeSeq()
+	s.CancelRecognizePending()
+	if s.RecognizeSeq() <= seqBeforeNav || s.Recognize.Result == nil || len(s.Recognize.History) != 1 {
+		t.Fatalf("CancelRecognizePending dropped Result or History: seq=%d(was %d) result=%v hist=%d",
+			s.RecognizeSeq(), seqBeforeNav, s.Recognize.Result != nil, len(s.Recognize.History))
+	}
+
+	// Simulate a backend error before disconnecting.
+	errSeq := s.BeginRecognizeDecoding("bad.m4a", 32)
+	s.FailRecognize(errSeq, "backend A failure")
+	seqBeforeClose := s.RecognizeSeq()
+
+	// Close clears active Error/Result while keeping session History and advancing seq.
+	s.Close()
+	seqAfterClose := s.RecognizeSeq()
+	if seqAfterClose <= seqBeforeClose {
+		t.Fatalf("Close regressed or froze RecognizeSeq: got %d, want > %d", seqAfterClose, seqBeforeClose)
+	}
+	if s.Recognize.Err != "" || s.Recognize.Result != nil {
+		t.Fatalf("Close left active recognize state: err=%q result=%+v", s.Recognize.Err, s.Recognize.Result)
+	}
+	if len(s.Recognize.History) != 1 || s.Recognize.History[0].Result.Match.ShazamKey != "key-a" {
+		t.Fatalf("Close mistakenly cleared session History: %+v", s.Recognize.History)
+	}
+
+	// Reconnecting to the same backend preserves session History and keeps seq monotonic.
+	cAReconnect, err := client.New(cA.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Connect(cAReconnect)
+	seqAfterReconnect := s.RecognizeSeq()
+	if seqAfterReconnect <= seqAfterClose {
+		t.Fatalf("same-client reconnect regressed or froze RecognizeSeq: got %d, want > %d", seqAfterReconnect, seqAfterClose)
+	}
+	if len(s.Recognize.History) != 1 || s.Recognize.History[0].Result.Match.ShazamKey != "key-a" {
+		t.Fatalf("same-client reconnect mistakenly cleared session History: %+v", s.Recognize.History)
+	}
+
+	// Restoring history sets active Result; switching to backend B via Connect(nil)+Connect(cB)
+	// (matching app.connect) must clear Result, Err, and History while advancing seq monotonically.
+	s.SelectRecognizeHistory(0)
+	if s.Recognize.Result == nil {
+		t.Fatal("SelectRecognizeHistory did not restore Result")
+	}
+	seqBeforeSwitch := s.RecognizeSeq()
+	s.Connect(nil)
+	s.Connect(cB)
+	seqAfterSwitch := s.RecognizeSeq()
+	if seqAfterSwitch <= seqBeforeSwitch {
+		t.Fatalf("backend switch regressed or froze RecognizeSeq: got %d, want > %d", seqAfterSwitch, seqBeforeSwitch)
+	}
+	if s.Recognize.Result != nil || s.Recognize.Err != "" || len(s.Recognize.History) != 0 {
+		t.Fatalf("backend switch leaked previous backend recognize state: result=%+v err=%q hist=%d",
+			s.Recognize.Result, s.Recognize.Err, len(s.Recognize.History))
+	}
+
+	// Stale generation tokens from backend A must never be accepted on backend B.
+	for _, stale := range []uint64{0, seqA, errSeq, seqBeforeSwitch} {
+		s.FailRecognize(stale, "stale error from backend A")
+		if s.Recognize.Err != "" {
+			t.Fatalf("stale seq %d overwrote Err=%q on backend B", stale, s.Recognize.Err)
+		}
+		if s.BeginRecognizeDecodingFor(stale, "stale.m4a", 16) {
+			t.Fatalf("stale seq %d entered decoding on backend B", stale)
+		}
+		if s.RecognizeContext(stale).Err() == nil {
+			t.Fatalf("stale seq %d returned active context on backend B", stale)
+		}
+	}
+
+	// New recognition on backend B succeeds cleanly with a strictly higher generation.
+	seqB := s.BeginRecognizeDecoding("clip-b.m4a", 64)
+	if seqB <= seqAfterSwitch {
+		t.Fatalf("backend B seq %d did not advance past %d", seqB, seqAfterSwitch)
+	}
+	s.RecognizeSignatures(seqB, "clip-b.m4a", 64, "us", []client.RecognizeSignature{sig})
+	th.Until(func() bool { return !s.Recognize.Busy && s.Recognize.Result != nil })
+	if s.Recognize.Result.Match.ShazamKey != "key-b" || len(s.Recognize.History) != 1 || s.Recognize.History[0].Result.Match.ShazamKey != "key-b" {
+		t.Fatalf("backend B match state corrupted: result=%+v hist=%+v", s.Recognize.Result, s.Recognize.History)
+	}
+}
