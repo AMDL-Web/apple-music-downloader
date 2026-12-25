@@ -9,6 +9,7 @@ import (
 	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/internal/store"
 	"amdl/internal/client"
 	"amdl/internal/fontpack"
@@ -51,6 +52,10 @@ type fakeActions struct {
 	cliStatus    cliinstall.Status
 	installCLIFn func(force bool, done func(cliinstall.Status, string))
 	uninstCLIFn  func(done func(cliinstall.Status, string))
+	// shareExtStatus and hooks simulate the bundled macOS Share Extension.
+	shareExtStatus        shareext.Status
+	setShareExtFn         func(enabled bool, done func(shareext.Status, string))
+	openShareExtSettingsN int
 	// fontPackStatus and hooks simulate on-demand IBM Plex Sans SC/JP pack.
 	fontPackStatus   fontpack.Status
 	plexReady        bool
@@ -182,6 +187,22 @@ func (f *fakeActions) UninstallCLI(done func(cliinstall.Status, string)) {
 		done(f.cliStatus, "")
 	}
 }
+func (f *fakeActions) ShareExtensionStatus() shareext.Status { return f.shareExtStatus }
+func (f *fakeActions) SetShareExtensionEnabled(enabled bool, done func(shareext.Status, string)) {
+	if f.setShareExtFn != nil {
+		f.setShareExtFn(enabled, done)
+		return
+	}
+	if enabled {
+		f.shareExtStatus.State = shareext.StateEnabled
+	} else {
+		f.shareExtStatus.State = shareext.StateDisabled
+	}
+	if done != nil {
+		done(f.shareExtStatus, "")
+	}
+}
+func (f *fakeActions) OpenShareExtensionSettings() { f.openShareExtSettingsN++ }
 func (f *fakeActions) FontPackStatus() fontpack.Status {
 	if f.fontPackStatus.State == "" {
 		return fontpack.Status{State: fontpack.StateUnavailable}

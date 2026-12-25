@@ -25,6 +25,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
@@ -156,6 +157,9 @@ type App struct {
 	// cliStatus is the cached desktop-bundled `amdl` CLI install status.
 	cliStatus cliinstall.Status
 	cliBusy   bool
+	// shareExtStatus is the cached macOS Share Extension PlugInKit state.
+	shareExtStatus shareext.Status
+	shareExtBusy   bool
 	// fontPack manages the optional IBM Plex Sans SC/JP pack on Linux/Windows
 	// and /wasm/ browser console sessions.
 	fontPack fontPackHost
@@ -574,6 +578,7 @@ func (a *App) ready() {
 		if a.shell != nil {
 			a.shell.ClearNotifications()
 		}
+		a.refreshShareExtensionStatus()
 	})
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		a.handleActivate(hasVisibleWindows, a.ShowWindow)
@@ -613,6 +618,7 @@ func (a *App) ready() {
 	}
 	a.stopBrowserDeepLinks = a.watchBrowserDeepLinks()
 	a.drainPendingDeepLink()
+	a.initShareExtension()
 }
 
 // load reads the app's directories and settings, with the command line's

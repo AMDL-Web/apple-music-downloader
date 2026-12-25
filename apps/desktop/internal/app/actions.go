@@ -15,6 +15,7 @@ import (
 
 	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/internal/shell"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/internal/updater"
@@ -398,6 +399,151 @@ func (a *App) UninstallCLI(done func(cliinstall.Status, string)) {
 			if done != nil {
 				done(st, errMsg)
 			}
+			if a.view != nil {
+				a.view.Sync()
+			}
+		})
+	}()
+}
+
+// ShareExtensionStatus returns the cached macOS Share Extension status.
+func (a *App) ShareExtensionStatus() shareext.Status {
+	return a.shareExtStatus
+}
+
+// SetShareExtensionEnabled enables or disables AMDL's bundled macOS Share
+// Extension off the UI thread and invokes done on the UI thread with the
+// refreshed status and any error message.
+func (a *App) SetShareExtensionEnabled(enabled bool, done func(shareext.Status, string)) {
+	if a.shareExtBusy || a.opts.BrowserConsole || a.demo != nil || runtime.GOOS != "darwin" {
+		if done != nil {
+			done(a.shareExtStatus, "")
+		}
+		return
+	}
+	a.shareExtBusy = true
+	go func() {
+		var (
+			st  shareext.Status
+			err error
+		)
+		if enabled {
+			st, err = shareext.Enable()
+		} else {
+			st, err = shareext.Disable()
+		}
+		errMsg := ""
+		if err != nil {
+			errMsg = err.Error()
+		}
+		a.post(func() {
+			a.shareExtBusy = false
+			a.shareExtStatus = st
+			if err == nil && !a.settings.ShareExtensionInitialized {
+				a.settings.ShareExtensionInitialized = true
+				if a.view != nil {
+					a.view.Settings = a.settings
+				}
+				if a.demo == nil && a.dirs.Data != "" {
+					if saveErr := mode.SaveSettings(a.dirs.Data, a.settings); saveErr != nil {
+						a.log.Warn("settings not saved after share extension toggle", "error", saveErr)
+					}
+				}
+			}
+			if done != nil {
+				done(st, errMsg)
+			}
+			if a.view != nil {
+				a.view.Sync()
+			}
+		})
+	}()
+}
+
+// OpenShareExtensionSettings opens macOS System Settings directly on the
+// Sharing extensions list.
+func (a *App) OpenShareExtensionSettings() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	if err := mygo.Shell.OpenExternal(shareext.SystemSettingsURL); err != nil {
+		a.log.Warn("open share extension settings", "error", err)
+	}
+}
+
+func shareExtInitAction(initialized bool, st shareext.Status) (shouldEnable, shouldMarkInit bool) {
+	if !st.Available() || initialized {
+		return false, false
+	}
+	switch st.State {
+	case shareext.StateUndecided:
+		return true, true
+	case shareext.StateEnabled, shareext.StateDisabled:
+		// Respect the user's pre-existing election in System Settings.
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// initShareExtension probes the bundled macOS Share Extension off the UI thread
+// on startup and, on first launch when PlugInKit has no explicit user election
+// yet, enables it once so AMDL appears in Share menus immediately without ever
+// overriding a later manual disable.
+func (a *App) initShareExtension() {
+	if runtime.GOOS != "darwin" || a.opts.BrowserConsole || a.demo != nil || a.opts.Shots != "" || a.opts.Preview != "" || a.opts.DataDir != "" {
+		return
+	}
+	initialized := a.settings.ShareExtensionInitialized
+	go func() {
+		st := shareext.Check()
+		if !st.Available() {
+			return
+		}
+		shouldEnable, markInit := shareExtInitAction(initialized, st)
+		if shouldEnable {
+			next, err := shareext.Enable()
+			if err != nil {
+				a.log.Warn("auto-enable macOS Share Extension failed", "error", err)
+				markInit = false
+			} else {
+				st = next
+			}
+		}
+		a.post(func() {
+			a.shareExtStatus = st
+			if markInit && !a.settings.ShareExtensionInitialized {
+				a.settings.ShareExtensionInitialized = true
+				if a.view != nil {
+					a.view.Settings = a.settings
+				}
+				if a.demo == nil && a.dirs.Data != "" {
+					if saveErr := mode.SaveSettings(a.dirs.Data, a.settings); saveErr != nil {
+						a.log.Warn("settings not saved after share extension init", "error", saveErr)
+					}
+				}
+			}
+			if a.view != nil {
+				a.view.Sync()
+			}
+		})
+	}()
+}
+
+// refreshShareExtensionStatus re-checks PlugInKit off the UI thread when the
+// app returns to the foreground so changes made in System Settings reflect
+// immediately without a manual refresh button.
+func (a *App) refreshShareExtensionStatus() {
+	if runtime.GOOS != "darwin" || a.shareExtBusy || !a.shareExtStatus.Available() {
+		return
+	}
+	go func() {
+		st := shareext.Check()
+		a.post(func() {
+			if a.shareExtBusy || st == a.shareExtStatus {
+				return
+			}
+			a.shareExtStatus = st
 			if a.view != nil {
 				a.view.Sync()
 			}

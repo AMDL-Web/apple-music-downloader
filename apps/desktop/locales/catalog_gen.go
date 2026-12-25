@@ -1033,6 +1033,102 @@ func (msgs Messages) SettingsCLICopyPath() string {
 	return Catalog.Format(msgs.locale, "settingsCLICopyPath", nil)
 }
 
+// SettingsShareExtTitle says "Share extension"
+// in the language the app shows.
+func SettingsShareExtTitle() string {
+	return Catalog.Say("settingsShareExtTitle", nil)
+}
+
+// SettingsShareExtTitle says "Share extension"
+// in the language of msgs.
+func (msgs Messages) SettingsShareExtTitle() string {
+	return Catalog.Format(msgs.locale, "settingsShareExtTitle", nil)
+}
+
+// SettingsShareExtEnabled says "Enabled in Apple Music and system Share menus"
+// in the language the app shows.
+func SettingsShareExtEnabled() string {
+	return Catalog.Say("settingsShareExtEnabled", nil)
+}
+
+// SettingsShareExtEnabled says "Enabled in Apple Music and system Share menus"
+// in the language of msgs.
+func (msgs Messages) SettingsShareExtEnabled() string {
+	return Catalog.Format(msgs.locale, "settingsShareExtEnabled", nil)
+}
+
+// SettingsShareExtDisabled says "Send links from Apple Music straight to downloads"
+// in the language the app shows.
+func SettingsShareExtDisabled() string {
+	return Catalog.Say("settingsShareExtDisabled", nil)
+}
+
+// SettingsShareExtDisabled says "Send links from Apple Music straight to downloads"
+// in the language of msgs.
+func (msgs Messages) SettingsShareExtDisabled() string {
+	return Catalog.Format(msgs.locale, "settingsShareExtDisabled", nil)
+}
+
+// SettingsShareExtEnable says "Enable"
+// in the language the app shows.
+func SettingsShareExtEnable() string {
+	return Catalog.Say("settingsShareExtEnable", nil)
+}
+
+// SettingsShareExtEnable says "Enable"
+// in the language of msgs.
+func (msgs Messages) SettingsShareExtEnable() string {
+	return Catalog.Format(msgs.locale, "settingsShareExtEnable", nil)
+}
+
+// SettingsShareExtEnabling says "Enabling…"
+// in the language the app shows.
+func SettingsShareExtEnabling() string {
+	return Catalog.Say("settingsShareExtEnabling", nil)
+}
+
+// SettingsShareExtEnabling says "Enabling…"
+// in the language of msgs.
+func (msgs Messages) SettingsShareExtEnabling() string {
+	return Catalog.Format(msgs.locale, "settingsShareExtEnabling", nil)
+}
+
+// SettingsShareExtDisable says "Disable"
+// in the language the app shows.
+func SettingsShareExtDisable() string {
+	return Catalog.Say("settingsShareExtDisable", nil)
+}
+
+// SettingsShareExtDisable says "Disable"
+// in the language of msgs.
+func (msgs Messages) SettingsShareExtDisable() string {
+	return Catalog.Format(msgs.locale, "settingsShareExtDisable", nil)
+}
+
+// SettingsShareExtDisabling says "Disabling…"
+// in the language the app shows.
+func SettingsShareExtDisabling() string {
+	return Catalog.Say("settingsShareExtDisabling", nil)
+}
+
+// SettingsShareExtDisabling says "Disabling…"
+// in the language of msgs.
+func (msgs Messages) SettingsShareExtDisabling() string {
+	return Catalog.Format(msgs.locale, "settingsShareExtDisabling", nil)
+}
+
+// SettingsShareExtSystemSettings says "System Settings"
+// in the language the app shows.
+func SettingsShareExtSystemSettings() string {
+	return Catalog.Say("settingsShareExtSystemSettings", nil)
+}
+
+// SettingsShareExtSystemSettings says "System Settings"
+// in the language of msgs.
+func (msgs Messages) SettingsShareExtSystemSettings() string {
+	return Catalog.Format(msgs.locale, "settingsShareExtSystemSettings", nil)
+}
+
 // SidebarThisComputer says "This computer"
 // in the language the app shows.
 func SidebarThisComputer() string {

@@ -30,6 +30,7 @@ import (
 	"amdl/apps/desktop/internal/cliinstall"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	appui "amdl/apps/desktop/internal/ui"
@@ -677,6 +678,11 @@ func (actions) CLIStatus() cliinstall.Status {
 }
 func (actions) InstallCLI(bool, func(cliinstall.Status, string)) {}
 func (actions) UninstallCLI(func(cliinstall.Status, string))     {}
+func (actions) ShareExtensionStatus() shareext.Status {
+	return shareext.Status{State: shareext.StateUnavailable}
+}
+func (actions) SetShareExtensionEnabled(bool, func(shareext.Status, string)) {}
+func (actions) OpenShareExtensionSettings()                                  {}
 func (actions) FontPackStatus() fontpack.Status {
 	return fontpack.Status{State: fontpack.StateUnavailable}
 }

@@ -75,6 +75,10 @@ type Settings struct {
 	// NotchGreeted records that the one-time first-playback notch greeting has
 	// already been shown on macOS.
 	NotchGreeted bool `json:"notch_greeted,omitempty"`
+	// ShareExtensionInitialized records that AMDL has already checked and, when
+	// undecided, auto-enabled its bundled macOS Share Extension once so later
+	// manual disables in System Settings are never overridden.
+	ShareExtensionInitialized bool `json:"share_extension_initialized,omitempty"`
 	// AutoCheckUpdates checks for newer desktop releases in the background.
 	AutoCheckUpdates bool `json:"auto_check_updates"`
 	// AutoDownloadUpdates downloads and installs updates found in the
