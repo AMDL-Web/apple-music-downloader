@@ -13,6 +13,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -241,7 +242,8 @@ func TestWrapperConnectDialogExpiredTicketErrorMapsAndDisablesRetry(t *testing.T
 	}))
 	defer srv.Close()
 	cl, _ := client.New(srv.URL)
-	st := store.New(func(fn func()) { fn() }, nil)
+	thread := testkit.NewThread(t)
+	st := store.New(thread.Post, nil)
 	st.Connect(cl)
 	defer st.Close()
 
