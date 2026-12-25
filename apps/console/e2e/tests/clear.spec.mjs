@@ -63,3 +63,41 @@ test('clear queue clears waiting items by default and can optionally stop runnin
   await expect(dialog).toBeHidden();
   await expect(page.getByRole('list', { name: 'Downloads' }).getByRole('link', { name: /Running/ })).toHaveCount(0);
 });
+
+test('pending dialogs stay visually disabled and ignore duplicate input', async ({ page }) => {
+  let requests = 0;
+  const held = Promise.withResolvers();
+  await page.route('**/api/v1/downloads/clear', async (route) => {
+    requests++;
+    await held.promise;
+    await route.continue();
+  });
+  await open(page, '#/queue');
+  await page.getByRole('button', { name: 'Clear' }).click();
+  await page.getByRole('menuitem', { name: /Clear completed/ }).click();
+  const dialog = page.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: /^Clear \d+$/ }).click();
+  try {
+    const buttons = dialog.getByRole('button');
+    await expect(buttons).toHaveCount(2);
+    await expect.poll(() => requests).toBe(1);
+    await page.mouse.move(1, 1);
+    const color = (button) => button.evaluate((el) => getComputedStyle(el).backgroundColor);
+    for (const button of await buttons.all()) {
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveCSS('cursor', 'not-allowed');
+      const idle = await color(button);
+      await button.hover();
+      // A transition can otherwise pass on its first, still-unmodified frame.
+      await button.evaluate((el) => Promise.allSettled(el.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)));
+      expect(await color(button)).toBe(idle);
+      await button.click({ force: true });
+      await expect(dialog).toBeVisible();
+      await page.mouse.move(1, 1);
+    }
+    expect(requests).toBe(1);
+  } finally {
+    held.resolve();
+  }
+  await expect(dialog).toBeHidden();
+});

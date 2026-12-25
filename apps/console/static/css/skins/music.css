@@ -521,7 +521,7 @@
   background: var(--bg-fill);
 }
 
-:root[data-skin="music"] .btn-secondary:hover:not(:disabled) {
+:root[data-skin="music"] .btn-secondary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-selected);
 }
 
@@ -569,7 +569,7 @@
   color: var(--danger-text);
 }
 
-:root[data-skin="music"] .btn-danger:hover:not(:disabled) {
+:root[data-skin="music"] .btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--danger-tint);
 }
 
@@ -591,7 +591,7 @@
   line-height: var(--lh-15);
 }
 
-:root[data-skin="music"] .card-actions .btn-ghost:hover:not(:disabled) {
+:root[data-skin="music"] .card-actions .btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
   background: transparent;
   text-decoration: underline;
 }
@@ -1503,7 +1503,7 @@
   box-shadow: var(--chip-on-shadow);
 }
 
-:root[data-skin="music"] .queue-select[aria-pressed]:hover:not(:disabled) {
+:root[data-skin="music"] .queue-select[aria-pressed]:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-selected);
 }
 
@@ -1743,7 +1743,7 @@
   background: var(--bg-group);
 }
 
-:root[data-skin="music"] .drawer-actions .btn-ghost:hover:not(:disabled) {
+:root[data-skin="music"] .drawer-actions .btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-selected);
 }
 
@@ -1827,7 +1827,7 @@
   box-shadow: var(--chip-on-shadow);
 }
 
-:root[data-skin="music"] .toolbar-logs .btn[aria-pressed]:hover:not(:disabled) {
+:root[data-skin="music"] .toolbar-logs .btn[aria-pressed]:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-selected);
 }
 
@@ -2453,8 +2453,8 @@
   color: var(--accent-text);
 }
 
-:root[data-skin="music"] .account-block-head .btn-ghost:hover:not(:disabled),
-:root[data-skin="music"] .token-replace:hover:not(:disabled) {
+:root[data-skin="music"] .account-block-head .btn-ghost:hover:not(:disabled):not([aria-disabled="true"]),
+:root[data-skin="music"] .token-replace:hover:not(:disabled):not([aria-disabled="true"]) {
   background: transparent;
   text-decoration: underline;
 }
@@ -2496,7 +2496,7 @@
   background: var(--fill-raised);
 }
 
-:root[data-skin="music"] .bulk-bar .btn-secondary:hover:not(:disabled) {
+:root[data-skin="music"] .bulk-bar .btn-secondary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--fill-raised-hover);
 }
 
@@ -2508,8 +2508,8 @@
   color: var(--danger-text);
 }
 
-:root[data-skin="music"] .save-bar-discard:hover:not(:disabled),
-:root[data-skin="music"] .account-logout:hover:not(:disabled) {
+:root[data-skin="music"] .save-bar-discard:hover:not(:disabled):not([aria-disabled="true"]),
+:root[data-skin="music"] .account-logout:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--danger-tint);
 }
 
@@ -2576,7 +2576,7 @@
   font-weight: var(--w-regular);
 }
 
-:root[data-skin="music"] .palette-close:hover:not(:disabled) {
+:root[data-skin="music"] .palette-close:hover:not(:disabled):not([aria-disabled="true"]) {
   background: transparent;
 }
 

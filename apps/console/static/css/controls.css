@@ -49,8 +49,8 @@
   color: var(--text-primary);
 }
 
-.btn-secondary:hover:not(:disabled),
-.btn-ghost:hover:not(:disabled) {
+.btn-secondary:hover:not(:disabled):not([aria-disabled="true"]),
+.btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-hover);
 }
 
