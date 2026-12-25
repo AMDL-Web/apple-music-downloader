@@ -1760,6 +1760,7 @@
   "recognizeListen": "聴いて認識",
   "recognizeListenAgain": "もう一度聴く",
   "recognizeStop": "停止",
+  "recognizeRateLimited": "リクエストが多すぎます。しばらくしてからもう一度お試しください。",
   "recognizeListeningTitle": "聴き取り中…",
   "recognizeEmptyTitle": "タップして曲を認識",
   "recognizeEmptyHint": "3秒以上の音声または動画をドロップ",

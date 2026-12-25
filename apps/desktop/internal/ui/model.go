@@ -658,6 +658,9 @@ func (a *App) goScreen(s Screen, focusHome bool) {
 
 func (a *App) goScreenAllowed(s Screen, focusHome bool) {
 	if s == ScreenSettings && a.sig.ctx != nil && a.Screen != ScreenSettings && a.Screen != ScreenSetup && a.settingsNeedsWarm() {
+		if a.Screen == ScreenRecognize || a.micStop != nil {
+			a.endRecognition(true)
+		}
 		if a.Settings.Mode == "" && !a.set.pinSet {
 			a.showSection("connection")
 		}

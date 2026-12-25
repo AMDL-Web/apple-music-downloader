@@ -1110,3 +1110,169 @@ func TestRecognizeSupersededDecodeAndCancelledPicker(t *testing.T) {
 		t.Errorf("state after cancellation: busy=%v stage=%q err=%q", r.Busy, r.Stage, r.Err)
 	}
 }
+
+func TestRecognizeRateLimitStorefrontBusyCancelAndSettingsWarm(t *testing.T) {
+	t.Parallel()
+	silence4 := make([]int16, 4*recognize.TargetSampleRate)
+
+	t.Run("Bare429AndNon429RateWord", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		var step, reqs atomic.Int32
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"POST /api/v1/recognize": func(w http.ResponseWriter, _ *http.Request) {
+				reqs.Add(1)
+				if step.Load() == 1 {
+					testkit.Reply(w, http.StatusBadGateway, map[string]any{"error": map[string]any{"code": "upstream_error", "message": "sample rate error"}})
+					return
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+			},
+		})
+		var events []string
+		p := playingRecognizePlayer(a, func(cmd string) {
+			events = append(events, "player:"+cmd)
+			a.Player.Update(listening.Status{ID: "9001", Playing: cmd == "resume"})
+		})
+		var pushChunk func([]int16, float32)
+		a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+			pushChunk = onChunk
+			return func() { events = append(events, "capture:stop") }, nil
+		}
+		defer a.stopMicRecognition()
+
+		tt := openRecognizeScreen(t, a, run)
+		step.Store(1)
+		clickAll(t, tt, locales.RecognizeListen())
+		pushChunk(silence4, 0)
+		run(func() bool { tt.Frame(); return reqs.Load() == 1 && !a.Store.Recognize.ProbeInFlight })
+		if !a.Store.Recognize.Listening {
+			t.Fatalf("non-429 502 aborted listening: err=%q", a.Store.Recognize.Err)
+		}
+		step.Store(2)
+		pushChunk(silence4, 0)
+		run(func() bool { tt.Frame(); return !a.Store.Recognize.Listening && a.Store.Recognize.Err != "" })
+		if strings.Join(events, ",") != "player:pause,capture:stop,player:resume" || a.Store.Recognize.Err != locales.RecognizeRateLimited() || !p.Playing() {
+			t.Fatalf("bare 429 failed: events=%v err=%q playing=%v", events, a.Store.Recognize.Err, p.Playing())
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+
+	t.Run("StorefrontFallbackOnAutoPlayAndPlay", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		prefetchSF := make(chan string, 2)
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"POST /api/v1/recognize": func(w http.ResponseWriter, _ *http.Request) {
+				testkit.Reply(w, http.StatusOK, client.RecognizeResult{
+					Matched: true, Storefront: "jp",
+					Match: client.RecognizeMatch{Matched: true, ShazamKey: "sf-1", Title: "Track", Artist: "Artist", OffsetSec: 20},
+					Song:  &client.SearchHit{ID: "1707581765", Type: "song", Name: "Track", ArtistName: "Artist", DurationMS: 200000},
+				})
+			},
+			"POST " + playerrpc.Path: func(w http.ResponseWriter, r *http.Request) {
+				var call struct {
+					Method string                   `json:"method"`
+					Params playerrpc.ResolveRequest `json:"params"`
+				}
+				if json.NewDecoder(r.Body).Decode(&call) == nil && call.Method == string(playerrpc.Resolve) {
+					select {
+					case prefetchSF <- call.Params.Storefront:
+					default:
+					}
+				}
+				testkit.Reply(w, http.StatusOK, playerrpc.Reply[playerrpc.ResolveResult]{Method: string(playerrpc.Resolve), Result: playerrpc.ResolveResult{Codec: "alac"}})
+			},
+		})
+		p := NewPlayback()
+		p.Available.Set(true)
+		var playMu sync.Mutex
+		var playedSF []string
+		p.Play = func(q []listening.Track, s listening.Start) {
+			playMu.Lock()
+			if len(q) > 0 {
+				playedSF = append(playedSF, q[0].Storefront)
+			}
+			playMu.Unlock()
+			p.Begin(q, s)
+		}
+		a.Player = p
+		var pushChunk func([]int16, float32)
+		a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+			pushChunk = onChunk
+			return func() {}, nil
+		}
+
+		tt := openRecognizeScreen(t, a, run)
+		clickAll(t, tt, locales.RecognizeAutoPlay(), locales.RecognizeListen())
+		pushChunk(silence4, 0)
+		run(func() bool {
+			tt.Frame()
+			playMu.Lock()
+			defer playMu.Unlock()
+			return a.Store.Recognize.Result != nil && len(playedSF) >= 1
+		})
+		clickAll(t, tt, locales.RecognizePlay())
+		playMu.Lock()
+		got := append([]string(nil), playedSF...)
+		playMu.Unlock()
+		var pf string
+		select {
+		case pf = <-prefetchSF:
+		case <-time.After(2 * time.Second):
+			t.Fatal("recognition did not prefetch the matched song")
+		}
+		if pf != "jp" || len(got) < 2 || got[0] != "jp" || got[1] != "jp" {
+			t.Fatalf("storefront mismatch: prefetch=%q played=%v, want jp", pf, got)
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+
+	t.Run("BusyCancelCenterDropAndColdSettingsWarm", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		var decodes, stopped atomic.Int32
+		var finishDecode func([]int16, string)
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"GET /api/v1/server": func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+			"GET /api/v1/config": func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+		})
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+			return func() { stopped.Add(1) }, nil
+		}
+		a.ReadRecognizePath = func(_ string, done func(string, []byte, string)) { done("clip.wav", []byte{1, 2}, "") }
+		a.DecodeRecognizeAudio = func(_ string, _ []byte, done func([]int16, string)) { decodes.Add(1); finishDecode = done }
+		defer a.stopMicRecognition()
+
+		tt := openRecognizeScreen(t, a, run)
+		med, ok := tt.Find(locales.RecognizeListen())
+		if !ok {
+			t.Fatal("medallion not found")
+		}
+		center := ui.Point{X: med.X + med.W/2, Y: med.Y + med.H/2}
+		d1, _ := transfer.FileData("/virtual/a.wav")
+		d2, _ := transfer.FileData("/virtual/b.wav")
+		if op := tt.DropData(center, d1, transfer.Copy); op == transfer.None {
+			t.Fatal("initial center drop rejected")
+		}
+		tt.Frame()
+		if op := tt.DropData(center, d2, transfer.Copy); op == transfer.None || decodes.Load() != 2 {
+			t.Fatalf("center drop during Busy rejected: op=%v decodes=%d", op, decodes.Load())
+		}
+		tt.Frame()
+		clickAll(t, tt, locales.RecognizeStop())
+		finishDecode(nil, "stale decode")
+		tt.Frame()
+		if a.Store.Recognize.Busy || a.Store.Recognize.Err != "" {
+			t.Fatalf("Busy cancel failed: busy=%v err=%q", a.Store.Recognize.Busy, a.Store.Recognize.Err)
+		}
+
+		// Cold Settings warm must stop live capture immediately instead of leaking for 150ms.
+		a.Store.Server.Read, a.Store.Config.Values, a.Store.Config.Err = time.Time{}, nil, ""
+		clickAll(t, tt, locales.RecognizeListen(), locales.NavSettings())
+		if a.Store.Recognize.Listening || stopped.Load() != 1 {
+			t.Fatalf("cold Settings warm left capture active: listening=%v stopped=%d", a.Store.Recognize.Listening, stopped.Load())
+		}
+		assertNoTesterDiagnostics(t, tt)
+	})
+}

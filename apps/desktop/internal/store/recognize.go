@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"amdl/apps/desktop/internal/playerstate"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/playerrpc"
 )
@@ -133,6 +134,14 @@ func (s *Store) StopRecognizeListen(seq uint64) {
 	s.markDirty(DirtyRecognize)
 }
 
+func recognitionFailure(err error) (message string, rateLimited bool) {
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusTooManyRequests || apiErr.Code == "upstream_rate_limited") {
+		return locales.RecognizeRateLimited(), true
+	}
+	return err.Error(), false
+}
+
 // ProbeRecognizeListen submits a progressive Shazam signature while capture
 // keeps running. On a match, it finishes the session and invokes onDone with
 // matched=true and the matched result so the caller can stop hardware capture
@@ -166,9 +175,7 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 			}
 			r.ProbeInFlight = false
 			if err != nil {
-				var apiErr *client.APIError
-				rateLimited := errors.As(err, &apiErr) &&
-					(apiErr.Status == http.StatusTooManyRequests || apiErr.Code == "upstream_rate_limited")
+				message, rateLimited := recognitionFailure(err)
 				if final || rateLimited {
 					r.seq++
 					r.Listening = false
@@ -176,7 +183,7 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 					r.Stage = ""
 					r.ListenLevel = 0
 					r.Result = nil
-					r.Err = err.Error()
+					r.Err = message
 					s.markDirty(DirtyRecognize)
 					if onDone != nil {
 						onDone(false, client.RecognizeResult{})
@@ -328,7 +335,7 @@ func (s *Store) finishRecognize(seq uint64, fileName string, res client.Recogniz
 	if err != nil {
 		r.seq++
 		r.Result = nil
-		r.Err = err.Error()
+		r.Err, _ = recognitionFailure(err)
 		s.markDirty(DirtyRecognize)
 		return
 	}

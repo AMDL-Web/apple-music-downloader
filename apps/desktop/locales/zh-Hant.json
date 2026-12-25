@@ -1760,6 +1760,7 @@
   "recognizeListen": "開始聽歌識曲",
   "recognizeListenAgain": "繼續識曲",
   "recognizeStop": "停止",
+  "recognizeRateLimited": "請求過於頻繁，請稍後再試。",
   "recognizeListeningTitle": "正在聆聽…",
   "recognizeEmptyTitle": "點一下辨識歌曲",
   "recognizeEmptyHint": "拖入至少 3 秒的音訊或影片片段",

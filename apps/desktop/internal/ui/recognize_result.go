@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/SyngUp/amcore-hiro-go/player"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -103,7 +104,7 @@ func (a *App) recognizeMatchView(res *client.RecognizeResult) {
 							})
 						})
 					})
-					a.recognizeActions(song, h, phone)
+					a.recognizeActions(song, h, res.Storefront, phone)
 				})
 			})
 			if len(res.Editions) > 0 {
@@ -113,7 +114,7 @@ func (a *App) recognizeMatchView(res *client.RecognizeResult) {
 	})
 }
 
-func (a *App) recognizeActions(song *client.SearchHit, h client.SearchHit, phone bool) {
+func (a *App) recognizeActions(song *client.SearchHit, h client.SearchHit, storefront string, phone bool) {
 	action := func(primary bool, label string, icon *ui.SVG) ui.Element {
 		var b ui.Element
 		if primary {
@@ -135,7 +136,7 @@ func (a *App) recognizeActions(song *client.SearchHit, h client.SearchHit, phone
 		}
 		ui.DynamicOn(func() bool { return a.Player != nil && a.canPlaySong(*song) }, func(canPlay bool) {
 			if canPlay {
-				action(true, locales.RecognizePlay(), icPlayerPlay).OnClick(func() { a.playSong(*song, "") })
+				action(true, locales.RecognizePlay(), icPlayerPlay).OnClick(func() { a.playSongSynced(*song, "", storefront, player.SyncAnchor{}) })
 			}
 			a.recognizeDownloadAction(*song, !canPlay, phone)
 		})

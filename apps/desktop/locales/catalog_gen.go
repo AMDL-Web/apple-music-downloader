@@ -21145,6 +21145,18 @@ func (msgs Messages) RecognizeStop() string {
 	return Catalog.Format(msgs.locale, "recognizeStop", nil)
 }
 
+// RecognizeRateLimited says "Too many requests. Try again later."
+// in the language the app shows.
+func RecognizeRateLimited() string {
+	return Catalog.Say("recognizeRateLimited", nil)
+}
+
+// RecognizeRateLimited says "Too many requests. Try again later."
+// in the language of msgs.
+func (msgs Messages) RecognizeRateLimited() string {
+	return Catalog.Format(msgs.locale, "recognizeRateLimited", nil)
+}
+
 // RecognizeListeningTitle says "Listening…"
 // in the language the app shows.
 func RecognizeListeningTitle() string {

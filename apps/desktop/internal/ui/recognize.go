@@ -138,7 +138,7 @@ func (a *App) recognizeScreen() {
 		if r := s.HitRecord(*res.Song); r != nil && r.SongState == domain.AudioDone {
 			return ""
 		}
-		sf := firstNonEmptyStr(s.PlaybackStorefront(res.Song.URL, ""), res.Storefront, s.SearchRegion())
+		sf := a.songStorefront(*res.Song, "", res.Storefront)
 		return res.Song.ID + "|" + sf
 	}, func(key, _ string) {
 		if key == "" {
@@ -279,7 +279,7 @@ func (a *App) recognizeCapture(source *ui.Signal[int], autoPlay *ui.Signal[bool]
 	control := func() string {
 		_ = a.sig.revRecognize.Get()
 		switch {
-		case r.Listening:
+		case r.Listening || r.Busy:
 			return locales.RecognizeStop()
 		case !live:
 			return locales.RecognizePickFile()
@@ -302,11 +302,14 @@ func (a *App) recognizeCapture(source *ui.Signal[int], autoPlay *ui.Signal[bool]
 	).Children(func() {
 		a.recognizeWaveButton(diameter, control, func() bool {
 			_ = a.sig.revRecognize.Get()
-			return r.Busy || (!r.Listening && (offline() || (!live && a.PickRecognizeFile == nil)))
+			return !r.Listening && !r.Busy && (offline() || (!live && a.PickRecognizeFile == nil))
 		}, func() {
 			switch {
 			case r.Listening:
 				a.stopMicRecognition()
+			case r.Busy:
+				a.Store.CancelRecognizePending()
+				a.SyncStore()
 			case !live:
 				a.triggerRecognizePick()
 			default:
@@ -735,13 +738,13 @@ func (a *App) continueRecognizedLive(matchSeq uint64, res client.RecognizeResult
 			return
 		}
 		a.micPlayback.reset()
-		a.playSongSynced(picked, "", anchor)
+		a.playSongSynced(picked, "", res.Storefront, anchor)
 	}
 	if rec := a.Store.HitRecord(picked); rec != nil && rec.SongState == domain.AudioDone {
 		launch()
 		return
 	}
-	sf := firstNonEmptyStr(a.Store.PlaybackStorefront(picked.URL, ""), res.Storefront, a.Store.SearchRegion())
+	sf := a.songStorefront(picked, "", res.Storefront)
 	a.Store.PrefetchRecognizedPlaybackWith(picked.ID, sf, a.Settings.AudioPreferences.Stream, launch)
 }
 

@@ -4556,6 +4556,7 @@
   "recognizeListen": "Listen now",
   "recognizeListenAgain": "Listen",
   "recognizeStop": "Stop",
+  "recognizeRateLimited": "Too many requests. Try again later.",
   "recognizeListeningTitle": "Listening…",
   "recognizeEmptyTitle": "Tap to identify",
   "recognizeEmptyHint": "Drop an audio or video clip of at least 3 seconds",

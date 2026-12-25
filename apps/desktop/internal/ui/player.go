@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -1131,14 +1132,20 @@ func (a *App) canPlaySong(h client.SearchHit) bool {
 }
 
 func (a *App) playSong(h client.SearchHit, account string) {
-	a.playSongSynced(h, account, player.SyncAnchor{})
+	a.playSongSynced(h, account, "", player.SyncAnchor{})
 }
 
-func (a *App) playSongSynced(h client.SearchHit, account string, anchor player.SyncAnchor) {
+// A recognized track can carry a storefront separately from its catalog link.
+// Keep the original URL intact for album and library resolution.
+func (a *App) songStorefront(h client.SearchHit, account, fallback string) string {
+	return firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), strings.ToLower(strings.TrimSpace(fallback)), a.Store.SearchRegion())
+}
+
+func (a *App) playSongSynced(h client.SearchHit, account, fallback string, anchor player.SyncAnchor) {
 	isVideo := h.Type == "music-video"
 	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, ArtistCredits: ampCredits(h.ArtistCredits), Album: h.AlbumName,
 		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: account,
-		Storefront: firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), a.Store.SearchRegion()),
+		Storefront: a.songStorefront(h, account, fallback),
 		Duration:   time.Duration(h.DurationMS) * time.Millisecond, IsVideo: isVideo,
 		Atmos: listening.AtmosHintFromTraits(h.AudioTraits)}
 	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)
