@@ -520,15 +520,6 @@ func TestOmniSubmitPreservesEditsPrunesTakenAndRetries(t *testing.T) {
 	})
 }
 
-func awaitSubmitRequest(t *testing.T, started <-chan struct{}) {
-	t.Helper()
-	select {
-	case <-started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("expected request never started")
-	}
-}
-
 func TestColdStartStaleSnapshotPreservesSubmittedJobWithoutCreatingGhosts(t *testing.T) {
 	t.Parallel()
 	const (
@@ -626,7 +617,7 @@ func TestColdStartStaleSnapshotPreservesSubmittedJobWithoutCreatingGhosts(t *tes
 		closeSSE.Do(func() { close(sseGate) })
 	})
 
-	awaitSubmitRequest(t, getStarted)
+	testkit.Await(t, getStarted)
 	th.Until(func() bool { return directDone })
 	s.OpenDetail("job-share-1")
 
@@ -641,7 +632,7 @@ func TestColdStartStaleSnapshotPreservesSubmittedJobWithoutCreatingGhosts(t *tes
 	s.Reset(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "456"}, nil, nil, "again")
 	th.Until(func() bool { return s.Job("record") != nil && s.Job("reset") != nil })
 	closeGet.Do(func() { close(getGate) })
-	awaitSubmitRequest(t, sseStarted)
+	testkit.Await(t, sseStarted)
 	th.Until(func() bool { return s.snapshotIn })
 	for _, id := range []string{shareJob.ID, omniJob.ID, "record", "reset"} {
 		if s.Job(id) == nil {
@@ -782,7 +773,7 @@ func TestSubmitDirectOfflineConnectNilOverflowAndReconnectIsolation(t *testing.T
 			closeC1.Do(func() { close(c1Gate) })
 		})
 		s.SubmitDirect([]string{shareURL}, nil)
-		awaitSubmitRequest(t, c1Started)
+		testkit.Await(t, c1Started)
 		s.Connect(testkit.Serve(t, h2))
 		closeC1.Do(func() { close(c1Gate) })
 		th.Until(func() bool { return s.snapshotIn && s.Job("job-c2") != nil })
