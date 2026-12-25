@@ -75,7 +75,7 @@ func gpuDiffMatchTabLabel(got, want string) bool {
 			return false
 		}
 		mid := strings.TrimSpace(s[len(pre) : len(s)-len(suf)])
-		return strings.IndexAny(mid, "0123456789") >= 0 && strings.Trim(mid, "0123456789,.+") == ""
+		return strings.ContainsAny(mid, "0123456789") && strings.Trim(mid, "0123456789,.+") == ""
 	}
 	if single(got) {
 		return true

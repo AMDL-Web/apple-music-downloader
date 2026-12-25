@@ -404,32 +404,6 @@ var gpuDiffUnsafeActionKeywords = []string{
 	"start over", "unbind", "discard",
 }
 
-func gpuDiffSlug(s string) string {
-	var b strings.Builder
-	prevDash := false
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-			prevDash = false
-		} else if !prevDash && b.Len() > 0 {
-			b.WriteByte('-')
-			prevDash = true
-		}
-		if b.Len() >= 28 {
-			break
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		return "unnamed"
-	}
-	return out
-}
-
-func gpuDiffIsSafeAutoClick(name string) bool {
-	return gpuDiffControlSafeToClick(name)
-}
-
 // gpuDiffCrawlTabsAndSegments discovers every visible tab or segmented control
 // on the active surface, resolves locale-independent application-semantic IDs
 // per group, clicks each non-selected option by exact node identity, verifies
@@ -476,10 +450,6 @@ func gpuDiffCrawlScroll(sess *gpuDiffSession, tt *ui.Tester, prefix, restPeer, g
 		Theme:       theme,
 		ParityPeer:  restPeer,
 	})
-}
-
-func gpuDiffAccessSignature(tt *ui.Tester) string {
-	return gpuDiffBuildAccessSignature(tt)
 }
 
 // gpuDiffCrawlDiscoveredControls discovers and exercises all safe visible
