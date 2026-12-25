@@ -146,17 +146,19 @@ type previewScene struct {
 
 var previewSceneRegistry = []previewScene{
 	{
-		ID:          "queue-hero-to-detail",
-		Label:       "1. 队列 Hero → 详情",
-		Description: "Click Details on the Queue hero card to capture the hero cover flight into Job Detail",
-		// Let the first queue mount drain asynchronous artwork callbacks before capture.
-		WarmupFrames: 45,
+		ID:           "queue-hero-to-detail",
+		Label:        "1. 队列 Hero → 详情",
+		Description:  "Click Details on the Queue hero card to capture the hero cover flight into Job Detail",
+		WarmupFrames: 2,
 		Init: func(a *App) error {
 			if len(a.store.Jobs) == 0 {
 				return errors.New("queue-hero-to-detail requires at least one job in Queue")
 			}
 			a.store.CloseDetail()
 			a.view.Go(appui.ScreenQueue)
+			if a.demo != nil {
+				return a.waitDemoQueueHero()
+			}
 			return nil
 		},
 		Trigger: func(_ *App, rec *ui.Recorder) (previewTriggerResult, error) {
@@ -1081,6 +1083,27 @@ func firstUndownloadedAppleAlbum(a *App) (domain.AppleLibraryItem, bool) {
 		return it, true
 	}
 	return domain.AppleLibraryItem{}, false
+}
+
+// A quiet preview queue can still have a decode in flight. Hold the full-size
+// demo cover until it is ready so its reveal cannot overlap the first capture.
+func (a *App) waitDemoQueueHero() error {
+	hero := a.store.Now()
+	if hero == nil || hero.ArtworkURL == "" {
+		return nil
+	}
+	const heroPx = 2 * 196 // queue_hero.go, non-compact cover
+	_, release := a.view.Art.Hold(hero.ArtworkURL, heroPx)
+	defer release()
+	deadline := time.Now().Add(shotTimeout)
+	for a.view.Art.Peek(hero.ArtworkURL, heroPx) == nil {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out decoding queue hero %s", hero.ID)
+		}
+		time.Sleep(time.Millisecond)
+		a.preview.drain(a)
+	}
+	return nil
 }
 
 // warmPreviewData runs a layout-only Recorder pass (zero rasterization) so
