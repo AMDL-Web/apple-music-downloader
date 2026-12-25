@@ -76,14 +76,38 @@ func (a *App) OpenJob(id string) {
 		// stretching a square or boxed thumbnail across the viewport.
 		a.fly.next = ""
 	}
-	a.openPage(domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}, id)
 	if album {
 		s.OpenAlbum(h)
 	} else {
 		s.CloseAlbum()
 	}
+	a.openPage(domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}, id)
 	s.OpenDetail(id)
 	a.push(ScreenAlbum)
+}
+
+// pageIdentityKey identifies the album/playlist page source and active job so
+// switching across accounts, storefronts, or library vs. catalog copies with
+// the same ID resets tracklist scroll, while in-place updates (or playlist
+// version refreshes of the same source) keep scroll steady.
+func (a *App) pageIdentityKey(album domain.ResourceRef, job string) string {
+	var sf string
+	var from store.PageSource
+	if a.Store != nil && album.ID != "" {
+		p := &a.Store.Search.Album
+		if p.ID == album.ID && p.Kind() == album.Kind {
+			sf, from = p.Storefront, p.From
+		}
+	}
+	return strings.Join([]string{
+		string(album.Kind),
+		album.ID,
+		sf,
+		strings.TrimSpace(from.Account),
+		from.Playlist,
+		from.LibraryAlbum,
+		job,
+	}, "\x00")
 }
 
 // openPage notes the album and the download the page opens on: another
@@ -104,7 +128,7 @@ func (a *App) openPage(album domain.ResourceRef, job string) {
 			a.beginMotionCapture("Album open", max(650*time.Millisecond, time.Duration(a.tune.In*2.2)*time.Millisecond))
 		}
 	}
-	if key := album.ID + "\x00" + job; key != a.pageKey {
+	if key := a.pageIdentityKey(album, job); key != a.pageKey {
 		a.pageKey = key
 		a.setAlbumMobilePane(0)
 		a.discReveal.reset()

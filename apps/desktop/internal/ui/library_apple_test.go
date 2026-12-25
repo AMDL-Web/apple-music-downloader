@@ -1598,3 +1598,96 @@ func TestAppleUnavailableViewRetryAndAccountSettings(t *testing.T) {
 		})
 	}
 }
+
+// Both accounts have the same personal playlist ID. Reopen through its queue
+// badge, where going through the catalog silently loses the library source.
+func TestPlaylistTileKeepsItsAccountAndStartsAtTheTop(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{AccountID: "cn", Region: "cn", Default: true, Enabled: true, Available: true},
+				{AccountID: "jp", Region: "jp", Enabled: true, Available: true},
+			}})
+		},
+		"GET /api/v1/apple-library/playlists": func(w http.ResponseWriter, r *http.Request) {
+			const id = "p.favourites"
+			it := domain.AppleLibraryItem{Kind: "playlists", ID: id, Name: "Favourites", TrackCount: 40, URL: "https://music.apple.com/us/library/playlist/" + id,
+				Resource: &domain.ResourceMark{Kind: domain.ResourcePlaylist, ID: id, ActiveJobID: "run", WantedAll: true, TracksWanted: 40}}
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{Kind: "playlists", Items: []domain.AppleLibraryItem{it}, Total: 1})
+		},
+		"GET /api/v1/apple-library/playlists/p.favourites/tracks": func(w http.ResponseWriter, r *http.Request) {
+			items := make([]domain.AppleLibraryTrack, 40)
+			for i := range items {
+				items[i] = domain.AppleLibraryTrack{SongID: fmt.Sprintf("i.%d", i), CatalogID: strconv.Itoa(400 + i), Name: fmt.Sprintf("%s track %d", r.URL.Query().Get("account"), i)}
+			}
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryTracks{Items: items})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	a.Go(ScreenLibrary)
+	a.AppleKind("playlists")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	for _, acct := range []string{"cn", "jp"} {
+		run(func() bool {
+			tt.Frame()
+			return s.Library.AppleStatus == store.SearchReady && s.Library.AppleAccount == acct
+		})
+		badge, ok := tt.AccessByRole(ui.RoleButton, locales.TileInQueueLabel("Favourites"))
+		if !ok || badge.Offscreen {
+			t.Fatalf("missing queue badge for %s", acct)
+		}
+		tt.ClickAt(badge.Bounds.Center())
+		tt.Frame()
+		p := &s.Search.Album
+		if p.From.Account != acct || p.From.Playlist != "p.favourites" {
+			t.Fatalf("opened %+v from %s", p.From, acct)
+		}
+		run(func() bool { tt.Frame(); return p.Status == store.SearchReady })
+		tt.Frame()
+		if a.albumList.Y() != 0 || !tt.HasText(acct+" track 0") {
+			t.Fatalf("%s did not open at its own first track, offset %v", acct, a.albumList.Y())
+		}
+		if acct == "cn" {
+			a.albumList.ScrollTo(0, 900)
+			tt.Frame()
+			if a.albumList.Y() < 600 {
+				t.Fatal("track list did not scroll")
+			}
+			a.Back()
+			tt.Frame()
+			if err := tt.Click("Japan"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestLibraryFilterAndBulkActionStayTogetherOnReentry(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := bulkApp(t, 12, 1280)
+	defer tt.Close()
+	for _, want := range []bool{true, false} {
+		a.Go(ScreenHome)
+		tt.Frame()
+		a.Go(ScreenLibrary)
+		tt.Frame()
+		if err := tt.Click(locales.LibraryFilterAlbums()); err != nil {
+			t.Fatal(err)
+		}
+		if want {
+			tt.Type("0004")
+		} else {
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Key(0, ui.KeyBackspace)
+		}
+		tt.Frame()
+		if tt.HasText(locales.LibraryDownloadFiltered()) != want || tt.HasText(locales.LibraryDownloadAllAlbums()) == want {
+			t.Fatalf("bulk action disagrees with active query %q: %q", a.lib.currentFilter(false), tt.Texts())
+		}
+	}
+}

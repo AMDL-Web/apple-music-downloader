@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -42,6 +43,21 @@ func (f *libraryForm) ensureSignals() {
 	}
 }
 
+func (f *libraryForm) updateFilter(q string) {
+	if q != f.lastSyncedFilter {
+		f.slideDir, f.slideAt = 0, time.Time{}
+	}
+	f.setFilter(q)
+}
+
+func (f *libraryForm) setFilter(q string) {
+	f.filter = q
+	f.lastSyncedFilter = q
+	if f.filterSig != nil && f.filterSig.Peek() != q {
+		f.filterSig.Set(q)
+	}
+}
+
 // currentFilter returns the active Apple library filter query, keeping
 // external plain-field mutations (including clears) in sync with filterSig.
 func (f *libraryForm) currentFilter(track bool) string {
@@ -80,6 +96,22 @@ func (a *App) libraryScreen(_ bool) {
 	if !s.Library.Open() {
 		s.OpenLibrary()
 	}
+	// The header and the list must observe the same signals after remount.
+	f := &a.lib
+	if idx := slices.Index(libraryKinds, s.Library.Kind()); idx >= 0 {
+		f.apple = idx
+	}
+	f.ensureSignals()
+	appleSig, filterSig := f.appleSig, f.filterSig
+	ui.OnCleanup(func() {
+		if f.appleSig == appleSig {
+			f.appleSig = nil
+		}
+		if f.filterSig == filterSig {
+			f.filterSig = nil
+			f.lastSyncedFilter = f.filter
+		}
+	})
 	ui.Effect(func() {
 		if a.sig.screen.Get() == ScreenLibrary && !s.Library.Open() {
 			s.OpenLibrary()

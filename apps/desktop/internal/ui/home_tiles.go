@@ -636,7 +636,7 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 					a.flySourceBadge(hint, from, partHint, func() ui.Element { return qualityHint(hints) })
 				})
 			})
-			a.tileControlReactive(h, liveHit, func() bool { return hover.Get() || isSelected() })
+			a.tileControlReactive(h, liveHit, func() bool { return hover.Get() || isSelected() }, nil)
 		})
 
 		textAttrs := []mygostyle.Attr{
@@ -713,7 +713,7 @@ type tileControlKey struct {
 // queue's mark while a download of the album runs, which opens its page;
 // the library's check, which turns into a download button while pointed at,
 // to fetch the tracks missing from disk (those on disk are skipped).
-func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.SearchHit, shown func() bool) {
+func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.SearchHit, shown func() bool, openActive func()) {
 	s := a.Store
 	hk, from := a.hitKey(h), a.hitFrom(h)
 
@@ -894,6 +894,10 @@ func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.Sear
 			mark, _ := s.HitMark(cur)
 			switch {
 			case mark == store.MarkActive && (cur.Type == "album" || cur.Type == "playlist"):
+				if openActive != nil {
+					openActive()
+					return
+				}
 				a.openingFrom("hit:" + hk)
 				a.OpenAlbum(cur)
 			case mark == store.MarkActive:

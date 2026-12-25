@@ -356,23 +356,7 @@ func (a *App) appleList() {
 	f := &a.lib
 	f.slideDir = 0
 	f.slideAt = time.Time{}
-	if idx := slices.Index(libraryKinds, l.Kind()); idx >= 0 {
-		f.apple = idx
-	}
-	appleSig := ui.NewSignal(f.apple)
-	filterSig := ui.NewSignal(f.filter)
-	f.lastSyncedFilter = f.filter
-	f.appleSig = appleSig
-	f.filterSig = filterSig
-	ui.OnCleanup(func() {
-		if f.appleSig == appleSig {
-			f.appleSig = nil
-		}
-		if f.filterSig == filterSig {
-			f.filterSig = nil
-			f.lastSyncedFilter = f.filter
-		}
-	})
+	appleSig, filterSig := f.appleSig, f.filterSig
 
 	// Mirror external store/plain-field updates into library signals without
 	// overwriting in-flight user typing on unrelated SSE ticks.
@@ -384,10 +368,7 @@ func (a *App) appleList() {
 			appleSig.Set(f.apple)
 		}
 		if f.filter != f.lastSyncedFilter {
-			f.lastSyncedFilter = f.filter
-			if filterSig.Peek() != f.filter {
-				filterSig.Set(f.filter)
-			}
+			f.setFilter(f.filter)
 		}
 	})
 
@@ -407,22 +388,13 @@ func (a *App) appleList() {
 		}
 		f.apple = next
 		a.beginAppleStageSwitch(switchDir(prev, next), appleKindDebugName(prevKind)+" → "+appleKindDebugName(wantKind))
-		f.filter = ""
-		f.lastSyncedFilter = ""
-		filterSig.Set("")
+		f.setFilter("")
 		s.SetAppleKind(wantKind)
 		a.Sync()
 	})
 
 	// Mirror user filter input into f.filter synchronously.
-	ui.Watch(filterSig.Get, func(v, _ string) {
-		if v != f.lastSyncedFilter {
-			f.slideDir = 0
-			f.slideAt = time.Time{}
-		}
-		f.filter = v
-		f.lastSyncedFilter = v
-	})
+	ui.Watch(filterSig.Get, func(v, _ string) { f.updateFilter(v) })
 
 	// Poll sync status while a backend Apple library sync pass is running so
 	// progress bars stay live and newly synced items stream into the view.
@@ -1018,6 +990,25 @@ func (c *appleFilterCache) filter(rev uint64, items []domain.AppleLibraryItem, q
 	return out
 }
 
+func appleItemMatches(it domain.AppleLibraryItem, lowerQ string) bool {
+	return strings.Contains(strings.ToLower(it.Name), lowerQ) ||
+		strings.Contains(strings.ToLower(it.ArtistName), lowerQ) ||
+		strings.Contains(strings.ToLower(it.AlbumName), lowerQ)
+}
+
+func hasAppleFilterMatch(items []domain.AppleLibraryItem, q string) bool {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return len(items) > 0
+	}
+	for _, it := range items {
+		if appleItemMatches(it, q) {
+			return true
+		}
+	}
+	return false
+}
+
 func filterAppleItems(items []domain.AppleLibraryItem, q string) []domain.AppleLibraryItem {
 	q = strings.ToLower(strings.TrimSpace(q))
 	if q == "" {
@@ -1025,9 +1016,7 @@ func filterAppleItems(items []domain.AppleLibraryItem, q string) []domain.AppleL
 	}
 	out := make([]domain.AppleLibraryItem, 0, len(items))
 	for _, it := range items {
-		if strings.Contains(strings.ToLower(it.Name), q) ||
-			strings.Contains(strings.ToLower(it.ArtistName), q) ||
-			strings.Contains(strings.ToLower(it.AlbumName), q) {
+		if appleItemMatches(it, q) {
 			out = append(out, it)
 		}
 	}
@@ -1079,9 +1068,7 @@ func (a *App) appleFilterField() {
 			in := ui.TextInputBase(f.filterSig).Placeholder(phFn).
 				Key("apple-filter").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(12.5)).
 				Label(phFn).FocusRing(false)
-			in.OnChange(func() {
-				f.filter = f.filterSig.Peek()
-			})
+			in.OnChange(func() { f.updateFilter(f.filterSig.Peek()) })
 			in.OnFocus(func(on bool) {
 				if focused != on {
 					focused = on
@@ -1091,7 +1078,7 @@ func (a *App) appleFilterField() {
 			ui.Show(func() bool {
 				_ = a.sig.revLibrary.Get()
 				_ = a.sig.revLibraryUI.Get()
-				return f.filterSig.Get() != ""
+				return f.currentFilter(true) != ""
 			}, func() {
 				clr := ui.ButtonBase().Key("apple-filter-clear").Style(
 					style.Width(18), style.Height(18), style.Radius(radiusFull),
@@ -1099,8 +1086,7 @@ func (a *App) appleFilterField() {
 					style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Track)),
 				).Label(locales.LibraryClearFilter())
 				clr.OnClick(func() {
-					f.filter = ""
-					f.filterSig.Set("")
+					f.updateFilter("")
 					a.Sync()
 				})
 				clr.Children(func() {
@@ -1587,9 +1573,8 @@ type appleControlKey struct {
 }
 
 // appleControl is an Apple tile's control, as a search tile's: the check
-// of an item amdl keeps, which opens an album; a library-only playlist's
-// button that shows its tracks; else Add, shown while the tile is pointed
-// at, and what the add became.
+// of an item amdl keeps, which opens an album or playlist; else Add, shown
+// while the tile is pointed at, and what the add became.
 func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, hover func() bool) {
 	s := a.Store
 	l := &s.Library
@@ -1629,6 +1614,18 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 		it := ui.Untrack(curItem)
 		c := ui.Current()
 		done := markLook{bg: adaptiveInk.OK, fg: style.RGB(255, 255, 255), ic: icCheck}
+		// The badge and the cover must open the same library copy. Look up
+		// the live item again on click in case a sync replaced the tile.
+		var open func()
+		if (kind == "albums" || kind == "playlists") && a.appleOpen(kind, it) != nil {
+			open = func() {
+				cur := ui.Untrack(curItem)
+				if action := a.appleOpen(kind, cur); action != nil {
+					a.openingFrom(a.appleFrom(kind, cur))
+					action()
+				}
+			}
+		}
 		switch ck.mode {
 		case "hit":
 			if h, ok := a.appleHit(kind, it); ok {
@@ -1637,17 +1634,13 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 						return cur
 					}
 					return h
-				}, func() bool { return hover() || a.isTouch() })
+				}, func() bool { return hover() || a.isTouch() }, open)
 			}
 			return
 		case "kept":
 			b := tileCorner().Tooltip(locales.LibraryInLibraryBadge())
-			if kind == "albums" {
-				b.Label(locales.LibraryInLibraryOpenLabel()).Style(style.Cursor(style.CursorPointer)).OnClick(func() {
-					cur := ui.Untrack(curItem)
-					a.openingFrom(a.appleFrom(kind, cur))
-					a.openAppleAlbum(cur)
-				})
+			if open != nil {
+				b.Label(locales.LibraryInLibraryOpenLabel()).Style(style.Cursor(style.CursorPointer)).OnClick(open)
 			} else {
 				b.Label(locales.LibraryInLibraryBadge())
 			}
@@ -1672,12 +1665,8 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 			b.Label(locales.TileInQueueLabel(it.Name)).Tooltip(locales.TileInQueue())
 			look = markLook{bg: adaptiveInk.Accent, fg: adaptiveInk.AccentInk, ic: icDown}
 			// As a search tile's mark of a download under way, it opens the page.
-			if kind == "albums" && appleAlbumOpenable(it) {
-				b.Style(style.Cursor(style.CursorPointer)).OnClick(func() {
-					cur := ui.Untrack(curItem)
-					a.openingFrom(a.appleFrom(kind, cur))
-					a.openAppleAlbum(cur)
-				})
+			if open != nil {
+				b.Style(style.Cursor(style.CursorPointer)).OnClick(open)
 			}
 		case ck.status == domain.SubmitPending:
 			b.Label(locales.TileAddingItem(it.Name)).Tooltip(locales.LibraryAdding())
