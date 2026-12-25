@@ -857,6 +857,7 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 	var now time.Time
 	itemsMutated := false
 	metaChanged := false
+	hookFileUpdated := false
 	prevPhase := j.Phase()
 	for _, de := range batch {
 		e := de.ev
@@ -867,6 +868,9 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 		}
 		if e.ID <= j.snapshotCursor || len(e.Payload) == 0 {
 			continue // history older than the snapshot the store holds
+		}
+		if e.Type == domain.EventHookFileUpdated {
+			hookFileUpdated = true
 		}
 		if e.ItemID != "" {
 			if de.item == nil {
@@ -916,6 +920,11 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 			s.bumpJobProgress()
 		} else {
 			s.bumpJobs()
+		}
+	}
+	if hookFileUpdated {
+		if p := &s.Search.Album; p.ID != "" && ((j.ResourceID != "" && p.Kind() == j.ResourceKind && p.ID == j.ResourceID) || id == s.DetailID) {
+			s.invalidateAlbumRun()
 		}
 	}
 }

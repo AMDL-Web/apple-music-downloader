@@ -112,8 +112,20 @@ func decodeFeedResource(m domain.DownloadFeedMessage) (Record, bool) {
 // newest mark, reads the open album again when its tracks moved on, and moves
 // the record's row in the queue.
 func (s *Store) applyDecodedResource(r Record) {
-	s.putMark(*r.Mark())
+	mark := *r.Mark()
+	s.putMark(mark)
 	s.Queue.recordFeed(s, r)
+	if p := &s.Search.Album; p.ID != "" && p.Run.Key != "" && p.Kind() == mark.Kind && p.ID == mark.ID {
+		active := false
+		if mark.ActiveJobID != "" {
+			if j := s.byID[mark.ActiveJobID]; j != nil && !j.Status.IsTerminal() {
+				active = true
+			}
+		}
+		if !active {
+			s.invalidateAlbumRun()
+		}
+	}
 }
 
 // putMark keeps mark as its record's newest, and moves what shows the
