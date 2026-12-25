@@ -922,6 +922,7 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 				repairedSnap.Concealed = false
 				repairedSnap.RemoteRepaired = true
 				repairedSnap.RepairedAt = now.Format(time.RFC3339)
+				repairedSnap.RepairedVia = outcome.EndpointHost
 				var nextDmg *domain.ALACDamage
 				if markRepaired {
 					nextDmg = repairedSnap
@@ -938,7 +939,7 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			}
 			log.Info("alac repair: track repaired",
 				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
-				"repaired_frames", outcome.RepairedFrames, "mark", markMode,
+				"repaired_frames", outcome.RepairedFrames, "mark", markMode, "via", outcome.EndpointHost,
 				"request_id", outcome.RequestID, "duration_ms", trackDurMS)
 		case repairErr == nil && outcome.Status == "clean":
 			resp.Skipped++

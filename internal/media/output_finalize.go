@@ -303,15 +303,20 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			durMS := time.Since(remoteStart).Milliseconds()
 			if rErr == nil && outcome.Status == "matched" {
 				markMode := d.cfg.Download.EffectiveALACRepairRemoteMark()
+				viaHost := outcome.EndpointHost
+				if viaHost == "" {
+					viaHost = alacrepair.EndpointHost(d.cfg.Download.ALACRepairRemoteURL)
+				}
 				remoteSpan.End("outcome", "matched", "repaired_frames", outcome.RepairedFrames)
 				logging.FromContext(ctx, d.logger).Info("alac remote exact repair applied",
 					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC,
-					"repaired_frames", outcome.RepairedFrames, "mark", markMode,
+					"repaired_frames", outcome.RepairedFrames, "mark", markMode, "via", viaHost,
 					"request_id", outcome.RequestID, "duration_ms", durMS)
 				repairedSnap := pendingDamage.Clone()
 				repairedSnap.Concealed = false
 				repairedSnap.RemoteRepaired = true
 				repairedSnap.RepairedAt = time.Now().UTC().Format(time.RFC3339)
+				repairedSnap.RepairedVia = viaHost
 				d.recordALACRemoteRepaired(ctx, out, repairedSnap, outcome, durMS)
 				if markMode == config.ALACRepairRemoteMarkRepaired {
 					remoteRepairedDmg = repairedSnap

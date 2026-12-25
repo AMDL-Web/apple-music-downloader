@@ -74,6 +74,9 @@ type ALACDamage struct {
 	// RepairedAt is the UTC RFC 3339 timestamp when remote lossless repair
 	// succeeded.
 	RepairedAt string `json:"repaired_at,omitempty"`
+	// RepairedVia is the normalized host of the remote v2 repair endpoint that
+	// verified and restored the track (e.g. "repair.amdl.dev"), when known.
+	RepairedVia string `json:"repaired_via,omitempty"`
 }
 
 // IsRemoteRepaired reports whether d records a track whose upstream ALAC

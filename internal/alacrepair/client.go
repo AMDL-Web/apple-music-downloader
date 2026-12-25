@@ -14,7 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -81,6 +83,7 @@ type RepairOutcome struct {
 	Status             string // "matched", "not_found", "master_mismatch", "unsupported", "clean", "missing_isrc"
 	RequestID          string
 	Reason             string
+	EndpointHost       string
 	RepairedFrames     int
 	ModifiedBytes      int
 	ClearedBroken      bool
@@ -358,9 +361,10 @@ func (c *Client) RequestPatches(ctx context.Context, ch *ammp4.ALACTrackChalleng
 	}
 
 	outcome := RepairOutcome{
-		Status:    parsed.Status,
-		RequestID: parsed.RequestID,
-		Reason:    firstNonEmpty(parsed.Reason, parsed.Error),
+		Status:       parsed.Status,
+		RequestID:    parsed.RequestID,
+		Reason:       firstNonEmpty(parsed.Reason, parsed.Error),
+		EndpointHost: c.EndpointHost(),
 	}
 	if parsed.Status != "matched" {
 		return outcome, nil
@@ -407,7 +411,7 @@ func (c *Client) RepairFile(
 		return outcome, err
 	}
 	if applyOpts.SetAlacRepairedTag == "auto" {
-		applyOpts.SetAlacRepairedTag = FormatAlacRepairedTag(ch, time.Now().UTC())
+		applyOpts.SetAlacRepairedTag = FormatAlacRepairedTag(ch, c.EndpointHost(), time.Now().UTC())
 	}
 	res, err := ammp4.ApplyALACExactPatchesFile(ctx, path, ch, outcome.Nonce, outcome.Patches, applyOpts)
 	if err != nil {
@@ -427,9 +431,38 @@ func (c *Client) RepairFile(
 	return outcome, nil
 }
 
+// EndpointHost returns the normalized host (lowercase hostname, preserving
+// non-default ports) of the configured repair endpoint.
+func (c *Client) EndpointHost() string {
+	if c == nil {
+		return ""
+	}
+	return EndpointHost(c.endpoint)
+}
+
+// EndpointHost extracts the normalized host (lowercase hostname, preserving
+// non-default ports) from a remote repair endpoint URL for AlacRepaired tags.
+// Returns "" when endpoint cannot be parsed or contains tag delimiter characters.
+func EndpointHost(endpoint string) string {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || strings.ContainsAny(host, ";=\r\n \t") {
+		return ""
+	}
+	port := u.Port()
+	scheme := strings.ToLower(u.Scheme)
+	if port != "" && !((scheme == "https" && port == "443") || (scheme == "http" && port == "80")) {
+		return net.JoinHostPort(host, port)
+	}
+	return host
+}
+
 // FormatAlacRepairedTag formats the vendor-neutral AlacRepaired tag written
 // when download.alac_repair_remote_mark == "repaired".
-func FormatAlacRepairedTag(ch *ammp4.ALACTrackChallenge, repairedAt time.Time) string {
+func FormatAlacRepairedTag(ch *ammp4.ALACTrackChallenge, via string, repairedAt time.Time) string {
 	if ch == nil || len(ch.Frames) == 0 {
 		return ""
 	}
@@ -458,11 +491,23 @@ func FormatAlacRepairedTag(ch *ammp4.ALACTrackChallenge, repairedAt time.Time) s
 		"frames=" + framesStr,
 		"verified=proof_sha256",
 	}
+	if cleanVia := sanitizeTagToken(via); cleanVia != "" {
+		fields = append(fields, "via="+cleanVia)
+	}
 	if !repairedAt.IsZero() {
 		fields = append(fields, "at="+repairedAt.UTC().Format("2006-01-02T15:04:05Z"))
 	}
 	fields = append(fields, "by=amdl")
 	return strings.Join(fields, "; ")
+}
+
+func sanitizeTagToken(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	r := strings.NewReplacer(";", "", "=", "", "\r", "", "\n", "", " ", "", "\t", "")
+	return strings.TrimSpace(r.Replace(s))
 }
 
 // NormalizeISRC validates and canonicalizes a 12-character ISRC (stripping

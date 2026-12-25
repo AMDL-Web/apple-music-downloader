@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -227,6 +228,9 @@ func TestALACRepairToolDBAndCustomDirModes(t *testing.T) {
 	if fAfter.ALACDamage.HasDamage() || !fAfter.ALACDamage.IsRemoteRepaired() {
 		t.Fatalf("expected DB alac_damage marked remote_repaired (default), got %+v", fAfter.ALACDamage)
 	}
+	if wantVia := alacrepair.EndpointHost(srv.URL); fAfter.ALACDamage.RepairedVia != wantVia {
+		t.Fatalf("expected DB RepairedVia=%q, got %q", wantVia, fAfter.ALACDamage.RepairedVia)
+	}
 	dbRaw, err := os.ReadFile(dbTrackPath)
 	if err != nil {
 		t.Fatalf("ReadFile(dbTrackPath): %v", err)
@@ -238,8 +242,8 @@ func TestALACRepairToolDBAndCustomDirModes(t *testing.T) {
 	if dbTags.Custom["AlacBroken"] != "" {
 		t.Fatalf("expected AlacBroken cleared on dbTrackPath, got %q", dbTags.Custom["AlacBroken"])
 	}
-	if dbTags.Custom["AlacRepaired"] == "" {
-		t.Fatalf("expected AlacRepaired written under default mark=repaired, tags=%+v", dbTags.Custom)
+	if wantVia := "via=" + alacrepair.EndpointHost(srv.URL); !strings.Contains(dbTags.Custom["AlacRepaired"], wantVia) {
+		t.Fatalf("expected AlacRepaired to contain %q under default mark=repaired, got %q", wantVia, dbTags.Custom["AlacRepaired"])
 	}
 	if len(notified) != 1 || notified[0] != (domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"}) {
 		t.Fatalf("expected resource_updated callback for alb-1, got %+v", notified)

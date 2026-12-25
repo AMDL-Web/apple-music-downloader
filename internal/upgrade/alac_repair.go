@@ -395,7 +395,8 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 					if t.Logger != nil {
 						t.Logger.Info("alac repair: track repaired",
 							"path", cand.path, "repaired_frames", outcome.RepairedFrames,
-							"mark", markMode, "request_id", outcome.RequestID, "duration_ms", trackDurMS)
+							"mark", markMode, "via", outcome.EndpointHost,
+							"request_id", outcome.RequestID, "duration_ms", trackDurMS)
 					}
 				case errors.Is(repairErr, ammp4.ErrALACNotFound),
 					errors.Is(repairErr, alacrepair.ErrMissingISRC),
@@ -511,6 +512,7 @@ func buildRemoteRepairedDamage(prev *domain.ALACDamage, outcome alacrepair.Repai
 	next.Concealed = false
 	next.RemoteRepaired = true
 	next.RepairedAt = now.UTC().Format(time.RFC3339)
+	next.RepairedVia = outcome.EndpointHost
 	return next
 }
 
