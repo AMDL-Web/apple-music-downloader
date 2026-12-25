@@ -74,23 +74,42 @@
   const steps = [...feature.querySelectorAll('[role=tab]')];
   const panels = [...feature.querySelectorAll('[role=tabpanel]')];
   const last = steps.length - 1;
-  let boundary, stride, current = 0, previousScroll, selectStep;
+  let boundary, stride, phaseBeforeUnpin, current = 0, previousScroll, selectStep;
   function measureFeatures() {
+    const oldStride = stride;
+    const oldBoundary = boundary;
     const space = innerHeight - stage.offsetHeight;
     const pin = Math.max(0, Math.floor(space / 2));
-    // A phone's address bar can change innerHeight mid-gesture. Keep chapter
-    // boundaries a fixed distance apart in the single-column layout.
+    // Let the browser anchor ordinary content reflow. Only compensate for
+    // the change in the sticky spacer that this function makes itself.
+    const top = feature.getBoundingClientRect().top;
+    const y = scrollY;
     const interval = innerWidth <= 760 ? 600 : Math.round(Math.max(400, Math.min(800, innerHeight * .8)));
     stride = reduced.matches || space < 0 ? 0 : interval;
     feature.classList.toggle('pinned', !!stride);
     feature.style.setProperty('--pin', (stride ? pin : 0) + 'px');
-    feature.style.setProperty('--travel', stride * (last + 1) + 'px');
-    boundary = feature.getBoundingClientRect().top + scrollY - pin;
+    feature.style.setProperty('--travel', stride * steps.length + 'px');
+    boundary = top + y - pin;
     previousScroll = undefined;
     if (!stride) {
       for (const step of steps) step.style.removeProperty('--progress');
       for (const panel of panels) panel.style.removeProperty('--phase');
     }
+
+    if (oldStride === undefined || (oldStride === stride && oldBoundary === boundary)) return;
+    let target;
+    if (oldStride && y >= oldBoundary && y <= oldBoundary + oldStride * steps.length) {
+      // Retain the fractional chapter, including small scroll reversals.
+      const cursor = (y - oldBoundary) / oldStride;
+      if (!stride) phaseBeforeUnpin = clamp(cursor - current);
+      target = boundary + cursor * stride;
+    } else if (oldStride !== stride && top + oldStride * steps.length + stage.offsetHeight <= 0) {
+      target = y + (stride - oldStride) * steps.length;
+    } else if (!oldStride && stride && top <= pin) {
+      target = boundary + stride * (current + (phaseBeforeUnpin ?? (current ? .5 : 0)));
+    }
+    if (stride) phaseBeforeUnpin = undefined;
+    if (target !== undefined && Math.abs(target - scrollY) >= 1) scrollTo({ top: target, behavior: 'instant' });
   }
 
   function updateFeatures() {
@@ -124,6 +143,7 @@
       }
       if (chapters) {
         current = tabs.indexOf(tab);
+        if (!stride) phaseBeforeUnpin = undefined;
         chapters.classList.toggle('back', previous > current);
         if (stride && !scrolling && previous !== current) {
           // Jump directly to the requested chapter without playing the ones in between.

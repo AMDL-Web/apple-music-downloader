@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import vm from 'node:vm';
 
-import { LANGS, PRIVATE_ADDRESS, build, loadContent } from './build.mjs';
+import { LANGS, PRIVATE_ADDRESS, build, inline, loadContent } from './build.mjs';
 import { MCP_TOOLS } from './capabilities.mjs';
 import { OG_SIZE, findChrome, pngSize, renderOg } from './og.mjs';
 
@@ -180,6 +181,10 @@ describe('built site', () => {
       // it reveals. A visible link can still inherit pointer-events: none.
       feature.classList.remove('pinned');
       document.head.insertAdjacentHTML('beforeend', document.querySelector('noscript').textContent);
+      for (const panel of all('.panel[hidden]')) {
+        const css = getComputedStyle(panel);
+        if (css.display === 'none' || css.pointerEvents === 'none') failures.push('inert fallback: ' + panel.id);
+      }
       for (const link of all('.chapters .panel a')) {
         link.scrollIntoView({ block: 'center', behavior: 'instant' });
         const rect = bounds(link);
@@ -228,6 +233,27 @@ describe('built site', () => {
             errors.push('lost chapter at ' + height);
           }
         }
+        // A change of width can alter both the chapter stride and whether
+        // the stage fits. Cross the breakpoint and both pinning thresholds.
+        function resize(width, height) {
+          frame.width = width;
+          frame.height = height;
+          frame.getBoundingClientRect();
+          w.dispatchEvent(new w.Event('resize'));
+        }
+        for (const [width,height] of [[1152,1000],[1152,420],[1152,840],[390,760]]) {
+          resize(width, height);
+          const r = stage.getBoundingClientRect();
+          if (files.getAttribute('aria-selected') !== 'true' || r.top >= height || r.bottom <= 0) {
+            errors.push('chapter lost at ' + width + 'x' + height);
+          }
+        }
+        const feature = doc.getElementById('formats');
+        w.scrollBy({ top: feature.getBoundingClientRect().bottom + 80, behavior: 'instant' });
+        for (const height of [400, 760]) {
+          resize(390, height);
+          if (Math.abs(feature.getBoundingClientRect().bottom + 80) > 1) errors.push('reading position lost at ' + height);
+        }
         document.body.textContent = errors.join(', ') || 'resize passed';
       };
       frame.srcdoc = ${src};
@@ -262,6 +288,19 @@ describe('built site', () => {
     assert.match(root, /<meta property="og:image:height" content="630">/);
     assert.match(root, /<meta name="twitter:card" content="summary_large_image">/);
     assert.match(root, /<meta name="twitter:image" content="https:\/\/example\.org\/amdl\/og\.png">/);
+  });
+
+  test('preserve query parameters in Markdown links and on language redirects', () => {
+    assert.equal(inline('[go](/?a=1&b=2)'), '<a href="/?a=1&amp;b=2">go</a>');
+    const script = /<script>([\s\S]*?)<\/script>/.exec(pages['index.html'])[1];
+    for (const { code } of LANGS) {
+      let url;
+      vm.runInNewContext(script, {
+        localStorage: { getItem: () => code },
+        location: { search: '?a=1&b=2', hash: '#install', replace: (to) => { url = to; } },
+      });
+      assert.equal(url, code + '/?a=1&b=2#install');
+    }
   });
 
   test('every local link and anchor resolves', () => {
