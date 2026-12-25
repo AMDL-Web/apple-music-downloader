@@ -58,6 +58,15 @@ func TestGPUVisualDiffLocalizedJourneys(t *testing.T) {
 			has := func(id, role, name string) bool {
 				return slices.ContainsFunc(got[id].Access, func(n gpuDiffAccessNode) bool { return n.Role == role && (name == "" || n.Name == name) })
 			}
+			// Both editors use the same paired number / count inputs. A slash
+			// alone has no useful meaning when the field is announced in isolation.
+			for _, id := range []string{"cloud-library-upload-1280", "cloud-library-uploaded-edit-1280"} {
+				for _, field := range []string{locales.CloudFieldTrack(), locales.RuleTrackCount(), locales.CloudFieldDisc(), locales.RuleDiscCount()} {
+					if !has(id, "textfield", field) {
+						t.Errorf("%s missing input for %q", id, field)
+					}
+				}
+			}
 			for _, id := range []string{"catalog-album-download-modal-1280", "queue-clear-modal-1280"} {
 				if !has(id, "dialog", "") {
 					t.Errorf("%s missing dialog", id)

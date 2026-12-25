@@ -2265,7 +2265,7 @@ func (a *App) cloudMetadataForm(m *cloudMetaFields, includeRating bool) {
 	numBorder := func(sig *ui.Signal[string]) style.Attr {
 		return cloudFieldBorder(func() bool { _, ok := parseOptUint16(sig.Get()); return ok })
 	}
-	pairCol := func(key, title string, numSig, cntSig *ui.Signal[string]) {
+	pairCol := func(key, title, countLabel string, numSig, cntSig *ui.Signal[string]) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
@@ -2274,7 +2274,7 @@ func (a *App) cloudMetadataForm(m *cloudMetaFields, includeRating bool) {
 				b1.Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), numBorder(numSig))
 				ui.Text("/").Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
 				b2, in2 := fieldBox(key+"-cnt", cntSig, "", false)
-				in2.Label(title + " /")
+				in2.Label(countLabel)
 				b2.Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), numBorder(cntSig))
 			})
 		})
@@ -2290,10 +2290,10 @@ func (a *App) cloudMetadataForm(m *cloudMetaFields, includeRating bool) {
 	})
 	ui.Row().Style(style.Gap(10)).Children(func() {
 		fieldCol("cloud-meta-year", locales.CloudFieldYear(), m.year).Style(numBorder(m.year))
-		pairCol("cloud-meta-track", locales.CloudFieldTrack(), m.trackNum, m.trackCnt)
+		pairCol("cloud-meta-track", locales.CloudFieldTrack(), locales.RuleTrackCount(), m.trackNum, m.trackCnt)
 	})
 	ui.Row().Style(style.Gap(10)).Children(func() {
-		pairCol("cloud-meta-disc", locales.CloudFieldDisc(), m.discNum, m.discCnt)
+		pairCol("cloud-meta-disc", locales.CloudFieldDisc(), locales.RuleDiscCount(), m.discNum, m.discCnt)
 		fieldCol("cloud-meta-composer", locales.CloudFieldComposer(), m.composer)
 	})
 	if includeRating {
