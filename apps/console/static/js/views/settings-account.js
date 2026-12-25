@@ -4,6 +4,7 @@
 // reached, only the token form is shown below the status head.
 
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
+import { useMountedRef } from '../ui/hooks.js';
 import {
   loginWrapper,
   submitWrapperTwoStep,
@@ -23,6 +24,8 @@ import {
   isDeviceReauthError,
   deviceSlotTitle,
   deviceSlotMeta,
+  canManageAccountDevices,
+  showUnlistedAccount,
 } from '../lib/settings-account.js';
 import { useApp, Button, Notice, Badge, Chip, SkeletonRows } from '../ui/components.js';
 import { ConfirmDialog, Dialog } from '../ui/dialogs.js';
@@ -56,7 +59,7 @@ export function AccountPanel() {
     setTimeout(() => refreshStatus('accounts'), 1500);
   };
   // Login needs the session service; say why it cannot be used instead of failing late.
-  const down = res && res.error ? wrapperUnreachable(res.error) : null;
+  const down = res && res.error && res.error.code !== 'wrapper_unauthorized' ? wrapperUnreachable(res.error) : null;
   // null: no dialog; '': ask for the Apple ID; else the account to log out.
   const [logout, setLogout] = useState(null);
   // Active account whose authorized device slots modal is open, or null.
@@ -73,9 +76,10 @@ export function AccountPanel() {
   // The section head says the service is unreachable, its note the error in
   // a line with the server's own words as its tooltip; the body has nothing
   // more to add but the token form, which works without the wrapper.
+  const w = res && !res.error && !down ? res.data : null;
   const accounts = accountsRes && !accountsRes.error ? accountList(accountsRes.data) : [];
   const activeKey = accounts
-    .filter((a) => a.state === 'active' && a.enabled !== false && !a.needs_login)
+    .filter((a) => canManageAccountDevices(w, a) && a.enabled !== false && !a.needs_login)
     .map((a) => a.id)
     .join(',');
 
@@ -96,12 +100,16 @@ export function AccountPanel() {
     };
   }, [activeKey]);
 
+  const activeDevicesAccount = devicesAccount
+    ? accounts.find((a) => a.id === devicesAccount.id && canManageAccountDevices(w, a)) || null
+    : null;
+  useEffect(() => {
+    if (devicesAccount && !activeDevicesAccount) setDevicesAccount(null);
+  }, [devicesAccount, activeDevicesAccount]);
+
   if (down) return html`<div class="account"><${TokenForm} accounts=${accounts} ready=${!!accountsRes && !accountsRes.error} /></div>`;
 
-  const w = res && !res.error ? res.data : null;
-  const remoteActive = Boolean(w && w.remote && w.remote.active && w.remote.ready);
-  const showUnlisted = Boolean(w && w.logged_in && w.login_supported !== false && !remoteActive);
-  const nativeManageSupported = Boolean(!remoteActive && !(w && w.login_supported === false));
+  const showUnlisted = showUnlistedAccount(w);
 
   const toggleEnabled = async (a, next) => {
     if (enabledBusy[a.id] !== undefined) return;
@@ -134,7 +142,8 @@ export function AccountPanel() {
             ? html`<ul class="account-rows">
                 ${accounts.map((a) => {
                   const enabled = enabledBusy[a.id] !== undefined ? enabledBusy[a.id] : a.enabled !== false;
-                  const subBadge = a.state === 'active' && enabled && !a.needs_login ? subscriptionBadgeView(subs[a.id]) : null;
+                  const canManage = canManageAccountDevices(w, a);
+                  const subBadge = canManage && enabled && !a.needs_login ? subscriptionBadgeView(subs[a.id]) : null;
                   return html`<li key=${a.id} class=${enabled ? 'account-row' : 'account-row is-disabled'}>
                     <span class="account-name mono">${accountLabel(a) || a.id}</span>
                     ${!enabled ? html`<${Chip}>Disabled</${Chip}>` : null}
@@ -150,7 +159,7 @@ export function AccountPanel() {
                         title="Pause or resume this account across downloads, load balancing, and library sync"
                         onClick=${() => toggleEnabled(a, !enabled)}
                       >${enabled ? 'Disable' : 'Enable'}</${Button}>
-                      ${nativeManageSupported && a.state === 'active'
+                      ${canManage
                         ? html`<${Button}
                             variant=${a.device_limit_reached ? 'secondary' : 'ghost'}
                             size="sm"
@@ -171,13 +180,14 @@ export function AccountPanel() {
               : null}
         </section>`
       : null}
-    ${res && !(w && w.login_supported === false)
-      ? html`<${LoginForm} onDone=${reload} again=${accounts.length > 0 || showUnlisted} prefillUser=${prefillUser} prefillSeq=${prefillSeq} />`
+    ${w && w.login_supported !== false
+      ? html`<${LoginForm} key=${prefillSeq} onDone=${reload} again=${accounts.length > 0 || showUnlisted} prefillUser=${prefillUser} prefillSeq=${prefillSeq} />`
       : null}
     <${TokenForm} accounts=${accounts} ready=${!!accountsRes && !accountsRes.error} />
-    ${devicesAccount
+    ${activeDevicesAccount
       ? html`<${DevicesDialog}
-          account=${devicesAccount}
+          key=${activeDevicesAccount.id}
+          account=${activeDevicesAccount}
           onClose=${() => setDevicesAccount(null)}
           onChanged=${reload}
           onReauth=${(appleId) => {
@@ -205,34 +215,46 @@ function DevicesDialog({ account, onClose, onChanged, onReauth }) {
   const app = useApp();
   const [state, setState] = useState({ loading: true, data: null, error: null });
   const [removing, setRemoving] = useState('');
+  const live = useMountedRef();
+  const loadCtrl = useRef(null);
   const label = accountLabel(account) || account.id;
 
   const load = async () => {
+    loadCtrl.current?.abort();
+    const ctrl = new AbortController();
+    loadCtrl.current = ctrl;
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
-      const data = await listAccountDevices(account.id);
+      const data = await listAccountDevices(account.id, { signal: ctrl.signal });
+      if (ctrl.signal.aborted) return;
       setState({ loading: false, data, error: null });
     } catch (error) {
+      if (ctrl.signal.aborted) return;
       setState((s) => ({ ...s, loading: false, error }));
     }
   };
 
   useEffect(() => {
     load();
+    return () => {
+      loadCtrl.current?.abort();
+    };
   }, [account.id]);
 
   const unbind = async (slot) => {
     if (removing) return;
     setRemoving(slot.guid);
+    setState((s) => (s.error ? { ...s, error: null } : s));
     try {
       await removeAccountDevice(account.id, slot.guid);
+      if (!live.current) return;
       app.toast({ message: `Unbound ${deviceSlotTitle(slot)}`, role: 'success' });
       onChanged();
       await load();
     } catch (error) {
-      setState((s) => ({ ...s, error }));
+      if (live.current) setState((s) => ({ ...s, error }));
     } finally {
-      setRemoving('');
+      if (live.current) setRemoving('');
     }
   };
 
@@ -316,10 +338,12 @@ function LogoutDialog({ account, onClose, onDone }) {
   const [name, setName] = useState(account);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const live = useMountedRef();
   const [missing, setMissing] = useState(false);
   const asked = account === '';
   const target = name.trim();
   const confirm = async () => {
+    if (busy) return;
     if (!target) {
       setMissing(true);
       return;
@@ -328,9 +352,15 @@ function LogoutDialog({ account, onClose, onDone }) {
     setError(null);
     try {
       await logoutWrapper(target);
+      if (!live.current) {
+        refreshStatus('accounts');
+        refreshStatus('wrapper');
+        return;
+      }
       app.toast({ message: `Logged out ${target}`, role: 'success' });
       onDone();
     } catch (e) {
+      if (!live.current) return;
       setError(e);
       setBusy(false);
     }
@@ -381,7 +411,7 @@ function LogoutDialog({ account, onClose, onDone }) {
 function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
   const app = useApp();
   const [step, setStep] = useState('credentials');
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(prefillUser);
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [loginId, setLoginId] = useState('');
@@ -389,13 +419,11 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
   const [failure, setFailure] = useState(null);
   const [shown, setShown] = useState(false);
   const [shortCode, setShortCode] = useState(false);
+  const live = useMountedRef();
   const passRef = useRef(null);
 
   useEffect(() => {
     if (!prefillSeq) return;
-    setStep('credentials');
-    setFailure(null);
-    if (prefillUser) setUsername(prefillUser);
     if (passRef.current) {
       passRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
       passRef.current.focus();
@@ -425,15 +453,17 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
     setFailure(null);
     try {
       const res = await loginWrapper({ username: username.trim(), password });
+      if (!live.current) return;
       if (res && res.status === 'needs_2fa' && res.login_id) {
         setLoginId(res.login_id);
         setStep('code');
       } else succeeded();
     } catch (err) {
+      if (!live.current) return;
       if (err.status === 401) setPassword('');
       setFailure({ error: err, step: 'login' });
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
 
@@ -449,8 +479,9 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
     setFailure(null);
     try {
       await submitWrapperTwoStep(loginId, code);
-      succeeded();
+      if (live.current) succeeded();
     } catch (err) {
+      if (!live.current) return;
       // The backend ends the sign-in on any failed attempt except a code it
       // refuses to pass on (400) or a second submit while one is being
       // verified (409), so otherwise start over from the password.
@@ -460,7 +491,7 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
         setFailure({ error: err, step: 'code' });
       }
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
 
@@ -565,14 +596,21 @@ const TOKEN_SOURCE = { wrapper: 'from Apple ID sign-in', manual: 'given here', n
  * account listed it targets the wrapper's one account, id wrapper.
  */
 function TokenForm({ accounts, ready }) {
-  const app = useApp();
   const targets = accounts.length ? accounts : [{ id: 'wrapper' }];
   const [id, setId] = useState('');
+  const target = targets.find((a) => a.id === id) || targets[0];
+  // Keep in-flight writes and drafts attached to their owner, even when
+  // a status refresh removes the selected account or changes the default.
+  return html`<${TokenEditor} key=${target.id} target=${target} targets=${targets} setId=${setId} ready=${ready} />`;
+}
+
+function TokenEditor({ target, targets, setId, ready }) {
+  const app = useApp();
   const [token, setToken] = useState('');
   const [mode, setMode] = useState('fallback');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const target = targets.find((a) => a.id === id) || targets[0];
+  const live = useMountedRef();
   // Only the selected account needs a cold lookup. Drop replies that race
   // an account switch, a mutation or a newer list snapshot.
   const [detail, setDetail] = useState(null);
@@ -596,13 +634,14 @@ function TokenForm({ accounts, ready }) {
     setError(null);
     try {
       await fn();
+      refreshStatus('accounts');
+      if (!live.current) return;
       app.toast({ message, role: 'success' });
       setToken('');
-      refreshStatus('accounts');
     } catch (e) {
-      setError(e);
+      if (live.current) setError(e);
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
   const save = (e) => {
@@ -628,7 +667,10 @@ function TokenForm({ accounts, ready }) {
     </p>
     <div class="form-row">
       <label class="field-label" for="token-value">Token</label>
-      <input id="token-value" class="field-input mono" type="password" autocomplete="off" spellcheck="false" value=${token} onInput=${(e) => setToken(e.currentTarget.value)} />
+      <input id="token-value" class="field-input mono" type="password" autocomplete="off" spellcheck="false" value=${token} onInput=${(e) => {
+        setToken(e.currentTarget.value);
+        setError(null);
+      }} />
     </div>
     <div class="form-row">
       <label class="field-label" for="token-mode">Use it</label>

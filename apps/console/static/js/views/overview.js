@@ -296,7 +296,7 @@ function Attention({ onKnown }) {
   </ul></${Card}>`;
 }
 
-const STRIP_KEYS = ['health', 'wrapper', 'librarySync', 'system', 'config'];
+const STRIP_KEYS = ['health', 'wrapper', 'accounts', 'librarySync', 'system', 'config'];
 
 /**
  * One line under the page head that answers "is the server healthy?": a quiet

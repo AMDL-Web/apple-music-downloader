@@ -209,7 +209,8 @@ export const clearAccountToken = (id) => request('DELETE', `/api/v1/accounts/${e
 /** Native Apple Music subscription probe for an account: {active, state, expires_at?, reason?, source?}. */
 export const getAccountSubscription = (id) => request('GET', `/api/v1/accounts/${encodeURIComponent(id)}/subscription`);
 /** Lists the account's Apple ID authorized device slots (10 max). */
-export const listAccountDevices = (id) => request('GET', `/api/v1/accounts/${encodeURIComponent(id)}/devices`);
+export const listAccountDevices = (id, { signal } = {}) =>
+  request('GET', `/api/v1/accounts/${encodeURIComponent(id)}/devices`, undefined, { signal });
 /** Unbinds a removable authorized device slot by GUID. */
 export const removeAccountDevice = (id, guid) =>
   request('DELETE', `/api/v1/accounts/${encodeURIComponent(id)}/devices/${encodeURIComponent(guid)}`);
@@ -313,9 +314,11 @@ export const getAppleLibraryStatus = () => request('GET', '/api/v1/apple-library
 /** Starts a full sync of the default account (answers its entry of the status); 409 apple_library_sync_running, 503 apple_library_unavailable. */
 export const syncAppleLibrary = () => request('POST', '/api/v1/apple-library/sync', undefined, { body: { mode: 'full' } });
 /** Previews or enqueues all eligible cached Apple Music library items of one kind (albums, songs, playlists, music-videos). */
-export const downloadAppleLibrary = (body) => request('POST', '/api/v1/apple-library/download', undefined, { body });
+export const downloadAppleLibrary = (body, { signal } = {}) =>
+  request('POST', '/api/v1/apple-library/download', undefined, { body, signal });
 /** One page of a kind (albums, songs, playlists, artists, music-videos): query {sort?, order?, q?, limit?, offset?}. */
-export const listAppleLibrary = (kind, query) => request('GET', `/api/v1/apple-library/${encodeURIComponent(kind)}`, query);
+export const listAppleLibrary = (kind, query, { signal } = {}) =>
+  request('GET', `/api/v1/apple-library/${encodeURIComponent(kind)}`, query, { signal });
 /** A library playlist's tracks in order (AppleLibraryTracks). */
 export const listAppleLibraryTracks = (id) => request('GET', `/api/v1/apple-library/playlists/${encodeURIComponent(id)}/tracks`);
 

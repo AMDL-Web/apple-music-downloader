@@ -58,7 +58,7 @@ export function DownloadPage({ route }) {
   const settled = useDebounced(text, 350, pasted);
   // The storefronts the wrapper serves (local + remote), used for both link
   // validation and the search region switcher.
-  const { wrapper } = useStatus(['wrapper']);
+  const { wrapper, accounts } = useStatus(['wrapper', 'accounts']);
   const regions = servedRegions(wrapper, app.simulate);
   const [pickedRegion, setPickedRegion] = useState('');
   const searchRegionList = Array.isArray(regions) ? regions : [];
@@ -143,7 +143,7 @@ export function DownloadPage({ route }) {
   };
 
   // A signed-in account gives a download its media-user-token.
-  const token = tokenState(wrapper);
+  const token = tokenState(wrapper, accounts);
 
   const { statusOf, issueOf, sendable: allowed, skipped, queue, markOf, noteSubmitted } = useLookups({
     settled,

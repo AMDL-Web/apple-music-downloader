@@ -6,7 +6,7 @@ import { pct, plural, frame, roleOf } from './domain-frame.js';
 import { keysToLabels } from './settings-draft.js';
 import { nextCheckFraction, nextCheckIn } from './sysdata.js';
 import { settingsHash } from './route.js';
-import { tokenState } from './user-token.js';
+import { localTokenState } from './user-token.js';
 import { flattenLibrarySync } from './accounts.js';
 
 /**
@@ -33,7 +33,7 @@ export function librarySync(s, ctx) {
   // Until the wrapper status says whether an account is signed in, the
   // view stays loading rather than show Needs token, or an idle watcher's
   // last_error as an Error, for a moment.
-  const token = tokenState(s.wrapper);
+  const token = localTokenState(s);
   if (!token.known) return frame('library_sync', undefined, ctx);
   const tag = librarySyncState(sync, token.present);
   const anchor = sync.anchor_size || 0;

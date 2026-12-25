@@ -10,7 +10,7 @@ import { HOOK_EVENTS, HOOK_SYSTEM_EVENTS, HOOK_TYPES, entryPreset, freeName, hoo
 import { getHookPresets, putHook } from '../api.js';
 import { Button, ErrorNote, Segmented } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
-import { useMedia } from '../ui/hooks.js';
+import { useMedia, useMountedRef } from '../ui/hooks.js';
 
 // The presets are the server's and do not change while it runs: one read per tab.
 let presetsCache = null;
@@ -132,7 +132,7 @@ function choose(d, preset, entries, editing) {
  * when adding), preset (the service of a new hook, null to pick one),
  * presets (useHookPresets' state), onSaved(entry as written), onClose().
  */
-export function HookSheet({ entries, editing, preset: startPreset, presets, onSaved, onClose }) {
+export function HookSheet({ entries, editing, preset: startPreset, presets, offline = false, onSaved, onClose }) {
   const phone = useMedia('(max-width: 639px)');
   const [d, setD] = useState(() => {
     const base = { name: '', preset: null, values: {}, replace: false, events: [], types: [], skipEmpty: false, debounce: '', savedDebounce: undefined };
@@ -149,6 +149,7 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
   });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const live = useMountedRef();
   const body = useRef(null);
   const picking = !d.preset && (!editing || d.replace);
   // A new step starts at its title, as the sheet does: the next Tab reaches
@@ -166,25 +167,29 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
   }, [step]);
 
   const set = (patch) => {
+    if (busy) return;
     setErr('');
     setD((x) => ({ ...x, ...patch }));
   };
   const pick = (p) => {
+    if (busy) return;
     setErr('');
     setD((x) => choose(x, p, entries, Boolean(editing)));
   };
-  const back = () =>
+  const back = () => {
+    if (busy) return;
     set(
       picking
         ? { replace: false, debounce: d.savedDebounce !== undefined ? d.savedDebounce : d.debounce, savedDebounce: undefined }
         : { preset: null },
     );
+  };
   const close = busy ? undefined : onClose;
   const p = d.preset;
   const known = editing && presets.presets ? presets.presets.find((x) => x.id === entryPreset(editing)) : null;
   const isLibrary = Boolean((p && p.kind === 'library') || (editing && !d.replace && known && known.kind === 'library'));
   const save = async () => {
-    if (busy) return;
+    if (busy || offline) return;
     const w = hookWrite({ ...d, editing: editing ? editing.name : '', isLibrary }, entries);
     if (w.error) {
       setErr(w.error);
@@ -193,8 +198,9 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
     setBusy(true);
     try {
       const entry = await putHook(w.name, w.body);
-      onSaved(entry);
+      if (live.current) onSaved(entry);
     } catch (e) {
+      if (!live.current) return;
       setBusy(false);
       setErr(e.message || 'The server refused it');
     }
@@ -205,14 +211,14 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
   const host = editing ? String(editing.origin || '').replace(/^https?:\/\//, '') : '';
   return html`<${Dialog} name="hook" className="sheet sheet-hook" placement=${phone ? 'bottom' : 'center'} labelledBy="hook-sheet-title" onClose=${close}>
     <div class="sheet-head hook-sheet-head">
-      ${showBack ? html`<${Button} variant="ghost" size="sm" icon="chevron-left" className="hook-back" aria-label="Back" onClick=${back} />` : null}
+      ${showBack ? html`<${Button} variant="ghost" size="sm" icon="chevron-left" className="hook-back" aria-label="Back" disabled=${busy} onClick=${busy ? undefined : back} />` : null}
       <h2 id="hook-sheet-title" class="card-title hook-sheet-title" tabindex="-1" data-autofocus>${title}</h2>
-      <${Button} variant="ghost" size="sm" icon="x" aria-label="Close" onClick=${close} />
+      <${Button} variant="ghost" size="sm" icon="x" aria-label="Close" disabled=${busy} onClick=${close} />
     </div>
     <div class="hook-sheet-body" ref=${body}>
       ${picking
-        ? html`<${PresetGrid} scope="sheet" presets=${presets.presets} error=${presets.error} onRetry=${presets.retry} onPick=${pick} />`
-        : html`<form class="hook-form" onSubmit=${(e) => (e.preventDefault(), save())}>
+        ? html`<${PresetGrid} scope="sheet" presets=${presets.presets} error=${presets.error} onRetry=${presets.retry} disabled=${busy} onPick=${pick} />`
+        : html`<form class="hook-form" inert=${busy ? '' : undefined} onSubmit=${(e) => (e.preventDefault(), save())}>
             ${editing
               ? null
               : html`<div class="form-row">
@@ -222,7 +228,7 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
             ${editing && !d.replace
               ? html`<div class="hook-target">
                   <span class="hook-target-text mono">${known && known.id !== 'custom' ? `${known.name} · ${host}` : host}</span>
-                  <${Button} variant="ghost" size="sm" className="hook-replace" onClick=${() => set({ replace: true, preset: null, savedDebounce: d.debounce })}>Replace…</${Button}>
+                  <${Button} variant="ghost" size="sm" className="hook-replace" disabled=${busy} onClick=${busy ? undefined : () => set({ replace: true, preset: null, savedDebounce: d.debounce })}>Replace…</${Button}>
                 </div>`
               : (p.fields || []).map(
                   (f) => html`<${PresetField} key=${`${p.id}-${f.key}`} preset=${p} field=${f} value=${d.values[f.key]} onChange=${(v) => set({ values: { ...d.values, [f.key]: v } })} />`,
@@ -268,7 +274,7 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, onSa
       <${Button} className="hook-cancel" aria-disabled=${busy ? 'true' : undefined} onClick=${close}>Cancel</${Button}>
       ${picking
         ? null
-        : html`<${Button} variant="primary" className="hook-save" room=${editing ? ['Save', 'Saving…'] : ['Add', 'Adding…']} aria-disabled=${busy ? 'true' : undefined} aria-busy=${busy ? 'true' : undefined} onClick=${save}>${
+        : html`<${Button} variant="primary" className="hook-save" room=${editing ? ['Save', 'Saving…'] : ['Add', 'Adding…']} disabled=${offline} aria-disabled=${busy || offline ? 'true' : undefined} aria-busy=${busy ? 'true' : undefined} onClick=${save}>${
             busy ? (editing ? 'Saving…' : 'Adding…') : editing ? 'Save' : 'Add'
           }</${Button}>`}
     </div>

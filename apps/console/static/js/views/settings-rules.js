@@ -219,7 +219,7 @@ export function RulesPanel({ rulesData, offline }) {
               onSwitch=${(on) => setOne(r, on)}
               onEdit=${() => setSheet({ editing: r })}
               onDuplicate=${() => {
-                const name = [...r.name].slice(0, 73).join('') + ' (copy)';
+                const name = [...(r.name || r.id || '')].slice(0, 73).join('') + ' (copy)';
                 setSheet({ start: { title: 'Duplicate rule', document: { ...r, name }, enabled: r.enabled } });
               }}
               onDelete=${() => setConfirm({ id: r.id, label: r.name || r.id })}

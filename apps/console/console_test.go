@@ -586,3 +586,37 @@ func TestPrecompressedGzipNegotiation(t *testing.T) {
 		t.Errorf("Range GET body %q != first 16 bytes %q", ranged.Body.Bytes(), plain.Body.Bytes()[:16])
 	}
 }
+
+var (
+	spriteSymbol = regexp.MustCompile(`<symbol\s+id="i-([a-z0-9-]+)"`)
+	jsIconName   = regexp.MustCompile(`<\$\{Icon\}[^>]*?\bname="([a-z0-9-]+)"|icons\.svg#i-([a-z0-9-]+)`)
+)
+
+// TestIconsExistInSprite guards static icon names in static/js against
+// static/icons.svg so missing sprite symbols fail here instead of rendering blank.
+func TestIconsExistInSprite(t *testing.T) {
+	t.Parallel()
+	defined := map[string]bool{}
+	for _, m := range spriteSymbol.FindAllStringSubmatch(readStatic(t, "icons.svg"), -1) {
+		defined[m[1]] = true
+	}
+	if len(defined) < 20 {
+		t.Fatalf("parsed only %d symbols from icons.svg", len(defined))
+	}
+	refs := 0
+	for name, src := range jsFiles(t) {
+		for _, m := range jsIconName.FindAllStringSubmatch(src, -1) {
+			id := m[1]
+			if id == "" {
+				id = m[2]
+			}
+			refs++
+			if !defined[id] {
+				t.Errorf("%s references icon %q, which has no <symbol id=\"i-%s\"> in static/icons.svg", name, id, id)
+			}
+		}
+	}
+	if refs < 20 {
+		t.Fatalf("found only %d static icon references in static/js", refs)
+	}
+}

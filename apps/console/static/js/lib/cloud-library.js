@@ -8,7 +8,11 @@ export function eligibleCloudAccounts(accountsBody) {
 
 export function eligibleCloudTargets(accounts, excludeId = '') {
   const skip = String(excludeId || '').trim();
-  return (Array.isArray(accounts) ? accounts : []).filter((a) => a?.id && a.id !== skip);
+  return (Array.isArray(accounts) ? accounts : []).filter((a) =>
+    a?.id?.trim() && a.id !== skip &&
+    (!a.state || a.state === 'active') &&
+    a.enabled !== false && !a.locked && !a.needs_login && !a.device_limit_reached,
+  );
 }
 
 export function summarizeCloudPreview(preview) {
@@ -19,7 +23,7 @@ export function summarizeCloudPreview(preview) {
   const unavailable = s.unavailable || 0;
   const actionableCount = catalogAdd + upload;
   const hasSource = Boolean(preview?.source_account_id);
-  const missingSource = upload > 0 && !hasSource;
+  const missingSource = actionableCount > 0 && !hasSource;
   const rows = [
     { key: 'catalog_add', label: 'Add to library', count: catalogAdd, actionable: true },
     { key: 'upload', label: 'Download & upload', count: upload, actionable: true },
@@ -33,6 +37,7 @@ export function summarizeCloudPreview(preview) {
     allCatalog: catalogAdd > 0 && upload === 0,
     allUpload: upload > 0 && catalogAdd === 0,
     needsUpload: upload > 0 && hasSource,
+    showUploadOptions: (upload > 0 || reuseExisting > 0) && hasSource,
     missingSource,
     rows,
   };
@@ -88,6 +93,63 @@ export function buildUploadMetadataOverride(draft) {
   }
   if (draft.compilation) out.compilation = true;
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function buildAlbumMetadataOverride(draft) {
+  if (!draft) return undefined;
+  const out = {};
+  for (const key of ['album', 'artist', 'album_artist', 'genre', 'composer', 'comment']) {
+    const val = String(draft[key] ?? '').trim();
+    if (val) out[key] = val;
+  }
+  const n = Number.parseInt(String(draft.year ?? '').trim(), 10);
+  if (!Number.isNaN(n) && n > 0) out.year = n;
+  if (draft.compilation === 'true') out.compilation = true;
+  else if (draft.compilation === 'false') out.compilation = false;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Plans local file upload requests honoring backend contract: /uploads/file
+ * only supports replace artwork, while /uploads/batch handles 1..200 files
+ * and artwork_mode="fallback".
+ */
+export function planCloudLocalUpload({
+  accountId, entries, dupSet = null, partialDups = false,
+  allowDuplicate = false, albumMeta = null, folderName = '', artwork = null,
+}) {
+  let toSend = entries;
+  if (!allowDuplicate && partialDups && dupSet) {
+    const filtered = entries.filter((x) => !dupSet.has(String(x.digest || '').toLowerCase()));
+    if (filtered.length > 0) toSend = filtered;
+  }
+  const shared = entries.length > 1 ? buildAlbumMetadataOverride(albumMeta) : undefined;
+  const firstLabel = String(toSend[0]?.meta?.title || '').trim() || toSend[0]?.file?.name || 'Upload';
+  if (toSend.length === 1 && !artwork?.fallback) {
+    const itemMeta = toSend[0].dirty ? buildUploadMetadataOverride(toSend[0].meta) : undefined;
+    const merged = shared || itemMeta ? { ...(shared || {}), ...(itemMeta || {}) } : undefined;
+    return {
+      mode: 'file',
+      payload: { accountId, file: toSend[0].file, allowDuplicate, metadata: merged, artwork: artwork?.file || undefined },
+      toast: `Uploading “${firstLabel}” to cloud`,
+    };
+  }
+  const itemMetadata = toSend.map((x) => (x.dirty ? buildUploadMetadataOverride(x.meta) : null));
+  const batchTitle = String(albumMeta?.album || '').trim() || folderName || firstLabel;
+  return {
+    mode: 'batch',
+    payload: {
+      accountId,
+      files: toSend.map((x) => ({ file: x.file, filename: x.file.name })),
+      jobTitle: toSend.length === 1 ? (toSend[0].dirty ? firstLabel : undefined) : batchTitle,
+      allowDuplicate,
+      metadata: shared,
+      itemMetadata: itemMetadata.some(Boolean) ? itemMetadata : undefined,
+      artwork: artwork?.file || undefined,
+      artworkMode: artwork?.fallback ? 'fallback' : 'replace',
+    },
+    toast: toSend.length === 1 ? `Uploading “${firstLabel}” to cloud` : `Uploading “${batchTitle}” (${toSend.length} tracks) to cloud`,
+  };
 }
 
 export async function sha256Hex(file) {
