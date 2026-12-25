@@ -18,9 +18,6 @@ import {
   downloadAppleLibrary,
   listAppleLibrary,
   listAppleLibraryTracks,
-  listAlbumRecords,
-  listPlaylistRecords,
-  listMusicVideoRecords,
   createDownload,
 } from '../api.js';
 import { appleBulkButtonLabel, appleBulkTitle, appleKindCount, appleBulkToast } from '../lib/library-actions.js';
@@ -31,98 +28,26 @@ import { useApp, Icon, ErrorNote, SkeletonJobRows, Button, Empty, Notice, Artwor
 import { Dialog } from '../ui/dialogs.js';
 
 const PAGE = 50;
-const MARK_PAGES = 10;
+const REFRESH_LIMIT = 200;
 const REFRESH_MS = 1500;
 const SYNC_POLL_MS = 2000;
+const RECORD_KIND = { albums: 'album', playlists: 'playlist', 'music-videos': 'music-video' };
 
-/** The ids of every album, playlist and music-video record, to mark the items amdl has. */
-function useRecordIds(app) {
-  const [ids, setIds] = useState(() => new Set());
-  const [stamp, setStamp] = useState(0);
-  useEffect(() => {
-    let live = true;
-    const all = async (list) => {
-      const first = await list({ limit: 500, offset: 0 });
-      const out = first.items.map((x) => x.id);
-      if (out.length >= first.total) return out;
-      const pages = Math.min(MARK_PAGES, Math.ceil(first.total / 500));
-      for (let base = 1; base < pages; base += 4) {
-        const batch = [];
-        for (let p = base; p < Math.min(pages, base + 4); p++) batch.push(list({ limit: 500, offset: p * 500 }));
-        const results = await Promise.all(batch);
-        for (const r of results) out.push(...r.items.map((x) => x.id));
-        if (out.length >= first.total) break;
-      }
-      return out;
-    };
-    Promise.allSettled([all(listAlbumRecords), all(listPlaylistRecords), all(listMusicVideoRecords)]).then(([a, p, v]) => {
-      if (!live) return;
-      setIds(new Set([
-        ...(a.status === 'fulfilled' ? a.value : []),
-        ...(p.status === 'fulfilled' ? p.value : []),
-        ...(v.status === 'fulfilled' ? v.value : []),
-      ]));
-    });
-    return () => {
-      live = false;
-    };
-  }, [stamp, app.epoch, app.recordsStamp]);
-  const timer = useRef(null);
-  useEffect(() => {
-    const off = app.subscribeFeed((batch) => {
-      let fallback = false;
-      const toAdd = [];
-      const toDelete = [];
-      for (const m of batch) {
-        if (m.type === 'resource_updated') {
-          const id = (m.resource && m.resource.id) || m.resource_id;
-          if (id) toAdd.push(id);
-          else fallback = true;
-        } else if (m.type === 'resource_deleted') {
-          if (m.resource_id) toDelete.push(m.resource_id);
-          else fallback = true;
-        }
-      }
-      if (toAdd.length > 0 || toDelete.length > 0) {
-        setIds((prev) => {
-          let next = null;
-          for (const id of toAdd) {
-            if (!(next || prev).has(id)) {
-              next = next || new Set(prev);
-              next.add(id);
-            }
-          }
-          for (const id of toDelete) {
-            if ((next || prev).has(id)) {
-              next = next || new Set(prev);
-              next.delete(id);
-            }
-          }
-          return next || prev;
-        });
-      }
-      if (!fallback) return;
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setStamp((n) => n + 1), REFRESH_MS);
-    });
-    return () => {
-      off();
-      clearTimeout(timer.current);
-    };
-  }, []);
-  const markId = (id) => {
-    if (!id) {
-      setStamp((n) => n + 1);
-      return;
-    }
-    setIds((prev) => {
-      if (prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.add(id);
-      return next;
-    });
-  };
-  return [ids, markId];
+// The page already carries the matching record from the local database.
+// Scope live changes by kind: an album and a music video can share an ID.
+function applyMarks(items, kind, changes) {
+  const type = RECORD_KIND[kind];
+  if (!type || !changes.size) return items;
+  let next;
+  items.forEach((it, index) => {
+    const id = it.resource?.id || it.catalog_id ||
+      (kind === 'albums' && it.id?.startsWith('l.') || kind === 'playlists' && it.id?.startsWith('p.') ? it.id : '');
+    const present = id ? changes.get(`${type}:${id}`) : undefined;
+    if (present === undefined || Boolean(it.resource) === present) return;
+    next ||= items.slice();
+    next[index] = { ...it, resource: present ? { kind: type, id } : null };
+  });
+  return next || items;
 }
 
 /** The default account's sync status, polled while a sync runs. */
@@ -155,55 +80,100 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const [cloudModal, setCloudModal] = useState(null);
   const [cloudTrigger, setCloudTrigger] = useState(0);
   const kind = filters.kind;
-  const [ids, reloadIds] = useRecordIds(app);
-  const key = `${kind}|${filters.q}`;
-  const [page, setPage] = useState({ key, items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' });
+  const key = `${status.data?.account_id || ''}|${kind}|${filters.q}`;
+  const empty = { key, items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' };
+  const [page, setPage] = useState(empty);
+  const cur = page.key === key ? page : empty;
   const live = useMountedRef();
-  const loadCtrl = useRef(null);
-  const load = (offset) => {
-    loadCtrl.current?.abort();
-    const ctrl = new AbortController();
-    loadCtrl.current = ctrl;
-    const reqKey = key;
-    setPage((s) => ({
-      ...(s.key === reqKey ? s : { key: reqKey, items: [], total: 0, error: null, syncedAt: '' }),
-      loading: offset === 0 && (s.key !== reqKey || s.items.length === 0),
-      more: offset > 0,
-    }));
-    return listAppleLibrary(kind, { limit: PAGE, offset, ...(filters.q ? { q: filters.q } : {}) }, { signal: ctrl.signal }).then(
-      (r) => {
-        if (ctrl.signal.aborted || !live.current) return;
-        setPage((s) => ({
-          key: reqKey,
-          items: offset && s.key === reqKey ? [...s.items, ...r.items] : r.items,
-          total: r.total,
-          loading: false,
-          error: null,
-          more: false,
-          syncedAt: r.synced_at || '',
-        }));
-      },
-      (error) => {
-        if (ctrl.signal.aborted || !live.current) return;
-        setPage((s) => ({ ...(s.key === reqKey ? s : { key: reqKey, items: [], total: 0, syncedAt: '' }), loading: false, error, more: false }));
-      },
-    );
+  const pending = useRef(null);
+  const refresh = useRef(null);
+
+  // A slower page response must not erase a newer feed event. Keep deltas
+  // only for the lifetime of that request, never the entire download history.
+  const update = (changes) => {
+    if (pending.current) {
+      for (const [id, present] of changes) pending.current.changes.set(id, present);
+    }
+    setPage((s) => {
+      if (s.key !== key) return s;
+      const items = applyMarks(s.items, kind, changes);
+      return items === s.items ? s : { ...s, items };
+    });
   };
+  useEffect(() => {
+    let timer;
+    const off = app.subscribeFeed((batch) => {
+      const changes = new Map();
+      for (const m of batch) {
+        if (m.type !== 'resource_updated' && m.type !== 'resource_deleted') continue;
+        const id = m.resource_id || m.resource?.id;
+        const type = m.resource_kind || m.resource?.kind;
+        if (!type || !id) {
+          clearTimeout(timer);
+          timer = setTimeout(() => refresh.current(), REFRESH_MS);
+        } else if (type === RECORD_KIND[kind]) {
+          changes.set(`${type}:${id}`, m.type === 'resource_updated');
+        }
+      }
+      if (changes.size) update(changes);
+    });
+    return () => {
+      off();
+      clearTimeout(timer);
+    };
+  }, [key, app.subscribeFeed]);
+
+  const load = async (offset, count = PAGE) => {
+    pending.current?.ctrl.abort();
+    const ctrl = new AbortController();
+    const changes = new Map();
+    pending.current = { ctrl, changes };
+    setPage((s) => {
+      const base = s.key === key ? s : empty;
+      return { ...base, loading: !base.items.length, more: offset > 0 };
+    });
+    try {
+      const rows = [];
+      let total = 0;
+      let syncedAt = '';
+      // On reconnect, reconcile all visible pages without walking unrelated records.
+      while (rows.length < count) {
+        const limit = Math.min(REFRESH_LIMIT, count - rows.length);
+        const r = await listAppleLibrary(kind, { limit, offset: offset + rows.length, ...(filters.q ? { q: filters.q } : {}) }, { signal: ctrl.signal });
+        if (ctrl.signal.aborted || !live.current) return;
+        total = r.total;
+        syncedAt = r.synced_at || syncedAt;
+        rows.push(...r.items);
+        if (offset + rows.length >= total || r.items.length < limit) break;
+      }
+      const batch = applyMarks(rows, kind, changes);
+      setPage((s) => ({
+        key, items: offset && s.key === key ? [...s.items, ...batch] : batch,
+        total, loading: false, error: null, more: false, syncedAt,
+      }));
+    } catch (error) {
+      if (ctrl.signal.aborted || !live.current) return;
+      setPage((s) => ({ ...(s.key === key ? s : empty), loading: false, error, more: false }));
+    } finally {
+      if (pending.current?.ctrl === ctrl) pending.current = null;
+    }
+  };
+  refresh.current = () => load(0, Math.max(PAGE, cur.items.length));
   const wasSyncing = useRef(syncing);
   useEffect(() => {
-    load(0);
-    return () => {
-      loadCtrl.current?.abort();
-    };
-  }, [key, app.epoch]);
+    refresh.current();
+    return () => pending.current?.ctrl.abort();
+  }, [key, app.epoch, app.recordsStamp]);
   useEffect(() => {
     if (wasSyncing.current && !syncing) load(0);
     wasSyncing.current = syncing;
   }, [syncing]);
 
   const [sent, setSent] = useState(() => new Map());
+  const adding = useRef(new Set());
   const add = async (url, label) => {
-    if (offline) return;
+    if (offline || adding.current.has(url)) return;
+    adding.current.add(url);
     setSent((m) => new Map(m).set(url, { busy: true }));
     let result = null;
     try {
@@ -214,11 +184,19 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
       if (!result && live.current) app.toast({ message: `Couldn't add “${label}”: ${(e && e.message) || 'the request failed'}`, role: 'danger' });
     }
     if (!live.current) return;
-    setSent((m) => new Map(m).set(url, { busy: false, view: result ? resultView(result) : null }));
-    if (result && result.job && result.job.id && app.watchJobs) app.watchJobs([result.job.id]);
-    const recId = result && result.job && result.job.resource && result.job.resource.id;
-    if (recId) reloadIds(recId);
-    else if (result) reloadIds();
+    if (result?.job?.id) app.watchJobs?.([result.job.id]);
+    // A submit may finish after its record was removed or a new filter was
+    // selected. Reconcile the current page, not the original request's page.
+    const reconcile = result?.status === 'accepted' && RECORD_KIND[kind];
+    if (reconcile) await refresh.current();
+    adding.current.delete(url);
+    if (!live.current) return;
+    setSent((m) => {
+      const next = new Map(m);
+      if (reconcile && result.job?.resource?.id) next.delete(url);
+      else next.set(url, { busy: false, view: result && resultView(result) });
+      return next;
+    });
   };
   const sync = async () => {
     if (offline) return;
@@ -236,7 +214,6 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
     setBulkOpen(false);
   }, [kind]);
 
-  const cur = page.key === key ? page : { key, items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' };
   const st = status.data;
   const unavailable = (st && !st.available) || (cur.error && cur.error.code === 'apple_library_unavailable');
   const last = st && st.last_sync;
@@ -287,7 +264,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
           onClose=${() => setBulkOpen(false)}
           onQueued=${() => {
             setBulkOpen(false);
-            reloadIds();
+            refresh.current();
           }}
         />`
       : null}
@@ -300,7 +277,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
                 ? html`<${Empty} icon="music" title=${filters.q ? 'Nothing matches' : cur.syncedAt ? 'Nothing here' : 'Not synced yet'} />`
                 : html`<ul class="apple-list">
                     ${cur.items.map((it) => html`<${AppleRow}
-                      key=${it.id} it=${it} kind=${kind} ids=${ids} sent=${sent} add=${add} offline=${offline}
+                      key=${it.id} it=${it} kind=${kind} sent=${sent} add=${add} offline=${offline}
                       open=${open === it.id} onOpen=${() => setOpen(open === it.id ? '' : it.id)}
                       onTransfer=${(kind === 'albums' || kind === 'playlists') && it.url && eligibleCloudTargets(accounts, st?.account_id).length > 0
                         ? () => setCloudModal({ kind: 'transfer', source: { url: it.url, title: it.name, artist: it.artist_name, kind, accountId: st?.account_id, storefront: st?.region } })
@@ -314,18 +291,9 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   </div>`;
 }
 
-/** The item's record id when amdl keeps one: an album's (catalog or library l.*), playlist's (catalog or library p.*) or music video's. */
-const recordOf = (it, kind, ids) => {
-  const id =
-    it.catalog_id ||
-    ((kind === 'albums' && it.id && it.id.startsWith('l.')) || (kind === 'playlists' && it.id && it.id.startsWith('p.'))
-      ? it.id
-      : '');
-  return id && (kind === 'albums' || kind === 'playlists' || kind === 'music-videos') && ids.has(id) ? id : '';
-};
-
-function AppleRow({ it, kind, ids, sent, add, offline, open, onOpen, onTransfer }) {
-  const rec = recordOf(it, kind, ids);
+function AppleRow({ it, kind, sent, add, offline, open, onOpen, onTransfer }) {
+  const type = RECORD_KIND[kind];
+  const rec = type && (!it.resource?.kind || it.resource.kind === type) && it.resource?.id;
   const s = it.url ? sent.get(it.url) : null;
   const sub = [
     it.artist_name,
