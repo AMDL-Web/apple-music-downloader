@@ -146,7 +146,10 @@ func TestEarlyBackAtQ0CleansFlights(t *testing.T) {
 						break
 					}
 				}
-				baseImg = tt.ImageRegion(coverRect)
+				if coverRect.Empty() {
+					t.Fatal("missing hero cover before launching detail")
+				}
+				baseImg = captureForPixelCheck(t, tt, coverRect)
 			}
 			open := func() {
 				if tc.screen == ScreenQueue {
@@ -177,9 +180,13 @@ func TestEarlyBackAtQ0CleansFlights(t *testing.T) {
 					a.Screen, a.Store.Detail() != nil, f.closeDetail, hiddenFlightCount(f), f.moving, f.q, f.ready, f.grow)
 			}
 			if !coverRect.Empty() {
-				if mad, _ := regionMAD(t, baseImg, tt.ImageRegion(coverRect), coverRect.Min.X, coverRect.Max.X, coverRect.Min.Y, coverRect.Max.Y); mad > 2 {
-					t.Errorf("hero cover remained invisible after early Back: MAD=%.2f", mad)
-				}
+				t.Run("cover restored", func(t *testing.T) {
+					skipHeadlessPixelProbe(t)
+					after := testRegion(t, tt, coverRect)
+					if mad, _ := regionMAD(t, baseImg, after, coverRect.Min.X, coverRect.Max.X, coverRect.Min.Y, coverRect.Max.Y); mad > 2 {
+						t.Errorf("hero cover remained invisible after early Back: MAD=%.2f", mad)
+					}
+				})
 			}
 			if tc.frames == 2 || tc.reduce {
 				open()

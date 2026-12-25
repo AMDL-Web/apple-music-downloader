@@ -868,7 +868,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			// Row 2: symmetric 3-zone controls on desktop (Play/Pause dead-center),
 			// wrapping in place into transport + volume/tools rows when narrow.
 			ui.Row().Style(
-				s.Width(s.Fill), s.Align(s.Center),
+				s.Width(s.Fill), s.Align(s.Center), s.AlignContent(s.Center),
 				s.Dynamic(func() s.Attr {
 					if compact() {
 						return s.Of(s.Height(s.Auto), s.Wrap(true), s.GapX(8), s.GapY(4))
