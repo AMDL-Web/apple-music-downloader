@@ -351,7 +351,35 @@ func TestRepairRecordALACRefreshesAlbumRunAndOpenDetailInPlace(t *testing.T) {
 	})
 	mux.HandleFunc("/api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{job1}})
+		_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{job1}, EventCursor: 1})
+	})
+	mux.HandleFunc("/api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("/api/v1/downloads/job-1/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if repaired.Load() {
+			ev := domain.Event{
+				ID:     2,
+				JobID:  "job-1",
+				ItemID: "it-1",
+				Type:   domain.EventALACRepaired,
+				Payload: json.RawMessage(
+					`{"index":1,"title":"Track One","sample_rate":44100,"remote_repaired":true,"damaged_escape_frames":2,"frame_indices":[10,20],"samples_per_frame":4096,"duration_ms":2100}`,
+				),
+			}
+			raw, _ := json.Marshal(ev)
+			_, _ = w.Write([]byte("id: 2\nevent: alac_repaired\ndata: " + string(raw) + "\n\n"))
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
 	})
 	mux.HandleFunc("/api/v1/downloads/job-1", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -400,8 +428,18 @@ func TestRepairRecordALACRefreshesAlbumRunAndOpenDetailInPlace(t *testing.T) {
 	settle(func() bool {
 		rf, ok := s.Search.Album.Run.ALACDamage["song-1"]
 		j := s.Detail()
+		hasRepairActivity := false
+		if j != nil {
+			for _, a := range j.Activity {
+				if a.Kind == ActivityDone && a.id == 2 {
+					hasRepairActivity = true
+					break
+				}
+			}
+		}
 		return doneCalled.Load() &&
 			s.Search.Album.Run.OK && ok && rf.Damage.IsRemoteRepaired() && !rf.Damage.HasDamage() &&
-			j != nil && len(j.Items) == 1 && j.Items[0].ALACDamage.IsRemoteRepaired() && !j.Items[0].ALACDamage.HasDamage()
+			j != nil && len(j.Items) == 1 && j.Items[0].ALACDamage.IsRemoteRepaired() && !j.Items[0].ALACDamage.HasDamage() &&
+			hasRepairActivity
 	})
 }
