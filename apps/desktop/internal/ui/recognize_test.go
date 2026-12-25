@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"strings"
@@ -72,7 +74,7 @@ func TestRecognizeScreenFlowAndMatchResult(t *testing.T) {
 	a.PickRecognizeFile = func(done func(name string, data []byte, err string)) {
 		done("clip.m4a", []byte("fake-clip-bytes"), "")
 	}
-	a.DecodeRecognizeAudio = func(_ string, _ []byte, done func(pcm []int16, err string)) {
+	a.DecodeRecognizeAudio = func(_ context.Context, _ string, _ []byte, done func(pcm []int16, err string)) {
 		pcm := make([]int16, 4*recognize.TargetSampleRate)
 		for i := range pcm {
 			ts := float64(i) / float64(recognize.TargetSampleRate)
@@ -152,7 +154,7 @@ func TestRecognizeOpenAlbumCarriesMatchedStorefront(t *testing.T) {
 	a.PickRecognizeFile = func(done func(name string, data []byte, err string)) {
 		done("clip.m4a", []byte("fake-clip-bytes"), "")
 	}
-	a.DecodeRecognizeAudio = func(_ string, _ []byte, done func(pcm []int16, err string)) {
+	a.DecodeRecognizeAudio = func(_ context.Context, _ string, _ []byte, done func(pcm []int16, err string)) {
 		pcm := make([]int16, 4*recognize.TargetSampleRate)
 		for i := range pcm {
 			pcm[i] = int16(18000 * math.Sin(2*math.Pi*880*float64(i)/float64(recognize.TargetSampleRate)))
@@ -736,7 +738,7 @@ func TestRecognizeLateFileCallbacksAndErrorReset(t *testing.T) {
 		p = playingRecognizePlayer(a, func(cmd string) { p.Update(listening.Status{ID: "9001", Playing: cmd == "resume"}) })
 		var finishPick func(string, []byte, string)
 		a.PickRecognizeFile = func(done func(string, []byte, string)) { finishPick = done }
-		a.DecodeRecognizeAudio = func(_ string, _ []byte, done func([]int16, string)) { done(recognizeTone(4), "") }
+		a.DecodeRecognizeAudio = func(_ context.Context, _ string, _ []byte, done func([]int16, string)) { done(recognizeTone(4), "") }
 		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
 			return func() { stopped.Add(1) }, nil
 		}
@@ -772,7 +774,7 @@ func TestRecognizeLateFileCallbacksAndErrorReset(t *testing.T) {
 			return func() {}, nil
 		}
 		a.ReadRecognizePath = func(_ string, done func(string, []byte, string)) { finishRead = done }
-		a.DecodeRecognizeAudio = func(_ string, _ []byte, done func([]int16, string)) { done(recognizeTone(4), "") }
+		a.DecodeRecognizeAudio = func(_ context.Context, _ string, _ []byte, done func([]int16, string)) { done(recognizeTone(4), "") }
 
 		tt := openRecognizeScreen(t, a, run)
 		dropData, err := transfer.FileData("/virtual/slow.m4a")
@@ -1098,7 +1100,7 @@ func TestRecognizeSupersededDecodeAndCancelledPicker(t *testing.T) {
 	a, _ := newTestApp(remoteSettings())
 	a.Screen, a.Store.Conn.Phase = ScreenRecognize, client.Live
 	var finish func([]int16, string)
-	a.DecodeRecognizeAudio = func(_ string, _ []byte, done func([]int16, string)) { finish = done }
+	a.DecodeRecognizeAudio = func(_ context.Context, _ string, _ []byte, done func([]int16, string)) { finish = done }
 	a.PickRecognizeFile = func(done func(string, []byte, string)) { done("", nil, "") }
 	a.submitRecognizeClip("first.wav", []byte{1})
 	if !a.Store.Recognize.Busy {
@@ -1241,7 +1243,7 @@ func TestRecognizeRateLimitStorefrontBusyCancelAndSettingsWarm(t *testing.T) {
 			return func() { stopped.Add(1) }, nil
 		}
 		a.ReadRecognizePath = func(_ string, done func(string, []byte, string)) { done("clip.wav", []byte{1, 2}, "") }
-		a.DecodeRecognizeAudio = func(_ string, _ []byte, done func([]int16, string)) { decodes.Add(1); finishDecode = done }
+		a.DecodeRecognizeAudio = func(_ context.Context, _ string, _ []byte, done func([]int16, string)) { decodes.Add(1); finishDecode = done }
 		defer a.stopMicRecognition()
 
 		tt := openRecognizeScreen(t, a, run)
@@ -1275,4 +1277,117 @@ func TestRecognizeRateLimitStorefrontBusyCancelAndSettingsWarm(t *testing.T) {
 		}
 		assertNoTesterDiagnostics(t, tt)
 	})
+}
+
+func TestRecognizeUICancelDecodeAndRequests(t *testing.T) {
+	probeStarted := make(chan struct{}, 1)
+	probeCanceled := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"POST /api/v1/recognize": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case probeStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+				select {
+				case probeCanceled <- struct{}{}:
+				default:
+				}
+			case <-release:
+				testkit.Reply(w, http.StatusOK, client.RecognizeResult{Matched: false})
+			}
+		},
+		"PATCH /api/v1/accounts/acct-jp": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Account{
+				ID: "acct-jp", Region: "jp", Default: true, Enabled: true, State: client.AccountActive,
+			})
+		},
+	})
+
+	var decodeCtxs []context.Context
+	var stopped atomic.Int32
+	var emitChunk func([]int16, float32)
+	a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+		emitChunk = onChunk
+		return func() { stopped.Add(1) }, nil
+	}
+	a.ReadRecognizePath = func(path string, done func(string, []byte, string)) {
+		done(path, []byte{1, 2}, "")
+	}
+	a.DecodeRecognizeAudio = func(ctx context.Context, _ string, _ []byte, _ func([]int16, string)) {
+		decodeCtxs = append(decodeCtxs, ctx)
+	}
+	defer a.stopMicRecognition()
+
+	tt := openRecognizeScreen(t, a, run)
+	a.Store.Server.Accounts = []client.Account{
+		{ID: "acct-us", Region: "us", Default: true, Enabled: true, State: client.AccountActive, Position: 0},
+		{ID: "acct-jp", Region: "jp", Default: false, Enabled: true, State: client.AccountActive, Position: 1},
+	}
+	a.Store.Recognize.History = []store.RecognizeHistoryEntry{{
+		FileName: "saved.wav", Source: "file",
+		Result: client.RecognizeResult{Matched: true, Match: client.RecognizeMatch{Matched: true, ShazamKey: "s1", Title: "Saved"}},
+	}}
+
+	med, ok := tt.Find(locales.RecognizeListen())
+	if !ok {
+		t.Fatal("medallion not found")
+	}
+	center := ui.Point{X: med.X + med.W/2, Y: med.Y + med.H/2}
+
+	// 1. Consecutive file drop cancels the first decode's context.
+	d1, _ := transfer.FileData("/virtual/a.wav")
+	d2, _ := transfer.FileData("/virtual/b.wav")
+	d3, _ := transfer.FileData("/virtual/c.wav")
+	_ = tt.DropData(center, d1, transfer.Copy)
+	tt.Frame()
+	_ = tt.DropData(center, d2, transfer.Copy)
+	tt.Frame()
+	if len(decodeCtxs) != 2 || decodeCtxs[0].Err() == nil || decodeCtxs[1].Err() != nil {
+		t.Fatalf("supersede decode ctx mismatch: len=%d err0=%v err1=%v", len(decodeCtxs), decodeCtxs[0].Err(), decodeCtxs[1].Err())
+	}
+
+	// 2. Stop button cancels the second decode's context while preserving history.
+	clickAll(t, tt, locales.RecognizeStop())
+	if decodeCtxs[1].Err() == nil || a.Store.Recognize.Busy || len(a.Store.Recognize.History) != 1 {
+		t.Fatalf("stop failed: err1=%v busy=%v hist=%d", decodeCtxs[1].Err(), a.Store.Recognize.Busy, len(a.Store.Recognize.History))
+	}
+
+	// 3. Leaving Recognize screen cancels an in-flight decode's context.
+	_ = tt.DropData(center, d3, transfer.Copy)
+	tt.Frame()
+	if len(decodeCtxs) != 3 || decodeCtxs[2].Err() != nil {
+		t.Fatalf("third decode did not start cleanly: len=%d", len(decodeCtxs))
+	}
+	clickAll(t, tt, locales.NavHome())
+	if decodeCtxs[2].Err() == nil || a.Store.Recognize.Busy {
+		t.Fatalf("leaving screen did not cancel decode: err2=%v busy=%v", decodeCtxs[2].Err(), a.Store.Recognize.Busy)
+	}
+
+	// 4. Account switch cancels an in-flight live probe POST and releases audio capture.
+	clickAll(t, tt, locales.NavRecognize(), locales.RecognizeListen())
+	emitChunk(make([]int16, 4*recognize.TargetSampleRate), 0.1) // pure silence chunk
+	tt.Frame()
+	select {
+	case <-probeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for live probe POST")
+	}
+	a.Store.SetDefaultAccount("acct-jp")
+	a.SyncStore()
+	tt.Frame()
+	select {
+	case <-probeCanceled:
+	case <-time.After(1 * time.Second):
+		t.Fatal("account switch did not cancel in-flight live probe POST")
+	}
+	if a.Store.Recognize.Listening || a.Store.Recognize.ProbeInFlight || stopped.Load() != 1 {
+		t.Fatalf("account switch left live capture active: listening=%v probe=%v stopped=%d", a.Store.Recognize.Listening, a.Store.Recognize.ProbeInFlight, stopped.Load())
+	}
+	assertNoTesterDiagnostics(t, tt)
 }

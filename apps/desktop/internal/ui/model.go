@@ -6,6 +6,7 @@
 package ui
 
 import (
+	"context"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
@@ -306,7 +307,7 @@ type App struct {
 	ReadRecognizePath func(path string, done func(name string, data []byte, err string))
 	// DecodeRecognizeAudio optionally decodes audio to 16 kHz mono PCM on the
 	// client (used in browser Wasm to avoid uploading raw audio files).
-	DecodeRecognizeAudio func(name string, data []byte, done func(pcm []int16, err string))
+	DecodeRecognizeAudio func(ctx context.Context, name string, data []byte, done func(pcm []int16, err string))
 	// StartAudioCapture begins live 16 kHz mono capture from either the
 	// microphone or system loopback audio and returns an idempotent stop
 	// function that immediately releases the hardware input.

@@ -663,7 +663,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		a.SyncStore()
 		return
 	}
-	if stoppedOut || a.micSeq != seq {
+	if stoppedOut || a.micSeq != seq || !s.Recognize.Listening {
 		if stopFn != nil {
 			stopFn()
 		}
@@ -826,7 +826,7 @@ func (a *App) submitRecognizeClipFor(seq uint64, name string, data []byte) {
 	// All audio decoding happens locally on the client (native Go decoders on
 	// desktop; Web Audio + pure-Go ALAC/FLAC/MP3 fallback in browser Wasm).
 	// Only compact (~6 KB) Shazam signatures are ever sent to POST /api/v1/recognize.
-	a.DecodeRecognizeAudio(name, data, func(pcm []int16, errMsg string) {
+	a.DecodeRecognizeAudio(s.RecognizeContext(seq), name, data, func(pcm []int16, errMsg string) {
 		if a.Store != s || s.RecognizeSeq() != seq {
 			return
 		}

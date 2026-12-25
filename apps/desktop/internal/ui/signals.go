@@ -543,6 +543,12 @@ func (a *App) SyncStore() {
 	if delta.Reset && a.dropping != "" && a.Store.ConnGen() != a.dropConnGen {
 		a.clearDropState()
 	}
+	if a.micStop != nil && (delta.Reset || delta.Domains&store.DirtyRecognize != 0) &&
+		(!a.Store.Recognize.Listening || a.Store.RecognizeSeq() != a.micSeq) {
+		fn := a.micStop
+		a.micStop = nil
+		fn(!delta.Reset)
+	}
 	if a.Screen == ScreenAlbum && (delta.Domains&(store.DirtyJobs|store.DirtyJobStatus|store.DirtyRecords|store.DirtyAlbum) != 0) {
 		a.followAlbumJob()
 		if extra := a.Store.TakeDirty(); !extra.Empty() {

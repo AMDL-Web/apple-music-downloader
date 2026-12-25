@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -37,5 +39,51 @@ func TestRecognizeQuitReleasesCapture(t *testing.T) {
 	a.quit()
 	if closes != 1 || a.store.Recognize.Listening {
 		t.Fatalf("quit: closes=%d, listening=%t", closes, a.store.Recognize.Listening)
+	}
+}
+
+func TestDecodeRecognizeClipCancellation(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"before", "during", "queued", "error", "success"} {
+		t.Run(step, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if step == "before" {
+				cancel()
+			}
+			var decoded, delivered bool
+			var pending func()
+			decodeRecognizeClip(ctx, "clip", nil, func(worker context.Context, _ string, _ []byte) ([]int16, error) {
+				decoded = true
+				if worker != ctx {
+					t.Fatal("decoder lost the request context")
+				}
+				if step == "during" {
+					cancel()
+				}
+				if step == "error" {
+					return nil, errors.New("unreadable")
+				}
+				return make([]int16, 32), nil
+			}, func(fn func()) { pending = fn }, func(pcm []int16, msg string) {
+				delivered = true
+				if step == "error" {
+					if msg != "unreadable" || pcm != nil {
+						t.Errorf("decode error %q, samples %d", msg, len(pcm))
+					}
+				} else if msg != "" || len(pcm) != 32 {
+					t.Errorf("result %q, samples %d", msg, len(pcm))
+				}
+			})
+			if step == "queued" {
+				cancel()
+			}
+			if pending != nil {
+				pending()
+			}
+			if decoded != (step != "before") || (pending != nil) != (step != "before" && step != "during") || delivered != (step == "success" || step == "error") {
+				t.Fatalf("decoded=%t queued=%t delivered=%t", decoded, pending != nil, delivered)
+			}
+		})
 	}
 }

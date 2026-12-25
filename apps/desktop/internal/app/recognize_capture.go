@@ -89,19 +89,31 @@ func (a *App) startAudioCapture(source appui.AudioCaptureSource, onChunk func(pc
 	}, nil
 }
 
+// decodeRecognizeClip runs on the decode worker. Check cancellation on
+// both sides of the UI queue: some codecs finish after the user leaves.
+func decodeRecognizeClip(ctx context.Context, name string, data []byte, decode func(context.Context, string, []byte) ([]int16, error), post func(func()), done func(pcm []int16, err string)) {
+	if ctx.Err() != nil || done == nil {
+		return
+	}
+	pcm, err := decode(ctx, name, data)
+	if ctx.Err() != nil {
+		return
+	}
+	post(func() {
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			done(nil, err.Error())
+			return
+		}
+		done(pcm, "")
+	})
+}
+
 // decodeRecognizeAudio decodes audio clips locally to 16 kHz mono PCM via
 // amcore-hiro-go/player (pure Go on desktop; Web Audio with pure-Go ALAC
 // fallback on js/wasm) so raw audio bytes never cross the client/server boundary.
-func (a *App) decodeRecognizeAudio(name string, data []byte, done func(pcm []int16, err string)) {
-	if done == nil {
-		return
-	}
-	go func() {
-		pcm, err := player.DecodeClipTo16k(context.Background(), name, data)
-		if err != nil {
-			a.post(func() { done(nil, err.Error()) })
-			return
-		}
-		a.post(func() { done(pcm, "") })
-	}()
+func (a *App) decodeRecognizeAudio(ctx context.Context, name string, data []byte, done func(pcm []int16, err string)) {
+	go decodeRecognizeClip(ctx, name, data, player.DecodeClipTo16k, a.post, done)
 }

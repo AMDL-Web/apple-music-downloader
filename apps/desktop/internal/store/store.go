@@ -325,6 +325,9 @@ func (s *Store) reset() {
 	s.Records.reset()
 	s.Queue.reset()
 	s.Library.reset()
+	if s.Recognize.seq != 0 || s.Recognize.reqCancel != nil || s.Recognize.Busy || s.Recognize.Listening || s.Recognize.ProbeInFlight {
+		s.CancelRecognizePending()
+	}
 	s.pendingDirectSubmits = nil
 	s.submittedBeforeSnap = nil
 	s.connGen++
