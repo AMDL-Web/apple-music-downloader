@@ -133,3 +133,79 @@ func TestRecognizeEditionsAndRecentMatches(t *testing.T) {
 	}
 	assertNoTesterDiagnostics(t, tt)
 }
+
+func TestRecognizeFirstFrameMatchesSettledLayout(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	cases := []struct {
+		name         string
+		w, h         float32
+		titleBarH    float32
+		coldStart    bool
+		wantDiameter float32
+	}{
+		{name: "desktop", w: 1280, h: 800, wantDiameter: 176},
+		{name: "desktop_tall_titlebar", w: 1280, h: 800, titleBarH: 60, wantDiameter: 176},
+		{name: "desktop_cold_start", w: 1280, h: 800, coldStart: true, wantDiameter: 176},
+		{name: "short_desktop", w: 1280, h: 480, wantDiameter: 136},
+		{name: "phone", w: 390, h: 844, wantDiameter: 136},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			a.PageMotion = true
+			if tc.coldStart {
+				a.Screen = ScreenRecognize
+			} else {
+				a.Screen = ScreenQueue
+			}
+			a.Store.Conn.Phase = client.Live
+			a.PickRecognizeFile = func(func(string, []byte, string)) {}
+			a.CanCaptureSystemAudio = func() bool { return true }
+			a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+				return func() {}, nil
+			}
+			tt := ui.NewTester(a.View, tc.w, tc.h)
+			defer tt.Close()
+			tt.SetScale(2)
+			if tc.titleBarH > 0 {
+				tt.SetTitleBar(ui.TitleBar{Height: tc.titleBarH, Left: 78})
+			}
+			if !tc.coldStart {
+				for range 3 {
+					tt.Advance(16 * time.Millisecond)
+				}
+				a.Go(ScreenRecognize)
+			}
+			tt.Frame()
+			read := func(label string) ui.Rect {
+				t.Helper()
+				r, ok := tt.Find(label)
+				if !ok || r.W <= 0 || r.H <= 0 {
+					t.Fatalf("%q missing: %v", label, tt.Texts())
+				}
+				return r
+			}
+			f1Med := read(locales.RecognizeListen())
+			f1Title := read(locales.RecognizeEmptyTitle())
+			f1Mic := read(locales.RecognizeSourceMic())
+			if f1Med.W != tc.wantDiameter || f1Med.H != tc.wantDiameter {
+				t.Fatalf("frame 1 medallion size = %.1fx%.1f, want %.1fx%.1f", f1Med.W, f1Med.H, tc.wantDiameter, tc.wantDiameter)
+			}
+
+			for step := 2; step <= 4; step++ {
+				tt.Advance(16 * time.Millisecond)
+				if got := read(locales.RecognizeListen()); got != f1Med {
+					t.Fatalf("frame %d medallion jumped: frame 1 %v -> frame %d %v", step, f1Med, step, got)
+				}
+				if got := read(locales.RecognizeEmptyTitle()); got != f1Title {
+					t.Fatalf("frame %d title jumped: frame 1 %v -> frame %d %v", step, f1Title, step, got)
+				}
+				if got := read(locales.RecognizeSourceMic()); got != f1Mic {
+					t.Fatalf("frame %d source control jumped: frame 1 %v -> frame %d %v", step, f1Mic, step, got)
+				}
+			}
+			assertNoTesterDiagnostics(t, tt)
+		})
+	}
+}

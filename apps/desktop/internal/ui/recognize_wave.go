@@ -63,6 +63,7 @@ func (a *App) recognizeWaveButton(diameter func() float32, label func() string, 
 	var path ui.Path
 	var phase float64
 	var last time.Time
+	var wasMoving bool
 	field.Draw(func(p *ui.Painter, box ui.Rect) {
 		amp := level.Peek()
 		if r.Busy {
@@ -71,9 +72,12 @@ func (a *App) recognizeWaveButton(diameter func() float32, label func() string, 
 		warmingUp := r.Listening && r.ListenElapsed < recognizeSilenceNoticeAfter
 		moving := amp > .001 || warmingUp || !r.Listening && p.Hovered()
 		if moving && a.PageMotion && !c.Preferences().ReduceMotion {
-			phase += min(.05, p.Now().Sub(last).Seconds()) * (.48 + 3.2*float64(amp))
+			if wasMoving && !last.IsZero() {
+				phase += min(.05, max(0, p.Now().Sub(last).Seconds())) * (.48 + 3.2*float64(amp))
+			}
 			p.RepaintNext()
 		}
+		wasMoving = moving
 		last = p.Now()
 
 		drawRecognizeWave(p, box, &path, amp, phase)

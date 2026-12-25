@@ -51,6 +51,7 @@ const (
 	recognizeCollapsedEditions  = 3
 	recognizeMicUIThrottleDelay = 60 * time.Millisecond
 	recognizeCaptureLead        = 15 * time.Millisecond
+	recognizeHeaderHeight       = 56
 )
 
 func (a *App) systemAudioSupported() bool {
@@ -68,6 +69,8 @@ func (a *App) systemAudioLabel() string {
 // the capture surface and a different match replaces the scroll contents.
 func (a *App) recognizeScreen() {
 	a.ensureSignals()
+	c := ui.Current()
+	bar := c.TitleBar()
 	s := a.Store
 	drag := ui.NewSignal(false)
 	source := ui.NewSignal(int(AudioCaptureMic))
@@ -111,7 +114,7 @@ func (a *App) recognizeScreen() {
 	})
 
 	ui.Show(offline.Get, a.offlineBanner)
-	ui.Row().Style(style.Height(56), style.Align(style.Center), style.Gap(8), style.Dynamic(func() style.Attr {
+	ui.Row().Style(style.Height(recognizeHeaderHeight), style.Align(style.Center), style.Gap(8), style.Dynamic(func() style.Attr {
 		return style.Padding(0, pick[float32](a.isPhone(), 16, heroPad))
 	})).Children(func() {
 		ui.Show(func() bool { return match.Get() != nil }, func() {
@@ -137,6 +140,29 @@ func (a *App) recognizeScreen() {
 	scroll := a.scrollPane("recognize", 0, func(sc scrollViewport) {
 		ui.Watch(match.Get, func(_, _ *client.RecognizeResult) { sc.ScrollTo(0, 0) })
 		size := sc.Size()
+		viewportHeight := func() float32 {
+			if h := size.Get().Height; h > 0 {
+				return h
+			}
+			// Element.Size reports 0 until afterFrame following the first
+			// paint. Compute the scroll viewport height synchronously on mount
+			// so the capture medallion and controls start at their settled
+			// size and vertical centre on frame 1.
+			mainH := a.sig.mainSize.Get().Height
+			if mainH <= 0 {
+				mainH = a.winHeight()
+				ua := a.unappliedSafeArea()
+				mainH -= ua.Top
+				if !a.mobileTabBarShown() {
+					mainH -= ua.Bottom
+				}
+			}
+			top := float32(0)
+			if !a.isPhone() {
+				top = max(52, bar.Get().Height)
+			}
+			return max(0, mainH-top-recognizeHeaderHeight)
+		}
 		ui.DynamicOn(match.Get, func(res *client.RecognizeResult) {
 			body := ui.Column().Key(res).Style(style.Width(style.Fill))
 			if a.PageMotion {
@@ -147,7 +173,7 @@ func (a *App) recognizeScreen() {
 					a.recognizeMatchView(res)
 					return
 				}
-				a.recognizeCapture(source, autoPlay, offline.Get, func() float32 { return size.Get().Height })
+				a.recognizeCapture(source, autoPlay, offline.Get, viewportHeight)
 			})
 		})
 	})
