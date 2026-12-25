@@ -706,6 +706,10 @@ func (a *App) hookDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.hookOpen.Get, func(open, prev bool) {
 		if prev && !open && a.hookAsk != nil {
+			if a.hookAsk.busy {
+				a.sig.hookOpen.Set(true)
+				return
+			}
 			a.hookAsk.open = false
 		}
 	})
@@ -736,18 +740,26 @@ func (a *App) hookDialog() {
 			_ = a.sig.revHookForm.Get()
 			return d.preset == "" && (d.editing == "" || d.replace)
 		}
+		slowFn := func() bool {
+			_ = a.sig.revHookForm.Get()
+			return a.waited(d.busy, d.since)
+		}
 		ui.Row().Style(style.Height(28), style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Show(func() bool {
 				picking := isPicking()
 				return d.preset != "" && (d.editing == "" || d.replace) || picking && d.replace
 			}, func() {
-				b := ui.ButtonBase().Key("hook-back").Label(locales.ActionBack()).Style(
+				b := ui.ButtonBase().Key("hook-back").Label(locales.ActionBack()).Disabled(slowFn).Style(
 					style.Width(28), style.Height(28), style.Radius(radiusControl),
 					style.Align(style.Center), style.Justify(style.Center),
 					style.Cursor(style.CursorPointer),
 					style.Hover(style.Background(adaptiveInk.Track)),
+					style.Disabled(style.Opacity(0.45)),
 				)
 				b.OnClick(func() {
+					if d.busy {
+						return
+					}
 					if d.preset == "" && (d.editing == "" || d.replace) {
 						d.replace = false
 						d.debounce = d.savedDebounce
@@ -790,17 +802,16 @@ func (a *App) hookDialog() {
 				_ = a.sig.revHookForm.Get()
 				return d.err
 			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+			button(buttonPlain, locales.ActionCancel(), nil).Disabled(slowFn).OnClick(func() {
+				if d.busy {
+					return
+				}
 				d.open = false
 				a.hookAsk = nil
 				a.sig.hookOpen.Set(false)
 				a.Sync()
 			})
 			ui.Show(func() bool { return !isPicking() }, func() {
-				slowFn := func() bool {
-					_ = a.sig.revHookForm.Get()
-					return a.waited(d.busy, d.since)
-				}
 				ui.DynamicOn(slowFn, func(slow bool) {
 					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
 					adding := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
@@ -852,7 +863,13 @@ func (a *App) hookForm(d *hookSheet) {
 				ic, tile := hookLook(p.Kind, false)
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
 				metaText(p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				button(buttonGhost, locales.ActionReplaceEllipsis(), nil).OnClick(func() {
+				button(buttonGhost, locales.ActionReplaceEllipsis(), nil).Disabled(func() bool {
+					_ = a.sig.revHookForm.Get()
+					return a.waited(d.busy, d.since)
+				}).OnClick(func() {
+					if d.busy {
+						return
+					}
 					d.savedDebounce = d.debounce
 					d.replace, d.preset = true, ""
 					a.Sync()
@@ -1163,16 +1180,21 @@ func (a *App) saveHook(d *hookSheet) {
 			}
 		}
 	}
+	sheet := d
 	d.busy, d.since, d.err = true, a.uiCtx().Now(), ""
 	a.Sync()
 	a.Store.PutHook(name, w, func(reason string) {
-		d.busy = false
-		if reason != "" {
-			d.err = reason
+		sheet.busy = false
+		if a.hookAsk != sheet {
 			a.Sync()
 			return
 		}
-		d.open = false
+		if reason != "" {
+			sheet.err = reason
+			a.Sync()
+			return
+		}
+		sheet.open = false
 		a.Sync()
 	})
 }

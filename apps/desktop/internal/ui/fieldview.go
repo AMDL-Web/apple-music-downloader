@@ -51,9 +51,35 @@ func (a *App) openConfirm(pc *pendingChange) {
 	a.Sync()
 }
 
+// closeConfirm dismisses any open settings confirmation dialog.
+func (e *fieldEdit) closeConfirm() {
+	if e.confirm != nil {
+		e.confirm.open = false
+		e.confirm = nil
+	}
+	if e.confirmSig != nil && e.confirmSig.Peek() {
+		e.confirmSig.Set(false)
+	}
+}
+
+func (a *App) clearFieldDraft(key string) bool {
+	e, cf := &a.set.edit, &a.Store.Config
+	_, hadDraft := e.text[key]
+	_, hadErr := e.errs[key]
+	_, hadRefused := cf.Refused[key]
+	_, hadFailed := cf.Failed[key]
+	delete(e.text, key)
+	delete(e.errs, key)
+	cf.ForgetRefusal(key)
+	return hadDraft || hadErr || hadRefused || hadFailed
+}
+
 // confirmField asks before f takes value: a downloads folder or file names
 // that tracks saved under the old one are not found by.
 func (a *App) confirmField(f *configField, value string) {
+	if a.Store.Config.LockedBy(f.key) != "" {
+		return
+	}
 	e := &a.set.edit
 	e.init()
 	e.text[f.key] = value
@@ -65,6 +91,9 @@ func (a *App) confirmField(f *configField, value string) {
 		pc.body = locales.FieldConfirmFolderBody()
 	}
 	pc.apply = func() {
+		if a.Store.Config.LockedBy(f.key) != "" {
+			return
+		}
 		delete(e.text, f.key)
 		a.Store.SetConfig(f.key, value)
 	}
@@ -74,6 +103,9 @@ func (a *App) confirmField(f *configField, value string) {
 // confirmMoveTempDir asks before updating download.temp_dir to a suggested
 // same-volume folder.
 func (a *App) confirmMoveTempDir(target string) {
+	if a.Store.Config.LockedBy("download.temp_dir") != "" {
+		return
+	}
 	e := &a.set.edit
 	e.init()
 	a.openConfirm(&pendingChange{
@@ -83,6 +115,9 @@ func (a *App) confirmMoveTempDir(target string) {
 		detail: target,
 		open:   true,
 		apply: func() {
+			if a.Store.Config.LockedBy("download.temp_dir") != "" {
+				return
+			}
 			delete(e.text, "download.temp_dir")
 			a.Store.SetConfig("download.temp_dir", target)
 		},
@@ -564,6 +599,12 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 		errMsg := func() string {
 			_ = a.sig.revConfig.Get()
 			_ = a.sig.revSettingsForm.Get()
+			if f.key == "wrapper.max_requests_per_second" {
+				_ = a.sig.revServer.Get()
+				if a.remoteServerMaxRPS() > 0 {
+					return ""
+				}
+			}
 			if msg := a.set.edit.errs[f.key]; msg != "" {
 				return msg
 			}
@@ -778,22 +819,56 @@ func (a *App) fieldControl(f *configField, off func() bool) {
 	case fieldSelect:
 		a.selectField(f, off)
 	case fieldNumber:
-		a.textField(f, func() string {
-			if f.key == "wrapper.max_requests_per_second" {
-				_ = a.sig.revServer.Get()
-				if serverMax := a.remoteServerMaxRPS(); serverMax > 0 {
-					return strconv.FormatFloat(serverMax, 'f', -1, 64)
+		e := &a.set.edit
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Show(func() bool {
+				_ = a.sig.revConfig.Get()
+				_ = a.sig.revSettingsForm.Get()
+				if off() {
+					return false
 				}
-			}
-			return valueText(a.configVal(f.key))
-		}, numberWidth(f), off, func(s string) {
-			n, err := strconv.Atoi(s)
-			switch {
-			case err != nil || n < f.min || (f.max > 0 && n > f.max):
-				a.set.edit.errs[f.key] = rangeText(f)
-			default:
-				a.Store.SetConfig(f.key, n)
-			}
+				if e.errs[f.key] != "" {
+					return true
+				}
+				_, refused := cf.Refused[f.key]
+				_, edited := e.text[f.key]
+				return refused && !edited
+			}, func() {
+				button(buttonPlain, locales.ActionRevert(), nil).Key(f.key + "-revert").KeepFocus().Style(style.Height(32)).OnClick(func() {
+					a.clearFieldDraft(f.key)
+					a.Sync()
+				})
+			})
+			in := a.textField(f, func() string {
+				if f.key == "wrapper.max_requests_per_second" {
+					_ = a.sig.revServer.Get()
+					if serverMax := a.remoteServerMaxRPS(); serverMax > 0 {
+						return strconv.FormatFloat(serverMax, 'f', -1, 64)
+					}
+				}
+				return valueText(a.configVal(f.key))
+			}, numberWidth(f), off, func(s string) {
+				n, err := strconv.Atoi(s)
+				switch {
+				case err != nil || n < f.min || (f.max > 0 && n > f.max):
+					a.set.edit.errs[f.key] = rangeText(f)
+				default:
+					a.Store.SetConfig(f.key, n)
+				}
+			})
+			in.OnTextKey(func(k ui.TextKey) bool {
+				if k.Mods != 0 || k.Key != ui.KeyEscape {
+					return false
+				}
+				_, edited := e.text[f.key]
+				_, refused := cf.Refused[f.key]
+				if !edited && !refused && e.errs[f.key] == "" {
+					return false
+				}
+				a.clearFieldDraft(f.key)
+				a.Sync()
+				return true
+			})
 		})
 	case fieldPath, fieldTemplate, fieldText:
 		a.pathField(f, off)
@@ -837,32 +912,82 @@ func rangeText(f *configField) string {
 	return locales.FieldRangeAtLeast(f.min)
 }
 
-// textField is a one-line input that sends its text with commit on Return
-// or when it loses the keyboard, unless it is the saved value. While it is
-// not edited it shows saved, or the change the backend refused, whose reason
-// shows under it until the text is edited.
-func (a *App) textField(f *configField, savedFn func() string, width float32, off func() bool, commit func(string)) *ui.TextInputElement {
-	e, cf := &a.set.edit, &a.Store.Config
-	currentText := func() string {
-		if f.key == "wrapper.max_requests_per_second" && a.remoteServerMaxRPS() > 0 {
-			return savedFn()
-		}
-		if txt, editing := e.text[f.key]; editing {
-			return txt
-		}
-		if v, refused := cf.Refused[f.key]; refused {
-			return valueText(v)
-		}
-		return savedFn()
+// bindFieldSignal keeps a text/token field's signal aligned with saved,
+// draft, refused, and server/lock-overridden state, clearing stale drafts
+// whenever the key becomes locked or server-managed.
+func (a *App) bindFieldSignal(f *configField, savedFn func() string) *ui.Signal[string] {
+	type fieldTextState struct {
+		text       string
+		overridden bool
 	}
-	sig := ui.NewSignal(ui.Untrack(currentText))
-	ui.Watch(func() string {
+	e, cf := &a.set.edit, &a.Store.Config
+	isOverridden := func() bool {
+		return (f.key == "wrapper.max_requests_per_second" && a.remoteServerMaxRPS() > 0) || cf.LockedBy(f.key) != ""
+	}
+	if isOverridden() {
+		a.clearFieldDraft(f.key)
+	}
+	readState := func() fieldTextState {
 		_ = a.sig.revConfig.Get()
 		_ = a.sig.revSettingsForm.Get()
-		return currentText()
-	}, func(v, _ string) {
-		sig.Set(v)
+		if f.key == "wrapper.max_requests_per_second" {
+			_ = a.sig.revServer.Get()
+		}
+		over := isOverridden()
+		txt := savedFn()
+		if !over {
+			if draft, editing := e.text[f.key]; editing {
+				txt = draft
+			} else if v, refused := cf.Refused[f.key]; refused {
+				txt = valueText(v)
+			}
+		}
+		return fieldTextState{text: txt, overridden: over}
+	}
+	sig := ui.NewSignal(ui.Untrack(readState).text)
+	ui.Watch(readState, func(v, _ fieldTextState) {
+		if v.overridden && a.clearFieldDraft(f.key) {
+			a.Sync()
+		}
+		sig.Set(v.text)
 	})
+	return sig
+}
+
+func (a *App) bindFieldFocus(f *configField, in *ui.TextInputElement, savedFn func() string, doCommit func()) {
+	e := &a.set.edit
+	hasFocus := false
+	ui.OnCleanup(func() {
+		if hasFocus {
+			hasFocus = false
+			delete(e.focus, f.key)
+		}
+	})
+	in.OnFocus(func(focused bool) {
+		was := hasFocus
+		hasFocus = focused
+		e.focus[f.key] = focused
+		if !focused && f.confirm {
+			if txt, edited := e.text[f.key]; edited && txt == ui.Untrack(savedFn) {
+				delete(e.text, f.key)
+				a.Sync()
+			}
+			return
+		}
+		if was && !focused && f.kind != fieldTemplate {
+			doCommit()
+		}
+	})
+}
+
+// textField is a one-line input that sends its text with commit on Return
+// or when it loses the keyboard, unless it is the saved value, disabled, or a
+// template/confirm-required field (which only commits on Return or Apply).
+// While it is not edited it shows saved, or the change the backend refused,
+// whose reason shows under it until the text is edited.
+func (a *App) textField(f *configField, savedFn func() string, width float32, off func() bool, commit func(string)) *ui.TextInputElement {
+	e, cf := &a.set.edit, &a.Store.Config
+	sig := a.bindFieldSignal(f, savedFn)
 	box, in := fieldBoxUnit(f.key, sig, f.placeholder, true, f.Unit())
 	if width > 0 {
 		box.Style(style.Grow(0), style.Width(width))
@@ -888,10 +1013,18 @@ func (a *App) textField(f *configField, savedFn func() string, width float32, of
 		}),
 	)
 	doCommit := func() {
+		if ui.Untrack(off) {
+			return
+		}
 		if txt, edited := e.text[f.key]; edited {
 			delete(e.text, f.key)
 			if txt != ui.Untrack(savedFn) {
 				commit(txt)
+				if e.errs[f.key] != "" {
+					e.text[f.key] = txt
+				}
+			} else {
+				delete(e.errs, f.key)
 			}
 			a.Sync()
 		}
@@ -904,13 +1037,7 @@ func (a *App) textField(f *configField, savedFn func() string, width float32, of
 		a.Sync()
 	})
 	in.OnSubmit(doCommit)
-	in.OnFocus(func(focused bool) {
-		was := e.focus[f.key]
-		e.focus[f.key] = focused
-		if was && !focused && f.kind != fieldTemplate {
-			doCommit()
-		}
-	})
+	a.bindFieldFocus(f, in, savedFn, doCommit)
 	in.Label(f.Label()).Disabled(off)
 	return in
 }
@@ -1064,7 +1191,7 @@ func (a *App) pathField(f *configField, off func() bool) {
 						verb = locales.CdnOptClose()
 					}
 				}
-				buttonRooms(buttonPlain, verb, nil, bk.isOff, locales.CdnOptTrigger(), locales.ActionCancel(), locales.CdnOptClose()).Style(style.Height(32)).OnClick(func() {
+				buttonRooms(buttonPlain, verb, nil, bk.isOff, locales.CdnOptTrigger(), locales.ActionCancel(), locales.CdnOptClose()).KeepFocus().Style(style.Height(32)).OnClick(func() {
 					if a.set.cdnOptOpen {
 						a.Store.DismissMediaCDNCheck()
 						if cf.MediaCDNOptimize.Running() {
@@ -1093,7 +1220,7 @@ func (a *App) pathField(f *configField, off func() bool) {
 				if bk.testing {
 					verb = locales.ActionTesting()
 				}
-				buttonRooms(buttonPlain, verb, nil, bk.isOff || bk.testing, rooms...).Style(style.Height(32)).OnClick(func() {
+				buttonRooms(buttonPlain, verb, nil, bk.isOff || bk.testing, rooms...).KeepFocus().Style(style.Height(32)).OnClick(func() {
 					if !cf.Probes[f.key].Testing {
 						curVal := valueText(cf.Value(f.key))
 						if draft, edited := e.text[f.key]; edited {
@@ -1113,14 +1240,14 @@ func (a *App) pathField(f *configField, off func() bool) {
 				})
 			}
 			if bk.choose {
-				buttonOff(buttonPlain, locales.ActionChooseEllipsis(), nil, bk.isOff).Style(style.Height(32)).OnClick(func() {
+				buttonOff(buttonPlain, locales.ActionChooseEllipsis(), nil, bk.isOff).KeepFocus().Style(style.Height(32)).OnClick(func() {
 					start := valueText(cf.Value(f.key))
 					if draft, edited := e.text[f.key]; edited {
 						start = draft
 					}
 					a.Act.ChooseFolder(start, func(dir string) {
 						if dir == valueText(cf.Value(f.key)) {
-							delete(e.text, f.key)
+							a.clearFieldDraft(f.key)
 							a.Sync()
 							return
 						}
@@ -1128,6 +1255,7 @@ func (a *App) pathField(f *configField, off func() bool) {
 							a.confirmField(f, dir)
 							return
 						}
+						a.clearFieldDraft(f.key)
 						a.Store.SetConfig(f.key, dir)
 						a.Sync()
 					})
@@ -1135,19 +1263,22 @@ func (a *App) pathField(f *configField, off func() bool) {
 			}
 			switch {
 			case bk.showApply:
-				button(buttonPrimary, locales.ActionApplyEllipsis(), nil).Style(style.Height(32)).OnClick(func() {
+				buttonOff(buttonPrimary, locales.ActionApplyEllipsis(), nil, bk.isOff).Style(style.Height(32)).OnClick(func() {
+					if ui.Untrack(off) {
+						return
+					}
 					if draft, edited := e.text[f.key]; edited {
 						a.confirmField(f, draft)
 					}
 				})
-				button(buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
-					delete(e.text, f.key)
+				button(buttonPlain, locales.ActionRevert(), nil).KeepFocus().Style(style.Height(32)).OnClick(func() {
+					a.clearFieldDraft(f.key)
 					a.Sync()
 				})
 			case bk.showRev:
 				// Applying it again would be refused again: edit it, or go back.
-				button(buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
-					cf.ForgetRefusal(f.key)
+				button(buttonPlain, locales.ActionRevert(), nil).KeepFocus().Style(style.Height(32)).OnClick(func() {
+					a.clearFieldDraft(f.key)
 					a.Sync()
 				})
 			}
@@ -1194,29 +1325,10 @@ func (a *App) tokenField(f *configField, off func() bool) {
 	savedFn := func() string {
 		return valueText(a.configVal(f.key))
 	}
-	currentText := func() string {
-		if f.key == "wrapper.max_requests_per_second" && a.remoteServerMaxRPS() > 0 {
-			return savedFn()
-		}
-		if txt, editing := e.text[f.key]; editing {
-			return txt
-		}
-		if v, refused := cf.Refused[f.key]; refused {
-			return valueText(v)
-		}
-		return savedFn()
-	}
-	sig := ui.NewSignal(ui.Untrack(currentText))
+	sig := a.bindFieldSignal(f, savedFn)
 	shown := ui.NewSignal(false)
-	ui.Watch(func() string {
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.revSettingsForm.Get()
-		return currentText()
-	}, func(v, _ string) {
-		sig.Set(v)
-	})
 	doCommit := func() {
-		if off() {
+		if ui.Untrack(off) {
 			return
 		}
 		if txt, edited := e.text[f.key]; edited {
@@ -1238,13 +1350,7 @@ func (a *App) tokenField(f *configField, off func() bool) {
 			a.Sync()
 		})
 		in.OnSubmit(doCommit)
-		in.OnFocus(func(focused bool) {
-			was := e.focus[f.key]
-			e.focus[f.key] = focused
-			if was && !focused {
-				doCommit()
-			}
-		})
+		a.bindFieldFocus(f, in, savedFn, doCommit)
 		in.Label(f.Label()).Disabled(off)
 		ui.Show(func() bool {
 			_ = a.sig.revConfig.Get()
@@ -1253,14 +1359,14 @@ func (a *App) tokenField(f *configField, off func() bool) {
 			_, edited := e.text[f.key]
 			return refused && !edited
 		}, func() {
-			button(buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
-				cf.ForgetRefusal(f.key)
+			button(buttonPlain, locales.ActionRevert(), nil).KeepFocus().Style(style.Height(32)).OnClick(func() {
+				a.clearFieldDraft(f.key)
 				a.Sync()
 			})
 		})
 		ui.DynamicOn(shown.Get, func(visible bool) {
 			label := pick(visible, locales.ActionHide(), locales.ActionShow())
-			buttonRooms(buttonPlain, label, nil, false, wrapperActionLabels()...).Key(f.key + "-visibility").Style(style.Height(32)).OnClick(func() {
+			buttonRooms(buttonPlain, label, nil, false, wrapperActionLabels()...).Key(f.key + "-visibility").KeepFocus().Style(style.Height(32)).OnClick(func() {
 				shown.Set(!shown.Peek())
 			})
 		})

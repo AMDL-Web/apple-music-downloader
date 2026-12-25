@@ -502,12 +502,15 @@ func (a *App) remoteWrapperStatusRow() {
 						})
 					})
 					ui.Row().Style(style.Gap(10), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						button(buttonGhost, locales.ActionClear(), nil).Disabled(clearLockedFn).Style(style.Height(30), style.NoShrink(true)).OnClick(func() {
+						clearBtn := button(buttonGhost, locales.ActionClear(), nil).KeepFocus().Disabled(clearLockedFn).Style(style.Height(30), style.NoShrink(true))
+						clearBtn.OnClick(func() {
 							if clearLockedFn() {
 								return
 							}
-							delete(a.set.edit.text, "wrapper.address")
-							delete(a.set.edit.text, "wrapper.token")
+							for _, key := range []string{"wrapper.address", "wrapper.token", "wrapper.max_requests_per_second"} {
+								a.clearFieldDraft(key)
+							}
+							clearBtn.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
 							a.Store.ClearRemoteWrapper()
 							a.Sync()
 						})
@@ -711,6 +714,7 @@ func (a *App) storageAdviceCard() {
 	}
 	ui.DynamicOn(func() adviceKey {
 		_ = a.sig.revServer.Get()
+		_ = a.sig.revConfig.Get()
 		sv := &a.Store.Server
 		if sv.System == nil || sv.System.StorageRelation == nil {
 			return adviceKey{}
@@ -742,6 +746,7 @@ func (a *App) storageAdviceCard() {
 		// Always use the freshly evaluated suggested_temp_dir from /system rather
 		// than an older cached probe's snapshot.
 		suggested := rel.SuggestedTempDir
+		canMove := suggested != "" && a.Store.Config.LockedBy("download.temp_dir") == ""
 		dlNet := dl.IsNetwork != nil && *dl.IsNetwork
 		sameFS := rel.SameFilesystem != nil && *rel.SameFilesystem
 		sameVol := rel.SameVolume != nil && *rel.SameVolume
@@ -758,7 +763,7 @@ func (a *App) storageAdviceCard() {
 			} else {
 				ak.body = locales.StorageSameDiskBody()
 			}
-			ak.canMove = suggested != ""
+			ak.canMove = canMove
 		case "keep_fast_temp":
 			if dlNet {
 				ak.title = locales.StorageKeepNetworkTempTitle()
@@ -773,12 +778,12 @@ func (a *App) storageAdviceCard() {
 			ak.title = locales.StorageMoveToDownloadsTitle()
 			ak.body = locales.StorageMoveToDownloadsBody()
 			ak.canProbe = true
-			ak.canMove = suggested != ""
+			ak.canMove = canMove
 		case "cross_volume_untested":
 			ak.title = locales.StorageUntestedTitle()
 			ak.body = locales.StorageUntestedBody()
 			ak.canProbe = true
-			ak.canMove = suggested != ""
+			ak.canMove = canMove
 		default:
 			return adviceKey{}
 		}

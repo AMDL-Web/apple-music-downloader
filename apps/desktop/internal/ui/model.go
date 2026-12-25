@@ -665,11 +665,14 @@ func (a *App) goScreenAllowed(s Screen, focusHome bool) {
 	a.enterScreenNow(s, focusHome)
 }
 
-// All navigation paths, including Back and forced setup, retire capture
-// and outstanding file callbacks before the next screen can accept input.
+// All navigation paths, including Back and forced setup, retire dialogs
+// and pending recognition callbacks owned by the screen being left.
 func (a *App) setScreen(next Screen) {
 	previous := a.Screen
 	a.Screen = next
+	if next != ScreenSettings {
+		a.set.edit.closeConfirm()
+	}
 	if next != ScreenRecognize && (previous == ScreenRecognize || a.micStop != nil) {
 		a.endRecognition(true)
 	}

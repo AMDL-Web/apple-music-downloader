@@ -917,6 +917,10 @@ func (a *App) ruleDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.ruleOpen.Get, func(open, prev bool) {
 		if prev && !open && a.ruleAsk != nil {
+			if a.ruleAsk.busy {
+				a.sig.ruleOpen.Set(true)
+				return
+			}
 			a.ruleAsk.open = false
 		}
 	})
@@ -963,6 +967,10 @@ func (a *App) ruleDialog() {
 			_ = a.sig.revRuleForm.Get()
 			return d.picking
 		}
+		slowFn := func() bool {
+			_ = a.sig.revRuleForm.Get()
+			return a.waited(d.busy, d.since)
+		}
 		ui.Column().Style(style.NoShrink(true), style.Gap(8)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Dynamic(func() style.Attr {
 				if a.isDesktop() {
@@ -973,11 +981,12 @@ func (a *App) ruleDialog() {
 				ui.Show(func() bool {
 					return !isPicking() && d.editing == ""
 				}, func() {
-					b := ui.ButtonBase().Key("rule-back").Label(locales.ActionBack()).Style(
+					b := ui.ButtonBase().Key("rule-back").Label(locales.ActionBack()).Disabled(slowFn).Style(
 						style.Width(28), style.Height(28), style.Radius(radiusControl),
 						style.Align(style.Center), style.Justify(style.Center),
 						style.Cursor(style.CursorPointer),
 						style.Hover(style.Background(adaptiveInk.Track)),
+						style.Disabled(style.Opacity(0.45)),
 					)
 					b.OnClick(func() {
 						if d.busy {
@@ -1079,7 +1088,7 @@ func (a *App) ruleDialog() {
 				_ = a.sig.revRuleForm.Get()
 				return pick(d.err != "", adaptiveInk.Bad, adaptiveInk.Muted)
 			}), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-			button(buttonPlain, locales.ActionCancel(), nil).OnClick(a.CloseRuleSheet)
+			button(buttonPlain, locales.ActionCancel(), nil).Disabled(slowFn).OnClick(a.CloseRuleSheet)
 			ui.Show(func() bool { return !isPicking() }, func() {
 				type saveState struct{ slow, disabled bool }
 				ui.DynamicOn(func() saveState {
