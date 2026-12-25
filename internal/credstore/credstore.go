@@ -363,7 +363,7 @@ func acquireVaultLocks(stateDir string, vault Vault, keyName string) (func(), er
 			if err != nil {
 				return nil, err
 			}
-			u, err := acquireLockAt(lockPath)
+			u, err := acquirePrivateLockAt(lockPath)
 			if err != nil {
 				return nil, err
 			}
@@ -396,14 +396,22 @@ func sharedVaultLockPath(mode ProtectionMode, scope, keyName string) (string, er
 	if err == nil && strings.TrimSpace(baseDir) != "" {
 		return filepath.Join(baseDir, "AMDL", "locks", "credstore-"+tag+".lock"), nil
 	}
+	if runtimeDir := privateRuntimeLockDir(); runtimeDir != "" {
+		return filepath.Join(runtimeDir, "amdl-credstore", "credstore-"+tag+".lock"), nil
+	}
 	return filepath.Join(os.TempDir(), fmt.Sprintf("amdl-credstore-%d", os.Getuid()), "credstore-"+tag+".lock"), nil
 }
 
 func acquireLockAt(lockPath string) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	return acquireLockFile(lockPath, false)
+}
+
+func acquirePrivateLockAt(lockPath string) (func(), error) {
+	return acquireLockFile(lockPath, true)
+}
+
+func acquireLockFile(lockPath string, requirePrivateDir bool) (func(), error) {
+	f, err := openLockFile(lockPath, requirePrivateDir)
 	if err != nil {
 		return nil, err
 	}

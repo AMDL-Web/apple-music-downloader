@@ -282,3 +282,41 @@ func TestStoreVerifyPropagatesPersistenceErrorAndPreservesMemory(t *testing.T) {
 		t.Fatalf("status after writable VerifyAll = %s, want rejected", snap.Credentials[0].Status)
 	}
 }
+
+func TestWriteFileAtomicAppliesACLBeforeWritingSecrets(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "cred.wvd")
+
+	var aclCalls int
+	var sizeAtACL int64 = -1
+	err := writeFileAtomicWithACL(dst, []byte("private-drm-key"), 0o600, func(tmpPath string) error {
+		aclCalls++
+		info, err := os.Stat(tmpPath)
+		if err != nil {
+			return err
+		}
+		sizeAtACL = info.Size()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("writeFileAtomicWithACL: %v", err)
+	}
+	if aclCalls != 1 || sizeAtACL != 0 {
+		t.Fatalf("aclCalls=%d sizeAtACL=%d, want 1 and 0 (must restrict ACL before writing bytes)", aclCalls, sizeAtACL)
+	}
+
+	// ACL failure must abort before writing or replacing target and remove temp file.
+	aclErr := errors.New("acl failed")
+	if err := writeFileAtomicWithACL(dst, []byte("new-secret"), 0o600, func(string) error { return aclErr }); !errors.Is(err, aclErr) {
+		t.Fatalf("writeFileAtomicWithACL err = %v, want %v", err, aclErr)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "private-drm-key" {
+		t.Fatalf("target changed on ACL failure: %q, %v", got, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected only target file in dir after ACL failure, got %v (%v)", entries, err)
+	}
+}

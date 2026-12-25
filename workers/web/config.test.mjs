@@ -195,6 +195,7 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
     AMDL_WRAPPER_URL: "https://user:pass@wrapper.example.com",
     AMDL_WRAPPER_RATE_LIMIT: "9999",
     WISP_URL: "https://not-ws.example.com",
+    WISP_ALLOWED_HOSTS: "127.0.0.1?.apple.com, a..apple.com",
   });
   assert.equal(bad.overrideRev, "");
   assert.equal(bad.instance.defaultTheme, "album-glass");
@@ -202,6 +203,7 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
   assert.equal(bad.instance.upstreamOrigin, "https://demo.amdl.dev");
   assert.equal(bad.instance.wrapperUrl, "");
   assert.equal(bad.instance.wisp.url, "same-origin");
+  assert.deepEqual(bad.instance.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com", "amp.shazam.com"]);
 });
 
 test("wrangler.jsonc and package.json stay valid for Deploy to Cloudflare and coexist with cf deploy", () => {

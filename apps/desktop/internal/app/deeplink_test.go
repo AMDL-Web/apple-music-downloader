@@ -377,3 +377,64 @@ func TestParseBrowserHashDeepLink(t *testing.T) {
 		})
 	}
 }
+
+func TestDeepLinkParseAndLogNeverLeakQuerySecrets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("parseDeepLink strips raw query from url parse errors", func(t *testing.T) {
+		t.Parallel()
+		malformed := []struct {
+			raw    string
+			secret string
+		}{
+			{
+				raw:    "amdl://wrapper/connect?server=https%3A%2F%2Fhm.amdl.dev&token=tok_SECRET123&name=bad\nname",
+				secret: "tok_SECRET123",
+			},
+			{
+				raw:    "amdl://wrapper/connect%ZZ?server=https%3A%2F%2Fhm.amdl.dev&ticket=ctk_SECRET456",
+				secret: "ctk_SECRET456",
+			},
+		}
+		for _, tc := range malformed {
+			req, err := parseDeepLink(tc.raw)
+			if err == nil || req != nil {
+				t.Fatalf("parseDeepLink(%q) = (%+v, %v), want error", tc.raw, req, err)
+			}
+			if strings.Contains(err.Error(), tc.secret) {
+				t.Fatalf("parseDeepLink error leaked secret %q: %v", tc.secret, err)
+			}
+		}
+	})
+
+	t.Run("parseDownloadDeepLink strips raw query from url parse errors", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := parseDownloadDeepLink("amdl://download%ZZ?url=https%3A%2F%2Fmusic.apple.com%2Fus%2Falbum%2Fsecret_leak_789")
+		if err == nil {
+			t.Fatal("parseDownloadDeepLink succeeded on malformed percent escape, want error")
+		}
+		if strings.Contains(err.Error(), "secret_leak_789") {
+			t.Fatalf("parseDownloadDeepLink error leaked query: %v", err)
+		}
+	})
+
+	t.Run("presentDeepLink never writes connect token or ticket to desktop log", func(t *testing.T) {
+		t.Parallel()
+		sys := newClientLogging("")
+		defer sys.Close()
+		a := &App{clientLogs: sys, log: sys.Logger}
+
+		a.presentDeepLink("amdl://wrapper/connect?server=https%3A%2F%2Fhm.amdl.dev&token=tok_SECRET123&name=bad\nname")
+		a.presentDeepLink("amdl://wrapper/connect%ZZ?server=https%3A%2F%2Fhm.amdl.dev&ticket=ctk_SECRET456")
+
+		logText := a.formatDesktopLog("")
+		for _, secret := range []string{"tok_SECRET123", "ctk_SECRET456"} {
+			if strings.Contains(logText, secret) {
+				t.Fatalf("formatDesktopLog leaked %q:\n%s", secret, logText)
+			}
+		}
+		if !strings.Contains(logText, "ignored invalid deep link") {
+			t.Fatalf("expected invalid deep link warning in desktop log:\n%s", logText)
+		}
+	})
+}

@@ -85,7 +85,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 		"amdl/internal/ext4":       nil,
 		"amdl/internal/fontpack":   nil,
 		"amdl/internal/themes":     nil,
-		"amdl/internal/drm":        nil,
+		"amdl/internal/drm":        {"amdl/internal/sysproc"},
 		"amdl/internal/playerrpc":  nil,
 		"amdl/internal/mvstream":   {"amdl/internal/playerrpc"},
 		"amdl/internal/domain":     {"amdl/internal/config"},

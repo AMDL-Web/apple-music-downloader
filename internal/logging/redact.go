@@ -9,11 +9,15 @@ import (
 var (
 	// urlUserInfoRe redacts embedded credentials in URLs like http://user:pass@host
 	// or https://token@wrapper.example.com.
-	urlUserInfoRe = regexp.MustCompile(`(?i)\b((?:https?|socks5h?|ftp|wss?)://)([^\s/@"'<>]+@)`)
+	urlUserInfoRe = regexp.MustCompile(`(?i)\b((?:https?|socks5h?|ftp|wss?|amdl)://)([^\s/@"'<>]+@)`)
 
 	// urlQueryRe redacts URL query strings (such as signed parameters or tokens)
 	// while keeping the scheme, host, and path readable for diagnostics.
-	urlQueryRe = regexp.MustCompile(`(?i)\b((?:https?|socks5h?|ftp|wss?)://[^\s"'<>?#]+)\?[^\s"'<>#]+`)
+	urlQueryRe = regexp.MustCompile(`(?i)\b((?:https?|socks5h?|ftp|wss?|amdl)://[^\s"'<>?#]+)\?[^\s"'<>#]+`)
+
+	// querySecretParamRe catches secret query parameters (such as connect tokens
+	// or tickets) even when an earlier raw newline or quote split a malformed URL.
+	querySecretParamRe = regexp.MustCompile(`(?i)([?&](?:token|ticket|access_token|api_key|secret|password|passwd)=)([^&\s"'<>#]+)`)
 
 	// bearerRe redacts Bearer tokens in headers or error text.
 	bearerRe = regexp.MustCompile(`(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})`)
@@ -42,6 +46,7 @@ func RedactString(s string) string {
 	}
 	s = urlUserInfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
 	s = urlQueryRe.ReplaceAllString(s, "${1}?[REDACTED]")
+	s = querySecretParamRe.ReplaceAllString(s, "${1}[REDACTED]")
 	s = bearerRe.ReplaceAllString(s, "${1}[REDACTED]")
 	s = headerSecretRe.ReplaceAllString(s, "${1}${2}[REDACTED]")
 	s = jwtRe.ReplaceAllString(s, "[REDACTED_JWT]")

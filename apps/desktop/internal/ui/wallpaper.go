@@ -388,7 +388,24 @@ func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string
 	return ent
 }
 
+func validateWallpaperDimensions(raw []byte) error {
+	if len(raw) == 0 {
+		return themes.ErrInvalid
+	}
+	if len(raw) > wallpaperMaxBytes {
+		return themes.ErrTooLarge
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	return themes.ValidateAssetDimensions(cfg.Width, cfg.Height)
+}
+
 func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) {
+	if err := validateWallpaperDimensions(raw); err != nil {
+		return nil, err
+	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
@@ -426,6 +443,9 @@ func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) 
 }
 
 func decodeWallpaperFullGo(raw []byte) (*ui.Bitmap, error) {
+	if err := validateWallpaperDimensions(raw); err != nil {
+		return nil, err
+	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err

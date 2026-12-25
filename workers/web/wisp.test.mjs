@@ -48,3 +48,279 @@ test("handleWisp enforces enabled flag, health probe, and Origin check on WebSoc
   assert.deepEqual(cfg.allowedHosts, ["*.apple.com", "s.mzstatic.com", "wm.example.com"]);
   assert.deepEqual(cfg.allowedOrigins, ["same-origin", "https://app.example.com"]);
 });
+
+test("isHostAllowed and resolveWispConfig reject leading-dot, non-DNS chars, and invalid host rules", () => {
+  for (const badHost of [
+    ".apple.com",
+    "..apple.com",
+    "a..apple.com",
+    "apple.com.",
+    "127.0.0.1?.apple.com",
+    "foo#bar.apple.com",
+    "foo\\bar.apple.com",
+    "foo\x00.apple.com",
+    "-bad.apple.com",
+    "bad-.apple.com",
+    `${"a".repeat(64)}.apple.com`,
+  ]) {
+    assert.equal(isHostAllowed(badHost, 443, DEFAULT_ALLOWED_HOSTS), false, JSON.stringify(badHost));
+  }
+
+  // Invalid WISP_ALLOWED_HOSTS rules must fall back to DEFAULT_ALLOWED_HOSTS
+  // (matching runtime-config.mjs validation instead of widening egress).
+  for (const badEnv of ["*.", "*.com", "*", ".apple.com", "127.0.0.1?.apple.com", "a..apple.com", "*.apple.com, *."]) {
+    const cfg = resolveWispConfig({ WISP_ALLOWED_HOSTS: badEnv });
+    assert.deepEqual(cfg.allowedHosts, [...DEFAULT_ALLOWED_HOSTS], `env=${badEnv}`);
+  }
+});
+
+test("handleWisp enforces flow-control credits, prevents HOL blocking, and bounds hostsSeen", async () => {
+  const makeConnectFrame = (streamId, host) => {
+    const hostBytes = new TextEncoder().encode(host);
+    const buf = new Uint8Array(5 + 3 + hostBytes.byteLength);
+    const dv = new DataView(buf.buffer);
+    dv.setUint8(0, 0x01);
+    dv.setUint32(1, streamId, true);
+    dv.setUint8(5, 0x01);
+    dv.setUint16(6, 443, true);
+    buf.set(hostBytes, 8);
+    return buf;
+  };
+  const makeDataFrame = (streamId, bytes) => {
+    const buf = new Uint8Array(5 + bytes.byteLength);
+    const dv = new DataView(buf.buffer);
+    dv.setUint8(0, 0x02);
+    dv.setUint32(1, streamId, true);
+    buf.set(bytes, 5);
+    return buf;
+  };
+  const makeCloseFrame = (streamId, reason = 0x02) => {
+    const buf = new Uint8Array(6);
+    const dv = new DataView(buf.buffer);
+    dv.setUint8(0, 0x04);
+    dv.setUint32(1, streamId, true);
+    dv.setUint8(5, reason);
+    return buf;
+  };
+  const parseFrame = raw => {
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return { type: dv.getUint8(0), streamId: dv.getUint32(1, true), payload: bytes.subarray(5) };
+  };
+
+  const sent = [];
+  const listeners = new Map();
+  let wsClosed = false;
+  const fakeServer = {
+    binaryType: "",
+    accept() {},
+    send(data) {
+      sent.push(parseFrame(data));
+    },
+    close() {
+      wsClosed = true;
+    },
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+  };
+  function FakePair() {
+    this[0] = {};
+    this[1] = fakeServer;
+  }
+
+  const sockets = new Map();
+  const fakeConnect = ({ hostname }) => {
+    let finishRead;
+    const st = { hostname, closed: false, writes: 0 };
+    sockets.set(hostname, st);
+    return {
+      writable: {
+        getWriter() {
+          return {
+            write() {
+              st.writes += 1;
+              if (hostname === "slow.apple.com") {
+                return new Promise(() => {});
+              }
+              return Promise.resolve();
+            },
+          };
+        },
+      },
+      readable: {
+        getReader() {
+          return {
+            read() {
+              return new Promise(resolve => {
+                finishRead = () => resolve({ done: true, value: undefined });
+              });
+            },
+          };
+        },
+      },
+      close() {
+        st.closed = true;
+        if (finishRead) finishRead();
+      },
+    };
+  };
+
+  const origResponse = globalThis.Response;
+  class WebSocketResponse {
+    constructor(_body, init) {
+      this.status = init.status;
+      this.webSocket = init.webSocket;
+    }
+  }
+  globalThis.Response = WebSocketResponse;
+  try {
+    const res = await handleWisp(
+      new Request("https://demo.amdl.dev/wisp/", {
+        headers: { Upgrade: "websocket", Origin: "https://demo.amdl.dev" },
+      }),
+      {},
+      { connect: fakeConnect, WebSocketPair: FakePair },
+    );
+    assert.equal(res.status, 101);
+  } finally {
+    globalThis.Response = origResponse;
+  }
+
+  try {
+    const emitMessage = data => listeners.get("message")({ data });
+    emitMessage(makeConnectFrame(1, "slow.apple.com"));
+    emitMessage(makeConnectFrame(2, "fast.apple.com"));
+    await new Promise(r => setTimeout(r, 10));
+
+    // Blast past INITIAL_BUFFER_SIZE (128) on stalled stream 1.
+    const payload = new Uint8Array(64);
+    for (let i = 0; i < 128 + 50; i++) {
+      emitMessage(makeDataFrame(1, payload));
+    }
+    // Close stream 2 while stream 1 write is still stalled -> must not be HOL blocked.
+    emitMessage(makeCloseFrame(2));
+    await new Promise(r => setTimeout(r, 20));
+
+    const stream1Close = sent.find(f => f.type === 0x04 && f.streamId === 1);
+    assert.ok(stream1Close, "expected server to close stream 1 after exceeding credits");
+    assert.equal(sockets.get("slow.apple.com").closed, true);
+    assert.equal(sockets.get("fast.apple.com").closed, true);
+
+    // Legitimate streaming upload on stream 3 (> 128 frames with draining TCP) succeeds and receives CONTINUE.
+    emitMessage(makeConnectFrame(3, "upload.apple.com"));
+    for (let i = 0; i < 200; i++) {
+      emitMessage(makeDataFrame(3, new Uint8Array(16)));
+      if (i % 64 === 63) await new Promise(r => setTimeout(r, 5));
+    }
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(sockets.get("upload.apple.com").writes, 200);
+    assert.ok(sent.some(f => f.type === 0x03 && f.streamId === 3), "expected CONTINUE packet for draining stream 3");
+
+    // Oversized WS frame must terminate the session.
+    emitMessage(makeDataFrame(3, new Uint8Array(128 * 1024)));
+    assert.equal(wsClosed, true, "expected oversized WS frame to close session");
+  } finally {
+    listeners.get("close")({ code: 1000 });
+  }
+});
+
+test("handleWisp bounds async Blob ingress queue and preserves bounded hostsSeen category", async () => {
+  const makeConnectFrame = (streamId, host) => {
+    const hostBytes = new TextEncoder().encode(host);
+    const buf = new Uint8Array(5 + 3 + hostBytes.byteLength);
+    const dv = new DataView(buf.buffer);
+    dv.setUint8(0, 0x01);
+    dv.setUint32(1, streamId, true);
+    dv.setUint8(5, 0x01);
+    dv.setUint16(6, 443, true);
+    buf.set(hostBytes, 8);
+    return buf;
+  };
+  const makeCloseFrame = streamId => {
+    const buf = new Uint8Array(6);
+    const dv = new DataView(buf.buffer);
+    dv.setUint8(0, 0x04);
+    dv.setUint32(1, streamId, true);
+    dv.setUint8(5, 0x02);
+    return buf;
+  };
+
+  const points = [];
+  const listeners = new Map();
+  let wsCloseCode = 0;
+  const fakeServer = {
+    binaryType: "",
+    accept() {},
+    send() {},
+    close(code) {
+      wsCloseCode = code;
+    },
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+  };
+  function FakePair() {
+    this[0] = {};
+    this[1] = fakeServer;
+  }
+  const fakeConnect = () => {
+    let finishRead;
+    return {
+      writable: { getWriter: () => ({ write: () => Promise.resolve() }) },
+      readable: {
+        getReader: () => ({
+          read: () => new Promise(resolve => {
+            finishRead = () => resolve({ done: true, value: undefined });
+          }),
+        }),
+      },
+      close() {
+        if (finishRead) finishRead();
+      },
+    };
+  };
+
+  const origResponse = globalThis.Response;
+  class WebSocketResponse {
+    constructor(_body, init) {
+      this.status = init.status;
+      this.webSocket = init.webSocket;
+    }
+  }
+  globalThis.Response = WebSocketResponse;
+  try {
+    const res = await handleWisp(
+      new Request("https://demo.amdl.dev/wisp/", {
+        headers: { Upgrade: "websocket", Origin: "https://demo.amdl.dev" },
+      }),
+      { DEMO_AE: { writeDataPoint: p => points.push(p) } },
+      { connect: fakeConnect, WebSocketPair: FakePair },
+    );
+    assert.equal(res.status, 101);
+  } finally {
+    globalThis.Response = origResponse;
+  }
+
+  try {
+    const emitMessage = data => listeners.get("message")({ data });
+    // Open & close 20 distinct *.apple.com hosts + s.mzstatic.com, then flood async Blob frames.
+    for (let i = 1; i <= 20; i++) {
+      emitMessage(makeConnectFrame(i, `h${i}.apple.com`));
+      emitMessage(makeCloseFrame(i));
+    }
+    emitMessage(makeConnectFrame(21, "s.mzstatic.com"));
+    emitMessage(makeCloseFrame(21));
+
+    const blob = new Blob([makeCloseFrame(999)]);
+    for (let i = 0; i < 300; i++) {
+      emitMessage(blob);
+    }
+    assert.equal(wsCloseCode, 1008, "expected Blob ingress queue overflow to close WS with 1008");
+    assert.equal(points.length, 1);
+    assert.equal(points[0].blobs[1], "queue_overflow");
+    assert.equal(points[0].blobs[2], "mixed");
+  } finally {
+    listeners.get("close")({ code: 1000 });
+  }
+});

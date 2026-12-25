@@ -187,3 +187,133 @@ func TestBuildDiagnosticBundleFallsBackOnBackendError(t *testing.T) {
 		t.Fatalf("desktop.log should record backend export error: %q", files["desktop.log"])
 	}
 }
+
+func makeRawZip(t *testing.T, writeFn func(zw *zip.Writer)) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	writeFn(zw)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestMergeDesktopLogIntoZipRejectsUnsafeEntriesAndBombs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects traversal absolute backslash and symlink entries even when desktopLog empty", func(t *testing.T) {
+		t.Parallel()
+		badNames := []string{
+			"../../evil.txt",
+			"/etc/passwd",
+			`logs\evil.txt`,
+			"C:evil.txt",
+			"sub/../escape.txt",
+		}
+		for _, name := range badNames {
+			raw := makeRawZip(t, func(zw *zip.Writer) {
+				fw, err := zw.Create(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = fw.Write([]byte("pwn"))
+			})
+			for _, desktopLog := range []string{"desktop line\n", ""} {
+				if _, err := mergeDesktopLogIntoZip(raw, desktopLog, time.Now()); err == nil {
+					t.Errorf("mergeDesktopLogIntoZip(name=%q, desktopLog=%q) succeeded, want error", name, desktopLog)
+				}
+			}
+		}
+
+		symlinkZip := makeRawZip(t, func(zw *zip.Writer) {
+			hdr := &zip.FileHeader{Name: "link.log", Method: zip.Store}
+			hdr.SetMode(os.ModeSymlink | 0o777)
+			fw, err := zw.CreateHeader(hdr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = fw.Write([]byte("/etc/passwd"))
+		})
+		if _, err := mergeDesktopLogIntoZip(symlinkZip, "desktop line\n", time.Now()); err == nil {
+			t.Fatal("mergeDesktopLogIntoZip accepted symlink entry, want error")
+		}
+	})
+
+	t.Run("rejects excessive entry count", func(t *testing.T) {
+		t.Parallel()
+		manyZip := makeRawZip(t, func(zw *zip.Writer) {
+			for i := range 200 {
+				fw, err := zw.Create("entry-" + string(rune('a'+(i%26))) + "-" + time.Duration(i).String() + ".txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = fw.Write([]byte("x"))
+			}
+		})
+		if _, err := mergeDesktopLogIntoZip(manyZip, "desktop line\n", time.Now()); err == nil {
+			t.Fatal("mergeDesktopLogIntoZip accepted 200 entries, want entry count limit error")
+		}
+	})
+
+	t.Run("rejects zip bomb exceeding uncompressed cap", func(t *testing.T) {
+		t.Parallel()
+		// 70 MiB of zeros compresses to ~70 KiB with deflate.
+		chunk := bytes.Repeat([]byte{0}, 1<<20)
+		bombZip := makeRawZip(t, func(zw *zip.Writer) {
+			fw, err := zw.CreateHeader(&zip.FileHeader{Name: "bomb.log", Method: zip.Deflate})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 70 {
+				if _, err := fw.Write(chunk); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		if _, err := mergeDesktopLogIntoZip(bombZip, "desktop line\n", time.Now()); err == nil {
+			t.Fatal("mergeDesktopLogIntoZip accepted 70 MiB zip bomb, want size limit error")
+		}
+	})
+}
+
+func TestBuildDiagnosticBundleDoesNotReturnUnsafeBackendZip(t *testing.T) {
+	t.Parallel()
+	evilZip := makeRawZip(t, func(zw *zip.Writer) {
+		fw, err := zw.Create("../../evil.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fw.Write([]byte("pwn"))
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(evilZip)
+	}))
+	defer srv.Close()
+
+	sys := newClientLogging("")
+	defer sys.Close()
+	a := &App{clientLogs: sys, log: sys.Logger}
+	a.log.Info("client ready")
+
+	cli, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := a.buildDiagnosticBundle(cli, "", "", false, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("buildDiagnosticBundle: %v", err)
+	}
+	files := readZipEntries(t, raw)
+	if _, leaked := files["../../evil.txt"]; leaked {
+		t.Fatalf("buildDiagnosticBundle returned unsafe raw backendZip with Zip Slip entry: %v", files)
+	}
+	if !strings.Contains(files["summary.txt"], "Local Fallback") {
+		t.Fatalf("expected safe local fallback summary.txt, got: %q", files["summary.txt"])
+	}
+	if !strings.Contains(files["desktop.log"], "client ready") {
+		t.Fatalf("expected desktop.log preserved in fallback bundle, got: %q", files["desktop.log"])
+	}
+}

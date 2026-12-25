@@ -254,6 +254,45 @@ func TestRedactStringAndAnonymizePath(t *testing.T) {
 	}
 }
 
+func TestRedactStringRedactsAMDLDeepLinkSecrets(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		input  string
+		secret string
+	}{
+		{
+			name:   "amdl connect token query",
+			input:  `parse "amdl://wrapper/connect?server=https%3A%2F%2Fhm.amdl.dev&token=tok_SECRET123&name=bad\nname": net/url: invalid control character in URL`,
+			secret: "tok_SECRET123",
+		},
+		{
+			name:   "amdl connect ticket query",
+			input:  "invalid deep link amdl://wrapper/connect?server=https%3A%2F%2Fhm.amdl.dev&ticket=ctk_SECRET456",
+			secret: "ctk_SECRET456",
+		},
+		{
+			name:   "amdl connect userinfo and query",
+			input:  "amdl://alice:pw_SECRET789@wrapper/connect?ticket=ctk_SECRET999",
+			secret: "pw_SECRET789",
+		},
+		{
+			name:   "token after raw newline in malformed query",
+			input:  "amdl://wrapper/connect?name=bad\nname&token=tok_AFTER_NL",
+			secret: "tok_AFTER_NL",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := RedactString(tc.input)
+			if strings.Contains(got, tc.secret) {
+				t.Fatalf("RedactString leaked secret %q in %q", tc.secret, got)
+			}
+		})
+	}
+}
+
 func TestDiagnosticLogPath(t *testing.T) {
 	t.Parallel()
 	if got := DiagnosticLogPath(filepath.Join("/data", "db", "amdl.db")); got != filepath.Join("/data", "logs", "diagnostics.jsonl") {

@@ -25,7 +25,29 @@ const (
 	selectionFile = "selection.json"
 	themesSubdir  = "custom"
 	assetsSubdir  = "assets"
+
+	// MaxAssetDimension caps width or height of uploaded theme images (covers
+	// up to 8K UHD 7680x4320 while blocking OOM image bombs).
+	MaxAssetDimension = 8192
+	// MaxAssetPixels caps total decoded pixel count (~160 MiB RGBA peak) so
+	// high-dimension solid-color images cannot OOM Desktop or WASM clients.
+	MaxAssetPixels = 40_000_000
 )
+
+// ValidateAssetDimensions rejects non-positive or excessive image dimensions
+// before full pixel decoding allocates unbounded memory.
+func ValidateAssetDimensions(width, height int) error {
+	if width <= 0 || height <= 0 {
+		return ErrUnsupported
+	}
+	if width > MaxAssetDimension || height > MaxAssetDimension {
+		return fmt.Errorf("%w: image dimensions %dx%d exceed %dpx side limit", ErrTooLarge, width, height, MaxAssetDimension)
+	}
+	if int64(width)*int64(height) > MaxAssetPixels {
+		return fmt.Errorf("%w: image dimensions %dx%d exceed %d pixel limit", ErrTooLarge, width, height, MaxAssetPixels)
+	}
+	return nil
+}
 
 // Store persists custom themes, active theme selection, and uploaded
 // background assets. When dir is empty (NewMemoryStore), state lives purely in
@@ -263,8 +285,11 @@ func (s *Store) SaveAsset(data []byte) (AssetMeta, error) {
 		return AssetMeta{}, fmt.Errorf("%w: maximum %d bytes", ErrTooLarge, MaxAssetBytes)
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+	if err != nil {
 		return AssetMeta{}, ErrUnsupported
+	}
+	if err := ValidateAssetDimensions(cfg.Width, cfg.Height); err != nil {
+		return AssetMeta{}, err
 	}
 	var ext, ct string
 	switch format {
