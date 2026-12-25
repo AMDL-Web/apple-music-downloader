@@ -531,7 +531,9 @@ func (a *App) migrationALACRepairRow() {
 						).OnChange(func() {
 						a.set.alacRepairDir = dirSig.Peek()
 					})
-					if a.sig.appRuntime.Get().Settings.Mode == mode.Standalone {
+					ui.Show(func() bool {
+						return a.sig.appRuntime.Get().Settings.Mode == mode.Standalone
+					}, func() {
 						button(buttonPlain, locales.ActionChooseEllipsis(), nil).Style(style.Height(32), style.NoShrink(true)).OnClick(func() {
 							start := strings.TrimSpace(dirSig.Peek())
 							if start == "" {
@@ -545,7 +547,7 @@ func (a *App) migrationALACRepairRow() {
 								}
 							})
 						})
-					}
+					})
 				})
 			})
 		})

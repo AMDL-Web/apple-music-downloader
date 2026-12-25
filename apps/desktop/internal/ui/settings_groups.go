@@ -156,12 +156,12 @@ func (a *App) alacRemoteRepairActive() bool {
 // integritySettings renders Plan A for the Integrity card:
 //   - Top switch: download.check_integrity
 //   - 1st-level branch (when check_integrity is on):
-//     - ALAC frame repair mode dropdown (none / end_only / conceal / remote)
-//     - 2nd-level branch (only when remote is selected):
-//       - Repair service URL (with inline Test button)
-//       - Access token (with reveal eye)
-//       - Local fallback when unrepairable (end_only / conceal / none)
-//     - Write AlacBroken tag switch
+//   - ALAC frame repair mode dropdown (none / end_only / conceal / remote)
+//   - 2nd-level branch (only when remote is selected):
+//   - Repair service URL (with inline Test button)
+//   - Access token (with reveal eye)
+//   - Local fallback when unrepairable (end_only / conceal / none)
+//   - Write AlacBroken tag switch
 func (a *App) integritySettings(fields []*configField) {
 	byKey := fieldsByKey(fields)
 	checkField := byKey["download.check_integrity"]

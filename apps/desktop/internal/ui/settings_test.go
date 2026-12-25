@@ -2072,11 +2072,11 @@ func TestIntegrityRemoteALACRepairProgressiveRevealAndAlbumAction(t *testing.T) 
 	a.Store.Server.Read = time.Now()
 	a.Store.Config.Values = map[string]any{
 		"download": map[string]any{
-			"check_integrity":           true,
-			"alac_escape_repair":        "end_only",
+			"check_integrity":            true,
+			"alac_escape_repair":         "end_only",
 			"alac_repair_remote_enabled": false,
-			"alac_repair_remote_url":    "",
-			"alac_repair_remote_token":  "",
+			"alac_repair_remote_url":     "",
+			"alac_repair_remote_token":   "",
 		},
 	}
 	a.sig.revConfig.Set(a.sig.revConfig.Peek() + 1)
@@ -2120,4 +2120,3 @@ func TestIntegrityRemoteALACRepairProgressiveRevealAndAlbumAction(t *testing.T) 
 		t.Fatal("expected alacRemoteRepairActive() == false when check_integrity is off")
 	}
 }
-
