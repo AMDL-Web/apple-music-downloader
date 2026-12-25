@@ -20,7 +20,7 @@ func TestSetManualProtectsTokenFileWithOwnerOnlyDACL(t *testing.T) {
 	if _, err := p.SetManual(implicitID, strings.Repeat("T", 100), ManualFallback); err != nil {
 		t.Fatalf("SetManual: %v", err)
 	}
-	path := filepath.Join(dir, StoreFileName)
+	path := filepath.Join(dir, manualFilePrefix+StoreFileName)
 	u, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		t.Fatalf("GetTokenUser: %v", err)

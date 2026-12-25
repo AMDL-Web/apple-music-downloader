@@ -38,10 +38,10 @@ func TestRestrictPrivateFileACLSetsProtectedOwnerOnlyDACL(t *testing.T) {
 	}
 	sddl := sd.String()
 	wantSID := u.User.Sid.String()
-	if !strings.HasPrefix(sddl, "D:P(") || !strings.Contains(sddl, wantSID) {
-		t.Fatalf("unexpected SDDL %q, want protected DACL for SID %s", sddl, wantSID)
-	}
-	if strings.Count(sddl, "(") != 1 {
-		t.Fatalf("expected exactly one owner-only ACE in SDDL %q", sddl)
+	// NTFS preserves SE_DACL_AUTO_INHERITED alongside SE_DACL_PROTECTED (e.g.
+	// "D:PAI(...)"), so rely on SE_DACL_PROTECTED above plus a single
+	// owner-only ACE rather than a literal "D:P(" prefix.
+	if !strings.Contains(sddl, wantSID) || strings.Count(sddl, "(") != 1 {
+		t.Fatalf("unexpected SDDL %q, want protected owner-only DACL for SID %s", sddl, wantSID)
 	}
 }
