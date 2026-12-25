@@ -42,10 +42,11 @@ func probeFLAC(req *cloudlibrary.UploadRequest) error {
 			return io.ErrUnexpectedEOF
 		}
 		block := buf.Next(n)
-		if first && h[0]&127 != 0 {
+		typ := h[0] & 127
+		if typ == 127 || (first && typ != 0) {
 			return ErrUnsupportedFormat
 		}
-		switch h[0] & 127 {
+		switch typ {
 		case 0:
 			if n != 34 || !first {
 				return ErrUnsupportedFormat

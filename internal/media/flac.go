@@ -296,30 +296,30 @@ func parseVorbisCommentPayload(data []byte) (vendor string, tags []flacTag, err 
 	if len(data) < 8 {
 		return "", nil, errors.New("truncated VORBIS_COMMENT block")
 	}
-	vendorLen := int(binary.LittleEndian.Uint32(data[0:4]))
+	vendorLen := binary.LittleEndian.Uint32(data[0:4])
 	off := 4
-	if vendorLen < 0 || off+vendorLen+4 > len(data) {
+	if uint64(vendorLen) > uint64(len(data)-off-4) {
 		return "", nil, errors.New("invalid VORBIS_COMMENT vendor length")
 	}
-	vendor = string(data[off : off+vendorLen])
-	off += vendorLen
-	count := int(binary.LittleEndian.Uint32(data[off : off+4]))
+	vendor = string(data[off : off+int(vendorLen)])
+	off += int(vendorLen)
+	count := binary.LittleEndian.Uint32(data[off : off+4])
 	off += 4
-	if count < 0 || count > 1<<20 {
+	if count > 1<<20 || uint64(count)*4 > uint64(len(data)-off) {
 		return "", nil, errors.New("invalid VORBIS_COMMENT count")
 	}
 	tags = make([]flacTag, 0, count)
-	for i := 0; i < count; i++ {
-		if off+4 > len(data) {
+	for range count {
+		if len(data)-off < 4 {
 			return "", nil, errors.New("truncated VORBIS_COMMENT entry length")
 		}
-		n := int(binary.LittleEndian.Uint32(data[off : off+4]))
+		n := binary.LittleEndian.Uint32(data[off : off+4])
 		off += 4
-		if n < 0 || off+n > len(data) {
+		if uint64(n) > uint64(len(data)-off) {
 			return "", nil, errors.New("truncated VORBIS_COMMENT entry")
 		}
-		entry := string(data[off : off+n])
-		off += n
+		entry := string(data[off : off+int(n)])
+		off += int(n)
 		k, v, ok := strings.Cut(entry, "=")
 		if !ok {
 			continue
@@ -822,8 +822,16 @@ func patchFLACReplayGain(ctx context.Context, path string, rg replayGainTags, st
 // in the edit, counting only the bytes freed by the comment and padding.
 // A non-empty remainder must fit at least one four-byte PADDING header.
 func flacCommentWindow(blocks []flacMetadataBlock, vcIdx, payloadLen int) ([]flacMetadataBlock, int64) {
-	if vcIdx < 0 {
+	if vcIdx < 0 || vcIdx >= len(blocks) {
 		return nil, 0
+	}
+	// If duplicate VORBIS_COMMENT blocks exist (non-conformant stream), fall
+	// back to the atomic full-metadata rewrite so duplicates are consolidated
+	// cleanly instead of mismatching in-place window accounting.
+	for i, b := range blocks {
+		if i != vcIdx && b.typ == flacBlockVorbisComment {
+			return nil, 0
+		}
 	}
 	end := vcIdx + 1
 	left := blocks[vcIdx].payloadLen - int64(payloadLen)

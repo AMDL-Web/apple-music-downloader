@@ -97,6 +97,9 @@ func (r replayGainTags) flacTags() []flacTag {
 }
 
 func formatReplayGainDB(gainDB float64) string {
+	if math.IsNaN(gainDB) || math.IsInf(gainDB, 0) {
+		return ""
+	}
 	// Avoid "-0.00 dB" from negative floating-point zero or sub-half-cent rounding.
 	if math.Abs(gainDB) < 0.005 {
 		gainDB = 0
@@ -635,7 +638,15 @@ func computeAlbumReplayGain(tracks []trackLoudness) (albumGainDB, albumPeak floa
 		return 0, 0, false
 	}
 	if len(tracks) == 1 {
-		return tracks[0].trackGainDB(), tracks[0].Peak, true
+		t := tracks[0]
+		if t.LUFS <= bs1770AbsGateLUFS || math.IsNaN(t.LUFS) || math.IsInf(t.LUFS, 0) {
+			return 0, 0, false
+		}
+		peak := t.Peak
+		if math.IsNaN(peak) || math.IsInf(peak, 0) || peak < 0 {
+			peak = 0
+		}
+		return t.trackGainDB(), peak, true
 	}
 
 	allHist := true

@@ -429,24 +429,22 @@ func countMP4TracksAt(r io.ReaderAt, moov topLevelMP4Box) (int, error) {
 		case 0:
 			boxSize = end - pos
 		case 1:
-			if pos+16 > end {
+			if end-pos < 16 {
 				return 0, errInvalidTopLevelMP4
 			}
 			if _, err := r.ReadAt(hdr[8:16], pos+8); err != nil {
 				return 0, err
 			}
-			boxSize = int64(binary.BigEndian.Uint64(hdr[8:16]))
-			if boxSize < 16 {
+			ext := binary.BigEndian.Uint64(hdr[8:16])
+			if ext < 16 || ext > uint64(end-pos) {
 				return 0, errInvalidTopLevelMP4
 			}
+			boxSize = int64(ext)
 		default:
-			boxSize = int64(size32)
-			if boxSize < 8 {
+			if size32 < 8 || uint64(size32) > uint64(end-pos) {
 				return 0, errInvalidTopLevelMP4
 			}
-		}
-		if pos+boxSize > end {
-			return 0, errInvalidTopLevelMP4
+			boxSize = int64(size32)
 		}
 		if typ == "trak" {
 			count++

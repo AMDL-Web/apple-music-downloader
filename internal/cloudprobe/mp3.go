@@ -56,8 +56,15 @@ func readID3(req *cloudlibrary.UploadRequest) ([]byte, error) {
 	if size < 0 || size > len(b)-10 {
 		return nil, io.ErrUnexpectedEOF
 	}
-	tag, rest := b[10:10+size], b[10+size:]
 	v4 := b[3] == 4
+	end := 10 + size
+	if v4 && b[5]&0x10 != 0 {
+		end += 10
+	}
+	if end > len(b) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	tag, rest := b[10:10+size], b[end:]
 	if b[5]&0x40 != 0 {
 		if len(tag) < 4 {
 			return nil, io.ErrUnexpectedEOF
@@ -91,6 +98,12 @@ func readID3(req *cloudlibrary.UploadRequest) ([]byte, error) {
 		}
 		if v4 && (flags&2 != 0 || b[5]&128 != 0) {
 			data = deUnsync(data)
+		}
+		if v4 && flags&0x01 != 0 {
+			if len(data) < 5 {
+				continue
+			}
+			data = data[4:]
 		}
 		enc, data := data[0], data[1:]
 		switch {

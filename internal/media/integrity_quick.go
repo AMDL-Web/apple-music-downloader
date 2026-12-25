@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -210,18 +211,8 @@ func verifyVideoTrackSampleTables(moovBody []byte, mdats []ammp4.BoxRange) error
 		if !found {
 			return errors.New("mp4: video track missing stbl")
 		}
-		samples, err := parseMP4SampleLocations(stbl)
-		if err != nil {
-			return fmt.Errorf("mp4: video sample table: %w", err)
-		}
-		if len(samples) == 0 {
-			return errors.New("mp4: video sample table has no samples")
-		}
-		for i, loc := range samples {
-			if !sampleInsideAnyBox(mdats, loc) {
-				return fmt.Errorf("mp4: video sample %d of %d (offset %d, %d bytes) lies outside the media data; the file is truncated or mis-offset",
-					i+1, len(samples), loc.Offset, loc.Size)
-			}
+		if err := verifyVideoSampleTable(stbl, mdats); err != nil {
+			return err
 		}
 	}
 	if videoTracks == 0 {
@@ -268,108 +259,133 @@ func findMP4SubBox(buf []byte, want string) ([]byte, bool) {
 	return nil, false
 }
 
-func parseMP4SampleLocations(stbl []byte) ([]ammp4.SampleLocation, error) {
+func spanInsideAnyBox(boxes []ammp4.BoxRange, offset int64, length uint64) bool {
+	if offset < 0 || length > uint64(math.MaxInt64-offset) {
+		return false
+	}
+	end := offset + int64(length)
+	for _, box := range boxes {
+		if offset >= box.Body && end <= box.End {
+			return true
+		}
+	}
+	return false
+}
+
+func verifyVideoSampleTable(stbl []byte, mdats []ammp4.BoxRange) error {
 	stsz, ok := findMP4SubBox(stbl, "stsz")
 	if !ok || len(stsz) < 12 {
-		return nil, errors.New("missing or truncated stsz")
+		return errors.New("mp4: video sample table: missing or truncated stsz")
 	}
 	constSize := binary.BigEndian.Uint32(stsz[4:8])
-	sampleCount := int(binary.BigEndian.Uint32(stsz[8:12]))
+	sampleCount := binary.BigEndian.Uint32(stsz[8:12])
 	if sampleCount == 0 {
-		return nil, nil
+		return errors.New("mp4: video sample table has no samples")
 	}
-	var sizes []uint32
-	if constSize == 0 {
-		if len(stsz) < 12+sampleCount*4 {
-			return nil, errors.New("truncated stsz entries")
-		}
-		sizes = make([]uint32, sampleCount)
-		for i := range sampleCount {
-			sizes[i] = binary.BigEndian.Uint32(stsz[12+i*4 : 16+i*4])
-		}
+	if constSize == 0 && uint64(len(stsz)-12)/4 < uint64(sampleCount) {
+		return errors.New("mp4: video sample table: truncated stsz entries")
 	}
 
 	var chunkOffsets []int64
 	if stco, hasStco := findMP4SubBox(stbl, "stco"); hasStco {
 		if len(stco) < 8 {
-			return nil, errors.New("truncated stco")
+			return errors.New("mp4: video sample table: truncated stco")
 		}
-		n := int(binary.BigEndian.Uint32(stco[4:8]))
-		if len(stco) < 8+n*4 {
-			return nil, errors.New("truncated stco entries")
+		n := binary.BigEndian.Uint32(stco[4:8])
+		if uint64(len(stco)-8)/4 < uint64(n) {
+			return errors.New("mp4: video sample table: truncated stco entries")
 		}
 		chunkOffsets = make([]int64, n)
-		for i := range n {
+		for i := range chunkOffsets {
 			chunkOffsets[i] = int64(binary.BigEndian.Uint32(stco[8+i*4 : 12+i*4]))
 		}
 	} else if co64, hasCo64 := findMP4SubBox(stbl, "co64"); hasCo64 {
 		if len(co64) < 8 {
-			return nil, errors.New("truncated co64")
+			return errors.New("mp4: video sample table: truncated co64")
 		}
-		n := int(binary.BigEndian.Uint32(co64[4:8]))
-		if len(co64) < 8+n*8 {
-			return nil, errors.New("truncated co64 entries")
+		n := binary.BigEndian.Uint32(co64[4:8])
+		if uint64(len(co64)-8)/8 < uint64(n) {
+			return errors.New("mp4: video sample table: truncated co64 entries")
 		}
 		chunkOffsets = make([]int64, n)
-		for i := range n {
-			chunkOffsets[i] = int64(binary.BigEndian.Uint64(co64[8+i*8 : 16+i*8]))
+		for i := range chunkOffsets {
+			rawOff := binary.BigEndian.Uint64(co64[8+i*8 : 16+i*8])
+			if rawOff > math.MaxInt64 {
+				return errors.New("mp4: video sample table: co64 offset overflows int64")
+			}
+			chunkOffsets[i] = int64(rawOff)
 		}
 	} else {
-		return nil, errors.New("missing stco/co64")
+		return errors.New("mp4: video sample table: missing stco/co64")
 	}
 	if len(chunkOffsets) == 0 {
-		return nil, errors.New("empty chunk offset table")
+		return errors.New("mp4: video sample table: empty chunk offset table")
 	}
 
 	stsc, ok := findMP4SubBox(stbl, "stsc")
 	if !ok || len(stsc) < 8 {
-		return nil, errors.New("missing or truncated stsc")
+		return errors.New("mp4: video sample table: missing or truncated stsc")
 	}
-	stscCount := int(binary.BigEndian.Uint32(stsc[4:8]))
-	if stscCount == 0 || len(stsc) < 8+stscCount*12 {
-		return nil, errors.New("invalid stsc entries")
+	stscCount := binary.BigEndian.Uint32(stsc[4:8])
+	if stscCount == 0 || uint64(len(stsc)-8)/12 < uint64(stscCount) {
+		return errors.New("mp4: video sample table: invalid stsc entries")
 	}
 	type stscRun struct {
-		firstChunk      int
-		samplesPerChunk int
+		firstChunk      uint32
+		samplesPerChunk uint32
 	}
 	runs := make([]stscRun, stscCount)
-	for i := range stscCount {
+	for i := range runs {
 		base := 8 + i*12
 		runs[i] = stscRun{
-			firstChunk:      int(binary.BigEndian.Uint32(stsc[base : base+4])),
-			samplesPerChunk: int(binary.BigEndian.Uint32(stsc[base+4 : base+8])),
+			firstChunk:      binary.BigEndian.Uint32(stsc[base : base+4]),
+			samplesPerChunk: binary.BigEndian.Uint32(stsc[base+4 : base+8]),
 		}
-		if runs[i].firstChunk < 1 || runs[i].samplesPerChunk < 0 {
-			return nil, errors.New("invalid stsc run")
+		if runs[i].firstChunk < 1 {
+			return errors.New("mp4: video sample table: invalid stsc run")
 		}
 	}
 
-	locs := make([]ammp4.SampleLocation, 0, sampleCount)
-	sampleIdx := 0
+	var sampleIdx uint64
+	totalSamples := uint64(sampleCount)
+	numChunks := uint64(len(chunkOffsets))
 	for rIdx, run := range runs {
-		endChunk := len(chunkOffsets)
+		endChunk := numChunks
 		if rIdx+1 < len(runs) {
-			endChunk = min(endChunk, runs[rIdx+1].firstChunk-1)
+			nextEnd := uint64(runs[rIdx+1].firstChunk - 1)
+			if nextEnd < endChunk {
+				endChunk = nextEnd
+			}
 		}
-		for chunk := run.firstChunk; chunk <= endChunk && sampleIdx < sampleCount; chunk++ {
+		for chunk := uint64(run.firstChunk); chunk <= endChunk && sampleIdx < totalSamples; chunk++ {
 			off := chunkOffsets[chunk-1]
-			for range run.samplesPerChunk {
-				if sampleIdx >= sampleCount {
-					break
+			take := min(uint64(run.samplesPerChunk), totalSamples-sampleIdx)
+			if take == 0 {
+				continue
+			}
+			if constSize > 0 {
+				// Constant-size samples in a chunk form one contiguous byte span;
+				// verify in O(1) time and O(1) memory without materializing per-sample entries.
+				if take > uint64(math.MaxInt64)/uint64(constSize) || !spanInsideAnyBox(mdats, off, take*uint64(constSize)) {
+					return fmt.Errorf("mp4: video sample %d of %d (offset %d, %d bytes) lies outside the media data; the file is truncated or mis-offset",
+						sampleIdx+1, totalSamples, off, constSize)
 				}
-				sz := constSize
-				if sizes != nil {
-					sz = sizes[sampleIdx]
+				sampleIdx += take
+				continue
+			}
+			for range take {
+				sz := uint64(binary.BigEndian.Uint32(stsz[12+sampleIdx*4 : 16+sampleIdx*4]))
+				if !spanInsideAnyBox(mdats, off, sz) {
+					return fmt.Errorf("mp4: video sample %d of %d (offset %d, %d bytes) lies outside the media data; the file is truncated or mis-offset",
+						sampleIdx+1, totalSamples, off, sz)
 				}
-				locs = append(locs, ammp4.SampleLocation{Offset: off, Size: int(sz)})
 				off += int64(sz)
 				sampleIdx++
 			}
 		}
 	}
-	if sampleIdx != sampleCount {
-		return nil, fmt.Errorf("stsc/stco covered %d of %d samples", sampleIdx, sampleCount)
+	if sampleIdx != totalSamples {
+		return fmt.Errorf("mp4: video sample table: stsc/stco covered %d of %d samples", sampleIdx, totalSamples)
 	}
-	return locs, nil
+	return nil
 }
