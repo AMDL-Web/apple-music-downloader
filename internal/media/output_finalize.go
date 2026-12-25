@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"amdl/internal/alacrepair"
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
@@ -294,15 +295,20 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	var remoteRepairedDmg *domain.ALACDamage
 	if pendingDamage.HasEscapeDamage() && out.codec == "alac" && out.staged.codec != "flac" && d.cfg.Download.ALACRepairRemoteActive() {
 		if rb, ok := backend.(interface {
-			repairALACRemote(context.Context, stagedFile, applemusic.Song, *domain.ALACDamage) (bool, bool, error)
+			repairALACRemote(context.Context, stagedFile, applemusic.Song, *domain.ALACDamage) (alacrepair.RepairOutcome, bool, error)
 		}); ok {
+			remoteStart := time.Now()
 			remoteSpan := logging.BeginPerfSpan(ctx, d.logger, "alac_remote_repair", "codec", out.codec)
-			repaired, fallbackConcealed, rErr := rb.repairALACRemote(ctx, out.staged, out.song, pendingDamage)
-			if rErr == nil && repaired {
-				remoteSpan.End("outcome", "matched")
+			outcome, fallbackConcealed, rErr := rb.repairALACRemote(ctx, out.staged, out.song, pendingDamage)
+			durMS := time.Since(remoteStart).Milliseconds()
+			if rErr == nil && outcome.Status == "matched" {
+				markMode := d.cfg.Download.EffectiveALACRepairRemoteMark()
+				remoteSpan.End("outcome", "matched", "repaired_frames", outcome.RepairedFrames)
 				logging.FromContext(ctx, d.logger).Info("alac remote exact repair applied",
-					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC)
-				if d.cfg.Download.EffectiveALACRepairRemoteMark() == config.ALACRepairRemoteMarkRepaired {
+					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC,
+					"repaired_frames", outcome.RepairedFrames, "mark", markMode,
+					"request_id", outcome.RequestID, "duration_ms", durMS)
+				if markMode == config.ALACRepairRemoteMarkRepaired {
 					marked := pendingDamage.Clone()
 					marked.Concealed = false
 					marked.RemoteRepaired = true
@@ -316,10 +322,12 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 				if rErr != nil {
 					errMsg = rErr.Error()
 				}
-				remoteSpan.End("outcome", "fallback", "err", errMsg)
+				remoteSpan.End("outcome", "fallback", "status", outcome.Status, "err", errMsg)
 				logging.FromContext(ctx, d.logger).Warn("alac remote repair unavailable; falling back to local policy",
 					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC,
-					"fallback", d.cfg.Download.ALACEscapeRepair, "reason", errMsg)
+					"status", outcome.Status, "reason", outcome.Reason, "request_id", outcome.RequestID,
+					"fallback", d.cfg.Download.ALACEscapeRepair, "concealed", fallbackConcealed,
+					"duration_ms", durMS, "error", errMsg)
 				if fallbackConcealed {
 					pendingDamage.Concealed = true
 					out.staged.pcmLoudness = nil

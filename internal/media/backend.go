@@ -712,10 +712,10 @@ func (m realMedia) repairALAC(_ context.Context, staged stagedFile, damaged func
 // frames against the user-configured remote v2 service. On any miss, mismatch,
 // verification failure, or network error it falls back gracefully to the local
 // alac_escape_repair strategy (running deferred VAR concealment if configured).
-func (m realMedia) repairALACRemote(ctx context.Context, staged stagedFile, song applemusic.Song, dmg *domain.ALACDamage) (repaired bool, fallbackConcealed bool, err error) {
+func (m realMedia) repairALACRemote(ctx context.Context, staged stagedFile, song applemusic.Song, dmg *domain.ALACDamage) (outcome alacrepair.RepairOutcome, fallbackConcealed bool, err error) {
 	dl := m.cfg().Download
 	if !dl.ALACRepairRemoteActive() {
-		return false, false, nil
+		return alacrepair.RepairOutcome{}, false, nil
 	}
 	client := m.d.alacRepairClient
 	if client == nil {
@@ -727,9 +727,9 @@ func (m realMedia) repairALACRemote(ctx context.Context, staged stagedFile, song
 		if err != nil {
 			concealed, fatalErr := m.applyDeferredLocalConceal(ctx, staged, dl, dmg)
 			if fatalErr != nil {
-				return false, false, fmt.Errorf("remote repair init failed (%w) and deferred local repair failed: %v", err, fatalErr)
+				return alacrepair.RepairOutcome{}, false, fmt.Errorf("remote repair init failed (%w) and deferred local repair failed: %v", err, fatalErr)
 			}
-			return false, concealed, err
+			return alacrepair.RepairOutcome{}, concealed, err
 		}
 	}
 
@@ -765,10 +765,10 @@ func (m realMedia) repairALACRemote(ctx context.Context, staged stagedFile, song
 		} else {
 			if dl.ALACEscapeRepair == config.ALACEscapeRepairConceal {
 				if normErr := m.normalizeRemainingALACTerminators(ctx, staged); normErr != nil {
-					return false, false, normErr
+					return outcome, false, normErr
 				}
 			}
-			return true, false, nil
+			return outcome, false, nil
 		}
 	}
 	if repairErr == nil && outcome.Status != "matched" {
@@ -776,9 +776,9 @@ func (m realMedia) repairALACRemote(ctx context.Context, staged stagedFile, song
 	}
 	concealed, fatalErr := m.applyDeferredLocalConceal(ctx, staged, dl, dmg)
 	if fatalErr != nil {
-		return false, false, fmt.Errorf("remote repair failed (%w) and deferred local repair failed: %v", repairErr, fatalErr)
+		return outcome, false, fmt.Errorf("remote repair failed (%w) and deferred local repair failed: %v", repairErr, fatalErr)
 	}
-	return false, concealed, repairErr
+	return outcome, concealed, repairErr
 }
 
 // normalizeRemainingALACTerminators atomically patches any remaining non-escape

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -311,4 +312,96 @@ func TestOpenAlbumFromInfersStorefrontFromAccount(t *testing.T) {
 	if s.Search.Album.Storefront != "jp" {
 		t.Fatalf("url-less album Storefront = %q, want jp", s.Search.Album.Storefront)
 	}
+}
+
+func TestRepairRecordALACRefreshesAlbumRunAndOpenDetailInPlace(t *testing.T) {
+	t.Parallel()
+	var repaired atomic.Bool
+	job1 := domain.Job{
+		ID: "job-1", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-1",
+		Title: "Album One", TotalItems: 1, CompletedItems: 1,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/library/albums/alb-1/repair-alac", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		repaired.Store(true)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"repaired": 1, "skipped": 0, "failed": 0,
+			"items": []map[string]any{{"song_id": "song-1", "status": "matched", "repaired_frames": 2}},
+		})
+	})
+	mux.HandleFunc("/api/v1/library/albums/alb-1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		dmg := map[string]any{"damaged_escape_frames": 2, "frame_indices": []int{10, 20}}
+		if repaired.Load() {
+			dmg["remote_repaired"] = true
+			dmg["repaired_at"] = "2026-12-26T00:00:00Z"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "alb-1", "name": "Album One", "artist_name": "Artist", "storefront": "jp",
+			"tracks": []map[string]any{{
+				"song_id": "song-1", "name": "Track One", "audio_state": "done",
+				"files": []map[string]any{{
+					"slot": "main", "audio_state": "done", "file_size": 12345,
+					"sample_rate": 44100, "alac_damage": dmg,
+				}},
+			}},
+		})
+	})
+	mux.HandleFunc("/api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{job1}})
+	})
+	mux.HandleFunc("/api/v1/downloads/job-1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		dmg := &domain.ALACDamage{DamagedEscapeFrames: 2, FrameIndices: []int{10, 20}}
+		if repaired.Load() {
+			dmg.RemoteRepaired = true
+			dmg.RepairedAt = "2026-12-26T00:00:00Z"
+		}
+		_ = json.NewEncoder(w).Encode(client.DownloadDetail{
+			Job: job1,
+			Items: []domain.JobItem{{
+				ID: "it-1", JobID: "job-1", Index: 1, AdamID: "song-1",
+				Status: domain.ItemCompleted, SampleRate: 44100, ALACDamage: dmg,
+			}},
+		})
+	})
+
+	s, settle := live(t, mux)
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job1}})
+	s.applyDetail("job-1", client.DownloadDetail{
+		Job: job1,
+		Items: []domain.JobItem{{
+			ID: "it-1", JobID: "job-1", Index: 1, AdamID: "song-1",
+			Status: domain.ItemCompleted, SampleRate: 44100,
+			ALACDamage: &domain.ALACDamage{DamagedEscapeFrames: 2, FrameIndices: []int{10, 20}},
+		}},
+	})
+	s.DetailID = "job-1"
+	s.Search.Album = AlbumPage{
+		ID: "alb-1", Hit: hit("album", "alb-1"), Status: SearchReady,
+		Run: PageRun{
+			Key: "album:alb-1:job-1:completed", OK: true,
+			ALACDamage: map[string]client.RecordFileDamage{
+				"song-1": {SampleRate: 44100, Damage: &domain.ALACDamage{DamagedEscapeFrames: 2, FrameIndices: []int{10, 20}}},
+			},
+		},
+	}
+
+	var doneCalled atomic.Bool
+	s.RepairRecordALAC(domain.ResourceAlbum, "alb-1", "", func(res client.RecordALACRepairResult, err error) {
+		if err != nil || res.Repaired != 1 {
+			t.Errorf("RepairRecordALAC callback = (%+v, %v), want Repaired=1", res, err)
+		}
+		doneCalled.Store(true)
+	})
+	settle(func() bool {
+		rf, ok := s.Search.Album.Run.ALACDamage["song-1"]
+		j := s.Detail()
+		return doneCalled.Load() &&
+			s.Search.Album.Run.OK && ok && rf.Damage.IsRemoteRepaired() && !rf.Damage.HasDamage() &&
+			j != nil && len(j.Items) == 1 && j.Items[0].ALACDamage.IsRemoteRepaired() && !j.Items[0].ALACDamage.HasDamage()
+	})
 }

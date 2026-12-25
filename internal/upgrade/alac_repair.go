@@ -286,6 +286,13 @@ func (t *ALACRepairTool) Probe(ctx context.Context, opts Options, onProgress fun
 	})
 	doneAt := time.Now().UTC()
 	summary.CompletedAt = &doneAt
+	if t.Logger != nil {
+		t.Logger.Info("alac repair scan completed",
+			"scope", summary.Scope, "dir", strings.TrimSpace(opts.Dir),
+			"scanned", summary.Scanned, "actionable", summary.Actionable,
+			"compliant", summary.Compliant, "unsupported", summary.Unsupported,
+			"missing", summary.Missing, "duration_ms", doneAt.Sub(started).Milliseconds())
+	}
 	return summary, nil
 }
 
@@ -320,14 +327,26 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 	started := time.Now().UTC()
 	summary := RunSummary{}
 	total := len(cands)
+	scope := opts.EffectiveScope()
+	markMode := dlCfg.EffectiveALACRepairRemoteMark()
 	if total == 0 {
 		doneAt := time.Now().UTC()
 		summary.CompletedAt = &doneAt
+		if t.Logger != nil {
+			t.Logger.Info("alac repair run finished",
+				"scope", scope, "dir", strings.TrimSpace(opts.Dir),
+				"candidates", 0, "migrated", 0, "skipped", 0, "failed", 0, "duration_ms", 0)
+		}
 		return summary, nil
 	}
 
 	preserveMtime := opts.EffectivePreserveModTime()
-	markRepaired := dlCfg.EffectiveALACRepairRemoteMark() == config.ALACRepairRemoteMarkRepaired
+	markRepaired := markMode == config.ALACRepairRemoteMarkRepaired
+	if t.Logger != nil {
+		t.Logger.Info("alac repair run started",
+			"scope", scope, "dir", strings.TrimSpace(opts.Dir),
+			"candidates", total, "mark", markMode, "preserve_mtime", preserveMtime)
+	}
 	workers := t.Concurrency
 	if workers <= 0 {
 		workers = alacRepairRunWorkers
@@ -356,6 +375,7 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 				if markRepaired {
 					applyOpts.SetAlacRepairedTag = "auto"
 				}
+				trackStart := time.Now()
 				outcome, repairErr := client.RepairFile(
 					ctx,
 					cand.path,
@@ -363,6 +383,7 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 					ammp4.ALACDamageProbeOptions{DamagedPackets: damagedPacketsFromDB(cand.dbFile)},
 					applyOpts,
 				)
+				trackDurMS := time.Since(trackStart).Milliseconds()
 				mu.Lock()
 				switch {
 				case repairErr == nil && outcome.Status == "matched":
@@ -371,14 +392,38 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 						summary.BytesWritten += info.Size()
 						t.syncDBRepaired(ctx, cand, outcome, markRepaired, info.Size())
 					}
+					if t.Logger != nil {
+						t.Logger.Info("alac repair: track repaired",
+							"path", cand.path, "repaired_frames", outcome.RepairedFrames,
+							"mark", markMode, "request_id", outcome.RequestID, "duration_ms", trackDurMS)
+					}
 				case errors.Is(repairErr, ammp4.ErrALACNotFound),
 					errors.Is(repairErr, alacrepair.ErrMissingISRC),
 					(repairErr == nil && outcome.Status != "matched"):
 					summary.Skipped++
+					if t.Logger != nil {
+						status := outcome.Status
+						reason := outcome.Reason
+						if errors.Is(repairErr, alacrepair.ErrMissingISRC) {
+							status = "missing_isrc"
+							reason = repairErr.Error()
+						} else if errors.Is(repairErr, ammp4.ErrALACNotFound) {
+							status = "not_alac"
+							reason = repairErr.Error()
+						}
+						t.Logger.Info("alac repair: track skipped",
+							"path", cand.path, "status", status, "reason", reason,
+							"request_id", outcome.RequestID, "duration_ms", trackDurMS)
+					}
 				default:
 					summary.Failed++
 					if summary.LastError == "" && repairErr != nil {
 						summary.LastError = repairErr.Error()
+					}
+					if t.Logger != nil {
+						t.Logger.Warn("alac repair: track failed",
+							"path", cand.path, "status", outcome.Status, "reason", outcome.Reason,
+							"request_id", outcome.RequestID, "duration_ms", trackDurMS, "error", repairErr)
 					}
 				}
 				migrated, skipped, failed, bytesDone := summary.Migrated, summary.Skipped, summary.Failed, summary.BytesWritten
@@ -420,6 +465,12 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 	doneAt := time.Now().UTC()
 	summary.DurationMS = doneAt.Sub(started).Milliseconds()
 	summary.CompletedAt = &doneAt
+	if t.Logger != nil {
+		t.Logger.Info("alac repair run finished",
+			"scope", scope, "dir", strings.TrimSpace(opts.Dir),
+			"migrated", summary.Migrated, "skipped", summary.Skipped,
+			"failed", summary.Failed, "duration_ms", summary.DurationMS)
+	}
 	return summary, nil
 }
 
