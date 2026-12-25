@@ -5,10 +5,13 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/outputrule"
 )
 
 func setTestLocale(t *testing.T, tag string) {
@@ -148,4 +151,30 @@ func TestRegionNameLocalized(t *testing.T) {
 		t.Fatalf("ja region.Name(us) = %q, want localized Japanese name", got)
 	}
 	setTestLocale(t, "en")
+}
+
+func TestRuleConditionLabelFollowsEditorLocale(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, loc := range locales.Supported {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+			got := ruleConditionLabel("album_id")
+			if (loc == "en" && got != "Album ID") || (loc != "en" && (got == "" || got == "Album ID")) {
+				t.Errorf("[%s] ruleConditionLabel(album_id) = %q", loc, got)
+			}
+			a, _ := newTestApp(remoteSettings())
+			a.GoSettings("rules")
+			a.openRuleSheet(&client.Rule{
+				ID: "r-album-id", Name: "Album ID check",
+				Conditions: []outputrule.Condition{{Field: "album_id", Op: "eq", Value: "1440857781"}},
+			}, "")
+			tt := stillTester(a.View, 1280, 800)
+			defer func() { tt.SetLocale(""); tt.Close() }()
+			tt.SetLocale(loc)
+			tt.Frame()
+			if !tt.HasText(got) {
+				t.Errorf("[%s] rule editor missing condition label %q", loc, got)
+			}
+		})
+	}
 }

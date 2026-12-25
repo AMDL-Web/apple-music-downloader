@@ -738,6 +738,15 @@ func UpgradeGuideSubtitle() string {
 	)
 }
 
+func UpgradeLegacyGuideSubtitle() string {
+	return pickLang(
+		"Migration helps older songs start faster. New downloads already do.",
+		"一次迁移就能让旧歌更快起播。新下载的歌曲已采用新布局。",
+		"一次移轉就能讓舊歌更快播放。新下載的歌曲已採用新配置。",
+		"一度の移行で再生開始を最適化。新規分は適用済みです。",
+	)
+}
+
 func UpgradeGuideScanningSubtitle() string {
 	return pickLang(
 		"Inspecting M4A box headers in your library without decoding audio.",
@@ -856,6 +865,15 @@ func UpgradeFaststartSub(sizeText string) string {
 		"优化起播和标签编辑 · 预计重写 %s",
 		"頭置 moov 與標籤緩衝 · 預計重寫 %s",
 		"moov 先頭配置 + バッファ · %s",
+	), sizeText)
+}
+
+func UpgradeLegacyFaststartStatusSub(sizeText string) string {
+	return fmt.Sprintf(pickLang(
+		"Faster playback start · %s to rewrite",
+		"优化起播 · 预计重写 %s",
+		"加快起播 · 預計重寫 %s",
+		"再生開始を高速化 · 書き換え予定 %s",
 	), sizeText)
 }
 
@@ -1270,7 +1288,7 @@ func SetupUpgradeFactKeepTitle() string {
 func SetupUpgradeFactKeepBody() string {
 	return pickLang(
 		"Music files, database, naming templates, codecs, and hooks are untouched.",
-		"音乐文件、数据库、命名模板、音质偏好与 Hook 均不会改动。",
+		"音乐文件、数据库、命名模板、音质偏好与钩子均不会改动。",
 		"音樂檔案、資料庫、命名範本、音質偏好與 Hook 均不會改動。",
 		"音楽ファイル・DB・命名規則・音質・フック設定は一切触れません。",
 	)

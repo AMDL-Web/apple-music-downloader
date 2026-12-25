@@ -747,11 +747,11 @@ func (st *spatialStageState) step(now time.Time, snap spatial.SceneSnapshot, has
 			activeObj--
 		}
 		layoutTag := stringsUpperLayout(st.lastSnap.Layout)
+		target := layoutTag
 		if st.lastSnap.Head != "" && st.lastSnap.Layout == spatial.Binaural {
-			st.pendingStatus = fmt.Sprintf("Dolby Atmos · %d Obj · %s", activeObj, st.lastSnap.Head)
-		} else {
-			st.pendingStatus = fmt.Sprintf("Dolby Atmos · %d Obj · %s", activeObj, layoutTag)
+			target = st.lastSnap.Head
 		}
+		st.pendingStatus = locales.PlayerSpatialStatus(activeObj, target)
 	}
 }
 

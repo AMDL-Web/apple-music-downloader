@@ -3964,6 +3964,7 @@
   "ruleAlbumArtistCount": "Album artist count",
   "ruleTrackTitle": "Track title",
   "ruleAlbumTitle": "Album title",
+  "ruleAlbumID": "Album ID",
   "ruleGenre": "Genre",
   "ruleYear": "Release year",
   "ruleDate": "Release date",

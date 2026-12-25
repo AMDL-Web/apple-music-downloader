@@ -2,10 +2,13 @@ package ui
 
 import (
 	"testing"
+	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -816,5 +819,53 @@ func TestWelcome27QuickSetupNotchAndMVSettings(t *testing.T) {
 	}
 	if act.applied == nil || act.applied.LastSeenVersion != "2.7" {
 		t.Fatalf("expected LastSeenVersion=2.7 after opening MV settings, got %+v", act.applied)
+	}
+}
+
+func TestSetupUpgradeLegacyFaststartNoDuplicateCopy(t *testing.T) {
+	ui.TakeTurn(t)
+	legacy := &mode.LegacyWrapper{
+		WrapperAddress: "http://127.0.0.1:20020", HasWrapperDir: true,
+		Accounts: []mode.LegacyAccount{{ID: "1", Name: "demo@example.com"}},
+	}
+	for _, loc := range locales.Supported {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+			a, _ := newTestApp(remoteSettings())
+			a.Store.Upgrades.Loaded = true
+			a.Store.Upgrades.Tools = []client.UpgradeTool{{
+				ID: client.UpgradeToolFaststartM4A, State: client.UpgradeStateIdle,
+				Probe: &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 312, Compliant: 1108, EstimatedBytes: 18 << 30},
+			}}
+			a.OpenUpgradePipeline(legacy, true, true)
+			a.advanceUpgradeStage()
+
+			tt := stillTester(a.View, 1280, 800)
+			defer func() { tt.SetLocale(""); tt.Close() }()
+			tt.SetLocale(loc)
+			tt.Frame()
+
+			counts := map[string]int{}
+			for _, txt := range tt.Texts() {
+				counts[txt]++
+			}
+			title, caption := locales.UpgradeFaststartTitle(), locales.UpgradeLegacyFaststartSub()
+			if counts[title] != 1 || counts[caption] != 1 {
+				t.Errorf("[%s] legacy stage-2 counts title=%d caption=%d (want 1 each): %q", loc, counts[title], counts[caption], tt.Texts())
+			}
+			for txt, n := range counts {
+				if n > 1 && utf8.RuneCountInString(txt) > 12 {
+					t.Errorf("[%s] duplicate explanatory copy (%dx): %q", loc, n, txt)
+				}
+			}
+			// Modern server control: keeps distinct title and 1-line UpgradeGuideSubtitle.
+			a.Store.Upgrades.Tools[0].SupportsTagPadding = true
+			a.Sync()
+			tt.Frame()
+			sub := locales.UpgradeGuideSubtitle()
+			if r, ok := tt.Find(sub); !ok || ui.ShapeText(sub, style.FontSize(13.5), 0).Width > r.W+1.5 {
+				t.Errorf("[%s] modern stage-2 subtitle missing/clipped: ok=%v bounds=%v", loc, ok, r)
+			}
+		})
 	}
 }

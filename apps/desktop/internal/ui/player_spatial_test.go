@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -456,7 +457,7 @@ func TestSpatialExplanatoryTextsSingleLineAllLocales(t *testing.T) {
 				{"spatial-loading", locales.PlayerSpatialLoading, 900, 14},
 				{"spatial-switch-prompt", locales.PlayerSpatialSwitchPrompt, 900, 14},
 				{"spatial-unavailable", locales.PlayerSpatialUnavailable, 900, 14},
-				{"spatial-hint", locales.PlayerSpatialHint, 1200, 11},
+				{"spatial-hint", locales.PlayerSpatialHint, 366, 10.5},
 			}
 			// Resolve copy while this tester owns the requested locale.
 			// Building the strings before SetLocale reads the previous case.
@@ -478,9 +479,75 @@ func TestSpatialExplanatoryTextsSingleLineAllLocales(t *testing.T) {
 			for _, tc := range cases {
 				want := tc.text()
 				r, ok := tt.Find(want)
-				if want == "" || !ok || r.W <= 0 || r.H <= 0 || r.H > tc.size*1.4*1.45 || r.W > tc.maxW+1 {
-					t.Errorf("[%s] %s: expected one visible line within %.0f, got %v for %q", loc, tc.name, tc.maxW, r, want)
+				natW := ui.ShapeText(want, style.FontSize(tc.size), 0).Width
+				if want == "" || !ok || r.W <= 0 || r.H <= 0 || r.H > tc.size*1.4*1.45 || r.W > tc.maxW+1 || natW > tc.maxW+1 {
+					t.Errorf("[%s] %s: expected one visible line within %.0f (natW=%.1f), got %v for %q", loc, tc.name, tc.maxW, natW, r, want)
 				}
+			}
+		})
+	}
+}
+
+func TestSpatialPopoverHintAndLocalizedHUD(t *testing.T) {
+	ui.TakeTurn(t)
+	opts := spatial.BinauralOptions{Head: "D2", Room: spatial.RoomDry, Dynamics: true}
+	for _, loc := range locales.Supported {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+			prefs := mode.DefaultSettings()
+			prefs.Mode = mode.Standalone
+			a, act := newTestApp(prefs)
+			a.Act = applyingActions{fakeActions: act, app: a}
+			p := NewPlayback()
+			a.Player = p
+			p.Available.Set(true)
+			p.Begin([]listening.Track{{ID: "atmos-1", Title: "Orbit", Artist: "SyngUp"}}, listening.Start{})
+			p.Update(listening.Status{
+				ID: "atmos-1", Playing: true, Codec: "ec3", Position: 2 * time.Second, Duration: 16 * time.Second,
+				Signal: playerstate.Signal{SampleRate: 48000, Bitrate: 768000, Quality: playerstate.SlotAtmosEC3, SpatialLayout: "binaural"},
+				Spatial: &playerstate.SpatialControl{
+					Scene: func() (spatial.SceneSnapshot, bool) {
+						return sampleSpatialSnapshot(spatial.ObjectMix{}, spatial.Tuning{HeightScale: 1}, spatial.Orientation{}, opts), true
+					},
+					Binaural: func() spatial.BinauralOptions { return opts },
+				},
+			})
+			p.expanded.Set(true)
+
+			tt := stillTester(a.View, 1280, 800)
+			defer func() { tt.SetLocale(""); tt.Close() }()
+			tt.SetLocale(loc)
+			tt.Advance(500 * time.Millisecond)
+			tt.MoveTo(ui.Point{X: 640, Y: 400})
+			tt.Advance(250 * time.Millisecond)
+			if err := tt.Click(locales.PlayerSpatial()); err != nil {
+				t.Fatalf("[%s] open spatial stage: %v", loc, err)
+			}
+			tt.Advance(450 * time.Millisecond)
+
+			var hud string
+			for _, txt := range tt.Texts() {
+				if strings.HasPrefix(txt, "Dolby Atmos · ") && strings.HasSuffix(txt, " · D2") {
+					hud = txt
+					break
+				}
+			}
+			if hud == "" {
+				t.Fatalf("[%s] spatial HUD status not found in %q", loc, tt.Texts())
+			}
+			if (loc == "en" && !strings.Contains(hud, "7 Obj")) || (loc != "en" && strings.Contains(hud, " Obj ·")) {
+				t.Errorf("[%s] unexpected spatial HUD: %q", loc, hud)
+			}
+			if r, ok := tt.Find(hud); !ok || ui.ShapeText(hud, style.Of(style.FontSize(11), style.FontWeight(550)), 0).Width > r.W+1.5 {
+				t.Errorf("[%s] spatial HUD clipped: ok=%v bounds=%v text=%q", loc, ok, r, hud)
+			}
+			if err := tt.Click(locales.PlayerSpatialControls()); err != nil {
+				t.Fatalf("[%s] open spatial controls: %v", loc, err)
+			}
+			tt.Advance(250 * time.Millisecond)
+			hint := locales.PlayerSpatialHint()
+			if r, ok := tt.Find(hint); !ok || r.H > 10.5*1.35*1.45 || ui.ShapeText(hint, style.FontSize(10.5), 0).Width > r.W+1.5 {
+				t.Errorf("[%s] popover hint wrapped/clipped: ok=%v bounds=%v text=%q", loc, ok, r, hint)
 			}
 		})
 	}

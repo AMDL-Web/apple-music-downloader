@@ -16825,6 +16825,18 @@ func (msgs Messages) RuleAlbumTitle() string {
 	return Catalog.Format(msgs.locale, "ruleAlbumTitle", nil)
 }
 
+// RuleAlbumID says "Album ID"
+// in the language the app shows.
+func RuleAlbumID() string {
+	return Catalog.Say("ruleAlbumID", nil)
+}
+
+// RuleAlbumID says "Album ID"
+// in the language of msgs.
+func (msgs Messages) RuleAlbumID() string {
+	return Catalog.Format(msgs.locale, "ruleAlbumID", nil)
+}
+
 // RuleGenre says "Genre"
 // in the language the app shows.
 func RuleGenre() string {

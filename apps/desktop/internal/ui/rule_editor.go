@@ -34,7 +34,7 @@ func ruleConditionLabel(key string) string {
 	case "release_year":
 		return locales.RuleYear()
 	case "album_id":
-		return "Album ID"
+		return locales.RuleAlbumID()
 	case "artist_count":
 		return locales.RuleArtistCount()
 	case "album_artist_count":

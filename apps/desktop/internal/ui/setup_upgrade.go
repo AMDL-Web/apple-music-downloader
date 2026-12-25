@@ -773,7 +773,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				title := a.currentUpgradeTitle()
 				sub := locales.UpgradeGuideSubtitle()
 				if bk.legacyServer {
-					sub = locales.UpgradeFaststartTitle()
+					sub = locales.UpgradeLegacyGuideSubtitle()
 				}
 				if isFLAC {
 					if f.upgradeStageIdx > 0 || !f.upgradeWelcomeFlow {
@@ -1617,7 +1617,7 @@ func (a *App) toolSubText(toolID string) string {
 				return locales.UpgradeTagSub(formatUpgradeBytes(t.Probe.EstimatedBytes))
 			}
 			if !a.supportsTagPadding() {
-				return locales.UpgradeLegacyFaststartSub()
+				return locales.UpgradeLegacyFaststartStatusSub(formatUpgradeBytes(t.Probe.EstimatedBytes))
 			}
 			return locales.UpgradeFaststartSub(formatUpgradeBytes(t.Probe.EstimatedBytes))
 		}
