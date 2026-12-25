@@ -358,13 +358,16 @@ func (a *App) miniVideoPoster() {
 // the optional read, so changing songs or closing the deck cancels it.
 // A pending or late response can never light a different album.
 func (a *App) deckVideo() func() *ui.VideoPlayer {
+	if a.Motion == nil || a.NoMotion {
+		return func() *ui.VideoPlayer { return nil }
+	}
 	p := a.Player
 	master := ui.NewSignal("")
 	type motionTrackKey struct {
 		id, storefront, motion string
 	}
 	ui.Watch(func() motionTrackKey {
-		if a.Motion == nil || a.NoMotion || ui.Current().Preferences().ReduceMotion {
+		if ui.Current().Preferences().ReduceMotion {
 			return motionTrackKey{}
 		}
 		// Check the global switch before using even a cached album URL.

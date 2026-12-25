@@ -732,13 +732,6 @@ func TestPlayerReactiveDiagnosticsAcrossLifecycle(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	synctest.Test(t, func(t *testing.T) {
-		assertClean := func(tt *ui.Tester, phase string) {
-			t.Helper()
-			if u, w, sw := tt.Untracked(), tt.OwnedWrites(), tt.StoreWrites(); len(u) > 0 || len(w) > 0 || len(sw) > 0 {
-				t.Errorf("[%s] reactive diagnostics: untracked=%v owned=%v store=%v", phase, u, w, sw)
-			}
-		}
-
 		// 1. Warm mount with lyrics + async TrackStreams opened BEFORE resolve,
 		// quality switch, track change, disconnect, and stereo->Atmos auto-switch.
 		prefs := mode.DefaultSettings()
@@ -879,7 +872,7 @@ func TestPlayerReactiveDiagnosticsAcrossLifecycle(t *testing.T) {
 			t.Fatalf("open disconnected quality popover: %v", err)
 		}
 		tt.Frame()
-		assertClean(tt, "lyrics-quality-track-disconnect")
+		assertZeroDiagnostics(t, tt, "lyrics-quality-track-disconnect")
 
 		// 2. Warm mount directly onto Spatial Stage: preserves initial SpatialControl
 		// values (Room, Dynamics, Height, Focus, Orientation, ObjectMix) with zero OwnedWrites.
@@ -939,6 +932,6 @@ func TestPlayerReactiveDiagnosticsAcrossLifecycle(t *testing.T) {
 		if !okDyn || dynSw.Checked {
 			t.Fatalf("initial spatial Dynamics=false lost: ok=%v checked=%v", okDyn, dynSw.Checked)
 		}
-		assertClean(tt2, "spatial-warm-mount")
+		assertZeroDiagnostics(t, tt2, "spatial-warm-mount")
 	})
 }

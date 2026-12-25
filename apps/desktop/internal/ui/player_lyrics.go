@@ -240,16 +240,22 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, sca
 	width := size.Width - 2*padX
 	scroll := ui.NewScrollState()
 	list := ui.ScrollView().FractionalScroll().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill), reveal).TrackScroll(scroll)
-	fadeValues := edgeFade.NewValues()
-	fadeTop, fadeBottom := edgeFade.Uniform("Top"), edgeFade.Uniform("Bottom")
-	ui.Effect(func() {
-		if c.PreparingGPU() {
-			list.Effect(nil)
-			return
-		}
-		fadeValues.Float(fadeTop, size.Height*.16).Float(fadeBottom, size.Height*.21)
-		list.Effect(edgeFade.Effect(shader.Options{Values: fadeValues}))
-	})
+	installFade := func() {
+		values := edgeFade.NewValues()
+		values.Float(edgeFade.Uniform("Top"), size.Height*.16).Float(edgeFade.Uniform("Bottom"), size.Height*.21)
+		list.Effect(edgeFade.Effect(shader.Options{Values: values}))
+	}
+	// PreparingGPU only has a dependency during startup. Once the device
+	// is ready (or on a software host), the effect can be installed directly.
+	if ui.Untrack(c.PreparingGPU) {
+		ui.Watch(c.PreparingGPU, func(waiting, _ bool) {
+			if !waiting {
+				installFade()
+			}
+		})
+	} else {
+		installFade()
+	}
 	clock := lyricClock{p.State.Peek(), c.Now()}
 	initial := lyrics.IndexAt(lines, clock.st.Position)
 	if still {
