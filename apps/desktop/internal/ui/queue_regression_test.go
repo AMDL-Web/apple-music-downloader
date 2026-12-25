@@ -49,8 +49,9 @@ func queueRegApp(t *testing.T, custom func(http.ResponseWriter, *http.Request) b
 	}))
 	a, run := threadApp(t, remoteSettings(), c, nil)
 	a.Settings.HideSidebar = true
-	a.Store.ApplySnapshot(client.DownloadList{})
-	run(func() bool { return a.Store.Loaded })
+	// Wait for FollowFeed's initial snapshot AND Live SSE stream so a late
+	// empty snapshot cannot arrive mid-test and wipe seeded jobs or DetailID.
+	run(func() bool { return a.Store.Loaded && a.Store.Conn.Phase == client.Live })
 	return a, run
 }
 
@@ -371,9 +372,12 @@ func TestQueueRowMenuAndMissingTab(t *testing.T) {
 			row, click   string
 			want, forbid []string
 		}{
-			{"Paused Partial", locales.ActionResume(), []string{locales.ActionResume()}, []string{locales.ActionDownloadAgain()}},
 			{"Failed Partial", "", []string{locales.ActionRetry(), locales.ActionDownloadAgain()}, nil},
 			{"Done Album", "", []string{locales.ActionDownloadAgain()}, nil},
+			// Run the mutating Resume click last so its async recordsChanged()
+			// refresh from the empty mock handler cannot wipe the seeded rows
+			// before the other rows' menus are inspected.
+			{"Paused Partial", locales.ActionResume(), []string{locales.ActionResume()}, []string{locales.ActionDownloadAgain()}},
 		} {
 			menu := openRowMenuItem(t, tt, tc.row, tc.click)
 			for _, w := range tc.want {
