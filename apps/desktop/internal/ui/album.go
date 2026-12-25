@@ -803,6 +803,9 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 				if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
 					disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: adaptiveInk.Warn}
 					break
+				} else if dmg.IsRemoteRepaired() {
+					disp = trackStateDisp{ic: icCheck, text: locales.TrackStateALACRepaired(), col: adaptiveInk.OK}
+					break
 				}
 				if fb := trackCodecFallback(&s.Search.Album, t.ID, m.item); fb.HasFallback() {
 					if fb.IsLossyDowngrade() {
@@ -818,6 +821,9 @@ func (a *App) trackLine(live *albumLiveCache, initial client.AlbumTrack, curTrac
 			mode = stateModeWord
 			if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
 				disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: adaptiveInk.Warn}
+				break
+			} else if dmg.IsRemoteRepaired() {
+				disp = trackStateDisp{ic: icCheck, text: locales.TrackStateALACRepaired(), col: adaptiveInk.OK}
 				break
 			}
 			if fb := trackCodecFallback(&s.Search.Album, t.ID, nil); fb.HasFallback() {
@@ -1274,6 +1280,9 @@ func (a *App) trackLineMobile(live *albumLiveCache, initial client.AlbumTrack, c
 				if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
 					disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: adaptiveInk.Warn}
 					break
+				} else if dmg.IsRemoteRepaired() {
+					disp = trackStateDisp{ic: icCheck, text: locales.TrackStateALACRepaired(), col: adaptiveInk.OK}
+					break
 				}
 				if fb := trackCodecFallback(&s.Search.Album, t.ID, m.item); fb.HasFallback() {
 					if fb.IsLossyDowngrade() {
@@ -1289,6 +1298,9 @@ func (a *App) trackLineMobile(live *albumLiveCache, initial client.AlbumTrack, c
 			mode = stateModeWord
 			if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
 				disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: adaptiveInk.Warn}
+				break
+			} else if dmg.IsRemoteRepaired() {
+				disp = trackStateDisp{ic: icCheck, text: locales.TrackStateALACRepaired(), col: adaptiveInk.OK}
 				break
 			}
 			if fb := trackCodecFallback(&s.Search.Album, t.ID, nil); fb.HasFallback() {

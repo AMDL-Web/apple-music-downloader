@@ -118,6 +118,33 @@ func TestDescribeALACRepairedEmitsWarningWithTrackAndTimestamps(t *testing.T) {
 		Phase:   "alac",
 		Payload: untouchedPayload,
 	})
+
+	// Verified remote lossless repair must render as ActivityDone (calm positive)
+	// with timestamps and duration rather than a damage warning.
+	remotePayload, err := json.Marshal(map[string]any{
+		"index":                 1,
+		"sample_rate":           44100,
+		"remote_repaired":       true,
+		"damaged_escape_frames": 4,
+		"frame_indices":         []int{997, 1252, 1253, 1879},
+		"samples_per_frame":     4096,
+		"duration_ms":           2400,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteText, remoteKind, remoteOK := describe(&Job{}, domain.Event{
+		ItemID:  "item-4",
+		Type:    domain.EventALACRepaired,
+		Phase:   "alac",
+		Payload: remotePayload,
+	})
+	if !remoteOK || remoteKind != ActivityDone {
+		t.Fatalf("remote repaired describe = (%v, %v, %q), want (true, ActivityDone)", remoteOK, remoteKind, remoteText)
+	}
+	if !strings.Contains(remoteText, "4") || !strings.Contains(remoteText, "2.4s") {
+		t.Errorf("remote repaired activity text = %q, want frame count and duration", remoteText)
+	}
 	if !untouchedOK || untouchedKind != ActivityWarn {
 		t.Fatalf("untouched describe = (%v, %v), want (true, ActivityWarn)", untouchedOK, untouchedKind)
 	}

@@ -738,6 +738,72 @@ func (s *Store) UpdateFileALACDamage(ctx context.Context, file DoneFile, next *d
 	})
 }
 
+// RecordFileALACRepairEvent appends an EventALACRepaired activity entry onto
+// the run that last wrote file (when linked via files.last_run_id), so post-hoc
+// remote lossless repairs appear in the album/job Activity Log immediately.
+func (s *Store) RecordFileALACRepairEvent(ctx context.Context, file DoneFile, dmg *domain.ALACDamage, requestID string, durMS int64, now time.Time) (domain.Event, bool, error) {
+	if dmg == nil {
+		return domain.Event{}, false, nil
+	}
+	var lastRunID string
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+fileKeyWhere, fileKeyArgs(file.Key)...).Scan(&lastRunID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.Event{}, false, nil
+		}
+		return domain.Event{}, false, err
+	}
+	if lastRunID == "" {
+		return domain.Event{}, false, nil
+	}
+	var itemID, title string
+	var idx, sampleRate int
+	_ = s.db.QueryRowContext(ctx,
+		`SELECT id, idx, title, sample_rate FROM run_items WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ? LIMIT 1`,
+		lastRunID, string(file.Key.OwnerKind), file.Key.OwnerID, file.Key.SongID, itemSlot(file.Key.Slot),
+	).Scan(&itemID, &idx, &title, &sampleRate)
+	if sampleRate <= 0 {
+		sampleRate = file.SampleRate
+	}
+	cp := dmg.Clone()
+	cp.Concealed = false
+	cp.RemoteRepaired = true
+	if cp.RepairedAt == "" {
+		cp.RepairedAt = now.UTC().Format(time.RFC3339)
+	}
+	n := cp.AffectedFrames()
+	payloadMap := map[string]any{
+		"index":                 idx,
+		"title":                 title,
+		"sample_rate":           sampleRate,
+		"remote_repaired":       true,
+		"damaged_escape_frames": n,
+		"duration_ms":           durMS,
+	}
+	if len(cp.FrameIndices) > 0 {
+		payloadMap["frame_indices"] = cp.FrameIndices
+	}
+	if cp.SamplesPerFrame > 0 {
+		payloadMap["samples_per_frame"] = cp.SamplesPerFrame
+	}
+	if requestID != "" {
+		payloadMap["request_id"] = requestID
+	}
+	rawPayload, _ := json.Marshal(payloadMap)
+	ev, err := addEvent(ctx, s.db, domain.Event{
+		JobID:     lastRunID,
+		ItemID:    itemID,
+		Type:      domain.EventALACRepaired,
+		Phase:     "alac",
+		Message:   cp.Summary(sampleRate),
+		Payload:   rawPayload,
+		CreatedAt: now,
+	})
+	if err != nil {
+		return domain.Event{}, false, err
+	}
+	return ev, true, nil
+}
+
 // ClearFileALACDamageByPath clears alac_damage on every done file slot whose
 // stored path matches absPath (case/separator folded) and returns the affected
 // owning records so callers can broadcast resource_updated events.

@@ -11242,6 +11242,9 @@ components:
           type: string
           format: date-time
           description: UTC RFC 3339 timestamp when remote lossless repair succeeded.
+        repaired_via:
+          type: string
+          description: Normalized host of the remote v2 repair endpoint that verified and restored the track (for example "repair.amdl.dev"), when known.
     CodecFallback:
       type: object
       required: [requested_codec, actual_codec, is_downgrade]

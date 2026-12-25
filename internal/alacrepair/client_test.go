@@ -256,6 +256,42 @@ func TestNormalizeISRC(t *testing.T) {
 	}
 }
 
+func TestEndpointHostAndFormatAlacRepairedTag(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"https://repair.amdl.dev", "repair.amdl.dev"},
+		{"https://REPAIR.AMDL.DEV:443/v2", "repair.amdl.dev"},
+		{"https://repair.example.com:8443/prefix", "repair.example.com:8443"},
+		{"http://example.com:80", "example.com"},
+		{"not-a-url", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := EndpointHost(tc.raw); got != tc.want {
+			t.Errorf("EndpointHost(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	ch := &ammp4.ALACTrackChallenge{
+		Params: ammp4.ALACParams{SampleRate: 44100, MaxSamplesPerFrame: 4096},
+		Frames: []ammp4.ALACFrameChallenge{{Pkt0: 246}},
+	}
+	ts := time.Date(2026, 12, 25, 21, 20, 36, 0, time.UTC)
+	got := FormatAlacRepairedTag(ch, "repair.amdl.dev", ts)
+	want := "result=repaired; repaired=1; frames=#246@22.848; verified=proof_sha256; via=repair.amdl.dev; at=2026-12-25T21:20:36Z; by=amdl"
+	if got != want {
+		t.Fatalf("FormatAlacRepairedTag(with via) =\n  %q\nwant:\n  %q", got, want)
+	}
+	gotNoVia := FormatAlacRepairedTag(ch, "", ts)
+	wantNoVia := "result=repaired; repaired=1; frames=#246@22.848; verified=proof_sha256; at=2026-12-25T21:20:36Z; by=amdl"
+	if gotNoVia != wantNoVia {
+		t.Fatalf("FormatAlacRepairedTag(no via) =\n  %q\nwant:\n  %q", gotNoVia, wantNoVia)
+	}
+}
+
 // Minimal local test builders for uncompressed ALAC escape frames & MP4 container.
 func buildEscapePacketForTest(sampleBits, channels int, left, right []int32, corruptTail4 []byte) []byte {
 	n := len(left)

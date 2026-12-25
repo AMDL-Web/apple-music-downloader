@@ -988,7 +988,8 @@ func itemMetaChanged(prev, next domain.JobItem) bool {
 		return true
 	}
 	if prev.ALACDamage.HasDamage() != next.ALACDamage.HasDamage() ||
-		prev.ALACDamage.HasEscapeDamage() != next.ALACDamage.HasEscapeDamage() {
+		prev.ALACDamage.HasEscapeDamage() != next.ALACDamage.HasEscapeDamage() ||
+		prev.ALACDamage.IsRemoteRepaired() != next.ALACDamage.IsRemoteRepaired() {
 		return true
 	}
 	if prev.CodecFallback.HasFallback() != next.CodecFallback.HasFallback() ||

@@ -1832,5 +1832,8 @@
   "albumBadgeALACRepaired": "ALAC 已無損修復",
   "trackStateALACRepaired": "已無損修復",
   "trackALACRepairedNote": "已透過 v2 校驗無損還原 {count} 個 ALAC 受損幀（{where}）",
-  "trackALACRepairedNotePlain": "已透過 v2 校驗無損還原 {count} 個 ALAC 受損幀"
+  "trackALACRepairedNotePlain": "已透過 v2 校驗無損還原 {count} 個 ALAC 受損幀",
+  "activityTrackALACRemoteRepaired": "{track}：ALAC 遠端無損修復 {count} 幀（{where}）",
+  "activityTrackALACRemoteRepairedPlain": "{track}：ALAC 遠端無損修復 {count} 幀",
+  "alacRepairStarting": "正在請求遠端無損修復 ALAC…"
 }

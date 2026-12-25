@@ -231,14 +231,15 @@ type appSignals struct {
 	updateNotesOpen    *ui.Signal[bool]
 	wrapperConnectOpen *ui.Signal[bool]
 
-	fieldTxt      *ui.Signal[string]
-	searchSel     *ui.Signal[string]
-	searchSelIdx  *ui.Selector[string]
-	searchKeyed   *ui.Signal[bool]
-	searchReveal  *ui.Signal[uint64]
-	artistActive  *ui.Signal[bool]
-	gridFocusReq  *ui.Signal[uint64]
-	overviewGlide *ui.Signal[bool]
+	fieldTxt         *ui.Signal[string]
+	searchSel        *ui.Signal[string]
+	searchSelIdx     *ui.Selector[string]
+	searchKeyed      *ui.Signal[bool]
+	searchReveal     *ui.Signal[uint64]
+	artistActive     *ui.Signal[bool]
+	gridFocusReq     *ui.Signal[uint64]
+	overviewGlide    *ui.Signal[bool]
+	albumRepairingID *ui.Signal[string]
 }
 
 func (a *App) ensureSignals() {
@@ -304,6 +305,7 @@ func (a *App) ensureSignals() {
 	a.sig.dropSinceNano = ui.NewSignal(dropNano)
 	a.sig.downloadAsk = ui.NewSignal(a.asking)
 	a.sig.syncGuide = ui.NewSignal(a.set.syncGuide)
+	a.sig.albumRepairingID = ui.NewSignal("")
 	a.sig.focusFieldReq = ui.NewSignal(uint64(0))
 	a.sig.jobRevs = map[string]*entityRev{}
 	a.sig.itemRevs = map[store.ItemKey]*entityRev{}

@@ -181,13 +181,16 @@ func TestFinalizeTrackOutputRemoteExactRepairAndFLACAndConcealFallback(t *testin
 	if item1.ALACDamage.HasDamage() || !item1.ALACDamage.IsRemoteRepaired() {
 		t.Fatalf("expected ALACDamage marked remote_repaired (default), got %+v", item1.ALACDamage)
 	}
+	if wantVia := client1.EndpointHost(); item1.ALACDamage.RepairedVia != wantVia {
+		t.Fatalf("expected RepairedVia=%q, got %q", wantVia, item1.ALACDamage.RepairedVia)
+	}
 	fFLAC, szFLAC := mustOpenTestFile(t, outFLAC)
 	defer func() { _ = fFLAC.Close() }()
 	blocks, _, err := readFLACMetadataBlocks(fFLAC, szFLAC)
 	if err != nil {
 		t.Fatalf("readFLACMetadataBlocks: %v", err)
 	}
-	sawAlacRepaired := false
+	var alacRepairedVal string
 	for _, b := range blocks {
 		if b.typ != flacBlockVorbisComment {
 			continue
@@ -205,12 +208,15 @@ func TestFinalizeTrackOutputRemoteExactRepairAndFLACAndConcealFallback(t *testin
 				t.Fatalf("repaired FLAC unexpectedly wrote %s=%q", kv.Key, kv.Value)
 			}
 			if strings.EqualFold(kv.Key, "ALACREPAIRED") && kv.Value != "" {
-				sawAlacRepaired = true
+				alacRepairedVal = kv.Value
 			}
 		}
 	}
-	if !sawAlacRepaired {
+	if alacRepairedVal == "" {
 		t.Fatal("expected ALACREPAIRED Vorbis comment under default mark=repaired")
+	}
+	if wantVia := "via=" + client1.EndpointHost(); !strings.Contains(alacRepairedVal, wantVia) {
+		t.Fatalf("expected ALACREPAIRED %q to include %q", alacRepairedVal, wantVia)
 	}
 
 	// Case 1b: Remote matched + mark=clear + lossless_format=alac -> clears

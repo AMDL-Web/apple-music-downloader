@@ -173,6 +173,9 @@ func formatAlacRepairedTag(dmg *domain.ALACDamage, sampleRate int, repairedAt ti
 		fields = append(fields, "frames="+framesStr)
 	}
 	fields = append(fields, "verified=proof_sha256")
+	if via := sanitizeAlacTagValue(dmg.RepairedVia); via != "" {
+		fields = append(fields, "via="+via)
+	}
 	if !repairedAt.IsZero() {
 		fields = append(fields, "at="+repairedAt.UTC().Format("2006-01-02T15:04:05Z"))
 	}
