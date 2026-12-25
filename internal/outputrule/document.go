@@ -79,16 +79,26 @@ func clonePtr[T any](v *T) *T {
 	return new(*v)
 }
 
+func cloneNonEmpty[T any](s []T) []T {
+	if len(s) == 0 {
+		return nil
+	}
+	return slices.Clone(s)
+}
+
 func cloneTests(tests []TestCase) []TestCase {
+	if len(tests) == 0 {
+		return nil
+	}
 	out := slices.Clone(tests)
 	for i := range out {
 		tc := &out[i]
 		if in := clonePtr(tc.Input); in != nil {
-			in.Artists = slices.Clone(in.Artists)
-			in.AlbumArtists = slices.Clone(in.AlbumArtists)
-			in.Genres = slices.Clone(in.Genres)
-			in.AudioTraits = slices.Clone(in.AudioTraits)
-			in.DisabledTags = slices.Clone(in.DisabledTags)
+			in.Artists = cloneNonEmpty(in.Artists)
+			in.AlbumArtists = cloneNonEmpty(in.AlbumArtists)
+			in.Genres = cloneNonEmpty(in.Genres)
+			in.AudioTraits = cloneNonEmpty(in.AudioTraits)
+			in.DisabledTags = cloneNonEmpty(in.DisabledTags)
 			tc.Input = in
 		}
 		e := &tc.Expect
@@ -97,9 +107,13 @@ func cloneTests(tests []TestCase) []TestCase {
 		e.AlbumFolder = clonePtr(e.AlbumFolder)
 		e.TrackFile = clonePtr(e.TrackFile)
 		e.CollisionFolder = clonePtr(e.CollisionFolder)
-		e.Tags = maps.Clone(e.Tags)
-		for k, v := range e.Tags {
-			e.Tags[k] = clonePtr(v)
+		if len(e.Tags) == 0 {
+			e.Tags = nil
+		} else {
+			e.Tags = maps.Clone(e.Tags)
+			for k, v := range e.Tags {
+				e.Tags[k] = clonePtr(v)
+			}
 		}
 	}
 	return out

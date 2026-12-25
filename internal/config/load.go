@@ -150,6 +150,8 @@ func dropRetiredKeys(raw []byte) ([]byte, []string) {
 	return out, dropped
 }
 
+const maxYAMLFlattenNodes = 8192
+
 func resolveAlias(n *yaml.Node) *yaml.Node {
 	for i := 0; i < 16 && n != nil && n.Kind == yaml.AliasNode && n.Alias != nil; i++ {
 		n = n.Alias
@@ -157,31 +159,55 @@ func resolveAlias(n *yaml.Node) *yaml.Node {
 	return n
 }
 
-func cloneNode(n *yaml.Node, depth int) *yaml.Node {
-	if n == nil || depth > 32 {
-		return n
+func cloneNode(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]bool) (*yaml.Node, bool) {
+	if n == nil {
+		return nil, true
+	}
+	if depth > 32 {
+		return nil, false
 	}
 	n = resolveAlias(n)
+	if n == nil || n.Kind == yaml.AliasNode || visiting[n] || *budget <= 0 {
+		return nil, false
+	}
+	*budget--
 	cp := *n
 	cp.Anchor = ""
 	if len(n.Content) > 0 {
+		visiting[n] = true
+		defer delete(visiting, n)
 		cp.Content = make([]*yaml.Node, len(n.Content))
 		for i, child := range n.Content {
-			cp.Content[i] = cloneNode(child, depth+1)
+			cloned, ok := cloneNode(child, depth+1, budget, visiting)
+			if !ok {
+				return nil, false
+			}
+			cp.Content[i] = cloned
 		}
 	}
-	return &cp
+	return &cp, true
 }
 
 // flattenMapping expands YAML merge keys (<<) and aliases in a mapping node
 // with standard precedence (explicit keys win over merged keys; earlier
 // sequence merge entries win over later ones) while keeping every scalar node's
 // original spelling and preserving duplicate explicit keys for strict decoding.
+// A shared node budget and cycle set prevent YAML alias bombs from exhausting
+// CPU or memory before yaml.v3's typed decoder runs.
 func flattenMapping(n *yaml.Node, depth int) ([]*yaml.Node, bool) {
+	budget := maxYAMLFlattenNodes
+	return flattenMappingBounded(n, depth, &budget, map[*yaml.Node]bool{})
+}
+
+func flattenMappingBounded(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]bool) ([]*yaml.Node, bool) {
 	n = resolveAlias(n)
-	if n == nil || n.Kind != yaml.MappingNode || depth > 16 {
+	if n == nil || n.Kind != yaml.MappingNode || depth > 16 || visiting[n] || *budget <= 0 {
 		return nil, false
 	}
+	*budget--
+	visiting[n] = true
+	defer delete(visiting, n)
+
 	out := make([]*yaml.Node, 0, len(n.Content))
 	seen := make(map[string]bool, len(n.Content)/2)
 	for i := 0; i+1 < len(n.Content); i += 2 {
@@ -190,7 +216,15 @@ func flattenMapping(n *yaml.Node, depth int) ([]*yaml.Node, bool) {
 			continue
 		}
 		seen[k.Value] = true
-		out = append(out, cloneNode(k, depth+1), cloneNode(v, depth+1))
+		ck, ok := cloneNode(k, depth+1, budget, visiting)
+		if !ok {
+			return nil, false
+		}
+		cv, ok := cloneNode(v, depth+1, budget, visiting)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, ck, cv)
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
@@ -200,25 +234,40 @@ func flattenMapping(n *yaml.Node, depth int) ([]*yaml.Node, bool) {
 		target := resolveAlias(v)
 		switch {
 		case target != nil && target.Kind == yaml.MappingNode:
-			if merged, ok := flattenMapping(target, depth+1); ok {
-				for j := 0; j+1 < len(merged); j += 2 {
-					if !seen[merged[j].Value] {
-						seen[merged[j].Value] = true
-						out = append(out, merged[j], merged[j+1])
-					}
+			merged, ok := flattenMappingBounded(target, depth+1, budget, visiting)
+			if !ok {
+				return nil, false
+			}
+			for j := 0; j+1 < len(merged); j += 2 {
+				if !seen[merged[j].Value] {
+					seen[merged[j].Value] = true
+					out = append(out, merged[j], merged[j+1])
 				}
 			}
 		case target != nil && target.Kind == yaml.SequenceNode:
+			if visiting[target] {
+				return nil, false
+			}
+			visiting[target] = true
 			validSeq := true
 			var seqMerged []*yaml.Node
 			for _, item := range target.Content {
-				merged, ok := flattenMapping(item, depth+1)
+				if *budget <= 0 {
+					delete(visiting, target)
+					return nil, false
+				}
+				merged, ok := flattenMappingBounded(item, depth+1, budget, visiting)
 				if !ok {
+					if *budget <= 0 {
+						delete(visiting, target)
+						return nil, false
+					}
 					validSeq = false
 					break
 				}
 				seqMerged = append(seqMerged, merged...)
 			}
+			delete(visiting, target)
 			if validSeq {
 				for j := 0; j+1 < len(seqMerged); j += 2 {
 					if !seen[seqMerged[j].Value] {
@@ -227,10 +276,26 @@ func flattenMapping(n *yaml.Node, depth int) ([]*yaml.Node, bool) {
 					}
 				}
 			} else {
-				out = append(out, cloneNode(k, depth+1), cloneNode(v, depth+1))
+				ck, ok := cloneNode(k, depth+1, budget, visiting)
+				if !ok {
+					return nil, false
+				}
+				cv, ok := cloneNode(v, depth+1, budget, visiting)
+				if !ok {
+					return nil, false
+				}
+				out = append(out, ck, cv)
 			}
 		default:
-			out = append(out, cloneNode(k, depth+1), cloneNode(v, depth+1))
+			ck, ok := cloneNode(k, depth+1, budget, visiting)
+			if !ok {
+				return nil, false
+			}
+			cv, ok := cloneNode(v, depth+1, budget, visiting)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, ck, cv)
 		}
 	}
 	return out, true

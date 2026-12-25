@@ -627,6 +627,9 @@ func RedactProxyURL(raw string) string {
 		return raw
 	}
 	if u.User == nil {
+		if (u.Opaque != "" && strings.Contains(u.Opaque, "@")) || (!strings.Contains(raw, "://") && strings.Contains(raw, "@")) {
+			return "..."
+		}
 		return raw
 	}
 	if _, hasPass := u.User.Password(); !hasPass {
@@ -676,7 +679,12 @@ func RedactWrapperAddress(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	u, err := url.Parse(raw)
+	hasScheme := strings.Contains(raw, "://")
+	parseTarget := raw
+	if !hasScheme {
+		parseTarget = "http://" + raw
+	}
+	u, err := url.Parse(parseTarget)
 	if err != nil {
 		if strings.Contains(raw, "@") {
 			return "..."
@@ -684,11 +692,18 @@ func RedactWrapperAddress(raw string) string {
 		return raw
 	}
 	if u.User == nil {
+		if u.Opaque != "" && strings.Contains(u.Opaque, "@") {
+			return "..."
+		}
 		return strings.TrimRight(raw, "/")
 	}
 	cp := *u
 	cp.User = nil
-	return strings.TrimRight(cp.String(), "/")
+	redacted := strings.TrimRight(cp.String(), "/")
+	if !hasScheme {
+		redacted = strings.TrimPrefix(redacted, "http://")
+	}
+	return redacted
 }
 
 func validateWrapperConfig(w WrapperConfig) error {
@@ -729,7 +744,7 @@ func validateWrapperConfig(w WrapperConfig) error {
 // IP address (rejecting loopback, private RFC1918/ULA, link-local / cloud
 // metadata 169.254.0.0/16, CGNAT 100.64.0.0/10, multicast, and unspecified).
 func IsPublicGlobalIP(addr netip.Addr) bool {
-	if !addr.IsValid() {
+	if !addr.IsValid() || addr.Zone() != "" {
 		return false
 	}
 	addr = addr.Unmap()
@@ -803,7 +818,7 @@ func ValidateALACRepairRemoteURL(raw string) error {
 			return fmt.Errorf("download.alac_repair_remote_url has invalid port %q", port)
 		}
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	host := strings.ToLower(strings.TrimRight(u.Hostname(), "."))
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return fmt.Errorf("download.alac_repair_remote_url must target a public HTTPS host")

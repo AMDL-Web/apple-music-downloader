@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // maxCodecFallbackReasonBytes caps CodecFallback.Reason so a verbose upstream
@@ -83,15 +84,14 @@ func normalizeFallbackReason(reason string) string {
 	if len(reason) <= maxCodecFallbackReasonBytes {
 		return reason
 	}
-	// Trim cleanly on UTF-8 rune boundaries.
-	out := reason[:maxCodecFallbackReasonBytes-1]
-	for len(out) > 0 && (out[len(out)-1]&0xc0) == 0x80 {
-		out = out[:len(out)-1]
+	// Trim cleanly on UTF-8 rune boundaries so the final string including the
+	// 3-byte ellipsis stays within maxCodecFallbackReasonBytes.
+	const ellipsis = "…"
+	limit := maxCodecFallbackReasonBytes - len(ellipsis)
+	for limit > 0 && !utf8.RuneStart(reason[limit]) {
+		limit--
 	}
-	if len(out) > 0 && out[len(out)-1] >= 0x80 {
-		out = out[:len(out)-1]
-	}
-	return strings.TrimSpace(out) + "…"
+	return strings.TrimSpace(reason[:limit]) + ellipsis
 }
 
 // HasFallback reports whether f records a real fallback to a different codec.
