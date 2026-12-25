@@ -32,7 +32,8 @@ type AlbumPage struct {
 
 	// Run is what a finished record lacks while no run of it is in the
 	// store, read once from the backend (WatchRun).
-	Run PageRun
+	Run    PageRun
+	runGen uint64
 
 	gen    int
 	cancel context.CancelFunc
@@ -511,6 +512,20 @@ func (s *Store) TrackMarkWith(t client.AlbumTrack, albumMark MarkState, item *do
 // runWait bounds the reads of a record's size and last run.
 const runWait = 15 * time.Second
 
+// invalidateAlbumRun forces the next WatchRun to re-read persisted record
+// files (ALACDamage, CodecFallback, Size, Storefront) while keeping the
+// currently displayed figures visible until fresh data arrives, and fences
+// out any older in-flight WatchRun read.
+func (s *Store) invalidateAlbumRun() {
+	p := &s.Search.Album
+	if p.ID == "" || p.Run.Key == "" {
+		return
+	}
+	p.runGen++
+	p.Run.Key = ""
+	s.markDirty(DirtyAlbum)
+}
+
 // WatchRun reads the size and the time of the page's record while want: a
 // finished record with no run in the store. It asks once for each state of
 // the record, and keeps the figures it has until the new ones come.
@@ -526,6 +541,9 @@ func (s *Store) WatchRun(want bool) {
 	}
 	if j := s.Detail(); j != nil {
 		key += ":" + j.ID + ":" + string(j.Status)
+	}
+	if p.runGen > 0 {
+		key += ":r" + strconv.FormatUint(p.runGen, 10)
 	}
 	if p.Run.Key == key {
 		return
