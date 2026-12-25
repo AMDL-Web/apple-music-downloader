@@ -11,10 +11,18 @@
   // Light, dark or the system's: both theme switches (header and menu) show
   // the choice.
   const switches = [...document.querySelectorAll('[data-theme-set]')];
+  // Keep each original media query so returning to System follows OS
+  // changes for the screenshots and for browser chrome together.
+  const themeMedia = ['light', 'dark'].map(theme => {
+    const query = '(prefers-color-scheme: ' + theme + ')';
+    const nodes = document.querySelectorAll('picture source[media="' + query + '"], meta[name="theme-color"][media="' + query + '"]');
+    return { theme, query, nodes };
+  });
   const showTheme = () => {
     const current = root.getAttribute('data-theme') || 'system';
-    for (const source of document.querySelectorAll('picture source')) {
-      source.media = current === 'system' ? '(prefers-color-scheme: dark)' : current === 'dark' ? 'all' : 'not all';
+    for (const { theme, query, nodes } of themeMedia) {
+      const media = current === 'system' ? query : current === theme ? 'all' : 'not all';
+      for (const node of nodes) if (node.media !== media) node.media = media;
     }
     for (const b of switches) {
       const on = b.dataset.themeSet === current;
@@ -23,6 +31,9 @@
     }
   };
   showTheme();
+  // The preload scanner only knows the system theme. Start the high-priority
+  // request once the saved override has selected the right picture source.
+  document.querySelector('#panel-view-search img').loading = 'eager';
   for (const b of switches) {
     b.addEventListener('click', () => {
       const value = b.dataset.themeSet;
@@ -156,7 +167,9 @@
         gallery.classList.toggle('back', previous > tabs.indexOf(tab));
         position = undefined;
         draw();
-        if (tour.getBoundingClientRect().top > innerHeight * .26) tour.scrollIntoView({ block: 'start' });
+      }
+      if (gallery && ((!search.hidden && search.classList.contains('flying')) || tour.getBoundingClientRect().top > innerHeight * .26)) {
+        tour.scrollIntoView({ block: 'start' });
       }
     };
     if (chapters) selectStep = select;

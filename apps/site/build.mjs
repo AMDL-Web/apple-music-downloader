@@ -245,7 +245,7 @@ function tour(s, lang) {
     return {
       id: `view-${id}`,
       labelHtml: `${icon(glyph, 18)}<span>${esc(shot.tab)}</span>`,
-      html: `<figure><picture>${source}<img width="1920" height="1200" src="${src}" alt="${esc(shot.alt)}" ${index ? 'loading="lazy"' : 'fetchpriority="high"'}></picture>
+      html: `<figure><picture>${source}<img width="1920" height="1200" src="${src}" alt="${esc(shot.alt)}" loading="lazy"${index ? '' : ' fetchpriority="high"'}></picture>
         <figcaption>${esc(shot.caption)}</figcaption></figure>`,
     };
   });

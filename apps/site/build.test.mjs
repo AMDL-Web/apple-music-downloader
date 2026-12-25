@@ -125,7 +125,26 @@ describe('built site', () => {
         const gaps = [first.top - group.top, group.bottom - first.bottom, first.left - group.left, group.right - last.right];
         if (Math.max(...gaps) - Math.min(...gaps) > .1) failures.push('uneven control padding: ' + gaps);
       }
+      // While the sleeves are still flying, switching back to Search must
+      // finish their landing even when the tabs are already near the top.
       const tour = document.getElementById('tour');
+      const search = document.getElementById('panel-view-search');
+      document.documentElement.style.scrollBehavior = 'auto';
+      scrollTo({ top: bounds(tour).top + scrollY - innerHeight / 4, behavior: 'instant' });
+      dispatchEvent(new Event('resize'));
+      document.getElementById('tab-view-hero').click();
+      document.getElementById('tab-view-search').click();
+      dispatchEvent(new Event('resize'));
+      if (search.hidden || search.classList.contains('flying')) failures.push('Search screenshot still masked');
+
+      // A manually selected theme may differ from the system setting.
+      for (const theme of ['light', 'dark', 'system']) {
+        document.querySelector('.theme-head [data-theme-set="' + theme + '"]').click();
+        const dark = theme === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : theme === 'dark';
+        const colors = all('meta[name="theme-color"]').filter(m => matchMedia(m.media).matches);
+        if (colors.length !== 1 || colors[0].content !== (dark ? '#101112' : '#faf9f6')) failures.push('theme-color: ' + theme);
+        if (all('picture source').some(s => matchMedia(s.media).matches !== dark)) failures.push('artwork: ' + theme);
+      }
       tour.scrollIntoView({ behavior: 'instant' });
       dispatchEvent(new Event('resize'));
       const screen = bounds(tour.querySelector('picture'));
@@ -241,8 +260,9 @@ describe('built site', () => {
           frame.getBoundingClientRect();
           w.dispatchEvent(new w.Event('resize'));
         }
-        for (const [width,height] of [[1152,1000],[1152,420],[1152,840],[390,760]]) {
+        for (const [width,height] of [[1152,1000],[1152,420],[1152,840],[960,800],[761,600],[320,568],[390,760]]) {
           resize(width, height);
+          if (doc.documentElement.scrollWidth > w.innerWidth + 1) errors.push('page overflow at ' + width);
           const r = stage.getBoundingClientRect();
           if (files.getAttribute('aria-selected') !== 'true' || r.top >= height || r.bottom <= 0) {
             errors.push('chapter lost at ' + width + 'x' + height);
@@ -263,6 +283,25 @@ describe('built site', () => {
       `--user-data-dir=${path.join(out, 'profile')}`, '--dump-dom', pathToFileURL(file).href,
     ], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
     assert.equal(result.match(/<body>([\s\S]*?)<\/body>/)?.[1].slice(0, 200), 'resize passed');
+  });
+
+  test('each tab labels a panel and images declare alternatives without scripts', () => {
+    for (const { code } of LANGS) {
+      const html = pages[`${code}/index.html`];
+      assert.equal([...html.matchAll(/<h1\b/g)].length, 1);
+      assert.match(html, /<a class="skip" href="#main">/);
+      assert.match(html, /<main id="main">/);
+      for (const [img] of html.matchAll(/<img\b[^>]*>/g)) assert.match(img, /\salt="/);
+      const tabs = [...html.matchAll(/<button\b[^>]*role="tab"[^>]*>/g)].map(([tag]) => tag);
+      assert.ok(tabs.length > 0);
+      const panels = [...html.matchAll(/<div\b[^>]*role="tabpanel"[^>]*>/g)].map(([tag]) => tag);
+      assert.equal(panels.length, tabs.length);
+      for (const tab of tabs) {
+        const id = /\sid="([^"]+)"/.exec(tab)?.[1];
+        const target = /\saria-controls="([^"]+)"/.exec(tab)?.[1];
+        assert.ok(panels.some(tag => tag.includes(' id="' + target + '"') && tag.includes(' aria-labelledby="' + id + '"')), tab);
+      }
+    }
   });
 
   test('each language page declares its language and links the other', () => {
