@@ -462,6 +462,12 @@ type SimulateConfig struct {
 	MaxSpeedKBps int  `yaml:"max_speed_kbps" json:"max_speed_kbps"`
 }
 
+// DefaultALACRepairRemoteURL is the default HTTPS endpoint for AMDL's hosted
+// v2 challenge-response ALAC lossless repair service. Remote repair remains
+// disabled until download.alac_repair_remote_enabled is explicitly enabled,
+// and users may point this setting at any compatible HTTPS endpoint.
+const DefaultALACRepairRemoteURL = "https://repair.amdl.dev"
+
 // Default returns the built-in configuration that a key missing from
 // config.yaml falls back to. Every value equals the one configs/config.example.yaml
 // sets (TestDefaultMatchesExample in tools/repocheck).
@@ -502,7 +508,7 @@ func Default() Config {
 			CheckIntegrity:                 true,
 			ALACEscapeRepair:               ALACEscapeRepairEndOnly,
 			ALACRepairRemoteEnabled:        false,
-			ALACRepairRemoteURL:            "",
+			ALACRepairRemoteURL:            DefaultALACRepairRemoteURL,
 			ALACRepairRemoteToken:          "",
 			ALACRepairRemoteTimeoutSeconds: 30,
 			ALACRepairRemoteMark:           ALACRepairRemoteMarkRepaired,

@@ -21,7 +21,7 @@
       "alac_repair_remote_mark": "repaired",
       "alac_repair_remote_timeout_seconds": 30,
       "alac_repair_remote_token": "",
-      "alac_repair_remote_url": "",
+      "alac_repair_remote_url": "https://repair.amdl.dev",
       "artist_separator": "",
       "check_integrity": true,
       "codec_alternative": true,

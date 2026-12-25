@@ -238,10 +238,11 @@ ALAC escape-frame tail damage bit-accurately:
 - `download.alac_repair_remote_enabled` (default `false`): enables remote lossless repair.
   In Settings (**Quality → File verification**), select **Remote lossless repair** under
   **ALAC frame repair** to reveal the endpoint URL, optional token, and local fallback.
-- `download.alac_repair_remote_url` (default `""`): public `https://` base URL of the v2
-  repair service (private/loopback IPs and redirects are blocked at dial time). Use **Test**
-  in Settings (`POST /api/v1/config/test-network` with `target: "alac_repair_remote"`) to
-  probe `GET /v2/health` without saving.
+- `download.alac_repair_remote_url` (default `"https://repair.amdl.dev"`): public `https://`
+  base URL of the v2 repair service (private/loopback IPs and redirects are blocked at dial
+  time; can be pointed at any self-hosted v2 endpoint). Use **Test** in Settings
+  (`POST /api/v1/config/test-network` with `target: "alac_repair_remote"`) to probe
+  `GET /v2/health` without saving.
 - `download.alac_repair_remote_token` (default `""`): optional Bearer token; omitted from
   portable config exports and redacted in diagnostic exports.
 - `download.alac_repair_remote_timeout_seconds` (default `30`, range `5..300`): per-request

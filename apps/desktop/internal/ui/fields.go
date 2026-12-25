@@ -260,7 +260,7 @@ var configFields = []configField{
 		}},
 	{key: "download.alac_repair_remote_url", section: "quality", group: "Integrity", kind: fieldText,
 		labelFn: locales.FieldALACRepairRemoteURLLabel, helpFn: locales.FieldALACRepairRemoteURLHelp,
-		placeholder: "https://repair.example.com", probeTarget: "alac_repair_remote"},
+		placeholder: "https://repair.amdl.dev", probeTarget: "alac_repair_remote"},
 	{key: "download.alac_repair_remote_token", section: "quality", group: "Integrity", kind: fieldToken,
 		labelFn: locales.FieldALACRepairRemoteTokenLabel, helpFn: locales.FieldALACRepairRemoteTokenHelp},
 	{key: "download.alac_repair_remote_mark", section: "quality", group: "Integrity", kind: fieldSelect,

@@ -2,11 +2,12 @@
 
 > Type: reference
 
-AMDL supports an optional, vendor-neutral HTTP protocol (`protocol_version: "v2"`) for
-restoring Apple Music server-side ALAC escape-frame tail damage losslessly. The feature is
-disabled by default, requires an explicit user-configured public `https://` endpoint, and
-uses a **zero-trust challenge-response verification flow** so the client independently
-verifies master identity before writing a single byte to disk.
+AMDL supports an optional, open HTTP protocol (`protocol_version: "v2"`) for restoring
+Apple Music server-side ALAC escape-frame tail damage losslessly. The feature is disabled
+by default, pre-fills `https://repair.amdl.dev` as the default public `https://` endpoint
+(any compatible self-hosted endpoint can be configured instead), and uses a **zero-trust
+challenge-response verification flow** so the client independently verifies master identity
+before writing a single byte to disk.
 
 ## Why a Challenge-Response Protocol
 

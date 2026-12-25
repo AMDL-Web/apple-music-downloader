@@ -446,7 +446,7 @@ download:
   # local fallback if the remote service does not return a verified match.
   # Runtime keys: apply immediately.
   alac_repair_remote_enabled: false
-  alac_repair_remote_url: ""
+  alac_repair_remote_url: "https://repair.amdl.dev"
   alac_repair_remote_token: ""
   # int (5..300). Per-request timeout in seconds for remote v2 ALAC repair.
   alac_repair_remote_timeout_seconds: 30

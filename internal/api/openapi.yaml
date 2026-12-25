@@ -8269,10 +8269,11 @@ components:
                 alac_escape_repair acts as the local fallback strategy.
             alac_repair_remote_url:
               type: string
+              default: https://repair.amdl.dev
               description: >-
-                Public HTTPS base URL of an external v2 challenge-response ALAC
-                repair service (e.g. "https://repair.example.com"). Empty
-                disables remote repair.
+                Public HTTPS base URL of a v2 challenge-response ALAC repair
+                service (default "https://repair.amdl.dev"). Empty disables
+                remote repair even when alac_repair_remote_enabled is true.
             alac_repair_remote_token:
               type: string
               description: >-

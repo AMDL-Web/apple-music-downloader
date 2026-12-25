@@ -248,9 +248,9 @@ export const FIELDS = [
     type: 'text',
     label: 'Repair service URL',
     help: 'HTTPS endpoint implementing the v2 challenge-response protocol.',
-    placeholder: 'https://repair.example.com',
+    placeholder: 'https://repair.amdl.dev',
     probeTarget: 'alac_repair_remote',
-    defaultValue: '',
+    defaultValue: 'https://repair.amdl.dev',
   },
   {
     key: 'download.alac_repair_remote_token',
