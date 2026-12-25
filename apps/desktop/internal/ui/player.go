@@ -305,7 +305,7 @@ func (p *Playback) RememberStream(target playerstate.StreamSwitch) bool {
 		return false
 	}
 	occ := st.Index
-	if listening.ValidOrder(p.slots, len(p.original)) {
+	if st.Shuffle && listening.ValidOrder(p.slots, len(p.original)) {
 		occ = p.slots[st.Index]
 	}
 	if occ < 0 || occ >= len(p.original) || p.original[occ].ID != st.ID {
@@ -342,24 +342,19 @@ func (p *Playback) PreferredStream() playerstate.StreamSwitch {
 }
 
 // DormantStart builds the queue and Start parameters needed to materialize a
-// live playback session from a restored dormant queue at displayIndex and pos.
+// live playback session from a restored dormant or failed queue at displayIndex
+// and pos.
 func (p *Playback) DormantStart(displayIndex int, pos time.Duration) ([]listening.Track, listening.Start, bool) {
 	q := p.original
-	if len(q) == 0 {
+	if displayIndex < 0 || displayIndex >= len(q) {
 		return nil, listening.Start{}, false
 	}
 	st := p.State.Peek()
-	order := p.slots
-	if !listening.ValidOrder(order, len(q)) {
-		order = make([]int, len(q))
-		for i := range order {
-			order[i] = i
-		}
+	hasShuffleOrder := st.Shuffle && listening.ValidOrder(p.slots, len(q))
+	occ := displayIndex
+	if hasShuffleOrder {
+		occ = p.slots[displayIndex]
 	}
-	if displayIndex < 0 || displayIndex >= len(order) {
-		return nil, listening.Start{}, false
-	}
-	occ := order[displayIndex]
 	t := q[occ]
 	start := listening.Start{
 		Index:           occ,
@@ -372,8 +367,8 @@ func (p *Playback) DormantStart(displayIndex int, pos time.Duration) ([]listenin
 		Account:         t.Account,
 		Storefront:      t.Storefront,
 	}
-	if st.Shuffle {
-		start.Order = slices.Clone(order)
+	if hasShuffleOrder {
+		start.Order = slices.Clone(p.slots)
 	}
 	return slices.Clone(q), start, true
 }
@@ -541,6 +536,13 @@ func (p *Playback) applyStatus(st listening.Status) {
 	// the badge across that gap; stream selection must use the live status.
 	if st.Codec != "" || st.ID == "" || st.Failure != "" {
 		p.badgeQuality.Set(qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate})
+	}
+	// Reset overlay presentation whenever playback becomes inactive so a
+	// subsequent Begin starts in the mini player instead of snapping fullscreen.
+	if track.ID == "" && !st.Loading {
+		p.expanded.Set(false)
+		p.present.Set(false)
+		p.clearSlowConnection()
 	}
 	p.setState(st)
 }
@@ -736,7 +738,12 @@ func (p *Playback) playFrom(i int) {
 		switch p.State.Peek().Failure {
 		case "account", "session":
 			// A closed session or stale account binding cannot accept playAt.
-			p.play(q, i)
+			if p.Play == nil {
+				return
+			}
+			if orig, start, ok := p.DormantStart(i, 0); ok {
+				p.Play(orig, start)
+			}
 		default:
 			p.Send("playAt", float64(i))
 		}

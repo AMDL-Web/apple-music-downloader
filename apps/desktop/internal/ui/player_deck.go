@@ -213,7 +213,8 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			var desktopArtwork, portraitArtwork func() ui.Rect
 			desktopReady, portraitReady := ui.NewSignal(false), ui.NewSignal(false)
 			var back, mute, volume, extra, spatialBtn, lyrics, queue, seek ui.Element
-			detail, optionsOpen := ui.NewSignal(a.Settings.LyricDetail), ui.NewSignal(false)
+			detail := ui.NewSignal(a.Settings.LyricDetail)
+			desktopOptionsOpen, portraitOptionsOpen := ui.NewSignal(false), ui.NewSignal(false)
 			narrow := func() bool { return narrowPlayer(c.Size().Get()) }
 			portraitActivePane := p.portraitActivePane
 			isSpatial := func() bool { return p.pane.Get() == spatialPane }
@@ -455,7 +456,10 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 					// Fixed 44 DIP left/right slots keep [Lyrics | Queue | Spatial]
 					// dead-center with 0px horizontal shift when lyricOptions appears.
 					ui.Row().Style(s.Width(44), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
-						ui.Show(func() bool { return portraitActivePane() == lyricsPane }, func() { a.lyricOptions(detail, optionsOpen) })
+						ui.Show(func() bool { return portraitActivePane() == lyricsPane }, func() {
+							a.lyricOptions(detail, portraitOptionsOpen)
+							ui.OnCleanup(func() { portraitOptionsOpen.Set(false) })
+						})
 					})
 					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 						portraitDeckTool("portrait-lyrics", locales.PlayerLyrics(), icWords, func() bool { return portraitActivePane() == lyricsPane }, func() { p.togglePortraitPane(lyricsPane) }).OnFocus(remember(&lyrics))
@@ -558,15 +562,11 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 						coverSize := func() float32 {
 							sz := c.Size().Get()
 							sa := a.effectiveSafeArea()
+							middleH := sz.Height - sa.Top - sa.Bottom - 132
 							if sideBySide() {
-								return max(1, min(sz.Height-sa.Top-sa.Bottom-132, (availW()-18)/2, availW()-298))
+								return max(1, min(middleH, (availW()-18)/2, availW()-298))
 							}
-							// Reserve vertical room for top bar (44), dock (56),
-							// gaps/padding (48), and playingDeck (~232) so artwork
-							// fills the full deck width on standard phones (0px flush)
-							// and shrinks gracefully on compact/short screens.
-							availH := max(160, sz.Height-sa.Top-sa.Bottom-380)
-							return max(160, min(availW(), availH))
+							return portraitStackedCoverSize(availW(), middleH)
 						}
 						deckWidth := func() float32 {
 							return max(min(availW(), 280), coverSize())
@@ -648,7 +648,7 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			head.Hidden(narrow)
 			foot.Hidden(narrow)
 			deckPart(foot, travel, .6, 10).Children(func() {
-				extra = a.lyricOptions(detail, optionsOpen)
+				extra = a.lyricOptions(detail, desktopOptionsOpen)
 				glassRow().Children(func() {
 					const spatialSlotFull = float32(deckButton + 2)
 					spatialHidden := func() bool { return !spatialBtnVisible.Get() }
@@ -675,12 +675,14 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 					queue = deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return p.pane.Get() == queuePane }, func() { p.togglePane(queuePane) })
 				})
 			})
-			fade := a.deckEdgeFade(root, func() bool { return optionsOpen.Get() || isSpatial() }, back, mute, volume, extra, spatialBtn, lyrics, queue)
+			fade := a.deckEdgeFade(root, func() bool { return desktopOptionsOpen.Get() || isSpatial() }, back, mute, volume, extra, spatialBtn, lyrics, queue)
 			head.Style(fade)
 			foot.Style(fade)
 
 			ui.Watch(narrow, func(now, was bool) {
-				if was && !now && p.expanded.Peek() {
+				if now {
+					desktopOptionsOpen.Set(false)
+				} else if was && p.expanded.Peek() {
 					focusTarget.AutoFocus(ui.FocusOptions{PreventScroll: true})
 					focusTarget = &seek
 				}
@@ -710,10 +712,36 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 	})
 }
 
+func playingDeckTextSizes(w float32) (title, artist float32) {
+	return max(18, min(28, w*.057)), max(14, min(20, w*.041))
+}
+
+// narrowPlayingDeckHeight returns playingDeck's stacked height in narrowPlayer:
+// title + credits + seek (12+40) + clock (18) + transport (12+58) + volume (6+40).
+func narrowPlayingDeckHeight(w float32) float32 {
+	title, artist := playingDeckTextSizes(w)
+	return (title+artist)*1.55 + 186
+}
+
+// portraitStackedCoverSize returns the largest square cover <= availW that fits
+// with playingDeck and its 18 DIP gap inside middleH without colliding with portraitDock.
+func portraitStackedCoverSize(availW, middleH float32) float32 {
+	const deckGap = 18
+	cover := max(1, availW)
+	minDeckW := min(cover, 280)
+	for range 5 {
+		cover = min(availW, max(1, middleH-deckGap-narrowPlayingDeckHeight(max(minDeckW, cover))))
+	}
+	if over := cover + deckGap + narrowPlayingDeckHeight(max(minDeckW, cover)) - middleH; over > 0 {
+		cover = max(1, cover-over)
+	}
+	return cover
+}
+
 func (a *App) playingDeck(width func() float32) ui.Element {
 	p := a.Player
-	titleSize := func() float32 { return max(18, min(28, width()*.057)) }
-	artistSize := func() float32 { return max(14, min(20, width()*.041)) }
+	titleSize := func() float32 { t, _ := playingDeckTextSizes(width()); return t }
+	artistSize := func() float32 { _, ar := playingDeckTextSizes(width()); return ar }
 	line := func(size func() float32) s.Attr {
 		return s.Of(s.FontSize(size), s.Height(func() s.Length { return s.Px(size() * 1.55) }), s.LineHeight(1.5), s.SingleLine(true), s.Ellipsis("…"))
 	}

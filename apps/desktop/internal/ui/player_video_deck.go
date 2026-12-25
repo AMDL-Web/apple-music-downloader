@@ -578,16 +578,35 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	)
 
 	// Right-side queue drawer reveal (matches audio deck's 440ms reveal curve).
+	// Below 700 DIP, the queue renders as a full-width overlay instead of
+	// squeezing the stage and bottom capsule.
 	queueOpen := func() bool { return p.pane.Get() == queuePane }
+	queueOverlay := func() bool { return c.Size().Get().Width < 700 }
+	hideStageForQueue := func() bool { return queueOverlay() && queueOpen() }
+	ui.Watch(hideStageForQueue, func(hidden, _ bool) {
+		if hidden {
+			closeQuality()
+			captionsOpen.Set(false)
+		}
+	})
 	split := a.deckReveal(queueOpen, 440*time.Millisecond, ui.CubicBezier(.32, 0, .28, 1))
 	drawerW := func() float32 {
 		w := c.Size().Get().Width
+		if w < 700 {
+			return w
+		}
 		return min(360, max(280, w*0.28))
 	}
-	stageW := func() float32 {
-		return max(320, c.Size().Get().Width-drawerW()*split())
+	stageSplitRight := func() float32 {
+		if queueOverlay() {
+			return 0
+		}
+		return drawerW() * split()
 	}
-	stageRight := func() s.Length { return s.Px(drawerW() * split()) }
+	stageW := func() float32 {
+		return max(0, c.Size().Get().Width-stageSplitRight())
+	}
+	stageRight := func() s.Length { return s.Px(stageSplitRight()) }
 	// Move one live surface all the way back to its slot. With the sidebar
 	// hidden, use the title player's cover or fade into the page instead.
 	ui.Watch(func() bool { return travel.Get() > 0 }, func(on, _ bool) { p.present.Set(on) })
@@ -603,7 +622,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	}
 	stage := func() ui.Rect {
 		size := c.Size().Get()
-		to := ui.Rect{W: size.Width - drawerW()*split(), H: size.Height}
+		to := ui.Rect{W: size.Width - stageSplitRight(), H: size.Height}
 		k := travel.Get()
 		if k >= 1 {
 			return to
@@ -615,18 +634,24 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		return ui.Rect{X: from.X * (1 - k), Y: from.Y * (1 - k), W: lerp(from.W, to.W, k), H: lerp(from.H, to.H, k)}
 	}
 	capsuleWidth := func() float32 {
-		w := stageW()
-		return min(680, max(320, w-24))
+		return min(680, max(240, stageW()-24))
 	}
-	sideZoneWidth := func() float32 {
-		cw := capsuleWidth()
-		if cw < 520 {
-			return 116
+	// Below 600 DIP, wrap Row 2 in place into centered transport + volume/tools
+	// rows so every control keeps its mounted identity and stays inside the viewport.
+	compact := func() bool { return capsuleWidth() < 600 }
+	const sideZoneW = float32(172)
+	hudOverlayBottom := func(desktop float32) s.Length {
+		var extra float32
+		if narrowPlayer(c.Size().Get()) {
+			extra += 20
 		}
-		if cw < 600 {
-			return 146
+		if compact() {
+			extra += 44
 		}
-		return 172
+		if extra == 0 {
+			return s.Px(desktop)
+		}
+		return s.Px(max(desktop+extra, 142+extra))
 	}
 
 	// Main video stage + optional right queue drawer.
@@ -634,7 +659,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 	).Children(func() {
 		// Full-bleed video canvas preserving original aspect ratio (never cropped).
-		surface = ui.ButtonBase().Key("player-video-surface").Label(func() string {
+		surface = ui.ButtonBase().Key("player-video-surface").IgnoreInput(hideStageForQueue).AccessHidden(hideStageForQueue).Label(func() string {
 			if p.Playing() {
 				return locales.PlayerPause()
 			}
@@ -676,13 +701,17 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			})
 		})
 
-		// Sliding right queue drawer when toggled open.
+		// Sliding right queue drawer (full-width overlay when narrow).
 		ui.Show(func() bool { return split() > 0.005 }, func() {
-			ui.Column().Key("player-video-queue").Style(
-				s.Position(s.Absolute), s.Top(func() s.Length { return s.Px(header() + 8) }),
-				s.Right(0), s.Bottom(24),
+			ui.Column().Key("player-video-queue").IgnoreInput(func() bool { return !queueOpen() }).AccessHidden(func() bool { return !queueOpen() }).Style(
+				s.Position(s.Absolute), s.Right(0),
 				s.Width(func() s.Length { return s.Px(drawerW()) }),
-				s.Padding(0, 20, 0, 12),
+				s.Dynamic(func() s.Attr {
+					if queueOverlay() {
+						return s.Of(s.Top(0), s.Bottom(0), s.Padding(header()+8, 16, 24, 16), s.Background(s.Hex("#08090D").Alpha(.94)))
+					}
+					return s.Of(s.Top(s.Px(header()+8)), s.Bottom(24), s.Padding(0, 20, 0, 12), s.Background(s.Transparent))
+				}),
 				ui.LivePose(func() s.Transform { return s.Transform{X: (1 - split()) * drawerW()} }),
 				ui.LiveOpacity(func() float32 { return smoothstep(0.15, 1, split()) * travel.Get() }),
 			).Children(a.playerQueue)
@@ -697,20 +726,31 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	).DragWindow()
 
 	// Top-left floating bar: Liquid Glass collapse pill + title/artist pill.
-	head := ui.Row().Key("player-video-head").PassThrough(true).Style(
-		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
-		s.Height(func() s.Length { return s.Px(header()) }),
-		s.PaddingStart(func() float32 { return max(20, bar.Get().Left+captionGap) }),
-		s.PaddingEnd(func() float32 { return max(20, bar.Get().Right+captionGap) }),
-		s.Align(s.Center), s.Gap(10),
-	)
-	deckPart(head, travel, .48, -10).Children(func() {
-		collapsePill := glassRow().Style(
+	headPad := func(inset float32) float32 {
+		base := float32(20)
+		if queueOverlay() {
+			base = 12
+		}
+		return max(base, inset+captionGap)
+	}
+	headGlassPill := func() ui.Element {
+		el := glassRow().Style(
+			s.NoShrink(true),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 		)
-		a.deckPopoverSurface(collapsePill)
-		collapsePill.Children(func() {
+		a.deckPopoverSurface(el)
+		return el
+	}
+	head := ui.Row().Key("player-video-head").PassThrough(true).Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+		s.Height(func() s.Length { return s.Px(header()) }),
+		s.PaddingStart(func() float32 { return headPad(bar.Get().Left) }),
+		s.PaddingEnd(func() float32 { return headPad(bar.Get().Right) }),
+		s.Align(s.Center), s.Gap(10),
+	)
+	deckPart(head, travel, .48, -10).Children(func() {
+		headGlassPill().Children(func() {
 			back = deckTool("collapse", locales.PlayerCollapse(), icChevron, nil, exitOrCollapse)
 		})
 
@@ -718,8 +758,18 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			PassThrough(func() bool { return chromeShown != nil && !chromeShown.Get() }).
 			Style(
 				s.Height(deckCapsule), s.Radius(deckCapsule/2), s.Padding(0, 14, 0, 14),
-				s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip),
-				s.MaxWidth(func() s.Length { return s.Px(min(680, max(240, c.Size().Get().Width-140))) }),
+				s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip), s.Shrink(1), s.MinWidth(0),
+				s.MaxWidth(func() s.Length {
+					w := c.Size().Get().Width
+					if !queueOverlay() {
+						return s.Px(min(680, max(240, w-140)))
+					}
+					reserved := headPad(bar.Get().Left) + headPad(bar.Get().Right) + deckCapsule + 10
+					if hideStageForQueue() {
+						reserved += deckCapsule + 20
+					}
+					return s.Px(min(680, max(80, w-reserved)))
+				}),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 			)
@@ -768,8 +818,14 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				ui.Text("·").Style(s.FontSize(12.5), s.TextColor(deckWhite.Alpha(0.45)), s.NoShrink(true))
 				ui.Text(p.artistOrError).Style(
 					s.FontSize(12.5), s.TextColor(s.Hex("#ffe2d9")),
-					s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0),
+					s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
 				)
+			})
+		})
+		ui.Show(hideStageForQueue, func() {
+			ui.Spacer().PassThrough(true)
+			headGlassPill().Children(func() {
+				deckTool("video-queue-close", locales.PlayerQueue(), icQueue, queueOpen, func() { p.togglePane(queuePane) })
 			})
 		})
 	})
@@ -778,11 +834,17 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	foot := ui.Row().Key("player-video-foot").Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(stageRight), s.Bottom(22),
 		s.Justify(s.Center), s.Align(s.End),
-	).PassThrough(true)
+	).PassThrough(true).Hidden(hideStageForQueue).IgnoreInput(hideStageForQueue).AccessHidden(hideStageForQueue)
 	deckPart(foot, travel, .6, 10).Children(func() {
 		capsule := ui.Column().Key("player-video-capsule").Style(
 			s.Width(func() s.Length { return s.Px(capsuleWidth()) }),
-			s.Padding(10, 18, 10, 18), s.Gap(6), s.Radius(22),
+			s.Dynamic(func() s.Attr {
+				if compact() {
+					return s.Padding(10, 14, 10, 14)
+				}
+				return s.Padding(10, 18, 10, 18)
+			}),
+			s.Gap(6), s.Radius(22),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, .34)}),
 		)
@@ -803,21 +865,42 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 				})
 			})
 
-			// Row 2: symmetric 3-zone controls so Play/Pause sits dead-center.
-			ui.Row().Style(s.Width(s.Fill), s.Height(38), s.Align(s.Center), s.Gap(8)).Children(func() {
-				// Left zone: volume mute + slider.
-				ui.Row().Style(s.Width(func() s.Length { return s.Px(sideZoneWidth()) }), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			// Row 2: symmetric 3-zone controls on desktop (Play/Pause dead-center),
+			// wrapping in place into transport + volume/tools rows when narrow.
+			ui.Row().Style(
+				s.Width(s.Fill), s.Align(s.Center),
+				s.Dynamic(func() s.Attr {
+					if compact() {
+						return s.Of(s.Height(s.Auto), s.Wrap(true), s.GapX(8), s.GapY(4))
+					}
+					return s.Of(s.Height(38), s.Wrap(false), s.Gap(8))
+				}),
+			).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Height(38), s.Dynamic(func() s.Attr {
+					if compact() {
+						return s.Of(s.Order(1), s.Grow(1), s.Basis(0), s.MinWidth(0))
+					}
+					return s.Of(s.Order(0), s.Width(sideZoneW), s.NoShrink(true))
+				})).Children(func() {
 					mute, volume = p.volumeRow(true)
 				})
-
-				// Center zone: compact transport controls (shared parameterized primitive).
-				transportBtns = p.transportControls(transportSpec{
-					edge: 34, center: 40, skip: 19, main: 22,
-					ink: deckWhite, modes: true, gap: 4, grow: true,
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Dynamic(func() s.Attr {
+					if compact() {
+						return s.Of(s.Order(-1), s.Width(s.Fill), s.Height(40), s.NoShrink(true))
+					}
+					return s.Of(s.Order(0), s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(38))
+				})).Children(func() {
+					transportBtns = p.transportControls(transportSpec{
+						edge: 34, center: 40, skip: 19, main: 22,
+						ink: deckWhite, modes: true, gap: 4, grow: true,
+					})
 				})
-
-				// Right zone: clean tool cluster [CC (when available)] [Quality] [Queue] [PiP] [Fullscreen].
-				ui.Row().Style(s.Width(func() s.Length { return s.Px(sideZoneWidth()) }), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.End), s.Gap(2), s.NoShrink(true), s.Height(38), s.Dynamic(func() s.Attr {
+					if compact() {
+						return s.Of(s.Order(2), s.Width(s.Auto))
+					}
+					return s.Of(s.Order(0), s.Width(sideZoneW))
+				})).Children(func() {
 					ccBtn = a.videoCaptionsTool(captionsOpen, qualityOpen)
 
 					qualityToolBtn = a.videoQualityTool(qualityToolOpen, moreOpen, openAccountSettings)
@@ -862,17 +945,18 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	})
 
 	// Cinema closed-caption / subtitle overlay above the bottom HUD.
-	a.videoSubtitleOverlay(stageRight)
+	a.videoSubtitleOverlay(stageRight, stageW, hideStageForQueue, func() s.Length { return hudOverlayBottom(128) })
 
 	// Liquid Glass preview notice above the bottom HUD when playback degraded
 	// to Apple's cleartext preview (e.g. remote-wrapper-only or signed-out mode).
 	previewNotice := ui.Row().Key("player-video-preview-notice").Style(
-		s.Position(s.Absolute), s.Left(0), s.Right(stageRight), s.Bottom(162),
+		s.Position(s.Absolute), s.Left(0), s.Right(stageRight),
+		s.Bottom(func() s.Length { return hudOverlayBottom(162) }),
 		s.Padding(0, 16), s.Justify(s.Center),
 	).PassThrough(true)
 	deckPart(previewNotice, travel, .55, 8).Children(func() {
 		ui.DynamicOn(func() string {
-			if p.VideoFloating.Get() || p.VideoSwitchFailed.Get() || p.failed() || qualityOpen.Get() || qualityToolOpen.Get() || captionsOpen.Get() {
+			if hideStageForQueue() || p.VideoFloating.Get() || p.VideoSwitchFailed.Get() || p.failed() || qualityOpen.Get() || qualityToolOpen.Get() || captionsOpen.Get() {
 				return ""
 			}
 			return a.videoPreviewReason()
@@ -899,18 +983,23 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	})
 
 	// Liquid Glass transient toast when an explicit stream switch fails.
-	ui.Show(p.VideoSwitchFailed.Get, func() {
+	ui.Show(func() bool { return p.VideoSwitchFailed.Get() && !hideStageForQueue() }, func() {
 		ui.OnCleanup(c.After(3*time.Second, func() { p.VideoSwitchFailed.Set(false) }))
-		ui.Row().Style(s.Position(s.Absolute), s.Left(0), s.Right(stageRight), s.Bottom(124), s.Justify(s.Center)).PassThrough(true).Children(func() {
+		ui.Row().Style(
+			s.Position(s.Absolute), s.Left(0), s.Right(stageRight),
+			s.Bottom(func() s.Length { return hudOverlayBottom(124) }),
+			s.Padding(0, 16), s.Justify(s.Center),
+		).PassThrough(true).Children(func() {
 			toast := ui.Row().Style(
 				s.Height(32), s.Padding(0, 14), s.Radius(16), s.Align(s.Center),
+				s.MaxWidth(func() s.Length { return s.Px(max(120, stageW()-32)) }),
 				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 				a.fadePresence(),
 			)
 			a.deckPopoverSurface(toast)
 			toast.Children(func() {
-				ui.Text(locales.PlayerVideoUnavailable()).Style(s.FontSize(12), s.TextColor(deckWhite), s.SingleLine(true))
+				ui.Text(locales.PlayerVideoUnavailable()).Style(s.FontSize(12), s.TextColor(deckWhite), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 			})
 		})
 	})
@@ -986,7 +1075,7 @@ func (a *App) videoPreviewNoticePill(reason string, stageW func() float32, passT
 		Style(
 			s.Height(34), s.Radius(17),
 			s.Align(s.Center), s.Gap(8),
-			s.MaxWidth(func() s.Length { return s.Px(max(240, stageW()-32)) }),
+			s.MaxWidth(func() s.Length { return s.Px(max(120, stageW()-32)) }),
 			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, .28)}),
 			a.fadePresence(),
@@ -1105,7 +1194,9 @@ func (a *App) videoQualityBadge(open, moreOpen *ui.Signal[bool], openAccountSett
 }
 
 func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore, openAccountSettings func()) {
+	c := ui.Current()
 	p := a.Player
+	menuMaxW := func() float32 { return max(120, c.Size().Get().Width-36) }
 	type outerKey struct {
 		streamsSig    string
 		tiersSig      string
@@ -1133,7 +1224,11 @@ func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore, openAccountS
 	ui.DynamicOn(keyFn, func(ok outerKey) {
 		streams := p.VideoStreams.Peek()
 		audioTracks := p.VideoAudioTracks.Peek()
-		ui.Column().Style(s.MinWidth(272), s.Gap(2)).Children(func() {
+		ui.Column().Style(
+			s.MinWidth(func() s.Length { return s.Px(min(272, menuMaxW())) }),
+			s.MaxWidth(func() s.Length { return s.Px(menuMaxW()) }),
+			s.Overflow(s.Clip), s.Gap(2),
+		).Children(func() {
 			if len(streams) > 0 {
 				primary, extra := partitionVideoStreams(streams, ok.activeID)
 				for _, opt := range primary {
@@ -1196,8 +1291,9 @@ func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore, openAccountS
 				if ok.previewReason != "" {
 					ui.Row().Key("video-preview-menu-info").Style(s.Padding(6, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
 						ui.Icon(icInfo).Style(s.FontSize(13), s.TextColor(deckWhite.Alpha(.78)), s.NoShrink(true))
-						ui.Text(videoPreviewReasonText(ok.previewReason)).Style(
-							s.FontSize(12), s.TextColor(deckWhite.Alpha(.88)), s.SingleLine(true),
+						ui.Text(videoPreviewReasonText(ok.previewReason)).TooltipTruncated().Style(
+							s.FontSize(12), s.TextColor(deckWhite.Alpha(.88)),
+							s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
 						)
 					})
 					if ok.previewReason == "account" && openAccountSettings != nil {
@@ -1248,6 +1344,7 @@ func (a *App) videoStreamOuterMenu(open *ui.Signal[bool], openMore, openAccountS
 }
 
 func (a *App) videoStreamMoreMenu(open *ui.Signal[bool], goBack func()) {
+	c := ui.Current()
 	p := a.Player
 	type moreKey struct {
 		streamsSig string
@@ -1265,7 +1362,10 @@ func (a *App) videoStreamMoreMenu(open *ui.Signal[bool], goBack func()) {
 	}
 	ui.DynamicOn(keyFn, func(mk moreKey) {
 		streams := p.VideoStreams.Peek()
-		ui.Column().Style(s.Width(368), s.Gap(2)).Children(func() {
+		ui.Column().Style(
+			s.Width(func() s.Length { return s.Px(max(120, min(368, c.Size().Get().Width-36))) }),
+			s.Overflow(s.Clip), s.Gap(2),
+		).Children(func() {
 			a.deckStreamMoreHeader("player-video-more-back", goBack)
 			ui.Box().Style(s.Height(1), s.Margin(2, 6), s.Background(deckWhite.Alpha(.10)))
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
@@ -1449,10 +1549,10 @@ func formatSubtitleOffset(ms int) string {
 	return fmt.Sprintf("%s%d.%ds", sign, ms/1000, (ms%1000)/100)
 }
 
-func (a *App) videoSubtitleOverlay(stageRight func() s.Length) {
+func (a *App) videoSubtitleOverlay(stageRight func() s.Length, stageW func() float32, hidden func() bool, bottom func() s.Length) {
 	p := a.Player
 	activeText := func() string {
-		if p.VideoFloating.Get() || p.VideoSubtitleID.Get() == "" {
+		if (hidden != nil && hidden()) || p.VideoFloating.Get() || p.VideoSubtitleID.Get() == "" {
 			return ""
 		}
 		cues := p.VideoSubtitleCues.Get()
@@ -1473,10 +1573,16 @@ func (a *App) videoSubtitleOverlay(stageRight func() s.Length) {
 	}
 	ui.Show(func() bool { return activeText() != "" }, func() {
 		fontSize := func() float32 { return max(12, min(34, 17*a.lyricSizeScale())) }
-		maxW := func() s.Length { return s.Px(min(840, max(560, 640*a.lyricSizeScale()))) }
+		maxW := func() s.Length {
+			want := min(840, max(560, 640*a.lyricSizeScale()))
+			if stageW != nil {
+				want = min(want, max(120, stageW()-48))
+			}
+			return s.Px(want)
+		}
 		ui.Row().Key("player-video-subtitle").Style(
 			s.Position(s.Absolute), s.Left(0), s.Right(stageRight),
-			s.Padding(0, 24), s.Bottom(128), s.Justify(s.Center),
+			s.Padding(0, 24), s.Bottom(bottom), s.Justify(s.Center),
 		).PassThrough(true).Children(func() {
 			ui.Box().Style(
 				s.MaxWidth(maxW), s.Padding(7, 16), s.Radius(12),

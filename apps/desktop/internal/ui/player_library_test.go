@@ -514,3 +514,82 @@ func TestEmptyLibraryPlayDoesNotRevivePreviousSong(t *testing.T) {
 		t.Fatalf("empty album left playback active or failed silently: %+v, %+v", p.Current(), a.Store.Notice)
 	}
 }
+
+func TestAppleLibraryMusicVideoQuickPlayCarriesAccountAndWorksWithoutURL(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	mvs := []domain.AppleLibraryItem{
+		{ID: "l.mv.1", Kind: "music-videos", CatalogID: "170000111", Name: "URL-less Library MV", ArtistName: "JP Artist", DurationMS: 210000},
+		{ID: "l.mv.2", Kind: "music-videos", CatalogID: "170000222", Name: "JP Library MV", ArtistName: "JP Artist", URL: "https://music.apple.com/jp/music-video/demo/170000222", DurationMS: 215000},
+		{ID: "l.mv.3", Kind: "music-videos", Name: "Unpaired Library MV", ArtistName: "JP Artist"},
+	}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{AccountID: "cn-default", Region: "cn", Default: true, Enabled: true, Available: true},
+				{AccountID: "jp-library", Region: "jp", Enabled: true, Available: true, Counts: map[string]int{"music-videos": len(mvs)}},
+			}})
+		},
+		"GET /api/v1/apple-library/music-videos": func(w http.ResponseWriter, r *http.Request) {
+			var items []domain.AppleLibraryItem
+			if r.URL.Query().Get("account") == "jp-library" {
+				items = mvs
+			}
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{Kind: "music-videos", Items: items, Total: len(items)})
+		},
+	})
+	a.Art = nil
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	var started []listening.Track
+	var start listening.Start
+	p.Play = func(q []listening.Track, s listening.Start) { started, start = q, s; p.Begin(q, s) }
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Search.Region = "us"
+	a.Go(ScreenLibrary)
+	a.AppleKind("music-videos")
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool { return a.Store.Library.AppleSync != nil })
+	a.Store.SetAppleAccount("jp-library")
+	run(func() bool {
+		return a.Store.Library.AppleStatus == store.SearchReady && len(a.Store.Library.Apple.Items) == len(mvs)
+	})
+	tt.Frame()
+
+	playBtn := func(name string) (ui.Rect, bool) {
+		pointAt(t, tt, name)
+		for _, n := range tt.Access().Nodes {
+			if n.Role == ui.RoleButton && n.Label == locales.PlayerPlay() && n.Description == name {
+				return ui.Rect{X: float32(n.Bounds.X), Y: float32(n.Bounds.Y), W: float32(n.Bounds.W), H: float32(n.Bounds.H)}, true
+			}
+		}
+		return ui.Rect{}, false
+	}
+	if _, ok := playBtn("Unpaired Library MV"); ok {
+		t.Fatal("unpaired MV without CatalogID must not render Play")
+	}
+	for _, tc := range []struct{ name, wantID string }{{"URL-less Library MV", "170000111"}, {"JP Library MV", "170000222"}} {
+		started = nil
+		btn, ok := playBtn(tc.name)
+		if !ok {
+			t.Fatalf("missing Play button on %q", tc.name)
+		}
+		tt.ClickAt(btn.Center())
+		tt.Frame()
+		if len(started) != 1 || !started[0].IsVideo || started[0].ID != tc.wantID ||
+			started[0].Account != "jp-library" || started[0].Storefront != "jp" ||
+			start.Account != "jp-library" || start.Storefront != "jp" || !p.expanded.Peek() {
+			t.Fatalf("%s: started=%+v start=%+v expanded=%t", tc.name, started, start, p.expanded.Peek())
+		}
+		p.expanded.Set(false)
+		tt.Frame()
+	}
+	p.Available.Set(false)
+	tt.Frame()
+	if _, ok := playBtn("JP Library MV"); ok {
+		t.Fatal("Play stayed visible with player unavailable")
+	}
+}

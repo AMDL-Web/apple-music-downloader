@@ -74,6 +74,86 @@ func TestPlaybackQueueJumpAndRetry(t *testing.T) {
 	}
 }
 
+func TestPlaybackQueueFailureRetryPreservesOrderAndPreferences(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	base := []listening.Track{
+		{Entry: "e0", ID: "11", Title: "Song A (1)", Account: "acct-a", Storefront: "jp"},
+		{Entry: "e1", ID: "22", Title: "Song B", Account: "acct-b", Storefront: "us"},
+		{Entry: "e2", ID: "11", Title: "Song A (2)", Account: "acct-c", Storefront: "jp"},
+	}
+	pref := playerstate.StreamSwitch{Slot: playerstate.SlotHigh}
+	entries := func(ts []listening.Track) (out []string) {
+		for _, tr := range ts {
+			out = append(out, tr.Entry)
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		name, failure string
+		shuffle       bool
+		order         []int
+		idx, jump     int
+		wantPlayAt    bool
+	}{
+		{"shuffled-session", "session", true, []int{2, 1, 0}, 0, 2, false},
+		{"shuffled-account", "account", true, []int{2, 1, 0}, 0, 2, false},
+		{"early-shuffle-no-order", "session", true, nil, 1, -1, false},
+		{"unshuffled-session", "session", false, nil, 1, -1, false},
+		{"track-level-play", "play", true, []int{2, 1, 0}, 0, -1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPlayback()
+			var playedQ []listening.Track
+			var start listening.Start
+			var sent string
+			p.Play = func(q []listening.Track, s listening.Start) { playedQ, start = slices.Clone(q), s; p.Begin(q, s) }
+			p.Send = func(a string, _ float64) { sent = a }
+
+			p.Begin(slices.Clone(base), listening.Start{Index: tc.idx, Shuffle: tc.shuffle, Repeat: 2})
+			occ := tc.idx
+			if tc.order != nil {
+				occ = tc.order[tc.idx]
+			}
+			curID := base[occ].ID
+			p.Update(listening.Status{ID: curID, Index: tc.idx, Shuffle: tc.shuffle, Repeat: 2, Order: tc.order, Playing: true})
+			wantPref := tc.order != nil || !tc.shuffle
+			if wantPref && !p.RememberStream(pref) {
+				t.Fatal("RememberStream returned false")
+			}
+			p.Update(listening.Status{ID: curID, Index: tc.idx, Shuffle: tc.shuffle, Repeat: 2, Failure: tc.failure})
+			p.Resume()
+			if tc.wantPlayAt {
+				if playedQ != nil || sent != "playAt" || p.PreferredStream() != pref {
+					t.Fatalf("track-level retry: played=%v sent=%q pref=%+v", playedQ != nil, sent, p.PreferredStream())
+				}
+				return
+			}
+			if sent != "" || !slices.Equal(entries(playedQ), []string{"e0", "e1", "e2"}) || !slices.Equal(entries(p.original), []string{"e0", "e1", "e2"}) {
+				t.Fatalf("corrupted order: sent=%q played=%v orig=%v", sent, entries(playedQ), entries(p.original))
+			}
+			if start.Index != occ || start.Shuffle != tc.shuffle || !slices.Equal(start.Order, tc.order) || start.Account != base[occ].Account {
+				t.Fatalf("unexpected Start: %+v (want occ=%d order=%v)", start, occ, tc.order)
+			}
+			if wantPref && (start.PreferredStream != pref || start.StreamOverrides[occ] != pref || p.PreferredStream() != pref) {
+				t.Fatalf("lost stream prefs: start=%+v cur=%+v", start, p.PreferredStream())
+			}
+			if tc.jump >= 0 {
+				p.Update(listening.Status{ID: curID, Index: tc.idx, Shuffle: true, Repeat: 2, Failure: tc.failure})
+				p.playFrom(tc.jump)
+				if start.Index != 0 || start.Account != "acct-a" || p.Current().Entry != "e0" {
+					t.Fatalf("playFrom(%d): start=%+v cur=%+v", tc.jump, start, p.Current())
+				}
+				p.Update(listening.Status{ID: "11", Index: 0, Shuffle: false, Repeat: 2, Order: []int{0, 1, 2}, Playing: true})
+				if !slices.Equal(entries(p.order.Peek()), []string{"e0", "e1", "e2"}) || p.Current().Entry != "e0" {
+					t.Fatalf("unshuffle after retry: %v cur=%+v", entries(p.order.Peek()), p.Current())
+				}
+			}
+		})
+	}
+}
+
 func TestPlaybackQueueKeepsRepeatedTrackMetadata(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
