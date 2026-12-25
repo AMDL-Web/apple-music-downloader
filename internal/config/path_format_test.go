@@ -13,8 +13,12 @@ import (
 func TestValidateRejectsUnsafePathFormats(t *testing.T) {
 	t.Parallel()
 	rejected := []string{
-		"/etc/{SongName}",                                   // absolute
-		"/",                                                 // absolute
+		"/etc/{SongName}",                                   // POSIX absolute
+		"/",                                                 // POSIX root
+		`\etc\{SongName}`,                                   // Windows rooted path
+		`C:\music\{SongName}`,                               // Windows drive-letter absolute
+		"C:/music/{SongName}",                               // Windows drive-letter with forward slashes
+		`\\server\share\{SongName}`,                         // Windows UNC path
 		"../../{SongName}",                                  // parent segments
 		"lists/../{SongName}",                               // inner parent segment
 		"lists/{PlaylistName}/..",                           // trailing parent segment
