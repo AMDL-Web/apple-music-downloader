@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   formatReleaseMetadataComment,
+  stripAutoChangelog,
   stripDownloadsFooter,
   validateStructuredNotes,
 } from './render-release-notes.mjs';
@@ -62,7 +63,7 @@ function compareSemver(aRaw, bRaw) {
 }
 
 function cleanNotesForManifest(version, rawNotes) {
-  const stripped = stripDownloadsFooter(rawNotes).trim();
+  const stripped = stripDownloadsFooter(stripAutoChangelog(rawNotes)).trim();
   if (!stripped) return '';
   const structured = validateStructuredNotes(stripped);
   const tag = version.startsWith('v') ? version : `v${version}`;

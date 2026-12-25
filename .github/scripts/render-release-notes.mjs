@@ -25,6 +25,8 @@ import {
 } from './generate-changelog.js';
 
 const FOOTER_MARKER = '<!-- amdl-downloads-footer -->';
+const AUTO_CHANGELOG_MARKER = '<!-- amdl-auto-changelog -->';
+const MAX_RELEASE_BODY_CHARS = 120000; // safe margin under GitHub Releases' 125,000-char body limit
 const RELEASE_META_PREFIX = '<!-- amdl-release: ';
 const RELEASE_META_RE = /^<!--\s*amdl-release:\s*(\{[^\n]*\})\s*-->\s*\n?/;
 const LEADING_VERSION_H1_RE = /^#\s+v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\s*$/;
@@ -306,7 +308,7 @@ function validateStructuredNotes(rawText, { requireFrontmatter = false } = {}) {
     throw new Error(`Invalid release level "${declared.level}": expected standard, important, or breaking.`);
   }
 
-  const info = inspectStructuredBody(body);
+  const info = inspectStructuredBody(stripAutoChangelog(body));
 
   let level = declared?.level || null;
   if (level) {
@@ -372,6 +374,112 @@ function hasDownloadsFooter(body, { checkLegacyHeadings = true } = {}) {
   if (body.includes(FOOTER_MARKER)) return true;
   if (!checkLegacyHeadings) return false;
   return /^#{2,3} (?:Desktop app|Packages & Install(?:\s*·.*)?|安装包与说明)\s*$/m.test(body);
+}
+
+function hasAutoChangelog(body) {
+  return String(body || '').includes(AUTO_CHANGELOG_MARKER);
+}
+
+function stripAutoChangelog(rawText) {
+  const normalized = String(rawText || '').replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  let fence = null;
+  let cut = lines.length;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const rest = fenceMatch[2];
+      if (!fence) {
+        if (!(marker[0] === '`' && rest.includes('`'))) {
+          fence = { char: marker[0], len: marker.length };
+        }
+      } else if (marker[0] === fence.char && marker.length >= fence.len && /^\s*$/.test(rest)) {
+        fence = null;
+      }
+      continue;
+    }
+    if (!fence && line.trim() === AUTO_CHANGELOG_MARKER) {
+      cut = i;
+      while (cut > 0 && lines[cut - 1].trim() === '') cut--;
+      if (cut > 0 && /^---+\s*$/.test(lines[cut - 1].trim())) {
+        cut--;
+        while (cut > 0 && lines[cut - 1].trim() === '') cut--;
+      }
+      break;
+    }
+  }
+
+  return lines.slice(0, cut).join('\n').trimEnd();
+}
+
+function renderAutoChangelogSection({
+  version,
+  baseTag = null,
+  repo = DEFAULT_REPO,
+  commits = null,
+  maxChars = MAX_RELEASE_BODY_CHARS,
+}) {
+  const resolvedCommits = commits ?? getCommits(baseTag || null);
+  if (!Array.isArray(resolvedCommits) || resolvedCommits.length === 0) {
+    return '';
+  }
+  const classified = classifyCommits(resolvedCommits, false);
+  const entryCount = Object.values(classified.categories).reduce((sum, list) => sum + list.length, 0);
+  if (entryCount === 0) {
+    return '';
+  }
+
+  const repoUrl = `https://github.com/${repo}`;
+  const generated = generateMd(
+    classified,
+    version,
+    baseTag || null,
+    false,
+    repoUrl,
+    { includeTitle: false },
+  ).trim();
+  if (!generated) {
+    return '';
+  }
+
+  const rangeMeta = baseTag ? `${baseTag}...${version} · ${entryCount} entries` : `${entryCount} entries`;
+  const prefix = [
+    AUTO_CHANGELOG_MARKER,
+    '---',
+    '',
+    '<details>',
+    `<summary>Auto-generated changelog / 自动生成变更记录 (${rangeMeta})</summary>`,
+    '',
+  ].join('\n');
+  const suffix = '\n\n</details>';
+  const full = `${prefix}\n${generated}${suffix}`;
+  if (full.length <= maxChars) {
+    return full;
+  }
+
+  const compareLine = baseTag
+    ? `[Full Changelog](${repoUrl}/compare/${baseTag}...${version})`
+    : '';
+  const truncNotice = compareLine
+    ? `\n\n_Auto-generated changelog truncated to stay within GitHub Release size limits. See ${compareLine}._`
+    : '\n\n_Auto-generated changelog truncated to stay within GitHub Release size limits._';
+  const avail = maxChars - prefix.length - 1 - truncNotice.length - suffix.length;
+  if (avail <= 0) {
+    return '';
+  }
+  let clipped = generated.slice(0, avail);
+  const lastNewline = clipped.lastIndexOf('\n');
+  if (lastNewline > 0) {
+    clipped = clipped.slice(0, lastNewline);
+  }
+  clipped = clipped.trimEnd();
+  if (!clipped) {
+    return '';
+  }
+  return `${prefix}\n${clipped}${truncNotice}${suffix}`;
 }
 
 function stripDownloadsFooter(rawText) {
@@ -693,6 +801,7 @@ function renderReleaseNotes({
   repo = DEFAULT_REPO,
   notesDir = '.github/release-notes',
   commits = null,
+  maxBodyChars = MAX_RELEASE_BODY_CHARS,
 }) {
   const notesPath = path.join(notesDir, `${version}.md`);
   let raw = '';
@@ -706,6 +815,7 @@ function renderReleaseNotes({
     raw = notesText.trim();
   }
 
+  const usedCurated = Boolean(raw);
   if (!raw) {
     const resolvedCommits = commits ?? getCommits(baseTag || null);
     const classified = classifyCommits(resolvedCommits, false);
@@ -739,6 +849,20 @@ function renderReleaseNotes({
     }
   }
 
+  if (usedCurated && !hasAutoChangelog(body) && (commits !== null || Boolean(baseTag))) {
+    const remaining = maxBodyChars - (metaHeader.length + 1 + body.length + 2 + 1);
+    const autoBlock = renderAutoChangelogSection({
+      version,
+      baseTag,
+      repo,
+      commits,
+      maxChars: remaining,
+    });
+    if (autoBlock) {
+      body = `${body}\n\n${autoBlock}`;
+    }
+  }
+
   return `${metaHeader}\n${body}\n`;
 }
 
@@ -764,18 +888,23 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) main();
 
 export {
+  AUTO_CHANGELOG_MARKER,
   FOOTER_MARKER,
+  MAX_RELEASE_BODY_CHARS,
   RELEASE_META_PREFIX,
   VALID_LEVELS,
   UsageError,
   formatReleaseMetadataComment,
+  hasAutoChangelog,
   hasDownloadsFooter,
   parseArgs,
   parseFrontmatter,
   parseReleaseMetadataComment,
+  renderAutoChangelogSection,
   renderDownloadsFooter,
   renderDownloadsSection,
   renderReleaseNotes,
+  stripAutoChangelog,
   stripDownloadsFooter,
   validateStructuredNotes,
 };

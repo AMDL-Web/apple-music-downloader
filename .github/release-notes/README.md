@@ -1,7 +1,7 @@
 # Release Notes Guide
 
 Curated release notes live in `.github/release-notes/<version>.md` (for example `v2.6.6.md`).
-When that file is non-empty, `.github/scripts/render-release-notes.mjs` publishes it as the GitHub Release body and injects separate English (**Packages & Install**) and Simplified Chinese (**安装包与说明**) sections automatically (placed inside `## English` / `## 简体中文` when both headings exist, or appended cleanly separated at the bottom otherwise).
+When that file is non-empty, `.github/scripts/render-release-notes.mjs` publishes it as the GitHub Release body, injects separate English (**Packages & Install**) and Simplified Chinese (**安装包与说明**) sections automatically (placed inside `## English` / `## 简体中文` when both headings exist, or appended cleanly separated at the bottom otherwise), and appends the full RC-style auto-generated commit changelog inside a collapsed `<details>` block at the bottom when `--base <prev>` is provided (marked with `<!-- amdl-auto-changelog -->`, truncated cleanly if needed to stay under GitHub's body limit). `inject-manifest-notes.mjs` and AMDL Desktop strip both the downloads tables and the auto-generated changelog block from `update-*.json` manifests so in-app update dialogs stay concise.
 
 ## Triggering a release
 
@@ -210,5 +210,5 @@ summary:
   `[English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/<prev>...<version>)`
 - **User-first, tiered by impact**: lead with 1–2 plain sentences explaining what actually changes for someone using AMDL, then place every item in its proper tier (`Breaking Changes`, `Upgrade & Migration`, `Security`, `New Features`, `Improvements`, `Fixes`) instead of dumping commits or burying breaking changes inside prose.
 - **Idiomatically written in both languages**: convey the same facts and upgrade notes in natural English and natural Chinese rather than literal word-for-word translation.
-- **No boilerplate footer duplication**: omit the Packages & Install / Docker footer unless a release needs custom wording—`render-release-notes.mjs` injects it automatically (and `inject-manifest-notes.mjs` strips it from desktop in-app manifests).
+- **No boilerplate footer duplication**: omit the Packages & Install / Docker footer and raw commit dumps unless a release needs custom wording—`render-release-notes.mjs` injects the download tables and appends the collapsed auto-generated commit changelog automatically (and `inject-manifest-notes.mjs` strips both from desktop in-app manifests).
 - **Optional drafting skeleton**: run `node .github/scripts/generate-changelog.js --tag vX.Y.Z --base vPrev --skeleton` to seed a new file with YAML frontmatter, tiered headings, grouped commits, and contributors.

@@ -196,6 +196,7 @@ type releaseMetaHeader struct {
 const (
 	releaseMetaPrefix   = "<!-- amdl-release:"
 	downloadsFooterMark = "<!-- amdl-downloads-footer -->"
+	autoChangelogMark   = "<!-- amdl-auto-changelog -->"
 )
 
 var (
@@ -433,7 +434,8 @@ func parseSingleReleaseChunk(version, raw string) parsedChunk {
 		}
 	}
 
-	// 3. Strip appended downloads footer / asset tables.
+	// 3. Strip appended auto-generated changelog and downloads footer / asset tables.
+	body = stripAutoChangelogText(body)
 	body = stripDownloadsFooterText(body)
 
 	// 4. Extract Full Changelog URL and strip top-level `# vX.Y.Z` & bilingual nav line.
@@ -565,6 +567,33 @@ func unquoteYAML(s string) string {
 		}
 	}
 	return s
+}
+
+func stripAutoChangelogText(s string) string {
+	lines := strings.Split(s, "\n")
+	cut := len(lines)
+	inFence := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if trimmed == autoChangelogMark {
+			cut = i
+			for cut > 0 && strings.TrimSpace(lines[cut-1]) == "" {
+				cut--
+			}
+			if cut > 0 && isHorizontalRule(lines[cut-1]) {
+				cut--
+			}
+			break
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines[:cut], "\n"))
 }
 
 func stripDownloadsFooterText(s string) string {
