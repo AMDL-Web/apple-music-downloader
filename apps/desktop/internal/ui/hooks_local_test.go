@@ -1,12 +1,14 @@
 package ui
 
 import (
-	"github.com/egoist/mygo/ui"
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/hooks"
 )
@@ -26,6 +28,7 @@ func (f *commandActions) EditLocalExecHook(name string, e *hooks.Entry, done fun
 	}
 	done(nil)
 }
+
 func TestCommandSheetLocalOnly(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -57,6 +60,22 @@ func TestCommandSheetLocalOnly(t *testing.T) {
 	a.saveHook(d)
 	if f.entry.Command != "repair" || f.entry.TimeoutSeconds != 3600 || f.entry.Workdir != "/music" || f.entry.Protocol != "jsonl_v1" {
 		t.Fatal(f.entry, d.err)
+	}
+	a.CloseHookSheet()
+	tt.Frame()
+	a.toggleCommand(f.entry.Name, false)
+	a.openHookSheet(&client.HookEntry{Name: f.entry.Name, Type: "exec", Events: f.entry.Events}, "")
+	tt.Frame()
+	edit := a.hookAsk
+	edit.nameSig.Set("retag")
+	edit.fieldSigs["command"].Set("retag --all")
+	a.saveHook(edit)
+	if f.entry.Name != "retag" || f.entry.IsEnabled() || f.entry.Command != "retag --all" || f.entry.Protocol != "jsonl_v1" {
+		t.Fatal(f.entry, edit.err)
+	}
+	a.Settings.Mode = mode.Remote
+	if a.localCommands() != nil {
+		t.Fatal("native actions remained available after switching to remote mode")
 	}
 }
 

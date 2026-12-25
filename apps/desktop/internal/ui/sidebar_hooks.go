@@ -15,7 +15,9 @@ func (a *App) hookProgressSlot() {
 	ui.Effect(func() {
 		_ = a.sig.revConn.Get()
 		_ = a.sig.revHooks.Get()
-		a.Store.WatchHookRuns()
+		if a.Store != nil && !a.Demo {
+			a.Store.WatchHookRuns()
+		}
 	})
 	runs := func() []domain.ActiveRun {
 		_ = a.sig.revHooks.Get()

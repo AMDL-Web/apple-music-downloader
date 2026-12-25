@@ -1016,7 +1016,7 @@
   "hookTimeoutError": "1～3600 秒で入力してください",
   "hookCommandNeeded": "コマンドを入力してください",
   "hookRunning": "実行中",
-  "hookRunCount": "{count} 件のフックを実行中",
+  "hookRunCount": "{count} 件実行中",
   "hookCommand": "コマンド",
   "hookCustom": "カスタム",
   "hookGroupNotify": "通知",

@@ -119,7 +119,7 @@ func (s *Store) AppleLibraryOn() bool {
 // WatchAccounts reads the accounts on first load, on SSE state_invalidated
 // beacons, or after ServerEvery while SSE is not live.
 func (s *Store) WatchAccounts() {
-	if s.client == nil || s.accountsReading || s.Server.reading || s.accountOps > 0 {
+	if s.client == nil || s.accountsReading || s.Server.readingDomains&DomainAccounts != 0 || s.accountOps > 0 {
 		return
 	}
 	if s.Conn.Phase == client.Live {
@@ -177,7 +177,9 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 		return
 	}
 	if sv.Read.IsZero() {
-		if !sv.reading {
+		// A sidebar-only read must not suppress the first Settings load.
+		// fetchServerDomains removes the slices already in flight.
+		if sv.readingDomains&^DomainHooks == 0 {
 			sv.stale = false
 			s.fetchServerDomains(DomainAll, true)
 		}

@@ -134,7 +134,10 @@ export function useDrawerDetail({ jobId, app }) {
             setError({ status: 404, message: 'This job was deleted.' });
             return;
           }
-          if (msg.type === 'download_upserted' && msg.job && msg.job.id === jobIdRef.current && streamEndedRef.current) {
+          if (streamEndedRef.current && (
+            (msg.type === 'download_upserted' && msg.job?.id === jobIdRef.current) ||
+            (msg.type === 'state_invalidated' && msg.invalidation?.domain === 'downloads')
+          )) {
             reopen(false);
             return;
           }
