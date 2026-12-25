@@ -8,7 +8,11 @@ export function eligibleCloudAccounts(accountsBody) {
 
 export function eligibleCloudTargets(accounts, excludeId = '') {
   const skip = String(excludeId || '').trim();
-  return (Array.isArray(accounts) ? accounts : []).filter((a) => a?.id && a.id !== skip);
+  return (Array.isArray(accounts) ? accounts : []).filter((a) =>
+    a?.id?.trim() && a.id !== skip &&
+    (!a.state || a.state === 'active') &&
+    a.enabled !== false && !a.locked && !a.needs_login && !a.device_limit_reached,
+  );
 }
 
 export function summarizeCloudPreview(preview) {
@@ -33,6 +37,7 @@ export function summarizeCloudPreview(preview) {
     allCatalog: catalogAdd > 0 && upload === 0,
     allUpload: upload > 0 && catalogAdd === 0,
     needsUpload: upload > 0 && hasSource,
+    showUploadOptions: (upload > 0 || reuseExisting > 0) && hasSource,
     missingSource,
     rows,
   };

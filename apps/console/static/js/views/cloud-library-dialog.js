@@ -475,14 +475,18 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
 
 export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
   const app = useApp();
+  const offline = Boolean(app?.conn && app.conn.state === 'offline');
   const targets = eligibleCloudTargets(accounts, source?.accountId);
   const [id, setId] = useState(() => targets[0]?.id || '');
   const [quality, setQuality] = useState('strict_aac');
   const [localCopy, setLocalCopy] = useState('temp_only');
   const [playlist, setPlaylist] = useState('');
-  const [state, setState] = useState({ checking: true, preview: null, error: null });
+  const [state, setState] = useState({
+    checking: true, preview: null, previewKey: '', targetKey: '', error: null, uploadEligible: false, hadActionable: false,
+  });
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
+  const submitting = useRef(false);
   const live = useMountedRef();
 
   const valid = targets.some((a) => a.id === id);
@@ -490,35 +494,77 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
     if (!valid) onClose();
   }, [valid]);
 
-  const runPreview = useCallback(async (targetId) => {
-    if (!targetId || !source?.url) return;
+  const runPreview = useCallback(async (targetId, url, q, lc) => {
+    if (!targetId || !url || submitting.current) return;
+    const tKey = `${targetId}|${url}`;
+    const key = `${tKey}|${q}|${lc}`;
     const current = ++seq.current;
-    setState({ checking: true, preview: null, error: null });
+    setState((prev) => {
+      const sameTarget = prev.targetKey === tKey;
+      return {
+        checking: true,
+        preview: sameTarget ? prev.preview : null,
+        previewKey: sameTarget ? prev.previewKey : '',
+        targetKey: tKey,
+        error: null,
+        uploadEligible: sameTarget ? prev.uploadEligible : false,
+        hadActionable: sameTarget ? prev.hadActionable : false,
+      };
+    });
     try {
       const preview = await previewCloudLibraryTransfer({
-        account_id: targetId, url: source.url, quality, local_copy: localCopy,
+        account_id: targetId, url, quality: q, local_copy: lc,
       });
-      if (live.current && current === seq.current) setState({ checking: false, preview, error: null });
+      if (!live.current || current !== seq.current) return;
+      const sum = summarizeCloudPreview(preview);
+      setState((prev) => {
+        const sameTarget = prev.targetKey === tKey;
+        const hasSource = Boolean(preview?.source_account_id);
+        const uploadEligible = hasSource && (
+          sum.showUploadOptions || (sameTarget && prev.uploadEligible && (q !== 'strict_aac' || lc !== 'temp_only'))
+        );
+        return {
+          checking: false,
+          preview,
+          previewKey: key,
+          targetKey: tKey,
+          error: null,
+          uploadEligible,
+          hadActionable: sum.canStart,
+        };
+      });
     } catch (error) {
-      if (live.current && current === seq.current) setState({ checking: false, preview: null, error });
+      if (live.current && current === seq.current) {
+        setState((prev) => ({ ...prev, checking: false, preview: null, previewKey: '', targetKey: tKey, error }));
+      }
     }
-  }, [source?.url]);
+  }, []);
 
   useEffect(() => {
-    if (valid) runPreview(id);
-  }, [id, valid, runPreview]);
+    if (valid && !submitting.current) runPreview(id, source?.url, quality, localCopy);
+  }, [id, valid, source?.url, quality, localCopy, runPreview]);
 
   if (!valid) return null;
 
+  const targetKey = `${id}|${source?.url || ''}`;
+  const reqKey = `${targetKey}|${quality}|${localCopy}`;
+  const previewMatches = Boolean(
+    !state.checking && !state.error && state.preview &&
+    state.previewKey === reqKey && (!state.preview.account_id || state.preview.account_id === id),
+  );
+  const activePreview = previewMatches ? state.preview : null;
   const targetAcc = targets.find((a) => a.id === id);
-  const targetRegion = (state.preview?.target_storefront || targetAcc?.region || '').toUpperCase();
-  const sourceRegion = (state.preview?.source_storefront || source?.storefront || '').toUpperCase();
-  const summary = summarizeCloudPreview(state.preview);
+  const targetRegion = (activePreview?.target_storefront || targetAcc?.region || '').toUpperCase();
+  const sourceRegion = (activePreview?.source_storefront || source?.storefront || '').toUpperCase();
+  const summary = summarizeCloudPreview(activePreview);
+  const canSubmit = previewMatches && summary.canStart && !offline;
   const isPlaylist = source?.kind === 'playlists';
+  const showUploadControls = state.targetKey === targetKey && (state.uploadEligible || (previewMatches && summary.showUploadOptions));
+  const showPlaylistInput = isPlaylist && (canSubmit || (state.checking && state.targetKey === targetKey && state.hadActionable));
 
   let verdict = '';
-  if (state.preview) {
-    const s = state.preview.summary || {};
+  if (activePreview) {
+    const s = activePreview.summary || {};
     if (summary.missingSource) {
       verdict = s.upload > 0
         ? `No active ${sourceRegion} account to download restricted tracks.`
@@ -545,7 +591,8 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
       : 'Start transfer';
 
   const submit = async () => {
-    if (busy || !summary.canStart) return;
+    if (submitting.current || busy || !valid || !canSubmit) return;
+    submitting.current = true;
     setBusy(true);
     try {
       await createCloudLibraryTransfer({
@@ -556,12 +603,13 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
         ...(isPlaylist && playlist.trim() ? { create_playlist_name: playlist.trim() } : {}),
       });
       if (!live.current) return;
-      app.toast?.({ message: `Transferring “${source.title || state.preview?.title}” to ${targetRegion}` });
+      app.toast?.({ message: `Transferring “${source.title || activePreview?.title}” to ${targetRegion}` });
       onStarted?.();
       onClose();
     } catch (error) {
       if (live.current) setState((prev) => ({ ...prev, error }));
     } finally {
+      submitting.current = false;
       if (live.current) setBusy(false);
     }
   };
@@ -579,32 +627,32 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
       </div>
       ${sourceRegion && html`<span class="mono">From ${sourceRegion}</span>`}
     </div>
-    <${TargetAccountRow} accounts=${targets} value=${id} onChange=${setId} disabled=${busy} />
+    <${TargetAccountRow} accounts=${targets} value=${id} onChange=${(v) => { if (!busy && !submitting.current) setId(v); }} disabled=${busy} />
     <div class="cloud-content">
       ${state.checking
         ? html`<p class="apple-bulk-note">Checking availability in ${targetRegion || 'target region'}…</p>`
         : state.error
           ? html`<${ErrorMessage} error=${state.error} />
-              <div><${Button} size="sm" onClick=${() => runPreview(id)}>Retry</${Button}></div>`
-          : state.preview && html`<div class="apple-bulk-stats">
+              <div><${Button} size="sm" disabled=${busy} onClick=${() => runPreview(id, source?.url, quality, localCopy)}>Retry</${Button}></div>`
+          : activePreview && html`<div class="apple-bulk-stats">
               <div class="cloud-verdict">${verdict}</div>
               ${summary.rows.length > 1 && summary.rows.map((r) => html`<div key=${r.key} class="apple-bulk-row">${r.label}<span class="mono">${r.count}</span></div>`)}
-            </div>
-            ${summary.needsUpload && html`<div class="cloud-row">Upload quality
-                <${Segmented} size="sm" label="Upload quality" options=${QUALITY} value=${quality} onChange=${setQuality} />
-              </div>
-              <div class="cloud-warning" aria-hidden=${quality !== 'lossless_alac'}>
-                <div><${Notice} role="warning">Some Apple Music clients may not play uploaded ALAC files.</${Notice}></div>
-              </div>
-              <div class="cloud-row">Local files
-                <${Segmented} size="sm" label="Local files" options=${LOCAL} value=${localCopy} onChange=${setLocalCopy} />
-              </div>`}
-            ${isPlaylist && summary.canStart && html`<input class="field-input" aria-label="New playlist name (optional)"
-              placeholder="New playlist name (optional)" value=${playlist} onInput=${(e) => setPlaylist(e.currentTarget.value)} />`}`}
+            </div>`}
+      ${showUploadControls && html`<div class="cloud-row">Upload quality
+          <${Segmented} size="sm" label="Upload quality" options=${QUALITY} value=${quality} onChange=${(v) => { if (!busy && !submitting.current) setQuality(v); }} />
+        </div>
+        <div class="cloud-warning" aria-hidden=${quality !== 'lossless_alac'}>
+          <div><${Notice} role="warning">Some Apple Music clients may not play uploaded ALAC files.</${Notice}></div>
+        </div>
+        <div class="cloud-row">Local files
+          <${Segmented} size="sm" label="Local files" options=${LOCAL} value=${localCopy} onChange=${(v) => { if (!busy && !submitting.current) setLocalCopy(v); }} />
+        </div>`}
+      ${showPlaylistInput && html`<input class="field-input" aria-label="New playlist name (optional)"
+        placeholder="New playlist name (optional)" disabled=${busy} value=${playlist} onInput=${(e) => setPlaylist(e.currentTarget.value)} />`}
     </div>
     <div class="apple-bulk-foot">
       <${Button} variant="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
-      <${Button} variant="primary" disabled=${busy || state.checking || !summary.canStart} onClick=${submit}>
+      <${Button} variant="primary" disabled=${busy || state.checking || !canSubmit} onClick=${submit}>
         ${busy ? 'Starting…' : submitLabel}
       </${Button}>
     </div>

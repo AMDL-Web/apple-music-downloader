@@ -727,3 +727,214 @@ test('WasmConsoleCompatDialog, AskDialog, and MigrationGuideDialog open, interac
     assert.equal(Boolean(mm.host.querySelector('[data-dialog="migration-guide"]')), false);
   } finally { mm.unmount(); }
 });
+
+test('CloudTransferDialog re-previews quality/local changes, fences out-of-order replies, keeps switch-back on all-reuse ALAC, preserves playlist draft, and Retry uses latest options', async (t) => {
+  const previewBodies = [];
+  const pAlacTemp = Promise.withResolvers();
+  let failNextAacKeep = true;
+
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/api/v1/cloud-library/transfers/preview')) {
+      const body = JSON.parse(init.body);
+      previewBodies.push(body);
+      if (body.quality === 'lossless_alac' && body.local_copy === 'temp_only') {
+        return pAlacTemp.promise;
+      }
+      if (body.quality === 'lossless_alac' && body.local_copy === 'keep_local') {
+        return Promise.resolve(jsonRes({
+          account_id: body.account_id,
+          source_account_id: 'acc-cn',
+          source_storefront: 'cn',
+          target_storefront: 'jp',
+          quality: body.quality,
+          local_copy: body.local_copy,
+          summary: { total: 2, catalog_add: 0, upload: 0, reuse_existing: 2, unavailable: 0 },
+        }));
+      }
+      if (body.quality === 'strict_aac' && body.local_copy === 'keep_local' && failNextAacKeep) {
+        failNextAacKeep = false;
+        return Promise.resolve(jsonRes({ error: { code: 'preview_failed', message: 'Transient preview boom' } }, 500));
+      }
+      return Promise.resolve(jsonRes({
+        account_id: body.account_id,
+        source_account_id: 'acc-cn',
+        source_storefront: 'cn',
+        target_storefront: 'jp',
+        quality: body.quality,
+        local_copy: body.local_copy,
+        summary: { total: 2, catalog_add: 0, upload: 2, reuse_existing: 0, unavailable: 0 },
+      }));
+    }
+    return Promise.resolve(jsonRes({ ok: true }));
+  });
+
+  const accounts = [
+    { id: 'acc-jp', name: 'jp@example.com', region: 'jp', state: 'active', enabled: true },
+    { id: 'acc-us', name: 'us@example.com', region: 'us', state: 'active', enabled: true },
+  ];
+  const source = {
+    url: 'https://music.apple.com/cn/playlist/mix/pl.u-1',
+    title: 'CN Mix',
+    artist: 'Curator',
+    kind: 'playlists',
+    storefront: 'cn',
+    accountId: 'acc-cn',
+  };
+  const m = mount(html`<${CloudTransferDialog} accounts=${accounts} source=${source} onClose=${() => {}} />`);
+  try {
+    await tick(15);
+    assert.equal(previewBodies.length, 1);
+    assert.equal(previewBodies[0].quality, 'strict_aac');
+    assert.equal(previewBodies[0].local_copy, 'temp_only');
+
+    // Type playlist draft before toggling quality/localCopy.
+    const findPlaylistInput = () => m.host.querySelectorAll('input').find((el) => el.getAttribute('aria-label') === 'New playlist name (optional)');
+    const plInput = findPlaylistInput();
+    assert.equal(Boolean(plInput), true);
+    plInput.value = 'My JP Mix';
+    plInput.fire('input');
+    await tick(5);
+
+    // Toggle to ALAC (stays in flight), then immediately to Keep in library (resolves all reuse_existing).
+    const findSegBtn = (label) => m.host.querySelectorAll('.seg-btn').find((b) => b.textContent.trim() === label);
+    findSegBtn('ALAC').click();
+    await tick(10);
+    assert.equal(previewBodies.length, 2, 'switching to ALAC must trigger a new preview');
+    assert.equal(previewBodies[1].quality, 'lossless_alac');
+    // Submit must be disabled while re-preview is in flight, and upload controls stay mounted.
+    assert.equal(m.host.querySelectorAll('.apple-bulk-foot button')[1].disabled, true);
+    assert.equal(Boolean(findSegBtn('Keep in library')), true, 'upload controls must stay mounted while checking');
+
+    findSegBtn('Keep in library').click();
+    await tick(15);
+    assert.equal(previewBodies.length, 3, 'switching LocalCopy must trigger a new preview');
+    assert.equal(previewBodies[2].quality, 'lossless_alac');
+    assert.equal(previewBodies[2].local_copy, 'keep_local');
+
+    // ALAC+keep_local returned reuse_existing=2 -> submit disabled, verdict says already uploaded,
+    // AND AAC 256 button MUST remain visible so the user can switch back!
+    assert.match(m.host.querySelector('.cloud-verdict')?.textContent || '', /already uploaded/i);
+    assert.equal(m.host.querySelectorAll('.apple-bulk-foot button')[1].disabled, true);
+    assert.equal(Boolean(findSegBtn('AAC 256')), true, 'must keep quality toggle visible when all tracks are reuse_existing');
+
+    // Late out-of-order ALAC+temp_only reply (upload: 2) must be discarded.
+    pAlacTemp.resolve(jsonRes({
+      account_id: 'acc-jp',
+      source_account_id: 'acc-cn',
+      source_storefront: 'cn',
+      target_storefront: 'jp',
+      quality: 'lossless_alac',
+      local_copy: 'temp_only',
+      summary: { total: 2, catalog_add: 0, upload: 2, reuse_existing: 0, unavailable: 0 },
+    }));
+    await tick(15);
+    assert.match(m.host.querySelector('.cloud-verdict')?.textContent || '', /already uploaded/i, 'stale preview must not overwrite newer all-reuse verdict');
+    assert.equal(m.host.querySelectorAll('.apple-bulk-foot button')[1].disabled, true, 'stale preview must not re-enable submit');
+
+    // Switch back to AAC 256 -> fails once -> click Retry -> Retry MUST send latest (strict_aac + keep_local).
+    findSegBtn('AAC 256').click();
+    await tick(15);
+    assert.equal(previewBodies.length, 4);
+    assert.match(m.host.textContent, /Transient preview boom/);
+    const retryBtn = m.host.querySelectorAll('button').find((b) => b.textContent.trim() === 'Retry');
+    assert.equal(Boolean(retryBtn), true);
+    retryBtn.click();
+    await tick(15);
+    assert.equal(previewBodies.length, 5);
+    assert.equal(previewBodies[4].quality, 'strict_aac');
+    assert.equal(previewBodies[4].local_copy, 'keep_local', 'Retry must send latest local_copy, not stale closure');
+    assert.equal(m.host.querySelectorAll('.apple-bulk-foot button')[1].disabled, false);
+
+    // Playlist draft survived all preview transitions intact.
+    const plAfter = findPlaylistInput();
+    assert.equal(plAfter?.value, 'My JP Mix');
+  } finally {
+    pAlacTemp.resolve(jsonRes({ summary: { total: 0 } }));
+    m.unmount();
+  }
+});
+
+test('CloudTransferDialog locks target/options & blocks duplicate submit in flight, and closes with no eligible accounts', async (t) => {
+  const previewBodies = [];
+  const submitBodies = [];
+  const pendingSubmit = Promise.withResolvers();
+
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/api/v1/cloud-library/transfers/preview')) {
+      const body = JSON.parse(init.body);
+      previewBodies.push(body);
+      return Promise.resolve(jsonRes({
+        account_id: body.account_id,
+        source_account_id: 'acc-cn',
+        source_storefront: 'cn',
+        target_storefront: body.account_id === 'acc-us' ? 'us' : 'jp',
+        quality: body.quality,
+        local_copy: body.local_copy,
+        summary: { total: 2, catalog_add: 0, upload: 2, reuse_existing: 0, unavailable: 0 },
+      }));
+    }
+    if (u.endsWith('/api/v1/cloud-library/transfers')) {
+      submitBodies.push(JSON.parse(init.body));
+      return pendingSubmit.promise;
+    }
+    return Promise.resolve(jsonRes({ ok: true }));
+  });
+
+  const accounts = [
+    { id: 'acc-jp', name: 'jp@example.com', region: 'jp', state: 'active', enabled: true },
+    { id: 'acc-us', name: 'us@example.com', region: 'us', state: 'active', enabled: true },
+  ];
+  const source = {
+    url: 'https://music.apple.com/cn/album/x/1',
+    title: 'CN Album',
+    artist: 'Artist',
+    kind: 'albums',
+    storefront: 'cn',
+    accountId: 'acc-cn',
+  };
+  let closed = 0;
+  const m = mount(html`<${CloudTransferDialog} accounts=${accounts} source=${source} onClose=${() => { closed++; }} />`);
+  try {
+    await tick(15);
+    const submitBtn = m.host.querySelectorAll('.apple-bulk-foot button')[1];
+    assert.equal(submitBtn.disabled, false);
+
+    // Same-tick double click must only send ONE transfer submit.
+    submitBtn.click();
+    submitBtn.click();
+    await tick(10);
+    assert.equal(submitBodies.length, 1, 'duplicate submit during in-flight transfer must be blocked');
+    assert.equal(submitBodies[0].account_id, 'acc-jp');
+
+    // Attempting to switch target account or quality while submitting must be ignored.
+    const sel = m.host.querySelector('select');
+    assert.equal(sel.disabled, true);
+    sel.value = 'acc-us';
+    sel.fire('change');
+    const alacBtn = m.host.querySelectorAll('.seg-btn').find((b) => b.textContent.trim() === 'ALAC');
+    alacBtn.click();
+    await tick(15);
+    assert.equal(previewBodies.length, 1, 'target/option changes while submitting must not fire preview');
+    assert.equal(submitBodies.length, 1);
+
+    pendingSubmit.resolve(jsonRes({ id: 'tr-1' }));
+    await tick(15);
+    assert.equal(closed, 1);
+  } finally {
+    pendingSubmit.resolve(jsonRes({ id: 'tr-1' }));
+    m.unmount();
+  }
+
+  // Remote / no eligible accounts: dialog immediately closes and never previews.
+  const beforePreviews = previewBodies.length;
+  let remoteClosed = 0;
+  const mEmpty = mount(html`<${CloudTransferDialog} accounts=${[]} source=${source} onClose=${() => { remoteClosed++; }} />`);
+  try {
+    await tick(10);
+    assert.equal(remoteClosed, 1);
+    assert.equal(previewBodies.length, beforePreviews);
+    assert.equal(Boolean(mEmpty.host.querySelector('[data-dialog="cloud-transfer"]')), false);
+  } finally { mEmpty.unmount(); }
+});

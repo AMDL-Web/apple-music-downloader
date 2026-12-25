@@ -304,3 +304,41 @@ test('summarizeCloudPreview flags missingSource for catalog-only previews when n
   assert.equal(noopNoSource.missingSource, false);
   assert.equal(noopNoSource.canStart, false);
 });
+
+test('summarizeCloudPreview keeps upload options visible for reuse-only previews with a source account and filters ineligible targets', () => {
+  const reuseOnly = summarizeCloudPreview({
+    source_account_id: 'acc-cn',
+    source_storefront: 'cn',
+    target_storefront: 'jp',
+    summary: { total: 2, catalog_add: 0, upload: 0, reuse_existing: 2, unavailable: 0 },
+  });
+  assert.equal(reuseOnly.canStart, false);
+  assert.equal(reuseOnly.needsUpload, false);
+  assert.equal(reuseOnly.showUploadOptions, true);
+
+  const catalogOnly = summarizeCloudPreview({
+    source_account_id: 'acc-cn',
+    source_storefront: 'cn',
+    target_storefront: 'jp',
+    summary: { total: 2, catalog_add: 2, upload: 0, reuse_existing: 0, unavailable: 0 },
+  });
+  assert.equal(catalogOnly.showUploadOptions, false);
+
+  const noSourceReuse = summarizeCloudPreview({
+    source_account_id: '',
+    source_storefront: 'cn',
+    target_storefront: 'jp',
+    summary: { total: 2, catalog_add: 0, upload: 0, reuse_existing: 2, unavailable: 0 },
+  });
+  assert.equal(noSourceReuse.showUploadOptions, false);
+
+  const targets = eligibleCloudTargets([
+    { id: 'cn', state: 'active', enabled: true },
+    { id: 'jp', state: 'active', enabled: true },
+    { id: 'locked', state: 'active', enabled: true, locked: true },
+    { id: 'off', state: 'active', enabled: false },
+    { id: 'relogin', state: 'active', enabled: true, needs_login: true },
+    { id: 'missing', state: 'missing', enabled: true },
+  ], 'cn');
+  assert.deepEqual(targets.map((a) => a.id), ['jp']);
+});
