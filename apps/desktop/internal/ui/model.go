@@ -18,6 +18,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
@@ -139,6 +140,15 @@ type Actions interface {
 	// UninstallCLI removes the desktop-installed `amdl` CLI off the UI thread,
 	// calling done on the UI thread with the refreshed status and any error.
 	UninstallCLI(done func(cliinstall.Status, string))
+	// ShareExtensionStatus returns the cached macOS Share Extension status.
+	ShareExtensionStatus() shareext.Status
+	// SetShareExtensionEnabled enables or disables the bundled macOS Share
+	// Extension off the UI thread, calling done on the UI thread with the
+	// refreshed status and any error message.
+	SetShareExtensionEnabled(enabled bool, done func(shareext.Status, string))
+	// OpenShareExtensionSettings opens macOS System Settings directly on the
+	// Sharing extensions list.
+	OpenShareExtensionSettings()
 	// FontPackStatus returns the optional IBM Plex Sans SC/JP pack status.
 	FontPackStatus() fontpack.Status
 	// InstallFontPack downloads and verifies the optional IBM Plex Sans SC/JP pack.

@@ -135,3 +135,28 @@ test('macos/share-extension plists declare sandboxed com.apple.share-services ex
   assert.match(info, /<string>ShareViewController<\/string>/);
   assert.match(info, /<key>NSExtensionActivationSupportsWebURLWithMaxCount<\/key>/);
 });
+
+test('AppIcon.icon/icon.json uses actool-valid specializations without invalid srgb color space', () => {
+  const icon = JSON.parse(
+    fs.readFileSync(new URL('./AppIcon.icon/icon.json', import.meta.url), 'utf8'),
+  );
+  // IconComposerFoundation's AssumedSVGColorSpace only accepts "display-p3";
+  // omitting the key defaults to sRGB without crashing actool.
+  assert.equal('color-space-for-untagged-svg-colors' in icon, false);
+  // Base keys must not coexist with *-specializations or actool ignores dark variants.
+  assert.equal('fill' in icon, false);
+  assert.ok(Array.isArray(icon['fill-specializations']));
+  assert.equal(icon['fill-specializations'].length, 2);
+  assert.equal('appearance' in icon['fill-specializations'][0], false);
+  assert.equal(icon['fill-specializations'][1].appearance, 'dark');
+
+  const layers = icon.groups?.[0]?.layers ?? [];
+  assert.equal(layers.length, 1);
+  assert.equal('image-name' in layers[0], false);
+  assert.equal('hidden' in layers[0], false);
+  assert.equal('hidden-specializations' in layers[0], false);
+  assert.deepEqual(layers[0]['image-name-specializations'], [
+    { value: 'marks-light.svg' },
+    { appearance: 'dark', value: 'marks-dark.svg' },
+  ]);
+});

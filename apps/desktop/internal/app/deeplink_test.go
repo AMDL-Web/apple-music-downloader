@@ -8,9 +8,40 @@ import (
 	"strings"
 	"testing"
 
+	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/domain"
 )
+
+func TestShareExtInitActionRespectsUserChoice(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		initialized  bool
+		state        shareext.State
+		wantEnable   bool
+		wantMarkInit bool
+	}{
+		{name: "unavailable", initialized: false, state: shareext.StateUnavailable, wantEnable: false, wantMarkInit: false},
+		{name: "first run undecided enables once", initialized: false, state: shareext.StateUndecided, wantEnable: true, wantMarkInit: true},
+		{name: "first run already enabled marks initialized", initialized: false, state: shareext.StateEnabled, wantEnable: false, wantMarkInit: true},
+		{name: "first run manually disabled is respected", initialized: false, state: shareext.StateDisabled, wantEnable: false, wantMarkInit: true},
+		{name: "subsequent run undecided does not re-enable", initialized: true, state: shareext.StateUndecided, wantEnable: false, wantMarkInit: false},
+		{name: "subsequent run disabled is never overridden", initialized: true, state: shareext.StateDisabled, wantEnable: false, wantMarkInit: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotEnable, gotMark := shareExtInitAction(tc.initialized, shareext.Status{State: tc.state})
+			if gotEnable != tc.wantEnable || gotMark != tc.wantMarkInit {
+				t.Fatalf("shareExtInitAction(%v, %v) = (%v, %v), want (%v, %v)",
+					tc.initialized, tc.state, gotEnable, gotMark, tc.wantEnable, tc.wantMarkInit)
+			}
+		})
+	}
+}
 
 func TestParseDownloadDeepLink(t *testing.T) {
 	t.Parallel()

@@ -1,22 +1,23 @@
 {
-  "color-space-for-untagged-svg-colors": "srgb",
-  "fill": {
-    "linear-gradient": [
-      "srgb:1.00000,1.00000,1.00000,1.00000",
-      "srgb:0.94902,0.95294,0.96863,1.00000"
-    ],
-    "orientation": {
-      "start": {
-        "x": 0.5,
-        "y": 0
-      },
-      "stop": {
-        "x": 0.5,
-        "y": 1
-      }
-    }
-  },
   "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:1.00000,1.00000,1.00000,1.00000",
+          "srgb:0.94902,0.95294,0.96863,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1
+          }
+        }
+      }
+    },
     {
       "appearance": "dark",
       "value": {
@@ -43,28 +44,16 @@
         {
           "blend-mode": "normal",
           "glass": false,
-          "hidden": false,
-          "hidden-specializations": [
+          "image-name-specializations": [
+            {
+              "value": "marks-light.svg"
+            },
             {
               "appearance": "dark",
-              "value": true
+              "value": "marks-dark.svg"
             }
           ],
-          "image-name": "marks-light.svg",
-          "name": "AMDL Marks Light"
-        },
-        {
-          "blend-mode": "normal",
-          "glass": false,
-          "hidden": true,
-          "hidden-specializations": [
-            {
-              "appearance": "dark",
-              "value": false
-            }
-          ],
-          "image-name": "marks-dark.svg",
-          "name": "AMDL Marks Dark"
+          "name": "AMDL Marks"
         }
       ],
       "shadow": {

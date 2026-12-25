@@ -98,7 +98,11 @@ type settingsForm struct {
 	cliBusy       bool
 	cliBusyAction string
 	cliErr        string
-	cliCopiedAt   time.Time
+	// Bundled macOS Share Extension toggle state in Settings -> Appearance.
+	shareExtBusy       bool
+	shareExtBusyEnable bool
+	shareExtErr        string
+	cliCopiedAt        time.Time
 	// Legacy Wrapper / Native Lite account import state in Settings -> Migrations.
 	wrapperImport wrapperImportState
 
