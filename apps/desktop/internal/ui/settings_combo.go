@@ -78,7 +78,7 @@ func (a *App) editableCombo(spec editableComboSpec) {
 	text := ui.NewSignal(ui.Untrack(shown))
 	box := ui.Row().Style(
 		style.Dynamic(func() style.Attr {
-			if phoneLayout() {
+			if settingsRowStacked() {
 				return style.Of(style.Width(style.Fill), style.MaxWidth(style.Percent(100)), style.MinWidth(0), style.Shrink(1))
 			}
 			return style.Of(style.Width(settingsChoiceWidth), style.NoShrink(true))
@@ -184,10 +184,8 @@ func (a *App) editableCombo(spec editableComboSpec) {
 	})
 	sel.Popup(func(panel ui.Element) {
 		panelW := float32(settingsChoiceWidth)
-		if ctx != nil && layoutModeFor(ctx.Size().Peek().Width) == LayoutPhone {
-			if bw := box.LayoutBounds().W; bw > 0 {
-				panelW = bw
-			}
+		if bw := box.LayoutBounds().W; bw > 0 {
+			panelW = bw
 		}
 		settingsSelectPanel(panel, panelW)
 		// The menu anchors to the arrow inside the one-pixel field border.

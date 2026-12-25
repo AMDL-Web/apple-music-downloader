@@ -12,6 +12,7 @@ import (
 
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/drm"
 )
 
 func TestSettingsCategoryRoundTrip(t *testing.T) {
@@ -233,5 +234,193 @@ func TestDesktopRulePickerFooterGap(t *testing.T) {
 		if !ok || abs32(cancel.Bounds.Y-pickerContentBottom-18) > .5 {
 			t.Errorf("%g: picker %v (content bottom %.1f) to footer %v, want 16 DIP gap plus 2 DIP inset", w, picker.Bounds, pickerContentBottom, cancel.Bounds)
 		}
+	}
+}
+
+func assertNoSettingsTextControlOverlap(t *testing.T, tt *ui.Tester, tag string, winH float32) {
+	t.Helper()
+	var texts, ctrls []ui.AccessInfo
+	for _, info := range tt.AccessAll() {
+		if info.Offscreen || info.Bounds.W <= 0 || info.Bounds.H <= 0 || info.Bounds.Y+info.Bounds.H <= 0 || info.Bounds.Y >= winH {
+			continue
+		}
+		switch info.Role {
+		case ui.RoleText, ui.RoleHeading:
+			texts = append(texts, info)
+		case ui.RoleButton, ui.RoleSwitch, ui.RolePopUpButton, ui.RoleComboBox, ui.RoleTextField:
+			ctrls = append(ctrls, info)
+		}
+	}
+	for _, tx := range texts {
+		for _, ct := range ctrls {
+			if tx.Bounds.X >= ct.Bounds.X-2 && tx.Bounds.Y >= ct.Bounds.Y-2 &&
+				tx.Bounds.X+tx.Bounds.W <= ct.Bounds.X+ct.Bounds.W+2 && tx.Bounds.Y+tx.Bounds.H <= ct.Bounds.Y+ct.Bounds.H+2 {
+				continue
+			}
+			ox := min(tx.Bounds.X+tx.Bounds.W, ct.Bounds.X+ct.Bounds.W) - max(tx.Bounds.X, ct.Bounds.X)
+			oy := min(tx.Bounds.Y+tx.Bounds.H, ct.Bounds.Y+ct.Bounds.H) - max(tx.Bounds.Y, ct.Bounds.Y)
+			if ox > 2 && oy > 2 {
+				t.Errorf("[%s] text %q %v overlaps %v %q %v by %.1fx%.1f", tag, tx.Name, tx.Bounds, ct.Role, ct.Name, ct.Bounds, ox, oy)
+			}
+		}
+	}
+}
+
+func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
+	ui.TakeTurn(t)
+	newApp := func(withDRM bool) *App {
+		a := settingsWindowApp()
+		a.PageMotion = false
+		a.PickDRMFile = func(func(string, []byte, string)) {}
+		a.Player = NewPlayback()
+		a.Player.Available.Set(true)
+		a.Settings.AudioPreferences.Stream.Level, a.Settings.AudioPreferences.Stream.Atmos = "hires", "ec3"
+		a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp@example.com", Region: "jp", Enabled: true, State: client.AccountActive}}
+		a.Store.Config.Values = map[string]any{
+			"catalog": map[string]any{"album_track_url_mode": "song"},
+			"download": map[string]any{
+				"quality_priority": []any{"alac", "aac"}, "lossless_format": "flac",
+				"check_integrity": true, "alac_escape_repair": "end_only", "replaygain": "album",
+				"disc_folder_format": "CD{DiscNumber}", "music_video_quality": "2160p",
+				"music_video_codec": "hevc", "music_video_dynamic_range": "hdr", "music_video_audio": "aac",
+			},
+		}
+		a.Store.DRM.Loaded = true
+		if withDRM {
+			a.Store.DRM.Credentials = []drm.Credential{{ID: "k1", Kind: drm.KindPlayReady, Enabled: true, Name: "EXPRESSLUCK M53", SecurityLevel: "SL3000", Status: drm.StatusVerified, MaxQuality: drm.Quality2160p}}
+			a.Store.DRM.Capabilities = drm.ComputeCapabilities(a.Store.DRM.Credentials)
+		}
+		return a
+	}
+
+	for _, loc := range locales.Supported {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+			sample := "Ag"
+			if locales.IsCJK(loc) {
+				sample = "中文"
+			}
+			var refEl ui.Element
+			mtt := stillTester(func() { refEl = ui.Text(sample).Style(style.FontSize(12), style.LineHeight(1.4)) }, 400, 80)
+			mtt.SetLocale(loc)
+			mtt.Frame()
+			refH := refEl.LayoutBounds().H
+			mtt.SetLocale("")
+			mtt.Close()
+
+			// 1. Phone (320, 360, 639): MV stacked rows, non-zero help, rich select & popup item height parity, DRM legibility.
+			for _, w := range []float32{320, 360, 639} {
+				a := newApp(false)
+				a.GoSettings("music_video")
+				tt := stillTester(a.View, w, 1200)
+				tt.SetLocale(loc)
+				mobileSettleFrames(tt, 5)
+				tag := fmt.Sprintf("%s/mv-%.0f", loc, w)
+				for _, help := range []string{locales.FieldMVQualityHelpNoKey(), locales.FieldMVCodecHelpHEVC(), locales.FieldMVRangeHelpHDR(), locales.FieldMVAudioHelpAAC()} {
+					if r, ok := tt.Find(help); !ok || r.W < 100 || r.H <= 0 {
+						t.Errorf("[%s] MV help collapsed: %q bounds=%v ok=%v", tag, help, r, ok)
+					}
+				}
+				assertNoSettingsTextControlOverlap(t, tt, tag, 1200-a.pageBottomInset())
+				qBtn, okQ := tt.AccessByRole(ui.RolePopUpButton, locales.FieldMVQualityLabel())
+				cBtn, okC := tt.AccessByRole(ui.RolePopUpButton, locales.FieldMVCodecLabel())
+				if !okQ || !okC || abs32(qBtn.Bounds.W-cBtn.Bounds.W) > 1 || abs32(qBtn.Bounds.H-40) > 1 || abs32(cBtn.Bounds.H-40) > 1 {
+					t.Errorf("[%s] rich select %v != sibling %v (want full width, h=40)", tag, qBtn.Bounds, cBtn.Bounds)
+				}
+				if imp, ok := tt.AccessByRole(ui.RoleButton, locales.DrmPoolImport()); !ok || imp.Offscreen || imp.Bounds.W > 240 {
+					t.Errorf("[%s] empty DRM import button bad bounds: %+v ok=%v", tag, imp, ok)
+				}
+				tt.ClickAt(qBtn.Bounds.Center())
+				mobileSettleFrames(tt, 3)
+				var richH, plainH float32
+				for _, info := range tt.AccessAll() {
+					if !info.Offscreen && (info.Role == ui.RoleOption || info.Role == ui.RoleListItem || info.Role == ui.RoleMenuItem) {
+						if info.Disabled {
+							richH = info.Bounds.H
+						} else if plainH == 0 {
+							plainH = info.Bounds.H
+						}
+					}
+				}
+				if abs32(richH-42) > 1 || abs32(plainH-42) > 1 {
+					t.Errorf("[%s] phone popup item heights rich=%.1f plain=%.1f, want 42", tag, richH, plainH)
+				}
+				tt.SetLocale("")
+				tt.Close()
+
+				if w == 360 {
+					ad := newApp(true)
+					ad.GoSettings("music_video")
+					td := stillTester(ad.View, w, 1200)
+					td.SetLocale(loc)
+					mobileSettleFrames(td, 5)
+					assertNoSettingsTextControlOverlap(t, td, tag+"/drm", 1200-ad.pageBottomInset())
+					if nr, ok := td.AccessByRole(ui.RoleText, "EXPRESSLUCK M53"); !ok || nr.Bounds.W < 40 {
+						t.Errorf("[%s/drm] credential name crushed: %v ok=%v", tag, nr.Bounds, ok)
+					}
+					for _, bn := range []string{locales.DrmPoolImport(), locales.DrmPoolVerifyAll()} {
+						if b, ok := td.AccessByRole(ui.RoleButton, bn); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > w+1 {
+							t.Errorf("[%s/drm] button %q unreachable: %+v ok=%v", tag, bn, b, ok)
+						}
+					}
+					// The page can scroll behind the floating tabs. At the end of
+					// the scroll, even the last row must clear the navigation.
+					scroll := ad.scrollState("settings-mobile-detail-music_video")
+					scroll.ScrollTo(0, scroll.MaxY())
+					mobileSettleFrames(td, 6)
+					assertNoSettingsTextControlOverlap(t, td, tag+"/end", 1200)
+					td.SetLocale("")
+					td.Close()
+				}
+			}
+
+			// 2. Tablet 640 & zoomed min desktop 820@1.25x: zero label/control overlap.
+			for _, vp := range []struct {
+				name       string
+				w, h, zoom float32
+			}{{"640", 640, 1200, 1}, {"738", 738, 900, 1}, {"820z125", 820, 720, 1.25}} {
+				a := newApp(false)
+				a.GoSettings("jobs")
+				tt := stillTester(a.View, vp.w, vp.h)
+				tt.SetLocale(loc)
+				if vp.zoom != 1 {
+					tt.SetZoom(vp.zoom)
+				}
+				for _, sec := range []string{"jobs", "files", "music_video"} {
+					a.GoSettings(sec)
+					mobileSettleFrames(tt, 5)
+					assertNoSettingsTextControlOverlap(t, tt, fmt.Sprintf("%s/%s/%s", loc, vp.name, sec), vp.h)
+				}
+				tt.SetLocale("")
+				tt.Close()
+			}
+
+			// 3. Compact 1048 vs Standard 1280: zero silent ellipsis at 1048; stable 796 DIP single-line layout at 1280.
+			for _, w := range []float32{1048, 1280} {
+				a := newApp(false)
+				a.GoSettings("quality")
+				tt := stillTester(a.View, w, 12000)
+				tt.SetLocale(loc)
+				mobileSettleFrames(tt, 6)
+				if w == 1280 && abs32(a.settingsWidth()-796) > 0.5 {
+					t.Errorf("[%s/1280] settingsWidth = %.1f, want stable 796", loc, a.settingsWidth())
+				}
+				for _, help := range []string{locales.FieldMVCodecHelpHEVC(), locales.FieldReplayGainHelpAlbum(), locales.PlayerSpatialOutputHelp(), locales.SettingsPortableConfigHelp()} {
+					r, ok := tt.Find(help)
+					if !ok {
+						t.Errorf("[%s/%.0f] missing help %q", loc, w, help)
+						continue
+					}
+					nat := ui.ShapeText(help, style.FontSize(12), 0).Width
+					if w == 1280 && (r.H > refH*1.45 || nat > r.W+1.5) {
+						t.Errorf("[%s/1280] desktop help should stay single-line untruncated: w=%.1f nat=%.1f h=%.1f %q", loc, r.W, nat, r.H, help)
+					} else if w == 1048 && nat > r.W+1.5 && r.H <= refH*1.45 {
+						t.Errorf("[%s/1048] compact help silently truncated: w=%.1f nat=%.1f h=%.1f %q", loc, r.W, nat, r.H, help)
+					}
+				}
+				tt.SetLocale("")
+				tt.Close()
+			}
+		})
 	}
 }

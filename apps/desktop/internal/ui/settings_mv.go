@@ -240,10 +240,15 @@ func (a *App) mvFieldRow(f *configField, child bool, helpFn func() (string, bool
 	ui.Column().Key(f.key).Style(
 		s.Gap(6), s.Padding(8, 0), s.MinHeight(settingsHelpHeight), s.Justify(s.Center),
 	).Children(func() {
-		ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2), settingsLabelOpacity(off)).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					lbl := ui.Text(f.Label()).Style(s.FontSize(13), s.FontWeight(600), s.NoShrink(true))
+		ui.Row().Style(s.Dynamic(func() s.Attr {
+			if settingsRowStacked() {
+				return s.Of(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(8))
+			}
+			return s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12))
+		})).Children(func() {
+			ui.Column().Style(s.MinWidth(0), s.Gap(2), settingsLabelOpacity(off), settingsRowLabelColStyle()).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+					lbl := ui.Text(f.Label()).TooltipTruncated().Style(settingsRowTitleStyle())
 					if child {
 						lbl.Style(childLabel())
 					}
@@ -271,7 +276,7 @@ func (a *App) mvFieldRow(f *configField, child bool, helpFn func() (string, bool
 						txt, _ := helpFn()
 						return txt
 					}).TooltipTruncated().Style(
-						s.FontSize(12), s.SingleLine(true), s.Ellipsis("…"),
+						s.FontSize(12), settingsHelpTextStyle(),
 						s.TextColor(func() s.Color {
 							_, warn := helpFn()
 							if warn {
@@ -296,20 +301,35 @@ func (a *App) mvFieldRow(f *configField, child bool, helpFn func() (string, bool
 
 func (a *App) drmKeyPoolGroup() {
 	ui.Column().Key("group-DRMKeys").Style(s.Gap(8)).Children(func() {
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			settingsHeading(locales.FieldGroupDRMKeys())
-			ui.Text(func() string {
-				_ = a.sig.revDRM.Get()
-				capMax := a.Store.DRM.MaxCredentials
-				if capMax <= 0 {
-					capMax = drm.MaxCredentials
-				}
-				return fmt.Sprintf("%d/%d", len(a.Store.DRM.Credentials), capMax)
-			}).Style(s.Font(MonoFont), s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(adaptiveInk.Faint), s.NoShrink(true))
-			ui.Box().Style(s.Grow(1))
+		ui.Row().Style(s.Dynamic(func() s.Attr {
+			if settingsRowStacked() {
+				return s.Of(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(4))
+			}
+			return s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10))
+		})).Children(func() {
+			ui.Row().Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				settingsHeading(locales.FieldGroupDRMKeys()).Style(s.NoShrink(true))
+				ui.Text(func() string {
+					_ = a.sig.revDRM.Get()
+					capMax := a.Store.DRM.MaxCredentials
+					if capMax <= 0 {
+						capMax = drm.MaxCredentials
+					}
+					return fmt.Sprintf("%d/%d", len(a.Store.DRM.Credentials), capMax)
+				}).Style(s.Font(MonoFont), s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(adaptiveInk.Faint), s.NoShrink(true))
+			})
+			ui.Show(func() bool { return !settingsRowStacked() }, func() {
+				ui.Box().Style(s.Grow(1))
+			})
 			ui.Text(locales.DrmPoolPrivacyHint()).TooltipTruncated().Style(
 				s.FontSize(11.5), s.TextColor(adaptiveInk.Faint),
-				s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+				s.Shrink(1), s.MinWidth(0),
+				s.Dynamic(func() s.Attr {
+					if settingsRowStacked() {
+						return s.Of(s.SingleLine(false), s.LineHeight(1.35))
+					}
+					return s.Of(s.SingleLine(true), s.Ellipsis("…"))
+				}),
 			)
 		})
 
@@ -364,6 +384,7 @@ func (a *App) drmPoolHeaderRow() {
 		verifying bool
 		canPick   bool
 		locked    bool
+		stacked   bool
 	}
 	ui.DynamicOn(func() headKey {
 		_ = a.sig.revDRM.Get()
@@ -378,6 +399,7 @@ func (a *App) drmPoolHeaderRow() {
 			verifying: a.Store.DRM.VerifyingAll,
 			canPick:   a.PickDRMFile != nil,
 			locked:    !a.drmPoolSupported(),
+			stacked:   settingsRowStacked(),
 		}
 	}, func(hk headKey) {
 		importLbl := locales.DrmPoolImport()
@@ -388,7 +410,7 @@ func (a *App) drmPoolHeaderRow() {
 		}
 		importOff := hk.importing || hk.count >= hk.maxCount || !hk.canPick || hk.locked
 		verifyOff := hk.verifying || hk.locked
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+		renderImport := func() {
 			buttonRooms(buttonPlain, importLbl, icPlus, importOff,
 				locales.DrmPoolImport(), locales.DrmPoolImporting(), locales.DrmPoolLimitReached(),
 			).Key("drm-import-btn").Style(s.Height(30)).OnClick(func() {
@@ -397,24 +419,48 @@ func (a *App) drmPoolHeaderRow() {
 				}
 				a.pickAndImportDRM()
 			})
+		}
+		renderVerify := func() {
+			verLbl := locales.DrmPoolVerifyAll()
+			if hk.verifying {
+				verLbl = locales.DrmPoolVerifying()
+			}
+			buttonRooms(buttonGhost, verLbl, nil, verifyOff,
+				locales.DrmPoolVerifyAll(), locales.DrmPoolVerifying(),
+			).Key("drm-verify-all-btn").Style(s.Height(30)).OnClick(func() {
+				if !verifyOff {
+					a.Store.VerifyAllDRMCredentials()
+					a.Sync()
+				}
+			})
+		}
+		if hk.stacked {
+			ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					renderImport()
+					if hk.count > 0 {
+						renderVerify()
+					}
+				})
+				if hk.count > 0 {
+					ui.Text(locales.DrmPoolOrderHint()).TooltipTruncated().Style(
+						s.FontSize(12), s.TextColor(adaptiveInk.Muted),
+						s.SingleLine(false), s.LineHeight(1.4),
+						settingsLabelOpacity(a.drmPoolMissing),
+					)
+				}
+			})
+			return
+		}
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			renderImport()
 			if hk.count > 0 {
 				ui.Text(locales.DrmPoolOrderHint()).TooltipTruncated().Style(
 					s.FontSize(12), s.TextColor(adaptiveInk.Muted),
-					s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
+					s.Grow(1), s.Shrink(1), s.MinWidth(0), settingsHelpTextStyle(),
 					settingsLabelOpacity(a.drmPoolMissing),
 				)
-				verLbl := locales.DrmPoolVerifyAll()
-				if hk.verifying {
-					verLbl = locales.DrmPoolVerifying()
-				}
-				buttonRooms(buttonGhost, verLbl, nil, verifyOff,
-					locales.DrmPoolVerifyAll(), locales.DrmPoolVerifying(),
-				).Key("drm-verify-all-btn").Style(s.Height(30)).OnClick(func() {
-					if !verifyOff {
-						a.Store.VerifyAllDRMCredentials()
-						a.Sync()
-					}
-				})
+				renderVerify()
 			}
 		})
 	})
@@ -426,11 +472,16 @@ func (a *App) drmPoolEmptyRow() {
 		canPick   bool
 		locked    bool
 	}
-	ui.Row().Key("drm-pool-empty").Style(s.Gap(12), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2), settingsLabelOpacity(a.drmPoolMissing)).Children(func() {
-			ui.Text(locales.DrmPoolEmptyTitle()).Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true))
+	ui.Row().Key("drm-pool-empty").Style(s.Padding(2, 0), s.Dynamic(func() s.Attr {
+		if settingsRowStacked() {
+			return s.Of(s.Direction(s.Vertical), s.Align(s.Start), s.Gap(8))
+		}
+		return s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12))
+	})).Children(func() {
+		ui.Column().Style(s.MinWidth(0), s.Gap(2), settingsLabelOpacity(a.drmPoolMissing), settingsRowLabelColStyle()).Children(func() {
+			ui.Text(locales.DrmPoolEmptyTitle()).TooltipTruncated().Style(settingsRowTitleStyle())
 			ui.Text(locales.DrmPoolEmptyHelp()).TooltipTruncated().Style(
-				s.FontSize(12), s.TextColor(adaptiveInk.Muted), s.SingleLine(true), s.Ellipsis("…"),
+				s.FontSize(12), s.TextColor(adaptiveInk.Muted), settingsHelpTextStyle(),
 			)
 		})
 		ui.DynamicOn(func() emptyKey {
@@ -549,15 +600,21 @@ func (a *App) drmOrderField() {
 						}),
 						s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 					)
-					ui.Text(func() string {
-						return drmKindTag(credOf(id))
-					}).Style(
-						s.Font(MonoFont), s.FontSize(10.5), s.FontFeatures("tnum"),
-						s.TextColor(adaptiveInk.Faint), s.NoShrink(true), s.SingleLine(true),
-					)
+					ui.Show(func() bool { return !a.isPhone() }, func() {
+						ui.Text(func() string {
+							return drmKindTag(credOf(id))
+						}).Style(
+							s.Font(MonoFont), s.FontSize(10.5), s.FontFeatures("tnum"),
+							s.TextColor(adaptiveInk.Faint), s.NoShrink(true), s.SingleLine(true),
+						)
+					})
 				})
 				ui.Text(func() string {
-					return drmSubtitle(credOf(id), a.isDRMVerifying(id))
+					sub := drmSubtitle(credOf(id), a.isDRMVerifying(id))
+					if a.isPhone() {
+						return drmKindTag(credOf(id)) + " · " + sub
+					}
+					return sub
 				}).TooltipTruncated().Style(
 					s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"),
 					s.TextColor(func() s.Color {

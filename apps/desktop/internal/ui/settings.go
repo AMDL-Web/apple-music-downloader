@@ -379,11 +379,19 @@ func (a *App) isUnreachable() bool {
 
 const mobileSettingsPadX float32 = 16
 
+func (a *App) settingsPadX() float32 {
+	if a.pageWidth() < 900 {
+		return settingsCompactPad
+	}
+	return settingsPad
+}
+
 func (a *App) settingsWidth() float32 {
 	if a.isPhone() {
 		return max(0, a.pageWidth()-2*mobileSettingsPadX)
 	}
-	return min(max(a.pageWidth()-settingsNavWidth-2*settingsPad, 320), settingsMaxWidth)
+	pad := a.settingsPadX()
+	return min(max(a.pageWidth()-settingsNavWidth-2*pad, 320), settingsMaxWidth)
 }
 
 func (a *App) settings() {
@@ -429,7 +437,13 @@ func (a *App) settings() {
 		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
 			a.settingsNavigation(available.Get)
 			area = a.scrollPane("settings", 0, func(sc scrollViewport) {
-				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(settingsPinRoom, settingsPad, settingsBottomRoom, settingsPad)).Children(func() {
+				ui.Column().Style(
+					style.Width(style.Fill), style.Align(style.Center),
+					style.Dynamic(func() style.Attr {
+						pad := a.settingsPadX()
+						return style.Padding(settingsPinRoom, pad, settingsBottomRoom, pad)
+					}),
+				).Children(func() {
 					contentEl = ui.Column().Style(
 						style.Width(func() style.Length { return style.Px(width()) }),
 						style.Gap(settingsSectionGap),
@@ -946,8 +960,8 @@ func (a *App) settingsNavigation(available func() bool) {
 }
 
 // Settings' page, in DIPs: the navigation's width, the room either side of
-// the sections, and the widest they grow.
-const settingsNavWidth, settingsPad, settingsMaxWidth = 196, 28, 1160
+// the sections (tightened on compact/tablet panes), and the widest they grow.
+const settingsNavWidth, settingsPad, settingsCompactPad, settingsMaxWidth = 196, 28, 16, 1160
 
 // settingsPinRoom is how far below the page's top a section the navigation
 // brings up stops, and where the first one sits: clear of the band the top

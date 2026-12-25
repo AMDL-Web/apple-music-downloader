@@ -571,7 +571,7 @@ func (a *App) fontSettingRow() {
 				return fontPackHelpCopy(readStatus())
 			}, func() {
 				ui.Row().Style(style.Gap(8), style.MinHeight(32), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true), style.Dynamic(func() style.Attr {
-					if a.isPhone() {
+					if settingsRowStacked() {
 						return style.Of(style.Width(style.Fill))
 					}
 					return style.Of(style.NoShrink(true))
@@ -802,34 +802,24 @@ func (a *App) cliSettingRow() {
 		ui.DynamicOn(readKey, func(k cliRowKey) {
 			helpText, warnTone := cliStatusCopy(k.state, k.reason, k.target, k.active, k.pathDir)
 			ui.Row().Style(style.Gap(12), style.MinHeight(settingsHelpHeight), style.Dynamic(func() style.Attr {
-				if a.isPhone() {
+				if settingsRowStacked() {
 					return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Padding(10, 0), style.Gap(8))
+				}
+				if settingsHelpWraps() {
+					return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(8, 0))
 				}
 				return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
 			})).Children(func() {
-				ui.Column().Style(style.MinWidth(0), style.Gap(3), style.Dynamic(func() style.Attr {
-					if a.isPhone() {
-						return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
-					}
-					return style.Of(style.Grow(1), style.Shrink(1))
-				})).Children(func() {
-					ui.Text(locales.SettingsCLITitle()).Style(style.FontSize(13), style.FontWeight(600))
+				ui.Column().Style(style.MinWidth(0), style.Gap(3), settingsRowLabelColStyle()).Children(func() {
+					ui.Text(locales.SettingsCLITitle()).TooltipTruncated().Style(settingsRowTitleStyle())
 					helpColor := adaptiveInk.Muted
 					if warnTone {
 						helpColor = adaptiveInk.Warn
 					}
-					ui.Text(helpText).Tooltip(helpText).Style(
-						style.FontSize(12), style.TextColor(helpColor), style.LineHeight(1.45),
-						style.Dynamic(func() style.Attr {
-							if a.isPhone() {
-								return style.Of(style.SingleLine(false))
-							}
-							return style.Of(style.SingleLine(true), style.Ellipsis("…"))
-						}),
-					)
+					ui.Text(helpText).Tooltip(helpText).Style(style.FontSize(12), style.TextColor(helpColor), settingsHelpTextStyle())
 				})
 				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true), style.Dynamic(func() style.Attr {
-					if a.isPhone() {
+					if settingsRowStacked() {
 						return style.Of(style.Width(style.Fill))
 					}
 					return style.Of(style.NoShrink(true))

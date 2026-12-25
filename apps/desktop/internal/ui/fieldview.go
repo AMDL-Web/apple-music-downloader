@@ -414,6 +414,15 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 	off := a.controlOff(f)
 	wide := f.kind == fieldPath || f.kind == fieldTemplate || f.kind == fieldList
 	compactSwitch := f.kind == fieldSwitch || f.kind == fieldALACBroken
+	stacked := func() bool {
+		if wide || compactSwitch {
+			return false
+		}
+		if f.kind == fieldNumber {
+			return a.isPhone()
+		}
+		return settingsRowStacked()
+	}
 	row := ui.Column().Key(f.key).Style(
 		style.Gap(10), style.Padding(10, 0), style.MinHeight(settingsRowHeight), style.Justify(style.Center),
 	)
@@ -422,7 +431,7 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 	}
 	row.Children(func() {
 		line := ui.Row().Style(style.Gap(12), style.Dynamic(func() style.Attr {
-			if a.isPhone() && !compactSwitch && !wide {
+			if stacked() {
 				return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(8))
 			}
 			return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
@@ -432,7 +441,7 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 		}
 		line.Children(func() {
 			ui.Column().Style(style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off), style.Dynamic(func() style.Attr {
-				if a.isPhone() && !compactSwitch && !wide {
+				if stacked() {
 					return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
 				}
 				return style.Of(style.Grow(1), style.Shrink(1))
@@ -484,12 +493,12 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 						})
 					})
 				}
-				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					label := ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), style.Dynamic(func() style.Attr {
-						if a.isPhone() {
-							return style.Of(style.Shrink(1), style.MinWidth(0))
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true), style.MinWidth(0)).Children(func() {
+					label := ui.Text(f.Label()).TooltipTruncated().Style(style.FontSize(13), style.FontWeight(600), style.Dynamic(func() style.Attr {
+						if stacked() || a.isPhone() {
+							return style.Of(style.Shrink(1), style.MinWidth(0), style.SingleLine(false), style.LineHeight(1.3))
 						}
-						return style.Of(style.NoShrink(true))
+						return style.Of(style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 					}))
 					if child {
 						label.Style(childLabel())
@@ -953,7 +962,7 @@ func (a *App) selectField(f *configField, off func() bool) {
 	curSig := ui.NewSignal(ui.Untrack(computeCur))
 	ui.Watch(computeCur, func(v, _ string) { curSig.Set(v) })
 	ui.Column().Style(style.Dynamic(func() style.Attr {
-		if phoneLayout() {
+		if settingsRowStacked() {
 			return style.Of(style.Width(style.Fill), style.Align(style.Stretch))
 		}
 		return style.Of(style.Align(style.End))

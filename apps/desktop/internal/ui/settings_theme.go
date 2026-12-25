@@ -640,13 +640,13 @@ func (a *App) themePairingRow() {
 			cur := ui.NewSignal(ui.Untrack(read))
 			ui.Watch(read, func(v, _ string) { cur.Set(v) })
 			ui.Row().Style(style.Gap(8), style.Dynamic(func() style.Attr {
-				if a.isPhone() {
+				if settingsRowStacked() {
 					return style.Of(style.Direction(style.Vertical), style.Align(style.Stretch), style.Padding(10, 0), style.MinHeight(settingsRowHeight))
 				}
 				return style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Height(settingsRowHeight))
 			})).Children(func() {
 				ui.Text(title).Style(childLabel(), style.Dynamic(func() style.Attr {
-					if a.isPhone() {
+					if settingsRowStacked() {
 						return style.Of()
 					}
 					return style.Of(style.Grow(1))

@@ -69,9 +69,11 @@ func settingsHeading(title string) ui.Element {
 }
 
 const (
-	settingsRowHeight   = 48
-	settingsHelpHeight  = 58
-	settingsChoiceWidth = 192
+	settingsRowHeight     = 48
+	settingsHelpHeight    = 58
+	settingsChoiceWidth   = 192
+	settingsStackWidth    = 510
+	settingsWrapHelpWidth = 680
 )
 
 // The toolkit already dims disabled controls. Dim just their labels here
@@ -92,33 +94,111 @@ func phoneLayout() bool {
 	return false
 }
 
-func settingsHelp(help func() string) ui.Element {
-	return ui.Text(help).TooltipTruncated().Style(
-		style.FontSize(12), style.TextColor(adaptiveInk.Muted),
+// currentSettingsWidth reports the active Settings content width when mounted
+// on ScreenSettings, or the standalone test viewport width otherwise. Returns
+// 0 on non-Settings screens so modals elsewhere keep their own breakpoints.
+func currentSettingsWidth() float32 {
+	c := ui.Current()
+	if c == nil {
+		return 0
+	}
+	if a := windowApp(c); a != nil {
+		if a.sig.screen.Get() != ScreenSettings {
+			return 0
+		}
+		return a.settingsWidth()
+	}
+	w := c.Size().Get().Width
+	if w <= 0 {
+		return 0
+	}
+	if layoutModeFor(w) == LayoutPhone {
+		return max(0, w-2*mobileSettingsPadX)
+	}
+	return w
+}
+
+// settingsRowStacked reports when a Settings row's content width is too tight
+// for side-by-side labels and wide trailing controls (phone, narrow tablet,
+// zoomed min desktop), stacking Title -> Help -> Control instead.
+func settingsRowStacked() bool {
+	if phoneLayout() {
+		return true
+	}
+	w := currentSettingsWidth()
+	return w > 0 && w < settingsStackWidth
+}
+
+// settingsHelpWraps reports when Settings help copy should wrap instead of
+// silently ellipsizing (narrow/tablet/compact desktop; 1280 stays single-line).
+func settingsHelpWraps() bool {
+	if phoneLayout() {
+		return true
+	}
+	w := currentSettingsWidth()
+	return w > 0 && w < settingsWrapHelpWidth
+}
+
+func settingsRowLabelColStyle() style.Attr {
+	return style.Dynamic(func() style.Attr {
+		if settingsRowStacked() {
+			return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
+		}
+		return style.Of(style.Grow(1), style.Shrink(1))
+	})
+}
+
+func settingsRowTitleStyle() style.Attr {
+	return style.Of(
+		style.FontSize(13), style.FontWeight(600), style.Shrink(1), style.MinWidth(0),
 		style.Dynamic(func() style.Attr {
-			if phoneLayout() {
-				return style.Of(style.SingleLine(false), style.LineHeight(1.4))
+			if settingsRowStacked() {
+				return style.Of(style.SingleLine(false), style.LineHeight(1.3))
 			}
 			return style.Of(style.SingleLine(true), style.Ellipsis("…"))
 		}),
 	)
 }
 
+func settingsHelpTextStyle() style.Attr {
+	return style.Dynamic(func() style.Attr {
+		if settingsHelpWraps() {
+			return style.Of(style.SingleLine(false), style.LineHeight(1.4))
+		}
+		return style.Of(style.SingleLine(true), style.Ellipsis("…"))
+	})
+}
+
+func settingsHelp(help func() string) ui.Element {
+	return ui.Text(help).TooltipTruncated().Style(
+		style.FontSize(12), style.TextColor(adaptiveInk.Muted), settingsHelpTextStyle(),
+	)
+}
+
 // Reserve the help line even when its contents depend on device, browser
 // permission or playback state. The trailing control stays in the same slot.
-// On phone width, non-toggle rows stack title/help above a full-width control.
+// On narrow/tablet widths, non-toggle rows stack title/help above the control.
 func settingsRow(title string, help func() string, control func()) ui.Element {
 	height := float32(settingsRowHeight)
 	if help != nil {
 		height = settingsHelpHeight
 	}
 	row := ui.Row().Style(style.Dynamic(func() style.Attr {
-		if phoneLayout() {
+		if settingsRowStacked() {
 			return style.Of(
 				style.Direction(style.Vertical),
 				style.Align(style.Stretch),
 				style.Gap(8),
 				style.Padding(10, 0),
+				style.MinHeight(height),
+			)
+		}
+		if settingsHelpWraps() && help != nil {
+			return style.Of(
+				style.Direction(style.Horizontal),
+				style.Align(style.Center),
+				style.Gap(12),
+				style.Padding(8, 0),
 				style.MinHeight(height),
 			)
 		}
@@ -130,21 +210,8 @@ func settingsRow(title string, help func() string, control func()) ui.Element {
 		)
 	}))
 	row.Children(func() {
-		ui.Column().Style(style.Gap(2), style.MinWidth(0), style.Dynamic(func() style.Attr {
-			if phoneLayout() {
-				return style.Of(style.Grow(0), style.Shrink(0), style.Width(style.Fill))
-			}
-			return style.Of(style.Grow(1), style.Shrink(1))
-		})).Children(func() {
-			ui.Text(title).TooltipTruncated().Style(
-				style.FontSize(13), style.FontWeight(600),
-				style.Dynamic(func() style.Attr {
-					if phoneLayout() {
-						return style.Of(style.SingleLine(false), style.LineHeight(1.3))
-					}
-					return style.Of(style.SingleLine(true), style.Ellipsis("…"))
-				}),
-			)
+		ui.Column().Style(style.Gap(2), style.MinWidth(0), settingsRowLabelColStyle()).Children(func() {
+			ui.Text(title).TooltipTruncated().Style(settingsRowTitleStyle())
 			if help != nil {
 				settingsHelp(help)
 			}
@@ -155,29 +222,21 @@ func settingsRow(title string, help func() string, control func()) ui.Element {
 }
 
 // settingsRowInline keeps compact controls (such as boolean toggles) on the
-// same horizontal line on phone width while allowing help text to wrap.
+// same horizontal line on narrow widths while allowing help text to wrap.
 func settingsRowInline(title string, help func() string, control func()) ui.Element {
 	height := float32(settingsRowHeight)
 	if help != nil {
 		height = settingsHelpHeight
 	}
 	row := ui.Row().Style(style.Gap(12), style.Align(style.Center), style.Dynamic(func() style.Attr {
-		if phoneLayout() {
+		if settingsHelpWraps() {
 			return style.Of(style.MinHeight(height), style.Padding(8, 0))
 		}
 		return style.Of(style.Height(height))
 	}))
 	row.Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Shrink(1), style.Gap(2)).Children(func() {
-			ui.Text(title).TooltipTruncated().Style(
-				style.FontSize(13), style.FontWeight(600),
-				style.Dynamic(func() style.Attr {
-					if phoneLayout() {
-						return style.Of(style.SingleLine(false), style.LineHeight(1.3))
-					}
-					return style.Of(style.SingleLine(true), style.Ellipsis("…"))
-				}),
-			)
+			ui.Text(title).TooltipTruncated().Style(settingsRowTitleStyle())
 			if help != nil {
 				settingsHelp(help)
 			}
@@ -239,15 +298,15 @@ func settingsSelect(key, title string, width float32, curSig *ui.Signal[string],
 	return settingsSelectOptions(key, title, width, curSig, ui.SelectBase(curSig), func() []settingsChoice { return choices })
 }
 
-func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[string], sel *ui.SelectParts[string], choices func() []settingsChoice) ui.Element {
+func settingsSelectTrigger(key, title string, width float32, sel *ui.SelectParts[string], currentLabel func() string) ui.Element {
 	widthAttr := style.Dynamic(func() style.Attr {
 		switch {
 		case width == -2:
 			return style.Of(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxWidth(style.Percent(100)))
-		case width < 0 || phoneLayout():
+		case width < 0 || settingsRowStacked():
 			return style.Of(style.Width(style.Fill), style.MinWidth(0), style.MaxWidth(style.Percent(100)))
 		default:
-			return style.Of(style.Width(width))
+			return style.Of(style.Width(width), style.MaxWidth(style.Percent(100)))
 		}
 	})
 	trigger := sel.Trigger.Key(key).Label(title).Style(
@@ -270,16 +329,21 @@ func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[s
 		style.Cursor(style.CursorPointer),
 	)
 	trigger.Children(func() {
-		ui.Text(func() string {
-			cur := curSig.Get()
-			for _, ch := range choices() {
-				if cur == ch.value {
-					return ch.label
-				}
-			}
-			return cur
-		}).TooltipTruncated().Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
+		ui.Text(currentLabel).TooltipTruncated().Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
 		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+	})
+	return trigger
+}
+
+func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[string], sel *ui.SelectParts[string], choices func() []settingsChoice) ui.Element {
+	trigger := settingsSelectTrigger(key, title, width, sel, func() string {
+		cur := curSig.Get()
+		for _, ch := range choices() {
+			if cur == ch.value {
+				return ch.label
+			}
+		}
+		return cur
 	})
 	sel.Popup(func(panel ui.Element) {
 		settingsSelectPanel(panel, trigger.LayoutBounds().W)
@@ -291,33 +355,14 @@ func settingsSelectOptions(key, title string, width float32, curSig *ui.Signal[s
 }
 
 func settingsSelectRichOptions(key, title string, width float32, curSig *ui.Signal[string], sel *ui.SelectParts[string], choices func() []settingsRichChoice) ui.Element {
-	widthAttr := style.Width(width)
-	if width < 0 {
-		widthAttr = style.Width(style.Fill)
-	}
-	trigger := sel.Trigger.Key(key).Label(title).Style(
-		widthAttr, style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
-		style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
-		style.BorderColor(func() style.Color {
-			if sel.Open() {
-				return adaptiveInk.Accent
+	trigger := settingsSelectTrigger(key, title, width, sel, func() string {
+		cur := curSig.Get()
+		for _, ch := range choices() {
+			if cur == ch.value {
+				return ch.label
 			}
-			return adaptiveInk.Line2
-		}),
-		style.Align(style.Center), style.Justify(style.SpaceBetween),
-		style.Cursor(style.CursorPointer),
-	)
-	trigger.Children(func() {
-		ui.Text(func() string {
-			cur := curSig.Get()
-			for _, ch := range choices() {
-				if cur == ch.value {
-					return ch.label
-				}
-			}
-			return cur
-		}).TooltipTruncated().Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
-		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+		}
+		return cur
 	})
 	sel.Popup(func(panel ui.Element) {
 		settingsSelectPanel(panel, trigger.LayoutBounds().W)
@@ -332,14 +377,16 @@ func settingsSelectRichOptions(key, title string, width float32, curSig *ui.Sign
 // lines up with the field itself and covers the controls in the rows below.
 const settingsMenuInset = 6
 
+func settingsSelectItemHeight() style.Length {
+	if phoneLayout() {
+		return style.Px(42)
+	}
+	return style.Px(30)
+}
+
 func settingsSelectItem(item ui.Element, label string, checked func() bool) {
 	styleSelectItem(item, label, checked)
-	item.Style(style.Height(func() style.Length {
-		if phoneLayout() {
-			return style.Px(42)
-		}
-		return style.Px(30)
-	}))
+	item.Style(style.Height(settingsSelectItemHeight))
 }
 
 func settingsSelectItemRich(item ui.Element, ch settingsRichChoice, checked func() bool) {
@@ -348,7 +395,7 @@ func settingsSelectItemRich(item ui.Element, ch settingsRichChoice, checked func
 		return
 	}
 	item.Disabled(ch.disabled).DimDisabled(false).Style(
-		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(8),
+		style.Height(settingsSelectItemHeight), style.Padding(0, 10, 0, 10), style.Gap(8),
 		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.SpaceBetween),
 		style.Cursor(func() style.CursorShape {
 			if ch.disabled {
@@ -381,7 +428,7 @@ func settingsSelectItemRich(item ui.Element, ch settingsRichChoice, checked func
 				}
 				return adaptiveInk.Fg
 			}),
-			style.SingleLine(true),
+			style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"),
 		)
 		if ch.badge != "" {
 			ui.Text(ch.badge).Style(
@@ -399,7 +446,7 @@ func settingsSelectPanel(panel ui.Element, width float32) {
 		style.MinWidth(width+2*settingsMenuInset), style.Padding(settingsMenuInset-1), style.Gap(1),
 		style.Dynamic(func() style.Attr {
 			if c := ui.Current(); c != nil {
-				if w := c.Size().Get().Width; w > 0 && w < phoneBreakpoint {
+				if w := c.Size().Get().Width; w > 0 && w < tabletOverlayBreakpoint {
 					maxW := max(float32(120), w-24)
 					return style.Of(style.MinWidth(min(width+2*settingsMenuInset, maxW)), style.MaxWidth(maxW))
 				}
