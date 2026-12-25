@@ -384,6 +384,7 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 					applyOpts,
 				)
 				trackDurMS := time.Since(trackStart).Milliseconds()
+				var cancelledItem bool
 				mu.Lock()
 				switch {
 				case repairErr == nil && outcome.Status == "matched":
@@ -398,6 +399,9 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 							"mark", markMode, "via", outcome.EndpointHost,
 							"request_id", outcome.RequestID, "duration_ms", trackDurMS)
 					}
+				case repairErr != nil && errors.Is(repairErr, context.Canceled):
+					// Cancelled mid-file; do not count as failed or pollute LastError.
+					cancelledItem = true
 				case errors.Is(repairErr, ammp4.ErrALACNotFound),
 					errors.Is(repairErr, alacrepair.ErrMissingISRC),
 					(repairErr == nil && outcome.Status != "matched"):
@@ -430,7 +434,7 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 				migrated, skipped, failed, bytesDone := summary.Migrated, summary.Skipped, summary.Failed, summary.BytesWritten
 				mu.Unlock()
 
-				if onProgress != nil {
+				if onProgress != nil && !cancelledItem {
 					p := int(processed.Add(1))
 					onProgress(RunProgress{
 						Phase:       "repairing",
@@ -453,6 +457,7 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 		case <-ctx.Done():
 			close(jobsCh)
 			wg.Wait()
+			summary.Cancelled = true
 			return summary, ctx.Err()
 		case jobsCh <- c:
 		}
@@ -460,6 +465,7 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 	close(jobsCh)
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
+		summary.Cancelled = true
 		return summary, err
 	}
 
@@ -520,6 +526,9 @@ func (t *ALACRepairTool) syncDBRepaired(ctx context.Context, cand alacRepairCand
 	if t.Store == nil {
 		return
 	}
+	// The audio file was already atomically repaired on disk; detach context
+	// cancellation so concurrent cancel does not leave amdl.db stale.
+	dbCtx := context.WithoutCancel(ctx)
 	now := time.Now().UTC()
 	var nextDmg *domain.ALACDamage
 	if markRepaired {
@@ -530,14 +539,14 @@ func (t *ALACRepairTool) syncDBRepaired(ctx context.Context, cand alacRepairCand
 		nextDmg = buildRemoteRepairedDamage(prev, outcome, now)
 	}
 	if cand.dbFile != nil {
-		if ok, err := t.Store.UpdateFileALACDamage(ctx, *cand.dbFile, nextDmg, newSize, now); err == nil && ok {
+		if ok, err := t.Store.UpdateFileALACDamage(dbCtx, *cand.dbFile, nextDmg, newSize, now); err == nil && ok {
 			if t.OnRepaired != nil {
 				t.OnRepaired(domain.ResourceRef{Kind: cand.dbFile.Key.OwnerKind, ID: cand.dbFile.Key.OwnerID})
 			}
 			return
 		}
 	}
-	refs, err := t.Store.UpdateFileALACDamageByPath(ctx, cand.path, nextDmg, newSize, now)
+	refs, err := t.Store.UpdateFileALACDamageByPath(dbCtx, cand.path, nextDmg, newSize, now)
 	if err != nil {
 		if t.Logger != nil {
 			t.Logger.Warn("alac repair: sync DB state failed", "path", cand.path, "error", err)
