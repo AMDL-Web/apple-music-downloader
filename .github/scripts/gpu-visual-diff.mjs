@@ -13,13 +13,18 @@
 //
 // Zero checked-in golden PNGs. Zero external npm dependencies.
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -27,15 +32,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
 
-const PROBE_REL_PATHS = [
-  'apps/desktop/internal/ui/gpu_visual_diff_test.go',
-  'apps/desktop/internal/ui/gpu_visual_diff_suites_test.go',
-];
-const MV_PROBE_REL_PATH = 'apps/desktop/internal/ui/gpu_visual_diff_mv_test.go';
-const MV_FEATURE_MARKER = 'apps/desktop/internal/ui/video_detail.go';
+const PROBE_UI_REL_DIR = 'apps/desktop/internal/ui';
+const PROBE_ENTRY_REL_PATH = `${PROBE_UI_REL_DIR}/gpu_visual_diff_test.go`;
+const PROBE_FILE_RE = /^gpu_visual_diff.*_test\.go$/;
+const MV_PROBE_REL_PATH = `${PROBE_UI_REL_DIR}/gpu_visual_diff_mv_test.go`;
+const MV_FEATURE_MARKER = `${PROBE_UI_REL_DIR}/video_detail.go`;
 const PROBE_TEST_REGEX = '^TestGPUVisualDiffProbe$';
-const GO_BIN = process.env.GO || 'go';
-const GO_BUILD_FLAGS = (process.env.GO_BUILD_FLAGS ?? '-trimpath').trim().split(/\s+/).filter(Boolean);
+const PROBE_STRIPPED_ENV = [
+  'AMDL_SKIP_GPU_TESTS', 'AMDL_SKIP_GPU_BANDING', 'AMDL_VISUAL_PROOF_DIR',
+  'MYGO_LOCALE', 'BROWSER_DEFAULT_THEME',
+];
+const cleanProbeEnv = () => Object.fromEntries(
+  [...Object.keys(process.env).filter((k) => k.startsWith('AMDL_GPU_DIFF_')), ...PROBE_STRIPPED_ENV].map((k) => [k, undefined]),
+);
+const goBin = () => process.env.GO || 'go';
+const goBuildFlags = () => (process.env.GO_BUILD_FLAGS ?? '-trimpath').trim().split(/\s+/).filter(Boolean);
 
 // ---------------------------------------------------------------------------
 // Zero-dependency 8-bit PNG decoder & encoder (supports RGB & RGBA, all filters)
@@ -476,40 +487,40 @@ export function parseCoverProfile(text) {
 }
 
 function collectChangedUiLines(repoDir, baseRef, headRef) {
-  try {
-    const args = headRef
-      ? ['diff', '-U0', `${baseRef}...${headRef}`, '--', 'apps/desktop/internal/ui']
-      : ['diff', '-U0', baseRef, '--', 'apps/desktop/internal/ui'];
-    const raw = execFileSync('git', args, {
-      cwd: repoDir,
-      encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const touched = new Map(); // file -> Set<line>
-    let curFile = null;
-    for (const line of raw.split(/\r?\n/)) {
-      if (line.startsWith('+++ b/')) {
-        const f = line.slice(6).trim();
-        curFile = f.endsWith('_test.go') || !f.endsWith('.go') ? null : f;
-        continue;
-      }
-      if (!curFile) continue;
-      const hm = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      if (hm) {
-        const start = Number(hm[1]);
-        const count = hm[2] === undefined ? 1 : Number(hm[2]);
-        if (count > 0) {
-          if (!touched.has(curFile)) touched.set(curFile, new Set());
-          const set = touched.get(curFile);
-          for (let ln = start; ln < start + count; ln++) set.add(ln);
-        }
-      }
+  const git = (...args) => execFileSync('git', args, {
+    cwd: repoDir, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  // Explicit prefixes matter: diff.mnemonicPrefix emits w/ for the working
+  // tree, and diff.noPrefix suppresses b/ entirely. Never turn git failure
+  // into an empty set of changed lines.
+  const raw = git('-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv',
+    '--src-prefix=a/', '--dst-prefix=b/', '-U0', headRef ? `${baseRef}...${headRef}` : baseRef, '--', PROBE_UI_REL_DIR);
+  const touched = new Map();
+  const source = (file) => file.endsWith('.go') && !file.endsWith('_test.go');
+  let file;
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.startsWith('+++ ')) {
+      const pathName = line.slice(4).split('\t')[0];
+      if (pathName !== '/dev/null' && !pathName.startsWith('b/')) throw new Error(`Unexpected git diff path ${pathName}`);
+      file = source(pathName) ? pathName.slice(2) : null;
+      continue;
     }
-    return touched;
-  } catch {
-    return new Map();
+    if (!file) continue;
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!hunk) continue;
+    const start = Number(hunk[1]), count = Number(hunk[2] ?? 1);
+    if (count === 0) continue;
+    if (!touched.has(file)) touched.set(file, new Set());
+    const set = touched.get(file);
+    for (let lineNo = start; lineNo < start + count; lineNo++) set.add(lineNo);
   }
+  // New files are already compiled and rendered before their first git add.
+  // Mark every block in them, but never include local files for --head <ref>.
+  if (!headRef) {
+    const others = git('ls-files', '-z', '--others', '--exclude-standard', '--', PROBE_UI_REL_DIR);
+    for (const name of others.split('\0')) if (source(name)) touched.set(name, 'all');
+  }
+  return touched;
 }
 
 function auditInteractiveHandlers(repoDir, cov) {
@@ -580,6 +591,10 @@ function auditInteractiveHandlers(repoDir, cov) {
   };
 }
 
+export function coveragePct(covered, total) {
+  return total ? Number(((covered / total) * 100).toFixed(1)) : 100;
+}
+
 function auditChangedLineCoverage(cov, touchedByFile) {
   let executableTouched = 0;
   let coveredTouched = 0;
@@ -587,8 +602,8 @@ function auditChangedLineCoverage(cov, touchedByFile) {
   for (const blk of cov.blocks) {
     const set = touchedByFile.get(blk.file);
     if (!set) continue;
-    let overlaps = false;
-    for (let ln = blk.startLine; ln <= blk.endLine; ln++) {
+    let overlaps = set === 'all';
+    for (let ln = blk.startLine; !overlaps && ln <= blk.endLine; ln++) {
       if (set.has(ln)) {
         overlaps = true;
         break;
@@ -605,114 +620,472 @@ function auditChangedLineCoverage(cov, touchedByFile) {
   return {
     executableTouched,
     coveredTouched,
-    pct: executableTouched ? Number(((coveredTouched / executableTouched) * 100).toFixed(1)) : 100,
+    pct: coveragePct(coveredTouched, executableTouched),
     uncoveredBlocks,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Font pinning, parallel compilation & GPU runner
+// Pinned Linux Fontconfig (Latin + CJK, zero host leakage), compile & GPU runner
 // ---------------------------------------------------------------------------
-function createPinnedFontconfig(repoDir, tmpRoot) {
-  const fontsDir = path.resolve(repoDir, 'apps/desktop/internal/ui/fonts');
-  if (!existsSync(fontsDir)) return null;
-  const fcDir = path.join(tmpRoot, 'fontconfig');
-  mkdirSync(fcDir, { recursive: true });
-  const confPath = path.join(fcDir, 'fonts.conf');
-  const xml = `<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<fontconfig>
-  <dir>${fontsDir}</dir>
-  <cachedir>${fcDir}</cachedir>
-  <alias binding="strong"><family>sans-serif</family><prefer><family>JetBrains Mono</family></prefer></alias>
-  <alias binding="strong"><family>system-ui</family><prefer><family>JetBrains Mono</family></prefer></alias>
-  <alias binding="strong"><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias>
-</fontconfig>
-`;
-  writeFileSync(confPath, xml, 'utf8');
-  return confPath;
+export const PINNED_FONT_SCHEMA = 'amdl-pinned-fonts-v1';
+
+const SCRIPT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const REPO_FONTS_REL = `${PROBE_UI_REL_DIR}/fonts`;
+const FONT_EXT_RE = /\.(?:ttf|otf|ttc)$/i;
+const PINNED_UI_WEIGHTS = new Set([80, 100, 180, 200]);
+const SYSTEM_FONT_PREFIXES = ['/usr/share/fonts/', '/usr/local/share/fonts/', '/run/current-system/sw/share/', '/nix/store/'];
+const CJK_INSTALL_HINT =
+  'Install fontconfig and Noto Sans CJK (Arch: sudo pacman -S fontconfig noto-fonts-cjk; ' +
+  'Debian/Ubuntu: sudo apt-get install fontconfig fonts-noto-cjk; ' +
+  'Fedora: sudo dnf install fontconfig google-noto-sans-cjk-ttc-fonts).';
+
+// Strict reproducible CJK sans allowlist (ordered); never pulls arbitrary host fonts.
+const PINNED_CJK_TIERS = [
+  { id: 'noto-sans-cjk', label: 'Noto Sans CJK', prefix: 'Noto Sans CJK ', monoPrefix: 'Noto Sans Mono CJK ' },
+  { id: 'source-han-sans', label: 'Source Han Sans', prefix: 'Source Han Sans ', aliases: { SC: 'Source Han Sans CN', TC: 'Source Han Sans TW' } },
+  { id: 'noto-sans-regional', label: 'Noto Sans SC/TC/JP', prefix: 'Noto Sans ' },
+];
+
+// Verified even in --locale en because en scenes render real CJK labels & lyrics.
+const REQUIRED_SCRIPT_PROBES = [
+  ['Latin (A)', '41'],
+  ['SC (简体)', '7b80 4f53'],
+  ['TC (繁體)', '7e41 9ad4'],
+  ['JA (あア日)', '3042 30a2 65e5'],
+];
+const ALL_REQUIRED_CHARSET = REQUIRED_SCRIPT_PROBES.map(([, cp]) => cp).join(' ');
+
+const escapeXml = (s) => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+
+function normalizePinnedLocale(locale) {
+  const n = String(locale || 'en').trim().toLowerCase().replaceAll('_', '-');
+  if (n === 'ja' || n.startsWith('ja-')) return 'ja';
+  if (n === 'zh-hk' || n === 'zh-mo') return 'zh-HK';
+  if (n === 'zh-hant' || n === 'zh-tw') return 'zh-Hant';
+  if (n === 'ko' || n.startsWith('ko-')) return 'ko';
+  if (n === 'zh-hans' || n === 'zh-cn' || n === 'zh-sg' || n === 'zh') return 'zh-Hans';
+  return 'en';
 }
+
+function localeRegionOrder(locale) {
+  return {
+    ja: ['JP', 'SC', 'TC', 'HK', 'KR'],
+    'zh-HK': ['HK', 'TC', 'SC', 'JP', 'KR'],
+    'zh-Hant': ['TC', 'HK', 'SC', 'JP', 'KR'],
+    ko: ['KR', 'JP', 'SC', 'TC', 'HK'],
+  }[locale] || ['SC', 'JP', 'TC', 'HK', 'KR'];
+}
+
+function parseFcWeight(weightRaw, variableRaw) {
+  if (/^true$/i.test(String(variableRaw || '').trim())) return 'variable';
+  const s = String(weightRaw || '').trim();
+  const range = /^\[\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*\]$/.exec(s);
+  if (range) return Number(range[1]) <= 200 && Number(range[2]) >= 80 ? 'variable' : null;
+  const n = Number(s);
+  return Number.isFinite(n) && PINNED_UI_WEIGHTS.has(n) ? String(n) : null;
+}
+
+function runFcDefault(cmd, args, env) {
+  return execFileSync(cmd, args, { env, encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+function runFcChecked(runFc, cmd, args, env) {
+  try {
+    return String(runFc(cmd, args, env) ?? '');
+  } catch (err) {
+    const detail = err?.code === 'ENOENT' ? `${cmd} not found in PATH` : (err?.stderr || err?.message || String(err)).trim();
+    throw new Error(`Linux GPU visual diff requires fontconfig CLI (${cmd}) for reproducible Latin+CJK fonts (${detail}). ${CJK_INSTALL_HINT}`);
+  }
+}
+
+function listRepoMonoFonts(repoDir, fallbackRepoDir) {
+  for (const base of [repoDir, fallbackRepoDir].filter(Boolean)) {
+    const dir = path.resolve(base, REPO_FONTS_REL);
+    if (!existsSync(dir)) continue;
+    const files = readdirSync(dir, { withFileTypes: true })
+      .filter((d) => d.isFile() && FONT_EXT_RE.test(d.name))
+      .map((d) => realpathSync(path.join(dir, d.name)))
+      .sort();
+    if (files.length > 0) return files;
+  }
+  throw new Error(`Pinned repository monospace fonts missing under ${path.resolve(repoDir || process.cwd(), REPO_FONTS_REL)} (expected JetBrainsMono-*.ttf).`);
+}
+
+function discoverTierCandidates(entries, tier, regionOrder) {
+  const sansMap = new Map();
+  const monoMap = new Map();
+  for (const r of regionOrder) {
+    sansMap.set(r, [tier.prefix + r, ...(tier.aliases?.[r] ? [tier.aliases[r]] : [])]);
+    if (tier.monoPrefix) monoMap.set(r, [tier.monoPrefix + r]);
+  }
+  const pick = (allowed) => {
+    const best = new Map();
+    for (const e of entries) {
+      for (const fam of e.families) {
+        if (!allowed.has(fam)) continue;
+        const key = `${fam}\0${e.weight}`;
+        const prio = SYSTEM_FONT_PREFIXES.some((p) => e.realPath.startsWith(p)) ? 0 : 1;
+        const prev = best.get(key);
+        if (!prev || prio < prev.prio || (prio === prev.prio && e.realPath < prev.realPath)) {
+          best.set(key, { fam, realPath: e.realPath, prio });
+        }
+      }
+    }
+    return [...best.values()];
+  };
+  const sansPicks = pick(new Set([...sansMap.values()].flat()));
+  if (sansPicks.length === 0) return null;
+  const monoPicks = monoMap.size ? pick(new Set([...monoMap.values()].flat())) : [];
+  const haveSans = new Set(sansPicks.map((p) => p.fam));
+  const haveMono = new Set(monoPicks.map((p) => p.fam));
+  const sansFamilies = regionOrder.flatMap((r) => sansMap.get(r).filter((f) => haveSans.has(f)));
+  const monoCjk = regionOrder.flatMap((r) => (monoMap.get(r) || []).filter((f) => haveMono.has(f)));
+  const cjkFiles = [...new Set([...sansPicks, ...monoPicks].map((p) => p.realPath))].sort();
+  return {
+    tier: tier.id,
+    tierLabel: tier.label,
+    sansFamilies,
+    monoFamilies: ['JetBrains Mono', ...monoCjk, ...sansFamilies],
+    cjkFiles,
+  };
+}
+
+function stageAndVerifyFontconfig(tmpRoot, candidate, repoMonoFiles, { locale, platform, env, runFc }) {
+  const fcDir = path.join(tmpRoot, 'fontconfig');
+  const stagedDir = path.join(fcDir, 'fonts');
+  const cacheDir = path.join(fcDir, 'cache');
+  rmSync(fcDir, { recursive: true, force: true });
+  mkdirSync(stagedDir, { recursive: true });
+  mkdirSync(cacheDir, { recursive: true });
+
+  const [fcDirReal, stagedReal, cacheReal] = [fcDir, stagedDir, cacheDir].map((d) => realpathSync(d));
+  const allSources = [
+    ...repoMonoFiles.map((realPath) => ({ role: 'repo-mono', realPath })),
+    ...candidate.cjkFiles.map((realPath) => ({ role: 'cjk', realPath })),
+  ];
+  allSources.forEach((f, i) => symlinkSync(f.realPath, path.join(stagedReal, `${String(i).padStart(2, '0')}-${path.basename(f.realPath)}`)));
+
+  const prefXml = (list) => list.map((f) => `<family>${escapeXml(f)}</family>`).join('');
+  const sansXml = prefXml(candidate.sansFamilies);
+  const monoXml = prefXml(candidate.monoFamilies);
+  const confPath = path.join(fcDirReal, 'fonts.conf');
+  writeFileSync(
+    confPath,
+    `<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n` +
+      `  <dir>${escapeXml(stagedReal)}</dir>\n` +
+      `  <cachedir>${escapeXml(cacheReal)}</cachedir>\n` +
+      `  <alias binding="strong"><family>sans-serif</family><prefer>${sansXml}</prefer></alias>\n` +
+      `  <alias binding="strong"><family>system-ui</family><prefer>${sansXml}</prefer></alias>\n` +
+      `  <alias binding="strong"><family>sans</family><prefer>${sansXml}</prefer></alias>\n` +
+      `  <alias binding="strong"><family>monospace</family><prefer>${monoXml}</prefer></alias>\n` +
+      `</fontconfig>\n`,
+    'utf8',
+  );
+
+  // Verify live isolated fontconfig with fontconfig's own queries: zero host leakage,
+  // complete Latin+SC+TC+JA glyph coverage, and expected generic family routing.
+  const isolatedEnv = { ...env, FONTCONFIG_FILE: confPath, FONTCONFIG_PATH: fcDirReal, LC_ALL: 'C', LANG: 'C' };
+  const stagedPrefix = stagedReal + path.sep;
+  const listed = runFcChecked(runFc, 'fc-list', ['--format=%{file}\n'], isolatedEnv)
+    .split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((f) => path.resolve(f));
+  if (listed.length === 0) return { ok: false, reason: `isolated fontconfig (${confPath}) exposed 0 font faces` };
+  const leaked = listed.find((f) => !f.startsWith(stagedPrefix));
+  if (leaked) throw new Error(`Pinned fontconfig leaked unpinned host font: ${leaked}`);
+
+  const hasAll = runFcChecked(runFc, 'fc-list', [`:charset=${ALL_REQUIRED_CHARSET}`, '--format=%{file}\n'], isolatedEnv).trim();
+  if (!hasAll) {
+    const missing = REQUIRED_SCRIPT_PROBES
+      .filter(([, cp]) => !runFcChecked(runFc, 'fc-list', [`:charset=${cp}`, '--format=%{file}\n'], isolatedEnv).trim())
+      .map(([label]) => label);
+    if (missing.length > 0) return { ok: false, reason: `${candidate.tierLabel} missing required glyph coverage: ${missing.join(', ')}` };
+  }
+
+  for (const [generic, want] of [['sans-serif', candidate.sansFamilies[0]], ['system-ui', candidate.sansFamilies[0]], ['monospace', 'JetBrains Mono']]) {
+    const [famRaw = '', fileRaw = ''] = runFcChecked(runFc, 'fc-match', ['--format=%{family}\t%{file}\n', `:family=${generic}`], isolatedEnv).trim().split('\t');
+    const resolvedFile = fileRaw ? path.resolve(fileRaw.trim()) : '';
+    const fams = famRaw.split(',').map((f) => f.trim()).filter(Boolean);
+    if (!resolvedFile.startsWith(stagedPrefix) || !fams.includes(want)) {
+      return { ok: false, reason: `${candidate.tierLabel} resolved ${generic} to "${famRaw}" (${fileRaw}) instead of "${want}"` };
+    }
+  }
+
+  const files = allSources.map(({ role, realPath }) => ({
+    role,
+    realPath,
+    basename: path.basename(realPath),
+    sha256: sha256(readFileSync(realPath)),
+  }));
+  const fingerprintFiles = files.map(({ role, realPath, basename, sha256: digest }) => (
+    role === 'repo-mono'
+      ? { role, repoPath: `${REPO_FONTS_REL}/${basename}`, basename, sha256: digest }
+      : { role, realPath, basename, sha256: digest }
+  ));
+  const fingerprint = sha256(JSON.stringify({
+    schema: PINNED_FONT_SCHEMA, platform, locale, tier: candidate.tier,
+    sansFamilies: candidate.sansFamilies, monoFamilies: candidate.monoFamilies, files: fingerprintFiles,
+  }));
+  return {
+    ok: true,
+    result: {
+      enabled: true, platform, locale, ...candidate, repoMonoFiles, files, fingerprint,
+      confPath, fcDir: fcDirReal, stagedFontsDir: stagedReal, cacheDir: cacheReal,
+    },
+  };
+}
+
+export function createPinnedFontconfig(
+  repoDir,
+  tmpRoot,
+  { fallbackRepoDir = null, locale = 'en', env = process.env, platform = process.platform, runFc = runFcDefault } = {},
+) {
+  const normLocale = normalizePinnedLocale(locale);
+  if (platform !== 'linux') return null;
+
+  const repoMonoFiles = listRepoMonoFonts(repoDir, fallbackRepoDir);
+  const entries = runFcChecked(runFc, 'fc-list', [':slant=0', '--format=%{file}\t%{family}\t%{weight}\t%{variable}\n'], env)
+    .split(/\r?\n/)
+    .map((line) => {
+      if (!line.trim()) return null;
+      const [fileRaw = '', famRaw = '', weightRaw = '', varRaw = ''] = line.split('\t');
+      const file = fileRaw.trim();
+      const weight = parseFcWeight(weightRaw, varRaw);
+      const families = famRaw.split(',').map((f) => f.trim()).filter(Boolean);
+      if (!file || !FONT_EXT_RE.test(file) || !weight || families.length === 0) return null;
+      try { return existsSync(file) ? { realPath: realpathSync(file), families, weight } : null; } catch { return null; }
+    })
+    .filter(Boolean);
+
+  const regionOrder = localeRegionOrder(normLocale);
+  const failures = [];
+  for (const tier of PINNED_CJK_TIERS) {
+    const candidate = discoverTierCandidates(entries, tier, regionOrder);
+    if (!candidate) continue;
+    const staged = stageAndVerifyFontconfig(tmpRoot, candidate, repoMonoFiles, { locale: normLocale, platform, env, runFc });
+    if (staged.ok) return staged.result;
+    failures.push(staged.reason);
+  }
+
+  const fcHint = env?.FONTCONFIG_FILE ? `; active FONTCONFIG_FILE=${env.FONTCONFIG_FILE}` : '';
+  const detail = failures.length > 0
+    ? `Found candidate CJK font(s) but ${failures.join('; ')}`
+    : `No pinned Linux CJK sans-serif font found (searched ${PINNED_CJK_TIERS.map((t) => t.label).join(', ')}${fcHint})`;
+  throw new Error(`${detail}. Refusing to run GPU probe with missing/blank CJK glyphs. ${CJK_INSTALL_HINT}`);
+}
+
+export function probePinnedFontEnv({
+  repoDir = process.cwd(),
+  fallbackRepoDir = SCRIPT_REPO_ROOT,
+  locale = 'en',
+  env = process.env,
+  platform = process.platform,
+  runFc = runFcDefault,
+} = {}) {
+  const normLocale = normalizePinnedLocale(locale);
+  if (platform !== 'linux') {
+    return {
+      ok: true, enabled: false, platform, locale: normLocale, tier: null,
+      sansFamilies: [], monoFamilies: [], files: [],
+      fingerprint: sha256(JSON.stringify({ schema: PINNED_FONT_SCHEMA, platform, enabled: false })),
+    };
+  }
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'amdl-pinned-font-probe-'));
+  try {
+    const res = createPinnedFontconfig(repoDir, tmp, { fallbackRepoDir, locale: normLocale, env, platform, runFc });
+    return {
+      ok: true, enabled: true, platform: res.platform, locale: res.locale, tier: res.tier,
+      sansFamilies: res.sansFamilies, monoFamilies: res.monoFamilies, files: res.files, fingerprint: res.fingerprint,
+    };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const cmdStatus = (r) => r.spawnError
+  ? `spawn error ${r.spawnError.code || r.spawnError.message}`
+  : (r.signal ? `killed by signal ${r.signal}` : `exit code ${r.code}`);
 
 function runCommandAsync(cmd, args, { cwd, env } = {}) {
   return new Promise((resolve) => {
     const start = performance.now();
-    const child = spawn(cmd, args, {
-      cwd,
-      env: { ...process.env, ...env },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    child.stdout.on('data', (chunk) => { output += chunk.toString(); });
-    child.stderr.on('data', (chunk) => { output += chunk.toString(); });
-    child.on('close', (code) => {
-      resolve({ code: code ?? 1, ms: performance.now() - start, output });
-    });
-    child.on('error', (err) => {
-      resolve({ code: 1, ms: performance.now() - start, output: err.message });
-    });
+    const spawnEnv = env
+      ? Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([, v]) => v !== undefined))
+      : process.env;
+    const child = spawn(cmd, args, { cwd, env: spawnEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '', settled = false;
+    const finish = (r) => { if (!settled) { settled = true; resolve(r); } };
+    child.stdout.on('data', (c) => { output += c.toString(); });
+    child.stderr.on('data', (c) => { output += c.toString(); });
+    child.on('close', (code, signal) => finish({ code: code ?? 1, signal: signal || null, spawnError: null, ms: performance.now() - start, output }));
+    child.on('error', (err) => finish({ code: 1, signal: null, spawnError: err, ms: performance.now() - start, output: output ? `${output}\n${err.message}` : err.message }));
   });
 }
 
-async function compileProbeBinary(dir, binPath, { probeSourceRoot, withCover = false }) {
-  const relsToEnsure = [...PROBE_REL_PATHS];
-  if (existsSync(path.join(dir, MV_FEATURE_MARKER)) && existsSync(path.join(probeSourceRoot, MV_PROBE_REL_PATH))) {
-    relsToEnsure.push(MV_PROBE_REL_PATH);
-  }
-  const injectedPaths = [];
-  for (const rel of relsToEnsure) {
-    const target = path.join(dir, rel);
-    if (!existsSync(target)) {
-      const src = path.join(probeSourceRoot, rel);
-      if (!existsSync(src)) {
-        throw new Error(`Probe file ${rel} missing in ${dir} and ${probeSourceRoot}`);
-      }
-      copyFileSync(src, target);
-      injectedPaths.push(target);
-    }
-  }
-
-  try {
-    const args = ['test', ...GO_BUILD_FLAGS, '-c', '-o', binPath];
-    if (withCover) args.push('-cover');
-    args.push('./apps/desktop/internal/ui');
-    const res = await runCommandAsync(GO_BIN, args, { cwd: dir });
-    if (res.code !== 0) {
-      throw new Error(`Compile GPU probe failed in ${dir} (${(res.ms / 1000).toFixed(2)}s):\n${res.output.trim()}`);
-    }
-    return { compileMs: res.ms, injected: injectedPaths.length > 0 };
-  } finally {
-    for (const p of injectedPaths) {
-      rmSync(p, { force: true });
-    }
+function canonicalPath(p) {
+  for (let cur = path.resolve(p), tail = []; ; tail.push(path.basename(cur)), cur = path.dirname(cur)) {
+    try { return path.join(realpathSync(cur), ...tail.reverse()); } catch {}
+    if (path.dirname(cur) === cur) return path.resolve(p);
   }
 }
 
-async function executeProbeBinary(binPath, cwd, outDir, { scenes, theme, scale, locale, fontconfig, coverProfilePath }) {
-  const env = {
-    AMDL_GPU_DIFF_OUT: outDir,
-    AMDL_GPU_DIFF_SCALE: String(scale),
-    AMDL_GPU_DIFF_LOCALE: String(locale || 'en'),
-    AMDL_GPU_DIFF_THEME: String(theme || 'dark'),
-    TZ: 'UTC',
-  };
-  if (scenes && scenes !== 'all') env.AMDL_GPU_DIFF_SCENES = scenes;
-  if (fontconfig) env.FONTCONFIG_FILE = fontconfig;
-  delete env.AMDL_SKIP_GPU_TESTS;
+function listProbeFiles(rootDir) {
+  const uiDir = path.join(rootDir, PROBE_UI_REL_DIR);
+  if (!existsSync(uiDir)) return [];
+  return readdirSync(uiDir, { withFileTypes: true })
+    .filter((e) => (e.isFile() || e.isSymbolicLink()) && PROBE_FILE_RE.test(e.name))
+    .map((e) => `${PROBE_UI_REL_DIR}/${e.name}`)
+    .sort();
+}
 
-  const args = ['-test.count=1', `-test.run=${PROBE_TEST_REGEX}`];
-  if (coverProfilePath) args.push(`-test.coverprofile=${coverProfilePath}`);
+function buildProbeOverlay(dir, probeSourceRoot, rawFlags, overlayPath) {
+  const flags = [];
+  let outerOverlay = null;
+  for (let i = 0; i < rawFlags.length; i++) {
+    const m = /^--?overlay(?:=(.*))?$/.exec(rawFlags[i]);
+    if (!m) { flags.push(rawFlags[i]); continue; }
+    if (m[1] === undefined && i + 1 >= rawFlags.length) {
+      throw Object.assign(new Error('reading overlay: -overlay flag missing file path'), { isInfraError: true });
+    }
+    outerOverlay = m[1] ?? rawFlags[++i];
+  }
 
-  const uiPkgDir = path.join(cwd, 'apps/desktop/internal/ui');
-  const res = await runCommandAsync(binPath, args, { cwd: uiPkgDir, env });
-  if (res.code !== 0) {
-    throw new Error(`GPU probe execution failed in ${cwd} (${(res.ms / 1000).toFixed(2)}s):\n${res.output.trim()}`);
+  const realDir = canonicalPath(dir);
+  const realSrc = canonicalPath(probeSourceRoot);
+  const replace = {};
+  if (outerOverlay !== null) {
+    const ovFile = existsSync(path.resolve(realDir, outerOverlay)) ? path.resolve(realDir, outerOverlay) : path.resolve(outerOverlay);
+    try {
+      const parsed = JSON.parse(readFileSync(ovFile, 'utf8'));
+      const rawMap = parsed?.Replace ?? {};
+      if (!parsed || typeof parsed !== 'object' || !rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
+        throw new Error('invalid overlay JSON structure');
+      }
+      for (const [k, v] of Object.entries(rawMap)) {
+        if (typeof v !== 'string') throw new Error(`invalid overlay target for ${k}`);
+        replace[canonicalPath(path.isAbsolute(k) ? k : path.resolve(realDir, k))] = v === '' ? '' : path.resolve(realDir, v);
+      }
+    } catch (e) {
+      throw Object.assign(new Error(`reading overlay ${outerOverlay}: ${e.message}`), { isInfraError: true });
+    }
   }
-  const manifestPath = path.join(outDir, 'manifest.json');
-  if (!existsSync(manifestPath)) {
-    throw new Error(`GPU probe exited 0 in ${cwd} but did not write manifest.json:\n${res.output.trim()}`);
+
+  const srcUiDir = path.join(realSrc, PROBE_UI_REL_DIR);
+  const sourceSet = new Set([
+    ...listProbeFiles(realSrc),
+    ...Object.entries(replace)
+      .filter(([k, v]) => v !== '' && path.dirname(k) === srcUiDir && PROBE_FILE_RE.test(path.basename(k)))
+      .map(([k]) => `${PROBE_UI_REL_DIR}/${path.basename(k)}`),
+  ]);
+  const hasMV = existsSync(path.join(realDir, MV_FEATURE_MARKER));
+  const desired = new Set([...sourceSet].filter((rel) => (rel !== MV_PROBE_REL_PATH || hasMV) && replace[path.join(realSrc, rel)] !== ''));
+
+  for (const rel of [...desired].sort()) {
+    const dst = path.join(realDir, rel), src = path.join(realSrc, rel);
+    if (!Object.hasOwn(replace, dst)) replace[dst] = Object.hasOwn(replace, src) ? replace[src] : src;
   }
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  return { manifest, wallMs: res.ms };
+  for (const rel of listProbeFiles(realDir)) {
+    const dst = path.join(realDir, rel);
+    if (!desired.has(rel) && !Object.hasOwn(replace, dst)) replace[dst] = '';
+  }
+
+  writeFileSync(overlayPath, JSON.stringify({ Replace: replace }, null, 2) + '\n', 'utf8');
+  return [...flags, `-overlay=${overlayPath}`];
+}
+
+export async function compileProbeBinary(dir, binPath, { probeSourceRoot = dir, withCover = false } = {}) {
+  if (!probeSourceRoot || !existsSync(path.join(probeSourceRoot, PROBE_ENTRY_REL_PATH))) {
+    throw Object.assign(new Error(`Probe entry file ${PROBE_ENTRY_REL_PATH} missing in ${probeSourceRoot}`), { isInfraError: true });
+  }
+  if (!dir || !existsSync(path.join(dir, PROBE_UI_REL_DIR))) {
+    throw Object.assign(new Error(`Target UI package directory ${PROBE_UI_REL_DIR} missing in ${dir}`), { isInfraError: true });
+  }
+
+  const sameRoot = canonicalPath(dir) === canonicalPath(probeSourceRoot);
+  let overlayTmpDir = null;
+  try {
+    let flags = goBuildFlags();
+    if (!sameRoot) {
+      overlayTmpDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-probe-overlay-'));
+      flags = buildProbeOverlay(dir, probeSourceRoot, flags, path.join(overlayTmpDir, 'overlay.json'));
+    }
+    const args = ['test', ...flags, '-c', '-o', path.resolve(binPath), ...(withCover && !flags.includes('-cover') ? ['-cover'] : []), `./${PROBE_UI_REL_DIR}`];
+    const res = await runCommandAsync(goBin(), args, { cwd: dir });
+    if (res.spawnError || res.signal || res.code !== 0) {
+      throw Object.assign(
+        new Error(`Compile GPU probe failed in ${dir} (${cmdStatus(res)}, ${(res.ms / 1000).toFixed(2)}s):\n${res.output.trim()}`),
+        { isInfraError: Boolean(res.spawnError || res.signal) },
+      );
+    }
+    return { compileMs: res.ms, injected: !sameRoot };
+  } finally {
+    if (overlayTmpDir) rmSync(overlayTmpDir, { recursive: true, force: true });
+  }
+}
+
+export async function executeProbeBinary(binPath, cwd, outDir, { scenes, theme, scale, locale, fontconfig, coverProfilePath } = {}) {
+  const stageRoot = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-probe-run-'));
+  const stageOut = path.join(stageRoot, 'out');
+  mkdirSync(stageOut);
+  const stageCover = coverProfilePath ? path.join(stageRoot, 'cover.out') : null;
+
+  try {
+    const env = {
+      ...cleanProbeEnv(),
+      AMDL_GPU_DIFF_OUT: stageOut,
+      AMDL_GPU_DIFF_SCALE: String(scale ?? 1),
+      AMDL_GPU_DIFF_LOCALE: String(locale || 'en'),
+      AMDL_GPU_DIFF_THEME: String(theme || 'dark'),
+      TZ: 'UTC',
+    };
+    if (scenes && scenes !== 'all') env.AMDL_GPU_DIFF_SCENES = String(scenes);
+    if (fontconfig) {
+      const confPath = typeof fontconfig === 'string' ? fontconfig : fontconfig.confPath;
+      const fcDir = typeof fontconfig === 'string' ? path.dirname(fontconfig) : fontconfig.fcDir;
+      if (confPath) env.FONTCONFIG_FILE = confPath;
+      if (fcDir) env.FONTCONFIG_PATH = fcDir;
+    }
+
+    const args = ['-test.v', '-test.count=1', `-test.run=${PROBE_TEST_REGEX}`, ...(stageCover ? [`-test.coverprofile=${stageCover}`] : [])];
+    const res = await runCommandAsync(path.resolve(binPath), args, { cwd: path.join(cwd, PROBE_UI_REL_DIR), env });
+    const fail = (msg) => { throw new Error(`${msg} in ${cwd}:\n${res.output.trim()}`); };
+    if (res.spawnError || res.signal || res.code !== 0) fail(`GPU probe execution failed (${cmdStatus(res)}, ${(res.ms / 1000).toFixed(2)}s)`);
+    if (/^testing:\s+warning:\s+no tests to run\b/m.test(res.output)) fail('GPU probe matched no tests');
+    const skipMatch = /^\s*---\s+SKIP:\s+(\S+)/m.exec(res.output);
+    if (skipMatch) fail(`GPU probe skipped (${skipMatch[1]})`);
+    if (!/^\s*---\s+PASS:\s+TestGPUVisualDiffProbe(?:\s|$)/m.test(res.output)) fail('GPU probe exited 0 without PASS');
+
+    const stageManifest = path.join(stageOut, 'manifest.json');
+    if (!existsSync(stageManifest)) fail('GPU probe exited 0 but did not write manifest.json');
+    const manifest = JSON.parse(readFileSync(stageManifest, 'utf8'));
+    if (!Array.isArray(manifest?.scenes) || manifest.scenes.length === 0) throw new Error(`GPU probe wrote empty or malformed manifest.json in ${cwd}`);
+    for (const sc of manifest.scenes) {
+      if (sc?.png && (path.basename(sc.png) !== sc.png || !existsSync(path.join(stageOut, sc.png)))) {
+        throw new Error(`GPU probe missing declared PNG ${sc.png} in ${cwd}`);
+      }
+    }
+
+    const resolvedOut = path.resolve(outDir);
+    const copies = readdirSync(stageOut, { withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => [path.join(stageOut, e.name), path.join(resolvedOut, e.name)]);
+    if (stageCover) {
+      if (!existsSync(stageCover)) fail('GPU probe omitted requested coverage profile');
+      copies.push([stageCover, path.resolve(coverProfilePath)]);
+    }
+    for (const [, dst] of copies) {
+      try {
+        const st = lstatSync(dst);
+        if (st.isSymbolicLink() || st.isDirectory()) throw new Error(`Refusing to overwrite non-file path ${dst}`);
+      } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    for (const [src, dst] of copies) { mkdirSync(path.dirname(dst), { recursive: true }); copyFileSync(src, dst); }
+    return { manifest, wallMs: res.ms };
+  } finally {
+    rmSync(stageRoot, { recursive: true, force: true });
+  }
 }
 
 function resolveGitRef(repoDir, ref) {
@@ -753,10 +1126,22 @@ function escapeHTML(s) {
     .replaceAll('"', '&quot;');
 }
 
-function buildHTMLReport(summary) {
+export function buildHTMLReport(summary) {
   const fallbackBanner = summary.baseFallback
     ? `<div class="cov-box" style="border-color:#f59e0b;color:#fde68a;">
         <div><b>Base compile fallback (Head-only invariants &amp; self-parity ran):</b> Base <code>${escapeHTML(summary.baseLabel)}</code> could not compile the current GPU probe (likely an API or signature refactor between Base and Head): <code>${escapeHTML(summary.baseFallback.summary)}</code></div>
+      </div>`
+    : '';
+  const manifestBanner = summary.manifestIssues?.length
+    ? `<div class="cov-box" style="border-color:#ef4444;color:#fecaca;">
+        <div><b>Manifest integrity failures (${summary.manifestIssues.length}):</b></div>
+        ${summary.manifestIssues.slice(0, 25).map((iss) => `<div class="detail-item fail-txt">[${escapeHTML(iss.kind)}] (${escapeHTML(formatIssueScope(iss))}) ${escapeHTML(iss.message)}</div>`).join('')}
+        ${summary.manifestIssues.length > 25 ? `<div class="detail-item fail-txt">... and ${summary.manifestIssues.length - 25} more (see summary.json)</div>` : ''}
+      </div>`
+    : '';
+  const retiredBanner = summary.retiredScenes?.length
+    ? `<div class="cov-box" style="border-color:#64748b;color:#cbd5e1;">
+        <div><b>Intentionally retired base scenes (${summary.retiredScenes.length} via <code>--allow-removed</code>):</b> ${summary.retiredScenes.map((s) => `<code>${escapeHTML(s.id)}</code>`).join(', ')}</div>
       </div>`
     : '';
   const covBanner = summary.coverage
@@ -814,6 +1199,7 @@ function buildHTMLReport(summary) {
         <span class="scene-id">${escapeHTML(sc.id)}</span>
         <span class="group">${escapeHTML(sc.group)}</span>
         ${sc.kind ? `<span class="group">${escapeHTML(sc.kind)}</span>` : ''}
+        ${sc.missingFromHead ? '<span class="group">missing-from-head</span>' : ''}
         <span class="metrics">px: ${pxInfo} · layout: ${layoutInfo}</span>
       </div>
       <div class="desc">${escapeHTML(sc.description)}</div>
@@ -866,11 +1252,364 @@ function buildHTMLReport(summary) {
     Compile: ${(summary.timings.compileMs / 1000).toFixed(2)}s · GPU: ${(summary.timings.gpuHeadMs / 1000).toFixed(2)}s+${(summary.timings.gpuBaseMs / 1000).toFixed(2)}s · Diff: ${(summary.timings.diffMs / 1000).toFixed(2)}s · Wall: ${(summary.elapsedMs / 1000).toFixed(2)}s
   </div>
   ${fallbackBanner}
+  ${manifestBanner}
+  ${retiredBanner}
   ${covBanner}
   ${rows}
 </body>
 </html>
 `;
+}
+
+// ---------------------------------------------------------------------------
+// Manifest structural integrity & Diff phase engine
+// ---------------------------------------------------------------------------
+const PROFILE_FIELDS = ['group', 'theme', 'locale', 'scale', 'width', 'height'];
+const FORBIDDEN_ALLOW_REMOVED = new Set([
+  'all', 'desktop', 'mobile', 'screen', 'action', 'settings-auto', 'roundtrip', 'core',
+]);
+const ALLOW_REMOVED_WILDCARD_RE = /[*?[\]{}\\/]/;
+const PEER_ISSUE_RE = /^(?:parity-peer-|roundtrip-missing-parity-peer)/;
+
+const isValidSceneId = (id) => typeof id === 'string' && id.length > 0 && id === id.trim();
+const isPosNum = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+const isNonEmptyStr = (v) => typeof v === 'string' && v.trim() !== '';
+const formatIssueScope = (iss) => (iss.sceneId ? `${iss.side}:${iss.sceneId}` : (iss.side || 'cli'));
+
+function exactSceneKeys(rec) {
+  if (!rec || !isValidSceneId(rec.id)) return [];
+  const alias = isNonEmptyStr(rec.baseId) ? rec.baseId : rec.id.replace(/-(?:dark|light)$/, '');
+  return alias !== rec.id ? [rec.id, alias] : [rec.id];
+}
+
+function diffFields(a, b, fields, skipNullish = false) {
+  const changed = [];
+  const diffs = [];
+  for (const f of fields) {
+    if (skipNullish && (a?.[f] == null || b?.[f] == null)) continue;
+    if (a?.[f] !== b?.[f]) {
+      changed.push(f);
+      diffs.push(`${f}: ${JSON.stringify(a?.[f])} -> ${JSON.stringify(b?.[f])}`);
+    }
+  }
+  return { fields: changed, diffs };
+}
+
+function parseAllowRemoved(raw) {
+  const allowed = new Set();
+  const invalid = [];
+  for (const part of (Array.isArray(raw) ? raw : [raw]).flatMap((v) => String(v ?? '').split(','))) {
+    const token = part.trim();
+    if (!token) continue;
+    if (ALLOW_REMOVED_WILDCARD_RE.test(token) || FORBIDDEN_ALLOW_REMOVED.has(token.toLowerCase())) {
+      invalid.push({
+        kind: 'invalid-allow-removed',
+        side: 'cli',
+        pattern: token,
+        message: `--allow-removed pattern "${token}" is forbidden; list exact base scene IDs only`,
+      });
+    } else {
+      allowed.add(token);
+    }
+  }
+  return { allowed, invalid };
+}
+
+function resolveScenePNGPath(dir, rec) {
+  const rel = isNonEmptyStr(rec?.png) ? rec.png.trim() : `${rec?.id || ''}.png`;
+  const root = path.resolve(dir);
+  const full = path.resolve(root, rel);
+  if (full === root || !full.startsWith(root + path.sep)) throw new Error(`invalid scene PNG path ${JSON.stringify(rel)} outside ${root}`);
+  return full;
+}
+
+export function validateManifestStructure(manifest, { side = 'head' } = {}) {
+  const scenes = Array.isArray(manifest?.scenes) ? manifest.scenes : null;
+  const issues = [];
+  const byId = new Map();
+  const idIndices = new Map();
+  const duplicateIds = new Set();
+  const issuesByIndex = (scenes || []).map(() => []);
+  const push = (kind, message, extra = {}, indices = []) => {
+    const iss = { kind, side, ...extra, message };
+    issues.push(iss);
+    for (const idx of indices) issuesByIndex[idx]?.push(iss);
+  };
+
+  if (!scenes || scenes.length === 0) {
+    push('manifest-empty', `${side} manifest contains no scenes`);
+    return { side, valid: false, byId, duplicateIds, issues, issuesByIndex };
+  }
+
+  const manifestThemes = isNonEmptyStr(manifest.theme)
+    ? new Set((manifest.theme.trim() === 'both' ? 'dark,light' : manifest.theme).split(',').map((s) => s.trim()).filter(Boolean))
+    : null;
+  const manifestLocale = isNonEmptyStr(manifest.locale) ? manifest.locale.trim() : null;
+  const manifestScale = isPosNum(manifest.scale) ? manifest.scale : null;
+
+  for (let i = 0; i < scenes.length; i++) {
+    const rec = scenes[i];
+    if (!rec || typeof rec !== 'object' || !isValidSceneId(rec.id)) {
+      push('missing-scene-id', `${side} scene #${i} has invalid id ${JSON.stringify(rec?.id)}`, { index: i }, [i]);
+      continue;
+    }
+    if (idIndices.has(rec.id)) {
+      idIndices.get(rec.id).push(i);
+      duplicateIds.add(rec.id);
+    } else {
+      idIndices.set(rec.id, [i]);
+      byId.set(rec.id, rec);
+    }
+  }
+  for (const id of duplicateIds) {
+    const idxs = idIndices.get(id);
+    push(
+      'duplicate-scene-id',
+      `duplicate scene ID "${id}" in ${side} manifest (${idxs.length}x at ${idxs.join(', ')})`,
+      { sceneId: id, count: idxs.length, indices: idxs },
+      idxs,
+    );
+  }
+
+  for (let i = 0; i < scenes.length; i++) {
+    const rec = scenes[i];
+    if (!rec || typeof rec !== 'object' || !isValidSceneId(rec.id)) continue;
+    const id = rec.id;
+
+    const bad = [
+      ...['width', 'height', 'scale'].filter((f) => rec[f] != null && !isPosNum(rec[f])),
+      ...['group', 'theme', 'locale'].filter((f) => rec[f] != null && !isNonEmptyStr(rec[f])),
+    ];
+    if (bad.length) {
+      push('scene-profile-invalid', `${side} scene "${id}" has invalid profile: ${bad.map((f) => `${f}=${JSON.stringify(rec[f])}`).join(', ')}`, { sceneId: id, fields: bad }, [i]);
+    }
+
+    const hdrFields = [];
+    if (manifestLocale && isNonEmptyStr(rec.locale) && rec.locale !== manifestLocale) hdrFields.push('locale');
+    if (manifestScale != null && isPosNum(rec.scale) && rec.scale !== manifestScale) hdrFields.push('scale');
+    if (manifestThemes && isNonEmptyStr(rec.theme) && !manifestThemes.has(rec.theme)) hdrFields.push('theme');
+    if (hdrFields.length) {
+      push('manifest-scene-profile-mismatch', `${side} scene "${id}" contradicts manifest profile (${hdrFields.join(', ')})`, { sceneId: id, fields: hdrFields }, [i]);
+    }
+
+    const rawPeer = rec.parityPeer;
+    if (rawPeer == null || rawPeer === '') {
+      if (rec.kind === 'roundtrip') push('roundtrip-missing-parity-peer', `${side} roundtrip scene "${id}" is missing parityPeer`, { sceneId: id }, [i]);
+    } else if (!isValidSceneId(rawPeer)) {
+      push('parity-peer-invalid', `${side} scene "${id}" has invalid parityPeer ${JSON.stringify(rawPeer)}`, { sceneId: id, peerId: String(rawPeer) }, [i]);
+    } else if (rawPeer === id) {
+      push('parity-peer-self', `${side} scene "${id}" references itself as parityPeer`, { sceneId: id, peerId: rawPeer }, [i]);
+    } else if (!byId.has(rawPeer)) {
+      push('parity-peer-missing', `${side} scene "${id}" references missing parityPeer "${rawPeer}"`, { sceneId: id, peerId: rawPeer }, [i]);
+    } else if (duplicateIds.has(rawPeer)) {
+      push('parity-peer-ambiguous', `${side} scene "${id}" references duplicated parityPeer "${rawPeer}"`, { sceneId: id, peerId: rawPeer }, [i]);
+    } else {
+      const seen = new Set([id]);
+      let cur = rawPeer;
+      while (cur && byId.has(cur) && !duplicateIds.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        const next = byId.get(cur).parityPeer;
+        cur = isValidSceneId(next) ? next : null;
+      }
+      if (cur && seen.has(cur)) {
+        push('parity-peer-cycle', `${side} scene "${id}" has cyclic parityPeer chain (${[...seen, cur].join(' -> ')})`, { sceneId: id, peerId: rawPeer }, [i]);
+      } else {
+        const peerDiff = diffFields(rec, byId.get(rawPeer), PROFILE_FIELDS);
+        if (peerDiff.fields.length) {
+          push('parity-peer-profile-mismatch', `${side} scene "${id}" parityPeer "${rawPeer}" mismatch: ${peerDiff.diffs.join(', ')}`, { sceneId: id, peerId: rawPeer, fields: peerDiff.fields }, [i]);
+        }
+      }
+    }
+  }
+
+  return { side, valid: issues.length === 0, byId, duplicateIds, issues, issuesByIndex };
+}
+
+export function evaluateDiffPhase({ headManifest, baseManifest = null, headOut = null, baseOut = null, diffOut = null, opts = {} }) {
+  const { channelSlack = 8, pixelSlack = 0.0005, rectTol = 0.5, strict = false, strictDesktop = false } = opts;
+  const ignoreSet = new Set(opts.ignore || []);
+  const matchedIgnores = new Set();
+
+  const head = validateManifestStructure(headManifest, { side: 'head' });
+  const base = baseManifest ? validateManifestStructure(baseManifest, { side: 'base' }) : null;
+  const { allowed: allowedRemoved, invalid: invalidAllow } = parseAllowRemoved(opts.allowRemoved || []);
+  const manifestIssues = [...head.issues, ...(base?.issues || []), ...invalidAllow];
+  const pushIssue = (target, kind, side, message, extra = {}) => {
+    const iss = { kind, side, ...extra, message };
+    manifestIssues.push(iss);
+    target?.push(iss);
+    return iss;
+  };
+
+  if (base) {
+    const hdrDiff = diffFields(baseManifest, headManifest, ['locale', 'scale', 'theme'], true);
+    if (hdrDiff.fields.length) {
+      pushIssue(null, 'manifest-profile-mismatch', 'pair', `base vs head manifest profile mismatch: ${hdrDiff.diffs.join(', ')}`, { fields: hdrDiff.fields });
+    }
+  }
+
+  const headCache = new Map();
+  const loadHead = (rec, decode = true) => {
+    const key = `${rec.id}\0${rec.png || ''}`;
+    let entry = headCache.get(key);
+    if (!entry) {
+      const buf = readFileSync(resolveScenePNGPath(headOut, rec));
+      if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIG)) throw new Error('Not a valid PNG buffer');
+      entry = { buf, img: null };
+      headCache.set(key, entry);
+    }
+    if (decode && !entry.img) entry.img = decodePNG(entry.buf);
+    return entry.img;
+  };
+  const comparePair = (aRec, aImg, bRec, bImg, diffName) => {
+    const px = compareRGBAImages(aImg, bImg, { channelSlack, pixelSlack, renderDiff: Boolean(diffOut) });
+    const layout = diffSceneMetadata(aRec, bRec, { rectTol });
+    let diffImage = null;
+    if (diffOut && px.changed && px.triptychPNG) {
+      writeFileSync(path.join(diffOut, diffName), px.triptychPNG);
+      diffImage = `diffs/${diffName}`;
+    }
+    return { px, layout, diffImage };
+  };
+  const sceneRow = (rec, id, fields) => ({
+    id, group: rec.group || 'unknown', kind: rec.kind || 'screen',
+    tags: Array.isArray(rec.tags) ? rec.tags : [], description: rec.description || '',
+    renderMs: rec.renderMs ?? 0, untracked: rec.untracked ?? 0,
+    selfParity: null, pixel: null, layout: null, diffImage: null, ...fields,
+  });
+
+  const headScenes = Array.isArray(headManifest?.scenes) ? headManifest.scenes : [];
+  const sceneResults = [];
+  let anyFail = manifestIssues.length > 0;
+  let anyChanged = false;
+  let anyDesktopChanged = false;
+
+  for (let i = 0; i < headScenes.length; i++) {
+    const hRec = headScenes[i] || {};
+    const validId = isValidSceneId(hRec.id);
+    const headIssues = head.issuesByIndex[i] || [];
+    const issues = [...(Array.isArray(hRec.issues) ? hRec.issues : []), ...headIssues];
+    const ignored = validId && matchSceneIgnore(hRec, ignoreSet, matchedIgnores, { strictDesktop });
+    const isHeadDup = validId && head.duplicateIds.has(hRec.id);
+    const hasPeerErr = headIssues.some((iss) => PEER_ISSUE_RE.test(iss.kind));
+    const bRec = validId && base ? base.byId.get(hRec.id) : null;
+    const isBaseDup = validId && Boolean(base?.duplicateIds.has(hRec.id));
+
+    if (bRec) {
+      if (base.issues.length) issues.push(...base.issues.filter((iss) => iss.sceneId === hRec.id));
+      if (!isBaseDup) {
+        const profFields = bRec.baseId && hRec.baseId ? [...PROFILE_FIELDS, 'baseId'] : PROFILE_FIELDS;
+        const profDiff = diffFields(bRec, hRec, profFields);
+        if (profDiff.fields.length) {
+          pushIssue(issues, 'scene-profile-changed', 'pair', `scene "${hRec.id}" profile changed vs base: ${profDiff.diffs.join(', ')}`, { sceneId: hRec.id, fields: profDiff.fields });
+        }
+        const bPeer = typeof bRec.parityPeer === 'string' ? bRec.parityPeer.trim() : '';
+        const hPeer = typeof hRec.parityPeer === 'string' ? hRec.parityPeer.trim() : '';
+        if (bPeer && bPeer !== hPeer) {
+          pushIssue(
+            issues,
+            hPeer ? 'parity-peer-changed' : 'parity-peer-removed',
+            'pair',
+            hPeer ? `scene "${hRec.id}" changed parityPeer from "${bPeer}" to "${hPeer}"` : `scene "${hRec.id}" removed parityPeer "${bPeer}" that existed in base`,
+            hPeer ? { sceneId: hRec.id, peerId: hPeer, previousPeerId: bPeer } : { sceneId: hRec.id, peerId: bPeer },
+          );
+        }
+      }
+    }
+
+    let selfParity = null;
+    if (headOut && validId && !isHeadDup && !hasPeerErr && isValidSceneId(hRec.parityPeer) && head.byId.has(hRec.parityPeer)) {
+      const peerRec = head.byId.get(hRec.parityPeer);
+      try {
+        const { px, layout, diffImage } = comparePair(peerRec, loadHead(peerRec), hRec, loadHead(hRec), `${hRec.id}.self-parity.diff.png`);
+        selfParity = {
+          peer: peerRec.id,
+          failed: px.changed || layout.changed,
+          diffImage,
+          pixel: { diffPixels: px.diffPixels, diffRatio: px.diffRatio, maxChannelDelta: px.maxChannelDelta, diffBBox: px.diffBBox },
+          layout,
+        };
+      } catch (err) {
+        pushIssue(issues, 'invalid-scene-png', 'head', `failed to load self-parity PNG for "${hRec.id}" vs "${peerRec.id}": ${err.message}`, { sceneId: hRec.id });
+      }
+    }
+
+    let pixel = null;
+    let layout = null;
+    let diffImage = null;
+    const isNewScene = Boolean(baseManifest && validId && !bRec);
+    if (bRec && headOut && baseOut && !isHeadDup && !isBaseDup) {
+      try {
+        const bImg = decodePNG(readFileSync(resolveScenePNGPath(baseOut, bRec)));
+        const res = comparePair(bRec, bImg, hRec, loadHead(hRec), `${hRec.id}.diff.png`);
+        diffImage = res.diffImage;
+        layout = res.layout;
+        const { sameDims, diffPixels, diffRatio, maxChannelDelta, diffBBox, changed } = res.px;
+        pixel = { sameDims, diffPixels, diffRatio, maxChannelDelta, diffBBox, changed };
+      } catch (err) {
+        pushIssue(issues, 'invalid-scene-png', 'pair', `failed to load base/head PNG for "${hRec.id}": ${err.message}`, { sceneId: hRec.id });
+      }
+    } else if (headOut && validId && !isHeadDup && !selfParity && !issues.some((iss) => iss.kind === 'invalid-scene-png')) {
+      try {
+        loadHead(hRec, false);
+      } catch (err) {
+        pushIssue(issues, 'invalid-scene-png', 'head', `failed to load head PNG for "${hRec.id}": ${err.message}`, { sceneId: hRec.id });
+      }
+    }
+
+    const hasBaseDiff = Boolean(pixel?.changed || layout?.changed);
+    const status = (issues.length > 0 || selfParity?.failed) ? 'FAIL'
+      : isNewScene ? 'NEW'
+      : hasBaseDiff && ignored ? 'IGNORED'
+      : hasBaseDiff ? 'CHANGED'
+      : 'PASS';
+
+    if (status === 'FAIL') anyFail = true;
+    if (status === 'CHANGED') {
+      anyChanged = true;
+      if (hRec.group === 'desktop') anyDesktopChanged = true;
+    }
+    sceneResults.push(sceneRow(hRec, validId ? hRec.id : `<invalid-id#${i}>`, { status, issues, selfParity, pixel, layout, diffImage }));
+  }
+
+  const retiredScenes = [];
+  const matchedAllow = new Set();
+  if (base) {
+    for (const [bId, bRec] of base.byId) {
+      if (head.byId.has(bId)) continue;
+      const hits = exactSceneKeys(bRec).filter((k) => allowedRemoved.has(k));
+      if (hits.length) {
+        for (const k of hits) matchedAllow.add(k);
+        retiredScenes.push({ id: bRec.id, baseId: bRec.baseId || bRec.id });
+        continue;
+      }
+      const iss = pushIssue(null, 'missing-base-scene', 'pair', `scene "${bId}" existed in base manifest but is missing from head (pass --allow-removed ${bId} only for intentional retirement)`, { sceneId: bId });
+      anyFail = true;
+      sceneResults.push(sceneRow(bRec, bRec.id, {
+        status: 'FAIL',
+        missingFromHead: true,
+        renderMs: 0,
+        untracked: 0,
+        issues: [iss, ...(base.issues.length ? base.issues.filter((i) => i.sceneId === bId) : [])],
+      }));
+    }
+  }
+
+  const counts = { total: sceneResults.length, pass: 0, new: 0, ignored: 0, changed: 0, fail: 0 };
+  for (const s of sceneResults) counts[s.status.toLowerCase()]++;
+  const unusedIgnores = [...ignoreSet].filter((k) => !matchedIgnores.has(k));
+  const unusedAllowRemoved = [...allowedRemoved].filter((k) => !matchedAllow.has(k));
+  const ignoreBypassError = evaluateStrictDesktopIgnoreBypass(
+    headScenes.filter((s) => isValidSceneId(s?.id)),
+    ignoreSet,
+    { strictDesktop },
+  );
+  const shouldFail = anyFail || Boolean(ignoreBypassError) || (strict && anyChanged) || (strictDesktop && anyDesktopChanged);
+
+  return {
+    sceneResults, counts, anyFail, anyChanged, anyDesktopChanged, shouldFail,
+    unusedIgnores, ignoreBypassError, manifestIssues, retiredScenes, unusedAllowRemoved,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -902,13 +1641,14 @@ Options:
   --self-only           Run single-revision invariants + roundtrip self-parity only
   --scenes <csv>        Scene IDs, groups (desktop, mobile, all), or tags (core, player, settings, settings-auto, modals, actions, tabs, scroll, drag, hover, roundtrip, spatial)
   --ignore <csv>        Comma-separated scene IDs or tags with intentional changes (downgraded to IGNORED)
+  --allow-removed <csv> Exact base scene IDs (or baseId) intentionally retired in Head (no tags or wildcards)
   --theme <mode>        Theme to render: dark, light, or both (default: dark)
   --scale <num>         Render scale factor, e.g. 1 or 2 (default: 1)
   --locale <lang>       Locale: en, zh-Hans, zh-Hant, ja (default: en)
   --no-coverage         Disable Go compiler -coverprofile measurement on Head
   --min-diff-coverage <p> Fail if changed UI executable lines covered on GPU < p% (0..100)
   --min-diff-stmts <n>  Minimum touched UI statements before --min-diff-coverage enforces (default: 0)
-  --list-scenes         List all registered suites & auto-discovered settings sections
+  --list-scenes         List the matching scenes for this revision and capture profile
   --out <dir>           Directory to keep PNGs, 3-up diffs, summary.json, and report.html
   --strict              Exit 1 if any non-ignored scene differs or fails an invariant
   --strict-desktop      Exit 1 if any non-ignored desktop scene differs or fails an invariant
@@ -927,6 +1667,7 @@ export function parseArgs(argv) {
     selfOnly: false,
     scenes: 'all',
     ignore: [],
+    allowRemoved: [],
     theme: 'dark',
     scale: 1,
     locale: 'en',
@@ -945,12 +1686,15 @@ export function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (!['--self-only', '--no-coverage', '--list-scenes', '--strict', '--strict-desktop', '--json', '--help', '-h'].includes(a) &&
+        (!argv[i + 1]?.trim() || argv[i + 1].startsWith('--'))) throw new Error(`Missing value for ${a}`);
     if (a === '--base') opts.base = argv[++i];
     else if (a === '--head') opts.head = argv[++i];
     else if (a === '--head-dir') opts.headDir = path.resolve(argv[++i]);
     else if (a === '--self-only') opts.selfOnly = true;
     else if (a === '--scenes') opts.scenes = argv[++i];
     else if (a === '--ignore') opts.ignore = String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--allow-removed') opts.allowRemoved.push(...String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean));
     else if (a === '--theme') opts.theme = argv[++i];
     else if (a === '--scale') opts.scale = Number(argv[++i]);
     else if (a === '--locale') opts.locale = argv[++i];
@@ -968,6 +1712,21 @@ export function parseArgs(argv) {
     else if (a === '--help' || a === '-h') opts.help = true;
     else throw new Error(`Unknown option: ${a} (run with --help for usage)`);
   }
+  for (const [flag, value, min, max] of [
+    ['--scale', opts.scale, 0.5, 3],
+    ['--channel-slack', opts.channelSlack, 0, 255],
+    ['--pixel-slack', opts.pixelSlack, 0, 1],
+    ['--rect-tol', opts.rectTol, 0, Number.MAX_SAFE_INTEGER],
+    ['--min-diff-coverage', opts.minDiffCoverage ?? 0, 0, 100],
+    ['--min-diff-stmts', opts.minDiffStmts, 0, Number.MAX_SAFE_INTEGER],
+  ]) {
+    if (!Number.isFinite(value) || value < min || value > max) throw new Error(`Invalid ${flag}: ${value}`);
+  }
+  if (!['dark', 'light', 'both', 'all'].includes(opts.theme)) throw new Error(`Invalid --theme: ${opts.theme}`);
+  if (!['en', 'zh-Hans', 'zh-Hant', 'ja'].includes(opts.locale)) throw new Error(`Invalid --locale: ${opts.locale}`);
+  const selectors = opts.scenes.split(',').map((s) => s.trim());
+  if (selectors.includes('') || (selectors.includes('all') && selectors.length > 1)) throw new Error('Invalid --scenes filter');
+  if (!opts.coverage && opts.minDiffCoverage > 0) throw new Error('--no-coverage conflicts with --min-diff-coverage');
   return opts;
 }
 
@@ -982,7 +1741,7 @@ export function evaluateDiffCoverageGate(changedLines, { minDiffCoverage = null,
   if (changedLines.executableTouched < minStmts) {
     return { failed: false, reason: null };
   }
-  if (changedLines.pct >= minDiffCoverage) {
+  if (changedLines.coveredTouched * 100 >= changedLines.executableTouched * minDiffCoverage) {
     return { failed: false, reason: null };
   }
   const thresholdNote = minStmts > 0 ? ` (min ${minDiffCoverage}% when >= ${minStmts} touched stmts)` : ` (min ${minDiffCoverage}%)`;
@@ -1013,39 +1772,47 @@ export function matchSceneIgnore(rec, ignoreSet, matchedIgnores, { strictDesktop
 export function evaluateStrictDesktopIgnoreBypass(scenes, ignoreSet, { strictDesktop = false } = {}) {
   if (!strictDesktop || !ignoreSet || ignoreSet.size === 0) return null;
   const desktopScenes = (scenes || []).filter((s) => s.group === 'desktop');
-  if (desktopScenes.length <= 1) return null;
+  if (desktopScenes.length === 0) return null;
   if (!desktopScenes.every((s) => matchSceneIgnore(s, ignoreSet, new Set(), { strictDesktop: true }))) {
     return null;
   }
-  return `strict-desktop --ignore pattern(s) (${[...ignoreSet].join(', ')}) match all ${desktopScenes.length} desktop scenes; list only the specific scenes or feature tags intentionally changed`;
+  return `strict-desktop --ignore pattern(s) (${[...ignoreSet].join(', ')}) match all ${desktopScenes.length} desktop scene${desktopScenes.length === 1 ? '' : 's'}; list only the specific scenes or feature tags intentionally changed`;
 }
 
-// resolveCompilePair decides whether a parallel Head+Base compile can proceed.
-// A Head compile error is always fatal; if Head succeeds while an older Base
-// fails to compile with the injected probe (e.g. after a UI API/type refactor),
-// gracefully degrade to Head-only invariants & self-parity instead of blocking
-// commits or CI.
+const GO_DIAG_RE = /^(.+?\.go):(\d+)(?::\d+)?:\s*(.+)$/;
+const PROBE_DIAG_FILE_RE = /(?:^|[\\/])gpu_visual_diff[^\\/]*_test\.go$/;
+const INFRA_COMPILE_RE = /spawn error\b|killed by signal\b|signal:\s*killed|\bout of memory\b|cannot allocate memory|internal compiler error|\bfatal error:|(?:reading|parsing|invalid)\s+overlay|(?:^|\s)(?:#\s*)?cgo\b|\bpkg-config\b|\b(?:ENOENT|EACCES|EPERM|ENOSPC|ENOMEM|EROFS|EIO)\b/i;
+const PROBE_FATAL_DIAG_RE = /\bsyntax error\b|\bexpected\s|\billegal character\b|\bunterminated\b|requires newer Go version|\b(?:no required module provides package|cannot find module providing package)\s+(?!amdl\/)|\bpackage\s+(?!amdl\/)\S+\s+is not in (?:std|GOROOT)|\bcannot find package "(?!amdl\/)/i;
+const PROBE_API_INCOMPAT_RE = /\b(?:undefined|has no field or method|unknown field|cannot (?:use|assign|convert|refer to unexported|call non-function|index|range over|take (?:the )?address of)|too (?:many|few)|not enough|wrong number of|assignment mismatch|does not implement|missing method|mismatched types|invalid (?:operation|composite literal|indirect|type assertion)|impossible type assertion|unexported field|missing type in composite literal|multiple-value\b[^\n]*single-value context|used as value|is not a (?:type|struct type)|redeclared in this block)\b|package amdl\/\S+ is not in (?:std|GOROOT)|cannot find package "amdl\/|no required module provides package amdl\//;
+const PROBE_API_CASCADE_RE = /\b(?:declared and not used|imported and not used|cannot infer|not enough type arguments|too many type arguments|invalid type|does not satisfy)\b/i;
+
+function classifyBaseCompileFallback(reason) {
+  const raw = reason instanceof Error ? reason.message : String(reason || 'Base GPU probe compile failed');
+  if ((reason && typeof reason === 'object' && reason.isInfraError) || INFRA_COMPILE_RE.test(raw)) return null;
+  const diags = raw.split(/\r?\n/)
+    .filter((l) => l && !/^\s/.test(l) && !l.startsWith('#'))
+    .map((l) => { const m = GO_DIAG_RE.exec(l.trimEnd()); return m && { line: l.trim(), file: m[1], msg: m[3].trim() }; })
+    .filter(Boolean);
+  if (diags.length === 0 || diags.some((d) => !PROBE_DIAG_FILE_RE.test(d.file))) return null;
+  const real = diags.filter((d) => !/^too many errors$/i.test(d.msg));
+  if (real.length === 0 || real.some((d) => PROBE_FATAL_DIAG_RE.test(d.msg))) return null;
+  const firstApi = real.find((d) => PROBE_API_INCOMPAT_RE.test(d.msg));
+  if (!firstApi || !real.every((d) => PROBE_API_INCOMPAT_RE.test(d.msg) || PROBE_API_CASCADE_RE.test(d.msg))) return null;
+  return { summary: firstApi.line, reason: raw };
+}
+
 export function resolveCompilePair(headOutcome, baseOutcome) {
   if (!headOutcome || headOutcome.status === 'rejected') {
     const err = headOutcome?.reason;
     throw err instanceof Error ? err : new Error(String(err || 'Head GPU probe compile failed'));
   }
   if (baseOutcome && baseOutcome.status === 'rejected') {
-    const raw = baseOutcome.reason instanceof Error
-      ? baseOutcome.reason.message
-      : String(baseOutcome.reason || 'Base GPU probe compile failed');
-    const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
-    const diag = lines.find((l) => /\.go:\d+/.test(l) || /undefined:|cannot use|too many|not enough|has no field/.test(l))
-      || lines[1]
-      || lines[0]
-      || 'Base compile error';
-    return {
-      hasBase: false,
-      baseFallback: {
-        summary: diag,
-        reason: raw,
-      },
-    };
+    const fallback = classifyBaseCompileFallback(baseOutcome.reason);
+    if (!fallback) {
+      const raw = baseOutcome.reason instanceof Error ? baseOutcome.reason.message : String(baseOutcome.reason || 'Base GPU probe compile failed');
+      throw new Error(`Base GPU probe compile failed (cannot fall back to self-only): ${raw}`, { cause: baseOutcome.reason });
+    }
+    return { hasBase: false, baseFallback: fallback };
   }
   return {
     hasBase: Boolean(baseOutcome && baseOutcome.status === 'fulfilled'),
@@ -1053,14 +1820,12 @@ export function resolveCompilePair(headOutcome, baseOutcome) {
   };
 }
 
-export async function runGpuVisualDiff(opts) {
+export async function runGpuVisualDiff(opts, deps = {}) {
   const started = performance.now();
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const scriptRepoRoot = path.resolve(scriptDir, '../..');
   const headRepoDir = opts.headDir || process.cwd();
-  const probeSourceRoot = existsSync(path.join(headRepoDir, PROBE_REL_PATHS[0]))
-    ? headRepoDir
-    : scriptRepoRoot;
+  const makeFontconfig = deps.createFontconfig ?? createPinnedFontconfig;
 
   const keepOut = Boolean(opts.out);
   const outRoot = opts.out || mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-diff-'));
@@ -1071,7 +1836,10 @@ export async function runGpuVisualDiff(opts) {
   let headWorktree = null;
 
   try {
-    const fontconfig = createPinnedFontconfig(headRepoDir, tmpWork) || createPinnedFontconfig(scriptRepoRoot, tmpWork);
+    const fontconfig = makeFontconfig(headRepoDir, tmpWork, {
+      fallbackRepoDir: scriptRepoRoot,
+      locale: opts.locale,
+    });
 
     let headDir = headRepoDir;
     let headLabel = opts.headDir ? `worktree:${path.basename(opts.headDir)}` : 'working-tree';
@@ -1083,10 +1851,14 @@ export async function runGpuVisualDiff(opts) {
       headDir = headWorktree;
     }
 
+    const probeSourceRoot = [headDir, headRepoDir, scriptRepoRoot].find((r) => r && existsSync(path.join(r, PROBE_ENTRY_REL_PATH)));
+    if (!probeSourceRoot) throw new Error(`Probe entry file ${PROBE_ENTRY_REL_PATH} missing in ${headDir}`);
+
     let baseDir = null;
     let baseLabel = 'none (self-only)';
+    let baseSha = null;
     if (!opts.selfOnly) {
-      const baseSha = resolveGitRef(headRepoDir, opts.base);
+      baseSha = resolveGitRef(headRepoDir, opts.base);
       baseLabel = `${opts.base} (${baseSha.slice(0, 8)})`;
       baseWorktree = path.join(tmpWork, 'wt-base');
       addDetachedWorktree(headRepoDir, baseWorktree, baseSha);
@@ -1097,7 +1869,6 @@ export async function runGpuVisualDiff(opts) {
     const baseOut = path.join(outRoot, 'base');
     const diffOut = path.join(outRoot, 'diffs');
     mkdirSync(headOut, { recursive: true });
-    if (baseDir) mkdirSync(baseOut, { recursive: true });
     mkdirSync(diffOut, { recursive: true });
 
     // 1. PARALLEL compile of Head (+ optional Base) test binaries!
@@ -1140,129 +1911,26 @@ export async function runGpuVisualDiff(opts) {
 
     // 3. Diff phase (fast-path raw buffer identity + pixel/layout/a11y/self-parity)
     const diffStart = performance.now();
-    const ignoreSet = new Set(opts.ignore || []);
-    const matchedIgnores = new Set();
-    const headById = new Map(headRun.manifest.scenes.map((s) => [s.id, s]));
-    const baseById = new Map((baseRun?.manifest.scenes || []).map((s) => [s.id, s]));
-    const decodedHead = new Map();
-    const getHeadImg = (id) => {
-      if (!decodedHead.has(id)) {
-        decodedHead.set(id, decodePNG(readFileSync(path.join(headOut, `${id}.png`))));
-      }
-      return decodedHead.get(id);
-    };
-
-    const sceneResults = [];
-    let anyFail = false;
-    let anyChanged = false;
-    let anyDesktopChanged = false;
-
-    for (const hRec of headRun.manifest.scenes) {
-      const issues = [...(hRec.issues || [])];
-      const ignored = matchSceneIgnore(hRec, ignoreSet, matchedIgnores, { strictDesktop: opts.strictDesktop });
-
-      let selfParity = null;
-      if (hRec.parityPeer && headById.has(hRec.parityPeer)) {
-        const peerRec = headById.get(hRec.parityPeer);
-        const pxCmp = compareRGBAImages(getHeadImg(peerRec.id), getHeadImg(hRec.id), {
-          channelSlack: opts.channelSlack,
-          pixelSlack: opts.pixelSlack,
-          renderDiff: true,
-        });
-        const metaCmp = diffSceneMetadata(peerRec, hRec, { rectTol: opts.rectTol });
-        const failed = pxCmp.changed || metaCmp.changed;
-        let diffImage = null;
-        if (failed && pxCmp.triptychPNG) {
-          const fname = `${hRec.id}.self-parity.diff.png`;
-          writeFileSync(path.join(diffOut, fname), pxCmp.triptychPNG);
-          diffImage = `diffs/${fname}`;
-        }
-        selfParity = {
-          peer: peerRec.id,
-          failed,
-          diffImage,
-          pixel: {
-            diffPixels: pxCmp.diffPixels,
-            diffRatio: pxCmp.diffRatio,
-            maxChannelDelta: pxCmp.maxChannelDelta,
-            diffBBox: pxCmp.diffBBox,
-          },
-          layout: metaCmp,
-        };
-      }
-
-      let pixelCmp = null;
-      let layoutCmp = null;
-      let diffImage = null;
-      const bRec = baseById.get(hRec.id);
-      const isNewScene = Boolean(baseRun && !bRec);
-      if (bRec) {
-        const bImg = decodePNG(readFileSync(path.join(baseOut, `${bRec.id}.png`)));
-        const hImg = getHeadImg(hRec.id);
-        const px = compareRGBAImages(bImg, hImg, {
-          channelSlack: opts.channelSlack,
-          pixelSlack: opts.pixelSlack,
-          renderDiff: true,
-        });
-        const meta = diffSceneMetadata(bRec, hRec, { rectTol: opts.rectTol });
-        if (px.changed && px.triptychPNG) {
-          const fname = `${hRec.id}.diff.png`;
-          writeFileSync(path.join(diffOut, fname), px.triptychPNG);
-          diffImage = `diffs/${fname}`;
-        }
-        pixelCmp = {
-          sameDims: px.sameDims,
-          diffPixels: px.diffPixels,
-          diffRatio: px.diffRatio,
-          maxChannelDelta: px.maxChannelDelta,
-          diffBBox: px.diffBBox,
-          changed: px.changed,
-        };
-        layoutCmp = meta;
-      }
-
-      const hasInvariantFail = issues.length > 0 || Boolean(selfParity?.failed);
-      const hasBaseDiff = Boolean(pixelCmp?.changed || layoutCmp?.changed);
-      let status = 'PASS';
-      if (hasInvariantFail) status = 'FAIL';
-      else if (isNewScene) status = 'NEW';
-      else if (hasBaseDiff && ignored) status = 'IGNORED';
-      else if (hasBaseDiff) status = 'CHANGED';
-
-      if (status === 'FAIL') anyFail = true;
-      if (status === 'CHANGED') {
-        anyChanged = true;
-        if (hRec.group === 'desktop') anyDesktopChanged = true;
-      }
-
-      sceneResults.push({
-        id: hRec.id,
-        group: hRec.group,
-        kind: hRec.kind || 'screen',
-        tags: hRec.tags || [],
-        description: hRec.description,
-        status,
-        renderMs: hRec.renderMs,
-        untracked: hRec.untracked,
-        issues,
-        selfParity,
-        pixel: pixelCmp,
-        layout: layoutCmp,
-        diffImage,
-      });
-    }
+    const diff = evaluateDiffPhase({
+      headManifest: headRun.manifest,
+      baseManifest: baseRun?.manifest || null,
+      headOut,
+      baseOut: baseRun ? baseOut : null,
+      diffOut,
+      opts,
+    });
     const diffMs = performance.now() - diffStart;
 
     // 4. Parse real Go compiler coverage + changed-line coverage audit
     let coverage = null;
-    if (coverProfilePath && existsSync(coverProfilePath)) {
+    if (coverProfilePath) {
       const parsed = parseCoverProfile(readFileSync(coverProfilePath, 'utf8'));
+      if (parsed.totalStmts <= 0) throw new Error('GPU probe coverage contains no executable statements');
       let changedLines = null;
       if (!opts.selfOnly) {
-        const touched = collectChangedUiLines(headRepoDir, opts.base, opts.head);
-        if (touched.size > 0) {
-          changedLines = auditChangedLineCoverage(parsed, touched);
-        }
+        const touched = collectChangedUiLines(headRepoDir, baseSha, opts.head);
+        // Explicit zero counts distinguish a clean diff from missing evidence.
+        changedLines = auditChangedLineCoverage(parsed, touched);
       }
       const handlers = auditInteractiveHandlers(headDir, parsed);
       coverage = {
@@ -1280,22 +1948,10 @@ export async function runGpuVisualDiff(opts) {
       minDiffStmts: opts.minDiffStmts,
     });
     const diffCovFailed = diffCovGate.failed;
-
-    const counts = {
-      total: sceneResults.length,
-      pass: sceneResults.filter((s) => s.status === 'PASS').length,
-      new: sceneResults.filter((s) => s.status === 'NEW').length,
-      ignored: sceneResults.filter((s) => s.status === 'IGNORED').length,
-      changed: sceneResults.filter((s) => s.status === 'CHANGED').length,
-      fail: sceneResults.filter((s) => s.status === 'FAIL').length,
-    };
-    const unusedIgnores = [...ignoreSet].filter((k) => !matchedIgnores.has(k));
-    const ignoreBypassError = evaluateStrictDesktopIgnoreBypass(headRun.manifest.scenes, ignoreSet, {
-      strictDesktop: opts.strictDesktop,
-    });
     const summary = {
       mode: baseFallback ? 'self-only-fallback' : (opts.selfOnly ? 'self-only' : 'base-vs-head'),
       baseLabel,
+      baseSha,
       headLabel,
       baseFallback,
       strictMode: Boolean(opts.strict || opts.strictDesktop),
@@ -1303,7 +1959,21 @@ export async function runGpuVisualDiff(opts) {
       theme: opts.theme,
       scale: opts.scale,
       locale: opts.locale,
-      unusedIgnores,
+      fonts: fontconfig
+        ? {
+            schema: PINNED_FONT_SCHEMA,
+            tier: fontconfig.tier,
+            locale: fontconfig.locale,
+            sansFamilies: fontconfig.sansFamilies,
+            monoFamilies: fontconfig.monoFamilies,
+            fingerprint: fontconfig.fingerprint,
+            files: fontconfig.files,
+          }
+        : null,
+      unusedIgnores: diff.unusedIgnores,
+      unusedAllowRemoved: diff.unusedAllowRemoved,
+      retiredScenes: diff.retiredScenes,
+      manifestIssues: diff.manifestIssues,
       elapsedMs: Math.round(performance.now() - started),
       timings: {
         compileMs: Math.round(compileMs),
@@ -1317,14 +1987,14 @@ export async function runGpuVisualDiff(opts) {
       },
       coverage,
       diffCovGate,
-      ignoreBypassError,
+      ignoreBypassError: diff.ignoreBypassError,
       outDir: outRoot,
-      counts,
-      scenes: sceneResults,
+      counts: diff.counts,
+      scenes: diff.sceneResults,
     };
 
-    const shouldFail = anyFail || diffCovFailed || Boolean(ignoreBypassError) || (opts.strict && anyChanged) || (opts.strictDesktop && anyDesktopChanged);
-    const keepArtifacts = keepOut || anyFail || diffCovFailed || Boolean(ignoreBypassError) || anyChanged || counts.new > 0;
+    const shouldFail = diff.shouldFail || diffCovFailed;
+    const keepArtifacts = keepOut || diff.anyFail || diffCovFailed || Boolean(diff.ignoreBypassError) || diff.anyChanged || diff.counts.new > 0 || diff.retiredScenes.length > 0;
     if (keepArtifacts) {
       writeFileSync(path.join(outRoot, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', 'utf8');
       writeFileSync(path.join(outRoot, 'report.html'), buildHTMLReport(summary), 'utf8');
@@ -1341,7 +2011,7 @@ export async function runGpuVisualDiff(opts) {
   }
 }
 
-function printHumanSummary(summary) {
+export function printHumanSummary(summary) {
   console.log(`\ngpu-visual-diff (${summary.mode}) · Base: ${summary.baseLabel} · Head: ${summary.headLabel} · theme=${summary.theme} scale=${summary.scale}x locale=${summary.locale}`);
   const t = summary.timings;
   console.log(`  Timings: compile(parallel)=${(t.compileMs / 1000).toFixed(2)}s · GPU head=${t.gpuHeadMs}ms${t.gpuBaseMs ? ` base=${t.gpuBaseMs}ms` : ''} · diff=${t.diffMs}ms · total=${(summary.elapsedMs / 1000).toFixed(2)}s`);
@@ -1356,6 +2026,12 @@ function printHumanSummary(summary) {
   if (summary.unusedIgnores && summary.unusedIgnores.length > 0) {
     console.log(`  warn: unused --ignore pattern(s) matched 0 scenes: ${summary.unusedIgnores.join(', ')}`);
   }
+  if (summary.unusedAllowRemoved?.length) {
+    console.log(`  warn: unused --allow-removed scene ID(s) matched 0 removed base scenes (exact IDs only): ${summary.unusedAllowRemoved.join(', ')}`);
+  }
+  if (summary.retiredScenes?.length) {
+    console.log(`  note: ${summary.retiredScenes.length} base scene(s) intentionally retired via --allow-removed: ${summary.retiredScenes.map((s) => s.id).join(', ')}`);
+  }
   if (summary.coverage) {
     const cl = summary.coverage.changedLines;
     const hd = summary.coverage.handlers;
@@ -1368,6 +2044,15 @@ function printHumanSummary(summary) {
       for (const blk of cl.uncoveredBlocks.slice(0, 8)) {
         console.log(`    - ${blk}`);
       }
+    }
+  }
+  if (summary.manifestIssues?.length) {
+    console.log(`  FAIL [manifest] ${summary.manifestIssues.length} manifest integrity issue(s) detected:`);
+    for (const iss of summary.manifestIssues.slice(0, 20)) {
+      console.log(`    - [${iss.kind}] (${formatIssueScope(iss)}) ${iss.message}`);
+    }
+    if (summary.manifestIssues.length > 20) {
+      console.log(`    ... and ${summary.manifestIssues.length - 20} more (see summary.json / report.html)`);
     }
   }
   if (summary.diffCovGate?.failed) {
@@ -1420,7 +2105,7 @@ function printHumanSummary(summary) {
     console.log(`\nArtifacts kept at: ${summary.outDir}`);
     console.log(`  HTML report:  ${path.join(summary.outDir, 'report.html')}`);
     console.log(`  JSON summary: ${path.join(summary.outDir, 'summary.json')}`);
-    const firstIssue = summary.scenes.find((s) => s.status === 'FAIL' || s.status === 'CHANGED');
+    const firstIssue = summary.scenes.find((s) => (s.status === 'FAIL' || s.status === 'CHANGED') && !s.missingFromHead);
     if (firstIssue) {
       console.log(`  Next: inspect report.html, or zoom in at @2x with:`);
       console.log(`    SCENES=${firstIssue.id} SCALE=2 THEME=both make gpu-diff`);
@@ -1428,21 +2113,48 @@ function printHumanSummary(summary) {
   }
 }
 
-async function listRegisteredScenes(repoDir) {
+async function listRegisteredScenes(repoDir, opts) {
+  if (opts.head) {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-list-'));
+    const dir = path.join(tmp, 'head');
+    try {
+      addDetachedWorktree(repoDir, dir, resolveGitRef(repoDir, opts.head));
+      return await listRegisteredScenes(dir, { ...opts, head: null });
+    } finally {
+      removeWorktreeSafe(repoDir, dir);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
   const res = await runCommandAsync(
-    GO_BIN,
-    ['test', ...GO_BUILD_FLAGS, '-count=1', '-v', '-run', PROBE_TEST_REGEX, './apps/desktop/internal/ui'],
-    { cwd: repoDir, env: { AMDL_GPU_DIFF_LIST: '1' } },
+    goBin(),
+    ['test', ...goBuildFlags(), '-count=1', '-v', '-run', PROBE_TEST_REGEX, `./${PROBE_UI_REL_DIR}`],
+    { cwd: repoDir, env: {
+      ...cleanProbeEnv(), AMDL_GPU_DIFF_LIST: '1', AMDL_GPU_DIFF_SCENES: opts.scenes,
+      AMDL_GPU_DIFF_THEME: opts.theme, AMDL_GPU_DIFF_SCALE: String(opts.scale), AMDL_GPU_DIFF_LOCALE: opts.locale, TZ: 'UTC',
+    } },
   );
   if (res.code !== 0) {
     throw new Error(`Failed to list GPU diff scenes:\n${res.output.trim()}`);
   }
   const line = res.output.split('\n').find((l) => l.includes('GPU_DIFF_SCENES_JSON:'));
   if (!line) throw new Error('GPU probe did not emit scene list JSON');
-  return JSON.parse(line.slice(line.indexOf('GPU_DIFF_SCENES_JSON:') + 'GPU_DIFF_SCENES_JSON:'.length));
+  const scenes = JSON.parse(line.slice(line.indexOf('GPU_DIFF_SCENES_JSON:') + 'GPU_DIFF_SCENES_JSON:'.length));
+  if (!Array.isArray(scenes) || !scenes.length) throw new Error('Empty GPU scene list');
+  return scenes;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMainGpuDiffCli() {
+  if (!process.argv[1]) return false;
+  const canonical = (p) => {
+    const abs = path.resolve(p);
+    try { return realpathSync(abs); } catch { return abs; }
+  };
+  const a = canonical(process.argv[1]);
+  const b = canonical(fileURLToPath(import.meta.url));
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+if (isMainGpuDiffCli()) {
   try {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {
@@ -1451,7 +2163,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     }
     if (opts.listScenes) {
       const repoDir = opts.headDir || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-      const scenes = await listRegisteredScenes(repoDir);
+      const scenes = await listRegisteredScenes(repoDir, opts);
       if (opts.json) {
         console.log(JSON.stringify(scenes, null, 2));
       } else {

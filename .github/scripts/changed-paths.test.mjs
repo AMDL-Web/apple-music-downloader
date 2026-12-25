@@ -49,6 +49,8 @@ test('an unknown change list runs every job', () => {
 test('gpu_visual runs only when desktop UI/motion/rendering/theme paths change', () => {
   for (const f of [
     'apps/desktop/internal/ui/home.go',
+    'apps/desktop/internal/brand/brand.go',
+    'apps/desktop/internal/brand/assets/mark-dark.png',
     'apps/desktop/internal/motion/spring.go',
     'apps/desktop/internal/golden/testdata/home_dark.png',
     'apps/desktop/internal/app/gpu_motion_test.go',
@@ -65,6 +67,9 @@ test('gpu_visual runs only when desktop UI/motion/rendering/theme paths change',
     'go.mod',
     '.github/workflows/ci.yml',
     'apps/desktop/internal/app/player_test.go',
+    'apps/desktop/internal/shell/shell.go',
+    'apps/desktop/internal/app/material.go',
+    'apps/desktop/internal/app/fonts_pack.go',
   ]) {
     assert.equal(classify([f]).gpu_visual, false, f);
   }
