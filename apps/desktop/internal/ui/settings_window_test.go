@@ -1207,6 +1207,13 @@ func TestSettingsNavJapaneseBadgeTooltip(t *testing.T) {
 	const navBaseChrome, navBadgeChrome float32 = 44, 66
 	a, tt := openRealSettingsNav(t, "ja", 1280, 800, true, true)
 	targets := []string{locales.SettingsNavMusicVideo(), locales.SettingsNavFiles(), locales.SettingsNavLyricsArtwork()}
+	shapeInCtx := func(app *App, lbl string) float32 {
+		st := style.Of(style.FontSize(13), style.FontWeight(500), style.SingleLine(true))
+		if ctx := app.uiCtx(); ctx != nil {
+			return ctx.ShapeText(lbl, st, 0).Width
+		}
+		return ui.ShapeText(lbl, st, 0).Width
+	}
 	checkRealNav := func(phase string, badged bool) {
 		chrome := navBaseChrome
 		if badged {
@@ -1218,7 +1225,7 @@ func TestSettingsNavJapaneseBadgeTooltip(t *testing.T) {
 				t.Fatalf("%s: ja nav %q not visible", phase, lbl)
 			}
 			slotW := b.Bounds.W - chrome
-			nat := ui.ShapeText(lbl, style.Of(style.FontSize(13), style.FontWeight(500), style.SingleLine(true)), 0).Width
+			nat := shapeInCtx(a, lbl)
 			d := hoverDeltaAt(tt, b, lbl, ui.Point{X: 1200, Y: 400})
 			switch {
 			case nat > slotW+1:
@@ -1246,22 +1253,18 @@ func TestSettingsNavJapaneseBadgeTooltip(t *testing.T) {
 	checkRealNav("unbadged", false)
 
 	// 2. Deterministic font-independent proof on production settingsNavItem:
-	// size the rail width from the live OS font so the 22px navMark badge (13px
-	// icon + 9px gap) is guaranteed to flip the exact same Japanese label from
-	// fitting (nat+11) to truncated (nat-11) on every OS and system font.
+	// size the rail width from the tester's own ja-locale text engine so the 22px
+	// navMark badge (13px icon + 9px gap) is guaranteed to flip the exact same
+	// Japanese label from fitting (nat+11) to truncated (nat-11) on every OS.
 	isoApp, _ := newTestApp(remoteSettings())
 	isoApp.Store.Server.Read, isoApp.Store.Config.Values = time.Now(), map[string]any{}
 	isoApp.ensureSignals()
 	isoApp.set.ensureSignals()
 	isoApp.set.pageSig.Set("")
 
-	setTestLocale(t, "ja")
-	lbl := locales.SettingsNavFiles()
-	nat := ui.ShapeText(lbl, style.Of(style.FontSize(13), style.FontWeight(500), style.SingleLine(true)), 0).Width
-	// settingsNavItem uses Padding(0,10) + 15px leading icon + 9px gap = 44px;
-	// adding a badge consumes 13px icon + 9px gap = 22px more (66px total).
-	rowW := float32(math.Ceil(float64(nat))) + 55
-	pg := settingsPage{id: "files", label: locales.SettingsNavFiles, icon: icDisk}
+	lbl := targets[1]
+	rowWSig := ui.NewSignal(float32(300))
+	pg := settingsPage{id: "files", label: func() string { return lbl }, icon: icDisk}
 	ttIso := ui.NewTester(func() {
 		isoApp.attachCtx(ui.Current())
 		navSt := isoApp.scrollState("settings-nav-iso")
@@ -1269,7 +1272,7 @@ func TestSettingsNavJapaneseBadgeTooltip(t *testing.T) {
 		pageSel := ui.NewSelector(isoApp.set.pageSig)
 		idle := ui.NewMemo(func() style.Color { return adaptiveInk.Muted })
 		ui.Box().Style(style.Padding(16), style.Width(420), style.Height(160)).Children(func() {
-			nav := ui.Column().Style(style.Width(rowW)).Children(func() {
+			nav := ui.Column().Style(style.Width(func() style.Length { return style.Px(rowWSig.Get()) })).Children(func() {
 				isoApp.settingsNavItem(ui.Element{}, navSt, pageSel, navExtent, idle.Get, pg)
 			})
 			_ = nav
@@ -1277,6 +1280,12 @@ func TestSettingsNavJapaneseBadgeTooltip(t *testing.T) {
 	}, 420, 160)
 	defer func() { ttIso.SetLocale(""); ttIso.Close() }()
 	ttIso.SetLocale("ja")
+	ttIso.Frame()
+	nat := shapeInCtx(isoApp, lbl)
+	// settingsNavItem uses Padding(0,10) + 15px leading icon + 9px gap = 44px;
+	// adding a badge consumes 13px icon + 9px gap = 22px more (66px total).
+	rowW := float32(math.Ceil(float64(nat))) + 55
+	rowWSig.Set(rowW)
 	ttIso.Frame()
 
 	findIsoBtn := func() ui.AccessInfo {

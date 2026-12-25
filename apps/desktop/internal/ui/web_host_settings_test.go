@@ -232,11 +232,16 @@ func TestPlayerLyricSizeDraftSurvivesResize(t *testing.T) {
 		t.Helper()
 		if a.isPhoneNow() {
 			st := a.scrollState("settings-mobile-detail-playback")
-			for range 6 {
-				if n, ok := tt.AccessByRole(ui.RoleComboBox, locales.PlayerLyricSize()); ok && !n.Offscreen {
+			clearBottom := float32(844) - a.pageBottomInset() - 12
+			for range 8 {
+				if n, ok := tt.AccessByRole(ui.RoleComboBox, locales.PlayerLyricSize()); ok && !n.Offscreen && n.Bounds.Y >= 56 && n.Bounds.Y+n.Bounds.H <= clearBottom {
 					return n
 				}
-				st.ScrollTo(0, min(st.MaxY(), st.Y()+220))
+				nextY := min(st.MaxY(), st.Y()+220)
+				if nextY == st.Y() {
+					break
+				}
+				st.ScrollTo(0, nextY)
 				mobileSettleFrames(tt, 3)
 			}
 		}
