@@ -10,7 +10,7 @@ import (
 const (
 	artworkDialTimeout           = 3 * time.Second
 	artworkTLSHandshakeTimeout   = 4 * time.Second
-	artworkResponseHeaderTimeout = 8 * time.Second
+	artworkResponseHeaderTimeout = 15 * time.Second
 	artworkBadIPTTL              = 2 * time.Minute
 
 	defaultCoverMaxParallel     = 16

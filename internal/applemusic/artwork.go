@@ -19,9 +19,14 @@ import (
 
 const slowCoverFetchThreshold = 1500 * time.Millisecond
 
-// DefaultCoverTotalBudget is the default wall-clock budget for fetching a
-// track's cover across edge hedging, fresh-edge retries, and alternate URLs.
+// DefaultCoverTotalBudget is the default base wall-clock budget for fetching a
+// track's cover across edge hedging, fresh-edge retries, and alternate URLs
+// when no active body progress extends it.
 const DefaultCoverTotalBudget = cdnhttp.DefaultCoverTotalBudget
+
+// DefaultCoverMaxTotalBudget caps how far active body progress may extend the
+// cover budget while real payload chunks keep arriving.
+const DefaultCoverMaxTotalBudget = cdnhttp.DefaultCoverMaxTotalBudget
 
 // ErrCoverTimeout reports that an artwork fetch exhausted its timeout/stall
 // budget on slow or unresponsive CDN edges without silently downgrading the
@@ -59,6 +64,7 @@ func WrapCoverTimeout(size string, cause error) error {
 
 type coverFetchPolicy struct {
 	TotalBudget       time.Duration
+	MaxTotalBudget    time.Duration
 	AttemptTimeout    time.Duration
 	StallTimeout      time.Duration
 	HedgeDelay        time.Duration
@@ -82,13 +88,23 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 		pref = "5000x5000"
 	}
 	totalBudget := c.coverPolicy.TotalBudget
+	maxTotalBudget := c.coverPolicy.MaxTotalBudget
 	if totalBudget <= 0 {
 		totalBudget = DefaultCoverTotalBudget
+		if maxTotalBudget <= 0 {
+			maxTotalBudget = DefaultCoverMaxTotalBudget
+		}
+	}
+	if maxTotalBudget < totalBudget {
+		maxTotalBudget = totalBudget
 	}
 	// Share the deadline across artwork sources, but let cdnhttp enforce
-	// the remaining budget. A second timer on its parent would turn an
-	// internal cover timeout into a retryable caller deadline.
-	deadline := time.Now().Add(totalBudget)
+	// the remaining budget (and progress-extended ceiling). A second timer on
+	// its parent would turn an internal cover timeout into a retryable caller
+	// deadline.
+	now := time.Now()
+	deadline := now.Add(totalBudget)
+	maxDeadline := now.Add(maxTotalBudget)
 
 	sizes := coverSizeFallbacks(size)
 	edge, customClient := c.coverTransportAndClient()
@@ -115,6 +131,7 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 			}
 			return nil, WrapCoverTimeout(pref, context.DeadlineExceeded)
 		}
+		remMaxBudget := max(remBudget, time.Until(maxDeadline))
 		opts := cdnhttp.CoverFetchOptions{
 			TotalBudget:    remBudget,
 			AttemptTimeout: c.coverPolicy.AttemptTimeout,
@@ -137,6 +154,7 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 			HeaderHedgeDelay:  c.coverPolicy.HeaderHedgeDelay,
 			BodyHedgeDelay:    c.coverPolicy.BodyHedgeDelay,
 			MaxHedges:         maxHedges,
+			MaxTotalBudget:    remMaxBudget,
 			HedgeBudget:       c.coverHedgeBudget,
 			OnFetchStats: func(s cdnhttp.CoverFetchStats) {
 				c.logSlowCoverFetch(ctx, s)
