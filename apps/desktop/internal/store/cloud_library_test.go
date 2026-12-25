@@ -122,3 +122,61 @@ func TestCloudLibraryActivityTargetExclusionAndOrdering(t *testing.T) {
 		t.Fatalf("duplicate check = %+v", s.Cloud.Check)
 	}
 }
+
+func TestCloudLibraryTransferContractAndTracksRetry(t *testing.T) {
+	t.Parallel()
+	const url = "https://music.apple.com/us/album/example/123"
+	for _, tc := range []struct {
+		name string
+		src  string
+		sum  domain.CloudTransferPreviewSummary
+		want bool
+	}{
+		{"catalog_without_source", "", domain.CloudTransferPreviewSummary{Total: 5, CatalogAdd: 5}, false},
+		{"catalog_with_source", "us", domain.CloudTransferPreviewSummary{Total: 5, CatalogAdd: 5}, true},
+		{"reuse_only", "us", domain.CloudTransferPreviewSummary{Total: 5, ReuseExisting: 5}, false},
+	} {
+		b := &CloudLibrary{
+			AccountID: "jp", PreviewURL: url,
+			Preview: &domain.CloudTransferPreview{AccountID: "jp", SourceAccountID: tc.src, Summary: tc.sum},
+		}
+		if got := b.CanTransfer(url); got != tc.want {
+			t.Errorf("%s: CanTransfer = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	var calls atomic.Int32
+	gate, entered := make(chan struct{}), make(chan struct{}, 1)
+	posted := make(chan func(), 16)
+	s := New(func(f func()) { posted <- f }, nil)
+	s.ctx = t.Context()
+	s.Server.Accounts = []client.Account{{ID: "cn", Name: "cn@icloud.com", Region: "cn", Enabled: true, State: client.AccountActive}}
+	s.client = testkit.Client(t, "http://test", testkit.Override(nil, map[string]http.HandlerFunc{
+		"GET /api/v1/cloud-library/tracks": func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":{"code":"upstream_error","message":"tracks boom"}}`))
+				return
+			}
+			entered <- struct{}{}
+			<-gate
+			testkit.Reply(w, 200, domain.CloudTracksResponse{AccountID: "cn", Tracks: []domain.CloudTrack{{CloudID: 7, Title: "Recovered"}}})
+		},
+	}))
+	step := func() { t.Helper(); (<-posted)() }
+	s.OpenCloudDialog(CloudModeTracks, "cn", "")
+	step()
+	if s.Cloud.TracksErr == "" {
+		t.Fatal("expected initial tracks load error")
+	}
+	s.LoadCloudTracks()
+	<-entered
+	if s.Cloud.TracksErr != "" || !s.Cloud.LoadingTracks {
+		t.Errorf("retry kept stale TracksErr=%q loading=%v", s.Cloud.TracksErr, s.Cloud.LoadingTracks)
+	}
+	close(gate)
+	step()
+	if s.Cloud.TracksErr != "" || s.Cloud.Tracks == nil || len(s.Cloud.Tracks.Tracks) != 1 {
+		t.Fatalf("retry recovery failed: err=%q tracks=%+v", s.Cloud.TracksErr, s.Cloud.Tracks)
+	}
+}

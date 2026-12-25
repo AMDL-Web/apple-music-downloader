@@ -302,6 +302,27 @@ func (s *Store) RetryCloudJob(jobID string) {
 	})
 }
 
+func (s *Store) ClearCloudActionErr() {
+	if s.Cloud == nil || s.Cloud.ActionErr == "" {
+		return
+	}
+	s.Cloud.ActionErr = ""
+	s.markDirty(DirtyCloudLibrary)
+}
+
+func (s *Store) ClearCloudUploadCheck() {
+	b := s.Cloud
+	if b == nil {
+		return
+	}
+	b.checkSeq++
+	if b.Check == nil && b.CheckErr == "" && !b.CheckingDuplicate {
+		return
+	}
+	b.Check, b.CheckErr, b.CheckingDuplicate = nil, "", false
+	s.markDirty(DirtyCloudLibrary)
+}
+
 func (s *Store) CheckCloudUpload(req domain.CloudUploadCheckRequest) {
 	b, c, ctx := s.Cloud, s.client, s.ctx
 	if b == nil || c == nil || req.AccountID != b.AccountID || !s.CloudAccountEligible(req.AccountID) {
@@ -338,6 +359,7 @@ func (s *Store) LoadCloudTracks() {
 		return
 	}
 	b.LoadingTracks = true
+	b.TracksErr = ""
 	s.markDirty(DirtyCloudLibrary)
 	go func() {
 		resp, err := c.WithTimeout(3*time.Minute).ListCloudLibraryTracks(ctx, b.AccountID, true)
@@ -395,11 +417,8 @@ func (b *CloudLibrary) CanTransfer(url string) bool {
 	if p.Summary.CatalogAdd+p.Summary.Upload == 0 {
 		return false
 	}
-	// Restricted tracks require an active source account; pure catalog-add
-	// works as long as the backend resolved a source account or needs zero uploads.
-	if p.Summary.Upload > 0 && p.SourceAccountID == "" {
-		return false
-	}
+	// Backend StartTransfer requires an active source account for the source
+	// storefront even when all actionable tracks are target-catalog additions.
 	return p.SourceAccountID != ""
 }
 
