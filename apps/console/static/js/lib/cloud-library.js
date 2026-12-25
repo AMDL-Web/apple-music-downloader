@@ -19,7 +19,7 @@ export function summarizeCloudPreview(preview) {
   const unavailable = s.unavailable || 0;
   const actionableCount = catalogAdd + upload;
   const hasSource = Boolean(preview?.source_account_id);
-  const missingSource = upload > 0 && !hasSource;
+  const missingSource = actionableCount > 0 && !hasSource;
   const rows = [
     { key: 'catalog_add', label: 'Add to library', count: catalogAdd, actionable: true },
     { key: 'upload', label: 'Download & upload', count: upload, actionable: true },

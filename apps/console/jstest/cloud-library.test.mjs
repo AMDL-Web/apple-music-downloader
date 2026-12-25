@@ -273,3 +273,34 @@ test('planCloudLocalUpload preserves album metadata and fallback artwork when du
   assert.equal(singlePlain.mode, 'file');
   assert.equal(singlePlain.payload.metadata, undefined);
 });
+
+test('summarizeCloudPreview flags missingSource for catalog-only previews when no source account serves the storefront', () => {
+  const missing = summarizeCloudPreview({
+    source_account_id: '',
+    source_storefront: 'us',
+    target_storefront: 'jp',
+    summary: { total: 5, catalog_add: 5, upload: 0, reuse_existing: 0, unavailable: 0 },
+  });
+  assert.equal(missing.missingSource, true);
+  assert.equal(missing.canStart, false);
+  assert.equal(missing.allCatalog, true);
+  assert.equal(missing.needsUpload, false);
+
+  const ready = summarizeCloudPreview({
+    source_account_id: 'acc-us',
+    source_storefront: 'us',
+    target_storefront: 'jp',
+    summary: { total: 5, catalog_add: 5, upload: 0, reuse_existing: 0, unavailable: 0 },
+  });
+  assert.equal(ready.missingSource, false);
+  assert.equal(ready.canStart, true);
+
+  const noopNoSource = summarizeCloudPreview({
+    source_account_id: '',
+    source_storefront: 'us',
+    target_storefront: 'jp',
+    summary: { total: 2, catalog_add: 0, upload: 0, reuse_existing: 2, unavailable: 0 },
+  });
+  assert.equal(noopNoSource.missingSource, false);
+  assert.equal(noopNoSource.canStart, false);
+});

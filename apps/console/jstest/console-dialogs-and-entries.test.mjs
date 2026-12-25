@@ -13,9 +13,14 @@ const { AccountPanel } = await import('../static/js/views/settings-account.js');
 const { HookSheet } = await import('../static/js/views/settings-hook-sheet.js');
 const { RulesPanel } = await import('../static/js/views/settings-rules.js');
 const { SectionBody } = await import('../static/js/views/settings-section.js');
+const { CloudTransferDialog, CloudTracksDialog } = await import('../static/js/views/cloud-library-dialog.js');
+const { AskDialog } = await import('../static/js/views/download-ask.js');
+const { MigrationsPanel } = await import('../static/js/views/settings-migrations.js');
+const { WasmConsoleCompatDialog } = await import('../static/js/ui/wasm-console.js');
 const { primeStatus } = await import('../static/js/ui/system-status.js');
 const { optionDefaults } = await import('../static/js/lib/overrides.js');
-const { FIELDS } = await import('../static/js/lib/settings.js');
+const { FIELDS, FIELD_KEYS } = await import('../static/js/lib/settings.js');
+const { SETTINGS_SECTIONS } = await import('../static/js/lib/settings-sections.js');
 
 function mount(vnode, extra = {}) {
   const host = doc.createElement('div');
@@ -576,4 +581,149 @@ test('A rejected bulk submit resumes preview for the new filter after reconnecti
     pending.resolve(jsonRes({}));
     m.unmount();
   }
+});
+
+test('CloudTransferDialog warns instead of green-lighting when pure catalog transfer lacks a source account', async (t) => {
+  let sourceAccountId = '';
+  t.mock.method(globalThis, 'fetch', async () => jsonRes({
+    source_account_id: sourceAccountId,
+    source_storefront: 'us',
+    target_storefront: 'jp',
+    summary: { total: 5, catalog_add: 5, upload: 0, reuse_existing: 0, unavailable: 0 },
+  }));
+  const accounts = [{ id: 'acc-jp', name: 'jp@example.com', region: 'jp', state: 'active', enabled: true }];
+  const source = { url: 'https://music.apple.com/us/album/x/1', title: 'US Album', artist: 'Artist', kind: 'albums', storefront: 'us' };
+
+  const m = mount(html`<${CloudTransferDialog} accounts=${accounts} source=${source} onClose=${() => {}} />`);
+  try {
+    await tick(15);
+    const verdict = m.host.querySelector('.cloud-verdict')?.textContent || '';
+    const submitBtn = m.host.querySelectorAll('.apple-bulk-foot button')[1];
+    assert.equal(submitBtn.disabled, true);
+    assert.doesNotMatch(verdict, /can be added directly/i, 'disabled button must not be paired with green-light copy');
+    assert.match(verdict, /No active US account/i);
+  } finally { m.unmount(); }
+
+  sourceAccountId = 'acc-us';
+  const mOk = mount(html`<${CloudTransferDialog} accounts=${accounts} source=${source} onClose=${() => {}} />`);
+  try {
+    await tick(15);
+    const verdict = mOk.host.querySelector('.cloud-verdict')?.textContent || '';
+    const submitBtn = mOk.host.querySelectorAll('.apple-bulk-foot button')[1];
+    assert.equal(submitBtn.disabled, false);
+    assert.match(verdict, /All 5 tracks are in JP and can be added directly/);
+  } finally { mOk.unmount(); }
+});
+
+test('CloudTracksDialog fences stale track list loads across account switches', async (t) => {
+  const slowA = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', (url) => {
+    const u = String(url);
+    if (u.includes('account_id=acc-a')) return slowA.promise;
+    return Promise.resolve(jsonRes({ tracks: [{ cloud_id: 2, title: 'Track B', artist: 'Artist B', album: 'Album B' }] }));
+  });
+  const m = mount(html`<${CloudTracksDialog} accounts=${sessionAccounts} initialId="acc-a" onClose=${() => {}} />`);
+  try {
+    await tick(10);
+    const sel = m.host.querySelector('select');
+    sel.value = 'acc-b'; sel.fire('change');
+    await tick(15);
+    assert.equal(m.host.textContent.includes('Track B'), true);
+    slowA.resolve(jsonRes({ tracks: [{ cloud_id: 1, title: 'Stale Track A', artist: 'Artist A', album: 'Album A' }] }));
+    await tick(15);
+    assert.equal(m.host.textContent.includes('Track B'), true);
+    assert.equal(m.host.textContent.includes('Stale Track A'), false, 'stale Account A tracks must not overwrite Account B');
+  } finally {
+    slowA.resolve(jsonRes({ tracks: [] }));
+    m.unmount();
+  }
+});
+
+test('SectionBody renders every setting in FIELD_KEYS across SETTINGS_SECTIONS', () => {
+  const base = Object.fromEntries(FIELDS.map((f) => [f.key, Array.isArray(f.defaultValue) ? [...f.defaultValue] : f.defaultValue]));
+  const form = { valueOf: (k) => base[k], dirtyKeys: [], errors: {}, warnings: {}, lockedKeys: {}, setValue() {}, revert() {}, showKeys: false };
+  const st = {
+    system: { data: {} },
+    wrapper: { data: { ready: true, logged_in: true, regions: ['jp'] } },
+    accounts: { data: { accounts: [{ id: 'a1', state: 'active', enabled: true, region: 'jp' }] } },
+    upgrades: { data: { tools: [] } },
+    hooks: { data: { enabled: false, entries: [] } },
+    rules: { data: { rules: [] } },
+    librarySync: { data: { enabled: false, accounts: [] } },
+  };
+  const rendered = new Set();
+  for (const sec of SETTINGS_SECTIONS) {
+    const m = mount(html`<${SectionBody} section=${sec} cfg=${{ loaded: true, base, persisted: true, lockedKeys: {} }} form=${form} dirty=${false} st=${st} now=${1000} offline=${false} />`);
+    try {
+      for (const el of m.host.querySelectorAll('.field[data-key]')) rendered.add(el.getAttribute('data-key'));
+    } finally { m.unmount(); }
+  }
+  assert.deepEqual(FIELD_KEYS.filter((k) => !rendered.has(k)), []);
+});
+
+test('WasmConsoleCompatDialog, AskDialog, and MigrationGuideDialog open, interact, and close cleanly', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => jsonRes({ ok: true }));
+
+  // 1. WasmConsoleCompatDialog
+  let wasmConfirm = 0; let wasmCancel = 0;
+  const wm = mount(html`<${WasmConsoleCompatDialog} wasm=${{
+    switchDialog: { title: 'Switch to WebAssembly console?', cancelLabel: 'Stay here', confirmLabel: 'Switch now', confirmFocus: true, lines: ['Line one.', 'Line two.'] },
+    cancelSwitchDialog: () => wasmCancel++,
+    confirmSwitchDialog: () => wasmConfirm++,
+  }} />`);
+  try {
+    await tick(5);
+    assert.match(wm.host.textContent, /Line one\./);
+    assert.match(wm.host.textContent, /Line two\./);
+    wm.host.querySelector('.dialog-confirm-btn').click();
+    wm.host.querySelector('.dialog-cancel').click();
+    assert.equal(wasmConfirm, 1);
+    assert.equal(wasmCancel, 1);
+  } finally { wm.unmount(); }
+
+  // 2. AskDialog (codec + again slot switch + confirm/cancel)
+  let answer = null; let askCancel = 0;
+  const am = mount(html`<${AskDialog}
+    title="Download “Album” again"
+    asks=${{ codecs: ['alac', 'ec3'], again: 3, slots: ['ec3'] }}
+    onDone=${(a) => { answer = a; }}
+    onCancel=${() => askCancel++}
+  />`);
+  try {
+    await tick(5);
+    assert.match(am.host.querySelector('.dialog-confirm-btn').textContent, /Download again/);
+    const slotSel = am.host.querySelector('#ask-slot');
+    slotSel.value = 'ec3'; slotSel.fire('change');
+    await tick(5);
+    assert.match(am.host.querySelector('.dialog-confirm-btn').textContent, /Add quality/);
+    am.host.querySelector('.dialog-confirm-btn').click();
+    assert.deepEqual(answer, { codec: 'alac', slot: 'ec3' });
+    am.host.querySelector('.dialog-cancel').click();
+    assert.equal(askCancel, 1);
+  } finally { am.unmount(); }
+
+  // 3. MigrationGuideDialog via MigrationsPanel (open guide, advance step, close)
+  const upgradesEntry = {
+    data: {
+      tools: [{
+        id: 'faststart-m4a-v1',
+        state: 'idle',
+        probe: { scope: 'db', total: 10, needs_work: 2, compliant: 8 },
+      }],
+    },
+  };
+  const mm = mount(html`<${MigrationsPanel} upgradesEntry=${upgradesEntry} offline=${false} />`);
+  try {
+    await tick(5);
+    mm.host.querySelectorAll('button').find((b) => b.textContent.includes('Open guide')).click();
+    await tick(10);
+    assert.equal(Boolean(mm.host.querySelector('[data-dialog="migration-guide"]')), true);
+    assert.match(mm.host.textContent, /Step 1 of 3/);
+    mm.host.querySelectorAll('[data-dialog="migration-guide"] button').find((b) => b.textContent.trim() === 'Next').click();
+    await tick(10);
+    assert.match(mm.host.textContent, /Step 2 of 3/);
+    mm.host.querySelectorAll('[data-dialog="migration-guide"] button').find((b) => b.getAttribute('aria-label') === 'Close migration guide').click();
+    await tick(10);
+    assert.equal(Boolean(mm.host.querySelector('[data-dialog="migration-guide"]')), false);
+  } finally { mm.unmount(); }
 });

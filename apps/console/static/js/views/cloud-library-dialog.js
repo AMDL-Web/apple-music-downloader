@@ -4,6 +4,7 @@
 // - CloudTracksDialog: uploaded track list + full 14-field partial-PATCH metadata editor
 // - CloudActivityStrip: compact active upload/transfer progress strip (replaces explicit Queue tab)
 import { html, useState, useRef, useEffect, useCallback } from '../ui/preact.js';
+import { useMountedRef } from '../ui/hooks.js';
 import { useApp, Button, Icon, Segmented, Notice, SkeletonRows } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
 import { onStatusReconnect } from '../ui/system-status.js';
@@ -482,6 +483,7 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
   const [state, setState] = useState({ checking: true, preview: null, error: null });
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
+  const live = useMountedRef();
 
   const valid = targets.some((a) => a.id === id);
   useEffect(() => {
@@ -496,9 +498,9 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
       const preview = await previewCloudLibraryTransfer({
         account_id: targetId, url: source.url, quality, local_copy: localCopy,
       });
-      if (current === seq.current) setState({ checking: false, preview, error: null });
+      if (live.current && current === seq.current) setState({ checking: false, preview, error: null });
     } catch (error) {
-      if (current === seq.current) setState({ checking: false, preview: null, error });
+      if (live.current && current === seq.current) setState({ checking: false, preview: null, error });
     }
   }, [source?.url]);
 
@@ -517,8 +519,11 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
   let verdict = '';
   if (state.preview) {
     const s = state.preview.summary || {};
-    if (summary.missingSource) verdict = `No active ${sourceRegion} account to download restricted tracks.`;
-    else if (summary.allCatalog) {
+    if (summary.missingSource) {
+      verdict = s.upload > 0
+        ? `No active ${sourceRegion} account to download restricted tracks.`
+        : `No active ${sourceRegion ? `${sourceRegion} ` : ''}account serves the source storefront. Transfer cannot start.`;
+    } else if (summary.allCatalog) {
       verdict = s.catalog_add === 1
         ? `This track is in ${targetRegion} and can be added directly.`
         : `All ${s.catalog_add} tracks are in ${targetRegion} and can be added directly.`;
@@ -550,13 +555,14 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
         local_copy: localCopy,
         ...(isPlaylist && playlist.trim() ? { create_playlist_name: playlist.trim() } : {}),
       });
+      if (!live.current) return;
       app.toast?.({ message: `Transferring “${source.title || state.preview?.title}” to ${targetRegion}` });
       onStarted?.();
       onClose();
     } catch (error) {
-      setState((prev) => ({ ...prev, error }));
+      if (live.current) setState((prev) => ({ ...prev, error }));
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
 
@@ -620,6 +626,8 @@ export function CloudTracksDialog({ accounts, initialId, onAccountChange, onBack
   const [deletingId, setDeletingId] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(null);
+  const loadSeq = useRef(0);
+  const live = useMountedRef();
 
   const valid = accounts.some((a) => a.id === id);
   useEffect(() => {
@@ -628,11 +636,14 @@ export function CloudTracksDialog({ accounts, initialId, onAccountChange, onBack
 
   const load = useCallback(async () => {
     if (!valid) return;
+    const current = ++loadSeq.current;
     setState({ rows: null, error: null });
     try {
       const res = await listCloudLibraryTracks(id, true);
+      if (!live.current || current !== loadSeq.current) return;
       setState({ rows: res.tracks || [], error: null });
     } catch (error) {
+      if (!live.current || current !== loadSeq.current) return;
       setState({ rows: [], error });
     }
   }, [id, valid]);
@@ -676,12 +687,13 @@ export function CloudTracksDialog({ accounts, initialId, onAccountChange, onBack
     setFailure(null);
     try {
       await editCloudLibraryTracks({ account_id: id, edits: [edit] });
+      if (!live.current) return;
       setEditing(null);
       await load();
     } catch (err) {
-      setFailure(err);
+      if (live.current) setFailure(err);
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
 
@@ -691,12 +703,13 @@ export function CloudTracksDialog({ accounts, initialId, onAccountChange, onBack
     setFailure(null);
     try {
       await deleteCloudLibraryTracks({ account_id: id, cloud_ids: [cloudId], mode: 'everywhere' });
+      if (!live.current) return;
       setDeletingId(0);
       await load();
     } catch (err) {
-      setFailure(err);
+      if (live.current) setFailure(err);
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
 
