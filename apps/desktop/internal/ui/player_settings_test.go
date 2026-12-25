@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"math"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
@@ -723,5 +725,220 @@ func TestPlaybackQualityThreeLocalCopiesSpinnerIsolated(t *testing.T) {
 		if p.SwitchingStream.Peek() != (playerstate.StreamSwitch{}) {
 			t.Fatalf("ClearSwitchingStream left %+v", p.SwitchingStream.Peek())
 		}
+	})
+}
+
+func TestPlayerReactiveDiagnosticsAcrossLifecycle(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	synctest.Test(t, func(t *testing.T) {
+		assertClean := func(tt *ui.Tester, phase string) {
+			t.Helper()
+			if u, w, sw := tt.Untracked(), tt.OwnedWrites(), tt.StoreWrites(); len(u) > 0 || len(w) > 0 || len(sw) > 0 {
+				t.Errorf("[%s] reactive diagnostics: untracked=%v owned=%v store=%v", phase, u, w, sw)
+			}
+		}
+
+		// 1. Warm mount with lyrics + async TrackStreams opened BEFORE resolve,
+		// quality switch, track change, disconnect, and stereo->Atmos auto-switch.
+		prefs := mode.DefaultSettings()
+		prefs.Mode = mode.Standalone
+		a, act := newTestApp(prefs)
+		a.Act = applyingActions{fakeActions: act, app: a}
+		p := NewPlayback()
+		p.Available.Set(true)
+		a.Player = p
+
+		gate := make(chan struct{})
+		var switched []playerstate.StreamSwitch
+		p.SwitchStream = func(sw playerstate.StreamSwitch) {
+			switched = append(switched, sw)
+			p.SwitchingStream.Set(sw)
+		}
+		p.TrackStreams = func(ctx context.Context, tr listening.Track) ([]playerstate.TrackStream, error) {
+			switch tr.ID {
+			case "tr-1":
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return []playerstate.TrackStream{
+					{Slot: playerstate.SlotLocal, LocalIndex: 0, Codec: "flac", BitDepth: 24, SampleRate: 96000, Quality: "local"},
+					{Slot: playerstate.SlotLossless, Codec: "alac", BitDepth: 16, SampleRate: 44100, Quality: "lossless"},
+					{Slot: playerstate.SlotAtmosEC3, Codec: "ec3", SampleRate: 48000, BitRate: 768000, Quality: "atmos-ec3"},
+					{Slot: playerstate.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
+				}, nil
+			case "tr-2":
+				return []playerstate.TrackStream{
+					{Slot: playerstate.SlotHigh, Codec: "aac", BitRate: 256000, Quality: "high"},
+					{Slot: playerstate.SlotEfficient, Codec: "aac", BitRate: 64000, Quality: "efficient"},
+				}, nil
+			default:
+				return nil, context.Canceled
+			}
+		}
+		tracks := []listening.Track{
+			{ID: "tr-1", Title: "Song One", Artist: "Band", Duration: 3 * time.Minute},
+			{ID: "tr-2", Title: "Song Two", Artist: "Band", Duration: 3 * time.Minute, Atmos: listening.AtmosAbsent},
+			{ID: "tr-3", Title: "Song Three", Artist: "Band", Duration: 3 * time.Minute},
+		}
+		lines := make([]listening.Line, 20)
+		for i := range lines {
+			lines[i] = listening.Line{Text: fmt.Sprintf("Lyric %02d", i+1), Translation: fmt.Sprintf("Trans %02d", i+1), At: time.Duration(i*5) * time.Second}
+		}
+		p.Begin(tracks, listening.Start{Volume: 0.7})
+		p.Update(listening.Status{
+			ID: "tr-1", Index: 0, Playing: true, Local: true, Codec: "flac",
+			Position: 2 * time.Second, Duration: 3 * time.Minute, Volume: 0.7,
+			Signal: playerstate.Signal{LocalIndex: 0, BitDepth: 24, SampleRate: 96000, Quality: "local"},
+		})
+		p.Lines.Set(lines)
+		p.expanded.Set(true)
+
+		tt := stillTester(a.View, 1280, 840)
+		defer tt.Close()
+		for range 8 {
+			tt.Frame()
+		}
+		if !tt.HasText("Lyric 01") {
+			t.Fatal("initial lyrics missing after warm mount")
+		}
+		// Open quality popover while async TrackStreams is still pending, then deliver streams.
+		if err := tt.Click("FLAC 24-bit · 96 kHz"); err != nil {
+			t.Fatalf("open quality popover: %v", err)
+		}
+		tt.Frame()
+		close(gate)
+		synctest.Wait()
+		tt.Frame()
+		if _, ok := tt.Find(locales.PlayerLossless()); !ok {
+			t.Fatalf("open quality popover missed async Lossless stream; texts=%v", tt.Texts())
+		}
+		if _, ok := tt.Find(locales.PlayerAtmosSpatial()); !ok {
+			t.Fatalf("open quality popover missed async Atmos stream; texts=%v", tt.Texts())
+		}
+		// Switch quality from the open popover and deliver updated status.
+		if err := tt.Click(locales.PlayerLossless()); err != nil {
+			t.Fatalf("click Lossless: %v", err)
+		}
+		tt.Frame()
+		if len(switched) != 1 || switched[0].Slot != playerstate.SlotLossless {
+			t.Fatalf("switched = %+v, want lossless", switched)
+		}
+		p.ClearSwitchingStream()
+		p.Update(listening.Status{
+			ID: "tr-1", Index: 0, Playing: true, Codec: "alac",
+			Position: 6 * time.Second, Duration: 3 * time.Minute, Volume: 0.7,
+			Signal: playerstate.Signal{BitDepth: 16, SampleRate: 44100, Quality: "lossless"},
+		})
+		tt.Frame()
+		// Enter Spatial Stage on stereo track with Atmos EC-3 available -> auto-switch without OwnedWrites.
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		tt.MoveTo(ui.Point{X: 640, Y: 420})
+		tt.Advance(250 * time.Millisecond)
+		if err := tt.Click(locales.PlayerSpatial()); err != nil {
+			t.Fatalf("open spatial for auto-switch: %v", err)
+		}
+		tt.Frame()
+		if len(switched) < 2 || switched[len(switched)-1].Slot != playerstate.SlotAtmosEC3 {
+			t.Fatalf("spatial auto-switch did not fire: %+v", switched)
+		}
+		p.ClearSwitchingStream()
+		// Track change to AtmosAbsent stereo track auto-exits spatial and refreshes streams.
+		p.Update(listening.Status{
+			ID: "tr-2", Index: 1, Playing: true, Codec: "aac",
+			Position: time.Second, Duration: 3 * time.Minute, Volume: 0.7,
+			Signal: playerstate.Signal{Bitrate: 256000, Quality: "high"},
+		})
+		synctest.Wait()
+		tt.Frame()
+		if p.pane.Peek() == spatialPane {
+			t.Fatal("AtmosAbsent track stayed on spatial pane")
+		}
+		if err := tt.Click("AAC 256 kbps"); err != nil {
+			t.Fatalf("open track 2 quality popover: %v", err)
+		}
+		synctest.Wait()
+		tt.Frame()
+		if _, ok := tt.Find(locales.PlayerHigh()); !ok {
+			t.Fatalf("track 2 quality menu missing High; texts=%v", tt.Texts())
+		}
+		// Disconnect (TrackStreams == nil) on track 3: no OwnedWrites or Untracked.
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		p.TrackStreams = nil
+		p.Update(listening.Status{
+			ID: "tr-3", Index: 2, Playing: true, Codec: "aac",
+			Position: time.Second, Duration: 3 * time.Minute, Volume: 0.7,
+			Signal: playerstate.Signal{Bitrate: 256000, Quality: "high"},
+		})
+		tt.Frame()
+		if err := tt.Click("AAC 256 kbps"); err != nil {
+			t.Fatalf("open disconnected quality popover: %v", err)
+		}
+		tt.Frame()
+		assertClean(tt, "lyrics-quality-track-disconnect")
+
+		// 2. Warm mount directly onto Spatial Stage: preserves initial SpatialControl
+		// values (Room, Dynamics, Height, Focus, Orientation, ObjectMix) with zero OwnedWrites.
+		a2, act2 := newTestApp(prefs)
+		a2.Act = applyingActions{fakeActions: act2, app: a2}
+		p2 := NewPlayback()
+		p2.Available.Set(true)
+		a2.Player = p2
+		initMix := spatial.ObjectMix{SoloMask: 1 << 2}
+		initTuning := spatial.Tuning{HeightScale: 1.8, Focus: 0.6}
+		initOrient := spatial.Orientation{Yaw: 15, Pitch: -10}
+		initBin := spatial.BinauralOptions{Head: "D3", Room: spatial.RoomMid, Dynamics: false}
+		ctrl := &playerstate.SpatialControl{
+			Scene: func() (spatial.SceneSnapshot, bool) {
+				return sampleSpatialSnapshot(initMix, initTuning, initOrient, initBin), true
+			},
+			SetInteractive:     func(bool) {},
+			HeadOrientation:    func() spatial.Orientation { return initOrient },
+			ObjectMix:          func() spatial.ObjectMix { return initMix },
+			Tuning:             func() spatial.Tuning { return initTuning },
+			Binaural:           func() spatial.BinauralOptions { return initBin },
+			HeadTrackSupported: func() bool { return true },
+			HeadTrackActive:    func() bool { return true },
+		}
+		p2.Begin([]listening.Track{{ID: "at-1", Title: "Atmos", Artist: "Band", Duration: 3 * time.Minute}}, listening.Start{Volume: 0.7})
+		p2.Update(listening.Status{
+			ID: "at-1", Playing: true, Codec: "ec3", Duration: 3 * time.Minute, Volume: 0.7,
+			Signal:  playerstate.Signal{SampleRate: 48000, Bitrate: 768000, Quality: playerstate.SlotAtmosEC3, SpatialLayout: "binaural"},
+			Spatial: ctrl,
+		})
+		p2.selectPane(spatialPane)
+		p2.expanded.Set(true)
+
+		tt2 := stillTester(a2.View, 1280, 840)
+		defer tt2.Close()
+		for range 5 {
+			tt2.Frame()
+		}
+		if _, ok := tt2.AccessByRole(ui.RoleButton, locales.PlayerSpatialRestoreAll()); !ok {
+			t.Fatal("initial spatial ObjectMix solo state lost on warm mount")
+		}
+		if !tt2.HasText("+15° · -10°") {
+			t.Fatalf("initial spatial pose text lost on warm mount; texts=%v", tt2.Texts())
+		}
+		if err := tt2.Click(locales.PlayerSpatialControls()); err != nil {
+			t.Fatalf("open spatial controls: %v", err)
+		}
+		tt2.Frame()
+		if !tt2.HasText("1.8×") || !tt2.HasText("60%") {
+			t.Fatalf("initial spatial tuning (1.8× / 60%%) lost on warm mount; texts=%v", tt2.Texts())
+		}
+		roomMid, okRoom := tt2.AccessByRole(ui.RoleRadio, locales.PlayerSpatialRoomMid())
+		if !okRoom || !roomMid.Checked {
+			t.Fatalf("initial spatial RoomMid selection lost: ok=%v checked=%v", okRoom, roomMid.Checked)
+		}
+		dynSw, okDyn := tt2.AccessByRole(ui.RoleSwitch, locales.PlayerSpatialDynamics())
+		if !okDyn || dynSw.Checked {
+			t.Fatalf("initial spatial Dynamics=false lost: ok=%v checked=%v", okDyn, dynSw.Checked)
+		}
+		assertClean(tt2, "spatial-warm-mount")
 	})
 }

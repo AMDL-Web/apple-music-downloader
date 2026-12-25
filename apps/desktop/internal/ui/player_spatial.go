@@ -145,38 +145,6 @@ func (a *App) spatialAvailability() spatialAvailability {
 	)
 }
 
-func (a *App) spatialAvailabilityPeek() spatialAvailability {
-	p := a.Player
-	if p == nil {
-		return spatialUnavailable
-	}
-	st := p.status.Peek()
-	var list []playerstate.TrackStream
-	if p.streamsSong == trackStreamsKey(p.current.Peek(), st.ID) {
-		list = p.streamsSig.Peek()
-	}
-	if cur, hasCur := currentStatusStream(st); hasCur {
-		found := false
-		for _, item := range list {
-			if item.Slot == cur.Slot && (cur.Slot != playerstate.SlotLocal || item.LocalIndex == cur.LocalIndex) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			list = append([]playerstate.TrackStream{cur}, list...)
-		}
-	}
-	return a.evaluateSpatialAvailability(
-		p.current.Peek(),
-		st,
-		list,
-		p.streamsResolved.Peek(),
-		p.streamsFailed.Peek(),
-		p.streamsLoading.Peek(),
-	)
-}
-
 // spatialStage renders AMDL's native interactive Dolby Atmos 3D acoustic dome,
 // frosted-glass acoustic tuning controls, slim 16-channel spectrum solo ribbon,
 // and calm bottom controls dock. Persistent Collapse, Volume, and Pane Switcher
@@ -387,20 +355,27 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 	// Automatically switch to the native Dolby Atmos EC-3 stream (local or
 	// online) when entering the Spatial Stage on a stereo track that offers
 	// one, so the user doesn't have to click a second confirmation button.
-	ui.Effect(func() {
+	type autoSwitchKey struct {
+		id     string
+		target playerstate.StreamSwitch
+		ok     bool
+	}
+	ui.Watch(func() autoSwitchKey {
 		active := p.pane.Get() == spatialPane && p.expanded.Get()
 		id := p.status.Get().ID
 		isEC3 := ec3Active()
 		target, canAtmos := a.atmosEC3Target()
 		switching := p.SwitchingStream.Get().Slot
 		if !active || id == "" || isEC3 || !canAtmos || switching != "" || p.SwitchStream == nil {
+			return autoSwitchKey{}
+		}
+		return autoSwitchKey{id: id, target: target, ok: true}
+	}, func(k, _ autoSwitchKey) {
+		if !k.ok || autoSwitchedID == k.id {
 			return
 		}
-		if autoSwitchedID == id {
-			return
-		}
-		autoSwitchedID = id
-		p.SwitchStream(target)
+		autoSwitchedID = k.id
+		p.SwitchStream(k.target)
 	})
 	ui.Watch(a.spatialControlLive, func(ctrl, _ *playerstate.SpatialControl) {
 		active := p.pane.Peek() == spatialPane && p.expanded.Peek()
@@ -432,16 +407,6 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 	ui.OnCleanup(func() {
 		setInteractive(nil, false)
 	})
-	if p.pane.Peek() == spatialPane && p.expanded.Peek() {
-		ctrl := a.spatialControl()
-		setInteractive(ctrl, true)
-		syncFromCtrl(ctrl)
-		if cur := p.current.Peek(); cur.ID != "" {
-			a.ensureTrackStreams(cur)
-		} else if id := p.status.Peek().ID; id != "" {
-			a.ensureTrackStreams(listening.Track{ID: id})
-		}
-	}
 
 	root := ui.Column().Key("spatial-stage").Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),

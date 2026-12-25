@@ -195,7 +195,7 @@ func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, wi
 				break
 			}
 		}
-		if done == len(lines) {
+		if done == len(lines) && !ready.Peek() {
 			ready.Set(true)
 		}
 	}
@@ -208,6 +208,9 @@ func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, wi
 		return done < goal && done < len(lines)
 	})
 	pump.Stop()
+	// Warm mounts shape the first viewport immediately inside Watch's initial
+	// apply (outside owned-write scope), then continue through the pump.
+	firstRun := true
 	ui.Watch(func() int {
 		progress := unit((travel.Get() - start) / (end - start))
 		return max(goal, int(progress*float32(len(lines))))
@@ -215,22 +218,18 @@ func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, wi
 		if n > goal {
 			goal = n
 		}
-		if done < goal {
-			step(goal)
-			if done < goal && done < len(lines) {
-				pump.Start()
-			}
+		limit := goal
+		if firstRun && travel.Peek() >= 1 {
+			limit = visHi
 		}
-	})
-	// Warm mounts still shape the first viewport immediately, then continue
-	// through the same frame-budgeted pump for the remaining verses.
-	if travel.Peek() >= 1 {
-		goal = len(lines)
-		step(visHi)
-		if done < goal {
+		firstRun = false
+		if done < limit {
+			step(limit)
+		}
+		if done < goal && done < len(lines) {
 			pump.Start()
 		}
-	}
+	})
 	return faces, ready.Get
 }
 

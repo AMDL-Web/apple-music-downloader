@@ -267,15 +267,11 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 					syncActiveStreams()
 				}
 			})
-			syncActiveStreams()
 
 			spatialAvail := ui.NewMemo(a.spatialAvailability)
 			// If the user collapsed from Spatial Stage, skipped to a stereo-only
 			// track in the mini-player, and re-expanded, open straight into the
 			// previous non-spatial view instead of flashing the Spatial Stage.
-			if p.pane.Peek() == spatialPane && a.spatialAvailabilityPeek() == spatialUnavailable {
-				a.exitSpatialPane()
-			}
 			shouldExitSpatial := ui.NewMemo(func() bool {
 				return isSpatial() && p.expanded.Get() && spatialAvail.Get() == spatialUnavailable
 			})
