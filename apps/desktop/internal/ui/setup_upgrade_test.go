@@ -1208,3 +1208,66 @@ func TestUpgradeRetryLoadGuardsScreenSessionAndStage(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupUpgradeALACRepairWizardFlow(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	a.Store.Upgrades.Loaded = true
+	a.Store.Upgrades.Tools = []client.UpgradeTool{{
+		ID:    client.UpgradeToolALACRepair,
+		State: client.UpgradeStateIdle,
+		Options: client.UpgradeOptions{
+			Scope:           client.UpgradeScopeDB,
+			PreserveModTime: client.UpgradeBoolPtr(true),
+		},
+		Probe: &client.UpgradeProbeSummary{
+			Scanned:    12,
+			Actionable: 3,
+			Compliant:  9,
+			Scope:      client.UpgradeScopeDB,
+		},
+	}}
+
+	a.OpenUpgradeToolGuide(client.UpgradeToolALACRepair, false)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, want := range []string{"ALAC lossless repair", "3 / 12", "moov + AlacBroken", "v2 verified", "Continue"} {
+		if !tt.HasText(want) {
+			t.Fatalf("step 1 missing %q in %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("advance to step 2: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Zero-trust local verification") || !tt.HasText("Database or folder scan") {
+		t.Fatalf("step 2 missing expected facts: %q", tt.Texts())
+	}
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("advance to step 3: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Database damaged records") || !tt.HasText("Selected folder") || !tt.HasText("Repair 3 tracks") {
+		t.Fatalf("step 3 missing expected options/CTA: %q", tt.Texts())
+	}
+
+	// Switching to Selected folder reveals the optional folder input & passes Dir in options.
+	if err := tt.Click("Selected folder"); err != nil {
+		t.Fatalf("select folder scope: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Scan") {
+		t.Fatalf("folder scope missing Scan trigger: %q", tt.Texts())
+	}
+	a.su.upgradeDir = "/music/custom"
+	opts := a.currentUpgradeOptionsFor(client.UpgradeToolALACRepair)
+	if opts.Scope != client.UpgradeScopeDir || opts.Dir != "/music/custom" {
+		t.Fatalf("currentUpgradeOptionsFor = %+v, want scope=dir dir=/music/custom", opts)
+	}
+}

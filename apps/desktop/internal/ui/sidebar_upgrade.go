@@ -48,8 +48,13 @@ func (a *App) upgradeProgressSlot() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Text(func() string {
 						_ = a.sig.revServer.Get()
-						if t := a.sidebarUpgradeTool(); t != nil && t.ID == client.UpgradeToolALACToFLAC {
-							return locales.UpgradeStageALACToFLACLabel()
+						if t := a.sidebarUpgradeTool(); t != nil {
+							if t.ID == client.UpgradeToolALACToFLAC {
+								return locales.UpgradeStageALACToFLACLabel()
+							}
+							if t.ID == client.UpgradeToolALACRepair {
+								return locales.SettingsALACRepairTitle()
+							}
 						}
 						return locales.SettingsMaintenanceTitle()
 					}).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))

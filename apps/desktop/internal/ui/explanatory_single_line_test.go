@@ -702,7 +702,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				assertOneLineInBox(name, txt, 430, 12, 1.4)
 			}
 
-			// --- 11. Remote ALAC Repair Settings & Migration Copy ---
+			// --- 11. Remote ALAC Repair Settings & Migration Guide Copy ---
 			for name, txt := range map[string]string{
 				"alac-repair-remote-hint":   locales.FieldALACEscapeRepairHelpRemote(),
 				"alac-repair-url-help":      locales.FieldALACRepairRemoteURLHelp(),
@@ -714,8 +714,19 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"alac-repair-mig-sub":       locales.SettingsALACRepairSub(),
 				"alac-repair-success":       locales.AlacRepairSuccess("2"),
 				"alac-repair-no-match":      locales.AlacRepairNoMatch(),
+				"alac-repair-guide-sub":     locales.UpgradeALACRepairSubtitle(),
+				"alac-repair-guide-cap":     locales.UpgradeALACRepairCompareCaption(),
+				"alac-repair-guide-run":     locales.UpgradeALACRepairRunningSubtitle(),
+				"alac-repair-guide-done":    locales.UpgradeALACRepairDoneSubtitle(),
+				"alac-repair-scope-db":      locales.UpgradeALACRepairScopeDBDesc(),
+				"alac-repair-scope-dir":     locales.UpgradeALACRepairScopeDirDesc(),
+				"alac-repair-not-scanned":   locales.UpgradeALACRepairNotScannedSub(),
+				"alac-repair-all-clean":     locales.UpgradeALACRepairAllCleanSub("120"),
 			} {
-				assertOneLineInBox(name, txt, 520, 12, 1.45)
+				assertOneLineInBox(name, txt, 540, 12, 1.45)
+			}
+			for _, f := range alacRepairEffectFacts() {
+				assertOneLineInBox("alac-repair-fact:"+f.Title, f.Body, 540, 13, 1.55)
 			}
 
 			var maxWidth float32

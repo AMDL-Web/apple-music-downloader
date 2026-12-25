@@ -322,7 +322,7 @@ func (a *App) alacRepairPromptBanner() {
 			style.Padding(7, 10, 7, 11),
 			a.settingsReveal(),
 		).Children(func() {
-			ui.Icon(icBolt).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
+			ui.Icon(icShield).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
 				if t := a.upgradeTool(client.UpgradeToolALACRepair); t != nil {
@@ -338,15 +338,20 @@ func (a *App) alacRepairPromptBanner() {
 				style.Grow(1), style.Shrink(1), style.MinWidth(0),
 				style.FontSize(12), style.TextColor(adaptiveInk.Fg), style.LineHeight(1.45),
 			)
-			buttonPlainLbl := locales.SettingsNavMigrations()
-			button(buttonPlain, buttonPlainLbl, nil).Key("open-alac-repair-migrations").Style(
-				style.Height(28), style.Padding(0, 10), style.NoShrink(true),
-			).OnClick(func() {
-				a.set.page = "migrations"
-				if a.set.pageSig != nil {
-					a.set.pageSig.Set("migrations")
+			ui.DynamicOn(func() bool {
+				_ = a.sig.revServer.Get()
+				t := a.upgradeTool(client.UpgradeToolALACRepair)
+				return t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning)
+			}, func(active bool) {
+				lbl, room := locales.SettingsMigrationsOpenGuide(), locales.SettingsMigrationsViewProgress()
+				if active {
+					lbl, room = room, lbl
 				}
-				a.Sync()
+				buttonRoom(buttonPlain, lbl, room, nil, false).Key("open-alac-repair-guide").Style(
+					style.Height(28), style.Padding(0, 10), style.NoShrink(true),
+				).OnClick(func() {
+					a.OpenUpgradeToolGuide(client.UpgradeToolALACRepair, false)
+				})
 			})
 		})
 	})

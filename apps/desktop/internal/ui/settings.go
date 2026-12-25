@@ -109,9 +109,6 @@ type settingsForm struct {
 	cliCopiedAt        time.Time
 	// Legacy Wrapper / Native Lite account import state in Settings -> Migrations.
 	wrapperImport wrapperImportState
-	// ALAC remote batch repair state in Settings -> Migrations.
-	alacRepairScope string
-	alacRepairDir   string
 	// Active album/playlist ID currently running an on-demand ALAC repair.
 	albumRepairingID string
 

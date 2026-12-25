@@ -73,6 +73,7 @@ type setupForm struct {
 	upgradeTools       bool
 	upgradeStep        int
 	upgradeScope       string
+	upgradeDir         string
 	upgradeMtime       bool
 	upgradeCoverMode   string
 	upgradePreviewTab  string
@@ -82,6 +83,7 @@ type setupForm struct {
 	rwTokenSig          *ui.Signal[string]
 	upgradeMtimeSig     *ui.Signal[bool]
 	upgradeScopeSig     *ui.Signal[int]
+	upgradeDirSig       *ui.Signal[string]
 	upgradeCoverModeSig *ui.Signal[int]
 }
 
@@ -127,6 +129,9 @@ func (f *setupForm) ensureSignals() {
 		}
 		f.upgradeScopeSig = ui.NewSignal(idx)
 	}
+	if f.upgradeDirSig == nil {
+		f.upgradeDirSig = ui.NewSignal(f.upgradeDir)
+	}
 	if f.upgradeCoverModeSig == nil {
 		f.upgradeCoverModeSig = ui.NewSignal(coverModeToIndex(f.upgradeCoverMode))
 	}
@@ -144,6 +149,7 @@ func (f *setupForm) syncSignals() {
 		idx = 1
 	}
 	f.upgradeScopeSig.Set(idx)
+	f.upgradeDirSig.Set(f.upgradeDir)
 	f.upgradeCoverModeSig.Set(coverModeToIndex(f.upgradeCoverMode))
 	f.login.syncSignals()
 }
