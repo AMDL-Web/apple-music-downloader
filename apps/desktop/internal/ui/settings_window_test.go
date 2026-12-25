@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -1052,5 +1053,181 @@ func TestSettingsTailPinInertiaAndOverscroll(t *testing.T) {
 			t.Errorf("AutoCheckUpdates did not grow MaxY (%g -> %g)", beforeMax, st.MaxY())
 		}
 		checkAt("overscroll relayout", "about")
+	}
+}
+
+// Settings-nav fades only truly overflowing edges (never short lists
+// that already fit all items, and never dimming an active item revealed by
+// ScrollIntoView at the top or bottom).
+func TestSettingsNavEdgeFadeAndTailCue(t *testing.T) {
+	ui.TakeTurn(t)
+	fadeDiff := func(a *App, tt *ui.Tester, r ui.Rect) int {
+		a.EdgeFades = true
+		a.Sync()
+		tt.Advance(scrollHold + scrollFadeOut + 50*time.Millisecond)
+		with := cloneRGBAForTest(testImage(t, tt))
+		a.EdgeFades = false
+		a.Sync()
+		tt.Frame()
+		diff := regionDiffPixels(t, with, testImage(t, tt), r)
+		a.EdgeFades = true
+		a.Sync()
+		tt.Frame()
+		return diff
+	}
+	navRect := func(tt *ui.Tester) ui.Rect {
+		for _, n := range tt.AccessAll() {
+			if n.Role == ui.RoleScroll && !n.Offscreen && n.Bounds.W <= settingsNavWidth+2 {
+				return n.Bounds
+			}
+		}
+		t.Fatal("settings-nav scroll container missing")
+		return ui.Rect{}
+	}
+	for _, loc := range locales.Supported {
+		for _, withPlayer := range []bool{false, true} {
+			t.Run(loc, func(t *testing.T) {
+				a, tt := openRealSettingsNav(t, loc, 1280, 800, withPlayer, true)
+				nb := navRect(tt)
+				topBand := ui.Rect{X: nb.X, Y: nb.Y, W: nb.W - scrollGutter, H: scrollFade}
+				botBand := ui.Rect{X: nb.X, Y: nb.Y + nb.H - scrollFade, W: nb.W - scrollGutter, H: scrollFade}
+				botDiff := fadeDiff(a, tt, botBand)
+				topDiff := fadeDiff(a, tt, topBand)
+				short := !withPlayer && loc == "en"
+				if topDiff != 0 {
+					t.Errorf("player=%t initial top band faded %d px (want 0)", withPlayer, topDiff)
+				}
+				if short && botDiff != 0 {
+					t.Errorf("player=%t short list faded bottom by %d px (want 0)", withPlayer, botDiff)
+				}
+				if !short && botDiff == 0 {
+					t.Errorf("player=%t overflowing nav missing initial bottom fade cue", withPlayer)
+				}
+				if short {
+					return
+				}
+				// Revealing Updates or About must keep the active item clear of the bottom fade,
+				// while About at the bottom restores clear bottom and shows a soft top fade.
+				navRailClick(t, tt, locales.SettingsNavUpdates(), true)
+				if upd, ok := findBtnInX(tt, locales.SettingsNavUpdates(), sidebarWidth-1, sidebarWidth+settingsNavWidth+2, 28); !ok {
+					t.Fatalf("player=%t Updates nav not visible", withPlayer)
+				} else if d := fadeDiff(a, tt, upd.Bounds); d != 0 {
+					t.Errorf("player=%t active Updates dimmed by edge fade (%d px)", withPlayer, d)
+				}
+				navRailClick(t, tt, locales.SettingsNavAbout(), true)
+				abt, ok := findBtnInX(tt, locales.SettingsNavAbout(), sidebarWidth-1, sidebarWidth+settingsNavWidth+2, 28)
+				if !ok {
+					t.Fatalf("player=%t About nav not visible", withPlayer)
+				}
+				if d := fadeDiff(a, tt, abt.Bounds); d != 0 {
+					t.Errorf("player=%t active About dimmed by bottom edge fade (%d px)", withPlayer, d)
+				}
+				if d := fadeDiff(a, tt, topBand); d == 0 {
+					t.Errorf("player=%t scrolled-down nav missing top edge fade", withPlayer)
+				}
+				navRailClick(t, tt, locales.SettingsNavStatus(), true)
+				if navY := a.scrollState("settings-nav").Y(); navY > .5 || fadeDiff(a, tt, topBand) != 0 {
+					t.Errorf("player=%t returning to Status left navY=%g or top fade active", withPlayer, navY)
+				}
+				if loc == "zh-Hans" && withPlayer {
+					a.Theme = "light"
+					if d := fadeDiff(a, tt, botBand); d == 0 {
+						t.Errorf("light theme overflowing nav missing bottom fade cue")
+					}
+				}
+			})
+		}
+	}
+}
+
+// Japanese settings-nav items truncated when navMark badges appear must
+// expose their full label via TooltipTruncated on hover (and stay silent when fit).
+func TestSettingsNavJapaneseBadgeTooltip(t *testing.T) {
+	ui.TakeTurn(t)
+	a, tt := openRealSettingsNav(t, "ja", 1280, 800, true, true)
+	a.Store.Config.Failed = map[string]string{
+		"download.music_video_quality": "invalid",
+		"download.downloads_dir":       "invalid",
+		"download.lyrics_timing":       "invalid",
+	}
+	a.Sync()
+	tt.Frame()
+	targets := []string{locales.SettingsNavMusicVideo(), locales.SettingsNavFiles(), locales.SettingsNavLyricsArtwork()}
+	hoverDelta := func(label string) int {
+		b, ok := findBtnInX(tt, label, sidebarWidth-1, sidebarWidth+settingsNavWidth+2, 28)
+		if !ok {
+			t.Fatalf("ja nav %q not visible", label)
+		}
+		tt.MoveTo(ui.Point{X: 1200, Y: 400})
+		tt.Advance(time.Second)
+		before := strings.Count(strings.Join(tt.Texts(), "\n"), label)
+		tt.MoveTo(b.Bounds.Center())
+		tt.Advance(time.Second)
+		after := strings.Count(strings.Join(tt.Texts(), "\n"), label)
+		tt.MoveTo(ui.Point{X: 1200, Y: 400})
+		tt.Advance(time.Second)
+		return after - before
+	}
+	for _, lbl := range targets {
+		if d := hoverDelta(lbl); d != 1 {
+			t.Errorf("truncated ja badge nav %q tooltip delta=%d (want 1)", lbl, d)
+		}
+	}
+	a.Store.Config.Failed = nil
+	a.Sync()
+	tt.Frame()
+	for _, lbl := range targets {
+		if d := hoverDelta(lbl); d != 0 {
+			t.Errorf("untruncated ja nav %q tooltip delta=%d (want 0)", lbl, d)
+		}
+	}
+}
+
+// Same-Y updates <-> about switches must keep pinY valid so immediate
+// layout growth, shrink, window resize, and Updates AutoCheck toggle stay anchored
+// on frame 0 without jumping or breaking subsequent scrollbar drags.
+func TestSettingsNavSameYPinAcrossLayoutChanges(t *testing.T) {
+	ui.TakeTurn(t)
+	a, tt := openRealSettingsNav(t, "zh-Hans", 1280, 800, true, false)
+	st := a.scrollState("settings")
+	navRailClick(t, tt, locales.SettingsNavUpdates(), true)
+	navRailClick(t, tt, locales.SettingsNavAbout(), true)
+	if a.set.pinY < 0 || a.set.page != "about" {
+		t.Fatalf("after updates->about: page=%q pinY=%g", a.set.page, a.set.pinY)
+	}
+	about := a.set.secEls["about"]
+	before := about.LayoutBounds()
+	// Immediate content growth above About without an intermediate frame must compensate pre-paint.
+	a.Store.Server.Sync = &client.LibrarySync{Accounts: []client.LibrarySyncAccount{{AccountID: "a1"}, {AccountID: "a2"}}}
+	a.Sync()
+	tt.Frame()
+	if got := about.LayoutBounds(); a.set.page != "about" || a.set.pinY < 0 || math.Abs(float64(got.Y-before.Y)) > 1 {
+		t.Errorf("frame-0 growth after same-Y switch shifted About: page=%q pinY=%g Y=%g->%g", a.set.page, a.set.pinY, before.Y, got.Y)
+	}
+	a.Store.Server.Sync = nil
+	a.Sync()
+	tt.Frame()
+	if a.set.page != "about" || a.set.pinY < 0 || math.Abs(float64(st.Y()-st.MaxY())) > 1 {
+		t.Errorf("shrink after growth lost About pin: page=%q pinY=%g Y=%g/%g", a.set.page, a.set.pinY, st.Y(), st.MaxY())
+	}
+	for _, h := range []float32{960, 720, 800} {
+		tt.Resize(1280, h)
+		tt.Advance(200 * time.Millisecond)
+		if a.set.page != "about" || a.set.pinY < 0 || math.Abs(float64(st.Y()-st.MaxY())) > 1 {
+			t.Errorf("resize height=%g lost About pin: page=%q pinY=%g Y=%g/%g", h, a.set.page, a.set.pinY, st.Y(), st.MaxY())
+		}
+	}
+	// Switch back about->updates at same MaxY, toggle AutoCheckUpdates ON, keep Updates pinned in place.
+	navRailClick(t, tt, locales.SettingsNavUpdates(), true)
+	sw, ok := tt.AccessByRole(ui.RoleSwitch, locales.UpdatesAutoCheckTitle())
+	if !ok || sw.Offscreen {
+		t.Fatal("autocheck switch missing")
+	}
+	swY := sw.Bounds.Y
+	tt.ClickAt(sw.Bounds.Center())
+	tt.Advance(time.Second)
+	swAfter, _ := tt.AccessByRole(ui.RoleSwitch, locales.UpdatesAutoCheckTitle())
+	if a.set.page != "updates" || a.set.pinY < 0 || math.Abs(float64(swAfter.Bounds.Y-swY)) > 1 {
+		t.Errorf("about->updates + toggle AutoCheck shifted switch: page=%q pinY=%g swY=%g->%g", a.set.page, a.set.pinY, swY, swAfter.Bounds.Y)
 	}
 }

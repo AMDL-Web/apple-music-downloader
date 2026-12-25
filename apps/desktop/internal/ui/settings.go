@@ -939,26 +939,31 @@ func (a *App) settingsNavigation(available func() bool) {
 		}
 		return adaptiveInk.Muted
 	})
+	const navPadTop, navPadBottom float32 = 4, 12
 	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
 		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
-		nav := ui.ScrollView().Key("settings-nav").Style(style.Grow(1), style.MinHeight(0)).TrackScroll(navSt)
-		a.glassSurface(nav)
-		a.bindScrollbar(nav)
-		nav.Children(func() {
-			ui.Column().Style(style.Padding(4, 10, 12, 10), style.Gap(2)).Children(func() {
-				settingsGroups(available, func(group settingsNavGroup) {
-					if group.title != nil {
-						ui.Text(group.title()).Role(ui.RoleHeading).Level(2).Style(
-							style.FontSize(11.5), style.FontWeight(600), style.TextColor(idle.Get),
-							style.SingleLine(true), style.Padding(12, 10, 3, 10))
-					}
-					for _, p := range group.pages {
-						if a.showSettingsPage(p) {
-							a.settingsNavItem(pageSel, navExtent, idle.Get, a.settingsPageForHost(p))
+		ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			nav := ui.ScrollView().Key("settings-nav").Style(
+				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+			).TrackScroll(navSt)
+			a.bindScrollbar(nav)
+			nav.Children(func() {
+				ui.Column().Style(style.Padding(navPadTop, 10, navPadBottom, 10), style.Gap(2)).Children(func() {
+					settingsGroups(available, func(group settingsNavGroup) {
+						if group.title != nil {
+							ui.Text(group.title()).Role(ui.RoleHeading).Level(2).Style(
+								style.FontSize(11.5), style.FontWeight(600), style.TextColor(idle.Get),
+								style.SingleLine(true), style.Padding(12, 10, 3, 10))
 						}
-					}
+						for _, p := range group.pages {
+							if a.showSettingsPage(p) {
+								a.settingsNavItem(nav, navSt, pageSel, navExtent, idle.Get, a.settingsPageForHost(p))
+							}
+						}
+					})
 				})
 			})
+			a.scrollGlassEdgeFade("settings-nav", nav, navSt, navPadTop, navPadBottom)
 		})
 	})
 	a.watchScroll("settings-nav", navSt)
@@ -1424,13 +1429,13 @@ func (a *App) sectionAtScroll(yNow, maxY float32) string {
 	return cur
 }
 
-func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, p settingsPage) {
+func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, p settingsPage) {
 	f := &a.set
 	title := p.label()
 	active := func() bool {
 		return pageSel.Is(p.id)
 	}
-	it := ui.ButtonBase().Key("nav-"+p.id).Label(title).Style(
+	it := ui.ButtonBase().Key("nav-"+p.id).Label(title).TooltipTruncated().Style(
 		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(9),
 		style.Radius(radiusControl), style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -1438,12 +1443,28 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[f
 		style.When(func() bool { return !active() }, style.Hover(style.Background(adaptiveInk.Track))),
 	)
 	// A deep link or a scroll of the main pane can select a row well
-	// outside a short navigation pane. Leave manual nav scrolling alone.
+	// outside a short navigation pane. Keep it clear of edge fades while
+	// leaving manual nav scrolling alone.
 	ui.Effect(func() {
 		if active() {
-			_ = navExtent.Get()
+			maxY := navExtent.Get()
 			it.Current(ui.CurrentLocation)
-			it.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+			nb, ib := nav.LayoutBounds(), it.LayoutBounds()
+			if nb.H > 0 && ib.H > 0 && maxY > 0 {
+				y := ui.Untrack(navSt.Y)
+				margin := min(scrollFade, max(0, (nb.H-ib.H)/2))
+				var dy float32
+				if ib.Y < nb.Y+margin {
+					dy = ib.Y - (nb.Y + margin)
+				} else if ib.Y+ib.H > nb.Y+nb.H-margin {
+					dy = (ib.Y + ib.H) - (nb.Y + nb.H - margin)
+				}
+				if target := max(0, min(y+dy, maxY)); math.Abs(float64(target-y)) > 0.5 {
+					navSt.ScrollTo(0, target)
+				}
+			} else {
+				it.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+			}
 		} else {
 			it.Current(ui.CurrentNone)
 		}

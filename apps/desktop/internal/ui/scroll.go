@@ -318,6 +318,25 @@ func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
 	a.scrollEffect(sc, st, false, false)
 }
 
+// scrollEdgeBands returns top and bottom edge-fade heights, excluding static
+// list padding so short lists and scrolled-to-end items stay crisp.
+func scrollEdgeBands(y, maxY, padTop, padBottom float32) (top, bottom float32) {
+	if rem := y - padTop; rem > 1 {
+		top = min(scrollFade, scrollFadeRamp*rem)
+	}
+	if rem := maxY - y - padBottom; rem > 1 {
+		bottom = min(scrollFade, scrollFadeRamp*rem)
+	}
+	return top, bottom
+}
+
+// scrollGlassEdgeFade combines wallpaperGlass (with edge fades on wallpaper
+// themes) and zero-FBO solid edge scrims (on solid themes) for side rail lists.
+func (a *App) scrollGlassEdgeFade(key string, sc ui.Element, st *ui.ScrollState, padTop, padBottom float32) {
+	a.scrollEffectInset(sc, st, true, true, padTop, padBottom)
+	a.solidScrollEdgeFadeInset(key, st, func() s.Color { return adaptiveInk.Ground }, nil, padTop, padBottom)
+}
+
 // fadeEdgesSolid uses lightweight top/bottom gradient scrims over an opaque
 // solid theme ground so scroll lists never fall back to a full-viewport WebGL2
 // edgeFade FBO during album flights. opacity modulates the scrims via
@@ -347,6 +366,10 @@ func (a *App) detailEdgeFadeOpacity() float32 {
 // returned callback lets a layout-anchored view (such as a Settings deep link)
 // prime the edge ramps before first paint.
 func (a *App) solidScrollEdgeFade(key string, st *ui.ScrollState, ground func() s.Color, opacity func() float32) func(float32, float32) {
+	return a.solidScrollEdgeFadeInset(key, st, ground, opacity, 0, 0)
+}
+
+func (a *App) solidScrollEdgeFadeInset(key string, st *ui.ScrollState, ground func() s.Color, opacity func() float32, padTop, padBottom float32) func(float32, float32) {
 	c := ui.Current()
 	var (
 		show         bool
@@ -381,12 +404,7 @@ func (a *App) solidScrollEdgeFade(key string, st *ui.ScrollState, ground func() 
 	update := func(y, maxY float32, canShow bool, nextBG s.Color, themeRev, draftRev uint64, dark bool) {
 		var nextTop, nextBottom float32
 		if canShow && a.sig.edgeFades.Peek() {
-			if y > 1 {
-				nextTop = min(scrollFade, scrollFadeRamp*y)
-			}
-			if maxY-y > 1 {
-				nextBottom = min(scrollFade, scrollFadeRamp*(maxY-y))
-			}
+			nextTop, nextBottom = scrollEdgeBands(y, maxY, padTop, padBottom)
 		}
 		bgChanged := canShow && (!hasGrad || nextBG != bg)
 		if bgChanged {
@@ -451,6 +469,10 @@ func scrollFadeGradient(bg s.Color, top bool) ui.LinearGradient {
 }
 
 func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards, solid bool) func(float32, float32) {
+	return a.scrollEffectInset(sc, st, cards, solid, 0, 0)
+}
+
+func (a *App) scrollEffectInset(sc ui.Element, st *ui.ScrollState, cards, solid bool, padTop, padBottom float32) func(float32, float32) {
 	c := ui.Current()
 	var lastHeight float32
 	var glass func() bool
@@ -477,12 +499,7 @@ func (a *App) scrollEffect(sc ui.Element, st *ui.ScrollState, cards, solid bool)
 		var fx *shader.Shader
 		var top, bottom float32
 		if a.sig.edgeFades.Peek() {
-			if y > 1 {
-				top = min(scrollFade, scrollFadeRamp*y)
-			}
-			if maxY-y > 1 {
-				bottom = min(scrollFade, scrollFadeRamp*(maxY-y))
-			}
+			top, bottom = scrollEdgeBands(y, maxY, padTop, padBottom)
 		}
 		if glass != nil && glass() && !c.PreparingGPU() {
 			fx = wallpaperGlass
