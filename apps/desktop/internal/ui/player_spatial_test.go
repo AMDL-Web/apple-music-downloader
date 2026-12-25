@@ -156,6 +156,27 @@ func TestPlayerSpatialStageInteractiveControlsAndLifecycle(t *testing.T) {
 		t.Fatal("expected Dynamics enabled by default in DefaultSettings")
 	}
 
+	// A system gesture can take over a press without releasing it. Exercise
+	// the same visible channel with both buttons before committing a click.
+	cam := buildSpatialCamera(ui.Rect{W: 1280, H: 800}, false, 0, .52, 9.3, 1, vec3{}, curOrient)
+	x, y, _, _, _ := cam.project(vec3{-spatialMixRadius, spatialMixRadius, 0})
+	point := ui.Point{X: x, Y: y}
+	for _, button := range []int{0, 1} {
+		tt.PressButton(point, button, 1)
+		tt.CancelPress()
+		if curMix.SoloMask != 0 || curMix.MuteMask != 0 {
+			t.Fatalf("cancelling button %d changed channel mix to %+v", button, curMix)
+		}
+	}
+	tt.ClickAt(point)
+	if !curMix.Soloed(0) || curMix.MuteMask != 0 {
+		t.Fatalf("click did not solo the visible left channel: %+v", curMix)
+	}
+	tt.ClickAt(point)
+	if curMix.SoloMask != 0 {
+		t.Fatal("click did not restore channel mix")
+	}
+
 	// Bulk toggle starts as Mute All when every object is audible, then flips to Restore All.
 	if err := tt.Click(locales.PlayerSpatialMuteAll()); err != nil {
 		t.Fatalf("click mute all: %v", err)
@@ -1520,5 +1541,21 @@ func TestSpatialStageTopHaloUnclippedAndRearSpeakerDriverVisible(t *testing.T) {
 	}
 	if litPts < 6 {
 		t.Fatalf("rear-facing speaker Lb front driver aperture missing through wireframe: only %d/8 perimeter samples lit around (%.1f,%.1f) r=%.1f", litPts, wx, wy, wr)
+	}
+}
+
+func TestSpatialHitPicksFrontmostVisibleOrb(t *testing.T) {
+	// The farther orb's center lies within the nearer one's silhouette.
+	stage := spatialStageState{hits: []spatialHitOrb{
+		{index: 0, sx: 60, sy: 62, radius: 12, depth: 12},
+		{index: 1, sx: 71, sy: 62, radius: 12, depth: 8},
+	}}
+	for _, tc := range []struct {
+		x    float32
+		want int
+	}{{60, 1}, {61, 1}, {71, 1}, {47, 0}, {19, -1}} {
+		if got := stage.hitOrbAt(tc.x, 62); got != tc.want {
+			t.Errorf("x=%v: hit channel %d, want %d", tc.x, got, tc.want)
+		}
 	}
 }

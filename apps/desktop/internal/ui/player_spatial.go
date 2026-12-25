@@ -776,7 +776,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 				moved := stage.dragMoved
 				btn := stage.dragButton
 				stage.dragging = false
-				if wasDrag && !moved {
+				if e.Kind == ui.PointerRelease && wasDrag && !moved {
 					if idx := stage.hitOrbAt(e.X, e.Y); idx >= 0 {
 						if btn == 1 || e.Mods&ui.Alt != 0 {
 							toggleMute(idx)
