@@ -26,7 +26,7 @@ const execPipeWaitDelay = 2 * time.Second
 // external taggers or sync tools can finish in-flight writes cleanly, then
 // escalates to SIGKILL after execGracePeriod (and always reaps detached
 // grandchildren in the same process group).
-func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string, stderr io.Writer) error {
+func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string, stdout, stderr io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -34,6 +34,7 @@ func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string
 	cmd.Dir = entry.Workdir
 	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.Env = env
+	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = execPipeWaitDelay
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

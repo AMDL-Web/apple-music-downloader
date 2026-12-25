@@ -117,7 +117,7 @@ const HOOK_STATUS = { hook_started: 'running', hook_succeeded: 'succeeded', hook
 const ACTIVITY_LIMIT = 200;
 
 /** Per-track and per-codec events the track list already shows; Activity keeps the rest. */
-const QUIET_EVENTS = new Set(['item_progress', 'item_completed', 'item_skipped', 'item_unavailable', 'codec_selected']);
+const QUIET_EVENTS = new Set(['hook_file_updated', 'item_progress', 'item_completed', 'item_skipped', 'item_unavailable', 'codec_selected']);
 
 /** Merges a batch of new activity entries in id order, capped at ACTIVITY_LIMIT. */
 function mergeActivity(activity, added) {
@@ -196,6 +196,7 @@ export function applyJobEvents(state, events) {
     if (activityIds.has(ev.id)) return;
     activityIds.add(ev.id);
     const entry = { id: ev.id, type: ev.type, phase: ev.phase, message: ev.message, item_id: ev.item_id, created_at: ev.created_at };
+    if (ev.type === 'hook_notice') entry.payload = { level: ev.payload?.level };
     if (ev.type === 'codec_fallback' && ev.payload) {
       // Keep the downgrade context without retaining the entire track.
       const { requested_codec, from_codec, to_codec, is_downgrade, reason } = ev.payload;
@@ -230,7 +231,7 @@ export function applyJobEvents(state, events) {
       }
       const i = itemIndex.get(ev.item_id);
       if (i !== undefined) {
-        const next = { ...items[i], ...withoutMessage(payload) };
+        const next = ev.type === 'hook_file_updated' ? withoutMessage(payload) : { ...items[i], ...withoutMessage(payload) };
         if (!Object.hasOwn(payload, 'wait_notice')) delete next.wait_notice;
         items[i] = next;
       }

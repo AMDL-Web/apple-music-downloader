@@ -36,6 +36,14 @@ func (s *Store) finishHookWrite(name string, seq uint64) bool {
 	return true
 }
 
+// WatchHookRuns subscribes the sidebar without loading other settings.
+func (s *Store) WatchHookRuns() {
+	sv := &s.Server
+	if !s.Config.Restarting && len(s.hookWrites) == 0 && (sv.Hooks == nil && sv.HooksErr == "" || sv.dirtyDomains&DomainHooks != 0) {
+		s.fetchServerDomains(DomainHooks, false)
+	}
+}
+
 // RefreshHooks triggers an immediate re-read of hooks from the backend.
 func (s *Store) RefreshHooks() {
 	s.refreshServerDomains(DomainHooks)
@@ -67,6 +75,7 @@ func (s *Store) SetHooksEnabled(on bool) {
 			// may have been edited independently while the PUT was out.
 			if current := s.Server.Hooks; current != nil {
 				h.Entries = current.Entries
+				h.ActiveRuns = current.ActiveRuns
 			}
 			s.Server.Hooks = &h
 			s.Server.HooksErr = ""

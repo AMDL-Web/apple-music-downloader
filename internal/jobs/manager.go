@@ -209,6 +209,11 @@ func (m *Manager) AttachLiveNotices(items []domain.JobItem) {
 func (m *Manager) SetHooks(d *hooks.Dispatcher) {
 	m.hooks = d
 	d.OnIdle(m.wakeStreams)
+	d.OnExec(func() {
+		if m.hub != nil {
+			m.hub.Invalidate(domain.StateHooks)
+		}
+	}, m.applyHookUpdates)
 }
 
 // SetOnCompleted installs an embedded host's delivery callback before Start.

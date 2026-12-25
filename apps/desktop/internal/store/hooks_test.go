@@ -165,3 +165,14 @@ func TestHooksLoadErrorCachePreservationAndRefreshRecovery(t *testing.T) {
 		t.Fatalf("GET /api/v1/hooks count = %d, want 3", gets)
 	}
 }
+
+func TestSidebarReadDoesNotBlockOpeningSettings(t *testing.T) {
+	t.Parallel()
+	s, settle, _, _, _, _, _ := newInvalidationRig(t)
+	s.WatchHookRuns()
+	s.WatchServer()
+	settle(func() bool { return !s.Server.reading })
+	if s.Server.Read.IsZero() || s.Server.Hooks == nil || s.Server.Health == nil {
+		t.Fatal("sidebar request prevented initial settings load")
+	}
+}

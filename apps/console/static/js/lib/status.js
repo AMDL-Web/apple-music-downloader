@@ -439,6 +439,7 @@ const ACTIVITY_VIEWS = {
   operation_exhausted: ['Gave up', 'danger'],
   operation_recovered: ['Recovered', 'neutral'],
   load_balanced: ['Load balanced', 'info'],
+  hook_notice: ['Hook notice', 'info'],
   hook_started: ['Hook started', 'info'],
   hook_succeeded: ['Hook succeeded', 'success'],
   hook_failed: ['Hook failed', 'danger'],
@@ -462,6 +463,10 @@ export function activityView(entry) {
     label = 'Rights restricted';
     role = 'neutral';
     text = 'Rights or regional restriction';
+  }
+  if (type === 'hook_notice' || type === 'hook_succeeded') {
+    if (type === 'hook_notice' && entry.payload?.level === 'warn') role = 'warning';
+    text = [entry.phase, entry.message].filter(Boolean).join(' — ');
   }
   if (type === 'standalone_cover_failed') {
     const rawMsg = String((entry && entry.message) || '').trim().toLowerCase();

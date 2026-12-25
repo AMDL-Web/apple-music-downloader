@@ -197,7 +197,24 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventHookStarted:
 		return locales.ActivityHookStarted(e.Phase), ActivityInfo, true
 	case domain.EventHookSucceeded:
-		return locales.ActivityHookFinished(e.Phase), ActivityDone, true
+		return locales.ActivityHookFinished(e.Phase) + detail(e.Message), ActivityDone, true
+	case domain.EventHookNotice:
+		var notice struct {
+			Level string `json:"level"`
+		}
+		_ = json.Unmarshal(e.Payload, &notice)
+		kind := ActivityInfo
+		if notice.Level == "warn" {
+			kind = ActivityWarn
+		}
+		text := e.Phase + detail(e.Message)
+		for _, item := range j.Items {
+			if e.ItemID != "" && item.ID == e.ItemID && item.Index > 0 {
+				text = locales.ActivityTrackNum(item.Index) + " · " + text
+				break
+			}
+		}
+		return text, kind, true
 	case domain.EventHookFailed:
 		return locales.ActivityHookFailed(e.Phase) + detail(FriendlyDownloadError(e.Message)), ActivityFailed, true
 	case domain.EventJobFinished:

@@ -98,6 +98,11 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				boxes = append(boxes, boxCase{where, text, boxW, size, lh, getRef(size, lh)})
 			}
 
+			for _, msg := range []string{locales.HookCommandNeeded(), locales.HookTimeoutError()} {
+				assertOneLineInBox("command editor validation", msg, 220, 12, 1.2)
+			}
+			assertOneLineInBox("merged hook progress", locales.HookRunCount(2), 126, 12.5, 1.2)
+
 			// Cloud dialogs (460-580 DIP), allowing for card and notice padding.
 			for _, text := range []string{
 				locales.CloudDropHint(), locales.CloudScanningFiles(), locales.CloudNoAudioFound(),

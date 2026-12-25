@@ -112,6 +112,7 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 		ui.Column().Children(func() {
 			a.cloudNowSlot()
 			a.nowSlot()
+			a.hookProgressSlot()
 			a.upgradeProgressSlot()
 			a.updateSlot()
 			if a.BrowserDemo != nil {

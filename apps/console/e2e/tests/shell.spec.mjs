@@ -78,7 +78,7 @@ test.describe('on a phone', () => {
   });
 });
 
-test('external account changes propagate immediately over SSE state_invalidated without polling', async ({ page, context }) => {
+test('external account changes propagate immediately over SSE state_invalidated without polling', async ({ page, context, world }) => {
   const controlHits = [];
   page.on('request', (req) => {
     const p = new URL(req.url()).pathname;
@@ -90,20 +90,26 @@ test('external account changes propagate immediately over SSE state_invalidated 
   const primary = page.getByRole('navigation', { name: 'Primary' });
   await expect(page.getByText('Live updates on')).toBeAttached();
   await expect(primary.getByRole('link', { name: 'Library' })).toBeVisible();
-
-  // After initial load settles on a non-status page, advancing 90s must incur zero control-plane polls.
-  const settledCount = controlHits.length;
-  await page.clock.fastForward(90_000);
-  expect(controlHits.slice(settledCount)).toEqual([]);
+  // Sidebar HookProgress subscribes to /hooks on mount; wait for initial load to settle.
+  await expect.poll(() => controlHits.includes('/api/v1/hooks')).toBe(true);
 
   // Mutate the account out-of-band (simulating Desktop/CLI) without touching the UI.
+  const beforePatch = controlHits.length;
   const res = await context.request.patch('/api/v1/accounts/demo', { data: { apple_library: false } });
   expect(res.status()).toBe(200);
 
   // Console receives state_invalidated(accounts, system) over SSE and hides Library immediately,
   // fetching only the affected subscribed domains (never hooks/stats/logs/wrapper/library-sync/config).
   await expect(primary.getByRole('link', { name: 'Library' })).toBeHidden();
-  expect(new Set(controlHits.slice(settledCount))).toEqual(new Set(['/api/v1/accounts', '/api/v1/system']));
+  expect(new Set(controlHits.slice(beforePatch))).toEqual(new Set(['/api/v1/accounts', '/api/v1/system']));
+
+  // Advancing 90s on a non-status page with live SSE feed activity must incur zero control-plane polls.
+  const settledCount = controlHits.length;
+  for (let i = 0; i < 3; i++) {
+    await page.clock.fastForward(30_000);
+    if (i < 2) await world.step(2000);
+  }
+  expect(controlHits.slice(settledCount)).toEqual([]);
 });
 
 test('external config updates sync into clean Settings fields via SSE without polling', async ({ page, context }) => {

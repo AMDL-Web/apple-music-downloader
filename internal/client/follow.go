@@ -240,7 +240,8 @@ func (c *Client) FollowJob(ctx context.Context, id string, h JobHandlers) error 
 					lastRefetchID = e.ID
 					clear(triedUnknown)
 					stop()
-				case e.ItemID != "":
+				// Notices can deliberately identify rejected, out-of-job items.
+				case e.ItemID != "" && e.Type != domain.EventHookNotice:
 					if _, ok := knownItems[e.ItemID]; !ok {
 						if _, tried := triedUnknown[e.ItemID]; !tried {
 							refetch = true

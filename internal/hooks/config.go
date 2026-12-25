@@ -55,6 +55,7 @@ const (
 // service a webhook was built for, for clients to show; the request is in the
 // other keys. omitempty keeps the entries Editor writes to the keys they set.
 type Entry struct {
+	Protocol        string            `yaml:"protocol,omitempty" json:"protocol,omitempty"`
 	Name            string            `yaml:"name" json:"name"`
 	Enabled         *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Type            string            `yaml:"type" json:"type"`
@@ -107,7 +108,7 @@ func SplitEntries(cfg Config) (execEntries, webhookEntries []Entry) {
 // startup can log an error without failing to boot.
 func MergeConfig(enabled bool, execEntries, webhookEntries []Entry) (Config, []string) {
 	execNames := make(map[string]bool, len(execEntries))
-	entries := make([]Entry, 0, len(execEntries)+len(webhookEntries))
+	entries := make([]Entry, 0, len(execEntries))
 	for _, e := range execEntries {
 		execNames[e.Name] = true
 		entries = append(entries, e)
@@ -315,6 +316,9 @@ func (c Config) validate() error {
 		}
 		seenNames[e.Name] = true
 
+		if e.Protocol != "" && (e.Type != typeExec || e.Protocol != ProtocolJSONL) {
+			return fmt.Errorf("%s: protocol must be jsonl_v1 on exec only", label)
+		}
 		if e.Type != typeWebhook && e.Type != typeExec {
 			return fmt.Errorf("%s: type must be one of %s, %s", label, typeWebhook, typeExec)
 		}
@@ -396,7 +400,7 @@ func (c Config) validate() error {
 				return fmt.Errorf("%s: debounce_seconds is supported only for library refresh presets", label)
 			}
 		case typeExec:
-			if time.Duration(e.TimeoutSeconds)*time.Second > maxExecTimeout {
+			if e.TimeoutSeconds > int(maxExecTimeout/time.Second) {
 				return fmt.Errorf("%s: timeout_seconds for exec must be at most %d", label, int(maxExecTimeout/time.Second))
 			}
 			if e.DebounceSeconds > 0 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strconv"
@@ -22,7 +23,10 @@ const stderrTailBytes = 4 << 10
 // reads itself.
 const backendEnvPrefix = "AMDL_"
 
-type execRunner struct{}
+type execRunner struct {
+	progress func(ActiveRun)
+	result   execResult
+}
 
 func (r *execRunner) Run(ctx context.Context, entry Entry, payload Payload) error {
 	raw, err := json.Marshal(payload)
@@ -30,12 +34,26 @@ func (r *execRunner) Run(ctx context.Context, entry Entry, payload Payload) erro
 		return fmt.Errorf("encode payload: %w", err)
 	}
 
+	var stdout io.Writer
+	out := jsonlOutput{progress: r.progress}
+	if entry.Protocol == ProtocolJSONL {
+		stdout = &out
+	}
 	stderr := &tailWriter{limit: stderrTailBytes}
-	if err := runExecCommand(ctx, entry, raw, hookEnv(os.Environ(), payload), stderr); err != nil {
+	if err := runExecCommand(ctx, entry, raw, hookEnv(os.Environ(), payload), stdout, stderr); err != nil {
 		if tail := stderr.String(); tail != "" {
 			return fmt.Errorf("%w: %s", err, tail)
 		}
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if stdout != nil {
+		if err := out.finish(); err != nil {
+			return err
+		}
+		r.result = out.result
 	}
 	return nil
 }

@@ -115,6 +115,37 @@ AMDL_ALBUM_UPC        album UPC barcode when known, empty otherwise
 ```
 
 A failing exec hook records the last 4 KiB of its stderr in its `hook_failed` event.
+Native Desktop can edit commands in Settings → Hooks when it owns the local backend and
+can write the file. Saving atomically replaces the YAML and reloads it immediately.
+The console, browser and clients connected to a shared or remote service remain read-only.
+
+### Command output
+
+By default AMDL ignores stdout. Set `protocol: jsonl_v1` on an exec entry to send
+UTF-8 JSON lines on stdout. Flush progress as you go. Send diagnostic logs to stderr.
+
+```jsonl
+{"type":"progress","current":1,"total":4,"message":"Checking track 1"}
+{"type":"result","summary":"1 repaired","notices":[{"level":"info","item_id":"item_2","message":"Skipped"}],"file_updates":[{"item_id":"item_1","alac_damage":"clear"}]}
+```
+
+Blank lines are ignored. Each line is limited to 64 KiB and stdout to 256 KiB.
+The optional result must be last. Invalid output, timeout, cancellation and nonzero exit
+discard the result. The script itself owns any changes it made on disk.
+
+Progress lives only in memory. The summary goes into `hook_succeeded`. Up to 64 notices
+(`info` or `warn`, optional `item_id`) become `hook_notice` events. Messages and the summary
+are trimmed to 512 UTF-8 bytes. Avoid secrets in any of these fields.
+
+Each of up to 512 file updates must identify a completed item in the same job. The current
+path is used unless an absolute `path` is supplied. AMDL probes the regular file even when
+`reprobe` is false, because audio specs supplied by a script are never authoritative.
+An optional `lyrics_status` can be `fetched`, `none`, `failed` or `disabled`. Clearing damage
+requires a valid FLAC probe or verified ALAC layout and clean packet terminators.
+Each accepted update commits the file, item, rollup and `hook_file_updated` snapshot
+together. Rejected updates produce warnings and leave the previous records intact.
+
+### Hook input
 
 The JSON payload — the webhook body unless `body` replaces it, and written to an
 exec hook's stdin — looks like this. The `job` counters are the API's (see

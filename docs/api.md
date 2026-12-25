@@ -734,7 +734,7 @@ Event types (the `EventType` enum in the spec; Go constants in `internal/domain`
 | Resolution | `resolved_input`, `motion_artwork_resolved` |
 | Item progress | `item_progress` (its `phase` is the item status), `item_completed`, `item_failed`, `item_skipped`, `item_unavailable` (the slot is not offered), `lyrics_refreshed` (a lyrics reset wrote the lyrics) |
 | Codec and retries | `codec_selected`, `codec_fallback`, `codec_failed`, `operation_retry`, `operation_exhausted`, `operation_recovered`, `alac_repaired`, `integrity_overruled`, `load_balanced` |
-| Hooks | `hook_started`, `hook_succeeded`, `hook_failed` |
+| Hooks | `hook_started`, `hook_succeeded`, `hook_notice`, `hook_file_updated`, `hook_failed` |
 | Records | `record_changed`: a record changed outside its runs (paused, resumed, reset, added to, asked for again, deleted, files found missing); its `job_id` is empty, its payload is `{resource_kind, resource_id}`, and a record keeps only its latest one |
 | Other | `standalone_cover_failed` |
 | Not emitted since 2.0 | `job_retried`, `item_overwrite`: a retry is a new job; they stay so 1.x history decodes |
@@ -1137,7 +1137,10 @@ Errors: `422 config_key_not_mutable` (a startup-only key: `server.listen` or `da
 `GET /api/v1/hooks` returns the master switch plus each entry's name, enabled state, type,
 events and job types. A webhook adds its `method`, `max_attempts`, `origin` (scheme and host)
 and `header_names`; its path, query, header values and body, and a command or working
-directory, are never returned.
+directory, are never returned. An opted-in command adds `protocol: "jsonl_v1"`.
+While these commands run, `active_runs` lists their hook name, job ID, start and update
+timestamps, counters and message. Refresh this snapshot on `hooks` state invalidations.
+See [command output](automation.md#command-output) for the result and notice format.
 
 ```bash
 curl -X PUT http://localhost:18080/api/v1/hooks -d '{"enabled": true}'

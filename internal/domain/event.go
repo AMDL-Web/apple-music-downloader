@@ -109,9 +109,11 @@ type RecordChange struct {
 
 // Hook events, recorded by the hook dispatcher; phase is the hook name.
 const (
-	EventHookStarted   EventType = "hook_started"
-	EventHookSucceeded EventType = "hook_succeeded"
-	EventHookFailed    EventType = "hook_failed"
+	EventHookFileUpdated EventType = "hook_file_updated"
+	EventHookNotice      EventType = "hook_notice"
+	EventHookStarted     EventType = "hook_started"
+	EventHookSucceeded   EventType = "hook_succeeded"
+	EventHookFailed      EventType = "hook_failed"
 )
 
 // EventTypes is every event type the backend emits. The EventType enum in
@@ -124,7 +126,7 @@ var EventTypes = []EventType{
 	EventItemProgress, EventItemCompleted, EventItemFailed, EventItemSkipped, EventItemUnavailable, EventLyricsRefreshed, EventItemOverwrite,
 	EventCodecSelected, EventCodecFallback, EventCodecFailed, EventALACRepaired, EventIntegrityOverruled,
 	EventOperationRetry, EventOperationExhausted, EventOperationRecovered, EventLoadBalanced,
-	EventHookStarted, EventHookSucceeded, EventHookFailed,
+	EventHookStarted, EventHookSucceeded, EventHookFailed, EventHookNotice, EventHookFileUpdated,
 	EventRecordChanged,
 }
 
@@ -280,6 +282,8 @@ func IsOverviewMilestone(eventType EventType) bool {
 type StateDomain string
 
 const (
+	StateDownloads    StateDomain = "downloads"
+	StateLibrary      StateDomain = "library"
 	StateAccounts     StateDomain = "accounts"
 	StateConfig       StateDomain = "config"
 	StateWrapper      StateDomain = "wrapper"
@@ -298,6 +302,7 @@ const (
 // StateDomains is every control-plane invalidation domain the backend emits.
 // The StateDomain enum in internal/api/openapi.yaml lists the same set.
 var StateDomains = []StateDomain{
+	StateDownloads, StateLibrary,
 	StateAccounts,
 	StateConfig,
 	StateWrapper,
@@ -345,4 +350,15 @@ type DownloadFeedMessage struct {
 	Invalidation *StateInvalidation `json:"invalidation,omitempty"`
 	EventID      int64              `json:"event_id,omitempty"`
 	StatusCounts JobStatusCounts    `json:"status_counts"`
+}
+
+// ActiveRun is a transient command execution, never an events row.
+type ActiveRun struct {
+	Hook      string    `json:"hook"`
+	JobID     string    `json:"job_id"`
+	StartedAt time.Time `json:"started_at"`
+	Current   int       `json:"current"`
+	Total     int       `json:"total"`
+	Message   string    `json:"message"`
+	UpdatedAt time.Time `json:"updated_at"`
 }

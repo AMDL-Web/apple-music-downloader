@@ -259,3 +259,19 @@ test("the feed passes on every message type the API's overview stream sends", ()
   assert.ok(types.includes('resource_deleted'), 'the spec names the types');
   assert.deepEqual([...FEED_TYPES].sort(), types.sort(), 'a type the feed drops never reaches the pages that read it');
 });
+
+test('command activity reflects notices and verified snapshot updates without a second completion', () => {
+  const item = { id: 'i', index: 7, status: 'completed', alac_damage: { patched_packets: 1 } };
+  const state = detailFromSnapshot({ job: { id: 'j' }, items: [item] });
+  const after = applyJobEvents(state, [
+    { id: 1, type: 'hook_notice', phase: 'repair', item_id: 'i', message: 'skipped', payload: { level: 'warn' } },
+    { id: 2, type: 'hook_file_updated', item_id: 'i', payload: { id: 'i', index: 7, status: 'completed' } },
+    { id: 3, type: 'hook_succeeded', phase: 'repair', message: '1 repaired' },
+  ]);
+  const rows = activityRows(after.activity, false, after.items);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].view.role, 'warning');
+  assert.match(rows[0].view.text, /7.*skipped/);
+  assert.match(rows[1].view.text, /repair.*1 repaired/);
+  assert.equal(after.items[0].alac_damage, undefined);
+});

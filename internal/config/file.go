@@ -45,7 +45,7 @@ func EnsureFile(configPath string, example []byte, seeds ...Seed) (Bootstrap, er
 		if err != nil || out == nil {
 			return b, err
 		}
-		return b, writeFileAtomic(configPath, out, 0o600)
+		return b, WriteFileAtomic(configPath, out, 0o600)
 	}
 	if _, err := loadBytes(configExampleFileName, example); err != nil {
 		return Bootstrap{}, fmt.Errorf("config file %s does not exist and the example to create it from is invalid: %w", configPath, err)
@@ -59,7 +59,7 @@ func EnsureFile(configPath string, example []byte, seeds ...Seed) (Bootstrap, er
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		return Bootstrap{}, err
 	}
-	if err := writeFileAtomic(configPath, content, 0o600); err != nil {
+	if err := WriteFileAtomic(configPath, content, 0o600); err != nil {
 		return Bootstrap{}, err
 	}
 	return Bootstrap{Created: true}, nil
@@ -83,7 +83,7 @@ func saveConfig(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(path, append([]byte(managedFileHeader), out...), 0o600)
+	return WriteFileAtomic(path, append([]byte(managedFileHeader), out...), 0o600)
 }
 
 // saveEditableFields rewrites the combined file with cfg's runtime and
@@ -106,10 +106,10 @@ func saveEditableFields(path string, cfg Config) error {
 	return saveConfig(path, disk)
 }
 
-// writeFileAtomic writes data via a random temporary file and rename, so a
+// WriteFileAtomic writes data via a random temporary file and rename, so a
 // crash cannot leave a truncated config and a pre-planted fixed-name symlink
 // cannot redirect the write.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err

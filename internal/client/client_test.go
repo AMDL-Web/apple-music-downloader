@@ -688,3 +688,42 @@ func TestDoRawDecodeResponseError(t *testing.T) {
 		t.Fatalf("UploadCloudLibraryFile decode err = %v, want POST /api/v1/cloud-library/uploads/file: decode response: ...", err)
 	}
 }
+
+func TestFollowJobKeepsReadingAfterRejectedHookItem(t *testing.T) {
+	t.Parallel()
+	var details atomic.Int32
+	seen := make(chan struct{})
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "id: 2\nevent: hook_notice\ndata: "+`{"id":2,"item_id":"foreign","type":"hook_notice","message":"rejected"}`+"\n\n")
+			w.(http.Flusher).Flush()
+			// Deliver the terminal event in a separate network read.
+			select {
+			case <-seen:
+			case <-r.Context().Done():
+				return
+			}
+			fmt.Fprint(w, "id: 3\nevent: hook_succeeded\ndata: "+`{"id":3,"type":"hook_succeeded","message":"done"}`+"\n\n")
+			return
+		}
+		d := DownloadDetail{Job: domain.Job{ID: "j", Type: "song", Status: domain.JobCompleted}, Items: []domain.JobItem{}, Hooks: []domain.HookState{}, EventCursor: 3}
+		if details.Add(1) == 1 {
+			d.EventCursor = 1
+			d.Hooks = []domain.HookState{{Name: "test", Status: "running"}}
+		}
+		encodeJSON(w, d)
+	}))
+	var messages []string
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := c.FollowJob(ctx, "j", JobHandlers{Event: func(e domain.Event) {
+		if e.Type == domain.EventHookNotice {
+			close(seen)
+		}
+		messages = append(messages, e.Message)
+	}})
+	if err != nil || fmt.Sprint(messages) != "[rejected done]" {
+		t.Fatalf("hook messages %v, err %v", messages, err)
+	}
+}

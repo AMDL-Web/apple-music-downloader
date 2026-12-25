@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/plugins/render"
 )
@@ -90,27 +89,15 @@ func TestRunPreviewDemoQueueHeroRoundTrip(t *testing.T) {
 	initScene := scene.Init
 	defer func() { scene.Init = initScene }()
 	scene.Init = func(a *App) error {
+		// Force a cold cache and check the scene itself waits for the hero,
+		// even when the preview queue went quiet before the decode finished.
+		a.view.Art.ReleaseDecoded()
 		if err := initScene(a); err != nil {
 			return err
 		}
-		// Exercise the cold cache even on fast machines. A quiet preview
-		// queue can still have decodes in flight, and a thumbnail isn't
-		// enough: a late hero starts a 220ms reveal during frames 0..1.
-		a.view.Art.ReleaseDecoded()
-		const heroPx = 2 * 196 // queue_hero.go, non-compact cover
 		hero := a.store.Now()
-		if hero == nil || hero.ArtworkURL == "" {
-			return fmt.Errorf("missing demo queue hero artwork")
-		}
-		_, release := a.view.Art.Hold(hero.ArtworkURL, heroPx)
-		defer release()
-		deadline := time.Now().Add(shotTimeout)
-		for a.view.Art.Peek(hero.ArtworkURL, heroPx) == nil {
-			if time.Now().After(deadline) {
-				return fmt.Errorf("timed out decoding queue hero %s", hero.ID)
-			}
-			time.Sleep(time.Millisecond)
-			a.preview.drain(a)
+		if hero == nil || a.view.Art.Peek(hero.ArtworkURL, 2*196) == nil {
+			return fmt.Errorf("queue scene started before the full-size cover was ready")
 		}
 		return nil
 	}
