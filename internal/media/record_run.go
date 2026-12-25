@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -772,9 +771,7 @@ func (r *trackRun) reportSlot(ctx context.Context, err error) {
 			return nil
 		})
 		if committed && r.replaceOldPath != "" && filepath.Clean(r.replaceOldPath) != filepath.Clean(out.Path) {
-			_ = os.Remove(r.replaceOldPath)
-			removeStagedFileParts(r.replaceOldPath)
-			r.replaceOldPath = ""
+			r.cleanupSupersededOutput(ctx, out.Path)
 		}
 		r.discardCheckpoint()
 	case err == nil:

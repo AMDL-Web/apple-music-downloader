@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -153,16 +152,9 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	}
 	// When a Reset retargeted an existing file to a different container
 	// extension (for example .m4a -> .flac), defer removal for record runs until
-	// SlotDone commits the new path in amdl.db; remove immediately only for
-	// standalone non-record runs.
-	if replaceOldPath != "" && !d.cfg.Simulate.Enabled {
-		if r.slot != nil {
-			r.replaceOldPath = replaceOldPath
-		} else {
-			_ = os.Remove(replaceOldPath)
-			removeStagedFileParts(replaceOldPath)
-		}
-	}
+	// SlotDone commits the new path in amdl.db; remove under canonical sorted
+	// output locks for standalone non-record runs.
+	r.finishSupersededOutput(ctx, replaceOldPath, attempt.outPath)
 
 	outCodec := firstNonEmpty(item.Codec, codec)
 	outCodecName := strings.ToUpper(outCodec)

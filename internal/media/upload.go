@@ -551,14 +551,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 		}
 	}
 
-	if replaceOldPath != "" {
-		if r.slot != nil {
-			r.replaceOldPath = replaceOldPath
-		} else {
-			_ = os.Remove(replaceOldPath)
-			removeStagedFileParts(replaceOldPath)
-		}
-	}
+	r.finishSupersededOutput(ctx, replaceOldPath, outPath)
 
 	outCodec := firstNonEmpty(item.Codec, probed.codec)
 	r.completeUploadedItem(ctx, outCodec)

@@ -151,8 +151,24 @@ func writeCloudItem(ctx context.Context, tx *sql.Tx, i domain.CloudJobItem) erro
 	return err
 }
 
+// ErrCloudJobAccountMismatch is returned when an in-flight cloud job item write
+// targets a cloud_jobs row whose account_id no longer matches the caller's
+// expected account (for example after SyncAccounts replacement or migration).
+var ErrCloudJobAccountMismatch = errors.New("cloud job account mismatch")
+
 func (s *Store) SaveCloudItem(ctx context.Context, account string, i domain.CloudJobItem) error {
 	return s.cloudWrite(ctx, func(tx *sql.Tx) error {
+		var jobAccount string
+		err := tx.QueryRowContext(ctx, "SELECT account_id FROM cloud_jobs WHERE id=?", i.JobID).Scan(&jobAccount)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrJobNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if jobAccount != account {
+			return ErrCloudJobAccountMismatch
+		}
 		if err := writeCloudItem(ctx, tx, i); err != nil {
 			return err
 		}
@@ -162,8 +178,8 @@ func (s *Store) SaveCloudItem(ctx context.Context, account string, i domain.Clou
 		if i.Outcome != domain.CloudOutcomeUploaded {
 			return nil
 		}
-		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO cloud_upload_ledger(account_id,dedupe_key,source_ref,cloud_id,universal_id,title,artist_name,album_name,format,codec,uploaded_at)
- VALUES(?,?,?,?,?,?,?,?,?,?,?)`, account, i.DedupeKey, i.SourceRef, i.CloudID, i.UniversalID, i.Title, i.ArtistName, i.AlbumName, i.Format, i.Codec, formatTime(i.UpdatedAt))
+		_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO cloud_upload_ledger(account_id,dedupe_key,source_ref,cloud_id,universal_id,title,artist_name,album_name,format,codec,uploaded_at)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, jobAccount, i.DedupeKey, i.SourceRef, i.CloudID, i.UniversalID, i.Title, i.ArtistName, i.AlbumName, i.Format, i.Codec, formatTime(i.UpdatedAt))
 		return err
 	})
 }

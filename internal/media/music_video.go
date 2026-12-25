@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1000,17 +999,10 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		for _, cp := range failedCheckpoints {
 			r.media.discardCheckpoint(r.owner, cp)
 		}
-		if replaceOldPath != "" && !d.cfg.Simulate.Enabled {
-			if r.slot != nil {
-				r.replaceOldPath = replaceOldPath
-			} else {
-				_ = os.Remove(replaceOldPath)
-				removeStagedFileParts(replaceOldPath)
-			}
-		}
 		if !d.cfg.Simulate.Enabled && len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 {
 			extractClassicMVSubtitleSidecars(ctx, outPath, d.cfg.Download.MusicVideoSubtitleFiles, d)
 		}
+		r.finishSupersededOutput(ctx, replaceOldPath, outPath)
 
 		outCodec := firstNonEmpty(item.Codec, attemptCodec)
 		outCodecName := strings.ToUpper(outCodec)

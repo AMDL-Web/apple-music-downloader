@@ -1843,14 +1843,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	videoResume.cleanup()
 	audioResume.cleanup()
 
-	if replaceOldPath != "" && !d.cfg.Simulate.Enabled {
-		if r.slot != nil {
-			r.replaceOldPath = replaceOldPath
-		} else {
-			_ = os.Remove(replaceOldPath)
-			removeStagedFileParts(replaceOldPath)
-		}
-	}
+	r.finishSupersededOutput(ctx, replaceOldPath, outPath)
 
 	item.CodecFallback = pendingFallback
 	item.QualityLabel = qualityLabel

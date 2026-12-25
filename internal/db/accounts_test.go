@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -493,6 +494,151 @@ func TestAccountSyncMigrationAndDeleteIncludeCloudTables(t *testing.T) {
 		}
 		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_job_items WHERE job_id = 'cj-keep'`); n != 1 {
 			t.Fatalf("acc-keep cloud_job_items = %d, want 1", n)
+		}
+	})
+
+	t.Run("DeleteAccount and account replacement block late WithoutCancel SaveCloudItem orphans", func(t *testing.T) {
+		t.Parallel()
+		store, err := Open(create6Database(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		ctx := t.Context()
+
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen: []SeenAccount{
+				{ID: "acc-del", Name: "del@icloud.com", Region: "us"},
+				{ID: "acc-old", Name: "replace@icloud.com", Region: "jp"},
+			},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateCloudJob(ctx, domain.CloudJobDetail{
+			JobSummary: domain.CloudJobSummary{
+				ID:               "cj-inflight-del",
+				Kind:             domain.CloudJobKindUploadFiles,
+				AccountID:        "acc-del",
+				TargetStorefront: "us",
+				Title:            "In-flight Delete",
+				Status:           domain.CloudJobRunning,
+				CreatedAt:        now,
+				UpdatedAt:        now,
+			},
+			Items: []domain.CloudJobItem{{
+				ID:         "cj-inflight-del-1",
+				JobID:      "cj-inflight-del",
+				Position:   1,
+				SourceKind: "local_file",
+				SourceRef:  "/tmp/del.flac",
+				Title:      "Del Track",
+				Status:     domain.CloudItemUploading,
+				DedupeKey:  "file:del-orphan",
+				UpdatedAt:  now,
+			}},
+		}, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateCloudJob(ctx, domain.CloudJobDetail{
+			JobSummary: domain.CloudJobSummary{
+				ID:               "cj-inflight-rep",
+				Kind:             domain.CloudJobKindUploadFiles,
+				AccountID:        "acc-old",
+				TargetStorefront: "jp",
+				Title:            "In-flight Replace",
+				Status:           domain.CloudJobRunning,
+				CreatedAt:        now,
+				UpdatedAt:        now,
+			},
+			Items: []domain.CloudJobItem{{
+				ID:         "cj-inflight-rep-1",
+				JobID:      "cj-inflight-rep",
+				Position:   1,
+				SourceKind: "local_file",
+				SourceRef:  "/tmp/rep.flac",
+				Title:      "Rep Track",
+				Status:     domain.CloudItemUploading,
+				DedupeKey:  "file:rep-orphan",
+				UpdatedAt:  now,
+			}},
+		}, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. DeleteAccount removes acc-del and its job; late WithoutCancel SaveCloudItem
+		// MUST return ErrJobNotFound and create zero rows in cloud_jobs, cloud_job_items,
+		// and cloud_upload_ledger.
+		if err := store.DeleteAccount(ctx, "acc-del"); err != nil {
+			t.Fatal(err)
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		err = store.SaveCloudItem(context.WithoutCancel(cancelled), "acc-del", domain.CloudJobItem{
+			ID:          "cj-inflight-del-1",
+			JobID:       "cj-inflight-del",
+			Position:    1,
+			SourceKind:  "local_file",
+			SourceRef:   "/tmp/del.flac",
+			Title:       "Del Track",
+			Status:      domain.CloudItemCompleted,
+			Outcome:     domain.CloudOutcomeUploaded,
+			CloudID:     9001,
+			UniversalID: "i.9001",
+			DedupeKey:   "file:del-orphan",
+			UpdatedAt:   now.Add(time.Second),
+		})
+		if !errors.Is(err, ErrJobNotFound) {
+			t.Fatalf("late SaveCloudItem after DeleteAccount err = %v, want ErrJobNotFound", err)
+		}
+		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_jobs WHERE id = 'cj-inflight-del'`); n != 0 {
+			t.Fatalf("cloud_jobs = %d, want 0", n)
+		}
+		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_job_items WHERE job_id = 'cj-inflight-del'`); n != 0 {
+			t.Fatalf("cloud_job_items = %d, want 0", n)
+		}
+		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_upload_ledger WHERE account_id = 'acc-del'`); n != 0 {
+			t.Fatalf("cloud_upload_ledger = %d, want 0", n)
+		}
+
+		// 2. Replace acc-old -> acc-new via SyncAccounts; late WithoutCancel SaveCloudItem
+		// bearing stale account_id="acc-old" MUST return ErrCloudJobAccountMismatch and
+		// leave zero orphan ledger rows for acc-old and preserve item status.
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{Seen: nil, Complete: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen:     []SeenAccount{{ID: "acc-new", Name: "replace@icloud.com", Region: "jp"}},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err = store.SaveCloudItem(context.WithoutCancel(cancelled), "acc-old", domain.CloudJobItem{
+			ID:          "cj-inflight-rep-1",
+			JobID:       "cj-inflight-rep",
+			Position:    1,
+			SourceKind:  "local_file",
+			SourceRef:   "/tmp/rep.flac",
+			Title:       "Rep Track",
+			Status:      domain.CloudItemCompleted,
+			Outcome:     domain.CloudOutcomeUploaded,
+			CloudID:     9002,
+			UniversalID: "i.9002",
+			DedupeKey:   "file:rep-orphan",
+			UpdatedAt:   now.Add(time.Second),
+		})
+		if !errors.Is(err, ErrCloudJobAccountMismatch) {
+			t.Fatalf("late SaveCloudItem after account replacement err = %v, want ErrCloudJobAccountMismatch", err)
+		}
+		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_upload_ledger WHERE account_id = 'acc-old'`); n != 0 {
+			t.Fatalf("stale acc-old ledger rows = %d, want 0", n)
+		}
+		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_upload_ledger`); n != 0 {
+			t.Fatalf("unexpected ledger rows written on mismatch = %d, want 0", n)
+		}
+		jobAfter, err := store.CloudJob(ctx, "cj-inflight-rep")
+		if err != nil || len(jobAfter.Items) != 1 || jobAfter.Items[0].Status != domain.CloudItemUploading {
+			t.Fatalf("mismatched SaveCloudItem mutated transferred job item: %+v err=%v", jobAfter, err)
 		}
 	})
 }

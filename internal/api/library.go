@@ -929,8 +929,20 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			writeRecordError(w, kind, id, runErr)
 			return
 		}
-		curFile, curErr := s.store.GetFile(runCtx, f.Key)
-		if curErr != nil || curFile.AudioState != domain.AudioDone || !curFile.ALACDamage.HasEscapeDamage() || curFile.Path != f.StoredPath {
+		fresh, found, curErr := s.store.GetDoneFile(runCtx, f.Key)
+		if curErr != nil {
+			unlock()
+			resp.Failed++
+			resp.Items = append(resp.Items, repairRecordALACItem{
+				SongID: f.Key.SongID,
+				Status: "error",
+				Error:  curErr.Error(),
+			})
+			log.Warn("alac repair: verify DB slot failed",
+				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path, "error", curErr)
+			continue
+		}
+		if !found || fresh.StoredPath != f.StoredPath || fresh.CompletedAt != f.CompletedAt || !fresh.ALACDamage.HasEscapeDamage() {
 			unlock()
 			resp.Skipped++
 			resp.Items = append(resp.Items, repairRecordALACItem{
@@ -940,25 +952,35 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			})
 			continue
 		}
+		// Always operate on the fresh post-lock snapshot (never stale pre-lock f.ALACDamage).
+		f = fresh
 
-		var damagedPkts []int
-		for _, idx1 := range f.ALACDamage.FrameIndices {
-			if idx1 > 0 {
-				damagedPkts = append(damagedPkts, idx1-1)
-			}
-		}
 		applyOpts := ammp4.ALACExactRepairOptions{ClearAlacBroken: true, PreserveModTime: true}
 		if markRepaired {
 			applyOpts.SetAlacRepairedTag = "auto"
 		}
 		trackStart := time.Now()
-		outcome, repairErr := client.RepairFile(
-			runCtx,
-			f.Path,
-			alacrepair.TrackMetadata{},
-			ammp4.ALACDamageProbeOptions{DamagedPackets: damagedPkts},
-			applyOpts,
+		var (
+			outcome   alacrepair.RepairOutcome
+			repairErr error
 		)
+		ch, extractErr := upgrade.ExtractALACRepairChallenge(runCtx, f.Path, f.ALACDamage)
+		if extractErr != nil {
+			repairErr = extractErr
+		} else {
+			outcome, repairErr = client.RepairChallenge(
+				runCtx,
+				f.Path,
+				ch,
+				alacrepair.TrackMetadata{},
+				applyOpts,
+			)
+		}
+		if repairErr == nil && outcome.Status == "matched" && f.ALACDamage != nil && f.ALACDamage.DamagedEscapeFrames > outcome.RepairedFrames {
+			outcome.Partial = true
+			outcome.Status = "unsupported"
+			outcome.Reason = fmt.Sprintf("partial repair: repaired %d of %d damaged escape frames", outcome.RepairedFrames, f.ALACDamage.DamagedEscapeFrames)
+		}
 		trackDurMS := time.Since(trackStart).Milliseconds()
 		item := repairRecordALACItem{
 			SongID: f.Key.SongID,
@@ -966,7 +988,7 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			Reason: outcome.Reason,
 		}
 		switch {
-		case repairErr == nil && outcome.Status == "matched":
+		case repairErr == nil && outcome.Status == "matched" && !outcome.Partial && outcome.UnsupportedFrames == 0:
 			resp.Repaired++
 			item.RepairedFrames = outcome.RepairedFrames
 			if s.syncRepairedRecordFile(runCtx, kind, id, f, outcome, markRepaired, trackDurMS, log) {
@@ -1024,6 +1046,9 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) syncRepairedRecordFile(ctx context.Context, kind domain.ResourceKind, id string, f db.DoneFile, outcome alacrepair.RepairOutcome, markRepaired bool, trackDurMS int64, log *slog.Logger) bool {
+	if outcome.Partial || outcome.UnsupportedFrames > 0 {
+		return false
+	}
 	info, sErr := os.Stat(f.Path)
 	if sErr != nil {
 		return false

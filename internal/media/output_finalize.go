@@ -1196,3 +1196,102 @@ func removeStagedParts(outPath string) {
 		}
 	}
 }
+
+func detachedCleanupCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), terminalWriteTimeout)
+	}
+	if ctx.Err() != nil {
+		return context.WithTimeout(context.WithoutCancel(ctx), terminalWriteTimeout)
+	}
+	return ctx, func() {}
+}
+
+// removeSupersededOutputPath safely removes an old file superseded by a
+// cross-extension replacement (for example .m4a -> .flac on Reset) along with
+// its crash-leftover .part staging files.
+//
+// It acquires processOutputLocks on both oldPath and newPath in canonical
+// lexicographic order so it can never AB-BA deadlock with concurrent two-path
+// operations (such as MigrateALACToFLAC or reverse cross-extension resets),
+// re-verifies that newPath still exists and does not alias oldPath, and only
+// then deletes oldPath and sweeps its staged .part files while holding
+// oldPath's output lock (honoring removeStagedFilePartsBatch's invariant).
+func removeSupersededOutputPath(ctx context.Context, oldPath, newPath string) error {
+	if oldPath == "" || newPath == "" {
+		return nil
+	}
+	oldKey, err := canonicalOutputPath(oldPath)
+	if err != nil {
+		return err
+	}
+	newKey, err := canonicalOutputPath(newPath)
+	if err != nil {
+		return err
+	}
+	if oldKey == newKey {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	firstPath, secondPath := oldPath, newPath
+	if newKey < oldKey {
+		firstPath, secondPath = newPath, oldPath
+	}
+	releaseFirst, err := processOutputLocks.acquireContext(ctx, firstPath)
+	if err != nil {
+		return err
+	}
+	defer releaseFirst()
+	releaseSecond, err := processOutputLocks.acquireContext(ctx, secondPath)
+	if err != nil {
+		return err
+	}
+	defer releaseSecond()
+
+	newInfo, newErr := os.Lstat(newPath)
+	if newErr != nil {
+		return nil
+	}
+	if oldInfo, oldErr := os.Lstat(oldPath); oldErr == nil {
+		if os.SameFile(oldInfo, newInfo) {
+			return nil
+		}
+		_ = os.Remove(oldPath)
+	}
+	removeStagedFileParts(oldPath)
+	return nil
+}
+
+// finishSupersededOutput handles removal of a superseded file path after a
+// cross-extension replacement commits newPath. Record runs defer removal until
+// SlotDone commits the new path in amdl.db; standalone non-record runs release
+// any held output lease and remove oldPath under canonical sorted output locks.
+func (r *trackRun) finishSupersededOutput(ctx context.Context, oldPath, newPath string) {
+	if oldPath == "" || r.d.cfg.Simulate.Enabled {
+		return
+	}
+	if r.slot != nil {
+		r.replaceOldPath = oldPath
+		return
+	}
+	r.output.release()
+	cleanupCtx, cancel := detachedCleanupCtx(ctx)
+	defer cancel()
+	_ = removeSupersededOutputPath(cleanupCtx, oldPath, newPath)
+}
+
+// cleanupSupersededOutput removes a deferred superseded old path once SlotDone
+// has committed newPath to amdl.db.
+func (r *trackRun) cleanupSupersededOutput(ctx context.Context, newPath string) {
+	if r.replaceOldPath == "" {
+		return
+	}
+	oldPath := r.replaceOldPath
+	r.replaceOldPath = ""
+	r.output.release()
+	cleanupCtx, cancel := detachedCleanupCtx(ctx)
+	defer cancel()
+	_ = removeSupersededOutputPath(cleanupCtx, oldPath, newPath)
+}
