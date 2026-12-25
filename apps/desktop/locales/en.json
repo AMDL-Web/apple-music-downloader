@@ -4248,7 +4248,7 @@
   "fieldOptMVAudioAAC": "Stereo AAC",
   "fieldOptMVAudioAtmos": "Dolby Atmos first",
   "fieldOptMVAudioAC3": "Dolby Digital first",
-  "drmPoolPrivacyHint": "Stored privately on backend; excluded from config and logs.",
+  "drmPoolPrivacyHint": "Backend-only; excluded from config and logs.",
   "drmPoolEmptyTitle": "No external keys imported",
   "drmPoolEmptyHelp": "Import .prd or .wvd files; built-in 1080p is used otherwise.",
   "drmPoolImport": "Import key",

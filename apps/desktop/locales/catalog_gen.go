@@ -18661,13 +18661,13 @@ func (msgs Messages) FieldOptMVAudioAC3() string {
 	return Catalog.Format(msgs.locale, "fieldOptMVAudioAC3", nil)
 }
 
-// DrmPoolPrivacyHint says "Stored privately on backend; excluded from config and logs."
+// DrmPoolPrivacyHint says "Backend-only; excluded from config and logs."
 // in the language the app shows.
 func DrmPoolPrivacyHint() string {
 	return Catalog.Say("drmPoolPrivacyHint", nil)
 }
 
-// DrmPoolPrivacyHint says "Stored privately on backend; excluded from config and logs."
+// DrmPoolPrivacyHint says "Backend-only; excluded from config and logs."
 // in the language of msgs.
 func (msgs Messages) DrmPoolPrivacyHint() string {
 	return Catalog.Format(msgs.locale, "drmPoolPrivacyHint", nil)

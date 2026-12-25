@@ -394,7 +394,7 @@ func WrapperConnectBody() string {
 func WrapperConnectReplaceWarning(existingHost string) string {
 	return fmt.Sprintf(
 		pickLang(
-			"Replaces current remote backend (%s).",
+			"Replaces current backend (%s).",
 			"将替换当前远程后端（%s）。",
 			"將取代目前的遠端後端（%s）。",
 			"現在の設定（%s）を置き換えます。",
