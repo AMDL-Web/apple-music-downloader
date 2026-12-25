@@ -1318,22 +1318,52 @@ func (a *App) followSections(area, contentEl ui.Element) {
 		if scrolling {
 			return
 		}
-		cur := ""
-		for _, group := range settingsNav {
-			for _, p := range group.pages {
-				if top, ok := f.tops[p.id]; ok && top+settingsPinRoom-yNow <= 96 {
-					cur = p.id
-				}
-			}
-		}
-		if maxY > 0 && yNow >= maxY-1 && f.page != "" {
-			// At the end the last sections cannot reach the top: the one asked
-			// for keeps its mark.
-			return
-		}
+		cur := a.sectionAtScroll(yNow, maxY)
 		f.page = cur
 		f.pageSig.Set(cur)
 	}, nil)
+}
+
+// sectionAtScroll returns the section under the reading line, advancing the
+// probe smoothly across tail sections that cannot scroll to the top.
+func (a *App) sectionAtScroll(yNow, maxY float32) string {
+	const readingTop float32 = 96
+	f, cur := &a.set, ""
+	var lastTop float32
+	hasLast := false
+	for _, group := range settingsNav {
+		for _, p := range group.pages {
+			if top, ok := f.tops[p.id]; ok {
+				if top+settingsPinRoom-yNow <= readingTop {
+					cur = p.id
+				}
+				lastTop, hasLast = top, true
+			}
+		}
+	}
+	deficit := lastTop + settingsPinRoom - maxY - readingTop
+	if !hasLast || maxY <= 1 || deficit <= 0 {
+		return cur
+	}
+	if m := f.opening; m != nil && (m.span.Peek().end < len(m.order) || len(m.pending) > 0) {
+		return cur
+	}
+	tailStart := max(0, maxY-deficit)
+	if yNow <= tailStart && yNow < maxY-1 {
+		return cur
+	}
+	probe := readingTop + deficit + 2
+	if span := maxY - tailStart; span > 1 && yNow < maxY-1 {
+		probe = readingTop + max(0, min((yNow-tailStart)/span, 1))*deficit
+	}
+	for _, group := range settingsNav {
+		for _, p := range group.pages {
+			if top, ok := f.tops[p.id]; ok && top+settingsPinRoom-yNow <= probe {
+				cur = p.id
+			}
+		}
+	}
+	return cur
 }
 
 func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, p settingsPage) {
@@ -1378,6 +1408,9 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[f
 			case ok:
 				f.gliding, f.glidePending = false, false
 				st.ScrollTo(0, target)
+				if math.Abs(float64(target-st.Y())) <= .5 && !st.Scrolling() {
+					f.pinY, f.pinMax, f.pinPending = target, limit, false
+				}
 			}
 		}
 	})

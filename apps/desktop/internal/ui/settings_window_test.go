@@ -856,3 +856,201 @@ func TestSettingsInputTakesOverDuringOpen(t *testing.T) {
 		rec.Close()
 	}
 }
+
+func openRealSettingsNav(t *testing.T, loc string, w, h float32, withPlayer, autoCheck bool) (*App, *ui.Tester) {
+	t.Helper()
+	a, act := newTestApp(remoteSettings())
+	a.Act = applyingActions{fakeActions: act, app: a}
+	a.Store.Server.Read, a.Store.Config.Values = time.Now(), map[string]any{}
+	a.Store.Server.Rules, a.Store.Server.Hooks = &client.Rules{}, &client.Hooks{Enabled: true}
+	a.Settings.AutoCheckUpdates, a.PageMotion, a.Screen = autoCheck, true, ScreenHome
+	if withPlayer {
+		a.Player = NewPlayback()
+		a.Player.Available.Set(true)
+	}
+	tt := ui.NewTester(a.View, w, h)
+	t.Cleanup(func() { tt.SetLocale(""); tt.Close() })
+	tt.SetLocale(loc)
+	tt.Frame()
+	if b, ok := findBtnInX(tt, locales.NavSettings(), 0, sidebarWidth+2, 1); ok {
+		tt.ClickAt(b.Bounds.Center())
+	}
+	if tt.Advance(time.Second); a.Screen != ScreenSettings || a.set.opening != nil {
+		t.Fatalf("%s: failed to enter Settings via sidebar", loc)
+	}
+	return a, tt
+}
+
+func findBtnInX(tt *ui.Tester, label string, minX, maxX, minH float32) (ui.AccessInfo, bool) {
+	for _, n := range tt.AccessAll() {
+		if n.Role == ui.RoleButton && n.Name == label && !n.Offscreen && n.Bounds.H >= minH && n.Bounds.X >= minX && n.Bounds.X+n.Bounds.W <= maxX {
+			return n, true
+		}
+	}
+	return ui.AccessInfo{}, false
+}
+
+func navRailClick(t *testing.T, tt *ui.Tester, label string, settle bool) {
+	t.Helper()
+	for _, dy := range []float32{0, 80, 80, -80, -80, -80, 120} {
+		if dy != 0 {
+			tt.Wheel(ui.Point{X: sidebarWidth + settingsNavWidth/2, Y: 400}, 0, dy, true, 0)
+		}
+		if b, ok := findBtnInX(tt, label, sidebarWidth-1, sidebarWidth+settingsNavWidth+2, 28); ok {
+			tt.ClickAt(b.Bounds.Center())
+			if settle {
+				tt.Advance(time.Second)
+			}
+			return
+		}
+	}
+	t.Fatalf("settings-nav %q not revealed", label)
+}
+
+func wheelSettingsEdge(a *App, tt *ui.Tester, pt ui.Point, dy float32, precise bool) map[string]bool {
+	st, seen := a.scrollState("settings"), map[string]bool{a.set.page: true}
+	for i := 0; i < 160 && (dy > 0 && st.Y() < st.MaxY()-.5 || dy < 0 && st.Y() > .5); i++ {
+		tt.Wheel(pt, 0, dy, precise, 0)
+		if !precise {
+			tt.Advance(220 * time.Millisecond)
+		}
+		seen[a.set.page] = true
+	}
+	tt.Advance(300 * time.Millisecond)
+	seen[a.set.page] = true
+	return seen
+}
+
+// Real sidebar entry, 4-locale × 18/19 left-nav traversal, smooth wheel tail
+// highlight & reversal (D1/D2/D4), and multi-section same-MaxY fidelity.
+func TestSettingsWheelTailAndNavTraversal(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, loc := range locales.Supported {
+		for _, withPlayer := range []bool{false, true} {
+			t.Run(loc, func(t *testing.T) {
+				a, tt := openRealSettingsNav(t, loc, 1280, 800, withPlayer, true)
+				st, pt := a.scrollState("settings"), ui.Point{X: 860, Y: 400}
+				verifyClick := func(id, lbl string) {
+					navRailClick(t, tt, lbl, true)
+					r := a.set.secEls[id].Bounds()
+					top, bot, body, cur := max(r.Y+settingsHeadingHeight-1, a.set.areaTop), min(r.Y+r.H, 800), false, 0
+					for _, n := range tt.AccessAll() {
+						if n.Role == ui.RoleButton && n.Current == ui.CurrentLocation && !n.Offscreen && n.Bounds.X >= sidebarWidth-1 && n.Bounds.X+n.Bounds.W <= sidebarWidth+settingsNavWidth+2 {
+							cur++
+						}
+						if n.Role != ui.RoleHeading && !n.Offscreen && n.Bounds.H > 0 && n.Bounds.X >= sidebarWidth+settingsNavWidth-1 && n.Bounds.Y >= top-1 && n.Bounds.Y+n.Bounds.H <= bot+1 {
+							body = true
+						}
+					}
+					if a.set.page != id || math.Abs(float64(st.Y()-min(a.set.tops[id], st.MaxY()))) > 1 || !body || cur != 1 {
+						t.Errorf("player=%t %q: page=%q Y=%g/%g body=%t cur=%d", withPlayer, id, a.set.page, st.Y(), st.MaxY(), body, cur)
+					}
+				}
+				for _, g := range settingsNav {
+					for _, p := range g.pages {
+						if a.showSettingsPage(p) {
+							verifyClick(p.id, a.settingsPageForHost(p).label())
+						}
+					}
+				}
+				verifyClick("updates", locales.SettingsNavUpdates())
+				verifyClick("about", locales.SettingsNavAbout())
+				verifyClick("", locales.SettingsNavStatus())
+				seen := wheelSettingsEdge(a, tt, pt, 120, !withPlayer || loc == "en" || loc == "zh-Hans")
+				_, abtVis := findBtnInX(tt, locales.SettingsNavAbout(), sidebarWidth-1, sidebarWidth+settingsNavWidth+2, 28)
+				if a.set.page != "about" || !seen["updates"] || !abtVis {
+					t.Errorf("player=%t wheel down: page=%q sawUpdates=%t navAboutVis=%t", withPlayer, a.set.page, seen["updates"], abtVis)
+				}
+				tt.Wheel(pt, 0, -16, true, 0)
+				up := a.set.page
+				tt.Wheel(pt, 0, 16, true, 0)
+				if up != "updates" || a.set.page != "about" {
+					t.Errorf("player=%t -16/+16: got %q -> %q", withPlayer, up, a.set.page)
+				}
+				if wheelSettingsEdge(a, tt, pt, -180, true); a.set.page != "" {
+					t.Errorf("player=%t wheel reversal ended on %q", withPlayer, a.set.page)
+				}
+			})
+		}
+	}
+	t.Run("720-and-tall-2160", func(t *testing.T) {
+		a, tt := openRealSettingsNav(t, "zh-Hans", 1280, 720, true, true)
+		if wheelSettingsEdge(a, tt, ui.Point{X: 960, Y: 360}, 150, true); a.set.page != "about" {
+			t.Errorf("1280x720 step=150 landed on %q, want about", a.set.page)
+		}
+		ta, ttt := openRealSettingsNav(t, "en", 1280, 2160, true, true)
+		tst, seen := ta.scrollState("settings"), wheelSettingsEdge(ta, ttt, ui.Point{X: 900, Y: 800}, 100, true)
+		for _, p := range []struct{ id, lbl string }{
+			{"appearance", locales.SettingsNavAppearance()}, {"playback", locales.PlayerTitle()},
+			{"updates", locales.SettingsNavUpdates()}, {"about", locales.SettingsNavAbout()},
+		} {
+			if navRailClick(t, ttt, p.lbl, true); ta.set.tops[p.id] <= tst.MaxY() || !seen[p.id] || ta.set.page != p.id || math.Abs(float64(tst.Y()-tst.MaxY())) > 1 {
+				t.Errorf("tall %q: top=%g maxY=%g seen=%t page=%q Y=%g", p.id, ta.set.tops[p.id], tst.MaxY(), seen[p.id], ta.set.page, tst.Y())
+			}
+		}
+		if wheelSettingsEdge(ta, ttt, ui.Point{X: 900, Y: 800}, -150, true); ta.set.page != "" {
+			t.Errorf("tall reversal ended on %q", ta.set.page)
+		}
+	})
+}
+
+// Clamped overscroll preserves tail pin across dynamic relayout (D3), active clicks
+// beat stale momentum & wheel glides while manual wheel takes over, and same-Y
+// switching keeps scrollbar drags intact (S1).
+func TestSettingsTailPinInertiaAndOverscroll(t *testing.T) {
+	ui.TakeTurn(t)
+	a, tt := openRealSettingsNav(t, "zh-Hans", 1280, 800, true, false)
+	st, pt := a.scrollState("settings"), ui.Point{X: 860, Y: 400}
+	checkAt := func(what, page string) {
+		if a.set.page != page || math.Abs(float64(st.Y()-st.MaxY())) > 1 {
+			t.Errorf("%s: page=%q Y=%g/%g", what, a.set.page, st.Y(), st.MaxY())
+		}
+	}
+	navRailClick(t, tt, locales.SettingsNavUpdates(), true)
+	if navRailClick(t, tt, locales.SettingsNavAbout(), true); a.set.page != "about" || a.set.pinY < 0 {
+		t.Errorf("same-Y switch: page=%q pinY=%g", a.set.page, a.set.pinY)
+	}
+	endY, thumb := st.MaxY(), ui.Point{X: 1280 - scrollGutter/2, Y: 775}
+	tt.MoveTo(thumb)
+	tt.Drag(thumb, ui.Point{X: thumb.X, Y: 520})
+	if tt.Advance(300 * time.Millisecond); st.Y() >= endY-20 {
+		t.Errorf("scrollbar drag snapped back: Y=%g/%g", st.Y(), endY)
+	}
+	navRailClick(t, tt, locales.SettingsNavAbout(), false)
+	for range 3 {
+		tt.Frame()
+		tt.SendScroll(pt, ui.ScrollEvent{DY: -30, Precise: true, Momentum: true, Phase: ui.ScrollMoved})
+	}
+	tt.Advance(time.Second)
+	checkAt("stale momentum vs click", "about")
+	tt.Wheel(pt, 0, -120, false, 0)
+	navRailClick(t, tt, locales.SettingsNavAbout(), true)
+	checkAt("discrete wheel vs click", "about")
+	navRailClick(t, tt, locales.SettingsNavStatus(), false)
+	tt.Frame()
+	tt.Wheel(pt, 0, 48, true, 0)
+	if tt.Advance(time.Second); st.Y() < 100 || a.set.pinSet {
+		t.Errorf("manual wheel failed to interrupt glide: Y=%g pinSet=%t", st.Y(), a.set.pinSet)
+	}
+	navRailClick(t, tt, locales.SettingsNavUpdates(), true)
+	if tt.Wheel(pt, 0, -16, true, 0); a.set.page != "updates" {
+		t.Errorf("-16 from updates jumped to %q", a.set.page)
+	}
+	navRailClick(t, tt, locales.SettingsNavAbout(), true)
+	beforeMax := st.MaxY()
+	tt.Wheel(pt, 0, 48, true, 0)
+	tt.SendScroll(pt, ui.ScrollEvent{DY: 24, Precise: true, Momentum: true, Phase: ui.ScrollMoved})
+	tt.Advance(200 * time.Millisecond)
+	for _, grow := range []bool{true, false} {
+		sw, ok := tt.AccessByRole(ui.RoleSwitch, locales.UpdatesAutoCheckTitle())
+		if !ok || sw.Offscreen {
+			t.Fatal("autocheck switch not visible")
+		}
+		tt.ClickAt(sw.Bounds.Center())
+		tt.Advance(time.Second)
+		if grow && st.MaxY() <= beforeMax+10 {
+			t.Errorf("AutoCheckUpdates did not grow MaxY (%g -> %g)", beforeMax, st.MaxY())
+		}
+		checkAt("overscroll relayout", "about")
+	}
+}
