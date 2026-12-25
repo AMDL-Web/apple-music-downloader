@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -364,4 +364,90 @@ test('createPinnedFontconfig and probePinnedFontEnv fail closed with actionable 
   const darwinProbe = probePinnedFontEnv({ repoDir: REPO_ROOT, platform: 'darwin' });
   assert.equal(darwinProbe.ok, true);
   assert.equal(darwinProbe.enabled, false);
+});
+
+test('pinned font fingerprint is portable across worktrees while binding repo font bytes and external CJK paths/bytes', (t) => {
+  const tmp = mkdtempSync(path.join(tmpdir(), 'amdl-pinned-fc-wt-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const seedWorktree = (name, monoBytes) => {
+    const wt = path.join(tmp, name);
+    const fontDir = path.join(wt, 'apps/desktop/internal/ui/fonts');
+    mkdirSync(fontDir, { recursive: true });
+    writeFileSync(path.join(fontDir, 'JetBrainsMono-Medium.ttf'), monoBytes);
+    writeFileSync(path.join(fontDir, 'JetBrainsMono-SemiBold.ttf'), Buffer.from('mono-semibold-v1'));
+    return wt;
+  };
+
+  const cjkDirA = path.join(tmp, 'sys-fonts-a');
+  const cjkDirB = path.join(tmp, 'sys-fonts-b');
+  mkdirSync(cjkDirA, { recursive: true });
+  mkdirSync(cjkDirB, { recursive: true });
+  const cjkA = path.join(cjkDirA, 'NotoSansCJK-Regular.ttc');
+  const cjkB = path.join(cjkDirB, 'NotoSansCJK-Regular.ttc');
+  writeFileSync(cjkA, Buffer.from('cjk-bytes-v1'));
+  writeFileSync(cjkB, Buffer.from('cjk-bytes-v1'));
+
+  const makeRunFc = (cjkPath) => (cmd, args, env) => {
+    if (cmd === 'fc-list' && args[0] === ':slant=0') {
+      return `${cjkPath}\tNoto Sans CJK SC\t80\tFalse\n`;
+    }
+    const staged = path.join(env.FONTCONFIG_PATH, 'fonts', '00-JetBrainsMono-Medium.ttf');
+    if (cmd === 'fc-list' && (args[0] === '--format=%{file}\n' || args[0].startsWith(':charset='))) {
+      return `${staged}\n`;
+    }
+    if (cmd === 'fc-match') {
+      const fam = args[1] === ':family=monospace' ? 'JetBrains Mono' : 'Noto Sans CJK SC';
+      return `${fam}\t${staged}\n`;
+    }
+    throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+  };
+
+  const wt1 = seedWorktree('worktree-one', Buffer.from('mono-medium-v1'));
+  const wt2 = seedWorktree('worktree-two', Buffer.from('mono-medium-v1'));
+  const wtDiffBytes = seedWorktree('worktree-three', Buffer.from('mono-medium-v2'));
+
+  const p1 = probePinnedFontEnv({ repoDir: wt1, platform: 'linux', locale: 'en', runFc: makeRunFc(cjkA) });
+  const p2 = probePinnedFontEnv({ repoDir: wt2, platform: 'linux', locale: 'en', runFc: makeRunFc(cjkA) });
+  assert.equal(p1.ok, true, p1.reason);
+  assert.equal(p2.ok, true, p2.reason);
+  assert.equal(p1.fingerprint, p2.fingerprint, 'identical repo font bytes in separate worktrees must share fingerprint');
+  assert.notEqual(
+    p1.files.find((f) => f.role === 'repo-mono').realPath,
+    p2.files.find((f) => f.role === 'repo-mono').realPath,
+    'diagnostic files[].realPath should still report each worktree real path',
+  );
+
+  // Changing repo-mono file bytes must invalidate fingerprint.
+  const pDiffMono = probePinnedFontEnv({ repoDir: wtDiffBytes, platform: 'linux', locale: 'en', runFc: makeRunFc(cjkA) });
+  assert.equal(pDiffMono.ok, true, pDiffMono.reason);
+  assert.notEqual(pDiffMono.fingerprint, p1.fingerprint, 'changed repo-mono bytes must change fingerprint');
+
+  // Moving external system CJK font to another path (same bytes) must invalidate fingerprint.
+  const pMovedCjk = probePinnedFontEnv({ repoDir: wt1, platform: 'linux', locale: 'en', runFc: makeRunFc(cjkB) });
+  assert.equal(pMovedCjk.ok, true, pMovedCjk.reason);
+  assert.notEqual(pMovedCjk.fingerprint, p1.fingerprint, 'changed external CJK path must change fingerprint');
+
+  // Changing external system CJK font bytes at the same path must invalidate fingerprint.
+  writeFileSync(cjkA, Buffer.from('cjk-bytes-v2'));
+  const pDiffCjkBytes = probePinnedFontEnv({ repoDir: wt1, platform: 'linux', locale: 'en', runFc: makeRunFc(cjkA) });
+  assert.equal(pDiffCjkBytes.ok, true, pDiffCjkBytes.reason);
+  assert.notEqual(pDiffCjkBytes.fingerprint, p1.fingerprint, 'changed external CJK bytes must change fingerprint');
+
+  // Real Linux fontconfig cross-worktree check when Noto Sans CJK is installed.
+  if (hasHostLinuxCjk()) {
+    const [realWt1, realWt2] = [path.join(tmp, 'real-wt1'), path.join(tmp, 'real-wt2')];
+    for (const w of [realWt1, realWt2]) {
+      const dst = path.join(w, 'apps/desktop/internal/ui/fonts');
+      mkdirSync(dst, { recursive: true });
+      for (const name of ['JetBrainsMono-Medium.ttf', 'JetBrainsMono-SemiBold.ttf']) {
+        writeFileSync(path.join(dst, name), readFileSync(path.join(REPO_ROOT, 'apps/desktop/internal/ui/fonts', name)));
+      }
+    }
+    const r1 = probePinnedFontEnv({ repoDir: realWt1, locale: 'en' });
+    const r2 = probePinnedFontEnv({ repoDir: realWt2, locale: 'en' });
+    assert.equal(r1.ok, true, r1.reason);
+    assert.equal(r2.ok, true, r2.reason);
+    assert.equal(r1.fingerprint, r2.fingerprint, 'real host fontconfig fingerprint must match across worktrees');
+  }
 });

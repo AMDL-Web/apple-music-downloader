@@ -817,9 +817,14 @@ function stageAndVerifyFontconfig(tmpRoot, candidate, repoMonoFiles, { locale, p
     basename: path.basename(realPath),
     sha256: sha256(readFileSync(realPath)),
   }));
+  const fingerprintFiles = files.map(({ role, realPath, basename, sha256: digest }) => (
+    role === 'repo-mono'
+      ? { role, repoPath: `${REPO_FONTS_REL}/${basename}`, basename, sha256: digest }
+      : { role, realPath, basename, sha256: digest }
+  ));
   const fingerprint = sha256(JSON.stringify({
     schema: PINNED_FONT_SCHEMA, platform, locale, tier: candidate.tier,
-    sansFamilies: candidate.sansFamilies, monoFamilies: candidate.monoFamilies, files,
+    sansFamilies: candidate.sansFamilies, monoFamilies: candidate.monoFamilies, files: fingerprintFiles,
   }));
   return {
     ok: true,
