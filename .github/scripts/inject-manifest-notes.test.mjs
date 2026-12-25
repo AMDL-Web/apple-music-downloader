@@ -66,11 +66,24 @@ test('injectManifestFiles embeds cleaned structured notes and prior changelog hi
     ].join('\n');
     const rendered = renderReleaseNotes({
       version: 'v2.7.1',
+      baseTag: 'v2.7.0',
       prerelease: false,
       docker: true,
       notesText: targetRaw,
       notesDir: '/nonexistent',
+      commits: [
+        {
+          hash: 'abcdef1234567890',
+          author: 'LYJW131',
+          email: '1+LYJW131@users.noreply.github.com',
+          message: 'feat(api)!: internal change that must not leak into manifest (#701)',
+          trailers: '',
+          body: '',
+          coAuthors: [],
+        },
+      ],
     });
+    assert.ok(rendered.includes('<!-- amdl-auto-changelog -->'));
 
     const manifestPath = path.join(tmp, 'update-darwin-arm64.json');
     const original = {
@@ -99,6 +112,8 @@ test('injectManifestFiles embeds cleaned structured notes and prior changelog hi
     assert.match(updated.notes, /^<!-- amdl-release: \{"schema":1,"version":"v2\.7\.1","level":"standard","auto_install":true\} -->/);
     assert.ok(!updated.notes.includes('Packages & Install'));
     assert.ok(!updated.notes.includes('安装包与说明'));
+    assert.ok(!updated.notes.includes('amdl-auto-changelog'));
+    assert.ok(!updated.notes.includes('internal change that must not leak into manifest'));
     assert.equal(updated.changelog.length, 1);
     assert.equal(updated.changelog[0].version, '2.7.0');
     assert.match(updated.changelog[0].notes, /"level":"breaking","auto_install":false/);

@@ -431,3 +431,55 @@ Encrypts credentials with OS keychains and speeds up playback.
 		t.Fatalf("zh.Sections = %+v", zh.Sections)
 	}
 }
+
+func TestParseReleaseNotesStripsAutoChangelog(t *testing.T) {
+	t.Parallel()
+	raw := `<!-- amdl-release: {"schema":1,"version":"v2.8.0","level":"important","auto_install":true,"summary":{"en":"Adds Cloud Library and Recognize.","zh-Hans":"新增云端资料库与听歌识曲。"}} -->
+Adds Cloud Library and Recognize.
+
+[English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/v2.7.2...v2.8.0)
+
+## English
+
+### Upgrade & Migration
+
+- SQLite upgrades automatically to v21.
+
+---
+
+## 简体中文
+
+新增云端资料库与听歌识曲。
+
+### 升级与迁移
+
+- SQLite 自动升级至 v21。
+
+<!-- amdl-auto-changelog -->
+---
+
+<details>
+<summary>Auto-generated changelog / 自动生成变更记录 (v2.7.2...v2.8.0 · 2 entries)</summary>
+
+## Breaking Changes
+
+- **internal**: raw commit heading that must not escalate desktop level (#999)
+
+## Fixes
+
+- **desktop**: raw fix line (#998)
+
+</details>
+`
+	parsed := ParseReleaseNotes("v2.8.0", raw)
+	if parsed.Level != LevelImportant || !parsed.AutoInstall {
+		t.Fatalf("level=%q autoInstall=%v, want important + true (auto-changelog must not escalate breaking)", parsed.Level, parsed.AutoInstall)
+	}
+	zh := parsed.ForLocale("zh-Hans")
+	if zh == nil || len(zh.Sections) != 1 || zh.Sections[0].Kind != ChangeMigration {
+		t.Fatalf("zh = %+v, want only 1 migration section", zh)
+	}
+	if strings.Contains(zh.Raw, "raw commit heading") || strings.Contains(zh.Raw, "raw fix line") {
+		t.Fatalf("auto-changelog leaked into zh-Hans raw body: %q", zh.Raw)
+	}
+}

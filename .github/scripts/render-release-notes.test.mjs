@@ -2,13 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  AUTO_CHANGELOG_MARKER,
   FOOTER_MARKER,
   RELEASE_META_PREFIX,
+  hasAutoChangelog,
   hasDownloadsFooter,
   parseReleaseMetadataComment,
   renderDownloadsFooter,
   renderDownloadsSection,
   renderReleaseNotes,
+  stripAutoChangelog,
   stripDownloadsFooter,
   validateStructuredNotes,
 } from './render-release-notes.mjs';
@@ -338,4 +341,148 @@ test('renderReleaseNotes leads with concise English summary for curated notes an
   assert.doesNotMatch(rcBody, /^# v2\.7\.2-rc\.1/m);
   assert.ok(rcBody.startsWith('## Fixes\n\n- **desktop**: prevent queue stutter (#711)'));
   assert.ok(rcBody.includes('[Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/v2.7.1...v2.7.2-rc.1)'));
+  assert.equal(hasAutoChangelog(rcRendered), false, 'pure auto-generated RC must not append a duplicate auto-changelog');
+});
+
+test('renderReleaseNotes appends collapsed RC-style auto-generated changelog at bottom of curated notes', () => {
+  const curated = [
+    '---',
+    'level: standard',
+    'summary:',
+    '  en: Curated summary for v2.8.0.',
+    '  zh-Hans: v2.8.0 手写摘要。',
+    '---',
+    '[English](#english) · [简体中文](#简体中文) · [Full Changelog](https://github.com/AMDL-Web/apple-music-downloader/compare/v2.7.2...v2.8.0)',
+    '',
+    '## English',
+    '',
+    '### New Features',
+    '',
+    '- Cloud upload (#715).',
+    '',
+    '---',
+    '',
+    '## 简体中文',
+    '',
+    '### 新功能',
+    '',
+    '- 云端上传（#715）。',
+  ].join('\n');
+
+  const sampleCommits = [
+    {
+      hash: '1111111111111111',
+      author: 'LYJW131',
+      email: '1+LYJW131@users.noreply.github.com',
+      message: 'feat(cloud)!: add cloud library upload (#715)',
+      trailers: '',
+      body: '',
+      coAuthors: [],
+    },
+    {
+      hash: '2222222222222222',
+      author: 'LYJW131',
+      email: '1+LYJW131@users.noreply.github.com',
+      message: 'fix(desktop): fix queue flicker (#713)',
+      trailers: '',
+      body: '',
+      coAuthors: [],
+    },
+  ];
+
+  const rendered = renderReleaseNotes({
+    version: 'v2.8.0',
+    baseTag: 'v2.7.2',
+    prerelease: false,
+    docker: true,
+    notesText: curated,
+    notesDir: '/nonexistent-notes-dir',
+    repo: 'AMDL-Web/apple-music-downloader',
+    commits: sampleCommits,
+  });
+
+  const { meta, body } = parseReleaseMetadataComment(rendered);
+  assert.equal(meta.level, 'standard', 'curated level is not overridden by raw commits in auto-changelog');
+  assert.equal(meta.auto_install, true);
+  assert.equal(hasAutoChangelog(rendered), true);
+
+  const zhDownloadsIdx = body.indexOf('### 安装包与说明');
+  const autoIdx = body.indexOf(AUTO_CHANGELOG_MARKER);
+  assert.ok(zhDownloadsIdx > 0 && autoIdx > zhDownloadsIdx, 'auto-changelog is placed after Chinese section and downloads table');
+  assert.match(
+    body.slice(autoIdx),
+    /<!-- amdl-auto-changelog -->\n---\n\n<details>\n<summary>Auto-generated changelog \/ 自动生成变更记录 \(v2\.7\.2\.\.\.v2\.8\.0 · 2 entries\)<\/summary>\n\n## Breaking Changes\n\n- \*\*cloud\*\*: add cloud library upload \(#715\)\n\n## Fixes\n\n- \*\*desktop\*\*: fix queue flicker \(#713\)\n\n\[Full Changelog\]\(https:\/\/github\.com\/AMDL-Web\/apple-music-downloader\/compare\/v2\.7\.2\.\.\.v2\.8\.0\)\n\n\*\*Contributors:\*\* @LYJW131\n\n<\/details>\n$/,
+  );
+
+  // Re-rendering already-rendered output (even with baseTag & commits) must be idempotent.
+  const rerendered = renderReleaseNotes({
+    version: 'v2.8.0',
+    baseTag: 'v2.7.2',
+    prerelease: false,
+    docker: true,
+    notesText: rendered,
+    notesDir: '/nonexistent-notes-dir',
+    repo: 'AMDL-Web/apple-music-downloader',
+    commits: sampleCommits,
+  });
+  assert.equal(rerendered, rendered);
+
+  // stripAutoChangelog drops the appended block cleanly and ignores fenced examples.
+  const stripped = stripAutoChangelog(rendered);
+  assert.equal(hasAutoChangelog(stripped), false);
+  assert.ok(stripped.includes('### 安装包与说明'));
+  const fencedExample = 'Intro\n\n```md\n<!-- amdl-auto-changelog -->\n```\n\nBody';
+  assert.equal(stripAutoChangelog(fencedExample), fencedExample);
+});
+
+test('renderReleaseNotes truncates oversized auto-generated changelog within maxBodyChars', () => {
+  const curated = [
+    '---',
+    'level: standard',
+    'summary:',
+    '  en: Big release.',
+    '  zh-Hans: 大版本。',
+    '---',
+    '## English',
+    '',
+    '### Fixes',
+    '',
+    '- Core fix.',
+    '',
+    '---',
+    '',
+    '## 简体中文',
+    '',
+    '### 问题修复',
+    '',
+    '- 核心修复。',
+  ].join('\n');
+
+  const manyCommits = Array.from({ length: 40 }, (_, i) => ({
+    hash: String(i).padStart(16, '0'),
+    author: 'LYJW131',
+    email: '1+LYJW131@users.noreply.github.com',
+    message: `fix(core): fix issue number ${i} with a descriptive summary line (#${800 + i})`,
+    trailers: '',
+    body: '',
+    coAuthors: [],
+  }));
+
+  const maxBodyChars = 3200;
+  const rendered = renderReleaseNotes({
+    version: 'v2.8.0',
+    baseTag: 'v2.7.2',
+    prerelease: false,
+    docker: true,
+    notesText: curated,
+    notesDir: '/nonexistent-notes-dir',
+    repo: 'AMDL-Web/apple-music-downloader',
+    commits: manyCommits,
+    maxBodyChars,
+  });
+
+  assert.ok(rendered.length <= maxBodyChars, `expected rendered length ${rendered.length} <= ${maxBodyChars}`);
+  assert.ok(rendered.includes(AUTO_CHANGELOG_MARKER));
+  assert.ok(rendered.includes('truncated to stay within GitHub Release size limits'));
+  assert.ok(rendered.includes('</details>\n'));
 });
