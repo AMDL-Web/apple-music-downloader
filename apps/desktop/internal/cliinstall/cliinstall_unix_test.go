@@ -160,7 +160,11 @@ func TestMacOSTranslocationUserAppsAndElevation(t *testing.T) {
 		if got := env.targetDir(); got != "/usr/local/bin" {
 			t.Fatalf("targetDir=%q, want /usr/local/bin", got)
 		}
-		st, err := env.install(false)
+		// Pass force=true because unixEnv.check stats the real host /usr/local/bin/amdl;
+		// hosts that already have an amdl binary installed there would otherwise return
+		// StateConflict before reaching the elevation hook. Non-force conflict rejection
+		// is covered in TestUnixInstallLifecycleAndEdgeCases using t.TempDir().
+		st, err := env.install(true)
 		if !errors.Is(err, ErrCanceled) {
 			t.Fatalf("expected ErrCanceled, got %v (status=%+v)", err, st)
 		}
