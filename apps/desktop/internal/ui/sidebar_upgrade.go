@@ -17,11 +17,16 @@ func (a *App) upgradeProgressSlot() {
 		return a.Store.Upgrades.HasActive() || (a.Demo && a.DemoScenario != nil)
 	}, func() {
 		ui.Box().Key("upgrade-slot-wrap").Style(
-			style.Padding(0, 0, 8, 0),
+			style.Dynamic(func() style.Attr {
+				if a.sidebarCompact() {
+					return style.Padding(0, 0, 6, 0)
+				}
+				return style.Padding(0, 0, 8, 0)
+			}),
 			a.revealMotion(),
 		).Children(func() {
 			btn := ui.ButtonBase().Key("sidebar-upgrade-slot").Label(locales.SettingsMaintenanceTitle()).Style(
-				style.Width(style.Fill), style.Padding(9, 10), style.Gap(10),
+				style.Width(style.Fill), a.sidebarCardPadding(), style.Gap(10),
 				style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start),
 				style.Cursor(style.CursorPointer),
 			)
