@@ -138,14 +138,40 @@ type gpuDiffCaptureOpts struct {
 }
 
 type gpuDiffSession struct {
-	t           *testing.T
-	outDir      string
-	scale       float32
-	themeSuffix string
-	filter      map[string]bool
-	records     []gpuDiffSceneRecord
-	seenIDs     map[string]bool
-	listing     bool
+	t                       *testing.T
+	outDir                  string
+	scale                   float32
+	themeSuffix             string
+	filter                  map[string]bool
+	records                 []gpuDiffSceneRecord
+	seenIDs                 map[string]bool
+	listing                 bool
+	localeCleanupRegistered bool
+}
+
+func gpuDiffResetLocale() {
+	rst := stillTester(func() {}, 10, 10)
+	rst.SetLocale("")
+	rst.Close()
+}
+
+func (s *gpuDiffSession) registerLocaleCleanup() {
+	if s == nil || s.t == nil || s.localeCleanupRegistered {
+		return
+	}
+	s.localeCleanupRegistered = true
+	s.t.Cleanup(gpuDiffResetLocale)
+}
+
+func gpuDiffOppositeThemeSuffix(suffix string) string {
+	switch suffix {
+	case "-dark":
+		return "-light"
+	case "-light":
+		return "-dark"
+	default:
+		return ""
+	}
 }
 
 func (s *gpuDiffSession) matches(id, group string, tags []string) bool {
@@ -167,6 +193,7 @@ func (s *gpuDiffSession) matches(id, group string, tags []string) bool {
 // active --scenes filter. This lets filtered runs (e.g. --scenes queue-wall-1280)
 // skip unrelated suites completely so runtime and Go coverage match the subset.
 func (s *gpuDiffSession) wantSuite(group string, tags []string, ids ...string) bool {
+	s.registerLocaleCleanup()
 	if len(s.filter) == 0 {
 		return true
 	}
@@ -178,6 +205,7 @@ func (s *gpuDiffSession) wantSuite(group string, tags []string, ids ...string) b
 			return true
 		}
 	}
+	otherSuffix := gpuDiffOppositeThemeSuffix(s.themeSuffix)
 	for _, id := range ids {
 		if id == "" {
 			continue
@@ -187,6 +215,9 @@ func (s *gpuDiffSession) wantSuite(group string, tags []string, ids ...string) b
 		}
 		prefix := id + "-"
 		for f := range s.filter {
+			if otherSuffix != "" && strings.HasSuffix(f, otherSuffix) {
+				continue
+			}
 			if strings.HasPrefix(f, prefix) {
 				return true
 			}
@@ -197,6 +228,7 @@ func (s *gpuDiffSession) wantSuite(group string, tags []string, ids ...string) b
 
 func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
 	s.t.Helper()
+	s.registerLocaleCleanup()
 	id := opts.ID + s.themeSuffix
 	peer := opts.ParityPeer
 	if peer != "" {
@@ -372,6 +404,7 @@ type gpuDiffListEntry struct {
 // round trip. A peer can live in another suite or have been visited earlier.
 // Only run the missing IDs again, scoped to the current theme.
 func (sess *gpuDiffSession) run(th string) {
+	sess.registerLocaleCleanup()
 	for {
 		runGPUDiffAllSuites(sess, th)
 		for _, extra := range gpuDiffExtraSuites {

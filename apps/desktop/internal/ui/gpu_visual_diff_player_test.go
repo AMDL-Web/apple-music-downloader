@@ -26,9 +26,10 @@ func init() {
 	gpuDiffRegisterExtraSuite(runGPUDiffExtraPlayerSuites)
 }
 
-func gpuDiffExtraPlayerIssue(sess *gpuDiffSession, kind, msg string, b *ui.Rect) {
-	if len(sess.records) == 0 {
-		return
+func gpuDiffExtraPlayerIssue(sess *gpuDiffSession, sceneBaseID, kind, msg string, b *ui.Rect) bool {
+	wantID := sceneBaseID + sess.themeSuffix
+	if len(sess.records) == 0 || sess.records[len(sess.records)-1].ID != wantID {
+		return false
 	}
 	var rect *gpuDiffRect
 	if b != nil {
@@ -42,6 +43,7 @@ func gpuDiffExtraPlayerIssue(sess *gpuDiffSession, kind, msg string, b *ui.Rect)
 			_ = os.WriteFile(filepath.Join(sess.outDir, rec.ID+".json"), append(raw, '\n'), 0o644)
 		}
 	}
+	return true
 }
 
 func gpuDiffVisibleButton(tt *ui.Tester, label string) (ui.AccessInfo, bool) {
@@ -339,9 +341,9 @@ func runGPUDiffExtraPlayerSuites(sess *gpuDiffSession, theme string) {
 		})
 		// Baseline keeps portrait lyric options broken; record a structured issue instead of aborting capture.
 		if !okOpt {
-			gpuDiffExtraPlayerIssue(sess, "missing-control", fmt.Sprintf("portrait %q trigger missing", locales.PlayerLyricDetail()), nil)
+			gpuDiffExtraPlayerIssue(sess, "mobile-player-lyric-options-390", "missing-control", fmt.Sprintf("portrait %q trigger missing", locales.PlayerLyricDetail()), nil)
 		} else if _, opened := gpuDiffVisibleSelectableOption(tt, locales.PlayerTranslation()); !opened {
-			gpuDiffExtraPlayerIssue(sess, "interaction-no-effect", fmt.Sprintf("clicking portrait %q did not open options menu", locales.PlayerLyricDetail()), &optBtn.Bounds)
+			gpuDiffExtraPlayerIssue(sess, "mobile-player-lyric-options-390", "interaction-no-effect", fmt.Sprintf("clicking portrait %q did not open options menu", locales.PlayerLyricDetail()), &optBtn.Bounds)
 		}
 		tt.Close()
 	}
@@ -360,7 +362,7 @@ func runGPUDiffExtraPlayerSuites(sess *gpuDiffSession, theme string) {
 		vol, okV := tt.AccessByRole(ui.RoleSlider, locales.PlayerVolume())
 		lyr, okL := tt.AccessByRole(ui.RoleButton, locales.PlayerLyrics())
 		if okV && okL && vol.Bounds.Y+vol.Bounds.H > lyr.Bounds.Y-4 {
-			gpuDiffExtraPlayerIssue(sess, "control-overlap", fmt.Sprintf("volume slider (bottom=%.1f) collides with portrait dock %q (top=%.1f)", vol.Bounds.Y+vol.Bounds.H, locales.PlayerLyrics(), lyr.Bounds.Y), &vol.Bounds)
+			gpuDiffExtraPlayerIssue(sess, "mobile-player-portrait-600", "control-overlap", fmt.Sprintf("volume slider (bottom=%.1f) collides with portrait dock %q (top=%.1f)", vol.Bounds.Y+vol.Bounds.H, locales.PlayerLyrics(), lyr.Bounds.Y), &vol.Bounds)
 		}
 		tt.Close()
 	}
@@ -483,11 +485,11 @@ func runGPUDiffExtraPlayerSuites(sess *gpuDiffSession, theme string) {
 				Width:       390, Height: 844, Theme: theme, KeyTexts: []string{"Cinema narrow subtitle"},
 			})
 			if fsBtn, ok := gpuDiffVisibleButton(tt, locales.PlayerFullscreen()); !ok || fsBtn.Bounds.X+fsBtn.Bounds.W > 391.5 {
-				gpuDiffExtraPlayerIssue(sess, "control-clipped", fmt.Sprintf("narrow MV %q control missing or clipped outside 390px", locales.PlayerFullscreen()), nil)
+				gpuDiffExtraPlayerIssue(sess, "mobile-player-mv-deck-390", "control-clipped", fmt.Sprintf("narrow MV %q control missing or clipped outside 390px", locales.PlayerFullscreen()), nil)
 			}
 			if seek, ok := tt.AccessByRole(ui.RoleSlider, locales.PlayerSeek()); ok {
 				if cue, okC := tt.Find("Cinema narrow subtitle"); okC && cue.Y+cue.H > seek.Bounds.Y+0.5 {
-					gpuDiffExtraPlayerIssue(sess, "control-overlap", fmt.Sprintf("subtitle (bottom=%.1f) overlaps seek bar (top=%.1f)", cue.Y+cue.H, seek.Bounds.Y), &cue)
+					gpuDiffExtraPlayerIssue(sess, "mobile-player-mv-deck-390", "control-overlap", fmt.Sprintf("subtitle (bottom=%.1f) overlaps seek bar (top=%.1f)", cue.Y+cue.H, seek.Bounds.Y), &cue)
 				}
 			}
 		}
@@ -507,10 +509,10 @@ func runGPUDiffExtraPlayerSuites(sess *gpuDiffSession, theme string) {
 				Width:       390, Height: 844, Theme: theme, KeyTexts: []string{"Mayoiuta (Official Music Video)"},
 			})
 			if !clickedBtn {
-				gpuDiffExtraPlayerIssue(sess, "control-clipped", fmt.Sprintf("narrow MV %q button was clipped offscreen before queue open", locales.PlayerQueue()), nil)
+				gpuDiffExtraPlayerIssue(sess, "mobile-player-mv-queue-390", "control-clipped", fmt.Sprintf("narrow MV %q button was clipped offscreen before queue open", locales.PlayerQueue()), nil)
 			}
 			if seek, ok := tt.AccessByRole(ui.RoleSlider, locales.PlayerSeek()); ok && !seek.Offscreen && seek.Bounds.W > 0 {
-				gpuDiffExtraPlayerIssue(sess, "control-overlap", "bottom cinema capsule remained exposed behind narrow MV queue overlay", &seek.Bounds)
+				gpuDiffExtraPlayerIssue(sess, "mobile-player-mv-queue-390", "control-overlap", "bottom cinema capsule remained exposed behind narrow MV queue overlay", &seek.Bounds)
 			}
 			a.Player.togglePane(closedPane)
 			gpuDiffSettle(tt, 5)
@@ -538,7 +540,7 @@ func runGPUDiffExtraPlayerSuites(sess *gpuDiffSession, theme string) {
 				Width:       360, Height: 800, Theme: theme, KeyTexts: []string{locales.PlayerMoreCodecs(), "4K"},
 			})
 			if !openedMore {
-				gpuDiffExtraPlayerIssue(sess, "interaction-no-effect", "narrow 360px MV More codecs popover did not open", nil)
+				gpuDiffExtraPlayerIssue(sess, "mobile-player-mv-more-codecs-360", "interaction-no-effect", "narrow 360px MV More codecs popover did not open", nil)
 			}
 		}
 		tt.Close()
@@ -568,13 +570,6 @@ func TestGPUDiffExtraPlayerHeadless(t *testing.T) {
 		"player-spatial-orb-solo-1280",
 		"player-titlebar-mini-1280",
 	}
-	baselineBroken := map[string]bool{
-		"mobile-player-lyric-options-390":  true,
-		"mobile-player-portrait-600":       true,
-		"mobile-player-mv-deck-390":        true,
-		"mobile-player-mv-queue-390":       true,
-		"mobile-player-mv-more-codecs-360": true,
-	}
 	for _, lang := range locales.Supported {
 		t.Run("list/"+lang, func(t *testing.T) {
 			t.Setenv(gpuDiffLocaleEnv, lang)
@@ -584,11 +579,8 @@ func TestGPUDiffExtraPlayerHeadless(t *testing.T) {
 			var got []string
 			for _, r := range s.records {
 				got = append(got, r.ID)
-				if !baselineBroken[r.ID] && len(r.Issues) > 0 {
+				if len(r.Issues) > 0 {
 					t.Errorf("%s (%s): unexpected issues: %+v", r.ID, lang, r.Issues)
-				}
-				if baselineBroken[r.ID] && len(r.Issues) > 0 {
-					t.Logf("%s (%s): recorded structured issues: %+v", r.ID, lang, r.Issues)
 				}
 			}
 			slices.Sort(got)
@@ -610,4 +602,81 @@ func TestGPUDiffExtraPlayerHeadless(t *testing.T) {
 			}
 		})
 	}
+	t.Run("extra-issue-scene-identity-and-dual-theme", func(t *testing.T) {
+		outDir := t.TempDir()
+		homeRec := gpuDiffSceneRecord{ID: "home-idle-1280-light", BaseID: "home-idle-1280", Group: "desktop", Theme: "light"}
+		origRaw, err := json.MarshalIndent(homeRec, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		homeJSON := filepath.Join(outDir, homeRec.ID+".json")
+		if err := os.WriteFile(homeJSON, append(origRaw, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		lightSess := &gpuDiffSession{
+			t: t, outDir: outDir, scale: 1, themeSuffix: "-light",
+			filter:  parseGPUDiffSceneFilter("home-idle-1280-light,mobile-player-lyric-options-390-dark"),
+			records: []gpuDiffSceneRecord{homeRec},
+			seenIDs: map[string]bool{homeRec.ID: true},
+		}
+		if lightSess.wantSuite("mobile", []string{"mobile", "player", "lyrics", "modals", "actions"}, "mobile-player-lyric-options-390") {
+			t.Fatal("light session wantSuite leaked -dark suffixed selector")
+		}
+		if gpuDiffExtraPlayerIssue(lightSess, "mobile-player-lyric-options-390", "interaction-no-effect", "foreign issue", nil) {
+			t.Fatal("gpuDiffExtraPlayerIssue attached foreign issue to unrelated scene")
+		}
+		if len(lightSess.records[0].Issues) != 0 {
+			t.Fatalf("home-idle-1280-light polluted with issues: %+v", lightSess.records[0].Issues)
+		}
+		afterRaw, err := os.ReadFile(homeJSON)
+		if err != nil || string(afterRaw) != string(append(origRaw, '\n')) {
+			t.Fatalf("unrelated scene JSON was modified: err=%v", err)
+		}
+
+		// Matching sceneBaseID + themeSuffix must attach and persist to the scene's own JSON.
+		targetRec := gpuDiffSceneRecord{ID: "mobile-player-lyric-options-390-dark", BaseID: "mobile-player-lyric-options-390", Group: "mobile", Theme: "dark"}
+		darkSess := &gpuDiffSession{
+			t: t, outDir: outDir, scale: 1, themeSuffix: "-dark",
+			records: []gpuDiffSceneRecord{targetRec},
+			seenIDs: map[string]bool{targetRec.ID: true},
+		}
+		if !gpuDiffExtraPlayerIssue(darkSess, "mobile-player-lyric-options-390", "interaction-no-effect", "menu failed", nil) {
+			t.Fatal("gpuDiffExtraPlayerIssue rejected matching scene")
+		}
+		if len(darkSess.records[0].Issues) != 1 || darkSess.records[0].Issues[0].Kind != "interaction-no-effect" {
+			t.Fatalf("expected attached issue on matching scene, got %+v", darkSess.records[0].Issues)
+		}
+		rawTarget, err := os.ReadFile(filepath.Join(outDir, targetRec.ID+".json"))
+		if err != nil {
+			t.Fatalf("missing persisted scene JSON: %v", err)
+		}
+		var persisted gpuDiffSceneRecord
+		if err := json.Unmarshal(rawTarget, &persisted); err != nil || len(persisted.Issues) != 1 || persisted.ID != targetRec.ID {
+			t.Fatalf("persisted JSON mismatch: err=%v rec=%+v", err, persisted)
+		}
+
+		// End-to-end dual-theme run with mixed -light/-dark selectors.
+		filter := parseGPUDiffSceneFilter("home-idle-1280-light,mobile-player-lyric-options-390-dark,mobile-player-mv-deck-390-dark")
+		var all []gpuDiffSceneRecord
+		for _, th := range []string{"dark", "light"} {
+			s := &gpuDiffSession{t: t, scale: 1, listing: true, themeSuffix: "-" + th, filter: filter, seenIDs: map[string]bool{}}
+			s.run(th)
+			all = append(all, s.records...)
+		}
+		if missing := unmatchedGPUDiffFilters(filter, all); len(missing) != 0 {
+			t.Fatalf("dual-theme unmatched selectors: %v", missing)
+		}
+		var gotIDs []string
+		for _, r := range all {
+			gotIDs = append(gotIDs, r.ID)
+			if len(r.Issues) > 0 {
+				t.Errorf("dual-theme %s had unexpected issues: %+v", r.ID, r.Issues)
+			}
+		}
+		slices.Sort(gotIDs)
+		wantDual := []string{"home-idle-1280-light", "mobile-player-lyric-options-390-dark", "mobile-player-mv-deck-390-dark"}
+		if !slices.Equal(gotIDs, wantDual) {
+			t.Fatalf("dual-theme captured = %v, want %v", gotIDs, wantDual)
+		}
+	})
 }

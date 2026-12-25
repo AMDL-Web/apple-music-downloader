@@ -787,7 +787,7 @@ func TestWelcome27QuickSetupNotchAndMVSettings(t *testing.T) {
 
 	a.OpenReleaseWelcome(false, true)
 	tt := stillTester(a.View, 1280, 800)
-	defer tt.Close()
+	defer func() { tt.SetLocale(""); tt.Close() }()
 
 	// Dynamic zh-Hans eyebrow derives version from AppVersion instead of hardcoding 2.6.
 	tt.SetLocale("zh-Hans")

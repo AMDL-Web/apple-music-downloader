@@ -24,6 +24,7 @@ func TestGPUVisualDiffLocalizedJourneys(t *testing.T) {
 	for _, lang := range locales.Supported {
 		t.Run(lang, func(t *testing.T) {
 			t.Setenv(gpuDiffLocaleEnv, lang)
+			setTestLocale(t, lang)
 			ids := []string{
 				"settings-rule-editor-1280", "roundtrip-rule-editor-1048-to-1280",
 				"upgrade-wizard-step3-1280", "upgrade-wizard-step5-1280",
@@ -31,7 +32,8 @@ func TestGPUVisualDiffLocalizedJourneys(t *testing.T) {
 				"home-links-1280", "home-links-hover-1280", "album-detail-track-rest-1280", "album-detail-track-hover-1280",
 				"cloud-library-upload-1280", "cloud-library-transfer-catalog-1280", "cloud-library-transfer-mixed-1280", "cloud-library-uploaded-edit-1280",
 			}
-			s := &gpuDiffSession{t: t, scale: 1, outDir: t.TempDir(), filter: parseGPUDiffSceneFilter(strings.Join(ids, ",")), seenIDs: map[string]bool{}}
+			filter := parseGPUDiffSceneFilter(strings.Join(append(slices.Clone(ids), "mobile"), ","))
+			s := &gpuDiffSession{t: t, scale: 1, outDir: t.TempDir(), filter: filter, seenIDs: map[string]bool{}}
 			s.run("dark")
 			got := make(map[string]gpuDiffSceneRecord)
 			for _, r := range s.records {
@@ -95,6 +97,33 @@ func TestGPUVisualDiffLocalizedJourneys(t *testing.T) {
 					}
 				}
 			}
+			mobileIDs := []string{
+				"mobile-home-390", "mobile-nav-queue-390", "mobile-nav-library-390", "mobile-nav-settings-390",
+				"player-mobile-bar-390", "mobile-player-lyric-options-390", "mobile-player-portrait-600",
+				"mobile-player-mv-deck-390", "mobile-player-mv-queue-390", "mobile-player-mv-more-codecs-360",
+				"mobile-recognize-idle-390", "mobile-recognize-result-390",
+				"tablet-home-768", "tablet-drawer-open-768",
+				"mobile-player-portrait-390", "mobile-player-lyrics-390", "mobile-player-queue-390", "mobile-player-spatial-390",
+				"mobile-settings-index-390", "mobile-settings-account-390", "mobile-keyboard-inset-390",
+			}
+			mobileCount := 0
+			for _, r := range s.records {
+				if r.Group != "mobile" {
+					continue
+				}
+				mobileCount++
+				if info, err := os.Stat(filepath.Join(s.outDir, r.PNG)); err != nil || info.Size() == 0 {
+					t.Errorf("mobile scene %s missing rendered PNG: %v", r.ID, err)
+				}
+			}
+			for _, id := range mobileIDs {
+				if r, ok := got[id]; !ok || r.Group != "mobile" {
+					t.Errorf("missing mobile scene %s", id)
+				}
+			}
+			if mobileCount < len(mobileIDs) {
+				t.Errorf("mobile scenes captured = %d, want at least %d", mobileCount, len(mobileIDs))
+			}
 		})
 	}
 }
@@ -113,6 +142,9 @@ func TestGPUDiffInventory(t *testing.T) {
 			var ids []string
 			for _, r := range s.records {
 				ids = append(ids, r.ID)
+				if len(r.Issues) > 0 {
+					t.Errorf("%s (%s): unexpected issues: %+v", r.ID, lang, r.Issues)
+				}
 			}
 			slices.Sort(ids)
 			if len(ids) == 0 {
