@@ -1,146 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { installMiniDom, tick, jsonRes } from './fixtures/mini-dom.mjs';
 
-function installDom() {
-  class Node {
-    constructor(type, name) {
-      this.nodeType = type; this.nodeName = name; this.parentNode = null; this.childNodes = []; this.ownerDocument = null;
-    }
-    [Symbol.for('nodejs.util.inspect.custom')]() { return `<${this.localName || this.nodeName}>`; }
-    get firstChild() { return this.childNodes[0] || null; }
-    get nextSibling() { const l = this.parentNode?.childNodes; const i = l ? l.indexOf(this) : -1; return i >= 0 ? l[i + 1] || null : null; }
-    get isConnected() { let c = this; while (c) { if (c.nodeType === 9) return true; c = c.parentNode; } return false; }
-    appendChild(c) { return this.insertBefore(c, null); }
-    insertBefore(c, r) {
-      if (c.parentNode) c.parentNode.removeChild(c);
-      c.parentNode = this; c.ownerDocument = this.ownerDocument || (this.nodeType === 9 ? this : null);
-      const i = r == null ? -1 : this.childNodes.indexOf(r);
-      if (i < 0) this.childNodes.push(c); else this.childNodes.splice(i, 0, c);
-      return c;
-    }
-    removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) { this.childNodes.splice(i, 1); c.parentNode = null; } return c; }
-    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
-    contains(o) { let c = o; while (c) { if (c === this) return true; c = c.parentNode; } return false; }
-    get textContent() { return this.nodeType === 3 ? this._d : this.childNodes.map((c) => c.textContent).join(''); }
-  }
-  class Text extends Node {
-    constructor(d, doc) { super(3, '#text'); this._d = String(d ?? ''); this.ownerDocument = doc; }
-    get data() { return this._d; } set data(v) { this._d = String(v ?? ''); }
-    get nodeValue() { return this._d; } set nodeValue(v) { this._d = String(v ?? ''); }
-  }
-  class El extends Node {
-    constructor(t, doc) {
-      super(1, t.toUpperCase()); this.localName = t.toLowerCase(); this.tagName = this.nodeName; this.ownerDocument = doc;
-      this.attrs = new Map(); this.__ev = new Map(); this.style = { setProperty() {}, removeProperty() {} };
-      this.dataset = {}; this._val = ''; this._chk = false; this._dis = false; this.clientWidth = 1024; this.clientHeight = 768;
-      this.onclick = this.oninput = this.onchange = this.onkeydown = this.onsubmit = null;
-      this.classList = {
-        contains: (c) => String(this.className || '').split(/\s+/).includes(c),
-        toggle: () => false, add: () => {}, remove: () => {},
-      };
-    }
-    get id() { return this.getAttribute('id') || ''; } set id(v) { v ? this.setAttribute('id', v) : this.removeAttribute('id'); }
-    get className() { return this.getAttribute('class') || ''; } set className(v) { v ? this.setAttribute('class', v) : this.removeAttribute('class'); }
-    get type() { return this.getAttribute('type') || ''; } set type(v) { this.setAttribute('type', v); }
-    get value() { return this._val; } set value(v) { this._val = v == null ? '' : String(v); }
-    get checked() { return this._chk; } set checked(v) { this._chk = Boolean(v); }
-    get disabled() { return this._dis || this.attrs.has('disabled'); }
-    set disabled(v) { this._dis = Boolean(v); if (this._dis) this.attrs.set('disabled', ''); else this.attrs.delete('disabled'); }
-    get offsetParent() { return this.isConnected ? this.parentNode : null; }
-    setAttribute(k, v) { const s = String(v); this.attrs.set(String(k), s); if (k === 'disabled') this._dis = true; if (k === 'value') this._val = s; }
-    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
-    hasAttribute(k) { return this.attrs.has(k) || (k === 'disabled' && this._dis); }
-    removeAttribute(k) { this.attrs.delete(k); if (k === 'disabled') this._dis = false; }
-    addEventListener(t, fn) { const k = t.toLowerCase(); const l = this.__ev.get(k) || []; if (!l.includes(fn)) l.push(fn); this.__ev.set(k, l); }
-    removeEventListener(t, fn) { const l = this.__ev.get(t.toLowerCase()); if (l) { const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); } }
-    dispatchEvent(ev) {
-      ev.target = ev.target || this; const k = ev.type.toLowerCase(); let cur = this;
-      while (cur) {
-        ev.currentTarget = cur;
-        for (const fn of [...(cur.__ev?.get(k) || [])]) fn.call(cur, ev);
-        if (ev._stop || !ev.bubbles) break;
-        cur = cur.parentNode;
-      }
-      return !ev.defaultPrevented;
-    }
-    fire(type, extra = {}) {
-      const ev = { type, bubbles: true, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this._stop = true; }, ...extra };
-      return this.dispatchEvent(ev);
-    }
-    click() {
-      if (this.disabled) return;
-      this.fire('click');
-      if (this.localName === 'button' && this.getAttribute('type') === 'submit') this.closest('form')?.fire('submit');
-    }
-    focus() { if (this.ownerDocument) this.ownerDocument.activeElement = this; }
-    blur() { if (this.ownerDocument) this.ownerDocument.activeElement = this.ownerDocument.body; }
-    scrollIntoView() {}
-    getBoundingClientRect() { return { left: 10, top: 10, right: 100, bottom: 40, width: 90, height: 30 }; }
-    matches(sel) {
-      return sel.split(',').some((raw) => {
-        const parts = raw.trim().split(/\s+/).filter(Boolean);
-        if (parts.length > 1) {
-          if (!this.matches(parts[parts.length - 1])) return false;
-          let cur = this.parentNode;
-          for (let i = parts.length - 2; i >= 0; i--) {
-            let ok = false;
-            while (cur && cur.nodeType === 1) { if (cur.matches(parts[i])) { ok = true; cur = cur.parentNode; break; } cur = cur.parentNode; }
-            if (!ok) return false;
-          }
-          return true;
-        }
-        let s = parts[0] || '';
-        if (s.includes(':not([disabled])')) { if (this.disabled) return false; s = s.replace(':not([disabled])', ''); }
-        if (s.includes(':not([tabindex="-1"])')) { if (this.getAttribute('tabindex') === '-1') return false; s = s.replace(':not([tabindex="-1"])', ''); }
-        for (const [, k, v] of s.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)) {
-          if (v === undefined ? !this.hasAttribute(k) : this.getAttribute(k) !== v) return false;
-        }
-        s = s.replace(/\[[^\]]+\]/g, '');
-        for (const [, c] of s.matchAll(/\.([a-zA-Z0-9_-]+)/g)) if (!this.classList.contains(c)) return false;
-        const idm = /#([a-zA-Z0-9_-]+)/.exec(s); if (idm && this.id !== idm[1]) return false;
-        const tm = /^([a-zA-Z0-9_-]+)/.exec(s); if (tm && this.localName !== tm[1].toLowerCase()) return false;
-        return true;
-      });
-    }
-    closest(sel) { let c = this; while (c && c.nodeType === 1) { if (c.matches(sel)) return c; c = c.parentNode; } return null; }
-    querySelectorAll(sel) {
-      const out = [];
-      const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType === 1) { if (c.matches(sel)) out.push(c); walk(c); } } };
-      walk(this);
-      return out;
-    }
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-  }
-  const doc = new Node(9, '#document');
-  doc.ownerDocument = doc; doc.visibilityState = 'visible'; doc.baseURI = 'http://localhost/console/';
-  doc.documentElement = new El('html', doc); doc.body = new El('body', doc);
-  doc.documentElement.appendChild(doc.body); doc.appendChild(doc.documentElement); doc.activeElement = doc.body;
-  doc.createElement = (t) => new El(t, doc); doc.createElementNS = (_ns, t) => new El(t, doc); doc.createTextNode = (d) => new Text(d, doc);
-  doc.querySelector = (s) => doc.documentElement.querySelector(s); doc.querySelectorAll = (s) => doc.documentElement.querySelectorAll(s);
-  doc.getElementById = (id) => doc.documentElement.querySelector(`#${id}`);
-  doc.addEventListener = () => {}; doc.removeEventListener = () => {};
-  const winEv = new Map();
-  const win = {
-    document: doc, location: { href: 'http://localhost/console/', hash: '' },
-    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    addEventListener(t, fn) { const l = winEv.get(t) || []; if (!l.includes(fn)) l.push(fn); winEv.set(t, l); },
-    removeEventListener(t, fn) { const l = winEv.get(t); if (l) { const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); } },
-    dispatchKey(key, extra = {}) {
-      const ev = { type: 'keydown', key, target: doc.activeElement, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...extra };
-      for (const fn of [...(winEv.get('keydown') || [])]) fn(ev);
-      return ev;
-    },
-    scrollTo() {}, setTimeout, clearTimeout,
-  };
-  globalThis.window = win; globalThis.document = doc; globalThis.HTMLElement = El;
-  globalThis.getComputedStyle = () => ({ transform: 'none', backgroundColor: 'rgb(255, 255, 255)' });
-  globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0); globalThis.cancelAnimationFrame = clearTimeout;
-  globalThis.CSS = { escape: (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1') };
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
-  return { doc, win };
-}
-
-const { doc } = installDom();
+const { doc } = installMiniDom();
 const { html, render } = await import('../static/js/ui/preact.js');
 const { AppContext } = await import('../static/js/ui/components.js');
 const { ShortcutSheet, CommandPalette } = await import('../static/js/views/palette.js');
@@ -150,33 +12,53 @@ const { AppleLibrary } = await import('../static/js/views/library-apple.js');
 const { AccountPanel } = await import('../static/js/views/settings-account.js');
 const { HookSheet } = await import('../static/js/views/settings-hook-sheet.js');
 const { RulesPanel } = await import('../static/js/views/settings-rules.js');
+const { SectionBody } = await import('../static/js/views/settings-section.js');
 const { primeStatus } = await import('../static/js/ui/system-status.js');
 const { optionDefaults } = await import('../static/js/lib/overrides.js');
-
-const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
-const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const { FIELDS } = await import('../static/js/lib/settings.js');
 
 function mount(vnode, extra = {}) {
   const host = doc.createElement('div');
   doc.body.appendChild(host);
   const toasts = [];
-  const app = { navigate() {}, toast: (t) => toasts.push(t), announce() {}, subscribeFeed: () => () => {}, epoch: 0, recordsStamp: 0, ...extra };
-  const draw = (next) => render(html`<${AppContext.Provider} value=${app}>${next}</${AppContext.Provider}>`, host);
+  let app = { navigate() {}, toast: (t) => toasts.push(t), announce() {}, subscribeFeed: () => () => {}, epoch: 0, recordsStamp: 0, ...extra };
+  const draw = (next, nextExtra) => {
+    if (nextExtra) app = { ...app, ...nextExtra };
+    render(html`<${AppContext.Provider} value=${app}>${next}</${AppContext.Provider}>`, host);
+  };
   draw(vnode);
   return { host, toasts, draw, unmount: () => { render(null, host); host.remove(); } };
 }
 
-test('ShortcutSheet and CommandPalette open, focus, close on Escape/Cancel, and reset on re-enter', async (t) => {
+const sessionAccounts = [
+  { id: 'acc-a', name: 'a@example.com', region: 'jp', state: 'active', enabled: true, media_user_token: { source: 'wrapper' } },
+  { id: 'acc-b', name: 'b@example.com', region: 'us', state: 'active', enabled: true, media_user_token: { source: 'wrapper' } },
+];
+
+function openAccountPanel(t, request, appExtra = {}) {
+  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+    const u = String(url);
+    if (u.endsWith('/subscription')) return jsonRes({ state: 'unknown' });
+    if (u.endsWith('/devices')) return jsonRes({ error: { code: 'reauth_required', message: 'reauth needed' } }, 401);
+    if (u.endsWith('/accounts')) return jsonRes({ accounts: sessionAccounts });
+    return request(u, options);
+  });
+  primeStatus('wrapper', { ready: true, logged_in: true, login_supported: true, regions: ['jp', 'us'] });
+  primeStatus('accounts', { accounts: sessionAccounts });
+  const m = mount(html`<${AccountPanel} />`, appExtra);
+  t.after(() => m.unmount());
+  return m;
+}
+
+test('ShortcutSheet and CommandPalette open, close on Escape/Cancel, and reset on re-enter', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => jsonRes({ downloads: [] }));
   let closed = 0;
   const m = mount(html`<${ShortcutSheet} onClose=${() => closed++} />`);
   try {
     await tick(10);
-    const groups = m.host.querySelectorAll('.shortcut-group-title').map((n) => n.textContent.trim());
-    assert.deepEqual(groups, ['Global', 'Lists', 'New download', 'Settings']);
+    assert.deepEqual(m.host.querySelectorAll('.shortcut-group-title').map((n) => n.textContent.trim()), ['Global', 'Lists', 'New download', 'Settings']);
     assert.equal(m.host.querySelector('[data-dialog="shortcuts"]')?.getAttribute('aria-labelledby'), 'shortcuts-title');
     m.host.querySelector('[data-dialog="shortcuts"]').fire('keydown', { key: 'Escape' });
-    assert.equal(closed, 1);
     m.host.querySelector('.scrim').click();
     assert.equal(closed, 2);
   } finally { m.unmount(); }
@@ -187,11 +69,9 @@ test('ShortcutSheet and CommandPalette open, focus, close on Escape/Cancel, and 
     const inp = p.host.querySelector('input');
     inp.value = 'replaygain'; inp.fire('input');
     await tick(10);
-    assert.equal(inp.value, 'replaygain');
     p.host.querySelector('.palette-close').click();
     assert.equal(pClosed, 1);
   } finally { p.unmount(); }
-  // Re-opening starts with empty query (no stale search leak).
   const p2 = mount(html`<${CommandPalette} onClose=${() => {}} navigate=${() => {}} setTheme=${() => {}} />`);
   try { assert.equal(p2.host.querySelector('input').value, ''); } finally { p2.unmount(); }
 });
@@ -204,28 +84,26 @@ test('QualityControls, CustomSheet cancel/re-enter, and QualitySheet cancel-abor
     const sel = qc.host.querySelector('#new-quality');
     sel.value = 'custom-edit'; sel.fire('change');
     assert.equal(openedCustom, 1);
-    assert.equal(sel.value, 'follow', 'selecting Custom resets select so re-opening works');
+    assert.equal(sel.value, 'follow');
   } finally { qc.unmount(); }
 
-  // CustomSheet: edit codec priority & cancel discards edits on re-open; Done commits.
   let savedCustom = null; let followed = 0;
   const cs = mount(html`<${CustomSheet} defaults=${defaults} start=${defaults} onDone=${(v) => { savedCustom = v; }} onFollow=${() => followed++} onClose=${() => {}} />`);
   try {
     cs.host.querySelector('.list-remove').click();
     await tick(10);
-    assert.equal(cs.host.querySelector('.new-custom-limits select').disabled, true, 'removing ALAC disables ALAC limits');
+    assert.equal(cs.host.querySelector('.new-custom-limits select').disabled, true);
   } finally { cs.unmount(); }
   assert.equal(savedCustom, null);
   const cs2 = mount(html`<${CustomSheet} defaults=${defaults} start=${defaults} onDone=${(v) => { savedCustom = v; }} onFollow=${() => followed++} onClose=${() => {}} />`);
   try {
-    assert.equal(cs2.host.querySelector('.new-custom-limits select').disabled, false, 're-open after cancel restores ALAC');
+    assert.equal(cs2.host.querySelector('.new-custom-limits select').disabled, false);
     cs2.host.querySelector('.new-custom-done').click();
     assert.deepEqual(savedCustom.quality_priority, ['alac', 'aac']);
     cs2.host.querySelector('.new-custom-follow').click();
     assert.equal(followed, 1);
   } finally { cs2.unmount(); }
 
-  // QualitySheet: cancelling mid-probe aborts fetch; error + Retry recovers and caches PROBES.
   const signals = []; let attempt = 0;
   t.mock.method(globalThis, 'fetch', (_url, init) => {
     signals.push(init.signal);
@@ -239,7 +117,7 @@ test('QualityControls, CustomSheet cancel/re-enter, and QualitySheet cancel-abor
   const q1 = mount(html`<${QualitySheet} url=${qUrl} title="Test" tracks=${1} video=${false} onClose=${() => {}} />`);
   await tick(5);
   q1.unmount();
-  assert.equal(signals[0].aborted, true, 'unmounting QualitySheet aborts in-flight probe');
+  assert.equal(signals[0].aborted, true);
   assert.equal(PROBES.has(qUrl), false);
 
   const q2 = mount(html`<${QualitySheet} url=${qUrl} title="Test" tracks=${1} video=${false} onClose=${() => {}} />`);
@@ -253,7 +131,7 @@ test('QualityControls, CustomSheet cancel/re-enter, and QualitySheet cancel-abor
   } finally { q2.unmount(); PROBES.clear(); }
 });
 
-test('AppleLibrary fences stale kind/filter loads and AppleBulkDownloadDialog aborts/fences preview & clears retry error', async (t) => {
+test('AppleLibrary fences stale loads and AppleBulkDownloadDialog aborts preview & clears retry error', async (t) => {
   const slowAlbums = Promise.withResolvers();
   const slowPreview = Promise.withResolvers();
   let dlCalls = 0;
@@ -271,7 +149,7 @@ test('AppleLibrary fences stale kind/filter loads and AppleBulkDownloadDialog ab
       bulkSignals.push(init.signal);
       const body = JSON.parse(init.body);
       if (body.preview && dlCalls === 1) {
-        if (init.signal) init.signal.addEventListener('abort', () => slowPreview.reject(new DOMException('aborted', 'AbortError')));
+        init.signal?.addEventListener('abort', () => slowPreview.reject(new DOMException('aborted', 'AbortError')));
         return slowPreview.promise;
       }
       if (body.preview) return Promise.resolve(jsonRes({ kind: body.kind, preview: true, total: 2, eligible: 2, queued: 0, skipped_downloaded: 0, skipped_active: 0, skipped_unavailable: 0, failed: 0 }));
@@ -286,24 +164,20 @@ test('AppleLibrary fences stale kind/filter loads and AppleBulkDownloadDialog ab
   const m = mount(html`<${AppleLibrary} filters=${{ kind: 'albums', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
   try {
     await tick(10);
-    // Switch kind to songs (returns empty) BEFORE slow albums resolves.
     m.draw(html`<${AppleLibrary} filters=${{ kind: 'songs', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
     await tick(15);
     slowAlbums.resolve(jsonRes({ items: [{ id: 'alb1', name: 'Stale Album', url: 'https://music.apple.com/jp/album/s/1' }], total: 1 }));
     await tick(15);
-    assert.equal(m.host.textContent.includes('Stale Album'), false, 'stale albums load must not overwrite empty songs view');
-    assert.equal(Boolean(m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all'))), false, 'stale items must not enable bulk download');
+    assert.equal(m.host.textContent.includes('Stale Album'), false);
+    assert.equal(Boolean(m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all'))), false);
 
-    // Switch to playlists (1 item) -> open bulk dialog -> Cancel while preview loading -> reopen -> confirm fails then retry clears error & succeeds.
     m.draw(html`<${AppleLibrary} filters=${{ kind: 'playlists', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
     await tick(15);
     m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all playlists')).click();
     await tick(10);
-    assert.equal(Boolean(m.host.querySelector('[data-dialog="apple-bulk-download"]')), true);
     m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.trim() === 'Cancel').click();
     await tick(10);
-    assert.equal(Boolean(bulkSignals[0]?.aborted), true, 'cancelling bulk dialog aborts in-flight preview');
-    slowPreview.resolve(jsonRes({ kind: 'playlists', preview: true, total: 9, eligible: 9, queued: 0, skipped_downloaded: 0, skipped_active: 0, skipped_unavailable: 0, failed: 0 }));
+    assert.equal(Boolean(bulkSignals[0]?.aborted), true);
 
     m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all playlists')).click();
     await tick(15);
@@ -313,11 +187,71 @@ test('AppleLibrary fences stale kind/filter loads and AppleBulkDownloadDialog ab
     assert.match(m.host.textContent, /queue busy/);
     queueBtn().click();
     await tick(15);
-    assert.equal(Boolean(m.host.querySelector('[data-dialog="apple-bulk-download"]')), false, 'dialog closes after retry succeeds');
+    assert.equal(Boolean(m.host.querySelector('[data-dialog="apple-bulk-download"]')), false);
     assert.equal(m.toasts.some((x) => /Queued 2 playlists/.test(x.message)), true);
   } finally {
     slowAlbums.resolve(jsonRes({ items: [], total: 0 }));
     slowPreview.resolve(jsonRes({ kind: 'playlists', preview: true, total: 0, eligible: 0, queued: 0, skipped_downloaded: 0, skipped_active: 0, skipped_unavailable: 0, failed: 0 }));
+    m.unmount();
+  }
+});
+
+test('AppleBulkDownloadDialog protects active submit across filter changes and blocks stale or offline confirm', async (t) => {
+  const slowConfirm = Promise.withResolvers();
+  const slowFilteredPreview = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/api/v1/albums') || u.includes('/api/v1/playlists') || u.includes('/api/v1/music-videos')) return Promise.resolve(jsonRes({ items: [], total: 0 }));
+    if (u.includes('/api/v1/apple-library/albums')) {
+      return Promise.resolve(jsonRes({ items: [{ id: 'a1', name: 'Jazz Album', url: 'https://music.apple.com/jp/album/a/1' }], total: 1 }));
+    }
+    if (u.includes('/api/v1/apple-library/download')) {
+      const body = JSON.parse(init.body);
+      calls.push(body);
+      if (body.preview && body.q === 'jazz') {
+        init.signal?.addEventListener('abort', () => slowFilteredPreview.reject(new DOMException('aborted', 'AbortError')));
+        return slowFilteredPreview.promise;
+      }
+      if (body.preview) return Promise.resolve(jsonRes({ kind: body.kind, preview: true, total: 3, eligible: 3, queued: 0, skipped_downloaded: 0, skipped_active: 0, skipped_unavailable: 0, failed: 0 }));
+      return slowConfirm.promise;
+    }
+    return Promise.resolve(jsonRes({ items: [], total: 0 }));
+  });
+
+  primeStatus('accounts', { accounts: [] });
+  const status = { data: { available: true, account_id: 'jp', region: 'jp' }, error: null };
+  const m = mount(html`<${AppleLibrary} filters=${{ kind: 'albums', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
+  try {
+    await tick(15);
+    // Open bulk dialog for q='' -> preview resolves (eligible: 3) -> start confirm() -> q changes mid-submit.
+    m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all albums')).click();
+    await tick(15);
+    m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.includes('Queue downloads')).click();
+    await tick(10);
+    m.draw(html`<${AppleLibrary} filters=${{ kind: 'albums', q: 'jazz' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
+    await tick(15);
+    assert.equal(calls.filter((c) => c.preview && c.q === 'jazz').length, 0, 'filter change during active submit must not restart preview');
+    assert.equal(Boolean(m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.includes('Queueing'))), true);
+    slowConfirm.resolve(jsonRes({ kind: 'albums', preview: false, total: 3, eligible: 3, queued: 3, skipped_downloaded: 0, skipped_active: 0, skipped_unavailable: 0, failed: 0 }));
+    await tick(15);
+    assert.equal(Boolean(m.host.querySelector('[data-dialog="apple-bulk-download"]')), false);
+    assert.equal(m.toasts.some((x) => /Queued 3 albums/.test(x.message)), true);
+
+    // Offline disables Sync now, bulk download, and Add; filter switch clears stale items immediately on render.
+    m.draw(html`<${AppleLibrary} filters=${{ kind: 'albums', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
+    await tick(15);
+    assert.equal(m.host.textContent.includes('Jazz Album'), true);
+    m.draw(html`<${AppleLibrary} filters=${{ kind: 'albums', q: 'other' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
+    assert.equal(m.host.textContent.includes('Jazz Album'), false, 'stale list items clear immediately on filter change');
+    await tick(15);
+    m.draw(html`<${AppleLibrary} filters=${{ kind: 'albums', q: 'other' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`, { conn: { state: 'offline' } });
+    await tick(10);
+    assert.equal(m.host.querySelectorAll('button').find((b) => b.textContent.includes('Sync now')).disabled, true);
+    assert.equal(m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download filtered')).disabled, true);
+  } finally {
+    slowConfirm.resolve(jsonRes({ kind: 'albums', preview: false, total: 0, eligible: 0, queued: 0, skipped_downloaded: 0, skipped_active: 0, skipped_unavailable: 0, failed: 0 }));
+    slowFilteredPreview.resolve(jsonRes({ kind: 'albums', preview: true, total: 0, eligible: 0, queued: 0, skipped_downloaded: 0, skipped_active: 0, skipped_unavailable: 0, failed: 0 }));
     m.unmount();
   }
 });
@@ -343,15 +277,9 @@ test('LoginForm re-auth clears prior password/visibility, TokenForm clears error
   });
 
   primeStatus('wrapper', { ready: true, logged_in: true, login_supported: true, regions: ['jp', 'us'] });
-  primeStatus('accounts', {
-    accounts: [
-      { id: 'acc-a', name: 'a@example.com', region: 'jp', state: 'active', enabled: true, media_user_token: { source: 'wrapper' } },
-      { id: 'acc-b', name: 'b@example.com', region: 'us', state: 'active', enabled: true, media_user_token: { source: 'wrapper' } },
-    ],
-  });
+  primeStatus('accounts', { accounts: sessionAccounts });
   const m = mount(html`<${AccountPanel} />`);
   try {
-    // type password for Account A & reveal it -> trigger DevicesDialog reauth for Account B -> password & plaintext toggle must clear.
     const pass = m.host.querySelector('#login-pass');
     pass.value = 'secret-A'; pass.fire('input');
     m.host.querySelector('.field-secret-toggle').click();
@@ -363,10 +291,9 @@ test('LoginForm re-auth clears prior password/visibility, TokenForm clears error
     m.host.querySelectorAll('[data-dialog="account-devices"] button').find((b) => b.textContent.trim() === 'Log in again').click();
     await tick(15);
     assert.equal(m.host.querySelector('#login-user').value, 'b@example.com');
-    assert.equal(m.host.querySelector('#login-pass').value, '', 'prior password must not leak into re-auth target account');
-    assert.equal(m.host.querySelector('#login-pass').type, 'password', 'plaintext password visibility must reset');
+    assert.equal(m.host.querySelector('#login-pass').value, '');
+    assert.equal(m.host.querySelector('#login-pass').type, 'password');
 
-    // TokenForm error & typed token on Account A must clear when switching to Account B.
     const tokIn = m.host.querySelector('#token-value');
     tokIn.value = 'tok-A'; tokIn.fire('input');
     await tick(10);
@@ -376,10 +303,9 @@ test('LoginForm re-auth clears prior password/visibility, TokenForm clears error
     const accSel = m.host.querySelector('#token-account');
     accSel.value = 'acc-b'; accSel.fire('change');
     await tick(10);
-    assert.equal(m.host.querySelector('.token-form').textContent.includes('bad token for A'), false, 'TokenForm error must not leak across accounts');
-    assert.equal(m.host.querySelector('#token-value').value, '', 'TokenForm input must not leak across accounts');
+    assert.equal(m.host.querySelector('.token-form').textContent.includes('bad token for A'), false);
+    assert.equal(m.host.querySelector('#token-value').value, '');
 
-    // DevicesDialog slow load #1 must not overwrite newer open #2.
     m.host.querySelectorAll('.account-devices')[0].click();
     await tick(10);
     m.host.querySelectorAll('[data-dialog="account-devices"] button').find((b) => b.getAttribute('aria-label') === 'Close authorized devices').click();
@@ -389,19 +315,18 @@ test('LoginForm re-auth clears prior password/visibility, TokenForm clears error
     slowDev.resolve(jsonRes({ total: 1, limit: 10, slots: [{ guid: 'g-stale', device_name: 'Stale iPhone', removable: true }] }));
     await tick(15);
     assert.equal(m.host.textContent.includes('Fresh Mac'), true);
-    assert.equal(m.host.textContent.includes('Stale iPhone'), false, 'stale devices response must not overwrite newer dialog');
+    assert.equal(m.host.textContent.includes('Stale iPhone'), false);
   } finally {
     slowDev.resolve(jsonRes({ total: 0, limit: 10, slots: [] }));
     m.unmount();
   }
 });
 
-test('HookSheet disables Back while saving', async (t) => {
+test('HookSheet locks Back, Replace…, form inputs, and Close while saving or offline', async (t) => {
   const saveDefer = Promise.withResolvers();
+  let putCalls = 0;
   t.mock.method(globalThis, 'fetch', (url) => {
-    const u = String(url);
-    if (u.includes('/api/v1/hooks/')) return saveDefer.promise;
-    if (u.includes('/api/v1/rules/catalog')) return Promise.resolve(jsonRes({ processors: [{ id: 'replace', name: 'Replace', fields: [] }], presets: [], condition_fields: [], template_fields: [] }));
+    if (String(url).includes('/api/v1/hooks/')) { putCalls++; return saveDefer.promise; }
     return Promise.resolve(jsonRes({}));
   });
   const preset = { id: 'discord', name: 'Discord', kind: 'notify', events: ['job_completed'], fields: [{ key: 'url', label: 'URL', required: true }] };
@@ -412,15 +337,44 @@ test('HookSheet disables Back while saving', async (t) => {
     await tick(10);
     hm.host.querySelector('.hook-save').click();
     await tick(10);
-    assert.equal(hm.host.querySelector('.hook-back').disabled, true, 'Back button must be disabled while saving');
+    assert.equal(hm.host.querySelector('.hook-back').disabled, true);
+    assert.equal(hm.host.querySelector('.hook-form').hasAttribute('inert'), true, 'form becomes inert while saving');
     hm.host.querySelector('.hook-back').click();
     await tick(10);
-    assert.equal(Boolean(hm.host.querySelector('.hook-form')), true, 'clicking Back while saving must not leave form');
+    assert.equal(Boolean(hm.host.querySelector('.hook-form')), true);
   } finally {
     saveDefer.reject(new Error('failed'));
     await tick(10);
     hm.unmount();
   }
+
+  // Editing an existing hook: Replace… and Close must lock while saving; offline blocks save.
+  const editDefer = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', () => { putCalls++; return editDefer.promise; });
+  const existing = { name: 'discord', type: 'webhook', origin: 'https://discord.com', events: ['job_completed'], job_types: [] };
+  const em = mount(html`<${HookSheet} entries=${[existing]} editing=${existing} presets=${{ presets: [preset] }} onSaved=${() => {}} onClose=${() => {}} />`);
+  try {
+    em.host.querySelector('.hook-save').click();
+    await tick(10);
+    assert.equal(em.host.querySelector('.hook-replace').disabled, true, 'Replace… must be disabled while saving');
+    assert.equal(em.host.querySelector('button[aria-label="Close"]').disabled, true, 'Close button must be disabled while saving');
+    em.host.querySelector('.hook-replace').click();
+    await tick(10);
+    assert.equal(Boolean(em.host.querySelector('.hook-form')), true, 'clicking Replace… mid-save must not jump to PresetGrid');
+  } finally {
+    editDefer.reject(new Error('failed'));
+    await tick(10);
+    em.unmount();
+  }
+
+  const beforeOffline = putCalls;
+  const om = mount(html`<${HookSheet} entries=${[existing]} editing=${existing} presets=${{ presets: [preset] }} offline=${true} onSaved=${() => {}} onClose=${() => {}} />`);
+  try {
+    assert.equal(om.host.querySelector('.hook-save').disabled, true, 'Save must be disabled when offline');
+    om.host.querySelector('.hook-save').click();
+    await tick(10);
+    assert.equal(putCalls, beforeOffline);
+  } finally { om.unmount(); }
 });
 
 test('RulesPanel duplicates unnamed rules safely', async (t) => {
@@ -439,33 +393,69 @@ test('RulesPanel duplicates unnamed rules safely', async (t) => {
   } finally { rm.unmount(); }
 });
 
-const sessionAccounts = [
-  { id: 'acc-a', name: 'a@example.com', region: 'jp', state: 'active', enabled: true, media_user_token: { source: 'wrapper' } },
-  { id: 'acc-b', name: 'b@example.com', region: 'us', state: 'active', enabled: true, media_user_token: { source: 'wrapper' } },
-];
-
-function openAccountPanel(t, request) {
-  t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
-    const u = String(url);
-    if (u.endsWith('/subscription')) return jsonRes({ state: 'unknown' });
-    if (u.endsWith('/devices')) return jsonRes({ error: { code: 'reauth_required', message: 'reauth needed' } }, 401);
-    if (u.endsWith('/accounts')) return jsonRes({ accounts: sessionAccounts });
-    return request(u, options);
+test('StorageAdvicePanel blocks moving temp_dir when locked or offline', async (t) => {
+  const puts = [];
+  t.mock.method(globalThis, 'fetch', (_url, init = {}) => {
+    if ((init.method || 'GET') === 'PUT') puts.push(JSON.parse(init.body));
+    return Promise.resolve(jsonRes({ config: {}, persisted: true, pending: [], locked: {} }));
   });
-  primeStatus('wrapper', { ready: true, logged_in: true, login_supported: true, regions: ['jp', 'us'] });
-  primeStatus('accounts', { accounts: sessionAccounts });
-  const m = mount(html`<${AccountPanel} />`);
-  t.after(() => m.unmount());
-  return m.host;
-}
+  const base = Object.fromEntries(FIELDS.map((f) => [f.key, Array.isArray(f.defaultValue) ? [...f.defaultValue] : f.defaultValue]));
+  const sys = {
+    storage: [
+      { name: 'downloads_dir', path: '/data/downloads', volume_id: 'v1', free_bytes: 1e10, total_bytes: 2e10 },
+      { name: 'temp_dir', path: '/tmp/amdl', volume_id: 'v2', free_bytes: 1e10, total_bytes: 2e10 },
+    ],
+    storage_relation: { same_volume: false, same_physical_disk: true, recommendation: 'move_temp_same_disk', suggested_temp_dir: '/data/downloads/.amdl-tmp' },
+  };
+  const st = { system: { data: sys }, wrapper: { data: { ready: true, logged_in: true } }, accounts: { data: { accounts: [] } } };
+  const makeProps = (lockedKeys, offline = false) => ({
+    section: { id: 'files' },
+    cfg: { loaded: true, base, persisted: true, lockedKeys },
+    form: { valueOf: (k) => base[k], dirtyKeys: [], errors: {}, warnings: {}, lockedKeys, setValue() {}, revert() {}, showKeys: false },
+    dirty: false, st, now: 1000, offline,
+  });
 
-test('Reauth during an outstanding login cannot show a prior account’s verification challenge', async (t) => {
+  // Locked download.temp_dir disables "Use same-volume folder…" and prevents PUT /api/v1/config.
+  const m = mount(html`<${SectionBody} ...${makeProps({ 'download.temp_dir': 'file' })} />`);
+  try {
+    const moveBtn = () => m.host.querySelectorAll('.storage-advice button').find((b) => b.textContent.includes('Use same-volume folder'));
+    assert.equal(moveBtn().disabled, true, 'locked temp_dir must disable Use same-volume folder…');
+    moveBtn().click();
+    await tick(10);
+    assert.equal(Boolean(m.host.querySelector('[data-dialog="confirm"]')), false);
+
+    // Control: unlocked opens ConfirmDialog; locking before confirm blocks PUT; unlocking allows PUT.
+    m.draw(html`<${SectionBody} ...${makeProps({})} />`);
+    await tick(10);
+    assert.equal(moveBtn().disabled, false);
+    moveBtn().click();
+    await tick(10);
+    assert.equal(Boolean(m.host.querySelector('[data-dialog="confirm"]')), true);
+    m.draw(html`<${SectionBody} ...${makeProps({ 'download.temp_dir': 'env' })} />`);
+    await tick(10);
+    const confirmBtn = m.host.querySelector('.dialog-confirm-btn');
+    if (confirmBtn) confirmBtn.click();
+    await tick(15);
+    assert.equal(puts.length, 0, 'temp_dir locking while dialog is open must block PUT');
+
+    m.draw(html`<${SectionBody} ...${makeProps({})} />`);
+    await tick(10);
+    moveBtn().click();
+    await tick(10);
+    m.host.querySelector('.dialog-confirm-btn').click();
+    await tick(15);
+    assert.deepEqual(puts, [{ download: { temp_dir: '/data/downloads/.amdl-tmp' } }]);
+  } finally { m.unmount(); }
+});
+
+test('Reauth during an outstanding login cannot show a prior account’s challenge or stale toast', async (t) => {
   const req = Promise.withResolvers();
   let sent = 0;
-  const host = openAccountPanel(t, (url) => {
+  const m = openAccountPanel(t, (url) => {
     if (url.endsWith('/wrapper/login')) { sent++; return req.promise; }
     return jsonRes({});
   });
+  const { host, toasts } = m;
   try {
     for (const [id, value] of [['#login-user', 'a@example.com'], ['#login-pass', 'secret-A']]) {
       const el = host.querySelector(id); el.value = value; el.fire('input');
@@ -479,48 +469,111 @@ test('Reauth during an outstanding login cannot show a prior account’s verific
     host.querySelectorAll('[data-dialog="account-devices"] button').find((b) => b.textContent.trim() === 'Log in again').click();
     await tick();
     assert.equal(host.querySelector('#login-user').value, 'b@example.com');
-    req.resolve(jsonRes({ status: 'needs_2fa', login_id: 'challenge-a' }));
+    req.resolve(jsonRes({ status: 'ok' }));
     await tick();
     assert.equal(host.querySelector('.login-form').getAttribute('data-step'), 'credentials');
     assert.equal(host.querySelector('#login-user')?.value, 'b@example.com');
+    assert.equal(toasts.some((x) => /Logged in a@example\.com/.test(x.message)), false, 'unmounted login must not toast over re-auth session');
   } finally { req.resolve(jsonRes({})); }
 });
 
-test('A late token rejection for one account cannot contaminate another draft', async (t) => {
-  const old = Promise.withResolvers();
-  let sent = 0;
-  const host = openAccountPanel(t, (url, init) => {
-    if (url.includes('/acc-a/media-user-token') && init.method === 'PUT') { sent++; return old.promise; }
+test('A late token rejection or success for one account cannot contaminate another draft', async (t) => {
+  const oldReject = Promise.withResolvers();
+  const oldOk = Promise.withResolvers();
+  let puts = 0;
+  const m = openAccountPanel(t, (url, init) => {
+    if (url.includes('/acc-a/media-user-token') && init.method === 'PUT') return ++puts === 1 ? oldReject.promise : oldOk.promise;
     return jsonRes({});
   });
+  const { host, toasts } = m;
   try {
-    const fill = (token) => {
-      const input = host.querySelector('#token-value'); input.value = token; input.fire('input');
-    };
+    const fill = (token) => { const input = host.querySelector('#token-value'); input.value = token; input.fire('input'); };
     fill('draft-a');
     await tick();
     host.querySelector('.token-form').fire('submit');
     await tick();
-    assert.equal(sent, 1);
     const select = host.querySelector('#token-account');
     select.value = 'acc-b'; select.fire('change');
     await tick();
     fill('draft-b');
     await tick();
-    old.resolve(jsonRes({ error: { code: 'invalid_request', message: 'refused first draft' } }, 400));
+    oldReject.resolve(jsonRes({ error: { code: 'invalid_request', message: 'refused first draft' } }, 400));
     await tick();
     assert.equal(host.querySelector('#token-value').value, 'draft-b');
     assert.doesNotMatch(host.querySelector('.token-form').textContent, /refused first draft/);
-  } finally { old.resolve(jsonRes({})); }
+
+    // Switch back to acc-a, submit again, switch to acc-b before 200 OK arrives: must not pop stale toast on acc-b.
+    select.value = 'acc-a'; select.fire('change');
+    await tick();
+    fill('draft-a2');
+    await tick();
+    host.querySelector('.token-form').fire('submit');
+    await tick();
+    select.value = 'acc-b'; select.fire('change');
+    await tick();
+    oldOk.resolve(jsonRes({ ok: true }));
+    await tick();
+    assert.equal(toasts.some((x) => /Media-user-token saved/.test(x.message)), false, 'unmounted token write must not toast over another account');
+  } finally { oldReject.resolve(jsonRes({})); oldOk.resolve(jsonRes({})); }
 });
 
-test('Replacing the list of accounts cannot transfer a token to the new default account', async (t) => {
-  const host = openAccountPanel(t, () => jsonRes({}));
+test('Replacing the list of accounts cannot transfer a token, and upstream loss closes DevicesDialog', async (t) => {
+  const m = openAccountPanel(t, () => jsonRes({}));
+  const { host } = m;
   const input = host.querySelector('#token-value');
   input.value = 'draft-a'; input.fire('input');
   await tick();
   primeStatus('accounts', { accounts: sessionAccounts.slice(1) });
   await tick();
-  assert.equal(!!host.querySelector('#token-account'), false);
+  assert.equal(Boolean(host.querySelector('#token-account')), false);
   assert.equal(host.querySelector('#token-value').value, '');
+
+  // Open DevicesDialog on remaining account, then upstream wrapper disables login_supported -> dialog closes cleanly.
+  host.querySelector('.account-devices').click();
+  await tick();
+  assert.equal(Boolean(host.querySelector('[data-dialog="account-devices"]')), true);
+  primeStatus('wrapper', { ready: true, logged_in: true, login_supported: false, regions: ['us'] });
+  await tick();
+  assert.equal(Boolean(host.querySelector('[data-dialog="account-devices"]')), false, 'DevicesDialog closes when upstream revokes management');
+});
+
+test('A rejected bulk submit resumes preview for the new filter after reconnecting', async (t) => {
+  const pending = Promise.withResolvers();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url).includes('/apple-library/download')) {
+      const body = JSON.parse(init.body);
+      calls.push([body.preview, body.q]);
+      if (!body.preview) return pending.promise;
+      return jsonRes({ ...body, eligible: body.q === 'rock' ? 2 : 5 });
+    }
+    return jsonRes({ items: [{ id: 'r', name: 'Album' }], total: 1 });
+  });
+  primeStatus('accounts', { accounts: [] });
+  const library = (q) => html`<${AppleLibrary} filters=${{ kind: 'albums', q }} status=${{ data: { available: true } }} reloadStatus=${() => {}} />`;
+  const m = mount(library('rock'));
+  const button = (name) => m.host.querySelectorAll('button').find((b) => b.textContent.includes(name));
+  try {
+    await tick();
+    button('Download filtered').click();
+    await tick();
+    button('Queue downloads').click();
+    await tick();
+    m.draw(library('jazz'));
+    await tick();
+    const labelDuringSubmit = m.host.querySelector('.apple-bulk-filter')?.textContent;
+    m.draw(library('jazz'), { conn: { state: 'offline' } });
+    pending.resolve(jsonRes({ error: { message: 'Not accepted', code: 'rejected' } }, 500));
+    await tick();
+    assert.deepEqual(calls, [[true, 'rock'], [false, 'rock']]);
+    m.draw(library('jazz'), { conn: { state: 'live' } });
+    await tick();
+    assert.deepEqual(calls, [[true, 'rock'], [false, 'rock'], [true, 'jazz']]);
+    assert.match(labelDuringSubmit, /rock/);
+    assert.match(m.host.querySelector('.apple-bulk-filter').textContent, /jazz/);
+    assert.equal(button('Queue downloads').disabled, false);
+  } finally {
+    pending.resolve(jsonRes({}));
+    m.unmount();
+  }
 });

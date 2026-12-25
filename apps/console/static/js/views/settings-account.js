@@ -4,6 +4,7 @@
 // reached, only the token form is shown below the status head.
 
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
+import { useMountedRef } from '../ui/hooks.js';
 import {
   loginWrapper,
   submitWrapperTwoStep,
@@ -99,6 +100,13 @@ export function AccountPanel() {
     };
   }, [activeKey]);
 
+  const activeDevicesAccount = devicesAccount
+    ? accounts.find((a) => a.id === devicesAccount.id && canManageAccountDevices(w, a)) || null
+    : null;
+  useEffect(() => {
+    if (devicesAccount && !activeDevicesAccount) setDevicesAccount(null);
+  }, [devicesAccount, activeDevicesAccount]);
+
   if (down) return html`<div class="account"><${TokenForm} accounts=${accounts} ready=${!!accountsRes && !accountsRes.error} /></div>`;
 
   const showUnlisted = showUnlistedAccount(w);
@@ -176,10 +184,10 @@ export function AccountPanel() {
       ? html`<${LoginForm} key=${prefillSeq} onDone=${reload} again=${accounts.length > 0 || showUnlisted} prefillUser=${prefillUser} prefillSeq=${prefillSeq} />`
       : null}
     <${TokenForm} accounts=${accounts} ready=${!!accountsRes && !accountsRes.error} />
-    ${devicesAccount
+    ${activeDevicesAccount
       ? html`<${DevicesDialog}
-          key=${devicesAccount.id}
-          account=${devicesAccount}
+          key=${activeDevicesAccount.id}
+          account=${activeDevicesAccount}
           onClose=${() => setDevicesAccount(null)}
           onChanged=${reload}
           onReauth=${(appleId) => {
@@ -207,7 +215,7 @@ function DevicesDialog({ account, onClose, onChanged, onReauth }) {
   const app = useApp();
   const [state, setState] = useState({ loading: true, data: null, error: null });
   const [removing, setRemoving] = useState('');
-  const live = useRef(true);
+  const live = useMountedRef();
   const loadCtrl = useRef(null);
   const label = accountLabel(account) || account.id;
 
@@ -227,10 +235,8 @@ function DevicesDialog({ account, onClose, onChanged, onReauth }) {
   };
 
   useEffect(() => {
-    live.current = true;
     load();
     return () => {
-      live.current = false;
       loadCtrl.current?.abort();
     };
   }, [account.id]);
@@ -332,10 +338,12 @@ function LogoutDialog({ account, onClose, onDone }) {
   const [name, setName] = useState(account);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const live = useMountedRef();
   const [missing, setMissing] = useState(false);
   const asked = account === '';
   const target = name.trim();
   const confirm = async () => {
+    if (busy) return;
     if (!target) {
       setMissing(true);
       return;
@@ -344,9 +352,15 @@ function LogoutDialog({ account, onClose, onDone }) {
     setError(null);
     try {
       await logoutWrapper(target);
+      if (!live.current) {
+        refreshStatus('accounts');
+        refreshStatus('wrapper');
+        return;
+      }
       app.toast({ message: `Logged out ${target}`, role: 'success' });
       onDone();
     } catch (e) {
+      if (!live.current) return;
       setError(e);
       setBusy(false);
     }
@@ -405,6 +419,7 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
   const [failure, setFailure] = useState(null);
   const [shown, setShown] = useState(false);
   const [shortCode, setShortCode] = useState(false);
+  const live = useMountedRef();
   const passRef = useRef(null);
 
   useEffect(() => {
@@ -438,15 +453,17 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
     setFailure(null);
     try {
       const res = await loginWrapper({ username: username.trim(), password });
+      if (!live.current) return;
       if (res && res.status === 'needs_2fa' && res.login_id) {
         setLoginId(res.login_id);
         setStep('code');
       } else succeeded();
     } catch (err) {
+      if (!live.current) return;
       if (err.status === 401) setPassword('');
       setFailure({ error: err, step: 'login' });
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
 
@@ -462,8 +479,9 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
     setFailure(null);
     try {
       await submitWrapperTwoStep(loginId, code);
-      succeeded();
+      if (live.current) succeeded();
     } catch (err) {
+      if (!live.current) return;
       // The backend ends the sign-in on any failed attempt except a code it
       // refuses to pass on (400) or a second submit while one is being
       // verified (409), so otherwise start over from the password.
@@ -473,7 +491,7 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
         setFailure({ error: err, step: 'code' });
       }
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
 
@@ -592,6 +610,7 @@ function TokenEditor({ target, targets, setId, ready }) {
   const [mode, setMode] = useState('fallback');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const live = useMountedRef();
   // Only the selected account needs a cold lookup. Drop replies that race
   // an account switch, a mutation or a newer list snapshot.
   const [detail, setDetail] = useState(null);
@@ -615,13 +634,14 @@ function TokenEditor({ target, targets, setId, ready }) {
     setError(null);
     try {
       await fn();
+      refreshStatus('accounts');
+      if (!live.current) return;
       app.toast({ message, role: 'success' });
       setToken('');
-      refreshStatus('accounts');
     } catch (e) {
-      setError(e);
+      if (live.current) setError(e);
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
   const save = (e) => {

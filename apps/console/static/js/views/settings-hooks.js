@@ -158,6 +158,7 @@ export function HooksPanel({ hooks, outcomes, now, offline }) {
     } catch (err) {
       result = { succeeded: false, error: err.message };
     }
+    if (!Array.isArray(latest.current?.entries) || !latest.current.entries.some((e) => e.name === name)) return;
     setTests((t) => ({ ...t, [name]: { running: false, at: Date.now(), succeeded: Boolean(result && result.succeeded), error: result && result.error } }));
   };
   const remove = async () => {
@@ -217,7 +218,7 @@ export function HooksPanel({ hooks, outcomes, now, offline }) {
           <${Button} icon="plus" className="hooks-add" disabled=${offline} onClick=${() => setSheet({ preset: null })}>Add hook</${Button}>
         </div>`
       : html`<${PresetGrid} presets=${presets.presets} error=${presets.error} onRetry=${presets.retry} disabled=${offline} onPick=${(p) => setSheet({ preset: p })} />`}
-    ${sheet ? html`<${HookSheet} entries=${entries} editing=${sheet.editing} preset=${sheet.preset} presets=${presets} onSaved=${saved} onClose=${() => setSheet(null)} />` : null}
+    ${sheet ? html`<${HookSheet} entries=${entries} editing=${sheet.editing} preset=${sheet.preset} presets=${presets} offline=${offline} onSaved=${saved} onClose=${() => setSheet(null)} />` : null}
     ${confirm
       ? html`<${ConfirmDialog}
           title=${`Delete “${confirm.name}”?`}

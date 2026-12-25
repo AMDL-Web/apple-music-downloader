@@ -5,6 +5,7 @@
 // to it.
 
 import { html, useEffect, useRef, useState } from '../ui/preact.js';
+import { useMountedRef } from '../ui/hooks.js';
 import { probeStorage, putConfig } from '../api.js';
 import { invalidateStatus } from '../ui/system-status.js';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../lib/lyrics-settings.js';
@@ -188,15 +189,20 @@ function FolderStatus({ fieldKey, storage }) {
  * Cross-volume topology & speed-probe advisory rendered directly beneath the
  * Temporary folder field in Settings -> Storage & files.
  */
-function StorageAdvicePanel({ sys, offline, dirty, storageSavedSeq, onReloaded }) {
+function StorageAdvicePanel({ sys, offline, dirty, tempDirLocked = false, storageSavedSeq, onReloaded }) {
   const app = useApp();
   const [probing, setProbing] = useState(false);
   const [probeState, setProbeState] = useState(null);
   const [probeErr, setProbeErr] = useState('');
   const [confirmMove, setConfirmMove] = useState(false);
   const [moving, setMoving] = useState(false);
+  const live = useMountedRef();
   const lastAutoSeq = useRef(0);
   const probeReq = useRef(0);
+
+  useEffect(() => {
+    if ((tempDirLocked || offline || dirty) && !moving) setConfirmMove(false);
+  }, [tempDirLocked, offline, dirty, moving]);
 
   const runProbe = async (refresh) => {
     if (probing || offline) return;
@@ -205,14 +211,14 @@ function StorageAdvicePanel({ sys, offline, dirty, storageSavedSeq, onReloaded }
     setProbeErr('');
     try {
       const res = await probeStorage(refresh);
-      if (probeReq.current !== seq) return;
+      if (!live.current || probeReq.current !== seq) return;
       setProbeState(res);
       invalidateStatus(['system']);
     } catch (e) {
-      if (probeReq.current !== seq) return;
+      if (!live.current || probeReq.current !== seq) return;
       setProbeErr((e && e.message) || 'Disk speed probe failed.');
     } finally {
-      if (probeReq.current === seq) setProbing(false);
+      if (live.current && probeReq.current === seq) setProbing(false);
     }
   };
 
@@ -243,19 +249,20 @@ function StorageAdvicePanel({ sys, offline, dirty, storageSavedSeq, onReloaded }
   if (!advice) return null;
 
   const applySuggestedTemp = async () => {
-    if (moving || !advice.suggestedTempDir) return;
+    if (moving || offline || dirty || tempDirLocked || !advice.suggestedTempDir) return;
     setMoving(true);
     try {
       const res = await putConfig({ download: { temp_dir: advice.suggestedTempDir } });
+      if (!live.current) return;
       setConfirmMove(false);
       setProbeState(null);
       setProbeErr('');
       if (onReloaded) onReloaded(res, ['download.temp_dir']);
       if (app && app.toast) app.toast({ message: 'Moved temporary folder to Downloads volume', role: 'success' });
     } catch (e) {
-      if (app && app.toast) app.toast({ message: (e && e.message) || 'Could not update temporary folder', role: 'danger' });
+      if (live.current && app && app.toast) app.toast({ message: (e && e.message) || 'Could not update temporary folder', role: 'danger' });
     } finally {
-      setMoving(false);
+      if (live.current) setMoving(false);
     }
   };
 
@@ -277,8 +284,8 @@ function StorageAdvicePanel({ sys, offline, dirty, storageSavedSeq, onReloaded }
                 ? html`<${Button}
                     variant="secondary"
                     size="sm"
-                    disabled=${offline || dirty || moving}
-                    title=${dirty ? 'Save or discard unsaved changes first' : advice.suggestedTempDir}
+                    disabled=${offline || dirty || moving || tempDirLocked}
+                    title=${tempDirLocked ? 'Locked by configuration override' : dirty ? 'Save or discard unsaved changes first' : advice.suggestedTempDir}
                     onClick=${() => setConfirmMove(true)}
                   >Use same-volume folder…</${Button}>`
                 : null}
@@ -470,6 +477,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
             sys=${sys}
             offline=${offline}
             dirty=${dirty}
+            tempDirLocked=${Boolean(form.lockedKeys && form.lockedKeys['download.temp_dir'])}
             storageSavedSeq=${storageSavedSeq}
             onReloaded=${onReloaded}
           />`,

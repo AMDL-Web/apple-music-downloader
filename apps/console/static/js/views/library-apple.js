@@ -10,6 +10,7 @@ import { CloudUploadDialog, CloudTracksDialog, CloudTransferDialog, CloudActivit
 import { eligibleCloudTargets } from '../lib/cloud-library.js';
 import { useCloudAccounts } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
+import { useMountedRef } from '../ui/hooks.js';
 import { defaultAppleAccount } from '../lib/accounts.js';
 import {
   getAppleLibraryStatus,
@@ -149,31 +150,45 @@ export function useAppleStatus(app) {
 
 export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const app = useApp();
+  const offline = Boolean(app.conn && app.conn.state === 'offline');
   const accounts = useCloudAccounts();
   const [cloudModal, setCloudModal] = useState(null);
   const [cloudTrigger, setCloudTrigger] = useState(0);
   const kind = filters.kind;
   const [ids, reloadIds] = useRecordIds(app);
-  const [page, setPage] = useState({ items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' });
-  const loadCtrl = useRef(null);
   const key = `${kind}|${filters.q}`;
+  const [page, setPage] = useState({ key, items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' });
+  const live = useMountedRef();
+  const loadCtrl = useRef(null);
   const load = (offset) => {
     loadCtrl.current?.abort();
     const ctrl = new AbortController();
     loadCtrl.current = ctrl;
-    setPage((s) => ({ ...s, loading: offset === 0 && s.items.length === 0, more: offset > 0 }));
+    const reqKey = key;
+    setPage((s) => ({
+      ...(s.key === reqKey ? s : { key: reqKey, items: [], total: 0, error: null, syncedAt: '' }),
+      loading: offset === 0 && (s.key !== reqKey || s.items.length === 0),
+      more: offset > 0,
+    }));
     return listAppleLibrary(kind, { limit: PAGE, offset, ...(filters.q ? { q: filters.q } : {}) }, { signal: ctrl.signal }).then(
       (r) => {
-        if (ctrl.signal.aborted) return;
-        setPage((s) => ({ items: offset ? [...s.items, ...r.items] : r.items, total: r.total, loading: false, error: null, more: false, syncedAt: r.synced_at || '' }));
+        if (ctrl.signal.aborted || !live.current) return;
+        setPage((s) => ({
+          key: reqKey,
+          items: offset && s.key === reqKey ? [...s.items, ...r.items] : r.items,
+          total: r.total,
+          loading: false,
+          error: null,
+          more: false,
+          syncedAt: r.synced_at || '',
+        }));
       },
       (error) => {
-        if (ctrl.signal.aborted) return;
-        setPage((s) => ({ ...s, loading: false, error, more: false }));
+        if (ctrl.signal.aborted || !live.current) return;
+        setPage((s) => ({ ...(s.key === reqKey ? s : { key: reqKey, items: [], total: 0, syncedAt: '' }), loading: false, error, more: false }));
       },
     );
   };
-  useEffect(() => setPage({ items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' }), [key]);
   const wasSyncing = useRef(syncing);
   useEffect(() => {
     load(0);
@@ -188,6 +203,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
 
   const [sent, setSent] = useState(() => new Map());
   const add = async (url, label) => {
+    if (offline) return;
     setSent((m) => new Map(m).set(url, { busy: true }));
     let result = null;
     try {
@@ -195,8 +211,9 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
       result = r.results && r.results[0];
     } catch (e) {
       result = e && e.details && e.details.results ? e.details.results[0] : null;
-      if (!result) app.toast({ message: `Couldn't add “${label}”: ${(e && e.message) || 'the request failed'}`, role: 'danger' });
+      if (!result && live.current) app.toast({ message: `Couldn't add “${label}”: ${(e && e.message) || 'the request failed'}`, role: 'danger' });
     }
+    if (!live.current) return;
     setSent((m) => new Map(m).set(url, { busy: false, view: result ? resultView(result) : null }));
     if (result && result.job && result.job.id && app.watchJobs) app.watchJobs([result.job.id]);
     const recId = result && result.job && result.job.resource && result.job.resource.id;
@@ -204,12 +221,13 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
     else if (result) reloadIds();
   };
   const sync = async () => {
+    if (offline) return;
     try {
       await syncAppleLibrary();
     } catch (e) {
-      if (!(e && e.code === 'apple_library_sync_running')) app.toast({ message: `Couldn't sync: ${(e && e.message) || 'the request failed'}`, role: 'danger' });
+      if (!(e && e.code === 'apple_library_sync_running') && live.current) app.toast({ message: `Couldn't sync: ${(e && e.message) || 'the request failed'}`, role: 'danger' });
     }
-    reloadStatus();
+    if (live.current) reloadStatus();
   };
   const [open, setOpen] = useState('');
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -218,11 +236,12 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
     setBulkOpen(false);
   }, [kind]);
 
+  const cur = page.key === key ? page : { key, items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' };
   const st = status.data;
-  const unavailable = (st && !st.available) || (page.error && page.error.code === 'apple_library_unavailable');
+  const unavailable = (st && !st.available) || (cur.error && cur.error.code === 'apple_library_unavailable');
   const last = st && st.last_sync;
-  const left = Math.max(0, page.total - page.items.length);
-  const canBulk = kind !== 'artists' && page.items.length > 0;
+  const left = Math.max(0, cur.total - cur.items.length);
+  const canBulk = kind !== 'artists' && cur.items.length > 0;
   if (unavailable) {
     return html`<${Notice} role="warning" icon="key" action=${html`<a class="link" href=${settingsHash('account')}>Account settings</a>`}>
       ${st && st.reason === 'disabled' ? 'The Apple Music library is turned off for this account.' : st && st.reason === 'token_refused' ? 'Apple refused the account’s token.' : 'No signed-in account to read the Apple Music library with.'}
@@ -238,9 +257,9 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
         <span class="library-check-actions">
           ${accounts.length > 0 && html`<${Button} variant="secondary" size="sm" icon="upload" onClick=${() => setCloudModal({ kind: 'upload' })}>Upload to cloud</${Button}>`}
           ${canBulk
-            ? html`<${Button} variant="secondary" size="sm" icon="download" onClick=${() => setBulkOpen(true)}>${appleBulkButtonLabel(kind, filters.q)}</${Button}>`
+            ? html`<${Button} variant="secondary" size="sm" icon="download" disabled=${offline} onClick=${() => setBulkOpen(true)}>${appleBulkButtonLabel(kind, filters.q)}</${Button}>`
             : null}
-          <${Button} size="sm" icon="rotate" room=${syncing ? 'Sync now' : 'Syncing…'} disabled=${syncing} aria-busy=${syncing ? 'true' : undefined} onClick=${sync}>${syncing ? 'Syncing…' : 'Sync now'}</${Button}>
+          <${Button} size="sm" icon="rotate" room=${syncing ? 'Sync now' : 'Syncing…'} disabled=${syncing || offline} aria-busy=${syncing ? 'true' : undefined} onClick=${sync}>${syncing ? 'Syncing…' : 'Sync now'}</${Button}>
         </span>
       </div>
     </div>
@@ -264,6 +283,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
           kind=${kind}
           q=${filters.q}
           syncing=${syncing}
+          offline=${offline}
           onClose=${() => setBulkOpen(false)}
           onQueued=${() => {
             setBulkOpen(false);
@@ -272,15 +292,15 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
         />`
       : null}
     <div class="card card-flush" data-section="apple-items"><div class="card-body">
-          ${page.error && page.items.length === 0
-            ? html`<${ErrorNote} title="Couldn't load the Apple Music library" error=${page.error} onRetry=${() => load(0)} />`
-            : page.loading && page.items.length === 0
+          ${cur.error && cur.items.length === 0
+            ? html`<${ErrorNote} title="Couldn't load the Apple Music library" error=${cur.error} onRetry=${() => load(0)} />`
+            : cur.loading && cur.items.length === 0
               ? html`<${SkeletonJobRows} n=${6} />`
-              : page.items.length === 0
-                ? html`<${Empty} icon="music" title=${filters.q ? 'Nothing matches' : page.syncedAt ? 'Nothing here' : 'Not synced yet'} />`
+              : cur.items.length === 0
+                ? html`<${Empty} icon="music" title=${filters.q ? 'Nothing matches' : cur.syncedAt ? 'Nothing here' : 'Not synced yet'} />`
                 : html`<ul class="apple-list">
-                    ${page.items.map((it) => html`<${AppleRow}
-                      key=${it.id} it=${it} kind=${kind} ids=${ids} sent=${sent} add=${add}
+                    ${cur.items.map((it) => html`<${AppleRow}
+                      key=${it.id} it=${it} kind=${kind} ids=${ids} sent=${sent} add=${add} offline=${offline}
                       open=${open === it.id} onOpen=${() => setOpen(open === it.id ? '' : it.id)}
                       onTransfer=${(kind === 'albums' || kind === 'playlists') && it.url && eligibleCloudTargets(accounts, st?.account_id).length > 0
                         ? () => setCloudModal({ kind: 'transfer', source: { url: it.url, title: it.name, artist: it.artist_name, kind, accountId: st?.account_id, storefront: st?.region } })
@@ -288,7 +308,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
                     />`)}
                   </ul>`}
           ${left > 0
-            ? html`<div class="load-more"><${Button} onClick=${() => load(page.items.length)} disabled=${page.more}>${page.more ? 'Loading…' : `Load more (${count(left)} left)`}</${Button}></div>`
+            ? html`<div class="load-more"><${Button} onClick=${() => load(cur.items.length)} disabled=${cur.more || offline}>${cur.more ? 'Loading…' : `Load more (${count(left)} left)`}</${Button}></div>`
             : null}
         </div></div>
   </div>`;
@@ -304,7 +324,7 @@ const recordOf = (it, kind, ids) => {
   return id && (kind === 'albums' || kind === 'playlists' || kind === 'music-videos') && ids.has(id) ? id : '';
 };
 
-function AppleRow({ it, kind, ids, sent, add, open, onOpen, onTransfer }) {
+function AppleRow({ it, kind, ids, sent, add, offline, open, onOpen, onTransfer }) {
   const rec = recordOf(it, kind, ids);
   const s = it.url ? sent.get(it.url) : null;
   const sub = [
@@ -321,7 +341,7 @@ function AppleRow({ it, kind, ids, sent, add, open, onOpen, onTransfer }) {
   else if (kind === 'artists' && it.catalog_id) action = html`<a class="btn btn-secondary btn-sm" href=${buildHash('new', { artist: it.catalog_id })}><${Icon} name="chevron-right" /><span>Albums</span></a>`;
   else if (libraryOnly) action = html`<${Button} size="sm" icon=${open ? 'chevron-up' : 'chevron-down'} aria-expanded=${String(open)} onClick=${onOpen}>Tracks</${Button}>`;
   else if (s && s.view) action = html`<span class="status-text" data-role=${s.view.role}><${Icon} name=${s.view.icon} size="sm" /><span>${s.view.label}</span></span>`;
-  else if (it.url) action = html`<${Button} size="sm" icon="plus" aria-busy=${s && s.busy ? 'true' : undefined} disabled=${Boolean(s && s.busy)} onClick=${() => add(it.url, it.name)}>Add</${Button}>`;
+  else if (it.url) action = html`<${Button} size="sm" icon="plus" aria-busy=${s && s.busy ? 'true' : undefined} disabled=${Boolean(s && s.busy) || offline} onClick=${() => add(it.url, it.name)}>Add</${Button}>`;
   return html`<li class="apple-item" data-kind=${kind} data-marked=${rec ? '' : undefined}>
     <div class="apple-row" data-row>
       <${Artwork} url=${it.artwork_url} px=${100} widths=${[40, 80, 120]} sizes="40px" className=${kind === 'artists' ? 'art-40 art-round' : 'art-40'} />
@@ -334,12 +354,12 @@ function AppleRow({ it, kind, ids, sent, add, open, onOpen, onTransfer }) {
         ${action}
       </span>
     </div>
-    ${open ? html`<${PlaylistTracks} id=${it.id} sent=${sent} add=${add} />` : null}
+    ${open ? html`<${PlaylistTracks} id=${it.id} sent=${sent} add=${add} offline=${offline} />` : null}
   </li>`;
 }
 
 /** A library-only playlist's tracks, each with Add when it has a catalog link. */
-function PlaylistTracks({ id, sent, add }) {
+function PlaylistTracks({ id, sent, add, offline }) {
   const [state, setState] = useState({ items: null, error: null });
   useEffect(() => {
     let live = true;
@@ -368,7 +388,7 @@ function PlaylistTracks({ id, sent, add }) {
           ${s && s.view
             ? html`<span class="status-text" data-role=${s.view.role}><${Icon} name=${s.view.icon} size="sm" /><span>${s.view.label}</span></span>`
             : t.url
-              ? html`<${Button} size="sm" variant="ghost" icon="plus" aria-label=${`Add ${t.name}`} title="Add" disabled=${Boolean(s && s.busy)} onClick=${() => add(t.url, t.name)} />`
+              ? html`<${Button} size="sm" variant="ghost" icon="plus" aria-label=${`Add ${t.name}`} title="Add" disabled=${offline || Boolean(s && s.busy)} onClick=${() => add(t.url, t.name)} />`
               : null}
         </span>
       </li>`;
@@ -377,41 +397,52 @@ function PlaylistTracks({ id, sent, add }) {
 }
 
 /** Preview & confirm bulk download of cached Apple Music library items. */
-function AppleBulkDownloadDialog({ kind, q, syncing, onClose, onQueued }) {
+function AppleBulkDownloadDialog({ kind: currentKind, q: currentQuery, syncing, offline = false, onClose, onQueued }) {
   const app = useApp();
-  const [state, setState] = useState({ loading: true, preview: null, error: null });
-  const [submitting, setSubmitting] = useState(false);
-  const live = useRef(true);
+  // Keep the preview, title and target together until the submit settles.
+  // A failed write then resumes previewing the latest filter.
+  const [pending, setPending] = useState(null);
+  const submitting = !!pending;
+  const { kind, q } = pending || { kind: currentKind, q: currentQuery };
+  const reqKey = `${kind}|${q}`;
+  const [state, setState] = useState({ reqKey, loading: true, preview: null, error: null });
+  const submittingRef = useRef(false);
+  const live = useMountedRef();
   const previewCtrl = useRef(null);
 
   const loadPreview = async () => {
+    if (submittingRef.current || offline) return;
     previewCtrl.current?.abort();
     const ctrl = new AbortController();
     previewCtrl.current = ctrl;
-    setState({ loading: true, preview: null, error: null });
+    const key = reqKey;
+    setState({ reqKey: key, loading: true, preview: null, error: null });
     try {
       const body = { kind, preview: true, ...(q ? { q } : {}) };
       const preview = await downloadAppleLibrary(body, { signal: ctrl.signal });
-      if (ctrl.signal.aborted) return;
-      setState({ loading: false, preview, error: null });
+      if (ctrl.signal.aborted || !live.current || submittingRef.current) return;
+      setState({ reqKey: key, loading: false, preview, error: null });
     } catch (error) {
-      if (ctrl.signal.aborted) return;
-      setState({ loading: false, preview: null, error });
+      if (ctrl.signal.aborted || !live.current || submittingRef.current) return;
+      setState({ reqKey: key, loading: false, preview: null, error });
     }
   };
 
   useEffect(() => {
-    live.current = true;
+    if (offline || submittingRef.current) return;
     loadPreview();
-    return () => {
-      live.current = false;
-      previewCtrl.current?.abort();
-    };
-  }, [kind, q]);
+    return () => previewCtrl.current?.abort();
+  }, [kind, q, offline]);
+
+  const stale = state.reqKey !== reqKey;
+  const loading = state.loading || stale;
+  const p = stale ? null : state.preview;
+  const err = stale ? null : state.error;
 
   const confirm = async () => {
-    if (submitting || !state.preview || state.preview.eligible === 0) return;
-    setSubmitting(true);
+    if (submittingRef.current || offline || loading || !p || p.eligible === 0) return;
+    submittingRef.current = true;
+    setPending({ kind, q });
     setState((s) => (s.error ? { ...s, error: null } : s));
     try {
       const body = { kind, preview: false, ...(q ? { q } : {}) };
@@ -420,13 +451,13 @@ function AppleBulkDownloadDialog({ kind, q, syncing, onClose, onQueued }) {
       app.toast(appleBulkToast(kind, res));
       onQueued();
     } catch (error) {
+      submittingRef.current = false;
       if (!live.current) return;
       setState((s) => ({ ...s, error }));
-      setSubmitting(false);
+      setPending(null);
     }
   };
 
-  const p = state.preview;
   const skipped = p
     ? [
         p.skipped_downloaded > 0 ? { label: 'Already downloaded', value: p.skipped_downloaded, role: 'success' } : null,
@@ -446,21 +477,21 @@ function AppleBulkDownloadDialog({ kind, q, syncing, onClose, onQueued }) {
         <h2 id="apple-bulk-title" class="card-title apple-bulk-title">${appleBulkTitle(kind)}</h2>
         ${q ? html`<span class="apple-bulk-filter">Filter: “${q}”</span>` : null}
       </div>
-      ${!state.loading && p && p.eligible === 0
+      ${!loading && p && p.eligible === 0
         ? html`<p class="apple-bulk-sub">All matching items are already downloaded, queued, or unavailable.</p>`
-        : !state.loading && p && kind === 'albums' && p.eligible > 0
+        : !loading && p && kind === 'albums' && p.eligible > 0
           ? html`<p class="apple-bulk-sub">Queued per album; tracks already on disk are skipped.</p>`
           : null}
     </div>
 
-    ${state.loading ? html`<p class="apple-bulk-sub">Checking eligible items…</p>` : null}
-    ${state.error
+    ${loading ? html`<p class="apple-bulk-sub">Checking eligible items…</p>` : null}
+    ${err
       ? html`<${Notice} role="danger" icon="circle-x">
-          <span>${state.error.message || 'Could not inspect the Apple Music library.'}</span>
+          <span>${err.message || 'Could not inspect the Apple Music library.'}</span>
         </${Notice}>`
       : null}
 
-    ${!state.loading && p && (p.eligible > 0 || skipped.length > 0)
+    ${!loading && p && (p.eligible > 0 || skipped.length > 0)
       ? html`<div class="apple-bulk-stats">
           ${p.eligible > 0
             ? html`<div class="apple-bulk-row apple-bulk-row-primary">
@@ -481,12 +512,12 @@ function AppleBulkDownloadDialog({ kind, q, syncing, onClose, onQueued }) {
 
     <div class="apple-bulk-foot">
       <${Button} variant="secondary" disabled=${submitting} onClick=${onClose}>Cancel</${Button}>
-      ${state.error && !p
-        ? html`<${Button} variant="primary" onClick=${loadPreview}>Retry</${Button}>`
+      ${err && !p
+        ? html`<${Button} variant="primary" disabled=${loading || submitting || offline} onClick=${loadPreview}>Retry</${Button}>`
         : html`<${Button}
             variant="primary"
             room=${['Queue downloads', 'Queueing…']}
-            disabled=${state.loading || submitting || !p || p.eligible === 0}
+            disabled=${loading || submitting || offline || !p || p.eligible === 0}
             onClick=${confirm}
           >${submitting ? 'Queueing…' : 'Queue downloads'}</${Button}>`}
     </div>

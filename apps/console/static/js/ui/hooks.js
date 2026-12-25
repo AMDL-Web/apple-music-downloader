@@ -2,6 +2,16 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from './preact.js';
 
+/** Async handlers may outlive the dialog or account that launched them. */
+export function useMountedRef() {
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return mounted;
+}
+
 const nowListeners = new Set();
 let nowTimer = null;
 
