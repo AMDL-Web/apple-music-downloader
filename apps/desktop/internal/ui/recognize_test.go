@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -596,6 +597,74 @@ func TestRecognizeAutoPlayContinuesSyncedAfterPrefetch(t *testing.T) {
 	}
 	if startedStart.Position < 65*time.Second || startedStart.Position > 70*time.Second {
 		t.Fatalf("initial live Position = %v, want ~65.5s (61.5s offset + 4s window)", startedStart.Position)
+	}
+	assertNoTesterDiagnostics(t, tt)
+}
+
+func TestRecognizeMicImmediateFailureResumesAsyncPausedPlayerAndStopsBeforeResume(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoOver(t, nil)
+
+	p := NewPlayback()
+	p.Available.Set(true)
+	var events []string
+	// Real player commands are asynchronous: "pause" does not flip p.playing
+	// to false before StartAudioCapture returns or rejects on the next tick.
+	p.Send = func(cmd string, _ float64) {
+		events = append(events, "player:"+cmd)
+	}
+	a.Player = p
+	p.Begin([]listening.Track{{ID: "9001", Title: "VEIL"}}, listening.Start{})
+	p.Update(listening.Status{ID: "9001", Playing: true})
+
+	var triggerErr func(string)
+	a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), onError func(string)) (func(), error) {
+		triggerErr = onError
+		return func() { events = append(events, "capture:stop") }, nil
+	}
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Loaded && tt.HasText(locales.NavRecognize())
+	})
+	if err := tt.Click(locales.NavRecognize()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.RecognizeListen()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	// Async error arrives before the player's paused status update lands.
+	triggerErr("InvalidStateError: AudioSession category is not compatible")
+	tt.Frame()
+
+	wantErrEvents := []string{"player:pause", "capture:stop", "player:resume"}
+	if strings.Join(events, ",") != strings.Join(wantErrEvents, ",") {
+		t.Fatalf("events on immediate async error = %v, want %v", events, wantErrEvents)
+	}
+
+	// Manual stop must also release capture before resuming playback so browser
+	// AudioSession switches back from play-and-record to playback first.
+	events = nil
+	p.Update(listening.Status{ID: "9001", Playing: true})
+	if err := tt.Click(locales.RecognizeListen()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	p.Update(listening.Status{ID: "9001", Playing: false})
+	if err := tt.Click(locales.RecognizeStop()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	wantStopEvents := []string{"player:pause", "capture:stop", "player:resume"}
+	if strings.Join(events, ",") != strings.Join(wantStopEvents, ",") {
+		t.Fatalf("events on manual stop = %v, want %v", events, wantStopEvents)
 	}
 	assertNoTesterDiagnostics(t, tt)
 }
