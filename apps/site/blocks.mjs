@@ -103,5 +103,5 @@ export const tabs = (label, items, { cls = '', listCls = '' } = {}) =>
 
 // Its style is listed in the page's Content-Security-Policy, so the page
 // keeps it apart as well.
-export const NOSCRIPT_STYLE = '.tablist,.copy,.theme{display:none!important}.screens,.chapters{display:block!important}.panel[hidden]{display:block!important;opacity:1!important;visibility:visible!important;filter:none!important;translate:none!important}.panel+.panel{margin-top:24px}';
+export const NOSCRIPT_STYLE = '.tablist,.copy,.theme{display:none!important}.screens,.chapters{display:block!important}.panel[hidden]{display:block!important;opacity:1!important;visibility:visible!important;pointer-events:auto!important;filter:none!important;translate:none!important}.panel+.panel{margin-top:24px}';
 export const NOSCRIPT_TABS = { style: NOSCRIPT_STYLE, html: `<noscript><style>${NOSCRIPT_STYLE}</style></noscript>` };

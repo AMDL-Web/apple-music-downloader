@@ -11,10 +11,18 @@
   // Light, dark or the system's: both theme switches (header and menu) show
   // the choice.
   const switches = [...document.querySelectorAll('[data-theme-set]')];
+  // Keep each original media query so returning to System follows OS
+  // changes for the screenshots and for browser chrome together.
+  const themeMedia = ['light', 'dark'].map(theme => {
+    const query = '(prefers-color-scheme: ' + theme + ')';
+    const nodes = document.querySelectorAll('picture source[media="' + query + '"], meta[name="theme-color"][media="' + query + '"]');
+    return { theme, query, nodes };
+  });
   const showTheme = () => {
     const current = root.getAttribute('data-theme') || 'system';
-    for (const source of document.querySelectorAll('picture source')) {
-      source.media = current === 'system' ? '(prefers-color-scheme: dark)' : current === 'dark' ? 'all' : 'not all';
+    for (const { theme, query, nodes } of themeMedia) {
+      const media = current === 'system' ? query : current === theme ? 'all' : 'not all';
+      for (const node of nodes) if (node.media !== media) node.media = media;
     }
     for (const b of switches) {
       const on = b.dataset.themeSet === current;
@@ -23,6 +31,9 @@
     }
   };
   showTheme();
+  // The preload scanner only knows the system theme. Start the high-priority
+  // request once the saved override has selected the right picture source.
+  document.querySelector('#panel-view-search img').loading = 'eager';
   for (const b of switches) {
     b.addEventListener('click', () => {
       const value = b.dataset.themeSet;
@@ -74,23 +85,47 @@
   const steps = [...feature.querySelectorAll('[role=tab]')];
   const panels = [...feature.querySelectorAll('[role=tabpanel]')];
   const last = steps.length - 1;
-  let boundary, stride, current = 0, previousScroll, selectStep;
+  let boundary, stride, phaseBeforeUnpin, current = 0, previousScroll, selectStep;
   function measureFeatures() {
+    const oldStride = stride;
+    const oldBoundary = boundary;
     const space = innerHeight - stage.offsetHeight;
     const pin = Math.max(0, Math.floor(space / 2));
-    // A phone's address bar can change innerHeight mid-gesture. Keep chapter
-    // boundaries a fixed distance apart in the single-column layout.
+    // Let the browser anchor ordinary content reflow. Only compensate for
+    // the change in the sticky spacer that this function makes itself.
+    const top = feature.getBoundingClientRect().top;
+    const y = scrollY;
     const interval = innerWidth <= 760 ? 600 : Math.round(Math.max(400, Math.min(800, innerHeight * .8)));
     stride = reduced.matches || space < 0 ? 0 : interval;
     feature.classList.toggle('pinned', !!stride);
     feature.style.setProperty('--pin', (stride ? pin : 0) + 'px');
-    feature.style.setProperty('--travel', stride * (last + 1) + 'px');
-    boundary = feature.getBoundingClientRect().top + scrollY - pin;
+    feature.style.setProperty('--travel', stride * steps.length + 'px');
+    boundary = top + y - pin;
     previousScroll = undefined;
     if (!stride) {
       for (const step of steps) step.style.removeProperty('--progress');
       for (const panel of panels) panel.style.removeProperty('--phase');
     }
+
+    if (oldStride === undefined || (oldStride === stride && oldBoundary === boundary)) return;
+    let target;
+    if (oldStride && y >= oldBoundary && y <= oldBoundary + oldStride * steps.length) {
+      // Retain the fractional chapter, including small scroll reversals.
+      const cursor = (y - oldBoundary) / oldStride;
+      if (!stride) phaseBeforeUnpin = clamp(cursor - current);
+      target = boundary + cursor * stride;
+    } else if (
+      oldStride !== stride &&
+      (oldStride
+        ? y > oldBoundary + oldStride * steps.length
+        : top + stage.offsetHeight <= 0 || (top < 0 && phaseBeforeUnpin === undefined && top + stage.offsetHeight <= pin + stage.offsetHeight / 2))
+    ) {
+      target = y + (stride - oldStride) * steps.length;
+    } else if (!oldStride && stride && top <= pin) {
+      target = boundary + stride * (current + (phaseBeforeUnpin ?? (current ? .5 : 0)));
+    }
+    if (stride) phaseBeforeUnpin = undefined;
+    if (target !== undefined && Math.abs(target - scrollY) >= 1) scrollTo({ top: target, behavior: 'instant' });
   }
 
   function updateFeatures() {
@@ -124,6 +159,7 @@
       }
       if (chapters) {
         current = tabs.indexOf(tab);
+        if (!stride) phaseBeforeUnpin = undefined;
         chapters.classList.toggle('back', previous > current);
         if (stride && !scrolling && previous !== current) {
           // Jump directly to the requested chapter without playing the ones in between.
@@ -136,7 +172,9 @@
         gallery.classList.toggle('back', previous > tabs.indexOf(tab));
         position = undefined;
         draw();
-        if (tour.getBoundingClientRect().top > innerHeight * .26) tour.scrollIntoView({ block: 'start' });
+      }
+      if (gallery && ((!search.hidden && search.classList.contains('flying')) || tour.getBoundingClientRect().top > innerHeight * .26)) {
+        tour.scrollIntoView({ block: 'start' });
       }
     };
     if (chapters) selectStep = select;

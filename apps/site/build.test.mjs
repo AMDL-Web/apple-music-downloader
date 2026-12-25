@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import vm from 'node:vm';
 
-import { LANGS, PRIVATE_ADDRESS, build, loadContent } from './build.mjs';
+import { LANGS, PRIVATE_ADDRESS, build, inline, loadContent } from './build.mjs';
 import { MCP_TOOLS } from './capabilities.mjs';
 import { OG_SIZE, findChrome, pngSize, renderOg } from './og.mjs';
 
@@ -47,7 +48,89 @@ try {
   chrome = findChrome();
 } catch {}
 
+function chromeDumpArgs(profileDir, file, windowSize) {
+  return [
+    '--headless',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--hide-scrollbars',
+    '--force-device-scale-factor=1',
+    `--window-size=${windowSize}`,
+    `--user-data-dir=${profileDir}`,
+    '--dump-dom',
+    pathToFileURL(file).href,
+  ];
+}
+
 describe('Open Graph card', () => {
+  test('findChrome honors CHROME override and detects Linux, macOS, and Windows browsers', () => {
+    assert.equal(findChrome({ CHROME: '/custom/chrome' }, { platform: 'win32', existsSync: () => false }), '/custom/chrome');
+
+    const withFiles = (files) => {
+      const known = new Set(files);
+      return (p) => known.has(p);
+    };
+
+    assert.equal(
+      findChrome({ PATH: '/usr/local/bin:/usr/bin' }, { platform: 'linux', existsSync: withFiles(['/usr/bin/chromium']) }),
+      '/usr/bin/chromium',
+    );
+    assert.equal(
+      findChrome(
+        { PATH: '' },
+        { platform: 'darwin', existsSync: withFiles(['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']) },
+      ),
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    );
+
+    const winEnv = {
+      Path: 'C:\\Windows\\System32;"C:\\Tools\\Browser"',
+      ProgramFiles: 'C:\\Program Files',
+      'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+      LocalAppData: 'C:\\Users\\dev\\AppData\\Local',
+    };
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles([
+          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Users\\dev\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+        ]),
+      }),
+      'C:\\Users\\dev\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+      'user-installed Chrome takes priority over preinstalled Edge',
+    );
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles(['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe']),
+      }),
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    );
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles(['C:\\Program Files (x86)\\Chromium\\Application\\chrome.exe']),
+      }),
+      'C:\\Program Files (x86)\\Chromium\\Application\\chrome.exe',
+    );
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles(['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe']),
+      }),
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    );
+    assert.equal(
+      findChrome(winEnv, {
+        platform: 'win32',
+        existsSync: withFiles(['C:\\Tools\\Browser\\chrome.exe']),
+      }),
+      'C:\\Tools\\Browser\\chrome.exe',
+    );
+    assert.throws(() => findChrome({}, { platform: 'win32', existsSync: () => false }), /no Chrome found/);
+  });
+
   test('pngSize reads a PNG header and rejects other files', () => {
     const head = Buffer.alloc(24);
     head.write('\x89PNG\r\n\x1a\n', 0, 'latin1');
@@ -124,7 +207,26 @@ describe('built site', () => {
         const gaps = [first.top - group.top, group.bottom - first.bottom, first.left - group.left, group.right - last.right];
         if (Math.max(...gaps) - Math.min(...gaps) > .1) failures.push('uneven control padding: ' + gaps);
       }
+      // While the sleeves are still flying, switching back to Search must
+      // finish their landing even when the tabs are already near the top.
       const tour = document.getElementById('tour');
+      const search = document.getElementById('panel-view-search');
+      document.documentElement.style.scrollBehavior = 'auto';
+      scrollTo({ top: bounds(tour).top + scrollY - innerHeight / 4, behavior: 'instant' });
+      dispatchEvent(new Event('resize'));
+      document.getElementById('tab-view-hero').click();
+      document.getElementById('tab-view-search').click();
+      dispatchEvent(new Event('resize'));
+      if (search.hidden || search.classList.contains('flying')) failures.push('Search screenshot still masked');
+
+      // A manually selected theme may differ from the system setting.
+      for (const theme of ['light', 'dark', 'system']) {
+        document.querySelector('.theme-head [data-theme-set="' + theme + '"]').click();
+        const dark = theme === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : theme === 'dark';
+        const colors = all('meta[name="theme-color"]').filter(m => matchMedia(m.media).matches);
+        if (colors.length !== 1 || colors[0].content !== (dark ? '#101112' : '#faf9f6')) failures.push('theme-color: ' + theme);
+        if (all('picture source').some(s => matchMedia(s.media).matches !== dark)) failures.push('artwork: ' + theme);
+      }
       tour.scrollIntoView({ behavior: 'instant' });
       dispatchEvent(new Event('resize'));
       const screen = bounds(tour.querySelector('picture'));
@@ -180,6 +282,10 @@ describe('built site', () => {
       // it reveals. A visible link can still inherit pointer-events: none.
       feature.classList.remove('pinned');
       document.head.insertAdjacentHTML('beforeend', document.querySelector('noscript').textContent);
+      for (const panel of all('.panel[hidden]')) {
+        const css = getComputedStyle(panel);
+        if (css.display === 'none' || css.pointerEvents === 'none') failures.push('inert fallback: ' + panel.id);
+      }
       for (const link of all('.chapters .panel a')) {
         link.scrollIntoView({ block: 'center', behavior: 'instant' });
         const rect = bounds(link);
@@ -194,10 +300,11 @@ describe('built site', () => {
         .replace('</body>', `<script>${probe}</script></body>`);
       const file = path.join(out, code, 'check.html');
       fs.writeFileSync(file, html);
-      const result = execFileSync(chrome, [
-        '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--window-size=1280,800',
-        `--user-data-dir=${path.join(out, 'profile')}`, '--dump-dom', pathToFileURL(file).href,
-      ], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
+      const result = execFileSync(
+        chrome,
+        chromeDumpArgs(path.join(out, `profile-${code}`), file, '1280,800'),
+        { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
       assert.equal(result.match(/<body>([\s\S]*?)<\/body>/)?.[1].slice(0, 500), 'layout passed', code);
     }
   });
@@ -228,15 +335,81 @@ describe('built site', () => {
             errors.push('lost chapter at ' + height);
           }
         }
+        // A change of width can alter both the chapter stride and whether
+        // the stage fits. Cross the breakpoint and both pinning thresholds.
+        function resize(width, height) {
+          frame.width = width;
+          frame.height = height;
+          frame.getBoundingClientRect();
+          w.dispatchEvent(new w.Event('resize'));
+        }
+        for (const [width,height] of [[1152,1000],[1152,420],[1152,840],[960,800],[761,600],[320,568],[390,760]]) {
+          resize(width, height);
+          if (doc.documentElement.scrollWidth > w.innerWidth + 1) errors.push('page overflow at ' + width);
+          const r = stage.getBoundingClientRect();
+          if (files.getAttribute('aria-selected') !== 'true' || r.top >= height || r.bottom <= 0) {
+            errors.push('chapter lost at ' + width + 'x' + height);
+          }
+        }
+        const feature = doc.getElementById('formats');
+        w.scrollBy({ top: feature.getBoundingClientRect().bottom + 80, behavior: 'instant' });
+        for (const height of [400, 760]) {
+          resize(390, height);
+          if (Math.abs(feature.getBoundingClientRect().bottom + 80) > 1) errors.push('reading position lost at ' + height);
+        }
+        // In the transition band where the last chapter is scrolling out and
+        // Downloads sits in the lower viewport, height changes must still
+        // compensate for the sticky spacer instead of jumping past Downloads.
+        const scrollToTransition = (width, height, bottom) => {
+          resize(width, height);
+          w.scrollBy({ top: feature.getBoundingClientRect().bottom - bottom, behavior: 'instant' });
+          w.dispatchEvent(new w.Event('scroll'));
+        };
+        scrollToTransition(390, 760, 240);
+        for (const height of [400, 760]) {
+          resize(390, height);
+          const bottom = feature.getBoundingClientRect().bottom;
+          if (bottom <= 0 || bottom >= height) errors.push('transition band lost at 390x' + height + ' (' + Math.round(bottom) + ')');
+        }
+        scrollToTransition(1152, 840, 260);
+        resize(1152, 1000);
+        if (Math.abs(feature.getBoundingClientRect().bottom - 260) > 1) {
+          errors.push('transition band drifted at 1152x1000 (' + Math.round(feature.getBoundingClientRect().bottom) + ')');
+        }
+        for (const height of [420, 840]) {
+          resize(1152, height);
+          const bottom = feature.getBoundingClientRect().bottom;
+          if (bottom <= 0 || bottom >= height) errors.push('transition band lost at 1152x' + height + ' (' + Math.round(bottom) + ')');
+        }
         document.body.textContent = errors.join(', ') || 'resize passed';
       };
       frame.srcdoc = ${src};
     </script>`);
-    const result = execFileSync(chrome, [
-      '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
-      `--user-data-dir=${path.join(out, 'profile')}`, '--dump-dom', pathToFileURL(file).href,
-    ], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    const result = execFileSync(
+      chrome,
+      chromeDumpArgs(path.join(out, 'profile-mobile'), file, '1280,1080'),
+      { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
     assert.equal(result.match(/<body>([\s\S]*?)<\/body>/)?.[1].slice(0, 200), 'resize passed');
+  });
+
+  test('each tab labels a panel and images declare alternatives without scripts', () => {
+    for (const { code } of LANGS) {
+      const html = pages[`${code}/index.html`];
+      assert.equal([...html.matchAll(/<h1\b/g)].length, 1);
+      assert.match(html, /<a class="skip" href="#main">/);
+      assert.match(html, /<main id="main">/);
+      for (const [img] of html.matchAll(/<img\b[^>]*>/g)) assert.match(img, /\salt="/);
+      const tabs = [...html.matchAll(/<button\b[^>]*role="tab"[^>]*>/g)].map(([tag]) => tag);
+      assert.ok(tabs.length > 0);
+      const panels = [...html.matchAll(/<div\b[^>]*role="tabpanel"[^>]*>/g)].map(([tag]) => tag);
+      assert.equal(panels.length, tabs.length);
+      for (const tab of tabs) {
+        const id = /\sid="([^"]+)"/.exec(tab)?.[1];
+        const target = /\saria-controls="([^"]+)"/.exec(tab)?.[1];
+        assert.ok(panels.some(tag => tag.includes(' id="' + target + '"') && tag.includes(' aria-labelledby="' + id + '"')), tab);
+      }
+    }
   });
 
   test('each language page declares its language and links the other', () => {
@@ -262,6 +435,23 @@ describe('built site', () => {
     assert.match(root, /<meta property="og:image:height" content="630">/);
     assert.match(root, /<meta name="twitter:card" content="summary_large_image">/);
     assert.match(root, /<meta name="twitter:image" content="https:\/\/example\.org\/amdl\/og\.png">/);
+  });
+
+  test('preserve query parameters in Markdown links and on language redirects', () => {
+    assert.equal(inline('[go](/?a=1&b=2)'), '<a href="/?a=1&amp;b=2">go</a>');
+    const open = '<script>';
+    const start = pages['index.html'].indexOf(open);
+    const end = pages['index.html'].indexOf('</script>', start + open.length);
+    assert.ok(start !== -1 && end !== -1, 'root page should contain an inline redirect script');
+    const script = pages['index.html'].slice(start + open.length, end);
+    for (const { code } of LANGS) {
+      let url;
+      vm.runInNewContext(script, {
+        localStorage: { getItem: () => code },
+        location: { search: '?a=1&b=2', hash: '#install', replace: (to) => { url = to; } },
+      });
+      assert.equal(url, code + '/?a=1&b=2#install');
+    }
   });
 
   test('every local link and anchor resolves', () => {

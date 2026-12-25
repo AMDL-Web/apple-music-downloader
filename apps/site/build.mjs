@@ -79,7 +79,7 @@ export function inline(s) {
       if (part.startsWith('`') && part.endsWith('`') && part.length > 1) return `<code>${esc(part.slice(1, -1))}</code>`;
       return esc(part)
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-        .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, href) => `<a href="${esc(expand(href))}">${text}</a>`);
+        .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, href) => `<a href="${expand(href)}">${text}</a>`);
     })
     .join('');
 }
@@ -245,7 +245,7 @@ function tour(s, lang) {
     return {
       id: `view-${id}`,
       labelHtml: `${icon(glyph, 18)}<span>${esc(shot.tab)}</span>`,
-      html: `<figure><picture>${source}<img width="1920" height="1200" src="${src}" alt="${esc(shot.alt)}" ${index ? 'loading="lazy"' : 'fetchpriority="high"'}></picture>
+      html: `<figure><picture>${source}<img width="1920" height="1200" src="${src}" alt="${esc(shot.alt)}" loading="lazy"${index ? '' : ' fetchpriority="high"'}></picture>
         <figcaption>${esc(shot.caption)}</figcaption></figure>`,
     };
   });
@@ -414,7 +414,7 @@ ${footer(c, other)}
 
 // The root page sends a visitor to their language: the one they picked last,
 // else the first Chinese or English entry in navigator.languages, else English.
-const ROOT_SCRIPT = `(function(){var l;try{l=localStorage.getItem(${JSON.stringify(LANG_KEY)})}catch(e){}if(l!=="en"&&l!=="zh-CN"){l="en";var a=navigator.languages||[navigator.language||""];for(var i=0;i<a.length;i++){var s=String(a[i]).toLowerCase();if(s.indexOf("zh")===0){l="zh-CN";break}if(s.indexOf("en")===0)break}}location.replace(l+"/"+location.hash)})()`;
+const ROOT_SCRIPT = `(function(){var l;try{l=localStorage.getItem(${JSON.stringify(LANG_KEY)})}catch(e){}if(l!=="en"&&l!=="zh-CN"){l="en";var a=navigator.languages||[navigator.language||""];for(var i=0;i<a.length;i++){var s=String(a[i]).toLowerCase();if(s.indexOf("zh")===0){l="zh-CN";break}if(s.indexOf("en")===0)break}}location.replace(l+"/"+location.search+location.hash)})()`;
 const ROOT_STYLE = 'body{font:16px/1.6 system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#faf9f6;color:#18191a}@media(prefers-color-scheme:dark){body{background:#101112;color:#e6ece8}}a{color:inherit;margin:0 .75em}';
 
 export function renderRoot(base, c = loadContent('en')) {
@@ -483,7 +483,7 @@ export function loadContent(code) {
 
 export function build({ out, base = '' }) {
   const staticDir = path.join(here, 'static');
-  const read = (rel) => fs.readFileSync(path.join(staticDir, rel), 'utf8');
+  const read = (rel) => fs.readFileSync(path.join(staticDir, rel), 'utf8').replace(/\r\n/g, '\n');
   const shared = {
     css: squeeze(read('record.css') + read('site.css') + read('features.css')),
     js: read('site.js').trim(),
