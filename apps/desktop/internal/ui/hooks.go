@@ -898,25 +898,15 @@ func (a *App) hookForm(d *hookSheet) {
 					case f.Multiline:
 						fSig := d.fieldSigs[f.Key]
 						box := editorBox("", style.Height(92))
-						focused := false
+						var in *ui.TextAreaElement
 						box.Children(func() {
-							in := ui.TextAreaBase(fSig).Placeholder(placeholder).OnChange(func() {
+							in = ui.TextAreaBase(fSig).Placeholder(placeholder).OnChange(func() {
 								*d.fields[f.Key] = fSig.Peek()
 								a.Sync()
 							})
-							in.Key(key).Label(f.Label).FocusRing(false).Style(style.Grow(1), style.Font(MonoFont), style.FontSize(12))
-							in.OnFocus(func(foc bool) {
-								if focused != foc {
-									focused = foc
-									box.Repaint()
-								}
-							})
+							in.Key(key).Label(f.Label).FocusRing(false).Style(style.Grow(1), style.Font(MonoFont), style.FontSize(12), stTextCursor)
 						})
-						box.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-							if focused {
-								pt.FocusRing(r, radiusControl)
-							}
-						})
+						bindInputFocusFrame(box, in.Element, radiusControl, editorFrameHitSlop, in.Focused)
 					default:
 						fSig := d.fieldSigs[f.Key]
 						var in *ui.TextInputElement

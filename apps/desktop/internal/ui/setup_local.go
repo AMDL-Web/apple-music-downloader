@@ -565,7 +565,7 @@ func (a *App) setupRemoteWrapper() {
 				style.Height(38), style.MinWidth(88),
 				style.Padding(0, 12, 0, 12), style.Gap(5),
 				style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
-				style.Cursor(style.CursorPointer),
+				stPointerCursor,
 				style.BorderWidth(1),
 				style.Background(func() style.Color {
 					switch testVisualFn().state {

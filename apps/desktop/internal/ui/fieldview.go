@@ -913,12 +913,13 @@ func (a *App) fieldControl(f *configField, off func() bool) {
 }
 
 // numberWidth is a number field's width: room for the digits of its
-// largest value (numberDigits without one) and its unit, which it holds at
-// its right, so its edge lines up with the switches and menus above it.
+// largest value (at least minNumberDigits, or numberDigits without a cap) and
+// its unit at its right, with a usable minimum target width so short 2-digit
+// fields never collapse into tiny hit targets.
 func numberWidth(f *configField) float32 {
 	digits := numberDigits
 	if f.max > 0 {
-		digits = len(strconv.Itoa(f.max))
+		digits = max(len(strconv.Itoa(f.max)), minNumberDigits)
 	}
 	w := ui.ShapeText(strings.Repeat("0", digits), style.Of(style.Font(MonoFont), style.FontSize(12)), 0).Width
 	w += 2*fieldPadX + 4
@@ -926,6 +927,7 @@ func numberWidth(f *configField) float32 {
 		u := ui.ShapeText(unit, style.FontSize(12), 0).Width
 		w += fieldUnitGap + u
 	}
+	w = max(w, minNumberWidth)
 	if f.section == "library_sync" {
 		w = max(w, 110)
 	}
@@ -933,8 +935,13 @@ func numberWidth(f *configField) float32 {
 }
 
 // numberDigits is the digits a number field without a largest value has
-// room for.
-const numberDigits = 6
+// room for; minNumberDigits and minNumberWidth keep short bounded fields
+// comfortably clickable on both desktop and touch screens.
+const (
+	numberDigits    = 6
+	minNumberDigits = 4
+	minNumberWidth  = 64
+)
 
 func rangeText(f *configField) string {
 	if f.max > 0 {
@@ -1069,6 +1076,7 @@ func (a *App) textField(f *configField, savedFn func() string, width float32, of
 	})
 	in.OnSubmit(doCommit)
 	a.bindFieldFocus(f, in, savedFn, doCommit)
+	box.Disabled(off).DimDisabled(false)
 	in.Label(f.Label()).Disabled(off)
 	return in
 }
@@ -1431,7 +1439,7 @@ func (a *App) setField(f *configField, off func() bool) {
 			}
 			b := ui.ButtonBase().Key(v).Label(lbl).Checked(isOn).Disabled(off).Style(
 				style.Height(28), style.Padding(0, 10, 0, 10), style.Radius(radiusControl),
-				style.Align(style.Center), style.Cursor(style.CursorPointer),
+				style.Align(style.Center), stPointerCursor,
 				style.BorderWidth(1),
 				style.Background(adaptiveInk.Raise2), style.BorderColor(adaptiveInk.Line2),
 				style.Checked(style.Background(adaptiveInk.AccentSoft), style.BorderColor(adaptiveInk.Accent)),

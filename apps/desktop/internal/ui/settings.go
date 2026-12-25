@@ -709,7 +709,7 @@ func (a *App) mobileSettingsUtilityCard() {
 				}, func() {
 					row := ui.ButtonBase().Key("mobile-util-browser-files").Label(locales.BrowserFilesResume()).Style(
 						style.Width(style.Fill), style.MinHeight(52), style.Padding(9, 14), style.Gap(12),
-						style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+						style.Align(style.Center), style.Justify(style.Start), stPointerCursor,
 						style.Background(adaptiveInk.WarnSoft),
 						style.Hover(style.Background(adaptiveInk.Track)),
 						style.Pressed(style.Background(adaptiveInk.TrackPressed)),
@@ -1600,8 +1600,23 @@ func fieldBox(key string, value *ui.Signal[string], placeholder string, monoFace
 // in DIPs.
 const fieldPadX, fieldUnitGap = 10, 6
 
-// fieldBoxUnit is fieldBox with unit, when there is one, at its right.
-func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
+// fieldBoxAdornment wraps a non-focusable prefix/suffix inside an input box
+// (such as a unit label or search icon) at full inner height so clicking it
+// focuses the text input without stealing focus or adding a Tab stop.
+func fieldBoxAdornment(focus func(), pad style.Edges, children func()) ui.Element {
+	return ui.Row().Role(ui.RoleNone).KeepFocus().OnClick(focus).Style(
+		style.Height(style.Fill),
+		style.Align(style.Center),
+		style.Padding(pad),
+		style.NoShrink(true),
+		stTextCursor,
+	).Children(children)
+}
+
+// fieldBoxShell shares the outer inputRowBox frame, full-height TextInputBase
+// setup, and focus-frame reveal binding across fieldBox, fieldBoxUnit, and
+// fieldBoxSecret.
+func fieldBoxShell(key string, value *ui.Signal[string], placeholder string, monoFace bool, inPad, boxPad style.Edges, trailing func(ui.Element, *ui.TextInputElement)) (box ui.Element, in *ui.TextInputElement) {
 	box = inputRowBox("",
 		style.Grow(1),
 		style.Height(func() style.Length {
@@ -1610,49 +1625,44 @@ func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, mono
 			}
 			return style.Px(32)
 		}),
-		style.Padding(0, fieldPadX, 0, fieldPadX),
-		style.Gap(fieldUnitGap),
+		style.Padding(boxPad),
 	)
 	box.Children(func() {
 		in = ui.TextInputBase(value).Placeholder(placeholder)
-		attrs := []style.Attr{style.Grow(1), style.MinWidth(0)}
+		fontAttr := style.FontSize(13)
 		if monoFace {
-			attrs = append(attrs, style.Font(MonoFont), style.FontSize(12))
-		} else {
-			attrs = append(attrs, style.FontSize(13))
+			fontAttr = style.Of(style.Font(MonoFont), style.FontSize(12))
 		}
-		in.Key(key).Label(placeholder).FocusRing(false).Style(attrs...)
-		if unit != "" {
-			ui.Text(unit).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true))
+		in.Key(key).Label(placeholder).FocusRing(false).Style(
+			stSingleLineInput,
+			style.Padding(inPad),
+			fontAttr,
+		)
+		if trailing != nil {
+			trailing(box, in)
 		}
 	})
-	focusRingWhen(box, radiusControl, in.Focused)
+	bindInputFocusFrame(box, in.Element, radiusControl, inputFrameBorderHitSlop, in.Focused)
 	return box, in
+}
+
+// fieldBoxUnit is fieldBox with unit, when there is one, at its right.
+func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
+	if unit == "" {
+		return fieldBoxShell(key, value, placeholder, monoFace, style.Pad(0, fieldPadX, 0, fieldPadX), style.Pad(0), nil)
+	}
+	c := ui.Current()
+	return fieldBoxShell(key, value, placeholder, monoFace, style.Pad(0, fieldUnitGap, 0, fieldPadX), style.Pad(0), func(box ui.Element, in *ui.TextInputElement) {
+		fieldBoxAdornment(func() { focusInputFrame(c, box, in) }, style.Pad(0, fieldPadX, 0, 0), func() {
+			ui.Text(unit).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+		})
+	})
 }
 
 // fieldBoxSecret is fieldBox with an inline eye toggle button at its right edge
 // so secrets stay masked by default but can be revealed on demand.
 func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
-	box = inputRowBox("",
-		style.Grow(1),
-		style.Height(func() style.Length {
-			if phoneLayout() {
-				return style.Px(40)
-			}
-			return style.Px(32)
-		}),
-		style.Padding(0, 4, 0, fieldPadX),
-		style.Gap(4),
-	)
-	box.Children(func() {
-		in = ui.TextInputBase(value).Placeholder(placeholder)
-		attrs := []style.Attr{style.Grow(1), style.MinWidth(0)}
-		if monoFace {
-			attrs = append(attrs, style.Font(MonoFont), style.FontSize(12))
-		} else {
-			attrs = append(attrs, style.FontSize(13))
-		}
-		in.Password(func() bool { return !shown.Get() }).Key(key).Label(placeholder).FocusRing(false).Style(attrs...)
+	box, in = fieldBoxShell(key, value, placeholder, monoFace, style.Pad(0, 4, 0, fieldPadX), style.Pad(0, 4, 0, 0), func(_ ui.Element, _ *ui.TextInputElement) {
 		ui.DynamicOn(func() bool { return shown.Get() }, func(vis bool) {
 			ic := icEye
 			lbl := locales.ActionShow()
@@ -1669,7 +1679,7 @@ func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 				}),
 				style.Radius(radiusInner),
 				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
-				style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
+				stPointerCursor, style.Hover(style.Background(adaptiveInk.Wash)),
 			).OnClick(func() {
 				shown.Set(!shown.Peek())
 			}).Children(func() {
@@ -1677,7 +1687,7 @@ func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 			})
 		})
 	})
-	focusRingWhen(box, radiusControl, in.Focused)
+	in.Password(func() bool { return !shown.Get() })
 	return box, in
 }
 

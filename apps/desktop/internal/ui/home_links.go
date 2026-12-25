@@ -786,7 +786,7 @@ func (a *App) dock(width func() float32) {
 					}),
 					style.Radius(radiusFull),
 					style.Align(style.Center), style.Justify(style.Center),
-					style.Background(adaptiveInk.Pill), style.Cursor(style.CursorPointer),
+					style.Background(adaptiveInk.Pill), stPointerCursor,
 					style.Hover(style.Opacity(0.92)),
 					style.Disabled(style.Opacity(0.45)),
 				).Disabled(func() bool { return !isReady() }).DimDisabled(false).Label(buttonText)

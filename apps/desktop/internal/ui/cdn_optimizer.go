@@ -967,7 +967,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 										style.Direction(style.Vertical),
 										style.Align(style.Stretch),
 										style.Radius(radiusInner),
-										style.Cursor(style.CursorPointer),
+										stPointerCursor,
 										style.Hover(style.Background(adaptiveInk.Track)),
 									)
 									if selected {
@@ -1061,7 +1061,7 @@ func (a *App) mediaCDNOptimizerNodes(off func() bool) {
 									style.Gap(10),
 									style.Radius(radiusInner),
 									style.Align(style.Center),
-									style.Cursor(style.CursorPointer),
+									stPointerCursor,
 									style.Hover(style.Background(adaptiveInk.Track)),
 								)
 								if selected {

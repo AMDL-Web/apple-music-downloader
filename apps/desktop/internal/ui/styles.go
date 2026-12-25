@@ -79,11 +79,28 @@ var (
 		style.Padding(2, 7, 2, 7), style.Radius(radiusInner), style.Background(adaptiveInk.Track),
 	)
 
+	// Interactive cursor and single-line text input bundles. Disabled states
+	// automatically restore the default arrow (including via an ancestor's
+	// Disabled flag) with zero per-control reactive bindings.
+	stPointerCursor = style.Of(
+		style.Cursor(style.CursorPointer),
+		style.Disabled(style.Cursor(style.CursorDefault)),
+	)
+	stTextCursor = style.Of(
+		style.Cursor(style.CursorText),
+		style.Disabled(style.Cursor(style.CursorDefault)),
+	)
+	stSingleLineInput = style.Of(
+		style.Grow(1), style.Shrink(1), style.MinWidth(0),
+		style.Height(style.Fill), style.Overflow(style.Clip),
+		stTextCursor,
+	)
+
 	// Buttons.
 	stBtnBase = style.Of(
 		style.Height(30), style.Padding(0, 12, 0, 12), style.Gap(6),
 		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
-		style.Cursor(style.CursorPointer),
+		stPointerCursor,
 	)
 	stBtnPlain = style.Of(
 		stBtnBase,
@@ -105,7 +122,7 @@ var (
 	stBtnPill = style.Of(
 		style.Height(44), style.Padding(0, 34), style.Gap(6),
 		style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center),
-		style.Cursor(style.CursorPointer),
+		stPointerCursor,
 		style.Background(adaptiveInk.Pill),
 		style.Hover(style.Opacity(0.92)),
 	)
@@ -118,12 +135,12 @@ var (
 	stArtBtnBase = style.Of(
 		style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(radiusControl),
 		style.Align(style.Center), style.Justify(style.Center),
-		style.Hover(style.Opacity(0.92)), style.Cursor(style.CursorPointer),
+		style.Hover(style.Opacity(0.92)), stPointerCursor,
 	)
 	stMoreBtn = style.Of(
 		style.Width(28), style.Height(28), style.Radius(radiusControl),
 		style.Align(style.Center), style.Justify(style.Center),
-		style.Hover(style.Background(adaptiveInk.Track)), style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(adaptiveInk.Track)), stPointerCursor,
 	)
 	stMoreIcon = style.Of(
 		style.FontSize(16), style.TextColor(adaptiveInk.Faint),
@@ -141,7 +158,7 @@ var (
 	stTrackDownloadBtn = style.Of(
 		style.Width(trackControl), style.Height(trackControl),
 		style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center),
-		style.Cursor(style.CursorPointer),
+		stPointerCursor,
 		style.Opacity(0.28), style.Background(style.Transparent),
 		style.GroupHover(style.Opacity(1), style.Background(adaptiveInk.Raise2)),
 		style.GroupFocusWithin(style.Opacity(1), style.Background(adaptiveInk.Raise2)),

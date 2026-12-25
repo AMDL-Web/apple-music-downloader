@@ -113,7 +113,7 @@ func glassRow() ui.Element {
 func transportTarget(b ui.Element, size float32) ui.Element {
 	return b.Group().Style(
 		s.Width(size), s.Height(size), s.NoShrink(true), s.Radius(size/2), s.Justify(s.Center), s.Align(s.Center),
-		s.Cursor(s.CursorPointer), s.Pressed(s.Opacity(.64)), ui.Animate(&ui.Transition{
+		stPointerCursor, s.Pressed(s.Opacity(.64)), ui.Animate(&ui.Transition{
 			Animation: ctxSlowed(ui.Current(), ui.Animation{Duration: 85 * time.Millisecond, Ease: ui.EaseOut}), Opacity: true, Colors: true,
 		}))
 }

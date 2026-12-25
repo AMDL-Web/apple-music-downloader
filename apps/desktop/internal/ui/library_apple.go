@@ -1042,7 +1042,7 @@ func (a *App) appleFilterField() {
 			return locales.LibraryFilterDefault()
 		}
 	}
-	focused := false
+	c := ui.Current()
 	wrap := ui.Box().Key("apple-filter-wrap").Style(
 		style.Dynamic(func() style.Attr {
 			if a.isPhone() {
@@ -1052,38 +1052,41 @@ func (a *App) appleFilterField() {
 		}),
 		style.Height(30), style.Radius(radiusControl),
 	)
-	wrap.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if focused {
-			p.FocusRing(r, radiusControl)
-		}
-	})
+	var in *ui.TextInputElement
 	wrap.Children(func() {
 		box := inputRowBox("apple-filter-box",
-			style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 10, 0, 10), style.Gap(6),
+			style.Width(style.Fill), style.Height(style.Fill),
 			style.Background(adaptiveInk.Raise), style.BorderColor(adaptiveInk.Line),
 		)
 		a.glassSurface(box)
 		box.Children(func() {
-			ui.Icon(icSearch).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint))
-			in := ui.TextInputBase(f.filterSig).Placeholder(phFn).
-				Key("apple-filter").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(12.5)).
-				Label(phFn).FocusRing(false)
-			in.OnChange(func() { f.updateFilter(f.filterSig.Peek()) })
-			in.OnFocus(func(on bool) {
-				if focused != on {
-					focused = on
-					wrap.Repaint()
-				}
-			})
-			ui.Show(func() bool {
+			hasFilter := func() bool {
 				_ = a.sig.revLibrary.Get()
 				_ = a.sig.revLibraryUI.Get()
 				return f.currentFilter(true) != ""
-			}, func() {
+			}
+			fieldBoxAdornment(func() { focusInputFrame(c, wrap, in) }, style.Pad(0, 0, 0, 10), func() {
+				ui.Icon(icSearch).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint))
+			})
+			in = ui.TextInputBase(f.filterSig).Placeholder(phFn)
+			in.Key("apple-filter").Style(
+				stSingleLineInput,
+				style.FontSize(12.5),
+				style.Padding(func() style.Edges {
+					if hasFilter() {
+						return style.Pad(0, 6, 0, 6)
+					}
+					return style.Pad(0, 10, 0, 6)
+				}),
+			).Label(phFn).FocusRing(false)
+			in.OnChange(func() {
+				f.updateFilter(f.filterSig.Peek())
+			})
+			ui.Show(hasFilter, func() {
 				clr := ui.ButtonBase().Key("apple-filter-clear").Style(
-					style.Width(18), style.Height(18), style.Radius(radiusFull),
+					style.Width(18), style.Height(18), style.Margin(0, 10, 0, 0), style.Radius(radiusFull),
 					style.Align(style.Center), style.Justify(style.Center),
-					style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Track)),
+					stPointerCursor, style.Hover(style.Background(adaptiveInk.Track)),
 				).Label(locales.LibraryClearFilter())
 				clr.OnClick(func() {
 					f.updateFilter("")
@@ -1095,6 +1098,7 @@ func (a *App) appleFilterField() {
 			})
 		})
 	})
+	bindInputFocusFrame(wrap, in.Element, radiusControl, inputFrameBorderHitSlop, in.Focused)
 }
 
 // appleListKey scopes scroll and list state to both account and kind so

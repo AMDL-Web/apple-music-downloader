@@ -23,7 +23,7 @@ func (a *App) recognizeWaveButton(diameter func() float32, label func() string, 
 	field.Children(func() {
 		key = ui.ButtonBase().Key("recognize-medallion").Label(label).Disabled(disabled).
 			Style(style.Width(side), style.Height(side), style.Radius(radiusFull),
-				style.Cursor(style.CursorPointer), style.Hover(style.Scale(1.035)),
+				stPointerCursor, style.Hover(style.Scale(1.035)),
 				style.Pressed(style.Scale(.96)), ui.Animate(&ui.Transition{
 					Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Pose: true,
 				})).OnClick(click)

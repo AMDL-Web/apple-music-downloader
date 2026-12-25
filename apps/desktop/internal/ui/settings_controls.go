@@ -266,12 +266,7 @@ func settingsSwitchDynamic(key string, on *ui.Signal[bool], title string, help f
 		sw = toggle(key, on, title)
 	})
 	if disabled != nil {
-		sw.Disabled(disabled).DimDisabled(false).Style(style.Cursor(func() style.CursorShape {
-			if disabled() {
-				return style.CursorDefault
-			}
-			return style.CursorPointer
-		}))
+		sw.Disabled(disabled).DimDisabled(false)
 		row.Style(settingsLabelOpacity(disabled))
 	}
 	return sw
@@ -326,7 +321,7 @@ func settingsSelectTrigger(key, title string, width float32, sel *ui.SelectParts
 			return adaptiveInk.Line2
 		}),
 		style.Align(style.Center), style.Justify(style.SpaceBetween),
-		style.Cursor(style.CursorPointer),
+		stPointerCursor,
 	)
 	trigger.Children(func() {
 		ui.Text(currentLabel).TooltipTruncated().Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))

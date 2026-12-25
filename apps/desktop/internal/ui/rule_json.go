@@ -125,10 +125,10 @@ func (a *App) ruleModeButtons(d *ruleSheet) {
 
 func (a *App) ruleJSONEditor(d *ruleSheet) {
 	box := editorBox("rule-json-editor", style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(0), style.Padding(10))
+	var in *ui.TextAreaElement
 	box.Children(func() {
-		in := ui.TextAreaBase(d.text).Placeholder(locales.RulePasteJSON()).OnChange(func() { a.ruleFormChanged(d) })
-		in.Key("rule-json-text").Label(locales.RulePasteJSON()).FocusRing(false).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Font(MonoFont), style.FontSize(12))
-		focusRingWhen(box, radiusControl, in.Focused)
+		in = ui.TextAreaBase(d.text).Placeholder(locales.RulePasteJSON()).OnChange(func() { a.ruleFormChanged(d) })
+		in.Key("rule-json-text").Label(locales.RulePasteJSON()).FocusRing(false).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Font(MonoFont), style.FontSize(12), stTextCursor)
 		if d.text.Peek() == "" {
 			ui.Current().Post(func() {
 				if d == a.ruleAsk && d.open && d.jsonMode && d.text.Peek() == "" {
@@ -137,6 +137,7 @@ func (a *App) ruleJSONEditor(d *ruleSheet) {
 			})
 		}
 	})
+	bindInputFocusFrame(box, in.Element, radiusControl, editorFrameHitSlop, in.Focused)
 }
 
 type ruleCheckSummary struct {

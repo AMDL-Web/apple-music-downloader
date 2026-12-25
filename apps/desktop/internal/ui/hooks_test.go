@@ -168,7 +168,8 @@ func TestHookFieldFocusRingSurvivesScrollClip(t *testing.T) {
 	if !ok {
 		t.Fatal("hook topic missing")
 	}
-	left, right := int(r.X)-fieldPadX-1, int(r.X+r.W)+fieldPadX+1
+	// TextInputBase spans the full padded interior of fieldBox (1 DIP inside its border).
+	left, right := int(r.X)-1, int(r.X+r.W)+1
 	if left != 400+padCard+5 || right != 880-padCard-5 {
 		t.Errorf("topic shifted in 480 DIP sheet: %v", r)
 	}

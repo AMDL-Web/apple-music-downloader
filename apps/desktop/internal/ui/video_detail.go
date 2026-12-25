@@ -120,7 +120,7 @@ func videoTheaterTopBtn(text string, ic *ui.SVG, off bool, rooms ...string) ui.E
 	b := ui.ButtonBase().Disabled(off).Style(
 		s.Height(30), s.Padding(0, 11, 0, 11), s.Gap(6),
 		s.Radius(radiusControl), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer),
+		stPointerCursor,
 		s.Background(s.RGBA(14, 16, 24, 0.46)),
 		s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.20)),
 		s.Hover(s.Background(s.RGBA(14, 16, 24, 0.70))),

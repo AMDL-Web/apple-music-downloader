@@ -1070,7 +1070,7 @@ func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 				Style(
 					s.Height(32), s.Padding(0, 16), s.Radius(16),
 					s.Background(deckWhite.Alpha(0.94)), s.Align(s.Center), s.Justify(s.Center),
-					s.Cursor(s.CursorPointer), s.Hover(s.Opacity(0.90)), s.Pressed(s.Scale(0.97)),
+					stPointerCursor, s.Hover(s.Opacity(0.90)), s.Pressed(s.Scale(0.97)),
 					s.Disabled(s.Opacity(0.55)), ui.Animate(deckTouch),
 				)
 			btn.Children(func() {
