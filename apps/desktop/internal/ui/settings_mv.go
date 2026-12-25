@@ -600,18 +600,18 @@ func (a *App) drmOrderField() {
 						}),
 						s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 					)
-					ui.Show(func() bool { return !a.isPhone() }, func() {
+					ui.Show(func() bool { return !settingsRowStacked() }, func() {
 						ui.Text(func() string {
 							return drmKindTag(credOf(id))
 						}).Style(
-							s.Font(MonoFont), s.FontSize(10.5), s.FontFeatures("tnum"),
+							s.Font(MonoFont), s.FontSize(11.5), s.FontFeatures("tnum"),
 							s.TextColor(adaptiveInk.Faint), s.NoShrink(true), s.SingleLine(true),
 						)
 					})
 				})
 				ui.Text(func() string {
 					sub := drmSubtitle(credOf(id), a.isDRMVerifying(id))
-					if a.isPhone() {
+					if settingsRowStacked() {
 						return drmKindTag(credOf(id)) + " · " + sub
 					}
 					return sub
@@ -724,7 +724,7 @@ func (a *App) drmDragGhost() {
 					s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 				)
 				ui.Text(func() string { return drmKindTag(credOf()) }).Style(
-					s.Font(MonoFont), s.FontSize(10.5), s.FontFeatures("tnum"),
+					s.Font(MonoFont), s.FontSize(11.5), s.FontFeatures("tnum"),
 					s.TextColor(adaptiveInk.Faint), s.NoShrink(true),
 				)
 			})

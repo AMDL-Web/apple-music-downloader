@@ -323,11 +323,17 @@ func hoverConfirmsTooltipTruncated(tt *ui.Tester, text string, bounds ui.Rect) b
 //   - Exact data values the fixture allows to ellipsize, viewport-
 //     clipped nodes, and explicit skipRects (such as fixed-height status tiles
 //     at compact widths) are excluded.
-func collectRenderedTextIssues(tt *ui.Tester, tag string, winW, winH, ref12H float32, requireSingleLine bool, skipRects []ui.Rect, allowData []string) []string {
+func collectRenderedTextIssues(tt *ui.Tester, shapeCtx *ui.Context, tag string, winW, winH, ref12H float32, requireSingleLine bool, skipRects []ui.Rect, allowData []string) []string {
 	var issues []string
 	tree, shown := tt.Access(), tt.AccessAll()
 	if len(tree.Nodes) != len(shown) {
 		return []string{fmt.Sprintf("[%s] inconsistent accessibility snapshot: %d nodes, %d visible entries", tag, len(tree.Nodes), len(shown))}
+	}
+	shapeW := func(txt string, attr style.Attr) float32 {
+		if shapeCtx != nil {
+			return shapeCtx.ShapeText(txt, attr, 0).Width
+		}
+		return ui.ShapeText(txt, attr, 0).Width
 	}
 	for i, info := range shown {
 		if info.Role != ui.RoleText || info.Offscreen || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
@@ -359,8 +365,8 @@ func collectRenderedTextIssues(tt *ui.Tester, tag string, winW, winH, ref12H flo
 			continue
 		}
 
-		nat12 := ui.ShapeText(txt, style.FontSize(12), 0).Width
-		nat115 := ui.ShapeText(txt, style.FontSize(11.5), 0).Width
+		nat12 := shapeW(txt, style.FontSize(12))
+		nat115 := shapeW(txt, style.FontSize(11.5))
 		singleLine := b.H <= ref12H*1.45
 
 		if singleLine {
@@ -383,7 +389,7 @@ func collectRenderedTextIssues(tt *ui.Tester, tag string, winW, winH, ref12H flo
 			}
 			if requireSingleLine {
 				// Distinguish true multi-line wraps from tall single-line display headings.
-				nat135 := ui.ShapeText(txt, style.FontSize(13.5), 0).Width
+				nat135 := shapeW(txt, style.FontSize(13.5))
 				if strings.Contains(txt, "\n") || nat135 > b.W*0.85 {
 					issues = append(issues, fmt.Sprintf("[%s] wrapped on desktop: box=%.1fx%.1f (ref=%.1f) nat12=%.1f %q", tag, b.W, b.H, ref12H, nat12, txt))
 				}
@@ -393,9 +399,9 @@ func collectRenderedTextIssues(tt *ui.Tester, tag string, winW, winH, ref12H flo
 	return issues
 }
 
-func assertRenderedSettingsTextReadable(t *testing.T, tt *ui.Tester, tag string, winW, winH, ref12H float32, requireSingleLine bool, skipRects []ui.Rect, allowData []string) {
+func assertRenderedSettingsTextReadable(t *testing.T, tt *ui.Tester, shapeCtx *ui.Context, tag string, winW, winH, ref12H float32, requireSingleLine bool, skipRects []ui.Rect, allowData []string) {
 	t.Helper()
-	for _, msg := range collectRenderedTextIssues(tt, tag, winW, winH, ref12H, requireSingleLine, skipRects, allowData) {
+	for _, msg := range collectRenderedTextIssues(tt, shapeCtx, tag, winW, winH, ref12H, requireSingleLine, skipRects, allowData) {
 		t.Error(msg)
 	}
 }
@@ -415,7 +421,9 @@ func TestRenderedTextGateBoundaries(t *testing.T) {
 		"https://very-long-remote-wrapper.example.com/api/v1",
 		"very.long.listener.account@example.com",
 	}
+	var okCtx *ui.Context
 	tt := stillTester(func() {
+		okCtx = ui.Current()
 		ui.Column().Style(style.Width(200), style.Gap(6)).Children(func() {
 			for _, v := range values {
 				ui.Text(v).TooltipTruncated().Style(style.FontSize(12), style.SingleLine(true), style.Ellipsis("…"), style.Width(style.Fill))
@@ -431,12 +439,14 @@ func TestRenderedTextGateBoundaries(t *testing.T) {
 	}, 300, 260)
 	defer tt.Close()
 	tt.Frame()
-	if issues := collectRenderedTextIssues(tt, "boundaries-ok", 300, 260, refH, false, nil, values); len(issues) != 0 {
+	if issues := collectRenderedTextIssues(tt, okCtx, "boundaries-ok", 300, 260, refH, false, nil, values); len(issues) != 0 {
 		t.Errorf("unexpected issues on legitimate/clipped texts: %v", issues)
 	}
 
 	// 2. Deliberately truncated explanatory text (both with and without TooltipTruncated) must fail.
+	var badCtx *ui.Context
 	bad := stillTester(func() {
+		badCtx = ui.Current()
 		ui.Column().Style(style.Width(180), style.Gap(6)).Children(func() {
 			ui.Text("Explanatory help sentence silently cut with tooltip").TooltipTruncated().Style(style.FontSize(12), style.SingleLine(true), style.Ellipsis("…"), style.Width(style.Fill))
 			ui.Text("Explanatory status sentence silently cut without tooltip").Style(style.FontSize(12), style.SingleLine(true), style.Ellipsis("…"), style.Width(style.Fill))
@@ -444,7 +454,7 @@ func TestRenderedTextGateBoundaries(t *testing.T) {
 	}, 300, 120)
 	defer bad.Close()
 	bad.Frame()
-	if issues := collectRenderedTextIssues(bad, "boundaries-bad", 300, 120, refH, false, nil, nil); len(issues) != 2 {
+	if issues := collectRenderedTextIssues(bad, badCtx, "boundaries-bad", 300, 120, refH, false, nil, nil); len(issues) != 2 {
 		t.Errorf("expected 2 silent truncation issues, got %d: %v", len(issues), issues)
 	}
 
@@ -484,7 +494,9 @@ func TestRenderedTextGateBoundaries(t *testing.T) {
 func TestRenderedHelpChecksEachOccurrence(t *testing.T) {
 	ui.TakeTurn(t)
 	var ref ui.Element
+	var dupCtx *ui.Context
 	tt := stillTester(func() {
+		dupCtx = ui.Current()
 		ui.Column().Style(style.Width(400), style.Gap(6)).Children(func() {
 			ref = ui.Text("Ag").Style(style.FontSize(12), style.LineHeight(1.4))
 			msg := "Show the selected library folder"
@@ -506,7 +518,7 @@ func TestRenderedHelpChecksEachOccurrence(t *testing.T) {
 	}, 440, 320)
 	defer tt.Close()
 	tt.Frame()
-	if issues := collectRenderedTextIssues(tt, "duplicates", 440, 320, ref.LayoutBounds().H, false, nil, nil); len(issues) != 7 {
+	if issues := collectRenderedTextIssues(tt, dupCtx, "duplicates", 440, 320, ref.LayoutBounds().H, false, nil, nil); len(issues) != 7 {
 		t.Fatalf("truncations seen=%d want=7: %v", len(issues), issues)
 	}
 }
@@ -525,11 +537,11 @@ func checkWrapperConnectResize(t *testing.T, loc string, refH float32) {
 	dtt.SetLocale(loc)
 	mobileSettleFrames(dtt, 4)
 	allowDlg := []string{"https://hm.amdl.dev", "hm.amdl.dev", "· Shared Wrapper"}
-	assertRenderedSettingsTextReadable(t, dtt, loc+"/wrapper-dlg-1280", 1280, 800, refH, true, nil, allowDlg)
+	assertRenderedSettingsTextReadable(t, dtt, da.uiCtx(), loc+"/wrapper-dlg-1280", 1280, 800, refH, true, nil, allowDlg)
 	assertNoSettingsTextControlOverlap(t, dtt, loc+"/wrapper-dlg-1280", 800)
 	dtt.Resize(390, 844)
 	mobileSettleFrames(dtt, 4)
-	assertRenderedSettingsTextReadable(t, dtt, loc+"/wrapper-dlg-390", 390, 844, refH, false, nil, allowDlg)
+	assertRenderedSettingsTextReadable(t, dtt, da.uiCtx(), loc+"/wrapper-dlg-390", 390, 844, refH, false, nil, allowDlg)
 	assertNoSettingsTextControlOverlap(t, dtt, loc+"/wrapper-dlg-390", 844)
 	for _, bn := range []string{locales.ActionCancel(), locales.WrapperConnectAction()} {
 		if b, ok := dtt.AccessByRole(ui.RoleButton, bn); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > 391 {
@@ -618,7 +630,7 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 					}
 				}
 				assertNoSettingsTextControlOverlap(t, tt, tag, 1200-a.pageBottomInset())
-				assertRenderedSettingsTextReadable(t, tt, tag, w, 1200-a.pageBottomInset(), refH, false, nil, []string{"EXPRESSLUCK M53"})
+				assertRenderedSettingsTextReadable(t, tt, a.uiCtx(), tag, w, 1200-a.pageBottomInset(), refH, false, nil, []string{"EXPRESSLUCK M53"})
 				qBtn, okQ := tt.AccessByRole(ui.RolePopUpButton, locales.FieldMVQualityLabel())
 				cBtn, okC := tt.AccessByRole(ui.RolePopUpButton, locales.FieldMVCodecLabel())
 				if !okQ || !okC || abs32(qBtn.Bounds.W-cBtn.Bounds.W) > 1 || abs32(qBtn.Bounds.H-40) > 1 || abs32(cBtn.Bounds.H-40) > 1 {
@@ -672,7 +684,7 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 						mobileSettleFrames(td, 5)
 						stag := fmt.Sprintf("%s/phone-360/%s", loc, sec)
 						assertNoSettingsTextControlOverlap(t, td, stag, 1200-ad.pageBottomInset())
-						assertRenderedSettingsTextReadable(t, td, stag, w, 1200-ad.pageBottomInset(), refH, false, nil, nil)
+						assertRenderedSettingsTextReadable(t, td, ad.uiCtx(), stag, w, 1200-ad.pageBottomInset(), refH, false, nil, nil)
 						if sec == "updates" {
 							for _, bn := range []string{locales.UpdatesReviewAndInstall(), locales.ActionSkip()} {
 								if b, ok := td.AccessByRole(ui.RoleButton, bn); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > w+1 {
@@ -696,11 +708,23 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 					mobileSettleFrames(td, 5)
 					drmCred := ad.Store.DRM.Credentials[0]
 					drmAllow := []string{"EXPRESSLUCK M53", drmKindTag(drmCred) + " · " + drmSubtitle(drmCred, false)}
-					assertRenderedSettingsTextReadable(t, td, tag+"/nolicense-360", w, 1200-ad.pageBottomInset(), refH, false, nil, drmAllow)
+					assertRenderedSettingsTextReadable(t, td, ad.uiCtx(), tag+"/nolicense-360", w, 1200-ad.pageBottomInset(), refH, false, nil, drmAllow)
 					td.Resize(640, 1200)
 					ad.GoSettings("music_video")
 					mobileSettleFrames(td, 5)
-					assertRenderedSettingsTextReadable(t, td, tag+"/nolicense-640", 640, 1200, refH, false, nil, drmAllow)
+					assertRenderedSettingsTextReadable(t, td, ad.uiCtx(), tag+"/nolicense-640", 640, 1200, refH, false, nil, drmAllow)
+					if nr, ok := td.AccessByRole(ui.RoleText, "EXPRESSLUCK M53"); !ok || nr.Bounds.W < 100 {
+						t.Errorf("[%s/nolicense-640] credential name crushed at 640: %v ok=%v", tag, nr.Bounds, ok)
+					}
+					td.Resize(738, 1200)
+					ad.GoSettings("music_video")
+					mobileSettleFrames(td, 5)
+					assertRenderedSettingsTextReadable(t, td, ad.uiCtx(), tag+"/nolicense-738", 738, 1200, refH, false, nil, []string{"EXPRESSLUCK M53"})
+					if kr, ok := td.Find(drmKindTag(drmCred)); !ok {
+						t.Errorf("[%s/nolicense-738] missing DRM kind tag %q on desktop row", tag, drmKindTag(drmCred))
+					} else if nat := ad.uiCtx().ShapeText(drmKindTag(drmCred), style.Of(style.Font(MonoFont), style.FontSize(11.5), style.FontFeatures("tnum")), 0).Width; nat > kr.W+0.5 {
+						t.Errorf("[%s/nolicense-738] DRM kind tag truncated: box=%v nat=%.1f", tag, kr, nat)
+					}
 					td.SetLocale("")
 					td.Close()
 				}
@@ -724,7 +748,7 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 					tag := fmt.Sprintf("%s/%s/%s", loc, vp.name, sec)
 					assertNoSettingsTextControlOverlap(t, tt, tag, vp.h)
 					if vp.zoom == 1 {
-						assertRenderedSettingsTextReadable(t, tt, tag, vp.w, vp.h, refH, false, nil, []string{"EXPRESSLUCK M53"})
+						assertRenderedSettingsTextReadable(t, tt, a.uiCtx(), tag, vp.w, vp.h, refH, false, nil, []string{"EXPRESSLUCK M53"})
 						if sec == "updates" {
 							if badge, ok := tt.Find(locales.UpdatesLevelBreaking()); !ok || badge.W < 40 {
 								t.Errorf("[%s] breaking badge crushed: %v ok=%v", tag, badge, ok)
@@ -757,7 +781,7 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 				if w == 1280 && abs32(a.settingsWidth()-796) > 0.5 {
 					t.Errorf("[%s/1280] settingsWidth = %.1f, want stable 796", loc, a.settingsWidth())
 				}
-				assertRenderedSettingsTextReadable(t, tt, fmt.Sprintf("%s/%.0f", loc, w), w, 14000, refH, w == 1280, nil, nil)
+				assertRenderedSettingsTextReadable(t, tt, a.uiCtx(), fmt.Sprintf("%s/%.0f", loc, w), w, 14000, refH, w == 1280, nil, nil)
 				for _, help := range []string{locales.FieldMVCodecHelpHEVC(), locales.FieldReplayGainHelpAlbum(), locales.PlayerSpatialOutputHelp(), locales.SettingsPortableConfigHelp()} {
 					if _, ok := tt.Find(help); !ok {
 						t.Errorf("[%s/%.0f] missing expected help %q", loc, w, help)

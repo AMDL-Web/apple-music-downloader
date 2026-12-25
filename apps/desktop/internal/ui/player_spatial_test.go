@@ -482,7 +482,9 @@ func TestSpatialExplanatoryTextsSingleLineAllLocales(t *testing.T) {
 			}
 			// Resolve copy while this tester owns the requested locale.
 			// Building the strings before SetLocale reads the previous case.
+			var c *ui.Context
 			tt := stillTester(func() {
+				c = ui.Current()
 				ui.Column().Children(func() {
 					for _, tc := range cases {
 						ui.Box().Style(style.Width(tc.maxW)).Children(func() {
@@ -500,7 +502,7 @@ func TestSpatialExplanatoryTextsSingleLineAllLocales(t *testing.T) {
 			for _, tc := range cases {
 				want := tc.text()
 				r, ok := tt.Find(want)
-				natW := ui.ShapeText(want, style.FontSize(tc.size), 0).Width
+				natW := c.ShapeText(want, style.FontSize(tc.size), 0).Width
 				if want == "" || !ok || r.W <= 0 || r.H <= 0 || r.H > tc.size*1.4*1.45 || r.W > tc.maxW+1 || natW > tc.maxW+1 {
 					t.Errorf("[%s] %s: expected one visible line within %.0f (natW=%.1f), got %v for %q", loc, tc.name, tc.maxW, natW, r, want)
 				}
@@ -559,16 +561,108 @@ func TestSpatialPopoverHintAndLocalizedHUD(t *testing.T) {
 			if (loc == "en" && !strings.Contains(hud, "7 Obj")) || (loc != "en" && strings.Contains(hud, " Obj ·")) {
 				t.Errorf("[%s] unexpected spatial HUD: %q", loc, hud)
 			}
-			if r, ok := tt.Find(hud); !ok || ui.ShapeText(hud, style.Of(style.FontSize(11), style.FontWeight(550)), 0).Width > r.W+1.5 {
-				t.Errorf("[%s] spatial HUD clipped: ok=%v bounds=%v text=%q", loc, ok, r, hud)
+			hudStyle := style.Of(style.FontSize(11), style.FontWeight(550), style.FontFeatures("tnum"))
+			hudNat := a.uiCtx().ShapeText(hud, hudStyle, 0).Width
+			if r, ok := tt.Find(hud); !ok || hudNat > r.W+1.5 {
+				t.Errorf("[%s] spatial HUD clipped: ok=%v bounds=%v nat=%.1f text=%q", loc, ok, r, hudNat, hud)
 			}
 			if err := tt.Click(locales.PlayerSpatialControls()); err != nil {
 				t.Fatalf("[%s] open spatial controls: %v", loc, err)
 			}
 			tt.Advance(250 * time.Millisecond)
+
+			// Every visible label inside the Spatial Controls popover (including
+			// slider labels such as Japanese "フォーカス") must fit untruncated.
+			labelStyle := style.Of(style.FontSize(12), style.FontWeight(600), style.SingleLine(true))
+			checkPopLabel := func(name, text string, st style.Attr) ui.Rect {
+				t.Helper()
+				r, ok := tt.Find(text)
+				nat := a.uiCtx().ShapeText(text, st, 0).Width
+				if !ok || r.W <= 0 || r.H <= 0 || nat > r.W+0.5 {
+					t.Errorf("[%s] spatial popover %s truncated/missing: ok=%v bounds=%v nat=%.1f text=%q", loc, name, ok, r, nat, text)
+				}
+				return r
+			}
+			focusR := checkPopLabel("focus", locales.PlayerSpatialFocus(), labelStyle)
+			heightR := checkPopLabel("height", locales.PlayerSpatialHeight(), labelStyle)
+			if abs32(focusR.X-heightR.X) > 0.5 || abs32(focusR.W-heightR.W) > 0.5 {
+				t.Errorf("[%s] slider labels misaligned: focus=%v height=%v", loc, focusR, heightR)
+			}
+			checkPopLabel("room", locales.PlayerSpatialRoom(), labelStyle)
+			checkPopLabel("dynamics", locales.PlayerSpatialDynamics(), labelStyle)
+			for _, tc := range []struct {
+				name, text string
+			}{
+				{"tour", locales.PlayerSpatialTour()},
+				{"walk", locales.PlayerSpatialWalk()},
+				{"reset", locales.PlayerSpatialReset()},
+				{"room-dry", locales.PlayerSpatialRoomDry()},
+				{"room-near", locales.PlayerSpatialRoomNear()},
+				{"room-mid", locales.PlayerSpatialRoomMid()},
+				{"room-far", locales.PlayerSpatialRoomFar()},
+			} {
+				checkPopLabel(tc.name, tc.text, deckSegLabelSty)
+			}
+			valStyle := style.Of(style.FontSize(11.5), style.FontFeatures("tnum"), style.SingleLine(true))
+			checkPopLabel("focus-val", "0%", valStyle)
+			checkPopLabel("height-val", "1.0×", valStyle)
+
 			hint := locales.PlayerSpatialHint()
-			if r, ok := tt.Find(hint); !ok || r.H > 10.5*1.35*1.45 || ui.ShapeText(hint, style.FontSize(10.5), 0).Width > r.W+1.5 {
-				t.Errorf("[%s] popover hint wrapped/clipped: ok=%v bounds=%v text=%q", loc, ok, r, hint)
+			hintNat := a.uiCtx().ShapeText(hint, style.FontSize(10.5), 0).Width
+			if r, ok := tt.Find(hint); !ok || r.H > 10.5*1.35*1.45 || hintNat > r.W+1.5 {
+				t.Errorf("[%s] popover hint wrapped/clipped: ok=%v bounds=%v nat=%.1f text=%q", loc, ok, r, hintNat, hint)
+			}
+		})
+	}
+}
+
+func TestSpatialHUDMaxObjectsBinauralUntruncatedAllLocales(t *testing.T) {
+	ui.TakeTurn(t)
+	opts := spatial.BinauralOptions{Head: "", Room: spatial.RoomDry, Dynamics: true}
+	for _, loc := range locales.Supported {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+			prefs := mode.DefaultSettings()
+			prefs.Mode = mode.Standalone
+			a, act := newTestApp(prefs)
+			a.Act = applyingActions{fakeActions: act, app: a}
+			p := NewPlayback()
+			a.Player = p
+			p.Available.Set(true)
+			p.Begin([]listening.Track{{ID: "atmos-max", Title: "Haruhikage", Artist: "MyGO!!!!!"}}, listening.Start{})
+			p.Update(listening.Status{
+				ID: "atmos-max", Playing: true, Codec: "ec3", Position: 2 * time.Second, Duration: 16 * time.Second,
+				Signal: playerstate.Signal{SampleRate: 48000, Bitrate: 768000, Quality: playerstate.SlotAtmosEC3, SpatialLayout: "binaural"},
+				Spatial: &playerstate.SpatialControl{
+					Scene: func() (spatial.SceneSnapshot, bool) {
+						snap := sampleSpatialSnapshot(spatial.ObjectMix{}, spatial.Tuning{HeightScale: 1}, spatial.Orientation{}, opts)
+						snap.Objects = spatial.MaxObjects
+						for i := 8; i < spatial.MaxObjects; i++ {
+							snap.Object[i] = spatial.SceneObject{Index: i, Active: true, Audible: true, Gain: 1, RMS: 0.3}
+						}
+						return snap, true
+					},
+					Binaural: func() spatial.BinauralOptions { return opts },
+				},
+			})
+			p.expanded.Set(true)
+
+			tt := stillTester(a.View, 1280, 800)
+			defer func() { tt.SetLocale(""); tt.Close() }()
+			tt.SetLocale(loc)
+			tt.Advance(500 * time.Millisecond)
+			tt.MoveTo(ui.Point{X: 640, Y: 400})
+			tt.Advance(250 * time.Millisecond)
+			if err := tt.Click(locales.PlayerSpatial()); err != nil {
+				t.Fatalf("[%s] open spatial stage: %v", loc, err)
+			}
+			tt.Advance(450 * time.Millisecond)
+
+			want := locales.PlayerSpatialStatus(spatial.MaxObjects-1, locales.PlayerBinaural())
+			hudStyle := style.Of(style.FontSize(11), style.FontWeight(550), style.FontFeatures("tnum"))
+			hudNat := a.uiCtx().ShapeText(want, hudStyle, 0).Width
+			if r, ok := tt.Find(want); !ok || hudNat > r.W+1.5 {
+				t.Errorf("[%s] max-objects spatial HUD clipped: ok=%v bounds=%v nat=%.1f text=%q", loc, ok, r, hudNat, want)
 			}
 		})
 	}
