@@ -48,10 +48,15 @@ test('library music-videos tab reads Apple Music cloud library and marks downloa
     const item = {
       kind: 'music-videos', id: 'v.70001', catalog_id: '70001', url: hit.url,
       name: hit.name, artist_name: hit.artist_name, duration_ms: hit.duration_ms, artwork_url: hit.artwork_url,
+      resource: { kind: hit.type, id: hit.id, state: record.state, tracks_done: 1, tracks_wanted: 1, file },
     };
     return r.fulfill({ json: { kind: 'music-videos', items: query.get('q') === 'North' ? [item] : [], total: 1, synced_at: '2026-03-14T15:00:00Z' } });
   });
-  await page.route('**/api/v1/library/music-videos?*', (r) => r.fulfill({ json: { items: [record], total: 1 } }));
+  let recordLists = 0;
+  await page.route('**/api/v1/library/music-videos?*', (r) => {
+    recordLists++;
+    return r.fulfill({ json: { items: [], total: 0 } });
+  });
   await page.route('**/api/v1/library/music-videos/70001', (r) => r.fulfill({ json: {
     ...record, tracks: [{ kind: hit.type, song_id: hit.id, files: [{ ...file, slot: 'main', audio_state: 'done', path: '/downloads/night.m4v' }] }],
   } }));
@@ -62,6 +67,7 @@ test('library music-videos tab reads Apple Music cloud library and marks downloa
   await expect(row).toContainText('North · 3:18');
   const mark = row.getByRole('link', { name: 'In Library' });
   await expect(mark).toHaveAttribute('href', '#/queue/music-videos/70001');
+  expect(recordLists).toBe(0);
   await mark.click();
   const drawer = page.getByRole('dialog', { name: hit.name });
   await expect(drawer.getByText('/downloads/night.m4v')).toBeVisible();

@@ -241,7 +241,11 @@ func TestSearchMarksHitsInTheAppleLibrary(t *testing.T) {
 
 func TestAppleLibraryListMarksDownloadedResources(t *testing.T) {
 	t.Parallel()
-	server, engine, _ := newAppleLibraryServer(t, mutToken)
+	server, engine, apple := newAppleLibraryServer(t, mutToken)
+	apple.items[applemusic.LibraryMusicVideos] = []applemusic.LibraryItem{
+		{ID: "v.1", CatalogID: "70001", Name: "Night Sky"},
+		{ID: "v.2", CatalogID: "6814997249", Name: "Other Video"},
+	}
 	ctx := context.Background()
 	if _, err := engine.SyncNow(ctx, applelibrary.ModeFull); err != nil {
 		t.Fatal(err)
@@ -295,6 +299,27 @@ func TestAppleLibraryListMarksDownloadedResources(t *testing.T) {
 	}
 	if _, has := albums[1].(map[string]any)["resource"]; has {
 		t.Fatalf("uploaded album carried resource: %v", albums[1])
+	}
+
+	// The console uses the page's record marks without walking /library.
+	// A downloaded album with the same catalog ID must not mark a video.
+	if _, err := server.store.AddMusicVideo(ctx, db.MusicVideoAdd{ID: "70001", Storefront: "cn", Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	rec = requestJSON(t, handler, http.MethodGet, "/api/v1/apple-library/music-videos?sort=name&order=asc", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("music videos = %d %s", rec.Code, rec.Body)
+	}
+	videos := decodeBody(t, rec.Body.Bytes())["items"].([]any)
+	if len(videos) != 2 {
+		t.Fatalf("expected both music videos, got %v", videos)
+	}
+	vres, ok := videos[0].(map[string]any)["resource"].(map[string]any)
+	if !ok || vres["kind"] != "music-video" || vres["id"] != "70001" {
+		t.Fatalf("video 70001 resource = %v", videos[0])
+	}
+	if _, has := videos[1].(map[string]any)["resource"]; has {
+		t.Fatalf("video without a record carried resource: %v", videos[1])
 	}
 }
 
