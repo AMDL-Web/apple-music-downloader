@@ -170,7 +170,7 @@ func (a *App) sectionFields(id string) {
 				case "Motion":
 					a.dependentFields(g, in, "download.motion_cover_quality")
 				case "Integrity":
-					a.dependentFields(g, in, "download.alac_escape_repair")
+					a.integritySettings(in)
 				case "AutoDownload":
 					a.dependentFields(g, in, "library_sync.interval_minutes")
 				case "Remote wrapper":

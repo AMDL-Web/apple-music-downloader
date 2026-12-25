@@ -233,6 +233,35 @@ export const FIELDS = [
     ],
   },
   {
+    key: 'download.alac_repair_remote_enabled',
+    section: 'quality',
+    group: 'integrity',
+    type: 'switch',
+    label: 'Remote lossless repair',
+    help: 'Verifies and restores damaged ALAC samples via an external v2 endpoint.',
+    defaultValue: false,
+  },
+  {
+    key: 'download.alac_repair_remote_url',
+    section: 'quality',
+    group: 'integrity',
+    type: 'text',
+    label: 'Repair service URL',
+    help: 'HTTPS endpoint implementing the v2 challenge-response protocol.',
+    placeholder: 'https://repair.example.com',
+    probeTarget: 'alac_repair_remote',
+    defaultValue: '',
+  },
+  {
+    key: 'download.alac_repair_remote_token',
+    section: 'quality',
+    group: 'integrity',
+    type: 'token',
+    label: 'Access token',
+    help: 'Optional. Leave blank if the server does not require authentication.',
+    defaultValue: '',
+  },
+  {
     key: 'download.replaygain',
     section: 'quality',
     group: 'loudness',
@@ -709,6 +738,7 @@ export const NOT_EDITED = {
   'download.artist_separator': 'migrated to Processing rules; the legacy key is read-only',
   'wrapper.timeout_seconds': 'remote decryption backend HTTP timeout in seconds (set in config.yaml)',
   'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
+  'download.alac_repair_remote_timeout_seconds': 'remote ALAC repair HTTP timeout in seconds (set in config.yaml)',
   'download.flac_compression_level': 'FLAC encoder effort level 0-8 (defaults to 5; set in config.yaml or API)',
   'download.progress_event_interval_ms': 'internal SSE progress throttling interval (set in config.yaml)',
   'logging.access_log': 'server ops HTTP access log toggle (set in config.yaml)',
@@ -757,6 +787,9 @@ const REQUIRES = {
   'wrapper.enabled': (v) => String(v('wrapper.address') || '').trim() !== '',
   'wrapper.max_requests_per_second': (v) => String(v('wrapper.address') || '').trim() !== '' && v('wrapper.enabled') !== false,
   'download.alac_escape_repair': (v) => v('download.check_integrity') === true,
+  'download.alac_repair_remote_enabled': (v) => v('download.check_integrity') === true,
+  'download.alac_repair_remote_url': (v) => v('download.check_integrity') === true && v('download.alac_repair_remote_enabled') === true,
+  'download.alac_repair_remote_token': (v) => v('download.check_integrity') === true && v('download.alac_repair_remote_enabled') === true,
   'library_sync.interval_minutes': (v) => v('library_sync.enabled') === true,
   'download.alac_max_sample_rate': (v) => has(v('download.quality_priority'), 'alac'),
   'download.alac_max_bit_depth': (v) => has(v('download.quality_priority'), 'alac'),
@@ -850,6 +883,20 @@ export function supportsDRMPool(st) {
   if (!localAccountMissing(st)) return true;
   const caps = remoteCapabilities(st);
   return Boolean(caps && caps.web_playback && remoteHasLicense(caps));
+}
+
+/** Whether remote lossless ALAC repair is active in a nested RuntimeConfig or flat map. */
+export function alacRepairRemoteActive(cfg) {
+  if (!cfg || typeof cfg !== 'object') return false;
+  if (cfg.download && typeof cfg.download === 'object') {
+    const dl = cfg.download;
+    return Boolean(dl.check_integrity && dl.alac_repair_remote_enabled && String(dl.alac_repair_remote_url || '').trim());
+  }
+  return Boolean(
+    cfg['download.check_integrity'] &&
+      cfg['download.alac_repair_remote_enabled'] &&
+      String(cfg['download.alac_repair_remote_url'] || '').trim(),
+  );
 }
 
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */

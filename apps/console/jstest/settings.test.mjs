@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lyricsFileSwitch, lyricsExtrasMode, lyricsExtrasList } from '../static/js/lib/lyrics-settings.js';
-import { FIELDS, FIELD_KEYS, FIELD_GROUP_LABELS, NOT_EDITED, BY_KEY, fieldByKey, fieldDisabled, localAccountMissing, valueLabel } from '../static/js/lib/settings.js';
+import { FIELDS, FIELD_KEYS, FIELD_GROUP_LABELS, NOT_EDITED, BY_KEY, fieldByKey, fieldDisabled, alacRepairRemoteActive, localAccountMissing, valueLabel } from '../static/js/lib/settings.js';
 import { SETTINGS_SECTIONS, SETTINGS_GROUPS, sectionById, groupById } from '../static/js/lib/settings-sections.js';
 import { paletteItems } from '../static/js/lib/palette.js';
 import {
@@ -116,6 +116,15 @@ test('dependent fields are disabled, never hidden, while what they need is off',
   assert.equal(fieldDisabled('download.alac_max_bit_depth', at({ 'download.quality_priority': ['ec3', 'alac'] })), false);
   assert.equal(fieldDisabled('download.alac_escape_repair', at({ 'download.check_integrity': false })), true);
   assert.equal(fieldDisabled('download.alac_escape_repair', at({ 'download.check_integrity': true })), false);
+  assert.equal(fieldDisabled('download.alac_repair_remote_enabled', at({ 'download.check_integrity': false })), true);
+  assert.equal(fieldDisabled('download.alac_repair_remote_enabled', at({ 'download.check_integrity': true })), false);
+  assert.equal(fieldDisabled('download.alac_repair_remote_url', at({ 'download.check_integrity': true, 'download.alac_repair_remote_enabled': false })), true);
+  assert.equal(fieldDisabled('download.alac_repair_remote_url', at({ 'download.check_integrity': true, 'download.alac_repair_remote_enabled': true })), false);
+  assert.equal(fieldDisabled('download.alac_repair_remote_token', at({ 'download.check_integrity': false, 'download.alac_repair_remote_enabled': true })), true);
+  assert.equal(alacRepairRemoteActive({ download: { check_integrity: true, alac_repair_remote_enabled: true, alac_repair_remote_url: 'https://repair.example.com' } }), true);
+  assert.equal(alacRepairRemoteActive({ download: { check_integrity: true, alac_repair_remote_enabled: false, alac_repair_remote_url: 'https://repair.example.com' } }), false);
+  assert.equal(alacRepairRemoteActive({ download: { check_integrity: false, alac_repair_remote_enabled: true, alac_repair_remote_url: 'https://repair.example.com' } }), false);
+  assert.equal(alacRepairRemoteActive({ download: { check_integrity: true, alac_repair_remote_enabled: true, alac_repair_remote_url: '' } }), false);
   assert.equal(fieldDisabled('library_sync.interval_minutes', at({ 'library_sync.enabled': false })), true);
   assert.equal(fieldDisabled('library_sync.interval_minutes', at({ 'library_sync.enabled': true })), false);
   assert.equal(fieldDisabled('download.embed_cover_size', at({ 'download.embed_cover': false })), true);

@@ -12,6 +12,7 @@ import (
 const (
 	UpgradeToolFaststartM4A = "faststart-m4a-v1"
 	UpgradeToolALACToFLAC   = "alac-to-flac-v1"
+	UpgradeToolALACRepair   = "alac-remote-repair-v1"
 
 	UpgradeScopeDB  = "db"
 	UpgradeScopeDir = "dir"

@@ -169,7 +169,15 @@ where in a file each sits:
   bit-perfect lossless). Setting `download.alac_escape_repair: "conceal"` (default
   `"end_only"`) enables opt-in pure-Go bilateral VAR(16)/AR24 single-sample interpolation on
   damaged escape tails to suppress audible impulse clicks while keeping the persisted
-  source-damage warning.
+  source-damage warning. When optional remote lossless repair is active
+  (`download.alac_repair_remote_enabled: true` with a configured public `https://`
+  `download.alac_repair_remote_url`), AMDL runs the
+  [v2 challenge-response repair protocol](alac-repair-protocol.md) on damaged tracks before
+  recording `ALACDamage`, writing `AlacBroken`, applying local concealment, or transcoding
+  to FLAC (temporarily staging `.m4a` before FLAC encoding so repaired audio reaches `.flac`
+  bit-accurately). Verified repairs clear the damage record completely; misses, master
+  mismatches, or timeouts fall back seamlessly to the configured local
+  `download.alac_escape_repair` mode without failing the download.
 - Garbage from the first frame on, such as a stale fragment data offset or corrupt
   codec frame.
 - A file cut short: samples past the end of its media data, or a box past the end of the

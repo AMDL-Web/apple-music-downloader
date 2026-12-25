@@ -401,8 +401,10 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"download": map[string]any{
 					"quality_priority":     []any{"alac", "aac"},
 					"lossless_format":      "flac",
-					"check_integrity":      true,
-					"alac_escape_repair":   "end_only",
+					"check_integrity":            true,
+					"alac_escape_repair":         "end_only",
+					"alac_repair_remote_enabled": true,
+					"alac_repair_remote_url":     "https://repair.example.com",
 					"cover_format":         "png",
 					"embed_cover":          true,
 					"embed_cover_size":     "",
@@ -471,6 +473,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 					switch f.key {
 					case "download.alac_escape_repair":
 						dl := sa.Store.Config.Values["download"].(map[string]any)
+						prevRemote := dl["alac_repair_remote_enabled"]
+						dl["alac_repair_remote_enabled"] = false
 						for _, modeVal := range []string{"none", "end_only", "conceal"} {
 							dl["alac_escape_repair"] = modeVal
 							sa.Sync()
@@ -479,6 +483,9 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 								assertOneLine(stt, sa.uiCtx(), "settings-field-valhelp:"+f.key+"="+modeVal, help, 12, 1.45)
 							}
 						}
+						dl["alac_repair_remote_enabled"] = prevRemote
+						sa.Sync()
+						stt.Frame()
 					case "download.replaygain":
 						dl := sa.Store.Config.Values["download"].(map[string]any)
 						for _, modeVal := range []string{"off", "track", "album"} {
@@ -693,6 +700,22 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"updates-avail-important":       locales.UpdatesAvailableImportant("2.8.0"),
 			} {
 				assertOneLineInBox(name, txt, 430, 12, 1.4)
+			}
+
+			// --- 11. Remote ALAC Repair Settings & Migration Copy ---
+			for name, txt := range map[string]string{
+				"alac-repair-remote-hint":   locales.FieldALACEscapeRepairHelpRemote(),
+				"alac-repair-url-help":      locales.FieldALACRepairRemoteURLHelp(),
+				"alac-repair-token-help":    locales.FieldALACRepairRemoteTokenHelp(),
+				"alac-repair-fallback-help": locales.FieldALACRepairFallbackHelp(),
+				"alac-repair-prompt-body":   locales.SettingsALACRepairPrompt(),
+				"alac-repair-running":       locales.SettingsALACRepairRunning(),
+				"alac-repair-found":         locales.SettingsALACRepairFound("3"),
+				"alac-repair-mig-sub":       locales.SettingsALACRepairSub(),
+				"alac-repair-success":       locales.AlacRepairSuccess("2"),
+				"alac-repair-no-match":      locales.AlacRepairNoMatch(),
+			} {
+				assertOneLineInBox(name, txt, 520, 12, 1.45)
 			}
 
 			var maxWidth float32

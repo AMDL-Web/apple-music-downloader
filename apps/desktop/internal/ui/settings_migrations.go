@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -38,6 +41,12 @@ func (a *App) migrationsSettings() {
 		settingsGroup("settings-migrations-card", func() {
 			a.migrationSettingsRow(client.UpgradeToolFaststartM4A)
 			a.migrationSettingsRow(client.UpgradeToolALACToFLAC)
+			ui.Show(func() bool {
+				_ = a.sig.revConfig.Get()
+				return a.alacRemoteRepairActive()
+			}, func() {
+				a.migrationALACRepairRow()
+			})
 			ui.Show(func() bool {
 				_ = a.sig.revServer.Get()
 				_ = a.sig.appRuntime.Get()
@@ -376,6 +385,169 @@ func (a *App) migrationSettingsRow(toolID string) {
 			renderText(false)
 			renderStat()
 			renderAction()
+		})
+	})
+}
+
+func (a *App) migrationALACRepairRow() {
+	if a.set.alacRepairScope == "" {
+		a.set.alacRepairScope = client.UpgradeScopeDB
+	}
+	scopeSig := ui.NewSignal(a.set.alacRepairScope)
+	dirSig := ui.NewSignal(a.set.alacRepairDir)
+
+	optsNow := func() client.UpgradeOptions {
+		sc := scopeSig.Peek()
+		if sc == "" {
+			sc = client.UpgradeScopeDB
+		}
+		o := client.UpgradeOptions{
+			Scope:           sc,
+			PreserveModTime: client.UpgradeBoolPtr(true),
+		}
+		if sc == client.UpgradeScopeDir {
+			o.Dir = strings.TrimSpace(dirSig.Peek())
+		}
+		return o
+	}
+
+	ui.Column().Key("settings-migration-"+client.UpgradeToolALACRepair).Style(
+		style.Width(style.Fill), style.Padding(12, 0), style.Gap(10),
+		a.settingsReveal(),
+	).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(14), style.Align(style.Center)).Children(func() {
+			ui.DynamicOn(func() string {
+				_ = a.sig.revServer.Get()
+				if t := a.upgradeTool(client.UpgradeToolALACRepair); t != nil {
+					return t.State
+				}
+				return client.UpgradeStateIdle
+			}, func(st string) {
+				var bg, fg style.Color
+				var ic *ui.SVG
+				switch st {
+				case client.UpgradeStateDone:
+					bg, fg, ic = adaptiveInk.OKSoft, adaptiveInk.OK, icCheck
+				case client.UpgradeStateFailed:
+					bg, fg, ic = adaptiveInk.BadSoft, adaptiveInk.Bad, icWarn
+				case client.UpgradeStateScanning, client.UpgradeStateRunning:
+					bg = adaptiveInk.AccentSoft
+				default:
+					bg, fg, ic = adaptiveInk.AccentSoft, adaptiveInk.Accent, icBolt
+				}
+				iconWell(36, bg).Children(func() {
+					if ic == nil {
+						ui.Spinner().Style(style.FontSize(16), style.TextColor(adaptiveInk.Accent))
+					} else {
+						ui.Icon(ic).Style(style.FontSize(16), style.TextColor(fg))
+					}
+				})
+			})
+
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Text(locales.SettingsALACRepairTitle()).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(func() string {
+					_ = a.sig.revServer.Get()
+					if t := a.upgradeTool(client.UpgradeToolALACRepair); t != nil {
+						switch t.State {
+						case client.UpgradeStateScanning:
+							if t.Progress != nil && t.Progress.Total > 0 {
+								return fmt.Sprintf("%d / %d", t.Progress.Processed, t.Progress.Total)
+							}
+							return locales.SettingsALACRepairRunning()
+						case client.UpgradeStateRunning:
+							if t.Progress != nil && t.Progress.Total > 0 {
+								return fmt.Sprintf("%d / %d · %d", t.Progress.Processed, t.Progress.Total, t.Progress.Migrated)
+							}
+							return locales.SettingsALACRepairRunning()
+						case client.UpgradeStateFailed:
+							if t.LastError != "" {
+								return t.LastError
+							}
+						default:
+							if t.LastRun != nil && t.LastRun.Migrated > 0 {
+								return locales.AlacRepairSuccess(strconv.Itoa(t.LastRun.Migrated))
+							}
+							if t.Probe != nil {
+								return locales.SettingsALACRepairFound(strconv.Itoa(t.Probe.Actionable))
+							}
+						}
+					}
+					return locales.SettingsALACRepairSub()
+				}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			})
+
+			ui.DynamicOn(func() string {
+				_ = a.sig.revServer.Get()
+				if t := a.upgradeTool(client.UpgradeToolALACRepair); t != nil {
+					return t.State
+				}
+				return client.UpgradeStateIdle
+			}, func(st string) {
+				busy := st == client.UpgradeStateScanning || st == client.UpgradeStateRunning
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					if busy {
+						button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+							a.Store.CancelUpgrade(client.UpgradeToolALACRepair)
+							a.Sync()
+						})
+						return
+					}
+					button(buttonPlain, locales.SettingsALACRepairScan(), nil).OnClick(func() {
+						a.Store.ScanUpgrade(client.UpgradeToolALACRepair, optsNow())
+						a.Sync()
+					})
+					button(buttonPrimary, locales.SettingsALACRepairRun(), nil).OnClick(func() {
+						a.Store.RunUpgrade(client.UpgradeToolALACRepair, optsNow())
+						a.Sync()
+					})
+				})
+			})
+		})
+
+		// Mode selector (DB damaged records vs Selected folder) + optional folder input.
+		ui.Column().Style(style.PaddingLeft(50), style.Gap(8)).Children(func() {
+			choices := []settingsChoice{
+				{value: client.UpgradeScopeDB, label: locales.SettingsALACRepairScopeDB()},
+				{value: client.UpgradeScopeDir, label: locales.SettingsALACRepairScopeDir()},
+			}
+			sel := settingsSelect("alac-repair-scope", locales.SettingsALACRepairTitle(), 220, scopeSig, choices)
+			sel.OnChange(func() {
+				a.set.alacRepairScope = scopeSig.Peek()
+				a.Sync()
+			})
+
+			ui.Show(func() bool {
+				return scopeSig.Get() == client.UpgradeScopeDir
+			}, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), a.settingsReveal()).Children(func() {
+					ui.TextInput(dirSig).Key("alac-repair-dir").
+						Placeholder(locales.SettingsALACRepairDirPlaceholder()).
+						Style(
+							style.Grow(1), style.Height(32), style.Padding(0, 10),
+							style.Radius(radiusControl), style.Background(adaptiveInk.Track),
+							style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+							style.FontSize(12.5), style.TextColor(adaptiveInk.Fg),
+						).OnChange(func() {
+						a.set.alacRepairDir = dirSig.Peek()
+					})
+					if a.sig.appRuntime.Get().Settings.Mode == mode.Standalone {
+						button(buttonPlain, locales.ActionChooseEllipsis(), nil).Style(style.Height(32), style.NoShrink(true)).OnClick(func() {
+							start := strings.TrimSpace(dirSig.Peek())
+							if start == "" {
+								start = valueText(a.configVal("download.downloads_dir"))
+							}
+							a.Act.ChooseFolder(start, func(dir string) {
+								if dir != "" {
+									dirSig.Set(dir)
+									a.set.alacRepairDir = dir
+									a.Sync()
+								}
+							})
+						})
+					}
+				})
+			})
 		})
 	})
 }

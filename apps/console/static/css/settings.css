@@ -266,6 +266,14 @@
   flex-direction: column;
 }
 
+.field-nested {
+  display: flex;
+  flex-direction: column;
+  margin-left: var(--s-3);
+  padding-left: var(--s-4);
+  border-left: 2px solid var(--border-subtle);
+}
+
 .field {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

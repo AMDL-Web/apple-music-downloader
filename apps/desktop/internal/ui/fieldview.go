@@ -379,6 +379,11 @@ func (a *App) fieldOff(f *configField) bool {
 		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
 	}
+	if f.key == "download.alac_repair_remote_url" || f.key == "download.alac_repair_remote_token" {
+		on, _ := a.configVal("download.check_integrity").(bool)
+		remoteOn, _ := a.configVal("download.alac_repair_remote_enabled").(bool)
+		return !on || !remoteOn
+	}
 	if f.section == "library_sync" || f.key == "download.radio_duration_seconds" {
 		if a.localAccountMissing() {
 			return true
@@ -1341,6 +1346,12 @@ func (a *App) pathField(f *configField, off func() bool) {
 					if f.probeTarget == "remote_wrapper" {
 						tok := valueText(cf.Value("wrapper.token"))
 						if draftTok, ok := e.text["wrapper.token"]; ok {
+							tok = draftTok
+						}
+						a.Store.TestNetworkWithToken(f.key, f.probeTarget, curVal, tok)
+					} else if f.probeTarget == "alac_repair_remote" {
+						tok := valueText(cf.Value("download.alac_repair_remote_token"))
+						if draftTok, ok := e.text["download.alac_repair_remote_token"]; ok {
 							tok = draftTok
 						}
 						a.Store.TestNetworkWithToken(f.key, f.probeTarget, curVal, tok)

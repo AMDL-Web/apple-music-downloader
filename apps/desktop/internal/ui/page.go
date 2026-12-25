@@ -1586,6 +1586,61 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 	}
 	if link := a.pageURL(p, j); link != "" {
 		if !standaloneMV {
+			ui.Show(func() bool {
+				_ = a.sig.revConfig.Get()
+				_ = a.sig.revAlbum.Get()
+				_ = a.sig.revJobStatus.Get()
+				if !a.alacRemoteRepairActive() {
+					return false
+				}
+				curP, curJ := &s.Search.Album, s.Detail()
+				if curJ != nil && !curJ.Status.IsTerminal() {
+					return false
+				}
+				if albumALACWarningBadge(curP, curJ) == "" {
+					return false
+				}
+				recID := curP.ID
+				if recID == "" && curJ != nil {
+					recID = curJ.ResourceID
+				}
+				return recID != ""
+			}, func() {
+				curP, curJ := &s.Search.Album, s.Detail()
+				kind := curP.Kind()
+				recID := curP.ID
+				if recID == "" && curJ != nil {
+					kind = curJ.ResourceKind
+					recID = curJ.ResourceID
+				}
+				if kind == "" {
+					kind = domain.ResourceAlbum
+				}
+				busy := a.set.albumRepairingID == recID && recID != ""
+				lbl := locales.ActionRepairALAC()
+				if busy {
+					lbl = locales.ActionRepairingALAC()
+				}
+				buttonRooms(buttonOnArt, lbl, icBolt, busy, locales.ActionRepairALAC(), locales.ActionRepairingALAC()).OnClick(func() {
+					if !live || a.set.albumRepairingID != "" || recID == "" {
+						return
+					}
+					a.set.albumRepairingID = recID
+					a.Sync()
+					s.RepairRecordALAC(kind, recID, "", func(res client.RecordALACRepairResult, err error) {
+						a.set.albumRepairingID = ""
+						switch {
+						case err != nil:
+							s.ALACRepairNotice(err.Error(), true)
+						case res.Repaired > 0:
+							s.ALACRepairNotice(locales.AlacRepairSuccess(strconv.Itoa(res.Repaired)), false)
+						default:
+							s.ALACRepairNotice(locales.AlacRepairNoMatch(), false)
+						}
+						a.Sync()
+					})
+				})
+			})
 			ui.Show(func() bool { return a.cloudTransferAvailable(p, j) }, func() {
 				label := locales.CloudFromPage()
 				button(buttonOnArt, "", icUpload).Label(label).Tooltip(label).OnClick(func() {

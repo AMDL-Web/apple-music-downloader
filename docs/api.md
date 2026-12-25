@@ -374,6 +374,7 @@ marks it missing. Each download of a record is a run, which the API calls a job:
 | `POST /library/add` | `POST /downloads` plus `codecs` and `now` (`include` works on both) |
 | `POST /library/{kind}/{id}/download` | Queue the record's run now; `{codec}` adds another quality, `{now: true}` puts the run first |
 | `POST /library/{kind}/{id}/reset` | Download files, lyrics or covers again |
+| `POST /library/{kind}/{id}/repair-alac` | Losslessly repair damaged ALAC tracks in this album or playlist via the configured remote v2 endpoint (`409 run_active` while active, `503 feature_unavailable` when disabled) |
 | `POST /library/reset` | Reset every record a filter selects |
 | `POST /library/{kind}/{id}/pause`, `/resume` | Stop and continue a record |
 | `DELETE /library/{kind}/{id}` | Remove a record and its runs; its files stay |
@@ -1057,9 +1058,11 @@ curl -X POST http://localhost:18080/api/v1/config/test-network \
 ```
 
 `POST /api/v1/config/test-network` probes a candidate `catalog_proxy` URL (`HEAD` to
-`amp-api.music.apple.com`) or `media_cdn_ip` address/pool (one or more comma-separated IPs
-probed concurrently via TLS + HTTP/1.1 `HEAD` with `aod.itunes.apple.com` SNI and `Host`)
-without saving it, answering `200` with
+`amp-api.music.apple.com`), `media_cdn_ip` address/pool (one or more comma-separated IPs
+probed concurrently via TLS + HTTP/1.1 `HEAD` with `aod.itunes.apple.com` SNI and `Host`),
+`remote_wrapper` URL, or `alac_repair_remote` URL (`GET /v2/health` against a public
+`https://` endpoint implementing [alac-repair-protocol.md](alac-repair-protocol.md), with
+optional `token`) without saving it, answering `200` with
 `{succeeded, latency_ms, detail?, error?}` (or `422 invalid_config` when the candidate fails
 validation). An empty `value` tests the default direct/environment route or system DNS.
 

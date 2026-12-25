@@ -51,6 +51,7 @@ by meaning.
 | `library add --urls [--codecs] [--now] [--include all\|albums\|singles\|live\|compilations\|appears_on\|raw]` | `POST /library/add` | write |
 | `library download <kind> <id> [--codec] [--songs] [--now]`, `library pause <kind> <id>`, `library resume <kind> <id>` | `POST /library/{kind}/{id}/download`, `…/pause`, `…/resume` | write |
 | `library reset <kind> <id> --what [--slot] [--songs] [--codecs] [--states]`, `library reset-all --what --filter <json> [--kind]` | `POST /library/{kind}/{id}/reset`, `POST /library/reset` | destructive |
+| `library repair-alac <kind> <id>` | `POST /library/{kind}/{id}/repair-alac` | write |
 | `library delete <kind> <id>` | `DELETE /library/{kind}/{id}` | destructive |
 | `library check [--kind --id] [--force] [--wait] [--timeout]`, `library check-status` | `POST`/`GET /library/check` | write, read |
 | `library pending list [--state]`, `library pending retry <pending_id>`, `library pending delete <pending_id>` | `/library/pending`, `…/{pending_id}/retry`, `DELETE …/{pending_id}` | read, write, destructive |
