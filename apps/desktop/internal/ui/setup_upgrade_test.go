@@ -1098,3 +1098,113 @@ func TestUpdateNotesAutoCloseAndSetupBoundaryFixes(t *testing.T) {
 		}
 	})
 }
+
+func TestUpgradeRetryLoadGuardsScreenSessionAndStage(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, tc := range []struct {
+		name  string
+		inter func(t *testing.T, a *App, tt *ui.Tester)
+	}{
+		{
+			name: "leave_wizard_to_home",
+			inter: func(t *testing.T, _ *App, tt *ui.Tester) {
+				if err := tt.Click(locales.UpgradeStepSkipStage()); err != nil {
+					t.Fatalf("click Skip: %v", err)
+				}
+				tt.Frame()
+			},
+		},
+		{
+			name: "leave_and_reenter_same_stage",
+			inter: func(t *testing.T, a *App, tt *ui.Tester) {
+				if err := tt.Click(locales.UpgradeStepSkipStage()); err != nil {
+					t.Fatalf("click Skip: %v", err)
+				}
+				tt.Frame()
+				// Re-enter the exact same tool stage while the old retryLoad is still in flight.
+				a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, true)
+				tt.Frame()
+			},
+		},
+		{
+			name: "advance_to_different_stage",
+			inter: func(t *testing.T, a *App, tt *ui.Tester) {
+				a.su.upgradeStages = []upgradePipelineStage{upgradeStageALACToFLAC, upgradeStageWelcome}
+				a.su.upgradeStageIdx = 0
+				a.advanceUpgradeStage()
+				tt.Frame()
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var listCalls atomic.Int32
+			var scanCalls atomic.Int32
+			retryStarted := make(chan struct{}, 2)
+			releaseRetry := make(chan struct{})
+			var releaseOnce sync.Once
+			t.Cleanup(func() { releaseOnce.Do(func() { close(releaseRetry) }) })
+
+			a, run := demoOver(t, map[string]http.HandlerFunc{
+				"GET /api/v1/system/upgrades": func(w http.ResponseWriter, r *http.Request) {
+					n := listCalls.Add(1)
+					if n == 1 {
+						http.Error(w, `{"error":"temporary failure"}`, http.StatusInternalServerError)
+						return
+					}
+					select {
+					case retryStarted <- struct{}{}:
+					default:
+					}
+					select {
+					case <-releaseRetry:
+					case <-r.Context().Done():
+						return
+					}
+					testkit.Reply(w, http.StatusOK, client.UpgradeList{
+						Tools: []client.UpgradeTool{
+							{ID: client.UpgradeToolALACToFLAC, MinVersion: "2.7.0", State: client.UpgradeStateIdle},
+						},
+					})
+				},
+				"POST /api/v1/system/upgrades/" + client.UpgradeToolALACToFLAC + "/scan": func(w http.ResponseWriter, _ *http.Request) {
+					scanCalls.Add(1)
+					testkit.Reply(w, http.StatusAccepted, client.UpgradeTool{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateScanning})
+				},
+			})
+			run(func() bool { return a.Store.Loaded })
+			a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, true)
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			run(func() bool {
+				tt.Frame()
+				return !a.Store.Upgrades.Loading && a.Store.Upgrades.Err != ""
+			})
+			tt.Frame()
+
+			for range 2 {
+				if err := tt.Click(locales.UpgradeStepNext()); err != nil {
+					t.Fatalf("advance step: %v", err)
+				}
+				tt.Frame()
+			}
+			if err := tt.Click(locales.ActionRetry()); err != nil {
+				t.Fatalf("click Retry: %v", err)
+			}
+			testkit.Await(t, retryStarted)
+
+			tc.inter(t, a, tt)
+
+			releaseOnce.Do(func() { close(releaseRetry) })
+			run(func() bool {
+				tt.Frame()
+				return !a.Store.Upgrades.Loading && a.Store.Upgrades.Loaded
+			})
+			tt.Frame()
+			if a.Store.Upgrades.Busy || scanCalls.Load() != 0 {
+				t.Fatalf("%s: stale retryLoad triggered ScanUpgrade (busy=%v scanCalls=%d), want false/0", tc.name, a.Store.Upgrades.Busy, scanCalls.Load())
+			}
+		})
+	}
+}

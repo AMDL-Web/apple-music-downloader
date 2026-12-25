@@ -7,6 +7,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/domain"
 )
 
@@ -507,6 +508,28 @@ func (a *App) syncSettingsConnGen() bool {
 	return false
 }
 
+func (a *App) syncSheetConnGen() (hookChanged, ruleChanged bool) {
+	if a.Store == nil {
+		return false, false
+	}
+	gen := a.Store.ConnGen()
+	if d := a.hookAsk; d != nil && d.busy && d.saveConnGen != 0 && d.saveConnGen != gen {
+		d.busy = false
+		d.saveSeq++
+		d.saveConnGen = 0
+		d.err = locales.StoreNotConnected()
+		hookChanged = true
+	}
+	if d := a.ruleAsk; d != nil && d.busy && d.saveConnGen != 0 && d.saveConnGen != gen {
+		d.busy = false
+		d.saveSeq++
+		d.saveConnGen = 0
+		d.err = locales.StoreNotConnected()
+		ruleChanged = true
+	}
+	return hookChanged, ruleChanged
+}
+
 // Sync mirrors plain fields of App into its reactive signals and wakes view
 // bindings across domains. Safe to call from event handlers, setup/update
 // callers, and tests (never from inside a view body or Effect). Background
@@ -515,6 +538,7 @@ func (a *App) Sync() {
 	a.ensureSignals()
 	if a.Store != nil {
 		a.syncSettingsConnGen()
+		a.syncSheetConnGen()
 		if delta := a.Store.TakeDirty(); delta.Reset && a.dropping != "" && a.Store.ConnGen() != a.dropConnGen {
 			a.clearDropState()
 		}
@@ -562,6 +586,13 @@ func (a *App) SyncStore() {
 	if delta.Reset {
 		if a.syncSettingsConnGen() {
 			bumpSignal(a.sig.revSettingsForm)
+		}
+		hookChanged, ruleChanged := a.syncSheetConnGen()
+		if hookChanged {
+			bumpSignal(a.sig.revHookForm)
+		}
+		if ruleChanged {
+			bumpSignal(a.sig.revRuleForm)
 		}
 		if a.dropping != "" && a.Store.ConnGen() != a.dropConnGen {
 			a.clearDropState()

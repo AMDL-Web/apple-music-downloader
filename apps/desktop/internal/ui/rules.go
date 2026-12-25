@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/outputrule"
@@ -91,6 +92,8 @@ type ruleSheet struct {
 	notice        string
 	layout        int
 	busy          bool
+	saveSeq       uint64
+	saveConnGen   uint64
 	since         time.Time
 	err           string
 }
@@ -760,6 +763,7 @@ func (a *App) EditRule(id string) {
 
 // CloseRuleSheet discards the current draft.
 func (a *App) CloseRuleSheet() {
+	a.syncSheetConnGen()
 	if d := a.ruleAsk; d != nil && !d.busy {
 		d.open = false
 		a.ruleAsk = nil
@@ -790,8 +794,9 @@ func (a *App) openRuleSheet(existing *client.Rule, id string) {
 		d.start(id)
 	}
 	a.ruleAsk = d
+	sampleConnGen := a.Store.ConnGen()
 	a.Store.RuleSamples(func(samples []client.RuleSample, reason string) {
-		if a.ruleAsk != d || !d.open || reason != "" || len(samples) == 0 {
+		if a.ruleAsk != d || !d.open || a.Store == nil || a.Store.ConnGen() != sampleConnGen || reason != "" || len(samples) == 0 {
 			return
 		}
 		d.samples = samples
@@ -942,6 +947,7 @@ func (a *App) ruleDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.ruleOpen.Get, func(open, prev bool) {
 		if prev && !open && a.ruleAsk != nil {
+			a.syncSheetConnGen()
 			if a.ruleAsk.busy {
 				a.sig.ruleOpen.Set(true)
 				return
@@ -1117,8 +1123,11 @@ func (a *App) ruleDialog() {
 			ui.Show(func() bool { return !isPicking() }, func() {
 				type saveState struct{ slow, disabled bool }
 				ui.DynamicOn(func() saveState {
+					_ = a.sig.revRuleForm.Get()
+					_ = a.sig.revConn.Get()
 					v := validation.Get()
-					return saveState{a.waited(d.busy, d.since), d.busy || v.empty || v.summary.failed}
+					offline := a.Store == nil || a.Store.Client() == nil
+					return saveState{a.waited(d.busy, d.since), d.busy || v.empty || v.summary.failed || offline}
 				}, func(state saveState) {
 					slow := state.slow
 					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
@@ -1436,12 +1445,25 @@ func (a *App) saveRule(d *ruleSheet) {
 			a.Sync()
 			return
 		}
+		if a.Store == nil || a.Store.Client() == nil {
+			d.err = locales.StoreNotConnected()
+			a.Sync()
+			return
+		}
 		sheet := d
+		d.saveSeq++
+		seq := d.saveSeq
+		connGen := a.Store.ConnGen()
+		d.saveConnGen = connGen
 		d.busy, d.since, d.err = true, time.Now(), ""
 		a.Sync()
 		a.Store.ImportRules(d.text.Peek(), func(added []client.Rule, reason string) {
+			if a.ruleAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+				return
+			}
 			sheet.busy = false
-			if a.ruleAsk != sheet {
+			sheet.saveConnGen = 0
+			if reason == store.ErrSaveSuperseded {
 				a.Sync()
 				return
 			}
@@ -1463,6 +1485,11 @@ func (a *App) saveRule(d *ruleSheet) {
 		a.Sync()
 		return
 	}
+	if a.Store == nil || a.Store.Client() == nil {
+		d.err = locales.StoreNotConnected()
+		a.Sync()
+		return
+	}
 	id := d.editing
 	if id == "" {
 		id = a.freeRuleID(d.seed)
@@ -1470,11 +1497,19 @@ func (a *App) saveRule(d *ruleSheet) {
 	text := check.Document.JSON()
 	w := client.RuleWrite{Document: &text, CreateOnly: d.editing == "", Enabled: d.copyEnabled}
 	sheet := d
+	d.saveSeq++
+	seq := d.saveSeq
+	connGen := a.Store.ConnGen()
+	d.saveConnGen = connGen
 	d.busy, d.since, d.err = true, time.Now(), ""
 	a.Sync()
 	a.Store.PutRule(id, w, func(reason string) {
+		if a.ruleAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+			return
+		}
 		sheet.busy = false
-		if a.ruleAsk != sheet {
+		sheet.saveConnGen = 0
+		if reason == store.ErrSaveSuperseded {
 			a.Sync()
 			return
 		}

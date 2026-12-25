@@ -68,6 +68,7 @@ type setupForm struct {
 	// users step through every pending upgrade linearly without resets.
 	upgradeStages      []upgradePipelineStage
 	upgradeStageIdx    int
+	upgradeSession     uint64
 	upgradeWelcomeFlow bool
 	upgradeTools       bool
 	upgradeStep        int
@@ -165,7 +166,7 @@ func (a *App) OpenSetup(m mode.Kind) {
 		}
 	}
 	*f = setupForm{first: a.Settings.Mode == "", back: back, mode: m,
-		serverAddr: a.Settings.RemoteURL, rwSeq: f.rwSeq + 1}
+		serverAddr: a.Settings.RemoteURL, rwSeq: f.rwSeq + 1, upgradeSession: f.upgradeSession + 1}
 	if a.Setup != nil {
 		a.Setup.ForgetServer()
 	}

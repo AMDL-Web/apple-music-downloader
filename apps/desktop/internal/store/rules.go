@@ -45,6 +45,9 @@ func (s *Store) RefreshRules() {
 func (s *Store) PutRule(id string, w client.RuleWrite, done func(reason string)) {
 	c, ctx := s.client, s.ctx
 	if c == nil {
+		if done != nil {
+			done(locales.StoreNotConnected())
+		}
 		return
 	}
 	seq := s.beginRuleWrite(id)
@@ -53,10 +56,15 @@ func (s *Store) PutRule(id string, w client.RuleWrite, done func(reason string))
 		s.postIf(ctx, func() {
 			if !s.finishRuleWrite(id, seq) {
 				s.reconcileRulesAfterWrite(err != nil)
+				if done != nil {
+					done(ErrSaveSuperseded)
+				}
 				return
 			}
 			if err != nil {
-				done(Reason(err))
+				if done != nil {
+					done(Reason(err))
+				}
 				s.reconcileRulesAfterWrite(true)
 				return
 			}
@@ -72,7 +80,9 @@ func (s *Store) PutRule(id string, w client.RuleWrite, done func(reason string))
 				rs.Rules = append(rs.Rules, r)
 			}
 			s.markDirty(DirtyRules | DirtyServer)
-			done("")
+			if done != nil {
+				done("")
+			}
 			s.reconcileRulesAfterWrite(false)
 		})
 	}()
@@ -87,7 +97,7 @@ func (s *Store) SwitchRule(id, label string, on bool) {
 		}
 	}
 	s.PutRule(id, client.RuleWrite{Enabled: &on}, func(reason string) {
-		if reason != "" {
+		if reason != "" && reason != ErrSaveSuperseded {
 			if label == "" {
 				label = id
 			}
@@ -196,6 +206,9 @@ func (s *Store) RuleSamples(done func([]client.RuleSample, string)) {
 func (s *Store) ImportRules(document string, done func(added []client.Rule, reason string)) {
 	c, ctx := s.client, s.ctx
 	if c == nil {
+		if done != nil {
+			done(nil, locales.StoreNotConnected())
+		}
 		return
 	}
 	writeKey := fmt.Sprintf("__import__:%d", s.ruleRevision+1)
@@ -205,6 +218,9 @@ func (s *Store) ImportRules(document string, done func(added []client.Rule, reas
 		s.postIf(ctx, func() {
 			if !s.finishRuleWrite(writeKey, seq) {
 				s.reconcileRulesAfterWrite(err != nil)
+				if done != nil {
+					done(nil, ErrSaveSuperseded)
+				}
 				return
 			}
 			if err != nil {

@@ -191,6 +191,7 @@ func (a *App) openUpgradeStages(legacy *mode.LegacyWrapper, stages []upgradePipe
 		upgrade:          legacy,
 		upgradeStages:    stages,
 		upgradeStageIdx:  0,
+		upgradeSession:   f.upgradeSession + 1,
 		upgradeTools:     hasTools,
 		upgradeStep:      step,
 		upgradeScope:     scope,
@@ -572,6 +573,7 @@ func (a *App) setupLegacyPipelineStage() {
 			}
 			f.upgrade = nil
 			f.upgradeStages = nil
+			f.upgradeSession++
 			a.leaveSetup(ScreenHome)
 		}
 		if nk.step == 0 {
@@ -710,6 +712,7 @@ func (a *App) leaveUpgradeGuide() {
 	a.su.upgradeErr = ""
 	a.su.upgradeStages = nil
 	a.su.upgradeStageIdx = 0
+	a.su.upgradeSession++
 	a.su.upgradeWelcomeFlow = false
 	a.su.upgradeTools = false
 	a.su.upgradeStep = 0
@@ -921,7 +924,17 @@ func (a *App) setupToolPipelineStage(toolID string) {
 	}, func(ck ctaKey) {
 		t := a.upgradeTool(toolID)
 		retryLoad := func() {
+			session := a.su.upgradeSession
+			stageIdx := a.su.upgradeStageIdx
+			connGen := a.Store.ConnGen()
 			a.Store.LoadUpgrades(func() {
+				if a.Screen != ScreenSetup ||
+					a.su.upgradeSession != session ||
+					a.su.upgradeStageIdx != stageIdx ||
+					a.currentUpgradeStage() != upgradePipelineStage(toolID) ||
+					a.Store == nil || a.Store.ConnGen() != connGen {
+					return
+				}
 				if tool := a.upgradeTool(toolID); tool != nil && tool.State == client.UpgradeStateIdle && tool.Probe == nil && !a.Store.Upgrades.HasActive() {
 					a.Store.ScanUpgrade(tool.ID, a.currentUpgradeOptionsFor(toolID))
 				}

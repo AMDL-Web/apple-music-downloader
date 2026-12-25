@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/hooks"
@@ -62,6 +63,8 @@ type hookSheet struct {
 	debounce      string
 	savedDebounce string
 	busy          bool
+	saveSeq       uint64
+	saveConnGen   uint64
 	since         time.Time
 	err           string
 
@@ -706,6 +709,7 @@ func (a *App) hookDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.hookOpen.Get, func(open, prev bool) {
 		if prev && !open && a.hookAsk != nil {
+			a.syncSheetConnGen()
 			if a.hookAsk.busy {
 				a.sig.hookOpen.Set(true)
 				return
@@ -812,14 +816,20 @@ func (a *App) hookDialog() {
 				a.Sync()
 			})
 			ui.Show(func() bool { return !isPicking() }, func() {
-				ui.DynamicOn(slowFn, func(slow bool) {
+				type saveState struct{ slow, offline bool }
+				ui.DynamicOn(func() saveState {
+					_ = a.sig.revHookForm.Get()
+					_ = a.sig.revConn.Get()
+					offline := d.preset != execPresetID && (a.Store == nil || a.Store.Client() == nil)
+					return saveState{slow: a.waited(d.busy, d.since), offline: offline}
+				}, func(state saveState) {
 					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
 					adding := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
 					verb := idle
-					if slow {
+					if state.slow {
 						verb = adding
 					}
-					buttonRooms(buttonPrimary, verb, nil, slow, idle, adding).OnClick(func() {
+					buttonRooms(buttonPrimary, verb, nil, state.slow || state.offline, idle, adding).OnClick(func() {
 						a.saveHook(d)
 					})
 				})
@@ -1170,12 +1180,29 @@ func (a *App) saveHook(d *hookSheet) {
 			}
 		}
 	}
+	if a.Store == nil || a.Store.Client() == nil {
+		d.err = locales.StoreNotConnected()
+		a.Sync()
+		return
+	}
+	now := time.Now()
+	if c := a.uiCtx(); c != nil {
+		now = c.Now()
+	}
 	sheet := d
-	d.busy, d.since, d.err = true, a.uiCtx().Now(), ""
+	d.saveSeq++
+	seq := d.saveSeq
+	connGen := a.Store.ConnGen()
+	d.saveConnGen = connGen
+	d.busy, d.since, d.err = true, now, ""
 	a.Sync()
 	a.Store.PutHook(name, w, func(reason string) {
+		if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+			return
+		}
 		sheet.busy = false
-		if a.hookAsk != sheet {
+		sheet.saveConnGen = 0
+		if reason == store.ErrSaveSuperseded {
 			a.Sync()
 			return
 		}

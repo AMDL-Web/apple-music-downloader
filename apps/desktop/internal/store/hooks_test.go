@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -174,5 +175,106 @@ func TestSidebarReadDoesNotBlockOpeningSettings(t *testing.T) {
 	settle(func() bool { return !s.Server.reading })
 	if s.Server.Read.IsZero() || s.Server.Hooks == nil || s.Server.Health == nil {
 		t.Fatal("sidebar request prevented initial settings load")
+	}
+}
+
+func TestPutHookOfflineAndSupersededCallbacks(t *testing.T) {
+	t.Parallel()
+
+	// 1. Offline PutHook must immediately report StoreNotConnected instead of dropping done.
+	sOffline := New(func(fn func()) { fn() }, nil)
+	var offlineGot string
+	var offlineCalled bool
+	sOffline.PutHook("notify", client.HookWrite{}, func(reason string) {
+		offlineCalled = true
+		offlineGot = reason
+	})
+	if !offlineCalled || offlineGot != locales.StoreNotConnected() {
+		t.Fatalf("offline PutHook callback = (%v, %q), want (true, %q)", offlineCalled, offlineGot, locales.StoreNotConnected())
+	}
+
+	// 2. Superseded PutHook must still invoke the earlier callback with ErrSaveSuperseded.
+	firstEntered := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	var putMu sync.Mutex
+	var putCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{}, EventCursor: 1})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/hooks/notify":
+			putMu.Lock()
+			putCalls++
+			call := putCalls
+			putMu.Unlock()
+			if call == 1 {
+				firstEntered <- struct{}{}
+				select {
+				case <-releaseFirst:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			_ = json.NewEncoder(w).Encode(client.HookEntry{Name: "notify", Type: "webhook", Enabled: true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	posted := make(chan func(), 64)
+	s := New(func(fn func()) { posted <- fn }, nil)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Connect(c)
+	t.Cleanup(s.Close)
+
+	settle := func(done func() bool) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for !done() {
+			select {
+			case fn := <-posted:
+				fn()
+			case <-deadline:
+				t.Fatal("timed out waiting for store")
+			}
+		}
+	}
+
+	var firstDone, secondDone bool
+	var firstReason, secondReason string
+	s.PutHook("notify", client.HookWrite{}, func(reason string) {
+		firstDone = true
+		firstReason = reason
+	})
+	select {
+	case <-firstEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first PutHook did not start")
+	}
+	s.PutHook("notify", client.HookWrite{}, func(reason string) {
+		secondDone = true
+		secondReason = reason
+	})
+	settle(func() bool { return secondDone })
+	close(releaseFirst)
+	settle(func() bool { return firstDone })
+
+	if secondReason != "" {
+		t.Fatalf("second PutHook reason = %q, want empty", secondReason)
+	}
+	if firstReason != ErrSaveSuperseded {
+		t.Fatalf("superseded PutHook reason = %q, want %q", firstReason, ErrSaveSuperseded)
 	}
 }

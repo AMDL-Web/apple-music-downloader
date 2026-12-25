@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/locales"
@@ -113,14 +114,25 @@ func (a *App) saveCommand(d *hookSheet, name string, w client.HookWrite) {
 		e.TimeoutSeconds = n
 	}
 	e.Protocol = pick(d.choiceSigs["protocol"].Peek() == 1, hooks.ProtocolJSONL, "")
-	d.busy, d.since, d.err = true, a.uiCtx().Now(), ""
+	now := time.Now()
+	if c := a.uiCtx(); c != nil {
+		now = c.Now()
+	}
+	sheet := d
+	d.saveSeq++
+	seq := d.saveSeq
+	d.saveConnGen = 0
+	d.busy, d.since, d.err = true, now, ""
 	a.Sync()
 	act.EditLocalExecHook(d.editing, &e, func(err error) {
-		d.busy = false
+		if a.hookAsk != sheet || sheet.saveSeq != seq {
+			return
+		}
+		sheet.busy = false
 		if err != nil {
-			d.err = err.Error()
+			sheet.err = err.Error()
 		} else {
-			d.open = false
+			sheet.open = false
 			a.Store.RefreshHooks()
 		}
 		a.Sync()

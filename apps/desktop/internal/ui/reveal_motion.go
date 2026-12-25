@@ -147,6 +147,7 @@ func (a *App) revealDrawer(key string, isOpen func() bool, heightCfg, fadeCfg ui
 		heightAnim.Animate(0, a.tune.slowed(heightCfg))
 	})
 
+	closing := func() bool { return !isOpen() }
 	ui.Show(func() bool {
 		if !motionOn() {
 			return isOpen()
@@ -154,21 +155,25 @@ func (a *App) revealDrawer(key string, isOpen func() bool, heightCfg, fadeCfg ui
 		return isOpen() || heightAnim.Get() > 0.001 || openProg.Get() > 0.005
 	}, func() {
 		var innerSize ui.Reader[ui.Size]
-		clip := ui.Column().Key(key).Style(
-			style.Overflow(style.Clip),
-			style.Width(style.Fill),
-			style.Height(func() style.Length {
-				open := isOpen()
-				h := heightAnim.Get()
-				if !motionOn() || (startedOpen && h == 0) {
-					if open {
-						return style.Auto
+		clip := ui.Column().Key(key).
+			Disabled(closing).
+			DimDisabled(false).
+			AccessHidden(closing).
+			Style(
+				style.Overflow(style.Clip),
+				style.Width(style.Fill),
+				style.Height(func() style.Length {
+					open := isOpen()
+					h := heightAnim.Get()
+					if !motionOn() || (startedOpen && h == 0) {
+						if open {
+							return style.Auto
+						}
+						return style.Px(0)
 					}
-					return style.Px(0)
-				}
-				return style.Px(snapAnimatedHeight(c, max(0, h), heightAnim.Target()))
-			}),
-		)
+					return style.Px(snapAnimatedHeight(c, max(0, h), heightAnim.Target()))
+				}),
+			)
 		clip.Children(func() {
 			inner := ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), innerStyle)
 			innerSize = inner.Size()
