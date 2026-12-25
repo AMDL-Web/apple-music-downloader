@@ -97,12 +97,15 @@ the same plan selects shared Go code for native testing.
   The first `plain` and `cover` writers each UTC week start clean; PRs can
   still restore older archives until the new ones are available.
 
-`make test` and `make cover` both split `apps/desktop/internal/ui` across two
-parallel processes using the same `^Test[A-N]` partition (`make test` invokes
-`go test` directly with `-run` / `-skip` so Go's test result cache stays active;
-compare with `make test TEST_UI_SPLIT=0` or `make cover COVER_EXEC=` for the
-single-process baseline). Use the merged `build/cover/coverage.out` for
-coverage, not an individual process's percentage. Targeted retries stay unsplit.
+`make test`, `make cover`, and `make verify-changed` all split
+`apps/desktop/internal/ui` across four parallel processes using the same
+balanced 4-way disjoint partition (two pure-CPU `TestGPUDiff*` shards plus two
+GPU+CPU shards via `-run` / `-skip`, so Go's test result cache stays active and
+only two processes touch the hardware GPU; compare with
+`make test TEST_UI_SPLIT=0`, `make verify-changed TEST_UI_SPLIT=0`, or
+`make cover COVER_EXEC=` for the single-process baseline). Use the merged
+`build/cover/coverage.out` for coverage, not an individual process's percentage.
+Targeted retries stay unsplit.
 
 CPU and GPU tests are strictly separated with zero CPU software-raster fallback:
 every visual/pixel probe (`apps/desktop/internal/ui`, `widgets`, `artwork`,
