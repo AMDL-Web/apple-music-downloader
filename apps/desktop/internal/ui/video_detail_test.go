@@ -470,3 +470,27 @@ func TestClickingZeroRunMusicVideoRecordInQueueOpensDetail(t *testing.T) {
 		t.Fatalf("zero-run MV detail missing Copy path action: %s", text)
 	}
 }
+
+func TestSplitDisplayPathCrossPlatform(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in       string
+		wantDir  string
+		wantBase string
+	}{
+		{"/videos/Video.m4v", "/videos", "Video.m4v"},
+		{"/downloads/North/Zero Run Clip.m4v", "/downloads/North", "Zero Run Clip.m4v"},
+		{"/Video.m4v", "/", "Video.m4v"},
+		{`C:\videos\Video.m4v`, `C:\videos`, "Video.m4v"},
+		{`C:\Video.m4v`, `C:\`, "Video.m4v"},
+		{`\\nas\music\Video.m4v`, `\\nas\music`, "Video.m4v"},
+		{"Video.m4v", ".", "Video.m4v"},
+		{"", "", ""},
+	}
+	for _, tc := range cases {
+		dir, base := splitDisplayPath(tc.in)
+		if dir != tc.wantDir || base != tc.wantBase {
+			t.Errorf("splitDisplayPath(%q) = (%q, %q), want (%q, %q)", tc.in, dir, base, tc.wantDir, tc.wantBase)
+		}
+	}
+}

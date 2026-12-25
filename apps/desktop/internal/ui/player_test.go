@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"os"
 	"slices"
@@ -152,6 +153,7 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	}
 	// At the end of the queue only the top edge has more tracks beyond it.
 	first, last := find("36"), find("40")
+	topRow, botRow := find(q[35].Title), find(q[39].Title)
 	panel := image.Rect(0, 0, sidebarWidth, 560)
 	plain := captureForPixelCheck(t, tt, panel)
 	a.EdgeFades = true
@@ -172,12 +174,52 @@ func TestMiniPlayerQueuePopover(t *testing.T) {
 	number := find("39")
 	t.Run("pixels", func(t *testing.T) {
 		skipHeadlessPixelProbe(t)
-		// Allow rounding when the shader composites the opaque bottom row.
-		if top, bottom := rectMeanAbsDiff(t, plain, faded, first), rectMeanAbsDiff(t, plain, faded, last); top < 2 || bottom > 1 {
-			t.Errorf("queue should fade only the edge with more tracks: top %.2f, bottom %.2f", top, bottom)
+		// Measure foreground luminance contrast attenuation rather than raw RGB
+		// whole-box MAD so thinner CoreText/DirectWrite glyphs at 1x scale don't
+		// dilute the signal and Windows ClearType-vs-grayscale compositing on the
+		// offscreen EdgeFades layer doesn't cause false RGB diffs on the unfaded edge.
+		clearX := int(next.X) - 3
+		cardBG := plain.RGBAAt(clearX, int(next.Center().Y))
+		luma := func(c color.RGBA) float64 {
+			return 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
+		}
+		bgLuma := luma(cardBG)
+		edgeAttenuation := func(r ui.Rect) (fgPx int, atten float64) {
+			b := plain.Bounds().Intersect(faded.Bounds())
+			x0, y0 := max(int(math.Floor(float64(r.X))), b.Min.X), max(int(math.Floor(float64(r.Y))), b.Min.Y)
+			x1, y1 := min(int(math.Ceil(float64(r.X+r.W))), b.Max.X), min(int(math.Ceil(float64(r.Y+r.H))), b.Max.Y)
+			var plainInk, fadedInk float64
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					p0, p1 := plain.RGBAAt(x, y), faded.RGBAAt(x, y)
+					c0 := math.Abs(luma(p0) - bgLuma)
+					if c0 >= 6 {
+						fgPx++
+						plainInk += c0
+						fadedInk += math.Abs(luma(p1) - bgLuma)
+					}
+				}
+			}
+			if plainInk <= 0 {
+				return fgPx, 0
+			}
+			return fgPx, (plainInk - fadedInk) / plainInk
+		}
+		topRowPx, topRowAtten := edgeAttenuation(topRow)
+		botRowPx, botRowAtten := edgeAttenuation(botRow)
+		topNumPx, topNumAtten := edgeAttenuation(first)
+		botNumPx, botNumAtten := edgeAttenuation(last)
+		if topRowPx == 0 || botRowPx == 0 || topNumPx == 0 || botNumPx == 0 {
+			t.Fatalf("missing rendered ink in edge rows: topRow=%d botRow=%d topNum=%d botNum=%d", topRowPx, botRowPx, topNumPx, botNumPx)
+		}
+		// Top edge (more tracks above) must visibly attenuate; bottom edge (at end
+		// of list) must stay essentially unchanged across ClearType/grayscale layers.
+		if topRowAtten < 0.20 || topNumAtten < 0.15 || math.Abs(botRowAtten) > 0.08 || math.Abs(botNumAtten) > 0.08 {
+			t.Errorf("queue should fade only the edge with more tracks: topRow=%.2f topNum=%.2f botRow=%.2f botNum=%.2f",
+				topRowAtten, topNumAtten, botRowAtten, botNumAtten)
 		}
 		// The left inset is clear of the row and of the player's seek rail.
-		x := int(next.X) - 3
+		x := clearX
 		if bg, card := faded.At(x, int(next.Center().Y)), faded.At(x, int(seek.Center().Y)); bg != card {
 			t.Errorf("mini queue and player surfaces differ: %v vs %v", bg, card)
 		}

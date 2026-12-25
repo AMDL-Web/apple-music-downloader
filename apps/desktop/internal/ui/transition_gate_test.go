@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -562,7 +563,18 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 				t.Fatalf("expected opening flight settled at rest before SearchReady")
 			}
 
-			labels := []string{"RELEASED", "GENRE", "LENGTH", "TRACKS"}
+			labelText := func(s string) string {
+				if isCJK() {
+					return s
+				}
+				return strings.ToUpper(s)
+			}
+			labels := []string{
+				labelText(locales.AlbumFigureReleased()),
+				labelText(locales.AlbumFigureGenre()),
+				labelText(locales.AlbumFigureLength()),
+				labelText(locales.AlbumFigureTracks()),
+			}
 			slotRects := make([]ui.Rect, len(labels))
 			for i, lbl := range labels {
 				lr, ok := tt.Find(lbl)
@@ -571,9 +583,10 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 				}
 				slotRects[i] = ui.Rect{X: lr.X, Y: lr.Y + lr.H + 2, W: 140, H: 28}
 			}
-			kickerRect, okKicker := tt.Find("ALBUM")
+			kicker := labelText(locales.MediaKind("album"))
+			kickerRect, okKicker := tt.Find(kicker)
 			if !okKicker {
-				t.Fatalf("missing hero kicker ALBUM before SearchReady: %q", tt.Texts())
+				t.Fatalf("missing hero kicker %q before SearchReady: %q", kicker, tt.Texts())
 			}
 			beforeImg := captureFrameForPixelCheck(t, tt)
 
@@ -621,7 +634,7 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 			if fullDate {
 				wantRel = "2025.05.10"
 			}
-			if got := valueUnder(t, tt, "RELEASED"); got != wantRel {
+			if got := valueUnder(t, tt, labels[0]); got != wantRel {
 				t.Fatalf("settled RELEASED = %q, want %q", got, wantRel)
 			}
 			if node, ok := tt.AccessNamed(wantRel); !ok || node.Role != ui.RoleButton {
@@ -630,44 +643,91 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 
 			t.Run("pixels", func(t *testing.T) {
 				skipHeadlessPixelProbe(t)
-				// Compute each slot's settled distance from beforeImg, then check
-				// remaining distance to settledImg at frames 1, 4, and 8.
-				// A slot that snaps at frame 1 drops rem/base immediately to ~0
-				// while normal restFadeTransition slots stay in lockstep.
-				checkCheckpoint := func(tag string, img *image.RGBA, minRemRatio, maxRemRatio, maxSpread float64) {
+				// Separate incoming-only pixels (1 - alpha_in) from outgoing-only
+				// pixels (alpha_out) using each pixel's own local background (the
+				// cover drop shadow varies subtly across RELEASED). A combined
+				// L1 ratio mixes alpha_out*I_old and (1-alpha_in)*I_new, which
+				// biases single-digit TRACKS ("7" vs "—") downward at frame 4
+				// even when all four slots share the exact same opacity curves.
+				pxLuma := func(c color.RGBA) float64 {
+					return (float64(c.R) + float64(c.G) + float64(c.B)) / 3.0
+				}
+				slotProgress := func(img *image.RGBA, r ui.Rect) (inPx int, inRem float64, outPx int, outRem float64) {
+					bnds := beforeImg.Bounds().Intersect(settledImg.Bounds()).Intersect(img.Bounds())
+					x0, y0 := max(int(math.Floor(float64(r.X)))-1, bnds.Min.X), max(int(math.Floor(float64(r.Y)))-1, bnds.Min.Y)
+					x1, y1 := min(int(math.Ceil(float64(r.X+r.W)))+1, bnds.Max.X), min(int(math.Ceil(float64(r.Y+r.H)))+1, bnds.Max.Y)
+					var baseIn, remIn, baseOut, remOut float64
+					for y := y0; y < y1; y++ {
+						for x := x0; x < x1; x++ {
+							bPx, sPx := beforeImg.RGBAAt(x, y), settledImg.RGBAAt(x, y)
+							bL, sL := pxLuma(bPx), pxLuma(sPx)
+							if bL >= 200 && bL-sL >= 20 {
+								inPx++
+								baseIn += rgbaL1(bPx, sPx)
+								remIn += rgbaL1(img.RGBAAt(x, y), sPx)
+							} else if sL >= 200 && sL-bL >= 20 {
+								outPx++
+								baseOut += rgbaL1(bPx, sPx)
+								remOut += rgbaL1(img.RGBAAt(x, y), sPx)
+							}
+						}
+					}
+					if baseIn > 0 {
+						inRem = remIn / baseIn
+					}
+					if baseOut > 0 {
+						outRem = remOut / baseOut
+					}
+					return inPx, inRem, outPx, outRem
+				}
+				checkCheckpoint := func(tag string, img *image.RGBA, minIn, maxIn, minOut, maxOut, maxSpread float64) {
 					t.Helper()
-					ratios := make([]float64, len(labels))
+					inRatios := make([]float64, len(labels))
+					outRatios := make([]float64, len(labels))
 					for i, lbl := range labels {
 						r := slotRects[i]
-						base := regionMeanAbsDiff(beforeImg, settledImg, r)
-						if base < 0.5 {
-							t.Fatalf("%s: no visible settled change in slot %+v (base=%.3f)", lbl, r, base)
+						inPx, inR, outPx, outR := slotProgress(img, r)
+						if inPx < 15 || outPx < 5 {
+							t.Fatalf("%s: insufficient separated ink pixels in slot %+v (inPx=%d outPx=%d)", lbl, r, inPx, outPx)
 						}
-						rem := regionMeanAbsDiff(img, settledImg, r)
-						ratios[i] = rem / base
-						if minRemRatio > 0 && ratios[i] < minRemRatio {
-							t.Errorf("%s at %s snapped too early: remaining=%.2f (want >= %.2f)", lbl, tag, ratios[i], minRemRatio)
+						inRatios[i], outRatios[i] = inR, outR
+						if minIn > 0 && inR < minIn {
+							t.Errorf("%s at %s incoming value snapped too early: remaining=%.2f (want >= %.2f)", lbl, tag, inR, minIn)
 						}
-						if maxRemRatio > 0 && ratios[i] > maxRemRatio {
-							t.Errorf("%s at %s stalled too late: remaining=%.2f (want <= %.2f)", lbl, tag, ratios[i], maxRemRatio)
+						if maxIn > 0 && inR > maxIn {
+							t.Errorf("%s at %s incoming value stalled too late: remaining=%.2f (want <= %.2f)", lbl, tag, inR, maxIn)
+						}
+						if minOut > 0 && outR < minOut {
+							t.Errorf("%s at %s outgoing dash vanished too early: remaining=%.2f (want >= %.2f)", lbl, tag, outR, minOut)
+						}
+						if maxOut > 0 && outR > maxOut {
+							t.Errorf("%s at %s outgoing dash lingered too long: remaining=%.2f (want <= %.2f)", lbl, tag, outR, maxOut)
 						}
 					}
-					lo, hi := ratios[0], ratios[0]
-					for _, v := range ratios[1:] {
-						lo = min(lo, v)
-						hi = max(hi, v)
+					checkSpread := func(kind string, vals []float64) {
+						lo, hi := vals[0], vals[0]
+						for _, v := range vals[1:] {
+							lo = min(lo, v)
+							hi = max(hi, v)
+						}
+						if hi-lo > maxSpread {
+							t.Errorf("figures %s desynced at %s: remaining ratios [RELEASED=%.2f GENRE=%.2f LENGTH=%.2f TRACKS=%.2f] spread=%.2f > %.2f",
+								kind, tag, vals[0], vals[1], vals[2], vals[3], hi-lo, maxSpread)
+						}
 					}
-					if hi-lo > maxSpread {
-						t.Errorf("figures desynced at %s: remaining ratios [RELEASED=%.2f GENRE=%.2f LENGTH=%.2f TRACKS=%.2f] spread=%.2f > %.2f",
-							tag, ratios[0], ratios[1], ratios[2], ratios[3], hi-lo, maxSpread)
-					}
+					checkSpread("fade-in", inRatios)
+					checkSpread("fade-out", outRatios)
 				}
-				checkCheckpoint("frame1(~17ms)", f1Img, 0.70, 0, 0.20)
-				checkCheckpoint("frame4(~67ms)", f4Img, 0.50, 0, 0.20)
-				checkCheckpoint("frame8(~133ms)", f8Img, 0.10, 0.70, 0.20)
+				checkCheckpoint("frame1(~17ms)", f1Img, 0.85, 0, 0.25, 0.85, 0.15)
+				checkCheckpoint("frame4(~67ms)", f4Img, 0.65, 0, 0, 0.25, 0.15)
+				checkCheckpoint("frame8(~133ms)", f8Img, 0.10, 0.65, 0, 0.10, 0.15)
 
 				// Hero kicker ("ALBUM") must not flash accent blue (#3d58e0)
-				// before SearchReady delivers the cover palette.
+				// before SearchReady delivers the cover palette. Measure net
+				// (B - R) across foreground ink pixels rather than a single
+				// pixel so Windows DirectWrite ClearType RGB subpixel fringes
+				// (symmetric blue/orange on opposite stem edges) cancel out,
+				// while a real accent-blue flash shifts the whole stroke blue.
 				for _, snap := range []struct {
 					name string
 					img  *image.RGBA
@@ -679,13 +739,20 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 					bnds := snap.img.Bounds()
 					x0, y0 := max(int(kickerRect.X)-1, bnds.Min.X), max(int(kickerRect.Y)-1, bnds.Min.Y)
 					x1, y1 := min(int(math.Ceil(float64(kickerRect.X+kickerRect.W)))+1, bnds.Max.X), min(int(math.Ceil(float64(kickerRect.Y+kickerRect.H)))+1, bnds.Max.Y)
+					bg := snap.img.RGBAAt(x0, y0)
+					var fgPx int
+					var sumBR float64
 					for y := y0; y < y1; y++ {
 						for x := x0; x < x1; x++ {
 							px := snap.img.RGBAAt(x, y)
-							if int(px.B)-int(px.R) > 45 {
-								t.Fatalf("hero kicker flashed accent blue on %s at (%d,%d): rgb(%d,%d,%d)", snap.name, x, y, px.R, px.G, px.B)
+							if rgbaL1(px, bg) >= 24 {
+								fgPx++
+								sumBR += float64(int(px.B) - int(px.R))
 							}
 						}
+					}
+					if fgPx > 0 && sumBR/float64(fgPx) > 15 {
+						t.Fatalf("hero kicker flashed accent blue on %s: mean(B-R)=%.1f across %d ink px", snap.name, sumBR/float64(fgPx), fgPx)
 					}
 				}
 			})
