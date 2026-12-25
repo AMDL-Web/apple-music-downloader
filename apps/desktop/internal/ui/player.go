@@ -61,7 +61,7 @@ type Playback struct {
 	SongMotion                        func(ctx context.Context, storefront, songID string) string
 	TrackStreams                      func(ctx context.Context, t listening.Track) ([]playerstate.TrackStream, error)
 	SwitchStream                      func(playerstate.StreamSwitch)
-	SwitchingStream                   *ui.Signal[string]
+	SwitchingStream                   *ui.Signal[playerstate.StreamSwitch]
 	badgeQuality                      *ui.Signal[qualityKey]
 	qualityMenu                       *ui.Signal[string]
 	lyricSizeRev                      *ui.Signal[uint64]
@@ -122,7 +122,7 @@ func NewPlayback() *Playback {
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), func(a, b []listening.Track) bool {
 			return slices.EqualFunc(a, b, listening.Track.Equal)
 		}),
-		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
+		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(playerstate.StreamSwitch{}),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""), lyricSizeRev: ui.NewSignal(uint64(0)), subtitleOffsetRev: ui.NewSignal(uint64(0)),
 		streamsCache:        map[string][]playerstate.TrackStream{},
 		streamsSig:          ui.NewSignalFunc([]playerstate.TrackStream(nil), nil),
@@ -178,6 +178,10 @@ func (p *Playback) mainVideo() *ui.VideoPlayer {
 // Playing includes the pending transport intent during a track change.
 func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
+
+func (p *Playback) ClearSwitchingStream() {
+	p.SwitchingStream.Set(playerstate.StreamSwitch{})
+}
 
 // Expand opens the fullscreen Now Playing overlay.
 func (p *Playback) Expand() {
@@ -274,7 +278,7 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 	}
 	p.order.Set(display)
 	p.Lines.Set(nil)
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	p.playing.Set(false)
 	p.clearSlowConnection()
 	p.applyStatus(st)
@@ -482,7 +486,7 @@ func (p *Playback) PreviewSelection(cmd listening.Command) {
 		return
 	}
 	p.playing.Set(true)
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	p.clearSlowConnection()
 	p.applyStatus(listening.Status{SelectionID: cmd.SelectionID, ID: q[i].ID, Index: i, Loading: true,
 		Volume: st.Volume, Shuffle: st.Shuffle, Repeat: st.Repeat})
@@ -573,7 +577,7 @@ func (p *Playback) Clear() {
 	p.pane.Set(lyricsPane)
 	p.paneChosen.Set(false)
 	p.lastDeckPane = lyricsPane
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	if p.streamsCancel != nil {
 		p.streamsCancel()
 		p.streamsCancel = nil

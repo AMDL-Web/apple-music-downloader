@@ -406,6 +406,29 @@ func (a *App) switchPlayerStream(target playerstate.StreamSwitch) {
 	}
 	s := a.player.session
 	if s == nil {
+		if a.view == nil || a.view.Player == nil || a.hasActiveVideoSession() {
+			return
+		}
+		p := a.view.Player
+		st := p.State.Peek()
+		cur := p.Current()
+		if cur.ID == "" || cur.IsVideo || st.Loading {
+			return
+		}
+		if !p.RememberStream(target) {
+			return
+		}
+		a.syncPlayerSnapshot(true)
+		// Restored queues stay paused. A failed session needs reopening
+		// to retry with the newly selected stream.
+		if st.Failure == "" {
+			return
+		}
+		pos := st.Position
+		if st.Ended {
+			pos = 0
+		}
+		a.materializeDormant(st.Index, pos)
 		return
 	}
 	select {
@@ -413,7 +436,7 @@ func (a *App) switchPlayerStream(target playerstate.StreamSwitch) {
 		s.switchID++
 		a.log.Debug("player switch stream", "queue", a.player.sequence, "slot", target.Slot, "local_index", target.LocalIndex)
 		if a.view != nil && a.view.Player != nil {
-			a.view.Player.SwitchingStream.Set(target.Slot)
+			a.view.Player.SwitchingStream.Set(target)
 		}
 	default:
 		a.log.Warn("player busy", "action", "switchStream")
@@ -455,7 +478,7 @@ func (a *App) play(queue []listening.Track, start listening.Start) {
 	if start.Storefront == "" {
 		start.Storefront = queue[index].Storefront
 	}
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	p.Begin(queue, start)
 	a.syncNotchPlayback()
 	a.syncPlayerSnapshot(true)
@@ -545,7 +568,7 @@ func (a *App) failPlayback(err error) {
 	}
 	p := a.view.Player
 	p.Inspecting.Set(false)
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	a.log.Warn("player session failed", "queue", a.player.sequence, "reason", playerError(err))
 	st := p.State.Peek()
 	st.SeekTarget = nil
@@ -572,7 +595,7 @@ func (a *App) commitAudioStatus(s *session, st listening.Status) {
 	p.Update(st)
 	a.syncNotchPlayback()
 	var remembered bool
-	if s != nil && st.SwitchID == s.switchID && !st.Switching && p.SwitchingStream.Peek() != "" {
+	if s != nil && st.SwitchID == s.switchID && !st.Switching && p.SwitchingStream.Peek().Slot != "" {
 		if st.SwitchFailure != "" {
 			if a.log != nil {
 				a.log.Warn("player switch failed", "reason", playerFailureClass(st.SwitchFailure))
@@ -585,7 +608,7 @@ func (a *App) commitAudioStatus(s *session, st listening.Status) {
 				remembered = p.RememberStream(playerstate.StreamSwitch{Slot: slot, LocalIndex: st.Signal.LocalIndex})
 			}
 		}
-		p.SwitchingStream.Set("")
+		p.ClearSwitchingStream()
 	}
 	if a.player.off != nil && st.SelectionID >= before.SelectionID {
 		a.updateMedia(before, st)

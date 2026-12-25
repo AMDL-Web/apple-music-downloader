@@ -231,7 +231,7 @@ func (a *App) playApplePage(h client.SearchHit, from store.PageSource) {
 		st.Volume = volume
 	}
 	preview := listening.Track{Title: hitName(h), Artist: h.ArtistName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: from.Account}
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	p.Begin([]listening.Track{preview}, listening.Start{Volume: st.Volume, Repeat: st.Repeat, Shuffle: st.Shuffle})
 	account := a.Store.Library.AppleAccount
 	p.resumePage = func() {

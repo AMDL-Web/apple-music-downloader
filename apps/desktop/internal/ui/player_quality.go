@@ -770,7 +770,7 @@ func (a *App) qualityOuterMenu(openMore func()) {
 		pinnedKey     string
 		downloadedKey string
 		revealedKey   string
-		switching     string
+		switching     playerstate.StreamSwitch
 		loading       bool
 		streamsLen    int
 	}
@@ -857,7 +857,7 @@ func (a *App) qualityOuterMenu(openMore func()) {
 			for _, item := range outer {
 				it := item
 				isActive := it.Slot == activeSlot && (it.Slot != playerstate.SlotLocal || it.LocalIndex == activeLocal)
-				isSwitching := ok.switching != "" && ok.switching == it.Slot && (it.Slot != playerstate.SlotLocal || !isActive)
+				isSwitching := isStreamRowSwitching(ok.switching, it, isActive)
 				label := qualitySlotLabel(it.Slot)
 				spec := formatTrackStreamSpec(it)
 				rowKey := "player-stream-" + it.Slot
@@ -887,6 +887,11 @@ func (a *App) qualityOuterMenu(openMore func()) {
 			a.deckStreamMoreButton("player-more-codecs", hiddenAvail, ok.loading, openMore)
 		})
 	})
+}
+
+func isStreamRowSwitching(target playerstate.StreamSwitch, it playerstate.TrackStream, active bool) bool {
+	return target.Slot != "" && target.Slot == it.Slot &&
+		(it.Slot != playerstate.SlotLocal || (!active && it.LocalIndex == target.LocalIndex))
 }
 
 func (a *App) qualityMoreEditor(goBack func()) {

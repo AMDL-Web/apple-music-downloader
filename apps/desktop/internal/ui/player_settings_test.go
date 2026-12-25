@@ -672,3 +672,56 @@ func TestFLACLosslessQualityBadge(t *testing.T) {
 		t.Fatalf("qualitySpec(flac 24/96) = (%q, %v)", label, gold)
 	}
 }
+
+func TestPlaybackQualityThreeLocalCopiesSpinnerIsolated(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	synctest.Test(t, func(t *testing.T) {
+		prefs := mode.DefaultSettings()
+		prefs.Mode = mode.Standalone
+		a, act := newTestApp(prefs)
+		a.Act = applyingActions{fakeActions: act, app: a}
+		p := NewPlayback()
+		p.Available.Set(true)
+		a.Player = p
+		copies := []playerstate.TrackStream{
+			{Slot: playerstate.SlotLocal, LocalIndex: 0, Codec: "flac", BitDepth: 24, SampleRate: 96000, Quality: "local"},
+			{Slot: playerstate.SlotLocal, LocalIndex: 1, Codec: "alac", BitDepth: 16, SampleRate: 44100, Quality: "local"},
+			{Slot: playerstate.SlotLocal, LocalIndex: 2, Codec: "aac", BitRate: 256000, Quality: "local"},
+		}
+		p.TrackStreams = func(context.Context, listening.Track) ([]playerstate.TrackStream, error) { return copies, nil }
+		p.SwitchStream = func(sw playerstate.StreamSwitch) { p.SwitchingStream.Set(sw) }
+		p.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
+		p.Update(listening.Status{ID: "1", Playing: true, Local: true, Codec: "flac", Signal: playerstate.Signal{LocalIndex: 0, BitDepth: 24, SampleRate: 96000, Quality: "local"}})
+		p.expanded.Set(true)
+
+		tt := stillTester(a.View, 1280, 840)
+		defer tt.Close()
+		tt.Advance(time.Second)
+		if err := tt.Click("FLAC 24-bit · 96 kHz"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		tt.Frame()
+		row2, ok := tt.Find("AAC 256 kbps")
+		if !ok {
+			t.Fatalf("missing local copy #2 row; texts=%v", tt.Texts())
+		}
+		tt.ClickAt(row2.Center())
+		tt.Frame()
+		if p.SwitchingStream.Peek() != (playerstate.StreamSwitch{Slot: playerstate.SlotLocal, LocalIndex: 2}) {
+			t.Fatalf("switching = %+v, want (local, 2)", p.SwitchingStream.Peek())
+		}
+		for i, cp := range copies {
+			got := isStreamRowSwitching(p.SwitchingStream.Peek(), cp, i == 0)
+			if want := i == 2; got != want {
+				t.Errorf("local copy #%d isStreamRowSwitching = %v, want %v", i, got, want)
+			}
+		}
+		p.ClearSwitchingStream()
+		tt.Frame()
+		if p.SwitchingStream.Peek() != (playerstate.StreamSwitch{}) {
+			t.Fatalf("ClearSwitchingStream left %+v", p.SwitchingStream.Peek())
+		}
+	})
+}

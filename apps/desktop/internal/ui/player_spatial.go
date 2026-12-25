@@ -392,7 +392,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		id := p.status.Get().ID
 		isEC3 := ec3Active()
 		target, canAtmos := a.atmosEC3Target()
-		switching := p.SwitchingStream.Get()
+		switching := p.SwitchingStream.Get().Slot
 		if !active || id == "" || isEC3 || !canAtmos || switching != "" || p.SwitchStream == nil {
 			return
 		}
@@ -1006,7 +1006,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 
 func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 	p := a.Player
-	switching := func() bool { return p.SwitchingStream.Get() != "" }
+	switching := func() bool { return p.SwitchingStream.Get().Slot != "" }
 	loading := func() bool { return p.streamsLoading.Get() || switching() }
 	// Freeze shape and text once EC-3 becomes active so the exiting glass
 	// surface fades out cleanly instead of morphing on its final frames.
