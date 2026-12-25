@@ -1016,7 +1016,7 @@
   "hookTimeoutError": "请输入 1 到 3600 秒",
   "hookCommandNeeded": "请输入命令",
   "hookRunning": "运行中",
-  "hookRunCount": "{count} 个 Hook 运行中",
+  "hookRunCount": "{count} 个钩子运行中",
   "hookCommand": "本地命令",
   "hookCustom": "自定义",
   "hookGroupNotify": "通知推送",
