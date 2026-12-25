@@ -244,7 +244,7 @@ func TestPlayerLyricSizeDraftSurvivesResize(t *testing.T) {
 	}
 	setDraft := func(val string, commit bool) {
 		tt.ClickAt(findCombo().Bounds.Center())
-		tt.Key(ui.Ctrl, ui.KeyA)
+		tt.Key(ui.Cmd, ui.KeyA)
 		tt.Type(val)
 		if commit {
 			tt.Key(0, ui.KeyEnter)

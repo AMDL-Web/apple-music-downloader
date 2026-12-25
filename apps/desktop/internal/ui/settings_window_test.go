@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
@@ -1061,7 +1062,9 @@ func TestSettingsTailPinInertiaAndOverscroll(t *testing.T) {
 // ScrollIntoView at the top or bottom).
 func TestSettingsNavEdgeFadeAndTailCue(t *testing.T) {
 	ui.TakeTurn(t)
-	fadeDiff := func(a *App, tt *ui.Tester, r ui.Rect) int {
+	const navPadTop, navPadBottom float32 = 4, 12
+	fadeDiff := func(t *testing.T, a *App, tt *ui.Tester, r ui.Rect) int {
+		t.Helper()
 		a.EdgeFades = true
 		a.Sync()
 		tt.Advance(scrollHold + scrollFadeOut + 50*time.Millisecond)
@@ -1075,7 +1078,8 @@ func TestSettingsNavEdgeFadeAndTailCue(t *testing.T) {
 		tt.Frame()
 		return diff
 	}
-	navRect := func(tt *ui.Tester) ui.Rect {
+	navRect := func(t *testing.T, tt *ui.Tester) ui.Rect {
+		t.Helper()
 		for _, n := range tt.AccessAll() {
 			if n.Role == ui.RoleScroll && !n.Offscreen && n.Bounds.W <= settingsNavWidth+2 {
 				return n.Bounds
@@ -1084,34 +1088,55 @@ func TestSettingsNavEdgeFadeAndTailCue(t *testing.T) {
 		t.Fatal("settings-nav scroll container missing")
 		return ui.Rect{}
 	}
+	navBands := func(t *testing.T, tt *ui.Tester) (topBand, botBand ui.Rect) {
+		t.Helper()
+		nb := navRect(t, tt)
+		return ui.Rect{X: nb.X, Y: nb.Y, W: nb.W - scrollGutter, H: scrollFade},
+			ui.Rect{X: nb.X, Y: nb.Y + nb.H - scrollFade, W: nb.W - scrollGutter, H: scrollFade}
+	}
 	for _, loc := range locales.Supported {
 		for _, withPlayer := range []bool{false, true} {
 			t.Run(loc, func(t *testing.T) {
 				a, tt := openRealSettingsNav(t, loc, 1280, 800, withPlayer, true)
-				nb := navRect(tt)
-				topBand := ui.Rect{X: nb.X, Y: nb.Y, W: nb.W - scrollGutter, H: scrollFade}
-				botBand := ui.Rect{X: nb.X, Y: nb.Y + nb.H - scrollFade, W: nb.W - scrollGutter, H: scrollFade}
-				botDiff := fadeDiff(a, tt, botBand)
-				topDiff := fadeDiff(a, tt, topBand)
-				short := !withPlayer && loc == "en"
+				navSt := a.scrollState("settings-nav")
+				topBand, botBand := navBands(t, tt)
+				botDiff := fadeDiff(t, a, tt, botBand)
+				topDiff := fadeDiff(t, a, tt, topBand)
+				_, wantBot := scrollEdgeBands(navSt.Y(), navSt.MaxY(), navPadTop, navPadBottom)
 				if topDiff != 0 {
-					t.Errorf("player=%t initial top band faded %d px (want 0)", withPlayer, topDiff)
+					t.Errorf("player=%t 800DIP initial top band faded %d px (want 0)", withPlayer, topDiff)
 				}
-				if short && botDiff != 0 {
-					t.Errorf("player=%t short list faded bottom by %d px (want 0)", withPlayer, botDiff)
+				if wantBot <= 0 && botDiff != 0 {
+					t.Errorf("player=%t 800DIP non-overflowing list (maxY=%g) faded bottom by %d px (want 0)", withPlayer, navSt.MaxY(), botDiff)
 				}
-				if !short && botDiff == 0 {
-					t.Errorf("player=%t overflowing nav missing initial bottom fade cue", withPlayer)
+				if wantBot > 0 && botDiff == 0 {
+					t.Errorf("player=%t 800DIP overflowing nav (maxY=%g) missing initial bottom fade cue", withPlayer, navSt.MaxY())
 				}
-				if short {
-					return
+
+				checkedShort := wantBot <= 0
+				// Guarantee we exercise the overflowing path regardless of OS font metrics.
+				if wantBot <= 0 {
+					tt.Resize(1280, 660)
+					tt.Advance(200 * time.Millisecond)
+					topBand, botBand = navBands(t, tt)
+					_, overflowBot := scrollEdgeBands(navSt.Y(), navSt.MaxY(), navPadTop, navPadBottom)
+					if overflowBot <= 0 {
+						t.Fatalf("player=%t 660DIP nav did not overflow (maxY=%g)", withPlayer, navSt.MaxY())
+					}
+					if d := fadeDiff(t, a, tt, topBand); d != 0 {
+						t.Errorf("player=%t 660DIP initial top band faded %d px (want 0)", withPlayer, d)
+					}
+					if d := fadeDiff(t, a, tt, botBand); d == 0 {
+						t.Errorf("player=%t 660DIP overflowing nav missing initial bottom fade cue", withPlayer)
+					}
 				}
+
 				// Revealing Updates or About must keep the active item clear of the bottom fade,
 				// while About at the bottom restores clear bottom and shows a soft top fade.
 				navRailClick(t, tt, locales.SettingsNavUpdates(), true)
 				if upd, ok := findBtnInX(tt, locales.SettingsNavUpdates(), sidebarWidth-1, sidebarWidth+settingsNavWidth+2, 28); !ok {
 					t.Fatalf("player=%t Updates nav not visible", withPlayer)
-				} else if d := fadeDiff(a, tt, upd.Bounds); d != 0 {
+				} else if d := fadeDiff(t, a, tt, upd.Bounds); d != 0 {
 					t.Errorf("player=%t active Updates dimmed by edge fade (%d px)", withPlayer, d)
 				}
 				navRailClick(t, tt, locales.SettingsNavAbout(), true)
@@ -1119,20 +1144,39 @@ func TestSettingsNavEdgeFadeAndTailCue(t *testing.T) {
 				if !ok {
 					t.Fatalf("player=%t About nav not visible", withPlayer)
 				}
-				if d := fadeDiff(a, tt, abt.Bounds); d != 0 {
+				if d := fadeDiff(t, a, tt, abt.Bounds); d != 0 {
 					t.Errorf("player=%t active About dimmed by bottom edge fade (%d px)", withPlayer, d)
 				}
-				if d := fadeDiff(a, tt, topBand); d == 0 {
+				if d := fadeDiff(t, a, tt, topBand); d == 0 {
 					t.Errorf("player=%t scrolled-down nav missing top edge fade", withPlayer)
 				}
 				navRailClick(t, tt, locales.SettingsNavStatus(), true)
-				if navY := a.scrollState("settings-nav").Y(); navY > .5 || fadeDiff(a, tt, topBand) != 0 {
+				if navY := navSt.Y(); navY > .5 || fadeDiff(t, a, tt, topBand) != 0 {
 					t.Errorf("player=%t returning to Status left navY=%g or top fade active", withPlayer, navY)
 				}
 				if loc == "zh-Hans" && withPlayer {
 					a.Theme = "light"
-					if d := fadeDiff(a, tt, botBand); d == 0 {
+					if d := fadeDiff(t, a, tt, botBand); d == 0 {
 						t.Errorf("light theme overflowing nav missing bottom fade cue")
+					}
+					a.Theme = "dark"
+					a.Sync()
+					tt.Frame()
+				}
+
+				// Guarantee we also exercise the non-overflowing (short-list) invariant on every font.
+				if !checkedShort {
+					tt.Resize(1280, 1040)
+					tt.Advance(200 * time.Millisecond)
+					topBand, botBand = navBands(t, tt)
+					if _, shortBot := scrollEdgeBands(navSt.Y(), navSt.MaxY(), navPadTop, navPadBottom); shortBot > 0 {
+						t.Fatalf("player=%t 1040DIP nav unexpectedly overflowed (maxY=%g)", withPlayer, navSt.MaxY())
+					}
+					if d := fadeDiff(t, a, tt, topBand); d != 0 {
+						t.Errorf("player=%t 1040DIP short list faded top by %d px (want 0)", withPlayer, d)
+					}
+					if d := fadeDiff(t, a, tt, botBand); d != 0 {
+						t.Errorf("player=%t 1040DIP short list faded bottom by %d px (want 0)", withPlayer, d)
 					}
 				}
 			})
@@ -1141,10 +1185,53 @@ func TestSettingsNavEdgeFadeAndTailCue(t *testing.T) {
 }
 
 // Japanese settings-nav items truncated when navMark badges appear must
-// expose their full label via TooltipTruncated on hover (and stay silent when fit).
+// expose their full label via TooltipTruncated on hover (and stay silent when fit),
+// independent of OS font metrics (e.g. Linux Noto Sans vs macOS Hiragino Sans).
 func TestSettingsNavJapaneseBadgeTooltip(t *testing.T) {
 	ui.TakeTurn(t)
+	hoverDeltaAt := func(tt *ui.Tester, b ui.AccessInfo, label string, away ui.Point) int {
+		tt.MoveTo(away)
+		tt.Advance(time.Second)
+		before := strings.Count(strings.Join(tt.Texts(), "\n"), label)
+		tt.MoveTo(b.Bounds.Center())
+		tt.Advance(time.Second)
+		after := strings.Count(strings.Join(tt.Texts(), "\n"), label)
+		tt.MoveTo(away)
+		tt.Advance(time.Second)
+		return after - before
+	}
+	// 1. Real 1280x800 Japanese Settings nav: TooltipTruncated must match actual
+	// font-measured truncation for every target, with and without navMark badges.
+	// settingsNavItem lays out Padding(0,10) + 15px icon + 9px gap = 44px chrome,
+	// plus 13px badge + 9px gap = 22px extra when a navMark badge is visible.
+	const navBaseChrome, navBadgeChrome float32 = 44, 66
 	a, tt := openRealSettingsNav(t, "ja", 1280, 800, true, true)
+	targets := []string{locales.SettingsNavMusicVideo(), locales.SettingsNavFiles(), locales.SettingsNavLyricsArtwork()}
+	checkRealNav := func(phase string, badged bool) {
+		chrome := navBaseChrome
+		if badged {
+			chrome = navBadgeChrome
+		}
+		for _, lbl := range targets {
+			b, ok := findBtnInX(tt, lbl, sidebarWidth-1, sidebarWidth+settingsNavWidth+2, 28)
+			if !ok {
+				t.Fatalf("%s: ja nav %q not visible", phase, lbl)
+			}
+			slotW := b.Bounds.W - chrome
+			nat := ui.ShapeText(lbl, style.Of(style.FontSize(13), style.FontWeight(500), style.SingleLine(true)), 0).Width
+			d := hoverDeltaAt(tt, b, lbl, ui.Point{X: 1200, Y: 400})
+			switch {
+			case nat > slotW+1:
+				if d != 1 {
+					t.Errorf("%s: truncated ja nav %q (nat=%.1f > slot=%.1f) tooltip delta=%d (want 1)", phase, lbl, nat, slotW, d)
+				}
+			case nat < slotW-1:
+				if d != 0 {
+					t.Errorf("%s: untruncated ja nav %q (nat=%.1f < slot=%.1f) tooltip delta=%d (want 0)", phase, lbl, nat, slotW, d)
+				}
+			}
+		}
+	}
 	a.Store.Config.Failed = map[string]string{
 		"download.music_video_quality": "invalid",
 		"download.downloads_dir":       "invalid",
@@ -1152,34 +1239,65 @@ func TestSettingsNavJapaneseBadgeTooltip(t *testing.T) {
 	}
 	a.Sync()
 	tt.Frame()
-	targets := []string{locales.SettingsNavMusicVideo(), locales.SettingsNavFiles(), locales.SettingsNavLyricsArtwork()}
-	hoverDelta := func(label string) int {
-		b, ok := findBtnInX(tt, label, sidebarWidth-1, sidebarWidth+settingsNavWidth+2, 28)
-		if !ok {
-			t.Fatalf("ja nav %q not visible", label)
-		}
-		tt.MoveTo(ui.Point{X: 1200, Y: 400})
-		tt.Advance(time.Second)
-		before := strings.Count(strings.Join(tt.Texts(), "\n"), label)
-		tt.MoveTo(b.Bounds.Center())
-		tt.Advance(time.Second)
-		after := strings.Count(strings.Join(tt.Texts(), "\n"), label)
-		tt.MoveTo(ui.Point{X: 1200, Y: 400})
-		tt.Advance(time.Second)
-		return after - before
-	}
-	for _, lbl := range targets {
-		if d := hoverDelta(lbl); d != 1 {
-			t.Errorf("truncated ja badge nav %q tooltip delta=%d (want 1)", lbl, d)
-		}
-	}
+	checkRealNav("badged", true)
 	a.Store.Config.Failed = nil
 	a.Sync()
 	tt.Frame()
-	for _, lbl := range targets {
-		if d := hoverDelta(lbl); d != 0 {
-			t.Errorf("untruncated ja nav %q tooltip delta=%d (want 0)", lbl, d)
+	checkRealNav("unbadged", false)
+
+	// 2. Deterministic font-independent proof on production settingsNavItem:
+	// size the rail width from the live OS font so the 22px navMark badge (13px
+	// icon + 9px gap) is guaranteed to flip the exact same Japanese label from
+	// fitting (nat+11) to truncated (nat-11) on every OS and system font.
+	isoApp, _ := newTestApp(remoteSettings())
+	isoApp.Store.Server.Read, isoApp.Store.Config.Values = time.Now(), map[string]any{}
+	isoApp.ensureSignals()
+	isoApp.set.ensureSignals()
+	isoApp.set.pageSig.Set("")
+
+	setTestLocale(t, "ja")
+	lbl := locales.SettingsNavFiles()
+	nat := ui.ShapeText(lbl, style.Of(style.FontSize(13), style.FontWeight(500), style.SingleLine(true)), 0).Width
+	// settingsNavItem uses Padding(0,10) + 15px leading icon + 9px gap = 44px;
+	// adding a badge consumes 13px icon + 9px gap = 22px more (66px total).
+	rowW := float32(math.Ceil(float64(nat))) + 55
+	pg := settingsPage{id: "files", label: locales.SettingsNavFiles, icon: icDisk}
+	ttIso := ui.NewTester(func() {
+		isoApp.attachCtx(ui.Current())
+		navSt := isoApp.scrollState("settings-nav-iso")
+		navExtent := ui.NewMemo(navSt.MaxY)
+		pageSel := ui.NewSelector(isoApp.set.pageSig)
+		idle := ui.NewMemo(func() style.Color { return adaptiveInk.Muted })
+		ui.Box().Style(style.Padding(16), style.Width(420), style.Height(160)).Children(func() {
+			nav := ui.Column().Style(style.Width(rowW)).Children(func() {
+				isoApp.settingsNavItem(ui.Element{}, navSt, pageSel, navExtent, idle.Get, pg)
+			})
+			_ = nav
+		})
+	}, 420, 160)
+	defer func() { ttIso.SetLocale(""); ttIso.Close() }()
+	ttIso.SetLocale("ja")
+	ttIso.Frame()
+
+	findIsoBtn := func() ui.AccessInfo {
+		t.Helper()
+		b, ok := ttIso.AccessByRole(ui.RoleButton, lbl)
+		if !ok || b.Offscreen {
+			t.Fatalf("isolated ja nav %q not visible", lbl)
 		}
+		return b
+	}
+	isoApp.Store.Config.Failed = map[string]string{"download.downloads_dir": "invalid"}
+	isoApp.Sync()
+	ttIso.Frame()
+	if d := hoverDeltaAt(ttIso, findIsoBtn(), lbl, ui.Point{X: 390, Y: 140}); d != 1 {
+		t.Errorf("deterministic badged settingsNavItem %q (rowW=%.0f nat=%.1f) tooltip delta=%d (want 1)", lbl, rowW, nat, d)
+	}
+	isoApp.Store.Config.Failed = nil
+	isoApp.Sync()
+	ttIso.Frame()
+	if d := hoverDeltaAt(ttIso, findIsoBtn(), lbl, ui.Point{X: 390, Y: 140}); d != 0 {
+		t.Errorf("deterministic unbadged settingsNavItem %q (rowW=%.0f nat=%.1f) tooltip delta=%d (want 0)", lbl, rowW, nat, d)
 	}
 }
 

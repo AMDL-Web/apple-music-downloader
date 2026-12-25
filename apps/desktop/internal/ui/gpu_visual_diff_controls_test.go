@@ -214,9 +214,15 @@ func gpuDiffSafeControlKey(role ui.AccessRole, norm string) (string, bool) {
 		{"lyrics-save-ttml", locales.FieldLyricsTTML()}, {"lyrics-save-lrc", locales.FieldLyricsLRC()},
 		{"upgrade-preserve-mtime", locales.UpgradePreserveMtimeLabel()}, {"player-stream-quality", locales.PlayerStreamQuality()},
 		{"player-policy", locales.PlayerPolicy()}, {"player-atmos", "Dolby Atmos"},
-		{"player-history", locales.PlayerHistory()}, {"player-output", locales.PlayerOutput()},
-		{"player-transition", locales.PlayerTransition()}, {"player-soundcheck", locales.PlayerSoundCheck()},
+		{"player-spatial-output", locales.PlayerSpatialOutput()}, {"player-history", locales.PlayerHistory()},
+		{"player-output", locales.PlayerOutput()}, {"player-transition", locales.PlayerTransition()},
+		{"player-soundcheck", locales.PlayerSoundCheck()}, {"player-rate", locales.PlayerRateTitle()},
 		{"player-lyric-size", locales.PlayerLyricSize()}, {"player-cache", locales.PlayerCache()},
+		{"player-notch", locales.PlayerNotchShow()}, {"player-notch-activity", locales.PlayerNotchActivity()},
+		{"player-notch-virtual", locales.PlayerNotchVirtual()}, {"upgrade-welcome-notch", locales.UpgradeWelcomeNotchTitle()},
+		{"theme-pair-light", locales.SettingsThemePairingLight()}, {"theme-pair-dark", locales.SettingsThemePairingDark()},
+		{"demo-version", locales.DemoVersion()}, {"demo-database", locales.DemoDatabase()},
+		{"player-spatial-dynamics", locales.PlayerSpatialDynamics()}, {"player-spatial-head-model", locales.PlayerSpatialHeadModel()},
 	} {
 		if gpuDiffNormalizeLabel(c[1]) == norm {
 			return c[0], true
@@ -831,5 +837,83 @@ func TestGPUDiffControlsContract(t *testing.T) {
 		}
 		mtt.SetLocale("")
 		mtt.Close()
+	}
+}
+
+// Verifies OS/host-conditional controls (macOS Match sample rate, macOS Notch
+// toggles, spatial output, theme pairing, demo pickers, spatial popover) resolve
+// to identical semantic slugs across all 4 locales on every OS (including Linux,
+// where darwin-only controls are not mounted by the live playback screen).
+func TestGPUDiffPlatformControlSemanticSlugs(t *testing.T) {
+	ui.TakeTurn(t)
+	type spec struct {
+		wantSlug string
+		role     ui.AccessRole
+		label    func() string
+	}
+	specs := []spec{
+		{"player-rate", ui.RoleSwitch, locales.PlayerRateTitle},
+		{"player-spatial-output", ui.RolePopUpButton, locales.PlayerSpatialOutput},
+		{"player-notch", ui.RoleSwitch, locales.PlayerNotchShow},
+		{"player-notch-activity", ui.RoleSwitch, locales.PlayerNotchActivity},
+		{"player-notch-virtual", ui.RoleSwitch, locales.PlayerNotchVirtual},
+		{"upgrade-welcome-notch", ui.RoleSwitch, locales.UpgradeWelcomeNotchTitle},
+		{"theme-pair-light", ui.RolePopUpButton, locales.SettingsThemePairingLight},
+		{"theme-pair-dark", ui.RolePopUpButton, locales.SettingsThemePairingDark},
+		{"demo-version", ui.RolePopUpButton, locales.DemoVersion},
+		{"demo-database", ui.RolePopUpButton, locales.DemoDatabase},
+		{"player-spatial-dynamics", ui.RoleSwitch, locales.PlayerSpatialDynamics},
+		{"player-spatial-head-model", ui.RolePopUpButton, locales.PlayerSpatialHeadModel},
+	}
+	var canonical []string
+	for _, loc := range locales.Supported {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+			tt := stillTester(func() {
+				ui.Column().Style(style.Padding(6), style.Gap(4)).Children(func() {
+					for _, sp := range specs {
+						lbl := sp.label()
+						switch sp.role {
+						case ui.RoleSwitch:
+							ui.SwitchBase(ui.NewSignal(false)).Label(lbl).Style(style.Width(34), style.Height(18))
+						case ui.RolePopUpButton:
+							ui.ButtonBase().Role(ui.RolePopUpButton).Label(lbl).Style(style.Width(120), style.Height(22))
+						}
+					}
+				})
+			}, 320, 420)
+			defer func() { tt.SetLocale(""); tt.Close() }()
+			tt.SetLocale(loc)
+			gpuDiffSettle(tt, 2)
+
+			for _, sp := range specs {
+				lbl := sp.label()
+				norm := gpuDiffNormalizeLabel(lbl)
+				if !gpuDiffControlSafeToClick(lbl) {
+					t.Errorf("locale=%s control %q (%s) rejected as unsafe", loc, lbl, sp.wantSlug)
+				}
+				got, ok := gpuDiffSafeControlKey(sp.role, norm)
+				if !ok || got != sp.wantSlug {
+					t.Errorf("locale=%s gpuDiffSafeControlKey(%v, %q) = (%q, %v), want (%q, true)", loc, sp.role, norm, got, ok, sp.wantSlug)
+				}
+			}
+
+			cands := gpuDiffDiscoverControlCandidates(gpuDiffSnapshotAccess(tt), "xplat", []string{"settings"}, 0, 0, nil, "")
+			var gotIDs, wantIDs []string
+			for _, c := range cands {
+				gotIDs = append(gotIDs, c.actionID)
+			}
+			for _, sp := range specs {
+				wantIDs = append(wantIDs, "xplat-act-"+sp.wantSlug)
+			}
+			if !slices.Equal(gotIDs, wantIDs) {
+				t.Errorf("locale=%s discovered IDs = %v, want %v", loc, gotIDs, wantIDs)
+			}
+			if canonical == nil {
+				canonical = gotIDs
+			} else if !slices.Equal(gotIDs, canonical) {
+				t.Errorf("locale=%s ID parity drift vs en: got %v, want %v", loc, gotIDs, canonical)
+			}
+		})
 	}
 }

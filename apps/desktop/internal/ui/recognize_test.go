@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,15 @@ func assertNoTesterDiagnostics(t *testing.T, tt *ui.Tester) {
 	if st := tt.StaticEffects(); len(st) > 0 {
 		t.Errorf("StaticEffects diagnostics: %v", st)
 	}
+}
+
+func testRecognizeFileDropData(t *testing.T, dir, name string) transfer.Data {
+	t.Helper()
+	d, err := transfer.FileData(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatalf("transfer.FileData(%q): %v", name, err)
+	}
+	return d
 }
 
 func TestRecognizeScreenFlowAndMatchResult(t *testing.T) {
@@ -777,10 +787,7 @@ func TestRecognizeLateFileCallbacksAndErrorReset(t *testing.T) {
 		a.DecodeRecognizeAudio = func(_ context.Context, _ string, _ []byte, done func([]int16, string)) { done(recognizeTone(4), "") }
 
 		tt := openRecognizeScreen(t, a, run)
-		dropData, err := transfer.FileData("/virtual/slow.m4a")
-		if err != nil {
-			t.Fatal(err)
-		}
+		dropData := testRecognizeFileDropData(t, t.TempDir(), "slow.m4a")
 		if op := tt.DropData(ui.Point{X: 520, Y: 260}, dropData, transfer.Copy); op == transfer.None {
 			t.Fatal("Recognize rejected file drop")
 		}
@@ -1255,8 +1262,9 @@ func TestRecognizeRateLimitStorefrontBusyCancelAndSettingsWarm(t *testing.T) {
 			t.Fatal("medallion not found")
 		}
 		center := ui.Point{X: med.X + med.W/2, Y: med.Y + med.H/2}
-		d1, _ := transfer.FileData("/virtual/a.wav")
-		d2, _ := transfer.FileData("/virtual/b.wav")
+		dir := t.TempDir()
+		d1 := testRecognizeFileDropData(t, dir, "a.wav")
+		d2 := testRecognizeFileDropData(t, dir, "b.wav")
 		if op := tt.DropData(center, d1, transfer.Copy); op == transfer.None {
 			t.Fatal("initial center drop rejected")
 		}
@@ -1344,15 +1352,23 @@ func TestRecognizeUICancelDecodeAndRequests(t *testing.T) {
 	center := ui.Point{X: med.X + med.W/2, Y: med.Y + med.H/2}
 
 	// 1. Consecutive file drop cancels the first decode's context.
-	d1, _ := transfer.FileData("/virtual/a.wav")
-	d2, _ := transfer.FileData("/virtual/b.wav")
-	d3, _ := transfer.FileData("/virtual/c.wav")
-	_ = tt.DropData(center, d1, transfer.Copy)
+	dir := t.TempDir()
+	d1 := testRecognizeFileDropData(t, dir, "a.wav")
+	d2 := testRecognizeFileDropData(t, dir, "b.wav")
+	d3 := testRecognizeFileDropData(t, dir, "c.wav")
+	if op := tt.DropData(center, d1, transfer.Copy); op == transfer.None {
+		t.Fatal("first file drop rejected")
+	}
 	tt.Frame()
-	_ = tt.DropData(center, d2, transfer.Copy)
+	if op := tt.DropData(center, d2, transfer.Copy); op == transfer.None {
+		t.Fatal("second file drop rejected")
+	}
 	tt.Frame()
-	if len(decodeCtxs) != 2 || decodeCtxs[0].Err() == nil || decodeCtxs[1].Err() != nil {
-		t.Fatalf("supersede decode ctx mismatch: len=%d err0=%v err1=%v", len(decodeCtxs), decodeCtxs[0].Err(), decodeCtxs[1].Err())
+	if len(decodeCtxs) != 2 {
+		t.Fatalf("supersede decode count=%d, want 2", len(decodeCtxs))
+	}
+	if decodeCtxs[0].Err() == nil || decodeCtxs[1].Err() != nil {
+		t.Fatalf("supersede decode ctx mismatch: err0=%v err1=%v", decodeCtxs[0].Err(), decodeCtxs[1].Err())
 	}
 
 	// 2. Stop button cancels the second decode's context while preserving history.
@@ -1362,10 +1378,15 @@ func TestRecognizeUICancelDecodeAndRequests(t *testing.T) {
 	}
 
 	// 3. Leaving Recognize screen cancels an in-flight decode's context.
-	_ = tt.DropData(center, d3, transfer.Copy)
+	if op := tt.DropData(center, d3, transfer.Copy); op == transfer.None {
+		t.Fatal("third file drop rejected")
+	}
 	tt.Frame()
-	if len(decodeCtxs) != 3 || decodeCtxs[2].Err() != nil {
+	if len(decodeCtxs) != 3 {
 		t.Fatalf("third decode did not start cleanly: len=%d", len(decodeCtxs))
+	}
+	if decodeCtxs[2].Err() != nil {
+		t.Fatalf("third decode context unexpectedly canceled: err2=%v", decodeCtxs[2].Err())
 	}
 	clickAll(t, tt, locales.NavHome())
 	if decodeCtxs[2].Err() == nil || a.Store.Recognize.Busy {
