@@ -770,13 +770,11 @@ func (l *Library) recordForgotten(ref domain.ResourceRef) {
 			matched := false
 			switch kind {
 			case "songs":
-				matched = it.Resource != nil && it.Resource.Kind == ref.Kind && it.Resource.ID == ref.ID
-			case "albums":
-				matched = ref.Kind == domain.ResourceAlbum && appleItemRecordID("albums", it) == ref.ID
-			case "playlists":
-				matched = ref.Kind == domain.ResourcePlaylist && it.CatalogID == ref.ID
-			case "music-videos":
-				matched = ref.Kind == domain.ResourceMusicVideo && it.CatalogID == ref.ID
+				matched = it.Resource != nil && ref.ID != "" && it.Resource.Kind == ref.Kind && it.Resource.ID == ref.ID
+			case "albums", "playlists", "music-videos":
+				rk, ok := appleResourceKind(kind)
+				recID := appleItemRecordID(kind, it)
+				matched = ok && ref.Kind == rk && recID != "" && recID == ref.ID
 			}
 			if !matched {
 				continue
@@ -1546,13 +1544,14 @@ func (s *Store) ConfirmAppleBulkDownload() {
 				b.Err = ""
 				s.markDirty(DirtyLibrary)
 			}
+			kind := cmp.Or(res.Kind, req.Kind)
 			switch {
 			case res.Queued == 0:
 				s.setNotice(locales.StoreLibraryBulkNone(), false)
 			case res.Failed > 0:
-				s.setNotice(locales.StoreLibraryBulkQueuedFailed(bulkKindCount(res.Kind, res.Queued), res.Failed), true)
+				s.setNotice(locales.StoreLibraryBulkQueuedFailed(bulkKindCount(kind, res.Queued), res.Failed), true)
 			default:
-				s.setNotice(locales.StoreLibraryBulkQueued(bulkKindCount(res.Kind, res.Queued)), false)
+				s.setNotice(locales.StoreLibraryBulkQueued(bulkKindCount(kind, res.Queued)), false)
 			}
 			if res.Queued > 0 {
 				s.Library.markGen++
@@ -1581,6 +1580,8 @@ func bulkKindCount(kind string, n int) string {
 		return locales.CountSongs(n)
 	case "playlists":
 		return locales.CountPlaylists(n)
+	case "music-videos":
+		return locales.CountMusicVideos(n)
 	default:
 		return locales.CountAlbums(n)
 	}

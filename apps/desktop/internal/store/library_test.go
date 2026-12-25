@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -1703,5 +1704,56 @@ func TestRetryAppleLibraryReloadsAfterFailure(t *testing.T) {
 	settle(func() bool { return l.AppleStatus == SearchReady && !l.appleReading })
 	if l.AppleErr != "" || len(l.Apple.Items) != 1 || l.Apple.Items[0].Name != "Recovered" {
 		t.Fatalf("RetryAppleLibrary did not recover: status=%v err=%q items=%+v", l.AppleStatus, l.AppleErr, l.Apple.Items)
+	}
+}
+
+func TestForgetPlaylistDropsTheTileAndCachedMarks(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	l := &s.Library
+	l.AppleKind = "playlists"
+	l.Added = map[string]domain.SubmitStatus{}
+	page := func(account string) client.AppleLibraryPage {
+		items := []domain.AppleLibraryItem{{ID: "p.mine"}, {ID: "p.paired", CatalogID: "pl.public"}}
+		for i := range items {
+			it := &items[i]
+			it.URL = account + "/" + it.ID
+			it.Resource = &domain.ResourceMark{Kind: domain.ResourcePlaylist, ID: it.ID}
+			l.Added[it.URL] = domain.SubmitAccepted
+		}
+		return client.AppleLibraryPage{Kind: "playlists", Items: items}
+	}
+	l.Apple = page("a")
+	l.appleRead = map[string]client.AppleLibraryPage{"b\x00playlists": page("b")}
+	for i, id := range []string{"p.mine", "pl.public"} {
+		s.forgetRecord(domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: id})
+		for _, p := range []client.AppleLibraryPage{l.Apple, l.appleRead["b\x00playlists"]} {
+			for j, it := range p.Items {
+				_, added := l.Added[it.URL]
+				if added != (j > i) || (it.Resource != nil) != (j > i) {
+					t.Errorf("forget %s: stale or unrelated mark for %s, added=%t resource=%+v", id, it.URL, added, it.Resource)
+				}
+			}
+		}
+	}
+}
+
+func TestBulkDownloadReportsTheQueuedMediaKind(t *testing.T) {
+	t.Parallel()
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/apple-library/download" {
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+			return
+		}
+		var req client.AppleLibraryDownloadRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewEncoder(w).Encode(client.AppleLibraryDownloadResponse{Kind: req.Kind, Preview: req.Preview, Eligible: 2, Queued: 2})
+	}))
+	s.PreviewAppleBulkDownload("music-videos", "us", "")
+	settle(func() bool { return s.Library.Bulk.Preview != nil })
+	s.ConfirmAppleBulkDownload()
+	settle(func() bool { return !s.Library.Bulk.Open && s.Notice.Text != "" })
+	if want := locales.StoreLibraryBulkQueued(locales.CountMusicVideos(2)); s.Notice.Text != want {
+		t.Fatalf("video batch: got %q, want %q", s.Notice.Text, want)
 	}
 }
