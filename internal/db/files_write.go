@@ -688,6 +688,118 @@ func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, 
 	})
 }
 
+// ClearFileALACDamage clears persisted alac_damage on a done file slot (and its
+// corresponding run_item row when linked via last_run_id), updates file_size,
+// and refreshes the owning record rollup in one transaction.
+func (s *Store) ClearFileALACDamage(ctx context.Context, file DoneFile, newSize int64, now time.Time) (bool, error) {
+	return withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
+		var lastRunID string
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+doneFileWhere, file.matchArgs()...).Scan(&lastRunID)
+		if err != nil {
+			if err == sql.ErrNoRows {
+				return false, nil
+			}
+			return false, err
+		}
+		change, err := captureSong(ctx, tx, file.Key)
+		if err != nil {
+			return false, err
+		}
+		stamp := formatTime(now)
+		args := append([]any{newSize, stamp}, file.matchArgs()...)
+		res, err := tx.ExecContext(ctx, `UPDATE files SET alac_damage = '', file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return false, err
+		}
+		if lastRunID != "" {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE run_items SET alac_damage = '', file_size = ?, updated_at = ? WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ?`,
+				newSize, stamp, lastRunID, string(file.Key.OwnerKind), file.Key.OwnerID, file.Key.SongID, itemSlot(file.Key.Slot)); err != nil {
+				return false, err
+			}
+		}
+		if err := change.apply(ctx, tx, now); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
+// ClearFileALACDamageByPath clears alac_damage on every done file slot whose
+// stored path matches absPath (case/separator folded) and returns the affected
+// owning records so callers can broadcast resource_updated events.
+func (s *Store) ClearFileALACDamageByPath(ctx context.Context, absPath string, newSize int64, now time.Time) ([]domain.ResourceRef, error) {
+	stored := s.storedPath(absPath)
+	if stored == "" {
+		return nil, nil
+	}
+	fold := pathformat.FoldPath(stored)
+	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
+		rows, err := tx.QueryContext(ctx,
+			`SELECT owner_kind, owner_id, song_id, slot, COALESCE(last_run_id, '') FROM files WHERE audio_state = 'done' AND path_fold = ? AND alac_damage <> ''`,
+			fold)
+		if err != nil {
+			return nil, err
+		}
+		type target struct {
+			key       domain.FileKey
+			lastRunID string
+		}
+		var targets []target
+		for rows.Next() {
+			var t target
+			var kind string
+			if err := rows.Scan(&kind, &t.key.OwnerID, &t.key.SongID, &t.key.Slot, &t.lastRunID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			t.key.OwnerKind = domain.ResourceKind(kind)
+			targets = append(targets, t)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(targets) == 0 {
+			return nil, nil
+		}
+		stamp := formatTime(now)
+		seen := make(map[domain.ResourceRef]bool, len(targets))
+		var refs []domain.ResourceRef
+		for _, t := range targets {
+			change, err := captureSong(ctx, tx, t.key)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE files SET alac_damage = '', file_size = ?, updated_at = ? WHERE `+fileKeyWhere,
+				append([]any{newSize, stamp}, fileKeyArgs(t.key)...)...); err != nil {
+				return nil, err
+			}
+			if t.lastRunID != "" {
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE run_items SET alac_damage = '', file_size = ?, updated_at = ? WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ?`,
+					newSize, stamp, t.lastRunID, string(t.key.OwnerKind), t.key.OwnerID, t.key.SongID, itemSlot(t.key.Slot)); err != nil {
+					return nil, err
+				}
+			}
+			if err := change.apply(ctx, tx, now); err != nil {
+				return nil, err
+			}
+			ref := domain.ResourceRef{Kind: t.key.OwnerKind, ID: t.key.OwnerID}
+			if !seen[ref] {
+				seen[ref] = true
+				refs = append(refs, ref)
+			}
+		}
+		return refs, nil
+	})
+}
+
 func codecSatisfiesSlot(existingCodec, requestedSlot string) bool {
 	if existingCodec == "" || existingCodec == requestedSlot {
 		return true

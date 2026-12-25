@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"amdl/internal/alacrepair"
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
@@ -91,6 +92,8 @@ type Downloader struct {
 	// download.replaygain == "album".
 	albumRG *albumReplayGainCollector
 
+	// alacRepairClient optionally overrides the remote v2 ALAC repair client in tests.
+	alacRepairClient *alacrepair.Client
 	// background tracks work a job starts but does not wait for (the
 	// motion-artwork backfill and detached standalone covers). A pointer, so
 	// every withConfig clone adds to the one Wait drains.

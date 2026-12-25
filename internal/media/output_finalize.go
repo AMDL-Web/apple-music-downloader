@@ -235,6 +235,7 @@ type trackOutput struct {
 func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBackend, out trackOutput, set publishStage) error {
 	out.item.ALACDamage = nil
 	set(domain.ItemSaving, out.labels.saving, nil)
+	var pendingDamage *domain.ALACDamage
 	if d.cfg.Download.CheckIntegrity {
 		verifyStart := time.Now()
 		verifyDetail := "full"
@@ -244,9 +245,9 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		verifySpan := logging.BeginPerfSpan(ctx, d.logger, "verify", "codec", out.codec, "detail", verifyDetail)
 		alreadyRepairedInline := out.staged.inlineCheck != nil && out.staged.inlineCheck.verified && out.staged.inlineCheck.codec == "alac"
 		if out.staged.inlineCheck != nil && out.staged.inlineCheck.alacDamage.HasDamage() {
-			d.recordALACDamage(ctx, out, out.staged.inlineCheck.alacDamage)
+			pendingDamage = out.staged.inlineCheck.alacDamage.Clone()
 		} else if out.staged.inlineCheck != nil && out.staged.inlineCheck.repairedPackets > 0 {
-			d.recordALACDamage(ctx, out, &domain.ALACDamage{PatchedPackets: out.staged.inlineCheck.repairedPackets})
+			pendingDamage = &domain.ALACDamage{PatchedPackets: out.staged.inlineCheck.repairedPackets}
 		}
 		stopVerifyWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "verifying audio integrity")
 		wantSampleRate := out.item.SampleRate == 0 && out.staged.sampleRate == 0
@@ -268,9 +269,13 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			// The repair re-verifies, so reaching the mark below still means
 			// the file passed a real check.
 			repairSpan := logging.BeginPerfSpan(ctx, d.logger, "alac_repair", "codec", out.codec)
-			if err := d.repairALACOutput(ctx, backend, out); err != nil {
+			repairedDmg, err := d.repairALACOutputCollect(ctx, backend, out)
+			if err != nil {
 				repairSpan.End("err", err.Error())
 				return err
+			}
+			if repairedDmg.HasDamage() {
+				pendingDamage = repairedDmg
 			}
 			repairSpan.End()
 		} else {
@@ -283,6 +288,39 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			out.timings.verify += time.Since(verifyStart)
 		}
 		set(domain.ItemSaving, out.labels.verified, markVerified)
+	}
+	// Attempt opt-in remote v2 bit-exact lossless repair before recording damage,
+	// writing AlacBroken tags, or transcoding ALAC to FLAC.
+	if pendingDamage.HasDamage() && out.codec == "alac" && out.staged.codec != "flac" && d.cfg.Download.ALACRepairRemoteActive() {
+		if rb, ok := backend.(interface {
+			repairALACRemote(context.Context, stagedFile, applemusic.Song, *domain.ALACDamage) (bool, bool, error)
+		}); ok {
+			remoteSpan := logging.BeginPerfSpan(ctx, d.logger, "alac_remote_repair", "codec", out.codec)
+			repaired, fallbackConcealed, rErr := rb.repairALACRemote(ctx, out.staged, out.song, pendingDamage)
+			if rErr == nil && repaired {
+				remoteSpan.End("outcome", "matched")
+				logging.FromContext(ctx, d.logger).Info("alac remote exact repair applied",
+					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC)
+				pendingDamage = nil
+				out.staged.pcmLoudness = nil
+			} else {
+				errMsg := ""
+				if rErr != nil {
+					errMsg = rErr.Error()
+				}
+				remoteSpan.End("outcome", "fallback", "err", errMsg)
+				logging.FromContext(ctx, d.logger).Warn("alac remote repair unavailable; falling back to local policy",
+					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC,
+					"fallback", d.cfg.Download.ALACEscapeRepair, "reason", errMsg)
+				if fallbackConcealed {
+					pendingDamage.Concealed = true
+					out.staged.pcmLoudness = nil
+				}
+			}
+		}
+	}
+	if pendingDamage.HasDamage() {
+		d.recordALACDamage(ctx, out, pendingDamage)
 	}
 	// AAC variants name no sample rate in the master playlist, so the staged
 	// file's own header fills it. When progressive muxing or verifyWithSampleRate
@@ -566,19 +604,22 @@ func (d *Downloader) recordALACDamage(ctx context.Context, out trackOutput, dmg 
 	})
 }
 
-// repairALACOutput is the ALAC integrity-repair fallback, run only when the
-// flattened file fails the decode check: patch, report, re-verify.
-func (d *Downloader) repairALACOutput(ctx context.Context, backend mediaBackend, out trackOutput) error {
+// repairALACOutputCollect is the ALAC integrity-repair fallback, run only when
+// the flattened file fails the decode check: patch, capture damage, re-verify.
+func (d *Downloader) repairALACOutputCollect(ctx context.Context, backend mediaBackend, out trackOutput) (*domain.ALACDamage, error) {
+	var captured *domain.ALACDamage
 	err := backend.repairALAC(ctx, out.staged, func(dmg *domain.ALACDamage) {
-		d.recordALACDamage(ctx, out, dmg)
+		if dmg.HasDamage() {
+			captured = dmg.Clone()
+		}
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := d.verifyStaged(ctx, backend, out); err != nil {
-		return fmt.Errorf("integrity check failed after alac repair: %w", err)
+		return nil, fmt.Errorf("integrity check failed after alac repair: %w", err)
 	}
-	return nil
+	return captured, nil
 }
 
 // verifyStaged runs pure-Go structural and bitstream integrity checks on the

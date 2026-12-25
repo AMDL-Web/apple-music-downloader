@@ -20,6 +20,9 @@ const (
 	// ToolIDALACToFLAC is the stable identifier of the lossless ALAC-to-FLAC
 	// library migration tool introduced alongside #360.
 	ToolIDALACToFLAC = "alac-to-flac-v1"
+	// ToolIDALACRepair is the stable identifier of the remote v2 exact lossless
+	// ALAC escape-frame repair maintenance tool.
+	ToolIDALACRepair = "alac-remote-repair-v1"
 
 	// ScopeDB scans only files recorded as done in amdl.db.
 	ScopeDB = "db"
@@ -60,6 +63,9 @@ type Options struct {
 	confirmedPlan string
 	// Scope selects "db" (default) or "dir" for file-scanning tools.
 	Scope string `json:"scope,omitempty"`
+	// Dir optionally selects a custom directory to scan when Scope is "dir"
+	// (defaults to download.downloads_dir when empty).
+	Dir string `json:"dir,omitempty"`
 	// PreserveModTime keeps source file modification times when rewriting files.
 	// Nil defaults to true.
 	PreserveModTime *bool `json:"preserve_mtime,omitempty"`

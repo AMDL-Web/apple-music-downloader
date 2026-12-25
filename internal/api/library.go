@@ -1,19 +1,25 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"amdl/internal/alacrepair"
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
+
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 const (
@@ -778,4 +784,131 @@ func (s *Server) lastCheck(r *http.Request) (*domain.CheckRun, error) {
 		run.AbortedReason = domain.CheckAbortedInterrupted
 	}
 	return &run, nil
+}
+
+type repairRecordALACRequest struct {
+	SongID string `json:"song_id,omitempty"`
+}
+
+type repairRecordALACItem struct {
+	SongID         string `json:"song_id"`
+	Status         string `json:"status"`
+	Reason         string `json:"reason,omitempty"`
+	RepairedFrames int    `json:"repaired_frames,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+type repairRecordALACResponse struct {
+	Repaired int                    `json:"repaired"`
+	Skipped  int                    `json:"skipped"`
+	Failed   int                    `json:"failed"`
+	Items    []repairRecordALACItem `json:"items"`
+}
+
+// repairRecordALAC answers POST /api/v1/library/{kind}/{id}/repair-alac:
+// repairs damaged ALAC .m4a tracks belonging to the specified album/playlist
+// (or one track when song_id is given) against the configured remote v2
+// endpoint, clears persisted alac_damage on success, and broadcasts
+// resource_updated so clients refresh in place.
+func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
+	kind, id, ok := recordRef(w, r)
+	if !ok {
+		return
+	}
+	dlCfg := s.savedConfig().Download
+	if !dlCfg.ALACRepairRemoteActive() {
+		writeError(w, http.StatusConflict, CodeFeatureUnavailable, "remote exact ALAC repair is not enabled or endpoint URL is not configured")
+		return
+	}
+	var req repairRecordALACRequest
+	if !decodeOptionalJSONBody(w, r, &req) {
+		return
+	}
+	songFilter := strings.TrimSpace(req.SongID)
+
+	var client *alacrepair.Client
+	var err error
+	if s.alacRepairClientFactory != nil {
+		client, err = s.alacRepairClientFactory(dlCfg)
+	} else {
+		client, err = alacrepair.NewClient(alacrepair.Config{
+			Endpoint: dlCfg.ALACRepairRemoteURL,
+			Token:    dlCfg.ALACRepairRemoteToken,
+			Timeout:  dlCfg.ALACRepairRemoteTimeout(),
+		})
+	}
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+		return
+	}
+
+	doneFiles, err := s.store.DoneFiles(r.Context(), kind, id)
+	if err != nil {
+		writeStoreError(w, "list record files for ALAC repair", err)
+		return
+	}
+
+	resp := repairRecordALACResponse{Items: []repairRecordALACItem{}}
+	anyCleared := false
+	for _, f := range doneFiles {
+		if songFilter != "" && f.Key.SongID != songFilter {
+			continue
+		}
+		if !f.ALACDamage.HasDamage() || !strings.EqualFold(filepath.Ext(f.Path), ".m4a") {
+			continue
+		}
+		var damagedPkts []int
+		for _, idx1 := range f.ALACDamage.FrameIndices {
+			if idx1 > 0 {
+				damagedPkts = append(damagedPkts, idx1-1)
+			}
+		}
+		outcome, repairErr := client.RepairFile(
+			r.Context(),
+			f.Path,
+			alacrepair.TrackMetadata{},
+			ammp4.ALACDamageProbeOptions{DamagedPackets: damagedPkts},
+			ammp4.ALACExactRepairOptions{ClearAlacBroken: true, PreserveModTime: true},
+		)
+		item := repairRecordALACItem{
+			SongID: f.Key.SongID,
+			Status: outcome.Status,
+			Reason: outcome.Reason,
+		}
+		switch {
+		case repairErr == nil && outcome.Status == "matched":
+			resp.Repaired++
+			item.RepairedFrames = outcome.RepairedFrames
+			if info, sErr := os.Stat(f.Path); sErr == nil {
+				if cleared, cErr := s.store.ClearFileALACDamage(r.Context(), f, info.Size(), time.Now().UTC()); cErr == nil && cleared {
+					anyCleared = true
+				}
+			}
+		case repairErr == nil && outcome.Status == "clean":
+			resp.Skipped++
+			if info, sErr := os.Stat(f.Path); sErr == nil {
+				if cleared, cErr := s.store.ClearFileALACDamage(r.Context(), f, info.Size(), time.Now().UTC()); cErr == nil && cleared {
+					anyCleared = true
+				}
+			}
+		case errors.Is(repairErr, alacrepair.ErrMissingISRC):
+			resp.Skipped++
+			item.Status = "missing_isrc"
+			item.Reason = repairErr.Error()
+		case repairErr == nil:
+			resp.Skipped++
+		default:
+			resp.Failed++
+			item.Status = "error"
+			item.Error = repairErr.Error()
+		}
+		resp.Items = append(resp.Items, item)
+	}
+
+	if anyCleared {
+		if ev, err := s.store.AddRecordChange(context.WithoutCancel(r.Context()), kind, id); err == nil && s.hub != nil {
+			s.hub.Publish(ev)
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

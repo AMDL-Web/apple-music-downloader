@@ -13,6 +13,7 @@ import (
 
 	"github.com/SyngUp/amcore-hiro-go/recognize"
 
+	"amdl/internal/alacrepair"
 	"amdl/internal/cloudupload"
 	"amdl/internal/config"
 	"amdl/internal/db"
@@ -139,12 +140,14 @@ type Server struct {
 	readEvents func(ctx context.Context, jobID string, afterID int64, limit int) ([]domain.Event, error)
 	// probeCatalogProxy, probeMediaCDNIP, and probeRemoteWrapper override
 	// POST /config/test-network probes in tests; nil runs the live probes.
-	probeCatalogProxy  func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
-	probeMediaCDNIP    func(ctx context.Context, ip string) NetworkTestResult
-	probeRemoteWrapper func(ctx context.Context, cfg config.WrapperConfig) NetworkTestResult
-	recognizeFn        func(ctx context.Context, sigs []recognize.EncodedSignature) (recognize.Match, error)
-	mediaCDNOpt        *mediaCDNOptimizer
-	mediaCDNAuto       *mediaCDNAuto
+	probeCatalogProxy       func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
+	probeMediaCDNIP         func(ctx context.Context, ip string) NetworkTestResult
+	probeRemoteWrapper      func(ctx context.Context, cfg config.WrapperConfig) NetworkTestResult
+	probeALACRepairRemote   func(ctx context.Context, endpoint, token string) NetworkTestResult
+	alacRepairClientFactory func(cfg config.DownloadConfig) (*alacrepair.Client, error)
+	recognizeFn             func(ctx context.Context, sigs []recognize.EncodedSignature) (recognize.Match, error)
+	mediaCDNOpt             *mediaCDNOptimizer
+	mediaCDNAuto            *mediaCDNAuto
 	// storageProbeSem serializes POST /system/storage-probe runs while honoring
 	// request cancellation; storageCacheMu protects storageCache so polled
 	// GET /system never blocks on a running probe.
@@ -388,6 +391,7 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/library/pending/{pending_id}/retry", h(s.retryPending)},
 		{http.MethodPost, "/api/v1/library/{kind}/{id}/download", h(s.downloadRecord)},
 		{http.MethodPost, "/api/v1/library/{kind}/{id}/reset", h(s.resetRecord)},
+		{http.MethodPost, "/api/v1/library/{kind}/{id}/repair-alac", h(s.repairRecordALAC)},
 		{http.MethodPost, "/api/v1/library/{kind}/{id}/pause", h(s.pauseRecord)},
 		{http.MethodPost, "/api/v1/library/{kind}/{id}/resume", h(s.resumeRecord)},
 		{http.MethodDelete, "/api/v1/library/{kind}/{id}", h(s.deleteRecord)},

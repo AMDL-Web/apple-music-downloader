@@ -3,6 +3,7 @@ package config
 import (
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -234,6 +235,22 @@ type DownloadConfig struct {
 	//     before patching TYPE_END. Upstream damage warnings are always
 	//     persisted either way.
 	ALACEscapeRepair string `yaml:"alac_escape_repair" json:"alac_escape_repair"`
+	// ALACRepairRemoteEnabled enables opt-in exact lossless ALAC escape-frame
+	// repair against a user-configured external v2 challenge-response endpoint.
+	// When enabled and ALACRepairRemoteURL is configured, ALACEscapeRepair
+	// acts as the local fallback strategy whenever the remote service does not
+	// return a verified bit-exact patch.
+	ALACRepairRemoteEnabled bool `yaml:"alac_repair_remote_enabled" json:"alac_repair_remote_enabled"`
+	// ALACRepairRemoteURL is the HTTPS base URL of an external v2 ALAC repair
+	// service (e.g. "https://repair.example.com"). Empty disables remote repair
+	// even when ALACRepairRemoteEnabled is true.
+	ALACRepairRemoteURL string `yaml:"alac_repair_remote_url" json:"alac_repair_remote_url"`
+	// ALACRepairRemoteToken is an optional Bearer token sent to the external
+	// v2 ALAC repair service. Empty sends unauthenticated requests.
+	ALACRepairRemoteToken string `yaml:"alac_repair_remote_token" json:"alac_repair_remote_token"`
+	// ALACRepairRemoteTimeoutSeconds bounds one external v2 repair request
+	// (5..300 seconds, default 30).
+	ALACRepairRemoteTimeoutSeconds int `yaml:"alac_repair_remote_timeout_seconds" json:"alac_repair_remote_timeout_seconds"`
 	// ReplayGain controls built-in post-download ReplayGain 2.0 (-18 LUFS,
 	// sample peak) loudness analysis and tagging for stereo formats (excluding
 	// multichannel Dolby Atmos / AC-3):
@@ -300,6 +317,21 @@ func (d DownloadConfig) EffectiveEmbedCoverFormat() string {
 		return d.EmbedCoverFormat
 	}
 	return d.CoverFormat
+}
+
+// ALACRepairRemoteActive reports whether remote v2 exact ALAC repair is active
+// (integrity checks enabled, remote repair opted in, and an endpoint configured).
+func (d DownloadConfig) ALACRepairRemoteActive() bool {
+	return d.CheckIntegrity && d.ALACRepairRemoteEnabled && strings.TrimSpace(d.ALACRepairRemoteURL) != ""
+}
+
+// ALACRepairRemoteTimeout returns the per-request timeout for remote v2 ALAC
+// repair, defaulting to 30 seconds when unset or non-positive.
+func (d DownloadConfig) ALACRepairRemoteTimeout() time.Duration {
+	if d.ALACRepairRemoteTimeoutSeconds <= 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(d.ALACRepairRemoteTimeoutSeconds) * time.Second
 }
 
 const (
@@ -445,17 +477,21 @@ func Default() Config {
 			LyricsFileTiming: "", LyricsFileExtras: "",
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24,
 			LosslessFormat: LosslessFormatALAC, FLACCompressionLevel: DefaultFLACCompressionLevel,
-			CheckIntegrity:           true,
-			ALACEscapeRepair:         ALACEscapeRepairEndOnly,
-			ReplayGain:               ReplayGainOff,
-			MediaCDNIP:               "",
-			RadioDurationSeconds:     30,
-			MusicVideoQuality:        MusicVideoQuality2160p,
-			MusicVideoCodec:          MusicVideoCodecHEVC,
-			MusicVideoDynamicRange:   MusicVideoRangeHDR,
-			MusicVideoAudio:          MusicVideoAudioAAC,
-			MusicVideoEmbedSubtitles: true,
-			MusicVideoSubtitleFiles:  []string{},
+			CheckIntegrity:                 true,
+			ALACEscapeRepair:               ALACEscapeRepairEndOnly,
+			ALACRepairRemoteEnabled:        false,
+			ALACRepairRemoteURL:            "",
+			ALACRepairRemoteToken:          "",
+			ALACRepairRemoteTimeoutSeconds: 30,
+			ReplayGain:                     ReplayGainOff,
+			MediaCDNIP:                     "",
+			RadioDurationSeconds:           30,
+			MusicVideoQuality:              MusicVideoQuality2160p,
+			MusicVideoCodec:                MusicVideoCodecHEVC,
+			MusicVideoDynamicRange:         MusicVideoRangeHDR,
+			MusicVideoAudio:                MusicVideoAudioAAC,
+			MusicVideoEmbedSubtitles:       true,
+			MusicVideoSubtitleFiles:        []string{},
 		},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},
 		// Off by default: this is the one feature that creates download jobs

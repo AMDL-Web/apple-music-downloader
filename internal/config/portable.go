@@ -74,7 +74,11 @@ func IsPortableKey(key string) bool {
 		"download.downloads_dir",
 		"download.temp_dir",
 		"download.media_cdn_ip",
-		"download.artist_separator":
+		"download.artist_separator",
+		"download.alac_repair_remote_enabled",
+		"download.alac_repair_remote_url",
+		"download.alac_repair_remote_token",
+		"download.alac_repair_remote_timeout_seconds":
 		return false
 	}
 	section, _, _ := strings.Cut(key, ".")

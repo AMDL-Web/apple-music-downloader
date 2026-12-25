@@ -117,6 +117,15 @@ func redactedConfigView(cfg config.Config) (map[string]any, error) {
 			}
 		}
 	}
+	if dlView, ok := view["download"].(map[string]any); ok {
+		if _, ok := dlView["alac_repair_remote_token"]; ok {
+			if cfg.Download.ALACRepairRemoteToken != "" {
+				dlView["alac_repair_remote_token"] = secretMask
+			} else {
+				dlView["alac_repair_remote_token"] = ""
+			}
+		}
+	}
 	return view, nil
 }
 
