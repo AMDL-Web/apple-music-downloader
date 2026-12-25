@@ -487,40 +487,40 @@ export function parseCoverProfile(text) {
 }
 
 function collectChangedUiLines(repoDir, baseRef, headRef) {
-  try {
-    const args = headRef
-      ? ['diff', '-U0', `${baseRef}...${headRef}`, '--', 'apps/desktop/internal/ui']
-      : ['diff', '-U0', baseRef, '--', 'apps/desktop/internal/ui'];
-    const raw = execFileSync('git', args, {
-      cwd: repoDir,
-      encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const touched = new Map(); // file -> Set<line>
-    let curFile = null;
-    for (const line of raw.split(/\r?\n/)) {
-      if (line.startsWith('+++ b/')) {
-        const f = line.slice(6).trim();
-        curFile = f.endsWith('_test.go') || !f.endsWith('.go') ? null : f;
-        continue;
-      }
-      if (!curFile) continue;
-      const hm = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      if (hm) {
-        const start = Number(hm[1]);
-        const count = hm[2] === undefined ? 1 : Number(hm[2]);
-        if (count > 0) {
-          if (!touched.has(curFile)) touched.set(curFile, new Set());
-          const set = touched.get(curFile);
-          for (let ln = start; ln < start + count; ln++) set.add(ln);
-        }
-      }
+  const git = (...args) => execFileSync('git', args, {
+    cwd: repoDir, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  // Explicit prefixes matter: diff.mnemonicPrefix emits w/ for the working
+  // tree, and diff.noPrefix suppresses b/ entirely. Never turn git failure
+  // into an empty set of changed lines.
+  const raw = git('-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv',
+    '--src-prefix=a/', '--dst-prefix=b/', '-U0', headRef ? `${baseRef}...${headRef}` : baseRef, '--', PROBE_UI_REL_DIR);
+  const touched = new Map();
+  const source = (file) => file.endsWith('.go') && !file.endsWith('_test.go');
+  let file;
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.startsWith('+++ ')) {
+      const pathName = line.slice(4).split('\t')[0];
+      if (pathName !== '/dev/null' && !pathName.startsWith('b/')) throw new Error(`Unexpected git diff path ${pathName}`);
+      file = source(pathName) ? pathName.slice(2) : null;
+      continue;
     }
-    return touched;
-  } catch {
-    return new Map();
+    if (!file) continue;
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!hunk) continue;
+    const start = Number(hunk[1]), count = Number(hunk[2] ?? 1);
+    if (count === 0) continue;
+    if (!touched.has(file)) touched.set(file, new Set());
+    const set = touched.get(file);
+    for (let lineNo = start; lineNo < start + count; lineNo++) set.add(lineNo);
   }
+  // New files are already compiled and rendered before their first git add.
+  // Mark every block in them, but never include local files for --head <ref>.
+  if (!headRef) {
+    const others = git('ls-files', '-z', '--others', '--exclude-standard', '--', PROBE_UI_REL_DIR);
+    for (const name of others.split('\0')) if (source(name)) touched.set(name, 'all');
+  }
+  return touched;
 }
 
 function auditInteractiveHandlers(repoDir, cov) {
@@ -598,8 +598,8 @@ function auditChangedLineCoverage(cov, touchedByFile) {
   for (const blk of cov.blocks) {
     const set = touchedByFile.get(blk.file);
     if (!set) continue;
-    let overlaps = false;
-    for (let ln = blk.startLine; ln <= blk.endLine; ln++) {
+    let overlaps = set === 'all';
+    for (let ln = blk.startLine; !overlaps && ln <= blk.endLine; ln++) {
       if (set.has(ln)) {
         overlaps = true;
         break;
@@ -1062,7 +1062,10 @@ export async function executeProbeBinary(binPath, cwd, outDir, { scenes, theme, 
     const copies = readdirSync(stageOut, { withFileTypes: true })
       .filter((e) => e.isFile())
       .map((e) => [path.join(stageOut, e.name), path.join(resolvedOut, e.name)]);
-    if (stageCover && existsSync(stageCover)) copies.push([stageCover, path.resolve(coverProfilePath)]);
+    if (stageCover) {
+      if (!existsSync(stageCover)) fail('GPU probe omitted requested coverage profile');
+      copies.push([stageCover, path.resolve(coverProfilePath)]);
+    }
     for (const [, dst] of copies) {
       try {
         const st = lstatSync(dst);
@@ -1636,7 +1639,7 @@ Options:
   --no-coverage         Disable Go compiler -coverprofile measurement on Head
   --min-diff-coverage <p> Fail if changed UI executable lines covered on GPU < p% (0..100)
   --min-diff-stmts <n>  Minimum touched UI statements before --min-diff-coverage enforces (default: 0)
-  --list-scenes         List all registered suites & auto-discovered settings sections
+  --list-scenes         List the matching scenes for this revision and capture profile
   --out <dir>           Directory to keep PNGs, 3-up diffs, summary.json, and report.html
   --strict              Exit 1 if any non-ignored scene differs or fails an invariant
   --strict-desktop      Exit 1 if any non-ignored desktop scene differs or fails an invariant
@@ -1674,6 +1677,8 @@ export function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (!['--self-only', '--no-coverage', '--list-scenes', '--strict', '--strict-desktop', '--json', '--help', '-h'].includes(a) &&
+        (!argv[i + 1]?.trim() || argv[i + 1].startsWith('--'))) throw new Error(`Missing value for ${a}`);
     if (a === '--base') opts.base = argv[++i];
     else if (a === '--head') opts.head = argv[++i];
     else if (a === '--head-dir') opts.headDir = path.resolve(argv[++i]);
@@ -1698,6 +1703,21 @@ export function parseArgs(argv) {
     else if (a === '--help' || a === '-h') opts.help = true;
     else throw new Error(`Unknown option: ${a} (run with --help for usage)`);
   }
+  for (const [flag, value, min, max] of [
+    ['--scale', opts.scale, 0.5, 3],
+    ['--channel-slack', opts.channelSlack, 0, 255],
+    ['--pixel-slack', opts.pixelSlack, 0, 1],
+    ['--rect-tol', opts.rectTol, 0, Number.MAX_SAFE_INTEGER],
+    ['--min-diff-coverage', opts.minDiffCoverage ?? 0, 0, 100],
+    ['--min-diff-stmts', opts.minDiffStmts, 0, Number.MAX_SAFE_INTEGER],
+  ]) {
+    if (!Number.isFinite(value) || value < min || value > max) throw new Error(`Invalid ${flag}: ${value}`);
+  }
+  if (!['dark', 'light', 'both', 'all'].includes(opts.theme)) throw new Error(`Invalid --theme: ${opts.theme}`);
+  if (!['en', 'zh-Hans', 'zh-Hant', 'ja'].includes(opts.locale)) throw new Error(`Invalid --locale: ${opts.locale}`);
+  const selectors = opts.scenes.split(',').map((s) => s.trim());
+  if (selectors.includes('') || (selectors.includes('all') && selectors.length > 1)) throw new Error('Invalid --scenes filter');
+  if (!opts.coverage && opts.minDiffCoverage > 0) throw new Error('--no-coverage conflicts with --min-diff-coverage');
   return opts;
 }
 
@@ -1894,11 +1914,12 @@ export async function runGpuVisualDiff(opts, deps = {}) {
 
     // 4. Parse real Go compiler coverage + changed-line coverage audit
     let coverage = null;
-    if (coverProfilePath && existsSync(coverProfilePath)) {
+    if (coverProfilePath) {
       const parsed = parseCoverProfile(readFileSync(coverProfilePath, 'utf8'));
+      if (parsed.totalStmts <= 0) throw new Error('GPU probe coverage contains no executable statements');
       let changedLines = null;
       if (!opts.selfOnly) {
-        const touched = collectChangedUiLines(headRepoDir, opts.base, opts.head);
+        const touched = collectChangedUiLines(headRepoDir, baseSha, opts.head);
         if (touched.size > 0) {
           changedLines = auditChangedLineCoverage(parsed, touched);
         }
@@ -2084,18 +2105,34 @@ export function printHumanSummary(summary) {
   }
 }
 
-async function listRegisteredScenes(repoDir) {
+async function listRegisteredScenes(repoDir, opts) {
+  if (opts.head) {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-list-'));
+    const dir = path.join(tmp, 'head');
+    try {
+      addDetachedWorktree(repoDir, dir, resolveGitRef(repoDir, opts.head));
+      return await listRegisteredScenes(dir, { ...opts, head: null });
+    } finally {
+      removeWorktreeSafe(repoDir, dir);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
   const res = await runCommandAsync(
     goBin(),
     ['test', ...goBuildFlags(), '-count=1', '-v', '-run', PROBE_TEST_REGEX, `./${PROBE_UI_REL_DIR}`],
-    { cwd: repoDir, env: { ...cleanProbeEnv(), AMDL_GPU_DIFF_LIST: '1' } },
+    { cwd: repoDir, env: {
+      ...cleanProbeEnv(), AMDL_GPU_DIFF_LIST: '1', AMDL_GPU_DIFF_SCENES: opts.scenes,
+      AMDL_GPU_DIFF_THEME: opts.theme, AMDL_GPU_DIFF_SCALE: String(opts.scale), AMDL_GPU_DIFF_LOCALE: opts.locale, TZ: 'UTC',
+    } },
   );
   if (res.code !== 0) {
     throw new Error(`Failed to list GPU diff scenes:\n${res.output.trim()}`);
   }
   const line = res.output.split('\n').find((l) => l.includes('GPU_DIFF_SCENES_JSON:'));
   if (!line) throw new Error('GPU probe did not emit scene list JSON');
-  return JSON.parse(line.slice(line.indexOf('GPU_DIFF_SCENES_JSON:') + 'GPU_DIFF_SCENES_JSON:'.length));
+  const scenes = JSON.parse(line.slice(line.indexOf('GPU_DIFF_SCENES_JSON:') + 'GPU_DIFF_SCENES_JSON:'.length));
+  if (!Array.isArray(scenes) || !scenes.length) throw new Error('Empty GPU scene list');
+  return scenes;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -2107,7 +2144,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     }
     if (opts.listScenes) {
       const repoDir = opts.headDir || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-      const scenes = await listRegisteredScenes(repoDir);
+      const scenes = await listRegisteredScenes(repoDir, opts);
       if (opts.json) {
         console.log(JSON.stringify(scenes, null, 2));
       } else {

@@ -168,3 +168,53 @@ test('runGpuVisualDiff & resolveCompilePair: single/dual/fallback E2E, preserved
     allow ? assert.ok(gpuDiff.resolveCompilePair(ok, rej).baseFallback?.summary, label) : assert.throws(() => gpuDiff.resolveCompilePair(ok, rej), /cannot fall back/, label);
   }
 });
+
+test('changed-line coverage includes edits and untracked sources with local Git prefixes', async (t) => {
+  const root = mkTmp(t);
+  writePkg(root, 'base', { 'gpu_visual_diff_test.go': makeProbe() });
+  git(root, ['init', '-q', '-b', 'main']);
+  git(root, ['config', 'diff.mnemonicPrefix', 'true']);
+  git(root, ['add', '.']);
+  git(root, ['commit', '-qm', 'base']);
+  const base = git(root, ['rev-parse', 'HEAD']);
+  const check = () => withEnv({ GOWORK: 'off', GOMAXPROCS: '2' }, () =>
+    gpuDiff.runGpuVisualDiff(gpuDiff.parseArgs(['--head-dir', root, '--base', base, '--min-diff-coverage', '100']), {
+      createFontconfig: () => null,
+    }));
+  writeFileSync(path.join(root, UI, 'app.go'), 'package ui\nfunc AppRev() string { return "covered" }\n');
+  writeFileSync(path.join(root, UI, 'untracked.go'), 'package ui\nfunc Unseen() string { return "missed" }\n');
+  const result = await check();
+  const changed = result.summary.coverage.changedLines;
+  assert.equal(changed?.executableTouched, 2);
+  assert.equal(changed.coveredTouched, 1);
+  assert.equal(result.summary.diffCovGate.failed, true);
+  assert.notEqual(result.exitCode, 0);
+  git(root, ['config', 'diff.noprefix', 'true']);
+  writeFileSync(path.join(root, UI, 'app.go'), 'package ui\nfunc AppRev() string { _ = Unseen(); return "covered" }\n');
+  const pass = await check();
+  assert.equal(pass.summary.coverage.changedLines.pct, 100);
+  assert.equal(pass.exitCode, 0);
+});
+
+test('list-scenes evaluates the requested scene filter, locale, theme, and scale', async (t) => {
+  const root = mkTmp(t);
+  const probe = makeProbe().replace('== "1" { return }', `== "1" {
+    fmt.Printf("GPU_DIFF_SCENES_JSON:[%q,%q,%q,%q]\\n", os.Getenv("AMDL_GPU_DIFF_SCENES"),
+      os.Getenv("AMDL_GPU_DIFF_LOCALE"),os.Getenv("AMDL_GPU_DIFF_THEME"),os.Getenv("AMDL_GPU_DIFF_SCALE"))
+    return
+  }`);
+  writePkg(root, 'base', { 'gpu_visual_diff_test.go': probe });
+  const stdout = execFileSync(process.execPath, [path.join(REPO_ROOT, '.github/scripts/gpu-visual-diff.mjs'),
+    '--head-dir', root, '--list-scenes', '--scenes', 'roundtrip', '--locale', 'ja', '--theme', 'both', '--scale', '2', '--json'],
+    { cwd: root, env: GO_ENV, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(stdout), ['roundtrip', 'ja', 'both', '2']);
+});
+
+test('malformed filters and numeric tolerances cannot silently weaken a comparison', () => {
+  for (const args of [
+    ['--scale', 'NaN'], ['--scale', '0'], ['--pixel-slack', 'oops'], ['--channel-slack', '-3'],
+    ['--rect-tol', 'Infinity'], ['--theme', 'dakr'], ['--locale', 'zz'],
+    ['--min-diff-coverage', 'oops'], ['--scenes'], ['--scenes', 'all,missing'], ['--base', '--self-only'],
+    ['--min-diff-coverage', '50', '--no-coverage'],
+  ]) assert.throws(() => gpuDiff.parseArgs(args), /--/, args.join(' '));
+});
