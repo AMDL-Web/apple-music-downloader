@@ -7417,6 +7417,18 @@ func (msgs Messages) SettingsThemeChooseImage() string {
 	return Catalog.Format(msgs.locale, "settingsThemeChooseImage", nil)
 }
 
+// SettingsThemeInvalidImage says "Choose a JPEG, PNG, or WebP image up to 12 MiB."
+// in the language the app shows.
+func SettingsThemeInvalidImage() string {
+	return Catalog.Say("settingsThemeInvalidImage", nil)
+}
+
+// SettingsThemeInvalidImage says "Choose a JPEG, PNG, or WebP image up to 12 MiB."
+// in the language of msgs.
+func (msgs Messages) SettingsThemeInvalidImage() string {
+	return Catalog.Format(msgs.locale, "settingsThemeInvalidImage", nil)
+}
+
 // SettingsThemeUploading says "Uploading…"
 // in the language the app shows.
 func SettingsThemeUploading() string {

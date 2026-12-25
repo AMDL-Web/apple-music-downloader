@@ -250,6 +250,8 @@ func cloudFieldBorder(valid func() bool) style.Attr {
 	})
 }
 
+const cloudCoverMaxBytes int64 = 32 << 20
+
 type cloudUploadDraft struct {
 	// Local file/folder mode (items) or local library record mode (record != nil).
 	items           []*cloudUploadItem
@@ -269,6 +271,7 @@ type cloudUploadDraft struct {
 	coverErr        *ui.Signal[string]
 	nextSeq         int
 	scanInFlight    int
+	coverSeq        uint64
 }
 
 func (d *cloudUploadDraft) setItems(next []*cloudUploadItem) {
@@ -533,7 +536,7 @@ func (a *App) triggerPickUploadFiles(d *cloudUploadDraft, replace bool) {
 		return
 	}
 	a.PickAudioFiles(func(sel AudioSelection) {
-		if a.cloud == nil || a.cloud.upload != d {
+		if a.cloud == nil || a.cloud.upload != d || a.cloud.mode.Peek() != store.CloudModeUpload {
 			return
 		}
 		a.applyUploadSelection(d, sel, replace)
@@ -546,12 +549,19 @@ func (a *App) triggerPickUploadFolder(d *cloudUploadDraft, replace bool) {
 		return
 	}
 	a.PickAudioFolder(func(sel AudioSelection) {
-		if a.cloud == nil || a.cloud.upload != d {
+		if a.cloud == nil || a.cloud.upload != d || a.cloud.mode.Peek() != store.CloudModeUpload {
 			return
 		}
 		a.applyUploadSelection(d, sel, replace)
 		a.SyncStore()
 	})
+}
+
+func (a *App) cloudCoverPicker() func(done func(name, contentType string, data []byte, err string)) {
+	if a.PickCoverImageFile != nil {
+		return a.PickCoverImageFile
+	}
+	return a.PickImageFile
 }
 
 func (a *App) applyUploadSelection(d *cloudUploadDraft, sel AudioSelection, replace bool) {
@@ -621,6 +631,7 @@ func (a *App) applyUploadSelection(d *cloudUploadDraft, sel AudioSelection, repl
 		d.artworkFallback = false
 		d.artworkPreview.Set(nil)
 		d.coverErr.Set("")
+		d.coverSeq++
 	}
 	var notes []string
 	if skipped > 0 {
@@ -656,7 +667,7 @@ func (a *App) applyUploadSelection(d *cloudUploadDraft, sel AudioSelection, repl
 }
 
 func (a *App) recheckUploadDraft(d *cloudUploadDraft) {
-	if d == nil || a.Store.Cloud == nil {
+	if d == nil || a.Store.Cloud == nil || a.Store.Cloud.Mode != store.CloudModeUpload {
 		return
 	}
 	a.Store.ClearCloudActionErr()
@@ -779,6 +790,7 @@ func (a *App) returnToCloudUploadFromTracks() {
 	if id == "" {
 		return
 	}
+	f.upload.coverErr.Set("")
 	a.Store.OpenCloudDialog(store.CloudModeUpload, id, "")
 	a.recheckUploadDraft(f.upload)
 	f.mode.Set(store.CloudModeUpload)
@@ -1301,18 +1313,27 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 		})
 
 		pickCover := func() {
-			if a.PickImageFile == nil {
+			picker := a.cloudCoverPicker()
+			if picker == nil {
 				return
 			}
-			a.PickImageFile(func(_, _ string, raw []byte, err string) {
+			d.coverSeq++
+			seq := d.coverSeq
+			picker(func(name, _ string, raw []byte, err string) {
+				if a.cloud == nil || a.cloud.upload != d || a.cloud.mode.Peek() != store.CloudModeUpload || d.record != nil || len(d.items) == 0 || d.coverSeq != seq {
+					return
+				}
 				if err != "" {
 					d.coverErr.Set(err)
 					return
 				}
 				if len(raw) == 0 {
+					if name != "" {
+						d.coverErr.Set(locales.CloudInvalidCover())
+					}
 					return
 				}
-				if int64(len(raw)) > 32<<20 {
+				if int64(len(raw)) > cloudCoverMaxBytes {
 					d.coverErr.Set(locales.CloudInvalidCover())
 					return
 				}
@@ -1343,6 +1364,7 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 			d.setItems(next)
 			syncCloudAlbumMeta(d, next, false)
 			if len(next) == 0 {
+				d.coverSeq++
 				d.folderName.Set("")
 				d.scanNote.Set("")
 				d.metaExpanded.Set(false)
@@ -1357,6 +1379,7 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 		}
 
 		clearTracks := func() {
+			d.coverSeq++
 			d.setItems(nil)
 			d.folderName.Set("")
 			d.albumMeta.Set(nil)
@@ -1599,7 +1622,7 @@ func (a *App) cloudUploadDialog(d *cloudUploadDraft, open *ui.Signal[bool]) {
 							return
 						}
 						ui.Row().Style(style.Align(style.Center), style.AlignContent(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-							if a.PickImageFile != nil {
+							if a.cloudCoverPicker() != nil {
 								button(buttonPlain, locales.CloudChangeCover(), icImage).OnClick(pickCover)
 							}
 							if a.PickAudioFiles != nil {

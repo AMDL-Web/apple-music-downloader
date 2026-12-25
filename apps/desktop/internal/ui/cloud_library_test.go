@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"strings"
@@ -16,6 +20,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/themes"
 )
 
 func cloudRedesignAccounts() []client.Account {
@@ -1184,4 +1189,149 @@ func TestCloudSelectionRetainsEditsAcrossInvalidOrMixedSelections(t *testing.T) 
 	if len(d.items) != 1 || d.albumMeta.Peek() != nil || len(d.artworkData) != 0 || d.items[0].meta.genre.Peek() != "Pop" {
 		t.Error("successful replacement retained previous batch metadata")
 	}
+}
+
+func sampleCloudPNG(r, g, b uint8) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img.Set(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func TestCloudCoverAndWallpaperAsyncRacesAndModeSwitch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	mp1, mp2 := sampleTestMP3("One"), sampleTestMP3("Two")
+	pngA, pngB := sampleCloudPNG(200, 40, 40), sampleCloudPNG(40, 200, 40)
+
+	var checkCalls atomic.Int32
+	a, run := demoOver(t, cloudRedesignRoutes(cloudRedesignAccounts(), map[string]http.HandlerFunc{
+		"POST /api/v1/cloud-library/uploads/check": func(w http.ResponseWriter, r *http.Request) {
+			checkCalls.Add(1)
+			cloudCheckClean(w, r)
+		},
+		"POST /api/v1/themes/assets": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, 201, themes.AssetMeta{AssetID: "asset-stale.png"})
+		},
+	}))
+
+	var imgCbs []func(string, string, []byte, string)
+	a.PickImageFile = func(done func(string, string, []byte, string)) { imgCbs = append(imgCbs, done) }
+	var audioCbs []func(AudioSelection)
+	a.PickAudioFiles = func(done func(AudioSelection)) { audioCbs = append(audioCbs, done) }
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 2 })
+
+	// 1. Stale async cover pick must not mutate a closed/reopened draft.
+	a.openCloudUploadFile("01.mp3", mp1)
+	run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	firstDraft := a.cloud.upload
+	_ = tt.Click(locales.CloudChangeCover())
+	a.sig.cloudOpen.Set(false)
+	tt.Frame()
+	a.openCloudUploadFile("02.mp3", mp2)
+	run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	imgCbs[0]("late.png", "image/png", pngA, "")
+	tt.Frame()
+	if len(firstDraft.artworkData) != 0 || len(a.cloud.upload.artworkData) != 0 {
+		t.Errorf("stale cover pick after reopen mutated draft: old=%d new=%d", len(firstDraft.artworkData), len(a.cloud.upload.artworkData))
+	}
+
+	// 2. Overlapping cover picks: slower 1st pick must not overwrite newer 2nd pick.
+	_ = tt.Click(locales.CloudChangeCover())
+	_ = tt.Click(locales.CloudChangeCover())
+	imgCbs[2]("second.png", "image/png", pngB, "")
+	tt.Frame()
+	wantArt := append([]byte(nil), a.cloud.upload.artworkData...)
+	imgCbs[1]("first.png", "image/png", pngA, "")
+	tt.Frame()
+	if !bytes.Equal(a.cloud.upload.artworkData, wantArt) {
+		t.Error("slower earlier cover pick overwrote newer cover")
+	}
+
+	// 3. Cover pick started before Clear/Change must not pollute emptied/replaced draft.
+	_ = tt.Click(locales.CloudChangeCover())
+	_ = tt.Click(locales.CloudChangeFile())
+	audioCbs[0](AudioSelection{Files: []PickedAudioFile{{Name: "01.mp3", Data: mp1, Size: int64(len(mp1))}}})
+	run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	imgCbs[3]("stale-after-change.png", "image/png", pngA, "")
+	tt.Frame()
+	if len(a.cloud.upload.artworkData) != 0 {
+		t.Error("stale cover pick before Change polluted replacement file")
+	}
+
+	// 4. Error visibility + clear on Upload -> Uploaded -> Back; async cover/audio pick ignored while in Uploaded mode.
+	_ = tt.Click(locales.CloudChangeCover())
+	imgCbs[4]("bad.webp", "image/webp", []byte("RIFFxxxxWEBP"), "")
+	tt.Frame()
+	if !tt.HasText(locales.CloudInvalidCover()) {
+		t.Fatalf("cover error not visible in upload dialog: %q", tt.Texts())
+	}
+	_ = tt.Click(locales.CloudChangeCover())
+	_ = tt.Click(locales.CloudAddMore())
+	_ = tt.Click(locales.CloudUploadedButton())
+	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.Mode == store.CloudModeTracks })
+	checksInTracks := checkCalls.Load()
+	imgCbs[5]("while-tracks.png", "image/png", pngA, "")
+	audioCbs[1](AudioSelection{Files: []PickedAudioFile{{Name: "02.mp3", Data: mp2, Size: int64(len(mp2))}}})
+	tt.Frame()
+	if len(a.cloud.upload.artworkData) != 0 || len(a.cloud.upload.items) != 1 || checkCalls.Load() != checksInTracks {
+		t.Errorf("async picker callbacks mutated upload draft while in Uploaded mode: art=%d items=%d checks=%d->%d",
+			len(a.cloud.upload.artworkData), len(a.cloud.upload.items), checksInTracks, checkCalls.Load())
+	}
+	_ = tt.Click(locales.ActionBack())
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.Mode == store.CloudModeUpload && !a.Store.Cloud.CheckingDuplicate
+	})
+	if tt.HasText(locales.CloudInvalidCover()) {
+		t.Error("stale coverErr persisted after returning from Uploaded tracks")
+	}
+
+	// 5. PickCoverImageFile takes precedence over PickImageFile when wired, and 0-byte selection surfaces CloudInvalidCover.
+	var coverCb func(string, string, []byte, string)
+	a.PickCoverImageFile = func(done func(string, string, []byte, string)) { coverCb = done }
+	_ = tt.Click(locales.CloudChangeCover())
+	if coverCb == nil {
+		t.Fatal("Replace cover did not invoke PickCoverImageFile when wired")
+	}
+	coverCb("empty.png", "image/png", nil, "")
+	tt.Frame()
+	if !tt.HasText(locales.CloudInvalidCover()) {
+		t.Fatalf("0-byte selected cover did not show CloudInvalidCover: %q", tt.Texts())
+	}
+	coverCb = nil
+	_ = tt.Click(locales.CloudChangeCover())
+	coverCb("ok.png", "image/png", pngA, "")
+	tt.Frame()
+	if tt.HasText(locales.CloudInvalidCover()) || len(a.cloud.upload.artworkData) == 0 {
+		t.Fatalf("valid PickCoverImageFile did not clear coverErr and apply artwork")
+	}
+
+	// 6. Wallpaper async pick discarded after closing/switching Theme Studio, while active draft upload succeeds.
+	a.sig.cloudOpen.Set(false)
+	tt.Frame()
+	a.openThemeEditor(nil, true, a.uiCtx())
+	a.chooseAndUploadWallpaper(a.uiCtx())
+	a.closeThemeEditor()
+	a.openThemeEditor(nil, true, a.uiCtx())
+	imgCbs[len(imgCbs)-1]("late-wall.png", "image/png", pngA, "")
+	tt.Frame()
+	if a.themeEd.uploading || (a.themeEd.draft.Background != nil && a.themeEd.draft.Background.AssetID != "") {
+		t.Errorf("stale wallpaper pick mutated reopened theme draft: uploading=%v bg=%+v", a.themeEd.uploading, a.themeEd.draft.Background)
+	}
+	// Positive control: active Theme Studio draft still uploads WebP/PNG wallpapers via PickImageFile.
+	a.chooseAndUploadWallpaper(a.uiCtx())
+	imgCbs[len(imgCbs)-1]("active.webp", "image/webp", pngB, "")
+	run(func() bool {
+		tt.Frame()
+		return !a.themeEd.uploading && a.themeEd.draft.Background != nil && a.themeEd.draft.Background.AssetID == "asset-stale.png"
+	})
 }

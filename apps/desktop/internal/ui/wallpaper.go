@@ -379,7 +379,7 @@ func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string
 		return &wallpaperEntry{err: err.Error(), loaded: true}
 	}
 	if len(raw) > wallpaperMaxBytes {
-		return &wallpaperEntry{err: "image exceeds 12 MiB limit", loaded: true}
+		return &wallpaperEntry{err: themes.ErrTooLarge.Error(), loaded: true}
 	}
 	ent, err := decodeWallpaperEntry(raw, needFull)
 	if err != nil {

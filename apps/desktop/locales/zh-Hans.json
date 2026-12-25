@@ -616,6 +616,7 @@
   "settingsThemeBgAlbum": "专辑封面",
   "settingsThemeImageSource": "图片来源",
   "settingsThemeChooseImage": "选择图片",
+  "settingsThemeInvalidImage": "请选择不超过 12 MiB 的 JPEG、PNG 或 WebP 图片。",
   "settingsThemeUploading": "上传中…",
   "settingsThemeClearImage": "清除",
   "settingsThemeImageURLPlaceholder": "输入图片地址",

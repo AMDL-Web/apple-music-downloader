@@ -305,6 +305,7 @@ func (a *App) initView() error {
 		Dirs:                  dirs,
 		Act:                   a,
 		PickImageFile:         a.pickImageFile,
+		PickCoverImageFile:    a.pickCoverImageFile,
 		PickDRMFile:           a.pickDRMFile,
 		PickAudioFiles:        a.pickAudioFiles,
 		PickAudioFolder:       a.pickAudioFolder,

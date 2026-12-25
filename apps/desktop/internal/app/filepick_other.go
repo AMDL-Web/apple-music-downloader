@@ -3,7 +3,6 @@
 package app
 
 import (
-	"net/http"
 	"os"
 	"path/filepath"
 
@@ -12,21 +11,28 @@ import (
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/drm"
-	"amdl/internal/themes"
 )
 
 func (a *App) pickImageFile(done func(name, contentType string, data []byte, err string)) {
+	a.pickImageWithSpec(wallpaperImageSpec(), done)
+}
+
+func (a *App) pickCoverImageFile(done func(name, contentType string, data []byte, err string)) {
+	a.pickImageWithSpec(cloudCoverImageSpec(), done)
+}
+
+func (a *App) pickImageWithSpec(spec imagePickSpec, done func(name, contentType string, data []byte, err string)) {
 	if done == nil {
 		return
 	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: a.win,
-			Title:  "Choose background image",
+			Title:  spec.title,
 			Filters: []mygo.FileFilter{{
-				Name:       "Images",
-				Extensions: []string{"png", "jpg", "jpeg", "webp"},
-				MIMETypes:  []string{"image/png", "image/jpeg", "image/webp"},
+				Name:       spec.filterName,
+				Extensions: spec.extensions,
+				MIMETypes:  spec.mimeTypes,
 			}},
 		})
 		if err != nil {
@@ -36,18 +42,8 @@ func (a *App) pickImageFile(done func(name, contentType string, data []byte, err
 		if len(paths) == 0 {
 			return
 		}
-		raw, err := os.ReadFile(paths[0])
-		if err != nil {
-			a.post(func() { done("", "", nil, err.Error()) })
-			return
-		}
-		if len(raw) > themes.MaxAssetBytes {
-			a.post(func() { done("", "", nil, "Image exceeds 12 MiB limit") })
-			return
-		}
-		ct := http.DetectContentType(raw)
-		name := filepath.Base(paths[0])
-		a.post(func() { done(name, ct, raw, "") })
+		name, ct, raw, errMsg := readPickedImageFile(paths[0], spec)
+		a.post(func() { done(name, ct, raw, errMsg) })
 	}()
 }
 

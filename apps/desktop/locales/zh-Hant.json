@@ -616,6 +616,7 @@
   "settingsThemeBgAlbum": "專輯封面",
   "settingsThemeImageSource": "圖片來源",
   "settingsThemeChooseImage": "選擇圖片",
+  "settingsThemeInvalidImage": "請選擇不超過 12 MiB 的 JPEG、PNG 或 WebP 圖片。",
   "settingsThemeUploading": "上傳中…",
   "settingsThemeClearImage": "清除",
   "settingsThemeImageURLPlaceholder": "輸入圖片網址",

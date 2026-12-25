@@ -1831,6 +1831,7 @@
   "settingsThemeBgAlbum": "Album cover",
   "settingsThemeImageSource": "Image source",
   "settingsThemeChooseImage": "Choose image",
+  "settingsThemeInvalidImage": "Choose a JPEG, PNG, or WebP image up to 12 MiB.",
   "settingsThemeUploading": "Uploading…",
   "settingsThemeClearImage": "Clear",
   "settingsThemeImageURLPlaceholder": "Paste image URL",

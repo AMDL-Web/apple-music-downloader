@@ -11,10 +11,17 @@ import (
 	"amdl/internal/cloudprobe"
 	"amdl/internal/domain"
 	"amdl/internal/drm"
-	"amdl/internal/themes"
 )
 
 func (a *App) pickImageFile(done func(name, contentType string, data []byte, err string)) {
+	a.pickImageWithSpec(wallpaperImageSpec(), done)
+}
+
+func (a *App) pickCoverImageFile(done func(name, contentType string, data []byte, err string)) {
+	a.pickImageWithSpec(cloudCoverImageSpec(), done)
+}
+
+func (a *App) pickImageWithSpec(spec imagePickSpec, done func(name, contentType string, data []byte, err string)) {
 	if done == nil {
 		return
 	}
@@ -25,7 +32,7 @@ func (a *App) pickImageFile(done func(name, contentType string, data []byte, err
 	}
 	input := doc.Call("createElement", "input")
 	input.Set("type", "file")
-	input.Set("accept", "image/png,image/jpeg,image/webp")
+	input.Set("accept", strings.Join(spec.mimeTypes, ","))
 	input.Get("style").Set("display", "none")
 
 	var onChange, onCancel js.Func
@@ -49,10 +56,10 @@ func (a *App) pickImageFile(done func(name, contentType string, data []byte, err
 		file := files.Index(0)
 		name := file.Get("name").String()
 		ct := file.Get("type").String()
-		size := file.Get("size").Int()
+		size := int64(file.Get("size").Float())
 		cleanup()
-		if size > themes.MaxAssetBytes {
-			go a.post(func() { done("", "", nil, "Image exceeds 12 MiB limit") })
+		if msg := validatePickedImageSize(size, spec); msg != "" {
+			go a.post(func() { done("", "", nil, msg) })
 			return nil
 		}
 		var onLoad, onErr js.Func
@@ -65,13 +72,17 @@ func (a *App) pickImageFile(done func(name, contentType string, data []byte, err
 			u8 := js.Global().Get("Uint8Array").New(args[0])
 			buf := make([]byte, u8.Get("byteLength").Int())
 			js.CopyBytesToGo(buf, u8)
+			if msg := validatePickedImageSize(int64(len(buf)), spec); msg != "" {
+				go a.post(func() { done("", "", nil, msg) })
+				return nil
+			}
 			go a.post(func() { done(name, ct, buf, "") })
 			return nil
 		})
 		onErr = js.FuncOf(func(_ js.Value, args []js.Value) any {
 			onLoad.Release()
 			onErr.Release()
-			msg := "failed to read image"
+			msg := spec.invalid
 			if len(args) > 0 && !args[0].IsUndefined() && !args[0].IsNull() {
 				msg = args[0].Call("toString").String()
 			}

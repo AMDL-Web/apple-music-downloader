@@ -284,6 +284,9 @@ type App struct {
 	// PickImageFile opens a native or browser file chooser for PNG/JPEG/WebP
 	// theme background images and invokes done on the UI thread.
 	PickImageFile func(done func(name, contentType string, data []byte, err string))
+	// PickCoverImageFile opens a native or browser file chooser for JPEG/PNG
+	// cloud upload cover artwork (up to 32 MiB) and invokes done on the UI thread.
+	PickCoverImageFile func(done func(name, contentType string, data []byte, err string))
 	// PickDRMFile opens a native or browser file chooser for PlayReady (.prd)
 	// or Widevine (.wvd) device credentials and invokes done on the UI thread.
 	PickDRMFile func(done func(name string, data []byte, err string))
