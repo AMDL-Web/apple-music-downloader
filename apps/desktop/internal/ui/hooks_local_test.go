@@ -32,12 +32,19 @@ func (f *commandActions) EditLocalExecHook(name string, e *hooks.Entry, done fun
 func TestCommandSheetLocalOnly(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	a, _ := demoApp(t)
+	a, run := demoApp(t)
 	f := &commandActions{fakeActions: &fakeActions{}}
 	a.Act = f
 	a.Settings.Mode = mode.Standalone
 	a.GoSettings("hooks")
 	tt := stillTester(a.View, 1280, 900)
+	run(func() bool { return a.Store.Server.Hooks != nil && a.Store.Server.HookPresets != nil })
+	for range 4 {
+		tt.Frame()
+	}
+	if _, ok := tt.Find("More actions for tag-and-move"); !ok {
+		t.Fatalf("command row missing local edit controls in standalone mode: %q", tt.Texts())
+	}
 	a.OpenHookSheet("")
 	tt.Frame()
 	if err := tt.Click(locales.HookCommand()); err != nil {
@@ -74,8 +81,13 @@ func TestCommandSheetLocalOnly(t *testing.T) {
 		t.Fatal(f.entry, edit.err)
 	}
 	a.Settings.Mode = mode.Remote
+	a.Sync()
+	tt.Frame()
 	if a.localCommands() != nil {
 		t.Fatal("native actions remained available after switching to remote mode")
+	}
+	if _, ok := tt.Find(locales.HookEditedInYAML()); !ok {
+		t.Fatalf("command row did not reactively fall back to read-only lock in remote mode: %q", tt.Texts())
 	}
 }
 

@@ -304,14 +304,24 @@ func (a *App) hookRow(item *ui.Store[hookSnap]) {
 		})
 	}
 	renderControls := func() {
-		if command && (initE.Type != "exec" || a.localCommands() == nil) {
-			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Label(locales.HookEditedInYAML()).Children(func() {
-				ui.Icon(icLock).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
-				mono("hooks.yaml", 11).Style(style.TextColor(adaptiveInk.Faint))
-			})
+		if !command {
+			a.hookRowControls(entryName, item, false)
 			return
 		}
-		a.hookRowControls(entryName, item, command)
+		ui.DynamicOn(func() bool {
+			_ = a.sig.revConn.Get()
+			_ = a.sig.revServer.Get()
+			return initE.Type == "exec" && a.localCommands() != nil
+		}, func(editable bool) {
+			if !editable {
+				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Label(locales.HookEditedInYAML()).Children(func() {
+					ui.Icon(icLock).Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
+					mono("hooks.yaml", 11).Style(style.TextColor(adaptiveInk.Faint))
+				})
+				return
+			}
+			a.hookRowControls(entryName, item, true)
+		})
 	}
 	ui.DynamicOn(a.isPhone, func(phone bool) {
 		if phone {
@@ -464,9 +474,13 @@ func (a *App) hookPreset(id string) client.HookPreset {
 // presetGrid is the services a new hook can call, by kind.
 func (a *App) presetGrid(adding bool, pick func(id string)) {
 	ui.DynamicOn(func() string {
+		_ = a.sig.revConn.Get()
 		_ = a.sig.revHooks.Get()
 		_ = a.sig.revServer.Get()
 		var sb strings.Builder
+		if adding && a.localCommands() != nil {
+			sb.WriteString("local-exec;")
+		}
 		for _, p := range a.Store.Server.HookPresets {
 			sb.WriteString(p.ID)
 			sb.WriteByte(':')
