@@ -283,7 +283,7 @@ func PlayerSpatialLoading() string {
 	return pickLang("Checking Dolby Atmos streams…", "正在检测 Dolby Atmos 音轨…", "正在偵測 Dolby Atmos 音軌…", "Dolby Atmos 音源を確認中…")
 }
 func PlayerSpatialHint() string {
-	return pickLang("Drag to turn · Right-drag to orbit · Click to solo · Alt-click to mute · WASD", "左键转头 · 右键旋转视角 · 点击光球独奏 · Alt 点击静音 · WASD 漫步", "左鍵轉頭 · 右鍵旋轉視角 · 點擊光球獨奏 · Alt 點擊靜音 · WASD 漫步", "ドラッグで回転・右で旋回・クリックでソロ・Alt併用で消音・WASD移動")
+	return pickLang("Drag turns · Right-drag orbits · Click solos · Alt-click mutes · WASD", "左键转头 · 右键旋转视角 · 点击光球独奏 · Alt 点击静音 · WASD 漫步", "左鍵轉頭 · 右鍵旋轉視角 · 點擊光球獨奏 · Alt 點擊靜音 · WASD 漫步", "ドラッグで回転・右で旋回・クリックでソロ・Alt併用で消音・WASD移動")
 }
 func PlayerSpatialSolo() string {
 	return pickLang("Solo", "独奏", "獨奏", "ソロ")
