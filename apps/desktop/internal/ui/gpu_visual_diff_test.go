@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/player/spatial"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
@@ -114,7 +115,13 @@ type gpuDiffManifest struct {
 	Scenes        []gpuDiffSceneRecord `json:"scenes"`
 }
 
+type gpuDiffLine struct {
+	Text string
+	Size float32
+}
+
 type gpuDiffCaptureOpts struct {
+	SingleLine               []gpuDiffLine
 	ID                       string
 	Group                    string
 	Kind                     string
@@ -138,6 +145,7 @@ type gpuDiffSession struct {
 	filter      map[string]bool
 	records     []gpuDiffSceneRecord
 	seenIDs     map[string]bool
+	listing     bool
 }
 
 func (s *gpuDiffSession) matches(id, group string, tags []string) bool {
@@ -190,9 +198,6 @@ func (s *gpuDiffSession) wantSuite(group string, tags []string, ids ...string) b
 func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
 	s.t.Helper()
 	id := opts.ID + s.themeSuffix
-	if s.seenIDs[id] {
-		return
-	}
 	peer := opts.ParityPeer
 	if peer != "" {
 		peer += s.themeSuffix
@@ -200,7 +205,17 @@ func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
 	if !s.matches(opts.ID, opts.Group, opts.Tags) && !s.matches(id, opts.Group, opts.Tags) {
 		return
 	}
+	if s.seenIDs[id] {
+		s.t.Fatalf("duplicate GPU scene ID %q", id)
+	}
 	s.seenIDs[id] = true
+	if s.listing {
+		s.records = append(s.records, gpuDiffSceneRecord{
+			ID: id, BaseID: opts.ID, Group: opts.Group, Kind: opts.Kind, Tags: opts.Tags,
+			Width: opts.Width, Height: opts.Height, ParityPeer: peer, Description: opts.Description,
+		})
+		return
+	}
 
 	t0 := time.Now()
 	img := testkit.RenderImage(s.t, tt)
@@ -237,7 +252,7 @@ func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
 	}
 	rec.Issues = evaluateGPUDiffInvariants(tt, opts, access)
 	if opts.CheckFocusedInputMargin || opts.CheckTextFieldFocusRings {
-		rec.Issues = append(rec.Issues, evaluateGPUDiffFocusRings(s.t, tt, s.scale, img, access, opts.CheckTextFieldFocusRings)...)
+		rec.Issues = append(rec.Issues, evaluateGPUDiffFocusRings(s.t, tt, opts.Width, opts.Height, s.scale, img, opts.CheckTextFieldFocusRings)...)
 	}
 
 	raw, err := json.MarshalIndent(rec, "", "  ")
@@ -261,27 +276,23 @@ func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
 //
 // When AMDL_GPU_DIFF_OUT is unset (and AMDL_GPU_DIFF_LIST != "1"), skips cleanly.
 func TestGPUVisualDiffProbe(t *testing.T) {
-	if strings.TrimSpace(os.Getenv(gpuDiffListEnv)) == "1" {
-		list := gpuDiffDescribeRegisteredSuites()
-		raw, err := json.Marshal(list)
-		if err != nil {
-			t.Fatalf("marshal scene list: %v", err)
-		}
-		fmt.Printf("GPU_DIFF_SCENES_JSON:%s\n", raw)
-		return
-	}
-
+	listing := strings.TrimSpace(os.Getenv(gpuDiffListEnv)) == "1"
 	outDir := strings.TrimSpace(os.Getenv(gpuDiffOutEnv))
-	if outDir == "" {
-		t.Skip("set " + gpuDiffOutEnv + " (or run `make gpu-diff`) to capture GPU visual diff snapshots")
+	if !listing {
+		if outDir == "" {
+			t.Skip("set " + gpuDiffOutEnv + " (or run `make gpu-diff`) to capture GPU visual diff snapshots")
+		}
+		testkit.RequireGPU(t)
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", outDir, err)
+		}
 	}
-	testkit.RequireGPU(t)
 	ui.TakeTurn(t)
 
 	scale := float32(1)
 	if raw := strings.TrimSpace(os.Getenv(gpuDiffScaleEnv)); raw != "" {
 		parsed, err := strconv.ParseFloat(raw, 32)
-		if err != nil || parsed < 0.5 || parsed > 3 {
+		if err != nil || math.IsNaN(parsed) || parsed < 0.5 || parsed > 3 {
 			t.Fatalf("invalid %s=%q", gpuDiffScaleEnv, raw)
 		}
 		scale = float32(parsed)
@@ -289,9 +300,6 @@ func TestGPUVisualDiffProbe(t *testing.T) {
 
 	filter := parseGPUDiffSceneFilter(os.Getenv(gpuDiffScenesEnv))
 	themes := parseGPUDiffThemes(os.Getenv(gpuDiffThemeEnv))
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", outDir, err)
-	}
 
 	started := time.Now()
 	manifest := gpuDiffManifest{
@@ -314,10 +322,8 @@ func TestGPUVisualDiffProbe(t *testing.T) {
 			filter:      filter,
 			seenIDs:     map[string]bool{},
 		}
-		runGPUDiffAllSuites(sess, th)
-		for _, extra := range gpuDiffExtraSuites {
-			extra(sess, th)
-		}
+		sess.listing = listing
+		sess.run(th)
 		manifest.Scenes = append(manifest.Scenes, sess.records...)
 	}
 
@@ -325,6 +331,22 @@ func TestGPUVisualDiffProbe(t *testing.T) {
 		t.Fatalf("no scenes matched %s=%q", gpuDiffScenesEnv, os.Getenv(gpuDiffScenesEnv))
 	}
 
+	if missing := unmatchedGPUDiffFilters(filter, manifest.Scenes); len(missing) != 0 {
+		t.Fatalf("unknown %s selectors: %s", gpuDiffScenesEnv, strings.Join(missing, ", "))
+	}
+
+	if listing {
+		var list []gpuDiffListEntry
+		for _, r := range manifest.Scenes {
+			list = append(list, gpuDiffListEntry{ID: r.ID, Group: r.Group, Kind: r.Kind, Tags: r.Tags, Width: r.Width, Height: r.Height, ParityPeer: r.ParityPeer, Description: r.Description})
+		}
+		raw, err := json.Marshal(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("GPU_DIFF_SCENES_JSON:%s\n", raw)
+		return
+	}
 	manifest.TotalMS = float64(time.Since(started).Microseconds()) / 1000.0
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -346,54 +368,40 @@ type gpuDiffListEntry struct {
 	Description string   `json:"description"`
 }
 
-func gpuDiffDescribeRegisteredSuites() []gpuDiffListEntry {
-	entries := []gpuDiffListEntry{
-		{ID: "home-idle-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home"}, Width: 1280, Height: 800, Description: "Home idle + auto hover/nav action crawl"},
-		{ID: "home-links-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home"}, Width: 1280, Height: 800, Description: "Home pasted link preview cards + dock + hover"},
-		{ID: "home-search-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "home", "search", "actions"}, Width: 1280, Height: 800, Description: "Search Overview + auto-click every discovered group tab + scroll"},
-		{ID: "queue-wall-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "queue", "actions"}, Width: 1280, Height: 800, Description: "Queue active hero + 20-album cover wall + auto-click every queue tab + scroll"},
-		{ID: "queue-sidebar-collapse-f1-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "motion"}, Width: 1280, Height: 800, Description: "Queue cover wall during animated sidebar collapse (20-album frame 1 + 14-album frame 16)"},
-		{ID: "album-detail-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "album", "actions"}, Width: 1280, Height: 800, Description: "Album detail + track hover + scroll down/top-return parity"},
-		{ID: "library-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "library", "actions"}, Width: 1280, Height: 800, Description: "Library view + auto-click every library segment/tab"},
-		{ID: "setup-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "setup", "actions"}, Width: 1280, Height: 800, Description: "First-run Setup welcome + interactive mode/control crawl"},
-		{ID: "settings-multi-account-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "status"}, Width: 1280, Height: 800, Description: "Settings Status card with 4 configured accounts (1280 & 1440)"},
-		{ID: "settings-cdn-1048", Group: "desktop", Kind: "screen", Tags: []string{"settings", "network", "actions"}, Width: 1048, Height: 800, Description: "Settings CDN Optimizer at 1048 + 1440 + 1048->1440 self-parity + drawer toggle"},
-		{ID: "settings-hooks-modal-focus-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"}, Width: 1280, Height: 800, Description: "Hooks webhook modal + keyboard Tab focus + Esc close restore"},
-		{ID: "settings-rule-sheet-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"}, Width: 1280, Height: 800, Description: "Rule editor modal (1280 + 1048 compact + 1048->1280 roundtrip) + Esc close restore"},
-		{ID: "player-deck-1280", Group: "desktop", Kind: "screen", Tags: []string{"player", "actions"}, Width: 1280, Height: 800, Description: "Fullscreen Player + closed-pane + lyrics/queue toggles + seek/volume drags + mute + 390->1280 roundtrips"},
-		{ID: "player-spatial-16ch-toast-1280", Group: "desktop", Kind: "screen", Tags: []string{"player", "spatial", "actions"}, Width: 1280, Height: 800, Description: "16-ch Atmos Spatial Stage + Toast + Orbit/FP toggle + Mute/Restore + 3D drag + tuning popover"},
-		{ID: "roundtrip-settings-account-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "account", "roundtrip"}, Width: 1280, Height: 800, ParityPeer: "settings-account-fresh-1280", Description: "Settings Account 1280->390->1280 roundtrip self-parity"},
-		{ID: "mobile-home-390", Group: "mobile", Kind: "screen", Tags: []string{"mobile", "actions"}, Width: 390, Height: 844, Description: "Mobile 390x844 shell + auto-click every bottom nav tab + mini player expand"},
-	}
-	// Dynamically append every section registered in settingsNav!
-	for _, grp := range settingsNav {
-		for _, pg := range grp.pages {
-			secID := pg.id
-			if secID == "" {
-				secID = "status"
-			}
-			entries = append(entries, gpuDiffListEntry{
-				ID:          "auto-settings-" + secID + "-1280",
-				Group:       "desktop",
-				Kind:        "settings-auto",
-				Tags:        []string{"settings", "settings-auto", secID},
-				Width:       1280,
-				Height:      800,
-				Description: fmt.Sprintf("Auto-discovered Settings section %q (+ safe control crawl)", secID),
-			})
+// A filtered comparison still needs the resting frame for every selected
+// round trip. A peer can live in another suite or have been visited earlier.
+// Only run the missing IDs again, scoped to the current theme.
+func (sess *gpuDiffSession) run(th string) {
+	for {
+		runGPUDiffAllSuites(sess, th)
+		for _, extra := range gpuDiffExtraSuites {
+			extra(sess, th)
 		}
+		missing := make(map[string]bool)
+		for _, rec := range sess.records {
+			if peer := rec.ParityPeer; peer != "" && !sess.seenIDs[peer] {
+				if sess.filter[peer] || len(sess.filter) == 0 {
+					sess.t.Fatalf("scene %q requires missing parity peer %q", rec.ID, peer)
+				}
+				missing[peer] = true
+			}
+		}
+		if len(missing) == 0 {
+			return
+		}
+		sess.filter = missing
 	}
-	return entries
 }
 
 // ---------------------------------------------------------------------------
 // Auto-Action Crawler (discovers & exercises tabs, safe buttons, scroll, drag)
 // ---------------------------------------------------------------------------
 var gpuDiffUnsafeActionKeywords = []string{
-	"delete", "remove", "clear", "reset", "quit", "exit", "sign out", "logout",
+	"delete", "remove", "clear", "reset", "quit", "exit", "sign out", "log out", "logout",
 	"uninstall", "reinstall", "restart", "open in", "reveal", "copy", "export",
-	"import", "download", "upgrade", "update now", "install", "check for update",
+	"import", "download", "upgrade", "update now", "install", "check for updates",
 	"retest", "benchmark", "test hook", "send a test", "sync now", "add account",
+	"start over", "unbind", "discard",
 }
 
 func gpuDiffSlug(s string) string {
@@ -419,72 +427,18 @@ func gpuDiffSlug(s string) string {
 }
 
 func gpuDiffIsSafeAutoClick(name string) bool {
-	low := strings.ToLower(strings.TrimSpace(name))
-	if low == "" {
-		return false
-	}
-	for _, kw := range gpuDiffUnsafeActionKeywords {
-		if strings.Contains(low, kw) {
-			return false
-		}
-	}
-	return true
+	return gpuDiffControlSafeToClick(name)
 }
 
 // gpuDiffCrawlTabsAndSegments discovers every visible tab or segmented control
-// on the current screen, clicks each non-selected option in tree order, captures
-// its GPU frame + layout/a11y snapshot, and finally clicks back to the initial
-// selection so subsequent actions start from a clean state.
+// on the active surface, resolves locale-independent application-semantic IDs
+// per group, clicks each non-selected option by exact node identity, verifies
+// activation before capturing, and restores each group's own initial selection.
 func gpuDiffCrawlTabsAndSegments(sess *gpuDiffSession, tt *ui.Tester, prefix, group, theme string, w, h float32, tags []string, art *gpuDiffArtTracker) {
-	all := tt.AccessAll()
-	var targets []ui.AccessInfo
-	var initial *ui.AccessInfo
-	seen := map[string]bool{}
-	for i := range all {
-		info := all[i]
-		if info.Offscreen || info.Disabled || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
-			continue
-		}
-		if info.Role != ui.RoleTab && !info.Segment {
-			continue
-		}
-		if info.Name == "" || seen[info.Name] {
-			continue
-		}
-		seen[info.Name] = true
-		if info.Selected || info.Checked {
-			cp := info
-			if initial == nil {
-				initial = &cp
-			}
-			continue
-		}
-		targets = append(targets, info)
-	}
-	for _, info := range targets {
-		// Re-locate before clicking in case previous tab shifted coordinates.
-		cur, ok := tt.AccessByRole(info.Role, info.Name)
-		if !ok || cur.Offscreen || cur.Bounds.W <= 0 {
-			continue
-		}
-		tt.ClickAt(cur.Bounds.Center())
-		gpuDiffSettleWithArt(art, tt, 4)
-		slug := gpuDiffSlug(info.Name)
-		sess.capture(tt, gpuDiffCaptureOpts{
-			ID:          fmt.Sprintf("%s-tab-%s", prefix, slug),
-			Group:       group,
-			Kind:        "action",
-			Tags:        append(slices.Clone(tags), "actions", "tabs"),
-			Description: fmt.Sprintf("%s: auto-clicked tab/segment %q", prefix, info.Name),
-			Width:       w,
-			Height:      h,
-			Theme:       theme,
-		})
-	}
-	if initial != nil {
-		if cur, ok := tt.AccessByRole(initial.Role, initial.Name); ok && !cur.Offscreen && cur.Bounds.W > 0 {
-			tt.ClickAt(cur.Bounds.Center())
-			gpuDiffSettleWithArt(art, tt, 4)
+	rep := gpuDiffCrawlTabsAndSegmentsWith(sess, tt, prefix, group, theme, w, h, tags, art, nil)
+	if sess != nil && sess.t != nil {
+		for _, err := range rep.Errors {
+			sess.t.Errorf("%s: %v", prefix, err)
 		}
 	}
 }
@@ -525,89 +479,16 @@ func gpuDiffCrawlScroll(sess *gpuDiffSession, tt *ui.Tester, prefix, restPeer, g
 }
 
 func gpuDiffAccessSignature(tt *ui.Tester) string {
-	all := tt.AccessAll()
-	var b strings.Builder
-	for _, info := range all {
-		if info.Offscreen || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
-			continue
-		}
-		fmt.Fprintf(&b, "%d:%s:%t:%t|", int(info.Role), info.Name, info.Checked, info.Selected)
-	}
-	return b.String()
+	return gpuDiffBuildAccessSignature(tt)
 }
 
-// gpuDiffCrawlDiscoveredControls runs an unbounded state-graph exploration over
-// all safe visible interactive controls (switches, toggles, checkboxes, popups,
-// comboboxes, and safe disclosure/modal buttons) on the current surface. When a
-// click opens a new modal or popover, it recursively explores safe controls
-// inside the newly revealed layer (depth 2) before restoring via Esc / reverse
-// click. maxControls <= 0 means no artificial cap.
-func gpuDiffCrawlDiscoveredControls(sess *gpuDiffSession, tt *ui.Tester, prefix, group, theme string, w, h float32, tags []string, maxControls int, minX float32) {
-	all := tt.AccessAll()
-	var candidates []ui.AccessInfo
-	seen := map[string]bool{}
-	for _, info := range all {
-		if info.Offscreen || info.Disabled || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
-			continue
-		}
-		if info.Bounds.X < minX || info.Name == "" || seen[info.Name] {
-			continue
-		}
-		if !gpuDiffIsSafeAutoClick(info.Name) {
-			continue
-		}
-		switch info.Role {
-		case ui.RoleSwitch, ui.RoleToggleButton, ui.RoleCheckBox, ui.RolePopUpButton, ui.RoleComboBox:
-			seen[info.Name] = true
-			candidates = append(candidates, info)
-		}
-		if maxControls > 0 && len(candidates) >= maxControls {
-			break
-		}
-	}
-
-	visitedStates := map[string]bool{gpuDiffAccessSignature(tt): true}
-	for _, info := range candidates {
-		cur, ok := tt.AccessByRole(info.Role, info.Name)
-		if !ok || cur.Offscreen || cur.Bounds.W <= 0 {
-			continue
-		}
-		tt.MoveTo(cur.Bounds.Center())
-		gpuDiffSettle(tt, 2)
-		tt.ClickAt(cur.Bounds.Center())
-		gpuDiffSettle(tt, 3)
-		sig := gpuDiffAccessSignature(tt)
-		slug := gpuDiffSlug(info.Name)
-		sess.capture(tt, gpuDiffCaptureOpts{
-			ID:          fmt.Sprintf("%s-act-%s", prefix, slug),
-			Group:       group,
-			Kind:        "action",
-			Tags:        append(slices.Clone(tags), "actions", "auto-control"),
-			Description: fmt.Sprintf("%s: auto-discovered %s %q clicked", prefix, gpuDiffRoleName(info.Role), info.Name),
-			Width:       w,
-			Height:      h,
-			Theme:       theme,
-		})
-		// If clicking opened a popup/menu/dialog with fresh state, exercise one menu item or child switch before closing.
-		if !visitedStates[sig] && (info.Role == ui.RolePopUpButton || info.Role == ui.RoleComboBox) {
-			visitedStates[sig] = true
-			for _, sub := range tt.AccessAll() {
-				if sub.Role == ui.RoleMenuItem && !sub.Offscreen && !sub.Disabled && sub.Bounds.W > 0 && gpuDiffIsSafeAutoClick(sub.Name) {
-					tt.MoveTo(sub.Bounds.Center())
-					gpuDiffSettle(tt, 1)
-					break
-				}
-			}
-		}
-		// Restore cleanly: Esc closes popups/menus; second click restores toggles/switches.
-		if info.Role == ui.RolePopUpButton || info.Role == ui.RoleComboBox {
-			tt.Key(0, ui.KeyEscape)
-		} else if cur2, ok := tt.AccessByRole(info.Role, info.Name); ok && !cur2.Offscreen {
-			tt.ClickAt(cur2.Bounds.Center())
-		}
-		tt.MoveTo(ui.Point{X: 4, Y: 4})
-		gpuDiffSettle(tt, 3)
-	}
+// gpuDiffCrawlDiscoveredControls discovers and exercises all safe visible
+// interactive controls (switches, toggles, checkboxes, popups, comboboxes) on
+// the current surface using locale-independent semantic IDs, real-hit checks,
+// and either per-action isolation (when an optional fresh factory is passed)
+// or verified in-place restoration. maxControls <= 0 means no artificial cap.
+func gpuDiffCrawlDiscoveredControls(sess *gpuDiffSession, tt *ui.Tester, prefix, group, theme string, w, h float32, tags []string, maxControls int, minX float32, fresh ...func() *ui.Tester) {
+	gpuDiffCrawlDiscoveredControlsImpl(sess, tt, prefix, group, theme, w, h, tags, maxControls, minX, fresh...)
 }
 
 // ---------------------------------------------------------------------------
@@ -676,15 +557,17 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 			Width:       1280, Height: 800, Theme: theme,
 			KeyTexts: []string{"Meisekiha", "MyGO!!!!!", "Ready", "In your library"},
 		})
-		if r, ok := tt.Find("Meisekiha"); ok {
-			tt.MoveTo(r.Center())
-			gpuDiffSettle(tt, 2)
-			sess.capture(tt, gpuDiffCaptureOpts{
-				ID: "home-links-hover-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "home", "actions", "hover"},
-				Description: "Desktop 1280x800 Home link preview card hover state",
-				Width:       1280, Height: 800, Theme: theme,
-			})
+		remove, ok := tt.AccessByRole(ui.RoleButton, locales.LinkRemove("Meisekiha"))
+		if !ok || remove.Offscreen || remove.Disabled || remove.Bounds.W <= 0 {
+			t.Fatal("home-links: missing the first link’s Remove button")
 		}
+		tt.MoveTo(remove.Bounds.Center())
+		gpuDiffSettle(tt, 3)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "home-links-hover-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "home", "actions", "hover"},
+			Description: "Desktop 1280x800 Home link preview Remove button on hover",
+			Width:       1280, Height: 800, Theme: theme,
+		})
 		tt.Close()
 	}
 
@@ -805,7 +688,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 6. Album detail + hover track + scroll down & top-return parity
-	if sess.wantSuite("desktop", []string{"core", "album", "actions", "hover", "scroll", "roundtrip"}, "album-detail-1280", "album-detail-track-hover-1280") {
+	if sess.wantSuite("desktop", []string{"core", "album", "actions", "hover", "scroll", "roundtrip"}, "album-detail-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		art, coverURL := gpuDiffAttachDeterministicArt(a)
@@ -846,15 +729,6 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 			Description: "Desktop 1280x800 Album detail with hero, 4-stat grid, 12 tracks & activity",
 			Width:       1280, Height: 800, Theme: theme,
 		})
-		if r, ok := tt.Find("Track 01 — Haruhikage"); ok {
-			tt.MoveTo(r.Center())
-			gpuDiffSettle(tt, 2)
-			sess.capture(tt, gpuDiffCaptureOpts{
-				ID: "album-detail-track-hover-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "album", "actions", "hover"},
-				Description: "Desktop 1280x800 Album detail track row hover state",
-				Width:       1280, Height: 800, Theme: theme,
-			})
-		}
 		gpuDiffCrawlScroll(sess, tt, "album-detail-1280", "album-detail-1280", "desktop", theme, 1280, 800, []string{"core", "album"}, ui.Point{X: 560, Y: 560})
 		tt.Close()
 	}
@@ -899,79 +773,45 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	// 9. AUTO-DISCOVERY OF ALL SETTINGS SECTIONS (dynamically read from `settingsNav`!)
 	// Any new settings section or switch/tab/picker added in future PRs enters here automatically.
 	{
-		wantAnySettings := len(sess.filter) == 0 || sess.wantSuite("desktop", []string{"settings", "settings-auto", "actions", "auto-control"})
-		if !wantAnySettings {
-			for _, grp := range settingsNav {
-				for _, pg := range grp.pages {
-					secID := pg.id
-					if secID == "" {
-						secID = "status"
-					}
-					if sess.wantSuite("desktop", []string{secID}, "auto-settings-"+secID+"-1280") {
-						wantAnySettings = true
-						break
-					}
-				}
-				if wantAnySettings {
-					break
-				}
+		for _, pg := range gpuDiffSettingsNavPages() {
+			secID := gpuDiffSettingsSectionID(pg)
+			id := "auto-settings-" + secID + "-1280"
+			tags := []string{"settings", "settings-auto", secID}
+			if !sess.wantSuite("desktop", append(slices.Clone(tags), "actions", "auto-control"), id) {
+				continue
 			}
-		}
-		if wantAnySettings {
-			a, _ := newTestApp(remoteSettings())
-			a.Theme = theme
-			a.Store.Conn.Phase = client.Live
-			a.Store.Server.Read = gpuDiffFixedNow
-			a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true}
-			a.Store.Server.Accounts = []client.Account{
-				{ID: "a1", Name: "jp-primary-long-account@example.com", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive, Default: true},
-				{ID: "a2", Name: "us-alt-stream-account@example.com", Region: "us", Enabled: true, AppleLibrary: false, State: client.AccountActive, Position: 1},
-				{ID: "a3", Name: "cn-archive-lossless@example.com", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive, Position: 2},
-				{ID: "a4", Name: "uk-atmos-binaural@example.com", Region: "gb", Enabled: false, AppleLibrary: false, State: client.AccountActive, Position: 3},
-			}
-			a.Store.Server.Hooks = &client.Hooks{
-				Enabled: true,
-				Entries: []client.HookEntry{{Name: "jellyfin", Type: "webhook", Enabled: true, Origin: "http://127.0.0.1:8096"}},
-			}
-			a.GoSettings("status")
-			tt := ui.NewTester(a.View, 1280, 800)
-			gpuDiffConfigureTester(tt, theme, scale, true)
-			gpuDiffSettle(tt, 6)
+			newSectionTester := newGPUDiffSettingsTesterFactory(t, gpuDiffSettingsFixtureOpts{
+				Theme:        theme,
+				Scale:        scale,
+				Locale:       gpuDiffLocale(),
+				Width:        1280,
+				Height:       800,
+				ReduceMotion: true,
+				WithPlayer:   true,
+			}, pg)
 
-			for _, grp := range settingsNav {
-				for _, pg := range grp.pages {
-					secID := pg.id
-					target := secID
-					if secID == "" {
-						secID = "status"
-						target = "status"
-					}
-					id := "auto-settings-" + secID + "-1280"
-					tags := []string{"settings", "settings-auto", secID}
-					if !sess.wantSuite("desktop", append(slices.Clone(tags), "actions", "auto-control"), id) {
-						continue
-					}
-					a.GoSettings(target)
-					gpuDiffSettle(tt, 5)
-					var keyTexts []string
-					if secID == "status" {
-						keyTexts = []string{
-							"jp-primary-long-account@example.com",
-							"us-alt-stream-account@example.com",
-							"cn-archive-lossless@example.com",
-							"uk-atmos-binaural@example.com",
-						}
-					}
-					sess.capture(tt, gpuDiffCaptureOpts{
-						ID: id, Group: "desktop", Kind: "settings-auto", Tags: tags,
-						Description: fmt.Sprintf("Desktop 1280x800 auto-discovered Settings section %q", secID),
-						Width:       1280, Height: 800, Theme: theme, KeyTexts: keyTexts,
-					})
-					// Crawl ALL safe interactive switches/pickers/toggles inside each section (unbounded, x > 420 skips sidebar & settings nav rail).
-					gpuDiffCrawlDiscoveredControls(sess, tt, id, "desktop", theme, 1280, 800, tags, 0, 420)
+			entryTT := newSectionTester()
+			var keyTexts []string
+			if secID == "status" {
+				keyTexts = []string{
+					"jp-primary-long-account@example.com",
+					"us-alt-stream-account@example.com",
+					"cn-archive-lossless@example.com",
+					"uk-atmos-binaural@example.com",
 				}
 			}
-			tt.Close()
+			sess.capture(entryTT, gpuDiffCaptureOpts{
+				ID: id, Group: "desktop", Kind: "settings-auto", Tags: tags,
+				Description: fmt.Sprintf("Desktop 1280x800 auto-discovered Settings section %q", secID),
+				Width:       1280, Height: 800, Theme: theme, KeyTexts: keyTexts,
+			})
+			entryTT.Close()
+
+			// Crawl ALL safe interactive switches/pickers/toggles inside each section
+			// from an isolated clean Tester (unbounded, x > 420 skips sidebar & settings nav rail).
+			crawlTT := newSectionTester()
+			gpuDiffCrawlDiscoveredControls(sess, crawlTT, id, "desktop", theme, 1280, 800, tags, 0, 420, newSectionTester)
+			crawlTT.Close()
 		}
 	}
 
@@ -1008,7 +848,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 11. Settings CDN Optimizer: 1048, 1440 fresh, 1048->1440 self-parity
-	if sess.wantSuite("desktop", []string{"settings", "network", "roundtrip"}, "settings-cdn-fresh-1440", "settings-cdn-1048", "settings-cdn-1048-to-1440") {
+	if sess.wantSuite("desktop", []string{"settings", "network"}, "settings-cdn-fresh-1440") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -1095,63 +935,111 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 13. Settings Rule sheet modal (picker + Custom rule editor at 1280 & 1048 + 1048->1280 roundtrip + Esc restore)
-	if sess.wantSuite("desktop", []string{"settings", "modals", "actions", "roundtrip"}, "settings-rules-rest-1280", "settings-rule-sheet-1280", "settings-rule-editor-1280", "settings-rule-sheet-closed-1280", "settings-rule-editor-1048", "roundtrip-rule-editor-1048-to-1280") {
-		a, _ := newTestApp(remoteSettings())
-		a.Theme = theme
-		a.Store.Conn.Phase = client.Live
-		a.Store.Server.Read = gpuDiffFixedNow
-		a.GoSettings("rules")
-		tt := ui.NewTester(a.View, 1280, 800)
-		gpuDiffConfigureTester(tt, theme, scale, true)
-		gpuDiffSettle(tt, 5)
-		sess.capture(tt, gpuDiffCaptureOpts{
-			ID: "settings-rules-rest-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "modals"},
-			Description: "Desktop 1280x800 Settings Rules resting state (modal-close self-parity peer)",
-			Width:       1280, Height: 800, Theme: theme,
-		})
-		a.OpenRuleSheet("")
-		gpuDiffSettle(tt, 5)
-		sess.capture(tt, gpuDiffCaptureOpts{
-			ID: "settings-rule-sheet-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
-			Description: "Desktop 1280x800 Settings output rule preset picker modal",
-			Width:       1280, Height: 800, Theme: theme,
-		})
-		if btn, ok := tt.AccessByRole(ui.RoleButton, "Custom rule"); ok && !btn.Offscreen {
+	{
+		hasVisibleDialog := func(tt *ui.Tester) bool {
+			for _, info := range tt.AccessAll() {
+				if info.Role == ui.RoleDialog && !info.Offscreen && info.Bounds.W > 0 && info.Bounds.H > 0 {
+					return true
+				}
+			}
+			return false
+		}
+		assertRuleEditorOpen := func(a *App, tt *ui.Tester, ctx string) ui.AccessInfo {
+			if a.ruleAsk == nil || !a.ruleAsk.open || a.ruleAsk.picking {
+				t.Fatalf("%s (%s): custom rule editor did not open (ruleAsk=%v)", ctx, gpuDiffLocale(), a.ruleAsk != nil)
+			}
+			dlg, ok := tt.AccessByRole(ui.RoleDialog, "")
+			if !ok || dlg.Offscreen || dlg.Bounds.W <= 0 || dlg.Bounds.H <= 0 {
+				t.Fatalf("%s (%s): custom rule editor missing visible dialog", ctx, gpuDiffLocale())
+			}
+			if fld, ok := tt.AccessByRole(ui.RoleTextField, locales.RuleName()); !ok || fld.Offscreen || fld.Bounds.W <= 0 || fld.Bounds.H <= 0 {
+				t.Fatalf("%s (%s): custom rule editor missing %q textfield", ctx, gpuDiffLocale(), locales.RuleName())
+			}
+			if addBtn, ok := tt.AccessByRole(ui.RoleButton, locales.RuleAddCondition()); !ok || addBtn.Offscreen || addBtn.Bounds.W <= 0 {
+				t.Fatalf("%s (%s): custom rule editor missing %q button", ctx, gpuDiffLocale(), locales.RuleAddCondition())
+			}
+			if backBtn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionBack()); !ok || backBtn.Offscreen || backBtn.Bounds.W <= 0 {
+				t.Fatalf("%s (%s): custom rule editor missing %q button", ctx, gpuDiffLocale(), locales.ActionBack())
+			}
+			if pickerBtn, ok := tt.AccessByRole(ui.RoleButton, locales.RuleCustom()); ok && !pickerBtn.Offscreen && pickerBtn.Bounds.W > 0 {
+				t.Fatalf("%s (%s): still on rule picker (%q button still visible)", ctx, gpuDiffLocale(), locales.RuleCustom())
+			}
+			return dlg
+		}
+		openCustomRuleEditor := func(a *App, tt *ui.Tester, ctx string, afterClick func()) ui.AccessInfo {
+			if a.ruleAsk == nil || !a.ruleAsk.open || !a.ruleAsk.picking || !hasVisibleDialog(tt) {
+				t.Fatalf("%s (%s): rule preset picker dialog did not open", ctx, gpuDiffLocale())
+			}
+			btn, ok := tt.AccessByRole(ui.RoleButton, locales.RuleCustom())
+			if !ok || btn.Offscreen || btn.Disabled || btn.Bounds.W <= 0 || btn.Bounds.H <= 0 {
+				t.Fatalf("%s (%s): rule preset picker missing localized %q button", ctx, gpuDiffLocale(), locales.RuleCustom())
+			}
 			tt.ClickAt(btn.Bounds.Center())
-			tt.MoveTo(ui.Point{X: 4, Y: 4})
-			tt.Advance(1600 * time.Millisecond)
+			afterClick()
+			return assertRuleEditorOpen(a, tt, ctx)
+		}
+		if sess.wantSuite("desktop", []string{"settings", "modals", "actions", "roundtrip"}, "settings-rules-rest-1280", "settings-rule-sheet-1280", "settings-rule-editor-1280", "settings-rule-sheet-closed-1280") {
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = theme
+			a.Store.Conn.Phase = client.Live
+			a.Store.Server.Read = gpuDiffFixedNow
+			a.GoSettings("rules")
+			tt := ui.NewTester(a.View, 1280, 800)
+			gpuDiffConfigureTester(tt, theme, scale, true)
 			gpuDiffSettle(tt, 5)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "settings-rules-rest-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "modals"},
+				Description: "Desktop 1280x800 Settings Rules resting state (modal-close self-parity peer)",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+			a.OpenRuleSheet("")
+			gpuDiffSettle(tt, 5)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "settings-rule-sheet-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
+				Description: "Desktop 1280x800 Settings output rule preset picker modal",
+				Width:       1280, Height: 800, Theme: theme,
+			})
+			openCustomRuleEditor(a, tt, "settings-rule-editor-1280", func() {
+				tt.MoveTo(ui.Point{X: 4, Y: 4})
+				tt.Advance(1600 * time.Millisecond)
+				gpuDiffSettle(tt, 5)
+			})
 			sess.capture(tt, gpuDiffCaptureOpts{
 				ID: "settings-rule-editor-1280", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
 				Description: "Desktop 1280x800 Settings output rule full editor form",
 				Width:       1280, Height: 800, Theme: theme, CheckTextFieldFocusRings: true,
 			})
+			tt.Key(0, ui.KeyEscape)
+			tt.MoveTo(ui.Point{X: 4, Y: 4})
+			tt.Advance(450 * time.Millisecond)
+			gpuDiffSettle(tt, 4)
+			if a.sig.ruleOpen.Peek() || (a.ruleAsk != nil && a.ruleAsk.open) || hasVisibleDialog(tt) {
+				t.Fatalf("settings-rule-sheet-closed-1280 (%s): rule editor modal stayed open after Escape", gpuDiffLocale())
+			}
+			if fld, ok := tt.AccessByRole(ui.RoleTextField, locales.RuleName()); ok && !fld.Offscreen && fld.Bounds.W > 0 {
+				t.Fatalf("settings-rule-sheet-closed-1280 (%s): %q textfield still visible after Escape", gpuDiffLocale(), locales.RuleName())
+			}
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "settings-rule-sheet-closed-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "modals", "actions", "roundtrip"},
+				Description: "Desktop 1280x800 Settings Rules after Esc closing modal (self-parity vs rest)",
+				Width:       1280, Height: 800, Theme: theme, ParityPeer: "settings-rules-rest-1280",
+			})
+			tt.Close()
 		}
-		tt.Key(0, ui.KeyEscape)
-		tt.MoveTo(ui.Point{X: 4, Y: 4})
-		tt.Advance(450 * time.Millisecond)
-		gpuDiffSettle(tt, 4)
-		sess.capture(tt, gpuDiffCaptureOpts{
-			ID: "settings-rule-sheet-closed-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "modals", "actions", "roundtrip"},
-			Description: "Desktop 1280x800 Settings Rules after Esc closing modal (self-parity vs rest)",
-			Width:       1280, Height: 800, Theme: theme, ParityPeer: "settings-rules-rest-1280",
-		})
-		tt.Close()
-	}
-	if sess.wantSuite("desktop", []string{"settings", "modals", "actions", "roundtrip"}, "settings-rule-editor-1048", "roundtrip-rule-editor-1048-to-1280") {
-		a, _ := newTestApp(remoteSettings())
-		a.Theme = theme
-		a.Store.Conn.Phase = client.Live
-		a.Store.Server.Read = gpuDiffFixedNow
-		a.GoSettings("rules")
-		tt := ui.NewTester(a.View, 1048, 800)
-		gpuDiffConfigureTester(tt, theme, scale, true)
-		gpuDiffSettle(tt, 5)
-		a.OpenRuleSheet("")
-		gpuDiffSettle(tt, 5)
-		if btn, ok := tt.AccessByRole(ui.RoleButton, "Custom rule"); ok && !btn.Offscreen {
-			tt.ClickAt(btn.Bounds.Center())
+		if sess.wantSuite("desktop", []string{"settings", "modals", "actions", "roundtrip"}, "settings-rule-editor-1048", "roundtrip-rule-editor-1048-to-1280") {
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = theme
+			a.Store.Conn.Phase = client.Live
+			a.Store.Server.Read = gpuDiffFixedNow
+			a.GoSettings("rules")
+			tt := ui.NewTester(a.View, 1048, 800)
+			gpuDiffConfigureTester(tt, theme, scale, true)
 			gpuDiffSettle(tt, 5)
+			a.OpenRuleSheet("")
+			gpuDiffSettle(tt, 5)
+			dlg1048 := openCustomRuleEditor(a, tt, "settings-rule-editor-1048", func() {
+				gpuDiffSettle(tt, 5)
+			})
 			sess.capture(tt, gpuDiffCaptureOpts{
 				ID: "settings-rule-editor-1048", Group: "desktop", Kind: "action", Tags: []string{"settings", "modals", "actions"},
 				Description: "Desktop 1048x800 compact Settings output rule full editor form (catches preview/footer drift)",
@@ -1161,17 +1049,21 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 			tt.MoveTo(ui.Point{X: 4, Y: 4})
 			tt.Advance(1600 * time.Millisecond)
 			gpuDiffSettle(tt, 5)
+			dlg1280 := assertRuleEditorOpen(a, tt, "roundtrip-rule-editor-1048-to-1280")
+			if dlg1280.Bounds.W <= dlg1048.Bounds.W {
+				t.Fatalf("roundtrip-rule-editor-1048-to-1280 (%s): rule editor dialog did not widen after 1048->1280 resize (%.1f -> %.1f)", gpuDiffLocale(), dlg1048.Bounds.W, dlg1280.Bounds.W)
+			}
 			sess.capture(tt, gpuDiffCaptureOpts{
 				ID: "roundtrip-rule-editor-1048-to-1280", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "modals", "actions", "roundtrip"},
 				Description: "Desktop Settings output rule editor mounted at 1048 then widened to 1280 (self-parity)",
 				Width:       1280, Height: 800, Theme: theme, ParityPeer: "settings-rule-editor-1280",
 			})
+			tt.Close()
 		}
-		tt.Close()
 	}
 
 	// 14. Fullscreen Player: default, closed-pane, queue-pane, slider drags, mute click, 390->1280 & pane roundtrips
-	if sess.wantSuite("desktop", []string{"player", "actions", "drag", "roundtrip"}, "player-deck-1280", "player-deck-seek-drag-1280", "player-deck-volume-drag-1280", "player-deck-queue-open-1280", "roundtrip-player-deck-1280") {
+	if sess.wantSuite("desktop", []string{"player", "actions", "drag"}, "player-deck-1280", "player-deck-seek-drag-1280", "player-deck-volume-drag-1280", "player-deck-queue-open-1280") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
 		a.Player.expanded.Set(true)
 		tt := ui.NewTester(a.View, 1280, 800)
@@ -1228,7 +1120,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// Clean fresh closed-pane desktop peer (no prior drag mutations!)
-	if sess.wantSuite("desktop", []string{"player", "roundtrip"}, "player-deck-closed-1280", "roundtrip-player-panes-1280") {
+	if sess.wantSuite("desktop", []string{"player"}, "player-deck-closed-1280") {
 		a, art, _ := gpuDiffNewPlayerApp(t, theme, false, false)
 		a.Player.expanded.Set(true)
 		tt := ui.NewTester(a.View, 1280, 800)
@@ -1355,7 +1247,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 18. Settings Account fresh + 1280->390->1280 roundtrip self-parity
-	if sess.wantSuite("desktop", []string{"settings", "account", "roundtrip"}, "settings-account-fresh-1280", "roundtrip-settings-account-1280") {
+	if sess.wantSuite("desktop", []string{"settings", "account"}, "settings-account-fresh-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
@@ -1561,6 +1453,21 @@ func gpuDiffSettleWithArt(art *gpuDiffArtTracker, tt *ui.Tester, minFrames int) 
 	tt.Frame()
 }
 
+// Validate the union across themes. A suffixed ID only needs to appear in
+// its own theme, and a valid selector must not mask a typo in another.
+func unmatchedGPUDiffFilters(filter map[string]bool, rows []gpuDiffSceneRecord) []string {
+	var missing []string
+	for key := range filter {
+		if !slices.ContainsFunc(rows, func(r gpuDiffSceneRecord) bool {
+			return key == r.ID || key == r.BaseID || key == r.Group || slices.Contains(r.Tags, key)
+		}) {
+			missing = append(missing, key)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
 func parseGPUDiffSceneFilter(raw string) map[string]bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "all" {
@@ -1569,6 +1476,9 @@ func parseGPUDiffSceneFilter(raw string) map[string]bool {
 	out := map[string]bool{}
 	for _, part := range strings.Split(raw, ",") {
 		part = strings.TrimSpace(part)
+		if part == "all" {
+			return nil
+		}
 		if part != "" {
 			out[part] = true
 		}
@@ -1690,6 +1600,22 @@ func collectGPUDiffAccess(tt *ui.Tester) []gpuDiffAccessNode {
 func evaluateGPUDiffInvariants(tt *ui.Tester, opts gpuDiffCaptureOpts, nodes []gpuDiffAccessNode) []gpuDiffInvariantIssue {
 	var issues []gpuDiffInvariantIssue
 
+	// Report diagnostics per capture. A historical base can contain them;
+	// on the candidate they must fail even when pixel drift is allowed.
+	for _, diag := range []struct {
+		kind  string
+		sites []string
+	}{
+		{"untracked-read", tt.Untracked()},
+		{"owned-write", tt.OwnedWrites()},
+		{"store-write", tt.StoreWrites()},
+		{"static-effect", tt.StaticEffects()},
+	} {
+		if len(diag.sites) > 0 {
+			issues = append(issues, gpuDiffInvariantIssue{Kind: diag.kind, Message: fmt.Sprintf("%d MyGo diagnostics, first at %s", len(diag.sites), filepath.Base(diag.sites[0]))})
+		}
+	}
+
 	const eps = 1.5
 	for _, n := range nodes {
 		b := n.Bounds
@@ -1699,6 +1625,20 @@ func evaluateGPUDiffInvariants(tt *ui.Tester, opts gpuDiffCaptureOpts, nodes []g
 				Kind:    "window-overflow",
 				Message: fmt.Sprintf("control %s %q extends outside %.0fx%.0f (rect=%.1f,%.1f %.1fx%.1f)", n.Role, n.Name, opts.Width, opts.Height, b.X, b.Y, b.W, b.H),
 				Bounds:  &bb,
+			})
+		}
+	}
+
+	// Use the actual font and available bounds. Report this on the scene
+	// so a broken historical baseline can still be captured for comparison.
+	for _, line := range opts.SingleLine {
+		r, ok := tt.Find(line.Text)
+		if !ok || r.H <= 0 || r.H > line.Size*1.9 || ui.ShapeText(line.Text, style.FontSize(line.Size), 0).Width > r.W+eps {
+			b := roundGPUDiffRect(r)
+			issues = append(issues, gpuDiffInvariantIssue{
+				Kind:    "single-line-overflow",
+				Message: fmt.Sprintf("missing, wrapped or clipped %q in %.1fx%.1f", line.Text, r.W, r.H),
+				Bounds:  &b,
 			})
 		}
 	}
@@ -1750,29 +1690,208 @@ func evaluateGPUDiffInvariants(tt *ui.Tester, opts gpuDiffCaptureOpts, nodes []g
 	return issues
 }
 
-// evaluateGPUDiffFocusRings verifies that every visible enabled text field in
-// the current view paints an unclipped 4-sided outward focus ring when focused.
-// It compares a clean unfocused baseline against the focused frame on the real
-// GPU canvas and checks that all four straight outer edge bands (top, bottom,
-// left, right) exhibit continuous focus-ring pixel deltas.
-func evaluateGPUDiffFocusRings(t *testing.T, tt *ui.Tester, scale float32, initialImg *image.RGBA, nodes []gpuDiffAccessNode, requireFields bool) []gpuDiffInvariantIssue {
+type gpuDiffFocusNode struct {
+	id         uint64
+	idx        int
+	parent     int
+	role       ui.AccessRole
+	name       string
+	raw        ui.Rect
+	shown      ui.Rect
+	offscreen  bool
+	disabled   bool
+	focused    bool
+	scrollID   uint64
+	scrollRect *ui.Rect
+}
+
+type gpuDiffFocusSnapshot struct {
+	focusID uint64
+	nodes   []gpuDiffFocusNode
+	byID    map[uint64]int
+}
+
+func collectGPUDiffFocusSnapshot(tt *ui.Tester) gpuDiffFocusSnapshot {
+	tree, shown := tt.Access(), tt.AccessAll()
+	n := min(len(tree.Nodes), len(shown))
+	snap := gpuDiffFocusSnapshot{
+		focusID: tree.Focus,
+		nodes:   make([]gpuDiffFocusNode, n),
+		byID:    make(map[uint64]int, n),
+	}
+	for i := range n {
+		tn, si := &tree.Nodes[i], shown[i]
+		raw := ui.Rect{X: float32(tn.Bounds.X), Y: float32(tn.Bounds.Y), W: float32(tn.Bounds.W), H: float32(tn.Bounds.H)}
+		snap.nodes[i] = gpuDiffFocusNode{
+			id:        tn.ID,
+			idx:       i,
+			parent:    tn.Parent,
+			role:      si.Role,
+			name:      si.Name,
+			raw:       raw,
+			shown:     si.Bounds,
+			offscreen: si.Offscreen,
+			disabled:  si.Disabled,
+			focused:   si.Focused,
+		}
+		snap.byID[tn.ID] = i
+	}
+	for i := range n {
+		for p := snap.nodes[i].parent; p >= 0 && p < n; p = snap.nodes[p].parent {
+			if snap.nodes[p].role == ui.RoleScroll && snap.nodes[p].shown.W > 0 && snap.nodes[p].shown.H > 0 {
+				sr := snap.nodes[p].shown
+				snap.nodes[i].scrollID = snap.nodes[p].id
+				snap.nodes[i].scrollRect = &sr
+				break
+			}
+		}
+	}
+	return snap
+}
+
+func gpuDiffFocusRingFrame(raw ui.Rect) ui.Rect {
+	padY := float32(1)
+	if raw.H > 0 && raw.H < 24 {
+		padY = max((32-raw.H)/2, 1)
+	}
+	return ui.Rect{X: raw.X - 1, Y: raw.Y - padY, W: raw.W + 2, H: raw.H + 2*padY}
+}
+
+func gpuDiffExpandRect(r ui.Rect, pad float32) ui.Rect {
+	return ui.Rect{X: r.X - pad, Y: r.Y - pad, W: r.W + 2*pad, H: r.H + 2*pad}
+}
+
+func gpuDiffClippedEdges(inner, outer ui.Rect, eps float32) []string {
+	var edges []string
+	if inner.Y < outer.Y-eps {
+		edges = append(edges, "top")
+	}
+	if inner.Y+inner.H > outer.Y+outer.H+eps {
+		edges = append(edges, "bottom")
+	}
+	if inner.X < outer.X-eps {
+		edges = append(edges, "left")
+	}
+	if inner.X+inner.W > outer.X+outer.W+eps {
+		edges = append(edges, "right")
+	}
+	return edges
+}
+
+func findGPUDiffFocusOccluder(snap gpuDiffFocusSnapshot, f gpuDiffFocusNode) (string, bool) {
+	if f.offscreen || f.shown.W <= 0 || f.shown.H <= 0 {
+		return "", false
+	}
+	for j := f.idx + 1; j < len(snap.nodes); j++ {
+		o := snap.nodes[j]
+		if o.offscreen || o.shown.W <= 0 || o.shown.H <= 0 {
+			continue
+		}
+		desc := false
+		for p := o.parent; p >= 0 && p < len(snap.nodes); p = snap.nodes[p].parent {
+			if p == f.idx {
+				desc = true
+				break
+			}
+		}
+		if desc {
+			continue
+		}
+		ox := min(f.shown.X+f.shown.W, o.shown.X+o.shown.W) - max(f.shown.X, o.shown.X)
+		oy := min(f.shown.Y+f.shown.H, o.shown.Y+o.shown.H) - max(f.shown.Y, o.shown.Y)
+		if ox > 1.0 && oy > 1.0 {
+			return fmt.Sprintf("%s %q", gpuDiffRoleName(o.role), o.name), true
+		}
+	}
+	return "", false
+}
+
+func gpuDiffFocusIssue(kind, msg string, raw ui.Rect) gpuDiffInvariantIssue {
+	bb := roundGPUDiffRect(raw)
+	return gpuDiffInvariantIssue{Kind: kind, Message: msg, Bounds: &bb}
+}
+
+func diagnoseGPUDiffFocusField(snap gpuDiffFocusSnapshot, f gpuDiffFocusNode, winW, winH float32, phase string) ([]gpuDiffInvariantIssue, bool) {
+	const eps = 0.75
+	win := ui.Rect{W: winW, H: winH}
+	ringBox := gpuDiffExpandRect(gpuDiffFocusRingFrame(f.raw), dialogFocusRingBleed)
+	shrunk := f.offscreen || f.shown.W < f.raw.W-eps || f.shown.H < f.raw.H-eps
+
+	// 1. Scroll-viewport clipping (distinguished from window overflow).
+	if f.scrollRect != nil {
+		sr := *f.scrollRect
+		scrollEdges := gpuDiffClippedEdges(ringBox, sr, eps)
+		if shrunk && len(scrollEdges) == 0 {
+			scrollEdges = gpuDiffClippedEdges(f.raw, sr, eps)
+		}
+		if len(scrollEdges) > 0 || (shrunk && f.offscreen) {
+			if winEdges := gpuDiffClippedEdges(ringBox, win, 1.0); len(winEdges) > 0 && len(gpuDiffClippedEdges(sr, win, 1.0)) > 0 {
+				return []gpuDiffInvariantIssue{gpuDiffFocusIssue("focus-window-clipped",
+					fmt.Sprintf("%s: text-field %q clipped outside window %.0fx%.0f on edge(s) %s (raw=%.1f,%.1f %.1fx%.1f)", phase, f.name, winW, winH, strings.Join(winEdges, ","), f.raw.X, f.raw.Y, f.raw.W, f.raw.H), f.raw)}, true
+			}
+			return []gpuDiffInvariantIssue{gpuDiffFocusIssue("focus-scroll-clipped",
+				fmt.Sprintf("%s: text-field %q clipped by scroll viewport on edge(s) %s (offscreen=%t raw=%.1f,%.1f %.1fx%.1f shown=%.1f,%.1f %.1fx%.1f scroll=%.1f,%.1f %.1fx%.1f)", phase, f.name, strings.Join(scrollEdges, ","), f.offscreen, f.raw.X, f.raw.Y, f.raw.W, f.raw.H, f.shown.X, f.shown.Y, f.shown.W, f.shown.H, sr.X, sr.Y, sr.W, sr.H), f.raw)}, true
+		}
+	}
+
+	// 2. Window-outside clipping (non-scrolled field or ring past window edge).
+	if winEdges := gpuDiffClippedEdges(ringBox, win, 1.0); len(winEdges) > 0 {
+		return []gpuDiffInvariantIssue{gpuDiffFocusIssue("focus-window-clipped",
+			fmt.Sprintf("%s: text-field %q frame/focus ring outside window %.0fx%.0f on edge(s) %s (raw=%.1f,%.1f %.1fx%.1f)", phase, f.name, winW, winH, strings.Join(winEdges, ","), f.raw.X, f.raw.Y, f.raw.W, f.raw.H), f.raw)}, true
+	}
+
+	// 3. Non-scroll container clip (inside window & scroll viewport, yet shown shrunk vs raw).
+	if shrunk {
+		return []gpuDiffInvariantIssue{gpuDiffFocusIssue("focus-container-clipped",
+			fmt.Sprintf("%s: text-field %q clipped by non-scroll container (offscreen=%t raw=%.1f,%.1f %.1fx%.1f shown=%.1f,%.1f %.1fx%.1f)", phase, f.name, f.offscreen, f.raw.X, f.raw.Y, f.raw.W, f.raw.H, f.shown.X, f.shown.Y, f.shown.W, f.shown.H), f.raw)}, true
+	}
+
+	// 4. Later-painted sibling / overlay occlusion.
+	if occ, ok := findGPUDiffFocusOccluder(snap, f); ok {
+		return []gpuDiffInvariantIssue{gpuDiffFocusIssue("focus-occluded",
+			fmt.Sprintf("%s: text-field %q occluded by %s (raw=%.1f,%.1f %.1fx%.1f)", phase, f.name, occ, f.raw.X, f.raw.Y, f.raw.W, f.raw.H), f.raw)}, true
+	}
+	return nil, false
+}
+
+// evaluateGPUDiffFocusRings verifies that every enabled text field in the
+// active view (including offscreen or scroll-clipped ones) reveals cleanly on
+// keyboard Tab/Shift+Tab and click focus without window overflow, scroll
+// viewport clipping, container clipping, occlusion, or missing GPU focus-ring
+// edge pixels around its unclipped raw bounds.
+func evaluateGPUDiffFocusRings(t *testing.T, tt *ui.Tester, winW, winH, scale float32, initialImg *image.RGBA, requireFields bool) []gpuDiffInvariantIssue {
+	t.Helper()
+	return evaluateGPUDiffFocusRingsWithRenderer(t, tt, winW, winH, scale, initialImg, requireFields, func() *image.RGBA {
+		return testkit.RenderImage(t, tt)
+	})
+}
+
+func evaluateGPUDiffFocusRingsWithRenderer(t *testing.T, tt *ui.Tester, winW, winH, scale float32, initialImg *image.RGBA, requireFields bool, render func() *image.RGBA) []gpuDiffInvariantIssue {
 	t.Helper()
 	if scale <= 0 {
 		scale = 1
 	}
-	var fields []gpuDiffAccessNode
-	var initialFocused *gpuDiffAccessNode
-	for i := range nodes {
-		n := nodes[i]
-		if n.Focused {
+	initialSnap := collectGPUDiffFocusSnapshot(tt)
+	var targetIDs []uint64
+	targetSet := make(map[uint64]bool)
+	var initialFocused *gpuDiffFocusNode
+	var initialPartial []uint64
+	for i := range initialSnap.nodes {
+		n := initialSnap.nodes[i]
+		if n.focused {
 			cp := n
 			initialFocused = &cp
 		}
-		if n.Role == "textfield" && !n.Disabled && n.Bounds.W >= 24 && n.Bounds.H >= 8 {
-			fields = append(fields, n)
+		if n.role == ui.RoleTextField && !n.disabled && n.raw.W >= 24 && n.raw.H >= 8 {
+			targetIDs = append(targetIDs, n.id)
+			targetSet[n.id] = true
+			if n.scrollRect != nil && !n.offscreen && n.shown.W >= 4 && n.shown.H >= 4 &&
+				(n.shown.H < n.raw.H-0.75 || n.shown.W < n.raw.W-0.75) {
+				initialPartial = append(initialPartial, n.id)
+			}
 		}
 	}
-	if len(fields) == 0 {
+	if len(targetIDs) == 0 {
 		if requireFields {
 			return []gpuDiffInvariantIssue{{
 				Kind:    "missing-textfield",
@@ -1782,91 +1901,288 @@ func evaluateGPUDiffFocusRings(t *testing.T, tt *ui.Tester, scale float32, initi
 		return nil
 	}
 
-	// Pick a non-destructive neutral node far from target to blur a text field
-	// without dismissing a modal dialog.
-	blurAwayFrom := func(target gpuDiffRect) *image.RGBA {
-		var chosen *gpuDiffAccessNode
-		for i := range nodes {
-			n := nodes[i]
-			if n.Disabled || n.Name == "" || n.Bounds.W <= 0 || n.Bounds.H <= 0 {
+	var issues []gpuDiffInvariantIssue
+	seenIssue := make(map[string]bool)
+	addIssue := func(id uint64, iss gpuDiffInvariantIssue) {
+		key := fmt.Sprintf("%d:%s", id, iss.Kind)
+		if seenIssue[key] {
+			return
+		}
+		seenIssue[key] = true
+		issues = append(issues, iss)
+	}
+
+	// Pick a non-destructive uniquely-named focusable control away from target
+	// that will not scroll target's scroll container (preferring controls outside
+	// target.scrollID, then currently unclipped controls).
+	blurWithoutScrolling := func(snap gpuDiffFocusSnapshot, target gpuDiffFocusNode) bool {
+		nameCounts := make(map[string]int, len(snap.nodes))
+		for _, n := range snap.nodes {
+			if n.name != "" {
+				nameCounts[n.name]++
+			}
+		}
+		expanded := ui.Rect{X: target.raw.X - 56, Y: target.raw.Y - 28, W: target.raw.W + 112, H: target.raw.H + 56}
+		bestScore := -1
+		var bestName string
+		for _, n := range snap.nodes {
+			if n.id == target.id || n.disabled || n.offscreen || n.name == "" || nameCounts[n.name] != 1 {
 				continue
 			}
-			if n.Role != "button" && n.Role != "textfield" && n.Role != "checkbox" && n.Role != "switch" {
+			if n.role != ui.RoleButton && n.role != ui.RoleTextField && n.role != ui.RoleCheckBox && n.role != ui.RoleSwitch {
 				continue
 			}
-			expanded := ui.Rect{
-				X: target.X - 56,
-				Y: target.Y - 28,
-				W: target.W + 112,
-				H: target.H + 56,
+			if n.shown.W <= 0 || n.shown.H <= 0 || gpuDiffRectsOverlap(expanded, n.raw) {
+				continue
 			}
-			nb := ui.Rect{X: n.Bounds.X, Y: n.Bounds.Y, W: n.Bounds.W, H: n.Bounds.H}
-			if !gpuDiffRectsOverlap(expanded, nb) {
-				cp := n
-				chosen = &cp
-				if n.Role == "button" {
-					break
+			score := 0
+			if n.scrollID != target.scrollID {
+				score += 4
+			} else if n.shown.W >= n.raw.W-0.5 && n.shown.H >= n.raw.H-0.5 {
+				score += 2
+			} else {
+				continue
+			}
+			if n.role == ui.RoleButton {
+				score++
+			}
+			if score > bestScore {
+				bestScore = score
+				bestName = n.name
+			}
+		}
+		if bestName != "" {
+			if err := tt.Focus(bestName); err == nil {
+				gpuDiffSettle(tt, 2)
+				return true
+			}
+		}
+		return false
+	}
+
+	mutated := false
+	checkField := func(snap gpuDiffFocusSnapshot, f gpuDiffFocusNode, phase string) {
+		geomIssues, blocked := diagnoseGPUDiffFocusField(snap, f, winW, winH, phase)
+		for _, iss := range geomIssues {
+			addIssue(f.id, iss)
+		}
+
+		// Capture focused frame at the exact current scroll offset before blurring.
+		var focusedImg *image.RGBA
+		if render != nil && !f.offscreen && f.shown.W > 0 && f.shown.H > 0 {
+			focusedImg = render()
+		}
+
+		blurred := false
+		if focusedImg != nil || (!blocked && !f.offscreen && f.shown.W >= 4 && f.shown.H >= 4) {
+			blurred = blurWithoutScrolling(snap, f)
+			if blurred {
+				mutated = true
+			}
+		}
+
+		if focusedImg != nil {
+			var unfocusedImg *image.RGBA
+			if blurred {
+				afterBlur := collectGPUDiffFocusSnapshot(tt)
+				if idx, ok := afterBlur.byID[f.id]; ok &&
+					math.Abs(float64(afterBlur.nodes[idx].raw.X-f.raw.X)) <= 0.5 &&
+					math.Abs(float64(afterBlur.nodes[idx].raw.Y-f.raw.Y)) <= 0.5 {
+					unfocusedImg = render()
+				}
+			}
+			if unfocusedImg == nil && !mutated && initialImg != nil &&
+				(initialFocused == nil || !gpuDiffRectsOverlap(
+					ui.Rect{X: f.raw.X - 56, Y: f.raw.Y - 28, W: f.raw.W + 112, H: f.raw.H + 56},
+					initialFocused.raw,
+				)) {
+				unfocusedImg = initialImg
+			}
+			if unfocusedImg == nil {
+				tt.SetFocused(false)
+				gpuDiffSettle(tt, 2)
+				unfocusedImg = render()
+				tt.SetFocused(true)
+				gpuDiffSettle(tt, 2)
+				mutated = true
+			}
+			if missing := detectClippedFocusRingEdges(unfocusedImg, focusedImg, roundGPUDiffRect(f.raw), scale); len(missing) > 0 {
+				bb := roundGPUDiffRect(f.raw)
+				addIssue(f.id, gpuDiffInvariantIssue{
+					Kind:    "focus-ring-clipped",
+					Message: fmt.Sprintf("%s: text-field %q focus ring clipped or missing on edge(s) %s (raw=%.1f,%.1f %.1fx%.1f)", phase, f.name, strings.Join(missing, ","), f.raw.X, f.raw.Y, f.raw.W, f.raw.H),
+					Bounds:  &bb,
+				})
+			}
+		}
+
+		// Verify pointer click actually reaches this field (catches interactive
+		// overlays or z-order occlusion even when KeyTab focused underneath)
+		// and restores focus onto f so subsequent KeyTab continues monotonically.
+		if !blocked && !f.offscreen && f.shown.W >= 4 && f.shown.H >= 4 {
+			tt.ClickAt(f.shown.Center())
+			gpuDiffSettle(tt, 2)
+			mutated = true
+			afterClick := collectGPUDiffFocusSnapshot(tt)
+			if afterClick.focusID != f.id {
+				bb := roundGPUDiffRect(f.raw)
+				detail := "pointer click intercepted at center"
+				if occ, ok := findGPUDiffFocusOccluder(afterClick, f); ok {
+					detail = "pointer click intercepted by " + occ
+				} else if idx, ok := afterClick.byID[afterClick.focusID]; ok && afterClick.focusID != 0 {
+					o := afterClick.nodes[idx]
+					detail = fmt.Sprintf("pointer click focused %s %q instead", gpuDiffRoleName(o.role), o.name)
+				}
+				addIssue(f.id, gpuDiffInvariantIssue{
+					Kind:    "focus-occluded",
+					Message: fmt.Sprintf("click: text-field %q occluded (%s; raw=%.1f,%.1f %.1fx%.1f)", f.name, detail, f.raw.X, f.raw.Y, f.raw.W, f.raw.H),
+					Bounds:  &bb,
+				})
+			} else if idx, ok := afterClick.byID[f.id]; ok {
+				for _, iss := range func() []gpuDiffInvariantIssue {
+					g, _ := diagnoseGPUDiffFocusField(afterClick, afterClick.nodes[idx], winW, winH, "click")
+					return g
+				}() {
+					addIssue(f.id, iss)
 				}
 			}
 		}
-		if chosen != nil {
-			if err := tt.Focus(chosen.Name); err == nil {
-				gpuDiffSettle(tt, 2)
-				return testkit.RenderImage(t, tt)
-			}
-		}
-		tt.SetFocused(false)
-		gpuDiffSettle(tt, 2)
-		unfoc := testkit.RenderImage(t, tt)
-		tt.SetFocused(true)
-		gpuDiffSettle(tt, 2)
-		return unfoc
 	}
 
-	var issues []gpuDiffInvariantIssue
-	mutated := false
-	for _, field := range fields {
-		var unfocusedImg *image.RGBA
-		if !mutated && (initialFocused == nil || !gpuDiffRectsOverlap(
-			ui.Rect{X: field.Bounds.X - 56, Y: field.Bounds.Y - 28, W: field.Bounds.W + 112, H: field.Bounds.H + 56},
-			ui.Rect{X: initialFocused.Bounds.X, Y: initialFocused.Bounds.Y, W: initialFocused.Bounds.W, H: initialFocused.Bounds.H},
-		)) {
-			unfocusedImg = initialImg
-		} else {
-			unfocusedImg = blurAwayFrom(field.Bounds)
-			mutated = true
+	// 1. Exercise initially partially scroll-clipped visible slivers via ClickAt
+	// before keyboard Tab moves the scroll container.
+	for _, id := range initialPartial {
+		snap := collectGPUDiffFocusSnapshot(tt)
+		idx, ok := snap.byID[id]
+		if !ok {
+			continue
 		}
-
-		// Focus the text field via non-destructive click on its center.
-		cx := field.Bounds.X + field.Bounds.W/2
-		cy := field.Bounds.Y + field.Bounds.H/2
-		tt.ClickAt(ui.Point{X: cx, Y: cy})
+		f := snap.nodes[idx]
+		if f.offscreen || f.shown.W < 4 || f.shown.H < 4 {
+			continue
+		}
+		tt.ClickAt(f.shown.Center())
 		gpuDiffSettle(tt, 2)
 		mutated = true
-		focusedImg := testkit.RenderImage(t, tt)
+		after := collectGPUDiffFocusSnapshot(tt)
+		if after.focusID == f.id {
+			if aidx, ok := after.byID[f.id]; ok {
+				geom, _ := diagnoseGPUDiffFocusField(after, after.nodes[aidx], winW, winH, "click-sliver")
+				for _, iss := range geom {
+					addIssue(f.id, iss)
+				}
+			}
+		}
+	}
 
-		if missing := detectClippedFocusRingEdges(unfocusedImg, focusedImg, field.Bounds, scale); len(missing) > 0 {
-			bb := field.Bounds
-			issues = append(issues, gpuDiffInvariantIssue{
-				Kind:    "focus-ring-clipped",
-				Message: fmt.Sprintf("text-field %q focus ring clipped or missing on edge(s) %s (bounds=%.1f,%.1f %.1fx%.1f)", field.Name, strings.Join(missing, ","), field.Bounds.X, field.Bounds.Y, field.Bounds.W, field.Bounds.H),
-				Bounds:  &bb,
-			})
+	// 2. Real keyboard Tab walk across every enabled textfield (including fields
+	// that started offscreen or clipped below h<8).
+	visited := make(map[uint64]bool, len(targetIDs))
+	var firstScrollFieldID uint64
+	if cur := collectGPUDiffFocusSnapshot(tt); targetSet[cur.focusID] {
+		if idx, ok := cur.byID[cur.focusID]; ok {
+			f := cur.nodes[idx]
+			visited[f.id] = true
+			if f.scrollRect != nil && firstScrollFieldID == 0 {
+				firstScrollFieldID = f.id
+			}
+			checkField(cur, f, "initial")
+		}
+	}
+
+	maxSteps := max(len(initialSnap.nodes)*2+16, 64)
+	seenStops := make(map[uint64]int)
+	for step := 0; step < maxSteps && len(visited) < len(targetIDs); step++ {
+		tt.Key(0, ui.KeyTab)
+		gpuDiffSettle(tt, 2)
+		mutated = true
+		snap := collectGPUDiffFocusSnapshot(tt)
+		if snap.focusID == 0 {
+			break
+		}
+		seenStops[snap.focusID]++
+		if seenStops[snap.focusID] > 3 {
+			break
+		}
+		if targetSet[snap.focusID] && !visited[snap.focusID] {
+			if idx, ok := snap.byID[snap.focusID]; ok {
+				f := snap.nodes[idx]
+				visited[f.id] = true
+				if f.scrollRect != nil && firstScrollFieldID == 0 {
+					firstScrollFieldID = f.id
+				}
+				checkField(snap, f, "tab")
+			}
+		}
+	}
+
+	// 3. If keyboard Tab scrolled the first scroll field above the viewport,
+	// verify reverse Shift+Tab brings its full outer frame and ring back cleanly.
+	if firstScrollFieldID != 0 {
+		snap := collectGPUDiffFocusSnapshot(tt)
+		if idx, ok := snap.byID[firstScrollFieldID]; ok && snap.nodes[idx].scrollRect != nil {
+			f := snap.nodes[idx]
+			if f.offscreen || f.shown.H < f.raw.H-0.75 || f.raw.Y < f.scrollRect.Y {
+				for range maxSteps {
+					tt.Key(ui.Shift, ui.KeyTab)
+					gpuDiffSettle(tt, 2)
+					mutated = true
+					cur := collectGPUDiffFocusSnapshot(tt)
+					if cur.focusID == firstScrollFieldID {
+						if cidx, ok := cur.byID[firstScrollFieldID]; ok {
+							geom, _ := diagnoseGPUDiffFocusField(cur, cur.nodes[cidx], winW, winH, "shift-tab")
+							for _, iss := range geom {
+								addIssue(firstScrollFieldID, iss)
+							}
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// 4. Diagnose any enabled textfield never reached by KeyTab so nothing is
+	// silently skipped into a false-green pass.
+	if len(visited) < len(targetIDs) {
+		snap := collectGPUDiffFocusSnapshot(tt)
+		for _, id := range targetIDs {
+			if visited[id] {
+				continue
+			}
+			idx, ok := snap.byID[id]
+			if !ok {
+				continue
+			}
+			f := snap.nodes[idx]
+			geom, _ := diagnoseGPUDiffFocusField(snap, f, winW, winH, "unreached")
+			if len(geom) > 0 {
+				for _, iss := range geom {
+					addIssue(f.id, iss)
+				}
+			} else {
+				bb := roundGPUDiffRect(f.raw)
+				addIssue(f.id, gpuDiffInvariantIssue{
+					Kind:    "focus-tab-unreachable",
+					Message: fmt.Sprintf("tab: enabled text-field %q was not reached within %d Tab steps (raw=%.1f,%.1f %.1fx%.1f)", f.name, maxSteps, f.raw.X, f.raw.Y, f.raw.W, f.raw.H),
+					Bounds:  &bb,
+				})
+			}
 		}
 	}
 
 	// Restore initial focus state so downstream roundtrip/Esc parity peers stay clean.
 	if mutated {
 		if initialFocused != nil {
-			if initialFocused.Role == "textfield" {
-				tt.ClickAt(ui.Point{
-					X: initialFocused.Bounds.X + initialFocused.Bounds.W/2,
-					Y: initialFocused.Bounds.Y + initialFocused.Bounds.H/2,
-				})
-			} else if initialFocused.Name != "" {
-				_ = tt.Focus(initialFocused.Name)
+			cur := collectGPUDiffFocusSnapshot(tt)
+			if cur.focusID != initialFocused.id {
+				if idx, ok := cur.byID[initialFocused.id]; ok && cur.nodes[idx].role == ui.RoleTextField && !cur.nodes[idx].offscreen {
+					tt.ClickAt(cur.nodes[idx].shown.Center())
+				} else if initialFocused.name != "" {
+					_ = tt.Focus(initialFocused.name)
+				}
+				gpuDiffSettle(tt, 2)
 			}
-			gpuDiffSettle(tt, 2)
 		} else {
 			tt.SetFocused(false)
 			tt.SetFocused(true)
@@ -2043,6 +2359,216 @@ func TestDetectClippedFocusRingEdges(t *testing.T) {
 	if got := detectClippedFocusRingEdges(unfocused, drawRing(true, false, false, false), bounds, 1); !slices.Equal(got, []string{"bottom", "left", "right"}) {
 		t.Fatalf("bottom+left+right clipped ring = %v, want [bottom left right]", got)
 	}
+}
+
+func TestEvaluateGPUDiffFocusRingsCausesAndTabReveal(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	hasKind := func(issues []gpuDiffInvariantIssue, kind string) bool {
+		for _, iss := range issues {
+			if iss.Kind == kind {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Clean baseline scene (dialogScroll with unclipped fields + neutral button) -> 0 issues.
+	t.Run("clean-pass", func(t *testing.T) {
+		v1, v2 := ui.NewSignal("alpha"), ui.NewSignal("beta")
+		tt := stillTester(func() {
+			ui.Column().Style(style.Width(360), style.Height(220), style.Padding(16), style.Gap(10)).Children(func() {
+				button(buttonPlain, "Neutral", nil).Key("rg-neutral")
+				dialogScroll("rg-clean-scroll", style.Grow(1), style.MinHeight(0)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+						b1, _ := fieldBox("rg-c1", v1, "Field One", false)
+						b1.Style(style.Grow(0), style.Width(style.Fill))
+						b2, _ := fieldBox("rg-c2", v2, "Field Two", false)
+						b2.Style(style.Grow(0), style.Width(style.Fill))
+					})
+				})
+			})
+		}, 400, 260)
+		defer tt.Close()
+		tt.Frame()
+		if issues := evaluateGPUDiffFocusRingsWithRenderer(t, tt, 400, 260, 1, nil, true, nil); len(issues) != 0 {
+			t.Fatalf("clean scene reported unexpected issues: %+v", issues)
+		}
+	})
+
+	// 2. Window-outside fault -> focus-window-clipped (not scroll or occlusion).
+	t.Run("window-outside", func(t *testing.T) {
+		v := ui.NewSignal("overflow")
+		tt := stillTester(func() {
+			ui.Column().Style(style.Width(400), style.Height(200), style.Padding(16)).Children(func() {
+				ui.Box().Style(style.Height(175))
+				b, _ := fieldBox("rg-win", v, "OffWindow", false)
+				b.Style(style.Grow(0), style.Width(style.Fill))
+			})
+		}, 400, 200)
+		defer tt.Close()
+		tt.Frame()
+		issues := evaluateGPUDiffFocusRingsWithRenderer(t, tt, 400, 200, 1, nil, true, nil)
+		if !hasKind(issues, "focus-window-clipped") || hasKind(issues, "focus-scroll-clipped") || hasKind(issues, "focus-occluded") {
+			t.Fatalf("window-outside issues = %+v, want focus-window-clipped only", issues)
+		}
+	})
+
+	// 3. Keyboard Tab scroll-viewport clip (including h<8 sliver and Offscreen bottom field)
+	// using a bare inputRowBox + TextInputBase without frame reveal -> focus-scroll-clipped.
+	t.Run("scroll-tab-clipped", func(t *testing.T) {
+		vals := make([]*ui.Signal[string], 6)
+		for i := range vals {
+			vals[i] = ui.NewSignal("val")
+		}
+		tt := stillTester(func() {
+			ui.Column().Style(style.Width(360), style.Height(150), style.Padding(12), style.Gap(6)).Children(func() {
+				button(buttonPlain, "Cancel", nil).Key("rg-scroll-cancel")
+				dialogScroll("rg-overflow-scroll", style.Grow(1), style.MinHeight(0)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+						for i := range vals {
+							box := inputRowBox("", style.Width(style.Fill), style.Height(32), style.Padding(0, fieldPadX))
+							box.Children(func() {
+								in := ui.TextInputBase(vals[i]).Placeholder("Row")
+								in.Key("rg-row-"+strconv.Itoa(i)).Label("Row "+strconv.Itoa(i)).FocusRing(false).Style(style.Grow(1), style.MinWidth(0), style.FontSize(13))
+							})
+						}
+					})
+				})
+			})
+		}, 400, 160)
+		defer tt.Close()
+		tt.Frame()
+		snap := collectGPUDiffFocusSnapshot(tt)
+		sawOffscreen := false
+		for _, n := range snap.nodes {
+			if n.role == ui.RoleTextField && n.offscreen {
+				sawOffscreen = true
+			}
+		}
+		if !sawOffscreen {
+			t.Fatal("test setup: expected at least one initially offscreen textfield")
+		}
+		issues := evaluateGPUDiffFocusRingsWithRenderer(t, tt, 400, 160, 1, nil, true, nil)
+		if !hasKind(issues, "focus-scroll-clipped") || hasKind(issues, "focus-window-clipped") {
+			t.Fatalf("scroll-tab-clipped issues = %+v, want focus-scroll-clipped", issues)
+		}
+	})
+
+	// 4. Non-scroll Overflow(Clip) ancestor clipping a field inside the window -> focus-container-clipped.
+	t.Run("container-clipped", func(t *testing.T) {
+		v := ui.NewSignal("clipped")
+		tt := stillTester(func() {
+			ui.Column().Style(style.Width(400), style.Height(200), style.Padding(16)).Children(func() {
+				ui.Box().Style(style.Width(260), style.Height(10), style.Overflow(style.Clip)).Children(func() {
+					b, _ := fieldBox("rg-clip", v, "Clipped", false)
+					b.Style(style.Grow(0), style.Width(style.Fill))
+				})
+			})
+		}, 400, 200)
+		defer tt.Close()
+		tt.Frame()
+		issues := evaluateGPUDiffFocusRingsWithRenderer(t, tt, 400, 200, 1, nil, true, nil)
+		if !hasKind(issues, "focus-container-clipped") {
+			t.Fatalf("container-clipped issues = %+v, want focus-container-clipped", issues)
+		}
+	})
+
+	// 5. Occluded fields (both labeled sibling button and anonymous clickable overlay) -> focus-occluded.
+	for _, tc := range []struct {
+		name      string
+		anonymous bool
+	}{{"occluded-labeled", false}, {"occluded-anonymous-click", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := ui.NewSignal("covered")
+			tt := stillTester(func() {
+				ui.Box().Style(style.Width(400), style.Height(200), style.Padding(16)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+						b, _ := fieldBox("rg-occ", v, "Covered", false)
+						b.Style(style.Grow(0), style.Width(style.Fill))
+					})
+					if tc.anonymous {
+						ui.Box().OnClick(func() {}).Style(
+							style.Position(style.Absolute), style.Left(16), style.Top(16), style.Width(368), style.Height(40),
+						)
+					} else {
+						ui.ButtonBase().Key("rg-blocker").Label("Blocker").OnClick(func() {}).Style(
+							style.Position(style.Absolute), style.Left(16), style.Top(16), style.Width(368), style.Height(40),
+						)
+					}
+				})
+			}, 400, 200)
+			defer tt.Close()
+			tt.Frame()
+			issues := evaluateGPUDiffFocusRingsWithRenderer(t, tt, 400, 200, 1, nil, true, nil)
+			if !hasKind(issues, "focus-occluded") || hasKind(issues, "focus-window-clipped") || hasKind(issues, "focus-scroll-clipped") {
+				t.Fatalf("%s issues = %+v, want focus-occluded only", tc.name, issues)
+			}
+		})
+	}
+
+	// 6. Synthetic renderer verifies pixel-ring check uses unclipped raw bounds and catches missing edge.
+	t.Run("synthetic-pixel-ring", func(t *testing.T) {
+		v := ui.NewSignal("ring")
+		var in *ui.TextInputElement
+		tt := stillTester(func() {
+			ui.Column().Style(style.Width(320), style.Height(160), style.Padding(20), style.Gap(12)).Children(func() {
+				button(buttonPlain, "Away", nil).Key("rg-away")
+				var b ui.Element
+				b, in = fieldBox("rg-px", v, "PixelField", false)
+				b.Style(style.Grow(0), style.Width(240))
+			})
+		}, 320, 160)
+		defer tt.Close()
+		tt.Frame()
+
+		synthRender := func(drawBottom bool) func() *image.RGBA {
+			return func() *image.RGBA {
+				img := image.NewRGBA(image.Rect(0, 0, 320, 160))
+				bg := color.RGBA{R: 240, G: 242, B: 246, A: 255}
+				for y := range 160 {
+					for x := range 320 {
+						img.SetRGBA(x, y, bg)
+					}
+				}
+				if !in.Focused() {
+					return img
+				}
+				ring := color.RGBA{R: 60, G: 90, B: 225, A: 255}
+				snap := collectGPUDiffFocusSnapshot(tt)
+				for _, n := range snap.nodes {
+					if n.role == ui.RoleTextField && n.focused {
+						f := gpuDiffFocusRingFrame(n.raw)
+						x0, x1 := int(f.X)-2, int(f.X+f.W)+2
+						y0, y1 := int(f.Y)-2, int(f.Y+f.H)+2
+						for x := x0; x <= x1; x++ {
+							img.SetRGBA(x, y0, ring)
+							img.SetRGBA(x, y0+1, ring)
+							if drawBottom {
+								img.SetRGBA(x, y1, ring)
+								img.SetRGBA(x, y1-1, ring)
+							}
+						}
+						for y := y0; y <= y1; y++ {
+							img.SetRGBA(x0, y, ring)
+							img.SetRGBA(x0+1, y, ring)
+							img.SetRGBA(x1, y, ring)
+							img.SetRGBA(x1-1, y, ring)
+						}
+					}
+				}
+				return img
+			}
+		}
+
+		if issues := evaluateGPUDiffFocusRingsWithRenderer(t, tt, 320, 160, 1, nil, true, synthRender(true)); len(issues) != 0 {
+			t.Fatalf("full synthetic ring reported issues: %+v", issues)
+		}
+		if issues := evaluateGPUDiffFocusRingsWithRenderer(t, tt, 320, 160, 1, nil, true, synthRender(false)); !hasKind(issues, "focus-ring-clipped") {
+			t.Fatalf("bottom-clipped synthetic ring issues = %+v, want focus-ring-clipped", issues)
+		}
+	})
 }
 
 func gpuDiffRectsOverlap(a, b ui.Rect) bool {

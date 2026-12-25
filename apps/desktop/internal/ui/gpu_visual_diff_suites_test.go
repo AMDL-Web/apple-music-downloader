@@ -40,11 +40,29 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	scale := sess.scale
 
 	// A. Upgrade & Migration Wizard stepped pipeline (setup_upgrade*.go)
-	if sess.wantSuite("desktop", []string{"setup", "upgrade", "modals", "actions"}, "upgrade-wizard-step1-1280", "upgrade-wizard-step2-1280", "upgrade-wizard-step3-1280", "upgrade-wizard-step4-1280") {
+	if sess.wantSuite("desktop", []string{"setup", "upgrade", "modals", "actions"}, "upgrade-wizard-step1-1280", "upgrade-wizard-step2-1280", "upgrade-wizard-step3-1280", "upgrade-wizard-step4-1280", "upgrade-wizard-step5-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
 		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.Upgrades.Loaded = true
+		a.Store.Upgrades.Tools = []client.UpgradeTool{{
+			ID:                 client.UpgradeToolFaststartM4A,
+			MinVersion:         "2.5.0",
+			State:              client.UpgradeStateIdle,
+			SupportsTagPadding: true,
+			Options: client.UpgradeOptions{
+				Scope:           client.UpgradeScopeDB,
+				PreserveModTime: client.UpgradeBoolPtr(true),
+			},
+			Probe: &client.UpgradeProbeSummary{
+				Scanned:        1420,
+				Actionable:     312,
+				Compliant:      1108,
+				EstimatedBytes: 184 * (1 << 30) / 10,
+				Scope:          client.UpgradeScopeDB,
+			},
+		}}
 		a.OpenUpgradePipeline(&mode.LegacyWrapper{
 			WrapperAddress:  "127.0.0.1:10020",
 			HasWrapperToken: true,
@@ -54,34 +72,84 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		tt := ui.NewTester(a.View, 1280, 800)
 		gpuDiffConfigureTester(tt, theme, scale, true)
 		gpuDiffSettle(tt, 6)
-		sess.capture(tt, gpuDiffCaptureOpts{
-			ID: "upgrade-wizard-step1-1280", Group: "desktop", Kind: "screen", Tags: []string{"setup", "upgrade", "modals"},
-			Description: "Desktop 1280x800 Upgrade Pipeline wizard step 1",
-			Width:       1280, Height: 800, Theme: theme,
-		})
-		// Step through the wizard using real button clicks (Next / Skip).
-		for step := 2; step <= 4; step++ {
-			clicked := false
-			for _, info := range tt.AccessAll() {
-				if info.Role != ui.RoleButton || info.Offscreen || info.Disabled || info.Bounds.W <= 0 {
-					continue
-				}
-				low := strings.ToLower(info.Name)
-				if strings.Contains(low, "continue") || strings.Contains(low, "next") || strings.Contains(low, "skip") {
-					tt.ClickAt(info.Bounds.Center())
-					gpuDiffSettle(tt, 5)
-					clicked = true
-					break
-				}
+		hasWizardBtn := func(label string) bool {
+			btn, ok := tt.AccessByRole(ui.RoleButton, label)
+			return ok && !btn.Offscreen && btn.Bounds.W > 0 && btn.Bounds.H > 0
+		}
+		steps := []struct {
+			id, kind, desc string
+			tags           []string
+			stage          upgradePipelineStage
+			step           int
+			wantBack       bool
+			wantBtn        string
+			wantText       string
+			advanceBtn     string
+		}{
+			{
+				id: "upgrade-wizard-step1-1280", kind: "screen", tags: []string{"setup", "upgrade", "modals"},
+				desc:  "Desktop 1280x800 Upgrade Pipeline wizard step 1",
+				stage: upgradeStageLegacy, step: 0, wantBack: false,
+				wantBtn: locales.UpgradeStepNext(), advanceBtn: locales.UpgradeStepNext(),
+			},
+			{
+				id: "upgrade-wizard-step2-1280", kind: "action", tags: []string{"setup", "upgrade", "actions"},
+				desc:  "Desktop 1280x800 Upgrade Pipeline wizard step 2 (legacy wrapper confirm)",
+				stage: upgradeStageLegacy, step: 1, wantBack: true,
+				wantBtn: locales.SetupUpgradeClearAction(), wantText: locales.SetupUpgradeStepConfirmTitle(),
+				advanceBtn: locales.UpgradeStepSkipStage(),
+			},
+			{
+				id: "upgrade-wizard-step3-1280", kind: "action", tags: []string{"setup", "upgrade", "actions"},
+				desc:  "Desktop 1280x800 Upgrade Pipeline wizard step 3 (Faststart M4A overview)",
+				stage: upgradeStageFaststart, step: 0, wantBack: true,
+				wantBtn: locales.UpgradeStepNext(), wantText: locales.UpgradeFaststartTitle(),
+				advanceBtn: locales.UpgradeStepNext(),
+			},
+			{
+				id: "upgrade-wizard-step4-1280", kind: "action", tags: []string{"setup", "upgrade", "actions"},
+				desc:  "Desktop 1280x800 Upgrade Pipeline wizard step 4 (Faststart M4A impacts)",
+				stage: upgradeStageFaststart, step: 1, wantBack: true,
+				wantBtn: locales.UpgradeStepNext(), wantText: locales.UpgradeStepEffectsTitle(),
+				advanceBtn: locales.UpgradeStepNext(),
+			},
+			{
+				id: "upgrade-wizard-step5-1280", kind: "action", tags: []string{"setup", "upgrade", "actions"},
+				desc:  "Desktop 1280x800 Upgrade Pipeline wizard step 5 (Faststart M4A scope & start)",
+				stage: upgradeStageFaststart, step: 2, wantBack: true,
+				wantBtn: locales.UpgradeStartAction(312), wantText: locales.UpgradeStepConfirmTitle(),
+			},
+		}
+		for _, st := range steps {
+			if a.Screen != ScreenSetup || a.currentUpgradeStage() != st.stage || a.su.upgradeStep != st.step {
+				t.Fatalf("%s (%s): unexpected wizard state screen=%v stage=%q step=%d, want ScreenSetup/%q/%d",
+					st.id, gpuDiffLocale(), a.Screen, a.currentUpgradeStage(), a.su.upgradeStep, st.stage, st.step)
 			}
-			if !clicked {
-				break
+			if hasWizardBtn(locales.NavHome()) {
+				t.Fatalf("%s (%s): exited upgrade wizard to Home", st.id, gpuDiffLocale())
+			}
+			if hasWizardBtn(locales.UpgradeStepPrev()) != st.wantBack {
+				t.Fatalf("%s (%s): Back button visible=%v, want %v", st.id, gpuDiffLocale(), hasWizardBtn(locales.UpgradeStepPrev()), st.wantBack)
+			}
+			if btn, ok := tt.AccessByRole(ui.RoleButton, st.wantBtn); !ok || btn.Offscreen || btn.Disabled || btn.Bounds.W <= 0 || btn.Bounds.H <= 0 {
+				t.Fatalf("%s (%s): missing enabled localized button %q", st.id, gpuDiffLocale(), st.wantBtn)
+			}
+			if st.wantText != "" && !tt.HasText(st.wantText) {
+				t.Fatalf("%s (%s): missing expected localized text %q", st.id, gpuDiffLocale(), st.wantText)
 			}
 			sess.capture(tt, gpuDiffCaptureOpts{
-				ID: fmt.Sprintf("upgrade-wizard-step%d-1280", step), Group: "desktop", Kind: "action", Tags: []string{"setup", "upgrade", "actions"},
-				Description: fmt.Sprintf("Desktop 1280x800 Upgrade Pipeline wizard step %d", step),
+				ID: st.id, Group: "desktop", Kind: st.kind, Tags: st.tags,
+				Description: st.desc,
 				Width:       1280, Height: 800, Theme: theme,
 			})
+			if st.advanceBtn != "" {
+				btn, ok := tt.AccessByRole(ui.RoleButton, st.advanceBtn)
+				if !ok || btn.Offscreen || btn.Disabled || btn.Bounds.W <= 0 || btn.Bounds.H <= 0 {
+					t.Fatalf("%s (%s): missing localized advance button %q", st.id, gpuDiffLocale(), st.advanceBtn)
+				}
+				tt.ClickAt(btn.Bounds.Center())
+				gpuDiffSettle(tt, 5)
+			}
 		}
 		tt.Close()
 	}
@@ -255,7 +323,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// E. Catalog Album + Download Options Modal (page.go, album.go, download.go)
-	if sess.wantSuite("desktop", []string{"core", "album", "modals", "actions"}, "catalog-album-1280", "catalog-album-download-modal-1280") {
+	if sess.wantSuite("desktop", []string{"core", "album", "modals", "actions", "hover"}, "catalog-album-1280", "catalog-album-download-modal-1280", "album-detail-track-hover-1280", "album-detail-track-rest-1280") {
 		a, run := demoApp(t)
 		a.Theme = theme
 		art, _ := gpuDiffAttachDeterministicArt(a)
@@ -273,20 +341,77 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 			Description: "Desktop 1280x800 Catalog Album page (demo lookup with tracks)",
 			Width:       1280, Height: 800, Theme: theme,
 		})
-		// Open Download Options dialog if offered.
-		for _, info := range tt.AccessAll() {
-			if info.Role == ui.RoleButton && !info.Offscreen && !info.Disabled && strings.Contains(strings.ToLower(info.Name), "option") {
-				tt.ClickAt(info.Bounds.Center())
-				gpuDiffSettle(tt, 4)
-				sess.capture(tt, gpuDiffCaptureOpts{
-					ID: "catalog-album-download-modal-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "album", "modals", "actions"},
-					Description: "Desktop 1280x800 Album download options modal",
-					Width:       1280, Height: 800, Theme: theme,
-				})
-				tt.Key(0, ui.KeyEscape)
-				gpuDiffSettle(tt, 4)
-				break
+		// Switch to a non-running Atmos+Lossless partial catalog album ("Late Bloom")
+		// so clicking the real localized album CTA opens the Download Options sheet.
+		a.OpenAlbum(client.SearchHit{
+			Type: "album", ID: "920006", Name: "Late Bloom",
+			URL: "https://music.apple.com/us/album/late-bloom/920006",
+		})
+		run(func() bool {
+			return a.Store.Search.Album.ID == "920006" &&
+				a.Store.Search.Album.Status == store.SearchReady &&
+				a.Store.Config.Values != nil
+		})
+		gpuDiffSettleWithArt(art, tt, 5)
+		// Saved, queued and in-progress job rows deliberately have no hover fill.
+		// Use a missing catalog track and compare against that same album at rest.
+		if sess.wantSuite("desktop", []string{"hover", "core", "album", "actions"}, "album-detail-track-rest-1280", "album-detail-track-hover-1280") {
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "album-detail-track-rest-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "album"},
+				Width: 1280, Height: 800, Theme: theme, Description: "Catalog album with downloadable tracks before hover",
+			})
+			if err := tt.Hover("Fig Tree"); err != nil {
+				t.Fatalf("album track hover: %v", err)
 			}
+			gpuDiffSettle(tt, 3)
+			sess.capture(tt, gpuDiffCaptureOpts{
+				ID: "album-detail-track-hover-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "album", "actions", "hover"},
+				Width: 1280, Height: 800, Theme: theme, Description: "Catalog album with a downloadable track hovered",
+			})
+			tt.MoveTo(ui.Point{X: 4, Y: 4})
+			gpuDiffSettle(tt, 3)
+		}
+		dlBtnLabel := locales.AlbumDownloadRestLabel("Late Bloom")
+		dlBtn, ok := tt.AccessByRole(ui.RoleButton, dlBtnLabel)
+		if !ok || dlBtn.Offscreen || dlBtn.Disabled || dlBtn.Bounds.W <= 0 || dlBtn.Bounds.H <= 0 {
+			t.Fatalf("catalog-album-download-modal-1280 (%s): missing localized %q button", gpuDiffLocale(), dlBtnLabel)
+		}
+		tt.ClickAt(dlBtn.Bounds.Center())
+		gpuDiffSettle(tt, 4)
+		if a.asking == nil || !a.asking.open || !a.sig.downloadOpen.Peek() {
+			t.Fatalf("catalog-album-download-modal-1280 (%s): download options sheet did not open", gpuDiffLocale())
+		}
+		if dlg, ok := tt.AccessByRole(ui.RoleDialog, ""); !ok || dlg.Offscreen || dlg.Bounds.W <= 0 || dlg.Bounds.H <= 0 {
+			t.Fatalf("catalog-album-download-modal-1280 (%s): missing visible dialog node", gpuDiffLocale())
+		}
+		for _, want := range []string{
+			locales.DownloadSheetTitle("Late Bloom"),
+			locales.QualityLossless(),
+			locales.QualityDolbyAtmos(),
+			locales.DownloadSheetMissingTracks(),
+			locales.DownloadSheetAllTracks(),
+		} {
+			if !tt.HasText(want) {
+				t.Fatalf("catalog-album-download-modal-1280 (%s): missing localized text %q", gpuDiffLocale(), want)
+			}
+		}
+		for _, wantBtn := range []string{locales.ActionCancel(), locales.ActionDownload()} {
+			if btn, ok := tt.AccessByRole(ui.RoleButton, wantBtn); !ok || btn.Offscreen || btn.Disabled || btn.Bounds.W <= 0 {
+				t.Fatalf("catalog-album-download-modal-1280 (%s): missing localized modal button %q", gpuDiffLocale(), wantBtn)
+			}
+		}
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "catalog-album-download-modal-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "album", "modals", "actions"},
+			Description: "Desktop 1280x800 Album download options modal",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		tt.Key(0, ui.KeyEscape)
+		gpuDiffSettle(tt, 4)
+		if a.sig.downloadOpen.Peek() || a.asking != nil {
+			t.Fatalf("catalog-album-download-modal-1280 (%s): download options sheet stayed open after Escape", gpuDiffLocale())
+		}
+		if dlg, ok := tt.AccessByRole(ui.RoleDialog, ""); ok && !dlg.Offscreen && dlg.Bounds.W > 0 {
+			t.Fatalf("catalog-album-download-modal-1280 (%s): dialog node stayed visible after Escape", gpuDiffLocale())
 		}
 		tt.Close()
 	}
@@ -353,23 +478,33 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 			}
 		}
 		// Open Spatial Stage and open Spatial Tuning popover!
-		if err := tt.Click(locales.PlayerSpatial()); err == nil {
-			gpuDiffSettle(tt, 5)
-			for _, info := range tt.AccessAll() {
-				if info.Role == ui.RoleButton && !info.Offscreen && !info.Disabled && strings.Contains(strings.ToLower(info.Name), "spatial controls") {
-					tt.ClickAt(info.Bounds.Center())
-					gpuDiffSettle(tt, 4)
-					sess.capture(tt, gpuDiffCaptureOpts{
-						ID: "player-spatial-tuning-popover-1280", Group: "desktop", Kind: "action", Tags: []string{"player", "spatial", "modals", "actions"},
-						Description: "Desktop 1280x800 Spatial Stage tuning popover open",
-						Width:       1280, Height: 800, Theme: theme,
-					})
-					gpuDiffCrawlTabsAndSegments(sess, tt, "player-spatial-tuning-1280", "desktop", theme, 1280, 800, []string{"player", "spatial", "modals"}, nil)
-					tt.Key(0, ui.KeyEscape)
-					gpuDiffSettle(tt, 3)
-					break
-				}
-			}
+		if err := tt.Click(locales.PlayerSpatial()); err != nil {
+			t.Fatalf("player-spatial-tuning-popover-1280 (%s): open spatial stage %q: %v", gpuDiffLocale(), locales.PlayerSpatial(), err)
+		}
+		gpuDiffSettle(tt, 5)
+		ctrl, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialControls())
+		if !ok || ctrl.Offscreen || ctrl.Disabled || ctrl.Bounds.W <= 0 || ctrl.Bounds.H <= 0 {
+			t.Fatalf("player-spatial-tuning-popover-1280 (%s): missing localized %q button", gpuDiffLocale(), locales.PlayerSpatialControls())
+		}
+		tt.ClickAt(ctrl.Bounds.Center())
+		gpuDiffSettle(tt, 4)
+		if tour, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialTour()); !ok || tour.Offscreen || tour.Bounds.W <= 0 {
+			t.Fatalf("player-spatial-tuning-popover-1280 (%s): tuning popover did not open (missing %q)", gpuDiffLocale(), locales.PlayerSpatialTour())
+		}
+		if focus, ok := tt.AccessByRole(ui.RoleSlider, locales.PlayerSpatialFocus()); !ok || focus.Offscreen || focus.Bounds.W <= 0 {
+			t.Fatalf("player-spatial-tuning-popover-1280 (%s): tuning popover missing %q slider", gpuDiffLocale(), locales.PlayerSpatialFocus())
+		}
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "player-spatial-tuning-popover-1280", Group: "desktop", Kind: "action", Tags: []string{"player", "spatial", "modals", "actions"},
+			Description: "Desktop 1280x800 Spatial Stage tuning popover open",
+			SingleLine:  []gpuDiffLine{{locales.PlayerSpatialHint(), 10.5}},
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		gpuDiffCrawlTabsAndSegments(sess, tt, "player-spatial-tuning-1280", "desktop", theme, 1280, 800, []string{"player", "spatial", "modals"}, nil)
+		tt.Key(0, ui.KeyEscape)
+		gpuDiffSettle(tt, 3)
+		if tour, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialTour()); ok && !tour.Offscreen && tour.Bounds.W > 0 {
+			t.Fatalf("player-spatial-tuning-popover-1280 (%s): tuning popover stayed open after Escape", gpuDiffLocale())
 		}
 		tt.Close()
 	}
@@ -400,29 +535,71 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		a.Screen = ScreenQueue
 		a.Store.Conn.Phase = client.Live
 		a.Store.Server.Read = gpuDiffFixedNow
+		a.Store.ApplySnapshot(client.DownloadList{})
 		a.Store.SeedQueue(queueRecords(gpuDiffFixedNow))
+		a.Sync()
 		tt := ui.NewTester(a.View, 1280, 800)
 		gpuDiffConfigureTester(tt, theme, scale, true)
 		gpuDiffSettle(tt, 5)
+		if tt.HasText(locales.SidebarConnecting()) {
+			t.Fatalf("queue-records-1280 (%s): stuck on loading state (%q)", gpuDiffLocale(), locales.SidebarConnecting())
+		}
+		for _, want := range []string{"Orchard Lights", "夏夜信号"} {
+			if !tt.HasText(want) {
+				t.Fatalf("queue-records-1280 (%s): missing seeded record %q", gpuDiffLocale(), want)
+			}
+		}
+		clearBtn, ok := tt.AccessByRole(ui.RoleMenuButton, locales.ActionClear())
+		if !ok || clearBtn.Offscreen || clearBtn.Disabled || clearBtn.Bounds.W <= 0 || clearBtn.Bounds.H <= 0 {
+			t.Fatalf("queue-records-1280 (%s): missing localized Clear menubutton %q", gpuDiffLocale(), locales.ActionClear())
+		}
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "queue-records-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "queue"},
 			Description: "Desktop 1280x800 Queue multi-region records list",
 			Width:       1280, Height: 800, Theme: theme,
 		})
-		// Open Clear Queue confirmation modal if visible, capture, then cancel via Esc.
-		for _, info := range tt.AccessAll() {
-			if info.Role == ui.RoleButton && !info.Offscreen && !info.Disabled && strings.Contains(strings.ToLower(info.Name), "clear") {
-				tt.ClickAt(info.Bounds.Center())
-				gpuDiffSettle(tt, 4)
-				sess.capture(tt, gpuDiffCaptureOpts{
-					ID: "queue-clear-modal-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "modals", "actions"},
-					Description: "Desktop 1280x800 Queue Clear confirmation dialog",
-					Width:       1280, Height: 800, Theme: theme,
-				})
-				tt.Key(0, ui.KeyEscape)
-				gpuDiffSettle(tt, 4)
-				break
+		// Open Clear popover menu, pick localized "Clear completed (N)", assert modal arrived, capture, then cancel via Esc.
+		doneCount := a.Store.QueueClearCounts().Done
+		if doneCount <= 0 {
+			t.Fatalf("queue-clear-modal-1280 (%s): expected positive completed count, got %d", gpuDiffLocale(), doneCount)
+		}
+		tt.ClickAt(clearBtn.Bounds.Center())
+		gpuDiffSettle(tt, 3)
+		itemLabel := locales.QueueClearCompletedItem(doneCount)
+		menuItem, ok := tt.AccessByRole(ui.RoleMenuItem, itemLabel)
+		if !ok || menuItem.Offscreen || menuItem.Disabled || menuItem.Bounds.W <= 0 || menuItem.Bounds.H <= 0 {
+			t.Fatalf("queue-clear-modal-1280 (%s): missing localized menu item %q", gpuDiffLocale(), itemLabel)
+		}
+		tt.ClickAt(menuItem.Bounds.Center())
+		gpuDiffSettle(tt, 4)
+		if !a.clearOpen || a.clearAsk == nil || !a.sig.clearOpen.Peek() {
+			t.Fatalf("queue-clear-modal-1280 (%s): queue clear confirmation dialog did not open", gpuDiffLocale())
+		}
+		if dlg, ok := tt.AccessByRole(ui.RoleDialog, ""); !ok || dlg.Offscreen || dlg.Bounds.W <= 0 || dlg.Bounds.H <= 0 {
+			t.Fatalf("queue-clear-modal-1280 (%s): missing visible dialog node", gpuDiffLocale())
+		}
+		for _, want := range []string{locales.QueueClearCompletedTitle(doneCount), locales.QueueClearHistoryBody()} {
+			if !tt.HasText(want) {
+				t.Fatalf("queue-clear-modal-1280 (%s): missing localized text %q", gpuDiffLocale(), want)
 			}
+		}
+		for _, wantBtn := range []string{locales.ActionCancel(), locales.QueueClearConfirmCount(doneCount)} {
+			if btn, ok := tt.AccessByRole(ui.RoleButton, wantBtn); !ok || btn.Offscreen || btn.Disabled || btn.Bounds.W <= 0 {
+				t.Fatalf("queue-clear-modal-1280 (%s): missing localized modal button %q", gpuDiffLocale(), wantBtn)
+			}
+		}
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "queue-clear-modal-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "queue", "modals", "actions"},
+			Description: "Desktop 1280x800 Queue Clear confirmation dialog",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		tt.Key(0, ui.KeyEscape)
+		gpuDiffSettle(tt, 4)
+		if a.clearOpen || a.sig.clearOpen.Peek() {
+			t.Fatalf("queue-clear-modal-1280 (%s): queue clear confirmation dialog stayed open after Escape", gpuDiffLocale())
+		}
+		if dlg, ok := tt.AccessByRole(ui.RoleDialog, ""); ok && !dlg.Offscreen && dlg.Bounds.W > 0 {
+			t.Fatalf("queue-clear-modal-1280 (%s): dialog node stayed visible after Escape", gpuDiffLocale())
 		}
 		tt.Close()
 	}
@@ -467,19 +644,39 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		a.SyncStore()
 		a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
 		gpuDiffSettle(tt, 6)
+		if !tt.HasText(locales.CloudDuplicateSingle()) || !tt.HasText(locales.CloudFieldAlbum()) {
+			t.Fatal("cloud upload: duplicate notice or expanded metadata is missing")
+		}
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "cloud-library-upload-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
 			Description: "Desktop 1280x800 Cloud upload confirmation with duplicate warning and expanded metadata",
 			Width:       1280, Height: 800, Theme: theme, CheckTextFieldFocusRings: true,
 		})
 
+		// The dialog keeps its mounted form until it closes. A second open
+		// while it is still mounted would capture the upload form again.
+		closeCloud := func() {
+			t.Helper()
+			if err := tt.Click(locales.ActionCancel()); err != nil {
+				t.Fatal(err)
+			}
+			gpuDiffSettle(tt, 8)
+			if a.sig.cloudOpen.Peek() || a.Store.Cloud != nil {
+				t.Fatalf("cloud dialog did not close (open=%t, mounted=%t)", a.sig.cloudOpen.Peek(), a.Store.Cloud != nil)
+			}
+		}
+		closeCloud()
 		// 2. Cross-region transfer modal: all catalog available (quality & local copy hidden).
 		const sampleURL = "https://music.apple.com/cn/album/burning-ep/1753851097"
 		a.openCloudTransfer(cloudTransferSource{
 			URL: sampleURL, Title: "Burning - EP", Artist: "Hitsujibungaku",
 			Storefront: "cn", SourceAccountID: "a-cn", TrackCount: 5,
 		})
+		if a.Store.Cloud == nil || a.Store.Cloud.AccountID != "a-jp" {
+			t.Fatal("missing cloud transfer target")
+		}
 		a.Store.Cloud.Checking = false
+		a.Store.Cloud.PreviewErr = ""
 		a.Store.Cloud.PreviewURL = sampleURL
 		a.Store.Cloud.Preview = &domain.CloudTransferPreview{
 			AccountID: "a-jp", SourceAccountID: "a-cn", SourceStorefront: "cn", TargetStorefront: "jp",
@@ -488,6 +685,9 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		a.SyncStore()
 		a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
 		gpuDiffSettle(tt, 6)
+		if !tt.HasText(locales.CloudVerdictAllCatalog("5", "JP")) || tt.HasText("ALAC") {
+			t.Fatalf("cloud transfer catalog did not open: %q", tt.Texts())
+		}
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "cloud-library-transfer-catalog-1280", Group: "desktop", Kind: "screen", Tags: []string{"library", "cloud", "modals"},
 			Description: "Desktop 1280x800 Cloud transfer modal (all catalog available, minimal)",
@@ -503,6 +703,9 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		a.SyncStore()
 		a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
 		gpuDiffSettle(tt, 6)
+		if !tt.HasText(locales.CloudVerdictMixed("3", "JP", "2")) || !tt.HasText(locales.CloudAlacWarning()) {
+			t.Fatalf("cloud transfer mixed did not open: %q", tt.Texts())
+		}
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "cloud-library-transfer-mixed-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
 			Description: "Desktop 1280x800 Cloud transfer modal (mixed + ALAC compatibility banner)",
@@ -510,7 +713,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		})
 
 		// 4. Left-bottom sidebar cloud activity card (no Queue tab).
-		a.sig.cloudOpen.Set(false)
+		closeCloud()
 		a.Store.CloudActivity.Active = []domain.CloudJobSummary{
 			{
 				ID: "cj-run", Kind: domain.CloudJobKindTransfer, AccountID: "a-jp",
@@ -548,6 +751,9 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudEdit()); ok && !btn.Offscreen {
 			tt.ClickAt(btn.Bounds.Center())
 			gpuDiffSettle(tt, 5)
+		}
+		if !tt.HasText(locales.CloudEditTitle()) || !tt.HasText(locales.CloudFieldAlbum()) {
+			t.Fatal("cloud tracks: missing metadata editor")
 		}
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "cloud-library-uploaded-edit-1280", Group: "desktop", Kind: "action", Tags: []string{"library", "cloud", "modals", "actions"},
