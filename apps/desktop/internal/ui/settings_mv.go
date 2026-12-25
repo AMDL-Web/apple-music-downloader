@@ -338,7 +338,7 @@ func (a *App) drmKeyPoolGroup() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					ui.Text(locales.DrmPoolNeedsLicenseBackend()).TooltipTruncated().Style(
 						s.FontSize(11.5), s.TextColor(adaptiveInk.Muted),
-						s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0),
+						s.MinWidth(0), settingsHelpTextStyle(),
 					)
 					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(adaptiveInk.Line))
 				})

@@ -94,7 +94,7 @@ func (a *App) updatesSettings() {
 			})
 			ui.Column().Key("update-progress").Style(
 				style.Dynamic(func() style.Attr {
-					if a.isPhone() {
+					if settingsRowStacked() {
 						return style.Padding(0, 16, 16, 16)
 					}
 					return style.Padding(0, 16, 16, 48)
@@ -314,9 +314,9 @@ func (a *App) updateStatusCard(u *updater.Updater) {
 		switch level {
 		case updater.LevelBreaking:
 			glyph = updateGlyphWarn
-			badge = func() { releaseLevelPill(updater.LevelBreaking) }
+			badge = func() { releaseLevelPill(updater.LevelBreaking).Style(style.NoShrink(true)) }
 		case updater.LevelImportant:
-			badge = func() { releaseLevelPill(updater.LevelImportant) }
+			badge = func() { releaseLevelPill(updater.LevelImportant).Style(style.NoShrink(true)) }
 		}
 		updateRowBadge(glyph, title, badge, status, func() {
 			if u.CanInstall && rel != nil && rel.Install != nil {
@@ -482,27 +482,31 @@ func updateRowFnBadge(kind updateGlyphKind, title string, badge func(), statusFn
 			box.Style(style.BorderWidth(2), style.BorderColor(adaptiveInk.Line2))
 		}
 	}
-	renderText := func(wrap bool) {
+	renderText := func(stacked bool) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			if badge != nil {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(wrap)).Children(func() {
-					ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!wrap))
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!stacked))
 					badge()
 				})
 			} else {
-				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!wrap))
+				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!stacked))
 			}
 			if statusFn != nil {
 				attrs := []style.Attr{style.FontSize(12), style.TextColor(adaptiveInk.Faint), style.LineHeight(1.4)}
-				if kind != updateGlyphBad && !wrap {
-					attrs = append(attrs, style.SingleLine(true), style.Ellipsis("…"))
+				if kind != updateGlyphBad {
+					if stacked {
+						attrs = append(attrs, style.SingleLine(false))
+					} else {
+						attrs = append(attrs, settingsHelpTextStyle())
+					}
 				}
-				ui.Text(statusFn).Style(attrs...)
+				ui.Text(statusFn).TooltipTruncated().Style(attrs...)
 			}
 		})
 	}
-	ui.DynamicOn(phoneLayout, func(phone bool) {
-		if phone {
+	ui.DynamicOn(settingsRowStacked, func(stacked bool) {
+		if stacked {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 16), style.Gap(10)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
 					renderGlyph()

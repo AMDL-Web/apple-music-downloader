@@ -183,16 +183,18 @@ func (a *App) migrationWrapperRow() {
 			})
 		})
 	}
-	renderText := func(wrap bool) {
+	renderText := func(stacked bool) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(locales.MigrationWrapperTitle()).Style(
 				style.FontSize(13.5), style.FontWeight(600),
-				style.SingleLine(!wrap), style.Ellipsis("…"),
+				style.SingleLine(!stacked), style.Ellipsis("…"),
 			)
-			ui.Text(locales.MigrationWrapperSub()).Style(
-				style.FontSize(12), style.TextColor(adaptiveInk.Muted),
-				style.SingleLine(!wrap), style.Ellipsis("…"),
-				style.When(wrap, style.LineHeight(1.4)),
+			subStyle := settingsHelpTextStyle()
+			if stacked {
+				subStyle = style.Of(style.SingleLine(false), style.LineHeight(1.4))
+			}
+			ui.Text(locales.MigrationWrapperSub()).TooltipTruncated().Style(
+				style.FontSize(12), style.TextColor(adaptiveInk.Muted), subStyle,
 			)
 		})
 	}
@@ -226,8 +228,8 @@ func (a *App) migrationWrapperRow() {
 		})
 	}
 
-	ui.DynamicOn(a.isPhone, func(phone bool) {
-		if phone {
+	ui.DynamicOn(settingsRowStacked, func(stacked bool) {
+		if stacked {
 			ui.Column().Key("settings-migration-wrapper-import").Style(
 				style.Width(style.Fill), style.Padding(12, 0), style.Gap(10),
 			).Children(func() {
@@ -294,7 +296,7 @@ func (a *App) migrationSettingsRow(toolID string) {
 			})
 		})
 	}
-	renderText := func(wrap bool) {
+	renderText := func(stacked bool) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
@@ -302,14 +304,18 @@ func (a *App) migrationSettingsRow(toolID string) {
 					return locales.UpgradeTagTitle() + " · " + locales.UpgradeTagOptional()
 				}
 				return title
-			}).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!wrap), style.Ellipsis("…"))
+			}).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!stacked), style.Ellipsis("…"))
+			subStyle := settingsHelpTextStyle()
+			if stacked {
+				subStyle = style.Of(style.SingleLine(false), style.LineHeight(1.4))
+			}
 			ui.Text(func() string {
 				_ = a.sig.revServer.Get()
 				if t := a.upgradeTool(toolID); toolID == client.UpgradeToolFaststartM4A && t != nil && t.Probe == nil && t.State == client.UpgradeStateIdle && a.supportsTagPadding() && a.alreadyOfferedFaststart() {
 					return locales.UpgradeFaststartCompareNewCaption()
 				}
 				return a.toolSubText(toolID)
-			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(!wrap), style.Ellipsis("…"), style.When(wrap, style.LineHeight(1.4)))
+			}).TooltipTruncated().Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), subStyle)
 		})
 	}
 	renderStat := func() {
@@ -346,8 +352,8 @@ func (a *App) migrationSettingsRow(toolID string) {
 		})
 	}
 
-	ui.DynamicOn(a.isPhone, func(phone bool) {
-		if phone {
+	ui.DynamicOn(settingsRowStacked, func(stacked bool) {
+		if stacked {
 			ui.Column().Key("settings-migration-"+toolID).Style(
 				style.Width(style.Fill), style.Padding(12, 0), style.Gap(10),
 			).Children(func() {

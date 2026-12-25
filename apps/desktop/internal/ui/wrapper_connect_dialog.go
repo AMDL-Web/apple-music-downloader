@@ -358,12 +358,11 @@ func (a *App) wrapperConnectDialog() {
 					warnText = locales.WrapperConnectUpdateWarning(sn.existingHost)
 				}
 				inlineBanner("wrapper-connect-replace", bannerWarn,
-					style.Padding(9, 12),
+					style.Padding(9, 12), style.Align(style.Start),
 				).Children(func() {
-					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true), style.Margin(2, 0, 0, 0))
 					ui.Text(warnText).TooltipTruncated().Style(
 						style.FontSize(12), style.TextColor(adaptiveInk.Fg), style.LineHeight(1.45),
-						style.SingleLine(true), style.Ellipsis("…"),
 						style.Grow(1), style.Shrink(1), style.MinWidth(0),
 					)
 				})

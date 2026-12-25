@@ -464,6 +464,31 @@ func TestRemoteWrapperLimitsInputDisabledAndCopySingleLineAllLocales(t *testing.
 					t.Errorf("[%s] %s wrapped onto multiple lines (h=%.1f, single=%.1f, w=%.0f): %q", loc, tc.name, h, singleH, tc.width, tc.text)
 				}
 			}
+
+			// Mounted WrapperConnectDialog: single-line at 1280 desktop, completely readable (legal wrap, zero silent ellipsis) and clickable at 390 phone.
+			s := mode.DefaultSettings()
+			s.Mode = mode.Standalone
+			da, _ := newTestApp(s)
+			da.PageMotion = false
+			da.Store.Server.Wrapper = &client.WrapperStatus{Remote: &client.RemoteWrapperStatus{Configured: true, Address: "https://old.wrapper.example.com"}}
+			da.OpenWrapperConnect(WrapperConnectRequest{Server: "https://hm.amdl.dev", Host: "hm.amdl.dev", Name: "Shared Wrapper"})
+			dtt := stillTester(da.View, 1280, 800)
+			dtt.SetLocale(loc)
+			mobileSettleFrames(dtt, 4)
+			allowDlg := []string{"https://hm.amdl.dev", "hm.amdl.dev", "· Shared Wrapper"}
+			assertRenderedSettingsTextReadable(t, dtt, loc+"/wrapper-dlg-1280", 1280, 800, singleH, true, nil, allowDlg)
+			assertNoSettingsTextControlOverlap(t, dtt, loc+"/wrapper-dlg-1280", 800)
+			dtt.Resize(390, 844)
+			mobileSettleFrames(dtt, 4)
+			assertRenderedSettingsTextReadable(t, dtt, loc+"/wrapper-dlg-390", 390, 844, singleH, false, nil, allowDlg)
+			assertNoSettingsTextControlOverlap(t, dtt, loc+"/wrapper-dlg-390", 844)
+			for _, bn := range []string{locales.ActionCancel(), locales.WrapperConnectAction()} {
+				if b, ok := dtt.AccessByRole(ui.RoleButton, bn); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > 391 {
+					t.Errorf("[%s/wrapper-dlg-390] button %q unreachable: %+v ok=%v", loc, bn, b, ok)
+				}
+			}
+			dtt.SetLocale("")
+			dtt.Close()
 		})
 	}
 }

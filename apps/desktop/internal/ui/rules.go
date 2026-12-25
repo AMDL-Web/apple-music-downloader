@@ -471,8 +471,7 @@ func (a *App) rulesList() {
 		ui.Column().Key("rule-section").Style(style.Gap(10)).Children(func() {
 
 			settingsGroup("rule-list", func() {
-				ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true)).Children(func() {
-					ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.MinWidth(0), style.Shrink(1))
+				renderRuleActions := func() {
 					ui.Show(func() bool {
 						_ = a.sig.revRules.Get()
 						_ = a.sig.revServer.Get()
@@ -492,6 +491,19 @@ func (a *App) rulesList() {
 						})
 					})
 					button(buttonPlain, locales.RuleAddRule(), icPlus).OnClick(func() { a.OpenRuleSheet("") })
+				}
+				ui.DynamicOn(settingsRowStacked, func(stacked bool) {
+					if stacked {
+						ui.Column().Key("rule-head-row").Style(style.Width(style.Fill), style.Padding(10, 0), style.Gap(10)).Children(func() {
+							ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.4), style.Width(style.Fill))
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Justify(style.End)).Children(renderRuleActions)
+						})
+						return
+					}
+					ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true)).Children(func() {
+						ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.MinWidth(0), style.Shrink(1))
+						renderRuleActions()
+					})
 				})
 				ui.ForStore(a.rulesListStore(), func(r ruleSnap) string {
 					return r.ID
@@ -508,9 +520,22 @@ func (a *App) rulesList() {
 				}
 				return slices.ContainsFunc(rs.Rules, ruleAffectsAlbumFolder)
 			}, func() {
-				ui.Row().Key("rule-collision-hint").Style(style.Gap(6), style.Align(style.Center), a.revealMotion()).Children(func() {
-					ui.Icon(icInfo).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-					ui.Text(locales.RuleCollisionNote()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Row().Key("rule-collision-hint").Style(style.Gap(6), style.Dynamic(func() style.Attr {
+					if settingsHelpWraps() {
+						return style.Align(style.Start)
+					}
+					return style.Align(style.Center)
+				}), a.revealMotion()).Children(func() {
+					ui.Icon(icInfo).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true), style.Dynamic(func() style.Attr {
+						if settingsHelpWraps() {
+							return style.Margin(2, 0, 0, 0)
+						}
+						return style.Of()
+					}))
+					ui.Text(locales.RuleCollisionNote()).TooltipTruncated().Style(
+						style.FontSize(12), style.TextColor(adaptiveInk.Muted),
+						style.Grow(1), style.Shrink(1), style.MinWidth(0), settingsHelpTextStyle(),
+					)
 				})
 			})
 		})
@@ -612,8 +637,8 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 			})
 		})
 	}
-	ui.DynamicOn(a.isPhone, func(phone bool) {
-		if phone {
+	ui.DynamicOn(settingsRowStacked, func(stacked bool) {
+		if stacked {
 			ui.Column().Key("rule-"+ruleID).Style(style.Width(style.Fill), style.Padding(12, 0), style.Gap(8)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
 					renderIcon()

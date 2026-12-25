@@ -1078,7 +1078,7 @@
   "statusSignedIn": "ログイン済み",
   "statusStorefronts": "ストアフロント {regions}",
   "statusIntervalMin": "{n} 分",
-  "statusNoLibrarySync": "このバックエンドにはライブラリ同期がありません",
+  "statusNoLibrarySync": "このバックエンドはライブラリ同期非対応",
   "statusOn": "オン",
   "statusOff": "オフ",
   "statusNone": "なし",

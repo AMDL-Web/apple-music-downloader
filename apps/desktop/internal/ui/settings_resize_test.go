@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,9 +14,11 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/drm"
+	"amdl/internal/outputrule"
 )
 
 func TestSettingsCategoryRoundTrip(t *testing.T) {
@@ -240,8 +243,7 @@ func TestDesktopRulePickerFooterGap(t *testing.T) {
 	}
 }
 
-func assertNoSettingsTextControlOverlap(t *testing.T, tt *ui.Tester, tag string, winH float32) {
-	t.Helper()
+func collectSettingsTextControlOverlaps(tt *ui.Tester, tag string, winH float32) []string {
 	var texts, ctrls []ui.AccessInfo
 	for _, info := range tt.AccessAll() {
 		if info.Offscreen || info.Bounds.W <= 0 || info.Bounds.H <= 0 || info.Bounds.Y+info.Bounds.H <= 0 || info.Bounds.Y >= winH {
@@ -254,6 +256,7 @@ func assertNoSettingsTextControlOverlap(t *testing.T, tt *ui.Tester, tag string,
 			ctrls = append(ctrls, info)
 		}
 	}
+	var issues []string
 	for _, tx := range texts {
 		for _, ct := range ctrls {
 			if tx.Bounds.X >= ct.Bounds.X-2 && tx.Bounds.Y >= ct.Bounds.Y-2 &&
@@ -263,10 +266,36 @@ func assertNoSettingsTextControlOverlap(t *testing.T, tt *ui.Tester, tag string,
 			ox := min(tx.Bounds.X+tx.Bounds.W, ct.Bounds.X+ct.Bounds.W) - max(tx.Bounds.X, ct.Bounds.X)
 			oy := min(tx.Bounds.Y+tx.Bounds.H, ct.Bounds.Y+ct.Bounds.H) - max(tx.Bounds.Y, ct.Bounds.Y)
 			if ox > 2 && oy > 2 {
-				t.Errorf("[%s] text %q %v overlaps %v %q %v by %.1fx%.1f", tag, tx.Name, tx.Bounds, ct.Role, ct.Name, ct.Bounds, ox, oy)
+				issues = append(issues, fmt.Sprintf("[%s] text %q %v overlaps %v %q %v by %.1fx%.1f", tag, tx.Name, tx.Bounds, ct.Role, ct.Name, ct.Bounds, ox, oy))
 			}
 		}
 	}
+	return issues
+}
+
+func assertNoSettingsTextControlOverlap(t *testing.T, tt *ui.Tester, tag string, winH float32) {
+	t.Helper()
+	for _, msg := range collectSettingsTextControlOverlaps(tt, tag, winH) {
+		t.Error(msg)
+	}
+}
+
+func collectHorizontalOverflows(tt *ui.Tester, tag string, maxW float32) []string {
+	var issues []string
+	tree, shown := tt.Access(), tt.AccessAll()
+	if len(tree.Nodes) != len(shown) {
+		return []string{fmt.Sprintf("[%s] inconsistent accessibility snapshot: %d nodes, %d visible entries", tag, len(tree.Nodes), len(shown))}
+	}
+	for i, info := range shown {
+		if info.Offscreen || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+			continue
+		}
+		raw := tree.Nodes[i].Bounds
+		if float32(raw.X) < -1.5 || float32(raw.X+raw.W) > maxW+1.5 {
+			issues = append(issues, fmt.Sprintf("[%s] %v %q overflows %.0f DIP: raw=%v shown=%v", tag, info.Role, info.Name, maxW, raw, info.Bounds))
+		}
+	}
+	return issues
 }
 
 func hoverConfirmsTooltipTruncated(tt *ui.Tester, text string, bounds ui.Rect) bool {
@@ -370,16 +399,6 @@ func assertRenderedSettingsTextReadable(t *testing.T, tt *ui.Tester, tag string,
 	}
 }
 
-func fixedStatusCardRects(tt *ui.Tester) []ui.Rect {
-	var rects []ui.Rect
-	for _, info := range tt.AccessAll() {
-		if !info.Offscreen && abs32(info.Bounds.H-statusCardHeight) <= 1 && info.Bounds.W > 120 {
-			rects = append(rects, info.Bounds)
-		}
-	}
-	return rects
-}
-
 func TestRenderedTextGateBoundaries(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -427,6 +446,38 @@ func TestRenderedTextGateBoundaries(t *testing.T) {
 	if issues := collectRenderedTextIssues(bad, "boundaries-bad", 300, 120, refH, false, nil, nil); len(issues) != 2 {
 		t.Errorf("expected 2 silent truncation issues, got %d: %v", len(issues), issues)
 	}
+
+	// 3. Overlap and horizontal-overflow checks: clean layout passes, deliberate collisions/overflows fail.
+	cleanRow := stillTester(func() {
+		ui.Row().Style(style.Width(260), style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Text("Clean label").Style(style.FontSize(12))
+			button(buttonPlain, "Apply", nil)
+		})
+	}, 260, 80)
+	defer cleanRow.Close()
+	cleanRow.Frame()
+	if issues := collectSettingsTextControlOverlaps(cleanRow, "overlap-clean", 80); len(issues) != 0 {
+		t.Errorf("unexpected overlap on clean row: %v", issues)
+	}
+	if issues := collectHorizontalOverflows(cleanRow, "overflow-clean", 260); len(issues) != 0 {
+		t.Errorf("unexpected overflow on clean row: %v", issues)
+	}
+
+	badOverlap := stillTester(func() {
+		ui.Box().Style(style.Width(220), style.Height(60)).Children(func() {
+			ui.Text("Overlapping explanatory label").Style(style.Position(style.Absolute), style.Left(10), style.Top(12), style.FontSize(12))
+			button(buttonPlain, "Action", nil).Style(style.Position(style.Absolute), style.Left(20), style.Top(8))
+			button(buttonPlain, "OverflowBtn", nil).Style(style.Position(style.Absolute), style.Left(190), style.Top(8), style.Width(90))
+		})
+	}, 220, 80)
+	defer badOverlap.Close()
+	badOverlap.Frame()
+	if issues := collectSettingsTextControlOverlaps(badOverlap, "overlap-bad", 80); len(issues) == 0 {
+		t.Error("expected overlap detector to catch colliding label and button")
+	}
+	if issues := collectHorizontalOverflows(badOverlap, "overflow-bad", 220); len(issues) == 0 {
+		t.Error("expected horizontal overflow detector to catch button past viewport width")
+	}
 }
 
 func TestRenderedHelpChecksEachOccurrence(t *testing.T) {
@@ -468,7 +519,27 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 		a.Player = NewPlayback()
 		a.Player.Available.Set(true)
 		a.Settings.AudioPreferences.Stream.Level, a.Settings.AudioPreferences.Stream.Atmos = "hires", "ec3"
+		a.Settings.AutoDownloadUpdates = true
 		a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "jp@example.com", Region: "jp", Enabled: true, State: client.AccountActive}}
+		a.Store.Server.Rules = &client.Rules{
+			Rules: []outputrule.Rule{{
+				ID: "r1", Name: "Hi-Res Folder", Enabled: true,
+				Actions: []outputrule.Action{{Processor: outputrule.ProcessorJoin, Params: map[string]string{"targets": "album_artist"}}},
+			}},
+		}
+		a.Store.Upgrades.Loaded = true
+		a.Store.Upgrades.Tools = []client.UpgradeTool{
+			{ID: client.UpgradeToolFaststartM4A, State: client.UpgradeStateIdle, Probe: &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 312, EstimatedBytes: 184 * (1 << 30) / 10}},
+			{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateIdle, Probe: &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 588, EstimatedBytes: 342 * (1 << 30) / 10}},
+		}
+		a.Updater = &updater.Updater{
+			Current: "v2.7.0", State: updater.PhaseAvailable, CanInstall: true, AutoInstallBlocked: true,
+			Available: &updater.Release{
+				Version: "3.0.0",
+				Parsed:  &updater.ParsedReleaseNotes{Level: updater.LevelBreaking},
+				Install: func(context.Context, func(int64, int64)) error { return nil },
+			},
+		}
 		a.Store.Config.Values = map[string]any{
 			"catalog": map[string]any{"album_track_url_mode": "song"},
 			"download": map[string]any{
@@ -563,12 +634,47 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 					scroll.ScrollTo(0, scroll.MaxY())
 					mobileSettleFrames(td, 6)
 					assertNoSettingsTextControlOverlap(t, td, tag+"/end", 1200)
+					// Check phone readability & reachable actions on rules, migrations, and updates.
+					for _, sec := range []string{"rules", "migrations", "updates"} {
+						ad.setMobileSettingsSection(sec)
+						mobileSettleFrames(td, 5)
+						stag := fmt.Sprintf("%s/phone-360/%s", loc, sec)
+						assertNoSettingsTextControlOverlap(t, td, stag, 1200-ad.pageBottomInset())
+						assertRenderedSettingsTextReadable(t, td, stag, w, 1200-ad.pageBottomInset(), refH, false, nil, nil)
+						if sec == "updates" {
+							for _, bn := range []string{locales.UpdatesReviewAndInstall(), locales.ActionSkip()} {
+								if b, ok := td.AccessByRole(ui.RoleButton, bn); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > w+1 {
+									t.Errorf("[%s] button %q unreachable: %+v ok=%v", stag, bn, b, ok)
+								}
+							}
+						}
+					}
+					// Non-license remote backend banner must wrap cleanly on phone (360) and tablet (640).
+					ad.Store.Server.Accounts = nil
+					ad.Store.Server.Wrapper = &client.WrapperStatus{
+						Ready: true,
+						Remote: &client.RemoteWrapperStatus{
+							Configured: true, Active: true, Ready: true,
+							Address:      "https://wrapper.example.com",
+							Capabilities: &client.RemoteCapabilities{Classic: true},
+						},
+					}
+					ad.Sync()
+					ad.setMobileSettingsSection("music_video")
+					mobileSettleFrames(td, 5)
+					drmCred := ad.Store.DRM.Credentials[0]
+					drmAllow := []string{"EXPRESSLUCK M53", drmKindTag(drmCred) + " · " + drmSubtitle(drmCred, false)}
+					assertRenderedSettingsTextReadable(t, td, tag+"/nolicense-360", w, 1200-ad.pageBottomInset(), refH, false, nil, drmAllow)
+					td.Resize(640, 1200)
+					ad.GoSettings("music_video")
+					mobileSettleFrames(td, 5)
+					assertRenderedSettingsTextReadable(t, td, tag+"/nolicense-640", 640, 1200, refH, false, nil, drmAllow)
 					td.SetLocale("")
 					td.Close()
 				}
 			}
 
-			// 2. Tablet 640 & zoomed min desktop 820@1.25x: zero label/control overlap.
+			// 2. Tablet 640 & zoomed min desktop 820@1.25x: zero label/control overlap & readable text.
 			for _, vp := range []struct {
 				name       string
 				w, h, zoom float32
@@ -580,35 +686,46 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 				if vp.zoom != 1 {
 					tt.SetZoom(vp.zoom)
 				}
-				for _, sec := range []string{"jobs", "files", "music_video"} {
+				for _, sec := range []string{"jobs", "files", "music_video", "rules", "migrations", "updates"} {
 					a.GoSettings(sec)
 					mobileSettleFrames(tt, 5)
 					tag := fmt.Sprintf("%s/%s/%s", loc, vp.name, sec)
 					assertNoSettingsTextControlOverlap(t, tt, tag, vp.h)
 					if vp.zoom == 1 {
-						assertRenderedSettingsTextReadable(t, tt, tag, vp.w, vp.h, refH, false, fixedStatusCardRects(tt), []string{"EXPRESSLUCK M53"})
+						assertRenderedSettingsTextReadable(t, tt, tag, vp.w, vp.h, refH, false, nil, []string{"EXPRESSLUCK M53"})
+						if sec == "updates" {
+							if badge, ok := tt.Find(locales.UpdatesLevelBreaking()); !ok || badge.W < 40 {
+								t.Errorf("[%s] breaking badge crushed: %v ok=%v", tag, badge, ok)
+							}
+							for _, bn := range []string{locales.UpdatesReviewAndInstall(), locales.ActionSkip()} {
+								if b, ok := tt.AccessByRole(ui.RoleButton, bn); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > vp.w+1 {
+									t.Errorf("[%s] button %q unreachable: %+v ok=%v", tag, bn, b, ok)
+								}
+							}
+						}
+						if sec == "migrations" {
+							if b, ok := tt.AccessByRole(ui.RoleButton, locales.SettingsMigrationsOpenGuide()); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > vp.w+1 {
+								t.Errorf("[%s] migration guide button unreachable: %+v ok=%v", tag, b, ok)
+							}
+						}
 					}
 				}
 				tt.SetLocale("")
 				tt.Close()
 			}
 
-			// 3. Compact 1048 vs Standard 1280: scan all visible Settings labels
-			// (1280 stays single-line untruncated; 1048 allows legal wraps with zero silent ellipsis).
+			// 3. Compact 1048 vs Standard 1280: scan all visible Settings labels including Status cards,
+			// Updates, Migrations, and Rules (1280 stays single-line untruncated; 1048 allows legal wraps with zero silent ellipsis).
 			for _, w := range []float32{1048, 1280} {
 				a := newApp(false)
 				a.GoSettings("quality")
-				tt := stillTester(a.View, w, 12000)
+				tt := stillTester(a.View, w, 14000)
 				tt.SetLocale(loc)
 				mobileSettleFrames(tt, 6)
 				if w == 1280 && abs32(a.settingsWidth()-796) > 0.5 {
 					t.Errorf("[%s/1280] settingsWidth = %.1f, want stable 796", loc, a.settingsWidth())
 				}
-				var skipCards []ui.Rect
-				if w == 1048 {
-					skipCards = fixedStatusCardRects(tt)
-				}
-				assertRenderedSettingsTextReadable(t, tt, fmt.Sprintf("%s/%.0f", loc, w), w, 12000, refH, w == 1280, skipCards, nil)
+				assertRenderedSettingsTextReadable(t, tt, fmt.Sprintf("%s/%.0f", loc, w), w, 14000, refH, w == 1280, nil, nil)
 				for _, help := range []string{locales.FieldMVCodecHelpHEVC(), locales.FieldReplayGainHelpAlbum(), locales.PlayerSpatialOutputHelp(), locales.SettingsPortableConfigHelp()} {
 					if _, ok := tt.Find(help); !ok {
 						t.Errorf("[%s/%.0f] missing expected help %q", loc, w, help)
