@@ -21385,13 +21385,13 @@ func (msgs Messages) FieldALACRepairRemoteURLLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLLabel", nil)
 }
 
-// FieldALACRepairRemoteURLHelp says "HTTPS endpoint implementing the v2 challenge-response protocol."
+// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
 // in the language the app shows.
 func FieldALACRepairRemoteURLHelp() string {
 	return Catalog.Say("fieldALACRepairRemoteURLHelp", nil)
 }
 
-// FieldALACRepairRemoteURLHelp says "HTTPS endpoint implementing the v2 challenge-response protocol."
+// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
 // in the language of msgs.
 func (msgs Messages) FieldALACRepairRemoteURLHelp() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLHelp", nil)
@@ -21409,13 +21409,13 @@ func (msgs Messages) FieldALACRepairRemoteTokenLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteTokenLabel", nil)
 }
 
-// FieldALACRepairRemoteTokenHelp says "Optional. Leave blank if the server does not require authentication."
+// FieldALACRepairRemoteTokenHelp says "Optional. Leave blank if the service needs no auth."
 // in the language the app shows.
 func FieldALACRepairRemoteTokenHelp() string {
 	return Catalog.Say("fieldALACRepairRemoteTokenHelp", nil)
 }
 
-// FieldALACRepairRemoteTokenHelp says "Optional. Leave blank if the server does not require authentication."
+// FieldALACRepairRemoteTokenHelp says "Optional. Leave blank if the service needs no auth."
 // in the language of msgs.
 func (msgs Messages) FieldALACRepairRemoteTokenHelp() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteTokenHelp", nil)

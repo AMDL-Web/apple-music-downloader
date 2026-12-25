@@ -611,18 +611,14 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
           ${fieldRows(members('codecs').map((f) => f.type === 'list' ? { ...f, help: fallback ? 'Tried in order' : 'Only the first codec will be used' } : f))}
         </div>
         ${block('lossless', 'setting-columns', after)}
-<<<<<<< HEAD
-        ${block('integrity')}
+        ${cfg.loaded ? html`<${IntegrityRows} form=${form} alacRepairTool=${alacRepairTool} onOpenRepair=${() => app.navigate(migrationToolHash(TOOL_ALAC_REPAIR))} />` : block('integrity')}
         ${block('loudness')}`;
-=======
-        ${cfg.loaded ? html`<${IntegrityRows} form=${form} alacRepairTool=${alacRepairTool} onOpenRepair=${() => app.navigate(migrationToolHash(TOOL_ALAC_REPAIR))} />` : block('integrity')}`;
     }
     case 'migrations': {
       const remoteRepairActive = cfg.loaded
         ? alacRepairRemoteActive(cfg.base)
         : alacRepairRemoteActive(st.config && st.config.data && st.config.data.config);
       return html`<${MigrationsPanel} upgradesEntry=${st.upgrades} offline=${offline} remoteRepairActive=${remoteRepairActive} initialTool=${initialTool} onClearInitialTool=${onClearInitialTool} />`;
->>>>>>> f5f074f36 (feat(ui,docs): add remote v2 ALAC lossless repair settings, migrations, and protocol docs)
     }
     case 'files': {
       const storage = sys && Array.isArray(sys.storage) ? sys.storage : null;

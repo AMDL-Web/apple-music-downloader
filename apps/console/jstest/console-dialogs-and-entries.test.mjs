@@ -699,6 +699,21 @@ test('SectionBody renders every setting in FIELD_KEYS across SETTINGS_SECTIONS',
       for (const el of m.host.querySelectorAll('.field[data-key]')) rendered.add(el.getAttribute('data-key'));
     } finally { m.unmount(); }
   }
+  // Remote ALAC repair URL/token/mark stay hidden while remote mode is off, and
+  // appear once download.alac_repair_remote_enabled is enabled via the combined
+  // ALAC frame repair selector.
+  for (const nestedKey of ['download.alac_repair_remote_url', 'download.alac_repair_remote_token', 'download.alac_repair_remote_mark']) {
+    assert.equal(rendered.has(nestedKey), false, `${nestedKey} should stay hidden while remote ALAC repair is off`);
+  }
+  const remoteBase = { ...base, 'download.alac_repair_remote_enabled': true };
+  const remoteForm = { ...form, valueOf: (k) => remoteBase[k] };
+  const qualitySec = SETTINGS_SECTIONS.find((s) => s.id === 'quality');
+  const mq = mount(html`<${SectionBody} section=${qualitySec} cfg=${{ loaded: true, base: remoteBase, persisted: true, lockedKeys: {} }} form=${remoteForm} dirty=${false} st=${st} now=${1000} offline=${false} />`);
+  try {
+    for (const el of mq.host.querySelectorAll('.field[data-key]')) rendered.add(el.getAttribute('data-key'));
+    assert.equal(mq.host.textContent.includes('Remote lossless repair'), true);
+    rendered.add('download.alac_repair_remote_enabled');
+  } finally { mq.unmount(); }
   assert.deepEqual(FIELD_KEYS.filter((k) => !rendered.has(k)), []);
 });
 
