@@ -158,7 +158,6 @@ func (a *App) pickAccountForDeviceIssue(j *store.Job, acctHint string) (client.A
 // default and Remove. canToggleAdd offers Add account / Cancel sign-in, which
 // smoothly expands or collapses the inline login drawer inside this same card.
 func (a *App) accountList(canToggleAdd func() bool) {
-	c := ui.Current()
 	f := &a.set.login
 	l := &a.Store.Login
 	sv := &a.Store.Server
@@ -184,22 +183,6 @@ func (a *App) accountList(canToggleAdd func() bool) {
 		}
 		return (f.adding && w.LoginSupported) || l.LoginID != ""
 	}
-
-	initOpen := ui.Untrack(inlineOpen)
-	initProg := float32(0)
-	if initOpen {
-		initProg = 1
-	}
-	drawerProg := ui.NewAnimated(initProg, ui.Animation{
-		Spring: ui.SpringOptions{Duration: 280 * time.Millisecond},
-	})
-	ui.Watch(inlineOpen, func(open, _ bool) {
-		if open {
-			drawerProg.Set(1)
-		} else {
-			drawerProg.Set(0)
-		}
-	})
 
 	settingsCard().Key("account-list").Style(style.Padding(4, 0), style.Gap(0)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(0, padCard)).Children(func() {
@@ -276,75 +259,29 @@ func (a *App) accountList(canToggleAdd func() bool) {
 				})
 			})
 		})
-		ui.Show(func() bool {
-			return inlineOpen() || drawerProg.Get() > 0.005
-		}, func() {
-			var innerSize ui.Reader[ui.Size]
-			var measuredH float32
-			clip := ui.Column().Key("account-inline-login").Style(
-				style.Overflow(style.Clip),
+		accountHeightAnim := ui.Animation{Duration: 280 * time.Millisecond, Ease: settingsRevealEase}
+		accountFadeAnim := ui.Animation{Duration: 280 * time.Millisecond, Ease: revealEase}
+		a.revealDrawer("account-inline-login", inlineOpen, accountHeightAnim, accountFadeAnim, style.Padding(0, padCard), func(openProg func() float32) {
+			// Own the top hairline inside the clipped drawer so it fades
+			// smoothly with openProg rather than lingering at full
+			// opacity near the card's bottom edge and popping on unmount.
+			ui.Box().Key("account-inline-divider").Style(
 				style.Width(style.Fill),
-				style.Height(func() style.Length {
-					open := inlineOpen()
-					if open && innerSize != nil {
-						if cur := innerSize.Get().Height; cur > 0 {
-							measuredH = cur
-						}
-					}
-					p := drawerProg.Get()
-					if p < 0 {
-						p = 0
-					}
-					if p > 1 {
-						p = 1
-					}
-					if p >= 0.999 && open {
-						return style.Auto
-					}
-					h := measuredH
-					if h <= 0 && innerSize != nil {
-						h = innerSize.Get().Height
-					}
-					if h <= 0 {
-						h = 57
-					}
-					target := float32(0)
-					if open {
-						target = h
-					}
-					return style.Px(snapAnimatedHeight(c, h*p, target))
+				style.Height(1),
+				style.Background(adaptiveInk.Line),
+				ui.LiveOpacity(func() float32 {
+					return smoothstep(0.12, 0.55, openProg())
 				}),
 			)
-			clip.Children(func() {
-				inner := ui.Column().Style(
-					style.Width(style.Fill),
-					style.NoShrink(true),
-					style.Padding(0, padCard),
-				)
-				innerSize = inner.Size()
-				inner.Children(func() {
-					// Own the top hairline inside the clipped drawer so it fades
-					// smoothly with drawerProg rather than lingering at full
-					// opacity near the card's bottom edge and popping on unmount.
-					ui.Box().Key("account-inline-divider").Style(
-						style.Width(style.Fill),
-						style.Height(1),
-						style.Background(adaptiveInk.Line),
-						ui.LiveOpacity(func() float32 {
-							return smoothstep(0.12, 0.55, drawerProg.Get())
-						}),
-					)
-					ui.Column().Style(
-						style.Width(style.Fill),
-						style.Padding(12, 0, 12, 0),
-						style.Gap(10),
-						ui.LiveOpacity(func() float32 {
-							return smoothstep(0.15, 0.80, drawerProg.Get())
-						}),
-					).Children(func() {
-						a.accountInlineLoginBody()
-					})
-				})
+			ui.Column().Style(
+				style.Width(style.Fill),
+				style.Padding(12, 0, 12, 0),
+				style.Gap(10),
+				ui.LiveOpacity(func() float32 {
+					return smoothstep(0.15, 0.80, openProg())
+				}),
+			).Children(func() {
+				a.accountInlineLoginBody()
 			})
 		})
 	})

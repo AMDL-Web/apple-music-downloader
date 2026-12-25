@@ -492,6 +492,11 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 	if f.kind == fieldSelect || f.kind == fieldNumber || f.kind == fieldText || f.kind == fieldToken {
 		row.Style(style.Padding(8, 0))
 	}
+	if f.key == mediaCDNConfigKey {
+		// mediaCDNOptimizerDrawer owns its top spacing inside its clipped body
+		// so mounting/unmounting does not add or drop a 10 DIP flex gap.
+		row.Style(style.Gap(0))
+	}
 	row.Children(func() {
 		line := ui.Row().Style(style.Gap(12), style.Dynamic(func() style.Attr {
 			if stacked() {
@@ -639,7 +644,11 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 			return cf.Failed[f.key]
 		}
 		ui.Show(func() bool { return errMsg() != "" }, func() {
-			ui.Text(errMsg).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
+			errStyle := []style.Attr{style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion()}
+			if f.key == mediaCDNConfigKey {
+				errStyle = append(errStyle, style.Padding(10, 0, 0, 0))
+			}
+			ui.Text(errMsg).Style(errStyle...)
 		})
 		switch f.key {
 		case "download.lossless_format":

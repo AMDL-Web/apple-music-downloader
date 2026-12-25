@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,11 +68,7 @@ func (a *App) mediaCDNAutoStatus() string {
 	}
 }
 
-var (
-	cdnHeightAnim = ui.Animation{Duration: revealOutDuration, Ease: revealEase}
-	cdnFadeAnim   = ui.Animation{Duration: revealOutDuration, Ease: revealEase}
-	cdnBarSpring  = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond}}
-)
+var cdnBarSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond}}
 
 func (a *App) currentMediaCDNValue() string {
 	if draft, edited := a.set.edit.text[mediaCDNConfigKey]; edited {
@@ -362,17 +357,7 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 
 	a.watchMediaCDNResults(isOpen, off)
 
-	initOpen := float32(0)
-	if ui.Untrack(isOpen) {
-		initOpen = 1
-	}
-	openProg := ui.NewAnimated(initOpen, cdnFadeAnim)
-	heightAnim := ui.NewAnimated(0, cdnHeightAnim)
 	barProg := ui.NewAnimated(0, cdnBarSpring)
-
-	// Track whether heightAnim has snapped to its initial open layout height
-	// when the drawer starts already open (e.g. headless screenshot / revisit).
-	startedOpen := ui.Untrack(isOpen)
 	var wasRunning bool
 	var lastBarTarget float32 = -1
 
@@ -408,131 +393,55 @@ func (a *App) mediaCDNOptimizerDrawer(off func() bool) {
 		wasRunning = running
 	})
 
-	ui.Watch(isOpen, func(open, _ bool) {
-		if open {
-			startedOpen = false
-			if motionOn() {
-				openProg.Animate(1, a.tune.slowed(cdnFadeAnim))
-			} else {
-				openProg.Jump(1)
-			}
-		} else {
-			if motionOn() {
-				openProg.Animate(0, a.tune.slowed(cdnFadeAnim))
-				heightAnim.Animate(0, a.tune.slowed(cdnHeightAnim))
-			} else {
-				openProg.Jump(0)
-				heightAnim.Jump(0)
-			}
-		}
-	})
-
-	ui.Show(func() bool {
-		return isOpen() || heightAnim.Get() > 0.5 || openProg.Get() > 0.005
-	}, func() {
-		var innerSize ui.Reader[ui.Size]
-
-		clip := ui.Column().Key("media-cdn-optimizer").Style(
-			style.Overflow(style.Clip),
-			style.Width(style.Fill),
-			style.Height(func() style.Length {
-				open := isOpen()
-				if !motionOn() {
-					if open {
-						return style.Auto
-					}
-					return style.Px(0)
-				}
-				h := heightAnim.Get()
-				if h < 0 {
-					h = 0
-				}
-				return style.Px(snapAnimatedHeight(c, h, heightAnim.Target()))
+	// Own the 10px top separation inside the clipped drawer (10 + 4 = 14) so
+	// mounting/unmounting under the Gap(0) fieldRow never snaps the sibling below.
+	a.revealDrawer("media-cdn-optimizer", isOpen, drawerHeightAnim, drawerFadeAnim, style.Of(style.Padding(14, 0, 2, 0), style.Gap(12)), func(openProg func() float32) {
+		// Top hairline fades in sync with openProg so nothing lingers on close.
+		ui.Box().Style(
+			style.Height(1),
+			style.Background(adaptiveInk.Line),
+			ui.LiveOpacity(func() float32 {
+				return smoothstep(0.10, 0.55, openProg())
 			}),
 		)
-		clip.Children(func() {
-			inner := ui.Column().Style(
-				style.Width(style.Fill),
-				style.NoShrink(true),
-				style.Padding(4, 0, 2, 0),
-				style.Gap(12),
-			)
-			innerSize = inner.Size()
 
-			// Continuously spring clip height to match any natural inner content
-			// height change (open, live node arrival, running->completed, table toggle).
-			ui.Effect(func() {
-				_ = a.sig.revTune.Get()
-				open := isOpen()
-				h := innerSize.Get().Height
-				if !open || h <= 0 {
-					return
-				}
-				if !motionOn() || (startedOpen && heightAnim.Peek() == 0) {
-					startedOpen = false
-					heightAnim.Jump(h)
-					return
-				}
-				if math.Abs(float64(heightAnim.Target()-h)) > 0.5 || math.Abs(float64(heightAnim.Peek()-h)) > 0.5 {
-					heightAnim.Animate(h, a.tune.slowed(cdnHeightAnim))
-				}
-			})
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Gap(12),
+			ui.LiveOpacity(func() float32 {
+				return smoothstep(0.12, 0.78, openProg())
+			}),
+		).Children(func() {
+			// Tier 1: Status & actions toolbar (reactive text, zero full-subtree rebuild).
+			a.mediaCDNOptimizerHeader(off)
 
-			inner.Children(func() {
-				// Top hairline fades in sync with openProg so nothing lingers on close.
-				ui.Box().Style(
-					style.Height(1),
-					style.Background(adaptiveInk.Line),
-					ui.LiveOpacity(func() float32 {
-						if !motionOn() {
-							return 1
-						}
-						return smoothstep(0.10, 0.55, openProg.Get())
-					}),
-				)
-
-				ui.Column().Style(
+			// Continuously mounted progress bar while running: fill glides via barProg.
+			ui.Show(isRunning, func() {
+				ui.Box().Key("cdn-opt-progress").Style(
 					style.Width(style.Fill),
-					style.Gap(12),
-					ui.LiveOpacity(func() float32 {
-						if !motionOn() {
-							return 1
-						}
-						return smoothstep(0.12, 0.78, openProg.Get())
-					}),
+					style.Height(3),
+					style.Radius(radiusFull),
+					style.Background(adaptiveInk.Track),
+					style.Overflow(style.Clip),
+					a.revealMotion(),
 				).Children(func() {
-					// Tier 1: Status & actions toolbar (reactive text, zero full-subtree rebuild).
-					a.mediaCDNOptimizerHeader(off)
-
-					// Continuously mounted progress bar while running: fill glides via barProg.
-					ui.Show(isRunning, func() {
-						ui.Box().Key("cdn-opt-progress").Style(
-							style.Width(style.Fill),
-							style.Height(3),
-							style.Radius(radiusFull),
-							style.Background(adaptiveInk.Track),
-							style.Overflow(style.Clip),
-							a.revealMotion(),
-						).Children(func() {
-							ui.Box().Style(
-								style.Width(func() style.Length {
-									p := max(float32(0), min(float32(1), barProg.Get()))
-									return style.Percent(p * 100)
-								}),
-								style.Height(3),
-								style.Radius(radiusFull),
-								style.Background(adaptiveInk.Accent),
-							)
-						})
-					})
-
-					// Tier 2: Horizontal recommended pool cards.
-					a.mediaCDNOptimizerPresets(off, false)
-
-					// Tier 3: Collapsible measured edges table.
-					a.mediaCDNOptimizerNodes(off)
+					ui.Box().Style(
+						style.Width(func() style.Length {
+							p := max(float32(0), min(float32(1), barProg.Get()))
+							return style.Percent(p * 100)
+						}),
+						style.Height(3),
+						style.Radius(radiusFull),
+						style.Background(adaptiveInk.Accent),
+					)
 				})
 			})
+
+			// Tier 2: Horizontal recommended pool cards.
+			a.mediaCDNOptimizerPresets(off, false)
+
+			// Tier 3: Collapsible measured edges table.
+			a.mediaCDNOptimizerNodes(off)
 		})
 	})
 }

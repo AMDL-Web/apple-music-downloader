@@ -178,10 +178,7 @@ func (a *App) home(page func() float32) {
 		a.searchWidth = contentWidth()
 	})
 
-	liftTarget := func() float32 {
-		if isDocked() {
-			return 0
-		}
+	centerLift := func() float32 {
 		h := winSize.Get().Height
 		title := max(52, titleBar.Get().Height)
 		fh := float32(fieldHeight)
@@ -192,23 +189,22 @@ func (a *App) home(page func() float32) {
 		}
 		return max(0, ratio*h-title-fh/2-homeTop)
 	}
-	liftAnim := ui.NewAnimated(ui.Untrack(liftTarget), ui.Animation{Duration: heroGlide, Ease: ui.EaseOut})
-	wasDocked := ui.Untrack(isDocked)
-	type liftState struct {
-		docked bool
-		target float32
+	initLift := float32(1)
+	if ui.Untrack(isDocked) {
+		initLift = 0
 	}
-	ui.Watch(func() liftState {
-		return liftState{docked: isDocked(), target: liftTarget()}
-	}, func(st, _ liftState) {
-		if st.docked != wasDocked && a.PageMotion {
-			wasDocked = st.docked
+	liftProg := ui.NewAnimated(initLift, ui.Animation{Duration: heroGlide, Ease: ui.EaseOut})
+	ui.Watch(isDocked, func(docked, _ bool) {
+		target := float32(1)
+		if docked {
+			target = 0
+		}
+		if a.PageMotion && !c.Preferences().ReduceMotion {
 			a.beginMotionCapture("Search dock", heroGlide+40*time.Millisecond)
-			liftAnim.Animate(st.target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
+			liftProg.Animate(target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
 			return
 		}
-		wasDocked = st.docked
-		liftAnim.Jump(st.target)
+		liftProg.Jump(target)
 	})
 
 	bodyKind := func() homeBodyKind {
@@ -238,7 +234,13 @@ func (a *App) home(page func() float32) {
 		).Children(func() {
 			ui.Box().Key("lift").Style(
 				style.Width(1),
-				style.Height(func() style.Length { return style.Px(liftAnim.Get()) }),
+				style.Height(func() style.Length {
+					p := liftProg.Get()
+					if p == 0 {
+						return style.Px(0)
+					}
+					return style.Px(centerLift() * p)
+				}),
 			)
 			ui.Column().Style(
 				style.Width(func() style.Length { return style.Px(fieldWidth()) }),
