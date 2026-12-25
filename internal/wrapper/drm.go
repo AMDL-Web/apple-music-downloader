@@ -25,6 +25,8 @@ const (
 	drmHTTPDialTimeout           = 30 * time.Second
 	drmHTTPTLSHandshakeTimeout   = 15 * time.Second
 	drmHTTPResponseHeaderTimeout = 30 * time.Second
+	drmHappyEyeballsDelay        = 300 * time.Millisecond
+	drmMinPerAddrDialBudget      = 2 * time.Second
 	maxDRMRedirects              = 5
 )
 
@@ -59,58 +61,229 @@ func (t *drmGuardedTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 var defaultDRMHTTPClient = newDefaultDRMHTTPClient()
 
-func newDefaultDRMHTTPClient() *http.Client {
-	baseDialer := &net.Dialer{
-		Timeout:   drmHTTPDialTimeout,
-		KeepAlive: 30 * time.Second,
+func newGuardedDRMDialContext(
+	timeout time.Duration,
+	fallbackDelay time.Duration,
+	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if timeout <= 0 {
+		timeout = drmHTTPDialTimeout
 	}
+	if fallbackDelay <= 0 {
+		fallbackDelay = drmHappyEyeballsDelay
+	}
+	if lookupFn == nil {
+		lookupFn = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
+	}
+	if dialFn == nil {
+		d := &net.Dialer{
+			Timeout:   timeout,
+			KeepAlive: 30 * time.Second,
+		}
+		dialFn = d.DialContext
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if proxyAddr, ok := ctx.Value(drmProxyAddrKey{}).(string); ok && proxyAddr != "" && strings.EqualFold(addr, proxyAddr) {
+			return dialFn(ctx, network, addr)
+		}
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+			if !isPublicDRMIP(ip) {
+				return nil, fmt.Errorf("%w: non-public IP %s", ErrUnsafeRemoteURL, ip.Unmap())
+			}
+			dialCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			return dialFn(dialCtx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		}
+		canon := canonicalDRMHost(host)
+		if !isValidPublicDRMHostname(canon) {
+			return nil, fmt.Errorf("%w: disallowed host %q", ErrUnsafeRemoteURL, canon)
+		}
+		dialCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		ips, err := lookupFn(dialCtx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("wrapper: no IP addresses resolved for %q", canon)
+		}
+		allowed := make([]netip.Addr, 0, len(ips))
+		for _, ip := range ips {
+			if !isPublicDRMIP(ip) {
+				return nil, fmt.Errorf("%w: %s resolved to non-public IP %s", ErrUnsafeRemoteURL, canon, ip.Unmap())
+			}
+			allowed = append(allowed, ip.Unmap())
+		}
+		return dialPublicDRMIPs(dialCtx, network, port, allowed, fallbackDelay, dialFn)
+	}
+}
+
+func dialPublicDRMIPs(
+	ctx context.Context,
+	network, port string,
+	addrs []netip.Addr,
+	fallbackDelay time.Duration,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) (net.Conn, error) {
+	filtered := filterDRMIPsForNetwork(network, addrs)
+	if len(filtered) == 0 {
+		return nil, fmt.Errorf("wrapper: no suitable IP addresses for network %q", network)
+	}
+	primaryIsV6 := filtered[0].Is6()
+	var primaries, fallbacks []netip.Addr
+	for _, ip := range filtered {
+		if ip.Is6() == primaryIsV6 {
+			primaries = append(primaries, ip)
+		} else {
+			fallbacks = append(fallbacks, ip)
+		}
+	}
+	if len(fallbacks) == 0 || fallbackDelay <= 0 {
+		return dialDRMSerial(ctx, network, port, primaries, dialFn)
+	}
+
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	defer raceCancel()
+	returned := make(chan struct{})
+	defer close(returned)
+
+	type dialResult struct {
+		conn    net.Conn
+		err     error
+		primary bool
+	}
+	results := make(chan dialResult)
+	primaryFailed := make(chan struct{})
+
+	startRacer := func(primary bool) {
+		var list []netip.Addr
+		if primary {
+			list = primaries
+		} else {
+			list = fallbacks
+		}
+		conn, err := dialDRMSerial(raceCtx, network, port, list, dialFn)
+		select {
+		case results <- dialResult{conn: conn, err: err, primary: primary}:
+		case <-returned:
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	}
+
+	go startRacer(true)
+	go func() {
+		timer := time.NewTimer(fallbackDelay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-primaryFailed:
+		case <-raceCtx.Done():
+			select {
+			case results <- dialResult{err: raceCtx.Err(), primary: false}:
+			case <-returned:
+			}
+			return
+		}
+		startRacer(false)
+	}()
+
+	var primaryErr, fallbackErr error
+	for range 2 {
+		res := <-results
+		if res.err == nil {
+			raceCancel()
+			return res.conn, nil
+		}
+		if res.primary {
+			primaryErr = res.err
+			close(primaryFailed)
+		} else {
+			fallbackErr = res.err
+		}
+	}
+	if primaryErr != nil {
+		return nil, primaryErr
+	}
+	return nil, fallbackErr
+}
+
+func filterDRMIPsForNetwork(network string, addrs []netip.Addr) []netip.Addr {
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, ip := range addrs {
+		ip = ip.Unmap()
+		switch network {
+		case "tcp4":
+			if !ip.Is4() {
+				continue
+			}
+		case "tcp6":
+			if !ip.Is6() {
+				continue
+			}
+		}
+		out = append(out, ip)
+	}
+	return out
+}
+
+func dialDRMSerial(
+	ctx context.Context,
+	network, port string,
+	addrs []netip.Addr,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) (net.Conn, error) {
+	var lastErr error
+	for i, ip := range addrs {
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, err
+		}
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if dl, ok := ctx.Deadline(); ok && len(addrs)-i > 1 {
+			rem := time.Until(dl)
+			if rem <= 0 {
+				if lastErr != nil {
+					return nil, lastErr
+				}
+				return nil, context.DeadlineExceeded
+			}
+			share := rem / time.Duration(len(addrs)-i)
+			if share < drmMinPerAddrDialBudget {
+				share = min(rem, drmMinPerAddrDialBudget)
+			}
+			attemptCtx, cancel = context.WithTimeout(ctx, share)
+		}
+		conn, err := dialFn(attemptCtx, network, net.JoinHostPort(ip.String(), port))
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func newDefaultDRMHTTPClient() *http.Client {
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if proxyAddr, ok := ctx.Value(drmProxyAddrKey{}).(string); ok && proxyAddr != "" && addr == proxyAddr {
-				return baseDialer.DialContext(ctx, network, addr)
-			}
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
-				if !isPublicDRMIP(ip) {
-					return nil, fmt.Errorf("%w: non-public IP %s", ErrUnsafeRemoteURL, ip.Unmap())
-				}
-				return baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-			}
-			canon := canonicalDRMHost(host)
-			if !isValidPublicDRMHostname(canon) {
-				return nil, fmt.Errorf("%w: disallowed host %q", ErrUnsafeRemoteURL, canon)
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("wrapper: no IP addresses resolved for %q", canon)
-			}
-			allowed := make([]netip.Addr, 0, len(ips))
-			for _, ip := range ips {
-				if !isPublicDRMIP(ip) {
-					return nil, fmt.Errorf("%w: %s resolved to non-public IP %s", ErrUnsafeRemoteURL, canon, ip.Unmap())
-				}
-				allowed = append(allowed, ip.Unmap())
-			}
-			var lastErr error
-			for _, ip := range allowed {
-				conn, derr := baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if derr == nil {
-					return conn, nil
-				}
-				lastErr = derr
-			}
-			return nil, lastErr
-		},
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           newGuardedDRMDialContext(drmHTTPDialTimeout, drmHappyEyeballsDelay, nil, nil),
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   8,
@@ -347,6 +520,9 @@ func checkDRMRedirect(req *http.Request, via []*http.Request) error {
 
 func (c *Client) enforcesPublicRemoteURLs() bool {
 	if c == nil || c.httpClient == nil || c.httpClient == http.DefaultClient {
+		return true
+	}
+	if g, ok := c.httpClient.Transport.(interface{ SSRFGuarded() bool }); ok && g.SSRFGuarded() {
 		return true
 	}
 	switch c.httpClient.Transport.(type) {

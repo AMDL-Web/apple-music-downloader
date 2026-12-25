@@ -45,3 +45,62 @@ func TestRestrictPrivateFileACLSetsProtectedOwnerOnlyDACL(t *testing.T) {
 		t.Fatalf("unexpected SDDL %q, want protected owner-only DACL for SID %s", sddl, wantSID)
 	}
 }
+
+func TestCreatePrivateTempSetsProtectedOwnerOnlyDACLAtCreation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	f, err := CreatePrivateTemp(dir, ".secret-*.tmp")
+	if err != nil {
+		t.Fatalf("CreatePrivateTemp: %v", err)
+	}
+	path := f.Name()
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(path)
+	}()
+
+	base := filepath.Base(path)
+	if !strings.HasPrefix(base, ".secret-") || !strings.HasSuffix(base, ".tmp") {
+		t.Fatalf("unexpected temp filename %q", base)
+	}
+
+	// Verify the DACL is already protected and owner-only right after creation,
+	// before writing any bytes and without calling RestrictPrivateFileACL.
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatalf("GetTokenUser: %v", err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatalf("GetNamedSecurityInfo: %v", err)
+	}
+	ctrl, _, err := sd.Control()
+	if err != nil {
+		t.Fatalf("Control: %v", err)
+	}
+	if ctrl&windows.SE_DACL_PROTECTED == 0 {
+		t.Fatalf("DACL not protected at creation time (control=0x%x, sddl=%s)", ctrl, sd.String())
+	}
+	sddl := sd.String()
+	wantSID := u.User.Sid.String()
+	if !strings.Contains(sddl, wantSID) || strings.Count(sddl, "(") != 1 {
+		t.Fatalf("unexpected creation SDDL %q, want protected owner-only DACL for SID %s", sddl, wantSID)
+	}
+
+	if _, err := f.Write([]byte("secret-bytes")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "secret-bytes" {
+		t.Fatalf("ReadFile = (%q, %v), want secret-bytes", got, err)
+	}
+
+	if bad, err := CreatePrivateTemp(dir, `..\escape-*`); err == nil {
+		_ = bad.Close()
+		_ = os.Remove(bad.Name())
+		t.Fatal("CreatePrivateTemp accepted path separator in pattern")
+	}
+}

@@ -12,11 +12,13 @@ import (
 	"testing"
 
 	"github.com/SyngUp/amcore-hiro-go/activity"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 
 	"amdl/internal/config"
+	"amdl/internal/media"
 	"amdl/internal/playerrpc"
 	"amdl/internal/wrapper"
 	"amdl/internal/wrapper/wrappertest"
@@ -351,5 +353,70 @@ func TestRemoteDefaultStorefrontDoesNotInheritPriorExplicitRequest(t *testing.T)
 	defOwner, defSF, err := svc.selectAccount(t.Context(), "", "")
 	if err != nil || defOwner != jpOwner || defSF != "us" {
 		t.Fatalf("default owner = %+v (same=%v) sf=%q, want reused remote owner with sf=us, err=%v", defOwner, defOwner == jpOwner, defSF, err)
+	}
+}
+
+func TestNewOwnerHTTPClientEnforcesRedirectParity(t *testing.T) {
+	t.Parallel()
+
+	makeReq := func(raw string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%q): %v", raw, err)
+		}
+		return req
+	}
+
+	for _, tc := range []struct {
+		name string
+		fn   func() *cdnhttp.EdgeTransport
+	}{
+		{
+			name: "with_edge_transport",
+			fn: func() *cdnhttp.EdgeTransport {
+				return cdnhttp.NewEdgeTransport(cdnhttp.EdgeTransportOptions{})
+			},
+		},
+		{
+			name: "nil_edge_fallback",
+			fn:   func() *cdnhttp.EdgeTransport { return nil },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc := New(Config{NewPlaybackTransport: tc.fn})
+			defer svc.Close()
+
+			edge, hc := svc.newOwnerHTTPClient()
+			if edge != nil {
+				defer edge.CloseIdleConnections()
+			}
+			if hc == nil || hc.CheckRedirect == nil {
+				t.Fatalf("newOwnerHTTPClient returned %+v without CheckRedirect", hc)
+			}
+
+			appleNext := makeReq("https://aod-ssl.itunes.apple.com/master.m3u8")
+			appleNext.Header.Set("Authorization", "Bearer secret")
+			appleNext.Header.Set("Media-User-Token", "secret-mut")
+			if err := hc.CheckRedirect(appleNext, []*http.Request{makeReq("https://aod.itunes.apple.com/master.m3u8")}); err != nil {
+				t.Fatalf("valid Apple CDN redirect rejected: %v", err)
+			}
+			if appleNext.Header.Get("Authorization") != "" || appleNext.Header.Get("Media-User-Token") != "" {
+				t.Fatalf("sensitive headers survived redirect: %+v", appleNext.Header)
+			}
+
+			for _, bad := range []string{
+				"http://127.0.0.1:18080/api/v1/config",
+				"http://169.254.169.254/latest/meta-data/",
+				"file:///etc/passwd",
+				"http://aod.itunes.apple.com/master.m3u8",
+				"https://evil.example/master.m3u8",
+			} {
+				err := hc.CheckRedirect(makeReq(bad), []*http.Request{makeReq("https://aod.itunes.apple.com/master.m3u8")})
+				if !errors.Is(err, media.ErrUnsafeMediaURL) {
+					t.Errorf("redirect to %q err = %v, want media.ErrUnsafeMediaURL", bad, err)
+				}
+			}
+		})
 	}
 }

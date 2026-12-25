@@ -2,11 +2,15 @@
 
 package app
 
-import "amdl/internal/sysproc"
+import (
+	"os"
 
-// restrictPrivateFileACL replaces the file's DACL with a protected owner-only
-// entry for the current process user SID so other local Windows accounts cannot
-// read exported credential archives.
-func restrictPrivateFileACL(path string) error {
-	return sysproc.RestrictPrivateFileACL(path)
+	"amdl/internal/sysproc"
+)
+
+// createPrivateTemp atomically creates a temporary file with a protected
+// owner-only NTFS DACL from creation time so other local Windows accounts
+// cannot observe or read exported credential archives.
+func createPrivateTemp(dir, pattern string) (*os.File, error) {
+	return sysproc.CreatePrivateTemp(dir, pattern)
 }

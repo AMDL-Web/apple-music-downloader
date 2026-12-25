@@ -43,34 +43,30 @@ func TestImplicitGivenTokenServesDiscoveredAccounts(t *testing.T) {
 	}
 }
 
-func TestTokenStoreSaveJSONAppliesACLBeforeWritingToken(t *testing.T) {
+func TestTokenStoreSaveJSONCreatesPrivateTempAtomically(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "usertoken")
 	ts := tokenStore{dir: dir}
 
-	var aclCalls int
-	var sizeAtACL int64 = -1
-	if err := ts.saveJSONWithACL(map[string]string{"token": "secret-mut"}, func(tmpPath string) error {
-		aclCalls++
-		info, err := os.Stat(tmpPath)
-		if err != nil {
-			return err
-		}
-		sizeAtACL = info.Size()
-		return nil
+	var createCalls int
+	if err := ts.saveJSONWithCreate(map[string]string{"token": "secret-mut"}, func(d, pattern string) (*os.File, error) {
+		createCalls++
+		return os.CreateTemp(d, pattern)
 	}); err != nil {
-		t.Fatalf("saveJSONWithACL: %v", err)
+		t.Fatalf("saveJSONWithCreate: %v", err)
 	}
-	if aclCalls != 1 || sizeAtACL != 0 {
-		t.Fatalf("aclCalls=%d sizeAtACL=%d, want 1 and 0 (must restrict ACL before writing bytes)", aclCalls, sizeAtACL)
+	if createCalls != 1 {
+		t.Fatalf("createCalls = %d, want 1", createCalls)
 	}
 
-	aclErr := errors.New("acl failed")
-	if err := ts.saveJSONWithACL(map[string]string{"token": "new-secret"}, func(string) error { return aclErr }); !errors.Is(err, aclErr) {
-		t.Fatalf("saveJSONWithACL err = %v, want %v", err, aclErr)
+	createErr := errors.New("create private temp failed")
+	if err := ts.saveJSONWithCreate(map[string]string{"token": "new-secret"}, func(string, string) (*os.File, error) {
+		return nil, createErr
+	}); !errors.Is(err, createErr) {
+		t.Fatalf("saveJSONWithCreate err = %v, want %v", err, createErr)
 	}
 	raw, err := os.ReadFile(ts.path())
 	if err != nil || !strings.Contains(string(raw), "secret-mut") {
-		t.Fatalf("token file modified on ACL failure: %q, %v", raw, err)
+		t.Fatalf("token file modified on private temp failure: %q, %v", raw, err)
 	}
 }

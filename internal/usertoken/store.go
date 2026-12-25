@@ -61,14 +61,14 @@ func (s tokenStore) file() string {
 
 func (s tokenStore) path() string { return filepath.Join(s.dir, s.file()) }
 
-// saveJSON writes st to a temporary file in the store directory, mode 0600
-// (with an owner-only NTFS DACL on Windows), and renames it over the target
-// file, so readers see either old or new state.
+// saveJSON writes st to a temporary file in the store directory, created
+// atomically with mode 0600 (and a protected owner-only NTFS DACL on Windows),
+// and renames it over the target file, so readers see either old or new state.
 func (s tokenStore) saveJSON(st any) error {
-	return s.saveJSONWithACL(st, sysproc.RestrictPrivateFileACL)
+	return s.saveJSONWithCreate(st, sysproc.CreatePrivateTemp)
 }
 
-func (s tokenStore) saveJSONWithACL(st any, restrictACL func(string) error) error {
+func (s tokenStore) saveJSONWithCreate(st any, createPrivateTemp func(dir, pattern string) (*os.File, error)) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
@@ -80,7 +80,10 @@ func (s tokenStore) saveJSONWithACL(st any, restrictACL func(string) error) erro
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.dir, s.file()+".*.tmp")
+	if createPrivateTemp == nil {
+		createPrivateTemp = sysproc.CreatePrivateTemp
+	}
+	tmp, err := createPrivateTemp(s.dir, s.file()+".*.tmp")
 	if err != nil {
 		return err
 	}
@@ -93,11 +96,6 @@ func (s tokenStore) saveJSONWithACL(st any, restrictACL func(string) error) erro
 	}()
 	if err := tmp.Chmod(0o600); err != nil {
 		return err
-	}
-	if restrictACL != nil {
-		if err := restrictACL(tmp.Name()); err != nil {
-			return err
-		}
 	}
 	if _, err := tmp.Write(raw); err != nil {
 		return err

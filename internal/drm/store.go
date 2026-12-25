@@ -513,12 +513,20 @@ func (s *Store) writeIndexLocked(creds []Credential) error {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	return writeFileAtomicWithACL(path, data, perm, sysproc.RestrictPrivateFileACL)
+	return writeFileAtomicWithCreate(path, data, perm, sysproc.CreatePrivateTemp)
 }
 
-func writeFileAtomicWithACL(path string, data []byte, perm os.FileMode, restrictACL func(string) error) error {
+func writeFileAtomicWithCreate(path string, data []byte, perm os.FileMode, createPrivateTemp func(dir, pattern string) (*os.File, error)) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".drm-*")
+	var (
+		tmp *os.File
+		err error
+	)
+	if perm.Perm()&0o077 == 0 && createPrivateTemp != nil {
+		tmp, err = createPrivateTemp(dir, ".drm-*")
+	} else {
+		tmp, err = os.CreateTemp(dir, ".drm-*")
+	}
 	if err != nil {
 		return err
 	}
@@ -532,12 +540,6 @@ func writeFileAtomicWithACL(path string, data []byte, perm os.FileMode, restrict
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		return err
-	}
-	if perm.Perm()&0o077 == 0 && restrictACL != nil {
-		if err := restrictACL(tmpName); err != nil {
-			_ = tmp.Close()
-			return err
-		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()

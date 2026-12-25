@@ -4,7 +4,7 @@
 // without editing files or running CLI commands.
 
 import selfHostedProfile from "./profiles/self-hosted.json" with { type: "json" };
-import { parseAllowedHostsList } from "./wisp.mjs";
+import { DEFAULT_ALLOWED_HOSTS, validateAllowedHostsList } from "./wisp.mjs";
 
 const VALID_CHANNELS = new Set(["stable", "rc", "main"]);
 const VALID_THEMES = new Set(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);
@@ -51,7 +51,7 @@ function parseWispURL(raw) {
 }
 
 function parseHostList(raw) {
-  return parseAllowedHostsList(raw);
+  return validateAllowedHostsList(raw);
 }
 
 function fnv1aHex(text) {
@@ -65,10 +65,13 @@ function fnv1aHex(text) {
 
 export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
   const base = baseInstance && typeof baseInstance === "object" ? baseInstance : selfHostedProfile;
+  const baseAllowedHosts = Array.isArray(base.wisp?.allowedHosts)
+    ? validateAllowedHostsList(base.wisp.allowedHosts)
+    : [...DEFAULT_ALLOWED_HOSTS];
   const wisp = {
     enabled: base.wisp?.enabled !== false,
     url: base.wisp?.url || (base.wisp?.enabled === false ? "disabled" : "same-origin"),
-    allowedHosts: Array.isArray(base.wisp?.allowedHosts) ? [...base.wisp.allowedHosts] : ["*.apple.com", "s.mzstatic.com", "amp.shazam.com"],
+    allowedHosts: baseAllowedHosts,
     allowedOrigins: Array.isArray(base.wisp?.allowedOrigins) ? [...base.wisp.allowedOrigins] : ["same-origin"],
   };
   const next = { ...base, wisp };
@@ -170,12 +173,14 @@ export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
       changed.push(["wispUrl", parsed]);
     }
   }
-  if (typeof env.WISP_ALLOWED_HOSTS === "string" && env.WISP_ALLOWED_HOSTS.trim()) {
+  if (
+    env.WISP_ALLOWED_HOSTS !== undefined &&
+    env.WISP_ALLOWED_HOSTS !== null &&
+    !(typeof env.WISP_ALLOWED_HOSTS === "string" && !env.WISP_ALLOWED_HOSTS.trim())
+  ) {
     const hosts = parseHostList(env.WISP_ALLOWED_HOSTS);
-    if (hosts) {
-      next.wisp.allowedHosts = hosts;
-      changed.push(["wispHosts", hosts.join(",")]);
-    }
+    next.wisp.allowedHosts = hosts;
+    changed.push(["wispHosts", hosts.join(",")]);
   }
 
   return {

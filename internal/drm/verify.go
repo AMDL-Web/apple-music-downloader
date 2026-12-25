@@ -2,6 +2,7 @@ package drm
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -392,11 +393,24 @@ var (
 )
 
 const (
-	maxPlaylistRedirects    = 5
-	verifyHTTPTimeout       = 30 * time.Second
-	verifyDialTimeout       = 15 * time.Second
-	verifyTLSHandshakeLimit = 15 * time.Second
+	maxPlaylistRedirects       = 5
+	verifyHTTPTimeout          = 30 * time.Second
+	verifyDialTimeout          = 15 * time.Second
+	verifyTLSHandshakeLimit    = 15 * time.Second
+	verifyHappyEyeballsDelay   = 300 * time.Millisecond
+	verifyMinPerAddrDialBudget = 2 * time.Second
 )
+
+type unsafePlaylistURLError struct {
+	reason string
+}
+
+func (e unsafePlaylistURLError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrUnsafePlaylistURL, e.reason)
+}
+
+func (e unsafePlaylistURLError) Unwrap() error      { return ErrUnsafePlaylistURL }
+func (e unsafePlaylistURLError) NonRetryable() bool { return true }
 
 type ssrfGuardedTransport interface {
 	SSRFGuarded() bool
@@ -404,83 +418,337 @@ type ssrfGuardedTransport interface {
 
 type verifyProxyAddrKey struct{}
 
-var defaultVerifyHTTPClient = newGuardedVerifyHTTPClient()
+var (
+	defaultVerifyHTTPClient = newGuardedVerifyHTTPClient()
+	resolvePlaylistIPs      = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+)
 
 type verifyGuardedTransport struct {
-	base *http.Transport
+	base     http.RoundTripper
+	proxyURL func() string
 }
 
 func (t *verifyGuardedTransport) SSRFGuarded() bool { return true }
 
+func (t *verifyGuardedTransport) CloseIdleConnections() {
+	if c, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
 func (t *verifyGuardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil {
-		return nil, fmt.Errorf("%w: missing request URL", ErrUnsafePlaylistURL)
+		return nil, unsafePlaylistURLError{reason: "missing request URL"}
 	}
 	if _, err := validatePublicPlaylistURL(req.URL.String()); err != nil {
 		return nil, err
 	}
-	if proxyURL, err := http.ProxyFromEnvironment(req); err != nil {
-		return nil, err
-	} else if proxyURL != nil {
-		if proxyAddr := normalizedProxyHostPort(proxyURL); proxyAddr != "" {
+	var (
+		proxyU *url.URL
+		err    error
+	)
+	if t.proxyURL != nil {
+		if raw := t.proxyURL(); raw != "" {
+			proxyU, err = cdnhttp.ParseProxyURL(raw)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if proxyU == nil {
+		proxyU, err = http.ProxyFromEnvironment(req)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if proxyU != nil {
+		if proxyAddr := normalizedProxyHostPort(proxyU); proxyAddr != "" {
 			req = req.WithContext(context.WithValue(req.Context(), verifyProxyAddrKey{}, proxyAddr))
 		}
 	}
 	return t.base.RoundTrip(req)
 }
 
-func newGuardedVerifyHTTPClient() *http.Client {
-	baseDialer := &net.Dialer{
-		Timeout:   verifyDialTimeout,
-		KeepAlive: 30 * time.Second,
+func newGuardedPlaylistDialContext(
+	timeout time.Duration,
+	fallbackDelay time.Duration,
+	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if timeout <= 0 {
+		timeout = verifyDialTimeout
 	}
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
+	if fallbackDelay <= 0 {
+		fallbackDelay = verifyHappyEyeballsDelay
+	}
+	if lookupFn == nil {
+		lookupFn = resolvePlaylistIPs
+	}
+	if dialFn == nil {
+		d := &net.Dialer{
+			Timeout:   timeout,
+			KeepAlive: 30 * time.Second,
+		}
+		dialFn = d.DialContext
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if proxyAddr, ok := ctx.Value(verifyProxyAddrKey{}).(string); ok && proxyAddr != "" && strings.EqualFold(addr, proxyAddr) {
+			return dialFn(ctx, network, addr)
+		}
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+			if !isPublicGlobalIP(ip) {
+				return nil, unsafePlaylistURLError{reason: fmt.Sprintf("non-public IP %s", ip.Unmap())}
 			}
-			if proxyAddr, ok := ctx.Value(verifyProxyAddrKey{}).(string); ok && proxyAddr != "" && addr == proxyAddr {
-				return baseDialer.DialContext(ctx, network, addr)
+			dialCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			return dialFn(dialCtx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		}
+		canon := canonicalPlaylistHost(host)
+		if !isValidPublicPlaylistHostname(canon) {
+			return nil, unsafePlaylistURLError{reason: fmt.Sprintf("disallowed host %q", canon)}
+		}
+		dialCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		ips, err := lookupFn(dialCtx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("drm: no IP addresses resolved for %q", canon)
+		}
+		allowed := make([]netip.Addr, 0, len(ips))
+		for _, ip := range ips {
+			if !isPublicGlobalIP(ip) {
+				return nil, unsafePlaylistURLError{reason: fmt.Sprintf("%s resolved to non-public IP %s", canon, ip.Unmap())}
 			}
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
+			allowed = append(allowed, ip.Unmap())
+		}
+		return dialPublicPlaylistIPs(dialCtx, network, port, allowed, fallbackDelay, dialFn)
+	}
+}
+
+func dialPublicPlaylistIPs(
+	ctx context.Context,
+	network, port string,
+	addrs []netip.Addr,
+	fallbackDelay time.Duration,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) (net.Conn, error) {
+	filtered := filterPlaylistIPsForNetwork(network, addrs)
+	if len(filtered) == 0 {
+		return nil, fmt.Errorf("drm: no suitable IP addresses for network %q", network)
+	}
+	primaryIsV6 := filtered[0].Is6()
+	var primaries, fallbacks []netip.Addr
+	for _, ip := range filtered {
+		if ip.Is6() == primaryIsV6 {
+			primaries = append(primaries, ip)
+		} else {
+			fallbacks = append(fallbacks, ip)
+		}
+	}
+	if len(fallbacks) == 0 || fallbackDelay <= 0 {
+		return dialPlaylistSerial(ctx, network, port, primaries, dialFn)
+	}
+
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	defer raceCancel()
+	returned := make(chan struct{})
+	defer close(returned)
+
+	type dialResult struct {
+		conn    net.Conn
+		err     error
+		primary bool
+	}
+	results := make(chan dialResult)
+	primaryFailed := make(chan struct{})
+
+	startRacer := func(primary bool) {
+		var list []netip.Addr
+		if primary {
+			list = primaries
+		} else {
+			list = fallbacks
+		}
+		conn, err := dialPlaylistSerial(raceCtx, network, port, list, dialFn)
+		select {
+		case results <- dialResult{conn: conn, err: err, primary: primary}:
+		case <-returned:
+			if conn != nil {
+				_ = conn.Close()
 			}
-			if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
-				if !isPublicGlobalIP(ip) {
-					return nil, fmt.Errorf("%w: non-public IP %s", ErrUnsafePlaylistURL, ip.Unmap())
+		}
+	}
+
+	go startRacer(true)
+	go func() {
+		timer := time.NewTimer(fallbackDelay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-primaryFailed:
+		case <-raceCtx.Done():
+			select {
+			case results <- dialResult{err: raceCtx.Err(), primary: false}:
+			case <-returned:
+			}
+			return
+		}
+		startRacer(false)
+	}()
+
+	var primaryErr, fallbackErr error
+	for range 2 {
+		res := <-results
+		if res.err == nil {
+			raceCancel()
+			return res.conn, nil
+		}
+		if res.primary {
+			primaryErr = res.err
+			close(primaryFailed)
+		} else {
+			fallbackErr = res.err
+		}
+	}
+	if primaryErr != nil {
+		return nil, primaryErr
+	}
+	return nil, fallbackErr
+}
+
+func filterPlaylistIPsForNetwork(network string, addrs []netip.Addr) []netip.Addr {
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, ip := range addrs {
+		ip = ip.Unmap()
+		switch network {
+		case "tcp4":
+			if !ip.Is4() {
+				continue
+			}
+		case "tcp6":
+			if !ip.Is6() {
+				continue
+			}
+		}
+		out = append(out, ip)
+	}
+	return out
+}
+
+func dialPlaylistSerial(
+	ctx context.Context,
+	network, port string,
+	addrs []netip.Addr,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) (net.Conn, error) {
+	var lastErr error
+	for i, ip := range addrs {
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, err
+		}
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if dl, ok := ctx.Deadline(); ok && len(addrs)-i > 1 {
+			rem := time.Until(dl)
+			if rem <= 0 {
+				if lastErr != nil {
+					return nil, lastErr
 				}
-				return baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+				return nil, context.DeadlineExceeded
 			}
-			canon := canonicalPlaylistHost(host)
-			if !isValidPublicPlaylistHostname(canon) {
-				return nil, fmt.Errorf("%w: disallowed host %q", ErrUnsafePlaylistURL, canon)
+			share := rem / time.Duration(len(addrs)-i)
+			if share < verifyMinPerAddrDialBudget {
+				share = min(rem, verifyMinPerAddrDialBudget)
 			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("drm: no IP addresses resolved for %q", canon)
-			}
-			allowed := make([]netip.Addr, 0, len(ips))
-			for _, ip := range ips {
-				if !isPublicGlobalIP(ip) {
-					return nil, fmt.Errorf("%w: %s resolved to non-public IP %s", ErrUnsafePlaylistURL, canon, ip.Unmap())
-				}
-				allowed = append(allowed, ip.Unmap())
-			}
-			var lastErr error
-			for _, ip := range allowed {
-				conn, derr := baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if derr == nil {
-					return conn, nil
-				}
-				lastErr = derr
-			}
-			return nil, lastErr
+			attemptCtx, cancel = context.WithTimeout(ctx, share)
+		}
+		conn, err := dialFn(attemptCtx, network, net.JoinHostPort(ip.String(), port))
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+// NewGuardedProxyHTTPClient constructs a production *http.Client backed by
+// cdnhttp.ProxyTransport that dynamically follows proxyURL (falling back to
+// http.ProxyFromEnvironment when empty), retains scoped Apple GSA Root CAs,
+// and enforces DNS-pinned public-IP Happy Eyeballs dialing and redirect guards
+// at actual dial time. When baseTransport is non-nil (for example on js/wasm
+// Wisp transports), it is cloned as the underlying proxy transport base.
+func NewGuardedProxyHTTPClient(maxParallel int, proxyURL func() string, baseTransport *http.Transport) *http.Client {
+	return newGuardedProxyHTTPClientWith(maxParallel, proxyURL, baseTransport, verifyDialTimeout, verifyHappyEyeballsDelay, nil, nil)
+}
+
+func newGuardedProxyHTTPClientWith(
+	maxParallel int,
+	proxyURL func() string,
+	baseTransport *http.Transport,
+	dialTimeout time.Duration,
+	fallbackDelay time.Duration,
+	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) *http.Client {
+	if maxParallel <= 0 {
+		maxParallel = 1
+	}
+	if dialTimeout <= 0 {
+		dialTimeout = verifyDialTimeout
+	}
+	var base *http.Transport
+	if baseTransport != nil {
+		base = baseTransport.Clone()
+	} else {
+		base = &http.Transport{
+			DialContext:           newGuardedPlaylistDialContext(dialTimeout, fallbackDelay, lookupFn, dialFn),
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          max(64, maxParallel*4),
+			MaxIdleConnsPerHost:   max(16, maxParallel*2),
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   verifyTLSHandshakeLimit,
+			ResponseHeaderTimeout: verifyHTTPTimeout,
+			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		}
+	}
+	pt := cdnhttp.NewProxyTransport(proxyURL, cdnhttp.ProxyOptions{
+		MaxParallel:           maxParallel,
+		DialTimeout:           dialTimeout,
+		TLSHandshakeTimeout:   verifyTLSHandshakeLimit,
+		ResponseHeaderTimeout: verifyHTTPTimeout,
+		BaseTransport:         base,
+	})
+	return &http.Client{
+		Timeout: verifyHTTPTimeout,
+		Transport: &verifyGuardedTransport{
+			base:     pt,
+			proxyURL: proxyURL,
 		},
+		CheckRedirect: checkPlaylistRedirect(true, true),
+	}
+}
+
+func newGuardedVerifyHTTPClient() *http.Client {
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           newGuardedPlaylistDialContext(verifyDialTimeout, verifyHappyEyeballsDelay, nil, nil),
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   4,
@@ -636,26 +904,26 @@ func isApplePlaylistCDNHost(host string) bool {
 func validatePlaylistURLSyntax(rawURL string) (*url.URL, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" || strings.ContainsFunc(trimmed, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		return nil, fmt.Errorf("%w: invalid URL syntax", ErrUnsafePlaylistURL)
+		return nil, unsafePlaylistURLError{reason: "invalid URL syntax"}
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, fmt.Errorf("%w: malformed URL", ErrUnsafePlaylistURL)
+		return nil, unsafePlaylistURLError{reason: "malformed URL"}
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if (scheme != "http" && scheme != "https") || u.Opaque != "" || u.Host == "" || u.Hostname() == "" {
-		return nil, fmt.Errorf("%w: scheme must be http or https with a host", ErrUnsafePlaylistURL)
+		return nil, unsafePlaylistURLError{reason: "scheme must be http or https with a host"}
 	}
 	if u.User != nil {
-		return nil, fmt.Errorf("%w: embedded credentials are not allowed", ErrUnsafePlaylistURL)
+		return nil, unsafePlaylistURLError{reason: "embedded credentials are not allowed"}
 	}
 	if strings.Contains(u.Host, `\`) || strings.HasSuffix(u.Host, ":") {
-		return nil, fmt.Errorf("%w: invalid host or port", ErrUnsafePlaylistURL)
+		return nil, unsafePlaylistURLError{reason: "invalid host or port"}
 	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
-			return nil, fmt.Errorf("%w: invalid port", ErrUnsafePlaylistURL)
+			return nil, unsafePlaylistURLError{reason: "invalid port"}
 		}
 	}
 	return u, nil
@@ -669,12 +937,12 @@ func validatePublicPlaylistURL(rawURL string) (*url.URL, error) {
 	host := canonicalPlaylistHost(u.Hostname())
 	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
 		if !isPublicGlobalIP(ip) {
-			return nil, fmt.Errorf("%w: non-public IP %s", ErrUnsafePlaylistURL, ip.Unmap())
+			return nil, unsafePlaylistURLError{reason: fmt.Sprintf("non-public IP %s", ip.Unmap())}
 		}
 		return u, nil
 	}
 	if !isValidPublicPlaylistHostname(host) {
-		return nil, fmt.Errorf("%w: disallowed host %q", ErrUnsafePlaylistURL, host)
+		return nil, unsafePlaylistURLError{reason: fmt.Sprintf("disallowed host %q", host)}
 	}
 	return u, nil
 }
@@ -721,10 +989,10 @@ func stripPlaylistRedirectHeaders(req *http.Request) {
 func checkPlaylistRedirect(requirePublic, dialGuarded bool) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxPlaylistRedirects {
-			return fmt.Errorf("%w: too many redirects", ErrUnsafePlaylistURL)
+			return unsafePlaylistURLError{reason: "too many redirects"}
 		}
 		if req == nil || req.URL == nil {
-			return fmt.Errorf("%w: missing redirect URL", ErrUnsafePlaylistURL)
+			return unsafePlaylistURLError{reason: "missing redirect URL"}
 		}
 		if requirePublic {
 			if _, err := validatePublicPlaylistURL(req.URL.String()); err != nil {
@@ -745,12 +1013,12 @@ func checkPlaylistRedirect(requirePublic, dialGuarded bool) func(req *http.Reque
 		}
 		prev := via[len(via)-1].URL
 		if strings.EqualFold(prev.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-			return fmt.Errorf("%w: HTTPS to HTTP redirect downgrade blocked", ErrUnsafePlaylistURL)
+			return unsafePlaylistURLError{reason: "HTTPS to HTTP redirect downgrade blocked"}
 		}
 		sameOrigin := samePlaylistOriginOrUpgrade(prev, req.URL)
 		if !sameOrigin {
 			if !isApplePlaylistCDNHost(prev.Hostname()) || !isApplePlaylistCDNHost(req.URL.Hostname()) || !isStandardPlaylistPort(req.URL) {
-				return fmt.Errorf("%w: cross-host redirect from %s to %s blocked", ErrUnsafePlaylistURL, prev.Host, req.URL.Host)
+				return unsafePlaylistURLError{reason: fmt.Sprintf("cross-host redirect from %s to %s blocked", prev.Host, req.URL.Host)}
 			}
 			if _, err := validatePublicPlaylistURL(req.URL.String()); err != nil {
 				return err
@@ -766,6 +1034,15 @@ func checkPlaylistRedirect(requirePublic, dialGuarded bool) func(req *http.Reque
 }
 
 func precheckDirectPlaylistDNS(ctx context.Context, req *http.Request) error {
+	return precheckDirectPlaylistDNSWith(ctx, req, http.ProxyFromEnvironment, resolvePlaylistIPs)
+}
+
+func precheckDirectPlaylistDNSWith(
+	ctx context.Context,
+	req *http.Request,
+	proxyFn func(*http.Request) (*url.URL, error),
+	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
+) error {
 	if req == nil || req.URL == nil {
 		return nil
 	}
@@ -773,13 +1050,25 @@ func precheckDirectPlaylistDNS(ctx context.Context, req *http.Request) error {
 	if _, parseErr := netip.ParseAddr(host); parseErr == nil {
 		return nil
 	}
-	if proxyURL, perr := http.ProxyFromEnvironment(req); perr == nil && proxyURL == nil {
-		if ips, derr := net.DefaultResolver.LookupNetIP(ctx, "ip", host); derr == nil {
-			for _, ip := range ips {
-				if !isPublicGlobalIP(ip) {
-					return fmt.Errorf("%w: %s resolved to non-public IP %s", ErrUnsafePlaylistURL, host, ip.Unmap())
-				}
-			}
+	if proxyFn != nil {
+		proxyURL, perr := proxyFn(req)
+		if perr != nil {
+			return perr
+		}
+		if proxyURL != nil {
+			return nil
+		}
+	}
+	ips, derr := lookupFn(ctx, host)
+	if derr != nil {
+		return derr
+	}
+	if len(ips) == 0 {
+		return fmt.Errorf("drm: no IP addresses resolved for %q", host)
+	}
+	for _, ip := range ips {
+		if !isPublicGlobalIP(ip) {
+			return unsafePlaylistURLError{reason: fmt.Sprintf("%s resolved to non-public IP %s", host, ip.Unmap())}
 		}
 	}
 	return nil

@@ -283,40 +283,36 @@ func TestStoreVerifyPropagatesPersistenceErrorAndPreservesMemory(t *testing.T) {
 	}
 }
 
-func TestWriteFileAtomicAppliesACLBeforeWritingSecrets(t *testing.T) {
+func TestWriteFileAtomicCreatesPrivateTempAtomically(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "cred.wvd")
 
-	var aclCalls int
-	var sizeAtACL int64 = -1
-	err := writeFileAtomicWithACL(dst, []byte("private-drm-key"), 0o600, func(tmpPath string) error {
-		aclCalls++
-		info, err := os.Stat(tmpPath)
-		if err != nil {
-			return err
-		}
-		sizeAtACL = info.Size()
-		return nil
+	var createCalls int
+	err := writeFileAtomicWithCreate(dst, []byte("private-drm-key"), 0o600, func(d, pattern string) (*os.File, error) {
+		createCalls++
+		return os.CreateTemp(d, pattern)
 	})
 	if err != nil {
-		t.Fatalf("writeFileAtomicWithACL: %v", err)
+		t.Fatalf("writeFileAtomicWithCreate: %v", err)
 	}
-	if aclCalls != 1 || sizeAtACL != 0 {
-		t.Fatalf("aclCalls=%d sizeAtACL=%d, want 1 and 0 (must restrict ACL before writing bytes)", aclCalls, sizeAtACL)
+	if createCalls != 1 {
+		t.Fatalf("createCalls = %d, want 1", createCalls)
 	}
 
-	// ACL failure must abort before writing or replacing target and remove temp file.
-	aclErr := errors.New("acl failed")
-	if err := writeFileAtomicWithACL(dst, []byte("new-secret"), 0o600, func(string) error { return aclErr }); !errors.Is(err, aclErr) {
-		t.Fatalf("writeFileAtomicWithACL err = %v, want %v", err, aclErr)
+	// Private temp creation failure must abort before writing or replacing target.
+	aclErr := errors.New("create private temp failed")
+	if err := writeFileAtomicWithCreate(dst, []byte("new-secret"), 0o600, func(string, string) (*os.File, error) {
+		return nil, aclErr
+	}); !errors.Is(err, aclErr) {
+		t.Fatalf("writeFileAtomicWithCreate err = %v, want %v", err, aclErr)
 	}
 	got, err := os.ReadFile(dst)
 	if err != nil || string(got) != "private-drm-key" {
-		t.Fatalf("target changed on ACL failure: %q, %v", got, err)
+		t.Fatalf("target changed on private temp creation failure: %q, %v", got, err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
-		t.Fatalf("expected only target file in dir after ACL failure, got %v (%v)", entries, err)
+		t.Fatalf("expected only target file in dir after failure, got %v (%v)", entries, err)
 	}
 }

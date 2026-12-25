@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -305,6 +309,108 @@ func TestDefaultDRMHTTPClientAndRemoteWebPlaybackBlockSSRF(t *testing.T) {
 					t.Fatalf("valid Apple CDN URL failed: (%+v, %v)", vid, err)
 				}
 			})
+		}
+	})
+}
+
+type stubGuardedTransport struct{}
+
+func (stubGuardedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("unused")
+}
+func (stubGuardedTransport) SSRFGuarded() bool { return true }
+
+func TestGuardedDRMDialerHappyEyeballsIPv4FallbackAndGuardedTransport(t *testing.T) {
+	t.Parallel()
+
+	c := &Client{httpClient: &http.Client{Transport: stubGuardedTransport{}}}
+	if !c.enforcesPublicRemoteURLs() {
+		t.Fatal("enforcesPublicRemoteURLs() = false for SSRFGuarded transport, want true")
+	}
+
+	t.Run("blackholed IPv6 falls back to IPv4 and cancels IPv6", func(t *testing.T) {
+		t.Parallel()
+		v6Canceled := make(chan struct{}, 1)
+		var (
+			mu     sync.Mutex
+			dialed []string
+		)
+		dial := newGuardedDRMDialContext(
+			5*time.Second,
+			25*time.Millisecond,
+			func(_ context.Context, _ string) ([]netip.Addr, error) {
+				return []netip.Addr{
+					netip.MustParseAddr("2001:4860:4860::8888"),
+					netip.MustParseAddr("93.184.216.34"),
+				}, nil
+			},
+			func(ctx context.Context, _, addr string) (net.Conn, error) {
+				mu.Lock()
+				dialed = append(dialed, addr)
+				mu.Unlock()
+				if strings.HasPrefix(addr, "[2001:4860:4860::8888]") {
+					<-ctx.Done()
+					v6Canceled <- struct{}{}
+					return nil, ctx.Err()
+				}
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			},
+		)
+
+		start := time.Now()
+		conn, err := dial(t.Context(), "tcp", "mvod.itunes.apple.com:443")
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("dial failed: %v", err)
+		}
+		_ = conn.Close()
+		if elapsed > time.Second {
+			t.Fatalf("Happy Eyeballs fallback took %v, want << 1s", elapsed)
+		}
+		select {
+		case <-v6Canceled:
+		case <-time.After(time.Second):
+			t.Fatal("slow IPv6 dial was not canceled after IPv4 succeeded")
+		}
+		mu.Lock()
+		gotDialed := append([]string(nil), dialed...)
+		mu.Unlock()
+		if len(gotDialed) != 2 || gotDialed[0] != "[2001:4860:4860::8888]:443" || gotDialed[1] != "93.184.216.34:443" {
+			t.Fatalf("dialed = %v, want v6 then v4", gotDialed)
+		}
+	})
+
+	t.Run("fast IPv6 failure triggers immediate IPv4 fallback", func(t *testing.T) {
+		t.Parallel()
+		dial := newGuardedDRMDialContext(
+			5*time.Second,
+			2*time.Second,
+			func(_ context.Context, _ string) ([]netip.Addr, error) {
+				return []netip.Addr{
+					netip.MustParseAddr("2001:4860:4860::8888"),
+					netip.MustParseAddr("93.184.216.34"),
+				}, nil
+			},
+			func(_ context.Context, _, addr string) (net.Conn, error) {
+				if strings.HasPrefix(addr, "[2001:") {
+					return nil, errors.New("connect: network is unreachable")
+				}
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			},
+		)
+		start := time.Now()
+		conn, err := dial(t.Context(), "tcp", "mvod.itunes.apple.com:443")
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("dial failed: %v", err)
+		}
+		_ = conn.Close()
+		if elapsed > 500*time.Millisecond {
+			t.Fatalf("immediate fallback took %v, want < 500ms", elapsed)
 		}
 	})
 }

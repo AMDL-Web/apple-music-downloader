@@ -2,7 +2,7 @@ import { connect } from "cloudflare:sockets";
 import { isAllowed } from "./destination";
 
 const INITIAL_BUFFER_SIZE = 128;
-const MAX_STREAM_CREDITS = INITIAL_BUFFER_SIZE * 2;
+const CONTINUE_THRESHOLD = INITIAL_BUFFER_SIZE / 2;
 const MAX_CONCURRENT_STREAMS = 24;
 const CONNECT_BURST = 30;
 const CONNECT_REFILL_PER_SEC = 5;
@@ -154,14 +154,19 @@ export default {
 			st.writeHead = 0;
 		};
 
-		const terminateStream = (streamId: number, st: ActiveStream, closeReason?: number) => {
-			const removed = streams.delete(streamId);
+		const terminateStream = (streamId: number, st: ActiveStream, closeReason?: number): boolean => {
+			const isCurrent = streams.get(streamId) === st;
+			if (isCurrent) {
+				streams.delete(streamId);
+			}
+			const wasClosed = st.closed;
 			st.closed = true;
 			releaseStreamBuffers(st);
 			st.close();
-			if (removed && closeReason !== undefined) {
+			if (isCurrent && !wasClosed && closeReason !== undefined) {
 				safeSend(packet(PACKET_CLOSE, streamId, new Uint8Array([closeReason])));
 			}
+			return isCurrent && !wasClosed;
 		};
 
 		const closeAll = () => {
@@ -190,7 +195,7 @@ export default {
 		const drainStream = async (streamId: number, st: ActiveStream) => {
 			st.draining = true;
 			try {
-				while (!st.closed && !sessionClosed && st.writeHead < st.writeQueue.length) {
+				while (!st.closed && !sessionClosed && streams.get(streamId) === st && st.writeHead < st.writeQueue.length) {
 					const chunk = st.writeQueue[st.writeHead];
 					st.writeQueue[st.writeHead] = undefined as unknown as Uint8Array;
 					st.writeHead += 1;
@@ -210,17 +215,20 @@ export default {
 						terminateStream(streamId, st, CLOSE_UNEXPECTED);
 						return;
 					}
-					if (st.closed || sessionClosed) return;
+					if (st.closed || sessionClosed || streams.get(streamId) !== st) return;
 					st.touch();
 					st.drained += 1;
-					if (st.drained >= INITIAL_BUFFER_SIZE / 2) {
-						const pending = st.writeQueue.length - st.writeHead;
-						const avail = Math.max(0, INITIAL_BUFFER_SIZE - pending);
-						if (avail > 0) {
-							st.drained = 0;
-							st.credits = Math.min(MAX_STREAM_CREDITS, st.credits + avail);
-							safeSend(continuePacket(streamId, avail));
-						}
+					// Wisp v1 CONTINUE resets the client's credit counter to the
+					// advertised value (non-additive). Advertising exactly the
+					// drained frame count (>= CONTINUE_THRESHOLD) preserves
+					// credits + queued + inFlight + drained === INITIAL_BUFFER_SIZE
+					// so a compliant 16 KiB client with delayed CONTINUE + in-flight
+					// frames can always spend its full advertised window.
+					if (st.drained >= CONTINUE_THRESHOLD) {
+						const grant = st.drained;
+						st.drained = 0;
+						st.credits += grant;
+						safeSend(continuePacket(streamId, grant));
 					}
 				}
 			} finally {
@@ -297,6 +305,7 @@ export default {
 					};
 
 					active.touch = () => {
+						if (active.closed || sessionClosed || streams.get(streamId) !== active) return;
 						if (idleTimer !== undefined) clearTimeout(idleTimer);
 						idleTimer = setTimeout(() => {
 							terminateStream(streamId, active, CLOSE_TIMEOUT);
@@ -311,7 +320,7 @@ export default {
 						try {
 							for (;;) {
 								const { value, done } = await reader.read();
-								if (done) break;
+								if (done || active.closed || sessionClosed || streams.get(streamId) !== active) break;
 								if (value && value.byteLength > 0) {
 									active.touch();
 									if (!safeSend(packet(PACKET_DATA, streamId, value))) {

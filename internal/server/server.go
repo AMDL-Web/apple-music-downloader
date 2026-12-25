@@ -27,6 +27,7 @@ import (
 	"amdl/internal/api"
 	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
+	"amdl/internal/browsernet"
 	"amdl/internal/browserturn"
 	"amdl/internal/buildinfo"
 	"amdl/internal/cloudupload"
@@ -316,7 +317,8 @@ func Run(ctx context.Context, opts Options) (err error) {
 		applemusic.WithProxy(proxyFn),
 		applemusic.WithPlaybackHints(hints),
 	)
-	nativeHTTP := applemusic.NewProxyHTTPClient(max(cfg.Catalog.MaxParallelRequests, 16), proxyFn)
+	maxNative := max(cfg.Catalog.MaxParallelRequests, 16)
+	nativeHTTP := drm.NewGuardedProxyHTTPClient(maxNative, proxyFn, browsernet.ControlTransport(maxNative))
 	sharedAMP := ampapi.NewClient(ampapi.Config{
 		HTTPClient:             nativeHTTP,
 		Logger:                 logSystem.Logger.With("component", "ampapi"),

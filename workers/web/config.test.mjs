@@ -44,7 +44,23 @@ test("built-in self-hosted and demo profiles load with expected defaults", () =>
 test("Wisp host and origin rules accept valid patterns and reject dangerous wildcards", () => {
   assert.equal(validateHostRule("*.Apple.COM"), "*.apple.com");
   assert.equal(validateHostRule("wm.example.com"), "wm.example.com");
-  for (const bad of ["", "*", "*.", "*.com", "*apple.com", "a/b", "host:443", ".apple.com"]) {
+  for (const bad of [
+    "",
+    "*",
+    "*.",
+    "*.com",
+    "*apple.com",
+    "a/b",
+    "host:443",
+    ".apple.com",
+    "localhost",
+    "bad_host.example.com",
+    "*.bad_host.example.com",
+    "127.0.0.1?.apple.com",
+    "a..apple.com",
+    "-bad.apple.com",
+    "bad-.apple.com",
+  ]) {
     assert.throws(() => validateHostRule(bad), `expected ${bad} to fail`);
   }
 
@@ -187,7 +203,7 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
   assert.equal(overridden.instance.wisp.url, "disabled");
   assert.deepEqual(overridden.instance.wisp.allowedHosts, ["*.apple.com", "wrapper.example.com"]);
 
-  // Invalid dashboard overrides are ignored rather than crashing requests.
+  // Invalid cosmetic dashboard overrides are ignored rather than crashing requests.
   const bad = applyRuntimeEnvOverrides(base, {
     AMDL_DEFAULT_THEME: "nonexistent",
     AMDL_DEFAULT_ATMOS: "bogus",
@@ -195,7 +211,6 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
     AMDL_WRAPPER_URL: "https://user:pass@wrapper.example.com",
     AMDL_WRAPPER_RATE_LIMIT: "9999",
     WISP_URL: "https://not-ws.example.com",
-    WISP_ALLOWED_HOSTS: "127.0.0.1?.apple.com, a..apple.com",
   });
   assert.equal(bad.overrideRev, "");
   assert.equal(bad.instance.defaultTheme, "album-glass");
@@ -204,6 +219,43 @@ test("runtime env overrides adjust channels, branding, theme, upstream, and Wisp
   assert.equal(bad.instance.wrapperUrl, "");
   assert.equal(bad.instance.wisp.url, "same-origin");
   assert.deepEqual(bad.instance.wisp.allowedHosts, ["*.apple.com", "s.mzstatic.com", "amp.shazam.com"]);
+
+  // Invalid WISP_ALLOWED_HOSTS (build config, runtime env, or base instance)
+  // must fail explicitly via the shared strict host-list parser instead of
+  // silently falling back while the page displays a divergent custom list.
+  for (const badHosts of [
+    "bad_host.example.com",
+    "*.apple.com, bad_host.example.com",
+    "127.0.0.1?.apple.com, a..apple.com",
+    "*.",
+  ]) {
+    assert.throws(
+      () => applyRuntimeEnvOverrides(base, { WISP_ALLOWED_HOSTS: badHosts }),
+      /Invalid Wisp host rule/,
+      `expected runtime override to fail on ${badHosts}`,
+    );
+  }
+  assert.throws(
+    () =>
+      applyRuntimeEnvOverrides(
+        { ...base, wisp: { ...base.wisp, allowedHosts: ["*.apple.com", "bad_host.example.com"] } },
+        {},
+      ),
+    /Invalid Wisp host rule/,
+  );
+  assert.throws(
+    () =>
+      validateInstanceConfig({
+        schema: 1,
+        mode: "self-hosted",
+        title: "My AMDL",
+        bucket: "my-bucket",
+        onboarding: "none",
+        channels: ["stable"],
+        wisp: { enabled: true, url: "same-origin", allowedHosts: ["*.apple.com", "bad_host.example.com"] },
+      }),
+    /Invalid Wisp host rule/,
+  );
 });
 
 test("wrangler.jsonc and package.json stay valid for Deploy to Cloudflare and coexist with cf deploy", () => {

@@ -150,3 +150,87 @@ func TestDirectMediaStartsBeforeEOF(t *testing.T) {
 		t.Fatal("body read blocked after cancellation")
 	}
 }
+
+func TestDirectMediaEnforcesManualRedirectSafety(t *testing.T) {
+	setupMediaReader(t)
+	g := js.Global()
+	origFetch := g.Get("fetch")
+	origLocation := g.Get("location")
+	defer g.Set("fetch", origFetch)
+	defer g.Set("location", origLocation)
+
+	var seenRedirectOpt string
+	var nextResp js.Value
+	fetch := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		seenRedirectOpt = args[1].Get("redirect").String()
+		return g.Get("Promise").Call("resolve", nextResp)
+	})
+	defer fetch.Release()
+	g.Set("fetch", fetch)
+	g.Set("location", map[string]any{"origin": "http://127.0.0.1:18080"})
+
+	t.Run("passes redirect manual and blocks opaqueredirect", func(t *testing.T) {
+		seenRedirectOpt = ""
+		nextResp = js.ValueOf(map[string]any{
+			"type":   "opaqueredirect",
+			"status": 0,
+		})
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://aod.itunes.apple.com/master.m3u8", nil)
+		_, err := DirectMediaTransport().RoundTrip(req)
+		if !errors.Is(err, ErrUnsafeBrowserRedirect) {
+			t.Fatalf("opaqueredirect err = %v, want ErrUnsafeBrowserRedirect", err)
+		}
+		if seenRedirectOpt != "manual" {
+			t.Fatalf("fetch redirect option = %q, want manual", seenRedirectOpt)
+		}
+	})
+
+	t.Run("blocks unsafe visible 302 targets and allows Apple CDN 302", func(t *testing.T) {
+		for _, target := range []string{
+			"http://127.0.0.1:18081/secret",
+			"http://169.254.169.254/latest/meta-data/",
+			"file:///etc/passwd",
+			"http://aod.itunes.apple.com/downgrade.m3u8",
+			"https://evil.example/stolen.m3u8",
+		} {
+			nextResp = g.Get("Response").New(nil, map[string]any{
+				"status":  302,
+				"headers": map[string]any{"Location": target},
+			})
+			req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://aod.itunes.apple.com/master.m3u8", nil)
+			if _, err := DirectMediaTransport().RoundTrip(req); !errors.Is(err, ErrUnsafeBrowserRedirect) {
+				t.Errorf("302 -> %q err = %v, want ErrUnsafeBrowserRedirect", target, err)
+			}
+		}
+
+		// Valid Apple CDN 302 is returned intact so http.Client.CheckRedirect can follow it.
+		nextResp = g.Get("Response").New(nil, map[string]any{
+			"status":  302,
+			"headers": map[string]any{"Location": "https://aod-ssl.itunes.apple.com/master.m3u8"},
+		})
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://aod.itunes.apple.com/master.m3u8", nil)
+		res, err := DirectMediaTransport().RoundTrip(req)
+		if err != nil {
+			t.Fatalf("valid Apple CDN 302 err = %v", err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != 302 || res.Header.Get("Location") != "https://aod-ssl.itunes.apple.com/master.m3u8" {
+			t.Fatalf("unexpected 302 response: status=%d loc=%q", res.StatusCode, res.Header.Get("Location"))
+		}
+	})
+
+	t.Run("allows same-origin local media and blocks cross-origin loopback", func(t *testing.T) {
+		nextResp = g.Get("Response").New("ok", map[string]any{"status": 200})
+		sameReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:18080/api/v1/player/local/1", nil)
+		res, err := DirectMediaTransport().RoundTrip(sameReq)
+		if err != nil {
+			t.Fatalf("same-origin local media err = %v", err)
+		}
+		_ = res.Body.Close()
+
+		crossReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:19999/secret", nil)
+		if _, err := DirectMediaTransport().RoundTrip(crossReq); !errors.Is(err, ErrUnsafeBrowserRedirect) {
+			t.Fatalf("cross-origin loopback err = %v, want ErrUnsafeBrowserRedirect", err)
+		}
+	})
+}

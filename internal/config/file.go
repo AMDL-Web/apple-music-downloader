@@ -110,14 +110,25 @@ func saveEditableFields(path string, cfg Config) error {
 
 // WriteFileAtomic writes data via a random temporary file and rename, so a
 // crash cannot leave a truncated config and a pre-planted fixed-name symlink
-// cannot redirect the write. Owner-only modes also apply an owner-only NTFS
-// DACL on Windows before writing secret bytes.
+// cannot redirect the write. Owner-only modes create the temporary file
+// atomically with a protected owner-only NTFS DACL on Windows from creation
+// time (zero parent ACL inheritance window).
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
-	return writeFileAtomicWithACL(path, data, mode, sysproc.RestrictPrivateFileACL)
+	return writeFileAtomicWithCreate(path, data, mode, sysproc.CreatePrivateTemp)
 }
 
-func writeFileAtomicWithACL(path string, data []byte, mode os.FileMode, restrictACL func(string) error) error {
-	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+func writeFileAtomicWithCreate(path string, data []byte, mode os.FileMode, createPrivateTemp func(dir, pattern string) (*os.File, error)) error {
+	dir := filepath.Dir(path)
+	pattern := "." + filepath.Base(path) + ".tmp-*"
+	var (
+		file *os.File
+		err  error
+	)
+	if mode.Perm()&0o077 == 0 && createPrivateTemp != nil {
+		file, err = createPrivateTemp(dir, pattern)
+	} else {
+		file, err = os.CreateTemp(dir, pattern)
+	}
 	if err != nil {
 		return err
 	}
@@ -126,12 +137,6 @@ func writeFileAtomicWithACL(path string, data []byte, mode os.FileMode, restrict
 	if err := file.Chmod(mode); err != nil {
 		file.Close()
 		return err
-	}
-	if mode.Perm()&0o077 == 0 && restrictACL != nil {
-		if err := restrictACL(tmp); err != nil {
-			file.Close()
-			return err
-		}
 	}
 	if _, err := file.Write(data); err != nil {
 		file.Close()

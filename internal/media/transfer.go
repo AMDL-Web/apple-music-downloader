@@ -83,7 +83,11 @@ var errTransferStalled = cdnhttp.ErrTransferStalled
 // failed scheme, host, private-IP, or redirect safety validation.
 var ErrUnsafeMediaURL = errors.New("media: unsafe media URL")
 
-const maxMediaRedirects = 5
+const (
+	maxMediaRedirects         = 5
+	mediaHappyEyeballsDelay   = 300 * time.Millisecond
+	mediaMinPerAddrDialBudget = 2 * time.Second
+)
 
 type unsafeMediaURLError struct {
 	reason string
@@ -350,11 +354,19 @@ func guardMediaClient(client *http.Client) (*http.Client, bool, bool) {
 		return defaultGuardedMediaClient(), true, true
 	}
 	requirePublic, dialGuarded := isGuardedMediaClient(client)
-	if client.CheckRedirect != nil {
-		return client, requirePublic, dialGuarded
-	}
+	check := checkMediaRedirect(requirePublic, dialGuarded)
+	orig := client.CheckRedirect
 	cp := *client
-	cp.CheckRedirect = checkMediaRedirect(requirePublic, dialGuarded)
+	if orig == nil {
+		cp.CheckRedirect = check
+	} else {
+		cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if err := check(req, via); err != nil {
+				return err
+			}
+			return orig(req, via)
+		}
+	}
 	return &cp, requirePublic, dialGuarded
 }
 
@@ -366,13 +378,23 @@ func precheckDirectMediaDNS(ctx context.Context, req *http.Request) error {
 	if _, parseErr := netip.ParseAddr(host); parseErr == nil {
 		return nil
 	}
-	if proxyURL, perr := http.ProxyFromEnvironment(req); perr == nil && proxyURL == nil {
-		if ips, derr := net.DefaultResolver.LookupNetIP(ctx, "ip", host); derr == nil {
-			for _, ip := range ips {
-				if !isPublicMediaIP(ip) {
-					return unsafeMediaURLError{reason: fmt.Sprintf("host %q resolved to non-public IP %s", host, ip.Unmap())}
-				}
-			}
+	proxyURL, perr := http.ProxyFromEnvironment(req)
+	if perr != nil {
+		return perr
+	}
+	if proxyURL != nil {
+		return nil
+	}
+	ips, derr := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if derr != nil {
+		return derr
+	}
+	if len(ips) == 0 {
+		return fmt.Errorf("media: no IP addresses resolved for %q", host)
+	}
+	for _, ip := range ips {
+		if !isPublicMediaIP(ip) {
+			return unsafeMediaURLError{reason: fmt.Sprintf("host %q resolved to non-public IP %s", host, ip.Unmap())}
 		}
 	}
 	return nil
@@ -431,16 +453,39 @@ func isConfiguredEnvProxyAddr(addr string) bool {
 }
 
 func guardedMediaDialContext(timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	baseDialer := &net.Dialer{
-		Timeout:   timeout,
-		KeepAlive: 30 * time.Second,
+	return newGuardedMediaDialContext(timeout, mediaHappyEyeballsDelay, nil, nil)
+}
+
+func newGuardedMediaDialContext(
+	timeout time.Duration,
+	fallbackDelay time.Duration,
+	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if timeout <= 0 {
+		timeout = transportDialTimeout
+	}
+	if fallbackDelay <= 0 {
+		fallbackDelay = mediaHappyEyeballsDelay
+	}
+	if lookupFn == nil {
+		lookupFn = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
+	}
+	if dialFn == nil {
+		baseDialer := &net.Dialer{
+			Timeout:   timeout,
+			KeepAlive: 30 * time.Second,
+		}
+		dialFn = baseDialer.DialContext
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if isConfiguredEnvProxyAddr(addr) {
-			return baseDialer.DialContext(ctx, network, addr)
+			return dialFn(ctx, network, addr)
 		}
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -450,13 +495,17 @@ func guardedMediaDialContext(timeout time.Duration) func(ctx context.Context, ne
 			if !isPublicMediaIP(ip) {
 				return nil, unsafeMediaURLError{reason: fmt.Sprintf("non-public IP %s", ip.Unmap())}
 			}
-			return baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			dialCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			return dialFn(dialCtx, network, net.JoinHostPort(ip.Unmap().String(), port))
 		}
 		canon := canonicalHost(host)
 		if !isValidPublicMediaHostname(canon) {
 			return nil, unsafeMediaURLError{reason: fmt.Sprintf("disallowed host %q", canon)}
 		}
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		dialCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		ips, err := lookupFn(dialCtx, host)
 		if err != nil {
 			return nil, err
 		}
@@ -470,16 +519,160 @@ func guardedMediaDialContext(timeout time.Duration) func(ctx context.Context, ne
 			}
 			allowed = append(allowed, ip.Unmap())
 		}
-		var lastErr error
-		for _, ip := range allowed {
-			conn, derr := baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if derr == nil {
-				return conn, nil
-			}
-			lastErr = derr
-		}
-		return nil, lastErr
+		return dialPublicMediaIPs(dialCtx, network, port, allowed, fallbackDelay, dialFn)
 	}
+}
+
+func dialPublicMediaIPs(
+	ctx context.Context,
+	network, port string,
+	addrs []netip.Addr,
+	fallbackDelay time.Duration,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) (net.Conn, error) {
+	filtered := filterMediaIPsForNetwork(network, addrs)
+	if len(filtered) == 0 {
+		return nil, fmt.Errorf("media: no suitable IP addresses for network %q", network)
+	}
+	primaryIsV6 := filtered[0].Is6()
+	var primaries, fallbacks []netip.Addr
+	for _, ip := range filtered {
+		if ip.Is6() == primaryIsV6 {
+			primaries = append(primaries, ip)
+		} else {
+			fallbacks = append(fallbacks, ip)
+		}
+	}
+	if len(fallbacks) == 0 || fallbackDelay <= 0 {
+		return dialMediaSerial(ctx, network, port, primaries, dialFn)
+	}
+
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	defer raceCancel()
+	returned := make(chan struct{})
+	defer close(returned)
+
+	type dialResult struct {
+		conn    net.Conn
+		err     error
+		primary bool
+	}
+	results := make(chan dialResult)
+	primaryFailed := make(chan struct{})
+
+	startRacer := func(primary bool) {
+		var list []netip.Addr
+		if primary {
+			list = primaries
+		} else {
+			list = fallbacks
+		}
+		conn, err := dialMediaSerial(raceCtx, network, port, list, dialFn)
+		select {
+		case results <- dialResult{conn: conn, err: err, primary: primary}:
+		case <-returned:
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	}
+
+	go startRacer(true)
+	go func() {
+		timer := time.NewTimer(fallbackDelay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-primaryFailed:
+		case <-raceCtx.Done():
+			select {
+			case results <- dialResult{err: raceCtx.Err(), primary: false}:
+			case <-returned:
+			}
+			return
+		}
+		startRacer(false)
+	}()
+
+	var primaryErr, fallbackErr error
+	for range 2 {
+		res := <-results
+		if res.err == nil {
+			raceCancel()
+			return res.conn, nil
+		}
+		if res.primary {
+			primaryErr = res.err
+			close(primaryFailed)
+		} else {
+			fallbackErr = res.err
+		}
+	}
+	if primaryErr != nil {
+		return nil, primaryErr
+	}
+	return nil, fallbackErr
+}
+
+func filterMediaIPsForNetwork(network string, addrs []netip.Addr) []netip.Addr {
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, ip := range addrs {
+		ip = ip.Unmap()
+		switch network {
+		case "tcp4":
+			if !ip.Is4() {
+				continue
+			}
+		case "tcp6":
+			if !ip.Is6() {
+				continue
+			}
+		}
+		out = append(out, ip)
+	}
+	return out
+}
+
+func dialMediaSerial(
+	ctx context.Context,
+	network, port string,
+	addrs []netip.Addr,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) (net.Conn, error) {
+	var lastErr error
+	for i, ip := range addrs {
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, err
+		}
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if dl, ok := ctx.Deadline(); ok && len(addrs)-i > 1 {
+			rem := time.Until(dl)
+			if rem <= 0 {
+				if lastErr != nil {
+					return nil, lastErr
+				}
+				return nil, context.DeadlineExceeded
+			}
+			share := rem / time.Duration(len(addrs)-i)
+			if share < mediaMinPerAddrDialBudget {
+				share = min(rem, mediaMinPerAddrDialBudget)
+			}
+			attemptCtx, cancel = context.WithTimeout(ctx, share)
+		}
+		conn, err := dialFn(attemptCtx, network, net.JoinHostPort(ip.String(), port))
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func lookupPublicMediaIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {

@@ -1,10 +1,15 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  DEFAULT_ALLOWED_HOSTS,
+  DEFAULT_ALLOWED_ORIGINS,
+  parseHostRule,
+  validateAllowedHostsList,
+} from "./wisp.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-export const DEFAULT_ALLOWED_HOSTS = Object.freeze(["*.apple.com", "s.mzstatic.com", "amp.shazam.com"]);
-export const DEFAULT_ALLOWED_ORIGINS = Object.freeze(["same-origin"]);
+export { DEFAULT_ALLOWED_HOSTS, DEFAULT_ALLOWED_ORIGINS };
 export const ALL_CHANNELS = Object.freeze(["stable", "rc", "main"]);
 export const BUILTIN_THEMES = Object.freeze(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);
 export const ATMOS_MODES = Object.freeze(["ec3", "headphones", "speakers"]);
@@ -28,21 +33,15 @@ function fail(message) {
 
 export function validateHostRule(raw) {
   if (typeof raw !== "string") fail(`Invalid Wisp host rule: ${String(raw)}`);
-  const rule = raw.trim().toLowerCase();
-  if (!rule || rule.length > 253 || /[\s/@:]/.test(rule)) {
-    fail(`Invalid Wisp host rule: ${raw}`);
-  }
-  if (rule === "*" || rule === "*.") {
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "*" || trimmed === "*.") {
     fail(`Wildcard Wisp host rule must specify a parent domain: ${raw}`);
   }
-  if (rule.startsWith("*.")) {
-    const base = rule.slice(2);
-    if (!base || base.includes("*") || base.startsWith(".") || base.endsWith(".") || !base.includes(".")) {
+  const rule = parseHostRule(raw);
+  if (!rule) {
+    if (trimmed.startsWith("*.")) {
       fail(`Invalid Wisp wildcard host rule: ${raw}`);
     }
-    return rule;
-  }
-  if (rule.includes("*") || rule.startsWith(".") || rule.endsWith(".")) {
     fail(`Invalid Wisp host rule: ${raw}`);
   }
   return rule;
@@ -182,7 +181,9 @@ export function validateInstanceConfig(raw) {
     }
     wispUrl = parsed.href;
   }
-  const allowedHosts = (Array.isArray(wispRaw.allowedHosts) ? wispRaw.allowedHosts : DEFAULT_ALLOWED_HOSTS).map(validateHostRule);
+  const allowedHosts = Array.isArray(wispRaw.allowedHosts)
+    ? validateAllowedHostsList(wispRaw.allowedHosts)
+    : [...DEFAULT_ALLOWED_HOSTS];
   const allowedOrigins = (Array.isArray(wispRaw.allowedOrigins) ? wispRaw.allowedOrigins : DEFAULT_ALLOWED_ORIGINS).map(validateOriginRule);
   let wrapperRateLimit = null;
   if (raw.wrapperRateLimit !== undefined && raw.wrapperRateLimit !== null) {

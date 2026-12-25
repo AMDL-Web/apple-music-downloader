@@ -2,4 +2,12 @@
 
 package app
 
-func restrictPrivateFileACL(string) error { return nil }
+import (
+	"os"
+
+	"amdl/internal/sysproc"
+)
+
+func createPrivateTemp(dir, pattern string) (*os.File, error) {
+	return sysproc.CreatePrivateTemp(dir, pattern)
+}

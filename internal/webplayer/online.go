@@ -20,6 +20,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/internal/browsernet"
+	"amdl/internal/media"
 	"amdl/internal/playerrpc"
 	"amdl/internal/wrapper"
 )
@@ -90,9 +91,17 @@ func (s *Service) newOwnerHTTPClient() (*cdnhttp.EdgeTransport, *http.Client) {
 	hc := &http.Client{Timeout: 30 * time.Second}
 	if pt := browsernet.PlaylistRoundTripper(8); pt != nil {
 		hc.Transport = pt
+		hc.CheckRedirect = media.CheckPlaybackRedirect(true, true)
 	} else if s.cfg.NewPlaybackTransport != nil {
 		edge = s.cfg.NewPlaybackTransport()
-		hc.Transport = edge
+		if edge != nil {
+			hc.Transport = edge
+			hc.CheckRedirect = media.CheckPlaybackRedirect(true, true)
+		} else {
+			hc = media.NewDefaultPlaybackHTTPClient(30 * time.Second)
+		}
+	} else {
+		hc.CheckRedirect = media.CheckPlaybackRedirect(false, false)
 	}
 	return edge, hc
 }

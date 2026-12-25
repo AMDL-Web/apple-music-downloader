@@ -461,47 +461,43 @@ func TestEnsureFileFromEmbeddedExample(t *testing.T) {
 	}
 }
 
-func TestWriteFileAtomicAppliesACLBeforeWritingPrivateConfig(t *testing.T) {
+func TestWriteFileAtomicCreatesPrivateTempAtomically(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "config.yaml")
 
-	var aclCalls int
-	var sizeAtACL int64 = -1
-	err := writeFileAtomicWithACL(dst, []byte("wrapper:\n  token: secret\n"), 0o600, func(tmpPath string) error {
-		aclCalls++
-		info, err := os.Stat(tmpPath)
-		if err != nil {
-			return err
-		}
-		sizeAtACL = info.Size()
-		return nil
+	var createCalls int
+	err := writeFileAtomicWithCreate(dst, []byte("wrapper:\n  token: secret\n"), 0o600, func(d, pattern string) (*os.File, error) {
+		createCalls++
+		return os.CreateTemp(d, pattern)
 	})
 	if err != nil {
-		t.Fatalf("writeFileAtomicWithACL(0600): %v", err)
+		t.Fatalf("writeFileAtomicWithCreate(0600): %v", err)
 	}
-	if aclCalls != 1 || sizeAtACL != 0 {
-		t.Fatalf("aclCalls=%d sizeAtACL=%d, want 1 and 0 (must restrict ACL before writing bytes)", aclCalls, sizeAtACL)
+	if createCalls != 1 {
+		t.Fatalf("createCalls = %d, want 1 for private mode 0600", createCalls)
 	}
 
-	// Non-private mode must skip owner-only ACL restriction.
+	// Non-private mode must skip owner-only private temp creation.
 	var publicCalls int
-	if err := writeFileAtomicWithACL(filepath.Join(dir, "public.txt"), []byte("ok"), 0o644, func(string) error {
+	if err := writeFileAtomicWithCreate(filepath.Join(dir, "public.txt"), []byte("ok"), 0o644, func(d, pattern string) (*os.File, error) {
 		publicCalls++
-		return nil
+		return os.CreateTemp(d, pattern)
 	}); err != nil {
-		t.Fatalf("writeFileAtomicWithACL(0644): %v", err)
+		t.Fatalf("writeFileAtomicWithCreate(0644): %v", err)
 	}
 	if publicCalls != 0 {
 		t.Fatalf("publicCalls = %d, want 0 for mode 0644", publicCalls)
 	}
 
-	// ACL failure must abort and clean up temporary file without touching target.
+	// Private temp creation failure must abort without touching target.
 	wantErr := os.ErrPermission
-	if err := writeFileAtomicWithACL(dst, []byte("overwritten"), 0o600, func(string) error { return wantErr }); err != wantErr {
+	if err := writeFileAtomicWithCreate(dst, []byte("overwritten"), 0o600, func(string, string) (*os.File, error) {
+		return nil, wantErr
+	}); err != wantErr {
 		t.Fatalf("err = %v, want %v", err, wantErr)
 	}
 	if raw, err := os.ReadFile(dst); err != nil || !strings.Contains(string(raw), "secret") {
-		t.Fatalf("config changed on ACL failure: %q, %v", raw, err)
+		t.Fatalf("config changed on private temp creation failure: %q, %v", raw, err)
 	}
 }
