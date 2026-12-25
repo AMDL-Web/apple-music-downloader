@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -1631,8 +1632,32 @@ func (a *App) skeletonSongCard(slot int, cwFn func() float32) {
 	})
 }
 
+// catalogAlbumURL builds a canonical Apple Music album URL when storefront and
+// albumID are present, preserving storefront without leaking a track URL onto
+// AlbumPage.Hit.URL.
+func catalogAlbumURL(storefront, albumID string) string {
+	sf := strings.ToLower(strings.TrimSpace(storefront))
+	if len(sf) != 2 || sf[0] < 'a' || sf[0] > 'z' || sf[1] < 'a' || sf[1] > 'z' || albumID == "" {
+		return ""
+	}
+	return "https://music.apple.com/" + sf + "/album/" + albumID
+}
+
+func (a *App) songAlbumHit(h client.SearchHit, albumID, sf string, r *domain.ResourceMark) client.SearchHit {
+	if sf == "" && a.Store.Search.Result != nil {
+		sf = a.Store.Search.Result.Storefront
+	}
+	return client.SearchHit{
+		Type: "album", ID: albumID, URL: catalogAlbumURL(sf, albumID),
+		Name: firstNonEmptyStr(h.AlbumName, h.Name), ArtistName: h.ArtistName, ArtistID: h.ArtistID,
+		ArtistCredits: h.ArtistCredits, ArtworkURL: h.ArtworkURL,
+		ArtworkBgColor: h.ArtworkBgColor, ArtworkTextColor1: h.ArtworkTextColor1, ArtworkTextColor2: h.ArtworkTextColor2,
+		ArtworkTextColor3: h.ArtworkTextColor3, ArtworkTextColor4: h.ArtworkTextColor4, Resource: r,
+	}
+}
+
 // openSongCard opens a clicked song card's active job, downloaded place, or
-// parent album page when its URL carries an album id, else downloads it.
+// parent album page when its metadata or URL carries an album id, else downloads it.
 func (a *App) openSongCard(h client.SearchHit, mark store.MarkState, job string) {
 	switch mark {
 	case store.MarkActive:
@@ -1644,12 +1669,13 @@ func (a *App) openSongCard(h client.SearchHit, mark store.MarkState, job string)
 		a.openSongPlace(h, job)
 		return
 	}
+	albumID, sf := h.AlbumID, store.LinkStorefront(h.URL)
 	if u, err := ampapi.ParseURL(h.URL, "album"); err == nil && u.Type == ampapi.TypeAlbum && u.ID != "" {
-		a.OpenAlbum(client.SearchHit{
-			Type: "album", ID: u.ID, Name: firstNonEmptyStr(h.AlbumName, h.Name), ArtistName: h.ArtistName, ArtistID: h.ArtistID,
-			ArtworkURL: h.ArtworkURL, ArtworkBgColor: h.ArtworkBgColor, ArtworkTextColor1: h.ArtworkTextColor1,
-			ArtworkTextColor2: h.ArtworkTextColor2, ArtworkTextColor3: h.ArtworkTextColor3, ArtworkTextColor4: h.ArtworkTextColor4,
-		})
+		albumID = cmp.Or(albumID, u.ID)
+		sf = cmp.Or(u.Storefront, sf)
+	}
+	if albumID != "" {
+		a.OpenAlbum(a.songAlbumHit(h, albumID, sf, nil))
 		return
 	}
 	a.download(h)
@@ -1665,9 +1691,7 @@ func (a *App) openSongPlace(h client.SearchHit, job string) {
 	if r := a.Store.HitRecord(h); r != nil {
 		switch r.Kind {
 		case domain.ResourceAlbum:
-			a.OpenAlbum(client.SearchHit{Type: "album", ID: r.ID, Name: h.AlbumName, ArtistName: h.ArtistName, ArtistID: h.ArtistID, ArtworkURL: h.ArtworkURL,
-				ArtworkBgColor: h.ArtworkBgColor, ArtworkTextColor1: h.ArtworkTextColor1, ArtworkTextColor2: h.ArtworkTextColor2,
-				ArtworkTextColor3: h.ArtworkTextColor3, ArtworkTextColor4: h.ArtworkTextColor4, Resource: r})
+			a.OpenAlbum(a.songAlbumHit(h, r.ID, store.LinkStorefront(h.URL), r))
 		}
 	}
 }

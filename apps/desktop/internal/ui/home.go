@@ -780,23 +780,19 @@ func focusRingWhenFn(el ui.Element, radius func() float32, show func() bool) {
 func (a *App) fieldKey(key ui.TextKey) bool {
 	s := a.Store
 	term, long := a.searchText()
-	search := term != "" && !long
+	browse := (term != "" && !long) || s.Search.Artist.ID != ""
 	switch {
 	case key.Key == ui.KeyEnter && key.Mods == ui.Cmd:
-		if len(s.Startable()) > 0 {
-			s.Submit()
-			a.Sync()
-		} else if search {
+		if a.dockShown() {
+			a.submitLinks()
+		} else if browse {
 			a.actOnHit()
 		}
 		return true
-	case key.Key == ui.KeyEnter && key.Mods == 0 && len(s.Omni.Links) > 0 && !strings.Contains(s.Omni.Text, "\n"):
-		if len(s.Startable()) > 0 {
-			s.Submit()
-			a.Sync()
-		}
+	case key.Key == ui.KeyEnter && key.Mods == 0 && a.dockShown() && !strings.Contains(s.Omni.Text, "\n"):
+		a.submitLinks()
 		return true
-	case !search || key.Mods != 0:
+	case !browse || key.Mods != 0:
 		return false
 	case key.Key == ui.KeyEnter:
 		a.actOnHit()
@@ -834,9 +830,18 @@ func (a *App) clearField() {
 func (a *App) homeKeys() {
 	a.ensureSignals()
 	s := a.Store
-	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
-		s.Submit()
-		a.Sync()
+	ui.Show(func() bool {
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
+		_ = a.sig.fly.Get()
+		return a.linksInteractive()
+	}, func() {
+		ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
+			if ui.Current().ShortcutRepeated() {
+				return
+			}
+			a.submitLinks()
+		})
 	})
 	ui.Show(func() bool {
 		_ = a.sig.revOmni.Get()

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -341,4 +343,138 @@ func TestFailPendingDirectSubmitsNotifiesOnBootFailure(t *testing.T) {
 	if len(s.pendingDirectSubmits) != 0 {
 		t.Fatalf("pendingDirectSubmits = %d, want 0 after FailPendingDirectSubmits", len(s.pendingDirectSubmits))
 	}
+}
+
+func TestOmniSubmitPreservesEditsPrunesTakenAndRetries(t *testing.T) {
+	t.Parallel()
+	const (
+		linkA, linkB      = "https://music.apple.com/us/album/a/1001", "https://music.apple.com/us/album/b/1002"
+		goodURL, refURL   = "https://music.apple.com/us/album/g/1", "https://music.apple.com/us/album/r/2"
+		failURL, pendURL  = "https://music.apple.com/us/album/f/3", "https://music.apple.com/us/album/p/4"
+		unsupURL, heldURL = "https://music.apple.com/us/curator/c/5", "https://music.apple.com/us/album/h/6"
+	)
+	urlsOf := func(ls []*Link) []string {
+		out := make([]string, len(ls))
+		for i, l := range ls {
+			out[i] = l.URL
+		}
+		return out
+	}
+	readyLink := func(u, id string) *Link {
+		return &Link{URL: u, State: LinkReady, Lookup: client.Lookup{Type: "album", ID: id, Title: id, TrackCount: 5, Storefront: "us"}}
+	}
+
+	// in-flight edits survive completion and duplicate Submit() is ignored.
+	for _, tc := range []struct {
+		name, edit, wantText string
+		wantLinks            []string
+	}{
+		{"replace-search", "yorushika", "yorushika", nil},
+		{"replace-link", linkB, linkB, []string{linkB}},
+		{"append-link", linkA + "\n" + linkB, linkB, []string{linkB}},
+		{"append-search", linkA + "\nyorushika", "yorushika", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			started, gate := make(chan struct{}, 1), make(chan struct{})
+			var posts atomic.Int32
+			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /api/v1/lookup":
+					testkit.Reply(w, http.StatusOK, client.Lookup{Type: "album", ID: "1002", Title: "B", TrackCount: 6, Storefront: "us"})
+				case "POST /api/v1/downloads":
+					posts.Add(1)
+					var req domain.DownloadRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					<-gate
+					testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: 1, Results: []domain.SubmitResult{{URL: req.URLs[0], Status: domain.SubmitAccepted}}})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			s.Omni.Text, s.Omni.Links = linkA, []*Link{readyLink(linkA, "1001")}
+			s.Submit()
+			s.Submit()
+			select {
+			case <-started:
+			case <-time.After(testkit.Stall):
+				close(gate)
+				t.Fatal("download request never arrived")
+			}
+			s.SetOmniText(tc.edit)
+			close(gate)
+			settle(func() bool { return !s.Omni.Submitting })
+			if posts.Load() != 1 || s.Omni.Text != tc.wantText || s.Omni.Result != nil || !slices.Equal(urlsOf(s.Omni.Links), tc.wantLinks) {
+				t.Fatalf("posts=%d text=%q links=%v result=%+v", posts.Load(), s.Omni.Text, urlsOf(s.Omni.Links), s.Omni.Result)
+			}
+		})
+	}
+
+	// partial submit prunes only taken links, keeps others intact, retries cleanly.
+	t.Run("partial-taken-and-retry", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var batches [][]string
+		var step atomic.Int32
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "POST /api/v1/lookup":
+				testkit.Reply(w, http.StatusOK, client.Lookup{Type: "album", ID: "3", Title: "Recovered", TrackCount: 7, Storefront: "us"})
+			case "POST /api/v1/downloads":
+				var req domain.DownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				batches = append(batches, slices.Clone(req.URLs))
+				mu.Unlock()
+				switch step.Add(1) {
+				case 1:
+					testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+						Accepted: 1, Rejected: 1,
+						Results: []domain.SubmitResult{
+							{URL: goodURL, Status: domain.SubmitAccepted},
+							{URL: refURL, Status: domain.SubmitQueueFull, Error: &domain.SubmitError{Code: domain.SubmitCodeQueueFull, Message: "full"}},
+						},
+					})
+				case 2:
+					testkit.Fail(w, http.StatusBadGateway, "upstream_error", "temporary failure")
+				default:
+					res := domain.BatchSubmitResponse{Accepted: len(req.URLs)}
+					for _, u := range req.URLs {
+						res.Results = append(res.Results, domain.SubmitResult{URL: u, Status: domain.SubmitAccepted})
+					}
+					testkit.Reply(w, http.StatusAccepted, res)
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		failL, pendL, heldL := &Link{URL: failURL, State: LinkFailed, ErrCode: "upstream_timeout"}, &Link{URL: pendURL, State: LinkPending}, readyLink(heldURL, "6")
+		heldL.Lookup.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "6", State: domain.RecordComplete, TracksDone: 5, TracksWanted: 5, WantedAll: true}
+		s.Omni.Text = strings.Join([]string{goodURL, refURL, failURL, pendURL, unsupURL, heldURL}, "\n")
+		s.Omni.Links = []*Link{readyLink(goodURL, "1"), readyLink(refURL, "2"), failL, pendL, {URL: unsupURL, State: LinkUnsupported}, heldL}
+		s.Submit()
+		settle(func() bool { return !s.Omni.Submitting })
+		if !slices.Equal(urlsOf(s.Omni.Links), []string{refURL, failURL, pendURL, unsupURL, heldURL}) || s.Omni.Links[1] != failL || s.Omni.Links[2] != pendL || s.Omni.Result == nil {
+			t.Fatalf("after partial: links=%v result=%+v", urlsOf(s.Omni.Links), s.Omni.Result)
+		}
+		s.RetryLink(failURL)
+		settle(func() bool { return failL.State == LinkReady })
+		s.SetOmniText(refURL + "\n" + failURL)
+		s.Submit()
+		settle(func() bool { return !s.Omni.Submitting })
+		if len(s.Omni.Links) != 2 {
+			t.Fatalf("after 502: links=%d", len(s.Omni.Links))
+		}
+		s.Submit()
+		settle(func() bool { return !s.Omni.Submitting })
+		mu.Lock()
+		defer mu.Unlock()
+		if s.Omni.Text != "" || len(s.Omni.Links) != 0 || s.Omni.Result != nil || len(batches) != 3 || !slices.Equal(batches[2], []string{refURL, failURL}) {
+			t.Fatalf("final: text=%q links=%d batches=%v", s.Omni.Text, len(s.Omni.Links), batches)
+		}
+	})
 }

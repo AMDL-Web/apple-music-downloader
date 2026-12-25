@@ -171,6 +171,9 @@ func (s *Store) showCachedSearch(term string) bool {
 	if ok {
 		q.Term, q.Status, q.Result, q.Stale, q.Err, q.More = term, SearchReady, &r, false, "", nil
 		s.markDirty(DirtySearch)
+		if q.Focus == "music-videos" {
+			s.ensureFocusedGroup(q.Focus)
+		}
 	}
 	return ok
 }
