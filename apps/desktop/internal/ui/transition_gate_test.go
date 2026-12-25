@@ -489,22 +489,6 @@ func rgbaL1(a, b color.RGBA) float64 {
 	return (d(a.R, b.R) + d(a.G, b.G) + d(a.B, b.B)) / 3.0
 }
 
-func regionMeanAbsDiff(a, b *image.RGBA, r ui.Rect) float64 {
-	bnds := a.Bounds().Intersect(b.Bounds())
-	x0, y0 := max(int(math.Floor(float64(r.X)))-1, bnds.Min.X), max(int(math.Floor(float64(r.Y)))-1, bnds.Min.Y)
-	x1, y1 := min(int(math.Ceil(float64(r.X+r.W)))+1, bnds.Max.X), min(int(math.Ceil(float64(r.Y+r.H)))+1, bnds.Max.Y)
-	if x0 >= x1 || y0 >= y1 {
-		return 0
-	}
-	var sum float64
-	for y := y0; y < y1; y++ {
-		for x := x0; x < x1; x++ {
-			sum += rgbaL1(a.RGBAAt(x, y), b.RGBAAt(x, y))
-		}
-	}
-	return sum / float64((x1-x0)*(y1-y0))
-}
-
 // TestAlbumFiguresSearchReadyLockstepFade verifies that when an album opened
 // from Apple Library resolves SearchReady at rest (after the opening cover
 // flight has settled), all four hero figures (RELEASED, GENRE, LENGTH, TRACKS)
