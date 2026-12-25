@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"math"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -669,21 +668,21 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 		s.BorderWidth(1, 0, 1, 0), s.BorderColor(adaptiveInk.Line),
 	).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+			dir, base := splitDisplayPath(k.path)
 			ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
 				if k.saved {
 					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(adaptiveInk.OK), s.NoShrink(true))
 					metaText(locales.TrackStateSaved(), 11.5).Style(s.FontWeight(600), s.TextColor(adaptiveInk.OK), s.NoShrink(true))
 				}
 				if k.path != "" {
-					ui.Text(filepath.Base(k.path)).Tooltip(k.path).Style(
+					ui.Text(base).Tooltip(k.path).Style(
 						s.FontSize(13), s.FontWeight(600), s.TextColor(adaptiveInk.Fg),
 						s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Shrink(1), s.MinWidth(0),
 					)
 				}
 			})
 			if k.path != "" {
-				dir := filepath.Dir(k.path)
-				if dir == "." {
+				if dir == "." || dir == "" {
 					dir = k.path
 				}
 				mono(dir, 11.5).Tooltip(k.path).Style(

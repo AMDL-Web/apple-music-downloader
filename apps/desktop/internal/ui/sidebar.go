@@ -413,7 +413,12 @@ func (a *App) updateSlot() {
 			return uk
 		})
 		ui.Box().Key("update-slot-wrap").Style(
-			style.Padding(0, 0, 8, 0),
+			style.Dynamic(func() style.Attr {
+				if a.sidebarCompact() {
+					return style.Padding(0, 0, 6, 0)
+				}
+				return style.Padding(0, 0, 8, 0)
+			}),
 			a.revealMotion(),
 		).Children(func() {
 			ui.DynamicOn(func() updateKey {
@@ -429,7 +434,7 @@ func (a *App) updateSlot() {
 				if uk.breaking {
 					softBg, badgeBg, iconFg, subFg, ic = adaptiveInk.BadSoft, adaptiveInk.Bad, adaptiveInk.Raise, adaptiveInk.Bad, icWarn
 				}
-				card := ui.ButtonBase().Key("update-prompt").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
+				card := ui.ButtonBase().Key("update-prompt").Style(a.sidebarCardPadding(), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
 				paintSideFill(card, softBg, adaptiveInk.Track)
 				card.OnClick(func() {
 					if uk.demo {
@@ -529,7 +534,7 @@ func (a *App) serverCard() {
 		_ = a.sig.appRuntime.Get()
 		return a.serverState()
 	}
-	card := ui.ButtonBase().Key("server").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
+	card := ui.ButtonBase().Key("server").Style(a.sidebarCardPadding(), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
 		Label(locales.SidebarConnectionSettings())
 	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	card.OnClick(func() {
@@ -577,6 +582,24 @@ func hostOf(u string) string {
 		u = u[i+3:]
 	}
 	return strings.TrimSuffix(u, "/")
+}
+
+// sidebarCompact reports when the window is near its 560 DIP minimum height
+// so the footer cards (connection, update, maintenance) trim vertical padding
+// and keep the worst-case 5-nav + mini-player + 4-card stack inside 560 DIP
+// across taller DirectWrite and CJK fonts without altering taller windows.
+func (a *App) sidebarCompact() bool {
+	h := a.winHeight()
+	return h > 0 && h < 600
+}
+
+func (a *App) sidebarCardPadding() style.Attr {
+	return style.Dynamic(func() style.Attr {
+		if a.sidebarCompact() {
+			return style.Padding(5, 10)
+		}
+		return style.Padding(9, 10)
+	})
 }
 
 // nowHeight is the height of the card of the job downloading now, and

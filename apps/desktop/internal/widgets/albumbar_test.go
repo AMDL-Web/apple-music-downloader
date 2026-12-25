@@ -156,14 +156,17 @@ func TestAlbumBarSolidCellFastPathMatchesClippedFill(t *testing.T) {
 		Working:   toUI(red),
 		Live:      style.RGBA(255, 255, 255, 0.32),
 		Track:     toUI(grey),
-		Height:    8,
+		Height:    10,
 	}
 	// Render bar with fast path vs reference clipped-per-cell rendering.
+	// Height 10 DIP (20 px at 2x) keeps the same 2.5 DIP (5 px) corner radius
+	// while leaving straight-edge interior scanlines well past Apple's
+	// continuous-corner extent (1.528665 * 5 ≈ 7.64 px) on macOS.
 	render := func(useFast bool) ([]uint8, int, int) {
 		tt := ui.NewTester(func() {
-			ui.Box().Style(style.Width(220), style.Height(8)).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box().Style(style.Width(220), style.Height(10)).Draw(func(p *ui.Painter, r ui.Rect) {
 				d := newAlbumDraw()
-				d.b, d.h, d.live, d.done = bar, 8, float32(bar.Album.Live), float32(bar.Album.Done)
+				d.b, d.h, d.live, d.done = bar, 10, float32(bar.Album.Live), float32(bar.Album.Done)
 				if useFast {
 					d.draw(p, r)
 					return
@@ -177,7 +180,7 @@ func TestAlbumBarSolidCellFastPathMatchesClippedFill(t *testing.T) {
 				}
 				d.p = nil
 			})
-		}, 220, 8)
+		}, 220, 10)
 		defer tt.Close()
 		tt.SetScale(2)
 		tt.Frame()
@@ -189,9 +192,10 @@ func TestAlbumBarSolidCellFastPathMatchesClippedFill(t *testing.T) {
 	if len(got) != len(want) {
 		t.Fatalf("len mismatch: got %d want %d", len(got), len(want))
 	}
-	// Interior scanlines (away from the 2.5 DIP corner AA arc) must match
-	// pixel-for-pixel across solid runs, boundary splits, live fill, and empty track.
-	for y := 6; y < h-6; y++ {
+	// Interior scanlines (past both circular 5 px and macOS continuous ~7.64 px
+	// corner AA arcs) must match pixel-for-pixel across solid runs, boundary
+	// splits, live fill, and empty track.
+	for y := 8; y < h-8; y++ {
 		for x := 0; x < w; x++ {
 			off := (y*w + x) * 4
 			for c := range 4 {
@@ -204,13 +208,13 @@ func TestAlbumBarSolidCellFastPathMatchesClippedFill(t *testing.T) {
 	}
 	// Verify solidCellColor classifies uniform cells vs mid-cell boundaries accurately.
 	d := newAlbumDraw()
-	d.b, d.h, d.live, d.done, d.span = bar, 8, float32(bar.Album.Live), float32(bar.Album.Done), 222
+	d.b, d.h, d.live, d.done, d.span = bar, 10, float32(bar.Album.Live), float32(bar.Album.Done), 222
 	cell := d.span / 8
 	liveEnd := d.span * d.live
 	doneEnd := d.span * d.done
 	wantSolid := []bool{true, true, true, true, false, false, false, true}
 	tt := ui.NewTester(func() {
-		ui.Box().Style(style.Width(220), style.Height(8)).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(220), style.Height(10)).Draw(func(p *ui.Painter, r ui.Rect) {
 			th := p.Theme()
 			for i, expect := range wantSolid {
 				c0 := float32(i) * cell

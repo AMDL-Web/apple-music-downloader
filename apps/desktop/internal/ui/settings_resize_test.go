@@ -122,8 +122,9 @@ func TestMigrationCaptionDesktopLineBox(t *testing.T) {
 	mobileSettleFrames(tt, 8)
 	sub := a.toolSubText(client.UpgradeToolFaststartM4A)
 	r, ok := tt.Find(sub)
-	if !ok || r.H > 15 {
-		t.Errorf("desktop migration caption has extra line spacing: %v", r)
+	nat := a.uiCtx().ShapeText(sub, style.Of(style.FontSize(12), style.SingleLine(true)), 0).Height
+	if !ok || r.H > nat+0.5 {
+		t.Errorf("desktop migration caption has extra line spacing: %v (natural single-line %.1f)", r, nat)
 	}
 }
 

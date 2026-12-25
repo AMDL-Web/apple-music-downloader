@@ -256,12 +256,20 @@ func TestArtistVideoShelfWithoutMotion(t *testing.T) {
 	if a.searchSel != "music-video:203" || a.searchReveal {
 		t.Errorf("down did not reveal same column in second row: %q, pending=%t", a.searchSel, a.searchReveal)
 	}
+	// Selecting the second row may scroll it slightly upward on taller font
+	// metrics (e.g. DirectWrite) when its caption crosses the 800 DIP bottom
+	// edge; keep its post-scroll frame as the reference before switching to
+	// ArtistIncludeAll so grid stability is still strictly verified.
+	afterKey := videoBounds(t, tt, "Clip 3")
+	if afterKey.X != next.X || afterKey.W != next.W || afterKey.H != next.H || afterKey.Y > next.Y {
+		t.Errorf("keyboard reveal reshaped second-row MV poster: before=%v after=%v", next, afterKey)
+	}
 	// An artist with no primary releases can open directly on video results.
 	ar.Include = domain.ArtistIncludeAll
 	ar.Sections = []client.ArtistSection{{ID: domain.ArtistIncludeMusicVideos, Count: len(ar.Albums.Items)}}
 	a.Sync()
 	tt.Frame()
-	if b := videoBounds(t, tt, "Clip 3"); b != next || a.searchSections()[0].cols != 3 {
-		t.Errorf("default video-only shelf lost its grid: %v", b)
+	if b := videoBounds(t, tt, "Clip 3"); b != afterKey || a.searchSections()[0].cols != 3 {
+		t.Errorf("default video-only shelf lost its grid: got %v want %v", b, afterKey)
 	}
 }

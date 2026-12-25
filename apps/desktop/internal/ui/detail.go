@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"path"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -360,16 +359,61 @@ func specKnown(it domain.JobItem) bool {
 	return it.Codec != "" && (!strings.EqualFold(it.Codec, "alac") || it.BitDepth > 0 && it.SampleRate > 0)
 }
 
+// splitDisplayPath splits a backend file path into its parent directory and
+// base file name using the separator of the machine that wrote it, because a
+// remote backend's paths belong to its OS rather than this client's.
+func splitDisplayPath(p string) (dir, base string) {
+	if p == "" {
+		return "", ""
+	}
+	if strings.Contains(p, "/") && !strings.Contains(p, `\`) {
+		return path.Dir(p), path.Base(p)
+	}
+	if strings.Contains(p, `\`) {
+		trimmed := p
+		for len(trimmed) > 1 && strings.HasSuffix(trimmed, `\`) {
+			if (len(trimmed) == 3 && trimmed[1] == ':') || trimmed == `\\` {
+				break
+			}
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		idx := strings.LastIndexByte(trimmed, '\\')
+		if idx < 0 {
+			return ".", trimmed
+		}
+		base = trimmed[idx+1:]
+		dir = trimmed[:idx]
+		switch {
+		case dir == "":
+			dir = `\`
+		case len(dir) == 2 && dir[1] == ':':
+			dir += `\`
+		case dir == `\`:
+			dir = trimmed
+		}
+		return dir, base
+	}
+	return ".", p
+}
+
 // savedDir is the folder a job's tracks went to, from the first track's
 // output path, with the separator of the machine that wrote it: a remote
 // backend's paths are its own, not this computer's.
 func savedDir(j *store.Job) string {
 	for _, it := range j.Items {
 		if p := it.OutputPath; p != "" {
-			if strings.Contains(p, "/") && !strings.Contains(p, `\`) {
-				return path.Dir(p) + "/"
+			dir, _ := splitDisplayPath(p)
+			if dir == "" || dir == "." {
+				return ""
 			}
-			return filepath.Dir(p) + `\`
+			sep := `\`
+			if strings.Contains(p, "/") && !strings.Contains(p, `\`) {
+				sep = "/"
+			}
+			if strings.HasSuffix(dir, sep) {
+				return dir
+			}
+			return dir + sep
 		}
 	}
 	return ""
