@@ -21745,13 +21745,13 @@ func (msgs Messages) UpgradeALACRepairFactVerifyTitle() string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairFactVerifyTitle", nil)
 }
 
-// UpgradeALACRepairFactVerifyBody says "Checks proof SHA-256, surviving high bits, and post-patch decode locally."
+// UpgradeALACRepairFactVerifyBody says "Verifies proof SHA-256, surviving bits, and post-patch decode locally."
 // in the language the app shows.
 func UpgradeALACRepairFactVerifyBody() string {
 	return Catalog.Say("upgradeALACRepairFactVerifyBody", nil)
 }
 
-// UpgradeALACRepairFactVerifyBody says "Checks proof SHA-256, surviving high bits, and post-patch decode locally."
+// UpgradeALACRepairFactVerifyBody says "Verifies proof SHA-256, surviving bits, and post-patch decode locally."
 // in the language of msgs.
 func (msgs Messages) UpgradeALACRepairFactVerifyBody() string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairFactVerifyBody", nil)
@@ -21769,13 +21769,13 @@ func (msgs Messages) UpgradeALACRepairFactInPlaceTitle() string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairFactInPlaceTitle", nil)
 }
 
-// UpgradeALACRepairFactInPlaceBody says "Patches only damaged tail bits and clears AlacBroken without shifting audio data."
+// UpgradeALACRepairFactInPlaceBody says "Patches damaged tail bits and clears AlacBroken without shifting audio."
 // in the language the app shows.
 func UpgradeALACRepairFactInPlaceBody() string {
 	return Catalog.Say("upgradeALACRepairFactInPlaceBody", nil)
 }
 
-// UpgradeALACRepairFactInPlaceBody says "Patches only damaged tail bits and clears AlacBroken without shifting audio data."
+// UpgradeALACRepairFactInPlaceBody says "Patches damaged tail bits and clears AlacBroken without shifting audio."
 // in the language of msgs.
 func (msgs Messages) UpgradeALACRepairFactInPlaceBody() string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairFactInPlaceBody", nil)
@@ -21793,13 +21793,13 @@ func (msgs Messages) UpgradeALACRepairFactScopeTitle() string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairFactScopeTitle", nil)
 }
 
-// UpgradeALACRepairFactScopeBody says "Repair damaged tracks in amdl.db or scan any folder of .m4a files with ISRCs."
+// UpgradeALACRepairFactScopeBody says "Repair damaged tracks in amdl.db or scan any folder of .m4a files."
 // in the language the app shows.
 func UpgradeALACRepairFactScopeBody() string {
 	return Catalog.Say("upgradeALACRepairFactScopeBody", nil)
 }
 
-// UpgradeALACRepairFactScopeBody says "Repair damaged tracks in amdl.db or scan any folder of .m4a files with ISRCs."
+// UpgradeALACRepairFactScopeBody says "Repair damaged tracks in amdl.db or scan any folder of .m4a files."
 // in the language of msgs.
 func (msgs Messages) UpgradeALACRepairFactScopeBody() string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairFactScopeBody", nil)
@@ -21817,13 +21817,13 @@ func (msgs Messages) UpgradeALACRepairFactSafetyTitle() string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairFactSafetyTitle", nil)
 }
 
-// UpgradeALACRepairFactSafetyBody says "Writes beside each track, preserves mtime, and leaves unmatched files untouched."
+// UpgradeALACRepairFactSafetyBody says "Writes atomically, preserves mtime, and skips unmatched tracks safely."
 // in the language the app shows.
 func UpgradeALACRepairFactSafetyBody() string {
 	return Catalog.Say("upgradeALACRepairFactSafetyBody", nil)
 }
 
-// UpgradeALACRepairFactSafetyBody says "Writes beside each track, preserves mtime, and leaves unmatched files untouched."
+// UpgradeALACRepairFactSafetyBody says "Writes atomically, preserves mtime, and skips unmatched tracks safely."
 // in the language of msgs.
 func (msgs Messages) UpgradeALACRepairFactSafetyBody() string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairFactSafetyBody", nil)
@@ -21925,25 +21925,25 @@ func (msgs Messages) FieldALACRepairMarkLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairMarkLabel", nil)
 }
 
-// FieldALACRepairMarkHelpRepaired says "Clears AlacBroken, writes AlacRepaired, and shows a repaired badge."
+// FieldALACRepairMarkHelpRepaired says "Clears AlacBroken, writes AlacRepaired, and shows repaired."
 // in the language the app shows.
 func FieldALACRepairMarkHelpRepaired() string {
 	return Catalog.Say("fieldALACRepairMarkHelpRepaired", nil)
 }
 
-// FieldALACRepairMarkHelpRepaired says "Clears AlacBroken, writes AlacRepaired, and shows a repaired badge."
+// FieldALACRepairMarkHelpRepaired says "Clears AlacBroken, writes AlacRepaired, and shows repaired."
 // in the language of msgs.
 func (msgs Messages) FieldALACRepairMarkHelpRepaired() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairMarkHelpRepaired", nil)
 }
 
-// FieldALACRepairMarkHelpClear says "Removes AlacBroken and clears the database damage record completely."
+// FieldALACRepairMarkHelpClear says "Removes AlacBroken and clears the DB damage record."
 // in the language the app shows.
 func FieldALACRepairMarkHelpClear() string {
 	return Catalog.Say("fieldALACRepairMarkHelpClear", nil)
 }
 
-// FieldALACRepairMarkHelpClear says "Removes AlacBroken and clears the database damage record completely."
+// FieldALACRepairMarkHelpClear says "Removes AlacBroken and clears the DB damage record."
 // in the language of msgs.
 func (msgs Messages) FieldALACRepairMarkHelpClear() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairMarkHelpClear", nil)

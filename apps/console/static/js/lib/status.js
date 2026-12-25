@@ -560,7 +560,7 @@ export function alacDamageView(dmg, sampleRate = 0) {
   const patched = Number(dmg.patched_packets) || 0;
   const confirmedEscape = escaped > 0;
   const count = confirmedEscape ? escaped : patched;
-  if (count <= 0) return null;
+  if (count <= 0 && !dmg.remote_repaired) return null;
   const invisible = Number(dmg.invisible_damaged_frames) || 0;
   const indices = Array.isArray(dmg.frame_indices) ? dmg.frame_indices.filter((n) => Number.isFinite(n) && n > 0) : [];
   const spf = Number(dmg.samples_per_frame) || 4096;
