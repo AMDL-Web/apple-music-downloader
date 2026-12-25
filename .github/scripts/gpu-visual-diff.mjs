@@ -591,6 +591,10 @@ function auditInteractiveHandlers(repoDir, cov) {
   };
 }
 
+export function coveragePct(covered, total) {
+  return total ? Number(((covered / total) * 100).toFixed(1)) : 100;
+}
+
 function auditChangedLineCoverage(cov, touchedByFile) {
   let executableTouched = 0;
   let coveredTouched = 0;
@@ -616,7 +620,7 @@ function auditChangedLineCoverage(cov, touchedByFile) {
   return {
     executableTouched,
     coveredTouched,
-    pct: executableTouched ? Number(((coveredTouched / executableTouched) * 100).toFixed(1)) : 100,
+    pct: coveragePct(coveredTouched, executableTouched),
     uncoveredBlocks,
   };
 }
@@ -1732,7 +1736,7 @@ export function evaluateDiffCoverageGate(changedLines, { minDiffCoverage = null,
   if (changedLines.executableTouched < minStmts) {
     return { failed: false, reason: null };
   }
-  if (changedLines.pct >= minDiffCoverage) {
+  if (changedLines.coveredTouched * 100 >= changedLines.executableTouched * minDiffCoverage) {
     return { failed: false, reason: null };
   }
   const thresholdNote = minStmts > 0 ? ` (min ${minDiffCoverage}% when >= ${minStmts} touched stmts)` : ` (min ${minDiffCoverage}%)`;
@@ -1920,9 +1924,8 @@ export async function runGpuVisualDiff(opts, deps = {}) {
       let changedLines = null;
       if (!opts.selfOnly) {
         const touched = collectChangedUiLines(headRepoDir, baseSha, opts.head);
-        if (touched.size > 0) {
-          changedLines = auditChangedLineCoverage(parsed, touched);
-        }
+        // Explicit zero counts distinguish a clean diff from missing evidence.
+        changedLines = auditChangedLineCoverage(parsed, touched);
       }
       const handlers = auditInteractiveHandlers(headDir, parsed);
       coverage = {

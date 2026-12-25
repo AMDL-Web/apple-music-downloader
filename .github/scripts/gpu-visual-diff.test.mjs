@@ -223,6 +223,12 @@ test('evaluateDiffCoverageGate blocks unexercised new UI dialogs while ignoring 
   );
   assert.equal(covered.failed, false);
 
+  // A one-decimal display rounds 100/501 up to 20.0. Policy uses counts.
+  assert.equal(evaluateDiffCoverageGate(
+    { executableTouched: 501, coveredTouched: 100, pct: 20 },
+    { minDiffCoverage: 20, minDiffStmts: 20 },
+  ).failed, true);
+
   // Disabled gate (0 or null) passes.
   assert.equal(
     evaluateDiffCoverageGate({ executableTouched: 250, coveredTouched: 0, pct: 0 }, { minDiffCoverage: 0, minDiffStmts: 20 }).failed,

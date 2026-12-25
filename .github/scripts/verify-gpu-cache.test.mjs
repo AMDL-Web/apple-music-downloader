@@ -807,6 +807,10 @@ test('AMDL_GPU_DIFF_MIN_COV, mid-run mutations, broken snapshots, early failure 
 test('software renderers, --renderer auto, motion subtest skips, and structured gpu-visual-diff receipts are enforced', async (t) => {
   const { root, defaultProbes } = createFakeRepo(t);
   const cleanEnv = { ...process.env, AMDL_SKIP_GPU_TESTS: '', AMDL_SKIP_GPU_BANDING: '', AMDL_GPU_DIFF_ALLOW: '', AMDL_GPU_DIFF_MIN_COV: '' };
+  const coverage = {
+    totalStmts: 200, coveredStmts: 100,
+    changedLines: { executableTouched: 100, coveredTouched: 28, pct: 28 },
+  };
   const makeDoc = (overrides = {}) => {
     const counts = overrides.counts ?? { total: 4, pass: 4, new: 0, ignored: 0, changed: 0, fail: 0 };
     const scenes = overrides.scenes ?? [
@@ -818,7 +822,7 @@ test('software renderers, --renderer auto, motion subtest skips, and structured 
     for (const [i, row] of scenes.entries()) row.kind = ['screen', 'action', 'roundtrip', 'settings-auto'][i % 4];
     if (scenes.length > 2) scenes[2].selfParity = { peer: scenes[0].id, failed: false };
     const baseSha = git(root, ['rev-parse', 'origin/main']);
-    return { mode: 'base-vs-head', baseSha, baseLabel: `origin/main (${baseSha.slice(0, 8)})`, baseFallback: null, strictMode: true, scenesFilter: 'desktop', counts, scenes, diffCovGate: { failed: false }, ignoreBypassError: null, manifestIssues: [], ...overrides };
+    return { mode: 'base-vs-head', baseSha, baseLabel: `origin/main (${baseSha.slice(0, 8)})`, baseFallback: null, strictMode: true, scenesFilter: 'desktop', counts, scenes, coverage, diffCovGate: { failed: false }, ignoreBypassError: null, manifestIssues: [], ...overrides };
   };
 
   // Real AMDL GPU (including integrated AMD RADV) passes with --renderer auto, structured receipt, and cleans temp --out.
@@ -847,6 +851,12 @@ test('software renderers, --renderer auto, motion subtest skips, and structured 
     ['single passing scene', { diffSummaryDoc: makeDoc({ counts: { total: 1, pass: 1, new: 0, ignored: 0, changed: 0, fail: 0 } }) }],
     ['exception for another ID', { diffSummaryDoc: okDoc, allow: 'p-0' }],
     ['missing scene kind', { diffSummaryDoc: { ...okDoc, scenes: okDoc.scenes.map((s) => ({...s, kind:'screen'})) }, allow: 'i-0' }],
+    ['missing coverage', { diffSummaryDoc: makeDoc({ coverage: null }) }],
+    ['missing coverage gate', { diffSummaryDoc: makeDoc({ diffCovGate: null }) }],
+    ['missing changed counters', { diffSummaryDoc: makeDoc({ coverage: { ...coverage, changedLines: null } }) }],
+    ['impossible coverage', { diffSummaryDoc: makeDoc({ coverage: { ...coverage, coveredStmts: 201 } }) }],
+    ['false coverage percentage', { diffSummaryDoc: makeDoc({ coverage: { ...coverage, changedLines: { executableTouched: 100, coveredTouched: 9, pct: 100 } } }) }],
+    ['coverage below policy', { diffSummaryDoc: makeDoc({ coverage: { ...coverage, changedLines: { executableTouched: 100, coveredTouched: 9, pct: 9 } } }) }],
     ['wrong base commit', { diffSummaryDoc: makeDoc({ baseSha: 'b'.repeat(40) }) }],
     ['wrong scenesFilter', { diffSummaryDoc: makeDoc({ scenesFilter: 'home-idle-1280' }) }],
     ['manifestIssues non-empty', { diffSummaryDoc: makeDoc({ manifestIssues: [{ kind: 'missing-base-scene' }] }) }],

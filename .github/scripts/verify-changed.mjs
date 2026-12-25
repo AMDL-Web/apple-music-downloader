@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { classify } from './changed-paths.mjs';
-import { matchSceneIgnore, validateManifestStructure } from './gpu-visual-diff.mjs';
+import { coveragePct, evaluateDiffCoverageGate, matchSceneIgnore, validateManifestStructure } from './gpu-visual-diff.mjs';
 import {
   canonicalizeGpuDiffAllowList,
   computeCommitUiGpuFingerprint,
@@ -797,12 +797,29 @@ function checkDesktopCaptures(outDir, doc, allow) {
   if (missingKinds.size) throw new Error(`missing desktop coverage: ${[...missingKinds].join(', ')}`);
 }
 
+// Re-evaluate the requested policy from counts. A missing profile and a
+// rounded percentage must never stand in for measured coverage.
+function checkDiffCoverage(doc, minDiffCoverage) {
+  const { totalStmts, coveredStmts, changedLines } = doc.coverage || {};
+  const { executableTouched, coveredTouched, pct } = changedLines || {};
+  if (![totalStmts, coveredStmts, executableTouched, coveredTouched].every(Number.isSafeInteger) ||
+      totalStmts < 1 || coveredStmts < 0 || coveredStmts > totalStmts ||
+      executableTouched < 0 || executableTouched > totalStmts ||
+      coveredTouched < 0 || coveredTouched > coveredStmts || coveredTouched > executableTouched ||
+      executableTouched - coveredTouched > totalStmts - coveredStmts ||
+      pct !== coveragePct(coveredTouched, executableTouched) || doc.diffCovGate?.failed !== false) {
+    return 'missing or inconsistent GPU coverage counters';
+  }
+  return evaluateDiffCoverageGate(changedLines, { minDiffCoverage, minDiffStmts: DEFAULT_GPU_DIFF_MIN_STMTS }).reason;
+}
+
 export function parseGpuVisualDiffReceipt(output, outDir = null, {
   requireReceipt = false,
   expectedBaseRef = null,
   expectedBaseSha = null,
   expectedFonts = null,
   expectedScenesFilter = 'desktop',
+  minDiffCoverage = null,
   allowDesktopDiff = [],
 } = {}) {
   const stdoutParsed = parseGpuVisualDiffSummary(output);
@@ -823,6 +840,10 @@ export function parseGpuVisualDiffReceipt(output, outDir = null, {
     if (expectedScenesFilter && doc.scenesFilter !== expectedScenesFilter) return fail(`unexpected scenesFilter "${doc.scenesFilter}"`);
     if (expectedBaseRef && doc.strictMode !== true) return fail('summary.json missing strictMode=true');
     if (doc.diffCovGate?.failed) return fail(`diff coverage gate failed: ${doc.diffCovGate.reason || 'unknown'}`);
+    if (minDiffCoverage > 0) {
+      const reason = checkDiffCoverage(doc, minDiffCoverage);
+      if (reason) return fail(reason);
+    }
     if (doc.ignoreBypassError) return fail(`strict-desktop ignore bypass: ${doc.ignoreBypassError}`);
     if (Array.isArray(doc.manifestIssues) && doc.manifestIssues.length > 0) return fail(`manifest integrity failure (${doc.manifestIssues.length} issue(s))`);
     for (const key of ['renderer', 'headRenderer', 'baseRenderer']) {
@@ -1079,6 +1100,7 @@ export async function runVerifyGpu(required, opts = {}) {
       expectedBaseSha: preSnap.baseSha,
       expectedFonts: preSnap.fontsFingerprint,
       expectedScenesFilter: 'desktop',
+      minDiffCoverage,
       allowDesktopDiff: canonicalAllowDesktopDiff,
     });
     diffParsed = receipt.parsed;
