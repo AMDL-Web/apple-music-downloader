@@ -459,7 +459,7 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 			case err != nil:
 				s.setNotice(err.Error(), true)
 			case job != nil:
-				s.upsert(*job)
+				s.acceptJob(*job)
 				mark := s.Records.marks[ref]
 				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
 				s.Records.marks[ref] = mark

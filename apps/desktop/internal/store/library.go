@@ -1632,7 +1632,7 @@ func (s *Store) DownloadRecord(ref domain.ResourceRef, name string) {
 			case err != nil:
 				s.setNotice(err.Error(), true)
 			case a.Job != nil:
-				s.upsert(*a.Job)
+				s.acceptJob(*a.Job)
 				s.setNotice(locales.StoreDownloadingItem(name), false)
 			default:
 				s.setNotice(runAnswerNotice(a), false)

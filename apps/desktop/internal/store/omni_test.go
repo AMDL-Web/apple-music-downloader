@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -475,6 +476,319 @@ func TestOmniSubmitPreservesEditsPrunesTakenAndRetries(t *testing.T) {
 		defer mu.Unlock()
 		if s.Omni.Text != "" || len(s.Omni.Links) != 0 || s.Omni.Result != nil || len(batches) != 3 || !slices.Equal(batches[2], []string{refURL, failURL}) {
 			t.Fatalf("final: text=%q links=%d batches=%v", s.Omni.Text, len(s.Omni.Links), batches)
+		}
+	})
+
+	// Structured Results with Rejected==0 still prune only r.Taken() URLs, canonicalize
+	// ISRC echoes, and keep unstructured minimal-stub fallback (e.g. fakeAmdl) working.
+	t.Run("taken-url-matching-and-canonical-isrc", func(t *testing.T) {
+		t.Parallel()
+		const (
+			isrcRaw = "isrc:us-ug1-19-01472"
+			isrcCan = "isrc:USUG11901472"
+		)
+		if taken := takenSubmitURLs([]string{goodURL, refURL}, domain.BatchSubmitResponse{
+			Accepted: 1, Rejected: 0,
+			Results: []domain.SubmitResult{
+				{URL: goodURL, Status: domain.SubmitAccepted},
+				{URL: refURL, Status: domain.SubmitInvalid},
+			},
+		}, nil); !taken[goodURL] || taken[refURL] {
+			t.Fatalf("structured Results removed untaken URL: %v", taken)
+		}
+		if taken := takenSubmitURLs([]string{isrcCan, refURL}, domain.BatchSubmitResponse{
+			Accepted: 1, Rejected: 1,
+			Results: []domain.SubmitResult{
+				{URL: " " + isrcRaw + " ", Status: domain.SubmitAccepted},
+				{URL: refURL, Status: domain.SubmitQueueFull, Error: &domain.SubmitError{Code: domain.SubmitCodeQueueFull}},
+			},
+		}, nil); !taken[isrcCan] || taken[refURL] {
+			t.Fatalf("canonical ISRC taken=%v", taken)
+		}
+		if !hasRefusedLink([]*Link{{URL: isrcCan}}, domain.BatchSubmitResponse{
+			Rejected: 1,
+			Results:  []domain.SubmitResult{{URL: " " + isrcRaw + " ", Error: &domain.SubmitError{Code: domain.SubmitCodeQueueFull}}},
+		}) {
+			t.Fatal("hasRefusedLink missed canonicalized ISRC refusal")
+		}
+		if taken := takenSubmitURLs([]string{goodURL}, domain.BatchSubmitResponse{
+			Accepted: 1,
+			Results:  []domain.SubmitResult{{Job: &domain.Job{ID: "j1", Status: domain.JobQueued}}},
+		}, nil); !taken[goodURL] {
+			t.Fatalf("unstructured fallback failed: %v", taken)
+		}
+	})
+}
+
+func awaitSubmitRequest(t *testing.T, started <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected request never started")
+	}
+}
+
+func TestColdStartStaleSnapshotPreservesSubmittedJobWithoutCreatingGhosts(t *testing.T) {
+	t.Parallel()
+	const (
+		shareURL = "https://music.apple.com/cn/album/share/1490256978"
+		omniURL  = "https://music.apple.com/us/album/omni/1002"
+		liveURL  = "https://music.apple.com/us/album/live/1003"
+	)
+	shareJob := domain.Job{ID: "job-share-1", Input: shareURL, Status: domain.JobQueued}
+	omniJob := domain.Job{ID: "job-omni-1", Input: omniURL, Status: domain.JobQueued}
+	liveJob := domain.Job{ID: "job-live-1", Input: liveURL, Status: domain.JobQueued}
+	resetJob := domain.Job{ID: "reset", Status: domain.JobRunning}
+
+	getStarted, getGate := make(chan struct{}, 1), make(chan struct{})
+	sseStarted, sseGate := make(chan struct{}, 1), make(chan struct{})
+	var closeGet, closeSSE sync.Once
+	var getN atomic.Int32
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
+			if getN.Add(1) == 1 {
+				select {
+				case getStarted <- struct{}{}:
+				default:
+				}
+				<-getGate
+			}
+			testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/"+shareJob.ID:
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{Job: shareJob})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/"+resetJob.ID:
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{Job: resetJob})
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/downloads/"+shareJob.ID+"/events" || r.URL.Path == "/api/v1/downloads/"+resetJob.ID+"/events"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case sseStarted <- struct{}{}:
+			default:
+			}
+			<-sseGate
+			raw, _ := json.Marshal(domain.DownloadFeedMessage{
+				Type: "download_upserted", EventID: 11, Job: &shareJob,
+				StatusCounts: domain.JobStatusCounts{Queued: 3, Running: 1, Total: 4},
+			})
+			_, _ = fmt.Fprintf(w, "id: 11\nevent: download_upserted\ndata: %s\n\n", raw)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library/albums/123/download":
+			testkit.Reply(w, http.StatusAccepted, client.RunAnswer{Job: &domain.Job{ID: "record", Status: domain.JobQueued}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library/albums/456/reset":
+			testkit.Reply(w, http.StatusOK, client.RunAnswer{Job: &resetJob})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			var req domain.DownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			j := shareJob
+			switch req.URLs[0] {
+			case omniURL:
+				j = omniJob
+			case liveURL:
+				j = liveJob
+			}
+			testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+				Accepted: 1, Results: []domain.SubmitResult{{URL: req.URLs[0], Status: domain.SubmitAccepted, Job: &j}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	th := testkit.NewThread(t)
+	s := New(th.Post, nil)
+	s.SetAfter(testkit.Soon)
+	directDone := false
+	s.SubmitDirect([]string{shareURL}, func(res domain.BatchSubmitResponse, err error) {
+		if err != nil || res.Accepted != 1 {
+			t.Errorf("SubmitDirect = (%+v, %v)", res, err)
+		}
+		directDone = true
+	})
+	s.Connect(testkit.Serve(t, h))
+	t.Cleanup(func() {
+		s.Close()
+		closeGet.Do(func() { close(getGate) })
+		closeSSE.Do(func() { close(sseGate) })
+	})
+
+	awaitSubmitRequest(t, getStarted)
+	th.Until(func() bool { return directDone })
+	s.OpenDetail("job-share-1")
+
+	// Also submit an early normal Omni link before initial GET completes.
+	s.Omni.Text = omniURL
+	s.Omni.Links = []*Link{{URL: omniURL, State: LinkReady, Lookup: client.Lookup{Type: "album", ID: "1002", TrackCount: 3}}}
+	s.Submit()
+	th.Until(func() bool { return !s.Omni.Submitting && s.Job("job-omni-1") != nil })
+
+	// Release stale GET while SSE is gated: both jobs, DetailID, and counts survive.
+	s.DownloadRecord(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "123"}, "resume")
+	s.Reset(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "456"}, nil, nil, "again")
+	th.Until(func() bool { return s.Job("record") != nil && s.Job("reset") != nil })
+	closeGet.Do(func() { close(getGate) })
+	awaitSubmitRequest(t, sseStarted)
+	th.Until(func() bool { return s.snapshotIn })
+	for _, id := range []string{shareJob.ID, omniJob.ID, "record", "reset"} {
+		if s.Job(id) == nil {
+			t.Errorf("stale snapshot discarded accepted job %q", id)
+		}
+	}
+	if s.DetailID != shareJob.ID || s.Count(TabActive) != 4 || s.Counts.Total != 4 {
+		t.Fatalf("stale snapshot: detail=%q counts=%+v", s.DetailID, s.Counts)
+	}
+
+	// Release SSE replay, reach Live, then verify authoritative deletions never leave ghosts.
+	closeSSE.Do(func() { close(sseGate) })
+	th.Until(func() bool { return s.Conn.Phase == client.Live })
+	s.Omni.Text = liveURL
+	s.Omni.Links = []*Link{{URL: liveURL, State: LinkReady, Lookup: client.Lookup{Type: "album", ID: "1003", TrackCount: 3}}}
+	s.Submit()
+	th.Until(func() bool { return !s.Omni.Submitting && s.Job("job-live-1") != nil })
+	s.ApplySnapshot(client.DownloadList{EventCursor: 20})
+	if len(s.Jobs) != 0 || s.Job("job-share-1") != nil || s.Job("job-omni-1") != nil || s.Job("job-live-1") != nil {
+		t.Fatalf("authoritative snapshot left ghost jobs: %d", len(s.Jobs))
+	}
+
+	// Negative anti-ghost checks: explicit download_deleted and Offline transition before stale GET.
+	s.setConn(client.ConnState{Phase: client.Connecting})
+	delDone := false
+	s.SubmitDirect([]string{shareURL}, func(_ domain.BatchSubmitResponse, _ error) { delDone = true })
+	th.Until(func() bool { return delDone && s.Job(shareJob.ID) != nil })
+	s.ApplyMessage(domain.DownloadFeedMessage{Type: "download_deleted", JobID: shareJob.ID})
+	s.ApplySnapshot(client.DownloadList{EventCursor: 21})
+	if s.Job(shareJob.ID) != nil {
+		t.Fatal("deleted job resurrected by ApplySnapshot")
+	}
+	s.setConn(client.ConnState{Phase: client.Live})
+	s.setConn(client.ConnState{Phase: client.Connecting})
+	offDone := false
+	s.SubmitDirect([]string{omniURL}, func(_ domain.BatchSubmitResponse, _ error) { offDone = true })
+	th.Until(func() bool { return offDone && s.Job(omniJob.ID) != nil })
+	s.setConn(client.ConnState{Phase: client.Offline})
+	s.ApplySnapshot(client.DownloadList{EventCursor: 22})
+	if s.Job(omniJob.ID) != nil {
+		t.Fatal("job from prior offline cycle resurrected by later authoritative ApplySnapshot")
+	}
+}
+
+func TestSubmitDirectOfflineConnectNilOverflowAndReconnectIsolation(t *testing.T) {
+	t.Parallel()
+	const shareURL = "https://music.apple.com/us/album/share/2001"
+
+	t.Run("offline-fails-promptly", func(t *testing.T) {
+		t.Parallel()
+		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		})
+		th := testkit.NewThread(t)
+		s := New(th.Post, nil)
+		s.SetAfter(testkit.Soon)
+		var gotErr error
+		done := false
+		s.SubmitDirect([]string{shareURL}, func(_ domain.BatchSubmitResponse, err error) { gotErr, done = err, true })
+		s.Connect(testkit.Serve(t, h))
+		t.Cleanup(s.Close)
+		th.Until(func() bool { return done })
+		if gotErr == nil {
+			t.Fatal("expected error from 503 backend")
+		}
+	})
+
+	t.Run("connect-nil-preserves-cold-buffer-and-overflow-notifies", func(t *testing.T) {
+		t.Parallel()
+		s := New(func(fn func()) { fn() }, nil)
+		s.SetOmniText("draft query")
+		var evictedErr error
+		s.SubmitDirect([]string{"https://music.apple.com/us/album/a/0"}, func(_ domain.BatchSubmitResponse, err error) {
+			evictedErr = err
+		})
+		for i := 1; i <= maxPendingDirectSubmits; i++ {
+			s.SubmitDirect([]string{fmt.Sprintf("https://music.apple.com/us/album/a/%d", i)}, nil)
+		}
+		if evictedErr == nil {
+			t.Fatal("overflow eviction dropped callback without error")
+		}
+		s.Connect(nil)
+		if len(s.pendingDirectSubmits) != maxPendingDirectSubmits || s.Omni.Text != "draft query" {
+			t.Fatalf("Connect(nil) while disconnected dropped state: pending=%d text=%q", len(s.pendingDirectSubmits), s.Omni.Text)
+		}
+		s.Close()
+		if len(s.pendingDirectSubmits) != 0 || s.Omni.Text != "" {
+			t.Fatal("Close retained pending submissions or text")
+		}
+	})
+
+	t.Run("stale-post-across-reconnect-isolated", func(t *testing.T) {
+		t.Parallel()
+		c1Started, c1Gate := make(chan struct{}, 1), make(chan struct{})
+		var closeC1 sync.Once
+		h1 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "POST /api/v1/downloads":
+				select {
+				case c1Started <- struct{}{}:
+				default:
+				}
+				<-c1Gate
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+					Accepted: 1, Results: []domain.SubmitResult{{URL: shareURL, Status: domain.SubmitAccepted, Job: &domain.Job{ID: "job-c1", Status: domain.JobQueued}}},
+				})
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{})
+			case "GET /api/v1/downloads/events":
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				<-r.Context().Done()
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		h2 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{
+					Downloads:    []domain.Job{{ID: "job-c2", Status: domain.JobQueued}},
+					StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+				})
+			case "GET /api/v1/downloads/events":
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				<-r.Context().Done()
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		th := testkit.NewThread(t)
+		s := New(th.Post, nil)
+		s.SetAfter(testkit.Soon)
+		s.Connect(testkit.Serve(t, h1))
+		t.Cleanup(func() {
+			s.Close()
+			closeC1.Do(func() { close(c1Gate) })
+		})
+		s.SubmitDirect([]string{shareURL}, nil)
+		awaitSubmitRequest(t, c1Started)
+		s.Connect(testkit.Serve(t, h2))
+		closeC1.Do(func() { close(c1Gate) })
+		th.Until(func() bool { return s.snapshotIn && s.Job("job-c2") != nil })
+		th.Drain()
+		if s.Job("job-c1") != nil {
+			t.Fatal("stale job from c1 leaked into c2 store")
 		}
 	})
 }

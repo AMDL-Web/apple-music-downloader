@@ -260,6 +260,9 @@ type Store struct {
 	dirty                DirtyDelta
 	postObserver         func(func())
 	pendingDirectSubmits []directSubmitRequest
+	// A non-nil set tracks accepted jobs while a feed snapshot can still
+	// replace the list. It belongs to this connection attempt only.
+	submittedBeforeSnap map[string]struct{}
 }
 
 // Notice is a short message about an action's outcome.
@@ -319,6 +322,7 @@ func (s *Store) reset() {
 	s.Queue.reset()
 	s.Library.reset()
 	s.pendingDirectSubmits = nil
+	s.submittedBeforeSnap = nil
 	s.connGen++
 	s.dirty = DirtyDelta{Domains: DirtyAll, AllJobs: true, Reset: true}
 }
@@ -394,7 +398,7 @@ func (s *Store) ConnGen() uint64 { return s.connGen }
 func (s *Store) Connect(c *client.Client) {
 	var pendingText string
 	var pendingDirect []directSubmitRequest
-	if s.client == nil && c != nil {
+	if s.client == nil {
 		pendingText = s.Omni.Text
 		pendingDirect = s.pendingDirectSubmits
 	}
@@ -405,11 +409,16 @@ func (s *Store) Connect(c *client.Client) {
 	s.client = c
 	if c == nil {
 		s.ctx, s.cancel = nil, nil
+		if pendingText != "" {
+			s.SetOmniText(pendingText)
+		}
+		s.pendingDirectSubmits = pendingDirect
 		return
 	}
 	if runtime.GOOS == "js" && c.StreamYield == nil {
 		c.StreamYield = browserturn.Yield
 	}
+	s.submittedBeforeSnap = make(map[string]struct{})
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	ctx := s.ctx
 	s.LoadThemes()
@@ -451,7 +460,11 @@ func (s *Store) Connect(c *client.Client) {
 }
 
 // Close stops all background work.
-func (s *Store) Close() { s.Connect(nil) }
+func (s *Store) Close() {
+	s.pendingDirectSubmits = nil
+	s.Omni.Text = ""
+	s.Connect(nil)
+}
 
 func (s *Store) runObserved(fn func()) {
 	if s.postObserver != nil {
@@ -502,6 +515,12 @@ func (s *Store) setConn(st client.ConnState) {
 	}
 	s.Conn = st
 	s.markDirty(DirtyConn)
+	switch {
+	case st.Phase == client.Live:
+		s.submittedBeforeSnap = nil
+	case st.Phase == client.Offline || (st.Phase == client.Connecting && prev != client.Connecting):
+		s.submittedBeforeSnap = make(map[string]struct{})
+	}
 	if prev != client.Live && st.Phase == client.Live {
 		if s.everLive {
 			s.invalidateControlPlane()
@@ -654,7 +673,7 @@ func (s *Store) Retry(id string) {
 			case err != nil:
 				s.setNotice(err.Error(), true)
 			case a.Job != nil:
-				s.upsert(*a.Job)
+				s.acceptJob(*a.Job)
 				if s.DetailID == id {
 					s.OpenDetail(a.Job.ID)
 				}

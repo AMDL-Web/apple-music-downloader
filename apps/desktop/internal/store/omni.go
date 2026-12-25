@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -398,15 +399,19 @@ func takenSubmitURLs(urls []string, res domain.BatchSubmitResponse, err error) m
 		return nil
 	}
 	taken := make(map[string]bool, len(urls))
-	if err == nil && res.Rejected == 0 && res.Accepted > 0 {
+	hasStructured := false
+	for _, r := range res.Results {
+		if r.URL == "" && r.Status == "" {
+			continue
+		}
+		hasStructured = true
+		if r.URL != "" && r.Taken() {
+			taken[canonicalLinkMatch(strings.TrimSpace(r.URL))] = true
+		}
+	}
+	if !hasStructured && err == nil && res.Rejected == 0 && res.Accepted > 0 {
 		for _, u := range urls {
 			taken[u] = true
-		}
-		return taken
-	}
-	for _, r := range res.Results {
-		if r.URL != "" && r.Taken() {
-			taken[r.URL] = true
 		}
 	}
 	return taken
@@ -467,7 +472,11 @@ func stripTakenLinks(text string, taken map[string]bool) string {
 
 func hasRefusedLink(links []*Link, res domain.BatchSubmitResponse) bool {
 	return slices.ContainsFunc(res.Results, func(r domain.SubmitResult) bool {
-		return r.Error != nil && slices.ContainsFunc(links, func(l *Link) bool { return l.URL == r.URL })
+		if r.Error == nil {
+			return false
+		}
+		u := canonicalLinkMatch(strings.TrimSpace(r.URL))
+		return slices.ContainsFunc(links, func(l *Link) bool { return l.URL == u })
 	})
 }
 
@@ -484,7 +493,7 @@ func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts 
 			s.beginNotifyBatch()
 			for _, r := range res.Results {
 				if r.Job != nil {
-					s.upsert(*r.Job)
+					s.acceptJob(*r.Job)
 				}
 			}
 			s.endNotifyBatch()
@@ -497,6 +506,8 @@ func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts 
 // maxPendingDirectSubmits caps background deep-link submits buffered while a
 // cold-started app is still connecting to its backend.
 const maxPendingDirectSubmits = 16
+
+var errPendingDirectSubmitEvicted = errors.New("pending direct download queue is full")
 
 type directSubmitRequest struct {
 	urls []string
@@ -523,8 +534,12 @@ func (s *Store) SubmitDirect(urls []string, then func(domain.BatchSubmitResponse
 	}
 	if s.client == nil {
 		if len(s.pendingDirectSubmits) >= maxPendingDirectSubmits {
+			evicted := s.pendingDirectSubmits[0]
 			copy(s.pendingDirectSubmits, s.pendingDirectSubmits[1:])
 			s.pendingDirectSubmits[len(s.pendingDirectSubmits)-1] = directSubmitRequest{urls: cleaned, then: then}
+			if evicted.then != nil {
+				evicted.then(domain.BatchSubmitResponse{}, errPendingDirectSubmitEvicted)
+			}
 			return
 		}
 		s.pendingDirectSubmits = append(s.pendingDirectSubmits, directSubmitRequest{urls: cleaned, then: then})
