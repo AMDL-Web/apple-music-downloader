@@ -147,6 +147,8 @@ func (a *App) openPage(album domain.ResourceRef, job string) {
 	a.albumSeen = ""
 	if album.ID != "" {
 		a.albumSeen = a.Store.AlbumJob(album.Kind, album.ID)
+	} else if j := a.Store.Job(job); j.IsMusicVideo() && j.ResourceID != "" {
+		a.albumSeen = a.Store.AlbumJob(domain.ResourceMusicVideo, j.ResourceID)
 	}
 }
 
@@ -158,6 +160,17 @@ func (a *App) followAlbumJob() {
 	s := a.Store
 	p := &s.Search.Album
 	if p.ID == "" {
+		if j := s.Detail(); j.IsMusicVideo() && j.ResourceID != "" {
+			if id := s.AlbumJob(domain.ResourceMusicVideo, j.ResourceID); id != a.albumSeen {
+				next := s.Job(id)
+				if id == "" || next != nil {
+					a.albumSeen = id
+					if next != nil && !next.Status.IsTerminal() {
+						s.OpenDetail(id)
+					}
+				}
+			}
+		}
 		return
 	}
 	if !a.openedByJob && p.Status == store.SearchReady {
@@ -1918,19 +1931,17 @@ func (a *App) pageHeroActionsMobile(hcLive *heroColorsLive) {
 		// Determine primary right-hand CTA (if any).
 		var primaryKind string
 		if j == nil && h.URL != "" {
-			switch ak.mark {
-			case store.MarkNone:
-				primaryKind = "download"
-			case store.MarkPartial:
+			switch {
+			case ak.mark == store.MarkPartial:
 				primaryKind = "download-rest"
-			case store.MarkPaused:
+			case ak.mark == store.MarkPaused:
 				primaryKind = "resume"
-			case store.MarkActive:
+			case ak.mark == store.MarkActive:
 				primaryKind = "in-queue"
-			default:
-				if ak.wait {
-					primaryKind = "starting"
-				}
+			case ak.wait:
+				primaryKind = "starting"
+			case ak.mark == store.MarkNone:
+				primaryKind = "download"
 			}
 		} else if j != nil {
 			switch j.Status {
@@ -2047,14 +2058,20 @@ func (a *App) pageHeroActionsMobile(hcLive *heroColorsLive) {
 func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[heroColors], live bool) {
 	c := ui.Current()
 	s := a.Store
+	standaloneMV := p.ID == "" && j != nil && j.IsMusicVideo()
 	h := p.Hit
 	if j == nil {
 		h = a.albumPageHit(p)
+	} else if standaloneMV {
+		h = a.videoJobHit(j)
 	}
 	curHit := func() client.SearchHit {
 		p, j := &s.Search.Album, s.Detail()
 		if j == nil {
 			return a.albumPageHit(p)
+		}
+		if p.ID == "" && j.IsMusicVideo() {
+			return a.videoJobHit(j)
 		}
 		ch := p.Hit
 		if p.Status == store.SearchReady && len(ch.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
@@ -2080,9 +2097,12 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[her
 	}
 
 	// Secondary actions tucked into a comfortable 38×38 overflow popover menu.
+	// Standalone MV pages do not mount pageHeroActionsMobile, so their active
+	// Pause/Cancel and completed Download-again controls live here on phone.
 	link := a.pageURL(p, j)
+	canCancel := standaloneMV && (j.Status == domain.JobQueued || j.Status == domain.JobRunning)
 	canAgain := (j == nil && h.URL != "" && func() bool { mark, _ := s.HitMark(h); return mark == store.MarkDone }()) ||
-		(j != nil && j.Status == domain.JobCompleted && p.ID != "")
+		(j != nil && j.Status == domain.JobCompleted && (p.ID != "" || (standaloneMV && h.URL != "")))
 	hasReveal := j != nil && a.revealDir(j) != ""
 	var issue store.AccountIssueKind
 	var acctName string
@@ -2092,12 +2112,26 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[her
 	hasRetryZip := j != nil && j.Status == domain.JobCompleted && a.BrowserFiles != nil && a.BrowserFiles.RetryZip != nil && a.BrowserFiles.RetryZip(j.ID) != nil
 	hasDelete := j != nil && j.Status.IsTerminal()
 
-	if link != "" || canAgain || hasReveal || issue != store.AccountIssueNone || hasRetryZip || hasDelete {
-		more := button(buttonOnArt, "", icMore).Key("page-actions-more").Label(locales.ActionMoreActions()).
+	if link != "" || canCancel || canAgain || hasReveal || issue != store.AccountIssueNone || hasRetryZip || hasDelete {
+		var more ui.Element
+		if standaloneMV {
+			more = videoTheaterTopBtn("", icMore, false)
+		} else {
+			more = button(buttonOnArt, "", icMore)
+		}
+		more.Key("page-actions-more").Label(locales.ActionMoreActions()).
 			Style(style.Width(38), style.Height(38), style.Padding(0), style.Radius(radiusFull))
 		more.PopoverMenuButton(func(m *ui.Menu) {
 			if !live {
 				return
+			}
+			if canCancel {
+				m.Item(cancelWord(j)).OnClick(func() {
+					if cur := s.Detail(); cur != nil {
+						s.Cancel(cur.ID)
+						a.Sync()
+					}
+				})
 			}
 			if link != "" {
 				m.Item(locales.ActionCopyLink()).OnClick(func() {

@@ -286,6 +286,19 @@ type ClearCounts struct {
 	Done, Failed, History    int
 }
 
+// activeRecordRuns returns how many active (queued or running) runs belong to
+// library records rather than record-less station runs, which are not included
+// in LibrarySummary or stationTerm.
+func (s *Store) activeRecordRuns(active int) int {
+	stations := 0
+	for _, j := range s.Jobs {
+		if j.ResourceID == "" && (j.Status == domain.JobQueued || j.Status == domain.JobRunning) {
+			stations++
+		}
+	}
+	return max(0, active-stations)
+}
+
 // QueueClearCounts returns the counts driving the Queue screen's Clear menu.
 func (s *Store) QueueClearCounts() ClearCounts {
 	queued := s.Counts.Queued
@@ -302,10 +315,11 @@ func (s *Store) QueueClearCounts() ClearCounts {
 	}
 	history := s.Queue.history
 	if s.Queue.Summary != nil {
-		// Recompute against live active counts so clearing or starting a run
-		// updates the menu label immediately without waiting for the next count read.
-		active := queued + running
-		history = max(0, s.Queue.Summary.Albums.Total+s.Queue.Summary.Playlists.Total+s.Queue.Summary.MusicVideos.Total+s.Queue.stationTerm+len(s.Queue.Adds)-active)
+		// Recompute against live active record runs so clearing or starting a
+		// run updates the menu label immediately without waiting for the next
+		// count read, and active station runs never eat into record history.
+		activeRecords := s.activeRecordRuns(queued + running)
+		history = max(0, s.Queue.Summary.Albums.Total+s.Queue.Summary.Playlists.Total+s.Queue.Summary.MusicVideos.Total+s.Queue.stationTerm+len(s.Queue.Adds)-activeRecords)
 	}
 	return ClearCounts{
 		Queued:  queued,
@@ -1164,7 +1178,7 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 // the counts: tests seed a store without a backend with it.
 func (s *Store) SeedQueue(records []Record) {
 	q := &s.Queue
-	q.open, q.counted, q.countsIn, q.done, q.failed, q.history, q.pendingWaiting = true, true, true, 0, 0, 0, 0
+	q.open, q.counted, q.countsIn, q.done, q.failed, q.history, q.stationTerm, q.pendingWaiting = true, true, true, 0, 0, 0, 0, 0
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]
 		*l = tabList{read: true, Status: SearchReady}
@@ -1181,6 +1195,9 @@ func (s *Store) SeedQueue(records []Record) {
 		for _, j := range s.Jobs {
 			if j.ResourceID == "" && (t == TabAll || runOnTab(j, t)) {
 				l.streams[streamStations].items = append(l.streams[streamStations].items, QueueRow{Run: j})
+				if t == TabAll && (j.Status == domain.JobCompleted || j.Status == domain.JobFailed) {
+					q.stationTerm++
+				}
 			}
 		}
 		for i := range l.streams {
@@ -1353,7 +1370,7 @@ func (q *QueueList) count(s *Store) {
 				q.done = sum.Albums.States[domain.RecordComplete] + sum.Playlists.States[domain.RecordComplete] + sum.MusicVideos.States[domain.RecordComplete] + doneSt
 				q.failed = failed + failSt + len(q.Adds)
 				q.stationTerm = termSt
-				q.history = max(0, sum.Albums.Total+sum.Playlists.Total+sum.MusicVideos.Total+termSt+len(q.Adds)-s.Count(TabActive))
+				q.history = max(0, sum.Albums.Total+sum.Playlists.Total+sum.MusicVideos.Total+termSt+len(q.Adds)-s.activeRecordRuns(s.Count(TabActive)))
 				q.counted = true
 			}
 			if q.countAgain {

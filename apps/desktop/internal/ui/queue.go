@@ -1336,7 +1336,7 @@ func (a *App) queueScreen(_ bool) {
 										ui.Spacer()
 										ui.Row().Style(style.Height(32), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 											ui.Show(func() bool {
-												return store.Tab(a.sig.tab.Get()) == store.TabDone
+												return store.Tab(a.sig.tab.Get()) == store.TabFailed
 											}, func() {
 												a.missingBar()
 											})
@@ -1353,11 +1353,11 @@ func (a *App) queueScreen(_ bool) {
 								display(locales.NavQueue(), 22).Style(style.SingleLine(true))
 								segmentedRoomFn("tabs", a.sig.tab, tabLabels, tabRooms, tabColors)
 								ui.Spacer()
-								// As tall as a button whatever it holds, so Done's Download missing
+								// As tall as a button whatever it holds, so Failed's Download missing
 								// moves nothing.
 								ui.Row().Style(style.Height(30), style.Gap(10), style.Align(style.Center), style.MinWidth(0), style.Shrink(1)).Children(func() {
 									ui.Show(func() bool {
-										return store.Tab(a.sig.tab.Get()) == store.TabDone
+										return store.Tab(a.sig.tab.Get()) == store.TabFailed && a.hasMissingFiles()
 									}, func() {
 										a.missingBar()
 									}, func() {
@@ -1794,7 +1794,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 			case partBottomPad:
 				ui.Box().Key("bottom-pad").Style(style.Height(func() style.Length { return style.Px(a.pageBottomInset() + 16) }))
 			}
-		}).EstimatedRowHeight(72)
+		}).EstimatedRowHeight(72).KeepOffset(func() bool { return st.Y() <= 1 })
 		if a.PageMotion {
 			// Mount only visible queue rows on the initial frame, then restore
 			// overscan on frame 2 (or after Linux GPU takeover) without hooking
