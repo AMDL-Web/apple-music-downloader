@@ -1832,5 +1832,8 @@
   "albumBadgeALACRepaired": "ALAC 修復済み",
   "trackStateALACRepaired": "修復済み",
   "trackALACRepairedNote": "v2 検証により {count} 個の ALAC 破損フレームを無劣化修復済み（{where}）",
-  "trackALACRepairedNotePlain": "v2 検証により {count} 個の ALAC 破損フレームを無劣化修復済み"
+  "trackALACRepairedNotePlain": "v2 検証により {count} 個の ALAC 破損フレームを無劣化修復済み",
+  "activityTrackALACRemoteRepaired": "{track}: ALAC 破損フレーム {count} 件をリモート無劣化修復（{where}）",
+  "activityTrackALACRemoteRepairedPlain": "{track}: ALAC 破損フレーム {count} 件をリモート無劣化修復",
+  "alacRepairStarting": "リモート ALAC 無劣化修復をリクエスト中…"
 }

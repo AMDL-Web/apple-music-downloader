@@ -4628,5 +4628,8 @@
   "albumBadgeALACRepaired": "ALAC repaired",
   "trackStateALACRepaired": "Repaired",
   "trackALACRepairedNote": "Restored {count} ALAC escape frame(s) losslessly at {where} (v2 verified)",
-  "trackALACRepairedNotePlain": "Restored {count} ALAC escape frame(s) losslessly (v2 verified)"
+  "trackALACRepairedNotePlain": "Restored {count} ALAC escape frame(s) losslessly (v2 verified)",
+  "activityTrackALACRemoteRepaired": "{track}: restored {count} ALAC frame(s) losslessly ({where})",
+  "activityTrackALACRemoteRepairedPlain": "{track}: restored {count} ALAC frame(s) losslessly",
+  "alacRepairStarting": "Requesting remote lossless ALAC repair…"
 }

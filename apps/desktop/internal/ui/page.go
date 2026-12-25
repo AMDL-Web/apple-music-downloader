@@ -1667,28 +1667,32 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 				if kind == "" {
 					kind = domain.ResourceAlbum
 				}
-				busy := a.set.albumRepairingID == recID && recID != ""
-				lbl := locales.ActionRepairALAC()
-				if busy {
-					lbl = locales.ActionRepairingALAC()
-				}
-				buttonRooms(buttonOnArt, lbl, icBolt, busy, locales.ActionRepairALAC(), locales.ActionRepairingALAC()).OnClick(func() {
-					if !live || a.set.albumRepairingID != "" || recID == "" {
-						return
+				ui.DynamicOn(func() bool {
+					return a.sig.albumRepairingID.Get() == recID && recID != ""
+				}, func(busy bool) {
+					lbl := locales.ActionRepairALAC()
+					if busy {
+						lbl = locales.ActionRepairingALAC()
 					}
-					a.set.albumRepairingID = recID
-					a.Sync()
-					s.RepairRecordALAC(kind, recID, "", func(res client.RecordALACRepairResult, err error) {
-						a.set.albumRepairingID = ""
-						switch {
-						case err != nil:
-							s.ALACRepairNotice(err.Error(), true)
-						case res.Repaired > 0:
-							s.ALACRepairNotice(locales.AlacRepairSuccess(strconv.Itoa(res.Repaired)), false)
-						default:
-							s.ALACRepairNotice(locales.AlacRepairNoMatch(), false)
+					buttonRooms(buttonOnArt, lbl, icBolt, busy, locales.ActionRepairALAC(), locales.ActionRepairingALAC()).OnClick(func() {
+						if !live || a.sig.albumRepairingID.Peek() != "" || recID == "" {
+							return
 						}
+						a.sig.albumRepairingID.Set(recID)
+						s.ALACRepairNotice(locales.AlacRepairStarting(), false)
 						a.Sync()
+						s.RepairRecordALAC(kind, recID, "", func(res client.RecordALACRepairResult, err error) {
+							a.sig.albumRepairingID.Set("")
+							switch {
+							case err != nil:
+								s.ALACRepairNotice(err.Error(), true)
+							case res.Repaired > 0:
+								s.ALACRepairNotice(locales.AlacRepairSuccess(strconv.Itoa(res.Repaired)), false)
+							default:
+								s.ALACRepairNotice(locales.AlacRepairNoMatch(), false)
+							}
+							a.Sync()
+						})
 					})
 				})
 			})

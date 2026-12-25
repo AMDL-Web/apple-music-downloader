@@ -918,15 +918,19 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			item.RepairedFrames = outcome.RepairedFrames
 			if info, sErr := os.Stat(f.Path); sErr == nil {
 				now := time.Now().UTC()
+				repairedSnap := f.ALACDamage.Clone()
+				repairedSnap.Concealed = false
+				repairedSnap.RemoteRepaired = true
+				repairedSnap.RepairedAt = now.Format(time.RFC3339)
 				var nextDmg *domain.ALACDamage
 				if markRepaired {
-					nextDmg = f.ALACDamage.Clone()
-					nextDmg.Concealed = false
-					nextDmg.RemoteRepaired = true
-					nextDmg.RepairedAt = now.Format(time.RFC3339)
+					nextDmg = repairedSnap
 				}
 				if updated, cErr := s.store.UpdateFileALACDamage(r.Context(), f, nextDmg, info.Size(), now); cErr == nil && updated {
 					anyUpdated = true
+					if ev, ok, evErr := s.store.RecordFileALACRepairEvent(r.Context(), f, repairedSnap, outcome.RequestID, trackDurMS, now); evErr == nil && ok && s.hub != nil {
+						s.hub.Publish(ev)
+					}
 				} else if cErr != nil {
 					log.Warn("alac repair: sync DB state failed",
 						"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path, "error", cErr)

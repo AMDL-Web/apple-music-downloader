@@ -595,6 +595,9 @@ func (s *Store) refreshDetailForRecord(kind domain.ResourceKind, id string) {
 		s.postIf(ctx, func() {
 			if cur := s.byID[jobID]; cur != nil && cur.Status.IsTerminal() {
 				s.applyDetail(jobID, d)
+				if jobID == s.DetailID && s.followers[jobID] == nil {
+					s.follow(cur, true)
+				}
 			}
 		})
 	}()

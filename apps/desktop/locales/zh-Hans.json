@@ -1832,5 +1832,8 @@
   "albumBadgeALACRepaired": "ALAC 已无损修复",
   "trackStateALACRepaired": "已无损修复",
   "trackALACRepairedNote": "已通过 v2 校验无损恢复 {count} 个 ALAC 受损帧（{where}）",
-  "trackALACRepairedNotePlain": "已通过 v2 校验无损恢复 {count} 个 ALAC 受损帧"
+  "trackALACRepairedNotePlain": "已通过 v2 校验无损恢复 {count} 个 ALAC 受损帧",
+  "activityTrackALACRemoteRepaired": "{track}：ALAC 远程无损修复 {count} 帧（{where}）",
+  "activityTrackALACRemoteRepairedPlain": "{track}：ALAC 远程无损修复 {count} 帧",
+  "alacRepairStarting": "正在请求远端无损修复 ALAC…"
 }

@@ -308,12 +308,13 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 					"item_id", out.item.ID, "adam_id", out.item.AdamID, "isrc", out.song.ISRC,
 					"repaired_frames", outcome.RepairedFrames, "mark", markMode,
 					"request_id", outcome.RequestID, "duration_ms", durMS)
+				repairedSnap := pendingDamage.Clone()
+				repairedSnap.Concealed = false
+				repairedSnap.RemoteRepaired = true
+				repairedSnap.RepairedAt = time.Now().UTC().Format(time.RFC3339)
+				d.recordALACRemoteRepaired(ctx, out, repairedSnap, outcome, durMS)
 				if markMode == config.ALACRepairRemoteMarkRepaired {
-					marked := pendingDamage.Clone()
-					marked.Concealed = false
-					marked.RemoteRepaired = true
-					marked.RepairedAt = time.Now().UTC().Format(time.RFC3339)
-					remoteRepairedDmg = marked
+					remoteRepairedDmg = repairedSnap
 				}
 				pendingDamage = nil
 				out.staged.pcmLoudness = nil
@@ -634,6 +635,50 @@ func (d *Downloader) recordALACDamage(ctx context.Context, out trackOutput, dmg 
 		Type:    domain.EventALACRepaired,
 		Phase:   out.codec,
 		Message: cp.Summary(out.item.SampleRate),
+		Payload: payload,
+	})
+}
+
+// recordALACRemoteRepaired emits an EventALACRepaired activity log entry when
+// remote v2 challenge-response verification restores damaged ALAC escape frames
+// losslessly during download (regardless of whether the mark mode keeps or
+// clears the persisted damage record).
+func (d *Downloader) recordALACRemoteRepaired(ctx context.Context, out trackOutput, dmg *domain.ALACDamage, outcome alacrepair.RepairOutcome, durMS int64) {
+	if out.reporter == nil || dmg == nil {
+		return
+	}
+	n := dmg.AffectedFrames()
+	if n <= 0 {
+		n = outcome.RepairedFrames
+	}
+	extra := map[string]any{
+		"remote_repaired":       true,
+		"damaged_escape_frames": n,
+		"duration_ms":           durMS,
+	}
+	if len(dmg.FrameIndices) > 0 {
+		extra["frame_indices"] = dmg.FrameIndices
+	}
+	if dmg.SamplesPerFrame > 0 {
+		extra["samples_per_frame"] = dmg.SamplesPerFrame
+	}
+	if outcome.RequestID != "" {
+		extra["request_id"] = outcome.RequestID
+	}
+	sr := out.item.SampleRate
+	if sr <= 0 {
+		sr = out.staged.sampleRate
+	}
+	if sr > 0 {
+		extra["sample_rate"] = sr
+	}
+	payload := domain.MarshalEventPayload(*out.item, extra)
+	_ = out.reporter.Event(ctx, domain.Event{
+		JobID:   out.job.ID,
+		ItemID:  out.item.ID,
+		Type:    domain.EventALACRepaired,
+		Phase:   out.codec,
+		Message: dmg.Summary(sr),
 		Payload: payload,
 	})
 }

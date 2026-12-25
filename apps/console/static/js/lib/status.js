@@ -474,6 +474,13 @@ export function activityView(entry) {
       label = 'Artist photo failed';
     }
   }
+  if (type === 'alac_repaired') {
+    const payload = parseEventPayload(entry && entry.payload);
+    if (payload && payload.remote_repaired) {
+      label = 'ALAC repaired';
+      role = 'success';
+    }
+  }
   if (type === 'codec_fallback') {
     const payload = parseEventPayload(entry && entry.payload);
     const from = (payload && (payload.requested_codec || payload.from_codec)) || '';
