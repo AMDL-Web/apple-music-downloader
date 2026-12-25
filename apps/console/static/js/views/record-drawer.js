@@ -11,9 +11,10 @@
 // tells the app at once (recordsChanged), ahead of the feed.
 
 import { CloudUploadDialog } from './cloud-library-dialog.js';
-import { useCloudAccounts } from '../ui/system-status.js';
+import { useCloudAccounts, useStatus } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
-import { getRecord, pauseRecord, resumeRecord, resetRecord, deleteRecord, downloadRecord, listDownloads } from '../api.js';
+import { getRecord, pauseRecord, resumeRecord, resetRecord, repairRecordALAC, deleteRecord, downloadRecord, listDownloads } from '../api.js';
+import { alacRepairRemoteActive } from '../lib/settings.js';
 import { artPalette, paletteStyle, artWidths, trackLength, count } from '../lib/format.js';
 import { recordTitle, recordSub, recordArt, recordPalette, recordView, trackState, slotQuality, audioView, slotStates, hasExtraSlots, extraCodecs, runSlot, recordHasWork, trackCountText, kindWord, commonQuality, resetNote, retryScope } from '../lib/records.js';
 import { slotChoices, CHOICE_LABEL } from '../lib/download-ask.js';
@@ -146,6 +147,8 @@ export function RecordDrawer({ record: ref, onClose }) {
 
 function RecordBody({ kind, record, runs, reload, onClose, upload }) {
   const app = useApp();
+  const { config: configEntry } = useStatus(['config']);
+  const remoteRepairActive = alacRepairRemoteActive(configEntry && configEntry.data && configEntry.data.config);
   const palette = artPalette(recordPalette(record));
   const run = record.active_job_id ? runs.find((j) => j.id === record.active_job_id) : null;
   const { view, flags } = recordView(record, run ? run.status : '');
@@ -190,6 +193,21 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
   const resetWhat = (what, songs) => reset(songs ? { what, songs } : { what });
   const onReset = (what) => (what === 'audio' || what === 'all' ? setAsk({ what }) : resetWhat(what));
   const addQuality = (codec) => act(`add-${codec}`, () => downloadRecord(kind, record.id, { codec }), `Adding ${CHOICE_LABEL[codec] || codec} to “${name}”`);
+  const repairALAC = () =>
+    act(
+      'repair-alac',
+      () => repairRecordALAC(kind, record.id),
+      (out) => {
+        const repaired = out && out.repaired ? out.repaired : 0;
+        const failed = out && out.failed ? out.failed : 0;
+        if (repaired > 0 && failed > 0) {
+          return `Repaired ${count(repaired)} track(s); ${count(failed)} failed`;
+        }
+        if (repaired > 0) return `Repaired ${count(repaired)} damaged ALAC ${repaired === 1 ? 'track' : 'tracks'} losslessly`;
+        if (failed > 0) return `ALAC repair failed for ${count(failed)} ${failed === 1 ? 'track' : 'tracks'}`;
+        return 'No verified match returned by the remote repair service';
+      },
+    );
   const remove = async () => {
     setBusy('delete');
     try {
@@ -206,10 +224,12 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
   const doneTracks = record.tracks_done || 0;
   const allFiles = tracks.flatMap((t) => (Array.isArray(t.files) ? t.files : []));
   const alacViews = allFiles.map((f) => alacDamageView(f.alac_damage, f.sample_rate)).filter(Boolean);
-  const confirmedALACViews = alacViews.filter((v) => v.confirmedEscape);
+  const unrepairedALACViews = alacViews.filter((v) => !v.remoteRepaired);
+  const confirmedALACViews = unrepairedALACViews.filter((v) => v.confirmedEscape);
   const hasConfirmedALACDamage = confirmedALACViews.length > 0;
   const allConfirmedALACUntouched = hasConfirmedALACDamage && confirmedALACViews.every((v) => v.untouched);
-  const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
+  const hasALACPatchedOnly = !hasConfirmedALACDamage && unrepairedALACViews.length > 0;
+  const hasALACRemoteRepaired = !hasConfirmedALACDamage && !hasALACPatchedOnly && alacViews.some((v) => v.remoteRepaired);
   const fbSummary = fallbackSummary(allFiles.map((f) => f.codec_fallback));
   const artistId = kind === 'albums' || isMV ? record.artist_id || artistIdFromUrl(record.artist_url) : '';
   const latest = record.active_job_id || runs[0]?.id;
@@ -240,7 +260,9 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
             ? html`<span class="badge" data-role="warning" title=${allConfirmedALACUntouched ? 'Apple Music server-side ALAC escape-frame tail damage detected; kept untouched as configured (not bit-perfect lossless)' : 'Apple Music server-side ALAC escape-frame tail damage detected (not bit-perfect lossless)'}><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
             : hasALACPatchedOnly
               ? html`<span class="badge" data-role="warning" title="Missing ALAC END terminators were patched for decodability (source escape-frame damage unconfirmed)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC patched</span></span>`
-              : null}
+              : hasALACRemoteRepaired
+                ? html`<span class="badge" data-role="success" title="Upstream ALAC escape-frame tail damage verified via v2 proof_sha256 and restored losslessly"><${Icon} name="circle-check" size="sm" /><span class="badge-label">ALAC repaired</span></span>`
+                : null}
           ${fbSummary
             ? html`<span class="badge" data-role=${fbSummary.role} title=${fbSummary.title}><${Icon} name=${fbSummary.isDowngrade ? 'triangle-alert' : 'info'} size="sm" /><span class="badge-label">${fbSummary.badge}</span></span>`
             : null}
@@ -288,6 +310,15 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
           : null}
       </div>
       <div class="drawer-actions-row">
+        ${remoteRepairActive && hasConfirmedALACDamage
+          ? html`<${Button}
+              icon="zap"
+              room=${['Repair ALAC', 'Repairing…']}
+              disabled=${Boolean(busy) || active}
+              title=${active ? 'Pause it first' : 'Restore damaged ALAC frames losslessly via the remote repair service'}
+              onClick=${repairALAC}
+            >${busy === 'repair-alac' ? 'Repairing…' : 'Repair ALAC'}</${Button}>`
+          : null}
         ${upload && html`<${Button} icon="upload" disabled=${Boolean(busy)} onClick=${upload}>Upload to cloud</${Button}>`}
         ${removeButton}
       </div>

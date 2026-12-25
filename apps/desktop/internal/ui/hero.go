@@ -189,6 +189,7 @@ type heroSpec struct {
 	hi            bool
 	hints         []string
 	alacBadge     string
+	alacWarn      bool
 	fallbackBadge string
 	fallbackWarn  bool
 	explicit      bool
@@ -320,15 +321,25 @@ func (a *App) collectionHero(layoutFn func() heroLayout, hcLive *heroColorsLive,
 								el := tagFn(localizeQualityHint(q), q == "Hi-Res Lossless", metaCol).Key("tag:" + q)
 								a.restFadeTransition(el)
 							})
-							ui.DynamicOn(func() string {
-								return spec().alacBadge
-							}, func(badge string) {
-								if badge == "" {
+							type alacBadgeKey struct {
+								badge string
+								warn  bool
+							}
+							ui.DynamicOn(func() alacBadgeKey {
+								h := spec()
+								return alacBadgeKey{badge: h.alacBadge, warn: h.alacWarn}
+							}, func(ak alacBadgeKey) {
+								if ak.badge == "" {
 									return
 								}
-								el := warnTag(badge).Key("alac-damage")
+								var el ui.Element
+								if ak.warn {
+									el = warnTag(ak.badge).Key("alac-damage")
+								} else {
+									el = tagFn(ak.badge, false, metaCol).Key("alac-damage")
+								}
 								a.restFadeTransition(el)
-								a.flyPill(el, partALAC, badge, true, metaCol)
+								a.flyPill(el, partALAC, ak.badge, ak.warn, metaCol)
 							})
 							type fallbackKey struct {
 								badge string
@@ -468,13 +479,22 @@ func (a *App) collectionHeroMobile(hcLive *heroColorsLive, spec func() heroSpec,
 				}, func(q string) string { return q }, func(q string) {
 					tagFn(localizeQualityHint(q), q == "Hi-Res Lossless", metaCol).Key("tag:" + q)
 				})
-				ui.DynamicOn(func() string {
-					return spec().alacBadge
-				}, func(badge string) {
-					if badge == "" {
+				type alacBadgeKey struct {
+					badge string
+					warn  bool
+				}
+				ui.DynamicOn(func() alacBadgeKey {
+					h := spec()
+					return alacBadgeKey{badge: h.alacBadge, warn: h.alacWarn}
+				}, func(ak alacBadgeKey) {
+					if ak.badge == "" {
 						return
 					}
-					warnTag(badge).Key("alac-damage")
+					if ak.warn {
+						warnTag(ak.badge).Key("alac-damage")
+					} else {
+						tagFn(ak.badge, false, metaCol).Key("alac-damage")
+					}
 				})
 				type fallbackKey struct {
 					badge string

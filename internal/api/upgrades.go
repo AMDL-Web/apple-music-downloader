@@ -25,6 +25,7 @@ type upgradeListResponse struct {
 
 type upgradeActionRequest struct {
 	Scope            string `json:"scope,omitempty"`
+	Dir              string `json:"dir,omitempty"`
 	PreserveModTime  *bool  `json:"preserve_mtime,omitempty"`
 	CompressionLevel *int   `json:"flac_compression_level,omitempty"`
 	CoverMode        string `json:"cover_mode,omitempty"`
@@ -73,6 +74,7 @@ func (s *Server) scanUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := s.upgrades.StartScan(r.PathValue("tool_id"), upgrade.Options{
 		Scope:            req.Scope,
+		Dir:              req.Dir,
 		PreserveModTime:  req.PreserveModTime,
 		CompressionLevel: req.CompressionLevel,
 		CoverMode:        req.CoverMode,
@@ -108,6 +110,7 @@ func (s *Server) runUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := s.upgrades.StartRun(r.PathValue("tool_id"), upgrade.Options{
 		Scope:            req.Scope,
+		Dir:              req.Dir,
 		PreserveModTime:  req.PreserveModTime,
 		CompressionLevel: req.CompressionLevel,
 		CoverMode:        req.CoverMode,

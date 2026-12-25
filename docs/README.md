@@ -21,6 +21,7 @@ here or its type here disagrees with the page.
 | [api.md](api.md) | reference | Every endpoint with curl examples, job overrides, error codes, SSE stream semantics |
 | [configuration.md](configuration.md) | reference | Config file, runtime, restart and file-only keys, restart, simulate mode |
 | [download-pipeline.md](download-pipeline.md) | reference | Stages, retries, codec fallback, concurrency pools, encrypted checkpoints, lyrics, output paths |
+| [alac-repair-protocol.md](alac-repair-protocol.md) | reference | Optional vendor-neutral HTTP v2 challenge-response protocol for lossless ALAC escape-frame repair |
 | [processing-rules.md](processing-rules.md) | reference | Conditions, presets, JSON import, verification and artist separator migration |
 | [processing-rules-ai.md](processing-rules-ai.md) | reference | Agent guide with an executable example, test cases and the [JSON Schema](processing-rules.schema.json) |
 | [processing-rules-examples.md](processing-rules-examples.md) | reference | Verified copy-paste processing rule and bundle examples covering all seven processors |

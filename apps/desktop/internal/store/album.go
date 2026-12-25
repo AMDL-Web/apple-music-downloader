@@ -572,3 +572,35 @@ func (s *Store) WatchRun(want bool) {
 		})
 	}()
 }
+
+// ALACRepairNotice displays a transient toast notice for on-demand ALAC repair.
+func (s *Store) ALACRepairNotice(text string, failed bool) { s.setNotice(text, failed) }
+
+// RepairRecordALAC requests remote v2 lossless repair for damaged ALAC tracks
+// of the given album/playlist (or one track when songID is non-empty), then
+// forces a fresh RecordFiles read on success so the album page updates in place.
+func (s *Store) RepairRecordALAC(kind domain.ResourceKind, id, songID string, done func(client.RecordALACRepairResult, error)) {
+	if s.client == nil || kind == "" || id == "" {
+		if done != nil {
+			done(client.RecordALACRepairResult{}, nil)
+		}
+		return
+	}
+	c, ctx := s.client, s.ctx
+	go func() {
+		ctx2, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		res, err := c.RepairRecordALAC(ctx2, kind, id, songID)
+		s.postIf(ctx, func() {
+			if err == nil {
+				s.Search.Album.runGen++
+				s.Search.Album.Run.Key = ""
+				s.markDirty(DirtyAlbum)
+				s.WatchRun(false)
+			}
+			if done != nil {
+				done(res, err)
+			}
+		})
+	}()
+}

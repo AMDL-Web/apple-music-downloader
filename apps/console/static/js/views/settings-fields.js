@@ -79,7 +79,8 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
     const seq = ++probeReq.current;
     setProbe({ testing: true, value: cur });
     try {
-      const tok = field.probeTarget === 'remote_wrapper' && probeToken && probeToken !== '...' ? String(probeToken) : '';
+      const needsToken = field.probeTarget === 'remote_wrapper' || field.probeTarget === 'alac_repair_remote';
+      const tok = needsToken && probeToken && probeToken !== '...' ? String(probeToken) : '';
       const res = await testNetworkConfig(field.probeTarget, cur, tok);
       if (probeReq.current !== seq) return;
       setProbe({ testing: false, value: cur, ok: Boolean(res && res.succeeded), ms: res ? res.latency_ms : 0, detail: (res && res.detail) || '', error: (res && res.error) || '' });

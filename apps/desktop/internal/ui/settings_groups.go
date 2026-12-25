@@ -1,12 +1,16 @@
 package ui
 
 import (
+	"math"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 )
 
 func (a *App) controlOff(f *configField) func() bool {
@@ -131,5 +135,228 @@ func (a *App) codecSettings(fields []*configField) {
 		})
 		a.orderField(order, a.controlOff(order))
 		a.groupFieldStatus(fields)
+	})
+}
+
+func (a *App) alacRemoteRepairEnabled() bool {
+	on, _ := a.configVal("download.alac_repair_remote_enabled").(bool)
+	return on
+}
+
+// alacRemoteRepairActive reports whether remote v2 exact ALAC repair is both
+// opted in (under CheckIntegrity) and configured with a non-empty endpoint URL.
+func (a *App) alacRemoteRepairActive() bool {
+	checkOn, _ := a.configVal("download.check_integrity").(bool)
+	if !checkOn || !a.alacRemoteRepairEnabled() {
+		return false
+	}
+	return strings.TrimSpace(valueText(a.configVal("download.alac_repair_remote_url"))) != ""
+}
+
+// integritySettings renders Plan A for the Integrity card:
+//   - Top switch: download.check_integrity
+//   - 1st-level branch (when check_integrity is on):
+//   - ALAC frame repair mode dropdown (none / end_only / conceal / remote)
+//   - 2nd-level branch (only when remote is selected):
+//   - Repair service URL (with inline Test button)
+//   - Access token (with reveal eye)
+//   - Local fallback when unrepairable (end_only / conceal / none)
+//   - Write AlacBroken tag switch
+func (a *App) integritySettings(fields []*configField) {
+	byKey := fieldsByKey(fields)
+	checkField := byKey["download.check_integrity"]
+	escapeField := byKey["download.alac_escape_repair"]
+	urlField := byKey["download.alac_repair_remote_url"]
+	tokField := byKey["download.alac_repair_remote_token"]
+	markField := byKey["download.alac_repair_remote_mark"]
+	brokenField := byKey[disabledTagsConfigKey]
+
+	settingsGroupCard("fields-Integrity").Children(func() {
+		settingsRows(func() {
+			if checkField != nil {
+				a.fieldRow(checkField)
+			}
+		})
+		a.settingsChildren(func() bool {
+			_ = a.sig.revConfig.Get()
+			on, _ := a.configVal("download.check_integrity").(bool)
+			return on
+		}, func() {
+			if escapeField != nil {
+				a.alacRepairModeRow(escapeField)
+				a.settingsChildren(func() bool {
+					_ = a.sig.revConfig.Get()
+					return a.alacRemoteRepairEnabled()
+				}, func() {
+					if urlField != nil {
+						a.childFieldRow(urlField)
+					}
+					if tokField != nil {
+						a.childFieldRow(tokField)
+					}
+					a.alacFallbackRow(escapeField)
+					if markField != nil {
+						a.childFieldRow(markField)
+					}
+				})
+			}
+			if brokenField != nil {
+				a.childFieldRow(brokenField)
+			}
+		})
+	})
+
+	// Calm prompt banner below Integrity card once remote repair is active.
+	a.alacRepairPromptBanner()
+}
+
+func (a *App) alacRepairModeRow(escapeField *configField) {
+	choices := []settingsChoice{
+		{value: "none", label: locales.FieldOptALACEscapeNone()},
+		{value: "end_only", label: locales.FieldOptALACEscapeEndOnly()},
+		{value: "conceal", label: locales.FieldOptALACEscapeConceal()},
+		{value: "remote", label: locales.FieldOptALACEscapeRemote()},
+	}
+	width := float32(settingsChoiceWidth)
+	for _, ch := range choices {
+		labelW := ui.ShapeText(ch.label, style.FontSize(12.5), 0).Width
+		width = max(width, float32(math.Ceil(float64(labelW)))+2*fieldPadX+8+12+2)
+	}
+	computeCur := func() string {
+		_ = a.sig.revConfig.Get()
+		if a.alacRemoteRepairEnabled() {
+			return "remote"
+		}
+		v := valueText(a.configVal(escapeField.key))
+		if v == "" {
+			return "end_only"
+		}
+		return v
+	}
+	helpFn := func() string {
+		switch computeCur() {
+		case "remote":
+			return locales.FieldALACEscapeRepairHelpRemote()
+		case "end_only":
+			return locales.FieldALACEscapeRepairHelpEndOnly()
+		case "conceal":
+			return locales.FieldALACEscapeRepairHelpConceal()
+		default:
+			return locales.FieldALACEscapeRepairHelpNone()
+		}
+	}
+	curSig := ui.NewSignal(ui.Untrack(computeCur))
+	ui.Watch(computeCur, func(v, _ string) { curSig.Set(v) })
+
+	off := func() bool {
+		_ = a.sig.revConfig.Get()
+		if a.fieldOff(escapeField) {
+			return true
+		}
+		return a.Store.Config.LockedBy("download.alac_repair_remote_enabled") != "" &&
+			a.Store.Config.LockedBy(escapeField.key) != ""
+	}
+
+	ui.Row().Key("row-alac-repair-mode").Style(
+		style.Padding(8, 0), style.MinHeight(settingsRowHeight), style.Gap(12), style.Align(style.Center),
+	).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off)).Children(func() {
+			ui.Text(escapeField.Label()).Style(childLabel())
+			settingsHelp(helpFn)
+		})
+		trigger := settingsSelect("alac-repair-mode", escapeField.Label(), width, curSig, choices).Disabled(off)
+		trigger.OnChange(func() {
+			chosen := curSig.Peek()
+			if chosen == "remote" {
+				a.Store.SetConfig("download.alac_repair_remote_enabled", true)
+			} else {
+				a.Store.SetConfig("download.alac_repair_remote_enabled", false)
+				a.Store.SetConfig(escapeField.key, chosen)
+			}
+			a.Sync()
+		})
+	})
+}
+
+func (a *App) alacFallbackRow(escapeField *configField) {
+	choices := []settingsChoice{
+		{value: "end_only", label: locales.FieldOptALACEscapeEndOnly()},
+		{value: "conceal", label: locales.FieldOptALACEscapeConceal()},
+		{value: "none", label: locales.FieldOptALACEscapeNone()},
+	}
+	width := float32(settingsChoiceWidth)
+	for _, ch := range choices {
+		labelW := ui.ShapeText(ch.label, style.FontSize(12.5), 0).Width
+		width = max(width, float32(math.Ceil(float64(labelW)))+2*fieldPadX+8+12+2)
+	}
+	computeCur := func() string {
+		_ = a.sig.revConfig.Get()
+		v := valueText(a.configVal(escapeField.key))
+		if v == "" {
+			return "end_only"
+		}
+		return v
+	}
+	curSig := ui.NewSignal(ui.Untrack(computeCur))
+	ui.Watch(computeCur, func(v, _ string) { curSig.Set(v) })
+	off := a.controlOff(escapeField)
+
+	ui.Row().Key("row-alac-repair-fallback").Style(
+		style.Padding(8, 0), style.MinHeight(settingsRowHeight), style.Gap(12), style.Align(style.Center),
+	).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2), settingsLabelOpacity(off)).Children(func() {
+			ui.Text(locales.FieldALACRepairFallbackLabel()).Style(childLabel())
+			settingsHelp(locales.FieldALACRepairFallbackHelp)
+		})
+		trigger := settingsSelect("alac-repair-fallback", locales.FieldALACRepairFallbackLabel(), width, curSig, choices).Disabled(off)
+		trigger.OnChange(func() {
+			a.Store.SetConfig(escapeField.key, curSig.Peek())
+			a.Sync()
+		})
+	})
+}
+
+func (a *App) alacRepairPromptBanner() {
+	ui.Show(func() bool {
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revServer.Get()
+		return a.alacRemoteRepairActive()
+	}, func() {
+		inlineBanner("alac-repair-prompt", bannerAccent,
+			style.Padding(7, 10, 7, 11),
+			a.settingsReveal(),
+		).Children(func() {
+			ui.Icon(icShield).Style(style.FontSize(13.5), style.TextColor(adaptiveInk.Accent), style.NoShrink(true))
+			ui.Text(func() string {
+				_ = a.sig.revServer.Get()
+				if t := a.upgradeTool(client.UpgradeToolALACRepair); t != nil {
+					if t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning {
+						return locales.SettingsALACRepairRunning()
+					}
+					if t.Probe != nil && t.Probe.Actionable > 0 {
+						return locales.SettingsALACRepairFound(strconv.Itoa(t.Probe.Actionable))
+					}
+				}
+				return locales.SettingsALACRepairPrompt()
+			}).Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.FontSize(12), style.TextColor(adaptiveInk.Fg), style.LineHeight(1.45),
+			)
+			ui.DynamicOn(func() bool {
+				_ = a.sig.revServer.Get()
+				t := a.upgradeTool(client.UpgradeToolALACRepair)
+				return t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning)
+			}, func(active bool) {
+				lbl, room := locales.SettingsMigrationsOpenGuide(), locales.SettingsMigrationsViewProgress()
+				if active {
+					lbl, room = room, lbl
+				}
+				buttonRoom(buttonPlain, lbl, room, nil, false).Key("open-alac-repair-guide").Style(
+					style.Height(28), style.Padding(0, 10), style.NoShrink(true),
+				).OnClick(func() {
+					a.OpenUpgradeToolGuide(client.UpgradeToolALACRepair, false)
+				})
+			})
+		})
 	})
 }

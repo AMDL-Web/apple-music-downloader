@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -20,6 +21,9 @@ const (
 	// ToolIDALACToFLAC is the stable identifier of the lossless ALAC-to-FLAC
 	// library migration tool introduced alongside #360.
 	ToolIDALACToFLAC = "alac-to-flac-v1"
+	// ToolIDALACRepair is the stable identifier of the remote v2 exact lossless
+	// ALAC escape-frame repair maintenance tool.
+	ToolIDALACRepair = "alac-remote-repair-v1"
 
 	// ScopeDB scans only files recorded as done in amdl.db.
 	ScopeDB = "db"
@@ -60,6 +64,9 @@ type Options struct {
 	confirmedPlan string
 	// Scope selects "db" (default) or "dir" for file-scanning tools.
 	Scope string `json:"scope,omitempty"`
+	// Dir optionally selects a custom directory to scan when Scope is "dir"
+	// (defaults to download.downloads_dir when empty).
+	Dir string `json:"dir,omitempty"`
 	// PreserveModTime keeps source file modification times when rewriting files.
 	// Nil defaults to true.
 	PreserveModTime *bool `json:"preserve_mtime,omitempty"`
@@ -285,7 +292,7 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 				if json.Unmarshal([]byte(raw), &ps) == nil {
 					entry.dismissed = ps.Dismissed
 					entry.dismissedAt = ps.DismissedAt
-					if ps.Options.Scope != "" || ps.Options.PreserveModTime != nil || ps.Options.CompressionLevel != nil || ps.Options.CoverMode != "" {
+					if ps.Options.Scope != "" || ps.Options.Dir != "" || ps.Options.PreserveModTime != nil || ps.Options.CompressionLevel != nil || ps.Options.CoverMode != "" {
 						entry.options = mergeOptions(entry.options, ps.Options)
 					}
 					entry.probe = ps.Probe
@@ -658,6 +665,12 @@ func mergeOptions(base, override Options) Options {
 	out := base
 	if override.Scope != "" {
 		out.Scope = override.EffectiveScope()
+		// When the caller supplies an explicit scope (e.g. from API/UI), take
+		// its Dir verbatim so switching back to blank downloads_dir clears any
+		// previously persisted custom folder.
+		out.Dir = strings.TrimSpace(override.Dir)
+	} else if override.Dir != "" {
+		out.Dir = strings.TrimSpace(override.Dir)
 	}
 	if override.PreserveModTime != nil {
 		out.PreserveModTime = BoolPtr(*override.PreserveModTime)

@@ -440,6 +440,20 @@ download:
   # interpolation to suppress audible impulse clicks (perceptually smooth, lossy). Persisted
   # source-damage warnings remain visible in all modes. Runtime key: applies immediately.
   alac_escape_repair: "end_only"
+  # Opt-in external v2 challenge-response service for bit-exact lossless ALAC
+  # escape-frame repair. Requires check_integrity: true and an HTTPS endpoint
+  # in alac_repair_remote_url. When active, alac_escape_repair acts as the
+  # local fallback if the remote service does not return a verified match.
+  # Runtime keys: apply immediately.
+  alac_repair_remote_enabled: false
+  alac_repair_remote_url: ""
+  alac_repair_remote_token: ""
+  # int (5..300). Per-request timeout in seconds for remote v2 ALAC repair.
+  alac_repair_remote_timeout_seconds: 30
+  # enum: repaired, clear. How tracks are marked after a verified remote lossless repair:
+  # "repaired" (default) clears AlacBroken, writes AlacRepaired, and marks the DB row as
+  # remotely repaired; "clear" removes both the tag and DB record completely.
+  alac_repair_remote_mark: "repaired"
   # enum: off, track, album. Built-in pure-Go ReplayGain 2.0 (-18 LUFS, sample peak) loudness
   # analysis and tagging for stereo downloads (excluding multichannel Dolby Atmos / AC-3; MP4
   # container ludt loudness metadata is always preserved). "off" (default) skips ReplayGain tags;

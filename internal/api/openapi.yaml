@@ -1204,13 +1204,13 @@ paths:
               properties:
                 target:
                   type: string
-                  enum: [catalog_proxy, media_cdn_ip, remote_wrapper]
+                  enum: [catalog_proxy, media_cdn_ip, remote_wrapper, alac_repair_remote]
                 value:
                   type: string
-                  description: Candidate proxy URL, CDN IP address, or remote wrapper base URL.
+                  description: Candidate proxy URL, CDN IP address, remote wrapper base URL, or remote v2 ALAC repair HTTPS base URL.
                 token:
                   type: string
-                  description: Optional Bearer token for remote_wrapper probes ("..." reuses the saved token).
+                  description: Optional Bearer token for remote_wrapper or alac_repair_remote probes ("..." reuses the saved token).
       responses:
         '200':
           description: Probe outcome (connectivity failures still answer 200 with succeeded false).
@@ -4152,6 +4152,76 @@ paths:
           $ref: '#/components/responses/ResourceNotFound'
         '409':
           $ref: '#/components/responses/RunActive'
+        '500':
+          $ref: '#/components/responses/StoreError'
+  /api/v1/library/{kind}/{id}/repair-alac:
+    post:
+      tags: [Library]
+      summary: Repair damaged ALAC tracks in a library record via remote v2 service
+      description: |
+        Repairs damaged ALAC .m4a tracks belonging to the given album or playlist
+        record (or one track when song_id is set) against the configured remote
+        v2 challenge-response endpoint, verifies all four local integrity gates,
+        clears embedded AlacBroken tags and persisted alac_damage records on
+        success, and broadcasts resource_updated.
+      operationId: repairLibraryRecordALAC
+      parameters:
+        - $ref: '#/components/parameters/RecordKind'
+        - $ref: '#/components/parameters/RecordID'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                song_id:
+                  type: string
+                  description: Optional Apple Music song ID to limit repair to a single track.
+      responses:
+        '200':
+          description: Per-track remote ALAC repair outcome summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [repaired, skipped, failed, items]
+                properties:
+                  repaired: {type: integer}
+                  skipped: {type: integer}
+                  failed: {type: integer}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [song_id, status]
+                      properties:
+                        song_id: {type: string}
+                        status: {type: string}
+                        reason: {type: string}
+                        repaired_frames: {type: integer}
+                        error: {type: string}
+        '400':
+          description: invalid_json or invalid_request; malformed request body or record kind.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '409':
+          description: feature_unavailable (remote repair disabled or endpoint unset) or run_active (record has an active run).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: invalid_config; configured remote repair endpoint failed URL or SSRF validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/StoreError'
   /api/v1/library/{kind}/{id}/pause:
@@ -8189,6 +8259,42 @@ components:
                 zero padding only; conceal runs opt-in bilateral VAR(16)/AR24
                 single-sample click concealment (lossy smoothing) while keeping
                 persisted source-damage warnings.
+            alac_repair_remote_enabled:
+              type: boolean
+              default: false
+              description: >-
+                Opt-in remote bit-exact lossless repair of damaged ALAC escape
+                frames using a user-configured v2 challenge-response endpoint.
+                When enabled and alac_repair_remote_url is configured,
+                alac_escape_repair acts as the local fallback strategy.
+            alac_repair_remote_url:
+              type: string
+              description: >-
+                Public HTTPS base URL of an external v2 challenge-response ALAC
+                repair service (e.g. "https://repair.example.com"). Empty
+                disables remote repair.
+            alac_repair_remote_token:
+              type: string
+              description: >-
+                Optional Bearer token sent to the configured remote v2 ALAC
+                repair service.
+            alac_repair_remote_timeout_seconds:
+              type: integer
+              minimum: 5
+              maximum: 300
+              default: 30
+              description: >-
+                Per-request timeout in seconds for external v2 ALAC repair
+                requests (5..300, default 30).
+            alac_repair_remote_mark:
+              type: string
+              enum: [repaired, clear]
+              default: repaired
+              description: >-
+                Controls post-repair status and tagging after a verified remote
+                lossless ALAC repair: "repaired" (default) clears AlacBroken,
+                writes AlacRepaired, and marks remote_repaired=true in SQLite;
+                "clear" removes both the tag and database damage record entirely.
             replaygain:
               type: string
               enum: [off, track, album]
@@ -11128,6 +11234,13 @@ components:
         packager:
           type: string
           description: Source moov/udta/swre packager software identifier when present.
+        remote_repaired:
+          type: boolean
+          description: True when upstream escape-frame tail damage was verified via v2 proof_sha256 and restored losslessly (retained when download.alac_repair_remote_mark is "repaired").
+        repaired_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when remote lossless repair succeeded.
     CodecFallback:
       type: object
       required: [requested_codec, actual_codec, is_downgrade]
@@ -11274,7 +11387,10 @@ components:
         scope:
           type: string
           enum: [db, dir]
-          description: Files to scan or migrate ("db" for tracks recorded in amdl.db, "dir" for all matching audio files under downloads_dir).
+          description: Files to scan or migrate ("db" for tracks recorded in amdl.db, "dir" for all matching audio files under dir or downloads_dir).
+        dir:
+          type: string
+          description: Optional directory path to scan when scope is "dir" (defaults to download.downloads_dir when empty).
         preserve_mtime:
           type: boolean
           description: Preserve original file modification times after atomic replacement so media servers keep Recently Added ordering.

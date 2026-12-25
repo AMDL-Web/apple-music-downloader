@@ -116,7 +116,7 @@ export const getConfig = () => request('GET', '/api/v1/config');
 export const exportConfig = () => request('GET', '/api/v1/config/export');
 export const importConfig = (raw) => request('POST', '/api/v1/config/import', undefined, { rawBody: raw });
 export const reloadConfig = () => request('POST', '/api/v1/config/reload');
-/** Probes connectivity for a candidate catalog_proxy, media_cdn_ip, or remote_wrapper; resolves to {succeeded, latency_ms, detail?, error?}. */
+/** Probes connectivity for a candidate catalog_proxy, media_cdn_ip, remote_wrapper, or alac_repair_remote; resolves to {succeeded, latency_ms, detail?, error?}. */
 export const testNetworkConfig = (target, value, token) => {
   const body = { target, value };
   if (token) body.token = token;
@@ -293,6 +293,9 @@ export const getRecord = (kind, id) => {
 export const downloadRecord = (kind, id, body = {}) => request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/download`, undefined, { body });
 /** Downloads again: body {what: all|audio|lyrics|covers, slot?, songs?, codecs?, states?}; 409 run_active. */
 export const resetRecord = (kind, id, body) => request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/reset`, undefined, { body });
+/** Repairs damaged ALAC tracks in this record via the configured remote lossless v2 endpoint. */
+export const repairRecordALAC = (kind, id, body = {}) =>
+  request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/repair-alac`, undefined, { body, timeoutMs: QUALITY_TIMEOUT_MS });
 export const pauseRecord = (kind, id) => request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/pause`);
 export const resumeRecord = (kind, id) => request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/resume`);
 /** Removes a record and its runs; its files stay. 409 run_active. */

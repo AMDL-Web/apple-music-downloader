@@ -399,21 +399,23 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 					"language": "",
 				},
 				"download": map[string]any{
-					"quality_priority":     []any{"alac", "aac"},
-					"lossless_format":      "flac",
-					"check_integrity":      true,
-					"alac_escape_repair":   "end_only",
-					"cover_format":         "png",
-					"embed_cover":          true,
-					"embed_cover_size":     "",
-					"embed_cover_format":   "",
-					"motion_cover_files":   []any{"square"},
-					"embed_lyrics":         true,
-					"downloads_dir":        "/music",
-					"temp_dir":             "/music/.tmp",
-					"library_path_format":  "library/{AlbumName}/{SongNumber}",
-					"playlist_path_format": "playlists/{PlaylistName}",
-					"station_path_format":  "stations/{StationName}",
+					"quality_priority":           []any{"alac", "aac"},
+					"lossless_format":            "flac",
+					"check_integrity":            true,
+					"alac_escape_repair":         "end_only",
+					"alac_repair_remote_enabled": true,
+					"alac_repair_remote_url":     "https://repair.example.com",
+					"cover_format":               "png",
+					"embed_cover":                true,
+					"embed_cover_size":           "",
+					"embed_cover_format":         "",
+					"motion_cover_files":         []any{"square"},
+					"embed_lyrics":               true,
+					"downloads_dir":              "/music",
+					"temp_dir":                   "/music/.tmp",
+					"library_path_format":        "library/{AlbumName}/{SongNumber}",
+					"playlist_path_format":       "playlists/{PlaylistName}",
+					"station_path_format":        "stations/{StationName}",
 				},
 				"library_sync": map[string]any{
 					"enabled": true,
@@ -471,6 +473,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 					switch f.key {
 					case "download.alac_escape_repair":
 						dl := sa.Store.Config.Values["download"].(map[string]any)
+						prevRemote := dl["alac_repair_remote_enabled"]
+						dl["alac_repair_remote_enabled"] = false
 						for _, modeVal := range []string{"none", "end_only", "conceal"} {
 							dl["alac_escape_repair"] = modeVal
 							sa.Sync()
@@ -479,6 +483,9 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 								assertOneLine(stt, sa.uiCtx(), "settings-field-valhelp:"+f.key+"="+modeVal, help, 12, 1.45)
 							}
 						}
+						dl["alac_repair_remote_enabled"] = prevRemote
+						sa.Sync()
+						stt.Frame()
 					case "download.replaygain":
 						dl := sa.Store.Config.Values["download"].(map[string]any)
 						for _, modeVal := range []string{"off", "track", "album"} {
@@ -693,6 +700,35 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"updates-avail-important":       locales.UpdatesAvailableImportant("2.8.0"),
 			} {
 				assertOneLineInBox(name, txt, 430, 12, 1.4)
+			}
+
+			// --- 11. Remote ALAC Repair Settings & Migration Guide Copy ---
+			for name, txt := range map[string]string{
+				"alac-repair-remote-hint":   locales.FieldALACEscapeRepairHelpRemote(),
+				"alac-repair-url-help":      locales.FieldALACRepairRemoteURLHelp(),
+				"alac-repair-token-help":    locales.FieldALACRepairRemoteTokenHelp(),
+				"alac-repair-fallback-help": locales.FieldALACRepairFallbackHelp(),
+				"alac-repair-mark-rep":      locales.FieldALACRepairMarkHelpRepaired(),
+				"alac-repair-mark-clear":    locales.FieldALACRepairMarkHelpClear(),
+				"alac-repair-prompt-body":   locales.SettingsALACRepairPrompt(),
+				"alac-repair-running":       locales.SettingsALACRepairRunning(),
+				"alac-repair-found":         locales.SettingsALACRepairFound("3"),
+				"alac-repair-mig-sub":       locales.SettingsALACRepairSub(),
+				"alac-repair-success":       locales.AlacRepairSuccess("2"),
+				"alac-repair-no-match":      locales.AlacRepairNoMatch(),
+				"alac-repair-guide-sub":     locales.UpgradeALACRepairSubtitle(),
+				"alac-repair-guide-cap":     locales.UpgradeALACRepairCompareCaption(),
+				"alac-repair-guide-run":     locales.UpgradeALACRepairRunningSubtitle(),
+				"alac-repair-guide-done":    locales.UpgradeALACRepairDoneSubtitle(),
+				"alac-repair-scope-db":      locales.UpgradeALACRepairScopeDBDesc(),
+				"alac-repair-scope-dir":     locales.UpgradeALACRepairScopeDirDesc(),
+				"alac-repair-not-scanned":   locales.UpgradeALACRepairNotScannedSub(),
+				"alac-repair-all-clean":     locales.UpgradeALACRepairAllCleanSub("120"),
+			} {
+				assertOneLineInBox(name, txt, 540, 12, 1.45)
+			}
+			for _, f := range alacRepairEffectFacts() {
+				assertOneLineInBox("alac-repair-fact:"+f.Title, f.Body, 540, 13, 1.55)
 			}
 
 			var maxWidth float32

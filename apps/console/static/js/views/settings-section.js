@@ -14,6 +14,7 @@ import {
   sectionFields,
   fieldDisabled,
   fieldByKey,
+  alacRepairRemoteActive,
   localAccountMissing,
   supportsClassic,
   supportsMusicVideo,
@@ -34,9 +35,9 @@ import { SyncResetAction, SyncAccountLines, ConfigFilePanel, LogExportAction } f
 import { FactRows } from './settings-facts.js';
 import { HooksPanel } from './settings-hooks.js';
 import { RulesPanel } from './settings-rules.js';
-import { MigrationsPanel, FlacMigrateInlinePrompt, migrationToolHash } from './settings-migrations.js';
+import { MigrationsPanel, FlacMigrateInlinePrompt, AlacRepairInlinePrompt, migrationToolHash } from './settings-migrations.js';
 import { MusicVideoPanel } from './settings-drm.js';
-import { TOOL_FLAC, findTool, shouldShowFlacMigratePrompt } from '../lib/migrations.js';
+import { TOOL_FLAC, TOOL_ALAC_REPAIR, findTool, shouldShowFlacMigratePrompt } from '../lib/migrations.js';
 import { settingsHash } from '../lib/route.js';
 
 function mediaCDNHelp(status) {
@@ -91,7 +92,13 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
         key=${f.key}
         field=${field}
         value=${rl ? rl.value : form.valueOf(f.key)}
-        probeToken=${f.probeTarget === 'remote_wrapper' ? form.valueOf('wrapper.token') : undefined}
+        probeToken=${
+          f.probeTarget === 'remote_wrapper'
+            ? form.valueOf('wrapper.token')
+            : f.probeTarget === 'alac_repair_remote'
+              ? form.valueOf('download.alac_repair_remote_token')
+              : undefined
+        }
         losslessFormat=${f.type === 'template' ? form.valueOf('download.lossless_format') : undefined}
         changed=${suppressed ? false : form.dirtyKeys.includes(f.key)}
         error=${suppressed ? undefined : form.errors[f.key]}
@@ -160,6 +167,146 @@ function LyricsRows({ form, base }) {
       ${cell('download.lyrics_files', 'ttml')}
       <p class="field-help">Keep Apple Music’s original timing and text.</p>
     </div>
+  </section>`;
+}
+
+function IntegrityRows({ form, alacRepairTool, onOpenRepair }) {
+  const checkField = fieldByKey('download.check_integrity');
+  const escapeField = fieldByKey('download.alac_escape_repair');
+  const urlField = fieldByKey('download.alac_repair_remote_url');
+  const tokenField = fieldByKey('download.alac_repair_remote_token');
+  const markField = fieldByKey('download.alac_repair_remote_mark');
+  const checkOn = form.valueOf('download.check_integrity') === true;
+  const remoteOn = form.valueOf('download.alac_repair_remote_enabled') === true;
+  const escapeVal = form.valueOf('download.alac_escape_repair') || 'end_only';
+  const modeField = {
+    ...escapeField,
+    options: [
+      ...escapeField.options,
+      {
+        value: 'remote',
+        label: 'Remote lossless repair',
+        hint: 'Verifies and restores damaged ALAC samples via an external v2 endpoint.',
+      },
+    ],
+  };
+  const modeVal = remoteOn ? 'remote' : escapeVal;
+  const modeChanged =
+    form.dirtyKeys.includes('download.alac_repair_remote_enabled') ||
+    (!remoteOn && form.dirtyKeys.includes('download.alac_escape_repair'));
+  const modeLocked =
+    form.lockedKeys['download.alac_repair_remote_enabled'] ||
+    (!remoteOn ? form.lockedKeys['download.alac_escape_repair'] : '') ||
+    '';
+  const handleModeChange = (next) => {
+    if (next === 'remote') {
+      form.setValue('download.alac_repair_remote_enabled', true);
+    } else {
+      form.setValue('download.alac_repair_remote_enabled', false);
+      form.setValue('download.alac_escape_repair', next);
+    }
+  };
+  const handleModeRevert = () => {
+    form.revert('download.alac_repair_remote_enabled');
+    if (!remoteOn) form.revert('download.alac_escape_repair');
+  };
+  const fallbackField = {
+    ...escapeField,
+    idSuffix: '-fallback',
+    label: 'When unrepairable',
+    help: 'Local fallback when no verified match is returned.',
+  };
+  const remoteActive = checkOn && remoteOn && String(form.valueOf('download.alac_repair_remote_url') || '').trim() !== '';
+  return html`<section class="settings-group" aria-labelledby="group-integrity">
+    <h3 class="section-title settings-group-title" id="group-integrity">${FIELD_GROUP_LABELS.integrity}</h3>
+    <div class="field-list">
+      <${SettingsField}
+        key=${checkField.key}
+        field=${checkField}
+        value=${checkOn}
+        changed=${form.dirtyKeys.includes(checkField.key)}
+        error=${form.errors[checkField.key]}
+        warning=${form.warnings[checkField.key]}
+        showKeys=${form.showKeys}
+        lockedBy=${form.lockedKeys[checkField.key] || ''}
+        disabled=${Boolean(form.lockedKeys[checkField.key])}
+        onChange=${(v) => form.setValue(checkField.key, v)}
+        onRevert=${() => form.revert(checkField.key)}
+      />
+      <${SettingsField}
+        key="alac-repair-mode"
+        field=${modeField}
+        value=${modeVal}
+        changed=${modeChanged}
+        error=${remoteOn ? form.errors['download.alac_repair_remote_enabled'] : form.errors[escapeField.key]}
+        warning=${form.warnings[escapeField.key]}
+        showKeys=${form.showKeys}
+        lockedBy=${modeLocked}
+        disabled=${!checkOn || Boolean(modeLocked)}
+        onChange=${handleModeChange}
+        onRevert=${handleModeRevert}
+      />
+      ${checkOn && remoteOn
+        ? html`<div class="field-nested">
+            <${SettingsField}
+              key=${urlField.key}
+              field=${urlField}
+              value=${form.valueOf(urlField.key)}
+              probeToken=${form.valueOf(tokenField.key)}
+              changed=${form.dirtyKeys.includes(urlField.key)}
+              error=${form.errors[urlField.key]}
+              warning=${form.warnings[urlField.key]}
+              showKeys=${form.showKeys}
+              lockedBy=${form.lockedKeys[urlField.key] || ''}
+              disabled=${Boolean(form.lockedKeys[urlField.key])}
+              onChange=${(v) => form.setValue(urlField.key, v)}
+              onRevert=${() => form.revert(urlField.key)}
+            />
+            <${SettingsField}
+              key=${tokenField.key}
+              field=${tokenField}
+              value=${form.valueOf(tokenField.key)}
+              changed=${form.dirtyKeys.includes(tokenField.key)}
+              error=${form.errors[tokenField.key]}
+              warning=${form.warnings[tokenField.key]}
+              showKeys=${form.showKeys}
+              lockedBy=${form.lockedKeys[tokenField.key] || ''}
+              disabled=${Boolean(form.lockedKeys[tokenField.key])}
+              onChange=${(v) => form.setValue(tokenField.key, v)}
+              onRevert=${() => form.revert(tokenField.key)}
+            />
+            <${SettingsField}
+              key="alac-repair-fallback"
+              field=${fallbackField}
+              value=${escapeVal}
+              changed=${form.dirtyKeys.includes(escapeField.key)}
+              error=${form.errors[escapeField.key]}
+              warning=${form.warnings[escapeField.key]}
+              showKeys=${form.showKeys}
+              lockedBy=${form.lockedKeys[escapeField.key] || ''}
+              disabled=${Boolean(form.lockedKeys[escapeField.key])}
+              onChange=${(v) => form.setValue(escapeField.key, v)}
+              onRevert=${() => form.revert(escapeField.key)}
+            />
+            <${SettingsField}
+              key=${markField.key}
+              field=${markField}
+              value=${form.valueOf(markField.key) || 'repaired'}
+              changed=${form.dirtyKeys.includes(markField.key)}
+              error=${form.errors[markField.key]}
+              warning=${form.warnings[markField.key]}
+              showKeys=${form.showKeys}
+              lockedBy=${form.lockedKeys[markField.key] || ''}
+              disabled=${Boolean(form.lockedKeys[markField.key])}
+              onChange=${(v) => form.setValue(markField.key, v)}
+              onRevert=${() => form.revert(markField.key)}
+            />
+          </div>`
+        : null}
+    </div>
+    ${remoteActive && alacRepairTool
+      ? html`<${AlacRepairInlinePrompt} tool=${alacRepairTool} onOpen=${onOpenRepair} />`
+      : null}
   </section>`;
 }
 
@@ -441,6 +588,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
         />`;
     case 'quality': {
       const flacTool = findTool(st.upgrades && st.upgrades.data, TOOL_FLAC);
+      const alacRepairTool = findTool(st.upgrades && st.upgrades.data, TOOL_ALAC_REPAIR);
       const showPrompt =
         cfg.loaded &&
         shouldShowFlacMigratePrompt({
@@ -463,11 +611,15 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
           ${fieldRows(members('codecs').map((f) => f.type === 'list' ? { ...f, help: fallback ? 'Tried in order' : 'Only the first codec will be used' } : f))}
         </div>
         ${block('lossless', 'setting-columns', after)}
-        ${block('integrity')}
+        ${cfg.loaded ? html`<${IntegrityRows} form=${form} alacRepairTool=${alacRepairTool} onOpenRepair=${() => app.navigate(migrationToolHash(TOOL_ALAC_REPAIR))} />` : block('integrity')}
         ${block('loudness')}`;
     }
-    case 'migrations':
-      return html`<${MigrationsPanel} upgradesEntry=${st.upgrades} offline=${offline} initialTool=${initialTool} onClearInitialTool=${onClearInitialTool} />`;
+    case 'migrations': {
+      const remoteRepairActive = cfg.loaded
+        ? alacRepairRemoteActive(cfg.base)
+        : alacRepairRemoteActive(st.config && st.config.data && st.config.data.config);
+      return html`<${MigrationsPanel} upgradesEntry=${st.upgrades} offline=${offline} remoteRepairActive=${remoteRepairActive} initialTool=${initialTool} onClearInitialTool=${onClearInitialTool} />`;
+    }
     case 'files': {
       const storage = sys && Array.isArray(sys.storage) ? sys.storage : null;
       const after = {

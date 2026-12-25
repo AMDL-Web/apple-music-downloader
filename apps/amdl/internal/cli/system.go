@@ -297,12 +297,12 @@ func systemTestNetworkCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		}
 		target := args[0]
 		switch target {
-		case "catalog_proxy", "media_cdn_ip", "remote_wrapper":
+		case "catalog_proxy", "media_cdn_ip", "remote_wrapper", "alac_repair_remote":
 		default:
-			return usageErr("target must be catalog_proxy, media_cdn_ip, or remote_wrapper; %s", usage)
+			return usageErr("target must be catalog_proxy, media_cdn_ip, remote_wrapper, or alac_repair_remote; %s", usage)
 		}
-		if *tokenStdin && target != "remote_wrapper" {
-			return usageErr("--token-stdin only applies to remote_wrapper; %s", usage)
+		if *tokenStdin && target != "remote_wrapper" && target != "alac_repair_remote" {
+			return usageErr("--token-stdin only applies to remote_wrapper or alac_repair_remote; %s", usage)
 		}
 		body := map[string]any{"target": target}
 		if valueSet {
@@ -339,6 +339,19 @@ func systemTestNetworkCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 				}
 				if !*tokenStdin {
 					if v, ok := dig(resp.Config, "wrapper.token"); ok {
+						if s, ok := v.(string); ok && s != "" {
+							body["token"] = s
+						}
+					}
+				}
+			case "alac_repair_remote":
+				if v, ok := dig(resp.Config, "download.alac_repair_remote_url"); ok {
+					if s, ok := v.(string); ok {
+						body["value"] = s
+					}
+				}
+				if !*tokenStdin {
+					if v, ok := dig(resp.Config, "download.alac_repair_remote_token"); ok {
 						if s, ok := v.(string); ok && s != "" {
 							body["token"] = s
 						}

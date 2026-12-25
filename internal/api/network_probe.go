@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,14 +14,16 @@ import (
 	"sync"
 	"time"
 
+	"amdl/internal/alacrepair"
 	"amdl/internal/config"
 	"amdl/internal/wrapper"
 )
 
 const (
-	networkTestTargetCatalogProxy  = "catalog_proxy"
-	networkTestTargetMediaCDNIP    = "media_cdn_ip"
-	networkTestTargetRemoteWrapper = "remote_wrapper"
+	networkTestTargetCatalogProxy     = "catalog_proxy"
+	networkTestTargetMediaCDNIP       = "media_cdn_ip"
+	networkTestTargetRemoteWrapper    = "remote_wrapper"
+	networkTestTargetALACRepairRemote = "alac_repair_remote"
 
 	networkProbeTimeout      = 10 * time.Second
 	catalogProbeURL          = "https://amp-api.music.apple.com/v1/catalog/us/storefronts"
@@ -114,8 +117,28 @@ func (s *Server) testNetwork(w http.ResponseWriter, r *http.Request) {
 			probe = defaultProbeRemoteWrapper
 		}
 		writeJSON(w, http.StatusOK, probe(ctx, probeCfg))
+	case networkTestTargetALACRepairRemote:
+		saved := s.savedConfig().Download
+		endpoint := strings.TrimSpace(req.Value)
+		tok := strings.TrimSpace(req.Token)
+		if tok == secretMask {
+			tok = saved.ALACRepairRemoteToken
+		}
+		if endpoint == "" {
+			writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, "download.alac_repair_remote_url is required to test an ALAC repair service")
+			return
+		}
+		if err := config.ValidateALACRepairRemoteURL(endpoint); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+			return
+		}
+		probe := s.probeALACRepairRemote
+		if probe == nil {
+			probe = defaultProbeALACRepairRemote
+		}
+		writeJSON(w, http.StatusOK, probe(ctx, endpoint, tok))
 	default:
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "target must be catalog_proxy, media_cdn_ip, or remote_wrapper")
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "target must be catalog_proxy, media_cdn_ip, remote_wrapper, or alac_repair_remote")
 	}
 }
 
@@ -496,5 +519,38 @@ func defaultProbeRemoteWrapper(ctx context.Context, cfg config.WrapperConfig) Ne
 			}
 			return ""
 		}(),
+	}
+}
+
+func defaultProbeALACRepairRemote(ctx context.Context, endpoint, token string) NetworkTestResult {
+	client, err := alacrepair.NewClient(alacrepair.Config{
+		Endpoint: endpoint,
+		Token:    token,
+		Timeout:  networkProbeTimeout,
+	})
+	if err != nil {
+		return NetworkTestResult{Succeeded: false, Error: err.Error()}
+	}
+	res, err := client.Probe(ctx)
+	if err != nil {
+		msg := err.Error()
+		switch {
+		case errors.Is(err, alacrepair.ErrUnauthorized):
+			msg = "authentication failed (HTTP 401): check access token"
+		case errors.Is(err, alacrepair.ErrProtocolMismatch):
+			msg = "endpoint does not support v2 challenge-response protocol"
+		case errors.Is(err, alacrepair.ErrSSRFBlocked):
+			msg = "blocked connection to private or loopback IP address"
+		}
+		return NetworkTestResult{
+			Succeeded: false,
+			LatencyMS: res.LatencyMS,
+			Error:     msg,
+		}
+	}
+	return NetworkTestResult{
+		Succeeded: true,
+		LatencyMS: res.LatencyMS,
+		Detail:    "protocol v2 ready",
 	}
 }

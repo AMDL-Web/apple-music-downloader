@@ -217,11 +217,12 @@ func buildFLACTagsWithRules(cfg config.DownloadConfig, rules *outputrule.Pipelin
 	}
 
 	add(flacALACBrokenKey, rt.alacBroken)
+	add(flacALACRepairedKey, rt.alacRepaired)
 	// Emit any additional custom Vorbis Comments added by processing rules
 	// (e.g. ROONTRACKTAG, ORIGINALDATE, ORIGALBUM) in deterministic order.
 	baseCustom := map[string]bool{
 		"LABEL": true, "PERFORMER": true, "RELEASETIME": true,
-		"ISRC": true, "UPC": true, flacALACBrokenKey: true,
+		"ISRC": true, "UPC": true, flacALACBrokenKey: true, flacALACRepairedKey: true,
 	}
 	for _, k := range sortedCustomKeys(ts.Custom) {
 		upper := strings.ToUpper(strings.TrimSpace(k))

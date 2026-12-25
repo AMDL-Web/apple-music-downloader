@@ -12,6 +12,7 @@ import (
 const (
 	UpgradeToolFaststartM4A = "faststart-m4a-v1"
 	UpgradeToolALACToFLAC   = "alac-to-flac-v1"
+	UpgradeToolALACRepair   = "alac-remote-repair-v1"
 
 	UpgradeScopeDB  = "db"
 	UpgradeScopeDir = "dir"
@@ -37,6 +38,7 @@ func UpgradeIntPtr(n int) *int { return &n }
 // UpgradeOptions configures a scan or run of an upgrade migration tool.
 type UpgradeOptions struct {
 	Scope            string `json:"scope,omitempty"`
+	Dir              string `json:"dir,omitempty"`
 	PreserveModTime  *bool  `json:"preserve_mtime,omitempty"`
 	CompressionLevel *int   `json:"flac_compression_level,omitempty"`
 	CoverMode        string `json:"cover_mode,omitempty"`

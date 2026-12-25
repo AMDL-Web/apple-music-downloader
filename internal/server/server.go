@@ -490,6 +490,16 @@ func Run(ctx context.Context, opts Options) (err error) {
 				return catalog.FetchCover(ctx, []string{song.ArtworkURL}, "jpg", cfgNow.Download.EffectiveEmbedCoverSize())
 			},
 		},
+		&upgrade.ALACRepairTool{
+			Store:  store,
+			Config: cfgStore.Get,
+			Logger: logSystem.Logger.With("component", "upgrade"),
+			OnRepaired: func(ref domain.ResourceRef) {
+				if ev, err := store.AddRecordChange(context.Background(), ref.Kind, ref.ID); err == nil {
+					hub.Publish(ev)
+				}
+			},
+		},
 	)
 	defer upgradeManager.Close()
 	upgradeManager.SetOnTransition(func() {

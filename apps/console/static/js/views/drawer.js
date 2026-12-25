@@ -198,15 +198,17 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
     : [typeLabel(job.type), job.release_date ? job.release_date.slice(0, 4) : '', job.genre, job.storefront ? job.storefront.toUpperCase() : '']
         .filter(Boolean)
         .join(' · ');
-  const { summary, summaryTitle, hasConfirmedALACDamage, allConfirmedALACUntouched, hasALACPatchedOnly, fbSummary } = useMemo(() => {
+  const { summary, summaryTitle, hasConfirmedALACDamage, allConfirmedALACUntouched, hasALACPatchedOnly, hasALACRemoteRepaired, fbSummary } = useMemo(() => {
     const nextSummary = video ? '' : drawerSummary(items);
     const note = codecNote(items);
     const nextSummaryTitle = note && note.text ? `${nextSummary}. ${note.label}: ${note.text}` : nextSummary;
     const alacViews = items.map((it) => alacDamageView(it.alac_damage, it.sample_rate)).filter(Boolean);
-    const confirmedALACViews = alacViews.filter((v) => v.confirmedEscape);
+    const unrepairedViews = alacViews.filter((v) => !v.remoteRepaired);
+    const confirmedALACViews = unrepairedViews.filter((v) => v.confirmedEscape);
     const confirmedDamage = confirmedALACViews.length > 0;
     const allUntouched = confirmedDamage && confirmedALACViews.every((v) => v.untouched);
-    const patchedOnly = !confirmedDamage && alacViews.length > 0;
+    const patchedOnly = !confirmedDamage && unrepairedViews.length > 0;
+    const remoteRepaired = !confirmedDamage && !patchedOnly && alacViews.some((v) => v.remoteRepaired);
     const fallback = fallbackSummary(items.filter((it) => it.status === 'completed').map((it) => it.codec_fallback));
     return {
       summary: nextSummary,
@@ -214,6 +216,7 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
       hasConfirmedALACDamage: confirmedDamage,
       allConfirmedALACUntouched: allUntouched,
       hasALACPatchedOnly: patchedOnly,
+      hasALACRemoteRepaired: remoteRepaired,
       fbSummary: fallback,
     };
   }, [items, video]);
@@ -251,7 +254,9 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
             ? html`<span class="badge" data-role="warning" title=${allConfirmedALACUntouched ? 'Apple Music server-side ALAC escape-frame tail damage detected; kept untouched as configured (not bit-perfect lossless)' : 'Apple Music server-side ALAC escape-frame tail damage detected (not bit-perfect lossless)'}><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
             : hasALACPatchedOnly
               ? html`<span class="badge" data-role="warning" title="Missing ALAC END terminators were patched for decodability (source escape-frame damage unconfirmed)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC patched</span></span>`
-              : null}
+              : hasALACRemoteRepaired
+                ? html`<span class="badge" data-role="success" title="Upstream ALAC escape-frame tail damage verified via v2 proof_sha256 and restored losslessly"><${Icon} name="circle-check" size="sm" /><span class="badge-label">ALAC repaired</span></span>`
+                : null}
           ${fbSummary
             ? html`<span class="badge" data-role=${fbSummary.role} title=${fbSummary.title}><${Icon} name=${fbSummary.isDowngrade ? 'triangle-alert' : 'info'} size="sm" /><span class="badge-label">${fbSummary.badge}</span></span>`
             : null}

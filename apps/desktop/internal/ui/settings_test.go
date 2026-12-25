@@ -61,11 +61,14 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 	}
 	// Former settings managed by processing rules keep a legacy read key.
 	shown["download.artist_separator"] = true
+	// Managed via the 4-option ALAC frame repair mode dropdown in integritySettings.
+	shown["download.alac_repair_remote_enabled"] = true
 	// Internal/developer tuning keys remain configurable in
 	// config.yaml / CLI / API but are intentionally hidden from the UI.
 	for _, hidden := range []string{
 		"wrapper.timeout_seconds",
 		"catalog.token_cache_ttl_hours",
+		"download.alac_repair_remote_timeout_seconds",
 		"download.flac_compression_level",
 		"download.progress_event_interval_ms",
 		"logging.access_log",
@@ -2057,5 +2060,70 @@ func TestLocalAccountGatingInRemoteOnlyMode(t *testing.T) {
 	}
 	if tt.HasText(locales.FieldLocalAccountOnly()) {
 		t.Fatal("AAC Classic local-account-only caption remained visible after local login")
+	}
+}
+
+func TestIntegrityRemoteALACRepairProgressiveRevealAndAlbumAction(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.GoSettings("quality")
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{
+		"download": map[string]any{
+			"check_integrity":            true,
+			"alac_escape_repair":         "end_only",
+			"alac_repair_remote_enabled": false,
+			"alac_repair_remote_url":     "",
+			"alac_repair_remote_token":   "",
+			"alac_repair_remote_mark":    "repaired",
+		},
+	}
+	a.sig.revConfig.Set(a.sig.revConfig.Peek() + 1)
+
+	tt := stillTester(a.View, 1280, 1400)
+	defer tt.Close()
+	tt.Frame()
+
+	// When remote repair is disabled, the nested URL / Token / Fallback / Mark rows stay hidden.
+	if tt.HasText(locales.FieldALACRepairRemoteURLLabel()) {
+		t.Fatalf("remote repair URL row visible while remote mode is off: %q", tt.Texts())
+	}
+	if tt.HasText(locales.FieldALACRepairFallbackLabel()) {
+		t.Fatalf("remote repair fallback row visible while remote mode is off: %q", tt.Texts())
+	}
+	if tt.HasText(locales.FieldALACRepairMarkLabel()) {
+		t.Fatalf("remote repair mark row visible while remote mode is off: %q", tt.Texts())
+	}
+
+	// Enabling remote repair reveals the 2nd-level nested rows in place.
+	a.Store.Config.Values["download"].(map[string]any)["alac_repair_remote_enabled"] = true
+	a.Store.Config.Values["download"].(map[string]any)["alac_repair_remote_url"] = "https://repair.example.com"
+	a.sig.revConfig.Set(a.sig.revConfig.Peek() + 1)
+	a.Sync()
+	tt.Frame()
+
+	if !tt.HasText(locales.FieldALACRepairRemoteURLLabel()) {
+		t.Fatalf("remote repair URL row missing when remote mode is enabled: %q", tt.Texts())
+	}
+	if !tt.HasText(locales.FieldALACRepairRemoteTokenLabel()) {
+		t.Fatalf("remote repair token row missing when remote mode is enabled: %q", tt.Texts())
+	}
+	if !tt.HasText(locales.FieldALACRepairFallbackLabel()) {
+		t.Fatalf("remote repair fallback row missing when remote mode is enabled: %q", tt.Texts())
+	}
+	if !tt.HasText(locales.FieldALACRepairMarkLabel()) {
+		t.Fatalf("remote repair mark row missing when remote mode is enabled: %q", tt.Texts())
+	}
+	if !a.alacRemoteRepairActive() {
+		t.Fatal("expected alacRemoteRepairActive() == true when enabled + URL set")
+	}
+
+	// Turning off check_integrity disables remote repair activity.
+	a.Store.Config.Values["download"].(map[string]any)["check_integrity"] = false
+	a.Sync()
+	if a.alacRemoteRepairActive() {
+		t.Fatal("expected alacRemoteRepairActive() == false when check_integrity is off")
 	}
 }

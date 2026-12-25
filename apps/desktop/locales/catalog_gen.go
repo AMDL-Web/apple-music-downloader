@@ -21348,3 +21348,675 @@ func RecognizeAutoPlayHint() string {
 func (msgs Messages) RecognizeAutoPlayHint() string {
 	return Catalog.Format(msgs.locale, "recognizeAutoPlayHint", nil)
 }
+
+// FieldOptALACEscapeRemote says "Remote lossless repair"
+// in the language the app shows.
+func FieldOptALACEscapeRemote() string {
+	return Catalog.Say("fieldOptALACEscapeRemote", nil)
+}
+
+// FieldOptALACEscapeRemote says "Remote lossless repair"
+// in the language of msgs.
+func (msgs Messages) FieldOptALACEscapeRemote() string {
+	return Catalog.Format(msgs.locale, "fieldOptALACEscapeRemote", nil)
+}
+
+// FieldALACEscapeRepairHelpRemote says "Fetches verified original samples remotely and restores frames losslessly."
+// in the language the app shows.
+func FieldALACEscapeRepairHelpRemote() string {
+	return Catalog.Say("fieldALACEscapeRepairHelpRemote", nil)
+}
+
+// FieldALACEscapeRepairHelpRemote says "Fetches verified original samples remotely and restores frames losslessly."
+// in the language of msgs.
+func (msgs Messages) FieldALACEscapeRepairHelpRemote() string {
+	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpRemote", nil)
+}
+
+// FieldALACRepairRemoteURLLabel says "Repair service URL"
+// in the language the app shows.
+func FieldALACRepairRemoteURLLabel() string {
+	return Catalog.Say("fieldALACRepairRemoteURLLabel", nil)
+}
+
+// FieldALACRepairRemoteURLLabel says "Repair service URL"
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairRemoteURLLabel() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLLabel", nil)
+}
+
+// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
+// in the language the app shows.
+func FieldALACRepairRemoteURLHelp() string {
+	return Catalog.Say("fieldALACRepairRemoteURLHelp", nil)
+}
+
+// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairRemoteURLHelp() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLHelp", nil)
+}
+
+// FieldALACRepairRemoteTokenLabel says "Access token"
+// in the language the app shows.
+func FieldALACRepairRemoteTokenLabel() string {
+	return Catalog.Say("fieldALACRepairRemoteTokenLabel", nil)
+}
+
+// FieldALACRepairRemoteTokenLabel says "Access token"
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairRemoteTokenLabel() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteTokenLabel", nil)
+}
+
+// FieldALACRepairRemoteTokenHelp says "Optional. Leave blank if the service needs no auth."
+// in the language the app shows.
+func FieldALACRepairRemoteTokenHelp() string {
+	return Catalog.Say("fieldALACRepairRemoteTokenHelp", nil)
+}
+
+// FieldALACRepairRemoteTokenHelp says "Optional. Leave blank if the service needs no auth."
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairRemoteTokenHelp() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteTokenHelp", nil)
+}
+
+// FieldALACRepairFallbackLabel says "When unrepairable"
+// in the language the app shows.
+func FieldALACRepairFallbackLabel() string {
+	return Catalog.Say("fieldALACRepairFallbackLabel", nil)
+}
+
+// FieldALACRepairFallbackLabel says "When unrepairable"
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairFallbackLabel() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairFallbackLabel", nil)
+}
+
+// FieldALACRepairFallbackHelp says "Local fallback when no verified match is returned."
+// in the language the app shows.
+func FieldALACRepairFallbackHelp() string {
+	return Catalog.Say("fieldALACRepairFallbackHelp", nil)
+}
+
+// FieldALACRepairFallbackHelp says "Local fallback when no verified match is returned."
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairFallbackHelp() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairFallbackHelp", nil)
+}
+
+// ActionRepairALAC says "Repair ALAC"
+// in the language the app shows.
+func ActionRepairALAC() string {
+	return Catalog.Say("actionRepairALAC", nil)
+}
+
+// ActionRepairALAC says "Repair ALAC"
+// in the language of msgs.
+func (msgs Messages) ActionRepairALAC() string {
+	return Catalog.Format(msgs.locale, "actionRepairALAC", nil)
+}
+
+// ActionRepairingALAC says "Repairing…"
+// in the language the app shows.
+func ActionRepairingALAC() string {
+	return Catalog.Say("actionRepairingALAC", nil)
+}
+
+// ActionRepairingALAC says "Repairing…"
+// in the language of msgs.
+func (msgs Messages) ActionRepairingALAC() string {
+	return Catalog.Format(msgs.locale, "actionRepairingALAC", nil)
+}
+
+// AlacRepairSuccess says "Repaired {count} damaged ALAC track(s) losslessly."
+// in the language the app shows.
+func AlacRepairSuccess(count string) string {
+	return Catalog.Say("alacRepairSuccess", map[string]any{"count": count})
+}
+
+// AlacRepairSuccess says "Repaired {count} damaged ALAC track(s) losslessly."
+// in the language of msgs.
+func (msgs Messages) AlacRepairSuccess(count string) string {
+	return Catalog.Format(msgs.locale, "alacRepairSuccess", map[string]any{"count": count})
+}
+
+// AlacRepairNoMatch says "No verified match returned by the remote repair service."
+// in the language the app shows.
+func AlacRepairNoMatch() string {
+	return Catalog.Say("alacRepairNoMatch", nil)
+}
+
+// AlacRepairNoMatch says "No verified match returned by the remote repair service."
+// in the language of msgs.
+func (msgs Messages) AlacRepairNoMatch() string {
+	return Catalog.Format(msgs.locale, "alacRepairNoMatch", nil)
+}
+
+// SettingsALACRepairTitle says "ALAC lossless repair"
+// in the language the app shows.
+func SettingsALACRepairTitle() string {
+	return Catalog.Say("settingsALACRepairTitle", nil)
+}
+
+// SettingsALACRepairTitle says "ALAC lossless repair"
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairTitle() string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairTitle", nil)
+}
+
+// SettingsALACRepairSub says "Scan database records or a folder to repair damaged ALAC files losslessly."
+// in the language the app shows.
+func SettingsALACRepairSub() string {
+	return Catalog.Say("settingsALACRepairSub", nil)
+}
+
+// SettingsALACRepairSub says "Scan database records or a folder to repair damaged ALAC files losslessly."
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairSub() string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairSub", nil)
+}
+
+// SettingsALACRepairScopeDB says "Database damaged records"
+// in the language the app shows.
+func SettingsALACRepairScopeDB() string {
+	return Catalog.Say("settingsALACRepairScopeDB", nil)
+}
+
+// SettingsALACRepairScopeDB says "Database damaged records"
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairScopeDB() string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairScopeDB", nil)
+}
+
+// SettingsALACRepairScopeDir says "Selected folder"
+// in the language the app shows.
+func SettingsALACRepairScopeDir() string {
+	return Catalog.Say("settingsALACRepairScopeDir", nil)
+}
+
+// SettingsALACRepairScopeDir says "Selected folder"
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairScopeDir() string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairScopeDir", nil)
+}
+
+// SettingsALACRepairDirPlaceholder says "Leave blank to scan the downloads folder"
+// in the language the app shows.
+func SettingsALACRepairDirPlaceholder() string {
+	return Catalog.Say("settingsALACRepairDirPlaceholder", nil)
+}
+
+// SettingsALACRepairDirPlaceholder says "Leave blank to scan the downloads folder"
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairDirPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairDirPlaceholder", nil)
+}
+
+// SettingsALACRepairScan says "Scan"
+// in the language the app shows.
+func SettingsALACRepairScan() string {
+	return Catalog.Say("settingsALACRepairScan", nil)
+}
+
+// SettingsALACRepairScan says "Scan"
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairScan() string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairScan", nil)
+}
+
+// SettingsALACRepairRun says "Repair"
+// in the language the app shows.
+func SettingsALACRepairRun() string {
+	return Catalog.Say("settingsALACRepairRun", nil)
+}
+
+// SettingsALACRepairRun says "Repair"
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairRun() string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairRun", nil)
+}
+
+// SettingsALACRepairPrompt says "Scan damaged ALAC files in your library or a folder for lossless repair."
+// in the language the app shows.
+func SettingsALACRepairPrompt() string {
+	return Catalog.Say("settingsALACRepairPrompt", nil)
+}
+
+// SettingsALACRepairPrompt says "Scan damaged ALAC files in your library or a folder for lossless repair."
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairPrompt() string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairPrompt", nil)
+}
+
+// SettingsALACRepairRunning says "Remote lossless ALAC repair is running in the background."
+// in the language the app shows.
+func SettingsALACRepairRunning() string {
+	return Catalog.Say("settingsALACRepairRunning", nil)
+}
+
+// SettingsALACRepairRunning says "Remote lossless ALAC repair is running in the background."
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairRunning() string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairRunning", nil)
+}
+
+// SettingsALACRepairFound says "{count} damaged ALAC file(s) ready for remote lossless repair."
+// in the language the app shows.
+func SettingsALACRepairFound(count string) string {
+	return Catalog.Say("settingsALACRepairFound", map[string]any{"count": count})
+}
+
+// SettingsALACRepairFound says "{count} damaged ALAC file(s) ready for remote lossless repair."
+// in the language of msgs.
+func (msgs Messages) SettingsALACRepairFound(count string) string {
+	return Catalog.Format(msgs.locale, "settingsALACRepairFound", map[string]any{"count": count})
+}
+
+// UpgradeALACRepairSubtitle says "Verify and restore damaged ALAC escape-frame tails losslessly."
+// in the language the app shows.
+func UpgradeALACRepairSubtitle() string {
+	return Catalog.Say("upgradeALACRepairSubtitle", nil)
+}
+
+// UpgradeALACRepairSubtitle says "Verify and restore damaged ALAC escape-frame tails losslessly."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairSubtitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairSubtitle", nil)
+}
+
+// UpgradeALACRepairRunningTitle says "Repairing ALAC tracks"
+// in the language the app shows.
+func UpgradeALACRepairRunningTitle() string {
+	return Catalog.Say("upgradeALACRepairRunningTitle", nil)
+}
+
+// UpgradeALACRepairRunningTitle says "Repairing ALAC tracks"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairRunningTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairRunningTitle", nil)
+}
+
+// UpgradeALACRepairRunningSubtitle says "Restoring verified samples in the background; you can close this window."
+// in the language the app shows.
+func UpgradeALACRepairRunningSubtitle() string {
+	return Catalog.Say("upgradeALACRepairRunningSubtitle", nil)
+}
+
+// UpgradeALACRepairRunningSubtitle says "Restoring verified samples in the background; you can close this window."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairRunningSubtitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairRunningSubtitle", nil)
+}
+
+// UpgradeALACRepairDoneTitle says "ALAC repair complete"
+// in the language the app shows.
+func UpgradeALACRepairDoneTitle() string {
+	return Catalog.Say("upgradeALACRepairDoneTitle", nil)
+}
+
+// UpgradeALACRepairDoneTitle says "ALAC repair complete"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairDoneTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairDoneTitle", nil)
+}
+
+// UpgradeALACRepairDoneSubtitle says "Verified damaged frames have been restored and AlacBroken tags cleared."
+// in the language the app shows.
+func UpgradeALACRepairDoneSubtitle() string {
+	return Catalog.Say("upgradeALACRepairDoneSubtitle", nil)
+}
+
+// UpgradeALACRepairDoneSubtitle says "Verified damaged frames have been restored and AlacBroken tags cleared."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairDoneSubtitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairDoneSubtitle", nil)
+}
+
+// UpgradeALACRepairOldBadge says "Before"
+// in the language the app shows.
+func UpgradeALACRepairOldBadge() string {
+	return Catalog.Say("upgradeALACRepairOldBadge", nil)
+}
+
+// UpgradeALACRepairOldBadge says "Before"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairOldBadge() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairOldBadge", nil)
+}
+
+// UpgradeALACRepairOldTag says "Damaged tail"
+// in the language the app shows.
+func UpgradeALACRepairOldTag() string {
+	return Catalog.Say("upgradeALACRepairOldTag", nil)
+}
+
+// UpgradeALACRepairOldTag says "Damaged tail"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairOldTag() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairOldTag", nil)
+}
+
+// UpgradeALACRepairNewBadge says "After"
+// in the language the app shows.
+func UpgradeALACRepairNewBadge() string {
+	return Catalog.Say("upgradeALACRepairNewBadge", nil)
+}
+
+// UpgradeALACRepairNewBadge says "After"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairNewBadge() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairNewBadge", nil)
+}
+
+// UpgradeALACRepairNewTag says "Bit-perfect"
+// in the language the app shows.
+func UpgradeALACRepairNewTag() string {
+	return Catalog.Say("upgradeALACRepairNewTag", nil)
+}
+
+// UpgradeALACRepairNewTag says "Bit-perfect"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairNewTag() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairNewTag", nil)
+}
+
+// UpgradeALACRepairCompareCaption says "Only damaged escape-frame tails change; tags, artwork, and lyrics stay untouched."
+// in the language the app shows.
+func UpgradeALACRepairCompareCaption() string {
+	return Catalog.Say("upgradeALACRepairCompareCaption", nil)
+}
+
+// UpgradeALACRepairCompareCaption says "Only damaged escape-frame tails change; tags, artwork, and lyrics stay untouched."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairCompareCaption() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairCompareCaption", nil)
+}
+
+// UpgradeALACRepairFactVerifyTitle says "Zero-trust local verification"
+// in the language the app shows.
+func UpgradeALACRepairFactVerifyTitle() string {
+	return Catalog.Say("upgradeALACRepairFactVerifyTitle", nil)
+}
+
+// UpgradeALACRepairFactVerifyTitle says "Zero-trust local verification"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairFactVerifyTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairFactVerifyTitle", nil)
+}
+
+// UpgradeALACRepairFactVerifyBody says "Verifies proof SHA-256, surviving bits, and post-patch decode locally."
+// in the language the app shows.
+func UpgradeALACRepairFactVerifyBody() string {
+	return Catalog.Say("upgradeALACRepairFactVerifyBody", nil)
+}
+
+// UpgradeALACRepairFactVerifyBody says "Verifies proof SHA-256, surviving bits, and post-patch decode locally."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairFactVerifyBody() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairFactVerifyBody", nil)
+}
+
+// UpgradeALACRepairFactInPlaceTitle says "Zero re-encoding & zero mdat shift"
+// in the language the app shows.
+func UpgradeALACRepairFactInPlaceTitle() string {
+	return Catalog.Say("upgradeALACRepairFactInPlaceTitle", nil)
+}
+
+// UpgradeALACRepairFactInPlaceTitle says "Zero re-encoding & zero mdat shift"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairFactInPlaceTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairFactInPlaceTitle", nil)
+}
+
+// UpgradeALACRepairFactInPlaceBody says "Patches damaged tail bits and clears AlacBroken without shifting audio."
+// in the language the app shows.
+func UpgradeALACRepairFactInPlaceBody() string {
+	return Catalog.Say("upgradeALACRepairFactInPlaceBody", nil)
+}
+
+// UpgradeALACRepairFactInPlaceBody says "Patches damaged tail bits and clears AlacBroken without shifting audio."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairFactInPlaceBody() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairFactInPlaceBody", nil)
+}
+
+// UpgradeALACRepairFactScopeTitle says "Database or folder scan"
+// in the language the app shows.
+func UpgradeALACRepairFactScopeTitle() string {
+	return Catalog.Say("upgradeALACRepairFactScopeTitle", nil)
+}
+
+// UpgradeALACRepairFactScopeTitle says "Database or folder scan"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairFactScopeTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairFactScopeTitle", nil)
+}
+
+// UpgradeALACRepairFactScopeBody says "Repair damaged tracks in amdl.db or scan any folder of .m4a files."
+// in the language the app shows.
+func UpgradeALACRepairFactScopeBody() string {
+	return Catalog.Say("upgradeALACRepairFactScopeBody", nil)
+}
+
+// UpgradeALACRepairFactScopeBody says "Repair damaged tracks in amdl.db or scan any folder of .m4a files."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairFactScopeBody() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairFactScopeBody", nil)
+}
+
+// UpgradeALACRepairFactSafetyTitle says "Atomic & safe fallback"
+// in the language the app shows.
+func UpgradeALACRepairFactSafetyTitle() string {
+	return Catalog.Say("upgradeALACRepairFactSafetyTitle", nil)
+}
+
+// UpgradeALACRepairFactSafetyTitle says "Atomic & safe fallback"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairFactSafetyTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairFactSafetyTitle", nil)
+}
+
+// UpgradeALACRepairFactSafetyBody says "Writes atomically, preserves mtime, and skips unmatched tracks safely."
+// in the language the app shows.
+func UpgradeALACRepairFactSafetyBody() string {
+	return Catalog.Say("upgradeALACRepairFactSafetyBody", nil)
+}
+
+// UpgradeALACRepairFactSafetyBody says "Writes atomically, preserves mtime, and skips unmatched tracks safely."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairFactSafetyBody() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairFactSafetyBody", nil)
+}
+
+// UpgradeALACRepairScopeDBDesc says "Only scan damaged ALAC records tracked in amdl.db."
+// in the language the app shows.
+func UpgradeALACRepairScopeDBDesc() string {
+	return Catalog.Say("upgradeALACRepairScopeDBDesc", nil)
+}
+
+// UpgradeALACRepairScopeDBDesc says "Only scan damaged ALAC records tracked in amdl.db."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairScopeDBDesc() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairScopeDBDesc", nil)
+}
+
+// UpgradeALACRepairScopeDirDesc says "Recursively scan the downloads folder or a chosen folder for damaged .m4a files."
+// in the language the app shows.
+func UpgradeALACRepairScopeDirDesc() string {
+	return Catalog.Say("upgradeALACRepairScopeDirDesc", nil)
+}
+
+// UpgradeALACRepairScopeDirDesc says "Recursively scan the downloads folder or a chosen folder for damaged .m4a files."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairScopeDirDesc() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairScopeDirDesc", nil)
+}
+
+// UpgradeALACRepairStartAction says "Repair {count} tracks"
+// in the language the app shows.
+func UpgradeALACRepairStartAction(count string) string {
+	return Catalog.Say("upgradeALACRepairStartAction", map[string]any{"count": count})
+}
+
+// UpgradeALACRepairStartAction says "Repair {count} tracks"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairStartAction(count string) string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairStartAction", map[string]any{"count": count})
+}
+
+// UpgradeALACRepairRetryAction says "Retry {count} tracks"
+// in the language the app shows.
+func UpgradeALACRepairRetryAction(count string) string {
+	return Catalog.Say("upgradeALACRepairRetryAction", map[string]any{"count": count})
+}
+
+// UpgradeALACRepairRetryAction says "Retry {count} tracks"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairRetryAction(count string) string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairRetryAction", map[string]any{"count": count})
+}
+
+// UpgradeALACRepairRepairedStat says "{count} repaired"
+// in the language the app shows.
+func UpgradeALACRepairRepairedStat(count string) string {
+	return Catalog.Say("upgradeALACRepairRepairedStat", map[string]any{"count": count})
+}
+
+// UpgradeALACRepairRepairedStat says "{count} repaired"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairRepairedStat(count string) string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairRepairedStat", map[string]any{"count": count})
+}
+
+// UpgradeALACRepairNotScannedSub says "Scan library records or a folder to find damaged ALAC tracks."
+// in the language the app shows.
+func UpgradeALACRepairNotScannedSub() string {
+	return Catalog.Say("upgradeALACRepairNotScannedSub", nil)
+}
+
+// UpgradeALACRepairNotScannedSub says "Scan library records or a folder to find damaged ALAC tracks."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairNotScannedSub() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairNotScannedSub", nil)
+}
+
+// UpgradeALACRepairAllCleanSub says "All {count} scanned tracks have no damaged ALAC frames."
+// in the language the app shows.
+func UpgradeALACRepairAllCleanSub(count string) string {
+	return Catalog.Say("upgradeALACRepairAllCleanSub", map[string]any{"count": count})
+}
+
+// UpgradeALACRepairAllCleanSub says "All {count} scanned tracks have no damaged ALAC frames."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairAllCleanSub(count string) string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairAllCleanSub", map[string]any{"count": count})
+}
+
+// FieldALACRepairMarkLabel says "After repair"
+// in the language the app shows.
+func FieldALACRepairMarkLabel() string {
+	return Catalog.Say("fieldALACRepairMarkLabel", nil)
+}
+
+// FieldALACRepairMarkLabel says "After repair"
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairMarkLabel() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairMarkLabel", nil)
+}
+
+// FieldALACRepairMarkHelpRepaired says "Clears AlacBroken, writes AlacRepaired, and shows repaired."
+// in the language the app shows.
+func FieldALACRepairMarkHelpRepaired() string {
+	return Catalog.Say("fieldALACRepairMarkHelpRepaired", nil)
+}
+
+// FieldALACRepairMarkHelpRepaired says "Clears AlacBroken, writes AlacRepaired, and shows repaired."
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairMarkHelpRepaired() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairMarkHelpRepaired", nil)
+}
+
+// FieldALACRepairMarkHelpClear says "Removes AlacBroken and clears the DB damage record."
+// in the language the app shows.
+func FieldALACRepairMarkHelpClear() string {
+	return Catalog.Say("fieldALACRepairMarkHelpClear", nil)
+}
+
+// FieldALACRepairMarkHelpClear says "Removes AlacBroken and clears the DB damage record."
+// in the language of msgs.
+func (msgs Messages) FieldALACRepairMarkHelpClear() string {
+	return Catalog.Format(msgs.locale, "fieldALACRepairMarkHelpClear", nil)
+}
+
+// FieldOptALACRepairMarkRepaired says "Mark as repaired"
+// in the language the app shows.
+func FieldOptALACRepairMarkRepaired() string {
+	return Catalog.Say("fieldOptALACRepairMarkRepaired", nil)
+}
+
+// FieldOptALACRepairMarkRepaired says "Mark as repaired"
+// in the language of msgs.
+func (msgs Messages) FieldOptALACRepairMarkRepaired() string {
+	return Catalog.Format(msgs.locale, "fieldOptALACRepairMarkRepaired", nil)
+}
+
+// FieldOptALACRepairMarkClear says "Clear completely"
+// in the language the app shows.
+func FieldOptALACRepairMarkClear() string {
+	return Catalog.Say("fieldOptALACRepairMarkClear", nil)
+}
+
+// FieldOptALACRepairMarkClear says "Clear completely"
+// in the language of msgs.
+func (msgs Messages) FieldOptALACRepairMarkClear() string {
+	return Catalog.Format(msgs.locale, "fieldOptALACRepairMarkClear", nil)
+}
+
+// AlbumBadgeALACRepaired says "ALAC repaired"
+// in the language the app shows.
+func AlbumBadgeALACRepaired() string {
+	return Catalog.Say("albumBadgeALACRepaired", nil)
+}
+
+// AlbumBadgeALACRepaired says "ALAC repaired"
+// in the language of msgs.
+func (msgs Messages) AlbumBadgeALACRepaired() string {
+	return Catalog.Format(msgs.locale, "albumBadgeALACRepaired", nil)
+}
+
+// TrackStateALACRepaired says "Repaired"
+// in the language the app shows.
+func TrackStateALACRepaired() string {
+	return Catalog.Say("trackStateALACRepaired", nil)
+}
+
+// TrackStateALACRepaired says "Repaired"
+// in the language of msgs.
+func (msgs Messages) TrackStateALACRepaired() string {
+	return Catalog.Format(msgs.locale, "trackStateALACRepaired", nil)
+}
+
+// TrackALACRepairedNote says "Restored {count} ALAC escape frame(s) losslessly at {where} (v2 verified)"
+// in the language the app shows.
+func TrackALACRepairedNote(count string, where string) string {
+	return Catalog.Say("trackALACRepairedNote", map[string]any{"count": count, "where": where})
+}
+
+// TrackALACRepairedNote says "Restored {count} ALAC escape frame(s) losslessly at {where} (v2 verified)"
+// in the language of msgs.
+func (msgs Messages) TrackALACRepairedNote(count string, where string) string {
+	return Catalog.Format(msgs.locale, "trackALACRepairedNote", map[string]any{"count": count, "where": where})
+}
+
+// TrackALACRepairedNotePlain says "Restored {count} ALAC escape frame(s) losslessly (v2 verified)"
+// in the language the app shows.
+func TrackALACRepairedNotePlain(count string) string {
+	return Catalog.Say("trackALACRepairedNotePlain", map[string]any{"count": count})
+}
+
+// TrackALACRepairedNotePlain says "Restored {count} ALAC escape frame(s) losslessly (v2 verified)"
+// in the language of msgs.
+func (msgs Messages) TrackALACRepairedNotePlain(count string) string {
+	return Catalog.Format(msgs.locale, "trackALACRepairedNotePlain", map[string]any{"count": count})
+}

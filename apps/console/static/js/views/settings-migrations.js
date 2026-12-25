@@ -8,6 +8,7 @@ import { scanUpgrade, runUpgrade, cancelUpgrade } from '../api.js';
 import { pollStatus, refreshStatus } from '../ui/system-status.js';
 import {
   TOOL_FLAC,
+  TOOL_ALAC_REPAIR,
   SCOPES,
   COVER_MODES,
   toolMeta,
@@ -50,11 +51,37 @@ export function FlacMigrateInlinePrompt({ flacTool, onOpen, onDismiss }) {
   </div>`;
 }
 
+/** Inline prompt under Integrity settings when remote lossless ALAC repair is active. */
+export function AlacRepairInlinePrompt({ tool, onOpen }) {
+  const active = isToolActive(tool);
+  const label = active ? 'View progress' : 'Open repair tool';
+  const countReady = tool && tool.probe ? tool.probe.actionable || 0 : 0;
+  const text = active
+    ? 'Remote lossless ALAC repair is running in the background.'
+    : countReady > 0
+      ? `${count(countReady)} damaged ALAC ${countReady === 1 ? 'file' : 'files'} ready for lossless repair.`
+      : 'Scan damaged ALAC files in your library database or a folder for lossless repair.';
+  return html`<div class="flac-migrate-prompt" data-state=${active ? 'active' : 'idle'}>
+    <${Icon} name="zap" size="sm" />
+    <span class="flac-migrate-prompt-text">${text}</span>
+    <${Button}
+      variant="secondary"
+      size="sm"
+      className="flac-migrate-prompt-btn"
+      room=${['Open repair tool', 'View progress']}
+      onClick=${onOpen}
+    >${label}</${Button}>
+  </div>`;
+}
+
 /** Settings -> Migrations section body. */
-export function MigrationsPanel({ upgradesEntry, offline, initialTool = '', onClearInitialTool }) {
+export function MigrationsPanel({ upgradesEntry, offline, remoteRepairActive = false, initialTool = '', onClearInitialTool }) {
   const app = useApp();
   const [openToolId, setOpenToolId] = useState(initialTool || '');
-  const tools = orderedTools(upgradesEntry && upgradesEntry.data);
+  const allTools = orderedTools(upgradesEntry && upgradesEntry.data);
+  const tools = allTools.filter(
+    (t) => t.id !== TOOL_ALAC_REPAIR || remoteRepairActive || isToolActive(t) || t.state === 'failed' || initialTool === TOOL_ALAC_REPAIR,
+  );
   const anyActive = tools.some(isToolActive);
 
   useEffect(() => {
@@ -142,9 +169,11 @@ function initialStepFor(tool, totalSteps) {
 function MigrationGuideDialog({ tool, offline, onRefresh, onClose, toast }) {
   const meta = toolMeta(tool.id);
   const isFlac = tool.id === TOOL_FLAC;
+  const isAlacRepair = tool.id === TOOL_ALAC_REPAIR;
   const totalSteps = meta.steps;
   const [step, setStep] = useState(() => initialStepFor(tool, totalSteps));
   const [scope, setScope] = useState(() => (tool.options && tool.options.scope) || (tool.probe && tool.probe.scope) || 'db');
+  const [dir, setDir] = useState(() => (tool.options && tool.options.dir) || '');
   const [preserveMtime, setPreserveMtime] = useState(() => (tool.options && tool.options.preserve_mtime !== undefined ? Boolean(tool.options.preserve_mtime) : true));
   const [coverMode, setCoverMode] = useState(() => (tool.options && tool.options.cover_mode) || 'all_jpeg');
   const [reviewTab, setReviewTab] = useState('');
@@ -157,8 +186,9 @@ function MigrationGuideDialog({ tool, offline, onRefresh, onClose, toast }) {
       scope,
       preserve_mtime: preserveMtime,
       ...(isFlac ? { cover_mode: coverMode } : {}),
+      ...(isAlacRepair && scope === 'dir' && dir.trim() ? { dir: dir.trim() } : {}),
     }),
-    [scope, preserveMtime, isFlac, coverMode],
+    [scope, preserveMtime, isFlac, coverMode, isAlacRepair, dir],
   );
 
   const triggerScan = useCallback(
@@ -279,14 +309,18 @@ function MigrationGuideDialog({ tool, offline, onRefresh, onClose, toast }) {
         : inOutcome
           ? html`<${OutcomeStage} tool=${tool} />`
           : step === 0
-            ? html`<${OverviewStage} tool=${tool} isFlac=${isFlac} scanning=${scanning} onRescan=${() => triggerScan()} disabled=${offline || Boolean(busy)} />`
+            ? html`<${OverviewStage} tool=${tool} isFlac=${isFlac} isAlacRepair=${isAlacRepair} scanning=${scanning} onRescan=${() => triggerScan()} disabled=${offline || Boolean(busy)} />`
             : step === 1
               ? html`<${SafetyStage} facts=${meta.facts} />`
               : step === 2
                 ? html`<${OptionsStage}
                     isFlac=${isFlac}
+                    isAlacRepair=${isAlacRepair}
                     scope=${scope}
                     onScope=${handleScopeChange}
+                    dir=${dir}
+                    onDir=${setDir}
+                    onRescan=${() => triggerScan()}
                     preserveMtime=${preserveMtime}
                     onPreserveMtime=${setPreserveMtime}
                     coverMode=${coverMode}
@@ -349,7 +383,7 @@ function MigrationGuideDialog({ tool, offline, onRefresh, onClose, toast }) {
   </${Dialog}>`;
 }
 
-function OverviewStage({ tool, isFlac, scanning, onRescan, disabled }) {
+function OverviewStage({ tool, isFlac, isAlacRepair = false, scanning, onRescan, disabled }) {
   const probe = tool.probe;
   const p = tool.progress;
   return html`<div class="migration-stage">
@@ -374,7 +408,16 @@ function OverviewStage({ tool, isFlac, scanning, onRescan, disabled }) {
       </${Button}>
     </div>
 
-    ${isFlac
+    ${isAlacRepair
+      ? html`<div class="migration-visual" aria-label="Verified lossless ALAC tail repair flow">
+          <div class="migration-flow">
+            <span class="migration-flow-node" data-tone="muted"><strong>.m4a</strong> <span>Damaged ALAC</span></span>
+            <span class="migration-flow-arrow" aria-hidden="true">→</span>
+            <span class="migration-flow-node" data-tone="accent"><strong>.m4a</strong> <span>v2 verified lossless</span></span>
+          </div>
+          <p class="migration-visual-caption">Only corrupted escape-frame tail bits are patched; containers, tags, artwork, and lyrics stay intact.</p>
+        </div>`
+      : isFlac
       ? html`<div class="migration-visual" aria-label="Container conversion from ALAC M4A to FLAC">
           <div class="migration-flow">
             <span class="migration-flow-node" data-tone="muted"><strong>.m4a</strong> <span>ALAC</span></span>
@@ -420,15 +463,45 @@ function SafetyStage({ facts }) {
   </ul>`;
 }
 
-function OptionsStage({ isFlac, scope, onScope, preserveMtime, onPreserveMtime, coverMode, onCoverMode, probe, scanning }) {
+function OptionsStage({ isFlac, isAlacRepair = false, scope, onScope, dir = '', onDir, onRescan, preserveMtime, onPreserveMtime, coverMode, onCoverMode, probe, scanning }) {
+  const scopeOptions = isAlacRepair
+    ? [
+        { value: 'db', label: 'Database damaged records' },
+        { value: 'dir', label: 'Selected folder' },
+      ]
+    : SCOPES;
   return html`<div class="migration-options">
     <div class="migration-option-row" data-wide="">
       <div class="migration-option-text">
         <span class="migration-option-label">Library scope</span>
-        <span class="migration-option-help">Scan tracked library records or every matching file in downloads_dir.</span>
+        <span class="migration-option-help">${isAlacRepair ? 'Repair damaged ALAC records in amdl.db or recursively scan a folder of .m4a files.' : 'Scan tracked library records or every matching file in downloads_dir.'}</span>
       </div>
-      <${Segmented} label="Library scope" size="sm" options=${SCOPES} value=${scope} onChange=${onScope} />
+      <${Segmented} label="Library scope" size="sm" options=${scopeOptions} value=${scope} onChange=${onScope} />
     </div>
+
+    ${isAlacRepair && scope === 'dir'
+      ? html`<div class="migration-option-row" data-wide="">
+          <div class="migration-option-text">
+            <label class="migration-option-label" for="mig-repair-dir">Folder path</label>
+            <span class="migration-option-help">Optional. Leave blank to scan the downloads folder.</span>
+          </div>
+          <div class="probe-row">
+            <input
+              id="mig-repair-dir"
+              type="text"
+              class="field-input mono"
+              value=${dir}
+              placeholder="Leave blank to scan the downloads folder"
+              autocomplete="off"
+              spellcheck="false"
+              onInput=${(e) => onDir && onDir(e.currentTarget.value)}
+            />
+            <${Button} variant="secondary" size="sm" className="probe-btn" disabled=${scanning} onClick=${onRescan}>
+              ${scanning ? 'Scanning…' : 'Scan'}
+            </${Button}>
+          </div>
+        </div>`
+      : null}
 
     <div class="migration-option-row">
       <div class="migration-option-text">

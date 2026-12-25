@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   TOOL_FASTSTART,
   TOOL_FLAC,
+  TOOL_ALAC_REPAIR,
   orderedTools,
   toolRowSummary,
   toolRowStat,
@@ -19,6 +20,7 @@ test('Settings includes Migrations section and canonical tool ordering', () => {
   assert.ok(SETTINGS_SECTIONS.some((s) => s.id === 'migrations' && s.board));
   const ordered = orderedTools({
     tools: [
+      { id: TOOL_ALAC_REPAIR, state: 'idle' },
       { id: TOOL_FLAC, state: 'idle' },
       { id: 'custom-tool', state: 'idle' },
       { id: TOOL_FASTSTART, state: 'idle' },
@@ -26,8 +28,10 @@ test('Settings includes Migrations section and canonical tool ordering', () => {
   });
   assert.deepEqual(
     ordered.map((t) => t.id),
-    [TOOL_FASTSTART, TOOL_FLAC, 'custom-tool'],
+    [TOOL_FASTSTART, TOOL_FLAC, TOOL_ALAC_REPAIR, 'custom-tool'],
   );
+  assert.equal(migrationStartAction(TOOL_ALAC_REPAIR, { actionable: 2 }, false).label, 'Repair 2 tracks');
+  assert.match(toolRowSummary({ id: TOOL_ALAC_REPAIR, state: 'done', last_run: { migrated: 3 } }), /3 tracks repaired/);
 });
 
 test('ALAC to FLAC pre-conversion review surfaces damaged sources, existing FLACs, and hook DB sync', () => {

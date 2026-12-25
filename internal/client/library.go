@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"amdl/internal/domain"
@@ -340,14 +341,15 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 					out.SongStates[t.SongID] = f.AudioState
 				}
 			}
-			if f.ALACDamage.HasDamage() && t.SongID != "" {
+			if f.ALACDamage.HasRecord() && t.SongID != "" {
 				if out.ALACDamage == nil {
 					out.ALACDamage = make(map[string]RecordFileDamage)
 				}
 				cur, exists := out.ALACDamage[t.SongID]
 				if !exists ||
+					(!cur.Damage.HasDamage() && f.ALACDamage.HasDamage()) ||
 					(!cur.Damage.HasEscapeDamage() && f.ALACDamage.HasEscapeDamage()) ||
-					(cur.Damage.HasEscapeDamage() == f.ALACDamage.HasEscapeDamage() && f.Slot == "main") {
+					(cur.Damage.HasEscapeDamage() == f.ALACDamage.HasEscapeDamage() && cur.Damage.HasDamage() == f.ALACDamage.HasDamage() && f.Slot == "main") {
 					out.ALACDamage[t.SongID] = RecordFileDamage{Damage: f.ALACDamage, SampleRate: f.SampleRate}
 				}
 			}
@@ -365,4 +367,33 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 		}
 	}
 	return out, nil
+}
+
+// RecordALACRepairItem reports the per-track result of RepairRecordALAC.
+type RecordALACRepairItem struct {
+	SongID         string `json:"song_id"`
+	Status         string `json:"status"`
+	Reason         string `json:"reason,omitempty"`
+	RepairedFrames int    `json:"repaired_frames,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// RecordALACRepairResult is returned by POST /api/v1/library/{kind}/{id}/repair-alac.
+type RecordALACRepairResult struct {
+	Repaired int                    `json:"repaired"`
+	Skipped  int                    `json:"skipped"`
+	Failed   int                    `json:"failed"`
+	Items    []RecordALACRepairItem `json:"items"`
+}
+
+// RepairRecordALAC repairs damaged ALAC tracks in a library record (or a single
+// track when songID is non-empty) using the configured remote v2 repair service.
+func (c *Client) RepairRecordALAC(ctx context.Context, kind domain.ResourceKind, id, songID string) (RecordALACRepairResult, error) {
+	var body any
+	if strings.TrimSpace(songID) != "" {
+		body = map[string]string{"song_id": strings.TrimSpace(songID)}
+	}
+	var out RecordALACRepairResult
+	err := c.do(ctx, http.MethodPost, recordPath(kind, id)+"/repair-alac", nil, body, &out)
+	return out, err
 }

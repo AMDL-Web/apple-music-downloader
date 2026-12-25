@@ -228,6 +228,40 @@ batch with at least four concurrent tracks, 16 MiB and one second of
 transfer time, without retries, failed hedges or signs of a slowdown.
 It never promotes a route on the strength of a single download.
 
+### Remote lossless ALAC repair
+
+When `download.check_integrity` is enabled, AMDL can optionally contact a user-configured
+external HTTPS endpoint implementing the vendor-neutral
+[v2 ALAC repair protocol](alac-repair-protocol.md) to restore Apple Music server-side
+ALAC escape-frame tail damage bit-accurately:
+
+- `download.alac_repair_remote_enabled` (default `false`): enables remote lossless repair.
+  In Settings (**Quality → File verification**), select **Remote lossless repair** under
+  **ALAC frame repair** to reveal the endpoint URL, optional token, and local fallback.
+- `download.alac_repair_remote_url` (default `""`): public `https://` base URL of the v2
+  repair service (private/loopback IPs and redirects are blocked at dial time). Use **Test**
+  in Settings (`POST /api/v1/config/test-network` with `target: "alac_repair_remote"`) to
+  probe `GET /v2/health` without saving.
+- `download.alac_repair_remote_token` (default `""`): optional Bearer token; omitted from
+  portable config exports and redacted in diagnostic exports.
+- `download.alac_repair_remote_timeout_seconds` (default `30`, range `5..300`): per-request
+  HTTP timeout (set in `config.yaml` or via API).
+- `download.alac_repair_remote_mark` (default `"repaired"`, or `"clear"`): controls how
+  verified repaired tracks are recorded — `"repaired"` clears `AlacBroken`, writes
+  `AlacRepaired` (`ALACREPAIRED` on FLAC), and records `remote_repaired: true` in SQLite
+  so the UI displays a calm repaired badge; `"clear"` removes both file tags and database
+  damage records completely.
+- `download.alac_escape_repair` (`"end_only"`, `"conceal"`, or `"none"`): continues to act
+  as the local fallback whenever the remote service is unavailable or returns no verified
+  match.
+
+When both remote lossless ALAC repair and `download.lossless_format: "flac"` are active,
+ALAC tracks stage a temporary `.m4a` first so damaged frames can be verified and restored
+before transcoding to `.flac`. Existing libraries can be repaired in batch via
+`alac-remote-repair-v1` (**Settings → Migrations**, supporting both `amdl.db` damaged
+records and arbitrary folder scans) or per album/playlist when remote repair is enabled.
+
+
 **Benchmark** runs a separate manual test with the input field as its
 starting point. Applying a result edits the manual fallback. A manual test
 never installs an automatic choice.

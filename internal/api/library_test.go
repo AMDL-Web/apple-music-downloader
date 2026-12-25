@@ -277,3 +277,69 @@ func TestLibraryDownloadValidationErrors(t *testing.T) {
 		assertErrorCode(t, requestJSON(t, h, http.MethodPost, tc.path, tc.body), tc.status, tc.code)
 	}
 }
+
+func TestLibraryRepairALACGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Disabled remote repair -> 409 feature_unavailable.
+	sOff := newServer(t, Deps{})
+	assertErrorCode(t, requestJSON(t, sOff.Routes(), http.MethodPost, "/api/v1/library/albums/1/repair-alac", ""), http.StatusConflict, CodeFeatureUnavailable)
+
+	// Enabled remote repair with valid public HTTPS endpoint.
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.CheckIntegrity = true
+	cfg.Download.ALACRepairRemoteEnabled = true
+	cfg.Download.ALACRepairRemoteURL = "https://repair.example.com"
+	s := newServer(t, Deps{Config: config.NewStore(cfg)})
+	h := s.Routes()
+
+	// Missing album -> 404 resource_not_found.
+	assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/999/repair-alac", ""), http.StatusNotFound, CodeResourceNotFound)
+
+	// Active run on album -> 409 run_active.
+	rec := requestJSON(t, h, http.MethodPost, "/api/v1/library/add", `{"urls":["album|jp|42"]}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("add = %d %s", rec.Code, rec.Body)
+	}
+	assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/42/repair-alac", ""), http.StatusConflict, CodeRunActive)
+
+	// Patched-only file (PatchedPackets>0, DamagedEscapeFrames==0) must be skipped
+	// without clearing its DB damage record.
+	if _, err := s.store.AddAlbum(ctx, db.AlbumAdd{ID: "7", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album:      domain.Album{ID: "7", Name: "PatchedOnly", ArtistName: "Artist"},
+		Tracks:     []domain.Track{{SongID: "s7", Name: "Track", TrackNumber: 1, SongNumber: 1, Wanted: true, Availability: domain.Available}},
+		Storefront: "jp",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "7", SongID: "s7", Slot: "main"}
+	if err := s.store.MarkFileDone(ctx, key, db.FileOutcome{
+		Path: filepath.Join(cfg.Download.DownloadsDir, "track.m4a"), Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: 123,
+		ALACDamage: &domain.ALACDamage{PatchedPackets: 1},
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec = requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/7/repair-alac", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("repair patched-only = %d %s", rec.Code, rec.Body)
+	}
+	var out repairRecordALACResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Repaired != 0 || out.Failed != 0 || len(out.Items) != 0 {
+		t.Fatalf("patched-only response = %+v, want 0 items", out)
+	}
+	fAfter, err := s.store.GetFile(ctx, key)
+	if err != nil || !fAfter.ALACDamage.HasDamage() || fAfter.ALACDamage.PatchedPackets != 1 {
+		t.Fatalf("patched-only DB damage should remain intact, got %+v err=%v", fAfter.ALACDamage, err)
+	}
+}

@@ -39,6 +39,19 @@ func (a *App) migrationsSettings() {
 			a.migrationSettingsRow(client.UpgradeToolFaststartM4A)
 			a.migrationSettingsRow(client.UpgradeToolALACToFLAC)
 			ui.Show(func() bool {
+				_ = a.sig.revConfig.Get()
+				_ = a.sig.revServer.Get()
+				if a.alacRemoteRepairActive() {
+					return true
+				}
+				if t := a.upgradeTool(client.UpgradeToolALACRepair); t != nil {
+					return t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning
+				}
+				return false
+			}, func() {
+				a.migrationSettingsRow(client.UpgradeToolALACRepair)
+			})
+			ui.Show(func() bool {
 				_ = a.sig.revServer.Get()
 				_ = a.sig.appRuntime.Get()
 				return a.canManageLocalCredentials()
@@ -259,9 +272,13 @@ func (a *App) migrationWrapperRow() {
 func (a *App) migrationSettingsRow(toolID string) {
 	title := locales.UpgradeFaststartTitle()
 	idleIcon := icBolt
-	if toolID == client.UpgradeToolALACToFLAC {
+	switch toolID {
+	case client.UpgradeToolALACToFLAC:
 		title = locales.UpgradeFLACTitle()
 		idleIcon = icNote
+	case client.UpgradeToolALACRepair:
+		title = locales.SettingsALACRepairTitle()
+		idleIcon = icShield
 	}
 
 	renderIcon := func() {

@@ -728,6 +728,12 @@ func (s *Store) RecordRuns(ctx context.Context, kind domain.ResourceKind, id str
 	return out, rows.Err()
 }
 
+// RefuseActiveRun returns ErrRunActive when the record currently has a queued
+// or running job.
+func (s *Store) RefuseActiveRun(ctx context.Context, kind domain.ResourceKind, id string) error {
+	return refuseActiveRun(ctx, s.db, kind, id)
+}
+
 func refuseActiveRun(ctx context.Context, q rowQueryer, kind domain.ResourceKind, id string) error {
 	var active bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE resource_kind = ? AND resource_id = ? AND status IN ('queued','running'))`,

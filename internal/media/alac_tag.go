@@ -18,6 +18,13 @@ const (
 	// flacALACBrokenKey is the corresponding uppercase Vorbis Comment and
 	// download.disabled_tags identifier.
 	flacALACBrokenKey = "ALACBROKEN"
+
+	// mp4ALACRepairedKey is the iTunes freeform atom name written when remote
+	// v2 lossless repair succeeds and download.alac_repair_remote_mark == "repaired".
+	mp4ALACRepairedKey = "AlacRepaired"
+
+	// flacALACRepairedKey is the corresponding uppercase Vorbis Comment key.
+	flacALACRepairedKey = "ALACREPAIRED"
 )
 
 // formatAlacBrokenTag formats an am-hook-compatible semicolon-delimited
@@ -122,6 +129,55 @@ func formatAlacBrokenBadFrames(dmg *domain.ALACDamage, totalAffected int, spf in
 		out += ",…"
 	}
 	return out
+}
+
+// formatAlacRepairedTag formats a concise vendor-neutral diagnostic tag
+// written to AlacRepaired / ALACREPAIRED when a track's upstream ALAC escape
+// frames were verified and restored losslessly via v2 challenge-response and
+// download.alac_repair_remote_mark == "repaired".
+func formatAlacRepairedTag(dmg *domain.ALACDamage, sampleRate int, repairedAt time.Time) string {
+	if !dmg.IsRemoteRepaired() {
+		return ""
+	}
+	spf := int64(dmg.SamplesPerFrame)
+	if spf <= 0 {
+		spf = 4096
+	}
+	n := dmg.AffectedFrames()
+	if n <= 0 {
+		n = len(dmg.FrameIndices)
+	}
+	limit := min(len(dmg.FrameIndices), domain.MaxALACDamageFrameIndices)
+	parts := make([]string, 0, limit)
+	for _, idx1 := range dmg.FrameIndices[:limit] {
+		if idx1 <= 0 {
+			continue
+		}
+		frame0 := idx1 - 1
+		if sampleRate > 0 {
+			sec := float64(int64(frame0)*spf) / float64(sampleRate)
+			parts = append(parts, fmt.Sprintf("#%d@%.3f", frame0, sec))
+		} else {
+			parts = append(parts, fmt.Sprintf("#%d", frame0))
+		}
+	}
+	framesStr := strings.Join(parts, ",")
+	if n > len(parts) && framesStr != "" {
+		framesStr += ",…"
+	}
+	fields := []string{"result=repaired"}
+	if n > 0 {
+		fields = append(fields, "repaired="+strconv.Itoa(n))
+	}
+	if framesStr != "" {
+		fields = append(fields, "frames="+framesStr)
+	}
+	fields = append(fields, "verified=proof_sha256")
+	if !repairedAt.IsZero() {
+		fields = append(fields, "at="+repairedAt.UTC().Format("2006-01-02T15:04:05Z"))
+	}
+	fields = append(fields, "by=amdl")
+	return strings.Join(fields, "; ")
 }
 
 func sanitizeAlacTagValue(s string) string {
