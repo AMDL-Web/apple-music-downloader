@@ -78,6 +78,29 @@ func assertDirHasOnly(t *testing.T, dir string, wantNames []string) {
 	}
 }
 
+// makeReadOnlyDirEnforced sets dir to 0o555 and verifies that creating a temp
+// file inside it actually fails on this OS/user. On Windows NTFS (where
+// os.Geteuid() == -1 and chmod 0o555 does not block directory writes) or when
+// running as root, the probe succeeds; permissions are restored and false is
+// returned so callers can skip only the POSIX-permission subcase cleanly.
+func makeReadOnlyDirEnforced(t *testing.T, dir string) bool {
+	t.Helper()
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatalf("chmod %s 0555: %v", dir, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	probe, err := os.CreateTemp(dir, ".ro-probe-*")
+	if err == nil {
+		name := probe.Name()
+		_ = probe.Close()
+		_ = os.Remove(name)
+		_ = os.Chmod(dir, 0o755)
+		return false
+	}
+	return true
+}
+
 func writePureGoALACFile(t *testing.T, path string) {
 	t.Helper()
 	const frameLen = 4096
@@ -214,8 +237,8 @@ func TestChaosFaststartCancelAndWriteErrorsPreserveOriginals(t *testing.T) {
 		assertFileUntouched(t, p1, fp1)
 		assertDirHasOnly(t, dir, []string{"01.m4a"})
 
-		// Read-only directory write error (skip if running as root where 0o555 is still writable).
-		if os.Geteuid() != 0 {
+		// Read-only directory write error (probe whether chmod 0o555 actually blocks writes on this OS/user).
+		t.Run("ReadOnlyDir", func(t *testing.T) {
 			roDir := filepath.Join(dir, "readonly")
 			if err := os.MkdirAll(roDir, 0o755); err != nil {
 				t.Fatal(err)
@@ -226,10 +249,9 @@ func TestChaosFaststartCancelAndWriteErrorsPreserveOriginals(t *testing.T) {
 			}
 			_ = os.Chtimes(roFile, ts, ts)
 			roFP := captureFileFingerprint(t, roFile)
-			if err := os.Chmod(roDir, 0o555); err != nil {
-				t.Fatal(err)
+			if !makeReadOnlyDirEnforced(t, roDir) {
+				t.Skip("OS/user ignores 0o555 directory permissions")
 			}
-			t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
 
 			roTool := &FaststartTool{DownloadsDir: func() string { return roDir }, Concurrency: 1}
 			roSum, roErr := roTool.Run(t.Context(), Options{Scope: ScopeDir}, nil)
@@ -238,7 +260,7 @@ func TestChaosFaststartCancelAndWriteErrorsPreserveOriginals(t *testing.T) {
 			}
 			assertFileUntouched(t, roFile, roFP)
 			assertDirHasOnly(t, roDir, []string{"locked.m4a"})
-		}
+		})
 	})
 
 	t.Run("DBUpdateErrorSurfacedCleanly", func(t *testing.T) {
@@ -388,7 +410,7 @@ func TestChaosALACToFLACCancelAndWriteErrorsPreserveOriginals(t *testing.T) {
 		assertFileUntouched(t, sibFLAC, fpFLAC)
 		assertDirHasOnly(t, dir, []string{"01. Keep.m4a", "01. Keep.flac"})
 
-		if os.Geteuid() != 0 {
+		t.Run("ReadOnlyDir", func(t *testing.T) {
 			roDir := filepath.Join(dir, "ro")
 			if err := os.MkdirAll(roDir, 0o755); err != nil {
 				t.Fatal(err)
@@ -396,10 +418,9 @@ func TestChaosALACToFLACCancelAndWriteErrorsPreserveOriginals(t *testing.T) {
 			roM4A := filepath.Join(roDir, "locked.m4a")
 			writePureGoALACFile(t, roM4A)
 			roFP := captureFileFingerprint(t, roM4A)
-			if err := os.Chmod(roDir, 0o555); err != nil {
-				t.Fatal(err)
+			if !makeReadOnlyDirEnforced(t, roDir) {
+				t.Skip("OS/user ignores 0o555 directory permissions")
 			}
-			t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
 
 			roTool := &ALACToFLACTool{DownloadsDir: func() string { return roDir }, Concurrency: 1}
 			roSum, roErr := roTool.Run(t.Context(), Options{Scope: ScopeDir}, nil)
@@ -408,7 +429,7 @@ func TestChaosALACToFLACCancelAndWriteErrorsPreserveOriginals(t *testing.T) {
 			}
 			assertFileUntouched(t, roM4A, roFP)
 			assertDirHasOnly(t, roDir, []string{"locked.m4a"})
-		}
+		})
 	})
 }
 
@@ -563,11 +584,67 @@ func TestChaosALACRepairCancelAndFaultsPreserveOriginals(t *testing.T) {
 		assertDirHasOnly(t, dir, []string{"01. BadProof.m4a", "02. HTTP500.m4a", "03. BadJSON.m4a"})
 	})
 
+	t.Run("InjectedClientFaultPreservesOriginalAndDBDamage", func(t *testing.T) {
+		t.Parallel()
+		// Deterministic OS-independent coverage (including Windows & root):
+		// a repair failure under ScopeDB must leave both the original M4A and
+		// its recorded DB ALACDamage untouched with zero staging debris.
+		root := t.TempDir()
+		trackPath := filepath.Join(root, "01. Fault.m4a")
+		buildDamagedALACFileForUpgradeTest(t, trackPath, "JPTES2603002", true)
+		fp := captureFileFingerprint(t, trackPath)
+
+		store := dbtest.OpenWith(t, db.Options{DownloadsDir: root})
+		ctx := t.Context()
+		now := time.Now().UTC()
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb_fault", SongIDs: []string{"s1"}, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb_fault", SongID: "s1", Slot: domain.SlotMain}
+		if err := store.MarkFileDone(ctx, key, db.FileOutcome{
+			Path: trackPath, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: fp.size,
+			ALACDamage: &domain.ALACDamage{DamagedEscapeFrames: 1, FrameIndices: []int{2}},
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, `{"error":"injected write/remote fault"}`, http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = root
+		cfg.Download.ALACRepairRemoteEnabled = true
+		cfg.Download.ALACRepairRemoteURL = "https://repair.example.com"
+
+		tool := &ALACRepairTool{
+			Store:       store,
+			Config:      func() config.Config { return cfg },
+			Concurrency: 1,
+			ClientFactory: func(_ config.DownloadConfig) (*alacrepair.Client, error) {
+				return alacrepair.NewClient(alacrepair.Config{
+					Endpoint:          srv.URL,
+					HTTPClient:        srv.Client(),
+					SkipURLValidation: true,
+				})
+			},
+		}
+		sum, err := tool.Run(ctx, Options{Scope: ScopeDB}, nil)
+		if err != nil || sum.Failed != 1 || sum.Migrated != 0 {
+			t.Fatalf("injected fault repair Run = (%+v, %v), want Failed=1 Migrated=0", sum, err)
+		}
+		assertFileUntouched(t, trackPath, fp)
+		assertDirHasOnly(t, root, []string{"01. Fault.m4a"})
+		got, err := store.GetFile(ctx, key)
+		if err != nil || !got.ALACDamage.HasEscapeDamage() {
+			t.Fatalf("DB ALACDamage cleared despite repair failure: %+v, %v", got, err)
+		}
+	})
+
 	t.Run("ReadOnlyDirWriteErrorPreservesOriginalAndDBDamage", func(t *testing.T) {
 		t.Parallel()
-		if os.Geteuid() == 0 {
-			t.Skip("root ignores read-only directory permissions")
-		}
 		root := t.TempDir()
 		roDir := filepath.Join(root, "readonly")
 		if err := os.MkdirAll(roDir, 0o755); err != nil {
@@ -576,6 +653,9 @@ func TestChaosALACRepairCancelAndFaultsPreserveOriginals(t *testing.T) {
 		trackPath := filepath.Join(roDir, "01. Locked.m4a")
 		l1, r1 := buildDamagedALACFileForUpgradeTest(t, trackPath, "JPTES2603001", true)
 		fp := captureFileFingerprint(t, trackPath)
+		if !makeReadOnlyDirEnforced(t, roDir) {
+			t.Skip("OS/user ignores 0o555 directory permissions")
+		}
 
 		store := dbtest.OpenWith(t, db.Options{DownloadsDir: root})
 		ctx := t.Context()
@@ -591,11 +671,6 @@ func TestChaosALACRepairCancelAndFaultsPreserveOriginals(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-
-		if err := os.Chmod(roDir, 0o555); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
 
 		srv := startMockV2RepairServer(t, map[string][2][]int32{"JPTES2603001": {l1, r1}})
 		defer srv.Close()

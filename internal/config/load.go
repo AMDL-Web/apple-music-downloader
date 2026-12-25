@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -84,8 +85,8 @@ func dropRetiredKeys(raw []byte) ([]byte, []string) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.Content) != 1 {
 		return raw, nil
 	}
-	sections, ok := flattenMapping(doc.Content[0], 0)
-	if !ok {
+	sections, isMap, err := flattenMappingChecked(doc.Content[0], 0)
+	if err != nil || !isMap {
 		return raw, nil
 	}
 	var dropped []string
@@ -98,12 +99,18 @@ func dropRetiredKeys(raw []byte) ([]byte, []string) {
 			continue
 		}
 		section := sectionNode.Value
-		resolved := resolveAlias(valNode)
+		resolved, rerr := resolveAliasChecked(valNode)
+		if rerr != nil {
+			return raw, nil
+		}
 		if retiredSections[section] && resolved != nil && resolved.Kind == yaml.ScalarNode && resolved.Tag == "!!null" {
 			changed = true
 			continue
 		}
-		leaves, isMap := flattenMapping(valNode, 0)
+		leaves, isMap, lerr := flattenMappingChecked(valNode, 0)
+		if lerr != nil {
+			return raw, nil
+		}
 		if !isMap {
 			keptSections = append(keptSections, sectionNode, valNode)
 			continue
@@ -152,23 +159,41 @@ func dropRetiredKeys(raw []byte) ([]byte, []string) {
 
 const maxYAMLFlattenNodes = 8192
 
-func resolveAlias(n *yaml.Node) *yaml.Node {
+var (
+	errYAMLFlattenLimit = errors.New("YAML alias/merge expansion exceeds complexity limit")
+	errYAMLAliasCycle   = errors.New("YAML contains cyclic or invalid alias")
+)
+
+func resolveAliasChecked(n *yaml.Node) (*yaml.Node, error) {
 	for i := 0; i < 16 && n != nil && n.Kind == yaml.AliasNode && n.Alias != nil; i++ {
 		n = n.Alias
 	}
-	return n
+	if n != nil && n.Kind == yaml.AliasNode {
+		return nil, errYAMLAliasCycle
+	}
+	return n, nil
 }
 
-func cloneNode(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]bool) (*yaml.Node, bool) {
+func cloneNode(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]bool) (*yaml.Node, error) {
 	if n == nil {
-		return nil, true
+		return nil, nil
 	}
 	if depth > 32 {
-		return nil, false
+		return nil, errYAMLFlattenLimit
 	}
-	n = resolveAlias(n)
-	if n == nil || n.Kind == yaml.AliasNode || visiting[n] || *budget <= 0 {
-		return nil, false
+	var err error
+	n, err = resolveAliasChecked(n)
+	if err != nil {
+		return nil, err
+	}
+	if n == nil {
+		return nil, nil
+	}
+	if visiting[n] {
+		return nil, errYAMLAliasCycle
+	}
+	if *budget <= 0 {
+		return nil, errYAMLFlattenLimit
 	}
 	*budget--
 	cp := *n
@@ -178,14 +203,14 @@ func cloneNode(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]boo
 		defer delete(visiting, n)
 		cp.Content = make([]*yaml.Node, len(n.Content))
 		for i, child := range n.Content {
-			cloned, ok := cloneNode(child, depth+1, budget, visiting)
-			if !ok {
-				return nil, false
+			cloned, err := cloneNode(child, depth+1, budget, visiting)
+			if err != nil {
+				return nil, err
 			}
 			cp.Content[i] = cloned
 		}
 	}
-	return &cp, true
+	return &cp, nil
 }
 
 // flattenMapping expands YAML merge keys (<<) and aliases in a mapping node
@@ -195,14 +220,32 @@ func cloneNode(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]boo
 // A shared node budget and cycle set prevent YAML alias bombs from exhausting
 // CPU or memory before yaml.v3's typed decoder runs.
 func flattenMapping(n *yaml.Node, depth int) ([]*yaml.Node, bool) {
+	nodes, isMap, err := flattenMappingChecked(n, depth)
+	return nodes, isMap && err == nil
+}
+
+func flattenMappingChecked(n *yaml.Node, depth int) ([]*yaml.Node, bool, error) {
 	budget := maxYAMLFlattenNodes
 	return flattenMappingBounded(n, depth, &budget, map[*yaml.Node]bool{})
 }
 
-func flattenMappingBounded(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]bool) ([]*yaml.Node, bool) {
-	n = resolveAlias(n)
-	if n == nil || n.Kind != yaml.MappingNode || depth > 16 || visiting[n] || *budget <= 0 {
-		return nil, false
+func flattenMappingBounded(n *yaml.Node, depth int, budget *int, visiting map[*yaml.Node]bool) ([]*yaml.Node, bool, error) {
+	if depth > 16 {
+		return nil, false, errYAMLFlattenLimit
+	}
+	var err error
+	n, err = resolveAliasChecked(n)
+	if err != nil {
+		return nil, false, err
+	}
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil, false, nil
+	}
+	if visiting[n] {
+		return nil, false, errYAMLAliasCycle
+	}
+	if *budget <= 0 {
+		return nil, false, errYAMLFlattenLimit
 	}
 	*budget--
 	visiting[n] = true
@@ -216,13 +259,13 @@ func flattenMappingBounded(n *yaml.Node, depth int, budget *int, visiting map[*y
 			continue
 		}
 		seen[k.Value] = true
-		ck, ok := cloneNode(k, depth+1, budget, visiting)
-		if !ok {
-			return nil, false
+		ck, err := cloneNode(k, depth+1, budget, visiting)
+		if err != nil {
+			return nil, false, err
 		}
-		cv, ok := cloneNode(v, depth+1, budget, visiting)
-		if !ok {
-			return nil, false
+		cv, err := cloneNode(v, depth+1, budget, visiting)
+		if err != nil {
+			return nil, false, err
 		}
 		out = append(out, ck, cv)
 	}
@@ -231,12 +274,15 @@ func flattenMappingBounded(n *yaml.Node, depth int, budget *int, visiting map[*y
 		if k.Kind != yaml.ScalarNode || k.Tag != "!!merge" {
 			continue
 		}
-		target := resolveAlias(v)
+		target, err := resolveAliasChecked(v)
+		if err != nil {
+			return nil, false, err
+		}
 		switch {
 		case target != nil && target.Kind == yaml.MappingNode:
-			merged, ok := flattenMappingBounded(target, depth+1, budget, visiting)
-			if !ok {
-				return nil, false
+			merged, _, err := flattenMappingBounded(target, depth+1, budget, visiting)
+			if err != nil {
+				return nil, false, err
 			}
 			for j := 0; j+1 < len(merged); j += 2 {
 				if !seen[merged[j].Value] {
@@ -246,7 +292,7 @@ func flattenMappingBounded(n *yaml.Node, depth int, budget *int, visiting map[*y
 			}
 		case target != nil && target.Kind == yaml.SequenceNode:
 			if visiting[target] {
-				return nil, false
+				return nil, false, errYAMLAliasCycle
 			}
 			visiting[target] = true
 			validSeq := true
@@ -254,14 +300,14 @@ func flattenMappingBounded(n *yaml.Node, depth int, budget *int, visiting map[*y
 			for _, item := range target.Content {
 				if *budget <= 0 {
 					delete(visiting, target)
-					return nil, false
+					return nil, false, errYAMLFlattenLimit
 				}
-				merged, ok := flattenMappingBounded(item, depth+1, budget, visiting)
-				if !ok {
-					if *budget <= 0 {
-						delete(visiting, target)
-						return nil, false
-					}
+				merged, isMap, err := flattenMappingBounded(item, depth+1, budget, visiting)
+				if err != nil {
+					delete(visiting, target)
+					return nil, false, err
+				}
+				if !isMap {
 					validSeq = false
 					break
 				}
@@ -276,29 +322,54 @@ func flattenMappingBounded(n *yaml.Node, depth int, budget *int, visiting map[*y
 					}
 				}
 			} else {
-				ck, ok := cloneNode(k, depth+1, budget, visiting)
-				if !ok {
-					return nil, false
+				ck, err := cloneNode(k, depth+1, budget, visiting)
+				if err != nil {
+					return nil, false, err
 				}
-				cv, ok := cloneNode(v, depth+1, budget, visiting)
-				if !ok {
-					return nil, false
+				cv, err := cloneNode(v, depth+1, budget, visiting)
+				if err != nil {
+					return nil, false, err
 				}
 				out = append(out, ck, cv)
 			}
 		default:
-			ck, ok := cloneNode(k, depth+1, budget, visiting)
-			if !ok {
-				return nil, false
+			ck, err := cloneNode(k, depth+1, budget, visiting)
+			if err != nil {
+				return nil, false, err
 			}
-			cv, ok := cloneNode(v, depth+1, budget, visiting)
-			if !ok {
-				return nil, false
+			cv, err := cloneNode(v, depth+1, budget, visiting)
+			if err != nil {
+				return nil, false, err
 			}
 			out = append(out, ck, cv)
 		}
 	}
-	return out, true
+	return out, true, nil
+}
+
+// validateYAMLFlatten verifies that YAML alias and merge-key (<<) expansion
+// across the top-level document and every section mapping stays within
+// maxYAMLFlattenNodes, recursion depth bounds, and is cycle-free. Callers
+// (decodeCleaned, ParsePartial, Load) reject documents that fail this check
+// with an explicit error instead of silently losing explicit key tracking.
+func validateYAMLFlatten(raw []byte) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.Content) != 1 {
+		return nil
+	}
+	sections, isMap, err := flattenMappingChecked(doc.Content[0], 0)
+	if err != nil {
+		return err
+	}
+	if !isMap {
+		return nil
+	}
+	for i := 0; i+1 < len(sections); i += 2 {
+		if _, _, err := flattenMappingChecked(sections[i+1], 0); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LoadGenerated is Load for a config.yaml a program writes for itself, as the
@@ -340,6 +411,9 @@ func LoadGenerated(path string) (Config, []string, error) {
 // file (LoadPartial) validate after merging with amdl.db and env layers.
 func decodeCleaned(path string, raw []byte) (Config, error) {
 	cfg := Default()
+	if err := validateYAMLFlatten(raw); err != nil {
+		return cfg, fmt.Errorf("decode %s: %w", path, err)
+	}
 	if unknown := unknownKeys(raw); len(unknown) > 0 {
 		return cfg, fmt.Errorf("%s: unknown config key(s) %s; removed keys and their replacements are listed in %s",
 			path, strings.Join(unknown, ", "), UpgradeGuide)
@@ -435,6 +509,9 @@ func BackfillClassicAAC(in []string) ([]string, bool) {
 // that Config does not have, sorted. A document that does not parse as a map
 // of sections yields nil, leaving the error to the typed decoder.
 func unknownKeys(raw []byte) []string {
+	if validateYAMLFlatten(raw) != nil {
+		return nil
+	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil

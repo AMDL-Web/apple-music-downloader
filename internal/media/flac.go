@@ -758,39 +758,54 @@ func readFLACMetadataBlocks(r io.ReaderAt, size int64) ([]flacMetadataBlock, int
 // readFLACLyrics reads the LYRICS Vorbis Comment from a FLAC file without
 // touching audio frames or artwork.
 func readFLACLyrics(path string) (string, bool) {
+	lyrics, ok, _ := readFLACLyricsAndCount(path)
+	return lyrics, ok
+}
+
+func readFLACLyricsAndCount(path string) (string, bool, int) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return "", false, 0
 	}
 	defer f.Close()
 	stat, err := f.Stat()
 	if err != nil {
-		return "", false
+		return "", false, 0
 	}
 	blocks, _, err := readFLACMetadataBlocks(f, stat.Size())
 	if err != nil {
-		return "", false
+		return "", false, 0
 	}
+	vcCount := 0
+	lyrics := ""
+	hasLyrics := false
 	for _, b := range blocks {
 		if b.typ != flacBlockVorbisComment {
 			continue
 		}
+		vcCount++
 		payload := make([]byte, b.payloadLen)
 		if _, err := io.ReadFull(io.NewSectionReader(f, b.payloadOff, b.payloadLen), payload); err != nil {
-			return "", false
+			return "", false, 0
 		}
 		_, tags, err := parseVorbisCommentPayload(payload)
 		if err != nil {
-			return "", false
+			return "", false, 0
 		}
-		for _, tag := range tags {
-			if strings.EqualFold(tag.Key, "LYRICS") {
-				return tag.Value, true
+		if !hasLyrics {
+			for _, tag := range tags {
+				if strings.EqualFold(tag.Key, "LYRICS") {
+					lyrics = tag.Value
+					hasLyrics = true
+					break
+				}
 			}
 		}
-		return "", true
 	}
-	return "", false
+	if vcCount == 0 {
+		return "", false, 0
+	}
+	return lyrics, true, vcCount
 }
 
 // rewriteFLACLyrics replaces the LYRICS Vorbis Comment in path while keeping
@@ -799,7 +814,7 @@ func rewriteFLACLyrics(ctx context.Context, path, lyrics string, streamLimit *li
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if existing, ok := readFLACLyrics(path); ok && existing == lyrics {
+	if existing, ok, vcCount := readFLACLyricsAndCount(path); ok && vcCount == 1 && existing == lyrics {
 		return nil
 	}
 	var updates []flacTag
@@ -936,25 +951,30 @@ func patchFLACVorbisComments(ctx context.Context, path string, updates []flacTag
 	}
 
 	vcIdx := -1
-	vendor := flacVendorString
+	vendor := ""
 	var tags []flacTag
 	for i, b := range blocks {
-		if b.typ == flacBlockVorbisComment {
-			vcIdx = i
-			payload := make([]byte, b.payloadLen)
-			if _, err := io.ReadFull(io.NewSectionReader(f, b.payloadOff, b.payloadLen), payload); err != nil {
-				return err
-			}
-			v, parsed, err := parseVorbisCommentPayload(payload)
-			if err != nil {
-				return err
-			}
-			if v != "" {
-				vendor = v
-			}
-			tags = parsed
-			break
+		if b.typ != flacBlockVorbisComment {
+			continue
 		}
+		if vcIdx < 0 {
+			vcIdx = i
+		}
+		payload := make([]byte, b.payloadLen)
+		if _, err := io.ReadFull(io.NewSectionReader(f, b.payloadOff, b.payloadLen), payload); err != nil {
+			return err
+		}
+		v, parsed, err := parseVorbisCommentPayload(payload)
+		if err != nil {
+			return err
+		}
+		if vendor == "" && v != "" {
+			vendor = v
+		}
+		tags = append(tags, parsed...)
+	}
+	if vendor == "" {
+		vendor = flacVendorString
 	}
 
 	replaceSet := make(map[string]bool, len(updates)+len(removeKeys))

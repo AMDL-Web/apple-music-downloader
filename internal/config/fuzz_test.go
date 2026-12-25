@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -159,6 +160,7 @@ func FuzzParsersAndValidators(f *testing.F) {
 	f.Add("YYMMDD", "2024-05", "original", "0.0.0.0", "http://127.0.0.1:8080", "mysecret@wrapper.example.com", "https://127.0.0.1", "../{AlbumName}/{SongNumber}")
 	f.Add("DD - MM - YYYY", "2024", "0x0ss", "::1", "user:s3cr3t@proxy.example.com:1080", "user:s3cr3t@wrapper.example.com:12340", "https://[::ffff:127.0.0.1]", `C:\music\{AlbumName}\{SongNumber}`)
 	f.Add("YYYY/MM/DD", "invalid", "1400×1400", "17.253.85.134%eth0", "socks5h://proxy.local:1080", "mysecret@127.0.0.1:12340", "https://localhost..", "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}")
+	f.Add("YYYY-MM-DD", "2024-05-17", "original", "17.253.85.134", "http://0@0", "0@0", "https://repair.amdl.dev", "{AlbumName}/{SongNumber}")
 
 	f.Fuzz(func(t *testing.T, dateLayout, rawDate, coverSize, cdnIP, proxyRaw, wrapperAddr, repairURL, pathFmt string) {
 		// 1. ReleaseDate layout & formatting invariants.
@@ -233,10 +235,47 @@ func FuzzParsersAndValidators(f *testing.F) {
 		if validateWrapperConfig(w) == nil && strings.TrimSpace(wrapperAddr) != "" {
 			norm := NormalizeWrapperConfig(w)
 			red := RedactWrapperAddress(wrapperAddr)
-			// If NormalizeWrapperConfig extracted an embedded token from wrapperAddr,
-			// RedactWrapperAddress MUST never echo that token back.
-			if norm.Token != "" && strings.Contains(red, norm.Token) {
-				t.Fatalf("RedactWrapperAddress(%q) = %q leaked extracted token %q", wrapperAddr, red, norm.Token)
+			// Parse redacted output to verify URL userinfo is completely removed
+			// without false positives when a fuzzed credential equals the host
+			// (e.g. "0@0").
+			parseRed := red
+			if !strings.Contains(parseRed, "://") {
+				parseRed = "http://" + parseRed
+			}
+			ru, err := url.Parse(parseRed)
+			if err != nil {
+				t.Fatalf("RedactWrapperAddress(%q) = %q produced unparseable URL: %v", wrapperAddr, red, err)
+			}
+			if ru.User != nil {
+				t.Fatalf("RedactWrapperAddress(%q) = %q retained userinfo %q", wrapperAddr, red, ru.User.String())
+			}
+			if norm.Address != "" {
+				wantRed := norm.Address
+				if !strings.Contains(strings.TrimSpace(wrapperAddr), "://") {
+					wantRed = strings.TrimPrefix(wantRed, "http://")
+				}
+				if red != wantRed {
+					t.Fatalf("RedactWrapperAddress(%q) = %q, want %q", wrapperAddr, red, wantRed)
+				}
+			}
+			// Verify leak-freedom using a distinct sentinel credential injected
+			// into the normalized address (scheme-bearing and schemeless).
+			if u, err := url.Parse(norm.Address); err == nil && !strings.Contains(norm.Address, secretMarker) {
+				for _, user := range []*url.Userinfo{
+					url.User(secretMarker),
+					url.UserPassword("user", secretMarker),
+				} {
+					cp := *u
+					cp.User = user
+					withScheme := cp.String()
+					if got := RedactWrapperAddress(withScheme); strings.Contains(got, secretMarker) {
+						t.Fatalf("RedactWrapperAddress(%q) = %q leaked sentinel credential", withScheme, got)
+					}
+					schemeless := strings.TrimPrefix(withScheme, cp.Scheme+"://")
+					if got := RedactWrapperAddress(schemeless); strings.Contains(got, secretMarker) {
+						t.Fatalf("RedactWrapperAddress(%q) = %q leaked sentinel credential", schemeless, got)
+					}
+				}
 			}
 		}
 		_ = RedactWrapperAddress(wrapperAddr)
@@ -343,6 +382,63 @@ func TestDropRetiredKeysAndExplicitKeysBoundAliasBombs(t *testing.T) {
 	}
 }
 
+func TestParsePartialRejectsYAMLFlattenBudgetAndCycles(t *testing.T) {
+	t.Parallel()
+
+	// 1. << merge aliases exhausting maxYAMLFlattenNodes (8192) alongside valid
+	// top-level database.path and server.listen keys. Because yaml.v3 accepts
+	// modest alias ratios on larger anchors, ParsePartial previously returned
+	// err==nil with an EMPTY Explicit map (silently dropping database.path and
+	// server.listen from Explicit!).
+	var mergeBomb strings.Builder
+	mergeBomb.WriteString("database:\n  path: /custom/amdl.db\nserver:\n  listen: 127.0.0.1:19090\ndownload:\n  <<:\n    - &m0\n      disabled_tags: [")
+	for i := range 500 {
+		if i > 0 {
+			mergeBomb.WriteString(", ")
+		}
+		mergeBomb.WriteString("LYRICS")
+	}
+	mergeBomb.WriteString("]\n")
+	for range 20 {
+		mergeBomb.WriteString("    - *m0\n")
+	}
+
+	// 2. Deeply nested << merge chain exceeding flatten recursion depth (> 16)
+	// alongside top-level database.path and server.listen.
+	var deepChain strings.Builder
+	deepChain.WriteString("database:\n  path: /custom/amdl.db\nserver:\n  listen: 127.0.0.1:19090\ndownload:\n")
+	for i := range 20 {
+		deepChain.WriteString(strings.Repeat("  ", i+1))
+		deepChain.WriteString("<<:\n")
+	}
+	deepChain.WriteString(strings.Repeat("  ", 21))
+	deepChain.WriteString("max_attempts: 4\n")
+
+	// 3. Direct cyclic << alias alongside top-level database.path and server.listen.
+	cyclicMerge := "database:\n  path: /custom/amdl.db\nserver:\n  listen: 127.0.0.1:19090\ndownload: &d\n  <<: *d\n  max_attempts: 4\n"
+
+	cases := []struct {
+		name string
+		raw  []byte
+	}{
+		{"merge_alias_budget_exceeded", []byte(mergeBomb.String())},
+		{"deep_merge_depth_exceeded", []byte(deepChain.String())},
+		{"cyclic_merge_alias", []byte(cyclicMerge)},
+	}
+	for _, tc := range cases {
+		for _, allowUnknown := range []bool{false, true} {
+			name := fmt.Sprintf("%s/allowUnknown=%v", tc.name, allowUnknown)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				p, err := ParsePartial("config.yaml", tc.raw, allowUnknown)
+				if err == nil {
+					t.Fatalf("ParsePartial(%s) succeeded with Explicit=%v; want explicit error", name, p.Explicit)
+				}
+			})
+		}
+	}
+}
+
 func TestRedactWrapperAddressAndProxyURLHideSchemelessCredentials(t *testing.T) {
 	t.Parallel()
 
@@ -355,6 +451,7 @@ func TestRedactWrapperAddressAndProxyURLHideSchemelessCredentials(t *testing.T) 
 		{"user:secret-pass@wrapper.example.com:12340", "secret-pass", "wrapper.example.com:12340"},
 		{"user:secret-pass@host/foo://bar", "secret-pass", "..."},
 		{"https://wrapper.example.com/path@ok", "", "https://wrapper.example.com/path@ok"},
+		{"0@0", "", "0"},
 	}
 	for _, tc := range wrapperCases {
 		got := RedactWrapperAddress(tc.raw)

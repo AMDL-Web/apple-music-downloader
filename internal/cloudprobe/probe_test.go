@@ -346,6 +346,56 @@ func TestAudioMP3ID3VersionsEncodingsAndMPEGVersions(t *testing.T) {
 	if reqFooter.Metadata.Title != "Foo" {
 		t.Fatalf("ID3v2.4 footer+DLI Title = %q, want %q", reqFooter.Metadata.Title, "Foo")
 	}
+
+	// ID3v2.4 §4.1.2: TIT2 with flags 0x41 (1-byte grouping identity 0x40 BEFORE
+	// 4-byte Data Length Indicator 0x01), plus truncated/compressed/encrypted safety.
+	var v24GroupDLI bytes.Buffer
+	var gdFrames bytes.Buffer
+	// Valid TIT2 with flags 0x41: groupID(1B) + DLI(4B) + enc(1B=UTF-8) + "Grouped"
+	gdPayload := []byte{0x2A, 0x00, 0x00, 0x00, 0x08, 0x03, 'G', 'r', 'o', 'u', 'p', 'e', 'd'}
+	gdFrames.WriteString("TIT2")
+	gdSz := makeSyncSafe(len(gdPayload))
+	gdFrames.Write(gdSz[:])
+	gdFrames.Write([]byte{0x00, 0x41}) // grouping (0x40) + DLI (0x01)
+	gdFrames.Write(gdPayload)
+	// Valid TPE1 with flags 0x40 (grouping only): groupID(1B) + enc(1B=UTF-8) + "Band"
+	grpPayload := []byte{0x07, 0x03, 'B', 'a', 'n', 'd'}
+	gdFrames.WriteString("TPE1")
+	grpSz := makeSyncSafe(len(grpPayload))
+	gdFrames.Write(grpSz[:])
+	gdFrames.Write([]byte{0x00, 0x40})
+	gdFrames.Write(grpPayload)
+	// Truncated TALB with flags 0x41 (only 5 bytes: groupID + DLI, no encoding byte) must be skipped safely.
+	gdFrames.WriteString("TALB")
+	truncSz := makeSyncSafe(5)
+	gdFrames.Write(truncSz[:])
+	gdFrames.Write([]byte{0x00, 0x41})
+	gdFrames.Write([]byte{0x01, 0x00, 0x00, 0x00, 0x00})
+	// Compressed+grouped TCON (flags 0x49) must be skipped safely without corrupting genre.
+	gdFrames.WriteString("TCON")
+	compSz := makeSyncSafe(6)
+	gdFrames.Write(compSz[:])
+	gdFrames.Write([]byte{0x00, 0x49})
+	gdFrames.Write([]byte{0x01, 0x00, 0x00, 0x00, 0x01, 0x78})
+
+	v24GroupDLI.Write([]byte{'I', 'D', '3', 4, 0, 0x00})
+	gdTagSz := makeSyncSafe(gdFrames.Len())
+	v24GroupDLI.Write(gdTagSz[:])
+	v24GroupDLI.Write(gdFrames.Bytes())
+	v24GroupDLI.Write(audio)
+	reqGD, err := Audio("group_dli.mp3", v24GroupDLI.Bytes(), nil)
+	if err != nil {
+		t.Fatalf("Audio(ID3v2.4 grouping+DLI) failed: %v", err)
+	}
+	if reqGD.Metadata.Title != "Grouped" {
+		t.Fatalf("ID3v2.4 flags=0x41 Title = %q, want %q", reqGD.Metadata.Title, "Grouped")
+	}
+	if reqGD.Metadata.Artist != "Band" {
+		t.Fatalf("ID3v2.4 flags=0x40 Artist = %q, want %q", reqGD.Metadata.Artist, "Band")
+	}
+	if reqGD.Metadata.Album != "" || reqGD.Metadata.Genre != "" {
+		t.Fatalf("truncated/compressed ID3v2.4 frames leaked metadata: album=%q genre=%q", reqGD.Metadata.Album, reqGD.Metadata.Genre)
+	}
 }
 
 func TestAudioM4AAndSupportedMP4(t *testing.T) {

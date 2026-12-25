@@ -51,21 +51,23 @@ func CleanCapped(v string, limit int) string {
 func isWindowsReservedName(s string) bool {
 	stem, _, _ := strings.Cut(s, ".")
 	stem = strings.TrimRightFunc(stem, unicode.IsSpace)
-	switch len(stem) {
-	case 3:
+	if len(stem) == 3 {
 		return strings.EqualFold(stem, "CON") ||
 			strings.EqualFold(stem, "PRN") ||
 			strings.EqualFold(stem, "AUX") ||
 			strings.EqualFold(stem, "NUL")
-	case 4:
-		c := stem[3]
-		if c < '1' || c > '9' {
-			return false
-		}
-		return strings.EqualFold(stem[:3], "COM") || strings.EqualFold(stem[:3], "LPT")
-	default:
+	}
+	if len(stem) < 4 {
 		return false
 	}
+	if !strings.EqualFold(stem[:3], "COM") && !strings.EqualFold(stem[:3], "LPT") {
+		return false
+	}
+	r, size := utf8.DecodeRuneInString(stem[3:])
+	if 3+size != len(stem) {
+		return false
+	}
+	return (r >= '1' && r <= '9') || r == '¹' || r == '²' || r == '³'
 }
 
 func escapeWindowsReservedName(v string, limit int) string {

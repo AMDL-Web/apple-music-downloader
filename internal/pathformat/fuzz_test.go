@@ -61,6 +61,10 @@ func FuzzCleanAndCleanCapped(f *testing.F) {
 		{"CON", MaxSegmentBytes},
 		{"nul.m4a", MaxSegmentBytes},
 		{"COM1 .txt", MaxSegmentBytes},
+		{"COM¹", MaxSegmentBytes},
+		{"COM¹.m4a", MaxSegmentBytes},
+		{"LPT².txt", MaxSegmentBytes},
+		{"LPT³", 5},
 		{"LPT9", 3},
 		{"CONSOLE", 3},
 	}
@@ -206,6 +210,20 @@ func TestCleanControlCharsReservedNamesAndLongSuffix(t *testing.T) {
 		{"PRN.m4a", "_PRN.m4a"},
 		{"COM1 .txt", "_COM1 .txt"},
 		{"LPT9", "_LPT9"},
+		{"COM¹", "_COM¹"},
+		{"COM²", "_COM²"},
+		{"COM³", "_COM³"},
+		{"com¹", "_com¹"},
+		{"LPT¹", "_LPT¹"},
+		{"LPT²", "_LPT²"},
+		{"LPT³", "_LPT³"},
+		{"lpt³", "_lpt³"},
+		{"COM¹.m4a", "_COM¹.m4a"},
+		{"LPT².txt", "_LPT².txt"},
+		{"COM³ .flac", "_COM³ .flac"},
+		{"COM⁰", "COM⁰"},
+		{"COM⁴", "COM⁴"},
+		{"COM¹2", "COM¹2"},
 		{"CONSOLE", "CONSOLE"},
 		{"NULL", "NULL"},
 		{"COM0", "COM0"},
@@ -223,6 +241,9 @@ func TestCleanControlCharsReservedNamesAndLongSuffix(t *testing.T) {
 	}
 	if got := CleanCapped("CON", 3); got != "_CO" || len(got) > 3 {
 		t.Fatalf("CleanCapped(CON, 3) = %q, want _CO", got)
+	}
+	if got := CleanCapped("COM¹", 5); got != "_COM" || len(got) > 5 || isWindowsReservedName(got) {
+		t.Fatalf("CleanCapped(COM¹, 5) = %q, want _COM", got)
 	}
 
 	// Long suffixes and suffix concatenations must stay <= MaxSegmentBytes and non-reserved.

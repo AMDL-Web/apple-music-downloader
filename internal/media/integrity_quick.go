@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"os"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -341,39 +342,66 @@ func verifyVideoSampleTable(stbl []byte, mdats []ammp4.BoxRange) error {
 			firstChunk:      binary.BigEndian.Uint32(stsc[base : base+4]),
 			samplesPerChunk: binary.BigEndian.Uint32(stsc[base+4 : base+8]),
 		}
-		if runs[i].firstChunk < 1 {
-			return errors.New("mp4: video sample table: invalid stsc run")
+	}
+
+	// Validate stsc strictly per ISO/IEC 14496-12 (matching amcore-hiro-go):
+	// first entry starts at chunk 1, first_chunk strictly increases within
+	// [1..numChunks], samples_per_chunk > 0, and exact placed sample total
+	// matches stsz without silent truncation or skipping remaining chunks.
+	totalSamples := uint64(sampleCount)
+	numChunks := uint64(len(chunkOffsets))
+	if runs[0].firstChunk != 1 {
+		return fmt.Errorf("mp4: video sample table: stsc first entry must start at chunk 1, got %d", runs[0].firstChunk)
+	}
+	var totalPlaced uint64
+	for i, run := range runs {
+		if run.firstChunk == 0 || uint64(run.firstChunk) > numChunks {
+			return fmt.Errorf("mp4: video sample table: stsc first_chunk %d out of range [1..%d]", run.firstChunk, numChunks)
 		}
+		if i > 0 && run.firstChunk <= runs[i-1].firstChunk {
+			return errors.New("mp4: video sample table: stsc first_chunk not strictly increasing")
+		}
+		if run.samplesPerChunk == 0 {
+			return fmt.Errorf("mp4: video sample table: stsc entry %d has zero samples_per_chunk", i)
+		}
+		lastChunk := numChunks
+		if i+1 < len(runs) {
+			if runs[i+1].firstChunk <= run.firstChunk || uint64(runs[i+1].firstChunk) > numChunks {
+				return fmt.Errorf("mp4: video sample table: stsc next first_chunk %d invalid for chunk count %d", runs[i+1].firstChunk, numChunks)
+			}
+			lastChunk = uint64(runs[i+1].firstChunk - 1)
+		}
+		spanChunks := lastChunk - uint64(run.firstChunk) + 1
+		hi, prod := bits.Mul64(spanChunks, uint64(run.samplesPerChunk))
+		if hi != 0 || totalPlaced > math.MaxUint64-prod {
+			return errors.New("mp4: video sample table: stsc sample count overflow")
+		}
+		totalPlaced += prod
+	}
+	if totalPlaced != totalSamples {
+		return fmt.Errorf("mp4: video sample table: stsc/stco places %d samples, stsz lists %d", totalPlaced, totalSamples)
 	}
 
 	var sampleIdx uint64
-	totalSamples := uint64(sampleCount)
-	numChunks := uint64(len(chunkOffsets))
 	for rIdx, run := range runs {
 		endChunk := numChunks
 		if rIdx+1 < len(runs) {
-			nextEnd := uint64(runs[rIdx+1].firstChunk - 1)
-			if nextEnd < endChunk {
-				endChunk = nextEnd
-			}
+			endChunk = uint64(runs[rIdx+1].firstChunk - 1)
 		}
-		for chunk := uint64(run.firstChunk); chunk <= endChunk && sampleIdx < totalSamples; chunk++ {
+		count := uint64(run.samplesPerChunk)
+		for chunk := uint64(run.firstChunk); chunk <= endChunk; chunk++ {
 			off := chunkOffsets[chunk-1]
-			take := min(uint64(run.samplesPerChunk), totalSamples-sampleIdx)
-			if take == 0 {
-				continue
-			}
 			if constSize > 0 {
 				// Constant-size samples in a chunk form one contiguous byte span;
 				// verify in O(1) time and O(1) memory without materializing per-sample entries.
-				if take > uint64(math.MaxInt64)/uint64(constSize) || !spanInsideAnyBox(mdats, off, take*uint64(constSize)) {
+				if count > uint64(math.MaxInt64)/uint64(constSize) || !spanInsideAnyBox(mdats, off, count*uint64(constSize)) {
 					return fmt.Errorf("mp4: video sample %d of %d (offset %d, %d bytes) lies outside the media data; the file is truncated or mis-offset",
 						sampleIdx+1, totalSamples, off, constSize)
 				}
-				sampleIdx += take
+				sampleIdx += count
 				continue
 			}
-			for range take {
+			for range count {
 				sz := uint64(binary.BigEndian.Uint32(stsz[12+sampleIdx*4 : 16+sampleIdx*4]))
 				if !spanInsideAnyBox(mdats, off, sz) {
 					return fmt.Errorf("mp4: video sample %d of %d (offset %d, %d bytes) lies outside the media data; the file is truncated or mis-offset",
@@ -383,9 +411,6 @@ func verifyVideoSampleTable(stbl []byte, mdats []ammp4.BoxRange) error {
 				sampleIdx++
 			}
 		}
-	}
-	if sampleIdx != totalSamples {
-		return fmt.Errorf("mp4: video sample table: stsc/stco covered %d of %d samples", sampleIdx, totalSamples)
 	}
 	return nil
 }
