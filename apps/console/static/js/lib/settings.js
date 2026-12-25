@@ -1,3 +1,5 @@
+import { localTokenState } from './user-token.js';
+
 // The Settings page model: one field per runtime config key
 // (GET /api/v1/config, the RuntimeConfig schema), the PUT body builder and the
 // mapping of API errors onto fields. Pure: no DOM, so node --test covers it.
@@ -794,17 +796,6 @@ const MUSIC_VIDEO_KEYS = new Set([
   'download.music_video_path_format',
 ]);
 
-function isUsableLocalAccount(a) {
-  return Boolean(
-    a &&
-      a.state !== 'missing' &&
-      !a.locked &&
-      !a.needs_login &&
-      !a.device_limit_reached &&
-      a.enabled !== false,
-  );
-}
-
 function remoteSupportsDRMType(caps, kind) {
   if (!caps || !caps.license || !Array.isArray(caps.license_drm_types)) return false;
   const k = String(kind || '').trim().toLowerCase();
@@ -820,17 +811,14 @@ function remoteHasLicense(caps) {
   return remoteSupportsDRMType(caps, 'widevine') || remoteSupportsDRMType(caps, 'playready');
 }
 
-/** True once wrapper/account state has loaded and no usable local Apple account is signed in. */
 export function localAccountMissing(st) {
-  const accounts = st && st.accounts && st.accounts.data && st.accounts.data.accounts;
-  if (Array.isArray(accounts)) return !accounts.some(isUsableLocalAccount);
-  const wrapper = st && st.wrapper && st.wrapper.data;
-  if (!wrapper) return false;
-  return !wrapper.logged_in || Boolean(wrapper.remote && wrapper.remote.active);
+  const token = localTokenState(st);
+  return token.known && !token.present;
 }
 
 /** Active, ready remote decryption backend capabilities, or null when unavailable/legacy. */
 export function remoteCapabilities(st) {
+  if (st?.wrapper?.error?.status > 0) return null;
   const remote = st && st.wrapper && st.wrapper.data && st.wrapper.data.remote;
   if (!remote || !remote.active || !remote.ready || !remote.capabilities) return null;
   return remote.capabilities;

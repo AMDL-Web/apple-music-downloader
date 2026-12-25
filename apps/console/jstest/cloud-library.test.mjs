@@ -17,7 +17,14 @@ import {
   cancelCloudLibraryJob,
   retryCloudLibraryJob,
 } from '../static/js/api.js';
-import { eligibleCloudAccounts, eligibleCloudTargets, summarizeCloudPreview, diffCloudTrackEdit, collectPickedAudioFiles } from '../static/js/lib/cloud-library.js';
+import {
+  eligibleCloudAccounts,
+  eligibleCloudTargets,
+  summarizeCloudPreview,
+  diffCloudTrackEdit,
+  collectPickedAudioFiles,
+  planCloudLocalUpload,
+} from '../static/js/lib/cloud-library.js';
 
 function withMockFetch(handler, fn) {
   const orig = globalThis.fetch;
@@ -227,4 +234,42 @@ test('uploadCloudLibraryBatch builds multi-file FormData and collectPickedAudioF
   assert.equal(seenForm.get('artwork_mode'), 'fallback');
   assert.equal(seenForm.getAll('file').length, 2);
   assert.deepEqual(JSON.parse(seenForm.get('item_metadata')), [null, { title: 'Track Two' }]);
+});
+
+test('planCloudLocalUpload preserves album metadata and fallback artwork when duplicate filtering leaves 1 track', () => {
+  const e1 = { file: { name: '01.flac' }, digest: 'aaa', dirty: false, meta: { title: 'One' } };
+  const e2 = { file: { name: '02.flac' }, digest: 'bbb', dirty: true, meta: { title: 'Two Custom', artist: 'Track Artist' } };
+  const albumMeta = { album: 'Shared Album', artist: 'Album Artist', year: '2025', compilation: 'true' };
+  const cover = { file: new Blob(['IMG']), fallback: true };
+
+  // 2-track folder with 1 duplicate + fallback cover routes to /uploads/batch with fallback artwork and shared metadata.
+  const dupFallback = planCloudLocalUpload({
+    accountId: 'acc-jp', entries: [e1, e2], dupSet: new Set(['aaa']), partialDups: true,
+    allowDuplicate: false, albumMeta, folderName: 'Folder', artwork: cover,
+  });
+  assert.equal(dupFallback.mode, 'batch');
+  assert.equal(dupFallback.payload.artworkMode, 'fallback');
+  assert.equal(dupFallback.payload.files.length, 1);
+  assert.deepEqual(dupFallback.payload.metadata, { album: 'Shared Album', artist: 'Album Artist', year: 2025, compilation: true });
+  assert.deepEqual(dupFallback.payload.itemMetadata, [{ title: 'Two Custom', artist: 'Track Artist' }]);
+  assert.match(dupFallback.toast, /Two Custom/);
+
+  // Non-fallback 2-track upload filtered to 1 merges albumMeta under item metadata (item overrides win).
+  const dupFile = planCloudLocalUpload({
+    accountId: 'acc-jp', entries: [e1, e2], dupSet: new Set(['aaa']), partialDups: true,
+    allowDuplicate: false, albumMeta, artwork: { file: cover.file, fallback: false },
+  });
+  assert.equal(dupFile.mode, 'file');
+  assert.deepEqual(dupFile.payload.metadata, { album: 'Shared Album', artist: 'Track Artist', year: 2025, compilation: true, title: 'Two Custom' });
+
+  // Single-track folder with fallback cover still uses batch so embedded artwork is not overwritten.
+  const singleFallback = planCloudLocalUpload({ accountId: 'acc-jp', entries: [e1], albumMeta, artwork: cover });
+  assert.equal(singleFallback.mode, 'batch');
+  assert.equal(singleFallback.payload.artworkMode, 'fallback');
+  assert.equal(singleFallback.payload.metadata, undefined);
+
+  // Control: true single file without fallback keeps /uploads/file.
+  const singlePlain = planCloudLocalUpload({ accountId: 'acc-jp', entries: [e1], albumMeta, artwork: null });
+  assert.equal(singlePlain.mode, 'file');
+  assert.equal(singlePlain.payload.metadata, undefined);
 });

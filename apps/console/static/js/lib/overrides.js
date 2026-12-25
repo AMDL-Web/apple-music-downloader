@@ -66,6 +66,26 @@ const BOOL_KEYS = new Set(OPTION_KEYS.filter((k) => typeof OPTION_DEFAULTS[k] ==
 
 const isPosInt = (v) => Number.isInteger(v) && v > 0;
 
+// Maps retired "aac-lc" to "aac" and collapses duplicates introduced by the
+// alias while preserving first-seen order (matching internal/config/load.go).
+function normalizeQualityPriority(v, strict = true) {
+  if (!Array.isArray(v) || (strict && v.length === 0)) return strict ? null : [];
+  const out = [];
+  const seen = new Set();
+  const explicit = new Set();
+  for (const item of v) {
+    if (typeof item !== 'string') { if (strict) return null; continue; }
+    const trimmed = item.trim();
+    if (!trimmed) { if (strict) return null; continue; }
+    const legacy = trimmed.toLowerCase() === 'aac-lc';
+    const codec = legacy ? 'aac' : trimmed;
+    if (strict && (!CODEC_VALUES.includes(codec) || (!legacy && explicit.has(codec)))) return null;
+    if (!legacy) explicit.add(codec);
+    if (!seen.has(codec)) { seen.add(codec); out.push(codec); }
+  }
+  return out;
+}
+
 function normalizeMVQuality(v) {
   if (typeof v !== 'string') return '';
   const q = v.trim().toLowerCase();
@@ -79,6 +99,8 @@ function normalizeMVEnum(v) {
 
 function normalizeOptionValue(key, v) {
   switch (key) {
+    case 'quality_priority':
+      return normalizeQualityPriority(v, true);
     case 'music_video_quality':
       return normalizeMVQuality(v);
     case 'music_video_codec':
@@ -95,7 +117,7 @@ function validValue(key, v) {
   if (BOOL_KEYS.has(key)) return typeof v === 'boolean';
   switch (key) {
     case 'quality_priority':
-      return Array.isArray(v) && v.length > 0 && v.every((c) => CODEC_VALUES.includes(c)) && new Set(v).size === v.length;
+      return normalizeQualityPriority(v, true) !== null;
     case 'alac_max_sample_rate':
     case 'alac_max_bit_depth':
       return isPosInt(v);
@@ -231,7 +253,7 @@ export function presetOverrides(defaults, preset, custom = null) {
   return buildOverrides(defaults, presetValues(defaults, preset, custom));
 }
 
-const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', 'aac-classic': 'AAC Classic', he: 'HE-AAC', xhe: 'xHE-AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix', 'he-binaural': 'HE-AAC binaural', 'he-downmix': 'HE-AAC downmix', h264: 'H.264', avc: 'H.264', hevc: 'HEVC', h265: 'HEVC', m4v: 'M4V' };
+const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', 'aac-classic': 'AAC Classic', 'aac-lc': 'AAC-LC', he: 'HE-AAC', xhe: 'xHE-AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix', 'he-binaural': 'HE-AAC binaural', 'he-downmix': 'HE-AAC downmix', h264: 'H.264', avc: 'H.264', hevc: 'HEVC', h265: 'HEVC', m4v: 'M4V' };
 const LONG = { ...SHORT, alac: 'ALAC (lossless)' };
 
 /** A codec's short name ("Dolby Atmos"), as Settings and the record drawer say it; `long` spells ALAC as "ALAC (lossless)". */
@@ -246,16 +268,17 @@ const limits = (v) => `up to ${v.alac_max_bit_depth}-bit / ${rateLabel(v.alac_ma
  * counts.
  */
 export function qualityText(values) {
-  const list = values && Array.isArray(values.quality_priority) && values.quality_priority.length ? values.quality_priority : ['alac'];
-  const used = values && values.codec_alternative === false ? list.slice(0, 1) : list;
+  const list = normalizeQualityPriority(values?.quality_priority, false);
+  const active = list.length ? list : ['alac'];
+  const used = values && values.codec_alternative === false ? active.slice(0, 1) : active;
   const parts = used.map((c) => (c === 'alac' ? `${codecName(c, true)} ${limits(values)}` : codecName(c, true)));
   const text = parts.join(', then ');
-  return used.length < list.length ? `${text} only` : text;
+  return used.length < active.length ? `${text} only` : text;
 }
 
 /** The menu item of the custom values: "Custom: Dolby Atmos, ALAC". */
 export function customLabel(custom) {
-  const list = custom && Array.isArray(custom.quality_priority) ? custom.quality_priority : [];
+  const list = normalizeQualityPriority(custom?.quality_priority, false);
   return list.length ? `Custom: ${list.map((c) => codecName(c)).join(', ')}` : 'Custom';
 }
 
@@ -266,14 +289,14 @@ export function customLabel(custom) {
  * Atmos on 3 of 12 tracks"); '' when every track offers it.
  */
 export function probeWarning(values, slots) {
-  const first = values && Array.isArray(values.quality_priority) ? values.quality_priority[0] : '';
+  const first = normalizeQualityPriority(values?.quality_priority, false)[0] || '';
   const slot = (Array.isArray(slots) ? slots : []).find((s) => s.id === first);
   if (!slot || slot.tracks === slot.total) return '';
   const name = codecName(first);
   return slot.tracks === 0 ? `${name} not offered` : `${name} on ${slot.tracks} of ${slot.total} tracks`;
 }
 
-/** What a download gets from a release with no enhanced format, through the fallback. */
+/** Legacy export kept for compatibility; current probes enumerate aac and aac-classic explicitly. */
 export const AAC_LC = 'AAC-LC, 256 kbps';
 
 /**
@@ -306,8 +329,13 @@ function pickVideoSlot(want, offered) {
   return offered[0];
 }
 
+function probedSpec(hit) {
+  const parts = hit.best ? hit.best.split(' · ').filter(Boolean) : [];
+  return parts.find((p) => /\d+-bit\b/i.test(p)) || parts.find((p) => /\bkbps\b/i.test(p)) || parts[0] || '';
+}
+
 export function probedQuality(values, slots) {
-  const list = values && Array.isArray(values.quality_priority) ? values.quality_priority : [];
+  const list = normalizeQualityPriority(values?.quality_priority, false);
   const tried = values && values.codec_alternative === false ? list.slice(0, 1) : list;
   const offered = (Array.isArray(slots) ? slots : []).filter((s) => s.tracks > 0);
   if (offered.length > 0 && offered.every((s) => VIDEO_SLOT_IDS.has(s.id) || s.codec === 'h264' || s.codec === 'hevc')) {
@@ -321,13 +349,9 @@ export function probedQuality(values, slots) {
   }
   let text = 'nothing';
   for (const c of tried) {
-    if (c === 'aac-lc') {
-      text = AAC_LC;
-      break;
-    }
     const hit = offered.find((s) => s.id === c);
     if (hit) {
-      const best = hit.best ? hit.best.split(' · ')[0] : '';
+      const best = probedSpec(hit);
       text = `${codecName(hit.id, true)}${best ? `, ${best}` : ''}`;
       break;
     }
@@ -350,25 +374,15 @@ export function dockQuality(values, probed) {
   return `Asks for ${qualityText(values)}`;
 }
 
-const ENHANCED_TRAITS = ['lossless', 'hi-res-lossless', 'atmos', 'spatial'];
-
 /**
- * What a link will download, for its row and the dock: from its qualities
- * once read (`probe`, the QualityResponse), else from the preview's
- * audio_traits (`preview`, the LookupResponse) where they settle it: traits
- * with none of lossless, Dolby Atmos or spatial mean no enhanced format, so
- * AAC_LC through the fallback. Null when neither says.
+ * What a link will download, for its row and the dock: strictly from its
+ * probed qualities (`probe`, the QualityResponse); returns null until probed.
  */
 export function linkQuality(values, probe, preview) {
-  if (!values) return null;
+  if (!values || !probe) return null;
+  const slots = qualityOverview(probe);
   if (preview?.type === 'music-video') {
-    const slots = probe ? qualityOverview(probe) : [];
     return slots.some((s) => s.tracks > 0) ? probedQuality(values, slots) : null;
   }
-  if (probe) return probedQuality(values, qualityOverview(probe));
-  const traits = preview && Array.isArray(preview.audio_traits) ? preview.audio_traits : [];
-  const list = Array.isArray(values.quality_priority) ? values.quality_priority : [];
-  const tried = values.codec_alternative === false ? list.slice(0, 1) : list;
-  if (!traits.length || traits.some((t) => ENHANCED_TRAITS.includes(t)) || !tried.includes('aac-lc')) return null;
-  return { text: AAC_LC, warning: '' };
+  return probedQuality(values, slots);
 }

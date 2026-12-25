@@ -29,6 +29,9 @@ import {
   createCustomSelectState,
   reduceCustomSelect,
   viewCustomSelect,
+  REMOTE_RATE_LIMIT_KEY,
+  normalizeWrapperAddress,
+  remoteRateLimitState,
 } from '../static/js/lib/settings-draft.js';
 import { templateInvalidSpecs, templateUnknownVars, templateExample, templateKind, formatReleaseDate } from '../static/js/lib/settings-template.js';
 import { wrapperUnreachable } from '../static/js/lib/settings-account.js';
@@ -797,6 +800,41 @@ test('music_video_dynamic_range stays enabled at 4K even if saved codec was h264
     false,
     '1080p with HEVC enables dynamic range',
   );
+});
+
+test('remoteRateLimitState suppresses stale RPS drafts only for the active matching backend', () => {
+  assert.equal(normalizeWrapperAddress('https://user:pass@wrap.example:8080///'), 'https://wrap.example:8080');
+  assert.equal(normalizeWrapperAddress('wrap.example:8080/'), 'http://wrap.example:8080');
+
+  const base = { 'wrapper.enabled': true, 'wrapper.address': 'http://wrap.example:8080', [REMOTE_RATE_LIMIT_KEY]: 20 };
+  const remote = { active: true, ready: true, address: 'http://wrap.example:8080/', limits: { max_requests_per_second: 5 } };
+  const read = (d) => (k) => (Object.hasOwn(d, k) ? d[k] : base[k]);
+
+  // Server-managed RPS suppresses stale/invalid draft without hiding the server limit.
+  const managed = remoteRateLimitState(base, read({ [REMOTE_RATE_LIMIT_KEY]: 999, 'logging.level': 'debug' }), remote, {});
+  assert.equal(managed.serverManagedRPS, 5);
+  assert.equal(managed.disabled, true);
+  assert.equal(managed.suppressed, true);
+  assert.equal(managed.value, 5);
+  assert.match(managed.help, /remote backend/i);
+
+  // Changing wrapper.address drops stale server RPS so the new target stays editable.
+  const changedAddr = remoteRateLimitState(base, read({ 'wrapper.address': 'http://other:8080', [REMOTE_RATE_LIMIT_KEY]: 12 }), remote, {});
+  assert.equal(changedAddr.serverManagedRPS, 0);
+  assert.equal(changedAddr.disabled, false);
+  assert.equal(changedAddr.suppressed, false);
+  assert.equal(changedAddr.value, 12);
+
+  // Disabling wrapper.enabled drops server RPS and keeps the field suppressed so stale invalid RPS cannot block saving.
+  const disabled = remoteRateLimitState(base, read({ 'wrapper.enabled': false, [REMOTE_RATE_LIMIT_KEY]: -5 }), remote, {});
+  assert.equal(disabled.serverManagedRPS, 0);
+  assert.equal(disabled.disabled, true);
+  assert.equal(disabled.suppressed, true);
+  assert.equal(disabled.value, 20);
+
+  // Mismatched remote.address or non-positive server limit does not lock local editing.
+  assert.equal(remoteRateLimitState(base, read({}), { ...remote, address: 'http://stale:8080' }, {}).serverManagedRPS, 0);
+  assert.equal(remoteRateLimitState(base, read({}), { ...remote, limits: { max_requests_per_second: 0 } }, {}).disabled, false);
 });
 
 test('localAccountMissing and fieldDisabled gate local-account-only fields in remote-only mode', () => {

@@ -9,7 +9,6 @@ import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { queryQuality } from '../api.js';
 import { qualityOverview, qualitySpecParts, shortError, differingTracks, slotName } from '../lib/lookup.js';
 import { count } from '../lib/format.js';
-import { AAC_LC } from '../lib/overrides.js';
 import { Dialog } from '../ui/dialogs.js';
 import { Button, Icon, Chip, Notice } from '../ui/components.js';
 import { useMedia } from '../ui/hooks.js';
@@ -99,7 +98,7 @@ export function QualitySheet({ url, title, tracks: expected, video, onProbed, on
                 </li>`,
               )}
               </ul>`
-            : html`<p class="quality-same">${video ? 'No video quality available.' : `No enhanced formats. Downloads fall back to ${AAC_LC}.`}</p>`}
+            : html`<p class="quality-same">${video ? 'No video quality available.' : 'No audio quality available.'}</p>`}
           ${missing.length && offered.length ? html`<p class="new-hint">Not offered: ${missing.map((s) => s.label).join(', ')}.</p>` : null}
           ${tracks.length > 1 && !all && offered.length
             ? html`<p class="quality-same">

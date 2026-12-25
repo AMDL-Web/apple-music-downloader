@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AAC_LC,
   optionDefaults,
   buildOverrides,
   sanitizeOverrides,
   PRESETS,
   presetOverrides,
+  probedQuality,
+  linkQuality,
 } from '../static/js/lib/overrides.js';
 
 // The download section GET /api/v1/config answers in simulate mode (paths trimmed).
@@ -137,4 +140,32 @@ test('all four music video override fields round-trip cleanly and reject invalid
       music_video_audio: 'ac3',
     },
   );
+});
+
+test('retired aac-lc normalizes to aac, probedQuality drops fake fallback, and aac-classic shows bitrate', () => {
+  assert.equal(AAC_LC, 'AAC-LC, 256 kbps');
+  assert.deepEqual(sanitizeOverrides({ quality_priority: ['alac', 'aac-lc'] }), { quality_priority: ['alac', 'aac'] });
+  assert.deepEqual(sanitizeOverrides({ quality_priority: ['aac-lc', 'aac'] }), { quality_priority: ['aac'] });
+  assert.deepEqual(sanitizeOverrides({ quality_priority: ['aac', 'aac'] }), {});
+
+  const d = optionDefaults({ ...SERVER, quality_priority: ['alac', 'aac-lc'] });
+  assert.deepEqual(d.quality_priority, ['alac', 'aac']);
+  assert.deepEqual(buildOverrides(d, { ...d, quality_priority: ['alac', 'aac-lc'] }), {});
+
+  // Unoffered codecs return 'nothing' rather than fabricating AAC-LC.
+  const emptySlots = [{ id: 'alac', tracks: 0, total: 1, best: '' }];
+  assert.equal(probedQuality({ quality_priority: ['alac', 'aac'], codec_alternative: true }, emptySlots).text, 'nothing');
+
+  // aac-classic selects bitrate instead of sample rate; codec_alternative=false checks only the first codec.
+  const classicSlots = [
+    { id: 'alac', tracks: 0, total: 1, best: '' },
+    { id: 'aac-classic', tracks: 1, total: 1, best: '44.1\u00a0kHz · 256\u00a0kbps · 2\u00a0ch' },
+  ];
+  assert.equal(probedQuality({ quality_priority: ['alac', 'aac-classic'], codec_alternative: true }, classicSlots).text, 'AAC Classic, 256\u00a0kbps');
+  assert.equal(probedQuality({ quality_priority: ['alac', 'aac-classic'], codec_alternative: false }, classicSlots).text, 'nothing');
+
+  // linkQuality returns null until probed, even when preview audio_traits have no enhanced formats.
+  assert.equal(linkQuality({ quality_priority: ['alac', 'aac-lc'], codec_alternative: true }, null, { type: 'album', audio_traits: ['digital-master'] }), null);
+  const probe = { tracks: [{ qualities: [{ id: 'aac', available: true, sample_rate: 44100, bitrate: 256000, channels: 2 }] }] };
+  assert.equal(linkQuality({ quality_priority: ['alac', 'aac-lc'], codec_alternative: true }, probe, { type: 'album' }).text, 'AAC, 256\u00a0kbps');
 });

@@ -1,6 +1,8 @@
 // Messages for the wrapper account calls the Settings page makes (status,
 // login, two-step code, logout), keyed by the API's error codes. Pure.
 
+import { remoteProvidesLogin } from './user-token.js';
+
 /**
  * Whether a failed wrapper call means the session service itself cannot be
  * reached (as opposed to Apple refusing a login): the API's wrapper_unavailable
@@ -88,7 +90,7 @@ export function wrapperErrorText(err, step = 'login') {
     case 'account_not_found':
       return { message: 'This account is not signed in.', detail: '' };
     case 'wrapper_unauthorized':
-      return { message: 'The remote decryption backend rejected the configured access token.', detail: raw };
+      return { message: 'The remote decryption backend rejected the configured access token.', detail: '' };
     case 'upstream_timeout':
       return { message: 'Apple Music did not answer in time. Try again.', detail: raw };
     case 'upstream_error':
@@ -164,4 +166,48 @@ export function deviceSlotMeta(slot) {
   if (slot.product_name && slot.product_name.trim().toLowerCase() !== title.toLowerCase()) parts.push(slot.product_name.trim());
   if (slot.register_date) parts.push(slot.register_date);
   return parts.length ? parts.join(' · ') : slot.guid || '';
+}
+
+/** Whether the local engine can manage device slots for `account`, independent of remote backend state. */
+export const canManageAccountDevices = (w, a) =>
+  Boolean(w && w.ready !== false && w.login_supported !== false && a && a.id && a.id !== 'wrapper' && a.state === 'active' && !a.locked);
+
+/** Whether wrapper.logged_in implies an unlisted local login rather than a ready remote backend. */
+export const showUnlistedAccount = (w) =>
+  Boolean(w && w.ready !== false && w.logged_in === true && w.login_supported !== false && !remoteProvidesLogin(w));
+
+const REMOTE_AUTH_ERR = [
+  [/\b(?:upstream status|http|status|code)\s*401\b|\((?:http\s*)?401\)|unauthori[sz]ed|wrapper_unauthorized|refused the api key|invalid (?:api )?(?:key|token)/, 'The remote decryption backend rejected the configured access token.', 'access token rejected'],
+  [/\b(?:upstream status|http|status|code)\s*403\b|\((?:http\s*)?403\)|\bforbidden\b/, 'The remote decryption backend denied access (HTTP 403).', 'access denied (HTTP 403)'],
+  [/\b(?:upstream status|http|status|code)\s*429\b|\((?:http\s*)?429\)|too many requests|rate limit/, 'The remote decryption backend rate-limited the status check (HTTP 429).', 'rate limited (HTTP 429)'],
+];
+const REMOTE_NET_ERR = [
+  [/deadline exceeded|timed? ?out|no reply within/, 'The remote decryption backend did not answer in time.', 'timed out'],
+  [/proxyconnect|\bproxy\b/, 'Could not connect to the remote decryption backend through the proxy.', 'proxy connection failed'],
+  [/x509:|tls:|certificate/, 'TLS verification failed for the remote decryption backend.', 'TLS error'],
+  [/no such host|lookup host|\bdns\b/, 'Could not resolve the remote decryption backend host.', 'host not found'],
+  [/connection refused/, 'The remote decryption backend refused the connection.', 'connection refused'],
+  [/connection reset|broken pipe|unexpected eof|\beof\b/, 'Connection to the remote decryption backend was dropped.', 'connection dropped'],
+  [/network is unreachable|no route to host|dial tcp/, 'Could not reach the remote decryption backend.', 'unreachable'],
+  [/invalid target address|invalid url|unsupported protocol scheme|missing protocol scheme/, 'The remote decryption backend address is not valid.', 'invalid address'],
+  [/unexpected engine response|unexpected response|invalid character|malformed|non-json|unmarshal/, 'The remote decryption backend returned an unexpected response.', 'unexpected response'],
+];
+
+/** Sanitized remote backend error summary; never echoes URLs, hosts, IPs, or credentials. */
+export function remoteErrorView(raw) {
+  const s = String(raw || '').trim().toLowerCase()
+    .replace(/\b(?:https?|socks5h?|ftp|wss?):\/\/[^\s"'<>]+/g, 'url')
+    .replace(/\bdial\s+tcp\s+\S+/g, 'dial tcp')
+    .replace(/\blookup\s+\S+/g, 'lookup host');
+  for (const [re, note, detail] of REMOTE_AUTH_ERR) if (re.test(s)) return { note, detail };
+  const m = /\b(?:upstream status|http|status|code)\s*([45]\d\d)\b/.exec(s) || /\((?:http\s*)?([45]\d\d)\)/.exec(s);
+  if (m) {
+    const c = Number(m[1]);
+    const note = c === 404 || c === 405 || c === 501
+      ? `The remote decryption backend does not support status checks (HTTP ${c}).`
+      : `The remote decryption backend ${c >= 500 ? 'returned a server error' : 'rejected the request'} (HTTP ${c}).`;
+    return { note, detail: `HTTP ${c}` };
+  }
+  for (const [re, note, detail] of REMOTE_NET_ERR) if (re.test(s)) return { note, detail };
+  return { note: 'The remote decryption backend is unavailable.', detail: 'unavailable' };
 }

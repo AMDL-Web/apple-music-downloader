@@ -21,7 +21,7 @@ import {
   LOCAL_ACCOUNT_REQUIRED,
   LOCAL_ACCOUNT_ONLY,
 } from '../lib/settings.js';
-import { crossFieldWarningAction } from '../lib/settings-draft.js';
+import { crossFieldWarningAction, remoteRateLimitState, REMOTE_RATE_LIMIT_KEY } from '../lib/settings-draft.js';
 import { SETTINGS_GROUPS } from '../lib/settings-sections.js';
 import { bytes, absTime } from '../lib/format.js';
 import { groupByDisk, storageAdvice } from '../lib/storage.js';
@@ -36,6 +36,7 @@ import { RulesPanel } from './settings-rules.js';
 import { MigrationsPanel, FlacMigrateInlinePrompt, migrationToolHash } from './settings-migrations.js';
 import { MusicVideoPanel } from './settings-drm.js';
 import { TOOL_FLAC, findTool, shouldShowFlacMigratePrompt } from '../lib/migrations.js';
+import { settingsHash } from '../lib/route.js';
 
 function mediaCDNHelp(status) {
   const route = status.effective_value || 'System DNS';
@@ -58,7 +59,7 @@ export const groupDomId = (id) => `settings-group-${id}`;
  * errors, warnings, setValue, revert, showKeys. `after` maps a key to a
  * line under its row.
  */
-function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = false, classicSupported = !noLocalAccount, mvSupported = !noLocalAccount, remoteLimits = null }) {
+function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = false, classicSupported = !noLocalAccount, mvSupported = !noLocalAccount, rateLimit = null }) {
   if (fields.length === 0) return null;
   return html`<div class=${`field-list ${layout}`}>
     ${fields.map((f) => {
@@ -68,13 +69,10 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
         (f.key === 'download.lossless_format' || f.key === 'download.embed_cover_format') &&
         Boolean(form.warnings[f.key]) &&
         typeof form.dismissFlacPngWarning === 'function';
-      const serverManagedRPS =
-        f.key === 'wrapper.max_requests_per_second' && remoteLimits && Number(remoteLimits.max_requests_per_second) > 0
-          ? Number(remoteLimits.max_requests_per_second)
-          : 0;
+      const rl = f.key === REMOTE_RATE_LIMIT_KEY ? rateLimit : null;
       let field = f;
-      if (serverManagedRPS > 0) {
-        field = { ...f, help: 'Limited by the remote backend.' };
+      if (rl && rl.help) {
+        field = { ...f, help: rl.help };
       } else if (f.key === 'download.media_cdn_auto' && form.valueOf(f.key) && form.mediaCDNStatus) {
         field = { ...f, help: mediaCDNHelp(form.mediaCDNStatus) };
       } else if (noLocalAccount && f.key === 'download.radio_duration_seconds') {
@@ -87,21 +85,21 @@ function FieldRows({ fields, form, after = {}, layout = '', noLocalAccount = fal
           ),
         };
       }
-      const value = serverManagedRPS > 0 ? serverManagedRPS : form.valueOf(f.key);
+      const suppressed = Boolean(rl && rl.suppressed);
       return html`<${SettingsField}
         key=${f.key}
         field=${field}
-        value=${value}
+        value=${rl ? rl.value : form.valueOf(f.key)}
         probeToken=${f.probeTarget === 'remote_wrapper' ? form.valueOf('wrapper.token') : undefined}
         losslessFormat=${f.type === 'template' ? form.valueOf('download.lossless_format') : undefined}
-        changed=${serverManagedRPS > 0 ? false : form.dirtyKeys.includes(f.key)}
-        error=${form.errors[f.key]}
-        warning=${form.warnings[f.key]}
+        changed=${suppressed ? false : form.dirtyKeys.includes(f.key)}
+        error=${suppressed ? undefined : form.errors[f.key]}
+        warning=${suppressed ? undefined : form.warnings[f.key]}
         warningAction=${warnAct ? { label: warnAct.label, onClick: () => form.setValue(warnAct.key, warnAct.value) } : null}
         onDismissWarning=${canDismissWarn ? form.dismissFlacPngWarning : null}
         showKeys=${form.showKeys}
         lockedBy=${lockedBy}
-        disabled=${serverManagedRPS > 0 || fieldDisabled(f.key, form.valueOf, { noLocalAccount, classicSupported, mvSupported }) || Boolean(lockedBy)}
+        disabled=${(rl && rl.disabled) || fieldDisabled(f.key, form.valueOf, { noLocalAccount, classicSupported, mvSupported }) || Boolean(lockedBy)}
         after=${after[f.key]}
         onChange=${(v) => form.setValue(f.key, v)}
         onRevert=${() => form.revert(f.key)}
@@ -375,8 +373,8 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
   const classicSupported = supportsClassic(st);
   const mvSupported = supportsMusicVideo(st);
   const drmPoolSupported = supportsDRMPool(st);
-  const remoteStatus = st.wrapper && st.wrapper.data && st.wrapper.data.remote;
-  const remoteLimits = remoteStatus && remoteStatus.active && remoteStatus.ready && remoteStatus.limits ? remoteStatus.limits : null;
+  const remoteStatus = st.wrapper && !(st.wrapper.error?.status > 0) && st.wrapper.data && st.wrapper.data.remote;
+  const rateLimit = form.rateLimit || remoteRateLimitState(cfg.base, form.valueOf, remoteStatus, form.lockedKeys);
   let told = false;
   const fieldRows = (list, after, layout) => {
     if (failed) {
@@ -393,7 +391,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
       noLocalAccount=${missingLocal}
       classicSupported=${classicSupported}
       mvSupported=${mvSupported}
-      remoteLimits=${remoteLimits}
+      rateLimit=${rateLimit}
     />`;
   };
 
@@ -422,7 +420,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
     case 'rules':
       return html`<${RulesPanel} rulesData=${st.rules && st.rules.data} offline=${offline} />`;
     case 'music_video':
-      return html`<${LocalAccountSectionNotice} show=${!mvSupported} onSignIn=${() => app.navigate('#/settings/account')} />
+      return html`<${LocalAccountSectionNotice} show=${!mvSupported} onSignIn=${() => app.navigate(settingsHash('account'))} />
         <${MusicVideoPanel}
           fields=${fields}
           cfg=${cfg}
@@ -458,7 +456,8 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
           ${fieldRows(members('codecs').map((f) => f.type === 'list' ? { ...f, help: fallback ? 'Tried in order' : 'Only the first codec will be used' } : f))}
         </div>
         ${block('lossless', 'setting-columns', after)}
-        ${block('integrity')}`;
+        ${block('integrity')}
+        ${block('loudness')}`;
     }
     case 'migrations':
       return html`<${MigrationsPanel} upgradesEntry=${st.upgrades} offline=${offline} initialTool=${initialTool} onClearInitialTool=${onClearInitialTool} />`;
@@ -489,7 +488,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
         ${block('failure')}
         ${block('network')}`;
     case 'library_sync':
-      return html`<${LocalAccountSectionNotice} show=${missingLocal} onSignIn=${() => app.navigate('#/settings/account')} />
+      return html`<${LocalAccountSectionNotice} show=${missingLocal} onSignIn=${() => app.navigate(settingsHash('account'))} />
         ${block('automatic')}
         <${SyncAccountLines} sync=${st.librarySync && st.librarySync.data} /><${SyncResetAction} sync=${st.librarySync && st.librarySync.data} disabled=${offline || missingLocal} />
         ${block('updates', 'setting-columns', {}, html`<p class="field-help">Set either interval to 0 to stop that schedule.</p>`)}`;

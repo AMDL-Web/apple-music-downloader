@@ -33,6 +33,8 @@ import {
   labelOf,
   unsavedAnnouncement,
   draftAfterSave,
+  REMOTE_RATE_LIMIT_KEY,
+  remoteRateLimitState,
 } from '../lib/settings-draft.js';
 import { punctuated } from '../lib/format.js';
 import { settingsSection, settingsField, settingsTool, settingsHash, parseHash, buildHash } from '../lib/route.js';
@@ -91,7 +93,8 @@ export function SettingsPage({ route }) {
   const boardView = !phone && board;
   const [showKeys] = useShowKeys();
   const st = useStatus(STATUS_KEYS);
-  const remoteWrapperActive = Boolean(st.wrapper && st.wrapper.data && st.wrapper.data.remote && st.wrapper.data.remote.active);
+  const remoteStatus = st.wrapper && !(st.wrapper.error?.status > 0) && st.wrapper.data && st.wrapper.data.remote;
+  const remoteWrapperActive = Boolean(remoteStatus && remoteStatus.active);
   useStatusPoll(remoteWrapperActive ? ['health', 'system', 'wrapper'] : ['health', 'system'], 30000);
   const now = useNow(15000);
   const offline = app.conn && app.conn.state === 'offline';
@@ -113,21 +116,30 @@ export function SettingsPage({ route }) {
   const configRead = useRef(0);
 
   const sectionOf = (key) => (fieldByKey(key) || {}).section;
-  const dirtyKeys = useMemo(() => changedKeys(cfg.base, draft), [cfg.base, draft]);
+  const rateLimit = useMemo(
+    () => remoteRateLimitState(cfg.base, (k) => (Object.hasOwn(draft, k) ? draft[k] : cfg.base[k]), remoteStatus, cfg.lockedKeys),
+    [cfg.base, draft, remoteStatus, cfg.lockedKeys],
+  );
+  const omitRL = (obj) => (obj && rateLimit.suppressed && Object.hasOwn(obj, REMOTE_RATE_LIMIT_KEY)
+    ? Object.fromEntries(Object.entries(obj).filter(([k]) => k !== REMOTE_RATE_LIMIT_KEY))
+    : obj || {});
+  const activeDraft = useMemo(() => omitRL(draft), [draft, rateLimit.suppressed]);
+  const dirtyKeys = useMemo(() => changedKeys(cfg.base, activeDraft), [cfg.base, activeDraft]);
   const dirty = dirtyKeys.length > 0;
-  const checks = useMemo(() => validateDraft(Object.fromEntries(dirtyKeys.map((k) => [k, draft[k]]))), [dirtyKeys, draft]);
-  const errors = { ...(saveError ? saveError.fields : {}), ...checks.errors };
+  const checks = useMemo(() => validateDraft(Object.fromEntries(dirtyKeys.map((k) => [k, activeDraft[k]]))), [dirtyKeys, activeDraft]);
+  const saveFields = useMemo(() => omitRL(saveError && saveError.fields), [saveError, rateLimit.suppressed]);
+  const errors = { ...saveFields, ...checks.errors };
   // A saved value keeps its warning; a field under edit has its own; cross-field
   // combinations (such as FLAC output with PNG embedded cover) warn on both keys
   // until dismissed for this session or a related field changes again.
   const warnings = useMemo(() => {
-    const valOf = (key) => (Object.hasOwn(draft, key) ? draft[key] : cfg.base[key]);
+    const valOf = (key) => (Object.hasOwn(activeDraft, key) ? activeDraft[key] : cfg.base[key]);
     return {
       ...(flacPngDismissed ? {} : crossFieldWarnings(valOf)),
       ...savedWarnings(cfg.base, Object.fromEntries(dirtyKeys.map((k) => [k, true]))),
       ...checks.warnings,
     };
-  }, [cfg.base, draft, dirtyKeys, checks, flacPngDismissed]);
+  }, [cfg.base, activeDraft, dirtyKeys, checks, flacPngDismissed]);
 
   // Every answer is also the status store's display-only config (System's summary).
   const lastAppliedConfig = useRef(null);
@@ -271,14 +283,14 @@ export function SettingsPage({ route }) {
       setLive(`Not saved: ${labelOf(bad)}. ${checks.errors[bad]}.`);
       return false;
     }
-    const body = buildPatch(cfg.base, draft);
+    const body = buildPatch(cfg.base, activeDraft);
     if (Object.keys(body).length === 0) {
-      setDraft({});
+      setDraft((d) => draftAfterSave(d, activeDraft));
       return true;
     }
     // Fields stay editable while the request runs; an edit made meanwhile
-    // stays in the draft.
-    const sent = draft;
+    // stays in the draft. Only submitted keys leave the draft on save.
+    const sent = activeDraft;
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);
@@ -384,7 +396,7 @@ export function SettingsPage({ route }) {
 
   const dirtySections = new Set(dirtyKeys.map(sectionOf));
   const errorSections = new Set(Object.keys(errors).map(sectionOf).filter(Boolean));
-  const valueOf = (key) => (Object.hasOwn(draft, key) ? draft[key] : cfg.base[key]);
+  const valueOf = (key) => (key === REMOTE_RATE_LIMIT_KEY ? rateLimit.value : Object.hasOwn(draft, key) ? draft[key] : cfg.base[key]);
 
   // The fixed save bar spans the main column: its left edge and width follow
   // it (a style object, so the CSP allows it).
@@ -440,6 +452,7 @@ export function SettingsPage({ route }) {
     dirtyKeys,
     errors,
     warnings,
+    rateLimit,
     setValue,
     revert,
     showKeys,
@@ -468,7 +481,7 @@ export function SettingsPage({ route }) {
     ]),
   );
 
-  const faultKeys = saveError ? FIELD_KEYS.filter((k) => saveError.fields[k]) : [];
+  const faultKeys = saveError ? FIELD_KEYS.filter((k) => saveFields[k]) : [];
   let main;
   if (listView) main = html`<${SettingsList} dirty=${dirtySections} invalid=${errorSections} views=${views} summaries=${summaries} /><${WasmConsoleCard} />`;
   else if (boardView) main = html`<${SettingsBoard} views=${views} />`;

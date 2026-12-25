@@ -23,6 +23,8 @@ import {
   isDeviceReauthError,
   deviceSlotTitle,
   deviceSlotMeta,
+  canManageAccountDevices,
+  showUnlistedAccount,
 } from '../lib/settings-account.js';
 import { useApp, Button, Notice, Badge, Chip, SkeletonRows } from '../ui/components.js';
 import { ConfirmDialog, Dialog } from '../ui/dialogs.js';
@@ -56,7 +58,7 @@ export function AccountPanel() {
     setTimeout(() => refreshStatus('accounts'), 1500);
   };
   // Login needs the session service; say why it cannot be used instead of failing late.
-  const down = res && res.error ? wrapperUnreachable(res.error) : null;
+  const down = res && res.error && res.error.code !== 'wrapper_unauthorized' ? wrapperUnreachable(res.error) : null;
   // null: no dialog; '': ask for the Apple ID; else the account to log out.
   const [logout, setLogout] = useState(null);
   // Active account whose authorized device slots modal is open, or null.
@@ -73,9 +75,10 @@ export function AccountPanel() {
   // The section head says the service is unreachable, its note the error in
   // a line with the server's own words as its tooltip; the body has nothing
   // more to add but the token form, which works without the wrapper.
+  const w = res && !res.error && !down ? res.data : null;
   const accounts = accountsRes && !accountsRes.error ? accountList(accountsRes.data) : [];
   const activeKey = accounts
-    .filter((a) => a.state === 'active' && a.enabled !== false && !a.needs_login)
+    .filter((a) => canManageAccountDevices(w, a) && a.enabled !== false && !a.needs_login)
     .map((a) => a.id)
     .join(',');
 
@@ -98,10 +101,7 @@ export function AccountPanel() {
 
   if (down) return html`<div class="account"><${TokenForm} accounts=${accounts} ready=${!!accountsRes && !accountsRes.error} /></div>`;
 
-  const w = res && !res.error ? res.data : null;
-  const remoteActive = Boolean(w && w.remote && w.remote.active && w.remote.ready);
-  const showUnlisted = Boolean(w && w.logged_in && w.login_supported !== false && !remoteActive);
-  const nativeManageSupported = Boolean(!remoteActive && !(w && w.login_supported === false));
+  const showUnlisted = showUnlistedAccount(w);
 
   const toggleEnabled = async (a, next) => {
     if (enabledBusy[a.id] !== undefined) return;
@@ -134,7 +134,8 @@ export function AccountPanel() {
             ? html`<ul class="account-rows">
                 ${accounts.map((a) => {
                   const enabled = enabledBusy[a.id] !== undefined ? enabledBusy[a.id] : a.enabled !== false;
-                  const subBadge = a.state === 'active' && enabled && !a.needs_login ? subscriptionBadgeView(subs[a.id]) : null;
+                  const canManage = canManageAccountDevices(w, a);
+                  const subBadge = canManage && enabled && !a.needs_login ? subscriptionBadgeView(subs[a.id]) : null;
                   return html`<li key=${a.id} class=${enabled ? 'account-row' : 'account-row is-disabled'}>
                     <span class="account-name mono">${accountLabel(a) || a.id}</span>
                     ${!enabled ? html`<${Chip}>Disabled</${Chip}>` : null}
@@ -150,7 +151,7 @@ export function AccountPanel() {
                         title="Pause or resume this account across downloads, load balancing, and library sync"
                         onClick=${() => toggleEnabled(a, !enabled)}
                       >${enabled ? 'Disable' : 'Enable'}</${Button}>
-                      ${nativeManageSupported && a.state === 'active'
+                      ${canManage
                         ? html`<${Button}
                             variant=${a.device_limit_reached ? 'secondary' : 'ghost'}
                             size="sm"

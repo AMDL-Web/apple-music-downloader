@@ -12,7 +12,7 @@ import {
   eligibleCloudTargets,
   summarizeCloudPreview,
   diffCloudTrackEdit,
-  buildUploadMetadataOverride,
+  planCloudLocalUpload,
   sha256Hex,
   collectPickedAudioFiles,
   collectDroppedAudioEntries,
@@ -117,22 +117,6 @@ function emptyAlbumMeta() {
   return {
     album: '', artist: '', album_artist: '', genre: '', composer: '', comment: '', year: '', compilation: '',
   };
-}
-
-function buildAlbumMetadataOverride(draft) {
-  const out = {};
-  for (const key of ['album', 'artist', 'album_artist', 'genre', 'composer', 'comment']) {
-    const val = String(draft[key] ?? '').trim();
-    if (val) out[key] = val;
-  }
-  const yr = String(draft.year ?? '').trim();
-  if (yr) {
-    const n = Number.parseInt(yr, 10);
-    if (!Number.isNaN(n) && n > 0) out.year = n;
-  }
-  if (draft.compilation === 'true') out.compilation = true;
-  else if (draft.compilation === 'false') out.compilation = false;
-  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function AlbumMetadataFields({ draft, onChange }) {
@@ -312,7 +296,9 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
   };
 
   const removeEntry = (key) => {
-    setEntries((prev) => prev.filter((x) => x.key !== key));
+    const next = entries.filter((x) => x.key !== key);
+    setEntries(next);
+    if (next.length <= 1) setAlbumMeta(emptyAlbumMeta());
     if (editingKey === key) setEditingKey('');
   };
 
@@ -333,38 +319,10 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
         await createCloudLibraryUpload({ account_id: id, library: { kind: record.kind, id: record.id }, allow_duplicate: allowDuplicate });
         app.toast?.({ message: `Uploading “${record.name}” to cloud` });
       } else {
-        let toSend = entries;
-        if (!allowDuplicate && partialDups) {
-          const filtered = entries.filter((x) => !dupSet.has((x.digest || '').toLowerCase()));
-          if (filtered.length > 0) toSend = filtered;
-        }
-        if (toSend.length === 1) {
-          const item = toSend[0];
-          const ov = item.dirty ? buildUploadMetadataOverride(item.meta) : undefined;
-          await uploadCloudLibraryFile({
-            accountId: id,
-            file: item.file,
-            allowDuplicate,
-            metadata: ov,
-            artwork: artwork && !artwork.fallback ? artwork.file : undefined,
-          });
-          app.toast?.({ message: `Uploading “${item.meta.title || item.file.name}” to cloud` });
-        } else {
-          const shared = buildAlbumMetadataOverride(albumMeta);
-          const itemMetadata = toSend.map((x) => (x.dirty ? buildUploadMetadataOverride(x.meta) : null));
-          const hasItemMeta = itemMetadata.some(Boolean);
-          await uploadCloudLibraryBatch({
-            accountId: id,
-            files: toSend.map((x) => ({ file: x.file, filename: x.file.name })),
-            jobTitle: batchTitle,
-            allowDuplicate,
-            metadata: shared,
-            itemMetadata: hasItemMeta ? itemMetadata : undefined,
-            artwork: artwork?.file || undefined,
-            artworkMode: artwork?.fallback ? 'fallback' : 'replace',
-          });
-          app.toast?.({ message: `Uploading “${batchTitle}” (${toSend.length} tracks) to cloud` });
-        }
+        const plan = planCloudLocalUpload({ accountId: id, entries, dupSet, partialDups, allowDuplicate, albumMeta, folderName, artwork });
+        if (plan.mode === 'file') await uploadCloudLibraryFile(plan.payload);
+        else await uploadCloudLibraryBatch(plan.payload);
+        app.toast?.({ message: plan.toast });
       }
       onStarted?.();
       onClose();
