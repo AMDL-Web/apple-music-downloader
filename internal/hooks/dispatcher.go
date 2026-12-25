@@ -61,6 +61,9 @@ type hookPool struct {
 // background goroutines bounded by separate webhook and exec concurrency pools
 // with bounded waiting queues.
 type Dispatcher struct {
+	active     []*ActiveRun // guarded by mu, in start order
+	invalidate func()
+	apply      ApplyUpdates
 	// cfg is swapped whole by SetConfig when Editor writes hooks.yaml; an
 	// execution already dispatched keeps the entry it started with.
 	cfg         atomic.Pointer[Config]
@@ -186,14 +189,16 @@ func sameDebounceEntry(a, b Entry) bool {
 // deliberately omits secret-bearing fields such as URLs, headers, commands,
 // and working directories.
 type Listing struct {
-	Enabled bool          `json:"enabled"`
-	Entries []ListedEntry `json:"entries"`
+	ActiveRuns []domain.ActiveRun `json:"active_runs,omitempty"`
+	Enabled    bool               `json:"enabled"`
+	Entries    []ListedEntry      `json:"entries"`
 }
 
 // ListedEntry is one entry of Listing. A webhook's address shows only as
 // its origin (scheme and host), its headers only by name: the path, query,
 // header values and body may hold tokens.
 type ListedEntry struct {
+	Protocol        string   `json:"protocol,omitempty"`
 	Name            string   `json:"name"`
 	Enabled         bool     `json:"enabled"`
 	Type            string   `json:"type"`
@@ -216,7 +221,13 @@ func (d *Dispatcher) List() Listing {
 	if d == nil {
 		return listingOf(Default())
 	}
-	return listingOf(*d.cfg.Load())
+	l := listingOf(*d.cfg.Load())
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, a := range d.active {
+		l.ActiveRuns = append(l.ActiveRuns, *a)
+	}
+	return l
 }
 
 func listingOf(cfg Config) Listing {
@@ -228,7 +239,7 @@ func listingOf(cfg Config) Listing {
 }
 
 func listedEntry(entry Entry) ListedEntry {
-	out := ListedEntry{
+	out := ListedEntry{Protocol: entry.Protocol,
 		Name:            entry.Name,
 		Enabled:         entry.IsEnabled(),
 		Type:            entry.Type,
@@ -635,6 +646,10 @@ func (d *Dispatcher) execute(entry Entry, payload Payload, recordJobID string, e
 	defer func() { <-pool.sem }()
 
 	runner := d.runnerFor(entry)
+	cmd, _ := runner.(*execRunner)
+	if cmd != nil && entry.Protocol == ProtocolJSONL {
+		defer d.track(cmd, entry.Name, recordJobID)()
+	}
 
 	d.record(logger, entry, recordJobID, domain.EventHookStarted, "", extra)
 	logger.Debug("hook execution started")
@@ -656,7 +671,12 @@ func (d *Dispatcher) execute(entry Entry, payload Payload, recordJobID string, e
 		duration := time.Since(start)
 		cancel()
 		if err == nil {
-			d.record(logger, entry, recordJobID, domain.EventHookSucceeded, "", mergeExtra(extra, map[string]any{
+			summary := ""
+			if cmd != nil && entry.Protocol == ProtocolJSONL {
+				d.acceptResult(logger, entry, recordJobID, cmd.result)
+				summary = cmd.result.Summary
+			}
+			d.record(logger, entry, recordJobID, domain.EventHookSucceeded, summary, mergeExtra(extra, map[string]any{
 				"attempt": attempt, "duration_ms": duration.Milliseconds(),
 			}))
 			logger.Info("hook execution succeeded", "attempt", attempt, "duration_ms", duration.Milliseconds())
@@ -734,6 +754,9 @@ func (d *Dispatcher) OnIdle(f func(jobID string)) {
 // its own bounded context, detached from the attempt that may just have been
 // cut short. A failure is logged: the outcome then shows only in the logs.
 func (d *Dispatcher) record(logger *slog.Logger, entry Entry, jobID string, eventType domain.EventType, message string, extra map[string]any) {
+	d.recordItem(logger, entry, jobID, "", eventType, message, extra)
+}
+func (d *Dispatcher) recordItem(logger *slog.Logger, entry Entry, jobID, itemID string, eventType domain.EventType, message string, extra map[string]any) {
 	if d.recorder == nil {
 		return
 	}
@@ -749,7 +772,7 @@ func (d *Dispatcher) record(logger *slog.Logger, entry Entry, jobID string, even
 	ctx, cancel := context.WithTimeout(context.Background(), recordTimeout)
 	defer cancel()
 	if err := d.recorder(ctx, domain.Event{
-		JobID: jobID, Type: eventType, Phase: entry.Name, Message: message, Payload: raw,
+		JobID: jobID, ItemID: itemID, Type: eventType, Phase: entry.Name, Message: message, Payload: raw,
 	}); err != nil {
 		logger.Error("record hook event", "event_type", string(eventType), "error", err)
 	}

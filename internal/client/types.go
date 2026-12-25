@@ -413,13 +413,15 @@ type LibrarySyncAccount struct {
 
 // Hooks is the HooksResponse schema.
 type Hooks struct {
-	Enabled bool        `json:"enabled"`
-	Entries []HookEntry `json:"entries"`
+	ActiveRuns []domain.ActiveRun `json:"active_runs,omitempty"`
+	Enabled    bool               `json:"enabled"`
+	Entries    []HookEntry        `json:"entries"`
 }
 
 // HookEntry is the HookEntry schema. Method, Origin, HeaderNames and
 // MaxAttempts are a webhook's; a command hook has none.
 type HookEntry struct {
+	Protocol        string   `json:"protocol,omitempty"`
 	Name            string   `json:"name"`
 	Enabled         bool     `json:"enabled"`
 	Type            string   `json:"type"`

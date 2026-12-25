@@ -6357,11 +6357,29 @@ components:
           description: The entries in hooks.yaml, in their configured file order.
           items:
             $ref: '#/components/schemas/HookEntry'
+        active_runs:
+          type: array
+          description: Live jsonl_v1 commands in start order. Progress is never persisted.
+          items:
+            type: object
+            required: [hook, job_id, started_at, current, total, message, updated_at]
+            properties:
+              hook: {type: string}
+              job_id: {type: string}
+              started_at: {type: string, format: date-time}
+              updated_at: {type: string, format: date-time}
+              current: {type: integer, minimum: 0}
+              total: {type: integer, minimum: 0}
+              message: {type: string}
     HookEntry:
       type: object
       additionalProperties: false
       required: [name, enabled, type, events, job_types]
       properties:
+        protocol:
+          type: string
+          enum: [jsonl_v1]
+          description: Exec stdout protocol. Absent when stdout is ignored.
         name:
           type: string
         enabled:
@@ -11008,6 +11026,7 @@ components:
         - load_balanced
         - hook_started
         - hook_succeeded
+        - hook_notice
         - hook_failed
     Event:
       type: object

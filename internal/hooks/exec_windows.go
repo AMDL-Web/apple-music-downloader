@@ -25,7 +25,7 @@ const execWindowsPipeWait = 5 * time.Second
 // (/d /s /c "<command>") with CREATE_NO_WINDOW and assigns the suspended child
 // to a Windows Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) before resuming
 // its main thread so no descendant process can escape timeout/cancel cleanup.
-func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string, stderr io.Writer) error {
+func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string, stdout, stderr io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -54,11 +54,17 @@ func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string
 	defer closeHandleIfValid(&stderrR)
 	defer closeHandleIfValid(&stderrW)
 
-	stdoutNul, err := openNulForWrite()
-	if err != nil {
-		return fmt.Errorf("open NUL: %w", err)
+	var stdoutR, stdoutW windows.Handle
+	if stdout == nil {
+		stdoutW, err = openNulForWrite()
+	} else {
+		stdoutR, stdoutW, err = createPipe(false)
 	}
-	defer closeHandleIfValid(&stdoutNul)
+	defer closeHandleIfValid(&stdoutR)
+	if err != nil {
+		return fmt.Errorf("open stdout: %w", err)
+	}
+	defer closeHandleIfValid(&stdoutW)
 
 	attrList, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {
@@ -66,7 +72,7 @@ func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string
 	}
 	defer attrList.Delete()
 
-	inherited := []windows.Handle{stdinR, stdoutNul, stderrW}
+	inherited := []windows.Handle{stdinR, stdoutW, stderrW}
 	if err := attrList.Update(
 		windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
 		unsafe.Pointer(&inherited[0]),
@@ -101,7 +107,7 @@ func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string
 	si.StartupInfo.Flags = windows.STARTF_USESTDHANDLES | windows.STARTF_USESHOWWINDOW
 	si.StartupInfo.ShowWindow = windows.SW_HIDE
 	si.StartupInfo.StdInput = stdinR
-	si.StartupInfo.StdOutput = stdoutNul
+	si.StartupInfo.StdOutput = stdoutW
 	si.StartupInfo.StdErr = stderrW
 	si.ProcThreadAttributeList = attrList.List()
 
@@ -125,7 +131,7 @@ func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string
 	runtime.KeepAlive(inherited)
 	// Release child-side handles in parent immediately so EOF works cleanly.
 	closeHandleIfValid(&stdinR)
-	closeHandleIfValid(&stdoutNul)
+	closeHandleIfValid(&stdoutW)
 	closeHandleIfValid(&stderrW)
 
 	defer windows.CloseHandle(pi.Process)
@@ -160,6 +166,18 @@ func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string
 		close(stderrDone)
 	}()
 
+	stdoutDone := make(chan error, 1)
+	if stdout != nil {
+		stdoutFile := os.NewFile(uintptr(stdoutR), "hook-stdout")
+		stdoutR = 0
+		go func() {
+			_, err := io.Copy(stdout, stdoutFile)
+			_ = stdoutFile.Close()
+			stdoutDone <- err
+		}()
+	} else {
+		stdoutDone <- nil
+	}
 	waitCh := make(chan error, 1)
 	go func() {
 		event, waitErr := windows.WaitForSingleObject(pi.Process, windows.INFINITE)
@@ -191,7 +209,8 @@ func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string
 		_ = windows.TerminateJobObject(job, 0)
 		_ = windows.CloseHandle(job)
 		job = 0
-		return err
+		<-stderrDone
+		return errors.Join(err, <-stdoutDone)
 	case <-ctx.Done():
 		_ = windows.TerminateJobObject(job, 1)
 		_ = windows.CloseHandle(job)
@@ -200,7 +219,8 @@ func runExecCommand(ctx context.Context, entry Entry, stdin []byte, env []string
 		case <-waitCh:
 		case <-time.After(execWindowsPipeWait):
 		}
-		waitDrain(stderrDone, execWindowsPipeWait)
+		<-stderrDone
+		<-stdoutDone
 		return ctx.Err()
 	}
 }

@@ -55,6 +55,7 @@ const (
 // service a webhook was built for, for clients to show; the request is in the
 // other keys. omitempty keeps the entries Editor writes to the keys they set.
 type Entry struct {
+	Protocol        string            `yaml:"protocol,omitempty" json:"protocol,omitempty"`
 	Name            string            `yaml:"name" json:"name"`
 	Enabled         *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Type            string            `yaml:"type" json:"type"`
@@ -315,6 +316,9 @@ func (c Config) validate() error {
 		}
 		seenNames[e.Name] = true
 
+		if e.Protocol != "" && (e.Type != typeExec || e.Protocol != ProtocolJSONL) {
+			return fmt.Errorf("%s: protocol must be jsonl_v1 on exec only", label)
+		}
 		if e.Type != typeWebhook && e.Type != typeExec {
 			return fmt.Errorf("%s: type must be one of %s, %s", label, typeWebhook, typeExec)
 		}

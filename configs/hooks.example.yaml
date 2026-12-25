@@ -117,6 +117,16 @@ entries:
   # --- exec example: run a local script for post-processing ---
   # - name: "post-process"
   #   type: "exec"
+  #   # Optional. Omit protocol to ignore stdout. With jsonl_v1, flush UTF-8
+  #   # JSON lines to stdout (64 KiB per line, 256 KiB total), logs to stderr.
+  #   # {"type":"progress","current":1,"total":4,"message":"Checking"}
+  #   # {"type":"result","summary":"1 repaired","notices":[{"level":"info","message":"Done"}],"file_updates":[{"item_id":"item_1","alac_damage":"clear"}]}
+  #   # One optional final result, applied only on exit 0. Up to 64 notices
+  #   # (info/warn, optional item_id) and 512 updates to completed items in
+  #   # this job. Optional absolute path, lyrics_status and reprobe (default
+  #   # true). File specs always come from disk. Clearing damage requires a
+  #   # verified ALAC file or a valid FLAC probe.
+  #   protocol: "jsonl_v1"
   #   events: ["job_finished", "job_failed"]
   #   skip_empty: true
   #   timeout_seconds: 300

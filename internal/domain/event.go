@@ -109,6 +109,7 @@ type RecordChange struct {
 
 // Hook events, recorded by the hook dispatcher; phase is the hook name.
 const (
+	EventHookNotice    EventType = "hook_notice"
 	EventHookStarted   EventType = "hook_started"
 	EventHookSucceeded EventType = "hook_succeeded"
 	EventHookFailed    EventType = "hook_failed"
@@ -124,7 +125,7 @@ var EventTypes = []EventType{
 	EventItemProgress, EventItemCompleted, EventItemFailed, EventItemSkipped, EventItemUnavailable, EventLyricsRefreshed, EventItemOverwrite,
 	EventCodecSelected, EventCodecFallback, EventCodecFailed, EventALACRepaired, EventIntegrityOverruled,
 	EventOperationRetry, EventOperationExhausted, EventOperationRecovered, EventLoadBalanced,
-	EventHookStarted, EventHookSucceeded, EventHookFailed,
+	EventHookStarted, EventHookSucceeded, EventHookFailed, EventHookNotice,
 	EventRecordChanged,
 }
 
@@ -345,4 +346,15 @@ type DownloadFeedMessage struct {
 	Invalidation *StateInvalidation `json:"invalidation,omitempty"`
 	EventID      int64              `json:"event_id,omitempty"`
 	StatusCounts JobStatusCounts    `json:"status_counts"`
+}
+
+// ActiveRun is a transient command execution, never an events row.
+type ActiveRun struct {
+	Hook      string    `json:"hook"`
+	JobID     string    `json:"job_id"`
+	StartedAt time.Time `json:"started_at"`
+	Current   int       `json:"current"`
+	Total     int       `json:"total"`
+	Message   string    `json:"message"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
