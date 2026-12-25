@@ -10858,7 +10858,7 @@ components:
         total: {type: integer, minimum: 0}
     StateDomain:
       type: string
-      enum: [accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades, themes, drm, cloud_library]
+      enum: [downloads, library, accounts, config, wrapper, library_sync, hooks, rules, stats, logs, system, upgrades, themes, drm, cloud_library]
       description: >-
         Control-plane state domain invalidated by a state_invalidated beacon on
         GET /downloads/events.
@@ -11027,6 +11027,7 @@ components:
         - hook_started
         - hook_succeeded
         - hook_notice
+        - hook_file_updated
         - hook_failed
     Event:
       type: object

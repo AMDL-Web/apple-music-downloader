@@ -42,3 +42,16 @@ func TestJSONLChunksAndExit(t *testing.T) {
 		t.Fatal(err, r.result)
 	}
 }
+
+func TestJSONLCommandStreamsBeforeExit(t *testing.T) {
+	t.Parallel()
+	cmd := `echo '{"type":"progress","current":1}'; echo '{"type":"result","summary":"ok"}'`
+	if runtime.GOOS == "windows" {
+		cmd = `echo {"type":"progress","current":1} & echo {"type":"result","summary":"ok"}`
+	}
+	var current int
+	r := &execRunner{progress: func(a ActiveRun) { current = a.Current }}
+	if err := r.Run(t.Context(), Entry{Command: cmd, Protocol: ProtocolJSONL}, Payload{}); err != nil || current != 1 || r.result.Summary != "ok" {
+		t.Fatal(err, current, r.result)
+	}
+}

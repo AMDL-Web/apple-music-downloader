@@ -734,7 +734,7 @@ Event types (the `EventType` enum in the spec; Go constants in `internal/domain`
 | Resolution | `resolved_input`, `motion_artwork_resolved` |
 | Item progress | `item_progress` (its `phase` is the item status), `item_completed`, `item_failed`, `item_skipped`, `item_unavailable` (the slot is not offered), `lyrics_refreshed` (a lyrics reset wrote the lyrics) |
 | Codec and retries | `codec_selected`, `codec_fallback`, `codec_failed`, `operation_retry`, `operation_exhausted`, `operation_recovered`, `alac_repaired`, `integrity_overruled`, `load_balanced` |
-| Hooks | `hook_started`, `hook_succeeded`, `hook_notice`, `hook_failed` |
+| Hooks | `hook_started`, `hook_succeeded`, `hook_notice`, `hook_file_updated`, `hook_failed` |
 | Records | `record_changed`: a record changed outside its runs (paused, resumed, reset, added to, asked for again, deleted, files found missing); its `job_id` is empty, its payload is `{resource_kind, resource_id}`, and a record keeps only its latest one |
 | Other | `standalone_cover_failed` |
 | Not emitted since 2.0 | `job_retried`, `item_overwrite`: a retry is a new job; they stay so 1.x history decodes |

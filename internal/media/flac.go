@@ -1,6 +1,7 @@
 package media
 
 import (
+	"amdl/internal/flacprobe"
 	"bufio"
 	"bytes"
 	"context"
@@ -61,15 +62,6 @@ const (
 type flacTag struct {
 	Key   string
 	Value string
-}
-
-// flacStreamInfo holds the core audio properties parsed from a FLAC STREAMINFO
-// metadata block (header-only, 42 bytes total).
-type flacStreamInfo struct {
-	SampleRate    int
-	Channels      int
-	BitsPerSample int
-	TotalSamples  uint64
 }
 
 // flacTranscodeResult summarizes one ALAC-to-FLAC conversion.
@@ -141,64 +133,17 @@ func alacToFLACChannelOrder(channels int) ([]int, bool) {
 	}
 }
 
-// readFLACStreamInfo validates the FLAC file structure (fLaC magic, exact
-// 34-byte STREAMINFO block, complete metadata block chain within file bounds,
-// and first audio frame sync word when audio samples are declared) without
-// scanning audio frames or decoding artwork.
-func readFLACStreamInfo(path string) (flacStreamInfo, error) {
+func readFLACStreamInfo(path string) (flacprobe.Info, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return flacStreamInfo{}, err
+		return flacprobe.Info{}, err
 	}
 	defer f.Close()
-
-	st, err := f.Stat()
+	stat, err := f.Stat()
 	if err != nil {
-		return flacStreamInfo{}, err
+		return flacprobe.Info{}, err
 	}
-	fileSize := st.Size()
-	blocks, audioStart, err := readFLACMetadataBlocks(f, fileSize)
-	if err != nil {
-		return flacStreamInfo{}, err
-	}
-	if len(blocks) == 0 || blocks[0].typ != flacBlockStreamInfo || blocks[0].payloadLen != 34 {
-		return flacStreamInfo{}, errors.New("invalid or missing FLAC STREAMINFO block")
-	}
-	var body [34]byte
-	if _, err := f.ReadAt(body[:], blocks[0].payloadOff); err != nil {
-		return flacStreamInfo{}, fmt.Errorf("read FLAC STREAMINFO body: %w", err)
-	}
-	// Bytes 10..17 of STREAMINFO body pack:
-	//   sample_rate   (20 bits)
-	//   channels - 1  ( 3 bits)
-	//   bps - 1       ( 5 bits)
-	//   total_samples (36 bits)
-	packed := binary.BigEndian.Uint64(body[10:18])
-	sampleRate := int((packed >> 44) & 0xFFFFF)
-	channels := int((packed>>41)&0x7) + 1
-	bps := int((packed>>36)&0x1F) + 1
-	totalSamples := packed & 0xFFFFFFFFF
-	if sampleRate <= 0 || channels < 1 || channels > 8 || bps < 4 || bps > 32 {
-		return flacStreamInfo{}, errors.New("invalid FLAC STREAMINFO parameters")
-	}
-	// Reject truncated FLAC files that only hold metadata headers without any
-	// audio frame bytes or without a valid RFC 9639 frame sync code (0xFFF8/9).
-	if audioStart+2 > fileSize {
-		return flacStreamInfo{}, errors.New("truncated FLAC stream: missing audio frames")
-	}
-	var syncHdr [2]byte
-	if _, err := f.ReadAt(syncHdr[:], audioStart); err != nil {
-		return flacStreamInfo{}, fmt.Errorf("read FLAC first frame header: %w", err)
-	}
-	if syncHdr[0] != 0xFF || (syncHdr[1]&0xFE) != 0xF8 {
-		return flacStreamInfo{}, errors.New("invalid FLAC first frame sync code")
-	}
-	return flacStreamInfo{
-		SampleRate:    sampleRate,
-		Channels:      channels,
-		BitsPerSample: bps,
-		TotalSamples:  totalSamples,
-	}, nil
+	return flacprobe.Read(f, stat.Size())
 }
 
 // buildFLACTags maps an Apple Music song and embedded LRC lyrics into standard
@@ -801,53 +746,12 @@ func packInterleavedLE(dst []byte, chans [][]int32, chanOrder []int, n, bytesPer
 	}
 }
 
-// readFLACMetadataBlocks parses the metadata block directory at the beginning
-// of r without touching audio frames. Returns the blocks and the file offset
-// where the first audio frame starts.
-func readFLACMetadataBlocks(r io.ReaderAt, fileSize int64) ([]flacMetadataBlock, int64, error) {
-	if fileSize < 42 {
-		return nil, 0, errors.New("file too small to be FLAC")
-	}
-	var magic [4]byte
-	if _, err := r.ReadAt(magic[:], 0); err != nil {
-		return nil, 0, err
-	}
-	if string(magic[:]) != "fLaC" {
-		return nil, 0, errors.New("missing fLaC magic")
-	}
-
+func readFLACMetadataBlocks(r io.ReaderAt, size int64) ([]flacMetadataBlock, int64, error) {
 	var blocks []flacMetadataBlock
-	off := int64(4)
-	for {
-		if off+4 > fileSize {
-			return nil, 0, errors.New("truncated FLAC metadata block header")
-		}
-		var hdr [4]byte
-		if _, err := r.ReadAt(hdr[:], off); err != nil {
-			return nil, 0, err
-		}
-		isLast := (hdr[0] & 0x80) != 0
-		typ := hdr[0] & 0x7f
-		if typ == 127 {
-			return nil, 0, errors.New("invalid FLAC metadata block type 127")
-		}
-		length := int64(hdr[1])<<16 | int64(hdr[2])<<8 | int64(hdr[3])
-		payloadOff := off + 4
-		if payloadOff+length > fileSize {
-			return nil, 0, errors.New("FLAC metadata block extends past EOF")
-		}
-		blocks = append(blocks, flacMetadataBlock{
-			typ:         typ,
-			isLast:      isLast,
-			headerStart: off,
-			payloadOff:  payloadOff,
-			payloadLen:  length,
-		})
-		off = payloadOff + length
-		if isLast {
-			return blocks, off, nil
-		}
-	}
+	off, err := flacprobe.Walk(r, size, func(typ byte, last bool, start, length int64) {
+		blocks = append(blocks, flacMetadataBlock{typ: typ, isLast: last, headerStart: start, payloadOff: start + 4, payloadLen: length})
+	})
+	return blocks, off, err
 }
 
 // readFLACLyrics reads the LYRICS Vorbis Comment from a FLAC file without
