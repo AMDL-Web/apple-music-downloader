@@ -274,6 +274,30 @@ describe('built site', () => {
           resize(390, height);
           if (Math.abs(feature.getBoundingClientRect().bottom + 80) > 1) errors.push('reading position lost at ' + height);
         }
+        // In the transition band where the last chapter is scrolling out and
+        // Downloads sits in the lower viewport, height changes must still
+        // compensate for the sticky spacer instead of jumping past Downloads.
+        const scrollToTransition = (width, height, bottom) => {
+          resize(width, height);
+          w.scrollBy({ top: feature.getBoundingClientRect().bottom - bottom, behavior: 'instant' });
+          w.dispatchEvent(new w.Event('scroll'));
+        };
+        scrollToTransition(390, 760, 240);
+        for (const height of [400, 760]) {
+          resize(390, height);
+          const bottom = feature.getBoundingClientRect().bottom;
+          if (bottom <= 0 || bottom >= height) errors.push('transition band lost at 390x' + height + ' (' + Math.round(bottom) + ')');
+        }
+        scrollToTransition(1152, 840, 260);
+        resize(1152, 1000);
+        if (Math.abs(feature.getBoundingClientRect().bottom - 260) > 1) {
+          errors.push('transition band drifted at 1152x1000 (' + Math.round(feature.getBoundingClientRect().bottom) + ')');
+        }
+        for (const height of [420, 840]) {
+          resize(1152, height);
+          const bottom = feature.getBoundingClientRect().bottom;
+          if (bottom <= 0 || bottom >= height) errors.push('transition band lost at 1152x' + height + ' (' + Math.round(bottom) + ')');
+        }
         document.body.textContent = errors.join(', ') || 'resize passed';
       };
       frame.srcdoc = ${src};

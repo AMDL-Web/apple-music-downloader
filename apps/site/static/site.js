@@ -114,7 +114,12 @@
       const cursor = (y - oldBoundary) / oldStride;
       if (!stride) phaseBeforeUnpin = clamp(cursor - current);
       target = boundary + cursor * stride;
-    } else if (oldStride !== stride && top + oldStride * steps.length + stage.offsetHeight <= 0) {
+    } else if (
+      oldStride !== stride &&
+      (oldStride
+        ? y > oldBoundary + oldStride * steps.length
+        : top + stage.offsetHeight <= 0 || (top < 0 && phaseBeforeUnpin === undefined && top + stage.offsetHeight <= pin + stage.offsetHeight / 2))
+    ) {
       target = y + (stride - oldStride) * steps.length;
     } else if (!oldStride && stride && top <= pin) {
       target = boundary + stride * (current + (phaseBeforeUnpin ?? (current ? .5 : 0)));
