@@ -14,7 +14,7 @@
 //   node .github/scripts/verify-changed.mjs --files a.go,b.md --dry-run
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, globSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -952,7 +952,7 @@ export async function runVerifyGpu(required, opts = {}) {
   if (required) revokePreUiPass();
 
   let allowDesktopDiff = [];
-  let minDiffCoverage = DEFAULT_GPU_DIFF_MIN_COVERAGE;
+  let minDiffCoverage;
   let coverageDegraded = false;
   try {
     allowDesktopDiff = parseGpuDiffAllowList(env.AMDL_GPU_DIFF_ALLOW || '');
