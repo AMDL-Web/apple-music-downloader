@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -336,6 +337,38 @@ func (p *Provider) DefaultRegion() string {
 		return ""
 	}
 	return def.Region
+}
+
+// ServedRegions returns the distinct storefronts currently served by active
+// local accounts (in position order, default first) followed by any extra
+// storefronts served by an active remote wrapper (sorted alphabetically).
+func (p *Provider) ServedRegions() []string {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	seen := make(map[string]bool, len(p.accounts)+len(p.extraRegions))
+	for _, a := range p.accounts {
+		if !a.Active || a.Region == "" || seen[a.Region] {
+			continue
+		}
+		seen[a.Region] = true
+		out = append(out, a.Region)
+	}
+	if len(p.extraRegions) > 0 {
+		extra := make([]string, 0, len(p.extraRegions))
+		for r := range p.extraRegions {
+			if r == "" || seen[r] {
+				continue
+			}
+			extra = append(extra, r)
+		}
+		slices.Sort(extra)
+		out = append(out, extra...)
+	}
+	return out
 }
 
 // SetExtraRegions records additional storefronts served by an active remote

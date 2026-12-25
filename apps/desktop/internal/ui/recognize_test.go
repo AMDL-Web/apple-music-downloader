@@ -107,6 +107,88 @@ func TestRecognizeScreenFlowAndMatchResult(t *testing.T) {
 	assertNoTesterDiagnostics(t, tt)
 }
 
+func TestRecognizeOpenAlbumCarriesMatchedStorefront(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	albumSF := make(chan string, 1)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"POST /api/v1/recognize": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.RecognizeResult{
+				Matched:    true,
+				Storefront: "jp",
+				Match: client.RecognizeMatch{
+					Matched: true, Title: "Idol", Artist: "YOASOBI",
+				},
+				Song: &client.SearchHit{
+					ID:         "1707581765",
+					Type:       "song",
+					Name:       "アイドル",
+					ArtistName: "YOASOBI",
+					AlbumName:  "THE BOOK 3",
+					AlbumID:    "1707581658",
+					URL:        "https://music.apple.com/jp/song/idol/1707581765",
+				},
+			})
+		},
+		"GET /api/v1/albums/1707581658": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case albumSF <- r.URL.Query().Get("storefront"):
+			default:
+			}
+			testkit.Reply(w, http.StatusOK, client.Album{
+				ID:         "1707581658",
+				Storefront: "jp",
+				Title:      "THE BOOK 3",
+				ArtistName: "YOASOBI",
+			})
+		},
+	})
+	a.PickRecognizeFile = func(done func(name string, data []byte, err string)) {
+		done("clip.m4a", []byte("fake-clip-bytes"), "")
+	}
+	a.DecodeRecognizeAudio = func(_ string, _ []byte, done func(pcm []int16, err string)) {
+		pcm := make([]int16, 4*recognize.TargetSampleRate)
+		for i := range pcm {
+			pcm[i] = int16(18000 * math.Sin(2*math.Pi*880*float64(i)/float64(recognize.TargetSampleRate)))
+		}
+		done(pcm, "")
+	}
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Loaded && tt.HasText(locales.NavRecognize())
+	})
+	if err := tt.Click(locales.NavRecognize()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.RecognizePickFile()); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Recognize.Result != nil && tt.HasText(locales.RecognizeOpenAlbum())
+	})
+	if err := tt.Click(locales.RecognizeOpenAlbum()); err != nil {
+		t.Fatalf("click OpenAlbum: %v", err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Screen == ScreenAlbum && a.Store.Search.Album.Storefront == "jp"
+	})
+	select {
+	case gotSF := <-albumSF:
+		if gotSF != "jp" {
+			t.Fatalf("album fetch storefront = %q, want jp", gotSF)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for album fetch")
+	}
+	assertNoTesterDiagnostics(t, tt)
+}
+
 func TestRecognizeMicProgressiveMatchAndAutoStop(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
