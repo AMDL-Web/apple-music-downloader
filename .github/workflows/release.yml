@@ -478,7 +478,7 @@ jobs:
 
           # Ensure staged desktop artifacts match the exact planned directories
           # (6 platforms for stable; linux/amd64, windows/amd64, darwin/arm64 for RC).
-          staged_desktop_dirs=$(find staged -mindepth 1 -maxdepth 1 -type d -name 'desktop-*' -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')
+          staged_desktop_dirs=$(find staged -mindepth 1 -maxdepth 1 -type d -name 'desktop-*' -exec basename {} \; | sort | tr '\n' ' ' | sed 's/ $//')
           read -ra desktop_dirs <<< "$DESKTOP_ARTIFACT_DIRS"
           expected_desktop_dirs=$(printf '%s\n' "${desktop_dirs[@]}" | sort | tr '\n' ' ' | sed 's/ $//')
           if [ "$staged_desktop_dirs" != "$expected_desktop_dirs" ]; then

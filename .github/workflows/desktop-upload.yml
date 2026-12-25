@@ -98,7 +98,7 @@ jobs:
           mkdir -p upload/packages upload/manifests
 
           read -r -a expected_dirs <<< "$DESKTOP_ARTIFACT_DIRS"
-          staged_desktop_dirs=$(find staged -mindepth 1 -maxdepth 1 -type d -name 'desktop-*' -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')
+          staged_desktop_dirs=$(find staged -mindepth 1 -maxdepth 1 -type d -name 'desktop-*' -exec basename {} \; | sort | tr '\n' ' ' | sed 's/ $//')
           expected_desktop_dirs=$(printf '%s\n' "${expected_dirs[@]}" | sort | tr '\n' ' ' | sed 's/ $//')
           if [ "$staged_desktop_dirs" != "$expected_desktop_dirs" ]; then
             echo "::error::staged desktop artifact dirs ($staged_desktop_dirs) != expected ($expected_desktop_dirs)"
