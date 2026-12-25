@@ -384,10 +384,10 @@ func (a *App) isUnreachable() bool {
 const mobileSettingsPadX float32 = 16
 
 func (a *App) settingsPadX() float32 {
-	if a.pageWidth() < 900 {
-		return settingsCompactPad
-	}
-	return settingsPad
+	// Take spare room for the margins gradually. A step at 900 DIP
+	// would shrink the content by 23 DIP when the pane grows by one.
+	const regularWidth = 900
+	return max(settingsCompactPad, settingsPad-max(0, regularWidth-a.pageWidth())/2)
 }
 
 func (a *App) settingsWidth() float32 {

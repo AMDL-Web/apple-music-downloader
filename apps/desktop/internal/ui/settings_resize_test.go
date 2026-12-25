@@ -769,3 +769,25 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsWidthWhileGainingSpace(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := settingsWindowApp()
+	a.ensureSignals()
+	var content ui.Element
+	tt := stillTester(func() {
+		a.sig.ctx = ui.Current()
+		content = ui.Column().Style(style.Width(func() style.Length { return style.Px(a.settingsWidth()) }))
+	}, 1048, 800)
+	defer tt.Close()
+	var prev float32
+	for w := float32(1048); w <= 1280; w++ {
+		tt.Resize(w, 800)
+		width := content.LayoutBounds().W
+		if width <= 0 || width < prev-.1 || (prev != 0 && width > prev+1.1) {
+			t.Fatalf("window %.0f→%.0f: content width %.1f→%.1f", w-1, w, prev, width)
+		}
+		prev = width
+	}
+}
