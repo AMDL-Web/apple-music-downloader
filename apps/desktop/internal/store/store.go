@@ -129,7 +129,7 @@ type Store struct {
 	client         *client.Client
 	lastClientBase string
 	ctx            context.Context
-	cancel context.CancelFunc
+	cancel         context.CancelFunc
 	// AutoRestart restarts the backend as soon as a saved key waits for a
 	// restart: set while the app runs the backend itself.
 	AutoRestart bool
