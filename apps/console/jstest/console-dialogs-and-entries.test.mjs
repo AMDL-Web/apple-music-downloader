@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installMiniDom, tick, jsonRes } from './fixtures/mini-dom.mjs';
+import { installMiniDom, flush, waitFor, jsonRes } from './fixtures/mini-dom.mjs';
 
 const { doc } = installMiniDom();
 const { html, render } = await import('../static/js/ui/preact.js');
@@ -60,7 +60,7 @@ test('ShortcutSheet and CommandPalette open, close on Escape/Cancel, and reset o
   let closed = 0;
   const m = mount(html`<${ShortcutSheet} onClose=${() => closed++} />`);
   try {
-    await tick(10);
+    await flush();
     assert.deepEqual(m.host.querySelectorAll('.shortcut-group-title').map((n) => n.textContent.trim()), ['Global', 'Lists', 'New download', 'Settings']);
     assert.equal(m.host.querySelector('[data-dialog="shortcuts"]')?.getAttribute('aria-labelledby'), 'shortcuts-title');
     m.host.querySelector('[data-dialog="shortcuts"]').fire('keydown', { key: 'Escape' });
@@ -73,7 +73,7 @@ test('ShortcutSheet and CommandPalette open, close on Escape/Cancel, and reset o
   try {
     const inp = p.host.querySelector('input');
     inp.value = 'replaygain'; inp.fire('input');
-    await tick(10);
+    await flush();
     p.host.querySelector('.palette-close').click();
     assert.equal(pClosed, 1);
   } finally { p.unmount(); }
@@ -96,7 +96,7 @@ test('QualityControls, CustomSheet cancel/re-enter, and QualitySheet cancel-abor
   const cs = mount(html`<${CustomSheet} defaults=${defaults} start=${defaults} onDone=${(v) => { savedCustom = v; }} onFollow=${() => followed++} onClose=${() => {}} />`);
   try {
     cs.host.querySelector('.list-remove').click();
-    await tick(10);
+    await waitFor(() => cs.host.querySelector('.new-custom-limits select')?.disabled === true, { label: 'custom limits disabled' });
     assert.equal(cs.host.querySelector('.new-custom-limits select').disabled, true);
   } finally { cs.unmount(); }
   assert.equal(savedCustom, null);
@@ -120,17 +120,17 @@ test('QualityControls, CustomSheet cancel/re-enter, and QualitySheet cancel-abor
   PROBES.clear();
   const qUrl = 'https://music.apple.com/jp/album/test/1';
   const q1 = mount(html`<${QualitySheet} url=${qUrl} title="Test" tracks=${1} video=${false} onClose=${() => {}} />`);
-  await tick(5);
+  await waitFor(() => signals.length === 1, { label: 'first quality probe started' });
   q1.unmount();
   assert.equal(signals[0].aborted, true);
   assert.equal(PROBES.has(qUrl), false);
 
   const q2 = mount(html`<${QualitySheet} url=${qUrl} title="Test" tracks=${1} video=${false} onClose=${() => {}} />`);
   try {
-    await tick(20);
+    await waitFor(() => /quality check failed/i.test(q2.host.textContent), { label: 'quality probe error rendered' });
     assert.match(q2.host.textContent, /quality check failed/i);
     q2.host.querySelectorAll('button').find((b) => b.textContent.trim() === 'Retry').click();
-    await tick(20);
+    await waitFor(() => PROBES.has(qUrl) && /ALAC/.test(q2.host.textContent), { label: 'quality probe retry succeeded' });
     assert.equal(PROBES.has(qUrl), true);
     assert.match(q2.host.textContent, /ALAC/);
   } finally { q2.unmount(); PROBES.clear(); }
@@ -168,30 +168,39 @@ test('AppleLibrary fences stale loads and AppleBulkDownloadDialog aborts preview
   const status = { data: { available: true, account_id: 'jp', region: 'jp' }, error: null };
   const m = mount(html`<${AppleLibrary} filters=${{ kind: 'albums', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
   try {
-    await tick(10);
+    await flush();
     m.draw(html`<${AppleLibrary} filters=${{ kind: 'songs', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
-    await tick(15);
+    await waitFor(() => m.host.textContent.includes('Nothing here'), { label: 'songs empty rendered' });
     slowAlbums.resolve(jsonRes({ items: [{ id: 'alb1', name: 'Stale Album', url: 'https://music.apple.com/jp/album/s/1' }], total: 1 }));
-    await tick(15);
+    await flush();
     assert.equal(m.host.textContent.includes('Stale Album'), false);
     assert.equal(Boolean(m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all'))), false);
 
     m.draw(html`<${AppleLibrary} filters=${{ kind: 'playlists', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
-    await tick(15);
-    m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all playlists')).click();
-    await tick(10);
-    m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.trim() === 'Cancel').click();
-    await tick(10);
+    const dlAllBtn = await waitFor(
+      () => m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all playlists')),
+      { label: 'Download all playlists button' },
+    );
+    dlAllBtn.click();
+    const cancelBtn = await waitFor(
+      () => bulkSignals.length >= 1 && m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.trim() === 'Cancel'),
+      { label: 'bulk preview in flight' },
+    );
+    cancelBtn.click();
+    await waitFor(() => Boolean(bulkSignals[0]?.aborted), { label: 'bulk preview aborted' });
     assert.equal(Boolean(bulkSignals[0]?.aborted), true);
 
     m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all playlists')).click();
-    await tick(15);
     const queueBtn = () => m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.includes('Queue downloads'));
+    await waitFor(() => {
+      const btn = queueBtn();
+      return btn && !btn.disabled;
+    }, { label: 'bulk preview ready' });
     queueBtn().click();
-    await tick(15);
+    await waitFor(() => /queue busy/.test(m.host.textContent), { label: 'queue busy error shown' });
     assert.match(m.host.textContent, /queue busy/);
     queueBtn().click();
-    await tick(15);
+    await waitFor(() => !m.host.querySelector('[data-dialog="apple-bulk-download"]'), { label: 'bulk dialog closed after retry' });
     assert.equal(Boolean(m.host.querySelector('[data-dialog="apple-bulk-download"]')), false);
     assert.equal(m.toasts.some((x) => /Queued 2 playlists/.test(x.message)), true);
   } finally {
@@ -228,30 +237,39 @@ test('AppleBulkDownloadDialog protects active submit across filter changes and b
   const status = { data: { available: true, account_id: 'jp', region: 'jp' }, error: null };
   const m = mount(html`<${AppleLibrary} filters=${{ kind: 'albums', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
   try {
-    await tick(15);
+    const dlAllBtn = await waitFor(
+      () => m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all albums')),
+      { label: 'Download all albums button' },
+    );
     // Open bulk dialog for q='' -> preview resolves (eligible: 3) -> start confirm() -> q changes mid-submit.
-    m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download all albums')).click();
-    await tick(15);
-    m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.includes('Queue downloads')).click();
-    await tick(10);
+    dlAllBtn.click();
+    const queueBtn = await waitFor(() => {
+      const btn = m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.includes('Queue downloads'));
+      return btn && !btn.disabled ? btn : null;
+    }, { label: 'bulk preview eligible' });
+    queueBtn.click();
+    await waitFor(
+      () => m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.includes('Queueing')),
+      { label: 'bulk confirm in flight' },
+    );
     m.draw(html`<${AppleLibrary} filters=${{ kind: 'albums', q: 'jazz' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
-    await tick(15);
+    await flush();
     assert.equal(calls.filter((c) => c.preview && c.q === 'jazz').length, 0, 'filter change during active submit must not restart preview');
     assert.equal(Boolean(m.host.querySelectorAll('[data-dialog="apple-bulk-download"] button').find((b) => b.textContent.includes('Queueing'))), true);
     slowConfirm.resolve(jsonRes({ kind: 'albums', preview: false, total: 3, eligible: 3, queued: 3, skipped_downloaded: 0, skipped_active: 0, skipped_unavailable: 0, failed: 0 }));
-    await tick(15);
+    await waitFor(() => !m.host.querySelector('[data-dialog="apple-bulk-download"]'), { label: 'bulk dialog closed after confirm' });
     assert.equal(Boolean(m.host.querySelector('[data-dialog="apple-bulk-download"]')), false);
     assert.equal(m.toasts.some((x) => /Queued 3 albums/.test(x.message)), true);
 
     // Offline disables Sync now, bulk download, and Add; filter switch clears stale items immediately on render.
     m.draw(html`<${AppleLibrary} filters=${{ kind: 'albums', q: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
-    await tick(15);
+    await waitFor(() => m.host.textContent.includes('Jazz Album'), { label: 'Jazz Album loaded' });
     assert.equal(m.host.textContent.includes('Jazz Album'), true);
     m.draw(html`<${AppleLibrary} filters=${{ kind: 'albums', q: 'other' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`);
     assert.equal(m.host.textContent.includes('Jazz Album'), false, 'stale list items clear immediately on filter change');
-    await tick(15);
+    await waitFor(() => m.host.textContent.includes('Jazz Album'), { label: 'filtered Jazz Album loaded' });
     m.draw(html`<${AppleLibrary} filters=${{ kind: 'albums', q: 'other' }} status=${status} reloadStatus=${() => {}} syncing=${false} />`, { conn: { state: 'offline' } });
-    await tick(10);
+    await flush();
     assert.equal(m.host.querySelectorAll('button').find((b) => b.textContent.includes('Sync now')).disabled, true);
     assert.equal(m.host.querySelectorAll('button').find((b) => b.textContent.includes('Download filtered')).disabled, true);
   } finally {
@@ -288,37 +306,43 @@ test('LoginForm re-auth clears prior password/visibility, TokenForm clears error
     const pass = m.host.querySelector('#login-pass');
     pass.value = 'secret-A'; pass.fire('input');
     m.host.querySelector('.field-secret-toggle').click();
-    await tick(10);
+    await waitFor(() => m.host.querySelector('#login-pass')?.type === 'text', { label: 'password revealed' });
     assert.equal(m.host.querySelector('#login-pass').type, 'text');
 
     m.host.querySelectorAll('.account-devices')[1].click();
-    await tick(15);
-    m.host.querySelectorAll('[data-dialog="account-devices"] button').find((b) => b.textContent.trim() === 'Log in again').click();
-    await tick(15);
+    const reauthBtn = await waitFor(
+      () => m.host.querySelectorAll('[data-dialog="account-devices"] button').find((b) => b.textContent.trim() === 'Log in again'),
+      { label: 'Log in again button' },
+    );
+    reauthBtn.click();
+    await waitFor(() => m.host.querySelector('#login-user')?.value === 'b@example.com', { label: 'reauth switched user' });
     assert.equal(m.host.querySelector('#login-user').value, 'b@example.com');
     assert.equal(m.host.querySelector('#login-pass').value, '');
     assert.equal(m.host.querySelector('#login-pass').type, 'password');
 
     const tokIn = m.host.querySelector('#token-value');
     tokIn.value = 'tok-A'; tokIn.fire('input');
-    await tick(10);
+    await flush();
     m.host.querySelector('.token-form').fire('submit');
-    await tick(15);
+    await waitFor(() => /bad token for A/.test(m.host.querySelector('.token-form')?.textContent || ''), { label: 'token error shown' });
     assert.match(m.host.querySelector('.token-form').textContent, /bad token for A/);
     const accSel = m.host.querySelector('#token-account');
     accSel.value = 'acc-b'; accSel.fire('change');
-    await tick(10);
+    await waitFor(() => !m.host.querySelector('.token-form').textContent.includes('bad token for A'), { label: 'token error cleared on switch' });
     assert.equal(m.host.querySelector('.token-form').textContent.includes('bad token for A'), false);
     assert.equal(m.host.querySelector('#token-value').value, '');
 
     m.host.querySelectorAll('.account-devices')[0].click();
-    await tick(10);
-    m.host.querySelectorAll('[data-dialog="account-devices"] button').find((b) => b.getAttribute('aria-label') === 'Close authorized devices').click();
-    await tick(10);
+    const closeDevBtn = await waitFor(
+      () => devCalls >= 2 && m.host.querySelectorAll('[data-dialog="account-devices"] button').find((b) => b.getAttribute('aria-label') === 'Close authorized devices'),
+      { label: 'devices dialog open with slow call' },
+    );
+    closeDevBtn.click();
+    await waitFor(() => !m.host.querySelector('[data-dialog="account-devices"]'), { label: 'devices dialog closed' });
     m.host.querySelectorAll('.account-devices')[0].click();
-    await tick(15);
+    await waitFor(() => m.host.textContent.includes('Fresh Mac'), { label: 'Fresh Mac rendered' });
     slowDev.resolve(jsonRes({ total: 1, limit: 10, slots: [{ guid: 'g-stale', device_name: 'Stale iPhone', removable: true }] }));
-    await tick(15);
+    await flush();
     assert.equal(m.host.textContent.includes('Fresh Mac'), true);
     assert.equal(m.host.textContent.includes('Stale iPhone'), false);
   } finally {
@@ -339,17 +363,17 @@ test('HookSheet locks Back, Replace…, form inputs, and Close while saving or o
   try {
     const urlIn = hm.host.querySelector('#hook-discord-url');
     urlIn.value = 'https://discord.com/api/webhooks/1/x'; urlIn.fire('input');
-    await tick(10);
+    await flush();
     hm.host.querySelector('.hook-save').click();
-    await tick(10);
+    await waitFor(() => hm.host.querySelector('.hook-back')?.disabled === true, { label: 'hook save locked back' });
     assert.equal(hm.host.querySelector('.hook-back').disabled, true);
     assert.equal(hm.host.querySelector('.hook-form').hasAttribute('inert'), true, 'form becomes inert while saving');
     hm.host.querySelector('.hook-back').click();
-    await tick(10);
+    await flush();
     assert.equal(Boolean(hm.host.querySelector('.hook-form')), true);
   } finally {
     saveDefer.reject(new Error('failed'));
-    await tick(10);
+    await flush();
     hm.unmount();
   }
 
@@ -360,15 +384,15 @@ test('HookSheet locks Back, Replace…, form inputs, and Close while saving or o
   const em = mount(html`<${HookSheet} entries=${[existing]} editing=${existing} presets=${{ presets: [preset] }} onSaved=${() => {}} onClose=${() => {}} />`);
   try {
     em.host.querySelector('.hook-save').click();
-    await tick(10);
+    await waitFor(() => em.host.querySelector('.hook-replace')?.disabled === true, { label: 'hook edit locked replace' });
     assert.equal(em.host.querySelector('.hook-replace').disabled, true, 'Replace… must be disabled while saving');
     assert.equal(em.host.querySelector('button[aria-label="Close"]').disabled, true, 'Close button must be disabled while saving');
     em.host.querySelector('.hook-replace').click();
-    await tick(10);
+    await flush();
     assert.equal(Boolean(em.host.querySelector('.hook-form')), true, 'clicking Replace… mid-save must not jump to PresetGrid');
   } finally {
     editDefer.reject(new Error('failed'));
-    await tick(10);
+    await flush();
     em.unmount();
   }
 
@@ -377,7 +401,7 @@ test('HookSheet locks Back, Replace…, form inputs, and Close while saving or o
   try {
     assert.equal(om.host.querySelector('.hook-save').disabled, true, 'Save must be disabled when offline');
     om.host.querySelector('.hook-save').click();
-    await tick(10);
+    await flush();
     assert.equal(putCalls, beforeOffline);
   } finally { om.unmount(); }
 });
@@ -389,12 +413,15 @@ test('RulesPanel duplicates unnamed rules safely', async (t) => {
   });
   const rm = mount(html`<${RulesPanel} rulesData=${{ rules: [{ id: 'rule-1', enabled: true, actions: [{ processor: 'replace', params: { field: 'title', pattern: 'a', replacement: 'b' } }] }] }} offline=${false} />`);
   try {
-    await tick(15);
-    rm.host.querySelector('.rule-more').click();
-    await tick(10);
-    rm.host.querySelectorAll('[role="menuitem"]').find((b) => b.textContent.includes('Duplicate')).click();
-    await tick(15);
-    assert.equal(rm.host.querySelector('#rule-name').value, 'rule-1 (copy)');
+    const moreBtn = await waitFor(() => rm.host.querySelector('.rule-more'), { label: 'rule more button' });
+    moreBtn.click();
+    const dupBtn = await waitFor(
+      () => rm.host.querySelectorAll('[role="menuitem"]').find((b) => b.textContent.includes('Duplicate')),
+      { label: 'Duplicate menuitem' },
+    );
+    dupBtn.click();
+    const nameInput = await waitFor(() => rm.host.querySelector('#rule-name'), { label: 'duplicated rule editor' });
+    assert.equal(nameInput.value, 'rule-1 (copy)');
   } finally { rm.unmount(); }
 });
 
@@ -426,29 +453,29 @@ test('StorageAdvicePanel blocks moving temp_dir when locked or offline', async (
     const moveBtn = () => m.host.querySelectorAll('.storage-advice button').find((b) => b.textContent.includes('Use same-volume folder'));
     assert.equal(moveBtn().disabled, true, 'locked temp_dir must disable Use same-volume folder…');
     moveBtn().click();
-    await tick(10);
+    await flush();
     assert.equal(Boolean(m.host.querySelector('[data-dialog="confirm"]')), false);
 
     // Control: unlocked opens ConfirmDialog; locking before confirm blocks PUT; unlocking allows PUT.
     m.draw(html`<${SectionBody} ...${makeProps({})} />`);
-    await tick(10);
+    await waitFor(() => moveBtn()?.disabled === false, { label: 'moveBtn enabled' });
     assert.equal(moveBtn().disabled, false);
     moveBtn().click();
-    await tick(10);
+    await waitFor(() => m.host.querySelector('[data-dialog="confirm"]'), { label: 'confirm dialog opened' });
     assert.equal(Boolean(m.host.querySelector('[data-dialog="confirm"]')), true);
     m.draw(html`<${SectionBody} ...${makeProps({ 'download.temp_dir': 'env' })} />`);
-    await tick(10);
+    await flush();
     const confirmBtn = m.host.querySelector('.dialog-confirm-btn');
     if (confirmBtn) confirmBtn.click();
-    await tick(15);
+    await flush();
     assert.equal(puts.length, 0, 'temp_dir locking while dialog is open must block PUT');
 
     m.draw(html`<${SectionBody} ...${makeProps({})} />`);
-    await tick(10);
+    await waitFor(() => moveBtn()?.disabled === false, { label: 'moveBtn re-enabled' });
     moveBtn().click();
-    await tick(10);
-    m.host.querySelector('.dialog-confirm-btn').click();
-    await tick(15);
+    const confirmBtn2 = await waitFor(() => m.host.querySelector('.dialog-confirm-btn'), { label: 'second confirm dialog' });
+    confirmBtn2.click();
+    await waitFor(() => puts.length === 1, { label: 'temp_dir PUT sent' });
     assert.deepEqual(puts, [{ download: { temp_dir: '/data/downloads/.amdl-tmp' } }]);
   } finally { m.unmount(); }
 });
@@ -465,17 +492,20 @@ test('Reauth during an outstanding login cannot show a prior account’s challen
     for (const [id, value] of [['#login-user', 'a@example.com'], ['#login-pass', 'secret-A']]) {
       const el = host.querySelector(id); el.value = value; el.fire('input');
     }
-    await tick();
+    await flush();
     host.querySelector('.login-form').fire('submit');
-    await tick();
+    await waitFor(() => sent === 1, { label: 'login POST sent' });
     assert.equal(sent, 1);
     host.querySelectorAll('.account-devices')[1].click();
-    await tick();
-    host.querySelectorAll('[data-dialog="account-devices"] button').find((b) => b.textContent.trim() === 'Log in again').click();
-    await tick();
+    const reauthBtn = await waitFor(
+      () => host.querySelectorAll('[data-dialog="account-devices"] button').find((b) => b.textContent.trim() === 'Log in again'),
+      { label: 'Log in again button' },
+    );
+    reauthBtn.click();
+    await waitFor(() => host.querySelector('#login-user')?.value === 'b@example.com', { label: 'reauth user b' });
     assert.equal(host.querySelector('#login-user').value, 'b@example.com');
     req.resolve(jsonRes({ status: 'ok' }));
-    await tick();
+    await flush();
     assert.equal(host.querySelector('.login-form').getAttribute('data-step'), 'credentials');
     assert.equal(host.querySelector('#login-user')?.value, 'b@example.com');
     assert.equal(toasts.some((x) => /Logged in a@example\.com/.test(x.message)), false, 'unmounted login must not toast over re-auth session');
@@ -494,30 +524,30 @@ test('A late token rejection or success for one account cannot contaminate anoth
   try {
     const fill = (token) => { const input = host.querySelector('#token-value'); input.value = token; input.fire('input'); };
     fill('draft-a');
-    await tick();
+    await flush();
     host.querySelector('.token-form').fire('submit');
-    await tick();
+    await waitFor(() => puts === 1, { label: 'first token PUT sent' });
     const select = host.querySelector('#token-account');
     select.value = 'acc-b'; select.fire('change');
-    await tick();
+    await waitFor(() => host.querySelector('#token-value')?.value === '', { label: 'switched to acc-b' });
     fill('draft-b');
-    await tick();
+    await flush();
     oldReject.resolve(jsonRes({ error: { code: 'invalid_request', message: 'refused first draft' } }, 400));
-    await tick();
+    await flush();
     assert.equal(host.querySelector('#token-value').value, 'draft-b');
     assert.doesNotMatch(host.querySelector('.token-form').textContent, /refused first draft/);
 
     // Switch back to acc-a, submit again, switch to acc-b before 200 OK arrives: must not pop stale toast on acc-b.
     select.value = 'acc-a'; select.fire('change');
-    await tick();
+    await waitFor(() => host.querySelector('#token-value')?.value === '', { label: 'switched back to acc-a' });
     fill('draft-a2');
-    await tick();
+    await flush();
     host.querySelector('.token-form').fire('submit');
-    await tick();
+    await waitFor(() => puts === 2, { label: 'second token PUT sent' });
     select.value = 'acc-b'; select.fire('change');
-    await tick();
+    await waitFor(() => host.querySelector('#token-value')?.value === '', { label: 'switched to acc-b before 200' });
     oldOk.resolve(jsonRes({ ok: true }));
-    await tick();
+    await flush();
     assert.equal(toasts.some((x) => /Media-user-token saved/.test(x.message)), false, 'unmounted token write must not toast over another account');
   } finally { oldReject.resolve(jsonRes({})); oldOk.resolve(jsonRes({})); }
 });
@@ -527,18 +557,18 @@ test('Replacing the list of accounts cannot transfer a token, and upstream loss 
   const { host } = m;
   const input = host.querySelector('#token-value');
   input.value = 'draft-a'; input.fire('input');
-  await tick();
+  await flush();
   primeStatus('accounts', { accounts: sessionAccounts.slice(1) });
-  await tick();
+  await waitFor(() => !host.querySelector('#token-account'), { label: 'account selector hidden' });
   assert.equal(Boolean(host.querySelector('#token-account')), false);
   assert.equal(host.querySelector('#token-value').value, '');
 
   // Open DevicesDialog on remaining account, then upstream wrapper disables login_supported -> dialog closes cleanly.
   host.querySelector('.account-devices').click();
-  await tick();
+  await waitFor(() => host.querySelector('[data-dialog="account-devices"]'), { label: 'DevicesDialog opened' });
   assert.equal(Boolean(host.querySelector('[data-dialog="account-devices"]')), true);
   primeStatus('wrapper', { ready: true, logged_in: true, login_supported: false, regions: ['us'] });
-  await tick();
+  await waitFor(() => !host.querySelector('[data-dialog="account-devices"]'), { label: 'DevicesDialog closed' });
   assert.equal(Boolean(host.querySelector('[data-dialog="account-devices"]')), false, 'DevicesDialog closes when upstream revokes management');
 });
 
@@ -559,20 +589,27 @@ test('A rejected bulk submit resumes preview for the new filter after reconnecti
   const m = mount(library('rock'));
   const button = (name) => m.host.querySelectorAll('button').find((b) => b.textContent.includes(name));
   try {
-    await tick();
-    button('Download filtered').click();
-    await tick();
-    button('Queue downloads').click();
-    await tick();
+    const dlFiltered = await waitFor(() => button('Download filtered'), { label: 'Download filtered button' });
+    dlFiltered.click();
+    const queueBtn = await waitFor(() => {
+      const btn = button('Queue downloads');
+      return btn && !btn.disabled ? btn : null;
+    }, { label: 'rock preview ready' });
+    queueBtn.click();
+    await waitFor(() => calls.length === 2, { label: 'rock submit sent' });
     m.draw(library('jazz'));
-    await tick();
+    await flush();
     const labelDuringSubmit = m.host.querySelector('.apple-bulk-filter')?.textContent;
     m.draw(library('jazz'), { conn: { state: 'offline' } });
     pending.resolve(jsonRes({ error: { message: 'Not accepted', code: 'rejected' } }, 500));
-    await tick();
+    await waitFor(
+      () => /jazz/.test(m.host.querySelector('.apple-bulk-filter')?.textContent || ''),
+      { label: 'bulk dialog switched to jazz filter after rejected submit' },
+    );
+    await flush();
     assert.deepEqual(calls, [[true, 'rock'], [false, 'rock']]);
     m.draw(library('jazz'), { conn: { state: 'live' } });
-    await tick();
+    await waitFor(() => calls.length === 3 && button('Queue downloads')?.disabled === false, { label: 'jazz preview resumed' });
     assert.deepEqual(calls, [[true, 'rock'], [false, 'rock'], [true, 'jazz']]);
     assert.match(labelDuringSubmit, /rock/);
     assert.match(m.host.querySelector('.apple-bulk-filter').textContent, /jazz/);
@@ -596,7 +633,7 @@ test('CloudTransferDialog warns instead of green-lighting when pure catalog tran
 
   const m = mount(html`<${CloudTransferDialog} accounts=${accounts} source=${source} onClose=${() => {}} />`);
   try {
-    await tick(15);
+    await waitFor(() => m.host.querySelector('.cloud-verdict'), { label: 'missing-source verdict rendered' });
     const verdict = m.host.querySelector('.cloud-verdict')?.textContent || '';
     const submitBtn = m.host.querySelectorAll('.apple-bulk-foot button')[1];
     assert.equal(submitBtn.disabled, true);
@@ -607,7 +644,7 @@ test('CloudTransferDialog warns instead of green-lighting when pure catalog tran
   sourceAccountId = 'acc-us';
   const mOk = mount(html`<${CloudTransferDialog} accounts=${accounts} source=${source} onClose=${() => {}} />`);
   try {
-    await tick(15);
+    await waitFor(() => mOk.host.querySelector('.cloud-verdict'), { label: 'valid-source verdict rendered' });
     const verdict = mOk.host.querySelector('.cloud-verdict')?.textContent || '';
     const submitBtn = mOk.host.querySelectorAll('.apple-bulk-foot button')[1];
     assert.equal(submitBtn.disabled, false);
@@ -617,20 +654,24 @@ test('CloudTransferDialog warns instead of green-lighting when pure catalog tran
 
 test('CloudTracksDialog fences stale track list loads across account switches', async (t) => {
   const slowA = Promise.withResolvers();
+  let aRequested = false;
   t.mock.method(globalThis, 'fetch', (url) => {
     const u = String(url);
-    if (u.includes('account_id=acc-a')) return slowA.promise;
+    if (u.includes('account_id=acc-a')) {
+      aRequested = true;
+      return slowA.promise;
+    }
     return Promise.resolve(jsonRes({ tracks: [{ cloud_id: 2, title: 'Track B', artist: 'Artist B', album: 'Album B' }] }));
   });
   const m = mount(html`<${CloudTracksDialog} accounts=${sessionAccounts} initialId="acc-a" onClose=${() => {}} />`);
   try {
-    await tick(10);
+    await waitFor(() => aRequested, { label: 'acc-a fetch in flight' });
     const sel = m.host.querySelector('select');
     sel.value = 'acc-b'; sel.fire('change');
-    await tick(15);
+    await waitFor(() => m.host.textContent.includes('Track B'), { label: 'Track B rendered' });
     assert.equal(m.host.textContent.includes('Track B'), true);
     slowA.resolve(jsonRes({ tracks: [{ cloud_id: 1, title: 'Stale Track A', artist: 'Artist A', album: 'Album A' }] }));
-    await tick(15);
+    await flush();
     assert.equal(m.host.textContent.includes('Track B'), true);
     assert.equal(m.host.textContent.includes('Stale Track A'), false, 'stale Account A tracks must not overwrite Account B');
   } finally {
@@ -672,7 +713,7 @@ test('WasmConsoleCompatDialog, AskDialog, and MigrationGuideDialog open, interac
     confirmSwitchDialog: () => wasmConfirm++,
   }} />`);
   try {
-    await tick(5);
+    await flush();
     assert.match(wm.host.textContent, /Line one\./);
     assert.match(wm.host.textContent, /Line two\./);
     wm.host.querySelector('.dialog-confirm-btn').click();
@@ -690,11 +731,11 @@ test('WasmConsoleCompatDialog, AskDialog, and MigrationGuideDialog open, interac
     onCancel=${() => askCancel++}
   />`);
   try {
-    await tick(5);
+    await flush();
     assert.match(am.host.querySelector('.dialog-confirm-btn').textContent, /Download again/);
     const slotSel = am.host.querySelector('#ask-slot');
     slotSel.value = 'ec3'; slotSel.fire('change');
-    await tick(5);
+    await waitFor(() => /Add quality/.test(am.host.querySelector('.dialog-confirm-btn')?.textContent || ''), { label: 'AskDialog updated button' });
     assert.match(am.host.querySelector('.dialog-confirm-btn').textContent, /Add quality/);
     am.host.querySelector('.dialog-confirm-btn').click();
     assert.deepEqual(answer, { codec: 'alac', slot: 'ec3' });
@@ -714,16 +755,19 @@ test('WasmConsoleCompatDialog, AskDialog, and MigrationGuideDialog open, interac
   };
   const mm = mount(html`<${MigrationsPanel} upgradesEntry=${upgradesEntry} offline=${false} />`);
   try {
-    await tick(5);
-    mm.host.querySelectorAll('button').find((b) => b.textContent.includes('Open guide')).click();
-    await tick(10);
+    const openGuideBtn = await waitFor(
+      () => mm.host.querySelectorAll('button').find((b) => b.textContent.includes('Open guide')),
+      { label: 'Open guide button' },
+    );
+    openGuideBtn.click();
+    await waitFor(() => mm.host.querySelector('[data-dialog="migration-guide"]'), { label: 'migration guide opened' });
     assert.equal(Boolean(mm.host.querySelector('[data-dialog="migration-guide"]')), true);
     assert.match(mm.host.textContent, /Step 1 of 3/);
     mm.host.querySelectorAll('[data-dialog="migration-guide"] button').find((b) => b.textContent.trim() === 'Next').click();
-    await tick(10);
+    await waitFor(() => /Step 2 of 3/.test(mm.host.textContent), { label: 'migration guide step 2' });
     assert.match(mm.host.textContent, /Step 2 of 3/);
     mm.host.querySelectorAll('[data-dialog="migration-guide"] button').find((b) => b.getAttribute('aria-label') === 'Close migration guide').click();
-    await tick(10);
+    await waitFor(() => !mm.host.querySelector('[data-dialog="migration-guide"]'), { label: 'migration guide closed' });
     assert.equal(Boolean(mm.host.querySelector('[data-dialog="migration-guide"]')), false);
   } finally { mm.unmount(); }
 });
@@ -783,23 +827,22 @@ test('CloudTransferDialog re-previews quality/local changes, fences out-of-order
   };
   const m = mount(html`<${CloudTransferDialog} accounts=${accounts} source=${source} onClose=${() => {}} />`);
   try {
-    await tick(15);
+    const findPlaylistInput = () => m.host.querySelectorAll('input').find((el) => el.getAttribute('aria-label') === 'New playlist name (optional)');
+    const plInput = await waitFor(() => previewBodies.length === 1 && findPlaylistInput(), { label: 'initial transfer preview ready' });
     assert.equal(previewBodies.length, 1);
     assert.equal(previewBodies[0].quality, 'strict_aac');
     assert.equal(previewBodies[0].local_copy, 'temp_only');
 
     // Type playlist draft before toggling quality/localCopy.
-    const findPlaylistInput = () => m.host.querySelectorAll('input').find((el) => el.getAttribute('aria-label') === 'New playlist name (optional)');
-    const plInput = findPlaylistInput();
     assert.equal(Boolean(plInput), true);
     plInput.value = 'My JP Mix';
     plInput.fire('input');
-    await tick(5);
+    await flush();
 
     // Toggle to ALAC (stays in flight), then immediately to Keep in library (resolves all reuse_existing).
     const findSegBtn = (label) => m.host.querySelectorAll('.seg-btn').find((b) => b.textContent.trim() === label);
     findSegBtn('ALAC').click();
-    await tick(10);
+    await waitFor(() => previewBodies.length === 2, { label: 'ALAC preview sent' });
     assert.equal(previewBodies.length, 2, 'switching to ALAC must trigger a new preview');
     assert.equal(previewBodies[1].quality, 'lossless_alac');
     // Submit must be disabled while re-preview is in flight, and upload controls stay mounted.
@@ -807,7 +850,10 @@ test('CloudTransferDialog re-previews quality/local changes, fences out-of-order
     assert.equal(Boolean(findSegBtn('Keep in library')), true, 'upload controls must stay mounted while checking');
 
     findSegBtn('Keep in library').click();
-    await tick(15);
+    await waitFor(
+      () => previewBodies.length === 3 && /already uploaded/i.test(m.host.querySelector('.cloud-verdict')?.textContent || ''),
+      { label: 'ALAC+keep_local all-reuse verdict rendered' },
+    );
     assert.equal(previewBodies.length, 3, 'switching LocalCopy must trigger a new preview');
     assert.equal(previewBodies[2].quality, 'lossless_alac');
     assert.equal(previewBodies[2].local_copy, 'keep_local');
@@ -828,19 +874,24 @@ test('CloudTransferDialog re-previews quality/local changes, fences out-of-order
       local_copy: 'temp_only',
       summary: { total: 2, catalog_add: 0, upload: 2, reuse_existing: 0, unavailable: 0 },
     }));
-    await tick(15);
+    await flush();
     assert.match(m.host.querySelector('.cloud-verdict')?.textContent || '', /already uploaded/i, 'stale preview must not overwrite newer all-reuse verdict');
     assert.equal(m.host.querySelectorAll('.apple-bulk-foot button')[1].disabled, true, 'stale preview must not re-enable submit');
 
     // Switch back to AAC 256 -> fails once -> click Retry -> Retry MUST send latest (strict_aac + keep_local).
     findSegBtn('AAC 256').click();
-    await tick(15);
+    const retryBtn = await waitFor(
+      () => previewBodies.length === 4 && /Transient preview boom/.test(m.host.textContent) && m.host.querySelectorAll('button').find((b) => b.textContent.trim() === 'Retry'),
+      { label: 'transient preview failure rendered' },
+    );
     assert.equal(previewBodies.length, 4);
     assert.match(m.host.textContent, /Transient preview boom/);
-    const retryBtn = m.host.querySelectorAll('button').find((b) => b.textContent.trim() === 'Retry');
     assert.equal(Boolean(retryBtn), true);
     retryBtn.click();
-    await tick(15);
+    await waitFor(
+      () => previewBodies.length === 5 && m.host.querySelectorAll('.apple-bulk-foot button')[1]?.disabled === false,
+      { label: 'retry preview succeeded' },
+    );
     assert.equal(previewBodies.length, 5);
     assert.equal(previewBodies[4].quality, 'strict_aac');
     assert.equal(previewBodies[4].local_copy, 'keep_local', 'Retry must send latest local_copy, not stale closure');
@@ -897,14 +948,17 @@ test('CloudTransferDialog locks target/options & blocks duplicate submit in flig
   let closed = 0;
   const m = mount(html`<${CloudTransferDialog} accounts=${accounts} source=${source} onClose=${() => { closed++; }} />`);
   try {
-    await tick(15);
-    const submitBtn = m.host.querySelectorAll('.apple-bulk-foot button')[1];
+    const submitBtn = await waitFor(() => {
+      const btn = m.host.querySelectorAll('.apple-bulk-foot button')[1];
+      return btn && !btn.disabled ? btn : null;
+    }, { label: 'transfer submit enabled' });
     assert.equal(submitBtn.disabled, false);
 
     // Same-tick double click must only send ONE transfer submit.
     submitBtn.click();
     submitBtn.click();
-    await tick(10);
+    await waitFor(() => submitBodies.length === 1 && m.host.querySelector('select')?.disabled === true, { label: 'transfer submit in flight' });
+    await flush();
     assert.equal(submitBodies.length, 1, 'duplicate submit during in-flight transfer must be blocked');
     assert.equal(submitBodies[0].account_id, 'acc-jp');
 
@@ -915,12 +969,12 @@ test('CloudTransferDialog locks target/options & blocks duplicate submit in flig
     sel.fire('change');
     const alacBtn = m.host.querySelectorAll('.seg-btn').find((b) => b.textContent.trim() === 'ALAC');
     alacBtn.click();
-    await tick(15);
+    await flush();
     assert.equal(previewBodies.length, 1, 'target/option changes while submitting must not fire preview');
     assert.equal(submitBodies.length, 1);
 
     pendingSubmit.resolve(jsonRes({ id: 'tr-1' }));
-    await tick(15);
+    await waitFor(() => closed === 1, { label: 'transfer dialog closed' });
     assert.equal(closed, 1);
   } finally {
     pendingSubmit.resolve(jsonRes({ id: 'tr-1' }));
@@ -932,7 +986,8 @@ test('CloudTransferDialog locks target/options & blocks duplicate submit in flig
   let remoteClosed = 0;
   const mEmpty = mount(html`<${CloudTransferDialog} accounts=${[]} source=${source} onClose=${() => { remoteClosed++; }} />`);
   try {
-    await tick(10);
+    await waitFor(() => remoteClosed === 1, { label: 'empty transfer dialog closed' });
+    await flush();
     assert.equal(remoteClosed, 1);
     assert.equal(previewBodies.length, beforePreviews);
     assert.equal(Boolean(mEmpty.host.querySelector('[data-dialog="cloud-transfer"]')), false);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installMiniDom, tick, jsonRes } from './fixtures/mini-dom.mjs';
+import { installMiniDom, flush, waitFor, jsonRes } from './fixtures/mini-dom.mjs';
 
 const { doc } = installMiniDom();
 const { html, render } = await import('../static/js/ui/preact.js');
@@ -99,7 +99,7 @@ test('AppleLibrary marks item #5001 from server resource without prefetching /ap
   primeStatus('accounts', { accounts: [] });
   const m = mountLibrary({ kind: 'albums', q: '5001' });
   try {
-    await tick(25);
+    await waitFor(() => rowMarked(m.host, 'Album 5001') !== null, { label: 'Album 5001 rendered' });
     assert.equal(rowMarked(m.host, 'Album 5001'), true, 'record #5001 must be marked In Library');
     assert.equal(rowLinkHref(m.host, 'Album 5001'), '#/queue/albums/5001');
     assert.equal(rowMarked(m.host, 'Library Only Album'), true, 'library-only l.* album with server resource must be marked');
@@ -112,11 +112,13 @@ test('AppleLibrary marks item #5001 from server resource without prefetching /ap
 test('AppleLibrary preserves SSE resource_updated and resource_deleted that arrive before an in-flight GET resolves', async (t) => {
   const slowPage = Promise.withResolvers();
   const slowRecords = Promise.withResolvers();
+  let pageRequested = false;
   t.mock.method(globalThis, 'fetch', (url, init = {}) => {
     const u = String(url);
     if (u.includes('/api/v1/library/albums')) return slowRecords.promise;
     if (u.includes('/api/v1/library/')) return Promise.resolve(jsonRes({ items: [], total: 0 }));
     if (u.includes('/api/v1/apple-library/albums')) {
+      pageRequested = true;
       init.signal?.addEventListener('abort', () => slowPage.reject(new DOMException('aborted', 'AbortError')));
       return slowPage.promise;
     }
@@ -126,13 +128,13 @@ test('AppleLibrary preserves SSE resource_updated and resource_deleted that arri
   primeStatus('accounts', { accounts: [] });
   const m = mountLibrary({ kind: 'albums', q: '' });
   try {
-    await tick(10);
+    await waitFor(() => pageRequested, { label: 'initial GET in flight' });
     // SSE events arrive BEFORE the initial GET resolves.
     m.emitFeed([
       { type: 'resource_updated', resource_kind: 'album', resource_id: 'alb-add', resource: { id: 'alb-add', state: 'complete' } },
       { type: 'resource_deleted', resource_kind: 'album', resource_id: 'alb-del' },
     ]);
-    await tick(5);
+    await flush();
 
     // Stale pre-event server snapshots resolve AFTER the SSE events.
     slowRecords.resolve(jsonRes({ items: [{ id: 'alb-del' }], total: 1 }));
@@ -149,7 +151,7 @@ test('AppleLibrary preserves SSE resource_updated and resource_deleted that arri
       ],
       total: 2,
     }));
-    await tick(20);
+    await waitFor(() => rowMarked(m.host, 'Added Early') !== null, { label: 'slow GET rendered' });
 
     assert.equal(rowMarked(m.host, 'Added Early'), true, 'early resource_updated must survive slower GET response');
     assert.equal(rowMarked(m.host, 'Deleted Early'), false, 'early resource_deleted must not be resurrected by slower GET response');
@@ -199,27 +201,27 @@ test('AppleLibrary reconciles offline adds/deletes on reconnect while keeping lo
   primeStatus('accounts', { accounts: [] });
   const m = mountLibrary({ kind: 'albums', q: '' });
   try {
-    await tick(15);
+    await waitFor(() => rowMarked(m.host, 'Album One') !== null, { label: 'initial page rendered' });
     assert.equal(rowMarked(m.host, 'Album One'), true);
     assert.equal(rowMarked(m.host, 'Album Two'), false);
 
     // Load page 2 -> Album Three appears.
     m.host.querySelectorAll('button').find((b) => b.textContent.includes('Load more')).click();
-    await tick(15);
+    await waitFor(() => rowMarked(m.host, 'Album Three') !== null, { label: 'page 2 rendered' });
     assert.equal(rowMarked(m.host, 'Album Three'), false);
 
     // Live delete via SSE removes mark immediately.
     m.emitFeed([{ type: 'resource_deleted', resource_kind: 'album', resource_id: '1' }]);
-    await tick(10);
+    await waitFor(() => rowMarked(m.host, 'Album One') === false, { label: 'Album One unmarked' });
     assert.equal(rowMarked(m.host, 'Album One'), false);
 
     // Reconnect (epoch bumps): Album Three was downloaded offline, Album Two is deleted by SSE while reconnect GET is in flight.
     phase = 1;
     m.draw({ kind: 'albums', q: '' }, { epoch: 1 });
-    await tick(10);
+    await waitFor(() => reconnectFetch, { label: 'reconnect GET in flight' });
     m.emitFeed([{ type: 'resource_deleted', resource_kind: 'album', resource_id: '2' }]);
     reconnectFetch.resolve();
-    await tick(20);
+    await waitFor(() => rowMarked(m.host, 'Album Three') === true, { label: 'reconnect reconciled' });
 
     assert.equal(rowMarked(m.host, 'Album One'), false, 'deleted album stays unmarked after reconnect');
     assert.equal(rowMarked(m.host, 'Album Two'), false, 'post-reconnect SSE delete beats in-flight reconnect GET');
@@ -259,7 +261,7 @@ test('AppleLibrary isolates record marks by resource_kind so cross-kind ID colli
   primeStatus('accounts', { accounts: [] });
   const m = mountLibrary({ kind: 'albums', q: '' });
   try {
-    await tick(15);
+    await waitFor(() => rowMarked(m.host, 'Album 12345') !== null, { label: 'Album 12345 rendered' });
     assert.equal(rowMarked(m.host, 'Album 12345'), false, 'music-video:12345 must not falsely mark album:12345');
 
     // SSE update for music-video:12345 and playlist:12345 must not mark album:12345.
@@ -267,21 +269,21 @@ test('AppleLibrary isolates record marks by resource_kind so cross-kind ID colli
       { type: 'resource_updated', resource_kind: 'music-video', resource_id: '12345', resource: { id: '12345', state: 'complete' } },
       { type: 'resource_updated', resource_kind: 'playlist', resource_id: '12345', resource: { id: '12345', state: 'complete' } },
     ]);
-    await tick(10);
+    await flush();
     assert.equal(rowMarked(m.host, 'Album 12345'), false, 'cross-kind SSE update must not mark album:12345');
 
     // SSE update for album:12345 marks Album 12345; deleting music-video:12345 must NOT unmark Album 12345.
     m.emitFeed([{ type: 'resource_updated', resource_kind: 'album', resource_id: '12345', resource: { id: '12345', state: 'complete' } }]);
-    await tick(10);
+    await waitFor(() => rowMarked(m.host, 'Album 12345') === true, { label: 'Album 12345 marked' });
     assert.equal(rowMarked(m.host, 'Album 12345'), true);
 
     m.emitFeed([{ type: 'resource_deleted', resource_kind: 'music-video', resource_id: '12345' }]);
-    await tick(10);
+    await flush();
     assert.equal(rowMarked(m.host, 'Album 12345'), true, 'deleting music-video:12345 must not unmark album:12345');
 
     // Switching to music-videos tab still respects server truth for music-video:12345 (fresh GET after delete).
     m.draw({ kind: 'music-videos', q: '' });
-    await tick(15);
+    await waitFor(() => rowMarked(m.host, 'MV 12345') !== null, { label: 'MV 12345 rendered' });
     assert.equal(rowMarked(m.host, 'MV 12345'), true);
   } finally { m.unmount(); }
 });
@@ -304,27 +306,31 @@ test('late add response cannot revive a deleted record or replace a newer search
   primeStatus('accounts', { accounts: [] });
   const m = mountLibrary({ kind: 'albums', q: '1' });
   try {
-    await tick(15);
-    const add = m.host.querySelector('.apple-row button');
+    const add = await waitFor(() => m.host.querySelector('.apple-row button'), { label: 'Name 1 add button' });
     add.click();
     add.click();
-    await tick(5);
+    await waitFor(() => posts.length === 1, { label: 'first POST sent' });
+    await flush();
     assert.equal(posts.length, 1);
     m.emitFeed([{ type: 'resource_deleted', resource_kind: 'album', resource_id: '1' }]);
     posts[0].resolve(jsonRes({ results: [{ status: 'accepted', job: { id: 'one', resource: { kind: 'album', id: '1' } } }] }));
-    await tick(15);
+    await waitFor(() => {
+      const btn = m.host.querySelector('.apple-row button');
+      return btn && !btn.disabled;
+    }, { label: 'Name 1 add button restored' });
+    await flush();
     const deleted = rowMarked(m.host, 'Name 1');
     const canAddAgain = Boolean(m.host.querySelector('.apple-row button'));
     m.draw({ kind: 'albums', q: '2' });
-    await tick(15);
-    m.host.querySelector('.apple-row button').click();
-    await tick(5);
+    const add2 = await waitFor(() => rowMarked(m.host, 'Name 2') !== null && m.host.querySelector('.apple-row button'), { label: 'Name 2 add button' });
+    add2.click();
+    await waitFor(() => posts.length === 2, { label: 'second POST sent' });
     assert.equal(posts.length, 2);
     m.draw({ kind: 'albums', q: '3' });
-    await tick(15);
+    await waitFor(() => rowMarked(m.host, 'Name 3') !== null, { label: 'Name 3 rendered' });
     const visible = rowMarked(m.host, 'Name 3');
     posts[1].resolve(jsonRes({ results: [{ status: 'accepted', job: { id: 'two' } }] }));
-    await tick(20);
+    await flush();
     assert.deepEqual(
       { deleted, canAddAgain, visible, after: rowMarked(m.host, 'Name 3') },
       { deleted: false, canAddAgain: true, visible: false, after: false },
@@ -367,14 +373,22 @@ test('adding a song inside an expanded library-only playlist keeps Added status 
   primeStatus('accounts', { accounts: [] });
   const m = mountLibrary({ kind: 'playlists', q: '' });
   try {
-    await tick(15);
+    const tracksBtn = await waitFor(
+      () => m.host.querySelectorAll('button').find((b) => b.textContent.includes('Tracks')),
+      { label: 'Tracks button' },
+    );
     assert.equal(playlistCalls, 1);
-    const tracksBtn = m.host.querySelectorAll('button').find((b) => b.textContent.includes('Tracks'));
     tracksBtn.click();
-    await tick(15);
-    const addBtn = m.host.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Add Track One');
+    const addBtn = await waitFor(
+      () => m.host.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Add Track One'),
+      { label: 'Add Track One button' },
+    );
     addBtn.click();
-    await tick(20);
+    await waitFor(
+      () => /Queued/.test(m.host.querySelector('.apple-tracks .status-text')?.textContent || ''),
+      { label: 'Track One queued status' },
+    );
+    await flush();
     assert.equal(playlistCalls, 1, 'song add inside a playlist must not reload the playlists list');
     assert.match(m.host.querySelector('.apple-tracks .status-text')?.textContent || '', /Queued/);
     assert.equal(Boolean(m.host.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Add Track One')), false);
@@ -424,16 +438,22 @@ test('album add reconciles overflow resource-only replies and preserves Added wh
   primeStatus('accounts', { accounts: [] });
   const m = mountLibrary({ kind: 'albums', q: '' });
   try {
-    await tick(15);
-    const btn1 = m.host.querySelectorAll('.apple-item')[0].querySelector('button');
+    const btn1 = await waitFor(
+      () => m.host.querySelectorAll('.apple-item')[0]?.querySelector('button'),
+      { label: 'Overflow Album add button' },
+    );
     btn1.click();
-    await tick(20);
+    await waitFor(() => rowMarked(m.host, 'Overflow Album') === true, { label: 'Overflow Album marked' });
     assert.equal(rowMarked(m.host, 'Overflow Album'), true);
 
     failRefresh = true;
     const btn2 = m.host.querySelectorAll('.apple-item')[1].querySelector('button');
     btn2.click();
-    await tick(20);
+    await waitFor(
+      () => /Queued/.test(m.host.querySelectorAll('.apple-item')[1]?.querySelector('.status-text')?.textContent || ''),
+      { label: 'Unrefreshed Album queued status' },
+    );
+    await flush();
     const row2 = m.host.querySelectorAll('.apple-item')[1];
     assert.match(row2.querySelector('.status-text')?.textContent || '', /Queued/);
     assert.equal(Boolean(row2.querySelector('button')), false, 'failed refresh must not revert accepted album to Add');

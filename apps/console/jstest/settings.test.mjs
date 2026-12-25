@@ -351,15 +351,17 @@ test('draftAfterSave keeps only what changed while the save ran', () => {
 // The upgrade-safe way to state defaults: the page shows them, and they must
 // be the ones configs/config.example.yaml sets (a key missing from the file
 // takes those).
-const EXAMPLE = readFileSync(new URL('../../../configs/config.example.yaml', import.meta.url), 'utf8');
-const exampleValue = (name) => new RegExp(`^  ${name}: "(.*)"$`, 'm').exec(EXAMPLE)?.[1];
+const normalizeNewlines = (text) => text.replace(/\r\n?/g, '\n');
+const EXAMPLE = normalizeNewlines(readFileSync(new URL('../../../configs/config.example.yaml', import.meta.url), 'utf8'));
+const exampleValue = (name, src = EXAMPLE) => new RegExp(`^  ${name}: "(.*)"$`, 'm').exec(normalizeNewlines(src))?.[1];
 
 // The value under `name:` in the `section:` block of config.example.yaml, parsed
 // (every default there is written as JSON: quoted strings, numbers, booleans,
 // flow lists).
-const exampleDefault = (key) => {
+const exampleDefault = (key, src = EXAMPLE) => {
   const [section, name] = key.split('.');
-  const block = new RegExp(`^${section}:\\n([\\s\\S]*?)(?=^[a-z_]+:|(?![\\s\\S]))`, 'm').exec(EXAMPLE)?.[1] || '';
+  const text = normalizeNewlines(src);
+  const block = new RegExp(`^${section}:\\n([\\s\\S]*?)(?=^[a-z_]+:|(?![\\s\\S]))`, 'm').exec(text)?.[1] || '';
   const raw = new RegExp(`^  ${name}: (.*)$`, 'm').exec(block)?.[1];
   return raw === undefined ? undefined : JSON.parse(raw);
 };
@@ -374,6 +376,18 @@ test('every field states its default, and every default matches config.example.y
   for (const f of templates) {
     assert.ok(f.defaultValue, `${f.key} has no defaultValue`);
     assert.equal(f.defaultValue, exampleValue(f.key.split('.')[1]), `${f.key} drifted from config.example.yaml`);
+  }
+});
+
+test('config.example.yaml default parser handles Windows CRLF line endings', () => {
+  const crlf = EXAMPLE.replace(/\n/g, '\r\n');
+  assert.equal(exampleDefault('catalog.default_storefront', crlf), fieldByKey('catalog.default_storefront').defaultValue);
+  for (const f of FIELDS) {
+    assert.deepEqual(exampleDefault(f.key, crlf), f.defaultValue, `${f.key} failed under CRLF`);
+  }
+  const templates = FIELDS.filter((f) => (f.type === 'template' || f.type === 'path') && f.key.startsWith('download.'));
+  for (const f of templates) {
+    assert.equal(exampleValue(f.key.split('.')[1], crlf), f.defaultValue, `${f.key} template failed under CRLF`);
   }
 });
 

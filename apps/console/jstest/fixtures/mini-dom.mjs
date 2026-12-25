@@ -1,7 +1,50 @@
 // Minimal in-memory DOM shim for Preact 10 view tests in Node.js.
 // Defines custom util.inspect on nodes so assertion failures never expand circular DOM trees.
 
-export const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const nextImmediate = () => new Promise((r) => setImmediate(r));
+const nextMacro = () => new Promise((r) => globalThis.setTimeout(r, 0));
+
+/**
+ * Drain pending rAF callbacks, Preact useEffect macrotasks, and resolved
+ * microtasks across sequential event-loop turns instead of a single wall-clock
+ * sleep, so coarse OS timer ticks (e.g. Windows 15.6 ms) and CPU load cannot
+ * overtake chained effects.
+ */
+export async function flush(turns = 4) {
+  for (let i = 0; i < turns; i++) {
+    await nextImmediate();
+    await nextMacro();
+    await nextImmediate();
+  }
+}
+
+export async function tick(ms = 20) {
+  const turns = ms >= 20 ? 4 : ms >= 10 ? 3 : 2;
+  await flush(turns);
+}
+
+/**
+ * Poll `cond()` across event-loop turns until it returns a truthy value or
+ * `timeoutMs` elapses.
+ */
+export async function waitFor(cond, { timeoutMs = 2000, label = '' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr = null;
+  while (true) {
+    try {
+      const val = cond();
+      if (val) return val;
+      lastErr = null;
+    } catch (err) {
+      lastErr = err;
+    }
+    if (Date.now() >= deadline) {
+      if (lastErr) throw lastErr;
+      throw new Error(`waitFor timed out after ${timeoutMs}ms${label ? ` (${label})` : ''}`);
+    }
+    await flush(1);
+  }
+}
 
 export const jsonRes = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -124,16 +167,34 @@ export function installMiniDom() {
   doc.getElementById = (id) => doc.documentElement.querySelector(`#${id}`);
   doc.addEventListener = () => {}; doc.removeEventListener = () => {};
   const winEv = new Map();
+  let rafSeq = 0;
+  const rafPending = new Map();
+  const requestAnimationFrame = (cb) => {
+    const id = ++rafSeq;
+    const handle = setImmediate(() => {
+      rafPending.delete(id);
+      cb(Date.now());
+    });
+    rafPending.set(id, handle);
+    return id;
+  };
+  const cancelAnimationFrame = (id) => {
+    const handle = rafPending.get(id);
+    if (handle !== undefined) {
+      rafPending.delete(id);
+      clearImmediate(handle);
+    }
+  };
   const win = {
     document: doc, location: { href: 'http://localhost/console/', hash: '' },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     addEventListener(t, fn) { const l = winEv.get(t) || []; if (!l.includes(fn)) l.push(fn); winEv.set(t, l); },
     removeEventListener(t, fn) { const l = winEv.get(t); if (l) { const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); } },
-    scrollTo() {}, setTimeout, clearTimeout,
+    scrollTo() {}, setTimeout, clearTimeout, requestAnimationFrame, cancelAnimationFrame,
   };
   globalThis.window = win; globalThis.document = doc; globalThis.HTMLElement = El;
   globalThis.getComputedStyle = () => ({ transform: 'none', backgroundColor: 'rgb(255, 255, 255)' });
-  globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0); globalThis.cancelAnimationFrame = clearTimeout;
+  globalThis.requestAnimationFrame = requestAnimationFrame; globalThis.cancelAnimationFrame = cancelAnimationFrame;
   globalThis.CSS = { escape: (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1') };
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   return { doc, win };
