@@ -30,6 +30,7 @@ import {
   DEFAULT_GPU_DIFF_MIN_STMTS,
   gitBlobSha1,
   isHardwareRenderer,
+  isMainModule,
   isUiGpuStampFile,
   isValidMinDiffCoverage,
   parseGpuDiffAllowList,
@@ -61,6 +62,7 @@ export {
   DEFAULT_GPU_DIFF_MIN_STMTS,
   gitBlobSha1,
   isHardwareRenderer,
+  isMainModule,
   isUiGpuStampFile,
   parseGpuDiffAllowList,
   parseGpuDiffMinCoverage,
@@ -1280,7 +1282,7 @@ export function parseCliArgs(argv) {
   return opts;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(process.argv[1], import.meta.url)) {
   if (process.argv[2] === '--publish-gpu-status') {
     const gateScript = fileURLToPath(new URL('./gpu-visual-gate.mjs', import.meta.url));
     const res = await runCommand('publish-gpu-status', process.execPath, [gateScript, '--publish', ...(process.argv.slice(3))]);

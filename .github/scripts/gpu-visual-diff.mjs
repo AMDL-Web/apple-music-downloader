@@ -2143,7 +2143,18 @@ async function listRegisteredScenes(repoDir, opts) {
   return scenes;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMainGpuDiffCli() {
+  if (!process.argv[1]) return false;
+  const canonical = (p) => {
+    const abs = path.resolve(p);
+    try { return realpathSync(abs); } catch { return abs; }
+  };
+  const a = canonical(process.argv[1]);
+  const b = canonical(fileURLToPath(import.meta.url));
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+if (isMainGpuDiffCli()) {
   try {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {

@@ -347,7 +347,7 @@ test('parseGpuDiffMinCoverage and buildGpuVisualDiffArgs enforce valid bounds an
   assert.equal(parsed.base, 'origin/main');
   assert.equal(parsed.strictDesktop, true);
   assert.deepEqual(parsed.ignore, ['album-detail-1280']);
-  assert.equal(parsed.out, '/tmp/amdl-diff-receipt');
+  assert.equal(parsed.out, path.resolve('/tmp/amdl-diff-receipt'));
 });
 
 test('parseCliArgs and runPlan validate and propagate --base across --gpu, --gpu-auto, full, scoped, and Makefile', async () => {

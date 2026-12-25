@@ -9,7 +9,7 @@
 //   node .github/scripts/gpu-visual-gate.mjs --carry-over-main
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -233,20 +233,57 @@ export function readUiGpuVerificationStamps(cwd = process.cwd()) {
   }
 }
 
+const SYNC_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+export const TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+function sleepSync(ms) {
+  if (!(ms > 0)) return;
+  Atomics.wait(SYNC_WAIT_BUFFER, 0, 0, ms);
+}
+
+// Windows MoveFileExW (fs.renameSync) can transiently fail with EPERM/EACCES/EBUSY
+// under concurrent writers, readers, or AV scans touching the destination path.
+export function renameReplaceSync(
+  srcPath,
+  destPath,
+  {
+    maxAttempts = 20,
+    baseDelayMs = 5,
+    maxDelayMs = 50,
+    rename = renameSync,
+    sleep = sleepSync,
+  } = {},
+) {
+  const attempts = Math.max(1, Math.trunc(maxAttempts));
+  for (let attempt = 1; ; attempt++) {
+    try {
+      rename(srcPath, destPath);
+      return;
+    } catch (err) {
+      if (!TRANSIENT_RENAME_ERROR_CODES.has(err?.code) || attempt >= attempts) {
+        throw err;
+      }
+      const backoff = Math.min(maxDelayMs, baseDelayMs * attempt);
+      const jitter = Math.floor(Math.random() * Math.max(1, Math.min(baseDelayMs, 5)));
+      sleep(backoff + jitter);
+    }
+  }
+}
+
 // All worktrees share this list. Hold the lock from the read through the
 // atomic rename so a concurrent writer cannot restore a revoked stamp.
 function updateStamps(cwd, update) {
   const file = uiStampPath(cwd);
   const lock = file + '.lock';
-  const wait = new Int32Array(new SharedArrayBuffer(4));
   let fd;
   for (let attempt = 0; ; attempt++) {
     try {
       fd = openSync(lock, 'wx');
       break;
     } catch (err) {
-      if (err.code !== 'EEXIST' || attempt >= 500) throw err;
-      Atomics.wait(wait, 0, 0, 10);
+      const retryable = err.code === 'EEXIST' || (process.platform === 'win32' && TRANSIENT_RENAME_ERROR_CODES.has(err.code));
+      if (!retryable || attempt >= 500) throw err;
+      sleepSync(10);
     }
   }
 
@@ -259,7 +296,7 @@ function updateStamps(cwd, update) {
     } finally {
       closeSync(fd);
     }
-    renameSync(lock, file);
+    renameReplaceSync(lock, file);
     published = true;
     return true;
   } finally {
@@ -889,8 +926,26 @@ async function runCliMain() {
   }
 }
 
+function resolveCanonicalPath(filePath) {
+  const abs = path.resolve(filePath);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+export function isMainModule(entryArg = process.argv[1], moduleUrl = import.meta.url) {
+  if (!entryArg) return false;
+  const entryPath = resolveCanonicalPath(entryArg);
+  const modulePath = resolveCanonicalPath(fileURLToPath(moduleUrl));
+  return process.platform === 'win32'
+    ? entryPath.toLowerCase() === modulePath.toLowerCase()
+    : entryPath === modulePath;
+}
+
 // Avoid top-level await: runCliPublish dynamically imports ./verify-gpu-cache.mjs
 // which statically imports this module; top-level await deadlocks ESM with exit 13.
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(process.argv[1], import.meta.url)) {
   void runCliMain();
 }

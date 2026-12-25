@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -21,6 +21,7 @@ import {
   readVerifiedGpuCacheEntry,
   resolveVerifyGpuCacheDir,
   VERIFY_GPU_CACHE_SCHEMA,
+  writeVerifiedGpuCacheEntry,
 } from './verify-gpu-cache.mjs';
 import { runVerifyGpu } from './verify-changed.mjs';
 
@@ -313,6 +314,40 @@ test('publishing without a stamp runs hardware verification just once and propag
   assert.equal(result.status, 17, result.stderr);
   assert.equal(readFileSync(join(root, 'attempts'), 'utf8'), '["--gpu"]\n');
   assert.deepEqual(readUiGpuVerificationStamps(root), []);
+});
+
+test('gpu-visual-gate.mjs CLI entrypoint executes when invoked through a symlinked directory or file path', (t) => {
+  const { root, binDir } = createFakeRepo(t);
+  for (const file of ['gpu-visual-gate.mjs', 'auto-release.mjs', 'lint-release-notes.mjs', 'render-release-notes.mjs', 'generate-changelog.js']) {
+    writeFileSync(join(binDir, file), readFileSync(new URL(file, import.meta.url)));
+  }
+  writeFileSync(join(binDir, 'verify-changed.mjs'), `
+    import { appendFileSync } from 'node:fs';
+    appendFileSync('attempts', JSON.stringify(process.argv.slice(2)) + '\\n');
+    if (process.argv.includes('--gpu')) process.exit(17);
+  `);
+
+  // Directory symlink reproduces macOS /var/folders -> /private/var/folders on Linux and Windows.
+  const aliasRoot = mkdtempSync(join(tmpdir(), 'amdl-gate-symlink-'));
+  t.after(() => rmSync(aliasRoot, { recursive: true, force: true }));
+  const linkedBinDir = join(aliasRoot, 'bin-link');
+  symlinkSync(binDir, linkedBinDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const dirLinkRes = spawnSync(process.execPath, [join(linkedBinDir, 'gpu-visual-gate.mjs'), '--publish'], {
+    cwd: root, encoding: 'utf8',
+  });
+  assert.equal(dirLinkRes.status, 17, `symlinked directory invocation must not exit 0 silently: ${dirLinkRes.stderr}`);
+  assert.equal(readFileSync(join(root, 'attempts'), 'utf8'), '["--gpu"]\n');
+
+  if (process.platform !== 'win32') {
+    const linkedScript = join(aliasRoot, 'gpu-visual-gate-link.mjs');
+    symlinkSync(join(binDir, 'gpu-visual-gate.mjs'), linkedScript);
+    const fileLinkRes = spawnSync(process.execPath, [linkedScript, '--publish'], {
+      cwd: root, encoding: 'utf8',
+    });
+    assert.equal(fileLinkRes.status, 17, `direct file symlink invocation must not exit 0 silently: ${fileLinkRes.stderr}`);
+    assert.equal(readFileSync(join(root, 'attempts'), 'utf8'), '["--gpu"]\n["--gpu"]\n');
+  }
 });
 
 test('failed, degraded, or incomplete forced --gpu re-verification invalidates prior cache hit and prevents stale success stamps', async (t) => {
@@ -725,6 +760,144 @@ test('concurrent processes writing the same GPU key leave one complete entry', a
   assert.equal(loaded?.key, snap.key);
   assert.ok(ids.some((id) => loaded.diffSummary === id.repeat(2048)));
   assert.deepEqual(readdirSync(cacheDir), [`${snap.key}.json`]);
+});
+
+test('writeVerifiedGpuCacheEntry retries transient Windows EPERM/EACCES/EBUSY rename contention and cleans up temp files', async (t) => {
+  const { root, defaultProbes } = createFakeRepo(t);
+  const snap = await computeVerifyGpuSnapshot({ cwd: root, env: process.env, ...defaultProbes });
+  assert.equal(snap.ok, true);
+  const cacheDir = resolveVerifyGpuCacheDir(root, process.env);
+
+  const baseEntry = {
+    version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true,
+    degraded: false, skipped: false, gpu: 'Vulkan (NVIDIA GeForce RTX 5080)', baseRef: snap.baseRef,
+    baseSha: snap.baseSha, uiTreeFingerprint: snap.uiTreeFingerprint, verifiedAt: new Date().toISOString(),
+    checks: {
+      gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8,
+      gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head',
+      gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0,
+      gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0,
+    },
+    minDiffCoverage: snap.minDiffCoverage,
+    allowDesktopDiff: snap.allowDesktopDiff,
+    diffSummary: 'total=20', diffWarnings: [], diffChanged: [],
+  };
+  const makeErr = (code) => Object.assign(new Error(`simulated ${code}`), { code });
+
+  // 1. Transient EPERM -> EACCES -> EBUSY followed by success retries with backoff and leaves zero .tmp-* files.
+  {
+    const transientCodes = ['EPERM', 'EACCES', 'EBUSY'];
+    const sleeps = [];
+    let calls = 0;
+    const ok = writeVerifiedGpuCacheEntry(cacheDir, baseEntry, {
+      rename(src, dst) {
+        calls++;
+        if (calls <= transientCodes.length) throw makeErr(transientCodes[calls - 1]);
+        renameSync(src, dst);
+      },
+      sleep(ms) { sleeps.push(ms); },
+    });
+    assert.equal(ok, true);
+    assert.equal(calls, 4);
+    assert.equal(sleeps.length, 3);
+    assert.ok(sleeps.every((ms) => ms > 0));
+    assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap)?.key, snap.key);
+    assert.deepEqual(readdirSync(cacheDir), [`${snap.key}.json`]);
+  }
+
+  // 2. Retry exhaustion on EPERM/EACCES succeeds only when destination already holds a valid same-key entry,
+  //    and always deletes the temporary file.
+  {
+    let calls = 0;
+    const ok = writeVerifiedGpuCacheEntry(cacheDir, { ...baseEntry, diffSummary: 'challenger' }, {
+      maxAttempts: 4,
+      rename() { calls++; throw makeErr('EPERM'); },
+      sleep() {},
+    });
+    assert.equal(ok, true);
+    assert.equal(calls, 4);
+    assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap)?.diffSummary, 'total=20');
+    assert.deepEqual(readdirSync(cacheDir), [`${snap.key}.json`]);
+  }
+
+  // 3. Retry exhaustion fails closed on corrupt/partial JSON, mismatched key, or missing destination, and removes .tmp-*.
+  {
+    const finalPath = join(cacheDir, `${snap.key}.json`);
+    writeFileSync(finalPath, '{partial json', 'utf8');
+    let calls = 0;
+    assert.equal(writeVerifiedGpuCacheEntry(cacheDir, baseEntry, {
+      maxAttempts: 3,
+      rename() { calls++; throw makeErr('EACCES'); },
+      sleep() {},
+    }), false);
+    assert.equal(calls, 3);
+    assert.deepEqual(readdirSync(cacheDir), [`${snap.key}.json`]);
+
+    writeFileSync(finalPath, JSON.stringify({ ...baseEntry, key: 'b'.repeat(64) }), 'utf8');
+    calls = 0;
+    assert.equal(writeVerifiedGpuCacheEntry(cacheDir, baseEntry, {
+      maxAttempts: 3,
+      rename() { calls++; throw makeErr('EPERM'); },
+      sleep() {},
+    }), false);
+    assert.equal(calls, 3);
+    assert.deepEqual(readdirSync(cacheDir), [`${snap.key}.json`]);
+
+    rmSync(finalPath, { force: true });
+    calls = 0;
+    assert.equal(writeVerifiedGpuCacheEntry(cacheDir, baseEntry, {
+      maxAttempts: 3,
+      rename() { calls++; throw makeErr('EPERM'); },
+      sleep() {},
+    }), false);
+    assert.equal(calls, 3);
+    assert.deepEqual(readdirSync(cacheDir), []);
+  }
+
+  // 4. Non-transient error (e.g. ENOSPC) fails closed immediately without retry even if a valid file exists.
+  {
+    assert.equal(writeVerifiedGpuCacheEntry(cacheDir, baseEntry), true);
+    let calls = 0;
+    assert.equal(writeVerifiedGpuCacheEntry(cacheDir, baseEntry, {
+      maxAttempts: 5,
+      rename() { calls++; throw makeErr('ENOSPC'); },
+      sleep() {},
+    }), false);
+    assert.equal(calls, 1);
+    assert.deepEqual(readdirSync(cacheDir), [`${snap.key}.json`]);
+  }
+
+  // 5. Real fs.renameSync failure (destination occupied by a directory) fails closed and never leaks .tmp-* files.
+  {
+    const finalPath = join(cacheDir, `${snap.key}.json`);
+    rmSync(finalPath, { recursive: true, force: true });
+    mkdirSync(finalPath);
+    assert.equal(writeVerifiedGpuCacheEntry(cacheDir, baseEntry, { maxAttempts: 2, sleep() {} }), false);
+    assert.deepEqual(readdirSync(cacheDir), [`${snap.key}.json`]);
+    rmSync(finalPath, { recursive: true, force: true });
+  }
+
+  // 6. Shared renameReplaceSync helper used by gpu-visual-gate.mjs stamp updates retries transient errors and rethrows on exhaustion.
+  {
+    const gateMod = await import('./gpu-visual-gate.mjs');
+    assert.equal(typeof gateMod.renameReplaceSync, 'function');
+    let calls = 0;
+    const sleeps = [];
+    gateMod.renameReplaceSync('src', 'dst', {
+      maxAttempts: 4,
+      rename() {
+        calls++;
+        if (calls < 3) throw makeErr(calls === 1 ? 'EPERM' : 'EACCES');
+      },
+      sleep(ms) { sleeps.push(ms); },
+    });
+    assert.equal(calls, 3);
+    assert.equal(sleeps.length, 2);
+    assert.throws(
+      () => gateMod.renameReplaceSync('src', 'dst', { maxAttempts: 2, rename() { throw makeErr('EBUSY'); }, sleep() {} }),
+      { code: 'EBUSY' },
+    );
+  }
 });
 
 test('concurrent stamp removals cannot restore a revoked UI result', async (t) => {

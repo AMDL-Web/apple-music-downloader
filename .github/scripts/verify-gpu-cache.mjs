@@ -33,8 +33,10 @@ import {
   normalizeStoredAllowList,
   parseGpuDiffAllowList,
   parseGpuDiffMinCoverage,
+  renameReplaceSync,
   sameStringArray,
   stampMatchesVerifySnapshot,
+  TRANSIENT_RENAME_ERROR_CODES,
 } from './gpu-visual-gate.mjs';
 
 export {
@@ -1030,14 +1032,70 @@ export function invalidateVerifiedGpuCacheByUiFingerprint(cacheDir, uiTreeFinger
   return removed;
 }
 
-export function writeVerifiedGpuCacheEntry(cacheDir, entry) {
+const CACHE_READ_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function hasValidExistingCacheEntry(finalPath, entry, { sleep = null } = {}) {
+  let raw = null;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      raw = readFileSync(finalPath, 'utf8');
+      break;
+    } catch (err) {
+      if (!TRANSIENT_RENAME_ERROR_CODES.has(err?.code) || attempt >= 4) return false;
+      if (sleep) sleep(5 * attempt);
+      else Atomics.wait(CACHE_READ_WAIT_BUFFER, 0, 0, 5 * attempt);
+    }
+  }
+  if (raw === null) return false;
+  let existing;
+  try {
+    existing = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!isValidVerifiedGpuCacheEntry(existing, {
+    ok: true,
+    key: entry.key,
+    baseRef: entry.baseRef,
+    baseSha: entry.baseSha,
+    uiTreeFingerprint: entry.uiTreeFingerprint,
+    ...(entry.minDiffCoverage !== undefined ? { minDiffCoverage: entry.minDiffCoverage } : {}),
+    ...(entry.allowDesktopDiff !== undefined ? { allowDesktopDiff: entry.allowDesktopDiff } : {}),
+  })) {
+    return false;
+  }
+  if (entry.minDiffCoverage !== undefined && existing.minDiffCoverage !== entry.minDiffCoverage) return false;
+  if (Array.isArray(entry.allowDesktopDiff) && !Array.isArray(existing.allowDesktopDiff)) return false;
+  return true;
+}
+
+export function writeVerifiedGpuCacheEntry(
+  cacheDir,
+  entry,
+  { rename = renameSync, sleep, maxAttempts, baseDelayMs, maxDelayMs } = {},
+) {
   if (!cacheDir || !isValidVerifiedGpuCacheEntry(entry)) return false;
+  let tmpPath = null;
+  let renamed = false;
   try {
     mkdirSync(cacheDir, { recursive: true });
     const finalPath = path.join(cacheDir, `${entry.key}.json`);
-    const tmpPath = path.join(cacheDir, `.tmp-${entry.key.slice(0, 16)}-${process.pid}-${randomBytes(6).toString('hex')}.json`);
+    tmpPath = path.join(cacheDir, `.tmp-${entry.key.slice(0, 16)}-${process.pid}-${randomBytes(6).toString('hex')}.json`);
     writeFileSync(tmpPath, JSON.stringify(entry, null, 2) + '\n', 'utf8');
-    renameSync(tmpPath, finalPath);
+    try {
+      renameReplaceSync(tmpPath, finalPath, {
+        rename,
+        ...(sleep ? { sleep } : {}),
+        ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+        ...(baseDelayMs !== undefined ? { baseDelayMs } : {}),
+        ...(maxDelayMs !== undefined ? { maxDelayMs } : {}),
+      });
+      renamed = true;
+    } catch (err) {
+      if (!TRANSIENT_RENAME_ERROR_CODES.has(err?.code) || !hasValidExistingCacheEntry(finalPath, entry, { sleep })) {
+        return false;
+      }
+    }
     try {
       const files = readdirSync(cacheDir)
         .filter((name) => /^[0-9a-f]{64}\.json$/.test(name))
@@ -1052,5 +1110,9 @@ export function writeVerifiedGpuCacheEntry(cacheDir, entry) {
     return true;
   } catch {
     return false;
+  } finally {
+    if (tmpPath && !renamed) {
+      try { rmSync(tmpPath, { force: true }); } catch {}
+    }
   }
 }
