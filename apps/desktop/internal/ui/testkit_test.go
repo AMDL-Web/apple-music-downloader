@@ -128,7 +128,11 @@ func threadAppOn(t *testing.T, s mode.Settings, c *client.Client, covers http.Ro
 	}
 	a.Store = store.New(storePost, nil)
 	a.Store.SetAfter(testkit.Soon)
-	if covers != nil {
+	// The default fetcher is asynchronous too. Sending its completions to
+	// newTestApp's inline callback races the UI thread, including on errors.
+	if covers == nil {
+		a.Art = artwork.New(th.Post)
+	} else {
 		a.Art = artwork.NewWith(th.Post, covers)
 	}
 	a.Store.Connect(c)

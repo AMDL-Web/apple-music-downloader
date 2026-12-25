@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -120,18 +119,6 @@ func (r *motionRecorder) frac() float32 {
 	return unit(float32(r.currentAt()) / float32(r.duration))
 }
 
-var ctxTunes sync.Map // map[*ui.Context]*App
-
-func bindContextTune(c *ui.Context, a *App) {
-	if c == nil || a == nil {
-		return
-	}
-	ctxTunes.Store(c, a)
-	ui.OnCleanup(func() {
-		ctxTunes.Delete(c)
-	})
-}
-
 func ctxSlowed(c *ui.Context, anim ui.Animation) ui.Animation {
 	return controlMotion(c, "", anim)
 }
@@ -139,8 +126,7 @@ func ctxSlowed(c *ui.Context, anim ui.Animation) ui.Animation {
 // A control can be part of a longer recording (e.g. a search tab also
 // moves the results). Never truncate that clip for the shorter gesture.
 func controlMotion(c *ui.Context, label string, anim ui.Animation) ui.Animation {
-	if v, ok := ctxTunes.Load(c); ok {
-		a := v.(*App)
+	if a := windowApp(c); a != nil {
 		if label != "" && a.tune.open && !a.tune.rec.isRecording() {
 			a.beginMotionCapture(label, anim.Duration)
 		}

@@ -150,7 +150,7 @@ func (a *App) playMixedQueue(q []listening.Track, start listening.Start) {
 	if start.Storefront == "" {
 		start.Storefront = q[start.Index].Storefront
 	}
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	p.Begin(q, start)
 	a.syncPlayerSnapshot(true)
 	if a.player.off == nil && a.headless == nil && a.preview == nil {
@@ -194,7 +194,7 @@ func (a *App) startMixedDisplayIndex(mq *mixedQueue, displayIndex int, quality s
 	}
 	a.advanceMixedSelectionID(mq)
 	if a.view != nil && a.view.Player != nil {
-		a.view.Player.SwitchingStream.Set("")
+		a.view.Player.ClearSwitchingStream()
 	}
 
 	if track.IsVideo {

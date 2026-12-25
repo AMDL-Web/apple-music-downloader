@@ -11,6 +11,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -193,6 +194,9 @@ func (a *App) startLocal() {
 	next := a.Settings
 	next.Mode = mode.Standalone
 	a.Act.ApplySettings(next)
+	if a.set.loaded {
+		a.set.syncConnectionSettings(next)
+	}
 	a.Sync()
 }
 
@@ -496,11 +500,18 @@ func (a *App) setupRemoteWrapper() {
 		if addr == "" || f.rwSaving || !a.localBackendReady() {
 			return
 		}
+		f.rwSeq++
+		seq := f.rwSeq
 		f.rwSaving = true
 		f.rwErr = ""
 		a.Store.SetRemoteWrapper(addr, tok, func(errMsg string) {
+			if f.rwSeq != seq {
+				return
+			}
 			f.rwSaving = false
-			f.rwErr = errMsg
+			if errMsg != store.ErrSaveSuperseded {
+				f.rwErr = errMsg
+			}
 			a.Sync()
 		})
 		a.Sync()
@@ -554,7 +565,7 @@ func (a *App) setupRemoteWrapper() {
 				style.Height(38), style.MinWidth(88),
 				style.Padding(0, 12, 0, 12), style.Gap(5),
 				style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
-				style.Cursor(style.CursorPointer),
+				stPointerCursor,
 				style.BorderWidth(1),
 				style.Background(func() style.Color {
 					switch testVisualFn().state {
@@ -769,9 +780,10 @@ func (a *App) folderRow(appliedFn func() bool) {
 	}
 	title := locales.SetupDownloads()
 	type folderRowKey struct {
-		path  string
-		state setup.State
-		text  string
+		locked bool
+		path   string
+		state  setup.State
+		text   string
 	}
 	ui.DynamicOn(func() folderRowKey {
 		_ = a.sig.revSetup.Get()
@@ -791,7 +803,7 @@ func (a *App) folderRow(appliedFn func() bool) {
 			return folderRowKey{state: setup.Unchecked, text: filepath.Join(a.Dirs.Music, "AMDL")}
 		}
 		line := setup.FolderLine(st)
-		return folderRowKey{path: st.Path, state: line.State, text: line.Text}
+		return folderRowKey{path: st.Path, state: line.State, text: line.Text, locked: a.Store.Config.LockedBy("download.downloads_dir") != ""}
 	}, func(fk folderRowKey) {
 		if fk.path == "" {
 			setupInfoRow("folder", icDisk, adaptiveInk.Wash, adaptiveInk.Muted, title, fk.text, true, nil)
@@ -802,8 +814,8 @@ func (a *App) folderRow(appliedFn func() bool) {
 			wellBg, icColor = adaptiveInk.BadSoft, adaptiveInk.Bad
 		}
 		setupInfoRow("folder", icDisk, wellBg, icColor, title, fk.text, false, func() {
-			button(buttonGhost, locales.ActionChangeEllipsis(), nil).Style(style.Height(30)).OnClick(func() {
-				a.Act.ChooseFolder(fk.path, func(dir string) {
+			buttonOff(buttonGhost, locales.ActionChangeEllipsis(), nil, fk.locked).Style(style.Height(30)).OnClick(func() {
+				a.chooseLocalFolder("download.downloads_dir", fk.path, func(dir string) {
 					a.Store.SetConfig("download.downloads_dir", dir)
 					a.Sync()
 				})

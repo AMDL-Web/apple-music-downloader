@@ -52,11 +52,15 @@ type settingsForm struct {
 	full, laid bool
 	glideTo    float32
 	// draft holds the app's connection settings until Apply, since
-	// applying them connects again.
-	loaded  bool
-	draft   mode.Settings
-	theme   int
-	testing bool
+	// applying them connects again. syncedRemoteURL tracks the last live
+	// RemoteURL absorbed from a.Settings so external switches (Setup) replace
+	// the draft while cancelling Setup or unrelated edits keep unsaved text.
+	loaded          bool
+	draft           mode.Settings
+	syncedRemoteURL string
+	theme           int
+	testing         bool
+	testSeq         uint64
 	// testFrom is when the running test started.
 	testFrom time.Time
 	checks   []mode.Check
@@ -118,18 +122,21 @@ type settingsForm struct {
 	resume  settingsViewport
 
 	// Reactive signals and mounted element references.
-	pageSig       *ui.Signal[string]
-	themeSig      *ui.Signal[int]
-	remoteURLSig  *ui.Signal[string]
-	demoVersion   *ui.Signal[string]
-	demoDatabase  *ui.Signal[string]
-	demoWisp      *ui.Signal[string]
-	demoSaveError *ui.Signal[bool]
-	browserFiles  *ui.Signal[BrowserFileStatus]
-	syncGuideOpen *ui.Signal[bool]
-	followTick    *ui.Signal[uint64]
-	secEls        map[string]ui.Element
-	secSizes      map[string]ui.Reader[ui.Size]
+	pageSig          *ui.Signal[string]
+	themeSig         *ui.Signal[int]
+	remoteURLSig     *ui.Signal[string]
+	lyricSizeDraft   *ui.Signal[string]
+	lyricSizeDirty   *ui.Signal[bool]
+	lyricSizeInvalid *ui.Signal[bool]
+	demoVersion      *ui.Signal[string]
+	demoDatabase     *ui.Signal[string]
+	demoWisp         *ui.Signal[string]
+	demoSaveError    *ui.Signal[bool]
+	browserFiles     *ui.Signal[BrowserFileStatus]
+	syncGuideOpen    *ui.Signal[bool]
+	followTick       *ui.Signal[uint64]
+	secEls           map[string]ui.Element
+	secSizes         map[string]ui.Reader[ui.Size]
 }
 
 func (f *settingsForm) ensureSignals() {
@@ -141,6 +148,15 @@ func (f *settingsForm) ensureSignals() {
 	}
 	if f.remoteURLSig == nil {
 		f.remoteURLSig = ui.NewSignal(f.draft.RemoteURL)
+	}
+	if f.lyricSizeDraft == nil {
+		f.lyricSizeDraft = ui.NewSignal("")
+	}
+	if f.lyricSizeDirty == nil {
+		f.lyricSizeDirty = ui.NewSignal(false)
+	}
+	if f.lyricSizeInvalid == nil {
+		f.lyricSizeInvalid = ui.NewSignal(false)
 	}
 	if f.syncGuideOpen == nil {
 		f.syncGuideOpen = ui.NewSignal(f.syncGuide != nil && f.syncGuide.open)
@@ -338,15 +354,16 @@ func (a *App) cancelSettingsWarm() {
 		a.set.warmCancel = nil
 	}
 	a.set.warming = false
+	a.mobileSettingsPending = ""
 }
 
 func (a *App) finishSettingsWarm() {
 	if !a.set.warming {
 		return
 	}
+	pending := a.mobileSettingsPending
 	a.cancelSettingsWarm()
-	if pending := a.mobileSettingsPending; pending != "" {
-		a.mobileSettingsPending = ""
+	if pending != "" {
 		a.setMobileSettingsSection(pending)
 		if a.set.pageSig != nil {
 			if pending == "status" {
@@ -366,11 +383,19 @@ func (a *App) isUnreachable() bool {
 
 const mobileSettingsPadX float32 = 16
 
+func (a *App) settingsPadX() float32 {
+	// Take spare room for the margins gradually. A step at 900 DIP
+	// would shrink the content by 23 DIP when the pane grows by one.
+	const regularWidth = 900
+	return max(settingsCompactPad, settingsPad-max(0, regularWidth-a.pageWidth())/2)
+}
+
 func (a *App) settingsWidth() float32 {
 	if a.isPhone() {
 		return max(0, a.pageWidth()-2*mobileSettingsPadX)
 	}
-	return min(max(a.pageWidth()-settingsNavWidth-2*settingsPad, 320), settingsMaxWidth)
+	pad := a.settingsPadX()
+	return min(max(a.pageWidth()-settingsNavWidth-2*pad, 320), settingsMaxWidth)
 }
 
 func (a *App) settings() {
@@ -379,6 +404,7 @@ func (a *App) settings() {
 	f.edit.init()
 	if !f.loaded {
 		f.loaded, f.draft = true, a.Settings
+		f.syncedRemoteURL = a.Settings.RemoteURL
 		f.theme = 0
 		for i, n := range themeNames {
 			if n == a.Settings.Theme {
@@ -416,7 +442,13 @@ func (a *App) settings() {
 		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
 			a.settingsNavigation(available.Get)
 			area = a.scrollPane("settings", 0, func(sc scrollViewport) {
-				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(settingsPinRoom, settingsPad, settingsBottomRoom, settingsPad)).Children(func() {
+				ui.Column().Style(
+					style.Width(style.Fill), style.Align(style.Center),
+					style.Dynamic(func() style.Attr {
+						pad := a.settingsPadX()
+						return style.Padding(settingsPinRoom, pad, settingsBottomRoom, pad)
+					}),
+				).Children(func() {
 					contentEl = ui.Column().Style(
 						style.Width(func() style.Length { return style.Px(width()) }),
 						style.Gap(settingsSectionGap),
@@ -482,7 +514,7 @@ func (a *App) mobileSettingsIndex(available func() bool) {
 			style.Gap(14),
 		).Children(func() {
 			display(locales.NavSettings(), 24).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
-			a.mobileSettingsUtilityCard()
+			ui.Show(a.mobileSettingsUtilityVisible, a.mobileSettingsUtilityCard)
 			settingsGroups(available, func(group settingsNavGroup) {
 				var pages []settingsPage
 				for _, p := range group.pages {
@@ -514,6 +546,28 @@ func (a *App) mobileSettingsIndex(available func() bool) {
 	sc.Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
 }
 
+func (a *App) mobileSettingsUtilityVisible() bool {
+	if a.BrowserDemo == nil && a.BrowserFiles == nil {
+		return true
+	}
+	if a.BrowserDemo != nil || (a.BrowserConsole && a.SwitchToClassicConsole != nil) {
+		return true
+	}
+	if !a.isBrowserHost() && a.Updater != nil {
+		_ = a.sig.revUpdater.Get()
+		if a.Updater.HasPrompt() {
+			return true
+		}
+	}
+	if st := a.browserFilesStatus(); st != nil {
+		s := st.Get()
+		if s.Supported && s.State == "prompt" {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) mobileSettingsUtilityCard() {
 	type utilUpdateKey struct {
 		show      bool
@@ -525,20 +579,22 @@ func (a *App) mobileSettingsUtilityCard() {
 	}
 	readUpdate := func() utilUpdateKey {
 		_ = a.sig.revUpdater.Get()
-		if u := a.Updater; u != nil && u.HasPrompt() {
-			title, sub := locales.SidebarUpdateAvailable(), ""
-			breaking := u.IsBreakingUpdate()
-			available := u.State == updater.PhaseAvailable && u.Available != nil
-			if u.State == updater.PhaseReadyToRestart {
-				title = locales.SidebarUpdateReady()
-				sub = locales.SidebarRestartForVersion(u.Installed)
-			} else if u.Available != nil {
-				if breaking {
-					title = locales.SidebarBreakingUpdate()
+		if !a.isBrowserHost() {
+			if u := a.Updater; u != nil && u.HasPrompt() {
+				title, sub := locales.SidebarUpdateAvailable(), ""
+				breaking := u.IsBreakingUpdate()
+				available := u.State == updater.PhaseAvailable && u.Available != nil
+				if u.State == updater.PhaseReadyToRestart {
+					title = locales.SidebarUpdateReady()
+					sub = locales.SidebarRestartForVersion(u.Installed)
+				} else if u.Available != nil {
+					if breaking {
+						title = locales.SidebarBreakingUpdate()
+					}
+					sub = "v" + u.Available.Version
 				}
-				sub = "v" + u.Available.Version
+				return utilUpdateKey{show: true, title: title, sub: sub, breaking: breaking, available: available}
 			}
-			return utilUpdateKey{show: true, title: title, sub: sub, breaking: breaking, available: available}
 		}
 		if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
 			if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
@@ -557,41 +613,43 @@ func (a *App) mobileSettingsUtilityCard() {
 	settingsCard().Key("settings-mobile-utility").Style(style.Padding(0), style.Gap(0), style.Overflow(style.Clip)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 			// Server connection status row.
-			srv := ui.ButtonBase().Key("mobile-util-server").Label(locales.SidebarConnectionSettings()).Style(
-				style.Width(style.Fill), style.MinHeight(56), style.Padding(10, 14), style.Gap(12),
-				style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
-				style.Hover(style.Background(adaptiveInk.Track)),
-				style.Pressed(style.Background(adaptiveInk.TrackPressed)),
-			)
-			srv.OnClick(func() {
-				if activeAccountIssue(a.Store.Server.Accounts) != accountIssueNone {
-					a.setMobileSettingsSection("account")
-					return
-				}
-				a.setMobileSettingsSection("connection")
-			})
-			srv.Children(func() {
-				ui.Box().Style(
-					style.Width(34), style.Height(34), style.Radius(radiusInner), style.NoShrink(true),
-					style.Background(func() style.Color { return stateFn().soft }),
-					style.Align(style.Center), style.Justify(style.Center),
-				).Children(func() {
-					ui.Icon(func() *ui.SVG { return stateFn().icon }).Style(
-						style.FontSize(16),
-						style.TextColor(func() style.Color { return stateFn().fg }),
-					)
+			if a.BrowserDemo == nil && a.BrowserFiles == nil {
+				srv := ui.ButtonBase().Key("mobile-util-server").Label(locales.SidebarConnectionSettings()).Style(
+					style.Width(style.Fill), style.MinHeight(56), style.Padding(10, 14), style.Gap(12),
+					style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(adaptiveInk.Track)),
+					style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+				)
+				srv.OnClick(func() {
+					if activeAccountIssue(a.Store.Server.Accounts) != accountIssueNone {
+						a.setMobileSettingsSection("account")
+						return
+					}
+					a.setMobileSettingsSection("connection")
 				})
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(func() string { return stateFn().host }).Style(
-						style.FontSize(14), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
-					)
-					ui.Text(func() string { return stateFn().word }).Style(
-						style.FontSize(12), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"),
-						style.TextColor(func() style.Color { return stateFn().fg }),
-					)
+				srv.Children(func() {
+					ui.Box().Style(
+						style.Width(34), style.Height(34), style.Radius(radiusInner), style.NoShrink(true),
+						style.Background(func() style.Color { return stateFn().soft }),
+						style.Align(style.Center), style.Justify(style.Center),
+					).Children(func() {
+						ui.Icon(func() *ui.SVG { return stateFn().icon }).Style(
+							style.FontSize(16),
+							style.TextColor(func() style.Color { return stateFn().fg }),
+						)
+					})
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(func() string { return stateFn().host }).Style(
+							style.FontSize(14), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
+						)
+						ui.Text(func() string { return stateFn().word }).Style(
+							style.FontSize(12), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"),
+							style.TextColor(func() style.Color { return stateFn().fg }),
+						)
+					})
+					ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 				})
-				ui.Icon(icForward).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
-			})
+			}
 
 			// Update prompt row when an update is available.
 			ui.Show(func() bool { return readUpdate().show }, func() {
@@ -651,7 +709,7 @@ func (a *App) mobileSettingsUtilityCard() {
 				}, func() {
 					row := ui.ButtonBase().Key("mobile-util-browser-files").Label(locales.BrowserFilesResume()).Style(
 						style.Width(style.Fill), style.MinHeight(52), style.Padding(9, 14), style.Gap(12),
-						style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+						style.Align(style.Center), style.Justify(style.Start), stPointerCursor,
 						style.Background(adaptiveInk.WarnSoft),
 						style.Hover(style.Background(adaptiveInk.Track)),
 						style.Pressed(style.Background(adaptiveInk.TrackPressed)),
@@ -679,7 +737,7 @@ func (a *App) mobileSettingsUtilityCard() {
 
 			// Browser demo mode row.
 			if a.BrowserDemo != nil {
-				title := locales.SidebarDemoMode()
+				title := a.BrowserDemo.title()
 				demo := ui.ButtonBase().Key("mobile-util-demo").Label(title).Style(
 					style.Width(style.Fill), style.MinHeight(50), style.Padding(8, 14), style.Gap(12),
 					style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
@@ -881,34 +939,39 @@ func (a *App) settingsNavigation(available func() bool) {
 		}
 		return adaptiveInk.Muted
 	})
+	const navPadTop, navPadBottom float32 = 4, 12
 	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
 		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
-		nav := ui.ScrollView().Key("settings-nav").Style(style.Grow(1), style.MinHeight(0)).TrackScroll(navSt)
-		a.glassSurface(nav)
-		a.bindScrollbar(nav)
-		nav.Children(func() {
-			ui.Column().Style(style.Padding(4, 10, 12, 10), style.Gap(2)).Children(func() {
-				settingsGroups(available, func(group settingsNavGroup) {
-					if group.title != nil {
-						ui.Text(group.title()).Role(ui.RoleHeading).Level(2).Style(
-							style.FontSize(11.5), style.FontWeight(600), style.TextColor(idle.Get),
-							style.SingleLine(true), style.Padding(12, 10, 3, 10))
-					}
-					for _, p := range group.pages {
-						if a.showSettingsPage(p) {
-							a.settingsNavItem(pageSel, navExtent, idle.Get, a.settingsPageForHost(p))
+		ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			nav := ui.ScrollView().Key("settings-nav").Style(
+				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+			).TrackScroll(navSt)
+			a.bindScrollbar(nav)
+			nav.Children(func() {
+				ui.Column().Style(style.Padding(navPadTop, 10, navPadBottom, 10), style.Gap(2)).Children(func() {
+					settingsGroups(available, func(group settingsNavGroup) {
+						if group.title != nil {
+							ui.Text(group.title()).Role(ui.RoleHeading).Level(2).Style(
+								style.FontSize(11.5), style.FontWeight(600), style.TextColor(idle.Get),
+								style.SingleLine(true), style.Padding(12, 10, 3, 10))
 						}
-					}
+						for _, p := range group.pages {
+							if a.showSettingsPage(p) {
+								a.settingsNavItem(nav, navSt, pageSel, navExtent, idle.Get, a.settingsPageForHost(p))
+							}
+						}
+					})
 				})
 			})
+			a.scrollGlassEdgeFade("settings-nav", nav, navSt, navPadTop, navPadBottom)
 		})
 	})
 	a.watchScroll("settings-nav", navSt)
 }
 
 // Settings' page, in DIPs: the navigation's width, the room either side of
-// the sections, and the widest they grow.
-const settingsNavWidth, settingsPad, settingsMaxWidth = 196, 28, 1160
+// the sections (tightened on compact/tablet panes), and the widest they grow.
+const settingsNavWidth, settingsPad, settingsCompactPad, settingsMaxWidth = 196, 28, 16, 1160
 
 // settingsPinRoom is how far below the page's top a section the navigation
 // brings up stops, and where the first one sits: clear of the band the top
@@ -1318,31 +1381,61 @@ func (a *App) followSections(area, contentEl ui.Element) {
 		if scrolling {
 			return
 		}
-		cur := ""
-		for _, group := range settingsNav {
-			for _, p := range group.pages {
-				if top, ok := f.tops[p.id]; ok && top+settingsPinRoom-yNow <= 96 {
-					cur = p.id
-				}
-			}
-		}
-		if maxY > 0 && yNow >= maxY-1 && f.page != "" {
-			// At the end the last sections cannot reach the top: the one asked
-			// for keeps its mark.
-			return
-		}
+		cur := a.sectionAtScroll(yNow, maxY)
 		f.page = cur
 		f.pageSig.Set(cur)
 	}, nil)
 }
 
-func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, p settingsPage) {
+// sectionAtScroll returns the section under the reading line, advancing the
+// probe smoothly across tail sections that cannot scroll to the top.
+func (a *App) sectionAtScroll(yNow, maxY float32) string {
+	const readingTop float32 = 96
+	f, cur := &a.set, ""
+	var lastTop float32
+	hasLast := false
+	for _, group := range settingsNav {
+		for _, p := range group.pages {
+			if top, ok := f.tops[p.id]; ok {
+				if top+settingsPinRoom-yNow <= readingTop {
+					cur = p.id
+				}
+				lastTop, hasLast = top, true
+			}
+		}
+	}
+	deficit := lastTop + settingsPinRoom - maxY - readingTop
+	if !hasLast || maxY <= 1 || deficit <= 0 {
+		return cur
+	}
+	if m := f.opening; m != nil && (m.span.Peek().end < len(m.order) || len(m.pending) > 0) {
+		return cur
+	}
+	tailStart := max(0, maxY-deficit)
+	if yNow <= tailStart && yNow < maxY-1 {
+		return cur
+	}
+	probe := readingTop + deficit + 2
+	if span := maxY - tailStart; span > 1 && yNow < maxY-1 {
+		probe = readingTop + max(0, min((yNow-tailStart)/span, 1))*deficit
+	}
+	for _, group := range settingsNav {
+		for _, p := range group.pages {
+			if top, ok := f.tops[p.id]; ok && top+settingsPinRoom-yNow <= probe {
+				cur = p.id
+			}
+		}
+	}
+	return cur
+}
+
+func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, p settingsPage) {
 	f := &a.set
 	title := p.label()
 	active := func() bool {
 		return pageSel.Is(p.id)
 	}
-	it := ui.ButtonBase().Key("nav-"+p.id).Label(title).Style(
+	it := ui.ButtonBase().Key("nav-"+p.id).Label(title).TooltipTruncated().Style(
 		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(9),
 		style.Radius(radiusControl), style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
@@ -1350,12 +1443,28 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[f
 		style.When(func() bool { return !active() }, style.Hover(style.Background(adaptiveInk.Track))),
 	)
 	// A deep link or a scroll of the main pane can select a row well
-	// outside a short navigation pane. Leave manual nav scrolling alone.
+	// outside a short navigation pane. Keep it clear of edge fades while
+	// leaving manual nav scrolling alone.
 	ui.Effect(func() {
 		if active() {
-			_ = navExtent.Get()
+			maxY := navExtent.Get()
 			it.Current(ui.CurrentLocation)
-			it.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+			nb, ib := nav.LayoutBounds(), it.LayoutBounds()
+			if nb.H > 0 && ib.H > 0 && maxY > 0 {
+				y := ui.Untrack(navSt.Y)
+				margin := min(scrollFade, max(0, (nb.H-ib.H)/2))
+				var dy float32
+				if ib.Y < nb.Y+margin {
+					dy = ib.Y - (nb.Y + margin)
+				} else if ib.Y+ib.H > nb.Y+nb.H-margin {
+					dy = (ib.Y + ib.H) - (nb.Y + nb.H - margin)
+				}
+				if target := max(0, min(y+dy, maxY)); math.Abs(float64(target-y)) > 0.5 {
+					navSt.ScrollTo(0, target)
+				}
+			} else {
+				it.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+			}
 		} else {
 			it.Current(ui.CurrentNone)
 		}
@@ -1378,6 +1487,9 @@ func (a *App) settingsNavItem(pageSel *ui.Selector[string], navExtent *ui.Memo[f
 			case ok:
 				f.gliding, f.glidePending = false, false
 				st.ScrollTo(0, target)
+				if math.Abs(float64(target-st.Y())) <= .5 && !st.Scrolling() {
+					f.pinY, f.pinMax, f.pinPending = target, limit, false
+				}
 			}
 		}
 	})
@@ -1460,7 +1572,7 @@ func (a *App) navMark(page string) (*ui.SVG, style.Color) {
 	case "account":
 		if st := accountState(sv.Wrapper, sv.WrapperErr); st.kind == pillBad {
 			return icCross, adaptiveInk.Bad
-		} else if st.problem != "" {
+		} else if st.problem != "" || activeAccountIssue(sv.Accounts) != accountIssueNone {
 			return icWarn, adaptiveInk.Warn
 		}
 	case "server":
@@ -1488,8 +1600,23 @@ func fieldBox(key string, value *ui.Signal[string], placeholder string, monoFace
 // in DIPs.
 const fieldPadX, fieldUnitGap = 10, 6
 
-// fieldBoxUnit is fieldBox with unit, when there is one, at its right.
-func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
+// fieldBoxAdornment wraps a non-focusable prefix/suffix inside an input box
+// (such as a unit label or search icon) at full inner height so clicking it
+// focuses the text input without stealing focus or adding a Tab stop.
+func fieldBoxAdornment(focus func(), pad style.Edges, children func()) ui.Element {
+	return ui.Row().Role(ui.RoleNone).KeepFocus().OnClick(focus).Style(
+		style.Height(style.Fill),
+		style.Align(style.Center),
+		style.Padding(pad),
+		style.NoShrink(true),
+		stTextCursor,
+	).Children(children)
+}
+
+// fieldBoxShell shares the outer inputRowBox frame, full-height TextInputBase
+// setup, and focus-frame reveal binding across fieldBox, fieldBoxUnit, and
+// fieldBoxSecret.
+func fieldBoxShell(key string, value *ui.Signal[string], placeholder string, monoFace bool, inPad, boxPad style.Edges, trailing func(ui.Element, *ui.TextInputElement)) (box ui.Element, in *ui.TextInputElement) {
 	box = inputRowBox("",
 		style.Grow(1),
 		style.Height(func() style.Length {
@@ -1498,49 +1625,44 @@ func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, mono
 			}
 			return style.Px(32)
 		}),
-		style.Padding(0, fieldPadX, 0, fieldPadX),
-		style.Gap(fieldUnitGap),
+		style.Padding(boxPad),
 	)
 	box.Children(func() {
 		in = ui.TextInputBase(value).Placeholder(placeholder)
-		attrs := []style.Attr{style.Grow(1), style.MinWidth(0)}
+		fontAttr := style.FontSize(13)
 		if monoFace {
-			attrs = append(attrs, style.Font(MonoFont), style.FontSize(12))
-		} else {
-			attrs = append(attrs, style.FontSize(13))
+			fontAttr = style.Of(style.Font(MonoFont), style.FontSize(12))
 		}
-		in.Key(key).Label(placeholder).FocusRing(false).Style(attrs...)
-		if unit != "" {
-			ui.Text(unit).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true))
+		in.Key(key).Label(placeholder).FocusRing(false).Style(
+			stSingleLineInput,
+			style.Padding(inPad),
+			fontAttr,
+		)
+		if trailing != nil {
+			trailing(box, in)
 		}
 	})
-	focusRingWhen(box, radiusControl, in.Focused)
+	bindInputFocusFrame(box, in.Element, radiusControl, inputFrameBorderHitSlop, in.Focused)
 	return box, in
+}
+
+// fieldBoxUnit is fieldBox with unit, when there is one, at its right.
+func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
+	if unit == "" {
+		return fieldBoxShell(key, value, placeholder, monoFace, style.Pad(0, fieldPadX, 0, fieldPadX), style.Pad(0), nil)
+	}
+	c := ui.Current()
+	return fieldBoxShell(key, value, placeholder, monoFace, style.Pad(0, fieldUnitGap, 0, fieldPadX), style.Pad(0), func(box ui.Element, in *ui.TextInputElement) {
+		fieldBoxAdornment(func() { focusInputFrame(c, box, in) }, style.Pad(0, fieldPadX, 0, 0), func() {
+			ui.Text(unit).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+		})
+	})
 }
 
 // fieldBoxSecret is fieldBox with an inline eye toggle button at its right edge
 // so secrets stay masked by default but can be revealed on demand.
 func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
-	box = inputRowBox("",
-		style.Grow(1),
-		style.Height(func() style.Length {
-			if phoneLayout() {
-				return style.Px(40)
-			}
-			return style.Px(32)
-		}),
-		style.Padding(0, 4, 0, fieldPadX),
-		style.Gap(4),
-	)
-	box.Children(func() {
-		in = ui.TextInputBase(value).Placeholder(placeholder)
-		attrs := []style.Attr{style.Grow(1), style.MinWidth(0)}
-		if monoFace {
-			attrs = append(attrs, style.Font(MonoFont), style.FontSize(12))
-		} else {
-			attrs = append(attrs, style.FontSize(13))
-		}
-		in.Password(func() bool { return !shown.Get() }).Key(key).Label(placeholder).FocusRing(false).Style(attrs...)
+	box, in = fieldBoxShell(key, value, placeholder, monoFace, style.Pad(0, 4, 0, fieldPadX), style.Pad(0, 4, 0, 0), func(_ ui.Element, _ *ui.TextInputElement) {
 		ui.DynamicOn(func() bool { return shown.Get() }, func(vis bool) {
 			ic := icEye
 			lbl := locales.ActionShow()
@@ -1557,7 +1679,7 @@ func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 				}),
 				style.Radius(radiusInner),
 				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
-				style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
+				stPointerCursor, style.Hover(style.Background(adaptiveInk.Wash)),
 			).OnClick(func() {
 				shown.Set(!shown.Peek())
 			}).Children(func() {
@@ -1565,7 +1687,7 @@ func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 			})
 		})
 	})
-	focusRingWhen(box, radiusControl, in.Focused)
+	in.Password(func() bool { return !shown.Get() })
 	return box, in
 }
 

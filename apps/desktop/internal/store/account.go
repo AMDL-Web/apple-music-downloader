@@ -33,6 +33,7 @@ type Login struct {
 	// and frees the account for the next one.
 	cancel    context.CancelFunc
 	accountID string // existing account being signed in again, including across 2FA
+	username  string // Apple ID submitted in StartLogin, including across 2FA
 }
 
 // loginAnswer is the LoggedInResponse or NeedsTwoStepResponse schema.
@@ -47,6 +48,7 @@ func (s *Store) StartLogin(user, pass string) {
 	if s.client == nil || s.Login.Busy {
 		return
 	}
+	s.Login.username = strings.TrimSpace(user)
 	s.Login.accountID = s.loginAccountID(user)
 	s.loginStep("/api/v1/wrapper/login", map[string]string{"username": user, "password": pass})
 }
@@ -79,6 +81,7 @@ func (s *Store) CancelLogin() {
 	}
 	s.Login = Login{}
 	s.markDirty(DirtyLogin)
+	s.clearPendingDeviceSlotsReopen()
 }
 
 func (s *Store) loginStep(path string, body any) {
@@ -128,22 +131,31 @@ func (s *Store) loginStep(path string, body any) {
 			case ans.Status == "needs_2fa":
 				l.LoginID = ans.LoginID
 			default:
+				loggedInID, loggedInUser := l.accountID, l.username
 				if hasRefreshedAccounts && s.accountsCurrent(version) {
 					s.Server.Accounts = refreshedAccounts
 					s.accountsRead = s.now()
 					s.accountListChanged()
 				}
-				if id := l.accountID; id != "" {
-					delete(s.AccountSubs, id)
-					if a := s.account(id); a != nil && a.Enabled && a.State == client.AccountActive && !a.NeedsLogin {
-						s.EnsureAccountSubscription(id, false)
+				if loggedInID != "" {
+					delete(s.AccountSubs, loggedInID)
+					if a := s.account(loggedInID); a != nil && a.Enabled && a.State == client.AccountActive && !a.NeedsLogin {
+						s.EnsureAccountSubscription(loggedInID, false)
 					}
+				}
+				matchedID := loggedInID
+				if matchedID == "" && loggedInUser != "" {
+					matchedID = s.loginAccountID(loggedInUser)
 				}
 				*l = Login{}
 				s.setNotice(locales.StoreSignedIn(), false)
-				if s.DeviceSlots.ReopenAfterLogin && s.DeviceSlots.AccountID != "" {
-					id, label, appleID := s.DeviceSlots.AccountID, s.DeviceSlots.Label, s.DeviceSlots.AppleID
-					s.OpenDeviceSlots(id, label, appleID)
+				if s.DeviceSlots.ReopenAfterLogin {
+					if s.loginMatchesDeviceSlots(matchedID, loggedInUser) {
+						id, label, appleID := s.DeviceSlots.AccountID, s.DeviceSlots.Label, s.DeviceSlots.AppleID
+						s.OpenDeviceSlots(id, label, appleID)
+					} else {
+						s.clearPendingDeviceSlotsReopen()
+					}
 				}
 			}
 			s.markDirty(DirtyLogin)
@@ -223,6 +235,7 @@ func (s *Store) accountsCurrent(version uint64) bool {
 func (s *Store) accountListChanged() {
 	s.markDirty(DirtyServer | DirtySearch)
 	s.followSearchOwner()
+	s.onRecognizeAccountChanged()
 }
 
 // AccountChanging reports whether a change to an account waits for its
@@ -490,11 +503,43 @@ func (s *Store) ArmReopenDeviceSlots() {
 
 // CloseDeviceSlots closes the Manage Devices modal.
 func (s *Store) CloseDeviceSlots() {
+	if !s.DeviceSlots.Open {
+		s.DeviceSlots = DeviceSlotsState{seq: s.DeviceSlots.seq}
+		s.markDirty(DirtyServer)
+		return
+	}
 	s.DeviceSlots.Open = false
 	s.DeviceSlots.Loading = false
 	s.DeviceSlots.RemovingGUID = ""
 	s.DeviceSlots.ReopenAfterLogin = false
 	s.markDirty(DirtyServer)
+}
+
+func (s *Store) clearPendingDeviceSlotsReopen() {
+	if !s.DeviceSlots.ReopenAfterLogin {
+		return
+	}
+	if s.DeviceSlots.Open {
+		s.DeviceSlots.ReopenAfterLogin = false
+	} else {
+		s.DeviceSlots = DeviceSlotsState{seq: s.DeviceSlots.seq}
+	}
+	s.markDirty(DirtyServer)
+}
+
+func (s *Store) loginMatchesDeviceSlots(accountID, username string) bool {
+	ds := s.DeviceSlots
+	if ds.AccountID == "" {
+		return false
+	}
+	if accountID != "" {
+		return accountID == ds.AccountID
+	}
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return false
+	}
+	return username == ds.AccountID || (ds.AppleID != "" && strings.EqualFold(username, strings.TrimSpace(ds.AppleID)))
 }
 
 // RefreshDeviceSlots reloads remote device slots for the open dialog's account.

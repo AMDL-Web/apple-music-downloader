@@ -145,38 +145,6 @@ func (a *App) spatialAvailability() spatialAvailability {
 	)
 }
 
-func (a *App) spatialAvailabilityPeek() spatialAvailability {
-	p := a.Player
-	if p == nil {
-		return spatialUnavailable
-	}
-	st := p.status.Peek()
-	var list []playerstate.TrackStream
-	if p.streamsSong == trackStreamsKey(p.current.Peek(), st.ID) {
-		list = p.streamsSig.Peek()
-	}
-	if cur, hasCur := currentStatusStream(st); hasCur {
-		found := false
-		for _, item := range list {
-			if item.Slot == cur.Slot && (cur.Slot != playerstate.SlotLocal || item.LocalIndex == cur.LocalIndex) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			list = append([]playerstate.TrackStream{cur}, list...)
-		}
-	}
-	return a.evaluateSpatialAvailability(
-		p.current.Peek(),
-		st,
-		list,
-		p.streamsResolved.Peek(),
-		p.streamsFailed.Peek(),
-		p.streamsLoading.Peek(),
-	)
-}
-
 // spatialStage renders AMDL's native interactive Dolby Atmos 3D acoustic dome,
 // frosted-glass acoustic tuning controls, slim 16-channel spectrum solo ribbon,
 // and calm bottom controls dock. Persistent Collapse, Volume, and Pane Switcher
@@ -387,20 +355,27 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 	// Automatically switch to the native Dolby Atmos EC-3 stream (local or
 	// online) when entering the Spatial Stage on a stereo track that offers
 	// one, so the user doesn't have to click a second confirmation button.
-	ui.Effect(func() {
+	type autoSwitchKey struct {
+		id     string
+		target playerstate.StreamSwitch
+		ok     bool
+	}
+	ui.Watch(func() autoSwitchKey {
 		active := p.pane.Get() == spatialPane && p.expanded.Get()
 		id := p.status.Get().ID
 		isEC3 := ec3Active()
 		target, canAtmos := a.atmosEC3Target()
-		switching := p.SwitchingStream.Get()
+		switching := p.SwitchingStream.Get().Slot
 		if !active || id == "" || isEC3 || !canAtmos || switching != "" || p.SwitchStream == nil {
+			return autoSwitchKey{}
+		}
+		return autoSwitchKey{id: id, target: target, ok: true}
+	}, func(k, _ autoSwitchKey) {
+		if !k.ok || autoSwitchedID == k.id {
 			return
 		}
-		if autoSwitchedID == id {
-			return
-		}
-		autoSwitchedID = id
-		p.SwitchStream(target)
+		autoSwitchedID = k.id
+		p.SwitchStream(k.target)
 	})
 	ui.Watch(a.spatialControlLive, func(ctrl, _ *playerstate.SpatialControl) {
 		active := p.pane.Peek() == spatialPane && p.expanded.Peek()
@@ -432,16 +407,6 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 	ui.OnCleanup(func() {
 		setInteractive(nil, false)
 	})
-	if p.pane.Peek() == spatialPane && p.expanded.Peek() {
-		ctrl := a.spatialControl()
-		setInteractive(ctrl, true)
-		syncFromCtrl(ctrl)
-		if cur := p.current.Peek(); cur.ID != "" {
-			a.ensureTrackStreams(cur)
-		} else if id := p.status.Peek().ID; id != "" {
-			a.ensureTrackStreams(listening.Track{ID: id})
-		}
-	}
 
 	root := ui.Column().Key("spatial-stage").Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
@@ -776,7 +741,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 				moved := stage.dragMoved
 				btn := stage.dragButton
 				stage.dragging = false
-				if wasDrag && !moved {
+				if e.Kind == ui.PointerRelease && wasDrag && !moved {
 					if idx := stage.hitOrbAt(e.X, e.Y); idx >= 0 {
 						if btn == 1 || e.Mods&ui.Alt != 0 {
 							toggleMute(idx)
@@ -876,14 +841,18 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 		).DragWindow()
 		spatialEdgeChrome(topChrome, .48, -10).Children(func() {
 			// Compact cover + song identity anchored cleanly beside Collapse.
-			ui.Row().Style(s.Align(s.Center), s.Gap(9), s.When(narrowStage, s.Grow(1), s.Shrink(1)), s.MinWidth(0), s.MaxWidth(300)).Children(func() {
+			ui.Row().Style(
+				s.Align(s.Center), s.Gap(9), s.Shrink(1), s.MinWidth(0),
+				s.When(narrowStage, s.Grow(1)),
+				s.When(func() bool { return !narrowStage() }, s.MaxWidth(360)),
+			).Children(func() {
 				ui.Box().Style(s.Width(30), s.Height(30), s.Radius(7), s.Overflow(s.Clip), s.NoShrink(true)).Children(func() {
 					ui.DynamicOn(func() string { return p.Current().Cover }, func(string) {
 						a.playerCover(p.current.Peek(), 30)
 					})
 				})
-				ui.Column().Style(s.When(narrowStage, s.Grow(1), s.Shrink(1)), s.MinWidth(0), s.Gap(1)).Children(func() {
-					ui.Text(func() string { return p.Current().Title }).Style(
+				ui.Column().Style(s.Shrink(1), s.When(narrowStage, s.Grow(1)), s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(func() string { return p.Current().Title }).TooltipTruncated().Style(
 						s.FontSize(13), s.FontWeight(650), s.TextColor(deckWhite), s.SingleLine(true), s.Ellipsis("…"),
 					)
 					ui.Text(func() string {
@@ -891,7 +860,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 							return st
 						}
 						return p.Current().Artist
-					}).Style(
+					}).TooltipTruncated().Style(
 						s.FontSize(11), s.FontWeight(550), s.FontFeatures("tnum"), s.SingleLine(true), s.Ellipsis("…"),
 						s.TextColor(deckMuted), s.When(ec3Active, s.TextColor(spatialGold.Alpha(0.92))),
 					)
@@ -1006,7 +975,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 
 func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 	p := a.Player
-	switching := func() bool { return p.SwitchingStream.Get() != "" }
+	switching := func() bool { return p.SwitchingStream.Get().Slot != "" }
 	loading := func() bool { return p.streamsLoading.Get() || switching() }
 	// Freeze shape and text once EC-3 becomes active so the exiting glass
 	// surface fades out cleanly instead of morphing on its final frames.
@@ -1070,7 +1039,7 @@ func (a *App) spatialNonEC3Prompt(ec3Active, hasAtmos func() bool) {
 				Style(
 					s.Height(32), s.Padding(0, 16), s.Radius(16),
 					s.Background(deckWhite.Alpha(0.94)), s.Align(s.Center), s.Justify(s.Center),
-					s.Cursor(s.CursorPointer), s.Hover(s.Opacity(0.90)), s.Pressed(s.Scale(0.97)),
+					stPointerCursor, s.Hover(s.Opacity(0.90)), s.Pressed(s.Scale(0.97)),
 					s.Disabled(s.Opacity(0.55)), ui.Animate(deckTouch),
 				)
 			btn.Children(func() {
@@ -1199,17 +1168,29 @@ func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[boo
 			// Hairline divider.
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
 			// Focus & Height sliders (matching player_slider.go expanding-capsule style).
-			spatialPopoverSlider("spatial-focus", locales.PlayerSpatialFocus(), stage.focus, 0, 1, 0.05, func(v float64) string {
+			// Size the shared label column to fit both localized slider labels
+			// (e.g. Japanese "フォーカス") without truncation while keeping tracks aligned.
+			sliderLabelStyle := s.Of(s.FontSize(12), s.FontWeight(600), s.SingleLine(true))
+			sliderLabelW := func() float32 {
+				ctx := ui.Current()
+				_ = ctx.Locale()
+				w := max(
+					ctx.ShapeText(locales.PlayerSpatialFocus(), sliderLabelStyle, 0).Width,
+					ctx.ShapeText(locales.PlayerSpatialHeight(), sliderLabelStyle, 0).Width,
+				)
+				return max(44, float32(math.Ceil(float64(w)))+4)
+			}
+			spatialPopoverSlider("spatial-focus", locales.PlayerSpatialFocus(), sliderLabelW, stage.focus, 0, 1, 0.05, func(v float64) string {
 				return fmt.Sprintf("%.0f%%", v*100)
 			}, pushTuning)
-			spatialPopoverSlider("spatial-height", locales.PlayerSpatialHeight(), stage.height, 1.0, 3.0, 0.1, func(v float64) string {
+			spatialPopoverSlider("spatial-height", locales.PlayerSpatialHeight(), sliderLabelW, stage.height, 1.0, 3.0, 0.1, func(v float64) string {
 				return fmt.Sprintf("%.1f×", v)
 			}, pushTuning)
 			// Hairline divider.
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
 			// Acoustic rendering controls (Room externalization + Dynamics).
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(locales.PlayerSpatialRoom()).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.88)), s.Width(44), s.SingleLine(true))
+				ui.Text(locales.PlayerSpatialRoom()).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.88)), s.MinWidth(44), s.NoShrink(true), s.SingleLine(true))
 				ui.Spacer()
 				spatialRoomSegmented(roomSig, onPickRoom)
 			})
@@ -1291,9 +1272,12 @@ func spatialPopoverToggle(key, label string, active func() bool, click func()) {
 
 // spatialPopoverSlider uses AMDL's exact player_slider.go expanding-capsule
 // geometry (round stroke growing smoothly on hover/drag, no separate round knob).
-func spatialPopoverSlider(key, label string, val *ui.Signal[float64], minV, maxV, step float64, formatVal func(float64) string, onChange func()) {
+func spatialPopoverSlider(key, label string, labelW func() float32, val *ui.Signal[float64], minV, maxV, step float64, formatVal func(float64) string, onChange func()) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.Text(label).AccessHidden(true).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.88)), s.Width(44), s.SingleLine(true))
+		ui.Text(label).AccessHidden(true).Style(
+			s.FontSize(12), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.88)),
+			s.Width(func() s.Length { return s.Px(labelW()) }), s.NoShrink(true), s.SingleLine(true),
+		)
 		const inset = float32(5)
 		track := ui.SliderBase(val, func() float64 { return minV }, func() float64 { return maxV }, ui.SliderOptions{Step: step}).
 			Key(key).Label(label).Value(func() string { return formatVal(val.Get()) }).
@@ -1334,7 +1318,7 @@ func spatialPopoverSlider(key, label string, val *ui.Signal[float64], minV, maxV
 		})
 		ui.Effect(func() { _ = val.Get(); _ = touch.Get(); track.Repaint() })
 		ui.Text(func() string { return formatVal(val.Get()) }).Style(
-			s.FontSize(11.5), s.TextColor(deckMuted), s.FontFeatures("tnum"), s.Width(36), s.TextAlign(s.End), s.SingleLine(true),
+			s.FontSize(11.5), s.TextColor(deckMuted), s.FontFeatures("tnum"), s.MinWidth(40), s.NoShrink(true), s.TextAlign(s.End), s.SingleLine(true),
 		)
 	})
 }

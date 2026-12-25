@@ -141,6 +141,27 @@ func (a *App) appleSongPlay(item func() domain.AppleLibraryItem) {
 	})
 }
 
+func (a *App) playAppleLibraryVideo(it domain.AppleLibraryItem) {
+	if a.Player == nil || !a.Player.CanPlayVideo() || !ampapi.IsCatalogID(it.CatalogID) {
+		return
+	}
+	account := a.appleLibraryAccount()
+	t := listening.Track{
+		ID:         it.CatalogID,
+		Title:      it.Name,
+		Artist:     it.ArtistName,
+		Album:      it.AlbumName,
+		Cover:      it.ArtworkURL,
+		Account:    account,
+		Storefront: firstNonEmptyStr(a.Store.PlaybackStorefront(it.URL, account), a.Store.SearchRegion()),
+		Duration:   time.Duration(it.DurationMS) * time.Millisecond,
+		IsVideo:    true,
+	}
+	t.AlbumID = songAlbumID("", it.CatalogID, it.URL)
+	a.Player.play([]listening.Track{t}, 0)
+	a.Player.expanded.Set(true)
+}
+
 func (a *App) appleTilePlay(kind string, item func() domain.AppleLibraryItem) {
 	p := a.Player
 	if p == nil {
@@ -168,11 +189,7 @@ func (a *App) appleTilePlay(kind string, item func() domain.AppleLibraryItem) {
 		b.OnClick(func() {
 			it := item()
 			if kind == "music-videos" {
-				if p.CanPlayVideo() {
-					if h, ok := a.appleHit(kind, it); ok {
-						a.playVideoHit(h)
-					}
-				}
+				a.playAppleLibraryVideo(it)
 				return
 			}
 			if p.Enabled() {
@@ -214,7 +231,7 @@ func (a *App) playApplePage(h client.SearchHit, from store.PageSource) {
 		st.Volume = volume
 	}
 	preview := listening.Track{Title: hitName(h), Artist: h.ArtistName, Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: from.Account}
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	p.Begin([]listening.Track{preview}, listening.Start{Volume: st.Volume, Repeat: st.Repeat, Shuffle: st.Shuffle})
 	account := a.Store.Library.AppleAccount
 	p.resumePage = func() {

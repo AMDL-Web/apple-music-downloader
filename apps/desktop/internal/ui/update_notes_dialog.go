@@ -40,6 +40,19 @@ func (a *App) updateNotesDialog() {
 			a.updateNotesOpen = false
 		}
 	})
+	ui.Watch(func() bool {
+		if !a.sig.updateNotesOpen.Get() {
+			return false
+		}
+		_ = a.sig.revUpdater.Get()
+		_ = a.sig.appRuntime.Get()
+		return a.Updater == nil || a.Updater.Available == nil
+	}, func(invalid, _ bool) {
+		if invalid {
+			a.updateNotesOpen = false
+			a.sig.updateNotesOpen.Set(false)
+		}
+	})
 	a.dialogBase(a.sig.updateNotesOpen, func(_, panel ui.Element) {
 		panel.Key("update-notes-dialog").Style(
 			a.dialogWidth(640),

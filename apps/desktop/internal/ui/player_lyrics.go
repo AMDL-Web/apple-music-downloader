@@ -195,7 +195,7 @@ func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, wi
 				break
 			}
 		}
-		if done == len(lines) {
+		if done == len(lines) && !ready.Peek() {
 			ready.Set(true)
 		}
 	}
@@ -208,6 +208,9 @@ func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, wi
 		return done < goal && done < len(lines)
 	})
 	pump.Stop()
+	// Warm mounts shape the first viewport immediately inside Watch's initial
+	// apply (outside owned-write scope), then continue through the pump.
+	firstRun := true
 	ui.Watch(func() int {
 		progress := unit((travel.Get() - start) / (end - start))
 		return max(goal, int(progress*float32(len(lines))))
@@ -215,22 +218,18 @@ func prepareLyricFacesWithBudget(c *ui.Context, lines []listening.Line, font, wi
 		if n > goal {
 			goal = n
 		}
-		if done < goal {
-			step(goal)
-			if done < goal && done < len(lines) {
-				pump.Start()
-			}
+		limit := goal
+		if firstRun && travel.Peek() >= 1 {
+			limit = visHi
 		}
-	})
-	// Warm mounts still shape the first viewport immediately, then continue
-	// through the same frame-budgeted pump for the remaining verses.
-	if travel.Peek() >= 1 {
-		goal = len(lines)
-		step(visHi)
-		if done < goal {
+		firstRun = false
+		if done < limit {
+			step(limit)
+		}
+		if done < goal && done < len(lines) {
 			pump.Start()
 		}
-	}
+	})
 	return faces, ready.Get
 }
 
@@ -241,16 +240,22 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, sca
 	width := size.Width - 2*padX
 	scroll := ui.NewScrollState()
 	list := ui.ScrollView().FractionalScroll().Key("lyrics").Style(s.Width(s.Fill), s.Height(s.Fill), reveal).TrackScroll(scroll)
-	fadeValues := edgeFade.NewValues()
-	fadeTop, fadeBottom := edgeFade.Uniform("Top"), edgeFade.Uniform("Bottom")
-	ui.Effect(func() {
-		if c.PreparingGPU() {
-			list.Effect(nil)
-			return
-		}
-		fadeValues.Float(fadeTop, size.Height*.16).Float(fadeBottom, size.Height*.21)
-		list.Effect(edgeFade.Effect(shader.Options{Values: fadeValues}))
-	})
+	installFade := func() {
+		values := edgeFade.NewValues()
+		values.Float(edgeFade.Uniform("Top"), size.Height*.16).Float(edgeFade.Uniform("Bottom"), size.Height*.21)
+		list.Effect(edgeFade.Effect(shader.Options{Values: values}))
+	}
+	// PreparingGPU only has a dependency during startup. Once the device
+	// is ready (or on a software host), the effect can be installed directly.
+	if ui.Untrack(c.PreparingGPU) {
+		ui.Watch(c.PreparingGPU, func(waiting, _ bool) {
+			if !waiting {
+				installFade()
+			}
+		})
+	} else {
+		installFade()
+	}
 	clock := lyricClock{p.State.Peek(), c.Now()}
 	initial := lyrics.IndexAt(lines, clock.st.Position)
 	if still {

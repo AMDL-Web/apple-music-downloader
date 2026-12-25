@@ -5,15 +5,26 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/outputrule"
 )
+
+func resetTestLocale() {
+	rst := stillTester(func() {}, 10, 10)
+	rst.SetLocale("")
+	rst.Close()
+}
 
 func setTestLocale(t *testing.T, tag string) {
 	t.Helper()
+	resetTestLocale()
 	t.Setenv("MYGO_LOCALE", tag)
+	t.Cleanup(resetTestLocale)
 }
 
 func TestLocaleHotSwitchUpdatesScreens(t *testing.T) {
@@ -148,4 +159,57 @@ func TestRegionNameLocalized(t *testing.T) {
 		t.Fatalf("ja region.Name(us) = %q, want localized Japanese name", got)
 	}
 	setTestLocale(t, "en")
+}
+
+func TestRuleConditionLabelFollowsEditorLocale(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, loc := range locales.Supported {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+			got := ruleConditionLabel("album_id")
+			if (loc == "en" && got != "Album ID") || (loc != "en" && (got == "" || got == "Album ID")) {
+				t.Errorf("[%s] ruleConditionLabel(album_id) = %q", loc, got)
+			}
+			a, _ := newTestApp(remoteSettings())
+			a.GoSettings("rules")
+			a.openRuleSheet(&client.Rule{
+				ID: "r-album-id", Name: "Album ID check",
+				Conditions: []outputrule.Condition{{Field: "album_id", Op: "eq", Value: "1440857781"}},
+			}, "")
+			tt := stillTester(a.View, 1280, 800)
+			defer func() { tt.SetLocale(""); tt.Close() }()
+			tt.SetLocale(loc)
+			tt.Frame()
+			if !tt.HasText(got) {
+				t.Errorf("[%s] rule editor missing condition label %q", loc, got)
+			}
+		})
+	}
+}
+
+func TestLocaleCleanupOrderIndependence(t *testing.T) {
+	ui.TakeTurn(t)
+	// Subtest 1 simulates a test that switches UI locale via Tester.SetLocale
+	// alongside setTestLocale without calling SetLocale("") itself.
+	t.Run("set-test-locale-cleans-tester-override", func(t *testing.T) {
+		setTestLocale(t, "ja")
+		tt := stillTester(func() { ui.Text(locales.NavHome()) }, 200, 40)
+		tt.SetLocale("ja")
+		tt.Frame()
+		tt.Close()
+		if got := locales.Current(); got != "ja" {
+			t.Fatalf("inside subtest locales.Current() = %q, want ja", got)
+		}
+	})
+	// After subtest cleanup, process-wide locale must follow MYGO_LOCALE again
+	// instead of remaining stuck on "ja" or "en".
+	t.Run("subsequent-test-sees-MYGO_LOCALE", func(t *testing.T) {
+		t.Setenv("MYGO_LOCALE", "zh-Hans")
+		if got := locales.Current(); got != "zh-Hans" {
+			t.Fatalf("leaked locale override after setTestLocale cleanup: got %q, want zh-Hans", got)
+		}
+		if got := region.Name("jp"); got == "Japan" || got == "" {
+			t.Fatalf("zh-Hans region.Name(jp) = %q, want localized Chinese name", got)
+		}
+	})
 }

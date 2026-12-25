@@ -23,7 +23,7 @@ func (a *App) recognizeWaveButton(diameter func() float32, label func() string, 
 	field.Children(func() {
 		key = ui.ButtonBase().Key("recognize-medallion").Label(label).Disabled(disabled).
 			Style(style.Width(side), style.Height(side), style.Radius(radiusFull),
-				style.Cursor(style.CursorPointer), style.Hover(style.Scale(1.035)),
+				stPointerCursor, style.Hover(style.Scale(1.035)),
 				style.Pressed(style.Scale(.96)), ui.Animate(&ui.Transition{
 					Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Pose: true,
 				})).OnClick(click)
@@ -44,7 +44,7 @@ func (a *App) recognizeWaveButton(diameter func() float32, label func() string, 
 			level.Set(target)
 		}
 	})
-	ui.Watch(func() bool { _ = a.sig.revRecognize.Get(); return r.Listening }, func(on, _ bool) {
+	ui.Watch(func() bool { _ = a.sig.revRecognize.Get(); return r.Listening || r.Busy }, func(on, _ bool) {
 		if c.Preferences().ReduceMotion || !a.PageMotion {
 			active.Jump(pick[float32](on, 1, 0))
 		} else {
@@ -102,7 +102,7 @@ func (a *App) recognizeWaveButton(diameter func() float32, label func() string, 
 			{At: 1, Color: white.Alpha(.66)},
 		}}, rad)
 		p.Border(b, white.Alpha(.52), 1, rad)
-		if a.StartAudioCapture == nil {
+		if a.StartAudioCapture == nil && !r.Busy {
 			p.Icon(icFolder, ui.Rect{X: b.X + .32*b.W, Y: b.Y + .32*b.H, W: .36 * b.W, H: .36 * b.H}, white)
 			return
 		}

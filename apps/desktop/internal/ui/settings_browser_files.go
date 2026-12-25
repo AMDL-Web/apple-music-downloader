@@ -293,7 +293,7 @@ func (a *App) browserFilesRow(files *BrowserFiles) {
 					return msg
 				}
 				return help()
-			}).Style(style.FontSize(12), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(func() style.Color {
+			}).Style(style.FontSize(12), settingsHelpTextStyle(), style.TextColor(func() style.Color {
 				s := status.Get()
 				if op.Get().failure != "" || s.MirrorError != "" || s.ZipError != "" {
 					return adaptiveInk.Bad

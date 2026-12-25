@@ -7417,6 +7417,18 @@ func (msgs Messages) SettingsThemeChooseImage() string {
 	return Catalog.Format(msgs.locale, "settingsThemeChooseImage", nil)
 }
 
+// SettingsThemeInvalidImage says "Choose a JPEG, PNG, or WebP image up to 12 MiB."
+// in the language the app shows.
+func SettingsThemeInvalidImage() string {
+	return Catalog.Say("settingsThemeInvalidImage", nil)
+}
+
+// SettingsThemeInvalidImage says "Choose a JPEG, PNG, or WebP image up to 12 MiB."
+// in the language of msgs.
+func (msgs Messages) SettingsThemeInvalidImage() string {
+	return Catalog.Format(msgs.locale, "settingsThemeInvalidImage", nil)
+}
+
 // SettingsThemeUploading says "Uploading…"
 // in the language the app shows.
 func SettingsThemeUploading() string {
@@ -16825,6 +16837,18 @@ func (msgs Messages) RuleAlbumTitle() string {
 	return Catalog.Format(msgs.locale, "ruleAlbumTitle", nil)
 }
 
+// RuleAlbumID says "Album ID"
+// in the language the app shows.
+func RuleAlbumID() string {
+	return Catalog.Say("ruleAlbumID", nil)
+}
+
+// RuleAlbumID says "Album ID"
+// in the language of msgs.
+func (msgs Messages) RuleAlbumID() string {
+	return Catalog.Format(msgs.locale, "ruleAlbumID", nil)
+}
+
 // RuleGenre says "Genre"
 // in the language the app shows.
 func RuleGenre() string {
@@ -18637,13 +18661,13 @@ func (msgs Messages) FieldOptMVAudioAC3() string {
 	return Catalog.Format(msgs.locale, "fieldOptMVAudioAC3", nil)
 }
 
-// DrmPoolPrivacyHint says "Stored privately on backend; excluded from config and logs."
+// DrmPoolPrivacyHint says "Backend-only; excluded from config and logs."
 // in the language the app shows.
 func DrmPoolPrivacyHint() string {
 	return Catalog.Say("drmPoolPrivacyHint", nil)
 }
 
-// DrmPoolPrivacyHint says "Stored privately on backend; excluded from config and logs."
+// DrmPoolPrivacyHint says "Backend-only; excluded from config and logs."
 // in the language of msgs.
 func (msgs Messages) DrmPoolPrivacyHint() string {
 	return Catalog.Format(msgs.locale, "drmPoolPrivacyHint", nil)
@@ -21119,6 +21143,18 @@ func RecognizeStop() string {
 // in the language of msgs.
 func (msgs Messages) RecognizeStop() string {
 	return Catalog.Format(msgs.locale, "recognizeStop", nil)
+}
+
+// RecognizeRateLimited says "Too many requests. Try again later."
+// in the language the app shows.
+func RecognizeRateLimited() string {
+	return Catalog.Say("recognizeRateLimited", nil)
+}
+
+// RecognizeRateLimited says "Too many requests. Try again later."
+// in the language of msgs.
+func (msgs Messages) RecognizeRateLimited() string {
+	return Catalog.Format(msgs.locale, "recognizeRateLimited", nil)
 }
 
 // RecognizeListeningTitle says "Listening…"

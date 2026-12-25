@@ -6,7 +6,7 @@
 package ui
 
 import (
-	"runtime"
+	"context"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
@@ -285,6 +285,9 @@ type App struct {
 	// PickImageFile opens a native or browser file chooser for PNG/JPEG/WebP
 	// theme background images and invokes done on the UI thread.
 	PickImageFile func(done func(name, contentType string, data []byte, err string))
+	// PickCoverImageFile opens a native or browser file chooser for JPEG/PNG
+	// cloud upload cover artwork (up to 32 MiB) and invokes done on the UI thread.
+	PickCoverImageFile func(done func(name, contentType string, data []byte, err string))
 	// PickDRMFile opens a native or browser file chooser for PlayReady (.prd)
 	// or Widevine (.wvd) device credentials and invokes done on the UI thread.
 	PickDRMFile func(done func(name string, data []byte, err string))
@@ -304,7 +307,7 @@ type App struct {
 	ReadRecognizePath func(path string, done func(name string, data []byte, err string))
 	// DecodeRecognizeAudio optionally decodes audio to 16 kHz mono PCM on the
 	// client (used in browser Wasm to avoid uploading raw audio files).
-	DecodeRecognizeAudio func(name string, data []byte, done func(pcm []int16, err string))
+	DecodeRecognizeAudio func(ctx context.Context, name string, data []byte, done func(pcm []int16, err string))
 	// StartAudioCapture begins live 16 kHz mono capture from either the
 	// microphone or system loopback audio and returns an idempotent stop
 	// function that immediately releases the hardware input.
@@ -316,8 +319,11 @@ type App struct {
 	// a browser tab (macOS/Linux Chromium) rather than whole-OS system audio.
 	SystemAudioIsTabOnly bool
 	// micStop holds the active capture stop handle, if any.
-	micStop func()
-	micSeq  uint64
+	micStop            func(resumePlayer bool)
+	micSeq             uint64
+	micPlayback        recognizePlayback
+	recognizeSource    AudioCaptureSource
+	recognizeSourceSet bool
 	// DemoScenario, when non-nil in interactive demo / WASM builds (never in
 	// -shots or tests), handles switching upgrade guide showcase scenarios.
 	DemoScenario func(name string)
@@ -483,6 +489,8 @@ type App struct {
 	dropSince   time.Time
 	dropSeq     uint64
 	dropConnGen uint64
+	// A native folder picker can outlive a screen or a setup mode switch.
+	folderPickSeq uint64
 	// hookAsk is the hook sheet that is up, or nil.
 	hookAsk *hookSheet
 	// ruleAsk is the processing-rule sheet that is up, or nil.
@@ -637,7 +645,7 @@ func (a *App) tokensFor(c *ui.Context) *Tokens {
 // browsers do not immediately pop up the on-screen keyboard on entry; explicit
 // actions (tapping the field or pressing Cmd/Ctrl+L) still focus it.
 func (a *App) autoFocusHome() bool {
-	return runtime.GOOS != "js" && !a.BrowserConsole && a.BrowserDemo == nil && !a.isTouchNow()
+	return !a.isBrowserHost() && !a.isTouchNow()
 }
 
 // Go switches the main window to a screen, forgetting where Back would
@@ -653,6 +661,9 @@ func (a *App) goScreen(s Screen, focusHome bool) {
 
 func (a *App) goScreenAllowed(s Screen, focusHome bool) {
 	if s == ScreenSettings && a.sig.ctx != nil && a.Screen != ScreenSettings && a.Screen != ScreenSetup && a.settingsNeedsWarm() {
+		if a.Screen == ScreenRecognize || a.micStop != nil {
+			a.endRecognition(true)
+		}
 		if a.Settings.Mode == "" && !a.set.pinSet {
 			a.showSection("connection")
 		}
@@ -663,7 +674,57 @@ func (a *App) goScreenAllowed(s Screen, focusHome bool) {
 	a.enterScreenNow(s, focusHome)
 }
 
+// dismissScreenDialogs clears transient screen-scoped modal state when leaving
+// prev so unmounted dialogs never resurrect upon returning, without touching
+// unsaved form drafts.
+func (a *App) dismissScreenDialogs(prev, next Screen) {
+	if prev == next {
+		return
+	}
+	switch prev {
+	case ScreenLibrary:
+		if a.Store != nil && a.Store.Library.Bulk.Open {
+			a.Store.CloseAppleBulkDownload()
+		}
+		if a.lib.bulkOpen != nil && a.lib.bulkOpen.Peek() {
+			a.lib.bulkOpen.Set(false)
+		}
+	case ScreenSettings:
+		if a.Store != nil {
+			a.Store.DismissMediaCDNCheck()
+		}
+		a.set.dismissSyncGuide()
+		a.set.edit.closeConfirm()
+		a.dismissAccountSectionDialogs()
+	}
+}
+
+func (a *App) dismissAccountSectionDialogs() {
+	a.set.login.logoutOpen = false
+	if a.set.login.logoutOpenSig != nil && a.set.login.logoutOpenSig.Peek() {
+		a.set.login.logoutOpenSig.Set(false)
+	}
+	if a.Store != nil && a.Store.DeviceSlots.Open {
+		a.Store.CloseDeviceSlots()
+	}
+}
+
+// All navigation paths, including Back and forced setup, retire dialogs
+// and pending recognition callbacks owned by the screen being left.
+func (a *App) setScreen(next Screen) {
+	previous := a.Screen
+	if previous != next {
+		a.folderPickSeq++
+	}
+	a.Screen = next
+	a.dismissScreenDialogs(previous, next)
+	if next != ScreenRecognize && (previous == ScreenRecognize || a.micStop != nil) {
+		a.endRecognition(true)
+	}
+}
+
 func (a *App) enterScreenNow(s Screen, focusHome bool) {
+	a.mobileSettingsPending = ""
 	a.closeSidebarDrawer()
 	if s != ScreenAlbum {
 		a.Store.CloseDetail()
@@ -673,12 +734,9 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	}
 	a.fly.instant = true
 	a.trail = nil
-	a.Screen = s
+	a.setScreen(s)
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
-	}
-	if s != ScreenRecognize {
-		a.stopMicRecognition()
 	}
 	if s == ScreenHome && focusHome {
 		a.requestFieldFocus()
@@ -701,16 +759,13 @@ func (a *App) push(s Screen) {
 	}
 	a.closeSidebarDrawer()
 	a.cancelSettingsWarm()
-	if s != ScreenRecognize {
-		a.stopMicRecognition()
-	}
 	if a.Screen == ScreenHome && s != ScreenHome {
 		a.artistFly.snap()
 	}
 	if a.Screen != s && a.Screen != ScreenSetup {
 		a.trail = append(a.trail, a.Screen)
 	}
-	a.Screen = s
+	a.setScreen(s)
 	a.Sync()
 }
 
@@ -760,7 +815,7 @@ func (a *App) Back() {
 			a.focusField = false
 		}
 	}
-	a.Screen = to
+	a.setScreen(to)
 	a.Sync()
 }
 

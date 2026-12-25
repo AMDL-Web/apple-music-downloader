@@ -422,6 +422,20 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		keep[j.ID] = j
 		s.Jobs = append(s.Jobs, j)
 	}
+	// An older snapshot can arrive after a successful submit. Keep that
+	// row (and its open detail) until the stream catches up. A later
+	// snapshot, or an explicit deletion, is authoritative again.
+	for id := range s.submittedBeforeSnap {
+		if keep[id] != nil {
+			continue
+		}
+		if j := s.byID[id]; j != nil && !j.RecordOnly {
+			keep[id] = j
+			s.Jobs = append(s.Jobs, j)
+			addStatusCount(&s.Counts, j.Status)
+		}
+	}
+	s.submittedBeforeSnap = nil
 	s.sortJobs()
 	for id, cancel := range s.followers {
 		if keep[id] == nil && id != s.DetailID {
@@ -719,7 +733,32 @@ func (s *Store) noteStatus(j *Job, fromDetail bool) {
 	s.flushNotifyBatchIfIdle()
 }
 
+// acceptJob handles a run returned by a write, never an older feed row.
+func (s *Store) acceptJob(j domain.Job) {
+	if s.submittedBeforeSnap != nil && j.ID != "" {
+		s.submittedBeforeSnap[j.ID] = struct{}{}
+	}
+	s.upsert(j)
+}
+
+func addStatusCount(c *domain.JobStatusCounts, status domain.JobStatus) {
+	c.Total++
+	switch status {
+	case domain.JobQueued:
+		c.Queued++
+	case domain.JobRunning:
+		c.Running++
+	case domain.JobCompleted:
+		c.Completed++
+	case domain.JobFailed:
+		c.Failed++
+	case domain.JobCancelled:
+		c.Cancelled++
+	}
+}
+
 func (s *Store) remove(id string) {
+	delete(s.submittedBeforeSnap, id)
 	j := s.byID[id]
 	if j == nil {
 		s.Queue.runGone(s, id)

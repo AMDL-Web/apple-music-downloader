@@ -65,7 +65,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				return h
 			}
 
-			assertOneLine := func(tt *ui.Tester, where, text string, size, lh float32) {
+			assertOneLine := func(tt *ui.Tester, shapeCtx *ui.Context, where, text string, size, lh float32) {
 				t.Helper()
 				if text == "" {
 					t.Errorf("[%s] %s: empty explanation", loc, where)
@@ -77,8 +77,14 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 					return
 				}
 				single := getRef(size, lh)
-				if r.W <= 0 || r.H <= 0 || r.H > single*1.45 {
-					t.Errorf("[%s] %s: expected one line (h=%.1f, reference=%.1f, w=%.1f): %q", loc, where, r.H, single, r.W, text)
+				var nat float32
+				if shapeCtx != nil {
+					nat = shapeCtx.ShapeText(text, style.FontSize(size), 0).Width
+				} else {
+					nat = ui.ShapeText(text, style.FontSize(size), 0).Width
+				}
+				if r.W <= 0 || r.H <= 0 || r.H > single*1.45 || nat > r.W+1.5 {
+					t.Errorf("[%s] %s: expected untruncated single line (h=%.1f ref=%.1f, w=%.1f nat=%.1f): %q", loc, where, r.H, single, r.W, nat, text)
 				}
 			}
 
@@ -87,15 +93,20 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			type boxCase struct {
 				where, text                     string
 				width, size, lineHeight, single float32
+				weight                          int
 			}
 			var boxes []boxCase
-			assertOneLineInBox := func(where, text string, boxW, size, lh float32) {
+			assertOneLineInBoxWeight := func(where, text string, boxW, size, lh float32, weight int) {
 				t.Helper()
 				if text == "" {
 					t.Errorf("[%s] %s: empty explanation", loc, where)
 					return
 				}
-				boxes = append(boxes, boxCase{where, text, boxW, size, lh, getRef(size, lh)})
+				boxes = append(boxes, boxCase{where, text, boxW, size, lh, getRef(size, lh), weight})
+			}
+			assertOneLineInBox := func(where, text string, boxW, size, lh float32) {
+				t.Helper()
+				assertOneLineInBoxWeight(where, text, boxW, size, lh, 0)
 			}
 
 			for _, msg := range []string{locales.HookCommandNeeded(), locales.HookTimeoutError()} {
@@ -110,12 +121,17 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				locales.CloudInvalidFile(), locales.CloudInvalidCover(), locales.CloudReadFailed(),
 				locales.CloudCheckingDuplicate(), locales.CloudDuplicateSingle(), locales.CloudDuplicateAll(),
 				locales.CloudDuplicatePartial("2"), locales.CloudCheckingRegion("JP"),
-				locales.CloudVerdictAllCatalog("5", "JP"), locales.CloudVerdictAllUpload("JP", "5", "CN"),
-				locales.CloudVerdictMixed("3", "JP", "2"), locales.CloudVerdictAlreadyUploaded("JP"),
-				locales.CloudVerdictNoneAvailable("JP"), locales.CloudNoSourceAccount("CN"),
 				locales.CloudAlacWarning(), locales.CloudNoTracks(),
 			} {
 				assertOneLineInBox("Cloud library", text, 420, 12.5, 1.4)
+			}
+			// Cloud transfer verdicts render at FontSize(13), FontWeight(550) (cloud_library.go).
+			for _, text := range []string{
+				locales.CloudVerdictAllCatalog("5", "JP"), locales.CloudVerdictAllUpload("JP", "5", "CN"),
+				locales.CloudVerdictMixed("3", "JP", "2"), locales.CloudVerdictAlreadyUploaded("JP"),
+				locales.CloudVerdictNoneAvailable("JP"), locales.CloudNoSourceAccount("CN"),
+			} {
+				assertOneLineInBoxWeight("Cloud library verdict", text, 420, 13, 1.4, 550)
 			}
 			assertOneLineInBox("Cloud delete", locales.CloudDeleteWarning(), 250, 12.5, 1.4)
 
@@ -180,29 +196,29 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			// 1a. ALAC -> FLAC wizard: Steps 1, 2, 3 (Options), 4 (Review), Running, Done.
 			a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, false)
 			tt.Frame()
-			assertOneLine(tt, "flac-step1-sub", locales.UpgradeFLACSubtitle(), 13.5, 1.55)
-			assertOneLine(tt, "flac-step1-new-cap", locales.UpgradeFLACCompareNewCaption(), 12, 1.45)
+			assertOneLine(tt, a.uiCtx(), "flac-step1-sub", locales.UpgradeFLACSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "flac-step1-new-cap", locales.UpgradeFLACCompareNewCaption(), 12, 1.45)
 
 			a.su.upgradeStep = 1
 			a.Sync()
 			tt.Frame()
 			for _, f := range alacToFLACEffectFacts() {
-				assertOneLine(tt, "flac-step2-fact:"+f.Title, f.Body, 13, 1.55)
+				assertOneLine(tt, a.uiCtx(), "flac-step2-fact:"+f.Title, f.Body, 13, 1.55)
 			}
 
 			a.su.upgradeStep = 2
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "flac-step3-sub", locales.UpgradeFLACOptionsSub(), 13.5, 1.55)
-			assertOneLine(tt, "flac-step3-scope-db", locales.UpgradeScopeDBDesc(), 12.5, 1.45)
-			assertOneLine(tt, "flac-step3-mtime", locales.UpgradePreserveMtimeDesc(), 12.5, 1.45)
-			assertOneLine(tt, "flac-step3-cover-all-jpeg", locales.UpgradeFLACCoverModeAllJPEGDesc(), 12.5, 1.45)
+			assertOneLine(tt, a.uiCtx(), "flac-step3-sub", locales.UpgradeFLACOptionsSub(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "flac-step3-scope-db", locales.UpgradeScopeDBDesc(), 12.5, 1.45)
+			assertOneLine(tt, a.uiCtx(), "flac-step3-mtime", locales.UpgradePreserveMtimeDesc(), 12.5, 1.45)
+			assertOneLine(tt, a.uiCtx(), "flac-step3-cover-all-jpeg", locales.UpgradeFLACCoverModeAllJPEGDesc(), 12.5, 1.45)
 			a.su.upgradeCoverModeSig.Set(1)
 			tt.Frame()
-			assertOneLine(tt, "flac-step3-cover-oversized", locales.UpgradeFLACCoverModeOversizedDesc(), 12.5, 1.45)
+			assertOneLine(tt, a.uiCtx(), "flac-step3-cover-oversized", locales.UpgradeFLACCoverModeOversizedDesc(), 12.5, 1.45)
 			a.su.upgradeCoverModeSig.Set(2)
 			tt.Frame()
-			assertOneLine(tt, "flac-step3-cover-none", locales.UpgradeFLACCoverModeNoneDesc(), 12.5, 1.45)
+			assertOneLine(tt, a.uiCtx(), "flac-step3-cover-none", locales.UpgradeFLACCoverModeNoneDesc(), 12.5, 1.45)
 			a.su.upgradeCoverModeSig.Set(0)
 			tt.Frame()
 
@@ -210,18 +226,18 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			a.su.upgradePreviewTab = flacReviewTabDamaged
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "flac-step4-sub-damaged", locales.UpgradeFLACReviewSubDamaged(), 13.5, 1.55)
-			assertOneLine(tt, "flac-step4-damaged-explain", locales.UpgradeFLACDamagedExplain(), 12, 1.4)
+			assertOneLine(tt, a.uiCtx(), "flac-step4-sub-damaged", locales.UpgradeFLACReviewSubDamaged(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "flac-step4-damaged-explain", locales.UpgradeFLACDamagedExplain(), 12, 1.4)
 
 			a.su.upgradePreviewTab = flacReviewTabExisting
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "flac-step4-existing-explain", locales.UpgradeFLACExistingExplain(), 12, 1.4)
+			assertOneLine(tt, a.uiCtx(), "flac-step4-existing-explain", locales.UpgradeFLACExistingExplain(), 12, 1.4)
 
 			a.su.upgradePreviewTab = flacReviewTabSync
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "flac-step4-sync-explain", locales.UpgradeFLACSyncExplain(), 12, 1.4)
+			assertOneLine(tt, a.uiCtx(), "flac-step4-sync-explain", locales.UpgradeFLACSyncExplain(), 12, 1.4)
 
 			// Also verify clean-library Step 4 subtitle & confirmation body fit on 1 line.
 			savedProbe := *a.Store.Upgrades.Tools[1].Probe
@@ -233,79 +249,81 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			a.Store.Upgrades.Tools[1].Probe.DBPathSyncFiles = nil
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "flac-step4-sub-clean", locales.UpgradeFLACReviewSubClean(), 13.5, 1.55)
-			assertOneLine(tt, "flac-step4-clean-body", locales.UpgradeFLACCleanBody(), 13, 1.5)
+			assertOneLine(tt, a.uiCtx(), "flac-step4-sub-clean", locales.UpgradeFLACReviewSubClean(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "flac-step4-clean-body", locales.UpgradeFLACCleanBody(), 13, 1.5)
 			*a.Store.Upgrades.Tools[1].Probe = savedProbe
 
 			a.Store.Upgrades.Tools[1].State = client.UpgradeStateRunning
 			a.Store.Upgrades.Tools[1].Progress = &client.UpgradeProgress{Phase: "running", Processed: 10, Total: 588, CurrentItem: "01. Track.m4a"}
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "flac-running-sub", locales.UpgradeFLACRunningSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "flac-running-sub", locales.UpgradeFLACRunningSubtitle(), 13.5, 1.55)
 
 			a.Store.Upgrades.Tools[1].State = client.UpgradeStateDone
 			a.Store.Upgrades.Tools[1].LastRun = &client.UpgradeRunSummary{Migrated: 588, DurationMS: 12000}
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "flac-done-sub", locales.UpgradeFLACDoneSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "flac-done-sub", locales.UpgradeFLACDoneSubtitle(), 13.5, 1.55)
 
 			// 1b. Faststart M4A wizard: Steps 1, 2, 3, Scanning, Running, Done.
 			a.OpenUpgradeGuide(true)
 			tt.Frame()
-			assertOneLine(tt, "faststart-step1-sub", locales.UpgradeGuideSubtitle(), 13.5, 1.55)
-			assertOneLine(tt, "faststart-step1-old-cap", locales.UpgradeFaststartCompareOldCaption(), 12, 1.45)
-			assertOneLine(tt, "faststart-step1-new-cap", locales.UpgradeFaststartCompareNewCaption(), 12, 1.45)
+			assertOneLine(tt, a.uiCtx(), "faststart-step1-sub", locales.UpgradeGuideSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "faststart-step1-old-cap", locales.UpgradeFaststartCompareOldCaption(), 12, 1.45)
+			assertOneLine(tt, a.uiCtx(), "faststart-step1-new-cap", locales.UpgradeFaststartCompareNewCaption(), 12, 1.45)
 
 			probe := a.Store.Upgrades.Tools[0].Probe
 			probe.MetadataPadding = probe.Actionable
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "tag-space-sub", locales.UpgradeTagSubtitle(), 13.5, 1.55)
-			assertOneLine(tt, "tag-space-old", locales.UpgradeTagOldCaption(), 12, 1.45)
-			assertOneLine(tt, "tag-space-new", locales.UpgradeTagNewCaption(), 12, 1.45)
+			assertOneLine(tt, a.uiCtx(), "tag-space-sub", locales.UpgradeTagSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "tag-space-old", locales.UpgradeTagOldCaption(), 12, 1.45)
+			assertOneLine(tt, a.uiCtx(), "tag-space-new", locales.UpgradeTagNewCaption(), 12, 1.45)
 			a.su.upgradeStep = 1
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "tag-space-hash", locales.UpgradeTagHashBody(), 13, 1.55)
+			assertOneLine(tt, a.uiCtx(), "tag-space-hash", locales.UpgradeTagHashBody(), 13, 1.55)
 			probe.MetadataPadding = 0
 			a.su.upgradeStep = 0
 			a.Store.Upgrades.Tools[0].State = client.UpgradeStateScanning
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "faststart-scanning-sub", locales.UpgradeGuideScanningSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "faststart-scanning-sub", locales.UpgradeGuideScanningSubtitle(), 13.5, 1.55)
 			a.Store.Upgrades.Tools[0].State = client.UpgradeStateIdle
 
 			a.su.upgradeStep = 1
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "faststart-step2-sub", locales.UpgradeStepEffectsSub(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "faststart-step2-sub", locales.UpgradeStepEffectsSub(), 13.5, 1.55)
 			for _, f := range faststartEffectFacts() {
-				assertOneLine(tt, "faststart-step2-fact:"+f.Title, f.Body, 13, 1.55)
+				assertOneLine(tt, a.uiCtx(), "faststart-step2-fact:"+f.Title, f.Body, 13, 1.55)
 			}
 
 			a.su.upgradeStep = 2
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "faststart-step3-sub", locales.UpgradeStepConfirmSub(), 13.5, 1.55)
-			assertOneLine(tt, "faststart-step3-scope-db", locales.UpgradeScopeDBDesc(), 12.5, 1.45)
-			assertOneLine(tt, "faststart-step3-mtime", locales.UpgradePreserveMtimeDesc(), 12.5, 1.45)
+			assertOneLine(tt, a.uiCtx(), "faststart-step3-sub", locales.UpgradeStepConfirmSub(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "faststart-step3-scope-db", locales.UpgradeScopeDBDesc(), 12.5, 1.45)
+			assertOneLine(tt, a.uiCtx(), "faststart-step3-mtime", locales.UpgradePreserveMtimeDesc(), 12.5, 1.45)
 
 			a.su.upgradeScopeSig.Set(1)
 			tt.Frame()
-			assertOneLine(tt, "faststart-step3-scope-dir", locales.UpgradeScopeDirDesc(), 12.5, 1.45)
+			assertOneLine(tt, a.uiCtx(), "faststart-step3-scope-dir", locales.UpgradeScopeDirDesc(), 12.5, 1.45)
 			a.su.upgradeScopeSig.Set(0)
 
 			a.Store.Upgrades.Tools[0].State = client.UpgradeStateRunning
 			a.Store.Upgrades.Tools[0].Progress = &client.UpgradeProgress{Phase: "running", Processed: 10, Total: 312, CurrentItem: "01. Track.m4a"}
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "faststart-running-sub", locales.UpgradeGuideRunningSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "faststart-running-sub", locales.UpgradeGuideRunningSubtitle(), 13.5, 1.55)
 
 			a.Store.Upgrades.Tools[0].State = client.UpgradeStateDone
 			a.Store.Upgrades.Tools[0].LastRun = &client.UpgradeRunSummary{Migrated: 312, DurationMS: 12000}
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "faststart-done-sub", locales.UpgradeGuideDoneSubtitle(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "faststart-done-sub", locales.UpgradeGuideDoneSubtitle(), 13.5, 1.55)
+			assertOneLineInBox("faststart-legacy-guide-sub", locales.UpgradeLegacyGuideSubtitle(), 540, 13.5, 1.55)
+			assertOneLineInBox("faststart-legacy-status-sub", locales.UpgradeLegacyFaststartStatusSub("18.4 GiB"), 520, 12, 1.4)
 
 			// 1c. Release Welcome two-stage pipeline (2.7 Highlights -> Quick Setup & Upgrade Notes).
 			a.AppVersion = "v2.7.0"
@@ -317,15 +335,15 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			a.OpenReleaseWelcome(false, true)
 			tt.Frame()
 			for _, f := range welcomeHighlightFacts() {
-				assertOneLine(tt, "welcome-fact:"+f.Title, f.Body, 13, 1.55)
+				assertOneLine(tt, a.uiCtx(), "welcome-fact:"+f.Title, f.Body, 13, 1.55)
 			}
 
 			a.advanceUpgradeStage()
 			tt.Frame()
-			assertOneLine(tt, "welcome-mv-drm", locales.UpgradeWelcomeMVDRMBody(), 13, 1.55)
-			assertOneLine(tt, "welcome-notch", locales.UpgradeWelcomeNotchBody(), 13, 1.55)
-			assertOneLine(tt, "welcome-db", locales.UpgradeWelcomeDBBody(), 13, 1.55)
-			assertOneLine(tt, "tag-space-note", locales.UpgradeTagNotice(), 13, 1.55)
+			assertOneLine(tt, a.uiCtx(), "welcome-mv-drm", locales.UpgradeWelcomeMVDRMBody(), 13, 1.55)
+			assertOneLine(tt, a.uiCtx(), "welcome-notch", locales.UpgradeWelcomeNotchBody(), 13, 1.55)
+			assertOneLine(tt, a.uiCtx(), "welcome-db", locales.UpgradeWelcomeDBBody(), 13, 1.55)
+			assertOneLine(tt, a.uiCtx(), "tag-space-note", locales.UpgradeTagNotice(), 13, 1.55)
 
 			// 1d. Legacy Wrapper upgrade wizard: Steps 1, 2.
 			legacy := &mode.LegacyWrapper{
@@ -335,16 +353,16 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			}
 			a.OpenUpgrade(legacy)
 			tt.Frame()
-			assertOneLine(tt, "legacy-step1-sub", locales.SetupUpgradeStepOverviewSub(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "legacy-step1-sub", locales.SetupUpgradeStepOverviewSub(), 13.5, 1.55)
 			for _, f := range legacyOverviewFacts() {
-				assertOneLine(tt, "legacy-step1-fact:"+f.Title, f.Body, 13, 1.55)
+				assertOneLine(tt, a.uiCtx(), "legacy-step1-fact:"+f.Title, f.Body, 13, 1.55)
 			}
 
 			a.su.upgradeStep = 1
 			a.Sync()
 			tt.Frame()
-			assertOneLine(tt, "legacy-step2-sub", locales.SetupUpgradeStepConfirmSub(), 13.5, 1.55)
-			assertOneLine(tt, "legacy-step2-dir", locales.SetupUpgradeWrapperDirSub(), 13, 1.55)
+			assertOneLine(tt, a.uiCtx(), "legacy-step2-sub", locales.SetupUpgradeStepConfirmSub(), 13.5, 1.55)
+			assertOneLine(tt, a.uiCtx(), "legacy-step2-dir", locales.SetupUpgradeWrapperDirSub(), 13, 1.55)
 
 			// 1e. First-visit Beta WASM console welcome screen.
 			a.BrowserConsole = true
@@ -352,7 +370,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			a.OpenWASMConsoleWelcome(true)
 			tt.Frame()
 			for _, f := range wasmWelcomeHighlightFacts() {
-				assertOneLine(tt, "wasm-welcome-fact:"+f.Title, f.Body, 13, 1.55)
+				assertOneLine(tt, a.uiCtx(), "wasm-welcome-fact:"+f.Title, f.Body, 13, 1.55)
 			}
 			a.BrowserConsole = false
 			a.SwitchToClassicConsole = nil
@@ -411,15 +429,16 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			stt.SetLocale(loc)
 			stt.Frame()
 
-			assertOneLine(stt, "settings-migrations-sub", locales.SettingsMigrationsSub(), 12.5, 1.45)
-			assertOneLine(stt, "settings-migration-wrapper-sub", locales.MigrationWrapperSub(), 12, 1.45)
-			assertOneLine(stt, "settings-migration-wrapper-expired", locales.MigrationWrapperExpiredHint(), 12, 1.45)
-			assertOneLine(stt, "settings-flac-conversion", locales.FieldLosslessFormatHelp(), 12, 1.45)
-			assertOneLine(stt, "settings-flac-png-warning", locales.FieldFLACPNGWarning(), 12, 1.45)
-			assertOneLine(stt, "settings-flac-migrate-count", locales.FieldFLACMigratePromptCount(588), 12, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-migrations-sub", locales.SettingsMigrationsSub(), 12.5, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-migration-wrapper-sub", locales.MigrationWrapperSub(), 12, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-migration-wrapper-expired", locales.MigrationWrapperExpiredHint(), 12, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-flac-conversion", locales.FieldLosslessFormatHelp(), 12, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-flac-png-warning", locales.FieldFLACPNGWarning(), 12, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-flac-migrate-count", locales.FieldFLACMigratePromptCount(588), 12, 1.45)
 
-			assertOneLine(stt, "settings-library-intervals", locales.FieldGroupSyncHint(), 12, 1.45)
-			assertOneLineInBox("settings-requires-local-account", locales.SettingsRequiresLocalAccount(), 420, 11.5, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-library-intervals", locales.FieldGroupSyncHint(), 12, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-export-logs-help", locales.SettingsExportLogsHelp(), 11.5, 1.45)
+			assertOneLineInBox("settings-requires-local-account", locales.SettingsRequiresLocalAccount(), 420, 12, 1.45)
 			assertOneLineInBox("settings-local-account-only", locales.FieldLocalAccountOnly(), 240, 11.5, 1.45)
 			assertOneLineInBox("drm-pool-needs-license-backend", locales.DrmPoolNeedsLicenseBackend(), 700, 11.5, 1.45)
 			assertOneLineInBox("player-video-preview-account", locales.PlayerVideoPreviewAccount(), 560, 12, 1.45)
@@ -430,12 +449,12 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			sa.Store.Upgrades.Tools = []client.UpgradeTool{{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateIdle}}
 			sa.Sync()
 			stt.Frame()
-			assertOneLine(stt, "settings-flac-migrate-unprobed", locales.FieldFLACMigratePrompt(), 12, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-flac-migrate-unprobed", locales.FieldFLACMigratePrompt(), 12, 1.45)
 
 			sa.Store.Upgrades.Tools = []client.UpgradeTool{{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateRunning}}
 			sa.Sync()
 			stt.Frame()
-			assertOneLine(stt, "settings-flac-migrate-running", locales.FieldFLACMigrateRunning(), 12, 1.45)
+			assertOneLine(stt, sa.uiCtx(), "settings-flac-migrate-running", locales.FieldFLACMigrateRunning(), 12, 1.45)
 
 			sa.Store.Upgrades.Tools = origTools
 			sa.Sync()
@@ -446,21 +465,34 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 					continue
 				}
 				if help := f.Help(); help != "" {
-					assertOneLine(stt, "settings-field-help:"+f.key, help, 11.5, 1.45)
+					assertOneLine(stt, sa.uiCtx(), "settings-field-help:"+f.key, help, 12, 1.45)
 				}
 				if f.helpValFn != nil {
-					if f.key == "download.alac_escape_repair" {
+					switch f.key {
+					case "download.alac_escape_repair":
 						dl := sa.Store.Config.Values["download"].(map[string]any)
 						for _, modeVal := range []string{"none", "end_only", "conceal"} {
 							dl["alac_escape_repair"] = modeVal
 							sa.Sync()
 							stt.Frame()
 							if help := f.helpValFn(modeVal); help != "" {
-								assertOneLine(stt, "settings-field-valhelp:"+f.key+"="+modeVal, help, 11.5, 1.45)
+								assertOneLine(stt, sa.uiCtx(), "settings-field-valhelp:"+f.key+"="+modeVal, help, 12, 1.45)
 							}
 						}
-					} else if help := f.helpValFn(sa.configVal(f.key)); help != "" {
-						assertOneLine(stt, "settings-field-valhelp:"+f.key, help, 11.5, 1.45)
+					case "download.replaygain":
+						dl := sa.Store.Config.Values["download"].(map[string]any)
+						for _, modeVal := range []string{"off", "track", "album"} {
+							dl["replaygain"] = modeVal
+							sa.Sync()
+							stt.Frame()
+							if help := f.helpValFn(modeVal); help != "" {
+								assertOneLine(stt, sa.uiCtx(), "settings-field-valhelp:"+f.key+"="+modeVal, help, 12, 1.45)
+							}
+						}
+					default:
+						if help := f.helpValFn(sa.configVal(f.key)); help != "" {
+							assertOneLine(stt, sa.uiCtx(), "settings-field-valhelp:"+f.key, help, 12, 1.45)
+						}
 					}
 				}
 			}
@@ -485,7 +517,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			// --- 5. Account Notices & Storage Advice Cards (742px / 738px, fs 12) ---
 			assertOneLineInBox("remote-wrapper-paused-detail", locales.RemoteWrapperPausedDetail(), 520, 11.5, 1.45)
-			assertOneLineInBox("remote-wrapper-rate-limit-help", locales.FieldWrapperRateLimitHelp(), 520, 11.5, 1.45)
+			assertOneLineInBox("remote-wrapper-rate-limit-help", locales.FieldWrapperRateLimitHelp(), 520, 12, 1.45)
 			assertOneLineInBox("account-notice-limit", locales.AccountNoticeDeviceLimit(), 742, 12, 1.45)
 			assertOneLineInBox("account-notice-login", locales.AccountNoticeNeedsLogin(), 742, 12, 1.45)
 			assertOneLineInBox("account-notice-locked", locales.AccountNoticeLocked(), 742, 12, 1.45)
@@ -598,7 +630,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("rule-local-check", locales.RuleLocalCheck(), 320, 12, 1.4)
 			assertOneLineInBox("rule-valid-only", locales.RuleValidOnly(), 220, 12, 1.4)
 			assertOneLineInBox("rule-no-action", locales.RuleNoAction(), 320, 12, 1.4)
-			assertOneLineInBox("rule-collision", locales.RuleCollisionNote(), 460, 11.5, 1.4)
+			assertOneLineInBox("rule-collision", locales.RuleCollisionNote(), 460, 12, 1.4)
 			assertOneLineInBox("rule-bundle-json-only", locales.RuleBundleJSONOnly(), 320, 12, 1.4)
 			assertOneLineInBox("rule-bundle-edit-blocked", locales.RuleBundleEditBlocked(), 320, 12, 1.4)
 			assertOneLineInBox("rule-missing-entries", locales.RuleMissingEntries("1"), 320, 12, 1.4)
@@ -616,7 +648,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"cli-translocated":  locales.SettingsCLITranslocated(),
 				"cli-missing-stub":  locales.SettingsCLIMissingStub(),
 			} {
-				assertOneLineInBox(name, txt, 580, 11.5, 1.45)
+				assertOneLineInBox(name, txt, 580, 12, 1.45)
 			}
 
 			// --- 8. Settings -> Server Portable Config Copy ---
@@ -635,7 +667,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 
 			// --- 9. Player Slow-Connection Notice & Playback Settings Help ---
 			assertOneLineInBox("player-slow-mini", locales.PlayerSlowConnection(), 148, 11.5, 1.5)
-			assertOneLineInBox("player-slow-deck", locales.PlayerSlowBuffering(), 240, 12.5, 1.4)
+			assertOneLineInBoxWeight("player-slow-deck", locales.PlayerSlowBuffering(), 240, 12.5, 1.4, 500)
 			assertOneLineInBox("player-lyric-size-help", locales.PlayerLyricSizeHelp(), 430, 12, 1.45)
 			assertOneLineInBox("player-lyric-size-hint", locales.PlayerLyricSizeHint(), 640, 12, 1.45)
 			assertOneLineInBox("player-notch-show-help", locales.PlayerNotchShowHelp(), 640, 12, 1.45)
@@ -668,11 +700,17 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				maxWidth = max(maxWidth, b.width)
 			}
 			labels := make([]ui.Element, len(boxes))
+			var btCtx *ui.Context
 			bt := stillTester(func() {
+				btCtx = ui.Current()
 				ui.Column().Children(func() {
 					for i, b := range boxes {
 						ui.Box().Style(style.Width(b.width), style.Shrink(0)).Children(func() {
-							labels[i] = ui.Text(b.text).Style(style.Width(style.Fill), style.FontSize(b.size), style.LineHeight(b.lineHeight))
+							attrs := []style.Attr{style.Width(style.Fill), style.FontSize(b.size), style.LineHeight(b.lineHeight)}
+							if b.weight > 0 {
+								attrs = append(attrs, style.FontWeight(b.weight))
+							}
+							labels[i] = ui.Text(b.text).Style(attrs...)
 						})
 					}
 				})
@@ -685,8 +723,13 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				// a wrap when the same notice appears at a narrower width.
 				bounds := labels[i].LayoutBounds()
 				single := b.single
-				if bounds.W != b.width || bounds.H <= 0 || bounds.H > single*1.45 {
-					t.Errorf("[%s] %s: got %.1fx%.1f, want one line in %.1f DIP (reference height %.1f): %q", loc, b.where, bounds.W, bounds.H, b.width, single, b.text)
+				shapeAttr := style.FontSize(b.size)
+				if b.weight > 0 {
+					shapeAttr = style.Of(shapeAttr, style.FontWeight(b.weight))
+				}
+				nat := btCtx.ShapeText(b.text, shapeAttr, 0).Width
+				if bounds.W != b.width || bounds.H <= 0 || bounds.H > single*1.45 || nat > b.width+1.5 {
+					t.Errorf("[%s] %s: got %.1fx%.1f (nat=%.1f), want untruncated single line in %.1f DIP (reference height %.1f): %q", loc, b.where, bounds.W, bounds.H, nat, b.width, single, b.text)
 				}
 			}
 		})

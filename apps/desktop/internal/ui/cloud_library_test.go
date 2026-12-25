@@ -1,12 +1,18 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -15,6 +21,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/themes"
 )
 
 func cloudRedesignAccounts() []client.Account {
@@ -56,14 +63,7 @@ func cloudRedesignRoutes(accounts []client.Account, extra map[string]http.Handle
 }
 
 func sampleTestMP3(title string) []byte {
-	frameLen := len(title) + 1
-	id3Len := 10 + frameLen
-	hdr := []byte{'I', 'D', '3', 3, 0, 0, 0, 0, 0, byte(id3Len), 'T', 'I', 'T', '2', 0, 0, 0, byte(frameLen), 0, 0, 3}
-	buf := append(hdr, []byte(title)...)
-	payload := make([]byte, 834)
-	copy(payload[0:], "\xff\xfb\x90\x00")
-	copy(payload[417:], "\xff\xfb\x90\x00")
-	return append(buf, payload...)
+	return sampleTaggedCloudMP3(title, "", "", "")
 }
 
 func TestCloudLibraryMenuUploadDuplicatePromptAndSidebarCard(t *testing.T) {
@@ -724,5 +724,804 @@ func TestCloudUploadFooterSingleRowAllLocales(t *testing.T) {
 			t.Errorf("locale %s: Cancel and Upload wrapped onto different rows: cancel=%+v start=%+v", lang, cancelBtn.Bounds, startBtn.Bounds)
 		}
 		tt.Close()
+	}
+}
+
+func sampleTaggedCloudMP3(title, artist, album, year string) []byte {
+	var frames []byte
+	for _, kv := range [][2]string{{"TIT2", title}, {"TPE1", artist}, {"TALB", album}, {"TYER", year}} {
+		if kv[1] == "" {
+			continue
+		}
+		p := append([]byte{3}, []byte(kv[1])...)
+		sz := len(p)
+		frames = append(frames, kv[0][0], kv[0][1], kv[0][2], kv[0][3], byte(sz>>24), byte(sz>>16), byte(sz>>8), byte(sz), 0, 0)
+		frames = append(frames, p...)
+	}
+	sz := len(frames)
+	hdr := []byte{'I', 'D', '3', 3, 0, 0, byte((sz >> 21) & 0x7f), byte((sz >> 14) & 0x7f), byte((sz >> 7) & 0x7f), byte(sz & 0x7f)}
+	body := make([]byte, 834)
+	copy(body[0:], "\xff\xfb\x90\x00")
+	copy(body[417:], "\xff\xfb\x90\x00")
+	return append(append(hdr, frames...), body...)
+}
+
+func cloudAccessList(tt *ui.Tester, role ui.AccessRole, name string) []ui.AccessInfo {
+	var out []ui.AccessInfo
+	for _, n := range tt.AccessAll() {
+		if n.Role == role && (name == "" || n.Name == name) && !n.Offscreen {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func typeCloudField(t *testing.T, tt *ui.Tester, idx int, val string) {
+	t.Helper()
+	fields := cloudAccessList(tt, ui.RoleTextField, "")
+	if idx >= len(fields) {
+		t.Fatalf("field %d out of range (%d)", idx, len(fields))
+	}
+	tt.ClickAt(fields[idx].Bounds.Center())
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	if val != "" {
+		tt.Type(val)
+	}
+	tt.Frame()
+}
+
+func cloudCheckClean(w http.ResponseWriter, r *http.Request) {
+	var req domain.CloudUploadCheckRequest
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	testkit.Reply(w, 200, domain.CloudUploadCheckResponse{AccountID: req.AccountID, Total: len(req.FileSHA256)})
+}
+
+func cloudFailJSON(w http.ResponseWriter, msg string) {
+	w.WriteHeader(500)
+	_, _ = w.Write([]byte(`{"error":{"code":"fail","message":"` + msg + `"}}`))
+}
+
+func TestCloudUploadDraftMutationsEditValidationAndEscape(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	mp0 := sampleTaggedCloudMP3("Track Zero", "Orig Artist", "Orig Album", "2020")
+	mp1 := sampleTaggedCloudMP3("Track One", "Other Artist", "Orig Album", "2020")
+	mp2 := sampleTaggedCloudMP3("Track Two", "Orig Artist", "Orig Album", "2020")
+	mp3 := sampleTaggedCloudMP3("Track Three", "Orig Artist", "Orig Album", "2020")
+	var checks, uploads, patches atomic.Int32
+	var gotSingleMeta string
+	a, run := demoOver(t, cloudRedesignRoutes(cloudRedesignAccounts(), map[string]http.HandlerFunc{
+		"POST /api/v1/cloud-library/uploads/check": func(w http.ResponseWriter, r *http.Request) { checks.Add(1); cloudCheckClean(w, r) },
+		"POST /api/v1/cloud-library/uploads/file": func(w http.ResponseWriter, r *http.Request) {
+			uploads.Add(1)
+			for mr, _ := r.MultipartReader(); mr != nil; {
+				p, err := mr.NextPart()
+				if err != nil {
+					break
+				}
+				if p.FormName() == "metadata" {
+					b, _ := io.ReadAll(p)
+					gotSingleMeta = string(b)
+				}
+			}
+			testkit.Reply(w, http.StatusAccepted, domain.CloudJobDetail{JobSummary: domain.CloudJobSummary{ID: "u1", Kind: domain.CloudJobKindUploadFiles, AccountID: "acc-cn", Title: "Track Two", Status: domain.CloudJobRunning, TotalItems: 1}})
+		},
+		"GET /api/v1/cloud-library/tracks": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, 200, domain.CloudTracksResponse{AccountID: r.URL.Query().Get("account_id"), Tracks: []domain.CloudTrack{{CloudID: 55, Title: "Uploaded Song", Artist: "A", Year: 2024, Format: "m4a"}}})
+		},
+		"PATCH /api/v1/cloud-library/tracks": func(w http.ResponseWriter, _ *http.Request) {
+			patches.Add(1)
+			testkit.Reply(w, 200, domain.CloudEditTracksResponse{AccountID: "acc-cn", Updated: 1})
+		},
+	}))
+	var nextPick AudioSelection
+	a.PickAudioFiles = func(done func(AudioSelection)) { done(nextPick) }
+	a.ScanAudioPaths = func(_ []string, done func(AudioSelection)) {
+		done(AudioSelection{Files: []PickedAudioFile{{Name: "00.mp3", Data: mp0, Size: int64(len(mp0))}}})
+	}
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 2 && tt.HasText(locales.CloudOpen()) })
+
+	// Empty Upload CTA is disabled and ignores clicks.
+	_ = tt.Focus(locales.CloudOpen())
+	_ = tt.Click(locales.CloudOpen())
+	tt.Frame()
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStartUpload()); !ok || !btn.Disabled {
+		t.Fatalf("empty Upload must be disabled: %+v", btn)
+	} else {
+		tt.ClickAt(btn.Bounds.Center())
+		tt.Frame()
+		if uploads.Load() != 0 || !a.sig.cloudOpen.Peek() {
+			t.Fatal("disabled Upload submitted or closed modal")
+		}
+	}
+
+	// D-01: album edits survive remove (3->2), duplicate no-op (no extra check), and shrink (2->1).
+	nextPick = AudioSelection{Files: []PickedAudioFile{{Name: "01.mp3", Data: mp1, Size: int64(len(mp1))}, {Name: "02.mp3", Data: mp2, Size: int64(len(mp2))}, {Name: "03.mp3", Data: mp3, Size: int64(len(mp3))}}}
+	_ = tt.Click(locales.CloudChooseFiles())
+	run(func() bool { tt.Frame(); return len(a.cloud.upload.items) == 3 && !a.Store.Cloud.CheckingDuplicate })
+	a.cloud.upload.albumMeta.Peek().album.Set("Custom Album")
+	a.cloud.upload.albumMeta.Peek().year.Set("2026")
+	_ = tt.Click(locales.ActionRemove())
+	run(func() bool { tt.Frame(); return len(a.cloud.upload.items) == 2 && !a.Store.Cloud.CheckingDuplicate })
+	if am := a.cloud.upload.albumMeta.Peek(); am.album.Peek() != "Custom Album" || am.year.Peek() != "2026" || am.artist.Peek() != "Orig Artist" {
+		t.Fatalf("remove 3->2 broke album meta: album=%q year=%q artist=%q", am.album.Peek(), am.year.Peek(), am.artist.Peek())
+	}
+	nextPick = AudioSelection{Files: []PickedAudioFile{{Name: "02.mp3", Data: mp2, Size: int64(len(mp2))}}}
+	beforeChecks := checks.Load()
+	_ = tt.Click(locales.CloudAddMore())
+	tt.Frame()
+	if checks.Load() != beforeChecks || a.cloud.upload.albumMeta.Peek().album.Peek() != "Custom Album" {
+		t.Fatalf("duplicate no-op add fired check or wiped album meta: checks=%d->%d", beforeChecks, checks.Load())
+	}
+
+	// D-02 & D-05: drop during track edit keeps target & draft; empty title disables Done; Escape discards draft without locking Upload.
+	edits := cloudAccessList(tt, ui.RoleButton, locales.CloudEdit())
+	tt.ClickAt(edits[1].Bounds.Center())
+	tt.Frame()
+	typeCloudField(t, tt, 0, "Track Three Draft")
+	panel, _ := tt.AccessByRole(ui.RoleDialog, locales.CloudUploadTitle())
+	tt.DropFiles(panel.Bounds.Center(), "/tmp/00.mp3")
+	run(func() bool { tt.Frame(); return len(a.cloud.upload.items) == 3 && !a.Store.Cloud.CheckingDuplicate })
+	if fields := cloudAccessList(tt, ui.RoleTextField, ""); len(fields) == 0 || fields[0].Value != "Track Three Draft" {
+		t.Fatalf("drop shifted track edit target: %+v", fields)
+	}
+	typeCloudField(t, tt, 0, "")
+	if doneBtn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudDone()); !ok || !doneBtn.Disabled {
+		t.Fatalf("empty title must disable Done: %+v", doneBtn)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if upBtn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStartUploadCount("3")); !a.sig.cloudOpen.Peek() || !ok || upBtn.Disabled || tt.HasText("Track Three Draft") {
+		t.Fatalf("Escape in track edit broke upload draft: open=%v upBtn=%+v", a.sig.cloudOpen.Peek(), upBtn)
+	}
+
+	// D-05 & D-11.1: Uploaded from Upload -> invalid Year disables Save -> Escape unwinds edit, delete confirm, Uploaded -> Upload.
+	_ = tt.Click(locales.CloudUploadedButton())
+	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.Tracks != nil })
+	_ = tt.Click(locales.CloudEdit())
+	tt.Frame()
+	typeCloudField(t, tt, 0, "Uploaded Renamed")
+	typeCloudField(t, tt, 5, "202a")
+	if saveBtn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionSave()); !ok || !saveBtn.Disabled {
+		t.Fatalf("invalid Year must disable Save: %+v", saveBtn)
+	} else {
+		tt.ClickAt(saveBtn.Bounds.Center())
+		tt.Frame()
+		if patches.Load() != 0 {
+			t.Fatal("disabled Save sent PATCH")
+		}
+	}
+	tt.Key(0, ui.KeyEscape) // exit 14-field edit
+	tt.Frame()
+	_ = tt.Click(locales.ActionDelete())
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape) // cancel inline delete confirm
+	tt.Frame()
+	if !a.sig.cloudOpen.Peek() || tt.HasText(locales.CloudConfirmDelete()) {
+		t.Fatal("Escape failed to unwind edit/delete sub-views")
+	}
+	tt.Key(0, ui.KeyEscape) // Uploaded -> Upload draft
+	run(func() bool {
+		tt.Frame()
+		return a.sig.cloudOpen.Peek() && tt.HasText("Custom Album") && !a.Store.Cloud.CheckingDuplicate
+	})
+
+	// Shrink 3 -> 1 carries album edits to single-file upload; invalid Year blocks Upload & ignores clicks; artist edit updates strip.
+	for range 2 {
+		_ = tt.Click(locales.ActionRemove())
+		run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	}
+	_ = tt.Click(locales.CloudEditMetadata())
+	tt.Frame()
+	typeCloudField(t, tt, 5, "70000")
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStartUpload()); !ok || !btn.Disabled {
+		t.Fatalf("out-of-range Year must disable Upload: %+v", btn)
+	} else {
+		tt.ClickAt(btn.Bounds.Center())
+		tt.Frame()
+		if uploads.Load() != 0 {
+			t.Fatal("disabled Upload with invalid Year submitted")
+		}
+	}
+	typeCloudField(t, tt, 5, "2026")
+	typeCloudField(t, tt, 1, "Live Strip Artist")
+	if !tt.HasText("Live Strip Artist") {
+		t.Fatal("single-file strip did not reflect edited Artist")
+	}
+	_ = tt.Click(locales.CloudStartUpload())
+	run(func() bool { tt.Frame(); return !a.sig.cloudOpen.Peek() })
+	if !strings.Contains(gotSingleMeta, `"album":"Custom Album"`) || !strings.Contains(gotSingleMeta, `"year":2026`) {
+		t.Fatalf("shrink 2->1 lost album edits: %q", gotSingleMeta)
+	}
+	_ = tt.Focus(locales.CloudOpen())
+	_ = tt.Click(locales.CloudOpen())
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.sig.cloudOpen.Peek() || !tt.Focused(locales.CloudOpen()) {
+		t.Fatalf("root Escape did not close & restore focus: open=%v focused=%v", a.sig.cloudOpen.Peek(), tt.Focused(locales.CloudOpen()))
+	}
+}
+
+func TestCloudTransferContractErrorsBusyAndSidebarSlot(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	mp1, mp2 := sampleTestMP3("One"), sampleTestMP3("Two")
+	var tracksFail atomic.Bool
+	tracksFail.Store(true)
+	var transferStarts atomic.Int32
+	a, run := demoOver(t, cloudRedesignRoutes(cloudRedesignAccounts(), map[string]http.HandlerFunc{
+		"POST /api/v1/cloud-library/transfers/preview": func(w http.ResponseWriter, r *http.Request) {
+			var req domain.CloudTransferRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			testkit.Reply(w, 200, domain.CloudTransferPreview{AccountID: req.AccountID, SourceStorefront: "us", TargetStorefront: "jp", Title: "US Album", Summary: domain.CloudTransferPreviewSummary{Total: 5, CatalogAdd: 5}})
+		},
+		"POST /api/v1/cloud-library/transfers":     func(w http.ResponseWriter, _ *http.Request) { transferStarts.Add(1); w.WriteHeader(409) },
+		"POST /api/v1/cloud-library/uploads/check": cloudCheckClean,
+		"POST /api/v1/cloud-library/uploads/file":  func(w http.ResponseWriter, _ *http.Request) { cloudFailJSON(w, "upload boom") },
+		"PATCH /api/v1/cloud-library/tracks":       func(w http.ResponseWriter, _ *http.Request) { cloudFailJSON(w, "patch boom") },
+		"GET /api/v1/cloud-library/tracks": func(w http.ResponseWriter, r *http.Request) {
+			if tracksFail.Load() {
+				cloudFailJSON(w, "tracks boom")
+				return
+			}
+			testkit.Reply(w, 200, domain.CloudTracksResponse{AccountID: r.URL.Query().Get("account_id"), Tracks: []domain.CloudTrack{{CloudID: 1, Title: "Song A", Format: "m4a"}}})
+		},
+	}))
+	var pendingScans []func(AudioSelection)
+	a.ScanAudioPaths = func(_ []string, done func(AudioSelection)) { pendingScans = append(pendingScans, done) }
+	a.PickAudioFiles = func(done func(AudioSelection)) {
+		done(AudioSelection{Files: []PickedAudioFile{{Name: "02.mp3", Data: mp2, Size: int64(len(mp2))}}})
+	}
+	a.PickImageFile = func(done func(string, string, []byte, string)) { done("bad.webp", "image/webp", []byte("bad"), "") }
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 2 })
+
+	// D-04: pure-catalog transfer without SourceAccountID warns & disables CTA; clicking CTA is a no-op.
+	a.openCloudTransfer(cloudTransferSource{URL: "https://music.apple.com/us/album/us-album/123", Title: "US Album", Storefront: "us", TrackCount: 5})
+	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.Preview != nil })
+	if !tt.HasText(locales.CloudNoSourceAccount("US")) || tt.HasText(locales.CloudVerdictAllCatalog("5", "JP")) {
+		t.Fatalf("missing source must warn, got: %q", tt.Texts())
+	}
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudAddToLibrary("JP")); !ok || !btn.Disabled {
+		t.Fatalf("CTA must be disabled without source account: %+v", btn)
+	} else {
+		tt.ClickAt(btn.Bounds.Center())
+		tt.Frame()
+		if transferStarts.Load() != 0 || !a.sig.cloudOpen.Peek() {
+			t.Fatal("disabled transfer CTA submitted or closed modal")
+		}
+	}
+
+	// D-08 & D-09a: coverErr clears on Change; ActionErr clears on Clear/Cancel; TracksErr has Retry; overlapping scans stay busy.
+	a.sig.cloudOpen.Set(false)
+	tt.Frame()
+	a.openCloudUploadFile("01.mp3", mp1)
+	run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	_ = tt.Click(locales.CloudChangeCover())
+	tt.Frame()
+	_ = tt.Click(locales.CloudChangeFile())
+	run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	if tt.HasText(locales.CloudInvalidCover()) {
+		t.Fatal("stale coverErr persisted after Change")
+	}
+	_ = tt.Click(locales.CloudStartUpload())
+	run(func() bool { tt.Frame(); return a.Store.Cloud.ActionErr != "" })
+	a.applyUploadSelection(a.cloud.upload, AudioSelection{Files: []PickedAudioFile{{Name: "01.mp3", Data: mp1, Size: int64(len(mp1))}}}, false)
+	run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	_ = tt.Click(locales.CloudClearFiles())
+	tt.Frame()
+	if tt.HasText("upload boom") {
+		t.Fatal("stale upload ActionErr persisted after Clear")
+	}
+	panel, _ := tt.AccessByRole(ui.RoleDialog, locales.CloudUploadTitle())
+	tt.DropFiles(panel.Bounds.Center(), "/tmp/1.mp3")
+	tt.DropFiles(panel.Bounds.Center(), "/tmp/2.mp3")
+	tt.Frame()
+	pendingScans[0](AudioSelection{Files: []PickedAudioFile{{Name: "01.mp3", Data: mp1, Size: int64(len(mp1))}}})
+	tt.Frame()
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStartUpload()); !a.cloud.upload.scanning.Peek() || !ok || !btn.Disabled {
+		t.Fatalf("Upload unlocked before 2nd concurrent scan finished: scanning=%v btn=%+v", a.cloud.upload.scanning.Peek(), btn)
+	}
+	pendingScans[1](AudioSelection{Files: []PickedAudioFile{{Name: "02.mp3", Data: mp2, Size: int64(len(mp2))}}})
+	run(func() bool { tt.Frame(); return !a.cloud.upload.scanning.Peek() && !a.Store.Cloud.CheckingDuplicate })
+
+	a.sig.cloudOpen.Set(false)
+	tt.Frame()
+	a.openCloudTracks()
+	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.TracksErr != "" })
+	tracksFail.Store(false)
+	if err := tt.Click(locales.ActionRetry()); err != nil {
+		t.Fatalf("missing Retry on tracks error: %v", err)
+	}
+	run(func() bool { tt.Frame(); return a.Store.Cloud.Tracks != nil && tt.HasText("Song A") })
+	_ = tt.Click(locales.CloudEdit())
+	tt.Frame()
+	typeCloudField(t, tt, 0, "Song A Edited")
+	_ = tt.Click(locales.ActionSave())
+	run(func() bool { tt.Frame(); return a.Store.Cloud.ActionErr != "" })
+	_ = tt.Click(locales.ActionCancel())
+	tt.Frame()
+	if tt.HasText("patch boom") {
+		t.Fatal("stale edit PATCH ActionErr leaked onto Uploaded list after Cancel")
+	}
+
+	// D-09b & D-10: cloudNowSlot 0 remakes on noop/progress/pending + visible on phone Library.
+	a.sig.cloudOpen.Set(false)
+	a.Store.CloudActivity.Active = []domain.CloudJobSummary{{ID: "j1", Kind: domain.CloudJobKindUploadFiles, AccountID: "acc-cn", Title: "Live Upload", Status: domain.CloudJobRunning, TotalItems: 4, CompletedItems: 1}}
+	a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	remakes := len(tt.Remakes())
+	a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
+	tt.Frame()
+	a.Store.CloudActivity.Active[0].CompletedItems = 2
+	a.Store.CloudActivity.Pending = map[string]bool{"job:j1": true}
+	a.sig.revCloud.Set(a.sig.revCloud.Peek() + 1)
+	tt.Frame()
+	if len(tt.Remakes()) != remakes {
+		t.Fatalf("cloudNowSlot remounted: %+v", tt.Remakes()[remakes:])
+	}
+	tt.Resize(390, 844)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("Live Upload") {
+		t.Fatal("phone Library must surface active cloud job progress card")
+	}
+}
+
+func TestCloudNarrowLayoutsAndLibraryHeaderAllLocales(t *testing.T) {
+	// Not t.Parallel(): setTestLocale mutates process-wide MYGO_LOCALE.
+	ui.TakeTurn(t)
+	for _, lang := range []string{"en", "zh-Hans", "zh-Hant", "ja"} {
+		setTestLocale(t, lang)
+		a, run := demoOver(t, cloudRedesignRoutes(cloudRedesignAccounts(), map[string]http.HandlerFunc{
+			"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, _ *http.Request) {
+				testkit.Reply(w, 200, map[string]any{"kind": "albums", "total": 1, "items": []any{map[string]any{"kind": "albums", "id": "l.1", "name": "Demo", "track_count": 3}}})
+			},
+			"GET /api/v1/cloud-library/tracks": func(w http.ResponseWriter, r *http.Request) {
+				testkit.Reply(w, 200, domain.CloudTracksResponse{AccountID: r.URL.Query().Get("account_id"), Tracks: []domain.CloudTrack{{CloudID: 55, Title: "Sweet Escape", Format: "m4a"}}})
+			},
+		}))
+		a.Go(ScreenLibrary)
+		tt := stillTester(a.View, 1280, 800)
+		tt.SetLocale(lang)
+		run(func() bool {
+			tt.Frame()
+			return len(a.Store.CloudAccounts()) == 2 && len(a.Store.Library.Apple.Items) == 1
+		})
+
+		// D-06: Library header keeps Sync now unclipped across narrow tablet & desktop+sidebar widths.
+		for _, tc := range []struct {
+			w           float32
+			openSidebar bool
+		}{{700, false}, {640, false}, {820, true}} {
+			tt.Resize(tc.w, 720)
+			tt.Frame()
+			if tc.openSidebar && !a.sidebarPushOpen() {
+				if err := tt.Click(locales.SidebarShow()); err == nil {
+					tt.Advance(300 * time.Millisecond)
+					tt.Frame()
+				}
+			}
+			if syncBtn, ok := tt.AccessByRole(ui.RoleButton, locales.LibrarySyncNowLabel()); !ok || syncBtn.Offscreen || syncBtn.Bounds.X+syncBtn.Bounds.W > tc.w-8 {
+				t.Errorf("[%s w=%.0f side=%v] Sync now clipped: ok=%v off=%v bounds=%+v", lang, tc.w, tc.openSidebar, ok, syncBtn.Offscreen, syncBtn.Bounds)
+			}
+		}
+
+		// D-07: cloudTargetRow keeps full label width on phone by stacking vertically.
+		tt.Resize(1280, 800)
+		a.openCloudUpload()
+		tt.Frame()
+		wantLbl := locales.CloudTarget()
+		if lang == "en" {
+			wantLbl = strings.ToUpper(wantLbl)
+		}
+		deskLbl, _ := tt.Find(wantLbl)
+		tt.Resize(390, 844)
+		tt.Frame()
+		if phoneLbl, _ := tt.Find(wantLbl); phoneLbl.W < deskLbl.W-2 {
+			t.Errorf("[%s 390x844] target account label crushed: %.1f -> %.1f", lang, deskLbl.W, phoneLbl.W)
+		}
+
+		// D-03: 14-field editor keeps Compilation clickable at 390 & 360 across all 4 locales.
+		a.sig.cloudOpen.Set(false)
+		tt.Frame()
+		a.openCloudTracks()
+		run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.Tracks != nil })
+		_ = tt.Click(locales.CloudEdit())
+		tt.Frame()
+		for _, w := range []float32{390, 360} {
+			a.cloud.tracks.meta.compilation.Set(0)
+			tt.Resize(w, 780)
+			tt.Frame()
+			edPanel, _ := tt.AccessByRole(ui.RoleDialog, locales.CloudUploadedTitle())
+			tt.Scroll(edPanel.Bounds.Center(), 0, 500)
+			tt.Frame()
+			if err := tt.Click(locales.CloudYes()); err != nil || a.cloud.tracks.meta.compilation.Peek() != 1 {
+				t.Errorf("[%s w=%.0f] Compilation %q not clickable: err=%v val=%d", lang, w, locales.CloudYes(), err, a.cloud.tracks.meta.compilation.Peek())
+			}
+		}
+		if len(tt.Untracked()) > 0 || len(tt.OwnedWrites()) > 0 || len(tt.StaticEffects()) > 0 {
+			t.Errorf("[%s] reactive diagnostics: untracked=%v owned=%v static=%v", lang, tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects())
+		}
+		tt.Close()
+	}
+}
+
+func TestCloudSelectionRetainsEditsAcrossInvalidOrMixedSelections(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	d := newEmptyUploadDraft(nil)
+	file := func(name, genre string) PickedAudioFile {
+		f := PickedAudioFile{Name: name, Size: 1, SHA256Hex: name}
+		f.Probed.Title = name
+		f.Probed.Genre = genre
+		return f
+	}
+	a.applyUploadSelection(d, AudioSelection{FolderName: "Original", Files: []PickedAudioFile{file("1", "Jazz"), file("2", "Jazz")}}, true)
+	d.artworkData = []byte{1, 2, 3}
+	d.metaExpanded.Set(true)
+	d.albumMeta.Peek().genre.Set("")
+	d.albumMeta.Peek().artist.Set("Album artist")
+	a.applyUploadSelection(d, AudioSelection{Files: []PickedAudioFile{{Name: "bad"}}}, true)
+	if len(d.items) != 2 || d.folderName.Peek() != "Original" || len(d.artworkData) != 3 || !d.metaExpanded.Peek() || d.scanErr.Peek() == "" {
+		t.Error("unusable replacement changed the existing selection")
+	}
+	// Mixed input also displays an empty genre. An intentional clear must
+	// still reach the request, even if a later batch has no common genre.
+	a.applyUploadSelection(d, AudioSelection{Files: []PickedAudioFile{file("3", "Pop")}}, false)
+	meta := d.albumMeta.Peek().override()
+	if meta == nil || meta.Genre == nil || *meta.Genre != "" || meta.Artist == nil || *meta.Artist != "Album artist" {
+		t.Fatalf("batch override after appending: %+v", meta)
+	}
+	// Replacing the selection with a valid file retires all earlier edits.
+	a.applyUploadSelection(d, AudioSelection{Files: []PickedAudioFile{file("4", "Pop")}}, true)
+	if len(d.items) != 1 || d.albumMeta.Peek() != nil || len(d.artworkData) != 0 || d.items[0].meta.genre.Peek() != "Pop" {
+		t.Error("successful replacement retained previous batch metadata")
+	}
+}
+
+func sampleCloudPNG(r, g, b uint8) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img.Set(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func TestCloudCoverAndWallpaperAsyncRacesAndModeSwitch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	mp1, mp2 := sampleTestMP3("One"), sampleTestMP3("Two")
+	pngA, pngB := sampleCloudPNG(200, 40, 40), sampleCloudPNG(40, 200, 40)
+
+	var checkCalls atomic.Int32
+	a, run := demoOver(t, cloudRedesignRoutes(cloudRedesignAccounts(), map[string]http.HandlerFunc{
+		"POST /api/v1/cloud-library/uploads/check": func(w http.ResponseWriter, r *http.Request) {
+			checkCalls.Add(1)
+			cloudCheckClean(w, r)
+		},
+		"POST /api/v1/themes/assets": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, 201, themes.AssetMeta{AssetID: "asset-stale.png"})
+		},
+	}))
+
+	var imgCbs []func(string, string, []byte, string)
+	a.PickImageFile = func(done func(string, string, []byte, string)) { imgCbs = append(imgCbs, done) }
+	var audioCbs []func(AudioSelection)
+	a.PickAudioFiles = func(done func(AudioSelection)) { audioCbs = append(audioCbs, done) }
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 2 })
+
+	// 1. Stale async cover pick must not mutate a closed/reopened draft.
+	a.openCloudUploadFile("01.mp3", mp1)
+	run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	firstDraft := a.cloud.upload
+	_ = tt.Click(locales.CloudChangeCover())
+	a.sig.cloudOpen.Set(false)
+	tt.Frame()
+	a.openCloudUploadFile("02.mp3", mp2)
+	run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	imgCbs[0]("late.png", "image/png", pngA, "")
+	tt.Frame()
+	if len(firstDraft.artworkData) != 0 || len(a.cloud.upload.artworkData) != 0 {
+		t.Errorf("stale cover pick after reopen mutated draft: old=%d new=%d", len(firstDraft.artworkData), len(a.cloud.upload.artworkData))
+	}
+
+	// 2. Overlapping cover picks: slower 1st pick must not overwrite newer 2nd pick.
+	_ = tt.Click(locales.CloudChangeCover())
+	_ = tt.Click(locales.CloudChangeCover())
+	imgCbs[2]("second.png", "image/png", pngB, "")
+	tt.Frame()
+	wantArt := append([]byte(nil), a.cloud.upload.artworkData...)
+	imgCbs[1]("first.png", "image/png", pngA, "")
+	tt.Frame()
+	if !bytes.Equal(a.cloud.upload.artworkData, wantArt) {
+		t.Error("slower earlier cover pick overwrote newer cover")
+	}
+
+	// 3. Cover pick started before Clear/Change must not pollute emptied/replaced draft.
+	_ = tt.Click(locales.CloudChangeCover())
+	_ = tt.Click(locales.CloudChangeFile())
+	audioCbs[0](AudioSelection{Files: []PickedAudioFile{{Name: "01.mp3", Data: mp1, Size: int64(len(mp1))}}})
+	run(func() bool { tt.Frame(); return !a.Store.Cloud.CheckingDuplicate })
+	imgCbs[3]("stale-after-change.png", "image/png", pngA, "")
+	tt.Frame()
+	if len(a.cloud.upload.artworkData) != 0 {
+		t.Error("stale cover pick before Change polluted replacement file")
+	}
+
+	// 4. Error visibility + clear on Upload -> Uploaded -> Back; async cover/audio pick ignored while in Uploaded mode.
+	_ = tt.Click(locales.CloudChangeCover())
+	imgCbs[4]("bad.webp", "image/webp", []byte("RIFFxxxxWEBP"), "")
+	tt.Frame()
+	if !tt.HasText(locales.CloudInvalidCover()) {
+		t.Fatalf("cover error not visible in upload dialog: %q", tt.Texts())
+	}
+	_ = tt.Click(locales.CloudChangeCover())
+	_ = tt.Click(locales.CloudAddMore())
+	_ = tt.Click(locales.CloudUploadedButton())
+	run(func() bool { tt.Frame(); return a.Store.Cloud != nil && a.Store.Cloud.Mode == store.CloudModeTracks })
+	checksInTracks := checkCalls.Load()
+	imgCbs[5]("while-tracks.png", "image/png", pngA, "")
+	audioCbs[1](AudioSelection{Files: []PickedAudioFile{{Name: "02.mp3", Data: mp2, Size: int64(len(mp2))}}})
+	tt.Frame()
+	if len(a.cloud.upload.artworkData) != 0 || len(a.cloud.upload.items) != 1 || checkCalls.Load() != checksInTracks {
+		t.Errorf("async picker callbacks mutated upload draft while in Uploaded mode: art=%d items=%d checks=%d->%d",
+			len(a.cloud.upload.artworkData), len(a.cloud.upload.items), checksInTracks, checkCalls.Load())
+	}
+	_ = tt.Click(locales.ActionBack())
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.Mode == store.CloudModeUpload && !a.Store.Cloud.CheckingDuplicate
+	})
+	if tt.HasText(locales.CloudInvalidCover()) {
+		t.Error("stale coverErr persisted after returning from Uploaded tracks")
+	}
+
+	// 5. PickCoverImageFile takes precedence over PickImageFile when wired, and 0-byte selection surfaces CloudInvalidCover.
+	var coverCb func(string, string, []byte, string)
+	a.PickCoverImageFile = func(done func(string, string, []byte, string)) { coverCb = done }
+	_ = tt.Click(locales.CloudChangeCover())
+	if coverCb == nil {
+		t.Fatal("Replace cover did not invoke PickCoverImageFile when wired")
+	}
+	coverCb("empty.png", "image/png", nil, "")
+	tt.Frame()
+	if !tt.HasText(locales.CloudInvalidCover()) {
+		t.Fatalf("0-byte selected cover did not show CloudInvalidCover: %q", tt.Texts())
+	}
+	coverCb = nil
+	_ = tt.Click(locales.CloudChangeCover())
+	coverCb("ok.png", "image/png", pngA, "")
+	tt.Frame()
+	if tt.HasText(locales.CloudInvalidCover()) || len(a.cloud.upload.artworkData) == 0 {
+		t.Fatalf("valid PickCoverImageFile did not clear coverErr and apply artwork")
+	}
+
+	// 6. Wallpaper async pick discarded after closing/switching Theme Studio, while active draft upload succeeds.
+	a.sig.cloudOpen.Set(false)
+	tt.Frame()
+	a.openThemeEditor(nil, true, a.uiCtx())
+	a.chooseAndUploadWallpaper(a.uiCtx())
+	a.closeThemeEditor()
+	a.openThemeEditor(nil, true, a.uiCtx())
+	imgCbs[len(imgCbs)-1]("late-wall.png", "image/png", pngA, "")
+	tt.Frame()
+	if a.themeEd.uploading || (a.themeEd.draft.Background != nil && a.themeEd.draft.Background.AssetID != "") {
+		t.Errorf("stale wallpaper pick mutated reopened theme draft: uploading=%v bg=%+v", a.themeEd.uploading, a.themeEd.draft.Background)
+	}
+	// Positive control: active Theme Studio draft still uploads WebP/PNG wallpapers via PickImageFile.
+	a.chooseAndUploadWallpaper(a.uiCtx())
+	imgCbs[len(imgCbs)-1]("active.webp", "image/webp", pngB, "")
+	run(func() bool {
+		tt.Frame()
+		return !a.themeEd.uploading && a.themeEd.draft.Background != nil && a.themeEd.draft.Background.AssetID == "asset-stale.png"
+	})
+}
+
+func TestCloudTransferRechecksOptionsAndLocksDuringSubmit(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var mu sync.Mutex
+	var previews []domain.CloudTransferRequest
+	var submits []domain.CloudTransferRequest
+	alacStarted, alacResponded := make(chan struct{}, 1), make(chan struct{}, 1)
+	submitStarted := make(chan struct{}, 1)
+	releaseAlacTemp := make(chan struct{})
+	releaseSubmit := make(chan struct{})
+	var failAacKeepOnce atomic.Bool
+	failAacKeepOnce.Store(true)
+
+	accounts := append(cloudRedesignAccounts(), client.Account{
+		ID: "acc-us", Name: "us@example.com", Region: "us", Enabled: true, AppleLibrary: true, State: client.AccountActive,
+	})
+	a, run := demoOver(t, cloudRedesignRoutes(accounts, map[string]http.HandlerFunc{
+		"POST /api/v1/cloud-library/transfers/preview": func(w http.ResponseWriter, r *http.Request) {
+			var req domain.CloudTransferRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			previews = append(previews, req)
+			mu.Unlock()
+			if req.Quality == domain.CloudQualityLosslessALAC && req.LocalCopy == domain.CloudLocalCopyTempOnly {
+				alacStarted <- struct{}{}
+				defer func() { alacResponded <- struct{}{} }()
+				select {
+				case <-releaseAlacTemp:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			if req.Quality == domain.CloudQualityStrictAAC && req.LocalCopy == domain.CloudLocalCopyKeepLocal && failAacKeepOnce.CompareAndSwap(true, false) {
+				cloudFailJSON(w, "preview boom")
+				return
+			}
+			sum := domain.CloudTransferPreviewSummary{Total: 2, Upload: 2}
+			if req.Quality == domain.CloudQualityLosslessALAC && req.LocalCopy == domain.CloudLocalCopyKeepLocal {
+				sum = domain.CloudTransferPreviewSummary{Total: 2, ReuseExisting: 2}
+			}
+			testkit.Reply(w, 200, domain.CloudTransferPreview{
+				AccountID: req.AccountID, SourceAccountID: "acc-cn",
+				SourceStorefront: "cn", TargetStorefront: "jp",
+				Quality: req.Quality, LocalCopy: req.LocalCopy,
+				Title: "CN Mix", Summary: sum,
+			})
+		},
+		"POST /api/v1/cloud-library/transfers": func(w http.ResponseWriter, r *http.Request) {
+			var req domain.CloudTransferRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			submits = append(submits, req)
+			mu.Unlock()
+			submitStarted <- struct{}{}
+			select {
+			case <-releaseSubmit:
+			case <-r.Context().Done():
+				return
+			}
+			testkit.Reply(w, http.StatusAccepted, domain.CloudJobDetail{
+				JobSummary: domain.CloudJobSummary{ID: "tr-1", Kind: domain.CloudJobKindTransfer, AccountID: req.AccountID, TargetStorefront: "jp", Title: "CN Mix", Status: domain.CloudJobRunning, TotalItems: 2},
+			})
+		},
+	}))
+
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	run(func() bool { tt.Frame(); return len(a.Store.CloudAccounts()) == 3 })
+
+	src := cloudTransferSource{
+		URL: "https://music.apple.com/cn/playlist/cn-mix/pl.u-1", Title: "CN Mix",
+		Artist: "Curator", Storefront: "cn", SourceAccountID: "acc-cn", IsPlaylist: true, TrackCount: 2,
+	}
+	a.openCloudTransfer(src)
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.Preview != nil && tt.HasText("ALAC")
+	})
+	a.cloud.transfer.playlist.Set("My JP Mix")
+	tt.Frame()
+
+	// Click ALAC (blocked preview) then immediately Keep (returns ReuseExisting:2).
+	if err := tt.Click("ALAC"); err != nil {
+		t.Fatalf("click ALAC: %v", err)
+	}
+	tt.Frame()
+	if a.Store.Cloud == nil || !a.Store.Cloud.Checking {
+		t.Fatal("changing quality failed to recheck transfer availability")
+	}
+	testkit.Await(t, alacStarted)
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStartTransfer()); !ok || !btn.Disabled {
+		t.Fatalf("CTA must be disabled while ALAC re-preview is in flight: ok=%v btn=%+v", ok, btn)
+	}
+	if err := tt.Click(locales.CloudKeep()); err != nil {
+		t.Fatalf("click Keep while checking (upload options must stay mounted): %v", err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && !a.Store.Cloud.Checking && a.Store.Cloud.Preview != nil && a.Store.Cloud.Preview.Summary.ReuseExisting == 2
+	})
+	// Release late ALAC+temp_only (Upload:2): must be ignored, verdict stays already-uploaded, AAC 256 stays clickable.
+	close(releaseAlacTemp)
+	testkit.Await(t, alacResponded)
+	tt.Frame()
+	if !tt.HasText(locales.CloudVerdictAlreadyUploaded("JP")) {
+		t.Fatalf("stale ALAC/temp_only overwrote all-reuse verdict: %q", tt.Texts())
+	}
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStartTransfer()); !ok || !btn.Disabled {
+		t.Fatalf("CTA must stay disabled on all-reuse preview: ok=%v btn=%+v", ok, btn)
+	}
+	if !tt.HasText("AAC 256") {
+		t.Fatalf("quality controls disappeared on all-reuse ALAC, trapping user: %q", tt.Texts())
+	}
+
+	// Switch back to AAC 256 -> fails once -> click Retry -> Retry must carry latest (strict_aac + keep_local).
+	if err := tt.Click("AAC 256"); err != nil {
+		t.Fatalf("switch back to AAC 256: %v", err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && a.Store.Cloud.PreviewErr != "" && tt.HasText(locales.ActionRetry())
+	})
+	if err := tt.Click(locales.ActionRetry()); err != nil {
+		t.Fatalf("click Retry: %v", err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Cloud != nil && !a.Store.Cloud.Checking && a.Store.Cloud.Preview != nil && a.Store.Cloud.Preview.Summary.Upload == 2
+	})
+	mu.Lock()
+	lastPreview := previews[len(previews)-1]
+	preCountBeforeSubmit := len(previews)
+	mu.Unlock()
+	if lastPreview.Quality != domain.CloudQualityStrictAAC || lastPreview.LocalCopy != domain.CloudLocalCopyKeepLocal {
+		t.Fatalf("Retry sent stale options: %+v", lastPreview)
+	}
+	if got := a.cloud.transfer.playlist.Peek(); got != "My JP Mix" {
+		t.Fatalf("playlist draft lost across option transitions: %q", got)
+	}
+
+	// Submit while blocked: duplicate click and ALAC toggle must be rejected; exact 1 submit with right target/options/draft.
+	if err := tt.Click(locales.CloudDownloadAndUpload()); err != nil {
+		t.Fatalf("click submit: %v", err)
+	}
+	tt.Frame()
+	testkit.Await(t, submitStarted)
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.CloudStarting()); ok {
+		tt.ClickAt(btn.Bounds.Center())
+	}
+	_ = tt.Click("ALAC")
+	tt.Frame()
+	if a.cloud.transfer.quality.Peek() != 0 {
+		t.Fatalf("quality mutated during in-flight submit: %d", a.cloud.transfer.quality.Peek())
+	}
+	mu.Lock()
+	preCountDuringSubmit := len(previews)
+	subCountDuringSubmit := len(submits)
+	mu.Unlock()
+	if preCountDuringSubmit != preCountBeforeSubmit || subCountDuringSubmit != 1 {
+		t.Fatalf("in-flight submit leaked preview/duplicate submit: previews %d->%d submits=%d", preCountBeforeSubmit, preCountDuringSubmit, subCountDuringSubmit)
+	}
+	close(releaseSubmit)
+	run(func() bool { tt.Frame(); return !a.sig.cloudOpen.Peek() })
+	mu.Lock()
+	finalSub := submits[0]
+	mu.Unlock()
+	if finalSub.AccountID != "acc-jp" || finalSub.Quality != domain.CloudQualityStrictAAC || finalSub.LocalCopy != domain.CloudLocalCopyKeepLocal || finalSub.CreatePlaylistName != "My JP Mix" {
+		t.Fatalf("submitted wrong transfer payload: %+v", finalSub)
+	}
+
+	// Remote / no eligible accounts: transfer unavailable & openCloudTransfer is a no-op.
+	a.Store.Server.Accounts = nil
+	a.SyncStore()
+	tt.Frame()
+	if a.cloudTransferAvailable(&store.AlbumPage{Hit: client.SearchHit{URL: src.URL}, From: store.PageSource{Account: "acc-cn"}}, nil) {
+		t.Fatal("transfer must be unavailable with no accounts")
+	}
+	a.openCloudTransfer(src)
+	if a.Store.Cloud != nil || a.sig.cloudOpen.Peek() {
+		t.Fatal("openCloudTransfer opened with zero eligible accounts")
 	}
 }

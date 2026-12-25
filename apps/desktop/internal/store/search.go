@@ -107,9 +107,9 @@ type Search struct {
 	songWatch map[string]time.Time
 	// songReading counts the reads of the songs shown that are out.
 	songReading int
-	// emptyProbed tracks per-generation single-group fallback probes (e.g.
-	// music-videos omitted by Apple's multi-type search).
-	emptyProbed map[string]int
+	// emptyProbed remembers cached search keys whose type-scoped fallback probe
+	// succeeded (e.g. music-videos omitted by Apple's multi-type search).
+	emptyProbed *lru[struct{}]
 }
 
 // ArtistPages is one artist, its non-empty native Apple Music shelves, and the
@@ -148,10 +148,11 @@ type artistEntry struct {
 
 func (s *Search) reset() {
 	*s = Search{
-		cache:    newLRU[client.SearchResult](searchCacheMax),
-		sent:     map[string]string{},
-		gone:     map[string]bool{},
-		Starting: map[string]time.Time{},
+		cache:       newLRU[client.SearchResult](searchCacheMax),
+		emptyProbed: newLRU[struct{}](searchCacheMax),
+		sent:        map[string]string{},
+		gone:        map[string]bool{},
+		Starting:    map[string]time.Time{},
 	}
 	s.Artist.cache = newLRU[artistEntry](searchCacheMax)
 	s.Album = newAlbumPage()
@@ -187,7 +188,7 @@ func (s *Store) WantSearch(term string) {
 	// A new term shows its own hits, not the artist opened from the last.
 	s.OpenArtist("")
 	if term == "" {
-		*q = Search{Region: q.Region, cache: q.cache, sent: q.sent, gone: q.gone, songWatch: q.songWatch, Starting: q.Starting, Artist: q.Artist, Album: q.Album, songReading: q.songReading, want: term, gen: q.gen}
+		*q = Search{Region: q.Region, cache: q.cache, emptyProbed: q.emptyProbed, sent: q.sent, gone: q.gone, songWatch: q.songWatch, Starting: q.Starting, Artist: q.Artist, Album: q.Album, songReading: q.songReading, want: term, gen: q.gen}
 		s.markDirty(DirtySearch)
 		return
 	}
@@ -285,6 +286,9 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 		return
 	}
 	q.cache.put(q.key, r)
+	if q.emptyProbed != nil {
+		q.emptyProbed.drop(emptyProbeKey(q.key, "music-videos"))
+	}
 	q.Status, q.Result, q.Stale, q.Err = SearchReady, &r, false, ""
 	s.markDirty(DirtySearch)
 	if q.Focus == "music-videos" {
@@ -301,7 +305,10 @@ func (s *Store) MoreSearch(group string) {
 	g := hitGroup(q.Result, group)
 	// A failed type-scoped first page has no cursor to retry.
 	if group == "music-videos" && q.More[group] == PageFailed && (g == nil || len(g.Items) == 0 && g.NextOffset == 0) {
-		delete(q.emptyProbed, group)
+		delete(q.More, group)
+		if q.emptyProbed != nil {
+			q.emptyProbed.drop(emptyProbeKey(q.key, group))
+		}
 		s.ensureFocusedGroup(group)
 		return
 	}
@@ -347,6 +354,12 @@ func (s *Store) applyMore(gen int, term, group string, page *client.HitGroup, er
 	}
 	q.Result = &next
 	q.cache.put(q.key, next)
+	if group == "music-videos" {
+		if q.emptyProbed == nil {
+			q.emptyProbed = newLRU[struct{}](searchCacheMax)
+		}
+		q.emptyProbed.put(emptyProbeKey(q.key, group), struct{}{})
+	}
 	s.markDirty(DirtySearch)
 }
 
@@ -398,23 +411,29 @@ func (s *Store) FocusGroup(group string) {
 	}
 }
 
+func emptyProbeKey(searchKey, group string) string { return searchKey + "\x00" + group }
+
 // ensureFocusedGroup runs a single type-scoped search when Apple's multi-type
 // catalog search omitted music-videos for a query dominated by other types.
 func (s *Store) ensureFocusedGroup(group string) {
 	q := &s.Search
-	if q.Status != SearchReady || q.Result == nil || s.client == nil || q.More[group] == PageLoading {
+	if group != "music-videos" || q.Status != SearchReady || q.Result == nil || s.client == nil || q.More[group] != PageIdle {
+		return
+	}
+	if _, isISRC := StandaloneISRC(q.Term); isISRC {
 		return
 	}
 	if g := hitGroup(q.Result, group); g != nil && (len(g.Items) > 0 || g.NextOffset > 0) {
 		return
 	}
-	if q.emptyProbed == nil {
-		q.emptyProbed = map[string]int{}
+	if q.emptyProbed != nil {
+		if _, ok := q.emptyProbed.get(emptyProbeKey(q.key, group)); ok {
+			return
+		}
 	}
-	if gen, ok := q.emptyProbed[group]; ok && gen == q.gen {
+	if s.restartMovedSearch(q.Term) {
 		return
 	}
-	q.emptyProbed[group] = q.gen
 	if q.More == nil {
 		q.More = map[string]PageState{}
 	}

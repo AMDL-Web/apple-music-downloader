@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -463,5 +464,128 @@ func TestAccountPollRefreshesVisibleSearchAndArtistWithoutTyping(t *testing.T) {
 	settle(func() bool { return !s.accountsReading && q.Status == SearchReady && q.Artist.Status == SearchReady })
 	if ids(q.Result.Albums.Items) != "new" || ids(q.Artist.Albums.Items) != "new" || searches.Load() != 1 || shelves.Load() != 1 {
 		t.Fatalf("after poll: search=%s (%d reads) shelf=%s (%d reads)", ids(q.Result.Albums.Items), searches.Load(), ids(q.Artist.Albums.Items), shelves.Load())
+	}
+}
+
+func TestCachedSearchMusicVideosProbe(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	probes := map[string]int{}
+	raceGate, raceStarted := make(chan struct{}), make(chan struct{})
+	var closeRace sync.Once
+	releaseRace := func() { closeRace.Do(func() { close(raceGate) }) }
+	defer releaseRace()
+
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/search" {
+			http.NotFound(w, r)
+			return
+		}
+		term, types, sf := r.URL.Query().Get("term"), r.URL.Query().Get("types"), r.URL.Query().Get("storefront")
+		if types == "" {
+			testkit.Reply(w, http.StatusOK, client.SearchResult{Term: term, Storefront: sf, Albums: group(0, hit("album", "alb-"+term))})
+			return
+		}
+		mu.Lock()
+		probes[sf+"|"+term+"|"+types]++
+		attempt := probes[sf+"|"+term+"|"+types]
+		mu.Unlock()
+		switch {
+		case term == "flaky" && attempt == 1:
+			http.Error(w, "upstream_timeout", http.StatusBadGateway)
+		case term == "race" && attempt == 1:
+			close(raceStarted)
+			<-raceGate
+			testkit.Reply(w, http.StatusOK, client.SearchResult{Term: term, MusicVideos: group(0, hit("music-video", "mv-stale"))})
+		case term == "race":
+			testkit.Reply(w, http.StatusOK, client.SearchResult{Term: term, MusicVideos: group(0, hit("music-video", "mv-fresh"))})
+		case term == "empty":
+			testkit.Reply(w, http.StatusOK, client.SearchResult{Term: term, MusicVideos: &client.HitGroup{Items: []client.SearchHit{}}})
+		default:
+			testkit.Reply(w, http.StatusOK, client.SearchResult{Term: term, MusicVideos: group(0, hit("music-video", "mv-"+term+sf))})
+		}
+	}))
+	s.Server.Accounts = accountsIn("us", "jp")
+	q := &s.Search
+	count := func(sf, term, typ string) int { mu.Lock(); defer mu.Unlock(); return probes[sf+"|"+term+"|"+typ] }
+	ready := func(term string) {
+		s.WantSearch(term)
+		settle(func() bool { return q.Term == term && q.Status == SearchReady })
+	}
+
+	// Non-MV tab skips probe; cached MV probes once and skips probed empty/hit entries.
+	ready("foo")
+	ready("empty")
+	s.FocusGroup("albums")
+	s.WantSearch("foo")
+	if q.More["albums"] != PageIdle || count("", "foo", "albums") != 0 || count("", "foo", "music-videos") != 0 {
+		t.Fatalf("non-MV cached tab probed: %v", q.More)
+	}
+	s.WantSearch("empty")
+	s.FocusGroup("music-videos")
+	settle(func() bool { return q.More["music-videos"] == PageIdle && count("", "empty", "music-videos") == 1 })
+	s.WantSearch("foo")
+	if q.More["music-videos"] != PageLoading {
+		t.Fatalf("cached WantSearch on music-videos did not start probe: %v", q.More)
+	}
+	settle(func() bool { return q.More["music-videos"] == PageIdle && ids(q.ShownHits()) == "mv-foo" })
+	s.WantSearch("empty")
+	s.WantSearch("foo")
+	if count("", "empty", "music-videos") != 1 || count("", "foo", "music-videos") != 1 {
+		t.Fatalf("redundant cached MV probes: empty=%d foo=%d", count("", "empty", "music-videos"), count("", "foo", "music-videos"))
+	}
+
+	// Region switch cache hit on music-videos probes restored storefront.
+	s.FocusGroup("")
+	s.SetSearchRegion("us")
+	ready("reg")
+	s.SetSearchRegion("jp")
+	settle(func() bool { return q.Term == "reg" && q.Status == SearchReady })
+	s.FocusGroup("music-videos")
+	settle(func() bool { return q.More["music-videos"] == PageIdle && count("jp", "reg", "music-videos") == 1 })
+	s.SetSearchRegion("us")
+	if q.More["music-videos"] != PageLoading {
+		t.Fatalf("cached SetSearchRegion on music-videos did not start probe: %v", q.More)
+	}
+	settle(func() bool { return q.More["music-videos"] == PageIdle && ids(q.ShownHits()) == "mv-regus" })
+
+	// Failed probe stays PageFailed across tab switch, recovers on retry; stale probe dropped; ISRC skips.
+	s.FocusGroup("")
+	ready("flaky")
+	s.WantSearch("empty")
+	s.FocusGroup("music-videos")
+	s.WantSearch("flaky")
+	settle(func() bool { return q.More["music-videos"] == PageFailed })
+	s.FocusGroup("albums")
+	s.FocusGroup("music-videos")
+	if q.More["music-videos"] != PageFailed || count("us", "flaky", "music-videos") != 1 {
+		t.Fatalf("tab switch hammered failed probe: more=%v count=%d", q.More, count("us", "flaky", "music-videos"))
+	}
+	s.MoreSearch("music-videos")
+	settle(func() bool { return q.More["music-videos"] == PageIdle && ids(q.ShownHits()) == "mv-flakyus" })
+
+	s.FocusGroup("")
+	ready("race")
+	s.WantSearch("empty")
+	s.FocusGroup("music-videos")
+	s.WantSearch("race")
+	staleGen := q.gen
+	select {
+	case <-raceStarted:
+	case <-time.After(testkit.Stall):
+
+		t.Fatal("music video probe request never arrived")
+	}
+	s.WantSearch("empty")
+	s.WantSearch("race")
+	settle(func() bool { return q.More["music-videos"] == PageIdle && ids(q.ShownHits()) == "mv-fresh" })
+	releaseRace()
+	s.applyMore(staleGen, "race", "music-videos", group(0, hit("music-video", "mv-stale")), nil)
+	if ids(q.ShownHits()) != "mv-fresh" {
+		t.Fatalf("stale probe overwrote fresh: %s", ids(q.ShownHits()))
+	}
+	ready("isrc:USUM71703861")
+	if count("us", "isrc:USUM71703861", "music-videos") != 0 {
+		t.Fatalf("ISRC unexpectedly probed music-videos")
 	}
 }

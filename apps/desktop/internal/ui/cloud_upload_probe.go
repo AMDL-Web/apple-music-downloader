@@ -250,6 +250,67 @@ func newCloudAlbumMeta(items []*cloudUploadItem) *cloudAlbumMetaFields {
 	return m
 }
 
+// Recompute defaults only for untouched fields. Keep an edit relative
+// to its original value even if the next selection's common value briefly
+// coincides with it (notably an explicit clear followed by mixed tags).
+func syncCloudAlbumMeta(d *cloudUploadDraft, next []*cloudUploadItem, replace bool) {
+	prev := d.albumMeta.Peek()
+	if len(next) < 2 {
+		if len(next) == 1 && !replace && prev != nil {
+			prev.applyToRemaining(next[0])
+		}
+		d.albumMeta.Set(nil)
+		return
+	}
+	fresh := newCloudAlbumMeta(next)
+	if prev == nil || replace {
+		d.albumMeta.Set(fresh)
+		return
+	}
+	refresh := func(field *ui.Signal[string], base *string, nextValue string) {
+		if strings.TrimSpace(field.Peek()) == *base {
+			*base = nextValue
+			field.Set(nextValue)
+		}
+	}
+	refresh(prev.album, &prev.baseAlbum, fresh.baseAlbum)
+	refresh(prev.artist, &prev.baseArtist, fresh.baseArtist)
+	refresh(prev.albumArtist, &prev.baseAlbumArtist, fresh.baseAlbumArtist)
+	refresh(prev.genre, &prev.baseGenre, fresh.baseGenre)
+	refresh(prev.composer, &prev.baseComposer, fresh.baseComposer)
+	refresh(prev.comment, &prev.baseComment, fresh.baseComment)
+	refresh(prev.year, &prev.baseYear, fresh.baseYear)
+	if prev.compilation.Peek() == prev.baseComp {
+		prev.baseComp = fresh.baseComp
+		prev.compilation.Set(fresh.baseComp)
+	}
+}
+
+// Collapsing a batch removes the shared editor. Preserve its pending
+// edits on the remaining track, keeping per-track overrides authoritative.
+func (m *cloudAlbumMetaFields) applyToRemaining(it *cloudUploadItem) {
+	dst, tags := it.meta, it.probed
+	apply := func(field *ui.Signal[string], original string, shared *ui.Signal[string], base string) {
+		if v := shared.Peek(); strings.TrimSpace(v) != base && strings.TrimSpace(field.Peek()) == strings.TrimSpace(original) {
+			field.Set(v)
+		}
+	}
+	year := ""
+	if tags.Year > 0 {
+		year = strconv.Itoa(tags.Year)
+	}
+	apply(dst.album, tags.Album, m.album, m.baseAlbum)
+	apply(dst.artist, tags.Artist, m.artist, m.baseArtist)
+	apply(dst.albumArtist, tags.AlbumArtist, m.albumArtist, m.baseAlbumArtist)
+	apply(dst.genre, tags.Genre, m.genre, m.baseGenre)
+	apply(dst.composer, tags.Composer, m.composer, m.baseComposer)
+	apply(dst.comment, tags.Comment, m.comment, m.baseComment)
+	apply(dst.year, year, m.year, m.baseYear)
+	if comp := m.compilation.Peek(); comp != m.baseComp && comp != 0 && (dst.compilation.Peek() == 1) == tags.Compilation {
+		dst.compilation.Set(pick(comp == 2, 1, 0))
+	}
+}
+
 func (m *cloudAlbumMetaFields) override() *domain.CloudMetadataOverride {
 	if m == nil {
 		return nil

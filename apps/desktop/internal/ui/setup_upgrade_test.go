@@ -1,11 +1,21 @@
 package ui
 
 import (
+	"io"
+	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -777,7 +787,7 @@ func TestWelcome27QuickSetupNotchAndMVSettings(t *testing.T) {
 
 	a.OpenReleaseWelcome(false, true)
 	tt := stillTester(a.View, 1280, 800)
-	defer tt.Close()
+	defer func() { tt.SetLocale(""); tt.Close() }()
 
 	// Dynamic zh-Hans eyebrow derives version from AppVersion instead of hardcoding 2.6.
 	tt.SetLocale("zh-Hans")
@@ -816,5 +826,385 @@ func TestWelcome27QuickSetupNotchAndMVSettings(t *testing.T) {
 	}
 	if act.applied == nil || act.applied.LastSeenVersion != "2.7" {
 		t.Fatalf("expected LastSeenVersion=2.7 after opening MV settings, got %+v", act.applied)
+	}
+}
+
+func TestSetupUpgradeLegacyFaststartNoDuplicateCopy(t *testing.T) {
+	ui.TakeTurn(t)
+	legacy := &mode.LegacyWrapper{
+		WrapperAddress: "http://127.0.0.1:20020", HasWrapperDir: true,
+		Accounts: []mode.LegacyAccount{{ID: "1", Name: "demo@example.com"}},
+	}
+	for _, loc := range locales.Supported {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+			a, _ := newTestApp(remoteSettings())
+			a.Store.Upgrades.Loaded = true
+			a.Store.Upgrades.Tools = []client.UpgradeTool{{
+				ID: client.UpgradeToolFaststartM4A, State: client.UpgradeStateIdle,
+				Probe: &client.UpgradeProbeSummary{Scanned: 1420, Actionable: 312, Compliant: 1108, EstimatedBytes: 18 << 30},
+			}}
+			a.OpenUpgradePipeline(legacy, true, true)
+			a.advanceUpgradeStage()
+
+			tt := stillTester(a.View, 1280, 800)
+			defer func() { tt.SetLocale(""); tt.Close() }()
+			tt.SetLocale(loc)
+			tt.Frame()
+
+			counts := map[string]int{}
+			for _, txt := range tt.Texts() {
+				counts[txt]++
+			}
+			title, caption := locales.UpgradeFaststartTitle(), locales.UpgradeLegacyFaststartSub()
+			if counts[title] != 1 || counts[caption] != 1 {
+				t.Errorf("[%s] legacy stage-2 counts title=%d caption=%d (want 1 each): %q", loc, counts[title], counts[caption], tt.Texts())
+			}
+			for txt, n := range counts {
+				if n > 1 && utf8.RuneCountInString(txt) > 12 {
+					t.Errorf("[%s] duplicate explanatory copy (%dx): %q", loc, n, txt)
+				}
+			}
+			// Modern server control: keeps distinct title and 1-line UpgradeGuideSubtitle.
+			a.Store.Upgrades.Tools[0].SupportsTagPadding = true
+			a.Sync()
+			tt.Frame()
+			sub := locales.UpgradeGuideSubtitle()
+			if r, ok := tt.Find(sub); !ok || ui.ShapeText(sub, style.FontSize(13.5), 0).Width > r.W+1.5 {
+				t.Errorf("[%s] modern stage-2 subtitle missing/clipped: ok=%v bounds=%v", loc, ok, r)
+			}
+		})
+	}
+}
+
+func TestUpgradeWizardLoadAndScanPollFailureRetry(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, tc := range []struct {
+		name       string
+		toolID     string
+		pollFail   bool
+		wantAction string
+	}{
+		{"faststart_load_error", client.UpgradeToolFaststartM4A, false, locales.UpgradeStartAction(12)},
+		{"flac_load_error", client.UpgradeToolALACToFLAC, false, locales.UpgradeStepNext()},
+		{"scan_poll_error", client.UpgradeToolFaststartM4A, true, locales.UpgradeStartAction(5)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var phase atomic.Int32 // 0=fail/initial, 1=fail poll, 2=ready
+			var scanned atomic.Bool
+			var pollFailedAt atomic.Int64
+			probe := &client.UpgradeProbeSummary{Scanned: 20, Actionable: 12, Compliant: 8, Scope: client.UpgradeScopeDB}
+			if tc.pollFail {
+				probe.Actionable = 5
+			}
+			a, run := demoOver(t, map[string]http.HandlerFunc{
+				"GET /api/v1/system/upgrades": func(w http.ResponseWriter, _ *http.Request) {
+					p := phase.Load()
+					if (!tc.pollFail && p == 0) || (tc.pollFail && p == 1) {
+						http.Error(w, `{"error":"upgrades failed"}`, http.StatusInternalServerError)
+						pollFailedAt.CompareAndSwap(0, time.Now().UnixNano())
+						return
+					}
+					tool := client.UpgradeTool{ID: tc.toolID, MinVersion: "2.5.0", State: client.UpgradeStateIdle}
+					if p == 2 && (scanned.Load() || tc.toolID == client.UpgradeToolALACToFLAC || tc.pollFail) {
+						tool.Probe = probe
+					}
+					testkit.Reply(w, http.StatusOK, client.UpgradeList{Tools: []client.UpgradeTool{tool}})
+				},
+				"POST /api/v1/system/upgrades/" + tc.toolID + "/scan": func(w http.ResponseWriter, _ *http.Request) {
+					if tc.pollFail {
+						phase.Store(1)
+						testkit.Reply(w, http.StatusAccepted, client.UpgradeTool{ID: tc.toolID, MinVersion: "2.5.0", State: client.UpgradeStateScanning})
+						return
+					}
+					scanned.Store(true)
+					testkit.Reply(w, http.StatusOK, client.UpgradeTool{ID: tc.toolID, MinVersion: "2.5.0", State: client.UpgradeStateIdle, Probe: probe})
+				},
+			})
+			run(func() bool { return a.Store.Loaded })
+			a.OpenUpgradeToolGuide(tc.toolID, !tc.pollFail)
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			run(func() bool {
+				tt.Frame()
+				return !a.Store.Upgrades.Loading && (tc.pollFail || a.Store.Upgrades.Err != "")
+			})
+			tt.Frame()
+			if !tc.pollFail && tt.HasText(locales.UpgradeScanningStat()) {
+				t.Fatalf("step 0 still shows Scanning after load error: %q", tt.Texts())
+			}
+			for range 2 {
+				if err := tt.Click(locales.UpgradeStepNext()); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			if tc.pollFail {
+				if err := tt.Click(locales.UpgradeRescanAction()); err != nil {
+					t.Fatal(err)
+				}
+				run(func() bool {
+					tt.Frame()
+					ts := pollFailedAt.Load()
+					return a.Store.Upgrades.Err != "" || (ts > 0 && time.Since(time.Unix(0, ts)) > 350*time.Millisecond)
+				})
+				if a.Store.Upgrades.Err == "" {
+					t.Fatal("scan poll error was silently swallowed")
+				}
+				tt.Frame()
+			}
+			if tt.HasText(locales.UpgradeScanningBtn()) || !tt.HasText(locales.ActionRetry()) {
+				t.Fatalf("expected Retry instead of Scanning: %q", tt.Texts())
+			}
+			phase.Store(2)
+			if err := tt.Click(locales.ActionRetry()); err != nil {
+				t.Fatal(err)
+			}
+			run(func() bool {
+				tt.Frame()
+				tool := a.upgradeTool(tc.toolID)
+				return !a.Store.Upgrades.Loading && !a.Store.Upgrades.Busy && tool != nil && tool.State == client.UpgradeStateIdle && tool.Probe != nil
+			})
+			tt.Frame()
+			if !tt.HasText(tc.wantAction) {
+				t.Fatalf("want CTA %q after retry, got %q", tc.wantAction, tt.Texts())
+			}
+		})
+	}
+}
+
+func TestUpdateNotesAutoCloseAndSetupBoundaryFixes(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("updateNotes_closes_when_available_nil", func(t *testing.T) {
+		a, _ := newTestApp(remoteSettings())
+		a.Go(ScreenQueue)
+		a.Updater = &updater.Updater{
+			Current:   "v2.7.0",
+			State:     updater.PhaseAvailable,
+			Available: &updater.Release{Version: "2.8.0", Notes: "## English\n\n### New Features\n- Item"},
+		}
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+		tt.Frame()
+		_ = tt.Focus(locales.NavQueue())
+		a.OpenUpdateNotes()
+		tt.Frame()
+		a.Updater.Available, a.Updater.State = nil, updater.PhaseUpToDate
+		a.SyncUpdater()
+		tt.Frame()
+		if a.updateNotesOpen || a.sig.updateNotesOpen.Peek() || !tt.Focused(locales.NavQueue()) {
+			t.Fatalf("updateNotes did not auto-close/restore focus: open=%v sig=%v", a.updateNotesOpen, a.sig.updateNotesOpen.Peek())
+		}
+		// Control: valid release opens and closes normally.
+		a.Updater.Available, a.Updater.State = &updater.Release{Version: "2.8.1", Notes: "## English\n\n### Bug Fixes\n- Fix"}, updater.PhaseAvailable
+		a.OpenUpdateNotes()
+		tt.Frame()
+		if err := tt.Click(locales.ActionClose()); err != nil || a.updateNotesOpen {
+			t.Fatalf("normal Close failed: err=%v open=%v", err, a.updateNotesOpen)
+		}
+	})
+
+	t.Run("legacy_step_back_clears_error", func(t *testing.T) {
+		a, act := newTestApp(remoteSettings())
+		act.clearLegacyFn = func(done func(string)) { done("permission denied") }
+		a.OpenUpgradePipeline(&mode.LegacyWrapper{HasWrapperDir: true}, false, true)
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+		tt.Frame()
+		for _, back := range []func(){
+			func() { tt.Key(0, ui.KeyEscape) },
+			func() { _ = tt.Click(locales.UpgradeStepPrev()) },
+		} {
+			_ = tt.Click(locales.UpgradeStepNext())
+			tt.Frame()
+			_ = tt.Click(locales.SetupUpgradeClearAction())
+			tt.Frame()
+			back()
+			tt.Frame()
+			if a.su.upgradeStep != 0 || a.su.upgradeErr != "" || tt.HasText("permission denied") {
+				t.Fatalf("stale error left after step back: step=%d err=%q", a.su.upgradeStep, a.su.upgradeErr)
+			}
+		}
+	})
+
+	t.Run("first_run_switch_cancels_in_flight_login", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			action string
+			normal bool
+		}{
+			{"remote_wrapper", locales.SetupUseRemoteWrapperLink(), false},
+			{"remote_server", locales.SetupUseRemoteLink(), false},
+			{"finish_later", locales.SetupFinishLater(), false},
+			{"normal_2fa_control", "", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				hit, canceled := make(chan struct{}, 2), make(chan struct{}, 2)
+				gate := make(chan struct{})
+				var rel sync.Once
+				s := mode.DefaultSettings()
+				s.Mode = mode.Standalone
+				a, run := threadApp(t, s, testkit.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/api/v1/wrapper/login" {
+						testkit.Reply(w, http.StatusOK, map[string]any{})
+						return
+					}
+					_, _ = io.Copy(io.Discard, r.Body)
+					hit <- struct{}{}
+					select {
+					case <-r.Context().Done():
+						canceled <- struct{}{}
+						return
+					case <-gate:
+					}
+					testkit.Reply(w, http.StatusOK, map[string]any{"status": "needs_2fa", "login_id": "2fa-1"})
+				})), nil)
+				t.Cleanup(func() { rel.Do(func() { close(gate) }) })
+				a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoginSupported: true}
+				a.OpenFirstSetup()
+				tt := stillTester(a.View, 1280, 800)
+				t.Cleanup(tt.Close)
+				a.su.login.user, a.su.login.pass = "user@icloud.com", "secret"
+				a.su.login.userSig.Set("user@icloud.com")
+				a.su.login.passSig.Set("secret")
+				a.Sync()
+				tt.Frame()
+				if err := tt.Click(locales.ActionLogIn()); err != nil {
+					t.Fatal(err)
+				}
+				testkit.Await(t, hit)
+				if tc.normal {
+					rel.Do(func() { close(gate) })
+					run(func() bool { tt.Frame(); return a.Store.Login.LoginID == "2fa-1" })
+					return
+				}
+				if err := tt.Click(tc.action); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+				if a.Store.Login.Busy || a.Store.Login.LoginID != "" {
+					t.Fatalf("login not canceled on %s: busy=%v id=%q", tc.name, a.Store.Login.Busy, a.Store.Login.LoginID)
+				}
+				select {
+				case <-canceled:
+				case <-time.After(2 * time.Second):
+					t.Fatal("in-flight login HTTP request not canceled")
+				}
+			})
+		}
+	})
+}
+
+func TestUpgradeRetryLoadGuardsScreenSessionAndStage(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, tc := range []struct {
+		name  string
+		inter func(t *testing.T, a *App, tt *ui.Tester)
+	}{
+		{
+			name: "leave_wizard_to_home",
+			inter: func(t *testing.T, _ *App, tt *ui.Tester) {
+				if err := tt.Click(locales.UpgradeStepSkipStage()); err != nil {
+					t.Fatalf("click Skip: %v", err)
+				}
+				tt.Frame()
+			},
+		},
+		{
+			name: "leave_and_reenter_same_stage",
+			inter: func(t *testing.T, a *App, tt *ui.Tester) {
+				if err := tt.Click(locales.UpgradeStepSkipStage()); err != nil {
+					t.Fatalf("click Skip: %v", err)
+				}
+				tt.Frame()
+				// Re-enter the exact same tool stage while the old retryLoad is still in flight.
+				a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, true)
+				tt.Frame()
+			},
+		},
+		{
+			name: "advance_to_different_stage",
+			inter: func(t *testing.T, a *App, tt *ui.Tester) {
+				a.su.upgradeStages = []upgradePipelineStage{upgradeStageALACToFLAC, upgradeStageWelcome}
+				a.su.upgradeStageIdx = 0
+				a.advanceUpgradeStage()
+				tt.Frame()
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var listCalls atomic.Int32
+			var scanCalls atomic.Int32
+			retryStarted := make(chan struct{}, 2)
+			releaseRetry := make(chan struct{})
+			var releaseOnce sync.Once
+			t.Cleanup(func() { releaseOnce.Do(func() { close(releaseRetry) }) })
+
+			a, run := demoOver(t, map[string]http.HandlerFunc{
+				"GET /api/v1/system/upgrades": func(w http.ResponseWriter, r *http.Request) {
+					n := listCalls.Add(1)
+					if n == 1 {
+						http.Error(w, `{"error":"temporary failure"}`, http.StatusInternalServerError)
+						return
+					}
+					select {
+					case retryStarted <- struct{}{}:
+					default:
+					}
+					select {
+					case <-releaseRetry:
+					case <-r.Context().Done():
+						return
+					}
+					testkit.Reply(w, http.StatusOK, client.UpgradeList{
+						Tools: []client.UpgradeTool{
+							{ID: client.UpgradeToolALACToFLAC, MinVersion: "2.7.0", State: client.UpgradeStateIdle},
+						},
+					})
+				},
+				"POST /api/v1/system/upgrades/" + client.UpgradeToolALACToFLAC + "/scan": func(w http.ResponseWriter, _ *http.Request) {
+					scanCalls.Add(1)
+					testkit.Reply(w, http.StatusAccepted, client.UpgradeTool{ID: client.UpgradeToolALACToFLAC, State: client.UpgradeStateScanning})
+				},
+			})
+			run(func() bool { return a.Store.Loaded })
+			a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, true)
+			tt := stillTester(a.View, 1280, 800)
+			defer tt.Close()
+			run(func() bool {
+				tt.Frame()
+				return !a.Store.Upgrades.Loading && a.Store.Upgrades.Err != ""
+			})
+			tt.Frame()
+
+			for range 2 {
+				if err := tt.Click(locales.UpgradeStepNext()); err != nil {
+					t.Fatalf("advance step: %v", err)
+				}
+				tt.Frame()
+			}
+			if err := tt.Click(locales.ActionRetry()); err != nil {
+				t.Fatalf("click Retry: %v", err)
+			}
+			testkit.Await(t, retryStarted)
+
+			tc.inter(t, a, tt)
+
+			releaseOnce.Do(func() { close(releaseRetry) })
+			run(func() bool {
+				tt.Frame()
+				return !a.Store.Upgrades.Loading && a.Store.Upgrades.Loaded
+			})
+			tt.Frame()
+			if a.Store.Upgrades.Busy || scanCalls.Load() != 0 {
+				t.Fatalf("%s: stale retryLoad triggered ScanUpgrade (busy=%v scanCalls=%d), want false/0", tc.name, a.Store.Upgrades.Busy, scanCalls.Load())
+			}
+		})
 	}
 }

@@ -439,8 +439,10 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 		return func() { a.OpenAlbum(hit) }
 	case "song":
 		if lk.Resource != nil && lk.Resource.Kind == domain.ResourceAlbum && lk.Resource.ID != "" {
+			sf := cmp.Or(lk.Storefront, store.LinkStorefront(l.URL))
 			hit := client.SearchHit{
-				Type: "album", ID: lk.Resource.ID, Name: lk.Title, ArtistName: lk.ArtistName,
+				Type: "album", ID: lk.Resource.ID, URL: catalogAlbumURL(sf, lk.Resource.ID),
+				Name: firstNonEmptyStr(lk.AlbumName, lk.Title), ArtistName: lk.ArtistName,
 				ArtistID:      cmp.Or(lk.ArtistID, ampapi.ArtistIDFromURL(lk.ArtistURL)),
 				ArtistCredits: lk.ArtistCredits,
 				ArtworkURL:    lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
@@ -542,6 +544,21 @@ func refused(s *store.Store, l *store.Link) string {
 // no artist page is open over them.
 func (a *App) dockShown() bool {
 	return a.Screen == ScreenHome && len(a.Store.Omni.Links) > 0 && a.Store.Search.Artist.ID == ""
+}
+
+// linksInteractive reports whether the link dock is visible and unobstructed on
+// Home so dock clicks and keyboard shortcuts share one gate.
+func (a *App) linksInteractive() bool {
+	return a.dockShown() && !a.playerExpanded() && !a.sidebarDrawerOpen() && !a.fly.moving && !a.artistFly.moving
+}
+
+func (a *App) submitLinks() bool {
+	if !a.linksInteractive() || !a.Store.CanSubmit() {
+		return false
+	}
+	a.Store.Submit()
+	a.Sync()
+	return true
 }
 
 func (a *App) dockStats() (start []*store.Link, tracks int, kinds map[string]int, notes []string) {
@@ -769,15 +786,12 @@ func (a *App) dock(width func() float32) {
 					}),
 					style.Radius(radiusFull),
 					style.Align(style.Center), style.Justify(style.Center),
-					style.Background(adaptiveInk.Pill), style.Cursor(style.CursorPointer),
+					style.Background(adaptiveInk.Pill), stPointerCursor,
 					style.Hover(style.Opacity(0.92)),
 					style.Disabled(style.Opacity(0.45)),
 				).Disabled(func() bool { return !isReady() }).DimDisabled(false).Label(buttonText)
 				b.OnClick(func() {
-					if !s.Omni.Submitting {
-						s.Submit()
-						a.Sync()
-					}
+					a.submitLinks()
 				})
 				b.Children(func() {
 					ui.Text(buttonText).Style(

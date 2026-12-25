@@ -89,6 +89,9 @@ func (s *Store) SetHooksEnabled(on bool) {
 func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string)) {
 	c, ctx := s.client, s.ctx
 	if c == nil {
+		if done != nil {
+			done(locales.StoreNotConnected())
+		}
 		return
 	}
 	seq := s.beginHookWrite(name)
@@ -96,10 +99,15 @@ func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string
 		e, err := c.PutHook(ctx, name, w)
 		s.postIf(ctx, func() {
 			if !s.finishHookWrite(name, seq) {
+				if done != nil {
+					done(ErrSaveSuperseded)
+				}
 				return
 			}
 			if err != nil {
-				done(Reason(err))
+				if done != nil {
+					done(Reason(err))
+				}
 				return
 			}
 			h := s.Server.Hooks
@@ -114,7 +122,9 @@ func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string
 				h.Entries = append(h.Entries, e)
 			}
 			s.markDirty(DirtyHooks | DirtyServer)
-			done("")
+			if done != nil {
+				done("")
+			}
 		})
 	}()
 }
@@ -128,7 +138,7 @@ func (s *Store) SwitchHook(name string, on bool) {
 		}
 	}
 	s.PutHook(name, client.HookWrite{Enabled: &on}, func(reason string) {
-		if reason != "" {
+		if reason != "" && reason != ErrSaveSuperseded {
 			s.setNotice(locales.StoreHookDidNotChange(name, reason), true)
 			s.refreshServer()
 		}

@@ -78,7 +78,7 @@ func (a *App) editableCombo(spec editableComboSpec) {
 	text := ui.NewSignal(ui.Untrack(shown))
 	box := ui.Row().Style(
 		style.Dynamic(func() style.Attr {
-			if phoneLayout() {
+			if settingsRowStacked() {
 				return style.Of(style.Width(style.Fill), style.MaxWidth(style.Percent(100)), style.MinWidth(0), style.Shrink(1))
 			}
 			return style.Of(style.Width(settingsChoiceWidth), style.NoShrink(true))
@@ -93,11 +93,11 @@ func (a *App) editableCombo(spec editableComboSpec) {
 			return adaptiveInk.Line2
 		}),
 	)
+	c := ui.Current()
 	box.Children(func() {
 		in = ui.TextInputBase(text).Placeholder(spec.placeholder)
 		in.Key(spec.key).Label(spec.title).Role(ui.RoleComboBox).Expanded(open.Get).HasPopup(ui.PopupListBox).
-			Disabled(off).FocusRing(false).Style(style.MinWidth(0), style.Grow(1), style.Height(30),
-			style.Padding(0, fieldPadX), style.FontSize(12.5), style.Overflow(style.Clip))
+			Disabled(off).FocusRing(false).Style(stSingleLineInput, style.Padding(0, fieldPadX), style.FontSize(12.5))
 		if spec.unit != "" {
 			showUnit := spec.showUnit
 			if showUnit == nil {
@@ -106,23 +106,22 @@ func (a *App) editableCombo(spec editableComboSpec) {
 			ui.Show(func() bool {
 				return showUnit(in.Focused(), text.Get(), spec.saved())
 			}, func() {
-				ui.Text(spec.unit).KeepFocus().Disabled(off).OnClick(func() { in.Focus() }).Style(
-					style.Padding(0, fieldUnitGap, 0, 0), style.Cursor(style.CursorText),
-					style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true),
-				)
+				fieldBoxAdornment(func() { focusInputFrame(c, box, in) }, style.Pad(0, fieldUnitGap, 0, 0), func() {
+					ui.Text(spec.unit).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
+				}).Disabled(off)
 			})
 		}
 		sel = ui.SelectBaseOpen(selected, open)
 		sel.Trigger.Key(spec.key+"-presets").Label(spec.title).KeepFocus().Disabled(off).FocusRing(false).Style(
-			style.Width(32), style.Height(30), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
-			style.Cursor(style.CursorPointer), style.Radius(0, radiusControl, radiusControl, 0),
+			style.Width(32), style.Height(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
+			stPointerCursor, style.Radius(0, radiusControl, radiusControl, 0),
 			style.Hover(style.Background(adaptiveInk.Wash)),
 		).Children(func() {
 			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(7), style.Bottom(7), style.Width(1), style.Background(adaptiveInk.Line))
 			ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 		})
 	})
-	focusRingWhen(box, radiusControl, func() bool { return in.Focused() || sel.Trigger.FocusVisible() })
+	bindInputFocusFrame(box, in.Element, radiusControl, inputFrameBorderHitSlop, func() bool { return in.Focused() || sel.Trigger.FocusVisible() })
 
 	ui.Watch(shown, func(v, _ string) { text.Set(v) })
 
@@ -184,10 +183,8 @@ func (a *App) editableCombo(spec editableComboSpec) {
 	})
 	sel.Popup(func(panel ui.Element) {
 		panelW := float32(settingsChoiceWidth)
-		if ctx != nil && layoutModeFor(ctx.Size().Peek().Width) == LayoutPhone {
-			if bw := box.LayoutBounds().W; bw > 0 {
-				panelW = bw
-			}
+		if bw := box.LayoutBounds().W; bw > 0 {
+			panelW = bw
 		}
 		settingsSelectPanel(panel, panelW)
 		// The menu anchors to the arrow inside the one-pixel field border.

@@ -2,13 +2,17 @@ package ui
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/outputrule"
@@ -859,7 +863,6 @@ func TestRuleBundleImportAndExportAll(t *testing.T) {
 	}
 	clickRule(t, tt, "Cancel")
 }
-
 func TestRuleCopyErrorsIncludesAIFixPrompt(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -943,4 +946,135 @@ func TestRuleVisualLosslessListsAndDuplicateMapKeys(t *testing.T) {
 		t.Fatalf("duplicate map key bypassed via JSON switch: json=%v err=%q rows=%+v", a.ruleAsk.jsonMode, a.ruleAsk.err, a.ruleAsk.actionMeta[0].entries)
 	}
 	clickRule(t, tt, "Cancel")
+}
+
+func TestRuleSheetOfflineSaveDisconnectAndStaleReply(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("offline_forbids_put_and_import_preserves_draft_and_exits", func(t *testing.T) {
+		a, tt, _ := rulesApp(t)
+		defer tt.Close()
+
+		a.openRuleSheet(nil, rulePresets()[0].ID)
+		a.ruleAsk.name = "Keep My Draft"
+		a.ruleAsk.nameSig.Set("Keep My Draft")
+		a.Sync()
+		tt.Frame()
+
+		a.Store.Connect(nil)
+		a.SyncStore()
+		a.Sync()
+		tt.Frame()
+
+		// Clicking Save button must be disabled offline, and programmatic saveRule must not enter busy.
+		a.saveRule(a.ruleAsk)
+		tt.Frame()
+		if a.ruleAsk == nil || a.ruleAsk.busy {
+			t.Fatalf("offline saveRule entered busy state: %+v", a.ruleAsk)
+		}
+		if a.ruleAsk.err != locales.StoreNotConnected() {
+			t.Fatalf("offline saveRule err = %q, want %q", a.ruleAsk.err, locales.StoreNotConnected())
+		}
+		if a.ruleAsk.name != "Keep My Draft" {
+			t.Fatalf("offline saveRule lost draft name = %q", a.ruleAsk.name)
+		}
+
+		// Bundle import offline must likewise fail cleanly without trapping busy.
+		a.ruleAsk.jsonMode = true
+		a.ruleAsk.text.Set(`{"version":1,"rules":[{"version":1,"name":"B1","actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}]}`)
+		a.saveRule(a.ruleAsk)
+		tt.Frame()
+		if a.ruleAsk.busy || a.ruleAsk.err != locales.StoreNotConnected() {
+			t.Fatalf("offline bundle saveRule = (busy=%v err=%q), want (false, %q)", a.ruleAsk.busy, a.ruleAsk.err, locales.StoreNotConnected())
+		}
+
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if a.sig.ruleOpen.Peek() {
+			t.Fatal("rule sheet stayed open on Escape after offline save attempt")
+		}
+	})
+
+	t.Run("in_flight_dedup_disconnect_release_and_stale_reply_isolation", func(t *testing.T) {
+		var putCalls atomic.Int32
+		putStarted := make(chan struct{}, 4)
+		releasePut := make(chan struct{})
+		var releaseOnce sync.Once
+		t.Cleanup(func() { releaseOnce.Do(func() { close(releasePut) }) })
+
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"PUT /api/v1/rules/{id}": func(w http.ResponseWriter, r *http.Request) {
+				putCalls.Add(1)
+				select {
+				case putStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releasePut:
+				case <-r.Context().Done():
+					return
+				}
+				testkit.Reply(w, http.StatusOK, client.Rule{ID: "r1", Name: "Saved", Enabled: true})
+			},
+		})
+		a.GoSettings("rules")
+		tt := stillTester(a.View, 1280, 900)
+		defer tt.Close()
+		run(func() bool { return a.Store.Server.Rules != nil })
+		for range 4 {
+			tt.Frame()
+		}
+
+		a.openRuleSheet(nil, rulePresets()[0].ID)
+		a.ruleAsk.name = "Unsaved Rule Draft"
+		a.ruleAsk.nameSig.Set("Unsaved Rule Draft")
+		a.Sync()
+		tt.Frame()
+
+		// Duplicate save attempts must send only 1 PUT.
+		a.saveRule(a.ruleAsk)
+		a.saveRule(a.ruleAsk)
+		testkit.Await(t, putStarted)
+		tt.Frame()
+		if got := putCalls.Load(); got != 1 {
+			t.Fatalf("duplicate saveRule sent %d PUTs, want 1", got)
+		}
+
+		// Disconnect mid-flight must release busy, keep draft, and allow CloseRuleSheet / Escape.
+		a.Store.Connect(nil)
+		a.SyncStore()
+		tt.Frame()
+		if a.ruleAsk == nil || a.ruleAsk.busy {
+			t.Fatalf("disconnect did not release busy rule sheet: %+v", a.ruleAsk)
+		}
+		if a.ruleAsk.err != locales.StoreNotConnected() {
+			t.Fatalf("disconnect err = %q, want %q", a.ruleAsk.err, locales.StoreNotConnected())
+		}
+		if a.ruleAsk.name != "Unsaved Rule Draft" {
+			t.Fatalf("disconnect lost draft name = %q", a.ruleAsk.name)
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if a.sig.ruleOpen.Peek() {
+			t.Fatal("rule sheet remained trapped after disconnect + Escape")
+		}
+
+		// Reconnect and open a new rule sheet; releasing old request must not disturb it.
+		_, freshClient := testkit.Demo(t, time.Now)
+		a.Store.Connect(freshClient)
+		a.SyncStore()
+		a.openRuleSheet(nil, rulePresets()[0].ID)
+		newSheet := a.ruleAsk
+		newSheet.name = "New Rule Sheet"
+		newSheet.nameSig.Set("New Rule Sheet")
+		a.Sync()
+		tt.Frame()
+
+		releaseOnce.Do(func() { close(releasePut) })
+		tt.Frame()
+		if a.ruleAsk != newSheet || !a.sig.ruleOpen.Peek() || newSheet.name != "New Rule Sheet" || newSheet.err != "" {
+			t.Fatalf("stale reply mutated new rule sheet: open=%v sheet=%+v", a.sig.ruleOpen.Peek(), newSheet)
+		}
+	})
 }

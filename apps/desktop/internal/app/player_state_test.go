@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -11,12 +12,15 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/playerstate"
+	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/client"
 	"amdl/internal/playerrpc"
@@ -333,4 +337,192 @@ func TestPlayerStateFastTickSkipsQueueCloneAndDrainsAsyncWriter(t *testing.T) {
 	if !ok || snap.Index != 1 {
 		t.Fatalf("persisted snapshot after quit drain = ok:%v index:%d", ok, snap.Index)
 	}
+}
+
+func TestPlayerDormantFailedAndThreeLocalCopies(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("dormant_switch_waits_for_resume_and_persists", func(t *testing.T) {
+		dataDir := t.TempDir()
+		tracks := []listening.Track{
+			{Entry: "e0", ID: "11", Title: "One", Duration: 3 * time.Minute},
+			{Entry: "e1", ID: "22", Title: "Two", Duration: 3 * time.Minute},
+		}
+		snap := listening.BuildSnapshot(tracks, []int{1, 0}, 0, listening.Status{
+			ID: "22", Index: 0, Shuffle: true, Position: 45 * time.Second, Duration: 3 * time.Minute, Volume: 0.6,
+		}, 0, "lyrics")
+		raw, err := snap.MarshalBounded(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := savePlayerStateRaw(dataDir, raw); err != nil {
+			t.Fatal(err)
+		}
+
+		// Disabled player backend: remembers and persists without starting audio.
+		aDetached := newStatefulTestApp(dataDir)
+		aDetached.bindPlayer(&listening.Library{}, nil, false)
+		aDetached.view.Player.Available.Set(false)
+		target := playerstate.StreamSwitch{Slot: playerstate.SlotLocal, LocalIndex: 2}
+		aDetached.view.Player.SwitchStream(target)
+		if aDetached.player.session != nil || aDetached.view.Player.PreferredStream() != target || aDetached.view.Player.StreamOverrides()[1] != target {
+			t.Fatalf("detached dormant switch: session=%v pref=%+v ov=%+v", aDetached.player.session, aDetached.view.Player.PreferredStream(), aDetached.view.Player.StreamOverrides())
+		}
+		aDetached.quit()
+		persisted, ok := listening.UnmarshalSnapshot(loadPlayerStateRaw(dataDir))
+		if !ok || persisted.PreferredStream != target || persisted.Tracks[1].StreamOverride != target {
+			t.Fatalf("detached dormant switch did not persist LocalIndex=2: ok=%v snap=%+v", ok, persisted)
+		}
+
+		// Changing quality on a paused queue must wait for an explicit resume.
+		a := newStatefulTestApp(dataDir)
+		a.bindPlayer(&listening.Library{}, nil, false)
+		p := a.view.Player
+		if a.player.session != nil || p.Current().ID != "22" {
+			t.Fatalf("expected dormant restored track 22: session=%v cur=%+v", a.player.session, p.Current())
+		}
+		nextTarget := playerstate.StreamSwitch{Slot: playerstate.SlotLocal, LocalIndex: 1}
+		p.SwitchStream(nextTarget)
+		if a.player.session != nil || p.State.Peek().Playing || p.State.Peek().Loading || p.State.Peek().Position != 45*time.Second || p.PreferredStream() != nextTarget || p.StreamOverrides()[1] != nextTarget {
+			t.Fatalf("unexpected state after switching quality while paused: session=%v state=%+v", a.player.session != nil, p.State.Peek())
+		}
+		p.Resume()
+		if a.player.session == nil || !p.State.Peek().Loading || p.State.Peek().Position != 45*time.Second ||
+			p.PreferredStream() != nextTarget || p.StreamOverrides()[1] != nextTarget {
+			t.Fatalf("resume after quality change did not materialize: session=%v st=%+v pref=%+v ov=%+v", a.player.session, p.State.Peek(), p.PreferredStream(), p.StreamOverrides())
+		}
+		a.quit()
+	})
+
+	// 2. Failed session (session == nil, badge still visible) switching stream reopens
+	// live playback with the newly chosen Slot+LocalIndex.
+	t.Run("failed_session_switch_reopens", func(t *testing.T) {
+		a := newStatefulTestApp(t.TempDir())
+		a.bindPlayer(&listening.Library{}, nil, false)
+		p := a.view.Player
+		p.Begin([]listening.Track{{ID: "11", Title: "Song", Duration: 3 * time.Minute}}, listening.Start{Volume: 0.7})
+		p.Update(listening.Status{ID: "11", Playing: true, Local: true, Codec: "flac", Position: 32 * time.Second, Duration: 3 * time.Minute, Signal: playerstate.Signal{LocalIndex: 0, BitDepth: 24, SampleRate: 96000}})
+		a.failPlayback(context.Canceled)
+		if a.player.session != nil || p.State.Peek().Failure != "session" {
+			t.Fatalf("expected failed session: session=%v st=%+v", a.player.session, p.State.Peek())
+		}
+		target := playerstate.StreamSwitch{Slot: playerstate.SlotLocal, LocalIndex: 1}
+		p.SwitchStream(target)
+		if a.player.session == nil || !p.State.Peek().Loading || p.State.Peek().Position != 32*time.Second || p.PreferredStream() != target {
+			t.Fatalf("failed-session switch did not reopen: session=%v st=%+v pref=%+v", a.player.session, p.State.Peek(), p.PreferredStream())
+		}
+		a.quit()
+	})
+
+	// 3. Three local copies on a live session: spinner targets only clicked LocalIndex,
+	// failed switch preserves progress & active copy without remembering failed copy,
+	// successful retry remembers LocalIndex=2 across session failure + Resume.
+	t.Run("three_local_copies_spinner_progress_and_retry", func(t *testing.T) {
+		synctest.Test(t, testThreeLocalCopies)
+	})
+}
+
+func testThreeLocalCopies(t *testing.T) {
+	dataDir := t.TempDir()
+	a := newStatefulTestApp(dataDir)
+	settings := mode.DefaultSettings()
+	settings.Mode = mode.Standalone
+	a.view = &appui.App{
+		Store:        store.New(func(fn func()) { fn() }, nil),
+		Settings:     settings,
+		Act:          shotActions{},
+		NoMotion:     true,
+		FlatBackdrop: true,
+	}
+	a.initPlayer()
+	a.bindPlayer(&listening.Library{}, nil, false)
+	p := a.view.Player
+	p.TrackStreams = func(context.Context, listening.Track) ([]playerstate.TrackStream, error) {
+		return []playerstate.TrackStream{
+			{Slot: playerstate.SlotLocal, LocalIndex: 0, Codec: "flac", BitDepth: 24, SampleRate: 96000, Quality: "local"},
+			{Slot: playerstate.SlotLocal, LocalIndex: 1, Codec: "alac", BitDepth: 16, SampleRate: 44100, Quality: "local"},
+			{Slot: playerstate.SlotLocal, LocalIndex: 2, Codec: "aac", BitRate: 256000, Quality: "local"},
+		}, nil
+	}
+	_, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sess := &session{cancel: cancel, done: make(chan struct{}), commands: make(chan listening.Command, 8), volume: make(chan float64, 1)}
+	a.player.session = sess
+
+	tracks := []listening.Track{{ID: "11", Title: "Song", Duration: 3 * time.Minute}}
+	p.Begin(tracks, listening.Start{Volume: 0.7})
+	p.Update(listening.Status{
+		ID: "11", Playing: true, Local: true, Codec: "flac",
+		Position: 45 * time.Second, Duration: 3 * time.Minute, Volume: 0.7,
+		Signal: playerstate.Signal{LocalIndex: 0, BitDepth: 24, SampleRate: 96000, Quality: "local"},
+	})
+	p.Expand()
+
+	tt := ui.NewTester(a.view.View, 1280, 840)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Click("FLAC 24-bit · 96 kHz"); err != nil {
+		t.Fatalf("open quality badge: %v", err)
+	}
+	// Let the stream lookup post its response, then apply it on the UI thread.
+	synctest.Wait()
+	tt.Frame()
+	_, ok1 := tt.Find("ALAC 16-bit · 44.1 kHz")
+	row2, ok2 := tt.Find("AAC 256 kbps")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing local copy rows: ok1=%v ok2=%v texts=%v", ok1, ok2, tt.Texts())
+	}
+	// Click local copy #2; verify command carries LocalIndex=2 and only this copy indicates progress.
+	tt.ClickAt(row2.Center())
+	tt.Frame()
+	var cmd listening.Command
+	select {
+	case cmd = <-sess.commands:
+	default:
+		t.Fatal("expected switchStream command")
+	}
+	if cmd.Action != "switchStream" || cmd.StreamSwitch == nil || cmd.StreamSwitch.Slot != playerstate.SlotLocal || cmd.StreamSwitch.LocalIndex != 2 {
+		t.Fatalf("unexpected switch command: %+v", cmd)
+	}
+	if p.SwitchingStream.Peek() != (playerstate.StreamSwitch{Slot: playerstate.SlotLocal, LocalIndex: 2}) {
+		t.Fatalf("switching indicator = %+v, want (local, 2)", p.SwitchingStream.Peek())
+	}
+
+	// Switch failure: keeps active copy #0 and progress 47s, clears spinner, does not remember #2.
+	a.commitAudioStatus(sess, listening.Status{
+		ID: "11", Playing: true, Local: true, Codec: "flac",
+		Position: 47 * time.Second, Duration: 3 * time.Minute, Volume: 0.7,
+		SwitchID: cmd.SwitchID, SwitchFailure: "play",
+		Signal: playerstate.Signal{LocalIndex: 0, BitDepth: 24, SampleRate: 96000, Quality: "local"},
+	})
+	if p.SwitchingStream.Peek() != (playerstate.StreamSwitch{}) || p.PreferredStream().Slot != "" || p.State.Peek().Position != 47*time.Second || p.State.Peek().Signal.LocalIndex != 0 {
+		t.Fatalf("after failed switch: switching=%+v pref=%+v st=%+v", p.SwitchingStream.Peek(), p.PreferredStream(), p.State.Peek())
+	}
+
+	// Retry local copy #2 succeeds: remembers LocalIndex=2, preserves 49s, survives failPlayback + Resume.
+	p.SwitchStream(playerstate.StreamSwitch{Slot: playerstate.SlotLocal, LocalIndex: 2})
+	var cmd2 listening.Command
+	select {
+	case cmd2 = <-sess.commands:
+	default:
+		t.Fatal("retry did not issue a stream switch")
+	}
+	a.commitAudioStatus(sess, listening.Status{
+		ID: "11", Playing: true, Local: true, Codec: "aac",
+		Position: 49 * time.Second, Duration: 3 * time.Minute, Volume: 0.7,
+		SwitchID: cmd2.SwitchID,
+		Signal:   playerstate.Signal{LocalIndex: 2, Bitrate: 256000, Quality: "local"},
+	})
+	want := playerstate.StreamSwitch{Slot: playerstate.SlotLocal, LocalIndex: 2}
+	if p.SwitchingStream.Peek() != (playerstate.StreamSwitch{}) || p.PreferredStream() != want || p.StreamOverrides()[0] != want || p.State.Peek().Position != 49*time.Second {
+		t.Fatalf("after successful retry: switching=%+v pref=%+v ov=%+v st=%+v", p.SwitchingStream.Peek(), p.PreferredStream(), p.StreamOverrides(), p.State.Peek())
+	}
+	a.failPlayback(context.Canceled)
+	p.Resume()
+	if a.player.session == nil || p.PreferredStream() != want || p.StreamOverrides()[0] != want {
+		t.Fatalf("retry after session exit lost LocalIndex=2: session=%v pref=%+v ov=%+v", a.player.session, p.PreferredStream(), p.StreamOverrides())
+	}
+	a.quit()
 }

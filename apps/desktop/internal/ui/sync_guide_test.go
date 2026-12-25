@@ -4,13 +4,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 type fakeSyncGuideBackend struct {
@@ -19,9 +23,15 @@ type fakeSyncGuideBackend struct {
 	accounts     []client.Account
 	anchorSizes  map[string]int
 	requestOrder []string
+	onReset      func(http.ResponseWriter, *http.Request) bool
 }
 
 func (f *fakeSyncGuideBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/library-sync/reset" && f.onReset != nil {
+		if f.onReset(w, r) {
+			return
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
@@ -378,5 +388,294 @@ func TestSyncGuideFromAccountIncludesOtherEnabledStaleAccountsWhenEnablingMaster
 	}
 	if len(reqs) != len(want) || reqs[0] != want[0] || reqs[1] != want[1] || reqs[2] != want[2] {
 		t.Fatalf("request order = %v, want %v", reqs, want)
+	}
+}
+
+func TestSyncGuideSkipsUnusableAccountsAndKeepsHonestToast(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("skips unusable accounts and guards double apply", func(t *testing.T) {
+		fake := &fakeSyncGuideBackend{
+			accounts: []client.Account{
+				{ID: "a_locked", Name: "locked@icloud.com", Region: "us", Position: 0, Default: true, Enabled: true, Locked: true, State: client.AccountActive},
+				{ID: "a_login", Name: "expired@icloud.com", Region: "gb", Position: 1, Enabled: true, NeedsLogin: true, State: client.AccountActive},
+				{ID: "a_limit", Name: "limit@icloud.com", Region: "cn", Position: 2, Enabled: true, DeviceLimitReached: true, State: client.AccountActive},
+				{ID: "a_ok", Name: "ok@icloud.com", Region: "jp", Position: 3, Enabled: true, State: client.AccountActive},
+			},
+			anchorSizes: map[string]int{},
+		}
+		a, tt, run := newSyncGuideApp(t, fake, "library_sync")
+		defer tt.Close()
+		if err := tt.Click(locales.FieldLibrarySyncEnabledLabel()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		for _, skip := range fake.accounts[:3] {
+			if _, listed := tt.AccessByRole(ui.RoleSwitch, accountLabel(skip)); listed {
+				t.Fatalf("sync guide listed unusable account %q", accountLabel(skip))
+			}
+		}
+		g := a.set.syncGuide
+		if g == nil || !g.selected["a_ok"] || len(g.selected) != 1 {
+			t.Fatalf("selected = %+v, want only a_ok", g)
+		}
+		a.applySyncGuide(g)
+		a.applySyncGuide(g) // double-click before unmount must be a no-op
+		run(func() bool {
+			tt.Frame()
+			enabled, _ := a.Store.Config.Value("library_sync.enabled").(bool)
+			return enabled && fake.isMasterOn() && !a.Store.Config.Saving["library_sync.enabled"] && !a.Store.AccountChanging()
+		})
+		if reqs := fake.requests(); len(reqs) != 2 || reqs[0] != "PATCH /api/v1/accounts/a_ok" || reqs[1] != "PUT /api/v1/config" {
+			t.Fatalf("requests = %v, want [PATCH a_ok, PUT config]", reqs)
+		}
+	})
+
+	t.Run("account-only confirm reports honest toast when master stays off", func(t *testing.T) {
+		fake := &fakeSyncGuideBackend{
+			accounts:    []client.Account{{ID: "a1", Name: "cn@icloud.com", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}},
+			anchorSizes: map[string]int{},
+		}
+		a, tt, run := newSyncGuideApp(t, fake, "account")
+		defer tt.Close()
+		for _, lbl := range []string{locales.AccountLibrarySyncFor(accountLabel(fake.accounts[0])), locales.SyncGuideAlsoEnableMaster(), locales.SyncGuideConfirm()} {
+			if err := tt.Click(lbl); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+		}
+		run(func() bool { tt.Frame(); return !a.Store.AccountChanging() && a.Store.Server.Accounts[0].LibrarySync })
+		if fake.isMasterOn() || a.Store.Notice.Text != locales.SyncGuideAlsoEnableMasterHelp() {
+			t.Fatalf("masterOn=%v notice=%+v", fake.isMasterOn(), a.Store.Notice)
+		}
+	})
+}
+
+func TestSyncGuideGuardUnloadedInFlightAndLiveAccounts(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	var resetCalls atomic.Int32
+	resetHit, resetGate := make(chan struct{}, 4), make(chan struct{})
+	var relReset sync.Once
+
+	fake := &fakeSyncGuideBackend{
+		accounts: []client.Account{
+			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Default: true, Enabled: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a2", Name: "us@icloud.com", Region: "us", Position: 1, Enabled: true, AppleLibrary: true, State: client.AccountActive},
+		},
+		anchorSizes: map[string]int{"a1": 50},
+		onReset: func(w http.ResponseWriter, r *http.Request) bool {
+			n := resetCalls.Add(1)
+			resetHit <- struct{}{}
+			if n == 1 {
+				select {
+				case <-resetGate:
+				case <-r.Context().Done():
+					return true
+				}
+				testkit.Fail(w, http.StatusInternalServerError, "internal_error", "reset failed")
+				return true
+			}
+			return false
+		},
+	}
+	a, tt, run := newSyncGuideApp(t, fake, "library_sync")
+	t.Cleanup(func() { relReset.Do(func() { close(resetGate) }) })
+
+	// 1. Unloaded (Accounts=nil, Wrapper=nil) disables master switch and blocks guide.
+	a.Store.Server.Accounts, a.Store.Server.Wrapper = nil, nil
+	a.Sync()
+	tt.Frame()
+	if info, ok := tt.AccessByRole(ui.RoleSwitch, "Auto-download new albums"); !ok || !info.Disabled {
+		t.Fatalf("unloaded master switch = %+v (ok=%v), want Disabled=true", info, ok)
+	}
+	a.openSyncGuide(syncGuideFromMaster, "")
+	if a.set.syncGuideOpen.Peek() {
+		t.Fatal("openSyncGuide opened while unloaded")
+	}
+
+	// 2. Live SSE refresh: disabling a1 removes it & disables Confirm; disabling a2 auto-closes.
+	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true}
+	a.Store.Server.Accounts = append([]client.Account(nil), fake.accounts...)
+	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+	tt.Frame()
+	if err := tt.Click("Auto-download new albums"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	a.Store.Server.Accounts[0].Enabled = false
+	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleSwitch, "cn@icloud.com · China"); ok {
+		t.Fatal("disabled a1 stayed in syncGuide")
+	}
+	if info, ok := tt.AccessByRole(ui.RoleButton, "Enable auto-download"); !ok || !info.Disabled {
+		t.Fatalf("confirm with no selected active account = %+v, want Disabled=true", info)
+	}
+	a.Store.Server.Accounts[1].Enabled = false
+	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+	tt.Frame()
+	if a.set.syncGuideOpen.Peek() || a.set.syncGuide != nil {
+		t.Fatal("syncGuide stayed open after last active account disabled")
+	}
+
+	// 3. In-flight reset disables master switch preventing duplicate confirm, then recovers on error.
+	a.Store.Server.Accounts[0].Enabled = true
+	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+	tt.Frame()
+	if err := tt.Click("Auto-download new albums"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Enable auto-download"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	testkit.Await(t, resetHit)
+	if info, ok := tt.AccessByRole(ui.RoleSwitch, "Auto-download new albums"); !ok || !info.Disabled {
+		t.Fatalf("master switch during in-flight reset = %+v, want Disabled=true", info)
+	}
+	_ = tt.Click("Auto-download new albums")
+	tt.Frame()
+	if a.set.syncGuideOpen.Peek() || resetCalls.Load() != 1 {
+		t.Fatalf("reopened or duplicated while in flight: open=%v calls=%d", a.set.syncGuideOpen.Peek(), resetCalls.Load())
+	}
+	relReset.Do(func() { close(resetGate) })
+	run(func() bool { tt.Frame(); return !a.Store.AccountChanging() && a.Store.Notice.Error })
+	tt.Frame()
+	if err := tt.Click("Auto-download new albums"); err != nil {
+		t.Fatalf("retry open after error: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Enable auto-download"); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool {
+		tt.Frame()
+		on, _ := a.Store.Config.Value("library_sync.enabled").(bool)
+		return on && fake.isMasterOn() && !a.Store.AccountChanging()
+	})
+	if resetCalls.Load() != 2 {
+		t.Fatalf("resetCalls after retry = %d, want 2", resetCalls.Load())
+	}
+}
+
+func TestSettingsScopedDialogsDismissOnLeave(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Conn.Phase = client.Live
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true}
+	a.Store.Server.Accounts = []client.Account{{
+		ID: "a1", Name: "cn@icloud.com", Region: "cn", Default: true, Enabled: true, State: client.AccountActive,
+	}}
+	a.Store.Config.Values = map[string]any{
+		"library_sync": map[string]any{"enabled": false, "interval_minutes": 15},
+		"download":     map[string]any{"downloads_dir": "/music"},
+	}
+	a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{{ID: "j1", Type: "album", Status: domain.JobCompleted, Title: "Album"}}})
+	a.GoSettings("library_sync")
+	tt := stillTester(a.View, 1280, 800)
+	tt.Frame()
+
+	for _, tc := range []struct {
+		name  string
+		open  func()
+		leave func()
+		check func() bool
+	}{
+		{
+			name:  "syncGuide",
+			open:  func() { _ = tt.Click("Auto-download new albums") },
+			leave: func() { a.Go(ScreenHome) },
+			check: func() bool { return a.set.syncGuideOpen.Peek() || a.set.syncGuide != nil },
+		},
+		{
+			name: "confirmDialog",
+			open: func() {
+				a.GoSettings("files")
+				a.set.edit.init()
+				a.set.edit.text["download.downloads_dir"] = "/music-draft"
+				a.Sync()
+				tt.Frame()
+				_ = tt.Click(locales.ActionApplyEllipsis())
+			},
+			leave: func() { a.Go(ScreenHome) },
+			check: func() bool { return a.set.edit.confirm != nil || a.set.edit.confirmSig.Peek() },
+		},
+		{
+			name: "deviceSlots_and_resize_and_back",
+			open: func() {
+				a.Store.Server.Accounts[0].DeviceLimitReached = true
+				a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+				a.GoSettings("account")
+				tt.Frame()
+				_ = tt.Click("Manage devices for cn@icloud.com · China")
+				tt.Frame()
+				// Desktop<->phone resize while on Account keeps dialog open.
+				tt.Resize(390, 844)
+				tt.Frame()
+				if !a.Store.DeviceSlots.Open {
+					t.Fatal("resize dismissed deviceSlotsDialog")
+				}
+				tt.Resize(1280, 800)
+				tt.Frame()
+			},
+			leave: func() { a.OpenJob("j1") },
+			check: func() bool { return a.Store.DeviceSlots.Open },
+		},
+		{
+			name: "logoutDialog_phone_section_switch",
+			open: func() {
+				a.Store.Server.Accounts = nil
+				a.GoSettings("account")
+				tt.Resize(390, 844)
+				tt.Frame()
+				_ = tt.Click(locales.ActionLogOutEllipsis())
+			},
+			leave: func() { a.setMobileSettingsSection("general") },
+			check: func() bool { return a.set.login.logoutOpen || a.set.login.logoutOpenSig.Peek() },
+		},
+	} {
+		tc.open()
+		tt.Frame()
+		if !tc.check() {
+			t.Fatalf("%s: dialog did not open", tc.name)
+		}
+		tc.leave()
+		tt.Frame()
+		if tc.check() {
+			t.Fatalf("%s: dialog stayed open after leave", tc.name)
+		}
+		if tc.name == "deviceSlots_and_resize_and_back" {
+			a.Back()
+			tt.Frame()
+			if a.Screen != ScreenSettings || tc.check() {
+				t.Fatalf("Back() state: screen=%v open=%v", a.Screen, tc.check())
+			}
+			a.OpenJob("j1")
+			tt.Frame()
+			a.openAccountDevicesForJob(&store.Job{Job: domain.Job{ID: "j1", Storefront: "cn"}}, "cn@icloud.com")
+			tt.Frame()
+			if a.Screen != ScreenSettings || !a.Store.DeviceSlots.Open {
+				t.Fatalf("openAccountDevicesForJob broken: screen=%v open=%v", a.Screen, a.Store.DeviceSlots.Open)
+			}
+			a.Store.CloseDeviceSlots()
+			a.Sync()
+		}
+		if tc.name == "confirmDialog" && a.set.edit.text["download.downloads_dir"] != "/music-draft" {
+			t.Fatalf("unsaved draft lost: %q", a.set.edit.text["download.downloads_dir"])
+		}
+		if tc.name == "logoutDialog_phone_section_switch" {
+			tt.Resize(1280, 800)
+		} else {
+			a.GoSettings("library_sync")
+		}
+		tt.Frame()
+		if tc.check() {
+			t.Fatalf("%s: dialog resurrected on return", tc.name)
+		}
 	}
 }

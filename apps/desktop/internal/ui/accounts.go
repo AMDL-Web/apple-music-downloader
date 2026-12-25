@@ -60,6 +60,36 @@ func activeAccountIssue(accounts []client.Account) accountIssue {
 	return accountIssueNone
 }
 
+func accountIssueLabel(issue accountIssue) string {
+	switch issue {
+	case accountIssueLocked:
+		return locales.SidebarAccountLocked()
+	case accountIssueDeviceLimit:
+		return locales.SidebarAccountDeviceLimit()
+	case accountIssueNeedsLogin:
+		return locales.SidebarAccountNeedsLogin()
+	default:
+		return ""
+	}
+}
+
+func accountStatusVisual(state string, enabled, locked, deviceLimitReached, needsLogin bool) (dot style.Color, text string, fg style.Color) {
+	dot, text, fg = adaptiveInk.OK, locales.AccountStatusActive(), adaptiveInk.Fg
+	switch {
+	case state != client.AccountActive:
+		dot, text, fg = adaptiveInk.Faint, locales.AccountStatusMissing(), adaptiveInk.Muted
+	case locked:
+		dot, text = adaptiveInk.Warn, locales.AccountStatusLocked()
+	case !enabled:
+		dot, text, fg = adaptiveInk.Faint, locales.AccountStatusDisabled(), adaptiveInk.Muted
+	case deviceLimitReached:
+		dot, text = adaptiveInk.Warn, locales.AccountStatusDeviceLimit()
+	case needsLogin:
+		dot, text = adaptiveInk.Warn, locales.AccountStatusNeedsLogin()
+	}
+	return dot, text, fg
+}
+
 // openAccountDevicesForJob jumps to Settings → Account and opens the Manage
 // Devices modal for the account implicated by a failed download (when one can
 // be identified), so the user can unbind unused devices or re-authenticate and
@@ -128,7 +158,6 @@ func (a *App) pickAccountForDeviceIssue(j *store.Job, acctHint string) (client.A
 // default and Remove. canToggleAdd offers Add account / Cancel sign-in, which
 // smoothly expands or collapses the inline login drawer inside this same card.
 func (a *App) accountList(canToggleAdd func() bool) {
-	c := ui.Current()
 	f := &a.set.login
 	l := &a.Store.Login
 	sv := &a.Store.Server
@@ -155,22 +184,6 @@ func (a *App) accountList(canToggleAdd func() bool) {
 		return (f.adding && w.LoginSupported) || l.LoginID != ""
 	}
 
-	initOpen := ui.Untrack(inlineOpen)
-	initProg := float32(0)
-	if initOpen {
-		initProg = 1
-	}
-	drawerProg := ui.NewAnimated(initProg, ui.Animation{
-		Spring: ui.SpringOptions{Duration: 280 * time.Millisecond},
-	})
-	ui.Watch(inlineOpen, func(open, _ bool) {
-		if open {
-			drawerProg.Set(1)
-		} else {
-			drawerProg.Set(0)
-		}
-	})
-
 	settingsCard().Key("account-list").Style(style.Padding(4, 0), style.Gap(0)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(0, padCard)).Children(func() {
 			ui.Column().Key("account-rows").Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
@@ -186,13 +199,7 @@ func (a *App) accountList(canToggleAdd func() bool) {
 								return
 							}
 							buttonRoom(buttonPlain, addLbl, cancelLbl, icPlus, false).OnClick(func() {
-								f.ensureSignals()
-								f.adding, f.user, f.pass, f.code = true, "", "", ""
-								f.userSig.Set("")
-								f.passSig.Set("")
-								f.codeSig.Set("")
-								l.Err, l.Code = "", ""
-								a.Sync()
+								a.openAccountLogin("", false)
 							})
 						})
 					})
@@ -252,75 +259,29 @@ func (a *App) accountList(canToggleAdd func() bool) {
 				})
 			})
 		})
-		ui.Show(func() bool {
-			return inlineOpen() || drawerProg.Get() > 0.005
-		}, func() {
-			var innerSize ui.Reader[ui.Size]
-			var measuredH float32
-			clip := ui.Column().Key("account-inline-login").Style(
-				style.Overflow(style.Clip),
+		accountHeightAnim := ui.Animation{Duration: 280 * time.Millisecond, Ease: settingsRevealEase}
+		accountFadeAnim := ui.Animation{Duration: 280 * time.Millisecond, Ease: revealEase}
+		a.revealDrawer("account-inline-login", inlineOpen, accountHeightAnim, accountFadeAnim, style.Padding(0, padCard), func(openProg func() float32) {
+			// Own the top hairline inside the clipped drawer so it fades
+			// smoothly with openProg rather than lingering at full
+			// opacity near the card's bottom edge and popping on unmount.
+			ui.Box().Key("account-inline-divider").Style(
 				style.Width(style.Fill),
-				style.Height(func() style.Length {
-					open := inlineOpen()
-					if open && innerSize != nil {
-						if cur := innerSize.Get().Height; cur > 0 {
-							measuredH = cur
-						}
-					}
-					p := drawerProg.Get()
-					if p < 0 {
-						p = 0
-					}
-					if p > 1 {
-						p = 1
-					}
-					if p >= 0.999 && open {
-						return style.Auto
-					}
-					h := measuredH
-					if h <= 0 && innerSize != nil {
-						h = innerSize.Get().Height
-					}
-					if h <= 0 {
-						h = 57
-					}
-					target := float32(0)
-					if open {
-						target = h
-					}
-					return style.Px(snapAnimatedHeight(c, h*p, target))
+				style.Height(1),
+				style.Background(adaptiveInk.Line),
+				ui.LiveOpacity(func() float32 {
+					return smoothstep(0.12, 0.55, openProg())
 				}),
 			)
-			clip.Children(func() {
-				inner := ui.Column().Style(
-					style.Width(style.Fill),
-					style.NoShrink(true),
-					style.Padding(0, padCard),
-				)
-				innerSize = inner.Size()
-				inner.Children(func() {
-					// Own the top hairline inside the clipped drawer so it fades
-					// smoothly with drawerProg rather than lingering at full
-					// opacity near the card's bottom edge and popping on unmount.
-					ui.Box().Key("account-inline-divider").Style(
-						style.Width(style.Fill),
-						style.Height(1),
-						style.Background(adaptiveInk.Line),
-						ui.LiveOpacity(func() float32 {
-							return smoothstep(0.12, 0.55, drawerProg.Get())
-						}),
-					)
-					ui.Column().Style(
-						style.Width(style.Fill),
-						style.Padding(12, 0, 12, 0),
-						style.Gap(10),
-						ui.LiveOpacity(func() float32 {
-							return smoothstep(0.15, 0.80, drawerProg.Get())
-						}),
-					).Children(func() {
-						a.accountInlineLoginBody()
-					})
-				})
+			ui.Column().Style(
+				style.Width(style.Fill),
+				style.Padding(12, 0, 12, 0),
+				style.Gap(10),
+				ui.LiveOpacity(func() float32 {
+					return smoothstep(0.15, 0.80, openProg())
+				}),
+			).Children(func() {
+				a.accountInlineLoginBody()
 			})
 		})
 	})
@@ -462,15 +423,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 									a.Sync()
 									return
 								}
-								a.set.login.ensureSignals()
-								a.set.login.adding = true
-								a.set.login.user = appleID
-								a.set.login.pass = ""
-								a.set.login.code = ""
-								a.set.login.userSig.Set(appleID)
-								a.set.login.passSig.Set("")
-								a.set.login.codeSig.Set("")
-								a.Sync()
+								a.openAccountLogin(appleID, false)
 							})
 						},
 					})
@@ -514,11 +467,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 					return locales.AccountLogInAgainLabel(labelMemo.Get())
 				}).OnClick(func() {
 					acc := item.Peek()
-					a.set.login.adding, a.set.login.user = true, acc.Name
-					if a.set.login.userSig != nil {
-						a.set.login.userSig.Set(acc.Name)
-					}
-					a.Sync()
+					a.openAccountLogin(acc.Name, false)
 				})
 			})
 		})
@@ -536,15 +485,17 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 		return style.CursorPointer
 	})
 	renderSyncToggle := func() {
+		syncOff := func() bool { return subDisabled() || a.librarySyncBusy() }
 		toggle("sync-"+id, syncSig, locales.AccountLibrarySyncFor(accountSnapLabel(initAcc))).
 			Label(func() string {
 				return locales.AccountLibrarySyncFor(labelMemo.Get())
 			}).
-			Disabled(subDisabled).
+			Disabled(syncOff).
 			Style(subCursor).
 			OnChange(func() {
-				if subDisabled() {
-					syncSig.Set(false)
+				if syncOff() {
+					acc := item.Peek()
+					syncSig.Set(acc.Enabled && acc.LibrarySync)
 					return
 				}
 				next := syncSig.Peek()
@@ -640,20 +591,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 	}
 	statusFn := func() (dot style.Color, state string, fg style.Color) {
 		st := statusKeyMemo.Get()
-		dot, state, fg = adaptiveInk.OK, locales.AccountStatusActive(), adaptiveInk.Fg
-		switch {
-		case st.state != client.AccountActive:
-			dot, state, fg = adaptiveInk.Faint, locales.AccountStatusMissing(), adaptiveInk.Muted
-		case st.locked:
-			dot, state = adaptiveInk.Warn, locales.AccountStatusLocked()
-		case !st.enabled:
-			dot, state, fg = adaptiveInk.Faint, locales.AccountStatusDisabled(), adaptiveInk.Muted
-		case st.deviceLimitReached:
-			dot, state = adaptiveInk.Warn, locales.AccountStatusDeviceLimit()
-		case st.needsLogin:
-			dot, state = adaptiveInk.Warn, locales.AccountStatusNeedsLogin()
-		}
-		return dot, state, fg
+		return accountStatusVisual(st.state, st.enabled, st.locked, st.deviceLimitReached, st.needsLogin)
 	}
 	ui.DynamicOn(a.isPhone, func(phone bool) {
 		if phone {
@@ -735,6 +673,18 @@ func syncLabel(e client.LibrarySyncAccount) string {
 	return region.Label(e.Name, e.Region, e.AccountID)
 }
 
+func (a *App) syncAccountCanReset(accountID string) bool {
+	if a.computeLocalAccountMissing() {
+		return false
+	}
+	for _, acc := range a.Store.Server.Accounts {
+		if acc.ID == accountID {
+			return isUsableLocalAccount(acc)
+		}
+	}
+	return true
+}
+
 // syncAccounts is the library sync section's line per account, with Start
 // over for an account that has seen albums.
 func (a *App) syncAccounts() {
@@ -750,6 +700,11 @@ func (a *App) syncAccounts() {
 			sb.WriteString(syncText(e))
 			sb.WriteByte(':')
 			if e.AnchorSize > 0 {
+				sb.WriteByte('1')
+			} else {
+				sb.WriteByte('0')
+			}
+			if a.syncAccountCanReset(e.AccountID) {
 				sb.WriteByte('1')
 			} else {
 				sb.WriteByte('0')
@@ -782,6 +737,7 @@ func (a *App) syncAccounts() {
 		settingsGroup("sync-accounts", func() {
 			for _, entry := range shown {
 				e := entry
+				canReset := a.syncAccountCanReset(e.AccountID)
 				ui.DynamicOn(a.isPhone, func(phone bool) {
 					col := adaptiveInk.Muted
 					if e.LastError != "" {
@@ -794,7 +750,10 @@ func (a *App) syncAccounts() {
 							ui.Text(syncText(e)).Style(style.FontSize(12), style.TextColor(col), style.LineHeight(1.4))
 							if anchored {
 								ui.Row().Style(style.Justify(style.End)).Children(func() {
-									button(buttonGhost, locales.ActionStartOverEllipsis(), nil).Label(locales.AccountStartOverFor(syncLabel(e))).OnClick(func() { startOver(e) })
+									b := buttonOff(buttonGhost, locales.ActionStartOverEllipsis(), nil, !canReset).Label(locales.AccountStartOverFor(syncLabel(e)))
+									if canReset {
+										b.OnClick(func() { startOver(e) })
+									}
 								})
 							}
 						})
@@ -805,10 +764,10 @@ func (a *App) syncAccounts() {
 						ui.Text(syncText(e)).Style(style.FontSize(12), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.TextAlign(style.End), style.SingleLine(true), style.Ellipsis("…"))
 						// Every row keeps the button's room, so the lines end in a
 						// column.
-						b := buttonOff(buttonGhost, locales.ActionStartOverEllipsis(), nil, !anchored).Label(locales.AccountStartOverFor(syncLabel(e)))
+						b := buttonOff(buttonGhost, locales.ActionStartOverEllipsis(), nil, !anchored || !canReset).Label(locales.AccountStartOverFor(syncLabel(e)))
 						if !anchored {
 							b.Style(style.Invisible(true))
-						} else {
+						} else if canReset {
 							b.OnClick(func() { startOver(e) })
 						}
 					})

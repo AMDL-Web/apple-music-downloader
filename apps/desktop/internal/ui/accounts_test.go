@@ -13,6 +13,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -717,6 +718,132 @@ func TestInactiveAndDisabledAccountsIgnoredInNavigationWarnings(t *testing.T) {
 		ptt.Frame()
 		if got := pa.sig.mobileSettingsSection.Peek(); got != "account" {
 			t.Fatalf("clicking mobile-util-server with active NeedsLogin opened %q, want account", got)
+		}
+	})
+}
+
+func TestLibrarySyncStartOverStatusBoardAndReauthCleanup(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("start over disables for unusable accounts while keeping history", func(t *testing.T) {
+		at := time.Date(2026, 11, 3, 10, 42, 0, 0, time.Local)
+		a, _ := newTestApp(remoteSettings())
+		a.GoSettings("library_sync")
+		sv := &a.Store.Server
+		sv.Read = time.Now()
+		sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true, Regions: []string{"cn"}}
+		sv.Accounts = []client.Account{
+			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Default: true, Enabled: false, LibrarySync: true, State: client.AccountActive},
+		}
+		sv.Sync = &client.LibrarySync{Enabled: true, IntervalMinutes: 15, Accounts: []client.LibrarySyncAccount{
+			{AccountID: "a1", Name: "cn@icloud.com", Region: "cn", Enabled: false, AnchorSize: 42, LastPollAt: &at},
+		}}
+		a.Store.Config.Values = map[string]any{"library_sync": map[string]any{"enabled": true, "interval_minutes": 15}}
+		a.Sync()
+
+		tt := stillTester(a.View, 1280, 900)
+		defer tt.Close()
+		tt.Frame()
+		lbl := accountLabel(sv.Accounts[0])
+		btnLbl := locales.AccountStartOverFor(lbl)
+		if btn, ok := tt.AccessByRole(ui.RoleButton, btnLbl); !tt.HasText(lbl) || !ok || !btn.Disabled {
+			t.Fatalf("disabled sole account Start over = (%+v, ok=%v), want visible+disabled", btn, ok)
+		}
+		sv.Accounts[0].Enabled = true
+		a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+		tt.Frame()
+		if btn, ok := tt.AccessByRole(ui.RoleButton, btnLbl); !ok || btn.Disabled {
+			t.Fatalf("re-enabled Start over = (%+v, ok=%v), want enabled", btn, ok)
+		}
+		// Multi-account: locked sibling disables only its own Start over.
+		sv.Accounts = append(sv.Accounts, client.Account{ID: "a2", Name: "locked@icloud.com", Region: "jp", Position: 1, Enabled: true, Locked: true, LibrarySync: true, State: client.AccountActive})
+		sv.Sync.Accounts = []client.LibrarySyncAccount{
+			{AccountID: "a1", Name: "cn@icloud.com", Region: "cn", Enabled: true, AnchorSize: 42, LastPollAt: &at},
+			{AccountID: "a2", Name: "locked@icloud.com", Region: "jp", Enabled: true, AnchorSize: 20, LastPollAt: &at},
+		}
+		a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+		tt.Frame()
+		okBtn, _ := tt.AccessByRole(ui.RoleButton, btnLbl)
+		lockedBtn, found := tt.AccessByRole(ui.RoleButton, locales.AccountStartOverFor(accountLabel(sv.Accounts[1])))
+		if okBtn.Disabled || !found || !lockedBtn.Disabled {
+			t.Fatalf("multi-account Start over: ok.Disabled=%v locked=(found=%v dis=%v)", okBtn.Disabled, found, lockedBtn.Disabled)
+		}
+	})
+
+	t.Run("status board and nav reflect active account issues and dot tooltips", func(t *testing.T) {
+		a, _ := newTestApp(remoteSettings())
+		a.GoSettings("status")
+		sv := &a.Store.Server
+		sv.Read = time.Now()
+		sv.Health = &client.Health{Status: "ok"}
+		sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true, Regions: []string{"us", "jp"}}
+		sv.Accounts = []client.Account{
+			{ID: "a1", Name: "a@icloud.com", Region: "us", Default: true, Enabled: true, State: client.AccountActive},
+			{ID: "a2", Name: "b@icloud.com", Region: "jp", Position: 1, Enabled: false, DeviceLimitReached: true, State: client.AccountActive},
+		}
+		a.Store.Conn.Phase = client.Live
+		a.Sync()
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+		tt.Frame()
+		if ic, _ := a.navMark("account"); ic != nil || !tt.HasText(locales.StatusAllGood()) {
+			t.Fatalf("disabled issue should stay quiet: nav=%v texts=%q", ic, tt.Texts())
+		}
+		// Enabling a2 surfaces warning on navMark, healthCard, and Account card dot live.
+		sv.Accounts[1].Enabled = true
+		a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+		tt.Frame()
+		if ic, col := a.navMark("account"); ic != icWarn || col != adaptiveInk.Warn || !tt.HasText(locales.StatusNeedsLook()) {
+			t.Fatalf("active DeviceLimitReached missed warning: nav=(%v,%v) texts=%q", ic, col, tt.Texts())
+		}
+		lbl, ok := tt.Find(accountLabel(sv.Accounts[1]))
+		if !ok {
+			t.Fatal("account card missing a2")
+		}
+		tt.MoveTo(ui.Point{X: lbl.X - 9, Y: lbl.Y + lbl.H/2})
+		tt.Advance(700 * time.Millisecond)
+		if tip, ok := tt.AccessByRole(ui.RoleTooltip, ""); !ok || tip.Name != locales.AccountStatusDeviceLimit() {
+			t.Fatalf("account card dot tooltip = %q (ok=%v), want %q", tip.Name, ok, locales.AccountStatusDeviceLimit())
+		}
+	})
+
+	t.Run("reauth, cancel sign-in, and row relogin clean staged login and device reopen", func(t *testing.T) {
+		a, tt := accountsSettings([]client.Account{
+			{ID: "a1", Name: "a@icloud.com", Region: "us", Default: true, Enabled: true, NeedsLogin: true, State: client.AccountActive},
+		})
+		defer tt.Close()
+		a.Store.DeviceSlots = store.DeviceSlotsState{Open: true, AccountID: "a1", Label: "a@icloud.com · US", AppleID: "a@icloud.com", ReauthRequired: true, Err: "expired"}
+		a.set.login.ensureSignals()
+		a.set.login.pass, a.set.login.code, a.set.login.sent = "old-pass", "123456", true
+		a.Store.Login.Err, a.Store.Login.Code = "old err", "bad"
+		a.Sync()
+		tt.Frame()
+
+		if err := tt.Click(locales.AccountReauthAction()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !a.Store.DeviceSlots.ReopenAfterLogin || a.set.login.user != "a@icloud.com" || a.set.login.pass != "" || a.set.login.code != "" || a.Store.Login.Err != "" {
+			t.Fatalf("reauth kept stale state: slots=%+v form=%+v login=%+v", a.Store.DeviceSlots, a.set.login, a.Store.Login)
+		}
+		if err := tt.Click(locales.AccountCancelSignIn()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.Store.DeviceSlots.ReopenAfterLogin || a.Store.DeviceSlots.AccountID != "" {
+			t.Fatalf("Cancel sign-in left armed DeviceSlots: %+v", a.Store.DeviceSlots)
+		}
+		// Row-level Log in again also clears stale pass/code/err.
+		a.set.login.pass, a.set.login.code, a.Store.Login.Err = "stale", "999999", "err"
+		a.Sync()
+		tt.Frame()
+		if err := tt.Click(locales.AccountLogInAgainLabel("a@icloud.com · United States")); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.set.login.user != "a@icloud.com" || a.set.login.pass != "" || a.set.login.code != "" || a.Store.Login.Err != "" {
+			t.Fatalf("row relogin kept stale state: form=%+v login=%+v", a.set.login, a.Store.Login)
 		}
 	})
 }

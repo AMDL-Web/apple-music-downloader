@@ -77,8 +77,8 @@ func (a *App) lyricsSettings(fields []*configField) {
 			a.fieldRow(byKey["download.lyrics_extras"])
 			a.fieldRow(byKey["download.embed_lyrics"])
 			// Show LRC last so its overrides follow it without changing the saved format order.
-			settingsRow(locales.FieldLyricsTTML(), nil, func() { a.lyricsSwitch(files, "ttml", locales.FieldLyricsTTML()) })
-			settingsRow(locales.FieldLyricsLRC(), nil, func() { a.lyricsSwitch(files, "lrc", locales.FieldLyricsLRC()) })
+			settingsRowInline(locales.FieldLyricsTTML(), nil, func() { a.lyricsSwitch(files, "ttml", locales.FieldLyricsTTML()) })
+			settingsRowInline(locales.FieldLyricsLRC(), nil, func() { a.lyricsSwitch(files, "lrc", locales.FieldLyricsLRC()) })
 		})
 		a.settingsChildren(func() bool { return !a.fieldOff(timing) }, func() {
 			a.childFieldRow(timing)

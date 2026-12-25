@@ -305,6 +305,7 @@ func (a *App) initView() error {
 		Dirs:                  dirs,
 		Act:                   a,
 		PickImageFile:         a.pickImageFile,
+		PickCoverImageFile:    a.pickCoverImageFile,
 		PickDRMFile:           a.pickDRMFile,
 		PickAudioFiles:        a.pickAudioFiles,
 		PickAudioFolder:       a.pickAudioFolder,
@@ -1096,6 +1097,9 @@ func (a *App) quit() {
 		return
 	}
 	a.quitting = true
+	if a.view != nil {
+		a.view.ShutdownRecognition()
+	}
 	if a.stopSafeArea != nil {
 		a.stopSafeArea()
 		a.stopSafeArea = nil

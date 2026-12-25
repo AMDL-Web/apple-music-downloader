@@ -471,6 +471,7 @@ type flightWatchKey struct {
 	screen       Screen
 	reduceMotion bool
 	tuneOpen     bool
+	phone        bool
 }
 
 // flightQ sets up the retained flight spring and frame loop on the window's
@@ -519,6 +520,7 @@ func (a *App) flightQ(_ ui.Element) {
 			screen:       a.sig.screen.Get(),
 			reduceMotion: c.Preferences().ReduceMotion,
 			tuneOpen:     a.sig.tuneOpen.Get(),
+			phone:        a.isPhone(),
 		}
 	}, func(_, _ flightWatchKey) {
 		a.syncFlight(c.Now())
@@ -570,38 +572,9 @@ func (a *App) syncFlight(now time.Time) {
 	}
 
 	if !a.PageMotion || f.instant || a.isPhoneNow() {
-		target := float32(0)
-		if inPage {
-			target = 1
+		if a.snapFlight(inPage, false) {
+			a.bumpFly()
 		}
-		f.instant = false
-		f.closeWait = 0
-		f.anim.Jump(target)
-		f.animStarted = false
-		f.q, f.fadeFrom, f.fadeTo = target, target, target
-		f.moving = false
-		f.out = false
-		f.ready = inPage
-		f.matched = false
-		f.grow = false
-		f.growRect, f.growRad = ui.Rect{}, 0
-		f.ride, f.ridePrev = ui.Point{}, ui.Point{}
-		f.views, f.viewsPrev = f.views[:0], f.viewsPrev[:0]
-		for i := range f.own {
-			f.own[i] = f.q == 1
-		}
-		f.titleWrap = titleWrap{}
-		f.clearSourceHiding()
-		if f.q == 0 {
-			f.pick = ui.Rect{}
-			f.wall = f.wall[:0]
-			if f.closeDetail {
-				f.closeDetail = false
-				a.Store.CloseDetail()
-			}
-		}
-		f.loop.Stop()
-		a.bumpFly()
 		return
 	}
 
@@ -609,7 +582,7 @@ func (a *App) syncFlight(now time.Time) {
 	switch {
 	case inPage && (!f.ready || f.q < 1 || f.moving):
 		needStart = true
-	case !inPage && (f.q > 0 || f.moving):
+	case !inPage && (f.q > 0 || f.moving || f.closeDetail || f.ready || f.grow || f.pick.W > 0):
 		needStart = true
 	}
 	if !needStart {
@@ -631,6 +604,9 @@ func (a *App) syncFlight(now time.Time) {
 		}
 		f.anim.Jump(target)
 		f.animStarted = false
+	case target == 0 && f.q <= 0:
+		f.anim.Jump(0)
+		f.animStarted = false
 	case f.awaitingQueueReturn():
 		// stepFlight chooses the spring after the queue has remounted.
 	case f.grow && f.ready:
@@ -647,20 +623,96 @@ func (a *App) syncFlight(now time.Time) {
 		f.startSpring(aim, a.tune.slowed(spring))
 	}
 
-	f.moving = f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && f.animStarted && !f.anim.Settled())
-	f.updateWall()
-	if f.grow && f.moving {
-		f.growRect, f.growRad = f.growBox(f.main)
-		f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
+	if f.animStarted && f.anim.Settled() {
+		f.animStarted = false
 	}
+	wasMoving := f.moving
+	f.moving = f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && f.animStarted)
 	if f.moving {
+		f.updateWall()
+		if f.grow {
+			f.growRect, f.growRad = f.growBox(f.main)
+			f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
+		}
 		// Ensure f.loop runs after f.anim's internal frame loop.
 		f.loop.Stop()
 		f.loop.Start()
 	} else {
 		f.loop.Stop()
+		a.settleFlightRest(wasMoving, false)
 	}
 	a.bumpFly()
+}
+
+// snapFlight immediately settles the flight when page motion is disabled,
+// skipped (instant), or running in phone layout. Reports whether any flight
+// state changed and requires waking flight-bound views.
+func (a *App) snapFlight(inPage, syncDetail bool) bool {
+	f := &a.fly
+	target := float32(0)
+	if inPage {
+		target = 1
+	}
+	changed := f.instant || f.moving || f.grow || f.out || f.animStarted ||
+		f.q != target || f.fadeFrom != target || f.fadeTo != target ||
+		f.ready != inPage || f.matched || f.closeWait != 0 || f.lostAt != 0 ||
+		f.growRect.W != 0 || f.growRect.H != 0 ||
+		(target == 0 && (f.closeDetail || f.pick.W > 0 || len(f.wall) > 0))
+	wasMoving := f.moving
+	f.instant = false
+	f.anim.Jump(target)
+	f.q, f.fadeFrom, f.fadeTo = target, target, target
+	f.moving = false
+	f.ready = inPage
+	f.matched = false
+	f.grow = false
+	f.growFrom, f.growRadius = ui.Rect{}, 0
+	if a.settleFlightRest(wasMoving, syncDetail) {
+		changed = true
+	}
+	if f.loop != nil {
+		f.loop.Stop()
+	}
+	return changed
+}
+
+// settleFlightRest clears transient per-flight state once movement stops, and
+// finishes closing Detail and releasing source/pairing state at q == 0.
+func (a *App) settleFlightRest(wasMoving, syncDetail bool) bool {
+	f := &a.fly
+	if wasMoving {
+		a.finishMotionCapture()
+	}
+	f.out = false
+	f.animStarted = false
+	f.closeWait = 0
+	f.titleWrap = titleWrap{}
+	unhid := f.clearSourceHiding()
+	f.lostAt = 0
+	// A text that morphs sets off in the lines of the side it leaves.
+	for i := range f.own {
+		f.own[i] = f.q == 1
+	}
+	f.ridePrev, f.ride = ui.Point{}, ui.Point{}
+	f.growRect, f.growRad = ui.Rect{}, 0
+	f.views, f.viewsPrev = f.views[:0], f.viewsPrev[:0]
+	if f.q == 0 {
+		f.ready, f.matched, f.pick = false, false, ui.Rect{}
+		f.grow = false
+		f.growFrom, f.growRadius = ui.Rect{}, 0
+		f.paired, f.pairWas = [flightParts]pairing{}, [flightParts]pairing{}
+		f.src, f.srcWas = [flightParts]flightSrc{}, [flightParts]flightSrc{}
+		f.card, f.cover = flightSrc{}, ui.Rect{}
+		f.wall = f.wall[:0]
+		if f.closeDetail {
+			f.closeDetail = false
+			a.Store.CloseDetail()
+			if syncDetail {
+				a.Sync()
+			}
+		}
+	}
+	return unhid
 }
 
 // startSpring heads f.anim towards aim with spring when the goal or spring
@@ -705,6 +757,12 @@ func (a *App) stepFlight(now time.Time) bool {
 	a.tune.load()
 	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	inPage := a.Screen == ScreenAlbum
+
+	if !a.PageMotion || f.instant || a.isPhoneNow() {
+		a.snapFlight(inPage, true)
+		a.bumpFly()
+		return false
+	}
 
 	activeUnder := a.activeUnderScreen()
 	f.snapshotViews(activeUnder)
@@ -753,12 +811,6 @@ func (a *App) stepFlight(now time.Time) bool {
 	switch {
 	case waitingClose:
 		f.fadeFrom, f.fadeTo = f.q, f.q
-	case !a.PageMotion || f.instant || a.isPhoneNow():
-		f.instant = false
-		f.closeWait = 0
-		f.anim.Jump(target)
-		f.animStarted = false
-		f.q, f.fadeFrom, f.fadeTo = target, target, target
 	case f.still:
 		q := f.fadeTo
 		if k := float32(now.Sub(f.fadeAt)) / float32(flightFade); k < 1 {
@@ -824,10 +876,6 @@ func (a *App) stepFlight(now time.Time) bool {
 	}
 	wasMoving := f.moving
 	f.moving = waitingClose || f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && f.animStarted)
-	if wasMoving && !f.moving {
-		a.finishMotionCapture()
-	}
-
 	if f.moving {
 		// Re-run part visibility and text own-line transitions with the
 		// updated q and ready state.
@@ -839,27 +887,7 @@ func (a *App) stepFlight(now time.Time) bool {
 			f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
 		}
 	} else {
-		f.closeWait = 0
-		f.titleWrap = titleWrap{}
-		f.clearSourceHiding()
-		f.lostAt = 0
-		// A text that morphs sets off in the lines of the side it leaves.
-		for i := range f.own {
-			f.own[i] = f.q == 1
-		}
-		f.ridePrev, f.ride = ui.Point{}, ui.Point{}
-		f.growRect, f.growRad = ui.Rect{}, 0
-		f.views, f.viewsPrev = f.views[:0], f.viewsPrev[:0]
-	}
-
-	if !f.moving && f.q == 0 {
-		f.ready, f.pick = false, ui.Rect{}
-		f.wall = f.wall[:0]
-		if f.closeDetail {
-			f.closeDetail = false
-			a.Store.CloseDetail()
-			a.Sync()
-		}
+		a.settleFlightRest(wasMoving, true)
 	}
 
 	a.bumpFly()
@@ -935,13 +963,21 @@ func (a *App) evaluateFlightParts() {
 	}
 }
 
-func (f *flight) clearSourceHiding() {
+func (f *flight) clearSourceHiding() bool {
+	cleared := false
 	for _, reg := range f.sources {
-		reg.hidden = false
+		if reg.hidden {
+			reg.hidden = false
+			cleared = true
+		}
 	}
 	for _, reg := range f.badges {
-		reg.hidden = false
+		if reg.hidden {
+			reg.hidden = false
+			cleared = true
+		}
 	}
+	return cleared
 }
 
 // updateWall populates f.wall from registered recentWall covers once both

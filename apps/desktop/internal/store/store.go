@@ -126,9 +126,10 @@ type Store struct {
 	// after runs a function once a pause is over (SetAfter).
 	after func(time.Duration, func())
 
-	client *client.Client
-	ctx    context.Context
-	cancel context.CancelFunc
+	client         *client.Client
+	lastClientBase string
+	ctx            context.Context
+	cancel         context.CancelFunc
 	// AutoRestart restarts the backend as soon as a saved key waits for a
 	// restart: set while the app runs the backend itself.
 	AutoRestart bool
@@ -199,7 +200,9 @@ type Store struct {
 	CloudActivity CloudActivity
 	Recognize     RecognizeState
 	// accountOps counts the account changes waiting for their answer.
-	accountOps int
+	accountOps          int
+	librarySyncEnabling bool
+	librarySyncSeq      uint64
 	// A poll started before a completed account change cannot publish its
 	// snapshot, even if the mutation has already left accountOps.
 	accountsVersion uint64
@@ -260,6 +263,9 @@ type Store struct {
 	dirty                DirtyDelta
 	postObserver         func(func())
 	pendingDirectSubmits []directSubmitRequest
+	// A non-nil set tracks accepted jobs while a feed snapshot can still
+	// replace the list. It belongs to this connection attempt only.
+	submittedBeforeSnap map[string]struct{}
 }
 
 // Notice is a short message about an action's outcome.
@@ -305,6 +311,8 @@ func (s *Store) reset() {
 	s.Omni.reset()
 	s.Search.reset()
 	s.Server, s.Config, s.Login, s.accountOps = Server{}, Config{}, Login{}, 0
+	s.librarySyncEnabling = false
+	s.librarySyncSeq++
 	s.HookTests, s.hookWrites = nil, nil
 	s.ruleWrites, s.rulesStaleWrites = nil, false
 	s.AccountSubs = map[string]AccountSubState{}
@@ -318,7 +326,9 @@ func (s *Store) reset() {
 	s.Records.reset()
 	s.Queue.reset()
 	s.Library.reset()
+	s.resetRecognizeView()
 	s.pendingDirectSubmits = nil
+	s.submittedBeforeSnap = nil
 	s.connGen++
 	s.dirty = DirtyDelta{Domains: DirtyAll, AllJobs: true, Reset: true}
 }
@@ -394,22 +404,34 @@ func (s *Store) ConnGen() uint64 { return s.connGen }
 func (s *Store) Connect(c *client.Client) {
 	var pendingText string
 	var pendingDirect []directSubmitRequest
-	if s.client == nil && c != nil {
+	if s.client == nil {
 		pendingText = s.Omni.Text
 		pendingDirect = s.pendingDirectSubmits
+	} else {
+		s.lastClientBase = s.client.Base()
 	}
+	switchedBackend := c != nil && s.lastClientBase != "" && c.Base() != s.lastClientBase
 	if s.cancel != nil {
 		s.cancel()
 	}
 	s.reset()
+	if switchedBackend {
+		s.Recognize.History = nil
+	}
 	s.client = c
 	if c == nil {
 		s.ctx, s.cancel = nil, nil
+		if pendingText != "" {
+			s.SetOmniText(pendingText)
+		}
+		s.pendingDirectSubmits = pendingDirect
 		return
 	}
+	s.lastClientBase = c.Base()
 	if runtime.GOOS == "js" && c.StreamYield == nil {
 		c.StreamYield = browserturn.Yield
 	}
+	s.submittedBeforeSnap = make(map[string]struct{})
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	ctx := s.ctx
 	s.LoadThemes()
@@ -451,7 +473,11 @@ func (s *Store) Connect(c *client.Client) {
 }
 
 // Close stops all background work.
-func (s *Store) Close() { s.Connect(nil) }
+func (s *Store) Close() {
+	s.pendingDirectSubmits = nil
+	s.Omni.Text = ""
+	s.Connect(nil)
+}
 
 func (s *Store) runObserved(fn func()) {
 	if s.postObserver != nil {
@@ -502,6 +528,14 @@ func (s *Store) setConn(st client.ConnState) {
 	}
 	s.Conn = st
 	s.markDirty(DirtyConn)
+	switch {
+	case st.Phase == client.Live:
+		s.submittedBeforeSnap = nil
+	case st.Phase == client.Offline:
+		s.submittedBeforeSnap = make(map[string]struct{})
+	case st.Phase == client.Connecting && (prev != client.Connecting || st.Err != nil || s.submittedBeforeSnap == nil):
+		s.submittedBeforeSnap = make(map[string]struct{})
+	}
 	if prev != client.Live && st.Phase == client.Live {
 		if s.everLive {
 			s.invalidateControlPlane()
@@ -654,7 +688,7 @@ func (s *Store) Retry(id string) {
 			case err != nil:
 				s.setNotice(err.Error(), true)
 			case a.Job != nil:
-				s.upsert(*a.Job)
+				s.acceptJob(*a.Job)
 				if s.DetailID == id {
 					s.OpenDetail(a.Job.ID)
 				}

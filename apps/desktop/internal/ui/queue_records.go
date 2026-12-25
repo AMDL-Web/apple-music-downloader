@@ -520,9 +520,16 @@ func recordHit(r store.Record) client.SearchHit {
 		DurationMS: r.DurationMS, TrackCount: r.TrackCount(), Resource: r.Mark()}
 }
 
-// showDetails opens what shows a row: an album or playlist record's page,
-// else a station's run. from names the cover the page flies from.
+// showDetails opens what shows a row: a live run opens its own run page
+// (matching clicking an active jobRow), a settled album or playlist record
+// opens its page, else a music-video or station run. from names the cover the
+// page flies from.
 func (a *App) showDetails(r *store.Record, j *store.Job, from string) {
+	if j != nil && !j.Status.IsTerminal() {
+		a.openingFrom(from)
+		a.OpenJob(j.ID)
+		return
+	}
 	if r != nil && (r.Ref.Kind == domain.ResourceAlbum || r.Ref.Kind == domain.ResourcePlaylist) {
 		hit := recordHit(*r)
 		if hit.URL == "" {
@@ -582,16 +589,17 @@ func (a *App) rowRecord(j *store.Job) *store.Record {
 // its run j when one is under way, or a station's run j.
 func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 	s := a.Store
+	from := ""
+	switch {
+	case j != nil:
+		from = "row:" + j.ID
+	case r != nil:
+		from = a.recordFrom(r.Ref)
+	}
 	if r != nil && j == nil {
 		j = s.LiveRun(r)
 	}
 	live := j != nil && !j.Status.IsTerminal()
-	from := ""
-	if r != nil {
-		from = a.recordFrom(r.Ref)
-	} else if j != nil {
-		from = "row:" + j.ID
-	}
 	if r != nil || j != nil {
 		m.Item(locales.RecordMenuShowDetails()).OnClick(func() {
 			a.showDetails(r, j, from)
@@ -619,6 +627,7 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 	if r != nil {
 		name = recordName(*r)
 	}
+	paused := r != nil && r.Paused && r.State != domain.RecordComplete
 	switch {
 	case live && r != nil:
 		m.Item(locales.ActionPause()).OnClick(func() {
@@ -630,7 +639,7 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 			s.Cancel(j.ID)
 			a.Sync()
 		})
-	case r != nil && r.Paused && r.State != domain.RecordComplete:
+	case paused:
 		m.Item(locales.ActionResume()).OnClick(func() {
 			s.Resume(r.Ref)
 			a.Sync()
@@ -658,10 +667,12 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 			rec := *r
 			m.Item(locales.CloudRecord()).OnClick(func() { a.openCloudUploadRecord(rec) })
 		}
-		m.Item(locales.ActionDownloadAgain()).OnClick(func() {
-			s.Reset(r.Ref, nil, nil, name)
-			a.Sync()
-		})
+		if !paused {
+			m.Item(locales.ActionDownloadAgain()).OnClick(func() {
+				s.Reset(r.Ref, nil, nil, name)
+				a.Sync()
+			})
+		}
 	}
 	run := j
 	if run == nil && r != nil {
@@ -736,17 +747,19 @@ func (a *App) removeDialog() {
 	})
 }
 
-// missingBar heads Done while records have files a disk check found
+func (a *App) hasMissingFiles() bool {
+	_ = a.sig.revQueue.Get()
+	_ = a.sig.revRecords.Get()
+	_ = a.sig.revJobStatus.Get()
+	sum := a.Store.Queue.Summary
+	return sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing]+sum.MusicVideos.Flags[store.FilterMissing] > 0
+}
+
+// missingBar heads Failed while records have files a disk check found
 // missing: a button to download them again.
 func (a *App) missingBar() {
 	s := a.Store
-	ui.Show(func() bool {
-		_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
-		sum := s.Queue.Summary
-		return sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing]+sum.MusicVideos.Flags[store.FilterMissing] > 0
-	}, func() {
+	ui.Show(a.hasMissingFiles, func() {
 		button(buttonPlain, locales.RecordDownloadMissing(), icDown).OnClick(func() {
 			s.ResetFlagged(store.FilterMissing)
 			a.Sync()

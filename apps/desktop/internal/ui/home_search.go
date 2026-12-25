@@ -1130,6 +1130,29 @@ func (a *App) groupMore(g string, width func() float32) {
 	q := &s.Search
 	st := a.scrollState("home-body")
 
+	type groupLaidKey struct {
+		term, region, focus string
+		n, next             int
+	}
+	laidKey := func() (groupLaidKey, bool) {
+		if q.Status != store.SearchReady || q.Stale || q.Result == nil || q.Focus != g || q.Artist.ID != "" || a.artistFly.moving {
+			return groupLaidKey{}, false
+		}
+		hg := store.HitGroup(q.Result, g)
+		if hg == nil {
+			return groupLaidKey{}, false
+		}
+		return groupLaidKey{term: q.Term, region: s.SearchRegion(), focus: q.Focus, n: len(hg.Items), next: hg.NextOffset}, true
+	}
+	// Gate lookahead on a presented frame matching this group and item count so
+	// tab switches and newly appended pages never read a stale pre-layout MaxY.
+	laid := ui.NewSignal(groupLaidKey{n: -1})
+	ui.AfterFrame(func() {
+		if cur, ok := laidKey(); ok && laid.Peek() != cur {
+			laid.Set(cur)
+		}
+	})
+
 	// Automatically load the next page as the user approaches the bottom of
 	// the loaded results (accounting for the trailing skeleton block height).
 	ui.Effect(func() {
@@ -1138,12 +1161,14 @@ func (a *App) groupMore(g string, width func() float32) {
 		_ = a.sig.revSearchUI.Get()
 		_ = a.sig.fly.Get()
 		y, maxY := st.Y(), st.MaxY()
-		if q.More[g] == store.PageIdle && !q.Stale && q.Artist.ID == "" && !a.artistFly.moving {
-			if maxY-y < loadAhead+skeletonMoreHeight(g, ui.Untrack(width)) {
-				s.MoreSearch(g)
-				if q.More[g] == store.PageLoading {
-					c.After(0, a.Sync)
-				}
+		cur, ok := laidKey()
+		if !ok || cur.next == 0 || q.More[g] != store.PageIdle || laid.Get() != cur {
+			return
+		}
+		if maxY-y < loadAhead+skeletonMoreHeight(g, ui.Untrack(width)) {
+			s.MoreSearch(g)
+			if q.More[g] == store.PageLoading {
+				c.After(0, a.Sync)
 			}
 		}
 	})
@@ -1447,6 +1472,11 @@ func (a *App) artistView(width func() float32) {
 		}
 		opts := artistShelfOptions(ar)
 		curInclude := activeArtistInclude(ar, opts)
+		if !ar.Switching && a.artistSlide.shownArtistID == ar.ID && a.artistSlide.shownInclude != "" && a.artistSlide.shownInclude != curInclude {
+			if st := a.scrolls["home-artist"]; st != nil {
+				st.ScrollTo(0, 0)
+			}
+		}
 		if dir := a.artistSlide.pendingDir; dir != 0 {
 			switch {
 			case a.artistSlide.pendingArtist != ar.ID:
@@ -1834,7 +1864,7 @@ func (a *App) artistShelfPills(currentArtist func() *store.ArtistPages) {
 			if opts[idx].id == cur {
 				return
 			}
-			a.searchSel = ""
+			a.searchSel, a.searchKeyed = "", false
 			if dir := switchDir(prev, idx); a.PageMotion && !c.Preferences().ReduceMotion && dir != 0 && a.artistSlide.shownArtistID == s.Search.Artist.ID {
 				a.artistSlide.pendingArtist = a.artistSlide.shownArtistID
 				a.artistSlide.pendingInclude = a.artistSlide.shownInclude
@@ -1844,10 +1874,17 @@ func (a *App) artistShelfPills(currentArtist func() *store.ArtistPages) {
 				a.artistSlide.slide.reset()
 			}
 			a.artistSlide.switchSent = c.Now()
+			if st := a.scrolls["home-artist"]; st != nil {
+				st.ScrollTo(0, 0)
+			}
 			s.SelectArtistInclude(opts[idx].id)
 			a.Sync()
 		})
-		segmented("artist-shelf", selIdx, labels, nil)
+		track, _ := segmented("artist-shelf", selIdx, labels, nil)
+		track.FocusGroup(ui.Horizontal)
+		track.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
+		track.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
+		track.OnShortcut(0, ui.KeyEnter, func() { a.enterResults(false) })
 	})
 }
 
@@ -1929,9 +1966,26 @@ func (a *App) enterArtistBack() {
 	a.Sync()
 }
 
+// searchHitsStale reports whether shown hits belong to a superseded query kept
+// on screen only while a newer read is pending.
+func (a *App) searchHitsStale() bool {
+	q := &a.Store.Search
+	if q.Artist.ID != "" {
+		return q.Artist.Status == store.SearchLoading
+	}
+	if q.Stale || q.Status == store.SearchLoading {
+		return true
+	}
+	term, long := a.searchText()
+	return term != "" && !long && q.Term != "" && q.Term != term
+}
+
 // enterResults focuses the results grid and picks either the remembered hit
 // (when keepChosen is true and it is still shown) or the first shown hit.
 func (a *App) enterResults(keepChosen bool) bool {
+	if a.searchHitsStale() {
+		return false
+	}
 	hits := a.Store.Search.ShownHits()
 	if len(hits) == 0 {
 		return false
@@ -1955,6 +2009,9 @@ func (a *App) downFromField() bool {
 		}
 		a.enterArtistBack()
 		return true
+	}
+	if a.searchHitsStale() {
+		return false
 	}
 	if a.enterResults(true) {
 		return true
@@ -2044,6 +2101,9 @@ func (a *App) selectHit(h client.SearchHit) {
 
 // moveHitX steps horizontally through shown results in reading order.
 func (a *App) moveHitX(dx int) {
+	if a.searchHitsStale() {
+		return
+	}
 	hits := a.Store.Search.ShownHits()
 	if len(hits) == 0 {
 		return
@@ -2070,6 +2130,9 @@ func (a *App) moveHitX(dx int) {
 // between stacked overview groups with aligned columns and moving up from
 // the first row into the top group tabs (or the artist view's Results button).
 func (a *App) moveHitY(dy int) {
+	if a.searchHitsStale() {
+		return
+	}
 	q := &a.Store.Search
 	sections := a.searchSections()
 	if len(sections) == 0 {
@@ -2148,6 +2211,9 @@ func (a *App) moveHitY(dy int) {
 
 // jumpHit jumps to the first (last == false) or last (last == true) shown hit.
 func (a *App) jumpHit(last bool) {
+	if a.searchHitsStale() {
+		return
+	}
 	hits := a.Store.Search.ShownHits()
 	if len(hits) == 0 {
 		return
@@ -2213,6 +2279,9 @@ func (a *App) searchKeys() {
 // results grid, then an album, a playlist or an artist opens, as a click
 // does, and a song downloads.
 func (a *App) actOnHit() {
+	if a.searchHitsStale() {
+		return
+	}
 	s := a.Store
 	hits := s.Search.ShownHits()
 	h := a.chosenHit(hits)

@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 )
 
@@ -39,6 +40,29 @@ func appleBulkTitle(kind string) string {
 	}
 }
 
+// appleDownloadAllVisible reports whether the Library header bulk-download
+// action should be shown for the active query q. POST /apple-library/download
+// scans the entire server cache while the desktop list loads in paginated
+// batches (capped at 50*200 items), so zero local matches only hides the
+// action once the client holds the complete, settled list.
+func (a *App) appleDownloadAllVisible(q string) bool {
+	l := &a.Store.Library
+	if len(l.Apple.Items) == 0 {
+		return false
+	}
+	if strings.TrimSpace(q) == "" {
+		return true
+	}
+	complete := l.AppleStatus == store.SearchReady &&
+		!l.AppleLoadingMore &&
+		!l.AppleSyncing() &&
+		len(l.Apple.Items) >= l.Apple.Total
+	if !complete {
+		return true
+	}
+	return hasAppleFilterMatch(l.Apple.Items, q)
+}
+
 // appleDownloadAllButton renders the Library header action that previews and
 // queues all (or currently filtered) cached Apple Music items of the active
 // kind.
@@ -47,20 +71,19 @@ func (a *App) appleDownloadAllButton() {
 	f := &a.lib
 	f.ensureSignals()
 	curQ := func() string {
-		if f.filterSig != nil {
-			return strings.TrimSpace(f.filterSig.Get())
-		}
-		return strings.TrimSpace(f.filter)
+		return strings.TrimSpace(f.currentFilter(true))
 	}
 	ui.Show(func() bool {
 		_ = a.sig.revLibrary.Get()
-		return len(s.Library.Apple.Items) > 0
+		_ = a.sig.revLibraryUI.Get()
+		return a.appleDownloadAllVisible(curQ())
 	}, func() {
 		ui.DynamicOn(func() struct {
 			label string
 			phone bool
 		} {
 			_ = a.sig.revLibrary.Get()
+			_ = a.sig.revLibraryUI.Get()
 			return struct {
 				label string
 				phone bool
@@ -80,10 +103,7 @@ func (a *App) appleDownloadAllButton() {
 				btn = button(buttonPlain, st.label, icDown)
 			}
 			btn.OnClick(func() {
-				q := strings.TrimSpace(f.filter)
-				if f.filterSig != nil {
-					q = strings.TrimSpace(f.filterSig.Peek())
-				}
+				q := strings.TrimSpace(f.currentFilter(false))
 				s.PreviewAppleBulkDownload(s.Library.AppleKind, s.Library.AppleAccount, q)
 				a.Sync()
 			})
@@ -97,6 +117,7 @@ type bulkDialogSnap struct {
 	q                  string
 	loading            bool
 	submitting         bool
+	submitInFlight     bool
 	err                string
 	hasPreview         bool
 	total              int
@@ -121,6 +142,10 @@ func (a *App) libraryBulkDownloadDialog() {
 	})
 	ui.Watch(f.bulkOpen.Get, func(open, prev bool) {
 		if prev && !open && s.Library.Bulk.Open {
+			if s.Library.Bulk.Submitting {
+				f.bulkOpen.Set(true)
+				return
+			}
 			s.CloseAppleBulkDownload()
 			a.Sync()
 		}
@@ -130,13 +155,14 @@ func (a *App) libraryBulkDownloadDialog() {
 		_ = a.sig.revLibrary.Get()
 		b := &s.Library.Bulk
 		out := bulkDialogSnap{
-			open:       b.Open,
-			kind:       b.Kind,
-			q:          b.Q,
-			loading:    b.Loading,
-			submitting: b.Submitting,
-			err:        b.Err,
-			syncing:    s.Library.AppleSyncing(),
+			open:           b.Open,
+			kind:           b.Kind,
+			q:              b.Q,
+			loading:        b.Loading,
+			submitting:     b.Submitting,
+			submitInFlight: b.SubmitInFlight(),
+			err:            b.Err,
+			syncing:        s.Library.AppleSyncing(),
 		}
 		if b.Preview != nil {
 			out.hasPreview = true
@@ -251,15 +277,19 @@ func (a *App) libraryBulkDownloadDialog() {
 			// Tier 3: Footer actions.
 			ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(2, 0, 0, 0)).Children(func() {
 				button(buttonPlain, locales.ActionCancel(), nil).Disabled(st.submitting).OnClick(func() {
+					if s.Library.Bulk.Submitting {
+						return
+					}
 					s.CloseAppleBulkDownload()
 					a.Sync()
 				})
+				busy := st.submitting || st.submitInFlight
 				confirmLabel := locales.LibraryBulkConfirm()
 				roomLabel := locales.LibraryBulkQueueing()
-				if st.submitting {
+				if busy {
 					confirmLabel, roomLabel = roomLabel, confirmLabel
 				}
-				buttonRoom(buttonPrimary, confirmLabel, roomLabel, nil, st.loading || st.submitting || !st.hasPreview || st.eligible == 0).OnClick(func() {
+				buttonRoom(buttonPrimary, confirmLabel, roomLabel, nil, st.loading || busy || !st.hasPreview || st.eligible == 0).OnClick(func() {
 					s.ConfirmAppleBulkDownload()
 					a.Sync()
 				})

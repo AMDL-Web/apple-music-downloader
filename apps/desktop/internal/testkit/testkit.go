@@ -37,6 +37,17 @@ func (th *Thread) Post(fn func()) { th.queue <- fn }
 // on a busy runner slows everything several times over.
 const Stall = 30 * time.Second
 
+// Await waits for a test handler to reach a known point. Use Thread.Until
+// instead if delivery requires work from the UI queue.
+func Await(t testing.TB, reached <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-reached:
+	case <-time.After(Stall):
+		t.Fatal("timed out waiting for the request")
+	}
+}
+
 // Until runs what is posted until cond holds, trying cond before it waits
 // and again after each run of what arrived meanwhile. Nothing else makes
 // cond change: a cond that builds a frame may be what sends the request it

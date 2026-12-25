@@ -6,9 +6,12 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/cloudupload"
+	"amdl/internal/themes"
 )
 
 func TestAudioFilePickerLimits(t *testing.T) {
@@ -100,5 +103,93 @@ func TestScanAudioPathsFSRecursiveAlbumFolderAndCover(t *testing.T) {
 		if f.Path == "" || len(f.Data) != 0 || len(f.SHA256Hex) != 64 {
 			t.Fatalf("native file should retain Path+SHA256 without keeping Data in RAM: %+v", f)
 		}
+	}
+}
+
+func TestImageFilePickerSpecsAndBoundedRead(t *testing.T) {
+	t.Parallel()
+	wall := wallpaperImageSpec()
+	cover := cloudCoverImageSpec()
+
+	if wall.maxBytes != themes.MaxAssetBytes {
+		t.Fatalf("wallpaper maxBytes=%d, want themes.MaxAssetBytes (%d)", wall.maxBytes, themes.MaxAssetBytes)
+	}
+	if !slices.Contains(wall.extensions, "webp") || !slices.Contains(wall.mimeTypes, "image/webp") {
+		t.Fatalf("wallpaper spec must preserve WebP support: %+v", wall)
+	}
+	if wall.title != locales.SettingsThemeChooseImage() {
+		t.Fatalf("wallpaper title=%q, want localized %q", wall.title, locales.SettingsThemeChooseImage())
+	}
+
+	if cover.maxBytes != cloudupload.MaxUploadArtworkBytes {
+		t.Fatalf("cloud cover maxBytes=%d, want cloudupload.MaxUploadArtworkBytes (%d)", cover.maxBytes, cloudupload.MaxUploadArtworkBytes)
+	}
+	if slices.Contains(cover.extensions, "webp") || slices.Contains(cover.mimeTypes, "image/webp") {
+		t.Fatalf("cloud cover spec must exclude WebP: %+v", cover)
+	}
+	if cover.title != locales.CloudChangeCover() || cover.invalid != locales.CloudInvalidCover() {
+		t.Fatalf("cloud cover title/err mismatch: %+v", cover)
+	}
+
+	// Size validation across wallpaper (12 MiB) vs cloud cover (32 MiB) boundaries.
+	if msg := validatePickedImageSize(0, cover); msg != locales.CloudInvalidCover() {
+		t.Errorf("0-byte cover err=%q, want %q", msg, locales.CloudInvalidCover())
+	}
+	if msg := validatePickedImageSize(themes.MaxAssetBytes+1, wall); msg != locales.SettingsThemeInvalidImage() {
+		t.Error("12 MiB + 1 wallpaper must fail")
+	}
+	if msg := validatePickedImageSize(themes.MaxAssetBytes+1, cover); msg != "" {
+		t.Errorf("12 MiB + 1 cloud cover must succeed (backend allows 32 MiB), got %q", msg)
+	}
+	if msg := validatePickedImageSize(cloudupload.MaxUploadArtworkBytes, cover); msg != "" {
+		t.Errorf("32 MiB cloud cover must succeed, got %q", msg)
+	}
+	if msg := validatePickedImageSize(cloudupload.MaxUploadArtworkBytes+1, cover); msg != locales.CloudInvalidCover() {
+		t.Errorf("32 MiB + 1 cloud cover err=%q, want %q", msg, locales.CloudInvalidCover())
+	}
+
+	// Bounded native read: valid PNG succeeds; empty & oversized sparse files fail cleanly without reading past limit.
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	validPath := filepath.Join(dir, "ok.png")
+	if err := os.WriteFile(validPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	name, ct, raw, errMsg := readPickedImageFile(validPath, cover)
+	if errMsg != "" || name != "ok.png" || ct != "image/png" || len(raw) != buf.Len() {
+		t.Fatalf("valid read = (%q, %q, %d, %q)", name, ct, len(raw), errMsg)
+	}
+
+	emptyPath := filepath.Join(dir, "empty.png")
+	if err := os.WriteFile(emptyPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, msg := readPickedImageFile(emptyPath, cover); msg != locales.CloudInvalidCover() {
+		t.Errorf("empty cover err=%q, want %q", msg, locales.CloudInvalidCover())
+	}
+
+	overWall := filepath.Join(dir, "13m.png")
+	f13, err := os.Create(overWall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f13.Truncate(themes.MaxAssetBytes + 1)
+	_ = f13.Close()
+	if _, _, _, msg := readPickedImageFile(overWall, wall); msg != wall.invalid {
+		t.Errorf("13 MiB wallpaper err=%q, want %q", msg, wall.invalid)
+	}
+
+	overCover := filepath.Join(dir, "33m.png")
+	f33, err := os.Create(overCover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f33.Truncate(cloudupload.MaxUploadArtworkBytes + 1)
+	_ = f33.Close()
+	if _, _, _, msg := readPickedImageFile(overCover, cover); msg != locales.CloudInvalidCover() {
+		t.Errorf("33 MiB cover err=%q, want %q", msg, locales.CloudInvalidCover())
 	}
 }

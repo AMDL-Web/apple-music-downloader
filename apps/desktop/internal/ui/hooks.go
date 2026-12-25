@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/hooks"
@@ -62,6 +63,8 @@ type hookSheet struct {
 	debounce      string
 	savedDebounce string
 	busy          bool
+	saveSeq       uint64
+	saveConnGen   uint64
 	since         time.Time
 	err           string
 
@@ -706,6 +709,11 @@ func (a *App) hookDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.hookOpen.Get, func(open, prev bool) {
 		if prev && !open && a.hookAsk != nil {
+			a.syncSheetConnGen()
+			if a.hookAsk.busy {
+				a.sig.hookOpen.Set(true)
+				return
+			}
 			a.hookAsk.open = false
 		}
 	})
@@ -736,18 +744,26 @@ func (a *App) hookDialog() {
 			_ = a.sig.revHookForm.Get()
 			return d.preset == "" && (d.editing == "" || d.replace)
 		}
+		slowFn := func() bool {
+			_ = a.sig.revHookForm.Get()
+			return a.waited(d.busy, d.since)
+		}
 		ui.Row().Style(style.Height(28), style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Show(func() bool {
 				picking := isPicking()
 				return d.preset != "" && (d.editing == "" || d.replace) || picking && d.replace
 			}, func() {
-				b := ui.ButtonBase().Key("hook-back").Label(locales.ActionBack()).Style(
+				b := ui.ButtonBase().Key("hook-back").Label(locales.ActionBack()).Disabled(slowFn).Style(
 					style.Width(28), style.Height(28), style.Radius(radiusControl),
 					style.Align(style.Center), style.Justify(style.Center),
 					style.Cursor(style.CursorPointer),
 					style.Hover(style.Background(adaptiveInk.Track)),
+					style.Disabled(style.Opacity(0.45)),
 				)
 				b.OnClick(func() {
+					if d.busy {
+						return
+					}
 					if d.preset == "" && (d.editing == "" || d.replace) {
 						d.replace = false
 						d.debounce = d.savedDebounce
@@ -790,25 +806,30 @@ func (a *App) hookDialog() {
 				_ = a.sig.revHookForm.Get()
 				return d.err
 			}).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
+			button(buttonPlain, locales.ActionCancel(), nil).Disabled(slowFn).OnClick(func() {
+				if d.busy {
+					return
+				}
 				d.open = false
 				a.hookAsk = nil
 				a.sig.hookOpen.Set(false)
 				a.Sync()
 			})
 			ui.Show(func() bool { return !isPicking() }, func() {
-				slowFn := func() bool {
+				type saveState struct{ slow, offline bool }
+				ui.DynamicOn(func() saveState {
 					_ = a.sig.revHookForm.Get()
-					return a.waited(d.busy, d.since)
-				}
-				ui.DynamicOn(slowFn, func(slow bool) {
+					_ = a.sig.revConn.Get()
+					offline := d.preset != execPresetID && (a.Store == nil || a.Store.Client() == nil)
+					return saveState{slow: a.waited(d.busy, d.since), offline: offline}
+				}, func(state saveState) {
 					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
 					adding := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
 					verb := idle
-					if slow {
+					if state.slow {
 						verb = adding
 					}
-					buttonRooms(buttonPrimary, verb, nil, slow, idle, adding).OnClick(func() {
+					buttonRooms(buttonPrimary, verb, nil, state.slow || state.offline, idle, adding).OnClick(func() {
 						a.saveHook(d)
 					})
 				})
@@ -852,7 +873,13 @@ func (a *App) hookForm(d *hookSheet) {
 				ic, tile := hookLook(p.Kind, false)
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
 				metaText(p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				button(buttonGhost, locales.ActionReplaceEllipsis(), nil).OnClick(func() {
+				button(buttonGhost, locales.ActionReplaceEllipsis(), nil).Disabled(func() bool {
+					_ = a.sig.revHookForm.Get()
+					return a.waited(d.busy, d.since)
+				}).OnClick(func() {
+					if d.busy {
+						return
+					}
 					d.savedDebounce = d.debounce
 					d.replace, d.preset = true, ""
 					a.Sync()
@@ -881,25 +908,15 @@ func (a *App) hookForm(d *hookSheet) {
 					case f.Multiline:
 						fSig := d.fieldSigs[f.Key]
 						box := editorBox("", style.Height(92))
-						focused := false
+						var in *ui.TextAreaElement
 						box.Children(func() {
-							in := ui.TextAreaBase(fSig).Placeholder(placeholder).OnChange(func() {
+							in = ui.TextAreaBase(fSig).Placeholder(placeholder).OnChange(func() {
 								*d.fields[f.Key] = fSig.Peek()
 								a.Sync()
 							})
-							in.Key(key).Label(f.Label).FocusRing(false).Style(style.Grow(1), style.Font(MonoFont), style.FontSize(12))
-							in.OnFocus(func(foc bool) {
-								if focused != foc {
-									focused = foc
-									box.Repaint()
-								}
-							})
+							in.Key(key).Label(f.Label).FocusRing(false).Style(style.Grow(1), style.Font(MonoFont), style.FontSize(12), stTextCursor)
 						})
-						box.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-							if focused {
-								pt.FocusRing(r, radiusControl)
-							}
-						})
+						bindInputFocusFrame(box, in.Element, radiusControl, editorFrameHitSlop, in.Focused)
 					default:
 						fSig := d.fieldSigs[f.Key]
 						var in *ui.TextInputElement
@@ -1163,16 +1180,38 @@ func (a *App) saveHook(d *hookSheet) {
 			}
 		}
 	}
-	d.busy, d.since, d.err = true, a.uiCtx().Now(), ""
+	if a.Store == nil || a.Store.Client() == nil {
+		d.err = locales.StoreNotConnected()
+		a.Sync()
+		return
+	}
+	now := time.Now()
+	if c := a.uiCtx(); c != nil {
+		now = c.Now()
+	}
+	sheet := d
+	d.saveSeq++
+	seq := d.saveSeq
+	connGen := a.Store.ConnGen()
+	d.saveConnGen = connGen
+	d.busy, d.since, d.err = true, now, ""
 	a.Sync()
 	a.Store.PutHook(name, w, func(reason string) {
-		d.busy = false
-		if reason != "" {
-			d.err = reason
+		if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+			return
+		}
+		sheet.busy = false
+		sheet.saveConnGen = 0
+		if reason == store.ErrSaveSuperseded {
 			a.Sync()
 			return
 		}
-		d.open = false
+		if reason != "" {
+			sheet.err = reason
+			a.Sync()
+			return
+		}
+		sheet.open = false
 		a.Sync()
 	})
 }

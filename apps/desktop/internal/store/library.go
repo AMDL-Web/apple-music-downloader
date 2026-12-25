@@ -180,7 +180,12 @@ type AppleBulkDownload struct {
 	Err        string
 	Preview    *client.AppleLibraryDownloadResponse
 	gen        uint64
+	submitGen  uint64
+	inFlight   bool
 }
+
+// SubmitInFlight reports whether a confirmed bulk-download request is running.
+func (b AppleBulkDownload) SubmitInFlight() bool { return b.Submitting || b.inFlight }
 
 func (l *Library) reset() {
 	*l = Library{AppleKind: AppleKinds[0], Kept: map[string]bool{}, Marks: map[domain.ResourceRef]*domain.ResourceMark{}, Added: map[string]domain.SubmitStatus{}}
@@ -770,13 +775,11 @@ func (l *Library) recordForgotten(ref domain.ResourceRef) {
 			matched := false
 			switch kind {
 			case "songs":
-				matched = it.Resource != nil && it.Resource.Kind == ref.Kind && it.Resource.ID == ref.ID
-			case "albums":
-				matched = ref.Kind == domain.ResourceAlbum && appleItemRecordID("albums", it) == ref.ID
-			case "playlists":
-				matched = ref.Kind == domain.ResourcePlaylist && it.CatalogID == ref.ID
-			case "music-videos":
-				matched = ref.Kind == domain.ResourceMusicVideo && it.CatalogID == ref.ID
+				matched = it.Resource != nil && ref.ID != "" && it.Resource.Kind == ref.Kind && it.Resource.ID == ref.ID
+			case "albums", "playlists", "music-videos":
+				rk, ok := appleResourceKind(kind)
+				recID := appleItemRecordID(kind, it)
+				matched = ok && ref.Kind == rk && recID != "" && recID == ref.ID
 			}
 			if !matched {
 				continue
@@ -1459,10 +1462,10 @@ func (s *Store) SyncApple() {
 // and skipped items before queueing anything.
 func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
 	c, ctx := s.client, s.ctx
-	if c == nil {
+	b := &s.Library.Bulk
+	if c == nil || b.Submitting {
 		return
 	}
-	b := &s.Library.Bulk
 	b.gen++
 	gen := b.gen
 	b.Open = true
@@ -1502,10 +1505,13 @@ func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
 func (s *Store) ConfirmAppleBulkDownload() {
 	c, ctx := s.client, s.ctx
 	b := &s.Library.Bulk
-	if c == nil || !b.Open || b.Loading || b.Submitting || b.Preview == nil || b.Preview.Eligible == 0 {
+	if c == nil || !b.Open || b.Loading || b.SubmitInFlight() || b.Preview == nil || b.Preview.Eligible == 0 {
 		return
 	}
 	gen := b.gen
+	b.submitGen++
+	submitGen := b.submitGen
+	b.inFlight = true
 	b.Submitting = true
 	b.Err = ""
 	s.markDirty(DirtyLibrary)
@@ -1518,14 +1524,17 @@ func (s *Store) ConfirmAppleBulkDownload() {
 	go func() {
 		res, err := c.DownloadAppleLibrary(ctx, req)
 		s.postIf(ctx, func() {
+			if b.submitGen == submitGen {
+				b.inFlight = false
+			}
 			if err != nil {
 				if b.gen == gen {
 					b.Submitting = false
 					b.Err = Reason(err)
-					s.markDirty(DirtyLibrary)
 				} else {
 					s.setNotice(Reason(err), true)
 				}
+				s.markDirty(DirtyLibrary)
 				return
 			}
 			if res.Queued == 0 && res.Failed > 0 {
@@ -1533,10 +1542,10 @@ func (s *Store) ConfirmAppleBulkDownload() {
 				if b.gen == gen {
 					b.Submitting = false
 					b.Err = msg
-					s.markDirty(DirtyLibrary)
 				} else {
 					s.setNotice(msg, true)
 				}
+				s.markDirty(DirtyLibrary)
 				return
 			}
 			if b.gen == gen {
@@ -1544,15 +1553,16 @@ func (s *Store) ConfirmAppleBulkDownload() {
 				b.Open = false
 				b.Preview = nil
 				b.Err = ""
-				s.markDirty(DirtyLibrary)
 			}
+			s.markDirty(DirtyLibrary)
+			kind := cmp.Or(res.Kind, req.Kind)
 			switch {
 			case res.Queued == 0:
 				s.setNotice(locales.StoreLibraryBulkNone(), false)
 			case res.Failed > 0:
-				s.setNotice(locales.StoreLibraryBulkQueuedFailed(bulkKindCount(res.Kind, res.Queued), res.Failed), true)
+				s.setNotice(locales.StoreLibraryBulkQueuedFailed(bulkKindCount(kind, res.Queued), res.Failed), true)
 			default:
-				s.setNotice(locales.StoreLibraryBulkQueued(bulkKindCount(res.Kind, res.Queued)), false)
+				s.setNotice(locales.StoreLibraryBulkQueued(bulkKindCount(kind, res.Queued)), false)
 			}
 			if res.Queued > 0 {
 				s.Library.markGen++
@@ -1581,6 +1591,8 @@ func bulkKindCount(kind string, n int) string {
 		return locales.CountSongs(n)
 	case "playlists":
 		return locales.CountPlaylists(n)
+	case "music-videos":
+		return locales.CountMusicVideos(n)
 	default:
 		return locales.CountAlbums(n)
 	}
@@ -1631,7 +1643,7 @@ func (s *Store) DownloadRecord(ref domain.ResourceRef, name string) {
 			case err != nil:
 				s.setNotice(err.Error(), true)
 			case a.Job != nil:
-				s.upsert(*a.Job)
+				s.acceptJob(*a.Job)
 				s.setNotice(locales.StoreDownloadingItem(name), false)
 			default:
 				s.setNotice(runAnswerNotice(a), false)

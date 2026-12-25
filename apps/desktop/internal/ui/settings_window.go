@@ -156,6 +156,18 @@ func (m *settingsWindow) scroll(ev ui.ScrollEvent) bool {
 	if ev.DY == 0 || ev.Mods&ui.Shift != 0 && ev.DX == 0 {
 		return false
 	}
+	if ev.Momentum && f.gliding {
+		return true
+	}
+	if f.pinSet && !f.gliding && !m.st.Scrolling() && !m.crossing && m.marker.Valid() {
+		r, live := m.span.Peek(), m.liveY()
+		if ev.DY < 0 && live <= 0.5 && r.start == 0 || ev.DY > 0 && live >= m.st.MaxY()-0.5 && r.end >= len(m.order) && len(m.pending) == 0 {
+			if f.opening != m {
+				m.setBarHidden(false)
+			}
+			return false
+		}
+	}
 	f.pinSet, f.gliding, f.glidePending = false, false, false
 	// A gesture can arrive after Place cleared opening but before the
 	// next OnFrame restores the bar. Enable it before MyGo scrolls.

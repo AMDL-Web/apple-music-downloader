@@ -120,7 +120,7 @@ func videoTheaterTopBtn(text string, ic *ui.SVG, off bool, rooms ...string) ui.E
 	b := ui.ButtonBase().Disabled(off).Style(
 		s.Height(30), s.Padding(0, 11, 0, 11), s.Gap(6),
 		s.Radius(radiusControl), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer),
+		stPointerCursor,
 		s.Background(s.RGBA(14, 16, 24, 0.46)),
 		s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.20)),
 		s.Hover(s.Background(s.RGBA(14, 16, 24, 0.70))),
@@ -558,7 +558,9 @@ func (a *App) videoDossierBody(readJob func() *store.Job, copiedPath *ui.Signal[
 			k.reason = cmp.Or(it.Error, k.reason)
 			if it.Finished() && (r == nil || r.TracksMissing == 0) {
 				k.saved = true
-				k.path = it.OutputPath
+				if a.BrowserFiles == nil {
+					k.path = it.OutputPath
+				}
 			}
 		}
 		if j.Status == domain.JobCompleted {
@@ -689,32 +691,34 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 				)
 			}
 		})
-		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			if k.revealDir != "" {
-				button(buttonPlain, revealLabel(), icFolder).OnClick(func() {
-					if cur := a.Store.Detail(); cur != nil {
-						if d := a.revealDir(cur); d != "" {
-							a.Act.Reveal(d)
+		if k.revealDir != "" || k.path != "" {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				if k.revealDir != "" {
+					button(buttonPlain, revealLabel(), icFolder).OnClick(func() {
+						if cur := a.Store.Detail(); cur != nil {
+							if d := a.revealDir(cur); d != "" {
+								a.Act.Reveal(d)
+							}
 						}
-					}
-				})
-			}
-			if k.path != "" {
-				p := k.path
-				ui.DynamicOn(copiedPath.Get, func(copied bool) {
-					txt, ic := locales.ActionCopyPath(), icCopy
-					if copied {
-						txt, ic = locales.ActionCopied(), icCheck
-					}
-					btn := buttonRooms(buttonPlain, txt, ic, false, locales.ActionCopyPath(), locales.ActionCopied()).Label(txt).OnClick(func() {
-						triggerCopyPath(p)
 					})
-					if copied {
-						btn.Style(s.BorderColor(adaptiveInk.OK.Alpha(0.45)))
-					}
-				})
-			}
-		})
+				}
+				if k.path != "" {
+					p := k.path
+					ui.DynamicOn(copiedPath.Get, func(copied bool) {
+						txt, ic := locales.ActionCopyPath(), icCopy
+						if copied {
+							txt, ic = locales.ActionCopied(), icCheck
+						}
+						btn := buttonRooms(buttonPlain, txt, ic, false, locales.ActionCopyPath(), locales.ActionCopied()).Label(txt).OnClick(func() {
+							triggerCopyPath(p)
+						})
+						if copied {
+							btn.Style(s.BorderColor(adaptiveInk.OK.Alpha(0.45)))
+						}
+					})
+				}
+			})
+		}
 	})
 }
 

@@ -359,27 +359,21 @@ func (a *App) syncArtistFlight(now time.Time) {
 		if inArtist {
 			target = 1
 		}
+		wasMoving := f.moving
 		f.instant = false
 		f.anim.Jump(target)
-		f.animStarted = false
 		f.q, f.fadeFrom, f.fadeTo = target, target, target
 		f.moving = false
-		f.out = false
 		f.ready = inArtist
 		f.matched = false
-		if !inArtist {
-			f.leaving = store.ArtistPages{}
-			f.artistID = ""
-			f.from = ""
-			f.srcPx = 0
-			f.pick = ui.Rect{}
-		}
+		a.settleArtistFlightRest(wasMoving, inArtist)
 		f.loop.Stop()
 		a.bumpFly()
 		return
 	}
 
-	needStart := (inArtist && (!f.ready || f.q < 1 || f.moving)) || (!inArtist && (f.q > 0 || f.moving))
+	needStart := (inArtist && (!f.ready || f.q < 1 || f.moving)) ||
+		(!inArtist && (f.q > 0 || f.moving || f.leaving.ID != "" || f.artistID != "" || f.from != "" || f.ready))
 	if !needStart {
 		return
 	}
@@ -397,6 +391,9 @@ func (a *App) syncArtistFlight(now time.Time) {
 		}
 		f.anim.Jump(target)
 		f.animStarted = false
+	} else if target == 0 && f.q <= 0 {
+		f.anim.Jump(0)
+		f.animStarted = false
 	} else if f.ready {
 		aim, spring := target, flightSpring
 		if f.out && f.q > 0 {
@@ -405,15 +402,42 @@ func (a *App) syncArtistFlight(now time.Time) {
 		f.startSpring(aim, a.tune.slowed(spring))
 	}
 
+	if f.animStarted && f.anim.Settled() {
+		f.animStarted = false
+	}
 	needLayout := !f.ready && (inArtist || f.q > 0)
-	f.moving = f.q != target || (f.q > 0 && f.q < 1) || needLayout || (!f.still && f.animStarted && !f.anim.Settled())
+	wasMoving := f.moving
+	f.moving = f.q != target || (f.q > 0 && f.q < 1) || needLayout || (!f.still && f.animStarted)
 	if f.moving {
 		f.loop.Stop()
 		f.loop.Start()
 	} else {
 		f.loop.Stop()
+		a.settleArtistFlightRest(wasMoving, inArtist)
 	}
 	a.bumpFly()
+}
+
+func (a *App) settleArtistFlightRest(wasMoving, inArtist bool) {
+	f := &a.artistFly
+	if wasMoving {
+		a.finishMotionCapture()
+	}
+	f.out = false
+	f.animStarted = false
+	if f.q == 0 && !inArtist {
+		f.leaving = store.ArtistPages{}
+		f.artistID = ""
+		f.from = ""
+		f.srcPx = 0
+		f.pick = ui.Rect{}
+		f.ready = false
+		f.matched = false
+		f.src, f.srcWas = ui.Rect{}, ui.Rect{}
+		f.dst, f.dstWas = ui.Rect{}, ui.Rect{}
+		f.srcOK, f.srcOKW = false, false
+		f.dstOK, f.dstOKW = false, false
+	}
 }
 
 func (a *App) stepArtistFlight(now time.Time) bool {
@@ -505,21 +529,14 @@ func (a *App) stepArtistFlight(now time.Time) bool {
 		if inArtist {
 			target = 1
 		}
+		wasMoving := f.moving
 		f.instant = false
 		f.anim.Jump(target)
-		f.animStarted = false
 		f.q, f.fadeFrom, f.fadeTo = target, target, target
 		f.moving = false
-		f.out = false
 		f.ready = inArtist
 		f.matched = false
-		if !inArtist {
-			f.leaving = store.ArtistPages{}
-			f.artistID = ""
-			f.from = ""
-			f.srcPx = 0
-			f.pick = ui.Rect{}
-		}
+		a.settleArtistFlightRest(wasMoving, inArtist)
 		a.bumpFly()
 		return false
 	}
@@ -572,16 +589,8 @@ func (a *App) stepArtistFlight(now time.Time) bool {
 	needLayout := !f.ready && (inArtist || f.q > 0)
 	wasMoving := f.moving
 	f.moving = f.q != target || (f.q > 0 && f.q < 1) || needLayout || (!f.still && f.animStarted)
-	if wasMoving && !f.moving {
-		a.finishMotionCapture()
-	}
-	if !f.moving && f.q == 0 && !inArtist {
-		f.leaving = store.ArtistPages{}
-		f.artistID = ""
-		f.from = ""
-		f.srcPx = 0
-		f.pick = ui.Rect{}
-		f.ready = false
+	if !f.moving {
+		a.settleArtistFlightRest(wasMoving, inArtist)
 	}
 	a.bumpFly()
 	if f.moving && needReorder && f.loop != nil {

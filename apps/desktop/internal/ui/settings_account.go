@@ -276,18 +276,28 @@ func (a *App) accountProtectionIndicator() {
 	})
 }
 
+func (a *App) openAccountLogin(appleID string, reopenDevices bool) {
+	a.Store.CancelLogin()
+	if reopenDevices {
+		a.Store.ArmReopenDeviceSlots()
+	}
+	f := &a.set.login
+	f.ensureSignals()
+	f.adding, f.user, f.pass, f.code, f.sent = true, appleID, "", "", false
+	f.userSig.Set(appleID)
+	f.passSig.Set("")
+	f.codeSig.Set("")
+	a.Sync()
+}
+
 func (a *App) cancelAccountAdd() {
 	f := &a.set.login
-	l := &a.Store.Login
 	f.ensureSignals()
-	if l.Busy || l.LoginID != "" {
-		a.Store.CancelLogin()
-	}
-	f.adding, f.user, f.pass, f.code = false, "", "", ""
+	a.Store.CancelLogin()
+	f.adding, f.user, f.pass, f.code, f.sent = false, "", "", "", false
 	f.userSig.Set("")
 	f.passSig.Set("")
 	f.codeSig.Set("")
-	l.Err, l.Code = "", ""
 	a.Sync()
 }
 
@@ -602,16 +612,8 @@ func (a *App) deviceSlotsDialog() {
 				if ds.ReauthRequired {
 					appleID := ds.AppleID
 					button(buttonPrimary, locales.AccountReauthAction(), nil).OnClick(func() {
-						a.Store.ArmReopenDeviceSlots()
+						a.openAccountLogin(appleID, true)
 						openSig.Set(false)
-						a.set.login.adding = true
-						if appleID != "" {
-							a.set.login.user = appleID
-							if a.set.login.userSig != nil {
-								a.set.login.userSig.Set(appleID)
-							}
-						}
-						a.Sync()
 					})
 				}
 				button(buttonPlain, locales.ActionRefresh(), nil).Disabled(func() bool {

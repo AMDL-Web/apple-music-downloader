@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -42,6 +43,21 @@ func (f *libraryForm) ensureSignals() {
 	}
 }
 
+func (f *libraryForm) updateFilter(q string) {
+	if q != f.lastSyncedFilter {
+		f.slideDir, f.slideAt = 0, time.Time{}
+	}
+	f.setFilter(q)
+}
+
+func (f *libraryForm) setFilter(q string) {
+	f.filter = q
+	f.lastSyncedFilter = q
+	if f.filterSig != nil && f.filterSig.Peek() != q {
+		f.filterSig.Set(q)
+	}
+}
+
 // currentFilter returns the active Apple library filter query, keeping
 // external plain-field mutations (including clears) in sync with filterSig.
 func (f *libraryForm) currentFilter(track bool) string {
@@ -80,6 +96,22 @@ func (a *App) libraryScreen(_ bool) {
 	if !s.Library.Open() {
 		s.OpenLibrary()
 	}
+	// The header and the list must observe the same signals after remount.
+	f := &a.lib
+	if idx := slices.Index(libraryKinds, s.Library.Kind()); idx >= 0 {
+		f.apple = idx
+	}
+	f.ensureSignals()
+	appleSig, filterSig := f.appleSig, f.filterSig
+	ui.OnCleanup(func() {
+		if f.appleSig == appleSig {
+			f.appleSig = nil
+		}
+		if f.filterSig == filterSig {
+			f.filterSig = nil
+			f.lastSyncedFilter = f.filter
+		}
+	})
 	ui.Effect(func() {
 		if a.sig.screen.Get() == ScreenLibrary && !s.Library.Open() {
 			s.OpenLibrary()
@@ -96,13 +128,22 @@ func (a *App) libraryScreen(_ bool) {
 	// edge where the bar ends.
 	ui.Row().Style(style.Dynamic(func() style.Attr {
 		if a.isPhone() {
-			return style.Of(style.Padding(12, 16, 8, 16), style.Gap(8))
+			return style.Of(style.Padding(12, 16, 8, 16), style.GapX(8), style.GapY(8))
 		}
-		return style.Of(style.Padding(14, 18, 10, 18), style.Gap(12))
-	}), style.Align(style.Center)).Children(func() {
+		return style.Of(style.Padding(14, 18, 10, 18), style.GapX(12), style.GapY(8))
+	}), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Wrap(true)).Children(func() {
 		display(locales.NavLibrary(), 22).Style(style.SingleLine(true), style.NoShrink(true))
-		ui.Spacer()
-		a.appleSyncBar(isCompact)
+		ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.NoShrink(true), style.MaxWidth(style.Percent(100)), style.Dynamic(func() style.Attr {
+			if a.isPhone() {
+				return style.Of(style.GapX(8), style.GapY(8))
+			}
+			return style.Of(style.GapX(12), style.GapY(8))
+		})).Children(func() {
+			a.appleSyncBar(isCompact)
+		})
+	})
+	ui.Show(a.isPhone, func() {
+		ui.Box().Style(style.Padding(0, 16, 0, 16)).Children(a.cloudNowSlot)
 	})
 	a.appleList()
 	a.libraryBulkDownloadDialog()

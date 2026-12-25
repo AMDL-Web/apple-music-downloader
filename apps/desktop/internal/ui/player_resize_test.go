@@ -3,12 +3,15 @@
 package ui
 
 import (
+	"fmt"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/locales"
 )
 
@@ -240,4 +243,172 @@ func TestPlayerFocusSurvivesPortraitUnmount(t *testing.T) {
 	if !tt.Focused(locales.PlayerQueue()) {
 		t.Error("widening lost focus on the queue toggle")
 	}
+}
+
+func TestPortraitLyricOptionsOpenAndIsolateFromDesktop(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := expandedPlayerTester(t, 390, 844)
+	a.Act = applyingActions{fakeActions: a.Act.(*fakeActions), app: a}
+	a.Player.Lines.Set([]listening.Line{{Text: "空", Pronunciation: "sora", Translation: "Sky", At: time.Second}})
+	findOpt := func(label string) (ui.AccessInfo, bool) {
+		for _, info := range tt.AccessAll() {
+			if info.Role == ui.RoleListItem && info.Selectable && info.Name == label && !info.Offscreen && info.Bounds.W > 0 {
+				return info, true
+			}
+		}
+		return ui.AccessInfo{}, false
+	}
+
+	if err := tt.Click(locales.PlayerLyrics()); err != nil {
+		t.Fatal(err)
+	}
+	mobileSettleFrames(tt, 6)
+	if err := tt.Click(locales.PlayerLyricDetail()); err != nil {
+		t.Fatal(err)
+	}
+	mobileSettleFrames(tt, 4)
+	opt, ok := findOpt(locales.PlayerTranslation())
+	if !ok {
+		t.Fatalf("pointer click did not open portrait %q menu", locales.PlayerLyricDetail())
+	}
+	tt.ClickAt(opt.Bounds.Center())
+	mobileSettleFrames(tt, 4)
+	if a.Settings.LyricDetail != "translation" {
+		t.Fatalf("LyricDetail = %q, want translation", a.Settings.LyricDetail)
+	}
+	if err := tt.Focus(locales.PlayerLyricDetail()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	mobileSettleFrames(tt, 4)
+	if _, ok := findOpt(locales.PlayerPronunciation()); !ok {
+		t.Fatalf("keyboard Enter did not open portrait %q menu", locales.PlayerLyricDetail())
+	}
+	a.Player.togglePortraitPane(queuePane)
+	mobileSettleFrames(tt, 4)
+	if _, ok := findOpt(locales.PlayerPronunciation()); ok {
+		t.Fatal("portrait lyric options survived pane switch")
+	}
+	if err := tt.Click(locales.PlayerLyrics()); err != nil {
+		t.Fatal(err)
+	}
+	mobileSettleFrames(tt, 4)
+	if _, ok := findOpt(locales.PlayerPronunciation()); ok {
+		t.Fatal("portrait lyric options reopened on return")
+	}
+	tt.Resize(1280, 800)
+	mobileSettleFrames(tt, 6)
+	tt.MoveTo(ui.Point{X: 320, Y: 360})
+	tt.Advance(250 * time.Millisecond)
+	if err := tt.Click(locales.PlayerLyricDetail()); err != nil {
+		t.Fatal(err)
+	}
+	mobileSettleFrames(tt, 4)
+	if _, ok := findOpt(locales.PlayerTranslation()); !ok {
+		t.Fatal("desktop lyric options did not open")
+	}
+	for _, sz := range [][2]float32{{390, 844}, {1280, 800}} {
+		tt.Resize(sz[0], sz[1])
+		mobileSettleFrames(tt, 6)
+		if _, ok := findOpt(locales.PlayerTranslation()); ok {
+			t.Fatalf("desktop lyric options leaked or reopened at %.0fx%.0f", sz[0], sz[1])
+		}
+	}
+}
+
+func TestPlayerEmptyUpdateAndPortraitVolumeClearance(t *testing.T) {
+	t.Parallel()
+	t.Run("empty_status_resets_expanded", func(t *testing.T) {
+		tracks := []listening.Track{{ID: "tr-1", Title: "One", Duration: time.Minute}, {ID: "tr-2", Title: "Two", Duration: time.Minute}}
+		for _, sz := range [][2]float32{{1280, 800}, {390, 844}} {
+			t.Run(fmt.Sprintf("%.0fx%.0f", sz[0], sz[1]), func(t *testing.T) {
+				ui.TakeTurn(t)
+				a, tt := expandedPlayerTester(t, sz[0], sz[1])
+				p := a.Player
+				p.Send = func(string, float64) {}
+				for _, st := range []listening.Status{
+					{ID: "atmos-2", Index: 1, Playing: true, Duration: time.Minute, Volume: 0.7},
+					{ID: "atmos-2", Index: 1, Ended: true, Duration: time.Minute, Volume: 0.7},
+				} {
+					p.Update(st)
+					tt.Frame()
+					if !p.expanded.Peek() || !p.present.Peek() {
+						t.Fatalf("active status %+v collapsed fullscreen", st)
+					}
+				}
+				p.Update(listening.Status{})
+				mobileSettleFrames(tt, 2)
+				if p.expanded.Peek() || p.present.Peek() || a.playerExpanded() {
+					t.Fatalf("empty status leaked fullscreen: expanded=%v present=%v", p.expanded.Peek(), p.present.Peek())
+				}
+				p.Begin(tracks, listening.Start{})
+				p.Update(listening.Status{ID: "tr-1", Playing: true, Duration: time.Minute, Volume: 0.7})
+				mobileSettleFrames(tt, 4)
+				if p.expanded.Peek() || p.present.Peek() {
+					t.Fatal("next Begin snapped fullscreen open")
+				}
+				if err := tt.Click(locales.PlayerNow()); err != nil {
+					t.Fatal(err)
+				}
+				mobileSettleFrames(tt, 4)
+				if !p.expanded.Peek() || !p.present.Peek() {
+					t.Fatal("re-expand after empty status failed")
+				}
+			})
+		}
+	})
+
+	t.Run("portrait_volume_clears_dock", func(t *testing.T) {
+		ui.TakeTurn(t)
+		a, tt := expandedPlayerTester(t, 360, 640)
+		var cmds []string
+		a.Player.Send = func(cmd string, _ float64) { cmds = append(cmds, cmd) }
+		for _, tc := range []struct {
+			w, h, zoom, top, bot, wantCover float32
+			checkHits                       bool
+		}{
+			{360, 640, 1, 0, 0, 0, false},
+			{390, 844, 1, 47, 34, 342, false},
+			{600, 500, 1, 0, 0, 0, true},
+			{600, 800, 1, 0, 0, 0, true},
+			{640, 900, 1, 0, 0, 0, true},
+			{699, 900, 1, 0, 0, 0, true},
+			{820, 650, 1.25, 0, 0, 0, true},
+		} {
+			a.Player.togglePortraitPane(closedPane)
+			tt.SetZoom(tc.zoom)
+			tt.SetInsets(tc.top, 0, tc.bot, 0)
+			tt.Resize(tc.w, tc.h)
+			mobileSettleFrames(tt, 5)
+			vol, okV := tt.AccessByRole(ui.RoleSlider, locales.PlayerVolume())
+			lyr, okL := tt.AccessByRole(ui.RoleButton, locales.PlayerLyrics())
+			col, okC := tt.AccessByRole(ui.RoleButton, locales.PlayerCollapse())
+			art, okA := tt.Find(locales.AlbumArtworkLabel())
+			if !okV || !okL || !okC || !okA {
+				t.Fatalf("%.0fx%.0f: missing controls vol=%v lyr=%v col=%v art=%v", tc.w, tc.h, okV, okL, okC, okA)
+			}
+			if vol.Bounds.Y+vol.Bounds.H > lyr.Bounds.Y-4 || art.Y < col.Bounds.Y+col.Bounds.H-0.5 {
+				t.Errorf("%.0fx%.0f@%.2f: overlap vol=%+v lyr=%+v art=%+v col=%+v", tc.w, tc.h, tc.zoom, vol.Bounds, lyr.Bounds, art, col.Bounds)
+			}
+			if tc.wantCover > 0 && math.Abs(float64(art.W-tc.wantCover)) > 0.5 {
+				t.Errorf("%.0fx%.0f: cover=%.1f, want %.1f", tc.w, tc.h, art.W, tc.wantCover)
+			}
+			if tc.checkHits {
+				cmds = nil
+				tt.ClickAt(ui.Point{X: lyr.Bounds.Center().X, Y: vol.Bounds.Y + vol.Bounds.H - 4})
+				mobileSettleFrames(tt, 2)
+				if len(cmds) == 0 || a.Player.portraitActivePane() != closedPane {
+					t.Errorf("%.0fx%.0f@%.2f: volume click hijacked: cmds=%v pane=%v", tc.w, tc.h, tc.zoom, cmds, a.Player.portraitActivePane())
+				}
+				cmds = nil
+				tt.ClickAt(ui.Point{X: lyr.Bounds.Center().X, Y: lyr.Bounds.Y + 4})
+				mobileSettleFrames(tt, 2)
+				if len(cmds) != 0 || a.Player.portraitActivePane() != lyricsPane {
+					t.Errorf("%.0fx%.0f@%.2f: lyrics click failed: cmds=%v pane=%v", tc.w, tc.h, tc.zoom, cmds, a.Player.portraitActivePane())
+				}
+			}
+		}
+	})
 }

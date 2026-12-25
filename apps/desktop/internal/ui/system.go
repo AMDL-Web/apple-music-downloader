@@ -213,6 +213,8 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 			}
 			if p := accountState(sv.Wrapper, sv.WrapperErr).problem; p != "" {
 				problems = append(problems, p)
+			} else if p := accountIssueLabel(activeAccountIssue(sv.Accounts)); p != "" {
+				problems = append(problems, p)
 			}
 			if sv.Health.Status != "ok" || len(problems) > 0 {
 				hs.word, hs.glow = locales.StatusNeedsLook(), adaptiveInk.Warn
@@ -689,7 +691,9 @@ func (a *App) accountCard(sv *store.Server, span int) ui.Element {
 		if w != nil && len(sv.Accounts) > 0 {
 			var sb strings.Builder
 			for _, acc := range sv.Accounts {
-				fmt.Fprintf(&sb, "%s:%s:%s:%s;", acc.ID, acc.Name, acc.Region, acc.State)
+				fmt.Fprintf(&sb, "%s:%s:%s:%s:%t:%t:%t:%t;",
+					acc.ID, acc.Name, acc.Region, acc.State,
+					acc.Enabled, acc.Locked, acc.DeviceLimitReached, acc.NeedsLogin)
 			}
 			as.accSummary = sb.String()
 		}
@@ -717,12 +721,9 @@ func (a *App) accountCard(sv *store.Server, span int) ui.Element {
 					}
 					row.Children(func() {
 						for _, acc := range sv.Accounts {
-							col := adaptiveInk.Faint
-							if acc.State == client.AccountActive {
-								col = adaptiveInk.OK
-							}
+							col, stateText, _ := accountStatusVisual(acc.State, acc.Enabled, acc.Locked, acc.DeviceLimitReached, acc.NeedsLogin)
 							ui.Row().Key(acc.ID).Style(style.MinWidth(0), style.Shrink(1), style.Gap(6), style.Align(style.Center)).Children(func() {
-								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(radiusFull), style.Background(col))
+								ui.Box().Tooltip(stateText).Style(style.Width(6), style.Height(6), style.Radius(radiusFull), style.Background(col), style.NoShrink(true))
 								metaText(accountLabel(acc), 12).TooltipTruncated().Style(style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
 							})
 						}

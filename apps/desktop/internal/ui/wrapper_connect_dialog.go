@@ -8,8 +8,20 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 )
+
+type redeemedWrapperCred struct {
+	server    string
+	ticket    string
+	token     string
+	hasMaxRPS bool
+	maxRPS    int
+}
+
+func (redeemedWrapperCred) String() string   { return "[redacted]" }
+func (redeemedWrapperCred) GoString() string { return "redeemedWrapperCred{redacted}" }
 
 type wrapperConnectState struct {
 	req          WrapperConnectRequest
@@ -18,6 +30,47 @@ type wrapperConnectState struct {
 	ticketBurned bool
 	errMsg       string
 	seq          uint64
+	redeemed     *redeemedWrapperCred
+}
+
+func (st *wrapperConnectState) clearSecrets() {
+	if st == nil {
+		return
+	}
+	st.req.Ticket, st.req.Token = "", ""
+	if st.redeemed != nil {
+		*st.redeemed = redeemedWrapperCred{}
+		st.redeemed = nil
+	}
+}
+
+func (st *wrapperConnectState) reusableRedeemed(req WrapperConnectRequest) (token string, maxRPS *int, ok bool) {
+	if st == nil || st.redeemed == nil || req.Server == "" || req.Ticket == "" {
+		return "", nil, false
+	}
+	r := st.redeemed
+	if r.server != req.Server || r.ticket != req.Ticket || strings.TrimSpace(r.token) == "" {
+		return "", nil, false
+	}
+	if r.hasMaxRPS {
+		v := r.maxRPS
+		return r.token, &v, true
+	}
+	return r.token, nil, true
+}
+
+func redactConnectError(msg string, secrets ...string) string {
+	for _, s := range secrets {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		msg = strings.ReplaceAll(msg, s, "[redacted]")
+		if esc := url.QueryEscape(s); esc != s {
+			msg = strings.ReplaceAll(msg, esc, "[redacted]")
+		}
+	}
+	return msg
 }
 
 // OpenWrapperConnect opens the confirmation dialog for a validated
@@ -27,6 +80,10 @@ func (a *App) OpenWrapperConnect(req WrapperConnectRequest) {
 	var nextSeq uint64 = 1
 	if a.wrapperConnect != nil {
 		nextSeq = a.wrapperConnect.seq + 1
+		a.wrapperConnect.open = false
+		a.wrapperConnect.busy = false
+		a.wrapperConnect.seq = nextSeq
+		a.wrapperConnect.clearSecrets()
 	}
 	a.wrapperConnect = &wrapperConnectState{
 		req:  req,
@@ -36,15 +93,20 @@ func (a *App) OpenWrapperConnect(req WrapperConnectRequest) {
 	a.Sync()
 }
 
-// CloseWrapperConnect dismisses the remote wrapper connect confirmation dialog
-// and invalidates any in-flight redemption callback.
+// CloseWrapperConnect dismisses the remote wrapper connect confirmation dialog,
+// clears any in-memory credentials, and invalidates any in-flight callbacks.
 func (a *App) CloseWrapperConnect() {
-	if a.wrapperConnect == nil || !a.wrapperConnect.open {
+	if a.wrapperConnect == nil {
+		return
+	}
+	if !a.wrapperConnect.open {
+		a.wrapperConnect.clearSecrets()
 		return
 	}
 	a.wrapperConnect.open = false
 	a.wrapperConnect.busy = false
 	a.wrapperConnect.seq++
+	a.wrapperConnect.clearSecrets()
 	a.Sync()
 }
 
@@ -104,39 +166,66 @@ func (a *App) confirmWrapperConnect() {
 		return
 	}
 	req := st.req
+	reusedToken, reusedMaxRPS, reuseRedeemed := st.reusableRedeemed(req)
+	if !reuseRedeemed && st.redeemed != nil {
+		*st.redeemed = redeemedWrapperCred{}
+		st.redeemed = nil
+	}
 	st.busy = true
 	st.errMsg = ""
 	st.seq++
 	seq := st.seq
 	a.Sync()
 
+	stale := func() bool {
+		return a.wrapperConnect != st || st.seq != seq || !st.open ||
+			st.req.Server != req.Server || st.req.Ticket != req.Ticket || st.req.Token != req.Token
+	}
+
 	saveToken := func(token string, maxRPS *int) {
+		if a.Store == nil {
+			if !stale() {
+				st.busy = false
+				st.errMsg = locales.StoreNotConnected()
+				a.Sync()
+			}
+			return
+		}
 		// Always persist the user-confirmed req.Server (same-origin pinned).
 		a.Store.SetRemoteWrapperWithRateLimit(req.Server, token, maxRPS, func(errMsg string) {
-			if a.wrapperConnect == nil || a.wrapperConnect.seq != seq || !a.wrapperConnect.open {
+			if stale() {
 				return
 			}
-			a.wrapperConnect.busy = false
-			if errMsg != "" {
-				a.wrapperConnect.errMsg = errMsg
+			st.busy = false
+			if errMsg == store.ErrSaveSuperseded {
 				a.Sync()
 				return
 			}
-			a.wrapperConnect.open = false
-			// Clear stale manual drafts and let Setup transition straight to ready.
-			if a.set.edit.text != nil {
-				delete(a.set.edit.text, "wrapper.address")
-				delete(a.set.edit.text, "wrapper.token")
-				if maxRPS != nil {
-					delete(a.set.edit.text, "wrapper.max_requests_per_second")
-				}
+			if errMsg != "" {
+				st.errMsg = redactConnectError(errMsg, req.Ticket, req.Token, token)
+				a.Sync()
+				return
 			}
+			st.open = false
+			st.seq++
+			st.clearSecrets()
+			// Clear stale manual drafts/errors/refusals and let Setup transition straight to ready.
+			a.clearFieldDraft("wrapper.address")
+			a.clearFieldDraft("wrapper.token")
+			a.clearFieldDraft("wrapper.max_requests_per_second")
 			a.su.forceSignIn = false
 			a.su.remoteWrapperMode = false
+			a.su.rwSaving = false
+			a.su.rwSeq++
 			a.su.rwErr = ""
 			a.Store.AccountNotice(locales.WrapperConnectSuccess(req.Host), false)
 			a.Sync()
 		})
+	}
+
+	if reuseRedeemed {
+		saveToken(reusedToken, reusedMaxRPS)
+		return
 	}
 
 	if req.Ticket != "" {
@@ -147,23 +236,27 @@ func (a *App) confirmWrapperConnect() {
 			return
 		}
 		a.Act.RedeemWrapperTicket(req.Server, req.Ticket, func(res WrapperRedeemResult) {
-			if a.wrapperConnect == nil || a.wrapperConnect.seq != seq || !a.wrapperConnect.open {
+			if stale() {
 				return
 			}
 			if res.Err != "" || strings.TrimSpace(res.Token) == "" {
-				a.wrapperConnect.busy = false
-				a.wrapperConnect.errMsg = wrapperRedeemErrorText(res)
+				st.busy = false
+				st.errMsg = redactConnectError(wrapperRedeemErrorText(res), req.Ticket, req.Token, res.Token)
 				if res.HTTPStatus == http.StatusGone || res.HTTPStatus == http.StatusForbidden || res.HTTPStatus == http.StatusBadRequest {
-					a.wrapperConnect.ticketBurned = true
+					st.ticketBurned = true
+					st.clearSecrets()
 				}
 				a.Sync()
 				return
 			}
+			cred := &redeemedWrapperCred{server: req.Server, ticket: req.Ticket, token: res.Token}
 			var maxRPS *int
 			if strings.EqualFold(strings.TrimSpace(res.Tier), "unlimited") && res.ServerMaxRPS <= 0 {
 				zero := 0
 				maxRPS = &zero
+				cred.hasMaxRPS, cred.maxRPS = true, 0
 			}
+			st.redeemed = cred
 			saveToken(res.Token, maxRPS)
 		})
 		return
@@ -176,10 +269,7 @@ func (a *App) wrapperConnectDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.wrapperConnectOpen.Get, func(open, prev bool) {
 		if prev && !open && a.wrapperConnect != nil && a.wrapperConnect.open {
-			a.wrapperConnect.open = false
-			a.wrapperConnect.busy = false
-			a.wrapperConnect.seq++
-			a.Sync()
+			a.CloseWrapperConnect()
 		}
 	})
 	a.dialogBase(a.sig.wrapperConnectOpen, func(_, panel ui.Element) {
@@ -268,12 +358,11 @@ func (a *App) wrapperConnectDialog() {
 					warnText = locales.WrapperConnectUpdateWarning(sn.existingHost)
 				}
 				inlineBanner("wrapper-connect-replace", bannerWarn,
-					style.Padding(9, 12),
+					style.Padding(9, 12), style.Align(style.Start),
 				).Children(func() {
-					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true), style.Margin(2, 0, 0, 0))
 					ui.Text(warnText).TooltipTruncated().Style(
 						style.FontSize(12), style.TextColor(adaptiveInk.Fg), style.LineHeight(1.45),
-						style.SingleLine(true), style.Ellipsis("…"),
 						style.Grow(1), style.Shrink(1), style.MinWidth(0),
 					)
 				})

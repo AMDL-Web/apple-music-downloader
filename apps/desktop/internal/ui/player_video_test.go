@@ -4,11 +4,13 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -967,5 +969,180 @@ func TestVideoStandaloneQualityButtonAndHiddenPiP(t *testing.T) {
 	tt.Frame()
 	if switched != "hls:720" {
 		t.Fatalf("switched = %q, want hls:720", switched)
+	}
+}
+
+func TestVideoDeckNarrowCompactQueueAndPopovers(t *testing.T) {
+	ui.TakeTurn(t)
+	a, act := newTestApp(remoteSettings())
+	a.Act = applyingActions{fakeActions: act, app: a}
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	var cmds []string
+	var switched, sub string
+	var fs int
+	p.Send = func(act string, _ float64) { cmds = append(cmds, act) }
+	p.SwitchVideoQuality = func(s string) { switched = s }
+	p.SelectVideoSubtitle = func(id string) { sub = id; p.VideoSubtitleID.Set(id) }
+	p.ToggleVideoWindow = func() {}
+	p.ToggleFullscreen = func() { fs++; p.Fullscreen.Set(!p.Fullscreen.Peek()) }
+	streams := []playerrpc.VideoStreamOption{
+		{ID: "local", Protocol: "local", Quality: "1080p", VideoCodec: "hvc1", VideoRange: "PQ", Width: 1920, Height: 1080, Bandwidth: 12_000_000},
+		{ID: "hls:2160-hevc", Protocol: "hls", Quality: "2160p", VideoCodec: "hvc1", Width: 3840, Height: 2160, Bandwidth: 18_000_000},
+		{ID: "hls:1080-hevc", Protocol: "hls", Quality: "1080p", VideoCodec: "hvc1", Width: 1920, Height: 1080, Bandwidth: 8_000_000},
+		{ID: "hls:1080-avc", Protocol: "hls", Quality: "1080p", VideoCodec: "avc1", Width: 1920, Height: 1080, Bandwidth: 6_000_000},
+	}
+	p.Begin([]listening.Track{
+		{ID: "mv-1", Title: "Wide Cinema Video With Long Title", Artist: "Director", IsVideo: true, Duration: 4 * time.Minute},
+		{ID: "mv-2", Title: "Next Video In Queue", Artist: "Director", IsVideo: true, Duration: 3 * time.Minute},
+	}, listening.Start{Volume: 0.8})
+	p.Update(listening.Status{ID: "mv-1", Playing: true, Volume: 0.8, Position: 14 * time.Second, Duration: 4 * time.Minute})
+	p.VideoQuality.Set("local")
+	p.VideoStreamID.Set("local")
+	p.VideoStreams.Set(streams)
+	p.VideoSubtitles.Set([]playerrpc.VideoSubtitleOption{{ID: "en", Name: "English", Language: "en"}, {ID: "ja", Name: "Japanese", Language: "ja"}})
+	p.VideoSubtitleID.Set("en")
+	p.VideoSubtitleCues.Set([]subtitles.Cue{{Start: 13 * time.Second, End: 16 * time.Second, Text: "Cinema narrow subtitle"}})
+	p.expanded.Set(true)
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	req := func(role ui.AccessRole, label string, w, h float32) ui.Rect {
+		t.Helper()
+		info, ok := tt.AccessByRole(role, label)
+		if !ok || info.Offscreen {
+			t.Fatalf("%.0fx%.0f: missing %q", w, h, label)
+		}
+		assertWithinWindow(t, info.Bounds, label, w, h)
+		return info.Bounds
+	}
+	overlaps := func(a, b ui.Rect) bool {
+		return a.X+a.W > b.X+0.5 && b.X+b.W > a.X+0.5 && a.Y+a.H > b.Y+0.5 && b.Y+b.H > a.Y+0.5
+	}
+	wake := func(w, h float32) {
+		tt.Resize(w, h)
+		mobileSettleFrames(tt, 5)
+		tt.MoveTo(ui.Point{X: w / 2, Y: h / 2})
+		tt.Frame()
+	}
+
+	wake(1280, 800)
+	deskMute := req(ui.RoleButton, locales.PlayerMute(), 1280, 800)
+	deskFS := req(ui.RoleButton, locales.PlayerFullscreen(), 1280, 800)
+	if math.Abs(float64(deskMute.Center().Y-deskFS.Center().Y)) > 4 {
+		t.Fatalf("desktop controls not single-row: mute=%+v fs=%+v", deskMute, deskFS)
+	}
+	for _, sz := range [][2]float32{{390, 844}, {360, 800}, {320, 568}} {
+		w, h := sz[0], sz[1]
+		wake(w, h)
+		assertNoHorizontalOverflowAccess(t, tt, fmt.Sprintf("narrow-%.0f", w), w)
+		seek := req(ui.RoleSlider, locales.PlayerSeek(), w, h)
+		mute := req(ui.RoleButton, locales.PlayerMute(), w, h)
+		vol := req(ui.RoleSlider, locales.PlayerVolume(), w, h)
+		rep := req(ui.RoleButton, locales.PlayerRepeat(), w, h)
+		cc := req(ui.RoleButton, locales.PlayerCaptions(), w, h)
+		fsR := req(ui.RoleButton, locales.PlayerFullscreen(), w, h)
+		if vol.W < 24 || rep.Y+rep.H > mute.Y+0.5 || overlaps(mute, vol) || overlaps(vol, cc) || overlaps(cc, fsR) {
+			t.Errorf("%.0f: bad compact layout vol=%+v rep=%+v mute=%+v cc=%+v fs=%+v", w, vol, rep, mute, cc, fsR)
+		}
+		if cue, ok := tt.Find("Cinema narrow subtitle"); !ok || cue.Y+cue.H > seek.Y+0.5 {
+			t.Errorf("%.0f: subtitle missing or overlaps seek: cue=%+v seek=%+v", w, cue, seek)
+		}
+	}
+	wake(390, 844)
+	for _, lbl := range []string{locales.PlayerMute(), locales.PlayerShuffle(), locales.PlayerRepeat(), locales.PlayerFullscreen()} {
+		if err := tt.Click(lbl); err != nil {
+			t.Fatalf("narrow click %q: %v", lbl, err)
+		}
+		tt.Frame()
+	}
+	// The deck debounces rapid fullscreen clicks. Check both the duplicate
+	// and a new user action once the transition has settled.
+	if err := tt.Click(locales.PlayerExitFullscreen()); err != nil || fs != 1 || !p.Fullscreen.Peek() {
+		t.Fatalf("duplicate fullscreen click: err=%v, toggles=%d, fullscreen=%v", err, fs, p.Fullscreen.Peek())
+	}
+	tt.Advance(300 * time.Millisecond)
+	if err := tt.Click(locales.PlayerExitFullscreen()); err != nil || p.Fullscreen.Peek() {
+		t.Fatalf("exit fullscreen: err=%v, toggles=%d, fullscreen=%v", err, fs, p.Fullscreen.Peek())
+	}
+	tt.Frame()
+	if err := tt.Click(locales.PlayerCaptions()); err != nil || tt.Click("Japanese") != nil {
+		t.Fatal("narrow captions selection failed")
+	}
+	tt.Frame()
+	if fs != 2 || !slices.Equal(cmds, []string{"volume", "shuffle", "repeat"}) || sub != "ja" {
+		t.Fatalf("narrow interactions failed: fs=%d cmds=%v sub=%q", fs, cmds, sub)
+	}
+	if err := tt.Click(locales.PlayerQueue()); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []float32{390, 540} {
+		wake(w, 844)
+		assertNoHorizontalOverflowAccess(t, tt, fmt.Sprintf("narrow-q-%.0f", w), w)
+		if info, ok := tt.AccessByRole(ui.RoleSlider, locales.PlayerSeek()); ok && !info.Offscreen {
+			t.Errorf("%.0f: capsule stayed exposed behind narrow queue overlay", w)
+		}
+		if _, ok := tt.Find("Next Video In Queue"); !ok {
+			t.Fatalf("%.0f: missing narrow queue row", w)
+		}
+	}
+	if err := tt.Click(locales.PlayerQueue()); err != nil {
+		t.Fatal(err)
+	}
+	mobileSettleFrames(tt, 5)
+	if p.pane.Peek() == queuePane {
+		t.Fatal("top-bar queue toggle did not close narrow overlay")
+	}
+	p.selectPane(queuePane)
+	for _, w := range []float32{700, 1280} {
+		wake(w, 800)
+		qItem, _ := tt.Find("Next Video In Queue")
+		if fsR := req(ui.RoleButton, locales.PlayerFullscreen(), w, 800); fsR.X+fsR.W > qItem.X-4 {
+			t.Errorf("%.0f: split capsule overlaps queue drawer: fs=%+v q=%+v", w, fsR, qItem)
+		}
+	}
+	p.togglePane(closedPane)
+	wake(1280, 800)
+	if got := req(ui.RoleButton, locales.PlayerFullscreen(), 1280, 800); math.Abs(float64(got.X-deskFS.X)) > 0.5 || math.Abs(float64(got.Y-deskFS.Y)) > 0.5 {
+		t.Errorf("desktop geometry drifted after resize: want %+v got %+v", deskFS, got)
+	}
+	for _, lang := range locales.Supported {
+		t.Run(lang, func(t *testing.T) {
+			setTestLocale(t, lang)
+			switched = ""
+			p.VideoStreams.Set(streams)
+			p.VideoStreamID.Set("local")
+			p.VideoQuality.Set("local")
+			p.VideoFallbackReason.Set("")
+			tt.SetLocale(lang)
+			wake(360, 800)
+			if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			assertNoHorizontalOverflowAccess(t, tt, lang+"/outer", 360)
+			if err := tt.Click(locales.PlayerMoreCodecs()); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			assertNoHorizontalOverflowAccess(t, tt, lang+"/more", 360)
+			if err := tt.Click("4K"); err != nil || switched != "hls:2160-hevc" {
+				t.Fatalf("[%s] 4K select in More failed: sw=%q err=%v", lang, switched, err)
+			}
+			p.VideoStreams.Set(nil)
+			p.VideoStreamID.Set("")
+			p.VideoQuality.Set("preview")
+			p.VideoFallbackReason.Set("account")
+			tt.Frame()
+			assertNoHorizontalOverflowAccess(t, tt, lang+"/preview-pill", 360)
+			if err := tt.Click(locales.PlayerVideoQuality()); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			assertNoHorizontalOverflowAccess(t, tt, lang+"/preview-menu", 360)
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+		})
 	}
 }

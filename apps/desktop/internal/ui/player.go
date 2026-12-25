@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -61,7 +62,7 @@ type Playback struct {
 	SongMotion                        func(ctx context.Context, storefront, songID string) string
 	TrackStreams                      func(ctx context.Context, t listening.Track) ([]playerstate.TrackStream, error)
 	SwitchStream                      func(playerstate.StreamSwitch)
-	SwitchingStream                   *ui.Signal[string]
+	SwitchingStream                   *ui.Signal[playerstate.StreamSwitch]
 	badgeQuality                      *ui.Signal[qualityKey]
 	qualityMenu                       *ui.Signal[string]
 	lyricSizeRev                      *ui.Signal[uint64]
@@ -122,7 +123,7 @@ func NewPlayback() *Playback {
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), func(a, b []listening.Track) bool {
 			return slices.EqualFunc(a, b, listening.Track.Equal)
 		}),
-		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(""),
+		RemoteSource: ui.NewSignal(false), slowConnection: ui.NewSignal(false), SwitchingStream: ui.NewSignal(playerstate.StreamSwitch{}),
 		badgeQuality: ui.NewSignal(qualityKey{}), qualityMenu: ui.NewSignal(""), lyricSizeRev: ui.NewSignal(uint64(0)), subtitleOffsetRev: ui.NewSignal(uint64(0)),
 		streamsCache:        map[string][]playerstate.TrackStream{},
 		streamsSig:          ui.NewSignalFunc([]playerstate.TrackStream(nil), nil),
@@ -178,6 +179,10 @@ func (p *Playback) mainVideo() *ui.VideoPlayer {
 // Playing includes the pending transport intent during a track change.
 func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
+
+func (p *Playback) ClearSwitchingStream() {
+	p.SwitchingStream.Set(playerstate.StreamSwitch{})
+}
 
 // Expand opens the fullscreen Now Playing overlay.
 func (p *Playback) Expand() {
@@ -274,7 +279,7 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 	}
 	p.order.Set(display)
 	p.Lines.Set(nil)
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	p.playing.Set(false)
 	p.clearSlowConnection()
 	p.applyStatus(st)
@@ -305,7 +310,7 @@ func (p *Playback) RememberStream(target playerstate.StreamSwitch) bool {
 		return false
 	}
 	occ := st.Index
-	if listening.ValidOrder(p.slots, len(p.original)) {
+	if st.Shuffle && listening.ValidOrder(p.slots, len(p.original)) {
 		occ = p.slots[st.Index]
 	}
 	if occ < 0 || occ >= len(p.original) || p.original[occ].ID != st.ID {
@@ -342,24 +347,19 @@ func (p *Playback) PreferredStream() playerstate.StreamSwitch {
 }
 
 // DormantStart builds the queue and Start parameters needed to materialize a
-// live playback session from a restored dormant queue at displayIndex and pos.
+// live playback session from a restored dormant or failed queue at displayIndex
+// and pos.
 func (p *Playback) DormantStart(displayIndex int, pos time.Duration) ([]listening.Track, listening.Start, bool) {
 	q := p.original
-	if len(q) == 0 {
+	if displayIndex < 0 || displayIndex >= len(q) {
 		return nil, listening.Start{}, false
 	}
 	st := p.State.Peek()
-	order := p.slots
-	if !listening.ValidOrder(order, len(q)) {
-		order = make([]int, len(q))
-		for i := range order {
-			order[i] = i
-		}
+	hasShuffleOrder := st.Shuffle && listening.ValidOrder(p.slots, len(q))
+	occ := displayIndex
+	if hasShuffleOrder {
+		occ = p.slots[displayIndex]
 	}
-	if displayIndex < 0 || displayIndex >= len(order) {
-		return nil, listening.Start{}, false
-	}
-	occ := order[displayIndex]
 	t := q[occ]
 	start := listening.Start{
 		Index:           occ,
@@ -372,8 +372,8 @@ func (p *Playback) DormantStart(displayIndex int, pos time.Duration) ([]listenin
 		Account:         t.Account,
 		Storefront:      t.Storefront,
 	}
-	if st.Shuffle {
-		start.Order = slices.Clone(order)
+	if hasShuffleOrder {
+		start.Order = slices.Clone(p.slots)
 	}
 	return slices.Clone(q), start, true
 }
@@ -487,7 +487,7 @@ func (p *Playback) PreviewSelection(cmd listening.Command) {
 		return
 	}
 	p.playing.Set(true)
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	p.clearSlowConnection()
 	p.applyStatus(listening.Status{SelectionID: cmd.SelectionID, ID: q[i].ID, Index: i, Loading: true,
 		Volume: st.Volume, Shuffle: st.Shuffle, Repeat: st.Repeat})
@@ -542,6 +542,13 @@ func (p *Playback) applyStatus(st listening.Status) {
 	if st.Codec != "" || st.ID == "" || st.Failure != "" {
 		p.badgeQuality.Set(qualityKey{st.Codec, st.Signal.BitDepth, st.Signal.SampleRate, st.Signal.Bitrate})
 	}
+	// Reset overlay presentation whenever playback becomes inactive so a
+	// subsequent Begin starts in the mini player instead of snapping fullscreen.
+	if track.ID == "" && !st.Loading {
+		p.expanded.Set(false)
+		p.present.Set(false)
+		p.clearSlowConnection()
+	}
 	p.setState(st)
 }
 
@@ -571,7 +578,7 @@ func (p *Playback) Clear() {
 	p.pane.Set(lyricsPane)
 	p.paneChosen.Set(false)
 	p.lastDeckPane = lyricsPane
-	p.SwitchingStream.Set("")
+	p.ClearSwitchingStream()
 	if p.streamsCancel != nil {
 		p.streamsCancel()
 		p.streamsCancel = nil
@@ -736,7 +743,12 @@ func (p *Playback) playFrom(i int) {
 		switch p.State.Peek().Failure {
 		case "account", "session":
 			// A closed session or stale account binding cannot accept playAt.
-			p.play(q, i)
+			if p.Play == nil {
+				return
+			}
+			if orig, start, ok := p.DormantStart(i, 0); ok {
+				p.Play(orig, start)
+			}
 		default:
 			p.Send("playAt", float64(i))
 		}
@@ -1120,14 +1132,20 @@ func (a *App) canPlaySong(h client.SearchHit) bool {
 }
 
 func (a *App) playSong(h client.SearchHit, account string) {
-	a.playSongSynced(h, account, player.SyncAnchor{})
+	a.playSongSynced(h, account, "", player.SyncAnchor{})
 }
 
-func (a *App) playSongSynced(h client.SearchHit, account string, anchor player.SyncAnchor) {
+// A recognized track can carry a storefront separately from its catalog link.
+// Keep the original URL intact for album and library resolution.
+func (a *App) songStorefront(h client.SearchHit, account, fallback string) string {
+	return firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), strings.ToLower(strings.TrimSpace(fallback)), a.Store.SearchRegion())
+}
+
+func (a *App) playSongSynced(h client.SearchHit, account, fallback string, anchor player.SyncAnchor) {
 	isVideo := h.Type == "music-video"
 	t := listening.Track{ID: h.ID, Title: h.Name, Artist: h.ArtistName, ArtistID: h.ArtistID, ArtistCredits: ampCredits(h.ArtistCredits), Album: h.AlbumName,
 		Cover: h.ArtworkURL, Background: h.ArtworkBgColor, Account: account,
-		Storefront: firstNonEmptyStr(a.Store.PlaybackStorefront(h.URL, account), a.Store.SearchRegion()),
+		Storefront: a.songStorefront(h, account, fallback),
 		Duration:   time.Duration(h.DurationMS) * time.Millisecond, IsVideo: isVideo,
 		Atmos: listening.AtmosHintFromTraits(h.AudioTraits)}
 	t.AlbumID = songAlbumID(h.AlbumID, h.ID, h.URL)

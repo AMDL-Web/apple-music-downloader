@@ -65,6 +65,23 @@ func (a *App) systemAudioLabel() string {
 	return locales.RecognizeSourceSystem()
 }
 
+func (a *App) effectiveRecognizeSource(src AudioCaptureSource) AudioCaptureSource {
+	if src == AudioCaptureSystem && a.systemAudioSupported() {
+		return AudioCaptureSystem
+	}
+	return AudioCaptureMic
+}
+
+func (a *App) resolveRecognizeSource(source *ui.Signal[int]) AudioCaptureSource {
+	cur := AudioCaptureSource(source.Peek())
+	eff := a.effectiveRecognizeSource(cur)
+	a.recognizeSource = eff
+	if int(eff) != int(cur) {
+		source.Set(int(eff))
+	}
+	return eff
+}
+
 // Keep the listening surface mounted across meter updates. Only moving between
 // the capture surface and a different match replaces the scroll contents.
 func (a *App) recognizeScreen() {
@@ -73,7 +90,25 @@ func (a *App) recognizeScreen() {
 	bar := c.TitleBar()
 	s := a.Store
 	drag := ui.NewSignal(false)
-	source := ui.NewSignal(int(AudioCaptureMic))
+	initSrc := a.recognizeSource
+	if !a.recognizeSourceSet && s != nil && s.Recognize.ListenSource == "system" {
+		initSrc = AudioCaptureSystem
+	}
+	initSrc = a.effectiveRecognizeSource(initSrc)
+	a.recognizeSource = initSrc
+	source := ui.NewSignal(int(initSrc))
+	firstSource := true
+	ui.Watch(source.Get, func(next, _ int) {
+		if firstSource {
+			firstSource = false
+			return
+		}
+		eff := a.effectiveRecognizeSource(AudioCaptureSource(next))
+		a.recognizeSource, a.recognizeSourceSet = eff, true
+		if int(eff) != next {
+			source.Set(int(eff))
+		}
+	})
 	autoPlay := ui.NewSignal(a.Settings.RecognizeAutoPlay)
 	ui.Watch(autoPlay.Get, func(next, _ bool) {
 		if next != a.Settings.RecognizeAutoPlay {
@@ -103,7 +138,7 @@ func (a *App) recognizeScreen() {
 		if r := s.HitRecord(*res.Song); r != nil && r.SongState == domain.AudioDone {
 			return ""
 		}
-		sf := firstNonEmptyStr(s.PlaybackStorefront(res.Song.URL, ""), res.Storefront, s.SearchRegion())
+		sf := a.songStorefront(*res.Song, "", res.Storefront)
 		return res.Song.ID + "|" + sf
 	}, func(key, _ string) {
 		if key == "" {
@@ -190,15 +225,7 @@ func (a *App) recognizeScreen() {
 		if err != nil || len(files) == 0 {
 			return
 		}
-		a.stopMicRecognition()
-		a.ReadRecognizePath(files[0], func(name string, data []byte, readErr string) {
-			if readErr != "" {
-				s.FailRecognize(0, readErr)
-				a.SyncStore()
-				return
-			}
-			a.submitRecognizeClip(name, data)
-		})
+		a.ReadRecognizePath(files[0], a.beginRecognizeFileRead())
 	})
 	ui.Show(drag.Get, func() {
 		ui.Box().Key("recognize-dropzone").PassThrough(true).Style(
@@ -233,9 +260,10 @@ func (a *App) recognizeAgain(source *ui.Signal[int], offline func() bool) {
 				segmented("recognize-source-top", source, []string{locales.RecognizeSourceMic(), a.systemAudioLabel()}, nil)
 			}
 			ui.DynamicOn(source.Get, func(i int) {
-				ic := pick(AudioCaptureSource(i) == AudioCaptureSystem, icHeadset, icMic)
+				src := a.effectiveRecognizeSource(AudioCaptureSource(i))
+				ic := pick(src == AudioCaptureSystem, icHeadset, icMic)
 				recognizeTool(locales.RecognizeListenAgain(), ic, compact).
-					Disabled(offline).OnClick(func() { a.startLiveRecognition(AudioCaptureSource(i)) })
+					Disabled(offline).OnClick(func() { a.startLiveRecognition(a.resolveRecognizeSource(source)) })
 			})
 		}
 		if a.PickRecognizeFile != nil {
@@ -251,7 +279,7 @@ func (a *App) recognizeCapture(source *ui.Signal[int], autoPlay *ui.Signal[bool]
 	control := func() string {
 		_ = a.sig.revRecognize.Get()
 		switch {
-		case r.Listening:
+		case r.Listening || r.Busy:
 			return locales.RecognizeStop()
 		case !live:
 			return locales.RecognizePickFile()
@@ -274,15 +302,18 @@ func (a *App) recognizeCapture(source *ui.Signal[int], autoPlay *ui.Signal[bool]
 	).Children(func() {
 		a.recognizeWaveButton(diameter, control, func() bool {
 			_ = a.sig.revRecognize.Get()
-			return r.Busy || (!r.Listening && (offline() || (!live && a.PickRecognizeFile == nil)))
+			return !r.Listening && !r.Busy && (offline() || (!live && a.PickRecognizeFile == nil))
 		}, func() {
 			switch {
 			case r.Listening:
 				a.stopMicRecognition()
+			case r.Busy:
+				a.Store.CancelRecognizePending()
+				a.SyncStore()
 			case !live:
 				a.triggerRecognizePick()
 			default:
-				a.startLiveRecognition(AudioCaptureSource(source.Peek()))
+				a.startLiveRecognition(a.resolveRecognizeSource(source))
 			}
 		})
 		// The caption and controls leave as a single layer. A meter tick may
@@ -418,6 +449,70 @@ func (a *App) recognizeAutoPlayToggle(on *ui.Signal[bool]) {
 	})
 }
 
+// recognizePlayback tracks AMDL's own playback pause/resume handoff across
+// live recognition sessions, including in-flight async Playing echoes.
+type recognizePlayback struct {
+	trackID string
+	pending []bool // FIFO expected Playing echoes: false=Pause, true=Resume
+}
+
+func (h *recognizePlayback) reset() { h.trackID, h.pending = "", h.pending[:0] }
+
+func (h *recognizePlayback) observe(trackID string, playing, failed bool) {
+	if h.trackID == "" {
+		return
+	}
+	if trackID != h.trackID || failed {
+		h.reset()
+		return
+	}
+	if len(h.pending) > 0 && h.pending[0] == playing {
+		h.pending = h.pending[1:]
+	}
+	if len(h.pending) == 0 {
+		h.trackID = ""
+	}
+}
+
+func (h *recognizePlayback) isPlaying(p *Playback) bool {
+	if p == nil {
+		return false
+	}
+	h.observe(p.current.Peek().ID, p.playing.Peek(), p.State.Peek().Failure != "")
+	if h.trackID != "" && h.trackID == p.current.Peek().ID && len(h.pending) > 0 {
+		return h.pending[len(h.pending)-1]
+	}
+	return p.playing.Peek()
+}
+
+func (h *recognizePlayback) enqueue(p *Playback, trackID string, wantPlaying bool) {
+	h.trackID = trackID
+	if len(h.pending) >= 16 {
+		h.pending = h.pending[2:]
+	}
+	h.pending = append(h.pending, wantPlaying)
+	if wantPlaying {
+		p.Resume()
+	} else {
+		p.Pause()
+	}
+	h.observe(p.current.Peek().ID, p.playing.Peek(), p.State.Peek().Failure != "")
+}
+
+func (a *App) watchRecognizePlayback() {
+	p := a.Player
+	if p == nil {
+		return
+	}
+	type echo struct {
+		id              string
+		playing, failed bool
+	}
+	ui.Watch(func() echo {
+		return echo{p.current.Get().ID, p.playing.Get(), p.status.Get().Failure != ""}
+	}, func(next, _ echo) { a.micPlayback.observe(next.id, next.playing, next.failed) })
+}
+
 func (a *App) startLiveRecognition(source AudioCaptureSource) {
 	if a.StartAudioCapture == nil || a.Store == nil {
 		return
@@ -429,34 +524,21 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 
 	// Pause AMDL's own local playback while listening via microphone or system
 	// audio so it does not interfere with recognition, and resume when done.
-	var (
-		pausedTrackID string
-		pauseSettled  bool
-	)
-	if a.Player != nil && a.Player.playing.Peek() {
-		pausedTrackID = a.Player.current.Peek().ID
-		a.Player.Pause()
-		pauseSettled = !a.Player.playing.Peek()
-	}
-	notePauseSettled := func() {
-		if pausedTrackID != "" && !pauseSettled && a.Player != nil && !a.Player.playing.Peek() {
-			pauseSettled = true
+	var pausedTrackID string
+	if a.micPlayback.isPlaying(a.Player) {
+		if id := a.Player.current.Peek().ID; id != "" {
+			pausedTrackID = id
+			a.micPlayback.enqueue(a.Player, id, false)
 		}
 	}
 	resumedPlayer := false
 	resumePausedPlayer := func() {
-		if resumedPlayer || pausedTrackID == "" {
+		if resumedPlayer || pausedTrackID == "" || a.Player == nil {
 			return
 		}
 		resumedPlayer = true
-		if a.Player == nil || a.Player.current.Peek().ID != pausedTrackID {
-			return
-		}
-		// If Pause() was dispatched asynchronously and capture fails before
-		// the paused status echoes back, playing is still true while the pause
-		// command is in flight; enqueue Resume() behind it so playback recovers.
-		if !a.Player.playing.Peek() || !pauseSettled {
-			a.Player.Resume()
+		if a.Player.current.Peek().ID == pausedTrackID && !a.micPlayback.isPlaying(a.Player) {
+			a.micPlayback.enqueue(a.Player, pausedTrackID, true)
 		}
 	}
 
@@ -505,7 +587,6 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		if stoppedOut || a.micSeq != seq || !s.Recognize.Listening {
 			return
 		}
-		notePauseSettled()
 		if level >= recognizeSilenceThreshold {
 			hasAudio = true
 		}
@@ -577,13 +658,12 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 	})
 
 	if err != nil {
-		close(tickDone)
-		resumePausedPlayer()
+		stopAll(true)
 		s.FailRecognize(seq, err.Error())
 		a.SyncStore()
 		return
 	}
-	if stoppedOut || a.micSeq != seq {
+	if stoppedOut || a.micSeq != seq || !s.Recognize.Listening {
 		if stopFn != nil {
 			stopFn()
 		}
@@ -608,7 +688,6 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 						if stoppedOut || a.micSeq != seq || !s.Recognize.Listening {
 							return
 						}
-						notePauseSettled()
 						if wall >= recognizeMaxListenWall && !s.Recognize.ProbeInFlight {
 							stopAll(true)
 							s.FinishRecognizeNoMatch(seq)
@@ -625,9 +704,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		}()
 	}
 
-	a.micStop = func() {
-		stopAll(true)
-	}
+	a.micStop = stopAll
 }
 
 func (a *App) canPlaySongPeek(h client.SearchHit) bool {
@@ -657,16 +734,17 @@ func (a *App) continueRecognizedLive(matchSeq uint64, res client.RecognizeResult
 		if a.Store == nil || a.Player == nil || !a.Settings.RecognizeAutoPlay {
 			return
 		}
-		if a.Store.RecognizeSeq() != matchSeq || a.Player.playing.Peek() || !a.Player.Available.Peek() {
+		if a.Store.RecognizeSeq() != matchSeq || a.micPlayback.isPlaying(a.Player) || !a.Player.Available.Peek() {
 			return
 		}
-		a.playSongSynced(picked, "", anchor)
+		a.micPlayback.reset()
+		a.playSongSynced(picked, "", res.Storefront, anchor)
 	}
 	if rec := a.Store.HitRecord(picked); rec != nil && rec.SongState == domain.AudioDone {
 		launch()
 		return
 	}
-	sf := firstNonEmptyStr(a.Store.PlaybackStorefront(picked.URL, ""), res.Storefront, a.Store.SearchRegion())
+	sf := a.songStorefront(picked, "", res.Storefront)
 	a.Store.PrefetchRecognizedPlaybackWith(picked.ID, sf, a.Settings.AudioPreferences.Stream, launch)
 }
 
@@ -675,7 +753,7 @@ func (a *App) stopMicRecognition() {
 	if a.micStop != nil {
 		fn := a.micStop
 		a.micStop = nil
-		fn()
+		fn(true)
 	}
 	if a.Store != nil && a.Store.Recognize.Listening {
 		a.Store.StopRecognizeListen(seq)
@@ -683,29 +761,60 @@ func (a *App) stopMicRecognition() {
 	}
 }
 
+// ShutdownRecognition releases the device without restarting the player
+// that the app is about to disconnect.
+func (a *App) ShutdownRecognition() {
+	a.endRecognition(false)
+}
+
+func (a *App) endRecognition(resumePlayer bool) {
+	if stop := a.micStop; stop != nil {
+		stop(resumePlayer)
+	}
+	if a.Store != nil {
+		a.Store.CancelRecognizePending()
+	}
+}
+
 func (a *App) triggerRecognizePick() {
 	if a.PickRecognizeFile == nil || a.Store == nil {
 		return
 	}
+	a.PickRecognizeFile(a.beginRecognizeFileRead())
+}
+
+func (a *App) beginRecognizeFileRead() func(string, []byte, string) {
 	a.stopMicRecognition()
-	a.PickRecognizeFile(func(name string, data []byte, err string) {
-		if err != "" {
-			a.Store.FailRecognize(0, err)
+	s := a.Store
+	seq := s.BeginRecognizeFile()
+	a.SyncStore()
+	return func(name string, data []byte, errMsg string) {
+		if a.Store != s || s.RecognizeSeq() != seq || a.Screen != ScreenRecognize {
+			return
+		}
+		if errMsg != "" {
+			s.FailRecognize(seq, errMsg)
 			a.SyncStore()
-			return
+		} else if len(data) > 0 {
+			a.submitRecognizeClipFor(seq, name, data)
 		}
-		if len(data) == 0 {
-			return
-		}
-		a.submitRecognizeClip(name, data)
-	})
+	}
 }
 
 func (a *App) submitRecognizeClip(name string, data []byte) {
 	a.stopMicRecognition()
+	if a.Store == nil {
+		return
+	}
+	a.submitRecognizeClipFor(a.Store.BeginRecognizeFile(), name, data)
+}
+
+func (a *App) submitRecognizeClipFor(seq uint64, name string, data []byte) {
 	s := a.Store
+	if s == nil || !s.BeginRecognizeDecodingFor(seq, name, int64(len(data))) {
+		return
+	}
 	sf := s.SearchRegion()
-	seq := s.BeginRecognizeDecoding(name, int64(len(data)))
 	a.SyncStore()
 
 	if a.DecodeRecognizeAudio == nil {
@@ -717,7 +826,10 @@ func (a *App) submitRecognizeClip(name string, data []byte) {
 	// All audio decoding happens locally on the client (native Go decoders on
 	// desktop; Web Audio + pure-Go ALAC/FLAC/MP3 fallback in browser Wasm).
 	// Only compact (~6 KB) Shazam signatures are ever sent to POST /api/v1/recognize.
-	a.DecodeRecognizeAudio(name, data, func(pcm []int16, errMsg string) {
+	a.DecodeRecognizeAudio(s.RecognizeContext(seq), name, data, func(pcm []int16, errMsg string) {
+		if a.Store != s || s.RecognizeSeq() != seq {
+			return
+		}
 		if errMsg != "" || len(pcm) == 0 {
 			if errMsg == "" {
 				errMsg = locales.RecognizeInvalidFile()
@@ -762,8 +874,20 @@ func (a *App) recognizeSourceDisplay(fileName, source string) string {
 	return locales.RecognizeMicSource()
 }
 
-func recognizeOwnershipText(h client.SearchHit) string {
-	if h.Resource != nil {
+func (a *App) recognizeHitState(h client.SearchHit) (store.MarkState, bool) {
+	_ = a.sig.revSearch.Get()
+	_ = a.sig.revJobStatus.Get()
+	_ = a.sig.revRecords.Get()
+	if a.Store == nil || h.ID == "" {
+		return store.MarkNone, false
+	}
+	mark, _ := a.Store.HitMark(h)
+	startedAt, starting := a.Store.Search.Starting[store.HitKey(h)]
+	return mark, a.waited(starting, startedAt)
+}
+
+func (a *App) recognizeOwnershipText(h client.SearchHit) string {
+	if mark, _ := a.recognizeHitState(h); mark == store.MarkDone {
 		return locales.RecognizeDownloaded()
 	}
 	if h.InAppleLibrary != nil && *h.InAppleLibrary {

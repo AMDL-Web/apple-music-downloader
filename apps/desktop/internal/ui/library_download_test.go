@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -337,5 +339,132 @@ func TestLibraryBulkDownloadTotalSubmissionFailureKeepsDialogOpen(t *testing.T) 
 	}
 	if !tt.HasText("Could not add 5 items to the download queue.") || !tt.HasText("Add to queue") {
 		t.Fatalf("expected failure banner with retryable confirm button, got %q", tt.Texts())
+	}
+}
+
+func TestLibraryBulkDownloadSubmitGuardAndScreenLeave(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	var submitCalls atomic.Int32
+	var holdPreview atomic.Bool
+	submitHit := make(chan struct{}, 4)
+	submitGate, previewGate := make(chan struct{}), make(chan struct{})
+	var relSub, relPre sync.Once
+	now := time.Now().Add(-time.Minute)
+	items := []domain.AppleLibraryItem{{ID: "l.1", CatalogID: "1001", URL: "https://music.apple.com/cn/album/a/1001", Name: "Album One"}}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{{
+				AccountID: "a1", Region: "cn", Default: true, Enabled: true, Available: true, State: "idle", Counts: map[string]int{"albums": 5},
+			}}})
+		},
+		"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{Kind: "albums", Items: items, Total: 1, SyncedAt: &now})
+		},
+		"POST /api/v1/apple-library/download": func(w http.ResponseWriter, r *http.Request) {
+			var req client.AppleLibraryDownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Preview {
+				if holdPreview.Load() {
+					select {
+					case <-previewGate:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				testkit.Reply(w, http.StatusOK, client.AppleLibraryDownloadResponse{Kind: "albums", Preview: true, Total: 5, Eligible: 5})
+				return
+			}
+			n := submitCalls.Add(1)
+			submitHit <- struct{}{}
+			if n == 1 {
+				select {
+				case <-submitGate:
+				case <-r.Context().Done():
+					return
+				}
+				testkit.Fail(w, http.StatusInternalServerError, "internal_error", "queue write failed")
+				return
+			}
+			testkit.Reply(w, http.StatusAccepted, client.AppleLibraryDownloadResponse{Kind: "albums", Total: 5, Eligible: 5, Queued: 5})
+		},
+	})
+	t.Cleanup(func() {
+		relPre.Do(func() { close(previewGate) })
+		relSub.Do(func() { close(submitGate) })
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "user@icloud.com", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	run(func() bool { tt.Frame(); return len(a.Store.Library.Apple.Items) == 1 })
+
+	// 1. Control: Escape cancels while preview is still loading.
+	holdPreview.Store(true)
+	if err := tt.Click("Download all albums"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.Store.Library.Bulk.Open || a.lib.bulkOpen.Peek() {
+		t.Fatal("Escape during preview loading failed to dismiss")
+	}
+	holdPreview.Store(false)
+	relPre.Do(func() { close(previewGate) })
+
+	// 2. While submitting, Cancel, Escape, and scrim click must all be refused;
+	// after failure, retry succeeds.
+	if err := tt.Click("Download all albums"); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool { tt.Frame(); return a.Store.Library.Bulk.Preview != nil })
+	if err := tt.Click("Add to queue"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	testkit.Await(t, submitHit)
+	for _, dismiss := range []func(){
+		func() { _ = tt.Click("Cancel") },
+		func() { tt.Key(0, ui.KeyEscape) },
+		func() { tt.ClickAt(ui.Point{X: 20, Y: 20}) },
+	} {
+		dismiss()
+		tt.Frame()
+		if !a.Store.Library.Bulk.Open || !a.lib.bulkOpen.Peek() || !a.Store.Library.Bulk.Submitting {
+			t.Fatalf("submitting dialog dismissed: open=%v sig=%v sub=%v", a.Store.Library.Bulk.Open, a.lib.bulkOpen.Peek(), a.Store.Library.Bulk.Submitting)
+		}
+	}
+	relSub.Do(func() { close(submitGate) })
+	run(func() bool { tt.Frame(); return !a.Store.Library.Bulk.Submitting && a.Store.Library.Bulk.Err != "" })
+	if err := tt.Click("Add to queue"); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool { tt.Frame(); return !a.Store.Library.Bulk.Open && !a.Store.Library.Bulk.Submitting })
+	if submitCalls.Load() != 2 {
+		t.Fatalf("submitCalls = %d, want 2", submitCalls.Load())
+	}
+
+	// 3. Disabling last Apple Library account redirects to Home, dismisses open
+	// bulk dialog without resurrection on return, and keeps filter draft.
+	a.lib.filter = "Album"
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click("Download filtered"); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool { tt.Frame(); return a.Store.Library.Bulk.Open && a.Store.Library.Bulk.Preview != nil })
+	a.Store.Server.Accounts[0].AppleLibrary = false
+	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+	tt.Frame()
+	if a.Screen != ScreenHome || a.Store.Library.Bulk.Open {
+		t.Fatalf("after disable redirect: screen=%v open=%v", a.Screen, a.Store.Library.Bulk.Open)
+	}
+	a.Store.Server.Accounts[0].AppleLibrary = true
+	a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+	a.Go(ScreenLibrary)
+	tt.Frame()
+	if a.Store.Library.Bulk.Open || a.lib.bulkOpen.Peek() || a.lib.filter != "Album" {
+		t.Fatalf("after return: open=%v sig=%v filter=%q", a.Store.Library.Bulk.Open, a.lib.bulkOpen.Peek(), a.lib.filter)
 	}
 }

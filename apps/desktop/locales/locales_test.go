@@ -82,3 +82,11 @@ func TestDownloadErrorLocalesFormatting(t *testing.T) {
 		}
 	}
 }
+
+func TestMusicVideoSectionAndNavigationAgree(t *testing.T) {
+	i18n.SetLocaleFunc(func() string { return "zh-Hant" })
+	t.Cleanup(func() { i18n.SetLocaleFunc(nil) })
+	if nav, group, link := SettingsNavMusicVideo(), FieldGroupMusicVideos(), LinkMusicVideo(); nav != group || nav != link {
+		t.Errorf("music video navigation, group and link labels diverge: %q, %q, %q", nav, group, link)
+	}
+}

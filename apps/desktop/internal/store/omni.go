@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -107,16 +109,21 @@ func StandaloneISRC(text string) (ParsedISRC, bool) {
 	return parseISRC(text)
 }
 
+func canonicalLinkMatch(m string) string {
+	m = strings.TrimRight(m, ".,;)")
+	if parsed, ok := parseISRC(m); ok {
+		return parsed.Canonical()
+	}
+	return m
+}
+
 // FindLinks returns the Apple Music links and isrc: inputs in text, in order,
 // without repeats.
 func FindLinks(text string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range linkPattern.FindAllString(text, -1) {
-		m = strings.TrimRight(m, ".,;)")
-		if parsed, ok := parseISRC(m); ok {
-			m = parsed.Canonical()
-		}
+		m = canonicalLinkMatch(m)
 		if !seen[m] {
 			seen[m] = true
 			out = append(out, m)
@@ -346,9 +353,14 @@ func (s *Store) Startable() []*Link {
 	return out
 }
 
-// Submit starts the startable links with the backend's own settings. When every link
-// is accepted the field clears; otherwise it keeps the text and Result says
-// why each link was refused.
+// CanSubmit reports whether Submit would start a batch of links right now.
+func (s *Store) CanSubmit() bool {
+	return s.client != nil && !s.Omni.Submitting && len(s.Startable()) > 0
+}
+
+// Submit starts the startable links with the backend's own settings. Only links
+// accepted by the backend are removed from the field; new input typed while
+// submitting, unsubmitted links, and rejected links stay intact.
 func (s *Store) Submit() {
 	links := s.Startable()
 	if len(links) == 0 || s.client == nil || s.Omni.Submitting {
@@ -359,21 +371,112 @@ func (s *Store) Submit() {
 		urls[i] = l.URL
 	}
 	o := &s.Omni
+	submittedText := o.Text
 	o.Submitting, o.SubmitSince = true, s.now()
 	s.markDirty(DirtyOmni)
 	s.submit(urls, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
 		o.Submitting = false
-		o.Result = &res
+		s.pruneSubmittedLinks(submittedText, takenSubmitURLs(urls, res, err))
+		if res.Rejected > 0 && hasRefusedLink(o.Links, res) {
+			o.Result = &res
+		} else {
+			o.Result = nil
+		}
 		switch {
 		case err != nil && res.Rejected == 0:
 			s.setNotice(err.Error(), true)
 		case res.Rejected == 0:
 			s.setNotice(batchNotice(res), false)
-			o.Text, o.Links, o.Result = "", nil, nil
 		default:
 			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}
 		s.markDirty(DirtyOmni)
+	})
+}
+
+func takenSubmitURLs(urls []string, res domain.BatchSubmitResponse, err error) map[string]bool {
+	if err != nil && res.Accepted == 0 {
+		return nil
+	}
+	taken := make(map[string]bool, len(urls))
+	hasStructured := false
+	for _, r := range res.Results {
+		if r.URL == "" && r.Status == "" {
+			continue
+		}
+		hasStructured = true
+		if r.URL != "" && r.Taken() {
+			taken[canonicalLinkMatch(strings.TrimSpace(r.URL))] = true
+		}
+	}
+	if !hasStructured && err == nil && res.Rejected == 0 && res.Accepted > 0 {
+		for _, u := range urls {
+			taken[u] = true
+		}
+	}
+	return taken
+}
+
+func (s *Store) pruneSubmittedLinks(submittedText string, taken map[string]bool) {
+	o := &s.Omni
+	if len(taken) == 0 || len(o.Links) == 0 {
+		return
+	}
+	rest := make([]*Link, 0, len(o.Links))
+	for _, l := range o.Links {
+		if !taken[l.URL] {
+			rest = append(rest, l)
+		}
+	}
+	if len(rest) == len(o.Links) {
+		return
+	}
+	if len(rest) > 0 {
+		o.Links = rest
+		if o.Text != submittedText {
+			o.Text = stripTakenLinks(o.Text, taken)
+			return
+		}
+		urls := make([]string, len(rest))
+		for i, l := range rest {
+			urls[i] = l.URL
+		}
+		o.Text = strings.Join(urls, "\n")
+		return
+	}
+	o.Links = nil
+	if o.Text != submittedText {
+		if left := stripTakenLinks(o.Text, taken); left != stripTakenLinks(submittedText, taken) {
+			o.Text = left
+			return
+		}
+	}
+	o.Text = ""
+}
+
+func stripTakenLinks(text string, taken map[string]bool) string {
+	stripped := linkPattern.ReplaceAllStringFunc(text, func(m string) string {
+		if taken[canonicalLinkMatch(m)] {
+			return ""
+		}
+		return m
+	})
+	var lines []string
+	for _, line := range strings.Split(stripped, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func hasRefusedLink(links []*Link, res domain.BatchSubmitResponse) bool {
+	return slices.ContainsFunc(res.Results, func(r domain.SubmitResult) bool {
+		if r.Error == nil {
+			return false
+		}
+		u := canonicalLinkMatch(strings.TrimSpace(r.URL))
+		return slices.ContainsFunc(links, func(l *Link) bool { return l.URL == u })
 	})
 }
 
@@ -390,7 +493,7 @@ func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts 
 			s.beginNotifyBatch()
 			for _, r := range res.Results {
 				if r.Job != nil {
-					s.upsert(*r.Job)
+					s.acceptJob(*r.Job)
 				}
 			}
 			s.endNotifyBatch()
@@ -403,6 +506,8 @@ func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts 
 // maxPendingDirectSubmits caps background deep-link submits buffered while a
 // cold-started app is still connecting to its backend.
 const maxPendingDirectSubmits = 16
+
+var errPendingDirectSubmitEvicted = errors.New("pending direct download queue is full")
 
 type directSubmitRequest struct {
 	urls []string
@@ -429,8 +534,12 @@ func (s *Store) SubmitDirect(urls []string, then func(domain.BatchSubmitResponse
 	}
 	if s.client == nil {
 		if len(s.pendingDirectSubmits) >= maxPendingDirectSubmits {
+			evicted := s.pendingDirectSubmits[0]
 			copy(s.pendingDirectSubmits, s.pendingDirectSubmits[1:])
 			s.pendingDirectSubmits[len(s.pendingDirectSubmits)-1] = directSubmitRequest{urls: cleaned, then: then}
+			if evicted.then != nil {
+				evicted.then(domain.BatchSubmitResponse{}, errPendingDirectSubmitEvicted)
+			}
 			return
 		}
 		s.pendingDirectSubmits = append(s.pendingDirectSubmits, directSubmitRequest{urls: cleaned, then: then})

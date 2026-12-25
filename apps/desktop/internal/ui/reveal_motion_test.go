@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -419,4 +421,256 @@ func TestRevealMotionRespectsReduceMotion(t *testing.T) {
 	if tt.HasText("Syncing library") {
 		t.Fatalf("ReduceMotion left an exiting sync banner ghost: %q", tt.Texts())
 	}
+}
+
+func TestDrawerRevealEndpointsInterruptsAndReduceMotion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, tc := range []struct {
+		name                string
+		setup               func(t *testing.T) (*ui.Tester, func() float32, func(bool), bool)
+		minShift, maxF1Step float32
+	}{
+		{
+			name: "cdn_optimizer_gap_and_interrupts", minShift: 30,
+			setup: func(t *testing.T) (*ui.Tester, func() float32, func(bool), bool) {
+				a, _ := newTestApp(remoteSettings())
+				a.PageMotion, a.FlatBackdrop = true, true
+				a.Store.Conn.Phase, a.Store.Server.Read = client.Live, time.Now()
+				a.Store.Config.Values = map[string]any{"download": map[string]any{"media_cdn_auto": false, "media_cdn_ip": ""}}
+				a.GoSettings("network")
+				tt := ui.NewTester(a.View, 1280, 1200)
+				t.Cleanup(tt.Close)
+				for range 4 {
+					tt.Frame()
+				}
+				return tt, func() float32 { return mustFindY(t, tt, locales.FieldCatalogProxyLabel()) }, func(open bool) {
+					a.set.cdnOptOpen = open
+					a.Sync()
+				}, false
+			},
+		},
+		{
+			name: "accounts_phone_390_no_fallback_jump", minShift: 120, maxF1Step: 15,
+			setup: func(t *testing.T) (*ui.Tester, func() float32, func(bool), bool) {
+				a, tt := accountsSettings(threeAccounts()[:1])
+				t.Cleanup(tt.Close)
+				a.PageMotion, a.FlatBackdrop = true, true
+				a.Store.Conn.Phase, a.Store.Config.Values = client.Live, map[string]any{}
+				a.setMobileSettingsSection("account")
+				a.Sync()
+				tt.Resize(390, 900)
+				for range 3 {
+					tt.Frame()
+				}
+				return tt, func() float32 { return mustFindY(t, tt, "Catalog preferences") }, func(open bool) {
+					lbl := locales.AccountCancelSignIn()
+					if open {
+						lbl = locales.AccountAdd()
+					}
+					if err := tt.Click(lbl); err != nil {
+						t.Fatalf("click %q: %v", lbl, err)
+					}
+				}, true
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt, siblingY, setOpen, clickAdvances := tc.setup(t)
+			trigger := func(open bool) {
+				setOpen(open)
+				if !clickAdvances {
+					tt.Frame()
+				}
+			}
+			baseY := siblingY()
+
+			// Open: Frame 0 stays at baseY (no gap/fallback snap), glides monotonically.
+			trigger(true)
+			f0Y := siblingY()
+			if jump := f0Y - baseY; jump > 1.0 {
+				t.Fatalf("open Frame 0 jumped +%.2f DIP (%.2f -> %.2f)", jump, baseY, f0Y)
+			}
+			tt.Frame()
+			f1Y := siblingY()
+			if tc.maxF1Step > 0 && f1Y-f0Y > tc.maxF1Step {
+				t.Fatalf("open Frame 1 jumped +%.2f DIP (%.2f -> %.2f)", f1Y-f0Y, f0Y, f1Y)
+			}
+			prevY, mid := f1Y, 0
+			for range 24 {
+				tt.Frame()
+				curY := siblingY()
+				if curY < prevY-0.5 {
+					t.Fatalf("open moved backward %.2f -> %.2f", prevY, curY)
+				}
+				if curY > baseY+1 && curY != prevY {
+					mid++
+				}
+				prevY = curY
+			}
+			if openY := siblingY(); openY-baseY < tc.minShift || mid < 3 {
+				t.Fatalf("open did not glide: base=%.2f open=%.2f mid=%d", baseY, openY, mid)
+			}
+
+			// Close: glides back to baseY with zero late unmount snap.
+			trigger(false)
+			prevY = siblingY()
+			var prevDrop float32
+			decel := false
+			for f := 1; f <= 24; f++ {
+				tt.Frame()
+				curY := siblingY()
+				if curY > prevY+0.5 {
+					t.Fatalf("close moved backward at f=%d: %.2f -> %.2f", f, prevY, curY)
+				}
+				drop := prevY - curY
+				if decel && drop > prevDrop+4.0 {
+					t.Fatalf("close snapped %.2f DIP on tail f=%d after %.2f DIP", drop, f, prevDrop)
+				}
+				if prevDrop > 0 && drop < prevDrop-0.5 {
+					decel = true
+				}
+				prevDrop, prevY = drop, curY
+			}
+			if abs32(prevY-baseY) > 0.5 {
+				t.Fatalf("close settled at %.2f, want %.2f", prevY, baseY)
+			}
+
+			// Mid-close reopen + ReduceMotion toggle mid-close leaves no stale ghost.
+			trigger(true)
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+			trigger(false)
+			tt.Frame()
+			tt.Frame()
+			midY := siblingY()
+			trigger(true)
+			if revY := siblingY(); abs32(revY-midY) > 35 {
+				t.Fatalf("mid-close reopen snapped %.2f -> %.2f", midY, revY)
+			}
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+
+			trigger(false)
+			tt.Frame()
+			tt.SetReduceMotion(true)
+			tt.Frame()
+			if got := siblingY(); abs32(got-baseY) > 0.5 {
+				t.Fatalf("ReduceMotion mid-close did not snap: got %.2f want %.2f", got, baseY)
+			}
+			tt.SetReduceMotion(false)
+			tt.Frame()
+			if got := siblingY(); abs32(got-baseY) > 0.5 {
+				t.Fatalf("re-enabling motion resurrected closed drawer ghost: got %.2f want %.2f", got, baseY)
+			}
+			assertZeroDiagnostics(t, tt, tc.name)
+		})
+	}
+
+	// Desktop 1280px (2x HiDPI): bounded accounts curve settles with zero tail pause + jump.
+	t.Run("accounts_desktop_2x_no_tail_pause", func(t *testing.T) {
+		a, tt := accountsSettings(threeAccounts()[:1])
+		defer tt.Close()
+		a.PageMotion, a.FlatBackdrop = true, true
+		a.Store.Conn.Phase, a.Store.Config.Values = client.Live, map[string]any{}
+		a.Sync()
+		tt.SetScale(2)
+		tt.Resize(1280, 900)
+		tt.Frame()
+		baseY := mustFindY(t, tt, "Catalog preferences")
+		if err := tt.Click(locales.AccountAdd()); err != nil {
+			t.Fatal(err)
+		}
+		prevY, started, paused := mustFindY(t, tt, "Catalog preferences"), false, false
+		for f := 1; f <= 25; f++ {
+			tt.Frame()
+			curY := mustFindY(t, tt, "Catalog preferences")
+			if curY-prevY > 0.25 {
+				if paused {
+					t.Fatalf("desktop Accounts drawer jumped after pause at f=%d: %.2f -> %.2f", f, prevY, curY)
+				}
+				started, prevY = true, curY
+			} else if started {
+				paused = true
+			}
+		}
+		if !started || prevY-baseY < 45 {
+			t.Fatalf("desktop Accounts drawer did not expand: base=%.2f end=%.2f", baseY, prevY)
+		}
+		assertZeroDiagnostics(t, tt, "accounts-desktop-2x")
+	})
+}
+
+func TestHomeLiftGlideMidFlightResizeAndInterrupts(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion, a.FlatBackdrop, a.Screen = true, true, ScreenHome
+	a.Store.Loaded, a.Store.Conn.Phase = true, client.Live
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	fieldY := func() float32 { return mustFindY(t, tt, locales.HomePlaceholder()) }
+	center800 := fieldY()
+	tt.Resize(1280, 804)
+	tt.Frame()
+	center804 := fieldY()
+	if math.Abs(float64((center804-center800)-1.68)) > 0.5 {
+		t.Fatalf("at-rest +4 DIP resize shifted %.2f, want ~1.68", center804-center800)
+	}
+	tt.Resize(1280, 800)
+	tt.Frame()
+
+	a.Store.SetOmniText("yoasobi")
+	a.SyncStore()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	dockedY := fieldY()
+
+	a.Store.SetOmniText("")
+	a.SyncStore()
+	tt.Frame()
+	tt.Frame()
+	beforeMid := fieldY()
+	tt.Frame()
+	midY := fieldY()
+	priorStep := midY - beforeMid
+	tt.Resize(1280, 804)
+	if step := fieldY() - midY; step < -0.5 || step > priorStep+4 {
+		t.Fatalf("+4 DIP resize mid-undock snapped %+.2f DIP (priorStep=%.2f)", step, priorStep)
+	}
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	if got := fieldY(); math.Abs(float64(got-center804)) > 0.75 {
+		t.Fatalf("undock settled at %.2f, want %.2f", got, center804)
+	}
+
+	// Mid-undock dock reversal + ReduceMotion frame-0 snap.
+	a.Store.SetOmniText("mygo")
+	a.SyncStore()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	a.Store.SetOmniText("")
+	a.SyncStore()
+	for range 3 {
+		tt.Frame()
+	}
+	revStart := fieldY()
+	a.Store.SetOmniText("mygo")
+	a.SyncStore()
+	tt.Frame()
+	if revNext := fieldY(); revNext <= dockedY+10 || revNext > revStart+1 {
+		t.Fatalf("mid-undock reversal snapped: %.2f -> %.2f (docked=%.2f)", revStart, revNext, dockedY)
+	}
+	tt.SetReduceMotion(true)
+	a.Store.SetOmniText("")
+	a.SyncStore()
+	tt.Frame()
+	if got := fieldY(); math.Abs(float64(got-center804)) > 0.75 {
+		t.Fatalf("ReduceMotion undock did not snap: %.2f vs %.2f", got, center804)
+	}
+	assertZeroDiagnostics(t, tt, "home-lift-motion")
 }

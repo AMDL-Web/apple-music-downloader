@@ -162,7 +162,7 @@ func TestPlayerRetryAfterSessionExit(t *testing.T) {
 	first := a.player.session
 	report := awaitExit()
 	report()
-	if a.player.session != nil || p.State.Peek().Failure == "" || p.SwitchingStream.Peek() != "" || p.Inspecting.Peek() {
+	if a.player.session != nil || p.State.Peek().Failure == "" || p.SwitchingStream.Peek().Slot != "" || p.Inspecting.Peek() {
 		t.Fatal("failed session left live controls or a pending operation")
 	}
 	p.Resume()

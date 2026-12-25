@@ -747,11 +747,11 @@ func (st *spatialStageState) step(now time.Time, snap spatial.SceneSnapshot, has
 			activeObj--
 		}
 		layoutTag := stringsUpperLayout(st.lastSnap.Layout)
+		target := layoutTag
 		if st.lastSnap.Head != "" && st.lastSnap.Layout == spatial.Binaural {
-			st.pendingStatus = fmt.Sprintf("Dolby Atmos · %d Obj · %s", activeObj, st.lastSnap.Head)
-		} else {
-			st.pendingStatus = fmt.Sprintf("Dolby Atmos · %d Obj · %s", activeObj, layoutTag)
+			target = st.lastSnap.Head
 		}
+		st.pendingStatus = locales.PlayerSpatialStatus(activeObj, target)
 	}
 }
 
@@ -768,12 +768,12 @@ func stringsUpperLayout(l spatial.Layout) string {
 
 func (st *spatialStageState) hitOrbAt(x, y float32) int {
 	best := -1
-	bestDist := float32(math.Inf(1))
+	bestDepth := float32(math.Inf(1))
 	for _, h := range st.hits {
 		dx, dy := x-h.sx, y-h.sy
 		r := max(h.radius+5, 16)
-		if d2 := dx*dx + dy*dy; d2 <= r*r && h.depth < bestDist {
-			bestDist = d2
+		if d2 := dx*dx + dy*dy; d2 <= r*r && h.depth <= bestDepth {
+			bestDepth = h.depth
 			best = h.index
 		}
 	}

@@ -975,3 +975,74 @@ func TestQueueProgressOnlyUpdatesKeepCachesHot(t *testing.T) {
 	}
 	assertDerivedCachesFresh(t, "after selective TabDone membership change", s)
 }
+
+func TestQueueClearCountsExcludesActiveStations(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	mkAlb := func(id string, r domain.Rollup, active string) Record {
+		return Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: id}, ActiveJobID: active, ActivityAt: now, Rollup: r}
+	}
+	mkSt := func(id string, st domain.JobStatus) domain.Job {
+		return domain.Job{ID: id, Type: "station", Status: st, CreatedAt: now, UpdatedAt: now}
+	}
+	albRun := domain.Job{ID: "alb-run", Type: "album", Status: domain.JobRunning, ResourceKind: domain.ResourceAlbum, ResourceID: "a-run", CreatedAt: now, UpdatedAt: now}
+	doneRec := mkAlb("a1", domain.Rollup{State: domain.RecordComplete, TracksDone: 5, TracksWanted: 5}, "")
+	failRec := mkAlb("a2", domain.Rollup{State: domain.RecordPartial, TracksFailed: 1, TracksWanted: 5}, "")
+	runRec := mkAlb("a-run", domain.Rollup{}, "alb-run")
+
+	for _, tc := range []struct {
+		name        string
+		jobs        []domain.Job
+		counts      domain.JobStatusCounts
+		records     []Record
+		albumsTotal int
+		want        ClearCounts
+	}{
+		{"active_stations_preserve_history", []domain.Job{mkSt("s1", domain.JobQueued), mkSt("s2", domain.JobRunning)}, domain.JobStatusCounts{Queued: 1, Running: 1, Total: 2}, []Record{doneRec, failRec}, 2, ClearCounts{Queued: 1, Running: 1, Done: 1, Failed: 1, History: 2}},
+		{"active_record_subtracted_and_term_station_counted", []domain.Job{mkSt("sq", domain.JobQueued), mkSt("sd", domain.JobCompleted), albRun}, domain.JobStatusCounts{Queued: 1, Running: 1, Completed: 1, Total: 3}, []Record{runRec, doneRec, failRec}, 3, ClearCounts{Queued: 1, Running: 1, Done: 2, Failed: 1, History: 3}},
+		{"only_active_leaves_zero_history", []domain.Job{mkSt("sq", domain.JobQueued), albRun}, domain.JobStatusCounts{Queued: 1, Running: 1, Total: 2}, []Record{runRec}, 1, ClearCounts{Queued: 1, Running: 1, History: 0}},
+		{"complete_and_missing_not_double_counted", []domain.Job{mkSt("sq", domain.JobQueued)}, domain.JobStatusCounts{Queued: 1, Total: 1}, []Record{mkAlb("ab", domain.Rollup{State: domain.RecordComplete, TracksDone: 5, TracksWanted: 5, TracksMissing: 1}, "")}, 1, ClearCounts{Queued: 1, Done: 1, Failed: 1, History: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(func(fn func()) { fn() }, nil)
+			s.ApplySnapshot(client.DownloadList{StatusCounts: tc.counts, Downloads: tc.jobs})
+			s.SeedQueue(tc.records)
+			s.Queue.Summary = &client.LibrarySummary{Albums: client.RecordCounts{Total: tc.albumsTotal}}
+			if got := s.QueueClearCounts(); got != tc.want {
+				t.Fatalf("QueueClearCounts() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/library/albums":
+			n := 0
+			if r.URL.Query().Get("flag") != "" {
+				n = 1
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": n})
+		case "/api/v1/library/playlists", "/api/v1/library/music-videos", "/api/v1/library/pending":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		case "/api/v1/downloads":
+			_ = json.NewEncoder(w).Encode(client.DownloadList{})
+		case "/api/v1/library/summary":
+			var sum client.LibrarySummary
+			sum.Albums.Total = 2
+			sum.Albums.States = map[domain.RecordState]int{domain.RecordComplete: 1, domain.RecordPartial: 1}
+			_ = json.NewEncoder(w).Encode(sum)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	s.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+		Downloads:    []domain.Job{mkSt("s1", domain.JobQueued), mkSt("s2", domain.JobQueued)},
+	})
+	s.OpenQueue(TabAll)
+	settle(func() bool { return s.Queue.counted })
+	if s.Queue.history != 2 {
+		t.Fatalf("live count() q.history = %d, want 2", s.Queue.history)
+	}
+}

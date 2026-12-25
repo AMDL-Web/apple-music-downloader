@@ -178,10 +178,7 @@ func (a *App) home(page func() float32) {
 		a.searchWidth = contentWidth()
 	})
 
-	liftTarget := func() float32 {
-		if isDocked() {
-			return 0
-		}
+	centerLift := func() float32 {
 		h := winSize.Get().Height
 		title := max(52, titleBar.Get().Height)
 		fh := float32(fieldHeight)
@@ -192,23 +189,22 @@ func (a *App) home(page func() float32) {
 		}
 		return max(0, ratio*h-title-fh/2-homeTop)
 	}
-	liftAnim := ui.NewAnimated(ui.Untrack(liftTarget), ui.Animation{Duration: heroGlide, Ease: ui.EaseOut})
-	wasDocked := ui.Untrack(isDocked)
-	type liftState struct {
-		docked bool
-		target float32
+	initLift := float32(1)
+	if ui.Untrack(isDocked) {
+		initLift = 0
 	}
-	ui.Watch(func() liftState {
-		return liftState{docked: isDocked(), target: liftTarget()}
-	}, func(st, _ liftState) {
-		if st.docked != wasDocked && a.PageMotion {
-			wasDocked = st.docked
+	liftProg := ui.NewAnimated(initLift, ui.Animation{Duration: heroGlide, Ease: ui.EaseOut})
+	ui.Watch(isDocked, func(docked, _ bool) {
+		target := float32(1)
+		if docked {
+			target = 0
+		}
+		if a.PageMotion && !c.Preferences().ReduceMotion {
 			a.beginMotionCapture("Search dock", heroGlide+40*time.Millisecond)
-			liftAnim.Animate(st.target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
+			liftProg.Animate(target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
 			return
 		}
-		wasDocked = st.docked
-		liftAnim.Jump(st.target)
+		liftProg.Jump(target)
 	})
 
 	bodyKind := func() homeBodyKind {
@@ -238,7 +234,13 @@ func (a *App) home(page func() float32) {
 		).Children(func() {
 			ui.Box().Key("lift").Style(
 				style.Width(1),
-				style.Height(func() style.Length { return style.Px(liftAnim.Get()) }),
+				style.Height(func() style.Length {
+					p := liftProg.Get()
+					if p == 0 {
+						return style.Px(0)
+					}
+					return style.Px(centerLift() * p)
+				}),
 			)
 			ui.Column().Style(
 				style.Width(func() style.Length { return style.Px(fieldWidth()) }),
@@ -780,23 +782,19 @@ func focusRingWhenFn(el ui.Element, radius func() float32, show func() bool) {
 func (a *App) fieldKey(key ui.TextKey) bool {
 	s := a.Store
 	term, long := a.searchText()
-	search := term != "" && !long
+	browse := (term != "" && !long) || s.Search.Artist.ID != ""
 	switch {
 	case key.Key == ui.KeyEnter && key.Mods == ui.Cmd:
-		if len(s.Startable()) > 0 {
-			s.Submit()
-			a.Sync()
-		} else if search {
+		if a.dockShown() {
+			a.submitLinks()
+		} else if browse {
 			a.actOnHit()
 		}
 		return true
-	case key.Key == ui.KeyEnter && key.Mods == 0 && len(s.Omni.Links) > 0 && !strings.Contains(s.Omni.Text, "\n"):
-		if len(s.Startable()) > 0 {
-			s.Submit()
-			a.Sync()
-		}
+	case key.Key == ui.KeyEnter && key.Mods == 0 && a.dockShown() && !strings.Contains(s.Omni.Text, "\n"):
+		a.submitLinks()
 		return true
-	case !search || key.Mods != 0:
+	case !browse || key.Mods != 0:
 		return false
 	case key.Key == ui.KeyEnter:
 		a.actOnHit()
@@ -834,9 +832,18 @@ func (a *App) clearField() {
 func (a *App) homeKeys() {
 	a.ensureSignals()
 	s := a.Store
-	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
-		s.Submit()
-		a.Sync()
+	ui.Show(func() bool {
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
+		_ = a.sig.fly.Get()
+		return a.linksInteractive()
+	}, func() {
+		ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
+			if ui.Current().ShortcutRepeated() {
+				return
+			}
+			a.submitLinks()
+		})
 	})
 	ui.Show(func() bool {
 		_ = a.sig.revOmni.Get()

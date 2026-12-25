@@ -304,7 +304,12 @@ func (a *App) mobileSettingsSection() string {
 
 func (a *App) setMobileSettingsSection(sec string) {
 	a.ensureSignals()
+	prev := a.sig.mobileSettingsSection.Peek()
 	a.sig.mobileSettingsSection.Set(sec)
+	if a.isPhoneNow() && prev == "account" && sec != "account" {
+		a.dismissAccountSectionDialogs()
+		a.SyncStore()
+	}
 }
 
 // albumMobilePane returns the active lower tab on phone Album Detail
@@ -495,6 +500,7 @@ func (a *App) mobileTabItem(
 	})
 	btn.OnClick(func() {
 		if target == ScreenSettings {
+			a.mobileSettingsPending = ""
 			a.setMobileSettingsSection("")
 		}
 		if a.Screen == ScreenAlbum || a.Screen != target {

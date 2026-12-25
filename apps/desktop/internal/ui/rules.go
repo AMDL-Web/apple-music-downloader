@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/outputrule"
@@ -91,6 +92,8 @@ type ruleSheet struct {
 	notice        string
 	layout        int
 	busy          bool
+	saveSeq       uint64
+	saveConnGen   uint64
 	since         time.Time
 	err           string
 }
@@ -471,8 +474,7 @@ func (a *App) rulesList() {
 		ui.Column().Key("rule-section").Style(style.Gap(10)).Children(func() {
 
 			settingsGroup("rule-list", func() {
-				ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true)).Children(func() {
-					ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.MinWidth(0), style.Shrink(1))
+				renderRuleActions := func() {
 					ui.Show(func() bool {
 						_ = a.sig.revRules.Get()
 						_ = a.sig.revServer.Get()
@@ -492,6 +494,19 @@ func (a *App) rulesList() {
 						})
 					})
 					button(buttonPlain, locales.RuleAddRule(), icPlus).OnClick(func() { a.OpenRuleSheet("") })
+				}
+				ui.DynamicOn(settingsRowStacked, func(stacked bool) {
+					if stacked {
+						ui.Column().Key("rule-head-row").Style(style.Width(style.Fill), style.Padding(10, 0), style.Gap(10)).Children(func() {
+							ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.4), style.Width(style.Fill))
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Justify(style.End)).Children(renderRuleActions)
+						})
+						return
+					}
+					ui.Row().Key("rule-head-row").Style(style.Gap(12), style.Padding(10, 0), style.MinHeight(46), style.Align(style.Center), style.AlignContent(style.Center), style.Wrap(true)).Children(func() {
+						ui.Text(locales.RuleSectionIntro()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.MinWidth(0), style.Shrink(1))
+						renderRuleActions()
+					})
 				})
 				ui.ForStore(a.rulesListStore(), func(r ruleSnap) string {
 					return r.ID
@@ -508,9 +523,22 @@ func (a *App) rulesList() {
 				}
 				return slices.ContainsFunc(rs.Rules, ruleAffectsAlbumFolder)
 			}, func() {
-				ui.Row().Key("rule-collision-hint").Style(style.Gap(6), style.Align(style.Center), a.revealMotion()).Children(func() {
-					ui.Icon(icInfo).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
-					ui.Text(locales.RuleCollisionNote()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Row().Key("rule-collision-hint").Style(style.Gap(6), style.Dynamic(func() style.Attr {
+					if settingsHelpWraps() {
+						return style.Align(style.Start)
+					}
+					return style.Align(style.Center)
+				}), a.revealMotion()).Children(func() {
+					ui.Icon(icInfo).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true), style.Dynamic(func() style.Attr {
+						if settingsHelpWraps() {
+							return style.Margin(2, 0, 0, 0)
+						}
+						return style.Of()
+					}))
+					ui.Text(locales.RuleCollisionNote()).TooltipTruncated().Style(
+						style.FontSize(12), style.TextColor(adaptiveInk.Muted),
+						style.Grow(1), style.Shrink(1), style.MinWidth(0), settingsHelpTextStyle(),
+					)
 				})
 			})
 		})
@@ -612,8 +640,8 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 			})
 		})
 	}
-	ui.DynamicOn(a.isPhone, func(phone bool) {
-		if phone {
+	ui.DynamicOn(settingsRowStacked, func(stacked bool) {
+		if stacked {
 			ui.Column().Key("rule-"+ruleID).Style(style.Width(style.Fill), style.Padding(12, 0), style.Gap(8)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
 					renderIcon()
@@ -735,6 +763,7 @@ func (a *App) EditRule(id string) {
 
 // CloseRuleSheet discards the current draft.
 func (a *App) CloseRuleSheet() {
+	a.syncSheetConnGen()
 	if d := a.ruleAsk; d != nil && !d.busy {
 		d.open = false
 		a.ruleAsk = nil
@@ -765,8 +794,9 @@ func (a *App) openRuleSheet(existing *client.Rule, id string) {
 		d.start(id)
 	}
 	a.ruleAsk = d
+	sampleConnGen := a.Store.ConnGen()
 	a.Store.RuleSamples(func(samples []client.RuleSample, reason string) {
-		if a.ruleAsk != d || !d.open || reason != "" || len(samples) == 0 {
+		if a.ruleAsk != d || !d.open || a.Store == nil || a.Store.ConnGen() != sampleConnGen || reason != "" || len(samples) == 0 {
 			return
 		}
 		d.samples = samples
@@ -917,6 +947,11 @@ func (a *App) ruleDialog() {
 	a.ensureSignals()
 	ui.Watch(a.sig.ruleOpen.Get, func(open, prev bool) {
 		if prev && !open && a.ruleAsk != nil {
+			a.syncSheetConnGen()
+			if a.ruleAsk.busy {
+				a.sig.ruleOpen.Set(true)
+				return
+			}
 			a.ruleAsk.open = false
 		}
 	})
@@ -963,6 +998,10 @@ func (a *App) ruleDialog() {
 			_ = a.sig.revRuleForm.Get()
 			return d.picking
 		}
+		slowFn := func() bool {
+			_ = a.sig.revRuleForm.Get()
+			return a.waited(d.busy, d.since)
+		}
 		ui.Column().Style(style.NoShrink(true), style.Gap(8)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Dynamic(func() style.Attr {
 				if a.isDesktop() {
@@ -973,11 +1012,12 @@ func (a *App) ruleDialog() {
 				ui.Show(func() bool {
 					return !isPicking() && d.editing == ""
 				}, func() {
-					b := ui.ButtonBase().Key("rule-back").Label(locales.ActionBack()).Style(
+					b := ui.ButtonBase().Key("rule-back").Label(locales.ActionBack()).Disabled(slowFn).Style(
 						style.Width(28), style.Height(28), style.Radius(radiusControl),
 						style.Align(style.Center), style.Justify(style.Center),
 						style.Cursor(style.CursorPointer),
 						style.Hover(style.Background(adaptiveInk.Track)),
+						style.Disabled(style.Opacity(0.45)),
 					)
 					b.OnClick(func() {
 						if d.busy {
@@ -1079,12 +1119,15 @@ func (a *App) ruleDialog() {
 				_ = a.sig.revRuleForm.Get()
 				return pick(d.err != "", adaptiveInk.Bad, adaptiveInk.Muted)
 			}), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-			button(buttonPlain, locales.ActionCancel(), nil).OnClick(a.CloseRuleSheet)
+			button(buttonPlain, locales.ActionCancel(), nil).Disabled(slowFn).OnClick(a.CloseRuleSheet)
 			ui.Show(func() bool { return !isPicking() }, func() {
 				type saveState struct{ slow, disabled bool }
 				ui.DynamicOn(func() saveState {
+					_ = a.sig.revRuleForm.Get()
+					_ = a.sig.revConn.Get()
 					v := validation.Get()
-					return saveState{a.waited(d.busy, d.since), d.busy || v.empty || v.summary.failed}
+					offline := a.Store == nil || a.Store.Client() == nil
+					return saveState{a.waited(d.busy, d.since), d.busy || v.empty || v.summary.failed || offline}
 				}, func(state saveState) {
 					slow := state.slow
 					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
@@ -1402,12 +1445,25 @@ func (a *App) saveRule(d *ruleSheet) {
 			a.Sync()
 			return
 		}
+		if a.Store == nil || a.Store.Client() == nil {
+			d.err = locales.StoreNotConnected()
+			a.Sync()
+			return
+		}
 		sheet := d
+		d.saveSeq++
+		seq := d.saveSeq
+		connGen := a.Store.ConnGen()
+		d.saveConnGen = connGen
 		d.busy, d.since, d.err = true, time.Now(), ""
 		a.Sync()
 		a.Store.ImportRules(d.text.Peek(), func(added []client.Rule, reason string) {
+			if a.ruleAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+				return
+			}
 			sheet.busy = false
-			if a.ruleAsk != sheet {
+			sheet.saveConnGen = 0
+			if reason == store.ErrSaveSuperseded {
 				a.Sync()
 				return
 			}
@@ -1429,6 +1485,11 @@ func (a *App) saveRule(d *ruleSheet) {
 		a.Sync()
 		return
 	}
+	if a.Store == nil || a.Store.Client() == nil {
+		d.err = locales.StoreNotConnected()
+		a.Sync()
+		return
+	}
 	id := d.editing
 	if id == "" {
 		id = a.freeRuleID(d.seed)
@@ -1436,11 +1497,19 @@ func (a *App) saveRule(d *ruleSheet) {
 	text := check.Document.JSON()
 	w := client.RuleWrite{Document: &text, CreateOnly: d.editing == "", Enabled: d.copyEnabled}
 	sheet := d
+	d.saveSeq++
+	seq := d.saveSeq
+	connGen := a.Store.ConnGen()
+	d.saveConnGen = connGen
 	d.busy, d.since, d.err = true, time.Now(), ""
 	a.Sync()
 	a.Store.PutRule(id, w, func(reason string) {
+		if a.ruleAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+			return
+		}
 		sheet.busy = false
-		if a.ruleAsk != sheet {
+		sheet.saveConnGen = 0
+		if reason == store.ErrSaveSuperseded {
 			a.Sync()
 			return
 		}

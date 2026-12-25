@@ -26,6 +26,7 @@ import (
 //     insetWell(key, ...)                 primitives.go         vertical radiusControl (8) recessed well
 //     editorBox(key, ...)                 primitives.go         bordered radiusControl (8) Raise2 multiline editor box
 //     inputRowBox(key, ...)               primitives.go         bordered radiusControl (8) Raise2 single-line input box
+//     bindInputFocusFrame(frame, in, ...) primitives.go         outward focus ring, frame-bounded hit slop, and full-frame scroll reveal for framed inputs
 //     fieldBox / fieldBoxUnit / fieldBoxSecret  settings.go     standard text/unit/secret input fields
 //
 //   Icon Tiles, Controls, Pills & Overlays:
@@ -200,6 +201,134 @@ func inputRowBox(key any, extra ...style.Attr) ui.Element {
 	)
 	attrs = append(attrs, extra...)
 	return withOptionalKey(ui.Row(), key).Style(attrs...)
+}
+
+// inputFrameBorderHitSlop covers the 1px outer border of full-height
+// single-line boxes without bleeding into sibling controls; editorFrameHitSlop
+// covers editorBox's 8–10 DIP padding plus 1px border.
+const (
+	inputFrameBorderHitSlop = 1
+	editorFrameHitSlop      = 11
+)
+
+func focusRingReach(c *ui.Context) float32 {
+	if c == nil {
+		return dialogFocusRingBleed
+	}
+	th := ui.Untrack(c.Theme)
+	if th == nil {
+		return dialogFocusRingBleed
+	}
+	w := th.FocusRingWidth
+	if w <= 0 {
+		w = 2
+	}
+	return max(th.FocusRingOffset+w, 0)
+}
+
+// revealFocusFrame scrolls ancestor scroll containers around frame so its
+// full border box plus outward focus ring remain unclipped.
+func revealFocusFrame(c *ui.Context, frame ui.Element) {
+	if !frame.Valid() {
+		return
+	}
+	lay := frame.LayoutBounds()
+	if lay.W <= 0 || lay.H <= 0 {
+		frame.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		return
+	}
+	shown := frame.Bounds()
+	if shown.W <= 0 || shown.H <= 0 {
+		shown = lay
+	}
+	reach := focusRingReach(c)
+	if k := shown.H / lay.H; k > 0 {
+		reach *= k
+	}
+	frame.Reveal(ui.Rect{
+		X: shown.X - lay.X - reach,
+		Y: shown.Y - lay.Y - reach,
+		W: shown.W + 2*reach,
+		H: shown.H + 2*reach,
+	})
+}
+
+func focusInputFrame(c *ui.Context, frame ui.Element, in *ui.TextInputElement) {
+	if in == nil {
+		return
+	}
+	in.Focus()
+	if in.Focused() {
+		revealFocusFrame(c, frame)
+	}
+}
+
+// bindInputFocusFrame pairs a bordered frame with its inner text input
+// (FocusRing(false)): paints frame's outward focus ring when show() is true,
+// clamps optional HitSlop to frame.LayoutBounds(), and reveals frame+ring on
+// keyboard focus moves or primary pointer release (keeping drags/pans steady).
+func bindInputFocusFrame(frame, input ui.Element, radius, hitSlop float32, show func() bool) {
+	c := ui.Current()
+	if hitSlop > 0 {
+		input.Style(style.HitSlop(hitSlop))
+		input.HitTest(func(x, y float32, r ui.Rect) bool {
+			pt := ui.Point{X: x, Y: y}
+			return r.Contains(pt) || (frame.Valid() && frame.LayoutBounds().Contains(pt))
+		})
+	}
+
+	var on, pointerDown, revealOnUp bool
+	frame.ObserveInput(func(ev ui.InputEvent) {
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			if ev.Button == 0 {
+				pointerDown = true
+			}
+		case ui.InputPointerUp:
+			if ev.Button == 0 || ev.Canceled {
+				pointerDown = false
+			}
+		}
+	})
+	frame.OnPressInside(func() { pointerDown = false })
+	input.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				revealOnUp = true
+			}
+		case ui.PointerRelease:
+			if ev.Button == 0 && revealOnUp {
+				revealOnUp = false
+				if ui.Untrack(show) {
+					revealFocusFrame(c, frame)
+				}
+			}
+		case ui.PointerCancel:
+			revealOnUp = false
+		}
+	})
+	ui.Effect(func() {
+		next := show()
+		becameOn := next && !on
+		if next != on {
+			on = next
+			frame.Repaint()
+		}
+		if !becameOn {
+			return
+		}
+		if pointerDown {
+			revealOnUp = true
+			return
+		}
+		revealFocusFrame(c, frame)
+	})
+	frame.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if on {
+			p.FocusRing(r, radius)
+		}
+	})
 }
 
 // popoverPanelFrame applies the canonical opaque floating surface, hairline

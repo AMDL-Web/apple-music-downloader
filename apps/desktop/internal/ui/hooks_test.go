@@ -7,12 +7,14 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -168,7 +170,8 @@ func TestHookFieldFocusRingSurvivesScrollClip(t *testing.T) {
 	if !ok {
 		t.Fatal("hook topic missing")
 	}
-	left, right := int(r.X)-fieldPadX-1, int(r.X+r.W)+fieldPadX+1
+	// TextInputBase spans the full padded interior of fieldBox (1 DIP inside its border).
+	left, right := int(r.X)-1, int(r.X+r.W)+1
 	if left != 400+padCard+5 || right != 880-padCard-5 {
 		t.Errorf("topic shifted in 480 DIP sheet: %v", r)
 	}
@@ -311,4 +314,137 @@ func TestHookErrorTooltipsOnRowAndSheetFooter(t *testing.T) {
 	if !ok || tip.Name != longSaveErr {
 		t.Fatalf("hook sheet footer error tooltip = (%v, %q), want %q", ok, tip.Name, longSaveErr)
 	}
+}
+
+func TestHookSheetOfflineSaveDisconnectAndStaleReply(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("offline_forbids_save_preserves_draft_and_allows_exit", func(t *testing.T) {
+		a, tt, _ := hooksApp(t)
+		defer tt.Close()
+
+		j, ok := hookNamed(a, "jellyfin")
+		if !ok {
+			t.Fatal("missing jellyfin hook")
+		}
+		a.openHookSheet(&j, "")
+		a.hookAsk.debounce = "15"
+		a.hookAsk.debounceSig.Set("15")
+		a.Sync()
+		tt.Frame()
+
+		// Disconnect before saving: button must reject offline submit and never trap busy.
+		a.Store.Connect(nil)
+		a.SyncStore()
+		a.Sync()
+		tt.Frame()
+
+		// Direct saveHook call must also refuse offline without entering busy.
+		a.saveHook(a.hookAsk)
+		tt.Frame()
+		if a.hookAsk == nil || a.hookAsk.busy {
+			t.Fatalf("offline saveHook entered busy state: %+v", a.hookAsk)
+		}
+		if a.hookAsk.err != locales.StoreNotConnected() {
+			t.Fatalf("offline saveHook err = %q, want %q", a.hookAsk.err, locales.StoreNotConnected())
+		}
+		if a.hookAsk.debounce != "15" {
+			t.Fatalf("offline saveHook dropped draft debounce = %q, want 15", a.hookAsk.debounce)
+		}
+		// User must still be able to dismiss with Escape.
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if a.sig.hookOpen.Peek() {
+			t.Fatal("hook sheet remained open on Escape after offline save attempt")
+		}
+	})
+
+	t.Run("in_flight_dedup_disconnect_release_and_stale_reply_isolation", func(t *testing.T) {
+		var putCalls atomic.Int32
+		putStarted := make(chan struct{}, 4)
+		releasePut := make(chan struct{})
+		var releaseOnce sync.Once
+		t.Cleanup(func() { releaseOnce.Do(func() { close(releasePut) }) })
+
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"PUT /api/v1/hooks/{name}": func(w http.ResponseWriter, r *http.Request) {
+				putCalls.Add(1)
+				select {
+				case putStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releasePut:
+				case <-r.Context().Done():
+					return
+				}
+				testkit.Reply(w, http.StatusOK, client.HookEntry{Name: "jellyfin", Type: "webhook", Enabled: true})
+			},
+		})
+		a.GoSettings("hooks")
+		tt := stillTester(a.View, 1280, 900)
+		defer tt.Close()
+		run(func() bool { return a.Store.Server.Hooks != nil && a.Store.Server.HookPresets != nil })
+		for range 4 {
+			tt.Frame()
+		}
+
+		j, ok := hookNamed(a, "jellyfin")
+		if !ok {
+			t.Fatal("missing jellyfin hook")
+		}
+		a.openHookSheet(&j, "")
+		a.hookAsk.debounce = "22"
+		a.hookAsk.debounceSig.Set("22")
+		a.Sync()
+		tt.Frame()
+
+		// Rapid duplicate clicks/calls must deduplicate to a single PUT.
+		if err := tt.Click(locales.ActionSave()); err != nil {
+			t.Fatalf("click Save: %v", err)
+		}
+		a.saveHook(a.hookAsk)
+		testkit.Await(t, putStarted)
+		tt.Frame()
+		if got := putCalls.Load(); got != 1 {
+			t.Fatalf("duplicate save triggered %d PUTs, want 1", got)
+		}
+
+		// Mid-flight disconnect must release busy, keep draft, and allow dismissal.
+		a.Store.Connect(nil)
+		a.SyncStore()
+		tt.Frame()
+		if a.hookAsk == nil || a.hookAsk.busy {
+			t.Fatalf("disconnect did not release busy hook sheet: %+v", a.hookAsk)
+		}
+		if a.hookAsk.err != locales.StoreNotConnected() {
+			t.Fatalf("disconnect err = %q, want %q", a.hookAsk.err, locales.StoreNotConnected())
+		}
+		if a.hookAsk.debounce != "22" {
+			t.Fatalf("disconnect lost draft debounce = %q, want 22", a.hookAsk.debounce)
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+		if a.sig.hookOpen.Peek() {
+			t.Fatal("hook sheet stayed trapped after disconnect + Escape")
+		}
+
+		// Opening a new sheet after reconnect must never be affected by the old request completing.
+		_, freshClient := testkit.Demo(t, time.Now)
+		a.Store.Connect(freshClient)
+		a.SyncStore()
+		a.OpenHookSheet("ntfy")
+		newSheet := a.hookAsk
+		newSheet.name = "fresh-hook"
+		newSheet.nameSig.Set("fresh-hook")
+		a.Sync()
+		tt.Frame()
+
+		releaseOnce.Do(func() { close(releasePut) })
+		tt.Frame()
+		if a.hookAsk != newSheet || !a.sig.hookOpen.Peek() || newSheet.name != "fresh-hook" || newSheet.err != "" {
+			t.Fatalf("stale reply mutated new hook sheet: open=%v sheet=%+v", a.sig.hookOpen.Peek(), newSheet)
+		}
+	})
 }
