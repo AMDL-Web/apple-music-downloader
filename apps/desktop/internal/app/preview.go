@@ -146,10 +146,11 @@ type previewScene struct {
 
 var previewSceneRegistry = []previewScene{
 	{
-		ID:           "queue-hero-to-detail",
-		Label:        "1. 队列 Hero → 详情",
-		Description:  "Click Details on the Queue hero card to capture the hero cover flight into Job Detail",
-		WarmupFrames: 2,
+		ID:          "queue-hero-to-detail",
+		Label:       "1. 队列 Hero → 详情",
+		Description: "Click Details on the Queue hero card to capture the hero cover flight into Job Detail",
+		// Let the first queue mount drain asynchronous artwork callbacks before capture.
+		WarmupFrames: 45,
 		Init: func(a *App) error {
 			if len(a.store.Jobs) == 0 {
 				return errors.New("queue-hero-to-detail requires at least one job in Queue")
