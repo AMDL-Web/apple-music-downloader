@@ -481,6 +481,26 @@ func TestRepairFileUnsupportedAndPartialDamageNeverClean(t *testing.T) {
 		if out.Status != "unsupported" || !out.Partial || out.ClearedBroken || out.WroteRepaired {
 			t.Fatalf("RepairFile(partial) = %+v, want Status=unsupported Partial=true ClearedBroken=false WroteRepaired=false", out)
 		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		tags, err := ammp4.ReadTags(f, info.Size())
+		_ = f.Close()
+		if err != nil {
+			t.Fatalf("ReadTags(partial): %v", err)
+		}
+		if tags.Custom["AlacBroken"] == "" {
+			t.Fatal("partial repair cleared AlacBroken on disk")
+		}
+		if tags.Custom["AlacRepaired"] != "" {
+			t.Fatalf("partial repair stamped AlacRepaired on disk: %q", tags.Custom["AlacRepaired"])
+		}
 	})
 }
 

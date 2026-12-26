@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -939,8 +940,10 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		}
 
 		replaceOldPath := ""
+		var replaceOldInfo os.FileInfo
 		if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(outPath) {
 			replaceOldPath = r.target.fixedPath
+			replaceOldInfo = snapshotSupersededFile(replaceOldPath)
 		}
 
 		// Decrypt, verify, tag (with stik=6 + embedded cover), and commit phase.
@@ -1002,7 +1005,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		if !d.cfg.Simulate.Enabled && len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 {
 			extractClassicMVSubtitleSidecars(ctx, outPath, d.cfg.Download.MusicVideoSubtitleFiles, d)
 		}
-		r.finishSupersededOutput(ctx, replaceOldPath, outPath)
+		r.finishSupersededOutput(ctx, replaceOldPath, replaceOldInfo, outPath)
 
 		outCodec := firstNonEmpty(item.Codec, attemptCodec)
 		outCodecName := strings.ToUpper(outCodec)

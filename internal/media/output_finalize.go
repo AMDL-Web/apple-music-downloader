@@ -1207,6 +1207,24 @@ func detachedCleanupCtx(ctx context.Context) (context.Context, context.CancelFun
 	return ctx, func() {}
 }
 
+func snapshotSupersededFile(path string) os.FileInfo {
+	if path == "" {
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
+func sameSupersededFile(expected, cur os.FileInfo) bool {
+	return expected != nil && cur != nil &&
+		os.SameFile(expected, cur) &&
+		expected.Size() == cur.Size() &&
+		expected.ModTime().Equal(cur.ModTime())
+}
+
 // removeSupersededOutputPath safely removes an old file superseded by a
 // cross-extension replacement (for example .m4a -> .flac on Reset) along with
 // its crash-leftover .part staging files.
@@ -1214,11 +1232,13 @@ func detachedCleanupCtx(ctx context.Context) (context.Context, context.CancelFun
 // It acquires processOutputLocks on both oldPath and newPath in canonical
 // lexicographic order so it can never AB-BA deadlock with concurrent two-path
 // operations (such as MigrateALACToFLAC or reverse cross-extension resets),
-// re-verifies that newPath still exists and does not alias oldPath, and only
-// then deletes oldPath and sweeps its staged .part files while holding
-// oldPath's output lock (honoring removeStagedFilePartsBatch's invariant).
-func removeSupersededOutputPath(ctx context.Context, oldPath, newPath string) error {
-	if oldPath == "" || newPath == "" {
+// re-verifies that newPath still exists, does not alias oldPath, and oldPath
+// still matches expectedOld captured before committing newPath; only then does
+// it delete oldPath and sweep its staged .part files while holding oldPath's
+// output lock (honoring removeStagedFilePartsBatch's invariant and preserving
+// any concurrently-written replacement at oldPath).
+func removeSupersededOutputPath(ctx context.Context, oldPath string, expectedOld os.FileInfo, newPath string) error {
+	if oldPath == "" || newPath == "" || expectedOld == nil {
 		return nil
 	}
 	oldKey, err := canonicalOutputPath(oldPath)
@@ -1254,12 +1274,17 @@ func removeSupersededOutputPath(ctx context.Context, oldPath, newPath string) er
 	if newErr != nil {
 		return nil
 	}
-	if oldInfo, oldErr := os.Lstat(oldPath); oldErr == nil {
-		if os.SameFile(oldInfo, newInfo) {
-			return nil
-		}
-		_ = os.Remove(oldPath)
+	oldInfo, oldErr := os.Lstat(oldPath)
+	if oldErr != nil {
+		return nil
 	}
+	if os.SameFile(oldInfo, newInfo) {
+		return nil
+	}
+	if !sameSupersededFile(expectedOld, oldInfo) {
+		return nil
+	}
+	_ = os.Remove(oldPath)
 	removeStagedFileParts(oldPath)
 	return nil
 }
@@ -1268,18 +1293,19 @@ func removeSupersededOutputPath(ctx context.Context, oldPath, newPath string) er
 // cross-extension replacement commits newPath. Record runs defer removal until
 // SlotDone commits the new path in amdl.db; standalone non-record runs release
 // any held output lease and remove oldPath under canonical sorted output locks.
-func (r *trackRun) finishSupersededOutput(ctx context.Context, oldPath, newPath string) {
-	if oldPath == "" || r.d.cfg.Simulate.Enabled {
+func (r *trackRun) finishSupersededOutput(ctx context.Context, oldPath string, expectedOld os.FileInfo, newPath string) {
+	if oldPath == "" || expectedOld == nil || r.d.cfg.Simulate.Enabled {
 		return
 	}
 	if r.slot != nil {
 		r.replaceOldPath = oldPath
+		r.replaceOldInfo = expectedOld
 		return
 	}
 	r.output.release()
 	cleanupCtx, cancel := detachedCleanupCtx(ctx)
 	defer cancel()
-	_ = removeSupersededOutputPath(cleanupCtx, oldPath, newPath)
+	_ = removeSupersededOutputPath(cleanupCtx, oldPath, expectedOld, newPath)
 }
 
 // cleanupSupersededOutput removes a deferred superseded old path once SlotDone
@@ -1289,9 +1315,11 @@ func (r *trackRun) cleanupSupersededOutput(ctx context.Context, newPath string) 
 		return
 	}
 	oldPath := r.replaceOldPath
+	expectedOld := r.replaceOldInfo
 	r.replaceOldPath = ""
+	r.replaceOldInfo = nil
 	r.output.release()
 	cleanupCtx, cancel := detachedCleanupCtx(ctx)
 	defer cancel()
-	_ = removeSupersededOutputPath(cleanupCtx, oldPath, newPath)
+	_ = removeSupersededOutputPath(cleanupCtx, oldPath, expectedOld, newPath)
 }

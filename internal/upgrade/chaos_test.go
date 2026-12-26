@@ -777,7 +777,7 @@ func TestChaosALACRepairCancelAndFaultsPreserveOriginals(t *testing.T) {
 			Status:         "matched",
 			RepairedFrames: 1,
 			EndpointHost:   "repair.example.com",
-		}, true, info.Size())
+		}, true, info)
 
 		if sawCancelledCtx.Load() {
 			t.Fatal("syncDBRepaired passed a cancelled ctx to DB store after file repair succeeded on disk")

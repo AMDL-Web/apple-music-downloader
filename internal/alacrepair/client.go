@@ -92,6 +92,7 @@ type RepairOutcome struct {
 	WroteRepaired      bool
 	FrameIndices1Based []int
 	SamplesPerFrame    uint32
+	Channels           int
 	Patches            []ammp4.ALACSamplePatch
 	Nonce              []byte
 }
@@ -487,6 +488,10 @@ func (c *Client) RepairChallenge(
 	if err != nil || outcome.Status != "matched" {
 		return outcome, err
 	}
+	if !ch.CanMarkAllRepaired() {
+		applyOpts.SetAlacRepairedTag = ""
+		applyOpts.ClearAlacBroken = false
+	}
 	if applyOpts.SetAlacRepairedTag == "auto" {
 		applyOpts.SetAlacRepairedTag = FormatAlacRepairedTag(ch, c.EndpointHost(), time.Now().UTC())
 	}
@@ -500,6 +505,7 @@ func (c *Client) RepairChallenge(
 	outcome.ClearedBroken = res.ClearedAlacBroken
 	outcome.WroteRepaired = res.WroteAlacRepaired
 	outcome.SamplesPerFrame = ch.Params.MaxSamplesPerFrame
+	outcome.Channels = int(ch.Params.Channels)
 	if len(ch.Frames) > 0 {
 		outcome.FrameIndices1Based = make([]int, 0, len(ch.Frames))
 		for _, fr := range ch.Frames {

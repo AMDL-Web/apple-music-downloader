@@ -945,6 +945,11 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 			}
 		}
 
+		expectedOld := snapshotSupersededFile(oldM4A)
+		if expectedOld == nil {
+			t.Fatal("expected non-nil snapshot for oldM4A")
+		}
+
 		unlockOld, err := processOutputLocks.acquireContext(t.Context(), oldM4A)
 		if err != nil {
 			t.Fatal(err)
@@ -952,7 +957,7 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 
 		done := make(chan error, 1)
 		go func() {
-			done <- removeSupersededOutputPath(t.Context(), oldM4A, newFLAC)
+			done <- removeSupersededOutputPath(t.Context(), oldM4A, expectedOld, newFLAC)
 		}()
 
 		select {
@@ -994,7 +999,74 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 		}
 	})
 
-	t.Run("re-verifies newPath exists and skips same-path aliases", func(t *testing.T) {
+	t.Run("preserves concurrently-written copyIntoPlace replacement at oldPath", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		oldM4A := filepath.Join(dir, "01. Track.m4a")
+		newFLAC := filepath.Join(dir, "01. Track.flac")
+		replacementSrc := filepath.Join(t.TempDir(), "staged-replacement.m4a")
+		siblingPart := oldM4A + ".7777777777" + partSuffix
+		for path, body := range map[string]string{
+			oldM4A:         "old-alac",
+			newFLAC:        "new-flac",
+			replacementSrc: "concurrent-replacement-alac",
+		} {
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Snapshot oldPath BEFORE committing newPath, as codec_attempt/upload/mv do.
+		expectedOld := snapshotSupersededFile(oldM4A)
+		if expectedOld == nil {
+			t.Fatal("expected non-nil snapshot for oldM4A")
+		}
+
+		// Concurrent writer holds oldPath's output lock and replaces oldPath via
+		// copyIntoPlace while removeSupersededOutputPath waits on the lock.
+		unlockOld, err := processOutputLocks.acquireContext(t.Context(), oldM4A)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- removeSupersededOutputPath(t.Context(), oldM4A, expectedOld, newFLAC)
+		}()
+
+		select {
+		case err := <-done:
+			unlockOld()
+			t.Fatalf("removeSupersededOutputPath bypassed oldPath output lock (err=%v)", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		if err := copyIntoPlace(replacementSrc, oldM4A); err != nil {
+			unlockOld()
+			t.Fatalf("copyIntoPlace replacement: %v", err)
+		}
+		if err := os.WriteFile(siblingPart, []byte("keep-sibling-part"), 0o644); err != nil {
+			unlockOld()
+			t.Fatal(err)
+		}
+		unlockOld()
+
+		if err := <-done; err != nil {
+			t.Fatalf("removeSupersededOutputPath: %v", err)
+		}
+		got, err := os.ReadFile(oldM4A)
+		if err != nil || string(got) != "concurrent-replacement-alac" {
+			t.Fatalf("concurrent replacement at oldPath was clobbered or deleted: (%q, %v)", got, err)
+		}
+		if gotPart, err := os.ReadFile(siblingPart); err != nil || string(gotPart) != "keep-sibling-part" {
+			t.Fatalf("sibling .part was swept despite mismatched oldPath identity: (%q, %v)", gotPart, err)
+		}
+		if gotNew, err := os.ReadFile(newFLAC); err != nil || string(gotNew) != "new-flac" {
+			t.Fatalf("newPath damaged: (%q, %v)", gotNew, err)
+		}
+	})
+
+	t.Run("re-verifies newPath exists and skips same-path aliases and nil snapshot", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		oldM4A := filepath.Join(dir, "01. Keep.m4a")
@@ -1002,18 +1074,29 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 		if err := os.WriteFile(oldM4A, []byte("keep-me"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := removeSupersededOutputPath(t.Context(), oldM4A, missingFLAC); err != nil {
+		expectedOld := snapshotSupersededFile(oldM4A)
+		if err := removeSupersededOutputPath(t.Context(), oldM4A, expectedOld, missingFLAC); err != nil {
 			t.Fatalf("removeSupersededOutputPath(missing newPath): %v", err)
 		}
 		if got, err := os.ReadFile(oldM4A); err != nil || string(got) != "keep-me" {
 			t.Fatalf("oldPath removed despite missing newPath: (%q, %v)", got, err)
 		}
 		// Same canonical path must be a no-op.
-		if err := removeSupersededOutputPath(t.Context(), oldM4A, oldM4A); err != nil {
+		if err := removeSupersededOutputPath(t.Context(), oldM4A, expectedOld, oldM4A); err != nil {
 			t.Fatalf("removeSupersededOutputPath(same path): %v", err)
 		}
 		if _, err := os.Stat(oldM4A); err != nil {
 			t.Fatalf("same-path call deleted file: %v", err)
+		}
+		// Nil snapshot (oldPath did not exist before commit) must never delete a file created later.
+		if err := os.WriteFile(missingFLAC, []byte("new-flac"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := removeSupersededOutputPath(t.Context(), oldM4A, nil, missingFLAC); err != nil {
+			t.Fatalf("removeSupersededOutputPath(nil expectedOld): %v", err)
+		}
+		if got, err := os.ReadFile(oldM4A); err != nil || string(got) != "keep-me" {
+			t.Fatalf("oldPath removed despite nil expectedOld snapshot: (%q, %v)", got, err)
 		}
 	})
 
@@ -1022,6 +1105,14 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 		dir := t.TempDir()
 		pathA := filepath.Join(dir, "01. Song.flac")
 		pathB := filepath.Join(dir, "01. Song.m4a")
+		if err := os.WriteFile(pathA, []byte("a"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pathB, []byte("b"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		infoA := snapshotSupersededFile(pathA)
+		infoB := snapshotSupersededFile(pathB)
 
 		const rounds = 20
 		var wg sync.WaitGroup
@@ -1030,13 +1121,13 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 			go func() {
 				defer wg.Done()
 				for range rounds {
-					_ = removeSupersededOutputPath(t.Context(), pathB, pathA)
+					_ = removeSupersededOutputPath(t.Context(), pathB, infoB, pathA)
 				}
 			}()
 			go func() {
 				defer wg.Done()
 				for range rounds {
-					_ = removeSupersededOutputPath(t.Context(), pathA, pathB)
+					_ = removeSupersededOutputPath(t.Context(), pathA, infoA, pathB)
 				}
 			}()
 		}
@@ -1073,6 +1164,7 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 		run.slot = &jobs.PlannedSlot{FileKey: domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-1", SongID: "s1", Slot: domain.SlotMain}}
 		run.record = &detachTestRecordReporter{}
 		run.replaceOldPath = oldM4A
+		run.replaceOldInfo = snapshotSupersededFile(oldM4A)
 
 		unlockOld, err := processOutputLocks.acquireContext(t.Context(), oldM4A)
 		if err != nil {

@@ -1609,8 +1609,10 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	r.startEnrich(ctx)
 
 	replaceOldPath := ""
+	var replaceOldInfo os.FileInfo
 	if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(outPath) {
 		replaceOldPath = r.target.fixedPath
+		replaceOldInfo = snapshotSupersededFile(replaceOldPath)
 	}
 
 	tmpBase := d.cfg.Download.TempDir
@@ -1843,7 +1845,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	videoResume.cleanup()
 	audioResume.cleanup()
 
-	r.finishSupersededOutput(ctx, replaceOldPath, outPath)
+	r.finishSupersededOutput(ctx, replaceOldPath, replaceOldInfo, outPath)
 
 	item.CodecFallback = pendingFallback
 	item.QualityLabel = qualityLabel

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -151,6 +152,7 @@ type trackRun struct {
 	quality        string
 	lastOutPath    string
 	replaceOldPath string
+	replaceOldInfo os.FileInfo
 	// lyricsOnly makes the run a lyrics refresh of the slot's file
 	// (refreshLyrics) instead of a download.
 	lyricsOnly bool

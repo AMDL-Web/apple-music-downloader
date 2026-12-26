@@ -964,16 +964,21 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			outcome   alacrepair.RepairOutcome
 			repairErr error
 		)
-		ch, extractErr := upgrade.ExtractALACRepairChallenge(runCtx, f.Path, f.ALACDamage)
+		ch, _, extractErr := upgrade.ExtractALACRepairChallengeWithReceipt(runCtx, f.Path, f.ALACDamage, s.store)
 		if extractErr != nil {
 			repairErr = extractErr
 		} else {
+			trackApplyOpts := applyOpts
+			if f.ALACDamage != nil && f.ALACDamage.DamagedEscapeFrames > len(ch.Frames) {
+				trackApplyOpts.SetAlacRepairedTag = ""
+				trackApplyOpts.ClearAlacBroken = false
+			}
 			outcome, repairErr = client.RepairChallenge(
 				runCtx,
 				f.Path,
 				ch,
 				alacrepair.TrackMetadata{},
-				applyOpts,
+				trackApplyOpts,
 			)
 		}
 		if repairErr == nil && outcome.Status == "matched" && f.ALACDamage != nil && f.ALACDamage.DamagedEscapeFrames > outcome.RepairedFrames {
@@ -1046,7 +1051,7 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) syncRepairedRecordFile(ctx context.Context, kind domain.ResourceKind, id string, f db.DoneFile, outcome alacrepair.RepairOutcome, markRepaired bool, trackDurMS int64, log *slog.Logger) bool {
-	if outcome.Partial || outcome.UnsupportedFrames > 0 {
+	if outcome.Status != "matched" || outcome.Partial || outcome.UnsupportedFrames > 0 {
 		return false
 	}
 	info, sErr := os.Stat(f.Path)
@@ -1056,6 +1061,9 @@ func (s *Server) syncRepairedRecordFile(ctx context.Context, kind domain.Resourc
 	// The audio file was already atomically repaired on disk; detach HTTP
 	// cancellation so client disconnect does not leave amdl.db stale.
 	dbCtx := context.WithoutCancel(ctx)
+	if !markRepaired {
+		upgrade.SaveALACRepairReceipt(dbCtx, s.store, f.Path, info, outcome)
+	}
 	now := time.Now().UTC()
 	repairedSnap := f.ALACDamage.Clone()
 	repairedSnap.Concealed = false
@@ -1074,6 +1082,7 @@ func (s *Server) syncRepairedRecordFile(ctx context.Context, kind domain.Resourc
 		}
 		return false
 	}
+	upgrade.DeleteALACRepairReceipt(dbCtx, s.store, f.Path)
 	if updated {
 		if ev, ok, evErr := s.store.RecordFileALACRepairEvent(dbCtx, f, repairedSnap, outcome.RequestID, trackDurMS, now); evErr == nil && ok && s.hub != nil {
 			s.hub.Publish(ev)
@@ -1101,5 +1110,6 @@ func (s *Server) reconcileCleanRecordFile(ctx context.Context, kind domain.Resou
 		}
 		return false
 	}
+	upgrade.DeleteALACRepairReceipt(dbCtx, s.store, f.Path)
 	return updated
 }

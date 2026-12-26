@@ -753,6 +753,8 @@ func TestPatchFLACConsolidatesDuplicateVorbisCommentBlocksWithoutDroppingTags(t 
 			t.Fatalf("merged ReplayGain tags missing expected entries: %+v", tags)
 		}
 	})
+}
+
 func TestConcurrentFLACReplayGainAndLyricsPreserveAllTags(t *testing.T) {
 	t.Parallel()
 	picture, _, err := encodeFLACPicturePayload(makeTestJPEG(t, 16, 16))

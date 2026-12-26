@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -115,8 +116,10 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	// Decrypt phase: decrypt, remux, verify, tag and commit the bytes fetched
 	// above. A retry re-runs only this phase.
 	replaceOldPath := ""
+	var replaceOldInfo os.FileInfo
 	if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(attempt.outPath) {
 		replaceOldPath = r.target.fixedPath
+		replaceOldInfo = snapshotSupersededFile(replaceOldPath)
 	}
 	_, decryptAttempts, decryptErr := retryValue(ctx, maxAttempts, retryBackoff, func(n int) (struct{}, error) {
 		item.ALACDamage = nil
@@ -154,7 +157,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	// extension (for example .m4a -> .flac), defer removal for record runs until
 	// SlotDone commits the new path in amdl.db; remove under canonical sorted
 	// output locks for standalone non-record runs.
-	r.finishSupersededOutput(ctx, replaceOldPath, attempt.outPath)
+	r.finishSupersededOutput(ctx, replaceOldPath, replaceOldInfo, attempt.outPath)
 
 	outCodec := firstNonEmpty(item.Codec, codec)
 	outCodecName := strings.ToUpper(outCodec)

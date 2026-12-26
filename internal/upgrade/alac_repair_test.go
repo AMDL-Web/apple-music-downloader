@@ -83,10 +83,11 @@ func startMockV2RepairServer(t *testing.T, truthByISRC map[string][2][]int32) *h
 				ISRC string `json:"isrc"`
 			} `json:"track"`
 			Frames []struct {
-				Pkt0         int   `json:"pkt0"`
-				TargetSample int64 `json:"target_sample"`
-				CtxLeft      int   `json:"ctx_left"`
-				CtxRight     int   `json:"ctx_right"`
+				Pkt0           int   `json:"pkt0"`
+				TargetSample   int64 `json:"target_sample"`
+				CtxLeft        int   `json:"ctx_left"`
+				CtxRight       int   `json:"ctx_right"`
+				CtxExcludedRel []int `json:"ctx_excluded_rel"`
 			} `json:"frames"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -105,6 +106,11 @@ func startMockV2RepairServer(t *testing.T, truthByISRC map[string][2][]int32) *h
 		nonce, _ := hex.DecodeString(req.ChallengeNonce)
 		var patches []map[string]any
 		for _, f := range req.Frames {
+			excl := make(map[int]struct{}, len(f.CtxExcludedRel)+1)
+			excl[0] = struct{}{}
+			for _, rel := range f.CtxExcludedRel {
+				excl[rel] = struct{}{}
+			}
 			var hdr [12]byte
 			binary.LittleEndian.PutUint32(hdr[0:4], uint32(f.Pkt0))
 			binary.LittleEndian.PutUint32(hdr[4:8], uint32(f.CtxLeft))
@@ -114,7 +120,7 @@ func startMockV2RepairServer(t *testing.T, truthByISRC map[string][2][]int32) *h
 			h.Write(hdr[:])
 			var le4 [4]byte
 			for rel := -f.CtxLeft; rel <= f.CtxRight; rel++ {
-				if rel == 0 {
+				if _, skip := excl[rel]; skip {
 					continue
 				}
 				s := int(f.TargetSample) + rel
@@ -408,7 +414,7 @@ func TestALACRepairToolSerializesWithMigrateALACToFLAC(t *testing.T) {
 }
 
 type failOnceRepairStore struct {
-	ALACRepairFileStore
+	*db.Store
 	failed atomic.Bool
 }
 
@@ -416,7 +422,7 @@ func (s *failOnceRepairStore) UpdateFileALACDamage(ctx context.Context, file db.
 	if s.failed.CompareAndSwap(false, true) {
 		return false, errors.New("injected transient DB error")
 	}
-	return s.ALACRepairFileStore.UpdateFileALACDamage(ctx, file, dmg, newSize, now)
+	return s.Store.UpdateFileALACDamage(ctx, file, dmg, newSize, now)
 }
 
 func (s *failOnceRepairStore) UpdateFileALACDamageByPath(ctx context.Context, absPath string, dmg *domain.ALACDamage, newSize int64, now time.Time) ([]domain.ResourceRef, error) {
@@ -489,7 +495,7 @@ func TestALACRepairToolReconcilesStaleDBDamageOnCleanRetry(t *testing.T) {
 
 			// Run 1: disk is repaired, but DB sync fails with a transient error.
 			tool1 := &ALACRepairTool{
-				Store:  &failOnceRepairStore{ALACRepairFileStore: store},
+				Store:  &failOnceRepairStore{Store: store},
 				Config: func() config.Config { return cfg },
 				ClientFactory: func(_ config.DownloadConfig) (*alacrepair.Client, error) {
 					return alacrepair.NewClient(alacrepair.Config{
@@ -884,7 +890,7 @@ func TestALACRepairToolRepairsGenuineUnflaggedAndStealthDamage(t *testing.T) {
 		cfg.Download.ALACRepairRemoteMark = config.ALACRepairRemoteMarkRepaired
 
 		tool := &ALACRepairTool{
-			Store:  &failOnceRepairStore{ALACRepairFileStore: store},
+			Store:  &failOnceRepairStore{Store: store},
 			Config: func() config.Config { return cfg },
 			ClientFactory: func(_ config.DownloadConfig) (*alacrepair.Client, error) {
 				return alacrepair.NewClient(alacrepair.Config{Endpoint: srv.URL, HTTPClient: srv.Client(), SkipURLValidation: true})
@@ -1133,7 +1139,7 @@ func TestALACRepairToolStaleSnapshotDBErrorsAndNoUnversionedFallback(t *testing.
 		}
 		tool.syncDBRepaired(ctx, alacRepairCandidate{path: trackPath, dbFile: &staleSnap}, alacrepair.RepairOutcome{
 			Status: "matched", RepairedFrames: 1, EndpointHost: "repair.example.com",
-		}, false, info.Size())
+		}, false, info)
 		tool.reconcileDBClean(ctx, alacRepairCandidate{path: trackPath, dbFile: &staleSnap}, false, "repair.example.com", info.Size())
 		if wrappedStore.byPathCalls.Load() != 0 {
 			t.Fatalf("syncDBRepaired/reconcileDBClean fell back to UpdateFileALACDamageByPath (%d calls)", wrappedStore.byPathCalls.Load())
@@ -1159,6 +1165,473 @@ func (s *hookedDoneFilesStore) DoneFiles(ctx context.Context, kind domain.Resour
 		s.onDoneFiles()
 	}
 	return out, err
+}
+
+func buildStealthLocallyPatchedALACForUpgradeTest(t *testing.T, path, isrc string, numPkts int, damagedPkt0s []int, alacBrokenTag string) (truthL, truthR []int32) {
+	t.Helper()
+	const frameLen = 4096
+	damaged := make(map[int]struct{}, len(damagedPkt0s))
+	for _, p := range damagedPkt0s {
+		damaged[p] = struct{}{}
+	}
+	pkts := make([][]byte, numPkts)
+	for i := 0; i < numPkts; i++ {
+		l := make([]int32, frameLen)
+		r := make([]int32, frameLen)
+		for s := 0; s < frameLen; s++ {
+			idx := i*frameLen + s
+			l[s] = int32(((idx * 19) % 10000) - 5000)
+			r[s] = int32(((idx * 29) % 10000) - 5000)
+		}
+		truthL = append(truthL, l...)
+		truthR = append(truthR, r...)
+		pktL := append([]int32(nil), l...)
+		pktR := append([]int32(nil), r...)
+		if _, ok := damaged[i]; ok {
+			// Simulate earlier local END-tag patch/conceal: clean terminator,
+			// intact MSBs, corrupted LSBs on the final sample of the escape packet.
+			pktL[frameLen-1] ^= 0x3
+			pktR[frameLen-1] ^= 0x5
+		}
+		pkts[i] = buildTestALACEscapePkt(16, 2, pktL, pktR, nil)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buildTestALACMP4(44100, 16, 2, frameLen, pkts), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	custom := map[string]string{}
+	if isrc != "" {
+		custom["ISRC"] = isrc
+	}
+	if alacBrokenTag != "" {
+		custom["AlacBroken"] = alacBrokenTag
+	}
+	if len(custom) > 0 {
+		if err := ammp4.WriteTags(t.Context(), path, ammp4.TrackTags{
+			Title:  filepath.Base(path),
+			Custom: custom,
+		}, ammp4.TagWriteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return truthL, truthR
+}
+
+func TestALACRepairToolPartialRepair51Frames50DBHintsNeverStampsRepaired(t *testing.T) {
+	t.Parallel()
+	// 51 locally-patched damaged frames spaced across 103 packets (odd pkt0s
+	// 1,3,...,101 so no unhinted 51st frame sits inside frame 50's ±4096 proof
+	// window), while DB stores only the capped first 50 FrameIndices.
+	damagedPkts := make([]int, 51)
+	dbFrameIndices := make([]int, 50)
+	for i := range damagedPkts {
+		pkt0 := 2*i + 1
+		damagedPkts[i] = pkt0
+		if i < len(dbFrameIndices) {
+			dbFrameIndices[i] = pkt0 + 1 // 1-based in domain.ALACDamage
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		markMode string
+		withTag  bool
+	}{
+		{"mark_repaired_stealth", config.ALACRepairRemoteMarkRepaired, false},
+		{"mark_repaired_with_AlacBroken", config.ALACRepairRemoteMarkRepaired, true},
+		{"mark_clear_stealth", config.ALACRepairRemoteMarkClear, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			store := dbtest.OpenWith(t, db.Options{DownloadsDir: root})
+			ctx := t.Context()
+			now := time.Now().UTC()
+
+			trackPath := filepath.Join(root, "01. Partial51.m4a")
+			brokenTag := ""
+			if tc.withTag {
+				brokenTag = "result=damaged; noEnd=51; frames=103; bad=#1@0.093:noEnd; by=amdl"
+			}
+			truthL, truthR := buildStealthLocallyPatchedALACForUpgradeTest(t, trackPath, "JPTES2609511", 103, damagedPkts, brokenTag)
+
+			if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-p51", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+				Album:      domain.Album{ID: "alb-p51", Name: "Partial51", ArtistName: "Artist"},
+				Tracks:     []domain.Track{{SongID: "s1", Name: "T", TrackNumber: 1, SongNumber: 1, Wanted: true, Availability: domain.Available}},
+				Storefront: "jp",
+				Now:        now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-p51", SongID: "s1", Slot: domain.SlotMain}
+			info, _ := os.Stat(trackPath)
+			if err := store.MarkFileDone(ctx, key, db.FileOutcome{
+				Path: trackPath, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: info.Size(),
+				ALACDamage: &domain.ALACDamage{
+					PatchedPackets:      51,
+					DamagedEscapeFrames: 51,
+					Concealed:           true,
+					FrameIndices:        append([]int(nil), dbFrameIndices...),
+				},
+				Now: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			var remoteCalls atomic.Int32
+			var lastReqFrames atomic.Int32
+			baseSrv := startMockV2RepairServer(t, map[string][2][]int32{"JPTES2609511": {truthL, truthR}})
+			defer baseSrv.Close()
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				remoteCalls.Add(1)
+				var raw bytes.Buffer
+				_, _ = raw.ReadFrom(r.Body)
+				var peek struct {
+					Frames []json.RawMessage `json:"frames"`
+				}
+				_ = json.Unmarshal(raw.Bytes(), &peek)
+				lastReqFrames.Store(int32(len(peek.Frames)))
+
+				req, _ := http.NewRequestWithContext(r.Context(), r.Method, baseSrv.URL+r.URL.RequestURI(), bytes.NewReader(raw.Bytes()))
+				req.Header = r.Header.Clone()
+				resp, err := baseSrv.Client().Do(req)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadGateway)
+					return
+				}
+				defer resp.Body.Close()
+				var body bytes.Buffer
+				_, _ = body.ReadFrom(resp.Body)
+				w.WriteHeader(resp.StatusCode)
+				_, _ = w.Write(body.Bytes())
+			}))
+			defer srv.Close()
+
+			cfg := config.Default()
+			cfg.Download.DownloadsDir = root
+			cfg.Download.ALACRepairRemoteEnabled = true
+			cfg.Download.ALACRepairRemoteURL = "https://repair.example.com"
+			cfg.Download.ALACRepairRemoteMark = tc.markMode
+
+			tool := &ALACRepairTool{
+				Store:  store,
+				Config: func() config.Config { return cfg },
+				ClientFactory: func(_ config.DownloadConfig) (*alacrepair.Client, error) {
+					return alacrepair.NewClient(alacrepair.Config{Endpoint: srv.URL, HTTPClient: srv.Client(), SkipURLValidation: true})
+				},
+			}
+
+			// Run 1: requests only the 50 DB-hinted frames out of 51 damaged frames ->
+			// MUST treat as partial, NEVER stamp AlacRepaired, NEVER clear AlacBroken,
+			// NEVER persist a mark=clear receipt, and preserve DB damage.
+			res1, err := tool.Run(ctx, Options{Scope: ScopeDB}, nil)
+			if err != nil {
+				t.Fatalf("Run 1: %v", err)
+			}
+			if res1.Migrated != 0 || res1.Skipped != 1 || res1.Failed != 0 {
+				t.Fatalf("Run 1 = %+v, want Migrated=0 Skipped=1 Failed=0", res1)
+			}
+			if remoteCalls.Load() != 1 || lastReqFrames.Load() != 50 {
+				t.Fatalf("Run 1 remoteCalls=%d reqFrames=%d, want 1 and 50", remoteCalls.Load(), lastReqFrames.Load())
+			}
+			rawDisk, err := os.ReadFile(trackPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tags, err := ammp4.ReadTags(bytes.NewReader(rawDisk), int64(len(rawDisk)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tags.Custom["AlacRepaired"] != "" {
+				t.Fatalf("partial repair stamped AlacRepaired on disk: %q", tags.Custom["AlacRepaired"])
+			}
+			if tc.withTag && tags.Custom["AlacBroken"] == "" {
+				t.Fatal("partial repair cleared AlacBroken on disk")
+			}
+			if recRaw, ok, err := store.GetConfigMeta(ctx, alacRepairReceiptKey(trackPath)); err != nil || (ok && recRaw != "") {
+				t.Fatalf("partial repair persisted mark=clear receipt: ok=%v raw=%q err=%v", ok, recRaw, err)
+			}
+			fAfter1, err := store.GetFile(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fAfter1.ALACDamage.HasEscapeDamage() || fAfter1.ALACDamage.IsRemoteRepaired() || fAfter1.ALACDamage.DamagedEscapeFrames != 51 {
+				t.Fatalf("Run 1 corrupted DB ALACDamage: %+v", fAfter1.ALACDamage)
+			}
+
+			// Run 2 (offline, remote closed): MUST NOT mark DB RemoteRepaired: true
+			// or clear DB damage!
+			srv.Close()
+			res2, err := tool.Run(ctx, Options{Scope: ScopeDB}, nil)
+			if err != nil {
+				t.Fatalf("Run 2: %v", err)
+			}
+			if res2.Migrated != 0 || res2.Skipped != 0 || res2.Failed != 1 {
+				t.Fatalf("Run 2 (offline after partial) = %+v, want Migrated=0 Skipped=0 Failed=1", res2)
+			}
+			fAfter2, err := store.GetFile(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fAfter2.ALACDamage.HasEscapeDamage() || fAfter2.ALACDamage.IsRemoteRepaired() || fAfter2.ALACDamage.DamagedEscapeFrames != 51 {
+				t.Fatalf("Run 2 offline wrongly cleared or marked RemoteRepaired on partial track: %+v", fAfter2.ALACDamage)
+			}
+		})
+	}
+}
+
+func TestALACRepairToolStealthMarkClearOfflineReconciliationAndNegativeCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mark=clear stealth repair with DB sync failure reconciles offline via receipt and deletes receipt", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		store := dbtest.OpenWith(t, db.Options{DownloadsDir: root})
+		ctx := t.Context()
+		now := time.Now().UTC()
+
+		trackPath := filepath.Join(root, "01. StealthClear.m4a")
+		truthL, truthR := buildStealthLocallyPatchedALACForUpgradeTest(t, trackPath, "JPTES2609601", 3, []int{1}, "")
+
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-sc", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album:      domain.Album{ID: "alb-sc", Name: "Alb", ArtistName: "Art"},
+			Tracks:     []domain.Track{{SongID: "s1", Name: "T", TrackNumber: 1, SongNumber: 1, Wanted: true, Availability: domain.Available}},
+			Storefront: "jp",
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-sc", SongID: "s1", Slot: domain.SlotMain}
+		info, _ := os.Stat(trackPath)
+		if err := store.MarkFileDone(ctx, key, db.FileOutcome{
+			Path: trackPath, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: info.Size(),
+			ALACDamage: &domain.ALACDamage{PatchedPackets: 1, DamagedEscapeFrames: 1, Concealed: true, FrameIndices: []int{2}},
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var remoteCalls atomic.Int32
+		baseSrv := startMockV2RepairServer(t, map[string][2][]int32{"JPTES2609601": {truthL, truthR}})
+		defer baseSrv.Close()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			remoteCalls.Add(1)
+			req, _ := http.NewRequestWithContext(r.Context(), r.Method, baseSrv.URL+r.URL.RequestURI(), r.Body)
+			req.Header = r.Header.Clone()
+			resp, err := baseSrv.Client().Do(req)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			var body bytes.Buffer
+			_, _ = body.ReadFrom(resp.Body)
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(body.Bytes())
+		}))
+		defer srv.Close()
+
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = root
+		cfg.Download.ALACRepairRemoteEnabled = true
+		cfg.Download.ALACRepairRemoteURL = "https://repair.example.com"
+		cfg.Download.ALACRepairRemoteMark = config.ALACRepairRemoteMarkClear
+
+		// Run 1: disk is repaired under mark=clear (no AlacRepaired tag written),
+		// UpdateFileALACDamage fails -> receipt persists in config_meta.
+		tool1 := &ALACRepairTool{
+			Store:  &failOnceRepairStore{Store: store},
+			Config: func() config.Config { return cfg },
+			ClientFactory: func(_ config.DownloadConfig) (*alacrepair.Client, error) {
+				return alacrepair.NewClient(alacrepair.Config{Endpoint: srv.URL, HTTPClient: srv.Client(), SkipURLValidation: true})
+			},
+		}
+		res1, err := tool1.Run(ctx, Options{Scope: ScopeDB}, nil)
+		if err != nil {
+			t.Fatalf("Run 1: %v", err)
+		}
+		if res1.Migrated != 1 || res1.Failed != 0 || remoteCalls.Load() != 1 {
+			t.Fatalf("Run 1 = %+v remoteCalls=%d, want Migrated=1 Failed=0 remoteCalls=1", res1, remoteCalls.Load())
+		}
+		rawDisk, err := os.ReadFile(trackPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags, err := ammp4.ReadTags(bytes.NewReader(rawDisk), int64(len(rawDisk)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tags.Custom["AlacRepaired"] != "" {
+			t.Fatalf("mark=clear unexpectedly wrote AlacRepaired tag: %q", tags.Custom["AlacRepaired"])
+		}
+		if recRaw, ok, err := store.GetConfigMeta(ctx, alacRepairReceiptKey(trackPath)); err != nil || !ok || recRaw == "" {
+			t.Fatalf("expected persisted mark=clear receipt after DB sync failure, got ok=%v raw=%q err=%v", ok, recRaw, err)
+		}
+
+		// Close remote before Run 2: MUST reconcile offline with 0 HTTP calls,
+		// clear DB ALACDamage to nil, and delete the consumed receipt!
+		srv.Close()
+		var notified []domain.ResourceRef
+		tool2 := &ALACRepairTool{
+			Store:      store,
+			Config:     func() config.Config { return cfg },
+			OnRepaired: func(ref domain.ResourceRef) { notified = append(notified, ref) },
+			ClientFactory: func(_ config.DownloadConfig) (*alacrepair.Client, error) {
+				return alacrepair.NewClient(alacrepair.Config{Endpoint: srv.URL, HTTPClient: srv.Client(), SkipURLValidation: true})
+			},
+		}
+		res2, err := tool2.Run(ctx, Options{Scope: ScopeDB}, nil)
+		if err != nil {
+			t.Fatalf("Run 2: %v", err)
+		}
+		if res2.Migrated != 0 || res2.Skipped != 1 || res2.Failed != 0 {
+			t.Fatalf("Run 2 = %+v, want Migrated=0 Skipped=1 Failed=0", res2)
+		}
+		if remoteCalls.Load() != 1 {
+			t.Fatalf("Run 2 made redundant HTTP calls: total remoteCalls=%d, want 1", remoteCalls.Load())
+		}
+		fAfter, err := store.GetFile(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fAfter.ALACDamage != nil {
+			t.Fatalf("expected DB ALACDamage == nil after offline mark=clear reconcile, got %+v", fAfter.ALACDamage)
+		}
+		if len(notified) != 1 || notified[0] != (domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-sc"}) {
+			t.Fatalf("expected OnRepaired notification on offline reconcile, got %+v", notified)
+		}
+		if recRaw, ok, err := store.GetConfigMeta(ctx, alacRepairReceiptKey(trackPath)); err != nil || ok {
+			t.Fatalf("consumed receipt was not deleted from config_meta: ok=%v raw=%q err=%v", ok, recRaw, err)
+		}
+	})
+
+	t.Run("negative: unrepaired stealth damage without receipt or with forged receipt still hits remote", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		store := dbtest.OpenWith(t, db.Options{DownloadsDir: root})
+		ctx := t.Context()
+		now := time.Now().UTC()
+
+		trackPath := filepath.Join(root, "01. UnrepairedStealth.m4a")
+		truthL, truthR := buildStealthLocallyPatchedALACForUpgradeTest(t, trackPath, "JPTES2609602", 3, []int{1}, "")
+
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb-sc-neg", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album:      domain.Album{ID: "alb-sc-neg", Name: "Alb", ArtistName: "Art"},
+			Tracks:     []domain.Track{{SongID: "s1", Name: "T", TrackNumber: 1, SongNumber: 1, Wanted: true, Availability: domain.Available}},
+			Storefront: "jp",
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-sc-neg", SongID: "s1", Slot: domain.SlotMain}
+		info, _ := os.Stat(trackPath)
+		if err := store.MarkFileDone(ctx, key, db.FileOutcome{
+			Path: trackPath, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: info.Size(),
+			ALACDamage: &domain.ALACDamage{PatchedPackets: 1, DamagedEscapeFrames: 1, Concealed: true, FrameIndices: []int{2}},
+			Now:        now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// First plant a forged receipt with matching size + mod_time_ns but wrong
+		// samples_sha256: MUST NOT reconcile clean offline!
+		forged, _ := json.Marshal(alacRepairReceipt{
+			Size:          info.Size(),
+			ModTimeNS:     info.ModTime().UnixNano(),
+			SamplesSHA256: strings.Repeat("a", 64),
+		})
+		if err := store.SetConfigMeta(ctx, alacRepairReceiptKey(trackPath), string(forged)); err != nil {
+			t.Fatal(err)
+		}
+
+		var remoteCalls atomic.Int32
+		baseSrv := startMockV2RepairServer(t, map[string][2][]int32{"JPTES2609602": {truthL, truthR}})
+		defer baseSrv.Close()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			remoteCalls.Add(1)
+			req, _ := http.NewRequestWithContext(r.Context(), r.Method, baseSrv.URL+r.URL.RequestURI(), r.Body)
+			req.Header = r.Header.Clone()
+			resp, err := baseSrv.Client().Do(req)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			var body bytes.Buffer
+			_, _ = body.ReadFrom(resp.Body)
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(body.Bytes())
+		}))
+		defer srv.Close()
+
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = root
+		cfg.Download.ALACRepairRemoteEnabled = true
+		cfg.Download.ALACRepairRemoteURL = "https://repair.example.com"
+		cfg.Download.ALACRepairRemoteMark = config.ALACRepairRemoteMarkClear
+
+		// With closed remote and no valid receipt, MUST attempt remote and fail
+		// (preserving DB stealth damage).
+		closedSrv := httptest.NewTLSServer(http.NotFoundHandler())
+		closedURL, closedClient := closedSrv.URL, closedSrv.Client()
+		closedSrv.Close()
+		offlineTool := &ALACRepairTool{
+			Store:  store,
+			Config: func() config.Config { return cfg },
+			ClientFactory: func(_ config.DownloadConfig) (*alacrepair.Client, error) {
+				return alacrepair.NewClient(alacrepair.Config{Endpoint: closedURL, HTTPClient: closedClient, SkipURLValidation: true})
+			},
+		}
+		resOff, err := offlineTool.Run(ctx, Options{Scope: ScopeDB}, nil)
+		if err != nil {
+			t.Fatalf("offline Run: %v", err)
+		}
+		if resOff.Failed != 1 || resOff.Skipped != 0 || resOff.Migrated != 0 {
+			t.Fatalf("offline Run(unrepaired stealth + forged receipt) = %+v, want Failed=1 Skipped=0 Migrated=0", resOff)
+		}
+		fStillDamaged, err := store.GetFile(ctx, key)
+		if err != nil || !fStillDamaged.ALACDamage.HasEscapeDamage() {
+			t.Fatalf("unrepaired stealth DB damage was cleared without matching receipt: %+v err=%v", fStillDamaged.ALACDamage, err)
+		}
+
+		// Remove forged receipt and run against live remote: MUST hit remote,
+		// repair cleanly, clear DB ALACDamage == nil, and leave zero receipt bloat.
+		if err := store.DeleteConfigMeta(ctx, alacRepairReceiptKey(trackPath)); err != nil {
+			t.Fatal(err)
+		}
+		liveTool := &ALACRepairTool{
+			Store:  store,
+			Config: func() config.Config { return cfg },
+			ClientFactory: func(_ config.DownloadConfig) (*alacrepair.Client, error) {
+				return alacrepair.NewClient(alacrepair.Config{Endpoint: srv.URL, HTTPClient: srv.Client(), SkipURLValidation: true})
+			},
+		}
+		resLive, err := liveTool.Run(ctx, Options{Scope: ScopeDB}, nil)
+		if err != nil {
+			t.Fatalf("live Run: %v", err)
+		}
+		if resLive.Migrated != 1 || resLive.Failed != 0 || remoteCalls.Load() != 1 {
+			t.Fatalf("live Run(unrepaired stealth without receipt) = %+v remoteCalls=%d, want Migrated=1 Failed=0 remoteCalls=1", resLive, remoteCalls.Load())
+		}
+		fClean, err := store.GetFile(ctx, key)
+		if err != nil || fClean.ALACDamage != nil {
+			t.Fatalf("expected DB ALACDamage == nil after live mark=clear repair, got %+v err=%v", fClean.ALACDamage, err)
+		}
+		if recRaw, ok, err := store.GetConfigMeta(ctx, alacRepairReceiptKey(trackPath)); err != nil || ok {
+			t.Fatalf("receipt remained in config_meta after successful DB sync: ok=%v raw=%q err=%v", ok, recRaw, err)
+		}
+	})
 }
 
 func buildTestALACEscapePkt(sampleBits, channels int, left, right []int32, corruptTail4 []byte) []byte {
