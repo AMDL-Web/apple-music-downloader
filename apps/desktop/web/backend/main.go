@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"amdl/internal/browsernet"
+	"amdl/internal/buildinfo"
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/server"
@@ -37,6 +38,7 @@ type bridge struct {
 }
 
 func main() {
+	buildinfo.SetApp("browser-standalone")
 	b := &bridge{ready: make(chan struct{}), reqs: make(map[string]requestState)}
 	js.Global().Set("amdlBackendRequest", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) > 0 {

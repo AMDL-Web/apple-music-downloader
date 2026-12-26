@@ -418,6 +418,7 @@ func serveCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		if len(args) > 0 {
 			return usageErr("usage: amdl serve [--listen addr] [--db path] [--config path] [--hooks path] [--init key=value]... | amdl serve --local [--background] [--listen addr]")
 		}
+		buildinfo.SetApp("server")
 		if *onLocal {
 			if len(seeds) > 0 {
 				return usageErr("--init goes without --local; the local backend seeds its own amdl.db")

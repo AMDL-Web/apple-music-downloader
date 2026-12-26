@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"amdl/internal/buildinfo"
 	"amdl/internal/config"
 	"amdl/internal/credstore"
 	"amdl/internal/logging"
@@ -206,6 +207,7 @@ type Client struct {
 	remoteProbeAt      time.Time
 	oldRemotes         []*amwrapper.Client
 	httpClient         *http.Client
+	userAgent          string
 
 	// Test seams (nil in production, where calls go to c.mgr / time.Now).
 	localAccountsFn              func() []amcore.AccountInfo
@@ -480,6 +482,9 @@ type OpenOptions struct {
 	Wrapper              config.WrapperConfig
 	StorageCodec         amcore.StorageCodec
 	CredentialProtection *credstore.Status
+	// UserAgent optionally overrides the HTTP User-Agent sent to remote
+	// wrappers. When empty, [buildinfo.WrapperUserAgent] is used.
+	UserAgent string
 }
 
 // PlaybackRouteObserver receives pooled playback routing events (same-region
@@ -569,6 +574,7 @@ func Open(stateDir string, opts OpenOptions) (*Client, error) {
 	}
 	c := &Client{
 		httpClient: opts.HTTPClient,
+		userAgent:  strings.TrimSpace(opts.UserAgent),
 	}
 	if opts.CredentialProtection != nil {
 		cp := *opts.CredentialProtection
@@ -647,6 +653,7 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 			DataLimit: config.MaxParallelWrapperRequests,
 			RateLimit: float64(norm.MaxRequestsPerSecond),
 			KeyStore:  ks,
+			UserAgent: c.effectiveUserAgent(),
 		})
 		if err != nil {
 			return err
@@ -683,6 +690,13 @@ func (c *Client) ConfigureRemote(cfg config.WrapperConfig) error {
 	return nil
 }
 
+func (c *Client) effectiveUserAgent() string {
+	if c != nil && c.userAgent != "" {
+		return c.userAgent
+	}
+	return buildinfo.WrapperUserAgent()
+}
+
 // ProbeRemote connects to cfg.Address with a temporary client and queries
 // GET /status so settings and setup screens can verify reachability, auth, and
 // regions before saving.
@@ -696,6 +710,7 @@ func ProbeRemote(ctx context.Context, cfg config.WrapperConfig) (RemoteStatus, e
 		Token:     norm.Token,
 		Timeout:   norm.Timeout(),
 		RateLimit: float64(norm.MaxRequestsPerSecond),
+		UserAgent: buildinfo.WrapperUserAgent(),
 	})
 	if err != nil {
 		return RemoteStatus{}, err
@@ -2346,6 +2361,8 @@ func mapError(err error) error {
 	switch {
 	case errors.Is(err, amwrapper.ErrUnauthorized):
 		return fmt.Errorf("%w: %v", ErrUnauthorized, err)
+	case errors.Is(err, amwrapper.ErrUnsafeRemoteURL):
+		return fmt.Errorf("%w: %v", ErrUnsafeRemoteURL, err)
 	case errors.Is(err, amwrapper.ErrWrapperResponse):
 		return fmt.Errorf("%w: %v", ErrWrapperResponse, err)
 	case isSessionExpiredError(err):
