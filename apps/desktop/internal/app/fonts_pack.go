@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/internal/buildinfo"
 	"amdl/internal/client"
 	"amdl/internal/fontpack"
 )
@@ -60,6 +61,7 @@ func (a *App) initFontPack() {
 	a.fontPack.mgr = fontpack.NewManager(fontpack.Options{
 		Format:     fontpack.FormatOTF,
 		ManagedDir: filepath.Join(a.dirs.Cache, "fonts"),
+		UserAgent:  buildinfo.UserAgent(),
 		OnChange: func(st fontpack.Status) {
 			a.post(func() {
 				a.handleNativeFontPackChange(st)

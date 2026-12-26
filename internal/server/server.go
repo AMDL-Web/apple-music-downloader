@@ -539,6 +539,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 			Format:     fontpack.FormatWOFF2,
 			ManagedDir: managedFontsDir,
 			ProxyURL:   proxyFn,
+			UserAgent:  buildinfo.UserAgent(),
 			Logger:     logSystem.Logger.With("component", "http"),
 		})
 		defer fontMgr.Close()

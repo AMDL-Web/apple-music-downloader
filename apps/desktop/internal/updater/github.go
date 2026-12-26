@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"amdl/internal/buildinfo"
 )
 
 const (
@@ -28,10 +30,17 @@ const (
 
 	maxAPIResponseSize = 4 << 20
 	maxErrorBodySize   = 4 << 10
-	releaseUserAgent   = "amdl-desktop"
-	mygoUserAgent      = "mygo-updater"
+	mygoProduct        = "mygo-updater"
 	defaultStallWindow = 60 * time.Second
 )
+
+func releaseUserAgent() string {
+	return buildinfo.UserAgent()
+}
+
+func mygoUserAgent() string {
+	return buildinfo.UserAgent(mygoProduct)
+}
 
 var errGitHubRateLimit = errors.New("GitHub API rate limit exceeded")
 
@@ -579,7 +588,7 @@ func (s *githubUpdateSource) open(ctx context.Context, rawURL string, allowNotFo
 		cancel()
 		return nil, false, err
 	}
-	req.Header.Set("User-Agent", mygoUserAgent)
+	req.Header.Set("User-Agent", mygoUserAgent())
 	resp, err := s.client.Do(req)
 	if err != nil {
 		cancel()
@@ -666,7 +675,7 @@ func fetchReleasesAtom(ctx context.Context, hc *http.Client, rawURL string) ([]a
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/atom+xml, application/xml;q=0.9, */*;q=0.8")
-	req.Header.Set("User-Agent", releaseUserAgent)
+	req.Header.Set("User-Agent", releaseUserAgent())
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
@@ -777,7 +786,7 @@ func resolveLatestTagFromWeb(ctx context.Context, noRedirectClient *http.Client,
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", releaseUserAgent)
+	req.Header.Set("User-Agent", releaseUserAgent())
 	resp, err := noRedirectClient.Do(req)
 	if err != nil {
 		return "", err
@@ -807,7 +816,7 @@ func assetExists(ctx context.Context, noRedirectClient *http.Client, rawURL stri
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set("User-Agent", mygoUserAgent)
+	req.Header.Set("User-Agent", mygoUserAgent())
 	resp, err := noRedirectClient.Do(req)
 	if err != nil {
 		return false, err
@@ -885,7 +894,7 @@ func getGitHubJSON(ctx context.Context, hc *http.Client, u string, dst any) erro
 		return err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", releaseUserAgent)
+	req.Header.Set("User-Agent", releaseUserAgent())
 	resp, err := hc.Do(req)
 	if err != nil {
 		return err

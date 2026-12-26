@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"amdl/internal/buildinfo"
 )
 
 // DefaultBaseURL is the GitHub Releases download prefix for official AMDL
@@ -519,7 +521,7 @@ func (m *Manager) install(ctx context.Context) error {
 		_ = tmpFile.Close()
 		return err
 	}
-	req.Header.Set("User-Agent", "amdl/"+m.version)
+	req.Header.Set("User-Agent", buildinfo.UserAgent())
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		_ = tmpFile.Close()
@@ -687,6 +689,7 @@ func fetchExpectedSHA256(ctx context.Context, client *http.Client, sumsURL, targ
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("User-Agent", buildinfo.UserAgent())
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download SHA256SUMS: %w", err)
