@@ -395,18 +395,23 @@ func (j *Job) recompute(now time.Time) {
 // EventCursor is not older than the latest feed cursor already consumed by SSE
 // or a prior snapshot.
 func (s *Store) ApplyRecoverySnapshot(l client.DownloadList) bool {
-	if s.feedCursor > 0 && l.EventCursor < s.feedCursor {
-		return false
-	}
-	s.ApplySnapshot(l)
-	return true
+	return s.applySnapshot(l, false)
 }
 
 // ApplySnapshot replaces the job list with l, as the feed's first message
 // does; tests use it to seed the store. Following a backend, the store is
 // Loaded once the queue's lists and counts are read too, so the queue's
-// first frame shows them.
+// first frame shows them. Under the same backend/DB, a stale snapshot whose
+// EventCursor lags behind already-consumed feed or detail SSE updates is
+// ignored rather than rolling back feedCursor or terminal job state.
 func (s *Store) ApplySnapshot(l client.DownloadList) {
+	_ = s.applySnapshot(l, false)
+}
+
+func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset bool) bool {
+	if !allowCursorReset && s.feedCursor > 0 && l.EventCursor < s.feedCursor {
+		return false
+	}
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()
 	defer func() {
@@ -416,7 +421,9 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		}
 		s.noteLoaded()
 	}()
-	s.feedCursor = l.EventCursor
+	if allowCursorReset || l.EventCursor > s.feedCursor {
+		s.feedCursor = l.EventCursor
+	}
 	s.Counts = l.StatusCounts
 	keep := map[string]*Job{}
 	s.Jobs = s.Jobs[:0]
@@ -500,6 +507,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 			s.follow(j, false)
 		}
 	}
+	return true
 }
 
 // ApplyMessage applies one decoded download feed SSE message (used by tests to

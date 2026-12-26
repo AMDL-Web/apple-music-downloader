@@ -464,10 +464,17 @@ func (s *Store) Connect(c *client.Client) {
 			})
 		})
 		defer batcher.stop()
+		var feedSnapSeen bool
 		c.FollowFeed(ctx, client.FeedHandlers{
 			Snapshot: func(l client.DownloadList) {
 				batcher.flush()
-				s.postIf(ctx, func() { s.ApplySnapshot(l) })
+				// The initial snapshot on a connection can race newer detail/recovery
+				// updates on the same backend; subsequent FollowFeed snapshots only
+				// fire after cursor reset / DB replacement, where resetting feedCursor
+				// is authoritative.
+				allowReset := feedSnapSeen
+				feedSnapSeen = true
+				s.postIf(ctx, func() { _ = s.applySnapshot(l, allowReset) })
 			},
 			Message: func(m domain.DownloadFeedMessage) {
 				dm := decodedFeedMsg{msg: m}

@@ -967,5 +967,124 @@ func TestPerJobDetailSSEAdvancesFeedCursorAgainstStaleRecoverySnapshot(t *testin
 		if got := s.Job("job-detail-2"); got == nil || got.Status != domain.JobCompleted {
 			t.Fatalf("Round-3 Blocker #1 (applyDetail): cursor-7 snapshot overwrote cursor-8 detail completion: %+v", got)
 		}
+
+		// Direct stale ApplySnapshot (same backend/DB, cursor 7 < 8) must also not roll back cursor 8.
+		s.ApplySnapshot(*staleSnap7)
+		if got := s.Job("job-detail-2"); got == nil || got.Status != domain.JobCompleted {
+			t.Fatalf("B2 (ApplySnapshot): direct cursor-7 snapshot overwrote cursor-8 completion: %+v", got)
+		}
+
+		// Switching backend via Connect resets feedCursor so a lower cursor on the new backend is accepted.
+		c2, err := client.New(srv.URL)
+		if err != nil {
+			t.Fatalf("client.New(c2): %v", err)
+		}
+		s.Connect(c2)
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  1,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-new-backend", Status: domain.JobQueued}},
+		})
+		if got := s.Job("job-new-backend"); got == nil || got.Status != domain.JobQueued {
+			t.Fatalf("B2 (backend switch): Connect did not reset feedCursor for new backend: %+v", got)
+		}
 	})
+}
+
+func TestFollowFeedDBReplacementResetsFeedCursor(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu          sync.Mutex
+		dbReplaced  bool
+		streamCount int
+		firstStream = make(chan struct{})
+		closeFirst  = make(chan struct{})
+		replacedCh  = make(chan struct{})
+		replOnce    sync.Once
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			w.Header().Set("Content-Type", "application/json")
+			mu.Lock()
+			rep := dbReplaced
+			mu.Unlock()
+			if !rep {
+				_, _ = w.Write([]byte(`{"downloads":[{"id":"old-db-job","status":"completed"}],"event_cursor":50,"total":1,"status_counts":{"completed":1,"total":1}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"downloads":[{"id":"new-db-job","status":"queued"}],"event_cursor":1,"total":1,"status_counts":{"queued":1,"total":1}}`))
+			}
+		case "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			mu.Lock()
+			streamCount++
+			n := streamCount
+			mu.Unlock()
+			if n == 1 {
+				close(firstStream)
+				select {
+				case <-closeFirst:
+				case <-r.Context().Done():
+				}
+				return
+			}
+			<-r.Context().Done()
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	c.RetryMin = 5 * time.Millisecond
+	c.RetryMax = 10 * time.Millisecond
+
+	var (
+		postMu sync.Mutex
+		s      *store.Store
+	)
+	runUI := func(fn func()) {
+		postMu.Lock()
+		defer postMu.Unlock()
+		fn()
+		if s != nil && s.Job("new-db-job") != nil && s.Job("old-db-job") == nil {
+			replOnce.Do(func() { close(replacedCh) })
+		}
+	}
+	s = store.New(runUI, nil)
+	defer func() {
+		runUI(func() { s.Close() })
+	}()
+
+	runUI(func() { s.Connect(c) })
+
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-firstStream:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for initial SSE stream")
+	}
+
+	// Simulate backend database replacement (event cursor resets from 50 -> 1) and close stream 1.
+	mu.Lock()
+	dbReplaced = true
+	mu.Unlock()
+	close(closeFirst)
+
+	select {
+	case <-replacedCh:
+	case <-timer.C:
+		t.Fatalf("DB replacement snapshot (cursor 1 < 50) did not reset feedCursor and replace jobs")
+	}
 }
