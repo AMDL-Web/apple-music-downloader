@@ -329,7 +329,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// E. Catalog Album + Download Options Modal (page.go, album.go, download.go)
-	if sess.wantSuite("desktop", []string{"core", "album", "modals", "actions", "hover"}, "catalog-album-1280", "catalog-album-download-modal-1280", "album-detail-track-hover-1280", "album-detail-track-rest-1280") {
+	if sess.wantSuite("desktop", []string{"core", "album", "modals", "actions", "hover"}, "catalog-album-1280", "catalog-album-download-modal-1280", "catalog-album-replace-1280", "album-detail-track-hover-1280", "album-detail-track-rest-1280") {
 		a, run := demoApp(t)
 		a.Theme = theme
 		art, _ := gpuDiffAttachDeterministicArt(a)
@@ -409,6 +409,30 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "catalog-album-download-modal-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "album", "modals", "actions"},
 			Description: "Desktop 1280x800 Album download options modal",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		// The demo's interrupted album has two saved tracks. Only an explicit
+		// switch from filling gaps to downloading all should offer replacement.
+		if tt.HasText(locales.DownloadSheetOverwriteMany(2)) {
+			t.Fatal("filling gaps offered to overwrite saved tracks")
+		}
+		if err := tt.Click(locales.DownloadSheetAllTracks()); err != nil {
+			t.Fatalf("select all tracks for replacement: %v", err)
+		}
+		if a.asking == nil || a.asking.overwriteSig == nil {
+			t.Fatal("selecting all tracks must open the replacement preview")
+		}
+		run(func() bool {
+			ov := a.asking.overwriteSig.Peek()
+			return ov.Loaded || ov.Err != ""
+		})
+		gpuDiffSettle(tt, 4)
+		if btn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionDownloadAgain()); !ok || btn.Offscreen || btn.Disabled || !tt.HasText(locales.DownloadSheetOverwriteMany(2)) {
+			t.Fatalf("missing two-file replacement confirmation: %q", tt.Texts())
+		}
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "catalog-album-replace-1280", Group: "desktop", Kind: "action", Tags: []string{"core", "album", "modals", "actions"},
+			Description: "Album confirmation shows which saved files would be replaced",
 			Width:       1280, Height: 800, Theme: theme,
 		})
 		tt.Key(0, ui.KeyEscape)
