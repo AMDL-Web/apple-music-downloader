@@ -224,7 +224,7 @@ func (ed *Editor) loadLocked(ctx context.Context) (bool, []Entry, error) {
 	for _, r := range rows {
 		e, err := DecodeEntry(r.EntryJSON)
 		if err != nil {
-			return false, nil, fmt.Errorf("decode webhook %q: %w", r.Name, err)
+			return false, nil, fmt.Errorf("decode webhook %q: %w", SanitizeHookName(r.Name), err)
 		}
 		if e.Name == "" {
 			e.Name = r.Name
@@ -397,7 +397,11 @@ func (ed *Editor) ReloadExec(ctx context.Context) (Listing, error) {
 	}
 	cfg, collisions := MergeConfig(enabled, execEntries, webhooks)
 	if len(collisions) > 0 {
-		return Listing{}, &InvalidError{Err: fmt.Errorf("reload refused: exec hook name(s) collide with existing webhook(s): %s", strings.Join(collisions, ", "))}
+		safe := make([]string, len(collisions))
+		for i, name := range collisions {
+			safe[i] = SanitizeHookName(name)
+		}
+		return Listing{}, &InvalidError{Err: fmt.Errorf("reload refused: exec hook name(s) collide with existing webhook(s): %s", strings.Join(safe, ", "))}
 	}
 	if err := cfg.validate(); err != nil {
 		return Listing{}, &InvalidError{Err: err}
@@ -428,7 +432,7 @@ func upgradeLegacyNotifyTemplate(entry *Entry) error {
 		entry.Body = strings.Replace(entry.Body, hookpreset.LegacyMessage, hookpreset.Message, 1)
 		return nil
 	}
-	return fmt.Errorf("hooks.entries[%q]: replace this notification hook to subscribe to system events", entry.Name)
+	return fmt.Errorf("hooks.entries[%q]: replace this notification hook to subscribe to system events", SanitizeHookName(entry.Name))
 }
 
 // samplePayload is what a test of entry sends: a finished one-track album

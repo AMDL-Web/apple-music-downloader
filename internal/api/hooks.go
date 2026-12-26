@@ -315,7 +315,7 @@ func (s *Server) writeExecTestRefused(w http.ResponseWriter, ed HooksService, na
 		}
 	}
 	writeErrorDetails(w, http.StatusConflict, CodeHookReadOnly,
-		name+" is a command hook; remote execution over the HTTP API is disabled for security — edit hooks.yaml and test on the server host",
+		hooks.SanitizeHookName(name)+" is a command hook; remote execution over the HTTP API is disabled for security — edit hooks.yaml and test on the server host",
 		details)
 }
 
@@ -331,11 +331,12 @@ func hookName(w http.ResponseWriter, r *http.Request) (string, bool) {
 func writeHookError(w http.ResponseWriter, name string, err error) {
 	var invalid *hooks.InvalidError
 	var fileErr *hooks.FileError
+	safeName := hooks.SanitizeHookName(name)
 	switch {
 	case errors.Is(err, hooks.ErrNotFound):
-		writeError(w, http.StatusNotFound, CodeHookNotFound, "no hook is named "+name)
+		writeError(w, http.StatusNotFound, CodeHookNotFound, "no hook is named "+safeName)
 	case errors.Is(err, hooks.ErrReadOnly):
-		writeError(w, http.StatusConflict, CodeHookReadOnly, name+" is a command hook; command hooks are edited in hooks.yaml")
+		writeError(w, http.StatusConflict, CodeHookReadOnly, safeName+" is a command hook; command hooks are edited in hooks.yaml")
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusUnprocessableEntity, CodeInvalidHook, invalid.Error())
 	case errors.As(err, &fileErr):

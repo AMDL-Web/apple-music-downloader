@@ -390,12 +390,12 @@ func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, 
 	if err != nil {
 		return "", domain.Job{}, err
 	}
-	// When an explicit RetryRun (TriggerReset) retries a resolved record whose
-	// main or secondary slots ended unavailable, re-arm non-conflicting
-	// unavailable slots (skipping any secondary slot whose codec is already
-	// held or targeted by the track's main slot so other retryable slots such
-	// as aac are never dropped).
-	if !needs && trigger == domain.TriggerReset && rec.resolved {
+	// When an explicit RetryRun (TriggerReset) retries a resolved record,
+	// always re-arm non-conflicting unavailable slots even if another track
+	// already made needs=true (for example a missing track), while skipping
+	// any secondary slot whose codec is already held or targeted by its
+	// track's main slot.
+	if trigger == domain.TriggerReset && rec.resolved {
 		n, rerr := m.store.ResetFiles(ctx, db.FileReset{
 			Kind:                     kind,
 			ID:                       id,
@@ -406,7 +406,7 @@ func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, 
 		if rerr != nil {
 			return "", domain.Job{}, rerr
 		}
-		if n > 0 {
+		if n > 0 && !needs {
 			needs, err = m.store.RecordNeedsRun(ctx, kind, id, now)
 			if err != nil {
 				return "", domain.Job{}, err

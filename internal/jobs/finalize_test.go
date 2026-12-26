@@ -1629,6 +1629,98 @@ func TestAllUnavailableFailedFilterRetryRunAndErrorPropagation(t *testing.T) {
 			t.Fatalf("retryable secondary aac slot state = %q, want pending", states["aac"])
 		}
 	})
+
+	// R5 R4 counterexample: Adding a second track in AudioMissing must NOT
+	// short-circuit RetryRun and skip re-arming track 1's retryable unavailable
+	// secondary aac slot (while still skipping track 1's conflicting ec3 slot).
+	t.Run("RetryRun resets both missing track 2 and retryable unavailable aac on track 1", func(t *testing.T) {
+		t.Parallel()
+		store := dbtest.Open(t)
+		m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb_sec_mix2", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album: domain.Album{ID: "alb_sec_mix2", Name: "Mixed Two Tracks", ArtistName: "Artist"}, Storefront: "us", Now: now,
+			Tracks: []domain.Track{
+				{SongID: "s1", TrackNumber: 1, Name: "Track 1", Availability: domain.Available},
+				{SongID: "s2", TrackNumber: 2, Name: "Track 2", Availability: domain.Available},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Track 1: main done as ec3; secondary ec3 (conflicting) and aac (retryable) both unavailable.
+		if err := store.MarkFileDone(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_mix2", SongID: "s1", Slot: domain.SlotMain,
+		}, db.FileOutcome{Path: "a/1-alac.m4a", Codec: "alac", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RequestSlots(ctx, domain.ResourceAlbum, "alb_sec_mix2", []string{"s1"}, "ec3", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RequestSlots(ctx, domain.ResourceAlbum, "alb_sec_mix2", []string{"s1"}, "aac", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileUnavailable(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_mix2", SongID: "s1", Slot: "ec3",
+		}, "run_mix2_prev", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileUnavailable(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_mix2", SongID: "s1", Slot: "aac",
+		}, "run_mix2_prev", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileDone(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_mix2", SongID: "s1", Slot: domain.SlotMain,
+		}, db.FileOutcome{Path: "a/1-ec3.m4a", Codec: "ec3", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		// Track 2: main was done, then file went missing on disk.
+		s2Main := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_mix2", SongID: "s2", Slot: domain.SlotMain}
+		if err := store.MarkFileDone(ctx, s2Main, db.FileOutcome{Path: "a/2.m4a", Codec: "alac", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if marked, err := store.MarkFileMissing(ctx, s2Main, now); err != nil || !marked {
+			t.Fatalf("MarkFileMissing(s2) = (%v, %v)", marked, err)
+		}
+		if err := store.CreateJob(ctx, domain.Job{
+			ID: "run_mix2_prev", Input: "https://music.apple.com/us/album/alb_sec_mix2", Type: "album",
+			CanonicalKey: "album:us:alb_sec_mix2", Status: domain.JobFailed, Error: "track failed",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb_sec_mix2",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := m.RetryRun(ctx, "run_mix2_prev")
+		if err != nil {
+			t.Fatalf("RetryRun(two-track mixed): %v", err)
+		}
+		if res.Job == nil || res.AlreadyDownloaded {
+			t.Fatalf("RetryRun(two-track mixed) = %+v, want queued retry job", res)
+		}
+		files, err := store.ListFiles(ctx, domain.ResourceAlbum, "alb_sec_mix2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		states := map[string]domain.AudioState{}
+		for _, f := range files {
+			states[f.SongID+":"+f.Slot] = f.AudioState
+		}
+		if states["s1:main"] != domain.AudioDone {
+			t.Fatalf("s1:main = %q, want done", states["s1:main"])
+		}
+		if states["s1:ec3"] != domain.AudioUnavailable {
+			t.Fatalf("s1:ec3 = %q, want unavailable", states["s1:ec3"])
+		}
+		if states["s1:aac"] != domain.AudioPending {
+			t.Fatalf("s1:aac = %q, want pending (must not be skipped when s2 is missing)", states["s1:aac"])
+		}
+		if states["s2:main"] != domain.AudioPending {
+			t.Fatalf("s2:main = %q, want pending", states["s2:main"])
+		}
+	})
 }
 
 // R4 regression: ResetMany logs and surfaces secondary-slot quality conflicts

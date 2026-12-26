@@ -546,7 +546,7 @@ func (c Config) validate() error {
 		if strings.TrimSpace(e.Name) == "" {
 			return fmt.Errorf("%s: name cannot be empty", label)
 		}
-		label = fmt.Sprintf("hooks.entries[%q]", e.Name)
+		label = fmt.Sprintf("hooks.entries[%q]", SanitizeHookName(e.Name))
 		if seenNames[e.Name] {
 			return fmt.Errorf("%s: duplicate hook name", label)
 		}

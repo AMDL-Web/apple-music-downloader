@@ -705,7 +705,11 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			switch {
 			case mainSlotSnap.willReset && len(r.QualityPriority) > 0:
 				mainTarget = r.QualityPriority[0]
-			case !mainSlotSnap.willReset && mainSlotSnap.state == domain.AudioDone && mainSlotSnap.codec != "":
+			case mainSlotSnap.state == domain.AudioDone && mainSlotSnap.codec != "":
+				// When main is already done and no new QualityPriority is
+				// requested (including ResetAll), main's occupied codec is its
+				// actual landed audio_codec (e.g. alac after fallback from
+				// [ec3, alac]), not the unattained head of its priority list.
 				mainTarget = mainSlotSnap.codec
 			default:
 				mainTarget = firstQualityPriority(mainSlotSnap.prioRaw)

@@ -1,8 +1,11 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/hooks"
+	"amdl/internal/logging"
 )
 
 func TestJobHookPayloadAndWebhookReplayRoutes(t *testing.T) {
@@ -303,5 +308,106 @@ func TestReloadHooksLogsErrorAndReturnsActionableDiagnostics(t *testing.T) {
 	}
 	if got := pathReloaded.Warnings[0].Hook; got == "" || strings.Contains(got, "/srv/private") || strings.Contains(got, "PRIVATE-HOOK") || strings.ContainsAny(got, `/\`) {
 		t.Fatalf("HTTP reload warnings[].hook leaked raw path: %q", got)
+	}
+}
+
+// B5 R4 counterexample: When an exec hook in hooks.yaml collides with an
+// existing SQLite webhook whose name embeds a private path and secret flags,
+// POST /api/v1/hooks/reload (422) must never leak the raw name in the HTTP
+// response, logs.jsonl, or diagnostic ZIP summary.txt.
+func TestReloadHooksCollisionRedactsHookNameInLogsAndDiagnostics(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	hooksFile := filepath.Join(dir, "hooks.yaml")
+	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: cmd-ok\n    type: exec\n    events: [job_finished]\n    command: echo ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Logging.Level = "info"
+	cfg.Logging.Console = false
+	cfg.Logging.AccessLog = false
+	logSys, err := logging.NewWithOptions(cfg.Logging, logging.Options{
+		FlightCapacity: 64,
+		ErrorCapacity:  16,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logSys.Close() })
+
+	const rawName = "/srv/private/hooks/notify --api-key FAKE_PHASE_KEY"
+	deps := fillDeps(t, Deps{Config: config.NewStore(cfg), Logger: logSys.Logger, Logging: logSys})
+	initialExec, err := hooks.ReloadExecFile(hooksFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hcfg, _ := hooks.MergeConfig(true, initialExec, nil)
+	d := hooks.NewDispatcher(hcfg, nil, logSys.Logger)
+	ed := hooks.NewEditor(testDBHooksStore{s: deps.Store}, initialExec, d)
+	ed.SetHooksPath(hooksFile)
+
+	// Persist a webhook with the sensitive colliding name.
+	url := "https://hooks.example.com/notify"
+	events := []string{"job_finished"}
+	if _, err := ed.PutWebhook(rawName, hooks.WebhookPatch{Events: &events, URL: &url}); err != nil {
+		t.Fatalf("PutWebhook: %v", err)
+	}
+
+	deps.Hooks = ed
+	deps.Manager.SetHooks(d)
+	h := newServer(t, deps).Routes()
+
+	// Write an exec entry with the exact same name and trigger reload -> 422.
+	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: "+`"`+rawName+`"`+"\n    type: exec\n    events: [job_finished]\n    command: echo ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := requestJSON(t, h, http.MethodPost, "/api/v1/hooks/reload", "")
+	assertErrorCode(t, rec, http.StatusUnprocessableEntity, CodeInvalidHook)
+	for _, leaked := range []string{"/srv/private", "--api-key", "FAKE_PHASE_KEY"} {
+		if strings.Contains(rec.Body.String(), leaked) {
+			t.Fatalf("reload 422 response leaked %q: %s", leaked, rec.Body.String())
+		}
+	}
+	wantLabel := hooks.SanitizeHookName(rawName)
+	if !strings.Contains(rec.Body.String(), wantLabel) {
+		t.Fatalf("reload 422 response missing sanitized label %q: %s", wantLabel, rec.Body.String())
+	}
+
+	// Export diagnostic ZIP and verify ZERO member (including summary.txt and logs.jsonl) leaks the raw name.
+	zipRec := httptest.NewRecorder()
+	zipReq := httptest.NewRequest(http.MethodGet, "/api/v1/logs/export?format=zip", nil)
+	h.ServeHTTP(zipRec, zipReq)
+	if zipRec.Code != http.StatusOK {
+		t.Fatalf("GET /logs/export?format=zip = %d %s", zipRec.Code, zipRec.Body.String())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipRec.Body.Bytes()), int64(zipRec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f.Name] = string(b)
+	}
+	for name, content := range files {
+		for _, leaked := range []string{"/srv/private", "--api-key", "FAKE_PHASE_KEY"} {
+			if strings.Contains(content, leaked) {
+				t.Fatalf("%s leaked colliding hook token %q:\n%s", name, leaked, content)
+			}
+		}
+	}
+	for _, member := range []string{"summary.txt", "logs.jsonl"} {
+		if !strings.Contains(files[member], wantLabel) {
+			t.Fatalf("%s missing sanitized colliding hook label %q:\n%s", member, wantLabel, files[member])
+		}
 	}
 }
