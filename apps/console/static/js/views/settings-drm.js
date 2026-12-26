@@ -278,7 +278,7 @@ export function MusicVideoPanel({
       const options = f.options.map((o) =>
         o.value === '2160p' && !can4K ? { ...o, label: `${o.label} (needs 4K key)`, disabled: true } : o,
       );
-      return { ...f, help, options };
+      return { ...f, defaultValue: can4K ? f.defaultValue : '1080p', help, options };
     }
     if (f.key === 'download.music_video_codec') {
       if (codecLockedToHEVC) {

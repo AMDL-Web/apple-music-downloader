@@ -1,7 +1,7 @@
 // Helpers for settings drafts, patches, diffs, validation, error mapping and
 // summaries. Pure: no DOM, so node --test covers it.
 
-import { FIELDS, FIELD_KEYS, BY_KEY, fieldDisabled } from './settings.js';
+import { FIELDS, FIELD_KEYS, BY_KEY, fieldDisabled, matchOption } from './settings.js';
 import { templateInvalidSpecs, templateUnknownVars } from './settings-template.js';
 
 /** A ConfigResponse `config` as a flat {'section.key': value} map of its leaves. */
@@ -141,7 +141,7 @@ export function rangeError(field, v) {
  */
 export function fieldWarning(field, v) {
   if (!field) return '';
-  const listed = Array.isArray(field.options) && field.options.some((o) => o.value === v);
+  const listed = Boolean(matchOption(field, v));
   if (!listed && field.pattern && typeof v === 'string' && !new RegExp(field.pattern).test(v)) return field.patternHint;
   if (field.type === 'template') {
     const invalidSpecs = templateInvalidSpecs(v);
@@ -400,8 +400,10 @@ export function clearSuppressedRateLimit(draft, suppressed) {
 
 /** Derives whether a custom select shows its text input and the text inside it. */
 export function viewCustomSelect(state, field, value) {
-  const known = field.options.some((o) => o.value === value);
+  const matched = matchOption(field, value);
+  const known = Boolean(matched);
   const typing = Boolean(field.custom && (state.custom || (!known && value !== undefined)));
+  const selectValue = matched ? matched.value : value;
   const displayValue =
     state.draftText !== null
       ? state.draftText
@@ -410,5 +412,5 @@ export function viewCustomSelect(state, field, value) {
         : field.formatCustom
           ? field.formatCustom(value)
           : String(value);
-  return { known, typing, displayValue };
+  return { known, typing, displayValue, selectValue };
 }

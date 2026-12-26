@@ -11,7 +11,7 @@ import { eligibleCloudTargets } from '../lib/cloud-library.js';
 import { useCloudAccounts } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { useMountedRef } from '../ui/hooks.js';
-import { defaultAppleAccount } from '../lib/accounts.js';
+import { accountLabel, appleAccounts, selectAppleAccount } from '../lib/accounts.js';
 import {
   getAppleLibraryStatus,
   syncAppleLibrary,
@@ -50,27 +50,29 @@ function applyMarks(items, kind, changes) {
   return next || items;
 }
 
-/** The default account's sync status, polled while a sync runs. */
-export function useAppleStatus(app) {
-  const [status, setStatus] = useState({ data: null, error: null });
+/** The selected (or default) account's sync status and full account list, polled while a sync runs. */
+export function useAppleStatus(app, selectedAccount = '') {
+  const [raw, setRaw] = useState({ data: null, error: null });
   const [stamp, setStamp] = useState(0);
   useEffect(() => {
     let live = true;
     getAppleLibraryStatus().then(
-      (data) => live && setStatus({ data: defaultAppleAccount(data), error: null }),
-      (error) => live && setStatus((s) => ({ data: s.data, error })),
+      (data) => live && setRaw({ data, error: null }),
+      (error) => live && setRaw((s) => ({ data: s.data, error })),
     );
     return () => {
       live = false;
     };
   }, [stamp, app.epoch]);
-  const running = Boolean(status.data && status.data.state === 'running');
+  const accounts = appleAccounts(raw.data);
+  const data = selectAppleAccount(raw.data, selectedAccount);
+  const running = Boolean(data && data.state === 'running');
   useEffect(() => {
     if (!running) return undefined;
     const t = setTimeout(() => setStamp((n) => n + 1), SYNC_POLL_MS);
     return () => clearTimeout(t);
   }, [running, stamp]);
-  return [status, () => setStamp((n) => n + 1), running];
+  return [{ data, accounts, error: raw.error }, () => setStamp((n) => n + 1), running];
 }
 
 export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
@@ -80,7 +82,10 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const [cloudModal, setCloudModal] = useState(null);
   const [cloudTrigger, setCloudTrigger] = useState(0);
   const kind = filters.kind;
-  const key = `${status.data?.account_id || ''}|${kind}|${filters.q}`;
+  const st = status.data;
+  const accountId = st?.account_id || filters.account || '';
+  const accountName = accountLabel(st) || accountId;
+  const key = `${accountId}|${kind}|${filters.q}`;
   const empty = { key, items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' };
   const [page, setPage] = useState(empty);
   const cur = page.key === key ? page : empty;
@@ -139,7 +144,11 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
       // On reconnect, reconcile all visible pages without walking unrelated records.
       while (rows.length < count) {
         const limit = Math.min(REFRESH_LIMIT, count - rows.length);
-        const r = await listAppleLibrary(kind, { limit, offset: offset + rows.length, ...(filters.q ? { q: filters.q } : {}) }, { signal: ctrl.signal });
+        const r = await listAppleLibrary(
+          kind,
+          { limit, offset: offset + rows.length, ...(filters.q ? { q: filters.q } : {}), ...(accountId ? { account: accountId } : {}) },
+          { signal: ctrl.signal },
+        );
         if (ctrl.signal.aborted || !live.current) return;
         total = r.total;
         syncedAt = r.synced_at || syncedAt;
@@ -205,7 +214,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const sync = async () => {
     if (offline) return;
     try {
-      await syncAppleLibrary();
+      await syncAppleLibrary(accountId);
     } catch (e) {
       if (!(e && e.code === 'apple_library_sync_running') && live.current) app.toast({ message: `Couldn't sync: ${(e && e.message) || 'the request failed'}`, role: 'danger' });
     }
@@ -216,9 +225,8 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   useEffect(() => {
     setOpen('');
     setBulkOpen(false);
-  }, [kind]);
+  }, [kind, accountId]);
 
-  const st = status.data;
   const unavailable = (st && !st.available) || (cur.error && cur.error.code === 'apple_library_unavailable');
   const last = st && st.last_sync;
   const left = Math.max(0, cur.total - cur.items.length);
@@ -233,7 +241,10 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
       <div class="card-body library-check-body">
         <span class="library-check-text">
           <${Icon} name="rotate" />
-          <span>${syncing ? 'Syncing…' : last && last.finished_at ? html`Synced <${RelTime} value=${last.finished_at} />${last.ok ? '' : ' · failed'}` : 'Not synced yet'}</span>
+          <span>
+            ${accountName ? html`<strong class="library-account-label">${accountName}</strong> · ` : null}
+            ${syncing ? 'Syncing…' : last && last.finished_at ? html`Synced <${RelTime} value=${last.finished_at} />${last.ok ? '' : ' · failed'}` : 'Not synced yet'}
+          </span>
         </span>
         <span class="library-check-actions">
           ${accounts.length > 0 && html`<${Button} variant="secondary" size="sm" icon="upload" onClick=${() => setCloudModal({ kind: 'upload' })}>Upload to cloud</${Button}>`}
@@ -263,6 +274,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
       ? html`<${AppleBulkDownloadDialog}
           kind=${kind}
           q=${filters.q}
+          account=${accountId}
           syncing=${syncing}
           offline=${offline}
           onClose=${() => setBulkOpen(false)}
@@ -281,7 +293,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
                 ? html`<${Empty} icon="music" title=${filters.q ? 'Nothing matches' : cur.syncedAt ? 'Nothing here' : 'Not synced yet'} />`
                 : html`<ul class="apple-list">
                     ${cur.items.map((it) => html`<${AppleRow}
-                      key=${it.id} it=${it} kind=${kind} sent=${sent} add=${add} offline=${offline}
+                      key=${it.id} it=${it} kind=${kind} account=${accountId} sent=${sent} add=${add} offline=${offline}
                       open=${open === it.id} onOpen=${() => setOpen(open === it.id ? '' : it.id)}
                       onTransfer=${(kind === 'albums' || kind === 'playlists') && it.url && eligibleCloudTargets(accounts, st?.account_id).length > 0
                         ? () => setCloudModal({ kind: 'transfer', source: { url: it.url, title: it.name, artist: it.artist_name, kind, accountId: st?.account_id, storefront: st?.region } })
@@ -295,7 +307,7 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   </div>`;
 }
 
-function AppleRow({ it, kind, sent, add, offline, open, onOpen, onTransfer }) {
+function AppleRow({ it, kind, account, sent, add, offline, open, onOpen, onTransfer }) {
   const type = RECORD_KIND[kind];
   const rec = type && (!it.resource?.kind || it.resource.kind === type) && it.resource?.id;
   const s = it.url ? sent.get(it.url) : null;
@@ -326,23 +338,23 @@ function AppleRow({ it, kind, sent, add, offline, open, onOpen, onTransfer }) {
         ${action}
       </span>
     </div>
-    ${open ? html`<${PlaylistTracks} id=${it.id} sent=${sent} add=${add} offline=${offline} />` : null}
+    ${open ? html`<${PlaylistTracks} id=${it.id} account=${account} sent=${sent} add=${add} offline=${offline} />` : null}
   </li>`;
 }
 
 /** A library-only playlist's tracks, each with Add when it has a catalog link. */
-function PlaylistTracks({ id, sent, add, offline }) {
+function PlaylistTracks({ id, account, sent, add, offline }) {
   const [state, setState] = useState({ items: null, error: null });
   useEffect(() => {
     let live = true;
-    listAppleLibraryTracks(id).then(
+    listAppleLibraryTracks(id, account).then(
       (r) => live && setState({ items: r.items || [], error: null }),
       (error) => live && setState({ items: null, error }),
     );
     return () => {
       live = false;
     };
-  }, [id]);
+  }, [id, account]);
   if (state.error) return html`<${ErrorNote} title="Couldn't read its tracks" error=${state.error} />`;
   if (!state.items) return html`<${SkeletonJobRows} n=${3} />`;
   if (state.items.length === 0) return html`<p class="apple-tracks-empty">No tracks read yet</p>`;
@@ -369,14 +381,14 @@ function PlaylistTracks({ id, sent, add, offline }) {
 }
 
 /** Preview & confirm bulk download of cached Apple Music library items. */
-function AppleBulkDownloadDialog({ kind: currentKind, q: currentQuery, syncing, offline = false, onClose, onQueued }) {
+function AppleBulkDownloadDialog({ kind: currentKind, q: currentQuery, account: currentAccount = '', syncing, offline = false, onClose, onQueued }) {
   const app = useApp();
   // Keep the preview, title and target together until the submit settles.
   // A failed write then resumes previewing the latest filter.
   const [pending, setPending] = useState(null);
   const submitting = !!pending;
-  const { kind, q } = pending || { kind: currentKind, q: currentQuery };
-  const reqKey = `${kind}|${q}`;
+  const { kind, q, account } = pending || { kind: currentKind, q: currentQuery, account: currentAccount };
+  const reqKey = `${account}|${kind}|${q}`;
   const [state, setState] = useState({ reqKey, loading: true, preview: null, error: null });
   const submittingRef = useRef(false);
   const live = useMountedRef();
@@ -390,7 +402,7 @@ function AppleBulkDownloadDialog({ kind: currentKind, q: currentQuery, syncing, 
     const key = reqKey;
     setState({ reqKey: key, loading: true, preview: null, error: null });
     try {
-      const body = { kind, preview: true, ...(q ? { q } : {}) };
+      const body = { kind, preview: true, ...(q ? { q } : {}), ...(account ? { account } : {}) };
       const preview = await downloadAppleLibrary(body, { signal: ctrl.signal });
       if (ctrl.signal.aborted || !live.current || submittingRef.current) return;
       setState({ reqKey: key, loading: false, preview, error: null });
@@ -404,7 +416,7 @@ function AppleBulkDownloadDialog({ kind: currentKind, q: currentQuery, syncing, 
     if (offline || submittingRef.current) return;
     loadPreview();
     return () => previewCtrl.current?.abort();
-  }, [kind, q, offline]);
+  }, [kind, q, account, offline]);
 
   const stale = state.reqKey !== reqKey;
   const loading = state.loading || stale;
@@ -414,10 +426,10 @@ function AppleBulkDownloadDialog({ kind: currentKind, q: currentQuery, syncing, 
   const confirm = async () => {
     if (submittingRef.current || offline || loading || !p || p.eligible === 0) return;
     submittingRef.current = true;
-    setPending({ kind, q });
+    setPending({ kind, q, account });
     setState((s) => (s.error ? { ...s, error: null } : s));
     try {
-      const body = { kind, preview: false, ...(q ? { q } : {}) };
+      const body = { kind, preview: false, ...(q ? { q } : {}), ...(account ? { account } : {}) };
       const res = await downloadAppleLibrary(body);
       if (!live.current) return;
       app.toast(appleBulkToast(kind, res));

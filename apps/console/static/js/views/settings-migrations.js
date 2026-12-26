@@ -14,7 +14,7 @@ import {
   toolMeta,
   isToolActive,
   isToolCompliant,
-  orderedTools,
+  visibleTools,
   toolProgressFraction,
   toolRowSummary,
   toolRowStat,
@@ -78,10 +78,7 @@ export function AlacRepairInlinePrompt({ tool, onOpen }) {
 export function MigrationsPanel({ upgradesEntry, offline, remoteRepairActive = false, initialTool = '', onClearInitialTool }) {
   const app = useApp();
   const [openToolId, setOpenToolId] = useState(initialTool || '');
-  const allTools = orderedTools(upgradesEntry && upgradesEntry.data);
-  const tools = allTools.filter(
-    (t) => t.id !== TOOL_ALAC_REPAIR || remoteRepairActive || isToolActive(t) || t.state === 'failed' || initialTool === TOOL_ALAC_REPAIR,
-  );
+  const tools = visibleTools(upgradesEntry && upgradesEntry.data, { remoteRepairActive, initialTool });
   const anyActive = tools.some(isToolActive);
 
   useEffect(() => {
@@ -493,7 +490,7 @@ function OptionsStage({ isFlac, isAlacRepair = false, scope, onScope, dir = '', 
               value=${dir}
               placeholder="Leave blank to scan the downloads folder"
               autocomplete="off"
-              spellcheck="false"
+              spellcheck=${false}
               onInput=${(e) => onDir && onDir(e.currentTarget.value)}
             />
             <${Button} variant="secondary" size="sm" className="probe-btn" disabled=${scanning} onClick=${onRescan}>

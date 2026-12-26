@@ -14,6 +14,33 @@ import { localTokenState } from './user-token.js';
 // restart in openapi.yaml); the page's save bar offers the restart.
 const RESTART = 'Applies after a restart.';
 
+const CATALOG_LANGUAGE_ALIASES = {
+  'zh-cn': 'zh-Hans_CN',
+  'zh_cn': 'zh-Hans_CN',
+  'zh-hans': 'zh-Hans_CN',
+  'zh-hans-cn': 'zh-Hans_CN',
+  'zh-hans_cn': 'zh-Hans_CN',
+  'zh_hans_cn': 'zh-Hans_CN',
+  'zh-tw': 'zh-Hant_TW',
+  'zh_tw': 'zh-Hant_TW',
+  'zh-hant': 'zh-Hant_TW',
+  'zh-hant-tw': 'zh-Hant_TW',
+  'zh-hant_tw': 'zh-Hant_TW',
+  'zh_hant_tw': 'zh-Hant_TW',
+  'en-us': 'en-US',
+  'en_us': 'en-US',
+  'ja-jp': 'ja-JP',
+  'ja_jp': 'ja-JP',
+};
+
+/** Normalizes common catalog.language aliases (e.g. zh-CN, zh-Hans-CN) onto preset values. */
+export function normalizeCatalogLanguage(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.trim();
+  if (!s) return '';
+  return CATALOG_LANGUAGE_ALIASES[s.toLowerCase()] || s;
+}
+
 /**
  * Normalizes a cover size input (single positive pixel integer such as "5000",
  * or "{width}x{height}" using x, X, ×, or * with optional spaces) into the
@@ -97,6 +124,7 @@ export const FIELDS = [
     customPlaceholder: 'A language tag, as ko-KR',
     pattern: '^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$',
     patternHint: 'Write a language tag, for example ko-KR.',
+    normalize: normalizeCatalogLanguage,
   },
   {
     key: 'wrapper.enabled',
@@ -924,9 +952,21 @@ export const fieldDisabled = (key, valueOf, opts = {}) => {
 };
 export const sectionFields = (id) => FIELDS.filter((f) => f.section === id);
 
+/** Matches `v` against a field's options, applying `field.normalize` when present. */
+export function matchOption(field, v) {
+  if (!field || !Array.isArray(field.options)) return null;
+  const direct = field.options.find((o) => o.value === v);
+  if (direct) return direct;
+  if (typeof field.normalize === 'function' && typeof v === 'string' && v !== '') {
+    const norm = field.normalize(v);
+    if (norm) return field.options.find((o) => o.value === norm) || null;
+  }
+  return null;
+}
+
 /** A value as the page words it: On/Off, an option's label, a list of labels, a number with its unit. */
 export function valueLabel(field, v) {
-  const label = (x) => (field.options.find((o) => o.value === x) || { label: String(x) }).label;
+  const label = (x) => (matchOption(field, x) || { label: String(x) }).label;
   switch (field.type) {
     case 'switch':
       return v ? 'On' : 'Off';

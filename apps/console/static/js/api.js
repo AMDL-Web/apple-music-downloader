@@ -314,8 +314,9 @@ export const deletePendingAdd = (id) => request('DELETE', `/api/v1/library/pendi
 // The Apple Music account library cache.
 /** {sync_interval_minutes, full_sync_hours, accounts: [{account_id, name, region, default, enabled, available, reason?, state, current?, last_sync?, counts, ...}]}. */
 export const getAppleLibraryStatus = () => request('GET', '/api/v1/apple-library/status');
-/** Starts a full sync of the default account (answers its entry of the status); 409 apple_library_sync_running, 503 apple_library_unavailable. */
-export const syncAppleLibrary = () => request('POST', '/api/v1/apple-library/sync', undefined, { body: { mode: 'full' } });
+/** Starts a full sync of the selected (or default) account (answers its entry of the status); 409 apple_library_sync_running, 503 apple_library_unavailable. */
+export const syncAppleLibrary = (account = '') =>
+  request('POST', '/api/v1/apple-library/sync', undefined, { body: account ? { mode: 'full', account } : { mode: 'full' } });
 /** Previews or enqueues all eligible cached Apple Music library items of one kind (albums, songs, playlists, music-videos). */
 export const downloadAppleLibrary = (body, { signal } = {}) =>
   request('POST', '/api/v1/apple-library/download', undefined, { body, signal });
@@ -323,7 +324,8 @@ export const downloadAppleLibrary = (body, { signal } = {}) =>
 export const listAppleLibrary = (kind, query, { signal } = {}) =>
   request('GET', `/api/v1/apple-library/${encodeURIComponent(kind)}`, query, { signal });
 /** A library playlist's tracks in order (AppleLibraryTracks). */
-export const listAppleLibraryTracks = (id) => request('GET', `/api/v1/apple-library/playlists/${encodeURIComponent(id)}/tracks`);
+export const listAppleLibraryTracks = (id, account = '') =>
+  request('GET', `/api/v1/apple-library/playlists/${encodeURIComponent(id)}/tracks`, account ? { account } : undefined);
 
 /** Stream URLs; StreamClient appends ?cursor=. */
 export const listDRMCredentials = () => request('GET', '/api/v1/drm/credentials');

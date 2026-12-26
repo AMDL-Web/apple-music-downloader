@@ -85,7 +85,7 @@ export function TemplateControl({ field, id, value, losslessFormat, invalid, des
         value=${text}
         autocomplete="off"
         autocapitalize="off"
-        spellcheck="false"
+        spellcheck=${false}
         aria-invalid=${invalid ? 'true' : undefined}
         aria-describedby=${`${described} ${id}-example`}
         onInput=${(e) => {

@@ -223,7 +223,7 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, offl
               ? null
               : html`<div class="form-row">
                   <label class="field-label" for="hook-name">Name</label>
-                  <input id="hook-name" class="field-input mono" autocomplete="off" autocapitalize="off" spellcheck="false" value=${d.name} onInput=${(e) => set({ name: e.currentTarget.value })} />
+                  <input id="hook-name" class="field-input mono" autocomplete="off" autocapitalize="off" spellcheck=${false} value=${d.name} onInput=${(e) => set({ name: e.currentTarget.value })} />
                 </div>`}
             ${editing && !d.replace
               ? html`<div class="hook-target">

@@ -6,6 +6,7 @@ const { doc } = installMiniDom();
 const { html, render } = await import('../static/js/ui/preact.js');
 const { AppContext } = await import('../static/js/ui/components.js');
 const { AppleLibrary } = await import('../static/js/views/library-apple.js');
+const { LibraryPage } = await import('../static/js/views/library.js');
 const { primeStatus } = await import('../static/js/ui/system-status.js');
 
 function mountLibrary(filters, extra = {}) {
@@ -459,5 +460,125 @@ test('album add reconciles overflow resource-only replies and preserves Added wh
     assert.equal(Boolean(row2.querySelector('button')), false, 'failed refresh must not revert accepted album to Add');
   } finally {
     m.unmount();
+  }
+});
+
+test('LibraryPage switches between multiple accounts and forwards account to list, sync, tracks, and bulk download', async (t) => {
+  const calls = { list: [], sync: [], tracks: [], bulk: [] };
+  const navs = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/apple-library/status') {
+      return jsonRes({
+        accounts: [
+          {
+            account_id: 'jp',
+            name: 'jp@example.com',
+            region: 'jp',
+            default: true,
+            enabled: true,
+            available: true,
+            state: 'idle',
+            counts: { albums: 3, songs: 10, playlists: 1, artists: 2, 'music-videos': 0 },
+          },
+          {
+            account_id: 'us',
+            name: 'us@example.com',
+            region: 'us',
+            default: false,
+            enabled: true,
+            available: true,
+            state: 'idle',
+            counts: { albums: 7, songs: 20, playlists: 2, artists: 4, 'music-videos': 1 },
+          },
+        ],
+      });
+    }
+    if (u.pathname === '/api/v1/apple-library/sync' && init.method === 'POST') {
+      calls.sync.push(JSON.parse(init.body));
+      return jsonRes({ account_id: 'us', state: 'idle' });
+    }
+    if (u.pathname === '/api/v1/apple-library/download' && init.method === 'POST') {
+      const body = JSON.parse(init.body);
+      calls.bulk.push(body);
+      return jsonRes({ kind: body.kind, preview: body.preview, total: 1, eligible: 1, queued: body.preview ? 0 : 1 });
+    }
+    if (u.pathname === '/api/v1/apple-library/playlists/p.us-fav/tracks') {
+      calls.tracks.push(u.searchParams.get('account') || '');
+      return jsonRes({ items: [{ position: 0, name: 'US Track', artist_name: 'US Artist', duration_ms: 120000, url: 'https://music.apple.com/us/album/a/1?i=2' }] });
+    }
+    if (u.pathname === '/api/v1/apple-library/playlists') {
+      const acc = u.searchParams.get('account') || '';
+      calls.list.push({ kind: 'playlists', account: acc });
+      return jsonRes({ items: [{ id: 'p.us-fav', name: 'US Favs', catalog_id: '', url: '' }], total: 1 });
+    }
+    if (u.pathname === '/api/v1/apple-library/albums') {
+      const acc = u.searchParams.get('account') || '';
+      calls.list.push({ kind: 'albums', account: acc });
+      return jsonRes({
+        items: [{ id: `l.${acc || 'jp'}`, catalog_id: acc === 'us' ? '200' : '100', name: acc === 'us' ? 'US Album' : 'JP Album', url: `https://music.apple.com/${acc || 'jp'}/album/a/1` }],
+        total: 1,
+      });
+    }
+    return jsonRes({ items: [], total: 0 });
+  });
+
+  primeStatus('accounts', { accounts: [] });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const app = {
+    navigate: (h) => navs.push(h),
+    toast() {},
+    announce() {},
+    subscribeFeed: () => () => {},
+    epoch: 0,
+    recordsStamp: 0,
+  };
+  const draw = (params) => {
+    render(html`<${AppContext.Provider} value=${app}><${LibraryPage} route=${{ page: 'library', params }} /></${AppContext.Provider}>`, host);
+  };
+  try {
+    draw({});
+    const switcher = await waitFor(() => host.querySelector('.library-account-select'), { label: 'account switcher rendered' });
+    assert.equal(switcher.value, 'jp');
+    assert.match(host.querySelector('.library-account-label')?.textContent || '', /jp@example\.com · JP/);
+
+    // Switch to non-default US account.
+    switcher.value = 'us';
+    switcher.fire('change');
+    assert.equal(navs.at(-1), '#/library?account=us');
+
+    draw({ account: 'us' });
+    await waitFor(() => host.textContent.includes('US Album'), { label: 'US albums loaded' });
+    assert.equal(calls.list.some((c) => c.kind === 'albums' && c.account === 'us'), true);
+    assert.match(host.querySelector('.library-account-label')?.textContent || '', /us@example\.com · US/);
+
+    // Switching kind preserves account=us.
+    const playlistsTab = host.querySelectorAll('.seg-btn').find((b) => b.textContent.includes('Playlists'));
+    playlistsTab.click();
+    assert.equal(navs.at(-1), '#/library?account=us&kind=playlists');
+
+    // Sync now passes account: 'us'.
+    host.querySelectorAll('button').find((b) => b.textContent.includes('Sync now')).click();
+    await waitFor(() => calls.sync.length === 1, { label: 'US sync posted' });
+    assert.deepEqual(calls.sync[0], { mode: 'full', account: 'us' });
+
+    // Bulk download passes account: 'us'.
+    host.querySelectorAll('button').find((b) => b.textContent.includes('Download all albums')).click();
+    await waitFor(() => calls.bulk.length >= 1, { label: 'US bulk preview posted' });
+    assert.equal(calls.bulk[0].account, 'us');
+
+    // Library-only playlist tracks pass account=us.
+    draw({ account: 'us', kind: 'playlists' });
+    const tracksBtn = await waitFor(
+      () => host.querySelectorAll('button').find((b) => b.textContent.includes('Tracks')),
+      { label: 'US playlist tracks button' },
+    );
+    tracksBtn.click();
+    await waitFor(() => calls.tracks.length === 1, { label: 'US playlist tracks requested' });
+    assert.equal(calls.tracks[0], 'us');
+  } finally {
+    render(null, host);
+    host.remove();
   }
 });

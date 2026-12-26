@@ -43,13 +43,31 @@ export function regionTag(storefront, info) {
   return (storefront || info.fallback || '').toUpperCase();
 }
 
+/** All accounts returned by GET /apple-library/status, [] when missing. */
+export function appleAccounts(status) {
+  return status && Array.isArray(status.accounts) ? status.accounts.filter((a) => a && a.account_id) : [];
+}
+
 /**
  * The entry the single-account views read from GET /apple-library/status:
  * the default account's, else the first, else null.
  */
 export function defaultAppleAccount(status) {
-  const list = status && Array.isArray(status.accounts) ? status.accounts : [];
+  const list = appleAccounts(status);
   return list.find((a) => a && a.enabled && a.default) || list.find((a) => a && a.enabled) || list.find((a) => a && a.default) || list[0] || null;
+}
+
+/**
+ * The account selected from GET /apple-library/status: the entry matching
+ * `accountId` when present, else defaultAppleAccount(status).
+ */
+export function selectAppleAccount(status, accountId = '') {
+  const list = appleAccounts(status);
+  if (accountId) {
+    const hit = list.find((a) => a.account_id === accountId);
+    if (hit) return hit;
+  }
+  return defaultAppleAccount(status);
 }
 
 /**
@@ -86,6 +104,6 @@ export function librarySyncLines(sync) {
     if (!a.enabled) text = 'off';
     else if (a.last_error) text = keysToLabels(a.last_error);
     else text = [a.anchor_size > 0 ? `${a.anchor_size} tracks seen` : 'not anchored yet', a.total_submitted > 0 ? `${a.total_submitted} albums since start` : ''].filter(Boolean).join(' · ');
-    return { id: a.account_id, label: prefix, text, role: a.enabled && a.last_error ? 'danger' : undefined };
+    return { id: a.account_id, label: prefix, enabled: Boolean(a.enabled), text, role: a.enabled && a.last_error ? 'danger' : undefined };
   });
 }

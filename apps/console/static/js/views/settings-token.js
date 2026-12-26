@@ -16,7 +16,7 @@ export function TokenControl({ id, value, invalid, described, onChange }) {
       placeholder="Paste the token"
       autocomplete="off"
       autocapitalize="off"
-      spellcheck="false"
+      spellcheck=${false}
       aria-invalid=${invalid ? 'true' : undefined}
       aria-describedby=${described}
       onInput=${(e) => onChange(e.currentTarget.value)}
