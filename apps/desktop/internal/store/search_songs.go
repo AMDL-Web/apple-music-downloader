@@ -91,7 +91,7 @@ func (s *Store) songsMoved(ref domain.ResourceRef) {
 			watched[h.ID] = h.URL
 		}
 	}
-	c, ctx, gen, term, storefront := s.client, s.ctx, q.gen, q.Term, s.searchStorefrontFor(q.Term)
+	c, ctx, gen, term, storefront := s.client, s.searchContext(), q.gen, q.Term, s.searchStorefrontFor(q.Term)
 	q.songReading++
 	go func() {
 		// amp-api answers 50 hits a page at most, and the songs shown
@@ -111,6 +111,9 @@ func (s *Store) songsMoved(ref domain.ResourceRef) {
 		// return, as the ranking moves between reads, is looked up itself.
 		looked := map[string]*domain.ResourceMark{}
 		for id, url := range watched {
+			if ctx.Err() != nil {
+				return
+			}
 			if h, ok := read[id]; ok && h.Resource != nil {
 				continue
 			}

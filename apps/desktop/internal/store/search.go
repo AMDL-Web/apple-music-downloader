@@ -95,10 +95,12 @@ type Search struct {
 	// with when each left.
 	Starting map[string]time.Time
 
-	want  string
-	key   string
-	gen   int
-	cache *lru[client.SearchResult]
+	want   string
+	key    string
+	gen    int
+	ctx    context.Context
+	cancel context.CancelFunc
+	cache  *lru[client.SearchResult]
 	// sent maps a HitKey to the job a download from here started.
 	sent map[string]string
 	// gone holds the jobs deleted while the app watched.
@@ -175,20 +177,45 @@ func SearchTerm(text string, hasLinks bool) (term string, tooLong bool) {
 // HitKey is the key a hit is tracked by: its type and id, as a job of it is.
 func HitKey(h client.SearchHit) string { return h.Type + ":" + h.ID }
 
+// stopReads invalidates posted callbacks as well as aborting all requests
+// for the previous query, including paging and background refreshes.
+func (q *Search) stopReads() {
+	q.gen++
+	if q.cancel != nil {
+		q.cancel()
+		q.ctx, q.cancel = nil, nil
+	}
+	q.songReading = 0
+}
+
+// Cached answers can start a new generation with just a group read.
+func (s *Store) searchContext() context.Context {
+	q := &s.Search
+	if q.ctx == nil {
+		q.ctx, q.cancel = context.WithCancel(s.ctx)
+	}
+	return q.ctx
+}
+
 // WantSearch asks for term's hits. A new term starts once typing pauses,
 // a cached answer comes back at once, and "" clears the search.
-func (s *Store) WantSearch(term string) {
+func (s *Store) WantSearch(term string) { s.wantSearch(term, false) }
+
+// SearchNow commits a selected completion without the typing pause.
+func (s *Store) SearchNow(term string) { s.wantSearch(term, true) }
+
+func (s *Store) wantSearch(term string, immediate bool) {
 	q := &s.Search
-	if term == q.want {
+	if term == q.want && !(immediate && q.Status == SearchLoading && q.Sent.IsZero()) {
 		s.followSearchOwner()
 		return
 	}
 	q.want = term
-	q.gen++
+	q.stopReads()
 	// A new term shows its own hits, not the artist opened from the last.
 	s.OpenArtist("")
 	if term == "" {
-		*q = Search{Region: q.Region, cache: q.cache, emptyProbed: q.emptyProbed, sent: q.sent, gone: q.gone, songWatch: q.songWatch, Starting: q.Starting, Artist: q.Artist, Album: q.Album, songReading: q.songReading, want: term, gen: q.gen}
+		*q = Search{Region: q.Region, cache: q.cache, emptyProbed: q.emptyProbed, sent: q.sent, gone: q.gone, songWatch: q.songWatch, Starting: q.Starting, Artist: q.Artist, Album: q.Album, want: term, gen: q.gen}
 		s.markDirty(DirtySearch)
 		return
 	}
@@ -200,10 +227,14 @@ func (s *Store) WantSearch(term string) {
 		s.markDirty(DirtySearch)
 		return
 	}
+	if immediate {
+		s.startSearch(term)
+		return
+	}
 	// The list keeps its height while typing pauses.
 	q.Term, q.Status, q.Stale, q.Err, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", nil, time.Time{}
 	s.markDirty(DirtySearch)
-	gen, ctx := q.gen, s.ctx
+	gen, ctx := q.gen, s.searchContext()
 	s.after(searchDelay, func() {
 		s.postIf(ctx, func() {
 			if s.Search.gen == gen {
@@ -216,7 +247,7 @@ func (s *Store) WantSearch(term string) {
 // RetrySearch searches the current term again after an error.
 func (s *Store) RetrySearch() {
 	if q := &s.Search; q.Status == SearchFailed && q.Term != "" {
-		q.gen++
+		q.stopReads()
 		s.startSearch(q.Term)
 	}
 }
@@ -226,11 +257,11 @@ func (s *Store) startSearch(term string) {
 	q.key = s.searchKey(term)
 	q.Term, q.Status, q.Stale, q.Err, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", nil, s.now()
 	s.markDirty(DirtySearch)
-	c, ctx, gen, storefront := s.client, s.ctx, q.gen, s.searchStorefrontFor(term)
-	if c == nil {
+	if s.client == nil {
 		q.Status, q.Stale, q.Err = SearchFailed, false, locales.StoreNotConnected()
 		return
 	}
+	c, ctx, gen, storefront := s.client, s.searchContext(), q.gen, s.searchStorefrontFor(term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Limit: SearchFirst})
 		s.postIf(ctx, func() { s.applySearch(gen, term, r, err) })
@@ -242,8 +273,10 @@ func (s *Store) followSearchOwner() {
 		return
 	}
 	q := &s.Search
-	// Only results published by a store read have an owner to compare.
-	if q.Status == SearchReady && q.key != "" {
+	// Let an anonymous startup read finish so publicFirstPage can adopt it.
+	// A request already bound to an account must stop as soon as it moves.
+	ownedRead := q.Status == SearchLoading && !strings.HasPrefix(q.key, "\x00")
+	if q.key != "" && (q.Status == SearchReady || ownedRead) {
 		s.restartMovedSearch(q.Term)
 	}
 	a := &q.Artist
@@ -259,7 +292,7 @@ func (s *Store) restartMovedSearch(term string) bool {
 	if q.key == s.searchKey(term) {
 		return false
 	}
-	q.gen++
+	q.stopReads()
 	q.Result = nil
 	if !s.showCachedSearch(term) {
 		s.startSearch(term)
@@ -291,9 +324,7 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 	}
 	q.Status, q.Result, q.Stale, q.Err = SearchReady, &r, false, ""
 	s.markDirty(DirtySearch)
-	if q.Focus == "music-videos" {
-		s.ensureFocusedGroup(q.Focus)
-	}
+	s.ensureMusicVideos()
 }
 
 // MoreSearch reads group's next page and adds it after the hits shown.
@@ -309,7 +340,7 @@ func (s *Store) MoreSearch(group string) {
 		if q.emptyProbed != nil {
 			q.emptyProbed.drop(emptyProbeKey(q.key, group))
 		}
-		s.ensureFocusedGroup(group)
+		s.ensureMusicVideos()
 		return
 	}
 	if g == nil || g.NextOffset == 0 || s.client == nil || s.restartMovedSearch(q.Term) {
@@ -320,7 +351,7 @@ func (s *Store) MoreSearch(group string) {
 	}
 	q.More[group] = PageLoading
 	s.markDirty(DirtySearch)
-	c, ctx, gen, term, offset, storefront := s.client, s.ctx, q.gen, q.Term, g.NextOffset, s.searchStorefrontFor(q.Term)
+	c, ctx, gen, term, offset, storefront := s.client, s.searchContext(), q.gen, q.Term, g.NextOffset, s.searchStorefrontFor(q.Term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Types: []string{group}, Offset: offset, Limit: SearchMore})
 		s.postIf(ctx, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
@@ -406,18 +437,20 @@ func (s *Store) FocusGroup(group string) {
 		s.Search.Focus = group
 		s.markDirty(DirtySearch)
 	}
-	if group == "music-videos" {
-		s.ensureFocusedGroup(group)
-	}
+	s.ensureMusicVideos()
 }
 
 func emptyProbeKey(searchKey, group string) string { return searchKey + "\x00" + group }
 
-// ensureFocusedGroup runs a single type-scoped search when Apple's multi-type
-// catalog search omitted music-videos for a query dominated by other types.
-func (s *Store) ensureFocusedGroup(group string) {
+// Apple can omit videos from mixed results. Probe in the background only
+// when the overview has other hits or the person explicitly chose videos.
+func (s *Store) ensureMusicVideos() {
+	const group = "music-videos"
 	q := &s.Search
-	if group != "music-videos" || q.Status != SearchReady || q.Result == nil || s.client == nil || q.More[group] != PageIdle {
+	if q.Status != SearchReady || q.Result == nil || s.client == nil || q.More[group] != PageIdle {
+		return
+	}
+	if q.Focus != group && (q.Focus != "" || NoHits(q.Result)) {
 		return
 	}
 	if _, isISRC := StandaloneISRC(q.Term); isISRC {
@@ -439,7 +472,7 @@ func (s *Store) ensureFocusedGroup(group string) {
 	}
 	q.More[group] = PageLoading
 	s.markDirty(DirtySearch)
-	c, ctx, gen, term, storefront := s.client, s.ctx, q.gen, q.Term, s.searchStorefrontFor(q.Term)
+	c, ctx, gen, term, storefront := s.client, s.searchContext(), q.gen, q.Term, s.searchStorefrontFor(q.Term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Types: []string{group}, Limit: SearchMore})
 		s.postIf(ctx, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })

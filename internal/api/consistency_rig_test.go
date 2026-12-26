@@ -321,6 +321,10 @@ func (c *simCatalog) Artist(context.Context, string, string) (applemusic.Artist,
 }
 
 // Search answers every term with every album and every song.
+func (c *simCatalog) SearchSuggestions(context.Context, string, string, int) ([]string, error) {
+	return nil, nil
+}
+
 func (c *simCatalog) Search(context.Context, string, string, []applemusic.SearchType, int, int, string) (applemusic.SearchResults, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -211,6 +211,7 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("DELETE /api/v1/downloads/{id}", b.remove)
 	m.HandleFunc("POST /api/v1/lookup", b.lookup)
 	m.HandleFunc("GET /api/v1/search", b.search)
+	m.HandleFunc("GET /api/v1/search/suggestions", b.searchSuggestions)
 	m.HandleFunc("GET /api/v1/artists/{id}/albums", b.artistAlbums)
 	m.HandleFunc("GET /api/v1/albums/{id}", b.album)
 	m.HandleFunc("GET /api/v1/playlists/{id}", b.playlist)

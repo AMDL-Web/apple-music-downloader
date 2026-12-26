@@ -21,7 +21,7 @@ const ARTISTS = new Map();
  * retry, artistMore, artistRetry, runNow, markOf, recordSent}.
  * `subscribeFeed` keeps the record marks live.
  */
-export function useSearch({ term, debounced, artistId, storefront = '', epoch, subscribeFeed }) {
+export function useSearch({ term, debounced, group, artistId, storefront = '', epoch, subscribeFeed }) {
   const [, setTick] = useState(0);
   const rerender = () => setTick((n) => n + 1);
   const searcher = useRef(null);
@@ -54,6 +54,11 @@ export function useSearch({ term, debounced, artistId, storefront = '', epoch, s
   const [songs, setSongs] = useState(() => new Map());
   const search = searcher.current.state();
   const artist = artists.current.state();
+  useEffect(() => {
+    if (!group && !artistId && search.status === 'ready' && search.term === term && search.storefront === storefront) {
+      searcher.current.ensureOverview();
+    }
+  }, [group, artistId, term, storefront, search.status, search.term, search.storefront, search.data]);
   useEffect(
     () =>
       subscribeFeed((batch) => {

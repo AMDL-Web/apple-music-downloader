@@ -91,7 +91,7 @@ func (c *CatalogClient) ChartSongs(ctx context.Context, storefront string, limit
 	for _, chart := range body.Results.Songs {
 		for _, res := range chart.Data {
 			if res != nil {
-				out = append(out, mapSearchSong(res))
+				out = append(out, mapSearchSong(nil, res))
 			}
 		}
 	}

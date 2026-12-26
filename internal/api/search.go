@@ -55,6 +55,7 @@ type searchHit struct {
 	ArtistCredits      []applemusic.ArtistCredit `json:"artist_credits,omitempty"`
 	AlbumName          string                    `json:"album_name,omitempty"`
 	AlbumID            string                    `json:"album_id,omitempty"`
+	LyricSnippet       string                    `json:"lyric_snippet,omitempty"`
 	ReleaseDate        string                    `json:"release_date,omitempty"`
 	Genre              string                    `json:"genre,omitempty"`
 	TrackCount         int                       `json:"track_count,omitempty"`
@@ -199,16 +200,62 @@ func hitURL(kind applemusic.URLType, storefront, id, appleURL string) string {
 	return u.String()
 }
 
+func parseSearchTerm(q url.Values) (string, error) {
+	term := strings.Join(strings.Fields(q.Get("term")), " ")
+	if term == "" {
+		return "", fmt.Errorf("term is required")
+	}
+	if utf8.RuneCountInString(term) > searchMaxTermRunes {
+		return "", fmt.Errorf("term must be at most %d characters", searchMaxTermRunes)
+	}
+	return term, nil
+}
+
+type suggestionsResponse struct {
+	Term        string   `json:"term"`
+	Storefront  string   `json:"storefront"`
+	Suggestions []string `json:"suggestions"`
+}
+
+func (s *Server) searchSuggestions(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	term, err := parseSearchTerm(q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+		return
+	}
+	storefront, err := s.browseStorefront(q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+		return
+	}
+	limit := 6
+	if q.Has("limit") {
+		limit, err = strconv.Atoi(q.Get("limit"))
+		if err != nil || limit < 1 || limit > 10 {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "limit must be an integer between 1 and 10")
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
+	defer cancel()
+	terms, err := s.catalog.SearchSuggestions(ctx, storefront, term, limit)
+	if err != nil {
+		s.writeCatalogError(ctx, w, r, err, searchTimeout, nil, "search suggestions failed", "storefront", storefront)
+		return
+	}
+	if terms == nil {
+		terms = []string{}
+	}
+	writeJSON(w, http.StatusOK, suggestionsResponse{Term: term, Storefront: storefront, Suggestions: terms})
+}
+
 // search answers GET /search: one page of catalog hits per requested group.
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	term := strings.Join(strings.Fields(q.Get("term")), " ")
-	if term == "" {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "term is required")
-		return
-	}
-	if utf8.RuneCountInString(term) > searchMaxTermRunes {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("term must be at most %d characters", searchMaxTermRunes))
+	term, err := parseSearchTerm(q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
 		return
 	}
 	types, err := parseSearchTypes(q)
@@ -310,7 +357,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		switch t {
 		case applemusic.SearchSongs:
 			for _, song := range res.Songs {
-				group.Items = append(group.Items, songHit(storefront, song))
+				hit := songHit(storefront, song)
+				hit.LyricSnippet = res.LyricSnippets[song.ID]
+				group.Items = append(group.Items, hit)
 			}
 			resp.Songs = group
 		case applemusic.SearchAlbums:

@@ -311,3 +311,33 @@ test('the arrow keys move among the hits by where they are drawn', () => {
   assert.equal(nextStop(stops, 4, 'End'), 7);
   assert.equal(nextStop(stops, 1, 'Enter'), 1);
 });
+
+test('overview probes missing videos only for hits and caches successful empty probes', async () => {
+  const net = fakeNet();
+  const cache = new Map([['jp\0query', answer('query')], ['none', {}], ['isrc:USUM71703861', answer('isrc:USUM71703861')]]);
+  const s = createSearcher({ search: net.fn, cache });
+  for (const term of ['none', 'isrc:USUM71703861']) {
+    s.run(term);
+    s.ensureOverview();
+  }
+  s.run('query', 'jp');
+  s.ensureOverview();
+  s.ensureOverview();
+  await tick();
+  assert.equal(net.calls.length, 1);
+  assert.deepEqual(net.calls[0].args[0], { term: 'query', storefront: 'jp', types: 'music-videos', limit: SEARCH_MORE });
+  s.run('');
+  assert.ok(net.calls[0].signal.aborted);
+  s.run('query', 'jp');
+  s.ensureOverview();
+  await tick();
+  net.calls[1].resolve({ music_videos: { items: [] } });
+  await settle();
+  s.run('');
+  s.run('query', 'jp');
+  s.ensureOverview();
+  s.ensureGroup('music_videos');
+  await tick();
+  assert.equal(net.calls.length, 2);
+  assert.equal(s.state().status, 'ready');
+});

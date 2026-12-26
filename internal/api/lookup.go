@@ -28,6 +28,7 @@ type CatalogService interface {
 	Playlist(ctx context.Context, storefront, id, mediaUserToken string) (applemusic.Collection, error)
 	Station(ctx context.Context, storefront, id string) (applemusic.StationInfo, error)
 	Artist(ctx context.Context, storefront, id string) (applemusic.Artist, error)
+	SearchSuggestions(ctx context.Context, storefront, term string, limit int) ([]string, error)
 	Search(ctx context.Context, storefront, term string, types []applemusic.SearchType, limit, offset int, mediaUserToken string) (applemusic.SearchResults, error)
 	ArtistAlbumsPage(ctx context.Context, storefront, id string, limit, offset int) (applemusic.AlbumPage, error)
 	ArtistDiscography(ctx context.Context, storefront, id string) (applemusic.ArtistDiscography, error)

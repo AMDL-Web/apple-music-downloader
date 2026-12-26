@@ -54,6 +54,7 @@ func decodeBody(t *testing.T, body []byte) map[string]any {
 func TestSearchReturnsOneGroupPerType(t *testing.T) {
 	t.Parallel()
 	catalog := &fakeCatalog{t: t, search: sampleSearch()}
+	catalog.search.LyricSnippets = map[string]string{"6814997425": "matched line"}
 	server := newLookupServer(t, catalog, func(c *config.Config) { c.Catalog.DefaultStorefront = "us" })
 	recorder := requestJSON(t, server, http.MethodGet, "/api/v1/search?term=%20Taylor%20%20Swift%20", "")
 	if recorder.Code != http.StatusOK {
@@ -68,7 +69,7 @@ func TestSearchReturnsOneGroupPerType(t *testing.T) {
 		"term": "Taylor Swift", "storefront": "us",
 		"songs": map[string]any{
 			"items": []any{map[string]any{
-				"id": "6814997425", "type": "song", "name": "Patient Zero",
+				"id": "6814997425", "type": "song", "name": "Patient Zero", "lyric_snippet": "matched line",
 				"url":         "https://music.apple.com/us/song/patient-zero/6814997425",
 				"artwork_url": "https://is1-ssl.mzstatic.com/a/{w}x{h}bb.jpg", "artwork_bg_color": "101010",
 				"artwork_text_color1": "f1f1f1", "artwork_text_color2": "e2e2e2", "artwork_text_color3": "d3d3d3", "artwork_text_color4": "c4c4c4",
@@ -351,4 +352,21 @@ func TestConcurrentArtistPagesShareOneSnapshot(t *testing.T) {
 			t.Fatalf("fetches=%d", catalog.calls.Load())
 		}
 	})
+}
+
+func TestSuggestionsNormalizeAndBoundQuery(t *testing.T) {
+	t.Parallel()
+	catalog := &fakeCatalog{t: t}
+	server := newLookupServer(t, catalog, func(c *config.Config) { c.Catalog.DefaultStorefront = "us" })
+	for _, limit := range []string{"11", "-1", "x", "1.5", ""} {
+		rec := requestJSON(t, server, http.MethodGet, "/api/v1/search/suggestions?term=a&limit="+limit, "")
+		if rec.Code != http.StatusBadRequest || decodeBody(t, rec.Body.Bytes())["error"].(map[string]any)["code"] != "invalid_request" {
+			t.Fatalf("limit %q: %d %s", limit, rec.Code, rec.Body)
+		}
+	}
+	rec := requestJSON(t, server, http.MethodGet, "/api/v1/search/suggestions?term=+a++b+", "")
+	body := decodeBody(t, rec.Body.Bytes())
+	if !reflect.DeepEqual(catalog.calls, []string{"suggestions us/a b 6"}) || body["term"] != "a b" || body["storefront"] != "us" || !reflect.DeepEqual(body["suggestions"], []any{}) {
+		t.Fatalf("catalog calls = %v, body = %v", catalog.calls, body)
+	}
 }

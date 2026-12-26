@@ -164,8 +164,8 @@ func FuzzSearchAndChartResourceMapping(f *testing.F) {
 		if err := json.Unmarshal(raw, &res); err != nil {
 			return
 		}
-		song := mapSearchSong(&res)
-		album := mapSearchAlbum(&res)
+		song := mapSearchSong(nil, &res)
+		album := mapSearchAlbum(nil, &res)
 		playlist := mapSearchPlaylist(&res)
 		artist := mapSearchArtist(&res)
 

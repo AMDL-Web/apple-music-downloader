@@ -3287,6 +3287,36 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorResponse'}
+  /api/v1/search/suggestions:
+    get:
+      tags: [Search]
+      operationId: searchSuggestions
+      summary: Complete a catalog search term
+      parameters:
+        - name: term
+          in: query
+          required: true
+          description: Up to 200 characters after trimming and collapsing whitespace.
+          schema: {type: string, minLength: 1, maxLength: 200}
+        - $ref: '#/components/parameters/BrowseStorefront'
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 10, default: 6}
+      responses:
+        '200':
+          description: Suggested terms in catalog order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchSuggestions'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        default:
+          description: Upstream catalog error or timeout.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/search:
     get:
       tags: [Search]
@@ -9373,6 +9403,16 @@ components:
               description: >-
                 The record holding the link's album, playlist or song (for a song,
                 its album record with song_state); absent when amdl has none.
+    SearchSuggestions:
+      type: object
+      required: [term, storefront, suggestions]
+      properties:
+        term: {type: string}
+        storefront: {type: string}
+        suggestions:
+          type: array
+          maxItems: 10
+          items: {type: string}
     SearchResponse:
       type: object
       required: [term, storefront]
@@ -9537,6 +9577,9 @@ components:
               description: Primary Apple Music catalog artist id, when included by the catalog.
             artist_credits:
               $ref: '#/components/schemas/ArtistCredits'
+            lyric_snippet:
+              type: string
+              description: Plain text of the matched lyric fragment, when supplied by Apple Music.
             album_name: {type: string}
             album_id:
               type: string

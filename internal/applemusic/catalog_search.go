@@ -35,7 +35,10 @@ var SearchTypes = []SearchType{SearchSongs, SearchAlbums, SearchPlaylists, Searc
 // holds only the hits Apple answered for (songs, albums and playlists, and
 // only when the search carried a usable media-user-token).
 type SearchResults struct {
-	Songs         []Song
+	Songs []Song
+	// LyricSnippets holds query-specific matches by song ID, separate from
+	// the shared ampapi.Song used for catalog metadata and playback.
+	LyricSnippets map[string]string
 	Albums        []Collection
 	Playlists     []Collection
 	Artists       []Artist
@@ -105,10 +108,12 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 		})
 	}
 	resp, err := c.api.Search(ctx, storefront, term, ampapi.SearchOptions{
-		Types:          names,
-		Limit:          limit,
-		Offset:         offset,
-		MediaUserToken: mediaUserToken,
+		Types:           names,
+		Mapped:          true,
+		LyricHighlights: true,
+		Limit:           limit,
+		Offset:          offset,
+		MediaUserToken:  mediaUserToken,
 	})
 	if err != nil {
 		return SearchResults{TokenRejected: rejected}, cleanAMPAPIError(err)
@@ -122,22 +127,29 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 		if group.NextOffset > 0 {
 			out.NextOffset[typ] = group.NextOffset
 		}
-		for _, raw := range resp.All(group.Data) {
-			if raw.Type != string(typ) {
+		for _, ref := range group.Data {
+			raw := resp.Resolve(ref)
+			if raw == nil || raw.Type != string(typ) {
 				continue
 			}
 			switch typ {
 			case SearchSongs:
-				out.Songs = append(out.Songs, mapSearchSong(raw))
+				out.Songs = append(out.Songs, mapSearchSong(&resp.Document, raw))
+				if snippet := ref.Meta.LyricSnippet(); snippet != "" {
+					if out.LyricSnippets == nil {
+						out.LyricSnippets = make(map[string]string)
+					}
+					out.LyricSnippets[raw.ID] = snippet
+				}
 			case SearchAlbums:
-				out.Albums = append(out.Albums, mapSearchAlbum(raw))
+				out.Albums = append(out.Albums, mapSearchAlbum(&resp.Document, raw))
 			case SearchPlaylists:
 				out.Playlists = append(out.Playlists, mapSearchPlaylist(raw))
 			case SearchArtists:
 				out.Artists = append(out.Artists, mapSearchArtist(raw))
 				continue
 			case SearchMusicVideos:
-				out.MusicVideos = append(out.MusicVideos, mapSearchSong(raw))
+				out.MusicVideos = append(out.MusicVideos, mapSearchSong(&resp.Document, raw))
 			}
 			if a := raw.Attrs(); mediaUserToken != "" && !rejected && a.InLibraryKnown {
 				if out.InLibrary[typ] == nil {
@@ -149,6 +161,25 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 	}
 	c.notePlayback(storefront, out.Songs...)
 	return out, nil
+}
+
+// SearchSuggestions returns anonymous completion terms in Apple's order.
+func (c *CatalogClient) SearchSuggestions(ctx context.Context, storefront, term string, limit int) ([]string, error) {
+	key := catalogCacheKey{kind: "suggestions", storefront: storefront, language: c.cfg.Language, id: fmt.Sprintf("%d:%s", limit, term)}
+	val, err := c.cache.Do(ctx, key, suggestionsCacheTTL, suggestionsCacheBytes, func(ctx context.Context) (any, error) {
+		terms, err := c.api.SearchSuggestions(ctx, storefront, term, ampapi.SearchSuggestionsOptions{Limit: limit})
+		if err != nil {
+			return nil, cleanAMPAPIError(err)
+		}
+		if limit > 0 && len(terms) > limit {
+			terms = slices.Clone(terms[:limit])
+		}
+		return terms, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(val.([]string)), nil
 }
 
 // ArtistAlbumsPage reads limit of an artist's albums from offset, in the order
@@ -188,7 +219,23 @@ func resourceArtistCredits(data []*ampapi.Resource) []ArtistCredit {
 	return credits
 }
 
-func mapSearchSong(raw *ampapi.Resource) Song {
+// A relationship may still identify a catalog item when Apple omitted
+// its attributes from the map. Preserve that ID and the original order.
+func searchRelated(doc *ampapi.Document, raw *ampapi.Resource, name string) []*ampapi.Resource {
+	refs := raw.Related(name).Data
+	if doc == nil || len(doc.Resources) == 0 {
+		return refs
+	}
+	data := slices.Clone(refs)
+	for i, ref := range refs {
+		if resolved := doc.Resolve(ref); resolved != nil {
+			data[i] = resolved
+		}
+	}
+	return data
+}
+
+func mapSearchSong(doc *ampapi.Document, raw *ampapi.Resource) Song {
 	a := raw.Attrs()
 	hasTimeSynced := a.HasTimeSyncedLyrics != nil && *a.HasTimeSyncedLyrics
 	plainLyricsOnly := a.HasLyrics && a.HasTimeSyncedLyrics != nil && !*a.HasTimeSyncedLyrics
@@ -200,7 +247,7 @@ func mapSearchSong(raw *ampapi.Resource) Song {
 	if a.ExtendedAssetURLs != nil {
 		enhHLS = a.ExtendedAssetURLs.EnhancedHLS
 	}
-	artistsData := raw.Related("artists").Data
+	artistsData := searchRelated(doc, raw, "artists")
 	s := Song{
 		ID:                 raw.ID,
 		Name:               a.Name,
@@ -228,13 +275,13 @@ func mapSearchSong(raw *ampapi.Resource) Song {
 		URL:                a.URL,
 	}
 	s.ExtendedAssetURLsKnown = a.ExtendedAssetURLs != nil
-	if rel := raw.Related("albums"); len(rel.Data) > 0 && rel.Data[0] != nil {
-		al := rel.Data[0]
+	if albums := searchRelated(doc, raw, "albums"); len(albums) > 0 && albums[0] != nil {
+		al := albums[0]
 		aa := al.Attrs()
 		s.AlbumID = al.ID
 		s.AlbumArtist = aa.ArtistName
 		if !aa.IsCompilation {
-			s.AlbumArtists = resourceArtistNames(al.Related("artists").Data)
+			s.AlbumArtists = resourceArtistNames(searchRelated(doc, al, "artists"))
 		}
 		s.AlbumRelease = aa.ReleaseDate
 		if aa.Artwork != nil {
@@ -257,21 +304,21 @@ func mapSearchSong(raw *ampapi.Resource) Song {
 	return s
 }
 
-func mapSearchAlbum(raw *ampapi.Resource) Collection {
+func mapSearchAlbum(doc *ampapi.Document, raw *ampapi.Resource) Collection {
 	a := raw.Attrs()
 	var artistID, artistArt, artistURL string
 	var artists []string
 	var credits []ArtistCredit
-	if rel := raw.Related("artists"); len(rel.Data) > 0 && rel.Data[0] != nil {
-		ar := rel.Data[0]
+	if related := searchRelated(doc, raw, "artists"); len(related) > 0 && related[0] != nil {
+		ar := related[0]
 		artistID = ar.ID
 		if ar.Attrs().Artwork != nil {
 			artistArt = ar.Attrs().Artwork.URL
 		}
 		artistURL = ar.Attrs().URL
-		credits = resourceArtistCredits(rel.Data)
+		credits = resourceArtistCredits(related)
 		if !a.IsCompilation {
-			artists = resourceArtistNames(rel.Data)
+			artists = resourceArtistNames(related)
 		}
 	}
 	artistURL = firstNonEmpty(artistURL, a.ArtistURL)

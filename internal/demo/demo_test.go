@@ -228,6 +228,15 @@ func TestCancelAndRetry(t *testing.T) {
 	}
 }
 
+func TestSearchSuggestions(t *testing.T) {
+	t.Parallel()
+	_, c, _ := newDemo(t)
+	r, err := c.SearchSuggestions(t.Context(), "  GLass  ", "jp", 1)
+	if err != nil || r.Term != "GLass" || r.Storefront != "jp" || !slices.Equal(r.Suggestions, []string{"Glass Weather"}) {
+		t.Fatalf("suggestions = %+v, err = %v", r, err)
+	}
+}
+
 func TestSearchAlbumAndArtist(t *testing.T) {
 	_, c, _ := newDemo(t)
 	ctx := context.Background()

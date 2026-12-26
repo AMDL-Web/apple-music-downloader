@@ -43,6 +43,7 @@ type SearchHit struct {
 	ArtistCredits      []ArtistCredit `json:"artist_credits,omitempty"`
 	AlbumName          string         `json:"album_name,omitempty"`
 	AlbumID            string         `json:"album_id,omitempty"`
+	LyricSnippet       string         `json:"lyric_snippet,omitempty"`
 	ReleaseDate        string         `json:"release_date,omitempty"`
 	Genre              string         `json:"genre,omitempty"`
 	TrackCount         int            `json:"track_count,omitempty"`
@@ -121,6 +122,22 @@ func (q PageQuery) values() url.Values {
 		v.Set("offset", strconv.Itoa(q.Offset))
 	}
 	return v
+}
+
+// SearchSuggestions is a list of completion terms in catalog order.
+type SearchSuggestions struct {
+	Term        string   `json:"term"`
+	Storefront  string   `json:"storefront"`
+	Suggestions []string `json:"suggestions"`
+}
+
+// SearchSuggestions completes term in storefront. A zero limit requests the default six.
+func (c *Client) SearchSuggestions(ctx context.Context, term, storefront string, limit int) (SearchSuggestions, error) {
+	v := PageQuery{Storefront: storefront, Limit: limit}.values()
+	v.Set("term", term)
+	var r SearchSuggestions
+	err := c.do(ctx, http.MethodGet, "/api/v1/search/suggestions", v, nil, &r)
+	return r, err
 }
 
 // Search reads one page of catalog hits per group with GET /api/v1/search.

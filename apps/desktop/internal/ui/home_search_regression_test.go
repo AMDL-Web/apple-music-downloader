@@ -499,3 +499,55 @@ func TestFocusedGroupPaginationLayoutGate(t *testing.T) {
 		t.Fatalf("short first page did not auto-load: %q", tt.Texts())
 	}
 }
+
+func TestSuggestionKeysCommitBeforeCatalogDebounce(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/search/suggestions": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, map[string]any{"term": r.URL.Query().Get("term"), "suggestions": []string{"YOAS", "first", "second", "third", "fourth", "fifth", "sixth", "seventh"}})
+		},
+	})
+	a.Screen = ScreenHome
+	tt := stillTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	run(func() bool { return a.Store.Loaded })
+	a.Store.SetAfter(func(d time.Duration, f func()) {
+		// Never release the full search debounce. Committing a completion
+		// must start its own read immediately.
+		if d < 300*time.Millisecond {
+			f()
+		}
+	})
+	if err := tt.Click(fieldLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("yoas")
+	run(func() bool {
+		tt.Frame()
+		return tt.HasText("sixth")
+	})
+	if tt.HasText("YOAS") || tt.HasText("seventh") {
+		t.Fatalf("redundant or excess suggestions: %q", tt.Texts())
+	}
+	edge, ok := tt.Find("Field height")
+	first, found := tt.Find("first")
+	if !ok || !found || first.Y < edge.Y+edge.H || first.X-edge.X != edge.X+edge.W-first.X-first.W || first.W < edge.W-12 {
+		t.Fatalf("unanchored menu: edge=%+v first=%+v", edge, first)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.Store.Omni.Text != "second" || !tt.Focused(fieldLabel) || a.Store.Search.Sent.IsZero() {
+		t.Fatalf("selection = %q focused=%t sent=%v", a.Store.Omni.Text, tt.Focused(fieldLabel), a.Store.Search.Sent)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Search.Status == store.SearchReady
+	})
+	if tt.HasText("first") {
+		t.Fatal("committed term reopened the menu")
+	}
+}

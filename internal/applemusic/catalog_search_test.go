@@ -38,7 +38,7 @@ func TestSearchMapsTheRecordedResponse(t *testing.T) {
 		t.Fatalf("path = %q", req.Path)
 	}
 	q := req.Query()
-	if q.Get("term") != "Taylor Swift" || q.Get("types") != "songs,albums,playlists,artists,music-videos" || q.Get("limit") != "2" || q.Get("l") != "zh-Hans_CN" || q.Has("offset") || q.Has("extend") {
+	if q.Get("term") != "Taylor Swift" || q.Get("types") != "songs,albums,playlists,artists,music-videos" || q.Get("limit") != "2" || q.Get("l") != "zh-Hans_CN" || q.Has("offset") || q.Get("extend") != "artistUrl" {
 		t.Fatalf("query = %v", q)
 	}
 	// A song hit's album places it in the library, and song/album artist
@@ -231,7 +231,7 @@ func TestSearchReadsTheInLibraryMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := last.URL.Query()
-	if q.Get("extend") != "inLibrary" || q.Get("term") != "x" || last.Header.Get("Media-User-Token") != testUserToken {
+	if q.Get("extend") != "artistUrl,inLibrary" || q.Get("term") != "x" || last.Header.Get("Media-User-Token") != testUserToken {
 		t.Fatalf("request = %s, token header set: %v", last.URL, last.Header.Get("Media-User-Token") != "")
 	}
 	want := map[SearchType]map[string]bool{
@@ -267,8 +267,8 @@ func TestSearchRetriesWithoutARefusedToken(t *testing.T) {
 				t.Fatalf("songs = %d, marks = %v", len(res.Songs), res.InLibrary)
 			}
 			last := (*reqs)[len(*reqs)-1]
-			if last.Header.Get("Media-User-Token") != "" || last.URL.Query().Has("extend") {
-				t.Fatalf("the retry still carried the token or extend: %s", last.URL)
+			if last.Header.Get("Media-User-Token") != "" || last.URL.Query().Get("extend") != "artistUrl" {
+				t.Fatalf("the retry carried the token or wrong extensions: %s", last.URL)
 			}
 		})
 	}
@@ -398,5 +398,60 @@ func TestSearchPreservesRefusalWhenAnonymousRetryFails(t *testing.T) {
 	res, err := client.Search(t.Context(), "us", "sample", SearchTypes, 5, 0, testUserToken)
 	if err == nil || !res.TokenRejected || IsUserTokenRejected(err) {
 		t.Fatalf("rejected=%v fallback error=%v", res.TokenRejected, err)
+	}
+}
+
+func TestMappedSearchKeepsMatchMetadataOffSharedResources(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(t, zhCN, func(*http.Request) *http.Response {
+		return jsonResponse(http.StatusOK, `{
+			"results":{"songs":{"data":[null,{"id":"missing","type":"songs"},
+				{"id":"s","type":"songs","meta":{"snippets":[{"kind":"lyric","text":"one <mark>two</mark>"}]}}]}},
+			"resources":{
+				"songs":{"s":{"id":"s","type":"songs","attributes":{"name":"Song","inLibrary":false},
+					"relationships":{"albums":{"data":[{"id":"a","type":"albums"}]},
+						"artists":{"data":[{"id":"1","type":"artists"},{"id":"2","type":"artists"}]}}}},
+				"albums":{"a":{"id":"a","type":"albums","attributes":{"upc":"123"},
+					"relationships":{"artists":{"data":[{"id":"2","type":"artists"}]}}}},
+				"artists":{"1":{"id":"1","type":"artists","attributes":{"name":"A"}},
+					"2":{"id":"2","type":"artists","attributes":{"name":"B"}}}
+			}}`)
+	})
+	for range 2 {
+		r, err := c.Search(t.Context(), "us", "two", SearchTypes, 6, 0, testUserToken)
+		if err != nil || len(r.Songs) != 1 || r.LyricSnippets["s"] != "one two" {
+			t.Fatalf("search = %+v, err = %v", r, err)
+		}
+		s := r.Songs[0]
+		if in, ok := r.InLibrary[SearchSongs]["s"]; !ok || in || s.UPC != "123" ||
+			!reflect.DeepEqual(s.AlbumArtists, []string{"B"}) || !reflect.DeepEqual(s.ArtistCredits, []ArtistCredit{{ID: "1", Name: "A"}, {ID: "2", Name: "B"}}) {
+			t.Fatalf("mapped song = %+v, marks = %v", s, r.InLibrary)
+		}
+		s.ArtistCredits[1].Name = ""
+		delete(r.LyricSnippets, "s")
+	}
+}
+
+func TestSearchSuggestionsCacheSeparatesRegionsAndLimits(t *testing.T) {
+	t.Parallel()
+	var calls int
+	c := newTestClient(t, zhCN, func(r *http.Request) *http.Response {
+		calls++
+		if r.URL.Query().Get("kinds") != "terms" || r.URL.Query().Get("term") != "test" || !strings.HasSuffix(r.URL.Path, "/search/suggestions") {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		return jsonResponse(http.StatusOK, `{"results":{"suggestions":[{"displayTerm":"test one"},{"searchTerm":"test two"}]}}`)
+	})
+	for _, sf := range []string{"us", "us", "jp"} {
+		for _, limit := range []int{1, 2} {
+			got, err := c.SearchSuggestions(t.Context(), sf, "test", limit)
+			if err != nil || len(got) != limit || got[0] != "test one" {
+				t.Fatalf("suggestions = %v, err = %v", got, err)
+			}
+			got[0] = ""
+		}
+	}
+	if calls != 4 {
+		t.Fatalf("upstream calls = %d, want 4", calls)
 	}
 }

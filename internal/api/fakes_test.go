@@ -192,6 +192,10 @@ func (f *fakeCatalog) Artist(_ context.Context, storefront, id string) (applemus
 	return *f.artist, nil
 }
 
+func (f *fakeCatalog) SearchSuggestions(_ context.Context, storefront, term string, limit int) ([]string, error) {
+	return nil, f.record("suggestions", storefront, fmt.Sprintf("%s %d", term, limit))
+}
+
 func (f *fakeCatalog) Search(_ context.Context, storefront, term string, types []applemusic.SearchType, limit, offset int, mediaUserToken string) (applemusic.SearchResults, error) {
 	f.mu.Lock()
 	f.searchToken = mediaUserToken
