@@ -7,16 +7,13 @@ import (
 	"io"
 	"os"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
+// Keep internal/buildinfo stdlib-only on Linux so offline sandboxed tests
+// (e.g. issue-intake bwrap repro with GOPROXY=off and empty GOMODCACHE) can
+// compile and run ./internal/buildinfo without external module lookups.
 func detectPlatformDetails() []string {
-	var uts unix.Utsname
-	var release string
-	if unix.Uname(&uts) == nil {
-		release = unix.ByteSliceToString(uts.Release[:])
-	}
+	release := readBoundedSmallFile("/proc/sys/kernel/osrelease", 256)
 	osRelease := readBoundedSmallFile("/etc/os-release", 8<<10)
 	inDocker := fileExists("/.dockerenv")
 	inContainer := !inDocker && fileExists("/run/.containerenv")
