@@ -2566,3 +2566,216 @@ func TestReadPlaybackPageLookupOneAndRepairALACDeliverCallbacksAcrossCursorReset
 		t.Fatal("RepairRecordALAC across CursorReset must invoke callback with disconnect error instead of succeeding on old DB")
 	}
 }
+
+func TestCursorResetAlbumRetryLoadsOnSecondGETForCatalogAndLibraryAlbum(t *testing.T) {
+	t.Parallel()
+	var catalogCalls, libraryCalls atomic.Int32
+	catFirstEntered := make(chan struct{}, 1)
+	releaseCatFirst := make(chan struct{})
+	libFirstEntered := make(chan struct{}, 1)
+	releaseLibFirst := make(chan struct{})
+	var closeCat, closeLib sync.Once
+	t.Cleanup(func() {
+		closeCat.Do(func() { close(releaseCatFirst) })
+		closeLib.Do(func() { close(releaseLibFirst) })
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10})
+	})
+	mux.HandleFunc("GET /api/v1/albums/alb-cat", func(w http.ResponseWriter, r *http.Request) {
+		if catalogCalls.Add(1) == 1 {
+			select {
+			case catFirstEntered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseCatFirst:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		testkit.Reply(w, http.StatusOK, client.Album{
+			ID: "alb-cat", Title: "Catalog Album", TrackCount: 1,
+			Tracks: []client.AlbumTrack{{ID: "t1", Name: "Song 1", TrackNumber: 1, DiscNumber: 1}},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/apple-library/albums/l.123", func(w http.ResponseWriter, r *http.Request) {
+		if libraryCalls.Add(1) == 1 {
+			select {
+			case libFirstEntered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseLibFirst:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		testkit.Reply(w, http.StatusOK, client.Album{
+			ID: "l.123", Title: "Library Album", TrackCount: 1,
+			Tracks: []client.AlbumTrack{{ID: "lt1", Name: "Upload 1", TrackNumber: 1, DiscNumber: 1}},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.LibrarySummary{})
+	})
+	mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AlbumRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+	})
+
+	s, settle := live(t, mux)
+	settle(func() bool { return s.Loaded })
+
+	// 1. Catalog album: RetryAlbum after CursorReset must succeed on GET #2 (not GET #3!).
+	s.OpenAlbum(client.SearchHit{Type: "album", ID: "alb-cat", Name: "Catalog Album"})
+	testkit.Await(t, catFirstEntered)
+	s.applySnapshot(client.DownloadList{EventCursor: 1}, true, true)
+	closeCat.Do(func() { close(releaseCatFirst) })
+	if s.Search.Album.Status != SearchFailed {
+		t.Fatalf("catalog album status after CursorReset = %v, want SearchFailed", s.Search.Album.Status)
+	}
+	s.RetryAlbum()
+	settle(func() bool {
+		return s.Search.Album.Status == SearchReady && s.Search.Album.Album.Title == "Catalog Album"
+	})
+	if catalogCalls.Load() != 2 {
+		t.Fatalf("catalog album GET count = %d, want exactly 2 (must not discard GET #2)", catalogCalls.Load())
+	}
+
+	// 2. Personal library album l.123: RetryAlbum after CursorReset must succeed on GET #2 (not CloseAlbum!).
+	s.OpenAlbum(client.SearchHit{Type: "album", ID: "l.123", Name: "Library Album"})
+	testkit.Await(t, libFirstEntered)
+	s.applySnapshot(client.DownloadList{EventCursor: 1}, true, true)
+	closeLib.Do(func() { close(releaseLibFirst) })
+	if s.Search.Album.Status != SearchFailed || s.Search.Album.ID != "l.123" {
+		t.Fatalf("library album state after CursorReset = (%v, %q), want (SearchFailed, l.123)", s.Search.Album.Status, s.Search.Album.ID)
+	}
+	s.RetryAlbum()
+	settle(func() bool {
+		return s.Search.Album.Status == SearchReady && s.Search.Album.Album.Title == "Library Album"
+	})
+	if s.Search.Album.ID != "l.123" || libraryCalls.Load() != 2 {
+		t.Fatalf("library album retry failed: id=%q status=%v calls=%d, want (l.123, SearchReady, 2)",
+			s.Search.Album.ID, s.Search.Album.Status, libraryCalls.Load())
+	}
+}
+
+func TestStaleMoveJobAndReadQueueDoNotOverwriteNewerSnapshotOrder(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 13, 0, 0, 0, time.UTC)
+	q0, q1, q2 := int64(0), int64(1), int64(2)
+	j1 := domain.Job{ID: "j1", Type: "album", Status: domain.JobQueued, QueueOrder: &q1, CreatedAt: now, UpdatedAt: now}
+	j2 := domain.Job{ID: "j2", Type: "album", Status: domain.JobQueued, QueueOrder: &q2, CreatedAt: now.Add(time.Second), UpdatedAt: now}
+	j2MovedOld := j2
+	j2MovedOld.QueueOrder = &q0
+
+	moveEntered := make(chan struct{}, 1)
+	readQueueEntered := make(chan struct{}, 1)
+	releaseAll := make(chan struct{})
+	var closeAll sync.Once
+	t.Cleanup(func() { closeAll.Do(func() { close(releaseAll) }) })
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("status") == "queued" && q.Get("sort") == "queue_order" {
+			select {
+			case readQueueEntered <- struct{}{}:
+			default:
+			}
+			<-releaseAll
+			testkit.Reply(w, http.StatusOK, client.DownloadList{
+				EventCursor: 10,
+				Downloads:   []domain.Job{j2MovedOld, j1},
+				Total:       2,
+			})
+			return
+		}
+		testkit.Reply(w, http.StatusOK, client.DownloadList{
+			EventCursor:  10,
+			Total:        2,
+			StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+			Downloads:    []domain.Job{j1, j2},
+		})
+	})
+	mux.HandleFunc("POST /api/v1/downloads/j2/move", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case moveEntered <- struct{}{}:
+		default:
+		}
+		<-releaseAll
+		testkit.Reply(w, http.StatusOK, j2MovedOld)
+	})
+	mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.LibrarySummary{})
+	})
+	mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AlbumRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+	})
+
+	s, settle, posts := liveCounted(t, mux)
+	settle(func() bool { return s.Loaded && len(s.Queued()) == 2 })
+
+	// Start MoveJob("j2", 0) and readQueue() at snapshot@10 (both blocked).
+	s.MoveJob("j2", 0)
+	s.readQueue()
+	testkit.Await(t, moveEntered)
+	testkit.Await(t, readQueueEntered)
+
+	// Authoritative newer snapshot@15 arrives keeping [j1(1), j2(2)] order.
+	s.ApplyRecoverySnapshot(client.DownloadList{
+		EventCursor:  15,
+		Total:        2,
+		StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+		Downloads:    []domain.Job{j1, j2},
+	})
+
+	// Release stale MoveJob and readQueue carrying j2(0): neither may overwrite snapshot@15 order!
+	before := posts.Load()
+	closeAll.Do(func() { close(releaseAll) })
+	settle(func() bool { return s.move == nil && posts.Load() >= before+2 })
+
+	queued := s.Queued()
+	if len(queued) != 2 || queued[0].ID != "j1" || queued[1].ID != "j2" {
+		t.Fatalf("stale MoveJob/readQueue overwrote snapshot@15 queue order: got [%s, %s], want [j1, j2]", queued[0].ID, queued[1].ID)
+	}
+	if got := s.Job("j2"); got == nil || got.QueueOrder == nil || *got.QueueOrder != 2 {
+		t.Fatalf("j2.QueueOrder overwritten by stale response: %+v", got)
+	}
+}

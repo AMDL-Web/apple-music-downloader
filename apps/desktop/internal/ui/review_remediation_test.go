@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1590,6 +1591,372 @@ func TestHookConflict409And404WithFollowUpGET503LocksExactConflictBanner(t *test
 		_, _, rows, err := dbStore.LoadHooksState(context.Background())
 		if err != nil || len(rows) != 1 || !strings.Contains(string(rows[0].EntryJSON), "client-b") {
 			t.Fatalf("Client B row overwritten in SQLite: %+v (err=%v)", rows, err)
+		}
+	})
+}
+
+// cursorResetApp creates a real streaming httptest.Server-backed desktop App
+// whose FollowFeed starts at cursor 10 and triggers a real CursorReset to
+// cursor 1 as soon as triggerReset is closed.
+func cursorResetApp(t *testing.T, triggerReset <-chan struct{}, extra map[string]http.HandlerFunc) (*App, func(func() bool)) {
+	t.Helper()
+	var dlCount, sseCount atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+		if dlCount.Add(1) == 1 {
+			testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10})
+			return
+		}
+		testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+	})
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		switch sseCount.Add(1) {
+		case 1:
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-triggerReset:
+			case <-r.Context().Done():
+			}
+		case 2:
+			testkit.Reply(w, http.StatusGone, map[string]any{
+				"error": map[string]string{"code": "cursor_expired", "message": "cursor expired"},
+			})
+		default:
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		}
+	})
+	mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.LibrarySummary{})
+	})
+	mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AlbumRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/themes", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, map[string]any{"themes": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/apple-library/status", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{})
+	})
+	mux.HandleFunc("GET /api/v1/apple-library/{kind}", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{})
+	})
+	for pattern, h := range extra {
+		mux.HandleFunc(pattern, h)
+	}
+	return threadApp(t, remoteSettings(), testkit.Serve(t, mux), nil)
+}
+
+func TestCursorResetDuringStaleSearchClearsOldResultAndBlocksEnterOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	triggerReset := make(chan struct{})
+	newSearchEntered := make(chan struct{}, 1)
+	releaseNewSearch := make(chan struct{})
+	var closeReset, closeNew sync.Once
+	t.Cleanup(func() {
+		closeReset.Do(func() { close(triggerReset) })
+		closeNew.Do(func() { close(releaseNewSearch) })
+	})
+
+	a, run := cursorResetApp(t, triggerReset, map[string]http.HandlerFunc{
+		"GET /api/v1/search": func(w http.ResponseWriter, r *http.Request) {
+			term := r.URL.Query().Get("term")
+			if term == "new" {
+				select {
+				case newSearchEntered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseNewSearch:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			testkit.Reply(w, http.StatusOK, client.SearchResult{
+				Term: term,
+				Albums: &client.HitGroup{Items: []client.SearchHit{{
+					Type: "album", ID: "123", Name: "Old Album 123", ArtistName: "Old Artist",
+				}}},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded && a.Store.Conn.Phase == client.Live })
+	oldEpoch := a.Store.DBEpoch()
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	// 1. Search "old" and confirm results load.
+	a.Store.SearchNow("old")
+	run(func() bool { return a.Store.Search.Status == store.SearchReady && a.Store.Search.Result != nil })
+	a.Sync()
+	tt.Frame()
+
+	// 2. Start searching "new" -> Status=SearchLoading, Stale=true, Result still holds "old".
+	a.Store.SearchNow("new")
+	testkit.Await(t, newSearchEntered)
+	a.Sync()
+	tt.Frame()
+
+	// 3. Real FollowFeed CursorReset interrupts the in-flight "new" search.
+	closeReset.Do(func() { close(triggerReset) })
+	run(func() bool { return a.Store.DBEpoch() > oldEpoch })
+	closeNew.Do(func() { close(releaseNewSearch) })
+	a.Sync()
+	tt.Frame()
+
+	if a.Store.Search.Result != nil || a.Store.Search.Status != store.SearchIdle || a.Store.Search.Term != "" {
+		t.Fatalf("CursorReset left stale old search Result: status=%v term=%q res=%+v",
+			a.Store.Search.Status, a.Store.Search.Term, a.Store.Search.Result)
+	}
+
+	// 4. Pressing Enter repeatedly must NOT open old album "123"!
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.Screen != ScreenHome || a.Store.Search.Album.ID == "123" {
+		t.Fatalf("Enter after interrupted search opened stale old album: screen=%v albumID=%q",
+			a.Screen, a.Store.Search.Album.ID)
+	}
+}
+
+func TestCursorResetDuringFirstArtistLoadShowsErrorAndRetryNotEmptyState(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	triggerReset := make(chan struct{})
+	firstEntered := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	var closeReset, closeFirst sync.Once
+	var artistCalls atomic.Int32
+	t.Cleanup(func() {
+		closeReset.Do(func() { close(triggerReset) })
+		closeFirst.Do(func() { close(releaseFirst) })
+	})
+
+	a, run := cursorResetApp(t, triggerReset, map[string]http.HandlerFunc{
+		"GET /api/v1/artists/art-first/albums": func(w http.ResponseWriter, r *http.Request) {
+			if artistCalls.Add(1) == 1 {
+				select {
+				case firstEntered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseFirst:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Artist:  client.SearchHit{Type: "artist", ID: "art-first", Name: "First Artist"},
+				Include: domain.ArtistIncludeAll,
+				Albums:  client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "alb-ok", Name: "Recovered Release"}}},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded && a.Store.Conn.Phase == client.Live })
+	oldEpoch := a.Store.DBEpoch()
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	// Start first-ever artist load (LoadedInclude == "", Status == SearchLoading).
+	a.Store.OpenArtistHit(client.SearchHit{Type: "artist", ID: "art-first", Name: "First Artist"})
+	testkit.Await(t, firstEntered)
+	a.Sync()
+	tt.Frame()
+
+	// Real FollowFeed CursorReset interrupts first artist load.
+	closeReset.Do(func() { close(triggerReset) })
+	run(func() bool { return a.Store.DBEpoch() > oldEpoch })
+	closeFirst.Do(func() { close(releaseFirst) })
+	a.Sync()
+	tt.Frame()
+
+	ar := &a.Store.Search.Artist
+	if ar.Status != store.SearchFailed || ar.Err == "" || ar.Include != domain.ArtistIncludeAll {
+		t.Fatalf("first artist load after CursorReset = (status=%v err=%q include=%q), want (SearchFailed, non-empty, all)",
+			ar.Status, ar.Err, ar.Include)
+	}
+	if !tt.HasText(locales.ActionTryAgain()) {
+		t.Fatalf("interrupted artist load missing Try again button; texts=%v", tt.Texts())
+	}
+	if tt.HasText(locales.ArtistNoReleasesIn(locales.ArtistShelfAll())) {
+		t.Fatalf("interrupted artist load falsely rendered empty shelf copy; texts=%v", tt.Texts())
+	}
+
+	// Clicking Try again reloads artist releases cleanly.
+	if err := tt.Click(locales.ActionTryAgain()); err != nil {
+		t.Fatalf("click Try again on artist error: %v", err)
+	}
+	run(func() bool {
+		return a.Store.Search.Artist.Status == store.SearchReady && len(a.Store.Search.Artist.Albums.Items) == 1
+	})
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Recovered Release") || artistCalls.Load() < 2 {
+		t.Fatalf("artist Retry did not load releases: calls=%d texts=%v", artistCalls.Load(), tt.Texts())
+	}
+}
+
+func TestCursorResetBulkDownloadPreventsDuplicateSubmitAndShowsRetryOnPreview(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("submit_in_flight_across_CursorReset_blocks_second_concurrent_POST", func(t *testing.T) {
+		triggerReset := make(chan struct{})
+		submitEntered := make(chan struct{}, 1)
+		releaseSubmit := make(chan struct{})
+		var closeReset, closeSubmit sync.Once
+		var submitPosts atomic.Int32
+		t.Cleanup(func() {
+			closeReset.Do(func() { close(triggerReset) })
+			closeSubmit.Do(func() { close(releaseSubmit) })
+		})
+
+		a, run := cursorResetApp(t, triggerReset, map[string]http.HandlerFunc{
+			"POST /api/v1/apple-library/download": func(w http.ResponseWriter, r *http.Request) {
+				var req client.AppleLibraryDownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.Preview {
+					testkit.Reply(w, http.StatusOK, client.AppleLibraryDownloadResponse{
+						Kind: req.Kind, Preview: true, Total: 3, Eligible: 3,
+					})
+					return
+				}
+				submitPosts.Add(1)
+				select {
+				case submitEntered <- struct{}{}:
+				default:
+				}
+				<-releaseSubmit
+				testkit.Reply(w, http.StatusAccepted, client.AppleLibraryDownloadResponse{
+					Kind: req.Kind, Queued: 3,
+				})
+			},
+		})
+		run(func() bool { return a.Store.Loaded && a.Store.Conn.Phase == client.Live })
+		oldEpoch := a.Store.DBEpoch()
+
+		// Complete preview, then start ConfirmAppleBulkDownload (blocked in POST).
+		a.Store.PreviewAppleBulkDownload("albums", "acct-1", "")
+		run(func() bool { return a.Store.Library.Bulk.Preview != nil && !a.Store.Library.Bulk.Loading })
+		a.Store.ConfirmAppleBulkDownload()
+		testkit.Await(t, submitEntered)
+
+		// Real FollowFeed CursorReset occurs mid-submit!
+		closeReset.Do(func() { close(triggerReset) })
+		run(func() bool { return a.Store.DBEpoch() > oldEpoch })
+
+		// SubmitInFlight MUST stay true, blocking any second concurrent POST!
+		if !a.Store.Library.Bulk.SubmitInFlight() {
+			t.Fatal("CursorReset cleared Bulk.inFlight while POST was still in flight")
+		}
+		a.Store.ConfirmAppleBulkDownload()
+		a.Store.PreviewAppleBulkDownload("albums", "acct-1", "")
+		if submitPosts.Load() != 1 {
+			t.Fatalf("duplicate bulk POST fired during in-flight submit across CursorReset: count=%d", submitPosts.Load())
+		}
+
+		// Release first POST -> cleanly clears inFlight/Submitting/Open without crashing or sticking.
+		closeSubmit.Do(func() { close(releaseSubmit) })
+		run(func() bool { return !a.Store.Library.Bulk.SubmitInFlight() && !a.Store.Library.Bulk.Open })
+		if submitPosts.Load() != 1 {
+			t.Fatalf("unexpected total submitPosts = %d, want 1", submitPosts.Load())
+		}
+	})
+
+	t.Run("preview_in_flight_across_CursorReset_shows_error_and_Retry_button", func(t *testing.T) {
+		triggerReset := make(chan struct{})
+		previewEntered := make(chan struct{}, 1)
+		releasePreview := make(chan struct{})
+		var closeReset, closePreview sync.Once
+		var previewCalls atomic.Int32
+		t.Cleanup(func() {
+			closeReset.Do(func() { close(triggerReset) })
+			closePreview.Do(func() { close(releasePreview) })
+		})
+
+		a, run := cursorResetApp(t, triggerReset, map[string]http.HandlerFunc{
+			"POST /api/v1/apple-library/download": func(w http.ResponseWriter, r *http.Request) {
+				var req client.AppleLibraryDownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if previewCalls.Add(1) == 1 {
+					select {
+					case previewEntered <- struct{}{}:
+					default:
+					}
+					select {
+					case <-releasePreview:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				testkit.Reply(w, http.StatusOK, client.AppleLibraryDownloadResponse{
+					Kind: req.Kind, Preview: true, Total: 3, Eligible: 3,
+				})
+			},
+		})
+		run(func() bool { return a.Store.Loaded && a.Store.Conn.Phase == client.Live })
+		oldEpoch := a.Store.DBEpoch()
+
+		tt := stillTester(a.View, 1280, 900)
+		defer tt.Close()
+		a.Go(ScreenLibrary)
+		tt.Frame()
+
+		// Start bulk preview (blocked in Loading=true).
+		a.Store.PreviewAppleBulkDownload("albums", "acct-1", "")
+		testkit.Await(t, previewEntered)
+		a.Sync()
+		tt.Frame()
+
+		// Real FollowFeed CursorReset interrupts bulk preview.
+		closeReset.Do(func() { close(triggerReset) })
+		run(func() bool { return a.Store.DBEpoch() > oldEpoch })
+		closePreview.Do(func() { close(releasePreview) })
+		a.Sync()
+		tt.Frame()
+
+		b := &a.Store.Library.Bulk
+		if !b.Open || b.Loading || b.Preview != nil || b.Err == "" {
+			t.Fatalf("bulk preview after CursorReset stuck blank: %+v", *b)
+		}
+		if !tt.HasText(locales.ActionRetry()) {
+			t.Fatalf("bulk preview dialog missing Retry button after CursorReset; texts=%v", tt.Texts())
+		}
+
+		// Clicking Retry loads a fresh preview cleanly.
+		if err := tt.Click(locales.ActionRetry()); err != nil {
+			t.Fatalf("click Retry on bulk preview: %v", err)
+		}
+		run(func() bool { return a.Store.Library.Bulk.Preview != nil && !a.Store.Library.Bulk.Loading })
+		a.Sync()
+		tt.Frame()
+		if a.Store.Library.Bulk.Preview.Eligible != 3 || previewCalls.Load() < 2 {
+			t.Fatalf("bulk preview Retry failed: preview=%+v calls=%d", a.Store.Library.Bulk.Preview, previewCalls.Load())
 		}
 	})
 }

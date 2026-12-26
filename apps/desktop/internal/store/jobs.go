@@ -523,6 +523,7 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		s.Search.stopReads()
 		if s.Search.Status == SearchLoading {
 			s.Search.Status = SearchIdle
+			s.Search.Result = nil
 			s.Search.want = ""
 			s.Search.Term = ""
 			s.Search.key = ""
@@ -539,6 +540,12 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		s.Search.Artist.stopRead()
 		if s.Search.Artist.Switching && s.Search.Artist.LoadedInclude != "" {
 			s.Search.Artist.Include = s.Search.Artist.LoadedInclude
+			s.Search.Artist.Switching = false
+			s.Search.Artist.key = ""
+		} else if s.Search.Artist.Status == SearchLoading && s.Search.Artist.ID != "" && s.Search.Artist.LoadedInclude == "" {
+			s.Search.Artist.Status = SearchFailed
+			s.Search.Artist.Err = locales.StoreNotConnected()
+			s.Search.Artist.ErrKind = ErrKindUnreachable
 			s.Search.Artist.Switching = false
 			s.Search.Artist.key = ""
 		} else if s.Search.Artist.Status == SearchLoading {
@@ -562,7 +569,6 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		} else if s.Search.Album.Status == SearchLoading {
 			s.Search.Album.Status = SearchIdle
 		}
-		s.Search.Album.key = ""
 		if s.Search.Album.cache != nil {
 			s.Search.Album.cache.dropIf(func(string) bool { return true })
 		}
@@ -577,9 +583,19 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		clear(s.Search.songWatch)
 		s.Library.stopRead()
 		s.Library.syncPolling = false
-		s.Library.Bulk.Loading = false
-		s.Library.Bulk.Submitting = false
-		s.Library.Bulk.inFlight = false
+		if s.Library.Bulk.inFlight {
+			// Keep Bulk.inFlight/Submitting active until the in-flight POST
+			// returns via postIf so no second concurrent bulk POST can fire.
+			s.Library.Bulk.gen++
+			s.Library.Bulk.Loading = false
+			s.Library.Bulk.Preview = nil
+		} else if s.Library.Bulk.Open {
+			s.Library.Bulk.gen++
+			s.Library.Bulk.Loading = false
+			s.Library.Bulk.Submitting = false
+			s.Library.Bulk.Preview = nil
+			s.Library.Bulk.Err = locales.StoreNotConnected()
+		}
 		clear(s.Library.Added)
 		clear(s.Library.Marks)
 		clear(s.Library.Kept)

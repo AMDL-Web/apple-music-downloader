@@ -1523,9 +1523,19 @@ func (s *Store) ConfirmAppleBulkDownload() {
 	}
 	go func() {
 		res, err := c.DownloadAppleLibrary(ctx, req)
-		s.postEpoch(ctx, epoch, func() {
+		s.postIf(ctx, func() {
 			if b.submitGen == submitGen {
 				b.inFlight = false
+			}
+			if s.dbEpoch != epoch {
+				if b.submitGen == submitGen {
+					b.Submitting = false
+					b.Open = false
+					b.Preview = nil
+					b.Err = ""
+				}
+				s.markDirty(DirtyLibrary)
+				return
 			}
 			if err != nil {
 				if b.gen == gen {

@@ -144,7 +144,7 @@ func (s *Store) applyMove(gen int, startedSnapSeq uint64, j domain.Job, err erro
 	}
 	switch {
 	case err == nil:
-		if s.byID[j.ID] == nil && s.completeSnapshotSeq > startedSnapSeq {
+		if s.snapshotSeq > startedSnapSeq {
 			return
 		}
 		s.upsert(j)
@@ -166,13 +166,13 @@ func (s *Store) readQueue() {
 		l, err := c.Downloads(ctx, client.ListQuery{Status: []domain.JobStatus{domain.JobQueued}, Sort: "queue_order", Ascending: true, Limit: client.SnapshotLimit})
 		s.postEpoch(ctx, epoch, func() {
 			// A failed read leaves the order to the feed's next upserts.
-			if err != nil {
+			if err != nil || s.snapshotSeq > startedSnapSeq {
+				return
+			}
+			if l.EventCursor > 0 && s.feedCursor > 0 && l.EventCursor < s.feedCursor {
 				return
 			}
 			for _, dj := range l.Downloads {
-				if s.byID[dj.ID] == nil && s.completeSnapshotSeq > startedSnapSeq {
-					continue
-				}
 				s.upsert(dj)
 			}
 		})

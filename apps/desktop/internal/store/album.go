@@ -269,6 +269,9 @@ func (s *Store) RetryAlbum() {
 
 func (s *Store) readAlbum(background bool) {
 	p := &s.Search.Album
+	if p.key == "" {
+		p.key = s.albumCacheKey(p.Hit, p.Storefront, p.From)
+	}
 	if !background {
 		p.Status, p.Err = SearchLoading, ""
 		s.markDirty(DirtyAlbum)
