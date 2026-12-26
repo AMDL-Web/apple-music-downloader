@@ -473,6 +473,26 @@ test('Custom quality sheet fits centered viewport and page-new does not trap mod
   assert.doesNotMatch(newMainBlock[0], /isolation\s*:\s*isolate/, '.main[data-page="new"] must not trap fixed overlays under .topbar');
 });
 
+test('feed hints cannot resolve a different submission of the same link', () => {
+  const SONG_URL = 'https://music.apple.com/us/song/track/6814997425';
+  const rows = resultRows([SONG_URL, IGOR].map((url, i) => ({
+    url, result: { url, status: 'pending', pending_id: 71 + i },
+  })));
+  const feed = [
+    { type: 'download_upserted', job: { id: 'another-job', input: SONG_URL, status: 'running' } },
+    { type: 'resource_updated', resource: { kind: 'album', id: '1463409338', state: 'complete' } },
+  ];
+  const live = applyFeedToResults(rows, feed);
+  assert.equal(live, rows);
+  const settled = reconcilePendingRows(live, {
+    pendingStatusesById: new Map([
+      [71, { status: { pending_id: 71, status: 'failed' } }],
+      [72, { status: { pending_id: 72, status: 'removed' } }],
+    ]),
+  });
+  assert.deepEqual(settled.map((r) => r.view.code), ['pending_failed', 'pending_removed']);
+});
+
 test('authoritative pending_id status reports removed/failed/completed/job_created and never infers success from disappearance', () => {
   const ARTIST_URL = 'https://music.apple.com/us/artist/yoasobi/1490256993';
   const submittedMs = Date.parse('2026-12-26T10:00:00Z');

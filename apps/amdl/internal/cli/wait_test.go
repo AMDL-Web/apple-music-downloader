@@ -536,7 +536,8 @@ func TestDownloadArtistJobWaitTimeoutPreservesRemainingJobIDs(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job_a":
 			fmt.Fprint(w, detailJSON("running", "[]"))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job_b":
-			fmt.Fprint(w, `{"job":{"id":"job_b","input":"y","type":"album","status":"queued","title":"ALBUM B","total_items":1,"completed_items":0,"skipped_items":0,"failed_items":0,"cancelled_items":0,"created_at":"2026-10-30T10:00:00Z","updated_at":"2026-10-30T10:01:00Z"},"items":[],"hooks":[],"event_cursor":2}`)
+			t.Error("timeout fetched another job after exhausting the wait budget")
+			http.NotFound(w, r)
 		case strings.HasSuffix(r.URL.Path, "/events"):
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.(http.Flusher).Flush()
@@ -567,4 +568,24 @@ func TestDownloadArtistJobWaitTimeoutPreservesRemainingJobIDs(t *testing.T) {
 			t.Fatalf("--timeout %s stderr = %s, want both job_a and job_b", timeout, r.stderr)
 		}
 	}
+	watched := run(t, srv, "", "download", artistURL, "--watch", "--timeout", "80ms")
+	if watched.code != exitWaitTimeout {
+		t.Fatalf("--watch timeout = %+v", watched)
+	}
+	var ids []string
+	for _, line := range strings.Split(strings.TrimSpace(watched.stdout), "\n") {
+		var item struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
+			t.Fatalf("expected one object per line: %s (%v)", line, err)
+		}
+		if item.ID != "" {
+			ids = append(ids, item.ID)
+		}
+	}
+	if strings.Join(ids, ",") != "job_a,job_b" {
+		t.Fatalf("missing job IDs in watch output: %s", watched.stdout)
+	}
+
 }

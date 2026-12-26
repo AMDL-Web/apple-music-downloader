@@ -398,7 +398,8 @@ function promotePendingRow(row, job) {
 /**
  * Applies a batch of feed messages to result rows: a snapshot of a job a
  * row holds replaces it unless it is older; a deleted job marks its row;
- * a pending row promotes when its resolved job or completed resource arrives.
+ * legacy pending rows may match a job or a completed resource. When the
+ * backend assigned a pending ID, only its status can resolve that submission.
  * Unrelated jobs are ignored.
  */
 export function applyFeedToResults(rows, batch) {
@@ -419,7 +420,7 @@ export function applyFeedToResults(rows, batch) {
           const row = next[i];
           if (!isPendingRow(row)) continue;
           const ids = rowPendingIds(row);
-          if (ids.albumId !== resId) continue;
+          if (ids.pendingId || ids.albumId !== resId) continue;
           // Summary album resource_updated cannot prove a single song was
           // downloaded (e.g. partial wanted_all:false or withheld_count > 0);
           // leave pending so detail reconciliation verifies track audio_state.
@@ -441,7 +442,8 @@ export function applyFeedToResults(rows, batch) {
     }
     if (matchedExisting || msg.type !== 'download_upserted') continue;
     for (let i = 0; i < next.length; i++) {
-      if (matchesPendingJob(next[i], msg.job)) setAt(i, promotePendingRow(next[i], msg.job));
+      const row = next[i];
+      if (!row.pending?.pendingId && matchesPendingJob(row, msg.job)) setAt(i, promotePendingRow(row, msg.job));
     }
   }
   return next;

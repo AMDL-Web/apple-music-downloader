@@ -505,10 +505,11 @@ export function useResults() {
             const reconciled = reconcilePendingRows(list, ctx);
             return bufferedFeed ? applyFeedToResults(reconciled, bufferedFeed) : reconciled;
           };
-          const predicted = applyCtx(rowsRef.current);
+          const currentRows = rowsRef.current;
+          const predicted = applyCtx(currentRows);
           stillPending = predicted.some(isPendingRow);
           setResults((r) => {
-            const nextRows = applyCtx(r.rows);
+            const nextRows = r.rows === currentRows ? predicted : applyCtx(r.rows);
             if (nextRows === r.rows) return r;
             const promotedIds = nextRows.filter((x) => x.job && !r.rows.some((o) => o.job?.id === x.job.id)).map((x) => x.job.id);
             const watchIds = [...new Set([...promotedIds, ...(ctx.watchedJobIds || [])])];
@@ -553,7 +554,7 @@ export function useResults() {
         const shouldReconcile = feedTouchesPendingCandidate(previewNext, batch);
         setResults((r) => {
           if (!r.rows.length) return r;
-          const nextRows = applyFeedToResults(r.rows, batch);
+          const nextRows = r.rows === currentRows ? previewNext : applyFeedToResults(r.rows, batch);
           return nextRows === r.rows ? r : { ...r, rows: nextRows };
         });
         if (shouldReconcile) ctrlRef.current.trigger({ immediate: true });
