@@ -219,7 +219,7 @@ While tracks download, AMDL verifies the audio and fetches artwork and lyrics in
 ## Architecture & verified performance
 
 <p align="center">
-  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg, zero-external-wrapper Go binary backed by SQLite Schema v15, adaptive 4-stream Range transfers, in-process amcore-hiro-go Apple Music provisioning and FairPlay decryption, and pure-Go progressive M4A muxing and verification">
+  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg, zero-external-wrapper Go binary backed by SQLite Schema v21, adaptive 4-stream Range transfers, in-process amcore-hiro-go Apple Music provisioning and FairPlay decryption, and pure-Go progressive M4A muxing and verification">
 </p>
 
 AMDL runs Apple Music provisioning, FairPlay key acquisition, and hardware-accelerated AES-128-CBC decryption natively in-process via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) and streams samples directly into the pure-Go progressive M4A muxer so no whole-track plaintext ever touches disk. See [docs/architecture.md](docs/architecture.md) and [docs/download-pipeline.md](docs/download-pipeline.md) for the full track statechart, concurrency pools, and codec fallback chain.

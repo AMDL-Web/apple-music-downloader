@@ -2,7 +2,7 @@
 
 > Type: record
 >
-> Verified at 638055be on 2026-12-10 (faststart M4A branch on in-process `amcore-hiro-go`:
+> Verified at 1be87326 on 2026-12-26 (v2.8.0+ FLAC in-place tagger, pure-Go ALAC→FLAC single-track and 8-track batch migration, and SQLite Schema v18–v21 query/index benchmarks), at 638055be on 2026-12-10 (faststart M4A branch on in-process `amcore-hiro-go`:
 > live 3-run `perftrace` & `BenchmarkWriteMP4TagsIO`), at 99406277 on 2026-12-08 (v2.3.0 3-run
 > clean live perftrace downloads & zero-CGO Plan 9 assembly kernels), at 71b51d3b on 2026-12-06
 > (v2.2.1 5-host/6-tier fused decryption & Enhanced HLS overlap benchmarks), at a1c1a39c on
@@ -10,7 +10,9 @@
 > in-process decryption), and at a6a6b46 on 2026-08-10 (earlier baseline sections); snapshot, not
 > maintained.
 
-Verified performance measurements across v2.4.x (default faststart M4A `ftyp → moov → free → mdat`,
+Verified performance measurements across v2.8.0+ (in-place FLAC metadata padding reuse,
+pure-Go lossless ALAC→FLAC transcoding & parallel library migration, and SQLite Schema v18–v21
+composite/materialized query indexes), v2.4.x (default faststart M4A `ftyp → moov → free → mdat`,
 `T = 0ms` job cover prefetch, and zero-copy head-`moov` tagging on in-process `amcore-hiro-go`),
 v2.3.0 (3-run clean live end-to-end `perftrace` benchmarks with the historical `native-lite`
 runtime, `extend[songs]=extendedAssetUrls` album fast path, and all three zero-CGO Plan 9
@@ -26,6 +28,28 @@ historical v2.0 and v1.x baseline snapshots.
 > Plan 9 assembly kernels below). For full 4-album (`4,036.5 MiB` / 74-track) multi-generation
 > comparisons (`G0`–`G4`), cold start (`49.7 ms`), RSS, and live Hiro download traces, see
 > [docs/hiro-benchmarks.md](hiro-benchmarks.md).
+
+## v2.8.0+ FLAC in-place tagging, ALAC→FLAC migration & SQLite Schema v18–v21 benchmarks
+
+Measured on 2026-12-26 at `1be87326` on an AMD Ryzen 9 9900X (24 threads, Linux `amd64`,
+`go1.27.5`, Btrfs NVMe) via 3-round `go test -run=^$ -bench=... -benchmem -count=3`:
+
+### 1. Pure-Go FLAC in-place tagging & lossless ALAC→FLAC migration (`internal/media`, `internal/upgrade`)
+
+| Benchmark | 3 Rounds (`ns/op`) | Median | Throughput (Median) | Alloc / op |
+| --- | --- | ---: | ---: | ---: |
+| `BenchmarkWriteFLACMetadataInPlace` (padding-reusing FLAC re-tag) | `18.82 / 10.72 / 11.50 µs` | **`11.50 µs`** | — | `24.8 KiB` (`34 allocs`) |
+| `BenchmarkTranscodeALACToFLAC24Bit48k` (single 24-bit/48 kHz track) | `39.68 / 54.93 / 57.54 ms` | **`54.93 ms`** | **`138.4 MB/s`** | `44.9 MiB` (`1,819 allocs`) |
+| `BenchmarkALACToFLACToolBatch8Tracks` (`alac-to-flac-v1` 8-track batch) | `125.5 / 109.7 / 123.3 ms` | **`123.3 ms`** | **`328.8 MB/s`** | `342.7 MiB` (`8,323 allocs`) |
+
+### 2. SQLite Schema v18–v21 Apple Library & activity-sort query benchmarks (`internal/db`)
+
+| Benchmark | 3 Rounds | Median | Alloc / op | Speed-up / Note |
+| --- | --- | ---: | ---: | --- |
+| `BenchmarkAppleLibraryScanVsOffset` (`5,000` items, `offset_200` vs `single_pass`) | `29.13 / 30.03 / 18.71 ms` vs `4.50 / 3.65 / 8.09 ms` | `29.13 ms` → **`4.50 ms`** | `9.75 MiB` → **`2.56 MiB`** | **`6.5×` faster**, `-73.8%` alloc |
+| `BenchmarkAppleLibraryScanVsOffset` (`25,000` items, `offset_200` vs `single_pass`) | `294.7 / 316.5 / 491.1 ms` vs `70.0 / 70.6 / 63.4 ms` | `316.5 ms` → **`70.0 ms`** | `48.76 MiB` → **`12.79 MiB`** | **`4.5×` faster**, `-73.8%` alloc |
+| `BenchmarkListAlbumsSortActivityVsAdded` (`5,000` albums / `20,000` runs, `added` vs `activity`) | `619.3 / 717.1 / 594.1 µs` vs `531.7 / 520.6 / 571.0 µs` | `619.3 µs` → **`531.7 µs`** | `589 KiB` (`3,958 allocs`) | Flat early-stop via v19 `activity_at` index |
+| `BenchmarkMarkFileDonePlaylist5000` (`5,000`-track playlist rollup) | `691.1 / 832.8 / 1,101.6 ms` | **`832.8 ms`** | `51.66 MiB` | Full 5,000-track rollup pass |
 
 ## v2.4.x faststart M4A & `T = 0ms` cover prefetch benchmarks (in-process `amcore-hiro-go`)
 

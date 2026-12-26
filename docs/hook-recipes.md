@@ -229,3 +229,80 @@ jq -r '.output_dirs[]?' | while IFS= read -r dir; do
     esac
 done
 ```
+
+---
+
+## 4. Stream live progress and verified file updates with `jsonl_v1`
+
+Set `protocol: "jsonl_v1"` on an `exec` entry so AMDL displays live progress in the
+Desktop queue, Web Console, and SSE stream while the script runs, and applies
+server-verified `file_updates` (such as clearing or marking `alac_damage`) once the
+script exits `0`. See [automation.md](automation.md#command-output) for the wire
+contract and size limits.
+
+`hooks.yaml`:
+
+```yaml
+entries:
+  - name: "verify-and-report"
+    type: "exec"
+    protocol: "jsonl_v1"
+    events: ["job_finished"]
+    job_types: ["album", "song"]
+    skip_empty: true
+    timeout_seconds: 180
+    command: "/opt/amdl/hooks/verify-jsonl.py"
+```
+
+`/opt/amdl/hooks/verify-jsonl.py`:
+
+```python
+#!/usr/bin/env python3
+"""Stream jsonl_v1 progress and structured notices for completed tracks."""
+
+import json
+import os
+import sys
+
+
+def emit(obj: dict) -> None:
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
+
+
+def main() -> int:
+    payload = json.load(sys.stdin)
+    completed = [
+        it for it in (payload.get("items") or [])
+        if it.get("status") == "completed" and it.get("output_path")
+    ]
+    if not completed:
+        return 0
+
+    notices = []
+    total = len(completed)
+    for idx, item in enumerate(completed, 1):
+        path = item["output_path"]
+        emit({
+            "type": "progress",
+            "current": idx,
+            "total": total,
+            "message": f"Checked {os.path.basename(path)}",
+        })
+        if not os.path.isfile(path):
+            notices.append({
+                "level": "warn",
+                "item_id": item.get("item_id", ""),
+                "message": "Output file missing on disk",
+            })
+
+    emit({
+        "type": "result",
+        "summary": f"Checked {total} track(s)",
+        "notices": notices,
+    })
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
