@@ -26,7 +26,7 @@ func TestFollowFeedMessageOnlyReplaysAfterEmptyStreams(t *testing.T) {
 			if len(cursors) >= 2 {
 				head = 11
 			}
-			encodeJSON(w, DownloadList{EventCursor: head})
+			encodeJSON(w, DownloadList{Downloads: []domain.Job{}, EventCursor: head})
 			return
 		}
 		cur := r.URL.Query().Get("cursor")
