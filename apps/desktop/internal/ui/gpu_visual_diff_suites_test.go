@@ -330,7 +330,10 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 
 	// E. Catalog Album + Download Options Modal (page.go, album.go, download.go)
 	if sess.wantSuite("desktop", []string{"core", "album", "modals", "actions", "hover"}, "catalog-album-1280", "catalog-album-download-modal-1280", "catalog-album-replace-1280", "album-detail-track-hover-1280", "album-detail-track-rest-1280") {
-		a, run := demoApp(t)
+		// The running album replays its timestamped queue event separately
+		// from the track listing. Capture both revisions at the same point.
+		backend, c := testkit.Demo(t, func() time.Time { return gpuDiffFixedNow })
+		a, run := threadApp(t, remoteSettings(), c, backend.Transport())
 		a.Theme = theme
 		art, _ := gpuDiffAttachDeterministicArt(a)
 		run(func() bool { return a.Store.Loaded })
@@ -340,7 +343,10 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		})
 		tt := ui.NewTester(a.View, 1280, 800)
 		gpuDiffConfigureTester(tt, theme, scale, true)
-		run(func() bool { return a.Store.Search.Album.Status == store.SearchReady })
+		run(func() bool {
+			j := a.Store.Detail()
+			return a.Store.Search.Album.Status == store.SearchReady && j != nil && len(j.Activity) > 0
+		})
 		gpuDiffSettleWithArt(art, tt, 5)
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "catalog-album-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "album"},
