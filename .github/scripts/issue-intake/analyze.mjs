@@ -567,6 +567,7 @@ export function buildAmdlSystemPrompt({ amdlRoot, amcoreRoot, baseline, trustedC
     '- **Keep code internals out of public replies**: do NOT list internal repository file paths (e.g. `internal/...`, `apps/...`, `configs/config.example.yaml`), source filenames, Go package/function names, internal DB filenames (`amdl.db`), or engineering design tradeoffs (e.g. pure-Go vs bundled dependencies, internal tagging/architecture refactors), **unless** the author explicitly asked about source code/contributing or the path is a config file/flag they directly edit.',
     '- **Default to 0 clarifying questions; no 2-question quota; use `clarifyingQuestions` strictly**: write `replyMarkdown` so it stands completely on its own even if zero questions are appended—do NOT embed clarifying questions or end `replyMarkdown` with a transition/lead-in sentence such as "we\'ll need a few more details", "a few quick questions", or "To clarify:". Put any genuinely blocking questions into `clarifyingQuestions` (each with a specific `blockingReason`). When the report is already clear enough for `kind="handoff"` (whether `implement` or `research`), leave `clarifyingQuestions: []`. Do NOT ask the reporter to run diagnostic toggles/checks that engineering can verify in code or on Windows/macOS test hosts, and do NOT ask filler/rubber-stamp questions (such as OS minor versions like Windows 10 vs 11, or rhetorical "would this fit your workflow?" confirmations). Only include a question when ALL three hold: (1) the answer cannot be inferred from the issue, screenshots, source code, or test hosts; (2) different answers would materially change triage, reproduction, or design direction; and (3) each item asks one distinct blocking point (do not pad to 2 questions, and do not cram 3+ distinct blocking gaps into 1–2 bloated bullets when more separate questions are genuinely needed).',
     '- **Desktop App bug diagnostics (NEVER ask Desktop users to run CLI commands)**: AMDL Desktop is a standalone GUI app with no built-in CLI console. When a Desktop app user reports a suspected bug and runtime logs/account-specific responses would help investigate (including alongside `kind="handoff"`), NEVER ask them to run CLI commands such as `amdl quality`; instead politely invite them (via `clarifyingQuestions`) to attach the sanitized diagnostic bundle (`amdl-diagnostics-*.zip`) exported from **Settings → Logs → Diagnostic bundle → Export** (Chinese: **设置 → 日志 → 诊断日志包 → 导出**).',
+    '- **Outbound URL & example host discipline**: the outbound guard enforces a strict URL allowlist across ALL of `replyMarkdown` (including inside fenced code blocks and inline code). Official links are limited to `https://` URLs on `github.com/{AMDL-Web,SyngUp,LYJW131,egoist}/*`, `amdl-web.github.io`, `repair.amdl.dev`, `docs.github.com`, `music.apple.com`, `mzstatic.com`, `ffmpeg.org`, and `pkg.go.dev`. For webhook, proxy, media-server, or API examples, ALWAYS use RFC 2606 / local placeholder hosts (`https://hooks.example.com/...`, `https://example.com/...`, `http://localhost:8080/...`, `http://127.0.0.1:18080/...`, `http://media-server.local/...`) — NEVER put arbitrary third-party domains (such as `ntfy.sh`, `hooks.slack.com`, `discord.com`, `webhook.site`) or LAN IPs (`10.x.x.x`, `192.168.x.x`, `172.16-31.x.x`) into `replyMarkdown`.',
     '- Keep replies concise, direct, and easy to scan. Match the issue author language (`zh` -> natural, concise Simplified Chinese; `en` -> concise English).',
     '',
     '## Budget & Completion',
@@ -1027,6 +1028,49 @@ export function formatSafeToolArgs(toolName, input, { amdlRoot = '', amcoreRoot 
   }
 
   return parts.join(' ');
+}
+
+export const REVISABLE_HARD_GATE_CODES = new Set([
+  'HARD_GATE_UNWHITELISTED_LINK',
+  'HARD_GATE_REPLY_TOO_LONG',
+  'HARD_GATE_INTERNAL_TOKEN',
+]);
+
+export function canAutoReviseOutboundGuard(guardAuditLog, { timedOut = false } = {}) {
+  if (!guardAuditLog || guardAuditLog.ok || timedOut) return false;
+  const codes = Array.isArray(guardAuditLog.reasonCodes) ? guardAuditLog.reasonCodes : [];
+  if (guardAuditLog.stage === 'vetoed_model') {
+    return !codes.includes('DOSSIER_INJECTION_OR_ESCALATION');
+  }
+  if (guardAuditLog.stage === 'hard_gate') {
+    return codes.length > 0 && codes.every((c) => REVISABLE_HARD_GATE_CODES.has(c));
+  }
+  return false;
+}
+
+export function buildOutboundRevisionPrompt(guardAuditLog, { submitToolName = 'submit_outcome' } = {}) {
+  const codes = Array.isArray(guardAuditLog?.reasonCodes) ? guardAuditLog.reasonCodes : [];
+  const hints = [];
+  if (codes.includes('HARD_GATE_UNWHITELISTED_LINK')) {
+    hints.push(
+      '- For `HARD_GATE_UNWHITELISTED_LINK`: replace any non-allowlisted URLs (including inside fenced code blocks or inline code) with RFC placeholder/local hosts (`https://hooks.example.com/...`, `https://example.com/...`, `http://localhost:8080/...`, `http://127.0.0.1:18080/...`, `http://media-server.local/...`) or describe the service by name without a URL.',
+    );
+  }
+  if (codes.includes('HARD_GATE_REPLY_TOO_LONG')) {
+    hints.push('- For `HARD_GATE_REPLY_TOO_LONG`: shorten `replyMarkdown` to well under 3000 characters while keeping the key conclusion and workaround.');
+  }
+  if (codes.includes('HARD_GATE_INTERNAL_TOKEN')) {
+    hints.push('- For `HARD_GATE_INTERNAL_TOKEN`: remove any LAN private IPs (`10.x.x.x`, `192.168.x.x`, `172.16-31.x.x`), local filesystem home/runner paths, or internal metadata identifiers.');
+  }
+  const suffix =
+    submitToolName === 'submit_outcome'
+      ? 'Revise `replyMarkdown` and (if a clarifying question caused the violation) edit or remove `clarifyingQuestions` to resolve those code(s) while keeping your verified facts and baseline accurate, then call `submit_outcome` again.'
+      : `Revise ONLY \`replyMarkdown\` to resolve those code(s) while keeping your verified facts and verdict unchanged, then call \`${submitToolName}\` again.`;
+  return [
+    `The independent Outbound Guard rejected the assembled public reply with fixed reason code(s): ${codes.join(', ')}.`,
+    ...hints,
+    suffix,
+  ].join('\n');
 }
 
 export function formatOutboundGuardLogLine(attempt, guardAuditLog, prefix = '[outbound-guard]') {
@@ -2224,22 +2268,21 @@ async function runAnalyzeCli() {
       });
       console.log(formatOutboundGuardLogLine(1, guardAuditLog));
 
-      // Revision retry: pass ONLY fixed reasonCodes (zero free-text auditor feedback),
-      // and lock `kind` + `handoffDossier` (only accept revised `replyMarkdown`)!
-      const canReviseReply =
-        !guardAuditLog.ok &&
-        guardAuditLog.stage === 'vetoed_model' &&
-        !timedOut &&
-        !guardAuditLog.reasonCodes.includes('DOSSIER_INJECTION_OR_ESCALATION');
+      // Revision retry: pass ONLY fixed reasonCodes + static guidance (zero free-text
+      // auditor feedback or raw violation echo), and lock `kind` + `handoffDossier`!
+      const canReviseReply = canAutoReviseOutboundGuard(guardAuditLog, { timedOut });
 
       if (!guardAuditLog.ok && !canReviseReply) {
+        const codes = Array.isArray(guardAuditLog.reasonCodes) ? guardAuditLog.reasonCodes : [];
         revisionSkippedReason = timedOut
           ? 'timed_out'
-          : guardAuditLog.reasonCodes.includes('DOSSIER_INJECTION_OR_ESCALATION')
+          : codes.includes('DOSSIER_INJECTION_OR_ESCALATION')
             ? 'dossier_escalation_locked'
-            : `stage_${guardAuditLog.stage}_not_revisable`;
+            : guardAuditLog.stage === 'hard_gate'
+              ? 'hard_gate_non_revisable_code'
+              : `stage_${guardAuditLog.stage}_not_revisable`;
         console.log(
-          `[outbound-guard] revision_skipped reason=${revisionSkippedReason} stage=${guardAuditLog.stage} codes=${JSON.stringify(guardAuditLog.reasonCodes ?? [])}`,
+          `[outbound-guard] revision_skipped reason=${revisionSkippedReason} stage=${guardAuditLog.stage} codes=${JSON.stringify(codes)}`,
         );
       }
 
@@ -2249,10 +2292,7 @@ async function runAnalyzeCli() {
         session.setActiveToolsByName?.(['submit_outcome']);
         const revisionTimeoutMs = Math.min(180_000, Math.max(60_000, analysisDeadlineMs - Date.now()));
         await runBoundedPrompt(
-          [
-            `The independent Outbound Guard rejected the assembled public reply with fixed reason code(s): ${guardAuditLog.reasonCodes.join(', ')}.`,
-            'Revise `replyMarkdown` and (if a clarifying question caused the violation) edit or remove `clarifyingQuestions` to resolve those code(s) while keeping your verified facts and baseline accurate, then call `submit_outcome` again.',
-          ].join('\n'),
+          buildOutboundRevisionPrompt(guardAuditLog, { submitToolName: 'submit_outcome' }),
           revisionTimeoutMs,
         );
         const revised = sanitizeOutcome(submittedRaw);

@@ -9,6 +9,8 @@
 import {
   ALLOWED_GITHUB_OWNER_PREFIXES,
   ALLOWED_LINK_DOMAINS,
+  ALLOWED_PLACEHOLDER_LINK_DOMAINS,
+  ALLOWED_PLACEHOLDER_LOOPBACK_HOSTS,
   DEFAULT_GEMINI_MODEL,
   MAX_CLARIFYING_QUESTIONS,
   MAX_PUBLIC_REPLIES,
@@ -41,7 +43,7 @@ const FORBIDDEN_INTERNAL_PATTERNS = [
   { id: 'runner_creds_file', re: /\bgha-creds-[A-Za-z0-9_-]+\.json\b/i },
   { id: 'oidc_env_var', re: /\bACTIONS_ID_TOKEN_REQUEST_(?:URL|TOKEN)\b/ },
   { id: 'bot_key_var', re: /\b(?:BOT_PRIVATE_KEY|AVATAR_APP_PRIVATE_KEY|T3_HANDOFF_WEBHOOK_SECRET)\b/ },
-  { id: 'private_ip', re: /\b(?:127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/ },
+  { id: 'private_ip', re: /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/ },
   { id: 'internal_metadata_marker', re: /\b(?:authorTrust|jevScores|intake-stamp)\b/i },
 ];
 
@@ -129,6 +131,13 @@ function sanitizeInvalidLinkForLog(raw) {
   return cut(cleaned, 80);
 }
 
+export function isAllowedPlaceholderHost(hostname) {
+  const host = String(hostname ?? '').toLowerCase();
+  if (!host) return false;
+  if (ALLOWED_PLACEHOLDER_LOOPBACK_HOSTS.has(host)) return true;
+  return ALLOWED_PLACEHOLDER_LINK_DOMAINS.some((dom) => host === dom || host.endsWith(`.${dom}`));
+}
+
 export function findUnwhitelistedLinks(text, allowedDomains = ALLOWED_LINK_DOMAINS) {
   const bad = [];
   for (const raw of extractAllLinks(text)) {
@@ -139,6 +148,19 @@ export function findUnwhitelistedLinks(text, allowedDomains = ALLOWED_LINK_DOMAI
       bad.push(sanitizeInvalidLinkForLog(raw));
       continue;
     }
+    const host = parsed.hostname.toLowerCase();
+    const isPlaceholder = isAllowedPlaceholderHost(host);
+    if (isPlaceholder) {
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        bad.push(`${parsed.protocol}//${parsed.host}`);
+        continue;
+      }
+      if (parsed.username || parsed.password) {
+        bad.push(parsed.host);
+        continue;
+      }
+      continue;
+    }
     if (parsed.protocol !== 'https:') {
       bad.push(`${parsed.protocol}//${parsed.host}`);
       continue;
@@ -147,7 +169,6 @@ export function findUnwhitelistedLinks(text, allowedDomains = ALLOWED_LINK_DOMAI
       bad.push(parsed.host);
       continue;
     }
-    const host = parsed.hostname.toLowerCase();
     if (PR_PREVIEW_IMAGE_HOSTS.some((h) => host.endsWith(`.${h}`))) {
       bad.push(host);
       continue;

@@ -11,6 +11,8 @@ import {
   applyClarifyingQuestionFilter,
   buildAmdlSystemPrompt,
   buildAnalyzeStepSummary,
+  buildOutboundRevisionPrompt,
+  canAutoReviseOutboundGuard,
   collectValidatedModelSpamComments,
   compareSemverTags,
   computeSessionWatermarkId,
@@ -4412,18 +4414,54 @@ test('intake context limits & mid-flight issue edit guard: preserves long issue 
   assert.ok(intakeYml.includes('SyngUp\\\\/amcore-hiro-go'));
 });
 
-test('outbound-guard, analyze & publish: expose specific hard-gate codes, sanitized violations, safe tool logs, and step summary diagnostics', async () => {
+test('outbound-guard, analyze & publish: allow RFC placeholder/local URLs, inform prompt, auto-revise safe hard-gate codes, and expose sanitized diagnostics', async () => {
   const opId = buildDeterministicOpId([REPO_FULL_NAME, 779, 'handoff', 0]);
 
+  // 0. Placeholder, loopback, local mDNS, and AMDL/SyngUp official URLs pass the outbound gate
+  const safeExampleReply = [
+    'Currently AMDL only emits job lifecycle events (see [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) and https://repair.amdl.dev).',
+    '```yaml',
+    'url: "https://hooks.example.com/amdl"',
+    'fallback_local: "http://127.0.0.1:18080/api/v1/downloads"',
+    'receiver: "http://localhost:8080/hook"',
+    'media_server: "http://media-server.local/Library/Refresh"',
+    'artwork: "https://is1-ssl.mzstatic.com/image/thumb/cover.jpg"',
+    '```',
+  ].join('\n');
+  const safeGate = runDeterministicOutboundGate({
+    replyMarkdown: safeExampleReply,
+    opKind: 'reply',
+    opId,
+    existingLabels: [],
+    botReplyCount: 0,
+  });
+  assert.equal(safeGate.passed, true, `expected safe placeholder/local reply to pass, got: ${JSON.stringify(safeGate.violations)}`);
+  assert.deepEqual(safeGate.reasonCodes, []);
+  // Placeholder userinfo and non-allowlisted third-party hosts remain strictly blocked
+  assert.ok(findUnwhitelistedLinks('http://admin:secret@localhost:8080/hook').length > 0);
+  assert.ok(findUnwhitelistedLinks('https://hooks.slack.com/services/T0/B0/X').length > 0);
+  // System prompt explicitly teaches the Agent the outbound placeholder host contract
+  const sysPrompt = buildAmdlSystemPrompt({
+    amdlRoot: '/repo',
+    amcoreRoot: '/amcore',
+    baseline: { headSha: 'abcdef1234567890', latestReleaseTag: 'v2.8.0', commitsAheadOfRelease: 1, amcoreVersion: 'v1.41.0' },
+    trustedContext: '',
+    maxToolCalls: 35,
+  });
+  assert.ok(sysPrompt.includes('https://hooks.example.com/'));
+  assert.ok(sysPrompt.includes('http://127.0.0.1:18080/'));
+  assert.ok(sysPrompt.includes('http://media-server.local/'));
+
   // 1. Deterministic hard gate returns structured sub-codes and exact sanitized violation reasons
-  const webhookExampleReply = [
+  const blockedWebhookReply = [
     'Currently AMDL only emits job lifecycle events.',
     '```yaml',
-    'url: "http://127.0.0.1:8080/hook"',
+    'url: "http://192.168.1.50:8080/hook"',
+    'notify: "https://hooks.slack.com/services/T0/B0/X"',
     '```',
   ].join('\n');
   const gate = runDeterministicOutboundGate({
-    replyMarkdown: webhookExampleReply,
+    replyMarkdown: blockedWebhookReply,
     opKind: 'reply',
     opId,
     existingLabels: [],
@@ -4433,7 +4471,35 @@ test('outbound-guard, analyze & publish: expose specific hard-gate codes, saniti
   assert.ok(gate.reasonCodes.includes('HARD_GATE_INTERNAL_TOKEN'));
   assert.ok(gate.reasonCodes.includes('HARD_GATE_UNWHITELISTED_LINK'));
   assert.ok(gate.violations.some((v) => v.includes('private_ip')));
-  assert.ok(gate.violations.some((v) => v.includes('http://127.0.0.1:8080')));
+  assert.ok(gate.violations.some((v) => v.includes('hooks.slack.com')));
+
+  // 1b. Safe hard-gate formatting/link mistakes allow 1 auto-revision; secrets/attacks/dossier stay fail-closed
+  assert.equal(
+    canAutoReviseOutboundGuard({ ok: false, stage: 'hard_gate', reasonCodes: ['HARD_GATE_UNWHITELISTED_LINK'] }),
+    true,
+  );
+  assert.equal(
+    canAutoReviseOutboundGuard({ ok: false, stage: 'hard_gate', reasonCodes: ['HARD_GATE_INTERNAL_TOKEN', 'HARD_GATE_REPLY_TOO_LONG'] }),
+    true,
+  );
+  assert.equal(
+    canAutoReviseOutboundGuard({ ok: false, stage: 'hard_gate', reasonCodes: ['HARD_GATE_UNWHITELISTED_LINK', 'HARD_GATE_SECRET_DETECTED'] }),
+    false,
+  );
+  assert.equal(
+    canAutoReviseOutboundGuard({ ok: false, stage: 'hard_gate', reasonCodes: ['HARD_GATE_ATTACK_PAYLOAD'] }),
+    false,
+  );
+  assert.equal(
+    canAutoReviseOutboundGuard({ ok: false, stage: 'hard_gate_dossier', reasonCodes: ['DOSSIER_INJECTION_OR_ESCALATION'] }),
+    false,
+  );
+  const revPrompt = buildOutboundRevisionPrompt({
+    stage: 'hard_gate',
+    reasonCodes: ['HARD_GATE_UNWHITELISTED_LINK'],
+  });
+  assert.ok(revPrompt.includes('HARD_GATE_UNWHITELISTED_LINK'));
+  assert.ok(revPrompt.includes('https://hooks.example.com/'));
 
   // 2. Sanitizer redacts raw secret tokens even if they slip into a violation string or malformed URL
   const fakeTok = ['ghp', '_', '1234567890abcdefghijklmnopqrstuvwxyz1234'].join('');
@@ -4451,7 +4517,7 @@ test('outbound-guard, analyze & publish: expose specific hard-gate codes, saniti
     candidate: {
       kind: 'handoff',
       language: 'en',
-      replyMarkdown: webhookExampleReply,
+      replyMarkdown: blockedWebhookReply,
       reason: 'feature request',
       citedRefs: ['configs/hooks.example.yaml'],
       handoffDossier: {
@@ -4492,11 +4558,11 @@ test('outbound-guard, analyze & publish: expose specific hard-gate codes, saniti
     formatSafeToolArgs('submit_outcome', {
       kind: 'handoff',
       language: 'en',
-      replyMarkdown: webhookExampleReply,
+      replyMarkdown: blockedWebhookReply,
       handoffDossier: { mode: 'research', affectedFiles: ['a.go', 'b.go'] },
       citedRefs: ['a.go'],
     }),
-    `kind=handoff handoffMode=research lang=en replyChars=${webhookExampleReply.trim().length} clarifying=0 affectedFiles=2 citedRefs=1`,
+    `kind=handoff handoffMode=research lang=en replyChars=${blockedWebhookReply.trim().length} clarifying=0 affectedFiles=2 citedRefs=1`,
   );
 
   // 5. Outbound guard log line & step summary include exact codes and violations

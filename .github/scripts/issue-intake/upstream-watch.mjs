@@ -25,6 +25,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import {
+  buildOutboundRevisionPrompt,
+  canAutoReviseOutboundGuard,
   classifyAnalyzeFallbackReason,
   createVertexFailoverController,
   formatOutboundGuardLogLine,
@@ -1488,15 +1490,12 @@ async function analyzeOneUpstreamItem({
     });
     console.log(formatOutboundGuardLogLine(1, audit, `[upstream-outbound-guard] issue=#${item.issueNumber}`));
 
-    if (!audit.ok && audit.stage === 'vetoed_model' && !timedOut) {
+    if (canAutoReviseOutboundGuard(audit, { timedOut })) {
       submittedRaw = null;
       session.setActiveToolsByName?.(['submit_upstream_verdict']);
       const revTimeoutMs = Math.min(120_000, Math.max(45_000, deadlineMs - Date.now()));
       await runBoundedPrompt(
-        [
-          `The independent Outbound Guard rejected \`replyMarkdown\` with reason code(s): ${audit.reasonCodes.join(', ')}.`,
-          'Revise ONLY `replyMarkdown` to resolve those code(s) while keeping your verified facts and verdict unchanged, then call `submit_upstream_verdict` again.',
-        ].join('\n'),
+        buildOutboundRevisionPrompt(audit, { submitToolName: 'submit_upstream_verdict' }),
         revTimeoutMs,
       );
       const revised = sanitizeUpstreamVerdict(submittedRaw, {
