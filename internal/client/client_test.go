@@ -379,7 +379,9 @@ func TestFollowFeedResumesFromLastEvent(t *testing.T) {
 	defer cancel()
 	var got []string
 	snapshots := 0
+	resets := 0
 	c.FollowFeed(ctx, FeedHandlers{
+		CursorReset: func() { resets++ },
 		Snapshot: func(DownloadList) {
 			snapshots++
 			if snapshots == 2 { // the 400 that ends the script asks for a new snapshot
@@ -390,6 +392,9 @@ func TestFollowFeedResumesFromLastEvent(t *testing.T) {
 	})
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
+	if resets != 0 {
+		t.Errorf("CursorReset calls on same-DB 400 retry = %d, want 0", resets)
+	}
 	if want := "[download_upserted@11 download_deleted@12]"; fmt.Sprint(got) != want {
 		t.Errorf("messages %v, want %s", got, want)
 	}
@@ -414,8 +419,10 @@ func TestFollowFeedStartsOverWhenTheBackendHasFewerEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var lists []int
+	resets := 0
 	c.FollowFeed(ctx, FeedHandlers{
-		Snapshot: func(l DownloadList) { lists = append(lists, len(l.Downloads)) },
+		CursorReset: func() { resets++ },
+		Snapshot:    func(l DownloadList) { lists = append(lists, len(l.Downloads)) },
 		Message: func(m domain.DownloadFeedMessage) {
 			if m.EventID == 1 {
 				cancel()
@@ -424,6 +431,9 @@ func TestFollowFeedStartsOverWhenTheBackendHasFewerEvents(t *testing.T) {
 	})
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
+	if resets != 1 {
+		t.Errorf("CursorReset calls = %d, want 1", resets)
+	}
 	if want := "[1 0]"; fmt.Sprint(lists) != want {
 		t.Errorf("snapshots of %v jobs, want %s", lists, want)
 	}

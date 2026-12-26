@@ -464,16 +464,18 @@ func (s *Store) Connect(c *client.Client) {
 			})
 		})
 		defer batcher.stop()
-		var feedSnapSeen bool
+		var pendingCursorReset bool
 		c.FollowFeed(ctx, client.FeedHandlers{
+			CursorReset: func() {
+				pendingCursorReset = true
+			},
 			Snapshot: func(l client.DownloadList) {
 				batcher.flush()
-				// The initial snapshot on a connection can race newer detail/recovery
-				// updates on the same backend; subsequent FollowFeed snapshots only
-				// fire after cursor reset / DB replacement, where resetting feedCursor
-				// is authoritative.
-				allowReset := feedSnapSeen
-				feedSnapSeen = true
+				// Only allow resetting feedCursor when FollowFeed explicitly
+				// confirmed a backend cursor rollback (database replacement),
+				// never on initial connect or a same-DB 4xx (e.g. HTTP 429) retry.
+				allowReset := pendingCursorReset
+				pendingCursorReset = false
 				s.postIf(ctx, func() { _ = s.applySnapshot(l, allowReset) })
 			},
 			Message: func(m domain.DownloadFeedMessage) {

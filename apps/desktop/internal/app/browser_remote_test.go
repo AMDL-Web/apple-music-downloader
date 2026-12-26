@@ -1088,3 +1088,146 @@ func TestFollowFeedDBReplacementResetsFeedCursor(t *testing.T) {
 		t.Fatalf("DB replacement snapshot (cursor 1 < 50) did not reset feedCursor and replace jobs")
 	}
 }
+
+func TestFollowFeedSameDB429DoesNotRollBackDetailCursor(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu             sync.Mutex
+		dlCalls        int
+		streamCalls    int
+		allowSecondDl  = make(chan struct{})
+		secondDlServed = make(chan struct{})
+		secondStream   = make(chan struct{})
+		secondDlOnce   sync.Once
+		secondStrmOnce sync.Once
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			w.Header().Set("Content-Type", "application/json")
+			mu.Lock()
+			dlCalls++
+			n := dlCalls
+			mu.Unlock()
+			if n >= 2 {
+				select {
+				case <-allowSecondDl:
+				case <-r.Context().Done():
+					return
+				}
+				secondDlOnce.Do(func() { close(secondDlServed) })
+			}
+			// Same DB at cursor 7 (queued). Detail SSE will advance Store to cursor 8 (completed)
+			// before snapshot #2 arrives after HTTP 429 retry.
+			_, _ = w.Write([]byte(`{"downloads":[{"id":"job-429","status":"queued"}],"event_cursor":7,"total":1,"status_counts":{"queued":1,"total":1}}`))
+		case "/api/v1/downloads/events":
+			mu.Lock()
+			streamCalls++
+			n := streamCalls
+			mu.Unlock()
+			if n == 1 {
+				// Trigger FollowFeed 4xx snapshot refetch on the same DB.
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			secondStrmOnce.Do(func() { close(secondStream) })
+			<-r.Context().Done()
+		case "/api/v1/downloads/job-429":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"job":{"id":"job-429","status":"queued"},"items":[],"hooks":[],"event_cursor":7}`))
+		case "/api/v1/downloads/job-429/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("id: 8\nevent: job_finished\ndata: {\"id\":8,\"job_id\":\"job-429\",\"type\":\"job_finished\",\"payload\":{\"id\":\"job-429\",\"status\":\"completed\"}}\n\n"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	c.RetryMin = 5 * time.Millisecond
+	c.RetryMax = 10 * time.Millisecond
+
+	var (
+		postMu      sync.Mutex
+		s           *store.Store
+		queuedCh    = make(chan struct{})
+		queuedOnce  sync.Once
+		completedCh = make(chan struct{})
+		compOnce    sync.Once
+	)
+	runUI := func(fn func()) {
+		postMu.Lock()
+		defer postMu.Unlock()
+		fn()
+		if s != nil {
+			if j := s.Job("job-429"); j != nil {
+				queuedOnce.Do(func() { close(queuedCh) })
+				if j.Status == domain.JobCompleted {
+					compOnce.Do(func() { close(completedCh) })
+				}
+			}
+		}
+	}
+	s = store.New(runUI, nil)
+	defer func() {
+		runUI(func() { s.Close() })
+	}()
+
+	runUI(func() { s.Connect(c) })
+
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-queuedCh:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for initial snapshot of job-429")
+	}
+
+	// Open detail so per-job SSE advances Store to event 8 (completed) while
+	// FollowFeed's HTTP 429 retry snapshot (cursor 7 queued) is still in flight.
+	runUI(func() { s.OpenDetail("job-429") })
+
+	select {
+	case <-completedCh:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for job-429 detail SSE (event 8 completed)")
+	}
+
+	// Release the stale same-DB 429 retry snapshot (cursor 7 queued) and wait until FollowFeed
+	// moves past it onto stream #2.
+	close(allowSecondDl)
+	select {
+	case <-secondDlServed:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for second /downloads snapshot")
+	}
+	select {
+	case <-secondStream:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for second SSE stream after 429 retry")
+	}
+
+	// Synchronize with UI queue to verify stale cursor-7 snapshot did NOT roll back cursor-8 completed.
+	runUI(func() {
+		j := s.Job("job-429")
+		if j == nil || j.Status != domain.JobCompleted {
+			t.Fatalf("same-DB 429 retry snapshot (cursor 7) rolled back detail completion (cursor 8): got %+v", j)
+		}
+	})
+}
