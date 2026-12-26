@@ -51,7 +51,7 @@ func exitFor(code string, status int) int {
 		return exitNotFound
 	case "rule_already_exists", "job_active", "job_not_retryable", "job_not_cancellable", "job_not_queued", "duplicate_active",
 		"already_logged_in", "login_pending", "account_limit_reached", "method_not_allowed", "apple_library_sync_running",
-		"manual_token_forbidden", "no_source_account", "run_active", "main_not_done", "quality_present", "check_running":
+		"manual_token_forbidden", "no_source_account", "run_active", "main_not_done", "quality_present", "overwrite_changed", "check_running":
 		return exitConflict
 	case "upstream_error", "queue_full", "wrapper_unavailable", "feature_unavailable", "apple_library_unavailable", "downloads_dir_unavailable",
 		"upstream_timeout", "server_unreachable", "server_not_configured":

@@ -31,7 +31,7 @@ func seedRearmConflict(t *testing.T, store *db.Store, key domain.FileKey) {
 
 func TestRearmRejectsImplicitConflictBeforeResume(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"submit", "retry", "retry-unavailable"} {
+	for _, mode := range []string{"submit", "download", "retry", "retry-unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			ctx, now := t.Context(), time.Now().UTC()
@@ -57,7 +57,12 @@ func TestRearmRejectsImplicitConflictBeforeResume(t *testing.T) {
 			if err := m.Pause(ctx, key.OwnerKind, key.OwnerID); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "submit" {
+			if mode == "download" {
+				res, err := m.DownloadRecord(ctx, RecordDownload{Kind: key.OwnerKind, ID: key.OwnerID})
+				if !errors.Is(err, db.ErrQualityPresent) || res.Job != nil {
+					t.Errorf("download = %+v, %v, want quality conflict", res, err)
+				}
+			} else if mode == "submit" {
 				resp := m.SubmitBatch(ctx, []string{"album|us|100"}, nil)
 				if resp.Rejected != 1 || resp.Results[0].Error == nil || !strings.Contains(resp.Results[0].Error.Message, db.ErrQualityPresent.Error()) {
 					t.Errorf("submit = %+v, want quality conflict", resp)
