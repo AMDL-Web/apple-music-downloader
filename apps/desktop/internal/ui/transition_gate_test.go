@@ -559,12 +559,14 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 				labelText(locales.AlbumFigureLength()),
 				labelText(locales.AlbumFigureTracks()),
 			}
+			labelY := make([]float32, len(labels))
 			slotRects := make([]ui.Rect, len(labels))
 			for i, lbl := range labels {
 				lr, ok := tt.Find(lbl)
 				if !ok {
 					t.Fatalf("missing figure label %q before SearchReady: %q", lbl, tt.Texts())
 				}
+				labelY[i] = lr.Y
 				slotRects[i] = ui.Rect{X: lr.X, Y: lr.Y + lr.H + 2, W: 140, H: 28}
 			}
 			kicker := labelText(locales.MediaKind("album"))
@@ -573,6 +575,18 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 				t.Fatalf("missing hero kicker %q before SearchReady: %q", kicker, tt.Texts())
 			}
 			beforeImg := captureFrameForPixelCheck(t, tt)
+
+			// Adding the smaller minutes unit must not push the bottom-aligned
+			// band upward, even while the previous dashes are still visible.
+			checkBand := func() {
+				t.Helper()
+				for i, lbl := range labels {
+					r, ok := tt.Find(lbl)
+					if !ok || abs32(r.Y-labelY[i]) > 0.01 {
+						t.Fatalf("%q moved on SearchReady: label=%v, want Y=%.2f", lbl, r, labelY[i])
+					}
+				}
+			}
 
 			tracks := make([]client.AlbumTrack, 7)
 			for i := range tracks {
@@ -594,23 +608,27 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 
 			// Frame 1 (~17ms): old "—" barely started fading; new values must not have appeared.
 			tt.Frame()
+			checkBand()
 			f1Img := captureFrameForPixelCheck(t, tt)
 
 			// Frame 4 (~67ms): inside the fade-out / 55ms enter-delay trough.
 			for range 3 {
 				tt.Frame()
+				checkBand()
 			}
 			f4Img := captureFrameForPixelCheck(t, tt)
 
 			// Frame 8 (~133ms): mid fade-in; all four new values fade in together.
 			for range 4 {
 				tt.Frame()
+				checkBand()
 			}
 			f8Img := captureFrameForPixelCheck(t, tt)
 
 			// Settle completely.
 			for range 10 {
 				tt.Advance(80 * time.Millisecond)
+				checkBand()
 			}
 			settledImg := captureFrameForPixelCheck(t, tt)
 
