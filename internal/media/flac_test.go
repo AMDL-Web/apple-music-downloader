@@ -632,3 +632,123 @@ func TestSeqWindowReader(t *testing.T) {
 		t.Fatalf("short EOF read err = %v, want io.ErrUnexpectedEOF", err)
 	}
 }
+
+func TestPatchFLACConsolidatesDuplicateVorbisCommentBlocksWithoutDroppingTags(t *testing.T) {
+	t.Parallel()
+
+	vc1, err := encodeVorbisCommentPayload("vendor-one", []flacTag{
+		{Key: "TITLE", Value: "Dual Block Track"},
+		{Key: "LYRICS", Value: "[00:01.00]old-lyrics"},
+		{Key: "REPLAYGAIN_TRACK_GAIN", Value: "-1.00 dB"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vc2, err := encodeVorbisCommentPayload("vendor-two", []flacTag{
+		{Key: "CUSTOM", Value: "KEEP_ME"},
+		{Key: "ARTISTS", Value: "Artist Two"},
+		{Key: "LYRICS", Value: "[00:01.00]stale-dup-lyrics"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audioTail := []byte("untouched-flac-audio-frames")
+
+	buildDupFLAC := func(t *testing.T) string {
+		t.Helper()
+		var src bytes.Buffer
+		src.WriteString("fLaC")
+		writeBlock := func(kind byte, last bool, data []byte) {
+			t.Helper()
+			if err := writeFLACBlockHeader(&src, kind, last, len(data)); err != nil {
+				t.Fatal(err)
+			}
+			src.Write(data)
+		}
+		writeBlock(flacBlockStreamInfo, false, make([]byte, 34))
+		writeBlock(flacBlockVorbisComment, false, vc1)
+		writeBlock(flacBlockVorbisComment, false, vc2)
+		writeBlock(flacBlockPadding, true, make([]byte, 512))
+		src.Write(audioTail)
+		p := filepath.Join(t.TempDir(), "dup_vc.flac")
+		if err := os.WriteFile(p, src.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	assertConsolidated := func(t *testing.T, path string) (string, []flacTag) {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocks, audioOff, err := readFLACMetadataBlocks(bytes.NewReader(raw), int64(len(raw)))
+		if err != nil {
+			t.Fatalf("readFLACMetadataBlocks: %v", err)
+		}
+		if !bytes.Equal(raw[audioOff:], audioTail) {
+			t.Fatal("audio frames were modified during duplicate VORBIS_COMMENT consolidation")
+		}
+		vcCount := 0
+		var vendor string
+		var tags []flacTag
+		for _, b := range blocks {
+			if b.typ != flacBlockVorbisComment {
+				continue
+			}
+			vcCount++
+			var perr error
+			vendor, tags, perr = parseVorbisCommentPayload(raw[b.payloadOff : b.payloadOff+b.payloadLen])
+			if perr != nil {
+				t.Fatalf("parseVorbisCommentPayload: %v", perr)
+			}
+		}
+		if vcCount != 1 {
+			t.Fatalf("VORBIS_COMMENT block count = %d, want 1", vcCount)
+		}
+		return vendor, tags
+	}
+
+	t.Run("RewriteLyricsPreservesSecondBlockTags", func(t *testing.T) {
+		t.Parallel()
+		path := buildDupFLAC(t)
+		const wantLyrics = "[00:02.00]updated-lyrics"
+		if err := rewriteFLACLyrics(t.Context(), path, wantLyrics, nil); err != nil {
+			t.Fatalf("rewriteFLACLyrics: %v", err)
+		}
+		vendor, tags := assertConsolidated(t, path)
+		if vendor != "vendor-one" {
+			t.Fatalf("vendor = %q, want vendor-one", vendor)
+		}
+		want := []flacTag{
+			{Key: "TITLE", Value: "Dual Block Track"},
+			{Key: "REPLAYGAIN_TRACK_GAIN", Value: "-1.00 dB"},
+			{Key: "CUSTOM", Value: "KEEP_ME"},
+			{Key: "ARTISTS", Value: "Artist Two"},
+			{Key: "LYRICS", Value: wantLyrics},
+		}
+		if !reflect.DeepEqual(tags, want) {
+			t.Fatalf("merged tags = %+v, want %+v", tags, want)
+		}
+	})
+
+	t.Run("PatchReplayGainPreservesSecondBlockTags", func(t *testing.T) {
+		t.Parallel()
+		path := buildDupFLAC(t)
+		rg := replayGainTags{TrackGain: "-6.50 dB", TrackPeak: "0.875000"}
+		if err := patchFLACReplayGain(t.Context(), path, rg, nil); err != nil {
+			t.Fatalf("patchFLACReplayGain: %v", err)
+		}
+		_, tags := assertConsolidated(t, path)
+		gotMap := map[string]string{}
+		for _, tag := range tags {
+			gotMap[tag.Key] = tag.Value
+		}
+		if gotMap["CUSTOM"] != "KEEP_ME" || gotMap["TITLE"] != "Dual Block Track" ||
+			gotMap["ARTISTS"] != "Artist Two" || gotMap["REPLAYGAIN_TRACK_GAIN"] != "-6.50 dB" ||
+			gotMap["REPLAYGAIN_TRACK_PEAK"] != "0.875000" {
+			t.Fatalf("merged ReplayGain tags missing expected entries: %+v", tags)
+		}
+	})
+}

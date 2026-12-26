@@ -99,7 +99,8 @@ type TagSet struct {
 // Get reads a standard or custom tag value (case-insensitive for standard keys
 // and custom keys).
 func (t *TagSet) Get(key string) string {
-	upper := strings.ToUpper(strings.TrimSpace(key))
+	trimmed := strings.TrimSpace(key)
+	upper := strings.ToUpper(trimmed)
 	switch upper {
 	case "TITLE":
 		return t.Title
@@ -133,11 +134,11 @@ func (t *TagSet) Get(key string) string {
 	if t.Custom == nil {
 		return ""
 	}
-	if v, ok := t.Custom[key]; ok {
+	if v, ok := t.Custom[trimmed]; ok {
 		return v
 	}
 	for k, v := range t.Custom {
-		if strings.EqualFold(k, key) {
+		if strings.EqualFold(k, trimmed) {
 			return v
 		}
 	}
@@ -387,14 +388,18 @@ func boundedRegexReplace(re *regexp.Regexp, val, replacement string) (string, bo
 	var out []byte
 	last := 0
 	for _, m := range matches {
+		if m[0]-last > maxValueBytes-len(out) {
+			return "", false
+		}
 		out = append(out, val[last:m[0]]...)
-		out = re.ExpandString(out, replacement, val, m)
-		if len(out) > maxValueBytes {
+		var ok bool
+		out, ok = appendBoundedExpandString(out, re, replacement, val, m, maxValueBytes)
+		if !ok {
 			return "", false
 		}
 		last = m[1]
 	}
-	if len(out)+len(val)-last > maxValueBytes {
+	if len(val)-last > maxValueBytes-len(out) {
 		return "", false
 	}
 	return string(append(out, val[last:]...)), true
@@ -439,13 +444,22 @@ func compileExtract(p map[string]string, _ map[string]string) (compiledProcessor
 // maxBytes before every append so malformed or repetitive templates cannot
 // trigger unbounded intermediate allocations.
 func boundedExpandString(re *regexp.Regexp, template, src string, match []int, maxBytes int) ([]byte, bool) {
+	return appendBoundedExpandString(nil, re, template, src, match, maxBytes)
+}
+
+func appendBoundedExpandString(out []byte, re *regexp.Regexp, template, src string, match []int, maxBytes int) ([]byte, bool) {
+	if len(out) > maxBytes {
+		return nil, false
+	}
 	if !strings.Contains(template, "$") {
-		if len(template) > maxBytes {
+		if len(template) > maxBytes-len(out) {
 			return nil, false
 		}
-		return []byte(template), true
+		return append(out, template...), true
 	}
-	out := make([]byte, 0, min(len(template), maxBytes))
+	if out == nil {
+		out = make([]byte, 0, min(len(template), maxBytes))
+	}
 	appendChunk := func(s string) bool {
 		if len(s) > maxBytes-len(out) {
 			return false

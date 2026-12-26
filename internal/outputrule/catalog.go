@@ -114,7 +114,11 @@ func (r Rule) Clone() Rule {
 	cp.Actions = slices.Clone(r.Actions)
 	for i := range cp.Actions {
 		cp.Actions[i].Params = maps.Clone(cp.Actions[i].Params)
-		cp.Actions[i].Entries = maps.Clone(cp.Actions[i].Entries)
+		if len(cp.Actions[i].Entries) == 0 {
+			cp.Actions[i].Entries = nil
+		} else {
+			cp.Actions[i].Entries = maps.Clone(cp.Actions[i].Entries)
+		}
 	}
 	return cp
 }

@@ -620,3 +620,116 @@ func TestFinalizeTrackOutputClearsStaleALACDamageForFallbackCodec(t *testing.T) 
 		t.Fatalf("item.ALACDamage = %+v, want nil after AAC fallback", item.ALACDamage)
 	}
 }
+
+func TestVerifyVideoSampleTableStrictSTSCValidation(t *testing.T) {
+	t.Parallel()
+
+	mdats := []ammp4.BoxRange{{Start: 0, Body: 8, End: 1 << 20}}
+	buildSTBL := func(constSize uint32, sampleSizes []uint32, chunkOffsets []uint32, runs [][3]uint32) []byte {
+		var stszBody []byte
+		if constSize > 0 {
+			stszBody = make([]byte, 8)
+			binary.BigEndian.PutUint32(stszBody[0:4], constSize)
+			binary.BigEndian.PutUint32(stszBody[4:8], uint32(len(sampleSizes)))
+		} else {
+			stszBody = make([]byte, 8+len(sampleSizes)*4)
+			binary.BigEndian.PutUint32(stszBody[4:8], uint32(len(sampleSizes)))
+			for i, sz := range sampleSizes {
+				binary.BigEndian.PutUint32(stszBody[8+i*4:12+i*4], sz)
+			}
+		}
+		stsz := fuzzMP4FullBox("stsz", 0, stszBody)
+
+		stcoBody := make([]byte, 4+len(chunkOffsets)*4)
+		binary.BigEndian.PutUint32(stcoBody[0:4], uint32(len(chunkOffsets)))
+		for i, off := range chunkOffsets {
+			binary.BigEndian.PutUint32(stcoBody[4+i*4:8+i*4], off)
+		}
+		stco := fuzzMP4FullBox("stco", 0, stcoBody)
+
+		stscBody := make([]byte, 4+len(runs)*12)
+		binary.BigEndian.PutUint32(stscBody[0:4], uint32(len(runs)))
+		for i, r := range runs {
+			base := 4 + i*12
+			binary.BigEndian.PutUint32(stscBody[base:base+4], r[0])
+			binary.BigEndian.PutUint32(stscBody[base+4:base+8], r[1])
+			binary.BigEndian.PutUint32(stscBody[base+8:base+12], r[2])
+		}
+		stsc := fuzzMP4FullBox("stsc", 0, stscBody)
+		return append(append(stsz, stco...), stsc...)
+	}
+
+	// Valid multi-run stsc placing exact sample count (2 + 1 = 3 samples across 2 chunks) passes.
+	validSTBL := buildSTBL(0, []uint32{100, 120, 80}, []uint32{1000, 2000}, [][3]uint32{{1, 2, 1}, {2, 1, 1}})
+	if err := verifyVideoSampleTable(validSTBL, mdats); err != nil {
+		t.Fatalf("verifyVideoSampleTable(valid) = %v, want nil", err)
+	}
+
+	// Strict ISO/IEC 14496-12 stsc invariants must reject malformed or mismatched tables.
+	badCases := []struct {
+		name         string
+		constSize    uint32
+		sampleSizes  []uint32
+		chunkOffsets []uint32
+		runs         [][3]uint32
+	}{
+		{
+			name:         "stsc places more samples than stsz (no silent truncation)",
+			sampleSizes:  []uint32{100, 120, 80}, // 3 samples in stsz
+			chunkOffsets: []uint32{1000, 2000},   // 2 chunks * 2 samples_per_chunk = 4 placed
+			runs:         [][3]uint32{{1, 2, 1}},
+		},
+		{
+			name:         "constSize stsc places more samples than stsz",
+			constSize:    64,
+			sampleSizes:  make([]uint32, 3),
+			chunkOffsets: []uint32{1000, 2000},
+			runs:         [][3]uint32{{1, 2, 1}},
+		},
+		{
+			name:         "stsc places fewer samples than stsz",
+			sampleSizes:  []uint32{100, 120, 80},
+			chunkOffsets: []uint32{1000, 2000},
+			runs:         [][3]uint32{{1, 1, 1}},
+		},
+		{
+			name:         "first entry does not start at chunk 1",
+			sampleSizes:  []uint32{100, 120},
+			chunkOffsets: []uint32{1000, 2000},
+			runs:         [][3]uint32{{2, 2, 1}},
+		},
+		{
+			name:         "non-increasing first_chunk",
+			sampleSizes:  []uint32{100, 120},
+			chunkOffsets: []uint32{1000, 2000},
+			runs:         [][3]uint32{{1, 1, 1}, {1, 1, 1}},
+		},
+		{
+			name:         "decreasing first_chunk",
+			sampleSizes:  []uint32{100, 120, 80},
+			chunkOffsets: []uint32{1000, 2000, 3000},
+			runs:         [][3]uint32{{1, 1, 1}, {3, 1, 1}, {2, 1, 1}},
+		},
+		{
+			name:         "zero samples_per_chunk",
+			sampleSizes:  []uint32{100, 120},
+			chunkOffsets: []uint32{1000, 2000},
+			runs:         [][3]uint32{{1, 0, 1}, {2, 2, 1}},
+		},
+		{
+			name:         "first_chunk exceeds chunkCount",
+			sampleSizes:  []uint32{100, 120},
+			chunkOffsets: []uint32{1000, 2000},
+			runs:         [][3]uint32{{1, 1, 1}, {3, 1, 1}},
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stbl := buildSTBL(tc.constSize, tc.sampleSizes, tc.chunkOffsets, tc.runs)
+			if err := verifyVideoSampleTable(stbl, mdats); err == nil {
+				t.Fatalf("verifyVideoSampleTable(%s) = nil, want error", tc.name)
+			}
+		})
+	}
+}

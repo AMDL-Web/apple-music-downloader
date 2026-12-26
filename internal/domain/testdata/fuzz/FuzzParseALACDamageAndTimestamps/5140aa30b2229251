@@ -1,0 +1,4 @@
+go test fuzz v1
+string("{\"dAmAged_esCApe_frAmes\":1,\"frAme_indiCes\":[]}")
+int(48012)
+int(1)

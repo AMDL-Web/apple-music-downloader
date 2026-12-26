@@ -22,16 +22,21 @@ type Info struct {
 // and first audio frame sync word when audio samples are declared) without
 // scanning audio frames or decoding artwork.
 func Read(f io.ReaderAt, fileSize int64) (Info, error) {
-	var validHeader bool
+	var (
+		validHeader   bool
+		dupStreamInfo bool
+	)
 	audioStart, err := Walk(f, fileSize, func(typ byte, _ bool, start, length int64) {
 		if start == 4 {
 			validHeader = typ == 0 && length == 34
+		} else if typ == 0 {
+			dupStreamInfo = true
 		}
 	})
 	if err != nil {
 		return Info{}, err
 	}
-	if !validHeader {
+	if !validHeader || dupStreamInfo {
 		return Info{}, errors.New("invalid or missing FLAC STREAMINFO block")
 	}
 	var body [34]byte
@@ -53,7 +58,7 @@ func Read(f io.ReaderAt, fileSize int64) (Info, error) {
 	}
 	// Reject truncated FLAC files that only hold metadata headers without any
 	// audio frame bytes or without a valid RFC 9639 frame sync code (0xFFF8/9).
-	if audioStart+2 > fileSize {
+	if fileSize-audioStart < 2 {
 		return Info{}, errors.New("truncated FLAC stream: missing audio frames")
 	}
 	var syncHdr [2]byte
@@ -88,7 +93,7 @@ func Walk(r io.ReaderAt, fileSize int64, visit func(byte, bool, int64, int64)) (
 
 	off := int64(4)
 	for {
-		if off+4 > fileSize {
+		if fileSize-off < 4 {
 			return 0, errors.New("truncated FLAC metadata block header")
 		}
 		var hdr [4]byte
@@ -102,10 +107,12 @@ func Walk(r io.ReaderAt, fileSize int64, visit func(byte, bool, int64, int64)) (
 		}
 		length := int64(hdr[1])<<16 | int64(hdr[2])<<8 | int64(hdr[3])
 		payloadOff := off + 4
-		if payloadOff+length > fileSize {
+		if fileSize-payloadOff < length {
 			return 0, errors.New("FLAC metadata block extends past EOF")
 		}
-		visit(typ, isLast, off, length)
+		if visit != nil {
+			visit(typ, isLast, off, length)
+		}
 		off = payloadOff + length
 		if isLast {
 			return off, nil

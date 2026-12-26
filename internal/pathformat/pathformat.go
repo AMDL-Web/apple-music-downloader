@@ -35,13 +35,65 @@ func Clean(v string) string { return CleanCapped(v, MaxSegmentBytes) }
 func CleanCapped(v string, limit int) string {
 	v = invalidPathChars.ReplaceAllString(v, "_")
 	v = strings.TrimFunc(v, isDotOrSpace)
+	v = replaceControlBytes(v)
 	if len(v) > limit {
 		v = strings.TrimRightFunc(TrimBytes(v, limit), isDotOrSpace)
 	}
 	if v == "" {
 		return "_"
 	}
+	if isWindowsReservedName(v) {
+		return escapeWindowsReservedName(v, limit)
+	}
 	return v
+}
+
+func isWindowsReservedName(s string) bool {
+	stem, _, _ := strings.Cut(s, ".")
+	stem = strings.TrimRightFunc(stem, unicode.IsSpace)
+	if len(stem) == 3 {
+		return strings.EqualFold(stem, "CON") ||
+			strings.EqualFold(stem, "PRN") ||
+			strings.EqualFold(stem, "AUX") ||
+			strings.EqualFold(stem, "NUL")
+	}
+	if len(stem) < 4 {
+		return false
+	}
+	if !strings.EqualFold(stem[:3], "COM") && !strings.EqualFold(stem[:3], "LPT") {
+		return false
+	}
+	r, size := utf8.DecodeRuneInString(stem[3:])
+	if 3+size != len(stem) {
+		return false
+	}
+	return (r >= '1' && r <= '9') || r == '¹' || r == '²' || r == '³'
+}
+
+func escapeWindowsReservedName(v string, limit int) string {
+	if limit <= 1 {
+		return "_"
+	}
+	if len(v)+1 <= limit {
+		return "_" + v
+	}
+	trimmed := strings.TrimRightFunc(TrimBytes(v, limit-1), isDotOrSpace)
+	return "_" + trimmed
+}
+
+func replaceControlBytes(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] < 0x20 || b[j] == 0x7f {
+					b[j] = '_'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
 }
 
 func isDotOrSpace(r rune) bool { return r == '.' || unicode.IsSpace(r) }
@@ -147,11 +199,20 @@ func LibraryFolders(dirSegments []string, albumFolderSuffix string, lookup func(
 	for i, segment := range dirSegments {
 		expanded := Expand(segment, lookup)
 		if i == albumIdx && albumFolderSuffix != "" {
-			cleanSuffix := Clean(albumFolderSuffix)
-			if strings.HasPrefix(albumFolderSuffix, " ") {
+			hasLeadingSpace := strings.HasPrefix(albumFolderSuffix, " ")
+			suffixCap := MaxSegmentBytes - 1
+			if hasLeadingSpace {
+				suffixCap--
+			}
+			cleanSuffix := CleanCapped(albumFolderSuffix, suffixCap)
+			if hasLeadingSpace {
 				cleanSuffix = " " + cleanSuffix
 			}
-			folders = append(folders, CleanCapped(expanded, MaxSegmentBytes-len(cleanSuffix))+cleanSuffix)
+			joined := CleanCapped(expanded, MaxSegmentBytes-len(cleanSuffix)) + cleanSuffix
+			if isWindowsReservedName(joined) {
+				joined = escapeWindowsReservedName(joined, MaxSegmentBytes)
+			}
+			folders = append(folders, joined)
 			continue
 		}
 		folders = append(folders, Clean(expanded))

@@ -169,12 +169,16 @@ func probeMP3File(path string, fileSize int64) (sampleRate, bitrate int, ok bool
 			fileSize = fi.Size()
 		}
 	}
+	return probeMP3Reader(f, fileSize)
+}
+
+func probeMP3Reader(r io.ReadSeeker, fileSize int64) (sampleRate, bitrate int, ok bool) {
 	if fileSize < 4 {
 		return 0, 0, false
 	}
 	var start int64
 	var hdr [10]byte
-	n, _ := io.ReadFull(f, hdr[:])
+	n, _ := io.ReadFull(r, hdr[:])
 	if n >= 3 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3' {
 		tagEnd, valid := parseID3v2TotalSize(hdr[:n])
 		if !valid || tagEnd >= fileSize {
@@ -182,12 +186,12 @@ func probeMP3File(path string, fileSize int64) (sampleRate, bitrate int, ok bool
 		}
 		start = tagEnd
 	}
-	if _, err := f.Seek(start, io.SeekStart); err != nil {
+	if _, err := r.Seek(start, io.SeekStart); err != nil {
 		return 0, 0, false
 	}
 	// Scan up to 16 KiB after any ID3v2 tag for a valid MPEG Layer III frame header.
 	var scan [16384]byte
-	rn, _ := io.ReadFull(f, scan[:])
+	rn, _ := io.ReadFull(r, scan[:])
 	buf := scan[:rn]
 	for i := 0; i+4 <= len(buf); i++ {
 		if buf[i] != 0xFF || (buf[i+1]&0xE0) != 0xE0 {

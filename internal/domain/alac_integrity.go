@@ -162,6 +162,12 @@ func ParseALACDamage(raw string) *ALACDamage {
 	if err := json.Unmarshal([]byte(raw), &d); err != nil || !d.HasRecord() {
 		return nil
 	}
+	if len(d.FrameIndices) == 0 {
+		d.FrameIndices = nil
+	}
+	if len(d.DamagedFrames) == 0 {
+		d.DamagedFrames = nil
+	}
 	return &d
 }
 

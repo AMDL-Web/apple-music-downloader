@@ -56,8 +56,15 @@ func readID3(req *cloudlibrary.UploadRequest) ([]byte, error) {
 	if size < 0 || size > len(b)-10 {
 		return nil, io.ErrUnexpectedEOF
 	}
-	tag, rest := b[10:10+size], b[10+size:]
 	v4 := b[3] == 4
+	end := 10 + size
+	if v4 && b[5]&0x10 != 0 {
+		end += 10
+	}
+	if end > len(b) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	tag, rest := b[10:10+size], b[end:]
 	if b[5]&0x40 != 0 {
 		if len(tag) < 4 {
 			return nil, io.ErrUnexpectedEOF
@@ -86,11 +93,38 @@ func readID3(req *cloudlibrary.UploadRequest) ([]byte, error) {
 		flags := tag[9]
 		data := tag[10 : 10+n]
 		tag = tag[10+n:]
-		if n == 0 || v4 && flags&0x0c != 0 || !v4 && flags&0xc0 != 0 {
+		if n == 0 || (v4 && flags&0x0c != 0) || (!v4 && flags&0xc0 != 0) {
+			// Skip empty, compressed, or encrypted frames (ID3v2.4 §4.1.2:
+			// 0x08 compression, 0x04 encryption; ID3v2.3 §3.3.1: 0x80/0x40).
 			continue
 		}
-		if v4 && (flags&2 != 0 || b[5]&128 != 0) {
-			data = deUnsync(data)
+		if v4 {
+			if flags&0x02 != 0 || b[5]&0x80 != 0 {
+				data = deUnsync(data)
+			}
+			// ID3v2.4 §4.1.2 extra frame header fields appear in flag-bit order:
+			// 1-byte group identifier (0x40) BEFORE 4-byte Data Length Indicator (0x01).
+			if flags&0x40 != 0 {
+				if len(data) < 1 {
+					continue
+				}
+				data = data[1:]
+			}
+			if flags&0x01 != 0 {
+				if len(data) < 4 {
+					continue
+				}
+				data = data[4:]
+			}
+		} else if flags&0x20 != 0 {
+			// ID3v2.3 §3.3.1: 1-byte group identifier (0x20).
+			if len(data) < 1 {
+				continue
+			}
+			data = data[1:]
+		}
+		if len(data) < 1 {
+			continue
 		}
 		enc, data := data[0], data[1:]
 		switch {
