@@ -281,6 +281,7 @@ func (a *App) scrollPane(key string, gutter float32, children func(scrollViewpor
 		sc := ui.ScrollView().Key(key).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).TrackScroll(st)
 		a.bindScrollbar(sc)
 		a.watchScroll(key, st)
+		a.applyPendingScrollEffect(key, st)
 		// The album and activity lists already sit inside one glass panel.
 		cards := key != "album" && key != "activity"
 		// Settings and Recognize have no radial backdrop on non-wallpaper themes, so solid

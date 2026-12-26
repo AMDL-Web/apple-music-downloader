@@ -173,6 +173,10 @@ type App struct {
 	stopSafeArea func()
 	// stopBrowserDeepLinks detaches browser hashchange listeners on quit.
 	stopBrowserDeepLinks func()
+	// browserRouter synchronizes in-app navigation with window.location.hash in
+	// js/wasm builds; stopBrowserRouter detaches popstate/hashchange listeners.
+	browserRouter     *browserRouteController
+	stopBrowserRouter func()
 	// deepLinkMu guards cold-start deep links arriving via OnOpenURL before
 	// ready() finishes building the window and view.
 	deepLinkMu       sync.Mutex
@@ -312,6 +316,7 @@ func (a *App) initView() error {
 		Settings:              a.settings,
 		Dirs:                  dirs,
 		Act:                   a,
+		InspectLocalBackend:   a.inspectLocalBackend,
 		PickImageFile:         a.pickImageFile,
 		PickCoverImageFile:    a.pickCoverImageFile,
 		PickDRMFile:           a.pickDRMFile,
@@ -506,6 +511,11 @@ func (a *App) mainWindowOptionsFor(winW, winH, minW, minH int) mygo.WindowOption
 				a.syncAppearance()
 				a.syncMenu()
 			})
+			if a.browserRouter != nil {
+				a.view.WatchRoute(func(r appui.Route, ok bool) {
+					a.browserRouter.OnViewRoute(r, ok)
+				})
+			}
 		}),
 	}
 }
@@ -557,6 +567,7 @@ func (a *App) ready() {
 		area := mygo.Screen.PrimaryDisplay().WorkArea
 		winW, winH, minW, minH = clampWindowSizeToWorkArea(winW, winH, minW, minH, area)
 	}
+	a.initBrowserRouter()
 	a.win = mygo.NewWindow(a.mainWindowOptionsFor(winW, winH, minW, minH))
 	keepOnScreen(a.win)
 	a.stopSafeArea = a.watchWebSafeArea()
@@ -663,6 +674,7 @@ func (a *App) ready() {
 		go func() { _ = a.captureScreens(a.opts.Shots) }()
 	}
 	a.stopBrowserDeepLinks = a.watchBrowserDeepLinks()
+	a.stopBrowserRouter = a.startBrowserRouter()
 	a.drainPendingDeepLink()
 	a.initShareExtension()
 }
@@ -1158,6 +1170,10 @@ func (a *App) quit() {
 	if a.stopBrowserDeepLinks != nil {
 		a.stopBrowserDeepLinks()
 		a.stopBrowserDeepLinks = nil
+	}
+	if a.stopBrowserRouter != nil {
+		a.stopBrowserRouter()
+		a.stopBrowserRouter = nil
 	}
 	if a.notch != nil {
 		a.notch.close()

@@ -174,13 +174,18 @@ func (f *artistFlight) onStage(box ui.Rect) bool {
 }
 
 func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
+	a.cancelPendingRouteJob()
 	s := a.Store
 	q := &s.Search
 	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	a.backKeyed, a.focusArtistBack = false, false
+	a.clearPendingScroll("home-artist")
 	if st := a.scrolls["home-artist"]; st != nil {
 		st.ScrollTo(0, 0)
 	}
+	a.clearNavStack()
+	a.savedHomeView = nil
+	a.pushNavEntry(navEntry{kind: navEntryScreen, screen: ScreenHome})
 	f := &a.artistFly
 	if !a.PageMotion {
 		f.reset()
@@ -209,37 +214,35 @@ func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 	} else {
 		f.ready = f.dstOK || f.dstOKW
 	}
-	a.artistReturn = ScreenHome
-	a.artistReturnTrail = nil
-	a.artistReturnDetailID = ""
 	s.OpenArtistHit(h)
 	a.Sync()
 }
 
 func (a *App) closeArtist(keyed bool) {
+	a.cancelPendingRouteJob()
 	s := a.Store
 	ar := s.Search.Artist
 	a.backKeyed, a.focusArtistBack = false, false
-	if ret := a.artistReturn; ret != ScreenHome {
-		trail := a.artistReturnTrail
-		detailID := a.artistReturnDetailID
-		a.artistReturn = ScreenHome
-		a.artistReturnTrail = nil
-		a.artistReturnDetailID = ""
-		a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
-		a.artistFly.reset()
-		s.OpenArtist("")
-		if ret == ScreenAlbum && s.Search.Album.ID != "" {
-			a.trail = trail
-			if detailID != "" && s.Job(detailID) != nil {
-				s.OpenDetail(detailID)
-			}
-			a.setScreen(ScreenAlbum)
-			a.Sync()
+	if entry, ok := a.popNavEntry(); ok {
+		switch entry.kind {
+		case navEntryAlbum:
+			a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
+			a.artistFly.reset()
+			s.OpenArtist("")
+			a.restoreAlbumEntry(entry)
 			return
+		case navEntryArtist:
+			a.restoreArtistEntry(entry)
+			return
+		case navEntryScreen:
+			if entry.screen != ScreenHome {
+				a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
+				a.artistFly.reset()
+				s.OpenArtist("")
+				a.goScreen(entry.screen, false)
+				return
+			}
 		}
-		a.goScreen(ret, false)
-		return
 	}
 	if s.Search.Term != "" {
 		a.searchSel = store.HitKey(ar.Artist)

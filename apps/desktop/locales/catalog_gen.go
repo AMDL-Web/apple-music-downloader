@@ -649,6 +649,30 @@ func (msgs Messages) ActionOpenAgain() string {
 	return Catalog.Format(msgs.locale, "actionOpenAgain", nil)
 }
 
+// ActionOpenAlbum says "Open album"
+// in the language the app shows.
+func ActionOpenAlbum() string {
+	return Catalog.Say("actionOpenAlbum", nil)
+}
+
+// ActionOpenAlbum says "Open album"
+// in the language of msgs.
+func (msgs Messages) ActionOpenAlbum() string {
+	return Catalog.Format(msgs.locale, "actionOpenAlbum", nil)
+}
+
+// ActionOpenPlaylist says "Open playlist"
+// in the language the app shows.
+func ActionOpenPlaylist() string {
+	return Catalog.Say("actionOpenPlaylist", nil)
+}
+
+// ActionOpenPlaylist says "Open playlist"
+// in the language of msgs.
+func (msgs Messages) ActionOpenPlaylist() string {
+	return Catalog.Format(msgs.locale, "actionOpenPlaylist", nil)
+}
+
 // ActionRevealFinder says "Reveal in Finder"
 // in the language the app shows.
 func ActionRevealFinder() string {
@@ -2797,6 +2821,42 @@ func (msgs Messages) LinkSummaryWithTracks(noun string, tracks string) string {
 	return Catalog.Format(msgs.locale, "linkSummaryWithTracks", map[string]any{"noun": noun, "tracks": tracks})
 }
 
+// LinkNoShelvesSelected says "No shelves selected"
+// in the language the app shows.
+func LinkNoShelvesSelected() string {
+	return Catalog.Say("linkNoShelvesSelected", nil)
+}
+
+// LinkNoShelvesSelected says "No shelves selected"
+// in the language of msgs.
+func (msgs Messages) LinkNoShelvesSelected() string {
+	return Catalog.Format(msgs.locale, "linkNoShelvesSelected", nil)
+}
+
+// LinkArtistMultiShelfNeedsUpgrade says "Update server for custom shelf sets, or select All or one shelf"
+// in the language the app shows.
+func LinkArtistMultiShelfNeedsUpgrade() string {
+	return Catalog.Say("linkArtistMultiShelfNeedsUpgrade", nil)
+}
+
+// LinkArtistMultiShelfNeedsUpgrade says "Update server for custom shelf sets, or select All or one shelf"
+// in the language of msgs.
+func (msgs Messages) LinkArtistMultiShelfNeedsUpgrade() string {
+	return Catalog.Format(msgs.locale, "linkArtistMultiShelfNeedsUpgrade", nil)
+}
+
+// LinkSummaryIncludesArtists says "incl. {artists}"
+// in the language the app shows.
+func LinkSummaryIncludesArtists(artists string) string {
+	return Catalog.Say("linkSummaryIncludesArtists", map[string]any{"artists": artists})
+}
+
+// LinkSummaryIncludesArtists says "incl. {artists}"
+// in the language of msgs.
+func (msgs Messages) LinkSummaryIncludesArtists(artists string) string {
+	return Catalog.Format(msgs.locale, "linkSummaryIncludesArtists", map[string]any{"artists": artists})
+}
+
 // SearchOverview says "Overview"
 // in the language the app shows.
 func SearchOverview() string {
@@ -3649,6 +3709,90 @@ func (msgs Messages) DownloadSheetReplacesFiles() string {
 	return Catalog.Format(msgs.locale, "downloadSheetReplacesFiles", nil)
 }
 
+// DownloadSheetOverwriteOne says "Will overwrite 1 existing local file."
+// in the language the app shows.
+func DownloadSheetOverwriteOne() string {
+	return Catalog.Say("downloadSheetOverwriteOne", nil)
+}
+
+// DownloadSheetOverwriteOne says "Will overwrite 1 existing local file."
+// in the language of msgs.
+func (msgs Messages) DownloadSheetOverwriteOne() string {
+	return Catalog.Format(msgs.locale, "downloadSheetOverwriteOne", nil)
+}
+
+// DownloadSheetOverwriteMany says "Will overwrite {count} existing local files."
+// in the language the app shows.
+func DownloadSheetOverwriteMany(count int) string {
+	return Catalog.Say("downloadSheetOverwriteMany", map[string]any{"count": count})
+}
+
+// DownloadSheetOverwriteMany says "Will overwrite {count} existing local files."
+// in the language of msgs.
+func (msgs Messages) DownloadSheetOverwriteMany(count int) string {
+	return Catalog.Format(msgs.locale, "downloadSheetOverwriteMany", map[string]any{"count": count})
+}
+
+// DownloadSheetMoreFiles says "+{count} more"
+// in the language the app shows.
+func DownloadSheetMoreFiles(count int) string {
+	return Catalog.Say("downloadSheetMoreFiles", map[string]any{"count": count})
+}
+
+// DownloadSheetMoreFiles says "+{count} more"
+// in the language of msgs.
+func (msgs Messages) DownloadSheetMoreFiles(count int) string {
+	return Catalog.Format(msgs.locale, "downloadSheetMoreFiles", map[string]any{"count": count})
+}
+
+// DownloadSheetFormatChange says "Format"
+// in the language the app shows.
+func DownloadSheetFormatChange() string {
+	return Catalog.Say("downloadSheetFormatChange", nil)
+}
+
+// DownloadSheetFormatChange says "Format"
+// in the language of msgs.
+func (msgs Messages) DownloadSheetFormatChange() string {
+	return Catalog.Format(msgs.locale, "downloadSheetFormatChange", nil)
+}
+
+// DownloadSheetCheckingFiles says "Checking existing files…"
+// in the language the app shows.
+func DownloadSheetCheckingFiles() string {
+	return Catalog.Say("downloadSheetCheckingFiles", nil)
+}
+
+// DownloadSheetCheckingFiles says "Checking existing files…"
+// in the language of msgs.
+func (msgs Messages) DownloadSheetCheckingFiles() string {
+	return Catalog.Format(msgs.locale, "downloadSheetCheckingFiles", nil)
+}
+
+// DownloadSheetCheckFailed says "Could not check existing files."
+// in the language the app shows.
+func DownloadSheetCheckFailed() string {
+	return Catalog.Say("downloadSheetCheckFailed", nil)
+}
+
+// DownloadSheetCheckFailed says "Could not check existing files."
+// in the language of msgs.
+func (msgs Messages) DownloadSheetCheckFailed() string {
+	return Catalog.Format(msgs.locale, "downloadSheetCheckFailed", nil)
+}
+
+// DownloadSheetQualityConflict says "{codec} is already downloaded as another quality."
+// in the language the app shows.
+func DownloadSheetQualityConflict(codec string) string {
+	return Catalog.Say("downloadSheetQualityConflict", map[string]any{"codec": codec})
+}
+
+// DownloadSheetQualityConflict says "{codec} is already downloaded as another quality."
+// in the language of msgs.
+func (msgs Messages) DownloadSheetQualityConflict(codec string) string {
+	return Catalog.Format(msgs.locale, "downloadSheetQualityConflict", map[string]any{"codec": codec})
+}
+
 // QueueTabAll says "All"
 // in the language the app shows.
 func QueueTabAll() string {
@@ -3719,6 +3863,18 @@ func QueueEarlier() string {
 // in the language of msgs.
 func (msgs Messages) QueueEarlier() string {
 	return Catalog.Format(msgs.locale, "queueEarlier", nil)
+}
+
+// QueueSectionPaused says "Paused"
+// in the language the app shows.
+func QueueSectionPaused() string {
+	return Catalog.Say("queueSectionPaused", nil)
+}
+
+// QueueSectionPaused says "Paused"
+// in the language of msgs.
+func (msgs Messages) QueueSectionPaused() string {
+	return Catalog.Format(msgs.locale, "queueSectionPaused", nil)
 }
 
 // QueueWaitingForWorker says "waiting for a worker"
@@ -3947,6 +4103,54 @@ func QueueHeroAvgRate(rate string) string {
 // in the language of msgs.
 func (msgs Messages) QueueHeroAvgRate(rate string) string {
 	return Catalog.Format(msgs.locale, "queueHeroAvgRate", map[string]any{"rate": rate})
+}
+
+// QueueFocusHero says "Show in top card"
+// in the language the app shows.
+func QueueFocusHero() string {
+	return Catalog.Say("queueFocusHero", nil)
+}
+
+// QueueFocusHero says "Show in top card"
+// in the language of msgs.
+func (msgs Messages) QueueFocusHero() string {
+	return Catalog.Format(msgs.locale, "queueFocusHero", nil)
+}
+
+// QueueFocusHeroActive says "Shown in top card"
+// in the language the app shows.
+func QueueFocusHeroActive() string {
+	return Catalog.Say("queueFocusHeroActive", nil)
+}
+
+// QueueFocusHeroActive says "Shown in top card"
+// in the language of msgs.
+func (msgs Messages) QueueFocusHeroActive() string {
+	return Catalog.Format(msgs.locale, "queueFocusHeroActive", nil)
+}
+
+// QueueHeroPrev says "Previous active download"
+// in the language the app shows.
+func QueueHeroPrev() string {
+	return Catalog.Say("queueHeroPrev", nil)
+}
+
+// QueueHeroPrev says "Previous active download"
+// in the language of msgs.
+func (msgs Messages) QueueHeroPrev() string {
+	return Catalog.Format(msgs.locale, "queueHeroPrev", nil)
+}
+
+// QueueHeroNext says "Next active download"
+// in the language the app shows.
+func QueueHeroNext() string {
+	return Catalog.Say("queueHeroNext", nil)
+}
+
+// QueueHeroNext says "Next active download"
+// in the language of msgs.
+func (msgs Messages) QueueHeroNext() string {
+	return Catalog.Format(msgs.locale, "queueHeroNext", nil)
 }
 
 // QueueOrderHintMac says "Drag it, or press Option-Up or Option-Down, to change when it runs."

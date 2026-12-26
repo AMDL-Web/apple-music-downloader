@@ -295,6 +295,7 @@ func (a *App) goSettingsAllowed(page string) {
 // showSection brings section id to the top of Settings' page and holds it
 // there until the user scrolls.
 func (a *App) showSection(id string) {
+	a.cancelPendingRouteJob()
 	if id == "status" {
 		id = ""
 	}
@@ -348,6 +349,7 @@ func (a *App) settingsNeedsWarm() bool {
 }
 
 func (a *App) beginSettingsWarm() {
+	a.cancelPendingRouteJob()
 	a.warmSettings()
 	if a.set.warming {
 		return

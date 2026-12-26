@@ -1104,7 +1104,36 @@ func (a *App) activity(jobID string, width func() float32) {
 		s.Width(func() s.Length { return s.Px(width()) }),
 		s.Padding(16, 20), s.Gap(4), s.BorderColor(adaptiveInk.Line), s.BorderWidth(0, 0, 0, 1),
 	).Children(func() {
-		label(locales.DetailActivity()).Style(s.Margin(0, 0, 6, 0))
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Margin(0, 0, 6, 0)).Children(func() {
+			label(locales.DetailActivity()).Style(s.Grow(1))
+			ui.DynamicOn(func() string {
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revAlbum.Get()
+				p := &a.Store.Search.Album
+				if !a.openedByJob || p.ID == "" {
+					return ""
+				}
+				if p.Kind() == domain.ResourcePlaylist {
+					return locales.ActionOpenPlaylist()
+				}
+				return locales.ActionOpenAlbum()
+			}, func(openLbl string) {
+				if openLbl == "" {
+					return
+				}
+				b := ui.ButtonBase().Key("open-collection").Label(openLbl).Tooltip(openLbl).Style(
+					s.Height(22), s.Gap(3), s.Align(s.Center),
+					s.Cursor(s.CursorPointer), s.NoShrink(true),
+					s.Hover(s.Opacity(0.72)), s.Pressed(s.Scale(0.96)),
+				).OnClick(func() {
+					a.OpenAlbumCatalog(a.albumPageHit(&a.Store.Search.Album))
+				})
+				b.Children(func() {
+					ui.Text(openLbl).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(adaptiveInk.Muted), s.SingleLine(true))
+					ui.Icon(icForward).Style(s.FontSize(11), s.TextColor(adaptiveInk.Muted))
+				})
+			})
+		})
 		ui.Box().Key("activity-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			list := ui.List(items, func(e activityEntry) int64 { return e.key }, func(e activityEntry, _ ui.ListRow) {
 				ev := e.ev

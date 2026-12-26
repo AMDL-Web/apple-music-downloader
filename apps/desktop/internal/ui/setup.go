@@ -702,7 +702,7 @@ func (a *App) setupModeFootnote() {
 					},
 				})
 			}
-			if fk.kind == setupAccountCredentials || fk.kind == setupAccountCode {
+			if f.first && (fk.kind == setupAccountCredentials || fk.kind == setupAccountCode) {
 				items = append(items, setupFootItem{
 					key:   "setup-finish-later",
 					label: locales.SetupFinishLater(),

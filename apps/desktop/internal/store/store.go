@@ -10,6 +10,7 @@ import (
 	"errors"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"amdl/apps/desktop/locales"
@@ -237,6 +238,8 @@ type Store struct {
 	nextSeq             int
 	connGen             uint64
 	dbEpoch             uint64
+	dbEpochAtomic       atomic.Uint64
+	artistMultiInclude  artistMultiIncludeCap
 	snapshotSeq         uint64
 	completeSnapshotSeq uint64
 	completeSnapCursor  int64
@@ -271,6 +274,8 @@ type Store struct {
 	nowVer              uint64
 	nowValid            bool
 	nowCache            *Job
+	pinnedNowID         string
+	nextProgressSeq     uint64
 	batch               downloadBatch
 	notifyBatch         notifyBatch
 	notifyBatchDepth    int
@@ -429,7 +434,8 @@ func (s *Store) reset() {
 	s.pendingDirectSubmits = nil
 	s.submittedBeforeSnap = nil
 	s.connGen++
-	s.dbEpoch++
+	s.advanceDBEpoch()
+	s.artistMultiInclude = artistMultiIncludeUnknown
 	s.snapshotSeq = 0
 	s.completeSnapshotSeq = 0
 	s.completeSnapCursor = 0
@@ -504,7 +510,13 @@ func (s *Store) ConnGen() uint64 { return s.connGen }
 
 // DBEpoch returns a monotonic counter incremented on reset, Connect, and
 // confirmed backend database replacement (CursorReset).
+// DBEpoch returns the store's monotonic database epoch counter.
 func (s *Store) DBEpoch() uint64 { return s.dbEpoch }
+
+func (s *Store) advanceDBEpoch() {
+	s.dbEpoch++
+	s.dbEpochAtomic.Store(s.dbEpoch)
+}
 
 // Connect starts following c, dropping everything known about the previous
 // backend. A nil c only disconnects.
@@ -890,7 +902,12 @@ func (s *Store) Delete(id string) { s.act(id, locales.StoreDeleted(), (*client.C
 // job the detail screen moves to when it showed id.
 func (s *Store) Retry(id string) {
 	if j := s.byID[id]; j != nil && j.RecordOnly && j.ResourceID != "" {
-		s.DownloadRecord(domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}, j.Name())
+		ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+		if r := s.Queue.Find(ref); (r != nil && pausedOf(*r)) || j.Status == domain.JobCancelled {
+			s.Resume(ref)
+		} else {
+			s.DownloadRecordNow(ref, j.Name())
+		}
 		return
 	}
 	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq

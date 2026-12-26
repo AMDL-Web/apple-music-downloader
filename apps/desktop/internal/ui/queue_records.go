@@ -290,8 +290,28 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 					})
 				})
 			}
+			renderResumeBtn := func() {
+				b := ui.ButtonBase().Key("resume-"+ref.ID).Label(locales.ActionResume()).Tooltip(locales.ActionResume()).Style(
+					style.Width(28), style.Height(28), style.NoShrink(true),
+					style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(adaptiveInk.Track)),
+				).OnClick(func() {
+					s.Resume(ref)
+					a.Sync()
+				})
+				b.Children(func() {
+					ui.Icon(icPlayerPlay).Style(style.FontSize(13), style.TextColor(adaptiveInk.Fg))
+				})
+			}
+			isPausedIncomplete := func() bool {
+				_ = a.recordRev(ref)
+				_ = a.sig.revQueue.Get()
+				r := curRecord()
+				return r != nil && r.Paused && r.State != domain.RecordComplete
+			}
 			ui.Show(func() bool { return !compact() }, func() {
-				ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(pillColumn), style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.DynamicOn(func() recordPillKey {
 						_ = a.recordRev(ref)
 						_ = a.sig.revQueue.Get()
@@ -310,8 +330,12 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 					}, func(_ recordPillKey) {
 						a.recordPill(*curRecord())
 					})
+					ui.Show(isPausedIncomplete, renderResumeBtn)
 				})
 			})
+			ui.Show(func() bool {
+				return compact() && isPausedIncomplete()
+			}, renderResumeBtn)
 			moreIconButton("more", menu).Label(a.moreActionsLabel())
 		})
 	})
@@ -564,50 +588,35 @@ func recordHit(r store.Record) client.SearchHit {
 		DurationMS: r.DurationMS, TrackCount: r.TrackCount(), Resource: r.Mark()}
 }
 
-// showDetails opens what shows a row: a live run opens its own run page
-// (matching clicking an active jobRow), a settled album or playlist record
-// opens its page, else a music-video or station run. from names the cover the
-// page flies from.
+// showDetails uniformly opens the job detail page for any queue row (running,
+// queued, paused, completed, failed, or unresolved) across albums, playlists,
+// music videos, and stations. from names the cover the page flies from.
 func (a *App) showDetails(r *store.Record, j *store.Job, from string) {
-	if j != nil && !j.Status.IsTerminal() {
-		a.openingFrom(from)
-		a.OpenJob(j.ID)
-		return
-	}
-	if r != nil && (r.Ref.Kind == domain.ResourceAlbum || r.Ref.Kind == domain.ResourcePlaylist) {
-		hit := recordHit(*r)
-		if hit.URL == "" {
-			if run := a.Store.LiveRun(r); run != nil && strings.HasPrefix(run.Input, "http") {
-				hit.URL = run.Input
-			} else if last := a.Store.LastRun(r.Ref); last != nil && strings.HasPrefix(last.Input, "http") {
-				hit.URL = last.Input
-			}
-		}
-		a.openingFrom(from)
-		a.OpenAlbum(hit)
-		return
-	}
-	if j == nil && r != nil && r.Ref.Kind == domain.ResourceMusicVideo {
-		screen := a.Screen
-		a.Store.LoadVideoRun(r, func(found *store.Job) {
-			if found == nil || screen != a.Screen {
-				return
-			}
-			if !found.RecordOnly {
-				if f := r.VideoFile; f != nil && f.LastJobID == found.ID {
-					found.VideoFile = f
-				}
-			}
-			a.openingFrom(from)
-			a.OpenJob(found.ID)
-			a.Sync()
-		})
-		return
-	}
 	if j != nil {
 		a.openingFrom(from)
 		a.OpenJob(j.ID)
+		return
 	}
+	if r == nil {
+		return
+	}
+	a.openRowSeq++
+	seq := a.openRowSeq
+	screen := a.Screen
+	rec := *r
+	a.Store.LoadRecordRun(&rec, func(found *store.Job) {
+		if found == nil || seq != a.openRowSeq || screen != a.Screen {
+			return
+		}
+		if !found.RecordOnly && rec.Ref.Kind == domain.ResourceMusicVideo {
+			if f := rec.VideoFile; f != nil && f.LastJobID == found.ID {
+				found.VideoFile = f
+			}
+		}
+		a.openingFrom(from)
+		a.OpenJob(found.ID)
+		a.Sync()
+	})
 }
 
 // rowRecord is the record of j, a record's run, as the queue last read it,
@@ -648,6 +657,14 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 		m.Item(locales.RecordMenuShowDetails()).OnClick(func() {
 			a.showDetails(r, j, from)
 		})
+	}
+	if j != nil && j.Status == domain.JobRunning && len(s.RunningJobs()) > 1 {
+		if now := s.Now(); now == nil || now.ID != j.ID {
+			m.Item(locales.QueueFocusHero()).OnClick(func() {
+				s.FocusNow(j.ID)
+				a.Sync()
+			})
+		}
 	}
 	if j != nil && j.Status == domain.JobQueued {
 		if q := s.Queued(); len(q) > 1 {
@@ -712,9 +729,9 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 			m.Item(locales.CloudRecord()).OnClick(func() { a.openCloudUploadRecord(rec) })
 		}
 		if !paused {
+			rec := *r
 			m.Item(locales.ActionDownloadAgain()).OnClick(func() {
-				s.Reset(r.Ref, nil, nil, name)
-				a.Sync()
+				a.downloadAgainRecord(&rec)
 			})
 		}
 	}
@@ -756,6 +773,22 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 			a.askDelete(j)
 		})
 	}
+}
+
+// downloadAgainRecord opens the redownload overwrite confirmation sheet for
+// queue record r instead of resetting its files without confirmation.
+func (a *App) downloadAgainRecord(r *store.Record) {
+	if r == nil {
+		return
+	}
+	hit := recordHit(*r)
+	if hit.URL == "" {
+		hit.URL = r.Link()
+	}
+	if p := &a.Store.Search.Album; p.ID == r.Ref.ID && p.Kind() == r.Ref.Kind && p.Status == store.SearchReady && len(p.Album.AudioTraits) > 0 {
+		hit.AudioTraits = p.Album.AudioTraits
+	}
+	a.downloadAgain(hit)
 }
 
 // removeDialog confirms a record's removal, which keeps its files.

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"strconv"
 	"strings"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -59,6 +60,7 @@ type linkCoverKey struct {
 	phone    bool
 	ready    bool
 	openable bool
+	artist   bool
 	video    bool
 	duration int
 }
@@ -76,6 +78,7 @@ const (
 	linkPillFailed
 	linkPillRunning
 	linkPillHeld
+	linkPillNoShelves
 	linkPillRefused
 	linkPillReady
 )
@@ -94,6 +97,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		return linkCoverKey{
 			ready:    l.State == store.LinkReady,
 			openable: l.Openable,
+			artist:   l.LookupType == "artist",
 			video:    l.LookupType == "music-video" || l.State != store.LinkReady && strings.Contains(url, "/music-video/"),
 			duration: l.DurationMS,
 		}
@@ -148,10 +152,27 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 			return linkPillKey{kind: linkPillRunning, openable: l.LookupType == "music-video" && l.Openable}
 		case l.Held:
 			return linkPillKey{kind: linkPillHeld, openable: l.Openable}
+		case l.ArtistNoShelves:
+			return linkPillKey{kind: linkPillNoShelves}
 		case l.Refused != "":
 			return linkPillKey{kind: linkPillRefused}
 		default:
 			return linkPillKey{kind: linkPillReady}
+		}
+	})
+	shelvesMemo := item.Select(func(l *omniLinkSnap) struct {
+		ready bool
+		count int
+		items [maxOmniArtistShelves]omniArtistShelfSnap
+	} {
+		return struct {
+			ready bool
+			count int
+			items [maxOmniArtistShelves]omniArtistShelfSnap
+		}{
+			ready: l.State == store.LinkReady && l.LookupType == "artist" && l.ArtistShelfCount > 0,
+			count: l.ArtistShelfCount,
+			items: l.ArtistShelves,
 		}
 	})
 
@@ -188,6 +209,8 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 				} else {
 					pill(pillWait, icCheck, locales.LinkInYourLibrary())
 				}
+			case linkPillNoShelves:
+				pill(pillWarn, icWarn, locales.LinkNoShelvesSelected())
 			case linkPillRefused:
 				pill(pillBad, icCross, locales.LinkRefused())
 			default:
@@ -208,150 +231,216 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		return 64, 64
 	}
 
-	ui.Row().Key(url).Style(
+	ui.Column().Key(url).Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
 		style.Dynamic(func() style.Attr {
 			if a.isPhone() {
-				return style.Of(style.Padding(10), style.Gap(10))
+				return style.Of(style.Padding(10))
 			}
-			return style.Of(style.Padding(padTile), style.PaddingEnd(10), style.Gap(12))
+			return style.Of(style.Padding(padTile), style.PaddingEnd(10))
 		}),
-		style.Radius(radiusTile), style.Align(style.Center),
+		style.Radius(radiusTile), style.Align(style.Stretch),
 		style.Background(adaptiveInk.Raise), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
 	).Children(func() {
-		facts := func() string {
-			meta := textMemo.Get()[1]
-			if id := heldVideo.Get(); id != "" {
-				_ = a.sig.revOmni.Get()
-				_ = a.sig.revRecords.Get()
-				if l := findLive(); l != nil {
-					return videoFacts(meta, a.savedVideoText(id, a.Store.ResourceFor(l.Lookup)))
+		ui.Row().Style(
+			style.Width(style.Fill),
+			style.Dynamic(func() style.Attr {
+				if a.isPhone() {
+					return style.Of(style.Gap(10))
 				}
-			}
-			return meta
-		}
-		renderCover := func(ck linkCoverKey) {
-			if ck.ready {
-				drawCover := func() {
-					widgets.ShowCover(func() widgets.Cover {
-						cv := coverArtMemo.Get()
-						pal := ParsePalette(cv.bg, cv.t1, cv.t2, cv.t3, cv.t4)
-						cw, _ := coverDims(ck.video)
-						return widgets.Cover{
-							ArtTemplate: cv.artURL,
-							ArtPx:       int(cw * 2),
-							HoldArt:     a.holdArt,
-							ArtKey:      artKey,
-							Placeholder: pal.Bg,
-							Size:        cw,
-							Wide:        ck.video,
-							Radius:      radiusControl,
-							Color:       1,
-							Border:      lightCoverBorder(),
-						}
-					})
-					if ck.video {
-						videoTimecode(a.songLength(ck.duration), true)
+				return style.Of(style.Gap(12))
+			}),
+			style.Align(style.Center),
+		).Children(func() {
+			facts := func() string {
+				meta := textMemo.Get()[1]
+				if id := heldVideo.Get(); id != "" {
+					_ = a.sig.revOmni.Get()
+					_ = a.sig.revRecords.Get()
+					if l := findLive(); l != nil {
+						return videoFacts(meta, a.savedVideoText(id, a.Store.ResourceFor(l.Lookup)))
 					}
 				}
-				if ck.video {
-					ui.Box().Key("preview").Label(locales.AlbumArtworkLabel()).Style(
+				return meta
+			}
+			renderCover := func(ck linkCoverKey) {
+				if ck.ready {
+					drawCover := func() {
+						widgets.ShowCover(func() widgets.Cover {
+							cv := coverArtMemo.Get()
+							pal := ParsePalette(cv.bg, cv.t1, cv.t2, cv.t3, cv.t4)
+							cw, _ := coverDims(ck.video)
+							rad := float32(radiusControl)
+							if ck.artist {
+								rad = radiusFull
+							}
+							return widgets.Cover{
+								ArtTemplate: cv.artURL,
+								ArtPx:       int(cw * 2),
+								HoldArt:     a.holdArt,
+								ArtKey:      artKey,
+								Placeholder: pal.Bg,
+								Size:        cw,
+								Wide:        ck.video,
+								Radius:      rad,
+								Color:       1,
+								Border:      lightCoverBorder(),
+							}
+						})
+						if ck.video {
+							videoTimecode(a.songLength(ck.duration), true)
+						}
+					}
+					if ck.video {
+						ui.Box().Key("preview").Label(locales.AlbumArtworkLabel()).Style(
+							style.Dynamic(func() style.Attr {
+								cw, ch := coverDims(true)
+								return style.Of(style.Width(cw), style.Height(ch))
+							}),
+							style.NoShrink(true),
+						).Children(drawCover)
+					} else {
+						drawCover()
+					}
+				} else {
+					ic := icLink
+					if ck.video || strings.Contains(url, "/music-video/") {
+						ic = icVideo
+					}
+					ui.Box().Style(
 						style.Dynamic(func() style.Attr {
-							cw, ch := coverDims(true)
+							cw, ch := coverDims(ck.video)
 							return style.Of(style.Width(cw), style.Height(ch))
 						}),
 						style.NoShrink(true),
-					).Children(drawCover)
-				} else {
-					drawCover()
-				}
-			} else {
-				ic := icLink
-				if ck.video || strings.Contains(url, "/music-video/") {
-					ic = icVideo
-				}
-				ui.Box().Style(
-					style.Dynamic(func() style.Attr {
-						cw, ch := coverDims(ck.video)
-						return style.Of(style.Width(cw), style.Height(ch))
-					}),
-					style.NoShrink(true),
-					style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
-					style.Align(style.Center), style.Justify(style.Center),
-				).Children(func() {
-					ui.Icon(ic).Style(style.FontSize(20), style.TextColor(adaptiveInk.Faint))
-				})
-			}
-		}
-		renderText := func(inButton bool) {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text(func() string {
-						return textMemo.Get()[0]
-					}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-					ui.Show(explicitMemo.Get, func() {
-						explicitBadge()
+						style.Radius(radiusControl), style.Background(adaptiveInk.Raise2),
+						style.Align(style.Center), style.Justify(style.Center),
+					).Children(func() {
+						ui.Icon(ic).Style(style.FontSize(20), style.TextColor(adaptiveInk.Faint))
 					})
-				})
-				ui.Text(facts).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
-				ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinWidth(0)).Children(func() {
-						ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-						ui.Show(func() bool { return refusedMemo.Get() == locales.DownloadErrNoAccount() }, func() {
-							button(buttonPlain, locales.PlayerVideoPreviewSignIn(), nil).Key("link-signin").Style(style.Height(24), style.Padding(0, 8), style.NoShrink(true)).OnClick(func() {
-								a.GoSettings("account")
+				}
+			}
+			renderText := func(inButton bool, clickableTitle bool) {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						if clickableTitle && !inButton {
+							titleBtn := ui.ButtonBase().Key("open-title").
+								Label(func() string { return textMemo.Get()[0] }).
+								Tooltip(func() string { return locales.LinkOpen(textMemo.Get()[0]) }).
+								Group().
+								Style(
+									style.Gap(4), style.Align(style.Center),
+									style.Radius(radiusInner), style.Cursor(style.CursorPointer),
+									style.Shrink(1), style.MinWidth(0),
+								).OnClick(openLink)
+							titleBtn.Children(func() {
+								ui.Text(func() string {
+									return textMemo.Get()[0]
+								}).Style(
+									style.FontSize(13.5), style.FontWeight(600),
+									style.TextColor(adaptiveInk.Fg),
+									style.GroupHover(style.TextColor(adaptiveInk.Accent)),
+									style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0),
+								)
+								ui.Icon(icForward).Style(
+									style.FontSize(13), style.TextColor(adaptiveInk.Faint),
+									style.GroupHover(style.TextColor(adaptiveInk.Accent)),
+									style.NoShrink(true),
+								)
+							})
+						} else {
+							ui.Text(func() string {
+								return textMemo.Get()[0]
+							}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+						}
+						ui.Show(explicitMemo.Get, func() {
+							explicitBadge()
+						})
+					})
+					ui.Text(facts).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
+					ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+							ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+							ui.Show(func() bool { return refusedMemo.Get() == locales.DownloadErrNoAccount() }, func() {
+								button(buttonPlain, locales.PlayerVideoPreviewSignIn(), nil).Key("link-signin").Style(style.Height(24), style.Padding(0, 8), style.NoShrink(true)).OnClick(func() {
+									a.GoSettings("account")
+								})
 							})
 						})
 					})
+					// On phone place the status pill beneath the facts line so long
+					// localized statuses never crush the title down to zero width.
+					ui.Show(a.isPhone, func() {
+						ui.Row().Style(style.Padding(2, 0, 0, 0), style.MaxWidth(style.Percent(100))).Children(func() { renderPill(inButton) })
+					})
 				})
-				// On phone place the status pill beneath the facts line so long
-				// localized statuses never crush the title down to zero width.
-				ui.Show(a.isPhone, func() {
-					ui.Row().Style(style.Padding(2, 0, 0, 0), style.MaxWidth(style.Percent(100))).Children(func() { renderPill(inButton) })
+			}
+
+			ui.DynamicOn(func() linkCoverKey {
+				ck := coverKeyMemo.Get()
+				ck.phone = a.isPhone()
+				return ck
+			}, func(ck linkCoverKey) {
+				if !ck.ready || !ck.openable {
+					renderCover(ck)
+					renderText(false, false)
+					return
+				}
+				lbl := func() string { return locales.LinkOpen(textMemo.Get()[0]) }
+				coverRadius := float32(radiusControl)
+				if ck.artist && !ck.phone {
+					coverRadius = radiusFull
+				}
+				btn := ui.ButtonBase().Key("open-cover").Label(lbl).Tooltip(lbl).OnClick(openLink).
+					Style(style.Radius(coverRadius), style.Cursor(style.CursorPointer))
+				if !ck.phone {
+					btn.Style(style.NoShrink(true)).Children(func() { renderCover(ck) })
+					renderText(false, ck.artist)
+					return
+				}
+				btn.Description(func() string {
+					status := locales.LinkReady()
+					switch pillKeyMemo.Get().kind {
+					case linkPillRunning:
+						status = locales.LinkAlreadyRunning()
+					case linkPillHeld:
+						status = locales.LinkInYourLibrary()
+					case linkPillNoShelves:
+						status = locales.LinkNoShelvesSelected()
+					case linkPillRefused:
+						status = locales.LinkRefused() + " · " + refusedMemo.Get()
+					}
+					return facts() + " · " + status
+				}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10),
+					style.Align(style.Center), style.Justify(style.Start), style.Pressed(style.Opacity(0.75)),
+				).Children(func() { renderCover(ck); renderText(true, false) })
+			})
+
+			ui.Show(func() bool { return !a.isPhone() }, func() { renderPill(false) })
+
+			ui.Show(failedMemo.Get, func() {
+				ui.ButtonBase().Key("retry").Style(
+					style.Dynamic(func() style.Attr {
+						sz := float32(28)
+						if a.isPhone() {
+							sz = 40
+						}
+						return style.Of(style.Width(sz), style.Height(sz))
+					}),
+					style.NoShrink(true),
+					style.Radius(radiusFull),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Hover(style.Background(adaptiveInk.Track)),
+					style.Cursor(style.CursorPointer),
+				).Label(locales.ActionRetry).Tooltip(locales.ActionRetry).OnClick(func() {
+					a.Store.RetryLink(url)
+					a.Sync()
+				}).Children(func() {
+					ui.Icon(icSync).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
 				})
 			})
-		}
 
-		ui.DynamicOn(func() linkCoverKey {
-			ck := coverKeyMemo.Get()
-			ck.phone = a.isPhone()
-			return ck
-		}, func(ck linkCoverKey) {
-			if !ck.ready || !ck.openable {
-				renderCover(ck)
-				renderText(false)
-				return
-			}
-			lbl := func() string { return locales.LinkOpen(textMemo.Get()[0]) }
-			btn := ui.ButtonBase().Key("open-cover").Label(lbl).Tooltip(lbl).OnClick(openLink).
-				Style(style.Radius(radiusControl), style.Cursor(style.CursorPointer))
-			if !ck.phone {
-				// Keep the desktop cover as the sole open target, so assistive
-				// technology can read the title, facts and refusal independently.
-				btn.Style(style.NoShrink(true)).Children(func() { renderCover(ck) })
-				renderText(false)
-				return
-			}
-			btn.Description(func() string {
-				status := locales.LinkReady()
-				switch pillKeyMemo.Get().kind {
-				case linkPillRunning:
-					status = locales.LinkAlreadyRunning()
-				case linkPillHeld:
-					status = locales.LinkInYourLibrary()
-				case linkPillRefused:
-					status = locales.LinkRefused() + " · " + refusedMemo.Get()
-				}
-				return facts() + " · " + status
-			}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10),
-				style.Align(style.Center), style.Justify(style.Start), style.Pressed(style.Opacity(0.75)),
-			).Children(func() { renderCover(ck); renderText(true) })
-		})
-
-		ui.Show(func() bool { return !a.isPhone() }, func() { renderPill(false) })
-
-		ui.Show(failedMemo.Get, func() {
-			ui.ButtonBase().Key("retry").Style(
+			ui.ButtonBase().Key("remove").Style(
 				style.Dynamic(func() style.Attr {
 					sz := float32(28)
 					if a.isPhone() {
@@ -364,39 +453,83 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 				style.Align(style.Center), style.Justify(style.Center),
 				style.Hover(style.Background(adaptiveInk.Track)),
 				style.Cursor(style.CursorPointer),
-			).Label(locales.ActionRetry).Tooltip(locales.ActionRetry).OnClick(func() {
-				a.Store.RetryLink(url)
-				a.Sync()
+			).Label(func() string {
+				return locales.LinkRemove(textMemo.Get()[0])
+			}).OnClick(func() {
+				a.removeLink(url)
 			}).Children(func() {
-				ui.Icon(icSync).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
+				ui.Icon(icCross).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
 			})
 		})
 
-		ui.ButtonBase().Key("remove").Style(
-			style.Dynamic(func() style.Attr {
-				sz := float32(28)
-				if a.isPhone() {
-					sz = 40
+		ui.Show(func() bool { return shelvesMemo.Get().ready }, func() {
+			ui.DynamicOn(shelvesMemo.Get, func(sh struct {
+				ready bool
+				count int
+				items [maxOmniArtistShelves]omniArtistShelfSnap
+			}) {
+				if !sh.ready || sh.count <= 0 {
+					return
 				}
-				return style.Of(style.Width(sz), style.Height(sz))
-			}),
-			style.NoShrink(true),
-			style.Radius(radiusFull),
-			style.Align(style.Center), style.Justify(style.Center),
-			style.Hover(style.Background(adaptiveInk.Track)),
-			style.Cursor(style.CursorPointer),
-		).Label(func() string {
-			return locales.LinkRemove(textMemo.Get()[0])
-		}).OnClick(func() {
-			a.removeLink(url)
-		}).Children(func() {
-			ui.Icon(icCross).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
+				ui.Row().Key("artist-shelves").Style(
+					style.Width(style.Fill),
+					style.Margin(10, 0, 0, 0),
+					style.Padding(10, 0, 0, 0),
+					style.BorderWidth(1, 0, 0, 0),
+					style.BorderColor(adaptiveInk.Line),
+					style.Gap(6),
+					style.Wrap(true),
+					style.Align(style.Center),
+				).Children(func() {
+					for i := range sh.count {
+						sec := sh.items[i]
+						secID := sec.ID
+						label := locales.ArtistSectionLabel(sec.ID, firstNonEmptyStr(sec.Label, domain.ArtistSectionLabel(sec.ID)))
+						selected := sec.Selected
+						bg := adaptiveInk.Wash
+						border := adaptiveInk.Line
+						fg := adaptiveInk.Muted
+						countFg := adaptiveInk.Faint
+						weight := 500
+						if selected {
+							bg = adaptiveInk.AccentSoft
+							border = adaptiveInk.Accent.Alpha(0.32)
+							fg = adaptiveInk.Accent
+							countFg = adaptiveInk.Accent.Alpha(0.78)
+							weight = 550
+						}
+						chip := ui.ButtonBase().Key("shelf-"+secID).Label(label).Checked(selected).Style(
+							style.Dynamic(func() style.Attr {
+								if a.isPhone() {
+									return style.Of(style.Height(34), style.Padding(0, 12))
+								}
+								return style.Of(style.Height(26), style.Padding(0, 10))
+							}),
+							style.Gap(5), style.Radius(radiusFull),
+							style.Align(style.Center), style.Justify(style.Center),
+							style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
+							style.Hover(style.Opacity(0.88)),
+							style.Cursor(style.CursorPointer),
+						).OnClick(func() {
+							a.Store.ToggleLinkShelf(url, secID)
+							a.Sync()
+						})
+						chip.Children(func() {
+							if selected {
+								ui.Icon(icCheck).Style(style.FontSize(11), style.TextColor(fg), style.NoShrink(true))
+							}
+							ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(weight), style.TextColor(fg), style.SingleLine(true))
+							ui.Text(strconv.Itoa(sec.Count)).Style(metaTextStyle(10.5), style.TextColor(countFg))
+						})
+					}
+				})
+			})
 		})
 	})
 }
 
 func linkTextSnap(l omniLinkSnap) (title, meta string) {
-	return linkText(&store.Link{
+	link := &store.Link{
 		URL:     l.URL,
 		State:   l.State,
 		Err:     l.Err,
@@ -410,7 +543,11 @@ func linkTextSnap(l omniLinkSnap) (title, meta string) {
 			TrackCount:  l.TrackCount,
 			Storefront:  l.Storefront,
 		},
-	})
+	}
+	if l.LookupType == "artist" && l.ArtistShelfCount > 0 {
+		return linkArtistText(link, l.ArtistReleases, l.ArtistTracks, l.ArtistVideos)
+	}
+	return linkText(link)
 }
 
 // linkOpenAction returns an action that opens a resolved link card's album or
@@ -427,6 +564,17 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 		}
 		if lk.ID != "" && a.Store.Held(l) {
 			return func() { a.openVideoJob(lk.ID, "", a.Store.ResourceFor(lk)) }
+		}
+		if lk.ID != "" {
+			hit := client.SearchHit{
+				Type: "music-video", ID: lk.ID, Name: lk.Title, ArtistName: lk.ArtistName,
+				ArtistID: cmp.Or(lk.ArtistID, ampapi.ArtistIDFromURL(lk.ArtistURL)),
+				URL:      l.URL, ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
+				ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
+				ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
+				DurationMS: lk.DurationMS, ContentRating: lk.ContentRating, Resource: lk.Resource,
+			}
+			return func() { a.openVideoPreview(hit) }
 		}
 	case "album", "playlist":
 		if lk.ID == "" {
@@ -495,6 +643,25 @@ func (a *App) removeLink(url string) {
 	a.Sync()
 }
 
+func linkArtistText(l *store.Link, releases, tracks, videos int) (title, meta string) {
+	lk := l.Lookup
+	title = firstNonEmptyStr(lk.Title, lk.ArtistName)
+	parts := []string{locales.MediaKind("artist")}
+	if releases > 0 {
+		parts = append(parts, locales.CountReleases(releases))
+	}
+	if tracks > 0 {
+		parts = append(parts, locales.CountTracks(tracks))
+	}
+	if videos > 0 {
+		parts = append(parts, locales.CountMusicVideos(videos))
+	}
+	if lk.Storefront != "" {
+		parts = append(parts, lk.Storefront)
+	}
+	return title, strings.Join(parts, " · ")
+}
+
 // linkText is a link card's title and its line of facts.
 func linkText(l *store.Link) (title, meta string) {
 	lk := l.Lookup
@@ -518,6 +685,10 @@ func linkText(l *store.Link) (title, meta string) {
 			return u, errText
 		}
 		return locales.LinkLookingUp(), u
+	}
+	if lk.Type == "artist" {
+		releases, tracks, videos := l.ArtistSelectedCounts()
+		return linkArtistText(l, releases, tracks, videos)
 	}
 	parts := []string{}
 	if by := firstNonEmptyStr(lk.ArtistName, lk.CuratorName); by != "" {
@@ -573,15 +744,37 @@ func (a *App) submitLinks() bool {
 	return true
 }
 
-func (a *App) dockStats() (start []*store.Link, tracks int, kinds map[string]int, notes []string) {
+type dockSummary struct {
+	start          []*store.Link
+	tracks         int
+	artistReleases int
+	artistVideos   int
+	unknownArtists int
+	kinds          map[string]int
+	notes          []string
+}
+
+func (a *App) dockStats() dockSummary {
 	s := a.Store
-	start = s.Startable()
-	kinds = map[string]int{}
-	for _, l := range start {
-		tracks += l.Lookup.TrackCount
-		kinds[l.Lookup.Type]++
+	ds := dockSummary{
+		start: s.Startable(),
+		kinds: map[string]int{},
 	}
-	var running, unsupported, failed, held int
+	for _, l := range ds.start {
+		ds.kinds[l.Lookup.Type]++
+		if l.Lookup.Type == "artist" {
+			releases, tracks, videos := l.ArtistSelectedCounts()
+			ds.artistReleases += releases
+			ds.tracks += tracks
+			ds.artistVideos += videos
+			if releases == 0 && tracks == 0 && videos == 0 {
+				ds.unknownArtists++
+			}
+			continue
+		}
+		ds.tracks += l.Lookup.TrackCount
+	}
+	var running, unsupported, failed, held, noShelves int
 	for _, l := range s.Omni.Links {
 		switch {
 		case l.State == store.LinkUnsupported:
@@ -592,24 +785,29 @@ func (a *App) dockStats() (start []*store.Link, tracks int, kinds map[string]int
 			running++
 		case s.Held(l):
 			held++
+		case l.State == store.LinkReady && l.Lookup.Type == "artist" && len(l.ArtistSections) > 0 && l.ArtistInclude() == "":
+			noShelves++
 		}
 	}
+	if noShelves > 0 {
+		ds.notes = append(ds.notes, locales.LinkNoShelvesSelected())
+	}
 	if running > 0 {
-		notes = append(notes, locales.LinkSummaryAlreadyRunning(running))
+		ds.notes = append(ds.notes, locales.LinkSummaryAlreadyRunning(running))
 	}
 	if held > 0 {
-		notes = append(notes, locales.LinkSummaryInLibrary(held))
+		ds.notes = append(ds.notes, locales.LinkSummaryInLibrary(held))
 	}
 	if unsupported > 0 {
-		notes = append(notes, locales.LinkSummaryNotSupported(unsupported))
+		ds.notes = append(ds.notes, locales.LinkSummaryNotSupported(unsupported))
 	}
 	if failed > 0 {
-		notes = append(notes, locales.LinkSummaryNotFound(failed))
+		ds.notes = append(ds.notes, locales.LinkSummaryNotFound(failed))
 	}
-	if pending := len(s.Omni.Links) - len(start) - running - unsupported - failed - held; pending > 0 {
-		notes = append(notes, locales.LinkSummaryNotReady(pending))
+	if pending := len(s.Omni.Links) - len(ds.start) - running - unsupported - failed - held - noShelves; pending > 0 {
+		ds.notes = append(ds.notes, locales.LinkSummaryNotReady(pending))
 	}
-	return start, tracks, kinds, notes
+	return ds
 }
 
 // dock is the glass bar over home's cards: what will start on the left,
@@ -734,22 +932,19 @@ func (a *App) dock(width func() float32) {
 						_ = a.sig.revOmni.Get()
 						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.revRecords.Get()
-						_, tracks, kinds, _ := a.dockStats()
-						return summaryText(kinds, tracks)
+						return summaryText(a.dockStats())
 					}).Style(style.FontSize(13.5), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"))
 					ui.Show(func() bool {
 						_ = a.sig.revOmni.Get()
 						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.revRecords.Get()
-						_, _, _, notes := a.dockStats()
-						return len(notes) > 0
+						return len(a.dockStats().notes) > 0
 					}, func() {
 						ui.Text(func() string {
 							_ = a.sig.revOmni.Get()
 							_ = a.sig.revJobStatus.Get()
 							_ = a.sig.revRecords.Get()
-							_, _, _, notes := a.dockStats()
-							return strings.Join(notes, " · ")
+							return strings.Join(a.dockStats().notes, " · ")
 						}).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					})
 				})
@@ -758,14 +953,14 @@ func (a *App) dock(width func() float32) {
 					_ = a.sig.revOmni.Get()
 					_ = a.sig.revJobStatus.Get()
 					_ = a.sig.revRecords.Get()
-					start, _, kinds, _ := a.dockStats()
+					ds := a.dockStats()
 					// A submit that answers within a frame shows no Starting… and no
 					// dimmed button.
 					if a.waited(s.Omni.Submitting, s.Omni.SubmitSince) {
 						return locales.LinkStarting()
 					}
-					if n := len(start); n > 0 {
-						return locales.LinkDownloadWithNoun(summaryNoun(kinds, n))
+					if n := len(ds.start); n > 0 {
+						return locales.LinkDownloadWithNoun(summaryNoun(ds.kinds, n))
 					}
 					return locales.ActionDownload()
 				}
@@ -824,20 +1019,38 @@ func (a *App) dock(width func() float32) {
 	})
 }
 
-// summaryText sums up what will start: "1 album · 12 tracks".
-func summaryText(kinds map[string]int, tracks int) string {
+// summaryText sums up what will start: "1 album · 12 tracks", or for artist
+// and mixed batches includes selected release, track, and music-video scale so
+// pasted artists are never silently counted as 0.
+func summaryText(ds dockSummary) string {
 	n := 0
-	for _, v := range kinds {
+	for _, v := range ds.kinds {
 		n += v
 	}
 	if n == 0 {
 		return locales.LinkNothingReady()
 	}
-	s := summaryNoun(kinds, n)
-	if tracks > 0 {
-		return locales.LinkSummaryWithTracks(s, locales.CountTracks(tracks))
+	noun := summaryNoun(ds.kinds, n)
+	if ds.artistReleases == 0 && ds.artistVideos == 0 && ds.unknownArtists == 0 {
+		if ds.tracks > 0 {
+			return locales.LinkSummaryWithTracks(noun, locales.CountTracks(ds.tracks))
+		}
+		return noun
 	}
-	return s
+	parts := []string{noun}
+	if ds.artistReleases > 0 {
+		parts = append(parts, locales.CountReleases(ds.artistReleases))
+	}
+	if ds.tracks > 0 {
+		parts = append(parts, locales.CountTracks(ds.tracks))
+	}
+	if ds.artistVideos > 0 {
+		parts = append(parts, locales.CountMusicVideos(ds.artistVideos))
+	}
+	if ds.unknownArtists > 0 && len(ds.kinds) > 1 {
+		parts = append(parts, locales.LinkSummaryIncludesArtists(locales.CountArtists(ds.unknownArtists)))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // summaryNoun names n links by their type when they share one: "2 albums",

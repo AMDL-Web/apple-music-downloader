@@ -39,6 +39,19 @@ func (s *Store) NextQueueOrder(ctx context.Context) (int64, error) {
 	return order, err
 }
 
+// FrontQueueOrder returns a queue_order strictly smaller than every currently
+// queued job (or NextQueueOrder when no job is queued).
+func (s *Store) FrontQueueOrder(ctx context.Context) (int64, error) {
+	var minOrder sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(queue_order) FROM runs WHERE status = ?`, string(domain.JobQueued)).Scan(&minOrder); err != nil {
+		return 0, err
+	}
+	if !minOrder.Valid {
+		return s.NextQueueOrder(ctx)
+	}
+	return minOrder.Int64 - QueueOrderGap, nil
+}
+
 // SetQueueOrder writes one job's queue_order and nothing else.
 func (s *Store) SetQueueOrder(ctx context.Context, jobID string, order int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE runs SET queue_order=? WHERE id=?`, order, jobID)
@@ -141,8 +154,9 @@ func ParsePlacement(before, after, edge string) (Placement, error) {
 }
 
 type queuedRow struct {
-	id    string
-	order int64
+	id       string
+	priority int
+	order    int64
 }
 
 // MoveQueuedJob moves the queued job jobID to place in the run order and
@@ -204,13 +218,32 @@ func (s *Store) MoveQueuedJob(ctx context.Context, jobID string, place Placement
 
 	var events []domain.Event
 	if to != from {
+		newPriority := moved.priority
+		if to > 0 && newPriority < rest[to-1].priority {
+			newPriority = rest[to-1].priority
+		}
+		if to < len(rest) && newPriority > rest[to].priority {
+			newPriority = rest[to].priority
+		}
 		changed := map[string]int64{}
 		switch {
 		case len(rest) == 0:
 		case to == 0:
-			changed[jobID] = rest[0].order - QueueOrderGap
+			minOrder := rest[0].order
+			for _, row := range rest[1:] {
+				if row.order < minOrder {
+					minOrder = row.order
+				}
+			}
+			changed[jobID] = minOrder - QueueOrderGap
 		case to == len(rest):
-			changed[jobID] = rest[len(rest)-1].order + QueueOrderGap
+			maxOrder := rest[len(rest)-1].order
+			for _, row := range rest[:len(rest)-1] {
+				if row.order > maxOrder {
+					maxOrder = row.order
+				}
+			}
+			changed[jobID] = maxOrder + QueueOrderGap
 		case rest[to].order-rest[to-1].order >= 2:
 			changed[jobID] = rest[to-1].order + (rest[to].order-rest[to-1].order)/2
 		default:
@@ -223,16 +256,28 @@ func (s *Store) MoveQueuedJob(ctx context.Context, jobID string, place Placement
 		}
 		// Record the moved job's event last, so a stream that applies events
 		// in order ends on the move itself.
-		ids := make([]string, 0, len(changed))
+		ids := make([]string, 0, len(changed)+1)
 		for _, row := range queue {
 			if _, ok := changed[row.id]; ok && row.id != jobID {
 				ids = append(ids, row.id)
 			}
 		}
-		if _, ok := changed[jobID]; ok {
+		if _, ok := changed[jobID]; ok || newPriority != moved.priority {
 			ids = append(ids, jobID)
 		}
 		for _, id := range ids {
+			if id == jobID && newPriority != moved.priority {
+				if ord, ok := changed[id]; ok {
+					if _, err := tx.ExecContext(ctx, `UPDATE runs SET priority=?, queue_order=? WHERE id=?`, newPriority, ord, id); err != nil {
+						return domain.Job{}, nil, err
+					}
+				} else {
+					if _, err := tx.ExecContext(ctx, `UPDATE runs SET priority=? WHERE id=?`, newPriority, id); err != nil {
+						return domain.Job{}, nil, err
+					}
+				}
+				continue
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE runs SET queue_order=? WHERE id=?`, changed[id], id); err != nil {
 				return domain.Job{}, nil, err
 			}
@@ -264,8 +309,78 @@ func (s *Store) MoveQueuedJob(ctx context.Context, jobID string, place Placement
 	return job, events, nil
 }
 
+// PromoteQueuedJob atomically sets jobID's priority class and ensures its
+// queue_order is strictly lower than every other queued job so both claim
+// order (priority, queue_order) and queue_order listings place it first.
+func (s *Store) PromoteQueuedJob(ctx context.Context, jobID string, priority int) (domain.Job, []domain.Event, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.Job{}, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	queue, err := queuedRows(ctx, tx)
+	if err != nil {
+		return domain.Job{}, nil, err
+	}
+	from := indexOfQueued(queue, jobID)
+	if from < 0 {
+		if err := jobExists(ctx, tx, jobID); err != nil {
+			return domain.Job{}, nil, err
+		}
+		return domain.Job{}, nil, fmt.Errorf("job %s: %w", jobID, ErrJobNotQueued)
+	}
+	moved := queue[from]
+	needOrder := false
+	var targetOrder int64
+	for i, row := range queue {
+		if i == from {
+			continue
+		}
+		if !needOrder || row.order < targetOrder {
+			needOrder = true
+			targetOrder = row.order
+		}
+	}
+	newOrder := moved.order
+	orderChanged := false
+	if needOrder && moved.order >= targetOrder {
+		newOrder = targetOrder - QueueOrderGap
+		orderChanged = true
+	}
+	priorityChanged := moved.priority != priority
+
+	var events []domain.Event
+	if orderChanged || priorityChanged {
+		if _, err := tx.ExecContext(ctx, `UPDATE runs SET priority=?, queue_order=? WHERE id=?`, priority, newOrder, jobID); err != nil {
+			return domain.Job{}, nil, err
+		}
+	}
+	job, err := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM runs j WHERE j.id=?`, jobID))
+	if err != nil {
+		return domain.Job{}, nil, err
+	}
+	if orderChanged || priorityChanged {
+		const message = "job moved in the queue"
+		ev, err := addEvent(ctx, tx, domain.Event{
+			JobID:   jobID,
+			Type:    domain.EventJobMoved,
+			Message: message,
+			Payload: domain.MarshalEventPayload(job, map[string]any{"message": message}),
+		})
+		if err != nil {
+			return domain.Job{}, nil, err
+		}
+		events = append(events, ev)
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.Job{}, nil, err
+	}
+	return job, events, nil
+}
+
 func queuedRows(ctx context.Context, tx *sql.Tx) ([]queuedRow, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, queue_order FROM runs WHERE `+queuedRunOrder)
+	rows, err := tx.QueryContext(ctx, `SELECT id, priority, queue_order FROM runs WHERE `+queuedRunOrder)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +388,7 @@ func queuedRows(ctx context.Context, tx *sql.Tx) ([]queuedRow, error) {
 	var out []queuedRow
 	for rows.Next() {
 		var row queuedRow
-		if err := rows.Scan(&row.id, &row.order); err != nil {
+		if err := rows.Scan(&row.id, &row.priority, &row.order); err != nil {
 			return nil, err
 		}
 		out = append(out, row)

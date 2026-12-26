@@ -130,12 +130,20 @@ func (m *Manager) SubmitBatchWith(ctx context.Context, urls []string, overrides 
 // serves it, else to none (the default account's); a record added before
 // keeps its pin.
 func (m *Manager) submitOne(ctx context.Context, url, key string, valid ValidationResult, overrides *config.DownloadOverrides, opts SubmitOptions, now time.Time, queueFull bool) domain.SubmitResult {
+	return m.submitOneWithFront(ctx, url, key, valid, overrides, opts, now, queueFull, false)
+}
+
+func (m *Manager) submitOneWithFront(ctx context.Context, url, key string, valid ValidationResult, overrides *config.DownloadOverrides, opts SubmitOptions, now time.Time, queueFull, front bool) domain.SubmitResult {
 	// A manual add resumes a paused record: the user asked for the download.
 	resume := false
 	pin := m.pinFor(valid.Storefront)
+	addAlb := m.addAlbum
+	if front {
+		addAlb = m.addAlbumFront
+	}
 	switch valid.Type {
 	case string(domain.ResourceAlbum):
-		return addResult(url, domain.ResourceAlbum, valid.ID)(m.addAlbum(ctx, db.AlbumAdd{
+		return addResult(url, domain.ResourceAlbum, valid.ID)(addAlb(ctx, db.AlbumAdd{
 			ID: valid.ID, WantedAll: true, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
 		}, domain.TriggerManual))
 	case "song":
@@ -151,7 +159,7 @@ func (m *Manager) submitOne(ctx context.Context, url, key string, valid Validati
 			albumID = held[valid.ID].ID
 		}
 		if albumID != "" {
-			return addResult(url, domain.ResourceAlbum, albumID)(m.addAlbum(ctx, db.AlbumAdd{
+			return addResult(url, domain.ResourceAlbum, albumID)(addAlb(ctx, db.AlbumAdd{
 				ID: albumID, SongIDs: []string{valid.ID}, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
 			}, domain.TriggerManual))
 		}
@@ -160,19 +168,19 @@ func (m *Manager) submitOne(ctx context.Context, url, key string, valid Validati
 		return m.pendingResult(ctx, url, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: valid.ID, Source: domain.SourceManual, Include: opts.ArtistInclude, Overrides: overrides, Storefront: pin, AddedAt: now})
 	case string(domain.ResourcePlaylist):
 		if pid := applemusic.ParsePlaylistID(valid.ID); pid.IsCatalog() || pid.IsLibrary() {
-			return addResult(url, domain.ResourcePlaylist, valid.ID)(m.addPlaylist(ctx, db.PlaylistAdd{
+			return addResult(url, domain.ResourcePlaylist, valid.ID)(m.addPlaylistWithFront(ctx, db.PlaylistAdd{
 				ID: valid.ID, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
-			}))
+			}, front))
 		}
 	case string(domain.ResourceMusicVideo):
-		return addResult(url, domain.ResourceMusicVideo, valid.ID)(m.addMusicVideo(ctx, db.MusicVideoAdd{
+		return addResult(url, domain.ResourceMusicVideo, valid.ID)(m.addMusicVideoWithFront(ctx, db.MusicVideoAdd{
 			ID: valid.ID, Source: domain.SourceManual, Overrides: overrides, Paused: &resume, Storefront: pin, Now: now,
-		}))
+		}, front))
 	}
 	if queueFull {
 		return m.duplicateOrFull(ctx, url, key)
 	}
-	return m.submitOneOff(ctx, url, key, valid, overrides, now)
+	return m.submitOneOff(ctx, url, key, valid, overrides, now, front)
 }
 
 // addResult turns an add's outcome into the URL's submit result.
@@ -207,8 +215,9 @@ func (m *Manager) pendingResult(ctx context.Context, url string, p domain.Pendin
 	return domain.SubmitResult{URL: url, Status: domain.SubmitPending, PendingID: stored.ID}
 }
 
-// addPlaylist stores a catalog playlist add and queues its run when needed.
-func (m *Manager) addPlaylist(ctx context.Context, add db.PlaylistAdd) (AddOutcome, domain.Job, error) {
+// addPlaylistWithFront stores a catalog playlist add and queues its run when
+// needed; front places the queued run ahead of existing pending jobs.
+func (m *Manager) addPlaylistWithFront(ctx context.Context, add db.PlaylistAdd, front bool) (AddOutcome, domain.Job, error) {
 	changed := false
 	defer func() {
 		if changed {
@@ -224,11 +233,12 @@ func (m *Manager) addPlaylist(ctx context.Context, add db.PlaylistAdd) (AddOutco
 	if err := m.rearmLocked(ctx, domain.ResourcePlaylist, add.ID, nil, add.Now); err != nil {
 		return "", domain.Job{}, err
 	}
-	return m.afterAddLocked(ctx, domain.ResourcePlaylist, add.ID, domain.TriggerManual, add.Now)
+	return m.afterAddWithFrontLocked(ctx, domain.ResourcePlaylist, add.ID, domain.TriggerManual, add.Now, front)
 }
 
-// addMusicVideo stores a catalog music-video add and queues its run when needed.
-func (m *Manager) addMusicVideo(ctx context.Context, add db.MusicVideoAdd) (AddOutcome, domain.Job, error) {
+// addMusicVideoWithFront stores a catalog music-video add and queues its run
+// when needed; front places the queued run ahead of existing pending jobs.
+func (m *Manager) addMusicVideoWithFront(ctx context.Context, add db.MusicVideoAdd, front bool) (AddOutcome, domain.Job, error) {
 	changed := false
 	defer func() {
 		if changed {
@@ -244,7 +254,7 @@ func (m *Manager) addMusicVideo(ctx context.Context, add db.MusicVideoAdd) (AddO
 	if err := m.rearmLocked(ctx, domain.ResourceMusicVideo, add.ID, nil, add.Now); err != nil {
 		return "", domain.Job{}, err
 	}
-	return m.afterAddLocked(ctx, domain.ResourceMusicVideo, add.ID, domain.TriggerManual, add.Now)
+	return m.afterAddWithFrontLocked(ctx, domain.ResourceMusicVideo, add.ID, domain.TriggerManual, add.Now, front)
 }
 
 // Keep duplicate_active ahead of queue_full, including later batch entries.
@@ -262,7 +272,7 @@ func (m *Manager) duplicateOrFull(ctx context.Context, url, key string) domain.S
 
 // submitOneOff queues a station or a library playlist without a record.
 // The partial unique index arbitrates duplicates before any events fire.
-func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid ValidationResult, overrides *config.DownloadOverrides, now time.Time) domain.SubmitResult {
+func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid ValidationResult, overrides *config.DownloadOverrides, now time.Time, front bool) domain.SubmitResult {
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
 	m.stateMu.Lock()
@@ -271,10 +281,20 @@ func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid Valid
 	if full {
 		return m.duplicateOrFull(ctx, url, key)
 	}
+	priority := domain.PriorityManual
+	var frontOrder *int64
+	if front {
+		priority = domain.PriorityNow
+		ord, oerr := m.store.FrontQueueOrder(ctx)
+		if oerr != nil {
+			return storeFailure(url, "compute front queue order", oerr)
+		}
+		frontOrder = &ord
+	}
 	job := domain.Job{
 		ID: ids.NewID("job"), Input: url, Type: valid.Type, Storefront: valid.Storefront, CanonicalKey: key,
-		Overrides: overrides, Status: domain.JobQueued, CreatedAt: now, UpdatedAt: now,
-		Trigger: domain.TriggerManual, Priority: domain.PriorityManual,
+		Overrides: overrides, Status: domain.JobQueued, QueueOrder: frontOrder, CreatedAt: now, UpdatedAt: now,
+		Trigger: domain.TriggerManual, Priority: priority,
 	}
 	order, existing, err := m.store.QueueOneOff(ctx, job)
 	if err != nil {
@@ -344,7 +364,7 @@ func (m *Manager) RetryRun(ctx context.Context, jobID string) (RecordDownloadRes
 		}); err != nil {
 			return RecordDownloadResult{}, err
 		}
-		outcome, run, err := m.afterAddLocked(ctx, job.ResourceKind, job.ResourceID, domain.TriggerReset, now)
+		outcome, run, err := m.afterAddWithFrontLocked(ctx, job.ResourceKind, job.ResourceID, domain.TriggerReset, now, true)
 		switch {
 		case err != nil:
 			return RecordDownloadResult{}, err
@@ -376,7 +396,7 @@ func (m *Manager) RetryRun(ctx context.Context, jobID string) (RecordDownloadRes
 		}
 		valid, key = v, canonicalKey(v.Type, v.Storefront, v.ID)
 	}
-	result := m.submitOne(ctx, job.Input, key, valid, job.Overrides, SubmitOptions{ArtistInclude: domain.ArtistIncludeAll}, now, false)
+	result := m.submitOneWithFront(ctx, job.Input, key, valid, job.Overrides, SubmitOptions{ArtistInclude: domain.ArtistIncludeAll}, now, false, true)
 	switch result.Status {
 	case domain.SubmitAccepted:
 		if result.Job == nil {

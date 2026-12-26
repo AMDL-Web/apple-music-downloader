@@ -958,14 +958,22 @@ func (s *Store) SubmitHitWith(h client.SearchHit, overrides *config.DownloadOver
 	if h.Type == "song" {
 		s.watchSong(h)
 	}
+	if h.Type == "music-video" && h.ID != "" {
+		s.BeginVideoPreviewDownload(h.ID)
+	}
 	s.submit([]string{h.URL}, overrides, client.SubmitOptions{Include: include}, func(res domain.BatchSubmitResponse, err error) {
 		delete(q.Starting, key)
 		s.markDirty(DirtySearch)
+		promoted := false
 		for _, r := range res.Results {
 			if r.Job != nil {
 				q.sent[key] = r.Job.ID
 				delete(q.gone, r.Job.ID)
+				promoted = true
 			}
+		}
+		if h.Type == "music-video" && h.ID != "" && (!promoted || err != nil) {
+			s.clearVideoPreviewPromoting(h.ID)
 		}
 		switch {
 		case err != nil && res.Rejected == 0:

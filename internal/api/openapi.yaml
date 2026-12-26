@@ -4347,7 +4347,7 @@ paths:
         - $ref: '#/components/parameters/RecordID'
       responses:
         '200':
-          description: The record; the scheduler queues its run when it needs one.
+          description: The record; when it still needs work, its newly queued run is placed at the front of the pending queue (highest priority).
           content:
             application/json:
               schema:
@@ -4484,9 +4484,10 @@ paths:
             Sort field; default created_at. Jobs that tie on it (a batch submitted
             together shares one created_at) list in submission order, whatever the
             order parameter says. queue_order lists the queued jobs in run order
-            (with order=asc, the job that starts next comes first) ahead of every
-            other job, which follow in submission order; combine it with
-            status=queued to page through the queue.
+            (priority ascending, then queue_order ascending when order=asc, so
+            the job that starts next comes first) ahead of every other job,
+            which follow in submission order; combine it with status=queued to
+            page through the queue.
           schema:
             type: string
             enum: [created_at, updated_at, queue_order]
@@ -4685,10 +4686,10 @@ paths:
         feed sends a download_upserted for each running job whose progress has
         moved since it was last sent, with the event_id already reached.
         A move (POST /downloads/{job_id}/move) pushes a download_upserted for
-        the moved job with its new queue_order; queued jobs sort by queue_order,
-        so a client re-sorts and needs nothing else. When the queue had to be
-        renumbered, every job whose queue_order changed gets its own
-        download_upserted.
+        the moved job with its updated priority and queue_order; queued jobs
+        sort ascending by priority then queue_order, so a client re-sorts and
+        needs nothing else. When the queue had to be renumbered, every job
+        whose queue_order changed gets its own download_upserted.
         The animated cover is the only kind of change that can still arrive after a
         job reaches a terminal state: it is resolved out of band, and by then the
         per-job event stream has usually closed, so only this endpoint delivers it.
@@ -4832,12 +4833,13 @@ paths:
       summary: Retry a failed or cancelled download job
       description: |
         Starts a failed or cancelled job's download again as a new job, which
-        the answer names. For a record's run it resumes the record, re-arms the
+        the answer names, placing it at the front of the pending queue (highest
+        priority). For a record's run it resumes the record, re-arms the
         record's failed, given-up and missing slots and queues a run with
         trigger reset; done slots stay done. When no run is queued it answers 200, as POST
         /library/{kind}/{id}/download does. For a station it queues a new run
-        of the same link and overrides. The new job fires job_queued like any
-        other.
+        of the same link and overrides at the front of the queue. The new job
+        fires job_queued like any other.
       operationId: retryDownload
       parameters:
         - $ref: '#/components/parameters/JobID'
@@ -4896,16 +4898,18 @@ paths:
       summary: Move a queued download job in the run order
       description: |
         Changes which queued job starts next. When a worker frees up it starts
-        the queued job with the lowest queue_order; this places the job before
-        or after another queued job, or first or last. Set exactly one of
-        before, after and to. Only queued jobs have a place in the run order:
-        running and finished jobs cannot be moved or used as the anchor.
-        Naming the job itself, or a place it already has, changes nothing.
+        the queued job with the lowest priority and then lowest queue_order;
+        this places the job before or after another queued job, or first or
+        last, adjusting its priority and queue_order together when crossing
+        priority classes. Set exactly one of before, after and to. Only queued
+        jobs have a place in the run order: running and finished jobs cannot be
+        moved or used as the anchor. Naming the job itself, or a place it
+        already has, changes nothing.
         A move records a job_moved event (an overview milestone) for the moved
-        job, so the overview feed pushes its new queue_order. Usually only the
-        moved job's queue_order changes; when no value is left between its new
-        neighbors the queue is renumbered and every job whose value changed
-        gets its own job_moved.
+        job, so the overview feed pushes its updated priority and queue_order.
+        Usually only the moved job's queue_order changes; when no value is left
+        between its new neighbors the queue is renumbered and every job whose
+        value changed gets its own job_moved.
       operationId: moveDownload
       parameters:
         - $ref: '#/components/parameters/JobID'
@@ -7937,12 +7941,14 @@ components:
             each of its runs, so they apply after a retry or a restart recovery.
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
+          pattern: '^(raw(,music_videos)?|music_videos,raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
           default: all
           description: >-
             An artist link's releases by Apple Music native shelf: all (the four
-            primary shelves excluding appears_on), albums, singles, live,
-            compilations or appears_on. Ignored for every other link type.
+            primary shelves excluding appears_on), a single shelf (albums,
+            singles, live, compilations, appears_on, music_videos, raw), or a
+            comma-separated subset of selectable shelves (e.g.
+            albums,music_videos). Ignored for every other link type.
     DownloadOverrides:
       type: object
       additionalProperties: false
@@ -9786,6 +9792,25 @@ components:
         count:
           type: integer
           minimum: 1
+        track_count:
+          type: integer
+          minimum: 0
+    ArtistReleaseGroup:
+      type: object
+      required: [shelves, count]
+      properties:
+        shelves:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [albums, singles, live, compilations, appears_on]
+        count:
+          type: integer
+          minimum: 1
+        track_count:
+          type: integer
+          minimum: 0
     ArtistAlbumsResponse:
       type: object
       required: [storefront, artist, albums]
@@ -9802,11 +9827,20 @@ components:
           type: integer
           minimum: 0
           description: Total deduplicated releases across the four primary shelves (what include=all selects).
+        primary_track_count:
+          type: integer
+          minimum: 0
+          description: Total deduplicated audio tracks across the four primary shelves when reported by the catalog.
         sections:
           type: array
           items:
             $ref: '#/components/schemas/ArtistSection'
           description: Non-empty native Apple Music shelves on this artist page, in display order.
+        release_groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtistReleaseGroup'
+          description: Disjoint partition of the artist's catalog releases by exact shelf membership for deduplicated multi-shelf counts.
         albums:
           $ref: '#/components/schemas/SearchAlbumGroup'
     AlbumResponse:
@@ -10291,6 +10325,10 @@ components:
         lyrics_state:
           type: string
           enum: [fetched, none, disabled, failed, '']
+        quality_priority:
+          type: array
+          items: {type: string}
+          description: Per-slot codec preference pinned on the main slot when set; absent inherits global download.quality_priority.
         codec: {type: string, description: The codec that landed.}
         quality_label: {type: string}
         bit_depth: {type: integer}
@@ -10384,8 +10422,8 @@ components:
         paused: {type: boolean, description: Becomes paused records (the 1.x import).}
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
-          description: An artist add's albums.
+          pattern: '^(raw(,music_videos)?|music_videos,raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
+          description: An artist add's albums or comma-separated shelves.
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
         added_at: {type: string, format: date-time}
@@ -10523,12 +10561,12 @@ components:
           description: Each run the add queues starts next (priority 0).
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
+          pattern: '^(raw(,music_videos)?|music_videos,raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
           default: all
           description: >-
-            An artist link's releases: all of them, albums (the full-length
-            albums, leaving singles and EPs out) or singles (only the singles
-            and EPs).
+            An artist link's releases: all of them, a single shelf (albums,
+            singles, live, compilations, appears_on, music_videos, raw), or a
+            comma-separated subset of selectable shelves.
     RecordDownloadRequest:
       type: object
       additionalProperties: false
@@ -10824,13 +10862,16 @@ components:
           type: integer
           format: int64
           description: >-
-            The job's place in the run order, present only while status is
-            queued: when a worker frees up it starts the queued job with the
-            lowest value. Sort queued jobs ascending by it to show the queue in
-            run order. Values are sparse and only their order means anything; a
-            new or retried job goes behind every other, POST
-            /downloads/{job_id}/move changes it, and a job recovered after a
-            restart that was running goes ahead of the queued ones.
+            The job's place in the run order within its priority class, present
+            only while status is queued: when a worker frees up it starts the
+            queued job with the lowest priority and then lowest queue_order.
+            Sort queued jobs ascending by priority then queue_order to show the
+            queue in run order. Values are sparse and only their order means
+            anything; a new manual or auto job goes behind existing jobs of its
+            priority class, manual retry and resume place the run at the front
+            of the pending queue (priority 0), POST /downloads/{job_id}/move
+            changes it, and a job recovered after a restart that was running
+            goes ahead of the queued ones.
         total_items:
           type: integer
           minimum: 0

@@ -504,7 +504,7 @@ func TestAddPendingMergesArtistIncludeAndCompletePreservesInFlightUpdate(t *test
 	ctx := context.Background()
 	now := mustTime(t, "2026-11-01T10:00:00Z")
 
-	// Submitting albums then singles unions to all (instead of overwriting).
+	// Submitting albums then singles takes the exact shelf-set union (albums,singles).
 	a1, err := store.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: "9", Source: domain.SourceManual, Include: domain.ArtistIncludeAlbums, AddedAt: now})
 	must(t, err)
 	if a1.Include != domain.ArtistIncludeAlbums {
@@ -512,17 +512,17 @@ func TestAddPendingMergesArtistIncludeAndCompletePreservesInFlightUpdate(t *test
 	}
 	merged, err := store.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: "9", Source: domain.SourceManual, Include: domain.ArtistIncludeSingles, AddedAt: now.Add(time.Second)})
 	must(t, err)
-	if merged.Include != domain.ArtistIncludeAll {
-		t.Fatalf("albums + singles = %q, want all", merged.Include)
+	if merged.Include != "albums,singles" {
+		t.Fatalf("albums + singles = %q, want albums,singles", merged.Include)
 	}
-	// Narrowing all with albums keeps all.
+	// Re-adding an already-included shelf keeps the exact set intact.
 	kept, err := store.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: "9", Source: domain.SourceManual, Include: domain.ArtistIncludeAlbums, AddedAt: now.Add(2 * time.Second)})
 	must(t, err)
-	if kept.Include != domain.ArtistIncludeAll {
-		t.Fatalf("all + albums = %q, want all", kept.Include)
+	if kept.Include != "albums,singles" {
+		t.Fatalf("albums,singles + albums = %q, want albums,singles", kept.Include)
 	}
-	// Completing the earlier albums snapshot while the row now holds all
-	// leaves the unresolved singles complement pending.
+	// Completing the earlier albums snapshot while the row now holds
+	// albums,singles leaves only the unresolved singles shelf pending.
 	remaining, err := store.CompletePending(ctx, a1)
 	must(t, err)
 	if !remaining {
@@ -545,8 +545,8 @@ func TestAddPendingMergesArtistIncludeAndCompletePreservesInFlightUpdate(t *test
 		t.Fatalf("pending after final complete = %+v, want empty", rows)
 	}
 
-	// Overrides changed mid-flight also keep the row pending so the new
-	// overrides take effect on the next pass.
+	// Overrides changed mid-flight also keep the row pending with the full union
+	// so the new overrides take effect on every wanted shelf.
 	alac := []string{"alac"}
 	aac := []string{"aac"}
 	b1, err := store.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: "10", Source: domain.SourceManual, Include: domain.ArtistIncludeAlbums, Overrides: &config.DownloadOverrides{QualityPriority: &alac}, AddedAt: now})
@@ -560,8 +560,201 @@ func TestAddPendingMergesArtistIncludeAndCompletePreservesInFlightUpdate(t *test
 	}
 	rows, err = store.ListPending(ctx, domain.PendingAddPending)
 	must(t, err)
-	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeAll {
-		t.Fatalf("after override change, pending = %+v, want all", rows)
+	if len(rows) != 1 || rows[0].Include != "albums,singles" {
+		t.Fatalf("after override change, pending = %+v, want albums,singles", rows)
+	}
+}
+
+func TestAddPendingExactMultiShelfUnionAndSubtractInSQLite(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	now := mustTime(t, "2026-11-01T10:00:00Z")
+
+	// 1. albums,music_videos + live -> albums,live,music_videos; completing
+	// albums,music_videos leaves ONLY live (never degrades to all or singles).
+	p1, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "101", Source: domain.SourceManual,
+		Include: "albums,music_videos", AddedAt: now,
+	})
+	must(t, err)
+	if p1.Include != "albums,music_videos" {
+		t.Fatalf("p1.Include = %q, want albums,music_videos", p1.Include)
+	}
+	p2, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "101", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeLive, AddedAt: now.Add(time.Second),
+	})
+	must(t, err)
+	if p2.Include != "albums,live,music_videos" {
+		t.Fatalf("albums,music_videos + live = %q, want albums,live,music_videos", p2.Include)
+	}
+	rem, err := store.CompletePending(ctx, p1)
+	must(t, err)
+	if !rem {
+		t.Fatal("CompletePending(albums,music_videos) remaining = false, want true")
+	}
+	rows, err := store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeLive {
+		t.Fatalf("after completing albums,music_videos, rows = %+v, want live", rows)
+	}
+	rem, err = store.CompletePending(ctx, rows[0])
+	must(t, err)
+	if rem {
+		t.Fatal("CompletePending(live) remaining = true, want false")
+	}
+
+	// 2. albums + music_videos -> albums,music_videos; completing albums leaves music_videos.
+	m1, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "102", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeAlbums, AddedAt: now,
+	})
+	must(t, err)
+	m2, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "102", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeMusicVideos, AddedAt: now.Add(time.Second),
+	})
+	must(t, err)
+	if m2.Include != "albums,music_videos" {
+		t.Fatalf("albums + music_videos = %q, want albums,music_videos", m2.Include)
+	}
+	rem, err = store.CompletePending(ctx, m1)
+	must(t, err)
+	if !rem {
+		t.Fatal("CompletePending(albums) remaining = false, want true")
+	}
+	rows, err = store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeMusicVideos {
+		t.Fatalf("after completing albums, rows = %+v, want music_videos", rows)
+	}
+	must(t, store.DeletePending(ctx, rows[0].ID))
+
+	// 3. albums + live -> albums,live; completing albums leaves live (not singles).
+	l1, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "103", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeAlbums, AddedAt: now,
+	})
+	must(t, err)
+	l2, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "103", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeLive, AddedAt: now.Add(time.Second),
+	})
+	must(t, err)
+	if l2.Include != "albums,live" {
+		t.Fatalf("albums + live = %q, want albums,live", l2.Include)
+	}
+	rem, err = store.CompletePending(ctx, l1)
+	must(t, err)
+	if !rem {
+		t.Fatal("CompletePending(albums) remaining = false, want true")
+	}
+	rows, err = store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeLive {
+		t.Fatalf("after completing albums, rows = %+v, want live", rows)
+	}
+	must(t, store.DeletePending(ctx, rows[0].ID))
+
+	// 4. Default "" (all) + music_videos expands all to the 4 primary shelves
+	// plus music_videos, and completing all leaves only music_videos.
+	d1, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "104", Source: domain.SourceManual,
+		Include: "", AddedAt: now,
+	})
+	must(t, err)
+	d2, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "104", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeMusicVideos, AddedAt: now.Add(time.Second),
+	})
+	must(t, err)
+	if d2.Include != "albums,singles,live,compilations,music_videos" {
+		t.Fatalf("empty(all) + music_videos = %q, want albums,singles,live,compilations,music_videos", d2.Include)
+	}
+	rem, err = store.CompletePending(ctx, d1)
+	must(t, err)
+	if !rem {
+		t.Fatal("CompletePending(all) remaining = false, want true")
+	}
+	rows, err = store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeMusicVideos {
+		t.Fatalf("after completing all, rows = %+v, want music_videos", rows)
+	}
+	must(t, store.DeletePending(ctx, rows[0].ID))
+
+	// 5. AddPendingBatch merges multiple artist rows in one transaction cleanly.
+	must(t, store.AddPendingBatch(ctx, []domain.PendingAdd{
+		{Kind: domain.PendingArtist, CatalogID: "105", Source: domain.SourceManual, Include: domain.ArtistIncludeAlbums, AddedAt: now},
+		{Kind: domain.PendingArtist, CatalogID: "105", Source: domain.SourceManual, Include: domain.ArtistIncludeLive, AddedAt: now},
+		{Kind: domain.PendingArtist, CatalogID: "105", Source: domain.SourceManual, Include: domain.ArtistIncludeMusicVideos, AddedAt: now},
+	}))
+	rows, err = store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != "albums,live,music_videos" {
+		t.Fatalf("AddPendingBatch merged rows = %+v, want albums,live,music_videos", rows)
+	}
+	must(t, store.DeletePending(ctx, rows[0].ID))
+
+	// 6. raw + albums,music_videos (both orders) preserves music_videos as
+	// raw,music_videos and subtracts cleanly when either side completes first.
+	r1, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "106", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeRaw, AddedAt: now,
+	})
+	must(t, err)
+	r2, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "106", Source: domain.SourceManual,
+		Include: "albums,music_videos", AddedAt: now.Add(time.Second),
+	})
+	must(t, err)
+	if r2.Include != "raw,music_videos" {
+		t.Fatalf("raw + albums,music_videos = %q, want raw,music_videos", r2.Include)
+	}
+	rem, err = store.CompletePending(ctx, r1)
+	must(t, err)
+	if !rem {
+		t.Fatal("CompletePending(raw) remaining = false, want true (music_videos)")
+	}
+	rows, err = store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeMusicVideos {
+		t.Fatalf("after completing raw, rows = %+v, want music_videos", rows)
+	}
+	rem, err = store.CompletePending(ctx, rows[0])
+	must(t, err)
+	if rem {
+		t.Fatal("CompletePending(music_videos) remaining = true, want false")
+	}
+
+	s1, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "107", Source: domain.SourceManual,
+		Include: "albums,music_videos", AddedAt: now,
+	})
+	must(t, err)
+	s2, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "107", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeRaw, AddedAt: now.Add(time.Second),
+	})
+	must(t, err)
+	if s2.Include != "raw,music_videos" {
+		t.Fatalf("albums,music_videos + raw = %q, want raw,music_videos", s2.Include)
+	}
+	rem, err = store.CompletePending(ctx, s1)
+	must(t, err)
+	if !rem {
+		t.Fatal("CompletePending(albums,music_videos) remaining = false, want true (raw)")
+	}
+	rows, err = store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeRaw {
+		t.Fatalf("after completing albums,music_videos, rows = %+v, want raw", rows)
+	}
+	rem, err = store.CompletePending(ctx, rows[0])
+	must(t, err)
+	if rem {
+		t.Fatal("CompletePending(raw) remaining = true, want false")
 	}
 }
 

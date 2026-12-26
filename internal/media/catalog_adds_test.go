@@ -61,6 +61,9 @@ func TestArtistAlbumIDsPicksTheRequestedAppleShelf(t *testing.T) {
 		{domain.ArtistIncludeLive, []string{"13"}},
 		{domain.ArtistIncludeCompilations, []string{"14"}},
 		{domain.ArtistIncludeAppearsOn, []string{"15"}},
+		// Comma-separated shelf combinations preserve newest-first ordering and dedupe.
+		{"albums,singles", []string{"11", "10", "12"}},
+		{"albums,appears_on", []string{"15", "10"}},
 		// Raw reads the unfiltered /artists/{id}/albums list directly.
 		{domain.ArtistIncludeRaw, []string{"10", "10-clean", "15"}},
 		// Unknown include returns empty (no shelf matches).

@@ -121,26 +121,48 @@ func (m *Manager) RecoverUnfinished(ctx context.Context) (int, error) {
 	defer m.wake.broadcast()
 	defer m.prefetchWake.broadcast()
 
-	// ListRecoverableJobs lists the running jobs first; place them before the
-	// first queued job.
+	// ListRecoverableJobs lists the running jobs first, then queued jobs in
+	// claim order (priority, queue_order). Place interrupted running jobs
+	// ahead of every queued job in both priority and queue_order so claim
+	// order and queue_order display agree after restart.
 	running := 0
 	for running < len(jobs) && jobs[running].Status == domain.JobRunning {
 		running++
 	}
-	var front int64
-	if running < len(jobs) && jobs[running].QueueOrder != nil {
-		front = *jobs[running].QueueOrder
+	var (
+		frontOrder    int64
+		hasFrontOrder bool
+		frontPriority int
+		hasFrontPrio  bool
+	)
+	for _, qj := range jobs[running:] {
+		if qj.QueueOrder != nil && (!hasFrontOrder || *qj.QueueOrder < frontOrder) {
+			frontOrder = *qj.QueueOrder
+			hasFrontOrder = true
+		}
+		if !hasFrontPrio || qj.Priority < frontPriority {
+			frontPriority = qj.Priority
+			hasFrontPrio = true
+		}
 	}
 	now := time.Now().UTC()
 	recovered := 0
 	for i, job := range jobs {
 		if job.Status == domain.JobRunning {
 			if running < len(jobs) {
-				order := front - int64(running-i)*db.QueueOrderGap
-				if err := m.store.SetQueueOrder(ctx, job.ID, order); err != nil {
-					return recovered, err
+				if hasFrontPrio && job.Priority > frontPriority {
+					if err := m.store.SetRunPriority(ctx, job.ID, frontPriority); err != nil {
+						return recovered, err
+					}
+					job.Priority = frontPriority
 				}
-				job.QueueOrder = &order
+				if hasFrontOrder {
+					order := frontOrder - int64(running-i)*db.QueueOrderGap
+					if err := m.store.SetQueueOrder(ctx, job.ID, order); err != nil {
+						return recovered, err
+					}
+					job.QueueOrder = &order
+				}
 			}
 			job.Status = domain.JobQueued
 			job.Error = ""

@@ -209,6 +209,30 @@ func TestStandaloneMVFollowAndPhoneActions(t *testing.T) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
 		mu.Unlock()
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/music-videos":
+			testkit.Reply(w, http.StatusOK, map[string]any{
+				"items": []client.MusicVideoRecord{{
+					MusicVideo: domain.MusicVideo{
+						ID: mvID, Name: "Hero", ArtistName: "YOASOBI", ResolvedAt: &now,
+						Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+					},
+					ActivityAt: now,
+				}},
+				"total": 1,
+			})
+			return true
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/music-videos/"+mvID:
+			testkit.Reply(w, http.StatusOK, map[string]any{
+				"pinned_storefront": "jp",
+				"tracks": []map[string]any{{
+					"song_id": mvID,
+					"files": []map[string]any{{
+						"slot": "main", "audio_state": domain.AudioDone,
+						"path": "/videos/Hero.mp4", "codec": "h264", "quality_label": "1080p",
+					}},
+				}},
+			})
+			return true
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library/music-videos/"+mvID+"/reset":
 			mu.Lock()
 			resetSeq++
@@ -257,7 +281,12 @@ func TestStandaloneMVFollowAndPhoneActions(t *testing.T) {
 		a.Sync()
 		tt := stillTester(a.View, 1280, 800)
 		defer tt.Close()
-		clickSeq(t, tt, locales.AlbumDownloadAgainLabel("Hero"), locales.ActionDownloadAgain())
+		clickSeq(t, tt, locales.AlbumDownloadAgainLabel("Hero"))
+		run(func() bool {
+			return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+		})
+		tt.Frame()
+		clickSeq(t, tt, locales.ActionDownloadAgain())
 		run(func() bool { return a.Store.Job("mv-2") != nil })
 		a.Sync()
 		tt.Frame()
@@ -313,7 +342,12 @@ func TestStandaloneMVFollowAndPhoneActions(t *testing.T) {
 		a.OpenJob("mv-1")
 		a.Sync()
 		ph.Frame()
-		clickSeq(t, ph, locales.ActionMoreActions(), locales.ActionDownloadAgain(), locales.ActionDownloadAgain())
+		clickSeq(t, ph, locales.ActionMoreActions(), locales.ActionDownloadAgain())
+		run(func() bool {
+			return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+		})
+		ph.Frame()
+		clickSeq(t, ph, locales.ActionDownloadAgain())
 		run(func() bool { return a.Store.Job("mv-3") != nil })
 		a.Sync()
 		ph.Frame()

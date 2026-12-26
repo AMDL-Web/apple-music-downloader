@@ -253,9 +253,14 @@ func (a *App) View() {
 	type sideState struct {
 		open     bool
 		measured bool
+		inSetup  bool
 	}
 	readSide := func() sideState {
-		return sideState{open: shown(), measured: winSize.Get().Width > 0}
+		return sideState{
+			open:     shown(),
+			measured: winSize.Get().Width > 0,
+			inSetup:  a.sig.screen.Get() == ScreenSetup,
+		}
 	}
 	initSideState := ui.Untrack(readSide)
 	initSide := float32(0)
@@ -268,9 +273,11 @@ func (a *App) View() {
 		if next.open {
 			target = sidebarWidth
 		}
-		if (!prev.measured && next.measured) || !a.isDesktop() {
+		if (!prev.measured && next.measured) || !a.isDesktop() || next.inSetup || prev.inSetup {
 			// Initial viewport measurement (e.g. WASM before first ResizeObserver /
-			// drawFrame) or entering narrow tiers settles the push sidebar at once.
+			// drawFrame), entering narrow tiers, or transitioning into/out of
+			// full-screen Setup settles the push sidebar immediately so frame 0
+			// never displays a split sidebar alongside Setup.
 			side.Jump(target)
 			return
 		}

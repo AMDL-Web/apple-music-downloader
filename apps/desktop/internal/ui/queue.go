@@ -779,7 +779,9 @@ func (a *App) buildQueueListItems(tab store.Tab) []queueListItem {
 	if len(snap.adds) > 0 {
 		items = append(items, queueListItem{part: partAdds, key: "adds"})
 	}
-	if upNext && len(snap.rows) > 0 {
+	if tab == store.TabActive && len(snap.rows) > 0 {
+		items = append(items, queueListItem{part: partPausedHeader, key: "paused"})
+	} else if upNext && len(snap.rows) > 0 {
 		items = append(items, queueListItem{part: partEarlier, key: "earlier"})
 	}
 	for _, r := range snap.rows {
@@ -983,6 +985,10 @@ func (a *App) queueTabSnapshot(tab store.Tab, hasLatest bool) queueSnap {
 	state := "list"
 	switch {
 	case upNext || len(rows) > 0 || len(adds) > 0:
+	case tab == store.TabActive && s.Queue.Open() && l.Status == store.SearchFailed:
+		state = "failed"
+	case tab == store.TabActive && s.Queue.Open() && l.Status == store.SearchLoading:
+		state = "reading"
 	case tab != store.TabActive && l.Status == store.SearchFailed:
 		state = "failed"
 	case tab != store.TabActive && l.Status != store.SearchReady:
@@ -1179,14 +1185,15 @@ func (a *App) queueScreen(_ bool) {
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revNowHandoff.Get()
 			_ = a.sig.revQueue.Get()
-			if a.effectiveNowJob() != nil || len(s.Jobs) > 0 || s.Counts.Total > 0 || len(s.Queue.Adds) > 0 {
+			_ = a.sig.revRecords.Get()
+			if a.effectiveNowJob() != nil || len(s.Jobs) > 0 || s.Counts.Total > 0 || len(s.Queue.Adds) > 0 || s.PausedCount() > 0 {
 				return true
 			}
 			counts := s.QueueClearCounts()
 			if counts.Queued > 0 || counts.Running > 0 || counts.Pending > 0 || counts.Done > 0 || counts.Failed > 0 || counts.History > 0 {
 				return true
 			}
-			for _, t := range []store.Tab{store.TabAll, store.TabDone, store.TabFailed} {
+			for _, t := range []store.Tab{store.TabAll, store.TabActive, store.TabDone, store.TabFailed} {
 				if rows, _ := s.QueueRows(t); len(rows) > 0 {
 					return true
 				}
@@ -1312,6 +1319,8 @@ func (a *App) queueScreen(_ bool) {
 						func() string { return locales.QueueTabAll() },
 						func() string {
 							_ = a.sig.revJobStatus.Get()
+							_ = a.sig.revQueue.Get()
+							_ = a.sig.revRecords.Get()
 							return locales.QueueTabActive(fmt.Sprint(s.QueueCount(store.TabActive)))
 						},
 						func() string {
@@ -1327,6 +1336,8 @@ func (a *App) queueScreen(_ bool) {
 						nil,
 						func() string {
 							_ = a.sig.revJobStatus.Get()
+							_ = a.sig.revQueue.Get()
+							_ = a.sig.revRecords.Get()
 							return locales.QueueTabActive(queueTabRoom(s.QueueCount(store.TabActive)))
 						},
 						func() string {
@@ -1562,6 +1573,7 @@ type queuePart uint8
 const (
 	partUpNextHeader queuePart = iota
 	partUpNextJob
+	partPausedHeader
 	partAdds
 	partEarlier
 	partRow
@@ -1845,6 +1857,9 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 			case partUpNextJob:
 				applyGlideRowEnter(lr)
 				a.upNextJobRow(it.jobID, compact, rowEl)
+			case partPausedHeader:
+				applyGlideRowEnter(lr)
+				a.pausedHeader()
 			case partAdds:
 				applyGlideRowEnter(lr)
 				a.failedAdds()
@@ -1963,6 +1978,42 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 			if more && l.More == store.PageIdle && st.MaxY() > 0 && st.MaxY()-st.Y() < loadAhead {
 				s.MoreQueue(tab)
 			}
+		})
+	})
+}
+
+// pausedHeader is the "Paused" section heading row with a count badge rendered
+// inside the Active tab's virtualized queueList below Up next.
+func (a *App) pausedHeader() {
+	s := a.Store
+	ui.Row().Key("paused-header").Style(
+		style.Dynamic(func() style.Attr {
+			_ = a.sig.revJobStatus.Get()
+			top := float32(14)
+			if len(s.RunningJobs())+len(s.Queued()) > 0 {
+				top = 18
+			}
+			padX := float32(18)
+			if a.isPhone() {
+				padX = 16
+			}
+			return style.Padding(top, padX, 6, padX)
+		}),
+		style.Gap(8), style.Align(style.Center),
+	).Children(func() {
+		ui.Text(locales.QueueSectionPaused()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
+		countMemo := ui.NewMemo(func() int {
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revQueue.Get()
+			_ = a.sig.revRecords.Get()
+			rows, _ := s.QueueRows(store.TabActive)
+			return max(s.PausedCount(), len(rows))
+		})
+		badge, ink := tagBox(0, adaptiveInk.Muted)
+		badge.Key("paused-count-badge").Children(func() {
+			monoFn(func() string {
+				return fmt.Sprint(countMemo.Get())
+			}, 11).Style(style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(ink))
 		})
 	})
 }
@@ -2206,6 +2257,56 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 					}, func(_ store.Phase) {
 						statusPill(curJob())
 					})
+				})
+			})
+			ui.Show(func() bool {
+				_ = a.sig.revJobStatus.Get()
+				if len(s.RunningJobs()) <= 1 {
+					return false
+				}
+				st := curJob().Status
+				return st == domain.JobRunning || (!compact() && st == domain.JobQueued)
+			}, func() {
+				ui.Show(func() bool {
+					_ = a.sig.revJobStatus.Get()
+					return curJob().Status == domain.JobRunning
+				}, func() {
+					isHero := ui.NewMemo(func() bool {
+						_ = a.sig.revJobStatus.Get()
+						now := s.Now()
+						return now != nil && now.ID == jobID
+					})
+					focusLbl := func() string {
+						if isHero.Get() {
+							return locales.QueueFocusHeroActive()
+						}
+						return locales.QueueFocusHero()
+					}
+					b := ui.ButtonBase().Key("focus-hero-"+jobID).Label(focusLbl).Tooltip(focusLbl).Style(
+						style.Width(28), style.Height(28), style.NoShrink(true),
+						style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+						style.Cursor(style.CursorPointer),
+						style.Background(func() style.Color {
+							if isHero.Get() {
+								return adaptiveInk.AccentSoft
+							}
+							return style.Transparent
+						}),
+						style.Hover(style.Background(adaptiveInk.Track)),
+					).OnClick(func() {
+						s.FocusNow(jobID)
+						a.Sync()
+					})
+					b.Children(func() {
+						ui.Icon(icEye).Style(style.FontSize(14), style.TextColor(func() style.Color {
+							if isHero.Get() {
+								return adaptiveInk.Accent
+							}
+							return adaptiveInk.Muted
+						}))
+					})
+				}, func() {
+					ui.Box().Style(style.Width(28), style.Height(28), style.NoShrink(true))
 				})
 			})
 			// PopoverMenu would open only for the secondary button.

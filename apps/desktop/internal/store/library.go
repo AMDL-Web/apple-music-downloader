@@ -18,6 +18,8 @@ import (
 // Record list filters, as GET /library/{kind} takes them: a state, and a
 // flag.
 const (
+	FilterNone     = "none"
+	FilterPartial  = "partial"
 	FilterComplete = "complete"
 	FilterFailed   = "failed"
 	FilterGivenUp  = "given_up"
