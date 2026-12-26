@@ -257,13 +257,23 @@ func TestHelpDoesNotTruncateAbbreviationsOrLeadWithSemicolon(t *testing.T) {
 }
 
 func TestMigrateRunRequiresYesConfirmation(t *testing.T) {
-	r := run(t, nil, "", "migrate", "run", "alac-to-flac-v1", "--scope", "db")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "unexpected request without --yes", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	r := run(t, srv, "", "migrate", "run", "alac-to-flac-v1", "--scope", "db")
 	if r.code != exitConfirm || errorCode(t, r.stderr) != "confirmation_required" {
 		t.Fatalf("migrate run without --yes: %+v", r)
 	}
-	rWait := run(t, nil, "", "migrate", "run", "alac-to-flac-v1", "--scope", "db", "--wait")
+	rWait := run(t, srv, "", "migrate", "run", "alac-to-flac-v1", "--scope", "db", "--wait")
 	if rWait.code != exitConfirm || errorCode(t, rWait.stderr) != "confirmation_required" {
 		t.Fatalf("migrate run --wait without --yes: %+v", rWait)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("unconfirmed migrate run sent %d HTTP requests, want 0", hits.Load())
 	}
 }
 
