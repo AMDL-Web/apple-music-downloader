@@ -18,6 +18,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/format"
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
 	"amdl/internal/media"
@@ -137,6 +138,8 @@ func writeRecordError(w http.ResponseWriter, kind domain.ResourceKind, id string
 			msg = err.Error()
 		}
 		writeError(w, http.StatusConflict, CodeQualityPresent, msg)
+	case errors.Is(err, db.ErrOverwriteChanged):
+		writeError(w, http.StatusConflict, CodeOverwriteChanged, err.Error())
 	case errors.Is(err, jobs.ErrQueueFull):
 		writeError(w, http.StatusServiceUnavailable, CodeQueueFull, err.Error())
 	default:
@@ -544,11 +547,12 @@ func (s *Server) downloadRecord(w http.ResponseWriter, r *http.Request) {
 
 // resetRequest is the RecordResetRequest schema.
 type resetRequest struct {
-	What   string              `json:"what"`
-	Slot   string              `json:"slot,omitempty"`
-	Songs  []string            `json:"songs,omitempty"`
-	Codecs []string            `json:"codecs,omitempty"`
-	States []domain.AudioState `json:"states,omitempty"`
+	What         string              `json:"what"`
+	Slot         string              `json:"slot,omitempty"`
+	Songs        []string            `json:"songs,omitempty"`
+	Codecs       []string            `json:"codecs,omitempty"`
+	States       []domain.AudioState `json:"states,omitempty"`
+	ReplaceSlots *[]string           `json:"replace_slots,omitempty"`
 }
 
 // validate checks a reset's fields, answering 400 invalid_scope.
@@ -563,6 +567,19 @@ func (q resetRequest) validate(w http.ResponseWriter) (jobs.ResetWhat, bool) {
 	if what != jobs.ResetAudio && (q.Slot != "" || len(q.Codecs) > 0 || len(q.States) > 0) {
 		writeError(w, http.StatusBadRequest, CodeInvalidScope, "slot, codecs and states go with what: audio")
 		return "", false
+	}
+	if q.ReplaceSlots != nil {
+		if what != jobs.ResetAudio && what != jobs.ResetAll {
+			writeError(w, http.StatusBadRequest, CodeInvalidScope, "replace_slots goes with what: audio or all")
+			return "", false
+		}
+		for _, entry := range *q.ReplaceSlots {
+			_, slot, ok := format.ParseSlotKey(entry)
+			if !ok || (slot != domain.SlotMain && !slices.Contains(config.Codecs, slot)) {
+				writeError(w, http.StatusBadRequest, CodeInvalidScope, fmt.Sprintf("replace_slots entry %q must be <song_id>:<main|codec>", entry))
+				return "", false
+			}
+		}
 	}
 	if q.Slot != "" && q.Slot != domain.SlotMain && !slices.Contains(config.Codecs, q.Slot) {
 		writeError(w, http.StatusBadRequest, CodeInvalidScope, "slot must be main or a codec")
@@ -603,7 +620,9 @@ func (s *Server) resetRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	res, err := s.manager.Reset(r.Context(), jobs.ResetRequest{Kind: kind, ID: id, What: what, SongIDs: req.Songs, Slot: req.Slot, Codecs: req.Codecs, States: req.States})
+	res, err := s.manager.Reset(r.Context(), jobs.ResetRequest{
+		Kind: kind, ID: id, What: what, SongIDs: req.Songs, Slot: req.Slot, Codecs: req.Codecs, States: req.States, ReplaceSlots: req.ReplaceSlots,
+	})
 	if err != nil {
 		writeRecordError(w, kind, id, err)
 		return
@@ -639,6 +658,10 @@ func (s *Server) resetLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Songs != nil {
 		writeError(w, http.StatusBadRequest, CodeInvalidScope, "songs name tracks of one record: use POST /library/{kind}/{id}/reset")
+		return
+	}
+	if req.ReplaceSlots != nil {
+		writeError(w, http.StatusBadRequest, CodeInvalidScope, "replace_slots names slots of one record: use POST /library/{kind}/{id}/reset")
 		return
 	}
 	q := url.Values{}

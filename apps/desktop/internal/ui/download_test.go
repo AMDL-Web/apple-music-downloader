@@ -1218,8 +1218,10 @@ func TestRedownloadOverwriteSlotConflictBlocksConfirmUntilResolved(t *testing.T)
 		return resets == 2
 	})
 
-	// 4. Multi-track partial SlotConflict (track 1 conflicts, track 2 downloadable):
-	// shows 3 files + inline conflict warning AND keeps Confirm enabled matching backend behavior.
+	// 4. Multi-track album where track 1 hits implicit codec conflict (track 2 clean):
+	// whole-album reset would abort atomically in db.ResetFiles with ErrQualityPresent,
+	// so modal must block Confirm (0 POST /reset); single-track redownload of track 2
+	// skips untouched track 1 and allows Confirm.
 	s.Config.Values = map[string]any{
 		"download": map[string]any{
 			"quality_priority":  []any{"aac", "alac"},
@@ -1234,11 +1236,37 @@ func TestRedownloadOverwriteSlotConflictBlocksConfirmUntilResolved(t *testing.T)
 		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
 	})
 	tt.Frame()
-	if !tt.HasText("Will overwrite 3 existing local files.") || !tt.HasText(wantConflict) {
-		t.Fatalf("[R3] partial multi-track conflict missing 3-file summary or inline warning: %q", tt.Texts())
+	if !tt.HasText(wantConflict) || tt.HasText("→") {
+		t.Fatalf("[R3] multi-track implicit conflict must show atomic conflict warning without target arrow: %q", tt.Texts())
+	}
+	_ = tt.Click(locales.ActionDownloadAgain())
+	tt.Frame()
+	mu.Lock()
+	if resets != 2 {
+		mu.Unlock()
+		t.Fatalf("[R3] whole-album implicit conflict fired POST /reset (resets=%d, want 2)", resets)
+	}
+	mu.Unlock()
+	if err := tt.Click(locales.ActionCancel()); err != nil {
+		t.Fatalf("cancel multi-track conflict modal: %v", err)
+	}
+	tt.Frame()
+
+	// Single-track redownload targeting clean track s2 succeeds.
+	a.downloadAgain(client.SearchHit{
+		Type: "song", ID: "s2", Name: "Track 2",
+		URL:      "https://music.apple.com/jp/album/part/alb-slot-partial?i=s2",
+		Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "alb-slot-partial", State: domain.RecordComplete, TracksDone: 2, TracksWanted: 2, WantedAll: true},
+	})
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+	if tt.HasText(wantConflict) || !tt.HasText("Will overwrite 1 existing local file.") {
+		t.Fatalf("[R3] single-track clean s2 preview = %q", tt.Texts())
 	}
 	if err := tt.Click(locales.ActionDownloadAgain()); err != nil {
-		t.Fatalf("[R3] partial multi-track conflict should allow Confirm: %v", err)
+		t.Fatalf("[R3] single-track clean s2 confirm: %v", err)
 	}
 	run(func() bool {
 		mu.Lock()

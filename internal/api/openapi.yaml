@@ -5755,7 +5755,9 @@ components:
         apple_library_sync_running, run_active (the record has a queued or
         running run; pause it first), main_not_done (another quality needs the
         track's first quality done), quality_present (the first quality is that
-        codec or of unknown quality), check_running; 413 request_too_large; 422
+        codec or of unknown quality), overwrite_changed (the record's existing
+        files expanded beyond the caller's confirmed replace_slots),
+        check_running; 413 request_too_large; 422
         invalid_overrides, config_key_not_mutable, invalid_config, invalid_hook,
         invalid_hooks_file, no_urls_accepted; 429 upstream_rate_limited (Apple
         throttled the catalog read; Retry-After is forwarded when Apple sent
@@ -5803,6 +5805,7 @@ components:
         - run_active
         - main_not_done
         - quality_present
+        - overwrite_changed
         - check_running
         - drm_credential_duplicate
         - drm_credential_limit_reached
@@ -10612,6 +10615,15 @@ components:
           items:
             $ref: '#/components/schemas/AudioState'
           description: With audio, only slots in these states (missing downloads the missing files again).
+        replace_slots:
+          type: array
+          items: {type: string}
+          description: >-
+            Optional confirmation set of "<song_id>:<slot>" entries whose
+            existing local files the caller authorized overwriting. When
+            present, any resetting slot that currently holds an existing file
+            outside this set aborts with 409 overwrite_changed before writing;
+            omit for legacy callers.
     LibraryResetRequest:
       type: object
       additionalProperties: false

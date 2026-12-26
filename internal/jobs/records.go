@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -577,6 +578,11 @@ type ResetRequest struct {
 	// States limits an audio reset to slots in these states (missing for
 	// "download missing"); empty is every state.
 	States []domain.AudioState
+	// ReplaceSlots, when non-nil, lists the "<song_id>:<slot>" keys whose
+	// existing files the caller confirmed overwriting. Any resetting slot with
+	// an existing file outside this set aborts with db.ErrOverwriteChanged
+	// before any database write. Nil preserves legacy behavior.
+	ReplaceSlots *[]string
 }
 
 // ResetResult is what Reset did.
@@ -603,6 +609,11 @@ func (m *Manager) Reset(ctx context.Context, r ResetRequest) (ResetResult, error
 }
 
 func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error) {
+	switch r.What {
+	case ResetAll, ResetAudio, "", ResetLyrics, ResetCovers:
+	default:
+		return ResetResult{}, fmt.Errorf("unknown reset %q", r.What)
+	}
 	now := time.Now().UTC()
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
@@ -611,25 +622,40 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 	} else if found {
 		return ResetResult{}, db.ErrRunActive
 	}
-	m.stateMu.Lock()
-	delete(m.backoff, recordKey{r.Kind, r.ID})
-	m.stateMu.Unlock()
+	rec, err := m.recordStatus(ctx, r.Kind, r.ID)
+	if err != nil {
+		return ResetResult{}, err
+	}
 	var result ResetResult
 	var plan *Plan
 	switch r.What {
 	case ResetAll, ResetAudio, "":
-		reset := db.FileReset{Kind: r.Kind, ID: r.ID, SongIDs: r.SongIDs, Now: now}
+		effCfg := rec.overrides.Apply(m.config())
+		codecAlt := effCfg.Download.CodecAlternative
+		reset := db.FileReset{
+			Kind:              r.Kind,
+			ID:                r.ID,
+			SongIDs:           r.SongIDs,
+			EffectivePriority: effCfg.Download.QualityPriority,
+			CodecAlternative:  &codecAlt,
+			ReplaceSlots:      r.ReplaceSlots,
+			Now:               now,
+		}
 		if r.What == ResetAudio {
 			reset.Slot, reset.QualityPriority, reset.States = r.Slot, r.Codecs, r.States
 		}
 		if reset.Slot == "" && len(reset.QualityPriority) == 0 {
 			reset.SkipConflictingSecondary = true
 		}
-		n, err := m.store.ResetFiles(ctx, reset)
+		resetRes, err := m.store.ResetFilesDetail(ctx, reset)
 		if err != nil {
 			return ResetResult{}, err
 		}
-		result.Slots = n
+		result.Slots = resetRes.Slots
+		allowReplace := r.What == ResetAll || len(reset.States) == 0 || slices.Contains(reset.States, domain.AudioDone)
+		if allowReplace && len(resetRes.ReplaceSlots) > 0 {
+			plan = &Plan{Replace: true, ReplaceSlots: resetRes.ReplaceSlots}
+		}
 		if r.What == ResetAll {
 			if err := m.store.SetCoverStates(ctx, r.Kind, r.ID, domain.CoverPending, domain.CoverPending, now); err != nil {
 				return ResetResult{}, err
@@ -637,6 +663,7 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 			if err := m.store.SetPaused(ctx, r.Kind, r.ID, false, now); err != nil {
 				return ResetResult{}, err
 			}
+			rec.paused = false
 		}
 	case ResetLyrics:
 		plan = &Plan{Scope: ScopeLyrics, SongIDs: r.SongIDs}
@@ -645,20 +672,17 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 			return ResetResult{}, err
 		}
 		plan = &Plan{Scope: ScopeCovers, SongIDs: r.SongIDs}
-	default:
-		return ResetResult{}, fmt.Errorf("unknown reset %q", r.What)
 	}
-	rec, err := m.recordStatus(ctx, r.Kind, r.ID)
-	if err != nil {
-		return result, err
-	}
+	m.stateMu.Lock()
+	delete(m.backoff, recordKey{r.Kind, r.ID})
+	m.stateMu.Unlock()
 	if _, err := m.recatalogLocked(ctx, r.Kind, r.ID, rec.catalog, now); err != nil {
 		return result, err
 	}
 	if rec.paused {
 		return result, nil
 	}
-	if plan == nil {
+	if plan == nil || plan.Scope == ScopeAudio {
 		needs, err := m.store.RecordNeedsRun(ctx, r.Kind, r.ID, now)
 		if err != nil || !needs {
 			return result, err
@@ -670,7 +694,7 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 		}
 	}
 	job, _, err := m.queueRecordRunLocked(ctx, r.Kind, r.ID, domain.TriggerReset, plan)
-	if errors.Is(err, ErrQueueFull) && plan == nil {
+	if errors.Is(err, ErrQueueFull) && (plan == nil || plan.Scope == ScopeAudio) {
 		m.pickWake.broadcast()
 		return result, nil
 	}

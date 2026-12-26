@@ -18,6 +18,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/internal/client"
+	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
@@ -103,6 +104,11 @@ func TestOverwritePreviewMatchesRealSQLiteResetAndSlotCodecs(t *testing.T) {
 		}
 		if r.Method == http.MethodGet && !strings.Contains(rest, "/") {
 			id := rest
+			alb, err := dbStore.GetAlbum(ctx, id)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
 			files, err := dbStore.ListFiles(ctx, domain.ResourceAlbum, id)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -125,6 +131,7 @@ func TestOverwritePreviewMatchesRealSQLiteResetAndSlotCodecs(t *testing.T) {
 					"bitrate":          f.Bitrate,
 					"file_size":        f.FileSize,
 					"path":             f.Path,
+					"completed_at":     f.CompletedAt,
 				})
 			}
 			tracks := make([]map[string]any, 0, len(order))
@@ -133,6 +140,7 @@ func TestOverwritePreviewMatchesRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"pinned_storefront": "jp",
+				"overrides":         alb.Overrides,
 				"tracks":            tracks,
 			})
 			return
@@ -145,13 +153,14 @@ func TestOverwritePreviewMatchesRealSQLiteResetAndSlotCodecs(t *testing.T) {
 				return
 			}
 			res, err := mgr.Reset(ctx, jobs.ResetRequest{
-				Kind:    domain.ResourceAlbum,
-				ID:      id,
-				What:    jobs.ResetWhat(req.What),
-				SongIDs: req.Songs,
-				Slot:    req.Slot,
-				Codecs:  req.Codecs,
-				States:  req.States,
+				Kind:         domain.ResourceAlbum,
+				ID:           id,
+				What:         jobs.ResetWhat(req.What),
+				SongIDs:      req.Songs,
+				Slot:         req.Slot,
+				Codecs:       req.Codecs,
+				States:       req.States,
+				ReplaceSlots: req.ReplaceSlots,
 			})
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusConflict)
@@ -363,11 +372,15 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 		slot   string
 		codec  string
 		prio   []string
+		failed bool
 	}
+	atmosPrio := []string{"ec3", "alac"}
 	cases := []struct {
 		name              string
 		songs             []string
 		slots             []slotSeed
+		overrides         *config.DownloadOverrides
+		songID            string
 		resetSlot         string
 		overrideCodecs    []string
 		globalPrio        []string
@@ -454,7 +467,7 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			wantDowngrade:  true,
 		},
 		{
-			name:  "R2-R1 main=alac + secondary=aac global=[aac,alac] fallback=false detects SlotConflict and blocks confirm",
+			name:  "R2-R1 main=alac + secondary=aac global=[aac,alac] fallback=false aborts before DB write with ErrQualityPresent",
 			songs: []string{"s1"},
 			slots: []slotSeed{
 				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
@@ -462,14 +475,12 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			},
 			globalPrio:        []string{"aac", "alac"},
 			codecAlt:          false,
-			wantFiles:         2,
-			wantSlotConflict:  true,
+			wantFiles:         0,
+			wantResetConflict: true,
 			wantBlocksConfirm: true,
-			wantTargets:       []string{"aac"},
-			wantDowngrade:     false,
 		},
 		{
-			name:  "R3 multi-track partial SlotConflict keeps confirm allowed for downloadable track 2",
+			name:  "R3 multi-track album aborts atomically before DB write when track 1 hits implicit codec conflict",
 			songs: []string{"s1", "s2"},
 			slots: []slotSeed{
 				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
@@ -478,11 +489,54 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			},
 			globalPrio:        []string{"aac", "alac"},
 			codecAlt:          false,
-			wantFiles:         3,
-			wantSlotConflict:  true,
-			wantBlocksConfirm: false,
-			wantTargets:       []string{"aac"},
-			wantDowngrade:     true,
+			wantFiles:         0,
+			wantResetConflict: true,
+			wantBlocksConfirm: true,
+		},
+		{
+			name:  "R3 single-track reset of non-conflicting track 2 succeeds while track 1 has implicit conflict",
+			songs: []string{"s1", "s2"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s1", slot: "aac", codec: "aac"},
+				{songID: "s2", slot: domain.SlotMain, codec: "alac"},
+			},
+			songID:         "s2",
+			globalPrio:     []string{"aac", "alac"},
+			codecAlt:       false,
+			wantFiles:      1,
+			wantMainCodecs: []string{"aac"},
+			wantTargets:    []string{"aac"},
+			wantDowngrade:  true,
+		},
+		{
+			name:  "failed redownload with old ALAC file still on disk counts both files and matches Replace=2",
+			songs: []string{"s1", "s2"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s2", slot: domain.SlotMain, codec: "alac", failed: true},
+			},
+			globalPrio:     []string{"aac", "alac"},
+			codecAlt:       true,
+			wantFiles:      2,
+			wantMainCodecs: []string{"aac", "alac"},
+			wantTargets:    []string{"aac"},
+			wantDowngrade:  true,
+		},
+		{
+			name:  "saved Atmos record override with secondary alac under global ALAC fallback=false predicts ec3 without false conflict",
+			songs: []string{"s1"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "ec3"},
+				{songID: "s1", slot: "alac", codec: "alac"},
+			},
+			overrides:      &config.DownloadOverrides{QualityPriority: &atmosPrio},
+			globalPrio:     []string{"alac", "aac"},
+			codecAlt:       false,
+			wantFiles:      2,
+			wantMainCodecs: []string{"ec3"},
+			wantTargets:    []string{"ec3", "alac"},
+			wantDowngrade:  false,
 		},
 		{
 			name:  "R2-R1 main=alac + secondary=aac global=[aac,alac] fallback=true falls through to alac with Downgrade=false",
@@ -519,10 +573,14 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			t.Parallel()
 			dbStore := dbtest.Open(t)
 			mgr := jobs.NewManager(dbStore, events.NewHub(), overwriteNopProcessor{}, 1, slog.New(slog.DiscardHandler))
+			mgrCfg := config.Default()
+			mgrCfg.Download.QualityPriority = slices.Clone(tc.globalPrio)
+			mgrCfg.Download.CodecAlternative = tc.codecAlt
+			mgr.SetConfig(func() config.Config { return mgrCfg })
 			albID := fmt.Sprintf("parity-%d", idx)
 
 			if _, err := dbStore.AddAlbum(ctx, db.AlbumAdd{
-				ID: albID, SongIDs: tc.songs, Source: domain.SourceManual, Now: now,
+				ID: albID, SongIDs: tc.songs, Source: domain.SourceManual, Overrides: tc.overrides, Now: now,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -571,6 +629,13 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
+				if sl.failed {
+					if _, err := dbStore.MarkFileFailed(ctx, key, db.FileFailure{
+						Error: "transient", RunID: "prev", Now: now.Add(time.Second), GiveUpAfter: 5,
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 
 			// Build client.RecordFileSlot slice directly from SQLite dbStore.ListFiles.
@@ -591,19 +656,28 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 					SampleRate:      f.SampleRate,
 					Bitrate:         f.Bitrate,
 					FileSize:        f.FileSize,
+					CompletedAt:     f.CompletedAt,
 				}
 			}
 
-			// Side A: desktop store.SummarizeOverwrite prediction.
-			sum := store.SummarizeOverwrite(apiSlots, "", tc.resetSlot, tc.overrideCodecs, tc.globalPrio, tc.codecAlt, "")
+			// Side A: desktop store.SummarizeOverwriteWithOverrides prediction.
+			sum := store.SummarizeOverwriteWithOverrides(apiSlots, tc.songID, tc.resetSlot, tc.overrideCodecs, format.CodecConfig{
+				QualityPriority:  tc.globalPrio,
+				CodecAlternative: tc.codecAlt,
+			}, tc.overrides)
 
 			// Side B: real SQLite jobs.Manager.Reset + PlanRun + format.PlanSlotCodecs.
+			var songIDs []string
+			if tc.songID != "" {
+				songIDs = []string{tc.songID}
+			}
 			res, resetErr := mgr.Reset(ctx, jobs.ResetRequest{
-				Kind:   domain.ResourceAlbum,
-				ID:     albID,
-				What:   jobs.ResetAudio,
-				Slot:   tc.resetSlot,
-				Codecs: tc.overrideCodecs,
+				Kind:    domain.ResourceAlbum,
+				ID:      albID,
+				What:    jobs.ResetAudio,
+				SongIDs: songIDs,
+				Slot:    tc.resetSlot,
+				Codecs:  tc.overrideCodecs,
 			})
 
 			// 1. Conflict parity: ErrQualityPresent === ResetConflict.
@@ -640,9 +714,13 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			if len(plan.Slots) != sum.Files {
 				t.Fatalf("PlanRun len(Slots)=%d != sum.Files=%d", len(plan.Slots), sum.Files)
 			}
+			effCfg := tc.overrides.Apply(mgrCfg)
 			realSlotConflict := false
 			for _, ps := range plan.Slots {
-				realCodecs, perr := format.PlanSlotCodecs(ps.Slot, ps.QualityPriority, tc.globalPrio, tc.codecAlt, ps.ExcludedCodecs)
+				if !ps.Replace {
+					t.Fatalf("explicit reset slot %s/%s has Replace=false, want true", ps.SongID, ps.Slot)
+				}
+				realCodecs, perr := format.PlanSlotCodecs(ps.Slot, ps.QualityPriority, effCfg.Download.QualityPriority, effCfg.Download.CodecAlternative, ps.ExcludedCodecs)
 				key := ps.SongID + "\x00" + ps.Slot
 				if errors.Is(perr, format.ErrSlotQualityConflict) {
 					realSlotConflict = true

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"amdl/internal/config"
 	"amdl/internal/domain"
 )
 
@@ -68,11 +69,12 @@ func (q RecordQuery) values() url.Values {
 
 // RecordReset is the body of POST /api/v1/library/{kind}/{id}/reset.
 type RecordReset struct {
-	What   string              `json:"what"`
-	Slot   string              `json:"slot,omitempty"`
-	Songs  []string            `json:"songs,omitempty"`
-	Codecs []string            `json:"codecs,omitempty"`
-	States []domain.AudioState `json:"states,omitempty"`
+	What         string              `json:"what"`
+	Slot         string              `json:"slot,omitempty"`
+	Songs        []string            `json:"songs,omitempty"`
+	Codecs       []string            `json:"codecs,omitempty"`
+	States       []domain.AudioState `json:"states,omitempty"`
+	ReplaceSlots *[]string           `json:"replace_slots,omitempty"`
 }
 
 // ResetRecord re-arms slots of a record (kind album or playlist) and returns
@@ -294,6 +296,7 @@ func (c *Client) ResetLibrary(ctx context.Context, what string, states, flags []
 type RecordFiles struct {
 	Size          int64
 	Storefront    string
+	Overrides     *config.DownloadOverrides
 	SongStates    map[string]domain.AudioState
 	MainFiles     []RecordMainFile
 	Files         []RecordFileSlot
@@ -314,6 +317,7 @@ type RecordMainFile struct {
 	SampleRate      int
 	Bitrate         int
 	FileSize        int64
+	CompletedAt     *time.Time
 }
 
 // RecordFileSlot describes one track file slot (main or secondary quality)
@@ -330,6 +334,7 @@ type RecordFileSlot struct {
 	SampleRate      int
 	Bitrate         int
 	FileSize        int64
+	CompletedAt     *time.Time
 }
 
 // RecordFileDamage pairs a persisted ALACDamage with its slot sample rate for
@@ -342,8 +347,9 @@ type RecordFileDamage struct {
 // RecordFiles reads the record's files.
 func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (RecordFiles, error) {
 	var d struct {
-		PinnedStorefront string `json:"pinned_storefront"`
-		StorefrontRead   string `json:"storefront_read"`
+		PinnedStorefront string                    `json:"pinned_storefront"`
+		StorefrontRead   string                    `json:"storefront_read"`
+		Overrides        *config.DownloadOverrides `json:"overrides"`
 		Tracks           []struct {
 			SongID string `json:"song_id"`
 			Files  []struct {
@@ -357,6 +363,7 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 				FileSize        int64                 `json:"file_size"`
 				SampleRate      int                   `json:"sample_rate"`
 				Bitrate         int                   `json:"bitrate"`
+				CompletedAt     *time.Time            `json:"completed_at"`
 				ALACDamage      *domain.ALACDamage    `json:"alac_damage"`
 				CodecFallback   *domain.CodecFallback `json:"codec_fallback"`
 			} `json:"files"`
@@ -365,7 +372,7 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 	if err := c.do(ctx, http.MethodGet, recordPath(ref.Kind, ref.ID), nil, nil, &d); err != nil {
 		return RecordFiles{}, err
 	}
-	out := RecordFiles{Storefront: d.PinnedStorefront}
+	out := RecordFiles{Storefront: d.PinnedStorefront, Overrides: d.Overrides}
 	if out.Storefront == "" {
 		out.Storefront = d.StorefrontRead
 	}
@@ -387,6 +394,7 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 				SampleRate:      f.SampleRate,
 				Bitrate:         f.Bitrate,
 				FileSize:        f.FileSize,
+				CompletedAt:     f.CompletedAt,
 			})
 			if slot == domain.SlotMain {
 				out.Size += f.FileSize
@@ -401,6 +409,7 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 					SampleRate:      f.SampleRate,
 					Bitrate:         f.Bitrate,
 					FileSize:        f.FileSize,
+					CompletedAt:     f.CompletedAt,
 				})
 				if t.SongID != "" && f.AudioState != "" {
 					if out.SongStates == nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"amdl/internal/config"
@@ -35,8 +36,14 @@ type Plan struct {
 	Scope RunScope `json:"scope,omitempty"`
 	// SongIDs limits a lyrics or covers run to these songs; empty is every
 	// song of the record.
-	SongIDs []string      `json:"song_ids,omitempty"`
-	Slots   []PlannedSlot `json:"slots"`
+	SongIDs []string `json:"song_ids,omitempty"`
+	// Replace authorizes this audio reset run to replace existing completed
+	// files on disk (bounded to ReplaceSlots when non-empty). Runs without
+	// Replace (adds, fill-missing, retries, missing/failed-only resets) adopt
+	// existing files on disk when download.overwrite_existing is false.
+	Replace      bool             `json:"replace,omitempty"`
+	ReplaceSlots []domain.FileKey `json:"replace_slots,omitempty"`
+	Slots        []PlannedSlot    `json:"slots"`
 	// Planned is false until PlanRun ran for this run.
 	Planned bool `json:"planned"`
 }
@@ -235,12 +242,13 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 	for _, slot := range due {
 		f := slot.File
 		completed := f.CompletedAt != nil && f.Path != ""
+		replace := completed && plan.Replace && (len(plan.ReplaceSlots) == 0 || slices.Contains(plan.ReplaceSlots, f.FileKey))
 		planned := PlannedSlot{
 			FileKey: f.FileKey, Position: slot.Position,
 			MainPath:        domain.ResolveStoredPath(downloadsDir, slot.MainPath),
 			QualityPriority: f.QualityPriority,
 			ExcludedCodecs:  slot.OtherSlotCodecs,
-			Replace:         completed,
+			Replace:         replace,
 		}
 		if completed {
 			planned.FixedPath = domain.ResolveStoredPath(downloadsDir, f.Path)
