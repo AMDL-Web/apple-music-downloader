@@ -85,11 +85,17 @@ func resolveInspectableDir(raw string, writableFn func(string) bool) (string, er
 	if trimmed == "" {
 		return "", errors.New("no directory configured")
 	}
+	if strings.IndexByte(trimmed, 0) >= 0 {
+		return "", errors.New("directory path contains NUL byte")
+	}
 	if writableFn == nil {
 		writableFn = dirWritable
 	}
 	abs := domain.AbsolutePath(trimmed)
 	cur := filepath.Clean(abs)
+	if strings.Contains(cur, "../") || strings.Contains(cur, `..\`) {
+		return "", fmt.Errorf("%s contains unresolved path traversal", cur)
+	}
 	for {
 		linfo, lerr := os.Lstat(cur)
 		if lerr == nil {

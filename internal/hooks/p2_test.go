@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -313,13 +314,15 @@ func TestReloadExecFilePreservesDiagnosticsAndNonBlockingExecWarnings(t *testing
 
 	// 6. R6 regression: explicit non-executable file on Unix produces
 	// executable_not_executable warning without blocking reload.
-	scriptPath := filepath.Join(dir, "not-exec.sh")
-	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho hi\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	nonExecEntries := []Entry{{Name: "nonexec", Type: "exec", Events: []string{"job_finished"}, Command: scriptPath}}
-	if warns := CheckExecWarnings(nonExecEntries); len(warns) != 1 || warns[0].Code != "executable_not_executable" {
-		t.Fatalf("non-executable script warnings = %+v, want executable_not_executable", warns)
+	if runtime.GOOS != "windows" {
+		scriptPath := filepath.Join(dir, "not-exec.sh")
+		if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho hi\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		nonExecEntries := []Entry{{Name: "nonexec", Type: "exec", Events: []string{"job_finished"}, Command: scriptPath}}
+		if warns := CheckExecWarnings(nonExecEntries); len(warns) != 1 || warns[0].Code != "executable_not_executable" {
+			t.Fatalf("non-executable script warnings = %+v, want executable_not_executable", warns)
+		}
 	}
 
 	// 7. Disabled exec hook referencing nonexistent binary produces no warning.
