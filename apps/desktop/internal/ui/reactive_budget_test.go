@@ -567,7 +567,6 @@ func TestForStoreSnapshotTypesAreStrictlyFlat(t *testing.T) {
 		failedAddSnap{},
 		omniLinkSnap{},
 		panelMiniSnap{},
-		upNextJobSnap{},
 		wallJobSnap{},
 	} {
 		rt := reflect.TypeOf(sample)

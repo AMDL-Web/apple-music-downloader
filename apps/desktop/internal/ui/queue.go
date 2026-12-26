@@ -750,11 +750,22 @@ func (a *App) buildQueueListItems(tab store.Tab) []queueListItem {
 	s := a.Store
 	snap := a.queueTabSnapshot(tab, false)
 	l := s.Queue.List(tab)
-	upNext := len(snap.running)+len(snap.queued) > 0
+	var running []*store.Job
+	var order []string
+	if tab == store.TabAll || tab == store.TabActive {
+		running, order, _ = a.upNextJobs()
+	}
+	upNext := len(running)+len(order) > 0
 	failedMore := snap.more && l.More == store.PageFailed
-	items := make([]queueListItem, 0, len(snap.rows)+4)
+	items := make([]queueListItem, 0, len(running)+len(order)+len(snap.rows)+4)
 	if upNext {
-		items = append(items, queueListItem{part: partUpNext, key: "up-next"})
+		items = append(items, queueListItem{part: partUpNextHeader, key: "up-next"})
+		for _, j := range running {
+			items = append(items, queueListItem{part: partUpNextJob, key: "up:" + j.ID, jobID: j.ID})
+		}
+		for _, id := range order {
+			items = append(items, queueListItem{part: partUpNextJob, key: "up:" + id, jobID: id})
+		}
 	}
 	if len(snap.adds) > 0 {
 		items = append(items, queueListItem{part: partAdds, key: "adds"})
@@ -1540,7 +1551,8 @@ func (a *App) queueScreen(_ bool) {
 type queuePart uint8
 
 const (
-	partUpNext queuePart = iota
+	partUpNextHeader queuePart = iota
+	partUpNextJob
 	partAdds
 	partEarlier
 	partRow
@@ -1586,9 +1598,10 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 	st := a.queueListState(mountTab)
 	localRows := map[string]ui.Element{}
 	lastTab := mountTab
+	a.bindQueueDrag(compact)
 
 	// Clamp scroll back to the top whenever queued runs are bulk-cleared
-	// (either via ClearQueue or external removal collapsing partUpNext) while
+	// (either via ClearQueue or external removal collapsing Up next) while
 	// scrolled down inside Up next, so running jobs stay visible.
 	ui.Watch(func() uint64 {
 		_ = a.sig.revQueue.Get()
@@ -1627,8 +1640,10 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 		return "run:" + j.ID
 	}
 
+	var curItems []queueListItem
 	items := ui.NewMemoFunc(func() []queueListItem {
 		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueueDrag.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		tab := liveTab()
@@ -1670,6 +1685,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 		}
 
 		out := a.buildQueueListItems(tab)
+		curItems = out
 		if qf.listGen == stageGen {
 			qf.rowItems = out
 		}
@@ -1681,6 +1697,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 	area := ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0))
 	qf.listGen = stageGen
 	qf.listArea = area
+	a.qd.rows = area
 	qf.listScroll = st
 	qf.rowEls = localRows
 	qf.rowItems = ui.Untrack(items.Get)
@@ -1807,9 +1824,12 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 					applyGlideRowEnter(lr)
 				}
 				a.queueRow(it, compact)
-			case partUpNext:
+			case partUpNextHeader:
 				applyGlideRowEnter(lr)
-				a.upNext(compact)
+				a.upNextHeader()
+			case partUpNextJob:
+				applyGlideRowEnter(lr)
+				a.upNextJobRow(it.jobID, compact, rowEl)
 			case partAdds:
 				applyGlideRowEnter(lr)
 				a.failedAdds()
@@ -1831,7 +1851,22 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 			case partBottomPad:
 				ui.Box().Key("bottom-pad").Style(style.Height(func() style.Length { return style.Px(a.pageBottomInset() + 16) }))
 			}
-		}).EstimatedRowHeight(72).KeepOffset(func() bool { return st.Y() <= 1 })
+		}).EstimatedRowHeight(queueRow).KeepOffset(func() bool { return st.Y() <= 1 }).Keep(func() []int {
+			id := a.qd.item
+			if id == "" {
+				id = a.qd.landed
+			}
+			if id == "" {
+				return nil
+			}
+			want := "up:" + id
+			for i, it := range curItems {
+				if it.key == want {
+					return []int{i}
+				}
+			}
+			return nil
+		})
 		if a.PageMotion {
 			// Mount only visible queue rows on the initial frame, then restore
 			// overscan on frame 2 (or after Linux GPU takeover) without hooking
@@ -1882,6 +1917,9 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 			}
 			if qf.listGen == stageGen {
 				qf.listArea = ui.Element{}
+				if a.qd.rows == area {
+					a.qd.rows = ui.Element{}
+				}
 				qf.listEl = nil
 				qf.listScroll = nil
 				qf.rowEls = nil

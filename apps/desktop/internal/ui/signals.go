@@ -179,7 +179,6 @@ type appSignals struct {
 	failedAddsStore *ui.Store[[]failedAddSnap]
 	omniLinksStore  *ui.Store[[]omniLinkSnap]
 	panelMiniStore  *ui.Store[[]panelMiniSnap]
-	upNextStore     *ui.Store[[]upNextJobSnap]
 	revNowHandoff   *ui.Signal[uint64]
 
 	// Hidden-window deferral: while the main window is hidden and the tray

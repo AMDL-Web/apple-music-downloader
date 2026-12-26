@@ -10,7 +10,7 @@ import (
 	"amdl/internal/domain"
 )
 
-// All 7 bounded ForStore snapshot types below are strictly flat (scalars and
+// All bounded ForStore snapshot types below are strictly flat (scalars and
 // strings only — no time.Time, error, slices, maps, pointers, interfaces, or
 // localized strings) so MyGo's ui.NewStore + ui.Reconcile diff fields by ==
 // and wake only changed rows.
@@ -114,17 +114,6 @@ type panelMiniSnap struct {
 	Done        int
 	TotalItems  int
 	Percent     int
-}
-
-type upNextJobSnap struct {
-	ID           string
-	Running      bool
-	Index        int
-	RunningCount int
-	QueuedCount  int
-	Dragged      bool
-	LandGen      uint64
-	LandAtNano   int64
 }
 
 type wallJobSnap struct {
@@ -395,45 +384,6 @@ func (a *App) snapshotPanelMini() []panelMiniSnap {
 	return out
 }
 
-func (a *App) snapshotUpNext() []upNextJobSnap {
-	if a.Store == nil {
-		return nil
-	}
-	runJobs, order, _ := a.upNextJobs()
-	d := &a.qd
-	out := make([]upNextJobSnap, 0, len(runJobs)+len(order))
-	for i, j := range runJobs {
-		out = append(out, upNextJobSnap{
-			ID:           j.ID,
-			Running:      true,
-			Index:        i,
-			RunningCount: len(runJobs),
-			QueuedCount:  len(order),
-		})
-	}
-	for i, id := range order {
-		var landGen uint64
-		var landNano int64
-		if d.landed == id {
-			landGen = d.landGen
-			if !d.landAt.IsZero() {
-				landNano = d.landAt.UnixNano()
-			}
-		}
-		out = append(out, upNextJobSnap{
-			ID:           id,
-			Running:      false,
-			Index:        i,
-			RunningCount: len(runJobs),
-			QueuedCount:  len(order),
-			Dragged:      d.item == id,
-			LandGen:      landGen,
-			LandAtNano:   landNano,
-		})
-	}
-	return out
-}
-
 func makeWallJobSnaps(jobs []*store.Job) []wallJobSnap {
 	out := make([]wallJobSnap, len(jobs))
 	for i, j := range jobs {
@@ -501,24 +451,6 @@ func (a *App) omniLinksListStore() *ui.Store[[]omniLinkSnap] {
 	return a.sig.omniLinksStore
 }
 
-func (a *App) upNextStore() *ui.Store[[]upNextJobSnap] {
-	a.ensureSignals()
-	if a.sig.upNextStore == nil {
-		a.sig.upNextStore = ui.NewStore(a.snapshotUpNext())
-	}
-	return a.sig.upNextStore
-}
-
-func (a *App) reconcileUpNext() {
-	if a.sig.upNextStore == nil {
-		return
-	}
-	fresh := a.snapshotUpNext()
-	a.sig.upNextStore.Update(func(dst *[]upNextJobSnap) {
-		ui.Reconcile(dst, fresh, func(s upNextJobSnap) string { return s.ID })
-	})
-}
-
 func (a *App) reconcileBoundedLists(mask store.DirtyDomain, forceAll bool) {
 	if a.sig.hooksStore != nil && (forceAll || mask&(store.DirtyHooks|store.DirtyServer) != 0) {
 		fresh := a.snapshotHooks()
@@ -555,8 +487,5 @@ func (a *App) reconcileBoundedLists(mask store.DirtyDomain, forceAll bool) {
 		a.sig.panelMiniStore.Update(func(dst *[]panelMiniSnap) {
 			ui.Reconcile(dst, fresh, func(s panelMiniSnap) string { return s.ID })
 		})
-	}
-	if a.sig.upNextStore != nil && (forceAll || mask&store.DirtyJobStatus != 0) {
-		a.reconcileUpNext()
 	}
 }

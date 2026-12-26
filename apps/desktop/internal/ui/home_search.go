@@ -47,11 +47,13 @@ type searchSlideState struct {
 	pendingRegion    string
 	pendingRegionRes *client.SearchResult
 	pendingRegionTrm string
+	gridList         *ui.ListElement[searchGridRow, string]
 }
 
 func (s *searchSlideState) clearKeepingSignal() {
 	gen := s.gen
-	*s = searchSlideState{gen: gen}
+	gridList := s.gridList
+	*s = searchSlideState{gen: gen, gridList: gridList}
 }
 
 type searchCurKey int
@@ -140,13 +142,15 @@ type artistSlideState struct {
 	pendingDir     int
 	switchSent     time.Time
 	slide          switchSlide
+	gridList       *ui.ListElement[searchGridRow, string]
 }
 
 func (s *artistSlideState) clearKeepingSignal() {
 	s.slide.reset()
 	slide := s.slide
 	gen := s.gen
-	*s = artistSlideState{gen: gen, slide: slide}
+	gridList := s.gridList
+	*s = artistSlideState{gen: gen, slide: slide, gridList: gridList}
 }
 
 type artistCurKey struct {
