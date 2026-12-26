@@ -39,6 +39,25 @@ func (u *uploads) reset() {
 	u.mu.Unlock()
 }
 
+// dropBitmap invalidates any recent upload dedup record pointing to bm so
+// future fetches never join a bitmap whose CPU pixels have been released.
+func (u *uploads) dropBitmap(bm *ui.Bitmap) {
+	if bm == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.recent = slices.DeleteFunc(u.recent, func(r *upload) bool {
+		if r.bitmap.Value() != bm && r.thumb.Value() != bm {
+			return false
+		}
+		u.removeIndexLocked(r)
+		r.bitmap = weak.Pointer[ui.Bitmap]{}
+		r.thumb = weak.Pointer[ui.Bitmap]{}
+		return true
+	})
+}
+
 func (u *uploads) removeIndexLocked(target *upload) {
 	bucket := u.byDigest[target.digest]
 	if idx := slices.Index(bucket, target); idx >= 0 {

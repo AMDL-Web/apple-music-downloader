@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"crypto/sha256"
+
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/browserimage"
@@ -30,7 +32,14 @@ func decodeWallpaperEntry(raw []byte, needFull bool) (*wallpaperEntry, error) {
 		return decodeWallpaperEntryGo(raw, needFull)
 	}
 	sw, sh := small.Rect.Dx(), small.Rect.Dy()
-	entry := &wallpaperEntry{small: rgbaBytesToFloatRGB(small.Pix, sw, sh), sw: sw, sh: sh, loaded: true}
+	entry := &wallpaperEntry{
+		small:     rgbaBytesToFloatRGB(small.Pix, sw, sh),
+		sw:        sw,
+		sh:        sh,
+		rawDigest: sha256.Sum256(raw),
+		hasDigest: true,
+		loaded:    true,
+	}
 	if needFull {
 		full, err := ib.Fit(wallpaperMaxSideJS)
 		if err != nil {

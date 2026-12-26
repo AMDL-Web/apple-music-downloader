@@ -111,13 +111,14 @@ func TestDecodeBitmapScaledReleasePixelsFreesAndRestoresUpright(t *testing.T) {
 	for sig.Peek() == nil {
 		(<-posted)()
 	}
-	if w, h := ui.ImageSize(sig.Peek()); w != 128 || h != 256 {
+	bm := sig.Peek().(*ui.Bitmap)
+	if w, h := ui.ImageSize(bm); w != 128 || h != 256 {
 		t.Fatalf("initial EXIF cover size = %gx%g, want 128x256", w, h)
 	}
 	rel()
 
 	// Advance past shownLately and sweep: ReleasePixelsWith must mark entry
-	// released and allow clean upright restoration if Get renders it.
+	// released and allow clean upright restoration if bm is still rendered.
 	clock = clock.Add(shownLately + time.Second)
 	c.sweep(clock)
 	drainPosted(posted)
@@ -131,13 +132,9 @@ func TestDecodeBitmapScaledReleasePixelsFreesAndRestoresUpright(t *testing.T) {
 		t.Fatal("Peek must not return a pixel-released bitmap")
 	}
 
-	// Rendering via Get exercises ReleasePixelsWith's restore closure upright.
-	restored := c.Get(u, 256)
-	if restored == nil {
-		t.Fatal("Get returned nil for released cover")
-	}
+	// Rendering the released bitmap exercises ReleasePixelsWith's restore closure upright.
 	tt := ui.NewTester(func() {
-		ui.Image(func() ui.ImageSource { return restored }).Fit(ui.Contain).Style(style.Width(60), style.Height(120))
+		ui.Image(func() ui.ImageSource { return bm }).Fit(ui.Contain).Style(style.Width(60), style.Height(120))
 	}, 60, 120)
 	defer tt.Close()
 	tt.Frame()
@@ -146,15 +143,8 @@ func TestDecodeBitmapScaledReleasePixelsFreesAndRestoresUpright(t *testing.T) {
 		t.Fatalf("restored EXIF cover lost orientation: top=%v bottom=%v", got.RGBAAt(30, 20), got.RGBAAt(30, 100))
 	}
 
-	// Move the last frame forward to another cover, advance past shownLately,
-	// and sweep so u is offscreen again.
-	clock = clock.Add(shownLately + time.Second)
-	c.Get(cdnURL+"/other-frame/{w}x{h}bb.jpg", 64)
-	c.sweep(clock)
-	drainPosted(posted)
-	if !e.pixelsReleased {
-		t.Fatal("expected entry pixelsReleased after second sweep")
-	}
+	// Revisiting a pixelsReleased entry via Hold must reload asynchronously from
+	// disk (zero extra HTTP hits) rather than handing a pixel-less bitmap to GPU.
 	revisitSig, relRevisit := c.Hold(u, 256)
 	defer relRevisit()
 	if revisitSig.Peek() != nil {
@@ -389,5 +379,153 @@ func TestDownloadPreallocTrimsExactCapacity(t *testing.T) {
 		if len(data) != len(body) || cap(data) > wantCap {
 			t.Fatalf("download(%s): len=%d cap=%d, want len=%d cap<=%d", path, len(data), cap(data), len(body), wantCap)
 		}
+	}
+}
+
+func TestSignedUploadDedupDoesNotReuseReleasedBitmap(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	raw := exifRotatedJPEG(t, 128, 128)
+	win := newWindow(t, memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(raw)
+	})})
+	c := win.c
+	defer c.Pause()
+
+	a := cdnURL + "/upload-a?X-Amz-Signature=sigA"
+	b := cdnURL + "/upload-b?X-Amz-Signature=sigB"
+	sigA, relA := c.Hold(a, 128)
+	for c.running != 0 {
+		(<-win.posted)()
+	}
+	bmA := sigA.Peek()
+	relA()
+
+	win.clock = win.clock.Add(shownLately + time.Second)
+	c.sweep(win.clock)
+	if c.Peek(a, 128) != nil {
+		t.Fatal("expected upload A pixels released")
+	}
+	// Evict A's raw bytes so bmA's restore closure would fail if reused.
+	for i := range rawMaxEntries {
+		c.putRaw(fmt.Sprintf("%s/evict-%d", cdnURL, i), 64, []byte{1})
+	}
+	if _, ok := c.PeekBytes(a); ok {
+		t.Fatal("expected upload A raw bytes evicted")
+	}
+
+	sigB, relB := c.Hold(b, 128)
+	defer relB()
+	for c.running != 0 {
+		(<-win.posted)()
+	}
+	if sigB.Peek() == bmA {
+		t.Fatal("upload B reused pixel-released bitmap from upload A")
+	}
+	tt := ui.NewTester(func() {
+		ui.Image(sigB).Fit(ui.Contain).Style(style.Width(128), style.Height(128))
+	}, 128, 128)
+	defer tt.Close()
+	tt.Frame()
+	img := testkit.RenderImage(t, tt)
+	if img.RGBAAt(64, 20).R < 200 || img.RGBAAt(64, 100).B < 200 {
+		t.Fatalf("upload B rendered blank/wrong pixels: top=%v bottom=%v", img.RGBAAt(64, 20), img.RGBAAt(64, 100))
+	}
+}
+
+func TestPreviewAliasedThumbnailKeepsPixelsAcrossSweep(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	raw := exifRotatedJPEG(t, 128, 128)
+	win := newWindow(t, memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(raw)
+	})})
+	c := win.c
+	defer c.Pause()
+
+	tpl := cdnURL + "/wasm-alias/{w}x{h}.jpg"
+	sig, rel := c.Hold(tpl, 128)
+	for c.running != 0 {
+		(<-win.posted)()
+	}
+	bm := sig.Peek().(*ui.Bitmap)
+	c.previews.put(tpl, bm) // mirrors decode_js.go aliasing pic.thumb = full for <=128px
+	rel()
+
+	win.clock = win.clock.Add(shownLately + time.Second)
+	c.sweep(win.clock)
+	for i := range rawMaxEntries {
+		c.putRaw(fmt.Sprintf("%s/evict-%d", cdnURL, i), 64, []byte{1})
+	}
+	if _, ok := c.PeekBytes(tpl); ok {
+		t.Fatal("expected raw bytes evicted")
+	}
+
+	smallSig, relSmall := c.Hold(tpl, 64)
+	defer relSmall()
+	for c.running != 0 {
+		(<-win.posted)()
+	}
+	tt := ui.NewTester(func() {
+		ui.Image(smallSig).Fit(ui.Contain).Style(style.Width(128), style.Height(128))
+	}, 128, 128)
+	defer tt.Close()
+	tt.Frame()
+	img := testkit.RenderImage(t, tt)
+	if img.RGBAAt(64, 20).R < 200 || img.RGBAAt(64, 100).B < 200 {
+		t.Fatalf("preview-aliased thumbnail rendered blank: top=%v bottom=%v", img.RGBAAt(64, 20), img.RGBAAt(64, 100))
+	}
+}
+
+func TestGetOnReleasedEntryTriggersAsyncReload(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	raw := exifRotatedJPEG(t, 128, 128)
+	win := newWindow(t, memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(raw)
+	})})
+	c := win.c
+	defer c.Pause()
+
+	u := cdnURL + "/fixed-get.jpg"
+	_, rel := c.Hold(u, 128)
+	for c.running != 0 {
+		(<-win.posted)()
+	}
+	rel()
+
+	win.clock = win.clock.Add(shownLately + time.Second)
+	c.sweep(win.clock)
+	for i := range rawMaxEntries {
+		c.putRaw(fmt.Sprintf("%s/evict-%d", cdnURL, i), 64, []byte{1})
+	}
+	if _, ok := c.PeekBytes(u); ok {
+		t.Fatal("expected raw bytes evicted")
+	}
+
+	// Get on a pixel-released entry must drop the pixel-less bitmap and start
+	// an async reload rather than leaving a broken bitmap for Hold/Peek.
+	if got := c.Get(u, 128); got != nil {
+		t.Fatal("Get returned pixel-released bitmap instead of scheduling reload")
+	}
+	if c.running == 0 {
+		t.Fatal("Get did not start async reload for pixel-released entry")
+	}
+	sig, rel2 := c.Hold(u, 128)
+	defer rel2()
+	for c.running != 0 {
+		(<-win.posted)()
+	}
+	tt := ui.NewTester(func() {
+		ui.Image(sig).Fit(ui.Contain).Style(style.Width(128), style.Height(128))
+	}, 128, 128)
+	defer tt.Close()
+	tt.Frame()
+	img := testkit.RenderImage(t, tt)
+	if img.RGBAAt(64, 20).R < 200 || img.RGBAAt(64, 100).B < 200 {
+		t.Fatalf("Get->Hold reload rendered blank: top=%v bottom=%v", img.RGBAAt(64, 20), img.RGBAAt(64, 100))
 	}
 }

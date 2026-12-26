@@ -17,8 +17,9 @@ const (
 )
 
 type previews struct {
-	images map[string]preview
-	order  []string
+	images    map[string]preview
+	order     []string
+	thumbRefs map[*ui.Bitmap]int
 }
 
 // A weak pointer lets a returning tile reuse a bitmap still live in a
@@ -37,6 +38,31 @@ func touchCover(order []string, key string) {
 	order[len(order)-1] = key
 }
 
+func (p *previews) retainThumb(bm *ui.Bitmap) {
+	if bm == nil {
+		return
+	}
+	if p.thumbRefs == nil {
+		p.thumbRefs = make(map[*ui.Bitmap]int)
+	}
+	p.thumbRefs[bm]++
+}
+
+func (p *previews) releaseThumb(bm *ui.Bitmap) {
+	if bm == nil || p.thumbRefs == nil {
+		return
+	}
+	if n := p.thumbRefs[bm]; n > 1 {
+		p.thumbRefs[bm] = n - 1
+	} else {
+		delete(p.thumbRefs, bm)
+	}
+}
+
+func (p *previews) aliases(bm *ui.Bitmap) bool {
+	return bm != nil && p.thumbRefs[bm] > 0
+}
+
 func (p *previews) put(template string, thumb *ui.Bitmap) {
 	if thumb == nil {
 		return
@@ -49,16 +75,22 @@ func (p *previews) put(template string, thumb *ui.Bitmap) {
 		x, y := thumb.Size()
 		if max(w, h) >= max(x, y) {
 			thumb = old
+		} else if thumb != old {
+			p.releaseThumb(old)
+			p.retainThumb(thumb)
 		}
 		touchCover(p.order, template)
 		p.images[template] = preview{thumb: thumb}
 		return
 	}
 	if len(p.order) >= previewCount {
+		evicted := p.images[p.order[0]].thumb
+		p.releaseThumb(evicted)
 		delete(p.images, p.order[0])
 		p.order = slices.Delete(p.order, 0, 1)
 	}
 	p.order = append(p.order, template)
+	p.retainThumb(thumb)
 	p.images[template] = preview{thumb: thumb}
 }
 

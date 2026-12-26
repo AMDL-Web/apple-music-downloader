@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/ui"
@@ -112,6 +113,10 @@ type Cache struct {
 	uploads  uploads
 	previews previews
 	refs     map[*ui.Bitmap]int
+	// releasedSet tracks bitmaps whose CPU pixels were released via
+	// ReleasePixelsWith without preventing GC, so an in-flight upload dedup
+	// join cannot publish a pixel-released bitmap.
+	releasedSet map[weak.Pointer[ui.Bitmap]]struct{}
 	// queue are the covers waiting for a slot, in the order asked for;
 	// running counts the ones loading; pumpQueued says a pump waits for the
 	// end of the frame, and waiting that a loading Get-only cover is to be
@@ -356,12 +361,27 @@ func (c *Cache) request(key coverKey, px int, now time.Time) *entry {
 			c.retainCover(img)
 			c.PeekBytes(key.template)
 		}
-	} else if runtime.GOOS == "js" && e.img != nil && e.holders == 0 && now.Sub(e.lastGet) > lastFrame {
-		// Returning to a decoded tile bypasses both smaller caches. Keep
-		// them in display order too, or the next eviction can leave this
-		// page without even a thumbnail. Don't reorder on every Get frame.
-		c.previews.get(key.template)
-		c.PeekBytes(key.template)
+	} else {
+		// Offscreen entries whose CPU pixels were released (> shownLately) have
+		// typically also been evicted from the GPU texture cache (240 frames),
+		// and in diskless mode their raw bytes may have been evicted. Reload
+		// asynchronously via both Get and Hold rather than exposing a pixel-less
+		// bitmap or triggering a sync UI-thread Restore().
+		if e.holders == 0 && e.pixelsReleased {
+			c.forgetCover(e)
+			e.img = nil
+			e.bytes = 0
+			e.loaded = 0
+			e.pixelsReleased = false
+			e.sig = nil
+		}
+		if runtime.GOOS == "js" && e.img != nil && e.holders == 0 && now.Sub(e.lastGet) > lastFrame {
+			// Returning to a decoded tile bypasses both smaller caches. Keep
+			// them in display order too, or the next eviction can leave this
+			// page without even a thumbnail. Don't reorder on every Get frame.
+			c.previews.get(key.template)
+			c.PeekBytes(key.template)
+		}
 	}
 	e.fit = px
 	if key.px == 0 {
@@ -381,18 +401,6 @@ func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func(
 	key := coverKey{k, b}
 	now := c.now()
 	e := c.request(key, px, now)
-	// Offscreen entries whose CPU pixels were released (> shownLately) have
-	// typically also been evicted from the GPU texture cache (240 frames).
-	// Reload them asynchronously from RAM/disk cache instead of handing a
-	// pixel-less bitmap to the renderer and triggering a sync UI-thread restore.
-	if e.holders == 0 && e.pixelsReleased {
-		c.forgetCover(e)
-		e.img = nil
-		e.bytes = 0
-		e.loaded = 0
-		e.pixelsReleased = false
-		e.sig = nil
-	}
 	e.holders++
 	e.used, e.src, e.pixelsReleased = now, template, false
 	if e.sig == nil {
@@ -741,6 +749,18 @@ func (c coverLoad) fetch(ctx context.Context, cancel context.CancelFunc, key cov
 			} else {
 				// Legacy Get caller: wake the UI thread when retry is due.
 				c.after(retryWait(e.failures), func() { c.post(func() {}) })
+			}
+			return
+		}
+		// Guard against an in-flight upload dedup join racing with ReleasePixelsWith
+		// on the UI thread: never publish a bitmap whose pixels were released.
+		if bm, ok := pic.img.(*ui.Bitmap); ok && c.isBitmapReleased(bm) {
+			if c.shown(e) && !c.paused && !e.ready() {
+				e.loading = true
+				c.queue = append(c.queue, key)
+			} else if e.holders == 0 && e.img == nil && e.failures == 0 {
+				e.clearRetry()
+				delete(c.entries, key)
 			}
 			return
 		}
@@ -1396,6 +1416,14 @@ func (c *Cache) hasCachedOriginal(template string, px int) bool {
 	return matched
 }
 
+func (c *Cache) isBitmapReleased(bm *ui.Bitmap) bool {
+	if bm == nil || len(c.releasedSet) == 0 {
+		return false
+	}
+	_, ok := c.releasedSet[weak.Make(bm)]
+	return ok
+}
+
 func (c *Cache) releaseBitmapPixels(bm *ui.Bitmap, k coverKey, e *entry) bool {
 	template := e.src
 	if template == "" {
@@ -1405,6 +1433,11 @@ func (c *Cache) releaseBitmapPixels(bm *ui.Bitmap, k coverKey, e *entry) bool {
 	if c.disk == nil && !c.hasCachedOriginal(template, k.px) {
 		return false
 	}
+	c.uploads.dropBitmap(bm)
+	if c.releasedSet == nil {
+		c.releasedSet = map[weak.Pointer[ui.Bitmap]]struct{}{}
+	}
+	c.releasedSet[weak.Make(bm)] = struct{}{}
 	w, h := bm.Size()
 	px := k.px
 	bm.ReleasePixelsWith(func() (image.Image, error) {
@@ -1490,10 +1523,17 @@ func (c *Cache) sweep(now time.Time) {
 		}
 	}
 
+	for wp := range c.releasedSet {
+		if wp.Value() == nil {
+			delete(c.releasedSet, wp)
+		}
+	}
+
 	// Drop CPU-side RGBA pixels for remaining offscreen bitmaps (> shownLately)
 	// via ReleasePixelsWith so DecodeBitmapScaled/NewBitmap pixels are truly
-	// freed and DecodeBitmap drops pinned raw bytes. If no backing store exists,
-	// evict the entry so its pixels are reclaimed instead of silently retained.
+	// freed and DecodeBitmap drops pinned raw bytes. Keep tiny bitmaps aliased
+	// by previews intact so first-frame return thumbnails never render blank.
+	// If no backing store exists, evict the entry so its pixels are reclaimed.
 	released := 0
 	for _, k := range releaseCand {
 		e := c.entries[k]
@@ -1501,7 +1541,7 @@ func (c *Cache) sweep(now time.Time) {
 			continue
 		}
 		bm, ok := e.img.(*ui.Bitmap)
-		if !ok || c.refs[bm] > 1 {
+		if !ok || c.refs[bm] > 1 || c.previews.aliases(bm) {
 			continue
 		}
 		if released >= sweepBatchLimit {
@@ -1636,6 +1676,7 @@ func (c *Cache) ReleaseDecoded() {
 	}
 	c.bytes = 0
 	clear(c.refs)
+	clear(c.releasedSet)
 	c.uploads.reset()
 	c.previews = previews{}
 	c.rawMu.Lock()
