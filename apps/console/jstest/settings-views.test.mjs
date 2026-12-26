@@ -469,8 +469,19 @@ test('R7/R8/R10: disabled Library sync semantics, concurrent Set default/Disable
   );
   assert.equal(lines[0].enabled, true, 'switch reflects Account.library_sync even when account is disabled');
   assert.equal(lines[0].accountEnabled, false);
+  assert.equal(lines[0].editable, false);
   assert.equal(lines[0].active, false);
   assert.match(lines[0].text, /account disabled · monitoring paused/i);
+
+  // #9: When /library-sync arrives before /accounts (accounts is null or missing an entry),
+  // switches MUST stay read-only (editable: false) until /accounts confirms the account is enabled.
+  const beforeAccounts = librarySyncLines({
+    enabled: true,
+    accounts: [{ account_id: 'acc-jp', name: 'jp@example.com', region: 'jp', enabled: false }],
+  }, null);
+  assert.equal(beforeAccounts[0].accountKnown, false);
+  assert.equal(beforeAccounts[0].accountEnabled, false);
+  assert.equal(beforeAccounts[0].editable, false, '#9: missing /accounts must not unlock disabled account switch');
 
   // R8: Unified write lock blocks Disable while Set default is in flight and verifies updated.default === true.
   const deferredPatch = Promise.withResolvers();
@@ -558,7 +569,7 @@ test('R7/R8/R10: disabled Library sync semantics, concurrent Set default/Disable
   unmount = () => { render(null, el); el.remove(); };
   const app = { navigate() {}, toast: (t) => toasts.push(t), announce() {}, conn: { state: 'live' }, counts: {}, simulate: false };
 
-  // R7 UI verification: SyncAccountLines disables toggle for disabled account with library_sync: true.
+  // R7 UI verification: SyncAccountLines disables toggle before /accounts loads (#9) and for disabled accounts with library_sync: true.
   const disabledSt = {
     wrapper: { data: { ready: true, logged_in: true } },
     accounts: {
@@ -580,6 +591,13 @@ test('R7/R8/R10: disabled Library sync semantics, concurrent Set default/Disable
     },
     system: { data: {} },
   };
+  render(html`<${AppContext.Provider} value=${app}>
+    <${SectionBody} section=${{ id: 'library_sync' }} cfg=${{ loaded: true, base, persisted: true, lockedKeys: {} }} form=${form} dirty=${false} st=${{ ...disabledSt, accounts: undefined }} now=${1000} offline=${false} />
+  </${AppContext.Provider}>`, el);
+  await tick(10);
+  const preAccountsSwitch = el.querySelector('li[data-account="acc-jp"] input[role="switch"]');
+  assert.equal(preAccountsSwitch.disabled, true, '#9: switch stays locked before /accounts arrives');
+
   render(html`<${AppContext.Provider} value=${app}>
     <${SectionBody} section=${{ id: 'library_sync' }} cfg=${{ loaded: true, base, persisted: true, lockedKeys: {} }} form=${form} dirty=${false} st=${disabledSt} now=${1000} offline=${false} />
   </${AppContext.Provider}>`, el);

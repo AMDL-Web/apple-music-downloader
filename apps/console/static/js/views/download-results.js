@@ -39,8 +39,38 @@ const keep = (next) => {
 const REFRESH_MAX = 25;
 const PENDING_POLL_MS = 2000;
 const PENDING_INITIAL_MS = 800;
+const BARE_CANDIDATE_BATCH = 6;
+const CHECKED_JOBS_MAX = 100;
 
-async function reconcilePendingAgainstServer(rows, pruneUnmatched) {
+function isValidRecordDetail(body) {
+  return Boolean(
+    body &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      typeof body.id === 'string' &&
+      body.id.length > 0 &&
+      typeof body.state === 'string' &&
+      body.state.length > 0 &&
+      Array.isArray(body.tracks),
+  );
+}
+
+function mergeFresherJob(downloads, byJobId, nextJob) {
+  if (!nextJob || !nextJob.id) return;
+  const prev = byJobId.get(nextJob.id);
+  const prevTime = Date.parse((prev && prev.updated_at) || '') || 0;
+  const nextTime = Date.parse(nextJob.updated_at || '') || 0;
+  const prevActive = prev && (prev.status === 'queued' || prev.status === 'running');
+  const nextActive = nextJob.status === 'queued' || nextJob.status === 'running';
+  if (!prev || nextTime >= prevTime || (prevActive && !nextActive)) {
+    byJobId.set(nextJob.id, nextJob);
+    const idx = downloads.findIndex((d) => d && d.id === nextJob.id);
+    if (idx >= 0) downloads[idx] = nextJob;
+    else downloads.push(nextJob);
+  }
+}
+
+async function reconcilePendingAgainstServer(rows, pruneUnmatched, reconcileState = null) {
   const pendingRows = (rows || []).filter(isPendingRow);
   if (pendingRows.length === 0) return null;
   const targets = new Set();
@@ -59,13 +89,25 @@ async function reconcilePendingAgainstServer(rows, pruneUnmatched) {
   const pendingAdds = addsRes.items;
   const downloads = dlRes.downloads.slice();
   const byJobId = new Map(downloads.filter((j) => j && j.id).map((j) => [j.id, j]));
+  const checkedJobs = reconcileState && reconcileState.checkedJobs instanceof Map ? reconcileState.checkedJobs : null;
   let secondaryOk = true;
 
   // Inspect candidate album jobs for any pending song row (albumId filters
   // candidates; direct song_id evidence comes from GET /downloads/:id items).
   const songRows = pendingRows.map((r) => ({ row: r, ids: rowPendingIds(r) })).filter((x) => x.ids.songId);
   const itemsByJobId = new Map();
+  if (checkedJobs) {
+    for (const j of downloads) {
+      if (!j || !j.id) continue;
+      const cached = checkedJobs.get(j.id);
+      if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
+        itemsByJobId.set(j.id, cached.items);
+        if (cached.job) mergeFresherJob(downloads, byJobId, cached.job);
+      }
+    }
+  }
   const candidateIds = new Set();
+  const bareCandidates = [];
   if (songRows.length > 0 && downloads.length > 0) {
     const knownAlbums = new Set(songRows.map((x) => x.ids.albumId).filter(Boolean));
     const hasBareSong = songRows.some((x) => !x.ids.albumId);
@@ -73,7 +115,6 @@ async function reconcilePendingAgainstServer(rows, pruneUnmatched) {
       const t = Date.parse(x.ids.submittedAt || '');
       return !Number.isNaN(t) && t < min ? t : min;
     }, Infinity);
-    let bareCount = 0;
     for (const j of downloads) {
       if (!j || !j.id) continue;
       const active = j.status === 'queued' || j.status === 'running';
@@ -81,10 +122,22 @@ async function reconcilePendingAgainstServer(rows, pruneUnmatched) {
       if (earliest !== Infinity && !active && !Number.isNaN(stamp) && stamp < earliest - 15000) continue;
       if (j.resource?.kind === 'album' && j.resource.id && knownAlbums.has(j.resource.id)) {
         candidateIds.add(j.id);
-      } else if ((hasBareSong || (!j.resource?.id && knownAlbums.size > 0)) && j.type === 'album' && bareCount < 6) {
-        candidateIds.add(j.id);
-        bareCount++;
+      } else if ((hasBareSong || (!j.resource?.id && knownAlbums.size > 0)) && j.type === 'album') {
+        bareCandidates.push(j);
       }
+    }
+  }
+  const bareToFetch = bareCandidates.filter((j) => !candidateIds.has(j.id) && !itemsByJobId.has(j.id));
+  if (bareToFetch.length <= BARE_CANDIDATE_BATCH) {
+    for (const j of bareToFetch) candidateIds.add(j.id);
+    if (reconcileState?.cursorRef) reconcileState.cursorRef.current = 0;
+  } else {
+    const start = (reconcileState?.cursorRef?.current || 0) % bareToFetch.length;
+    for (let i = 0; i < BARE_CANDIDATE_BATCH; i++) {
+      candidateIds.add(bareToFetch[(start + i) % bareToFetch.length].id);
+    }
+    if (reconcileState?.cursorRef) {
+      reconcileState.cursorRef.current = (start + BARE_CANDIDATE_BATCH) % bareToFetch.length;
     }
   }
 
@@ -93,9 +146,14 @@ async function reconcilePendingAgainstServer(rows, pruneUnmatched) {
       (body) => {
         if (body && Array.isArray(body.items)) {
           itemsByJobId.set(id, body.items);
-          if (body.job && body.job.id && !byJobId.has(body.job.id)) {
-            byJobId.set(body.job.id, body.job);
-            downloads.push(body.job);
+          if (body.job && body.job.id) {
+            mergeFresherJob(downloads, byJobId, body.job);
+          }
+          if (checkedJobs && body.items.length > 0) {
+            checkedJobs.set(id, { items: body.items, job: body.job || byJobId.get(id) || null });
+            if (checkedJobs.size > CHECKED_JOBS_MAX) {
+              checkedJobs.delete(checkedJobs.keys().next().value);
+            }
           }
         } else {
           secondaryOk = false;
@@ -120,7 +178,7 @@ async function reconcilePendingAgainstServer(rows, pruneUnmatched) {
       albumIds.map((id) =>
         getRecord('album', id).then(
           (body) => {
-            if (body && typeof body === 'object') recordsByAlbumId.set(id, body);
+            if (isValidRecordDetail(body)) recordsByAlbumId.set(id, body);
             else secondaryOk = false;
           },
           (err) => {
@@ -161,6 +219,9 @@ export function useResults() {
 
   const rowsRef = useRef(results.rows);
   rowsRef.current = results.rows;
+  const checkedJobItemsRef = useRef(new Map());
+  const candidateCursorRef = useRef(0);
+  const reconcileStateRef = useRef({ checkedJobs: checkedJobItemsRef.current, cursorRef: candidateCursorRef });
 
   useEffect(
     () =>
@@ -195,8 +256,10 @@ export function useResults() {
         ),
       ).then((msgs) => !off && setResults((r) => ({ ...r, rows: applyFeedToResults(r.rows, msgs) })));
     }
+    checkedJobItemsRef.current.clear();
+    candidateCursorRef.current = 0;
     if (rowsRef.current.some(isPendingRow)) {
-      reconcilePendingAgainstServer(rowsRef.current, mount).then(
+      reconcilePendingAgainstServer(rowsRef.current, mount, reconcileStateRef.current).then(
         (ctx) => {
           if (off || !ctx) return;
           setResults((r) => {
@@ -218,12 +281,17 @@ export function useResults() {
   const hasPending = results.rows.some(isPendingRow);
   const offline = Boolean(app.conn && app.conn.state === 'offline');
   useEffect(() => {
-    if (!hasPending || offline) return undefined;
+    if (!hasPending) {
+      checkedJobItemsRef.current.clear();
+      candidateCursorRef.current = 0;
+      return undefined;
+    }
+    if (offline) return undefined;
     let off = false;
     let timer = null;
     const step = async () => {
       try {
-        const ctx = await reconcilePendingAgainstServer(rowsRef.current, false);
+        const ctx = await reconcilePendingAgainstServer(rowsRef.current, false, reconcileStateRef.current);
         if (off) return;
         if (ctx) {
           setResults((r) => {

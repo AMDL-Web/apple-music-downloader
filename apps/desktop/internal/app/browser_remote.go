@@ -138,11 +138,13 @@ const (
 )
 
 type browserProbeAction struct {
-	kind    browserProbeKind
-	client  *client.Client
-	connGen uint64
-	seq     uint64
-	failSig string
+	kind        browserProbeKind
+	client      *client.Client
+	connGen     uint64
+	seq         uint64
+	connChanged time.Time
+	lastLive    time.Time
+	failSig     string
 }
 
 // browserConnState tracks UI-thread browser connectivity state, probe fencing,
@@ -321,10 +323,12 @@ func (a *App) beginBrowserOnlineRecovery(st *browserConnState) browserProbeActio
 		st.lastConnGen = a.store.ConnGen()
 	}
 	return browserProbeAction{
-		kind:    browserProbeUp,
-		client:  c,
-		connGen: a.store.ConnGen(),
-		seq:     seq,
+		kind:        browserProbeUp,
+		client:      c,
+		connGen:     a.store.ConnGen(),
+		seq:         seq,
+		connChanged: a.store.ConnChanged,
+		lastLive:    a.store.LastLive,
 	}
 }
 
@@ -366,13 +370,14 @@ func (a *App) finishBrowserOnlineRecovery(
 		}
 		return false
 	}
-	a.store.ApplySnapshot(*list)
+	a.store.ApplyRecoverySnapshot(*list)
 	now := time.Now()
 	a.store.Conn = client.ConnState{Phase: client.Live}
 	a.store.ConnChanged = now
 	a.store.LastLive = now
 	a.store.MarkDirty(store.DirtyConn)
 	if st != nil {
+		st.probeSeq++
 		st.observed = true
 		st.prevPhase = client.Live
 		st.lastConnChanged = now
@@ -386,9 +391,8 @@ func (a *App) finishBrowserOnlineRecovery(
 }
 
 // finishBrowserDownProbe commits a live-view failure health check after fencing
-// client identity, connection generation, and probe sequence. When the backend
-// is healthy, the failure fingerprint is remembered so persistent non-network
-// view errors are not re-probed repeatedly.
+// client identity, connection generation, probe sequence, and ConnChanged /
+// LastLive so a slow timeout cannot overwrite a newer SSE Live recovery.
 func (a *App) finishBrowserDownProbe(
 	st *browserConnState,
 	act browserProbeAction,
@@ -404,6 +408,12 @@ func (a *App) finishBrowserDownProbe(
 	if st != nil && act.seq != st.probeSeq {
 		return false
 	}
+	if !act.connChanged.IsZero() && !a.store.ConnChanged.Equal(act.connChanged) {
+		return false
+	}
+	if a.store.Conn.Phase == client.Live && !act.lastLive.IsZero() && a.store.LastLive.After(act.lastLive) {
+		return false
+	}
 	if err == nil && !navOffline {
 		if st != nil {
 			st.lastProbedFailSig = act.failSig
@@ -415,7 +425,8 @@ func (a *App) finishBrowserDownProbe(
 }
 
 // planBrowserConnTick reconciles Store.Conn transitions (including brief
-// Connecting -> Live blips detected via ConnChanged) and decides whether a
+// Connecting -> Live blips detected via ConnChanged), bumps probeSeq on any
+// connection transition to invalidate in-flight probes, and decides whether a
 // bounded up- or down-probe should run.
 func (a *App) planBrowserConnTick(st *browserConnState, navOffline bool) browserProbeAction {
 	if a.demo != nil || a.store == nil || a.quitting {
@@ -426,10 +437,15 @@ func (a *App) planBrowserConnTick(st *browserConnState, navOffline bool) browser
 	changed := a.store.ConnChanged
 	if st != nil {
 		if st.observed && connGen != st.lastConnGen {
+			st.probeSeq++
 			st.lastProbedFailSig = ""
 			st.observed = false
 		}
-		reconnected := st.observed && phase == client.Live && (st.prevPhase != client.Live || !changed.Equal(st.lastConnChanged))
+		transitioned := st.observed && (phase != st.prevPhase || !changed.Equal(st.lastConnChanged))
+		reconnected := transitioned && phase == client.Live
+		if transitioned {
+			st.probeSeq++
+		}
 		st.observed = true
 		st.prevPhase = phase
 		st.lastConnChanged = changed
@@ -455,20 +471,24 @@ func (a *App) planBrowserConnTick(st *browserConnState, navOffline bool) browser
 	}
 	if phase == client.Offline && a.store.Conn.Err == errBrowserOffline {
 		return browserProbeAction{
-			kind:    browserProbeUp,
-			client:  c,
-			connGen: connGen,
-			seq:     seq,
+			kind:        browserProbeUp,
+			client:      c,
+			connGen:     connGen,
+			seq:         seq,
+			connChanged: changed,
+			lastLive:    a.store.LastLive,
 		}
 	}
 	if phase == client.Live {
 		if failSig := browserFailureFingerprint(a.store); failSig != "" && (st == nil || failSig != st.lastProbedFailSig) {
 			return browserProbeAction{
-				kind:    browserProbeDown,
-				client:  c,
-				connGen: connGen,
-				seq:     seq,
-				failSig: failSig,
+				kind:        browserProbeDown,
+				client:      c,
+				connGen:     connGen,
+				seq:         seq,
+				connChanged: changed,
+				lastLive:    a.store.LastLive,
+				failSig:     failSig,
 			}
 		}
 	}

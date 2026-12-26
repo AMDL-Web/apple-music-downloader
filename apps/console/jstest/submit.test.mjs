@@ -10,6 +10,7 @@ import {
   resultRows,
   applyFeedToResults,
   reconcilePendingRows,
+  feedTouchesPendingCandidate,
   submitToastRole,
   storedResults,
   parseStoredResults,
@@ -174,9 +175,13 @@ test('pending song rows promote via SSE, settle on complete resource, and use ne
   assert.equal(submitToastRole([{ view: { status: 'error' }, job: null }]), 'warning');
   assert.equal(submitToastRole([{ view: { status: 'accepted' }, job: job('j1', 'queued', '2026-12-26T10:00:01Z') }]), 'success');
 
-  // Pending metadata survives sessionStorage round-trip.
+  // Pending metadata survives sessionStorage round-trip while minting a fresh
+  // per-session token on restore so reloaded rows cannot collide with new submits (B1).
   const roundTripped = parseStoredResults(storedResults({ rows, overrides: {} }));
-  assert.deepEqual(roundTripped.rows[0].pending, rows[0].pending);
+  const { token: origTok, ...origMeta } = rows[0].pending;
+  const { token: restoredTok, ...restoredMeta } = roundTripped.rows[0].pending;
+  assert.deepEqual(restoredMeta, origMeta);
+  assert.ok(origTok && restoredTok && restoredTok !== origTok, 'B1: restored row must receive a fresh instance token');
 
   // Ancient finished album job from hours earlier must not falsely match.
   const staleJob = {
@@ -226,12 +231,26 @@ test('pending song rows promote via SSE, settle on complete resource, and use ne
   const finished = applyFeedToResults(promoted, [{ type: 'download_upserted', job: { ...liveJob, status: 'completed', updated_at: '2026-12-26T10:00:10Z' } }]);
   assert.equal(finished[0].job.status, 'completed');
 
-  // Whole-album complete resource (wanted_all: true) without active job resolves pending row as already_downloaded.
-  const settled = applyFeedToResults(rows, [
-    { type: 'resource_updated', resource: { kind: 'album', id: '6814997249', state: 'complete', wanted_all: true } },
+  // #5: Summary album resource_updated (even with wanted_all: true or withheld_count > 0)
+  // cannot prove a single song was downloaded; keep pending and trigger detail reconciliation.
+  const withheldEvent = [
+    { type: 'resource_updated', resource: { kind: 'album', id: '6814997249', state: 'complete', wanted_all: true, withheld_count: 1 } },
+  ];
+  assert.equal(applyFeedToResults(rows, withheldEvent), rows, '#5: summary resource_updated with withheld_count must not settle single song');
+  assert.equal(feedTouchesPendingCandidate(rows, withheldEvent), true, '#5: summary resource_updated triggers detail reconciliation');
+
+  // Whole-album pending row still settles on complete resource_updated without active job.
+  const albumPending = resultRows(
+    [{ url: IGOR, result: { url: IGOR, status: 'pending' } }],
+    () => null,
+    '',
+    submittedMs,
+  );
+  const albumSettled = applyFeedToResults(albumPending, [
+    { type: 'resource_updated', resource: { kind: 'album', id: '1463409338', state: 'complete', wanted_all: true } },
   ]);
-  assert.equal(settled[0].view.status, 'already_downloaded');
-  assert.equal('pending' in settled[0], false);
+  assert.equal(albumSettled[0].view.status, 'already_downloaded');
+  assert.equal('pending' in albumSettled[0], false);
 });
 
 test('reconcilePendingRows clears or promotes resolved pending rows across live polling and reload', () => {
@@ -372,6 +391,53 @@ test('R1/R2/R3: reconcilePendingRows scopes targets, keeps rows when secondary r
     pruneUnmatched: false,
   });
   assert.equal(doneAlbum[0].view.status, 'already_downloaded');
+
+  // B1: Persisted row carrying legacy token "p_1" across reload must get a fresh
+  // unique token and never collide with a new submit in the same session.
+  const persistedLegacy = JSON.stringify({
+    rows: [{
+      url: SONG_A,
+      view: { status: 'pending', code: '', role: 'neutral', icon: 'clock', label: 'Adding', message: '', detail: '', retry: false },
+      job: null,
+      deleted: false,
+      preview: null,
+      pending: { token: 'p_1', kind: 'song', catalogId: '6814997425', albumId: '6814997249', songId: '6814997425', submittedAt: '2026-12-26T10:00:00Z' },
+    }],
+    overrides: {},
+  });
+  const restored = parseStoredResults(persistedLegacy);
+  const restoredRow = restored.rows[0];
+  assert.notEqual(restoredRow.pending.token, 'p_1', 'B1: persisted p_1 must be re-minted on restore');
+  const [freshSubmit] = resultRows([{ url: SONG_A, result: { url: SONG_A, status: 'pending' } }], () => null, '', submittedMs + 2000);
+  assert.notEqual(restoredRow.pending.token, freshSubmit.pending.token, 'B1: restored and fresh tokens must never collide');
+  const staleTargets = new Set([restoredRow, restoredRow.pending.token]);
+  const afterReloadPrune = reconcilePendingRows([restoredRow, freshSubmit], {
+    pendingAdds: [],
+    downloads: [],
+    pruneUnmatched: true,
+    targets: staleTargets,
+  });
+  assert.deepEqual(afterReloadPrune, [freshSubmit], 'B1: stale mount prune must leave fresh submit intact');
+
+  // #5: Single-song row must NOT settle as already_downloaded when RecordDetail omits tracks
+  // or marks the album complete with withheld tracks where the song is unavailable.
+  const withheldRecord = {
+    kind: 'album',
+    id: '6814997249',
+    state: 'complete',
+    wanted_all: true,
+    withheld_count: 1,
+    tracks: [
+      { song_id: '6814997425', wanted: true, availability: 'unavailable', files: [] },
+    ],
+  };
+  const notDoneWithheld = reconcilePendingRows([rowA1], {
+    pendingAdds: [],
+    downloads: [],
+    recordsByAlbumId: new Map([['6814997249', withheldRecord]]),
+    allowSettleUnmatched: false,
+  });
+  assert.equal(notDoneWithheld[0].view.status, 'pending', '#5: unavailable/withheld track must not falsely settle as already_downloaded');
 });
 
 test('R2: API request rejects HTTP 200 interrupted body or malformed JSON instead of returning null', async (t) => {

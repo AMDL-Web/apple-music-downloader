@@ -1293,3 +1293,94 @@ test('R4: useFeed aborts and fences delayed initial boot snapshot across offline
   }
   assert.equal(sseStreams[0]?.aborted, true, 'unmount stops the active StreamClient');
 });
+
+test('R2/R3 (#3/#4/#6): bare song covers >6 album candidates across passes, prefers fresher job detail, and rejects malformed RecordDetail', async (t) => {
+  const BARE_SONG = 'https://music.apple.com/us/song/deep-cut/7770007';
+  const KNOWN_ALBUM_SONG = 'https://music.apple.com/us/album/rec/8880001?i=8880002';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const sevenAlbumJobs = Array.from({ length: 7 }, (_, i) => ({
+    id: `alb_job_${i + 1}`,
+    type: 'album',
+    status: 'queued',
+    title: `Album ${i + 1}`,
+    created_at: '2026-12-26T10:00:01Z',
+    updated_at: '2026-12-26T10:00:01Z',
+  }));
+  const inspected = [];
+  let badRecordPayload = {};
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending') return jsonRes({ items: [] });
+    if (u.pathname === '/api/v1/downloads') return jsonRes({ downloads: sevenAlbumJobs });
+    if (u.pathname.startsWith('/api/v1/downloads/alb_job_')) {
+      const id = u.pathname.split('/').pop();
+      inspected.push(id);
+      if (id === 'alb_job_7') {
+        // #4: Detail endpoint carries fresher terminal status (`completed`) + adam_id match.
+        return jsonRes({
+          job: {
+            id: 'alb_job_7',
+            type: 'album',
+            status: 'completed',
+            title: 'Album 7',
+            created_at: '2026-12-26T10:00:01Z',
+            updated_at: '2026-12-26T10:00:09Z',
+          },
+          items: [{ adam_id: '7770007' }],
+        });
+      }
+      return jsonRes({
+        job: sevenAlbumJobs.find((j) => j.id === id),
+        items: [{ song_id: `other_${id}` }],
+      });
+    }
+    if (u.pathname === '/api/v1/library/albums/8880001') {
+      return jsonRes(badRecordPayload);
+    }
+    return jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404);
+  });
+
+  let setRes = null;
+  let latest = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    setRes = setResults;
+    latest = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  const m = mount(html`<${Harness} />`);
+  try {
+    // Seed bare song pending row (no albumId) + known-album song whose RecordDetail returns malformed {}.
+    setRes({
+      rows: [
+        ...resultRows([{ url: BARE_SONG, result: { url: BARE_SONG, status: 'pending' } }], () => null, '', submittedMs),
+        ...resultRows([{ url: KNOWN_ALBUM_SONG, result: { url: KNOWN_ALBUM_SONG, status: 'pending' } }], () => null, '', submittedMs),
+      ],
+      overrides: {},
+    });
+    await flush();
+
+    // Pass 1 (epoch 1) inspects first 6 candidates (alb_job_1..6); #6 malformed {} keeps KNOWN_ALBUM_SONG pending.
+    m.draw(html`<${Harness} />`, { epoch: 1 });
+    await waitFor(() => inspected.length >= 6, { label: 'first 6 bare album candidates inspected' });
+    await flush(4);
+    assert.equal(latest.find((r) => r.url === KNOWN_ALBUM_SONG)?.view.status, 'pending', '#6: empty {} RecordDetail must not prune or settle pending row');
+
+    // Also test array [] payload on RecordDetail -> still rejected as invalid.
+    badRecordPayload = [];
+    // Pass 2 (poll or reconnect) rotates/skips already-cached jobs and reaches alb_job_7!
+    // Trigger immediate poll via feedTouchesPendingCandidate without clearing checkedJobs cache.
+    const bareRow = () => latest.find((r) => r.url === BARE_SONG);
+    // Let the real 800ms initial poll run OR wait up to 3.5s for the 2nd poll pass to inspect alb_job_7.
+    await waitFor(() => bareRow()?.job?.id === 'alb_job_7', { timeoutMs: 4000, label: '#3: 7th candidate album inspected and matched' });
+
+    // #4: Promoted job MUST retain the fresher `completed` status from GET /downloads/alb_job_7, not stale `queued`.
+    assert.equal(bareRow().job.status, 'completed', '#4: fresher job state from GET /downloads/:id must replace stale list status');
+    assert.equal(latest.find((r) => r.url === KNOWN_ALBUM_SONG)?.view.status, 'pending', '#6: array [] RecordDetail must keep pending row intact');
+  } finally {
+    setRes?.({ rows: [], overrides: {} });
+    m.unmount();
+  }
+});

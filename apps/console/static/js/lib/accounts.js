@@ -120,19 +120,24 @@ export function applyAccountPatch(body, updated) {
 /**
  * Per-account automatic download status, joined with GET /api/v1/accounts when
  * available so the toggle reflects Account.library_sync while monitoring state
- * separately reports disabled accounts.
+ * separately reports disabled accounts. Until /accounts confirms an account is
+ * enabled, its row stays read-only (`editable: false`) so a disabled account
+ * cannot be toggled during the window before /accounts arrives.
  */
 export function librarySyncLines(sync, accountsBody = null) {
   const list = sync && Array.isArray(sync.accounts) ? sync.accounts : [];
+  const accountsKnown = Boolean(accountsBody && Array.isArray(accountsBody.accounts));
   const byId = new Map(accountList(accountsBody).map((a) => [a.id, a]));
   return list.map((a) => {
     const acc = byId.get(a.account_id) || null;
-    const accountEnabled = acc ? acc.enabled !== false : true;
+    const accountKnown = accountsKnown && acc !== null;
+    const accountEnabled = accountKnown ? acc.enabled !== false : false;
+    const editable = accountKnown && accountEnabled;
     const enabled = acc ? acc.library_sync === true : Boolean(a.enabled);
-    const active = Boolean(a.enabled) && accountEnabled;
+    const active = Boolean(a.enabled) && (accountKnown ? accountEnabled : true);
     const prefix = accountLabel(a) || a.account_id;
     let text;
-    if (!accountEnabled) text = enabled ? 'account disabled · monitoring paused' : 'account disabled';
+    if (accountKnown && !accountEnabled) text = enabled ? 'account disabled · monitoring paused' : 'account disabled';
     else if (!enabled) text = 'off';
     else if (a.last_error) text = keysToLabels(a.last_error);
     else text = [a.anchor_size > 0 ? `${a.anchor_size} tracks seen` : 'not anchored yet', a.total_submitted > 0 ? `${a.total_submitted} albums since start` : ''].filter(Boolean).join(' · ');
@@ -141,6 +146,8 @@ export function librarySyncLines(sync, accountsBody = null) {
       label: prefix,
       enabled,
       accountEnabled,
+      accountKnown,
+      editable,
       active,
       text,
       role: active && a.last_error ? 'danger' : undefined,

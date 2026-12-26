@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -654,6 +655,157 @@ func TestBrowserStandaloneIgnoresBrowserOffline(t *testing.T) {
 		}
 		if s.Conn.Phase != client.Live {
 			t.Fatalf("R6: BrowserStandalone Conn.Phase after online = %v, want Live", s.Conn.Phase)
+		}
+	})
+}
+
+func TestBrowserRecoverySnapshotCursorGuardOutOfWindowDetailAndSameClientProbeFence(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			_, _ = w.Write([]byte(`{"downloads":[],"event_cursor":0,"status_counts":{}}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	var postMu sync.Mutex
+	runUI := func(fn func()) {
+		postMu.Lock()
+		defer postMu.Unlock()
+		fn()
+	}
+	s := store.New(runUI, nil)
+	defer func() {
+		runUI(func() { s.Close() })
+	}()
+
+	a := &App{
+		store:    s,
+		settings: mode.Settings{Mode: mode.Remote, RemoteURL: srv.URL},
+	}
+	connState := &browserConnState{}
+
+	runUI(func() {
+		s.Connect(c)
+
+		// B2: Initial snapshot at cursor 5 (queued), followed by live SSE cursor 6 (completed).
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  5,
+			StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-b2", Status: domain.JobQueued}},
+		})
+		completed := domain.Job{ID: "job-b2", Status: domain.JobCompleted}
+		s.ApplyMessage(domain.DownloadFeedMessage{
+			Type:         "download_upserted",
+			EventID:      6,
+			StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+			Job:          &completed,
+		})
+		if got := s.Job("job-b2"); got == nil || got.Status != domain.JobCompleted {
+			t.Fatalf("precondition failed: job-b2 = %+v, want completed", got)
+		}
+
+		// Delayed browser recovery returns older cursor 5 (queued) -> MUST NOT roll back cursor 6!
+		a.applyBrowserOffline(connState)
+		recAct := a.beginBrowserOnlineRecovery(connState)
+		staleSnap := &client.DownloadList{
+			EventCursor:  5,
+			StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-b2", Status: domain.JobQueued}},
+		}
+		if !a.finishBrowserOnlineRecovery(connState, recAct, false, staleSnap, nil) {
+			t.Fatalf("finishBrowserOnlineRecovery unexpectedly returned false")
+		}
+		if s.Conn.Phase != client.Live {
+			t.Fatalf("Conn.Phase = %v, want Live", s.Conn.Phase)
+		}
+		if got := s.Job("job-b2"); got == nil || got.Status != domain.JobCompleted {
+			t.Fatalf("B2: stale cursor-5 recovery snapshot rolled back cursor-6 job: got %+v, want completed", got)
+		}
+		if s.Counts.Completed != 1 || s.Counts.Queued != 0 {
+			t.Fatalf("B2: stale cursor-5 recovery snapshot rolled back Counts: %+v", s.Counts)
+		}
+
+		// #7: 201 jobs exist; user has open DetailID on job #201 outside the 200-job window.
+		// A 200-job paginated recovery snapshot (cursor 10) must NOT clear DetailID or s.Detail().
+		all201 := make([]domain.Job, 0, 201)
+		for i := 1; i <= 201; i++ {
+			all201 = append(all201, domain.Job{ID: fmt.Sprintf("job-%03d", i), Status: domain.JobCompleted})
+		}
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  9,
+			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
+			Downloads:    all201,
+		})
+		s.DetailID = "job-201"
+		a.applyBrowserOffline(connState)
+		recAct2 := a.beginBrowserOnlineRecovery(connState)
+		page200 := &client.DownloadList{
+			EventCursor:  10,
+			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
+			Downloads:    all201[:client.SnapshotLimit],
+		}
+		if !a.finishBrowserOnlineRecovery(connState, recAct2, false, page200, nil) {
+			t.Fatalf("finishBrowserOnlineRecovery for 200-job page returned false")
+		}
+		if s.DetailID != "job-201" || s.Detail() == nil || s.Detail().ID != "job-201" {
+			t.Fatalf("#7: paginated 200-job recovery cleared out-of-window DetailID=%q Detail=%v", s.DetailID, s.Detail())
+		}
+
+		// #8: Same-client stale Health down-probe timing out AFTER SSE reconnected (ConnChanged advanced)
+		// must NOT overwrite recovered Live with Offline — both before and after planBrowserConnTick runs.
+		t0 := time.Now().Add(-4 * time.Second)
+		s.Conn = client.ConnState{Phase: client.Live}
+		s.ConnChanged = t0
+		s.LastLive = t0
+		// First observe steady Live at t0, then introduce SearchFailed to trigger a down-probe.
+		_ = a.planBrowserConnTick(connState, false)
+		s.Search.Term = "TimeoutTest"
+		s.Search.Status = store.SearchFailed
+		s.Search.Err = "transient"
+		s.Search.Sent = t0
+		downAct := a.planBrowserConnTick(connState, false)
+		if downAct.kind != browserProbeDown {
+			t.Fatalf("#8 precondition: expected browserProbeDown, got %+v", downAct)
+		}
+
+		// Case 8a: SSE reconnects on the SAME client BEFORE the next 2s tick runs.
+		t1 := t0.Add(1500 * time.Millisecond)
+		s.Conn = client.ConnState{Phase: client.Live}
+		s.ConnChanged = t1
+		s.LastLive = t1
+		if a.finishBrowserDownProbe(connState, downAct, false, errors.New("stale health timeout")) {
+			t.Fatalf("#8a: stale same-client down-probe must be rejected once ConnChanged advanced")
+		}
+		if s.Conn.Phase != client.Live {
+			t.Fatalf("#8a: stale same-client down-probe overwrote recovered Live with %v", s.Conn.Phase)
+		}
+
+		// Case 8b: planBrowserConnTick observes the ConnChanged transition and increments probeSeq.
+		seqBefore := connState.probeSeq
+		_ = a.planBrowserConnTick(connState, false)
+		if connState.probeSeq <= seqBefore {
+			t.Fatalf("#8b: planBrowserConnTick did not advance probeSeq on ConnChanged transition")
+		}
+		if a.finishBrowserDownProbe(connState, downAct, false, errors.New("stale health timeout")) {
+			t.Fatalf("#8b: stale down-probe should remain rejected after tick bumped probeSeq")
+		}
+		if s.Conn.Phase != client.Live {
+			t.Fatalf("#8b: Conn.Phase = %v, want Live", s.Conn.Phase)
 		}
 	})
 }

@@ -71,7 +71,7 @@ export function SyncAccountLines({ sync, accounts = null, disabled = false }) {
   const lines = librarySyncLines(sync, accounts);
   if (!lines.length) return null;
   const toggle = async (line, next) => {
-    if (disabled || !line.accountEnabled || busy[line.id] !== undefined) return;
+    if (disabled || !line.editable || busy[line.id] !== undefined) return;
     setBusy((prev) => ({ ...prev, [line.id]: next }));
     try {
       const updated = await updateAccount(line.id, { library_sync: next });
@@ -95,8 +95,14 @@ export function SyncAccountLines({ sync, accounts = null, disabled = false }) {
     ${lines.map((l) => {
       const checked = busy[l.id] !== undefined ? busy[l.id] : l.enabled;
       const switchId = `sync-account-${l.id.replace(/[^a-z0-9_-]+/gi, '-')}`;
-      const locked = disabled || !l.accountEnabled || busy[l.id] !== undefined;
-      return html`<li key=${l.id} class=${l.accountEnabled ? 'account-row' : 'account-row is-disabled'} data-account=${l.id}>
+      const locked = disabled || !l.editable || busy[l.id] !== undefined;
+      const rowDisabled = l.accountKnown && !l.accountEnabled;
+      const lockedTitle = !l.accountKnown
+        ? 'Loading account status…'
+        : !l.accountEnabled
+          ? 'Enable this account in Account settings to change automatic downloads'
+          : undefined;
+      return html`<li key=${l.id} class=${rowDisabled ? 'account-row is-disabled' : 'account-row'} data-account=${l.id}>
         <label class="account-name" for=${switchId}>
           <span class="mono">${l.label}</span> · <span data-role=${l.role}>${l.text}</span>
         </label>
@@ -107,7 +113,7 @@ export function SyncAccountLines({ sync, accounts = null, disabled = false }) {
           class="field-switch"
           checked=${checked}
           disabled=${locked}
-          title=${!l.accountEnabled ? 'Enable this account in Account settings to change automatic downloads' : undefined}
+          title=${lockedTitle}
           aria-label=${`Auto-download new albums for ${l.label}`}
           onChange=${(e) => toggle(l, e.currentTarget.checked)}
         />

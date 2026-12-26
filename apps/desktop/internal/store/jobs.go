@@ -391,6 +391,17 @@ func (j *Job) recompute(now time.Time) {
 	j.finishRecompute(now)
 }
 
+// ApplyRecoverySnapshot applies an out-of-band recovery snapshot only when its
+// EventCursor is not older than the latest feed cursor already consumed by SSE
+// or a prior snapshot.
+func (s *Store) ApplyRecoverySnapshot(l client.DownloadList) bool {
+	if s.feedCursor > 0 && l.EventCursor < s.feedCursor {
+		return false
+	}
+	s.ApplySnapshot(l)
+	return true
+}
+
 // ApplySnapshot replaces the job list with l, as the feed's first message
 // does; tests use it to seed the store. Following a backend, the store is
 // Loaded once the queue's lists and counts are read too, so the queue's
@@ -405,6 +416,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		}
 		s.noteLoaded()
 	}()
+	s.feedCursor = l.EventCursor
 	s.Counts = l.StatusCounts
 	keep := map[string]*Job{}
 	s.Jobs = s.Jobs[:0]
@@ -444,12 +456,19 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 			delete(s.histories, id)
 		}
 	}
+	truncated := len(l.Downloads) >= client.SnapshotLimit || l.StatusCounts.Total > len(l.Downloads)
 	var promotedDetail *Job
 	if s.DetailID != "" && keep[s.DetailID] == nil {
-		if cur := s.byID[s.DetailID]; cur != nil && cur.RecordOnly {
-			if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
-				promotedDetail = real
-			} else {
+		if cur := s.byID[s.DetailID]; cur != nil {
+			if cur.RecordOnly {
+				if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
+					promotedDetail = real
+				} else {
+					keep[s.DetailID] = cur
+				}
+			} else if truncated {
+				// Paginated snapshots only hold SnapshotLimit (200) runs; absence
+				// from a truncated window does not prove the open detail was deleted.
 				keep[s.DetailID] = cur
 			}
 		}
@@ -459,7 +478,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
 	if promotedDetail != nil {
 		s.promoteRecordDetail(promotedDetail)
-	} else if s.DetailID != "" && keep[s.DetailID] == nil {
+	} else if s.DetailID != "" && keep[s.DetailID] == nil && !truncated {
 		s.DetailID = ""
 	}
 	for id := range s.Selection {
@@ -495,6 +514,9 @@ func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()
 	m := dm.msg
+	if m.EventID > s.feedCursor {
+		s.feedCursor = m.EventID
+	}
 	countsChanged := false
 	if s.Counts != m.StatusCounts {
 		runningOrQueuedChanged := s.Counts.Running != m.StatusCounts.Running || s.Counts.Queued != m.StatusCounts.Queued

@@ -165,7 +165,13 @@ const sanitizeInclude = (v) => (typeof v === 'string' && INCLUDES.has(v) ? v : '
 
 const PENDING_CLOCK_SKEW_MS = 15000;
 let pendingTokenSeq = 0;
-const nextPendingToken = () => `p_${++pendingTokenSeq}`;
+
+function nextPendingToken() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `p_${globalThis.crypto.randomUUID()}`;
+  }
+  return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}_${++pendingTokenSeq}`;
+}
 
 /** Whether a result row is still waiting for backend async resolution. */
 export const isPendingRow = (row) => Boolean(row && !row.job && !row.deleted && row.view?.status === 'pending');
@@ -201,11 +207,13 @@ function pendingMeta(url, result, rawPreview, now = Date.now()) {
 function sanitizePending(raw) {
   const out = {};
   if (raw && typeof raw === 'object') {
-    for (const k of ['token', 'kind', 'catalogId', 'albumId', 'songId', 'submittedAt']) {
+    for (const k of ['kind', 'catalogId', 'albumId', 'songId', 'submittedAt']) {
       if (typeof raw[k] === 'string' && raw[k]) out[k] = raw[k];
     }
   }
-  if (!out.token) out.token = nextPendingToken();
+  // Always mint a fresh per-session instance token when restoring persisted
+  // rows so a restored row can never collide with a new submit after reload.
+  out.token = nextPendingToken();
   return out;
 }
 
@@ -322,16 +330,14 @@ export function feedTouchesPendingCandidate(rows, batch) {
 function recordConfirmsPending(rec, ids) {
   if (!rec || typeof rec !== 'object') return false;
   if (ids.songId) {
-    if (Array.isArray(rec.tracks)) {
-      const track = rec.tracks.find((t) => t && t.song_id === ids.songId);
-      if (!track) return false;
-      const st = trackState(track);
-      return Boolean(
-        (st.main && st.main.audio_state === 'done') ||
-          st.extra.some((f) => f && f.audio_state === 'done'),
-      );
-    }
-    return rec.state === 'complete' && rec.wanted_all === true;
+    if (!Array.isArray(rec.tracks)) return false;
+    const track = rec.tracks.find((t) => t && t.song_id === ids.songId);
+    if (!track) return false;
+    const st = trackState(track);
+    return Boolean(
+      (st.main && st.main.audio_state === 'done') ||
+        st.extra.some((f) => f && f.audio_state === 'done'),
+    );
   }
   return rec.state === 'complete';
 }
@@ -410,7 +416,10 @@ export function applyFeedToResults(rows, batch) {
           if (!isPendingRow(row)) continue;
           const ids = rowPendingIds(row);
           if (ids.albumId !== resId) continue;
-          if (ids.songId && res.wanted_all !== true) continue;
+          // Summary album resource_updated cannot prove a single song was
+          // downloaded (e.g. partial wanted_all:false or withheld_count > 0);
+          // leave pending so detail reconciliation verifies track audio_state.
+          if (ids.songId) continue;
           setAt(i, { ...dropPending(row), view: resultView({ status: 'already_downloaded' }) });
         }
       }
