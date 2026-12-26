@@ -1927,6 +1927,7 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		hitName      string
 		jobID        string
 		jobStatus    domain.JobStatus
+		previewOnly  bool
 		accountIssue store.AccountIssueKind
 		accountName  string
 		hasRes       bool
@@ -1979,6 +1980,7 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		if j != nil {
 			ak.jobID = j.ID
 			ak.jobStatus = j.Status
+			ak.previewOnly = j.PreviewOnly
 			if j.Status == domain.JobFailed {
 				ak.accountIssue, ak.accountName = store.ClassifyJobAccountIssue(j)
 			}

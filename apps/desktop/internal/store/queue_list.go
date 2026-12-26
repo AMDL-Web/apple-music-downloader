@@ -876,6 +876,71 @@ func videoRecordJobID(id string) string {
 	return recordJobID(domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: id})
 }
 
+func videoPreviewJobID(id string) string {
+	return "preview:music-video:" + id
+}
+
+// OpenVideoPreview stores a synthetic catalog preview *Job in s.byID (outside
+// s.Jobs) so clicking an un-downloaded music video card opens the full-bleed
+// preview detail screen with online playback and an explicit Download button
+// without starting a download silently.
+func (s *Store) OpenVideoPreview(h client.SearchHit) *Job {
+	if h.ID == "" {
+		return nil
+	}
+	synID := videoPreviewJobID(h.ID)
+	sf := cmp.Or(LinkStorefront(h.URL), s.SearchRegion())
+	link := h.URL
+	if link == "" {
+		link = "https://music.apple.com/" + cmp.Or(sf, "us") + "/music-video/" + h.ID
+	}
+	var artistURL string
+	if h.ArtistID != "" {
+		artistURL = "https://music.apple.com/" + cmp.Or(sf, "us") + "/artist/" + h.ArtistID
+	}
+	j := &Job{
+		Job: domain.Job{
+			ID:                synID,
+			Input:             link,
+			Type:              "music-video",
+			Storefront:        sf,
+			Title:             h.Name,
+			ArtistName:        h.ArtistName,
+			ArtistURL:         artistURL,
+			ReleaseDate:       h.ReleaseDate,
+			Genre:             h.Genre,
+			ArtworkURL:        h.ArtworkURL,
+			ArtworkBgColor:    h.ArtworkBgColor,
+			ArtworkTextColor1: h.ArtworkTextColor1,
+			ArtworkTextColor2: h.ArtworkTextColor2,
+			ArtworkTextColor3: h.ArtworkTextColor3,
+			ArtworkTextColor4: h.ArtworkTextColor4,
+			ResourceKind:      domain.ResourceMusicVideo,
+			ResourceID:        h.ID,
+		},
+		Items: []domain.JobItem{{
+			ID:         "item:" + synID,
+			JobID:      synID,
+			AdamID:     h.ID,
+			Kind:       "music-video",
+			Index:      1,
+			Title:      h.Name,
+			Artist:     h.ArtistName,
+			Album:      h.AlbumName,
+			DurationMS: h.DurationMS,
+			ArtworkURL: h.ArtworkURL,
+			Slot:       domain.SlotMain,
+			OwnerKind:  domain.ResourceMusicVideo,
+			OwnerID:    h.ID,
+		}},
+		RecordOnly:  true,
+		PreviewOnly: true,
+	}
+	s.byID[synID] = j
+	s.markDirty(DirtyJobs | DirtyJobStatus)
+	return j
+}
+
 func recordMatchesCachedRun(r *Record, j *Job) bool {
 	if r == nil || j == nil {
 		return false

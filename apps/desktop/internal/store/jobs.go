@@ -26,11 +26,14 @@ type Job struct {
 	// VideoFile is the saved slot selected when opening this specific run.
 	// A later download of the same video may replace the current record.
 	VideoFile *domain.VideoFileSpec
-	// RecordOnly marks a synthetic music-video detail view backed by the
-	// record itself after its run history has been cleared (kept only in byID,
-	// never in Jobs or queue counts, and never followed via SSE).
+	// RecordOnly marks a synthetic detail view backed by a record or catalog
+	// preview rather than a live/saved backend run (kept only in byID, never
+	// in Jobs or queue counts, and never followed via SSE).
 	RecordOnly bool
-	Hooks      []domain.HookState
+	// PreviewOnly marks a synthetic catalog music-video preview opened from
+	// Search, Artist, or Library cards before any download has been started.
+	PreviewOnly bool
+	Hooks       []domain.HookState
 	// Activity is what happened to the job, newest first, from its events.
 	Activity []Activity
 	// Stages is how far the job's tracks have come on average, and Progress
@@ -45,8 +48,8 @@ type Job struct {
 	seq              int
 	firstProgressSeq uint64
 	snapshotCursor   int64
-	stateCursor    int64
-	itemsCursor    int64
+	stateCursor      int64
+	itemsCursor      int64
 	// speed is the figure ShownSpeed shows, taken at speedAt.
 	speed   float64
 	speedAt time.Time
@@ -1003,20 +1006,28 @@ func (s *Store) upsertChecked(dj domain.Job, fromDetail bool) (*Job, bool) {
 	return j, true
 }
 
-// promoteRecordDetail hands off an open synthetic RecordOnly detail view to a
-// real job for the same resource, dropping the synthetic placeholder from
-// s.byID and opening/following the real job.
+// promoteRecordDetail hands off an open synthetic RecordOnly or PreviewOnly
+// detail view to a real job for the same resource, dropping the synthetic
+// placeholder from s.byID and opening/following the real job.
 func (s *Store) promoteRecordDetail(j *Job) bool {
 	if j == nil || j.RecordOnly || j.ResourceKind == "" || j.ResourceID == "" {
 		return false
 	}
 	synID := recordJobID(domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID})
-	if s.DetailID != synID {
-		return false
+	if s.DetailID == synID {
+		delete(s.byID, synID)
+		s.OpenDetail(j.ID)
+		return true
 	}
-	delete(s.byID, synID)
-	s.OpenDetail(j.ID)
-	return true
+	if j.ResourceKind == domain.ResourceMusicVideo {
+		prevID := videoPreviewJobID(j.ResourceID)
+		if s.DetailID == prevID {
+			delete(s.byID, prevID)
+			s.OpenDetail(j.ID)
+			return true
+		}
+	}
+	return false
 }
 
 func (j *Job) saveTerminalCounts(dj domain.Job) {

@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -271,5 +273,220 @@ func TestArtistVideoShelfWithoutMotion(t *testing.T) {
 	tt.Frame()
 	if b := videoBounds(t, tt, "Clip 3"); b != afterKey || a.searchSections()[0].cols != 3 {
 		t.Errorf("default video-only shelf lost its grid: got %v want %v", b, afterKey)
+	}
+}
+
+func TestMVCardBodyOpensPreviewDetailWhileDownloadButtonQueuesDirectly(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		mu         sync.Mutex
+		submitted  []string
+		nextJobSeq int
+	)
+	mvHits := []client.SearchHit{
+		{
+			Type: "music-video", ID: "900", Name: "Preview Clip",
+			URL:        "https://music.apple.com/jp/music-video/preview-clip/900",
+			ArtistName: "Artist", Genre: "J-Pop", ReleaseDate: "2024-05-12", DurationMS: 215000,
+		},
+		{
+			Type: "music-video", ID: "901", Name: "Direct Clip",
+			URL:        "https://music.apple.com/jp/music-video/direct-clip/901",
+			ArtistName: "Artist", Genre: "J-Pop", ReleaseDate: "2024-06-01", DurationMS: 185000,
+		},
+	}
+	c := testkit.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/search" {
+			_ = json.NewEncoder(w).Encode(client.SearchResult{
+				Term:        "clip",
+				MusicVideos: &client.HitGroup{Items: mvHits},
+			})
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/downloads/mv-run-") {
+			id := strings.TrimPrefix(r.URL.Path, "/api/v1/downloads/")
+			_ = json.NewEncoder(w).Encode(client.DownloadDetail{
+				Job: domain.Job{
+					ID: id, Type: "music-video", Status: domain.JobRunning,
+					ResourceKind: domain.ResourceMusicVideo, ResourceID: "900",
+					Title: "Preview Clip", ArtistName: "Artist", TotalItems: 1,
+				},
+			})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads" {
+			var req domain.DownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			nextJobSeq++
+			seq := nextJobSeq
+			submitted = append(submitted, req.URLs...)
+			mu.Unlock()
+			id := "900"
+			if len(req.URLs) > 0 && strings.HasSuffix(req.URLs[0], "/901") {
+				id = "901"
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(domain.BatchSubmitResponse{
+				Accepted: 1,
+				Results: []domain.SubmitResult{{
+					URL:      req.URLs[0],
+					Status:   domain.SubmitAccepted,
+					Resource: &domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: id},
+					Job: &domain.Job{
+						ID: fmt.Sprintf("mv-run-%d", seq), Type: "music-video", Status: domain.JobRunning,
+						ResourceKind: domain.ResourceMusicVideo, ResourceID: id,
+						Title: "Preview Clip", ArtistName: "Artist", TotalItems: 1,
+					},
+				}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+
+	a, run := threadApp(t, remoteSettings(), c, nil)
+	s := a.Store
+	s.Conn.Phase = client.Live
+	s.Loaded = true
+	a.Settings.HideSidebar = true
+
+	// 1. Home Search MV grid: clicking MV card body opens preview detail without starting download.
+	s.SetOmniText("clip")
+	s.Search.Term = "clip"
+	s.Search.Result = &client.SearchResult{
+		Term: "clip",
+		MusicVideos: &client.HitGroup{Items: []client.SearchHit{
+			{
+				Type: "music-video", ID: "900", Name: "Preview Clip",
+				URL:        "https://music.apple.com/jp/music-video/preview-clip/900",
+				ArtistName: "Artist", Genre: "J-Pop", ReleaseDate: "2024-05-12", DurationMS: 215000,
+			},
+			{
+				Type: "music-video", ID: "901", Name: "Direct Clip",
+				URL:        "https://music.apple.com/jp/music-video/direct-clip/901",
+				ArtistName: "Artist", Genre: "J-Pop", ReleaseDate: "2024-06-01", DurationMS: 185000,
+			},
+		}},
+	}
+	s.Search.Status = store.SearchReady
+	s.FocusGroup("music-videos")
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Preview Clip"); err != nil {
+		t.Fatalf("click Search MV poster: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.Screen != ScreenAlbum || s.Detail() == nil || !s.Detail().PreviewOnly || s.Detail().ResourceID != "900" {
+		t.Fatalf("Search MV card body did not open preview detail: screen=%v detail=%+v", a.Screen, s.Detail())
+	}
+	mu.Lock()
+	afterBodyClick := len(submitted)
+	mu.Unlock()
+	if afterBodyClick != 0 {
+		t.Fatalf("Search MV card body click silently submitted %d downloads, want 0", afterBodyClick)
+	}
+	for _, want := range []string{"Preview Clip", "J-Pop", "3:35", locales.ActionDownload()} {
+		if !tt.HasText(want) {
+			t.Fatalf("MV preview detail missing %q in %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText(locales.ActionRemove()) || tt.HasText(locales.ActionDelete()) {
+		t.Fatalf("MV preview detail leaked Remove/Delete button: %q", tt.Texts())
+	}
+
+	// Clicking explicit Download button on the MV preview detail starts download
+	// and promotes DetailID in-place to the live running job (5-stage pipeline).
+	if err := tt.Click(locales.ActionDownload()); err != nil {
+		t.Fatalf("click Download on MV preview detail: %v", err)
+	}
+	run(func() bool {
+		return s.Detail() != nil && !s.Detail().PreviewOnly && s.Detail().ID == "mv-run-1"
+	})
+	tt.Frame()
+	if !tt.HasText(locales.VideoStageDownload()) {
+		t.Fatalf("MV preview did not promote in-place to 5-stage pipeline: %q", tt.Texts())
+	}
+
+	// 2. Back to Search MV grid: clicking card's dedicated ↓ action button queues directly!
+	a.Back()
+	tt.Frame()
+	if err := tt.Click(a.tileActionLabel(tileLabelDownload, "Direct Clip")); err != nil {
+		t.Fatalf("click MV card download action button: %v in %q", err, tt.Texts())
+	}
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(submitted) == 2
+	})
+	if a.Screen != ScreenHome {
+		t.Fatalf("direct ↓ action button navigated away from Home: screen=%v", a.Screen)
+	}
+
+	// 3. Artist page Music Videos shelf: clicking card body opens preview detail with 0 downloads.
+	s.Search.Artist = store.ArtistPages{
+		ID: "art-1", Artist: client.SearchHit{ID: "art-1", Type: "artist", Name: "Artist"},
+		Status: store.SearchReady, Include: domain.ArtistIncludeMusicVideos,
+		Albums: client.HitGroup{Items: []client.SearchHit{{
+			Type: "music-video", ID: "902", Name: "Shelf Clip",
+			URL:        "https://music.apple.com/jp/music-video/shelf-clip/902",
+			ArtistName: "Artist", DurationMS: 200000,
+		}}},
+	}
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click("Shelf Clip"); err != nil {
+		t.Fatalf("click Artist shelf MV poster: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.Screen != ScreenAlbum || s.Detail() == nil || !s.Detail().PreviewOnly || s.Detail().ResourceID != "902" {
+		t.Fatalf("Artist MV shelf click did not open preview detail: screen=%v detail=%+v", a.Screen, s.Detail())
+	}
+	mu.Lock()
+	afterArtistClick := len(submitted)
+	mu.Unlock()
+	if afterArtistClick != 2 {
+		t.Fatalf("Artist MV shelf click silently triggered download: submitted=%d, want 2", afterArtistClick)
+	}
+
+	// 4. Apple Library Music Videos tab: clicking MV card body opens preview detail with 0 downloads.
+	a.Back()
+	s.Server.Accounts = []client.Account{{ID: "acc-jp", Name: "jp", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive}}
+	s.Library.AppleKind = "music-videos"
+	s.Library.AppleStatus = store.SearchReady
+	s.Library.Apple = client.AppleLibraryPage{
+		Kind: "music-videos", Total: 1,
+		Items: []domain.AppleLibraryItem{{
+			Kind: "music-videos", ID: "v.903", CatalogID: "903",
+			URL:  "https://music.apple.com/jp/music-video/lib-clip/903",
+			Name: "Library Clip", ArtistName: "Artist", DurationMS: 190000,
+		}},
+	}
+	a.Screen = ScreenLibrary
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click("Library Clip"); err != nil {
+		t.Fatalf("click Apple Library MV poster: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.Screen != ScreenAlbum || s.Detail() == nil || !s.Detail().PreviewOnly || s.Detail().ResourceID != "903" {
+		t.Fatalf("Apple Library MV click did not open preview detail: screen=%v detail=%+v", a.Screen, s.Detail())
+	}
+	mu.Lock()
+	afterLibClick := len(submitted)
+	mu.Unlock()
+	if afterLibClick != 2 {
+		t.Fatalf("Apple Library MV click silently triggered download: submitted=%d, want 2", afterLibClick)
 	}
 }

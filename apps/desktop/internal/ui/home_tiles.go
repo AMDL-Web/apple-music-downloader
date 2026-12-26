@@ -693,11 +693,15 @@ func (a *App) videoSearchTile(h client.SearchHit, live func() client.SearchHit, 
 		selected := func() bool { return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer }
 		isRoving := func() bool { return a.sig.rovingHitIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer }
 		var open ui.Element
-		click := func() {
+		openClick := func() {
 			a.rememberSearchDetailReturn(hk, inArtistLayer, open.FocusVisible())
 			a.actOnVideo(ui.Untrack(live))
 		}
-		open = a.videoPoster(h, size, click).FocusRing(false)
+		actionClick := func() {
+			a.rememberSearchDetailReturn(hk, inArtistLayer, open.FocusVisible())
+			a.actOnVideoDownload(ui.Untrack(live))
+		}
+		open = a.videoPoster(h, size, openClick).FocusRing(false)
 		if sub := a.tileLine(h); sub != "" {
 			open.Description(sub)
 		}
@@ -738,7 +742,7 @@ func (a *App) videoSearchTile(h client.SearchHit, live func() client.SearchHit, 
 					return a.tileActionLabel(tileLabelDownload, h.Name)
 				}
 			}
-			ui.ButtonBase().Key("action").TabStop(false).Label(label).Tooltip(label).OnClick(click).Style(
+			ui.ButtonBase().Key("action").TabStop(false).Label(label).Tooltip(label).OnClick(actionClick).Style(
 				mygostyle.Width(tileControlSize), mygostyle.Height(tileControlSize), mygostyle.NoShrink(true),
 				mygostyle.Radius(radiusFull), mygostyle.Background(adaptiveInk.Wash),
 				mygostyle.Hover(mygostyle.Background(adaptiveInk.Track)), mygostyle.Cursor(mygostyle.CursorPointer),
@@ -778,7 +782,22 @@ func (a *App) savedVideoText(id string, mark *domain.ResourceMark) string {
 	return a.videoFileText(r, a.Store.LastRun(ref))
 }
 
+// actOnVideo opens the music video preview detail page (or its existing
+// download/library detail page when already active, paused, or saved) without
+// silently starting a download on card body click.
 func (a *App) actOnVideo(h client.SearchHit) {
+	mark, job := a.Store.HitMark(h)
+	switch mark {
+	case store.MarkActive, store.MarkDone, store.MarkPaused:
+		a.openVideoJob(h.ID, job, a.Store.HitRecord(h))
+	default:
+		a.openVideoPreview(h)
+	}
+}
+
+// actOnVideoDownload handles the explicit download icon button on an MV card,
+// enqueueing the download directly when not already active or completed.
+func (a *App) actOnVideoDownload(h client.SearchHit) {
 	mark, job := a.Store.HitMark(h)
 	switch mark {
 	case store.MarkActive, store.MarkDone:
@@ -790,12 +809,23 @@ func (a *App) actOnVideo(h client.SearchHit) {
 	}
 }
 
+func (a *App) openVideoPreview(h client.SearchHit) {
+	if h.ID == "" {
+		return
+	}
+	if j := a.Store.OpenVideoPreview(h); j != nil {
+		a.OpenJob(j.ID)
+	}
+}
+
 func (a *App) openVideoJob(id, job string, mark *domain.ResourceMark) {
 	// Historical records may no longer have a run in the live snapshot.
 	// Use the queue's fallback fetch rather than offering to re-download.
 	r := &store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: id}, ActiveJobID: job}
 	if mark != nil {
 		r.VideoFile = mark.File
+		r.Paused = mark.Paused
+		r.Rollup.State = mark.State
 	}
 	a.showDetails(r, nil, "")
 }
