@@ -397,7 +397,10 @@ func (s *Store) LookupOne(url string, then func(client.Lookup, error)) bool {
 	}
 	go func() {
 		res, err := c.Lookup(ctx, url)
-		s.postEpoch(ctx, epoch, func() {
+		s.postIf(ctx, func() {
+			if s.dbEpoch != epoch {
+				res.Resource = nil
+			}
 			if then != nil {
 				then(res, err)
 			}

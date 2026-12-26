@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/progress"
@@ -479,6 +480,8 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		// caches/resource marks, and clear in-flight UI flags whose old-epoch
 		// callbacks will be dropped.
 		s.dbEpoch++
+		s.completeSnapshotSeq = 0
+		s.completeSnapCursor = 0
 		s.clearDeletedJobs()
 		clear(s.Records.marks)
 		clear(s.Records.releaseTracks)
@@ -520,6 +523,10 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		s.Search.stopReads()
 		if s.Search.Status == SearchLoading {
 			s.Search.Status = SearchIdle
+			s.Search.want = ""
+			s.Search.Term = ""
+			s.Search.key = ""
+			s.Search.Stale = false
 		}
 		s.Search.More = nil
 		if s.Search.cache != nil {
@@ -530,19 +537,32 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		}
 		stripSearchResultResources(s.Search.Result)
 		s.Search.Artist.stopRead()
-		if s.Search.Artist.Status == SearchLoading {
+		if s.Search.Artist.Switching && s.Search.Artist.LoadedInclude != "" {
+			s.Search.Artist.Include = s.Search.Artist.LoadedInclude
+			s.Search.Artist.Switching = false
+			s.Search.Artist.key = ""
+		} else if s.Search.Artist.Status == SearchLoading {
 			s.Search.Artist.Status = SearchIdle
+			s.Search.Artist.Include = ""
+			s.Search.Artist.Switching = false
+			s.Search.Artist.key = ""
+		} else {
+			s.Search.Artist.Switching = false
+			s.Search.Artist.key = ""
 		}
-		s.Search.Artist.Switching = false
 		s.Search.Artist.More = PageIdle
 		if s.Search.Artist.cache != nil {
 			s.Search.Artist.cache.dropIf(func(string) bool { return true })
 		}
 		stripHitGroupResources(&s.Search.Artist.Albums)
 		s.Search.Album.stopRead()
-		if s.Search.Album.Status == SearchLoading {
+		if s.Search.Album.Status == SearchLoading && s.Search.Album.ID != "" {
+			s.Search.Album.Status = SearchFailed
+			s.Search.Album.Err = locales.StoreNotConnected()
+		} else if s.Search.Album.Status == SearchLoading {
 			s.Search.Album.Status = SearchIdle
 		}
+		s.Search.Album.key = ""
 		if s.Search.Album.cache != nil {
 			s.Search.Album.cache.dropIf(func(string) bool { return true })
 		}
@@ -677,13 +697,25 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 			}
 		}
 	}
+	if !truncated && enforceCursor && !allowCursorReset {
+		s.completeSnapshotSeq = s.snapshotSeq
+		if l.EventCursor > s.completeSnapCursor {
+			s.completeSnapCursor = l.EventCursor
+		}
+	}
 	s.byID = keep
 	s.batch.snapshot(keep, s.Count(TabActive))
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
 	if promotedDetail != nil {
 		s.promoteRecordDetail(promotedDetail)
 	} else if s.DetailID != "" && keep[s.DetailID] == nil && !truncated {
+		oldDetailID := s.DetailID
 		s.DetailID = ""
+		if cancel := s.followers[oldDetailID]; cancel != nil {
+			cancel()
+			delete(s.followers, oldDetailID)
+			delete(s.histories, oldDetailID)
+		}
 	}
 	for id := range s.Selection {
 		if keep[id] == nil {
@@ -725,7 +757,7 @@ func (s *Store) verifyOpenDetailAfterRecovery(id string) {
 				}
 				return
 			}
-			s.applyDetail(id, d)
+			s.applyDetailFrom(id, d, snapSeq)
 		})
 	}()
 }
@@ -1208,8 +1240,20 @@ func (s *Store) sortJobs() {
 }
 
 func (s *Store) applyDetail(id string, d client.DownloadDetail) {
+	s.applyDetailFrom(id, d, s.snapshotSeq)
+}
+
+func (s *Store) applyDetailFrom(id string, d client.DownloadDetail, startedSnapSeq uint64) {
 	if (id != "" && s.isJobDeleted(id)) || (d.Job.ID != "" && s.isJobDeleted(d.Job.ID)) {
 		return
+	}
+	if s.byID[id] == nil {
+		if s.completeSnapshotSeq > startedSnapSeq {
+			return
+		}
+		if d.EventCursor > 0 && s.completeSnapCursor > 0 && d.EventCursor <= s.completeSnapCursor {
+			return
+		}
 	}
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()

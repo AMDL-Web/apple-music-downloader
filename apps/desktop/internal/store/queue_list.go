@@ -1026,7 +1026,7 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 		}
 		return
 	}
-	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
+	c, ctx, epoch, startedSnapSeq := s.client, s.ctx, s.dbEpoch, s.snapshotSeq
 	recCopy := *r
 	finishFallback := func(detail *client.MusicVideoDetail) {
 		if done == nil {
@@ -1042,8 +1042,14 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 		if id != "" {
 			d, err := c.Download(ctx, id)
 			if err == nil {
-				s.postEpoch(ctx, epoch, func() {
-					s.applyDetail(id, d)
+				s.postIf(ctx, func() {
+					if s.dbEpoch != epoch {
+						if done != nil {
+							done(nil)
+						}
+						return
+					}
+					s.applyDetailFrom(id, d, startedSnapSeq)
 					if got := s.Job(id); got != nil {
 						if done != nil {
 							done(got)
@@ -1056,14 +1062,36 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 			}
 			var apiErr *client.APIError
 			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
-				s.postEpoch(ctx, epoch, func() { s.setNotice(Reason(err), true) })
+				s.postIf(ctx, func() {
+					if s.dbEpoch != epoch {
+						if done != nil {
+							done(nil)
+						}
+						return
+					}
+					s.setNotice(Reason(err), true)
+					if done != nil {
+						done(nil)
+					}
+				})
 				return
 			}
 		}
 		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
 		if err == nil && len(l.Downloads) > 0 {
-			s.postEpoch(ctx, epoch, func() {
-				if got := s.upsertWith(l.Downloads[0], false); got != nil {
+			s.postIf(ctx, func() {
+				if s.dbEpoch != epoch {
+					if done != nil {
+						done(nil)
+					}
+					return
+				}
+				dj := l.Downloads[0]
+				if s.byID[dj.ID] == nil && s.completeSnapshotSeq > startedSnapSeq {
+					finishFallback(nil)
+					return
+				}
+				if got := s.upsertWith(dj, false); got != nil {
 					if done != nil {
 						done(got)
 					}
@@ -1074,14 +1102,36 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 			return
 		}
 		if err != nil {
-			s.postEpoch(ctx, epoch, func() { s.setNotice(Reason(err), true) })
+			s.postIf(ctx, func() {
+				if s.dbEpoch != epoch {
+					if done != nil {
+						done(nil)
+					}
+					return
+				}
+				s.setNotice(Reason(err), true)
+				if done != nil {
+					done(nil)
+				}
+			})
 			return
 		}
 		if ref.Kind != domain.ResourceMusicVideo {
+			s.postIf(ctx, func() {
+				if done != nil {
+					done(nil)
+				}
+			})
 			return
 		}
 		detail, detailErr := c.LibraryMusicVideo(ctx, ref.ID)
-		s.postEpoch(ctx, epoch, func() {
+		s.postIf(ctx, func() {
+			if s.dbEpoch != epoch {
+				if done != nil {
+					done(nil)
+				}
+				return
+			}
 			if detailErr != nil {
 				finishFallback(nil)
 				return

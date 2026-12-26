@@ -128,14 +128,14 @@ func (s *Store) MoveJob(id string, to int) {
 	s.move = &queueMove{gen: s.moveGen, order: order}
 	s.markDirty(DirtyJobStatus)
 	s.bumpJobs()
-	gen, c, ctx, epoch := s.moveGen, s.client, s.ctx, s.dbEpoch
+	gen, c, ctx, epoch, startedSnapSeq := s.moveGen, s.client, s.ctx, s.dbEpoch, s.snapshotSeq
 	go func() {
 		j, err := c.Move(ctx, id, req)
-		s.postEpoch(ctx, epoch, func() { s.applyMove(gen, j, err) })
+		s.postEpoch(ctx, epoch, func() { s.applyMove(gen, startedSnapSeq, j, err) })
 	}()
 }
 
-func (s *Store) applyMove(gen int, j domain.Job, err error) {
+func (s *Store) applyMove(gen int, startedSnapSeq uint64, j domain.Job, err error) {
 	// A later move keeps its order on screen until its own answer.
 	if s.move != nil && s.move.gen == gen {
 		s.move = nil
@@ -144,6 +144,9 @@ func (s *Store) applyMove(gen int, j domain.Job, err error) {
 	}
 	switch {
 	case err == nil:
+		if s.byID[j.ID] == nil && s.completeSnapshotSeq > startedSnapSeq {
+			return
+		}
 		s.upsert(j)
 	case client.ErrorCode(err) == "job_not_queued":
 		s.setNotice(locales.StoreQueueChanged(), true)
@@ -155,7 +158,7 @@ func (s *Store) applyMove(gen int, j domain.Job, err error) {
 
 // readQueue reads the queued jobs again, as they stand on the backend.
 func (s *Store) readQueue() {
-	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
+	c, ctx, epoch, startedSnapSeq := s.client, s.ctx, s.dbEpoch, s.snapshotSeq
 	if c == nil {
 		return
 	}
@@ -167,6 +170,9 @@ func (s *Store) readQueue() {
 				return
 			}
 			for _, dj := range l.Downloads {
+				if s.byID[dj.ID] == nil && s.completeSnapshotSeq > startedSnapSeq {
+					continue
+				}
 				s.upsert(dj)
 			}
 		})

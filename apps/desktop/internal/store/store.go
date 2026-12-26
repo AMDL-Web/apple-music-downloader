@@ -214,12 +214,14 @@ type Store struct {
 	accountsInvSeq  uint64
 	everLive        bool
 
-	nextSeq     int
-	connGen     uint64
-	dbEpoch     uint64
-	snapshotSeq uint64
-	feedCursor  int64
-	followers   map[string]context.CancelFunc
+	nextSeq             int
+	connGen             uint64
+	dbEpoch             uint64
+	snapshotSeq         uint64
+	completeSnapshotSeq uint64
+	completeSnapCursor  int64
+	feedCursor          int64
+	followers           map[string]context.CancelFunc
 	// histories names the jobs whose follower read their events from the
 	// first one, for the activity log.
 	histories map[string]bool
@@ -400,6 +402,8 @@ func (s *Store) reset() {
 	s.connGen++
 	s.dbEpoch++
 	s.snapshotSeq = 0
+	s.completeSnapshotSeq = 0
+	s.completeSnapCursor = 0
 	s.dirty = DirtyDelta{Domains: DirtyAll, AllJobs: true, Reset: true}
 }
 
@@ -699,7 +703,7 @@ func (s *Store) follow(j *Job, history bool) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.followers[j.ID], s.histories[j.ID] = cancel, history
-	id, c, epoch := j.ID, s.client, s.dbEpoch
+	id, c, epoch, startedSnapSeq := j.ID, s.client, s.dbEpoch, s.snapshotSeq
 	go func() {
 		batcher := newSSEBatcher[decodedJobEvent](sseCoalesceInterval, func(batch []decodedJobEvent) {
 			s.postEpoch(ctx, epoch, func() {
@@ -710,7 +714,7 @@ func (s *Store) follow(j *Job, history bool) {
 			FromStart: history,
 			Detail: func(d client.DownloadDetail) {
 				batcher.flush()
-				s.postEpoch(ctx, epoch, func() { s.applyDetail(id, d) })
+				s.postEpoch(ctx, epoch, func() { s.applyDetailFrom(id, d, startedSnapSeq) })
 			},
 			Event: func(e domain.Event) {
 				batcher.push(decodeJobEvent(id, e))

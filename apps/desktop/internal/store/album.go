@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -258,9 +259,9 @@ func (s *Store) albumMoved(ref domain.ResourceRef) {
 	s.readAlbum(true)
 }
 
-// RetryAlbum reads the album again after an error.
+// RetryAlbum reads the album again after an error or interrupted load.
 func (s *Store) RetryAlbum() {
-	if p := &s.Search.Album; p.Status == SearchFailed && p.ID != "" {
+	if p := &s.Search.Album; (p.Status == SearchFailed || p.Status == SearchIdle) && p.ID != "" {
 		p.stopRead()
 		s.readAlbum(false)
 	}
@@ -299,8 +300,12 @@ func (s *Store) ReadPlaybackPage(h client.SearchHit, from PageSource, done func(
 	ctx, cancel := context.WithCancel(s.ctx)
 	go func() {
 		album, err := read(ctx, p.ID, p.Storefront)
-		s.postEpoch(ctx, epoch, func() {
+		s.postIf(ctx, func() {
 			defer cancel()
+			if s.dbEpoch != epoch {
+				album.Resource = nil
+				p.Hit.Resource = nil
+			}
 			if err == nil {
 				p.Album, p.Status = album, SearchReady
 			}
@@ -658,8 +663,17 @@ func (s *Store) RepairRecordALAC(kind domain.ResourceKind, id, songID string, do
 		ctx2, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		res, err := c.RepairRecordALAC(ctx2, kind, id, songID)
-		s.postEpoch(ctx, epoch, func() {
+		s.postIf(ctx, func() {
 			s.setOptimisticALACRepairActivity(kind, id, false)
+			if s.dbEpoch != epoch {
+				if done != nil {
+					if err == nil {
+						err = errors.New(locales.StoreNotConnected())
+					}
+					done(client.RecordALACRepairResult{}, err)
+				}
+				return
+			}
 			if err == nil {
 				if p := &s.Search.Album; p.ID == id && p.Kind() == kind {
 					p.runGen++

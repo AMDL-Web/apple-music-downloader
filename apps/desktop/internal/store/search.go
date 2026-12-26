@@ -705,9 +705,9 @@ func (s *Store) openShelf(id, storefront, include string, h client.SearchHit, sw
 	s.firstArtistPage(id, storefront, include, h, switching)
 }
 
-// RetryArtist reads the artist's current shelf again after an error.
+// RetryArtist reads the artist's current shelf again after an error or interrupted load.
 func (s *Store) RetryArtist() {
-	if a := &s.Search.Artist; a.Status == SearchFailed && a.ID != "" {
+	if a := &s.Search.Artist; (a.Status == SearchFailed || a.Status == SearchIdle) && a.ID != "" {
 		a.stopRead()
 		include := a.Include
 		if include == "" {
