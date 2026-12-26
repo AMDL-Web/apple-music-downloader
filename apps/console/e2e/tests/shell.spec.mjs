@@ -43,12 +43,27 @@ test('the library lists the Apple Music library by kind', async ({ page }) => {
 });
 
 test('the command palette opens with Ctrl+K and runs a filter', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await open(page, '#/');
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Command palette' });
   await expect(palette).toBeVisible();
   const input = palette.getByRole('combobox', { name: 'Search or paste a link' });
   await expect(input).toBeFocused();
+
+  // At 800px viewport height, built-in theme commands at the bottom must remain
+  // cleanly visible inside the listbox instead of being bisected (w17-web-console-deep-15).
+  const list = palette.getByRole('listbox', { name: 'Results' });
+  const listBox = await list.boundingBox();
+  const darkThemeBox = await palette.getByRole('option', { name: 'Use dark theme' }).boundingBox();
+  expect(listBox).not.toBeNull();
+  expect(darkThemeBox).not.toBeNull();
+  expect(darkThemeBox.y + darkThemeBox.height).toBeLessThanOrEqual(listBox.y + listBox.height + 1);
+
+  // On shorter viewports where the list overflows, the listbox shows a bottom scroll-fade hint.
+  await page.setViewportSize({ width: 1280, height: 520 });
+  await expect(list).toHaveAttribute('data-fade', 'end');
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   await input.fill('failed');
   await expect(palette.getByRole('option', { name: 'Show failed jobs' })).toBeVisible();
@@ -75,6 +90,34 @@ test.describe('on a phone', () => {
     await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('link', { name: 'Activity' })).not.toHaveAttribute('aria-current', 'page');
+  });
+
+  test('narrow phone stacks account rows cleanly and keeps Library segmented tabs non-overlapping', async ({ page }) => {
+    // 1. Settings -> Account at 390px must keep .account-name full-width (never 30+ line vertical crush, c07-web-dual-01).
+    await open(page, '#/settings?section=account');
+    const accountName = page.locator('.account-row .account-name').first();
+    await expect(accountName).toBeVisible();
+    const nameBox = await accountName.boundingBox();
+    expect(nameBox).not.toBeNull();
+    expect(nameBox.width).toBeGreaterThan(220);
+    expect(nameBox.height).toBeLessThan(64);
+
+    // 2. Library 5-tab .seg at 390px must scroll horizontally with zero button overlap or count clip (c07-web-dual-02).
+    await open(page, '#/library');
+    const segBtns = page.locator('.page-library .seg .seg-btn');
+    await expect(segBtns).toHaveCount(5);
+    const metrics = await segBtns.evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, width: r.width, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
+      }),
+    );
+    for (let i = 0; i < metrics.length; i++) {
+      expect(metrics[i].scrollWidth).toBeLessThanOrEqual(metrics[i].clientWidth + 1);
+      if (i > 0) {
+        expect(metrics[i].left).toBeGreaterThanOrEqual(metrics[i - 1].right - 0.5);
+      }
+    }
   });
 });
 
