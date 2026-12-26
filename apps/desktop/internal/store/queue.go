@@ -128,10 +128,10 @@ func (s *Store) MoveJob(id string, to int) {
 	s.move = &queueMove{gen: s.moveGen, order: order}
 	s.markDirty(DirtyJobStatus)
 	s.bumpJobs()
-	gen, c, ctx := s.moveGen, s.client, s.ctx
+	gen, c, ctx, epoch := s.moveGen, s.client, s.ctx, s.dbEpoch
 	go func() {
 		j, err := c.Move(ctx, id, req)
-		s.postIf(ctx, func() { s.applyMove(gen, j, err) })
+		s.postEpoch(ctx, epoch, func() { s.applyMove(gen, j, err) })
 	}()
 }
 
@@ -155,13 +155,13 @@ func (s *Store) applyMove(gen int, j domain.Job, err error) {
 
 // readQueue reads the queued jobs again, as they stand on the backend.
 func (s *Store) readQueue() {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		l, err := c.Downloads(ctx, client.ListQuery{Status: []domain.JobStatus{domain.JobQueued}, Sort: "queue_order", Ascending: true, Limit: client.SnapshotLimit})
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			// A failed read leaves the order to the feed's next upserts.
 			if err != nil {
 				return

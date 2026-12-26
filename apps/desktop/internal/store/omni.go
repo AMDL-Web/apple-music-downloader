@@ -587,17 +587,17 @@ func hasRefusedLink(links []*Link, res domain.BatchSubmitResponse) bool {
 // submit starts urls under overrides (nil: the backend's settings) and opts,
 // adds the jobs it created and hands the outcome to then on the UI thread.
 func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts client.SubmitOptions, then func(domain.BatchSubmitResponse, error)) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	if c == nil {
 		return
 	}
 	go func() {
 		res, err := c.SubmitWith(ctx, urls, overrides, opts)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			s.beginNotifyBatch()
 			for _, r := range res.Results {
 				if r.Job != nil {
-					s.acceptJob(*r.Job)
+					s.acceptJobSince(*r.Job, delSeq)
 				}
 			}
 			s.endNotifyBatch()

@@ -58,6 +58,7 @@ const (
 	CodeAppleLibrarySyncRunning ErrorCode = "apple_library_sync_running"
 	CodeHookReadOnly            ErrorCode = "hook_read_only"
 	CodeHookExists              ErrorCode = "hook_exists"
+	CodeHookConflict            ErrorCode = "hook_conflict"
 	// CodeRunActive: the record has a queued or running run; pause it first.
 	CodeRunActive ErrorCode = "run_active"
 	// CodeMainNotDone: another quality needs the track's main slot done.

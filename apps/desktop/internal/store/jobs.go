@@ -471,8 +471,40 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		}
 		s.noteLoaded()
 	}()
+	s.snapshotSeq++
 	preserveNewer := !allowCursorReset && enforceCursor
-	if allowCursorReset || !enforceCursor {
+	if allowCursorReset {
+		// Confirmed database replacement: fence out every in-flight HTTP
+		// callback from the old DB, drop stale tombstones/cursors/followers,
+		// and clear in-flight UI flags whose old-epoch callbacks will be
+		// dropped.
+		s.dbEpoch++
+		s.clearDeletedJobs()
+		clear(s.Records.eventCursor)
+		clear(s.Records.gone)
+		for id, cancel := range s.followers {
+			cancel()
+			delete(s.followers, id)
+			delete(s.histories, id)
+		}
+		clear(s.tracksRead)
+		s.Queue.countBusy, s.Queue.countAgain = false, false
+		for t := range s.Queue.tabs {
+			s.Queue.tabs[t].busy = false
+			s.Queue.tabs[t].again = false
+			s.Queue.tabs[t].More = PageIdle
+		}
+		s.Omni.Submitting = false
+		clear(s.Search.Starting)
+		clear(s.Search.sent)
+		clear(s.Search.gone)
+		clear(s.Library.Added)
+		s.Library.songReading = nil
+		s.Search.Album.Run.Key = ""
+		clear(s.Search.Album.read)
+		s.move = nil
+		s.submittedBeforeSnap = nil
+	} else if !enforceCursor {
 		s.clearDeletedJobs()
 	}
 	if allowCursorReset || l.EventCursor > s.feedCursor {
@@ -577,6 +609,18 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 			}
 		}
 	}
+	if !truncated && enforceCursor && !allowCursorReset {
+		// On a complete, non-truncated snapshot of the same DB, any previously
+		// known non-synthetic job absent from keep (which already retains
+		// submittedBeforeSnap and jobs with stateCursor > l.EventCursor) was
+		// deleted on the server. Tombstone it so delayed HTTP detail/move/read
+		// responses cannot resurrect it.
+		for id, j := range s.byID {
+			if keep[id] == nil && j != nil && !j.RecordOnly {
+				s.markJobDeleted(id)
+			}
+		}
+	}
 	s.byID = keep
 	s.batch.snapshot(keep, s.Count(TabActive))
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
@@ -608,13 +652,16 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 // truncated recovery snapshot window, removing it cleanly if the server now
 // answers 404 or updating it if still present.
 func (s *Store) verifyOpenDetailAfterRecovery(id string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch, snapSeq := s.client, s.ctx, s.dbEpoch, s.snapshotSeq
 	if c == nil || id == "" {
 		return
 	}
 	go func() {
 		d, err := c.Download(ctx, id)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
+			if s.snapshotSeq != snapSeq || s.isJobDeleted(id) {
+				return
+			}
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
@@ -685,11 +732,31 @@ func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 		s.remove(m.JobID)
 	case "resource_updated":
 		if dm.hasRec {
+			ref := dm.rec.Ref
+			if m.EventID > 0 && (staleFeed || m.EventID < s.Records.eventCursor[ref]) {
+				break
+			}
+			if m.EventID > s.Records.eventCursor[ref] {
+				if s.Records.eventCursor == nil {
+					s.Records.eventCursor = map[domain.ResourceRef]int64{}
+				}
+				s.Records.eventCursor[ref] = m.EventID
+			}
 			s.applyDecodedResource(dm.rec)
 		}
 	case "resource_deleted":
 		if m.ResourceKind != "" && m.ResourceID != "" {
-			s.forgetRecord(domain.ResourceRef{Kind: m.ResourceKind, ID: m.ResourceID})
+			ref := domain.ResourceRef{Kind: m.ResourceKind, ID: m.ResourceID}
+			if m.EventID > 0 && (staleFeed || m.EventID < s.Records.eventCursor[ref]) {
+				break
+			}
+			if m.EventID > s.Records.eventCursor[ref] {
+				if s.Records.eventCursor == nil {
+					s.Records.eventCursor = map[domain.ResourceRef]int64{}
+				}
+				s.Records.eventCursor[ref] = m.EventID
+			}
+			s.forgetRecord(ref)
 		}
 	case "state_invalidated":
 		if m.Invalidation != nil {
@@ -767,6 +834,9 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 }
 
 func (s *Store) upsertChecked(dj domain.Job, fromDetail bool) (*Job, bool) {
+	if dj.ID != "" && s.isJobDeleted(dj.ID) {
+		return nil, false
+	}
 	j := s.byID[dj.ID]
 	structural := false
 	var prevUpdatedAt time.Time
@@ -922,12 +992,24 @@ func (s *Store) noteStatus(j *Job, fromDetail bool) {
 // It reports whether the returned job was accepted (not rejected as a stale
 // non-terminal snapshot behind a newer/terminal state already in the store).
 func (s *Store) acceptJob(j domain.Job) (*Job, bool) {
-	if j.ID != "" && s.isJobDeleted(j.ID) {
+	return s.acceptJobSince(j, 0)
+}
+
+// acceptJobSince is acceptJob fenced against any deletion recorded after
+// sinceDelSeq (captured when the write request was initiated). A brand-new
+// write started strictly after a prior deletion (e.g. a reused ID in tests)
+// clears the older tombstone, whereas any delayed response from before the
+// deletion is rejected.
+func (s *Store) acceptJobSince(j domain.Job, sinceDelSeq uint64) (*Job, bool) {
+	if j.ID != "" && s.isJobDeletedSince(j.ID, sinceDelSeq) {
 		return nil, false
 	}
 	prev := s.byID[j.ID]
 	if prev != nil && isStaleNonTerminalUpdate(prev.Job, j) {
 		return prev, false
+	}
+	if j.ID != "" && s.deletedJobs != nil {
+		delete(s.deletedJobs, j.ID)
 	}
 	hadPrev := prev != nil
 	var prevStatus domain.JobStatus
@@ -1017,6 +1099,14 @@ func (s *Store) remove(id string) {
 	}
 	s.Queue.runFeed(s, j, true)
 	delete(s.byID, id)
+	if j.ResourceKind != "" && j.ResourceID != "" {
+		ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+		if m, ok := s.Records.marks[ref]; ok && m.ActiveJobID == id {
+			m.ActiveJobID = ""
+			s.Records.marks[ref] = m
+			s.markRecordDirty(ref)
+		}
+	}
 	s.batch.forget(id)
 	s.batch.resetIfIdle(s.Count(TabActive))
 	s.notifyBatch.remove(id)
@@ -1056,7 +1146,7 @@ func (s *Store) sortJobs() {
 }
 
 func (s *Store) applyDetail(id string, d client.DownloadDetail) {
-	if id != "" && s.isJobDeleted(id) {
+	if (id != "" && s.isJobDeleted(id)) || (d.Job.ID != "" && s.isJobDeleted(d.Job.ID)) {
 		return
 	}
 	s.beginNotifyBatch()
@@ -1066,6 +1156,9 @@ func (s *Store) applyDetail(id string, d client.DownloadDetail) {
 	staleItems := j != nil && d.EventCursor > 0 && j.itemsCursor > d.EventCursor && len(j.Items) > 0
 	if j == nil {
 		j = s.upsertWith(d.Job, true)
+		if j == nil {
+			return
+		}
 	} else if !staleJob && !isStaleNonTerminalUpdate(j.Job, d.Job) {
 		j.Job = d.Job
 	}

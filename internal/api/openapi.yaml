@@ -1399,7 +1399,10 @@ paths:
         hooks.yaml itself: a write to one answers 409 hook_read_only, and a body
         with a type other than webhook answers 400. Sending `If-None-Match: *`
         enforces atomic create-only semantics and answers 409 hook_exists when a
-        webhook with this name already exists.
+        webhook with this name already exists. Sending `If-Match: "<revision>"`
+        enforces optimistic concurrency against the stored webhook revision and
+        answers 409 hook_conflict when modified concurrently (or 404
+        hook_not_found if deleted).
       operationId: updateHook
       parameters:
         - $ref: '#/components/parameters/HookName'
@@ -1412,6 +1415,15 @@ paths:
           schema:
             type: string
             enum: ['*']
+        - name: If-Match
+          in: header
+          required: false
+          description: >-
+            Expected webhook revision (quoted or unquoted SHA-256 hex from
+            HookEntry.revision). Fails atomically with 409 hook_conflict if the
+            stored entry changed concurrently, or 404 hook_not_found if deleted.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -1427,11 +1439,14 @@ paths:
                 $ref: '#/components/schemas/HookEntry'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/HookNotFound'
         '409':
           description: >-
-            hook_read_only (the entry is a command hook in hooks.yaml) or
+            hook_read_only (the entry is a command hook in hooks.yaml),
             hook_exists (If-None-Match: * was sent and a webhook with this name
-            already exists).
+            already exists), or hook_conflict (If-Match did not match the stored
+            webhook revision).
           content:
             application/json:
               schema:
@@ -5732,7 +5747,7 @@ components:
         method_not_allowed (with an Allow header); 409 job_active,
         job_not_retryable, job_not_cancellable, job_not_queued,
         duplicate_active, already_logged_in, login_pending,
-        account_limit_reached, hook_read_only, hook_exists,
+        account_limit_reached, hook_read_only, hook_exists, hook_conflict,
         apple_library_sync_running, run_active (the record has a queued or
         running run; pause it first), main_not_done (another quality needs the
         track's first quality done), quality_present (the first quality is that
@@ -5779,6 +5794,7 @@ components:
         - device_limit_reached
         - hook_read_only
         - hook_exists
+        - hook_conflict
         - apple_library_sync_running
         - run_active
         - main_not_done
@@ -6624,6 +6640,9 @@ components:
           type: integer
           minimum: 1
           description: Webhook entries only, always present on them; total attempts per job event including the first.
+        revision:
+          type: string
+          description: Webhook entries only; opaque SHA-256 hex digest of the stored entry (including secret-bearing fields without disclosing them), used with If-Match for optimistic concurrency.
     WebhookWrite:
       type: object
       additionalProperties: false

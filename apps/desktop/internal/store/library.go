@@ -556,10 +556,10 @@ func (s *Store) appleSongsMoved(ref domain.ResourceRef) {
 	}
 	l.songReadGen[ref.ID]++
 	l.songReading[ref.ID]++
-	gen, c, ctx := l.songReadGen[ref.ID], s.client, s.ctx
+	gen, c, ctx, epoch := l.songReadGen[ref.ID], s.client, s.ctx, s.dbEpoch
 	go func() {
 		files, err := c.RecordFiles(ctx, ref)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			s.applyAppleSongStates(ref, gen, files.SongStates, err)
 		})
 	}()
@@ -1641,18 +1641,18 @@ func (s *Store) DownloadRecordNow(ref domain.ResourceRef, name string) {
 }
 
 func (s *Store) downloadRecord(ref domain.ResourceRef, name string, now bool) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	if c == nil {
 		return
 	}
 	go func() {
 		a, err := c.DownloadRecord(ctx, ref.Kind, ref.ID, "", now)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			switch {
 			case err != nil:
 				s.setNotice(FriendlyDownloadError(Reason(err)), true)
 			case a.Job != nil:
-				s.acceptJob(*a.Job)
+				s.acceptJobSince(*a.Job, delSeq)
 				if a.Job.Status == domain.JobRunning {
 					s.setNotice(locales.StoreDownloadingItem(name), false)
 				} else {
@@ -1668,11 +1668,11 @@ func (s *Store) downloadRecord(ref domain.ResourceRef, name string, now bool) {
 
 // RemoveRecord removes record ref from amdl; its files stay.
 func (s *Store) RemoveRecord(ref domain.ResourceRef, name string) {
-	ctx := s.ctx
+	ctx, epoch := s.ctx, s.dbEpoch
 	s.recordAction(ref, func(c *client.Client) error {
 		err := c.DeleteRecord(ctx, ref.Kind, ref.ID)
 		if err == nil {
-			s.postIf(ctx, func() { s.forgetRecord(ref) })
+			s.postEpoch(ctx, epoch, func() { s.forgetRecord(ref) })
 		}
 		return err
 	}, locales.StoreRemovedItem(name))
@@ -1681,13 +1681,13 @@ func (s *Store) RemoveRecord(ref domain.ResourceRef, name string) {
 // ResetFlagged downloads again every slot in the state flag names (failed,
 // given_up or missing) across the library.
 func (s *Store) ResetFlagged(flag string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		n, skipped, err := c.ResetLibrary(ctx, "audio", nil, []string{flag})
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			switch {
 			case err != nil:
 				s.setNotice(Reason(err), true)

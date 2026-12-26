@@ -100,6 +100,7 @@ type ruleSheet struct {
 	seenRemoteJSON string
 	conflictKind   string // "", "changed", or "deleted"
 	conflictAck    bool
+	reloadGen      uint64
 	lastFieldErrs  map[string]string
 }
 
@@ -1101,6 +1102,8 @@ func (a *App) ruleDialog() {
 									d.seenRemoteJSON = ""
 									d.conflictKind = ""
 									d.conflictAck = false
+									d.reloadGen++
+									d.err = ""
 									d.load(cur.Clone())
 									if d.jsonMode {
 										d.text.Set(d.baseJSON)
@@ -1130,9 +1133,16 @@ func (a *App) ruleDialog() {
 				return
 			}
 			ui.DynamicOn(wide, func(split bool) {
+				type ruleBodyKey struct {
+					raw bool
+					gen uint64
+				}
 				render := func() {
-					ui.DynamicOn(func() bool { _ = a.sig.revRuleForm.Get(); return d.jsonMode }, func(raw bool) {
-						if raw {
+					ui.DynamicOn(func() ruleBodyKey {
+						_ = a.sig.revRuleForm.Get()
+						return ruleBodyKey{raw: d.jsonMode, gen: d.reloadGen}
+					}, func(bk ruleBodyKey) {
+						if bk.raw {
 							a.ruleJSONEditor(d)
 							return
 						}

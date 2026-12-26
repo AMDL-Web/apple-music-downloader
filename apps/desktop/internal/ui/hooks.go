@@ -69,10 +69,12 @@ type hookSheet struct {
 	since          time.Time
 	err            string
 	baseSnap       string
+	baseRev        string
 	seenRemoteSnap string
 	conflictKind   string // "", "changed", or "deleted"
 	conflictAck    bool
 	recreating     bool
+	reloadGen      uint64
 
 	nameSig      *ui.Signal[string]
 	skipEmptySig *ui.Signal[bool]
@@ -619,6 +621,7 @@ func (a *App) openHookSheet(e *client.HookEntry, preset string) {
 		}
 		if e.Type != "exec" {
 			d.baseSnap = hookEntrySnapshot(*e)
+			d.baseRev = e.Revision
 		}
 		d.loadEntry(*e)
 	} else if preset != "" {
@@ -788,10 +791,11 @@ func (a *App) freeHookName(base string) string {
 }
 
 type hookBodyKey struct {
-	picking bool
-	editing string
-	preset  string
-	replace bool
+	picking   bool
+	editing   string
+	preset    string
+	replace   bool
+	reloadGen uint64
 }
 
 // hookDialog is the sheet, while one is open.
@@ -908,11 +912,13 @@ func (a *App) hookDialog() {
 							button(buttonPlain, locales.ActionReload(), nil).Key("hook-conflict-reload").Disabled(slowFn).OnClick(func() {
 								if cur, ok := a.hookEntryByName(d.editing); ok {
 									d.baseSnap = hookEntrySnapshot(cur)
+									d.baseRev = cur.Revision
 									d.seenRemoteSnap = ""
 									d.conflictKind = ""
 									d.conflictAck = false
 									d.replace = false
 									d.recreating = false
+									d.reloadGen++
 									d.err = ""
 									d.kind = cur.Preset
 									d.preset = cur.Preset
@@ -942,7 +948,7 @@ func (a *App) hookDialog() {
 		dialogScroll("hook-sheet-scroll", style.Shrink(1), style.MinHeight(0)).Children(func() {
 			ui.DynamicOn(func() hookBodyKey {
 				picking := isPicking()
-				return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace}
+				return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace, reloadGen: d.reloadGen}
 			}, func(bk hookBodyKey) {
 				if bk.picking {
 					a.presetGrid(d.editing == "", func(id string) { a.choosePreset(d, id) })
@@ -1273,6 +1279,7 @@ func (a *App) recreateDeletedHook(d *hookSheet) {
 	d.conflictKind = ""
 	d.conflictAck = false
 	d.baseSnap = ""
+	d.baseRev = ""
 	d.seenRemoteSnap = ""
 	d.err = ""
 	d.name = prevName
@@ -1422,6 +1429,7 @@ func (a *App) saveHook(d *hookSheet) {
 		sheet.editing = existing.Name
 		sheet.kind = existing.Preset
 		sheet.baseSnap = "__created_collision__"
+		sheet.baseRev = ""
 		sheet.seenRemoteSnap = hookEntrySnapshot(existing)
 		sheet.conflictKind = "changed"
 		sheet.conflictAck = false
@@ -1431,9 +1439,16 @@ func (a *App) saveHook(d *hookSheet) {
 		a.Sync()
 	}
 
-	createOnly := sheet.editing == "" && !sheet.conflictAck
+	opts := client.PutHookOptions{}
+	if !sheet.conflictAck {
+		if sheet.editing == "" {
+			opts.CreateOnly = true
+		} else if sheet.baseRev != "" {
+			opts.IfMatch = sheet.baseRev
+		}
+	}
 	commitPut := func() {
-		a.Store.PutHookEx(name, w, createOnly, func(reason string, alreadyExists bool) {
+		a.Store.PutHookWithOptions(name, w, opts, func(reason string, conflictKind string) {
 			if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
 				return
 			}
@@ -1443,19 +1458,45 @@ func (a *App) saveHook(d *hookSheet) {
 				a.Sync()
 				return
 			}
-			if alreadyExists {
-				// Atomic server-side If-None-Match: * caught a concurrent
-				// same-name creation between our pre-save check and PUT.
-				// Fetch the authoritative list and transition into conflict
-				// mode so the user can Reload or explicitly Overwrite.
+			if conflictKind != "" {
+				// Atomic server-side If-None-Match: * or If-Match caught a
+				// concurrent create/edit/delete between pre-save GET and PUT.
+				// Refresh the authoritative hooks list and enter conflict mode
+				// while preserving the user's draft inputs.
 				a.Store.FetchHooksNow(func(_ *client.Hooks, fetchErr string) {
 					if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
 						return
 					}
 					sheet.busy = false
-					if existing, exists := a.hookEntryByName(name); exists {
-						enterCreateCollision(existing)
-						return
+					if conflictKind == "exists" {
+						if existing, exists := a.hookEntryByName(name); exists {
+							enterCreateCollision(existing)
+							return
+						}
+					} else if sheet.editing != "" {
+						a.syncHookConflict(sheet)
+						if sheet.conflictKind != "" {
+							sheet.saveConnGen = 0
+							if sheet.conflictKind == "deleted" {
+								sheet.err = locales.EditorConflictDeleted()
+							} else {
+								sheet.err = locales.EditorConflictChanged()
+							}
+							a.Sync()
+							return
+						}
+						// Fallback if server reported hook_conflict on a
+						// non-displayed field (e.g. secret rotation) and
+						// Revision wasn't populated by a mock server.
+						if existing, exists := a.hookEntryByName(sheet.editing); exists {
+							sheet.saveConnGen = 0
+							sheet.conflictKind = "changed"
+							sheet.conflictAck = false
+							sheet.seenRemoteSnap = hookEntrySnapshot(existing)
+							sheet.err = locales.EditorConflictChanged()
+							a.Sync()
+							return
+						}
 					}
 					sheet.saveConnGen = 0
 					if fetchErr != "" {

@@ -25,6 +25,10 @@ type Records struct {
 	// gone holds the records removed since an answer named them, so a
 	// cached answer's mark of one reads as none.
 	gone map[domain.ResourceRef]bool
+	// eventCursor tracks the highest feed EventID applied per record so
+	// out-of-order resource_updated/resource_deleted messages cannot regress
+	// record state or rebind deleted jobs.
+	eventCursor map[domain.ResourceRef]int64
 }
 
 func (r *Records) reset() {
@@ -33,6 +37,7 @@ func (r *Records) reset() {
 		releaseTracks: map[domain.ResourceRef]int{},
 		staleMarks:    map[domain.ResourceRef]bool{},
 		gone:          map[domain.ResourceRef]bool{},
+		eventCursor:   map[domain.ResourceRef]int64{},
 	}
 }
 
@@ -150,6 +155,9 @@ func decodeFeedResource(m domain.DownloadFeedMessage) (Record, bool) {
 // newest mark, reads the open album again when its tracks moved on, and moves
 // the record's row in the queue.
 func (s *Store) applyDecodedResource(r Record) {
+	if r.ActiveJobID != "" && s.isJobDeleted(r.ActiveJobID) {
+		r.ActiveJobID = ""
+	}
 	s.noteReleaseTrackCount(&r)
 	mark := *r.Mark()
 	s.putMark(mark)
@@ -171,6 +179,9 @@ func (s *Store) applyDecodedResource(r Record) {
 // putMark keeps mark as its record's newest, and moves what shows the
 // record when it changed.
 func (s *Store) putMark(mark domain.ResourceMark) {
+	if mark.ActiveJobID != "" && s.isJobDeleted(mark.ActiveJobID) {
+		mark.ActiveJobID = ""
+	}
 	ref := domain.ResourceRef{Kind: mark.Kind, ID: mark.ID}
 	old, had := s.Records.marks[ref]
 	// SSE decodes a fresh pointer even when the main file hasn't changed.
@@ -248,6 +259,9 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 				// Bump stream view so any in-flight MoreQueue page started
 				// before this deletion is discarded.
 				l.views[idx]++
+				if l.More == PageLoading {
+					l.More = PageIdle
+				}
 			}
 			if l.busy {
 				// Invalidate any in-flight readTab started before this
@@ -320,9 +334,13 @@ func (s *Store) Latest(r *domain.ResourceMark) *domain.ResourceMark {
 		out = fresh
 		out.SongState = song
 	}
-	// A run the feed already ended is no longer the record's.
-	if j := s.byID[out.ActiveJobID]; j != nil && j.Status.IsTerminal() {
-		out.ActiveJobID = ""
+	// A run the feed already ended or deleted is no longer the record's.
+	if out.ActiveJobID != "" {
+		if s.isJobDeleted(out.ActiveJobID) {
+			out.ActiveJobID = ""
+		} else if j := s.byID[out.ActiveJobID]; j != nil && j.Status.IsTerminal() {
+			out.ActiveJobID = ""
+		}
 	}
 	return &out
 }
@@ -332,6 +350,9 @@ func (s *Store) Latest(r *domain.ResourceMark) *domain.ResourceMark {
 func (s *Store) RecordMark(kind domain.ResourceKind, id string) *domain.ResourceMark {
 	ref := domain.ResourceRef{Kind: kind, ID: id}
 	if m, ok := s.Records.marks[ref]; ok {
+		if m.ActiveJobID != "" && s.isJobDeleted(m.ActiveJobID) {
+			m.ActiveJobID = ""
+		}
 		return &m
 	}
 	if s.Records.gone[ref] {
@@ -481,11 +502,11 @@ func (s *Store) Resume(ref domain.ResourceRef) {
 // markAction runs a record action that answers the record's mark, and
 // keeps the mark.
 func (s *Store) markAction(ref domain.ResourceRef, act func(*client.Client, context.Context, domain.ResourceKind, string) (domain.ResourceMark, error), done string) {
-	ctx := s.ctx
+	ctx, epoch := s.ctx, s.dbEpoch
 	s.recordAction(ref, func(c *client.Client) error {
 		m, err := act(c, ctx, ref.Kind, ref.ID)
 		if err == nil && m.ID != "" {
-			s.postIf(ctx, func() { s.putMark(m) })
+			s.postEpoch(ctx, epoch, func() { s.putMark(m) })
 		}
 		return err
 	}, done)
@@ -494,13 +515,13 @@ func (s *Store) markAction(ref domain.ResourceRef, act func(*client.Client, cont
 // recordAction runs act against the backend and says done, or why not.
 // The feed's resource_updated brings the record's new mark.
 func (s *Store) recordAction(ref domain.ResourceRef, act func(*client.Client) error, done string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		err := act(c)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				s.setNotice(Reason(err), true)
 				return
@@ -518,7 +539,7 @@ func (s *Store) recordAction(ref domain.ResourceRef, act func(*client.Client) er
 // each slot's). A record with a queued or running run is refused: pause
 // it first.
 func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	if c == nil {
 		return
 	}
@@ -528,12 +549,12 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 	}
 	go func() {
 		job, err := c.ResetRecord(ctx, ref.Kind, ref.ID, r)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			switch {
 			case err != nil:
 				s.setNotice(Reason(err), true)
 			case job != nil:
-				cur, accepted := s.acceptJob(*job)
+				cur, accepted := s.acceptJobSince(*job, delSeq)
 				if !accepted || (cur != nil && cur.Status.IsTerminal()) {
 					// A terminal feed update already beat this delayed HTTP
 					// response: do not reattach ActiveJobID, decrement done,

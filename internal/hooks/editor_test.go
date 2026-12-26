@@ -405,3 +405,76 @@ func TestEditorPutWebhookCreateOnlyRejectsExistingAtomically(t *testing.T) {
 		t.Fatalf("stored hook after overwrite = %+v (err=%v), want %q", rows, err, urlC)
 	}
 }
+
+func TestEditorPutWebhookIfMatchDetectsSecretAndRevisionConflict(t *testing.T) {
+	t.Parallel()
+	ed, d, st := newTestEditor(t, true, nil, nil)
+
+	events := []string{"job_finished"}
+	urlA := "https://ntfy.example/topic-a"
+	created, err := ed.PutWebhook("alerts", WebhookPatch{
+		CreateOnly: true,
+		Events:     &events,
+		URL:        &urlA,
+	})
+	if err != nil {
+		t.Fatalf("create webhook: %v", err)
+	}
+	if created.Revision == "" {
+		t.Fatal("created ListedEntry missing Revision")
+	}
+
+	// Client B adds a signing secret without changing URL/events.
+	secretB := "super-secret-signing-key"
+	updated, err := ed.PutWebhook("alerts", WebhookPatch{
+		ExpectedRevision: created.Revision,
+		Secret:           &secretB,
+	})
+	if err != nil {
+		t.Fatalf("add secret with matching revision: %v", err)
+	}
+	if updated.Revision == "" || updated.Revision == created.Revision {
+		t.Fatalf("adding secret did not advance Revision: before=%q after=%q", created.Revision, updated.Revision)
+	}
+	if strings.Contains(updated.Revision, secretB) {
+		t.Fatalf("Revision leaked plaintext secret: %q", updated.Revision)
+	}
+
+	// Client A tries to Replace with stale revision (from before B added secret) -> ErrConflict.
+	emptySecret := ""
+	urlReplace := "https://ntfy.example/topic-replace"
+	if _, err := ed.PutWebhook("alerts", WebhookPatch{
+		ExpectedRevision: created.Revision,
+		URL:              &urlReplace,
+		Secret:           &emptySecret,
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale ExpectedRevision error = %v, want ErrConflict", err)
+	}
+
+	// Secret must remain intact in persisted state and live dispatcher listing.
+	_, _, rows, err := st.LoadHooksState(context.Background())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("LoadHooksState = %+v (err=%v)", rows, err)
+	}
+	stored, err := DecodeEntry(rows[0].EntryJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Secret != secretB || stored.URL != urlA {
+		t.Fatalf("conflicted PutWebhook corrupted stored hook: url=%q secret=%q", stored.URL, stored.Secret)
+	}
+	if got := d.List(); len(got.Entries) != 1 || !got.Entries[0].HasSecret || got.Entries[0].Revision != updated.Revision {
+		t.Fatalf("dispatcher listing = %+v, want HasSecret=true rev=%q", got.Entries, updated.Revision)
+	}
+
+	// After deletion, PutWebhook with ExpectedRevision returns ErrNotFound (never resurrects).
+	if err := ed.Delete("alerts"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := ed.PutWebhook("alerts", WebhookPatch{
+		ExpectedRevision: updated.Revision,
+		URL:              &urlReplace,
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ExpectedRevision on deleted hook error = %v, want ErrNotFound", err)
+	}
+}

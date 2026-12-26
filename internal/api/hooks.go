@@ -111,8 +111,9 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	patch := hooks.WebhookPatch{
-		CreateOnly: strings.TrimSpace(r.Header.Get("If-None-Match")) == "*",
-		Enabled:    req.Enabled, Events: req.Events, JobTypes: req.JobTypes,
+		CreateOnly:       strings.TrimSpace(r.Header.Get("If-None-Match")) == "*",
+		ExpectedRevision: parseIfMatchRevision(r.Header.Get("If-Match")),
+		Enabled:          req.Enabled, Events: req.Events, JobTypes: req.JobTypes,
 		SkipEmpty: req.SkipEmpty, DebounceSeconds: req.DebounceSeconds,
 		TimeoutSeconds: req.TimeoutSeconds, MaxAttempts: req.MaxAttempts,
 		Method: req.Method, URL: req.URL, Headers: req.Headers, Body: req.Body, Secret: req.Secret,
@@ -320,6 +321,20 @@ func (s *Server) writeExecTestRefused(w http.ResponseWriter, ed HooksService, na
 		details)
 }
 
+func parseIfMatchRevision(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "*" {
+		return ""
+	}
+	s = strings.TrimPrefix(s, "W/")
+	s = strings.TrimPrefix(s, "w/")
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	return strings.TrimSpace(s)
+}
+
 func hookName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	name := r.PathValue("name")
 	if strings.TrimSpace(name) != name || name == "" {
@@ -340,6 +355,8 @@ func writeHookError(w http.ResponseWriter, name string, err error) {
 		writeError(w, http.StatusConflict, CodeHookReadOnly, safeName+" is a command hook; command hooks are edited in hooks.yaml")
 	case errors.Is(err, hooks.ErrAlreadyExists):
 		writeError(w, http.StatusConflict, CodeHookExists, safeName+" already exists")
+	case errors.Is(err, hooks.ErrConflict):
+		writeError(w, http.StatusConflict, CodeHookConflict, safeName+" was modified concurrently")
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusUnprocessableEntity, CodeInvalidHook, invalid.Error())
 	case errors.As(err, &fileErr):

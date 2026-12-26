@@ -122,47 +122,59 @@ func (s *Store) FetchHooksNow(done func(*client.Hooks, string)) {
 // PutHook writes the webhook name, then calls done on the UI thread with
 // the backend's reason when it refused, "" when it took the write.
 func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string)) {
-	s.PutHookEx(name, w, false, func(reason string, _ bool) {
+	s.PutHookWithOptions(name, w, client.PutHookOptions{}, func(reason string, _ string) {
 		if done != nil {
 			done(reason)
 		}
 	})
 }
 
-// PutHookEx writes the webhook name. When createOnly is true, the client sends
-// If-None-Match: * so the server atomically refuses concurrent same-name
-// creation with 409 hook_exists (reported via alreadyExists=true).
+// PutHookEx writes the webhook name with optional create-only semantics.
 func (s *Store) PutHookEx(name string, w client.HookWrite, createOnly bool, done func(reason string, alreadyExists bool)) {
+	s.PutHookWithOptions(name, w, client.PutHookOptions{CreateOnly: createOnly}, func(reason string, conflictKind string) {
+		if done != nil {
+			done(reason, conflictKind == "exists")
+		}
+	})
+}
+
+// PutHookWithOptions writes the webhook name with conditional HTTP concurrency
+// options (CreateOnly -> If-None-Match: *, IfMatch -> If-Match: "<rev>").
+// conflictKind is "exists" (409 hook_exists), "conflict" (409 hook_conflict),
+// "deleted" (404 hook_not_found on If-Match), or "".
+func (s *Store) PutHookWithOptions(name string, w client.HookWrite, opts client.PutHookOptions, done func(reason string, conflictKind string)) {
 	c, ctx := s.client, s.ctx
 	if c == nil {
 		if done != nil {
-			done(locales.StoreNotConnected(), false)
+			done(locales.StoreNotConnected(), "")
 		}
 		return
 	}
 	seq := s.beginHookWrite(name)
 	go func() {
-		var (
-			e   client.HookEntry
-			err error
-		)
-		if createOnly {
-			e, err = c.PutHookCreateOnly(ctx, name, w)
-		} else {
-			e, err = c.PutHook(ctx, name, w)
-		}
+		e, err := c.PutHookWithOptions(ctx, name, w, opts)
 		s.postIf(ctx, func() {
 			if !s.finishHookWrite(name, seq) {
 				if done != nil {
-					done(ErrSaveSuperseded, false)
+					done(ErrSaveSuperseded, "")
 				}
 				return
 			}
 			if err != nil {
+				conflictKind := ""
 				var apiErr *client.APIError
-				alreadyExists := createOnly && errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == "hook_exists"
+				if errors.As(err, &apiErr) {
+					switch {
+					case opts.CreateOnly && apiErr.Status == http.StatusConflict && apiErr.Code == "hook_exists":
+						conflictKind = "exists"
+					case opts.IfMatch != "" && apiErr.Status == http.StatusConflict && apiErr.Code == "hook_conflict":
+						conflictKind = "conflict"
+					case opts.IfMatch != "" && apiErr.Status == http.StatusNotFound && apiErr.Code == "hook_not_found":
+						conflictKind = "deleted"
+					}
+				}
 				if done != nil {
-					done(Reason(err), alreadyExists)
+					done(Reason(err), conflictKind)
 				}
 				return
 			}
@@ -179,7 +191,7 @@ func (s *Store) PutHookEx(name string, w client.HookWrite, createOnly bool, done
 			}
 			s.markDirty(DirtyHooks | DirtyServer)
 			if done != nil {
-				done("", false)
+				done("", "")
 			}
 		})
 	}()

@@ -341,13 +341,13 @@ func (s *Store) QueueClearCounts() ClearCounts {
 // ClearQueue asks the backend to clear queued downloads (and running ones when
 // includeRunning is true), then refreshes queue counts and lists.
 func (s *Store) ClearQueue(includeRunning bool) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		res, err := c.ClearQueue(ctx, client.ClearQueueRequest{IncludeRunning: includeRunning})
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				s.setNotice(err.Error(), true)
 				return
@@ -371,13 +371,13 @@ func (s *Store) ClearQueue(includeRunning bool) {
 // ClearHistory asks the backend to remove non-active download history matching
 // scope ("completed", "failed" or "all"), then refreshes queue counts and lists.
 func (s *Store) ClearHistory(scope string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		res, err := c.ClearDownloads(ctx, scope)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				s.setNotice(err.Error(), true)
 				return
@@ -993,62 +993,89 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 	if id == "" && r.VideoFile != nil {
 		id = r.VideoFile.LastJobID
 	}
+	if id != "" && s.isJobDeleted(id) {
+		id = ""
+	}
 	j := s.Job(id)
 	if id == "" {
 		j = s.LastRun(ref)
 	}
 	if j != nil {
-		done(j)
+		if done != nil {
+			done(j)
+		}
 		return
 	}
 	if ref.Kind == "" || ref.ID == "" {
 		return
 	}
 	if s.client == nil {
-		if ref.Kind == domain.ResourceMusicVideo {
+		if ref.Kind == domain.ResourceMusicVideo && done != nil {
 			done(s.openVideoRecordJob(r, nil))
 		}
 		return
 	}
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	recCopy := *r
+	finishFallback := func(detail *client.MusicVideoDetail) {
+		if done == nil {
+			return
+		}
+		if ref.Kind == domain.ResourceMusicVideo && !s.Records.gone[ref] {
+			done(s.openVideoRecordJob(&recCopy, detail))
+			return
+		}
+		done(nil)
+	}
 	go func() {
 		if id != "" {
 			d, err := c.Download(ctx, id)
 			if err == nil {
-				s.postIf(ctx, func() {
+				s.postEpoch(ctx, epoch, func() {
 					s.applyDetail(id, d)
-					done(s.Job(id))
+					if got := s.Job(id); got != nil {
+						if done != nil {
+							done(got)
+						}
+						return
+					}
+					finishFallback(nil)
 				})
 				return
 			}
 			var apiErr *client.APIError
 			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
-				s.postIf(ctx, func() { s.setNotice(Reason(err), true) })
+				s.postEpoch(ctx, epoch, func() { s.setNotice(Reason(err), true) })
 				return
 			}
 		}
 		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
 		if err == nil && len(l.Downloads) > 0 {
-			s.postIf(ctx, func() {
-				done(s.upsertWith(l.Downloads[0], false))
+			s.postEpoch(ctx, epoch, func() {
+				if got := s.upsertWith(l.Downloads[0], false); got != nil {
+					if done != nil {
+						done(got)
+					}
+					return
+				}
+				finishFallback(nil)
 			})
 			return
 		}
 		if err != nil {
-			s.postIf(ctx, func() { s.setNotice(Reason(err), true) })
+			s.postEpoch(ctx, epoch, func() { s.setNotice(Reason(err), true) })
 			return
 		}
 		if ref.Kind != domain.ResourceMusicVideo {
 			return
 		}
 		detail, detailErr := c.LibraryMusicVideo(ctx, ref.ID)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if detailErr != nil {
-				done(s.openVideoRecordJob(&recCopy, nil))
+				finishFallback(nil)
 				return
 			}
-			done(s.openVideoRecordJob(&recCopy, &detail))
+			finishFallback(&detail)
 		})
 	}()
 }
@@ -1075,13 +1102,19 @@ func (s *Store) MoreQueue(t Tab) {
 	offset := len(st.items)
 	l.More, st.want = PageLoading, offset+queuePage
 	s.markDirty(DirtyQueue)
-	c, ctx, view := s.client, s.ctx, l.views[pick]
+	c, ctx, epoch, view := s.client, s.ctx, s.dbEpoch, l.views[pick]
 	go func() {
 		items, total, err := readStream(ctx, c, pick, t, offset, queuePage)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			prevLen := len(l.streams[pick].items)
-			l.applyMore(view, pick, offset, items, total, err)
-			if t == TabAll && err == nil && pick != streamStations && len(l.streams[pick].items) >= prevLen {
+			applied, dirty := l.applyMore(view, pick, offset, items, total, err)
+			if !applied {
+				if dirty {
+					s.markDirty(DirtyQueue)
+				}
+				return
+			}
+			if t == TabAll && pick != streamStations && len(l.streams[pick].items) >= prevLen {
 				for _, row := range l.streams[pick].items[prevLen:] {
 					if row.Record == nil {
 						continue
@@ -1093,7 +1126,7 @@ func (s *Store) MoreQueue(t Tab) {
 						s.putMark(*row.Record.Mark())
 					}
 				}
-				if len(s.Records.staleMarks) > 0 && len(l.streams[pick].items) >= l.streams[pick].total {
+				if len(s.Records.staleMarks) > 0 && !l.stale && l.read && l.readGen >= l.minReadGen && len(l.streams[pick].items) >= l.streams[pick].total {
 					s.pruneStaleMarksForCompletedStream(pick)
 				}
 			}
@@ -1103,20 +1136,20 @@ func (s *Store) MoreQueue(t Tab) {
 }
 
 // applyMore adds a next page read at offset of stream i, unless a fresh
-// read of it landed meanwhile.
-func (l *tabList) applyMore(view, i, offset int, items []QueueRow, total int, err error) {
+// read of it landed meanwhile. It reports whether the page was merged into
+// stream i and whether visible pagination state changed.
+func (l *tabList) applyMore(view, i, offset int, items []QueueRow, total int, err error) (applied, dirty bool) {
 	if view != l.views[i] {
-		l.More = PageIdle
-		return
+		return false, false
 	}
 	st := &l.streams[i]
 	if err != nil {
 		l.More, st.want = PageFailed, len(st.items)
-		return
+		return false, true
 	}
 	l.More = PageIdle
 	if len(st.items) != offset {
-		return
+		return false, true
 	}
 	if len(st.items) > 0 && len(st.index) != len(st.items) {
 		st.rebuildIndex()
@@ -1138,6 +1171,7 @@ func (l *tabList) applyMore(view, i, offset int, items []QueueRow, total int, er
 		// The list ended early: no further page is asked for.
 		st.total = len(st.items)
 	}
+	return true, true
 }
 
 // readTab reads tab t's streams again, as many items of each as it shows,
@@ -1145,7 +1179,7 @@ func (l *tabList) applyMore(view, i, offset int, items []QueueRow, total int, er
 // out follows it.
 func (q *QueueList) readTab(s *Store, t Tab) {
 	l := &q.tabs[t]
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil || t == TabActive {
 		return
 	}
@@ -1183,7 +1217,7 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 				break
 			}
 		}
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			l.busy = false
 			if gen < l.minReadGen {
 				// Pre-recovery / superseded read: do not overwrite newer state
@@ -1383,7 +1417,7 @@ func readStream(ctx context.Context, c *client.Client, i int, t Tab, offset, lim
 // count reads the counts of the Done and Failed tabs, the library summary
 // and the failed adds. One asked for while one is out follows it.
 func (q *QueueList) count(s *Store) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
@@ -1442,7 +1476,7 @@ func (q *QueueList) count(s *Store) {
 		failed := failedA + failedP + failedMV
 		failedErr := firstErr(errA, firstErr(errP, firstErr(errMV, firstErr(errDone, errFail))))
 		termSt := doneSt + failSt
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			q.countBusy, q.countsIn = false, true
 			if gen < q.minCountGen {
 				if q.countAgain {
@@ -1631,6 +1665,10 @@ func (s *Store) reconcileRecordsAfterSnapshot() {
 		q.count(s)
 		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
 			l := &q.tabs[t]
+			for i := range l.views {
+				l.views[i]++
+			}
+			l.More = PageIdle
 			l.minReadGen = l.readGen + 1
 			l.stale = true
 			q.readTab(s, t)
@@ -1652,8 +1690,13 @@ func (s *Store) recordsChanged() {
 		q.minCountGen = q.countGen + 1
 		q.count(s)
 		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
-			if q.tabs[t].read {
-				q.tabs[t].minReadGen = q.tabs[t].readGen + 1
+			l := &q.tabs[t]
+			for i := range l.views {
+				l.views[i]++
+			}
+			l.More = PageIdle
+			if l.read {
+				l.minReadGen = l.readGen + 1
 				q.readTab(s, t)
 			}
 		}

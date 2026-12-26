@@ -511,19 +511,42 @@ func (c *Client) SetHooksEnabled(ctx context.Context, on bool) (Hooks, error) {
 	return h, err
 }
 
+// PutHookOptions controls conditional HTTP preconditions on PUT /api/v1/hooks/{name}.
+type PutHookOptions struct {
+	// CreateOnly sends If-None-Match: * so the server returns 409 hook_exists
+	// if a webhook with the same name already exists.
+	CreateOnly bool
+	// IfMatch sends If-Match: "<revision>" so the server returns 409
+	// hook_conflict if the stored webhook changed concurrently (or 404 if deleted).
+	IfMatch string
+}
+
 // PutHook creates or changes the webhook hook name (PUT /api/v1/hooks/{name}).
 func (c *Client) PutHook(ctx context.Context, name string, w HookWrite) (HookEntry, error) {
-	var e HookEntry
-	err := c.do(ctx, http.MethodPut, "/api/v1/hooks/"+url.PathEscape(name), nil, w, &e)
-	return e, err
+	return c.PutHookWithOptions(ctx, name, w, PutHookOptions{})
 }
 
 // PutHookCreateOnly creates the webhook hook name only if it does not already
 // exist, sending If-None-Match: * so the server returns 409 hook_exists on
 // concurrent same-name creation instead of silently overwriting.
 func (c *Client) PutHookCreateOnly(ctx context.Context, name string, w HookWrite) (HookEntry, error) {
+	return c.PutHookWithOptions(ctx, name, w, PutHookOptions{CreateOnly: true})
+}
+
+// PutHookWithOptions writes the webhook hook name with optional conditional
+// concurrency headers (If-None-Match / If-Match).
+func (c *Client) PutHookWithOptions(ctx context.Context, name string, w HookWrite, opts PutHookOptions) (HookEntry, error) {
 	var e HookEntry
-	hdr := http.Header{"If-None-Match": []string{"*"}}
+	var hdr http.Header
+	if opts.CreateOnly || opts.IfMatch != "" {
+		hdr = http.Header{}
+		if opts.CreateOnly {
+			hdr.Set("If-None-Match", "*")
+		}
+		if opts.IfMatch != "" {
+			hdr.Set("If-Match", `"`+opts.IfMatch+`"`)
+		}
+	}
 	err := c.doWithHeaders(ctx, http.MethodPut, "/api/v1/hooks/"+url.PathEscape(name), nil, hdr, w, &e)
 	return e, err
 }

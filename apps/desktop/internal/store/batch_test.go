@@ -35,7 +35,7 @@ func TestBatchFollowsRunsNotHistoryOrFeedOrder(t *testing.T) {
 	}
 	second.Status = domain.JobFailed
 	s.upsert(second)
-	s.upsert(next)
+	s.upsert(domain.Job{ID: "d", Status: domain.JobQueued, Type: "album"})
 	if b := s.Batch(); b.Mixed || b.Total() != 1 || b.Completed != 0 || s.BatchProgress() != 0 {
 		t.Fatalf("previous batch leaked into a new queue: %+v", b)
 	}

@@ -1125,3 +1125,182 @@ func TestConnectionEditAwayAndBackKeepsInFlightTestAndBlocksApply(t *testing.T) 
 		t.Fatalf("Apply enabled after late failure of original in-flight test: ok=%v btn=%+v", ok, btn)
 	}
 }
+
+func TestHookReplaceTOCTOU409IfMatchPreservesRemoteSecretAndEntersConflict(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const (
+		revInitial    = "rev-initial-no-secret"
+		revWithSecret = "rev-b-with-secret"
+	)
+	var (
+		secretAdded   atomic.Bool
+		seenIfMatch   atomic.Value
+		putCalls      atomic.Int32
+		storedSecret  atomic.Value
+		preSaveGetHit atomic.Int32
+	)
+	storedSecret.Store("")
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/hooks": func(w http.ResponseWriter, r *http.Request) {
+			hasSecret := secretAdded.Load()
+			rev := revInitial
+			if hasSecret {
+				rev = revWithSecret
+			}
+			// On Client A's pre-save GET, return the initial (no-secret) revision
+			// and immediately simulate Client B adding a signing secret before A's PUT lands.
+			if preSaveGetHit.Add(1) == 1 {
+				secretAdded.Store(true)
+				storedSecret.Store("b-signing-key")
+			}
+			testkit.Reply(w, http.StatusOK, client.Hooks{
+				Enabled: true,
+				Entries: []client.HookEntry{{
+					Name: "alerts", Type: "webhook", Preset: "ntfy", Enabled: true,
+					Origin: "https://ntfy.example", Events: []string{"job_finished"},
+					HasSecret: hasSecret, Revision: rev,
+				}},
+			})
+		},
+		"PUT /api/v1/hooks/{name}": func(w http.ResponseWriter, r *http.Request) {
+			putCalls.Add(1)
+			ifMatch := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`)
+			if ifMatch != "" {
+				seenIfMatch.Store(ifMatch)
+				if secretAdded.Load() && ifMatch != revWithSecret {
+					testkit.Reply(w, http.StatusConflict, map[string]any{
+						"error": map[string]string{"code": "hook_conflict", "message": "alerts was changed"},
+					})
+					return
+				}
+			}
+			storedSecret.Store("")
+			testkit.Reply(w, http.StatusOK, client.HookEntry{
+				Name: r.PathValue("name"), Type: "webhook", Preset: "ntfy", Enabled: true,
+				Origin: "https://ntfy.example", Events: []string{"job_finished"},
+				Revision: "rev-after-overwrite",
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Server.HookPresets = []client.HookPreset{{
+		ID: "ntfy", Name: "ntfy", Kind: "notify", Events: []string{"job_finished"},
+		Fields: []client.HookField{{Key: "url", Label: "Topic URL"}},
+	}}
+	orig := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "ntfy", Enabled: true,
+		Origin: "https://ntfy.example", Events: []string{"job_finished"},
+		HasSecret: false, Revision: revInitial,
+	}
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{orig}}
+
+	tt := stillTester(a.View, 1280, 840)
+	defer tt.Close()
+	tt.Frame()
+
+	// Client A opens existing ntfy, clicks Replace, enters new topic URL, and saves.
+	a.openHookSheet(&orig, "")
+	a.hookAsk.replace = true
+	a.choosePreset(a.hookAsk, "ntfy")
+	a.hookAsk.fieldSigs["url"].Set("https://ntfy.example/a-replace")
+	tt.Frame()
+
+	a.saveHook(a.hookAsk)
+	run(func() bool { return !a.hookAsk.busy })
+	tt.Frame()
+
+	if got, _ := seenIfMatch.Load().(string); got != revInitial {
+		t.Fatalf("Replace PUT If-Match = %q, want %q", got, revInitial)
+	}
+	if putCalls.Load() != 1 {
+		t.Fatalf("putCalls = %d, want 1", putCalls.Load())
+	}
+	if a.hookAsk == nil || !a.hookAsk.open || a.hookAsk.conflictKind != "changed" {
+		t.Fatalf("409 hook_conflict did not enter conflict banner: %+v", a.hookAsk)
+	}
+	if got, _ := storedSecret.Load().(string); got != "b-signing-key" {
+		t.Fatalf("Client B signing secret was cleared: got %q", got)
+	}
+	if a.hookAsk.fieldSigs["url"].Peek() != "https://ntfy.example/a-replace" {
+		t.Fatalf("Client A draft URL was lost on conflict: %q", a.hookAsk.fieldSigs["url"].Peek())
+	}
+	if !tt.HasText(locales.ActionReload()) || !tt.HasText(locales.ActionOverwrite()) {
+		t.Fatalf("conflict banner missing Reload/Overwrite buttons; texts=%v", tt.Texts())
+	}
+}
+
+func TestHookConflictConsecutiveSamePresetReloadUpdatesRenderedOrigin(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(mode.DefaultSettings())
+	a.Store.Conn.Phase = client.Live
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Health = &client.Health{Status: "ok"}
+	a.Store.Server.HookPresets = []client.HookPreset{
+		{ID: "ntfy", Name: "ntfy", Kind: "notify", Events: []string{"job_finished"}, Fields: []client.HookField{{Key: "url", Label: "URL"}}},
+		{ID: "plex", Name: "Plex", Kind: "library", Events: []string{"job_finished"}, DebounceSeconds: 15, Fields: []client.HookField{{Key: "url", Label: "Server"}}},
+	}
+	origNtfy := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "ntfy", Enabled: true,
+		Origin: "https://ntfy.sh", Events: []string{"job_finished"}, Revision: "rev-1",
+	}
+	plexV1 := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "plex", Enabled: true,
+		Origin: "http://plex.local:32400", Events: []string{"job_finished"}, DebounceSeconds: 15, Revision: "rev-2",
+	}
+	plexV2 := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "plex", Enabled: true,
+		Origin: "http://new-server.local:32400", Events: []string{"job_finished"}, DebounceSeconds: 15, Revision: "rev-3",
+	}
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{origNtfy}}
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	// Open ntfy, then external change switches it to Plex (plex.local:32400).
+	a.openHookSheet(&origNtfy, "")
+	tt.Frame()
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{plexV1}}
+	bumpSignal(a.sig.revHooks)
+	a.Sync()
+	tt.Frame()
+
+	if err := tt.Click(locales.ActionReload()); err != nil {
+		t.Fatalf("first Reload (ntfy->plex v1): %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Plex · plex.local:32400") {
+		t.Fatalf("first Reload did not render plex.local:32400; texts=%v", tt.Texts())
+	}
+	if a.hookAsk.baseRev != "rev-2" {
+		t.Fatalf("first Reload baseRev = %q, want rev-2", a.hookAsk.baseRev)
+	}
+
+	// Second external change keeps Preset="plex" and updates Origin to new-server.local:32400.
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{plexV2}}
+	bumpSignal(a.sig.revHooks)
+	a.Sync()
+	tt.Frame()
+	if a.hookAsk.conflictKind != "changed" {
+		t.Fatalf("second same-preset external change did not surface conflict: %+v", a.hookAsk)
+	}
+
+	if err := tt.Click(locales.ActionReload()); err != nil {
+		t.Fatalf("second Reload (plex v1->plex v2): %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Plex · new-server.local:32400") {
+		t.Fatalf("second same-preset Reload did not rebuild hookForm with new-server.local:32400; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Plex · plex.local:32400") {
+		t.Fatalf("second same-preset Reload left stale plex.local:32400 rendered; texts=%v", tt.Texts())
+	}
+	if a.hookAsk.baseRev != "rev-3" {
+		t.Fatalf("second Reload baseRev = %q, want rev-3", a.hookAsk.baseRev)
+	}
+}

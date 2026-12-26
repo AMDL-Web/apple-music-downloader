@@ -71,12 +71,13 @@ func TestHooksListingHidesSecrets(t *testing.T) {
 	t.Parallel()
 	t.Run("configured entries", func(t *testing.T) {
 		disabled := false
+		notifyEntry := hooks.Entry{
+			Name: "notify", Type: "webhook", Events: []string{"job_finished"},
+			URL: "https://secret.example/token", Headers: map[string]string{"Authorization": "Bearer secret"},
+		}
 		deps := fillDeps(t, Deps{})
 		deps.Manager.SetHooks(hooks.NewDispatcher(hooks.Config{Enabled: true, Entries: []hooks.Entry{
-			{
-				Name: "notify", Type: "webhook", Events: []string{"job_finished"},
-				URL: "https://secret.example/token", Headers: map[string]string{"Authorization": "Bearer secret"},
-			},
+			notifyEntry,
 			{
 				Name: "cleanup", Enabled: &disabled, Type: "exec", Events: []string{"job_failed"}, JobTypes: []string{"album"},
 				Command: "secret-command --token abc", Workdir: "/secret/workdir",
@@ -93,7 +94,7 @@ func TestHooksListingHidesSecrets(t *testing.T) {
 		}
 		want := hooks.Listing{Enabled: true, Entries: []hooks.ListedEntry{
 			{Name: "notify", Enabled: true, Type: "webhook", Events: []string{"job_finished"}, JobTypes: []string{},
-				Method: "POST", Origin: "https://secret.example", HeaderNames: []string{"Authorization"}, MaxAttempts: 1},
+				Method: "POST", Origin: "https://secret.example", HeaderNames: []string{"Authorization"}, MaxAttempts: 1, Revision: hooks.EntryRevision(notifyEntry)},
 			{Name: "cleanup", Enabled: false, Type: "exec", Events: []string{"job_failed"}, JobTypes: []string{"album"}},
 		}}
 		if !reflect.DeepEqual(got, want) {
@@ -404,5 +405,104 @@ func TestHookCreateOnlyIfNoneMatchPreventsConcurrentOverwrite(t *testing.T) {
 	}
 	if okCount != 1 || conflictCount != 1 {
 		t.Fatalf("concurrent client.PutHookCreateOnly = (ok=%d, 409=%d), want (1, 1); errs=%v", okCount, conflictCount, errs)
+	}
+}
+
+func TestHookEditIfMatchProtectsConcurrentSecretAddition(t *testing.T) {
+	t.Parallel()
+	routes, store := hooksServer(t)
+	srv := httptest.NewServer(routes)
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create initial ntfy webhook without signing secret.
+	created, err := c.PutHookWithOptions(context.Background(), "alerts", client.HookWrite{
+		Preset: "ntfy",
+		Values: map[string]string{"server": "https://ntfy.example", "topic": "initial"},
+		Events: []string{"job_finished"},
+	}, client.PutHookOptions{CreateOnly: true})
+	if err != nil {
+		t.Fatalf("initial create: %v", err)
+	}
+	if created.Revision == "" {
+		t.Fatal("created hook missing Revision")
+	}
+
+	// Client A reads hooks before saving, observing revA (no secret).
+	listA, err := c.Hooks(context.Background())
+	if err != nil {
+		t.Fatalf("GET /hooks: %v", err)
+	}
+	var revA string
+	for _, e := range listA.Entries {
+		if e.Name == "alerts" {
+			revA = e.Revision
+			if e.HasSecret {
+				t.Fatal("initial hook unexpectedly had secret")
+			}
+		}
+	}
+	if revA == "" || revA != created.Revision {
+		t.Fatalf("listing revision = %q, want %q", revA, created.Revision)
+	}
+
+	// Between Client A's GET and PUT, Client B adds a signing secret via HTTP PUT.
+	secRec := requestJSON(t, routes, http.MethodPut, "/api/v1/hooks/alerts", `{"secret":"b-signing-key"}`)
+	if secRec.Code != http.StatusOK {
+		t.Fatalf("Client B secret update status = %d, body = %s", secRec.Code, secRec.Body.String())
+	}
+
+	// Client A submits a preset Replace with If-Match: revA (carrying no secret).
+	// Must be atomically rejected with 409 hook_conflict!
+	_, err = c.PutHookWithOptions(context.Background(), "alerts", client.HookWrite{
+		Preset: "ntfy",
+		Values: map[string]string{"server": "https://ntfy.example", "topic": "client-a-replace"},
+		Events: []string{"job_finished"},
+	}, client.PutHookOptions{IfMatch: revA})
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.Code != string(CodeHookConflict) {
+		t.Fatalf("Client A Replace with stale If-Match err = %v, want 409 %q", err, CodeHookConflict)
+	}
+
+	// Verify SQLite still holds Client B's signing secret and original target untouched.
+	_, _, rows, err := store.LoadHooksState(context.Background())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("LoadHooksState = %+v (err=%v)", rows, err)
+	}
+	stored, err := hooks.DecodeEntry(rows[0].EntryJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Secret != "b-signing-key" {
+		t.Fatalf("Client B's signing secret was lost: got %q", stored.Secret)
+	}
+	if !strings.Contains(stored.URL, "/initial") {
+		t.Fatalf("Client B's target URL was overwritten: got %q", stored.URL)
+	}
+
+	// Explicit Overwrite (empty IfMatch) succeeds.
+	if _, err := c.PutHookWithOptions(context.Background(), "alerts", client.HookWrite{
+		Preset: "ntfy",
+		Values: map[string]string{"server": "https://ntfy.example", "topic": "client-a-overwrite"},
+		Events: []string{"job_finished"},
+	}, client.PutHookOptions{}); err != nil {
+		t.Fatalf("explicit Overwrite without If-Match failed: %v", err)
+	}
+
+	// Delete then PUT with stale If-Match returns 404 hook_not_found (never resurrects).
+	if err := c.DeleteHook(context.Background(), "alerts"); err != nil {
+		t.Fatalf("DeleteHook: %v", err)
+	}
+	_, err = c.PutHookWithOptions(context.Background(), "alerts", client.HookWrite{
+		Preset: "ntfy",
+		Values: map[string]string{"server": "https://ntfy.example", "topic": "ghost"},
+		Events: []string{"job_finished"},
+	}, client.PutHookOptions{IfMatch: revA})
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != string(CodeHookNotFound) {
+		t.Fatalf("PUT with If-Match on deleted hook err = %v, want 404 %q", err, CodeHookNotFound)
 	}
 }

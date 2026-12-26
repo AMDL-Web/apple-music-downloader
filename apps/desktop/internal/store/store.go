@@ -214,10 +214,12 @@ type Store struct {
 	accountsInvSeq  uint64
 	everLive        bool
 
-	nextSeq    int
-	connGen    uint64
-	feedCursor int64
-	followers  map[string]context.CancelFunc
+	nextSeq     int
+	connGen     uint64
+	dbEpoch     uint64
+	snapshotSeq uint64
+	feedCursor  int64
+	followers   map[string]context.CancelFunc
 	// histories names the jobs whose follower read their events from the
 	// first one, for the activity log.
 	histories map[string]bool
@@ -267,10 +269,13 @@ type Store struct {
 	// A non-nil set tracks accepted jobs while a feed snapshot can still
 	// replace the list. It belongs to this connection attempt only.
 	submittedBeforeSnap map[string]struct{}
-	// deletedJobs tombstones job IDs removed via download_deleted (bounded
-	// FIFO) so delayed HTTP submit/reset/detail responses cannot resurrect a
-	// deleted job. Cleared on reset and confirmed DB CursorReset.
-	deletedJobs  map[string]struct{}
+	// deletedJobs tombstones job IDs removed via download_deleted or absent
+	// from a complete non-truncated snapshot (bounded FIFO) along with the
+	// monotonic deleteSeq at which each was removed, so delayed HTTP
+	// submit/reset/move/read/detail responses started before deletion cannot
+	// resurrect a deleted job. Cleared on reset and confirmed DB CursorReset.
+	deleteSeq    uint64
+	deletedJobs  map[string]uint64
 	deletedOrder []string
 }
 
@@ -280,13 +285,15 @@ func (s *Store) markJobDeleted(id string) {
 	if id == "" {
 		return
 	}
+	s.deleteSeq++
 	if s.deletedJobs == nil {
-		s.deletedJobs = make(map[string]struct{})
+		s.deletedJobs = make(map[string]uint64)
 	}
 	if _, ok := s.deletedJobs[id]; ok {
+		s.deletedJobs[id] = s.deleteSeq
 		return
 	}
-	s.deletedJobs[id] = struct{}{}
+	s.deletedJobs[id] = s.deleteSeq
 	s.deletedOrder = append(s.deletedOrder, id)
 	for len(s.deletedOrder) > maxDeletedJobs {
 		oldest := s.deletedOrder[0]
@@ -301,6 +308,14 @@ func (s *Store) isJobDeleted(id string) bool {
 	}
 	_, ok := s.deletedJobs[id]
 	return ok
+}
+
+func (s *Store) isJobDeletedSince(id string, sinceSeq uint64) bool {
+	if id == "" || len(s.deletedJobs) == 0 {
+		return false
+	}
+	seq, ok := s.deletedJobs[id]
+	return ok && seq > sinceSeq
 }
 
 func (s *Store) clearDeletedJobs() {
@@ -383,6 +398,8 @@ func (s *Store) reset() {
 	s.pendingDirectSubmits = nil
 	s.submittedBeforeSnap = nil
 	s.connGen++
+	s.dbEpoch++
+	s.snapshotSeq = 0
 	s.dirty = DirtyDelta{Domains: DirtyAll, AllJobs: true, Reset: true}
 }
 
@@ -560,6 +577,17 @@ func (s *Store) postIf(ctx context.Context, fn func()) {
 	})
 }
 
+// postEpoch posts fn unless ctx has ended or the backend database epoch has
+// advanced (via reset/Connect or confirmed DB CursorReset), preventing delayed
+// responses from a replaced database from mutating the new database's state.
+func (s *Store) postEpoch(ctx context.Context, epoch uint64, fn func()) {
+	s.post(func() {
+		if ctx.Err() == nil && s.dbEpoch == epoch {
+			s.runObserved(fn)
+		}
+	})
+}
+
 // postMaybeIf runs fn on the UI thread unless ctx has ended, requesting a
 // redraw only when fn reports that visible state changed.
 func (s *Store) postMaybeIf(ctx context.Context, fn func() bool) {
@@ -667,10 +695,10 @@ func (s *Store) follow(j *Job, history bool) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.followers[j.ID], s.histories[j.ID] = cancel, history
-	id, c := j.ID, s.client
+	id, c, epoch := j.ID, s.client, s.dbEpoch
 	go func() {
 		batcher := newSSEBatcher[decodedJobEvent](sseCoalesceInterval, func(batch []decodedJobEvent) {
-			s.postIf(ctx, func() {
+			s.postEpoch(ctx, epoch, func() {
 				s.applyDecodedEvents(id, batch)
 			})
 		})
@@ -678,7 +706,7 @@ func (s *Store) follow(j *Job, history bool) {
 			FromStart: history,
 			Detail: func(d client.DownloadDetail) {
 				batcher.flush()
-				s.postIf(ctx, func() { s.applyDetail(id, d) })
+				s.postEpoch(ctx, epoch, func() { s.applyDetail(id, d) })
 			},
 			Event: func(e domain.Event) {
 				batcher.push(decodeJobEvent(id, e))
@@ -686,7 +714,7 @@ func (s *Store) follow(j *Job, history bool) {
 		})
 		batcher.flush()
 		batcher.stop()
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			delete(s.followers, id)
 			delete(s.histories, id)
 			if errors.Is(err, client.ErrJobGone) {
@@ -740,19 +768,19 @@ func (s *Store) Retry(id string) {
 		s.DownloadRecord(domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}, j.Name())
 		return
 	}
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	if c == nil {
 		return
 	}
 	go func() {
 		a, err := c.Retry(ctx, id)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			switch {
 			case err != nil:
 				s.setNotice(err.Error(), true)
 			case a.Job != nil:
-				s.acceptJob(*a.Job)
-				if s.DetailID == id {
+				_, accepted := s.acceptJobSince(*a.Job, delSeq)
+				if accepted && s.DetailID == id {
 					s.OpenDetail(a.Job.ID)
 				}
 				s.setNotice(locales.StoreQueuedAgain(), false)
@@ -764,13 +792,13 @@ func (s *Store) Retry(id string) {
 }
 
 func (s *Store) act(id, okText string, call func(*client.Client, context.Context, string) error) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		err := call(c, ctx, id)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				s.setNotice(Reason(err), true)
 			} else {

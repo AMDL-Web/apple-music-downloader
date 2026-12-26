@@ -97,7 +97,7 @@ func (s *Store) WantTracks(j *Job) {
 		return
 	}
 	s.tracksRead[j.ID] = true
-	id, c, ctx, sem := j.ID, s.client, s.ctx, s.tracksSem
+	id, c, ctx, epoch, sem := j.ID, s.client, s.ctx, s.dbEpoch, s.tracksSem
 	go func() {
 		if sem != nil {
 			select {
@@ -108,7 +108,7 @@ func (s *Store) WantTracks(j *Job) {
 			}
 		}
 		d, err := c.Download(ctx, id)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			// The hero leaves its facts out rather than show an error.
 			if err == nil && s.byID[id] != nil {
 				s.applyDetail(id, d)

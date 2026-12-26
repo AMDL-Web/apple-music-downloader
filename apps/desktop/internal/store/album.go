@@ -419,10 +419,10 @@ func (s *Store) JobItems(id string) []domain.JobItem {
 	p := &s.Search.Album
 	if !p.read[id] && s.client != nil {
 		p.read[id] = true
-		c, ctx := s.client, s.ctx
+		c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 		go func() {
 			d, err := c.Download(ctx, id)
-			s.postIf(ctx, func() {
+			s.postEpoch(ctx, epoch, func() {
 				// The marks leave the tracks unmarked rather than show an error.
 				if err == nil {
 					s.Search.Album.items[id] = d.Items
@@ -552,7 +552,7 @@ func (s *Store) WatchRun(want bool) {
 	}
 	p.Run.Key, p.Run.OK = key, false
 	s.markDirty(DirtyAlbum)
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	go func() {
 		ctx2, cancel := context.WithTimeout(ctx, runWait)
 		defer cancel()
@@ -566,7 +566,7 @@ func (s *Store) WatchRun(want bool) {
 				}
 			}
 		}
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if q := &s.Search.Album; q.Run.Key == key && err == nil {
 				q.Run = PageRun{Key: key, Size: files.Size, Took: took, Storefront: files.Storefront, ALACDamage: files.ALACDamage, CodecFallback: files.CodecFallback, OK: true}
 				s.markDirty(DirtyAlbum)
@@ -586,7 +586,7 @@ func (s *Store) refreshDetailForRecord(kind domain.ResourceKind, id string) {
 	if j == nil || !j.Status.IsTerminal() || j.ResourceKind != kind || j.ResourceID != id {
 		return
 	}
-	jobID, c, ctx := j.ID, s.client, s.ctx
+	jobID, c, ctx, epoch := j.ID, s.client, s.ctx, s.dbEpoch
 	go func() {
 		ctx2, cancel := context.WithTimeout(ctx, runWait)
 		defer cancel()
@@ -594,7 +594,7 @@ func (s *Store) refreshDetailForRecord(kind domain.ResourceKind, id string) {
 		if err != nil {
 			return
 		}
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if cur := s.byID[jobID]; cur != nil && cur.Status.IsTerminal() {
 				s.applyDetail(jobID, d)
 				if jobID == s.DetailID && s.followers[jobID] == nil {
@@ -653,12 +653,12 @@ func (s *Store) RepairRecordALAC(kind domain.ResourceKind, id, songID string, do
 		return
 	}
 	s.setOptimisticALACRepairActivity(kind, id, true)
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	go func() {
 		ctx2, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		res, err := c.RepairRecordALAC(ctx2, kind, id, songID)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			s.setOptimisticALACRepairActivity(kind, id, false)
 			if err == nil {
 				if p := &s.Search.Album; p.ID == id && p.Kind() == kind {
