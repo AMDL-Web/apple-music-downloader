@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"runtime"
 	"testing"
 	"time"
 
@@ -320,6 +321,7 @@ func TestWallpaperPeekBlurConcurrentWithEnsureFull(t *testing.T) {
 			default:
 				_ = wc.hasSmall(e)
 				_ = wc.peekBlur(e, 12)
+				runtime.Gosched()
 			}
 		}
 	next:
