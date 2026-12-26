@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/constant"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -177,59 +180,111 @@ func structZhHantFieldIndex(st *ast.StructType) int {
 	return -1
 }
 
-func isFmtSprintfCall(fun ast.Expr) bool {
+type fallbackImporter struct {
+	base types.Importer
+}
+
+func (im fallbackImporter) Import(path string) (*types.Package, error) {
+	if pkg, err := im.base.Import(path); err == nil {
+		return pkg, nil
+	}
+	// Stub non-stdlib third-party packages (e.g. mygo/i18n, amdl/internal/*) so
+	// go/types still resolves every lexical scope, named type, struct field, and
+	// stdlib call across locales/*.go without external module loading overhead.
+	name := path
+	if idx := strings.LastIndex(path, "/"); idx >= 0 {
+		name = path[idx+1:]
+	}
+	return types.NewPackage(path, name), nil
+}
+
+func isStringBasicType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && (b.Info()&types.IsString != 0)
+}
+
+func isFmtSprintfCall(fun ast.Expr, info *types.Info) bool {
 	sel, ok := fun.(*ast.SelectorExpr)
 	if !ok || sel.Sel == nil || sel.Sel.Name != "Sprintf" {
 		return false
+	}
+	if obj := info.ObjectOf(sel.Sel); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "fmt" {
+		return true
 	}
 	pkg, ok := sel.X.(*ast.Ident)
 	return ok && pkg.Name == "fmt"
 }
 
-// collectZhHantSamplesFromAST extracts all zh-Hant strings across Go AST files:
-//   - pickLang(en, zhHans, zhHant, ja) 3rd argument (only fully static literals,
-//     concatenations, const/var/short-decl bindings, whitelisted fmt.Sprintf,
-//     and statically initialized zhHant struct fields)
-//   - keyed and positional struct literals with zhHant / ZhHant fields
-//   - map literals and index assignments keyed by "zh-Hant"
-//   - selector assignments x.zhHant = ...
+// collectZhHantSamplesFromAST uses go/types + go/ast to extract and verify all
+// zh-Hant strings across Go files with exact lexical scoping (types.Object) and
+// underlying type inspection (types.Underlying):
+//   - pickLang(en, zhHans, zhHant, ja) 3rd argument (only provably static
+//     strings, static concatenations with optional read-only function param
+//     placeholders, whitelisted fmt.Sprintf with static/read-only/non-string
+//     args, and statically initialized zhHant struct fields)
+//   - keyed and positional struct literals (named or anonymous) with zhHant fields
+//   - map literals and index assignments for any map[string]T (including named
+//     map types) keyed by "zh-Hant"
+//   - selector single and multi-value assignments targeting zhHant fields
 //   - full CaseClause.Body subtrees of case "zh-Hant": (excluding pickLang itself)
 //
-// Any dynamic or partially unresolvable expression in any of the above positions
-// is recorded in unresolved so refactors cannot silently blind the guard.
+// Any dynamic, multi-value-assigned, or partially unresolvable expression in
+// any of the above positions is recorded in unresolved so refactors cannot
+// silently blind the guard.
 func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (samples []zhHantSample, unresolved []string) {
-	// Pass 1: collect named struct types containing a zhHant field and all
-	// identifier bindings (const / var / := / =) across files.
-	namedStructIdx := map[string]int{}
-	identBindings := map[string][]ast.Expr{}
-
+	// Ensure pickLang is declared in synthetic single-file test fixtures so
+	// go/types resolves call arguments and lexical scopes cleanly.
+	typeFiles := append([]*ast.File(nil), files...)
+	hasPickLangDecl := false
 	for _, f := range files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			if fd, ok := n.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name != nil && fd.Name.Name == "pickLang" {
-				return false
+		for _, decl := range f.Decls {
+			if fd, ok := decl.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name != nil && fd.Name.Name == "pickLang" {
+				hasPickLangDecl = true
+				break
 			}
-			switch node := n.(type) {
-			case *ast.TypeSpec:
-				if st, ok := node.Type.(*ast.StructType); ok {
-					if idx := structZhHantFieldIndex(st); idx >= 0 {
-						namedStructIdx[node.Name.Name] = idx
-					}
-				}
-			case *ast.ValueSpec:
-				for i, name := range node.Names {
-					if i < len(node.Values) {
-						identBindings[name.Name] = append(identBindings[name.Name], node.Values[i])
-					}
-				}
-			case *ast.AssignStmt:
-				for i, lhs := range node.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && i < len(node.Rhs) {
-						identBindings[id.Name] = append(identBindings[id.Name], node.Rhs[i])
-					}
+		}
+	}
+	if !hasPickLangDecl {
+		stub, err := parser.ParseFile(fset, "_picklang_stub.go", "package locales\nfunc pickLang(en, zhHans, zhHant, ja string) string { return zhHant }\n", 0)
+		if err == nil {
+			typeFiles = append(typeFiles, stub)
+		}
+	}
+
+	info := &types.Info{
+		Types:      map[ast.Expr]types.TypeAndValue{},
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	conf := types.Config{
+		Importer:                 fallbackImporter{base: importer.Default()},
+		Error:                    func(error) {},
+		DisableUnusedImportCheck: true,
+	}
+	_, _ = conf.Check("locales", fset, typeFiles, info)
+
+	// Pass 1: collect exact per-types.Object bindings, dynamic/multi-value writes,
+	// and function parameter objects across all files (excluding pickLang itself).
+	objBindings := map[types.Object][]ast.Expr{}
+	objDynamicWrite := map[types.Object]bool{}
+	fieldDynamicWrite := map[types.Object]bool{}
+	paramObjs := map[types.Object]bool{}
+
+	recordFuncParams := func(ft *ast.FuncType) {
+		if ft == nil || ft.Params == nil {
+			return
+		}
+		for _, fl := range ft.Params.List {
+			for _, n := range fl.Names {
+				if obj := info.ObjectOf(n); obj != nil {
+					paramObjs[obj] = true
 				}
 			}
-			return true
-		})
+		}
 	}
 
 	locOf := func(pos token.Pos) string {
@@ -237,15 +292,83 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 		return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 	}
 
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.FuncDecl:
+				if node.Recv == nil && node.Name != nil && node.Name.Name == "pickLang" {
+					return false
+				}
+				recordFuncParams(node.Type)
+			case *ast.FuncLit:
+				recordFuncParams(node.Type)
+			case *ast.ValueSpec:
+				for i, name := range node.Names {
+					if name.Name == "_" {
+						continue
+					}
+					obj := info.ObjectOf(name)
+					if obj == nil {
+						continue
+					}
+					if len(node.Values) == len(node.Names) {
+						objBindings[obj] = append(objBindings[obj], node.Values[i])
+					} else if len(node.Values) > 0 {
+						objDynamicWrite[obj] = true
+					}
+				}
+			case *ast.AssignStmt:
+				if len(node.Lhs) == len(node.Rhs) {
+					for i, lhs := range node.Lhs {
+						if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
+							if obj := info.ObjectOf(id); obj != nil {
+								objBindings[obj] = append(objBindings[obj], node.Rhs[i])
+							}
+						}
+					}
+				} else {
+					// Multi-value assignment (e.g. a, b = pair() or _, v.zhHant = pair()):
+					// every non-blank LHS target receives a runtime-computed value.
+					for _, lhs := range node.Lhs {
+						switch l := lhs.(type) {
+						case *ast.Ident:
+							if l.Name != "_" {
+								if obj := info.ObjectOf(l); obj != nil {
+									objDynamicWrite[obj] = true
+								}
+							}
+						case *ast.SelectorExpr:
+							if isZhHantFieldName(l.Sel.Name) {
+								if fobj := info.ObjectOf(l.Sel); fobj != nil {
+									fieldDynamicWrite[fobj] = true
+								}
+								unresolved = append(unresolved, locOf(l.Pos()))
+							}
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+
+	isReadOnlyParam := func(obj types.Object) bool {
+		return obj != nil && paramObjs[obj] && len(objBindings[obj]) == 0 && !objDynamicWrite[obj]
+	}
+
 	// resolveStaticStrings succeeds (ok=true) ONLY when every component of expr
-	// is statically resolvable (or, inside a '+' concatenation alongside static
-	// string literals, a direct enclosing function parameter placeholder such as
-	// `version + " 新功能"`). Unknown function calls, dynamic concatenations, bare
-	// parameters, or identifiers with any dynamic assignment return (nil, false).
-	var resolveStaticStrings func(expr ast.Expr, seen map[string]bool, params map[string]bool, allowParamPlaceholder bool) ([]string, bool)
-	resolveStaticStrings = func(expr ast.Expr, seen map[string]bool, params map[string]bool, allowParamPlaceholder bool) ([]string, bool) {
+	// is provably static (or, inside a '+' concatenation alongside static string
+	// literals, an unmodified enclosing function parameter placeholder such as
+	// `version + " 新功能"`). Unknown function calls, dynamic concatenations,
+	// bare parameters, multi-value-assigned locals, or dynamic fmt.Sprintf args
+	// return (nil, false).
+	var resolveStaticStrings func(expr ast.Expr, seen map[types.Object]bool, allowParamPlaceholder bool) ([]string, bool)
+	resolveStaticStrings = func(expr ast.Expr, seen map[types.Object]bool, allowParamPlaceholder bool) ([]string, bool) {
 		if expr == nil {
 			return nil, false
+		}
+		if tv, ok := info.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+			return []string{constant.StringVal(tv.Value)}, true
 		}
 		switch e := expr.(type) {
 		case *ast.BasicLit:
@@ -258,13 +381,13 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 			}
 			return nil, false
 		case *ast.ParenExpr:
-			return resolveStaticStrings(e.X, seen, params, allowParamPlaceholder)
+			return resolveStaticStrings(e.X, seen, allowParamPlaceholder)
 		case *ast.BinaryExpr:
 			if e.Op != token.ADD {
 				return nil, false
 			}
-			l, okL := resolveStaticStrings(e.X, seen, params, true)
-			r, okR := resolveStaticStrings(e.Y, seen, params, true)
+			l, okL := resolveStaticStrings(e.X, seen, true)
+			r, okR := resolveStaticStrings(e.Y, seen, true)
 			if !okL || !okR || len(l) == 0 || len(r) == 0 {
 				return nil, false
 			}
@@ -276,24 +399,28 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 			}
 			return out, true
 		case *ast.Ident:
-			if seen[e.Name] {
+			obj := info.ObjectOf(e)
+			if obj == nil || seen[obj] || objDynamicWrite[obj] {
 				return nil, false
 			}
-			bindings := identBindings[e.Name]
+			if cObj, ok := obj.(*types.Const); ok && cObj.Val() != nil && cObj.Val().Kind() == constant.String {
+				return []string{constant.StringVal(cObj.Val())}, true
+			}
+			bindings := objBindings[obj]
 			if len(bindings) == 0 {
-				if allowParamPlaceholder && params[e.Name] {
+				if allowParamPlaceholder && isReadOnlyParam(obj) {
 					return []string{"%s"}, true
 				}
 				return nil, false
 			}
-			nextSeen := make(map[string]bool, len(seen)+1)
+			nextSeen := make(map[types.Object]bool, len(seen)+1)
 			for k, v := range seen {
 				nextSeen[k] = v
 			}
-			nextSeen[e.Name] = true
+			nextSeen[obj] = true
 			var out []string
 			for _, rhs := range bindings {
-				sub, ok := resolveStaticStrings(rhs, nextSeen, params, false)
+				sub, ok := resolveStaticStrings(rhs, nextSeen, false)
 				if !ok {
 					return nil, false
 				}
@@ -302,30 +429,36 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 			return out, len(out) > 0
 		case *ast.CallExpr:
 			// Only explicitly whitelisted fmt.Sprintf is permitted: its format
-			// string MUST be static, and any string-typed or nested call format
-			// arguments must also be checked/rejected if dynamically computed.
-			if !isFmtSprintfCall(e.Fun) || len(e.Args) == 0 {
+			// string MUST be static, and every format argument MUST be either:
+			//   (a) fully statically resolvable (and checked against glossary),
+			//   (b) a read-only enclosing function parameter, or
+			//   (c) a provably non-string type (e.g. int/float/Duration) with no
+			//       string sub-expression.
+			// Any dynamic string expression (e.g. "播放"+dyn(), dyn()) fails loud.
+			if !isFmtSprintfCall(e.Fun, info) || len(e.Args) == 0 {
 				return nil, false
 			}
-			fmtStrs, okFmt := resolveStaticStrings(e.Args[0], seen, params, false)
+			fmtStrs, okFmt := resolveStaticStrings(e.Args[0], seen, false)
 			if !okFmt || len(fmtStrs) == 0 {
 				return nil, false
 			}
 			out := append([]string(nil), fmtStrs...)
 			for _, arg := range e.Args[1:] {
-				if sub, ok := resolveStaticStrings(arg, seen, params, false); ok {
+				if sub, ok := resolveStaticStrings(arg, seen, false); ok {
 					out = append(out, sub...)
 					continue
 				}
-				// Plain non-string runtime parameters (e.g. count, name) are allowed
-				// as fmt.Sprintf format values; reject nested calls or dynamically
-				// assigned local variables that might inject unchecked localized text.
-				if _, isCall := arg.(*ast.CallExpr); isCall {
-					return nil, false
+				if id, ok := arg.(*ast.Ident); ok && isReadOnlyParam(info.ObjectOf(id)) {
+					continue
 				}
-				if id, isIdent := arg.(*ast.Ident); isIdent && len(identBindings[id.Name]) > 0 {
-					return nil, false
+				// Allow non-string runtime values (like int counts), rejecting any
+				// unresolved string or untyped/invalid expression (e.g. "播放"+dyn()).
+				if tv, ok := info.Types[arg]; ok && tv.Type != nil && !isStringBasicType(tv.Type) {
+					if b, okB := tv.Type.Underlying().(*types.Basic); okB && b.Kind() != types.Invalid {
+						continue
+					}
 				}
+				return nil, false
 			}
 			return out, true
 		}
@@ -345,8 +478,8 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 		return added
 	}
 
-	checkExpr := func(expr ast.Expr, params map[string]bool) {
-		strs, ok := resolveStaticStrings(expr, map[string]bool{}, params, false)
+	checkExpr := func(expr ast.Expr) {
+		strs, ok := resolveStaticStrings(expr, map[types.Object]bool{}, false)
 		if !ok {
 			unresolved = append(unresolved, locOf(expr.Pos()))
 			return
@@ -354,182 +487,114 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 		addSample(expr.Pos(), strs)
 	}
 
-	zhHantIndexForType := func(t ast.Expr) int {
-		switch tt := t.(type) {
-		case *ast.StructType:
-			return structZhHantFieldIndex(tt)
-		case *ast.Ident:
-			if idx, ok := namedStructIdx[tt.Name]; ok {
-				return idx
-			}
-		case *ast.StarExpr:
-			if id, ok := tt.X.(*ast.Ident); ok {
-				if idx, ok := namedStructIdx[id.Name]; ok {
-					return idx
-				}
-			}
-			if st, ok := tt.X.(*ast.StructType); ok {
-				return structZhHantFieldIndex(st)
+	structZhHantField := func(st *types.Struct) (int, types.Object) {
+		if st == nil {
+			return -1, nil
+		}
+		for i := range st.NumFields() {
+			f := st.Field(i)
+			if isZhHantFieldName(f.Name()) {
+				return i, f
 			}
 		}
-		return -1
+		return -1, nil
 	}
 
-	structFieldsChecked := 0
+	fieldCheckedCount := map[types.Object]int{}
 	inspectedLits := map[*ast.CompositeLit]bool{}
-	inspectStructLit := func(cl *ast.CompositeLit, posIdx int, params map[string]bool) {
-		if inspectedLits[cl] {
-			return
-		}
-		inspectedLits[cl] = true
-		for i, elt := range cl.Elts {
-			if kv, ok := elt.(*ast.KeyValueExpr); ok {
-				if keyID, ok := kv.Key.(*ast.Ident); ok && isZhHantFieldName(keyID.Name) {
-					structFieldsChecked++
-					checkExpr(kv.Value, params)
-				}
-			} else if posIdx >= 0 && i == posIdx {
-				structFieldsChecked++
-				checkExpr(elt, params)
-			}
-		}
-	}
 
-	type pickLangCall struct {
-		call   *ast.CallExpr
-		params map[string]bool
-	}
-	funcParamSet := func(ft *ast.FuncType) map[string]bool {
-		if ft == nil || ft.Params == nil {
-			return nil
-		}
-		m := map[string]bool{}
-		for _, fl := range ft.Params.List {
-			for _, n := range fl.Names {
-				m[n.Name] = true
-			}
-		}
-		return m
-	}
-
-	// Pass 2: collect struct fields, "zh-Hant" map entries, selector/map
-	// assignments, and full "zh-Hant" switch case subtrees across all files
-	// first so Pass 3 pickLang resolution is independent of declaration order.
-	var pickLangCalls []pickLangCall
-	var walkNode func(n ast.Node, params map[string]bool)
-	walkNode = func(n ast.Node, params map[string]bool) {
-		if n == nil {
-			return
-		}
-		if fd, ok := n.(*ast.FuncDecl); ok {
-			if fd.Recv == nil && fd.Name != nil && fd.Name.Name == "pickLang" {
-				return
-			}
-			walkNode(fd.Body, funcParamSet(fd.Type))
-			return
-		}
-		if fl, ok := n.(*ast.FuncLit); ok {
-			merged := map[string]bool{}
-			for k := range params {
-				merged[k] = true
-			}
-			for k := range funcParamSet(fl.Type) {
-				merged[k] = true
-			}
-			walkNode(fl.Body, merged)
-			return
-		}
-		ast.Inspect(n, func(cur ast.Node) bool {
-			if cur == nil {
+	// Pass 2: collect struct fields, map["zh-Hant"] entries (including named map
+	// types via Underlying()), selector/map assignments, and full case "zh-Hant"
+	// subtrees across all files before Pass 3 resolves pickLang call sites.
+	var pickLangCalls []*ast.CallExpr
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if fd, ok := n.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name != nil && fd.Name.Name == "pickLang" {
 				return false
 			}
-			if cur != n {
-				if _, isFD := cur.(*ast.FuncDecl); isFD {
-					walkNode(cur, params)
-					return false
-				}
-				if _, isFL := cur.(*ast.FuncLit); isFL {
-					walkNode(cur, params)
-					return false
-				}
-			}
-			switch node := cur.(type) {
+			switch node := n.(type) {
 			case *ast.CompositeLit:
-				// Direct struct literal (named or anonymous).
-				if idx := zhHantIndexForType(node.Type); idx >= 0 {
-					inspectStructLit(node, idx, params)
+				if inspectedLits[node] {
+					return true
 				}
-				// Slice / array / map whose element type is a struct with a zhHant field
-				// (covers untyped inner composite literals like []msg{{"a", "b", "c", "d"}}).
-				elemIdx := -1
-				switch ct := node.Type.(type) {
-				case *ast.ArrayType:
-					elemIdx = zhHantIndexForType(ct.Elt)
-				case *ast.MapType:
-					elemIdx = zhHantIndexForType(ct.Value)
+				inspectedLits[node] = true
+				tv := info.Types[node]
+				var underlying types.Type
+				if tv.Type != nil {
+					underlying = tv.Type.Underlying()
 				}
-				if elemIdx >= 0 {
-					for _, elt := range node.Elts {
-						val := elt
-						if kv, ok := elt.(*ast.KeyValueExpr); ok {
-							val = kv.Value
-						}
-						if inner, ok := val.(*ast.CompositeLit); ok && inner.Type == nil {
-							inspectStructLit(inner, elemIdx, params)
-						}
-					}
-				}
-				// Keyed zhHant field inside any untyped composite literal (e.g. map/slice elements).
-				if node.Type == nil && !inspectedLits[node] {
-					inspectedLits[node] = true
-					for _, elt := range node.Elts {
-						if kv, ok := elt.(*ast.KeyValueExpr); ok {
-							if keyID, ok := kv.Key.(*ast.Ident); ok && isZhHantFieldName(keyID.Name) {
-								structFieldsChecked++
-								checkExpr(kv.Value, params)
+				switch u := underlying.(type) {
+				case *types.Struct:
+					posIdx, fobj := structZhHantField(u)
+					if posIdx >= 0 {
+						for i, elt := range node.Elts {
+							if kv, ok := elt.(*ast.KeyValueExpr); ok {
+								if keyID, ok := kv.Key.(*ast.Ident); ok && isZhHantFieldName(keyID.Name) {
+									if fobj != nil {
+										fieldCheckedCount[fobj]++
+									}
+									checkExpr(kv.Value)
+								}
+							} else if i == posIdx {
+								if fobj != nil {
+									fieldCheckedCount[fobj]++
+								}
+								checkExpr(elt)
 							}
 						}
 					}
-				}
-				// Map literal entries keyed by "zh-Hant".
-				if _, isMap := node.Type.(*ast.MapType); isMap || node.Type == nil {
+				case *types.Map:
 					for _, elt := range node.Elts {
 						kv, ok := elt.(*ast.KeyValueExpr)
 						if !ok {
 							continue
 						}
-						keys, okKeys := resolveStaticStrings(kv.Key, map[string]bool{}, params, false)
+						keys, okKeys := resolveStaticStrings(kv.Key, map[types.Object]bool{}, false)
 						if !okKeys {
 							continue
 						}
 						for _, k := range keys {
 							if k == "zh-Hant" {
-								checkExpr(kv.Value, params)
+								checkExpr(kv.Value)
 								break
 							}
 						}
 					}
 				}
 			case *ast.AssignStmt:
-				for i, lhs := range node.Lhs {
-					if i >= len(node.Rhs) {
-						continue
+				if len(node.Lhs) == len(node.Rhs) {
+					for i, lhs := range node.Lhs {
+						switch l := lhs.(type) {
+						case *ast.SelectorExpr:
+							if isZhHantFieldName(l.Sel.Name) {
+								if fobj := info.ObjectOf(l.Sel); fobj != nil {
+									fieldCheckedCount[fobj]++
+								}
+								checkExpr(node.Rhs[i])
+							}
+						case *ast.IndexExpr:
+							keys, okKeys := resolveStaticStrings(l.Index, map[types.Object]bool{}, false)
+							if !okKeys {
+								continue
+							}
+							for _, k := range keys {
+								if k == "zh-Hant" {
+									checkExpr(node.Rhs[i])
+									break
+								}
+							}
+						}
 					}
-					switch l := lhs.(type) {
-					case *ast.SelectorExpr:
-						if isZhHantFieldName(l.Sel.Name) {
-							structFieldsChecked++
-							checkExpr(node.Rhs[i], params)
-						}
-					case *ast.IndexExpr:
-						keys, okKeys := resolveStaticStrings(l.Index, map[string]bool{}, params, false)
-						if !okKeys {
-							continue
-						}
-						for _, k := range keys {
-							if k == "zh-Hant" {
-								checkExpr(node.Rhs[i], params)
-								break
+				} else {
+					for _, lhs := range node.Lhs {
+						if l, ok := lhs.(*ast.IndexExpr); ok {
+							if keys, okKeys := resolveStaticStrings(l.Index, map[types.Object]bool{}, false); okKeys {
+								for _, k := range keys {
+									if k == "zh-Hant" {
+										unresolved = append(unresolved, locOf(l.Pos()))
+										break
+									}
+								}
 							}
 						}
 					}
@@ -537,7 +602,7 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 			case *ast.CaseClause:
 				isZhHantCase := false
 				for _, expr := range node.List {
-					keys, okKeys := resolveStaticStrings(expr, map[string]bool{}, params, false)
+					keys, okKeys := resolveStaticStrings(expr, map[types.Object]bool{}, false)
 					if !okKeys {
 						continue
 					}
@@ -554,15 +619,15 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 							switch sNode := cn.(type) {
 							case *ast.ReturnStmt:
 								for _, res := range sNode.Results {
-									checkExpr(res, params)
+									checkExpr(res)
 								}
 							case *ast.AssignStmt:
 								for _, rhs := range sNode.Rhs {
-									checkExpr(rhs, params)
+									checkExpr(rhs)
 								}
 							case *ast.ValueSpec:
 								for _, val := range sNode.Values {
-									checkExpr(val, params)
+									checkExpr(val)
 								}
 							}
 							return true
@@ -571,37 +636,36 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 				}
 			case *ast.CallExpr:
 				if ident, ok := node.Fun.(*ast.Ident); ok && ident.Name == "pickLang" && len(node.Args) == 4 {
-					pickLangCalls = append(pickLangCalls, pickLangCall{call: node, params: params})
+					pickLangCalls = append(pickLangCalls, node)
 				}
 			}
 			return true
 		})
 	}
-	for _, f := range files {
-		walkNode(f, nil)
-	}
 
 	// Pass 3: resolve pickLang 3rd arguments after all struct fields are collected.
-	for _, pc := range pickLangCalls {
-		arg := pc.call.Args[2]
-		if strs, ok := resolveStaticStrings(arg, map[string]bool{}, pc.params, false); ok {
+	for _, call := range pickLangCalls {
+		arg := call.Args[2]
+		if strs, ok := resolveStaticStrings(arg, map[types.Object]bool{}, false); ok {
 			if addSample(arg.Pos(), strs) == 0 {
-				// Allow explicit empty string literal ""; reject pure placeholder-only results.
-				hasNonEmptyOrEmptyLit := false
+				hasEmptyLit := false
 				for _, s := range strs {
 					if s == "" {
-						hasNonEmptyOrEmptyLit = true
+						hasEmptyLit = true
 						break
 					}
 				}
-				if !hasNonEmptyOrEmptyLit {
+				if !hasEmptyLit {
 					unresolved = append(unresolved, locOf(arg.Pos()))
 				}
 			}
 			continue
 		}
-		if sel, ok := arg.(*ast.SelectorExpr); ok && isZhHantFieldName(sel.Sel.Name) && structFieldsChecked > 0 {
-			continue
+		if sel, ok := arg.(*ast.SelectorExpr); ok && isZhHantFieldName(sel.Sel.Name) {
+			fobj := info.ObjectOf(sel.Sel)
+			if fobj != nil && fieldCheckedCount[fobj] > 0 && !fieldDynamicWrite[fobj] {
+				continue
+			}
 		}
 		unresolved = append(unresolved, locOf(arg.Pos()))
 	}
@@ -766,6 +830,13 @@ func f(lang string, short bool) string {
 }`,
 			wantTerm: "播放列表",
 		},
+		{
+			name: "named_map_type_zhhant_literal",
+			src: `package locales
+type langMap map[string]string
+var labels = langMap{"en": "Playlist", "zh-Hans": "播放列表", "zh-Hant": "播放列表"}`,
+			wantTerm: "播放列表",
+		},
 	}
 
 	for _, tc := range cases {
@@ -823,6 +894,36 @@ func dynR2() string { return "" }
 var good = probe{en: "ok", zhHans: "好", zhHant: "好", ja: "良"}
 func f() string {
 	v := probe{en: "a", zhHans: "b", zhHant: dynR2(), ja: "d"}
+	return pickLang(v.en, v.zhHans, v.zhHant, v.ja)
+}`,
+		},
+		{
+			name: "fmt_sprintf_dynamic_concat_arg",
+			src: `package locales
+import "fmt"
+func dyn() string { return "" }
+func f() string { return pickLang("a", "b", fmt.Sprintf("更新%s", "播放"+dyn()), "d") }`,
+		},
+		{
+			name: "param_same_name_as_other_func_local",
+			src: `package locales
+func unrelated() {
+	label := "播放清單"
+	_ = label
+}
+func f(label string) string {
+	return pickLang("a", "b", label, "d")
+}`,
+		},
+		{
+			name: "multi_value_assign_to_struct_zhhant_field",
+			src: `package locales
+type probe struct { en, zhHans, zhHant, ja string }
+func pair() (int, string) { return 0, "" }
+var clean = probe{en: "ok", zhHans: "好", zhHant: "好", ja: "良"}
+func f() string {
+	var v probe
+	_, v.zhHant = pair()
 	return pickLang(v.en, v.zhHans, v.zhHant, v.ja)
 }`,
 		},

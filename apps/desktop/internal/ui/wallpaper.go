@@ -148,9 +148,13 @@ type wallpaperEntry struct {
 	loaded             bool
 }
 
-// sidebarStripWorstColors computes the ~98th / ~2nd percentile bright and dark
-// tones visible strictly behind the left sidebar (width sideW) for a Cover-fit
-// viewport of size winW x winH using ent.small (zero FBOs, sub-50µs).
+// sidebarStripWorstColors computes the strictest local horizontal text-run
+// window luminance (brightest and darkest ~44x16 DIP sub-row window) visible
+// strictly behind the left sidebar (width sideW) for a Cover-fit viewport of
+// size winW x winH using ent.small (zero FBOs, sub-60µs). Using local row
+// windows instead of a whole-sidebar percentile ensures a single-row opposing
+// patch (e.g. 132x34 DIP behind one nav item) is never washed out by the rest
+// of the sidebar.
 func sidebarStripWorstColors(small []float32, sw, sh int, winW, winH, sideW float32) (bright, dark style.Color, ok bool) {
 	if len(small) < 3 || sw <= 0 || sh <= 0 || sw*sh*3 > len(small) {
 		return style.Color{}, style.Color{}, false
@@ -173,14 +177,17 @@ func sidebarStripWorstColors(small []float32, sw, sh int, winW, winH, sideW floa
 	offX := (fsw*scale - winW) * 0.5 * inv
 	offY := (fsh*scale - winH) * 0.5 * inv
 
-	const cols, rows = 12, 32
-	type sample struct {
-		lum     float64
+	// Adaptive grid with <= 16 DIP vertical spacing and <= 15 DIP horizontal
+	// spacing so even a 34 DIP tall single-row nav patch hits >= 2 full rows
+	// across 800p, 1080p, 1440p, and 4K viewports.
+	cols := max(8, min(24, int(math.Ceil(float64(sideW)/14.5))))
+	rows := max(16, min(96, int(math.Ceil(float64(winH)/16.0))))
+	type rgbSample struct {
 		r, g, b float32
 	}
-	samples := make([]sample, 0, cols*rows)
+	grid := make([]rgbSample, cols*rows)
 	for gy := range rows {
-		vy := (float32(gy) + 0.5) * winH / rows
+		vy := (float32(gy) + 0.5) * winH / float32(rows)
 		sy := int(math.Floor(float64(vy*inv + offY)))
 		if sy < 0 {
 			sy = 0
@@ -189,7 +196,7 @@ func sidebarStripWorstColors(small []float32, sw, sh int, winW, winH, sideW floa
 		}
 		rowOff := sy * sw
 		for gx := range cols {
-			vx := (float32(gx) + 0.5) * sideW / cols
+			vx := (float32(gx) + 0.5) * sideW / float32(cols)
 			sx := int(math.Floor(float64(vx*inv + offX)))
 			if sx < 0 {
 				sx = 0
@@ -197,33 +204,49 @@ func sidebarStripWorstColors(small []float32, sw, sh int, winW, winH, sideW floa
 				sx = sw - 1
 			}
 			o := (rowOff + sx) * 3
-			r, g, b := small[o], small[o+1], small[o+2]
-			c := style.RGB(uint8(r*255+0.5), uint8(g*255+0.5), uint8(b*255+0.5))
-			samples = append(samples, sample{lum: luminance(c), r: r, g: g, b: b})
+			grid[gy*cols+gx] = rgbSample{r: small[o], g: small[o+1], b: small[o+2]}
 		}
 	}
-	if len(samples) == 0 {
-		return style.Color{}, style.Color{}, false
-	}
-	for i := 1; i < len(samples); i++ {
-		cur := samples[i]
-		j := i - 1
-		for j >= 0 && samples[j].lum > cur.lum {
-			samples[j+1] = samples[j]
-			j--
-		}
-		samples[j+1] = cur
-	}
+	// Slide a 3x1 horizontal text-run window (~44 DIP wide x <=16 DIP tall)
+	// across every row behind the sidebar and take the brightest & darkest
+	// windows.
+	winWCols := min(3, cols)
 	toColor := func(r, g, b float32) style.Color {
 		clamp := func(v float32) uint8 { return uint8(math.Round(max(0, min(1, float64(v))) * 255)) }
 		return style.RGB(clamp(r), clamp(g), clamp(b))
 	}
-	// ~2nd / ~98th percentile (~7 cells out of 384) catches localized patches
-	// behind even 1-2 navigation rows while ignoring single-pixel noise.
-	tail := len(samples) / 50
-	sLo := samples[tail]
-	sHi := samples[len(samples)-1-tail]
-	return toColor(sHi.r, sHi.g, sHi.b), toColor(sLo.r, sLo.g, sLo.b), true
+	var (
+		bestBright, bestDark style.Color
+		maxLum               = -1.0
+		minLum               = 2.0
+		invWin               = 1 / float32(winWCols)
+	)
+	for gy := range rows {
+		rowBase := gy * cols
+		for gx := 0; gx <= cols-winWCols; gx++ {
+			var r, g, b float32
+			for dx := range winWCols {
+				s := grid[rowBase+gx+dx]
+				r += s.r
+				g += s.g
+				b += s.b
+			}
+			c := toColor(r*invWin, g*invWin, b*invWin)
+			lum := luminance(c)
+			if lum > maxLum {
+				maxLum = lum
+				bestBright = c
+			}
+			if lum < minLum {
+				minLum = lum
+				bestDark = c
+			}
+		}
+	}
+	if maxLum < 0 {
+		return style.Color{}, style.Color{}, false
+	}
+	return bestBright, bestDark, true
 }
 
 func populateWallpaperStats(ent *wallpaperEntry) {
@@ -810,12 +833,14 @@ func (wc *wallpaperCache) entryKey(ent *wallpaperEntry) string {
 }
 
 // wallpaperInflight tracks a single active fetch/decode attempt per cache key.
-// Each attempt owns a unique monotonic request ID and separates current active
-// subscribers from abandoned subscribers (after clearError) so revisiting a URL
-// while a stale attempt is still in flight triggers a clean retry if the old
-// attempt fails, without ever leaving unbounded per-URL tombstones.
+// Each attempt owns a unique monotonic request ID, a cancelable context, and
+// separates current active subscribers from abandoned subscribers (after
+// clearError) so revisiting a URL while a stale attempt is still in flight
+// triggers a clean retry if the old attempt fails, while evicting oldest
+// abandoned entries to keep inflight strictly bounded (<= wallpaperCacheKeep).
 type wallpaperInflight struct {
 	id            uint64
+	cancel        context.CancelFunc
 	abandoned     bool
 	reattached    bool
 	subs          []func()
@@ -829,15 +854,16 @@ type wallpaperInflight struct {
 // images and Album Glass cover bitmaps along with high-precision float32
 // thumbnails for zero-banding 16-bit Gaussian blur rendering.
 type wallpaperCache struct {
-	mu        sync.Mutex
-	nextReqID uint64
-	entries   map[string]*wallpaperEntry
-	order     []string
-	fullOrder []string
-	inflight  map[string]*wallpaperInflight
-	lastErr   map[string]string
-	errOrder  []string
-	client    *http.Client
+	mu            sync.Mutex
+	nextReqID     uint64
+	entries       map[string]*wallpaperEntry
+	order         []string
+	fullOrder     []string
+	inflight      map[string]*wallpaperInflight
+	inflightOrder []string
+	lastErr       map[string]string
+	errOrder      []string
+	client        *http.Client
 }
 
 func newWallpaperCache() *wallpaperCache {
@@ -849,11 +875,18 @@ func newWallpaperCache() *wallpaperCache {
 	}
 }
 
-func (wc *wallpaperCache) setErrLocked(key, errText string) {
+func (wc *wallpaperCache) touchErrLocked(key string) {
 	if idx := slices.Index(wc.errOrder, key); idx >= 0 {
+		if idx == len(wc.errOrder)-1 {
+			return
+		}
 		wc.errOrder = slices.Delete(wc.errOrder, idx, idx+1)
 	}
 	wc.errOrder = append(wc.errOrder, key)
+}
+
+func (wc *wallpaperCache) setErrLocked(key, errText string) {
+	wc.touchErrLocked(key)
 	wc.lastErr[key] = errText
 	for len(wc.errOrder) > wallpaperCacheKeep {
 		old := wc.errOrder[0]
@@ -870,6 +903,54 @@ func (wc *wallpaperCache) deleteErrLocked(key string) {
 	if idx := slices.Index(wc.errOrder, key); idx >= 0 {
 		wc.errOrder = slices.Delete(wc.errOrder, idx, idx+1)
 	}
+}
+
+func (wc *wallpaperCache) removeInflightLocked(key string) {
+	delete(wc.inflight, key)
+	if idx := slices.Index(wc.inflightOrder, key); idx >= 0 {
+		wc.inflightOrder = slices.Delete(wc.inflightOrder, idx, idx+1)
+	}
+}
+
+// putInflightLocked registers req for key while keeping len(wc.inflight) <=
+// wallpaperCacheKeep by canceling and detaching the oldest abandoned in-flight
+// requests first (falling back to oldest in-flight if all are non-abandoned).
+func (wc *wallpaperCache) putInflightLocked(key string, req *wallpaperInflight) (canceled []context.CancelFunc) {
+	if idx := slices.Index(wc.inflightOrder, key); idx >= 0 {
+		wc.inflightOrder = slices.Delete(wc.inflightOrder, idx, idx+1)
+	}
+	wc.inflight[key] = req
+	wc.inflightOrder = append(wc.inflightOrder, key)
+	for len(wc.inflightOrder) > wallpaperCacheKeep {
+		evictIdx := -1
+		for i, k := range wc.inflightOrder {
+			if k == key {
+				continue
+			}
+			if r := wc.inflight[k]; r != nil && r.abandoned && !r.reattached {
+				evictIdx = i
+				break
+			}
+		}
+		if evictIdx < 0 {
+			for i, k := range wc.inflightOrder {
+				if k != key {
+					evictIdx = i
+					break
+				}
+			}
+		}
+		if evictIdx < 0 {
+			break
+		}
+		oldKey := wc.inflightOrder[evictIdx]
+		wc.inflightOrder = slices.Delete(wc.inflightOrder, evictIdx, evictIdx+1)
+		if oldReq := wc.inflight[oldKey]; oldReq != nil && oldReq.cancel != nil {
+			canceled = append(canceled, oldReq.cancel)
+		}
+		delete(wc.inflight, oldKey)
+	}
+	return canceled
 }
 
 func (wc *wallpaperCache) clearError(key string) {
@@ -902,6 +983,9 @@ func (wc *wallpaperCache) getCached(key string) (*wallpaperEntry, string) {
 	wc.mu.Lock()
 	ent := wc.entries[key]
 	errText := wc.lastErr[key]
+	if ent == nil && errText != "" {
+		wc.touchErrLocked(key)
+	}
 	wc.mu.Unlock()
 	if ent != nil {
 		return ent, ""
@@ -909,17 +993,19 @@ func (wc *wallpaperCache) getCached(key string) (*wallpaperEntry, string) {
 	return nil, errText
 }
 
-func (wc *wallpaperCache) runFetch(key string, req *wallpaperInflight, fetchURL string, fetchFn func(context.Context, string) ([]byte, error), needFull bool) {
-	ent := wc.fetch(fetchURL, fetchFn, needFull)
+func (wc *wallpaperCache) runFetch(key string, req *wallpaperInflight, ctx context.Context, fetchURL string, fetchFn func(context.Context, string) ([]byte, error), needFull bool) {
+	ent := wc.fetchWithContext(ctx, fetchURL, fetchFn, needFull)
 	if ent != nil {
 		ent.fetchURL = fetchURL
 		ent.fetchFn = fetchFn
 	}
 	wc.mu.Lock()
 	active := wc.inflight[key] == req
+	reqCancel := req.cancel
 	var (
 		notify        []func()
 		retryReq      *wallpaperInflight
+		retryCtx      context.Context
 		retryFetchURL string
 		retryFetchFn  func(context.Context, string) ([]byte, error)
 		retryNeedFull bool
@@ -928,7 +1014,7 @@ func (wc *wallpaperCache) runFetch(key string, req *wallpaperInflight, fetchURL 
 		wc.deleteErrLocked(key)
 		wc.putLocked(key, ent)
 		if active {
-			delete(wc.inflight, key)
+			wc.removeInflightLocked(key)
 		}
 		notify = append(notify, req.subs...)
 		notify = append(notify, req.abandonedSubs...)
@@ -941,8 +1027,11 @@ func (wc *wallpaperCache) runFetch(key string, req *wallpaperInflight, fetchURL 
 		retryFetchURL = req.fetchURL
 		retryFetchFn = req.fetchFn
 		retryNeedFull = req.needFull
+		var retryCancel context.CancelFunc
+		retryCtx, retryCancel = context.WithCancel(context.Background())
 		retryReq = &wallpaperInflight{
 			id:       wc.nextReqID,
+			cancel:   retryCancel,
 			subs:     req.subs,
 			fetchFn:  retryFetchFn,
 			fetchURL: retryFetchURL,
@@ -952,7 +1041,7 @@ func (wc *wallpaperCache) runFetch(key string, req *wallpaperInflight, fetchURL 
 		notify = append(notify, req.abandonedSubs...)
 	} else {
 		if active {
-			delete(wc.inflight, key)
+			wc.removeInflightLocked(key)
 			if !req.abandoned {
 				errText := "load failed"
 				if ent != nil && ent.err != "" {
@@ -965,8 +1054,11 @@ func (wc *wallpaperCache) runFetch(key string, req *wallpaperInflight, fetchURL 
 		notify = append(notify, req.abandonedSubs...)
 	}
 	wc.mu.Unlock()
+	if reqCancel != nil {
+		reqCancel()
+	}
 	if retryReq != nil {
-		go wc.runFetch(key, retryReq, retryFetchURL, retryFetchFn, retryNeedFull)
+		go wc.runFetch(key, retryReq, retryCtx, retryFetchURL, retryFetchFn, retryNeedFull)
 	}
 	for _, cb := range notify {
 		if cb != nil {
@@ -1003,6 +1095,7 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 		return ent, ""
 	}
 	if errText := wc.lastErr[key]; errText != "" {
+		wc.touchErrLocked(key)
 		wc.mu.Unlock()
 		return nil, errText
 	}
@@ -1026,8 +1119,10 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 		return nil, ""
 	}
 	wc.nextReqID++
+	ctx, cancel := context.WithCancel(context.Background())
 	req := &wallpaperInflight{
 		id:       wc.nextReqID,
+		cancel:   cancel,
 		fetchFn:  fetchFn,
 		fetchURL: fetchURL,
 		needFull: needFull,
@@ -1035,10 +1130,13 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 	if onReady != nil {
 		req.subs = []func(){onReady}
 	}
-	wc.inflight[key] = req
+	evictedCancels := wc.putInflightLocked(key, req)
 	wc.mu.Unlock()
 
-	go wc.runFetch(key, req, fetchURL, fetchFn, needFull)
+	for _, cfn := range evictedCancels {
+		cfn()
+	}
+	go wc.runFetch(key, req, ctx, fetchURL, fetchFn, needFull)
 	return nil, ""
 }
 
@@ -1078,9 +1176,12 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 	if onReady != nil {
 		req.subs = []func(){onReady}
 	}
-	wc.inflight[key] = req
+	evictedCancels := wc.putInflightLocked(key, req)
 	wc.mu.Unlock()
 
+	for _, cfn := range evictedCancels {
+		cfn()
+	}
 	go func() {
 		ent, err := decodeWallpaperEntry(raw, needFull)
 		if err != nil {
@@ -1092,7 +1193,7 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 		active := wc.inflight[key] == req
 		var notify []func()
 		if active {
-			delete(wc.inflight, key)
+			wc.removeInflightLocked(key)
 		}
 		if wc.hasImageLocked(ent) {
 			wc.deleteErrLocked(key)
@@ -1391,9 +1492,12 @@ func (wc *wallpaperCache) putLocked(key string, ent *wallpaperEntry) {
 	}
 }
 
-func (wc *wallpaperCache) fetchRaw(rawURL string, fetchFn func(context.Context, string) ([]byte, error)) ([]byte, error) {
+func (wc *wallpaperCache) fetchRawWithContext(parent context.Context, rawURL string, fetchFn func(context.Context, string) ([]byte, error)) ([]byte, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
 	if fetchFn != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 		raw, err := fetchFn(ctx, rawURL)
 		cancel()
 		if err != nil {
@@ -1404,7 +1508,13 @@ func (wc *wallpaperCache) fetchRaw(rawURL string, fetchFn func(context.Context, 
 		}
 		return raw, nil
 	}
-	resp, err := wc.client.Get(rawURL)
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := wc.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -1422,12 +1532,16 @@ func (wc *wallpaperCache) fetchRaw(rawURL string, fetchFn func(context.Context, 
 	return raw, nil
 }
 
+func (wc *wallpaperCache) fetchRaw(rawURL string, fetchFn func(context.Context, string) ([]byte, error)) ([]byte, error) {
+	return wc.fetchRawWithContext(context.Background(), rawURL, fetchFn)
+}
+
 type wallpaperStatusError struct{ status string }
 
 func (e *wallpaperStatusError) Error() string { return e.status }
 
-func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string) ([]byte, error), needFull bool) *wallpaperEntry {
-	raw, err := wc.fetchRaw(url, fetchFn)
+func (wc *wallpaperCache) fetchWithContext(ctx context.Context, url string, fetchFn func(context.Context, string) ([]byte, error), needFull bool) *wallpaperEntry {
+	raw, err := wc.fetchRawWithContext(ctx, url, fetchFn)
 	if err != nil {
 		return &wallpaperEntry{err: err.Error(), loaded: true}
 	}
@@ -2210,6 +2324,7 @@ func (a *App) wallpaperLayer() {
 		const maxSharpOutgoing = 4
 		type wallOutLayer struct {
 			id          wallID
+			url         string // sharp album template URL pinned by pinnedHolds when blur == 0
 			img         ui.ImageSource
 			ent         *wallpaperEntry
 			startWeight float32
@@ -2225,9 +2340,11 @@ func (a *App) wallpaperLayer() {
 		var (
 			alive            = true
 			heldRel          func()
-			outgoingHolds    []func()
+			heldURL          string
+			pinnedHolds      = map[string]func(){}
 			heldSig          *ui.Signal[ui.ImageSource]
 			currID           wallID
+			currURL          string
 			lastTarget       wallTarget
 			clearWallpaper   func()
 			fadeOutWallpaper func()
@@ -2238,6 +2355,7 @@ func (a *App) wallpaperLayer() {
 		)
 		type pendingCover struct {
 			id      wallID
+			url     string
 			img     ui.ImageSource
 			ent     *wallpaperEntry
 			initial bool
@@ -2252,18 +2370,21 @@ func (a *App) wallpaperLayer() {
 				bumpSignal(blurRev)
 			})
 		}
-		present := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
+		present := func(id wallID, coverURL string, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
 			if !alive {
 				return
 			}
-			// Preserve an existing WallpaperEntry / ImageSource for the same target
-			// so sharp heldSigRef updates never clobber decoded luminance stats.
+			// Preserve an existing WallpaperEntry / ImageSource / URL for the same
+			// target so sharp heldSigRef updates never clobber decoded stats.
 			if curP := pending.Peek(); curP != nil && curP.id == id {
 				if ent == nil && curP.ent != nil {
 					ent = curP.ent
 				}
 				if img == nil && curP.img != nil {
 					img = curP.img
+				}
+				if coverURL == "" && curP.url != "" {
+					coverURL = curP.url
 				}
 			}
 			if ent == nil {
@@ -2275,7 +2396,7 @@ func (a *App) wallpaperLayer() {
 					}
 				}
 			}
-			pending.Set(&pendingCover{id, img, ent, initial})
+			pending.Set(&pendingCover{id, coverURL, img, ent, initial})
 		}
 
 		// Seed initial wallpaper state before creating signals so frame 1 paints
@@ -2326,7 +2447,7 @@ func (a *App) wallpaperLayer() {
 									a.setWallpaperErr("", "")
 								}
 								bumpSignal(blurRev)
-								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+								present(wallID{mode: cur.mode, key: cur.key}, "", a.wallpapers.entryImage(ready), ready, false)
 							} else if errText != "" {
 								if clearWallpaper != nil {
 									clearWallpaper()
@@ -2350,7 +2471,7 @@ func (a *App) wallpaperLayer() {
 						if a.wallpapers.requestBlur(ent, initBlur, blurDone) == nil {
 							c.Post(func() {
 								if alive {
-									present(id, img, ent, true)
+									present(id, "", img, ent, true)
 								}
 							})
 							return
@@ -2382,7 +2503,7 @@ func (a *App) wallpaperLayer() {
 						if cur.mode == "album" && cur.key == initTarget.key {
 							ready, errText := a.wallpapers.getCached(cacheKey)
 							if a.wallpapers.hasImage(ready) {
-								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+								present(wallID{mode: cur.mode, key: cur.key}, cur.url, a.wallpapers.entryImage(ready), ready, false)
 								if a.wallpapers.entryStats(ready).hasStats {
 									bumpSignal(a.sig.revWallpaper)
 								}
@@ -2421,7 +2542,7 @@ func (a *App) wallpaperLayer() {
 				var sharp ui.ImageSource
 				if initBlur <= 0 {
 					sig, rel := a.holdArt(initTarget.url, 600)
-					heldSig, heldRel = sig, rel
+					heldSig, heldRel, heldURL = sig, rel, initTarget.url
 					initHeld = sig
 					if sig != nil {
 						sharp = sig.Peek()
@@ -2443,17 +2564,19 @@ func (a *App) wallpaperLayer() {
 						if a.wallpapers.requestBlur(ent, initBlur, blurDone) == nil {
 							c.Post(func() {
 								if alive {
-									present(id, sharp, ent, true)
+									present(id, initTarget.url, sharp, ent, true)
 								}
 							})
 							return
 						}
 					}
 					currID = id
+					currURL = initTarget.url
 					initImg = sharp
 					initEnt = ent
 				} else if sharp != nil && initBlur <= 0 {
 					currID = id
+					currURL = initTarget.url
 					initImg = sharp
 				}
 			}
@@ -2589,26 +2712,79 @@ func (a *App) wallpaperLayer() {
 			return rk.Ground.Alpha(dim)
 		})
 
-		releaseOutgoingHolds := func() {
-			for _, rel := range outgoingHolds {
-				if rel != nil {
-					rel()
+		// syncSharpHolds reconciles 1:1 slot-owned artwork holds for every sharp
+		// album layer currently displayed on screen (curr + active outgoing slots,
+		// excluding heldURL which is already pinned by the active target hold).
+		// Acquires new holds before releasing removed ones so no live bitmap ever
+		// transiently drops to 0 holders, and immediately frees holds for layers
+		// that are replaced, cleared, or never entered a transition.
+		syncSharpHolds := func() {
+			var want map[string]struct{}
+			if alive && blurMemo.Peek() <= 0 {
+				if currURL != "" && currImgSig.Peek() != nil && currURL != heldURL {
+					if want == nil {
+						want = map[string]struct{}{}
+					}
+					want[currURL] = struct{}{}
+				}
+				out := outLayersSig.Peek()
+				for i := range out.n {
+					if u := out.items[i].url; u != "" && out.items[i].img != nil && u != heldURL {
+						if want == nil {
+							want = map[string]struct{}{}
+						}
+						want[u] = struct{}{}
+					}
 				}
 			}
-			outgoingHolds = nil
-		}
-		releaseActiveHold := func(keepForCrossfade bool) {
-			if heldRel != nil {
-				if keepForCrossfade {
-					outgoingHolds = append(outgoingHolds, heldRel)
-				} else {
-					heldRel()
+			for u := range want {
+				if _, ok := pinnedHolds[u]; !ok {
+					if _, rel := a.holdArt(u, 600); rel != nil {
+						pinnedHolds[u] = rel
+					}
 				}
+			}
+			for u, rel := range pinnedHolds {
+				if _, ok := want[u]; !ok {
+					rel()
+					delete(pinnedHolds, u)
+				}
+			}
+		}
+		setTargetHold := func(newURL string) *ui.Signal[ui.ImageSource] {
+			if newURL == heldURL && (newURL == "" || heldSig != nil) {
+				syncSharpHolds()
+				return heldSig
+			}
+			oldRel := heldRel
+			if newURL != "" {
+				sig, rel := a.holdArt(newURL, 600)
+				heldSig, heldRel, heldURL = sig, rel, newURL
+				heldSigRef.Set(sig)
+			} else {
+				heldSig, heldRel, heldURL = nil, nil, ""
+				if alive && heldSigRef.Peek() != nil {
+					heldSigRef.Set(nil)
+				}
+			}
+			syncSharpHolds()
+			if oldRel != nil {
+				oldRel()
+			}
+			return heldSig
+		}
+		releaseAllHolds := func() {
+			if heldRel != nil {
+				heldRel()
 				heldRel = nil
 			}
-			heldSig = nil
+			heldSig, heldURL = nil, ""
 			if alive && heldSigRef.Peek() != nil {
 				heldSigRef.Set(nil)
+			}
+			for u, rel := range pinnedHolds {
+				rel()
+				delete(pinnedHolds, u)
 			}
 		}
 		ui.OnCleanup(func() {
@@ -2616,53 +2792,104 @@ func (a *App) wallpaperLayer() {
 			if a.wallLive != nil && a.wallLive[c] == liveState {
 				delete(a.wallLive, c)
 			}
-			releaseActiveHold(false)
-			releaseOutgoingHolds()
+			releaseAllHolds()
 		})
 
+		sameOutLayer := func(x, y wallOutLayer) bool {
+			if x.id != (wallID{}) && y.id != (wallID{}) {
+				return x.id == y.id
+			}
+			if x.ent != nil && y.ent != nil {
+				return x.ent == y.ent
+			}
+			return x.img != nil && x.img == y.img
+		}
+
+		// buildOutBlur composites 2+ distinct outgoing layers directly from their
+		// lossless cached blur16Pairs (zero cumulative rounding drift, zero FBOs).
+		buildOutBlur := func(layers []wallOutLayer) *blur16Pair {
+			if len(layers) <= 1 {
+				return nil
+			}
+			blur := blurMemo.Peek()
+			sz := ui.Untrack(func() ui.Size { return c.Size().Get() })
+			var acc *blur16Pair
+			var accW float32
+			for _, l := range layers {
+				if l.ent == nil || !a.wallpapers.hasSmall(l.ent) || l.startWeight <= 0.0005 {
+					continue
+				}
+				p := a.wallpapers.blurPair(l.ent, blur)
+				if p == nil {
+					continue
+				}
+				if acc == nil {
+					acc, accW = p, l.startWeight
+				} else {
+					acc = compositeBlur16Pair(acc, accW, p, l.startWeight, sz.Width, sz.Height)
+					accW += l.startWeight
+				}
+			}
+			return acc
+		}
+
 		// snapshotLiveToOutgoing freezes every currently visible layer (previous
-		// outgoing stack plus active curr) at its exact live weight into a new
-		// outgoing slice + optional 16-bit composite blur pair.
-		snapshotLiveToOutgoing := func() ([]wallOutLayer, *blur16Pair) {
+		// outgoing stack plus active curr) at its exact live weight, merging
+		// duplicate sources before enforcing maxSharpOutgoing so repeated A<->B
+		// alternations never duplicate slots or evict visible covers.
+		snapshotLiveToOutgoing := func() []wallOutLayer {
 			tNow := max(0, min(1, fadeAnim.Peek()))
 			curOut := outLayersSig.Peek()
-			curBlur := outBlurSig.Peek()
 			b := blendSig.Peek()
 			curImg, curEnt := currImgSig.Peek(), currEntSig.Peek()
 
 			var nextOut []wallOutLayer
-			var wOutPrev float32
+			appendMerged := func(cand wallOutLayer) {
+				if cand.startWeight <= 0.0005 || (cand.img == nil && cand.ent == nil) {
+					return
+				}
+				for i := range nextOut {
+					if sameOutLayer(nextOut[i], cand) {
+						nextOut[i].startWeight += cand.startWeight
+						if cand.img != nil {
+							nextOut[i].img = cand.img
+						}
+						if cand.ent != nil {
+							nextOut[i].ent = cand.ent
+						}
+						if cand.url != "" {
+							nextOut[i].url = cand.url
+						}
+						return
+					}
+				}
+				nextOut = append(nextOut, cand)
+			}
+
 			for i := range curOut.n {
 				l := curOut.items[i]
-				w := l.startWeight * (1 - tNow)
-				if w > 0.0005 && (l.img != nil || l.ent != nil) {
-					nextOut = append(nextOut, wallOutLayer{
-						id:          l.id,
-						img:         l.img,
-						ent:         l.ent,
-						startWeight: w,
-					})
-					wOutPrev += w
-				}
+				l.startWeight *= 1 - tNow
+				appendMerged(l)
 			}
 			wCurr := max(0, min(1, b.currStart+(b.currTarget-b.currStart)*tNow))
-			hasCurr := (curImg != nil || curEnt != nil) && wCurr > 0.0005
-			if hasCurr {
-				nextOut = append(nextOut, wallOutLayer{
-					id:          currID,
-					img:         curImg,
-					ent:         curEnt,
-					startWeight: wCurr,
-				})
+			appendMerged(wallOutLayer{
+				id:          currID,
+				url:         currURL,
+				img:         curImg,
+				ent:         curEnt,
+				startWeight: wCurr,
+			})
+
+			// Keep total outgoing weight <= 1 and cap distinct slot count.
+			var total float32
+			for _, l := range nextOut {
+				total += l.startWeight
 			}
-			// Keep total outgoing weight <= 1 and cap sharp slot count.
-			if total := wOutPrev + wCurr; total > 1 {
+			if total > 1 {
 				inv := 1 / total
 				for i := range nextOut {
 					nextOut[i].startWeight *= inv
 				}
-				wOutPrev *= inv
-				wCurr *= inv
 			}
 			for len(nextOut) > maxSharpOutgoing {
 				minIdx := 0
@@ -2684,34 +2911,10 @@ func (a *App) wallpaperLayer() {
 					}
 				}
 			}
-
-			if len(nextOut) <= 1 {
-				return nextOut, nil
-			}
-			// Build/preserve 16-bit composite pair for blur16 path with zero FBOs.
-			blur := blurMemo.Peek()
-			pOut := curBlur
-			if pOut == nil && curOut.n == 1 && curOut.items[0].ent != nil && a.wallpapers.hasSmall(curOut.items[0].ent) {
-				pOut = a.wallpapers.blurPair(curOut.items[0].ent, blur)
-			}
-			if !hasCurr {
-				return nextOut, pOut
-			}
-			var pCurr *blur16Pair
-			if curEnt != nil && a.wallpapers.hasSmall(curEnt) {
-				pCurr = a.wallpapers.blurPair(curEnt, blur)
-			}
-			if pOut != nil && pCurr != nil {
-				sz := ui.Untrack(func() ui.Size { return c.Size().Get() })
-				return nextOut, compositeBlur16Pair(pOut, wOutPrev, pCurr, wCurr, sz.Width, sz.Height)
-			}
-			if pOut != nil {
-				return nextOut, pOut
-			}
-			return nextOut, pCurr
+			return nextOut
 		}
 
-		showReady := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
+		showReady := func(id wallID, coverURL string, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
 			if img == nil && ent != nil {
 				img = a.wallpapers.entryImage(ent)
 			}
@@ -2719,63 +2922,65 @@ func (a *App) wallpaperLayer() {
 				return
 			}
 			if id == currID && blendSig.Peek().currTarget > 0.5 {
+				if coverURL != "" {
+					currURL = coverURL
+				}
 				if img != nil && currImgSig.Peek() != img {
 					currImgSig.Set(img)
 				}
 				if ent != nil && currEntSig.Peek() != ent {
 					currEntSig.Set(ent)
 				}
+				syncSharpHolds()
 				return
 			}
 			instant := !a.PageMotion || ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 			if initial || instant {
-				currID = id
+				currID, currURL = id, coverURL
 				currImgSig.Set(img)
 				currEntSig.Set(ent)
 				setOutLayers(nil, nil)
-				releaseOutgoingHolds()
 				blendSig.Set(wallBlend{currStart: 1, currTarget: 1})
 				fadeAnim.Jump(1)
+				syncSharpHolds()
 				return
 			}
-			nextOut, nextBlur := snapshotLiveToOutgoing()
+			nextOut := snapshotLiveToOutgoing()
 
 			// Clean reveal from solid Ground when nothing is visible.
 			if len(nextOut) == 0 {
-				currID = id
+				currID, currURL = id, coverURL
 				currImgSig.Set(img)
 				currEntSig.Set(ent)
 				setOutLayers(nil, nil)
-				releaseOutgoingHolds()
 				blendSig.Set(wallBlend{currStart: 0, currTarget: 1})
 				fadeAnim.Jump(0)
 				fadeAnim.Animate(1, a.tune.slowed(wallpaperReveal))
+				syncSharpHolds()
 				return
 			}
 
-			// Single outgoing layer matching id: reverse smoothly without duplicating it.
-			if len(nextOut) == 1 && nextOut[0].id == id {
-				wStart := nextOut[0].startWeight
-				currID = id
-				currImgSig.Set(img)
-				currEntSig.Set(ent)
-				setOutLayers(nil, nil)
-				releaseOutgoingHolds()
-				blendSig.Set(wallBlend{currStart: wStart, currTarget: 1})
-				fadeAnim.Jump(0)
-				fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
-				return
+			// Extract any existing outgoing layer matching id directly into
+			// currStart so reversing A<->B or returning to a visible layer never
+			// duplicates it or introduces composite rounding drift.
+			var currStart float32
+			incoming := wallOutLayer{id: id, url: coverURL, img: img, ent: ent}
+			for i := range nextOut {
+				if sameOutLayer(nextOut[i], incoming) {
+					currStart += nextOut[i].startWeight
+					nextOut = slices.Delete(nextOut, i, i+1)
+					break
+				}
 			}
 
-			// General multi-layer crossfade: preserve every visible outgoing layer
-			// at its exact live weight while fading in the new cover from 0 -> 1.
-			currID = id
+			currID, currURL = id, coverURL
 			currImgSig.Set(img)
 			currEntSig.Set(ent)
-			setOutLayers(nextOut, nextBlur)
-			blendSig.Set(wallBlend{currStart: 0, currTarget: 1})
+			setOutLayers(nextOut, buildOutBlur(nextOut))
+			blendSig.Set(wallBlend{currStart: currStart, currTarget: 1})
 			fadeAnim.Jump(0)
 			fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
+			syncSharpHolds()
 		}
 
 		type readyKey struct {
@@ -2806,21 +3011,19 @@ func (a *App) wallpaperLayer() {
 				}
 			}
 			pending.Set(nil)
-			showReady(req.id, req.img, req.ent, req.initial)
+			showReady(req.id, req.url, req.img, req.ent, req.initial)
 		})
 
 		ui.Watch(fadeAnim.Settled, func(settled, _ bool) {
 			if !settled || fadeAnim.Peek() < 0.999 {
 				return
 			}
-			releaseOutgoingHolds()
 			if outLayersSig.Peek().n > 0 || outBlurSig.Peek() != nil {
 				setOutLayers(nil, nil)
 			}
 			b := blendSig.Peek()
 			if b.currTarget <= 0.001 {
-				releaseActiveHold(false)
-				currID = wallID{}
+				currID, currURL = wallID{}, ""
 				if currImgSig.Peek() != nil {
 					currImgSig.Set(nil)
 				}
@@ -2828,44 +3031,48 @@ func (a *App) wallpaperLayer() {
 					currEntSig.Set(nil)
 				}
 				blendSig.Set(wallBlend{})
-			} else if b.currStart != 1 || b.currTarget != 1 {
-				blendSig.Set(wallBlend{currStart: 1, currTarget: 1})
+				setTargetHold("")
+			} else {
+				if b.currStart != 1 || b.currTarget != 1 {
+					blendSig.Set(wallBlend{currStart: 1, currTarget: 1})
+				}
+				syncSharpHolds()
 			}
 		})
 
 		clearWallpaper = func() {
 			pending.Set(nil)
-			releaseOutgoingHolds()
-			currID = wallID{}
+			currID, currURL = wallID{}, ""
 			currImgSig.Set(nil)
 			currEntSig.Set(nil)
 			setOutLayers(nil, nil)
 			blendSig.Set(wallBlend{})
 			fadeAnim.Jump(1)
+			syncSharpHolds()
 		}
 
 		fadeOutWallpaper = func() {
 			pending.Set(nil)
-			nextOut, nextBlur := snapshotLiveToOutgoing()
+			nextOut := snapshotLiveToOutgoing()
 			if len(nextOut) == 0 {
-				releaseActiveHold(false)
+				setTargetHold("")
 				clearWallpaper()
 				return
 			}
 			instant := !a.PageMotion || ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 			if instant {
-				releaseActiveHold(false)
+				setTargetHold("")
 				clearWallpaper()
 				return
 			}
-			releaseActiveHold(true)
-			currID = wallID{}
+			currID, currURL = wallID{}, ""
 			currImgSig.Set(nil)
 			currEntSig.Set(nil)
-			setOutLayers(nextOut, nextBlur)
+			setOutLayers(nextOut, buildOutBlur(nextOut))
 			blendSig.Set(wallBlend{currStart: 0, currTarget: 0})
 			fadeAnim.Jump(0)
 			fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
+			setTargetHold("")
 		}
 
 		syncTarget := func(t wallTarget, force, initial bool) {
@@ -2900,7 +3107,7 @@ func (a *App) wallpaperLayer() {
 			id := wallID{mode: t.mode, key: t.key}
 			switch t.mode {
 			case "image":
-				releaseActiveHold(true)
+				setTargetHold("")
 				if t.url == "" {
 					clearWallpaper()
 					a.setWallpaperErr("", "")
@@ -2933,7 +3140,7 @@ func (a *App) wallpaperLayer() {
 									a.setWallpaperErr("", "")
 								}
 								bumpSignal(blurRev)
-								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+								present(wallID{mode: cur.mode, key: cur.key}, "", a.wallpapers.entryImage(ready), ready, false)
 							} else if errText != "" {
 								clearWallpaper()
 								a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
@@ -2948,7 +3155,7 @@ func (a *App) wallpaperLayer() {
 					} else {
 						a.setWallpaperErr("", "")
 					}
-					present(id, a.wallpapers.entryImage(ent), ent, initial)
+					present(id, "", a.wallpapers.entryImage(ent), ent, initial)
 				} else if cachedErr != "" {
 					clearWallpaper()
 					a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
@@ -2962,7 +3169,6 @@ func (a *App) wallpaperLayer() {
 					}
 					return
 				}
-				releaseActiveHold(true)
 				// Populate the high-precision float thumbnail cache for zero-banding
 				// 16-bit Gaussian blur rendering. Prefer already-fetched cover bytes
 				// in a.Art's RAM cache so opening an album from Search/Queue/Library
@@ -2979,7 +3185,7 @@ func (a *App) wallpaperLayer() {
 						if cur.mode == "album" && cur.key == t.key {
 							ready, errText := a.wallpapers.getCached(cacheKey)
 							if a.wallpapers.hasImage(ready) {
-								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+								present(wallID{mode: cur.mode, key: cur.key}, cur.url, a.wallpapers.entryImage(ready), ready, false)
 								if a.wallpapers.entryStats(ready).hasStats {
 									bumpSignal(a.sig.revWallpaper)
 								}
@@ -3020,9 +3226,7 @@ func (a *App) wallpaperLayer() {
 				// renders directly from the 16-bit float thumbnail without needing 600px.
 				var sharp ui.ImageSource
 				if needSharp {
-					sig, rel := a.holdArt(t.url, 600)
-					heldSig, heldRel = sig, rel
-					heldSigRef.Set(sig)
+					sig := setTargetHold(t.url)
 					if sig != nil {
 						sharp = sig.Peek()
 					}
@@ -3034,14 +3238,16 @@ func (a *App) wallpaperLayer() {
 							}
 						}
 					}
+				} else {
+					setTargetHold("")
 				}
 				if a.wallpapers.hasImage(ent) {
 					if sharp == nil {
 						sharp = a.wallpapers.entryImage(ent)
 					}
-					present(id, sharp, ent, initial)
+					present(id, t.url, sharp, ent, initial)
 				} else if sharp != nil && needSharp {
-					present(id, sharp, nil, initial)
+					present(id, t.url, sharp, nil, initial)
 				} else if cachedErr != "" {
 					hadWall := currImgSig.Peek() != nil || currEntSig.Peek() != nil || outLayersSig.Peek().n > 0
 					fadeOutWallpaper()
@@ -3050,7 +3256,7 @@ func (a *App) wallpaperLayer() {
 					}
 				}
 			default:
-				releaseActiveHold(false)
+				setTargetHold("")
 				clearWallpaper()
 			}
 		}
@@ -3091,7 +3297,7 @@ func (a *App) wallpaperLayer() {
 					}
 				}
 				if wk == currID || blurMemo.Peek() <= 0 {
-					present(wk, src, ent, false)
+					present(wk, lastTarget.url, src, ent, false)
 				}
 			}
 		})
@@ -3106,6 +3312,7 @@ func (a *App) wallpaperLayer() {
 			return fullReq{zeroBlur: blurMemo.Get() <= 0, ent: currEntSig.Get()}
 		}, func(next, _ fullReq) {
 			if !next.zeroBlur {
+				setTargetHold("")
 				if cur := ui.Untrack(targetMemo.Get); cur.mode == "image" && cur.url == a.wallpaperErrURL && next.ent != nil && a.wallpapers.entryKey(next.ent) == cur.key && a.wallpapers.hasSmall(next.ent) && a.wallpapers.entryFullErr(next.ent) != "" {
 					a.setWallpaperErr("", "")
 				}
