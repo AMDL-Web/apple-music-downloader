@@ -583,13 +583,17 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		clear(s.Search.songWatch)
 		s.Library.stopRead()
 		s.Library.syncPolling = false
-		if s.Library.Bulk.inFlight {
-			// Keep Bulk.inFlight/Submitting and Bulk.gen intact so the
-			// in-flight POST blocks duplicate submits AND only closes the
-			// dialog if the user did not subsequently open a newer preview.
+		if s.Library.Bulk.Open && s.Library.Bulk.Submitting {
+			// Visible dialog is the active submit: keep Bulk.inFlight,
+			// Bulk.Submitting, and Bulk.gen intact so the in-flight POST blocks
+			// duplicate submits and cleanly dismisses this dialog upon return.
 			s.Library.Bulk.Loading = false
 			s.Library.Bulk.Preview = nil
 		} else if s.Library.Bulk.Open {
+			// Visible dialog is a preview (with or without an earlier submit
+			// still inFlight in the background): invalidate old-DB preview,
+			// surface disconnect + Retry, and bump gen so the returning old
+			// submit only clears inFlight without dismissing this dialog.
 			s.Library.Bulk.gen++
 			s.Library.Bulk.Loading = false
 			s.Library.Bulk.Submitting = false
@@ -1340,8 +1344,9 @@ func decodeJobEvent(id string, e domain.Event) decodedJobEvent {
 		return de
 	}
 	switch e.Type {
-	case domain.EventJobQueued, domain.EventJobStarted, domain.EventJobRecovered,
-		domain.EventResolvedInput, domain.EventJobFinished, domain.EventJobFailed, domain.EventJobCancelled:
+	case domain.EventJobQueued, domain.EventJobStarted, domain.EventJobRetried,
+		domain.EventJobRecovered, domain.EventJobMoved, domain.EventResolvedInput,
+		domain.EventJobFinished, domain.EventJobFailed, domain.EventJobCancelled:
 		var dj domain.Job
 		if json.Unmarshal(e.Payload, &dj) == nil && dj.ID == id {
 			de.job = &dj

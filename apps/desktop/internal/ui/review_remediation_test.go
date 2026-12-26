@@ -2024,4 +2024,102 @@ func TestCursorResetBulkDownloadPreventsDuplicateSubmitAndShowsRetryOnPreview(t 
 			t.Fatalf("old albums POST across CursorReset clobbered newly opened songs preview: %+v", *b)
 		}
 	})
+
+	t.Run("reopened_songs_preview_before_CursorReset_shows_error_and_Retry_while_old_submit_inFlight", func(t *testing.T) {
+		triggerReset := make(chan struct{})
+		submitEntered := make(chan struct{}, 1)
+		releaseSubmit := make(chan struct{})
+		var previewCalls atomic.Int32
+		var closeReset, closeSubmit sync.Once
+		t.Cleanup(func() {
+			closeReset.Do(func() { close(triggerReset) })
+			closeSubmit.Do(func() { close(releaseSubmit) })
+		})
+
+		a, run := cursorResetApp(t, triggerReset, map[string]http.HandlerFunc{
+			"POST /api/v1/apple-library/download": func(w http.ResponseWriter, r *http.Request) {
+				var req client.AppleLibraryDownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.Preview {
+					previewCalls.Add(1)
+					eligible := 3
+					if req.Kind == "songs" {
+						eligible = 7
+					}
+					testkit.Reply(w, http.StatusOK, client.AppleLibraryDownloadResponse{
+						Kind: req.Kind, Preview: true, Total: eligible, Eligible: eligible,
+					})
+					return
+				}
+				select {
+				case submitEntered <- struct{}{}:
+				default:
+				}
+				<-releaseSubmit
+				testkit.Reply(w, http.StatusAccepted, client.AppleLibraryDownloadResponse{
+					Kind: req.Kind, Queued: 3,
+				})
+			},
+		})
+		run(func() bool { return a.Store.Loaded && a.Store.Conn.Phase == client.Live })
+		oldEpoch := a.Store.DBEpoch()
+
+		tt := stillTester(a.View, 1280, 900)
+		defer tt.Close()
+		a.Go(ScreenLibrary)
+		tt.Frame()
+
+		// 1. Start albums bulk submit (blocked in POST; inFlight=true).
+		a.Store.PreviewAppleBulkDownload("albums", "acct-1", "")
+		run(func() bool { return a.Store.Library.Bulk.Preview != nil && !a.Store.Library.Bulk.Loading })
+		a.Store.ConfirmAppleBulkDownload()
+		testkit.Await(t, submitEntered)
+
+		// 2. User leaves and opens a songs preview BEFORE CursorReset (Open=true, Submitting=false, Preview!=nil, inFlight=true).
+		a.Store.CloseAppleBulkDownload()
+		a.Store.PreviewAppleBulkDownload("songs", "acct-1", "")
+		run(func() bool {
+			return a.Store.Library.Bulk.Open && a.Store.Library.Bulk.Kind == "songs" &&
+				a.Store.Library.Bulk.Preview != nil && !a.Store.Library.Bulk.Loading
+		})
+		a.Sync()
+		tt.Frame()
+
+		// 3. Real FollowFeed CursorReset fires while both old albums POST is inFlight and songs preview is open.
+		closeReset.Do(func() { close(triggerReset) })
+		run(func() bool { return a.Store.DBEpoch() > oldEpoch })
+		a.Sync()
+		tt.Frame()
+
+		b := &a.Store.Library.Bulk
+		if !b.Open || b.Loading || b.Submitting || b.Preview != nil || b.Err == "" || !b.SubmitInFlight() {
+			t.Fatalf("songs preview after CursorReset with background inFlight left blank/invalid state: %+v (inFlight=%v)", *b, b.SubmitInFlight())
+		}
+		if !tt.HasText(locales.ActionRetry()) {
+			t.Fatalf("songs preview missing Retry button after CursorReset; texts=%v", tt.Texts())
+		}
+
+		// 4. Release old albums POST: must clear inFlight ONLY, preserving Open=true, Preview=nil, Err!="", and Retry button.
+		closeSubmit.Do(func() { close(releaseSubmit) })
+		run(func() bool { return !a.Store.Library.Bulk.SubmitInFlight() })
+		a.Sync()
+		tt.Frame()
+
+		if !b.Open || b.Preview != nil || b.Err == "" || b.SubmitInFlight() {
+			t.Fatalf("old albums POST corrupted reopened songs preview error state: %+v (inFlight=%v)", *b, b.SubmitInFlight())
+		}
+		if !tt.HasText(locales.ActionRetry()) {
+			t.Fatalf("Retry button disappeared after old albums POST finished; texts=%v", tt.Texts())
+		}
+
+		// 5. Clicking Retry loads fresh songs preview cleanly against the new DB.
+		beforeCalls := previewCalls.Load()
+		if err := tt.Click(locales.ActionRetry()); err != nil {
+			t.Fatalf("click Retry on reopened songs preview: %v", err)
+		}
+		run(func() bool { return a.Store.Library.Bulk.Preview != nil && !a.Store.Library.Bulk.Loading })
+		if a.Store.Library.Bulk.Preview.Eligible != 7 || previewCalls.Load() <= beforeCalls {
+			t.Fatalf("Retry did not reload songs preview: preview=%+v calls=%d (before=%d)", a.Store.Library.Bulk.Preview, previewCalls.Load(), beforeCalls)
+		}
+	})
 }

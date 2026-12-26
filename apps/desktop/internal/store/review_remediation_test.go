@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -2949,6 +2950,136 @@ func TestStaleMoveJobAndReadQueueRespectPerJobStateCursor(t *testing.T) {
 		queued := s.Queued()
 		if len(queued) != 2 || queued[0].ID != "j1" || queued[1].ID != "j2" {
 			t.Fatalf("readQueue@11 rolled back per-job detail@12 order: got [%s, %s], want [j1, j2]", queued[0].ID, queued[1].ID)
+		}
+		if got := s.Job("j2"); got == nil || got.QueueOrder == nil || *got.QueueOrder != 3 || got.stateCursor != 12 {
+			t.Fatalf("j2 regressed after readQueue@11: %+v (stateCursor=%d)", got, got.stateCursor)
+		}
+	})
+
+	t.Run("per_job_SSE_job_moved_11_and_12_beats_delayed_readQueue_11", func(t *testing.T) {
+		t.Parallel()
+		readQueueEntered := make(chan struct{}, 1)
+		releaseReadQueue := make(chan struct{})
+		sendMovedEvents := make(chan struct{})
+		var closeRQ, closeMoved sync.Once
+		t.Cleanup(func() {
+			closeRQ.Do(func() { close(releaseReadQueue) })
+			closeMoved.Do(func() { close(sendMovedEvents) })
+		})
+
+		marshalEvent := func(id int64, job domain.Job) string {
+			ev := domain.Event{
+				ID:      id,
+				JobID:   job.ID,
+				Type:    domain.EventJobMoved,
+				Message: "job moved in the queue",
+				Payload: domain.MarshalEventPayload(job, map[string]any{"message": "job moved in the queue"}),
+			}
+			raw, err := json.Marshal(ev)
+			if err != nil {
+				t.Fatalf("marshal event %d: %v", id, err)
+			}
+			return string(raw)
+		}
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		})
+		mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			if q.Get("status") == "queued" && q.Get("sort") == "queue_order" {
+				select {
+				case readQueueEntered <- struct{}{}:
+				default:
+				}
+				<-releaseReadQueue
+				testkit.Reply(w, http.StatusOK, client.DownloadList{
+					EventCursor: 11,
+					Downloads:   []domain.Job{j2First, j1},
+					Total:       2,
+				})
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.DownloadList{
+				EventCursor:  10,
+				Total:        2,
+				StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+				Downloads:    []domain.Job{j1, j2},
+			})
+		})
+		mux.HandleFunc("GET /api/v1/downloads/j2", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{Job: j2, EventCursor: 10})
+		})
+		mux.HandleFunc("GET /api/v1/downloads/j2/events", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			fl, _ := w.(http.Flusher)
+			if fl != nil {
+				fl.Flush()
+			}
+			select {
+			case <-sendMovedEvents:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = fmt.Fprintf(w, "id: 11\nevent: job_moved\ndata: %s\n\n", marshalEvent(11, j2First))
+			_, _ = fmt.Fprintf(w, "id: 12\nevent: job_moved\ndata: %s\n\n", marshalEvent(12, j2BackLast))
+			if fl != nil {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		})
+		mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+		})
+		mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.LibrarySummary{})
+		})
+		mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AlbumRecords{})
+		})
+		mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+		})
+		mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+		})
+
+		s, settle, posts := liveCounted(t, mux)
+		settle(func() bool { return s.Loaded && len(s.Queued()) == 2 })
+
+		// Open per-job detail stream for j2 at cursor 10.
+		s.OpenDetail("j2")
+		settle(func() bool {
+			got := s.Job("j2")
+			return got != nil && got.snapshotCursor == 10
+		})
+
+		// Block readQueue() returning stale @11 (j2 first).
+		s.readQueue()
+		testkit.Await(t, readQueueEntered)
+
+		// Deliver real per-job SSE job_moved@11 (first) then job_moved@12 (back to last).
+		closeMoved.Do(func() { close(sendMovedEvents) })
+		settle(func() bool {
+			got := s.Job("j2")
+			return got != nil && got.stateCursor == 12 && got.QueueOrder != nil && *got.QueueOrder == 3
+		})
+
+		// Release delayed readQueue@11: must NOT roll back job_moved@12!
+		before := posts.Load()
+		closeRQ.Do(func() { close(releaseReadQueue) })
+		settle(func() bool { return posts.Load() >= before+1 })
+
+		queued := s.Queued()
+		if len(queued) != 2 || queued[0].ID != "j1" || queued[1].ID != "j2" {
+			t.Fatalf("readQueue@11 rolled back per-job SSE job_moved@12: got [%s, %s], want [j1, j2]", queued[0].ID, queued[1].ID)
 		}
 		if got := s.Job("j2"); got == nil || got.QueueOrder == nil || *got.QueueOrder != 3 || got.stateCursor != 12 {
 			t.Fatalf("j2 regressed after readQueue@11: %+v (stateCursor=%d)", got, got.stateCursor)
