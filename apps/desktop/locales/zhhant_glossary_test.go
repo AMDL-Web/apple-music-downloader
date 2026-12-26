@@ -292,6 +292,32 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 		return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 	}
 
+	markDynamicTarget := func(lhs ast.Expr) {
+		switch l := lhs.(type) {
+		case *ast.Ident:
+			if l.Name != "_" {
+				if obj := info.ObjectOf(l); obj != nil {
+					objDynamicWrite[obj] = true
+				}
+			}
+		case *ast.SelectorExpr:
+			if isZhHantFieldName(l.Sel.Name) {
+				if fobj := info.ObjectOf(l.Sel); fobj != nil {
+					fieldDynamicWrite[fobj] = true
+				}
+				unresolved = append(unresolved, locOf(l.Pos()))
+			}
+		case *ast.IndexExpr:
+			if tv, ok := info.Types[l.Index]; ok && tv.Value != nil && tv.Value.Kind() == constant.String && constant.StringVal(tv.Value) == "zh-Hant" {
+				unresolved = append(unresolved, locOf(l.Pos()))
+			} else if lit, ok := l.Index.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if s, err := strconv.Unquote(lit.Value); err == nil && s == "zh-Hant" {
+					unresolved = append(unresolved, locOf(l.Pos()))
+				}
+			}
+		}
+	}
+
 	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch node := n.(type) {
@@ -318,7 +344,11 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 					}
 				}
 			case *ast.AssignStmt:
-				if len(node.Lhs) == len(node.Rhs) {
+				// Compound assignments (e.g. s += "表", v.zhHant += "表") and
+				// multi-value assignments (e.g. _, v.zhHant = pair()) always
+				// mark targets as dynamically written so they fail loud.
+				isPlainAssign := node.Tok == token.ASSIGN || node.Tok == token.DEFINE
+				if isPlainAssign && len(node.Lhs) == len(node.Rhs) {
 					for i, lhs := range node.Lhs {
 						if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
 							if obj := info.ObjectOf(id); obj != nil {
@@ -327,25 +357,18 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 						}
 					}
 				} else {
-					// Multi-value assignment (e.g. a, b = pair() or _, v.zhHant = pair()):
-					// every non-blank LHS target receives a runtime-computed value.
 					for _, lhs := range node.Lhs {
-						switch l := lhs.(type) {
-						case *ast.Ident:
-							if l.Name != "_" {
-								if obj := info.ObjectOf(l); obj != nil {
-									objDynamicWrite[obj] = true
-								}
-							}
-						case *ast.SelectorExpr:
-							if isZhHantFieldName(l.Sel.Name) {
-								if fobj := info.ObjectOf(l.Sel); fobj != nil {
-									fieldDynamicWrite[fobj] = true
-								}
-								unresolved = append(unresolved, locOf(l.Pos()))
-							}
-						}
+						markDynamicTarget(lhs)
 					}
+				}
+			case *ast.RangeStmt:
+				// Range overwrites (e.g. for _, s = range ...) always mark the
+				// target variable or field as dynamically written.
+				if node.Key != nil {
+					markDynamicTarget(node.Key)
+				}
+				if node.Value != nil {
+					markDynamicTarget(node.Value)
 				}
 			}
 			return true
@@ -430,11 +453,12 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 		case *ast.CallExpr:
 			// Only explicitly whitelisted fmt.Sprintf is permitted: its format
 			// string MUST be static, and every format argument MUST be either:
-			//   (a) fully statically resolvable (and checked against glossary),
+			//   (a) fully statically resolvable,
 			//   (b) a read-only enclosing function parameter, or
-			//   (c) a provably non-string type (e.g. int/float/Duration) with no
-			//       string sub-expression.
-			// Any dynamic string expression (e.g. "播放"+dyn(), dyn()) fails loud.
+			//   (c) a provably non-string basic scalar type (e.g. int/float/bool).
+			// We also evaluate real fmt.Sprintf over the static combinations so
+			// terms split across format+args (e.g. fmt.Sprintf("播放列%s", "表"))
+			// are assembled and caught by the glossary.
 			if !isFmtSprintfCall(e.Fun, info) || len(e.Args) == 0 {
 				return nil, false
 			}
@@ -442,24 +466,70 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 			if !okFmt || len(fmtStrs) == 0 {
 				return nil, false
 			}
-			out := append([]string(nil), fmtStrs...)
+			placeholderForType := func(t types.Type) any {
+				if t != nil {
+					if b, okB := t.Underlying().(*types.Basic); okB {
+						switch {
+						case b.Info()&types.IsBoolean != 0:
+							return false
+						case b.Info()&types.IsInteger != 0:
+							return 0
+						case b.Info()&types.IsFloat != 0:
+							return 0.0
+						}
+					}
+				}
+				return "<param>"
+			}
+			argChoices := make([][]any, 0, len(e.Args)-1)
+			var extraStatic []string
 			for _, arg := range e.Args[1:] {
-				if sub, ok := resolveStaticStrings(arg, seen, false); ok {
-					out = append(out, sub...)
+				if sub, ok := resolveStaticStrings(arg, seen, false); ok && len(sub) > 0 {
+					choices := make([]any, 0, len(sub))
+					for _, s := range sub {
+						choices = append(choices, s)
+						extraStatic = append(extraStatic, s)
+					}
+					argChoices = append(argChoices, choices)
 					continue
 				}
 				if id, ok := arg.(*ast.Ident); ok && isReadOnlyParam(info.ObjectOf(id)) {
+					argChoices = append(argChoices, []any{placeholderForType(info.TypeOf(arg))})
 					continue
 				}
-				// Allow non-string runtime values (like int counts), rejecting any
-				// unresolved string or untyped/invalid expression (e.g. "播放"+dyn()).
+				// Allow non-string basic runtime values (like int counts), rejecting
+				// any unresolved string, interface, or invalid expression.
 				if tv, ok := info.Types[arg]; ok && tv.Type != nil && !isStringBasicType(tv.Type) {
 					if b, okB := tv.Type.Underlying().(*types.Basic); okB && b.Kind() != types.Invalid {
+						argChoices = append(argChoices, []any{placeholderForType(tv.Type)})
 						continue
 					}
 				}
 				return nil, false
 			}
+			// Expand cartesian product (bounded to avoid blowup) and format via
+			// real fmt.Sprintf so cross-boundary forbidden terms are detected.
+			combos := [][]any{{}}
+			for _, choices := range argChoices {
+				next := make([][]any, 0, min(64, len(combos)*len(choices)))
+				for _, prefix := range combos {
+					for _, c := range choices {
+						if len(next) >= 64 {
+							break
+						}
+						row := append(append([]any(nil), prefix...), c)
+						next = append(next, row)
+					}
+				}
+				combos = next
+			}
+			out := make([]string, 0, len(fmtStrs)*len(combos)+len(extraStatic))
+			for _, fs := range fmtStrs {
+				for _, vals := range combos {
+					out = append(out, fmt.Sprintf(fs, vals...))
+				}
+			}
+			out = append(out, extraStatic...)
 			return out, true
 		}
 		return nil, false
@@ -562,7 +632,8 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 					}
 				}
 			case *ast.AssignStmt:
-				if len(node.Lhs) == len(node.Rhs) {
+				isPlainAssign := node.Tok == token.ASSIGN || node.Tok == token.DEFINE
+				if isPlainAssign && len(node.Lhs) == len(node.Rhs) {
 					for i, lhs := range node.Lhs {
 						switch l := lhs.(type) {
 						case *ast.SelectorExpr:
@@ -622,9 +693,15 @@ func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (sample
 									checkExpr(res)
 								}
 							case *ast.AssignStmt:
+								if sNode.Tok != token.ASSIGN && sNode.Tok != token.DEFINE {
+									unresolved = append(unresolved, locOf(sNode.Pos()))
+									return true
+								}
 								for _, rhs := range sNode.Rhs {
 									checkExpr(rhs)
 								}
+							case *ast.RangeStmt:
+								unresolved = append(unresolved, locOf(sNode.Pos()))
 							case *ast.ValueSpec:
 								for _, val := range sNode.Values {
 									checkExpr(val)
@@ -837,6 +914,13 @@ type langMap map[string]string
 var labels = langMap{"en": "Playlist", "zh-Hans": "播放列表", "zh-Hant": "播放列表"}`,
 			wantTerm: "播放列表",
 		},
+		{
+			name: "fmt_sprintf_split_forbidden_term",
+			src: `package locales
+import "fmt"
+func f() string { return pickLang("Playlist", "播放列表", fmt.Sprintf("播放列%s", "表"), "プレイリスト") }`,
+			wantTerm: "播放列表",
+		},
 	}
 
 	for _, tc := range cases {
@@ -924,6 +1008,35 @@ var clean = probe{en: "ok", zhHans: "好", zhHant: "好", ja: "良"}
 func f() string {
 	var v probe
 	_, v.zhHant = pair()
+	return pickLang(v.en, v.zhHans, v.zhHant, v.ja)
+}`,
+		},
+		{
+			name: "compound_add_assign_var",
+			src: `package locales
+func f() string {
+	s := "播放列"
+	s += "表"
+	return pickLang("a", "b", s, "d")
+}`,
+		},
+		{
+			name: "range_overwrite_var",
+			src: `package locales
+func f() string {
+	s := "播放清單"
+	for _, s = range []string{"播放列表"} {
+	}
+	return pickLang("a", "b", s, "d")
+}`,
+		},
+		{
+			name: "compound_add_assign_struct_field",
+			src: `package locales
+type probe struct { en, zhHans, zhHant, ja string }
+func f() string {
+	v := probe{en: "a", zhHans: "b", zhHant: "播放列", ja: "d"}
+	v.zhHant += "表"
 	return pickLang(v.en, v.zhHans, v.zhHant, v.ja)
 }`,
 		},

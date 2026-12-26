@@ -1011,9 +1011,9 @@ func (wc *wallpaperCache) runFetch(key string, req *wallpaperInflight, ctx conte
 		retryNeedFull bool
 	)
 	if wc.hasImageLocked(ent) {
-		wc.deleteErrLocked(key)
-		wc.putLocked(key, ent)
 		if active {
+			wc.deleteErrLocked(key)
+			wc.putLocked(key, ent)
 			wc.removeInflightLocked(key)
 		}
 		notify = append(notify, req.subs...)
@@ -1194,16 +1194,16 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 		var notify []func()
 		if active {
 			wc.removeInflightLocked(key)
-		}
-		if wc.hasImageLocked(ent) {
-			wc.deleteErrLocked(key)
-			wc.putLocked(key, ent)
-		} else if active && (!req.abandoned || req.reattached) {
-			errText := "decode failed"
-			if ent != nil && ent.err != "" {
-				errText = ent.err
+			if wc.hasImageLocked(ent) {
+				wc.deleteErrLocked(key)
+				wc.putLocked(key, ent)
+			} else if !req.abandoned || req.reattached {
+				errText := "decode failed"
+				if ent != nil && ent.err != "" {
+					errText = ent.err
+				}
+				wc.setErrLocked(key, errText)
 			}
-			wc.setErrLocked(key, errText)
 		}
 		notify = append(notify, req.subs...)
 		notify = append(notify, req.abandonedSubs...)
@@ -1357,8 +1357,17 @@ func (wc *wallpaperCache) putBytes(key string, raw []byte) (*ui.Bitmap, error) {
 		return nil, err
 	}
 	wc.mu.Lock()
+	var staleCancel context.CancelFunc
+	if old := wc.inflight[key]; old != nil {
+		staleCancel = old.cancel
+		wc.removeInflightLocked(key)
+	}
+	wc.deleteErrLocked(key)
 	wc.putLocked(key, ent)
 	wc.mu.Unlock()
+	if staleCancel != nil {
+		staleCancel()
+	}
 	return ent.bmp, nil
 }
 
@@ -2833,10 +2842,36 @@ func (a *App) wallpaperLayer() {
 			return acc
 		}
 
+		// trimOutgoing caps the outgoing slice to maxSharpOutgoing AFTER any
+		// re-entering target layer has already been extracted into currStart,
+		// redistributing dropped weight across remaining outgoing slots.
+		trimOutgoing := func(nextOut []wallOutLayer) []wallOutLayer {
+			for len(nextOut) > maxSharpOutgoing {
+				minIdx := 0
+				for i := 1; i < len(nextOut); i++ {
+					if nextOut[i].startWeight < nextOut[minIdx].startWeight {
+						minIdx = i
+					}
+				}
+				dropped := nextOut[minIdx].startWeight
+				nextOut = slices.Delete(nextOut, minIdx, minIdx+1)
+				var rem float32
+				for _, l := range nextOut {
+					rem += l.startWeight
+				}
+				if rem > 0.0005 {
+					scale := (rem + dropped) / rem
+					for i := range nextOut {
+						nextOut[i].startWeight *= scale
+					}
+				}
+			}
+			return nextOut
+		}
+
 		// snapshotLiveToOutgoing freezes every currently visible layer (previous
-		// outgoing stack plus active curr) at its exact live weight, merging
-		// duplicate sources before enforcing maxSharpOutgoing so repeated A<->B
-		// alternations never duplicate slots or evict visible covers.
+		// outgoing stack plus active curr) at its exact live weight and merges
+		// duplicate sources without prematurely trimming slots.
 		snapshotLiveToOutgoing := func() []wallOutLayer {
 			tNow := max(0, min(1, fadeAnim.Peek()))
 			curOut := outLayersSig.Peek()
@@ -2880,7 +2915,7 @@ func (a *App) wallpaperLayer() {
 				startWeight: wCurr,
 			})
 
-			// Keep total outgoing weight <= 1 and cap distinct slot count.
+			// Keep total outgoing weight <= 1.
 			var total float32
 			for _, l := range nextOut {
 				total += l.startWeight
@@ -2889,26 +2924,6 @@ func (a *App) wallpaperLayer() {
 				inv := 1 / total
 				for i := range nextOut {
 					nextOut[i].startWeight *= inv
-				}
-			}
-			for len(nextOut) > maxSharpOutgoing {
-				minIdx := 0
-				for i := 1; i < len(nextOut); i++ {
-					if nextOut[i].startWeight < nextOut[minIdx].startWeight {
-						minIdx = i
-					}
-				}
-				dropped := nextOut[minIdx].startWeight
-				nextOut = slices.Delete(nextOut, minIdx, minIdx+1)
-				var rem float32
-				for _, l := range nextOut {
-					rem += l.startWeight
-				}
-				if rem > 0.0005 {
-					scale := (rem + dropped) / rem
-					for i := range nextOut {
-						nextOut[i].startWeight *= scale
-					}
 				}
 			}
 			return nextOut
@@ -2961,8 +2976,8 @@ func (a *App) wallpaperLayer() {
 			}
 
 			// Extract any existing outgoing layer matching id directly into
-			// currStart so reversing A<->B or returning to a visible layer never
-			// duplicates it or introduces composite rounding drift.
+			// currStart BEFORE trimming to maxSharpOutgoing so re-entering a
+			// still-visible cover after a 5-cover chain never drops it.
 			var currStart float32
 			incoming := wallOutLayer{id: id, url: coverURL, img: img, ent: ent}
 			for i := range nextOut {
@@ -2972,6 +2987,7 @@ func (a *App) wallpaperLayer() {
 					break
 				}
 			}
+			nextOut = trimOutgoing(nextOut)
 
 			currID, currURL = id, coverURL
 			currImgSig.Set(img)
@@ -3053,7 +3069,7 @@ func (a *App) wallpaperLayer() {
 
 		fadeOutWallpaper = func() {
 			pending.Set(nil)
-			nextOut := snapshotLiveToOutgoing()
+			nextOut := trimOutgoing(snapshotLiveToOutgoing())
 			if len(nextOut) == 0 {
 				setTargetHold("")
 				clearWallpaper()
