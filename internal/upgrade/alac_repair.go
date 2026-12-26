@@ -640,8 +640,18 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 	var (
 		mu        sync.Mutex
 		processed atomic.Int64
+		seenRefs  = map[domain.ResourceRef]bool{}
 	)
 	meta, _ := t.Store.(MetaStore)
+	recordAffected := func(refs ...domain.ResourceRef) {
+		for _, ref := range refs {
+			if ref.Kind == "" || ref.ID == "" || seenRefs[ref] {
+				continue
+			}
+			seenRefs[ref] = true
+			summary.affectedRefs = append(summary.affectedRefs, ref)
+		}
+	}
 	jobsCh := make(chan alacRepairCandidate, min(total, workers*2))
 	var wg sync.WaitGroup
 
@@ -660,18 +670,24 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 				if markRepaired {
 					applyOpts.SetAlacRepairedTag = "auto"
 				}
-				trackStart := time.Now()
 				var (
 					outcome        alacrepair.RepairOutcome
 					repairErr      error
+					origSize       int64
 					writtenBytes   int64
+					repairedRefs   []domain.ResourceRef
+					reconciledRefs []domain.ResourceRef
 					activeRun      bool
 					staleCandidate bool
 				)
+				trackStart := time.Now()
 				unlock, lockErr := media.LockOutputPath(ctx, cand.path)
 				if lockErr != nil {
 					repairErr = lockErr
 				} else {
+					if beforeInfo, sErr := os.Stat(cand.path); sErr == nil {
+						origSize = beforeInfo.Size()
+					}
 					if cand.dbFile != nil && t.Store != nil {
 						if err := t.Store.RefuseActiveRun(ctx, cand.dbFile.Key.OwnerKind, cand.dbFile.Key.OwnerID); err != nil {
 							if errors.Is(err, db.ErrRunActive) {
@@ -722,11 +738,11 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 						case repairErr == nil && outcome.Status == "matched" && !outcome.Partial && outcome.UnsupportedFrames == 0:
 							if info, sErr := os.Stat(cand.path); sErr == nil {
 								writtenBytes = info.Size()
-								t.syncDBRepaired(ctx, cand, outcome, markRepaired, info)
+								repairedRefs = t.syncDBRepaired(ctx, cand, outcome, markRepaired, info)
 							}
 						case repairErr == nil && outcome.Status == "clean" && cand.dbFile != nil && cand.dbFile.ALACDamage.HasEscapeDamage():
 							if info, sErr := os.Stat(cand.path); sErr == nil {
-								t.reconcileDBClean(ctx, cand, markRepaired, client.EndpointHost(), info.Size())
+								reconciledRefs = t.reconcileDBClean(ctx, cand, markRepaired, client.EndpointHost(), info.Size())
 							}
 						}
 					}
@@ -752,7 +768,9 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 					}
 				case repairErr == nil && outcome.Status == "matched" && !outcome.Partial && outcome.UnsupportedFrames == 0:
 					summary.Migrated++
+					summary.migratedSourceBytes += origSize
 					summary.BytesWritten += writtenBytes
+					recordAffected(repairedRefs...)
 					if t.Logger != nil {
 						t.Logger.Info("alac repair: track repaired",
 							"path", cand.path, "repaired_frames", outcome.RepairedFrames,
@@ -766,6 +784,7 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 					errors.Is(repairErr, alacrepair.ErrMissingISRC),
 					(repairErr == nil && outcome.Status != "matched"):
 					summary.Skipped++
+					recordAffected(reconciledRefs...)
 					if t.Logger != nil {
 						status := outcome.Status
 						reason := outcome.Reason
@@ -882,9 +901,9 @@ func buildRemoteRepairedDamage(prev *domain.ALACDamage, outcome alacrepair.Repai
 	return next
 }
 
-func (t *ALACRepairTool) syncDBRepaired(ctx context.Context, cand alacRepairCandidate, outcome alacrepair.RepairOutcome, markRepaired bool, info os.FileInfo) {
+func (t *ALACRepairTool) syncDBRepaired(ctx context.Context, cand alacRepairCandidate, outcome alacrepair.RepairOutcome, markRepaired bool, info os.FileInfo) []domain.ResourceRef {
 	if t.Store == nil || info == nil || outcome.Status != "matched" || outcome.Partial || outcome.UnsupportedFrames > 0 {
-		return
+		return nil
 	}
 	// The audio file was already atomically repaired on disk; detach context
 	// cancellation so concurrent cancel does not leave amdl.db stale.
@@ -911,20 +930,24 @@ func (t *ALACRepairTool) syncDBRepaired(ctx context.Context, cand alacRepairCand
 			if t.Logger != nil {
 				t.Logger.Warn("alac repair: sync DB state failed", "path", cand.path, "error", err)
 			}
-			return
+			return nil
 		}
 		DeleteALACRepairReceipt(dbCtx, meta, cand.path)
-		if ok && t.OnRepaired != nil {
-			t.OnRepaired(domain.ResourceRef{Kind: cand.dbFile.Key.OwnerKind, ID: cand.dbFile.Key.OwnerID})
+		if ok {
+			ref := domain.ResourceRef{Kind: cand.dbFile.Key.OwnerKind, ID: cand.dbFile.Key.OwnerID}
+			if t.OnRepaired != nil {
+				t.OnRepaired(ref)
+			}
+			return []domain.ResourceRef{ref}
 		}
-		return
+		return nil
 	}
 	refs, err := t.Store.UpdateFileALACDamageByPath(dbCtx, cand.path, nextDmg, newSize, now)
 	if err != nil {
 		if t.Logger != nil {
 			t.Logger.Warn("alac repair: sync DB state failed", "path", cand.path, "error", err)
 		}
-		return
+		return nil
 	}
 	DeleteALACRepairReceipt(dbCtx, meta, cand.path)
 	if t.OnRepaired != nil {
@@ -932,11 +955,12 @@ func (t *ALACRepairTool) syncDBRepaired(ctx context.Context, cand alacRepairCand
 			t.OnRepaired(ref)
 		}
 	}
+	return refs
 }
 
-func (t *ALACRepairTool) reconcileDBClean(ctx context.Context, cand alacRepairCandidate, markRepaired bool, fallbackVia string, newSize int64) {
+func (t *ALACRepairTool) reconcileDBClean(ctx context.Context, cand alacRepairCandidate, markRepaired bool, fallbackVia string, newSize int64) []domain.ResourceRef {
 	if t.Store == nil || cand.dbFile == nil || !cand.dbFile.ALACDamage.HasEscapeDamage() {
-		return
+		return nil
 	}
 	dbCtx := context.WithoutCancel(ctx)
 	meta, _ := t.Store.(MetaStore)
@@ -947,12 +971,17 @@ func (t *ALACRepairTool) reconcileDBClean(ctx context.Context, cand alacRepairCa
 		if t.Logger != nil {
 			t.Logger.Warn("alac repair: reconcile clean DB state failed", "path", cand.path, "error", err)
 		}
-		return
+		return nil
 	}
 	DeleteALACRepairReceipt(dbCtx, meta, cand.path)
-	if ok && t.OnRepaired != nil {
-		t.OnRepaired(domain.ResourceRef{Kind: cand.dbFile.Key.OwnerKind, ID: cand.dbFile.Key.OwnerID})
+	if ok {
+		ref := domain.ResourceRef{Kind: cand.dbFile.Key.OwnerKind, ID: cand.dbFile.Key.OwnerID}
+		if t.OnRepaired != nil {
+			t.OnRepaired(ref)
+		}
+		return []domain.ResourceRef{ref}
 	}
+	return nil
 }
 
 // ReconcileCleanALACDamage builds the DB alac_damage value for a file that is

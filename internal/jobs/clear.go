@@ -277,6 +277,7 @@ func (m *Manager) ClearDownloads(ctx context.Context, scope ClearScope) (ClearDo
 		stationStatuses = []domain.JobStatus{domain.JobFailed}
 		clearFailedPending = true
 	case ClearAll:
+		filter = db.RecordFilter{ExcludePausedIncomplete: true}
 		stationStatuses = []domain.JobStatus{domain.JobCompleted, domain.JobFailed, domain.JobCancelled}
 		clearFailedPending = true
 	default:
@@ -378,5 +379,8 @@ func (m *Manager) publishClearBatch(ctx context.Context, tombstones []domain.Eve
 	}
 	for _, ev := range recordEvents {
 		m.hub.Publish(ev)
+	}
+	if len(changedRefs) > 0 {
+		m.hub.Invalidate(domain.StateUpgrades)
 	}
 }

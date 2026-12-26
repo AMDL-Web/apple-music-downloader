@@ -1312,3 +1312,87 @@ func TestQueuedCancelSetsFinalizeInFlightBeforeTerminalVisible(t *testing.T) {
 		}
 	}
 }
+
+type itemStatusProcessor struct {
+	keyedProcessor
+	statuses []domain.ItemStatus
+}
+
+func (p itemStatusProcessor) ProcessJob(ctx context.Context, job domain.Job, r Reporter) error {
+	now := time.Now().UTC()
+	for i, st := range p.statuses {
+		if err := r.AddItem(ctx, &domain.JobItem{
+			ID:        fmt.Sprintf("item-%d", i+1),
+			JobID:     job.ID,
+			AdamID:    fmt.Sprintf("song-%d", i+1),
+			Kind:      "song",
+			Index:     i + 1,
+			Title:     fmt.Sprintf("Track %d", i+1),
+			Status:    st,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestRunAllItemsUnavailableFinalizesAsFailed(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		statuses      []domain.ItemStatus
+		wantStatus    domain.JobStatus
+		wantCompleted bool
+	}{
+		{
+			name:          "all unavailable fails with zero on disk",
+			statuses:      []domain.ItemStatus{domain.ItemUnavailable, domain.ItemUnavailable},
+			wantStatus:    domain.JobFailed,
+			wantCompleted: false,
+		},
+		{
+			name:          "all skipped existing stays completed",
+			statuses:      []domain.ItemStatus{domain.ItemSkipped, domain.ItemSkipped},
+			wantStatus:    domain.JobCompleted,
+			wantCompleted: true,
+		},
+		{
+			name:          "mixed completed and unavailable stays completed",
+			statuses:      []domain.ItemStatus{domain.ItemCompleted, domain.ItemUnavailable},
+			wantStatus:    domain.JobCompleted,
+			wantCompleted: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := dbtest.Open(t)
+			manager := NewManager(store, events.NewHub(), itemStatusProcessor{statuses: tc.statuses}, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			var completedCalls atomic.Int32
+			manager.SetOnCompleted(func(domain.Job, []domain.JobItem) {
+				completedCalls.Add(1)
+			})
+			manager.Start(context.Background())
+			t.Cleanup(func() {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = manager.Shutdown(shutdownCtx)
+			})
+
+			jobID := submitOne(t, manager, "station|cn|unavail-"+tc.name)
+			done := waitTerminal(t, manager, jobID)
+			if done.Status != tc.wantStatus {
+				t.Fatalf("status = %s (error=%q), want %s", done.Status, done.Error, tc.wantStatus)
+			}
+			if gotCompleted := completedCalls.Load() > 0; gotCompleted != tc.wantCompleted {
+				t.Fatalf("onCompleted called=%v, want %v", gotCompleted, tc.wantCompleted)
+			}
+			if tc.wantStatus == domain.JobFailed && done.Error == "" {
+				t.Fatalf("expected non-empty error on all-unavailable failed job")
+			}
+		})
+	}
+}

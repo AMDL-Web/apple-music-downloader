@@ -347,6 +347,9 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelCauseFunc, job d
 			// queue the same run again at once.
 			job.Status = domain.JobFailed
 			job.Error = errRunNotPlanned.Error()
+		case m.allItemsUnavailable(context.Background(), job):
+			job.Status = domain.JobFailed
+			job.Error = "no tracks available for download"
 		default:
 			job.Status = domain.JobCompleted
 		}
@@ -470,7 +473,33 @@ func (m *Manager) persistTerminal(ctx context.Context, job domain.Job, eventType
 		return job, err
 	}
 	m.hub.Publish(stored)
+	if job.CompletedItems > 0 && m.hub != nil {
+		m.hub.Invalidate(domain.StateUpgrades)
+	}
 	return job, nil
+}
+
+// allItemsUnavailable reports whether a run landed zero tracks on disk
+// (completed_items == 0, no already-on-disk skipped_existing tracks) and ended
+// with only unavailable items, so it must not be marked JobCompleted.
+func (m *Manager) allItemsUnavailable(ctx context.Context, job domain.Job) bool {
+	if job.CompletedItems != 0 || job.SkippedItems == 0 || job.FailedItems != 0 || job.CancelledItems != 0 {
+		return false
+	}
+	items, err := m.store.ListItems(ctx, job.ID)
+	if err != nil || len(items) == 0 {
+		return false
+	}
+	unavailable := 0
+	for _, it := range items {
+		switch it.Status {
+		case domain.ItemUnavailable:
+			unavailable++
+		case domain.ItemCompleted, domain.ItemSkipped:
+			return false
+		}
+	}
+	return unavailable > 0
 }
 
 // dispatchHooks fires any post-download hooks subscribed to job's terminal

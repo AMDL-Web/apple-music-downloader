@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/media"
 )
@@ -414,5 +415,84 @@ func TestFaststartRunDetachesDBSyncOnCancel(t *testing.T) {
 	}
 	if sum.remaining == nil || sum.remaining.Actionable != 0 {
 		t.Fatalf("remaining probe still counts migrated file as actionable: %+v", sum.remaining)
+	}
+}
+
+func TestManagerProbeInvalidatesOnDBFileMutations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	store := dbtest.OpenWith(t, db.Options{DownloadsDir: dir})
+	now := time.Unix(1700000000, 0).UTC()
+
+	tool := &FaststartTool{Store: store, DownloadsDir: func() string { return dir }}
+	mgr := NewManager(store, nil, tool)
+	defer mgr.Close()
+
+	// 1. Initial scan on an empty library caches scanned=0.
+	if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDB}); err != nil {
+		t.Fatal(err)
+	}
+	snap := waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
+	if snap.Probe == nil || snap.Probe.Scanned != 0 {
+		t.Fatalf("initial empty probe = %+v, want scanned=0", snap.Probe)
+	}
+
+	// 2. Adding a downloaded track must automatically invalidate the cached probe
+	// both in the live manager and across manager reload.
+	track1 := filepath.Join(dir, "01. Legacy.m4a")
+	if err := os.WriteFile(track1, makeMinimalTailMP4(bytes.Repeat([]byte{0xab}, 512)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb1", SongIDs: []string{"s1"}, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	key1 := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: domain.SlotMain}
+	if err := store.MarkFileDone(ctx, key1, db.FileOutcome{Path: track1, Codec: "alac", FileSize: 512, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if afterDownload, err := mgr.Get(ToolIDFaststartM4A); err != nil || afterDownload.Probe != nil {
+		t.Fatalf("cached probe survived new download: %+v (err=%v)", afterDownload.Probe, err)
+	}
+	mgrReloaded := NewManager(store, nil, tool)
+	if reloaded, err := mgrReloaded.Get(ToolIDFaststartM4A); err != nil || reloaded.Probe != nil {
+		mgrReloaded.Close()
+		t.Fatalf("persisted stale probe survived reload after download: %+v (err=%v)", reloaded.Probe, err)
+	}
+	mgrReloaded.Close()
+
+	// 3. Explicit rescan refreshes the probe with the new actionable track.
+	if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDB}); err != nil {
+		t.Fatal(err)
+	}
+	snap = waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
+	if snap.Probe == nil || snap.Probe.Scanned != 1 || snap.Probe.Actionable != 1 {
+		t.Fatalf("rescanned probe = %+v, want scanned=1 actionable=1", snap.Probe)
+	}
+
+	// 4. Resetting the slot invalidates the cached probe.
+	if _, err := store.ResetFiles(ctx, db.FileReset{Kind: domain.ResourceAlbum, ID: "alb1", SongIDs: []string{"s1"}, Now: now.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if afterReset, err := mgr.Get(ToolIDFaststartM4A); err != nil || afterReset.Probe != nil {
+		t.Fatalf("cached probe survived file reset: %+v (err=%v)", afterReset.Probe, err)
+	}
+
+	// Re-mark done, rescan, then DeleteRecord must also invalidate the probe.
+	if err := store.MarkFileDone(ctx, key1, db.FileOutcome{Path: track1, Codec: "alac", FileSize: 512, Now: now.Add(2 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDB}); err != nil {
+		t.Fatal(err)
+	}
+	snap = waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
+	if snap.Probe == nil || snap.Probe.Actionable != 1 {
+		t.Fatalf("probe before delete = %+v, want actionable=1", snap.Probe)
+	}
+	if _, err := store.DeleteRecord(ctx, domain.ResourceAlbum, "alb1", now.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if afterDelete, err := mgr.Get(ToolIDFaststartM4A); err != nil || afterDelete.Probe != nil {
+		t.Fatalf("cached probe survived DeleteRecord: %+v (err=%v)", afterDelete.Probe, err)
 	}
 }

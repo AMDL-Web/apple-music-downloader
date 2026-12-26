@@ -333,3 +333,73 @@ func TestClearDownloadsPublishesAfterAllDeletes(t *testing.T) {
 		t.Fatal("timed out waiting for hub wake after ClearDownloads")
 	}
 }
+
+func TestClearDownloadsAllPreservesPausedIncompleteRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := newTestManager(t)
+	store := m.store
+	now := time.Now().UTC()
+	paused := true
+
+	// 1. Paused partial album (1/2 done) -> MUST be preserved by ClearAll.
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "paused_partial", WantedAll: true, Source: domain.SourceManual, Paused: &paused, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "paused_partial", Name: "Paused Partial", ArtistName: "A"}, Storefront: "us", Now: now,
+		Tracks: []domain.Track{
+			{SongID: "pp1", TrackNumber: 1, Name: "T1", Availability: domain.Available},
+			{SongID: "pp2", TrackNumber: 2, Name: "T2", Availability: domain.Available},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "paused_partial", SongID: "pp1", Slot: domain.SlotMain},
+		db.FileOutcome{Path: "pp/1.m4a", Codec: "alac", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Paused unstarted album (0/1 done) -> MUST be preserved by ClearAll.
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "paused_none", WantedAll: true, Source: domain.SourceManual, Paused: &paused, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Paused complete album (1/1 done) -> completed history, cleared by ClearAll.
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "paused_done", WantedAll: true, Source: domain.SourceManual, Paused: &paused, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "paused_done", Name: "Paused Done", ArtistName: "B"}, Storefront: "us", Now: now,
+		Tracks: []domain.Track{{SongID: "pd1", TrackNumber: 1, Name: "T1", Availability: domain.Available}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "paused_done", SongID: "pd1", Slot: domain.SlotMain},
+		db.FileOutcome{Path: "pd/1.m4a", Codec: "alac", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Non-paused failed/partial album -> cleared by ClearAll.
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "unpaused_partial", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := m.ClearDownloads(ctx, ClearAll)
+	if err != nil {
+		t.Fatalf("ClearDownloads(all): %v", err)
+	}
+	if res.RemovedRecords != 2 {
+		t.Fatalf("RemovedRecords = %d, want 2 (paused_done + unpaused_partial)", res.RemovedRecords)
+	}
+	for _, keep := range []string{"paused_partial", "paused_none"} {
+		if _, err := store.GetAlbum(ctx, keep); err != nil {
+			t.Fatalf("paused incomplete record %q was unexpectedly deleted: %v", keep, err)
+		}
+	}
+	for _, gone := range []string{"paused_done", "unpaused_partial"} {
+		if _, err := store.GetAlbum(ctx, gone); !errors.Is(err, db.ErrRecordNotFound) {
+			t.Fatalf("record %q should have been cleared, err=%v", gone, err)
+		}
+	}
+}

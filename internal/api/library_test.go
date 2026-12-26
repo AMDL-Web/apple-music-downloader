@@ -1602,3 +1602,29 @@ func writeMono16DamagedALACForAPIRepair(t *testing.T, path, isrc string) {
 		t.Fatal(err)
 	}
 }
+
+func TestResetRecordRefusesMainCodecCollidingWithSecondarySlot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	s := newServer(t, Deps{})
+	h := s.Routes()
+
+	if _, err := s.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb1", SongIDs: []string{"s1"}, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	mainKey := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: domain.SlotMain}
+	if err := s.store.MarkFileDone(ctx, mainKey, db.FileOutcome{Path: "a/s1.m4a", Codec: "alac", FileSize: 1000, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	aacKey := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: "aac"}
+	if err := s.store.RequestSlot(ctx, aacKey, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.MarkFileDone(ctx, aacKey, db.FileOutcome{Path: "a/s1 [AAC].m4a", Codec: "aac", FileSize: 400, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/alb1/reset", `{"what":"audio","slot":"main","codecs":["aac"]}`)
+	assertErrorCode(t, rec, http.StatusConflict, CodeQualityPresent)
+}

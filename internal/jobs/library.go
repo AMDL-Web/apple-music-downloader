@@ -42,6 +42,9 @@ func (m *Manager) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id
 		m.hub.Publish(ev)
 	}
 	m.recordChanged(ctx, kind, id)
+	if m.hub != nil {
+		m.hub.Invalidate(domain.StateUpgrades)
+	}
 	return nil
 }
 
@@ -213,8 +216,9 @@ func (m *Manager) ResetMany(ctx context.Context, sel ResetSelection) (ResetSelec
 		switch {
 		case errors.Is(err, db.ErrRunActive):
 			out.SkippedActive++
-		case errors.Is(err, db.ErrRecordNotFound):
-			// Deleted since the list was read.
+		case errors.Is(err, db.ErrRecordNotFound), errors.Is(err, db.ErrQualityPresent):
+			// Deleted since the list was read, or main slot codec collides with
+			// an existing secondary quality slot on this record.
 		case err != nil:
 			return out, err
 		case res.Slots > 0 || res.Run != nil || sel.What == ResetAll || sel.What == ResetCovers:

@@ -256,6 +256,7 @@ func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(R
 		bytesDone   int64
 		stopOnSpace atomic.Bool
 		fatalErr    error
+		seenRefs    = map[domain.ResourceRef]bool{}
 	)
 
 	emit := func(current string) {
@@ -328,11 +329,19 @@ func (t *FaststartTool) Run(ctx context.Context, opts Options, onProgress func(R
 				case res.Migrated:
 					item.migrated = true
 					summary.Migrated++
+					summary.migratedSourceBytes += item.size
 					probe.Actionable--
 					probe.Compliant++
 					probe.EstimatedBytes -= item.size
 					if item.paddingOnly {
 						probe.MetadataPadding--
+					}
+					for _, f := range item.cand.files {
+						ref := domain.ResourceRef{Kind: f.Key.OwnerKind, ID: f.Key.OwnerID}
+						if ref.Kind != "" && ref.ID != "" && !seenRefs[ref] {
+							seenRefs[ref] = true
+							summary.affectedRefs = append(summary.affectedRefs, ref)
+						}
 					}
 					summary.BytesWritten += res.NewSize
 					bytesDone += item.size

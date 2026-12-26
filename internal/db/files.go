@@ -262,3 +262,36 @@ func (s *Store) FindFilePathOwner(ctx context.Context, path, excludeSongID strin
 	}
 	return songID, err
 }
+
+// FilesFingerprint returns a deterministic summary token over done file rows
+// so upgrade probe caches automatically expire when tracks are downloaded,
+// reset, migrated, repaired, or removed.
+func (s *Store) FilesFingerprint(ctx context.Context) (string, error) {
+	var (
+		count        int64
+		totalSize    int64
+		pathLen      int64
+		alacCount    int64
+		flacCount    int64
+		damageCount  int64
+		maxUpdated   sql.NullString
+		maxCompleted sql.NullString
+	)
+	err := s.readDB.QueryRowContext(ctx, `SELECT
+		COUNT(*),
+		COALESCE(SUM(file_size), 0),
+		COALESCE(SUM(LENGTH(path)), 0),
+		COALESCE(SUM(CASE WHEN codec = 'alac' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN codec = 'flac' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN alac_damage <> '' THEN 1 ELSE 0 END), 0),
+		MAX(updated_at),
+		MAX(completed_at)
+		FROM files WHERE audio_state = 'done'`).Scan(
+		&count, &totalSize, &pathLen, &alacCount, &flacCount, &damageCount, &maxUpdated, &maxCompleted,
+	)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("v1:%d:%d:%d:%d:%d:%d:%s:%s",
+		count, totalSize, pathLen, alacCount, flacCount, damageCount, maxUpdated.String, maxCompleted.String), nil
+}

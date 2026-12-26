@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"amdl/internal/domain"
 )
 
 const (
@@ -180,16 +182,26 @@ type RunProgress struct {
 
 // RunSummary captures the final outcome of a migration run.
 type RunSummary struct {
-	remaining    *ProbeSummary
-	Migrated     int        `json:"migrated"`
-	Synced       int        `json:"synced,omitempty"`
-	Skipped      int        `json:"skipped"`
-	Failed       int        `json:"failed"`
-	BytesWritten int64      `json:"bytes_written"`
-	DurationMS   int64      `json:"duration_ms"`
-	LastError    string     `json:"last_error,omitempty"`
-	Cancelled    bool       `json:"cancelled,omitempty"`
-	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	remaining           *ProbeSummary
+	migratedSourceBytes int64
+	affectedRefs        []domain.ResourceRef
+	Migrated            int        `json:"migrated"`
+	Synced              int        `json:"synced,omitempty"`
+	Skipped             int        `json:"skipped"`
+	Failed              int        `json:"failed"`
+	BytesWritten        int64      `json:"bytes_written"`
+	DurationMS          int64      `json:"duration_ms"`
+	LastError           string     `json:"last_error,omitempty"`
+	Cancelled           bool       `json:"cancelled,omitempty"`
+	CompletedAt         *time.Time `json:"completed_at,omitempty"`
+}
+
+// AffectedRefs returns a copy of the library records modified by the run.
+func (s RunSummary) AffectedRefs() []domain.ResourceRef {
+	if len(s.affectedRefs) == 0 {
+		return nil
+	}
+	return append([]domain.ResourceRef(nil), s.affectedRefs...)
 }
 
 // ToolSnapshot is the read-only state returned by List and API endpoints.
@@ -222,39 +234,49 @@ type MetaStore interface {
 	SetConfigMeta(ctx context.Context, key, value string) error
 }
 
+// FilesFingerprinter is optionally implemented by MetaStore (such as *db.Store)
+// to let Manager detect library file changes (downloads, resets, migrations,
+// deletions) and automatically expire stale persisted probe summaries.
+type FilesFingerprinter interface {
+	FilesFingerprint(ctx context.Context) (string, error)
+}
+
 type persistedToolState struct {
-	Plan        string        `json:"plan,omitempty"`
-	Dismissed   bool          `json:"dismissed,omitempty"`
-	DismissedAt *time.Time    `json:"dismissed_at,omitempty"`
-	Options     Options       `json:"options,omitempty"`
-	Probe       *ProbeSummary `json:"probe,omitempty"`
-	LastRun     *RunSummary   `json:"last_run,omitempty"`
+	Plan             string        `json:"plan,omitempty"`
+	FilesFingerprint string        `json:"files_fingerprint,omitempty"`
+	Dismissed        bool          `json:"dismissed,omitempty"`
+	DismissedAt      *time.Time    `json:"dismissed_at,omitempty"`
+	Options          Options       `json:"options,omitempty"`
+	Probe            *ProbeSummary `json:"probe,omitempty"`
+	LastRun          *RunSummary   `json:"last_run,omitempty"`
 }
 
 type toolEntry struct {
-	tool        Tool
-	state       string
-	dismissed   bool
-	dismissedAt *time.Time
-	options     Options
-	probe       *ProbeSummary
-	progress    *RunProgress
-	lastRun     *RunSummary
-	lastError   string
+	tool         Tool
+	state        string
+	dismissed    bool
+	dismissedAt  *time.Time
+	options      Options
+	probe        *ProbeSummary
+	probeFilesFP string
+	progress     *RunProgress
+	lastRun      *RunSummary
+	lastError    string
 }
 
 // Manager coordinates registered upgrade tools, ensuring at most one scan or
 // migration runs at a time while keeping status snapshots lock-free for readers.
 type Manager struct {
-	mu           sync.Mutex
-	persistSem   chan struct{}
-	order        []string
-	tools        map[string]*toolEntry
-	meta         MetaStore
-	logger       *slog.Logger
-	onChange     func()
-	onTransition func()
-	now          func() time.Time
+	mu            sync.Mutex
+	persistSem    chan struct{}
+	order         []string
+	tools         map[string]*toolEntry
+	meta          MetaStore
+	logger        *slog.Logger
+	onChange      func()
+	onTransition  func()
+	onRunFinished []func(id string, summary RunSummary)
+	now           func() time.Time
 
 	activeID     string
 	activeCancel context.CancelFunc
@@ -275,6 +297,7 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 		now:        func() time.Time { return time.Now().UTC() },
 	}
 	ctx := context.Background()
+	curFP, hasFP := m.currentFilesFingerprint(ctx)
 	for _, t := range tools {
 		if t == nil || t.ID() == "" {
 			continue
@@ -298,14 +321,22 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 						entry.options = mergeOptions(entry.options, ps.Options)
 					}
 					entry.probe = ps.Probe
+					entry.probeFilesFP = ps.FilesFingerprint
 					// Older scans classified all head-moov files as compliant.
 					// Keep the user's dismissal and options, not the stale counts.
 					if id == ToolIDFaststartM4A && ps.Probe != nil {
 						if !ps.Probe.PaddingChecked || ps.Plan == "" {
 							entry.probe = nil
+							entry.probeFilesFP = ""
 						} else {
 							entry.probe.plan = ps.Plan
 						}
+					}
+					// Expire persisted probe snapshots whenever the library's
+					// done-file fingerprint changed (or predates fingerprinting).
+					if entry.probe != nil && hasFP && entry.probeFilesFP != curFP {
+						entry.probe = nil
+						entry.probeFilesFP = ""
 					}
 					entry.lastRun = ps.LastRun
 				}
@@ -333,8 +364,122 @@ func (m *Manager) SetOnTransition(fn func()) {
 	m.mu.Unlock()
 }
 
+// AddOnRunFinished appends a callback fired after a migration run completes
+// (including partial, failed, or cancelled runs) and its state has been saved.
+func (m *Manager) AddOnRunFinished(fn func(id string, summary RunSummary)) {
+	if fn == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onRunFinished = append(m.onRunFinished, fn)
+	m.mu.Unlock()
+}
+
+func (m *Manager) currentFilesFingerprint(ctx context.Context) (string, bool) {
+	fp, ok := m.meta.(FilesFingerprinter)
+	if !ok || fp == nil {
+		return "", false
+	}
+	val, err := fp.FilesFingerprint(ctx)
+	if err != nil {
+		return "", false
+	}
+	return val, true
+}
+
+func (m *Manager) expireStaleProbes() {
+	curFP, hasFP := m.currentFilesFingerprint(context.Background())
+	if !hasFP {
+		return
+	}
+	// Fast path: avoid acquiring persistSem when every idle cached probe is fresh.
+	stale := false
+	m.mu.Lock()
+	for _, id := range m.order {
+		e := m.tools[id]
+		if e.probe != nil && e.state != StateScanning && e.state != StateRunning && e.probeFilesFP != curFP {
+			stale = true
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !stale {
+		return
+	}
+
+	type pendingSave struct {
+		id string
+		ps persistedToolState
+	}
+	_ = m.lockPersist(context.Background())
+	// Re-read the fingerprint after acquiring persistSem so a concurrent
+	// StartScan/StartRun that finished just before us cannot have its fresh
+	// probe wiped against a stale pre-lock fingerprint.
+	curFP, hasFP = m.currentFilesFingerprint(context.Background())
+	if !hasFP {
+		m.unlockPersist()
+		return
+	}
+	var toSave []pendingSave
+	m.mu.Lock()
+	for _, id := range m.order {
+		e := m.tools[id]
+		if e.probe == nil || e.state == StateScanning || e.state == StateRunning {
+			continue
+		}
+		if e.probeFilesFP != curFP {
+			e.probe = nil
+			e.probeFilesFP = ""
+			toSave = append(toSave, pendingSave{id: id, ps: persistedFromEntry(e)})
+		}
+	}
+	m.mu.Unlock()
+	for _, item := range toSave {
+		m.saveState(item.id, item.ps)
+	}
+	m.unlockPersist()
+}
+
+// InvalidateProbes clears cached probe summaries for all idle tools so the
+// next view or explicit rescan starts from fresh disk/DB state.
+func (m *Manager) InvalidateProbes() {
+	type pendingSave struct {
+		id string
+		ps persistedToolState
+	}
+	_ = m.lockPersist(context.Background())
+	m.mu.Lock()
+	var toSave []pendingSave
+	for _, id := range m.order {
+		e := m.tools[id]
+		if e.probe == nil || e.state == StateScanning || e.state == StateRunning {
+			continue
+		}
+		e.probe = nil
+		e.probeFilesFP = ""
+		toSave = append(toSave, pendingSave{id: id, ps: persistedFromEntry(e)})
+	}
+	cb, tr := m.onChange, m.onTransition
+	m.mu.Unlock()
+	if len(toSave) == 0 {
+		m.unlockPersist()
+		return
+	}
+	for _, item := range toSave {
+		m.saveState(item.id, item.ps)
+	}
+	m.unlockPersist()
+	if cb != nil {
+		cb()
+	}
+	if tr != nil {
+		tr()
+	}
+}
+
 // List returns snapshots of every registered tool in deterministic order.
 func (m *Manager) List() []ToolSnapshot {
+	m.expireStaleProbes()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]ToolSnapshot, 0, len(m.order))
@@ -346,6 +491,7 @@ func (m *Manager) List() []ToolSnapshot {
 
 // Get returns one tool's snapshot or ErrUnknownTool.
 func (m *Manager) Get(id string) (ToolSnapshot, error) {
+	m.expireStaleProbes()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.tools[id]
@@ -394,6 +540,7 @@ func (m *Manager) StartScan(id string, opts Options) (ToolSnapshot, error) {
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
+		preFP, _ := m.currentFilesFingerprint(ctx)
 		summary, err := e.tool.Probe(ctx, merged, func(p RunProgress) {
 			p.Phase = "scanning"
 			p.StartedAt = &started
@@ -422,6 +569,7 @@ func (m *Manager) StartScan(id string, opts Options) (ToolSnapshot, error) {
 			summary.CompletedAt = &doneAt
 			cp := summary
 			e.probe = &cp
+			e.probeFilesFP = preFP
 			e.state = StateIdle
 			e.lastError = ""
 		case errors.Is(err, context.Canceled):
@@ -509,6 +657,13 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 
 		doneAt := m.now()
 		_ = m.lockPersist(context.Background())
+		afterFP, _ := m.currentFilesFingerprint(context.Background())
+		type pendingSave struct {
+			id string
+			ps persistedToolState
+		}
+		var otherSaves []pendingSave
+		mutated := summary.Migrated > 0 || summary.Synced > 0 || len(summary.affectedRefs) > 0
 		m.mu.Lock()
 		if m.activeID == id {
 			m.activeID = ""
@@ -520,12 +675,16 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 		if summary.remaining != nil {
 			e.probe = summary.remaining
 			e.probe.CompletedAt = &doneAt
+			e.probeFilesFP = afterFP
 			summary.remaining = nil
 		} else if e.probe != nil && (summary.Migrated > 0 || summary.Synced > 0) {
 			p := cloneProbeSummary(e.probe)
 			p.Actionable = max(0, p.Actionable-summary.Migrated)
 			p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
 			p.Compliant += summary.Migrated + summary.Synced
+			if summary.migratedSourceBytes > 0 {
+				p.EstimatedBytes = max(0, p.EstimatedBytes-summary.migratedSourceBytes)
+			}
 			if p.Actionable == 0 {
 				p.EstimatedBytes = 0
 				p.DamagedSources = 0
@@ -535,6 +694,25 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 				p.DBPathSyncFiles = nil
 			}
 			e.probe = p
+			e.probeFilesFP = afterFP
+		} else if e.probe != nil && len(summary.affectedRefs) > 0 {
+			// DB state was reconciled without Migrated/Synced counters (e.g.
+			// already-clean ALAC files); drop the pre-run probe so the next
+			// view rescans fresh counts.
+			e.probe = nil
+			e.probeFilesFP = ""
+		}
+		// Other tools' cached probes may now be stale because files on disk/DB changed.
+		if mutated {
+			for _, otherID := range m.order {
+				oe := m.tools[otherID]
+				if otherID == id || oe.probe == nil || oe.state == StateScanning || oe.state == StateRunning {
+					continue
+				}
+				oe.probe = nil
+				oe.probeFilesFP = ""
+				otherSaves = append(otherSaves, pendingSave{id: otherID, ps: persistedFromEntry(oe)})
+			}
 		}
 		switch {
 		case err == nil && !summary.Cancelled && summary.Failed == 0:
@@ -564,11 +742,20 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 			e.lastError = err.Error()
 		}
 		ps := persistedFromEntry(e)
+		finalSummary := summary
 		cb, tr := m.onChange, m.onTransition
+		finishedHooks := make([]func(string, RunSummary), len(m.onRunFinished))
+		copy(finishedHooks, m.onRunFinished)
 		m.mu.Unlock()
 
 		m.saveState(id, ps)
+		for _, item := range otherSaves {
+			m.saveState(item.id, item.ps)
+		}
 		m.unlockPersist()
+		for _, fn := range finishedHooks {
+			fn(id, finalSummary)
+		}
 		if cb != nil {
 			cb()
 		}
@@ -799,6 +986,7 @@ func persistedFromEntry(e *toolEntry) persistedToolState {
 	if e.probe != nil {
 		ps.Probe = cloneProbeSummary(e.probe)
 		ps.Plan = e.probe.plan
+		ps.FilesFingerprint = e.probeFilesFP
 	}
 	if e.lastRun != nil {
 		r := *e.lastRun

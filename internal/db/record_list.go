@@ -74,6 +74,9 @@ type RecordFilter struct {
 	Sort   RecordSort
 	Limit  int
 	Offset int
+	// ExcludePausedIncomplete omits paused records whose state is not complete
+	// (preserving paused partial/unstarted downloads during history clears).
+	ExcludePausedIncomplete bool
 	// Now is the clock of FlagWaiting.
 	Now time.Time
 }
@@ -395,6 +398,9 @@ func recordWhere(kind domain.ResourceKind, f RecordFilter) (string, []any, error
 	if f.Source != "" {
 		conds = append(conds, `EXISTS (SELECT 1 FROM resource_sources s WHERE s.resource_kind = '`+string(kind)+`' AND s.resource_id = r.id AND s.source = ?)`)
 		args = append(args, string(f.Source))
+	}
+	if f.ExcludePausedIncomplete {
+		conds = append(conds, `NOT (r.paused = 1 AND r.state <> 'complete')`)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		like := "%" + escapeLike(q) + "%"

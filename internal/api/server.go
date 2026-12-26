@@ -22,6 +22,7 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
 	"amdl/internal/playerrpc"
+	"amdl/internal/upgrade"
 	"amdl/internal/usertoken"
 )
 
@@ -247,6 +248,23 @@ func New(deps Deps) (*Server, error) {
 		} else {
 			s.logStore = deps.Logging.Store
 		}
+	}
+	if hookable, ok := deps.Upgrades.(interface {
+		AddOnRunFinished(func(id string, summary upgrade.RunSummary))
+	}); ok {
+		hookable.AddOnRunFinished(func(_ string, summary upgrade.RunSummary) {
+			if summary.Migrated == 0 && summary.Synced == 0 && len(summary.AffectedRefs()) == 0 {
+				return
+			}
+			if refs := summary.AffectedRefs(); len(refs) > 0 {
+				if evs, err := deps.Store.AddRecordChanges(context.Background(), refs); err == nil {
+					for _, ev := range evs {
+						deps.Hub.Publish(ev)
+					}
+				}
+			}
+			deps.Hub.Invalidate(domain.StateDownloads, domain.StateLibrary, domain.StateStats)
+		})
 	}
 	return s, nil
 }

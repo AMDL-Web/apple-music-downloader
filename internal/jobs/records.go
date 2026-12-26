@@ -561,6 +561,9 @@ func (m *Manager) Reset(ctx context.Context, r ResetRequest) (ResetResult, error
 	res, err := m.reset(ctx, r)
 	if err == nil {
 		m.recordChanged(ctx, r.Kind, r.ID)
+		if res.Slots > 0 && m.hub != nil {
+			m.hub.Invalidate(domain.StateUpgrades)
+		}
 	}
 	return res, err
 }

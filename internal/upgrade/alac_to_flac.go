@@ -185,23 +185,45 @@ func probeDamagedFileFrom(relPath string, dmg *domain.ALACDamage, sampleRate int
 	}
 }
 
+type alacWorkItem struct {
+	cand           candidateFile
+	size           int64
+	oversizedCover bool
+	damaged        *ProbeDamagedFile
+	sharedSlots    bool
+	migrated       bool
+}
+
+type alacSyncWorkItem struct {
+	cand    candidateFile
+	dstPath string
+	relPath string
+	size    int64
+	synced  bool
+}
+
 // Probe performs a read-only scan of all candidate audio files and reports how
 // many ALAC .m4a tracks can be converted to FLAC, which ones carry upstream
 // ALAC source damage (not strictly bit-perfect lossless), which ones already
 // have a sibling .flac on disk (skipped without overwriting), and which DB
 // entries point to a missing .m4a whose valid sibling .flac can be synced.
 func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress func(RunProgress)) (ProbeSummary, error) {
+	summary, _, _, err := t.scan(ctx, opts, onProgress)
+	return summary, err
+}
+
+func (t *ALACToFLACTool) scan(ctx context.Context, opts Options, onProgress func(RunProgress)) (ProbeSummary, []alacWorkItem, []alacSyncWorkItem, error) {
 	scope := opts.EffectiveScope()
 	candidates, dbPaths, err := t.collectCandidates(ctx, scope)
 	if err != nil {
-		return ProbeSummary{}, err
+		return ProbeSummary{}, nil, nil, err
 	}
 	summary := ProbeSummary{
 		Scanned: len(candidates),
 		Scope:   scope,
 	}
 	if len(candidates) == 0 {
-		return summary, nil
+		return summary, nil, nil, nil
 	}
 	root := t.downloadsRoot()
 
@@ -211,6 +233,8 @@ func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress fun
 		mu                sync.Mutex
 		processed         int
 		lastEmit          time.Time
+		todo              []alacWorkItem
+		syncTodo          []alacSyncWorkItem
 		damagedFiles      []ProbeDamagedFile
 		existingFLACFiles []string
 		dbPathSyncFiles   []string
@@ -230,6 +254,7 @@ func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress fun
 					siblingExists  bool
 					syncEligible   bool
 					syncTargetPath string
+					syncSize       int64
 				)
 				switch {
 				case perr != nil && errors.Is(perr, os.ErrNotExist):
@@ -239,6 +264,7 @@ func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress fun
 							if sib, serr := media.ProbeALACToFLAC(dst); serr == nil && sib.Status == media.ALACToFLACCompliant {
 								syncEligible = true
 								syncTargetPath = dst
+								syncSize = sib.FileSize
 							}
 						}
 					}
@@ -255,8 +281,15 @@ func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress fun
 				processed++
 				switch {
 				case syncEligible:
+					rel := displayRelPath(syncTargetPath, root)
 					summary.DBPathSync++
-					dbPathSyncFiles = append(dbPathSyncFiles, displayRelPath(syncTargetPath, root))
+					dbPathSyncFiles = append(dbPathSyncFiles, rel)
+					syncTodo = append(syncTodo, alacSyncWorkItem{
+						cand:    cand,
+						dstPath: syncTargetPath,
+						relPath: rel,
+						size:    syncSize,
+					})
 				case perr != nil && errors.Is(perr, os.ErrNotExist):
 					summary.Missing++
 				case perr != nil:
@@ -272,6 +305,7 @@ func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress fun
 					if res.OversizedCover {
 						summary.OversizedCovers++
 					}
+					var dmgInfo *ProbeDamagedFile
 					dmg := cand.alacDamage
 					if !dmg.HasDamage() {
 						dmg = res.ALACDamage
@@ -282,8 +316,17 @@ func (t *ALACToFLACTool) Probe(ctx context.Context, opts Options, onProgress fun
 							sr = cand.sampleRate
 						}
 						summary.DamagedSources++
-						damagedFiles = append(damagedFiles, probeDamagedFileFrom(displayRelPath(cand.path, root), dmg, sr))
+						df := probeDamagedFileFrom(displayRelPath(cand.path, root), dmg, sr)
+						damagedFiles = append(damagedFiles, df)
+						dmgInfo = &df
 					}
+					todo = append(todo, alacWorkItem{
+						cand:           cand,
+						size:           res.FileSize,
+						oversizedCover: res.OversizedCover,
+						damaged:        dmgInfo,
+						sharedSlots:    len(cand.files) > 1,
+					})
 				default:
 					summary.Unsupported++
 				}
@@ -318,8 +361,10 @@ feedLoop:
 	wg.Wait()
 
 	if err := ctx.Err(); err != nil {
-		return ProbeSummary{}, err
+		return ProbeSummary{}, nil, nil, err
 	}
+	sort.Slice(todo, func(i, j int) bool { return todo[i].cand.path < todo[j].cand.path })
+	sort.Slice(syncTodo, func(i, j int) bool { return syncTodo[i].dstPath < syncTodo[j].dstPath })
 	if len(damagedFiles) > 0 {
 		sort.Slice(damagedFiles, func(i, j int) bool { return damagedFiles[i].Path < damagedFiles[j].Path })
 		if len(damagedFiles) > MaxProbePreviewFiles {
@@ -341,117 +386,84 @@ feedLoop:
 		}
 		summary.DBPathSyncFiles = dbPathSyncFiles
 	}
-	return summary, nil
+	return summary, todo, syncTodo, nil
+}
+
+func buildRemainingALACProbe(base ProbeSummary, todo []alacWorkItem, syncTodo []alacSyncWorkItem, migrated, synced int) *ProbeSummary {
+	rem := base
+	rem.Actionable = 0
+	rem.EstimatedBytes = 0
+	rem.OversizedCovers = 0
+	rem.DamagedSources = 0
+	rem.DamagedFiles = nil
+	rem.DBPathSync = 0
+	rem.DBPathSyncFiles = nil
+	rem.Compliant = base.Compliant + migrated + synced
+	for _, item := range todo {
+		if item.migrated {
+			continue
+		}
+		rem.Actionable++
+		rem.EstimatedBytes += item.size
+		if item.oversizedCover {
+			rem.OversizedCovers++
+		}
+		if item.damaged != nil {
+			rem.DamagedSources++
+			if len(rem.DamagedFiles) < MaxProbePreviewFiles {
+				cp := *item.damaged
+				if len(item.damaged.FrameIndices) > 0 {
+					cp.FrameIndices = append([]int(nil), item.damaged.FrameIndices...)
+				}
+				rem.DamagedFiles = append(rem.DamagedFiles, cp)
+			}
+		}
+	}
+	for _, item := range syncTodo {
+		if item.synced {
+			continue
+		}
+		rem.DBPathSync++
+		if len(rem.DBPathSyncFiles) < MaxProbePreviewFiles {
+			rem.DBPathSyncFiles = append(rem.DBPathSyncFiles, item.relPath)
+		}
+	}
+	return &rem
 }
 
 // Run probes candidates to discover actionable ALAC .m4a tracks and hook-converted
 // DB path sync candidates, syncs stale DB paths to existing valid .flac files, and
 // losslessly converts remaining ALAC tracks into .flac with bounded concurrency.
 func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(RunProgress)) (RunSummary, error) {
-	scope := opts.EffectiveScope()
 	preserveMtime := opts.EffectivePreserveModTime()
 	level := opts.EffectiveCompressionLevel()
 	coverMode := media.FLACCoverMode(opts.EffectiveCoverMode())
 
-	candidates, dbPaths, err := t.collectCandidates(ctx, scope)
+	probe, scannedTodo, syncTodo, err := t.scan(ctx, opts, nil)
 	if err != nil {
-		return RunSummary{}, err
+		return RunSummary{Cancelled: errors.Is(err, context.Canceled)}, err
 	}
 
-	type workItem struct {
-		cand candidateFile
-		size int64
-	}
-	type syncWorkItem struct {
-		cand    candidateFile
-		dstPath string
-		size    int64
-	}
-	var (
-		todo       []workItem
-		syncTodo   []syncWorkItem
-		skipped    int
-		bytesTotal int64
-	)
-
-	if len(candidates) > 0 {
-		workers := min(alacToFLACProbeWorkers, len(candidates))
-		ch := make(chan candidateFile, workers*2)
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for cand := range ch {
-					if ctx.Err() != nil {
-						return
-					}
-					res, perr := media.ProbeALACToFLAC(cand.path)
-					if perr != nil && errors.Is(perr, os.ErrNotExist) && len(cand.files) > 0 && strings.EqualFold(filepath.Ext(cand.path), ".m4a") {
-						dst := filepath.Clean(media.FLACDestinationPath(cand.path))
-						if !dbPaths[dst] {
-							if sib, serr := media.ProbeALACToFLAC(dst); serr == nil && sib.Status == media.ALACToFLACCompliant {
-								mu.Lock()
-								syncTodo = append(syncTodo, syncWorkItem{cand: cand, dstPath: dst, size: sib.FileSize})
-								mu.Unlock()
-								continue
-							}
-						}
-					}
-					if perr == nil && res.Status == media.ALACToFLACNeedsMigration {
-						if len(cand.files) > 1 {
-							if t.Logger != nil {
-								t.Logger.Warn("skipping ALAC-to-FLAC candidate shared by multiple DB slots",
-									"path", cand.path, "slots", len(cand.files))
-							}
-							mu.Lock()
-							skipped++
-							mu.Unlock()
-							continue
-						}
-						dst := filepath.Clean(media.FLACDestinationPath(cand.path))
-						if dst != cand.path {
-							if _, statErr := os.Lstat(dst); statErr == nil {
-								mu.Lock()
-								skipped++
-								mu.Unlock()
-								continue
-							}
-						}
-						mu.Lock()
-						todo = append(todo, workItem{cand: cand, size: res.FileSize})
-						bytesTotal += res.FileSize
-						mu.Unlock()
-						continue
-					}
-					mu.Lock()
-					skipped++
-					mu.Unlock()
-				}
-			}()
-		}
-	preLoop:
-		for _, c := range candidates {
-			select {
-			case <-ctx.Done():
-				break preLoop
-			case ch <- c:
+	skipped := probe.Scanned - len(scannedTodo) - len(syncTodo)
+	todo := make([]alacWorkItem, 0, len(scannedTodo))
+	var bytesTotal int64
+	for _, item := range scannedTodo {
+		if item.sharedSlots {
+			if t.Logger != nil {
+				t.Logger.Warn("skipping ALAC-to-FLAC candidate shared by multiple DB slots",
+					"path", item.cand.path, "slots", len(item.cand.files))
 			}
+			skipped++
+			continue
 		}
-		close(ch)
-		wg.Wait()
+		todo = append(todo, item)
+		bytesTotal += item.size
 	}
-
-	if ctx.Err() != nil {
-		return RunSummary{Skipped: skipped, Cancelled: true}, context.Canceled
-	}
-	sort.Slice(todo, func(i, j int) bool { return todo[i].cand.path < todo[j].cand.path })
-	sort.Slice(syncTodo, func(i, j int) bool { return syncTodo[i].dstPath < syncTodo[j].dstPath })
 
 	summary := RunSummary{Skipped: skipped}
 	totalWork := len(syncTodo) + len(todo)
 	if totalWork == 0 {
+		summary.remaining = buildRemainingALACProbe(probe, todo, syncTodo, 0, 0)
 		return summary, nil
 	}
 
@@ -462,7 +474,18 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 		bytesDone   int64
 		stopOnSpace atomic.Bool
 		fatalErr    error
+		seenRefs    = map[domain.ResourceRef]bool{}
 	)
+	recordAffected := func(cand candidateFile) {
+		for _, f := range cand.files {
+			ref := domain.ResourceRef{Kind: f.Key.OwnerKind, ID: f.Key.OwnerID}
+			if ref.Kind == "" || ref.ID == "" || seenRefs[ref] {
+				continue
+			}
+			seenRefs[ref] = true
+			summary.affectedRefs = append(summary.affectedRefs, ref)
+		}
+	}
 
 	emit := func(current string) {
 		if onProgress == nil {
@@ -490,9 +513,11 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 	if len(syncTodo) > 0 {
 		emit(filepath.Base(syncTodo[0].dstPath))
 		now := time.Now().UTC()
-		for _, item := range syncTodo {
+		for i := range syncTodo {
+			item := &syncTodo[i]
 			if ctx.Err() != nil {
 				summary.Cancelled = true
+				summary.remaining = buildRemainingALACProbe(probe, todo, syncTodo, summary.Migrated, summary.Synced)
 				return summary, context.Canceled
 			}
 			ok, syncErr := t.commitFLAC(ctx, item.cand, item.dstPath, item.size, now)
@@ -504,7 +529,9 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 					t.Logger.Warn("alac-to-flac db path sync failed", "path", item.dstPath, "error", syncErr)
 				}
 			} else if ok {
+				item.synced = true
 				summary.Synced++
+				recordAffected(item.cand)
 			} else {
 				summary.Skipped++
 			}
@@ -513,6 +540,7 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 	}
 
 	if len(todo) == 0 {
+		summary.remaining = buildRemainingALACProbe(probe, todo, syncTodo, summary.Migrated, summary.Synced)
 		return summary, nil
 	}
 
@@ -521,7 +549,7 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 		conc = defaultALACToFLACWorkers()
 	}
 	workers := min(conc, len(todo))
-	workCh := make(chan workItem, workers)
+	workCh := make(chan *alacWorkItem, workers)
 
 	if len(syncTodo) == 0 {
 		emit(filepath.Base(todo[0].cand.path))
@@ -586,9 +614,12 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 						t.Logger.Warn("alac-to-flac track failed and skipped", "path", item.cand.path, "error", merr)
 					}
 				case res.Migrated:
+					item.migrated = true
 					summary.Migrated++
+					summary.migratedSourceBytes += item.size
 					summary.BytesWritten += res.NewSize
 					bytesDone += item.size
+					recordAffected(item.cand)
 				default:
 					summary.Skipped++
 					bytesDone += item.size
@@ -600,19 +631,20 @@ func (t *ALACToFLACTool) Run(ctx context.Context, opts Options, onProgress func(
 	}
 
 runLoop:
-	for _, item := range todo {
+	for i := range todo {
 		if stopOnSpace.Load() {
 			break
 		}
 		select {
 		case <-ctx.Done():
 			break runLoop
-		case workCh <- item:
+		case workCh <- &todo[i]:
 		}
 	}
 	close(workCh)
 	wg.Wait()
 
+	summary.remaining = buildRemainingALACProbe(probe, todo, syncTodo, summary.Migrated, summary.Synced)
 	if fatalErr != nil {
 		return summary, fatalErr
 	}
