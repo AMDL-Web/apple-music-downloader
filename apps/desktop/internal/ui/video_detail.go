@@ -598,14 +598,15 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 	ui.Row().Key("video-specs-play-row").Style(
 		s.Width(s.Fill), s.MinHeight(44), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(20),
 	).Children(func() {
-		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Wrap(true), s.Gap(28)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Wrap(true), s.Align(s.Start), s.Gap(28)).Children(func() {
+			const figLineH float32 = 22
 			addFig := func(name, val, unit string, gold bool) {
 				if val == "" {
 					return
 				}
 				ui.Column().Style(s.Gap(3)).Children(func() {
 					label(name)
-					ui.Row().Style(s.Align(s.Baseline), s.Gap(3)).Children(func() {
+					ui.Row().Style(s.Align(s.Baseline), s.MinHeight(figLineH), s.Gap(3)).Children(func() {
 						valCol := func() s.Color {
 							if gold {
 								if a.isDark(c) {
@@ -615,9 +616,9 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 							}
 							return adaptiveInk.Fg
 						}
-						metaText(val, 16).Style(s.FontWeight(600), s.TextColor(valCol), s.SingleLine(true))
+						metaText(val, 16).Style(s.FixedLineHeight(figLineH), s.FontWeight(600), s.TextColor(valCol), s.SingleLine(true))
 						if unit != "" {
-							metaText(unit, 12).Style(s.TextColor(adaptiveInk.Muted), s.SingleLine(true))
+							metaText(unit, 12).Style(s.FixedLineHeight(figLineH), s.TextColor(adaptiveInk.Muted), s.SingleLine(true))
 						}
 					})
 				})

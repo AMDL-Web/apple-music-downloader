@@ -360,7 +360,7 @@ func (a *App) homeField(width func() float32) {
 		if a.isPhone() {
 			return mobileFieldTextY
 		}
-		return 10
+		return 9
 	}
 	tallest := func() float32 {
 		if isMultiLinks() {
@@ -398,6 +398,12 @@ func (a *App) homeField(width func() float32) {
 	}
 
 	shade, deep := adaptiveInk.HomeShadowRest, adaptiveInk.HomeShadowLift
+	isExpandedDesktop := func() bool {
+		if a.isPhone() {
+			return false
+		}
+		return effectiveDrawn() > fieldHeight+1 || strings.Contains(a.sig.fieldTxt.Get(), "\n")
+	}
 	boxRadius := func() float32 {
 		if a.isPhone() {
 			// Drop back from full-pill 25 DIP corners to card radius when
@@ -408,7 +414,10 @@ func (a *App) homeField(width func() float32) {
 			}
 			return mobileFieldRadius
 		}
-		return radiusCard
+		if isExpandedDesktop() {
+			return radiusCard
+		}
+		return fieldHeight / 2
 	}
 	shadowOffY := ui.NewAnimated(14, ui.Snappy)
 	shadowBlur := ui.NewAnimated(36, ui.Snappy)
@@ -528,7 +537,7 @@ func (a *App) homeField(width func() float32) {
 				_ = a.sig.revOmni.Get()
 				return len(o.Links) > 0 || over()
 			}
-			ui.Box().Style(
+			ui.Box().Key("field-icon-well").Style(
 				style.Dynamic(func() style.Attr {
 					if a.isPhone() {
 						// Account for the 1 DIP border on top and bottom so the
@@ -537,8 +546,16 @@ func (a *App) homeField(width func() float32) {
 						well := mobileFieldHeight - 2*mobileFieldPad - 2
 						return style.Of(style.Width(well), style.Height(well), style.Radius(well/2))
 					}
-					well := fieldHeight - 2*padField
-					return style.Of(style.Width(well), style.Height(well), style.Radius(radiusWell))
+					// Deduct the 1 DIP border on both sides so the well keeps
+					// exact equal 8 DIP padding (9 DIP outer inset) on top,
+					// left, and bottom, concentric with the outer capsule or
+					// expanded card radius (U-02).
+					well := fieldHeight - 2*padField - 2
+					rad := well / 2
+					if isExpandedDesktop() {
+						rad = radiusCard - padField - 1
+					}
+					return style.Of(style.Width(well), style.Height(well), style.Radius(rad))
 				}),
 				style.NoShrink(true),
 				style.Background(adaptiveInk.Raise2),
@@ -664,23 +681,29 @@ func (a *App) homeField(width func() float32) {
 			})
 
 			ui.Show(hasText, func() {
-				// Level with the icon well, where one line centers it.
+				// Mirror-concentric with the leading icon well on every tier
+				// (exact 0px clearance asymmetry across top/right/bottom).
 				ui.ButtonBase().Key("clear").Style(
 					style.NoShrink(true),
 					style.Dynamic(func() style.Attr {
 						if a.isPhone() {
-							return style.Of(style.Width(36), style.Height(36), style.Margin(0))
+							well := mobileFieldHeight - 2*mobileFieldPad - 2
+							return style.Of(style.Width(well), style.Height(well), style.Radius(well/2), style.Margin(0))
 						}
-						return style.Of(style.Width(32), style.Height(32), style.Margin(8, 8, 0, 0))
+						well := fieldHeight - 2*padField - 2
+						rad := well / 2
+						if isExpandedDesktop() {
+							rad = radiusCard - padField - 1
+						}
+						return style.Of(style.Width(well), style.Height(well), style.Radius(rad), style.Margin(0))
 					}),
-					style.Radius(radiusFull),
 					style.Align(style.Center), style.Justify(style.Center),
 					style.Background(adaptiveInk.Raise2), style.Hover(style.Background(adaptiveInk.Track)),
 					style.Cursor(style.CursorPointer),
 				).Label(locales.HomeClearField()).OnClick(func() {
 					a.clearField()
 				}).Children(func() {
-					ui.Icon(icCross).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
+					ui.Icon(icCross).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
 				})
 			}, func() {
 				ui.Show(func() bool { return !a.isTouch() }, func() {

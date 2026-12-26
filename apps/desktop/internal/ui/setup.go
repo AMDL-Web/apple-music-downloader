@@ -380,12 +380,79 @@ func (a *App) setupScreen() {
 				})
 			}
 
-			ui.DynamicOn(func() bool {
+			type setupViewportMode struct {
+				scrollable bool
+				pipeline   bool
+			}
+			ui.DynamicOn(func() setupViewportMode {
+				_ = a.sig.revSetup.Get()
 				h := a.winHeight()
-				return a.isPhone() || (h > 0 && h < 640)
-			}, func(scrollable bool) {
-				if scrollable {
-					ui.ScrollView().Key("setup-scroll").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+				return setupViewportMode{
+					scrollable: a.isPhone() || (h > 0 && h < 640),
+					pipeline:   a.upgradePipelineActive(),
+				}
+			}, func(vm setupViewportMode) {
+				if vm.scrollable && vm.pipeline {
+					// On short/phone viewports, pin the upgrade wizard footer
+					// outside the scroll container so primary actions ("Back /
+					// Skip / Continue") stay permanently visible and never get
+					// bisected at the bottom edge, while only the body scrolls.
+					padX := func() float32 {
+						if a.isPhone() {
+							return 16
+						}
+						return 32
+					}
+					widthAttr := style.Dynamic(func() style.Attr {
+						if a.isPhone() {
+							return style.Of(style.Width(style.Fill), style.MaxWidth(style.Px(setupUpgradeWidth)))
+						}
+						return style.Of(style.Width(setupUpgradeWidth), style.MaxWidth(style.Percent(100)))
+					})
+					ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+						ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+							st := ui.NewScrollState()
+							sc := ui.ScrollView().Key("setup-scroll").Style(
+								style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+							).TrackScroll(st)
+							a.bindScrollbar(sc)
+							sc.Children(func() {
+								ui.Column().Style(
+									style.Width(style.Fill),
+									style.Align(style.Center),
+									style.Dynamic(func() style.Attr {
+										px := padX()
+										return style.Padding(12, px, 16, px)
+									}),
+								).Children(func() {
+									ui.Column().Style(widthAttr, style.Gap(14), style.Align(style.Stretch)).Children(func() {
+										a.setupUpgradePipelineBody()
+									})
+								})
+							})
+							a.fadeEdges(sc, st)
+						})
+						ui.Column().Key("setup-pinned-footer").Style(
+							style.NoShrink(true),
+							style.Width(style.Fill),
+							style.Align(style.Center),
+							style.Dynamic(func() style.Attr {
+								px := padX()
+								return style.Padding(0, px, 12, px)
+							}),
+						).Children(func() {
+							ui.Column().Style(widthAttr, style.Align(style.Stretch)).Children(func() {
+								a.setupUpgradePipelineFooter()
+							})
+						})
+					})
+					return
+				}
+				if vm.scrollable {
+					st := ui.NewScrollState()
+					sc := ui.ScrollView().Key("setup-scroll").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).TrackScroll(st)
+					a.bindScrollbar(sc)
+					sc.Children(func() {
 						renderSetupContent(16, 24)
 					})
 					return

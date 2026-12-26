@@ -607,7 +607,12 @@ func (a *App) upgradePipelineFooter(
 		ui.Row().Style(
 			style.Width(style.Fill),
 			style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line),
-			style.Margin(6, 0, 0, 0), style.Padding(18, 0, 0, 0),
+			style.Dynamic(func() style.Attr {
+				if a.shortSetupViewport() {
+					return style.Of(style.Margin(0), style.Padding(12, 0, 0, 0))
+				}
+				return style.Of(style.Margin(6, 0, 0, 0), style.Padding(18, 0, 0, 0))
+			}),
 			style.Align(style.Center), style.Gap(12),
 		).Children(func() {
 			ui.Row().Style(style.Grow(1), style.Basis(0), style.Justify(style.Start), style.Align(style.Center), style.Gap(6)).Children(renderLeft)

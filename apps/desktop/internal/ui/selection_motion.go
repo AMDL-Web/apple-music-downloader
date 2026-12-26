@@ -53,7 +53,29 @@ func segmentSelection(track ui.Element, selected *ui.Signal[int], segs []ui.Elem
 		r.Y -= parent.Y
 		return r
 	}
+	trackSize := track.Size()
+	type layoutEpoch struct {
+		locale string
+		width  float32
+	}
+	lastLocale := c.Locale()
+	ui.Watch(func() layoutEpoch {
+		return layoutEpoch{locale: c.Locale(), width: trackSize.Get().Width}
+	}, func(next, prev layoutEpoch) {
+		if next != prev {
+			lastLocale = next.locale
+			from = ui.Rect{}
+			phase.Jump(1)
+			track.Repaint()
+		}
+	})
 	ui.Watch(selected.Get, func(next, prev int) {
+		if curLoc := c.Locale(); curLoc != lastLocale {
+			lastLocale = curLoc
+			from = ui.Rect{}
+			phase.Jump(1)
+			return
+		}
 		start := local(prev)
 		if phase.Peek() < 1 && !start.Empty() {
 			start = selectionBox(from, start, phase.Peek())

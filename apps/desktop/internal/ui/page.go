@@ -942,18 +942,22 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 							if vk.key == "" {
 								return
 							}
-							row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline))
+							// Lock a uniform line box height across numeric/Latin and CJK/kana
+							// values so columns never drift vertically by 2-2.5px (c02-desk-audio-13).
+							statLineH := statSize * 1.32
+							row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline), style.MinHeight(statLineH))
 							a.restFadeTransition(row)
 							row.Children(func() {
 								if vk.key == "live" {
-									ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+									ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FixedLineHeight(statLineH), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 								} else {
-									metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+									metaText(vk.key, statSize).Style(style.FixedLineHeight(statLineH), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 									ui.DynamicOn(suffixMemo.Get, func(suffix string) {
 										if suffix == "" {
 											return
 										}
 										el := metaText(suffix, statSize).Key("sfx:"+suffix).Style(
+											style.FixedLineHeight(statLineH),
 											style.FontWeight(600),
 											style.TextColor(fg),
 											style.SingleLine(true),
@@ -963,7 +967,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 									})
 								}
 								if vk.unit != "" {
-									metaText(vk.unit, 14).Style(style.TextColor(func() style.Color {
+									metaText(vk.unit, 14).Style(style.FixedLineHeight(statLineH), style.TextColor(func() style.Color {
 										return hcLive.meta.Get().Alpha(0.8)
 									}))
 								}

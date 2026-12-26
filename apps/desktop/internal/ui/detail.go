@@ -431,19 +431,25 @@ const (
 )
 
 // pageWidth is the width of the page beside the sidebar when pushed open.
+// During desktop sidebar open/close animations it tracks the animated sidebar
+// width synchronously so centered screens (like Settings) never jump by
+// ±sidebarWidth before the sidebar finishes sliding.
 func (a *App) pageWidth() float32 {
 	c := a.uiCtx()
 	w := c.Size().Get().Width
 	if a.sig.ready {
+		if a.sideWidthFn != nil {
+			return max(0, w-a.sideWidthFn())
+		}
 		if a.sidebarPushOpen() {
 			w -= sidebarWidth
 		}
-		return w
+		return max(0, w)
 	}
 	if a.SidebarShown() && w >= tabletOverlayBreakpoint {
 		w -= sidebarWidth
 	}
-	return w
+	return max(0, w)
 }
 
 // stageWidth is the width of the stage bars on a page width wide: all of

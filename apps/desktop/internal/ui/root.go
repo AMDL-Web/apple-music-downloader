@@ -303,6 +303,10 @@ func (a *App) View() {
 		}
 		return sw
 	}
+	a.sideWidthFn = sideWidth
+	ui.OnCleanup(func() {
+		a.sideWidthFn = nil
+	})
 	pageWidth := func() float32 {
 		return max(0, winSize.Get().Width-sideWidth())
 	}
@@ -409,7 +413,7 @@ func (a *App) View() {
 			a.sidebarDrawer(vib, drawer)
 			ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
 				a.sidebarToggle()
-				a.playerTitleSlot(func() bool { return !a.titlePlayerAllowed() }, titleClear)
+				a.playerTitleSlot(func() bool { return !a.titlePlayerAllowed() || sideWidth() >= 0.5 }, titleClear)
 				a.mobilePlayerBar()
 			})
 			// Home's field is where links land there; elsewhere a card
@@ -689,9 +693,24 @@ func (a *App) toast(sideWidth func() float32) {
 			cancel = c.After(nextWait, func() { tick.Set(tick.Peek() + 1) })
 		}
 	})
+	currentLocale := func() string {
+		if loc := c.Locale(); loc != "" {
+			return loc
+		}
+		return locales.Current()
+	}
 	noticeText := func(n store.Notice) string {
 		if n.Format != nil {
 			return n.Format()
+		}
+		if n.Text == "" {
+			return ""
+		}
+		if n.Locale != "" && n.Locale != currentLocale() {
+			// Discard pre-formatted toasts created under a previous UI locale
+			// so stale language text never lingers after switching language
+			// (even across MyGo full-View rebuilds on locale change).
+			return ""
 		}
 		return n.Text
 	}
@@ -703,6 +722,7 @@ func (a *App) toast(sideWidth func() float32) {
 		return a.sig.screen.Get() == ScreenLibrary && a.Store != nil && a.Store.Library.AppleSyncing()
 	}
 	ui.Show(func() bool {
+		_ = c.Locale()
 		_ = a.sig.revNotice.Get()
 		_ = a.sig.dropping.Get()
 		_ = a.sig.dropSinceNano.Get()

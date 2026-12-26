@@ -67,10 +67,17 @@ func (p *Playback) miniQueueHeight() float32 {
 }
 
 func (a *App) miniQueue() {
+	a.miniQueueWithHeight(a.Player.miniQueueHeight)
+}
+
+func (a *App) miniQueueWithHeight(heightFn func() float32) {
 	p := a.Player
+	if heightFn == nil {
+		heightFn = p.miniQueueHeight
+	}
 	miniCard().Key("player-mini-queue").Label(locales.PlayerQueue()).Style(
 		s.Padding(miniQueueInset), s.MinHeight(0), s.Shrink(1),
-		s.Height(func() s.Length { return s.Px(p.miniQueueHeight()) }),
+		s.Height(func() s.Length { return s.Px(heightFn()) }),
 	).Children(func() {
 		index := ui.NewMemo(func() int { return p.status.Get().Index })
 		numberWidth := ui.NewMemo(func() s.Length {

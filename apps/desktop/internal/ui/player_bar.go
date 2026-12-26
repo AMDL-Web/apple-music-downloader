@@ -159,28 +159,61 @@ func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 	})
 	const offset, volumePad = 6, 7
 	space := gap.Size()
-	ui.PopoverBase(card, open, func(panel ui.Element) {
-		// Only back the wash with solid sidebar paint when the tool would
-		// otherwise show navigation text through it on a short window.
-		ctx := ui.Current()
-		panel.Style(s.Radius(radiusControl), s.Background(func() s.Color {
-			height := float32(miniButtonSize + 2*volumePad)
-			if queue.Get() {
-				height = p.miniQueueHeight()
+	ctx := ui.Current()
+	minTopQueueH := float32(2*miniQueueInset + miniQueuePitch*3)
+	// When remaining elastic space in the sidebar cannot fit the popover above
+	// the player card without overlapping sidebar navigation ("Recognize" /
+	// "Settings" on 560px short windows), pop the tool cleanly to the right
+	// over the open main canvas instead of covering navigation items.
+	popRight := ui.NewMemo(func() bool {
+		avail := space.Get().Height - offset
+		if queue.Get() {
+			need := min(p.miniQueueHeight(), minTopQueueH)
+			return avail < need
+		}
+		return avail < float32(miniButtonSize+2*volumePad)
+	})
+	queueHeight := func() float32 {
+		want := p.miniQueueHeight()
+		if popRight.Get() {
+			winH := ctx.Size().Get().Height
+			if winH > 0 {
+				return min(want, max(minTopQueueH, winH-96))
 			}
-			if space.Get().Height >= height+offset {
-				return s.Transparent
-			}
-			bg := ctx.Theme().Resolve(adaptiveInk.SidebarBg)
-			bg.A = 255
-			return bg
-		}))
-		ui.Show(queue.Get, a.miniQueue, func() {
-			miniCard().Style(s.Padding(volumePad, 6)).Children(func() {
-				p.volumeRow(false)
+			return want
+		}
+		avail := space.Get().Height - offset
+		if avail > 0 && avail < want {
+			return max(min(want, minTopQueueH), avail)
+		}
+		return want
+	}
+	ui.DynamicOn(popRight.Get, func(sideRight bool) {
+		place := ui.Placement{Side: ui.SideTop, Offset: offset, MatchWidth: true}
+		if sideRight {
+			place = ui.Placement{Side: ui.SideRight, Align: s.End, Offset: 10}
+		}
+		ui.PopoverBase(card, open, func(panel ui.Element) {
+			panel.Style(
+				s.Radius(radiusControl),
+				s.Dynamic(func() s.Attr {
+					if sideRight {
+						return s.Of(
+							s.Width(sidebarWidth-20),
+							s.Background(adaptiveInk.Popover),
+							s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, 0.30)}),
+						)
+					}
+					return s.Background(s.Transparent)
+				}),
+			)
+			ui.Show(queue.Get, func() { a.miniQueueWithHeight(queueHeight) }, func() {
+				miniCard().Style(s.Padding(volumePad, 6)).Children(func() {
+					p.volumeRow(false)
+				})
 			})
-		})
-	}, ui.Placement{Side: ui.SideTop, Offset: offset, MatchWidth: true})
+		}, place)
+	})
 }
 
 const (
@@ -237,11 +270,12 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 		}
 		right := max(left, winW-rightPad)
 		if tc != nil && a.titleAlbumChromeVisible() {
+			const albumGap = float32(16)
 			if lw := tc.leftW.Get(); lw > 0 {
-				left += lw + titlePlayerGap
+				left += lw + albumGap
 			}
 			if rw := tc.rightW.Get(); rw > 0 {
-				right = max(left, right-rw-titlePlayerGap)
+				right = max(left, right-rw-albumGap)
 			}
 		}
 		avail := max(0, right-left)
@@ -265,9 +299,14 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 			if !p.active() || sidebar() || a.isPhone() {
 				return false
 			}
-			// Below this width the title slot cannot keep identity and transport
-			// controls legible. Let the title bar remain entirely uncluttered.
-			return winSize.Get().Width-(toggleRight(bar.Get())+titlePlayerGap)-bar.Get().Right-captionGap >= 120
+			// Require enough room between leading Back and trailing toolbar
+			// actions so transport controls (>>) never crowd or touch buttons
+			// on 768px tablet viewports.
+			minW := float32(120)
+			if tc != nil && a.titleAlbumChromeVisible() {
+				minW = 196
+			}
+			return target.Get().w >= minW
 		}, func() {
 			init := ui.Untrack(target.Get)
 			animX := ui.NewAnimated(init.x, ui.Animation{})

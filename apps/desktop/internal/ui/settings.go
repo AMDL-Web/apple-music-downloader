@@ -12,7 +12,6 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
-	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -395,12 +394,19 @@ func (a *App) settingsPadX() float32 {
 	return max(settingsCompactPad, settingsPad-max(0, regularWidth-a.pageWidth())/2)
 }
 
+func (a *App) settingsNavW() float32 {
+	if a.pageWidth() < 900 {
+		return 160
+	}
+	return settingsNavWidth
+}
+
 func (a *App) settingsWidth() float32 {
 	if a.isPhone() {
 		return max(0, a.pageWidth()-2*mobileSettingsPadX)
 	}
 	pad := a.settingsPadX()
-	return min(max(a.pageWidth()-settingsNavWidth-2*pad, 320), settingsMaxWidth)
+	return min(max(a.pageWidth()-a.settingsNavW()-2*pad, 320), settingsMaxWidth)
 }
 
 func (a *App) settings() {
@@ -446,22 +452,24 @@ func (a *App) settings() {
 		var area, contentEl ui.Element
 		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
 			a.settingsNavigation(available.Get)
-			area = a.scrollPane("settings", 0, func(sc scrollViewport) {
-				ui.Column().Style(
-					style.Width(style.Fill), style.Align(style.Center),
-					style.Dynamic(func() style.Attr {
-						pad := a.settingsPadX()
-						return style.Padding(settingsPinRoom, pad, settingsBottomRoom, pad)
-					}),
-				).Children(func() {
-					contentEl = ui.Column().Style(
-						style.Width(func() style.Length { return style.Px(width()) }),
-						style.Gap(settingsSectionGap),
-					)
-					contentEl.Children(func() { a.settingsSections(width, available.Get, sc) })
-				})
-			}).Style(style.Grow(1))
-			a.restartBar(width)
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+				area = a.scrollPane("settings", 0, func(sc scrollViewport) {
+					ui.Column().Style(
+						style.Width(style.Fill), style.Align(style.Center),
+						style.Dynamic(func() style.Attr {
+							pad := a.settingsPadX()
+							return style.Padding(settingsPinRoom, pad, settingsBottomRoom, pad)
+						}),
+					).Children(func() {
+						contentEl = ui.Column().Style(
+							style.Width(func() style.Length { return style.Px(width()) }),
+							style.Gap(settingsSectionGap),
+						)
+						contentEl.Children(func() { a.settingsSections(width, available.Get, sc) })
+					})
+				}).Style(style.Grow(1), style.MinHeight(0))
+				a.restartBar(width)
+			})
 		})
 		a.followSections(area, contentEl)
 	})
@@ -947,7 +955,8 @@ func (a *App) settingsNavigation(available func() bool) {
 	const navPadTop, navPadBottom float32 = 4, 12
 	c := ui.Current()
 	navCol := ui.Column().Style(
-		style.Width(settingsNavWidth),
+		style.Width(func() style.Length { return style.Px(a.settingsNavW()) }),
+		style.NoShrink(true),
 		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
 		style.Dynamic(func() style.Attr {
 			_ = a.sig.revThemes.Get()
@@ -1004,10 +1013,10 @@ const settingsHeadingHeight, settingsBodyGap, settingsSectionGap = 28, 14, 34
 const restartBarWidth, restartBarHeight, restartBarBottom = 520, 44, 12
 
 // restartBar offers the restart that applies the saved keys waiting for one
-// (Config.PendingRestart), floating over the bottom of the sections, so its
-// coming and going moves nothing. A backend this app runs restarts by itself
-// (Store.AutoRestart) and offers none. The button keeps "Restarting…" until
-// the configuration read afterwards empties the list and the bar leaves.
+// (Config.PendingRestart) as a non-overlapping docked footer below the
+// Settings scroll pane so it never covers controls in mid-scroll sections
+// (w12-desk-cli-collision-11). A backend this app runs restarts by itself
+// (Store.AutoRestart) and offers none.
 func (a *App) restartBar(width func() float32) {
 	s := a.Store
 	cf := &s.Config
@@ -1017,15 +1026,18 @@ func (a *App) restartBar(width func() float32) {
 		return len(cf.PendingRestart) > 0 && !s.AutoRestart && !s.Server.Read.IsZero()
 	}, func() {
 		ui.Row().Key("restart-lane").Style(
-			style.Position(style.Absolute),
+			style.NoShrink(true),
+			style.Width(style.Fill),
+			style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
 			style.Dynamic(func() style.Attr {
 				if a.isPhone() {
-					return style.Of(style.Left(mobileSettingsPadX), style.Right(mobileSettingsPadX), style.Bottom(restartBarBottom+a.pageBottomInset()))
+					return style.Padding(8, mobileSettingsPadX, restartBarBottom+a.pageBottomInset(), mobileSettingsPadX)
 				}
-				return style.Of(style.Left(settingsNavWidth), style.Right(0), style.Bottom(restartBarBottom))
+				pad := a.settingsPadX()
+				return style.Padding(8, pad, restartBarBottom, pad)
 			}),
 			style.Justify(style.Center),
-		).PassThrough(true).Children(func() {
+		).Children(func() {
 			ui.Box().Style(
 				style.Dynamic(func() style.Attr {
 					if a.isPhone() {
@@ -1035,24 +1047,17 @@ func (a *App) restartBar(width func() float32) {
 				}),
 				style.Height(restartBarHeight),
 			).Children(func() {
-				widgets.ShowSoftShadowStatic(widgets.SoftShadow{
-					OffsetY: 18,
-					Blur:    40,
-					Spread:  -14,
-					Radius:  restartBarHeight / 2,
-					Color:   style.RGBA(0, 0, 0, 0.4),
-					Ground:  style.Transparent,
-				})
 				bar := ui.Row().Key("restart-bar").Style(
 					style.Width(style.Fill),
 					style.Height(style.Fill), style.Padding(7), style.PaddingStart(16), style.Gap(12),
 					style.Radius(radiusFull), style.Align(style.Center),
 					style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+					style.Background(adaptiveInk.Raise),
 				).Material(glass.Glass{})
 				bar.Children(func() {
 					ui.Text(func() string {
 						_ = a.sig.revConfig.Get()
-						names := strings.Join(pendingLabels(cf.PendingRestart), ", ")
+						names := strings.Join(pendingLabels(cf.PendingRestart), locales.SettingsListSeparator())
 						return locales.SettingsRestartToApply(names)
 					}).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					ui.DynamicOn(func() bool {

@@ -360,6 +360,7 @@ const (
 type Notice struct {
 	Text        string
 	Format      func() string
+	Locale      string
 	Error       bool
 	Kind        NoticeKind
 	ErrKind     ErrorKind
@@ -947,7 +948,7 @@ func (s *Store) setNotice(text string, isErr bool) {
 }
 
 func (s *Store) setNoticeKind(text string, kind NoticeKind) {
-	s.Notice = Notice{Text: text, Error: kind == NoticeError, Kind: kind, At: s.now()}
+	s.Notice = Notice{Text: text, Locale: locales.Current(), Error: kind == NoticeError, Kind: kind, At: s.now()}
 	s.markDirty(DirtyNotice)
 }
 
@@ -956,7 +957,7 @@ func (s *Store) setNoticeFormat(format func() string, kind NoticeKind) {
 	if format != nil {
 		text = format()
 	}
-	s.Notice = Notice{Text: text, Format: format, Error: kind == NoticeError, Kind: kind, At: s.now()}
+	s.Notice = Notice{Text: text, Format: format, Locale: locales.Current(), Error: kind == NoticeError, Kind: kind, At: s.now()}
 	s.markDirty(DirtyNotice)
 }
 
@@ -965,11 +966,11 @@ func (s *Store) setLibrarySyncNotice(format func() string) {
 	if format != nil {
 		text = format()
 	}
-	s.Notice = Notice{Text: text, Format: format, Kind: NoticePending, SyncLibrary: true, At: s.now()}
+	s.Notice = Notice{Text: text, Format: format, Locale: locales.Current(), Kind: NoticePending, SyncLibrary: true, At: s.now()}
 	s.markDirty(DirtyNotice)
 }
 
 func (s *Store) setNoticeErr(text string, errKind ErrorKind) {
-	s.Notice = Notice{Text: text, Error: true, Kind: NoticeError, ErrKind: errKind, At: s.now()}
+	s.Notice = Notice{Text: text, Locale: locales.Current(), Error: true, Kind: NoticeError, ErrKind: errKind, At: s.now()}
 	s.markDirty(DirtyNotice)
 }
