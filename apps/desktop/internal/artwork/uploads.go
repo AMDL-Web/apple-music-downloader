@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"runtime"
 	"slices"
 	"sync"
 	"weak"
@@ -28,9 +27,9 @@ type upload struct {
 	limit    int
 	ready    chan struct{}
 	// Written by the decoder before closing ready.
-	bitmap  weak.Pointer[ui.Bitmap]
-	thumb   weak.Pointer[ui.Bitmap]
-	resized []byte
+	bitmap weak.Pointer[ui.Bitmap]
+	thumb  weak.Pointer[ui.Bitmap]
+	full   bool
 }
 
 func (u *uploads) reset() {
@@ -95,7 +94,7 @@ func (u *uploads) find(data []byte, limit int) (*upload, bool) {
 
 func (c coverLoad) decodeCover(ctx context.Context, url string, data []byte, px int) (picture, error) {
 	limit := maxSide
-	if runtime.GOOS == "js" && px > 0 {
+	if px > 0 {
 		limit = min(maxSide, px)
 	}
 	if keyOf(url) == url || cap(data) > rawKeepBytes/2 {
@@ -108,7 +107,7 @@ func (c coverLoad) decodeCover(ctx context.Context, url string, data []byte, px 
 			return picture{}, ctx.Err()
 		case <-r.ready:
 			if bm := r.bitmap.Value(); bm != nil {
-				return picture{img: bm, thumb: r.thumb.Value(), resized: r.resized}, nil
+				return picture{img: bm, thumb: r.thumb.Value(), full: r.full}, nil
 			}
 			return c.decodePicture(data, limit)
 		}
@@ -118,7 +117,7 @@ func (c coverLoad) decodeCover(ctx context.Context, url string, data []byte, px 
 	if bm, ok := pic.img.(*ui.Bitmap); ok && err == nil {
 		r.bitmap = weak.Make(bm)
 		r.thumb = weak.Make(pic.thumb)
-		r.resized = pic.resized
+		r.full = pic.full
 	}
 	return pic, err
 }

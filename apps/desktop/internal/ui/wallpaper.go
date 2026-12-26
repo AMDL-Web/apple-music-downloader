@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ const (
 	wallpaperMaxSide   = 2560
 	wallpaperMaxBytes  = themes.MaxAssetBytes
 	wallpaperCacheKeep = 16
+	wallpaperFullKeep  = 2
 	wallpaperSmallSide = 256
 )
 
@@ -99,11 +101,15 @@ type blur16Pair struct {
 }
 
 type wallpaperEntry struct {
+	key          string
 	bmp          *ui.Bitmap
 	small        []float32 // sw * sh * 3 RGB in [0, 1]
 	sw, sh       int
-	raw          []byte // retained until full-res bmp is lazily decoded when blur == 0
+	raw          []byte // unused/nil; full-res decode re-fetches on demand instead of pinning raw bytes in RAM
+	fetchURL     string
+	fetchFn      func(context.Context, string) ([]byte, error)
 	fullInflight bool
+	fullSubs     []func()
 	blurred      map[int]*blur16Pair // keyed by int(math.Round(blur * 2))
 	blurKeys     []int
 	blurReady    func() // latest UI invalidation while one radius is being built
@@ -174,13 +180,14 @@ func (wc *wallpaperCache) hasImage(ent *wallpaperEntry) bool {
 // images and Album Glass cover bitmaps along with high-precision float32
 // thumbnails for zero-banding 16-bit Gaussian blur rendering.
 type wallpaperCache struct {
-	mu       sync.Mutex
-	entries  map[string]*wallpaperEntry
-	order    []string
-	inflight map[string][]func()
-	lastErr  map[string]string
-	errGen   map[string]uint64
-	client   *http.Client
+	mu        sync.Mutex
+	entries   map[string]*wallpaperEntry
+	order     []string
+	fullOrder []string
+	inflight  map[string][]func()
+	lastErr   map[string]string
+	errGen    map[string]uint64
+	client    *http.Client
 }
 
 func newWallpaperCache() *wallpaperCache {
@@ -224,10 +231,24 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 	if key == "" {
 		return nil, ""
 	}
+	if fetchURL == "" {
+		fetchURL = key
+	}
 	wc.mu.Lock()
 	if ent, ok := wc.entries[key]; ok {
+		wc.touchOrderLocked(key)
+		if fetchFn != nil && ent.fetchFn == nil {
+			ent.fetchFn = fetchFn
+		}
+		if fetchURL != "" && ent.fetchURL == "" {
+			ent.fetchURL = fetchURL
+		}
+		hasBmp := ent.bmp != nil
+		if needFull && hasBmp {
+			wc.touchFullLocked(key, ent)
+		}
 		wc.mu.Unlock()
-		if needFull {
+		if needFull && !hasBmp {
 			wc.ensureFull(ent, onReady)
 		}
 		return ent, ""
@@ -251,11 +272,12 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 	gen := wc.errGen[key]
 	wc.mu.Unlock()
 
-	if fetchURL == "" {
-		fetchURL = key
-	}
 	go func() {
 		ent := wc.fetch(fetchURL, fetchFn, needFull)
+		if ent != nil {
+			ent.fetchURL = fetchURL
+			ent.fetchFn = fetchFn
+		}
 		wc.mu.Lock()
 		callbacks := wc.inflight[key]
 		delete(wc.inflight, key)
@@ -289,8 +311,13 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 	}
 	wc.mu.Lock()
 	if ent, ok := wc.entries[key]; ok && wc.hasImageLocked(ent) {
+		wc.touchOrderLocked(key)
+		hasBmp := ent.bmp != nil
+		if needFull && hasBmp {
+			wc.touchFullLocked(key, ent)
+		}
 		wc.mu.Unlock()
-		if needFull {
+		if needFull && !hasBmp {
 			wc.ensureFull(ent, onReady)
 		}
 		return ent
@@ -307,12 +334,15 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 		subs = []func(){onReady}
 	}
 	wc.inflight[key] = subs
+	gen := wc.errGen[key]
 	wc.mu.Unlock()
 
 	go func() {
 		ent, err := decodeWallpaperEntry(raw, needFull)
 		if err != nil {
 			ent = &wallpaperEntry{err: err.Error(), loaded: true}
+		} else if strings.HasPrefix(key, "http://") || strings.HasPrefix(key, "https://") {
+			ent.fetchURL = key
 		}
 		wc.mu.Lock()
 		callbacks := wc.inflight[key]
@@ -320,7 +350,7 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 		if wc.hasImageLocked(ent) {
 			delete(wc.lastErr, key)
 			wc.putLocked(key, ent)
-		} else {
+		} else if wc.errGen[key] == gen {
 			errText := "decode failed"
 			if ent != nil && ent.err != "" {
 				errText = ent.err
@@ -349,25 +379,59 @@ func (wc *wallpaperCache) ensureFull(ent *wallpaperEntry, onReady func()) {
 		return
 	}
 	wc.mu.Lock()
-	if ent.bmp != nil || ent.fullInflight || len(ent.raw) == 0 {
+	if ent.bmp != nil {
+		if ent.key != "" && wc.entries[ent.key] == ent {
+			wc.touchFullLocked(ent.key, ent)
+		}
+		wc.mu.Unlock()
+		return
+	}
+	raw := ent.raw
+	fetchURL := ent.fetchURL
+	fetchFn := ent.fetchFn
+	canFetch := fetchFn != nil || strings.HasPrefix(fetchURL, "http://") || strings.HasPrefix(fetchURL, "https://")
+	if len(raw) == 0 && !canFetch {
+		wc.mu.Unlock()
+		return
+	}
+	if ent.fullInflight {
+		if onReady != nil {
+			ent.fullSubs = append(ent.fullSubs, onReady)
+		}
 		wc.mu.Unlock()
 		return
 	}
 	ent.fullInflight = true
-	raw := ent.raw
+	if onReady != nil {
+		ent.fullSubs = []func(){onReady}
+	}
 	wc.mu.Unlock()
 
 	go func() {
-		bmp, err := decodeWallpaperFull(raw)
+		var err error
+		if len(raw) == 0 {
+			raw, err = wc.fetchRaw(fetchURL, fetchFn)
+		}
+		var bmp *ui.Bitmap
+		if err == nil {
+			bmp, err = decodeWallpaperFull(raw)
+		}
 		wc.mu.Lock()
 		ent.fullInflight = false
+		subs := ent.fullSubs
+		ent.fullSubs = nil
 		if err == nil && bmp != nil {
 			ent.bmp = bmp
 			ent.raw = nil
+			if ent.key != "" && wc.entries[ent.key] == ent {
+				wc.touchFullLocked(ent.key, ent)
+			}
 		}
 		wc.mu.Unlock()
-		if onReady != nil {
-			onReady()
+		for _, cb := range subs {
+			if cb != nil {
+				cb()
+			}
 		}
 	}()
 }
@@ -467,46 +531,96 @@ func (wc *wallpaperCache) blurPair(ent *wallpaperEntry, blur float32) *blur16Pai
 	return pair
 }
 
-func (wc *wallpaperCache) putLocked(key string, ent *wallpaperEntry) {
-	if _, exists := wc.entries[key]; !exists {
-		wc.order = append(wc.order, key)
+func (wc *wallpaperCache) touchOrderLocked(key string) {
+	if idx := slices.Index(wc.order, key); idx >= 0 {
+		if idx == len(wc.order)-1 {
+			return
+		}
+		wc.order = slices.Delete(wc.order, idx, idx+1)
 	}
+	wc.order = append(wc.order, key)
+}
+
+func (wc *wallpaperCache) removeFullLocked(key string) {
+	if idx := slices.Index(wc.fullOrder, key); idx >= 0 {
+		wc.fullOrder = slices.Delete(wc.fullOrder, idx, idx+1)
+	}
+}
+
+func (wc *wallpaperCache) touchFullLocked(key string, ent *wallpaperEntry) {
+	if idx := slices.Index(wc.fullOrder, key); idx >= 0 {
+		if idx < len(wc.fullOrder)-1 {
+			wc.fullOrder = slices.Delete(wc.fullOrder, idx, idx+1)
+			wc.fullOrder = append(wc.fullOrder, key)
+		}
+	} else {
+		wc.fullOrder = append(wc.fullOrder, key)
+	}
+	for len(wc.fullOrder) > wallpaperFullKeep {
+		old := wc.fullOrder[0]
+		wc.fullOrder = wc.fullOrder[1:]
+		if oldEnt := wc.entries[old]; oldEnt != nil && oldEnt != ent {
+			oldEnt.bmp = nil
+		}
+	}
+}
+
+func (wc *wallpaperCache) putLocked(key string, ent *wallpaperEntry) {
+	ent.key = key
+	wc.touchOrderLocked(key)
 	wc.entries[key] = ent
+	if ent.bmp != nil {
+		wc.touchFullLocked(key, ent)
+	} else {
+		wc.removeFullLocked(key)
+	}
 	for len(wc.order) > wallpaperCacheKeep {
 		old := wc.order[0]
 		wc.order = wc.order[1:]
 		delete(wc.entries, old)
+		wc.removeFullLocked(old)
 	}
 }
 
-func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string) ([]byte, error), needFull bool) *wallpaperEntry {
+func (wc *wallpaperCache) fetchRaw(rawURL string, fetchFn func(context.Context, string) ([]byte, error)) ([]byte, error) {
 	if fetchFn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		raw, err := fetchFn(ctx, url)
+		raw, err := fetchFn(ctx, rawURL)
 		cancel()
 		if err != nil {
-			return &wallpaperEntry{err: err.Error(), loaded: true}
+			return nil, err
 		}
-		ent, err := decodeWallpaperEntry(raw, needFull)
-		if err != nil {
-			return &wallpaperEntry{err: err.Error(), loaded: true}
+		if len(raw) > wallpaperMaxBytes {
+			return nil, themes.ErrTooLarge
 		}
-		return ent
+		return raw, nil
 	}
-	resp, err := wc.client.Get(url)
+	resp, err := wc.client.Get(rawURL)
 	if err != nil {
-		return &wallpaperEntry{err: err.Error(), loaded: true}
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &wallpaperEntry{err: resp.Status, loaded: true}
+		return nil, &wallpaperStatusError{status: resp.Status}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, wallpaperMaxBytes+1))
 	if err != nil {
-		return &wallpaperEntry{err: err.Error(), loaded: true}
+		return nil, err
 	}
 	if len(raw) > wallpaperMaxBytes {
-		return &wallpaperEntry{err: themes.ErrTooLarge.Error(), loaded: true}
+		return nil, themes.ErrTooLarge
+	}
+	return raw, nil
+}
+
+type wallpaperStatusError struct{ status string }
+
+func (e *wallpaperStatusError) Error() string { return e.status }
+
+func (wc *wallpaperCache) fetch(url string, fetchFn func(context.Context, string) ([]byte, error), needFull bool) *wallpaperEntry {
+	raw, err := wc.fetchRaw(url, fetchFn)
+	if err != nil {
+		return &wallpaperEntry{err: err.Error(), loaded: true}
 	}
 	ent, err := decodeWallpaperEntry(raw, needFull)
 	if err != nil {
@@ -540,7 +654,6 @@ func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) 
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	var bmp *ui.Bitmap
-	var keepRaw []byte
 	scaleSrc := img
 	if needFull {
 		full := img
@@ -552,8 +665,6 @@ func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) 
 		}
 		scaleSrc = full
 		bmp = ui.NewBitmap(full)
-	} else {
-		keepRaw = raw
 	}
 	sw, sh := fitInside(w, h, wallpaperSmallSide)
 	smallRGBA := image.NewRGBA(image.Rect(0, 0, sw, sh))
@@ -564,7 +675,6 @@ func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) 
 		small:  small,
 		sw:     sw,
 		sh:     sh,
-		raw:    keepRaw,
 		loaded: true,
 	}, nil
 }

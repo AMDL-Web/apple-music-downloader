@@ -2,12 +2,19 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"image"
+	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"amdl/internal/themes"
 )
@@ -64,5 +71,163 @@ func TestDecodeWallpaperRejectsExcessiveDimensionsBeforeDecode(t *testing.T) {
 				t.Fatalf("decodeWallpaperFullGo(%s) = (%+v, %v), want themes.ErrTooLarge", tc.name, bmp, err)
 			}
 		})
+	}
+}
+
+func smallValidWallpaperPNG(t *testing.T) []byte {
+	t.Helper()
+	im := image.NewRGBA(image.Rect(0, 0, 320, 200))
+	for y := range 200 {
+		for x := range 320 {
+			im.SetRGBA(x, y, color.RGBA{R: byte(x), G: byte(y), B: 180, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, im); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestWallpaperCacheFullBitmapCapAndRawRelease(t *testing.T) {
+	t.Parallel()
+
+	raw := smallValidWallpaperPNG(t)
+	var fetches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(raw)
+	}))
+	t.Cleanup(srv.Close)
+
+	wc := newWallpaperCache()
+	const count = wallpaperFullKeep + 3
+	urls := make([]string, count)
+	for i := range count {
+		urls[i] = fmt.Sprintf("%s/sharp-%d.png", srv.URL, i)
+		done := make(chan struct{}, 1)
+		wc.getEntry(urls[i], nil, urls[i], true, func() { done <- struct{}{} })
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out loading wallpaper %d", i)
+		}
+	}
+
+	wc.mu.Lock()
+	fullCount := 0
+	for i, u := range urls {
+		ent := wc.entries[u]
+		if ent == nil || len(ent.small) == 0 {
+			wc.mu.Unlock()
+			t.Fatalf("wallpaper %d missing lightweight small thumbnail", i)
+		}
+		if len(ent.raw) != 0 {
+			wc.mu.Unlock()
+			t.Fatalf("wallpaper %d retained %d raw bytes in RAM", i, len(ent.raw))
+		}
+		if ent.bmp != nil {
+			fullCount++
+		}
+	}
+	wc.mu.Unlock()
+	if fullCount != wallpaperFullKeep {
+		t.Fatalf("retained full bitmaps = %d, want %d", fullCount, wallpaperFullKeep)
+	}
+
+	// Returning to an evicted sharp wallpaper re-decodes its full bitmap on demand
+	// while keeping total full bitmaps capped at wallpaperFullKeep.
+	reloaded := make(chan struct{}, 1)
+	ent0, errText := wc.getEntry(urls[0], nil, urls[0], true, func() { reloaded <- struct{}{} })
+	if errText != "" || !wc.hasImage(ent0) {
+		t.Fatalf("evicted sharp wallpaper lost thumbnail entry: ent=%v err=%q", ent0, errText)
+	}
+	select {
+	case <-reloaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out reloading full-res bitmap for evicted wallpaper")
+	}
+	if wc.entryBitmap(ent0) == nil {
+		t.Fatal("expected reloaded full-res bitmap for urls[0]")
+	}
+	wc.mu.Lock()
+	fullAfter := 0
+	for _, u := range urls {
+		if wc.entries[u].bmp != nil {
+			fullAfter++
+		}
+	}
+	wc.mu.Unlock()
+	if fullAfter != wallpaperFullKeep {
+		t.Fatalf("full bitmaps after reload = %d, want %d", fullAfter, wallpaperFullKeep)
+	}
+
+	// Blurred mode (needFull=false) must never retain raw bytes in RAM and still
+	// support lazy ensureFull re-fetch when the user later lowers blur to 0.
+	blurURL := srv.URL + "/blurred.png"
+	blurDone := make(chan struct{}, 1)
+	wc.getEntry(blurURL, nil, blurURL, false, func() { blurDone <- struct{}{} })
+	select {
+	case <-blurDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out loading blurred wallpaper")
+	}
+	blurEnt, _ := wc.getCached(blurURL)
+	if blurEnt == nil || wc.entryBitmap(blurEnt) != nil {
+		t.Fatalf("blurred wallpaper unexpectedly decoded full bmp: %+v", blurEnt)
+	}
+	wc.mu.Lock()
+	blurRawLen := len(blurEnt.raw)
+	wc.mu.Unlock()
+	if blurRawLen != 0 {
+		t.Fatalf("blurred wallpaper retained %d raw bytes in RAM, want 0", blurRawLen)
+	}
+
+	fullDone := make(chan struct{}, 1)
+	wc.ensureFull(blurEnt, func() { fullDone <- struct{}{} })
+	select {
+	case <-fullDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out decoding full-res bitmap on blur->0 transition")
+	}
+	if wc.entryBitmap(blurEnt) == nil {
+		t.Fatal("ensureFull did not populate full-res bitmap")
+	}
+}
+
+func TestWallpaperCachePreservesErrGenRetryWithCap(t *testing.T) {
+	t.Parallel()
+
+	raw := smallValidWallpaperPNG(t)
+	wc := newWallpaperCache()
+	key := "https://example.invalid/retry-cap.png"
+	release := make(chan struct{})
+	firstDone := make(chan struct{}, 1)
+
+	wc.getEntry(key, func(context.Context, string) ([]byte, error) {
+		<-release
+		return nil, context.DeadlineExceeded
+	}, key, true, func() { firstDone <- struct{}{} })
+
+	// Abandon in-flight failure via clearError -> errGen advances so stale error is ignored.
+	wc.clearError(key)
+	close(release)
+	<-firstDone
+
+	retryDone := make(chan struct{}, 1)
+	_, errText := wc.getEntry(key, func(context.Context, string) ([]byte, error) {
+		return raw, nil
+	}, key, true, func() { retryDone <- struct{}{} })
+	if errText != "" {
+		t.Fatalf("abandoned error blocked retry: %q", errText)
+	}
+	select {
+	case <-retryDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("retry fetch timed out")
+	}
+	if ent, errText := wc.getCached(key); !wc.hasImage(ent) || wc.entryBitmap(ent) == nil || errText != "" {
+		t.Fatalf("retry did not populate full wallpaper cleanly: hasImage=%v bmp=%v err=%q", wc.hasImage(ent), wc.entryBitmap(ent) != nil, errText)
 	}
 }

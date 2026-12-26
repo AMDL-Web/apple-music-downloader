@@ -10,8 +10,8 @@ import (
 
 const wallpaperMaxSideJS = 1920
 
-// Keep only a thumbnail while blur is on. The user can still turn it off
-// later, at which point the full image is decoded from the retained bytes.
+// Keep only a thumbnail while blur is on. If the user later lowers blur to 0,
+// ensureFull re-fetches the image on demand instead of pinning raw bytes in RAM.
 func decodeWallpaperEntry(raw []byte, needFull bool) (*wallpaperEntry, error) {
 	if err := validateWallpaperDimensions(raw); err != nil {
 		return nil, err
@@ -37,8 +37,6 @@ func decodeWallpaperEntry(raw []byte, needFull bool) (*wallpaperEntry, error) {
 			return decodeWallpaperEntryGo(raw, true)
 		}
 		entry.bmp = ui.NewBitmap(full)
-	} else {
-		entry.raw = raw
 	}
 	return entry, nil
 }

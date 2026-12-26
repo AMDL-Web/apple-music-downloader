@@ -327,18 +327,9 @@ func TestAnOversizedCoverIsDecodedSmaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	pic, err := (coverLoad{}).decodePicture(buf.Bytes(), maxSide)
-	img, resized := pic.img, pic.resized
+	img := pic.img
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(resized) > 0 {
-		cached, _, err := image.Decode(bytes.NewReader(resized))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, _, a := cached.At(10, 10).RGBA(); a != 0 {
-			t.Error("resized cover lost its transparency in the disk cache")
-		}
 	}
 	b, ok := img.(*ui.Bitmap)
 	if !ok {
