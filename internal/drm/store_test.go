@@ -282,3 +282,37 @@ func TestStoreVerifyPropagatesPersistenceErrorAndPreservesMemory(t *testing.T) {
 		t.Fatalf("status after writable VerifyAll = %s, want rejected", snap.Credentials[0].Status)
 	}
 }
+
+func TestWriteFileAtomicCreatesPrivateTempAtomically(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "cred.wvd")
+
+	var createCalls int
+	err := writeFileAtomicWithCreate(dst, []byte("private-drm-key"), 0o600, func(d, pattern string) (*os.File, error) {
+		createCalls++
+		return os.CreateTemp(d, pattern)
+	})
+	if err != nil {
+		t.Fatalf("writeFileAtomicWithCreate: %v", err)
+	}
+	if createCalls != 1 {
+		t.Fatalf("createCalls = %d, want 1", createCalls)
+	}
+
+	// Private temp creation failure must abort before writing or replacing target.
+	aclErr := errors.New("create private temp failed")
+	if err := writeFileAtomicWithCreate(dst, []byte("new-secret"), 0o600, func(string, string) (*os.File, error) {
+		return nil, aclErr
+	}); !errors.Is(err, aclErr) {
+		t.Fatalf("writeFileAtomicWithCreate err = %v, want %v", err, aclErr)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "private-drm-key" {
+		t.Fatalf("target changed on private temp creation failure: %q, %v", got, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected only target file in dir after failure, got %v (%v)", entries, err)
+	}
+}

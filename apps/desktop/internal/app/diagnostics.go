@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -121,11 +122,12 @@ func (a *App) buildDiagnosticBundle(cli *client.Client, startErr, dataDir string
 	desktopLog := a.formatDesktopLog(homeDir)
 	if len(backendZip) > 0 {
 		bundle, err := mergeDesktopLogIntoZip(backendZip, desktopLog, now)
-		if err != nil {
-			a.log.Warn("failed to merge desktop.log into backend bundle", "error", err)
-			return backendZip, nil
+		if err == nil {
+			return bundle, nil
 		}
-		return bundle, nil
+		// Never return an unvalidated raw backendZip on merge/validation failure.
+		a.log.Warn("rejected invalid backend diagnostic bundle; falling back to local logs", "error", err)
+		desktopLog = a.formatDesktopLog(homeDir)
 	}
 
 	localDir := dataDir
@@ -135,53 +137,152 @@ func (a *App) buildDiagnosticBundle(cli *client.Client, startErr, dataDir string
 	return buildLocalFallbackZip(startErr, desktopLog, localDir, homeDir, now)
 }
 
-// mergeDesktopLogIntoZip copies every entry from backendZip into a fresh zip
-// archive and appends desktop.log when non-empty.
+const (
+	maxDiagZipEntries    = 64
+	maxDiagZipEntryBytes = 32 << 20
+	maxDiagZipTotalBytes = 64 << 20
+)
+
+func validateDiagZipEntryName(name string, infoIsDir bool) (clean string, isDir bool, err error) {
+	if name == "" {
+		return "", false, errors.New("diagnostic zip contains empty entry name")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", false, fmt.Errorf("diagnostic zip entry %q contains control character", name)
+		}
+	}
+	if strings.ContainsRune(name, '\\') {
+		return "", false, fmt.Errorf("diagnostic zip entry %q contains backslash", name)
+	}
+	if strings.HasPrefix(name, "/") {
+		return "", false, fmt.Errorf("diagnostic zip entry %q is absolute", name)
+	}
+	if len(name) >= 2 && name[1] == ':' && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')) {
+		return "", false, fmt.Errorf("diagnostic zip entry %q has drive prefix", name)
+	}
+	trailingSlash := strings.HasSuffix(name, "/")
+	trimmed := strings.TrimSuffix(name, "/")
+	if trimmed == "" {
+		return "", false, fmt.Errorf("diagnostic zip entry %q is unsafe", name)
+	}
+	parts := strings.Split(trimmed, "/")
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsRune(seg, ':') {
+			return "", false, fmt.Errorf("diagnostic zip entry %q contains unsafe path segment", name)
+		}
+	}
+	return strings.Join(parts, "/"), infoIsDir || trailingSlash, nil
+}
+
+// mergeDesktopLogIntoZip validates and repacks every entry from backendZip
+// into a fresh zip archive (enforcing entry-count, uncompressed size, and safe
+// relative-path/non-symlink invariants) and appends desktop.log when non-empty.
 func mergeDesktopLogIntoZip(backendZip []byte, desktopLog string, now time.Time) ([]byte, error) {
-	if strings.TrimSpace(desktopLog) == "" {
-		return backendZip, nil
+	if len(backendZip) > maxDiagZipTotalBytes {
+		return nil, fmt.Errorf("diagnostic zip exceeds %d byte compressed limit", maxDiagZipTotalBytes)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(backendZip), int64(len(backendZip)))
 	if err != nil {
 		return nil, err
 	}
-	var out bytes.Buffer
+	if len(zr.File) > maxDiagZipEntries {
+		return nil, fmt.Errorf("diagnostic zip has too many entries (%d > %d)", len(zr.File), maxDiagZipEntries)
+	}
+
+	hasDesktopLog := strings.TrimSpace(desktopLog) != ""
+	var (
+		out           bytes.Buffer
+		totalExpanded int64
+		seen          = make(map[string]bool, len(zr.File))
+	)
 	zw := zip.NewWriter(&out)
 	for _, f := range zr.File {
-		if f.Name == "desktop.log" {
+		if f.Mode()&(os.ModeSymlink|os.ModeDevice|os.ModeNamedPipe|os.ModeSocket|os.ModeCharDevice|os.ModeIrregular) != 0 {
+			_ = zw.Close()
+			return nil, fmt.Errorf("diagnostic zip entry %q has disallowed file mode", f.Name)
+		}
+		cleanName, isDir, err := validateDiagZipEntryName(f.Name, f.FileInfo().IsDir())
+		if err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if hasDesktopLog && !isDir && cleanName == "desktop.log" {
 			continue
 		}
+		if seen[cleanName] {
+			_ = zw.Close()
+			return nil, fmt.Errorf("diagnostic zip contains duplicate entry %q", cleanName)
+		}
+		seen[cleanName] = true
+		if isDir {
+			hdr := &zip.FileHeader{
+				Name:     cleanName + "/",
+				Method:   zip.Store,
+				Modified: f.Modified,
+			}
+			hdr.SetMode(os.ModeDir | 0o755)
+			if _, err := zw.CreateHeader(hdr); err != nil {
+				_ = zw.Close()
+				return nil, err
+			}
+			continue
+		}
+		if f.UncompressedSize64 > uint64(maxDiagZipEntryBytes) {
+			_ = zw.Close()
+			return nil, fmt.Errorf("diagnostic zip entry %q exceeds %d byte limit", cleanName, maxDiagZipEntryBytes)
+		}
+		remaining := int64(maxDiagZipTotalBytes) - totalExpanded
+		if remaining < 0 {
+			remaining = 0
+		}
+		limit := min(int64(maxDiagZipEntryBytes), remaining)
+
 		rc, err := f.Open()
 		if err != nil {
 			_ = zw.Close()
 			return nil, err
 		}
-		hdr := f.FileHeader
-		w, err := zw.CreateHeader(&hdr)
+		hdr := &zip.FileHeader{
+			Name:     cleanName,
+			Method:   zip.Deflate,
+			Modified: f.Modified,
+		}
+		hdr.SetMode(0o644)
+		w, err := zw.CreateHeader(hdr)
 		if err != nil {
 			_ = rc.Close()
 			_ = zw.Close()
 			return nil, err
 		}
-		_, copyErr := io.Copy(w, rc)
+		n, copyErr := io.Copy(w, io.LimitReader(rc, limit+1))
 		_ = rc.Close()
 		if copyErr != nil {
 			_ = zw.Close()
 			return nil, copyErr
 		}
+		if n > limit {
+			_ = zw.Close()
+			return nil, fmt.Errorf("diagnostic zip exceeds uncompressed size limit (%d bytes)", maxDiagZipTotalBytes)
+		}
+		totalExpanded += n
 	}
-	w, err := zw.CreateHeader(&zip.FileHeader{
-		Name:     "desktop.log",
-		Method:   zip.Deflate,
-		Modified: now.UTC(),
-	})
-	if err != nil {
-		_ = zw.Close()
-		return nil, err
-	}
-	if _, err := w.Write([]byte(desktopLog)); err != nil {
-		_ = zw.Close()
-		return nil, err
+	if hasDesktopLog {
+		hdr := &zip.FileHeader{
+			Name:     "desktop.log",
+			Method:   zip.Deflate,
+			Modified: now.UTC(),
+		}
+		hdr.SetMode(0o644)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if _, err := w.Write([]byte(desktopLog)); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
 	}
 	if err := zw.Close(); err != nil {
 		return nil, err

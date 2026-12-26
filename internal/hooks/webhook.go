@@ -19,22 +19,21 @@ import (
 // exact rendered request body when Entry.Secret is configured.
 const SignatureHeader = "X-AMDL-Signature-256"
 
+// noWebhookRedirect refuses HTTP redirects for all webhooks (signed and
+// unsigned) so custom auth headers, URL-borne secrets via Referer, HMAC
+// signatures, and 307/308 POST bodies are never forwarded to another target.
+func noWebhookRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 var webhookClient = func() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 64
 	transport.MaxIdleConnsPerHost = 16
 	transport.IdleConnTimeout = 90 * time.Second
-	return &http.Client{Transport: transport}
-}()
-
-// webhookSignedClient refuses HTTP redirects so HMAC-signed requests never
-// forward signatures to another target or mutate method/body across a redirect.
-var webhookSignedClient = func() *http.Client {
 	return &http.Client{
-		Transport: webhookClient.Transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+		Transport:     transport,
+		CheckRedirect: noWebhookRedirect,
 	}
 }()
 
@@ -105,16 +104,12 @@ func (r *webhookRunner) Run(ctx context.Context, entry Entry, payload Payload) e
 	}
 
 	client := r.client
-	if entry.Secret != "" {
-		if client == nil || client == webhookClient {
-			client = webhookSignedClient
-		} else {
-			cp := *client
-			cp.CheckRedirect = func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			}
-			client = &cp
-		}
+	if client == nil || client == webhookClient {
+		client = webhookClient
+	} else {
+		cp := *client
+		cp.CheckRedirect = noWebhookRedirect
+		client = &cp
 	}
 	resp, err := client.Do(req)
 	if err != nil {

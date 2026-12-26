@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"amdl/internal/sysproc"
 )
 
 const indexFileName = "index.json"
@@ -511,8 +513,20 @@ func (s *Store) writeIndexLocked(creds []Credential) error {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicWithCreate(path, data, perm, sysproc.CreatePrivateTemp)
+}
+
+func writeFileAtomicWithCreate(path string, data []byte, perm os.FileMode, createPrivateTemp func(dir, pattern string) (*os.File, error)) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".drm-*")
+	var (
+		tmp *os.File
+		err error
+	)
+	if perm.Perm()&0o077 == 0 && createPrivateTemp != nil {
+		tmp, err = createPrivateTemp(dir, ".drm-*")
+	} else {
+		tmp, err = os.CreateTemp(dir, ".drm-*")
+	}
 	if err != nil {
 		return err
 	}

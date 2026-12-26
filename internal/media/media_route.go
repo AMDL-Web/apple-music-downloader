@@ -2,9 +2,11 @@ package media
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"sync"
+	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
@@ -40,7 +42,44 @@ func (d *Downloader) NewPlaybackTransport() *cdnhttp.EdgeTransport {
 	if d.routes == nil || d.routes.selector == nil {
 		return nil // let the SDK use its normal transport
 	}
-	return newMediaTransport(d.cfg.Download.MaxParallelDownloads, d.routes.selector.CurrentMediaCDNRoute).edge
+	return newGuardedMediaTransport(d.cfg.Download.MaxParallelDownloads, d.routes.selector.CurrentMediaCDNRoute).edge
+}
+
+// CheckPlaybackRedirect returns the same HTTP redirect policy enforced by
+// download clients (max hops, no HTTPS->HTTP downgrades, same-origin or Apple
+// CDN cross-host only, and cross-origin sensitive header stripping).
+func CheckPlaybackRedirect(requirePublic, dialGuarded bool) func(req *http.Request, via []*http.Request) error {
+	return checkMediaRedirect(requirePublic, dialGuarded)
+}
+
+// NewPlaybackHTTPClient builds a bounded playback *http.Client that enforces
+// both the live guarded media transport and the download redirect policy.
+func (d *Downloader) NewPlaybackHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = playlistRequestTimeout
+	}
+	var cdnIP func() string
+	if d.routes != nil && d.routes.selector != nil {
+		cdnIP = d.routes.selector.CurrentMediaCDNRoute
+	}
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     newGuardedMediaTransport(d.cfg.Download.MaxParallelDownloads, cdnIP),
+		CheckRedirect: checkMediaRedirect(true, true),
+	}
+}
+
+// NewDefaultPlaybackHTTPClient returns a bounded playback *http.Client using
+// the guarded DNS-pinned media transport and download redirect policy.
+func NewDefaultPlaybackHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = playlistRequestTimeout
+	}
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     newGuardedMediaTransport(16, nil),
+		CheckRedirect: checkMediaRedirect(true, true),
+	}
 }
 
 func (d *Downloader) audioPlaylistClient() *http.Client {
@@ -51,6 +90,9 @@ func (d *Downloader) audioPlaylistClient() *http.Client {
 }
 
 func (d *Downloader) fetchAudioPlaylistText(ctx context.Context, rawURL string) (string, error) {
+	if err := validateMediaURLForClient(rawURL, d.http); err != nil {
+		return "", err
+	}
 	if d.routes == nil || d.cfg.Simulate.Enabled {
 		return downloadText(ctx, d.http, rawURL, d.requestGate)
 	}
@@ -64,6 +106,10 @@ func (d *Downloader) fetchAudioPlaylistText(ctx context.Context, rawURL string) 
 	if err == nil || ctx.Err() != nil {
 		finish(nil)
 		return text, err
+	}
+	if errors.Is(err, ErrUnsafeMediaURL) {
+		finish(nil)
+		return "", err
 	}
 	finish(err)
 	if next := d.routes.selector.CurrentMediaCDNRoute(); next != value {

@@ -7,14 +7,20 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/widevine"
 )
@@ -428,4 +434,429 @@ func TestProbeNonRegionalErrorStillFails(t *testing.T) {
 	if !strings.Contains(got.VerifyError, "upstream temporarily unavailable") {
 		t.Fatalf("verify error = %q", got.VerifyError)
 	}
+}
+
+func TestProbeRejectsSSRFPlaylistURLsAndRedirects(t *testing.T) {
+	t.Parallel()
+
+	var internalHits atomic.Int32
+	internalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		internalHits.Add(1)
+		_, _ = w.Write([]byte(probeMaster1080))
+	}))
+	defer internalSrv.Close()
+
+	t.Run("default client rejects loopback private and non-http URLs before dialing", func(t *testing.T) {
+		t.Parallel()
+		for _, rawURL := range []string{
+			internalSrv.URL + "/secret.m3u8",
+			"file:///etc/passwd",
+			"http://169.254.169.254/latest/meta-data/",
+			"http://[::1]:18080/api/v1/config",
+			"http://10.0.0.1/admin",
+			"http://localhost:18080/api/v1/config",
+			"http://user:pass@aod.itunes.apple.com/master.m3u8",
+		} {
+			live := &probeFakeLive{
+				ready:     true,
+				masterURL: rawURL,
+				hc:        nil, // exercises default client fallback
+			}
+			st, cred := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+			got, err := st.Verify(t.Context(), cred.ID)
+			if err != nil {
+				t.Fatalf("Verify(%q): %v", rawURL, err)
+			}
+			if got.Status != StatusError {
+				t.Fatalf("Verify(%q) status = %s, want StatusError (detail=%q)", rawURL, got.Status, got.VerifyDetail)
+			}
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback target was dialed %d time(s), want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("proxy transport production client rejects loopback URL before dialing", func(t *testing.T) {
+		t.Parallel()
+		prodClient := cdnhttp.NewProxyHTTPClient(nil, cdnhttp.ProxyOptions{MaxParallel: 2})
+		live := &probeFakeLive{
+			ready:     true,
+			masterURL: internalSrv.URL + "/proxy-secret.m3u8",
+			hc:        prodClient,
+		}
+		st, cred := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+		got, err := st.Verify(t.Context(), cred.ID)
+		if err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+		if got.Status != StatusError {
+			t.Fatalf("status = %s, want StatusError", got.Status)
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback target was dialed %d time(s), want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("302 redirect to loopback or non-http target is rejected before dialing", func(t *testing.T) {
+		t.Parallel()
+		for _, target := range []string{
+			internalSrv.URL + "/redirect-secret.m3u8",
+			"http://169.254.169.254/latest/meta-data/",
+			"file:///etc/passwd",
+		} {
+			redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target, http.StatusFound)
+			}))
+			t.Cleanup(redirectSrv.Close)
+
+			live := &probeFakeLive{
+				ready:     true,
+				masterURL: redirectSrv.URL + "/master.m3u8",
+				hc:        redirectSrv.Client(),
+			}
+			st, cred := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+			got, err := st.Verify(t.Context(), cred.ID)
+			if err != nil {
+				t.Fatalf("Verify(redirect->%q): %v", target, err)
+			}
+			if got.Status != StatusError {
+				t.Fatalf("Verify(redirect->%q) status = %s, want StatusError", target, got.Status)
+			}
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback target was dialed %d time(s) via redirect, want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("poisoned variant URI inside master playlist is rejected before dialing", func(t *testing.T) {
+		t.Parallel()
+		badMaster := "#EXTM3U\n" +
+			"#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028\"\n" +
+			"file:///etc/passwd\n"
+		masterSrv := probeMasterServer(t, badMaster)
+		live := &probeFakeLive{
+			ready:     true,
+			masterURL: masterSrv.URL + "/master.m3u8",
+			hc:        masterSrv.Client(),
+		}
+		st, cred := newProbeTestStore(t, live, widevine.SecurityLevelL3)
+		got, err := st.Verify(t.Context(), cred.ID)
+		if err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+		if got.Status != StatusError || !strings.Contains(got.VerifyError, "unsafe playlist URL") {
+			t.Fatalf("got status=%s err=%q, want StatusError with unsafe playlist URL", got.Status, got.VerifyError)
+		}
+	})
+
+	t.Run("redirect policy allows valid Apple CDN redirects and blocks unsafe pivots", func(t *testing.T) {
+		t.Parallel()
+		check := checkPlaylistRedirect(true, true)
+		makeReq := func(raw string) *http.Request {
+			req, err := http.NewRequest(http.MethodGet, raw, nil)
+			if err != nil {
+				t.Fatalf("NewRequest(%q): %v", raw, err)
+			}
+			return req
+		}
+
+		// Valid Apple CDN redirects succeed and strip sensitive headers cross-origin.
+		upgrade := makeReq("https://aod.itunes.apple.com/master.m3u8")
+		upgrade.Header.Set("Authorization", "Bearer secret")
+		upgrade.Header.Set("Referer", "http://aod.itunes.apple.com/master.m3u8?tok=1")
+		if err := check(upgrade, []*http.Request{makeReq("http://aod.itunes.apple.com/master.m3u8")}); err != nil {
+			t.Fatalf("HTTP->HTTPS same-host upgrade rejected: %v", err)
+		}
+		if upgrade.Header.Get("Authorization") != "" || upgrade.Header.Get("Referer") != "" {
+			t.Fatalf("sensitive headers survived cross-scheme redirect: %+v", upgrade.Header)
+		}
+
+		appleCross := makeReq("https://aod-ssl.itunes.apple.com/master.m3u8")
+		appleCross.Header.Set("Cookie", "secret=1")
+		if err := check(appleCross, []*http.Request{makeReq("https://aod.itunes.apple.com/master.m3u8")}); err != nil {
+			t.Fatalf("Apple CDN cross-host redirect rejected: %v", err)
+		}
+		if appleCross.Header.Get("Cookie") != "" {
+			t.Fatalf("Cookie survived cross-host redirect: %+v", appleCross.Header)
+		}
+
+		// Downgrade, cross-host non-Apple, loopback, private IP, non-HTTP, and hop-limit redirects fail.
+		for _, tc := range []struct {
+			name string
+			prev string
+			next string
+			hops int
+		}{
+			{"downgrade", "https://aod.itunes.apple.com/a", "http://aod.itunes.apple.com/a", 1},
+			{"cross_host_non_apple", "https://aod.itunes.apple.com/a", "https://evil.example/b", 1},
+			{"loopback", "https://aod.itunes.apple.com/a", "http://127.0.0.1:18080/api/v1/config", 1},
+			{"imds", "https://aod.itunes.apple.com/a", "http://169.254.169.254/latest/meta-data/", 1},
+			{"file_scheme", "https://aod.itunes.apple.com/a", "file:///etc/passwd", 1},
+			{"too_many_hops", "https://aod.itunes.apple.com/a", "https://aod.itunes.apple.com/b", maxPlaylistRedirects},
+		} {
+			via := make([]*http.Request, tc.hops)
+			for i := range via {
+				via[i] = makeReq(tc.prev)
+			}
+			err := check(makeReq(tc.next), via)
+			if !errors.Is(err, ErrUnsafePlaylistURL) {
+				t.Errorf("%s: err = %v, want ErrUnsafePlaylistURL", tc.name, err)
+			}
+		}
+	})
+}
+
+func TestNewGuardedProxyHTTPClientEnforcesDNSPinnedDialAndCatalogProxy(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dial-time DNS pinning rejects private IPs and DNS failures without dialing", func(t *testing.T) {
+		t.Parallel()
+		var dialCalls atomic.Int32
+		lookupErr := errors.New("simulated dns outage")
+		var mode atomic.Int32 // 0=private, 1=mixed, 2=dns-error
+
+		hc := newGuardedProxyHTTPClientWith(
+			2,
+			func() string { return "" },
+			nil,
+			2*time.Second,
+			25*time.Millisecond,
+			func(_ context.Context, _ string) ([]netip.Addr, error) {
+				switch mode.Load() {
+				case 0:
+					return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+				case 1:
+					return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("10.0.0.1")}, nil
+				default:
+					return nil, lookupErr
+				}
+			},
+			func(_ context.Context, _, _ string) (net.Conn, error) {
+				dialCalls.Add(1)
+				return nil, errors.New("unexpected dial")
+			},
+		)
+
+		for _, tc := range []struct {
+			name    string
+			m       int32
+			wantErr error
+		}{
+			{"loopback_dns", 0, ErrUnsafePlaylistURL},
+			{"mixed_private_dns", 1, ErrUnsafePlaylistURL},
+			{"dns_failure_fails_closed", 2, lookupErr},
+		} {
+			mode.Store(tc.m)
+			_, err := fetchPlaylistText(t.Context(), hc, "https://aod.itunes.apple.com/master.m3u8")
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("%s: err = %v, want %v", tc.name, err, tc.wantErr)
+			}
+		}
+		if dialCalls.Load() != 0 {
+			t.Fatalf("dialCalls = %d, want 0", dialCalls.Load())
+		}
+	})
+
+	t.Run("precheckDirectPlaylistDNS fails closed on DNS or proxy lookup error", func(t *testing.T) {
+		t.Parallel()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://aod.itunes.apple.com/master.m3u8", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dnsErr := errors.New("resolver unreachable")
+		if err := precheckDirectPlaylistDNSWith(t.Context(), req, nil, func(context.Context, string) ([]netip.Addr, error) {
+			return nil, dnsErr
+		}); !errors.Is(err, dnsErr) {
+			t.Fatalf("precheckDirectPlaylistDNSWith DNS error = %v, want %v", err, dnsErr)
+		}
+		if err := precheckDirectPlaylistDNSWith(t.Context(), req, nil, func(context.Context, string) ([]netip.Addr, error) {
+			return nil, nil
+		}); err == nil {
+			t.Fatal("precheckDirectPlaylistDNSWith empty DNS result = nil, want error")
+		}
+	})
+
+	t.Run("catalog.proxy routes valid public targets without local DNS and still blocks unsafe URLs", func(t *testing.T) {
+		t.Parallel()
+		var proxyHits atomic.Int32
+		proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxyHits.Add(1)
+			_, _ = w.Write([]byte("#EXTM3U\n# proxied " + r.Host + "\n"))
+		}))
+		defer proxySrv.Close()
+
+		var activeProxy atomic.Value
+		activeProxy.Store(proxySrv.URL)
+		var directLookups atomic.Int32
+		baseDialer := &net.Dialer{Timeout: 2 * time.Second}
+
+		hc := newGuardedProxyHTTPClientWith(
+			2,
+			func() string { return activeProxy.Load().(string) },
+			nil,
+			2*time.Second,
+			25*time.Millisecond,
+			func(_ context.Context, _ string) ([]netip.Addr, error) {
+				directLookups.Add(1)
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			},
+			baseDialer.DialContext,
+		)
+
+		body, err := fetchPlaylistText(t.Context(), hc, "http://aod.itunes.apple.com/master.m3u8")
+		if err != nil {
+			t.Fatalf("proxied fetchPlaylistText: %v", err)
+		}
+		if !strings.Contains(body, "# proxied aod.itunes.apple.com") {
+			t.Fatalf("unexpected proxied body: %q", body)
+		}
+		if proxyHits.Load() != 1 || directLookups.Load() != 0 {
+			t.Fatalf("proxyHits=%d directLookups=%d, want 1 and 0", proxyHits.Load(), directLookups.Load())
+		}
+
+		// Even with catalog.proxy active, unsafe target URLs are blocked before hitting the proxy.
+		if _, err := fetchPlaylistText(t.Context(), hc, "http://127.0.0.1:18080/api/v1/config"); !errors.Is(err, ErrUnsafePlaylistURL) {
+			t.Fatalf("loopback target with proxy err = %v, want ErrUnsafePlaylistURL", err)
+		}
+		if proxyHits.Load() != 1 {
+			t.Fatalf("proxy received unsafe loopback target: proxyHits = %d", proxyHits.Load())
+		}
+
+		// Clearing catalog.proxy immediately switches to direct DNS-pinned dialing and rejects private DNS.
+		activeProxy.Store("")
+		if _, err := fetchPlaylistText(t.Context(), hc, "http://aod.itunes.apple.com/master.m3u8"); !errors.Is(err, ErrUnsafePlaylistURL) {
+			t.Fatalf("direct after clearing proxy err = %v, want ErrUnsafePlaylistURL", err)
+		}
+		if directLookups.Load() != 1 {
+			t.Fatalf("directLookups = %d, want 1", directLookups.Load())
+		}
+	})
+}
+
+func TestGuardedPlaylistDialerHappyEyeballsIPv4Fallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("blackholed IPv6 falls back to IPv4 after fallback delay and cancels IPv6", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			const fallbackDelay = 25 * time.Millisecond
+			v6Canceled := make(chan struct{}, 1)
+			var (
+				mu     sync.Mutex
+				dialed []string
+			)
+			dial := newGuardedPlaylistDialContext(
+				5*time.Second,
+				fallbackDelay,
+				func(_ context.Context, _ string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("2001:4860:4860::8888"),
+						netip.MustParseAddr("93.184.216.34"),
+					}, nil
+				},
+				func(ctx context.Context, _, addr string) (net.Conn, error) {
+					mu.Lock()
+					dialed = append(dialed, addr)
+					mu.Unlock()
+					if strings.HasPrefix(addr, "[2001:4860:4860::8888]") {
+						<-ctx.Done()
+						v6Canceled <- struct{}{}
+						return nil, ctx.Err()
+					}
+					c1, c2 := net.Pipe()
+					_ = c2.Close()
+					return c1, nil
+				},
+			)
+
+			start := time.Now()
+			conn, err := dial(t.Context(), "tcp", "aod.itunes.apple.com:443")
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("dial failed: %v", err)
+			}
+			_ = conn.Close()
+			if elapsed != fallbackDelay {
+				t.Fatalf("Happy Eyeballs fallback took %v, want %v", elapsed, fallbackDelay)
+			}
+			synctest.Wait()
+			select {
+			case <-v6Canceled:
+			default:
+				t.Fatal("blackholed IPv6 attempt was not canceled after IPv4 won")
+			}
+			mu.Lock()
+			gotDialed := append([]string(nil), dialed...)
+			mu.Unlock()
+			if len(gotDialed) != 2 || gotDialed[0] != "[2001:4860:4860::8888]:443" || gotDialed[1] != "93.184.216.34:443" {
+				t.Fatalf("dialed = %v, want v6 then v4", gotDialed)
+			}
+		})
+	})
+
+	t.Run("fast IPv6 failure triggers immediate IPv4 fallback", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			dial := newGuardedPlaylistDialContext(
+				5*time.Second,
+				2*time.Second, // large delay to prove we did not wait for it
+				func(_ context.Context, _ string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("2001:4860:4860::8888"),
+						netip.MustParseAddr("93.184.216.34"),
+					}, nil
+				},
+				func(_ context.Context, _, addr string) (net.Conn, error) {
+					if strings.HasPrefix(addr, "[2001:") {
+						return nil, errors.New("network unreachable")
+					}
+					c1, c2 := net.Pipe()
+					_ = c2.Close()
+					return c1, nil
+				},
+			)
+			start := time.Now()
+			conn, err := dial(t.Context(), "tcp", "aod.itunes.apple.com:443")
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("dial failed: %v", err)
+			}
+			_ = conn.Close()
+			if elapsed != 0 {
+				t.Fatalf("immediate fallback after fast v6 failure took %v, want 0", elapsed)
+			}
+		})
+	})
+
+	t.Run("unified dial deadline bounds multiple blackholed addresses", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			const dialTimeout = 120 * time.Millisecond
+			dial := newGuardedPlaylistDialContext(
+				dialTimeout,
+				20*time.Millisecond,
+				func(_ context.Context, _ string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("2001:4860:4860::8888"),
+						netip.MustParseAddr("2001:4860:4860::8844"),
+						netip.MustParseAddr("93.184.216.34"),
+						netip.MustParseAddr("93.184.216.35"),
+					}, nil
+				},
+				func(ctx context.Context, _, _ string) (net.Conn, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+			)
+			start := time.Now()
+			_, err := dial(t.Context(), "tcp", "aod.itunes.apple.com:443")
+			elapsed := time.Since(start)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+			}
+			if elapsed != dialTimeout {
+				t.Fatalf("unified deadline elapsed = %v, want %v", elapsed, dialTimeout)
+			}
+		})
+	})
 }

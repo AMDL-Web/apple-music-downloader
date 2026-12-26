@@ -24,3 +24,22 @@ test("the certificate exception does not admit other CDN hosts or ports", () => 
 	assert.equal(isAllowed("s.mzstatic.com", 80), false);
 	assert.equal(isAllowed("s.mzstatic.com", 8443), false);
 });
+
+test("destination allowlist rejects leading-dot and non-DNS hostnames", () => {
+	for (const host of [
+		".apple.com",
+		"..apple.com",
+		"a..apple.com",
+		"apple.com.",
+		"127.0.0.1?.apple.com",
+		"foo#bar.apple.com",
+		"foo\\bar.apple.com",
+		"foo\x00.apple.com",
+		"-bad.apple.com",
+		"bad-.apple.com",
+		`${"a".repeat(64)}.apple.com`,
+		"init.itunes.apple.com\n",
+	]) {
+		assert.equal(isAllowed(host, 443), false, JSON.stringify(host));
+	}
+});

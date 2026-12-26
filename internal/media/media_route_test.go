@@ -174,3 +174,46 @@ func TestPlaybackFollowsLiveRouteWithoutStartingTransfer(t *testing.T) {
 		t.Fatal("playback counted as a download")
 	}
 }
+
+func TestPlaybackHTTPClientEnforcesDownloadRedirectPolicy(t *testing.T) {
+	t.Parallel()
+	d := NewDownloaderFrom(config.NewStore(config.Default()), nil, nil, nil, nil)
+	var routes testMediaSelector
+	routes.selected.Store("192.0.2.1")
+	d.SetMediaCDNSelector(&routes)
+
+	hc := d.NewPlaybackHTTPClient(0)
+	if hc == nil || hc.CheckRedirect == nil {
+		t.Fatalf("NewPlaybackHTTPClient returned %+v without CheckRedirect", hc)
+	}
+	makeReq := func(raw string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%q): %v", raw, err)
+		}
+		return req
+	}
+
+	nextApple := makeReq("https://aod-ssl.itunes.apple.com/track.m4a")
+	nextApple.Header.Set("Authorization", "Bearer secret")
+	nextApple.Header.Set("Media-User-Token", "secret-mut")
+	if err := hc.CheckRedirect(nextApple, []*http.Request{makeReq("https://aod.itunes.apple.com/track.m4a")}); err != nil {
+		t.Fatalf("valid Apple CDN redirect blocked: %v", err)
+	}
+	if nextApple.Header.Get("Authorization") != "" || nextApple.Header.Get("Media-User-Token") != "" {
+		t.Fatalf("sensitive headers survived Apple CDN cross-host redirect: %+v", nextApple.Header)
+	}
+
+	for _, target := range []string{
+		"http://127.0.0.1:18080/api/v1/config",
+		"http://169.254.169.254/latest/meta-data/",
+		"file:///etc/passwd",
+		"http://aod.itunes.apple.com/downgrade.m4a",
+		"https://evil.example/track.m4a",
+	} {
+		err := hc.CheckRedirect(makeReq(target), []*http.Request{makeReq("https://aod.itunes.apple.com/track.m4a")})
+		if !errors.Is(err, ErrUnsafeMediaURL) {
+			t.Errorf("redirect to %q err = %v, want ErrUnsafeMediaURL", target, err)
+		}
+	}
+}

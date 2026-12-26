@@ -317,13 +317,13 @@ func credentialExportFilename(name, selector string) string {
 	return "amdl-account-" + safe + ".zip"
 }
 
-// writePrivateFile writes data atomically into path via a 0600 (and on Windows,
-// owner-only DACL) temporary file in the destination directory, so symlinks at
-// path are replaced rather than followed and partial exports are never left
-// behind on failure.
+// writePrivateFile writes data atomically into path via a temporary file
+// created with mode 0600 (and a protected owner-only NTFS DACL from creation
+// time on Windows), so symlinks at path are replaced rather than followed and
+// partial exports are never left behind on failure.
 func writePrivateFile(path string, data []byte) (retErr error) {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".amdl-cred-export-*.tmp")
+	tmp, err := createPrivateTemp(dir, ".amdl-cred-export-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -334,10 +334,6 @@ func writePrivateFile(path string, data []byte) (retErr error) {
 		}
 	}()
 	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := restrictPrivateFileACL(tmpPath); err != nil {
 		_ = tmp.Close()
 		return err
 	}

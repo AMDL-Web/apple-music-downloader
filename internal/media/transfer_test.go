@@ -5,11 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -369,4 +372,218 @@ func TestDownloadTextCDN403WithRetryAfterIsNotUserTokenRejection(t *testing.T) {
 	if !errors.As(err, &hint) || hint.RetryDelay() != 7*time.Second {
 		t.Fatalf("RetryDelay = %v, want 7s", err)
 	}
+}
+
+func TestMediaClientAndTransfersBlockSSRFAndUnsafeRedirects(t *testing.T) {
+	t.Parallel()
+
+	var internalHits atomic.Int32
+	internalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		internalHits.Add(1)
+		_, _ = w.Write([]byte("#EXTM3U\n"))
+	}))
+	defer internalSrv.Close()
+
+	t.Run("default media client blocks loopback private and non-http URLs before dialing", func(t *testing.T) {
+		t.Parallel()
+		hc := newHTTPClient()
+		dir := t.TempDir()
+		for _, badURL := range []string{
+			internalSrv.URL + "/secret.m3u8",
+			"file:///etc/passwd",
+			"http://169.254.169.254/latest/meta-data/",
+			"http://[::1]:18080/api/v1/config",
+			"http://10.0.0.1/admin",
+			"http://localhost:18080/api/v1/config",
+			"http://metadata.goog/computeMetadata/v1/",
+			"http://[::ffff:127.0.0.1]/secret",
+			"http://[2002:7f00:0001::1]/secret",
+			"http://aod.itunes.apple.com:/master.m3u8",
+			"http://user:pass@aod.itunes.apple.com/master.m3u8",
+		} {
+			if _, err := downloadText(t.Context(), hc, badURL); !errors.Is(err, ErrUnsafeMediaURL) || !isNonRetryableError(err) {
+				t.Errorf("downloadText(%q) err = %v, want non-retryable ErrUnsafeMediaURL", badURL, err)
+			}
+			if _, err := downloadBytes(t.Context(), hc, badURL, nil); !errors.Is(err, ErrUnsafeMediaURL) || !isNonRetryableError(err) {
+				t.Errorf("downloadBytes(%q) err = %v, want non-retryable ErrUnsafeMediaURL", badURL, err)
+			}
+			if _, err := downloadToFile(t.Context(), hc, badURL, dir, "owner-ssrf", "item-ssrf", nil); !errors.Is(err, ErrUnsafeMediaURL) || !isNonRetryableError(err) {
+				t.Errorf("downloadToFile(%q) err = %v, want non-retryable ErrUnsafeMediaURL", badURL, err)
+			}
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback server was hit %d time(s), want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("302 redirects to loopback private or non-http URLs are rejected before dialing", func(t *testing.T) {
+		t.Parallel()
+		for _, target := range []string{
+			internalSrv.URL + "/redirect-secret",
+			"http://169.254.169.254/latest/meta-data/",
+			"file:///etc/passwd",
+		} {
+			redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target, http.StatusFound)
+			}))
+			t.Cleanup(redirectSrv.Close)
+
+			if _, err := downloadText(t.Context(), redirectSrv.Client(), redirectSrv.URL+"/start.m3u8"); !errors.Is(err, ErrUnsafeMediaURL) {
+				t.Errorf("downloadText redirect to %q err = %v, want ErrUnsafeMediaURL", target, err)
+			}
+			if _, err := downloadBytes(t.Context(), redirectSrv.Client(), redirectSrv.URL+"/start.m4a", nil); !errors.Is(err, ErrUnsafeMediaURL) {
+				t.Errorf("downloadBytes redirect to %q err = %v, want ErrUnsafeMediaURL", target, err)
+			}
+		}
+		if internalHits.Load() != 0 {
+			t.Fatalf("internal loopback server was hit %d time(s) via redirect, want 0", internalHits.Load())
+		}
+	})
+
+	t.Run("newHTTPClient CheckRedirect allows Apple CDN redirects and blocks unsafe pivots", func(t *testing.T) {
+		t.Parallel()
+		hc := newHTTPClient()
+		makeReq := func(raw string) *http.Request {
+			req, err := http.NewRequest(http.MethodGet, raw, nil)
+			if err != nil {
+				t.Fatalf("NewRequest(%q): %v", raw, err)
+			}
+			return req
+		}
+
+		// Valid Apple CDN redirects pass and strip sensitive headers across origins.
+		for _, tc := range []struct {
+			prev string
+			next string
+		}{
+			{"http://aod.itunes.apple.com/track.m4a", "https://aod.itunes.apple.com/track.m4a"},
+			{"https://aod.itunes.apple.com/track.m4a", "https://aod-ssl.itunes.apple.com/track.m4a"},
+			{"https://mvod.itunes.apple.com/video.m3u8", "https://edge.cdn-apple.com/video.m3u8"},
+		} {
+			nextReq := makeReq(tc.next)
+			nextReq.Header.Set("Authorization", "Bearer secret")
+			nextReq.Header.Set("Referer", tc.prev+"?accessKey=secret")
+			if err := hc.CheckRedirect(nextReq, []*http.Request{makeReq(tc.prev)}); err != nil {
+				t.Errorf("valid Apple CDN redirect %s -> %s rejected: %v", tc.prev, tc.next, err)
+			}
+			if nextReq.Header.Get("Authorization") != "" || nextReq.Header.Get("Referer") != "" {
+				t.Errorf("sensitive headers leaked across %s -> %s: %+v", tc.prev, tc.next, nextReq.Header)
+			}
+		}
+
+		for _, tc := range []struct {
+			name string
+			prev string
+			next string
+			hops int
+		}{
+			{"downgrade", "https://aod.itunes.apple.com/a", "http://aod.itunes.apple.com/a", 1},
+			{"cross_host_non_apple", "https://aod.itunes.apple.com/a", "https://evil.example/b", 1},
+			{"loopback", "https://aod.itunes.apple.com/a", "http://127.0.0.1:18080/api/v1/config", 1},
+			{"imds", "https://aod.itunes.apple.com/a", "http://169.254.169.254/latest/meta-data/", 1},
+			{"file_scheme", "https://aod.itunes.apple.com/a", "file:///etc/passwd", 1},
+			{"too_many_hops", "https://aod.itunes.apple.com/a", "https://aod.itunes.apple.com/b", maxMediaRedirects},
+		} {
+			via := make([]*http.Request, tc.hops)
+			for i := range via {
+				via[i] = makeReq(tc.prev)
+			}
+			if err := hc.CheckRedirect(makeReq(tc.next), via); !errors.Is(err, ErrUnsafeMediaURL) {
+				t.Errorf("%s: err = %v, want ErrUnsafeMediaURL", tc.name, err)
+			}
+		}
+	})
+}
+
+func TestGuardedMediaDialerHappyEyeballsIPv4Fallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("blackholed IPv6 falls back to IPv4 after fallback delay and cancels IPv6", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			const fallbackDelay = 25 * time.Millisecond
+			v6Canceled := make(chan struct{}, 1)
+			var (
+				mu     sync.Mutex
+				dialed []string
+			)
+			dial := newGuardedMediaDialContext(
+				5*time.Second,
+				fallbackDelay,
+				func(_ context.Context, _ string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("2001:4860:4860::8888"),
+						netip.MustParseAddr("93.184.216.34"),
+					}, nil
+				},
+				func(ctx context.Context, _, addr string) (net.Conn, error) {
+					mu.Lock()
+					dialed = append(dialed, addr)
+					mu.Unlock()
+					if strings.HasPrefix(addr, "[2001:4860:4860::8888]") {
+						<-ctx.Done()
+						v6Canceled <- struct{}{}
+						return nil, ctx.Err()
+					}
+					c1, c2 := net.Pipe()
+					_ = c2.Close()
+					return c1, nil
+				},
+			)
+
+			start := time.Now()
+			conn, err := dial(t.Context(), "tcp", "aod.itunes.apple.com:443")
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("dial failed: %v", err)
+			}
+			_ = conn.Close()
+			if elapsed != fallbackDelay {
+				t.Fatalf("Happy Eyeballs fallback took %v, want %v", elapsed, fallbackDelay)
+			}
+			synctest.Wait()
+			select {
+			case <-v6Canceled:
+			default:
+				t.Fatal("blackholed IPv6 attempt was not canceled after IPv4 won")
+			}
+			mu.Lock()
+			gotDialed := append([]string(nil), dialed...)
+			mu.Unlock()
+			if len(gotDialed) != 2 || gotDialed[0] != "[2001:4860:4860::8888]:443" || gotDialed[1] != "93.184.216.34:443" {
+				t.Fatalf("dialed = %v, want v6 then v4", gotDialed)
+			}
+		})
+	})
+
+	t.Run("unified dial deadline bounds multiple blackholed addresses", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			const dialTimeout = 120 * time.Millisecond
+			dial := newGuardedMediaDialContext(
+				dialTimeout,
+				20*time.Millisecond,
+				func(_ context.Context, _ string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("2001:4860:4860::8888"),
+						netip.MustParseAddr("2001:4860:4860::8844"),
+						netip.MustParseAddr("93.184.216.34"),
+					}, nil
+				},
+				func(ctx context.Context, _, _ string) (net.Conn, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+			)
+			start := time.Now()
+			_, err := dial(t.Context(), "tcp", "aod.itunes.apple.com:443")
+			elapsed := time.Since(start)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+			}
+			if elapsed != dialTimeout {
+				t.Fatalf("unified deadline elapsed = %v, want %v", elapsed, dialTimeout)
+			}
+		})
+	})
 }

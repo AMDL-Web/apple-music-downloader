@@ -460,3 +460,44 @@ func TestEnsureFileFromEmbeddedExample(t *testing.T) {
 		t.Fatalf("Load(created config) = %v", err)
 	}
 }
+
+func TestWriteFileAtomicCreatesPrivateTempAtomically(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "config.yaml")
+
+	var createCalls int
+	err := writeFileAtomicWithCreate(dst, []byte("wrapper:\n  token: secret\n"), 0o600, func(d, pattern string) (*os.File, error) {
+		createCalls++
+		return os.CreateTemp(d, pattern)
+	})
+	if err != nil {
+		t.Fatalf("writeFileAtomicWithCreate(0600): %v", err)
+	}
+	if createCalls != 1 {
+		t.Fatalf("createCalls = %d, want 1 for private mode 0600", createCalls)
+	}
+
+	// Non-private mode must skip owner-only private temp creation.
+	var publicCalls int
+	if err := writeFileAtomicWithCreate(filepath.Join(dir, "public.txt"), []byte("ok"), 0o644, func(d, pattern string) (*os.File, error) {
+		publicCalls++
+		return os.CreateTemp(d, pattern)
+	}); err != nil {
+		t.Fatalf("writeFileAtomicWithCreate(0644): %v", err)
+	}
+	if publicCalls != 0 {
+		t.Fatalf("publicCalls = %d, want 0 for mode 0644", publicCalls)
+	}
+
+	// Private temp creation failure must abort without touching target.
+	wantErr := os.ErrPermission
+	if err := writeFileAtomicWithCreate(dst, []byte("overwritten"), 0o600, func(string, string) (*os.File, error) {
+		return nil, wantErr
+	}); err != wantErr {
+		t.Fatalf("err = %v, want %v", err, wantErr)
+	}
+	if raw, err := os.ReadFile(dst); err != nil || !strings.Contains(string(raw), "secret") {
+		t.Fatalf("config changed on private temp creation failure: %q, %v", raw, err)
+	}
+}

@@ -1,6 +1,9 @@
 package usertoken
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -37,5 +40,33 @@ func TestImplicitGivenTokenServesDiscoveredAccounts(t *testing.T) {
 	}
 	if got := q.Account(cfg0(), "us-id"); got.Value != wrapperTok {
 		t.Fatal("a fallback given token beat the wrapper's")
+	}
+}
+
+func TestTokenStoreSaveJSONCreatesPrivateTempAtomically(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "usertoken")
+	ts := tokenStore{dir: dir}
+
+	var createCalls int
+	if err := ts.saveJSONWithCreate(map[string]string{"token": "secret-mut"}, func(d, pattern string) (*os.File, error) {
+		createCalls++
+		return os.CreateTemp(d, pattern)
+	}); err != nil {
+		t.Fatalf("saveJSONWithCreate: %v", err)
+	}
+	if createCalls != 1 {
+		t.Fatalf("createCalls = %d, want 1", createCalls)
+	}
+
+	createErr := errors.New("create private temp failed")
+	if err := ts.saveJSONWithCreate(map[string]string{"token": "new-secret"}, func(string, string) (*os.File, error) {
+		return nil, createErr
+	}); !errors.Is(err, createErr) {
+		t.Fatalf("saveJSONWithCreate err = %v, want %v", err, createErr)
+	}
+	raw, err := os.ReadFile(ts.path())
+	if err != nil || !strings.Contains(string(raw), "secret-mut") {
+		t.Fatalf("token file modified on private temp failure: %q, %v", raw, err)
 	}
 }

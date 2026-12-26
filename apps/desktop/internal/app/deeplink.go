@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"runtime"
 	"strings"
@@ -79,7 +80,7 @@ func parseDownloadDeepLink(raw string) (urls []string, matched bool, err error) 
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, false, err
+		return nil, false, sanitizeDeepLinkError(err)
 	}
 	if !strings.EqualFold(u.Scheme, customURLScheme) {
 		return nil, false, nil
@@ -126,7 +127,7 @@ func parseDeepLink(raw string) (*appui.WrapperConnectRequest, error) {
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeDeepLinkError(err)
 	}
 	if !strings.EqualFold(u.Scheme, customURLScheme) {
 		return nil, nil
@@ -139,7 +140,7 @@ func parseDeepLink(raw string) (*appui.WrapperConnectRequest, error) {
 	serverRaw := strings.TrimSpace(q.Get("server"))
 	serverURL, err := amwrapper.ValidateConnectServer(serverRaw)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeDeepLinkError(err)
 	}
 	ticket := strings.TrimSpace(q.Get("ticket"))
 	token := strings.TrimSpace(q.Get("token"))
@@ -157,6 +158,23 @@ func parseDeepLink(raw string) (*appui.WrapperConnectRequest, error) {
 		Token:  token,
 		Name:   sanitizeDeepLinkName(q.Get("name")),
 	}, nil
+}
+
+// sanitizeDeepLinkError strips raw URLs (which may carry connect tickets,
+// bearer tokens, or other query parameters) from *url.Error values before they
+// are returned or written to logs.
+func sanitizeDeepLinkError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if ue.Err != nil {
+			return fmt.Errorf("invalid deep link URL: %w", ue.Err)
+		}
+		return errors.New("invalid deep link URL")
+	}
+	return err
 }
 
 func sanitizeDeepLinkName(raw string) string {
@@ -217,7 +235,7 @@ func (a *App) presentDeepLink(rawURL string) {
 	req, err := parseDeepLink(rawURL)
 	if err != nil {
 		// Never log raw query parameters (ticket/token may be present).
-		a.log.Warn("ignored invalid deep link", "error", err)
+		a.log.Warn("ignored invalid deep link", "error", sanitizeDeepLinkError(err))
 		a.ShowWindow()
 		if a.store != nil {
 			a.store.AccountNotice(locales.WrapperConnectInvalidLink(), true)

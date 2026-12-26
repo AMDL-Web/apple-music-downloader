@@ -4,6 +4,7 @@
 // without editing files or running CLI commands.
 
 import selfHostedProfile from "./profiles/self-hosted.json" with { type: "json" };
+import { DEFAULT_ALLOWED_HOSTS, validateAllowedHostsList } from "./wisp.mjs";
 
 const VALID_CHANNELS = new Set(["stable", "rc", "main"]);
 const VALID_THEMES = new Set(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);
@@ -50,20 +51,7 @@ function parseWispURL(raw) {
 }
 
 function parseHostList(raw) {
-  const items = String(raw || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
-  const valid = [];
-  for (const rule of items) {
-    if (rule.length > 253 || /[\s/@:]/.test(rule)) return null;
-    if (rule === "*" || rule === "*.") return null;
-    if (rule.startsWith("*.")) {
-      const base = rule.slice(2);
-      if (!base || base.includes("*") || base.startsWith(".") || base.endsWith(".") || !base.includes(".")) return null;
-    } else if (rule.includes("*") || rule.startsWith(".") || rule.endsWith(".")) {
-      return null;
-    }
-    if (!valid.includes(rule)) valid.push(rule);
-  }
-  return valid.length ? valid : null;
+  return validateAllowedHostsList(raw);
 }
 
 function fnv1aHex(text) {
@@ -77,10 +65,13 @@ function fnv1aHex(text) {
 
 export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
   const base = baseInstance && typeof baseInstance === "object" ? baseInstance : selfHostedProfile;
+  const baseAllowedHosts = Array.isArray(base.wisp?.allowedHosts)
+    ? validateAllowedHostsList(base.wisp.allowedHosts)
+    : [...DEFAULT_ALLOWED_HOSTS];
   const wisp = {
     enabled: base.wisp?.enabled !== false,
     url: base.wisp?.url || (base.wisp?.enabled === false ? "disabled" : "same-origin"),
-    allowedHosts: Array.isArray(base.wisp?.allowedHosts) ? [...base.wisp.allowedHosts] : ["*.apple.com", "s.mzstatic.com", "amp.shazam.com"],
+    allowedHosts: baseAllowedHosts,
     allowedOrigins: Array.isArray(base.wisp?.allowedOrigins) ? [...base.wisp.allowedOrigins] : ["same-origin"],
   };
   const next = { ...base, wisp };
@@ -182,12 +173,14 @@ export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
       changed.push(["wispUrl", parsed]);
     }
   }
-  if (typeof env.WISP_ALLOWED_HOSTS === "string" && env.WISP_ALLOWED_HOSTS.trim()) {
+  if (
+    env.WISP_ALLOWED_HOSTS !== undefined &&
+    env.WISP_ALLOWED_HOSTS !== null &&
+    !(typeof env.WISP_ALLOWED_HOSTS === "string" && !env.WISP_ALLOWED_HOSTS.trim())
+  ) {
     const hosts = parseHostList(env.WISP_ALLOWED_HOSTS);
-    if (hosts) {
-      next.wisp.allowedHosts = hosts;
-      changed.push(["wispHosts", hosts.join(",")]);
-    }
+    next.wisp.allowedHosts = hosts;
+    changed.push(["wispHosts", hosts.join(",")]);
   }
 
   return {
