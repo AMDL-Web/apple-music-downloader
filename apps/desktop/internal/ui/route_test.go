@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -453,5 +454,172 @@ func TestArtistRouteNormalizesMultiShelfIncludeForBackend(t *testing.T) {
 		if strings.Contains(inc, ",") {
 			t.Fatalf("artist route sent comma-separated include %q to GET /artists/{id}/albums", inc)
 		}
+	}
+}
+
+func TestApplyRouteAsyncJobCancelledBySettingsWarmAndClearField(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	t.Run("settings-first-entry-warm", func(t *testing.T) {
+		jobStarted := make(chan struct{}, 1)
+		releaseJob := make(chan struct{})
+		var closeRelease sync.Once
+		t.Cleanup(func() { closeRelease.Do(func() { close(releaseJob) }) })
+
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"GET /api/v1/downloads/job_late": func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case jobStarted <- struct{}{}:
+				default:
+				}
+				<-releaseJob
+				testkit.Reply(w, http.StatusOK, client.DownloadDetail{
+					Job: domain.Job{ID: "job_late", Type: "song", Status: domain.JobCompleted, Title: "Late Song"},
+				})
+			},
+		})
+		run(func() bool { return a.Store.Loaded })
+		// Mount view so a.sig.ctx != nil and ensure Server/Config are cold so
+		// GoSettings enters the beginSettingsWarm() fast path.
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+		tt.Frame()
+		a.Store.Server.Read = time.Time{}
+		a.Store.Config.Values = nil
+		a.Store.Config.Err = ""
+
+		if got := a.ApplyRoute(Route{Kind: RouteQueueJob, ID: "job_late"}, true); got != RouteAsync {
+			t.Fatalf("ApplyRoute(job_late) = %v, want RouteAsync", got)
+		}
+		testkit.Await(t, jobStarted)
+
+		// Click Settings -> Connection (triggers first-entry settings warm).
+		a.GoSettings("connection")
+		if a.RouteAsyncPending() {
+			t.Fatal("RouteAsyncPending() stayed true after entering Settings warm")
+		}
+
+		// Release delayed job_late response: must NOT hijack Settings.
+		closeRelease.Do(func() { close(releaseJob) })
+		run(func() bool { return a.Store.Job("job_late") != nil })
+		tt.Frame()
+		if a.Screen == ScreenAlbum || a.Store.DetailID != "" {
+			t.Fatalf("late job hijacked Settings warm: screen=%v detail=%q warming=%v", a.Screen, a.Store.DetailID, a.set.warming)
+		}
+	})
+
+	t.Run("clear-search-field", func(t *testing.T) {
+		jobStarted := make(chan struct{}, 1)
+		releaseJob := make(chan struct{})
+		var closeRelease sync.Once
+		t.Cleanup(func() { closeRelease.Do(func() { close(releaseJob) }) })
+
+		a, run := demoOver(t, map[string]http.HandlerFunc{
+			"GET /api/v1/downloads/job_late": func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case jobStarted <- struct{}{}:
+				default:
+				}
+				<-releaseJob
+				testkit.Reply(w, http.StatusOK, client.DownloadDetail{
+					Job: domain.Job{ID: "job_late", Type: "song", Status: domain.JobCompleted, Title: "Late Song"},
+				})
+			},
+		})
+		run(func() bool { return a.Store.Loaded })
+		a.Go(ScreenHome)
+		a.Store.SetOmniText("utada")
+		a.Store.SearchNow("utada")
+		run(func() bool { return a.Store.Search.Term == "utada" })
+
+		if got := a.ApplyRoute(Route{Kind: RouteQueueJob, ID: "job_late"}, true); got != RouteAsync {
+			t.Fatalf("ApplyRoute(job_late) = %v, want RouteAsync", got)
+		}
+		testkit.Await(t, jobStarted)
+
+		// Clear search field while job_late GET is blocked.
+		a.clearField()
+		if a.RouteAsyncPending() {
+			t.Fatal("RouteAsyncPending() stayed true after clearField()")
+		}
+
+		closeRelease.Do(func() { close(releaseJob) })
+		run(func() bool { return a.Store.Job("job_late") != nil })
+		if a.Screen != ScreenHome || a.Store.DetailID != "" {
+			t.Fatalf("late job hijacked Home after clearField: screen=%v detail=%q", a.Screen, a.Store.DetailID)
+		}
+	})
+}
+
+func TestBrowserBackPrefersActiveQueueStackOverSavedHomeView(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	album123 := client.SearchHit{Type: "album", ID: "123", Name: "Home Album 123", URL: "https://music.apple.com/jp/album/home-123/123"}
+	album456 := client.SearchHit{Type: "album", ID: "456", Name: "Queue Album 456", URL: "https://music.apple.com/jp/album/queue-456/456"}
+	artist99 := client.SearchHit{Type: "artist", ID: "99", Name: "Shared Artist 99", URL: "https://music.apple.com/jp/artist/shared-99/99"}
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/albums/123": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Album{ID: "123", Title: "Home Album 123", ArtistName: "Shared Artist 99", Storefront: "jp"})
+		},
+		"GET /api/v1/albums/456": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Album{ID: "456", Title: "Queue Album 456", ArtistName: "Shared Artist 99", Storefront: "jp"})
+		},
+		"GET /api/v1/artists/99/albums": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "jp", Include: domain.ArtistIncludeAll,
+				Artist:   artist99,
+				Sections: []client.ArtistSection{{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 2}},
+				Albums:   client.HitGroup{Items: []client.SearchHit{album123, album456}},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+
+	// 1. Home -> Album 123 -> Artist 99 -> Queue (savedHomeView holds Artist 99 over [Home, Album 123]).
+	a.Go(ScreenHome)
+	a.OpenAlbum(album123)
+	run(func() bool {
+		return a.Store.Search.Album.ID == "123" && a.Store.Search.Album.Status == store.SearchReady
+	})
+	a.openArtistDirect(artist99, "jp")
+	run(func() bool {
+		return a.Store.Search.Artist.ID == "99" && a.Store.Search.Artist.Status == store.SearchReady
+	})
+	a.Go(ScreenQueue)
+	if a.savedHomeView == nil {
+		t.Fatal("expected savedHomeView to preserve Home -> Album 123 -> Artist 99")
+	}
+
+	// 2. From Queue -> open same Artist 99 (same storefront) -> open Album 456.
+	a.openArtistDirect(artist99, "jp")
+	run(func() bool {
+		return a.Store.Search.Artist.ID == "99" && a.Store.Search.Artist.Status == store.SearchReady
+	})
+	a.OpenAlbum(album456)
+	run(func() bool {
+		return a.Store.Search.Album.ID == "456" && a.Store.Search.Album.Status == store.SearchReady
+	})
+
+	// 3. Browser Back to Artist 99 must pop the active Queue stack, NOT hijack savedHomeView.
+	if got := a.ApplyRoute(Route{Kind: RouteArtist, Storefront: "jp", ID: "99"}, true); got != RouteApplied {
+		t.Fatalf("browser Back to Artist 99 = %v, want RouteApplied", got)
+	}
+	if a.Screen != ScreenHome || a.Store.Search.Artist.ID != "99" {
+		t.Fatalf("after browser Back: screen=%v artist=%q", a.Screen, a.Store.Search.Artist.ID)
+	}
+	if a.savedHomeView == nil {
+		t.Fatal("browser Back on active Queue stack wrongly consumed savedHomeView")
+	}
+	if bc := a.artistBackCopy(); bc.text != "Queue" {
+		t.Fatalf("artist Back label = %q, want Queue (not old Home Album 123)", bc.text)
+	}
+
+	// 4. In-app Back must land on Queue (NOT old Home Album 123).
+	a.closeArtist(false)
+	if a.Screen != ScreenQueue {
+		t.Fatalf("in-app Back landed on %v, want ScreenQueue", a.Screen)
 	}
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +15,14 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+)
+
+type artistMultiIncludeCap int
+
+const (
+	artistMultiIncludeUnknown artistMultiIncludeCap = iota
+	artistMultiIncludeSupported
+	artistMultiIncludeLegacy
 )
 
 // Omnibox is home's one field: pasted Apple Music links become
@@ -30,11 +39,20 @@ type Omnibox struct {
 	// Result is the outcome of the last submit, or nil.
 	Result *domain.BatchSubmitResponse
 
-	cache map[string]*Link
-	gen   int
+	cache        map[string]*Link
+	gen          int
+	submitCancel context.CancelFunc
+}
+
+func (o *Omnibox) cancelSubmit() {
+	if o.submitCancel != nil {
+		o.submitCancel()
+		o.submitCancel = nil
+	}
 }
 
 func (o *Omnibox) reset() {
+	o.cancelSubmit()
 	for _, l := range o.Links {
 		if l != nil {
 			l.cancelReads()
@@ -262,14 +280,117 @@ func (l *Link) ArtistSelectedCounts() (releases, tracks, videos int) {
 		}
 		return releases, tracks, videos
 	}
+	primaryRel, primaryTrk := 0, 0
+	extraRel, extraTrk := 0, 0
 	for _, sec := range l.ArtistSections {
 		if sec.ID == domain.ArtistIncludeMusicVideos || !l.SelectedShelves[sec.ID] {
 			continue
 		}
-		releases += sec.Count
-		tracks += sec.TrackCount
+		if isPrimaryArtistShelf(sec.ID) {
+			primaryRel += sec.Count
+			primaryTrk += sec.TrackCount
+		} else {
+			extraRel += sec.Count
+			extraTrk += sec.TrackCount
+		}
 	}
-	return releases, tracks, videos
+	// Conservative cap when full album IDs / release_groups are unavailable
+	// (e.g. truncated legacy shelf): selected primary subsets can never exceed
+	// the backend-reported deduplicated primary totals.
+	if l.ArtistPrimaryTotal > 0 && primaryRel > l.ArtistPrimaryTotal {
+		primaryRel = l.ArtistPrimaryTotal
+	}
+	if l.ArtistPrimaryTracks > 0 && primaryTrk > l.ArtistPrimaryTracks {
+		primaryTrk = l.ArtistPrimaryTracks
+	}
+	return primaryRel + extraRel, primaryTrk + extraTrk, videos
+}
+
+// maxArtistShelfPages bounds per-shelf pagination when falling back to client-
+// side cross-shelf deduplication against legacy backends lacking release_groups.
+const maxArtistShelfPages = 10
+
+// BuildArtistReleaseGroups partitions catalog albums across native artist
+// shelves into disjoint shelf-membership buckets so any checked subset of
+// shelves yields exact deduplicated release and track counts.
+func BuildArtistReleaseGroups(byShelf map[string][]client.SearchHit) (groups []client.ArtistReleaseGroup, primaryTotal, primaryTracks int, sectionTracks map[string]int) {
+	shelfBit := make(map[string]uint8, len(domain.ArtistSectionIncludes))
+	for i, id := range domain.ArtistSectionIncludes {
+		shelfBit[id] = 1 << i
+	}
+	type albumMembership struct {
+		mask   uint8
+		tracks int
+	}
+	byAlbum := make(map[string]*albumMembership)
+	sectionTracks = make(map[string]int, len(byShelf))
+	anonSeq := 0
+	for _, secID := range domain.ArtistSectionIncludes {
+		items := byShelf[secID]
+		if len(items) == 0 {
+			continue
+		}
+		bit := shelfBit[secID]
+		seen := make(map[string]bool, len(items))
+		tracks := 0
+		for _, it := range items {
+			key := it.ID
+			if key != "" {
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+			} else {
+				anonSeq++
+				key = fmt.Sprintf("__anon:%s:%d", secID, anonSeq)
+			}
+			if it.TrackCount > 0 {
+				tracks += it.TrackCount
+			}
+			m := byAlbum[key]
+			if m == nil {
+				m = &albumMembership{}
+				byAlbum[key] = m
+			}
+			m.mask |= bit
+			if it.TrackCount > m.tracks {
+				m.tracks = it.TrackCount
+			}
+		}
+		sectionTracks[secID] = tracks
+	}
+	var buckets [1 << 5]client.ArtistReleaseGroup
+	var primaryMask uint8
+	for _, id := range domain.ArtistPrimaryIncludes {
+		primaryMask |= shelfBit[id]
+	}
+	for _, m := range byAlbum {
+		if m.mask == 0 || int(m.mask) >= len(buckets) {
+			continue
+		}
+		b := &buckets[m.mask]
+		b.Count++
+		b.TrackCount += m.tracks
+		if m.mask&primaryMask != 0 {
+			primaryTotal++
+			primaryTracks += m.tracks
+		}
+	}
+	for mask := 1; mask < len(buckets); mask++ {
+		if buckets[mask].Count == 0 {
+			continue
+		}
+		var shelves []string
+		for i, id := range domain.ArtistSectionIncludes {
+			if mask&(1<<i) != 0 {
+				shelves = append(shelves, id)
+			}
+		}
+		g := buckets[mask]
+		g.Shelves = shelves
+		groups = append(groups, g)
+	}
+	return groups, primaryTotal, primaryTracks, sectionTracks
 }
 
 // linkPattern finds Apple Music links and isrc: tokens in pasted text.
@@ -535,7 +656,104 @@ func (s *Store) loadLinkArtistShelves(ctx context.Context, c *client.Client, l *
 			Include:    domain.ArtistIncludeAll,
 			Limit:      1,
 		})
-		if shelvesCtx.Err() != nil {
+		if shelvesCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
+			return
+		}
+		detectedCap := artistMultiIncludeUnknown
+		if err == nil && len(res.Sections) > 0 {
+			var albumSecs []client.ArtistSection
+			hasNewTrackMeta := res.PrimaryTrackCount > 0
+			for _, sec := range res.Sections {
+				if sec.ID == domain.ArtistIncludeMusicVideos {
+					continue
+				}
+				albumSecs = append(albumSecs, sec)
+				if sec.TrackCount > 0 {
+					hasNewTrackMeta = true
+				}
+			}
+			if len(res.ReleaseGroups) > 0 || hasNewTrackMeta {
+				detectedCap = artistMultiIncludeSupported
+			} else if len(albumSecs) > 0 {
+				detectedCap = artistMultiIncludeLegacy
+			}
+			// When a legacy backend omits release_groups, page each non-empty
+			// album shelf from the server's discography cache so we can compute
+			// exact cross-shelf album-ID deduplication client-side when complete.
+			if len(res.ReleaseGroups) == 0 && len(albumSecs) > 0 {
+				byShelf := make(map[string][]client.SearchHit, len(albumSecs))
+				allComplete := true
+				for _, sec := range albumSecs {
+					var items []client.SearchHit
+					seen := make(map[string]bool, sec.Count)
+					offset := 0
+					complete := false
+					for range maxArtistShelfPages {
+						if shelvesCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
+							return
+						}
+						p, perr := c.ArtistAlbums(shelvesCtx, id, client.PageQuery{
+							Storefront: sf,
+							Include:    sec.ID,
+							Limit:      100,
+							Offset:     offset,
+						})
+						if perr != nil {
+							break
+						}
+						for _, it := range p.Albums.Items {
+							if it.ID != "" {
+								if seen[it.ID] {
+									continue
+								}
+								seen[it.ID] = true
+							}
+							items = append(items, it)
+						}
+						if p.Albums.NextOffset <= offset {
+							complete = true
+							break
+						}
+						offset = p.Albums.NextOffset
+					}
+					if !complete || len(items) != sec.Count {
+						allComplete = false
+						break
+					}
+					if sec.TrackCount > 0 {
+						itemTracks := 0
+						for _, it := range items {
+							if it.TrackCount > 0 {
+								itemTracks += it.TrackCount
+							}
+						}
+						if itemTracks == 0 {
+							allComplete = false
+							break
+						}
+					}
+					byShelf[sec.ID] = items
+				}
+				if allComplete {
+					groups, primTotal, primTracks, secTracks := BuildArtistReleaseGroups(byShelf)
+					if len(groups) > 0 {
+						res.ReleaseGroups = groups
+						if res.PrimaryTotal == 0 {
+							res.PrimaryTotal = primTotal
+						}
+						if res.PrimaryTrackCount == 0 {
+							res.PrimaryTrackCount = primTracks
+						}
+						for i := range res.Sections {
+							if res.Sections[i].TrackCount == 0 && secTracks[res.Sections[i].ID] > 0 {
+								res.Sections[i].TrackCount = secTracks[res.Sections[i].ID]
+							}
+						}
+					}
+				}
+			}
+		}
+		if shelvesCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
 			return
 		}
 		s.postEpoch(ctx, epoch, func() {
@@ -544,6 +762,9 @@ func (s *Store) loadLinkArtistShelves(ctx context.Context, c *client.Client, l *
 			}
 			l.shelvesLoading = false
 			l.shelvesCancel = nil
+			if detectedCap != artistMultiIncludeUnknown && s.artistMultiInclude == artistMultiIncludeUnknown {
+				s.artistMultiInclude = detectedCap
+			}
 			if err == nil && len(res.Sections) > 0 {
 				l.InitArtistShelvesWithGroups(res.Sections, res.PrimaryTotal, res.PrimaryTrackCount, res.ReleaseGroups)
 				s.markDirty(DirtyOmni)
@@ -721,13 +942,38 @@ type omniSubmitGroup struct {
 	include string
 }
 
-func groupStartableLinks(links []*Link) []omniSubmitGroup {
+func splitLegacyArtistIncludes(include string) []string {
+	albumShelves, wantMV := domain.SplitArtistInclude(include)
+	out := make([]string, 0, len(albumShelves)+1)
+	for _, sh := range albumShelves {
+		if sh == domain.ArtistIncludeAll {
+			out = append(out, "")
+		} else {
+			out = append(out, sh)
+		}
+	}
+	if wantMV {
+		out = append(out, domain.ArtistIncludeMusicVideos)
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	return out
+}
+
+func groupStartableLinks(links []*Link, legacySingleInclude bool) []omniSubmitGroup {
 	if len(links) == 0 {
 		return nil
 	}
 	var nonArtists []string
 	var artistOrder []string
 	byInclude := map[string][]string{}
+	addArtistInclude := func(inc, u string) {
+		if _, ok := byInclude[inc]; !ok {
+			artistOrder = append(artistOrder, inc)
+		}
+		byInclude[inc] = append(byInclude[inc], u)
+	}
 	for _, l := range links {
 		if l.Lookup.Type != "artist" {
 			nonArtists = append(nonArtists, l.URL)
@@ -737,15 +983,24 @@ func groupStartableLinks(links []*Link) []omniSubmitGroup {
 		if inc == "" {
 			inc = domain.ArtistIncludeAll
 		}
-		if _, ok := byInclude[inc]; !ok {
-			artistOrder = append(artistOrder, inc)
+		if legacySingleInclude && strings.Contains(inc, ",") {
+			for _, part := range splitLegacyArtistIncludes(inc) {
+				if part == "" {
+					part = domain.ArtistIncludeAll
+				}
+				addArtistInclude(part, l.URL)
+			}
+			continue
 		}
-		byInclude[inc] = append(byInclude[inc], l.URL)
+		addArtistInclude(inc, l.URL)
 	}
 	if len(artistOrder) == 0 {
 		return []omniSubmitGroup{{urls: nonArtists}}
 	}
-	if len(artistOrder) == 1 {
+	// Never bundle non-artist URLs into a comma-separated include request so
+	// legacy servers that reject comma includes cannot reject regular links
+	// alongside the artist.
+	if len(artistOrder) == 1 && !strings.Contains(artistOrder[0], ",") {
 		urls := make([]string, len(links))
 		for i, l := range links {
 			urls[i] = l.URL
@@ -756,17 +1011,22 @@ func groupStartableLinks(links []*Link) []omniSubmitGroup {
 		}
 		return []omniSubmitGroup{{urls: urls, include: inc}}
 	}
-	groups := make([]omniSubmitGroup, 0, len(artistOrder))
-	for i, inc := range artistOrder {
+	groups := make([]omniSubmitGroup, 0, len(artistOrder)+1)
+	nonArtistsAttached := false
+	for _, inc := range artistOrder {
 		urls := slices.Clone(byInclude[inc])
-		if i == 0 && len(nonArtists) > 0 {
+		if !nonArtistsAttached && len(nonArtists) > 0 && !strings.Contains(inc, ",") {
 			urls = append(slices.Clone(nonArtists), urls...)
+			nonArtistsAttached = true
 		}
 		reqInc := inc
 		if reqInc == domain.ArtistIncludeAll {
 			reqInc = ""
 		}
 		groups = append(groups, omniSubmitGroup{urls: urls, include: reqInc})
+	}
+	if !nonArtistsAttached && len(nonArtists) > 0 {
+		groups = append([]omniSubmitGroup{{urls: nonArtists}}, groups...)
 	}
 	return groups
 }
@@ -777,20 +1037,27 @@ func groupStartableLinks(links []*Link) []omniSubmitGroup {
 // and rejected links stay intact.
 func (s *Store) Submit() {
 	links := s.Startable()
-	if len(links) == 0 || s.client == nil || s.Omni.Submitting {
+	if len(links) == 0 || s.client == nil || s.ctx == nil || s.Omni.Submitting {
 		return
 	}
 	urls := make([]string, len(links))
 	for i, l := range links {
 		urls[i] = l.URL
 	}
-	groups := groupStartableLinks(links)
+	groups := groupStartableLinks(links, s.artistMultiInclude == artistMultiIncludeLegacy)
 	o := &s.Omni
 	submittedText := o.Text
+	o.cancelSubmit()
+	submitCtx, submitCancel := context.WithCancel(s.ctx)
+	o.submitCancel = submitCancel
 	o.Submitting, o.SubmitSince = true, s.now()
 	s.markDirty(DirtyOmni)
-	finish := func(res domain.BatchSubmitResponse, err error) {
+	finish := func(res domain.BatchSubmitResponse, err error, detectedLegacy bool) {
+		o.submitCancel = nil
 		o.Submitting = false
+		if detectedLegacy {
+			s.artistMultiInclude = artistMultiIncludeLegacy
+		}
 		s.pruneSubmittedLinks(submittedText, takenSubmitURLs(urls, res, err))
 		if res.Rejected > 0 && hasRefusedLink(o.Links, res) {
 			o.Result = &res
@@ -810,22 +1077,51 @@ func (s *Store) Submit() {
 		}
 		s.markDirty(DirtyOmni)
 	}
-	if len(groups) == 1 {
-		s.submit(groups[0].urls, nil, client.SubmitOptions{Include: groups[0].include}, finish)
-		return
-	}
 	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	go func() {
+		defer submitCancel()
 		var merged domain.BatchSubmitResponse
 		var firstErr error
+		detectedLegacy := false
 		for _, g := range groups {
-			res, err := c.SubmitWith(ctx, g.urls, nil, client.SubmitOptions{Include: g.include})
+			if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
+				return
+			}
+			res, err := c.SubmitWith(submitCtx, g.urls, nil, client.SubmitOptions{Include: g.include})
+			if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
+				return
+			}
+			// Legacy backend fallback: if a comma-separated artist include is
+			// rejected with 400 invalid_request and nothing was accepted, retry
+			// safely as individual single-shelf requests under the same epoch guard.
+			if err != nil && res.Accepted == 0 && strings.Contains(g.include, ",") && client.ErrorCode(err) == "invalid_request" {
+				detectedLegacy = true
+				for _, singleInc := range splitLegacyArtistIncludes(g.include) {
+					if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
+						return
+					}
+					sRes, sErr := c.SubmitWith(submitCtx, g.urls, nil, client.SubmitOptions{Include: singleInc})
+					if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
+						return
+					}
+					merged.Accepted += sRes.Accepted
+					merged.Rejected += sRes.Rejected
+					merged.Results = append(merged.Results, sRes.Results...)
+					if sErr != nil && firstErr == nil {
+						firstErr = sErr
+					}
+				}
+				continue
+			}
 			merged.Accepted += res.Accepted
 			merged.Rejected += res.Rejected
 			merged.Results = append(merged.Results, res.Results...)
 			if err != nil && firstErr == nil {
 				firstErr = err
 			}
+		}
+		if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
+			return
 		}
 		s.postEpoch(ctx, epoch, func() {
 			s.beginNotifyBatch()
@@ -836,7 +1132,7 @@ func (s *Store) Submit() {
 			}
 			s.endNotifyBatch()
 			s.noteSubmitted(merged)
-			finish(merged, firstErr)
+			finish(merged, firstErr, detectedLegacy)
 		})
 	}()
 }
@@ -846,15 +1142,24 @@ func takenSubmitURLs(urls []string, res domain.BatchSubmitResponse, err error) m
 		return nil
 	}
 	taken := make(map[string]bool, len(urls))
+	failed := map[string]bool{}
 	hasStructured := false
 	for _, r := range res.Results {
 		if r.URL == "" && r.Status == "" {
 			continue
 		}
 		hasStructured = true
-		if r.URL != "" && r.Taken() {
-			taken[canonicalLinkMatch(strings.TrimSpace(r.URL))] = true
+		if r.URL != "" {
+			canon := canonicalLinkMatch(strings.TrimSpace(r.URL))
+			if r.Taken() {
+				taken[canon] = true
+			} else {
+				failed[canon] = true
+			}
 		}
+	}
+	for u := range failed {
+		delete(taken, u)
 	}
 	if !hasStructured && err == nil && res.Rejected == 0 && res.Accepted > 0 {
 		for _, u := range urls {

@@ -105,6 +105,7 @@ func (a *App) home(page func() float32) {
 		beforeStatus, beforeTerm, beforeRes := s.Search.Status, s.Search.Term, s.Search.Result
 		s.WantSearch(term)
 		if !firstTerm && s.Search.Term != beforeTerm {
+			a.cancelPendingRouteJob()
 			a.savedHomeView = nil
 			a.clearNavStack()
 			a.searchSel = ""
@@ -580,6 +581,7 @@ func (a *App) homeField(width func() float32) {
 				Lines(1, fieldMaxLines).
 				OnTextKey(a.fieldKey).
 				OnChange(func() {
+					a.cancelPendingRouteJob()
 					txt := a.sig.fieldTxt.Peek()
 					a.fieldTxt = txt
 					s.SetOmniText(txt)
@@ -824,6 +826,7 @@ func (a *App) fieldKey(key ui.TextKey) bool {
 
 // clearField empties the field and keeps the keyboard in it on desktop.
 func (a *App) clearField() {
+	a.cancelPendingRouteJob()
 	a.Store.SetOmniText("")
 	a.Store.OpenArtist("")
 	a.Store.WantSearch("")

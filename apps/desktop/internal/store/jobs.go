@@ -479,7 +479,8 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		// callback from the old DB, drop stale tombstones/cursors/followers/
 		// caches/resource marks, and clear in-flight UI flags whose old-epoch
 		// callbacks will be dropped.
-		s.dbEpoch++
+		s.advanceDBEpoch()
+		s.artistMultiInclude = artistMultiIncludeUnknown
 		s.completeSnapshotSeq = 0
 		s.completeSnapCursor = 0
 		s.clearDeletedJobs()
@@ -501,6 +502,7 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 			s.Queue.tabs[t].More = PageIdle
 			s.Queue.tabs[t].moreGen++
 		}
+		s.Omni.cancelSubmit()
 		s.Omni.Submitting = false
 		for _, link := range s.Omni.Links {
 			if link != nil {
@@ -1169,17 +1171,27 @@ func (s *Store) LoadJob(id string, then func(found bool)) bool {
 	c, ctx, epoch, snapSeq := s.client, s.ctx, s.dbEpoch, s.snapshotSeq
 	go func() {
 		d, err := c.Download(ctx, id)
-		s.postEpoch(ctx, epoch, func() {
-			if err != nil || d.Job.ID == "" {
+		s.post(func() {
+			if ctx.Err() != nil || s.dbEpoch != epoch {
+				// Old DB or connection was replaced: never apply stale job data,
+				// but still settle the caller's pending async route state.
 				if then != nil {
-					then(s.byID[id] != nil)
+					s.runObserved(func() { then(false) })
 				}
 				return
 			}
-			s.applyDetailFrom(id, d, snapSeq)
-			if then != nil {
-				then(s.byID[id] != nil)
-			}
+			s.runObserved(func() {
+				if err != nil || d.Job.ID == "" {
+					if then != nil {
+						then(s.byID[id] != nil)
+					}
+					return
+				}
+				s.applyDetailFrom(id, d, snapSeq)
+				if then != nil {
+					then(s.byID[id] != nil)
+				}
+			})
 		})
 	}()
 	return true

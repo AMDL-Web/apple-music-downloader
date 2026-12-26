@@ -1,10 +1,14 @@
 package app
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -275,5 +279,188 @@ func TestBrowserRouteControllerMissingJobOnQueueClearsAsyncHashAndSyncsHome(t *t
 	tt.Frame()
 	if curHash != "#/" {
 		t.Fatalf("after clicking Home, address bar = %q, want #/ (ops=%v)", curHash, ops)
+	}
+}
+
+func TestBrowserRouteControllerCursorResetUnblocksAsyncJobHashAndAllowsRetry(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	job1Started := make(chan struct{}, 1)
+	releaseJob1 := make(chan struct{})
+	var closeJob1 sync.Once
+	t.Cleanup(func() { closeJob1.Do(func() { close(releaseJob1) }) })
+
+	triggerSSEClose := make(chan struct{})
+	var closeSSE1 sync.Once
+	t.Cleanup(func() { closeSSE1.Do(func() { close(triggerSSEClose) }) })
+
+	var jobCalls atomic.Int32
+	var listCalls atomic.Int32
+	var eventsCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			if listCalls.Add(1) == 1 {
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10, Downloads: []domain.Job{}})
+				return
+			}
+			// Replacement DB has rolled-back EventCursor=1.
+			testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1, Downloads: []domain.Job{}})
+		case "/api/v1/downloads/events":
+			n := eventsCalls.Add(1)
+			if n == 1 {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				select {
+				case <-triggerSSEClose:
+				case <-r.Context().Done():
+				}
+				return
+			}
+			if n == 2 {
+				// Signal confirmed CursorReset (410 Gone with cursor_reset).
+				testkit.Fail(w, http.StatusGone, "cursor_reset", "event cursor reset")
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/v1/downloads/job_missing":
+			n := jobCalls.Add(1)
+			if n == 1 {
+				select {
+				case job1Started <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseJob1:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			testkit.Fail(w, http.StatusNotFound, "not_found", fmt.Sprintf("missing #%d", n))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	th := testkit.NewThread(t)
+	s := store.New(th.Post, nil)
+	defer s.Close()
+	cl, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	s.Connect(cl)
+	th.Until(func() bool { return s.Loaded && s.Conn.Phase == client.Live })
+	initialEpoch := s.DBEpoch()
+
+	a := &appui.App{
+		Store:        s,
+		Art:          artwork.New(th.Post),
+		Settings:     mode.Settings{Mode: mode.Remote, RemoteURL: srv.URL},
+		Act:          shotActions{},
+		Theme:        "dark",
+		FlatBackdrop: true,
+	}
+	a.Go(appui.ScreenQueue)
+
+	var mu sync.Mutex
+	var ops []string
+	var curHash string
+	ctrl := newBrowserRouteController(browserRouteHooks{
+		pushState: func(h string) {
+			mu.Lock()
+			curHash = h
+			ops = append(ops, "push:"+h)
+			mu.Unlock()
+		},
+		replaceState: func(h string) {
+			mu.Lock()
+			curHash = h
+			ops = append(ops, "replace:"+h)
+			mu.Unlock()
+		},
+		currentRoute:        a.CurrentRoute,
+		applyRoute:          a.ApplyRoute,
+		isSetupBlocked:      a.SetupBlocksNavigation,
+		isRouteAsyncPending: a.RouteAsyncPending,
+	})
+
+	tt := ui.NewTester(func() {
+		a.View()
+		a.WatchRoute(func(r appui.Route, ok bool) {
+			ctrl.OnViewRoute(r, ok)
+		})
+	}, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	ctrl.Start()
+	tt.Frame()
+
+	// 1. Visit #/queue/job_missing while on Queue; first GET blocks.
+	mu.Lock()
+	ops = nil
+	curHash = "#/queue/job_missing"
+	mu.Unlock()
+	ctrl.OnBrowserHash("#/queue/job_missing")
+	testkit.Await(t, job1Started)
+	if !a.RouteAsyncPending() {
+		t.Fatal("expected RouteAsyncPending() == true while GET #1 is blocked")
+	}
+
+	// 2. Trigger real SSE CursorReset (410 -> replacement snapshot) BEFORE GET #1 returns.
+	closeSSE1.Do(func() { close(triggerSSEClose) })
+	th.Until(func() bool { return s.DBEpoch() > initialEpoch })
+	a.SyncStore()
+	tt.Frame()
+
+	// Release old-epoch 404 response.
+	closeJob1.Do(func() { close(releaseJob1) })
+	// Pump thread briefly so old callback executes cleanly.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		th.Drain()
+		a.SyncStore()
+		tt.Frame()
+		mu.Lock()
+		h := curHash
+		mu.Unlock()
+		if !a.RouteAsyncPending() && h == "#/queue" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if a.RouteAsyncPending() {
+		t.Fatal("RouteAsyncPending() permanently stuck true after CursorReset")
+	}
+	mu.Lock()
+	gotHash := curHash
+	gotOps := slices.Clone(ops)
+	mu.Unlock()
+	if gotHash != "#/queue" {
+		t.Fatalf("address bar stuck at %q after CursorReset, want #/queue (ops=%v)", gotHash, gotOps)
+	}
+
+	// 3. Revisiting #/queue/job_missing MUST issue a fresh GET #2 against the new DB!
+	ctrl.OnBrowserHash("#/queue/job_missing")
+	th.Until(func() bool { return jobCalls.Load() >= 2 && !a.RouteAsyncPending() })
+	a.SyncStore()
+	tt.Frame()
+	mu.Lock()
+	gotHash2 := curHash
+	mu.Unlock()
+	if gotHash2 != "#/queue" {
+		t.Fatalf("after second 404, address bar = %q, want #/queue", gotHash2)
 	}
 }

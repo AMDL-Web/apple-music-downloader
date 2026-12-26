@@ -522,6 +522,7 @@ type App struct {
 	// responses never override newer user or browser navigation.
 	routeJobSeq     uint64
 	routeJobPending bool
+	routeJobEpoch   uint64
 	routeResolveSeq uint64
 	// hookAsk is the hook sheet that is up, or nil.
 	hookAsk *hookSheet
@@ -708,6 +709,7 @@ func (a *App) goScreen(s Screen, focusHome bool) {
 }
 
 func (a *App) goScreenAllowed(s Screen, focusHome bool) {
+	a.cancelPendingRouteJob()
 	if s == ScreenSettings && a.sig.ctx != nil && a.Screen != ScreenSettings && a.Screen != ScreenSetup && a.settingsNeedsWarm() {
 		if a.Screen == ScreenRecognize || a.micStop != nil {
 			a.endRecognition(true)
@@ -758,9 +760,16 @@ func (a *App) dismissAccountSectionDialogs() {
 }
 
 // RouteAsyncPending reports whether an asynchronous #/queue/<jobID> route load
-// is currently in flight and has not been superseded by newer navigation.
+// is currently in flight and has not been superseded by newer navigation or a
+// database replacement.
 func (a *App) RouteAsyncPending() bool {
-	return a.routeJobPending
+	return a.routeJobPending && (a.Store == nil || a.Store.DBEpoch() == a.routeJobEpoch)
+}
+
+func (a *App) settleRouteJobEpoch() {
+	if a.routeJobPending && a.Store != nil && a.Store.DBEpoch() != a.routeJobEpoch {
+		a.cancelPendingRouteJob()
+	}
 }
 
 func (a *App) cancelPendingRouteJob() {

@@ -1884,6 +1884,7 @@ func (a *App) artistShelfPills(currentArtist func() *store.ArtistPages) {
 			if st := a.scrolls["home-artist"]; st != nil {
 				st.ScrollTo(0, 0)
 			}
+			a.cancelPendingRouteJob()
 			s.SelectArtistInclude(opts[idx].id)
 			a.Sync()
 		})

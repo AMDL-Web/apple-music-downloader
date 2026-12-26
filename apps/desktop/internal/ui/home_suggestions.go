@@ -48,6 +48,7 @@ func (a *App) fieldSuggestions(in *ui.TextAreaElement, height func() float32) {
 				terms:  terms,
 				active: ui.NewSignal(-1),
 				choose: func(term string) {
+					a.cancelPendingRouteJob()
 					committed = term
 					menu.Set(nil)
 					s.SearchNow(term)

@@ -1027,3 +1027,435 @@ func TestArtistShelvesRecoverAfterCursorResetWhileInFlight(t *testing.T) {
 		t.Fatalf("recovered counts = (%d, %d, %d), want (3, 30, 0)", rel, trk, mv)
 	}
 }
+
+func TestSubmitMultiGroupAbortsRemainingPostsAfterCursorReset(t *testing.T) {
+	t.Parallel()
+	const (
+		artistA = "https://music.apple.com/us/artist/alpha/101"
+		artistB = "https://music.apple.com/us/artist/beta/102"
+	)
+
+	// Repeat 8 times to match Astra's 8/8 reproduction probe.
+	for iter := range 8 {
+		t.Run(fmt.Sprintf("iter-%d", iter), func(t *testing.T) {
+			t.Parallel()
+			firstStarted := make(chan struct{}, 1)
+			releaseFirst := make(chan struct{})
+			var closeFirst sync.Once
+			t.Cleanup(func() { closeFirst.Do(func() { close(releaseFirst) }) })
+
+			var singlesPosts atomic.Int32
+			var totalPosts atomic.Int32
+			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/downloads":
+					testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10})
+				case "POST /api/v1/downloads":
+					var req domain.DownloadRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					n := totalPosts.Add(1)
+					if req.Include == domain.ArtistIncludeSingles {
+						singlesPosts.Add(1)
+					}
+					if n == 1 {
+						select {
+						case firstStarted <- struct{}{}:
+						default:
+						}
+						select {
+						case <-releaseFirst:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+						Accepted: len(req.URLs),
+						Results:  []domain.SubmitResult{{URL: req.URLs[0], Status: domain.SubmitPending}},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			settle(func() bool { return s.Loaded })
+
+			linkA := &Link{
+				URL:   artistA,
+				State: LinkReady,
+				Lookup: client.Lookup{
+					Type: "artist", ID: "101", Title: "Alpha", Storefront: "us",
+				},
+			}
+			linkA.InitArtistShelves([]client.ArtistSection{
+				{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+				{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 2},
+			}, 2, 12)
+			linkA.ToggleArtistShelf(domain.ArtistIncludeSingles) // albums only
+
+			linkB := &Link{
+				URL:   artistB,
+				State: LinkReady,
+				Lookup: client.Lookup{
+					Type: "artist", ID: "102", Title: "Beta", Storefront: "us",
+				},
+			}
+			linkB.InitArtistShelves([]client.ArtistSection{
+				{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+				{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 2},
+			}, 2, 12)
+			linkB.ToggleArtistShelf(domain.ArtistIncludeAlbums) // singles only
+
+			s.Omni.Text = artistA + "\n" + artistB
+			s.Omni.Links = []*Link{linkA, linkB}
+
+			s.Submit()
+			testkit.Await(t, firstStarted)
+
+			// Trigger confirmed DB replacement while group 1 POST is in flight.
+			s.applySnapshot(client.DownloadList{EventCursor: 1}, true, true)
+			if s.Omni.Submitting {
+				t.Fatal("Omni.Submitting stayed true after CursorReset")
+			}
+
+			// Release group 1 POST and allow any stray goroutine work to flush.
+			closeFirst.Do(func() { close(releaseFirst) })
+			// Issue a lightweight sentinel snapshot so the goroutine has ample time
+			// to exit; group 2 (include=singles) must NEVER be sent to the new DB.
+			time.Sleep(30 * time.Millisecond)
+			if got := singlesPosts.Load(); got != 0 {
+				t.Fatalf("old submit loop leaked %d second-group POST(s) into new DB after CursorReset (totalPosts=%d)", got, totalPosts.Load())
+			}
+		})
+	}
+}
+
+func TestArtistShelvesWithoutReleaseGroupsDeduplicatesAll64Combinations(t *testing.T) {
+	t.Parallel()
+	const artistURL = "https://music.apple.com/us/artist/venn-artist/555"
+
+	// Build 31 distinct albums covering EVERY non-empty subset of the 5 album
+	// shelves, plus 2 music videos (6 selectable shelves = 64 combinations).
+	shelves := domain.ArtistSectionIncludes
+	type albumSpec struct {
+		id     string
+		mask   int
+		tracks int
+	}
+	var allAlbums []albumSpec
+	byShelf := make(map[string][]client.SearchHit, len(shelves))
+	for mask := 1; mask < (1 << len(shelves)); mask++ {
+		id := fmt.Sprintf("alb-%02d", mask)
+		tracks := 10 + mask
+		allAlbums = append(allAlbums, albumSpec{id: id, mask: mask, tracks: tracks})
+		for i, sh := range shelves {
+			if mask&(1<<i) != 0 {
+				byShelf[sh] = append(byShelf[sh], client.SearchHit{
+					Type: "album", ID: id, Name: "Album " + id, TrackCount: tracks, ReleaseKind: sh,
+				})
+			}
+		}
+	}
+	// Primary shelves are bits 0..3 (albums, singles, live, compilations).
+	const primaryMask = 0b01111
+	primaryTotal := 0
+	for _, a := range allAlbums {
+		if a.mask&primaryMask != 0 {
+			primaryTotal++
+		}
+	}
+	// Legacy 7008f5fad sections omit track_count and release_groups completely.
+	legacySections := make([]client.ArtistSection, 0, len(shelves)+1)
+	for _, sh := range shelves {
+		legacySections = append(legacySections, client.ArtistSection{
+			ID: sh, Label: domain.ArtistSectionLabel(sh), Count: len(byShelf[sh]),
+		})
+	}
+	legacySections = append(legacySections, client.ArtistSection{
+		ID: domain.ArtistIncludeMusicVideos, Label: "Music Videos", Count: 2,
+	})
+
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/downloads":
+			testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+		case "POST /api/v1/lookup":
+			testkit.Reply(w, http.StatusOK, client.Lookup{
+				Type: "artist", ID: "555", Title: "Venn Artist", ArtistName: "Venn Artist", Storefront: "us",
+			})
+		case "GET /api/v1/artists/555/albums":
+			inc := r.URL.Query().Get("include")
+			if inc == "" {
+				inc = domain.ArtistIncludeAll
+			}
+			var items []client.SearchHit
+			if inc == domain.ArtistIncludeAll {
+				for _, a := range allAlbums {
+					if a.mask&primaryMask != 0 {
+						items = append(items, client.SearchHit{Type: "album", ID: a.id, TrackCount: a.tracks})
+					}
+				}
+			} else {
+				items = byShelf[inc]
+			}
+			// Simulate paging (limit=100 or limit=1).
+			limit := 25
+			if v := r.URL.Query().Get("limit"); v == "1" {
+				limit = 1
+			} else if v == "100" {
+				limit = 100
+			}
+			nextOffset := 0
+			if len(items) > limit {
+				items = items[:limit]
+				nextOffset = limit
+			}
+			// Deliberately omit release_groups and primary_track_count (legacy 7008f5fad format).
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront:   "us",
+				Include:      inc,
+				PrimaryTotal: primaryTotal,
+				Sections:     legacySections,
+				Albums:       client.HitGroup{Items: items, NextOffset: nextOffset},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	settle(func() bool { return s.Loaded })
+
+	s.SetOmniText(artistURL)
+	settle(func() bool {
+		return len(s.Omni.Links) == 1 && s.Omni.Links[0].shelvesLoaded && len(s.Omni.Links[0].ArtistSections) == 6
+	})
+
+	link := s.Omni.Links[0]
+	// Verify EVERY SINGLE ONE of the 64 checkbox combinations (bits 0..4 album shelves, bit 5 MV).
+	for combo := 0; combo < 64; combo++ {
+		sel := make(map[string]bool, 6)
+		for i, sh := range shelves {
+			sel[sh] = (combo & (1 << i)) != 0
+		}
+		wantMV := 0
+		if combo&(1<<5) != 0 {
+			sel[domain.ArtistIncludeMusicVideos] = true
+			wantMV = 2
+		}
+		link.SelectedShelves = sel
+
+		wantRel, wantTrk := 0, 0
+		albumMask := combo & 0b11111
+		for _, a := range allAlbums {
+			if a.mask&albumMask != 0 {
+				wantRel++
+				wantTrk += a.tracks
+			}
+		}
+		gotRel, gotTrk, gotMV := link.ArtistSelectedCounts()
+		if gotRel != wantRel || gotTrk != wantTrk || gotMV != wantMV {
+			t.Fatalf("combo %06b: ArtistSelectedCounts() = (%d, %d, %d), want (%d, %d, %d)",
+				combo, gotRel, gotTrk, gotMV, wantRel, wantTrk, wantMV)
+		}
+	}
+
+	// Truncated fallback: without release_groups, partial primary subset is capped
+	// conservatively at PrimaryTotal / PrimaryTrackCount instead of exceeding it.
+	trunc := &Link{
+		URL:    artistURL,
+		State:  LinkReady,
+		Lookup: client.Lookup{Type: "artist", ID: "555", Title: "Truncated"},
+	}
+	trunc.InitArtistShelves([]client.ArtistSection{
+		{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 16, TrackCount: 300},
+		{ID: domain.ArtistIncludeLive, Label: "Live", Count: 16, TrackCount: 300},
+		{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 5, TrackCount: 10},
+	}, 20, 350)
+	trunc.ToggleArtistShelf(domain.ArtistIncludeSingles) // Albums + Live (sum=32/600 > 20/350)
+	gotRel, gotTrk, _ := trunc.ArtistSelectedCounts()
+	if gotRel > 20 || gotTrk > 350 {
+		t.Fatalf("truncated fallback exceeded primary totals: got (%d, %d), want <= (20, 350)", gotRel, gotTrk)
+	}
+}
+
+func TestSubmitSplitsMultiShelfArtistForLegacyBackendWithoutBreakingMixedAlbum(t *testing.T) {
+	t.Parallel()
+	const (
+		artistURL = "https://music.apple.com/us/artist/legacy-artist/707"
+		albumURL  = "https://music.apple.com/us/album/mixed-album/808"
+	)
+
+	t.Run("proactive-legacy-detection", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var reqs []domain.DownloadRequest
+		var badRequests atomic.Int32
+
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			case "POST /api/v1/lookup":
+				var body struct{ URL string }
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if body.URL == artistURL {
+					testkit.Reply(w, http.StatusOK, client.Lookup{
+						Type: "artist", ID: "707", Title: "Legacy Artist", Storefront: "us",
+					})
+					return
+				}
+				testkit.Reply(w, http.StatusOK, client.Lookup{
+					Type: "album", ID: "808", Title: "Mixed Album", TrackCount: 10, Storefront: "us",
+				})
+			case "GET /api/v1/artists/707/albums":
+				// Legacy 7008f5fad response: no release_groups, no track_count.
+				testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+					Storefront: "us", Include: domain.ArtistIncludeAll, PrimaryTotal: 2,
+					Sections: []client.ArtistSection{
+						{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1},
+						{ID: domain.ArtistIncludeLive, Label: "Live", Count: 1},
+						{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1},
+					},
+					Albums: client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "a1", TrackCount: 10}}},
+				})
+			case "POST /api/v1/downloads":
+				var req domain.DownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if strings.Contains(req.Include, ",") {
+					badRequests.Add(1)
+					testkit.Fail(w, http.StatusBadRequest, "invalid_request", "include must be single shelf")
+					return
+				}
+				mu.Lock()
+				reqs = append(reqs, req)
+				mu.Unlock()
+				results := make([]domain.SubmitResult, len(req.URLs))
+				for i, u := range req.URLs {
+					results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitPending}
+				}
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+					Accepted: len(req.URLs), Results: results,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		settle(func() bool { return s.Loaded })
+
+		s.SetOmniText(artistURL + "\n" + albumURL)
+		settle(func() bool {
+			return len(s.Omni.Links) == 2 && s.Omni.Links[0].shelvesLoaded && s.Omni.Links[1].State == LinkReady
+		})
+		// Leave Albums + Live checked (multi-shelf comma include "albums,live").
+		s.ToggleLinkShelf(artistURL, domain.ArtistIncludeSingles)
+
+		s.Submit()
+		settle(func() bool { return !s.Omni.Submitting && len(s.Omni.Links) == 0 })
+
+		if badRequests.Load() != 0 {
+			t.Fatalf("legacy backend received %d rejected comma-include POST(s)", badRequests.Load())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		seenAlbum, seenAlbumsShelf, seenLiveShelf := false, false, false
+		for _, req := range reqs {
+			for _, u := range req.URLs {
+				if u == albumURL {
+					seenAlbum = true
+				}
+				if u == artistURL && req.Include == domain.ArtistIncludeAlbums {
+					seenAlbumsShelf = true
+				}
+				if u == artistURL && req.Include == domain.ArtistIncludeLive {
+					seenLiveShelf = true
+				}
+			}
+		}
+		if !seenAlbum || !seenAlbumsShelf || !seenLiveShelf {
+			t.Fatalf("missing expected legacy split submits: album=%v albums=%v live=%v reqs=%+v",
+				seenAlbum, seenAlbumsShelf, seenLiveShelf, reqs)
+		}
+	})
+
+	t.Run("reactive-400-fallback", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var acceptedReqs []domain.DownloadRequest
+		var rejectedComma atomic.Int32
+
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			case "POST /api/v1/downloads":
+				var req domain.DownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if strings.Contains(req.Include, ",") {
+					rejectedComma.Add(1)
+					testkit.Fail(w, http.StatusBadRequest, "invalid_request", "include must be single shelf")
+					return
+				}
+				mu.Lock()
+				acceptedReqs = append(acceptedReqs, req)
+				mu.Unlock()
+				results := make([]domain.SubmitResult, len(req.URLs))
+				for i, u := range req.URLs {
+					results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitPending}
+				}
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+					Accepted: len(req.URLs), Results: results,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		settle(func() bool { return s.Loaded })
+
+		// Seed links directly with unknown backend capability (no prior /artists GET).
+		ar := &Link{
+			URL:    artistURL,
+			State:  LinkReady,
+			Lookup: client.Lookup{Type: "artist", ID: "707", Title: "Legacy Artist", Storefront: "us"},
+		}
+		ar.InitArtistShelves([]client.ArtistSection{
+			{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+			{ID: domain.ArtistIncludeMusicVideos, Label: "Music Videos", Count: 2},
+		}, 1, 10)
+		ar.ToggleArtistShelf(domain.ArtistIncludeMusicVideos) // "albums,music_videos"
+		al := &Link{
+			URL:    albumURL,
+			State:  LinkReady,
+			Lookup: client.Lookup{Type: "album", ID: "808", Title: "Mixed Album", TrackCount: 10, Storefront: "us"},
+		}
+		s.Omni.Text = artistURL + "\n" + albumURL
+		s.Omni.Links = []*Link{ar, al}
+
+		s.Submit()
+		settle(func() bool { return !s.Omni.Submitting && len(s.Omni.Links) == 0 })
+
+		if rejectedComma.Load() != 1 {
+			t.Fatalf("expected 1 probed comma include 400 before fallback, got %d", rejectedComma.Load())
+		}
+		if s.artistMultiInclude != artistMultiIncludeLegacy {
+			t.Fatalf("artistMultiInclude = %v, want artistMultiIncludeLegacy", s.artistMultiInclude)
+		}
+		mu.Lock()
+		got := slices.Clone(acceptedReqs)
+		mu.Unlock()
+		seenAlbum, seenAlbums, seenMV := false, false, false
+		for _, req := range got {
+			for _, u := range req.URLs {
+				if u == albumURL && req.Include == "" {
+					seenAlbum = true
+				}
+				if u == artistURL && req.Include == domain.ArtistIncludeAlbums {
+					seenAlbums = true
+				}
+				if u == artistURL && req.Include == domain.ArtistIncludeMusicVideos {
+					seenMV = true
+				}
+			}
+		}
+		if !seenAlbum || !seenAlbums || !seenMV {
+			t.Fatalf("fallback submits incomplete: album=%v albums=%v mv=%v reqs=%+v",
+				seenAlbum, seenAlbums, seenMV, got)
+		}
+	})
+}

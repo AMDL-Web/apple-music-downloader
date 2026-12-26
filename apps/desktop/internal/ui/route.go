@@ -377,6 +377,7 @@ type routeWatchSnapshot struct {
 	connected       bool
 	setupBlocked    bool
 	routeResolveSeq uint64
+	dbEpoch         uint64
 }
 
 // WatchRoute observes navigation, entity, connection, and setup state changes
@@ -387,16 +388,23 @@ func (a *App) WatchRoute(fn func(Route, bool)) {
 	ui.Watch(func() routeWatchSnapshot {
 		r, ok := a.CurrentRoute()
 		_ = a.sig.revConn.Get()
+		_ = a.sig.revJobs.Get()
 		_ = a.sig.setupBlocks.Get()
 		resolveSeq := a.sig.revRoute.Get()
+		var dbEpoch uint64
+		if a.Store != nil {
+			dbEpoch = a.Store.DBEpoch()
+		}
 		return routeWatchSnapshot{
 			route:           r,
 			ok:              ok,
 			connected:       a.Store != nil && a.Store.Client() != nil,
 			setupBlocked:    a.SetupBlocksNavigation(),
 			routeResolveSeq: resolveSeq,
+			dbEpoch:         dbEpoch,
 		}
 	}, func(next, _ routeWatchSnapshot) {
+		a.settleRouteJobEpoch()
 		fn(next.route, next.ok)
 	})
 }
@@ -575,9 +583,6 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 			}
 			return RouteApplied
 		}
-		if fromBrowser && a.restoreSavedHomeRoute(r, inc) {
-			return RouteApplied
-		}
 		if a.Screen == ScreenAlbum && fromBrowser {
 			if top, ok := a.peekNavEntry(); ok && a.matchNavEntryRoute(top, r) {
 				a.fly.instant = true
@@ -588,6 +593,9 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 				}
 				return RouteApplied
 			}
+		}
+		if fromBrowser && a.restoreSavedHomeRoute(r, inc) {
+			return RouteApplied
 		}
 		hit := client.SearchHit{
 			Type: "artist",
@@ -625,9 +633,6 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 			routeStorefrontMatches(curAlbumSF, r.Storefront) {
 			return RouteApplied
 		}
-		if fromBrowser && a.restoreSavedHomeRoute(r, "") {
-			return RouteApplied
-		}
 		if fromBrowser {
 			if top, ok := a.peekNavEntry(); ok && a.matchNavEntryRoute(top, r) {
 				if a.Screen == ScreenHome && s.Search.Artist.ID != "" {
@@ -641,6 +646,9 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 					return RouteApplied
 				}
 			}
+		}
+		if fromBrowser && a.restoreSavedHomeRoute(r, "") {
+			return RouteApplied
 		}
 		hit := client.SearchHit{
 			Type: typ,
@@ -684,6 +692,7 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 		}
 		seq := a.routeJobSeq
 		a.routeJobPending = true
+		a.routeJobEpoch = s.DBEpoch()
 		if !s.LoadJob(r.ID, func(found bool) {
 			if a.routeJobSeq != seq || a.SetupBlocksNavigation() {
 				return
