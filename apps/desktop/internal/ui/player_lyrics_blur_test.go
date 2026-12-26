@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"runtime"
 	"testing"
 	"time"
 
@@ -305,7 +306,13 @@ func TestDesktopLyricsPrebakedBlurReleaseAnd60FPSCapping(t *testing.T) {
 	}
 
 	// 1. Default desktop paintDepth bakes once without needing test overrides,
-	// and release() drops all retained canvases cleanly.
+	// and release() drops all retained canvases cleanly. On js/wasm CPU Tester
+	// (!paint.Accelerated()), force prebaked shaders to verify release().
+	if runtime.GOOS == "js" {
+		prevForce := lyricForcePrebakedForTest
+		lyricForcePrebakedForTest = true
+		t.Cleanup(func() { lyricForcePrebakedForTest = prevForce })
+	}
 	line := listening.Line{
 		At:          0,
 		Text:        "Desktop prebaked Gaussian blur line",
