@@ -14,7 +14,7 @@ func TestSearchUXOpenAPIContractAndSuggestionsValidation(t *testing.T) {
 	t.Parallel()
 
 	var spec struct {
-		Paths map[string]map[string]any `yaml:"paths"`
+		Paths      map[string]map[string]any `yaml:"paths"`
 		Components struct {
 			Schemas map[string]struct {
 				Properties map[string]any `yaml:"properties"`

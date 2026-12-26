@@ -89,7 +89,9 @@ func TestSearchUXCancelsSupersededRequests(t *testing.T) {
 			if tc.name == "new term" {
 				settle(func() bool { return s.Search.Term == "second" && s.Search.Status == SearchReady })
 			} else if tc.name == "switch region" {
-				settle(func() bool { return s.Search.Status == SearchReady && s.Search.Result != nil && s.Search.Result.Storefront == "jp" })
+				settle(func() bool {
+					return s.Search.Status == SearchReady && s.Search.Result != nil && s.Search.Result.Storefront == "jp"
+				})
 			}
 		})
 	}
