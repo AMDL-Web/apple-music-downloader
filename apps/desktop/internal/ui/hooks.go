@@ -51,22 +51,26 @@ type hookSheet struct {
 	editing, kind string
 	// preset is the service whose fields show, "" for the list of them;
 	// replace, when editing, points the hook at a service anew.
-	preset        string
-	replace       bool
-	name          string
-	fields        map[string]*string
-	choice        map[string]*int
-	events        map[string]bool
-	unknownEvents []string
-	types         map[string]bool
-	skipEmpty     bool
-	debounce      string
-	savedDebounce string
-	busy          bool
-	saveSeq       uint64
-	saveConnGen   uint64
-	since         time.Time
-	err           string
+	preset         string
+	replace        bool
+	name           string
+	fields         map[string]*string
+	choice         map[string]*int
+	events         map[string]bool
+	unknownEvents  []string
+	types          map[string]bool
+	skipEmpty      bool
+	debounce       string
+	savedDebounce  string
+	busy           bool
+	saveSeq        uint64
+	saveConnGen    uint64
+	since          time.Time
+	err            string
+	baseSnap       string
+	seenRemoteSnap string
+	conflictKind   string // "", "changed", or "deleted"
+	conflictAck    bool
 
 	nameSig      *ui.Signal[string]
 	skipEmptySig *ui.Signal[bool]
@@ -216,6 +220,18 @@ func (a *App) hookList() {
 					})
 				})
 			}, func() {
+				// Keep the master-disabled warning retained and toggle via Hidden
+				// bound to onSig (already synced with Hooks.Enabled) so flipping
+				// Run hooks causes zero element rebuilds and zero extra revServer bindings.
+				inlineBanner("hooks-master-disabled", bannerWarn, style.Gap(10), style.Align(style.Center), style.Margin(0, 0, 8, 0)).
+					Hidden(onSig.Get).IgnoreInput(onSig.Get).AccessHidden(onSig.Get).Children(func() {
+					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+					ui.Text(locales.HookMasterDisabledNotice()).TooltipTruncated().Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+					button(buttonPlain, locales.ActionEnableNow(), nil).Key("hooks-enable-now").Style(style.NoShrink(true)).OnClick(func() {
+						a.Store.SetHooksEnabled(true)
+						a.Sync()
+					})
+				})
 				// Reconcile flat hook snapshots into a bounded ui.Store so
 				// toggling one hook wakes only that row's Select bindings and
 				// animates its switch smoothly instead of remounting rows.
@@ -599,26 +615,93 @@ func (a *App) openHookSheet(e *client.HookEntry, preset string) {
 		if e.Type == "exec" && !a.loadCommand(d, e.Name) {
 			return
 		}
-		d.skipEmpty = e.SkipEmpty
-		if e.DebounceSeconds > 0 {
-			d.debounce = strconv.Itoa(e.DebounceSeconds)
+		if e.Type != "exec" {
+			d.baseSnap = hookEntrySnapshot(*e)
 		}
-		for _, ev := range e.Events {
-			if slices.ContainsFunc(allHookEvents, func(o hookEventOption) bool { return o.id == ev }) {
-				d.events[ev] = true
-			} else {
-				d.unknownEvents = append(d.unknownEvents, ev)
-			}
-		}
-		for _, t := range e.JobTypes {
-			d.types[t] = true
-		}
+		d.loadEntry(*e)
 	} else if preset != "" {
 		a.choosePreset(d, preset)
 	}
 	d.ensureSignals()
 	a.hookAsk = d
 	a.Sync()
+}
+
+func (d *hookSheet) loadEntry(e client.HookEntry) {
+	d.kind = e.Preset
+	d.skipEmpty = e.SkipEmpty
+	if e.DebounceSeconds > 0 {
+		d.debounce = strconv.Itoa(e.DebounceSeconds)
+	} else {
+		d.debounce = ""
+	}
+	d.events = map[string]bool{}
+	d.unknownEvents = nil
+	for _, ev := range e.Events {
+		if slices.ContainsFunc(allHookEvents, func(o hookEventOption) bool { return o.id == ev }) {
+			d.events[ev] = true
+		} else {
+			d.unknownEvents = append(d.unknownEvents, ev)
+		}
+	}
+	d.types = map[string]bool{}
+	for _, t := range e.JobTypes {
+		d.types[t] = true
+	}
+	if d.skipEmptySig != nil {
+		d.skipEmptySig.Set(d.skipEmpty)
+	}
+	if d.debounceSig != nil {
+		d.debounceSig.Set(d.debounce)
+	}
+}
+
+func hookEntrySnapshot(e client.HookEntry) string {
+	evs := slices.Clone(e.Events)
+	slices.Sort(evs)
+	types := slices.Clone(e.JobTypes)
+	slices.Sort(types)
+	return fmt.Sprintf("%s|%s|%s|%s|%t|%t|%d|%s|%s",
+		e.Name, e.Type, e.Preset, e.Origin, e.Enabled, e.SkipEmpty, e.DebounceSeconds,
+		strings.Join(evs, ","), strings.Join(types, ","))
+}
+
+func (a *App) hookEntryByName(name string) (client.HookEntry, bool) {
+	if a.Store == nil || a.Store.Server.Hooks == nil {
+		return client.HookEntry{}, false
+	}
+	for _, e := range a.Store.Server.Hooks.Entries {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return client.HookEntry{}, false
+}
+
+func (a *App) syncHookConflict(d *hookSheet) bool {
+	if d == nil || d.editing == "" || d.preset == execPresetID || d.busy || d.baseSnap == "" || a.Store == nil || a.Store.Server.Hooks == nil {
+		return false
+	}
+	prevKind, prevSeen, prevAck := d.conflictKind, d.seenRemoteSnap, d.conflictAck
+	cur, ok := a.hookEntryByName(d.editing)
+	if !ok {
+		d.conflictKind = "deleted"
+		if prevKind != "deleted" {
+			d.conflictAck = false
+		}
+		d.seenRemoteSnap = ""
+	} else if curSnap := hookEntrySnapshot(cur); curSnap != d.baseSnap {
+		d.conflictKind = "changed"
+		if curSnap != d.seenRemoteSnap {
+			d.seenRemoteSnap = curSnap
+			d.conflictAck = false
+		}
+	} else {
+		d.conflictKind = ""
+		d.seenRemoteSnap = ""
+		d.conflictAck = false
+	}
+	return d.conflictKind != prevKind || d.seenRemoteSnap != prevSeen || d.conflictAck != prevAck
 }
 
 // choosePreset shows preset's fields in d; a new hook takes its name and
@@ -784,6 +867,57 @@ func (a *App) hookDialog() {
 				return a.hookSheetTitle(d)
 			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 		})
+		ui.Watch(func() uint64 {
+			return a.sig.revHooks.Get()
+		}, func(_, _ uint64) {
+			if a.syncHookConflict(d) {
+				a.Sync()
+			}
+		})
+		ui.Show(func() bool {
+			_ = a.sig.revHooks.Get()
+			_ = a.sig.revHookForm.Get()
+			return !isPicking() && d.editing != "" && d.preset != execPresetID && d.conflictKind != ""
+		}, func() {
+			ui.DynamicOn(func() string {
+				_ = a.sig.revHooks.Get()
+				_ = a.sig.revHookForm.Get()
+				return d.conflictKind
+			}, func(kind string) {
+				if kind == "" {
+					return
+				}
+				msg := locales.EditorConflictChanged()
+				if kind == "deleted" {
+					msg = locales.EditorConflictDeleted()
+				}
+				inlineBanner("hook-conflict-banner", bannerWarn, style.Gap(10), style.Align(style.Center)).Children(func() {
+					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+					ui.Text(msg).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					if kind == "changed" {
+						button(buttonPlain, locales.ActionReload(), nil).Key("hook-conflict-reload").Disabled(slowFn).OnClick(func() {
+							if cur, ok := a.hookEntryByName(d.editing); ok {
+								d.baseSnap = hookEntrySnapshot(cur)
+								d.seenRemoteSnap = ""
+								d.conflictKind = ""
+								d.conflictAck = false
+								d.loadEntry(cur)
+								a.Sync()
+							}
+						})
+						button(buttonPlain, locales.ActionOverwrite(), nil).Key("hook-conflict-overwrite").Disabled(slowFn).OnClick(func() {
+							d.conflictAck = true
+							a.saveHook(d)
+						})
+					} else {
+						button(buttonPlain, locales.ActionRecreate(), nil).Key("hook-conflict-recreate").Disabled(slowFn).OnClick(func() {
+							d.conflictAck = true
+							a.saveHook(d)
+						})
+					}
+				})
+			})
+		})
 		dialogScroll("hook-sheet-scroll", style.Shrink(1), style.MinHeight(0)).Children(func() {
 			ui.DynamicOn(func() hookBodyKey {
 				picking := isPicking()
@@ -816,20 +950,28 @@ func (a *App) hookDialog() {
 				a.Sync()
 			})
 			ui.Show(func() bool { return !isPicking() }, func() {
-				type saveState struct{ slow, offline bool }
+				type saveState struct {
+					slow, offline, blockedConflict bool
+					conflict                       string
+				}
 				ui.DynamicOn(func() saveState {
+					_ = a.sig.revHooks.Get()
 					_ = a.sig.revHookForm.Get()
 					_ = a.sig.revConn.Get()
 					offline := d.preset != execPresetID && (a.Store == nil || a.Store.Client() == nil)
-					return saveState{slow: a.waited(d.busy, d.since), offline: offline}
+					blockedConflict := d.editing != "" && d.preset != execPresetID && d.conflictKind != "" && !d.conflictAck
+					return saveState{slow: a.waited(d.busy, d.since), offline: offline, blockedConflict: blockedConflict, conflict: d.conflictKind}
 				}, func(state saveState) {
 					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
+					if state.conflict == "deleted" {
+						idle = locales.ActionRecreate()
+					}
 					adding := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
 					verb := idle
 					if state.slow {
 						verb = adding
 					}
-					buttonRooms(buttonPrimary, verb, nil, state.slow || state.offline, idle, adding).OnClick(func() {
+					buttonRooms(buttonPrimary, verb, nil, state.slow || state.offline || state.blockedConflict, idle, adding).OnClick(func() {
 						a.saveHook(d)
 					})
 				})
@@ -1097,6 +1239,19 @@ func (a *App) saveHook(d *hookSheet) {
 	if d.busy {
 		return
 	}
+	if d.editing != "" && d.preset != execPresetID {
+		a.syncHookConflict(d)
+		if d.conflictKind != "" && !d.conflictAck {
+			if d.conflictKind == "deleted" {
+				d.err = locales.EditorConflictDeleted()
+			} else {
+				d.err = locales.EditorConflictChanged()
+			}
+			a.Sync()
+			return
+		}
+	}
+	wasNew := d.editing == ""
 	name := d.editing
 	if name == "" || d.preset == execPresetID {
 		if d.nameSig != nil {
@@ -1212,6 +1367,9 @@ func (a *App) saveHook(d *hookSheet) {
 			return
 		}
 		sheet.open = false
+		if wasNew && a.Store != nil && a.Store.Server.Hooks != nil && !a.Store.Server.Hooks.Enabled {
+			a.Store.SetHooksEnabled(true)
+		}
 		a.Sync()
 	})
 }

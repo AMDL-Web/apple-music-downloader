@@ -22537,3 +22537,147 @@ func (msgs Messages) UpgradeScanAgain() string {
 	return Catalog.Format(msgs.locale, "upgradeScanAgain", nil)
 >>>>>>> e989c261e (fix(desktop,client): improve error attribution, recognize, omni links, artist shelf, connection, and migration)
 }
+
+// EditorConflictChanged says "Changed externally while editing. Reload or overwrite."
+// in the language the app shows.
+func EditorConflictChanged() string {
+	return Catalog.Say("editorConflictChanged", nil)
+}
+
+// EditorConflictChanged says "Changed externally while editing. Reload or overwrite."
+// in the language of msgs.
+func (msgs Messages) EditorConflictChanged() string {
+	return Catalog.Format(msgs.locale, "editorConflictChanged", nil)
+}
+
+// EditorConflictDeleted says "Deleted externally while editing. Save will recreate it."
+// in the language the app shows.
+func EditorConflictDeleted() string {
+	return Catalog.Say("editorConflictDeleted", nil)
+}
+
+// EditorConflictDeleted says "Deleted externally while editing. Save will recreate it."
+// in the language of msgs.
+func (msgs Messages) EditorConflictDeleted() string {
+	return Catalog.Format(msgs.locale, "editorConflictDeleted", nil)
+}
+
+// ActionRecreate says "Recreate"
+// in the language the app shows.
+func ActionRecreate() string {
+	return Catalog.Say("actionRecreate", nil)
+}
+
+// ActionRecreate says "Recreate"
+// in the language of msgs.
+func (msgs Messages) ActionRecreate() string {
+	return Catalog.Format(msgs.locale, "actionRecreate", nil)
+}
+
+// RuleErrEnterValue says "Enter a value."
+// in the language the app shows.
+func RuleErrEnterValue() string {
+	return Catalog.Say("ruleErrEnterValue", nil)
+}
+
+// RuleErrEnterValue says "Enter a value."
+// in the language of msgs.
+func (msgs Messages) RuleErrEnterValue() string {
+	return Catalog.Format(msgs.locale, "ruleErrEnterValue", nil)
+}
+
+// RuleErrUnknownFieldOrOp says "Unknown field or operator."
+// in the language the app shows.
+func RuleErrUnknownFieldOrOp() string {
+	return Catalog.Say("ruleErrUnknownFieldOrOp", nil)
+}
+
+// RuleErrUnknownFieldOrOp says "Unknown field or operator."
+// in the language of msgs.
+func (msgs Messages) RuleErrUnknownFieldOrOp() string {
+	return Catalog.Format(msgs.locale, "ruleErrUnknownFieldOrOp", nil)
+}
+
+// RuleErrUnknownKey says "Unknown field “{key}”."
+// in the language the app shows.
+func RuleErrUnknownKey(key string) string {
+	return Catalog.Say("ruleErrUnknownKey", map[string]any{"key": key})
+}
+
+// RuleErrUnknownKey says "Unknown field “{key}”."
+// in the language of msgs.
+func (msgs Messages) RuleErrUnknownKey(key string) string {
+	return Catalog.Format(msgs.locale, "ruleErrUnknownKey", map[string]any{"key": key})
+}
+
+// RuleErrSyntaxAt says "Invalid JSON at line {line}, column {col}."
+// in the language the app shows.
+func RuleErrSyntaxAt(line string, col string) string {
+	return Catalog.Say("ruleErrSyntaxAt", map[string]any{"line": line, "col": col})
+}
+
+// RuleErrSyntaxAt says "Invalid JSON at line {line}, column {col}."
+// in the language of msgs.
+func (msgs Messages) RuleErrSyntaxAt(line string, col string) string {
+	return Catalog.Format(msgs.locale, "ruleErrSyntaxAt", map[string]any{"line": line, "col": col})
+}
+
+// RuleErrInvalidRegex says "Invalid regular expression."
+// in the language the app shows.
+func RuleErrInvalidRegex() string {
+	return Catalog.Say("ruleErrInvalidRegex", nil)
+}
+
+// RuleErrInvalidRegex says "Invalid regular expression."
+// in the language of msgs.
+func (msgs Messages) RuleErrInvalidRegex() string {
+	return Catalog.Format(msgs.locale, "ruleErrInvalidRegex", nil)
+}
+
+// HookMasterDisabledNotice says "Hooks are paused globally. Turn on Run hooks for them to fire."
+// in the language the app shows.
+func HookMasterDisabledNotice() string {
+	return Catalog.Say("hookMasterDisabledNotice", nil)
+}
+
+// HookMasterDisabledNotice says "Hooks are paused globally. Turn on Run hooks for them to fire."
+// in the language of msgs.
+func (msgs Messages) HookMasterDisabledNotice() string {
+	return Catalog.Format(msgs.locale, "hookMasterDisabledNotice", nil)
+}
+
+// ActionEnableNow says "Enable"
+// in the language the app shows.
+func ActionEnableNow() string {
+	return Catalog.Say("actionEnableNow", nil)
+}
+
+// ActionEnableNow says "Enable"
+// in the language of msgs.
+func (msgs Messages) ActionEnableNow() string {
+	return Catalog.Format(msgs.locale, "actionEnableNow", nil)
+}
+
+// SettingsThemeInvalidURL says "Enter an http:// or https:// image URL, or use Choose image."
+// in the language the app shows.
+func SettingsThemeInvalidURL() string {
+	return Catalog.Say("settingsThemeInvalidURL", nil)
+}
+
+// SettingsThemeInvalidURL says "Enter an http:// or https:// image URL, or use Choose image."
+// in the language of msgs.
+func (msgs Messages) SettingsThemeInvalidURL() string {
+	return Catalog.Format(msgs.locale, "settingsThemeInvalidURL", nil)
+}
+
+// SettingsThemeWallpaperLoadFailed says "Couldn't load image from this URL."
+// in the language the app shows.
+func SettingsThemeWallpaperLoadFailed() string {
+	return Catalog.Say("settingsThemeWallpaperLoadFailed", nil)
+}
+
+// SettingsThemeWallpaperLoadFailed says "Couldn't load image from this URL."
+// in the language of msgs.
+func (msgs Messages) SettingsThemeWallpaperLoadFailed() string {
+	return Catalog.Format(msgs.locale, "settingsThemeWallpaperLoadFailed", nil)
+}

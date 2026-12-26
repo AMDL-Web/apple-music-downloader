@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/themes"
 )
 
@@ -107,6 +109,49 @@ type wallpaperEntry struct {
 	blurReady    func() // latest UI invalidation while one radius is being built
 	err          string
 	loaded       bool
+}
+
+// isValidWallpaperURL reports whether raw is a supported wallpaper URL:
+// empty (cleared), an internal server theme-asset path (/api/...), or an
+// http(s) URL with a non-empty host. Local paths, file://, and data: URIs are
+// rejected with an inline error guiding the user to Choose image.
+func isValidWallpaperURL(raw string) bool {
+	u := strings.TrimSpace(raw)
+	if u == "" || strings.HasPrefix(u, "/api/") {
+		return true
+	}
+	if strings.ContainsAny(u, " \t\r\n") {
+		return false
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return false
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return false
+	}
+	return strings.TrimSpace(parsed.Hostname()) != ""
+}
+
+func (a *App) setWallpaperErr(targetURL, msg string) {
+	if a.wallpaperErrURL == targetURL && a.wallpaperErrMsg == msg {
+		return
+	}
+	a.wallpaperErrURL = targetURL
+	a.wallpaperErrMsg = msg
+	bumpSignal(a.sig.revWallpaper)
+}
+
+func (a *App) wallpaperErrFor(targetURL string) string {
+	_ = a.sig.revWallpaper.Get()
+	u := strings.TrimSpace(targetURL)
+	if u == "" || a.wallpaperErrMsg == "" {
+		return ""
+	}
+	if a.wallpaperErrURL == u {
+		return a.wallpaperErrMsg
+	}
+	return ""
 }
 
 func (wc *wallpaperCache) hasImage(ent *wallpaperEntry) bool {
@@ -970,6 +1015,16 @@ func (a *App) wallpaperLayer() {
 			}
 		})
 
+		clearWallpaper := func() {
+			releasePrevHold()
+			currID, prevID = wallID{}, wallID{}
+			currImgSig.Set(nil)
+			prevImgSig.Set(nil)
+			currEntSig.Set(nil)
+			prevEntSig.Set(nil)
+			fadeAnim.Jump(1)
+		}
+
 		syncTarget := func(t wallTarget, force, initial bool) {
 			needSharp := blurMemo.Peek() <= 0
 			if !force && t == lastTarget && (t.mode != "album" || !needSharp || heldSig != nil || t.url == "") {
@@ -981,13 +1036,13 @@ func (a *App) wallpaperLayer() {
 			case "image":
 				releaseActiveHold(true)
 				if t.url == "" {
-					releasePrevHold()
-					currID, prevID = wallID{}, wallID{}
-					currImgSig.Set(nil)
-					prevImgSig.Set(nil)
-					currEntSig.Set(nil)
-					prevEntSig.Set(nil)
-					fadeAnim.Jump(1)
+					clearWallpaper()
+					a.setWallpaperErr("", "")
+					return
+				}
+				if !isValidWallpaperURL(t.url) {
+					clearWallpaper()
+					a.setWallpaperErr(t.url, locales.SettingsThemeInvalidURL())
 					return
 				}
 				var fetchFn func(context.Context, string) ([]byte, error)
@@ -1004,15 +1059,24 @@ func (a *App) wallpaperLayer() {
 						}
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "image" && cur.url == u {
-							if ready, _ := a.wallpapers.getEntry(u, nil, u, false, nil); a.wallpapers.hasImage(ready) {
+							ready, errText := a.wallpapers.getEntry(u, nil, u, false, nil)
+							if a.wallpapers.hasImage(ready) {
+								a.setWallpaperErr("", "")
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+							} else if errText != "" || (ready != nil && ready.loaded && ready.err != "") {
+								clearWallpaper()
+								a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
 							}
 						}
 						bumpSignal(a.sig.revWallpaper)
 					})
 				})
 				if a.wallpapers.hasImage(ent) {
+					a.setWallpaperErr("", "")
 					present(id, a.wallpapers.entryImage(ent), ent, initial)
+				} else if ent != nil && ent.loaded && ent.err != "" {
+					clearWallpaper()
+					a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
 				}
 			case "album":
 				if t.url == "" {
@@ -1110,6 +1174,15 @@ func (a *App) wallpaperLayer() {
 				if initTarget.url == "" {
 					return
 				}
+				if !isValidWallpaperURL(initTarget.url) {
+					badURL := initTarget.url
+					c.Post(func() {
+						if alive {
+							a.setWallpaperErr(badURL, locales.SettingsThemeInvalidURL())
+						}
+					})
+					return
+				}
 				var fetchFn func(context.Context, string) ([]byte, error)
 				if a.Store != nil && a.Store.Client() != nil && strings.HasPrefix(initTarget.url, a.Store.Client().Base()) {
 					cl := a.Store.Client()
@@ -1123,8 +1196,13 @@ func (a *App) wallpaperLayer() {
 						}
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "image" && cur.url == u {
-							if ready, _ := a.wallpapers.getEntry(u, nil, u, false, nil); a.wallpapers.hasImage(ready) {
+							ready, errText := a.wallpapers.getEntry(u, nil, u, false, nil)
+							if a.wallpapers.hasImage(ready) {
+								a.setWallpaperErr("", "")
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+							} else if errText != "" || (ready != nil && ready.loaded && ready.err != "") {
+								clearWallpaper()
+								a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
 							}
 						}
 						bumpSignal(a.sig.revWallpaper)
@@ -1145,6 +1223,12 @@ func (a *App) wallpaperLayer() {
 					currID = id
 					currImgSig = ui.NewSignal(img)
 					currEntSig = ui.NewSignal(ent)
+				} else if ent != nil && ent.loaded && ent.err != "" {
+					c.Post(func() {
+						if alive {
+							a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
+						}
+					})
 				}
 			case "album":
 				if initTarget.url == "" {

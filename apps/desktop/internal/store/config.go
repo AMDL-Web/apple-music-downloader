@@ -1142,11 +1142,20 @@ func Reason(err error) string {
 			if apiErr.Status >= 500 && isRawHTTPErrorText(apiErr.Message) {
 				return locales.ErrServerError()
 			}
-			friendly := FriendlyDownloadError(apiErr.Message)
-			if friendly != apiErr.Message {
-				return friendly
+			lower := strings.ToLower(apiErr.Message)
+			switch {
+			case strings.Contains(lower, "the apple music engine is not ready"),
+				strings.Contains(lower, "no logged-in account"),
+				strings.Contains(lower, "native apple music engine unavailable"),
+				strings.Contains(lower, "requires a media-user-token"):
+				return locales.DownloadErrNoAccount()
+			case strings.Contains(lower, "the apple music catalog did not answer within"):
+				return locales.ErrCatalogTimeout()
 			}
-			return friendly
+			if reCatalogMissing.MatchString(apiErr.Message) {
+				return FriendlyDownloadError(apiErr.Message)
+			}
+			return apiErr.Message
 		}
 		switch apiErr.Status {
 		case http.StatusBadGateway, http.StatusServiceUnavailable:

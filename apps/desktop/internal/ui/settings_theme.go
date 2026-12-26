@@ -26,6 +26,7 @@ type themeEditorState struct {
 	uploading       bool
 	uploadGen       uint64
 	uploadName      string
+	bgURLErr        string
 	statusMsg       string
 	statusErr       bool
 
@@ -811,14 +812,16 @@ func (a *App) themeStudio(c *ui.Context) {
 							ui.Show(func() bool {
 								_ = a.sig.revThemeDraft.Get()
 								bg := ed.draft.Background
-								return bg != nil && (bg.AssetID != "" || bg.ImageURL != "")
+								return strings.TrimSpace(ed.bgURLSig.Get()) != "" || (bg != nil && (bg.AssetID != "" || bg.ImageURL != ""))
 							}, func() {
 								button(buttonGhost, locales.SettingsThemeClearImage(), icCross).OnClick(func() {
 									bg := ed.ensureBackground()
 									bg.AssetID = ""
 									bg.ImageURL = ""
 									ed.uploadName = ""
+									ed.bgURLErr = ""
 									ed.bgURLSig.Set("")
+									a.setWallpaperErr("", "")
 									notifyDraft()
 									bumpSignal(a.sig.revWallpaper)
 								})
@@ -840,10 +843,20 @@ func (a *App) themeStudio(c *ui.Context) {
 							urlIn.OnChange(func() {
 								bg := ed.ensureBackground()
 								u := strings.TrimSpace(ed.bgURLSig.Peek())
-								bg.ImageURL = u
-								if u != "" {
+								if u != "" && !isValidWallpaperURL(u) {
+									ed.bgURLErr = locales.SettingsThemeInvalidURL()
+									bg.ImageURL = ""
 									bg.AssetID = ""
 									ed.uploadName = ""
+									a.setWallpaperErr("", "")
+								} else {
+									ed.bgURLErr = ""
+									bg.ImageURL = u
+									if u != "" {
+										bg.AssetID = ""
+										ed.uploadName = ""
+									}
+									a.setWallpaperErr("", "")
 								}
 								notifyDraft()
 								bumpSignal(a.sig.revWallpaper)
@@ -862,6 +875,16 @@ func (a *App) themeStudio(c *ui.Context) {
 									a.chooseAndUploadWallpaper(c)
 								})
 							})
+						})
+						urlErrFn := func() string {
+							_ = a.sig.revThemeDraft.Get()
+							if ed.bgURLErr != "" {
+								return ed.bgURLErr
+							}
+							return a.wallpaperErrFor(ed.bgURLSig.Get())
+						}
+						ui.Show(func() bool { return urlErrFn() != "" }, func() {
+							ui.Text(urlErrFn).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 						})
 					})
 				})

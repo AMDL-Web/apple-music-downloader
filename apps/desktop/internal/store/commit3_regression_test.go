@@ -223,7 +223,9 @@ func TestServer502TracksFailedDomainsAndRecoversAutomatically(t *testing.T) {
 	now = now.Add(ServerEvery + time.Second)
 	mu.Unlock()
 	s.WatchServer()
-	settle(func() bool { return s.Server.Health != nil && s.Server.Stats != nil && s.Server.Sync != nil && !s.Server.HasFailedDomains() })
+	settle(func() bool {
+		return s.Server.Health != nil && s.Server.Stats != nil && s.Server.Sync != nil && !s.Server.HasFailedDomains()
+	})
 }
 
 func TestArtistRapidShelfSwitchPreservesDisplayIncludeAndCachesEarlierShelf(t *testing.T) {
@@ -272,7 +274,9 @@ func TestArtistRapidShelfSwitchPreservesDisplayIncludeAndCachesEarlierShelf(t *t
 	}))
 
 	s.OpenArtist("art-1")
-	settle(func() bool { return s.Search.Artist.Status == SearchReady && s.Search.Artist.LoadedInclude == domain.ArtistIncludeAll })
+	settle(func() bool {
+		return s.Search.Artist.Status == SearchReady && s.Search.Artist.LoadedInclude == domain.ArtistIncludeAll
+	})
 
 	// Switch to Albums (blocked on gateAlbums): DisplayInclude stays on "all" while Switching.
 	s.SelectArtistInclude(domain.ArtistIncludeAlbums)
@@ -282,13 +286,17 @@ func TestArtistRapidShelfSwitchPreservesDisplayIncludeAndCachesEarlierShelf(t *t
 
 	// Rapidly switch to Singles before Albums finishes: Albums request must NOT be canceled.
 	s.SelectArtistInclude(domain.ArtistIncludeSingles)
-	settle(func() bool { return !s.Search.Artist.Switching && s.Search.Artist.LoadedInclude == domain.ArtistIncludeSingles })
+	settle(func() bool {
+		return !s.Search.Artist.Switching && s.Search.Artist.LoadedInclude == domain.ArtistIncludeSingles
+	})
 	if albumsCanceled.Load() {
 		t.Fatal("rapid shelf switch on same artist should not cancel in-flight shelf fetch")
 	}
 	close(gateAlbums)
 	s.SelectArtistInclude(domain.ArtistIncludeAlbums)
-	settle(func() bool { return !s.Search.Artist.Switching && s.Search.Artist.LoadedInclude == domain.ArtistIncludeAlbums })
+	settle(func() bool {
+		return !s.Search.Artist.Switching && s.Search.Artist.LoadedInclude == domain.ArtistIncludeAlbums
+	})
 }
 
 func TestClassifyRecognizeErrorLocalizesAudioServiceAndClears(t *testing.T) {

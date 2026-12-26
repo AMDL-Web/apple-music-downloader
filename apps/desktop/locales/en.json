@@ -4678,5 +4678,17 @@
   "recognizeErrPermission": "Audio capture permission was denied.",
   "recognizeErrCaptureFailed": "Could not start audio capture.",
   "recognizeDropToMatch": "Drop an audio clip to recognize",
-  "upgradeScanAgain": "Scan again"
+  "upgradeScanAgain": "Scan again",
+  "editorConflictChanged": "Changed externally while editing. Reload or overwrite.",
+  "editorConflictDeleted": "Deleted externally while editing. Save will recreate it.",
+  "actionRecreate": "Recreate",
+  "ruleErrEnterValue": "Enter a value.",
+  "ruleErrUnknownFieldOrOp": "Unknown field or operator.",
+  "ruleErrUnknownKey": "Unknown field “{key}”.",
+  "ruleErrSyntaxAt": "Invalid JSON at line {line}, column {col}.",
+  "ruleErrInvalidRegex": "Invalid regular expression.",
+  "hookMasterDisabledNotice": "Hooks are paused globally. Turn on Run hooks for them to fire.",
+  "actionEnableNow": "Enable",
+  "settingsThemeInvalidURL": "Enter an http:// or https:// image URL, or use Choose image.",
+  "settingsThemeWallpaperLoadFailed": "Couldn't load image from this URL."
 }

@@ -1875,5 +1875,17 @@
   "recognizeErrPermission": "音频录制权限被拒绝。",
   "recognizeErrCaptureFailed": "无法启动音频采集。",
   "recognizeDropToMatch": "拖入音频片段以识曲",
-  "upgradeScanAgain": "重新扫描"
+  "upgradeScanAgain": "重新扫描",
+  "editorConflictChanged": "编辑期间已在外部修改，请重新加载或确认覆盖。",
+  "editorConflictDeleted": "编辑期间已在外部删除，继续保存将重新创建。",
+  "actionRecreate": "重新创建",
+  "ruleErrEnterValue": "请输入匹配值。",
+  "ruleErrUnknownFieldOrOp": "未知的字段或匹配方式。",
+  "ruleErrUnknownKey": "未知的字段“{key}”。",
+  "ruleErrSyntaxAt": "JSON 语法错误（第 {line} 行，第 {col} 列）。",
+  "ruleErrInvalidRegex": "正则表达式语法无效。",
+  "hookMasterDisabledNotice": "全局钩子开关已关闭，开启后以下钩子才会生效。",
+  "actionEnableNow": "立即开启",
+  "settingsThemeInvalidURL": "请输入 http:// 或 https:// 图片地址，或点击「选择图片」。",
+  "settingsThemeWallpaperLoadFailed": "无法加载该地址的图片。"
 }

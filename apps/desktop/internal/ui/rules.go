@@ -69,33 +69,38 @@ type ruleActionState struct {
 
 // ruleSheet holds the state of the modal sheet that adds or edits a rule.
 type ruleSheet struct {
-	open          bool
-	editing       string
-	copyEnabled   *bool
-	picking       bool
-	name          string
-	nameSig       *ui.Signal[string]
-	match         string
-	conditions    []outputrule.Condition
-	condListText  []string
-	condListDirty []bool
-	actions       []outputrule.Action
-	actionMeta    []ruleActionState
-	tests         []outputrule.TestCase
-	samples       []client.RuleSample
-	sampleIdx     int
-	seed          string
-	jsonMode      bool
-	text          *ui.Signal[string]
-	allRules      bool
-	sourceName    string
-	notice        string
-	layout        int
-	busy          bool
-	saveSeq       uint64
-	saveConnGen   uint64
-	since         time.Time
-	err           string
+	open           bool
+	editing        string
+	copyEnabled    *bool
+	picking        bool
+	name           string
+	nameSig        *ui.Signal[string]
+	match          string
+	conditions     []outputrule.Condition
+	condListText   []string
+	condListDirty  []bool
+	actions        []outputrule.Action
+	actionMeta     []ruleActionState
+	tests          []outputrule.TestCase
+	samples        []client.RuleSample
+	sampleIdx      int
+	seed           string
+	jsonMode       bool
+	text           *ui.Signal[string]
+	allRules       bool
+	sourceName     string
+	notice         string
+	layout         int
+	busy           bool
+	saveSeq        uint64
+	saveConnGen    uint64
+	since          time.Time
+	err            string
+	baseJSON       string
+	seenRemoteJSON string
+	conflictKind   string // "", "changed", or "deleted"
+	conflictAck    bool
+	lastFieldErrs  map[string]string
 }
 
 func hydrateMapEntries(raw map[string]string) []ruleMapEntry {
@@ -782,6 +787,9 @@ func (a *App) openRuleSheet(existing *client.Rule, id string) {
 	if existing != nil {
 		d.seed = "rule"
 		d.editing = existing.ID
+		if existing.ID != "" {
+			d.baseJSON = existing.Document().JSON()
+		}
 		d.load(existing.Clone())
 		if existing.ID == "" {
 			d.copyEnabled = new(existing.Enabled)
@@ -1053,6 +1061,63 @@ func (a *App) ruleDialog() {
 			_ = a.sig.revRuleForm.Get()
 			return d.validate()
 		})
+		// Watch SSE rule updates while editing an existing rule so concurrent
+		// CLI edits or deletions surface a conflict banner instead of silently
+		// overwriting or resurrecting the rule on Save.
+		ui.Watch(func() uint64 {
+			return a.sig.revRules.Get()
+		}, func(_, _ uint64) {
+			if a.syncRuleConflict(d) {
+				a.Sync()
+			}
+		})
+		ui.Show(func() bool {
+			_ = a.sig.revRules.Get()
+			_ = a.sig.revRuleForm.Get()
+			return !isPicking() && d.editing != "" && d.conflictKind != ""
+		}, func() {
+			ui.DynamicOn(func() string {
+				_ = a.sig.revRules.Get()
+				_ = a.sig.revRuleForm.Get()
+				return d.conflictKind
+			}, func(kind string) {
+				if kind == "" {
+					return
+				}
+				msg := locales.EditorConflictChanged()
+				if kind == "deleted" {
+					msg = locales.EditorConflictDeleted()
+				}
+				inlineBanner("rule-conflict-banner", bannerWarn, style.Gap(10), style.Align(style.Center)).Children(func() {
+					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+					ui.Text(msg).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					if kind == "changed" {
+						button(buttonPlain, locales.ActionReload(), nil).Key("rule-conflict-reload").Disabled(slowFn).OnClick(func() {
+							if cur, ok := a.ruleByID(d.editing); ok {
+								d.baseJSON = cur.Document().JSON()
+								d.seenRemoteJSON = ""
+								d.conflictKind = ""
+								d.conflictAck = false
+								d.load(cur.Clone())
+								if d.jsonMode {
+									d.text.Set(d.baseJSON)
+								}
+								a.rebuildRule(d)
+							}
+						})
+						button(buttonPlain, locales.ActionOverwrite(), nil).Key("rule-conflict-overwrite").Disabled(slowFn).OnClick(func() {
+							d.conflictAck = true
+							a.saveRule(d)
+						})
+					} else {
+						button(buttonPlain, locales.ActionRecreate(), nil).Key("rule-conflict-recreate").Disabled(slowFn).OnClick(func() {
+							d.conflictAck = true
+							a.saveRule(d)
+						})
+					}
+				})
+			})
+		})
 		ui.DynamicOn(isPicking, func(picking bool) {
 			if picking {
 				dialogScroll("rule-picker-scroll", style.Shrink(1), style.MinHeight(0)).Children(func() {
@@ -1093,18 +1158,17 @@ func (a *App) ruleDialog() {
 			return style.Padding(2, 0, 0, 0)
 		})).Children(func() {
 			ui.Show(func() bool { return !isPicking() }, func() {
-				ui.DynamicOn(func() bool { return validation.Get().empty }, func(empty bool) {
-					buttonOff(buttonPlain, locales.RuleCopyJSON(), nil, empty).OnClick(func() {
+				ui.DynamicOn(func() bool {
+					v := validation.Get()
+					return v.empty || v.summary.invalid
+				}, func(disabled bool) {
+					buttonOff(buttonPlain, locales.RuleCopyJSON(), nil, disabled).OnClick(func() {
 						if check, err := d.check(); err == nil {
 							if check.Kind == "bundle" && check.Bundle != nil {
 								a.copyRuleText(check.Bundle.JSON())
 							} else if check.Document != nil {
 								a.copyRuleText(check.Document.JSON())
 							}
-						} else if d.jsonMode {
-							a.copyRuleText(d.text.Peek())
-						} else {
-							a.copyRuleText(d.draft().Document().JSON())
 						}
 					})
 				})
@@ -1121,16 +1185,28 @@ func (a *App) ruleDialog() {
 			}), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			button(buttonPlain, locales.ActionCancel(), nil).Disabled(slowFn).OnClick(a.CloseRuleSheet)
 			ui.Show(func() bool { return !isPicking() }, func() {
-				type saveState struct{ slow, disabled bool }
+				type saveState struct {
+					slow, disabled bool
+					conflict       string
+				}
 				ui.DynamicOn(func() saveState {
+					_ = a.sig.revRules.Get()
 					_ = a.sig.revRuleForm.Get()
 					_ = a.sig.revConn.Get()
 					v := validation.Get()
 					offline := a.Store == nil || a.Store.Client() == nil
-					return saveState{a.waited(d.busy, d.since), d.busy || v.empty || v.summary.failed || offline}
+					blockedConflict := d.editing != "" && d.conflictKind != "" && !d.conflictAck
+					return saveState{
+						slow:     a.waited(d.busy, d.since),
+						disabled: d.busy || v.empty || v.summary.failed || offline || blockedConflict,
+						conflict: d.conflictKind,
+					}
 				}, func(state saveState) {
 					slow := state.slow
 					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
+					if state.conflict == "deleted" {
+						idle = locales.ActionRecreate()
+					}
 					saving := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
 					verb := pick(slow, saving, idle)
 					buttonRooms(buttonPrimary, verb, nil, state.disabled, idle, saving).OnClick(func() {
@@ -1424,13 +1500,55 @@ func (a *App) ruleLivePreview(d *ruleSheet, split bool, validate func() *ruleVal
 	})
 }
 
+func (a *App) syncRuleConflict(d *ruleSheet) bool {
+	if d == nil || d.editing == "" || d.busy || d.baseJSON == "" || a.Store == nil || a.Store.Server.Rules == nil {
+		return false
+	}
+	prevKind, prevSeen, prevAck := d.conflictKind, d.seenRemoteJSON, d.conflictAck
+	cur, ok := a.ruleByID(d.editing)
+	if !ok {
+		d.conflictKind = "deleted"
+		if prevKind != "deleted" {
+			d.conflictAck = false
+		}
+		d.seenRemoteJSON = ""
+	} else if curJSON := cur.Document().JSON(); curJSON != d.baseJSON {
+		d.conflictKind = "changed"
+		if curJSON != d.seenRemoteJSON {
+			d.seenRemoteJSON = curJSON
+			d.conflictAck = false
+		}
+	} else {
+		d.conflictKind = ""
+		d.seenRemoteJSON = ""
+		d.conflictAck = false
+	}
+	return d.conflictKind != prevKind || d.seenRemoteJSON != prevSeen || d.conflictAck != prevAck
+}
+
 func (a *App) saveRule(d *ruleSheet) {
 	if d.busy {
 		return
 	}
+	if d.editing != "" {
+		a.syncRuleConflict(d)
+		if d.conflictKind != "" && !d.conflictAck {
+			if d.conflictKind == "deleted" {
+				d.err = locales.EditorConflictDeleted()
+			} else {
+				d.err = locales.EditorConflictChanged()
+			}
+			a.Sync()
+			return
+		}
+	}
 	check, err := d.check()
 	if err != nil {
-		d.err = err.Error()
+		rawJSON := ""
+		if d.jsonMode {
+			rawJSON = d.text.Peek()
+		}
+		d.err, d.lastFieldErrs = localizeRuleError(err, rawJSON)
 		a.Sync()
 		return
 	}
