@@ -105,6 +105,8 @@ func (a *App) home(page func() float32) {
 		beforeStatus, beforeTerm, beforeRes := s.Search.Status, s.Search.Term, s.Search.Result
 		s.WantSearch(term)
 		if !firstTerm && s.Search.Term != beforeTerm {
+			a.savedHomeView = nil
+			a.clearNavStack()
 			a.searchSel = ""
 			a.searchKeyed = false
 			a.searchReveal = false

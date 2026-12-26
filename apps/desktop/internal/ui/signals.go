@@ -506,6 +506,8 @@ func (a *App) syncSettingsConnGen() bool {
 	if e.connGen != gen {
 		e.connGen = gen
 		e.resetForConnection()
+		a.savedHomeView = nil
+		a.pendingScrolls = nil
 		return true
 	}
 	return false

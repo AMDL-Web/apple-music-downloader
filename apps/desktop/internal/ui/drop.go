@@ -67,7 +67,7 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 	text := droppedText(d)
 	if parsed, ok := store.StandaloneISRC(text); ok {
 		a.clearDropState()
-		a.Go(ScreenHome)
+		a.goHomeRoot(a.autoFocusHome())
 		a.Store.SetOmniText(parsed.Canonical())
 		return
 	}
@@ -102,7 +102,7 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 		for _, l := range a.Store.Omni.Links {
 			urls = append(urls, l.URL)
 		}
-		a.Go(ScreenHome)
+		a.goHomeRoot(a.autoFocusHome())
 		a.Store.SetOmniText(strings.Join(append(urls, links...), "\n"))
 	}
 }

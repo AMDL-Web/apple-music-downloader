@@ -437,23 +437,25 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 			return RoutePending
 		}
 		if s == nil {
-			a.goScreen(ScreenHome, false)
+			a.goHomeRoot(false)
 			return RouteApplied
 		}
-		if a.Screen == ScreenAlbum && fromBrowser && a.backTo() == ScreenHome && s.Search.Artist.ID == "" && strings.TrimSpace(s.Search.Term) == q {
-			a.fly.instant = true
-			a.Back()
-			return RouteApplied
+		if a.Screen == ScreenAlbum && fromBrowser {
+			if top, ok := a.peekNavEntry(); ok && top.kind == navEntryScreen && top.screen == ScreenHome && strings.TrimSpace(s.Search.Term) == q {
+				a.fly.instant = true
+				a.Back()
+				return RouteApplied
+			}
 		}
-		if a.Screen == ScreenHome && s.Search.Artist.ID != "" && a.artistReturn == ScreenHome && strings.TrimSpace(s.Search.Term) == q {
-			a.artistFly.instant = true
-			a.closeArtist(false)
-			return RouteApplied
+		if a.Screen == ScreenHome && s.Search.Artist.ID != "" {
+			top, ok := a.peekNavEntry()
+			if (!ok || (top.kind == navEntryScreen && top.screen == ScreenHome)) && strings.TrimSpace(s.Search.Term) == q {
+				a.artistFly.instant = true
+				a.closeArtist(false)
+				return RouteApplied
+			}
 		}
-		a.enterScreenNow(ScreenHome, false)
-		if s.Search.Artist.ID != "" {
-			s.OpenArtist("")
-		}
+		a.goHomeRoot(false)
 		if q != "" {
 			s.SetOmniText(q)
 			s.SearchNow(q)
@@ -482,14 +484,16 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 			}
 			return RouteApplied
 		}
-		if a.Screen == ScreenAlbum && fromBrowser && a.backTo() == ScreenHome && s.Search.Artist.ID == r.ID {
-			a.fly.instant = true
-			a.Back()
-			if s.Search.Artist.Include != inc {
-				s.SelectArtistInclude(inc)
-				a.Sync()
+		if a.Screen == ScreenAlbum && fromBrowser {
+			if top, ok := a.peekNavEntry(); ok && top.kind == navEntryArtist && top.artist.ID == r.ID {
+				a.fly.instant = true
+				a.Back()
+				if s.Search.Artist.Include != inc {
+					s.SelectArtistInclude(inc)
+					a.Sync()
+				}
+				return RouteApplied
 			}
-			return RouteApplied
 		}
 		hit := client.SearchHit{
 			Type: "artist",
@@ -500,7 +504,8 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 		a.backKeyed, a.focusArtistBack = false, false
 		a.artistFly.reset()
 		a.artistFly.instant = true
-		a.enterScreenNow(ScreenHome, false)
+		a.goHomeRoot(false)
+		a.pushNavEntry(navEntry{kind: navEntryScreen, screen: ScreenHome})
 		s.OpenArtistIn(hit, r.Storefront)
 		if inc != domain.ArtistIncludeAll {
 			s.SelectArtistInclude(inc)
@@ -525,16 +530,30 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 			(r.Storefront == "" || s.Search.Album.Storefront == "" || s.Search.Album.Storefront == r.Storefront) {
 			return RouteApplied
 		}
+		if fromBrowser {
+			if top, ok := a.peekNavEntry(); ok && top.kind == navEntryAlbum && top.hit.ID == r.ID && store.PageKind(top.hit) == wantKind {
+				if a.Screen == ScreenHome && s.Search.Artist.ID != "" {
+					a.artistFly.instant = true
+					a.closeArtist(false)
+					return RouteApplied
+				}
+				if a.Screen == ScreenAlbum {
+					a.fly.instant = true
+					a.Back()
+					return RouteApplied
+				}
+			}
+		}
 		hit := client.SearchHit{
 			Type: typ,
 			ID:   r.ID,
 			URL:  catalogEntityURL(typ, r.Storefront, r.ID),
 		}
 		if a.Screen != ScreenHome && a.Screen != ScreenLibrary && a.Screen != ScreenQueue && a.Screen != ScreenAlbum {
-			a.enterScreenNow(ScreenHome, false)
+			a.goHomeRoot(false)
 		}
-		if a.Screen == ScreenAlbum && len(a.trail) == 0 {
-			a.trail = []Screen{ScreenHome}
+		if a.Screen == ScreenAlbum && len(a.navStack) == 0 && len(a.trail) == 0 {
+			a.pushNavEntry(navEntry{kind: navEntryScreen, screen: ScreenHome})
 		}
 		a.fly.instant = true
 		a.OpenAlbum(hit)
