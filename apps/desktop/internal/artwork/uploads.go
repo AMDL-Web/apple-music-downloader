@@ -39,12 +39,13 @@ func (u *uploads) reset() {
 	u.mu.Unlock()
 }
 
-// dropBitmap invalidates any finished upload dedup record pointing to bm so
-// future fetches never join a bitmap whose CPU pixels have been released.
+// dropBitmap removes decoded uploads that lost their last cover reference.
+// A browser upgrade can still use the old bitmap as its thumbnail. Remove
+// those uploads only when we are actually releasing the thumbnail's pixels.
 // Unfinished records are skipped (their ready channel is still open) and
 // published record fields stay immutable for any goroutine that already joined
 // before removal; Cache.releasedSet intercepts late publishes on the UI thread.
-func (u *uploads) dropBitmap(bm *ui.Bitmap) {
+func (u *uploads) dropBitmap(bm *ui.Bitmap, releasePixels bool) {
 	if bm == nil {
 		return
 	}
@@ -56,7 +57,7 @@ func (u *uploads) dropBitmap(bm *ui.Bitmap) {
 		default:
 			return false
 		}
-		if r.bitmap.Value() != bm && r.thumb.Value() != bm {
+		if r.bitmap.Value() != bm && !(releasePixels && r.thumb.Value() == bm) {
 			return false
 		}
 		u.removeIndexLocked(r)
@@ -170,7 +171,7 @@ func (c *Cache) forgetCover(e *entry) {
 			return
 		}
 		delete(c.refs, bm)
-		c.uploads.dropBitmap(bm)
+		c.uploads.dropBitmap(bm, false)
 	}
 	c.bytes -= e.bytes
 }

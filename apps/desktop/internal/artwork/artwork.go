@@ -1495,7 +1495,7 @@ func (c *Cache) releaseBitmapPixels(bm *ui.Bitmap, k coverKey, e *entry) bool {
 	if c.disk == nil && !c.hasCachedOriginal(template, k.px) {
 		return false
 	}
-	c.uploads.dropBitmap(bm)
+	c.uploads.dropBitmap(bm, true)
 	if c.releasedSet == nil {
 		c.releasedSet = map[weak.Pointer[ui.Bitmap]]struct{}{}
 	}
