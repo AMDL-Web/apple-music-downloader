@@ -1851,7 +1851,13 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 			case partBottomPad:
 				ui.Box().Key("bottom-pad").Style(style.Height(func() style.Length { return style.Px(a.pageBottomInset() + 16) }))
 			}
-		}).EstimatedRowHeight(queueRow).KeepOffset(func() bool { return st.Y() <= 1 }).Keep(func() []int {
+		}).EstimatedRowHeight(queueRow).KeepOffset(func() bool {
+			_ = a.sig.revQueueDrag.Get()
+			if a.qd.item != "" || a.qd.landed != "" {
+				return true
+			}
+			return st.Y() <= 1
+		}).Keep(func() []int {
 			id := a.qd.item
 			if id == "" {
 				id = a.qd.landed

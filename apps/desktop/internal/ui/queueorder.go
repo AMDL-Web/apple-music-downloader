@@ -119,22 +119,50 @@ func (a *App) scheduleQueueLandClear(c *ui.Context) {
 }
 
 // upNextOrigin returns the window-space top-left origin of Up next slot 0
-// (immediately below the "up-next" section header), using the live header
-// bounds when mounted and falling back to listArea - scrollY + headerH when
-// scrolled down inside a large virtualized queue.
+// (immediately below the "up-next" section header), preferring the mounted
+// header's LayoutBounds, then a mounted Up next row's LayoutBounds (immune to
+// MyGo's estimated scrollY drift when deep-scrolled past unmeasured rows), and
+// falling back to listArea - scrollY + headerH.
 func (a *App) upNextOrigin() (x, y float32, ok bool) {
 	if !a.qf.listArea.Valid() {
 		return 0, 0, false
 	}
 	ab := a.qf.listArea.Bounds()
 	if hdr, exists := a.qf.rowEls["up-next"]; exists && hdr.Valid() {
-		hb := hdr.Bounds()
+		hb := hdr.LayoutBounds()
 		if hb.H > 0 {
 			a.qd.headerH = hb.H
 			return ab.X, hb.Y + hb.H, true
 		}
 	}
-	hdrH := a.qd.headerH
+	rowH := a.queueRowHeightNow()
+	d := &a.qd
+	anchorID := d.item
+	anchorIdx := -1
+	if anchorID != "" {
+		anchorIdx = slices.Index(d.order, anchorID)
+	} else if d.landed != "" {
+		anchorID = d.landed
+		anchorIdx = d.dragPrevIdx
+	}
+	if anchorID != "" && anchorIdx >= 0 {
+		if el, exists := a.qf.rowEls["up:"+anchorID]; exists && el.Valid() {
+			if lb := el.LayoutBounds(); lb.H > 0 {
+				return ab.X, lb.Y - float32(d.running+anchorIdx)*rowH, true
+			}
+		}
+	}
+	for i, it := range a.qf.rowItems {
+		if it.part != partUpNextJob || i <= 0 {
+			continue
+		}
+		if el, exists := a.qf.rowEls[it.key]; exists && el.Valid() {
+			if lb := el.LayoutBounds(); lb.H > 0 {
+				return ab.X, lb.Y - float32(i-1)*rowH, true
+			}
+		}
+	}
+	hdrH := d.headerH
 	if hdrH <= 0 {
 		hdrH = 35
 	}
@@ -282,7 +310,12 @@ func (a *App) upNextHeader() {
 func (a *App) upNextJobRow(id string, compact func() bool, listRow ui.Element) {
 	draggedMemo := ui.NewMemo(func() bool {
 		_ = a.sig.revQueueDrag.Get()
-		return a.qd.item == id
+		_ = a.sig.revJobStatus.Get()
+		if a.qd.item != id {
+			return false
+		}
+		j := a.Store.Job(id)
+		return j != nil && j.Status == domain.JobQueued
 	})
 	ui.Box().Key("up-wrap-"+id).Style(
 		style.Width(style.Fill),
@@ -327,7 +360,7 @@ func (a *App) upNextRow(row, listRow ui.Element, id string, draggedMemo *ui.Memo
 		if d.landed == id {
 			lg = d.landGen
 		}
-		return queueRowLandState{landGen: lg, dragged: d.item == id}
+		return queueRowLandState{landGen: lg, dragged: draggedMemo.Get()}
 	})
 	ui.Watch(landState.Get, func(st, _ queueRowLandState) {
 		switch {
@@ -607,7 +640,11 @@ func (a *App) queueDragGhost() {
 	ui.Show(func() bool {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueueDrag.Get()
-		return d.item != "" && a.Store.Job(d.item) != nil
+		if d.item == "" {
+			return false
+		}
+		j := a.Store.Job(d.item)
+		return j != nil && j.Status == domain.JobQueued
 	}, func() {
 		curJob := func() *store.Job {
 			if j := a.Store.Job(d.item); j != nil {

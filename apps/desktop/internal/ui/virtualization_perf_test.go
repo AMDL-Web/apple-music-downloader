@@ -499,3 +499,171 @@ func TestCloudUploadedTracksDialogVirtualizationAndFineGrainedDelete(t *testing.
 		float64(openDur.Microseconds())/1000.0, openDelta.Made, mountedTracks,
 		float64(delDur.Microseconds())/1000.0, delDelta.Made, delDelta.Bindings)
 }
+
+// TestQueueUpNextVirtualizedDragEdgeCases verifies three drag-reorder edge
+// cases in a 100-job virtualized Up next list:
+//  1. Deep-scrolled drag-drop lands at the exact target slot without scrollY
+//     estimation drift when the "up-next" header is scrolled offscreen.
+//  2. Dragging the top viewport anchor row while deep-scrolled keeps scrollY
+//     pinned instead of dragging the scroll viewport along with the row.
+//  3. Promoting the actively dragged queued job to Running via SyncStore()
+//     immediately restores the row's visibility and hides the drop slot without
+//     waiting for an unrelated Sync().
+func TestQueueUpNextVirtualizedDragEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	newDeepQueue := func(t *testing.T) (*App, *ui.Tester, []domain.Job, time.Time) {
+		t.Helper()
+		a, _ := queueRegApp(t, func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/order") {
+				testkit.Reply(w, http.StatusOK, map[string]any{"status": "ok"})
+				return true
+			}
+			return false
+		})
+		a.Art = artwork.NewWith(func(fn func()) { fn() }, http.DefaultTransport)
+		a.Art.Pause()
+		a.Theme = "dark"
+		a.PageMotion = true
+		a.FlatBackdrop = true
+		a.EdgeFades = false
+		a.Screen = ScreenQueue
+		a.Tab = int(store.TabAll)
+
+		base := time.Date(2026, 12, 26, 6, 0, 0, 0, time.UTC)
+		downloads := make([]domain.Job, 0, 102)
+		for i := range 2 {
+			st := base.Add(time.Duration(i) * time.Second)
+			downloads = append(downloads, domain.Job{
+				ID: fmt.Sprintf("run-%02d", i+1), Type: "album", Status: domain.JobRunning,
+				ResourceKind: domain.ResourceAlbum, ResourceID: fmt.Sprintf("alb-run-%02d", i+1),
+				Title: fmt.Sprintf("UpNextRun %02d", i+1), ArtistName: "Artist", Storefront: "jp",
+				ArtworkURL: fmt.Sprintf("https://example.invalid/art/run-%02d/{w}x{h}bb.{f}", i+1),
+				TotalItems: 10, CompletedItems: 4, StartedAt: &st, CreatedAt: st, UpdatedAt: st,
+			})
+		}
+		for i := range 100 {
+			qo := int64((i + 1) * 1000)
+			ct := base.Add(time.Duration(i+10) * time.Second)
+			downloads = append(downloads, domain.Job{
+				ID: fmt.Sprintf("q-%03d", i+1), Type: "album", Status: domain.JobQueued,
+				ResourceKind: domain.ResourceAlbum, ResourceID: fmt.Sprintf("alb-q-%03d", i+1),
+				Title: fmt.Sprintf("UpNextQueue %03d", i+1), ArtistName: "Artist", Storefront: "jp",
+				ArtworkURL: fmt.Sprintf("https://example.invalid/art/q-%03d/{w}x{h}bb.{f}", i+1),
+				TotalItems: 12, QueueOrder: &qo, CreatedAt: ct, UpdatedAt: ct,
+			})
+		}
+		a.Store.ApplySnapshot(client.DownloadList{
+			StatusCounts: domain.JobStatusCounts{Running: 2, Queued: 100, Total: 102},
+			Downloads:    downloads,
+		})
+		a.Store.SeedQueue(nil)
+		a.Sync()
+
+		tt := ui.NewTester(a.View, 1280, 800)
+		t.Cleanup(tt.Close)
+		tt.SetScale(1)
+		tt.SetDark(true)
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		return a, tt, downloads, base
+	}
+
+	t.Run("deep_scroll_drop_exact_slot", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, tt, _, _ := newDeepQueue(t)
+
+		a.qf.listScroll.ScrollTo(0, 35+50*queueRow+20)
+		tt.Frame()
+		tt.Frame()
+		if _, mounted := a.qf.rowEls["up-next"]; mounted {
+			t.Fatalf("expected up-next header unmounted at deep scroll")
+		}
+		x, y := drag(t, tt, "UpNextQueue 056", "UpNextQueue 054")
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		tt.Release(ui.Point{X: x, Y: y})
+		tt.Frame()
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		if got := queuedIDs(a)[53]; got != "q-056" {
+			t.Fatalf("deep-scroll drop landed %q at slot 54, want q-056 (order[50:58]=%v)", got, queuedIDs(a)[50:58])
+		}
+		assertZeroDiagnostics(t, tt, "queue-deep-drop")
+	})
+
+	t.Run("deep_scroll_top_anchor_drag_keeps_scroll_pinned", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, tt, _, _ := newDeepQueue(t)
+
+		a.qf.listScroll.ScrollTo(0, 35+50*queueRow+20)
+		tt.Frame()
+		tt.Frame()
+		initialY := a.qf.listScroll.Y()
+
+		x, y := drag(t, tt, "UpNextQueue 051", "UpNextQueue 054")
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		if d := a.qf.listScroll.Y() - initialY; d > 1 || d < -1 {
+			t.Fatalf("dragging top anchor scrolled viewport by %.1f DIP (%.1f -> %.1f)", d, initialY, a.qf.listScroll.Y())
+		}
+		tt.Release(ui.Point{X: x, Y: y})
+		tt.Frame()
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		if got := queuedIDs(a)[53]; got != "q-051" {
+			t.Fatalf("top-anchor drop landed %q at slot 54, want q-051 (order[50:58]=%v)", got, queuedIDs(a)[50:58])
+		}
+		assertZeroDiagnostics(t, tt, "queue-anchor-drag")
+	})
+
+	t.Run("mid_drag_promotion_restores_row_visibility", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, tt, downloads, base := newDeepQueue(t)
+
+		drag(t, tt, "UpNextQueue 001", "UpNextQueue 004")
+		fin := base.Add(time.Minute)
+		downloads[2].Status = domain.JobRunning
+		downloads[2].QueueOrder = nil
+		downloads[2].StartedAt = &fin
+		downloads[2].UpdatedAt = fin
+		a.Store.ApplySnapshot(client.DownloadList{
+			StatusCounts: domain.JobStatusCounts{Running: 3, Queued: 99, Total: 102},
+			Downloads:    downloads,
+		})
+		a.SyncStore()
+		tt.Frame()
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		r := a.qf.rowEls["up:q-001"].Bounds()
+		tt.Release(ui.Point{X: r.X + 50, Y: r.Y + 25})
+		tt.Frame()
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		mid := cloneRGBA(testImage(t, tt))
+
+		// An unrelated full Sync() afterwards must produce zero visual change
+		// on the promoted row (proving it was already visible right after SyncStore).
+		a.Sync()
+		tt.Frame()
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		after := cloneRGBA(testImage(t, tt))
+		rect := ui.Rect{X: r.X + 5, Y: r.Y + 5, W: 295, H: 55}
+		if diff := rectMeanAbsDiff(t, mid, after, rect); diff > 1 {
+			t.Fatalf("promoted dragged row remained stale/hidden until unrelated Sync (diff=%.2f)", diff)
+		}
+		assertZeroDiagnostics(t, tt, "queue-mid-drag-promote")
+	})
+}
