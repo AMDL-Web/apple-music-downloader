@@ -703,9 +703,20 @@ type OverwriteSummary struct {
 	// SlotConflict is true when media.trackRun.slotCodecs() would reject a
 	// reset slot with db.ErrQualityPresent (all candidate codecs excluded by
 	// secondary slots, e.g. under codec_alternative=false).
-	SlotConflict  bool
-	ConflictCodec string
-	ConflictSlot  string
+	SlotConflict bool
+	// AllMainSlotsConflict is true when every targeted track's main slot
+	// hits SlotConflict (so no track's main slot can download).
+	AllMainSlotsConflict bool
+	ConflictCodec        string
+	ConflictSlot         string
+}
+
+// BlocksConfirm reports whether a redownload confirmation must block Reset
+// submission because either db.ResetFiles would abort atomically with
+// ErrQualityPresent (ResetConflict) or every targeted main slot would fail
+// media.trackRun.slotCodecs() with ErrQualityPresent (AllMainSlotsConflict).
+func (s OverwriteSummary) BlocksConfirm() bool {
+	return s.ResetConflict || (s.SlotConflict && s.AllMainSlotsConflict)
 }
 
 func recordFileSlotSliceEqual(a, b []client.RecordFileSlot) bool {
@@ -806,6 +817,8 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 
 	// Phase 2: accumulate exact on-disk files to overwrite and run
 	// format.PlanSlotCodecs (identical to media.trackRun.slotCodecs()) per slot.
+	mainResetCount := 0
+	mainConflictCount := 0
 	for _, sid := range songOrder {
 		slots := bySong[sid]
 		skipSecondary := skipBySong[sid]
@@ -819,6 +832,7 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 
 			var slotPrio []string
 			if f.Slot == domain.SlotMain {
+				mainResetCount++
 				if len(overrideCodecs) > 0 {
 					slotPrio = overrideCodecs
 				} else {
@@ -828,6 +842,18 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 			planned, planErr := format.PlanSlotCodecs(f.Slot, slotPrio, globalPriority, codecAlternative, excludedForMain)
 			if errors.Is(planErr, format.ErrSlotQualityConflict) {
 				out.SlotConflict = true
+				if f.Slot == domain.SlotMain {
+					mainConflictCount++
+				}
+				if out.ConflictCodec == "" {
+					effPrio := globalPriority
+					if len(slotPrio) > 0 {
+						effPrio = slotPrio
+					}
+					if expanded, cerr := format.ConfiguredCodecs(effPrio, codecAlternative); cerr == nil && len(expanded) > 0 {
+						out.ConflictCodec = expanded[0]
+					}
+				}
 				if out.ConflictSlot == "" && len(excludedForMain) > 0 {
 					out.ConflictSlot = excludedForMain[0]
 				}
@@ -878,6 +904,9 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 		}
 	}
 
+	if mainResetCount > 0 && mainConflictCount == mainResetCount {
+		out.AllMainSlotsConflict = true
+	}
 	if !qlUnique {
 		out.QualityLabel = ""
 	}

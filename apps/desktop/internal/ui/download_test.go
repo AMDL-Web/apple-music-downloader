@@ -1065,3 +1065,184 @@ func TestRedownloadOverwriteR2ConflictAndUncachedActivitySSE(t *testing.T) {
 		return resets == 1
 	})
 }
+
+func TestRedownloadOverwriteSlotConflictBlocksConfirmUntilResolved(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		mu     sync.Mutex
+		resets int
+	)
+	c := testkit.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/alb-slot-conflict":
+			// Single track: main=ALAC + secondary=AAC.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"pinned_storefront": "jp",
+				"tracks": []map[string]any{{
+					"song_id": "s1",
+					"files": []map[string]any{
+						{"slot": "main", "audio_state": domain.AudioDone, "path": "/music/Band/SC/01-alac.m4a", "codec": "alac", "bit_depth": 24, "sample_rate": 96000},
+						{"slot": "aac", "audio_state": domain.AudioDone, "path": "/music/Band/SC/01-aac.m4a", "codec": "aac", "bitrate": 256},
+					},
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/alb-slot-partial":
+			// Multi-track: track 1 has main=ALAC + secondary=AAC (conflicts), track 2 has main=ALAC only (downloadable).
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"pinned_storefront": "jp",
+				"tracks": []map[string]any{
+					{
+						"song_id": "s1",
+						"files": []map[string]any{
+							{"slot": "main", "audio_state": domain.AudioDone, "path": "/music/Band/Part/01-alac.m4a", "codec": "alac"},
+							{"slot": "aac", "audio_state": domain.AudioDone, "path": "/music/Band/Part/01-aac.m4a", "codec": "aac", "bitrate": 256},
+						},
+					},
+					{
+						"song_id": "s2",
+						"files": []map[string]any{
+							{"slot": "main", "audio_state": domain.AudioDone, "path": "/music/Band/Part/02-alac.m4a", "codec": "alac"},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reset"):
+			mu.Lock()
+			resets++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job": domain.Job{ID: "j-sc-reset", Type: "album", Status: domain.JobQueued, ResourceKind: domain.ResourceAlbum, ResourceID: "alb-slot-conflict"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	a, run := threadApp(t, remoteSettings(), c, nil)
+	s := a.Store
+	a.Screen = ScreenQueue
+	a.Settings.HideSidebar = true
+	s.Conn.Phase = client.Live
+	s.Loaded = true
+	s.ApplySnapshot(client.DownloadList{})
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	// 1. All-main SlotConflict: main=ALAC + secondary=AAC, global=[aac, alac], codec_alternative=false.
+	// Modal must show conflict notice, omit misleading target codec arrow, disable Confirm, and fire 0 POST /reset.
+	s.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":  []any{"aac", "alac"},
+			"codec_alternative": false,
+		},
+	}
+	hit := client.SearchHit{
+		Type: "album", ID: "alb-slot-conflict", Name: "Slot Conflict Album",
+		URL: "https://music.apple.com/jp/album/sc/alb-slot-conflict",
+	}
+	a.downloadAgain(hit)
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+
+	wantConflict := locales.DownloadSheetQualityConflict("AAC 256")
+	if !tt.HasText(wantConflict) {
+		t.Fatalf("[R3] missing SlotConflict warning %q in %q", wantConflict, tt.Texts())
+	}
+	if tt.HasText("→") {
+		t.Fatalf("[R3] SlotConflict modal leaked misleading target codec arrow: %q", tt.Texts())
+	}
+	_ = tt.Click(locales.ActionDownloadAgain())
+	tt.Frame()
+	mu.Lock()
+	if resets != 0 {
+		mu.Unlock()
+		t.Fatalf("[R3] POST /reset fired despite blocking SlotConflict")
+	}
+	mu.Unlock()
+	if err := tt.Click(locales.ActionCancel()); err != nil {
+		t.Fatalf("cancel SlotConflict modal: %v", err)
+	}
+	tt.Frame()
+
+	// 2. Enabling codec_alternative=true resolves SlotConflict (main falls through to ALAC) -> Confirm works!
+	s.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":  []any{"aac", "alac"},
+			"codec_alternative": true,
+		},
+	}
+	a.downloadAgain(hit)
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+	if tt.HasText(wantConflict) || !tt.HasText("Will overwrite 2 existing local files.") || !tt.HasText("→") {
+		t.Fatalf("[R3] enabling codec_alternative=true did not clear SlotConflict: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionDownloadAgain()); err != nil {
+		t.Fatalf("[R3] confirm after codec_alternative=true: %v", err)
+	}
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return resets == 1
+	})
+
+	// 3. Switching priority to non-conflicting [alac, aac] with codec_alternative=false also unlocks Confirm!
+	s.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":  []any{"alac", "aac"},
+			"codec_alternative": false,
+		},
+	}
+	a.downloadAgain(hit)
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+	if tt.HasText(wantConflict) || !tt.HasText("Will overwrite 2 existing local files.") {
+		t.Fatalf("[R3] non-conflicting [alac, aac] still blocked: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionDownloadAgain()); err != nil {
+		t.Fatalf("[R3] confirm with non-conflicting [alac, aac]: %v", err)
+	}
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return resets == 2
+	})
+
+	// 4. Multi-track partial SlotConflict (track 1 conflicts, track 2 downloadable):
+	// shows 3 files + inline conflict warning AND keeps Confirm enabled matching backend behavior.
+	s.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":  []any{"aac", "alac"},
+			"codec_alternative": false,
+		},
+	}
+	a.downloadAgain(client.SearchHit{
+		Type: "album", ID: "alb-slot-partial", Name: "Partial Conflict Album",
+		URL: "https://music.apple.com/jp/album/part/alb-slot-partial",
+	})
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+	if !tt.HasText("Will overwrite 3 existing local files.") || !tt.HasText(wantConflict) {
+		t.Fatalf("[R3] partial multi-track conflict missing 3-file summary or inline warning: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionDownloadAgain()); err != nil {
+		t.Fatalf("[R3] partial multi-track conflict should allow Confirm: %v", err)
+	}
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return resets == 3
+	})
+}

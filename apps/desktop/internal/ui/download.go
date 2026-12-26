@@ -316,7 +316,7 @@ func (a *App) downloadSheet() {
 						ov := d.overwriteSig.Get()
 						disabled = !ov.Loaded || ov.Err != ""
 						if !disabled {
-							if sum, ok := a.downloadOverwritePlan(d, ov, codecSig.Get()); ok && sum.ResetConflict {
+							if sum, ok := a.downloadOverwritePlan(d, ov, codecSig.Get()); ok && sum.BlocksConfirm() {
 								disabled = true
 							}
 						}
@@ -333,7 +333,7 @@ func (a *App) downloadSheet() {
 							if !ov.Loaded || ov.Err != "" {
 								return
 							}
-							if sum, ok := a.downloadOverwritePlan(d, ov, codecSig.Peek()); ok && sum.ResetConflict {
+							if sum, ok := a.downloadOverwritePlan(d, ov, codecSig.Peek()); ok && sum.BlocksConfirm() {
 								return
 							}
 						}
@@ -370,15 +370,16 @@ func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int])
 		return d.overwriteSig.Get()
 	}
 	type ovKey struct {
-		loaded        bool
-		errText       string
-		resetConflict bool
-		conflictCodec string
-		files         int
-		samples       string
-		saved         string
-		target        string
-		downgrade     bool
+		loaded          bool
+		errText         string
+		blocksConfirm   bool
+		partialConflict bool
+		conflictCodec   string
+		files           int
+		samples         string
+		saved           string
+		target          string
+		downgrade       bool
 	}
 	keyMemo := ui.NewMemo(func() ovKey {
 		ov := readOv()
@@ -387,26 +388,28 @@ func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int])
 		}
 		codecIdx := codecSig.Get()
 		if sum, ok := a.downloadOverwritePlan(d, ov, codecIdx); ok {
-			if sum.ResetConflict {
-				cc := sum.ConflictCodec
-				if cc == "" {
-					cc = sum.ConflictSlot
-				}
+			cc := sum.ConflictCodec
+			if cc == "" {
+				cc = sum.ConflictSlot
+			}
+			if sum.BlocksConfirm() {
 				return ovKey{
 					loaded:        true,
-					resetConflict: true,
+					blocksConfirm: true,
 					conflictCodec: cc,
 				}
 			}
 			saved := a.formatOverwriteCodecs(sum.SavedCodecs, sum.BitDepth, sum.SampleRate, sum.Bitrate)
 			target := formatOverwriteTargetTokens(sum.TargetCodecs)
 			return ovKey{
-				loaded:    true,
-				files:     sum.Files,
-				samples:   strings.Join(sum.Samples, "\x00"),
-				saved:     saved,
-				target:    target,
-				downgrade: sum.Downgrade,
+				loaded:          true,
+				partialConflict: sum.SlotConflict,
+				conflictCodec:   cc,
+				files:           sum.Files,
+				samples:         strings.Join(sum.Samples, "\x00"),
+				saved:           saved,
+				target:          target,
+				downgrade:       sum.Downgrade,
 			}
 		}
 		saved := a.formatOverwriteSaved(d, ov)
@@ -459,7 +462,7 @@ func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int])
 			})
 			return
 		}
-		if k.resetConflict {
+		if k.blocksConfirm {
 			codecLabel := downloadTargetCodecName(k.conflictCodec)
 			if codecLabel == "" {
 				codecLabel = k.conflictCodec
@@ -552,6 +555,21 @@ func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int])
 						metaText("→", 12).Style(style.TextColor(adaptiveInk.Faint), style.NoShrink(true))
 						metaText(targetText, 12).Style(style.FontWeight(650), style.TextColor(targetCol), style.SingleLine(true), style.Ellipsis("…"))
 					})
+				})
+			}
+			if k.partialConflict {
+				codecLabel := downloadTargetCodecName(k.conflictCodec)
+				if codecLabel == "" {
+					codecLabel = k.conflictCodec
+				}
+				ui.Row().Key("overwrite-partial-conflict").Style(
+					style.Width(style.Fill), style.Align(style.Center), style.Gap(7), style.MinWidth(0),
+				).Children(func() {
+					ui.Icon(icWarn).Style(style.FontSize(12), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+					ui.Text(locales.DownloadSheetQualityConflict(codecLabel)).Style(
+						style.FontSize(11.5), style.TextColor(adaptiveInk.Warn),
+						style.Grow(1), style.Shrink(1), style.MinWidth(0),
+					)
 				})
 			}
 		})

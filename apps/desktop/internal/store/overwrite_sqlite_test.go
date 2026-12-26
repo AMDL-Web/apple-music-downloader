@@ -375,6 +375,7 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 		wantFiles         int
 		wantResetConflict bool
 		wantSlotConflict  bool
+		wantBlocksConfirm bool
 		wantMainCodecs    []string
 		wantTargets       []string
 		wantDowngrade     bool
@@ -406,6 +407,7 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			codecAlt:          true,
 			wantFiles:         0,
 			wantResetConflict: true,
+			wantBlocksConfirm: true,
 		},
 		{
 			name:  "R2-B1-derived multi-track album aborts atomically when track 2 conflicts (0 files)",
@@ -421,6 +423,7 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			codecAlt:          true,
 			wantFiles:         0,
 			wantResetConflict: true,
+			wantBlocksConfirm: true,
 		},
 		{
 			name:  "R2-R1 main=alac + secondary=aac global=[aac-classic,alac,aac] fallback=true targets aac-classic with Downgrade=true",
@@ -451,18 +454,35 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			wantDowngrade:  true,
 		},
 		{
-			name:  "R2-R1 main=alac + secondary=aac global=[aac,alac] fallback=false detects SlotConflict without false alac fallback",
+			name:  "R2-R1 main=alac + secondary=aac global=[aac,alac] fallback=false detects SlotConflict and blocks confirm",
 			songs: []string{"s1"},
 			slots: []slotSeed{
 				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
 				{songID: "s1", slot: "aac", codec: "aac"},
 			},
-			globalPrio:       []string{"aac", "alac"},
-			codecAlt:         false,
-			wantFiles:        2,
-			wantSlotConflict: true,
-			wantTargets:      []string{"aac"},
-			wantDowngrade:    false,
+			globalPrio:        []string{"aac", "alac"},
+			codecAlt:          false,
+			wantFiles:         2,
+			wantSlotConflict:  true,
+			wantBlocksConfirm: true,
+			wantTargets:       []string{"aac"},
+			wantDowngrade:     false,
+		},
+		{
+			name:  "R3 multi-track partial SlotConflict keeps confirm allowed for downloadable track 2",
+			songs: []string{"s1", "s2"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s1", slot: "aac", codec: "aac"},
+				{songID: "s2", slot: domain.SlotMain, codec: "alac"},
+			},
+			globalPrio:        []string{"aac", "alac"},
+			codecAlt:          false,
+			wantFiles:         3,
+			wantSlotConflict:  true,
+			wantBlocksConfirm: false,
+			wantTargets:       []string{"aac"},
+			wantDowngrade:     true,
 		},
 		{
 			name:  "R2-R1 main=alac + secondary=aac global=[aac,alac] fallback=true falls through to alac with Downgrade=false",
@@ -590,6 +610,9 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			gotConflict := errors.Is(resetErr, db.ErrQualityPresent)
 			if gotConflict != tc.wantResetConflict || sum.ResetConflict != gotConflict {
 				t.Fatalf("ResetConflict mismatch: sum.ResetConflict=%v realErr=%v wantConflict=%v", sum.ResetConflict, resetErr, tc.wantResetConflict)
+			}
+			if sum.BlocksConfirm() != tc.wantBlocksConfirm {
+				t.Fatalf("BlocksConfirm() = %v, want %v (sum=%+v)", sum.BlocksConfirm(), tc.wantBlocksConfirm, sum)
 			}
 			if gotConflict {
 				if sum.Files != 0 || res.Slots != 0 {
