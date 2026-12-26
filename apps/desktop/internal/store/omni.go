@@ -74,10 +74,44 @@ type Link struct {
 }
 
 // linkPattern finds Apple Music links and isrc: tokens in pasted text.
-// The URL path class is restricted to RFC 3986 ASCII characters (including
-// percent-encoding) so trailing CJK punctuation or share commentary (e.g.
-// "https://music.apple.com/...，太好听了！") never contaminates the extracted URL.
-var linkPattern = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+|\bisrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}\b`)
+// Valid Unicode path slugs (such as CJK album or artist titles) are preserved
+// while stopping before whitespace, disallowed ASCII URL delimiters, and
+// fullwidth/CJK share punctuation or brackets (e.g. "，。！？（）【】「」").
+var linkPattern = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[^\s<>"'{}|\\^` + "`" + `，。！？、；：（）【】「」『』《》〈〉〔〕〖〗“”‘’＂＇～—…]+|\bisrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}\b`)
+
+// trailingGluedNonASCII strips unpunctuated trailing CJK/non-ASCII commentary
+// glued directly after an ASCII Apple Music terminal ID or query value
+// (e.g. ".../1384136156推荐" or "...?i=1384136681太好听了"), while keeping valid
+// Unicode album/artist slugs earlier in the URL path intact.
+func trimTrailingGluedCommentary(u string) string {
+	if q := strings.IndexByte(u, '?'); q >= 0 {
+		query := u[q+1:]
+		for i, r := range query {
+			if r >= 0x80 {
+				return u[:q+1+i]
+			}
+		}
+		return u
+	}
+	slash := strings.LastIndexByte(u, '/')
+	if slash < 0 || slash+1 >= len(u) {
+		return u
+	}
+	seg := u[slash+1:]
+	// Terminal Apple IDs are numeric, pl.*, or ra.*. If non-ASCII commentary is
+	// appended directly after such an ID without punctuation or '/', trim it.
+	isTerminalID := (seg[0] >= '0' && seg[0] <= '9') ||
+		strings.HasPrefix(seg, "pl.") || strings.HasPrefix(seg, "ra.")
+	if !isTerminalID {
+		return u
+	}
+	for i, r := range seg {
+		if r >= 0x80 {
+			return u[:slash+1+i]
+		}
+	}
+	return u
+}
 
 // ParsedISRC is one normalized isrc: input ("isrc:USUG11901472" or
 // "isrc:jp:JPP302300157"), parsed via amcore-hiro-go/ampapi without pulling the
@@ -114,6 +148,7 @@ func StandaloneISRC(text string) (ParsedISRC, bool) {
 }
 
 func canonicalLinkMatch(m string) string {
+	m = trimTrailingGluedCommentary(m)
 	for len(m) > 0 {
 		last := m[len(m)-1]
 		switch last {
@@ -371,7 +406,7 @@ func (s *Store) LookupOne(url string, then func(client.Lookup, error)) bool {
 }
 
 // LookupError shows the failure of the current dropped link.
-func (s *Store) LookupError(err error) { s.setNotice(Reason(err), true) }
+func (s *Store) LookupError(err error) { s.setNoticeErr(Reason(err), ClassifyError(err)) }
 
 // ResourceFor is the record mark of what a preview names, with the
 // newest news; nil for none.
@@ -450,11 +485,12 @@ func (s *Store) Submit() {
 		}
 		switch {
 		case err != nil && res.Rejected == 0:
-			s.setNotice(Reason(err), true)
+			s.setNoticeErr(Reason(err), ClassifyError(err))
 		case res.Rejected == 0:
 			s.setNotice(batchNotice(res), false)
 		case res.Accepted == 0 && len(res.Results) == 1 && res.Results[0].Error != nil:
-			s.setNotice(FriendlyDownloadError(res.Results[0].Error.Message), true)
+			itemErr := &client.APIError{Code: res.Results[0].Error.Code, Message: res.Results[0].Error.Message}
+			s.setNoticeErr(FriendlyDownloadError(res.Results[0].Error.Message), ClassifyError(itemErr))
 		default:
 			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}
@@ -638,13 +674,14 @@ func (s *Store) submitDirect(urls []string, then func(domain.BatchSubmitResponse
 	s.submit(urls, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
 		switch {
 		case err != nil && res.Accepted == 0 && res.Rejected == 0:
-			s.setNotice(Reason(err), true)
+			s.setNoticeErr(Reason(err), ClassifyError(err))
 		case res.Rejected == 0:
 			s.setNotice(batchNotice(res), false)
 		case res.AllDuplicates():
 			s.setNotice(locales.NotifyShareAlreadyQueuedTitle(), false)
 		case res.Accepted == 0 && len(res.Results) == 1 && res.Results[0].Error != nil:
-			s.setNotice(FriendlyDownloadError(res.Results[0].Error.Message), true)
+			itemErr := &client.APIError{Code: res.Results[0].Error.Code, Message: res.Results[0].Error.Message}
+			s.setNoticeErr(FriendlyDownloadError(res.Results[0].Error.Message), ClassifyError(itemErr))
 		default:
 			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}

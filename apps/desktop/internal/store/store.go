@@ -281,10 +281,11 @@ const (
 
 // Notice is a short message about an action's outcome.
 type Notice struct {
-	Text  string
-	Error bool
-	Kind  NoticeKind
-	At    time.Time
+	Text    string
+	Error   bool
+	Kind    NoticeKind
+	ErrKind ErrorKind
+	At      time.Time
 }
 
 // New returns an empty store. post runs a function on the UI thread and
@@ -754,5 +755,10 @@ func (s *Store) setNotice(text string, isErr bool) {
 
 func (s *Store) setNoticeKind(text string, kind NoticeKind) {
 	s.Notice = Notice{Text: text, Error: kind == NoticeError, Kind: kind, At: s.now()}
+	s.markDirty(DirtyNotice)
+}
+
+func (s *Store) setNoticeErr(text string, errKind ErrorKind) {
+	s.Notice = Notice{Text: text, Error: true, Kind: NoticeError, ErrKind: errKind, At: s.now()}
 	s.markDirty(DirtyNotice)
 }

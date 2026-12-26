@@ -84,6 +84,11 @@ type Server struct {
 	autoProbePending bool
 	dirtyDomains     ServerDomain
 	readingDomains   ServerDomain
+	nextFetchSeq     uint64
+	completedFetches uint64
+	domainSeq        [16]uint64
+	domainActive     [16]uint64
+	fetchCancels     map[uint64]context.CancelFunc
 	invSeq           uint64
 	driftRead        time.Time
 	systemRead       time.Time
@@ -113,19 +118,23 @@ func (sv *Server) HasFailedDomains() bool {
 	return sv.FailedDomains != 0
 }
 
-// RefreshServerNow marks all server domains stale and triggers an immediate
-// full reload (used by the Status screen's manual Refresh/Retry action).
+// RefreshServerNow marks all server domains stale, cancels older in-flight
+// server fetches, and triggers an immediate full reload (used by the Status
+// screen's manual Refresh/Retry action).
 func (s *Store) RefreshServerNow() {
 	if s.client == nil || s.Config.Restarting {
 		return
 	}
-	s.Server.readSeq++
-	s.Server.stale = false
-	s.Server.dirtyDomains = DomainAll
-	s.Server.readingDomains = 0
-	s.Server.reading = false
-	s.Server.invSeq++
-	s.fetchServerDomains(DomainAll, true)
+	sv := &s.Server
+	for id, cancel := range sv.fetchCancels {
+		cancel()
+		delete(sv.fetchCancels, id)
+	}
+	sv.readSeq++
+	sv.stale = false
+	sv.dirtyDomains = DomainAll
+	sv.invSeq++
+	s.fetchServerDomainsForced(DomainAll, true, true)
 	s.markDirty(DirtyServer)
 }
 

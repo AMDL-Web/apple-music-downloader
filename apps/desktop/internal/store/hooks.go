@@ -84,6 +84,39 @@ func (s *Store) SetHooksEnabled(on bool) {
 	}()
 }
 
+// FetchHooksNow performs an immediate authoritative GET /api/v1/hooks read and
+// invokes done on the UI thread with the fresh snapshot or an error reason.
+// Used as a pre-save conflict check so delayed or blocked SSE events cannot
+// allow stale editors to silently overwrite or resurrect webhooks.
+func (s *Store) FetchHooksNow(done func(*client.Hooks, string)) {
+	c, ctx := s.client, s.ctx
+	if c == nil {
+		if done != nil {
+			done(nil, locales.StoreNotConnected())
+		}
+		return
+	}
+	go func() {
+		h, err := c.Hooks(ctx)
+		s.postIf(ctx, func() {
+			if err != nil {
+				if done != nil {
+					done(nil, Reason(err))
+				}
+				return
+			}
+			cp := h
+			s.Server.Hooks = &cp
+			s.Server.HooksErr = ""
+			s.Server.FailedDomains &^= DomainHooks
+			s.markDirty(DirtyHooks | DirtyServer)
+			if done != nil {
+				done(&cp, "")
+			}
+		})
+	}()
+}
+
 // PutHook writes the webhook name, then calls done on the UI thread with
 // the backend's reason when it refused, "" when it took the write.
 func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string)) {

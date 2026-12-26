@@ -19,6 +19,9 @@ type Records struct {
 	// album records so views whose item metadata only carries a user-saved
 	// subset count (such as Apple Library) never misclassify partial albums.
 	releaseTracks map[domain.ResourceRef]int
+	// Marks known to predate a recovery snapshot; cleared as fresh SSE events
+	// or authoritative queue reads arrive so stale marks never stick.
+	staleMarks map[domain.ResourceRef]bool
 	// gone holds the records removed since an answer named them, so a
 	// cached answer's mark of one reads as none.
 	gone map[domain.ResourceRef]bool
@@ -28,6 +31,7 @@ func (r *Records) reset() {
 	*r = Records{
 		marks:         map[domain.ResourceRef]domain.ResourceMark{},
 		releaseTracks: map[domain.ResourceRef]int{},
+		staleMarks:    map[domain.ResourceRef]bool{},
 		gone:          map[domain.ResourceRef]bool{},
 	}
 }
@@ -174,6 +178,7 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 		mark.File = old.File
 	}
 	s.Records.marks[ref] = mark
+	delete(s.Records.staleMarks, ref)
 	delete(s.Records.gone, ref)
 	if had && old == mark {
 		return
@@ -343,8 +348,10 @@ func MarkOf(r *domain.ResourceMark, song bool, tracks int) (MarkState, string) {
 		return MarkActive, r.ActiveJobID
 	case r.Paused && r.State != domain.RecordComplete:
 		return MarkPaused, ""
-	case r.State == domain.RecordComplete && r.TracksDone <= 0 && (r.TracksWanted > 0 || !r.WantedAll):
+	case r.State == domain.RecordComplete && r.TracksDone <= 0:
 		return MarkNone, ""
+	case r.Kind == domain.ResourceAlbum && r.State == domain.RecordComplete && !r.WantedAll && tracks <= 0:
+		return MarkPartial, ""
 	case r.State == domain.RecordComplete && r.TracksDone < MarkTotal(r, tracks):
 		return MarkPartial, ""
 	case r.State == domain.RecordComplete:

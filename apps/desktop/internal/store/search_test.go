@@ -223,7 +223,7 @@ func TestHitMarkReadsTheRecordWithTheNewestNews(t *testing.T) {
 	feed := func(r map[string]any) {
 		s.applyMessage(domain.DownloadFeedMessage{Type: "resource_updated", ResourceKind: domain.ResourceAlbum, ResourceID: "1", Resource: r})
 	}
-	feed(map[string]any{"state": "complete", "tracks_done": 9, "tracks_wanted": 9})
+	feed(map[string]any{"state": "complete", "tracks_done": 9, "tracks_wanted": 9, "wanted_all": true})
 	if m, _ := s.HitMark(h); m != MarkDone {
 		t.Errorf("record complete: mark %v", m)
 	}
@@ -251,7 +251,7 @@ func TestHitMarkReadsTheRecordWithTheNewestNews(t *testing.T) {
 		t.Errorf("no record: mark %v", m)
 	}
 	s.applyMessage(domain.DownloadFeedMessage{Type: "resource_updated", ResourceKind: domain.ResourceAlbum, ResourceID: "2",
-		Resource: map[string]any{"state": "complete", "tracks_done": 5, "tracks_wanted": 5}})
+		Resource: map[string]any{"state": "complete", "tracks_done": 5, "tracks_wanted": 5, "wanted_all": true}})
 	if m, _ := s.HitMark(fresh); m != MarkDone {
 		t.Errorf("record added by the feed: mark %v", m)
 	}
@@ -274,7 +274,7 @@ func TestHitMarkForgetsARecordRemovedElsewhere(t *testing.T) {
 	t.Parallel()
 	s, _ := newTestStore(t)
 	h := hit("album", "1")
-	h.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "1", State: domain.RecordComplete, TracksDone: 2, TracksWanted: 2}
+	h.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "1", State: domain.RecordComplete, TracksDone: 2, TracksWanted: 2, WantedAll: true}
 	if m, _ := s.HitMark(h); m != MarkDone {
 		t.Fatalf("before: mark %v", m)
 	}

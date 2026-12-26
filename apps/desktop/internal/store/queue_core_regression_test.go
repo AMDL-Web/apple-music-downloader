@@ -49,12 +49,12 @@ func TestStoreAcceptJobResetCountsAndLiveRunFallback(t *testing.T) {
 	})
 
 	s, settle := live(t, mux)
+	settle(func() bool { return s.Loaded })
 	rec := Record{
 		Ref:  domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"},
 		Name: "Yoru", ResolvedAt: true, ActivityAt: now,
 		Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
 	}
-	s.ApplySnapshot(client.DownloadList{})
 	s.SeedQueue([]Record{rec})
 	if s.QueueCount(TabActive) != 0 || s.QueueCount(TabDone) != 1 {
 		t.Fatalf("initial counts active=%d done=%d, want 0/1", s.QueueCount(TabActive), s.QueueCount(TabDone))

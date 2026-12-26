@@ -266,12 +266,26 @@ func (s *Store) ServerDriftEvery() time.Duration {
 // When markFull is true (initial Settings load or full non-SSE fallback),
 // Server.Read is stamped on completion.
 func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
+	s.fetchServerDomainsForced(domains, markFull, false)
+}
+
+func (s *Store) fetchServerDomainsForced(domains ServerDomain, markFull, force bool) {
 	sv := &s.Server
-	domains &^= sv.readingDomains
+	if !force {
+		domains &^= sv.readingDomains
+	}
 	if s.client == nil || domains == 0 {
 		return
 	}
 	now := s.now()
+	sv.nextFetchSeq++
+	reqID := sv.nextFetchSeq
+	for bit := uint(0); bit < 16; bit++ {
+		if domains&(ServerDomain(1)<<bit) != 0 {
+			sv.domainSeq[bit] = reqID
+			sv.domainActive[bit] = reqID
+		}
+	}
 	sv.readingDomains |= domains
 	sv.reading = sv.readingDomains != 0
 	sv.dirtyDomains &^= domains
@@ -287,11 +301,17 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 		s.rulesStaleWrites = true
 	}
 	readAccounts, accountsVer := domains&DomainAccounts != 0 && !s.accountsReading && s.accountOps == 0, s.accountsVersion
-	c, ctx := s.client, s.ctx
+	c, parentCtx := s.client, s.ctx
+	reqCtx, cancel := context.WithCancel(parentCtx)
+	if sv.fetchCancels == nil {
+		sv.fetchCancels = map[uint64]context.CancelFunc{}
+	}
+	sv.fetchCancels[reqID] = cancel
 	needPresets := domains&DomainHooks != 0 && sv.HookPresets == nil
 	needRuleCatalog := domains&DomainRules != 0 && sv.RuleCatalog == nil
 
 	go func() {
+		defer cancel()
 		var (
 			gotHealth      *client.Health
 			gotHealthEr    string
@@ -320,7 +340,7 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 		var wg sync.WaitGroup
 		read := func(fn func(context.Context)) {
 			wg.Add(1)
-			go func() { defer wg.Done(); fn(ctx) }()
+			go func() { defer wg.Done(); fn(reqCtx) }()
 		}
 		if domains&DomainHealth != 0 {
 			read(func(ctx context.Context) {
@@ -438,14 +458,36 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 		}
 		wg.Wait()
 
-		s.postIf(ctx, func() {
-			sv.readingDomains &^= domains
-			sv.reading = sv.readingDomains != 0
-			if mySeq != sv.readSeq {
+		s.postIf(parentCtx, func() {
+			delete(sv.fetchCancels, reqID)
+			sv.completedFetches++
+			var live ServerDomain
+			var activeMask ServerDomain
+			for bit := uint(0); bit < 16; bit++ {
+				mask := ServerDomain(1) << bit
+				if domains&mask != 0 {
+					if sv.domainActive[bit] == reqID {
+						sv.domainActive[bit] = 0
+					}
+					if sv.domainSeq[bit] == reqID {
+						live |= mask
+					}
+				}
+				if sv.domainActive[bit] != 0 {
+					activeMask |= mask
+				}
+			}
+			sv.readingDomains = activeMask
+			sv.reading = activeMask != 0
+			if mySeq != sv.readSeq || live == 0 {
 				// Stale is actionable again. Wake settings without publishing this read.
 				s.markDirty(DirtyServer)
 				return
 			}
+			domains = live
+			readAccounts = readAccounts && domains&DomainAccounts != 0
+			readHooks = readHooks && domains&DomainHooks != 0
+			readRules = readRules && domains&DomainRules != 0
 
 			// Drop transient disconnect snapshots that raced with an in-place
 			// backend restart so the status board never flashes "Unable to

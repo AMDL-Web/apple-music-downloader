@@ -208,6 +208,8 @@ type tabList struct {
 	// busy is set while a read is out, again when another was asked for
 	// meanwhile.
 	busy, again bool
+	readGen     uint64
+	minReadGen  uint64
 }
 
 // QueueList is what the queue lists below Up next, per tab: amdl's records
@@ -229,6 +231,8 @@ type QueueList struct {
 	counted        bool
 	countBusy      bool
 	countAgain     bool
+	countGen       uint64
+	minCountGen    uint64
 	// countsIn is set once the first read of the counts landed or failed.
 	countsIn bool
 	// ClearQueueGen increments whenever ClearQueue removes queued/running runs
@@ -1133,6 +1137,8 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 		return
 	}
 	l.busy, l.stale = true, false
+	l.readGen++
+	gen := l.readGen
 	if !l.read {
 		l.Status, l.Err = SearchLoading, ""
 		s.markDirty(DirtyQueue)
@@ -1162,6 +1168,15 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 		}
 		s.postIf(ctx, func() {
 			l.busy = false
+			if gen < l.minReadGen {
+				// Pre-recovery / superseded read: do not overwrite newer state
+				// with stale data; immediately run the queued fresh read instead.
+				if l.again {
+					l.again = false
+					q.readTab(s, t)
+				}
+				return
+			}
 			switch {
 			case err != nil && !l.read:
 				l.Status, l.Err = SearchFailed, Reason(err)
@@ -1180,11 +1195,33 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 					}
 					l.streams[i] = streams[i]
 					l.views[i]++
-					if i == streamAlbums {
+					if i != streamStations {
 						for _, row := range streams[i].items {
-							s.noteReleaseTrackCount(row.Record)
+							if row.Record == nil {
+								continue
+							}
+							if i == streamAlbums {
+								s.noteReleaseTrackCount(row.Record)
+							}
+							if s.Records.staleMarks[row.Record.Ref] {
+								s.putMark(*row.Record.Mark())
+							}
 						}
 					}
+				}
+				if t == TabAll && len(s.Records.staleMarks) > 0 {
+					// Drop any remaining pre-recovery marks whose jobs are no
+					// longer active so callers fall back to authoritative reads.
+					for ref := range s.Records.staleMarks {
+						if m, ok := s.Records.marks[ref]; ok && m.ActiveJobID != "" {
+							if j := s.byID[m.ActiveJobID]; j == nil || j.Status.IsTerminal() {
+								delete(s.Records.marks, ref)
+								s.markRecordDirty(ref)
+							}
+						}
+						delete(s.Records.staleMarks, ref)
+					}
+					s.markDirty(DirtyLibrary)
 				}
 				l.read, l.Status, l.Err = true, SearchReady, ""
 				s.bumpQueueTab(t, true)
@@ -1326,6 +1363,8 @@ func (q *QueueList) count(s *Store) {
 		return
 	}
 	q.countBusy = true
+	q.countGen++
+	gen := q.countGen
 	s.markDirty(DirtyQueue)
 	go func() {
 		var (
@@ -1376,6 +1415,13 @@ func (q *QueueList) count(s *Store) {
 		termSt := doneSt + failSt
 		s.postIf(ctx, func() {
 			q.countBusy, q.countsIn = false, true
+			if gen < q.minCountGen {
+				if q.countAgain {
+					q.countAgain = false
+					q.count(s)
+				}
+				return
+			}
 			s.noteLoaded()
 			if sumErr == nil {
 				q.Summary = &sum
@@ -1415,6 +1461,43 @@ func firstErr(was, err error) error {
 	return err
 }
 
+// reconcileRecordsAfterSnapshot refreshes open queue lists, counts, library
+// marks, and any stale pre-recovery resource marks after FollowFeed recovers
+// via a full download snapshot (which skips intermediate resource_updated SSE
+// events). Generation floors prevent pre-recovery in-flight reads from
+// overwriting newer state.
+func (s *Store) reconcileRecordsAfterSnapshot() {
+	if s.Records.staleMarks == nil {
+		s.Records.staleMarks = map[domain.ResourceRef]bool{}
+	}
+	for ref, m := range s.Records.marks {
+		s.Records.staleMarks[ref] = true
+		if m.ActiveJobID != "" {
+			if j := s.byID[m.ActiveJobID]; j == nil || j.Status.IsTerminal() {
+				m.ActiveJobID = ""
+				s.Records.marks[ref] = m
+				s.markRecordDirty(ref)
+			}
+		}
+	}
+	q := &s.Queue
+	if !q.open {
+		s.OpenQueue(TabAll)
+	} else {
+		q.minCountGen = q.countGen + 1
+		q.count(s)
+		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+			l := &q.tabs[t]
+			l.minReadGen = l.readGen + 1
+			l.stale = true
+			q.readTab(s, t)
+		}
+	}
+	s.Library.markGen++
+	s.Library.refresh(s)
+	s.markDirty(DirtyQueue | DirtyLibrary)
+}
+
 // recordsChanged reads again what shows amdl's records: the queue's lists
 // and counts, and the Library's marks.
 func (s *Store) recordsChanged() {
@@ -1423,9 +1506,11 @@ func (s *Store) recordsChanged() {
 		q.tabs[t].stale = q.tabs[t].read
 	}
 	if q.open {
+		q.minCountGen = q.countGen + 1
 		q.count(s)
 		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
 			if q.tabs[t].read {
+				q.tabs[t].minReadGen = q.tabs[t].readGen + 1
 				q.readTab(s, t)
 			}
 		}

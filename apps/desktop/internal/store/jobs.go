@@ -457,10 +457,15 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	}
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()
+	recovery := s.snapshotIn
 	defer func() {
 		s.snapshotIn = true
 		if s.client != nil {
-			s.OpenQueue(TabAll)
+			if recovery {
+				s.reconcileRecordsAfterSnapshot()
+			} else {
+				s.OpenQueue(TabAll)
+			}
 		}
 		s.noteLoaded()
 	}()
@@ -667,17 +672,28 @@ func (s *Store) upsert(dj domain.Job) *Job {
 }
 
 func isStaleNonTerminalUpdate(cur, next domain.Job) bool {
-	if !cur.Status.IsTerminal() || next.Status.IsTerminal() {
+	if cur.Status.IsTerminal() && !next.Status.IsTerminal() {
+		if !cur.UpdatedAt.IsZero() && !next.UpdatedAt.IsZero() && !next.UpdatedAt.After(cur.UpdatedAt) {
+			return true
+		}
+		if cur.FinishedAt != nil && !next.UpdatedAt.IsZero() && !next.UpdatedAt.After(*cur.FinishedAt) {
+			return true
+		}
+		if next.Status == domain.JobRunning && cur.StartedAt != nil && next.StartedAt != nil && next.StartedAt.Equal(*cur.StartedAt) {
+			return true
+		}
+		if next.Status == domain.JobQueued && next.UpdatedAt.IsZero() && (!cur.UpdatedAt.IsZero() || cur.FinishedAt != nil) {
+			return true
+		}
 		return false
 	}
-	if !cur.UpdatedAt.IsZero() && !next.UpdatedAt.IsZero() && !next.UpdatedAt.After(cur.UpdatedAt) {
-		return true
-	}
-	if cur.FinishedAt != nil && !next.UpdatedAt.IsZero() && !next.UpdatedAt.After(*cur.FinishedAt) {
-		return true
-	}
-	if next.Status == domain.JobRunning && cur.StartedAt != nil && next.StartedAt != nil && next.StartedAt.Equal(*cur.StartedAt) {
-		return true
+	if cur.Status == domain.JobRunning && next.Status == domain.JobQueued {
+		if !cur.UpdatedAt.IsZero() && !next.UpdatedAt.IsZero() && !next.UpdatedAt.After(cur.UpdatedAt) {
+			return true
+		}
+		if cur.StartedAt != nil && next.StartedAt == nil && (next.UpdatedAt.IsZero() || !next.UpdatedAt.After(cur.UpdatedAt)) {
+			return true
+		}
 	}
 	return false
 }
@@ -711,6 +727,11 @@ func upsertAffectsStructure(old, next domain.Job) bool {
 }
 
 func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
+	j, _ := s.upsertChecked(dj, fromDetail)
+	return j
+}
+
+func (s *Store) upsertChecked(dj domain.Job, fromDetail bool) (*Job, bool) {
 	j := s.byID[dj.ID]
 	structural := false
 	var prevUpdatedAt time.Time
@@ -725,7 +746,7 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 		structural = true
 	} else {
 		if isStaleNonTerminalUpdate(j.Job, dj) {
-			return j
+			return j, false
 		}
 		old := j.Job
 		prevUpdatedAt = old.UpdatedAt
@@ -753,7 +774,7 @@ func (s *Store) upsertWith(dj domain.Job, fromDetail bool) *Job {
 		s.unfollowUnlessNeeded(j.ID)
 	}
 	s.Queue.runFeedWith(s, j, false, hadPrev, prevUpdatedAt)
-	return j
+	return j, true
 }
 
 // promoteRecordDetail hands off an open synthetic RecordOnly music-video
@@ -864,18 +885,35 @@ func (s *Store) noteStatus(j *Job, fromDetail bool) {
 
 // acceptJob handles a run returned by a write, never an older feed row.
 func (s *Store) acceptJob(j domain.Job) {
+	prev := s.byID[j.ID]
+	if prev != nil && isStaleNonTerminalUpdate(prev.Job, j) {
+		return
+	}
+	hadPrev := prev != nil
+	var prevStatus domain.JobStatus
+	if hadPrev {
+		prevStatus = prev.Status
+	}
 	if s.submittedBeforeSnap != nil && j.ID != "" {
 		s.submittedBeforeSnap[j.ID] = struct{}{}
 	}
-	if prev := s.byID[j.ID]; prev == nil {
+	if !hadPrev {
 		addStatusCount(&s.Counts, j.Status)
 		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
-	} else if prev.Status != j.Status {
-		subStatusCount(&s.Counts, prev.Status)
+	} else if prevStatus != j.Status {
+		subStatusCount(&s.Counts, prevStatus)
 		addStatusCount(&s.Counts, j.Status)
 		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
 	}
-	s.upsert(j)
+	if _, accepted := s.upsertChecked(j, false); !accepted {
+		// Defensive rollback if upsertChecked ever rejects after pre-check.
+		if !hadPrev {
+			subStatusCount(&s.Counts, j.Status)
+		} else if prevStatus != j.Status {
+			subStatusCount(&s.Counts, j.Status)
+			addStatusCount(&s.Counts, prevStatus)
+		}
+	}
 }
 
 func addStatusCount(c *domain.JobStatusCounts, status domain.JobStatus) {

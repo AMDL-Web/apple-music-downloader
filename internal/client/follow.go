@@ -67,6 +67,7 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 	// resumed is set once a stream ran since the snapshot; lastDelivered
 	// tracks whether the last stream delivered at least one event.
 	haveSnapshot, hadSnapshot, resumed, lastDelivered, cursorReset := false, false, false, false, false
+	consecutive4xx := 0
 	state := func(s ConnState) {
 		if h.State != nil {
 			h.State(s)
@@ -122,6 +123,7 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 		res, err := c.Stream(ctx, "/api/v1/downloads/events", strconv.FormatInt(cursor, 10),
 			func() {
 				opened = time.Now()
+				consecutive4xx = 0
 				state(ConnState{Phase: Live})
 			},
 			func(ev Event) {
@@ -155,6 +157,13 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 		case res.Status >= 400 && res.Status < 500:
 			haveSnapshot = false
 			state(ConnState{Phase: Connecting, Err: err})
+			// Only an isolated 400/410 (e.g. expired cursor) retries immediately
+			// after re-snapshotting; 404 or repeated 4xx must back off so a
+			// missing/misconfigured events endpoint cannot spin-loop snapshots.
+			if res.Status == http.StatusNotFound || consecutive4xx > 0 {
+				sleep(ctx, retry.next())
+			}
+			consecutive4xx++
 		case res.Status == 0:
 			offline(err)
 		default:
