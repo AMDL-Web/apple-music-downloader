@@ -109,13 +109,13 @@ func TestAppleSongsShowDownloadedStateAndEmptyLinkNote(t *testing.T) {
 	}
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()
-	for _, want := range []string{"In Library", "In the queue", "No catalog link", "Add Fresh Song"} {
+	for _, want := range []string{"In Library", "In the queue", "No catalog link", "Download Fresh Song"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
 	}
-	if _, ok := tt.Find("Add Saved Song"); ok {
-		t.Errorf("already-downloaded song still offered Add")
+	if _, ok := tt.Find("Download Saved Song"); ok {
+		t.Errorf("already-downloaded song still offered Download")
 	}
 }
 
