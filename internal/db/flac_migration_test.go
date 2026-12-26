@@ -446,6 +446,64 @@ func TestResetAllWithFallbackMainDoneALACStillResetsGivenUpSecondaryEC3(t *testi
 	}
 }
 
+// R5 counterexample: When main has QualityPriority ["ec3", "alac"], fell back
+// to ALAC, secondary EC3 is done, and main's file goes missing on disk,
+// ResetFiles(AudioMissing) and a subsequent retry after transient failure must
+// NOT falsely return ErrQualityPresent.
+func TestResetMissingFallbackMainWithDoneSecondaryEC3(t *testing.T) {
+	t.Parallel()
+	s, ctx, stamp := openStore(t), t.Context(), now()
+	_, err := s.AddAlbum(ctx, AlbumAdd{ID: "alb_fb_miss", SongIDs: []string{"s1"}, Source: domain.SourceManual, Now: stamp})
+	must(t, err)
+	if _, err := s.ResetFiles(ctx, FileReset{
+		Kind: domain.ResourceAlbum, ID: "alb_fb_miss", SongIDs: []string{"s1"},
+		Slot: domain.SlotMain, QualityPriority: []string{"ec3", "alac"}, Now: stamp,
+	}); err != nil {
+		t.Fatalf("set main priority [ec3 alac]: %v", err)
+	}
+	must(t, s.MarkFileDone(ctx, mainSlot(domain.ResourceAlbum, "alb_fb_miss", "s1"), FileOutcome{
+		Path: "/music/s1-alac.m4a", Codec: "alac", FileSize: 1000, Now: stamp.Add(time.Minute),
+	}))
+	must(t, s.RequestSlots(ctx, domain.ResourceAlbum, "alb_fb_miss", []string{"s1"}, "ec3", stamp.Add(2*time.Minute)))
+	must(t, s.MarkFileDone(ctx, domain.FileKey{
+		OwnerKind: domain.ResourceAlbum, OwnerID: "alb_fb_miss", SongID: "s1", Slot: "ec3",
+	}, FileOutcome{
+		Path: "/music/s1-ec3.m4a", Codec: "ec3", FileSize: 900, Now: stamp.Add(3 * time.Minute),
+	}))
+
+	// Main file disappears on disk -> AudioMissing.
+	if ok, err := s.MarkFileMissing(ctx, mainSlot(domain.ResourceAlbum, "alb_fb_miss", "s1"), stamp.Add(4*time.Minute)); !ok || err != nil {
+		t.Fatalf("MarkFileMissing(main) = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// Resetting AudioMissing (both main-only and joint) must succeed with n=1, err=nil.
+	n, err := s.ResetFiles(ctx, FileReset{
+		Kind:   domain.ResourceAlbum,
+		ID:     "alb_fb_miss",
+		States: []domain.AudioState{domain.AudioMissing},
+		Now:    stamp.Add(5 * time.Minute),
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("ResetFiles(AudioMissing) on fallback main(alac) + done sec(ec3) = (%d, %v), want (1, nil)", n, err)
+	}
+
+	// If the redownload transiently fails (AudioFailed), retrying must also succeed.
+	if _, err := s.MarkFileFailed(ctx, mainSlot(domain.ResourceAlbum, "alb_fb_miss", "s1"), FileFailure{
+		Error: "transient network error", RunID: "run-retry", GiveUpAfter: 3, Now: stamp.Add(6 * time.Minute),
+	}); err != nil {
+		t.Fatalf("MarkFileFailed(main): %v", err)
+	}
+	n, err = s.ResetFiles(ctx, FileReset{
+		Kind:   domain.ResourceAlbum,
+		ID:     "alb_fb_miss",
+		States: []domain.AudioState{domain.AudioFailed, domain.AudioGivenUp},
+		Now:    stamp.Add(7 * time.Minute),
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("ResetFiles(AudioFailed) on fallback main(alac) + done sec(ec3) = (%d, %v), want (1, nil)", n, err)
+	}
+}
+
 // N1 regression: FilesVersion tracks external mutations separately from upgrade
 // writes in O(1) memory and persists monotonically across Store reopens.
 func TestStoreFilesVersionDistinguishesExternalAndUpgradeWrites(t *testing.T) {

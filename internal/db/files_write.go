@@ -611,6 +611,22 @@ func firstQualityPriority(raw string) string {
 	return ""
 }
 
+func qualityPriorityContains(raw, codec string) bool {
+	if raw == "" || codec == "" {
+		return false
+	}
+	var prio []string
+	if json.Unmarshal([]byte(raw), &prio) != nil {
+		return false
+	}
+	for _, p := range prio {
+		if codecOverlapsSlot(p, codec, codec) {
+			return true
+		}
+	}
+	return false
+}
+
 // ResetFiles sets the selected slots pending with no failures, keeping their
 // stored paths so a re-download replaces the file where it is. A record with
 // a queued or running run is refused with ErrRunActive. It returns the number
@@ -705,11 +721,14 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			switch {
 			case mainSlotSnap.willReset && len(r.QualityPriority) > 0:
 				mainTarget = r.QualityPriority[0]
-			case mainSlotSnap.state == domain.AudioDone && mainSlotSnap.codec != "":
-				// When main is already done and no new QualityPriority is
-				// requested (including ResetAll), main's occupied codec is its
-				// actual landed audio_codec (e.g. alac after fallback from
-				// [ec3, alac]), not the unattained head of its priority list.
+			case mainSlotSnap.codec != "" && mainSlotSnap.state != domain.AudioUnavailable &&
+				(mainSlotSnap.state == domain.AudioDone || mainSlotSnap.state == domain.AudioMissing || qualityPriorityContains(mainSlotSnap.prioRaw, mainSlotSnap.codec)):
+				// When main already landed a codec (done, missing on disk after
+				// finishing, or retrying a previously landed fallback codec still
+				// permitted by its priority list) and no new QualityPriority is
+				// requested, main's occupied codec is its actual landed audio_codec
+				// (e.g. alac after fallback from [ec3, alac]), not the unattained
+				// head of its priority list.
 				mainTarget = mainSlotSnap.codec
 			default:
 				mainTarget = firstQualityPriority(mainSlotSnap.prioRaw)
