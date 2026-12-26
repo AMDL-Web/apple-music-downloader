@@ -952,12 +952,12 @@ func (a *App) settingsNavigation(available func() bool) {
 	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
 		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
 		ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			nav := ui.ScrollView().Key("settings-nav").Role(ui.RoleNavigation).Label(locales.NavSettings()).FocusGroup(ui.Vertical).Style(
+			nav := ui.ScrollView().Key("settings-nav").Style(
 				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 			).TrackScroll(navSt)
 			a.bindScrollbar(nav)
 			nav.Children(func() {
-				ui.Column().Style(style.Padding(navPadTop, 10, navPadBottom, 10), style.Gap(2)).Children(func() {
+				ui.Column().Role(ui.RoleNavigation).Label(locales.NavSettings()).FocusGroup(ui.Vertical).Style(style.Padding(navPadTop, 10, navPadBottom, 10), style.Gap(2)).Children(func() {
 					settingsGroups(available, func(group settingsNavGroup) {
 						if group.title != nil {
 							ui.Text(group.title()).Role(ui.RoleHeading).Level(2).Style(

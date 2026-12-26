@@ -740,6 +740,7 @@ func ruleVariables(key string, in *ui.TextInputElement, action outputrule.Action
 func ruleSelect(key, title, value string, options []string, name func(string) string, change func(string)) ui.Element {
 	v := ui.NewSignal(value)
 	sel := ui.SelectBase(v)
+	currentLabel := func() string { return name(v.Get()) }
 	trigger := sel.Trigger.Key(key).Label(title).Style(
 		style.Height(32), style.Padding(0, 10, 0, 10), style.Gap(8),
 		style.Radius(radiusControl), style.Background(adaptiveInk.Raise2), style.BorderWidth(1),
@@ -750,8 +751,9 @@ func ruleSelect(key, title, value string, options []string, name func(string) st
 			return adaptiveInk.Line2
 		}),
 		style.Align(style.Center), style.Justify(style.SpaceBetween), style.Cursor(style.CursorPointer))
+	bindSelectA11y(trigger, title, sel.Open, currentLabel)
 	trigger.Children(func() {
-		ui.Text(func() string { return name(v.Get()) }).Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.Ellipsis("…"))
+		ui.Text(currentLabel).Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.Ellipsis("…"))
 		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
 	})
 	sel.Popup(func(panel ui.Element) {

@@ -293,6 +293,33 @@ func settingsSelect(key, title string, width float32, curSig *ui.Signal[string],
 	return settingsSelectOptions(key, title, width, curSig, ui.SelectBase(curSig), func() []settingsChoice { return choices })
 }
 
+// bindSelectA11y attaches live Value, PopupListBox semantics, and selection
+// change announcements to any SelectBase/SelectBaseOpen trigger without
+// interfering with caller OnChange handlers.
+func bindSelectA11y(trigger ui.Element, title string, openFn func() bool, currentLabel func() string) {
+	c := ui.Current()
+	trigger.Value(currentLabel).HasPopup(ui.PopupListBox)
+	var before string
+	wasOpen := false
+	ui.Watch(openFn, func(open, prev bool) {
+		if open {
+			wasOpen = true
+			before = ui.Untrack(currentLabel)
+			return
+		}
+		if prev && wasOpen {
+			wasOpen = false
+			if next := ui.Untrack(currentLabel); next != "" && next != before {
+				if title != "" {
+					c.Announce(title + ": " + next)
+				} else {
+					c.Announce(next)
+				}
+			}
+		}
+	})
+}
+
 func settingsSelectTrigger(key, title string, width float32, sel *ui.SelectParts[string], currentLabel func() string) ui.Element {
 	widthAttr := style.Dynamic(func() style.Attr {
 		switch {
@@ -323,6 +350,7 @@ func settingsSelectTrigger(key, title string, width float32, sel *ui.SelectParts
 		style.Align(style.Center), style.Justify(style.SpaceBetween),
 		stPointerCursor,
 	)
+	bindSelectA11y(trigger, title, sel.Open, currentLabel)
 	trigger.Children(func() {
 		ui.Text(currentLabel).TooltipTruncated().Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
 		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
