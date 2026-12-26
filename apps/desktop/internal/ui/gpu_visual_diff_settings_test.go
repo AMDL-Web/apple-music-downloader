@@ -78,7 +78,7 @@ func checkGPUDiffSettingsArrival(a *App, tt *ui.Tester, pg settingsPage) gpuDiff
 			continue
 		}
 		switch n.Role {
-		case ui.RoleDialog:
+		case ui.RoleDialog, ui.RoleAlertDialog:
 			hasMod = true
 		case ui.RoleScroll:
 			if !hasNav && n.Bounds.W <= settingsNavWidth+2 {

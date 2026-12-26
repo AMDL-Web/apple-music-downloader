@@ -461,7 +461,88 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 	}, slices.Equal)
 
 	ui.Box().Key("album-area").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-		list := ui.List(rows, func(r albumRow) string { return r.key }, func(r albumRow, _ ui.ListRow) {
+		listCtx := ui.Current()
+		rowEls := map[string]ui.Element{}
+		keptIdx := -1
+		pendingKey := ""
+		var pendingSeq uint64
+		var list *ui.ListElement[albumRow, string]
+		keepFn := func() []int {
+			if keptIdx >= 0 && keptIdx < len(ui.Untrack(rows.Get)) {
+				return []int{keptIdx}
+			}
+			return nil
+		}
+		focusRow := func(targetIdx int) {
+			cur := ui.Untrack(rows.Get)
+			if targetIdx < 0 || targetIdx >= len(cur) {
+				return
+			}
+			keptIdx = targetIdx
+			if list != nil {
+				list.Keep(keepFn)
+				list.ScrollTo(targetIdx, 0)
+			}
+			tk := cur[targetIdx].key
+			if el, ok := rowEls[tk]; ok && el.Valid() {
+				pendingKey = ""
+				el.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+				return
+			}
+			pendingKey = tk
+			pendingSeq = a.inputSeq
+		}
+		stepTrack := func(fromIdx, delta int) {
+			cur := ui.Untrack(rows.Get)
+			for i := fromIdx + delta; i >= 0 && i < len(cur); i += delta {
+				if cur[i].trackIdx >= 0 {
+					focusRow(i)
+					return
+				}
+			}
+		}
+		edgeTrack := func(last bool) {
+			cur := ui.Untrack(rows.Get)
+			if last {
+				for i := len(cur) - 1; i >= 0; i-- {
+					if cur[i].trackIdx >= 0 {
+						focusRow(i)
+						return
+					}
+				}
+				return
+			}
+			for i := range cur {
+				if cur[i].trackIdx >= 0 {
+					focusRow(i)
+					return
+				}
+			}
+		}
+		list = ui.List(rows, func(r albumRow) string { return r.key }, func(r albumRow, lr ui.ListRow) {
+			rowEl := lr.Element()
+			if r.trackIdx < 0 {
+				rowEl.TabStop(false)
+			} else {
+				rowEl.Focusable()
+				rowEls[r.key] = rowEl
+				ui.OnCleanup(func() {
+					if cur, ok := rowEls[r.key]; ok && cur == rowEl {
+						delete(rowEls, r.key)
+					}
+				})
+				if pendingKey == r.key {
+					wantSeq := pendingSeq
+					pendingKey = ""
+					if a.Screen == ScreenAlbum && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+						afterNextFrame(func() {
+							if a.Screen == ScreenAlbum && rowEl.Valid() && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+								rowEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+							}
+						})
+					}
+				}
+			}
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, scrollGutter, 0, 0)).Children(func() {
 				if r.trackIdx < 0 {
 					top := float32(18)
@@ -512,6 +593,55 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 					}
 					return client.AlbumTrack{ID: r.trackID}
 				}
+				rowEl.OnKey(func(k ui.KeyEvent) bool {
+					if k.Mods != 0 {
+						return false
+					}
+					switch k.Key {
+					case ui.KeyDown:
+						stepTrack(lr.Index(), 1)
+						return true
+					case ui.KeyUp:
+						stepTrack(lr.Index(), -1)
+						return true
+					case ui.KeyHome:
+						edgeTrack(false)
+						return true
+					case ui.KeyEnd:
+						edgeTrack(true)
+						return true
+					case ui.KeyEnter:
+						if !rowEl.Focused() {
+							return false
+						}
+						if a.Player != nil {
+							t := ui.Untrack(lookupTrack)
+							restricted := albumTrackRightsRestricted(t, nil)
+							if t.Kind == "music-video" {
+								if a.Player.CanPlayVideo() && !restricted {
+									a.playAlbum(r.trackIdx)
+								}
+							} else if a.Player.Enabled() && isPlayableAlbumTrack(t) && !restricted {
+								entry := albumEntry(s.Search.Album.ID, r.trackIdx)
+								if a.Player.matchesTrack(t.ID, entry, a.isFirstAlbumTrackOccurrence(r.trackIdx, t.ID)) {
+									a.Player.toggle()
+								} else {
+									a.playAlbum(r.trackIdx)
+								}
+							}
+						}
+						return true
+					case ui.KeySpace:
+						if !rowEl.Focused() {
+							return false
+						}
+						if !k.Repeat && a.Player != nil && a.Player.active() {
+							a.Player.toggle()
+						}
+						return true
+					}
+					return false
+				})
 				initial := ui.Untrack(lookupTrack)
 				a.trackLine(live, initial, func() client.AlbumTrack {
 					t := lookupTrack()
@@ -522,6 +652,7 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 				}, r.key, r.trackIdx, accent, bar)
 			})
 		}).EstimatedRowHeight(trackRowHeight)
+		list.Keep(keepFn)
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("album").TrackScroll(st)
 		if a.PageMotion {
 			list.Overscan(0)

@@ -31,7 +31,9 @@ func (a *App) upgradeProgressSlot() {
 				style.Cursor(style.CursorPointer),
 			)
 			paintSideFill(btn, adaptiveInk.AccentSoft, adaptiveInk.Track)
+			a.bindReturnFocus("sidebar-upgrade-slot", btn)
 			btn.OnClick(func() {
+				a.rememberSetupReturn("sidebar-upgrade-slot", btn.FocusVisible())
 				if t := a.sidebarUpgradeTool(); t != nil {
 					a.OpenUpgradeToolGuide(t.ID, false)
 					return

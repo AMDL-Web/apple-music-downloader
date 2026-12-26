@@ -1563,6 +1563,8 @@ func gpuDiffRoleName(r ui.AccessRole) string {
 		return "image"
 	case ui.RoleDialog:
 		return "dialog"
+	case ui.RoleAlertDialog:
+		return "alertdialog"
 	case ui.RoleHeading:
 		return "heading"
 	case ui.RoleRegion:

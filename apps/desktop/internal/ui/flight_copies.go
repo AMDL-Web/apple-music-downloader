@@ -40,7 +40,7 @@ func (a *App) flightCopies() {
 		_ = a.sig.fly.Get()
 		return f.moving
 	}, func() {
-		over := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true)
+		over := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.ZIndex(2)).PassThrough(true)
 		origin := func() ui.Rect {
 			o := over.LayoutBounds()
 			if f.growing() {

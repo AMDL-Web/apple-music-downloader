@@ -77,6 +77,32 @@ func (a *App) screens(page func() float32) {
 			l.Children(func() {
 				a.inScreen(u, func() { a.screen(u, page) })
 			})
+			ui.AfterFrame(func() {
+				if a.Screen != u || a.fly.moving || a.pendingDetailReturn == nil || a.pendingDetailReturnTo != u {
+					return
+				}
+				ret := *a.pendingDetailReturn
+				a.pendingDetailReturn = nil
+				if a.inputSeq != ret.seq || c.FocusInOverlay() {
+					return
+				}
+				if u == ScreenHome && ret.hitKey != "" && ret.keyed {
+					a.searchSel = ret.hitKey
+					a.searchKeyed = true
+					a.requestGridFocus()
+					return
+				}
+				opts := ui.FocusOptions{PreventScroll: true, FocusVisible: ret.keyed, NoRing: !ret.keyed}
+				if ret.el.Valid() {
+					ret.el.Focus(opts)
+					if ret.el.Focused() {
+						return
+					}
+				}
+				if nav, ok := a.sidebarNavEl[u]; ok && nav.Valid() {
+					nav.Focus(opts)
+				}
+			})
 		})
 	})
 

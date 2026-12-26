@@ -307,6 +307,7 @@ func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *tit
 			})
 			ui.Box().Key("content").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
 				bar := c.TitleBar()
+				a.titleBar(sideWidth, func() bool { return true }, tc)
 				ui.Box().Style(
 					style.Position(style.Absolute),
 					style.Top(func() style.Length {
@@ -320,7 +321,6 @@ func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *tit
 					ui.Column().Key(screenLayer(ScreenAlbum)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).
 						Children(func() { a.albumScreen(ui.Untrack(page)) })
 				})
-				a.titleBar(sideWidth, func() bool { return true }, tc)
 			})
 		})
 	})

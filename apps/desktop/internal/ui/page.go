@@ -340,50 +340,17 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 			a.albumScreenMobile(c, layoutFn, hcLive)
 			return
 		}
-		// The head is as tall whatever its title (collectionHero), so the lower
-		// panel is placed under it, and built first: absolute layers paint in
-		// the order they are built, and the head's parts fly over the panel.
-		// Opaque, so the backdrop, which lights the head, ends under it.
-		lower := ui.Row().Style(
-			style.Position(style.Absolute),
-			style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
-			style.Left(0), style.Right(0), style.Bottom(0),
-			style.Align(style.Stretch),
-			style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
-		).Label(locales.AlbumTracksLabel())
-		a.flyPanel(lower)
-		lower.Children(func() {
-			rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
-			a.flyRows(rows)
-			rows.Children(func() {
-				a.pageTracks(hcLive.accent.Get)
-				ui.DynamicOn(func() string {
-					_ = a.sig.revJobStatus.Get()
-					if j := s.Detail(); j != nil {
-						return j.ID
-					}
-					return ""
-				}, func(jobID string) {
-					if jobID == "" {
-						return
-					}
-					a.activity(jobID, func() float32 {
-						if a.pageWidth() < 1000 {
-							return 240
-						}
-						return 280
-					})
-				})
-			})
-		})
-
+		// Build the hero before the lower panel so DOM, accessibility, and Tab
+		// traversal follow visual top-to-bottom order (TitleBar -> Hero -> Tracks),
+		// while ZIndex(1) keeps hero parts painting above the lower panel during
+		// flights.
 		type pageHeroMountKey struct {
 			albumID string
 			jobID   string
 			compact bool
 		}
 
-		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0)).Children(func() {
+		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.ZIndex(1)).Children(func() {
 			ui.DynamicOn(func() pageHeroMountKey {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revAlbum.Get()
@@ -464,6 +431,39 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 					a.pageBand(layoutFn, hcLive)
 				}
 				a.collectionHero(layoutFn, hcLive, specFn, coverFn, bandFn)
+			})
+		})
+
+		lower := ui.Row().Style(
+			style.Position(style.Absolute),
+			style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
+			style.Left(0), style.Right(0), style.Bottom(0),
+			style.Align(style.Stretch),
+			style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
+		).Label(locales.AlbumTracksLabel())
+		a.flyPanel(lower)
+		lower.Children(func() {
+			rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
+			a.flyRows(rows)
+			rows.Children(func() {
+				a.pageTracks(hcLive.accent.Get)
+				ui.DynamicOn(func() string {
+					_ = a.sig.revJobStatus.Get()
+					if j := s.Detail(); j != nil {
+						return j.ID
+					}
+					return ""
+				}, func(jobID string) {
+					if jobID == "" {
+						return
+					}
+					a.activity(jobID, func() float32 {
+						if a.pageWidth() < 1000 {
+							return 240
+						}
+						return 280
+					})
+				})
 			})
 		})
 		a.flightCopies()

@@ -67,8 +67,19 @@ func (a *App) lyricOptions(detail *ui.Signal[string], open *ui.Signal[bool]) ui.
 	glassRow().Hidden(func() bool { return hidden() && visible() == 0 }).IgnoreInput(hidden).AccessHidden(hidden).
 		Style(ui.LiveOpacity(visible), ui.LivePose(func() s.Transform { return s.Transform{X: (1 - visible()) * 8} })).Children(func() {
 		sel := ui.SelectBaseOpen(effective, open)
+		currentLabel := func() string {
+			switch effective.Get() {
+			case "pronunciation":
+				return locales.PlayerPronunciation()
+			case "translation":
+				return locales.PlayerTranslation()
+			default:
+				return locales.PlayerOff()
+			}
+		}
 		on := func() bool { return open.Get() || effective.Get() != "" }
 		trigger = styleDeckTool(sel.Trigger.Key("player-lyric-detail").Label(locales.PlayerLyricDetail()), icLyricDetail, on)
+		bindSelectA11y(trigger, locales.PlayerLyricDetail(), sel.Open, currentLabel)
 		trigger.OnChange(func() {
 			chosen := effective.Peek()
 			detail.Set(chosen)

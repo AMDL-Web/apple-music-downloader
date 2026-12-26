@@ -278,8 +278,8 @@ func TestHomeSearchKeysArtistFlowAndLinkSubmit(t *testing.T) {
 		tt.Frame()
 		tt.Key(0, ui.KeyDown)
 		tt.Frame()
-		if a.searchSel != "album:Rel-00" || tt.Focused(fieldLabel) || !a.gridFocus.Focused() {
-			t.Fatalf("Down in direct artist: sel=%q field=%v grid=%v", a.searchSel, tt.Focused(fieldLabel), a.gridFocus.Focused())
+		if a.searchSel != "album:Rel-00" || tt.Focused(fieldLabel) || !a.resultsGridFocused() {
+			t.Fatalf("Down in direct artist: sel=%q field=%v grid=%v", a.searchSel, tt.Focused(fieldLabel), a.resultsGridFocused())
 		}
 		tt.Key(ui.Cmd, ui.KeyL)
 		a.searchSel = ""
@@ -314,8 +314,8 @@ func TestHomeSearchKeysArtistFlowAndLinkSubmit(t *testing.T) {
 		}
 		tt.Key(0, ui.KeyDown)
 		tt.Frame()
-		if a.searchSel != "album:Single-00" || !a.gridFocus.Focused() {
-			t.Fatalf("Down from shelf pill: sel=%q grid=%v", a.searchSel, a.gridFocus.Focused())
+		if a.searchSel != "album:Single-00" || !a.resultsGridFocused() {
+			t.Fatalf("Down from shelf pill: sel=%q grid=%v", a.searchSel, a.resultsGridFocused())
 		}
 		mustClick(t, tt, "Singles & EPs")
 		tt.Frame()
