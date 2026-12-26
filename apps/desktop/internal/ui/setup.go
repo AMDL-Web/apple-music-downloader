@@ -256,6 +256,23 @@ func (a *App) setupScreen() {
 				return
 			}
 		}
+		// On first-run subpages, Esc steps back to the parent choice instead of
+		// stranding the user in remote server or remote wrapper entry.
+		if f.first && !a.upgradePipelineActive() {
+			if f.mode == mode.Remote && !a.Demo {
+				f.mode = mode.Standalone
+				a.Sync()
+				return
+			}
+			if f.remoteWrapperMode {
+				f.remoteWrapperMode = false
+				f.rwSaving = false
+				f.rwSeq++
+				f.rwErr = ""
+				a.Sync()
+				return
+			}
+		}
 		if !f.first && !a.upgradeWizardLocked() {
 			a.closeSetup()
 		}
@@ -545,6 +562,15 @@ func (a *App) setupModeFootnote() {
 		}
 		var items []setupFootItem
 		if fk.mode == mode.Remote {
+			if f.first {
+				items = append(items, setupFootItem{
+					key:   "setup-finish-later",
+					label: locales.SetupFinishLater(),
+					onClick: func() {
+						a.finishFirstSetup()
+					},
+				})
+			}
 			items = append(items, setupFootItem{
 				key:   "setup-switch-" + string(mode.Standalone),
 				label: locales.SetupUseLocalLink(),

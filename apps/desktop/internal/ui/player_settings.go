@@ -17,10 +17,19 @@ import (
 )
 
 func (a *App) playerSettings() {
+	c := ui.Current()
 	p := a.Player
-	ui.Effect(func() {
-		if a.set.pageSig.Get() == "playback" && p.Inspect != nil {
-			p.Inspect("inspect")
+	triggerInspect := func() {
+		if p.Inspect != nil {
+			c.Post(func() { p.Inspect("inspect") })
+		}
+	}
+	if ui.Untrack(a.set.pageSig.Get) == "playback" {
+		triggerInspect()
+	}
+	ui.Watch(a.set.pageSig.Get, func(page, prev string) {
+		if page == "playback" && prev != "playback" {
+			triggerInspect()
 		}
 	})
 	ui.Column().Style(s.Gap(14), a.revealMotion()).Children(func() {

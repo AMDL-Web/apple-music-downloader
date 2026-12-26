@@ -67,7 +67,7 @@ func (a *App) musicVideoSettings() {
 				return
 			}
 			skeletonCard().Style(s.Radius(radiusTile), s.Gap(12)).Children(func() {
-				pulse := skeletonPulse()
+				pulse := a.settingsSkeletonPulse("music_video")
 				for i := range 4 {
 					ui.Box().Key(i).Style(
 						s.Height(14), s.Width(s.Percent(float32(42+9*(i%3)))),

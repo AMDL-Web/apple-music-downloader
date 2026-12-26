@@ -201,13 +201,26 @@ type tabList struct {
 	Status      SearchStatus
 	Err         string
 	// More is the next page being read, or the last that failed.
-	More PageState
+	More       PageState
+	moreGen    uint64
+	moreStream int
 	// views count the fresh reads of each stream that landed, so a next
 	// page read before one is dropped.
 	views [streamCount]int
 	// busy is set while a read is out, again when another was asked for
 	// meanwhile.
 	busy, again bool
+	readGen     uint64
+	minReadGen  uint64
+}
+
+func (l *tabList) cancelMoreLoading() bool {
+	if l.More != PageLoading {
+		return false
+	}
+	l.More = PageIdle
+	l.moreGen++
+	return true
 }
 
 // QueueList is what the queue lists below Up next, per tab: amdl's records
@@ -229,11 +242,16 @@ type QueueList struct {
 	counted        bool
 	countBusy      bool
 	countAgain     bool
+	countGen       uint64
+	minCountGen    uint64
 	// countsIn is set once the first read of the counts landed or failed.
-	countsIn   bool
-	open       bool
-	byRef      map[domain.ResourceRef]*Record
-	byRefValid bool
+	countsIn bool
+	// ClearQueueGen increments whenever ClearQueue removes queued/running runs
+	// so the queue view can clamp/reset its scroll offset cleanly.
+	ClearQueueGen uint64
+	open          bool
+	byRef         map[domain.ResourceRef]*Record
+	byRefValid    bool
 }
 
 func (q *QueueList) reset() { *q = QueueList{} }
@@ -334,13 +352,13 @@ func (s *Store) QueueClearCounts() ClearCounts {
 // ClearQueue asks the backend to clear queued downloads (and running ones when
 // includeRunning is true), then refreshes queue counts and lists.
 func (s *Store) ClearQueue(includeRunning bool) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		res, err := c.ClearQueue(ctx, client.ClearQueueRequest{IncludeRunning: includeRunning})
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				s.setNotice(err.Error(), true)
 				return
@@ -352,6 +370,8 @@ func (s *Store) ClearQueue(includeRunning bool) {
 			if total == 0 {
 				s.setNotice(locales.StoreNothingToClear(), false)
 			} else {
+				s.Queue.ClearQueueGen++
+				s.markDirty(DirtyQueue)
 				s.setNotice(locales.StoreClearedQueue(total), false)
 			}
 			s.recordsChanged()
@@ -362,13 +382,13 @@ func (s *Store) ClearQueue(includeRunning bool) {
 // ClearHistory asks the backend to remove non-active download history matching
 // scope ("completed", "failed" or "all"), then refreshes queue counts and lists.
 func (s *Store) ClearHistory(scope string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		res, err := c.ClearDownloads(ctx, scope)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				s.setNotice(err.Error(), true)
 				return
@@ -470,6 +490,7 @@ func (s *Store) applyClearedHistory(scope string) {
 			continue
 		}
 		delete(s.byID, j.ID)
+		s.batch.forget(j.ID)
 		s.Search.gone[j.ID] = true
 		delete(s.Selection, j.ID)
 		delete(s.notified, j.ID)
@@ -551,13 +572,16 @@ func (s *Store) applyClearedHistory(scope string) {
 	switch scope {
 	case "all":
 		q.done, q.failed, q.history, q.stationTerm = 0, 0, 0, 0
+		s.batch.clearDone()
 	case "completed":
 		q.history = max(0, q.history-q.done)
 		q.done = 0
+		s.batch.clearDone()
 	case "failed":
 		q.history = max(0, q.history-q.failed)
 		q.failed = 0
 	}
+	s.batch.resetIfIdle(s.Count(TabActive))
 	s.dirty.AllJobs = true
 	s.markDirty(DirtyJobs | DirtyJobStatus | DirtyQueue | DirtyRecords | DirtySummary | DirtyLibrary)
 	s.bumpJobs()
@@ -778,17 +802,28 @@ func (q *QueueList) FindRun(id string) *Job {
 
 // LiveRun is the queued or running run of record r the store holds, or
 // nil: by the record's newest mark, which a download or reset sets before
-// the feed sends the record.
+// the feed sends the record, with a fallback scan of live jobs by ResourceRef
+// so stale marks during SSE drops never duplicate a row in Up next and Earlier.
 func (s *Store) LiveRun(r *Record) *Job {
 	if r == nil {
 		return nil
 	}
-	id := r.ActiveJobID
-	if m, ok := s.Records.marks[r.Ref]; ok {
-		id = m.ActiveJobID
+	if m, ok := s.Records.marks[r.Ref]; ok && m.ActiveJobID != "" {
+		if j := s.byID[m.ActiveJobID]; j != nil && !j.Status.IsTerminal() {
+			return j
+		}
 	}
-	if j := s.byID[id]; id != "" && j != nil && !j.Status.IsTerminal() {
-		return j
+	if r.ActiveJobID != "" {
+		if j := s.byID[r.ActiveJobID]; j != nil && !j.Status.IsTerminal() {
+			return j
+		}
+	}
+	if r.Ref.Kind != "" && r.Ref.ID != "" {
+		for _, j := range s.Jobs {
+			if !j.Status.IsTerminal() && j.ResourceKind == r.Ref.Kind && j.ResourceID == r.Ref.ID {
+				return j
+			}
+		}
 	}
 	return nil
 }
@@ -969,62 +1004,139 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 	if id == "" && r.VideoFile != nil {
 		id = r.VideoFile.LastJobID
 	}
+	if id != "" && s.isJobDeleted(id) {
+		id = ""
+	}
 	j := s.Job(id)
 	if id == "" {
 		j = s.LastRun(ref)
 	}
 	if j != nil {
-		done(j)
+		if done != nil {
+			done(j)
+		}
 		return
 	}
 	if ref.Kind == "" || ref.ID == "" {
 		return
 	}
 	if s.client == nil {
-		if ref.Kind == domain.ResourceMusicVideo {
+		if ref.Kind == domain.ResourceMusicVideo && done != nil {
 			done(s.openVideoRecordJob(r, nil))
 		}
 		return
 	}
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch, startedSnapSeq := s.client, s.ctx, s.dbEpoch, s.snapshotSeq
 	recCopy := *r
+	finishFallback := func(detail *client.MusicVideoDetail) {
+		if done == nil {
+			return
+		}
+		if ref.Kind == domain.ResourceMusicVideo && !s.Records.gone[ref] {
+			done(s.openVideoRecordJob(&recCopy, detail))
+			return
+		}
+		done(nil)
+	}
 	go func() {
 		if id != "" {
 			d, err := c.Download(ctx, id)
 			if err == nil {
 				s.postIf(ctx, func() {
-					s.applyDetail(id, d)
-					done(s.Job(id))
+					if s.dbEpoch != epoch {
+						if done != nil {
+							done(nil)
+						}
+						return
+					}
+					s.applyDetailFrom(id, d, startedSnapSeq)
+					if got := s.Job(id); got != nil {
+						if done != nil {
+							done(got)
+						}
+						return
+					}
+					finishFallback(nil)
 				})
 				return
 			}
 			var apiErr *client.APIError
 			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
-				s.postIf(ctx, func() { s.setNotice(Reason(err), true) })
+				s.postIf(ctx, func() {
+					if s.dbEpoch != epoch {
+						if done != nil {
+							done(nil)
+						}
+						return
+					}
+					s.setNotice(Reason(err), true)
+					if done != nil {
+						done(nil)
+					}
+				})
 				return
 			}
 		}
 		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
 		if err == nil && len(l.Downloads) > 0 {
 			s.postIf(ctx, func() {
-				done(s.upsertWith(l.Downloads[0], false))
+				if s.dbEpoch != epoch {
+					if done != nil {
+						done(nil)
+					}
+					return
+				}
+				dj := l.Downloads[0]
+				if s.byID[dj.ID] == nil && s.completeSnapshotSeq > startedSnapSeq {
+					finishFallback(nil)
+					return
+				}
+				if got := s.upsertWith(dj, false); got != nil {
+					if done != nil {
+						done(got)
+					}
+					return
+				}
+				finishFallback(nil)
 			})
 			return
 		}
 		if err != nil {
-			s.postIf(ctx, func() { s.setNotice(Reason(err), true) })
+			s.postIf(ctx, func() {
+				if s.dbEpoch != epoch {
+					if done != nil {
+						done(nil)
+					}
+					return
+				}
+				s.setNotice(Reason(err), true)
+				if done != nil {
+					done(nil)
+				}
+			})
 			return
 		}
 		if ref.Kind != domain.ResourceMusicVideo {
+			s.postIf(ctx, func() {
+				if done != nil {
+					done(nil)
+				}
+			})
 			return
 		}
 		detail, detailErr := c.LibraryMusicVideo(ctx, ref.ID)
 		s.postIf(ctx, func() {
-			if detailErr != nil {
-				done(s.openVideoRecordJob(&recCopy, nil))
+			if s.dbEpoch != epoch {
+				if done != nil {
+					done(nil)
+				}
 				return
 			}
-			done(s.openVideoRecordJob(&recCopy, &detail))
+			if detailErr != nil {
+				finishFallback(nil)
+				return
+			}
+			finishFallback(&detail)
 		})
 	}()
 }
@@ -1049,33 +1161,74 @@ func (s *Store) MoreQueue(t Tab) {
 	}
 	st := &l.streams[pick]
 	offset := len(st.items)
+	l.moreGen++
+	mgen := l.moreGen
+	l.moreStream = pick
 	l.More, st.want = PageLoading, offset+queuePage
 	s.markDirty(DirtyQueue)
-	c, ctx, view := s.client, s.ctx, l.views[pick]
+	c, ctx, epoch, view := s.client, s.ctx, s.dbEpoch, l.views[pick]
 	go func() {
 		items, total, err := readStream(ctx, c, pick, t, offset, queuePage)
-		s.postIf(ctx, func() {
-			l.applyMore(view, pick, offset, items, total, err)
+		s.postEpoch(ctx, epoch, func() {
+			if pick == streamStations && err == nil {
+				filtered, dropped := s.filterDeletedStationRows(items)
+				if dropped > 0 {
+					items = filtered
+					total = max(len(l.streams[pick].items)+len(filtered), total-dropped)
+				}
+			}
+			prevLen := len(l.streams[pick].items)
+			applied, dirty := l.applyMore(mgen, view, pick, offset, items, total, err)
+			if !applied {
+				if dirty {
+					s.markDirty(DirtyQueue)
+				}
+				return
+			}
+			if t == TabAll && pick != streamStations && len(l.streams[pick].items) >= prevLen {
+				for _, row := range l.streams[pick].items[prevLen:] {
+					if row.Record == nil {
+						continue
+					}
+					if pick == streamAlbums {
+						s.noteReleaseTrackCount(row.Record)
+					}
+					if s.Records.staleMarks[row.Record.Ref] {
+						s.putMark(*row.Record.Mark())
+					}
+				}
+				if len(s.Records.staleMarks) > 0 && !l.stale && l.read && l.readGen >= l.minReadGen && len(l.streams[pick].items) >= l.streams[pick].total {
+					s.pruneStaleMarksForCompletedStream(pick)
+				}
+			}
 			s.bumpQueueTab(t, true)
 		})
 	}()
 }
 
 // applyMore adds a next page read at offset of stream i, unless a fresh
-// read of it landed meanwhile.
-func (l *tabList) applyMore(view, i, offset int, items []QueueRow, total int, err error) {
+// read of it landed meanwhile. It reports whether the page was merged into
+// stream i and whether visible pagination state changed.
+func (l *tabList) applyMore(mgen uint64, view, i, offset int, items []QueueRow, total int, err error) (applied, dirty bool) {
+	if mgen != l.moreGen {
+		return false, false
+	}
 	if view != l.views[i] {
-		l.More = PageIdle
-		return
+		if l.More == PageLoading {
+			l.More = PageIdle
+			l.moreGen++
+			return false, true
+		}
+		return false, false
 	}
 	st := &l.streams[i]
 	if err != nil {
 		l.More, st.want = PageFailed, len(st.items)
-		return
+		return false, true
 	}
 	l.More = PageIdle
 	if len(st.items) != offset {
-		return
+		return false, true
 	}
 	if len(st.items) > 0 && len(st.index) != len(st.items) {
 		st.rebuildIndex()
@@ -1097,6 +1250,7 @@ func (l *tabList) applyMore(view, i, offset int, items []QueueRow, total int, er
 		// The list ended early: no further page is asked for.
 		st.total = len(st.items)
 	}
+	return true, true
 }
 
 // readTab reads tab t's streams again, as many items of each as it shows,
@@ -1104,7 +1258,7 @@ func (l *tabList) applyMore(view, i, offset int, items []QueueRow, total int, er
 // out follows it.
 func (q *QueueList) readTab(s *Store, t Tab) {
 	l := &q.tabs[t]
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil || t == TabActive {
 		return
 	}
@@ -1113,6 +1267,8 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 		return
 	}
 	l.busy, l.stale = true, false
+	l.readGen++
+	gen := l.readGen
 	if !l.read {
 		l.Status, l.Err = SearchLoading, ""
 		s.markDirty(DirtyQueue)
@@ -1140,8 +1296,17 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 				break
 			}
 		}
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			l.busy = false
+			if gen < l.minReadGen {
+				// Pre-recovery / superseded read: do not overwrite newer state
+				// with stale data; immediately run the queued fresh read instead.
+				if l.again {
+					l.again = false
+					q.readTab(s, t)
+				}
+				return
+			}
 			switch {
 			case err != nil && !l.read:
 				l.Status, l.Err = SearchFailed, Reason(err)
@@ -1158,8 +1323,58 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 						l.again = true
 						continue
 					}
+					if i == streamStations {
+						filtered, dropped := s.filterDeletedStationRows(streams[i].items)
+						if dropped > 0 {
+							streams[i].items = filtered
+							streams[i].total = max(len(filtered), streams[i].total-dropped)
+							streams[i].rebuildIndex()
+						}
+					}
 					l.streams[i] = streams[i]
 					l.views[i]++
+					if l.More == PageLoading && l.moreStream == i {
+						l.cancelMoreLoading()
+					}
+					if i != streamStations {
+						for _, row := range streams[i].items {
+							if row.Record == nil {
+								continue
+							}
+							if i == streamAlbums {
+								s.noteReleaseTrackCount(row.Record)
+							}
+							if s.Records.staleMarks[row.Record.Ref] {
+								s.putMark(*row.Record.Mark())
+							}
+						}
+					}
+				}
+				if t == TabAll && len(s.Records.staleMarks) > 0 {
+					// Only prune pre-recovery staleMarks whose stream has been
+					// completely read (len >= total). Partial page 1 reads
+					// (len < total) preserve page 2+ marks until paged or
+					// refreshed by SSE.
+					pruned := false
+					for ref := range s.Records.staleMarks {
+						idx := recordStreamIndex(ref.Kind)
+						if idx < 0 || idx >= streamStations {
+							delete(s.Records.staleMarks, ref)
+							continue
+						}
+						if len(l.streams[idx].items) < l.streams[idx].total {
+							continue
+						}
+						delete(s.Records.marks, ref)
+						delete(s.Records.releaseTracks, ref)
+						s.Records.gone[ref] = true
+						s.markRecordDirty(ref)
+						delete(s.Records.staleMarks, ref)
+						pruned = true
+					}
+					if pruned {
+						s.markDirty(DirtyLibrary)
+					}
 				}
 				l.read, l.Status, l.Err = true, SearchReady, ""
 				s.bumpQueueTab(t, true)
@@ -1186,6 +1401,7 @@ func (s *Store) SeedQueue(records []Record) {
 			continue
 		}
 		for _, r := range records {
+			s.noteReleaseTrackCount(&r)
 			if recordOnTab(r, t) {
 				rec := r
 				i := recordStreamIndex(r.Ref.Kind)
@@ -1291,7 +1507,7 @@ func readStream(ctx context.Context, c *client.Client, i int, t Tab, offset, lim
 // count reads the counts of the Done and Failed tabs, the library summary
 // and the failed adds. One asked for while one is out follows it.
 func (q *QueueList) count(s *Store) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
@@ -1300,6 +1516,8 @@ func (q *QueueList) count(s *Store) {
 		return
 	}
 	q.countBusy = true
+	q.countGen++
+	gen := q.countGen
 	s.markDirty(DirtyQueue)
 	go func() {
 		var (
@@ -1348,8 +1566,15 @@ func (q *QueueList) count(s *Store) {
 		failed := failedA + failedP + failedMV
 		failedErr := firstErr(errA, firstErr(errP, firstErr(errMV, firstErr(errDone, errFail))))
 		termSt := doneSt + failSt
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			q.countBusy, q.countsIn = false, true
+			if gen < q.minCountGen {
+				if q.countAgain {
+					q.countAgain = false
+					q.count(s)
+				}
+				return
+			}
 			s.noteLoaded()
 			if sumErr == nil {
 				q.Summary = &sum
@@ -1389,6 +1614,161 @@ func firstErr(was, err error) error {
 	return err
 }
 
+// reconcileRecordsAfterSnapshot refreshes open queue lists, counts, library
+// marks, and any stale pre-recovery resource marks after FollowFeed recovers
+// via a full download snapshot (which skips intermediate resource_updated SSE
+// events). Generation floors prevent pre-recovery in-flight reads from
+// overwriting newer state.
+func (s *Store) pruneStaleMarksForCompletedStream(streamIdx int) {
+	pruned := false
+	for ref := range s.Records.staleMarks {
+		if recordStreamIndex(ref.Kind) != streamIdx {
+			continue
+		}
+		delete(s.Records.marks, ref)
+		delete(s.Records.releaseTracks, ref)
+		s.Records.gone[ref] = true
+		s.markRecordDirty(ref)
+		delete(s.Records.staleMarks, ref)
+		pruned = true
+	}
+	if pruned {
+		s.markDirty(DirtyLibrary)
+	}
+}
+
+func (s *Store) markRefStale(ref domain.ResourceRef) {
+	if ref.Kind == "" || ref.ID == "" {
+		return
+	}
+	if s.Records.staleMarks == nil {
+		s.Records.staleMarks = map[domain.ResourceRef]bool{}
+	}
+	s.Records.staleMarks[ref] = true
+}
+
+func (s *Store) markHitGroupStale(g *client.HitGroup) {
+	if g == nil {
+		return
+	}
+	for _, h := range g.Items {
+		if h.Resource != nil {
+			s.markRefStale(domain.ResourceRef{Kind: h.Resource.Kind, ID: h.Resource.ID})
+		}
+	}
+}
+
+func (s *Store) markSearchResultStale(r *client.SearchResult) {
+	if r == nil {
+		return
+	}
+	s.markHitGroupStale(r.Songs)
+	s.markHitGroupStale(r.Albums)
+	s.markHitGroupStale(r.Playlists)
+	s.markHitGroupStale(r.Artists)
+	s.markHitGroupStale(r.MusicVideos)
+}
+
+func (s *Store) reconcileRecordsAfterSnapshot() {
+	if s.Records.staleMarks == nil {
+		s.Records.staleMarks = map[domain.ResourceRef]bool{}
+	}
+	for ref, m := range s.Records.marks {
+		s.Records.staleMarks[ref] = true
+		if m.ActiveJobID != "" {
+			if j := s.byID[m.ActiveJobID]; j == nil || j.Status.IsTerminal() {
+				m.ActiveJobID = ""
+				s.Records.marks[ref] = m
+				s.markRecordDirty(ref)
+			}
+		}
+	}
+	// Collect every pre-recovery record known to the client across queue tabs,
+	// Library, cached search/artist/album responses, and Omni link previews so
+	// cold-start records deleted while disconnected also transition to gone
+	// once the authoritative post-recovery stream finishes.
+	q := &s.Queue
+	for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+		for i := range streamStations {
+			for _, row := range q.tabs[t].streams[i].items {
+				if row.Record != nil {
+					s.markRefStale(row.Record.Ref)
+				}
+			}
+		}
+	}
+	for ref := range s.Library.Marks {
+		s.markRefStale(ref)
+	}
+	for _, it := range s.Library.Apple.Items {
+		if it.Resource != nil {
+			s.markRefStale(domain.ResourceRef{Kind: it.Resource.Kind, ID: it.Resource.ID})
+		}
+	}
+	s.markSearchResultStale(s.Search.Result)
+	if s.Search.cache != nil {
+		for _, res := range s.Search.cache.items {
+			r := res
+			s.markSearchResultStale(&r)
+		}
+	}
+	s.markHitGroupStale(&s.Search.Artist.Albums)
+	if s.Search.Artist.cache != nil {
+		for _, ent := range s.Search.Artist.cache.items {
+			g := ent.Albums
+			s.markHitGroupStale(&g)
+		}
+	}
+	if s.Search.Album.Hit.Resource != nil {
+		r := s.Search.Album.Hit.Resource
+		s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+	}
+	if s.Search.Album.Album.Resource != nil {
+		r := s.Search.Album.Album.Resource
+		s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+	}
+	if s.Search.Album.cache != nil {
+		for _, ent := range s.Search.Album.cache.items {
+			if ent.album.Resource != nil {
+				r := ent.album.Resource
+				s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+			}
+		}
+	}
+	for _, l := range s.Omni.Links {
+		if l != nil && l.Lookup.Resource != nil {
+			r := l.Lookup.Resource
+			s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+		}
+	}
+	for _, l := range s.Omni.cache {
+		if l != nil && l.Lookup.Resource != nil {
+			r := l.Lookup.Resource
+			s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+		}
+	}
+
+	if !q.open {
+		s.OpenQueue(TabAll)
+	} else {
+		q.minCountGen = q.countGen + 1
+		q.count(s)
+		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+			l := &q.tabs[t]
+			for i := range l.views {
+				l.views[i]++
+			}
+			l.cancelMoreLoading()
+			l.minReadGen = l.readGen + 1
+			l.stale = true
+			q.readTab(s, t)
+		}
+	}
+	s.Library.markGen++
+	s.Library.refresh(s)
+	s.markDirty(DirtyQueue | DirtyLibrary)
+}
+
 // recordsChanged reads again what shows amdl's records: the queue's lists
 // and counts, and the Library's marks.
 func (s *Store) recordsChanged() {
@@ -1397,9 +1777,16 @@ func (s *Store) recordsChanged() {
 		q.tabs[t].stale = q.tabs[t].read
 	}
 	if q.open {
+		q.minCountGen = q.countGen + 1
 		q.count(s)
 		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
-			if q.tabs[t].read {
+			l := &q.tabs[t]
+			for i := range l.views {
+				l.views[i]++
+			}
+			l.cancelMoreLoading()
+			if l.read {
+				l.minReadGen = l.readGen + 1
 				q.readTab(s, t)
 			}
 		}
@@ -1442,6 +1829,11 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 		case ok:
 			st.removeAt(at)
 			st.total = max(0, st.total-1)
+			if t == TabDone {
+				q.done = max(0, q.done-1)
+			} else if t == TabFailed {
+				q.failed = max(0, q.failed-1)
+			}
 			moved = true
 			s.bumpQueueTab(t, true)
 			anyStructural = true
@@ -1449,6 +1841,11 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 			rec := r
 			st.insertSorted(QueueRow{Record: &rec}, false)
 			st.total++
+			if t == TabDone {
+				q.done++
+			} else if t == TabFailed {
+				q.failed++
+			}
 			moved = true
 			s.bumpQueueTab(t, true)
 			anyStructural = true
@@ -1520,15 +1917,57 @@ func (q *QueueList) runFeedWith(s *Store, j *Job, gone, hadPrev bool, prevUpdate
 	}
 }
 
+// filterDeletedStationRows removes any station run rows already tombstoned via
+// download_deleted so in-flight or stale queue reads never resurrect deleted
+// station jobs.
+func (s *Store) filterDeletedStationRows(rows []QueueRow) ([]QueueRow, int) {
+	if len(rows) == 0 || len(s.deletedJobs) == 0 {
+		return rows, 0
+	}
+	kept := rows[:0]
+	dropped := 0
+	for _, row := range rows {
+		if row.Run != nil && s.isJobDeleted(row.Run.ID) {
+			dropped++
+			continue
+		}
+		kept = append(kept, row)
+	}
+	return kept, dropped
+}
+
+// invalidateStationReads fences in-flight queue tab and pagination reads on
+// streamStations after a download_deleted event so an older TabAll/TabDone/
+// TabFailed read cannot re-insert the deleted station job.
+func (q *QueueList) invalidateStationReads(s *Store) {
+	if !q.open {
+		return
+	}
+	q.minCountGen = q.countGen + 1
+	for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+		l := &q.tabs[t]
+		l.views[streamStations]++
+		if l.More == PageLoading && l.moreStream == streamStations {
+			l.cancelMoreLoading()
+		}
+		if l.busy {
+			l.minReadGen = l.readGen + 1
+			l.stale = true
+			l.again = true
+		}
+	}
+}
+
 // runGone drops a deleted run of no record the store held only in a list.
-func (q *QueueList) runGone(s *Store, id string) {
+func (q *QueueList) runGone(s *Store, id string) bool {
 	for t := range q.tabs {
 		st := &q.tabs[t].streams[streamStations]
 		if at, ok := st.index[id]; ok {
 			q.runFeed(s, st.items[at].Run, true)
-			return
+			return true
 		}
 	}
+	return false
 }
 
 // dropRecord takes a removed record out of every tab's list.

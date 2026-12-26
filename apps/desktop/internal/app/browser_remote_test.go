@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -378,10 +379,12 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 	t.Parallel()
 
 	var (
+		sseOnce      sync.Once
 		songsOnce    sync.Once
 		searchOnce   sync.Once
 		queueOnce    sync.Once
 		accountsOnce sync.Once
+		sseCh        = make(chan struct{})
 		songsCh      = make(chan struct{})
 		searchCh     = make(chan struct{})
 		queueCh      = make(chan struct{})
@@ -400,6 +403,7 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
+			sseOnce.Do(func() { close(sseCh) })
 			<-r.Context().Done()
 		case "/api/v1/accounts":
 			accountsOnce.Do(func() { close(accountsCh) })
@@ -528,6 +532,7 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 		name string
 		ch   <-chan struct{}
 	}{
+		{name: "downloads SSE open", ch: sseCh},
 		{name: "apple-library/songs?account=us", ch: songsCh},
 		{name: "search?term=Taylor", ch: searchCh},
 		{name: "library/albums (queue tab)", ch: queueCh},
@@ -540,6 +545,28 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 		}
 	}
 
+	// Wait for FollowFeed's initial SSE Live callback to settle on the UI thread
+	// so it cannot advance s.ConnChanged mid-way through R6-2 and look like a
+	// fresh Connecting -> Live reconnect blip.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		settled := false
+		runUI(func() {
+			if s.Loaded && s.Conn.Phase == client.Live {
+				connState.observed = true
+				connState.prevPhase = s.Conn.Phase
+				connState.lastConnChanged = s.ConnChanged
+				connState.lastConnGen = s.ConnGen()
+				connState.lastDBEpoch = s.DBEpoch()
+				settled = true
+			}
+		})
+		if settled || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
 	// R6-1: Stale down-probe from an older client/connGen/seq MUST NOT mark the live connection Offline.
 	runUI(func() {
 		staleClient, _ := client.New("http://127.0.0.1:1")
@@ -547,6 +574,7 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 			kind:    browserProbeDown,
 			client:  staleClient,
 			connGen: origConnGen,
+			dbEpoch: s.DBEpoch(),
 			seq:     connState.probeSeq,
 		}, false, errors.New("stale network error")) {
 			t.Fatalf("R6: stale client probe should be rejected")
@@ -555,6 +583,7 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 			kind:    browserProbeDown,
 			client:  origClient,
 			connGen: origConnGen - 1,
+			dbEpoch: s.DBEpoch(),
 			seq:     connState.probeSeq,
 		}, false, errors.New("stale gen error")) {
 			t.Fatalf("R6: stale connGen probe should be rejected")
@@ -563,6 +592,7 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 			kind:    browserProbeDown,
 			client:  origClient,
 			connGen: origConnGen,
+			dbEpoch: s.DBEpoch(),
 			seq:     connState.probeSeq - 1,
 		}, false, errors.New("stale seq error")) {
 			t.Fatalf("R6: stale probeSeq probe should be rejected")
@@ -1240,6 +1270,170 @@ func TestFollowFeedSameDB429DoesNotRollBackDetailCursor(t *testing.T) {
 		}
 		if len(s.Jobs) != 1 || s.Counts.Total != 1 || s.Counts.Completed != 1 || s.Counts.Queued != 0 {
 			t.Fatalf("unexpected jobs/counts after 429 retry merge: len(Jobs)=%d counts=%+v", len(s.Jobs), s.Counts)
+		}
+	})
+}
+
+func TestBrowserRecoveryAndDownProbesRejectedAcrossRealFollowFeedCursorReset(t *testing.T) {
+	t.Parallel()
+
+	var (
+		dlCount    atomic.Int32
+		sseCount   atomic.Int32
+		allowReset = make(chan struct{})
+		closeReset sync.Once
+	)
+	t.Cleanup(func() { closeReset.Do(func() { close(allowReset) }) })
+
+	firstSnapApplied := make(chan struct{}, 1)
+	resetApplied := make(chan struct{}, 1)
+	secondStreamOpen := make(chan struct{}, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			w.Header().Set("Content-Type", "application/json")
+			if dlCount.Add(1) == 1 {
+				// Old DB at cursor 10 holding j-old.
+				_, _ = w.Write([]byte(`{"downloads":[{"id":"j-old","status":"queued","type":"album"}],"total":1,"event_cursor":10,"status_counts":{"queued":1,"total":1}}`))
+				return
+			}
+			// New replaced DB at cursor 1 (empty), confirming CursorReset.
+			_, _ = w.Write([]byte(`{"downloads":[],"total":0,"event_cursor":1,"status_counts":{}}`))
+		case "/api/v1/downloads/events":
+			if sseCount.Add(1) == 1 {
+				// Hold initial stream open until test releases DB replacement, then
+				// expire cursor 10 with 410 Gone so FollowFeed probes the new DB.
+				<-allowReset
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusGone)
+				_, _ = w.Write([]byte(`{"error":{"code":"cursor_expired","message":"cursor expired"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case secondStreamOpen <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+
+	var (
+		postMu      sync.Mutex
+		s           *store.Store
+		initialOnce sync.Once
+		resetOnce   sync.Once
+		oldEpoch    atomic.Uint64
+	)
+	runUI := func(fn func()) {
+		postMu.Lock()
+		defer postMu.Unlock()
+		fn()
+		if s != nil {
+			if s.Job("j-old") != nil {
+				initialOnce.Do(func() {
+					oldEpoch.Store(s.DBEpoch())
+					close(firstSnapApplied)
+				})
+			}
+			if e := oldEpoch.Load(); e > 0 && s.DBEpoch() > e && s.Job("j-old") == nil {
+				resetOnce.Do(func() { close(resetApplied) })
+			}
+		}
+	}
+
+	s = store.New(runUI, nil)
+	defer func() {
+		closeReset.Do(func() { close(allowReset) })
+		runUI(func() { s.Close() })
+	}()
+
+	a := &App{
+		store:    s,
+		settings: mode.Settings{Mode: mode.Remote, RemoteURL: srv.URL},
+	}
+	connState := &browserConnState{}
+
+	runUI(func() { s.Connect(c) })
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-firstSnapApplied:
+	case <-timer.C:
+		t.Fatal("timed out waiting for initial old-DB snapshot (j-old)")
+	}
+
+	// Capture both a browser recovery probe and a down-probe on the OLD dbEpoch
+	// before FollowFeed discovers the DB replacement.
+	var recAct, downAct browserProbeAction
+	runUI(func() {
+		downAct = browserProbeAction{
+			kind:    browserProbeDown,
+			client:  c,
+			connGen: s.ConnGen(),
+			dbEpoch: s.DBEpoch(),
+		}
+		a.applyBrowserOffline(connState)
+		recAct = a.beginBrowserOnlineRecovery(connState)
+		if recAct.kind != browserProbeUp || recAct.dbEpoch != oldEpoch.Load() {
+			t.Fatalf("unexpected recovery probe action: %+v (oldEpoch=%d)", recAct, oldEpoch.Load())
+		}
+	})
+
+	// Release DB replacement and wait for REAL FollowFeed CursorReset + cursor-1 empty snapshot.
+	closeReset.Do(func() { close(allowReset) })
+	select {
+	case <-resetApplied:
+	case <-timer.C:
+		t.Fatal("timed out waiting for FollowFeed CursorReset to advance DBEpoch")
+	}
+	select {
+	case <-secondStreamOpen:
+	case <-timer.C:
+		t.Fatal("timed out waiting for new-DB SSE stream to become Live")
+	}
+
+	runUI(func() {
+		if s.DBEpoch() <= recAct.dbEpoch {
+			t.Fatalf("DBEpoch did not advance across CursorReset: got %d, old %d", s.DBEpoch(), recAct.dbEpoch)
+		}
+		// Release the stale cursor-10 browser recovery probe containing j-old:
+		// dbEpoch fence MUST reject it (return false) and never resurrect j-old!
+		staleOldDBList := &client.DownloadList{
+			EventCursor:  10,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "j-old", Type: "album", Status: domain.JobQueued}},
+		}
+		if a.finishBrowserOnlineRecovery(connState, recAct, false, staleOldDBList, nil) {
+			t.Fatal("stale old-DB browser recovery probe was accepted after CursorReset")
+		}
+		if s.Job("j-old") != nil || len(s.Jobs) != 0 || s.Counts.Total != 0 {
+			t.Fatalf("stale old-DB browser recovery probe resurrected j-old: jobs=%+v counts=%+v", s.Jobs, s.Counts)
+		}
+
+		// Stale old-DB down-probe must also be rejected even with st == nil.
+		s.Conn = client.ConnState{Phase: client.Live}
+		if a.finishBrowserDownProbe(nil, downAct, false, errors.New("stale old-DB timeout")) {
+			t.Fatal("stale old-DB browser down-probe was accepted after CursorReset")
+		}
+		if s.Conn.Phase != client.Live {
+			t.Fatalf("stale old-DB down-probe overwrote Live phase with %v", s.Conn.Phase)
 		}
 	})
 }

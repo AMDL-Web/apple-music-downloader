@@ -208,20 +208,40 @@ func (a *App) dropZone() {
 	a.renderDropOverlay("drop", "drop-card-wrap", "drop-card", icLink, locales.HomeDropToDownload())
 }
 
-// fileTarget accepts audio files or album folders dropped onto the main window
-// when no cloud dialog is open and at least one native account is eligible.
+// fileTarget routes window-level file drops by active screen: ScreenRecognize
+// accepts dropped audio clips for song recognition without being hijacked by
+// Cloud Upload; other non-setup screens route eligible drops to Cloud Upload.
 func (a *App) fileTarget(root ui.Element) {
 	a.ensureSignals()
+	canRecognizeDrop := func() bool {
+		return a.Screen == ScreenRecognize && a.ReadRecognizePath != nil && a.Store != nil && a.Store.Conn.Phase != client.Offline
+	}
 	onDrop := func(paths []string) {
 		a.fileOver = false
 		a.sig.fileOver.Set(false)
-		if a.Screen == ScreenSetup || !a.canOpenCloud() || a.sig.cloudOpen.Peek() || len(paths) == 0 {
+		if a.Screen == ScreenSetup || len(paths) == 0 {
+			return
+		}
+		if a.Screen == ScreenRecognize {
+			if canRecognizeDrop() {
+				a.ReadRecognizePath(paths[0], a.beginRecognizeFileRead())
+			}
+			return
+		}
+		if !a.canOpenCloud() || a.sig.cloudOpen.Peek() {
 			return
 		}
 		a.openCloudUploadDroppedPaths(paths)
 	}
 	root.OnFileDragOver(func(over bool) {
-		next := over && a.Screen != ScreenSetup && a.canOpenCloud() && !a.sig.cloudOpen.Peek()
+		next := false
+		if over && a.Screen != ScreenSetup {
+			if a.Screen == ScreenRecognize {
+				next = canRecognizeDrop()
+			} else {
+				next = a.canOpenCloud() && !a.sig.cloudOpen.Peek()
+			}
+		}
 		if a.fileOver != next {
 			a.fileOver = next
 			a.sig.fileOver.Set(next)
@@ -236,8 +256,14 @@ func (a *App) fileTarget(root ui.Element) {
 	})
 }
 
-// fileDropZone is the window overlay shown while dragging audio files or an
-// album folder onto the app before the upload dialog opens.
+// fileDropZone is the window overlay shown while dragging audio files onto the
+// app, adapting its copy and icon to Recognize vs Cloud Upload.
 func (a *App) fileDropZone() {
-	a.renderDropOverlay("file-drop", "file-drop-card-wrap", "file-drop-card", icUpload, locales.CloudDropToUpload())
+	ui.DynamicOn(func() bool { return a.sig.screen.Get() == ScreenRecognize }, func(rec bool) {
+		if rec {
+			a.renderDropOverlay("file-drop", "file-drop-card-wrap", "file-drop-card", icMic, locales.RecognizeDropToMatch())
+			return
+		}
+		a.renderDropOverlay("file-drop", "file-drop-card-wrap", "file-drop-card", icUpload, locales.CloudDropToUpload())
+	})
 }

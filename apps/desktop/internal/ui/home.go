@@ -615,7 +615,10 @@ func (a *App) homeField(width func() float32) {
 							style.FontSize(fs),
 							style.LineHeight(lh),
 						}
-						if d := effectiveDrawn(); d > 0 {
+						_ = a.sig.revArtist.Get()
+						if s.Search.Artist.ID != "" && len(o.Links) > 0 {
+							attrs = append(attrs, style.MaxHeight(baseFieldH()-2*fieldPad()-2*ty))
+						} else if d := effectiveDrawn(); d > 0 {
 							attrs = append(attrs, style.Height(d-2*fieldPad()-2*ty))
 						} else if isMultiLinks() {
 							attrs = append(attrs, style.MaxHeight(mobileLinksMaxH-2*fieldPad()-2*ty))

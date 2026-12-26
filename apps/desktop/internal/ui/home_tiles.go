@@ -758,7 +758,7 @@ func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.Sear
 		if r == nil {
 			return ""
 		}
-		if total := store.MarkTotal(r, cur.TrackCount); total > 0 {
+		if total := store.MarkTotal(r, cur.TrackCount); total > 0 && (r.WantedAll || cur.TrackCount > 0 || total > r.TracksDone) {
 			return fmt.Sprintf("%d/%d", r.TracksDone, total)
 		}
 		return ""

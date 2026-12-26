@@ -1417,78 +1417,78 @@ func (a *App) queueScreen(_ bool) {
 				state  string
 				latest bool
 			}
-			prevSnap := ui.Untrack(func() queueStageSnap {
-				tab := store.Tab(a.sig.tab.Get())
-				hasLatest := a.effectiveNowJob() == nil && len(s.Finished()) > 0
-				st := a.queueTabSnapshot(tab, hasLatest).state
-				return queueStageSnap{tab: tab, state: st, latest: st == "empty" && hasLatest}
-			})
-			qf.lastStageTab = prevSnap.tab
-			qf.stageSlideDir = 0
-			qf.stageFadeIn = false
-			ui.DynamicOn(func() queueStageKey {
+			readStageSnap := func() queueStageSnap {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revNowHandoff.Get()
 				_ = a.sig.revQueue.Get()
 				tab := store.Tab(a.sig.tab.Get())
 				hasLatest := a.effectiveNowJob() == nil && len(s.Finished()) > 0
 				st := a.queueTabSnapshot(tab, hasLatest).state
-				cur := queueStageSnap{tab: tab, state: st, latest: st == "empty" && hasLatest}
-				if cur != prevSnap {
-					prevTab, prevState := prevSnap.tab, prevSnap.state
-					nonReading := prevState != "" && prevState != "reading" && cur.state != "reading"
-					switch {
-					case prevTab == cur.tab:
-						if cur.state != prevState && nonReading {
-							a.clearQueueDepartGhost()
-							a.stopQueueGlide()
-							qf.stageSlideDir = 0
-							qf.stageFadeIn = true
-							qf.stageGen++
-						} else if prevState == "reading" && cur.state != "reading" {
-							qf.stageSlideDir = 0
-							qf.stageFadeIn = false
-							qf.fadeInAt = c.Now()
-						}
-					case isQueueOverviewSwitch(prevTab, cur.tab) && prevState == "list" && cur.state == "list":
-						// Overview (All) <-> Subtab list switch: keep stage
-						// mounted so shared rows glide vertically in place
-						// while departing items blur out behind them.
-						qf.stageSlideDir = 0
-						qf.stageFadeIn = false
-						a.beginQueueGlide(c, prevTab, cur.tab)
-					case isQueueSubtabSwitch(prevTab, cur.tab):
-						// Subtab <-> Subtab: directional blur-out + delayed
-						// crisp slide-in (matching Search & Library capsules).
-						a.clearQueueDepartGhost()
-						a.stopQueueGlide()
-						qf.stageFadeIn = false
-						if a.PageMotion && !c.Preferences().ReduceMotion && nonReading {
-							qf.stageSlideDir = switchDir(int(prevTab), int(cur.tab))
-							a.beginMotionCapture(queueTabDebugName(prevTab)+" → "+queueTabDebugName(cur.tab), stageSwitchCaptureWindow)
-						} else {
-							qf.stageSlideDir = 0
-						}
-						qf.stageGen++
-					default:
-						// All <-> empty/failed subset: in-place blur-out and
-						// delayed crisp fade-in (no horizontal slide).
-						a.clearQueueDepartGhost()
-						a.stopQueueGlide()
-						qf.stageSlideDir = 0
-						if a.PageMotion && !c.Preferences().ReduceMotion && nonReading {
-							qf.stageFadeIn = true
-							a.beginMotionCapture(queueTabDebugName(prevTab)+" → "+queueTabDebugName(cur.tab), stageSwitchCaptureWindow)
-						} else {
-							qf.stageFadeIn = false
-						}
-						qf.stageGen++
-					}
-					prevSnap = cur
-					qf.lastStageTab = cur.tab
+				return queueStageSnap{tab: tab, state: st, latest: st == "empty" && hasLatest}
+			}
+			initSnap := ui.Untrack(readStageSnap)
+			qf.lastStageTab = initSnap.tab
+			qf.stageSlideDir = 0
+			qf.stageFadeIn = false
+			stageSnapMemo := ui.NewMemo(readStageSnap)
+			stageKeySig := ui.NewSignal(queueStageKey{gen: qf.stageGen, state: initSnap.state, latest: initSnap.latest})
+			ui.Watch(stageSnapMemo.Get, func(cur, prevSnap queueStageSnap) {
+				if cur == prevSnap {
+					return
 				}
-				return queueStageKey{gen: qf.stageGen, state: cur.state, latest: cur.latest}
-			}, func(sk queueStageKey) {
+				prevTab, prevState := prevSnap.tab, prevSnap.state
+				nonReading := prevState != "" && prevState != "reading" && cur.state != "reading"
+				switch {
+				case prevTab == cur.tab:
+					if cur.state != prevState && nonReading {
+						a.clearQueueDepartGhost()
+						a.stopQueueGlide()
+						qf.stageSlideDir = 0
+						qf.stageFadeIn = true
+						qf.stageGen++
+					} else if prevState == "reading" && cur.state != "reading" {
+						qf.stageSlideDir = 0
+						qf.stageFadeIn = false
+						qf.fadeInAt = c.Now()
+					}
+				case isQueueOverviewSwitch(prevTab, cur.tab) && prevState == "list" && cur.state == "list":
+					// Overview (All) <-> Subtab list switch: keep stage
+					// mounted so shared rows glide vertically in place
+					// while departing items blur out behind them.
+					qf.stageSlideDir = 0
+					qf.stageFadeIn = false
+					a.beginQueueGlide(c, prevTab, cur.tab)
+				case isQueueSubtabSwitch(prevTab, cur.tab):
+					// Subtab <-> Subtab: directional blur-out + delayed
+					// crisp slide-in (matching Search & Library capsules).
+					a.clearQueueDepartGhost()
+					a.stopQueueGlide()
+					qf.stageFadeIn = false
+					if a.PageMotion && !c.Preferences().ReduceMotion && nonReading {
+						qf.stageSlideDir = switchDir(int(prevTab), int(cur.tab))
+						a.beginMotionCapture(queueTabDebugName(prevTab)+" → "+queueTabDebugName(cur.tab), stageSwitchCaptureWindow)
+					} else {
+						qf.stageSlideDir = 0
+					}
+					qf.stageGen++
+				default:
+					// All <-> empty/failed subset: in-place blur-out and
+					// delayed crisp fade-in (no horizontal slide).
+					a.clearQueueDepartGhost()
+					a.stopQueueGlide()
+					qf.stageSlideDir = 0
+					if a.PageMotion && !c.Preferences().ReduceMotion && nonReading {
+						qf.stageFadeIn = true
+						a.beginMotionCapture(queueTabDebugName(prevTab)+" → "+queueTabDebugName(cur.tab), stageSwitchCaptureWindow)
+					} else {
+						qf.stageFadeIn = false
+					}
+					qf.stageGen++
+				}
+				qf.lastStageTab = cur.tab
+				stageKeySig.Set(queueStageKey{gen: qf.stageGen, state: cur.state, latest: cur.latest})
+			})
+			ui.DynamicOn(stageKeySig.Get, func(sk queueStageKey) {
 				mountTab := store.Tab(a.sig.tab.Peek())
 				attrs := []style.Attr{
 					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
@@ -1556,6 +1556,23 @@ type queueListItem struct {
 	jobID     string
 }
 
+// resetQueueScroll clamps/returns the active queue list scroll containers
+// to the top after bulk queue clears so running jobs and section headers are
+// never stranded above the viewport.
+func (a *App) resetQueueScroll() {
+	if a.qf.listScroll != nil {
+		a.qf.listScroll.ScrollTo(0, 0)
+	}
+	for _, tab := range []store.Tab{store.TabAll, store.TabActive, store.TabDone, store.TabFailed} {
+		if a.qf.savedScroll != nil {
+			a.qf.savedScroll[tab] = 0
+		}
+		if st := a.scrolls[queueScrollKey(tab)]; st != nil {
+			st.ScrollTo(0, 0)
+		}
+	}
+}
+
 // queueList is the queue's list of filter tab: Up next, the failed adds,
 // then rows, one each, newest activity first, page after page. A mounted
 // queueList stays alive across All <-> Subtab switches (same stageGen) so
@@ -1569,6 +1586,26 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 	st := a.queueListState(mountTab)
 	localRows := map[string]ui.Element{}
 	lastTab := mountTab
+
+	// Clamp scroll back to the top whenever queued runs are bulk-cleared
+	// (either via ClearQueue or external removal collapsing partUpNext) while
+	// scrolled down inside Up next, so running jobs stay visible.
+	ui.Watch(func() uint64 {
+		_ = a.sig.revQueue.Get()
+		return s.Queue.ClearQueueGen
+	}, func(next, prev uint64) {
+		if next != prev && st.Y() > 0 {
+			st.ScrollTo(0, 0)
+		}
+	})
+	ui.Watch(func() int {
+		_ = a.sig.revJobStatus.Get()
+		return len(s.Queued())
+	}, func(cur, prev int) {
+		if prev > 1 && cur < prev-1 && st.Y() > 0 && (lastTab == store.TabAll || lastTab == store.TabActive) {
+			st.ScrollTo(0, 0)
+		}
+	})
 
 	// Once stageGen advances (Subtab <-> Subtab or list -> empty), freeze the
 	// departing list's tab so its rows stay intact while blurring & sliding out.
@@ -1659,7 +1696,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 				}
 				tr := a.tune.slowedTransition(ui.Transition{Animation: searchSwitchOut, Opacity: true})
 				departBlur := searchSwitchBlur
-				if ThemeHasWallpaper(a.activeThemeDef()) {
+				if ui.Untrack(func() bool { return ThemeHasWallpaper(a.activeThemeDef()) }) {
 					// Avoid blurring a rectangular slice of sharp wallpaper on desktop.
 					departBlur = 0
 				}

@@ -326,7 +326,11 @@ func (a *App) ruleConditions(d *ruleSheet) {
 				lossy := !d.condListDirty[i] && hasLossyConditionValues(c.Values)
 				val := ui.NewSignal(d.condListText[i])
 				box, in := fieldBox(key+"-value", val, "Pop; J-Pop", true)
-				box.Style(style.Shrink(1), style.MinWidth(0))
+				errKey := fmt.Sprintf("cond:%d:value", i)
+				box.Style(style.Shrink(1), style.MinWidth(0), style.When(func() bool {
+					_ = a.sig.revRuleForm.Get()
+					return d.lastFieldErrs[errKey] != ""
+				}, style.BorderColor(adaptiveInk.Bad)))
 				in.Label(locales.RuleFieldValue())
 				if lossy {
 					in.ReadOnly(true)
@@ -345,7 +349,11 @@ func (a *App) ruleConditions(d *ruleSheet) {
 			default:
 				val := ui.NewSignal(c.Value)
 				box, in := fieldBox(key+"-value", val, locales.RuleFieldValue(), true)
-				box.Style(style.Shrink(1), style.MinWidth(0))
+				errKey := fmt.Sprintf("cond:%d:value", i)
+				box.Style(style.Shrink(1), style.MinWidth(0), style.When(func() bool {
+					_ = a.sig.revRuleForm.Get()
+					return d.lastFieldErrs[errKey] != ""
+				}, style.BorderColor(adaptiveInk.Bad)))
 				in.OnChange(func() {
 					c.Value = val.Peek()
 					c.Values = nil
@@ -671,9 +679,13 @@ func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.R
 			}
 		default:
 			v := ui.NewSignal(params[f.Key])
+			errKey := fmt.Sprintf("action:%d:%s", index, f.Key)
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true), style.Grow(1), style.MinWidth(0)).Children(func() {
 				box, in := fieldBox(key, v, f.Placeholder, true)
-				box.Style(style.MinWidth(120), style.Shrink(1))
+				box.Style(style.MinWidth(120), style.Shrink(1), style.When(func() bool {
+					_ = a.sig.revRuleForm.Get()
+					return d.lastFieldErrs[errKey] != ""
+				}, style.BorderColor(adaptiveInk.Bad)))
 				in.Label(title)
 				in.OnChange(func() { update(v.Peek()) })
 				if f.Key == "template" {

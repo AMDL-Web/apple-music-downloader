@@ -431,13 +431,17 @@ func (a *App) resultsBody(width func() float32) {
 		ui.DynamicOn(mode, func(m resultsMode) {
 			switch m {
 			case resultsFailed:
-				ui.DynamicOn(func() string {
+				type failKey struct {
+					kind store.ErrorKind
+					why  string
+				}
+				ui.DynamicOn(func() failKey {
 					_ = a.sig.revSearch.Get()
 					_ = a.sig.revArtist.Get()
 					_ = a.sig.revSearchUI.Get()
-					return q.Err
-				}, func(why string) {
-					searchFailed(why, func() {
+					return failKey{kind: q.ErrKind, why: q.Err}
+				}, func(fk failKey) {
+					a.searchFailedKind(fk.kind, fk.why, func() {
 						s.RetrySearch()
 						a.Sync()
 					})
@@ -1509,6 +1513,21 @@ func (a *App) artistView(width func() float32) {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
 			_ = a.sig.revSearchUI.Get()
+			switch a.artistReturn {
+			case ScreenQueue:
+				return artistBackCopy{locales.NavQueue(), locales.NavQueue()}
+			case ScreenLibrary:
+				return artistBackCopy{locales.NavLibrary(), locales.NavLibrary()}
+			case ScreenRecognize:
+				return artistBackCopy{locales.NavRecognize(), locales.NavRecognize()}
+			case ScreenSettings:
+				return artistBackCopy{locales.NavSettings(), locales.NavSettings()}
+			case ScreenAlbum:
+				if name := albumOf(&s.Search.Album).title; name != "" {
+					return artistBackCopy{clip(name, 28), name}
+				}
+				return artistBackCopy{locales.NavQueue(), locales.NavQueue()}
+			}
 			if s.Search.Term == "" {
 				if len(s.Omni.Links) > 0 {
 					return artistBackCopy{locales.NavLinks(), locales.SearchBackToLinks()}
@@ -1691,13 +1710,18 @@ func (a *App) artistView(width func() float32) {
 	ui.DynamicOn(contentMode, func(cm artistContentMode) {
 		switch cm {
 		case artistContentFailed:
-			ui.DynamicOn(func() string {
+			type artistFailKey struct {
+				kind store.ErrorKind
+				why  string
+			}
+			ui.DynamicOn(func() artistFailKey {
 				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
 				_ = a.sig.revSearchUI.Get()
-				return currentArtist().Err
-			}, func(why string) {
-				searchFailed(why, func() {
+				ar := currentArtist()
+				return artistFailKey{kind: ar.ErrKind, why: ar.Err}
+			}, func(fk artistFailKey) {
+				a.searchFailedKind(fk.kind, fk.why, func() {
 					s.RetryArtist()
 					a.Sync()
 				})
@@ -2390,11 +2414,11 @@ func shelfCountText(include string, n int) string {
 	}
 }
 
-// albumCount describes the number of releases in the artist's currently active
-// shelf (or loaded pages when section metadata is absent).
+// albumCount describes the number of releases in the artist's currently shown
+// shelf (staying on the loaded shelf while Switching to another shelf).
 func albumCount(ar *store.ArtistPages) string {
 	opts := artistShelfOptions(ar)
-	cur := activeArtistInclude(ar, opts)
+	cur := activeArtistIncludeFor(ar.DisplayInclude(), opts)
 	for _, o := range opts {
 		if o.id == cur && o.count > 0 {
 			return shelfCountText(cur, o.count)
@@ -2405,6 +2429,21 @@ func albumCount(ar *store.ArtistPages) string {
 		return locales.CountReleasesPlus(n)
 	}
 	return locales.CountReleases(n)
+}
+
+func activeArtistIncludeFor(inc string, opts []artistShelfOption) string {
+	if inc == "" {
+		inc = domain.ArtistIncludeAll
+	}
+	for _, o := range opts {
+		if o.id == inc {
+			return inc
+		}
+	}
+	if len(opts) > 0 {
+		return opts[0].id
+	}
+	return inc
 }
 
 func artistActionLabel(include string) string {
@@ -2429,6 +2468,7 @@ func artistActionLabel(include string) string {
 type downloadAllState struct {
 	inQueue      bool
 	waiting      bool
+	switching    bool
 	cur          string
 	curCount     int
 	hasAppearsOn bool
@@ -2436,7 +2476,7 @@ type downloadAllState struct {
 }
 
 // downloadAll renders the artist header download button following the currently
-// active shelf pill and opening a confirmation dialog before queuing bulk work.
+// loaded shelf and opening a confirmation dialog before queuing bulk work.
 func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 	s := a.Store
 	ui.DynamicOn(func() downloadAllState {
@@ -2454,7 +2494,7 @@ func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 			return downloadAllState{waiting: true}
 		}
 		opts := artistShelfOptions(ar)
-		cur := activeArtistInclude(ar, opts)
+		cur := activeArtistIncludeFor(ar.DisplayInclude(), opts)
 		curCount := 0
 		for _, o := range opts {
 			if o.id == cur {
@@ -2463,6 +2503,7 @@ func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 			}
 		}
 		return downloadAllState{
+			switching:    ar.Switching,
 			cur:          cur,
 			curCount:     curCount,
 			hasAppearsOn: artistHasAppearsOn(ar),
@@ -2488,7 +2529,7 @@ func (a *App) downloadAll(currentArtist func() *store.ArtistPages) {
 				if st.phone {
 					ic = icDown
 				}
-				button(buttonPlain, artistActionLabel(st.cur), ic).Style(
+				buttonOff(buttonPlain, artistActionLabel(st.cur), ic, st.switching).Style(
 					style.Dynamic(func() style.Attr {
 						if a.isPhone() {
 							return style.Of(style.Height(40), style.MinWidth(148), style.Padding(0, 18), style.Radius(radiusControl))
@@ -2704,14 +2745,50 @@ func searchMessage(ic *ui.SVG, title, help string) {
 	})
 }
 
+func searchFailureTitle(kind store.ErrorKind) string {
+	switch kind {
+	case store.ErrKindAccount:
+		return locales.SearchSignInRequired()
+	case store.ErrKindUnreachable:
+		return locales.SearchServerNoAnswer()
+	case store.ErrKindRateLimit:
+		return locales.SearchRateLimited()
+	case store.ErrKindServer:
+		return locales.SearchServerFailed()
+	case store.ErrKindTimeout:
+		return locales.SearchTimedOut()
+	default:
+		return locales.SearchAppleNoAnswer()
+	}
+}
+
 // searchFailed stands for the results when their read failed, with a retry.
 func searchFailed(why string, retry func()) {
+	searchFailedWithSignIn(store.ErrKindUnknown, why, retry, nil)
+}
+
+func (a *App) searchFailedKind(kind store.ErrorKind, why string, retry func()) {
+	var signIn func()
+	if kind == store.ErrKindAccount {
+		signIn = func() {
+			a.GoSettings("account")
+		}
+	}
+	searchFailedWithSignIn(kind, why, retry, signIn)
+}
+
+func searchFailedWithSignIn(kind store.ErrorKind, why string, retry, signIn func()) {
 	ui.Column().Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
 		ui.Icon(icWarn).Style(style.FontSize(26), style.TextColor(adaptiveInk.Bad))
-		ui.Text(locales.SearchAppleNoAnswer()).Style(style.FontSize(15), style.FontWeight(650))
+		ui.Text(searchFailureTitle(kind)).Style(style.FontSize(15), style.FontWeight(650))
 		ui.Text(why).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.MaxWidth(420), style.TextAlign(style.Center), style.MaxLines(3), style.Ellipsis("…"))
-		button(buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
-			retry()
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			if signIn != nil {
+				button(buttonPrimary, locales.ActionLogIn(), nil).Key("search-error-signin").OnClick(signIn)
+			}
+			button(buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
+				retry()
+			})
 		})
 	})
 }

@@ -209,6 +209,9 @@ func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 	} else {
 		f.ready = f.dstOK || f.dstOKW
 	}
+	a.artistReturn = ScreenHome
+	a.artistReturnTrail = nil
+	a.artistReturnDetailID = ""
 	s.OpenArtistHit(h)
 	a.Sync()
 }
@@ -217,6 +220,27 @@ func (a *App) closeArtist(keyed bool) {
 	s := a.Store
 	ar := s.Search.Artist
 	a.backKeyed, a.focusArtistBack = false, false
+	if ret := a.artistReturn; ret != ScreenHome {
+		trail := a.artistReturnTrail
+		detailID := a.artistReturnDetailID
+		a.artistReturn = ScreenHome
+		a.artistReturnTrail = nil
+		a.artistReturnDetailID = ""
+		a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
+		a.artistFly.reset()
+		s.OpenArtist("")
+		if ret == ScreenAlbum && s.Search.Album.ID != "" {
+			a.trail = trail
+			if detailID != "" && s.Job(detailID) != nil {
+				s.OpenDetail(detailID)
+			}
+			a.setScreen(ScreenAlbum)
+			a.Sync()
+			return
+		}
+		a.goScreen(ret, false)
+		return
+	}
 	if s.Search.Term != "" {
 		a.searchSel = store.HitKey(ar.Artist)
 		a.searchReveal, a.searchKeyed = true, keyed

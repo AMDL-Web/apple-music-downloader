@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/i18n"
@@ -308,7 +309,19 @@ func (a *App) connectionSettings() {
 			changed := func() bool {
 				_ = a.sig.revSettingsForm.Get()
 				_ = a.sig.appRuntime.Get()
-				return f.remoteURLSig.Get() != a.Settings.RemoteURL
+				return mode.NormalizeServerURL(f.remoteURLSig.Get()) != mode.NormalizeServerURL(a.Settings.RemoteURL)
+			}
+			validAddr := func() bool {
+				return mode.ValidateServerURL(f.remoteURLSig.Get())
+			}
+			testInFlightForAddr := func() bool {
+				_ = a.sig.revSettingsForm.Get()
+				norm := mode.NormalizeServerURL(f.remoteURLSig.Get())
+				return (norm != "" && f.inFlight[norm] > 0) || (f.testing && f.tested == norm)
+			}
+			testFailedForAddr := func() bool {
+				_ = a.sig.revSettingsForm.Get()
+				return hasBlockingConnFailure(a.checksForServerAddr(f.remoteURLSig.Get()))
 			}
 			settingsCard().Children(func() {
 				ui.Column().Style(style.Gap(3)).Children(func() {
@@ -325,8 +338,28 @@ func (a *App) connectionSettings() {
 					in.Label(locales.SettingsServerAddress())
 					in.OnChange(func() {
 						d.RemoteURL = f.remoteURLSig.Peek()
-						f.checks, f.testing, f.tested = nil, false, ""
-						f.testSeq++
+						norm := mode.NormalizeServerURL(d.RemoteURL)
+						if norm != "" && f.inFlight[norm] > 0 {
+							// Keep in-flight state active when editing to an
+							// equivalent URL or returning to a URL whose test
+							// has not yet completed.
+							f.testing = true
+							f.tested = norm
+							f.checks = nil
+							a.Sync()
+							return
+						}
+						f.testing = false
+						if norm != "" && f.testedChecks != nil {
+							if cached, ok := f.testedChecks[norm]; ok {
+								f.checks = cached
+								f.tested = norm
+							} else {
+								f.checks, f.tested = nil, ""
+							}
+						} else {
+							f.checks, f.tested = nil, ""
+						}
 						a.Sync()
 					})
 					ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Dynamic(func() style.Attr {
@@ -341,24 +374,45 @@ func (a *App) connectionSettings() {
 								text = locales.ActionTesting()
 							}
 							buttonRooms(buttonPlain, text, nil, false, locales.ActionTestConnection(), locales.ActionTesting()).Disabled(func() bool {
-								return slowFn() || f.remoteURLSig.Get() == ""
+								return slowFn() || !validAddr()
 							}).OnClick(func() {
 								addr := f.remoteURLSig.Peek()
-								if !f.testing && addr != "" {
+								if !f.testing && mode.ValidateServerURL(addr) {
 									a.runTest(addr, c.Now())
 								}
 							})
 						})
 						button(buttonPrimary, locales.ActionApply(), nil).Disabled(func() bool {
-							return !changed()
+							return !changed() || !validAddr() || testInFlightForAddr() || testFailedForAddr()
 						}).OnClick(func() {
-							d.RemoteURL = f.remoteURLSig.Peek()
+							addr := f.remoteURLSig.Peek()
+							norm := mode.NormalizeServerURL(addr)
+							if !mode.ValidateServerURL(addr) || f.inFlight[norm] > 0 || (f.testing && f.tested == norm) || hasBlockingConnFailure(a.checksForServerAddr(addr)) {
+								return
+							}
+							d.RemoteURL = addr
 							next := a.Settings
 							next.RemoteURL = d.RemoteURL
 							a.Act.ApplySettings(next)
 							a.Sync()
 						})
 					})
+				})
+				ui.Show(func() bool {
+					addr := strings.TrimSpace(f.remoteURLSig.Get())
+					return addr != "" && !mode.ValidateServerURL(addr)
+				}, func() {
+					ui.Text(locales.ConnInvalidAddress()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
+				})
+				ui.Show(func() bool {
+					return changed() && validAddr() && testInFlightForAddr()
+				}, func() {
+					ui.Text(locales.ConnTestingHint()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+				})
+				ui.Show(func() bool {
+					return changed() && validAddr() && !testInFlightForAddr() && testFailedForAddr()
+				}, func() {
+					ui.Text(locales.ConnApplyFailedHint()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 				})
 				ui.Show(func() bool {
 					_ = a.sig.revSettingsForm.Get()
@@ -386,35 +440,102 @@ func (a *App) connectionSettings() {
 	})
 }
 
+func hasBlockingConnFailure(checks []mode.Check) bool {
+	for _, ch := range checks {
+		if !ch.OK && !ch.Advisory {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) checksForServerAddr(raw string) []mode.Check {
+	f := &a.set
+	norm := mode.NormalizeServerURL(raw)
+	if norm == "" {
+		return nil
+	}
+	if f.testedChecks != nil {
+		if checks, ok := f.testedChecks[norm]; ok {
+			return checks
+		}
+	}
+	if mode.NormalizeServerURL(f.tested) == norm {
+		return f.checks
+	}
+	return nil
+}
+
 func (a *App) runTest(addr string, now time.Time) {
 	f := &a.set
+	norm := mode.NormalizeServerURL(addr)
+	if f.inFlight == nil {
+		f.inFlight = map[string]int{}
+	}
+	f.inFlight[norm]++
 	f.testSeq++
 	seq := f.testSeq
-	f.testing, f.tested, f.testFrom = true, addr, now
+	f.testing, f.tested, f.testFrom, f.checks = true, norm, now, nil
 	a.Sync()
 	a.Act.TestServer(addr, func(checks []mode.Check) {
-		if f.tested == addr && f.testSeq == seq {
-			f.testing, f.checks = false, checks
+		if f.inFlight != nil {
+			if n := f.inFlight[norm] - 1; n > 0 {
+				f.inFlight[norm] = n
+			} else {
+				delete(f.inFlight, norm)
+			}
+		}
+		if f.testedChecks == nil {
+			f.testedChecks = map[string][]mode.Check{}
+		}
+		if f.testedSeq == nil {
+			f.testedSeq = map[string]uint64{}
+		}
+		if seq >= f.testedSeq[norm] {
+			f.testedSeq[norm] = seq
+			f.testedChecks[norm] = checks
+		}
+		curNorm := mode.NormalizeServerURL(f.remoteURLSig.Peek())
+		if curNorm == norm {
+			f.testing = f.inFlight[norm] > 0
+			if seq >= f.testedSeq[norm] {
+				f.checks, f.tested = checks, norm
+			}
+			a.Sync()
+		} else if f.tested == norm && f.testSeq == seq {
+			f.testing = false
 			a.Sync()
 		}
 	})
 }
 
 func (a *App) checkList(checks []mode.Check) {
-	allOK := true
+	hasErr, hasWarn := false, false
 	for _, ch := range checks {
-		allOK = allOK && ch.OK
+		if !ch.OK {
+			if ch.Advisory {
+				hasWarn = true
+			} else {
+				hasErr = true
+			}
+		}
 	}
 	tone := bannerOK
-	if !allOK {
+	if hasErr {
 		tone = bannerBad
+	} else if hasWarn {
+		tone = bannerWarn
 	}
 	inlineBannerColumn("", tone, style.Padding(4, 14), style.Gap(0)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 		for i, ch := range checks {
 			ui.Row().Key(i).Style(style.Gap(10), style.Padding(7, 0, 7, 0), style.Align(style.Center)).Children(func() {
 				ic, col := icCheck, adaptiveInk.OK
 				if !ch.OK {
-					ic, col = icCross, adaptiveInk.Bad
+					if ch.Advisory {
+						ic, col = icWarn, adaptiveInk.Warn
+					} else {
+						ic, col = icCross, adaptiveInk.Bad
+					}
 				}
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(col))
 				ui.Text(ch.Text).Style(style.FontSize(12.5), style.Grow(1), style.Shrink(1))
@@ -466,8 +587,6 @@ func (a *App) appearanceSettings() {
 		a.themeSettingsBlock()
 	})
 	a.themeEditorSection()
-	// Animated artwork lookups belong to the connected server.
-	ui.Show(a.settingsBackendAvailable, func() { a.sectionFields("appearance") })
 	a.set.opening.afterGroup("appearance", a.appearancePreferences)
 }
 
@@ -777,6 +896,9 @@ func (a *App) languageSettingRow() {
 		settingsSelect("app-language", title, settingsChoiceWidth, cur, choices).OnChange(func() {
 			if a.Act != nil {
 				a.Act.SetLocale(cur.Peek())
+				if a.Store != nil {
+					a.Store.RefreshActivityLocale()
+				}
 				a.Sync()
 			}
 		})

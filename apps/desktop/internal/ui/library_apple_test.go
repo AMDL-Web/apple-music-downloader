@@ -334,7 +334,7 @@ func TestAnAppleAlbumOpenedFromTheLibraryOffersItsDownload(t *testing.T) {
 			if c.done > 0 {
 				s.Library.Kept[it.CatalogID] = true
 				s.Library.Marks[domain.ResourceRef{Kind: domain.ResourceAlbum, ID: it.CatalogID}] = &domain.ResourceMark{Kind: domain.ResourceAlbum,
-					ID: it.CatalogID, State: domain.RecordComplete, TracksDone: c.done, TracksWanted: c.done}
+					ID: it.CatalogID, State: domain.RecordComplete, TracksDone: c.done, TracksWanted: c.done, WantedAll: c.done == 9}
 			}
 			a.openAppleAlbum(it)
 			tt.Advance(time.Second)

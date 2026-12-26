@@ -62,13 +62,16 @@ type settingsForm struct {
 	testing         bool
 	testSeq         uint64
 	// testFrom is when the running test started.
-	testFrom time.Time
-	checks   []mode.Check
-	tested   string
-	edit     fieldEdit
-	login    loginForm
-	order    orderDrag
-	drmOrder drmOrderDrag
+	testFrom     time.Time
+	checks       []mode.Check
+	tested       string
+	testedChecks map[string][]mode.Check
+	testedSeq    map[string]uint64
+	inFlight     map[string]int
+	edit         fieldEdit
+	login        loginForm
+	order        orderDrag
+	drmOrder     drmOrderDrag
 	// syncGuide is the open library-sync onboarding confirmation sheet.
 	syncGuide *syncGuideState
 	// flacMigratePrompt shows an inline migration-guide shortcut under
@@ -1131,7 +1134,7 @@ func (a *App) watchSettingsPolling() {
 			every := store.ServerEvery
 			if s.Config.Restarting {
 				every = 200 * time.Millisecond
-			} else if s.Conn.Phase == client.Live {
+			} else if s.Conn.Phase == client.Live && !s.Server.HasFailedDomains() {
 				every = s.ServerDriftEvery()
 			}
 			cancelPoll = c.After(every, func() {

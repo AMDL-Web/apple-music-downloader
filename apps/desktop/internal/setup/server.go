@@ -2,11 +2,13 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -25,6 +27,9 @@ type Line struct {
 type Server struct {
 	Address string
 	State   State
+	// ReachLocal is true when Reach failed locally (invalid URL or unreachable
+	// address from this machine) rather than a fault reported on the server.
+	ReachLocal bool
 	// Reach is the server's answer and version; Account the Apple ID its
 	// wrapper has signed in; Folder its downloads folder.
 	Reach, Account, Folder Line
@@ -66,9 +71,17 @@ func (s *Setup) ForgetServer() {
 
 // Diagnose tests the amdl at address for a client of version mine.
 func Diagnose(ctx context.Context, address, mine string) Server {
+	if !mode.ValidateServerURL(address) {
+		return Server{
+			Address:    address,
+			State:      Failed,
+			ReachLocal: true,
+			Reach:      Line{Failed, locales.ConnInvalidAddress()},
+		}
+	}
 	c, err := client.New(address)
 	if err != nil {
-		return Server{Address: address, State: Failed, Reach: Line{Failed, err.Error()}}
+		return Server{Address: address, State: Failed, ReachLocal: true, Reach: Line{Failed, locales.ConnInvalidAddress()}}
 	}
 	return DiagnoseClient(ctx, c, address, mine)
 }
@@ -77,14 +90,29 @@ func Diagnose(ctx context.Context, address, mine string) Server {
 func DiagnoseClient(ctx context.Context, c *client.Client, address, mine string) Server {
 	sv := Server{Address: address, State: Failed}
 	start := time.Now()
-	if _, err := c.Health(ctx); err != nil {
-		sv.Reach = Line{Failed, locales.SetupServerNoAnswer(short(err))}
+	h, err := c.Health(ctx)
+	if err != nil {
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == "invalid_health_response" {
+			sv.Reach = Line{Failed, locales.ConnNotAMDLServer()}
+			return sv
+		}
+		sv.ReachLocal = !errors.As(err, &apiErr)
+		sv.Reach = Line{Failed, locales.SetupServerNoAnswer(friendlyShort(err))}
+		return sv
+	}
+	if h.Status != "ok" {
+		sv.Reach = Line{Failed, locales.ConnServerUnhealthy()}
 		return sv
 	}
 	sys, err := c.System(ctx)
 	sv.Taken = time.Since(start)
 	if err != nil {
-		sv.Reach = Line{Failed, locales.SetupServerNotAMDL(short(err))}
+		sv.Reach = Line{Failed, locales.SetupServerNotAMDL(friendlyShort(err))}
+		return sv
+	}
+	if strings.TrimSpace(sys.Version) == "" {
+		sv.Reach = Line{Failed, locales.ConnNotAMDLServer()}
 		return sv
 	}
 	sv.State = Ready
@@ -96,7 +124,7 @@ func DiagnoseClient(ctx context.Context, c *client.Client, address, mine string)
 	ws, err := c.WrapperStatus(ctx)
 	switch {
 	case err != nil:
-		sv.Account = Line{Failed, locales.SetupServerNoWrapper(short(err))}
+		sv.Account = Line{Failed, locales.SetupServerNoWrapper(friendlyShort(err))}
 	case !ws.Ready:
 		sv.Account = Line{Working, locales.SetupServerWrapperStarting()}
 	case !ws.LoggedIn:
@@ -168,6 +196,16 @@ func major(v string) int {
 		return 0
 	}
 	return n
+}
+
+func friendlyShort(err error) string {
+	if s := mode.FriendlyConnErr(err); s != "" {
+		if len(s) > 60 {
+			return s[:57] + "…"
+		}
+		return s
+	}
+	return short(err)
 }
 
 func short(err error) string {

@@ -40,6 +40,39 @@ func (s *Store) RefreshRules() {
 	s.refreshServerDomains(DomainRules)
 }
 
+// FetchRulesNow performs an immediate authoritative GET /api/v1/rules read and
+// invokes done on the UI thread with the fresh snapshot or an error reason.
+// Used as a pre-save conflict check so delayed or blocked SSE events cannot
+// allow stale editors to silently overwrite or resurrect rules.
+func (s *Store) FetchRulesNow(done func(*client.Rules, string)) {
+	c, ctx := s.client, s.ctx
+	if c == nil {
+		if done != nil {
+			done(nil, locales.StoreNotConnected())
+		}
+		return
+	}
+	go func() {
+		r, err := c.Rules(ctx)
+		s.postIf(ctx, func() {
+			if err != nil {
+				if done != nil {
+					done(nil, Reason(err))
+				}
+				return
+			}
+			cp := r
+			s.Server.Rules = &cp
+			s.Server.RulesErr = ""
+			s.Server.FailedDomains &^= DomainRules
+			s.markDirty(DirtyRules | DirtyServer)
+			if done != nil {
+				done(&cp, "")
+			}
+		})
+	}()
+}
+
 // PutRule creates or updates a processing rule, calling done on the UI thread
 // with an error reason on failure or "" on success.
 func (s *Store) PutRule(id string, w client.RuleWrite, done func(reason string)) {

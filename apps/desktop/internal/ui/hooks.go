@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -51,22 +52,31 @@ type hookSheet struct {
 	editing, kind string
 	// preset is the service whose fields show, "" for the list of them;
 	// replace, when editing, points the hook at a service anew.
-	preset        string
-	replace       bool
-	name          string
-	fields        map[string]*string
-	choice        map[string]*int
-	events        map[string]bool
-	unknownEvents []string
-	types         map[string]bool
-	skipEmpty     bool
-	debounce      string
-	savedDebounce string
-	busy          bool
-	saveSeq       uint64
-	saveConnGen   uint64
-	since         time.Time
-	err           string
+	preset           string
+	replace          bool
+	name             string
+	fields           map[string]*string
+	choice           map[string]*int
+	events           map[string]bool
+	unknownEvents    []string
+	types            map[string]bool
+	skipEmpty        bool
+	debounce         string
+	savedDebounce    string
+	busy             bool
+	saveSeq          uint64
+	saveConnGen      uint64
+	since            time.Time
+	err              string
+	baseSnap         string
+	baseRev          string
+	seenRemoteSnap   string
+	conflictKind     string // "", "changed", or "deleted"
+	conflictAck      bool
+	conflictLocked   bool
+	conflictHooksPtr *client.Hooks
+	recreating       bool
+	reloadGen        uint64
 
 	nameSig      *ui.Signal[string]
 	skipEmptySig *ui.Signal[bool]
@@ -216,6 +226,18 @@ func (a *App) hookList() {
 					})
 				})
 			}, func() {
+				// Keep the master-disabled warning retained and toggle via Hidden
+				// bound to onSig (already synced with Hooks.Enabled) so flipping
+				// Run hooks causes zero element rebuilds and zero extra revServer bindings.
+				inlineBanner("hooks-master-disabled", bannerWarn, style.Gap(10), style.Align(style.Center), style.Margin(0, 0, 8, 0)).
+					Hidden(onSig.Get).IgnoreInput(onSig.Get).AccessHidden(onSig.Get).Children(func() {
+					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+					ui.Text(locales.HookMasterDisabledNotice()).TooltipTruncated().Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+					button(buttonPlain, locales.ActionEnableNow(), nil).Key("hooks-enable-now").Style(style.NoShrink(true)).OnClick(func() {
+						a.Store.SetHooksEnabled(true)
+						a.Sync()
+					})
+				})
 				// Reconcile flat hook snapshots into a bounded ui.Store so
 				// toggling one hook wakes only that row's Select bindings and
 				// animates its switch smoothly instead of remounting rows.
@@ -599,26 +621,106 @@ func (a *App) openHookSheet(e *client.HookEntry, preset string) {
 		if e.Type == "exec" && !a.loadCommand(d, e.Name) {
 			return
 		}
-		d.skipEmpty = e.SkipEmpty
-		if e.DebounceSeconds > 0 {
-			d.debounce = strconv.Itoa(e.DebounceSeconds)
+		if e.Type != "exec" {
+			d.baseSnap = hookEntrySnapshot(*e)
+			d.baseRev = e.Revision
 		}
-		for _, ev := range e.Events {
-			if slices.ContainsFunc(allHookEvents, func(o hookEventOption) bool { return o.id == ev }) {
-				d.events[ev] = true
-			} else {
-				d.unknownEvents = append(d.unknownEvents, ev)
-			}
-		}
-		for _, t := range e.JobTypes {
-			d.types[t] = true
-		}
+		d.loadEntry(*e)
 	} else if preset != "" {
 		a.choosePreset(d, preset)
 	}
 	d.ensureSignals()
 	a.hookAsk = d
 	a.Sync()
+}
+
+func (d *hookSheet) loadEntry(e client.HookEntry) {
+	d.kind = e.Preset
+	d.skipEmpty = e.SkipEmpty
+	if e.DebounceSeconds > 0 {
+		d.debounce = strconv.Itoa(e.DebounceSeconds)
+	} else {
+		d.debounce = ""
+	}
+	d.events = map[string]bool{}
+	d.unknownEvents = nil
+	for _, ev := range e.Events {
+		if slices.ContainsFunc(allHookEvents, func(o hookEventOption) bool { return o.id == ev }) {
+			d.events[ev] = true
+		} else {
+			d.unknownEvents = append(d.unknownEvents, ev)
+		}
+	}
+	d.types = map[string]bool{}
+	for _, t := range e.JobTypes {
+		d.types[t] = true
+	}
+	if d.skipEmptySig != nil {
+		d.skipEmptySig.Set(d.skipEmpty)
+	}
+	if d.debounceSig != nil {
+		d.debounceSig.Set(d.debounce)
+	}
+}
+
+func hookEntrySnapshot(e client.HookEntry) string {
+	cp := e
+	cp.Events = slices.Clone(e.Events)
+	slices.Sort(cp.Events)
+	cp.JobTypes = slices.Clone(e.JobTypes)
+	slices.Sort(cp.JobTypes)
+	cp.HeaderNames = slices.Clone(e.HeaderNames)
+	slices.Sort(cp.HeaderNames)
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		return fmt.Sprintf("%+v", cp)
+	}
+	return string(raw)
+}
+
+func (a *App) hookEntryByName(name string) (client.HookEntry, bool) {
+	if a.Store == nil || a.Store.Server.Hooks == nil {
+		return client.HookEntry{}, false
+	}
+	for _, e := range a.Store.Server.Hooks.Entries {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return client.HookEntry{}, false
+}
+
+func (a *App) syncHookConflict(d *hookSheet) bool {
+	if d == nil || d.editing == "" || d.preset == execPresetID || d.busy || d.baseSnap == "" || a.Store == nil || a.Store.Server.Hooks == nil {
+		return false
+	}
+	if d.conflictLocked {
+		if a.Store.Server.Hooks == d.conflictHooksPtr {
+			return false
+		}
+		d.conflictLocked = false
+		d.conflictHooksPtr = nil
+	}
+	prevKind, prevSeen, prevAck := d.conflictKind, d.seenRemoteSnap, d.conflictAck
+	cur, ok := a.hookEntryByName(d.editing)
+	if !ok {
+		d.conflictKind = "deleted"
+		if prevKind != "deleted" {
+			d.conflictAck = false
+		}
+		d.seenRemoteSnap = ""
+	} else if curSnap := hookEntrySnapshot(cur); curSnap != d.baseSnap {
+		d.conflictKind = "changed"
+		if curSnap != d.seenRemoteSnap {
+			d.seenRemoteSnap = curSnap
+			d.conflictAck = false
+		}
+	} else {
+		d.conflictKind = ""
+		d.seenRemoteSnap = ""
+		d.conflictAck = false
+	}
+	return d.conflictKind != prevKind || d.seenRemoteSnap != prevSeen || d.conflictAck != prevAck
 }
 
 // choosePreset shows preset's fields in d; a new hook takes its name and
@@ -636,7 +738,7 @@ func (a *App) choosePreset(d *hookSheet, id string) {
 		d.choice[f.Key] = &i
 		d.choiceSigs[f.Key] = ui.NewSignal(i)
 	}
-	if d.editing != "" {
+	if d.editing != "" || d.recreating {
 		if p.Kind != "library" {
 			d.debounce = ""
 			if d.debounceSig != nil {
@@ -698,10 +800,11 @@ func (a *App) freeHookName(base string) string {
 }
 
 type hookBodyKey struct {
-	picking bool
-	editing string
-	preset  string
-	replace bool
+	picking   bool
+	editing   string
+	preset    string
+	replace   bool
+	reloadGen uint64
 }
 
 // hookDialog is the sheet, while one is open.
@@ -784,10 +887,123 @@ func (a *App) hookDialog() {
 				return a.hookSheetTitle(d)
 			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 		})
+		ui.Watch(func() uint64 {
+			return a.sig.revHooks.Get()
+		}, func(_, _ uint64) {
+			if a.syncHookConflict(d) {
+				a.Sync()
+			}
+		})
+		ui.Show(func() bool {
+			_ = a.sig.revHooks.Get()
+			_ = a.sig.revHookForm.Get()
+			return !isPicking() && d.editing != "" && d.preset != execPresetID && d.conflictKind != ""
+		}, func() {
+			ui.DynamicOn(func() string {
+				_ = a.sig.revHooks.Get()
+				_ = a.sig.revHookForm.Get()
+				return d.conflictKind
+			}, func(kind string) {
+				if kind == "" {
+					return
+				}
+				msg := locales.EditorConflictChanged()
+				if kind == "deleted" {
+					msg = locales.EditorConflictDeleted()
+				}
+				inlineBannerColumn("hook-conflict-banner", bannerWarn, style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+						ui.Text(msg).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					})
+					ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+						if kind == "changed" {
+							button(buttonPlain, locales.ActionReload(), nil).Key("hook-conflict-reload").Disabled(slowFn).OnClick(func() {
+								applyReload := func(cur client.HookEntry) {
+									d.baseSnap = hookEntrySnapshot(cur)
+									d.baseRev = cur.Revision
+									d.seenRemoteSnap = ""
+									d.conflictKind = ""
+									d.conflictAck = false
+									d.conflictLocked = false
+									d.conflictHooksPtr = nil
+									d.replace = false
+									d.recreating = false
+									d.reloadGen++
+									d.err = ""
+									d.kind = cur.Preset
+									d.preset = cur.Preset
+									if d.preset == "" {
+										d.preset = "custom"
+									}
+									d.fields, d.choice = map[string]*string{}, map[string]*int{}
+									d.fieldSigs, d.secretShown, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[bool]{}, map[string]*ui.Signal[int]{}
+									d.loadEntry(cur)
+									d.ensureSignals()
+									a.Sync()
+								}
+								if d.conflictLocked {
+									if a.Store == nil || a.Store.Client() == nil {
+										d.err = locales.StoreNotConnected()
+										a.Sync()
+										return
+									}
+									now := time.Now()
+									if c := a.uiCtx(); c != nil {
+										now = c.Now()
+									}
+									d.saveSeq++
+									seq := d.saveSeq
+									connGen := a.Store.ConnGen()
+									d.saveConnGen = connGen
+									d.busy, d.since, d.err = true, now, ""
+									a.Sync()
+									a.Store.FetchHooksNow(func(_ *client.Hooks, fetchErr string) {
+										if a.hookAsk != d || d.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+											return
+										}
+										d.busy = false
+										d.saveConnGen = 0
+										if fetchErr != "" {
+											d.err = fetchErr
+											a.Sync()
+											return
+										}
+										if cur, ok := a.hookEntryByName(d.editing); ok {
+											applyReload(cur)
+											return
+										}
+										d.conflictKind = "deleted"
+										d.conflictAck = false
+										d.conflictLocked = false
+										d.conflictHooksPtr = nil
+										d.seenRemoteSnap = ""
+										d.err = locales.EditorConflictDeleted()
+										a.Sync()
+									})
+									return
+								}
+								if cur, ok := a.hookEntryByName(d.editing); ok {
+									applyReload(cur)
+								}
+							})
+							button(buttonPlain, locales.ActionOverwrite(), nil).Key("hook-conflict-overwrite").Disabled(slowFn).OnClick(func() {
+								d.conflictAck = true
+								a.saveHook(d)
+							})
+						} else {
+							button(buttonPlain, locales.ActionRecreate(), nil).Key("hook-conflict-recreate").Disabled(slowFn).OnClick(func() {
+								a.recreateDeletedHook(d)
+							})
+						}
+					})
+				})
+			})
+		})
 		dialogScroll("hook-sheet-scroll", style.Shrink(1), style.MinHeight(0)).Children(func() {
 			ui.DynamicOn(func() hookBodyKey {
 				picking := isPicking()
-				return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace}
+				return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace, reloadGen: d.reloadGen}
 			}, func(bk hookBodyKey) {
 				if bk.picking {
 					a.presetGrid(d.editing == "", func(id string) { a.choosePreset(d, id) })
@@ -816,20 +1032,28 @@ func (a *App) hookDialog() {
 				a.Sync()
 			})
 			ui.Show(func() bool { return !isPicking() }, func() {
-				type saveState struct{ slow, offline bool }
+				type saveState struct {
+					slow, offline, blockedConflict bool
+					conflict                       string
+				}
 				ui.DynamicOn(func() saveState {
+					_ = a.sig.revHooks.Get()
 					_ = a.sig.revHookForm.Get()
 					_ = a.sig.revConn.Get()
 					offline := d.preset != execPresetID && (a.Store == nil || a.Store.Client() == nil)
-					return saveState{slow: a.waited(d.busy, d.since), offline: offline}
+					blockedConflict := d.editing != "" && d.preset != execPresetID && d.conflictKind != "" && !d.conflictAck
+					return saveState{slow: a.waited(d.busy, d.since), offline: offline, blockedConflict: blockedConflict, conflict: d.conflictKind}
 				}, func(state saveState) {
 					idle := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
+					if state.conflict == "deleted" {
+						idle = locales.ActionRecreate()
+					}
 					adding := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
 					verb := idle
 					if state.slow {
 						verb = adding
 					}
-					buttonRooms(buttonPrimary, verb, nil, state.slow || state.offline, idle, adding).OnClick(func() {
+					buttonRooms(buttonPrimary, verb, nil, state.slow || state.offline || state.blockedConflict, idle, adding).OnClick(func() {
 						a.saveHook(d)
 					})
 				})
@@ -1091,11 +1315,71 @@ func choiceChip(key, text string, on func() bool, onClick func()) {
 	})
 }
 
+// recreateDeletedHook transitions an edit sheet whose target webhook was
+// deleted externally into a fresh creation flow that preserves the user's
+// chosen name, events, filters, and service preset while requiring the
+// non-readable service target/credentials to be entered anew.
+func (a *App) recreateDeletedHook(d *hookSheet) {
+	if d == nil || d.busy {
+		return
+	}
+	prevName := d.editing
+	prevPreset := d.kind
+	if prevPreset == "" {
+		prevPreset = d.preset
+	}
+	d.editing = ""
+	d.replace = false
+	d.recreating = true
+	d.conflictKind = ""
+	d.conflictAck = false
+	d.conflictLocked = false
+	d.conflictHooksPtr = nil
+	d.baseSnap = ""
+	d.baseRev = ""
+	d.seenRemoteSnap = ""
+	d.err = ""
+	d.name = prevName
+	if d.nameSig != nil {
+		d.nameSig.Set(prevName)
+	} else {
+		d.nameSig = ui.NewSignal(prevName)
+	}
+	d.fields, d.choice = map[string]*string{}, map[string]*int{}
+	d.fieldSigs, d.secretShown, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[bool]{}, map[string]*ui.Signal[int]{}
+	if p, ok := a.findPreset(prevPreset); ok {
+		d.preset = p.ID
+		for _, f := range p.Fields {
+			d.fields[f.Key] = new(string)
+			d.fieldSigs[f.Key] = ui.NewSignal("")
+			d.secretShown[f.Key] = ui.NewSignal(false)
+			i := max(0, slices.Index(f.Choices, f.Default))
+			d.choice[f.Key] = &i
+			d.choiceSigs[f.Key] = ui.NewSignal(i)
+		}
+	} else {
+		d.preset = ""
+	}
+	a.Sync()
+}
+
 // saveHook sends the sheet: events and job types, and the service's
 // request when the hook is new or pointed anew.
 func (a *App) saveHook(d *hookSheet) {
 	if d.busy {
 		return
+	}
+	if d.editing != "" && d.preset != execPresetID {
+		a.syncHookConflict(d)
+		if d.conflictKind != "" && !d.conflictAck {
+			if d.conflictKind == "deleted" {
+				d.err = locales.EditorConflictDeleted()
+			} else {
+				d.err = locales.EditorConflictChanged()
+			}
+			a.Sync()
+			return
+		}
 	}
 	name := d.editing
 	if name == "" || d.preset == execPresetID {
@@ -1196,22 +1480,188 @@ func (a *App) saveHook(d *hookSheet) {
 	d.saveConnGen = connGen
 	d.busy, d.since, d.err = true, now, ""
 	a.Sync()
-	a.Store.PutHook(name, w, func(reason string) {
+
+	enterCreateCollision := func(existing client.HookEntry) {
+		sheet.saveConnGen = 0
+		sheet.editing = existing.Name
+		sheet.kind = existing.Preset
+		sheet.baseSnap = "__created_collision__"
+		sheet.baseRev = ""
+		sheet.seenRemoteSnap = hookEntrySnapshot(existing)
+		sheet.conflictKind = "changed"
+		sheet.conflictAck = false
+		sheet.conflictLocked = false
+		sheet.conflictHooksPtr = nil
+		sheet.replace = true
+		sheet.recreating = false
+		sheet.err = locales.EditorConflictChanged()
+		a.Sync()
+	}
+
+	lockAuthoritativeConflict := func(kind, errMsg string) {
+		sheet.saveConnGen = 0
+		sheet.conflictKind = kind
+		sheet.conflictAck = false
+		sheet.conflictLocked = true
+		sheet.conflictHooksPtr = a.Store.Server.Hooks
+		sheet.err = errMsg
+		a.Sync()
+	}
+
+	opts := client.PutHookOptions{}
+	if !sheet.conflictAck {
+		if sheet.editing == "" {
+			opts.CreateOnly = true
+		} else if sheet.baseRev != "" {
+			opts.IfMatch = sheet.baseRev
+		}
+	}
+	commitPut := func() {
+		a.Store.PutHookWithOptions(name, w, opts, func(reason string, conflictKind string) {
+			if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+				return
+			}
+			if reason == store.ErrSaveSuperseded {
+				sheet.busy = false
+				sheet.saveConnGen = 0
+				a.Sync()
+				return
+			}
+			if conflictKind != "" {
+				// Atomic server-side If-None-Match: * or If-Match caught a
+				// concurrent create/edit/delete between pre-save GET and PUT.
+				// Refresh the authoritative hooks list and enter conflict mode
+				// while preserving the user's draft inputs. If the follow-up
+				// GET fails (e.g. transient 503), lock the authoritative PUT
+				// conflict kind instead of letting stale cached state clear or
+				// misclassify the conflict banner.
+				a.Store.FetchHooksNow(func(_ *client.Hooks, fetchErr string) {
+					if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+						return
+					}
+					sheet.busy = false
+					if fetchErr != "" {
+						switch conflictKind {
+						case "deleted":
+							sheet.seenRemoteSnap = ""
+							lockAuthoritativeConflict("deleted", locales.EditorConflictDeleted())
+						case "exists":
+							sheet.editing = name
+							sheet.baseSnap = "__created_collision__"
+							sheet.baseRev = ""
+							sheet.seenRemoteSnap = ""
+							sheet.replace = true
+							sheet.recreating = false
+							lockAuthoritativeConflict("changed", locales.EditorConflictChanged())
+						default: // "conflict"
+							lockAuthoritativeConflict("changed", locales.EditorConflictChanged())
+						}
+						return
+					}
+					switch conflictKind {
+					case "exists":
+						if existing, exists := a.hookEntryByName(name); exists {
+							enterCreateCollision(existing)
+							return
+						}
+						sheet.editing = name
+						sheet.baseSnap = "__created_collision__"
+						sheet.baseRev = ""
+						sheet.seenRemoteSnap = ""
+						sheet.replace = true
+						sheet.recreating = false
+						lockAuthoritativeConflict("changed", locales.EditorConflictChanged())
+						return
+					case "deleted":
+						sheet.conflictLocked = false
+						a.syncHookConflict(sheet)
+						if sheet.conflictKind == "deleted" {
+							sheet.saveConnGen = 0
+							sheet.err = locales.EditorConflictDeleted()
+							a.Sync()
+							return
+						}
+						sheet.seenRemoteSnap = ""
+						lockAuthoritativeConflict("deleted", locales.EditorConflictDeleted())
+						return
+					default: // "conflict"
+						if sheet.editing != "" {
+							sheet.conflictLocked = false
+							a.syncHookConflict(sheet)
+							if sheet.conflictKind != "" {
+								sheet.saveConnGen = 0
+								if sheet.conflictKind == "deleted" {
+									sheet.err = locales.EditorConflictDeleted()
+								} else {
+									sheet.err = locales.EditorConflictChanged()
+								}
+								a.Sync()
+								return
+							}
+							if existing, exists := a.hookEntryByName(sheet.editing); exists {
+								sheet.seenRemoteSnap = hookEntrySnapshot(existing)
+							}
+							lockAuthoritativeConflict("changed", locales.EditorConflictChanged())
+							return
+						}
+					}
+					sheet.saveConnGen = 0
+					sheet.err = reason
+					a.Sync()
+				})
+				return
+			}
+			sheet.busy = false
+			sheet.saveConnGen = 0
+			sheet.conflictLocked = false
+			sheet.conflictHooksPtr = nil
+			if reason != "" {
+				sheet.err = reason
+				a.Sync()
+				return
+			}
+			sheet.open = false
+			a.Sync()
+		})
+	}
+
+	// Pre-save authoritative check for every webhook save (edit, create, and
+	// recreate) so delayed or blocked SSE events cannot let stale editors
+	// silently overwrite an externally modified/recreated webhook or resurrect
+	// a deleted one.
+	a.Store.FetchHooksNow(func(_ *client.Hooks, fetchErr string) {
 		if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
 			return
 		}
+		if fetchErr != "" {
+			sheet.busy = false
+			sheet.saveConnGen = 0
+			sheet.err = fetchErr
+			a.Sync()
+			return
+		}
 		sheet.busy = false
-		sheet.saveConnGen = 0
-		if reason == store.ErrSaveSuperseded {
-			a.Sync()
+		if sheet.editing != "" && sheet.baseSnap != "" {
+			sheet.conflictLocked = false
+			a.syncHookConflict(sheet)
+			if sheet.conflictKind != "" && !sheet.conflictAck {
+				sheet.saveConnGen = 0
+				if sheet.conflictKind == "deleted" {
+					sheet.err = locales.EditorConflictDeleted()
+				} else {
+					sheet.err = locales.EditorConflictChanged()
+				}
+				a.Sync()
+				return
+			}
+		} else if existing, exists := a.hookEntryByName(name); exists {
+			// Another client created or recreated a webhook with the same name
+			// before SSE arrived; surface a conflict instead of silently
+			// overwriting its target and credentials via PUT upsert.
+			enterCreateCollision(existing)
 			return
 		}
-		if reason != "" {
-			sheet.err = reason
-			a.Sync()
-			return
-		}
-		sheet.open = false
-		a.Sync()
+		sheet.busy = true
+		commitPut()
 	})
 }

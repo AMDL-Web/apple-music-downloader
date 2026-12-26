@@ -70,7 +70,7 @@ func (a *App) statusBoard(widthFn func() float32) {
 			ready:        ready,
 			cols:         statusColumns(width),
 			narrow:       width < 780,
-			reduceMotion: !ready && c.Preferences().ReduceMotion,
+			reduceMotion: !ready && (c.Preferences().ReduceMotion || c.WindowHidden().Get() || a.sig.screen.Get() != ScreenSettings || a.playerExpanded()),
 		}
 	}, func(lk boardLayoutKey) {
 		ui.Box().Style(style.Columns(style.Repeat(lk.cols, style.Fr(1))), style.Gap(statusCardGap)).Children(func() {
@@ -104,18 +104,38 @@ func (a *App) statusBoard(widthFn func() float32) {
 				span := statusBoardSpan(id, lk.cols, lk.narrow)
 				el := a.domainCard(id, span)
 				el.Style(style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Raise2))).OnClick(func() {
+					dest := id
+					if dest == "server" && healthRoutesToAccount(sv) {
+						dest = "account"
+					}
 					if a.isPhone() {
-						target := id
+						target := dest
 						if target == "" {
 							target = "status"
 						}
 						a.setMobileSettingsSection(target)
 					}
-					a.showSection(id)
+					a.showSection(dest)
 				})
 			}
 		})
 	})
+}
+
+func healthRoutesToAccount(sv *store.Server) bool {
+	if sv == nil || sv.Health == nil || sv.Health.Status != "ok" || sv.Health.DatabaseError != "" {
+		return false
+	}
+	if allLocalAccountsDisabled(sv.Accounts, sv.Wrapper) {
+		return true
+	}
+	if activeAccountIssue(sv.Accounts) != accountIssueNone {
+		return true
+	}
+	if sv.Wrapper != nil && sv.Wrapper.Ready && !sv.Wrapper.LoggedIn {
+		return true
+	}
+	return false
 }
 
 // domainCard shows one summary and opens its section.
@@ -188,19 +208,21 @@ func cardFootFn(text func() string) ui.Element {
 
 func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 	type healthState struct {
-		word string
-		glow style.Color
-		ver  string
-		rev  string
-		foot string
+		word      string
+		glow      style.Color
+		ver       string
+		rev       string
+		foot      string
+		hasFailed bool
 	}
 	healthMemo := ui.NewMemo(func() healthState {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revConn.Get()
 		hs := healthState{
-			word: locales.StatusAllGood(),
-			glow: adaptiveInk.Accent,
-			foot: locales.StatusAllAnswer(),
+			word:      locales.StatusAllGood(),
+			glow:      adaptiveInk.Accent,
+			foot:      locales.StatusAllAnswer(),
+			hasFailed: !sv.Read.IsZero() && (sv.HealthErr != "" || sv.HasFailedDomains()),
 		}
 		var problems []string
 		switch {
@@ -213,6 +235,8 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 			}
 			if p := accountState(sv.Wrapper, sv.WrapperErr).problem; p != "" {
 				problems = append(problems, p)
+			} else if allLocalAccountsDisabled(sv.Accounts, sv.Wrapper) {
+				problems = append(problems, locales.StatusAllAccountsDisabled())
 			} else if p := accountIssueLabel(activeAccountIssue(sv.Accounts)); p != "" {
 				problems = append(problems, p)
 			}
@@ -230,11 +254,21 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 		return hs
 	})
 	return statusCard("health", span, icServer, locales.SettingsNavServer(), func() {
-		ui.DynamicOn(func() [2]string {
+		type healthChipKey struct {
+			ver, rev  string
+			hasFailed bool
+		}
+		ui.DynamicOn(func() healthChipKey {
 			hs := healthMemo.Get()
-			return [2]string{hs.ver, hs.rev}
-		}, func(chips [2]string) {
-			for _, ch := range chips {
+			return healthChipKey{ver: hs.ver, rev: hs.rev, hasFailed: hs.hasFailed}
+		}, func(ck healthChipKey) {
+			if ck.hasFailed {
+				button(buttonGhost, locales.ActionRefresh(), icSync).Key("status-refresh-btn").Style(style.Height(22), style.Padding(0, 6), style.NoShrink(true)).OnClick(func() {
+					a.Store.RefreshServerNow()
+					a.Sync()
+				})
+			}
+			for _, ch := range [2]string{ck.ver, ck.rev} {
 				if ch != "" {
 					chip(ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
 				}
@@ -251,74 +285,54 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 }
 
 // planetFn is the health card's glowing sphere, lit from the top left in
-// glowFn()'s color. It breathes slowly unless the system asks for less motion,
-// responding live to ReduceMotion preference changes.
+// glowFn()'s color. It renders a static float32-dithered ambient halo so the
+// status screen settles cleanly at 0% idle CPU instead of repainting at 60fps.
 func (a *App) planetFn(glowFn func() style.Color) {
-	c := ui.Current()
 	deep := style.Hex("#05104b")
 	inset := style.BoxShadow{Spread: 1, Color: style.RGBA(255, 255, 255, 0.08), Inset: true}
-	ui.DynamicOn(func() bool {
-		return c.Preferences().ReduceMotion || a.sig.screen.Get() != ScreenSettings || a.playerExpanded() || a.scrollState("settings").Y() >= 320
-	}, func(reduced bool) {
-		var breathAnim *ui.Animated
-		if !reduced {
-			breathAnim = ui.Loop(5*time.Second, ui.Bounce(ui.EaseInOut))
+	ui.DynamicOn(glowFn, func(glow style.Color) {
+		mid := adaptiveInk.PlanetAccentMid
+		switch glow {
+		case adaptiveInk.Warn:
+			mid = adaptiveInk.PlanetWarnMid
+		case adaptiveInk.Bad:
+			mid = adaptiveInk.PlanetBadMid
 		}
-		ui.DynamicOn(glowFn, func(glow style.Color) {
-			mid := adaptiveInk.PlanetAccentMid
-			switch glow {
-			case adaptiveInk.Warn:
-				mid = adaptiveInk.PlanetWarnMid
-			case adaptiveInk.Bad:
-				mid = adaptiveInk.PlanetBadMid
-			}
-			attrs := []style.Attr{
-				style.Width(58), style.Height(58), style.NoShrink(true), style.Radius(radiusFull), style.Overflow(style.Clip),
-				ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
-					{Color: style.Hex("#f7ebf6"), At: 0},
-					{Color: glow, At: 0.3},
-					{Color: mid, At: 0.75},
-					{Color: deep, At: 1},
-				}}),
-				style.Shadow(inset),
-				style.BorderWidth(1), style.BorderColor(adaptiveInk.CoverBorder),
-			}
-			// Wrap the orb so its breathing ambient halo composites in float32
-			// with IGN dithering over the live card surface (preserving hover
-			// fill, borders, and wallpaper glass).
-			ui.Box().Style(style.Width(58), style.Height(58), style.NoShrink(true)).Children(func() {
-				haloFor := func(b float32) widgets.SoftShadow {
-					return widgets.SoftShadow{
-						Blur:   22 + 12*b,
-						Radius: 29,
-						Color:  glow.Alpha(0.25 + 0.15*b),
-						Ground: style.Transparent,
-						Pad:    64,
-					}
-				}
-				if breathAnim != nil {
-					widgets.ShowSoftShadow(func() widgets.SoftShadow {
-						return haloFor(breathAnim.Get())
-					})
-				} else {
-					widgets.ShowSoftShadowStatic(haloFor(0.5))
-				}
-				// The light's reflection, high on the left.
-				ui.Box().Style(attrs...).Children(func() {
-					ui.Box().Style(
-						style.Width(22), style.Height(19), style.Radius(radiusFull),
-						style.Position(style.Absolute), style.Left(10), style.Top(7),
-					).Draw(func(paint *ui.Painter, r ui.Rect) {
-						// A radial gradient keeps the reflection on the main pass. Blur
-						// would allocate a transient FBO on every breathing tick.
-						paint.FillRadialGradient(r, ui.RadialGradient{
-							Center: ui.Point{X: .5, Y: .5}, Radius: r.W / 2,
-							Stops: []ui.GradientStop{
-								{Color: style.RGBA(255, 255, 255, .55), At: 0},
-								{Color: style.RGBA(255, 255, 255, 0), At: 1},
-							},
-						}, r.H/2)
-					})
+		attrs := []style.Attr{
+			style.Width(58), style.Height(58), style.NoShrink(true), style.Radius(radiusFull), style.Overflow(style.Clip),
+			ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
+				{Color: style.Hex("#f7ebf6"), At: 0},
+				{Color: glow, At: 0.3},
+				{Color: mid, At: 0.75},
+				{Color: deep, At: 1},
+			}}),
+			style.Shadow(inset),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.CoverBorder),
+		}
+		// Wrap the orb so its ambient halo composites in float32 with IGN
+		// dithering over the live card surface without per-frame idle redraws.
+		ui.Box().Style(style.Width(58), style.Height(58), style.NoShrink(true)).Children(func() {
+			widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+				Blur:   28,
+				Radius: 29,
+				Color:  glow.Alpha(0.325),
+				Ground: style.Transparent,
+				Pad:    64,
+			})
+			// The light's reflection, high on the left.
+			ui.Box().Style(attrs...).Children(func() {
+				ui.Box().Style(
+					style.Width(22), style.Height(19), style.Radius(radiusFull),
+					style.Position(style.Absolute), style.Left(10), style.Top(7),
+				).Draw(func(paint *ui.Painter, r ui.Rect) {
+					// A radial gradient keeps the reflection on the main pass.
+					paint.FillRadialGradient(r, ui.RadialGradient{
+						Center: ui.Point{X: .5, Y: .5}, Radius: r.W / 2,
+						Stops: []ui.GradientStop{
+							{Color: style.RGBA(255, 255, 255, .55), At: 0},
+							{Color: style.RGBA(255, 255, 255, 0), At: 1},
+						},
+					}, r.H/2)
 				})
 			})
 		})
@@ -327,19 +341,20 @@ func (a *App) planetFn(glowFn func() style.Color) {
 
 func (a *App) workersCard(sv *store.Server, span int) ui.Element {
 	type workersSnap struct {
-		hasSys   bool
-		active   int
-		workers  int
-		depth    int
-		capacity int
-		poolDL   int
-		nSamples int
-		samples  [12]int
+		hasSys     bool
+		loadFailed bool
+		active     int
+		workers    int
+		depth      int
+		capacity   int
+		poolDL     int
+		nSamples   int
+		samples    [12]int
 	}
 	wm := ui.NewMemo(func() workersSnap {
 		_ = a.sig.revServer.Get()
 		if sv.System == nil {
-			return workersSnap{}
+			return workersSnap{loadFailed: sv.SystemErr != "" || (sv.Health == nil && sv.HealthErr != "")}
 		}
 		j := sv.System.Jobs
 		ws := workersSnap{
@@ -408,7 +423,12 @@ func (a *App) workersCard(sv *store.Server, span int) ui.Element {
 			cardFootFn(func() string { return locales.StatusDownloadPool(wm.Get().poolDL) })
 		}, func() {
 			bigValue("—", "", 30)
-			cardFoot(locales.SettingsLogsNoSay())
+			cardFootFn(func() string {
+				if wm.Get().loadFailed {
+					return locales.StatusLoadFailed()
+				}
+				return locales.SettingsLogsNoSay()
+			})
 		})
 	})
 }
@@ -421,18 +441,19 @@ func (a *App) downloadedCard(sv *store.Server, span int) ui.Element {
 		return ""
 	})
 	type dlStatsSnap struct {
-		hasStats bool
-		tracks   int
-		failed   int
-		written  int64
-		top      int
-		nDays    int
-		days     [store.StatsDays]int
+		hasStats   bool
+		loadFailed bool
+		tracks     int
+		failed     int
+		written    int64
+		top        int
+		nDays      int
+		days       [store.StatsDays]int
 	}
 	dm := ui.NewMemo(func() dlStatsSnap {
 		_ = a.sig.revServer.Get()
 		if sv.Stats == nil {
-			return dlStatsSnap{}
+			return dlStatsSnap{loadFailed: sv.StatsErr != "" || (sv.Health == nil && sv.HealthErr != "")}
 		}
 		ds := dlStatsSnap{hasStats: true, top: 1}
 		daily := sv.Stats.Daily
@@ -485,7 +506,12 @@ func (a *App) downloadedCard(sv *store.Server, span int) ui.Element {
 			})
 		}, func() {
 			bigValue("—", "", 30)
-			cardFoot(locales.StatusNoStats())
+			cardFootFn(func() string {
+				if dm.Get().loadFailed {
+					return locales.StatusLoadFailed()
+				}
+				return locales.StatusNoStats()
+			})
 		})
 	})
 }
@@ -531,17 +557,21 @@ func barsLive(slots int, col style.Color, valueAt func(slot int) (val float64, p
 // temporary folder's when it says another.
 func (a *App) filesCard(sv *store.Server, span int) ui.Element {
 	type filesSnap struct {
-		hasDL    bool
-		dlFree   int64
-		dlTotal  int64
-		dlPath   string
-		dlErr    string
-		showTemp bool
-		tempFree int64
+		hasDL      bool
+		loadFailed bool
+		dlFree     int64
+		dlTotal    int64
+		dlPath     string
+		dlErr      string
+		showTemp   bool
+		tempFree   int64
 	}
 	fm := ui.NewMemo(func() filesSnap {
 		_ = a.sig.revServer.Get()
 		var fs filesSnap
+		if sv.System == nil {
+			fs.loadFailed = sv.SystemErr != "" || (sv.Health == nil && sv.HealthErr != "")
+		}
 		if st := sv.DownloadsStorage(); st != nil {
 			fs.hasDL = true
 			fs.dlFree, fs.dlTotal, fs.dlPath, fs.dlErr = st.FreeBytes, st.TotalBytes, st.Path, st.Error
@@ -574,6 +604,8 @@ func (a *App) filesCard(sv *store.Server, span int) ui.Element {
 				why := locales.SettingsLogsNoSay()
 				if fs.dlErr != "" {
 					why = fs.dlErr
+				} else if fs.loadFailed {
+					why = locales.StatusLoadFailed()
 				}
 				cardFoot(why)
 				return
@@ -673,6 +705,10 @@ func (a *App) accountCard(sv *store.Server, span int) ui.Element {
 		_ = a.sig.revServer.Get()
 		w := sv.Wrapper
 		st := accountState(w, sv.WrapperErr)
+		if w != nil && w.Ready && allLocalAccountsDisabled(sv.Accounts, w) {
+			st.word = locales.AccountStatusDisabled()
+			st.note = locales.StatusAllAccountsDisabled()
+		}
 		as := accountSnap{
 			word:       st.word,
 			note:       st.note,
@@ -741,16 +777,18 @@ func (a *App) accountCard(sv *store.Server, span int) ui.Element {
 
 func (a *App) syncCard(sv *store.Server, span int) ui.Element {
 	type syncSnap struct {
-		hasSync  bool
-		enabled  bool
-		interval int
-		foot     string
+		hasSync    bool
+		loadFailed bool
+		enabled    bool
+		appleOn    bool
+		interval   int
+		foot       string
 	}
 	sm := ui.NewMemo(func() syncSnap {
 		_ = a.sig.revServer.Get()
 		l := sv.Sync
 		if l == nil {
-			return syncSnap{}
+			return syncSnap{loadFailed: sv.SyncErr != "" || (sv.Health == nil && sv.HealthErr != "")}
 		}
 		var foot string
 		if l.Enabled {
@@ -759,6 +797,7 @@ func (a *App) syncCard(sv *store.Server, span int) ui.Element {
 		return syncSnap{
 			hasSync:  true,
 			enabled:  l.Enabled,
+			appleOn:  a.Store.AppleLibraryOn(),
 			interval: l.IntervalMinutes,
 			foot:     foot,
 		}
@@ -780,12 +819,19 @@ func (a *App) syncCard(sv *store.Server, span int) ui.Element {
 		ui.DynamicOn(sm.Get, func(ss syncSnap) {
 			if !ss.hasSync {
 				display("—", 24)
-				cardFoot(locales.StatusNoLibrarySync())
+				if ss.loadFailed {
+					cardFoot(locales.StatusLoadFailed())
+				} else {
+					cardFoot(locales.StatusNoLibrarySync())
+				}
 				return
 			}
 			if ss.enabled {
 				display(locales.StatusOn(), 26)
 				cardFoot(ss.foot)
+			} else if ss.appleOn {
+				display(locales.StatusLibrarySynced(), 24)
+				cardFoot(locales.StatusLibrarySyncAutoOff())
 			} else {
 				display(locales.StatusOff(), 26)
 			}
@@ -795,21 +841,24 @@ func (a *App) syncCard(sv *store.Server, span int) ui.Element {
 
 func (a *App) hooksCard(sv *store.Server, span int) ui.Element {
 	type hooksSnap struct {
-		enabled bool
-		count   int
-		ran     int
-		foot    string
+		hasHooks   bool
+		loadFailed bool
+		enabled    bool
+		count      int
+		ran        int
+		foot       string
 	}
 	hm := ui.NewMemo(func() hooksSnap {
 		_ = a.sig.revHooks.Get()
 		_ = a.sig.revServer.Get()
 		h := sv.Hooks
 		if h == nil {
-			return hooksSnap{}
+			return hooksSnap{loadFailed: sv.HooksErr != "" || (sv.Health == nil && sv.HealthErr != "")}
 		}
 		hs := hooksSnap{
-			enabled: h.Enabled,
-			count:   len(h.Entries),
+			hasHooks: true,
+			enabled:  h.Enabled,
+			count:    len(h.Entries),
 		}
 		if len(h.Entries) == 0 {
 			return hs
@@ -846,6 +895,9 @@ func (a *App) hooksCard(sv *store.Server, span int) ui.Element {
 	}, func() {
 		displayFn(func() string {
 			hs := hm.Get()
+			if !hs.hasHooks && hs.loadFailed {
+				return "—"
+			}
 			if hs.count == 0 {
 				return locales.StatusNoHooks()
 			}
@@ -857,7 +909,13 @@ func (a *App) hooksCard(sv *store.Server, span int) ui.Element {
 			}
 			return locales.StatusIdle()
 		}, 26).TooltipTruncated().Style(style.SingleLine(true), style.Ellipsis("…"))
-		cardFootFn(func() string { return hm.Get().foot })
+		cardFootFn(func() string {
+			hs := hm.Get()
+			if !hs.hasHooks && hs.loadFailed {
+				return locales.StatusLoadFailed()
+			}
+			return hs.foot
+		})
 	})
 }
 

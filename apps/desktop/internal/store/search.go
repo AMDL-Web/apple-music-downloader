@@ -63,9 +63,10 @@ type Search struct {
 	// Result is the answer for Term. While a new term loads it keeps the last
 	// answer and Stale is set, so the list keeps its height until the new one
 	// lands.
-	Result *client.SearchResult
-	Stale  bool
-	Err    string
+	Result  *client.SearchResult
+	Stale   bool
+	Err     string
+	ErrKind ErrorKind
 	// Sent is when the read of Term left, zero while typing pauses
 	// (searchDelay): a view says it waits, or dims what it shows, only
 	// once the read is slow from there.
@@ -117,17 +118,21 @@ type Search struct {
 // ArtistPages is one artist, its non-empty native Apple Music shelves, and the
 // pages of releases read so far for the selected Include shelf.
 type ArtistPages struct {
-	ID           string
-	Storefront   string
-	Include      string
-	PrimaryTotal int
-	Sections     []client.ArtistSection
-	Status       SearchStatus
-	Switching    bool
-	Artist       client.SearchHit
-	Albums       client.HitGroup
-	Err          string
-	More         PageState
+	ID         string
+	Storefront string
+	Include    string
+	// LoadedInclude records the shelf whose items currently populate Albums so
+	// header counts and bulk CTAs stay aligned while another shelf is switching.
+	LoadedInclude string
+	PrimaryTotal  int
+	Sections      []client.ArtistSection
+	Status        SearchStatus
+	Switching     bool
+	Artist        client.SearchHit
+	Albums        client.HitGroup
+	Err           string
+	ErrKind       ErrorKind
+	More          PageState
 	// ShownCount is how many releases of the open artist are currently rendered
 	// while more pages remain (SetShownCount), holding back a trailing partial
 	// row until the next page arrives.
@@ -140,12 +145,23 @@ type ArtistPages struct {
 	cache  *lru[artistEntry]
 }
 
-const artistFreshFor = time.Minute
+// DisplayInclude returns the shelf whose releases are currently shown in Albums.
+// While Switching to another shelf, this stays on LoadedInclude so counts and
+// bulk download labels match the visible cards until the new shelf lands.
+func (a *ArtistPages) DisplayInclude() string {
+	if a.Switching && a.LoadedInclude != "" {
+		return a.LoadedInclude
+	}
+	return a.Include
+}
+
+const artistFreshFor = 15 * time.Minute
 
 type artistEntry struct {
 	client.ArtistAlbums
 	readAt time.Time
 	whole  bool
+	gen    int
 }
 
 func (s *Search) reset() {
@@ -223,7 +239,7 @@ func (s *Store) wantSearch(term string, immediate bool) {
 		return
 	}
 	if s.client == nil {
-		q.Term, q.Status, q.Result, q.Stale, q.Err, q.More = term, SearchFailed, nil, false, locales.StoreNotConnected(), nil
+		q.Term, q.Status, q.Result, q.Stale, q.Err, q.ErrKind, q.More = term, SearchFailed, nil, false, locales.StoreNotConnected(), ErrKindUnreachable, nil
 		s.markDirty(DirtySearch)
 		return
 	}
@@ -232,11 +248,11 @@ func (s *Store) wantSearch(term string, immediate bool) {
 		return
 	}
 	// The list keeps its height while typing pauses.
-	q.Term, q.Status, q.Stale, q.Err, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", nil, time.Time{}
+	q.Term, q.Status, q.Stale, q.Err, q.ErrKind, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", ErrKindUnknown, nil, time.Time{}
 	s.markDirty(DirtySearch)
-	gen, ctx := q.gen, s.searchContext()
+	gen, ctx, epoch := q.gen, s.searchContext(), s.dbEpoch
 	s.after(searchDelay, func() {
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if s.Search.gen == gen {
 				s.startSearch(term)
 			}
@@ -255,16 +271,16 @@ func (s *Store) RetrySearch() {
 func (s *Store) startSearch(term string) {
 	q := &s.Search
 	q.key = s.searchKey(term)
-	q.Term, q.Status, q.Stale, q.Err, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", nil, s.now()
+	q.Term, q.Status, q.Stale, q.Err, q.ErrKind, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", ErrKindUnknown, nil, s.now()
 	s.markDirty(DirtySearch)
 	if s.client == nil {
-		q.Status, q.Stale, q.Err = SearchFailed, false, locales.StoreNotConnected()
+		q.Status, q.Stale, q.Err, q.ErrKind = SearchFailed, false, locales.StoreNotConnected(), ErrKindUnreachable
 		return
 	}
-	c, ctx, gen, storefront := s.client, s.searchContext(), q.gen, s.searchStorefrontFor(term)
+	c, ctx, epoch, gen, storefront := s.client, s.searchContext(), s.dbEpoch, q.gen, s.searchStorefrontFor(term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Limit: SearchFirst})
-		s.postIf(ctx, func() { s.applySearch(gen, term, r, err) })
+		s.postEpoch(ctx, epoch, func() { s.applySearch(gen, term, r, err) })
 	}()
 }
 
@@ -314,7 +330,7 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 		return
 	}
 	if err != nil {
-		q.Status, q.Result, q.Stale, q.Err = SearchFailed, nil, false, err.Error()
+		q.Status, q.Result, q.Stale, q.Err, q.ErrKind = SearchFailed, nil, false, Reason(err), ClassifyError(err)
 		s.markDirty(DirtySearch)
 		return
 	}
@@ -322,7 +338,7 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 	if q.emptyProbed != nil {
 		q.emptyProbed.drop(emptyProbeKey(q.key, "music-videos"))
 	}
-	q.Status, q.Result, q.Stale, q.Err = SearchReady, &r, false, ""
+	q.Status, q.Result, q.Stale, q.Err, q.ErrKind = SearchReady, &r, false, "", ErrKindUnknown
 	s.markDirty(DirtySearch)
 	s.ensureMusicVideos()
 }
@@ -351,10 +367,10 @@ func (s *Store) MoreSearch(group string) {
 	}
 	q.More[group] = PageLoading
 	s.markDirty(DirtySearch)
-	c, ctx, gen, term, offset, storefront := s.client, s.searchContext(), q.gen, q.Term, g.NextOffset, s.searchStorefrontFor(q.Term)
+	c, ctx, epoch, gen, term, offset, storefront := s.client, s.searchContext(), s.dbEpoch, q.gen, q.Term, g.NextOffset, s.searchStorefrontFor(q.Term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Types: []string{group}, Offset: offset, Limit: SearchMore})
-		s.postIf(ctx, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
+		s.postEpoch(ctx, epoch, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
 	}()
 }
 
@@ -472,10 +488,10 @@ func (s *Store) ensureMusicVideos() {
 	}
 	q.More[group] = PageLoading
 	s.markDirty(DirtySearch)
-	c, ctx, gen, term, storefront := s.client, s.searchContext(), q.gen, q.Term, s.searchStorefrontFor(q.Term)
+	c, ctx, epoch, gen, term, storefront := s.client, s.searchContext(), s.dbEpoch, q.gen, q.Term, s.searchStorefrontFor(q.Term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Types: []string{group}, Limit: SearchMore})
-		s.postIf(ctx, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
+		s.postEpoch(ctx, epoch, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
 	}()
 }
 
@@ -651,12 +667,21 @@ func (s *Store) SelectArtistInclude(include string) {
 // in place. An expired, partial snapshot starts over when reopened.
 func (s *Store) openShelf(id, storefront, include string, h client.SearchHit, switching bool) {
 	a := &s.Search.Artist
-	a.stopRead()
+	sameArtist := id != "" && id == a.ID && storefront == a.Storefront
+	if sameArtist && switching {
+		// Advance gen so stale UI callbacks do not overwrite the active shelf,
+		// without cancelling the in-flight HTTP request for the same artist so
+		// rapid shelf toggles never abort the backend's shared discography fill.
+		a.gen++
+		a.cancel = nil
+	} else {
+		a.stopRead()
+	}
 	if id == a.ID && a.key != s.artistCacheKey(a.ID, a.Include, a.Storefront) {
 		// The selected shelf stays pending across an account change, but
 		// its previous rows and membership cannot follow it.
 		h.InAppleLibrary = nil
-		a.Albums, a.PrimaryTotal, a.Sections = client.HitGroup{}, 0, nil
+		a.Albums, a.PrimaryTotal, a.Sections, a.LoadedInclude = client.HitGroup{}, 0, nil, ""
 	}
 	key := s.artistCacheKey(id, include, storefront)
 	if e, ok := a.cache.get(key); ok {
@@ -667,8 +692,8 @@ func (s *Store) openShelf(id, storefront, include string, h client.SearchHit, sw
 				artist = h
 			}
 			a.key, a.readAt = key, e.readAt
-			a.ID, a.Storefront, a.Include, a.PrimaryTotal, a.Sections = id, storefront, include, e.PrimaryTotal, e.Sections
-			a.Status, a.Switching, a.Artist, a.Albums, a.Err, a.More, a.ShownCount = SearchReady, false, artist, e.Albums, "", PageIdle, 0
+			a.ID, a.Storefront, a.Include, a.LoadedInclude, a.PrimaryTotal, a.Sections = id, storefront, include, include, e.PrimaryTotal, e.Sections
+			a.Status, a.Switching, a.Artist, a.Albums, a.Err, a.ErrKind, a.More, a.ShownCount = SearchReady, false, artist, e.Albums, "", ErrKindUnknown, PageIdle, 0
 			s.markDirty(DirtyArtist)
 			if age >= artistFreshFor && s.client != nil {
 				s.readArtistPage(0)
@@ -680,9 +705,9 @@ func (s *Store) openShelf(id, storefront, include string, h client.SearchHit, sw
 	s.firstArtistPage(id, storefront, include, h, switching)
 }
 
-// RetryArtist reads the artist's current shelf again after an error.
+// RetryArtist reads the artist's current shelf again after an error or interrupted load.
 func (s *Store) RetryArtist() {
-	if a := &s.Search.Artist; a.Status == SearchFailed && a.ID != "" {
+	if a := &s.Search.Artist; (a.Status == SearchFailed || a.Status == SearchIdle) && a.ID != "" {
 		a.stopRead()
 		include := a.Include
 		if include == "" {
@@ -698,15 +723,16 @@ func (s *Store) firstArtistPage(id, storefront, include string, h client.SearchH
 		include = domain.ArtistIncludeAll
 	}
 	a.key = s.artistCacheKey(id, include, storefront)
-	a.ID, a.Storefront, a.Include, a.Artist, a.Err, a.More = id, storefront, include, h, "", PageIdle
+	a.ID, a.Storefront, a.Include, a.Artist, a.Err, a.ErrKind, a.More = id, storefront, include, h, "", ErrKindUnknown, PageIdle
 	if switching {
 		a.Switching = true
 	} else {
+		a.LoadedInclude = ""
 		a.Status, a.Switching, a.PrimaryTotal, a.Sections, a.Albums, a.ShownCount = SearchLoading, false, 0, nil, client.HitGroup{}, 0
 	}
 	s.markDirty(DirtyArtist)
 	if s.client == nil {
-		a.Status, a.Switching, a.Err = SearchFailed, false, locales.StoreNotConnected()
+		a.Status, a.Switching, a.Err, a.ErrKind = SearchFailed, false, locales.StoreNotConnected(), ErrKindUnreachable
 		return
 	}
 	s.readArtistPage(0)
@@ -729,21 +755,73 @@ func (s *Store) MoreArtist() {
 
 func (s *Store) readArtistPage(offset int) {
 	a := &s.Search.Artist
-	c, gen, id, storefront, include := s.client, a.gen, a.ID, a.Storefront, a.Include
+	c, epoch, gen, id, storefront, include, reqKey := s.client, s.dbEpoch, a.gen, a.ID, a.Storefront, a.Include, a.key
+	reqRegion := cmp.Or(storefront, s.SearchRegion())
 	sf := cmp.Or(storefront, s.searchStorefront())
 	ctx, cancel := context.WithCancel(s.ctx)
 	a.cancel = cancel
 	go func() {
 		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: sf, Include: include, Limit: ArtistPage, Offset: offset})
-		s.postIf(ctx, func() { s.applyArtist(gen, id, storefront, include, r, err, offset > 0) })
+		s.postEpoch(ctx, epoch, func() { s.applyArtistWith(gen, id, storefront, include, reqKey, reqRegion, r, err, offset > 0) })
 	}()
+}
+
+func stripHitGroupResources(g *client.HitGroup) {
+	if g == nil {
+		return
+	}
+	for i := range g.Items {
+		g.Items[i].Resource = nil
+	}
+}
+
+func stripSearchResultResources(r *client.SearchResult) {
+	if r == nil {
+		return
+	}
+	stripHitGroupResources(r.Songs)
+	stripHitGroupResources(r.Albums)
+	stripHitGroupResources(r.Playlists)
+	stripHitGroupResources(r.Artists)
+	stripHitGroupResources(r.MusicVideos)
+}
+
+func (a *ArtistPages) putArtistCache(key string, gen int, entry artistEntry) {
+	if a.cache == nil || key == "" {
+		return
+	}
+	if prev, ok := a.cache.items[key]; ok && gen < prev.gen {
+		return
+	}
+	entry.gen = gen
+	a.cache.put(key, entry)
 }
 
 // applyArtist takes a page of the artist opened at gen; more adds it to the
 // albums shown instead of replacing them.
 func (s *Store) applyArtist(gen int, id, storefront, include string, r client.ArtistAlbums, err error, more bool) {
+	reqKey := s.Search.Artist.key
+	if reqKey == "" {
+		reqKey = s.artistCacheKey(id, include, storefront)
+	}
+	s.applyArtistWith(gen, id, storefront, include, reqKey, cmp.Or(storefront, s.SearchRegion()), r, err, more)
+}
+
+func (s *Store) applyArtistWith(gen int, id, storefront, include, reqKey, reqRegion string, r client.ArtistAlbums, err error, more bool) {
 	a := &s.Search.Artist
 	if a.gen != gen || a.ID != id {
+		// If the user rapidly switched shelves on the same artist, still cache
+		// the completed shelf response ONLY under its original account/region
+		// key captured at request dispatch so late responses never pollute a
+		// newly switched account's cache or overwrite newer reads for that key.
+		if !more && err == nil && reqKey != "" && a.cache != nil {
+			r.Include = include
+			a.putArtistCache(reqKey, gen, artistEntry{
+				ArtistAlbums: r,
+				readAt:       s.now(),
+				whole:        r.Albums.NextOffset == 0 && len(r.Albums.Items) > 0,
+			})
+		}
 		return
 	}
 	if a.cancel != nil {
@@ -751,10 +829,18 @@ func (s *Store) applyArtist(gen int, id, storefront, include string, r client.Ar
 		a.cancel = nil
 	}
 	if !more && err == nil && r.Artist.InAppleLibrary == nil && a.Artist.InAppleLibrary == nil &&
-		publicFirstPage(a.key, r.Storefront, cmp.Or(storefront, s.SearchRegion()), &r.Albums) {
+		publicFirstPage(reqKey, r.Storefront, reqRegion, &r.Albums) {
 		a.key = s.artistCacheKey(id, include, storefront)
 	}
 	if a.key != s.artistCacheKey(id, include, storefront) {
+		if !more && err == nil && reqKey != "" {
+			r.Include = include
+			a.putArtistCache(reqKey, gen, artistEntry{
+				ArtistAlbums: r,
+				readAt:       s.now(),
+				whole:        r.Albums.NextOffset == 0 && len(r.Albums.Items) > 0,
+			})
+		}
 		s.openShelf(id, storefront, include, a.Artist, a.Switching)
 		return
 	}
@@ -767,7 +853,7 @@ func (s *Store) applyArtist(gen int, id, storefront, include string, r client.Ar
 		// A failed background refresh leaves the original expiry intact.
 		return
 	case err != nil:
-		a.Status, a.Switching, a.Err = SearchFailed, false, err.Error()
+		a.Status, a.Switching, a.Err, a.ErrKind = SearchFailed, false, Reason(err), ClassifyError(err)
 		s.markDirty(DirtyArtist)
 		return
 	case more:
@@ -795,11 +881,12 @@ func (s *Store) applyArtist(gen int, id, storefront, include string, r client.Ar
 		if !a.Switching || r.PrimaryTotal > 0 || len(r.Sections) > 0 {
 			a.PrimaryTotal = r.PrimaryTotal
 		}
-		a.Status, a.Switching, a.Artist, a.Albums, a.ShownCount = SearchReady, false, artist, *appendPage(nil, &r.Albums), 0
+		a.LoadedInclude = include
+		a.Status, a.Switching, a.Artist, a.Albums, a.Err, a.ErrKind, a.ShownCount = SearchReady, false, artist, *appendPage(nil, &r.Albums), "", ErrKindUnknown, 0
 	}
 	s.markDirty(DirtyArtist)
 	r.Artist, r.Include, r.PrimaryTotal, r.Sections, r.Albums = a.Artist, include, a.PrimaryTotal, a.Sections, a.Albums
-	a.cache.put(a.key, artistEntry{ArtistAlbums: r, readAt: a.readAt, whole: !more && a.Albums.NextOffset == 0 && len(a.Albums.Items) > 0})
+	a.putArtistCache(a.key, gen, artistEntry{ArtistAlbums: r, readAt: a.readAt, whole: !more && a.Albums.NextOffset == 0 && len(a.Albums.Items) > 0})
 }
 
 // MarkState is how a hit stands in amdl's records.
@@ -837,7 +924,14 @@ func (s *Store) HitMark(h client.SearchHit) (MarkState, string) {
 			}
 		}
 	}
-	m, job := MarkOf(s.HitRecord(h), h.Type == "song", h.TrackCount)
+	r := s.HitRecord(h)
+	tracks := h.TrackCount
+	if r != nil && r.Kind == domain.ResourceAlbum {
+		if rel := s.ReleaseTrackCount(r.Kind, r.ID); rel > tracks {
+			tracks = rel
+		}
+	}
+	m, job := MarkOf(r, h.Type == "song", tracks)
 	if m == MarkNone && s.songInFlight(h) {
 		return MarkActive, ""
 	}
@@ -875,10 +969,11 @@ func (s *Store) SubmitHitWith(h client.SearchHit, overrides *config.DownloadOver
 		}
 		switch {
 		case err != nil && res.Rejected == 0:
-			s.setNotice(err.Error(), true)
+			s.setNoticeErr(Reason(err), ClassifyError(err))
 		case len(res.Results) == 0:
 		case res.Results[0].Error != nil:
-			s.setNotice(res.Results[0].Error.Message, true)
+			itemErr := &client.APIError{Code: res.Results[0].Error.Code, Message: res.Results[0].Error.Message}
+			s.setNoticeErr(FriendlyDownloadError(res.Results[0].Error.Message), ClassifyError(itemErr))
 		default:
 			s.setNotice(submitNotice(res.Results[0], h.Name), false)
 		}
@@ -909,6 +1004,10 @@ type lru[V any] struct {
 func newLRU[V any](max int) *lru[V] { return &lru[V]{max: max, items: map[string]V{}} }
 
 func (c *lru[V]) get(k string) (V, bool) {
+	if c == nil {
+		var zero V
+		return zero, false
+	}
 	v, ok := c.items[k]
 	if ok {
 		c.touch(k)
@@ -917,6 +1016,9 @@ func (c *lru[V]) get(k string) (V, bool) {
 }
 
 func (c *lru[V]) drop(k string) {
+	if c == nil {
+		return
+	}
 	if _, ok := c.items[k]; ok {
 		delete(c.items, k)
 		c.order = slices.DeleteFunc(c.order, func(x string) bool { return x == k })
@@ -924,6 +1026,9 @@ func (c *lru[V]) drop(k string) {
 }
 
 func (c *lru[V]) dropIf(match func(k string) bool) {
+	if c == nil {
+		return
+	}
 	for _, k := range slices.Clone(c.order) {
 		if match(k) {
 			c.drop(k)
@@ -932,6 +1037,9 @@ func (c *lru[V]) dropIf(match func(k string) bool) {
 }
 
 func (c *lru[V]) put(k string, v V) {
+	if c == nil {
+		return
+	}
 	c.items[k] = v
 	c.touch(k)
 	for len(c.order) > c.max {

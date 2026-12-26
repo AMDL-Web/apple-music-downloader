@@ -404,6 +404,11 @@ type App struct {
 
 	artistConfirmOpen bool
 	artistConfirm     artistDownloadConfirm
+	// artistReturn remembers the non-Home screen that jumped directly into an
+	// artist view (via openArtistDirect) so Back shows and returns to that screen.
+	artistReturn         Screen
+	artistReturnTrail    []Screen
+	artistReturnDetailID string
 	// field is home's field, and fieldTxt its text, which follows the
 	// store's Omni.Text.
 	field    *ui.TextAreaElement
@@ -513,7 +518,9 @@ type App struct {
 	// panelH is the height the tray panel was last fitted to.
 	panelH float32
 	// wallpapers caches decoded custom background image bitmaps.
-	wallpapers *wallpaperCache
+	wallpapers      *wallpaperCache
+	wallpaperErrURL string
+	wallpaperErrMsg string
 	// themeEd holds the in-place Appearance Theme Studio live draft state.
 	themeEd *themeEditorState
 }
@@ -734,6 +741,9 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	}
 	a.fly.instant = true
 	a.trail = nil
+	a.artistReturn = ScreenHome
+	a.artistReturnTrail = nil
+	a.artistReturnDetailID = ""
 	a.setScreen(s)
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()

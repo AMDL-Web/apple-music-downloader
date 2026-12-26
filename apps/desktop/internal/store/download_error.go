@@ -191,6 +191,9 @@ func FriendlyDownloadError(raw string) string {
 		strings.Contains(lower, "live radio requires a logged-in") {
 		return locales.DownloadErrNoAccount()
 	}
+	if strings.Contains(lower, "the apple music catalog did not answer within") {
+		return locales.ErrCatalogTimeout()
+	}
 
 	// 2. Output path collision (path_taken).
 	if strings.Contains(lower, "path_taken") {

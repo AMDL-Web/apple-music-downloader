@@ -1938,16 +1938,17 @@ func TestSettingsCoverRowsFollowOutputs(t *testing.T) {
 	change(locales.FieldOptMotionTall(), "download.motion_cover_files", "[]")
 	quality(false)
 	change(locales.FieldOptMotionTall(), "download.motion_cover_files", "[tall]")
-	if sw, ok := tt.AccessByRole(ui.RoleSwitch, locales.FieldMotionArtworkLabel()); ok && !sw.Offscreen {
-		t.Fatal("in-app display is still grouped with video downloads")
-	}
-	a.GoSettings("appearance")
-	settle()
-	control(ui.RoleHeading, locales.FieldGroupAppearance())
+	// catalog.motion_artwork_enabled is a server config key and belongs under
+	// server Lyrics & artwork -> Motion, not client-local This app -> General.
 	control(ui.RoleSwitch, locales.FieldMotionArtworkLabel())
 	change(locales.FieldMotionArtworkLabel(), "catalog.motion_artwork_enabled", "false")
 	if !slices.Equal(strs(a.Store.Config.Value("download.motion_cover_files")), []string{"tall"}) {
-		t.Fatal("in-app display changed the saved video selection")
+		t.Fatal("motion artwork switch changed the saved video selection")
+	}
+	a.GoSettings("appearance")
+	settle()
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, locales.FieldMotionArtworkLabel()); ok && !sw.Offscreen {
+		t.Fatal("server catalog.motion_artwork_enabled should not live in This app -> General")
 	}
 }
 

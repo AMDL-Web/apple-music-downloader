@@ -11,6 +11,7 @@ import (
 	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/outputrule"
 )
 
 // TestExplanatoryTextSingleLine enforces the UI constraint that every
@@ -741,6 +742,85 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			for _, f := range alacRepairEffectFacts() {
 				assertOneLineInBox("alac-repair-fact:"+f.Title, f.Body, 540, 13, 1.55)
 			}
+
+			// --- 12. Real Hook & Rule Editor Concurrent Conflict Banners (1280 DIP) ---
+			for _, kind := range []string{"changed", "deleted"} {
+				hs := mode.DefaultSettings()
+				hs.Mode = mode.Standalone
+				ha, _ := newTestApp(hs)
+				ha.Screen = ScreenSettings
+				ha.Store.Conn.Phase = client.Live
+				ha.Store.Server.Read = time.Now()
+				ha.Store.Server.Health = &client.Health{Status: "ok"}
+				ha.Store.Server.HookPresets = []client.HookPreset{{ID: "ntfy", Name: "ntfy", Kind: "notify"}}
+				origHook := client.HookEntry{Name: "ntfy-1", Type: "webhook", Preset: "ntfy", Enabled: true, Events: []string{"job_finished"}}
+				ha.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{origHook}}
+				var hCtx *ui.Context
+				htt := stillTester(func() {
+					hCtx = ui.Current()
+					ha.View()
+				}, stdW, 840)
+				htt.SetLocale(loc)
+				htt.Frame()
+				ha.openHookSheet(&origHook, "")
+				htt.Frame()
+				if kind == "changed" {
+					mod := origHook
+					mod.Events = []string{"job_finished", "job_failed"}
+					ha.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{mod}}
+				} else {
+					ha.Store.Server.Hooks = &client.Hooks{Enabled: true}
+				}
+				bumpSignal(ha.sig.revHooks)
+				ha.Sync()
+				htt.Frame()
+				wantMsg := locales.EditorConflictChanged()
+				if kind == "deleted" {
+					wantMsg = locales.EditorConflictDeleted()
+				}
+				assertOneLine(htt, hCtx, "hook-conflict-banner("+kind+")", wantMsg, 12.5, 1.4)
+				htt.Close()
+			}
+			for _, kind := range []string{"changed", "deleted"} {
+				hs := mode.DefaultSettings()
+				hs.Mode = mode.Standalone
+				ha, _ := newTestApp(hs)
+				ha.Screen = ScreenSettings
+				ha.Store.Conn.Phase = client.Live
+				ha.Store.Server.Read = time.Now()
+				ha.Store.Server.Health = &client.Health{Status: "ok"}
+				origRule := client.Rule{
+					ID: "r1", Name: "Title", Enabled: true, Match: "all",
+					Actions: []outputrule.Action{{Processor: outputrule.ProcessorJoin, Params: map[string]string{"separator": ", ", "apply_to": "both"}}},
+				}
+				ha.Store.Server.Rules = &client.Rules{Rules: []client.Rule{origRule}}
+				var hCtx *ui.Context
+				htt := stillTester(func() {
+					hCtx = ui.Current()
+					ha.View()
+				}, stdW, 840)
+				htt.SetLocale(loc)
+				htt.Frame()
+				ha.openRuleSheet(&origRule, "")
+				htt.Frame()
+				if kind == "changed" {
+					mod := origRule.Clone()
+					mod.Name = "After"
+					ha.Store.Server.Rules = &client.Rules{Rules: []client.Rule{mod}}
+				} else {
+					ha.Store.Server.Rules = &client.Rules{}
+				}
+				bumpSignal(ha.sig.revRules)
+				ha.Sync()
+				htt.Frame()
+				wantMsg := locales.EditorConflictChanged()
+				if kind == "deleted" {
+					wantMsg = locales.EditorConflictDeleted()
+				}
+				assertOneLine(htt, hCtx, "rule-conflict-banner("+kind+")", wantMsg, 12.5, 1.4)
+				htt.Close()
+			}
+			assertOneLineInBox("hooks-master-disabled-notice", locales.HookMasterDisabledNotice(), 600, 12.5, 1.4)
 
 			var maxWidth float32
 			for _, b := range boxes {

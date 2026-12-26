@@ -378,7 +378,7 @@ var configFields = []configField{
 	{key: "download.save_album_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSaveAlbumCoverLabel},
 	{key: "download.save_artist_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSaveArtistCoverLabel},
 	{key: "download.save_playlist_cover", section: "lyrics_artwork", group: "CoverFiles", kind: fieldSwitch, labelFn: locales.FieldSavePlaylistCoverLabel},
-	{key: "catalog.motion_artwork_enabled", section: "appearance", group: "Appearance", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel},
+	{key: "catalog.motion_artwork_enabled", section: "lyrics_artwork", group: "Motion", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel},
 	{key: "download.motion_cover_files", section: "lyrics_artwork", group: "Motion", kind: fieldSet, labelFn: locales.FieldMotionCoverFilesLabel,
 		options: []option{
 			{value: "square", labelFn: locales.FieldOptMotionSquare},

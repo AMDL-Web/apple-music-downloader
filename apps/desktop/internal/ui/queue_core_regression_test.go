@@ -1,0 +1,280 @@
+package ui
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/domain"
+)
+
+func TestSingleTrackHeroKeepsRunCountAndShowsTrackName(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Now()
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+		Downloads: []domain.Job{{
+			ID: "j-single", Type: "album", Status: domain.JobCompleted,
+			Title: "SCIENCE FICTION", ArtistName: "Hikaru Utada",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "1736889999",
+			TotalItems: 1, CompletedItems: 1, CreatedAt: now, StartedAt: &now, FinishedAt: &now,
+		}},
+	})
+	a.Store.Job("j-single").Items = []domain.JobItem{{
+		ID: "it-1", JobID: "j-single", Index: 1, Title: "One Last Kiss",
+		Status: domain.ItemCompleted, FileSize: 88_500_000,
+	}}
+	a.Store.SeedQueue([]store.Record{{
+		Ref:               domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "1736889999"},
+		Name:              "SCIENCE FICTION",
+		By:                "Hikaru Utada",
+		ResolvedAt:        true,
+		WantedAll:         false,
+		ReleaseTrackCount: 26,
+		ActivityAt:        now,
+		Rollup:            domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+	}})
+	a.Sync()
+
+	j := a.Store.Job("j-single")
+	if got := a.heroTrackCount(j); got != 1 {
+		t.Fatalf("heroTrackCount(single-track partial album) = %d, want 1", got)
+	}
+	if got := a.heroDisplayName(j); got != "One Last Kiss" {
+		t.Fatalf("heroDisplayName(single-track partial album) = %q, want %q", got, "One Last Kiss")
+	}
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("One Last Kiss") {
+		t.Errorf("queue hero/row missing single track title: %q", tt.Texts())
+	}
+	if tt.HasText(locales.CountTracks(26)) {
+		t.Errorf("queue hero jumped to full release track count (26): %q", tt.Texts())
+	}
+}
+
+func TestClearQueueResetsScrollOffsetToKeepRunningVisible(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Now()
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	var jobs []domain.Job
+	jobs = append(jobs, domain.Job{
+		ID: "run-1", Type: "album", Status: domain.JobRunning,
+		Title: "Running Alpha", ArtistName: "Band", TotalItems: 5, CompletedItems: 1, CreatedAt: now,
+	})
+	for i := range 25 {
+		jobs = append(jobs, domain.Job{
+			ID: fmt.Sprintf("q-%02d", i), Type: "album", Status: domain.JobQueued,
+			Title: fmt.Sprintf("Queued %02d", i), ArtistName: "Band", TotalItems: 5, CreatedAt: now.Add(-time.Duration(i+1) * time.Second),
+		})
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 25, Total: 26},
+		Downloads:    jobs,
+	})
+	a.Store.SeedQueue(nil)
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	st := a.queueListState(store.TabAll)
+	st.ScrollTo(0, 480)
+	tt.Frame()
+	if st.Y() <= 0 {
+		t.Fatalf("expected non-zero scroll before clear, got %.1f", st.Y())
+	}
+	// Simulate clearing all queued runs while 1 job remains running.
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+		Downloads:    jobs[:1],
+	})
+	a.Sync()
+	tt.Frame()
+	if st.Y() != 0 {
+		t.Fatalf("scroll offset after clearing queued jobs = %.1f, want 0", st.Y())
+	}
+}
+
+func TestPartialAlbumFailedRunPreservesDetailJob(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Now()
+	a, _ := newTestApp(remoteSettings())
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Failed: 1, Total: 1},
+		Downloads: []domain.Job{{
+			ID: "j-fail-2", Type: "album", Status: domain.JobFailed,
+			Title: "Re:Kessoku", ArtistName: "Kessoku Band",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb-part-fail",
+			TotalItems: 1, FailedItems: 1, Error: "permission denied",
+			CreatedAt: now, UpdatedAt: now,
+		}},
+	})
+	a.Store.SeedQueue([]store.Record{{
+		Ref:               domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-part-fail"},
+		Name:              "Re:Kessoku",
+		By:                "Kessoku Band",
+		ResolvedAt:        true,
+		WantedAll:         false,
+		ReleaseTrackCount: 6,
+		ActivityAt:        now,
+		Rollup:            domain.Rollup{State: domain.RecordPartial, TracksDone: 1, TracksWanted: 2, TracksFailed: 1},
+	}})
+	a.OpenAlbum(client.SearchHit{
+		Type: "album", ID: "alb-part-fail", Name: "Re:Kessoku", TrackCount: 6,
+		Resource: &domain.ResourceMark{
+			Kind: domain.ResourceAlbum, ID: "alb-part-fail", State: domain.RecordPartial,
+			TracksDone: 1, TracksWanted: 2, WantedAll: false,
+		},
+	})
+	if a.Store.DetailID != "j-fail-2" {
+		t.Fatalf("openAlbumFrom cleared failed partial album DetailID = %q, want %q", a.Store.DetailID, "j-fail-2")
+	}
+}
+
+func TestActivityLogReRendersOnDynamicLocaleSwitch(t *testing.T) {
+	// Not t.Parallel(): mutates process-wide locale via SetLocale.
+	ui.TakeTurn(t)
+	now := time.Now()
+	a, _ := newTestApp(remoteSettings())
+	a.Store.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{{
+			ID: "j-loc", Type: "album", Status: domain.JobCompleted,
+			Title: "Locale Album", ArtistName: "Artist", TotalItems: 1, CompletedItems: 1,
+			CreatedAt: now, StartedAt: &now, FinishedAt: &now,
+		}},
+	})
+	setTestLocale(t, "zh-Hant")
+	a.Store.ApplyEvent("j-loc", domain.Event{ID: 1, Type: domain.EventJobFinished, CreatedAt: now})
+	a.OpenJob("j-loc")
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer func() { tt.SetLocale(""); tt.Close() }()
+	tt.SetLocale("zh-Hant")
+	tt.Frame()
+	if !tt.HasText(locales.In("zh-Hant").ActivityFinished()) {
+		t.Fatalf("missing zh-Hant activity line in %q", tt.Texts())
+	}
+
+	setTestLocale(t, "en")
+	a.ClearTextCache()
+	tt.SetLocale("en")
+	tt.Frame()
+	if !tt.HasText(locales.In("en").ActivityFinished()) {
+		t.Fatalf("activity log stayed stale after switch to en: %q", tt.Texts())
+	}
+	if tt.HasText(locales.In("zh-Hant").ActivityFinished()) {
+		t.Fatalf("old zh-Hant activity text lingered after switch to en: %q", tt.Texts())
+	}
+}
+
+func TestOpenArtistFromQueueClearsStaleLinksAndFixesBackLabel(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/artists/art-1/albums": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Artist: client.SearchHit{Type: "artist", ID: "art-1", Name: "YOASOBI"},
+				Albums: client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "al-1", Name: "THE BOOK"}}},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	// Seed stale multiline pasted links on Home, then navigate to Queue.
+	a.Store.SetOmniText("https://music.apple.com/jp/album/a/1\nhttps://music.apple.com/jp/album/b/2\nhttps://music.apple.com/jp/album/c/3")
+	a.Go(ScreenQueue)
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	a.openArtistDirect(client.SearchHit{Type: "artist", ID: "art-1", Name: "YOASOBI"}, "jp")
+	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
+	tt.Frame()
+
+	if a.Store.Omni.Text != "" || len(a.Store.Omni.Links) != 0 {
+		t.Fatalf("stale Home links survived jump from Queue: text=%q links=%d", a.Store.Omni.Text, len(a.Store.Omni.Links))
+	}
+	if tt.HasText(locales.NavLinks()) {
+		t.Fatalf("back button falsely labeled Links after opening artist from Queue: %q", tt.Texts())
+	}
+	if !tt.HasText(locales.NavQueue()) {
+		t.Fatalf("back button missing Queue label: %q", tt.Texts())
+	}
+	a.closeArtist(false)
+	tt.Frame()
+	if a.Screen != ScreenQueue {
+		t.Fatalf("closing artist opened from Queue landed on %v, want ScreenQueue", a.Screen)
+	}
+}
+
+func TestCloudTransferHiddenForLibraryAlbumAndShortDurationAndDeadClick(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+
+	// 1. Library-only album (l.*) must never expose cross-region catalog Transfer.
+	libPage := &store.AlbumPage{
+		ID:     "l.DM9yNdn",
+		Status: store.SearchReady,
+		From:   store.PageSource{LibraryAlbum: "l.DM9yNdn", Account: "acc-cn"},
+		Hit:    client.SearchHit{Type: "album", ID: "l.DM9yNdn", URL: "https://music.apple.com/cn/album/uploaded/l.DM9yNdn", Name: "Uploaded"},
+		Album:  client.Album{ID: "l.DM9yNdn", Title: "Uploaded", Tracks: []client.AlbumTrack{{ID: "i.1", Name: "Short Clip", DurationMS: 16_000}}},
+	}
+	if _, ok := a.cloudTransferSourceFor(libPage, nil); ok {
+		t.Fatalf("cloudTransferSourceFor accepted private library album l.DM9yNdn")
+	}
+
+	// 2. Short album (<30s) must format duration as 0:16 instead of "—".
+	a.Store.Search.Album = *libPage
+	a.Screen = ScreenAlbum
+	a.Sync()
+	albumTT := stillTester(a.View, 1280, 800)
+	defer albumTT.Close()
+	albumTT.Frame()
+	if !albumTT.HasText("0:16") {
+		t.Fatalf("short album (<30s) missing 0:16 duration figure in %q", albumTT.Texts())
+	}
+
+	// 3. Clicking an unlinked 0-track library album surfaces feedback instead of a silent dead click.
+	now := time.Now()
+	a.Store.Library.AppleKind = "albums"
+	a.Store.Library.AppleStatus = store.SearchReady
+	a.Store.Library.Apple = client.AppleLibraryPage{
+		Kind: "albums", Total: 1, SyncedAt: &now,
+		Items: []domain.AppleLibraryItem{{
+			Kind: "albums", ID: "l.qBn8mZq", CatalogID: "", URL: "",
+			Name: "Empty Library Shell", ArtistName: "Artist", TrackCount: 0,
+		}},
+	}
+	a.Screen = ScreenLibrary
+	a.Sync()
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	if err := tt.Click("Empty Library Shell"); err != nil {
+		t.Fatalf("click unlinked album tile: %v", err)
+	}
+	tt.Frame()
+	if !strings.Contains(a.Store.Notice.Text, locales.LibraryAlbumUnavailableTip()) {
+		t.Fatalf("unlinked 0-track tile click produced notice %q, want %q", a.Store.Notice.Text, locales.LibraryAlbumUnavailableTip())
+	}
+}

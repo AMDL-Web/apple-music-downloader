@@ -255,12 +255,16 @@ func testPlaybackQualityPicker(t *testing.T) {
 	if _, ok := tt.Find(locales.PlayerEfficient()); ok {
 		t.Fatal("Data Saver should start tucked inside More codecs")
 	}
-	// Clicking an available stream switches immediately without stopping playback.
+	// Clicking an available stream switches immediately and dismisses the popover.
 	click(locales.PlayerAtmosSpatial())
 	if len(switched) != 1 || switched[0].Slot != playerstate.SlotAtmosEC3 {
 		t.Fatalf("switched = %+v, want atmos-ec3", switched)
 	}
-	// Escape dismisses only the quality popover, keeping Now Playing expanded.
+	if _, ok := tt.Find(locales.PlayerMoreCodecs()); ok {
+		t.Fatal("selecting a quality should dismiss the quality popover")
+	}
+	// Re-open the popover; Escape dismisses only the quality popover, keeping Now Playing expanded.
+	click(quality)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if _, ok := tt.Find(locales.PlayerMoreCodecs()); ok || !p.expanded.Peek() {
@@ -819,6 +823,9 @@ func TestPlayerReactiveDiagnosticsAcrossLifecycle(t *testing.T) {
 		if len(switched) != 1 || switched[0].Slot != playerstate.SlotLossless {
 			t.Fatalf("switched = %+v, want lossless", switched)
 		}
+		if _, ok := tt.Find(locales.PlayerMoreCodecs()); ok {
+			t.Fatal("selecting Lossless should dismiss the quality popover")
+		}
 		p.ClearSwitchingStream()
 		p.Update(listening.Status{
 			ID: "tr-1", Index: 0, Playing: true, Codec: "alac",
@@ -827,8 +834,6 @@ func TestPlayerReactiveDiagnosticsAcrossLifecycle(t *testing.T) {
 		})
 		tt.Frame()
 		// Enter Spatial Stage on stereo track with Atmos EC-3 available -> auto-switch without OwnedWrites.
-		tt.Key(0, ui.KeyEscape)
-		tt.Frame()
 		tt.MoveTo(ui.Point{X: 640, Y: 420})
 		tt.Advance(250 * time.Millisecond)
 		if err := tt.Click(locales.PlayerSpatial()); err != nil {

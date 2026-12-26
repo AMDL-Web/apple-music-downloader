@@ -2905,6 +2905,15 @@
       }
     }
   },
+  "storeQueuedItem": "Queued {name}",
+  "@storeQueuedItem": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "libraryAlbumUnavailableTip": "No catalog match or tracks available",
   "storeRecordsResetSkipped": "{reset} reset, {skipped} skipped while downloading",
   "@storeRecordsResetSkipped": {
     "placeholders": {
@@ -4349,6 +4358,8 @@
   "playerCaptionsEarlier": "Earlier 0.1s",
   "playerCaptionsLater": "Later 0.1s",
   "playerCaptionsReset": "Reset timing",
+  "playerVideoPluginMissing": "Missing GStreamer plugins (good/bad/libav)",
+  "playerVideoFailed": "Couldn't play this video",
   "videoStageResolve": "Resolve",
   "videoStageDownload": "Download",
   "videoStageDecrypt": "Decrypt",
@@ -4638,5 +4649,49 @@
   "alacRepairStarting": "Requesting remote lossless ALAC repair…",
   "alacRepairFailed": "ALAC repair failed for {count} track(s).",
   "alacRepairFailedReason": "ALAC repair failed: {reason}",
-  "alacRepairPartialFailed": "Repaired {repaired} track(s); {failed} failed."
+  "alacRepairPartialFailed": "Repaired {repaired} track(s); {failed} failed.",
+  "errServerUnreachable": "Could not reach the AMDL server.",
+  "errServerError": "The AMDL server returned an error.",
+  "errRateLimited": "Too many requests. Try again shortly.",
+  "errCatalogNotFound": "Not found in Apple Music for this region.",
+  "errCatalogTimeout": "Apple Music catalog did not answer in time.",
+  "searchServerNoAnswer": "Server did not answer",
+  "searchRateLimited": "Too many requests",
+  "searchServerFailed": "Server error",
+  "searchTimedOut": "Request timed out",
+  "statusLoadFailed": "Couldn't load",
+  "statusLibrarySynced": "Library synced",
+  "statusLibrarySyncAutoOff": "Auto-download off",
+  "statusAllAccountsDisabled": "All local accounts are disabled",
+  "settingsAllLocalAccountsDisabled": "All local accounts are disabled. Enable one in Accounts.",
+  "actionManageAccounts": "Enable account",
+  "sidebarAccountDisabled": "Accounts disabled",
+  "connInvalidAddress": "Enter a valid http:// or https:// address.",
+  "connNotAMDLServer": "Not an AMDL server",
+  "connServerUnhealthy": "Server reported an unhealthy status",
+  "connErrRefused": "Connection refused",
+  "connErrHostNotFound": "Host not found",
+  "connErrTimeout": "Connection timed out",
+  "connApplyFailedHint": "Connection test failed. Fix the address and test again.",
+  "recognizeErrAudioService": "Audio service unavailable on this system.",
+  "recognizeErrNoDevice": "No audio input device found.",
+  "recognizeErrPermission": "Audio capture permission was denied.",
+  "recognizeErrCaptureFailed": "Could not start audio capture.",
+  "recognizeDropToMatch": "Drop an audio clip to recognize",
+  "upgradeScanAgain": "Scan again",
+  "editorConflictChanged": "Changed externally while editing.",
+  "editorConflictDeleted": "Deleted externally while editing.",
+  "actionRecreate": "Recreate",
+  "ruleErrEnterValue": "Enter a value.",
+  "ruleErrUnknownFieldOrOp": "Unknown field or operator.",
+  "ruleErrUnknownKey": "Unknown field “{key}”.",
+  "ruleErrSyntaxAt": "Invalid JSON at line {line}, column {col}.",
+  "ruleErrInvalidRegex": "Invalid regular expression.",
+  "hookMasterDisabledNotice": "Hooks are paused globally. Turn on Run hooks for them to fire.",
+  "actionEnableNow": "Enable",
+  "settingsThemeInvalidURL": "Enter an http:// or https:// image URL, or use Choose image.",
+  "settingsThemeWallpaperLoadFailed": "Couldn't load image from this URL.",
+  "searchSignInRequired": "Sign in to Apple Music",
+  "ruleErrInvalidFieldType": "Invalid value type for this field.",
+  "connTestingHint": "Wait for the connection test to finish."
 }

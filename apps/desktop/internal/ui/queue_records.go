@@ -111,7 +111,8 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 		return stQueueRow
 	})).Focusable().Label(func() string {
 		_ = a.recordRev(ref)
-		return recordName(*curRecord())
+		_ = a.sig.revQueue.Get()
+		return a.recordDisplayName(curRecord())
 	})
 	a.paintRowHover(row, adaptiveInk.Track.Alpha(0.5), nil)
 	row.OnClick(func() {
@@ -135,10 +136,12 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 					ui.Text(func() string {
 						_ = a.recordRev(ref)
-						return recordName(*curRecord())
+						_ = a.sig.revQueue.Get()
+						return a.recordDisplayName(curRecord())
 					}).Style(stRowTitle)
 					metaLine := func() string {
 						_ = a.recordRev(ref)
+						_ = a.sig.revQueue.Get()
 						r := curRecord()
 						parts := []string{}
 						if r.By != "" {
@@ -213,13 +216,16 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(func() string {
 					_ = a.recordRev(ref)
-					return recordName(*curRecord())
+					_ = a.sig.revQueue.Get()
+					return a.recordDisplayName(curRecord())
 				}).Style(stRowTitle)
 				a.rowSubFn(func() string {
 					_ = a.recordRev(ref)
+					_ = a.sig.revQueue.Get()
 					return a.recordSub(curRecord())
 				}, func() string {
 					_ = a.recordRev(ref)
+					_ = a.sig.revQueue.Get()
 					_ = a.sig.revServer.Get()
 					return a.recordRegion(curRecord())
 				})
@@ -231,6 +237,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 					c := ui.Current()
 					widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
 						_ = a.recordRev(ref)
+						_ = a.sig.revQueue.Get()
 						r := curRecord()
 						pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 						al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
@@ -248,6 +255,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 					ui.Row().Children(func() {
 						monoFn(func() string {
 							_ = a.recordRev(ref)
+							_ = a.sig.revQueue.Get()
 							r := curRecord()
 							if r.TracksWanted > 0 {
 								return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
@@ -259,6 +267,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 						ui.Spacer()
 						metaTextFn(func() string {
 							_ = a.recordRev(ref)
+							_ = a.sig.revQueue.Get()
 							r := curRecord()
 							last := s.LastRun(ref)
 							if last != nil {
@@ -268,6 +277,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 							return note
 						}, 11).Style(style.TextColor(func() style.Color {
 							_ = a.recordRev(ref)
+							_ = a.sig.revQueue.Get()
 							r := curRecord()
 							last := s.LastRun(ref)
 							if last != nil {
@@ -283,6 +293,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 				ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
 					ui.DynamicOn(func() recordPillKey {
 						_ = a.recordRev(ref)
+						_ = a.sig.revQueue.Get()
 						r := *curRecord()
 						return recordPillKey{
 							active:     r.ActiveJobID != "",
@@ -375,6 +386,24 @@ func (a *App) recordFrom(ref domain.ResourceRef) string {
 // failedOf reports whether r is on the Failed tab (store.Record.Failed).
 func failedOf(r *store.Record) bool { return r.Failed() }
 
+// recordDisplayName returns the row title for a queue record, surfacing the
+// single track's title when a partial album download contains just 1 track
+// whose item metadata has been loaded.
+func (a *App) recordDisplayName(r *store.Record) string {
+	if r == nil {
+		return ""
+	}
+	if r.Ref.Kind == domain.ResourceAlbum && !r.WantedAll && r.TracksWanted == 1 {
+		if last := a.Store.LastRun(r.Ref); last != nil {
+			_ = a.jobRev(last.ID)
+			if track := a.singleTrackTitle(last, r); track != "" {
+				return track
+			}
+		}
+	}
+	return recordName(*r)
+}
+
 // recordSub is a record's second line: its artist or curator and its kind,
 // as a job's row says them.
 func (a *App) recordSub(r *store.Record) string {
@@ -384,6 +413,20 @@ func (a *App) recordSub(r *store.Record) string {
 		typ = "playlist"
 	case domain.ResourceMusicVideo:
 		return videoFacts(r.By, "MV", a.songLength(r.DurationMS))
+	}
+	if r.Ref.Kind == domain.ResourceAlbum && !r.WantedAll && r.TracksWanted == 1 {
+		if last := a.Store.LastRun(r.Ref); last != nil {
+			_ = a.jobRev(last.ID)
+			if track := a.singleTrackTitle(last, r); track != "" {
+				alb := recordName(*r)
+				if alb != "" && !strings.EqualFold(alb, track) {
+					if r.By != "" {
+						return r.By + " · " + alb
+					}
+					return alb
+				}
+			}
+		}
 	}
 	return a.texts.rowSub.of(rowSubKey{by: r.By, typ: typ, title: r.Name}, func(k rowSubKey) string {
 		return rowSubtitle(&store.Job{Job: domain.Job{ArtistName: k.by, Type: k.typ, Title: k.title, Status: domain.JobQueued}})
@@ -646,7 +689,7 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 		})
 	case r != nil && failedOf(r):
 		m.Item(locales.ActionRetry()).OnClick(func() {
-			s.DownloadRecord(r.Ref, name)
+			s.DownloadRecordNow(r.Ref, name)
 			a.Sync()
 		})
 	case r != nil && r.State != domain.RecordComplete:

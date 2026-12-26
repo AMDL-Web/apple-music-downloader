@@ -108,6 +108,14 @@ func (a *App) recognizeScreen() {
 		if int(eff) != next {
 			source.Set(int(eff))
 		}
+		if s != nil {
+			s.ClearRecognizeError()
+		}
+	})
+	ui.OnCleanup(func() {
+		if s != nil {
+			s.ClearRecognizeError()
+		}
 	})
 	autoPlay := ui.NewSignal(a.Settings.RecognizeAutoPlay)
 	ui.Watch(autoPlay.Get, func(next, _ bool) {
@@ -318,7 +326,7 @@ func (a *App) recognizeCapture(source *ui.Signal[int], autoPlay *ui.Signal[bool]
 		})
 		// The caption and controls leave as a single layer. A meter tick may
 		// change the timer, but must never remount this layer or move the key.
-		stage := ui.Box().Style(style.Width(style.Fill), style.Height(142))
+		stage := ui.Box().Style(style.Width(style.Fill), style.Height(156))
 		a.bindSwitchStage(stage, nil, true)
 		stage.Children(func() {
 			ui.DynamicOn(a.recognizeTitle, func(title string) {
@@ -360,10 +368,11 @@ func (a *App) recognizeTitle() string {
 
 func (a *App) recognizeCaption(title string) {
 	r := &a.Store.Recognize
-	ui.Column().Style(style.Width(style.Fill), style.Padding(0, 16), style.Align(style.Center), style.Gap(8), style.Height(58)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(0, 16, 12, 16), style.Align(style.Center), style.Gap(8), style.MinHeight(70)).Children(func() {
 		ui.Text(title).Style(style.FontSize(22), style.FontWeight(700), style.FixedLineHeight(30), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(style.Percent(100)))
 		hint := func() string {
 			_ = a.sig.revRecognize.Get()
+			_ = ui.Current().Locale()
 			switch {
 			case r.Listening:
 				elapsed := formatOffsetSeconds(math.Floor(r.ListenElapsed.Seconds()))
@@ -376,8 +385,8 @@ func (a *App) recognizeCaption(title string) {
 					return joinParts([]string{r.FileName, format.Bytes(r.FileSize)})
 				}
 				return r.FileName
-			case r.Err != "":
-				return r.Err
+			case r.Err != "" || r.ErrKind != "":
+				return r.RecognizeErrorText()
 			case r.Result != nil && !r.Result.Matched:
 				return recognizeFacts(locales.RecognizeNoMatchHint(), r.FileName)
 			case a.StartAudioCapture == nil:
@@ -390,7 +399,7 @@ func (a *App) recognizeCaption(title string) {
 			style.TextColor(func() style.Color {
 				_ = a.sig.revRecognize.Get()
 				switch {
-				case r.Err != "":
+				case r.Err != "" || r.ErrKind != "":
 					return adaptiveInk.Bad
 				case r.Listening && r.ListenElapsed >= recognizeSilenceNoticeAfter && !r.ListenHasAudio:
 					return adaptiveInk.Warn
@@ -653,13 +662,13 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 			return
 		}
 		stopAll(true)
-		s.FailRecognize(seq, errMsg)
+		s.FailRecognizeCapture(seq, errMsg)
 		a.SyncStore()
 	})
 
 	if err != nil {
 		stopAll(true)
-		s.FailRecognize(seq, err.Error())
+		s.FailRecognizeCapture(seq, err.Error())
 		a.SyncStore()
 		return
 	}

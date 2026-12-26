@@ -436,6 +436,7 @@ type HookEntry struct {
 	Origin          string   `json:"origin,omitempty"`
 	HeaderNames     []string `json:"header_names,omitempty"`
 	MaxAttempts     int      `json:"max_attempts,omitempty"`
+	Revision        string   `json:"revision,omitempty"`
 }
 
 // HookWrite is the WebhookWrite schema: a field left nil, or empty where it

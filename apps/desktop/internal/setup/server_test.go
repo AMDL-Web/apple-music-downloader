@@ -130,3 +130,30 @@ func TestTestServerKeepsTheLastResultUntilTheAnswer(t *testing.T) {
 		t.Errorf("the answer of %q replaced the newer test's", s.Server.Address)
 	}
 }
+
+func TestDiagnoseRejectsInvalidURLAndNonAMDLAndSetsReachLocal(t *testing.T) {
+	t.Parallel()
+
+	// Invalid URL fails locally before dialing.
+	sv := Diagnose(context.Background(), "not-a-url", "2.8.0")
+	if sv.State != Failed || sv.Reach.State != Failed || !sv.ReachLocal {
+		t.Fatalf("invalid URL: %+v, want Failed with ReachLocal=true", sv)
+	}
+
+	// Arbitrary non-AMDL 200 {"ok":true} service must never report Ready.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	sv = Diagnose(context.Background(), srv.URL, "2.8.0")
+	if sv.State != Failed || sv.Reach.State != Failed {
+		t.Fatalf("non-AMDL service: %+v, want State=Failed Reach=Failed", sv)
+	}
+
+	// Local refused port sets ReachLocal=true and avoids raw syscall string.
+	sv = Diagnose(context.Background(), "http://127.0.0.1:1", "2.8.0")
+	if sv.State != Failed || !sv.ReachLocal || strings.Contains(sv.Reach.Text, "dial tcp") {
+		t.Fatalf("refused port: %+v, want ReachLocal=true without raw dial tcp text", sv)
+	}
+}

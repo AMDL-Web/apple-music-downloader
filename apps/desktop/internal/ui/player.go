@@ -87,7 +87,11 @@ type Playback struct {
 	Video                             *ui.Signal[*ui.VideoPlayer]
 	NextVideo                         *ui.Signal[*ui.VideoPlayer]
 	VideoSwitching, VideoSwitchFailed *ui.Signal[bool]
+	VideoErrorDetail                  *ui.Signal[string]
+	VideoSwitchError                  *ui.Signal[string]
 	VideoFloating                     *ui.Signal[bool]
+	qualityOpen                       *ui.Signal[bool]
+	onMiniSeekPress                   func()
 	ToggleVideoWindow                 func()
 	VideoQuality                      *ui.Signal[string]
 	VideoFallbackReason               *ui.Signal[string]
@@ -134,7 +138,10 @@ func NewPlayback() *Playback {
 		NextVideo:           ui.NewSignal[*ui.VideoPlayer](nil),
 		VideoSwitching:      ui.NewSignal(false),
 		VideoSwitchFailed:   ui.NewSignal(false),
+		VideoErrorDetail:    ui.NewSignal(""),
+		VideoSwitchError:    ui.NewSignal(""),
 		VideoFloating:       ui.NewSignal(false),
+		qualityOpen:         ui.NewSignal(false),
 		VideoQuality:        ui.NewSignal(""),
 		VideoFallbackReason: ui.NewSignal(""),
 		VideoQualities:      ui.NewSignalFunc([]string(nil), slices.Equal),
@@ -1172,15 +1179,52 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string,
 	a.playerNumberWithKind(number, id, index, item, false, playable)
 }
 
+// matchesTrack reports whether the currently playing track corresponds to
+// (id, entry). When playback was started without a container occurrence key
+// (e.g. single song from Search or Recognize), it matches by catalog track ID
+// on the first occurrence; when cur.Entry is set, it matches strictly by Entry
+// so duplicate tracks in playlists stay distinct.
+func (p *Playback) matchesTrack(id, entry string, firstOccurrence bool) bool {
+	if p == nil || id == "" {
+		return false
+	}
+	cur := p.Current()
+	if cur.ID != id {
+		return false
+	}
+	if entry == "" {
+		return true
+	}
+	if cur.Entry == "" {
+		return firstOccurrence
+	}
+	return cur.Entry == entry
+}
+
+func (a *App) isFirstAlbumTrackOccurrence(trackIdx int, id string) bool {
+	tracks := a.Store.Search.Album.Album.Tracks
+	if trackIdx <= 0 || trackIdx >= len(tracks) {
+		return true
+	}
+	for i := range trackIdx {
+		if tracks[i].ID == id {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) playerNumberWithKind(number ui.Element, id string, index int, item string, isVideo bool, playable func() bool) {
 	p := a.Player
 	if p == nil || !isPlayableSongID(id) {
 		return
 	}
 	entry := item
+	firstOccurrence := true
 	play := func() { a.playJob(item) }
 	if item == "" {
 		entry = albumEntry(a.Store.Search.Album.ID, index)
+		firstOccurrence = a.isFirstAlbumTrackOccurrence(index, id)
 		play = func() { a.playAlbum(index) }
 	}
 	canPlay := func() bool {
@@ -1192,13 +1236,17 @@ func (a *App) playerNumberWithKind(number ui.Element, id string, index int, item
 	}
 	number.Style(s.When(canPlay, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
 		s.When(func() bool { return canPlay() && a.isTouch() }, s.Opacity(0)),
-		s.When(func() bool { return canPlay() && p.Current().ID == id && p.Current().Entry == entry }, s.Opacity(0)))
-	ui.Show(canPlay, func() { a.playerEntry(id, entry, nil, play) })
+		s.When(func() bool { return canPlay() && p.matchesTrack(id, entry, firstOccurrence) }, s.Opacity(0)))
+	ui.Show(canPlay, func() { a.playerEntryWithOccurrence(id, entry, firstOccurrence, nil, play) })
 }
 
 func (a *App) playerEntry(id, entry string, sleeve func() s.Transform, play func()) {
+	a.playerEntryWithOccurrence(id, entry, true, sleeve, play)
+}
+
+func (a *App) playerEntryWithOccurrence(id, entry string, firstOccurrence bool, sleeve func() s.Transform, play func()) {
 	p := a.Player
-	current := func() bool { return p.Current().ID == id && (entry == "" || p.Current().Entry == entry) }
+	current := func() bool { return p.matchesTrack(id, entry, firstOccurrence) }
 	playing := func() bool { return current() && p.playing.Get() }
 	b := ui.ButtonBase().Key("play-"+id).Style(s.Position(s.Absolute), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),

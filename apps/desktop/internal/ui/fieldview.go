@@ -195,6 +195,14 @@ func strs(v any) []string {
 	return out
 }
 
+type localAccountStatus uint8
+
+const (
+	localAccountOK localAccountStatus = iota
+	localAccountMissing
+	localAccountAllDisabled
+)
+
 func isUsableLocalAccount(a client.Account) bool {
 	if a.State == client.AccountMissing || a.Locked || a.NeedsLogin || a.DeviceLimitReached {
 		return false
@@ -205,26 +213,90 @@ func isUsableLocalAccount(a client.Account) bool {
 	return true
 }
 
-// computeLocalAccountMissing reports whether the backend has answered
-// wrapper/account state and currently has no usable local Apple account.
-func (a *App) computeLocalAccountMissing() bool {
-	if a.Store == nil {
+// allLocalAccountsDisabled reports whether local accounts exist and are signed
+// in (AccountActive) yet every one of them is disabled (Enabled == false), with
+// no active remote wrapper serving requests instead.
+func allLocalAccountsDisabled(accounts []client.Account, w *client.WrapperStatus) bool {
+	if len(accounts) == 0 {
 		return false
+	}
+	if w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready {
+		return false
+	}
+	hasDisabledActive := false
+	for _, acc := range accounts {
+		if isUsableLocalAccount(acc) {
+			return false
+		}
+		if acc.State == client.AccountActive && !acc.Enabled && !acc.Locked && !acc.NeedsLogin && !acc.DeviceLimitReached {
+			hasDisabledActive = true
+		}
+	}
+	return hasDisabledActive
+}
+
+// localAccountState distinguishes three account states for settings notices:
+// usable local account (OK), signed-in accounts all disabled (AllDisabled),
+// and no signed-in local account (Missing).
+func (a *App) localAccountState() localAccountStatus {
+	if a.Store == nil {
+		return localAccountOK
 	}
 	sv := &a.Store.Server
 	if sv.Accounts != nil {
+		hasDisabledActive := false
 		for _, acct := range sv.Accounts {
 			if isUsableLocalAccount(acct) {
-				return false
+				return localAccountOK
+			}
+			if acct.State == client.AccountActive && !acct.Enabled && !acct.Locked && !acct.NeedsLogin && !acct.DeviceLimitReached {
+				hasDisabledActive = true
 			}
 		}
-		return true
+		if hasDisabledActive {
+			return localAccountAllDisabled
+		}
+		return localAccountMissing
 	}
 	if sv.Wrapper == nil {
-		return false
+		return localAccountOK
 	}
 	remoteActive := sv.Wrapper.Remote != nil && sv.Wrapper.Remote.Active
-	return !sv.Wrapper.LoggedIn || remoteActive
+	if !sv.Wrapper.LoggedIn || remoteActive {
+		return localAccountMissing
+	}
+	return localAccountOK
+}
+
+// computeLocalAccountMissing reports whether the backend has answered
+// wrapper/account state and currently has no usable local Apple account.
+func (a *App) computeLocalAccountMissing() bool {
+	return a.localAccountState() != localAccountOK
+}
+
+// friendlyProbeErr turns a raw Go HTTP/network proxy probe error (such as
+// `Head "https://amp-api.music.apple.com/...": dial tcp ...: connection refused`)
+// into a concise localized message instead of clipping on the URL prefix.
+func friendlyProbeErr(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.Contains(lower, "connection refused"), strings.Contains(lower, "connectex"):
+		return locales.ConnErrRefused()
+	case strings.Contains(lower, "no such host"), strings.Contains(lower, "lookup "):
+		return locales.ConnErrHostNotFound()
+	case strings.Contains(lower, "timeout"), strings.Contains(lower, "deadline exceeded"):
+		return locales.ConnErrTimeout()
+	}
+	if i := strings.LastIndex(trimmed, ": "); i >= 0 && i+2 < len(trimmed) {
+		if strings.HasPrefix(lower, "head ") || strings.HasPrefix(lower, "get ") || strings.HasPrefix(lower, "post ") {
+			return trimmed[i+2:]
+		}
+	}
+	return trimmed
 }
 
 func (a *App) remoteCaps() *client.RemoteCapabilities {
@@ -595,9 +667,10 @@ func (a *App) settingsFieldRow(f *configField, child bool) {
 							})
 							return
 						}
+						friendlyErr := friendlyProbeErr(pk.err)
 						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(pk.err).Children(func() {
 							ui.Icon(icCross).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.NoShrink(true))
-							ui.Text(pk.err).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+							ui.Text(friendlyErr).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Bad), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 						})
 					})
 				}

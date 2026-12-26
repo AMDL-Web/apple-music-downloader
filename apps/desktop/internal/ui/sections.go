@@ -72,26 +72,111 @@ func (a *App) localAccountSectionNotice(key string) {
 
 func (a *App) sectionAccountNotice(key string, show func() bool) {
 	ui.Show(show, func() {
+		allDisabled := func() bool {
+			_ = a.sig.revServer.Get()
+			return a.localAccountState() == localAccountAllDisabled
+		}
 		settingsNoticeRow(key, func() {
 			ui.Icon(icInfo).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
-			ui.Text(locales.SettingsRequiresLocalAccount()).TooltipTruncated().Style(
+			ui.Text(func() string {
+				if allDisabled() {
+					return locales.SettingsAllLocalAccountsDisabled()
+				}
+				return locales.SettingsRequiresLocalAccount()
+			}).TooltipTruncated().Style(
 				style.Grow(1), style.Shrink(1), style.MinWidth(0),
 				style.FontSize(13), style.FontWeight(500), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"),
 			)
-			button(buttonPlain, locales.PlayerVideoPreviewSignIn(), nil).Key(key + "-signin").Style(style.NoShrink(true)).OnClick(func() {
-				a.GoSettings("account")
+			ui.DynamicOn(allDisabled, func(disabled bool) {
+				lbl := locales.PlayerVideoPreviewSignIn()
+				if disabled {
+					lbl = locales.ActionManageAccounts()
+				}
+				button(buttonPlain, lbl, nil).Key(key + "-signin").Style(style.NoShrink(true)).OnClick(func() {
+					a.GoSettings("account")
+				})
 			})
 		})
 	})
 }
 
+// sectionStageIndex assigns a stable frame-stagger slot for below-the-fold
+// settings sections when config first lands after mount (e.g. proxy recovery).
+func sectionStageIndex(id string) int {
+	switch id {
+	case "account":
+		return 1
+	case "quality":
+		return 2
+	case "files":
+		return 3
+	case "jobs":
+		return 4
+	case "library_sync":
+		return 5
+	case "network":
+		return 6
+	case "logging":
+		return 7
+	case "server":
+		return 8
+	default:
+		return 1
+	}
+}
+
 // sectionFields are the section's fields: those of no group first, then a
 // card per group under its name.
 func (a *App) sectionFields(id string) {
+	c := ui.Current()
 	cf := &a.Store.Config
 	allFields := fieldsOf(id)
 	if len(allFields) == 0 {
 		return
+	}
+	// When backend config transitions from nil -> loaded while Settings is open,
+	// stagger below-the-fold sections across frames so proxy recovery doesn't
+	// synchronously mount 400+ form nodes in one frame.
+	initialLoaded := ui.Untrack(func() bool { return cf.Values != nil })
+	readySig := ui.NewSignal(initialLoaded)
+	if !initialLoaded {
+		var cancelReady func()
+		ui.OnCleanup(func() {
+			if cancelReady != nil {
+				cancelReady()
+				cancelReady = nil
+			}
+		})
+		ui.Watch(func() bool {
+			_ = a.sig.revConfig.Get()
+			return cf.Values != nil
+		}, func(loaded, _ bool) {
+			if cancelReady != nil {
+				cancelReady()
+				cancelReady = nil
+			}
+			if !loaded {
+				readySig.Set(false)
+				return
+			}
+			curPage := ""
+			if a.set.pageSig != nil {
+				curPage = a.set.pageSig.Peek()
+			}
+			if !a.PageMotion || curPage == id || curPage == "" {
+				readySig.Set(true)
+				return
+			}
+			delay := time.Duration(sectionStageIndex(id)) * 32 * time.Millisecond
+			if delay == 0 {
+				readySig.Set(true)
+				return
+			}
+			cancelReady = c.After(delay, func() {
+				cancelReady = nil
+				readySig.Set(true)
+			})
+		})
 	}
 	ui.DynamicOn(func() sectionFieldsKey {
 		_ = a.sig.revConfig.Get()
@@ -103,8 +188,9 @@ func (a *App) sectionFields(id string) {
 				mask |= 1 << uint(i)
 			}
 		}
+		loaded := cf.Values != nil && (initialLoaded || readySig.Get())
 		return sectionFieldsKey{
-			loaded: cf.Values != nil,
+			loaded: loaded,
 			hasErr: cf.Err != "",
 			hidden: mask,
 		}
@@ -131,7 +217,7 @@ func (a *App) sectionFields(id string) {
 				return
 			}
 			skeletonCard().Style(style.Radius(radiusTile), style.Gap(12)).Children(func() {
-				pulse := skeletonPulse()
+				pulse := a.settingsSkeletonPulse(id)
 				for i := range min(len(fields), 6) {
 					ui.Box().Key(i).Style(
 						style.Height(14), style.Width(style.Percent(float32(40+9*(i%3)))),
@@ -1161,7 +1247,7 @@ func formatPortableImportFeedback(res client.ConfigImportResult) (string, int) {
 // logsCard is the backend's errors of the last day, by hour.
 func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 	type logsSnap struct {
-		mode  int // 0=nil, 1=off, 2=active
+		mode  int // 0=nil, 1=off, 2=active, 3=loadFailed
 		count int
 		full  bool
 		last  string
@@ -1172,6 +1258,8 @@ func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 		_ = a.sig.revServer.Get()
 		e := sv.Errors
 		switch {
+		case e == nil && (sv.ErrorsErr != "" || (sv.Health == nil && sv.HealthErr != "")):
+			return logsSnap{mode: 3}
 		case e == nil:
 			return logsSnap{mode: 0}
 		case e.Off:
@@ -1207,6 +1295,10 @@ func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 	}, func() {
 		ui.DynamicOn(modeMemo.Get, func(mode int) {
 			switch mode {
+			case 3:
+				bigValue("—", "", 30)
+				ui.Box().Style(style.Height(barsHeight))
+				cardFoot(locales.StatusLoadFailed())
 			case 0:
 				bigValue("—", "", 30)
 				ui.Box().Style(style.Height(barsHeight))

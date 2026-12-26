@@ -170,7 +170,7 @@ func (a *App) deckEdgeFadeState(root ui.Element, menuOpen func() bool, controls 
 	const idle = 3 * time.Second
 	c := ui.Current()
 	active, hidden := c.WindowActive(), c.WindowHidden()
-	awake, held := ui.NewSignal(false), ui.NewSignal(false)
+	awake, held := ui.NewSignal(!hidden.Peek()), ui.NewSignal(false)
 	var inside bool
 	var deadline time.Time
 	var cancel func()
@@ -202,6 +202,19 @@ func (a *App) deckEdgeFadeState(root ui.Element, menuOpen func() bool, controls 
 		awake.Set(false)
 	}
 	ui.OnCleanup(sleep)
+	// Start the initial chrome-visible countdown so opening Now Playing always
+	// shows collapse/volume/pane controls immediately before gently fading out.
+	if !hidden.Peek() {
+		deadline = c.Now().Add(idle)
+		cancel = c.After(idle, expire)
+	}
+	if a.Player != nil {
+		ui.Watch(a.Player.expanded.Get, func(expanded, prev bool) {
+			if expanded && !prev {
+				wake()
+			}
+		})
+	}
 	// Crossing Spaces from the notch can expose the player before it
 	// becomes key. Discard activity on blur, but let a fresh mouse move
 	// over the visible player wake it without requiring keyboard focus.

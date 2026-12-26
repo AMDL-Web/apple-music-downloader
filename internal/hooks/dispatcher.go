@@ -2,6 +2,8 @@ package hooks
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -214,6 +216,7 @@ type ListedEntry struct {
 	Origin          string   `json:"origin,omitempty"`
 	HeaderNames     []string `json:"header_names,omitempty"`
 	MaxAttempts     int      `json:"max_attempts,omitempty"`
+	Revision        string   `json:"revision,omitempty"`
 }
 
 // List returns configured entries in file order. Nil-safe for deployments
@@ -269,7 +272,35 @@ func listedEntry(entry Entry) ListedEntry {
 		out.HeaderNames = append(out.HeaderNames, name)
 	}
 	sort.Strings(out.HeaderNames)
+	out.Revision = EntryRevision(entry)
 	return out
+}
+
+// EntryRevision computes a deterministic SHA-256 hex digest over every stored
+// field of a webhook Entry (including URL, Headers, Body, and Secret). It never
+// discloses credentials while letting clients enforce atomic optimistic
+// concurrency via HTTP If-Match.
+func EntryRevision(entry Entry) string {
+	if entry.Type != typeWebhook {
+		return ""
+	}
+	cp := entry
+	cp.Events = slices.Clone(entry.Events)
+	cp.JobTypes = slices.Clone(entry.JobTypes)
+	if cp.Method == "" {
+		cp.Method = http.MethodPost
+	}
+	if cp.MaxAttempts < 1 {
+		cp.MaxAttempts = 1
+	}
+	enabled := entry.IsEnabled()
+	cp.Enabled = &enabled
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // WouldDispatch reports whether any enabled hook entry could match event for

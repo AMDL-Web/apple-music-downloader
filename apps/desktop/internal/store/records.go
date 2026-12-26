@@ -15,13 +15,56 @@ import (
 // the disk.
 type Records struct {
 	marks map[domain.ResourceRef]domain.ResourceMark
+	// releaseTracks caches known catalog release track counts learned from
+	// album records so views whose item metadata only carries a user-saved
+	// subset count (such as Apple Library) never misclassify partial albums.
+	releaseTracks map[domain.ResourceRef]int
+	// Marks known to predate a recovery snapshot; cleared as fresh SSE events
+	// or authoritative queue reads arrive so stale marks never stick.
+	staleMarks map[domain.ResourceRef]bool
 	// gone holds the records removed since an answer named them, so a
 	// cached answer's mark of one reads as none.
 	gone map[domain.ResourceRef]bool
+	// eventCursor tracks the highest feed EventID applied per record so
+	// out-of-order resource_updated/resource_deleted messages cannot regress
+	// record state or rebind deleted jobs.
+	eventCursor map[domain.ResourceRef]int64
 }
 
 func (r *Records) reset() {
-	*r = Records{marks: map[domain.ResourceRef]domain.ResourceMark{}, gone: map[domain.ResourceRef]bool{}}
+	*r = Records{
+		marks:         map[domain.ResourceRef]domain.ResourceMark{},
+		releaseTracks: map[domain.ResourceRef]int{},
+		staleMarks:    map[domain.ResourceRef]bool{},
+		gone:          map[domain.ResourceRef]bool{},
+		eventCursor:   map[domain.ResourceRef]int64{},
+	}
+}
+
+func (s *Store) noteReleaseTrackCount(r *Record) {
+	if r == nil || r.Ref.Kind != domain.ResourceAlbum || r.ReleaseTrackCount <= 0 {
+		return
+	}
+	if s.Records.releaseTracks == nil {
+		s.Records.releaseTracks = map[domain.ResourceRef]int{}
+	}
+	s.Records.releaseTracks[r.Ref] = r.ReleaseTrackCount
+}
+
+// ReleaseTrackCount returns the known full release track count for record
+// (kind, id), or 0 when unknown.
+func (s *Store) ReleaseTrackCount(kind domain.ResourceKind, id string) int {
+	if kind != domain.ResourceAlbum || id == "" {
+		return 0
+	}
+	ref := domain.ResourceRef{Kind: kind, ID: id}
+	if n := s.Records.releaseTracks[ref]; n > 0 {
+		return n
+	}
+	if r := s.Queue.Find(ref); r != nil && r.ReleaseTrackCount > 0 {
+		return r.ReleaseTrackCount
+	}
+	return 0
 }
 
 // decodeFeedResource parses a resource_updated message's Resource into a
@@ -112,6 +155,10 @@ func decodeFeedResource(m domain.DownloadFeedMessage) (Record, bool) {
 // newest mark, reads the open album again when its tracks moved on, and moves
 // the record's row in the queue.
 func (s *Store) applyDecodedResource(r Record) {
+	if r.ActiveJobID != "" && s.isJobDeleted(r.ActiveJobID) {
+		r.ActiveJobID = ""
+	}
+	s.noteReleaseTrackCount(&r)
 	mark := *r.Mark()
 	s.putMark(mark)
 	s.Queue.recordFeed(s, r)
@@ -132,6 +179,9 @@ func (s *Store) applyDecodedResource(r Record) {
 // putMark keeps mark as its record's newest, and moves what shows the
 // record when it changed.
 func (s *Store) putMark(mark domain.ResourceMark) {
+	if mark.ActiveJobID != "" && s.isJobDeleted(mark.ActiveJobID) {
+		mark.ActiveJobID = ""
+	}
 	ref := domain.ResourceRef{Kind: mark.Kind, ID: mark.ID}
 	old, had := s.Records.marks[ref]
 	// SSE decodes a fresh pointer even when the main file hasn't changed.
@@ -139,6 +189,7 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 		mark.File = old.File
 	}
 	s.Records.marks[ref] = mark
+	delete(s.Records.staleMarks, ref)
 	delete(s.Records.gone, ref)
 	if had && old == mark {
 		return
@@ -175,6 +226,8 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 // none from now on, and the open album and the queue counts are read again.
 func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	delete(s.Records.marks, ref)
+	delete(s.Records.staleMarks, ref)
+	delete(s.Records.releaseTracks, ref)
 	s.Records.gone[ref] = true
 	if ref.Kind == domain.ResourceMusicVideo {
 		synID := videoRecordJobID(ref.ID)
@@ -196,7 +249,28 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	}
 	s.songsMoved(ref)
 	if s.Queue.open {
-		s.Queue.count(s)
+		q := &s.Queue
+		q.minCountGen = q.countGen + 1
+		q.count(s)
+		idx := recordStreamIndex(ref.Kind)
+		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+			l := &q.tabs[t]
+			if idx >= 0 && idx < streamStations {
+				// Bump stream view so any in-flight MoreQueue page started
+				// before this deletion is discarded.
+				l.views[idx]++
+				if l.More == PageLoading && l.moreStream == idx {
+					l.cancelMoreLoading()
+				}
+			}
+			if l.busy {
+				// Invalidate any in-flight readTab started before this
+				// deletion so stale rows cannot resurrect the deleted record.
+				l.minReadGen = l.readGen + 1
+				l.stale = true
+				l.again = true
+			}
+		}
 	}
 }
 
@@ -205,6 +279,9 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
 	for _, r := range res.Results {
 		if r.Resource == nil {
+			continue
+		}
+		if r.Job != nil && s.isJobDeleted(r.Job.ID) {
 			continue
 		}
 		// A taken link names a record amdl now keeps, even when it queued no
@@ -221,6 +298,12 @@ func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
 			job = r.ExistingJobID
 		}
 		if job == "" {
+			continue
+		}
+		if s.isJobDeleted(job) {
+			continue
+		}
+		if cur := s.byID[job]; cur != nil && cur.Status.IsTerminal() {
 			continue
 		}
 		mark := s.Records.marks[*r.Resource]
@@ -251,9 +334,13 @@ func (s *Store) Latest(r *domain.ResourceMark) *domain.ResourceMark {
 		out = fresh
 		out.SongState = song
 	}
-	// A run the feed already ended is no longer the record's.
-	if j := s.byID[out.ActiveJobID]; j != nil && j.Status.IsTerminal() {
-		out.ActiveJobID = ""
+	// A run the feed already ended or deleted is no longer the record's.
+	if out.ActiveJobID != "" {
+		if s.isJobDeleted(out.ActiveJobID) {
+			out.ActiveJobID = ""
+		} else if j := s.byID[out.ActiveJobID]; j != nil && j.Status.IsTerminal() {
+			out.ActiveJobID = ""
+		}
 	}
 	return &out
 }
@@ -263,6 +350,9 @@ func (s *Store) Latest(r *domain.ResourceMark) *domain.ResourceMark {
 func (s *Store) RecordMark(kind domain.ResourceKind, id string) *domain.ResourceMark {
 	ref := domain.ResourceRef{Kind: kind, ID: id}
 	if m, ok := s.Records.marks[ref]; ok {
+		if m.ActiveJobID != "" && s.isJobDeleted(m.ActiveJobID) {
+			m.ActiveJobID = ""
+		}
 		return &m
 	}
 	if s.Records.gone[ref] {
@@ -307,6 +397,10 @@ func MarkOf(r *domain.ResourceMark, song bool, tracks int) (MarkState, string) {
 		return MarkActive, r.ActiveJobID
 	case r.Paused && r.State != domain.RecordComplete:
 		return MarkPaused, ""
+	case r.State == domain.RecordComplete && r.TracksDone <= 0:
+		return MarkNone, ""
+	case r.Kind == domain.ResourceAlbum && r.State == domain.RecordComplete && !r.WantedAll && tracks <= 0:
+		return MarkPartial, ""
 	case r.State == domain.RecordComplete && r.TracksDone < MarkTotal(r, tracks):
 		return MarkPartial, ""
 	case r.State == domain.RecordComplete:
@@ -408,11 +502,11 @@ func (s *Store) Resume(ref domain.ResourceRef) {
 // markAction runs a record action that answers the record's mark, and
 // keeps the mark.
 func (s *Store) markAction(ref domain.ResourceRef, act func(*client.Client, context.Context, domain.ResourceKind, string) (domain.ResourceMark, error), done string) {
-	ctx := s.ctx
+	ctx, epoch := s.ctx, s.dbEpoch
 	s.recordAction(ref, func(c *client.Client) error {
 		m, err := act(c, ctx, ref.Kind, ref.ID)
 		if err == nil && m.ID != "" {
-			s.postIf(ctx, func() { s.putMark(m) })
+			s.postEpoch(ctx, epoch, func() { s.putMark(m) })
 		}
 		return err
 	}, done)
@@ -421,15 +515,15 @@ func (s *Store) markAction(ref domain.ResourceRef, act func(*client.Client, cont
 // recordAction runs act against the backend and says done, or why not.
 // The feed's resource_updated brings the record's new mark.
 func (s *Store) recordAction(ref domain.ResourceRef, act func(*client.Client) error, done string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		err := act(c)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
-				s.setNotice(err.Error(), true)
+				s.setNotice(Reason(err), true)
 				return
 			}
 			if done != "" {
@@ -445,7 +539,7 @@ func (s *Store) recordAction(ref domain.ResourceRef, act func(*client.Client) er
 // each slot's). A record with a queued or running run is refused: pause
 // it first.
 func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	if c == nil {
 		return
 	}
@@ -455,15 +549,36 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 	}
 	go func() {
 		job, err := c.ResetRecord(ctx, ref.Kind, ref.ID, r)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			switch {
 			case err != nil:
-				s.setNotice(err.Error(), true)
+				s.setNotice(Reason(err), true)
 			case job != nil:
-				s.acceptJob(*job)
+				cur, accepted := s.acceptJobSince(*job, delSeq)
+				if !accepted || (cur != nil && cur.Status.IsTerminal()) {
+					// A terminal feed update already beat this delayed HTTP
+					// response: do not reattach ActiveJobID, decrement done,
+					// or downgrade a completed record back to Partial.
+					s.bumpJobs()
+					s.setNotice(locales.StoreDownloadingAgain(name), false)
+					break
+				}
+				wasDone := false
+				if existing := s.Queue.Find(ref); existing != nil && existing.State == domain.RecordComplete {
+					wasDone = true
+				} else if oldMark, ok := s.Records.marks[ref]; ok && oldMark.State == domain.RecordComplete {
+					wasDone = true
+				}
 				mark := s.Records.marks[ref]
 				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
+				if len(songs) == 0 && mark.State == domain.RecordComplete {
+					mark.State = domain.RecordPartial
+				}
 				s.Records.marks[ref] = mark
+				if wasDone && s.Queue.done > 0 {
+					s.Queue.done--
+					s.markDirty(DirtyQueue)
+				}
 				s.markRecordDirty(ref)
 				s.bumpJobs()
 				for _, songID := range songs {

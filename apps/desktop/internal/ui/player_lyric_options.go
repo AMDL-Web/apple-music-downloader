@@ -45,16 +45,35 @@ func (a *App) lyricOptions(detail *ui.Signal[string], open *ui.Signal[bool]) ui.
 		}
 		return choice == ""
 	}
+	effectiveFor := func(pref string) string {
+		if pref != "" && available(pref) {
+			return pref
+		}
+		return ""
+	}
+	// Drive SelectBase and the checkmark from the song's effective choice so a
+	// disabled option never keeps a bogus checkmark while SelectBase focuses Off,
+	// while still preserving the user's saved preference in detail.
+	effective := ui.NewSignal(ui.Untrack(func() string { return effectiveFor(detail.Get()) }))
+	ui.Watch(func() string {
+		return effectiveFor(detail.Get())
+	}, func(next, _ string) {
+		if effective.Peek() != next {
+			effective.Set(next)
+		}
+	})
 	var trigger ui.Element
 	visible := a.deckReveal(func() bool { return !hidden() }, 200*time.Millisecond, ui.EaseInOut)
 	glassRow().Hidden(func() bool { return hidden() && visible() == 0 }).IgnoreInput(hidden).AccessHidden(hidden).
 		Style(ui.LiveOpacity(visible), ui.LivePose(func() s.Transform { return s.Transform{X: (1 - visible()) * 8} })).Children(func() {
-		sel := ui.SelectBaseOpen(detail, open)
-		on := func() bool { return open.Get() || detail.Get() != "" && available(detail.Get()) }
+		sel := ui.SelectBaseOpen(effective, open)
+		on := func() bool { return open.Get() || effective.Get() != "" }
 		trigger = styleDeckTool(sel.Trigger.Key("player-lyric-detail").Label(locales.PlayerLyricDetail()), icLyricDetail, on)
 		trigger.OnChange(func() {
+			chosen := effective.Peek()
+			detail.Set(chosen)
 			next := a.Settings
-			next.LyricDetail = detail.Peek()
+			next.LyricDetail = chosen
 			a.set.draft.LyricDetail = next.LyricDetail
 			a.Act.ApplySettings(next)
 		})
@@ -74,7 +93,7 @@ func (a *App) lyricOptions(detail *ui.Signal[string], open *ui.Signal[bool]) ui.
 					stPointerCursor, s.Focused(s.Background(deckWash)), s.Hover(s.Background(deckWash)), s.Disabled(s.Opacity(.42)))
 				item.Children(func() {
 					ui.Text(choice.label).Style(s.TextColor(deckWhite), s.FontSize(13), s.FontWeight(550), s.Grow(1))
-					ui.Icon(icCheck).Style(s.FontSize(13), s.TextColor(deckWhite), s.When(func() bool { return detail.Get() != choice.value }, s.Opacity(0)))
+					ui.Icon(icCheck).Style(s.FontSize(13), s.TextColor(deckWhite), s.When(func() bool { return effective.Get() != choice.value }, s.Opacity(0)))
 				})
 			}
 		}, ui.Placement{Side: ui.SideTop, Offset: 9, EdgeMargin: 20})

@@ -70,10 +70,48 @@ type Link struct {
 	ErrCode string
 
 	lookingUp bool
+	cancel    context.CancelFunc
 }
 
 // linkPattern finds Apple Music links and isrc: tokens in pasted text.
-var linkPattern = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[^\s"'<>]+|\bisrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}\b`)
+// Valid Unicode path slugs (such as CJK album or artist titles) are preserved
+// while stopping before whitespace, disallowed ASCII URL delimiters, and
+// fullwidth/CJK share punctuation or brackets (e.g. "，。！？（）【】「」").
+var linkPattern = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[^\s<>"'{}|\\^` + "`" + `，。！？、；：（）【】「」『』《》〈〉〔〕〖〗“”‘’＂＇～—…]+|\bisrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}\b`)
+
+// trailingGluedNonASCII strips unpunctuated trailing CJK/non-ASCII commentary
+// glued directly after an ASCII Apple Music terminal ID or query value
+// (e.g. ".../1384136156推荐" or "...?i=1384136681太好听了"), while keeping valid
+// Unicode album/artist slugs earlier in the URL path intact.
+func trimTrailingGluedCommentary(u string) string {
+	if q := strings.IndexByte(u, '?'); q >= 0 {
+		query := u[q+1:]
+		for i, r := range query {
+			if r >= 0x80 {
+				return u[:q+1+i]
+			}
+		}
+		return u
+	}
+	slash := strings.LastIndexByte(u, '/')
+	if slash < 0 || slash+1 >= len(u) {
+		return u
+	}
+	seg := u[slash+1:]
+	// Terminal Apple IDs are numeric, pl.*, or ra.*. If non-ASCII commentary is
+	// appended directly after such an ID without punctuation or '/', trim it.
+	isTerminalID := (seg[0] >= '0' && seg[0] <= '9') ||
+		strings.HasPrefix(seg, "pl.") || strings.HasPrefix(seg, "ra.")
+	if !isTerminalID {
+		return u
+	}
+	for i, r := range seg {
+		if r >= 0x80 {
+			return u[:slash+1+i]
+		}
+	}
+	return u
+}
 
 // ParsedISRC is one normalized isrc: input ("isrc:USUG11901472" or
 // "isrc:jp:JPP302300157"), parsed via amcore-hiro-go/ampapi without pulling the
@@ -110,7 +148,29 @@ func StandaloneISRC(text string) (ParsedISRC, bool) {
 }
 
 func canonicalLinkMatch(m string) string {
-	m = strings.TrimRight(m, ".,;)")
+	m = trimTrailingGluedCommentary(m)
+	for len(m) > 0 {
+		last := m[len(m)-1]
+		switch last {
+		case '.', ',', ';', '!', '?', '\'', '"':
+			m = m[:len(m)-1]
+		case ')':
+			if strings.Count(m, ")") > strings.Count(m, "(") {
+				m = m[:len(m)-1]
+				continue
+			}
+			goto done
+		case ']':
+			if strings.Count(m, "]") > strings.Count(m, "[") {
+				m = m[:len(m)-1]
+				continue
+			}
+			goto done
+		default:
+			goto done
+		}
+	}
+done:
 	if parsed, ok := parseISRC(m); ok {
 		return parsed.Canonical()
 	}
@@ -152,9 +212,11 @@ func (s *Store) SetOmniText(text string) {
 	}
 	o.Links = nil
 	s.markDirty(DirtyOmni)
+	kept := make(map[string]bool)
 	pending := false
 	if _, singleISRC := StandaloneISRC(text); !singleISRC {
 		for _, u := range FindLinks(text) {
+			kept[u] = true
 			l := visible[u]
 			if l == nil {
 				l = o.cache[u]
@@ -168,13 +230,41 @@ func (s *Store) SetOmniText(text string) {
 			o.Links = append(o.Links, l)
 		}
 	}
+	// Cancel any in-flight lookup for links removed or cleared from the input
+	// and evict pending/failed entries so clearing the field leaves no ghost work.
+	for u, old := range visible {
+		if kept[u] {
+			continue
+		}
+		if old.cancel != nil {
+			old.cancel()
+			old.cancel = nil
+		}
+		old.lookingUp = false
+		if o.cache[u] == old && old.State != LinkReady {
+			delete(o.cache, u)
+		}
+	}
+	if len(o.Links) == 0 {
+		o.gen++
+		for u, cached := range o.cache {
+			if cached.State != LinkReady {
+				if cached.cancel != nil {
+					cached.cancel()
+					cached.cancel = nil
+				}
+				cached.lookingUp = false
+				delete(o.cache, u)
+			}
+		}
+	}
 	if !pending || s.client == nil {
 		return
 	}
 	o.gen++
-	gen, c, ctx := o.gen, s.client, s.ctx
+	gen, c, ctx, epoch := o.gen, s.client, s.ctx, s.dbEpoch
 	s.after(lookupDelay, func() {
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if s.Omni.gen != gen {
 				return // the text changed again; that change looks them up
 			}
@@ -222,12 +312,24 @@ func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
 		return
 	}
 	// Manual retries and delayed lookups share the same in-flight entry.
+	lookupCtx, cancel := context.WithCancel(ctx)
+	epoch := s.dbEpoch
 	s.Omni.cache[l.URL] = l
 	l.lookingUp = true
+	l.cancel = cancel
 	go func() {
-		res, err := c.Lookup(ctx, l.URL)
-		s.postIf(ctx, func() {
+		res, err := c.Lookup(lookupCtx, l.URL)
+		if lookupCtx.Err() != nil {
+			return
+		}
+		s.postEpoch(ctx, epoch, func() {
+			if l.cancel == nil || lookupCtx.Err() != nil {
+				cancel()
+				return
+			}
+			cancel()
 			l.lookingUp = false
+			l.cancel = nil
 			switch {
 			case err == nil:
 				l.State, l.Lookup, l.Err, l.ErrCode = LinkReady, res, "", ""
@@ -289,13 +391,16 @@ func parseLink(u string) (typ, id string, ok bool) {
 // LookupOne previews a dropped link and reports whether the lookup started.
 // The caller checks that the drop is still current before showing errors.
 func (s *Store) LookupOne(url string, then func(client.Lookup, error)) bool {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return false
 	}
 	go func() {
 		res, err := c.Lookup(ctx, url)
 		s.postIf(ctx, func() {
+			if s.dbEpoch != epoch {
+				res.Resource = nil
+			}
 			if then != nil {
 				then(res, err)
 			}
@@ -305,7 +410,7 @@ func (s *Store) LookupOne(url string, then func(client.Lookup, error)) bool {
 }
 
 // LookupError shows the failure of the current dropped link.
-func (s *Store) LookupError(err error) { s.setNotice(err.Error(), true) }
+func (s *Store) LookupError(err error) { s.setNoticeErr(Reason(err), ClassifyError(err)) }
 
 // ResourceFor is the record mark of what a preview names, with the
 // newest news; nil for none.
@@ -384,9 +489,12 @@ func (s *Store) Submit() {
 		}
 		switch {
 		case err != nil && res.Rejected == 0:
-			s.setNotice(err.Error(), true)
+			s.setNoticeErr(Reason(err), ClassifyError(err))
 		case res.Rejected == 0:
 			s.setNotice(batchNotice(res), false)
+		case res.Accepted == 0 && len(res.Results) == 1 && res.Results[0].Error != nil:
+			itemErr := &client.APIError{Code: res.Results[0].Error.Code, Message: res.Results[0].Error.Message}
+			s.setNoticeErr(FriendlyDownloadError(res.Results[0].Error.Message), ClassifyError(itemErr))
 		default:
 			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}
@@ -483,17 +591,17 @@ func hasRefusedLink(links []*Link, res domain.BatchSubmitResponse) bool {
 // submit starts urls under overrides (nil: the backend's settings) and opts,
 // adds the jobs it created and hands the outcome to then on the UI thread.
 func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts client.SubmitOptions, then func(domain.BatchSubmitResponse, error)) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	if c == nil {
 		return
 	}
 	go func() {
 		res, err := c.SubmitWith(ctx, urls, overrides, opts)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			s.beginNotifyBatch()
 			for _, r := range res.Results {
 				if r.Job != nil {
-					s.acceptJob(*r.Job)
+					s.acceptJobSince(*r.Job, delSeq)
 				}
 			}
 			s.endNotifyBatch()
@@ -557,7 +665,7 @@ func (s *Store) FailPendingDirectSubmits(err error) {
 	pending := s.pendingDirectSubmits
 	s.pendingDirectSubmits = nil
 	if err != nil {
-		s.setNotice(err.Error(), true)
+		s.setNotice(Reason(err), true)
 	}
 	for _, req := range pending {
 		if req.then != nil {
@@ -570,11 +678,14 @@ func (s *Store) submitDirect(urls []string, then func(domain.BatchSubmitResponse
 	s.submit(urls, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
 		switch {
 		case err != nil && res.Accepted == 0 && res.Rejected == 0:
-			s.setNotice(err.Error(), true)
+			s.setNoticeErr(Reason(err), ClassifyError(err))
 		case res.Rejected == 0:
 			s.setNotice(batchNotice(res), false)
 		case res.AllDuplicates():
 			s.setNotice(locales.NotifyShareAlreadyQueuedTitle(), false)
+		case res.Accepted == 0 && len(res.Results) == 1 && res.Results[0].Error != nil:
+			itemErr := &client.APIError{Code: res.Results[0].Error.Code, Message: res.Results[0].Error.Message}
+			s.setNoticeErr(FriendlyDownloadError(res.Results[0].Error.Message), ClassifyError(itemErr))
 		default:
 			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}

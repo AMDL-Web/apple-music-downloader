@@ -40,22 +40,64 @@ func (a *App) syncedLyrics(travel *ui.Animated, detail func() string) {
 	pane := ui.Box().Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 	size := pane.Size()
 	type page struct {
-		first  *listening.Line
-		loaded bool
-		size   ui.Size
-		scale  float32
+		first   *listening.Line
+		loaded  bool
+		failed  bool
+		failure string
+		errText string
+		size    ui.Size
+		scale   float32
 	}
 	pane.Children(func() {
 		wait := a.lyricWait(c)
 		ui.DynamicOn(func() page {
 			lines := p.Lines.Get()
-			view := page{loaded: lines != nil, size: size.Get(), scale: a.lyricSizeScale()}
+			st := p.status.Get()
+			failed := st.Failure != ""
+			errText := ""
+			if failed {
+				errText = p.artistOrError()
+			}
+			view := page{
+				loaded:  lines != nil,
+				failed:  failed,
+				failure: st.Failure,
+				errText: errText,
+				size:    size.Get(),
+				scale:   a.lyricSizeScale(),
+			}
 			if len(lines) > 0 {
 				view.first = &lines[0]
 			}
 			return view
 		}, func(view page) {
-			if !view.loaded || view.size.Width < 50 || view.size.Height < 50 {
+			if view.size.Width < 50 || view.size.Height < 50 {
+				return
+			}
+			if view.failed && !view.loaded {
+				ui.Column().Key("player-lyrics-failed").Style(
+					s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(0, 24),
+				).Children(func() {
+					ui.Icon(icWarn).Style(s.FontSize(30), s.TextColor(s.Hex("#ffd4c8")))
+					ui.Text(view.errText).Style(s.FontSize(15), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.92)), s.TextAlign(s.Center))
+					if view.failure == "account" {
+						btn := ui.ButtonBase().Key("player-lyrics-signin").Label(locales.PlayerVideoPreviewSignIn()).Style(
+							s.Height(34), s.Padding(0, 16), s.Radius(radiusFull),
+							s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+							s.Background(deckWhite.Alpha(.16)), s.Hover(s.Background(deckWhite.Alpha(.24))),
+							s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.22)),
+						).OnClick(func() {
+							p.expanded.Set(false)
+							a.GoSettings("account")
+						})
+						btn.Children(func() {
+							ui.Text(locales.PlayerVideoPreviewSignIn()).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(deckWhite))
+						})
+					}
+				})
+				return
+			}
+			if !view.loaded {
 				return
 			}
 			// Let the waiting rows lose their edges before bringing in text.

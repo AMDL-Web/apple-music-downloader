@@ -401,10 +401,12 @@ func TestHookSheetOfflineSaveDisconnectAndStaleReply(t *testing.T) {
 		tt.Frame()
 
 		// Rapid duplicate clicks/calls must deduplicate to a single PUT.
+		prevHooks := a.Store.Server.Hooks
 		if err := tt.Click(locales.ActionSave()); err != nil {
 			t.Fatalf("click Save: %v", err)
 		}
 		a.saveHook(a.hookAsk)
+		run(func() bool { return a.Store.Server.Hooks != prevHooks })
 		testkit.Await(t, putStarted)
 		tt.Frame()
 		if got := putCalls.Load(); got != 1 {

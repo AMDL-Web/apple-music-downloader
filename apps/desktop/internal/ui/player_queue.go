@@ -81,6 +81,10 @@ func (a *App) miniQueue() {
 				mono(strconv.Itoa(e.index+1), 11).Style(s.Width(numberWidth.Get), s.TextAlign(s.Center), s.NoShrink(true), s.TextColor(adaptiveInk.Muted), ink)
 				ui.Text(e.track.Title).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 					s.FontSize(12), s.FontWeight(550), s.TextColor(adaptiveInk.Fg), ink)
+				if e.track.IsVideo {
+					mono("MV", 9.5).Style(s.NoShrink(true), s.Padding(1, 4), s.Radius(radiusInner),
+						s.Background(adaptiveInk.Track), s.TextColor(adaptiveInk.Muted), s.FontWeight(700))
+				}
 				if e.track.Duration > 0 {
 					mono(format.Duration(e.track.Duration), 10.5).Style(s.NoShrink(true), s.TextColor(adaptiveInk.Muted), ink)
 				}
@@ -157,7 +161,13 @@ func (a *App) playerQueue() {
 						a.playerCover(e.track, pitch-14)
 					}
 					ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(3)).Children(func() {
-						ui.Text(e.track.Title).Style(s.FontSize(font), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), ink(deckWhite.Alpha(.86)))
+						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+							ui.Text(e.track.Title).Style(s.FontSize(font), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0), ink(deckWhite.Alpha(.86)))
+							if e.track.IsVideo {
+								mono("MV", 10).Style(s.NoShrink(true), s.Padding(1, 5), s.Radius(radiusInner),
+									s.Background(deckWhite.Alpha(.14)), s.TextColor(deckWhite.Alpha(.84)), s.FontWeight(700))
+							}
+						})
 						if layout.artists {
 							ui.Text(e.track.Artist).Style(s.FontSize(font*.84), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(deckMuted))
 						}

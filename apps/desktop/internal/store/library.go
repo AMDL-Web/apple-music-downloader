@@ -556,10 +556,10 @@ func (s *Store) appleSongsMoved(ref domain.ResourceRef) {
 	}
 	l.songReadGen[ref.ID]++
 	l.songReading[ref.ID]++
-	gen, c, ctx := l.songReadGen[ref.ID], s.client, s.ctx
+	gen, c, ctx, epoch := l.songReadGen[ref.ID], s.client, s.ctx, s.dbEpoch
 	go func() {
 		files, err := c.RecordFiles(ctx, ref)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			s.applyAppleSongStates(ref, gen, files.SongStates, err)
 		})
 	}()
@@ -1019,7 +1019,7 @@ func appleListAccount(st client.AppleLibraryStatus, current string) (id string, 
 // of cloning the accumulated slice on every batch.
 func (l *Library) readApple(s *Store, gen, maxPages int) {
 	l.stopRead()
-	c, kind, account := s.client, l.AppleKind, l.AppleAccount
+	c, epoch, kind, account := s.client, s.dbEpoch, l.AppleKind, l.AppleAccount
 	startMarkGen := l.markGen
 	ctx, cancel := context.WithCancel(s.ctx)
 	l.cancelRead = cancel
@@ -1034,7 +1034,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 	}
 	s.markDirty(DirtyLibrary)
 	go func() {
-		// UI-goroutine-only accumulator state; accessed strictly inside s.postIf.
+		// UI-goroutine-only accumulator state; accessed strictly inside s.postEpoch.
 		var (
 			accAccount    string
 			accPage       client.AppleLibraryPage
@@ -1070,7 +1070,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 		}
 
 		beginPage := func(id string, first client.AppleLibraryPage) {
-			s.postIf(ctx, func() {
+			s.postEpoch(ctx, epoch, func() {
 				if l.gen != gen || l.AppleKind != kind {
 					return
 				}
@@ -1104,7 +1104,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 			if len(chunks) == 0 {
 				return
 			}
-			s.postIf(ctx, func() {
+			s.postEpoch(ctx, epoch, func() {
 				if l.gen != gen || l.AppleKind != kind || accAccount != id {
 					return
 				}
@@ -1155,7 +1155,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 			if resolved != account {
 				stopFirst()
 			}
-			s.postIf(ctx, func() {
+			s.postEpoch(ctx, epoch, func() {
 				if l.gen != gen {
 					return
 				}
@@ -1180,7 +1180,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 			})
 		}
 
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if l.gen != gen {
 				return
 			}
@@ -1280,10 +1280,10 @@ func (s *Store) maybeAutoSyncApple() {
 		return
 	}
 	l.autoSynced[id] = true
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	go func() {
 		st, err := c.SyncAppleLibrary(ctx, "full", id)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.Code == "apple_library_sync_running" {
@@ -1376,11 +1376,11 @@ func (s *Store) PollAppleSync() {
 	if !l.open || s.client == nil || l.syncPolling {
 		return
 	}
-	c, ctx, gen := s.client, s.ctx, l.gen
+	c, ctx, epoch, gen := s.client, s.ctx, s.dbEpoch, l.gen
 	l.syncPolling = true
 	go func() {
 		st, err := c.AppleLibraryStatus(ctx)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			l.syncPolling = false
 			if err != nil || l.gen != gen {
 				return
@@ -1424,13 +1424,13 @@ func (s *Store) PollAppleSync() {
 // again. If a sync is already running, it attaches to the active sync status
 // instead of surfacing an error toast.
 func (s *Store) SyncApple() {
-	c, ctx, account := s.client, s.ctx, s.Library.AppleAccount
+	c, ctx, epoch, account := s.client, s.ctx, s.dbEpoch, s.Library.AppleAccount
 	if c == nil {
 		return
 	}
 	go func() {
 		st, err := c.SyncAppleLibrary(ctx, "", account)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.Code == "apple_library_sync_running" {
@@ -1461,7 +1461,7 @@ func (s *Store) SyncApple() {
 // runs a dry-run against POST /api/v1/apple-library/download to count eligible
 // and skipped items before queueing anything.
 func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	b := &s.Library.Bulk
 	if c == nil || b.Submitting {
 		return
@@ -1485,7 +1485,7 @@ func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
 	}
 	go func() {
 		res, err := c.DownloadAppleLibrary(ctx, req)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if b.gen != gen || !b.Open {
 				return
 			}
@@ -1503,7 +1503,7 @@ func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
 
 // ConfirmAppleBulkDownload submits the previewed bulk library download.
 func (s *Store) ConfirmAppleBulkDownload() {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	b := &s.Library.Bulk
 	if c == nil || !b.Open || b.Loading || b.SubmitInFlight() || b.Preview == nil || b.Preview.Eligible == 0 {
 		return
@@ -1526,6 +1526,16 @@ func (s *Store) ConfirmAppleBulkDownload() {
 		s.postIf(ctx, func() {
 			if b.submitGen == submitGen {
 				b.inFlight = false
+			}
+			if s.dbEpoch != epoch {
+				if b.gen == gen {
+					b.Submitting = false
+					b.Open = false
+					b.Preview = nil
+					b.Err = ""
+				}
+				s.markDirty(DirtyLibrary)
+				return
 			}
 			if err != nil {
 				if b.gen == gen {
@@ -1611,10 +1621,10 @@ func (s *Store) AddApple(url, name string) {
 		s.markDirty(DirtyLibrary)
 		switch {
 		case err != nil && res.Rejected == 0:
-			s.setNotice(err.Error(), true)
+			s.setNotice(Reason(err), true)
 		case len(res.Results) == 0:
 		case res.Results[0].Error != nil:
-			s.setNotice(res.Results[0].Error.Message, true)
+			s.setNotice(FriendlyDownloadError(res.Results[0].Error.Message), true)
 		default:
 			l.Added[url] = res.Results[0].Status
 			if l.AppleKind == "songs" {
@@ -1632,19 +1642,32 @@ func (s *Store) AddApple(url, name string) {
 
 // DownloadRecord queues record ref's run, resuming it.
 func (s *Store) DownloadRecord(ref domain.ResourceRef, name string) {
-	c, ctx := s.client, s.ctx
+	s.downloadRecord(ref, name, false)
+}
+
+// DownloadRecordNow prioritizes record ref's run ahead of queued items.
+func (s *Store) DownloadRecordNow(ref domain.ResourceRef, name string) {
+	s.downloadRecord(ref, name, true)
+}
+
+func (s *Store) downloadRecord(ref domain.ResourceRef, name string, now bool) {
+	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	if c == nil {
 		return
 	}
 	go func() {
-		a, err := c.DownloadRecord(ctx, ref.Kind, ref.ID, "", false)
-		s.postIf(ctx, func() {
+		a, err := c.DownloadRecord(ctx, ref.Kind, ref.ID, "", now)
+		s.postEpoch(ctx, epoch, func() {
 			switch {
 			case err != nil:
-				s.setNotice(err.Error(), true)
+				s.setNotice(FriendlyDownloadError(Reason(err)), true)
 			case a.Job != nil:
-				s.acceptJob(*a.Job)
-				s.setNotice(locales.StoreDownloadingItem(name), false)
+				s.acceptJobSince(*a.Job, delSeq)
+				if a.Job.Status == domain.JobRunning {
+					s.setNotice(locales.StoreDownloadingItem(name), false)
+				} else {
+					s.setNotice(locales.StoreQueuedItem(name), false)
+				}
 			default:
 				s.setNotice(runAnswerNotice(a), false)
 			}
@@ -1655,11 +1678,11 @@ func (s *Store) DownloadRecord(ref domain.ResourceRef, name string) {
 
 // RemoveRecord removes record ref from amdl; its files stay.
 func (s *Store) RemoveRecord(ref domain.ResourceRef, name string) {
-	ctx := s.ctx
+	ctx, epoch := s.ctx, s.dbEpoch
 	s.recordAction(ref, func(c *client.Client) error {
 		err := c.DeleteRecord(ctx, ref.Kind, ref.ID)
 		if err == nil {
-			s.postIf(ctx, func() { s.forgetRecord(ref) })
+			s.postEpoch(ctx, epoch, func() { s.forgetRecord(ref) })
 		}
 		return err
 	}, locales.StoreRemovedItem(name))
@@ -1668,16 +1691,16 @@ func (s *Store) RemoveRecord(ref domain.ResourceRef, name string) {
 // ResetFlagged downloads again every slot in the state flag names (failed,
 // given_up or missing) across the library.
 func (s *Store) ResetFlagged(flag string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return
 	}
 	go func() {
 		n, skipped, err := c.ResetLibrary(ctx, "audio", nil, []string{flag})
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			switch {
 			case err != nil:
-				s.setNotice(err.Error(), true)
+				s.setNotice(Reason(err), true)
 			case skipped > 0:
 				s.setNotice(locales.StoreRecordsResetSkipped(locales.CountRecords(n), locales.CountRecords(skipped)), false)
 			default:

@@ -141,6 +141,7 @@ type browserProbeAction struct {
 	kind        browserProbeKind
 	client      *client.Client
 	connGen     uint64
+	dbEpoch     uint64
 	seq         uint64
 	connChanged time.Time
 	lastLive    time.Time
@@ -154,6 +155,7 @@ type browserConnState struct {
 	prevPhase         client.Phase
 	lastConnChanged   time.Time
 	lastConnGen       uint64
+	lastDBEpoch       uint64
 	probeSeq          uint64
 	lastProbedFailSig string
 }
@@ -285,6 +287,7 @@ func (a *App) applyBrowserOffline(st *browserConnState) {
 		st.prevPhase = a.store.Conn.Phase
 		st.lastConnChanged = a.store.ConnChanged
 		st.lastConnGen = a.store.ConnGen()
+		st.lastDBEpoch = a.store.DBEpoch()
 	}
 }
 
@@ -321,11 +324,13 @@ func (a *App) beginBrowserOnlineRecovery(st *browserConnState) browserProbeActio
 		st.prevPhase = a.store.Conn.Phase
 		st.lastConnChanged = a.store.ConnChanged
 		st.lastConnGen = a.store.ConnGen()
+		st.lastDBEpoch = a.store.DBEpoch()
 	}
 	return browserProbeAction{
 		kind:        browserProbeUp,
 		client:      c,
 		connGen:     a.store.ConnGen(),
+		dbEpoch:     a.store.DBEpoch(),
 		seq:         seq,
 		connChanged: a.store.ConnChanged,
 		lastLive:    a.store.LastLive,
@@ -333,8 +338,8 @@ func (a *App) beginBrowserOnlineRecovery(st *browserConnState) browserProbeActio
 }
 
 // finishBrowserOnlineRecovery commits a same-backend recovery result only if
-// the client instance, connection generation, probe sequence, and online state
-// still match.
+// the client instance, connection generation, database epoch, probe sequence,
+// and online state still match.
 func (a *App) finishBrowserOnlineRecovery(
 	st *browserConnState,
 	act browserProbeAction,
@@ -345,7 +350,7 @@ func (a *App) finishBrowserOnlineRecovery(
 	if a.demo != nil || a.store == nil || a.quitting || a.settings.Mode != mode.Remote {
 		return false
 	}
-	if act.client == nil || a.store.Client() != act.client || a.store.ConnGen() != act.connGen {
+	if act.client == nil || a.store.Client() != act.client || a.store.ConnGen() != act.connGen || a.store.DBEpoch() != act.dbEpoch {
 		return false
 	}
 	if st != nil && act.seq != st.probeSeq {
@@ -366,6 +371,7 @@ func (a *App) finishBrowserOnlineRecovery(
 				st.prevPhase = client.Offline
 				st.lastConnChanged = now
 				st.lastConnGen = act.connGen
+				st.lastDBEpoch = act.dbEpoch
 			}
 		}
 		return false
@@ -382,6 +388,7 @@ func (a *App) finishBrowserOnlineRecovery(
 		st.prevPhase = client.Live
 		st.lastConnChanged = now
 		st.lastConnGen = act.connGen
+		st.lastDBEpoch = a.store.DBEpoch()
 		st.lastProbedFailSig = ""
 	}
 	retryFailedBrowserViews(a.store)
@@ -391,8 +398,9 @@ func (a *App) finishBrowserOnlineRecovery(
 }
 
 // finishBrowserDownProbe commits a live-view failure health check after fencing
-// client identity, connection generation, probe sequence, and ConnChanged /
-// LastLive so a slow timeout cannot overwrite a newer SSE Live recovery.
+// client identity, connection generation, database epoch, probe sequence, and
+// ConnChanged / LastLive so a slow timeout cannot overwrite a newer SSE Live
+// recovery or database reset.
 func (a *App) finishBrowserDownProbe(
 	st *browserConnState,
 	act browserProbeAction,
@@ -402,7 +410,7 @@ func (a *App) finishBrowserDownProbe(
 	if a.demo != nil || a.store == nil || a.quitting || a.settings.Mode != mode.Remote {
 		return false
 	}
-	if act.client == nil || a.store.Client() != act.client || a.store.ConnGen() != act.connGen {
+	if act.client == nil || a.store.Client() != act.client || a.store.ConnGen() != act.connGen || a.store.DBEpoch() != act.dbEpoch {
 		return false
 	}
 	if st != nil && act.seq != st.probeSeq {
@@ -426,17 +434,18 @@ func (a *App) finishBrowserDownProbe(
 
 // planBrowserConnTick reconciles Store.Conn transitions (including brief
 // Connecting -> Live blips detected via ConnChanged), bumps probeSeq on any
-// connection transition to invalidate in-flight probes, and decides whether a
-// bounded up- or down-probe should run.
+// connection or database-epoch transition to invalidate in-flight probes, and
+// decides whether a bounded up- or down-probe should run.
 func (a *App) planBrowserConnTick(st *browserConnState, navOffline bool) browserProbeAction {
 	if a.demo != nil || a.store == nil || a.quitting {
 		return browserProbeAction{}
 	}
 	connGen := a.store.ConnGen()
+	dbEpoch := a.store.DBEpoch()
 	phase := a.store.Conn.Phase
 	changed := a.store.ConnChanged
 	if st != nil {
-		if st.observed && connGen != st.lastConnGen {
+		if st.observed && (connGen != st.lastConnGen || dbEpoch != st.lastDBEpoch) {
 			st.probeSeq++
 			st.lastProbedFailSig = ""
 			st.observed = false
@@ -450,6 +459,7 @@ func (a *App) planBrowserConnTick(st *browserConnState, navOffline bool) browser
 		st.prevPhase = phase
 		st.lastConnChanged = changed
 		st.lastConnGen = connGen
+		st.lastDBEpoch = dbEpoch
 		if phase != client.Live {
 			st.lastProbedFailSig = ""
 		}
@@ -474,6 +484,7 @@ func (a *App) planBrowserConnTick(st *browserConnState, navOffline bool) browser
 			kind:        browserProbeUp,
 			client:      c,
 			connGen:     connGen,
+			dbEpoch:     dbEpoch,
 			seq:         seq,
 			connChanged: changed,
 			lastLive:    a.store.LastLive,
@@ -485,6 +496,7 @@ func (a *App) planBrowserConnTick(st *browserConnState, navOffline bool) browser
 				kind:        browserProbeDown,
 				client:      c,
 				connGen:     connGen,
+				dbEpoch:     dbEpoch,
 				seq:         seq,
 				connChanged: changed,
 				lastLive:    a.store.LastLive,

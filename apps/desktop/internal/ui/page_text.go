@@ -538,7 +538,8 @@ func (a *App) queueLabels(c *ui.Context) []pageLabel {
 		if a.heroCompact() {
 			size = heroTitleCompact
 		}
-		labels = append(labels, pageLabel{j.Name(), displayStyleFor(j.Name(), size), colors.title}, pageLabel{j.By(), s.Of(s.FontSize(heroBy), s.SingleLine(true), s.Ellipsis("…")), colors.meta})
+		heroTitleText := a.heroDisplayName(j)
+		labels = append(labels, pageLabel{heroTitleText, displayStyleFor(heroTitleText, size), colors.title}, pageLabel{j.By(), s.Of(s.FontSize(heroBy), s.SingleLine(true), s.Ellipsis("…")), colors.meta})
 		tag := s.Of(tagTextStyle(), s.SingleLine(true))
 		if q := jobQuality(j); q != "" {
 			labels = append(labels, pageLabel{q, tag, colors.meta})

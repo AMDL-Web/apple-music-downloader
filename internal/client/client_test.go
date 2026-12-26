@@ -442,6 +442,62 @@ func TestFollowFeedStartsOverWhenTheBackendHasFewerEvents(t *testing.T) {
 	}
 }
 
+func TestFollowFeedFallsBackToSnapshotWhenBrokenStreamMissesEvents(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	downloadsCalls := 0
+	streamCalls := 0
+	srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			downloadsCalls++
+			limit := r.URL.Query().Get("limit")
+			if limit == "1" {
+				// Newer events landed while the SSE stream dropped.
+				encodeJSON(w, DownloadList{EventCursor: 15, Downloads: []domain.Job{}})
+				return
+			}
+			if downloadsCalls == 1 {
+				encodeJSON(w, DownloadList{
+					EventCursor:  10,
+					StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+					Downloads:    []domain.Job{{ID: "j1", Type: "song", Status: domain.JobQueued}},
+				})
+				return
+			}
+			encodeJSON(w, DownloadList{
+				EventCursor:  15,
+				StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+				Downloads:    []domain.Job{{ID: "j1", Type: "song", Status: domain.JobCompleted}},
+			})
+		case "/api/v1/downloads/events":
+			streamCalls++
+			// Simulate proxy cutting the SSE stream with HTTP 200 EOF and zero events.
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+	c := newTestClient(t, srv)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var statuses []domain.JobStatus
+	c.FollowFeed(ctx, FeedHandlers{
+		Snapshot: func(l DownloadList) {
+			if len(l.Downloads) > 0 {
+				statuses = append(statuses, l.Downloads[0].Status)
+				if l.Downloads[0].Status == domain.JobCompleted {
+					cancel()
+				}
+			}
+		},
+	})
+	if want := "[queued completed]"; fmt.Sprint(statuses) != want {
+		t.Fatalf("snapshot statuses = %v, want %s (streamCalls=%d)", statuses, want, streamCalls)
+	}
+}
+
 func TestFollowJobConfirmsTerminalAfter204(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -735,5 +791,139 @@ func TestFollowJobKeepsReadingAfterRejectedHookItem(t *testing.T) {
 	}})
 	if err != nil || fmt.Sprint(messages) != "[rejected done]" {
 		t.Fatalf("hook messages %v, err %v", messages, err)
+	}
+}
+
+func TestHealthRejectsEmpty503AndNonAMDLJSON(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr bool
+		wantSt  string
+	}{
+		{name: "proxy-503-no-status", status: http.StatusServiceUnavailable, body: `{"error":"service unavailable"}`, wantErr: true},
+		{name: "non-amdl-200-ok", status: http.StatusOK, body: `{"ok":true}`, wantErr: true},
+		{name: "degraded-amdl-503", status: http.StatusServiceUnavailable, body: `{"status":"degraded","database_error":"busy"}`, wantErr: false, wantSt: "degraded"},
+		{name: "healthy-amdl-200", status: http.StatusOK, body: `{"status":"ok"}`, wantErr: false, wantSt: "ok"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c, err := New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := c.Health(context.Background())
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Health() = (%+v, nil), want error", h)
+				}
+				return
+			}
+			if err != nil || h.Status != tc.wantSt {
+				t.Fatalf("Health() = (%+v, %v), want status %q", h, err, tc.wantSt)
+			}
+		})
+	}
+}
+
+func TestFollowFeed4xxBackoffPreventsSnapshotSpinLoop(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusGone} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/downloads" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+				attempts.Add(1)
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+			c, err := New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.RetryMin, c.RetryMax = 30*time.Millisecond, 50*time.Millisecond
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+			defer cancel()
+			c.FollowFeed(ctx, FeedHandlers{})
+			if got := attempts.Load(); got < 2 || got > 5 {
+				t.Fatalf("status=%d attempts=%d in 120ms, want bounded backoff [2,5]", status, got)
+			}
+		})
+	}
+}
+
+func TestFollowFeedSingleEmptyEOFResumesFromCursorBeforeSnapshotFallback(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var snapshots int
+	var streamCalls int
+	var cursors []string
+	var deletedIDs []string
+
+	srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			if r.URL.Query().Get("limit") == "1" {
+				// Event 11 (out-of-window deletion) landed during the brief EOF.
+				encodeJSON(w, DownloadList{EventCursor: 11, Downloads: []domain.Job{}})
+				return
+			}
+			snapshots++
+			encodeJSON(w, DownloadList{
+				EventCursor:  10,
+				Total:        202,
+				StatusCounts: domain.JobStatusCounts{Completed: 202, Total: 202},
+				Downloads:    []domain.Job{{ID: "j-head", Type: "album", Status: domain.JobCompleted}},
+			})
+		case "/api/v1/downloads/events":
+			streamCalls++
+			cursors = append(cursors, r.URL.Query().Get("cursor"))
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if streamCalls == 1 {
+				// Single transient HTTP 200 EOF with 0 events.
+				return
+			}
+			// Reconnect must resume from cursor=10 and replay event 11 deletion.
+			fmt.Fprint(w, "id: 11\nevent: download_deleted\ndata: {\"event_id\":11,\"type\":\"download_deleted\",\"job_id\":\"job-202\",\"status_counts\":{\"completed\":201,\"total\":201}}\n\n")
+		}
+	})
+	c := newTestClient(t, srv)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.FollowFeed(ctx, FeedHandlers{
+		Message: func(m domain.DownloadFeedMessage) {
+			if m.Type == "download_deleted" {
+				deletedIDs = append(deletedIDs, m.JobID)
+				cancel()
+			}
+		},
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if snapshots != 1 {
+		t.Fatalf("snapshots = %d, want 1 (single empty EOF must not skip cursor to a recovery snapshot)", snapshots)
+	}
+	if fmt.Sprint(cursors) != "[10 10]" {
+		t.Fatalf("stream cursors = %v, want [10 10]", cursors)
+	}
+	if fmt.Sprint(deletedIDs) != "[job-202]" {
+		t.Fatalf("deletedIDs = %v, want [job-202]", deletedIDs)
 	}
 }

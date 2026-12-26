@@ -42,6 +42,7 @@ type RecognizeState struct {
 	ProbeInFlight  bool
 	Result         *client.RecognizeResult
 	Err            string
+	ErrKind        string
 	History        []RecognizeHistoryEntry
 
 	seq             uint64
@@ -141,6 +142,7 @@ func (s *Store) BeginRecognizeListen(source string) uint64 {
 	r.ProbeInFlight = false
 	r.Result = nil
 	r.Err = ""
+	r.ErrKind = ""
 	s.markDirty(DirtyRecognize)
 	return r.seq
 }
@@ -250,6 +252,7 @@ func (s *Store) ProbeRecognizeListen(seq uint64, storefront string, sig client.R
 					r.ListenLevel = 0
 					r.Result = nil
 					r.Err = message
+					r.ErrKind = ""
 					s.markDirty(DirtyRecognize)
 					if onDone != nil {
 						onDone(false, client.RecognizeResult{})
@@ -324,6 +327,7 @@ func (s *Store) BeginRecognizeDecodingFor(seq uint64, fileName string, size int6
 	r.ListenHasAudio = false
 	r.Result = nil
 	r.Err = ""
+	r.ErrKind = ""
 	s.markDirty(DirtyRecognize)
 	return true
 }
@@ -361,6 +365,74 @@ func (s *Store) resetRecognizeView() {
 	r.ListenElapsed, r.ListenLevel, r.ListenHasAudio, r.ListenAttempt = 0, 0, false, 0
 	r.Result = nil
 	r.Err = ""
+	r.ErrKind = ""
+}
+
+// ClearRecognizeError clears any displayed recognition error without disturbing
+// session history or a completed match.
+func (s *Store) ClearRecognizeError() {
+	r := &s.Recognize
+	if r.Err == "" && r.ErrKind == "" {
+		return
+	}
+	r.Err, r.ErrKind = "", ""
+	s.markDirty(DirtyRecognize)
+}
+
+// ClassifyRecognizeError maps low-level audio capture / backend errors into a
+// structured error kind so the Recognize screen can render localized copy and
+// re-translate dynamically on locale switches.
+func ClassifyRecognizeError(msg string) (kind, text string) {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return "", ""
+	}
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.Contains(lower, "permission denied"),
+		strings.Contains(lower, "access is denied"),
+		strings.Contains(lower, "notallowederror"),
+		strings.Contains(lower, "authorization"),
+		strings.Contains(lower, "privacy"):
+		return "permission", locales.RecognizeErrPermission()
+	case strings.Contains(lower, "no default"),
+		strings.Contains(lower, "no audio"),
+		strings.Contains(lower, "no capture device"),
+		strings.Contains(lower, "no input device"),
+		strings.Contains(lower, "device not found"),
+		strings.Contains(lower, "notfounderror"):
+		return "no_device", locales.RecognizeErrNoDevice()
+	case strings.Contains(lower, "connection refused"),
+		strings.Contains(lower, "pulseaudio"),
+		strings.Contains(lower, "pipewire"),
+		strings.Contains(lower, "pa_context"),
+		strings.Contains(lower, "alsa"),
+		strings.Contains(lower, "audio daemon"),
+		strings.Contains(lower, "server unavailable"),
+		strings.Contains(lower, "connect to audio"),
+		strings.Contains(lower, "wasapi"),
+		strings.Contains(lower, "coreaudio"):
+		return "audio_service", locales.RecognizeErrAudioService()
+	}
+	return "", trimmed
+}
+
+// RecognizeErrorText returns the current recognition error localized in the
+// active UI language.
+func (r *RecognizeState) RecognizeErrorText() string {
+	switch r.ErrKind {
+	case "permission":
+		return locales.RecognizeErrPermission()
+	case "no_device":
+		return locales.RecognizeErrNoDevice()
+	case "audio_service":
+		return locales.RecognizeErrAudioService()
+	case "capture_failed":
+		return locales.RecognizeErrCaptureFailed()
+	case "not_connected":
+		return locales.StoreNotConnected()
+	}
+	return r.Err
 }
 
 // FailRecognize records a local decode, capture, or validation error for seq.
@@ -374,7 +446,27 @@ func (s *Store) FailRecognize(seq uint64, msg string) {
 	r.Busy, r.Listening, r.ProbeInFlight, r.Stage = false, false, false, ""
 	r.FileName, r.FileSize, r.ListenElapsed, r.ListenLevel, r.ListenHasAudio = "", 0, 0, 0, false
 	r.Result = nil
-	r.Err = strings.TrimSpace(msg)
+	r.ErrKind, r.Err = ClassifyRecognizeError(msg)
+	s.markDirty(DirtyRecognize)
+}
+
+// FailRecognizeCapture records an audio capture failure with structured
+// localization, falling back to a generic localized capture failure rather than
+// leaking raw English driver errors.
+func (s *Store) FailRecognizeCapture(seq uint64, msg string) {
+	r := &s.Recognize
+	if seq == 0 || seq != r.seq {
+		return
+	}
+	s.nextRecognizeSeq()
+	r.Busy, r.Listening, r.ProbeInFlight, r.Stage = false, false, false, ""
+	r.FileName, r.FileSize, r.ListenElapsed, r.ListenLevel, r.ListenHasAudio = "", 0, 0, 0, false
+	r.Result = nil
+	kind, text := ClassifyRecognizeError(msg)
+	if kind == "" {
+		kind, text = "capture_failed", locales.RecognizeErrCaptureFailed()
+	}
+	r.ErrKind, r.Err = kind, text
 	s.markDirty(DirtyRecognize)
 }
 
@@ -388,7 +480,8 @@ func (s *Store) RecognizeSignatures(seq uint64, fileName string, size int64, sto
 	}
 	c := s.client
 	if c == nil {
-		s.FailRecognize(seq, "Backend is not connected")
+		s.FailRecognize(seq, locales.StoreNotConnected())
+		s.Recognize.ErrKind = "not_connected"
 		return
 	}
 	reqCtx := s.RecognizeContext(seq)
@@ -399,6 +492,7 @@ func (s *Store) RecognizeSignatures(seq uint64, fileName string, size int64, sto
 	r.FileSize = size
 	r.Result = nil
 	r.Err = ""
+	r.ErrKind = ""
 	s.markDirty(DirtyRecognize)
 
 	go func() {
@@ -424,6 +518,7 @@ func (s *Store) finishRecognize(seq uint64, fileName string, res client.Recogniz
 		s.nextRecognizeSeq()
 		r.Result = nil
 		r.Err, _ = recognitionFailure(err)
+		r.ErrKind = ""
 		s.markDirty(DirtyRecognize)
 		return
 	}
@@ -436,6 +531,7 @@ func (s *Store) recordRecognizeResult(fileName, source string, res client.Recogn
 	copied := res
 	r.Result = &copied
 	r.Err = ""
+	r.ErrKind = ""
 	r.ListenSource = source
 	if copied.Matched {
 		entry := RecognizeHistoryEntry{

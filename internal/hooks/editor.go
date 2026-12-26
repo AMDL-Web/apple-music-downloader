@@ -66,6 +66,10 @@ var (
 	ErrNotFound = errors.New("no hook has this name")
 	// ErrReadOnly is a write or test of a command hook.
 	ErrReadOnly = errors.New("command hooks are edited in hooks.yaml itself")
+	// ErrAlreadyExists is a conditional create-only write whose name already exists.
+	ErrAlreadyExists = errors.New("a hook with this name already exists")
+	// ErrConflict is a conditional If-Match write whose stored revision changed.
+	ErrConflict = errors.New("hook has been modified concurrently")
 )
 
 // FileError is kept for API error-mapping compatibility when a hooks file on
@@ -143,6 +147,8 @@ func (e *InvalidError) Unwrap() error { return e.Err }
 // entry's value; a new entry starts from none, and from NewEvents when Events
 // is nil.
 type WebhookPatch struct {
+	CreateOnly         bool
+	ExpectedRevision   string
 	Enabled            *bool
 	Events             *[]string
 	NewEvents          []string
@@ -267,6 +273,17 @@ func (ed *Editor) PutWebhook(name string, p WebhookPatch) (ListedEntry, error) {
 	}
 
 	idx := slices.IndexFunc(webhooks, func(e Entry) bool { return e.Name == name })
+	if p.CreateOnly && idx >= 0 {
+		return ListedEntry{}, ErrAlreadyExists
+	}
+	if p.ExpectedRevision != "" {
+		if idx < 0 {
+			return ListedEntry{}, ErrNotFound
+		}
+		if EntryRevision(webhooks[idx]) != p.ExpectedRevision {
+			return ListedEntry{}, ErrConflict
+		}
+	}
 	entry := Entry{Name: name, Type: typeWebhook}
 	if idx >= 0 {
 		entry = webhooks[idx]
