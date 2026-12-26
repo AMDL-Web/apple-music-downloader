@@ -232,25 +232,25 @@ func TestWallpaperURLValidationRejectsLocalPathsAndClearsStaleURL(t *testing.T) 
 	ed.bgModeSig.Set(1) // Custom image
 	bg := ed.ensureBackground()
 	bg.Mode = "image"
-	bg.ImageURL = "https://example.com/old.jpg"
-	ed.bgURLSig.Set("https://example.com/old.jpg")
+	bg.ImageURL = "http://127.0.0.1:1/old.jpg"
+	ed.bgURLSig.Set("")
 
 	tt := stillTester(a.View, 1280, 920)
 	defer tt.Close()
 	a.GoSettings("appearance")
 	tt.Frame()
 
-	// Simulate user typing a local file path into the URL input.
+	// Exercise the real URL input OnChange handler with a local file path so
+	// stale ImageURL is cleared and validation error renders deterministically
+	// without issuing live external network requests.
 	if err := tt.Click(locales.SettingsThemeImageURLPlaceholder()); err != nil {
-		// Fallback: locate by current value if placeholder isn't the accessible name.
-		if err2 := tt.Click("https://example.com/old.jpg"); err2 != nil {
-			t.Fatalf("focus wallpaper URL input: %v / %v", err, err2)
-		}
+		t.Fatalf("focus wallpaper URL input: %v", err)
 	}
-	ed.bgURLSig.Set("/etc/passwd")
-	// Trigger validation state directly via the same invalid path check.
-	a.setWallpaperErr("/etc/passwd", locales.SettingsThemeInvalidURL())
+	tt.Type("/etc/passwd")
 	tt.Frame()
+	if got := ed.draft.Background.ImageURL; got != "" {
+		t.Fatalf("stale ImageURL was not cleared on invalid input: got %q, want empty", got)
+	}
 	if !tt.HasText(locales.SettingsThemeInvalidURL()) {
 		t.Fatalf("wallpaper URL error not shown in Theme Studio; texts=%v", tt.Texts())
 	}
