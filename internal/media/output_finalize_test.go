@@ -1205,4 +1205,52 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 			t.Fatalf("newFLAC disappeared: %v", err)
 		}
 	})
+
+	t.Run("reset snapshots fixedPathInfo before download so concurrent copyIntoPlace survives", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		oldM4A := filepath.Join(dir, "01. ResetMidFlight.m4a")
+		newFLAC := filepath.Join(dir, "01. ResetMidFlight.flac")
+		if err := os.WriteFile(oldM4A, []byte("original-old-m4a"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := config.Default()
+		cfg.Download.TempDir = t.TempDir()
+		d := newTestDownloader(&Downloader{cfg: cfg})
+		run := d.newTrackRun(
+			domain.Job{ID: "job-reset-snapshot"},
+			domain.JobItem{ID: "item-1", Status: domain.ItemCompleted, OutputPath: newFLAC, Codec: "flac", FileSize: 8},
+			applemusic.Song{ID: "s1", Name: "ResetMidFlight"},
+			trackTarget{fixedPath: oldM4A, replace: true},
+			nil,
+			&recordingReporter{},
+		)
+		if run.target.fixedPathInfo == nil {
+			t.Fatal("newTrackRun did not snapshot fixedPathInfo at reset start")
+		}
+
+		// Simulate another independent task replacing oldM4A via copyIntoPlace
+		// while this reset run is still downloading the new .flac file.
+		replacementSrc := filepath.Join(t.TempDir(), "fresh.m4a")
+		if err := os.WriteFile(replacementSrc, []byte("concurrent-fresh-m4a-payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyIntoPlace(replacementSrc, oldM4A); err != nil {
+			t.Fatalf("copyIntoPlace: %v", err)
+		}
+		if err := os.WriteFile(newFLAC, []byte("new-flac"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		run.finishSupersededOutput(t.Context(), run.target.fixedPath, run.target.fixedPathInfo, newFLAC)
+
+		got, err := os.ReadFile(oldM4A)
+		if err != nil {
+			t.Fatalf("concurrent replacement at oldM4A was deleted: %v", err)
+		}
+		if string(got) != "concurrent-fresh-m4a-payload" {
+			t.Fatalf("oldM4A content = %q, want concurrent-fresh-m4a-payload", got)
+		}
+	})
 }
