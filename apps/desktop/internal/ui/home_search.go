@@ -1512,28 +1512,7 @@ func (a *App) artistView(width func() float32) {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
 			_ = a.sig.revSearchUI.Get()
-			switch a.artistReturn {
-			case ScreenQueue:
-				return artistBackCopy{locales.NavQueue(), locales.NavQueue()}
-			case ScreenLibrary:
-				return artistBackCopy{locales.NavLibrary(), locales.NavLibrary()}
-			case ScreenRecognize:
-				return artistBackCopy{locales.NavRecognize(), locales.NavRecognize()}
-			case ScreenSettings:
-				return artistBackCopy{locales.NavSettings(), locales.NavSettings()}
-			case ScreenAlbum:
-				if name := albumOf(&s.Search.Album).title; name != "" {
-					return artistBackCopy{clip(name, 28), name}
-				}
-				return artistBackCopy{locales.NavQueue(), locales.NavQueue()}
-			}
-			if s.Search.Term == "" {
-				if len(s.Omni.Links) > 0 {
-					return artistBackCopy{locales.NavLinks(), locales.SearchBackToLinks()}
-				}
-				return artistBackCopy{locales.NavHome(), locales.SearchBackToHome()}
-			}
-			return artistBackCopy{locales.NavResults(), locales.SearchBackToResults()}
+			return a.artistBackCopy()
 		}, func(bc artistBackCopy) {
 			back := button(buttonGhost, bc.text, icBack).Label(bc.label).Style(style.AlignSelf(style.Start)).Ref(&a.artistBack)
 			back.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
@@ -1900,6 +1879,7 @@ func (a *App) artistShelfPills(currentArtist func() *store.ArtistPages) {
 			if st := a.scrolls["home-artist"]; st != nil {
 				st.ScrollTo(0, 0)
 			}
+			a.cancelPendingRouteJob()
 			s.SelectArtistInclude(opts[idx].id)
 			a.Sync()
 		})

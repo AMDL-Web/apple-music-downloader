@@ -503,7 +503,7 @@ func (a *App) mobileTabItem(
 			a.mobileSettingsPending = ""
 			a.setMobileSettingsSection("")
 		}
-		if a.Screen == ScreenAlbum || a.Screen != target {
+		if a.Screen == ScreenAlbum || a.Screen != target || (target == ScreenHome && a.Store != nil && a.Store.Search.Artist.ID != "") {
 			a.goScreen(target, false)
 		}
 	})

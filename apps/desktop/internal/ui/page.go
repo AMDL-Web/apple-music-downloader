@@ -3,7 +3,6 @@ package ui
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +29,12 @@ func (a *App) OpenAlbum(h client.SearchHit) { a.openAlbumFrom(h, store.PageSourc
 
 // openAlbumFrom is OpenAlbum reading the songs from from.
 func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
 	s := a.Store
+	prevScreen := a.Screen
+	origin := a.captureCurrentNavEntry()
 	a.openedByJob = false
 	a.albumCatalogOnly = false
 	a.fromLibraryAlbum = false
@@ -55,13 +59,15 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 			}
 		}
 	}
+	newKey := a.pageIdentityKey(ref, job)
 	a.openPage(ref, job)
 	if job != "" {
 		s.OpenDetail(job)
 	} else {
 		s.CloseDetail()
 	}
-	a.push(ScreenAlbum)
+	recordOrigin := prevScreen != ScreenSetup && (prevScreen != ScreenAlbum || (origin.pageKey != "" && origin.pageKey != newKey))
+	a.pushWithOrigin(ScreenAlbum, origin, recordOrigin)
 }
 
 // OpenAlbumCatalog switches from an open job detail page to the associated
@@ -96,6 +102,8 @@ func (a *App) OpenJob(id string) {
 		return
 	}
 	s := a.Store
+	prevScreen := a.Screen
+	origin := a.captureCurrentNavEntry()
 	a.openedByJob = true
 	a.albumCatalogOnly = false
 	a.fromLibraryAlbum = false
@@ -112,9 +120,12 @@ func (a *App) OpenJob(id string) {
 	} else {
 		s.CloseAlbum()
 	}
-	a.openPage(domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}, id)
+	ref := domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}
+	newKey := a.pageIdentityKey(ref, id)
+	a.openPage(ref, id)
 	s.OpenDetail(id)
-	a.push(ScreenAlbum)
+	recordOrigin := prevScreen != ScreenSetup && (prevScreen != ScreenAlbum || (origin.pageKey != "" && origin.pageKey != newKey))
+	a.pushWithOrigin(ScreenAlbum, origin, recordOrigin)
 }
 
 // pageIdentityKey identifies the album/playlist page source and active job so
@@ -161,6 +172,8 @@ func (a *App) openPage(album domain.ResourceRef, job string) {
 	}
 	if key := a.pageIdentityKey(album, job); key != a.pageKey {
 		a.pageKey = key
+		a.clearPendingScroll("album")
+		a.clearPendingScroll("album-mobile")
 		a.setAlbumMobilePane(0)
 		a.discReveal.reset()
 		if st := a.scrolls["album"]; st != nil {
@@ -249,6 +262,18 @@ func (a *App) revealAlbum() {
 // backLabel names the screen Back returns to.
 func (a *App) backLabel() string {
 	s := a.Store
+	if top, ok := a.peekNavEntry(); ok {
+		switch top.kind {
+		case navEntryArtist:
+			if name := firstNonEmptyStr(top.title, top.artist.Name, s.Search.Artist.Artist.Name); name != "" {
+				return clip(name, 28)
+			}
+		case navEntryAlbum:
+			if name := firstNonEmptyStr(top.title, top.hit.Name); name != "" {
+				return clip(name, 28)
+			}
+		}
+	}
 	switch a.backTo() {
 	case ScreenHome:
 		if s.Search.Artist.ID != "" && s.Search.Artist.Artist.Name != "" {
@@ -2410,37 +2435,50 @@ func (a *App) pageURL(p *store.AlbumPage, j *store.Job) string {
 }
 
 // openArtistDirect jumps to Home and opens artist h directly by its exact
-// Apple Music catalog ID, without running a name search. When jumping from a
-// non-Home screen (such as Queue or an Album page), it records the origin for
-// the Back button and clears any stale multiline pasted URLs on Home so the
-// old URL box doesn't pin above the artist shelf.
+// Apple Music catalog ID, without running a name search. It pushes the current
+// screen (including any source Album/Playlist and its scroll position) onto the
+// navigation return stack so Back walks cleanly back through multi-level
+// drill-downs.
 func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
-	if h.ID == "" {
+	if h.ID == "" || a.SetupBlocksNavigation() {
 		return
 	}
+	a.cancelPendingRouteJob()
 	prev := a.Screen
-	var prevTrail []Screen
-	var prevDetailID string
-	if prev == ScreenAlbum {
-		prevTrail = slices.Clone(a.trail)
-		prevDetailID = a.Store.DetailID
-	}
-	if prev != ScreenHome && len(a.Store.Omni.Links) > 0 {
+	origin := a.captureCurrentNavEntry()
+	if a.rootTab() != ScreenHome && len(a.Store.Omni.Links) > 0 {
 		a.Store.SetOmniText("")
 	}
 	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	a.backKeyed, a.focusArtistBack = false, false
+	a.clearPendingScroll("home-artist")
 	if st := a.scrolls["home-artist"]; st != nil {
 		st.ScrollTo(0, 0)
 	}
 	a.artistFly.reset()
 	a.artistFly.instant = true
-	a.Store.OpenArtistIn(h, storefront)
-	a.goScreen(ScreenHome, false)
-	if prev != ScreenHome {
-		a.artistReturn = prev
-		a.artistReturnTrail = prevTrail
-		a.artistReturnDetailID = prevDetailID
-		a.Sync()
+	a.mobileSettingsPending = ""
+	a.closeSidebarDrawer()
+	a.cancelSettingsWarm()
+	a.fly.instant = true
+	if prev == ScreenAlbum {
+		a.Store.CloseDetail()
 	}
+	if prev != ScreenLibrary {
+		a.Store.CloseLibrary()
+	}
+	if prev != ScreenSetup {
+		// Avoid duplicating the exact same artist if already viewing it.
+		sameArtist := origin.kind == navEntryArtist && origin.artist.ID == h.ID && origin.storefront == storefront
+		if !sameArtist {
+			a.pushNavEntry(origin)
+		}
+	}
+	if a.rootTab() == ScreenHome {
+		a.savedHomeView = nil
+	}
+	a.Store.OpenArtistIn(h, storefront)
+	a.focusField = false
+	a.setScreen(ScreenHome)
+	a.Sync()
 }

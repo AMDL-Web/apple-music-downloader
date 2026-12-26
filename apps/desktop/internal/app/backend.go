@@ -12,6 +12,7 @@ import (
 	"amdl/apps/desktop/internal/credvault"
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
+	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/client"
 	"amdl/internal/local"
 )
@@ -51,6 +52,17 @@ type ownBackend struct {
 
 func (a *App) localDirs() local.Dirs {
 	return local.Dirs{Data: a.dirs.Data, Cache: a.dirs.Cache, Music: a.dirs.Music}
+}
+
+func (a *App) inspectLocalBackend() appui.LocalBackendState {
+	if a.demo != nil || a.dirs.Data == "" {
+		return appui.LocalBackendState{}
+	}
+	st := local.Inspect(a.localDirs())
+	return appui.LocalBackendState{
+		Initialized:  st.Configured,
+		DownloadsDir: st.DownloadsDir,
+	}
 }
 
 func (a *App) detectLegacyWrapper() (*mode.LegacyWrapper, error) {

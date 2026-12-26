@@ -488,7 +488,8 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		// callback from the old DB, drop stale tombstones/cursors/followers/
 		// caches/resource marks, and clear in-flight UI flags whose old-epoch
 		// callbacks will be dropped.
-		s.dbEpoch++
+		s.advanceDBEpoch()
+		s.artistMultiInclude = artistMultiIncludeUnknown
 		s.completeSnapshotSeq = 0
 		s.completeSnapCursor = 0
 		s.clearDeletedJobs()
@@ -510,22 +511,17 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 			s.Queue.tabs[t].More = PageIdle
 			s.Queue.tabs[t].moreGen++
 		}
+		s.Omni.cancelSubmit()
 		s.Omni.Submitting = false
 		for _, link := range s.Omni.Links {
 			if link != nil {
-				if link.cancel != nil {
-					link.cancel()
-					link.cancel = nil
-				}
-				link.lookingUp = false
+				link.cancelReads()
 				link.Lookup.Resource = nil
 			}
 		}
 		for _, link := range s.Omni.cache {
-			if link != nil && link.cancel != nil {
-				link.cancel()
-				link.cancel = nil
-				link.lookingUp = false
+			if link != nil {
+				link.cancelReads()
 			}
 		}
 		clear(s.Omni.cache)
@@ -781,6 +777,9 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	}
 	if verifyOutOfWindowDetail != "" && s.client != nil {
 		s.verifyOpenDetailAfterRecovery(verifyOutOfWindowDetail)
+	}
+	if allowCursorReset && s.client != nil {
+		s.requeuePendingLinks()
 	}
 	return true
 }
@@ -1192,6 +1191,55 @@ func (s *Store) acceptJobSince(j domain.Job, sinceDelSeq uint64) (*Job, bool) {
 		return cur, false
 	}
 	return cur, true
+}
+
+// LoadJob ensures job id is present in the store, fetching GET /downloads/{id}
+// once when it is not yet in the in-memory snapshot (for example during cold
+// start or for an older job outside the snapshot window). Returns false without
+// calling then if the store has no client yet.
+func (s *Store) LoadJob(id string, then func(found bool)) bool {
+	if id == "" {
+		if then != nil {
+			then(false)
+		}
+		return true
+	}
+	if s.byID[id] != nil {
+		if then != nil {
+			then(true)
+		}
+		return true
+	}
+	if s.client == nil || s.ctx == nil {
+		return false
+	}
+	c, ctx, epoch, snapSeq := s.client, s.ctx, s.dbEpoch, s.snapshotSeq
+	go func() {
+		d, err := c.Download(ctx, id)
+		s.post(func() {
+			if ctx.Err() != nil || s.dbEpoch != epoch {
+				// Old DB or connection was replaced: never apply stale job data,
+				// but still settle the caller's pending async route state.
+				if then != nil {
+					s.runObserved(func() { then(false) })
+				}
+				return
+			}
+			s.runObserved(func() {
+				if err != nil || d.Job.ID == "" {
+					if then != nil {
+						then(s.byID[id] != nil)
+					}
+					return
+				}
+				s.applyDetailFrom(id, d, snapSeq)
+				if then != nil {
+					then(s.byID[id] != nil)
+				}
+			})
+		})
+	}()
+	return true
 }
 
 func addStatusCount(c *domain.JobStatusCounts, status domain.JobStatus) {
