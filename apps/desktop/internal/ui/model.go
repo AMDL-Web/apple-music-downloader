@@ -496,6 +496,9 @@ type App struct {
 	dropConnGen uint64
 	// A native folder picker can outlive a screen or a setup mode switch.
 	folderPickSeq uint64
+	// routeJobSeq fences asynchronous #/queue/<jobID> deep-link loads so stale
+	// responses never override newer user or browser navigation.
+	routeJobSeq uint64
 	// hookAsk is the hook sheet that is up, or nil.
 	hookAsk *hookSheet
 	// ruleAsk is the processing-rule sheet that is up, or nil.

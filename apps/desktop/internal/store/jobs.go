@@ -1149,6 +1149,45 @@ func (s *Store) acceptJobSince(j domain.Job, sinceDelSeq uint64) (*Job, bool) {
 	return cur, true
 }
 
+// LoadJob ensures job id is present in the store, fetching GET /downloads/{id}
+// once when it is not yet in the in-memory snapshot (for example during cold
+// start or for an older job outside the snapshot window). Returns false without
+// calling then if the store has no client yet.
+func (s *Store) LoadJob(id string, then func(found bool)) bool {
+	if id == "" {
+		if then != nil {
+			then(false)
+		}
+		return true
+	}
+	if s.byID[id] != nil {
+		if then != nil {
+			then(true)
+		}
+		return true
+	}
+	if s.client == nil || s.ctx == nil {
+		return false
+	}
+	c, ctx, epoch, snapSeq := s.client, s.ctx, s.dbEpoch, s.snapshotSeq
+	go func() {
+		d, err := c.Download(ctx, id)
+		s.postEpoch(ctx, epoch, func() {
+			if err != nil || d.Job.ID == "" {
+				if then != nil {
+					then(s.byID[id] != nil)
+				}
+				return
+			}
+			s.applyDetailFrom(id, d, snapSeq)
+			if then != nil {
+				then(s.byID[id] != nil)
+			}
+		})
+	}()
+	return true
+}
+
 func addStatusCount(c *domain.JobStatusCounts, status domain.JobStatus) {
 	c.Total++
 	switch status {
