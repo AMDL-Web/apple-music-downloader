@@ -298,11 +298,16 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 			if !p.active() || sidebar() || a.isPhone() {
 				return false
 			}
-			// Require enough room between leading Back and trailing toolbar
-			// actions so transport controls (90 DIP) never crowd or touch buttons
-			// on 768px tablet viewports while remaining centered at >=820px
-			// across wider Linux/CJK system fonts.
-			return target.Get().w >= 96
+			// On tablet viewports (<820 DIP, e.g. 768x900) an album title bar
+			// carries leading Back + trailing action icons; hide the centered
+			// mini-player when clearance drops below 160 DIP so transport
+			// controls never crowd toolbar actions (w16-web-wasm-deep-06).
+			if a.isTablet() && tc != nil && a.titleAlbumChromeVisible() && target.Get().w < 160 {
+				return false
+			}
+			// Below this width the title slot cannot keep identity and transport
+			// controls legible. Let the title bar remain entirely uncluttered.
+			return winSize.Get().Width-(toggleRight(bar.Get())+titlePlayerGap)-bar.Get().Right-captionGap >= 120
 		}, func() {
 			init := ui.Untrack(target.Get)
 			animX := ui.NewAnimated(init.x, ui.Animation{})

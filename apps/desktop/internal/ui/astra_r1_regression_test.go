@@ -248,12 +248,14 @@ func TestAstraR1ShortInvalidRemoteAssetIDNoPanicAndSanitized(t *testing.T) {
 
 	// Defense in depth: even if an unvalidated short asset_id="abc" enters draft directly,
 	// rendering Theme Studio on Light side must not panic with slice bounds [:12].
-	tt := ui.NewTester(a.View, 1280, 800)
+	uiApp, _ := newTestApp(remoteSettings())
+	uiApp.Theme = "light"
+	uiApp.GoSettings("appearance")
+	tt := stillTester(uiApp.View, 1280, 1400)
 	t.Cleanup(tt.Close)
-	a.Theme = "light"
-	a.GoSettings("appearance")
-	a.openThemeEditor(&badTheme, false, a.uiCtx())
 	tt.SetDark(false)
+	tt.Frame()
+	uiApp.openThemeEditor(&badTheme, false, uiApp.uiCtx())
 	tt.Frame()
 	if !tt.HasText("abc") {
 		t.Fatalf("expected short asset_id rendered safely without panic, texts=%v", tt.Texts())
