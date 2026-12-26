@@ -1559,3 +1559,226 @@ test('Round-3 (#5): useFeed fences stale Health probe failures so they cannot fl
     m.unmount();
   }
 });
+
+test('useResults consumes authoritative pending_id status across reload and falls back gracefully on old backends', async (t) => {
+  const ARTIST_REMOVED = 'https://music.apple.com/us/artist/removed/1001';
+  const ARTIST_FAILED = 'https://music.apple.com/us/artist/failed/1002';
+  const LEGACY_SONG = 'https://music.apple.com/us/song/legacy/1003';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const store = new Map();
+  const prevStorage = globalThis.window.sessionStorage;
+  globalThis.window.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  t.after(() => { globalThis.window.sessionStorage = prevStorage; });
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending/501') {
+      return jsonRes({ pending_id: 501, kind: 'artist', catalog_id: '1001', status: 'removed', updated_at: '2026-12-26T10:00:01Z' });
+    }
+    if (u.pathname === '/api/v1/library/pending/502') {
+      return jsonRes({ pending_id: 502, kind: 'artist', catalog_id: '1002', status: 'failed', error: 'artist paused', updated_at: '2026-12-26T10:00:01Z' });
+    }
+    if (u.pathname === '/api/v1/library/pending/503') {
+      // Simulate old backend that only registered DELETE/POST on /library/pending/{id} -> 405 on GET.
+      return jsonRes({ error: { code: 'method_not_allowed', message: 'method not allowed' } }, 405);
+    }
+    if (u.pathname === '/api/v1/library/pending') return jsonRes({ items: [] });
+    if (u.pathname === '/api/v1/downloads') return jsonRes({ downloads: [] });
+    return jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404);
+  });
+
+  let setRes = null;
+  let latest = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    setRes = setResults;
+    latest = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  // Seed pending rows, unmount, and remount (simulating page reload!).
+  const m1 = mount(html`<${Harness} />`);
+  setRes({
+    rows: [
+      ...resultRows([{ url: ARTIST_REMOVED, result: { url: ARTIST_REMOVED, status: 'pending', pending_id: 501 } }], () => null, 'all', submittedMs),
+      ...resultRows([{ url: ARTIST_FAILED, result: { url: ARTIST_FAILED, status: 'pending', pending_id: 502 } }], () => null, 'all', submittedMs),
+      ...resultRows([{ url: LEGACY_SONG, result: { url: LEGACY_SONG, status: 'pending', pending_id: 503 } }], () => null, '', submittedMs),
+    ],
+    overrides: {},
+  });
+  await flush();
+  m1.unmount();
+
+  const m2 = mount(html`<${Harness} />`);
+  try {
+    await waitFor(
+      () => latest.length === 3 && latest.every((r) => r.view.status !== 'pending'),
+      { label: 'all three pending rows settled on mount without being dropped' },
+    );
+    const rRemoved = latest.find((r) => r.url === ARTIST_REMOVED);
+    const rFailed = latest.find((r) => r.url === ARTIST_FAILED);
+    const rLegacy = latest.find((r) => r.url === LEGACY_SONG);
+    assert.equal(rRemoved.view.status, 'removed');
+    assert.equal(rRemoved.view.label, 'Removed');
+    assert.equal(rFailed.view.status, 'error');
+    assert.equal(rFailed.view.label, 'Failed to add');
+    assert.notEqual(rLegacy.view.status, 'accepted', 'old backend 405 disappearance must never infer accepted/Added');
+    assert.notEqual(rLegacy.view.label, 'Added');
+    assert.doesNotMatch(m2.host.textContent, /Started \d+ download/i);
+  } finally {
+    setRes?.({ rows: [], overrides: {} });
+    m2.unmount();
+  }
+});
+
+test('useResults coalesces 5 feed bursts across 30 pending songs without fan-out, keeps trailing refresh, and aborts on cancel', async (t) => {
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const songs = Array.from({ length: 30 }, (_, i) => ({
+    url: `https://music.apple.com/us/album/rec-${i + 1}/${10000 + i}?i=${20000 + i}`,
+    albumId: String(10000 + i),
+    songId: String(20000 + i),
+  }));
+
+  let feedCb = null;
+  let detailStarted = 0;
+  let detailActive = 0;
+  let detailPeak = 0;
+  let abortedCount = 0;
+  let pass2Ready = false;
+  const pendingDetailGate = [];
+
+  t.mock.method(globalThis, 'fetch', (url, init = {}) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending') return Promise.resolve(jsonRes({ items: [] }));
+    if (u.pathname === '/api/v1/downloads') return Promise.resolve(jsonRes({ downloads: [] }));
+    if (u.pathname.startsWith('/api/v1/library/albums/')) {
+      const albumId = u.pathname.split('/').pop();
+      const idx = Number(albumId) - 10000;
+      detailStarted++;
+      detailActive++;
+      if (detailActive > detailPeak) detailPeak = detailActive;
+      const done = () => { detailActive--; };
+      if (init.signal) {
+        init.signal.addEventListener('abort', () => { abortedCount++; }, { once: true });
+      }
+      if (!pass2Ready) {
+        const d = Promise.withResolvers();
+        pendingDetailGate.push({
+          resolve: () => {
+            done();
+            d.resolve(jsonRes({
+              kind: 'album',
+              id: albumId,
+              state: 'partial',
+              wanted_all: false,
+              tracks: [{ song_id: String(20000 + idx), wanted: true, availability: 'available', files: [{ slot: 'main', audio_state: 'pending' }] }],
+            }));
+          },
+          abort: () => {
+            done();
+            d.reject(new DOMException('aborted', 'AbortError'));
+          },
+          signal: init.signal,
+        });
+        init.signal?.addEventListener('abort', () => {
+          const item = pendingDetailGate.find((x) => x.signal === init.signal);
+          item?.abort();
+        }, { once: true });
+        return d.promise;
+      }
+      done();
+      return Promise.resolve(jsonRes({
+        kind: 'album',
+        id: albumId,
+        state: 'partial',
+        wanted_all: false,
+        tracks: [{ song_id: String(20000 + idx), wanted: true, availability: 'available', files: [{ slot: 'main', audio_state: 'done' }] }],
+      }));
+    }
+    return Promise.resolve(jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404));
+  });
+
+  let setRes = null;
+  let latest = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    setRes = setResults;
+    latest = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  const m = mount(html`<${Harness} />`, {
+    subscribeFeed: (cb) => {
+      feedCb = cb;
+      return () => { feedCb = null; };
+    },
+  });
+  try {
+    setRes({
+      rows: songs.flatMap((s) => resultRows([{ url: s.url, result: { url: s.url, status: 'pending' } }], () => null, '', submittedMs)),
+      overrides: {},
+    });
+    await flush();
+
+    // Feed burst 1 kicks off Pass 1; detail reads block on pendingDetailGate.
+    feedCb([{ type: 'resource_updated', resource_kind: 'album', resource_id: songs[0].albumId }]);
+    await waitFor(() => detailStarted > 0, { label: 'pass 1 detail reads started' });
+
+    // Deliver 4 more feed bursts while Pass 1 detail reads are still delayed!
+    for (let k = 1; k < 5; k++) {
+      feedCb([{ type: 'resource_updated', resource_kind: 'album', resource_id: songs[k].albumId }]);
+      await flush(2);
+    }
+
+    // Must NOT fan out to 150 concurrent reads; peak concurrency bounded and no duplicate overlapping pass!
+    assert.ok(detailPeak <= 8, `peak concurrent detail reads = ${detailPeak}, want <= 8 (not 150)`);
+    assert.ok(detailStarted <= 30, `detail reads during pass 1 = ${detailStarted}, want <= 30`);
+
+    // Now mark server ready for the trailing pass and release Pass 1's blocked detail reads.
+    pass2Ready = true;
+    while (pendingDetailGate.length > 0) {
+      const batch = pendingDetailGate.splice(0, pendingDetailGate.length);
+      for (const item of batch) item.resolve();
+      await flush(2);
+    }
+
+    // Trailing pass must run automatically after Pass 1 finishes and settle all 30 songs!
+    await waitFor(() => latest.every((r) => r.view.status === 'already_downloaded'), {
+      label: 'trailing refresh settled all 30 songs without missing final feed updates',
+    });
+    // Pass 1 (<=30) + 1 trailing pass (30) = <=60 total, far below 5*30=150!
+    assert.ok(detailStarted <= 60, `total detail reads = ${detailStarted}, want <= 60 (1 pass + 1 trailing pass)`);
+  } finally {
+    setRes?.({ rows: [], overrides: {} });
+    m.unmount();
+  }
+
+  // Cancellation test: unmount/Clear while detail reads are delayed must abort in-flight requests and stop remaining queue.
+  detailStarted = 0;
+  abortedCount = 0;
+  pass2Ready = false;
+  pendingDetailGate.length = 0;
+  const mCancel = mount(html`<${Harness} />`, {
+    subscribeFeed: (cb) => {
+      feedCb = cb;
+      return () => { feedCb = null; };
+    },
+  });
+  setRes({
+    rows: songs.flatMap((s) => resultRows([{ url: s.url, result: { url: s.url, status: 'pending' } }], () => null, '', submittedMs)),
+    overrides: {},
+  });
+  await flush();
+  feedCb([{ type: 'resource_updated', resource_kind: 'album', resource_id: songs[0].albumId }]);
+  await waitFor(() => detailStarted > 0, { label: 'cancellation test detail reads started' });
+  const startedBeforeCancel = detailStarted;
+  setRes({ rows: [], overrides: {} });
+  mCancel.unmount();
+  await flush(4);
+  assert.ok(abortedCount >= 1, `expected in-flight detail reads to be aborted on cancel, got ${abortedCount}`);
+  assert.equal(detailStarted, startedBeforeCancel, 'no queued detail reads may launch after cancel');
+});

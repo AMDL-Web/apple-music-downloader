@@ -395,7 +395,10 @@ func fetchTrackedPending(ctx context.Context, c *client.Client, items []domain.P
 			var res trackedPendingResult
 			if err != nil {
 				var apiErr *client.APIError
-				if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Code == "resource_not_found") {
+				if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound ||
+					apiErr.Status == http.StatusMethodNotAllowed ||
+					apiErr.Status == http.StatusNotImplemented ||
+					apiErr.Code == "resource_not_found") {
 					res.notFound = true
 				} else {
 					res.err = err

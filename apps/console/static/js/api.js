@@ -250,7 +250,7 @@ export const removeAccountDevice = (id, guid) =>
   request('DELETE', `/api/v1/accounts/${encodeURIComponent(id)}/devices/${encodeURIComponent(guid)}`);
 export const getWrapperStatus = () => request('GET', '/api/v1/wrapper/status');
 export const listDownloads = (query, opts) => request('GET', '/api/v1/downloads', query, opts);
-export const getDownload = (id) => request('GET', `/api/v1/downloads/${encodeURIComponent(id)}`);
+export const getDownload = (id, opts) => request('GET', `/api/v1/downloads/${encodeURIComponent(id)}`, undefined, opts);
 export const cancelDownload = (id) => request('POST', `/api/v1/downloads/${encodeURIComponent(id)}/cancel`);
 export const retryDownload = (id) => request('POST', `/api/v1/downloads/${encodeURIComponent(id)}/retry`);
 /** Moves a queued job in the run order: body {before} or {after} (a queued job's id) or {to: 'first'|'last'}. */
@@ -317,11 +317,11 @@ export const listAlbumRecords = (query) => request('GET', '/api/v1/library/album
 export const listPlaylistRecords = (query) => request('GET', '/api/v1/library/playlists', query);
 export const listMusicVideoRecords = (query) => request('GET', '/api/v1/library/music-videos', query);
 /** One record with its tracks and their slots (RecordDetail); 404 resource_not_found. */
-export const getRecord = (kind, id) => {
+export const getRecord = (kind, id, opts) => {
   const k = rec(kind);
-  if (k === 'playlists') return request('GET', `/api/v1/library/playlists/${encodeURIComponent(id)}`);
-  if (k === 'music-videos') return request('GET', `/api/v1/library/music-videos/${encodeURIComponent(id)}`);
-  return request('GET', `/api/v1/library/albums/${encodeURIComponent(id)}`);
+  if (k === 'playlists') return request('GET', `/api/v1/library/playlists/${encodeURIComponent(id)}`, undefined, opts);
+  if (k === 'music-videos') return request('GET', `/api/v1/library/music-videos/${encodeURIComponent(id)}`, undefined, opts);
+  return request('GET', `/api/v1/library/albums/${encodeURIComponent(id)}`, undefined, opts);
 };
 /** Queues the record's run now; body {codec?, songs?, now?}: a codec adds that quality as another slot. */
 export const downloadRecord = (kind, id, body = {}) => request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/download`, undefined, { body });
@@ -341,7 +341,9 @@ export const getLibraryCheck = () => request('GET', '/api/v1/library/check');
 /** Starts a background disk check of stored audio files: body {kind?, id?, force?}; {check}. */
 export const startLibraryCheck = (body = {}) => request('POST', '/api/v1/library/check', undefined, { body });
 /** Adds that wait for a catalog read: query {state?: pending|failed}; {items: PendingAdd[]}. */
-export const listPendingAdds = (query) => request('GET', '/api/v1/library/pending', query);
+export const listPendingAdds = (query, opts) => request('GET', '/api/v1/library/pending', query, opts);
+/** Authoritative resolution status, resources, and resulting job_ids for one pending_id (PendingAddStatus). */
+export const getPendingAdd = (id, opts) => request('GET', `/api/v1/library/pending/${encodeURIComponent(id)}`, undefined, opts);
 export const retryPendingAdd = (id) => request('POST', `/api/v1/library/pending/${encodeURIComponent(id)}/retry`);
 export const deletePendingAdd = (id) => request('DELETE', `/api/v1/library/pending/${encodeURIComponent(id)}`);
 

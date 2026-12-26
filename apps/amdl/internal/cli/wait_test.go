@@ -392,3 +392,120 @@ func TestDownloadSongWaitParentCancelExits130AndTimeoutZeroLooksOnce(t *testing.
 		t.Fatalf("--timeout 0 resolving pending = %+v (polls=%d), want wait_timeout with 1 snapshot poll", stillRes, nPolls)
 	}
 }
+
+func TestDownloadWaitTimeoutPreservesKnownJobIDsAcrossMixedBatch(t *testing.T) {
+	const (
+		albumURL = "https://music.apple.com/us/album/ready/100"
+		songAURL = "https://music.apple.com/us/song/fast/201"
+		songBURL = "https://music.apple.com/us/song/slow/202"
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			var req struct {
+				URLs []string `json:"urls"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.WriteHeader(http.StatusAccepted)
+			var results []domain.SubmitResult
+			for _, u := range req.URLs {
+				switch u {
+				case albumURL:
+					results = append(results, domain.SubmitResult{
+						URL:    u,
+						Status: domain.SubmitAccepted,
+						Job:    &domain.Job{ID: "job_direct", Input: u, Type: "album", Status: domain.JobQueued},
+					})
+				case songAURL:
+					results = append(results, domain.SubmitResult{
+						URL:       u,
+						Status:    domain.SubmitPending,
+						PendingID: 71,
+					})
+				case songBURL:
+					results = append(results, domain.SubmitResult{
+						URL:       u,
+						Status:    domain.SubmitPending,
+						PendingID: 72,
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(domain.BatchSubmitResponse{
+				Accepted: len(results),
+				Results:  results,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/71":
+			fmt.Fprint(w, `{"pending_id":71,"kind":"song","catalog_id":"201","status":"job_created","resource":{"kind":"album","id":"200"},"job_ids":["job_resolved"],"updated_at":"2026-10-30T10:00:01Z"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/72":
+			fmt.Fprint(w, `{"pending_id":72,"kind":"song","catalog_id":"202","status":"queued_for_picker","updated_at":"2026-10-30T10:00:01Z"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origPoll := pendingPoll
+	pendingPoll = 5 * time.Millisecond
+	defer func() { pendingPoll = origPoll }()
+
+	// 1. Direct accepted job + still-pending song -> timeout keeps job_direct and exits 8.
+	directAndPending := run(t, srv, "", "download", albumURL, songBURL, "--wait", "--timeout", "35ms")
+	if directAndPending.code != exitWaitTimeout || errorCode(t, directAndPending.stderr) != "wait_timeout" {
+		t.Fatalf("direct+pending timeout = %+v, want exitWaitTimeout", directAndPending)
+	}
+	var out1 map[string]any
+	if err := json.Unmarshal([]byte(directAndPending.stdout), &out1); err != nil {
+		t.Fatalf("invalid stdout JSON: %v (%s)", err, directAndPending.stdout)
+	}
+	if !strings.Contains(directAndPending.stdout, `"job_direct"`) {
+		t.Fatalf("stdout lost known direct job ID: %s", directAndPending.stdout)
+	}
+	jobIDs1, _ := out1["job_ids"].([]any)
+	if len(jobIDs1) != 1 || jobIDs1[0] != "job_direct" {
+		t.Fatalf("stdout job_ids = %v, want [job_direct]", out1["job_ids"])
+	}
+	if !strings.Contains(errorHint(t, directAndPending.stderr), "job_direct") {
+		t.Fatalf("stderr hint missing known job_direct: %s", directAndPending.stderr)
+	}
+
+	// 2. Two pending songs in BOTH orders: one resolves to job_resolved, the other times out in queued_for_picker.
+	// Neither order may drop job_resolved!
+	for _, pair := range [][]string{{songAURL, songBURL}, {songBURL, songAURL}} {
+		r := run(t, srv, "", "download", pair[0], pair[1], "--wait", "--timeout", "35ms")
+		if r.code != exitWaitTimeout || errorCode(t, r.stderr) != "wait_timeout" || !strings.Contains(r.stderr, "queued_for_picker") {
+			t.Fatalf("mixed pending (%v) = %+v, want wait_timeout queued_for_picker", pair, r)
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(r.stdout), &out); err != nil {
+			t.Fatalf("mixed pending (%v) invalid JSON: %v (%s)", pair, err, r.stdout)
+		}
+		jobIDs, _ := out["job_ids"].([]any)
+		if len(jobIDs) != 1 || jobIDs[0] != "job_resolved" {
+			t.Fatalf("mixed pending (%v) lost job_resolved in job_ids=%v (stdout=%s)", pair, out["job_ids"], r.stdout)
+		}
+		results, _ := out["results"].([]any)
+		if len(results) != 2 {
+			t.Fatalf("mixed pending (%v) results len=%d, want 2", pair, len(results))
+		}
+		var sawResolved, sawPending bool
+		for _, rawItem := range results {
+			item, _ := rawItem.(map[string]any)
+			switch item["url"] {
+			case songAURL:
+				if item["job_id"] == "job_resolved" && item["status"] == "accepted" {
+					sawResolved = true
+				}
+			case songBURL:
+				if item["status"] == "pending" && item["pending_status"] == "queued_for_picker" {
+					sawPending = true
+				}
+			}
+		}
+		if !sawResolved || !sawPending {
+			t.Fatalf("mixed pending (%v) results did not preserve resolved+pending states: %s", pair, r.stdout)
+		}
+		if !strings.Contains(errorHint(t, r.stderr), "job_resolved") || !strings.Contains(errorHint(t, r.stderr), "pending get 72") {
+			t.Fatalf("mixed pending (%v) hint = %q, want both pending 72 and job_resolved", pair, errorHint(t, r.stderr))
+		}
+	}
+}

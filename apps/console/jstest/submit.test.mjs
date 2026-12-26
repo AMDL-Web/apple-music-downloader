@@ -11,6 +11,7 @@ import {
   applyFeedToResults,
   reconcilePendingRows,
   feedTouchesPendingCandidate,
+  submitSummary,
   submitToastRole,
   storedResults,
   parseStoredResults,
@@ -287,13 +288,14 @@ test('reconcilePendingRows clears or promotes resolved pending rows across live 
   assert.equal(promoted[0].job.id, 'job_99');
   assert.equal(promoted[0].view.status, 'accepted');
 
-  // 4. Stale pending row on reload whose PendingAdd and job are gone -> pruned cleanly.
-  assert.deepEqual(reconcilePendingRows(bareRows, { pendingAdds: [], downloads: [], pruneUnmatched: true }), []);
-
-  // 5. In-session resolved artist/batch pending add without a single job -> settles cleanly to Added.
-  const liveSettled = reconcilePendingRows(bareRows, { pendingAdds: [], downloads: [], pruneUnmatched: false });
-  assert.equal(liveSettled[0].view.status, 'accepted');
-  assert.equal(liveSettled[0].view.label, 'Added');
+  // 4. Disappeared legacy pending row with no job or record proof must NOT be
+  // dropped on reload and must NOT fabricate Added / Started 1 download.
+  const legacyDisappeared = reconcilePendingRows(bareRows, { pendingAdds: [], downloads: [] });
+  assert.equal(legacyDisappeared.length, 1);
+  assert.equal(legacyDisappeared[0].view.status, 'unresolved');
+  assert.equal(legacyDisappeared[0].view.label, 'Status unknown');
+  assert.equal(legacyDisappeared[0].view.retry, true);
+  assert.equal(submitSummary(legacyDisappeared), 'Status unknown');
 });
 
 test('R1/R2/R3: reconcilePendingRows scopes targets, keeps rows when secondary reads fail, and reads OpenAPI RecordDetail accurately', () => {
@@ -304,17 +306,19 @@ test('R1/R2/R3: reconcilePendingRows scopes targets, keeps rows when secondary r
   const [rowB] = resultRows([{ url: SONG_B, result: { url: SONG_B, status: 'pending' } }], () => null, '', submittedMs + 500);
   const [rowA2] = resultRows([{ url: SONG_A, result: { url: SONG_A, status: 'pending' } }], () => null, '', submittedMs + 1000);
 
-  // R1: Snapshot targeted only rowA1 -> stale empty server snapshot must NOT delete or settle rowB or resubmitted rowA2.
+  // R1: Snapshot targeted only rowA1 -> stale empty server snapshot must NOT settle rowB or resubmitted rowA2.
   const targets = new Set([rowA1, rowA1.pending.token]);
   const afterStaleMount = reconcilePendingRows([rowA1, rowB, rowA2], {
     pendingAdds: [],
     downloads: [],
-    pruneUnmatched: true,
     targets,
   });
-  assert.deepEqual(afterStaleMount, [rowB, rowA2]);
-  assert.equal(afterStaleMount[0].view.status, 'pending');
+  assert.equal(afterStaleMount.length, 3);
+  assert.equal(afterStaleMount[0].view.status, 'unresolved');
+  assert.equal(afterStaleMount[1], rowB);
+  assert.equal(afterStaleMount[2], rowA2);
   assert.equal(afterStaleMount[1].view.status, 'pending');
+  assert.equal(afterStaleMount[2].view.status, 'pending');
 
   // R2: Incomplete secondary fetch (allowSettleUnmatched: false) keeps unmatched pending row instead of pruning/settling.
   const keptOnIncomplete = reconcilePendingRows([rowA1], {
@@ -411,13 +415,14 @@ test('R1/R2/R3: reconcilePendingRows scopes targets, keeps rows when secondary r
   const [freshSubmit] = resultRows([{ url: SONG_A, result: { url: SONG_A, status: 'pending' } }], () => null, '', submittedMs + 2000);
   assert.notEqual(restoredRow.pending.token, freshSubmit.pending.token, 'B1: restored and fresh tokens must never collide');
   const staleTargets = new Set([restoredRow, restoredRow.pending.token]);
-  const afterReloadPrune = reconcilePendingRows([restoredRow, freshSubmit], {
+  const afterReloadReconcile = reconcilePendingRows([restoredRow, freshSubmit], {
     pendingAdds: [],
     downloads: [],
-    pruneUnmatched: true,
     targets: staleTargets,
   });
-  assert.deepEqual(afterReloadPrune, [freshSubmit], 'B1: stale mount prune must leave fresh submit intact');
+  assert.equal(afterReloadReconcile.length, 2, 'B1: restored row is preserved as unresolved rather than dropped');
+  assert.equal(afterReloadReconcile[0].view.status, 'unresolved');
+  assert.equal(afterReloadReconcile[1], freshSubmit, 'B1: stale mount reconcile must leave fresh submit intact');
 
   // #5: Single-song row must NOT settle as already_downloaded when RecordDetail omits tracks
   // or marks the album complete with withheld tracks where the song is unavailable.
@@ -466,4 +471,111 @@ test('Custom quality sheet fits centered viewport and page-new does not trap mod
   const newMainBlock = /:root\[data-skin="music"\]\s*\.main\[data-page="new"\]\s*\{[^}]*\}/.exec(musicCss);
   assert.ok(newMainBlock, 'music.css defines .main[data-page="new"]');
   assert.doesNotMatch(newMainBlock[0], /isolation\s*:\s*isolate/, '.main[data-page="new"] must not trap fixed overlays under .topbar');
+});
+
+test('authoritative pending_id status reports removed/failed/completed/job_created and never infers success from disappearance', () => {
+  const ARTIST_URL = 'https://music.apple.com/us/artist/yoasobi/1490256993';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const rows = resultRows(
+    [{ url: ARTIST_URL, result: { url: ARTIST_URL, status: 'pending', pending_id: 42 } }],
+    () => null,
+    'all',
+    submittedMs,
+  );
+  assert.equal(rows[0].pending.pendingId, 42, 'pending_id must be preserved on pending metadata');
+
+  // Survives sessionStorage round-trip.
+  const restored = parseStoredResults(storedResults({ rows, overrides: {} }));
+  assert.equal(restored.rows[0].pending.pendingId, 42, 'pendingId survives reload');
+
+  // 1. Authoritative removed -> Removed (retryable), NOT Started 1 download / Added, and NOT dropped on mount.
+  const removed = reconcilePendingRows(rows, {
+    pendingAdds: [],
+    downloads: [],
+    pendingStatusesById: new Map([[42, { status: { pending_id: 42, status: 'removed', error: 'removed by user' } }]]),
+    pruneUnmatched: true,
+  });
+  assert.equal(removed.length, 1, 'removed artist result must not vanish on refresh');
+  assert.equal(removed[0].view.status, 'removed');
+  assert.equal(removed[0].view.label, 'Removed');
+  assert.equal(removed[0].view.retry, true);
+  assert.equal(submitSummary(removed), 'Removed');
+  assert.doesNotMatch(submitSummary(removed), /Started 1 download|Added/i);
+
+  // 2. Authoritative failed -> Failed to add (retryable), NOT Started 1 download / Added, preserved on refresh.
+  const failed = reconcilePendingRows(rows, {
+    pendingAdds: [],
+    downloads: [],
+    pendingStatusesById: new Map([[42, { status: { pending_id: 42, status: 'failed', error: 'artist shelf empty or paused' } }]]),
+    pruneUnmatched: true,
+  });
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].view.status, 'error');
+  assert.equal(failed[0].view.label, 'Failed to add');
+  assert.equal(failed[0].view.retry, true);
+  assert.match(failed[0].view.message, /Artist shelf empty or paused/);
+  assert.equal(submitSummary(failed), 'Failed to add');
+
+  // 3. Authoritative queued_for_picker stays pending.
+  const queued = reconcilePendingRows(rows, {
+    pendingAdds: [],
+    downloads: [],
+    pendingStatusesById: new Map([[42, { status: { pending_id: 42, status: 'queued_for_picker' } }]]),
+  });
+  assert.equal(queued, rows);
+
+  // 4. Authoritative completed (already_downloaded: false) -> Nothing to download, NOT Started 1 download.
+  const emptyCompleted = reconcilePendingRows(rows, {
+    pendingAdds: [],
+    downloads: [],
+    pendingStatusesById: new Map([[42, { status: { pending_id: 42, status: 'completed', already_downloaded: false } }]]),
+    pruneUnmatched: true,
+  });
+  assert.equal(emptyCompleted.length, 1);
+  assert.equal(emptyCompleted[0].view.status, 'no_downloads');
+  assert.equal(submitSummary(emptyCompleted), 'Nothing to download');
+
+  // 5. Authoritative completed (already_downloaded: true) -> Already downloaded.
+  const alreadyDone = reconcilePendingRows(rows, {
+    pendingAdds: [],
+    downloads: [],
+    pendingStatusesById: new Map([[42, { status: { pending_id: 42, status: 'completed', already_downloaded: true } }]]),
+  });
+  assert.equal(alreadyDone[0].view.status, 'already_downloaded');
+  assert.equal(submitSummary(alreadyDone), 'Already downloaded');
+
+  // 6. Authoritative job_created (single job) -> promotes to live job row; multi-job -> Queued N downloads.
+  const singleJob = { id: 'job_art_1', type: 'album', status: 'queued', created_at: '2026-12-26T10:00:01Z', updated_at: '2026-12-26T10:00:01Z' };
+  const promoted = reconcilePendingRows(rows, {
+    pendingAdds: [],
+    downloads: [singleJob],
+    pendingStatusesById: new Map([[42, { status: { pending_id: 42, status: 'job_created', job_ids: ['job_art_1'] } }]]),
+  });
+  assert.equal(promoted[0].job.id, 'job_art_1');
+  assert.equal(promoted[0].view.status, 'accepted');
+
+  const multiJob = reconcilePendingRows(rows, {
+    pendingAdds: [],
+    downloads: [],
+    pendingStatusesById: new Map([[42, { status: { pending_id: 42, status: 'job_created', job_ids: ['job_art_1', 'job_art_2'] } }]]),
+  });
+  assert.equal(multiJob[0].view.status, 'accepted');
+  assert.match(multiJob[0].view.message, /2 downloads queued/i);
+
+  // 7. Transient error on authoritative endpoint keeps row pending.
+  const transient = reconcilePendingRows(rows, {
+    pendingAdds: [],
+    downloads: [],
+    pendingStatusesById: new Map([[42, { error: new Error('500') }]]),
+  });
+  assert.equal(transient, rows);
+
+  // 8. Legacy/old backend disappearance (no pending_id, or 404/405 fallback) NEVER infers Added / Started 1 download and preserves row.
+  const legacyArtist = resultRows([{ url: ARTIST_URL, result: { url: ARTIST_URL, status: 'pending' } }], () => null, 'all', submittedMs);
+  const legacyDisappeared = reconcilePendingRows(legacyArtist, { pendingAdds: [], downloads: [] });
+  assert.equal(legacyDisappeared.length, 1);
+  assert.notEqual(legacyDisappeared[0].view.status, 'accepted');
+  assert.notEqual(legacyDisappeared[0].view.label, 'Added');
+  assert.doesNotMatch(submitSummary(legacyDisappeared), /Started 1 download|Added/i);
+  assert.equal(legacyDisappeared[0].view.retry, true);
 });

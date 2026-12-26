@@ -178,6 +178,7 @@ type model struct {
 	failedPending   map[int64]bool
 	pendingGen      int
 	pendingInFlight bool
+	pendingDirty    bool
 	pendingTicking  bool
 	expanded        bool
 	showAll         bool
@@ -322,7 +323,22 @@ func (m *model) requestPending(force bool) tea.Cmd {
 	}
 	m.pendingGen++
 	m.pendingInFlight = true
+	m.pendingDirty = false
 	return fetchPending(m.ctx, m.c, m.pendingGen, m.trackedPendingIDs())
+}
+
+// refreshPending coalesces feed-triggered refreshes while a fetch is already
+// in flight instead of bumping pendingGen and discarding valid in-flight
+// outcomes (such as job_created) on unrelated SSE traffic.
+func (m *model) refreshPending() tea.Cmd {
+	if m.c == nil || m.activePendingCount() == 0 {
+		return nil
+	}
+	if m.pendingInFlight {
+		m.pendingDirty = true
+		return nil
+	}
+	return m.requestPending(false)
 }
 
 func (m *model) applyPendingSnapshot(items []domain.PendingAdd, tracked map[int64]trackedPendingResult) tea.Cmd {
@@ -435,10 +451,19 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		m.pendingInFlight = false
+		dirty := m.pendingDirty
+		m.pendingDirty = false
 		if msg.err != nil {
+			if dirty && m.activePendingCount() > 0 {
+				return m.requestPending(false)
+			}
 			return nil
 		}
-		return m.applyPendingSnapshot(msg.items, msg.tracked)
+		cmd := m.applyPendingSnapshot(msg.items, msg.tracked)
+		if dirty && m.activePendingCount() > 0 {
+			return tea.Batch(cmd, m.requestPending(false))
+		}
+		return cmd
 	case removeCheckMsg:
 		if msg.gen != m.reqGen || msg.removeGen != m.removeGen || msg.targetID != m.removeTarget || m.panel != panelNone {
 			return nil
@@ -506,11 +531,15 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		return m.commitHeader()
 	case snapshotMsg:
 		m.counts, m.gotCounts = msg.list.StatusCounts, true
-		return tea.Batch(m.onSnapshot(msg.list), m.commitHeader(), m.requestPending(false))
+		pendCmd := m.requestPending(false)
+		if pendCmd == nil && m.pendingInFlight && m.activePendingCount() > 0 {
+			m.pendingDirty = true
+		}
+		return tea.Batch(m.onSnapshot(msg.list), m.commitHeader(), pendCmd)
 	case feedMsg:
 		cmd := m.onFeed(msg.m)
 		if m.activePendingCount() > 0 && (msg.m.Type == "download_upserted" || msg.m.Type == "resource_updated" || msg.m.Type == "state_invalidated") {
-			return tea.Batch(cmd, m.requestPending(true))
+			return tea.Batch(cmd, m.refreshPending())
 		}
 		return cmd
 	case feedBatchMsg:
@@ -525,7 +554,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			}
 		}
 		if refreshPending {
-			cmds = append(cmds, m.requestPending(true))
+			cmds = append(cmds, m.refreshPending())
 		}
 		return tea.Batch(cmds...)
 	case connMsg:
