@@ -2,6 +2,7 @@ package locales
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -20,8 +21,8 @@ type zhHantForbiddenRule struct {
 }
 
 // zhHantForbiddenTerms enforces Taiwan Traditional Chinese (zh-TW) terminology
-// across zh-Hant.json and all pickLang zh-Hant strings in locales/*.go so
-// Mainland Chinese terms and in-app synonym drift cannot regress.
+// across zh-Hant.json and all zh-Hant strings in locales/*.go so Mainland
+// Chinese terms and in-app synonym drift cannot regress.
 var zhHantForbiddenTerms = []zhHantForbiddenRule{
 	// Core product glossary rules.
 	{term: "播放列表", want: "播放清單"},
@@ -119,33 +120,331 @@ var zhHantForbiddenTerms = []zhHantForbiddenRule{
 	{term: "拖入", want: "拖放"},
 }
 
-func checkZhHantGlossary(t *testing.T, loc, text string) {
-	t.Helper()
-	for _, rule := range zhHantForbiddenTerms {
-		cleaned := text
-		for _, ok := range rule.allowed {
-			cleaned = strings.ReplaceAll(cleaned, ok, "")
-		}
-		if strings.Contains(cleaned, rule.term) {
-			t.Errorf("zh-Hant glossary violation at %s: contains %q (use %s): %q", loc, rule.term, rule.want, text)
-		}
-	}
+type zhHantViolation struct {
+	loc  string
+	term string
+	want string
+	text string
 }
 
-func collectStringLiterals(expr ast.Expr) []string {
-	var out []string
-	ast.Inspect(expr, func(n ast.Node) bool {
-		lit, ok := n.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			return true
+type zhHantSample struct {
+	loc  string
+	text string
+}
+
+func findZhHantViolations(samples []zhHantSample) []zhHantViolation {
+	var out []zhHantViolation
+	for _, sm := range samples {
+		for _, rule := range zhHantForbiddenTerms {
+			cleaned := sm.text
+			for _, ok := range rule.allowed {
+				cleaned = strings.ReplaceAll(cleaned, ok, "")
+			}
+			if strings.Contains(cleaned, rule.term) {
+				out = append(out, zhHantViolation{
+					loc:  sm.loc,
+					term: rule.term,
+					want: rule.want,
+					text: sm.text,
+				})
+			}
 		}
-		s, err := strconv.Unquote(lit.Value)
-		if err == nil {
-			out = append(out, s)
-		}
-		return true
-	})
+	}
 	return out
+}
+
+func isZhHantFieldName(name string) bool {
+	return strings.EqualFold(name, "zhhant") || strings.EqualFold(name, "zh_hant")
+}
+
+func structZhHantFieldIndex(st *ast.StructType) int {
+	if st == nil || st.Fields == nil {
+		return -1
+	}
+	idx := 0
+	for _, f := range st.Fields.List {
+		if len(f.Names) == 0 {
+			idx++
+			continue
+		}
+		for _, n := range f.Names {
+			if isZhHantFieldName(n.Name) {
+				return idx
+			}
+			idx++
+		}
+	}
+	return -1
+}
+
+// collectZhHantSamplesFromAST extracts all zh-Hant strings across Go AST files:
+//   - pickLang(en, zhHans, zhHant, ja) 3rd argument (direct literals, fmt.Sprintf,
+//     concatenations, const/var/short-decl identifiers, and selector fields)
+//   - keyed and positional struct literals with zhHant / ZhHant fields
+//   - map literals with key "zh-Hant" (literal or const/var)
+//
+// It also returns any pickLang 3rd argument that could not be resolved to any
+// checked string or zhHant field so refactors cannot silently blind the guard.
+func collectZhHantSamplesFromAST(fset *token.FileSet, files []*ast.File) (samples []zhHantSample, unresolved []string) {
+	// Pass 1: collect named struct types containing a zhHant field and all
+	// string bindings (const / var / :=) across files.
+	namedStructIdx := map[string]int{}
+	identBindings := map[string][]ast.Expr{}
+
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.TypeSpec:
+				if st, ok := node.Type.(*ast.StructType); ok {
+					if idx := structZhHantFieldIndex(st); idx >= 0 {
+						namedStructIdx[node.Name.Name] = idx
+					}
+				}
+			case *ast.ValueSpec:
+				for i, name := range node.Names {
+					if i < len(node.Values) {
+						identBindings[name.Name] = append(identBindings[name.Name], node.Values[i])
+					}
+				}
+			case *ast.AssignStmt:
+				for i, lhs := range node.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok && i < len(node.Rhs) {
+						identBindings[id.Name] = append(identBindings[id.Name], node.Rhs[i])
+					}
+				}
+			}
+			return true
+		})
+	}
+
+	var resolveStrings func(expr ast.Expr, seen map[string]bool) []string
+	resolveStrings = func(expr ast.Expr, seen map[string]bool) []string {
+		if expr == nil {
+			return nil
+		}
+		switch e := expr.(type) {
+		case *ast.BasicLit:
+			if e.Kind == token.STRING {
+				if s, err := strconv.Unquote(e.Value); err == nil && s != "" {
+					return []string{s}
+				}
+			}
+		case *ast.ParenExpr:
+			return resolveStrings(e.X, seen)
+		case *ast.BinaryExpr:
+			if e.Op == token.ADD {
+				l := resolveStrings(e.X, seen)
+				r := resolveStrings(e.Y, seen)
+				if len(l) == 1 && len(r) == 1 {
+					return []string{l[0] + r[0]}
+				}
+				return append(l, r...)
+			}
+		case *ast.Ident:
+			if seen[e.Name] {
+				return nil
+			}
+			nextSeen := make(map[string]bool, len(seen)+1)
+			for k, v := range seen {
+				nextSeen[k] = v
+			}
+			nextSeen[e.Name] = true
+			var out []string
+			for _, rhs := range identBindings[e.Name] {
+				out = append(out, resolveStrings(rhs, nextSeen)...)
+			}
+			return out
+		case *ast.CallExpr:
+			var out []string
+			for _, arg := range e.Args {
+				out = append(out, resolveStrings(arg, seen)...)
+			}
+			return out
+		case *ast.CompositeLit:
+			var out []string
+			for _, elt := range e.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					out = append(out, resolveStrings(kv.Value, seen)...)
+				} else {
+					out = append(out, resolveStrings(elt, seen)...)
+				}
+			}
+			return out
+		}
+		return nil
+	}
+
+	addSample := func(pos token.Pos, strs []string) int {
+		p := fset.Position(pos)
+		loc := fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
+		added := 0
+		for _, s := range strs {
+			if s == "" {
+				continue
+			}
+			samples = append(samples, zhHantSample{loc: loc, text: s})
+			added++
+		}
+		return added
+	}
+
+	zhHantIndexForType := func(t ast.Expr) int {
+		switch tt := t.(type) {
+		case *ast.StructType:
+			return structZhHantFieldIndex(tt)
+		case *ast.Ident:
+			if idx, ok := namedStructIdx[tt.Name]; ok {
+				return idx
+			}
+		case *ast.StarExpr:
+			if id, ok := tt.X.(*ast.Ident); ok {
+				if idx, ok := namedStructIdx[id.Name]; ok {
+					return idx
+				}
+			}
+			if st, ok := tt.X.(*ast.StructType); ok {
+				return structZhHantFieldIndex(st)
+			}
+		}
+		return -1
+	}
+
+	inspectStructLit := func(cl *ast.CompositeLit, posIdx int) {
+		for i, elt := range cl.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if keyID, ok := kv.Key.(*ast.Ident); ok && isZhHantFieldName(keyID.Name) {
+					addSample(kv.Value.Pos(), resolveStrings(kv.Value, map[string]bool{}))
+				}
+			} else if posIdx >= 0 && i == posIdx {
+				addSample(elt.Pos(), resolveStrings(elt, map[string]bool{}))
+			}
+		}
+	}
+
+	// Pass 2: collect struct fields, "zh-Hant" map entries, selector/map
+	// assignments, and "zh-Hant" switch clauses across all files first so
+	// Pass 3 pickLang resolution is independent of file/declaration order.
+	structFieldsSeen := false
+	var pickLangCalls []*ast.CallExpr
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.CompositeLit:
+				// Direct struct literal (named or anonymous).
+				if idx := zhHantIndexForType(node.Type); idx >= 0 {
+					structFieldsSeen = true
+					inspectStructLit(node, idx)
+				}
+				// Slice / array / map whose element type is a struct with a zhHant field
+				// (covers untyped inner composite literals like []msg{{"a", "b", "c", "d"}}).
+				var elemIdx = -1
+				switch ct := node.Type.(type) {
+				case *ast.ArrayType:
+					elemIdx = zhHantIndexForType(ct.Elt)
+				case *ast.MapType:
+					elemIdx = zhHantIndexForType(ct.Value)
+				}
+				if elemIdx >= 0 {
+					structFieldsSeen = true
+					for _, elt := range node.Elts {
+						val := elt
+						if kv, ok := elt.(*ast.KeyValueExpr); ok {
+							val = kv.Value
+						}
+						if inner, ok := val.(*ast.CompositeLit); ok && inner.Type == nil {
+							inspectStructLit(inner, elemIdx)
+						}
+					}
+				}
+				// Keyed zhHant field inside any untyped composite literal (e.g. map/slice elements).
+				if node.Type == nil {
+					for _, elt := range node.Elts {
+						if kv, ok := elt.(*ast.KeyValueExpr); ok {
+							if keyID, ok := kv.Key.(*ast.Ident); ok && isZhHantFieldName(keyID.Name) {
+								structFieldsSeen = true
+								addSample(kv.Value.Pos(), resolveStrings(kv.Value, map[string]bool{}))
+							}
+						}
+					}
+				}
+				// Map literal entries keyed by "zh-Hant".
+				if _, isMap := node.Type.(*ast.MapType); isMap || node.Type == nil {
+					for _, elt := range node.Elts {
+						kv, ok := elt.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						keys := resolveStrings(kv.Key, map[string]bool{})
+						for _, k := range keys {
+							if k == "zh-Hant" {
+								addSample(kv.Value.Pos(), resolveStrings(kv.Value, map[string]bool{}))
+								break
+							}
+						}
+					}
+				}
+			case *ast.AssignStmt:
+				for i, lhs := range node.Lhs {
+					if i >= len(node.Rhs) {
+						continue
+					}
+					switch l := lhs.(type) {
+					case *ast.SelectorExpr:
+						if isZhHantFieldName(l.Sel.Name) {
+							structFieldsSeen = true
+							addSample(node.Rhs[i].Pos(), resolveStrings(node.Rhs[i], map[string]bool{}))
+						}
+					case *ast.IndexExpr:
+						for _, k := range resolveStrings(l.Index, map[string]bool{}) {
+							if k == "zh-Hant" {
+								addSample(node.Rhs[i].Pos(), resolveStrings(node.Rhs[i], map[string]bool{}))
+								break
+							}
+						}
+					}
+				}
+			case *ast.CaseClause:
+				isZhHantCase := false
+				for _, expr := range node.List {
+					for _, k := range resolveStrings(expr, map[string]bool{}) {
+						if k == "zh-Hant" {
+							isZhHantCase = true
+							break
+						}
+					}
+				}
+				if isZhHantCase {
+					for _, stmt := range node.Body {
+						if ret, ok := stmt.(*ast.ReturnStmt); ok {
+							for _, res := range ret.Results {
+								addSample(res.Pos(), resolveStrings(res, map[string]bool{}))
+							}
+						}
+					}
+				}
+			case *ast.CallExpr:
+				if ident, ok := node.Fun.(*ast.Ident); ok && ident.Name == "pickLang" && len(node.Args) == 4 {
+					pickLangCalls = append(pickLangCalls, node)
+				}
+			}
+			return true
+		})
+	}
+
+	// Pass 3: resolve pickLang 3rd arguments after all struct fields are collected.
+	for _, call := range pickLangCalls {
+		arg := call.Args[2]
+		strs := resolveStrings(arg, map[string]bool{})
+		if addSample(arg.Pos(), strs) > 0 {
+			continue
+		}
+		if sel, ok := arg.(*ast.SelectorExpr); ok && isZhHantFieldName(sel.Sel.Name) && structFieldsSeen {
+			continue
+		}
+		p := fset.Position(arg.Pos())
+		unresolved = append(unresolved, fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line))
+	}
+	return samples, unresolved
 }
 
 func TestZhHantTaiwanGlossaryGuard(t *testing.T) {
@@ -160,7 +459,7 @@ func TestZhHantTaiwanGlossaryGuard(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("parse zh-Hant.json: %v", err)
 	}
-	jsonChecked := 0
+	var jsonSamples []zhHantSample
 	for k, v := range doc {
 		if strings.HasPrefix(k, "@") {
 			continue
@@ -169,20 +468,22 @@ func TestZhHantTaiwanGlossaryGuard(t *testing.T) {
 		if !ok {
 			t.Fatalf("zh-Hant.json key %q is not string", k)
 		}
-		jsonChecked++
-		checkZhHantGlossary(t, "zh-Hant.json:"+k, s)
+		jsonSamples = append(jsonSamples, zhHantSample{loc: "zh-Hant.json:" + k, text: s})
 	}
-	if jsonChecked < 100 {
-		t.Fatalf("expected >= 100 zh-Hant.json keys checked, got %d", jsonChecked)
+	if len(jsonSamples) < 100 {
+		t.Fatalf("expected >= 100 zh-Hant.json keys checked, got %d", len(jsonSamples))
+	}
+	for _, v := range findZhHantViolations(jsonSamples) {
+		t.Errorf("zh-Hant glossary violation at %s: contains %q (use %s): %q", v.loc, v.term, v.want, v.text)
 	}
 
-	// 2. Audit every pickLang(..., ..., zhHant, ...) literal across locales/*.go.
+	// 2. Audit all zh-Hant strings across locales/*.go (pickLang, struct fields, maps).
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("read locales dir: %v", err)
 	}
 	fset := token.NewFileSet()
-	goChecked := 0
+	var parsedFiles []*ast.File
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "catalog_gen.go" {
@@ -192,24 +493,141 @@ func TestZhHantTaiwanGlossaryGuard(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
+		parsedFiles = append(parsedFiles, f)
+	}
+	goSamples, unresolved := collectZhHantSamplesFromAST(fset, parsedFiles)
+	if len(goSamples) < 100 {
+		t.Fatalf("expected >= 100 non-empty zh-Hant strings checked across locales/*.go, got %d", len(goSamples))
+	}
+	for _, loc := range unresolved {
+		t.Errorf("unresolved pickLang zh-Hant argument at %s (guard cannot verify)", loc)
+	}
+	for _, v := range findZhHantViolations(goSamples) {
+		t.Errorf("zh-Hant glossary violation at %s: contains %q (use %s): %q", v.loc, v.term, v.want, v.text)
+	}
+}
+
+// TestZhHantGlossaryGuardCatchesStructAndMapViolations verifies R1-6:
+// The AST glossary guard catches forbidden Mainland terms hidden in keyed
+// struct fields, positional struct literals, const/var indirection, and
+// "zh-Hant" map literals, while ignoring Mainland terms placed in zh-Hans.
+func TestZhHantGlossaryGuardCatchesStructAndMapViolations(t *testing.T) {
+	t.Parallel()
+
+	parseFixture := func(src string) ([]zhHantSample, []string) {
+		t.Helper()
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "fixture.go", src, 0)
+		if err != nil {
+			t.Fatalf("parse fixture: %v", err)
+		}
+		return collectZhHantSamplesFromAST(fset, []*ast.File{f})
+	}
+
+	cases := []struct {
+		name     string
+		src      string
+		wantTerm string
+	}{
+		{
+			name: "keyed_struct_field_via_pickLang_selector",
+			src: `package locales
+type probe struct { en, zhHans, zhHant, ja string }
+func f() string {
+	p := probe{en: "Playlist", zhHans: "播放列表", zhHant: "播放列表", ja: "プレイリスト"}
+	return pickLang(p.en, p.zhHans, p.zhHant, p.ja)
+}`,
+			wantTerm: "播放列表",
+		},
+		{
+			name: "positional_struct_slice_literal",
+			src: `package locales
+type msg struct { en, zhHans, zhHant, ja string }
+var table = []msg{{"Creds", "凭据", "憑據已鎖定", "資格情報"}}
+func f(i int) string { return pickLang(table[i].en, table[i].zhHans, table[i].zhHant, table[i].ja) }`,
+			wantTerm: "憑據",
+		},
+		{
+			name: "language_map_literal",
+			src: `package locales
+var labels = map[string]string{"en": "Debounce", "zh-Hans": "合并防抖", "zh-Hant": "合併防抖（秒）"}`,
+			wantTerm: "防抖",
+		},
+		{
+			name: "const_indirection_in_pickLang",
+			src: `package locales
+const badSub = "外置字幕檔案"
+func f() string { return pickLang("External", "外置", badSub, "外部") }`,
+			wantTerm: "外置",
+		},
+		{
+			name: "pickLang_before_struct_literal_declaration_order",
+			src: `package locales
+type probe struct { en, zhHans, zhHant, ja string }
+func f(p probe) string { return pickLang(p.en, p.zhHans, p.zhHant, p.ja) }
+var p0 = probe{en: "Regex", zhHans: "正则", zhHant: "正則表達式", ja: "正規表現"}`,
+			wantTerm: "正則",
+		},
+		{
+			name: "selector_and_map_assignment",
+			src: `package locales
+func f() {
+	m := map[string]string{}
+	m["zh-Hant"] = "曲庫同步"
+}`,
+			wantTerm: "曲庫",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			samples, unresolved := parseFixture(tc.src)
+			if len(unresolved) > 0 {
+				t.Fatalf("unexpected unresolved pickLang args: %v", unresolved)
 			}
-			ident, ok := call.Fun.(*ast.Ident)
-			if !ok || ident.Name != "pickLang" || len(call.Args) != 4 {
-				return true
+			if len(samples) == 0 {
+				t.Fatalf("expected >= 1 extracted zh-Hant sample, got 0")
 			}
-			pos := fset.Position(call.Args[2].Pos())
-			lits := collectStringLiterals(call.Args[2])
-			joined := strings.Join(lits, "")
-			goChecked++
-			checkZhHantGlossary(t, pos.Filename+":"+strconv.Itoa(pos.Line), joined)
-			return true
+			violations := findZhHantViolations(samples)
+			found := false
+			for _, v := range violations {
+				if v.term == tc.wantTerm {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected guard to flag %q, got violations=%+v (samples=%+v)", tc.wantTerm, violations, samples)
+			}
 		})
 	}
-	if goChecked < 100 {
-		t.Fatalf("expected >= 100 pickLang zh-Hant entries checked across locales/*.go, got %d", goChecked)
+
+	// Dynamic unresolvable pickLang arg must fail loud via unresolved (never silently counted).
+	dynSamples, dynUnresolved := parseFixture(`package locales
+func dynamic() string { return "" }
+func f() string { return pickLang("a", "b", dynamic(), "d") }`)
+	if len(dynSamples) != 0 || len(dynUnresolved) != 1 {
+		t.Fatalf("expected dynamic pickLang arg to report 0 samples & 1 unresolved, got samples=%d unresolved=%v", len(dynSamples), dynUnresolved)
+	}
+
+	// Clean positive fixture: Mainland terms only in zh-Hans, idiomatic zh-TW in zh-Hant.
+	cleanSrc := `package locales
+type msg struct { en, zhHans, zhHant, ja string }
+const cleanSub = "外部字幕檔案"
+var cleanMap = map[string]string{"zh-Hans": "播放列表", "zh-Hant": "播放清單"}
+var cleanTable = []msg{{"Creds", "凭据", "憑證已鎖定", "資格情報"}}
+func f(p msg) string {
+	_ = pickLang("a", "播放列表", cleanSub, "d")
+	return pickLang(p.en, p.zhHans, p.zhHant, p.ja)
+}`
+	cleanSamples, unresolved := parseFixture(cleanSrc)
+	if len(unresolved) > 0 {
+		t.Fatalf("clean fixture reported unresolved pickLang args: %v", unresolved)
+	}
+	if len(cleanSamples) < 3 {
+		t.Fatalf("expected >= 3 extracted zh-Hant samples from clean fixture, got %d (%+v)", len(cleanSamples), cleanSamples)
+	}
+	if violations := findZhHantViolations(cleanSamples); len(violations) > 0 {
+		t.Fatalf("clean fixture triggered false positives: %+v", violations)
 	}
 }
