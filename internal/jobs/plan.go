@@ -287,6 +287,7 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 	}
 	if plan.Scope == ScopeAudio {
 		m.plannedAudio(job.ID, len(plan.Slots))
+		m.onRunPlanned(ctx, job, plan)
 	}
 	return plan, nil
 }
@@ -439,7 +440,10 @@ type settled struct {
 // (noteRecordRunEnd). Any other run fails each slot it planned and left
 // pending or running, with runErr's text when set; that cause never gives a
 // slot up at once, since the run's error is not the slot's.
-func (m *Manager) settleRecordRun(ctx context.Context, job domain.Job, stopped bool, runErr error) settled {
+func (m *Manager) settleRecordRun(ctx context.Context, job domain.Job, stopped bool, runErr error) (out settled) {
+	defer func() {
+		m.onRecordRunSettled(ctx, job, stopped, runErr, out)
+	}()
 	logger := m.logger.With("job_id", job.ID, "resource_kind", job.ResourceKind, "resource_id", job.ResourceID)
 	now := time.Now().UTC()
 	release := func() {
@@ -504,7 +508,6 @@ func (m *Manager) settleRecordRun(ctx context.Context, job domain.Job, stopped b
 		logger.Error("count the run's failed slots", "error", err)
 		return settled{}
 	}
-	var out settled
 	maybeResumable := false
 	for _, f := range files {
 		if f.LastRunID == job.ID && (f.AudioState == domain.AudioFailed || f.AudioState == domain.AudioGivenUp) {

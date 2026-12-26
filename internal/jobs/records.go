@@ -299,85 +299,30 @@ func (m *Manager) addAlbumTrackedWithFront(ctx context.Context, add db.AlbumAdd,
 	if err != nil {
 		return outcome, job, err
 	}
+	if pendingID > 0 {
+		return m.resolvePendingRecordOutcomeLocked(ctx, pendingID, recordKey{domain.ResourceAlbum, add.ID}, watchSongID, outcome, job, add.Now)
+	}
 	if outcome == AddActive && widened {
 		if plan, perr := ParsePlan(job); perr == nil && plan.Scope == ScopeAudio && job.Status == domain.JobQueued {
 			return AddQueued, job, nil
 		}
-		if pendingID > 0 {
-			// Register while coordMu is held so picker cannot slip in before us,
-			// and exclude the already-running job that planned before widening.
-			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID, watchSongID)
-		}
 		return AddRecorded, domain.Job{}, nil
-	}
-	if outcome == AddActive && pendingID > 0 {
-		// Verify the active run actually covers our target scope and track(s).
-		// For example, a covers/lyrics run or an already-planned running audio
-		// job that omitted watchSongID (or omitted remaining tracks of a
-		// whole-album add) must NOT be bound; wait for the picker's next run.
-		coversTarget := jobMatchesPendingWatch(job, pendingRecordWatch{songID: watchSongID})
-		if coversTarget && add.WantedAll && job.Status == domain.JobRunning {
-			if plan, perr := ParsePlan(job); perr == nil && plan.Planned {
-				coversTarget = m.runningPlanCoversAlbumLocked(ctx, add.ID, after, plan)
-			}
-		}
-		if !coversTarget {
-			if watchSongID != "" {
-				if marks, merr := m.store.SongMarks(ctx, []string{watchSongID}); merr == nil && marks[watchSongID].ID == add.ID && marks[watchSongID].SongState == domain.AudioDone {
-					return AddAlreadyDone, domain.Job{}, nil
-				}
-			}
-			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID, watchSongID)
-			return AddRecorded, domain.Job{}, nil
-		}
-	}
-	if outcome == AddRecorded && pendingID > 0 {
-		if rec, rerr := m.recordStatus(ctx, domain.ResourceAlbum, add.ID); rerr == nil && !rec.paused && rec.catalog == domain.CatalogOK {
-			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, "", watchSongID)
-		}
 	}
 	return outcome, job, nil
 }
 
-// runningPlanCoversAlbumLocked reports whether the union of main-slot songs
-// already done and main-slot songs in plan.Slots covers every wanted available
-// track of albumID. Computing the union by song ID avoids double-counting a
-// planned track that has already finished during the running job.
-// Caller holds coordMu.
+// runningPlanCoversAlbumLocked checks all outstanding qualities by song
+// and slot, including the main slots of newly wanted tracks.
 func (m *Manager) runningPlanCoversAlbumLocked(ctx context.Context, albumID string, after domain.Album, plan Plan) bool {
-	tracks, err := m.store.ListAlbumTracks(ctx, albumID)
-	if err != nil {
+	if after.ResolvedAt == nil {
 		return false
 	}
-	states, err := m.store.AlbumTrackStates(ctx, albumID)
+	slots, err := m.store.PendingSlots(ctx, domain.ResourceAlbum, albumID, "", time.Now().UTC())
 	if err != nil {
+		m.logger.Error("check pending album plan", "album_id", albumID, "error", err)
 		return false
 	}
-	covered := make(map[string]struct{}, len(states))
-	for _, slot := range plan.Slots {
-		if slot.SongID != "" && (slot.Slot == "" || slot.Slot == domain.SlotMain) {
-			covered[slot.SongID] = struct{}{}
-		}
-	}
-	for songID, state := range states {
-		if state == domain.AudioDone {
-			covered[songID] = struct{}{}
-		}
-	}
-	wantedCount := 0
-	for _, tr := range tracks {
-		if !tr.Wanted || tr.Availability != domain.Available {
-			continue
-		}
-		if states[tr.SongID] == domain.AudioUnavailable {
-			continue
-		}
-		wantedCount++
-		if _, ok := covered[tr.SongID]; !ok {
-			return false
-		}
-	}
-	return wantedCount >= after.TracksWanted
+	return coversRecord(plannedSlots(plan), slots)
 }
 
 // rearmLocked sets the failed, given-up and missing slots of a record the

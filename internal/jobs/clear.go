@@ -133,6 +133,8 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 	for _, r := range deferred {
 		addRecord(r.key.kind, r.key.id)
 	}
+	release := m.pendingTrack.holdForClear(targets)
+	defer release()
 
 	// Pause every targeted record before stopping runs so the picker cannot
 	// re-queue any of them in the window while runs wind down.
@@ -161,6 +163,8 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 	// Also capture any already-resolved records (such as partially downloaded
 	// albums widened while the queue was full) with no active run that still
 	// hold pending tracker watches so ClearQueue leaves no orphaned watches.
+	// Reconcile watches first so already-completed or unschedulable records are
+	// never paused on an empty queue.
 	for _, key := range m.pendingTrack.waitingKeys() {
 		if seenRecords[key] {
 			continue
@@ -168,6 +172,12 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 		if _, active, aerr := m.store.ActiveRunID(ctx, key.kind, key.id); aerr != nil {
 			return out, aerr
 		} else if active {
+			continue
+		}
+		if err := m.recheckPending(ctx, key, "", now); err != nil {
+			return out, err
+		}
+		if len(m.pendingTrack.snapshotWaiters(key)) == 0 {
 			continue
 		}
 		if err := m.store.SetPaused(ctx, key.kind, key.id, true, now); err != nil && !errors.Is(err, db.ErrRecordNotFound) {
