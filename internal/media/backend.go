@@ -385,7 +385,7 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 		}
 	}
 	client, finish := m.d.beginMediaTransfer(req.uri)
-	path, live, res, err := downloadToCheckpointWithStats(ctx, client, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
+	path, live, res, err := downloadToCheckpointWithStats(m.d.mediaURLContext(ctx), client, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
 	if finish != nil {
 		if ctx.Err() != nil {
 			finish(res, context.Canceled)

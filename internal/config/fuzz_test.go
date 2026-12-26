@@ -280,11 +280,11 @@ func FuzzParsersAndValidators(f *testing.F) {
 		}
 		_ = RedactWrapperAddress(wrapperAddr)
 
-		// 6. ALAC remote repair URL SSRF/safety invariants.
+		// 6. ALAC remote repair URL safety invariants (http/https allowed, no credentials/query/fragment).
 		if err := ValidateALACRepairRemoteURL(repairURL); err == nil && strings.TrimSpace(repairURL) != "" {
 			lower := strings.ToLower(strings.TrimSpace(repairURL))
-			if !strings.HasPrefix(lower, "https://") {
-				t.Fatalf("ValidateALACRepairRemoteURL(%q) allowed non-https scheme", repairURL)
+			if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+				t.Fatalf("ValidateALACRepairRemoteURL(%q) allowed non-http(s) scheme", repairURL)
 			}
 			if strings.ContainsAny(repairURL, "?#@") {
 				t.Fatalf("ValidateALACRepairRemoteURL(%q) allowed query/fragment/userinfo", repairURL)
@@ -478,7 +478,29 @@ func TestRedactWrapperAddressAndProxyURLHideSchemelessCredentials(t *testing.T) 
 func TestValidateALACRepairRemoteURLRejectsMultiDotAndZonedIPs(t *testing.T) {
 	t.Parallel()
 
+	for _, good := range []string{
+		"https://repair.amdl.dev",
+		"http://127.0.0.1:8080",
+		"http://localhost:8080",
+		"http://[::1]:8080/v2",
+		"http://192.168.1.10:8080",
+		"https://10.0.0.5:8443",
+		"http://100.64.0.1:8080",
+		"https://198.18.0.5",
+		"http://repair.local:8080",
+		"http://repair.internal:8080",
+	} {
+		if err := ValidateALACRepairRemoteURL(good); err != nil {
+			t.Errorf("ValidateALACRepairRemoteURL(%q) = %v, want nil", good, err)
+		}
+	}
+
 	for _, bad := range []string{
+		"ftp://repair.example.com",
+		"file:///etc/passwd",
+		"http://user:pass@127.0.0.1:8080",
+		"https://repair.example.com?foo=bar",
+		"https://repair.example.com#frag",
 		"https://localhost..",
 		"https://foo.local..",
 		"https://api.internal...",

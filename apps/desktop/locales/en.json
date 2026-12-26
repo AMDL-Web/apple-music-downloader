@@ -4576,7 +4576,7 @@
   "fieldOptALACEscapeRemote": "Remote lossless repair",
   "fieldALACEscapeRepairHelpRemote": "Fetches verified original samples remotely and restores frames losslessly.",
   "fieldALACRepairRemoteURLLabel": "Repair service URL",
-  "fieldALACRepairRemoteURLHelp": "HTTPS endpoint for the v2 challenge-response protocol.",
+  "fieldALACRepairRemoteURLHelp": "HTTP/HTTPS endpoint for v2 challenge-response.",
   "fieldALACRepairRemoteTokenLabel": "Access token",
   "fieldALACRepairRemoteTokenHelp": "Optional. Leave blank if the service needs no auth.",
   "fieldALACRepairFallbackLabel": "When unrepairable",

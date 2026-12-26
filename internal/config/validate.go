@@ -795,22 +795,26 @@ func IsPublicGlobalIP(addr netip.Addr) bool {
 }
 
 // ValidateALACRepairRemoteURL validates download.alac_repair_remote_url:
-// empty is allowed (disabled); otherwise it must be a public https:// base URL
-// without credentials, query strings, fragments, or private/loopback literals.
+// empty is allowed (disabled); otherwise it must be a valid http:// or https://
+// base URL without embedded credentials, query strings, fragments, malformed
+// host labels, or zoned IP literals. Localhost, private LAN, Tailscale, and
+// Fake-IP targets are permitted because this is a single-user configured
+// endpoint protected by zero-trust local verification gates.
 func ValidateALACRepairRemoteURL(raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil
 	}
 	if strings.ContainsFunc(trimmed, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		return fmt.Errorf("download.alac_repair_remote_url must be a valid https:// URL without spaces")
+		return fmt.Errorf("download.alac_repair_remote_url must be a valid http:// or https:// URL without spaces")
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
 		return fmt.Errorf("download.alac_repair_remote_url is not a valid URL: %w", err)
 	}
-	if !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.Host == "" || u.Hostname() == "" {
-		return fmt.Errorf("download.alac_repair_remote_url must be an https:// URL such as https://repair.example.com")
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Opaque != "" || u.Host == "" || u.Hostname() == "" {
+		return fmt.Errorf("download.alac_repair_remote_url must be an http:// or https:// URL such as https://repair.example.com or http://127.0.0.1:8080")
 	}
 	if u.User != nil {
 		return fmt.Errorf("download.alac_repair_remote_url must not contain embedded credentials; use download.alac_repair_remote_token instead")
@@ -818,20 +822,26 @@ func ValidateALACRepairRemoteURL(raw string) error {
 	if u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("download.alac_repair_remote_url must not contain query parameters or fragments")
 	}
+	if strings.Contains(u.Host, `\`) || strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("download.alac_repair_remote_url has invalid host or port")
+	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
 			return fmt.Errorf("download.alac_repair_remote_url has invalid port %q", port)
 		}
 	}
-	host := strings.ToLower(strings.TrimRight(u.Hostname(), "."))
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return fmt.Errorf("download.alac_repair_remote_url must target a public HTTPS host")
+	rawHost := strings.ToLower(u.Hostname())
+	if strings.Contains(rawHost, "%") || strings.HasPrefix(rawHost, ".") || strings.Contains(rawHost, "..") {
+		return fmt.Errorf("download.alac_repair_remote_url has invalid host %q", u.Hostname())
+	}
+	host := strings.TrimSuffix(rawHost, ".")
+	if host == "" {
+		return fmt.Errorf("download.alac_repair_remote_url has invalid host %q", u.Hostname())
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if !IsPublicGlobalIP(addr) {
-			return fmt.Errorf("download.alac_repair_remote_url must not target a private, loopback, or link-local IP address")
+		if !addr.IsValid() || addr.Zone() != "" || rawHost != host {
+			return fmt.Errorf("download.alac_repair_remote_url has invalid IP address %q", u.Hostname())
 		}
 	}
 	return nil

@@ -5,18 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"amdl/internal/browsernet"
-	"amdl/internal/config"
 	"amdl/internal/limits"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
@@ -84,9 +80,7 @@ var errTransferStalled = cdnhttp.ErrTransferStalled
 var ErrUnsafeMediaURL = errors.New("media: unsafe media URL")
 
 const (
-	maxMediaRedirects         = 5
-	mediaHappyEyeballsDelay   = 300 * time.Millisecond
-	mediaMinPerAddrDialBudget = 2 * time.Second
+	maxMediaRedirects = 5
 )
 
 type unsafeMediaURLError struct {
@@ -104,47 +98,43 @@ type mediaSSRFGuardedTransport interface {
 	SSRFGuarded() bool
 }
 
-var defaultGuardedMediaClient = sync.OnceValue(newHTTPClient)
+type allowLoopbackMediaKey struct{}
 
-func isPublicMediaIP(addr netip.Addr) bool {
-	if !config.IsPublicGlobalIP(addr) {
+func withAllowLoopbackMedia(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, allowLoopbackMediaKey{}, true)
+}
+
+func allowsLoopbackMedia(ctx context.Context) bool {
+	if ctx == nil {
 		return false
 	}
-	u := addr.Unmap()
-	if u.Is6() {
-		b := u.As16()
-		// Reject IPv6 transition/translation prefixes (Teredo 2001::/32,
-		// 6to4 2002::/16, SIIT ::ffff:0:0:0/96, local NAT64 64:ff9b:1::/48).
-		if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00 {
-			return false
-		}
-		if b[0] == 0x20 && b[1] == 0x02 {
-			return false
-		}
-		if b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
-			b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
-			b[8] == 0xff && b[9] == 0xff && b[10] == 0 && b[11] == 0 {
-			return false
-		}
-		if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1 {
-			return false
-		}
+	allow, _ := ctx.Value(allowLoopbackMediaKey{}).(bool)
+	return allow
+}
+
+var (
+	defaultGuardedMediaClient = sync.OnceValue(newHTTPClient)
+	mediaIPv4Loopback         = netip.MustParseAddr("127.0.0.1")
+	mediaIPv6Loopback         = netip.MustParseAddr("::1")
+)
+
+func isExplicitLoopbackMediaHost(rawHost string) bool {
+	h := strings.ToLower(strings.TrimSpace(rawHost))
+	if h == "localhost" {
+		return true
 	}
-	return true
+	addr, err := netip.ParseAddr(h)
+	if err != nil || !addr.IsValid() || addr.Zone() != "" || addr.Is4In6() {
+		return false
+	}
+	return addr == mediaIPv4Loopback || addr == mediaIPv6Loopback
 }
 
 func isValidPublicMediaHostname(host string) bool {
 	if host == "" || len(host) > 253 || !strings.Contains(host, ".") {
-		return false
-	}
-	if host == "localhost" ||
-		host == "metadata.goog" ||
-		strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") ||
-		strings.HasSuffix(host, ".localdomain") ||
-		strings.HasSuffix(host, ".internal") ||
-		strings.HasSuffix(host, ".home.arpa") ||
-		strings.HasSuffix(host, ".metadata.goog") {
 		return false
 	}
 	labels := strings.Split(host, ".")
@@ -221,19 +211,17 @@ func validateMediaURLSyntax(rawURL string) (*url.URL, error) {
 	return u, nil
 }
 
-func validatePublicMediaURL(rawURL string) (*url.URL, error) {
+func validateAppleMediaURL(rawURL string, allowLoopback bool) (*url.URL, error) {
 	u, err := validateMediaURLSyntax(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	host := canonicalHost(u.Hostname())
-	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
-		if !isPublicMediaIP(ip) {
-			return nil, unsafeMediaURLError{reason: fmt.Sprintf("non-public IP %s", ip.Unmap())}
-		}
+	rawHost := u.Hostname()
+	if allowLoopback && isExplicitLoopbackMediaHost(rawHost) {
 		return u, nil
 	}
-	if !isValidPublicMediaHostname(host) {
+	host := canonicalHost(rawHost)
+	if !isAppleMediaRedirectHost(host) {
 		return nil, unsafeMediaURLError{reason: fmt.Sprintf("disallowed host %q", host)}
 	}
 	return u, nil
@@ -265,7 +253,7 @@ func isStandardMediaPort(u *url.URL) bool {
 	return p == "" || p == "80" || p == "443"
 }
 
-func checkMediaRedirect(requirePublic, dialGuarded bool) func(req *http.Request, via []*http.Request) error {
+func checkMediaRedirect(requireAppleHost bool) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxMediaRedirects {
 			return unsafeMediaURLError{reason: "too many redirects"}
@@ -273,14 +261,10 @@ func checkMediaRedirect(requirePublic, dialGuarded bool) func(req *http.Request,
 		if req == nil || req.URL == nil {
 			return unsafeMediaURLError{reason: "missing redirect URL"}
 		}
-		if requirePublic {
-			if _, err := validatePublicMediaURL(req.URL.String()); err != nil {
+		allowLoopback := allowsLoopbackMedia(req.Context())
+		if requireAppleHost {
+			if _, err := validateAppleMediaURL(req.URL.String(), allowLoopback); err != nil {
 				return err
-			}
-			if !dialGuarded {
-				if err := precheckDirectMediaDNS(req.Context(), req); err != nil {
-					return err
-				}
 			}
 		} else {
 			if _, err := validateMediaURLSyntax(req.URL.String()); err != nil {
@@ -298,7 +282,7 @@ func checkMediaRedirect(requirePublic, dialGuarded bool) func(req *http.Request,
 			if !isAppleMediaRedirectHost(prev.Hostname()) || !isAppleMediaRedirectHost(req.URL.Hostname()) || !isStandardMediaPort(req.URL) {
 				return unsafeMediaURLError{reason: fmt.Sprintf("cross-host redirect from %s to %s blocked", prev.Host, req.URL.Host)}
 			}
-			if _, err := validatePublicMediaURL(req.URL.String()); err != nil {
+			if _, err := validateAppleMediaURL(req.URL.String(), false); err != nil {
 				return err
 			}
 		}
@@ -320,41 +304,39 @@ func checkMediaRedirect(requirePublic, dialGuarded bool) func(req *http.Request,
 	}
 }
 
-func isGuardedMediaClient(client *http.Client) (guarded bool, dialGuarded bool) {
+func isGuardedMediaClient(client *http.Client) bool {
 	if client == nil || client == http.DefaultClient {
-		return true, true
+		return true
 	}
 	if client.Transport == nil {
-		return false, false
+		return false
 	}
 	if g, ok := client.Transport.(mediaSSRFGuardedTransport); ok && g.SSRFGuarded() {
-		return true, true
+		return true
 	}
 	switch client.Transport.(type) {
-	case *mediaTransport:
-		return true, true
-	case *cdnhttp.EdgeTransport, *cdnhttp.ProxyTransport:
-		return true, false
+	case *mediaTransport, *cdnhttp.EdgeTransport, *cdnhttp.ProxyTransport:
+		return true
 	default:
-		return false, false
+		return false
 	}
 }
 
-func validateMediaURLForClient(rawURL string, client *http.Client) error {
-	if requirePublic, _ := isGuardedMediaClient(client); requirePublic {
-		_, err := validatePublicMediaURL(rawURL)
+func validateMediaURLForClientWithLoopback(rawURL string, client *http.Client, allowLoopback bool) error {
+	if isGuardedMediaClient(client) {
+		_, err := validateAppleMediaURL(rawURL, allowLoopback)
 		return err
 	}
 	_, err := validateMediaURLSyntax(rawURL)
 	return err
 }
 
-func guardMediaClient(client *http.Client) (*http.Client, bool, bool) {
+func guardMediaClient(client *http.Client) (*http.Client, bool) {
 	if client == nil || client == http.DefaultClient {
-		return defaultGuardedMediaClient(), true, true
+		return defaultGuardedMediaClient(), true
 	}
-	requirePublic, dialGuarded := isGuardedMediaClient(client)
-	check := checkMediaRedirect(requirePublic, dialGuarded)
+	requireAppleHost := isGuardedMediaClient(client)
+	check := checkMediaRedirect(requireAppleHost)
 	orig := client.CheckRedirect
 	cp := *client
 	if orig == nil {
@@ -367,351 +349,27 @@ func guardMediaClient(client *http.Client) (*http.Client, bool, bool) {
 			return orig(req, via)
 		}
 	}
-	return &cp, requirePublic, dialGuarded
+	return &cp, requireAppleHost
 }
 
-func precheckDirectMediaDNS(ctx context.Context, req *http.Request) error {
-	if req == nil || req.URL == nil {
-		return nil
-	}
-	host := canonicalHost(req.URL.Hostname())
-	if _, parseErr := netip.ParseAddr(host); parseErr == nil {
-		return nil
-	}
-	proxyURL, perr := http.ProxyFromEnvironment(req)
-	if perr != nil {
-		return perr
-	}
-	if proxyURL != nil {
-		return nil
-	}
-	ips, derr := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if derr != nil {
-		return derr
-	}
-	if len(ips) == 0 {
-		return fmt.Errorf("media: no IP addresses resolved for %q", host)
-	}
-	for _, ip := range ips {
-		if !isPublicMediaIP(ip) {
-			return unsafeMediaURLError{reason: fmt.Sprintf("host %q resolved to non-public IP %s", host, ip.Unmap())}
-		}
-	}
-	return nil
-}
-
-func precheckMediaRequestURL(ctx context.Context, uri string, requirePublic, dialGuarded bool) (string, error) {
+func precheckMediaRequestURL(ctx context.Context, uri string, requireAppleHost bool) (string, error) {
 	var (
 		parsed *url.URL
 		err    error
 	)
-	if requirePublic {
-		parsed, err = validatePublicMediaURL(uri)
+	if requireAppleHost {
+		parsed, err = validateAppleMediaURL(uri, allowsLoopbackMedia(ctx))
 	} else {
 		parsed, err = validateMediaURLSyntax(uri)
 	}
 	if err != nil {
 		return "", err
 	}
-	if requirePublic && !dialGuarded {
-		if err := precheckDirectMediaDNS(ctx, &http.Request{URL: parsed}); err != nil {
-			return "", err
-		}
-	}
 	return parsed.String(), nil
 }
 
-func isConfiguredEnvProxyAddr(addr string) bool {
-	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
-		raw := strings.TrimSpace(os.Getenv(key))
-		if raw == "" {
-			continue
-		}
-		if !strings.Contains(raw, "://") {
-			raw = "http://" + raw
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Hostname() == "" {
-			continue
-		}
-		port := u.Port()
-		if port == "" {
-			switch strings.ToLower(u.Scheme) {
-			case "https":
-				port = "443"
-			case "socks5", "socks5h":
-				port = "1080"
-			default:
-				port = "80"
-			}
-		}
-		if strings.EqualFold(net.JoinHostPort(u.Hostname(), port), addr) {
-			return true
-		}
-	}
-	return false
-}
-
-func guardedMediaDialContext(timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return newGuardedMediaDialContext(timeout, mediaHappyEyeballsDelay, nil, nil)
-}
-
-func newGuardedMediaDialContext(
-	timeout time.Duration,
-	fallbackDelay time.Duration,
-	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	if timeout <= 0 {
-		timeout = transportDialTimeout
-	}
-	if fallbackDelay <= 0 {
-		fallbackDelay = mediaHappyEyeballsDelay
-	}
-	if lookupFn == nil {
-		lookupFn = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		}
-	}
-	if dialFn == nil {
-		baseDialer := &net.Dialer{
-			Timeout:   timeout,
-			KeepAlive: 30 * time.Second,
-		}
-		dialFn = baseDialer.DialContext
-	}
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if isConfiguredEnvProxyAddr(addr) {
-			return dialFn(ctx, network, addr)
-		}
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
-			if !isPublicMediaIP(ip) {
-				return nil, unsafeMediaURLError{reason: fmt.Sprintf("non-public IP %s", ip.Unmap())}
-			}
-			dialCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			return dialFn(dialCtx, network, net.JoinHostPort(ip.Unmap().String(), port))
-		}
-		canon := canonicalHost(host)
-		if !isValidPublicMediaHostname(canon) {
-			return nil, unsafeMediaURLError{reason: fmt.Sprintf("disallowed host %q", canon)}
-		}
-		dialCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		ips, err := lookupFn(dialCtx, host)
-		if err != nil {
-			return nil, err
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("media: no IP addresses resolved for %q", canon)
-		}
-		allowed := make([]netip.Addr, 0, len(ips))
-		for _, ip := range ips {
-			if !isPublicMediaIP(ip) {
-				return nil, unsafeMediaURLError{reason: fmt.Sprintf("host %q resolved to non-public IP %s", canon, ip.Unmap())}
-			}
-			allowed = append(allowed, ip.Unmap())
-		}
-		return dialPublicMediaIPs(dialCtx, network, port, allowed, fallbackDelay, dialFn)
-	}
-}
-
-func dialPublicMediaIPs(
-	ctx context.Context,
-	network, port string,
-	addrs []netip.Addr,
-	fallbackDelay time.Duration,
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) (net.Conn, error) {
-	filtered := filterMediaIPsForNetwork(network, addrs)
-	if len(filtered) == 0 {
-		return nil, fmt.Errorf("media: no suitable IP addresses for network %q", network)
-	}
-	primaryIsV6 := filtered[0].Is6()
-	var primaries, fallbacks []netip.Addr
-	for _, ip := range filtered {
-		if ip.Is6() == primaryIsV6 {
-			primaries = append(primaries, ip)
-		} else {
-			fallbacks = append(fallbacks, ip)
-		}
-	}
-	if len(fallbacks) == 0 || fallbackDelay <= 0 {
-		return dialMediaSerial(ctx, network, port, primaries, dialFn)
-	}
-
-	raceCtx, raceCancel := context.WithCancel(ctx)
-	defer raceCancel()
-	returned := make(chan struct{})
-	defer close(returned)
-
-	type dialResult struct {
-		conn    net.Conn
-		err     error
-		primary bool
-	}
-	results := make(chan dialResult)
-	primaryFailed := make(chan struct{})
-
-	startRacer := func(primary bool) {
-		var list []netip.Addr
-		if primary {
-			list = primaries
-		} else {
-			list = fallbacks
-		}
-		conn, err := dialMediaSerial(raceCtx, network, port, list, dialFn)
-		select {
-		case results <- dialResult{conn: conn, err: err, primary: primary}:
-		case <-returned:
-			if conn != nil {
-				_ = conn.Close()
-			}
-		}
-	}
-
-	go startRacer(true)
-	go func() {
-		timer := time.NewTimer(fallbackDelay)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-primaryFailed:
-		case <-raceCtx.Done():
-			select {
-			case results <- dialResult{err: raceCtx.Err(), primary: false}:
-			case <-returned:
-			}
-			return
-		}
-		startRacer(false)
-	}()
-
-	var primaryErr, fallbackErr error
-	for range 2 {
-		res := <-results
-		if res.err == nil {
-			raceCancel()
-			return res.conn, nil
-		}
-		if res.primary {
-			primaryErr = res.err
-			close(primaryFailed)
-		} else {
-			fallbackErr = res.err
-		}
-	}
-	if primaryErr != nil {
-		return nil, primaryErr
-	}
-	return nil, fallbackErr
-}
-
-func filterMediaIPsForNetwork(network string, addrs []netip.Addr) []netip.Addr {
-	out := make([]netip.Addr, 0, len(addrs))
-	for _, ip := range addrs {
-		ip = ip.Unmap()
-		switch network {
-		case "tcp4":
-			if !ip.Is4() {
-				continue
-			}
-		case "tcp6":
-			if !ip.Is6() {
-				continue
-			}
-		}
-		out = append(out, ip)
-	}
-	return out
-}
-
-func dialMediaSerial(
-	ctx context.Context,
-	network, port string,
-	addrs []netip.Addr,
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) (net.Conn, error) {
-	var lastErr error
-	for i, ip := range addrs {
-		if err := ctx.Err(); err != nil {
-			if lastErr != nil {
-				return nil, lastErr
-			}
-			return nil, err
-		}
-		attemptCtx := ctx
-		var cancel context.CancelFunc
-		if dl, ok := ctx.Deadline(); ok && len(addrs)-i > 1 {
-			rem := time.Until(dl)
-			if rem <= 0 {
-				if lastErr != nil {
-					return nil, lastErr
-				}
-				return nil, context.DeadlineExceeded
-			}
-			share := rem / time.Duration(len(addrs)-i)
-			if share < mediaMinPerAddrDialBudget {
-				share = min(rem, mediaMinPerAddrDialBudget)
-			}
-			attemptCtx, cancel = context.WithTimeout(ctx, share)
-		}
-		conn, err := dialFn(attemptCtx, network, net.JoinHostPort(ip.String(), port))
-		if cancel != nil {
-			cancel()
-		}
-		if err == nil {
-			return conn, nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
-}
-
-func lookupPublicMediaIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	canon := canonicalHost(host)
-	if !isValidPublicMediaHostname(canon) {
-		return nil, unsafeMediaURLError{reason: fmt.Sprintf("disallowed host %q", canon)}
-	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	for _, a := range addrs {
-		ip, ok := netip.AddrFromSlice(a.IP)
-		if !ok || !isPublicMediaIP(ip) {
-			return nil, unsafeMediaURLError{reason: fmt.Sprintf("host %q resolved to non-public IP %s", canon, a.IP)}
-		}
-	}
-	return addrs, nil
-}
-
 func newGuardedMediaTransport(maxParallel int, cdnIP func() string) *mediaTransport {
-	if browsernet.MediaRoundTripper() != nil {
-		return newMediaTransport(maxParallel, cdnIP)
-	}
-	if maxParallel <= 0 {
-		maxParallel = 1
-	}
-	return newMediaTransportWithOptions(cdnhttp.EdgeTransportOptions{
-		MaxParallel:           maxParallel,
-		DialTimeout:           transportDialTimeout,
-		TLSHandshakeTimeout:   transportTLSHandshakeTimeout,
-		ResponseHeaderTimeout: transportResponseHeaderTimeout,
-		BadIPTTL:              mediaBadIPTTL,
-		DialContext:           guardedMediaDialContext(transportDialTimeout),
-		LookupIPAddr:          lookupPublicMediaIPAddr,
-	}, cdnIP)
+	return newMediaTransport(maxParallel, cdnIP)
 }
 
 // newHTTPClient returns the client for Apple's media CDN with default pool sizing.
@@ -730,7 +388,7 @@ func newHTTPClient() *http.Client {
 func newHTTPClientFor(maxParallel int, cdnIP func() string) *http.Client {
 	return &http.Client{
 		Transport:     newGuardedMediaTransport(maxParallel, cdnIP),
-		CheckRedirect: checkMediaRedirect(true, true),
+		CheckRedirect: checkMediaRedirect(true),
 	}
 }
 
@@ -748,8 +406,8 @@ func drainResponseBody(body io.Reader) {
 // reused keep-alive connection) are retried once so mediaTransport can dial a
 // fresh connection or rotate to another healthy edge IP.
 func downloadText(ctx context.Context, client *http.Client, uri string, gates ...*limits.RequestGate) (string, error) {
-	safeClient, requirePublic, dialGuarded := guardMediaClient(client)
-	cleanURI, err := precheckMediaRequestURL(ctx, uri, requirePublic, dialGuarded)
+	safeClient, requireAppleHost := guardMediaClient(client)
+	cleanURI, err := precheckMediaRequestURL(ctx, uri, requireAppleHost)
 	if err != nil {
 		return "", err
 	}
@@ -824,8 +482,8 @@ func downloadBytes(ctx context.Context, client *http.Client, uri string, onProgr
 }
 
 func downloadToMemory(ctx context.Context, client *http.Client, uri string, stall time.Duration, onProgress transferProgress) ([]byte, error) {
-	safeClient, requirePublic, dialGuarded := guardMediaClient(client)
-	cleanURI, err := precheckMediaRequestURL(ctx, uri, requirePublic, dialGuarded)
+	safeClient, requireAppleHost := guardMediaClient(client)
+	cleanURI, err := precheckMediaRequestURL(ctx, uri, requireAppleHost)
 	if err != nil {
 		return nil, err
 	}
@@ -869,8 +527,8 @@ func downloadToCheckpointWithOverlap(ctx context.Context, client *http.Client, u
 }
 
 func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, segments *segmentConfig, onProgress transferProgress, onStreamReady checkpointStreamHook) (string, *liveDecryptSession, cdnhttp.DownloadResult, error) {
-	safeClient, requirePublic, dialGuarded := guardMediaClient(client)
-	cleanURI, err := precheckMediaRequestURL(ctx, uri, requirePublic, dialGuarded)
+	safeClient, requireAppleHost := guardMediaClient(client)
+	cleanURI, err := precheckMediaRequestURL(ctx, uri, requireAppleHost)
 	if err != nil {
 		return "", nil, cdnhttp.DownloadResult{}, err
 	}

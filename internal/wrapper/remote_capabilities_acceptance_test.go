@@ -126,7 +126,7 @@ func newFakeHiroManager(t *testing.T, caps map[string]any) (*fakeHiroManager, *h
 				"code": 0, "msg": "SUCCESS",
 				"data": map[string]any{
 					"adamId":    r.URL.Query().Get("adamId"),
-					"m3u8":      "https://cdn.example/mv-" + r.URL.Query().Get("region") + ".m3u8",
+					"m3u8":      "https://mvod.itunes.apple.com/mv-" + r.URL.Query().Get("region") + ".m3u8",
 					"keyServer": "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense",
 					"keyCert":   "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/fpsCert",
 				},
@@ -397,7 +397,7 @@ func TestRemoteCapabilitiesBatchRoutingAndLegacyGuard(t *testing.T) {
 
 		jpCtx := amcore.WithRegion(t.Context(), "jp")
 		vid, err := c.WebPlaybackMusicVideo(jpCtx, "15000001")
-		if err != nil || vid.HLSPlaylistURL != "https://cdn.example/mv-jp.m3u8" {
+		if err != nil || vid.HLSPlaylistURL != "https://mvod.itunes.apple.com/mv-jp.m3u8" {
 			t.Fatalf("WebPlaybackMusicVideo = (%+v, %v)", vid, err)
 		}
 		licPR, err := c.AcquireDRMLicense(jpCtx, "15000001", ampapi.KeySystemPlayReady, "skd://pr", []byte("pr-ch"))

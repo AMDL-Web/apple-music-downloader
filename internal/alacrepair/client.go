@@ -1,6 +1,6 @@
 // Package alacrepair implements a vendor-neutral v2 challenge-response HTTP
-// client for bit-exact lossless ALAC escape-frame repair, enforcing SSRF
-// protections on the network layer and four zero-trust local verification gates
+// client for bit-exact lossless ALAC escape-frame repair, enforcing redirect
+// refusal on the network layer and four zero-trust local verification gates
 // before any audio byte is modified.
 package alacrepair
 
@@ -49,7 +49,6 @@ var (
 	ErrResponseTooLarge = errors.New("alacrepair: response exceeded 64 KiB limit")
 	ErrMissingISRC      = errors.New("alacrepair: track has no valid ISRC")
 	ErrUnsafeRedirect   = errors.New("alacrepair: redirects are not permitted")
-	ErrSSRFBlocked      = errors.New("alacrepair: blocked connection to non-public IP address")
 )
 
 // TrackMetadata carries optional standard track metadata alongside the binary

@@ -1207,7 +1207,7 @@ paths:
                   enum: [catalog_proxy, media_cdn_ip, remote_wrapper, alac_repair_remote]
                 value:
                   type: string
-                  description: Candidate proxy URL, CDN IP address, remote wrapper base URL, or remote v2 ALAC repair HTTPS base URL.
+                  description: Candidate proxy URL, CDN IP address, remote wrapper base URL, or remote v2 ALAC repair HTTP/HTTPS base URL.
                 token:
                   type: string
                   description: Optional Bearer token for remote_wrapper or alac_repair_remote probes ("..." reuses the saved token).
@@ -4272,7 +4272,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '422':
-          description: invalid_config; configured remote repair endpoint failed URL or SSRF validation.
+          description: invalid_config; configured remote repair endpoint failed URL validation.
           content:
             application/json:
               schema:
@@ -8371,9 +8371,10 @@ components:
               type: string
               default: https://repair.amdl.dev
               description: >-
-                Public HTTPS base URL of a v2 challenge-response ALAC repair
-                service (default "https://repair.amdl.dev"). Empty disables
-                remote repair even when alac_repair_remote_enabled is true.
+                HTTP or HTTPS base URL of a v2 challenge-response ALAC repair
+                service (default "https://repair.amdl.dev"). Supports public,
+                localhost, and private network endpoints; empty disables remote
+                repair even when alac_repair_remote_enabled is true.
             alac_repair_remote_token:
               type: string
               description: >-

@@ -539,8 +539,8 @@ func defaultProbeALACRepairRemote(ctx context.Context, endpoint, token string) N
 			msg = "authentication failed (HTTP 401): check access token"
 		case errors.Is(err, alacrepair.ErrProtocolMismatch):
 			msg = "endpoint does not support v2 challenge-response protocol"
-		case errors.Is(err, alacrepair.ErrSSRFBlocked):
-			msg = "blocked connection to private or loopback IP address"
+		case errors.Is(err, alacrepair.ErrUnsafeRedirect):
+			msg = "endpoint returned an HTTP redirect, which is not permitted"
 		}
 		return NetworkTestResult{
 			Succeeded: false,

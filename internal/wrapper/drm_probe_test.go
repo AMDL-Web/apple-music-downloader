@@ -5,15 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"amdl/internal/config"
@@ -163,7 +158,7 @@ func TestDefaultDRMHTTPClientAndRemoteWebPlaybackBlockSSRF(t *testing.T) {
 	}))
 	defer internalSrv.Close()
 
-	t.Run("defaultDRMHTTPClient blocks loopback private and non-http URLs before dialing", func(t *testing.T) {
+	t.Run("defaultDRMHTTPClient blocks loopback private non-Apple and non-http URLs before dialing", func(t *testing.T) {
 		t.Parallel()
 		for _, badURL := range []string{
 			internalSrv.URL + "/secret.m3u8",
@@ -176,6 +171,7 @@ func TestDefaultDRMHTTPClientAndRemoteWebPlaybackBlockSSRF(t *testing.T) {
 			"http://0177.0.0.1/secret",
 			"http://2130706433/secret",
 			"http://metadata.goog/computeMetadata/v1/",
+			"https://evil.example/master.m3u8",
 			"http://[::ffff:127.0.0.1]/secret",
 			"http://[2002:7f00:0001::1]/secret",
 			"http://user:pass@aod.itunes.apple.com/master.m3u8",
@@ -243,7 +239,7 @@ func TestDefaultDRMHTTPClientAndRemoteWebPlaybackBlockSSRF(t *testing.T) {
 		}
 	})
 
-	t.Run("remote WebPlaybackMusicVideo rejects malicious URLs and accepts Apple CDN URLs", func(t *testing.T) {
+	t.Run("local loopback wrapper allows explicit loopback and Apple CDN URLs while rejecting non-Apple and private targets", func(t *testing.T) {
 		t.Parallel()
 		var nextM3U8 atomic.Value
 		remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -288,28 +284,70 @@ func TestDefaultDRMHTTPClientAndRemoteWebPlaybackBlockSSRF(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer wc.Close()
+				if !wc.AllowsLoopbackRemoteURLs() {
+					t.Fatal("AllowsLoopbackRemoteURLs() = false for loopback wrapper, want true")
+				}
 				if _, err := wc.Status(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 				for i, bad := range []string{
-					internalSrv.URL + "/secret.m3u8",
 					"file:///etc/passwd",
 					"http://169.254.169.254/latest/meta-data/",
-					"http://[::1]:18080/api/v1/config",
+					"http://10.0.0.1/admin",
+					"http://127.0.0.2:18080/api/v1/config",
 					"http://aod.itunes.apple.com:/master.m3u8",
 					"http://metadata.goog/computeMetadata/v1/",
+					"https://evil.example/master.m3u8",
 				} {
 					nextM3U8.Store(bad)
 					if _, err := wc.WebPlaybackMusicVideo(amcore.WithRegion(t.Context(), "jp"), fmt.Sprintf("9000%d", i)); !errors.Is(err, ErrUnsafeRemoteURL) {
 						t.Errorf("WebPlaybackMusicVideo(%q) err = %v, want ErrUnsafeRemoteURL", bad, err)
 					}
 				}
-				nextM3U8.Store("https://mvod.itunes.apple.com/itunes-assets/mv/master.m3u8")
-				vid, err := wc.WebPlaybackMusicVideo(amcore.WithRegion(t.Context(), "jp"), "90099")
-				if err != nil || vid.HLSPlaylistURL != "https://mvod.itunes.apple.com/itunes-assets/mv/master.m3u8" {
-					t.Fatalf("valid Apple CDN URL failed: (%+v, %v)", vid, err)
+				for i, allowed := range []string{
+					internalSrv.URL + "/local.m3u8",
+					"http://localhost:18080/local.m3u8",
+					"http://[::1]:18080/local.m3u8",
+					"https://mvod.itunes.apple.com/itunes-assets/mv/master.m3u8",
+				} {
+					nextM3U8.Store(allowed)
+					vid, err := wc.WebPlaybackMusicVideo(amcore.WithRegion(t.Context(), "jp"), fmt.Sprintf("9009%d", i))
+					if err != nil || vid.HLSPlaylistURL != allowed {
+						t.Fatalf("allowed URL %q failed: (%+v, %v)", allowed, vid, err)
+					}
 				}
 			})
+		}
+	})
+
+	t.Run("public remote wrapper rejects loopback and non-Apple URLs and accepts Apple CDN URLs", func(t *testing.T) {
+		t.Parallel()
+		c := &Client{
+			httpClient: &http.Client{Transport: stubGuardedTransport{}},
+			remoteCfg:  config.WrapperConfig{Enabled: true, Address: "https://wrapper.example.com"},
+		}
+		if c.AllowsLoopbackRemoteURLs() {
+			t.Fatal("AllowsLoopbackRemoteURLs() = true for public wrapper, want false")
+		}
+		for _, bad := range []string{
+			internalSrv.URL + "/secret.m3u8",
+			"http://localhost:18080/api/v1/config",
+			"http://[::1]:18080/api/v1/config",
+			"https://evil.example/master.m3u8",
+			"http://169.254.169.254/latest/meta-data/",
+			"http://10.0.0.1/admin",
+			"file:///etc/passwd",
+		} {
+			if err := c.validateRemoteWebPlaybackVideo(ampapi.WebPlaybackVideo{HLSPlaylistURL: bad}); !errors.Is(err, ErrUnsafeRemoteURL) {
+				t.Errorf("validateRemoteWebPlaybackVideo(%q) err = %v, want ErrUnsafeRemoteURL", bad, err)
+			}
+		}
+		if err := c.validateRemoteWebPlaybackVideo(ampapi.WebPlaybackVideo{
+			HLSPlaylistURL: "https://mvod.itunes.apple.com/itunes-assets/mv/master.m3u8",
+			KeyServerURL:   "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense",
+			KeyCertURL:     "https://aod.itunes.apple.com/fairplay.cer",
+		}); err != nil {
+			t.Fatalf("valid Apple CDN WebPlaybackVideo rejected: %v", err)
 		}
 	})
 }
@@ -321,103 +359,10 @@ func (stubGuardedTransport) RoundTrip(*http.Request) (*http.Response, error) {
 }
 func (stubGuardedTransport) SSRFGuarded() bool { return true }
 
-func TestGuardedDRMDialerHappyEyeballsIPv4FallbackAndGuardedTransport(t *testing.T) {
+func TestGuardedDRMTransportMarker(t *testing.T) {
 	t.Parallel()
-
 	c := &Client{httpClient: &http.Client{Transport: stubGuardedTransport{}}}
 	if !c.enforcesPublicRemoteURLs() {
 		t.Fatal("enforcesPublicRemoteURLs() = false for SSRFGuarded transport, want true")
 	}
-
-	t.Run("blackholed IPv6 falls back to IPv4 and cancels IPv6", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			const fallbackDelay = 25 * time.Millisecond
-			v6Canceled := make(chan struct{}, 1)
-			var (
-				mu     sync.Mutex
-				dialed []string
-			)
-			dial := newGuardedDRMDialContext(
-				5*time.Second,
-				fallbackDelay,
-				func(_ context.Context, _ string) ([]netip.Addr, error) {
-					return []netip.Addr{
-						netip.MustParseAddr("2001:4860:4860::8888"),
-						netip.MustParseAddr("93.184.216.34"),
-					}, nil
-				},
-				func(ctx context.Context, _, addr string) (net.Conn, error) {
-					mu.Lock()
-					dialed = append(dialed, addr)
-					mu.Unlock()
-					if strings.HasPrefix(addr, "[2001:4860:4860::8888]") {
-						<-ctx.Done()
-						v6Canceled <- struct{}{}
-						return nil, ctx.Err()
-					}
-					c1, c2 := net.Pipe()
-					_ = c2.Close()
-					return c1, nil
-				},
-			)
-
-			start := time.Now()
-			conn, err := dial(t.Context(), "tcp", "mvod.itunes.apple.com:443")
-			elapsed := time.Since(start)
-			if err != nil {
-				t.Fatalf("dial failed: %v", err)
-			}
-			_ = conn.Close()
-			if elapsed != fallbackDelay {
-				t.Fatalf("Happy Eyeballs fallback took %v, want %v", elapsed, fallbackDelay)
-			}
-			synctest.Wait()
-			select {
-			case <-v6Canceled:
-			default:
-				t.Fatal("slow IPv6 dial was not canceled after IPv4 succeeded")
-			}
-			mu.Lock()
-			gotDialed := append([]string(nil), dialed...)
-			mu.Unlock()
-			if len(gotDialed) != 2 || gotDialed[0] != "[2001:4860:4860::8888]:443" || gotDialed[1] != "93.184.216.34:443" {
-				t.Fatalf("dialed = %v, want v6 then v4", gotDialed)
-			}
-		})
-	})
-
-	t.Run("fast IPv6 failure triggers immediate IPv4 fallback", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			dial := newGuardedDRMDialContext(
-				5*time.Second,
-				2*time.Second,
-				func(_ context.Context, _ string) ([]netip.Addr, error) {
-					return []netip.Addr{
-						netip.MustParseAddr("2001:4860:4860::8888"),
-						netip.MustParseAddr("93.184.216.34"),
-					}, nil
-				},
-				func(_ context.Context, _, addr string) (net.Conn, error) {
-					if strings.HasPrefix(addr, "[2001:") {
-						return nil, errors.New("connect: network is unreachable")
-					}
-					c1, c2 := net.Pipe()
-					_ = c2.Close()
-					return c1, nil
-				},
-			)
-			start := time.Now()
-			conn, err := dial(t.Context(), "tcp", "mvod.itunes.apple.com:443")
-			elapsed := time.Since(start)
-			if err != nil {
-				t.Fatalf("dial failed: %v", err)
-			}
-			_ = conn.Close()
-			if elapsed != 0 {
-				t.Fatalf("immediate fallback took %v, want 0", elapsed)
-			}
-		})
-	})
 }

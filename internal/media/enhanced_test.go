@@ -655,6 +655,7 @@ func TestRemoteWrapperSSRFBlockedAcrossM3U8ClassicAndMV(t *testing.T) {
 			internalSrv.URL + "/device.m3u8",
 			"file:///etc/passwd",
 			"http://169.254.169.254/latest/meta-data/",
+			"https://evil.example/device.m3u8",
 		} {
 			d := NewDownloaderFrom(config.NewStore(config.Default()), nil, nil, fakeDownloaderWrapper{
 				status: readyWrapper,
@@ -675,6 +676,7 @@ func TestRemoteWrapperSSRFBlockedAcrossM3U8ClassicAndMV(t *testing.T) {
 			internalSrv.URL + "/hq.m4p",
 			"file:///etc/passwd",
 			"http://10.0.0.1/secret.m4p",
+			"https://evil.example/hq.m4p",
 		} {
 			disp := amcore.NewClassicDispatch(amcore.ClassicDispatchConfig{
 				Title: "Evil Classic",
@@ -728,6 +730,7 @@ func TestRemoteWrapperSSRFBlockedAcrossM3U8ClassicAndMV(t *testing.T) {
 			{HLSPlaylistURL: internalSrv.URL + "/master.m3u8"},
 			{HLSPlaylistURL: "file:///etc/passwd"},
 			{HLSPlaylistURL: "http://169.254.169.254/latest/meta-data/"},
+			{HLSPlaylistURL: "https://evil.example/master.m3u8"},
 			{HLSPlaylistURL: "https://mvod.itunes.apple.com/master.m3u8", KeyServerURL: internalSrv.URL + "/lic"},
 			{HLSPlaylistURL: "https://mvod.itunes.apple.com/master.m3u8", KeyCertURL: "file:///etc/passwd"},
 		} {
