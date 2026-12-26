@@ -2,7 +2,6 @@ package ui
 
 import (
 	"math"
-	"runtime"
 	"strings"
 	"time"
 
@@ -43,7 +42,7 @@ const (
 )
 
 // submitLabel names the field's submit keys as the platform writes them.
-var submitLabel = map[bool]string{true: "⌘↵", false: "Ctrl ↵"}[runtime.GOOS == "darwin"]
+var submitLabel = uikit.SubmitShortcutLabel(uikit.MacKeys())
 
 type homeBodyKind int
 
