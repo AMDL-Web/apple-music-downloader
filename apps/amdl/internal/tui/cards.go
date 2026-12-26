@@ -160,7 +160,7 @@ func (m *model) card(t theme, w int, id string, tracks int) string {
 	case w >= narrowCols:
 		right = m.shortQuality(st)
 	}
-	num := t.style(t.dim).Render(" " + m.ref(id))
+	num := t.style(t.dim).Render(" · " + m.ref(id))
 	titleW := w - 2 - lipgloss.Width(num) - lipgloss.Width(right) - 2
 	head := t.style(accent).Render("◆ ")
 	name := jobName(j)
@@ -340,6 +340,8 @@ func compactItemState(it domain.JobItem) string {
 		return "On disk"
 	case domain.ItemFailed:
 		return "✗ Failed"
+	case domain.ItemUnavailable:
+		return "Unavail"
 	case domain.ItemCancelled:
 		return "Cancel"
 	}
@@ -383,6 +385,8 @@ func itemState(it domain.JobItem) string {
 			return "✗ " + it.Error
 		}
 		return "✗ Failed"
+	case domain.ItemUnavailable:
+		return "Unavailable"
 	case domain.ItemCancelled:
 		return "Cancelled"
 	}

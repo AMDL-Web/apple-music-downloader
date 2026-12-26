@@ -242,7 +242,7 @@ func TestFinishedJobGoesToScrollbackOnce(t *testing.T) {
 		t.Error("a resent message prints nothing")
 	}
 	line := stripANSI(m.finishedLine(j, nil, 1))
-	if !strings.HasPrefix(line, "✓ IGOR — Tyler, The Creator · 12/12 saved · 1 already on disk · 1:30 · #1") {
+	if !strings.HasPrefix(line, "✓ IGOR — Tyler, The Creator · 12/12 saved · 1 already on disk · 1:30 · a") {
 		t.Errorf("finished line = %q", line)
 	}
 	if strings.Contains(line, "/retry") {
@@ -251,11 +251,11 @@ func TestFinishedJobGoesToScrollbackOnce(t *testing.T) {
 	// Two of the twelve failed: the count says so, so it never reads as 12/12.
 	j.Status, j.CompletedItems, j.FailedItems = domain.JobFailed, 9, 2
 	line = stripANSI(m.finishedLine(j, nil, 1))
-	if !strings.HasPrefix(line, "✗ IGOR — Tyler, The Creator · 10/12 saved ✗2 · 1 already on disk") || !strings.HasSuffix(line, "\n  /retry 1") {
+	if !strings.HasPrefix(line, "✗ IGOR — Tyler, The Creator · 10/12 saved ✗2 · 1 already on disk") || !strings.HasSuffix(line, "\n  /retry a") {
 		t.Errorf("a partly failed job: %q", line)
 	}
 	j.TotalItems, j.CompletedItems, j.SkippedItems, j.FailedItems, j.Error = 0, 0, 0, 0, "the link is not available in the us storefront"
-	if line := stripANSI(m.finishedLine(j, nil, 1)); !strings.HasSuffix(line, "\n  the link is not available in the us storefront · /retry 1") || strings.Contains(line, "saved") {
+	if line := stripANSI(m.finishedLine(j, nil, 1)); !strings.HasSuffix(line, "\n  the link is not available in the us storefront · /retry a") || strings.Contains(line, "saved") {
 		t.Errorf("a job that failed before its tracks: %q", line)
 	}
 }

@@ -165,40 +165,44 @@ type model struct {
 	promptRow   int
 	promptInset int
 
-	jobs           map[string]*jobState
-	known          map[string]domain.Job
-	printed        map[string]bool
-	num            map[string]int // stable chronological session number for each job, from 1
-	nums           int
-	started        map[string]int // the order jobs were first seen out of the queue, from 1
-	starts         int
-	pending        []domain.PendingAdd
-	failedPending  map[int64]bool
-	pendingTicking bool
-	expanded       bool
-	showAll        bool
+	jobs            map[string]*jobState
+	known           map[string]domain.Job
+	printed         map[string]bool
+	num             map[string]int // chronological order tie-breaker for active/queued cards
+	nums            int
+	started         map[string]int // the order jobs were first seen out of the queue, from 1
+	starts          int
+	pending         []domain.PendingAdd
+	failedPending   map[int64]bool
+	pendingGen      int
+	pendingInFlight bool
+	pendingTicking  bool
+	expanded        bool
+	showAll         bool
 
-	panel      panelKind
-	menuSel    int
-	helpScroll int
-	quitting   bool
-	preview    []lookupResult
-	links      []string
-	res        *results
-	ask        *ask
-	priority   *priorityEdit
-	queue      *queueEdit
-	moves      queueMoves
-	confirm    struct{ prompt, id string }
-	loginSt    struct{ step, username, password, loginID string }
-	quitHint   time.Time
-	now        func() time.Time
-	busy       string
-	reqGen     int
-	reading    bool // busy is a read that esc can drop
-	spinning   bool
-	spin       int
-	etaTicking bool
+	panel        panelKind
+	menuSel      int
+	helpScroll   int
+	quitting     bool
+	preview      []lookupResult
+	links        []string
+	res          *results
+	ask          *ask
+	priority     *priorityEdit
+	queue        *queueEdit
+	moves        queueMoves
+	confirm      struct{ prompt, id string }
+	removeGen    int
+	removeTarget string
+	loginSt      struct{ step, username, password, loginID string }
+	quitHint     time.Time
+	now          func() time.Time
+	busy         string
+	reqGen       int
+	reading      bool // busy is a read that esc can drop
+	spinning     bool
+	spin         int
+	etaTicking   bool
 	// titles names links whose title a preview or search already showed, for
 	// the queued line, since a new job has no title until it resolves.
 	titles map[string]string
@@ -292,6 +296,18 @@ func pendingTick() tea.Cmd {
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return pendingTickMsg{} })
 }
 
+func (m *model) requestPending(force bool) tea.Cmd {
+	if m.c == nil {
+		return nil
+	}
+	if !force && m.pendingInFlight {
+		return nil
+	}
+	m.pendingGen++
+	m.pendingInFlight = true
+	return fetchPending(m.ctx, m.c, m.pendingGen)
+}
+
 func (m *model) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case etaTickMsg:
@@ -305,8 +321,12 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			m.pendingTicking = false
 			return nil
 		}
-		return tea.Batch(fetchPending(m.ctx, m.c), pendingTick())
+		return tea.Batch(m.requestPending(false), pendingTick())
 	case pendingMsg:
+		if msg.gen != m.pendingGen {
+			return nil
+		}
+		m.pendingInFlight = false
 		if msg.err != nil {
 			return nil
 		}
@@ -324,16 +344,18 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		}
 		return tea.Batch(cmds...)
 	case removeCheckMsg:
-		if msg.gen != m.reqGen {
+		if msg.gen != m.reqGen || msg.removeGen != m.removeGen || msg.targetID != m.removeTarget || m.panel != panelNone {
 			return nil
 		}
+		m.removeTarget = ""
 		m.busy, m.reading = "", false
 		if msg.err != nil {
 			return m.fail(msg.err)
 		}
 		m.rememberJob(msg.job)
 		if !msg.job.Status.IsTerminal() {
-			return m.say(m.ref(msg.job.ID) + " has not finished; /cancel " + strings.TrimPrefix(m.ref(msg.job.ID), "#") + " stops it")
+			ref := m.ref(msg.job.ID)
+			return m.say(ref + " has not finished; /cancel " + ref + " stops it")
 		}
 		m.confirm.id, m.confirm.prompt = msg.job.ID, m.confirmRemovePrompt(msg.job.ID)
 		m.panel = panelConfirm
@@ -380,19 +402,19 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		m.connErr, m.system, m.wrapper = nil, &msg.system, msg.wrapper
 		if reconnected {
 			line := m.serverLine()
-			return tea.Batch(m.println(func(int) string { return m.theme.style(m.theme.ok).Render("● ") + line }), fetchPending(m.ctx, m.c))
+			return tea.Batch(m.println(func(int) string { return m.theme.style(m.theme.ok).Render("● ") + line }), m.requestPending(true))
 		}
-		return tea.Batch(m.commitHeader(), fetchPending(m.ctx, m.c))
+		return tea.Batch(m.commitHeader(), m.requestPending(false))
 	case headerTimedOut:
 		m.headerWait = false
 		return m.commitHeader()
 	case snapshotMsg:
 		m.counts, m.gotCounts = msg.list.StatusCounts, true
-		return tea.Batch(m.onSnapshot(msg.list), m.commitHeader(), fetchPending(m.ctx, m.c))
+		return tea.Batch(m.onSnapshot(msg.list), m.commitHeader(), m.requestPending(false))
 	case feedMsg:
 		cmd := m.onFeed(msg.m)
 		if m.activePendingCount() > 0 && (msg.m.Type == "download_upserted" || msg.m.Type == "resource_updated" || msg.m.Type == "state_invalidated") {
-			return tea.Batch(cmd, fetchPending(m.ctx, m.c))
+			return tea.Batch(cmd, m.requestPending(true))
 		}
 		return cmd
 	case feedBatchMsg:
@@ -407,7 +429,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			}
 		}
 		if refreshPending {
-			cmds = append(cmds, fetchPending(m.ctx, m.c))
+			cmds = append(cmds, m.requestPending(true))
 		}
 		return tea.Batch(cmds...)
 	case connMsg:
@@ -497,7 +519,9 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		}
 		cmd := m.println(func(int) string { return m.submitted(msg) })
 		if hasPending {
-			return tea.Batch(cmd, fetchPending(m.ctx, m.c))
+			// Always invalidate earlier in-flight pending snapshots so an older
+			// empty response cannot wipe the new placeholder and stop polling.
+			return tea.Batch(cmd, m.requestPending(true))
 		}
 		return cmd
 	case doneMsg:
@@ -517,7 +541,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return m.fail(msg.err)
 		}
-		if msg.hasPending {
+		if msg.hasPending && msg.pendingGen == m.pendingGen {
 			m.pending = msg.pending
 		}
 		return m.say(m.jobTable(msg.jobs))

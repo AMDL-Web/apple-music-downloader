@@ -111,21 +111,42 @@ func linkName(link string) string {
 	return link
 }
 
-// ref is how a person names a job to the commands: its session number, or
-// the start of its ID for one this session has not seen.
+// ref is how a person names a job to the commands: its stable short job ID
+// (expanded beyond 6 characters automatically if two known jobs collide), so
+// references never shift when earlier jobs are removed or the TUI restarts.
 func (m *model) ref(id string) string {
-	if n, ok := m.num[id]; ok {
-		return fmt.Sprintf("#%d", n)
-	}
-	return shortID(id)
+	return m.shortRef(id)
 }
 
-func shortID(id string) string {
+func (m *model) shortRef(id string) string {
 	s := strings.TrimPrefix(id, "job_")
-	if len(s) > 6 {
-		s = s[:6]
+	if s == "" {
+		return id
 	}
-	return s
+	n := min(6, len(s))
+	for n < len(s) {
+		prefix := s[:n]
+		collision := false
+		for other := range m.known {
+			if other != id && strings.HasPrefix(strings.TrimPrefix(other, "job_"), prefix) {
+				collision = true
+				break
+			}
+		}
+		if !collision {
+			for other := range m.jobs {
+				if other != id && strings.HasPrefix(strings.TrimPrefix(other, "job_"), prefix) {
+					collision = true
+					break
+				}
+			}
+		}
+		if !collision {
+			break
+		}
+		n++
+	}
+	return s[:n]
 }
 
 // finishedLine is what goes into scrollback when a job ends.
@@ -233,11 +254,8 @@ func (m *model) finishedLine(j domain.Job, d *client.DownloadDetail, n int) stri
 	if j.StartedAt != nil && j.FinishedAt != nil && j.FinishedAt.Sub(*j.StartedAt) >= time.Second {
 		parts = append(parts, dim.Render(format.Duration(j.FinishedAt.Sub(*j.StartedAt))))
 	}
-	idLabel := fmt.Sprintf("#%d", n)
-	if sid := shortID(j.ID); sid != "" {
-		idLabel += " (" + sid + ")"
-	}
-	parts = append(parts, dim.Render(idLabel))
+	jobRef := m.ref(j.ID)
+	parts = append(parts, dim.Render(jobRef))
 	name := t.bold().Render(jobName(j))
 	if j.ArtistName != "" {
 		name += dim.Render(" — " + j.ArtistName)
@@ -249,7 +267,7 @@ func (m *model) finishedLine(j domain.Job, d *client.DownloadDetail, n int) stri
 		if j.Error != "" {
 			line += t.style(t.bad).Render(j.Error) + sep
 		}
-		line += dim.Render(fmt.Sprintf("/retry %d", n))
+		line += dim.Render("/retry " + jobRef)
 	}
 	return line
 }
@@ -272,7 +290,7 @@ func (m *model) submitted(msg submitMsg) string {
 	for _, r := range msg.batch.Results {
 		switch {
 		case r.Job != nil:
-			lines = append(lines, "queued "+t.bold().Render(resultName(r))+t.style(t.dim).Render(" "+m.ref(r.Job.ID)))
+			lines = append(lines, "queued "+t.bold().Render(resultName(r))+t.style(t.dim).Render(" · "+m.ref(r.Job.ID)))
 		case r.ExistingJobID != "":
 			m.number(r.ExistingJobID) // so /cancel takes the number shown
 			lines = append(lines, t.style(t.dim).Render("already downloading "+m.ref(r.ExistingJobID)))
@@ -334,7 +352,7 @@ func (m *model) jobTable(jobs []domain.Job) string {
 		}
 		label := strings.TrimSpace(string(p.Kind) + " " + p.CatalogID)
 		b.WriteString(t.style(c).Render(fmt.Sprintf("%-9s", status)) + " " +
-			t.style(t.dim).Render(fmt.Sprintf("%-11s", pid)) + " " +
+			t.style(t.dim).Render(fmt.Sprintf("%-8s", pid)) + " " +
 			t.style(t.fg).Render(pad(trunc(label, 40), nameW)))
 		if p.State == domain.PendingAddFailed && p.LastError != "" {
 			b.WriteString("  " + t.style(t.bad).Render(trunc(p.LastError, 32)))
@@ -354,7 +372,7 @@ func (m *model) jobTable(jobs []domain.Job) string {
 		case domain.JobRunning:
 			c = t.accent
 		}
-		refCol := fmt.Sprintf("%-3s %-7s", m.ref(j.ID), shortID(j.ID))
+		refCol := fmt.Sprintf("%-8s", m.ref(j.ID))
 		b.WriteString(t.style(c).Render(fmt.Sprintf("%-9s", j.Status)) + " " +
 			t.style(t.dim).Render(refCol) + " " +
 			t.style(t.fg).Render(pad(trunc(jobName(j), 40), nameW)) +

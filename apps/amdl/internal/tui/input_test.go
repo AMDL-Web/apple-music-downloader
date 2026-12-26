@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -170,18 +171,18 @@ func TestCursorSitsInThePrompt(t *testing.T) {
 	check("banner still live", 100)
 }
 
-// /jobs lists jobs this session has not seen by session numbers too, so
-// /retry takes what it shows; a job with failed tracks counts them.
+// /jobs lists jobs by their stable short job IDs so /retry and /remove take
+// what it shows; a job with failed tracks counts them.
 func TestListedJobsTakeTheirNumbers(t *testing.T) {
 	t.Parallel()
 	m := sample(t)
 	old := domain.Job{ID: "job_0dcf5820011d64ff", Status: domain.JobFailed, Title: "Old Album", TotalItems: 12, CompletedItems: 4, FailedItems: 8}
 	out := stripANSI(m.jobTable([]domain.Job{old}))
-	if !strings.Contains(out, "#3") || !strings.Contains(out, "4/12 ✗8") {
+	if !strings.Contains(out, "0dcf58") || !strings.Contains(out, "4/12 ✗8") {
 		t.Errorf("table %q", out)
 	}
-	if got := m.jobRef("3"); got != old.ID {
-		t.Errorf("jobRef(3) = %q, want the listed job", got)
+	if got := m.jobRef("0dcf58"); got != old.ID {
+		t.Errorf("jobRef(0dcf58) = %q, want %q", got, old.ID)
 	}
 }
 
@@ -255,25 +256,198 @@ func TestJobNumbersStayChronologicalAcrossRestartAndShowShortID(t *testing.T) {
 	m := sample(t)
 	// Fresh session state as after a TUI restart.
 	m.jobs = map[string]*jobState{}
+	m.known = map[string]domain.Job{}
 	m.num = map[string]int{}
 	m.nums = 0
 	m.printed = map[string]bool{}
 
-	older := domain.Job{ID: "job_111111aaaaaaaaaa", Status: domain.JobCompleted, Title: "THE BOOK", CreatedAt: at(10)}
-	newer := domain.Job{ID: "job_222222bbbbbbbbbb", Status: domain.JobCompleted, Title: "Idol", CreatedAt: at(20)}
+	first := domain.Job{ID: "job_aaa1111111111111", Status: domain.JobCompleted, Title: "Album A", CreatedAt: at(10)}
+	second := domain.Job{ID: "job_bbb2222222222222", Status: domain.JobRunning, Title: "Album B", CreatedAt: at(20)}
+	third := domain.Job{ID: "job_ccc3333333333333", Status: domain.JobRunning, Title: "Album C", CreatedAt: at(30)}
 
-	// Backend returns newest-first in both snapshot and /jobs.
-	m.onSnapshot(client.DownloadList{Downloads: []domain.Job{newer, older}})
-	out := stripANSI(m.jobTable([]domain.Job{newer, older}))
+	// Session 1 sees [A, B, C].
+	m.onSnapshot(client.DownloadList{Downloads: []domain.Job{third, second, first}})
+	out1 := stripANSI(m.jobTable([]domain.Job{third, second, first}))
+	if !strings.Contains(out1, "aaa111") || !strings.Contains(out1, "bbb222") || !strings.Contains(out1, "ccc333") {
+		t.Fatalf("session 1 jobTable missing short IDs:\n%s", out1)
+	}
 
-	if m.num[older.ID] != 1 || m.num[newer.ID] != 2 {
-		t.Fatalf("numbers reversed after restart: older=%d newer=%d, want 1 and 2", m.num[older.ID], m.num[newer.ID])
+	// Delete A and restart TUI (Session 2 sees only [B, C]).
+	m2 := sample(t)
+	m2.jobs = map[string]*jobState{}
+	m2.known = map[string]domain.Job{}
+	m2.num = map[string]int{}
+	m2.nums = 0
+	m2.printed = map[string]bool{}
+	m2.onSnapshot(client.DownloadList{Downloads: []domain.Job{third, second}})
+	out2 := stripANSI(m2.jobTable([]domain.Job{third, second}))
+
+	// Stable short IDs stay identical after deleting A and restarting.
+	if m2.ref(second.ID) != "bbb222" || m2.ref(third.ID) != "ccc333" {
+		t.Fatalf("short refs changed after delete+restart: B=%q C=%q", m2.ref(second.ID), m2.ref(third.ID))
 	}
-	if !strings.Contains(out, "111111") || !strings.Contains(out, "222222") {
-		t.Errorf("jobTable missing stable short job IDs:\n%s", out)
+	if !strings.Contains(out2, "bbb222") || !strings.Contains(out2, "ccc333") || strings.Contains(out2, "#2") {
+		t.Fatalf("session 2 jobTable should show stable short IDs without shifting #N:\n%s", out2)
 	}
-	if got := m.jobRef("111111"); got != older.ID {
-		t.Errorf("jobRef(111111) = %q, want %q", got, older.ID)
+	// Stable short ID still resolves to B.
+	if got, ok, errMsg := m2.resolveJobRef("bbb222"); !ok || got != second.ID {
+		t.Fatalf("resolveJobRef(bbb222) = (%q, %v, %q), want %q", got, ok, errMsg, second.ID)
+	}
+	// Bare positional numbers ("2", "#2") MUST NOT silently redirect to C!
+	for _, shifted := range []string{"2", "#2", "1", "#1"} {
+		if got, ok, _ := m2.resolveJobRef(shifted); ok {
+			t.Fatalf("resolveJobRef(%q) = %q after delete+restart; positional numbers must be refused to prevent mis-targeting", shifted, got)
+		}
+	}
+}
+
+func TestStaleRemoveCheckDoesNotOverwriteActiveConfirmTarget(t *testing.T) {
+	t.Parallel()
+	var deletedID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletedID = strings.TrimPrefix(r.URL.Path, "/api/v1/downloads/")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	m := sample(t)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.c = c
+
+	jobA := domain.Job{ID: "job_aaaaaa1111111111", Status: domain.JobCompleted, Title: "Album A"}
+	jobB := domain.Job{ID: "job_bbbbbb2222222222", Status: domain.JobCompleted, Title: "Album B"}
+	m.rememberJob(jobB) // B is known; A is unknown (requires async checkJobForRemove).
+
+	// 1. User runs /remove aaaaaa11 -> triggers async lookup (gen=g1, removeGen=r1).
+	m.input.SetValue("/remove aaaaaa1111111111")
+	m.enter()
+	staleReqGen, staleRemoveGen := m.reqGen, m.removeGen
+	if m.panel != panelNone {
+		t.Fatalf("async /remove opened panel prematurely: %v", m.panel)
+	}
+
+	// 2. Before A's response returns, user runs /remove bbbbbb22 -> opens panelConfirm for B.
+	m.input.SetValue("/remove bbbbbb")
+	m.enter()
+	if m.panel != panelConfirm || m.confirm.id != jobB.ID {
+		t.Fatalf("expected panelConfirm for %s, got panel=%v id=%q", jobB.ID, m.panel, m.confirm.id)
+	}
+
+	// 3. Stale response for A arrives out of order -> MUST be ignored!
+	m.update(removeCheckMsg{
+		gen:       staleReqGen,
+		removeGen: staleRemoveGen,
+		targetID:  jobA.ID,
+		job:       jobA,
+	})
+	if m.panel != panelConfirm || m.confirm.id != jobB.ID {
+		t.Fatalf("stale removeCheckMsg overwrote confirm target: panel=%v id=%q, want %s", m.panel, m.confirm.id, jobB.ID)
+	}
+
+	// 4. Confirming with 'y' MUST delete B, NEVER A.
+	cmd := m.onKey(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if cmd == nil {
+		t.Fatal("confirm 'y' returned nil cmd")
+	}
+	_ = cmd()
+	if deletedID != jobB.ID {
+		t.Fatalf("deleted %q, want %q (stale A must never be deleted)", deletedID, jobB.ID)
+	}
+}
+
+func TestStalePendingSnapshotDoesNotWipeNewPlaceholderOrStopPolling(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"items":[]}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	m := sample(t)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.c = c
+
+	// 1. An earlier background pending fetch (gen=1) and /jobs request (pendingGen=1) are in flight.
+	m.requestPending(true)
+	staleGen := m.pendingGen
+	jobsReqGen := m.read("reading jobs")
+
+	// 2. User submits a pending song -> placeholder recorded, pendingGen incremented (> staleGen), polling ticks start.
+	m.Update(submitMsg{batch: domain.BatchSubmitResponse{
+		Accepted: 1,
+		Results: []domain.SubmitResult{{
+			URL:       "https://music.apple.com/us/song/idol/1680872726",
+			Status:    domain.SubmitPending,
+			PendingID: 42,
+		}},
+	}})
+	if m.activePendingCount() != 1 || !m.pendingTicking {
+		t.Fatalf("after submitMsg: activePending=%d ticking=%v, want 1 and true", m.activePendingCount(), m.pendingTicking)
+	}
+
+	// 3. Stale empty pendingMsg (gen=staleGen) and stale empty jobsMsg arrive out of order -> MUST NOT overwrite placeholder!
+	m.Update(pendingMsg{gen: staleGen, items: nil})
+	m.Update(jobsMsg{gen: jobsReqGen, pendingGen: staleGen, jobs: nil, pending: nil, hasPending: true})
+	if m.activePendingCount() != 1 {
+		t.Fatalf("stale snapshot wiped pending placeholder: pending=%+v", m.pending)
+	}
+
+	// 4. pendingTickMsg must keep polling alive rather than stopping.
+	m.Update(pendingTickMsg{})
+	if !m.pendingTicking {
+		t.Fatal("pendingTicking stopped after stale empty snapshot")
+	}
+
+	// 5. Current-generation pendingMsg updates state cleanly.
+	m.Update(pendingMsg{gen: m.pendingGen, items: []domain.PendingAdd{{ID: 42, Kind: domain.PendingSong, CatalogID: "1680872726", State: domain.PendingAddPending}}})
+	if len(m.pending) != 1 || m.pending[0].ID != 42 {
+		t.Fatalf("fresh pendingMsg not applied: %+v", m.pending)
+	}
+}
+
+func TestItemStateCoversEveryItemStatusIncludingUnavailable(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		status      domain.ItemStatus
+		wantFull    string
+		wantCompact string
+	}{
+		{domain.ItemQueued, "Queued", "Queued"},
+		{domain.ItemResolving, "Resolving", "Resolv"},
+		{domain.ItemWaitingDownload, "Waiting", "Wait"},
+		{domain.ItemDownloading, "Downloading", "DL"},
+		{domain.ItemWaitingDecrypt, "Waiting to decrypt", "Wait"},
+		{domain.ItemDecrypting, "Decrypting", "Dec"},
+		{domain.ItemRemuxing, "Remuxing", "Remux"},
+		{domain.ItemTagging, "Tagging", "Tag"},
+		{domain.ItemSaving, "Saving", "Save"},
+		{domain.ItemCompleted, "✓ Saved", "✓ Saved"},
+		{domain.ItemSkipped, "On disk", "On disk"},
+		{domain.ItemFailed, "✗ Failed", "✗ Failed"},
+		{domain.ItemUnavailable, "Unavailable", "Unavail"},
+		{domain.ItemCancelled, "Cancelled", "Cancel"},
+	}
+	for _, tc := range cases {
+		it := domain.JobItem{Status: tc.status}
+		if got := itemState(it); got != tc.wantFull {
+			t.Errorf("itemState(%s) = %q, want %q", tc.status, got, tc.wantFull)
+		}
+		gotCompact := compactItemState(it)
+		if gotCompact != tc.wantCompact {
+			t.Errorf("compactItemState(%s) = %q, want %q", tc.status, gotCompact, tc.wantCompact)
+		}
+		if lipgloss.Width(gotCompact) > 9 {
+			t.Errorf("compactItemState(%s) = %q exceeds 9-col narrow budget", tc.status, gotCompact)
+		}
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -80,6 +79,7 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 		switch key {
 		case "y", "Y":
 			id, ref := m.confirm.id, m.ref(m.confirm.id)
+			m.confirm = struct{ prompt, id string }{}
 			m.panel = panelNone
 			return m.do("removing", func(ctx context.Context) (string, error) {
 				q := url.Values{"record": {"true"}}
@@ -87,8 +87,10 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 				return "removed " + ref, err
 			})
 		case "n", "N", "esc", "enter":
+			ref := m.ref(m.confirm.id)
+			m.confirm = struct{ prompt, id string }{}
 			m.panel = panelNone
-			text := m.reply("kept " + m.ref(m.confirm.id))
+			text := m.reply("kept " + ref)
 			return m.println(func(int) string { return text })
 		}
 		return nil
@@ -224,6 +226,9 @@ func (m *model) closePanel() {
 	if m.panel == panelLogin {
 		m.endLogin()
 	}
+	m.removeGen++
+	m.removeTarget = ""
+	m.confirm = struct{ prompt, id string }{}
 	m.panel, m.preview, m.links, m.res, m.ask, m.priority, m.queue = panelNone, nil, nil, nil, nil, nil, nil
 }
 
@@ -316,6 +321,7 @@ func (m *model) enter() tea.Cmd {
 	m.histPos = len(m.history)
 	you := m.you(unescape(line))
 	echo := m.println(func(int) string { return you })
+	m.dropRead()
 	m.closePanel()
 	if strings.HasPrefix(line, "/") {
 		return tea.Sequence(echo, m.command(line))
@@ -337,6 +343,8 @@ func (m *model) read(busy string) int {
 // dropRead forgets the read in flight: its answer arrives under an old gen
 // and goes unread.
 func (m *model) dropRead() {
+	m.removeGen++
+	m.removeTarget = ""
 	if m.reading {
 		m.reqGen++
 		m.reading, m.busy = false, ""
@@ -411,25 +419,21 @@ func validJobRefToken(raw string) bool {
 	return true
 }
 
-// jobRef resolves what a person typed for a job: its session number, with or
-// without #, or the start of its ID.
+// jobRef resolves what a person typed for a job: a full job ID or an
+// unambiguous stable short job ID prefix (never a shifting positional #N).
 func (m *model) jobRef(ref string) string {
 	id, _, _ := m.resolveJobRef(ref)
 	return id
 }
 
 func (m *model) resolveJobRef(raw string) (string, bool, string) {
+	if strings.HasPrefix(raw, "#") {
+		return "", false, fmt.Sprintf("positional numbers (%s) are not used because they shift across deletes/restarts; use a stable short job ID from /jobs", raw)
+	}
 	if !validJobRefToken(raw) {
 		return "", false, fmt.Sprintf("invalid job reference %q; use /jobs to list job IDs", raw)
 	}
-	ref := strings.TrimPrefix(raw, "#")
-	if n, err := strconv.Atoi(ref); err == nil && len(ref) <= 4 {
-		for id, k := range m.num {
-			if k == n {
-				return id, true, ""
-			}
-		}
-	}
+	ref := raw
 	knownIDs := map[string]bool{}
 	for id := range m.num {
 		knownIDs[id] = true
@@ -450,6 +454,10 @@ func (m *model) resolveJobRef(raw string) (string, bool, string) {
 	if knownIDs[prefixed] {
 		return prefixed, true, ""
 	}
+	trimmed := strings.TrimPrefix(ref, "job_")
+	if len(trimmed) < 4 {
+		return "", false, fmt.Sprintf("job reference %q is too short (use at least 4 characters of a stable job ID from /jobs)", raw)
+	}
 	var matches []string
 	for id := range knownIDs {
 		if strings.HasPrefix(id, ref) || strings.HasPrefix(id, prefixed) {
@@ -467,14 +475,10 @@ func (m *model) resolveJobRef(raw string) (string, bool, string) {
 
 func (m *model) confirmRemovePrompt(id string) string {
 	label := m.ref(id)
-	if sid := shortID(id); sid != "" && label != sid {
-		label += " (" + sid
-		if j, ok := m.known[id]; ok {
-			if name := jobName(j); name != "" {
-				label += ", " + trunc(name, 28)
-			}
+	if j, ok := m.known[id]; ok {
+		if name := jobName(j); name != "" {
+			label += " (" + trunc(name, 28) + ")"
 		}
-		label += ")"
 	}
 	return "delete the records of " + label + "? the files stay on disk"
 }
@@ -516,7 +520,7 @@ func (m *model) command(line string) tea.Cmd {
 		m.busy = "queueing"
 		return submit(m.ctx, m.c, links, nil)
 	case "/jobs":
-		return listJobs(m.ctx, m.c, m.read("reading jobs"), client.ListQuery{Limit: 10})
+		return listJobs(m.ctx, m.c, m.read("reading jobs"), m.pendingGen, client.ListQuery{Limit: 10})
 	case "/library":
 		return m.do("reading the library", func(ctx context.Context) (string, error) {
 			l, err := m.c.LibraryAlbums(ctx, client.RecordQuery{Query: arg, Limit: 10})
@@ -550,17 +554,22 @@ func (m *model) command(line string) tea.Cmd {
 			return m.say("usage: /remove <job>")
 		}
 		if st := m.jobs[id]; st != nil && !st.job.Status.IsTerminal() {
-			return m.say(m.ref(id) + " has not finished; /cancel " + strings.TrimPrefix(m.ref(id), "#") + " stops it")
+			ref := m.ref(id)
+			return m.say(ref + " has not finished; /cancel " + ref + " stops it")
 		}
 		if j, known := m.known[id]; known {
 			if !j.Status.IsTerminal() {
-				return m.say(m.ref(id) + " has not finished; /cancel " + strings.TrimPrefix(m.ref(id), "#") + " stops it")
+				ref := m.ref(id)
+				return m.say(ref + " has not finished; /cancel " + ref + " stops it")
 			}
+			m.dropRead()
 			m.confirm.id, m.confirm.prompt = id, m.confirmRemovePrompt(id)
 			m.panel = panelConfirm
 			return nil
 		}
-		return checkJobForRemove(m.ctx, m.c, m.read("checking job"), id)
+		m.removeGen++
+		m.removeTarget = id
+		return checkJobForRemove(m.ctx, m.c, m.read("checking job"), m.removeGen, id)
 	case "/copy":
 		id, errMsg, ok := needJob()
 		if !ok {

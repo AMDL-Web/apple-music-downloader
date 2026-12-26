@@ -66,19 +66,23 @@ type (
 	}
 	jobsMsg struct {
 		gen        int
+		pendingGen int
 		jobs       []domain.Job
 		pending    []domain.PendingAdd
 		hasPending bool
 		err        error
 	}
 	pendingMsg struct {
+		gen   int
 		items []domain.PendingAdd
 		err   error
 	}
 	removeCheckMsg struct {
-		gen int
-		job domain.Job
-		err error
+		gen       int
+		removeGen int
+		targetID  string
+		job       domain.Job
+		err       error
 	}
 	loginMsg struct {
 		status, loginID string
@@ -306,7 +310,7 @@ func submit(ctx context.Context, c *client.Client, urls []string, o *config.Down
 	}
 }
 
-func listJobs(ctx context.Context, c *client.Client, gen int, q client.ListQuery) tea.Cmd {
+func listJobs(ctx context.Context, c *client.Client, gen, pendingGen int, q client.ListQuery) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
@@ -321,11 +325,11 @@ func listJobs(ctx context.Context, c *client.Client, gen int, q client.ListQuery
 		go func() { defer wg.Done(); l, listErr = c.Downloads(ctx, q) }()
 		go func() { defer wg.Done(); pend, pendErr = c.PendingAdds(ctx) }()
 		wg.Wait()
-		return jobsMsg{gen: gen, jobs: l.Downloads, pending: pend, hasPending: pendErr == nil, err: listErr}
+		return jobsMsg{gen: gen, pendingGen: pendingGen, jobs: l.Downloads, pending: pend, hasPending: pendErr == nil, err: listErr}
 	}
 }
 
-func fetchPending(ctx context.Context, c *client.Client) tea.Cmd {
+func fetchPending(ctx context.Context, c *client.Client, gen int) tea.Cmd {
 	if c == nil {
 		return nil
 	}
@@ -333,16 +337,16 @@ func fetchPending(ctx context.Context, c *client.Client) tea.Cmd {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		items, err := c.PendingAdds(ctx)
-		return pendingMsg{items: items, err: err}
+		return pendingMsg{gen: gen, items: items, err: err}
 	}
 }
 
-func checkJobForRemove(ctx context.Context, c *client.Client, gen int, id string) tea.Cmd {
+func checkJobForRemove(ctx context.Context, c *client.Client, gen, removeGen int, id string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		d, err := c.Download(ctx, id)
-		return removeCheckMsg{gen: gen, job: d.Job, err: err}
+		return removeCheckMsg{gen: gen, removeGen: removeGen, targetID: id, job: d.Job, err: err}
 	}
 }
 
