@@ -183,21 +183,31 @@ func (t *pendingTracker) markPending(p domain.PendingAdd) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if existing := t.entries[p.ID]; existing != nil {
-		// Duplicate submit reusing the same in-flight pending_id while still
-		// resolving must preserve already-recorded resources, job_ids, and
-		// waiting watches so concurrent resolution never loses tracked items.
-		if existing.status == domain.PendingStatusResolving &&
-			(existing.kind == "" || existing.kind == p.Kind) &&
-			(existing.catalogID == "" || existing.catalogID == p.CatalogID) {
-			if p.Kind != "" {
-				existing.kind = p.Kind
+		switch existing.status {
+		case domain.PendingStatusResolving:
+			// Duplicate submit reusing the same in-flight pending_id while still
+			// resolving must preserve already-recorded resources, job_ids, and
+			// waiting watches so concurrent resolution never loses tracked items.
+			if (existing.kind == "" || existing.kind == p.Kind) &&
+				(existing.catalogID == "" || existing.catalogID == p.CatalogID) {
+				if p.Kind != "" {
+					existing.kind = p.Kind
+				}
+				if p.CatalogID != "" {
+					existing.catalogID = p.CatalogID
+				}
+				existing.errText = ""
+				existing.updatedAt = time.Now().UTC()
+				t.removeFromHistoryLocked(existing)
+				return
 			}
-			if p.CatalogID != "" {
-				existing.catalogID = p.CatalogID
-			}
-			existing.errText = ""
-			existing.updatedAt = time.Now().UTC()
-			t.removeFromHistoryLocked(existing)
+		case domain.PendingStatusQueuedForPicker,
+			domain.PendingStatusJobCreated,
+			domain.PendingStatusCompleted,
+			domain.PendingStatusRemoved:
+			// Pending IDs are AUTOINCREMENT and rows are deleted before reaching
+			// these states; never regress an already-progressed entry back to
+			// resolving or wipe its recorded jobs/watches.
 			return
 		}
 		t.clearWatchesLocked(p.ID, existing)
@@ -313,7 +323,7 @@ func jobMatchesPendingWatch(job domain.Job, w pendingRecordWatch) bool {
 		if plan.Planned {
 			matched := false
 			for _, slot := range plan.Slots {
-				if slot.SongID == w.songID {
+				if slot.SongID == w.songID && (slot.Slot == "" || slot.Slot == domain.SlotMain) {
 					matched = true
 					break
 				}

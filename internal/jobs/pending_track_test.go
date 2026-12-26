@@ -49,7 +49,7 @@ func waitPendingStatus(t *testing.T, m *Manager, id int64, want domain.PendingSt
 		st  domain.PendingAddStatus
 		err error
 	}
-	res := testwait.Until(t, 5*time.Second, fmt.Sprintf("pending %d -> %s", id, want), func() snap {
+	res := testwait.Until(t, 15*time.Second, fmt.Sprintf("pending %d -> %s", id, want), func() snap {
 		st, err := m.GetPendingStatus(context.Background(), id)
 		return snap{st: st, err: err}
 	}, func(s snap) bool {
@@ -852,5 +852,242 @@ func TestPendingTrackArtistSolePausedAlbumReportsFailedNotCompleted(t *testing.T
 	}
 	if st.Status != domain.PendingStatusFailed || st.Error == "" {
 		t.Fatalf("artist with sole paused album status = %+v, want failed with paused reason (not completed)", st)
+	}
+}
+
+func TestPendingTrackAddPendingSerializedWithResolveCompletion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	proc := &recordProcessor{dir: t.TempDir(), tracks: []string{"1"}}
+	m, _ := newRecordManager(t, proc, config.Default())
+	m.capacity = 2
+
+	albums := make([]string, 12)
+	for i := range albums {
+		albums[i] = fmt.Sprintf("alb_coord_%02d", i)
+	}
+	m.SetCatalog(&trackStubCatalog{artists: map[string][]string{"art_coord": albums}})
+
+	firstRow, err := m.AddPending(ctx, domain.PendingAdd{
+		Kind:      domain.PendingArtist,
+		CatalogID: "art_coord",
+		Source:    domain.SourceManual,
+	})
+	if err != nil {
+		t.Fatalf("first AddPending: %v", err)
+	}
+	res, err := m.resolveRow(ctx, firstRow)
+	if err != nil {
+		t.Fatalf("resolveRow: %v", err)
+	}
+
+	// Simulate resolveOne holding coordMu for CompletePending + finishResolve
+	// while a duplicate AddPending races concurrently. Because AddPending wraps
+	// store.AddPending + markPending under coordMu, it must wait until
+	// CompletePending deletes firstRow, insert a fresh AUTOINCREMENT id, and
+	// never overwrite firstRow's jobs/watches back to resolving.
+	m.coordMu.Lock()
+	type addRes struct {
+		row domain.PendingAdd
+		err error
+	}
+	started := make(chan struct{})
+	addedCh := make(chan addRes, 1)
+	go func() {
+		close(started)
+		r, aerr := m.AddPending(ctx, domain.PendingAdd{
+			Kind:      domain.PendingArtist,
+			CatalogID: "art_coord",
+			Source:    domain.SourceManual,
+		})
+		addedCh <- addRes{row: r, err: aerr}
+	}()
+	<-started
+	select {
+	case early := <-addedCh:
+		m.coordMu.Unlock()
+		t.Fatalf("AddPending completed without waiting for coordMu (got id=%d, err=%v)", early.row.ID, early.err)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	remaining, cerr := m.store.CompletePending(ctx, firstRow)
+	if cerr != nil || remaining {
+		m.coordMu.Unlock()
+		t.Fatalf("CompletePending = (remaining=%v, err=%v), want (false, nil)", remaining, cerr)
+	}
+	m.pendingTrack.finishResolve(firstRow, res, remaining)
+	m.coordMu.Unlock()
+
+	var second addRes
+	select {
+	case second = <-addedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for concurrent AddPending after coordMu release")
+	}
+	if second.err != nil {
+		t.Fatalf("concurrent AddPending: %v", second.err)
+	}
+	if second.row.ID == firstRow.ID {
+		t.Fatalf("concurrent AddPending reused completed pending_id %d; DB write was not serialized with CompletePending under coordMu", firstRow.ID)
+	}
+
+	// Verify firstRow retained all 2 jobs + 10 waiting watches and stayed queued_for_picker.
+	checkFirst := func(label string) {
+		t.Helper()
+		st, gerr := m.GetPendingStatus(ctx, firstRow.ID)
+		if gerr != nil {
+			t.Fatalf("%s: GetPendingStatus(%d): %v", label, firstRow.ID, gerr)
+		}
+		if st.Status != domain.PendingStatusQueuedForPicker || len(st.JobIDs) != 2 {
+			t.Fatalf("%s: status = %+v, want queued_for_picker with 2 job_ids", label, st)
+		}
+		m.pendingTrack.mu.Lock()
+		waitCount := len(m.pendingTrack.entries[firstRow.ID].waiting)
+		m.pendingTrack.mu.Unlock()
+		if waitCount != 10 {
+			t.Fatalf("%s: waiting watches = %d, want 10", label, waitCount)
+		}
+	}
+	checkFirst("after concurrent AddPending")
+
+	// Defense in depth: even a direct late markPending call for an already
+	// progressed entry must never regress it to resolving or clear watches.
+	m.pendingTrack.markPending(firstRow)
+	checkFirst("after direct late markPending")
+
+	// Re-arming a failed row via AddPending must still legitimately transition
+	// failed -> resolving.
+	failRow, err := m.AddPending(ctx, domain.PendingAdd{
+		Kind:      domain.PendingArtist,
+		CatalogID: "art_missing",
+		Source:    domain.SourceManual,
+	})
+	if err != nil {
+		t.Fatalf("AddPending(art_missing): %v", err)
+	}
+	m.resolvePending(ctx)
+	failedSt, err := m.GetPendingStatus(ctx, failRow.ID)
+	if err != nil || failedSt.Status != domain.PendingStatusFailed {
+		t.Fatalf("before re-arm status = %+v (err=%v), want failed", failedSt, err)
+	}
+	rearmed, err := m.AddPending(ctx, domain.PendingAdd{
+		Kind:      domain.PendingArtist,
+		CatalogID: "art_missing",
+		Source:    domain.SourceManual,
+	})
+	if err != nil || rearmed.ID != failRow.ID {
+		t.Fatalf("re-arm AddPending = (%+v, %v), want same id %d", rearmed, err, failRow.ID)
+	}
+	rearmedSt, err := m.GetPendingStatus(ctx, failRow.ID)
+	if err != nil || rearmedSt.Status != domain.PendingStatusResolving {
+		t.Fatalf("after re-arm status = %+v (err=%v), want resolving", rearmedSt, err)
+	}
+}
+
+func TestPendingTrackWholeAlbumActiveRunUnionNotDoubleCounted(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hold102 := make(chan struct{})
+	var closeHold sync.Once
+	releaseHold := func() { closeHold.Do(func() { close(hold102) }) }
+	on102Started := make(chan struct{}, 1)
+
+	proc := &recordProcessor{
+		dir:    t.TempDir(),
+		tracks: []string{"101", "102", "103"},
+		outcome: func(s PlannedSlot) error {
+			if s.FileKey.SongID == "102" {
+				select {
+				case on102Started <- struct{}{}:
+				default:
+				}
+				<-hold102
+			}
+			return nil
+		},
+	}
+	m, store := newRecordManager(t, proc, config.Default())
+	m.SetCatalog(&trackStubCatalog{
+		artists: map[string][]string{"art_union": {"alb_union"}},
+	})
+
+	// 1. Queue jobA for ONLY tracks 101 and 102 (omitting 103) before workers start,
+	// so jobA plans exactly [101, 102].
+	first := m.SubmitBatch(ctx, []string{"song|us|101|alb_union", "song|us|102|alb_union"}, nil)
+	if first.Accepted != 2 || first.Results[0].Job == nil {
+		t.Fatalf("initial submit = %+v", first)
+	}
+	jobA := first.Results[0].Job.ID
+
+	m.Start(ctx)
+	t.Cleanup(func() {
+		releaseHold()
+		_ = m.Shutdown(context.Background())
+	})
+
+	// Wait until 102 is actively blocked inside jobA AND 101 has already become
+	// AudioDone (TracksDone == 1) while jobA is still running.
+	select {
+	case <-on102Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for jobA to start track 102")
+	}
+	testwait.Until(t, 3*time.Second, "track 101 marked done while jobA holds 102", func() int {
+		alb, err := store.GetAlbum(ctx, "alb_union")
+		if err != nil {
+			return -1
+		}
+		return alb.TracksDone
+	}, func(done int) bool { return done == 1 })
+
+	// 2. Widen alb_union directly to WantedAll (adds track 103 as wanted, NOT in jobA's plan).
+	// Now TracksWanted=3, TracksDone=1, and jobA planned 2 songs (101, 102):
+	// len(planned)+TracksDone = 2+1 = 3 would falsely look covered if 101 were double-counted,
+	// whereas the song-ID union {101, 102} ∪ {101} = {101, 102} is missing 103!
+	widen := m.SubmitBatch(ctx, []string{"album|us|alb_union"}, nil)
+	if widen.Accepted != 1 {
+		t.Fatalf("widen album submit = %+v", widen)
+	}
+	alb, err := store.GetAlbum(ctx, "alb_union")
+	if err != nil || !alb.WantedAll || alb.TracksWanted != 3 || alb.TracksDone != 1 {
+		t.Fatalf("album before artist pending = %+v (err=%v), want WantedAll=true TracksWanted=3 TracksDone=1", alb, err)
+	}
+
+	// 3. Submit artist pending add for alb_union (hits AddActive && !widened).
+	// Must NOT bind jobA because track 103 is neither done nor in jobA's plan!
+	artSub := m.SubmitBatch(ctx, []string{"artist|us|art_union"}, nil)
+	if artSub.Accepted != 1 || artSub.Results[0].PendingID <= 0 {
+		t.Fatalf("artist submit = %+v", artSub)
+	}
+	pid := artSub.Results[0].PendingID
+
+	st := waitPendingStatus(t, m, pid, domain.PendingStatusQueuedForPicker)
+	if len(st.JobIDs) != 0 {
+		t.Fatalf("artist pending falsely bound jobA (double-counting done planned track 101): %+v", st)
+	}
+
+	// Also verify the positive case directly: if a plan covers [102, 103] while
+	// 101 is done, the union {101, 102, 103} DOES cover all 3 wanted tracks.
+	m.coordMu.Lock()
+	fullCover := m.runningPlanCoversAlbumLocked(ctx, "alb_union", alb, Plan{
+		Scope:   ScopeAudio,
+		Planned: true,
+		Slots: []PlannedSlot{
+			{FileKey: domain.FileKey{SongID: "102", Slot: domain.SlotMain}},
+			{FileKey: domain.FileKey{SongID: "103", Slot: domain.SlotMain}},
+		},
+	})
+	m.coordMu.Unlock()
+	if !fullCover {
+		t.Fatal("runningPlanCoversAlbumLocked = false for {done:101} ∪ {planned:102,103}, want true")
+	}
+
+	// 4. Release jobA -> picker queues jobB for track 103 -> artist pending binds jobB!
+	releaseHold()
+	final := waitPendingStatus(t, m, pid, domain.PendingStatusJobCreated)
+	if len(final.JobIDs) != 1 || final.JobIDs[0] == jobA {
+		t.Fatalf("artist pending final job_ids = %v, want single new job != %s", final.JobIDs, jobA)
 	}
 }

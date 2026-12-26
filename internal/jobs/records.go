@@ -290,13 +290,7 @@ func (m *Manager) addAlbumTracked(ctx context.Context, add db.AlbumAdd, trigger 
 		coversTarget := jobMatchesPendingWatch(job, pendingRecordWatch{songID: watchSongID})
 		if coversTarget && add.WantedAll && job.Status == domain.JobRunning {
 			if plan, perr := ParsePlan(job); perr == nil && plan.Planned {
-				plannedSongs := make(map[string]struct{}, len(plan.Slots))
-				for _, slot := range plan.Slots {
-					plannedSongs[slot.SongID] = struct{}{}
-				}
-				if len(plannedSongs)+after.TracksDone < after.TracksWanted {
-					coversTarget = false
-				}
+				coversTarget = m.runningPlanCoversAlbumLocked(ctx, add.ID, after, plan)
 			}
 		}
 		if !coversTarget {
@@ -315,6 +309,47 @@ func (m *Manager) addAlbumTracked(ctx context.Context, add db.AlbumAdd, trigger 
 		}
 	}
 	return outcome, job, nil
+}
+
+// runningPlanCoversAlbumLocked reports whether the union of main-slot songs
+// already done and main-slot songs in plan.Slots covers every wanted available
+// track of albumID. Computing the union by song ID avoids double-counting a
+// planned track that has already finished during the running job.
+// Caller holds coordMu.
+func (m *Manager) runningPlanCoversAlbumLocked(ctx context.Context, albumID string, after domain.Album, plan Plan) bool {
+	tracks, err := m.store.ListAlbumTracks(ctx, albumID)
+	if err != nil {
+		return false
+	}
+	states, err := m.store.AlbumTrackStates(ctx, albumID)
+	if err != nil {
+		return false
+	}
+	covered := make(map[string]struct{}, len(plan.Slots)+len(states))
+	for _, slot := range plan.Slots {
+		if slot.SongID != "" && (slot.Slot == "" || slot.Slot == domain.SlotMain) {
+			covered[slot.SongID] = struct{}{}
+		}
+	}
+	for songID, state := range states {
+		if state == domain.AudioDone {
+			covered[songID] = struct{}{}
+		}
+	}
+	wantedCount := 0
+	for _, tr := range tracks {
+		if !tr.Wanted || tr.Availability != domain.Available {
+			continue
+		}
+		if states[tr.SongID] == domain.AudioUnavailable {
+			continue
+		}
+		wantedCount++
+		if _, ok := covered[tr.SongID]; !ok {
+			return false
+		}
+	}
+	return wantedCount >= after.TracksWanted
 }
 
 // rearmLocked sets the failed, given-up and missing slots of a record the

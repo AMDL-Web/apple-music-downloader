@@ -455,11 +455,14 @@ func (m *Manager) AddPending(ctx context.Context, p domain.PendingAdd) (domain.P
 	if p.AddedAt.IsZero() {
 		p.AddedAt = time.Now().UTC()
 	}
+	m.coordMu.Lock()
 	stored, err := m.store.AddPending(ctx, p)
 	if err != nil {
+		m.coordMu.Unlock()
 		return stored, err
 	}
 	m.pendingTrack.markPending(stored)
+	m.coordMu.Unlock()
 	m.resolveWake.broadcast()
 	return stored, nil
 }
@@ -475,7 +478,10 @@ func (m *Manager) AddPendingBatch(ctx context.Context, adds []domain.PendingAdd)
 			adds[i].AddedAt = now
 		}
 	}
-	if err := m.store.AddPendingBatch(ctx, adds); err != nil {
+	m.coordMu.Lock()
+	err := m.store.AddPendingBatch(ctx, adds)
+	m.coordMu.Unlock()
+	if err != nil {
 		return err
 	}
 	m.resolveWake.broadcast()
@@ -484,7 +490,9 @@ func (m *Manager) AddPendingBatch(ctx context.Context, adds []domain.PendingAdd)
 
 // RetryPending re-arms a failed pending add and wakes the resolver.
 func (m *Manager) RetryPending(ctx context.Context, id int64) error {
+	m.coordMu.Lock()
 	if err := m.store.RetryPending(ctx, id); err != nil {
+		m.coordMu.Unlock()
 		return err
 	}
 	var p *domain.PendingAdd
@@ -492,6 +500,7 @@ func (m *Manager) RetryPending(ctx context.Context, id int64) error {
 		p = &row
 	}
 	m.pendingTrack.markRetry(id, p)
+	m.coordMu.Unlock()
 	m.resolveWake.broadcast()
 	return nil
 }
