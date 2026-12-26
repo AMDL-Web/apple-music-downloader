@@ -500,83 +500,90 @@ func TestGuardedMediaDialerHappyEyeballsIPv4Fallback(t *testing.T) {
 
 	t.Run("blackholed IPv6 falls back to IPv4 after fallback delay and cancels IPv6", func(t *testing.T) {
 		t.Parallel()
-		v6Canceled := make(chan struct{}, 1)
-		var (
-			mu     sync.Mutex
-			dialed []string
-		)
-		dial := newGuardedMediaDialContext(
-			5*time.Second,
-			25*time.Millisecond,
-			func(_ context.Context, _ string) ([]netip.Addr, error) {
-				return []netip.Addr{
-					netip.MustParseAddr("2001:4860:4860::8888"),
-					netip.MustParseAddr("93.184.216.34"),
-				}, nil
-			},
-			func(ctx context.Context, _, addr string) (net.Conn, error) {
-				mu.Lock()
-				dialed = append(dialed, addr)
-				mu.Unlock()
-				if strings.HasPrefix(addr, "[2001:4860:4860::8888]") {
-					<-ctx.Done()
-					v6Canceled <- struct{}{}
-					return nil, ctx.Err()
-				}
-				c1, c2 := net.Pipe()
-				_ = c2.Close()
-				return c1, nil
-			},
-		)
+		synctest.Test(t, func(t *testing.T) {
+			const fallbackDelay = 25 * time.Millisecond
+			v6Canceled := make(chan struct{}, 1)
+			var (
+				mu     sync.Mutex
+				dialed []string
+			)
+			dial := newGuardedMediaDialContext(
+				5*time.Second,
+				fallbackDelay,
+				func(_ context.Context, _ string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("2001:4860:4860::8888"),
+						netip.MustParseAddr("93.184.216.34"),
+					}, nil
+				},
+				func(ctx context.Context, _, addr string) (net.Conn, error) {
+					mu.Lock()
+					dialed = append(dialed, addr)
+					mu.Unlock()
+					if strings.HasPrefix(addr, "[2001:4860:4860::8888]") {
+						<-ctx.Done()
+						v6Canceled <- struct{}{}
+						return nil, ctx.Err()
+					}
+					c1, c2 := net.Pipe()
+					_ = c2.Close()
+					return c1, nil
+				},
+			)
 
-		start := time.Now()
-		conn, err := dial(t.Context(), "tcp", "aod.itunes.apple.com:443")
-		elapsed := time.Since(start)
-		if err != nil {
-			t.Fatalf("dial failed: %v", err)
-		}
-		_ = conn.Close()
-		if elapsed > time.Second {
-			t.Fatalf("Happy Eyeballs fallback took %v, want << 1s", elapsed)
-		}
-		select {
-		case <-v6Canceled:
-		case <-time.After(time.Second):
-			t.Fatal("blackholed IPv6 attempt was not canceled after IPv4 won")
-		}
-		mu.Lock()
-		gotDialed := append([]string(nil), dialed...)
-		mu.Unlock()
-		if len(gotDialed) != 2 || gotDialed[0] != "[2001:4860:4860::8888]:443" || gotDialed[1] != "93.184.216.34:443" {
-			t.Fatalf("dialed = %v, want v6 then v4", gotDialed)
-		}
+			start := time.Now()
+			conn, err := dial(t.Context(), "tcp", "aod.itunes.apple.com:443")
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("dial failed: %v", err)
+			}
+			_ = conn.Close()
+			if elapsed != fallbackDelay {
+				t.Fatalf("Happy Eyeballs fallback took %v, want %v", elapsed, fallbackDelay)
+			}
+			synctest.Wait()
+			select {
+			case <-v6Canceled:
+			default:
+				t.Fatal("blackholed IPv6 attempt was not canceled after IPv4 won")
+			}
+			mu.Lock()
+			gotDialed := append([]string(nil), dialed...)
+			mu.Unlock()
+			if len(gotDialed) != 2 || gotDialed[0] != "[2001:4860:4860::8888]:443" || gotDialed[1] != "93.184.216.34:443" {
+				t.Fatalf("dialed = %v, want v6 then v4", gotDialed)
+			}
+		})
 	})
 
 	t.Run("unified dial deadline bounds multiple blackholed addresses", func(t *testing.T) {
 		t.Parallel()
-		dial := newGuardedMediaDialContext(
-			120*time.Millisecond,
-			20*time.Millisecond,
-			func(_ context.Context, _ string) ([]netip.Addr, error) {
-				return []netip.Addr{
-					netip.MustParseAddr("2001:4860:4860::8888"),
-					netip.MustParseAddr("2001:4860:4860::8844"),
-					netip.MustParseAddr("93.184.216.34"),
-				}, nil
-			},
-			func(ctx context.Context, _, _ string) (net.Conn, error) {
-				<-ctx.Done()
-				return nil, ctx.Err()
-			},
-		)
-		start := time.Now()
-		_, err := dial(t.Context(), "tcp", "aod.itunes.apple.com:443")
-		elapsed := time.Since(start)
-		if err == nil {
-			t.Fatal("expected deadline error")
-		}
-		if elapsed > 600*time.Millisecond {
-			t.Fatalf("unified deadline exceeded: elapsed=%v", elapsed)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			const dialTimeout = 120 * time.Millisecond
+			dial := newGuardedMediaDialContext(
+				dialTimeout,
+				20*time.Millisecond,
+				func(_ context.Context, _ string) ([]netip.Addr, error) {
+					return []netip.Addr{
+						netip.MustParseAddr("2001:4860:4860::8888"),
+						netip.MustParseAddr("2001:4860:4860::8844"),
+						netip.MustParseAddr("93.184.216.34"),
+					}, nil
+				},
+				func(ctx context.Context, _, _ string) (net.Conn, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+			)
+			start := time.Now()
+			_, err := dial(t.Context(), "tcp", "aod.itunes.apple.com:443")
+			elapsed := time.Since(start)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+			}
+			if elapsed != dialTimeout {
+				t.Fatalf("unified deadline elapsed = %v, want %v", elapsed, dialTimeout)
+			}
+		})
 	})
 }
