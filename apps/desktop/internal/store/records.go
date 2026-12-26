@@ -611,6 +611,19 @@ func (s *Store) ResetWithReplaceSlots(ref domain.ResourceRef, songs, codecs []st
 	go func() {
 		job, err := c.ResetRecord(ctx, ref.Kind, ref.ID, r)
 		s.postEpoch(ctx, epoch, func() {
+			// An older server rejects the confirmation field. Never retry an
+			// unbounded reset, even when the confirmed set was empty.
+			var api *client.APIError
+			if r.ReplaceSlots != nil && errors.As(err, &api) {
+				switch {
+				case api.Code == "overwrite_changed":
+					s.setNoticeFormat(locales.DownloadOverwriteChanged, NoticeError)
+					return
+				case api.Code == "invalid_request" && strings.Contains(api.Message, `unknown field "replace_slots"`):
+					s.setNoticeFormat(locales.DownloadOverwriteNeedsUpgrade, NoticeError)
+					return
+				}
+			}
 			switch {
 			case err != nil:
 				s.setNotice(Reason(err), true)
