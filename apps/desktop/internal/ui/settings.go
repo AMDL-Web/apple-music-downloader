@@ -401,21 +401,12 @@ func (a *App) settingsPadX() float32 {
 	return max(settingsCompactPad, settingsPad-max(0, regularWidth-a.pageWidth())/2)
 }
 
-// settingsNavW keeps full 196 DIP Settings sub-navigation across desktop panes
-// (>=780 DIP, including 1024px windows with the sidebar open) and gently
-// narrows down to 172 DIP on tighter tablet widths (<=732 DIP) at slope 0.5 so
-// the content column width stays strictly monotonically non-decreasing.
-func (a *App) settingsNavW() float32 {
-	const narrowNav, rampStart = float32(172), float32(732)
-	return min(float32(settingsNavWidth), max(narrowNav, narrowNav+(a.pageWidth()-rampStart)*0.5))
-}
-
 func (a *App) settingsWidth() float32 {
 	if a.isPhone() {
 		return max(0, a.pageWidth()-2*mobileSettingsPadX)
 	}
 	pad := a.settingsPadX()
-	return min(max(a.pageWidth()-a.settingsNavW()-2*pad, 320), settingsMaxWidth)
+	return min(max(a.pageWidth()-settingsNavWidth-2*pad, 320), settingsMaxWidth)
 }
 
 func (a *App) settings() {
@@ -951,37 +942,38 @@ func (a *App) settingsPageForHost(p settingsPage) settingsPage {
 }
 
 func (a *App) settingsNavigation(available func() bool) {
+	c := ui.Current()
 	navSt := a.scrollState("settings-nav")
 	// The extent changes on resize and when a connection adds sections.
 	// Isolate it from the scroll offset so users can still browse the index.
 	navExtent := ui.NewMemo(navSt.MaxY)
 	pageSel := ui.NewSelector(a.set.pageSig)
-	// These labels sit directly over the wallpaper. Strengthen just their
-	// ink instead of covering the page with a second dimming layer.
+	bpMemo := ui.NewMemo(func() wallpaperBackdropPalette {
+		return a.wallpaperBackdropPalette(c)
+	})
+	// These labels sit directly over the wallpaper. Strengthen or invert just
+	// their ink instead of covering the page with a second dimming slab.
 	idle := ui.NewMemo(func() style.Color {
+		bp := bpMemo.Get()
+		if bp.inverted {
+			return bp.muted
+		}
 		if a.tokens().HasWallpaper {
 			return adaptiveInk.Fg.Alpha(0.9)
 		}
 		return adaptiveInk.Muted
 	})
 	const navPadTop, navPadBottom float32 = 4, 12
-	c := ui.Current()
-	navCol := ui.Column().Style(
-		style.Width(func() style.Length { return style.Px(a.settingsNavW()) }),
+	ui.Column().Style(
+		style.Width(settingsNavWidth),
 		style.NoShrink(true),
-		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
-		style.Dynamic(func() style.Attr {
-			_ = a.sig.revThemes.Get()
-			_ = a.sig.revThemeDraft.Get()
-			if ThemeHasWallpaperFor(a.activeThemeDef(), a.isDark(c)) {
-				return style.Background(adaptiveInk.SidebarBg)
-			}
-			return style.Attr{}
-		}),
-	)
-	a.glassSurface(navCol)
-	navCol.Children(func() {
-		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
+		style.BorderColor(func() style.Color { return bpMemo.Get().line }),
+		style.BorderWidth(0, 1, 0, 0),
+	).Children(func() {
+		ui.Text(locales.NavSettings()).Style(
+			style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650),
+			style.TextColor(func() style.Color { return bpMemo.Get().fg }),
+		)
 		ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			nav := ui.ScrollView().Key("settings-nav").Style(
 				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
@@ -997,7 +989,7 @@ func (a *App) settingsNavigation(available func() bool) {
 						}
 						for _, p := range group.pages {
 							if a.showSettingsPage(p) {
-								a.settingsNavItem(nav, navSt, pageSel, navExtent, idle.Get, a.settingsPageForHost(p))
+								a.settingsNavItem(nav, navSt, pageSel, navExtent, idle.Get, bpMemo.Get, a.settingsPageForHost(p))
 							}
 						}
 					})
@@ -1252,38 +1244,70 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 		sec.Style(style.Overflow(style.Clip), style.NoShrink(true))
 	}
 	sec.Children(func() {
+		c := ui.Current()
+		bpMemo := ui.NewMemo(func() wallpaperBackdropPalette {
+			return a.wallpaperBackdropPalette(c)
+		})
 		ui.Row().Style(style.Height(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
-			a.wallpaperHeadingPill(func() {
-				ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
-				head := display(p.label(), 20).Role(ui.RoleHeading).Level(1).TabStop(false).Style(style.SingleLine(true))
-				f.secHeads[p.id] = head
-				ui.OnCleanup(func() {
-					if cur, ok := f.secHeads[p.id]; ok && cur == head {
-						delete(f.secHeads, p.id)
-					}
-				})
-				if f.focusSection == p.id && f.focusSectionKey {
-					c := ui.Current()
-					wantSeq := f.focusSectionSeq
-					f.focusSection = ""
-					f.focusSectionKey = false
-					afterNextFrame(func() {
-						if a.inputSeq != wantSeq || a.Screen != ScreenSettings || (c != nil && c.FocusInOverlay()) {
-							return
-						}
-						if head.Valid() {
-							head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
-						}
-					})
+			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(func() style.Color { return bpMemo.Get().muted }))
+			head := display(p.label(), 20).Role(ui.RoleHeading).Level(1).TabStop(false).Style(
+				style.SingleLine(true),
+				style.TextColor(func() style.Color { return bpMemo.Get().fg }),
+			)
+			f.secHeads[p.id] = head
+			ui.OnCleanup(func() {
+				if cur, ok := f.secHeads[p.id]; ok && cur == head {
+					delete(f.secHeads, p.id)
 				}
 			})
+			if f.focusSection == p.id && f.focusSectionKey {
+				wantSeq := f.focusSectionSeq
+				f.focusSection = ""
+				f.focusSectionKey = false
+				afterNextFrame(func() {
+					if a.inputSeq != wantSeq || a.Screen != ScreenSettings || (c != nil && c.FocusInOverlay()) {
+						return
+					}
+					if head.Valid() {
+						head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+					}
+				})
+			}
 			if p.id == "connection" && !a.BrowserConsole && a.BrowserDemo == nil {
 				ui.Show(func() bool {
 					_ = a.sig.appRuntime.Get()
 					return a.Settings.Mode != ""
 				}, func() {
 					ui.Box().Style(style.Grow(1))
-					btn := button(buttonGhost, locales.SettingsSetupChecks(), nil)
+					btn := ui.ButtonBase().Group().Style(
+						stBtnGhost,
+						style.Dynamic(func() style.Attr {
+							bp := bpMemo.Get()
+							if !bp.inverted {
+								return style.Attr{}
+							}
+							return style.Of(
+								style.Hover(style.Background(bp.hoverBg)),
+								style.Pressed(style.Background(bp.activeBg)),
+							)
+						}),
+					)
+					btn.Children(func() {
+						ui.Text(locales.SettingsSetupChecks()).Style(
+							style.FontSize(12.5), style.FontWeight(500), style.SingleLine(true),
+							style.Dynamic(func() style.Attr {
+								bp := bpMemo.Get()
+								if !bp.inverted {
+									return stGhostChildInk
+								}
+								return style.Of(
+									style.TextColor(bp.muted),
+									style.GroupHover(style.TextColor(bp.fg)),
+									style.GroupPressed(style.TextColor(bp.fg)),
+								)
+							}),
+						)
+					})
 					a.bindReturnFocus("setup-checks", btn)
 					btn.OnClick(func() {
 						a.rememberSetupReturn("setup-checks", btn.FocusVisible())
@@ -1491,7 +1515,7 @@ func (a *App) sectionAtScroll(yNow, maxY float32) string {
 	return cur
 }
 
-func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, p settingsPage) {
+func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, bp func() wallpaperBackdropPalette, p settingsPage) {
 	f := &a.set
 	title := p.label()
 	active := func() bool {
@@ -1501,8 +1525,13 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(9),
 		style.Radius(radiusControl), style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
-		style.When(active, style.Background(adaptiveInk.Raise)),
-		style.When(func() bool { return !active() }, style.Hover(style.Background(adaptiveInk.Track))),
+		style.Dynamic(func() style.Attr {
+			pal := bp()
+			if active() {
+				return style.Background(pal.activeBg)
+			}
+			return style.Hover(style.Background(pal.hoverBg))
+		}),
 	)
 	// A deep link or a scroll of the main pane can select a row well
 	// outside a short navigation pane. Keep it clear of edge fades while
@@ -1586,7 +1615,7 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 	})
 	col := func() style.Color {
 		if active() {
-			return adaptiveInk.Fg
+			return bp().fg
 		}
 		return idle()
 	}
@@ -1597,7 +1626,12 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 		return 500
 	}
 	it.Children(func() {
-		ui.Icon(p.icon).Style(style.FontSize(15), style.TextColor(idle), style.When(active, style.TextColor(adaptiveInk.Accent)))
+		ui.Icon(p.icon).Style(style.FontSize(15), style.TextColor(func() style.Color {
+			if active() {
+				return bp().accent
+			}
+			return idle()
+		}))
 		ui.Text(title).Style(style.FontSize(13), style.FontWeight(weight), style.TextColor(col), style.Grow(1), style.SingleLine(true))
 		type navMarkKey struct {
 			ic  *ui.SVG

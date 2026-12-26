@@ -153,13 +153,6 @@ func (a *App) pickAccountForDeviceIssue(j *store.Job, acctHint string) (client.A
 	return client.Account{}, false
 }
 
-// accountStackedRows reports whether account rows should stack switches onto a
-// second line (phone or narrow tablet settings panes < 600 DIP) so the account
-// name, region badge, and status chips never truncate essential storefront info.
-func (a *App) accountStackedRows() bool {
-	return a.isPhone() || a.settingsWidth() < 600
-}
-
 // accountList is the wrapper's accounts, the default first: each with its
 // state, its library sync and Apple library switches, and in its menu Make
 // default and Remove. canToggleAdd offers Add account / Cancel sign-in, which
@@ -219,7 +212,7 @@ func (a *App) accountList(canToggleAdd func() bool) {
 							a.startAccountBundleImport()
 						})
 					})
-					ui.Show(func() bool { return !a.accountStackedRows() }, func() {
+					ui.Show(func() bool { return !a.isPhone() }, func() {
 						ui.Spacer()
 						for _, h := range []struct{ title, tip string }{
 							{locales.AccountLibrarySync(), locales.AccountLibrarySyncTip()},
@@ -347,18 +340,6 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 		}
 	})
 	labelMemo := item.Select(func(acc *accountSnap) string { return accountSnapLabel(*acc) })
-	displayNameMemo := item.Select(func(acc *accountSnap) string {
-		if acc.Name != "" {
-			return acc.Name
-		}
-		return accountSnapLabel(*acc)
-	})
-	regionChipMemo := item.Select(func(acc *accountSnap) string {
-		if acc.Name == "" || acc.Region == "" {
-			return ""
-		}
-		return region.Name(acc.Region)
-	})
 	monoIDMemo := item.Select(func(acc *accountSnap) bool { return acc.Name == "" && acc.Region == "" })
 	isDefaultMemo := item.Select(func(acc *accountSnap) bool { return acc.IsDefaultRow })
 	subInfoMemo := item.Select(func(acc *accountSnap) struct {
@@ -396,7 +377,7 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 	}
 	renderIdentity := func(statusFn func() (style.Color, string, style.Color), wrap bool) {
 		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center), style.Wrap(wrap)).Children(func() {
-			ui.Text(displayNameMemo.Get).Style(
+			ui.Text(labelMemo.Get).Style(
 				style.FontSize(13), style.FontWeight(600),
 				style.TextColor(func() style.Color {
 					_, _, fg := statusFn()
@@ -410,11 +391,6 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 					return style.Of()
 				}),
 			)
-			ui.DynamicOn(regionChipMemo.Get, func(reg string) {
-				if reg != "" {
-					chip(reg, adaptiveInk.Muted).Style(style.NoShrink(true), style.Background(adaptiveInk.Wash))
-				}
-			})
 			ui.Show(isDefaultMemo.Get, func() {
 				chip(locales.AccountDefault(), adaptiveInk.Accent).Style(style.NoShrink(true), style.Background(adaptiveInk.AccentSoft))
 			})
@@ -617,8 +593,8 @@ func (a *App) accountListRow(item *ui.Store[accountSnap], canAdd func() bool) {
 		st := statusKeyMemo.Get()
 		return accountStatusVisual(st.state, st.enabled, st.locked, st.deviceLimitReached, st.needsLogin)
 	}
-	ui.DynamicOn(a.accountStackedRows, func(stacked bool) {
-		if stacked {
+	ui.DynamicOn(a.isPhone, func(phone bool) {
+		if phone {
 			ui.Column().Key("account-"+id).Style(style.Width(style.Fill), style.Padding(12, 0), style.Gap(10)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
 					renderStatusDot(statusFn)

@@ -358,14 +358,13 @@ const (
 
 // Notice is a short message about an action's outcome.
 type Notice struct {
-	Text        string
-	Format      func() string
-	Locale      string
-	Error       bool
-	Kind        NoticeKind
-	ErrKind     ErrorKind
-	SyncLibrary bool
-	At          time.Time
+	Text    string
+	Format  func() string
+	Locale  string
+	Error   bool
+	Kind    NoticeKind
+	ErrKind ErrorKind
+	At      time.Time
 }
 
 // New returns an empty store. post runs a function on the UI thread and
@@ -958,15 +957,6 @@ func (s *Store) setNoticeFormat(format func() string, kind NoticeKind) {
 		text = format()
 	}
 	s.Notice = Notice{Text: text, Format: format, Locale: locales.Current(), Error: kind == NoticeError, Kind: kind, At: s.now()}
-	s.markDirty(DirtyNotice)
-}
-
-func (s *Store) setLibrarySyncNotice(format func() string) {
-	text := ""
-	if format != nil {
-		text = format()
-	}
-	s.Notice = Notice{Text: text, Format: format, Locale: locales.Current(), Kind: NoticePending, SyncLibrary: true, At: s.now()}
 	s.markDirty(DirtyNotice)
 }
 

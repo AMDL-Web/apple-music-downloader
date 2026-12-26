@@ -507,17 +507,27 @@ func TestAstraR5LocaleSwitchPermanentlyClearsStaticToastNoResurrection(t *testin
 	}
 }
 
-// TestWallpaperHeadingPillOnlyOnWallpaper verifies that bare Settings section
-// headings receive a dark frosted readability capsule over extreme white
-// wallpapers (keeping contrast crisp at 15% dim) while remaining 100% bare
-// typography with zero extra box/padding on non-wallpaper themes.
-func TestWallpaperHeadingPillOnlyOnWallpaper(t *testing.T) {
+// TestWallpaperAdaptiveBareInkAndBorderlessTopFeather verifies Plan A:
+//  1. Non-wallpaper themes render bare typography with zero top-edge feather.
+//  2. Extreme pure-white 15%-dim dark wallpaper flips bare Settings typography
+//     to crisp dark charcoal (>= 4.5:1) with ZERO isolated heading pills, ZERO
+//     Settings sub-nav background slab (eliminating the 52px top bar seam), and
+//     a borderless full-main-width top-edge linear feather protecting top-right
+//     window controls.
+//  3. Legible wallpapers such as Light Album Glass over a dark cover neither
+//     invert bare ink nor paint any top-edge feather.
+func TestWallpaperAdaptiveBareInkAndBorderlessTopFeather(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
 	whitePNG := encodeSolidPNG(t, color.RGBA{255, 255, 255, 255})
+	blackPNG := encodeSolidPNG(t, color.RGBA{10, 10, 14, 255})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
+		if strings.Contains(r.URL.Path, "black") {
+			_, _ = w.Write(blackPNG)
+			return
+		}
 		_, _ = w.Write(whitePNG)
 	}))
 	t.Cleanup(srv.Close)
@@ -536,7 +546,7 @@ func TestWallpaperHeadingPillOnlyOnWallpaper(t *testing.T) {
 	tt.Frame()
 
 	// 1. Default non-wallpaper theme: heading and top-right window-controls slot
-	// sit directly on Ground with zero pill box.
+	// sit directly on Ground with zero pill box or top feather.
 	hNode, ok := tt.AccessByRole(ui.RoleHeading, locales.SettingsNavAppearance())
 	if !ok {
 		t.Fatalf("heading %q not found on default theme", locales.SettingsNavAppearance())
@@ -544,20 +554,20 @@ func TestWallpaperHeadingPillOnlyOnWallpaper(t *testing.T) {
 	defaultBg := testPixel(t, tt, int(hNode.Bounds.X+hNode.Bounds.W+4), int(hNode.Bounds.Y+hNode.Bounds.H/2))
 	canvasBg := testPixel(t, tt, int(hNode.Bounds.X+hNode.Bounds.W+80), int(hNode.Bounds.Y+hNode.Bounds.H/2))
 	if defaultBg != canvasBg {
-		t.Fatalf("non-wallpaper theme painted unexpected pill behind section heading: near=%v canvas=%v", defaultBg, canvasBg)
+		t.Fatalf("non-wallpaper theme painted unexpected box behind section heading: near=%v canvas=%v", defaultBg, canvasBg)
 	}
 	defaultWinCtrlPx := testPixel(t, tt, 1280-56, 26)
 	if defaultWinCtrlPx != canvasBg {
-		t.Fatalf("non-wallpaper theme painted unexpected pill behind window controls: ctrl=%v canvas=%v", defaultWinCtrlPx, canvasBg)
+		t.Fatalf("non-wallpaper theme painted unexpected scrim behind window controls: ctrl=%v canvas=%v", defaultWinCtrlPx, canvasBg)
 	}
 
-	// 2. Extreme pure-white wallpaper at 15% dim: heading AND top-right window
-	// controls get dark frosted pills significantly darker than the bright wallpaper.
+	// 2. Extreme pure-white wallpaper at 15% dim on Dark mode:
+	// bare ink flips to high-contrast charcoal, zero pills/slabs, borderless top feather.
 	blur0 := float32(0)
 	dim15 := float32(0.15)
 	card78 := float32(0.78)
 	th := BuiltinThemeByID("default").Clone()
-	th.ID = "extreme-white-heading-test"
+	th.ID = "extreme-white-plan-a-test"
 	th.DarkBackground = &themes.Background{
 		Mode: "image", ImageURL: srv.URL + "/white.png",
 		Blur: &blur0, Dim: &dim15, CardOpacity: &card78,
@@ -568,30 +578,81 @@ func TestWallpaperHeadingPillOnlyOnWallpaper(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Advance(40 * time.Millisecond)
-		if testPixel(t, tt, 620, 44).R > 180 {
+		if testPixel(t, tt, 620, 90).R > 180 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	tt.Advance(120 * time.Millisecond)
 
+	bp := a.wallpaperBackdropPalette(a.uiCtx())
+	if !bp.inverted {
+		t.Fatalf("expected bare typography palette to invert on pure-white 15%%-dim dark wallpaper")
+	}
+	effCanvas, _, okEff := a.wallpaperEffectiveCanvasColor(&th, true, style.Color{})
+	if !okEff {
+		t.Fatal("expected decoded wallpaper effective canvas color")
+	}
+	if ratio := Contrast(bp.fg, effCanvas); ratio < 4.5 {
+		t.Fatalf("inverted bare heading ink contrast = %.2f < 4.5 (fg=%v canvas=%v)", ratio, bp.fg, effCanvas)
+	}
+
 	hNodeWall, ok := tt.AccessByRole(ui.RoleHeading, locales.SettingsNavAppearance())
 	if !ok {
 		t.Fatalf("heading %q not found on wallpaper theme", locales.SettingsNavAppearance())
 	}
-	// Sample inside the pill right next to the heading text (within the 14px right padding)
-	// vs bare bright wallpaper further right.
-	pillPx := testPixel(t, tt, int(hNodeWall.Bounds.X+hNodeWall.Bounds.W+6), int(hNodeWall.Bounds.Y+hNodeWall.Bounds.H/2))
+	// No isolated heading pill: pixel immediately next to heading matches bare wallpaper.
+	nearHeadPx := testPixel(t, tt, int(hNodeWall.Bounds.X+hNodeWall.Bounds.W+6), int(hNodeWall.Bounds.Y+hNodeWall.Bounds.H/2))
 	wallPx := testPixel(t, tt, int(hNodeWall.Bounds.X+hNodeWall.Bounds.W+80), int(hNodeWall.Bounds.Y+hNodeWall.Bounds.H/2))
 	if wallPx.R < 180 {
 		t.Fatalf("white wallpaper did not render brightly at canvas probe: wallPx=%v", wallPx)
 	}
-	if int(wallPx.R)-int(pillPx.R) < 100 || pillPx.R > 95 {
-		t.Fatalf("section heading pill did not protect readability over pure-white 15%%-dim wallpaper: pillPx=%v wallPx=%v", pillPx, wallPx)
+	if absInt(int(nearHeadPx.R)-int(wallPx.R)) > 12 {
+		t.Fatalf("unexpected pill/box painted behind bare section heading: near=%v wall=%v", nearHeadPx, wallPx)
 	}
-	winCtrlPx := testPixel(t, tt, 1280-56, 26)
-	if int(wallPx.R)-int(winCtrlPx.R) < 100 || winCtrlPx.R > 95 {
-		t.Fatalf("window controls scrim did not protect top-right controls over pure-white 15%%-dim wallpaper: ctrl=%v wall=%v", winCtrlPx, wallPx)
+
+	// No Settings sub-navigation background slab (no 52px top seam): empty area
+	// inside settings sub-nav matches bare wallpaper brightness.
+	subNavPx := testPixel(t, tt, int(sidebarWidth+settingsNavWidth-14), 76)
+	if absInt(int(subNavPx.R)-int(wallPx.R)) > 16 {
+		t.Fatalf("settings sub-navigation still paints an opaque slab instead of bare canvas: subNav=%v wall=%v", subNavPx, wallPx)
+	}
+
+	// Borderless top-edge linear feather spans uniformly across the main pane
+	// (same darkness at center x=620 and top-right controls x=1224, no pill cutoff)
+	// and lifts white window-control contrast >= 4.5:1 while fading completely by y=76.
+	topRightPx := testPixel(t, tt, 1280-56, 26)
+	topMidPx := testPixel(t, tt, 620, 26)
+	if absInt(int(topRightPx.R)-int(topMidPx.R)) > 8 {
+		t.Fatalf("top-edge feather is not borderless full-width (pill cutoff detected): right=%v mid=%v", topRightPx, topMidPx)
+	}
+	ctrlRatio := Contrast(style.Hex("#eef0f7"), style.RGB(topRightPx.R, topRightPx.G, topRightPx.B))
+	if ctrlRatio < 4.5 {
+		t.Fatalf("top-edge feather contrast behind white window controls = %.2f < 4.5 (px=%v)", ctrlRatio, topRightPx)
+	}
+	belowFeatherPx := testPixel(t, tt, 1280-56, 76)
+	if absInt(int(belowFeatherPx.R)-int(wallPx.R)) > 8 {
+		t.Fatalf("top-edge feather did not fade cleanly to 0 below title bar: below=%v wall=%v", belowFeatherPx, wallPx)
+	}
+
+	// 3. Light Album Glass over a dark cover: adaptive veil keeps canvas bright
+	// so bare dark text stays native (no inversion) and top-edge feather is OFF.
+	a.Theme = "light"
+	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	a.Store.Jobs = []*store.Job{{
+		Job: domain.Job{ID: "job-dark-killa", Status: domain.JobCompleted, ArtworkURL: srv.URL + "/black-{w}x{h}.png"},
+	}}
+	a.SyncStore()
+	tt.SetDark(false)
+	for range 20 {
+		tt.Advance(30 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+	if bpLight := a.wallpaperBackdropPalette(a.uiCtx()); bpLight.inverted {
+		t.Fatalf("Light Album Glass unexpectedly triggered bare-ink inversion: %+v", bpLight)
+	}
+	if spLight := a.wallpaperTopEdgeFeatherSpec(a.uiCtx()); spLight.active {
+		t.Fatalf("Light Album Glass unexpectedly painted top-edge feather: %+v", spLight)
 	}
 }
 

@@ -2,15 +2,20 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/png"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/player/spatial"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/playerstate"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -128,23 +133,24 @@ func TestCommit2LightBackdropAndStatusOrbs(t *testing.T) {
 	}
 }
 
-func TestCommit2DarkToastSurfaceCenteringAndSyncSuppression(t *testing.T) {
+func TestCommit2DarkTooltipSurfaceAndOriginalToastBehavior(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	// Dark-mode toast surface is elevated charcoal (not bright near-white) with
-	// WCAG >= 4.5:1 ink contrast.
+	// 11b: Dark-mode tooltip surface stays elevated charcoal (not glaring white)
+	// with WCAG >= 4.5:1 ink contrast.
 	darkTheme := themeFromTokens(&DarkTokens, 0)
-	bg := darkTheme.Resolve(adaptiveInk.ToastBg)
-	fg := darkTheme.Resolve(adaptiveInk.ToastFg)
+	bg := darkTheme.Resolve(adaptiveInk.TooltipBg)
+	fg := darkTheme.Resolve(adaptiveInk.TooltipFg)
 	if luma := srgbLuminance(bg); luma > 0.25 {
-		t.Fatalf("dark toast background too bright (luma=%.3f, bg=%v)", luma, bg)
+		t.Fatalf("dark tooltip background too bright (luma=%.3f, bg=%v)", luma, bg)
 	}
 	if ratio := Contrast(fg, bg); ratio < 4.5 {
-		t.Fatalf("dark toast contrast %.2f < 4.5 (fg=%v bg=%v)", ratio, fg, bg)
+		t.Fatalf("dark tooltip contrast %.2f < 4.5 (fg=%v bg=%v)", ratio, fg, bg)
 	}
 
-	// Toast centers inside [sidebarWidth, windowWidth] when sidebar is open.
+	// 11: Toast uses original full-window centering (not shifted by sidebarWidth)
+	// and original Inverse Pill surface.
 	a, _ := newTestApp(remoteSettings())
 	a.Theme = "dark"
 	a.Store.ShowNotice("Centered toast check", false)
@@ -159,20 +165,18 @@ func TestCommit2DarkToastSurfaceCenteringAndSyncSuppression(t *testing.T) {
 	if !ok {
 		t.Fatal("toast text not rendered")
 	}
-	wantCenter := float32(sidebarWidth) + (1280-float32(sidebarWidth))/2
+	wantCenter := float32(1280) / 2
 	gotCenter := pill.X + pill.W/2
 	if abs32(gotCenter-wantCenter) > 24 {
-		t.Fatalf("toast not centered in main pane: center=%.1f want≈%.1f (pill=%v)", gotCenter, wantCenter, pill)
+		t.Fatalf("toast not centered across full window: center=%.1f want≈%.1f (pill=%v)", gotCenter, wantCenter, pill)
 	}
 
-	// Duplicate library-sync toast is suppressed on ScreenLibrary while syncing,
-	// and uses NoticePending (not completed checkmark) elsewhere.
+	// Library sync notice still shows normally on ScreenLibrary (no suppression).
 	a.Store.Notice = store.Notice{
-		Text:        locales.StoreSyncingLibrary(),
-		Format:      locales.StoreSyncingLibrary,
-		Kind:        store.NoticePending,
-		SyncLibrary: true,
-		At:          time.Now(),
+		Text:   locales.StoreSyncingLibrary(),
+		Format: locales.StoreSyncingLibrary,
+		Kind:   store.NoticeOK,
+		At:     time.Now(),
 	}
 	a.Store.Library.AppleSync = &client.AppleLibraryStatus{
 		Accounts: []client.AppleLibraryAccountStatus{{AccountID: "jp", Default: true, State: "running", Current: &client.AppleLibraryProgress{}}},
@@ -180,8 +184,145 @@ func TestCommit2DarkToastSurfaceCenteringAndSyncSuppression(t *testing.T) {
 	a.Go(ScreenLibrary)
 	a.SyncStore()
 	tt.Frame()
-	if tt.HasText(locales.StoreSyncingLibrary()) {
-		t.Fatal("duplicate syncing toast should be suppressed on ScreenLibrary while sync is running")
+	if !tt.HasText(locales.StoreSyncingLibrary()) {
+		t.Fatal("library sync toast should still display on ScreenLibrary")
+	}
+}
+
+func TestCommit2SpatialAndQualityPopoversCenteredOnTriggers(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.FlatBackdrop = true
+	p := NewPlayback()
+	a.Player = p
+	p.Available.Set(true)
+	curTuning := spatial.Tuning{HeightScale: 1}
+	curBin := spatial.BinauralOptions{Head: "D2", Room: spatial.RoomDry, Dynamics: true}
+	var curOrient spatial.Orientation
+	var curMix spatial.ObjectMix
+	p.Begin([]listening.Track{
+		{ID: "t1", Title: "SKINNY", Artist: "Billie Eilish", Album: "HIT ME HARD AND SOFT", Duration: 220 * time.Second},
+	}, listening.Start{})
+	p.Update(listening.Status{
+		ID:       "t1",
+		Playing:  true,
+		Codec:    "ec3",
+		Position: 30 * time.Second,
+		Duration: 220 * time.Second,
+		Volume:   0.72,
+		Signal:   playerstate.Signal{SampleRate: 48000, Bitrate: 768000, Quality: playerstate.SlotAtmosEC3, SpatialLayout: "binaural"},
+		Spatial: &playerstate.SpatialControl{
+			Scene: func() (spatial.SceneSnapshot, bool) {
+				snap := spatial.SceneSnapshot{
+					Frame:       1,
+					SampleRate:  48000,
+					Layout:      spatial.Binaural,
+					Objects:     1,
+					Dynamic:     1,
+					Tuning:      curTuning,
+					Orientation: curOrient,
+					Mix:         curMix,
+					Head:        curBin.Head,
+					Room:        curBin.Room,
+					Dynamics:    curBin.Dynamics,
+				}
+				snap.Object[0] = spatial.SceneObject{Index: 1, Active: true, RMS: 0.7, Audible: true}
+				return snap, true
+			},
+			SetInteractive:  func(bool) {},
+			SetOrientation:  func(o spatial.Orientation) error { curOrient = o; return nil },
+			HeadOrientation: func() spatial.Orientation { return curOrient },
+			SetObjectMix:    func(m spatial.ObjectMix) { curMix = m },
+			ObjectMix:       func() spatial.ObjectMix { return curMix },
+			SetTuning:       func(tu spatial.Tuning) error { curTuning = tu; return nil },
+			Tuning:          func() spatial.Tuning { return curTuning },
+			SetBinaural:     func(b spatial.BinauralOptions) error { curBin = b; return nil },
+			Binaural:        func() spatial.BinauralOptions { return curBin },
+			RecenterHead:    func() { curOrient = spatial.Orientation{} },
+		},
+	})
+	p.TrackStreams = func(ctx context.Context, tr listening.Track) ([]playerstate.TrackStream, error) {
+		return []playerstate.TrackStream{
+			{Slot: playerstate.SlotAtmosEC3, Codec: "ec3", BitRate: 768000, SampleRate: 48000},
+			{Slot: playerstate.SlotHiRes, Codec: "alac", BitDepth: 24, SampleRate: 96000},
+			{Slot: playerstate.SlotLossless, Codec: "alac", BitDepth: 16, SampleRate: 44100},
+			{Slot: playerstate.SlotHigh, Codec: "aac", BitRate: 256000, SampleRate: 44100},
+		}, nil
+	}
+	p.expanded.Set(true)
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Frame()
+
+	// 15b: Quality popover opens centered above the quality badge trigger on 1280x800.
+	var qBounds ui.Rect
+	foundQ := false
+	for _, info := range tt.AccessAll() {
+		if (info.Role == ui.RoleButton || info.Role == ui.RolePopUpButton) && !info.Offscreen && !info.Disabled && info.Bounds.W > 0 {
+			low := strings.ToLower(info.Name)
+			if (strings.Contains(low, "quality") || strings.Contains(low, "atmos") || strings.Contains(low, "dolby") || strings.Contains(low, "alac") || strings.Contains(low, "lossless")) && !strings.Contains(low, "spatial") {
+				qBounds = info.Bounds
+				foundQ = true
+				break
+			}
+		}
+	}
+	if !foundQ {
+		t.Fatalf("quality badge trigger not found on fullscreen player")
+	}
+	tt.ClickAt(qBounds.Center())
+	tt.Frame()
+	tt.Frame()
+	qMenuOpt, ok := tt.Find(locales.QualityHiRes())
+	if !ok {
+		qMenuOpt, ok = tt.Find(locales.QualityLossless())
+	}
+	if !ok {
+		t.Fatalf("quality popover menu options did not render: texts=%v", tt.Texts())
+	}
+	qTriggerCenter := float32(qBounds.X + qBounds.W/2)
+	qPopCenter := qMenuOpt.X + qMenuOpt.W/2
+	// Popover sits centered above trigger (not shifted to SideRight at x > trigger.Right).
+	if qMenuOpt.X > float32(qBounds.X+qBounds.W) {
+		t.Fatalf("quality popover shifted to right of trigger instead of centered above: opt=%v trigger=%v", qMenuOpt, qBounds)
+	}
+	if abs32(qPopCenter-qTriggerCenter) > 120 {
+		t.Fatalf("quality popover not centered over trigger on 1280x800: popCenter=%.1f triggerCenter=%.1f", qPopCenter, qTriggerCenter)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// 14: Spatial tuning popover opens centered above the Tuning button on 1280x800.
+	if err := tt.Click(locales.PlayerSpatial()); err != nil {
+		t.Fatalf("open spatial stage: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	tunBtn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialControls())
+	if !ok {
+		t.Fatalf("spatial tuning trigger %q not found", locales.PlayerSpatialControls())
+	}
+	tt.ClickAt(tunBtn.Bounds.Center())
+	tt.Frame()
+	tt.Frame()
+	tourBtn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialTour())
+	if !ok {
+		t.Fatalf("spatial tuning popover did not open (missing %q)", locales.PlayerSpatialTour())
+	}
+	resetBtn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerSpatialReset())
+	if !ok {
+		t.Fatalf("spatial tuning popover missing %q", locales.PlayerSpatialReset())
+	}
+	tunPopCenter := float32(tourBtn.Bounds.X+resetBtn.Bounds.X+resetBtn.Bounds.W) / 2
+	tunTriggerCenter := float32(tunBtn.Bounds.X + tunBtn.Bounds.W/2)
+	if abs32(tunPopCenter-tunTriggerCenter) > 24 {
+		t.Fatalf("spatial tuning popover not centered over trigger on 1280x800: popCenter=%.1f triggerCenter=%.1f", tunPopCenter, tunTriggerCenter)
 	}
 }
 

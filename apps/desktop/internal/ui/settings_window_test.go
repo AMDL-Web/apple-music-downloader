@@ -1273,7 +1273,7 @@ func TestSettingsNavJapaneseBadgeTooltip(t *testing.T) {
 		idle := ui.NewMemo(func() style.Color { return adaptiveInk.Muted })
 		ui.Box().Style(style.Padding(16), style.Width(420), style.Height(160)).Children(func() {
 			nav := ui.Column().Style(style.Width(func() style.Length { return style.Px(rowWSig.Get()) })).Children(func() {
-				isoApp.settingsNavItem(ui.Element{}, navSt, pageSel, navExtent, idle.Get, pg)
+				isoApp.settingsNavItem(ui.Element{}, navSt, pageSel, navExtent, idle.Get, defaultWallpaperBackdropPalette, pg)
 			})
 			_ = nav
 		})

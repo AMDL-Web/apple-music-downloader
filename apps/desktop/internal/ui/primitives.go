@@ -212,86 +212,58 @@ func insetWell(key any, extra ...style.Attr) ui.Element {
 	return withOptionalKey(ui.Column(), key).Style(attrs...)
 }
 
-// wallpaperHeadingPill wraps a bare section heading (icon + title) with a
-// subtle frosted capsule surface ONLY when a wallpaper is active on the
-// current appearance side, keeping non-wallpaper themes 100% bare typography
-// while preserving crisp readability over extreme bright/dark wallpapers.
-func (a *App) wallpaperHeadingPill(children func()) ui.Element {
-	c := ui.Current()
-	el := ui.Row().Style(
-		style.Gap(10), style.Align(style.Center), style.NoShrink(true),
-		style.Dynamic(func() style.Attr {
-			_ = a.sig.revThemes.Get()
-			_ = a.sig.revThemeDraft.Get()
-			if a.hasWallpaper(c) {
-				return style.Of(
-					style.Height(settingsHeadingHeight),
-					style.Padding(0, 14, 0, 10),
-					style.Radius(radiusFull),
-					style.Background(adaptiveInk.SidebarBg),
-					style.BorderWidth(1),
-					style.BorderColor(adaptiveInk.Line),
-				)
-			}
-			return style.Attr{}
-		}),
-	)
-	a.glassSurface(el)
-	el.Children(children)
-	return el
-}
-
-// wallpaperWindowControlsScrim paints a lightweight frosted backdrop behind
-// Linux/Windows right-aligned window control glyphs (—, □, ×) ONLY when a
-// custom/album wallpaper is active on the current appearance side and the
-// fullscreen player is closed, ensuring controls stay clearly legible over
-// extreme bright/dark low-dim wallpapers with zero change to solid themes.
-func (a *App) wallpaperWindowControlsScrim() {
+// wallpaperTopEdgeFeather paints a borderless, pill-free top-edge linear
+// gradient across the main canvas strip whenever an extreme low-contrast
+// wallpaper would drop native top-right window controls (—, □, ×) below 4.5:1
+// contrast. It renders nothing on solid themes or already-legible wallpapers
+// (including Light Album Glass).
+func (a *App) wallpaperTopEdgeFeather(sideWidth func() float32) {
 	c := ui.Current()
 	bar := c.TitleBar()
-	show := func() bool {
-		_ = a.sig.revThemes.Get()
-		_ = a.sig.revThemeDraft.Get()
-		return !a.isPhone() && !a.playerExpanded() && a.hasWallpaper(c) && bar.Get().Right > 0
-	}
-	ui.Show(show, func() {
-		el := ui.Box().Key("wallpaper-win-controls-scrim").PassThrough(true).Style(
+	specMemo := ui.NewMemo(func() wallpaperTopFeatherSpec {
+		if a.isPhone() || a.playerExpanded() || bar.Get().Right <= 0 {
+			return wallpaperTopFeatherSpec{}
+		}
+		return a.wallpaperTopEdgeFeatherSpec(c)
+	})
+	ui.Show(func() bool { return specMemo.Get().active }, func() {
+		el := ui.Box().Key("wallpaper-top-feather").PassThrough(true).Style(
 			style.Position(style.Absolute),
-			style.Background(adaptiveInk.SidebarBg),
-			style.BorderWidth(1),
-			style.BorderColor(adaptiveInk.Line),
-			style.Dynamic(func() style.Attr {
-				b := bar.Get()
-				h := max(float32(32), b.Height)
-				if b.ControlsRight > 0 {
-					// Floating Linux GTK controls centered vertically inside b.Height
-					// with symmetric horizontal margin b.ControlsRight.
-					pillH := min(h-8, float32(34))
-					top := max(float32(4), (h-pillH)/2)
-					pad := min(float32(6), max(float32(0), b.ControlsRight-4))
-					right := b.ControlsRight - pad
-					width := max(float32(36), b.Right-2*b.ControlsRight+2*pad)
-					return style.Of(
-						style.Top(top),
-						style.Right(right),
-						style.Width(width),
-						style.Height(pillH),
-						style.Radius(radiusFull),
-					)
+			style.Top(0),
+			style.Left(func() style.Length {
+				if sideWidth == nil || a.sig.screen.Get() == ScreenSetup {
+					return style.Px(0)
 				}
-				// Flush top-right caption buttons (Windows): rounded corner pill tucked
-				// neatly into the upper-right corner.
-				pillH := min(h, float32(40))
-				return style.Of(
-					style.Top(0),
-					style.Right(0),
-					style.Width(b.Right),
-					style.Height(pillH),
-					style.Radius(radiusControl),
-				)
+				return style.Px(sideWidth())
+			}),
+			style.Right(0),
+			style.Height(func() style.Length {
+				return style.Px(max(float32(64), bar.Get().Height+16))
 			}),
 		)
-		a.glassSurface(el)
+		el.Draw(func(p *ui.Painter, r ui.Rect) {
+			sp := specMemo.Peek()
+			if !sp.active || sp.peakAlpha <= 0 || r.W <= 0 || r.H <= 0 {
+				return
+			}
+			peak := sp.peakAlpha
+			p.FillGradient(r, ui.LinearGradient{
+				Angle: 180,
+				Stops: []ui.GradientStop{
+					{At: 0.00, Color: sp.tint.Alpha(peak)},
+					{At: 0.24, Color: sp.tint.Alpha(peak * 0.94)},
+					{At: 0.42, Color: sp.tint.Alpha(peak * 0.85)},
+					{At: 0.60, Color: sp.tint.Alpha(peak * 0.54)},
+					{At: 0.78, Color: sp.tint.Alpha(peak * 0.20)},
+					{At: 0.90, Color: sp.tint.Alpha(peak * 0.05)},
+					{At: 1.00, Color: sp.tint.Alpha(0)},
+				},
+			}, 0)
+		})
+		ui.Effect(func() {
+			_ = specMemo.Get()
+			el.Repaint()
+		})
 	})
 }
 

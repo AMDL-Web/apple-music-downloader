@@ -950,7 +950,7 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 				ui.Show(ec3Active, func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
 						spatialViewSegmented(stage.firstPerson)
-						a.spatialTuningPopover(stage, tuningOpen, headTrackOn, roomSig, dynSig, bottomChrome, func(room string) {
+						a.spatialTuningPopover(stage, tuningOpen, headTrackOn, roomSig, dynSig, func(room string) {
 							applyBinaural(headSig.Peek(), room, dynSig.Peek())
 						}, func(dyn bool) {
 							applyBinaural(headSig.Peek(), roomSig.Peek(), dyn)
@@ -1080,7 +1080,7 @@ func (a *App) spatialMiniTransport() {
 // spatialTuningPopover consolidates secondary spatial stage controls (Tour,
 // Walk, Focus, Height, Room externalization, Dynamics, Reset, and concise
 // gesture guide) into a single frosted Liquid Glass AMDL popover.
-func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[bool], headTrackOn *ui.Signal[bool], roomSig *ui.Signal[string], dynSig *ui.Signal[bool], dockAnchor ui.Element, onPickRoom func(string), onToggleDyn func(bool), pushTuning func(), resetAllPose func()) {
+func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[bool], headTrackOn *ui.Signal[bool], roomSig *ui.Signal[string], dynSig *ui.Signal[bool], onPickRoom func(string), onToggleDyn func(bool), pushTuning func(), resetAllPose func()) {
 	hasActiveTuning := func() bool {
 		return stage.tour.Get() || stage.walk.Get() || stage.focus.Get() > 0.01 || stage.height.Get() > 1.05 || roomSig.Get() != ""
 	}
@@ -1108,114 +1108,101 @@ func (a *App) spatialTuningPopover(stage *spatialStageState, open *ui.Signal[boo
 			)
 		})
 	})
-	ui.DynamicOn(func() bool {
-		return ui.Current().Size().Get().Width >= 1000
-	}, func(wide bool) {
-		anchor := trigger
-		place := ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 68, EdgeMargin: 16}
-		if wide && dockAnchor.Valid() {
-			// On wide spatial canvases, dock the tuning card flush to the
-			// trailing edge above the spectrum ribbon so the central "Rear"
-			// compass label and 3D listener stage stay completely unobstructed.
-			anchor = dockAnchor
-			place = ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 14, EdgeMargin: 20}
-		}
-		ui.PopoverBase(anchor, open, func(panel ui.Element) {
-			panel.Style(a.fadeMotion(fadeEnter))
-			card := ui.Column().Key("spatial-tuning-popover").Style(
-				s.Width(392), s.MaxWidth(func() s.Length { return s.Px(max(120, min(392, ui.Current().Size().Get().Width-24))) }), s.Padding(12), s.Gap(10), s.Radius(15),
-				s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.20)),
-				s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.34)}),
-				a.fadeMotion(fadeExit),
-			)
-			a.deckPopoverSurface(card)
-			card.Children(func() {
-				// Mode toggles row: Tour + Walk + (HeadTrack on narrow screens) + Reset.
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-					spatialPopoverToggle("spatial-tour", locales.PlayerSpatialTour(), stage.tour.Get, func() {
-						if !headTrackOn.Peek() {
-							stage.tour.Set(!stage.tour.Peek())
+	ui.PopoverBase(trigger, open, func(panel ui.Element) {
+		panel.Style(a.fadeMotion(fadeEnter))
+		card := ui.Column().Key("spatial-tuning-popover").Style(
+			s.Width(392), s.MaxWidth(func() s.Length { return s.Px(max(120, min(392, ui.Current().Size().Get().Width-24))) }), s.Padding(12), s.Gap(10), s.Radius(15),
+			s.BorderWidth(1), s.BorderColor(deckWhite.Alpha(.17)),
+			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.34)}),
+			a.fadeMotion(fadeExit),
+		)
+		a.deckPopoverSurface(card)
+		card.Children(func() {
+			// Mode toggles row: Tour + Walk + (HeadTrack on narrow screens) + Reset.
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+				spatialPopoverToggle("spatial-tour", locales.PlayerSpatialTour(), stage.tour.Get, func() {
+					if !headTrackOn.Peek() {
+						stage.tour.Set(!stage.tour.Peek())
+					}
+				})
+				spatialPopoverToggle("spatial-walk", locales.PlayerSpatialWalk(), stage.walk.Get, func() {
+					stage.walk.Set(!stage.walk.Peek())
+				})
+				ui.Show(func() bool {
+					sz := ui.Current().Size().Get()
+					if !(sz.Width < 700 || (sz.Width >= 700 && sz.Height < 500)) {
+						return false
+					}
+					ctrl := a.spatialControlLive()
+					return ctrl != nil && ctrl.HeadTrackSupported != nil && ctrl.HeadTrackSupported()
+				}, func() {
+					spatialPopoverToggle("spatial-headtrack-pop", locales.PlayerSpatialHeadTrack(), headTrackOn.Get, func() {
+						ctrl := a.spatialControl()
+						if ctrl == nil || ctrl.SetHeadTracking == nil {
+							return
+						}
+						next := !headTrackOn.Peek()
+						if err := ctrl.SetHeadTracking(next); err == nil {
+							headTrackOn.Set(next)
+							if next {
+								stage.tour.Set(false)
+							}
 						}
 					})
-					spatialPopoverToggle("spatial-walk", locales.PlayerSpatialWalk(), stage.walk.Get, func() {
-						stage.walk.Set(!stage.walk.Peek())
-					})
-					ui.Show(func() bool {
-						sz := ui.Current().Size().Get()
-						if !(sz.Width < 700 || (sz.Width >= 700 && sz.Height < 500)) {
-							return false
-						}
-						ctrl := a.spatialControlLive()
-						return ctrl != nil && ctrl.HeadTrackSupported != nil && ctrl.HeadTrackSupported()
-					}, func() {
-						spatialPopoverToggle("spatial-headtrack-pop", locales.PlayerSpatialHeadTrack(), headTrackOn.Get, func() {
-							ctrl := a.spatialControl()
-							if ctrl == nil || ctrl.SetHeadTracking == nil {
-								return
-							}
-							next := !headTrackOn.Peek()
-							if err := ctrl.SetHeadTracking(next); err == nil {
-								headTrackOn.Set(next)
-								if next {
-									stage.tour.Set(false)
-								}
-							}
-						})
-					})
-					ui.Spacer()
-					btn := ui.ButtonBase().Key("spatial-reset").Label(locales.PlayerSpatialReset()).OnClick(resetAllPose).Style(
-						s.Height(deckButton), s.Padding(0, 12), s.Radius(deckButton/2),
-						s.Background(deckWash), s.Align(s.Center), s.Justify(s.Center),
-						s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWhite.Alpha(.18))), s.Pressed(s.Opacity(.72)),
-						ui.Animate(deckTouch),
-					)
-					btn.Children(func() {
-						ui.Text(locales.PlayerSpatialReset()).Style(deckSegLabelSty, s.TextColor(deckWhite))
-					})
 				})
-				// Hairline divider.
-				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
-				// Focus & Height sliders (matching player_slider.go expanding-capsule style).
-				// Size the shared label column to fit both localized slider labels
-				// (e.g. Japanese "フォーカス") without truncation while keeping tracks aligned.
-				sliderLabelStyle := s.Of(s.FontSize(12), s.FontWeight(600), s.SingleLine(true))
-				sliderLabelW := func() float32 {
-					ctx := ui.Current()
-					_ = ctx.Locale()
-					w := max(
-						ctx.ShapeText(locales.PlayerSpatialFocus(), sliderLabelStyle, 0).Width,
-						ctx.ShapeText(locales.PlayerSpatialHeight(), sliderLabelStyle, 0).Width,
-					)
-					return max(44, float32(math.Ceil(float64(w)))+4)
-				}
-				spatialPopoverSlider("spatial-focus", locales.PlayerSpatialFocus(), sliderLabelW, stage.focus, 0, 1, 0.05, func(v float64) string {
-					return fmt.Sprintf("%.0f%%", v*100)
-				}, pushTuning)
-				spatialPopoverSlider("spatial-height", locales.PlayerSpatialHeight(), sliderLabelW, stage.height, 1.0, 3.0, 0.1, func(v float64) string {
-					return fmt.Sprintf("%.1f×", v)
-				}, pushTuning)
-				// Hairline divider.
-				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
-				// Acoustic rendering controls (Room externalization + Dynamics).
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text(locales.PlayerSpatialRoom()).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.88)), s.MinWidth(44), s.NoShrink(true), s.SingleLine(true))
-					ui.Spacer()
-					spatialRoomSegmented(roomSig, onPickRoom)
-				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text(locales.PlayerSpatialDynamics()).AccessHidden(true).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.88)), s.SingleLine(true))
-					ui.Spacer()
-					sw := deckToggle("spatial-dynamics", dynSig, locales.PlayerSpatialDynamics())
-					sw.OnChange(func() { onToggleDyn(dynSig.Peek()) })
-				})
-				// Concise single-line gesture footer inside the popover.
-				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
-				ui.Text(locales.PlayerSpatialHint()).Style(
-					s.FontSize(10.5), s.TextColor(deckMuted.Alpha(.78)), s.LineHeight(1.35),
+				ui.Spacer()
+				btn := ui.ButtonBase().Key("spatial-reset").Label(locales.PlayerSpatialReset()).OnClick(resetAllPose).Style(
+					s.Height(deckButton), s.Padding(0, 12), s.Radius(deckButton/2),
+					s.Background(deckWash), s.Align(s.Center), s.Justify(s.Center),
+					s.Cursor(s.CursorPointer), s.Hover(s.Background(deckWhite.Alpha(.18))), s.Pressed(s.Opacity(.72)),
+					ui.Animate(deckTouch),
 				)
+				btn.Children(func() {
+					ui.Text(locales.PlayerSpatialReset()).Style(deckSegLabelSty, s.TextColor(deckWhite))
+				})
 			})
-		}, place)
-	})
+			// Hairline divider.
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
+			// Focus & Height sliders (matching player_slider.go expanding-capsule style).
+			// Size the shared label column to fit both localized slider labels
+			// (e.g. Japanese "フォーカス") without truncation while keeping tracks aligned.
+			sliderLabelStyle := s.Of(s.FontSize(12), s.FontWeight(600), s.SingleLine(true))
+			sliderLabelW := func() float32 {
+				ctx := ui.Current()
+				_ = ctx.Locale()
+				w := max(
+					ctx.ShapeText(locales.PlayerSpatialFocus(), sliderLabelStyle, 0).Width,
+					ctx.ShapeText(locales.PlayerSpatialHeight(), sliderLabelStyle, 0).Width,
+				)
+				return max(44, float32(math.Ceil(float64(w)))+4)
+			}
+			spatialPopoverSlider("spatial-focus", locales.PlayerSpatialFocus(), sliderLabelW, stage.focus, 0, 1, 0.05, func(v float64) string {
+				return fmt.Sprintf("%.0f%%", v*100)
+			}, pushTuning)
+			spatialPopoverSlider("spatial-height", locales.PlayerSpatialHeight(), sliderLabelW, stage.height, 1.0, 3.0, 0.1, func(v float64) string {
+				return fmt.Sprintf("%.1f×", v)
+			}, pushTuning)
+			// Hairline divider.
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
+			// Acoustic rendering controls (Room externalization + Dynamics).
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(locales.PlayerSpatialRoom()).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.88)), s.MinWidth(44), s.NoShrink(true), s.SingleLine(true))
+				ui.Spacer()
+				spatialRoomSegmented(roomSig, onPickRoom)
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(locales.PlayerSpatialDynamics()).AccessHidden(true).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(deckWhite.Alpha(.88)), s.SingleLine(true))
+				ui.Spacer()
+				sw := deckToggle("spatial-dynamics", dynSig, locales.PlayerSpatialDynamics())
+				sw.OnChange(func() { onToggleDyn(dynSig.Peek()) })
+			})
+			// Concise single-line gesture footer inside the popover.
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(deckWhite.Alpha(.10)))
+			ui.Text(locales.PlayerSpatialHint()).Style(
+				s.FontSize(10.5), s.TextColor(deckMuted.Alpha(.78)), s.LineHeight(1.35),
+			)
+		})
+	}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 68, EdgeMargin: 16})
 }
 
 func spatialChipNeedsRepaint(i, hovNow, prevHover int, hoverChanged, mixChanged bool, lvl, prevLvl float32) bool {

@@ -94,7 +94,7 @@ func TestCommit3ShortViewportMiniQueueDoesNotCoverNav(t *testing.T) {
 	}
 }
 
-func TestCommit3SidebarCollapseSyncPageWidthAndMutuallyExclusiveMiniPlayer(t *testing.T) {
+func TestCommit3SidebarCollapseSyncPageWidthAndImmediateTitlePlayer(t *testing.T) {
 	// Serial: SetLocale overrides process-wide catalog state.
 
 	a, run := demoApp(t)
@@ -130,15 +130,19 @@ func TestCommit3SidebarCollapseSyncPageWidthAndMutuallyExclusiveMiniPlayer(t *te
 			sawMidWidth = true
 		}
 		prevW = pw
-		// Sidebar player and titlebar player must never both be mounted on the same frame.
-		var expandCount int
-		for _, n := range tt.Access().Nodes {
-			if n.Role == ui.RoleButton && n.Label == locales.PlayerNow() && n.Bounds.W > 0 && n.Bounds.H > 0 {
-				expandCount++
+		// On the very first collapse frame, the titlebar mini-player must mount
+		// immediately while the sidebar starts sliding away (dyn_01).
+		if step == 0 {
+			foundTitlePlayer := false
+			for _, n := range tt.Access().Nodes {
+				if n.Role == ui.RoleButton && n.Label == locales.PlayerNow() && n.Bounds.W > 0 && n.Bounds.H > 0 && n.Bounds.Y < 64 {
+					foundTitlePlayer = true
+					break
+				}
 			}
-		}
-		if expandCount > 1 {
-			t.Fatalf("step %d: dual mini players mounted simultaneously (count=%d)", step, expandCount)
+			if !foundTitlePlayer {
+				t.Fatalf("step 0: titlebar mini-player did not mount immediately on sidebar collapse start")
+			}
 		}
 	}
 	if !sawMidWidth {
@@ -324,38 +328,12 @@ func TestCommit3RestartBarDockedNoOverlapAndLocalizedSeparator(t *testing.T) {
 	}
 }
 
-func TestCommit3TabletAccountRegionVisibleAndPhoneLibraryRegionUnclipped(t *testing.T) {
+func TestCommit3PhoneLibraryRegionUnclipped(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	// 1. 768x900 tablet Settings -> Account keeps storefront region chip visible.
+	// 390x844 phone Library keeps region pill fully inside viewport (no right clip).
 	a, _ := newTestApp(remoteSettings())
-	a.Store.Server.Read = time.Now()
-	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true}
-	a.Store.Server.Accounts = []client.Account{
-		{ID: "acc-1", Name: "member-us-account@example.invalid", Region: "us", State: client.AccountActive, Enabled: true, Default: true, AppleLibrary: true},
-		{ID: "acc-2", Name: "member-jp-01@example.invalid", Region: "jp", State: client.AccountActive, Enabled: true, AppleLibrary: true},
-	}
-	a.GoSettings("account")
-	a.SyncStore()
-
-	tt := ui.NewTester(a.View, 768, 900)
-	t.Cleanup(tt.Close)
-	tt.Frame()
-	tt.Frame()
-
-	for _, code := range []string{"us", "jp"} {
-		want := region.Name(code)
-		r, ok := tt.Find(want)
-		if !ok {
-			t.Fatalf("tablet 768x900: account region %q was truncated/missing", want)
-		}
-		if r.X+r.W > 768.5 {
-			t.Errorf("tablet 768x900: account region %q clipped past right edge: %v", want, r)
-		}
-	}
-
-	// 2. 390x844 phone Library keeps region pill fully inside viewport (no right clip).
 	a.Store.Library.AppleSync = &client.AppleLibraryStatus{
 		Accounts: []client.AppleLibraryAccountStatus{
 			{AccountID: "jp", Name: "JP Account", Region: "jp", Default: true, Enabled: true, Available: true, State: "ready"},
@@ -365,7 +343,9 @@ func TestCommit3TabletAccountRegionVisibleAndPhoneLibraryRegionUnclipped(t *test
 	a.Store.Library.AppleStatus = store.SearchReady
 	a.Go(ScreenLibrary)
 	a.SyncStore()
-	tt.Resize(390, 844)
+
+	tt := ui.NewTester(a.View, 390, 844)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 

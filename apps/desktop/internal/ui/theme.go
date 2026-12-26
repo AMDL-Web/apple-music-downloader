@@ -113,8 +113,8 @@ type Ink struct {
 	ToastWarn          style.Color
 	ToastBad           style.Color
 	ToastAccent        style.Color
-	ToastBg            style.Color
-	ToastFg            style.Color
+	TooltipBg          style.Color
+	TooltipFg          style.Color
 	PrimaryDisabledBg  style.Color
 	PrimaryDisabledInk style.Color
 	CoverBorder        style.Color
@@ -173,8 +173,8 @@ const (
 	custToastWarn
 	custToastBad
 	custToastAccent
-	custToastBg
-	custToastFg
+	custTooltipBg
+	custTooltipFg
 	custPrimaryDisabledBg
 	custPrimaryDisabledInk
 	custCoverBorder
@@ -218,8 +218,8 @@ func makeAdaptiveInk() Ink {
 		ToastWarn:          cs(custToastWarn),
 		ToastBad:           cs(custToastBad),
 		ToastAccent:        cs(custToastAccent),
-		ToastBg:            cs(custToastBg),
-		ToastFg:            cs(custToastFg),
+		TooltipBg:          cs(custTooltipBg),
+		TooltipFg:          cs(custTooltipFg),
 		PrimaryDisabledBg:  cs(custPrimaryDisabledBg),
 		PrimaryDisabledInk: cs(custPrimaryDisabledInk),
 		CoverBorder:        cs(custCoverBorder),
@@ -390,33 +390,28 @@ func themeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	t.Custom[custDialog] = opaque(k.Raise)
 	t.Custom[custPopover] = opaque(k.Raise2)
 	t.Custom[custDetailGround] = detailGround
+	t.Custom[custToastOK] = k.OK.Mix(k.PillInk, 0.2)
+	t.Custom[custToastWarn] = k.Warn.Mix(k.PillInk, 0.2)
+	t.Custom[custToastBad] = k.Bad.Mix(k.PillInk, 0.2)
+	t.Custom[custToastAccent] = k.Accent.Mix(k.PillInk, 0.2)
 	if k.Dark {
-		// Elevated dark charcoal surface for dark-mode toasts & tooltips
-		// (avoids glaring near-white Inverse pills on dark canvases).
-		toastBg := opaque(k.Raise2.Mix(k.Fg, 0.06))
-		toastFg := opaque(k.Fg)
-		if Contrast(toastFg, toastBg) < 4.5 {
-			toastFg = bestInkOn(toastBg, k.Ink)
+		// Elevated dark charcoal surface for dark-mode tooltips (11b)
+		// (avoids glaring near-white tooltip popups on dark canvases).
+		tipBg := opaque(k.Raise2.Mix(k.Fg, 0.06))
+		tipFg := opaque(k.Fg)
+		if Contrast(tipFg, tipBg) < 4.5 {
+			tipFg = bestInkOn(tipBg, k.Ink)
 		}
-		t.Custom[custToastBg] = toastBg
-		t.Custom[custToastFg] = toastFg
-		t.Custom[custToastOK] = k.OK
-		t.Custom[custToastWarn] = k.Warn
-		t.Custom[custToastBad] = k.Bad
-		t.Custom[custToastAccent] = k.Accent
-		t.Inverse, t.InverseText = toastBg, toastFg
+		t.Custom[custTooltipBg] = tipBg
+		t.Custom[custTooltipFg] = tipFg
 	} else {
-		toastBg := opaque(k.Pill)
-		toastFg := opaque(k.PillInk)
-		if Contrast(toastFg, toastBg) < 4.5 {
-			toastFg = bestInkOn(toastBg, k.Ground)
+		tipBg := opaque(k.Pill)
+		tipFg := opaque(k.PillInk)
+		if Contrast(tipFg, tipBg) < 4.5 {
+			tipFg = bestInkOn(tipBg, k.Ground)
 		}
-		t.Custom[custToastBg] = toastBg
-		t.Custom[custToastFg] = toastFg
-		t.Custom[custToastOK] = DarkTokens.OK
-		t.Custom[custToastWarn] = DarkTokens.Warn
-		t.Custom[custToastBad] = DarkTokens.Bad
-		t.Custom[custToastAccent] = DarkTokens.Accent
+		t.Custom[custTooltipBg] = tipBg
+		t.Custom[custTooltipFg] = tipFg
 	}
 	// Disabled primary button: crisp neutral grey surface with >= 4.5:1 ink
 	// in both light and dark modes (never translucent blue washed out to 1.5:1).
@@ -561,8 +556,8 @@ func (a *App) syncThemeAlpha(c *ui.Context, scrollbarAlpha float32) {
 	c.SetTooltipStyle(style.Of(
 		style.Padding(5, 9),
 		style.Radius(radiusControl),
-		style.Background(adaptiveInk.ToastBg),
-		style.TextColor(adaptiveInk.ToastFg),
+		style.Background(adaptiveInk.TooltipBg),
+		style.TextColor(adaptiveInk.TooltipFg),
 		style.BorderWidth(1),
 		style.BorderColor(adaptiveInk.Line2),
 		style.Shadow(style.BoxShadow{Y: 4, Blur: 14, Color: style.RGBA(0, 0, 0, 0.28)}),
