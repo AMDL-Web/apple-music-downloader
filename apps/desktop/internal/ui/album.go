@@ -521,6 +521,7 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 			if r.trackIdx < 0 {
 				rowEl.TabStop(false)
 			} else {
+				rowEl.Focusable()
 				rowEls[r.key] = rowEl
 				ui.OnCleanup(func() {
 					if cur, ok := rowEls[r.key]; ok && cur == rowEl {
@@ -529,7 +530,7 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 				})
 				if pendingKey == r.key {
 					pendingKey = ""
-					ui.AfterFrame(func() {
+					afterNextFrame(func() {
 						if rowEl.Valid() {
 							rowEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
 						}

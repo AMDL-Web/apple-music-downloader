@@ -243,7 +243,7 @@ func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 				mute, _ = p.volumeRow(false)
 			})
 			keyed := openedByKey
-			ui.AfterFrame(func() {
+			afterNextFrame(func() {
 				if open.Peek() && !queue.Peek() && mute.Valid() {
 					mute.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
 				}

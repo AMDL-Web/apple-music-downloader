@@ -54,7 +54,13 @@ func (a *App) updateNotesDialog() {
 		}
 	})
 	a.dialogBase(a.sig.updateNotesOpen, func(_, panel ui.Element) {
-		panel.Key("update-notes-dialog").Style(
+		panel.Key("update-notes-dialog").Label(func() string {
+			_ = a.sig.revUpdater.Get()
+			if a.Updater != nil && a.Updater.Available != nil && a.Updater.Available.Version != "" {
+				return "AMDL v" + a.Updater.Available.Version
+			}
+			return locales.SettingsNavUpdates()
+		}).Style(
 			a.dialogWidth(640),
 			style.MaxHeight(style.Percent(86)),
 			style.Padding(0),

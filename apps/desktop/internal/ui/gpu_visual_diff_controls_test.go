@@ -335,7 +335,7 @@ func gpuDiffFormatAccessSignature(nodes []gpuDiffLiveNode, scoped bool, minX, mi
 		if !gpuDiffIsVisibleNode(info) {
 			continue
 		}
-		overlay := info.Role == ui.RoleDialog || info.Role == ui.RoleList || info.Role == ui.RoleMenuItem || info.Role == ui.RoleMenuItemCheckBox || info.Role == ui.RoleMenuItemRadio
+		overlay := info.Role == ui.RoleDialog || info.Role == ui.RoleAlertDialog || info.Role == ui.RoleList || info.Role == ui.RoleMenuItem || info.Role == ui.RoleMenuItemCheckBox || info.Role == ui.RoleMenuItemRadio
 		if scoped && !overlay && (info.Bounds.X < minX || info.Bounds.Center().Y < minY || info.Bounds.Center().Y >= maxY) {
 			continue
 		}
@@ -503,7 +503,7 @@ func gpuDiffCountSurfaces(nodes []gpuDiffLiveNode) (dialogs, popups int) {
 			continue
 		}
 		switch n.Info.Role {
-		case ui.RoleDialog:
+		case ui.RoleDialog, ui.RoleAlertDialog:
 			dialogs++
 		case ui.RoleList, ui.RoleMenuItem, ui.RoleMenuItemCheckBox, ui.RoleMenuItemRadio:
 			popups++

@@ -131,7 +131,10 @@ func (a *App) ruleJSONEditor(d *ruleSheet) {
 	box.Children(func() {
 		in = ui.TextAreaBase(d.text).Placeholder(locales.RulePasteJSON()).OnChange(func() { a.ruleFormChanged(d) })
 		in.Key("rule-json-text").Label(locales.RulePasteJSON()).FocusRing(false).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Font(MonoFont), style.FontSize(12), stTextCursor)
-		if d.text.Peek() == "" {
+		if d.focusFirst {
+			d.focusFirst = false
+			in.AutoFocus(ui.FocusOptions{PreventScroll: true})
+		} else if d.text.Peek() == "" {
 			ui.Current().Post(func() {
 				if d == a.ruleAsk && d.open && d.jsonMode && d.text.Peek() == "" {
 					in.Focus()

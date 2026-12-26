@@ -2771,9 +2771,10 @@ func (a *App) artistConfirmDialog() {
 			return
 		}
 		title, body, confirmBtn := artistConfirmCopy(d)
-		panel.Key("artist-confirm").Style(a.dialogWidth(440))
+		panel.Key("artist-confirm").Label(title).Style(a.dialogWidth(440))
 		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
-		ui.Text(body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
+		bodyEl := ui.Text(body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
+		panel.DescribedBy(bodyEl)
 		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.artistConfirmOpen = false

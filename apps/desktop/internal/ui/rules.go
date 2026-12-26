@@ -73,6 +73,7 @@ type ruleSheet struct {
 	editing        string
 	copyEnabled    *bool
 	picking        bool
+	focusFirst     bool
 	name           string
 	nameSig        *ui.Signal[string]
 	match          string
@@ -499,7 +500,14 @@ func (a *App) rulesList() {
 							})
 						})
 					})
-					button(buttonPlain, locales.RuleAddRule(), icPlus).OnClick(func() { a.OpenRuleSheet("") })
+					addBtn := button(buttonPlain, locales.RuleAddRule(), icPlus)
+					a.ruleAddBtn = addBtn
+					ui.OnCleanup(func() {
+						if a.ruleAddBtn == addBtn {
+							a.ruleAddBtn = ui.Element{}
+						}
+					})
+					addBtn.OnClick(func() { a.OpenRuleSheet("") })
 				}
 				ui.DynamicOn(settingsRowStacked, func(stacked bool) {
 					if stacked {
@@ -625,7 +633,7 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 					a.Store.SwitchRule(ruleID, item.Peek().Name, onSig.Peek())
 					a.Sync()
 				})
-				moreIconButton("rule-more-"+ruleID, func(m *ui.Menu) {
+				moreBtn := moreIconButton("rule-more-"+ruleID, func(m *ui.Menu) {
 					m.Item(locales.HookEditEllipsis()).OnClick(func() {
 						a.EditRule(ruleID)
 					})
@@ -633,6 +641,7 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 					m.Separator()
 					m.Item(locales.HookDeleteEllipsis()).OnClick(func() {
 						titleName := item.Peek().Name
+						neighbors := a.adjacentRuleIDs(ruleID)
 						a.openConfirm(&pendingChange{
 							open:   true,
 							danger: true,
@@ -640,9 +649,33 @@ func (a *App) ruleRow(item *ui.Store[ruleSnap]) {
 							title:  locales.RuleDeleteTitle(titleName),
 							body:   locales.RuleDeleteBody(),
 							apply:  func() { a.Store.DeleteRule(ruleID, titleName) },
+							afterConfirm: func(keyed bool) {
+								a.pendingRuleDeleteID = ruleID
+								a.pendingRuleFocus = neighbors
+								a.pendingRuleFocusKeyed = keyed
+								if _, exists := a.ruleByID(ruleID); !exists {
+									a.restoreRuleDeleteFocus()
+								}
+							},
 						})
 					})
 				}).Label(locales.AccountMoreActionsFor(curName))
+				if a.ruleMoreBtns == nil {
+					a.ruleMoreBtns = map[string]ui.Element{}
+				}
+				a.ruleMoreBtns[ruleID] = moreBtn
+				ui.OnCleanup(func() {
+					if cur, ok := a.ruleMoreBtns[ruleID]; ok && cur == moreBtn {
+						delete(a.ruleMoreBtns, ruleID)
+					}
+					if a.pendingRuleDeleteID == ruleID {
+						if c := a.uiCtx(); c != nil {
+							c.Post(a.restoreRuleDeleteFocus)
+						} else {
+							a.restoreRuleDeleteFocus()
+						}
+					}
+				})
 			})
 		})
 	}
@@ -687,10 +720,54 @@ func (a *App) moveRule(id string, delta int) {
 // Documents are cloned before being opened as editable drafts.
 var rulePresets = sync.OnceValue(outputrule.Presets)
 
-func (a *App) rulePresetGrid(pickFn func(id string)) {
+func (a *App) adjacentRuleIDs(id string) []string {
+	rs := a.Store.Server.Rules
+	if rs == nil {
+		return nil
+	}
+	idx := slices.IndexFunc(rs.Rules, func(r client.Rule) bool { return r.ID == id })
+	if idx < 0 {
+		return nil
+	}
+	var out []string
+	if idx+1 < len(rs.Rules) {
+		out = append(out, rs.Rules[idx+1].ID)
+	}
+	if idx-1 >= 0 {
+		out = append(out, rs.Rules[idx-1].ID)
+	}
+	return out
+}
+
+func (a *App) restoreRuleDeleteFocus() {
+	if a.pendingRuleDeleteID == "" {
+		return
+	}
+	targets := a.pendingRuleFocus
+	keyed := a.pendingRuleFocusKeyed
+	a.pendingRuleDeleteID = ""
+	a.pendingRuleFocus = nil
+	a.pendingRuleFocusKeyed = false
+	opts := ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed}
+	for _, id := range targets {
+		if el, ok := a.ruleMoreBtns[id]; ok && el.Valid() {
+			el.Focus(opts)
+			return
+		}
+	}
+	if a.ruleAddBtn.Valid() {
+		a.ruleAddBtn.Focus(opts)
+	}
+}
+
+func (a *App) rulePresetGrid(d *ruleSheet, pickFn func(id string)) {
 	ui.Column().Style(style.Gap(14)).Children(func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-			button(buttonPlain, locales.RuleCustom(), icPlus).Key("rule-custom").OnClick(func() { pickFn(customRuleChoice) })
+			customBtn := button(buttonPlain, locales.RuleCustom(), icPlus).Key("rule-custom").OnClick(func() { pickFn(customRuleChoice) })
+			if d != nil && d.focusFirst {
+				d.focusFirst = false
+				customBtn.AutoFocus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+			}
 			button(buttonPlain, locales.RuleImport(), nil).Key("rule-import").OnClick(func() { pickFn(importRuleChoice) })
 			ui.Box().Style(style.Grow(1))
 			a.rulePromptButton()
@@ -982,7 +1059,17 @@ func (a *App) ruleDialog() {
 			_ = a.sig.revRuleForm.Get()
 			return !d.picking && c.Size().Get().Width >= 1110
 		}
-		panel.Key("rule-sheet").Style(
+		sheetTitle := func() string {
+			_ = a.sig.revRuleForm.Get()
+			if d.editing != "" {
+				return locales.RuleEditing()
+			}
+			if !d.picking && d.jsonMode {
+				return locales.RuleImport()
+			}
+			return locales.RuleAddRule()
+		}
+		panel.Key("rule-sheet").Label(sheetTitle).Style(
 			style.Dynamic(func() style.Attr {
 				if a.isPhone() {
 					return style.Of(
@@ -1032,23 +1119,14 @@ func (a *App) ruleDialog() {
 						if d.busy {
 							return
 						}
-						d.picking, d.err, d.notice = true, "", ""
+						d.picking, d.focusFirst, d.err, d.notice = true, true, "", ""
 						a.Sync()
 					})
 					b.Children(func() {
 						ui.Icon(icBack).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
 					})
 				})
-				ui.Text(func() string {
-					_ = a.sig.revRuleForm.Get()
-					if d.editing != "" {
-						return locales.RuleEditing()
-					}
-					if !d.picking && d.jsonMode {
-						return locales.RuleImport()
-					}
-					return locales.RuleAddRule()
-				}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.Grow(1), style.MinWidth(0))
+				ui.Text(sheetTitle).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.Grow(1), style.MinWidth(0))
 				ui.Show(func() bool { return !isPicking() && !a.isPhone() }, func() { a.ruleModeButtons(d) })
 			})
 			ui.Show(func() bool { return !isPicking() && a.isPhone() }, func() {
@@ -1128,7 +1206,7 @@ func (a *App) ruleDialog() {
 		ui.DynamicOn(isPicking, func(picking bool) {
 			if picking {
 				dialogScroll("rule-picker-scroll", style.Shrink(1), style.MinHeight(0)).Children(func() {
-					a.rulePresetGrid(func(id string) { d.start(id); a.rebuildRule(d) })
+					a.rulePresetGrid(d, func(id string) { d.start(id); d.focusFirst = true; a.rebuildRule(d) })
 				})
 				return
 			}

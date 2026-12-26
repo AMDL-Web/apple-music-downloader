@@ -293,22 +293,45 @@ func settingsSelect(key, title string, width float32, curSig *ui.Signal[string],
 	return settingsSelectOptions(key, title, width, curSig, ui.SelectBase(curSig), func() []settingsChoice { return choices })
 }
 
-// bindSelectA11y attaches live Value, PopupListBox semantics, and selection
-// change announcements to any SelectBase/SelectBaseOpen trigger without
-// interfering with caller OnChange handlers.
+// bindSelectA11y attaches live Value, PopupListBox semantics, selection change
+// announcements, and popup-close focus restoration to any SelectBase/SelectBaseOpen
+// trigger without interfering with caller OnChange handlers.
 func bindSelectA11y(trigger ui.Element, title string, openFn func() bool, currentLabel func() string) {
+	bindSelectA11yWith(trigger, title, openFn, currentLabel, nil)
+}
+
+func bindSelectA11yWith(trigger ui.Element, title string, openFn func() bool, currentLabel func() string, ownInput *ui.TextInputElement) {
 	c := ui.Current()
 	trigger.Value(currentLabel).HasPopup(ui.PopupListBox)
+	// Focus the trigger before SelectBase's pointer handler opens the layer so
+	// MyGo records the trigger—never a scrolled-offscreen text input—as the
+	// focus restoration target. Preserve focus when an editable combo's own
+	// input is active so opening presets does not prematurely blur/commit drafts.
+	trigger.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerDown && ev.Button == 0 && trigger.Valid() && !trigger.Focused() && (ownInput == nil || !ownInput.Focused()) {
+			trigger.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+		}
+	})
 	var before string
 	wasOpen := false
+	openedKeyed := false
 	ui.Watch(openFn, func(open, prev bool) {
 		if open {
 			wasOpen = true
+			openedKeyed = trigger.Valid() && trigger.FocusVisible()
 			before = ui.Untrack(currentLabel)
 			return
 		}
 		if prev && wasOpen {
 			wasOpen = false
+			keyed := openedKeyed
+			markPopupClosing(c)
+			c.Post(func() {
+				if trigger.Valid() && !trigger.Focused() && c.FocusTakesText() && (ownInput == nil || !ownInput.Focused()) {
+					trigger.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+				}
+				unmarkPopupClosing(c)
+			})
 			if next := ui.Untrack(currentLabel); next != "" && next != before {
 				if title != "" {
 					c.Announce(title + ": " + next)

@@ -144,8 +144,7 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 						}
 					}
 					if dir == "" {
-						var b ui.Element
-						b = ui.ButtonBase().Style(
+						b := ui.ButtonBase().Style(
 							s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(hcLive.title.Get), s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),

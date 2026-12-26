@@ -82,7 +82,7 @@ func (p *Playback) queueRows(pitch float32, index func() int, initialFocus bool,
 		if pendingFocus == e.index {
 			keyed := pendingKeyed
 			pendingFocus = -1
-			ui.AfterFrame(func() {
+			afterNextFrame(func() {
 				if b.Valid() {
 					b.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
 				}
@@ -129,7 +129,7 @@ func (p *Playback) queueRows(pitch float32, index func() int, initialFocus bool,
 	prepareAppleRows(rows)
 	ui.Watch(index, func(i, _ int) { rows.ScrollTo(i, s.Center) })
 	if initialFocus {
-		ui.AfterFrame(func() {
+		afterNextFrame(func() {
 			n := len(p.order.Peek())
 			if n == 0 {
 				return

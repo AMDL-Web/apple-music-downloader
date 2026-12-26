@@ -520,6 +520,7 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 		}
 		list = ui.List(itemIDs, func(id string) string { return id }, func(id string, r ui.ListRow) {
 			rowEl := r.Element()
+			rowEl.Focusable()
 			rowEls[id] = rowEl
 			ui.OnCleanup(func() {
 				if cur, ok := rowEls[id]; ok && cur == rowEl {
@@ -528,7 +529,7 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 			})
 			if pendingID == id {
 				pendingID = ""
-				ui.AfterFrame(func() {
+				afterNextFrame(func() {
 					if rowEl.Valid() {
 						rowEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
 					}

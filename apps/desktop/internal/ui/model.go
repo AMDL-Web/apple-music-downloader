@@ -461,9 +461,25 @@ type App struct {
 	pendingDetailReturn   *detailReturnTarget
 	pendingDetailReturnTo Screen
 	backKeyedReturn       bool
-	screenReturnEl        map[Screen]ui.Element
 	sidebarNavEl          map[Screen]ui.Element
 	sidebarFooterEl       ui.Element
+	// Setup/upgrade dialog and rule/hook delete return-focus tracking.
+	setupReturnKey        string
+	setupReturnKeyed      bool
+	setupCloseKeyed       bool
+	pendingReturnKey      string
+	pendingReturnKeyed    bool
+	ruleAddBtn            ui.Element
+	ruleMoreBtns          map[string]ui.Element
+	pendingRuleDeleteID   string
+	pendingRuleFocus      []string
+	pendingRuleFocusKeyed bool
+	hookAddBtn            ui.Element
+	hookToggleBtn         ui.Element
+	hookMoreBtns          map[string]ui.Element
+	pendingHookDeleteName string
+	pendingHookFocus      []string
+	pendingHookFocusKeyed bool
 	// searchWidth is the results container's last laid-out width, in DIPs,
 	// so 2D grid navigation uses the exact rendered column count.
 	searchWidth float32
@@ -797,18 +813,6 @@ func (a *App) rememberSearchDetailReturn(hitKey string, artistLayer, keyed bool)
 	a.hasNextDetailReturn = true
 }
 
-func (a *App) registerScreenReturn(s Screen, el ui.Element) {
-	if a.screenReturnEl == nil {
-		a.screenReturnEl = map[Screen]ui.Element{}
-	}
-	a.screenReturnEl[s] = el
-	ui.OnCleanup(func() {
-		if cur, ok := a.screenReturnEl[s]; ok && cur == el {
-			delete(a.screenReturnEl, s)
-		}
-	})
-}
-
 func (a *App) registerSidebarNavFocus(s Screen, el ui.Element) {
 	if a.sidebarNavEl == nil {
 		a.sidebarNavEl = map[Screen]ui.Element{}
@@ -826,6 +830,26 @@ func (a *App) registerSidebarFooterFocus(el ui.Element) {
 	ui.OnCleanup(func() {
 		if a.sidebarFooterEl == el {
 			a.sidebarFooterEl = ui.Element{}
+		}
+	})
+}
+
+func (a *App) rememberSetupReturn(key string, keyed bool) {
+	a.setupReturnKey = key
+	a.setupReturnKeyed = keyed
+	a.setupCloseKeyed = false
+}
+
+func (a *App) bindReturnFocus(key string, el ui.Element) {
+	if a.pendingReturnKey != key || key == "" {
+		return
+	}
+	keyed := a.pendingReturnKeyed
+	a.pendingReturnKey = ""
+	a.pendingReturnKeyed = false
+	afterNextFrame(func() {
+		if el.Valid() {
+			el.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
 		}
 	})
 }
@@ -873,8 +897,6 @@ func (a *App) push(s Screen) {
 	if s == ScreenAlbum {
 		a.focusAlbumBack = true
 		a.albumOpenedByKeys = ret.keyed
-		a.ensureSignals()
-		bumpSignal(a.sig.albumFocusReq)
 	}
 	a.setScreen(s)
 	a.Sync()
@@ -935,8 +957,6 @@ func (a *App) Back() {
 			retCopy := detailReturnTarget{hitKey: ret.hitKey, artistLayer: ret.artistLayer, keyed: true}
 			a.pendingDetailReturn = &retCopy
 			a.pendingDetailReturnTo = ScreenHome
-			a.ensureSignals()
-			bumpSignal(a.sig.backFocusReq)
 		} else if a.autoFocusHome() {
 			a.requestFieldFocus()
 		} else {
@@ -947,8 +967,6 @@ func (a *App) Back() {
 		retCopy.keyed = keyed
 		a.pendingDetailReturn = &retCopy
 		a.pendingDetailReturnTo = to
-		a.ensureSignals()
-		bumpSignal(a.sig.backFocusReq)
 	}
 	a.setScreen(to)
 	a.Sync()

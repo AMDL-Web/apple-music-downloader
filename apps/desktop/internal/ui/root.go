@@ -628,17 +628,16 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 									a.albumBackEl = ui.Element{}
 								}
 							})
-							ui.Effect(func() {
-								_ = a.sig.albumFocusReq.Get()
-								if a.focusAlbumBack && a.sig.screen.Get() == ScreenAlbum && b.Valid() {
-									a.focusAlbumBack = false
-									keyed := a.albumOpenedByKeys
-									ui.AfterFrame(func() {
-										if a.Screen == ScreenAlbum && b.Valid() {
-											b.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
-										}
-									})
+							ui.AfterFrame(func() {
+								if !a.focusAlbumBack || a.Screen != ScreenAlbum || !b.Valid() {
+									return
 								}
+								if a.PageMotion && !a.fly.ready {
+									return
+								}
+								a.focusAlbumBack = false
+								keyed := a.albumOpenedByKeys
+								b.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
 							})
 						}
 					})

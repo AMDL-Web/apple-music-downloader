@@ -240,8 +240,6 @@ type appSignals struct {
 	searchReveal     *ui.Signal[uint64]
 	artistActive     *ui.Signal[bool]
 	gridFocusReq     *ui.Signal[uint64]
-	albumFocusReq    *ui.Signal[uint64]
-	backFocusReq     *ui.Signal[uint64]
 	overviewGlide    *ui.Signal[bool]
 	albumRepairingID *ui.Signal[string]
 }
@@ -363,8 +361,6 @@ func (a *App) ensureSignals() {
 	a.sig.searchReveal = ui.NewSignal(uint64(0))
 	a.sig.artistActive = ui.NewSignal(a.Store != nil && a.Store.Search.Artist.ID != "")
 	a.sig.gridFocusReq = ui.NewSignal(uint64(0))
-	a.sig.albumFocusReq = ui.NewSignal(uint64(0))
-	a.sig.backFocusReq = ui.NewSignal(uint64(0))
 	a.sig.overviewGlide = ui.NewSignal(false)
 	a.set.order.ensureSignals()
 	a.qd.ensureSignals()

@@ -176,7 +176,9 @@ func (a *App) libraryBulkDownloadDialog() {
 	}
 
 	a.dialogBase(f.bulkOpen, func(_, panel ui.Element) {
-		panel.Key("library-bulk-download").Style(a.dialogWidth(460), style.Gap(16))
+		panel.Key("library-bulk-download").Label(func() string {
+			return appleBulkTitle(snap().kind)
+		}).Style(a.dialogWidth(460), style.Gap(16))
 		ui.DynamicOn(snap, func(st bulkDialogSnap) {
 			if !st.open {
 				return

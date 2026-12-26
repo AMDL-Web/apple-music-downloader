@@ -207,7 +207,11 @@ func (a *App) ruleForm(d *ruleSheet) {
 			return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
 		})).Children(func() {
 			ruleFieldTitle(locales.RuleName())
-			in := field("rule-name", d.nameSig, locales.RuleName(), false)
+			in := fieldLabeled("rule-name", locales.RuleName(), d.nameSig, locales.RuleName(), false)
+			if d.focusFirst {
+				d.focusFirst = false
+				in.AutoFocus(ui.FocusOptions{PreventScroll: true})
+			}
 			in.OnChange(func() { d.name = d.nameSig.Peek(); a.ruleFormChanged(d) })
 		})
 		ui.DynamicOn(func() int { _ = a.sig.revRuleForm.Get(); return d.layout }, func(_ int) {
@@ -325,13 +329,12 @@ func (a *App) ruleConditions(d *ruleSheet) {
 			case isListConditionOp(c.Op):
 				lossy := !d.condListDirty[i] && hasLossyConditionValues(c.Values)
 				val := ui.NewSignal(d.condListText[i])
-				box, in := fieldBox(key+"-value", val, "Pop; J-Pop", true)
+				box, in := fieldBoxLabeled(key+"-value", locales.RuleFieldValue(), val, "Pop; J-Pop", true)
 				errKey := fmt.Sprintf("cond:%d:value", i)
 				box.Style(style.Shrink(1), style.MinWidth(0), style.When(func() bool {
 					_ = a.sig.revRuleForm.Get()
 					return d.lastFieldErrs[errKey] != ""
 				}, style.BorderColor(adaptiveInk.Bad)))
-				in.Label(locales.RuleFieldValue())
 				if lossy {
 					in.ReadOnly(true)
 					in.Style(style.TextColor(adaptiveInk.Muted))
@@ -681,12 +684,11 @@ func (a *App) ruleActionField(d *ruleSheet, index int, prefix string, p client.R
 			v := ui.NewSignal(params[f.Key])
 			errKey := fmt.Sprintf("action:%d:%s", index, f.Key)
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true), style.Grow(1), style.MinWidth(0)).Children(func() {
-				box, in := fieldBox(key, v, f.Placeholder, true)
+				box, in := fieldBoxLabeled(key, title, v, f.Placeholder, true)
 				box.Style(style.MinWidth(120), style.Shrink(1), style.When(func() bool {
 					_ = a.sig.revRuleForm.Get()
 					return d.lastFieldErrs[errKey] != ""
 				}, style.BorderColor(adaptiveInk.Bad)))
-				in.Label(title)
 				in.OnChange(func() { update(v.Peek()) })
 				if f.Key == "template" {
 					ruleVariables(key, in, d.actions[index])
