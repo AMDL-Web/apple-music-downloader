@@ -20,8 +20,9 @@ import (
 )
 
 // defaultURL is where amdl looks for a server when nothing names one: the
-// backend's default listen address on this machine.
-const defaultURL = "http://127.0.0.1:18080"
+// backend's default listen address on this machine. Var so tests can redirect
+// it to a closed loopback address instead of probing a live host daemon.
+var defaultURL = "http://127.0.0.1:18080"
 
 // contexts is the CLI's own settings file: saved servers by name and the
 // current one.
