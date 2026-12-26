@@ -9077,6 +9077,10 @@ components:
         job:
           $ref: '#/components/schemas/Job'
           description: The queued run, when status is accepted and a run was queued.
+        pending_id:
+          type: integer
+          format: int64
+          description: When status is pending, the id of the pending_adds row created for this link (trackable via GET /library/pending).
         existing_job_id:
           type: string
           description: When status is duplicate_active, points to the job with the same content that is already in progress (absent when the store's uniqueness check caught a concurrent submit).

@@ -6,6 +6,8 @@
 package mcpserver
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"amdl/apps/amdl/internal/jobview"
@@ -316,14 +319,172 @@ func callerFor(s capability.Safety) string {
 }
 
 // Run serves the tools over in and out, the process's stdin and stdout, until
-// ctx ends or the client leaves.
+// ctx ends or the client leaves. Malformed JSON lines on stdin receive a
+// JSON-RPC 2.0 -32700 Parse error response without terminating the session.
 func Run(ctx context.Context, c *client.Client, version string, in io.Reader, out io.Writer) error {
-	return New(c, version).Run(ctx, &mcp.IOTransport{Reader: io.NopCloser(in), Writer: nopWriteCloser{out}})
+	return New(c, version).Run(ctx, &resilientStdioTransport{in: in, out: out})
 }
 
-type nopWriteCloser struct{ io.Writer }
+type resilientStdioTransport struct {
+	in  io.Reader
+	out io.Writer
+}
 
-func (nopWriteCloser) Close() error { return nil }
+func (t *resilientStdioTransport) Connect(context.Context) (mcp.Connection, error) {
+	return newResilientStdioConn(t.in, t.out, mcp.DefaultMaxLineLength), nil
+}
+
+type rpcReadResult struct {
+	msg jsonrpc.Message
+	err error
+}
+
+type resilientStdioConn struct {
+	out       io.Writer
+	writeMu   sync.Mutex
+	incoming  chan rpcReadResult
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func newResilientStdioConn(in io.Reader, out io.Writer, maxLine int) *resilientStdioConn {
+	if maxLine <= 0 {
+		maxLine = mcp.DefaultMaxLineLength
+	}
+	c := &resilientStdioConn{
+		out:      out,
+		incoming: make(chan rpcReadResult),
+		closed:   make(chan struct{}),
+	}
+	go c.readLoop(in, maxLine)
+	return c
+}
+
+func (c *resilientStdioConn) readLoop(in io.Reader, maxLine int) {
+	br := bufio.NewReader(in)
+	for {
+		line, tooLong, err := readLineBounded(br, maxLine)
+		trimmed := bytes.TrimSpace(line)
+		if tooLong {
+			if werr := c.writeError(jsonrpc.CodeParseError, "Parse error: frame exceeds maximum line length"); werr != nil {
+				c.deliver(rpcReadResult{err: werr})
+				return
+			}
+			if err != nil {
+				c.deliver(rpcReadResult{err: err})
+				return
+			}
+			continue
+		}
+		if len(trimmed) > 0 {
+			if !json.Valid(trimmed) {
+				if werr := c.writeError(jsonrpc.CodeParseError, "Parse error"); werr != nil {
+					c.deliver(rpcReadResult{err: werr})
+					return
+				}
+			} else if msg, derr := jsonrpc.DecodeMessage(trimmed); derr != nil {
+				if werr := c.writeError(jsonrpc.CodeInvalidRequest, "Invalid Request: "+derr.Error()); werr != nil {
+					c.deliver(rpcReadResult{err: werr})
+					return
+				}
+			} else if !c.deliver(rpcReadResult{msg: msg}) {
+				return
+			}
+		}
+		if err != nil {
+			c.deliver(rpcReadResult{err: err})
+			return
+		}
+	}
+}
+
+func readLineBounded(br *bufio.Reader, maxLine int) (line []byte, tooLong bool, err error) {
+	for {
+		frag, rerr := br.ReadSlice('\n')
+		if !tooLong {
+			if len(line)+len(frag) > maxLine {
+				tooLong = true
+				line = nil
+			} else {
+				line = append(line, frag...)
+			}
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		return line, tooLong, rerr
+	}
+}
+
+func (c *resilientStdioConn) deliver(r rpcReadResult) bool {
+	select {
+	case c.incoming <- r:
+		return true
+	case <-c.closed:
+		return false
+	}
+}
+
+func (c *resilientStdioConn) writeError(code int64, message string) error {
+	payload, err := json.Marshal(struct {
+		JSONRPC string `json:"jsonrpc"`
+		ID      any    `json:"id"`
+		Error   struct {
+			Code    int64  `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}{
+		JSONRPC: "2.0",
+		ID:      nil,
+		Error: struct {
+			Code    int64  `json:"code"`
+			Message string `json:"message"`
+		}{Code: code, Message: message},
+	})
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_, err = c.out.Write(payload)
+	return err
+}
+
+func (c *resilientStdioConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-c.incoming:
+		return r.msg, r.err
+	case <-c.closed:
+		return nil, io.EOF
+	}
+}
+
+func (c *resilientStdioConn) Write(_ context.Context, msg jsonrpc.Message) error {
+	data, err := jsonrpc.EncodeMessage(msg)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_, err = c.out.Write(data)
+	return err
+}
+
+func (c *resilientStdioConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return nil
+}
+
+func (c *resilientStdioConn) SessionID() string { return "" }
 
 type runner func(ctx context.Context, req *mcp.CallToolRequest, args map[string]any) (any, error)
 
@@ -649,6 +810,7 @@ var customSchemas = map[string]map[string]any{
 		"max_sample_rate":     map[string]any{"type": "integer", "description": "Highest ALAC sample rate in Hz."},
 		"max_bit_depth":       map[string]any{"type": "integer", "description": "Highest ALAC bit depth."},
 		"music_video_quality": withDescription(map[string]any{"type": "string", "enum": []string{"2160p", "1080p", "720p", "480p", "sd"}}, "Maximum music video resolution tier (2160p, 1080p, 720p, 480p, sd); omit for the server's setting."),
+		"resolve_timeout_s":   map[string]any{"type": "integer", "minimum": 0, "maximum": 60, "description": "Seconds to wait for pending song links (needing parent-album resolution) so job_id is returned directly; default 15, pass 0 to return pending_id immediately."},
 	}, "urls"),
 	"delete_job": obj(map[string]any{
 		"job_id": withDescription(str, "The finished job to delete; a record's run deletes its record."),
@@ -680,6 +842,15 @@ var customSchemas = map[string]map[string]any{
 
 // progressEvery is the least time between two progress notifications.
 var progressEvery = time.Second
+
+// pendingPollInterval bounds how frequently start_download polls pending_adds
+// while resolving a single-song link.
+var pendingPollInterval = jobview.DefaultPendingPoll
+
+const (
+	defaultResolveTimeoutS = 15
+	maxResolveTimeoutS     = 60
+)
 
 // maxWait bounds one wait_for_job call, so a client that drops the request
 // stream loses at most this much and simply calls again.
@@ -838,6 +1009,14 @@ func (h handlers) startDownload(ctx context.Context, _ *mcp.CallToolRequest, arg
 		}
 		body["include"] = include
 	}
+	resolveTimeoutS := defaultResolveTimeoutS
+	if _, has := args["resolve_timeout_s"]; has {
+		resolveTimeoutS = intArg(args, "resolve_timeout_s", defaultResolveTimeoutS)
+		if resolveTimeoutS < 0 || resolveTimeoutS > maxResolveTimeoutS {
+			return nil, argError{fmt.Sprintf("resolve_timeout_s must be between 0 and %d", maxResolveTimeoutS)}
+		}
+	}
+	submitStart := time.Now().UTC()
 	raw, err := h.c.Call(ctx, http.MethodPost, "/api/v1/downloads", nil, body)
 	var batch domain.BatchSubmitResponse
 	var refused *client.APIError
@@ -852,11 +1031,12 @@ func (h handlers) startDownload(ctx context.Context, _ *mcp.CallToolRequest, arg
 		URL string `json:"url"`
 		// Status is accepted, pending (the records appear once the link is
 		// read) or already_downloaded.
-		Status   string              `json:"status"`
-		JobID    string              `json:"job_id,omitempty"`
-		Resource *domain.ResourceRef `json:"resource,omitempty"`
+		Status    string              `json:"status"`
+		JobID     string              `json:"job_id,omitempty"`
+		PendingID int64               `json:"pending_id,omitempty"`
+		Resource  *domain.ResourceRef `json:"resource,omitempty"`
 		// Hint is set when codec_priority was given and the link was
-		// already downloaded: the codec changed nothing.
+		// already downloaded, or when a pending add is still resolving.
 		Hint string `json:"hint,omitempty"`
 	}
 	type rejected struct {
@@ -870,14 +1050,42 @@ func (h handlers) startDownload(ctx context.Context, _ *mcp.CallToolRequest, arg
 		Accepted []accepted `json:"accepted"`
 		Rejected []rejected `json:"rejected"`
 	}{Accepted: []accepted{}, Rejected: []rejected{}}
+	codecOrder := stringsArg(args, "codec_priority")
 	for _, r := range batch.Results {
 		if r.Taken() {
-			a := accepted{URL: r.URL, Status: string(r.Status), Resource: r.Resource}
+			a := accepted{URL: r.URL, Status: string(r.Status), PendingID: r.PendingID, Resource: r.Resource}
 			if r.Job != nil {
 				a.JobID = r.Job.ID
 			}
-			if order := stringsArg(args, "codec_priority"); len(order) > 0 && r.Status == domain.SubmitAlreadyDownloaded && r.Resource != nil {
-				a.Hint = fmt.Sprintf("already downloaded, so codec_priority changed nothing; download_resource with kind %ss, id %s and codec %s adds that quality as another file", r.Resource.Kind, r.Resource.ID, order[0])
+			if r.Status == domain.SubmitPending && r.PendingID > 0 {
+				if resolveTimeoutS > 0 && jobview.IsSongLink(r.URL) {
+					rctx, rcancel := context.WithTimeout(ctx, time.Duration(resolveTimeoutS)*time.Second)
+					outcome, perr := jobview.WaitPending(rctx, h.c, jobview.PendingTrack{
+						URL: r.URL, PendingID: r.PendingID, Since: submitStart,
+					}, pendingPollInterval)
+					rcancel()
+					switch {
+					case outcome.Failed:
+						out.Rejected = append(out.Rejected, rejected{
+							URL: r.URL, Status: "failed", Code: "pending_resolve_failed", Message: outcome.Error,
+						})
+						continue
+					case outcome.JobID != "":
+						a.Status = string(domain.SubmitAccepted)
+						a.JobID = outcome.JobID
+						a.Resource = outcome.Resource
+					case outcome.AlreadyDownloaded:
+						a.Status = string(domain.SubmitAlreadyDownloaded)
+						a.Resource = outcome.Resource
+					case outcome.TimedOut || perr != nil:
+						a.Hint = fmt.Sprintf("still resolving catalog metadata (pending_id %d); call list_library_pending or list_jobs to locate the resulting job_id", r.PendingID)
+					}
+				} else {
+					a.Hint = fmt.Sprintf("queued as pending_id %d for catalog resolution; call list_library_pending or list_jobs to track its resulting job_id", r.PendingID)
+				}
+			}
+			if len(codecOrder) > 0 && a.Status == string(domain.SubmitAlreadyDownloaded) && a.Resource != nil {
+				a.Hint = fmt.Sprintf("already downloaded, so codec_priority changed nothing; download_resource with kind %ss, id %s and codec %s adds that quality as another file", a.Resource.Kind, a.Resource.ID, codecOrder[0])
 			}
 			out.Accepted = append(out.Accepted, a)
 			continue
@@ -893,6 +1101,10 @@ func (h handlers) startDownload(ctx context.Context, _ *mcp.CallToolRequest, arg
 		// an error, as in the CLI, with the reasons per link.
 		details, _ := json.Marshal(map[string]any{"rejected": out.Rejected}) // strings only
 		return nil, &client.APIError{Status: refused.Status, Code: refused.Code, Message: "no URL was accepted; see details.rejected", Details: details}
+	}
+	if len(out.Accepted) == 0 && len(out.Rejected) > 0 && !batch.AllDuplicates() {
+		details, _ := json.Marshal(map[string]any{"rejected": out.Rejected})
+		return nil, &client.APIError{Status: http.StatusUnprocessableEntity, Code: "no_urls_accepted", Message: "no URL was accepted; see details.rejected", Details: details}
 	}
 	return out, nil
 }

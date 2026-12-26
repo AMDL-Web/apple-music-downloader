@@ -200,10 +200,11 @@ func addResult(url string, kind domain.ResourceKind, id string) func(AddOutcome,
 
 // pendingResult stores a pending add for the resolver.
 func (m *Manager) pendingResult(ctx context.Context, url string, p domain.PendingAdd) domain.SubmitResult {
-	if _, err := m.AddPending(ctx, p); err != nil {
+	stored, err := m.AddPending(ctx, p)
+	if err != nil {
 		return storeFailure(url, "add pending", err)
 	}
-	return domain.SubmitResult{URL: url, Status: domain.SubmitPending}
+	return domain.SubmitResult{URL: url, Status: domain.SubmitPending, PendingID: stored.ID}
 }
 
 // addPlaylist stores a catalog playlist add and queues its run when needed.

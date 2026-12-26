@@ -192,3 +192,83 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+func TestDownloadSongWaitTracksPendingToCompletion(t *testing.T) {
+	const songURL = "https://music.apple.com/us/song/idol/1680872726"
+	var pendingPolls int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":7}]}`, songURL)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
+			mu.Lock()
+			pendingPolls++
+			n := pendingPolls
+			mu.Unlock()
+			if n == 1 {
+				fmt.Fprint(w, `{"items":[{"id":7,"kind":"song","catalog_id":"1680872726","source":"manual","priority":1,"paused":false,"added_at":"2026-10-30T10:00:00Z","attempts":0,"state":"pending","storefront":"us"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"items":[]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums":
+			fmt.Fprint(w, `{"items":[{"id":"1680872700","name":"Idol - Single","artist_name":"YOASOBI","active_job_id":"job_a","activity_at":"2026-10-30T10:00:01Z"}],"total":1}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/1680872700":
+			fmt.Fprint(w, `{"id":"1680872700","active_job_id":"job_a","tracks":[{"song_id":"1680872726","files":[{"slot":"main","audio_state":"pending"}]}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job_a":
+			fmt.Fprint(w, detailJSON("completed", "[]"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	r := run(t, srv, "", "download", songURL, "--wait", "--timeout", "5s")
+	var got map[string]any
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &got) != nil || got["id"] != "job_a" || got["status"] != "completed" {
+		t.Fatalf("download song --wait = %+v", r)
+	}
+}
+
+func TestDownloadSongWaitReportsPendingResolveFailure(t *testing.T) {
+	const songURL = "https://music.apple.com/us/song/missing/999"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":8}]}`, songURL)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
+			fmt.Fprint(w, `{"items":[{"id":8,"kind":"song","catalog_id":"999","source":"manual","priority":1,"paused":false,"added_at":"2026-10-30T10:00:00Z","attempts":1,"last_error":"song 999 not in storefront us","state":"failed","storefront":"us"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	r := run(t, srv, "", "download", songURL, "--wait", "--timeout", "5s")
+	if r.code != exitJobFailed || errorCode(t, r.stderr) != "job_failed" || !strings.Contains(r.stderr, "not in storefront") {
+		t.Fatalf("failed pending song = %+v", r)
+	}
+}
+
+func TestDownloadSongWaitTimesOutWhileStillPending(t *testing.T) {
+	const songURL = "https://music.apple.com/us/song/slow/111"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":9}]}`, songURL)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
+			fmt.Fprint(w, `{"items":[{"id":9,"kind":"song","catalog_id":"111","source":"manual","priority":1,"paused":false,"added_at":"2026-10-30T10:00:00Z","attempts":0,"state":"pending","storefront":"us"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	r := run(t, srv, "", "download", songURL, "--wait", "--timeout", "40ms")
+	if r.code != exitWaitTimeout || errorCode(t, r.stderr) != "wait_timeout" {
+		t.Fatalf("timed out pending song = %+v", r)
+	}
+}

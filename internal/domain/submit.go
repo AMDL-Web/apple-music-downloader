@@ -85,6 +85,7 @@ type SubmitResult struct {
 	Status        SubmitStatus `json:"status"`
 	Resource      *ResourceRef `json:"resource,omitempty"`
 	Job           *Job         `json:"job,omitempty"`
+	PendingID     int64        `json:"pending_id,omitempty"`
 	ExistingJobID string       `json:"existing_job_id,omitempty"`
 	Error         *SubmitError `json:"error,omitempty"`
 }

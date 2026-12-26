@@ -1,9 +1,11 @@
 package mcpserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -973,5 +975,136 @@ func TestCLIMCPSafetyTiersAndSkillCountMatchCapability(t *testing.T) {
 	wantPhrase := fmt.Sprintf("all %d capabilities", mcpCount)
 	if !strings.Contains(skill.Text, wantPhrase) {
 		t.Errorf("SKILL.md does not mention %q", wantPhrase)
+	}
+}
+
+func TestRunReturnsParseErrorOnMalformedJSONAndStaysAlive(t *testing.T) {
+	t.Parallel()
+	c, err := client.New("http://127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	runErr := make(chan error, 1)
+	go func() {
+		err := Run(ctx, c, "test", inR, outW)
+		_ = outW.Close()
+		runErr <- err
+	}()
+
+	sc := bufio.NewScanner(outR)
+	sc.Buffer(nil, 1<<20)
+	readMsg := func() map[string]any {
+		t.Helper()
+		if !sc.Scan() {
+			t.Fatalf("unexpected EOF reading MCP stdout (err=%v)", sc.Err())
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
+			t.Fatalf("stdout line not valid JSON: %q (%v)", sc.Text(), err)
+		}
+		return msg
+	}
+	send := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+
+	// 1. Malformed JSON before initialize yields -32700 and keeps session alive.
+	send(`{not valid json`)
+	msg := readMsg()
+	if errObj, _ := msg["error"].(map[string]any); errObj == nil || errObj["code"] != float64(jsonrpc.CodeParseError) {
+		t.Fatalf("first malformed line = %v, want -32700 Parse error", msg)
+	}
+
+	// 2. Normal initialize handshake succeeds on the same live session.
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`)
+	msg = readMsg()
+	if msg["id"] != float64(1) || msg["result"] == nil {
+		t.Fatalf("initialize = %v, want result for id 1", msg)
+	}
+	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+
+	// 3. Another malformed JSON line yields -32700; invalid JSON-RPC object yields -32600.
+	send(`still-broken`)
+	msg = readMsg()
+	if errObj, _ := msg["error"].(map[string]any); errObj == nil || errObj["code"] != float64(jsonrpc.CodeParseError) {
+		t.Fatalf("second malformed line = %v, want -32700 Parse error", msg)
+	}
+	send(`{}`)
+	msg = readMsg()
+	if errObj, _ := msg["error"].(map[string]any); errObj == nil || errObj["code"] != float64(jsonrpc.CodeInvalidRequest) {
+		t.Fatalf("empty object = %v, want -32600 Invalid Request", msg)
+	}
+
+	// 4. Subsequent valid request still succeeds on the same session.
+	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	msg = readMsg()
+	if msg["id"] != float64(2) || msg["result"] == nil {
+		t.Fatalf("tools/list = %v, want result for id 2", msg)
+	}
+
+	_ = inW.Close()
+	if err := <-runErr; err != nil {
+		t.Fatalf("Run returned error %v; want nil on clean EOF", err)
+	}
+}
+
+func TestStartDownloadTracksPendingSongToJobID(t *testing.T) {
+	t.Parallel()
+	const songURL = "https://music.apple.com/us/song/idol/1680872726"
+	var polls atomic.Int32
+	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":9}]}`, songURL)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
+			if polls.Add(1) == 1 {
+				fmt.Fprint(w, `{"items":[{"id":9,"kind":"song","catalog_id":"1680872726","source":"manual","priority":1,"paused":false,"added_at":"2026-10-30T10:00:00Z","attempts":0,"state":"pending","storefront":"us"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"items":[]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums":
+			fmt.Fprint(w, `{"items":[{"id":"1680872700","name":"Idol - Single","artist_name":"YOASOBI","active_job_id":"job_a","activity_at":"2026-10-30T10:00:01Z"}],"total":1}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/1680872700":
+			fmt.Fprint(w, `{"id":"1680872700","active_job_id":"job_a","tracks":[{"song_id":"1680872726","files":[{"slot":"main","audio_state":"pending"}]}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	// Default resolve wait follows pending_id to a real job_id + resource.
+	out, isErr := s.call(t, "start_download", map[string]any{"urls": []string{songURL}})
+	if isErr {
+		t.Fatalf("start_download failed: %v", out)
+	}
+	acc := out["accepted"].([]any)
+	if len(acc) != 1 {
+		t.Fatalf("accepted = %v", acc)
+	}
+	item := acc[0].(map[string]any)
+	if item["status"] != "accepted" || item["job_id"] != "job_a" || item["pending_id"] != float64(9) {
+		t.Fatalf("start_download resolved item = %v, want status=accepted job_id=job_a pending_id=9", item)
+	}
+	res, _ := item["resource"].(map[string]any)
+	if res == nil || res["kind"] != "album" || res["id"] != "1680872700" {
+		t.Fatalf("resource = %v, want album 1680872700", res)
+	}
+
+	// resolve_timeout_s=0 returns pending_id immediately without polling.
+	polls.Store(0)
+	outImmediate, isErr := s.call(t, "start_download", map[string]any{"urls": []string{songURL}, "resolve_timeout_s": 0})
+	if isErr {
+		t.Fatalf("start_download immediate failed: %v", outImmediate)
+	}
+	imm := outImmediate["accepted"].([]any)[0].(map[string]any)
+	if imm["status"] != "pending" || imm["pending_id"] != float64(9) || polls.Load() != 0 {
+		t.Fatalf("immediate item = %v (polls=%d), want status=pending pending_id=9 polls=0", imm, polls.Load())
 	}
 }

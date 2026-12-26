@@ -22,7 +22,10 @@ import (
 	"amdl/internal/progress"
 )
 
-var summary = jobview.Summary
+var (
+	summary     = jobview.Summary
+	pendingPoll = jobview.DefaultPendingPoll
+)
 
 func jobsGetCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	view := fs.String("view", "summary", "summary (the job, its album progress and short tracks) or full (the API's DownloadDetail)")
@@ -108,6 +111,7 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		if e.dry {
 			return e.send(req, nil)
 		}
+		submitStart := time.Now().UTC()
 		raw, err := e.c.Call(e.ctx, req.Method, req.Path, nil, body)
 		var batch domain.BatchSubmitResponse
 		if err != nil {
@@ -136,19 +140,69 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			return e.out.result(raw)
 		}
 		e.note("%d accepted, %d rejected", batch.Accepted, batch.Rejected)
-		if pending := pendingURLs(batch); len(pending) > 0 {
+		trackable, untracked := splitPending(batch)
+		if len(untracked) > 0 {
 			e.note("not waiting for %d link(s) read into records first, with no job yet (amdl library pending list): %s",
-				len(pending), strings.Join(pending, " "))
+				len(untracked), strings.Join(untracked, " "))
 			if e.running != nil {
 				e.note("the embedded backend reads them on its next start")
 			}
 		}
-		if len(ids) == 0 {
-			// No link has a job to follow: the answer says what each got.
+		if len(ids) == 0 && len(trackable) == 0 {
+			// No link has a job or trackable pending add to follow: print the submit answer.
 			return e.out.result(raw)
 		}
 		ctx, cancel := context.WithTimeout(e.ctx, *timeout)
 		defer cancel()
+		var pendingFailed []string
+		var firstFailedPendingID int64
+		var resolvedAlready bool
+		for _, p := range trackable {
+			e.note("resolving %s (pending #%d)...", p.URL, p.PendingID)
+			outcome, perr := jobview.WaitPending(ctx, e.c, jobview.PendingTrack{
+				URL: p.URL, PendingID: p.PendingID, Since: submitStart,
+			}, pendingPoll)
+			switch {
+			case outcome.TimedOut || (perr != nil && errors.Is(perr, context.DeadlineExceeded) && e.ctx.Err() == nil):
+				_ = e.out.result(raw)
+				return &cliError{Code: "wait_timeout", exit: exitWaitTimeout,
+					Message: fmt.Sprintf("pending add #%d is still resolving", p.PendingID),
+					Hint:    "amdl library pending list"}
+			case perr != nil:
+				return perr
+			case outcome.Failed:
+				if firstFailedPendingID == 0 {
+					firstFailedPendingID = p.PendingID
+				}
+				pendingFailed = append(pendingFailed, fmt.Sprintf("pending #%d (%s): %s", p.PendingID, p.URL, outcome.Error))
+			case outcome.JobID != "":
+				ids = append(ids, outcome.JobID)
+			case len(outcome.JobIDs) > 0:
+				ids = append(ids, outcome.JobIDs...)
+			case outcome.AlreadyDownloaded:
+				resolvedAlready = true
+				for i := range batch.Results {
+					if batch.Results[i].PendingID == p.PendingID {
+						batch.Results[i].Status = domain.SubmitAlreadyDownloaded
+						batch.Results[i].Resource = outcome.Resource
+					}
+				}
+			}
+		}
+		if len(ids) == 0 {
+			if len(pendingFailed) > 0 {
+				hint := "amdl library pending list"
+				if firstFailedPendingID > 0 {
+					hint = fmt.Sprintf("amdl library pending retry %d", firstFailedPendingID)
+				}
+				return &cliError{Code: "job_failed", exit: exitJobFailed,
+					Message: strings.Join(pendingFailed, "; "), Hint: hint}
+			}
+			if resolvedAlready {
+				return e.out.result(batch)
+			}
+			return e.out.result(raw)
+		}
 		var finals []map[string]any
 		var failed []client.DownloadDetail
 		for _, id := range ids {
@@ -177,13 +231,22 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 				return err
 			}
 		}
-		if len(failed) > 0 {
+		if len(failed) > 0 || len(pendingFailed) > 0 {
 			hint := "amdl jobs list --status failed,cancelled"
-			if len(failed) == 1 {
+			if len(failed) == 1 && len(pendingFailed) == 0 {
 				_, hint = e.endedHint(failed[0])
+			} else if len(failed) == 0 && firstFailedPendingID > 0 {
+				hint = fmt.Sprintf("amdl library pending retry %d", firstFailedPendingID)
 			}
-			return &cliError{Code: "job_failed", exit: exitJobFailed,
-				Message: fmt.Sprintf("%d of %d jobs did not complete", len(failed), len(ids)), Hint: hint}
+			msg := fmt.Sprintf("%d of %d jobs did not complete", len(failed), len(ids))
+			if len(pendingFailed) > 0 {
+				if len(failed) == 0 {
+					msg = strings.Join(pendingFailed, "; ")
+				} else {
+					msg += "; " + strings.Join(pendingFailed, "; ")
+				}
+			}
+			return &cliError{Code: "job_failed", exit: exitJobFailed, Message: msg, Hint: hint}
 		}
 		return nil
 	}
@@ -271,16 +334,20 @@ func readURLs(e *env, args []string) ([]string, error) {
 	return args, nil
 }
 
-// pendingURLs are the links a submission answered pending: read into records
-// first, they have no job to follow yet.
-func pendingURLs(b domain.BatchSubmitResponse) []string {
-	var urls []string
+// splitPending separates trackable pending results (carrying pending_id) from
+// legacy untrackable ones (pending_id == 0).
+func splitPending(b domain.BatchSubmitResponse) (trackable []domain.SubmitResult, untracked []string) {
 	for _, r := range b.Results {
-		if r.Status == domain.SubmitPending {
-			urls = append(urls, r.URL)
+		if r.Status != domain.SubmitPending {
+			continue
+		}
+		if r.PendingID > 0 {
+			trackable = append(trackable, r)
+		} else {
+			untracked = append(untracked, r.URL)
 		}
 	}
-	return urls
+	return trackable, untracked
 }
 
 // jobIDs are the jobs a submission created or found already running, in
