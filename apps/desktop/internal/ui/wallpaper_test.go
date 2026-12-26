@@ -518,9 +518,28 @@ func TestWallpaperBlurToggleMidFlightChangeAndError(t *testing.T) {
 					}
 				}
 				// Returning to blur=0 must surface the cached fullErr immediately.
+				if a.wallpaperErrFor(u) != "" {
+					t.Fatalf("unexpected error while blur=12: %q", a.wallpaperErrFor(u))
+				}
 				slide(0)
 				if a.wallpaperErrFor(u) == "" {
 					t.Fatalf("cached fullErr=%q not surfaced when blur returned to 0", wc.entryFullErr(ent))
+				}
+				// Moving blur back to >0 must clear the full-only UI error while
+				// keeping the cached fullErr so returning to 0 re-surfaces it with 0 GETs.
+				slide(12)
+				if a.wallpaperErrFor(u) != "" {
+					t.Fatalf("stale fullErr remained visible after returning to blur=12: %q", a.wallpaperErrFor(u))
+				}
+				if wc.entryFullErr(ent) == "" {
+					t.Fatal("cached fullErr should stay recorded across blur>0")
+				}
+				slide(0)
+				if a.wallpaperErrFor(u) == "" {
+					t.Fatal("cached fullErr not re-surfaced when blur returned to 0 again")
+				}
+				if len(started) != 0 {
+					t.Fatalf("expected 0 duplicate HTTP GETs across blur toggles, got %d", len(started))
 				}
 			}
 		})

@@ -204,6 +204,16 @@ func (wc *wallpaperCache) entryFullErr(ent *wallpaperEntry) string {
 	return ent.fullErr
 }
 
+func (wc *wallpaperCache) entryKey(ent *wallpaperEntry) string {
+	if wc == nil || ent == nil {
+		return ""
+	}
+	wc.mu.Lock()
+	k := ent.key
+	wc.mu.Unlock()
+	return k
+}
+
 // wallpaperCache asynchronously fetches, decodes, and caches custom background
 // images and Album Glass cover bitmaps along with high-precision float32
 // thumbnails for zero-banding 16-bit Gaussian blur rendering.
@@ -1664,6 +1674,9 @@ func (a *App) wallpaperLayer() {
 			return fullReq{zeroBlur: blurMemo.Get() <= 0, ent: currEntSig.Get()}
 		}, func(next, _ fullReq) {
 			if !next.zeroBlur {
+				if cur := ui.Untrack(targetMemo.Get); cur.mode == "image" && cur.url == a.wallpaperErrURL && next.ent != nil && a.wallpapers.entryKey(next.ent) == cur.key && a.wallpapers.hasSmall(next.ent) && a.wallpapers.entryFullErr(next.ent) != "" {
+					a.setWallpaperErr("", "")
+				}
 				return
 			}
 			if lastTarget.mode == "album" && heldSig == nil && lastTarget.url != "" {
