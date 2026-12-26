@@ -500,15 +500,16 @@ func TestCloudUploadedTracksDialogVirtualizationAndFineGrainedDelete(t *testing.
 		float64(delDur.Microseconds())/1000.0, delDelta.Made, delDelta.Bindings)
 }
 
-// TestQueueUpNextVirtualizedDragEdgeCases verifies three drag-reorder edge
-// cases in a 100-job virtualized Up next list:
-//  1. Deep-scrolled drag-drop lands at the exact target slot without scrollY
-//     estimation drift when the "up-next" header is scrolled offscreen.
+// TestQueueUpNextVirtualizedDragEdgeCases verifies drag-reorder edge cases in a
+// 100-job virtualized Up next list:
+//  1. Deep-scrolled drag-drop (both multi-frame and single-frame tt.Drag) lands
+//     at the exact target slot without scrollY drift or stale LayoutBounds.
 //  2. Dragging the top viewport anchor row while deep-scrolled keeps scrollY
 //     pinned instead of dragging the scroll viewport along with the row.
 //  3. Promoting the actively dragged queued job to Running via SyncStore()
-//     immediately restores the row's visibility and hides the drop slot without
-//     waiting for an unrelated Sync().
+//     immediately restores the row's visibility, suppresses MyGo's default drag
+//     copy while the pointer is still held and moved, and unpins KeepOffset so
+//     subsequent removals above the viewport stay scroll-anchored.
 func TestQueueUpNextVirtualizedDragEdgeCases(t *testing.T) {
 	t.Parallel()
 
@@ -596,6 +597,29 @@ func TestQueueUpNextVirtualizedDragEdgeCases(t *testing.T) {
 		assertZeroDiagnostics(t, tt, "queue-deep-drop")
 	})
 
+	t.Run("deep_scroll_same_frame_drag_drop", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, tt, _, _ := newDeepQueue(t)
+
+		a.qf.listScroll.ScrollTo(0, 35+50*queueRow+20)
+		tt.Frame()
+		tt.Frame()
+		src, ok1 := tt.Find("UpNextQueue 056")
+		dst, ok2 := tt.Find("UpNextQueue 054")
+		if !ok1 || !ok2 {
+			t.Fatalf("missing deep-scrolled rows: src=%v dst=%v", ok1, ok2)
+		}
+		// Single-frame PointerDown -> PointerMove -> PointerUp before layout
+		// must anchor off the laid-out item order rather than mutated d.order.
+		tt.Drag(src.Center(), dst.Center())
+		tt.Frame()
+		if got := queuedIDs(a)[53]; got != "q-056" {
+			t.Fatalf("same-frame deep-scroll drop landed %q at slot 54, want q-056 (order[50:58]=%v)", got, queuedIDs(a)[50:58])
+		}
+		assertZeroDiagnostics(t, tt, "queue-deep-same-frame-drop")
+	})
+
 	t.Run("deep_scroll_top_anchor_drag_keeps_scroll_pinned", func(t *testing.T) {
 		t.Parallel()
 		ui.TakeTurn(t)
@@ -624,12 +648,12 @@ func TestQueueUpNextVirtualizedDragEdgeCases(t *testing.T) {
 		assertZeroDiagnostics(t, tt, "queue-anchor-drag")
 	})
 
-	t.Run("mid_drag_promotion_restores_row_visibility", func(t *testing.T) {
+	t.Run("mid_drag_promotion_restores_row_visibility_without_residual_ghost", func(t *testing.T) {
 		t.Parallel()
 		ui.TakeTurn(t)
 		a, tt, downloads, base := newDeepQueue(t)
 
-		drag(t, tt, "UpNextQueue 001", "UpNextQueue 004")
+		x, y := drag(t, tt, "UpNextQueue 001", "UpNextQueue 004")
 		fin := base.Add(time.Minute)
 		downloads[2].Status = domain.JobRunning
 		downloads[2].QueueOrder = nil
@@ -645,12 +669,23 @@ func TestQueueUpNextVirtualizedDragEdgeCases(t *testing.T) {
 			tt.Advance(16 * time.Millisecond)
 		}
 		r := a.qf.rowEls["up:q-001"].Bounds()
-		tt.Release(ui.Point{X: r.X + 50, Y: r.Y + 25})
+		at := ui.Point{X: x + 215, Y: y}
+		tt.MoveTo(at)
+		for range 18 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		before := cloneRGBA(testImage(t, tt))
+
+		tt.Release(at)
 		tt.Frame()
 		for range 25 {
 			tt.Advance(16 * time.Millisecond)
 		}
 		mid := cloneRGBA(testImage(t, tt))
+		patch := ui.Rect{X: 215, Y: y - 27, W: 295, H: 55}
+		if delta := rectMeanAbsDiff(t, before, mid, patch); delta > 1 {
+			t.Fatalf("residual drag ghost visible under held pointer after promotion (diff=%.2f)", delta)
+		}
 
 		// An unrelated full Sync() afterwards must produce zero visual change
 		// on the promoted row (proving it was already visible right after SyncStore).
@@ -661,9 +696,65 @@ func TestQueueUpNextVirtualizedDragEdgeCases(t *testing.T) {
 		}
 		after := cloneRGBA(testImage(t, tt))
 		rect := ui.Rect{X: r.X + 5, Y: r.Y + 5, W: 295, H: 55}
+		if diff := rectMeanAbsDiff(t, before, after, rect); diff > 1 {
+			t.Fatalf("promoted dragged row changed between held pointer and Sync (diff=%.2f)", diff)
+		}
 		if diff := rectMeanAbsDiff(t, mid, after, rect); diff > 1 {
 			t.Fatalf("promoted dragged row remained stale/hidden until unrelated Sync (diff=%.2f)", diff)
 		}
 		assertZeroDiagnostics(t, tt, "queue-mid-drag-promote")
+	})
+
+	t.Run("mid_drag_promotion_unpins_scroll_anchor", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, tt, downloads, base := newDeepQueue(t)
+
+		a.qf.listScroll.ScrollTo(0, 35+50*queueRow+20)
+		tt.Frame()
+		tt.Frame()
+		x, y := drag(t, tt, "UpNextQueue 056", "UpNextQueue 054")
+		fin := base.Add(time.Minute)
+		downloads[57].Status = domain.JobRunning
+		downloads[57].QueueOrder = nil
+		downloads[57].StartedAt = &fin
+		downloads[57].UpdatedAt = fin
+		a.Store.ApplySnapshot(client.DownloadList{
+			StatusCounts: domain.JobStatusCounts{Running: 3, Queued: 99, Total: 102},
+			Downloads:    downloads,
+		})
+		a.SyncStore()
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		tt.Release(ui.Point{X: x, Y: y})
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		if a.qd.item != "" || a.qd.landed != "" {
+			t.Fatalf("drag still active after mid-drag promotion + release: item=%q landed=%q", a.qd.item, a.qd.landed)
+		}
+		checkAnchor := func(removeCount int) {
+			oldY := a.qf.rowEls["up:q-053"].LayoutBounds().Y
+			a.Store.ApplySnapshot(client.DownloadList{
+				StatusCounts: domain.JobStatusCounts{Running: 3 - removeCount, Queued: 99, Total: 102 - removeCount},
+				Downloads:    downloads[removeCount:],
+			})
+			a.SyncStore()
+			for range 25 {
+				tt.Advance(16 * time.Millisecond)
+			}
+			nextY := a.qf.rowEls["up:q-053"].LayoutBounds().Y
+			if d := nextY - oldY; d > 1 || d < -1 {
+				t.Fatalf("after removing running job %d above viewport, q-053 jumped from %.1f to %.1f (KeepOffset stuck)", removeCount, oldY, nextY)
+			}
+		}
+		checkAnchor(1)
+		a.Sync()
+		for range 25 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		checkAnchor(2)
+		assertZeroDiagnostics(t, tt, "queue-mid-drag-unpin")
 	})
 }

@@ -647,6 +647,7 @@ type queueForm struct {
 	listScroll    *ui.ScrollState
 	rowEls        map[string]ui.Element
 	rowItems      []queueListItem
+	laidItems     []queueListItem
 	prevActive    map[string]bool
 	justFinished  map[string]queueRowEnter
 }
@@ -1701,6 +1702,12 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 	qf.listScroll = st
 	qf.rowEls = localRows
 	qf.rowItems = ui.Untrack(items.Get)
+	qf.laidItems = qf.rowItems
+	ui.AfterFrame(func() {
+		if qf.listGen == stageGen {
+			qf.laidItems = curItems
+		}
+	})
 
 	area.Children(func() {
 		// Departing visible items from All <-> Subtab switches dissolve in ONE
@@ -1853,15 +1860,15 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 			}
 		}).EstimatedRowHeight(queueRow).KeepOffset(func() bool {
 			_ = a.sig.revQueueDrag.Get()
-			if a.qd.item != "" || a.qd.landed != "" {
+			_ = a.sig.revJobStatus.Get()
+			if a.activeQueueDragID() != "" {
 				return true
 			}
 			return st.Y() <= 1
 		}).Keep(func() []int {
-			id := a.qd.item
-			if id == "" {
-				id = a.qd.landed
-			}
+			_ = a.sig.revQueueDrag.Get()
+			_ = a.sig.revJobStatus.Get()
+			id := a.activeQueueDragID()
 			if id == "" {
 				return nil
 			}
@@ -1930,6 +1937,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 				qf.listScroll = nil
 				qf.rowEls = nil
 				qf.rowItems = nil
+				qf.laidItems = nil
 			}
 		})
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key(key).TrackScroll(st)
