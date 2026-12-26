@@ -32,9 +32,10 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 	if a.SetupBlocksNavigation() {
 		return
 	}
+	origin := a.leaveRoute(false)
 	s := a.Store
 	prevScreen := a.Screen
-	origin := a.captureCurrentNavEntry()
+
 	a.openedByJob = false
 	a.albumCatalogOnly = false
 	a.fromLibraryAlbum = false
@@ -77,7 +78,9 @@ func (a *App) OpenAlbumCatalog(h client.SearchHit) {
 	if a.SetupBlocksNavigation() {
 		return
 	}
+	a.leaveRoute(false)
 	s := a.Store
+	a.navEpoch = s.DBEpoch()
 	a.openedByJob = false
 	a.albumCatalogOnly = true
 	a.fromLibraryAlbum = false
@@ -101,9 +104,10 @@ func (a *App) OpenJob(id string) {
 	if a.SetupBlocksNavigation() {
 		return
 	}
+	origin := a.leaveRoute(false)
 	s := a.Store
 	prevScreen := a.Screen
-	origin := a.captureCurrentNavEntry()
+
 	a.openedByJob = true
 	a.albumCatalogOnly = false
 	a.fromLibraryAlbum = false
@@ -139,6 +143,11 @@ func (a *App) pageIdentityKey(album domain.ResourceRef, job string) string {
 		p := &a.Store.Search.Album
 		if p.ID == album.ID && p.Kind() == album.Kind {
 			sf, from = p.Storefront, p.From
+		}
+	} else if a.Store != nil && job != "" {
+		if j := a.Store.Job(job); j != nil && j.PreviewOnly && j.IsMusicVideo() {
+			sf = j.Storefront
+			from.Account = j.PreviewAccount
 		}
 	}
 	return strings.Join([]string{
@@ -265,7 +274,7 @@ func (a *App) backLabel() string {
 	if top, ok := a.peekNavEntry(); ok {
 		switch top.kind {
 		case navEntryArtist:
-			if name := firstNonEmptyStr(top.title, top.artist.Name, s.Search.Artist.Artist.Name); name != "" {
+			if name := firstNonEmptyStr(top.title, top.hit.Name, s.Search.Artist.Artist.Name); name != "" {
 				return clip(name, 28)
 			}
 		case navEntryAlbum:
@@ -2450,8 +2459,9 @@ func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
 		return
 	}
 	a.cancelPendingRouteJob()
+	origin := a.leaveRoute(false)
 	prev := a.Screen
-	origin := a.captureCurrentNavEntry()
+
 	if a.rootTab() != ScreenHome && len(a.Store.Omni.Links) > 0 {
 		a.Store.SetOmniText("")
 	}
@@ -2475,7 +2485,7 @@ func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
 	}
 	if prev != ScreenSetup {
 		// Avoid duplicating the exact same artist if already viewing it.
-		sameArtist := origin.kind == navEntryArtist && origin.artist.ID == h.ID && origin.storefront == storefront
+		sameArtist := origin.kind == navEntryArtist && origin.hit.ID == h.ID && origin.storefront == storefront
 		if !sameArtist {
 			a.pushNavEntry(origin)
 		}

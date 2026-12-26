@@ -3,6 +3,7 @@
 package app
 
 import (
+	"strings"
 	"syscall/js"
 
 	appui "amdl/apps/desktop/internal/ui"
@@ -17,7 +18,53 @@ func browserLocationHash() string {
 	return loc.Get("hash").String()
 }
 
-func browserHistoryWrite(method, hash string) {
+func browserHistoryEntryID(rawHash string) string {
+	defer func() { _ = recover() }()
+	win := js.Global().Get("window")
+	if win.IsUndefined() || win.IsNull() {
+		return ""
+	}
+	hist := win.Get("history")
+	if hist.IsUndefined() || hist.IsNull() {
+		return ""
+	}
+	st := hist.Get("state")
+	if st.IsUndefined() || st.IsNull() || st.Type() != js.TypeObject {
+		return ""
+	}
+	entryVal := st.Get("amdlEntry")
+	if entryVal.Type() != js.TypeString {
+		return ""
+	}
+	entryID := strings.TrimSpace(entryVal.String())
+	if entryID == "" {
+		return ""
+	}
+	routeVal := st.Get("amdlRoute")
+	if routeVal.Type() != js.TypeString {
+		return ""
+	}
+	stateRoute := strings.TrimSpace(routeVal.String())
+	trimmedRaw := strings.TrimSpace(rawHash)
+	if stateRoute != trimmedRaw {
+		return ""
+	}
+	return entryID
+}
+
+func browserVideoReturn(key string) appui.Route {
+	if key == "" || browserHistoryEntryID(browserLocationHash()) != key {
+		return appui.Route{}
+	}
+	value := js.Global().Get("window").Get("history").Get("state").Get("amdlReturn")
+	if value.Type() != js.TypeString {
+		return appui.Route{}
+	}
+	r, _ := appui.ParseRouteHash(value.String())
+	return r
+}
+
+func browserHistoryWrite(method, hash, entryID, videoReturn string) {
 	defer func() { _ = recover() }()
 	win := js.Global().Get("window")
 	loc := js.Global().Get("location")
@@ -32,10 +79,13 @@ func browserHistoryWrite(method, hash string) {
 	if base == "" {
 		base = "/"
 	}
-	if method == "pushState" && loc.Get("hash").String() == hash {
-		return
-	}
 	state := map[string]any{"amdlRoute": hash}
+	if entryID != "" {
+		state["amdlEntry"] = entryID
+	}
+	if videoReturn != "" {
+		state["amdlReturn"] = videoReturn
+	}
 	hist.Call(method, state, "", base+hash)
 }
 
@@ -43,20 +93,36 @@ func (a *App) initBrowserRouter() {
 	if a.opts.Shots != "" || a.opts.Preview != "" || a.view == nil {
 		return
 	}
+	write := func(method, hash, entryID string) {
+		var back string
+		if strings.HasPrefix(hash, "#/music-video/") && a.view != nil {
+			back = a.view.VideoReturnRoute().Hash()
+		}
+		browserHistoryWrite(method, hash, entryID, back)
+	}
 	ctrl := newBrowserRouteController(browserRouteHooks{
-		pushState:    func(hash string) { browserHistoryWrite("pushState", hash) },
-		replaceState: func(hash string) { browserHistoryWrite("replaceState", hash) },
+		pushStateWithEntry:    func(hash, entryID string) { write("pushState", hash, entryID) },
+		replaceStateWithEntry: func(hash, entryID string) { write("replaceState", hash, entryID) },
 		currentRoute: func() (appui.Route, bool) {
 			if a.view == nil {
 				return appui.Route{}, false
 			}
 			return a.view.CurrentRoute()
 		},
-		applyRoute: func(r appui.Route, fromBrowser bool) appui.RouteApplyResult {
+		applyRouteWithState: func(r appui.Route, fromBrowser bool, stateKey string) appui.RouteApplyResult {
 			if a.view == nil {
 				return appui.RoutePending
 			}
-			return a.view.ApplyRoute(r, fromBrowser)
+			var back appui.Route
+			if r.Kind == appui.RouteMusicVideo {
+				back = browserVideoReturn(stateKey)
+			}
+			return a.view.ApplyHistoryRoute(r, fromBrowser, stateKey, back)
+		},
+		bindRouteState: func(stateKey string) {
+			if a.view != nil {
+				a.view.BindRouteState(stateKey)
+			}
 		},
 		isSetupBlocked: func() bool {
 			return a.view == nil || a.view.SetupBlocksNavigation()
@@ -70,7 +136,8 @@ func (a *App) initBrowserRouter() {
 			}
 		},
 	})
-	ctrl.CaptureInitial(browserLocationHash())
+	hash := browserLocationHash()
+	ctrl.CaptureInitial(hash, browserHistoryEntryID(hash))
 	a.browserRouter = ctrl
 }
 
@@ -86,12 +153,13 @@ func (a *App) startBrowserRouter() func() {
 
 	handleNav := func() {
 		rawHash := browserLocationHash()
+		entryID := browserHistoryEntryID(rawHash)
 		if !a.canPostBrowserUpdate() {
 			return
 		}
 		go a.post(func() {
 			if a.browserRouter != nil {
-				a.browserRouter.OnBrowserHash(rawHash)
+				a.browserRouter.OnBrowserNav(rawHash, entryID)
 			}
 		})
 	}

@@ -314,6 +314,51 @@ func TestOpenAlbumFromInfersStorefrontFromAccount(t *testing.T) {
 	}
 }
 
+func TestLibraryPlaylistCacheSeparatesAccountVersionAndCatalog(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	p := &s.Search.Album
+	h := client.SearchHit{
+		Type: "playlist",
+		ID:   "pl.u-cat-100",
+		Name: "My Mix",
+		URL:  "https://music.apple.com/jp/playlist/my-mix/pl.u-cat-100",
+	}
+
+	// Open jp2 library copy v1 and populate cache.
+	v1 := PageSource{Playlist: "p.lib-100", Account: "jp2", Version: "v1"}
+	s.OpenAlbumFrom(h, v1)
+	s.applyAlbum(p.gen, h.ID, client.Album{ID: h.ID, Title: "v1", Tracks: []client.AlbumTrack{{ID: "t-v1", Name: "V1 Track"}}}, nil)
+
+	// Opening v2 of the same library playlist must NOT reuse v1's cached tracks.
+	v2 := PageSource{Playlist: "p.lib-100", Account: "jp2", Version: "v2"}
+	s.OpenAlbumFrom(h, v2)
+	if p.Status != SearchLoading || len(p.Album.Tracks) != 0 {
+		t.Fatalf("v2 reused v1 cached library tracks: status=%v tracks=%+v", p.Status, p.Album.Tracks)
+	}
+	s.applyAlbum(p.gen, h.ID, client.Album{ID: h.ID, Title: "v2", Tracks: []client.AlbumTrack{{ID: "t-v2", Name: "V2 Track"}}}, nil)
+
+	// Opening jp1's copy with same playlist ID/version must NOT reuse jp2's cached tracks.
+	jp1 := PageSource{Playlist: "p.lib-100", Account: "jp1", Version: "v2"}
+	s.OpenAlbumFrom(h, jp1)
+	if p.Status != SearchLoading || len(p.Album.Tracks) != 0 {
+		t.Fatalf("jp1 reused jp2 cached library tracks: status=%v tracks=%+v", p.Status, p.Album.Tracks)
+	}
+
+	// Returning to jp2 v1 still restores jp2 v1 tracks from cache.
+	s.OpenAlbumFrom(h, v1)
+	if p.Status != SearchReady || p.From != v1 || len(p.Album.Tracks) != 1 || p.Album.Tracks[0].ID != "t-v1" {
+		t.Fatalf("reopening jp2 v1 lost cached state: status=%v from=%+v tracks=%+v", p.Status, p.From, p.Album.Tracks)
+	}
+
+	// Opening catalog version (empty PageSource) must NOT reuse library copy.
+	s.OpenAlbumFrom(h, PageSource{})
+	if p.Status != SearchLoading || p.From != (PageSource{}) || len(p.Album.Tracks) != 0 {
+		t.Fatalf("catalog playlist reused library cache: status=%v from=%+v tracks=%+v", p.Status, p.From, p.Album.Tracks)
+	}
+}
+
 func TestRepairRecordALACRefreshesAlbumRunAndOpenDetailInPlace(t *testing.T) {
 	t.Parallel()
 	var repaired atomic.Bool

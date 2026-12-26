@@ -1,10 +1,12 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,10 +35,10 @@ func TestBrowserRouteControllerPushReplaceDedupAndHistoryNav(t *testing.T) {
 	var applied []appui.Route
 
 	ctrl := newBrowserRouteController(browserRouteHooks{
-		pushState:    func(h string) { ops = append(ops, histOp{"push", h}) },
-		replaceState: func(h string) { ops = append(ops, histOp{"replace", h}) },
-		currentRoute: func() (appui.Route, bool) { return cur, true },
-		applyRoute: func(r appui.Route, _ bool) appui.RouteApplyResult {
+		pushStateWithEntry:    func(h, _ string) { ops = append(ops, histOp{"push", h}) },
+		replaceStateWithEntry: func(h, _ string) { ops = append(ops, histOp{"replace", h}) },
+		currentRoute:          func() (appui.Route, bool) { return cur, true },
+		applyRouteWithState: func(r appui.Route, _ bool, _ string) appui.RouteApplyResult {
 			applied = append(applied, r)
 			cur = r
 			return appui.RouteApplied
@@ -44,7 +46,7 @@ func TestBrowserRouteControllerPushReplaceDedupAndHistoryNav(t *testing.T) {
 	})
 
 	// Initial empty hash settles with replaceState("#/"), never pushing a duplicate.
-	ctrl.CaptureInitial("")
+	ctrl.CaptureInitial("", "")
 	ctrl.Start()
 	ctrl.OnViewRoute(appui.Route{Kind: appui.RouteHome}, true)
 	want := []histOp{{"replace", "#/"}}
@@ -63,6 +65,7 @@ func TestBrowserRouteControllerPushReplaceDedupAndHistoryNav(t *testing.T) {
 	// Navigating across screens/entities pushes onto browser history.
 	cur = appui.Route{Kind: appui.RouteAlbum, Storefront: "jp", ID: "1547281498"}
 	ctrl.OnViewRoute(cur, true)
+	albumID := ctrl.last.id
 	cur = appui.Route{Kind: appui.RouteSettings}
 	ctrl.OnViewRoute(cur, true)
 	// Scrolling/selecting sections in Settings replaces in place.
@@ -86,10 +89,11 @@ func TestBrowserRouteControllerPushReplaceDedupAndHistoryNav(t *testing.T) {
 
 	// Browser Back fires popstate + hashchange for the same entry: must apply
 	// once and must NOT push back into history.
+	settingsID := ctrl.last.id
 	ops = nil
 	applied = nil
-	ctrl.OnBrowserHash("#/album/jp/1547281498")
-	ctrl.OnBrowserHash("#/album/jp/1547281498")
+	ctrl.OnBrowserNav("#/album/jp/1547281498", albumID)
+	ctrl.OnBrowserNav("#/album/jp/1547281498", albumID)
 	if len(applied) != 1 || applied[0] != (appui.Route{Kind: appui.RouteAlbum, Storefront: "jp", ID: "1547281498"}) {
 		t.Fatalf("popstate+hashchange applied = %+v", applied)
 	}
@@ -98,7 +102,7 @@ func TestBrowserRouteControllerPushReplaceDedupAndHistoryNav(t *testing.T) {
 	}
 
 	// Browser Forward returns to Settings -> Files cleanly.
-	ctrl.OnBrowserHash("#/settings/files")
+	ctrl.OnBrowserNav("#/settings/files", settingsID)
 	if len(applied) != 2 || applied[1] != (appui.Route{Kind: appui.RouteSettings, Section: "files"}) {
 		t.Fatalf("browser Forward applied = %+v", applied)
 	}
@@ -116,11 +120,11 @@ func TestBrowserRouteControllerColdStartDeferredUntilConnectedAndSetupDone(t *te
 	cur := appui.Route{Kind: appui.RouteHome}
 
 	ctrl := newBrowserRouteController(browserRouteHooks{
-		pushState:      func(h string) { ops = append(ops, "push:"+h) },
-		replaceState:   func(h string) { ops = append(ops, "replace:"+h) },
-		currentRoute:   func() (appui.Route, bool) { return cur, !setupBlocked },
-		isSetupBlocked: func() bool { return setupBlocked },
-		applyRoute: func(r appui.Route, _ bool) appui.RouteApplyResult {
+		pushStateWithEntry:    func(h, _ string) { ops = append(ops, "push:"+h) },
+		replaceStateWithEntry: func(h, _ string) { ops = append(ops, "replace:"+h) },
+		currentRoute:          func() (appui.Route, bool) { return cur, !setupBlocked },
+		isSetupBlocked:        func() bool { return setupBlocked },
+		applyRouteWithState: func(r appui.Route, _ bool, _ string) appui.RouteApplyResult {
 			if setupBlocked || !connected {
 				return appui.RoutePending
 			}
@@ -129,7 +133,7 @@ func TestBrowserRouteControllerColdStartDeferredUntilConnectedAndSetupDone(t *te
 		},
 	})
 
-	ctrl.CaptureInitial("#/album/jp/1547281498")
+	ctrl.CaptureInitial("#/album/jp/1547281498", "")
 	ctrl.Start()
 	// Initial Home render while setup is active must NOT clobber the URL hash.
 	ctrl.OnViewRoute(appui.Route{}, false)
@@ -160,11 +164,13 @@ func TestBrowserRouteControllerPreservesDeepLinkAndHandlesAsyncJobFallback(t *te
 
 	var ops []string
 	cur := appui.Route{Kind: appui.RouteHome}
+	pending := true
 	ctrl := newBrowserRouteController(browserRouteHooks{
-		pushState:    func(h string) { ops = append(ops, "push:"+h) },
-		replaceState: func(h string) { ops = append(ops, "replace:"+h) },
-		currentRoute: func() (appui.Route, bool) { return cur, true },
-		applyRoute: func(r appui.Route, _ bool) appui.RouteApplyResult {
+		pushStateWithEntry:    func(h, _ string) { ops = append(ops, "push:"+h) },
+		replaceStateWithEntry: func(h, _ string) { ops = append(ops, "replace:"+h) },
+		isRouteAsyncPending:   func() bool { return pending },
+		currentRoute:          func() (appui.Route, bool) { return cur, true },
+		applyRouteWithState: func(r appui.Route, _ bool, _ string) appui.RouteApplyResult {
 			if r.Kind == appui.RouteQueueJob {
 				return appui.RouteAsync
 			}
@@ -174,18 +180,19 @@ func TestBrowserRouteControllerPreservesDeepLinkAndHandlesAsyncJobFallback(t *te
 	})
 
 	// Wrapper-connect deep links must never be consumed or overwritten.
-	ctrl.CaptureInitial("#wrapper-connect?server=https://hm.amdl.dev&ticket=abc")
-	ctrl.OnBrowserHash("#wrapper-connect?server=https://hm.amdl.dev&ticket=abc")
+	ctrl.CaptureInitial("#wrapper-connect?server=https://hm.amdl.dev&ticket=abc", "")
+	ctrl.OnBrowserNav("#wrapper-connect?server=https://hm.amdl.dev&ticket=abc", "")
 	if len(ops) != 0 {
 		t.Fatalf("wrapper-connect deep link touched history: %v", ops)
 	}
 
 	// Async missing job holds its hash during load, then replaces to #/queue on 404.
-	ctrl.OnBrowserHash("#/queue/missing_job")
+	ctrl.OnBrowserNav("#/queue/missing_job", "")
 	ctrl.OnViewRoute(appui.Route{Kind: appui.RouteHome}, true)
 	if len(ops) != 0 {
 		t.Fatalf("pre-load Home overwrote async job hash: %v", ops)
 	}
+	pending = false
 	cur = appui.Route{Kind: appui.RouteQueue}
 	ctrl.OnViewRoute(cur, true)
 	if !slices.Equal(ops, []string{"replace:#/queue"}) {
@@ -232,16 +239,17 @@ func TestBrowserRouteControllerMissingJobOnQueueClearsAsyncHashAndSyncsHome(t *t
 	var ops []string
 	var curHash string
 	ctrl := newBrowserRouteController(browserRouteHooks{
-		pushState: func(h string) {
+		pushStateWithEntry: func(h, _ string) {
 			curHash = h
 			ops = append(ops, "push:"+h)
 		},
-		replaceState: func(h string) {
+		replaceStateWithEntry: func(h, _ string) {
 			curHash = h
 			ops = append(ops, "replace:"+h)
 		},
 		currentRoute:        a.CurrentRoute,
-		applyRoute:          a.ApplyRoute,
+		applyRouteWithState: a.ApplyRouteWithState,
+		bindRouteState:      a.BindRouteState,
 		isSetupBlocked:      a.SetupBlocksNavigation,
 		isRouteAsyncPending: a.RouteAsyncPending,
 	})
@@ -263,7 +271,7 @@ func TestBrowserRouteControllerMissingJobOnQueueClearsAsyncHashAndSyncsHome(t *t
 	// Visit nonexistent #/queue/job_missing while ALREADY on Queue -> 404.
 	ops = nil
 	curHash = "#/queue/job_missing"
-	ctrl.OnBrowserHash("#/queue/job_missing")
+	ctrl.OnBrowserNav("#/queue/job_missing", "")
 	th.Until(func() bool { return !a.RouteAsyncPending() })
 	tt.Frame()
 
@@ -378,20 +386,21 @@ func TestBrowserRouteControllerCursorResetUnblocksAsyncJobHashAndAllowsRetry(t *
 	var ops []string
 	var curHash string
 	ctrl := newBrowserRouteController(browserRouteHooks{
-		pushState: func(h string) {
+		pushStateWithEntry: func(h, _ string) {
 			mu.Lock()
 			curHash = h
 			ops = append(ops, "push:"+h)
 			mu.Unlock()
 		},
-		replaceState: func(h string) {
+		replaceStateWithEntry: func(h, _ string) {
 			mu.Lock()
 			curHash = h
 			ops = append(ops, "replace:"+h)
 			mu.Unlock()
 		},
 		currentRoute:        a.CurrentRoute,
-		applyRoute:          a.ApplyRoute,
+		applyRouteWithState: a.ApplyRouteWithState,
+		bindRouteState:      a.BindRouteState,
 		isSetupBlocked:      a.SetupBlocksNavigation,
 		isRouteAsyncPending: a.RouteAsyncPending,
 	})
@@ -412,7 +421,7 @@ func TestBrowserRouteControllerCursorResetUnblocksAsyncJobHashAndAllowsRetry(t *
 	ops = nil
 	curHash = "#/queue/job_missing"
 	mu.Unlock()
-	ctrl.OnBrowserHash("#/queue/job_missing")
+	ctrl.OnBrowserNav("#/queue/job_missing", "")
 	testkit.Await(t, job1Started)
 	if !a.RouteAsyncPending() {
 		t.Fatal("expected RouteAsyncPending() == true while GET #1 is blocked")
@@ -453,7 +462,7 @@ func TestBrowserRouteControllerCursorResetUnblocksAsyncJobHashAndAllowsRetry(t *
 	}
 
 	// 3. Revisiting #/queue/job_missing MUST issue a fresh GET #2 against the new DB!
-	ctrl.OnBrowserHash("#/queue/job_missing")
+	ctrl.OnBrowserNav("#/queue/job_missing", "")
 	th.Until(func() bool { return jobCalls.Load() >= 2 && !a.RouteAsyncPending() })
 	a.SyncStore()
 	tt.Frame()
@@ -462,5 +471,257 @@ func TestBrowserRouteControllerCursorResetUnblocksAsyncJobHashAndAllowsRetry(t *
 	mu.Unlock()
 	if gotHash2 != "#/queue" {
 		t.Fatalf("after second 404, address bar = %q, want #/queue", gotHash2)
+	}
+}
+
+func TestBrowserRouteControllerEntryStateDistinguishesLibraryVsCatalogAndMVPreviewLifecycle(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		libCalls     atomic.Int32
+		catalogCalls atomic.Int32
+		lookupCalls  atomic.Int32
+		dlCalls      atomic.Int32
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/accounts":
+			testkit.Reply(w, http.StatusOK, client.AccountList{Accounts: []client.Account{
+				{ID: "jp1", Region: "jp", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive},
+				{ID: "jp2", Region: "jp", Enabled: true, AppleLibrary: true, State: client.AccountActive},
+			}})
+		case "/api/v1/downloads":
+			testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10, Downloads: []domain.Job{}})
+		case "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/v1/apple-library/playlists/p.lib-hist/tracks":
+			libCalls.Add(1)
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryTracks{
+				Items: []domain.AppleLibraryTrack{{SongID: "i.lib", CatalogID: "1", Name: "Lib Track"}},
+			})
+		case "/api/v1/playlists/pl.u-hist":
+			catalogCalls.Add(1)
+			testkit.Reply(w, http.StatusOK, client.Album{
+				ID: "pl.u-hist", Title: "Catalog Mix", Storefront: "jp",
+				Tracks: []client.AlbumTrack{{ID: "2", Name: "Catalog Track"}},
+			})
+		case "/api/v1/lookup":
+			var req struct {
+				URL string `json:"url"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			lookupCalls.Add(1)
+			if strings.Contains(req.URL, "/910") {
+				testkit.Reply(w, http.StatusOK, client.Lookup{
+					Input:      "https://music.apple.com/jp/music-video/demo/910",
+					Type:       "music-video",
+					Storefront: "jp",
+					ID:         "910",
+					Title:      "Recovered Clip",
+					ArtistName: "Artist",
+					DurationMS: 205000,
+				})
+				return
+			}
+			testkit.Fail(w, http.StatusNotFound, "catalog_not_found", "missing mv")
+		default:
+			if strings.HasPrefix(r.URL.Path, "/api/v1/downloads/") {
+				dlCalls.Add(1)
+			}
+			testkit.Fail(w, http.StatusNotFound, "not_found", "not found")
+		}
+	}))
+	defer srv.Close()
+
+	th := testkit.NewThread(t)
+	s := store.New(th.Post, nil)
+	defer s.Close()
+	cl, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	s.Connect(cl)
+	s.WatchAccounts()
+	th.Until(func() bool { return s.Loaded && len(s.Server.Accounts) == 2 })
+	s.Library.AppleAccount = "jp2"
+
+	a := &appui.App{
+		Store:        s,
+		Art:          artwork.New(th.Post),
+		Settings:     mode.Settings{Mode: mode.Remote, RemoteURL: srv.URL},
+		Act:          shotActions{},
+		Theme:        "dark",
+		FlatBackdrop: true,
+	}
+
+	type histItem struct {
+		hash  string
+		entry string
+	}
+	var stack []histItem
+	idx := -1
+	ctrl := newBrowserRouteController(browserRouteHooks{
+		pushStateWithEntry: func(h, e string) {
+			if idx+1 < len(stack) {
+				stack = stack[:idx+1]
+			}
+			stack = append(stack, histItem{hash: h, entry: e})
+			idx = len(stack) - 1
+		},
+		replaceStateWithEntry: func(h, e string) {
+			if idx < 0 {
+				stack = []histItem{{hash: h, entry: e}}
+				idx = 0
+				return
+			}
+			stack[idx] = histItem{hash: h, entry: e}
+		},
+		currentRoute:        a.CurrentRoute,
+		applyRouteWithState: a.ApplyRouteWithState,
+		bindRouteState:      a.BindRouteState,
+		isSetupBlocked:      a.SetupBlocksNavigation,
+		isRouteAsyncPending: a.RouteAsyncPending,
+	})
+
+	tt := ui.NewTester(func() {
+		a.View()
+		a.WatchRoute(func(r appui.Route, ok bool) {
+			ctrl.OnViewRoute(r, ok)
+		})
+	}, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	ctrl.Start()
+	tt.Frame()
+
+	back := func() {
+		t.Helper()
+		if idx <= 0 {
+			t.Fatal("history back underflow")
+		}
+		idx--
+		ctrl.OnBrowserNav(stack[idx].hash, stack[idx].entry)
+		tt.Frame()
+	}
+	forward := func() {
+		t.Helper()
+		if idx+1 >= len(stack) {
+			t.Fatal("history forward overflow")
+		}
+		idx++
+		ctrl.OnBrowserNav(stack[idx].hash, stack[idx].entry)
+		tt.Frame()
+	}
+
+	// 1. Library (jp2) -> open Library playlist (catalog ID pl.u-hist) -> Back -> Forward.
+	a.Go(appui.ScreenLibrary)
+	tt.Frame()
+	s.OpenAlbumFrom(client.SearchHit{
+		Type: "playlist", ID: "pl.u-hist", Name: "My Mix",
+		URL: "https://music.apple.com/jp/playlist/my-mix/pl.u-hist",
+	}, store.PageSource{Playlist: "p.lib-hist", Account: "jp2", Version: "v7"})
+	a.Screen = appui.ScreenAlbum
+	a.Sync()
+	th.Until(func() bool {
+		return s.Search.Album.Status == store.SearchReady && len(s.Search.Album.Album.Tracks) == 1
+	})
+	tt.Frame()
+
+	// Verify URL hash has no sensitive account info.
+	if got := stack[idx].hash; got != "#/playlist/jp/pl.u-hist" {
+		t.Fatalf("library playlist hash = %q, want #/playlist/jp/pl.u-hist", got)
+	}
+	libEntryIdx := idx
+
+	// An equal URL at the same ordinal in an older document must not
+	// resolve to this document's private playlist.
+	var old histItem
+	write := func(h, id string) { old = histItem{hash: h, entry: id} }
+	prev := newBrowserRouteController(browserRouteHooks{pushStateWithEntry: write, replaceStateWithEntry: write})
+	for _, item := range stack {
+		r, ok := appui.ParseRouteHash(item.hash)
+		prev.OnViewRoute(r, ok)
+	}
+	if old.hash != stack[idx].hash || old.entry == stack[idx].entry {
+		t.Fatalf("documents aliased public and private entries: old=%+v private=%+v", old, stack[idx])
+	}
+
+	// Open the SAME catalog playlist from Home -> creates a distinct history entry!
+	a.Go(appui.ScreenHome)
+	tt.Frame()
+	a.OpenAlbum(client.SearchHit{
+		Type: "playlist", ID: "pl.u-hist", Name: "Catalog Mix",
+		URL: "https://music.apple.com/jp/playlist/catalog-mix/pl.u-hist",
+	})
+	th.Until(func() bool {
+		return s.Search.Album.Status == store.SearchReady && s.Search.Album.From == (store.PageSource{})
+	})
+	tt.Frame()
+	catEntryIdx := idx
+	if stack[catEntryIdx].entry == stack[libEntryIdx].entry {
+		t.Fatalf("catalog and library entries shared entry ID %q", stack[catEntryIdx].entry)
+	}
+
+	// Back to Home, Forward to Catalog -> still catalog copy.
+	back()
+	forward()
+	if s.Search.Album.From != (store.PageSource{}) || s.Search.Album.Album.Tracks[0].Name != "Catalog Track" {
+		t.Fatalf("catalog forward wrongly used library copy: from=%+v tracks=%+v", s.Search.Album.From, s.Search.Album.Album.Tracks)
+	}
+
+	// Step back to Library playlist entry -> restores exact jp2 library copy!
+	back() // Home
+	back() // Library playlist entry
+	if s.Search.Album.From.Account != "jp2" || s.Search.Album.From.Playlist != "p.lib-hist" || s.Search.Album.From.Version != "v7" {
+		t.Fatalf("stepping back to library playlist entry lost PageSource: %+v", s.Search.Album.From)
+	}
+	if len(s.Search.Album.Album.Tracks) != 1 || s.Search.Album.Album.Tracks[0].Name != "Lib Track" {
+		t.Fatalf("stepping back to library playlist entry lost tracks: %+v", s.Search.Album.Album.Tracks)
+	}
+
+	back()
+	ctrl.OnBrowserNav(old.hash, old.entry)
+	th.Until(func() bool { return s.Search.Album.Status == store.SearchReady })
+	if s.Search.Album.From != (store.PageSource{}) || s.Search.Album.Album.Tracks[0].Name != "Catalog Track" {
+		t.Fatalf("old document opened the private source: %+v", s.Search.Album.From)
+	}
+
+	// 2. Legacy MV preview hash #/queue/preview%3Amusic-video%3A910 recovers via lookup
+	// and canonicalizes in place to #/music-video/jp/910 without hitting /downloads/.
+	a.Go(appui.ScreenHome)
+	tt.Frame()
+	ctrl.OnBrowserNav("#/queue/preview%3Amusic-video%3A910", "")
+	th.Until(func() bool {
+		return !a.RouteAsyncPending() && s.Detail() != nil && s.Detail().PreviewOnly && s.Detail().ResourceID == "910"
+	})
+	tt.Frame()
+	if got := stack[idx].hash; got != "#/music-video/jp/910" {
+		t.Fatalf("legacy MV hash did not canonicalize to #/music-video/jp/910, got %q", got)
+	}
+	if dlCalls.Load() != 0 {
+		t.Fatalf("legacy MV preview called /downloads/ %d times, want 0", dlCalls.Load())
+	}
+
+	// 3. Missing MV preview #/music-video/jp/404 replaces dead hash back to #/ cleanly.
+	a.Go(appui.ScreenHome)
+	tt.Frame()
+	stackLenBefore := len(stack)
+	ctrl.OnBrowserNav("#/music-video/jp/404", "")
+	th.Until(func() bool { return !a.RouteAsyncPending() })
+	tt.Frame()
+	if got := stack[idx].hash; got != "#/" {
+		t.Fatalf("missing MV left address bar stuck at %q, want #/", got)
+	}
+	if len(stack) != stackLenBefore {
+		t.Fatalf("missing MV pushed extra history entry: before=%d after=%d stack=%v", stackLenBefore, len(stack), stack)
+	}
+	if lookupCalls.Load() < 2 {
+		t.Fatalf("expected >=2 lookup calls, got %d", lookupCalls.Load())
 	}
 }

@@ -826,12 +826,11 @@ func (a *App) actOnVideoDownload(h client.SearchHit) {
 }
 
 func (a *App) openVideoPreview(h client.SearchHit) {
-	if h.ID == "" {
-		return
+	account := ""
+	if a.Screen == ScreenLibrary {
+		account = a.appleLibraryAccount()
 	}
-	if j := a.Store.OpenVideoPreview(h); j != nil {
-		a.OpenJob(j.ID)
-	}
+	a.openVideoPreviewFor(h, account)
 }
 
 func (a *App) openVideoJob(id, job string, mark *domain.ResourceMark) {

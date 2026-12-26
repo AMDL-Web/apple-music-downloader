@@ -38,7 +38,15 @@ type Job struct {
 	// active run while preventing snapshot replays of historical failed runs
 	// from hijacking the preview.
 	PreviewPromoting bool
-	Hooks            []domain.HookState
+	// PreviewAccount holds the Apple Library account selected when opening an
+	// MV preview from the Library screen so playback from the preview carries
+	// that exact account without putting account identifiers into shareable URLs.
+	PreviewAccount string
+	// PreviewDBEpoch records s.dbEpoch when this synthetic preview was created
+	// so stale preview state (including PreviewAccount) is never reused across
+	// database replacements or reconnects.
+	PreviewDBEpoch uint64
+	Hooks          []domain.HookState
 	// Activity is what happened to the job, newest first, from its events.
 	Activity []Activity
 	// Stages is how far the job's tracks have come on average, and Progress
@@ -709,14 +717,11 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	if s.DetailID != "" && keep[s.DetailID] == nil {
 		if cur := s.byID[s.DetailID]; cur != nil {
 			if cur.PreviewOnly {
-				if cur.PreviewPromoting {
-					if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil && !real.Status.IsTerminal() {
-						promotedDetail = real
-					} else {
-						keep[s.DetailID] = cur
-					}
-				} else {
-					keep[s.DetailID] = cur
+				// promoteRecordDetail checks the download intent in the new
+				// index before handing the preview over to the real run.
+				keep[s.DetailID] = cur
+				if cur.PreviewPromoting && cur.PreviewDBEpoch == s.dbEpoch {
+					promotedDetail = s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID})
 				}
 			} else if cur.RecordOnly {
 				if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
@@ -1047,7 +1052,7 @@ func (s *Store) promoteRecordDetail(j *Job) bool {
 	if j.ResourceKind == domain.ResourceMusicVideo {
 		prevID := videoPreviewJobID(j.ResourceID)
 		if s.DetailID == prevID {
-			if prev := s.byID[prevID]; prev != nil && prev.PreviewPromoting && !j.Status.IsTerminal() {
+			if prev := s.byID[prevID]; prev != nil && prev.PreviewPromoting && prev.PreviewDBEpoch == s.dbEpoch && !j.Status.IsTerminal() {
 				delete(s.byID, prevID)
 				s.OpenDetail(j.ID)
 				return true
