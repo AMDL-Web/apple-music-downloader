@@ -3,7 +3,9 @@ package tui
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -63,9 +65,20 @@ type (
 		err  error
 	}
 	jobsMsg struct {
-		gen  int
-		jobs []domain.Job
-		err  error
+		gen        int
+		jobs       []domain.Job
+		pending    []domain.PendingAdd
+		hasPending bool
+		err        error
+	}
+	pendingMsg struct {
+		items []domain.PendingAdd
+		err   error
+	}
+	removeCheckMsg struct {
+		gen int
+		job domain.Job
+		err error
 	}
 	loginMsg struct {
 		status, loginID string
@@ -297,10 +310,45 @@ func listJobs(ctx context.Context, c *client.Client, gen int, q client.ListQuery
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		l, err := c.Downloads(ctx, q)
-		return jobsMsg{gen: gen, jobs: l.Downloads, err: err}
+		var (
+			l       client.DownloadList
+			listErr error
+			pend    []domain.PendingAdd
+			pendErr error
+			wg      sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() { defer wg.Done(); l, listErr = c.Downloads(ctx, q) }()
+		go func() { defer wg.Done(); pend, pendErr = c.PendingAdds(ctx) }()
+		wg.Wait()
+		return jobsMsg{gen: gen, jobs: l.Downloads, pending: pend, hasPending: pendErr == nil, err: listErr}
 	}
 }
+
+func fetchPending(ctx context.Context, c *client.Client) tea.Cmd {
+	if c == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		items, err := c.PendingAdds(ctx)
+		return pendingMsg{items: items, err: err}
+	}
+}
+
+func checkJobForRemove(ctx context.Context, c *client.Client, gen int, id string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		d, err := c.Download(ctx, id)
+		return removeCheckMsg{gen: gen, job: d.Job, err: err}
+	}
+}
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }
 
 // reset downloads a hit in the library again: a reset of its record's audio,
 // the song's slot alone for a song, with the chosen quality first.
@@ -374,8 +422,8 @@ func wrapperProblem(w client.WrapperStatus) string {
 	return what + " · " + fix
 }
 
-// errText is what a person reads for an error: the API's message, or that the
-// server did not answer.
+// errText is what a person reads for an error: the API's message, or a
+// concise transport error without the redundant request URL prefix.
 func errText(err error) string {
 	var api *client.APIError
 	if errors.As(err, &api) && api.Message != "" {
@@ -383,6 +431,14 @@ func errText(err error) string {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "the server did not answer in time"
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		var opErr *net.OpError
+		if errors.As(urlErr.Err, &opErr) && opErr.Err != nil {
+			return opErr.Err.Error()
+		}
+		return urlErr.Err.Error()
 	}
 	return err.Error()
 }

@@ -93,7 +93,7 @@ func TestEveryLineFitsTheTerminal(t *testing.T) {
 	t.Parallel()
 	m := sample(t)
 	withResults(m)
-	for _, w := range []int{200, 120, 100, 72, 46, 40, 30} {
+	for _, w := range []int{200, 120, 100, 72, 60, 46, 40, 30} {
 		full := frame(m, w)
 		for i, line := range strings.Split(full, "\n") {
 			if lw := lipgloss.Width(line); lw > w {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"image/color"
 	"strings"
 	"time"
@@ -12,6 +13,24 @@ import (
 
 // menuRows bounds the / menu.
 const menuRows = 6
+
+// viewportFooter renders a unified scroll/count indicator when a list panel
+// overflows its visible window.
+func viewportFooter(t theme, start, shown, total, w int) string {
+	if shown >= total || total <= 0 {
+		return ""
+	}
+	var arrows string
+	switch {
+	case start > 0 && start+shown < total:
+		arrows = " · ↑↓"
+	case start > 0:
+		arrows = " · ↑"
+	default:
+		arrows = " · ↓"
+	}
+	return truncStyled("  "+t.style(t.dim).Render(fmt.Sprintf("%d–%d / %d%s", start+1, start+shown, total, arrows)), w)
+}
 
 // rowStyle is a list row's palette: the selected row carries a background
 // across its whole width, so every piece of it has to.
@@ -55,7 +74,7 @@ func (m *model) panelView(w, room int) string {
 		}
 		return "  " + t.style(t.dim).Render(trunc(head, w-2))
 	case panelHelp:
-		return m.helpView(w)
+		return m.helpView(w, room)
 	case panelAsk:
 		return m.askView(w)
 	case panelPriority:
@@ -72,7 +91,12 @@ func (m *model) menuView(w, room int) string {
 		return ""
 	}
 	t := m.theme
-	rows := min(len(ms), menuRows, max(1, room))
+	capRows := min(menuRows, max(1, room))
+	overflow := len(ms) > capRows
+	rows := min(len(ms), capRows)
+	if overflow && room > 1 && rows == room {
+		rows = max(1, room-1)
+	}
 	sel := min(m.menuSel, len(ms)-1)
 	start := 0
 	if sel >= rows {
@@ -92,6 +116,9 @@ func (m *model) menuView(w, room int) string {
 		}
 		lines = append(lines, r.fill(line, w))
 	}
+	if footer := viewportFooter(t, start, rows, len(ms), w); footer != "" && len(lines) < room {
+		lines = append(lines, footer)
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -105,9 +132,10 @@ func (m *model) previewView(w int) string {
 		}
 		l := p.l
 		accent := t.albumAccent(l.ArtworkBgColor)
-		line := "  " + t.style(accent).Render("◆ ") + t.bold().Render(trunc(l.Title, w/2))
+		titleMax := min(w/2, max(10, w-20))
+		line := "  " + t.style(accent).Render("◆ ") + t.bold().Render(trunc(l.Title, titleMax))
 		var facts []string
-		if l.ArtistName != "" && w >= mediumCols {
+		if l.ArtistName != "" {
 			facts = append(facts, l.ArtistName)
 		}
 		facts = append(facts, l.Type)
@@ -159,14 +187,25 @@ func (m *model) resultsView(w, room int) string {
 		}
 		lines = append(lines, "  "+t.style(t.dim).Render(trunc(none, w-2)))
 	}
-	maxRows := min(len(vis), max(1, room-len(lines)))
+	avail := max(1, room-len(lines))
+	needFooter := len(vis) > avail && avail > 1
+	if needFooter {
+		avail--
+	}
+	maxRows := min(len(vis), avail)
 	start := 0
 	if r.cursor >= maxRows {
 		start = r.cursor - maxRows + 1
 	}
-	nameW := 30
-	if w < mediumCols {
-		nameW = max(8, w-20)
+	typeW := 9
+	if w < 54 {
+		typeW = 6
+	}
+	prefixW := 2 + 2 + 2 + typeW // "  " + mark + box + type
+	rem := max(10, w-prefixW)
+	nameW := min(max(12, rem*38/100), 46)
+	if rem < 22 {
+		nameW = rem
 	}
 	for row := start; row < start+maxRows && row < len(vis); row++ {
 		p := r.items[vis[row]]
@@ -180,34 +219,59 @@ func (m *model) resultsView(w, room int) string {
 		if p.selected {
 			box = rs.s(t.accent).Render("● ")
 		}
-		line := "  " + rs.s(t.accent).Render(mark) + box + rs.s(t.dim).Render(pad(h.Type, 9)) + rs.bold(t.fg).Render(pad(trunc(h.Name, nameW), nameW))
-		if w >= mediumCols {
-			var facts []string
-			if h.ArtistName != "" && h.Type != "artist" {
-				facts = append(facts, h.ArtistName)
-			}
-			if len(h.ReleaseDate) >= 4 {
-				facts = append(facts, h.ReleaseDate[:4])
-			}
-			if h.TrackCount > 0 {
-				facts = append(facts, trackCount(h.TrackCount))
-			}
-			if h.DurationMS > 0 {
-				facts = append(facts, format.Duration(time.Duration(h.DurationMS)*time.Millisecond))
-			}
-			mark := hitMark(h)
-			factW := w - lipgloss.Width(line) - 2 - lipgloss.Width(mark) - 2
-			line += rs.s(t.dim).Render("  " + pad(trunc(strings.Join(facts, " · "), factW), factW))
-			if mark != "" {
-				line += rs.s(t.ok).Render("  " + mark)
+		typeLabel := h.Type
+		if typeW < 9 {
+			switch h.Type {
+			case "playlist":
+				typeLabel = "list"
+			case "artist":
+				typeLabel = "art"
 			}
 		}
+		line := "  " + rs.s(t.accent).Render(mark) + box + rs.s(t.dim).Render(pad(trunc(typeLabel, typeW-1), typeW)) + rs.bold(t.fg).Render(pad(trunc(h.Name, nameW), nameW))
+		var facts []string
+		if h.ArtistName != "" && h.Type != "artist" {
+			facts = append(facts, h.ArtistName)
+		}
+		if len(h.ReleaseDate) >= 4 {
+			facts = append(facts, h.ReleaseDate[:4])
+		}
+		if h.TrackCount > 0 && w >= 64 {
+			facts = append(facts, trackCount(h.TrackCount))
+		}
+		if h.DurationMS > 0 && w >= 64 {
+			facts = append(facts, format.Duration(time.Duration(h.DurationMS)*time.Millisecond))
+		}
+		hmark := hitMark(h)
+		if w < mediumCols && hmark == "✓ in library" {
+			hmark = "✓"
+		} else if w < mediumCols && hmark == "↻ downloading" {
+			hmark = "↻"
+		}
+		markReserve := 0
+		if hmark != "" {
+			markReserve = lipgloss.Width(hmark) + 2
+		}
+		factW := w - lipgloss.Width(line) - 2 - markReserve
+		if factW >= 6 {
+			line += rs.s(t.dim).Render("  " + pad(trunc(strings.Join(facts, " · "), factW), factW))
+			if hmark != "" {
+				line += rs.s(t.ok).Render("  " + hmark)
+			}
+		} else if hmark != "" && w-lipgloss.Width(line)-2 >= lipgloss.Width(hmark) {
+			line += rs.s(t.ok).Render("  " + hmark)
+		}
 		lines = append(lines, rs.fill(truncStyled(line, w), w))
+	}
+	if needFooter {
+		if footer := viewportFooter(t, start, maxRows, len(vis), w); footer != "" {
+			lines = append(lines, footer)
+		}
 	}
 	return strings.Join(lines, "\n")
 }
 
-func (m *model) helpView(w int) string {
+func (m *model) helpView(w, room int) string {
 	t := m.theme
 	keys := [][2]string{
 		{"enter", "search, or open a link"},
@@ -224,23 +288,47 @@ func (m *model) helpView(w int) string {
 		{"esc", "close the panel or clear"},
 		{"ctrl+c ×2", "quit; downloads go on"},
 	}
+	// Only split shortcuts into 2 columns when each column fits every
+	// description without truncation.
 	cols := 1
-	if w >= mediumCols {
+	if w >= 88 {
 		cols = 2
 	}
 	colW := (w - 2) / cols
-	var lines []string
+	all := []string{"  " + t.bold().Render("shortcuts")}
 	for i := 0; i < len(keys); i += cols {
 		line := "  "
 		for c := 0; c < cols && i+c < len(keys); c++ {
 			k := keys[i+c]
-			cell := t.style(t.fg).Render(pad(k[0], 11)) + t.style(t.dim).Render(trunc(k[1], colW-13))
+			cell := t.style(t.fg).Render(pad(k[0], 11)) + t.style(t.dim).Render(trunc(k[1], max(6, colW-13)))
 			if c < cols-1 {
 				cell = pad(cell, colW)
 			}
 			line += cell
 		}
-		lines = append(lines, line)
+		all = append(all, truncStyled(line, w))
 	}
-	return strings.Join(lines, "\n")
+	all = append(all, "  "+t.bold().Render("commands"))
+	for _, s := range slashes {
+		line := "  " + t.style(t.fg).Render(pad(s.name, 11))
+		if w >= narrowCols {
+			line += t.style(t.dim).Render(pad(s.args, 9) + trunc(s.help, max(6, w-22)))
+		} else {
+			line += t.style(t.dim).Render(trunc(s.help, max(6, w-13)))
+		}
+		all = append(all, truncStyled(line, w))
+	}
+	if room <= 0 || len(all) <= room {
+		m.helpScroll = 0
+		return strings.Join(all, "\n")
+	}
+	visRows := max(1, room-1)
+	maxStart := max(0, len(all)-visRows)
+	m.helpScroll = min(max(0, m.helpScroll), maxStart)
+	shown := make([]string, 0, visRows+1)
+	shown = append(shown, all[m.helpScroll:m.helpScroll+visRows]...)
+	if footer := viewportFooter(t, m.helpScroll, visRows, len(all), w); footer != "" {
+		shown = append(shown, footer)
+	}
+	return strings.Join(shown, "\n")
 }

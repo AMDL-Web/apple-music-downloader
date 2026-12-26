@@ -51,11 +51,11 @@ func (t theme) logo() [3]string {
 func (m *model) header(w int) string {
 	t := m.theme
 	name := t.bold().Render("amdl") + t.style(t.dim).Render(" "+m.opts.Version)
-	lines := []string{name, m.serverLine(), m.placeLine()}
 	textW := w
 	if w >= 40 {
 		textW = w - logoWidth - 3
 	}
+	lines := []string{name, m.serverLine(), m.placeLine(textW)}
 	for i := range lines {
 		lines[i] = truncStyled(lines[i], textW)
 	}
@@ -68,7 +68,7 @@ func (m *model) header(w int) string {
 	if r := m.recent(); r != "" {
 		lines = append(lines, "", truncStyled("  "+r, w))
 	}
-	return strings.Join(lines, "\n") + "\n"
+	return strings.Join(lines, "\n")
 }
 
 // serverLine names the backend and says whether its wrapper can decrypt.
@@ -100,26 +100,44 @@ func (m *model) serverLine() string {
 }
 
 // placeLine is where the backend saves and the room left there, or the
-// directory amdl runs in before the backend has said.
-func (m *model) placeLine() string {
+// directory amdl runs in before the backend has said. Long paths are
+// left-truncated so the trailing free-space figure stays visible.
+func (m *model) placeLine(maxW int) string {
 	t := m.theme
 	if m.system != nil {
 		for _, s := range m.system.Storage {
 			if s.Name != "downloads_dir" || s.Path == "" {
 				continue
 			}
-			line := m.shortPath(s.Path)
+			path := m.shortPath(s.Path)
+			suffix := ""
 			if s.Error == "" && s.TotalBytes > 0 {
-				line += " · " + format.Bytes(s.FreeBytes) + " free"
+				suffix = " · " + format.Bytes(s.FreeBytes) + " free"
 			}
-			return t.style(t.dim).Render(line)
+			if suffix != "" && maxW > 0 && lipgloss.Width(path)+lipgloss.Width(suffix) > maxW {
+				path = truncLeft(path, max(6, maxW-lipgloss.Width(suffix)))
+			}
+			return t.style(t.dim).Render(path + suffix)
 		}
 	}
 	wd, err := os.Getwd()
 	if err != nil {
 		return ""
 	}
-	return t.style(t.dim).Render(homeShort(wd))
+	return t.style(t.dim).Render(truncLeft(homeShort(wd), maxW))
+}
+
+// truncLeft keeps the trailing w columns of s prefixed with an ellipsis so
+// directory names at the end of a long path remain readable.
+func truncLeft(s string, w int) string {
+	if w <= 1 || lipgloss.Width(s) <= w {
+		return s
+	}
+	r := []rune(s)
+	for len(r) > 0 && lipgloss.Width(string(r))+1 > w {
+		r = r[1:]
+	}
+	return "…" + string(r)
 }
 
 // shortPath writes a backend path with ~ for the home directory, but only for

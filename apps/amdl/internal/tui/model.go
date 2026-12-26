@@ -165,17 +165,23 @@ type model struct {
 	promptRow   int
 	promptInset int
 
-	jobs     map[string]*jobState
-	printed  map[string]bool
-	num      map[string]int // the session's number for each job, from 1
-	nums     int
-	started  map[string]int // the order jobs were first seen out of the queue, from 1
-	starts   int
-	expanded bool
-	showAll  bool
+	jobs           map[string]*jobState
+	known          map[string]domain.Job
+	printed        map[string]bool
+	num            map[string]int // stable chronological session number for each job, from 1
+	nums           int
+	started        map[string]int // the order jobs were first seen out of the queue, from 1
+	starts         int
+	pending        []domain.PendingAdd
+	failedPending  map[int64]bool
+	pendingTicking bool
+	expanded       bool
+	showAll        bool
 
 	panel      panelKind
 	menuSel    int
+	helpScroll int
+	quitting   bool
 	preview    []lookupResult
 	links      []string
 	res        *results
@@ -205,7 +211,8 @@ func newModel(ctx context.Context, cancel context.CancelFunc, opts Options) *mod
 	in.Focus()
 	m := &model{ctx: ctx, cancel: cancel, c: opts.Client, opts: opts, bus: &bus{},
 		width: 100, height: 30, now: time.Now, profile: colorprofile.TrueColor, theme: newTheme(true, nil), input: in, headerWait: true,
-		jobs: map[string]*jobState{}, printed: map[string]bool{}, num: map[string]int{}, started: map[string]int{}, titles: map[string]string{}}
+		jobs: map[string]*jobState{}, known: map[string]domain.Job{}, printed: map[string]bool{}, num: map[string]int{},
+		started: map[string]int{}, failedPending: map[int64]bool{}, titles: map[string]string{}}
 	m.restyleInput()
 	return m
 }
@@ -223,6 +230,7 @@ type (
 	headerTimedOut struct{}
 	spinMsg        struct{}
 	etaTickMsg     struct{}
+	pendingTickMsg struct{}
 )
 
 func (m *model) Init() tea.Cmd {
@@ -241,6 +249,16 @@ func (m *model) hasRunningJob() bool {
 	return false
 }
 
+func (m *model) activePendingCount() int {
+	n := 0
+	for _, p := range m.pending {
+		if p.State == "" || p.State == domain.PendingAddPending {
+			n++
+		}
+	}
+	return n
+}
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	wasBusy := m.busy != ""
 	cmd := m.update(msg)
@@ -255,6 +273,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.etaTicking = true
 		cmd = tea.Batch(cmd, etaTick())
 	}
+	if m.activePendingCount() > 0 && !m.pendingTicking {
+		m.pendingTicking = true
+		cmd = tea.Batch(cmd, pendingTick())
+	}
 	return m, cmd
 }
 
@@ -266,6 +288,10 @@ func etaTick() tea.Cmd {
 	return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return etaTickMsg{} })
 }
 
+func pendingTick() tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return pendingTickMsg{} })
+}
+
 func (m *model) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case etaTickMsg:
@@ -274,6 +300,44 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		return etaTick()
+	case pendingTickMsg:
+		if m.activePendingCount() == 0 {
+			m.pendingTicking = false
+			return nil
+		}
+		return tea.Batch(fetchPending(m.ctx, m.c), pendingTick())
+	case pendingMsg:
+		if msg.err != nil {
+			return nil
+		}
+		m.pending = msg.items
+		var cmds []tea.Cmd
+		for _, p := range msg.items {
+			if p.State == domain.PendingAddFailed && p.ID > 0 && !m.failedPending[p.ID] {
+				m.failedPending[p.ID] = true
+				detail := p.LastError
+				if detail == "" {
+					detail = "catalog resolution failed"
+				}
+				cmds = append(cmds, m.fail(errorString("pending "+string(p.Kind)+" "+p.CatalogID+": "+detail)))
+			}
+		}
+		return tea.Batch(cmds...)
+	case removeCheckMsg:
+		if msg.gen != m.reqGen {
+			return nil
+		}
+		m.busy, m.reading = "", false
+		if msg.err != nil {
+			return m.fail(msg.err)
+		}
+		m.rememberJob(msg.job)
+		if !msg.job.Status.IsTerminal() {
+			return m.say(m.ref(msg.job.ID) + " has not finished; /cancel " + strings.TrimPrefix(m.ref(msg.job.ID), "#") + " stops it")
+		}
+		m.confirm.id, m.confirm.prompt = msg.job.ID, m.confirmRemovePrompt(msg.job.ID)
+		m.panel = panelConfirm
+		return nil
 	case tea.WindowSizeMsg:
 		widthChanged := m.sized && msg.Width != m.width
 		m.width, m.height, m.sized = msg.Width, msg.Height, true
@@ -316,23 +380,34 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		m.connErr, m.system, m.wrapper = nil, &msg.system, msg.wrapper
 		if reconnected {
 			line := m.serverLine()
-			return m.println(func(int) string { return m.theme.style(m.theme.ok).Render("● ") + line })
+			return tea.Batch(m.println(func(int) string { return m.theme.style(m.theme.ok).Render("● ") + line }), fetchPending(m.ctx, m.c))
 		}
-		return m.commitHeader()
+		return tea.Batch(m.commitHeader(), fetchPending(m.ctx, m.c))
 	case headerTimedOut:
 		m.headerWait = false
 		return m.commitHeader()
 	case snapshotMsg:
 		m.counts, m.gotCounts = msg.list.StatusCounts, true
-		return tea.Batch(m.onSnapshot(msg.list), m.commitHeader())
+		return tea.Batch(m.onSnapshot(msg.list), m.commitHeader(), fetchPending(m.ctx, m.c))
 	case feedMsg:
-		return m.onFeed(msg.m)
+		cmd := m.onFeed(msg.m)
+		if m.activePendingCount() > 0 && (msg.m.Type == "download_upserted" || msg.m.Type == "resource_updated" || msg.m.Type == "state_invalidated") {
+			return tea.Batch(cmd, fetchPending(m.ctx, m.c))
+		}
+		return cmd
 	case feedBatchMsg:
 		var cmds []tea.Cmd
+		refreshPending := false
 		for _, fm := range msg.ms {
 			if cmd := m.onFeed(fm); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
+			if m.activePendingCount() > 0 && (fm.Type == "download_upserted" || fm.Type == "resource_updated" || fm.Type == "state_invalidated") {
+				refreshPending = true
+			}
+		}
+		if refreshPending {
+			cmds = append(cmds, fetchPending(m.ctx, m.c))
 		}
 		return tea.Batch(cmds...)
 	case connMsg:
@@ -410,12 +485,21 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		return m.onAlbums(msg)
 	case submitMsg:
 		m.busy = ""
+		hasPending := false
 		for _, r := range msg.batch.Results {
 			if r.Job != nil {
-				m.number(r.Job.ID)
+				m.rememberJob(*r.Job)
+			}
+			if r.Status == domain.SubmitPending {
+				hasPending = true
+				m.recordPendingPlaceholder(r)
 			}
 		}
-		return m.println(func(int) string { return m.submitted(msg) })
+		cmd := m.println(func(int) string { return m.submitted(msg) })
+		if hasPending {
+			return tea.Batch(cmd, fetchPending(m.ctx, m.c))
+		}
+		return cmd
 	case doneMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -432,6 +516,9 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		m.busy, m.reading = "", false
 		if msg.err != nil {
 			return m.fail(msg.err)
+		}
+		if msg.hasPending {
+			m.pending = msg.pending
 		}
 		return m.say(m.jobTable(msg.jobs))
 	case loginMsg:
@@ -479,17 +566,48 @@ func (m *model) println(e entry) tea.Cmd {
 }
 
 // printLines is e as it goes to the scrollback: in the terminal's colors,
-// wrapped here to the content width rather than by the terminal, and with a
-// space for a blank line, since bubbletea prints nothing for an empty one.
+// wrapped here to the content width rather than by the terminal (preserving
+// hanging indentation on continuation lines), and with a space for a blank
+// line, since bubbletea prints nothing for an empty one.
 func (m *model) printLines(e entry) []string {
 	w := m.contentWidth()
-	lines := strings.Split(ansi.Wrap(m.downsample(e(w)), w, ""), "\n")
-	for i, l := range lines {
-		if l == "" {
-			lines[i] = " "
+	raw := m.downsample(e(w))
+	var lines []string
+	for _, logical := range strings.Split(raw, "\n") {
+		if logical == "" {
+			lines = append(lines, " ")
+			continue
+		}
+		if ansi.StringWidth(logical) <= w {
+			lines = append(lines, logical)
+			continue
+		}
+		indent := hangingIndent(ansi.Strip(logical))
+		wrapped := strings.Split(ansi.Wrap(logical, w, ""), "\n")
+		if indent == "" || len(wrapped) <= 1 || w <= len(indent)+4 {
+			lines = append(lines, wrapped...)
+			continue
+		}
+		lines = append(lines, wrapped[0])
+		contW := w - len(indent)
+		for _, rest := range wrapped[1:] {
+			rest = strings.TrimLeft(rest, " ")
+			for _, sub := range strings.Split(ansi.Wrap(rest, contW, ""), "\n") {
+				lines = append(lines, indent+sub)
+			}
 		}
 	}
 	return lines
+}
+
+func hangingIndent(plain string) string {
+	switch {
+	case strings.HasPrefix(plain, "  ⎿ "), strings.HasPrefix(plain, "    "):
+		return "    "
+	case strings.HasPrefix(plain, "  "), strings.HasPrefix(plain, "> "):
+		return "  "
+	}
+	return ""
 }
 
 // downsample fits printed text to the terminal's colors, as the renderer
@@ -550,20 +668,54 @@ func (m *model) number(id string) int {
 	return m.nums
 }
 
+func (m *model) rememberJob(j domain.Job) int {
+	if j.ID == "" {
+		return 0
+	}
+	if m.known == nil {
+		m.known = map[string]domain.Job{}
+	}
+	m.known[j.ID] = j
+	return m.number(j.ID)
+}
+
+func (m *model) recordPendingPlaceholder(r domain.SubmitResult) {
+	for _, p := range m.pending {
+		if r.PendingID > 0 && p.ID == r.PendingID {
+			return
+		}
+	}
+	m.pending = append(m.pending, domain.PendingAdd{
+		ID:        r.PendingID,
+		Kind:      domain.PendingSong,
+		CatalogID: linkName(r.URL),
+		State:     domain.PendingAddPending,
+	})
+}
+
+func sortChronological(jobs []domain.Job) []domain.Job {
+	ordered := make([]domain.Job, len(jobs))
+	copy(ordered, jobs)
+	sort.SliceStable(ordered, func(i, k int) bool {
+		if !ordered[i].CreatedAt.Equal(ordered[k].CreatedAt) {
+			return ordered[i].CreatedAt.Before(ordered[k].CreatedAt)
+		}
+		return ordered[i].ID < ordered[k].ID
+	})
+	return ordered
+}
+
 func (m *model) onSnapshot(l client.DownloadList) tea.Cmd {
 	m.jobs = map[string]*jobState{}
-	active := make([]domain.Job, 0, len(l.Downloads))
-	for _, j := range l.Downloads {
+	// Number every job (active and terminal) in chronological creation order so
+	// session numbers stay stable across restarts instead of inverting.
+	for _, j := range sortChronological(l.Downloads) {
+		m.rememberJob(j)
 		if client.Terminal(j.Status) {
 			m.printed[j.ID] = true
 			continue
 		}
 		delete(m.printed, j.ID)
-		active = append(active, j)
-	}
-	sort.SliceStable(active, func(i, k int) bool { return active[i].CreatedAt.Before(active[k].CreatedAt) })
-	for _, j := range active {
-		m.number(j.ID)
 		m.jobs[j.ID] = &jobState{job: j}
 	}
 	return m.followMore()
@@ -572,6 +724,7 @@ func (m *model) onSnapshot(l client.DownloadList) tea.Cmd {
 func (m *model) onFeed(f domain.DownloadFeedMessage) tea.Cmd {
 	if f.Type == "download_deleted" {
 		delete(m.jobs, f.JobID)
+		delete(m.known, f.JobID)
 		return nil
 	}
 	if f.Job == nil {
@@ -580,6 +733,7 @@ func (m *model) onFeed(f domain.DownloadFeedMessage) tea.Cmd {
 	j := *f.Job
 	st := m.jobs[j.ID]
 	if client.Terminal(j.Status) {
+		m.rememberJob(j)
 		if m.printed[j.ID] {
 			delete(m.jobs, j.ID)
 			return nil
@@ -595,7 +749,7 @@ func (m *model) onFeed(f domain.DownloadFeedMessage) tea.Cmd {
 	}
 	// A retried job runs again under its ID and finishes again.
 	delete(m.printed, j.ID)
-	m.number(j.ID)
+	m.rememberJob(j)
 	if st == nil {
 		st = &jobState{}
 		m.jobs[j.ID] = st

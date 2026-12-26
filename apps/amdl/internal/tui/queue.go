@@ -247,7 +247,12 @@ func (m *model) queueView(w, room int) string {
 	}
 	lines := []string{"  " + t.style(t.fg).Render("queue") + t.style(t.dim).Render(what)}
 	at := m.queue.row(ids)
-	n := min(len(ids), max(1, room-1))
+	avail := max(1, room-1)
+	needFooter := len(ids) > avail && avail > 1
+	if needFooter {
+		avail--
+	}
+	n := min(len(ids), avail)
 	start := max(0, at-n+1)
 	for i := start; i < start+n && i < len(ids); i++ {
 		j := m.jobs[ids[i]].job
@@ -260,13 +265,18 @@ func (m *model) queueView(w, room int) string {
 		lead := "  " + rs.s(t.accent).Render(mark) + rs.s(t.dim).Render(pad(fmt.Sprint(i+1), 3))
 		nameW := max(4, w-lipgloss.Width(lead)-lipgloss.Width(ref)-1)
 		name := rs.bold(t.fg).Render(trunc(jobName(j), nameW))
-		if j.ArtistName != "" && w >= mediumCols {
+		if j.ArtistName != "" {
 			used := min(lipgloss.Width(jobName(j)), nameW)
 			if rest := nameW - used - 3; rest >= 8 {
 				name += rs.s(t.dim).Render(" · " + trunc(j.ArtistName, rest))
 			}
 		}
 		lines = append(lines, rs.fill(rs.fill(lead+name, w-lipgloss.Width(ref))+ref, w))
+	}
+	if needFooter {
+		if footer := viewportFooter(t, start, n, len(ids), w); footer != "" {
+			lines = append(lines, footer)
+		}
 	}
 	return strings.Join(lines, "\n")
 }

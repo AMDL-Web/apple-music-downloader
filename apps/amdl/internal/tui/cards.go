@@ -157,12 +157,14 @@ func (m *model) card(t theme, w int, id string, tracks int) string {
 		right = "resolving"
 	case w >= mediumCols:
 		right = m.quality(st)
+	case w >= narrowCols:
+		right = m.shortQuality(st)
 	}
 	num := t.style(t.dim).Render(" " + m.ref(id))
 	titleW := w - 2 - lipgloss.Width(num) - lipgloss.Width(right) - 2
 	head := t.style(accent).Render("◆ ")
 	name := jobName(j)
-	if w >= mediumCols && j.ArtistName != "" {
+	if j.ArtistName != "" && titleW >= 18 {
 		artistW := min(lipgloss.Width(j.ArtistName), max(8, titleW/3))
 		nameW := max(4, titleW-artistW-3)
 		head += t.bold().Render(trunc(name, nameW)) + t.style(t.dim).Render(" · "+trunc(j.ArtistName, titleW-min(lipgloss.Width(name), nameW)-3))
@@ -186,6 +188,10 @@ func (m *model) card(t theme, w int, id string, tracks int) string {
 			speed = "avg " + format.Rate(sp)
 		}
 		tail += "  " + pad(speed, speedWidth)
+	} else if w >= 56 {
+		if sp := progress.AvgSpeed(st.job, st.detail.Items, m.now()); sp > 0 {
+			tail += " " + format.Rate(sp)
+		}
 	}
 	lines = append(lines, "  "+albumLine(t, w-2, a, accent, tail))
 	if tracks == 0 {
@@ -231,21 +237,49 @@ func (m *model) quality(st *jobState) string {
 	return ""
 }
 
+func (m *model) shortQuality(st *jobState) string {
+	q := m.quality(st)
+	if q == "" {
+		return ""
+	}
+	if f := strings.Fields(q); len(f) > 0 {
+		return f[0]
+	}
+	return q
+}
+
 func (m *model) trackRow(t theme, w int, it domain.JobItem, accent color.Color) string {
 	titleW := 24
-	if w < mediumCols {
-		titleW = 14
-	}
 	metaW := 0
 	switch {
 	case w >= wideCols:
 		metaW = 18
 	case w >= mediumCols:
 		metaW = 13
+	case w >= narrowCols:
+		titleW = max(10, w/4)
+		metaW = 9
+	default:
+		titleW = 14
 	}
 	barW := w - 2 - 3 - titleW - 2
 	if metaW > 0 {
 		barW -= metaW + 2
+	}
+	if barW < 7 && metaW > 0 {
+		// Keep a minimum 7-cell stage bar by trimming title first, then meta.
+		short := 7 - barW
+		trimTitle := min(short, max(0, titleW-8))
+		titleW -= trimTitle
+		barW += trimTitle
+		short -= trimTitle
+		if short > 0 {
+			metaW = max(0, metaW-short)
+			barW = w - 2 - 3 - titleW - 2
+			if metaW > 0 {
+				barW -= metaW + 2
+			}
+		}
 	}
 	titleC := t.fg
 	if !it.Finished() && it.Status == domain.ItemQueued {
@@ -264,12 +298,52 @@ func (m *model) trackRow(t theme, w int, it domain.JobItem, accent color.Color) 
 			c = t.warn
 		}
 		state := itemState(it)
-		if it.Status == domain.ItemWaitingDecrypt && lipgloss.Width(state) > metaW {
+		if metaW < 13 {
+			state = compactItemState(it)
+		} else if it.Status == domain.ItemWaitingDecrypt && lipgloss.Width(state) > metaW {
 			state = "Waiting" // the stage bar shows which stage it waits for
 		}
 		row += "  " + t.style(c).Render(trunc(state, metaW))
 	}
 	return row
+}
+
+func compactItemState(it domain.JobItem) string {
+	if it.WaitNotice != nil && !it.Finished() && it.Status != domain.ItemFailed && it.Status != domain.ItemCancelled && it.Status != domain.ItemUnavailable {
+		return "Wait"
+	}
+	p := it.Progress
+	switch it.Status {
+	case domain.ItemDownloading:
+		if p.Download > 0 {
+			return fmt.Sprintf("DL %d%%", int(p.Download*100))
+		}
+		return "DL"
+	case domain.ItemDecrypting:
+		if p.Decrypt > 0 {
+			return fmt.Sprintf("Dec %d%%", int(p.Decrypt*100))
+		}
+		return "Dec"
+	case domain.ItemWaitingDownload, domain.ItemWaitingDecrypt:
+		return "Wait"
+	case domain.ItemResolving:
+		return "Resolv"
+	case domain.ItemRemuxing:
+		return "Remux"
+	case domain.ItemTagging:
+		return "Tag"
+	case domain.ItemSaving:
+		return "Save"
+	case domain.ItemCompleted:
+		return "✓ Saved"
+	case domain.ItemSkipped:
+		return "On disk"
+	case domain.ItemFailed:
+		return "✗ Failed"
+	case domain.ItemCancelled:
+		return "Cancel"
+	}
+	return "Queued"
 }
 
 func itemState(it domain.JobItem) string {

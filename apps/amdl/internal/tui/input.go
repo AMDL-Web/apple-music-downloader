@@ -78,14 +78,15 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 		return m.loginKey(k)
 	case panelConfirm:
 		switch key {
-		case "y", "Y", "enter":
+		case "y", "Y":
 			id, ref := m.confirm.id, m.ref(m.confirm.id)
 			m.panel = panelNone
 			return m.do("removing", func(ctx context.Context) (string, error) {
-				_, err := m.c.Call(ctx, http.MethodDelete, "/api/v1/downloads/"+id, nil, nil)
+				q := url.Values{"record": {"true"}}
+				_, err := m.c.Call(ctx, http.MethodDelete, "/api/v1/downloads/"+url.PathEscape(id), q, nil)
 				return "removed " + ref, err
 			})
-		case "n", "N", "esc":
+		case "n", "N", "esc", "enter":
 			m.panel = panelNone
 			text := m.reply("kept " + m.ref(m.confirm.id))
 			return m.println(func(int) string { return text })
@@ -119,8 +120,22 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 			return submit(m.ctx, m.c, links, nil)
 		}
 	case panelHelp:
-		if key == "esc" || key == "?" {
+		switch key {
+		case "esc", "?", "q":
 			m.panel = panelNone
+			m.helpScroll = 0
+			return nil
+		case "up", "k":
+			m.helpScroll = max(0, m.helpScroll-1)
+			return nil
+		case "down", "j":
+			m.helpScroll++
+			return nil
+		case "pgup":
+			m.helpScroll = max(0, m.helpScroll-5)
+			return nil
+		case "pgdown":
+			m.helpScroll += 5
 			return nil
 		}
 	}
@@ -154,6 +169,7 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "?":
 		if m.input.Value() == "" {
+			m.helpScroll = 0
 			m.panel = panelHelp
 			return nil
 		}
@@ -199,6 +215,7 @@ func (m *model) menuKey(key string, ms []slash) (tea.Cmd, bool) {
 }
 
 func (m *model) quit() tea.Cmd {
+	m.quitting = true
 	m.cancel()
 	return tea.Quit
 }
@@ -380,26 +397,86 @@ func (m *model) do(busy string, fn func(ctx context.Context) (string, error)) te
 	}
 }
 
+func validJobRefToken(raw string) bool {
+	s := strings.TrimPrefix(raw, "#")
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 // jobRef resolves what a person typed for a job: its session number, with or
 // without #, or the start of its ID.
 func (m *model) jobRef(ref string) string {
-	ref = strings.TrimPrefix(ref, "#")
+	id, _, _ := m.resolveJobRef(ref)
+	return id
+}
+
+func (m *model) resolveJobRef(raw string) (string, bool, string) {
+	if !validJobRefToken(raw) {
+		return "", false, fmt.Sprintf("invalid job reference %q; use /jobs to list job IDs", raw)
+	}
+	ref := strings.TrimPrefix(raw, "#")
 	if n, err := strconv.Atoi(ref); err == nil && len(ref) <= 4 {
 		for id, k := range m.num {
 			if k == n {
-				return id
+				return id, true, ""
 			}
 		}
 	}
-	if !strings.HasPrefix(ref, "job_") {
-		ref = "job_" + ref
-	}
+	knownIDs := map[string]bool{}
 	for id := range m.num {
-		if strings.HasPrefix(id, ref) {
-			return id
+		knownIDs[id] = true
+	}
+	for id := range m.jobs {
+		knownIDs[id] = true
+	}
+	for id := range m.known {
+		knownIDs[id] = true
+	}
+	if knownIDs[ref] {
+		return ref, true, ""
+	}
+	prefixed := ref
+	if !strings.HasPrefix(prefixed, "job_") {
+		prefixed = "job_" + prefixed
+	}
+	if knownIDs[prefixed] {
+		return prefixed, true, ""
+	}
+	var matches []string
+	for id := range knownIDs {
+		if strings.HasPrefix(id, ref) || strings.HasPrefix(id, prefixed) {
+			matches = append(matches, id)
 		}
 	}
-	return ref
+	if len(matches) == 1 {
+		return matches[0], true, ""
+	}
+	if len(matches) > 1 {
+		return "", false, fmt.Sprintf("ambiguous job prefix %q matches %d jobs; give more characters", raw, len(matches))
+	}
+	return prefixed, true, ""
+}
+
+func (m *model) confirmRemovePrompt(id string) string {
+	label := m.ref(id)
+	if sid := shortID(id); sid != "" && label != sid {
+		label += " (" + sid
+		if j, ok := m.known[id]; ok {
+			if name := jobName(j); name != "" {
+				label += ", " + trunc(name, 28)
+			}
+		}
+		label += ")"
+	}
+	return "delete the records of " + label + "? the files stay on disk"
 }
 
 // say prints a reply under the line the person entered.
@@ -412,14 +489,16 @@ func (m *model) command(line string) tea.Cmd {
 	fields := strings.Fields(line)
 	name, args := fields[0], fields[1:]
 	arg := strings.Join(args, " ")
-	needJob := func() (string, bool) {
+	needJob := func() (string, string, bool) {
 		if len(args) != 1 {
-			return "", false
+			return "", "", false
 		}
-		return m.jobRef(args[0]), true
+		id, ok, errMsg := m.resolveJobRef(args[0])
+		return id, errMsg, ok
 	}
 	switch name {
 	case "/help":
+		m.helpScroll = 0
 		m.panel = panelHelp
 		return nil
 	case "/quit", "/exit":
@@ -447,8 +526,11 @@ func (m *model) command(line string) tea.Cmd {
 			return recordLines(l), nil
 		})
 	case "/cancel", "/retry":
-		id, ok := needJob()
+		id, errMsg, ok := needJob()
 		if !ok {
+			if errMsg != "" {
+				return m.say(errMsg)
+			}
 			return m.say("usage: " + name + " <job>")
 		}
 		ref := m.ref(id)
@@ -460,19 +542,31 @@ func (m *model) command(line string) tea.Cmd {
 			return "retrying " + ref, err
 		})
 	case "/remove":
-		id, ok := needJob()
+		id, errMsg, ok := needJob()
 		if !ok {
+			if errMsg != "" {
+				return m.say(errMsg)
+			}
 			return m.say("usage: /remove <job>")
 		}
 		if st := m.jobs[id]; st != nil && !st.job.Status.IsTerminal() {
 			return m.say(m.ref(id) + " has not finished; /cancel " + strings.TrimPrefix(m.ref(id), "#") + " stops it")
 		}
-		m.confirm.id, m.confirm.prompt = id, "delete the records of "+m.ref(id)+"? the files stay on disk"
-		m.panel = panelConfirm
-		return nil
+		if j, known := m.known[id]; known {
+			if !j.Status.IsTerminal() {
+				return m.say(m.ref(id) + " has not finished; /cancel " + strings.TrimPrefix(m.ref(id), "#") + " stops it")
+			}
+			m.confirm.id, m.confirm.prompt = id, m.confirmRemovePrompt(id)
+			m.panel = panelConfirm
+			return nil
+		}
+		return checkJobForRemove(m.ctx, m.c, m.read("checking job"), id)
 	case "/copy":
-		id, ok := needJob()
+		id, errMsg, ok := needJob()
 		if !ok {
+			if errMsg != "" {
+				return m.say(errMsg)
+			}
 			return m.say("usage: /copy <job>")
 		}
 		m.busy = "copying"
@@ -525,7 +619,11 @@ func (m *model) command(line string) tea.Cmd {
 	case "/logs":
 		q := map[string][]string{"level": {"warn,error"}, "limit": {"8"}}
 		if arg != "" {
-			q["job_id"] = []string{m.jobRef(arg)}
+			id, ok, errMsg := m.resolveJobRef(arg)
+			if !ok {
+				return m.say(errMsg)
+			}
+			q["job_id"] = []string{id}
 		}
 		return m.do("logs", func(ctx context.Context) (string, error) {
 			raw, err := m.c.Call(ctx, http.MethodGet, "/api/v1/logs", q, nil)
@@ -649,7 +747,11 @@ func recordLines(l client.AlbumRecords) string {
 		if name == "" {
 			name = "album " + r.ID + " (not read yet)"
 		}
-		line := fmt.Sprintf("%s — %s  %d/%d", name, r.ArtistName, r.TracksDone, r.TracksWanted)
+		total := r.TracksWanted
+		if !r.WantedAll && r.ReleaseTrackCount > 0 {
+			total = max(r.TracksWanted, r.ReleaseTrackCount-r.WithheldCount)
+		}
+		line := fmt.Sprintf("%s — %s  %d/%d", name, r.ArtistName, r.TracksDone, total)
 		switch {
 		case r.ActiveJobID != "":
 			line += "  ↻ downloading"
@@ -671,7 +773,7 @@ func recordLines(l client.AlbumRecords) string {
 	if l.Total > len(l.Items) {
 		lines = append(lines, fmt.Sprintf("%d more; /library <text> narrows it", l.Total-len(l.Items)))
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n    ")
 }
 
 // accountLines is one line per account for /wrapper: Apple ID and region,
