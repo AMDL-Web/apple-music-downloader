@@ -210,3 +210,88 @@ func TestMixedArtistAndPlaylistLinksIncludeArtistScaleInDock(t *testing.T) {
 		t.Fatalf("mixed dock with artist shelves = %q, want 2 links · 20 releases · 300 tracks", tt.Texts())
 	}
 }
+
+func TestArtistCrossShelfOverlapDeduplicatedAcrossAllCheckboxCombos(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenHome
+	s := a.Store
+
+	artistURL := "https://music.apple.com/us/artist/overlap-artist/555"
+	albumURL := "https://music.apple.com/us/album/extra-album/999"
+	s.SetOmniText(artistURL + "\n" + albumURL)
+	arLink, alLink := s.Omni.Links[0], s.Omni.Links[1]
+
+	arLink.State = store.LinkReady
+	arLink.Lookup = client.Lookup{
+		Type: "artist", ID: "555", Title: "Overlap Artist", ArtistName: "Overlap Artist", Storefront: "us",
+	}
+	alLink.State = store.LinkReady
+	alLink.Lookup = client.Lookup{
+		Type: "album", ID: "999", Title: "Extra Album", ArtistName: "Other", TrackCount: 10, Storefront: "us",
+	}
+
+	// Albums and Live both list the same 12-track album; Music Videos has 2 MVs.
+	// Backend reports deduplicated primary_total=1, primary_track_count=12 plus
+	// exact release_groups=[{shelves:[albums,live], count:1, track_count:12}].
+	sections := []client.ArtistSection{
+		{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 12},
+		{ID: domain.ArtistIncludeLive, Label: "Live", Count: 1, TrackCount: 12},
+		{ID: domain.ArtistIncludeMusicVideos, Label: "Music Videos", Count: 2},
+	}
+	groups := []client.ArtistReleaseGroup{
+		{Shelves: []string{domain.ArtistIncludeAlbums, domain.ArtistIncludeLive}, Count: 1, TrackCount: 12},
+	}
+	arLink.InitArtistShelvesWithGroups(sections, 1, 12, groups)
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// 1. Default (Albums + Live): 1 deduplicated release, 12+10 = 22 tracks.
+	if !tt.HasText("2 links · 1 release · 22 tracks") {
+		t.Fatalf("default dock = %q, want 2 links · 1 release · 22 tracks", tt.Texts())
+	}
+
+	// 2. Checking Music Videos MUST NOT double-count the Albums+Live overlap!
+	if err := tt.Click(locales.ArtistSectionLabel(domain.ArtistIncludeMusicVideos, "Music Videos")); err != nil {
+		t.Fatalf("check Music Videos: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("2 links · 1 release · 22 tracks · 2 music videos") {
+		t.Fatalf("dock after checking MV double-counted cross-shelf album: %q", tt.Texts())
+	}
+
+	// 3. Even against an older backend omitting release_groups, checking MV
+	// alongside all primary shelves must still use deduplicated primary totals.
+	arLink.ArtistReleaseGroups = nil
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("2 links · 1 release · 22 tracks · 2 music videos") {
+		t.Fatalf("fallback dock without release_groups double-counted: %q", tt.Texts())
+	}
+
+	// 4. Partial overlap subset (Albums + Live selected while Singles unchecked)
+	// with release_groups must still deduplicate Albums+Live accurately.
+	arLink.SelectedShelves = nil
+	arLink.InitArtistShelvesWithGroups(
+		[]client.ArtistSection{
+			{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 12},
+			{ID: domain.ArtistIncludeLive, Label: "Live", Count: 1, TrackCount: 12},
+			{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 3},
+		},
+		2, 15,
+		[]client.ArtistReleaseGroup{
+			{Shelves: []string{domain.ArtistIncludeAlbums, domain.ArtistIncludeLive}, Count: 1, TrackCount: 12},
+			{Shelves: []string{domain.ArtistIncludeSingles}, Count: 1, TrackCount: 3},
+		},
+	)
+	arLink.ToggleArtistShelf(domain.ArtistIncludeSingles) // leaves Albums + Live
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("2 links · 1 release · 22 tracks") {
+		t.Fatalf("partial-subset overlap dock = %q, want 2 links · 1 release · 22 tracks", tt.Texts())
+	}
+}

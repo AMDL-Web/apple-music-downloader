@@ -150,6 +150,7 @@ type appSignals struct {
 	revWallpaper      *ui.Signal[uint64]
 	revHeroShadow     *ui.Signal[uint64]
 	revWrapperConnect *ui.Signal[uint64]
+	revRoute          *ui.Signal[uint64]
 
 	// Per-key Config value signals created via ui.NewSignalFunc with
 	// slice/map-safe deep equality (never panicking on []any values).
@@ -294,6 +295,7 @@ func (a *App) ensureSignals() {
 	a.sig.revWallpaper = ui.NewSignal(uint64(1))
 	a.sig.revHeroShadow = ui.NewSignal(uint64(1))
 	a.sig.revWrapperConnect = ui.NewSignal(uint64(1))
+	a.sig.revRoute = ui.NewSignal(a.routeResolveSeq)
 	a.sig.configSigs = map[string]*ui.Signal[any]{}
 	a.sig.appRuntime = ui.NewSignal(a.snapshotAppRuntime())
 	a.sig.copiedURL = ui.NewSignal(a.copiedURL)
@@ -626,6 +628,7 @@ func (a *App) SyncStore() {
 func (a *App) SyncSetup() {
 	a.ensureSignals()
 	a.sig.setupBlocks.Set(a.SetupBlocksNavigation())
+	a.sig.revRoute.Set(a.routeResolveSeq)
 	bumpSignal(a.sig.revSetup)
 }
 
@@ -681,6 +684,7 @@ func (a *App) syncAppFields() {
 	a.sig.edgeFades.Set(a.EdgeFades)
 	a.sig.sidebar.Set(a.SidebarShown())
 	a.sig.setupBlocks.Set(a.SetupBlocksNavigation())
+	a.sig.revRoute.Set(a.routeResolveSeq)
 	a.sig.librarySyncBusy.Set(a.computeLibrarySyncBusy())
 	a.sig.syncMasterUnloaded.Set(a.computeSyncMasterUnloaded())
 	a.sig.linkOver.Set(a.linkOver)

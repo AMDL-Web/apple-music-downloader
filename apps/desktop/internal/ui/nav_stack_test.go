@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -311,5 +312,148 @@ func TestMultiLevelReturnStackPreservesSourceAlbumAndScroll(t *testing.T) {
 	tt.Frame()
 	if a.Screen != ScreenHome || s.Search.Artist.ID != "" || s.Search.Term != "utada" {
 		t.Fatalf("Back from Album 1 did not return to search results: screen=%v artist=%q term=%q", a.Screen, s.Search.Artist.ID, s.Search.Term)
+	}
+}
+
+func TestQueueOpenedArtistExitsCleanlyViaHomeTabWithoutResurrecting(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	artistHit := client.SearchHit{
+		Type: "artist", ID: "art-q-1", Name: "YOASOBI",
+		URL: "https://music.apple.com/jp/artist/yoasobi/art-q-1",
+	}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/artists/art-q-1/albums": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "jp", Include: domain.ArtistIncludeAll, PrimaryTotal: 1,
+				Artist:   artistHit,
+				Sections: []client.ArtistSection{{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1}},
+				Albums:   client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "al-1", Name: "THE BOOK"}}},
+			})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+
+	tt := stillTester(a.View, 1280, 680)
+	defer tt.Close()
+
+	// 1. Queue -> click Artist -> click Home tab: must exit Artist to Home root.
+	a.Go(ScreenQueue)
+	tt.Frame()
+	a.openArtistDirect(artistHit, "jp")
+	run(func() bool { return s.Search.Artist.ID == "art-q-1" && s.Search.Artist.Status == store.SearchReady })
+	tt.Frame()
+
+	a.Go(ScreenHome)
+	tt.Frame()
+	if a.Screen != ScreenHome || s.Search.Artist.ID != "" || len(a.navStack) != 0 || a.savedHomeView != nil {
+		t.Fatalf("clicking Home from Queue->Artist left stale artist: screen=%v artist=%q stack=%d saved=%v",
+			a.Screen, s.Search.Artist.ID, len(a.navStack), a.savedHomeView)
+	}
+
+	// 2. Switching Queue -> Home afterward must NEVER resurrect the artist.
+	a.Go(ScreenQueue)
+	tt.Frame()
+	a.Go(ScreenHome)
+	tt.Frame()
+	if a.Screen != ScreenHome || s.Search.Artist.ID != "" {
+		t.Fatalf("Queue -> Home resurrected exited Queue artist: screen=%v artist=%q", a.Screen, s.Search.Artist.ID)
+	}
+
+	// 3. Queue -> Artist -> Library -> Home must also land cleanly on Home root.
+	a.Go(ScreenQueue)
+	a.openArtistDirect(artistHit, "jp")
+	run(func() bool { return s.Search.Artist.ID == "art-q-1" && s.Search.Artist.Status == store.SearchReady })
+	a.Go(ScreenLibrary)
+	a.Go(ScreenHome)
+	if a.Screen != ScreenHome || s.Search.Artist.ID != "" {
+		t.Fatalf("Queue -> Artist -> Library -> Home leaked artist: screen=%v artist=%q", a.Screen, s.Search.Artist.ID)
+	}
+}
+
+func TestPastedBatchSurvivesHomeAlbumArtistMultiLevelBack(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const (
+		albumURL  = "https://music.apple.com/jp/album/the-book/1547281498"
+		artistURL = "https://music.apple.com/jp/artist/yoasobi/1490256993"
+		batchText = albumURL + "\n" + artistURL
+	)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"POST /api/v1/lookup": func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				URL string `json:"url"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.URL == artistURL {
+				testkit.Reply(w, http.StatusOK, client.Lookup{
+					Type: "artist", ID: "1490256993", Title: "YOASOBI", ArtistName: "YOASOBI", Storefront: "jp",
+				})
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.Lookup{
+				Type: "album", ID: "1547281498", Title: "THE BOOK", ArtistName: "YOASOBI", ArtistID: "1490256993", TrackCount: 9, Storefront: "jp",
+			})
+		},
+		"GET /api/v1/albums/1547281498": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Album{
+				ID: "1547281498", Title: "THE BOOK", ArtistName: "YOASOBI", ArtistID: "1490256993", Storefront: "jp",
+				Tracks: []client.AlbumTrack{{ID: "t1", TrackNumber: 1, DiscNumber: 1, Name: "Epilogue"}},
+			})
+		},
+		"GET /api/v1/artists/1490256993/albums": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "jp", Include: domain.ArtistIncludeAll, PrimaryTotal: 2, PrimaryTrackCount: 20,
+				Artist: client.SearchHit{Type: "artist", ID: "1490256993", Name: "YOASOBI"},
+				Sections: []client.ArtistSection{
+					{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+					{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 10},
+				},
+				Albums: client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "1547281498", Name: "THE BOOK"}}},
+			})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	// Paste both album + artist URLs on Home and wait for lookup + shelves.
+	a.Go(ScreenHome)
+	s.SetOmniText(batchText)
+	run(func() bool {
+		return len(s.Omni.Links) == 2 &&
+			s.Omni.Links[0].State == store.LinkReady &&
+			s.Omni.Links[1].State == store.LinkReady &&
+			len(s.Omni.Links[1].ArtistSections) == 2
+	})
+	// Customize an artist shelf checkbox to ensure shelf state survives too.
+	s.ToggleLinkShelf(artistURL, domain.ArtistIncludeSingles)
+
+	// Open Album -> click Artist -> Back -> Back.
+	a.OpenAlbum(client.SearchHit{Type: "album", ID: "1547281498", Name: "THE BOOK", URL: albumURL})
+	run(func() bool { return s.Search.Album.ID == "1547281498" && s.Search.Album.Status == store.SearchReady })
+	a.openArtistDirect(client.SearchHit{Type: "artist", ID: "1490256993", Name: "YOASOBI"}, "jp")
+	run(func() bool { return s.Search.Artist.ID == "1490256993" && s.Search.Artist.Status == store.SearchReady })
+
+	a.closeArtist(false)
+	if a.Screen != ScreenAlbum || s.Search.Album.ID != "1547281498" {
+		t.Fatalf("first Back landed on screen=%v album=%q, want THE BOOK", a.Screen, s.Search.Album.ID)
+	}
+	a.Back()
+	tt.Frame()
+
+	if a.Screen != ScreenHome {
+		t.Fatalf("second Back landed on %v, want ScreenHome", a.Screen)
+	}
+	if s.Omni.Text != batchText || len(s.Omni.Links) != 2 {
+		t.Fatalf("pasted batch lost after multi-level back: text=%q links=%d", s.Omni.Text, len(s.Omni.Links))
+	}
+	if got := s.Omni.Links[1].ArtistInclude(); got != domain.ArtistIncludeAlbums {
+		t.Fatalf("artist shelf filter lost after multi-level back: include=%q, want albums", got)
 	}
 }

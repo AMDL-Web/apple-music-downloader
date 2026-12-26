@@ -130,7 +130,7 @@ func ParseRouteHash(rawHash string) (Route, bool) {
 			return Route{Kind: RouteHome}, true
 		}
 		inc := strings.ToLower(strings.TrimSpace(queryVals.Get("include")))
-		if inc == domain.ArtistIncludeAll || !domain.ValidArtistInclude(inc) {
+		if inc == domain.ArtistIncludeAll || !domain.ValidArtistPageInclude(inc) {
 			inc = ""
 		}
 		return Route{Kind: RouteArtist, Storefront: sf, ID: id, Include: inc}, true
@@ -144,6 +144,37 @@ func isStorefrontCode(s string) bool {
 		return false
 	}
 	return s[0] >= 'a' && s[0] <= 'z' && s[1] >= 'a' && s[1] <= 'z'
+}
+
+func normalizeRouteStorefront(raw string) string {
+	sf := strings.ToLower(strings.TrimSpace(raw))
+	if isStorefrontCode(sf) {
+		return sf
+	}
+	return ""
+}
+
+func routeStorefrontMatches(existing, requested string) bool {
+	req := normalizeRouteStorefront(requested)
+	if req == "" {
+		return true
+	}
+	cur := normalizeRouteStorefront(existing)
+	return cur != "" && cur == req
+}
+
+func navEntryStorefront(e navEntry) string {
+	if sf := normalizeRouteStorefront(e.storefront); sf != "" {
+		return sf
+	}
+	switch e.kind {
+	case navEntryAlbum:
+		return normalizeRouteStorefront(store.LinkStorefront(e.hit.URL))
+	case navEntryArtist:
+		return normalizeRouteStorefront(store.LinkStorefront(e.artist.URL))
+	default:
+		return ""
+	}
 }
 
 func parseStorefrontEntitySegments(segs []string) (storefront, id string, ok bool) {
@@ -203,7 +234,7 @@ func (r Route) Hash() string {
 		return formatEntityHash("playlist", r.Storefront, r.ID, "")
 	case RouteArtist:
 		inc := strings.ToLower(strings.TrimSpace(r.Include))
-		if inc == domain.ArtistIncludeAll || !domain.ValidArtistInclude(inc) {
+		if inc == domain.ArtistIncludeAll || !domain.ValidArtistPageInclude(inc) {
 			inc = ""
 		}
 		return formatEntityHash("artist", r.Storefront, r.ID, inc)
@@ -341,10 +372,11 @@ func (a *App) CurrentRoute() (Route, bool) {
 }
 
 type routeWatchSnapshot struct {
-	route        Route
-	ok           bool
-	connected    bool
-	setupBlocked bool
+	route           Route
+	ok              bool
+	connected       bool
+	setupBlocked    bool
+	routeResolveSeq uint64
 }
 
 // WatchRoute observes navigation, entity, connection, and setup state changes
@@ -356,15 +388,73 @@ func (a *App) WatchRoute(fn func(Route, bool)) {
 		r, ok := a.CurrentRoute()
 		_ = a.sig.revConn.Get()
 		_ = a.sig.setupBlocks.Get()
+		resolveSeq := a.sig.revRoute.Get()
 		return routeWatchSnapshot{
-			route:        r,
-			ok:           ok,
-			connected:    a.Store != nil && a.Store.Client() != nil,
-			setupBlocked: a.SetupBlocksNavigation(),
+			route:           r,
+			ok:              ok,
+			connected:       a.Store != nil && a.Store.Client() != nil,
+			setupBlocked:    a.SetupBlocksNavigation(),
+			routeResolveSeq: resolveSeq,
 		}
 	}, func(next, _ routeWatchSnapshot) {
 		fn(next.route, next.ok)
 	})
+}
+
+func (a *App) matchNavEntryRoute(e navEntry, r Route) bool {
+	switch r.Kind {
+	case RouteArtist:
+		return e.kind == navEntryArtist && e.artist.ID != "" && e.artist.ID == r.ID &&
+			routeStorefrontMatches(navEntryStorefront(e), r.Storefront)
+	case RouteAlbum, RoutePlaylist:
+		wantKind := domain.ResourceAlbum
+		if r.Kind == RoutePlaylist {
+			wantKind = domain.ResourcePlaylist
+		}
+		return e.kind == navEntryAlbum && !e.openedByJob && e.hit.ID != "" && e.hit.ID == r.ID &&
+			store.PageKind(e.hit) == wantKind &&
+			routeStorefrontMatches(navEntryStorefront(e), r.Storefront)
+	default:
+		return false
+	}
+}
+
+// restoreSavedHomeRoute checks whether browser navigation to a detail route
+// matches the kept-alive Home detail view (or an ancestor in its saved return
+// stack). When matched, it consumes savedHomeView and restores the original
+// Home return stack and scroll state instead of recording the current tab
+// (e.g. Queue) as a bogus new origin.
+func (a *App) restoreSavedHomeRoute(r Route, artistInclude string) bool {
+	saved := a.savedHomeView
+	if saved == nil {
+		return false
+	}
+	if a.matchNavEntryRoute(saved.current, r) {
+		a.savedHomeView = nil
+		a.restoreHomeKeepalive(saved)
+		if r.Kind == RouteArtist && artistInclude != "" && a.Store != nil && a.Store.Search.Artist.Include != artistInclude {
+			a.Store.SelectArtistInclude(artistInclude)
+			a.Sync()
+		}
+		return true
+	}
+	for i := len(saved.stack) - 1; i >= 0; i-- {
+		if a.matchNavEntryRoute(saved.stack[i], r) {
+			target := saved.stack[i]
+			trimmed := &savedNavState{
+				current: target,
+				stack:   saved.stack[:i],
+			}
+			a.savedHomeView = nil
+			a.restoreHomeKeepalive(trimmed)
+			if r.Kind == RouteArtist && artistInclude != "" && a.Store != nil && a.Store.Search.Artist.Include != artistInclude {
+				a.Store.SelectArtistInclude(artistInclude)
+				a.Sync()
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // ApplyRoute navigates the app to r (typically from browser hashchange/popstate
@@ -374,7 +464,7 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 	if a.SetupBlocksNavigation() {
 		return RoutePending
 	}
-	a.routeJobSeq++
+	a.cancelPendingRouteJob()
 	s := a.Store
 
 	switch r.Kind {
@@ -473,19 +563,23 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 		if r.ID == "" {
 			return a.ApplyRoute(Route{Kind: RouteHome}, fromBrowser)
 		}
-		inc := r.Include
-		if inc == "" || !domain.ValidArtistInclude(inc) {
+		inc := strings.ToLower(strings.TrimSpace(r.Include))
+		if inc == "" || !domain.ValidArtistPageInclude(inc) {
 			inc = domain.ArtistIncludeAll
 		}
-		if a.Screen == ScreenHome && s.Search.Artist.ID == r.ID && (r.Storefront == "" || s.Search.Artist.Storefront == r.Storefront) {
+		curArtistSF := cmp.Or(s.Search.Artist.Storefront, store.LinkStorefront(s.Search.Artist.Artist.URL))
+		if a.Screen == ScreenHome && s.Search.Artist.ID == r.ID && routeStorefrontMatches(curArtistSF, r.Storefront) {
 			if s.Search.Artist.Include != inc {
 				s.SelectArtistInclude(inc)
 				a.Sync()
 			}
 			return RouteApplied
 		}
+		if fromBrowser && a.restoreSavedHomeRoute(r, inc) {
+			return RouteApplied
+		}
 		if a.Screen == ScreenAlbum && fromBrowser {
-			if top, ok := a.peekNavEntry(); ok && top.kind == navEntryArtist && top.artist.ID == r.ID {
+			if top, ok := a.peekNavEntry(); ok && a.matchNavEntryRoute(top, r) {
 				a.fly.instant = true
 				a.Back()
 				if s.Search.Artist.Include != inc {
@@ -526,12 +620,16 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 			typ = "playlist"
 			wantKind = domain.ResourcePlaylist
 		}
+		curAlbumSF := cmp.Or(s.Search.Album.Storefront, store.LinkStorefront(s.Search.Album.Hit.URL))
 		if a.Screen == ScreenAlbum && !a.openedByJob && s.Search.Album.ID == r.ID && s.Search.Album.Kind() == wantKind &&
-			(r.Storefront == "" || s.Search.Album.Storefront == "" || s.Search.Album.Storefront == r.Storefront) {
+			routeStorefrontMatches(curAlbumSF, r.Storefront) {
+			return RouteApplied
+		}
+		if fromBrowser && a.restoreSavedHomeRoute(r, "") {
 			return RouteApplied
 		}
 		if fromBrowser {
-			if top, ok := a.peekNavEntry(); ok && top.kind == navEntryAlbum && top.hit.ID == r.ID && store.PageKind(top.hit) == wantKind {
+			if top, ok := a.peekNavEntry(); ok && a.matchNavEntryRoute(top, r) {
 				if a.Screen == ScreenHome && s.Search.Artist.ID != "" {
 					a.artistFly.instant = true
 					a.closeArtist(false)
@@ -585,16 +683,24 @@ func (a *App) ApplyRoute(r Route, fromBrowser bool) RouteApplyResult {
 			return RouteApplied
 		}
 		seq := a.routeJobSeq
+		a.routeJobPending = true
 		if !s.LoadJob(r.ID, func(found bool) {
 			if a.routeJobSeq != seq || a.SetupBlocksNavigation() {
 				return
 			}
+			a.routeJobPending = false
+			a.routeResolveSeq++
 			if found {
 				openLoadedJob()
 				return
 			}
-			a.goScreen(ScreenQueue, false)
+			if a.Screen != ScreenQueue {
+				a.goScreen(ScreenQueue, false)
+				return
+			}
+			a.Sync()
 		}) {
+			a.routeJobPending = false
 			return RoutePending
 		}
 		return RouteAsync

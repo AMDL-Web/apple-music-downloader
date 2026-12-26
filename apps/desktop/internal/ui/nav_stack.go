@@ -75,10 +75,11 @@ func (a *App) captureCurrentNavEntry() navEntry {
 	snap := a.captureScrollSnap()
 	if a.Screen == ScreenAlbum {
 		var (
-			hit      client.SearchHit
-			from     store.PageSource
-			detailID string
-			title    string
+			hit        client.SearchHit
+			from       store.PageSource
+			storefront string
+			detailID   string
+			title      string
 		)
 		if a.Store != nil {
 			p := &a.Store.Search.Album
@@ -88,12 +89,16 @@ func (a *App) captureCurrentNavEntry() navEntry {
 			if hit.ID == "" && p.ID != "" {
 				hit.ID = p.ID
 			}
-			if hit.URL == "" && p.Storefront != "" && hit.ID != "" {
+			storefront = normalizeRouteStorefront(p.Storefront)
+			if storefront == "" {
+				storefront = normalizeRouteStorefront(store.LinkStorefront(hit.URL))
+			}
+			if hit.URL == "" && storefront != "" && hit.ID != "" {
 				kind := "album"
 				if p.Kind() == domain.ResourcePlaylist {
 					kind = "playlist"
 				}
-				hit.URL = catalogEntityURL(kind, p.Storefront, hit.ID)
+				hit.URL = catalogEntityURL(kind, storefront, hit.ID)
 			}
 			title = albumOf(p).title
 			if title == "" {
@@ -108,6 +113,7 @@ func (a *App) captureCurrentNavEntry() navEntry {
 		return navEntry{
 			kind:             navEntryAlbum,
 			screen:           ScreenAlbum,
+			storefront:       storefront,
 			hit:              hit,
 			from:             from,
 			detailID:         detailID,
@@ -127,11 +133,15 @@ func (a *App) captureCurrentNavEntry() navEntry {
 		if hit.Type == "" {
 			hit.Type = "artist"
 		}
+		sf := normalizeRouteStorefront(ar.Storefront)
+		if sf == "" {
+			sf = normalizeRouteStorefront(store.LinkStorefront(hit.URL))
+		}
 		return navEntry{
 			kind:       navEntryArtist,
 			screen:     ScreenHome,
 			artist:     hit,
-			storefront: ar.Storefront,
+			storefront: sf,
 			include:    ar.Include,
 			title:      hit.Name,
 			scroll:     snap,
@@ -322,8 +332,16 @@ func (a *App) restoreAlbumEntry(e navEntry) {
 	}
 	var ref domain.ResourceRef
 	if e.hit.ID != "" {
-		ref = domain.ResourceRef{Kind: store.PageKind(e.hit), ID: e.hit.ID}
-		s.OpenAlbumFrom(e.hit, e.from)
+		hit := e.hit
+		if hit.URL == "" && e.storefront != "" {
+			kind := "album"
+			if store.PageKind(hit) == domain.ResourcePlaylist {
+				kind = "playlist"
+			}
+			hit.URL = catalogEntityURL(kind, e.storefront, hit.ID)
+		}
+		ref = domain.ResourceRef{Kind: store.PageKind(hit), ID: hit.ID}
+		s.OpenAlbumFrom(hit, e.from)
 		if !e.openedByJob && detailID == "" {
 			job := s.AlbumJob(ref.Kind, ref.ID)
 			if j := s.Job(job); j != nil {

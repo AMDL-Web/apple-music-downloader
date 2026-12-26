@@ -1,10 +1,20 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/artwork"
+	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	appui "amdl/apps/desktop/internal/ui"
+	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 func TestBrowserRouteControllerPushReplaceDedupAndHistoryNav(t *testing.T) {
@@ -176,5 +186,94 @@ func TestBrowserRouteControllerPreservesDeepLinkAndHandlesAsyncJobFallback(t *te
 	ctrl.OnViewRoute(cur, true)
 	if !slices.Equal(ops, []string{"replace:#/queue"}) {
 		t.Fatalf("missing job fallback ops = %v, want [replace:#/queue]", ops)
+	}
+}
+
+func TestBrowserRouteControllerMissingJobOnQueueClearsAsyncHashAndSyncsHome(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			testkit.Reply(w, http.StatusOK, client.DownloadList{Downloads: []domain.Job{}})
+		case "/api/v1/downloads/job_missing":
+			testkit.Fail(w, http.StatusNotFound, "not_found", "job not found")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	th := testkit.NewThread(t)
+	s := store.New(th.Post, nil)
+	defer s.Close()
+	cl, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	s.Connect(cl)
+	th.Until(func() bool { return s.Loaded })
+
+	a := &appui.App{
+		Store:        s,
+		Art:          artwork.New(th.Post),
+		Settings:     mode.Settings{Mode: mode.Remote, RemoteURL: srv.URL},
+		Act:          shotActions{},
+		Theme:        "dark",
+		FlatBackdrop: true,
+	}
+	a.Go(appui.ScreenQueue)
+
+	var ops []string
+	var curHash string
+	ctrl := newBrowserRouteController(browserRouteHooks{
+		pushState: func(h string) {
+			curHash = h
+			ops = append(ops, "push:"+h)
+		},
+		replaceState: func(h string) {
+			curHash = h
+			ops = append(ops, "replace:"+h)
+		},
+		currentRoute:        a.CurrentRoute,
+		applyRoute:          a.ApplyRoute,
+		isSetupBlocked:      a.SetupBlocksNavigation,
+		isRouteAsyncPending: a.RouteAsyncPending,
+	})
+
+	tt := ui.NewTester(func() {
+		a.View()
+		a.WatchRoute(func(r appui.Route, ok bool) {
+			ctrl.OnViewRoute(r, ok)
+		})
+	}, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	ctrl.Start()
+	tt.Frame()
+	if curHash != "#/queue" {
+		t.Fatalf("initial hash on Queue = %q, want #/queue (ops=%v)", curHash, ops)
+	}
+
+	// Visit nonexistent #/queue/job_missing while ALREADY on Queue -> 404.
+	ops = nil
+	curHash = "#/queue/job_missing"
+	ctrl.OnBrowserHash("#/queue/job_missing")
+	th.Until(func() bool { return !a.RouteAsyncPending() })
+	tt.Frame()
+
+	if curHash != "#/queue" {
+		t.Fatalf("after 404 on Queue, address bar stuck at %q, want #/queue (ops=%v)", curHash, ops)
+	}
+	if !slices.Equal(ops, []string{"replace:#/queue"}) {
+		t.Fatalf("404 fallback ops = %v, want [replace:#/queue]", ops)
+	}
+
+	// Clicking Home afterward must cleanly update address bar to "#/"!
+	a.Go(appui.ScreenHome)
+	tt.Frame()
+	if curHash != "#/" {
+		t.Fatalf("after clicking Home, address bar = %q, want #/ (ops=%v)", curHash, ops)
 	}
 }

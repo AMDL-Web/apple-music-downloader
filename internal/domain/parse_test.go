@@ -150,4 +150,20 @@ func TestParseFormatAndSplitArtistIncludeMultiShelf(t *testing.T) {
 	if got := FormatArtistInclude(map[string]bool{"compilations": true, "live": true, "singles": true, "albums": true}); got != "all" {
 		t.Fatalf("FormatArtistInclude(primary4) = %q, want all", got)
 	}
+	for _, okBrowse := range []string{"", "all", "albums", "singles", "live", "compilations", "appears_on", "music_videos", "raw"} {
+		if !ValidArtistBrowseInclude(okBrowse) {
+			t.Fatalf("ValidArtistBrowseInclude(%q) = false, want true", okBrowse)
+		}
+	}
+	for _, badBrowse := range []string{"albums,singles", "albums,music_videos", "bogus"} {
+		if ValidArtistBrowseInclude(badBrowse) {
+			t.Fatalf("ValidArtistBrowseInclude(%q) = true, want false", badBrowse)
+		}
+		if ValidArtistPageInclude(badBrowse) {
+			t.Fatalf("ValidArtistPageInclude(%q) = true, want false", badBrowse)
+		}
+	}
+	if ValidArtistPageInclude("raw") {
+		t.Fatal("ValidArtistPageInclude(raw) = true, want false")
+	}
 }

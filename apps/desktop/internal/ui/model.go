@@ -520,7 +520,9 @@ type App struct {
 	folderPickSeq uint64
 	// routeJobSeq fences asynchronous #/queue/<jobID> deep-link loads so stale
 	// responses never override newer user or browser navigation.
-	routeJobSeq uint64
+	routeJobSeq     uint64
+	routeJobPending bool
+	routeResolveSeq uint64
 	// hookAsk is the hook sheet that is up, or nil.
 	hookAsk *hookSheet
 	// ruleAsk is the processing-rule sheet that is up, or nil.
@@ -755,9 +757,27 @@ func (a *App) dismissAccountSectionDialogs() {
 	}
 }
 
+// RouteAsyncPending reports whether an asynchronous #/queue/<jobID> route load
+// is currently in flight and has not been superseded by newer navigation.
+func (a *App) RouteAsyncPending() bool {
+	return a.routeJobPending
+}
+
+func (a *App) cancelPendingRouteJob() {
+	a.routeJobSeq++
+	if a.routeJobPending {
+		a.routeJobPending = false
+		a.routeResolveSeq++
+		if a.sig.ready && a.sig.revRoute != nil {
+			a.sig.revRoute.Set(a.routeResolveSeq)
+		}
+	}
+}
+
 // All navigation paths, including Back and forced setup, retire dialogs
 // and pending recognition callbacks owned by the screen being left.
 func (a *App) setScreen(next Screen) {
+	a.cancelPendingRouteJob()
 	previous := a.Screen
 	if previous != next {
 		a.folderPickSeq++
@@ -770,6 +790,7 @@ func (a *App) setScreen(next Screen) {
 }
 
 func (a *App) enterScreenNow(s Screen, focusHome bool) {
+	a.cancelPendingRouteJob()
 	a.mobileSettingsPending = ""
 	a.closeSidebarDrawer()
 
@@ -788,22 +809,30 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	}
 
 	// Returning to Home from another top-level tab restores any kept-alive
-	// Home detail view; re-clicking Home while already inside Home resets back
-	// to the root search/links view.
+	// Home detail view; otherwise landing on Home (whether re-clicking Home or
+	// exiting a non-Home detail such as Queue -> Artist) resets to Home root
+	// and closes any lingering artist view.
 	if s == ScreenHome {
 		if !leavingHome && a.savedHomeView != nil {
 			saved := a.savedHomeView
 			a.savedHomeView = nil
-			a.restoreHomeKeepalive(saved)
-			return
-		}
-		if leavingHome && (a.Screen == ScreenAlbum || (a.Store != nil && a.Store.Search.Artist.ID != "")) {
-			a.savedHomeView = nil
-			if a.Store != nil && a.Store.Search.Artist.ID != "" {
+			if saved.current.kind != navEntryArtist && a.Store != nil && a.Store.Search.Artist.ID != "" {
 				a.artistFly.reset()
 				a.Store.OpenArtist("")
 			}
+			a.restoreHomeKeepalive(saved)
+			return
 		}
+		a.savedHomeView = nil
+		if a.Store != nil && a.Store.Search.Artist.ID != "" {
+			a.artistFly.reset()
+			a.Store.OpenArtist("")
+		}
+	} else if !leavingHome && a.Store != nil && a.Store.Search.Artist.ID != "" {
+		// Leaving a non-Home-owned artist view (e.g. Queue -> Artist -> Library)
+		// must close that artist so it never leaks into Home later.
+		a.artistFly.reset()
+		a.Store.OpenArtist("")
 	}
 
 	if s != ScreenAlbum {
@@ -837,6 +866,7 @@ func (a *App) goHomeRoot(focusHome bool) {
 	if a.SetupBlocksNavigation() {
 		return
 	}
+	a.cancelPendingRouteJob()
 	a.cancelSettingsWarm()
 	a.savedHomeView = nil
 	a.mobileSettingsPending = ""
@@ -918,6 +948,7 @@ func (a *App) navScreen() Screen {
 // to its source artist, source album, search results, queue, or library,
 // restoring scroll position and keeping search state intact.
 func (a *App) Back() {
+	a.cancelPendingRouteJob()
 	a.cancelSettingsWarm()
 	entry, hasEntry := a.popNavEntry()
 	if !hasEntry {

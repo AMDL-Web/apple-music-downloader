@@ -35,6 +35,16 @@ type Omnibox struct {
 }
 
 func (o *Omnibox) reset() {
+	for _, l := range o.Links {
+		if l != nil {
+			l.cancelReads()
+		}
+	}
+	for _, l := range o.cache {
+		if l != nil {
+			l.cancelReads()
+		}
+	}
 	*o = Omnibox{cache: map[string]*Link{}}
 }
 
@@ -68,10 +78,12 @@ type Link struct {
 	// ErrCode is the backend API error code when the preview failed (e.g.
 	// "catalog_not_found", "upstream_timeout"), or "" for transport errors.
 	ErrCode string
-	// ArtistSections, ArtistPrimaryTotal, ArtistPrimaryTracks, and
-	// SelectedShelves hold per-shelf counts and checkbox selections for a
-	// resolved artist link.
+	// ArtistSections, ArtistReleaseGroups, ArtistPrimaryTotal,
+	// ArtistPrimaryTracks, and SelectedShelves hold per-shelf counts, exact
+	// cross-shelf overlap buckets, and checkbox selections for a resolved
+	// artist link.
 	ArtistSections      []client.ArtistSection
+	ArtistReleaseGroups []client.ArtistReleaseGroup
 	ArtistPrimaryTotal  int
 	ArtistPrimaryTracks int
 	SelectedShelves     map[string]bool
@@ -80,7 +92,22 @@ type Link struct {
 	cancel         context.CancelFunc
 	shelvesLoaded  bool
 	shelvesLoading bool
+	shelvesGen     uint64
 	shelvesCancel  context.CancelFunc
+}
+
+func (l *Link) cancelReads() {
+	if l.cancel != nil {
+		l.cancel()
+		l.cancel = nil
+	}
+	l.lookingUp = false
+	if l.shelvesCancel != nil {
+		l.shelvesCancel()
+		l.shelvesCancel = nil
+	}
+	l.shelvesLoading = false
+	l.shelvesGen++
 }
 
 func isPrimaryArtistShelf(id string) bool {
@@ -95,7 +122,14 @@ func isPrimaryArtistShelf(id string) bool {
 // default selections (all available primary shelves checked; appears_on and
 // music_videos unchecked unless the artist has no primary shelves).
 func (l *Link) InitArtistShelves(sections []client.ArtistSection, primaryTotal, primaryTracks int) {
+	l.InitArtistShelvesWithGroups(sections, primaryTotal, primaryTracks, nil)
+}
+
+// InitArtistShelvesWithGroups stores the artist's shelves alongside the
+// disjoint cross-shelf album partition used for exact deduplicated counts.
+func (l *Link) InitArtistShelvesWithGroups(sections []client.ArtistSection, primaryTotal, primaryTracks int, groups []client.ArtistReleaseGroup) {
 	l.ArtistSections = sections
+	l.ArtistReleaseGroups = groups
 	l.ArtistPrimaryTotal = primaryTotal
 	l.ArtistPrimaryTracks = primaryTracks
 	l.shelvesLoaded = true
@@ -173,8 +207,8 @@ func (l *Link) ArtistInclude() string {
 	return domain.FormatArtistInclude(l.SelectedShelves)
 }
 
-// ArtistSelectedCounts computes the release count, audio track count, and
-// music video count for an artist link's currently checked shelves.
+// ArtistSelectedCounts computes the deduplicated release count, audio track
+// count, and music video count for an artist link's currently checked shelves.
 func (l *Link) ArtistSelectedCounts() (releases, tracks, videos int) {
 	if l.Lookup.Type != "artist" || len(l.ArtistSections) == 0 {
 		return 0, l.Lookup.TrackCount, 0
@@ -183,7 +217,40 @@ func (l *Link) ArtistSelectedCounts() (releases, tracks, videos int) {
 	if inc == "" {
 		return 0, 0, 0
 	}
-	if inc == domain.ArtistIncludeAll && l.ArtistPrimaryTotal > 0 {
+	for _, sec := range l.ArtistSections {
+		if sec.ID == domain.ArtistIncludeMusicVideos && l.SelectedShelves[sec.ID] {
+			videos += sec.Count
+		}
+	}
+	if len(l.ArtistReleaseGroups) > 0 {
+		for _, g := range l.ArtistReleaseGroups {
+			matched := false
+			for _, sh := range g.Shelves {
+				if l.SelectedShelves[sh] {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				releases += g.Count
+				tracks += g.TrackCount
+			}
+		}
+		return releases, tracks, videos
+	}
+	availPrimary, selectedPrimary := 0, 0
+	selectedAppearsOn := false
+	for _, sec := range l.ArtistSections {
+		if isPrimaryArtistShelf(sec.ID) {
+			availPrimary++
+			if l.SelectedShelves[sec.ID] {
+				selectedPrimary++
+			}
+		} else if sec.ID == domain.ArtistIncludeAppearsOn && l.SelectedShelves[sec.ID] {
+			selectedAppearsOn = true
+		}
+	}
+	if availPrimary > 0 && selectedPrimary == availPrimary && !selectedAppearsOn && l.ArtistPrimaryTotal > 0 {
 		releases = l.ArtistPrimaryTotal
 		tracks = l.ArtistPrimaryTracks
 		if tracks == 0 {
@@ -193,14 +260,10 @@ func (l *Link) ArtistSelectedCounts() (releases, tracks, videos int) {
 				}
 			}
 		}
-		return releases, tracks, 0
+		return releases, tracks, videos
 	}
 	for _, sec := range l.ArtistSections {
-		if !l.SelectedShelves[sec.ID] {
-			continue
-		}
-		if sec.ID == domain.ArtistIncludeMusicVideos {
-			videos += sec.Count
+		if sec.ID == domain.ArtistIncludeMusicVideos || !l.SelectedShelves[sec.ID] {
 			continue
 		}
 		releases += sec.Count
@@ -374,16 +437,7 @@ func (s *Store) SetOmniText(text string) {
 		if kept[u] {
 			continue
 		}
-		if old.cancel != nil {
-			old.cancel()
-			old.cancel = nil
-		}
-		if old.shelvesCancel != nil {
-			old.shelvesCancel()
-			old.shelvesCancel = nil
-		}
-		old.lookingUp = false
-		old.shelvesLoading = false
+		old.cancelReads()
 		if o.cache[u] == old && old.State != LinkReady {
 			delete(o.cache, u)
 		}
@@ -392,16 +446,7 @@ func (s *Store) SetOmniText(text string) {
 		o.gen++
 		for u, cached := range o.cache {
 			if cached.State != LinkReady {
-				if cached.cancel != nil {
-					cached.cancel()
-					cached.cancel = nil
-				}
-				if cached.shelvesCancel != nil {
-					cached.shelvesCancel()
-					cached.shelvesCancel = nil
-				}
-				cached.lookingUp = false
-				cached.shelvesLoading = false
+				cached.cancelReads()
 				delete(o.cache, u)
 			}
 		}
@@ -439,11 +484,7 @@ func (s *Store) RetryLink(url string) {
 		l.Err = ""
 		l.ErrCode = ""
 		l.shelvesLoaded = false
-		if l.shelvesCancel != nil {
-			l.shelvesCancel()
-			l.shelvesCancel = nil
-		}
-		l.shelvesLoading = false
+		l.cancelReads()
 		s.markDirty(DirtyOmni)
 		s.lookup(s.ctx, s.client, l)
 		return
@@ -483,9 +524,12 @@ func (s *Store) loadLinkArtistShelves(ctx context.Context, c *client.Client, l *
 	shelvesCtx, cancel := context.WithCancel(ctx)
 	epoch := s.dbEpoch
 	id, sf := l.Lookup.ID, l.Lookup.Storefront
+	l.shelvesGen++
+	gen := l.shelvesGen
 	l.shelvesLoading = true
 	l.shelvesCancel = cancel
 	go func() {
+		defer cancel()
 		res, err := c.ArtistAlbums(shelvesCtx, id, client.PageQuery{
 			Storefront: sf,
 			Include:    domain.ArtistIncludeAll,
@@ -495,15 +539,13 @@ func (s *Store) loadLinkArtistShelves(ctx context.Context, c *client.Client, l *
 			return
 		}
 		s.postEpoch(ctx, epoch, func() {
-			if l.shelvesCancel == nil || shelvesCtx.Err() != nil {
-				cancel()
+			if l.shelvesGen != gen || l.shelvesCancel == nil {
 				return
 			}
-			cancel()
 			l.shelvesLoading = false
 			l.shelvesCancel = nil
 			if err == nil && len(res.Sections) > 0 {
-				l.InitArtistShelves(res.Sections, res.PrimaryTotal, res.PrimaryTrackCount)
+				l.InitArtistShelvesWithGroups(res.Sections, res.PrimaryTotal, res.PrimaryTrackCount, res.ReleaseGroups)
 				s.markDirty(DirtyOmni)
 			}
 		})

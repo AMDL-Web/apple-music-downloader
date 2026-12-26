@@ -951,3 +951,79 @@ func TestFeedRetrySnapshotPreservesSubmitAndRespectsAuthority(t *testing.T) {
 		t.Fatal("server A job survived switch to server B")
 	}
 }
+
+func TestArtistShelvesRecoverAfterCursorResetWhileInFlight(t *testing.T) {
+	t.Parallel()
+	const artistURL = "https://music.apple.com/us/artist/recovery-artist/888"
+
+	firstStarted := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	var closeFirst sync.Once
+	t.Cleanup(func() { closeFirst.Do(func() { close(releaseFirst) }) })
+	var shelfCalls atomic.Int32
+
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/downloads":
+			testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10})
+		case "POST /api/v1/lookup":
+			testkit.Reply(w, http.StatusOK, client.Lookup{
+				Type: "artist", ID: "888", Title: "Recovery Artist", ArtistName: "Recovery Artist", Storefront: "us",
+			})
+		case "GET /api/v1/artists/888/albums":
+			n := shelfCalls.Add(1)
+			if n == 1 {
+				select {
+				case firstStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseFirst:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "us", Include: domain.ArtistIncludeAll, PrimaryTotal: 3, PrimaryTrackCount: 30,
+				Artist: client.SearchHit{Type: "artist", ID: "888", Name: "Recovery Artist"},
+				Sections: []client.ArtistSection{
+					{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 2, TrackCount: 24},
+					{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 6},
+				},
+				ReleaseGroups: []client.ArtistReleaseGroup{
+					{Shelves: []string{domain.ArtistIncludeAlbums}, Count: 2, TrackCount: 24},
+					{Shelves: []string{domain.ArtistIncludeSingles}, Count: 1, TrackCount: 6},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	settle(func() bool { return s.Loaded })
+
+	s.SetOmniText(artistURL)
+	settle(func() bool {
+		return len(s.Omni.Links) == 1 && s.Omni.Links[0].State == LinkReady && s.Omni.Links[0].shelvesLoading
+	})
+	testkit.Await(t, firstStarted)
+
+	// Trigger confirmed DB replacement (CursorReset) while the first shelf GET is blocked.
+	s.applySnapshot(client.DownloadList{EventCursor: 1}, true, true)
+	closeFirst.Do(func() { close(releaseFirst) })
+	// Also ensure manual requeue is safe and idempotent.
+	s.requeuePendingLinks()
+
+	settle(func() bool {
+		return len(s.Omni.Links) == 1 &&
+			!s.Omni.Links[0].shelvesLoading &&
+			s.Omni.Links[0].shelvesLoaded &&
+			len(s.Omni.Links[0].ArtistSections) == 2
+	})
+	if shelfCalls.Load() < 2 {
+		t.Fatalf("artist shelf GET calls = %d, want >= 2 (retry after CursorReset)", shelfCalls.Load())
+	}
+	rel, trk, mv := s.Omni.Links[0].ArtistSelectedCounts()
+	if rel != 3 || trk != 30 || mv != 0 {
+		t.Fatalf("recovered counts = (%d, %d, %d), want (3, 30, 0)", rel, trk, mv)
+	}
+}

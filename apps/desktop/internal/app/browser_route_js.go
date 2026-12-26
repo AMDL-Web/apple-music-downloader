@@ -61,6 +61,9 @@ func (a *App) initBrowserRouter() {
 		isSetupBlocked: func() bool {
 			return a.view == nil || a.view.SetupBlocksNavigation()
 		},
+		isRouteAsyncPending: func() bool {
+			return a.view != nil && a.view.RouteAsyncPending()
+		},
 		deferPost: func(fn func()) {
 			if a.canPostBrowserUpdate() {
 				go a.post(fn)

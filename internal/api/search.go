@@ -98,29 +98,64 @@ type artistSection struct {
 	TrackCount int    `json:"track_count,omitempty"`
 }
 
-func buildArtistSections(disc applemusic.ArtistDiscography) ([]artistSection, int) {
+type artistReleaseGroup struct {
+	Shelves    []string `json:"shelves"`
+	Count      int      `json:"count"`
+	TrackCount int      `json:"track_count,omitempty"`
+}
+
+func buildArtistSections(disc applemusic.ArtistDiscography) ([]artistSection, int, []artistReleaseGroup) {
+	shelfBit := make(map[string]uint8, len(domain.ArtistSectionIncludes))
+	for i, id := range domain.ArtistSectionIncludes {
+		shelfBit[id] = 1 << i
+	}
+	type albumMembership struct {
+		mask   uint8
+		tracks int
+	}
+	byAlbum := make(map[string]*albumMembership)
+	anonSeq := 0
+
 	sections := make([]artistSection, 0, len(disc.Sections)+1)
 	for _, sec := range disc.Sections {
 		if len(sec.Albums) == 0 {
 			continue
 		}
+		bit := shelfBit[sec.ID]
+		count := 0
 		tracks := 0
 		seen := make(map[string]bool, len(sec.Albums))
 		for _, alb := range sec.Albums {
-			if alb.ID != "" {
-				if seen[alb.ID] {
+			key := alb.ID
+			if key != "" {
+				if seen[key] {
 					continue
 				}
-				seen[alb.ID] = true
+				seen[key] = true
+			} else {
+				anonSeq++
+				key = fmt.Sprintf("__anon:%s:%d", sec.ID, anonSeq)
 			}
+			count++
 			if alb.TrackCount > 0 {
 				tracks += alb.TrackCount
+			}
+			if bit != 0 {
+				m := byAlbum[key]
+				if m == nil {
+					m = &albumMembership{}
+					byAlbum[key] = m
+				}
+				m.mask |= bit
+				if alb.TrackCount > m.tracks {
+					m.tracks = alb.TrackCount
+				}
 			}
 		}
 		sections = append(sections, artistSection{
 			ID:         sec.ID,
 			Label:      domain.ArtistSectionLabel(sec.ID),
-			Count:      len(sec.Albums),
+			Count:      count,
 			TrackCount: tracks,
 		})
 	}
@@ -131,30 +166,51 @@ func buildArtistSections(disc applemusic.ArtistDiscography) ([]artistSection, in
 			Count: len(disc.MusicVideos),
 		})
 	}
+
+	var buckets [1 << 5]artistReleaseGroup
+	var primaryMask uint8
+	for _, id := range domain.ArtistPrimaryIncludes {
+		primaryMask |= shelfBit[id]
+	}
 	primaryTracks := 0
-	seenPrimary := make(map[string]bool)
-	for _, alb := range disc.AlbumsFor(domain.ArtistIncludeAll) {
-		if alb.ID != "" {
-			if seenPrimary[alb.ID] {
-				continue
-			}
-			seenPrimary[alb.ID] = true
+	for _, m := range byAlbum {
+		if m.mask == 0 || int(m.mask) >= len(buckets) {
+			continue
 		}
-		if alb.TrackCount > 0 {
-			primaryTracks += alb.TrackCount
+		b := &buckets[m.mask]
+		b.Count++
+		b.TrackCount += m.tracks
+		if m.mask&primaryMask != 0 {
+			primaryTracks += m.tracks
 		}
 	}
-	return sections, primaryTracks
+	var groups []artistReleaseGroup
+	for mask := 1; mask < len(buckets); mask++ {
+		if buckets[mask].Count == 0 {
+			continue
+		}
+		var shelves []string
+		for i, id := range domain.ArtistSectionIncludes {
+			if mask&(1<<i) != 0 {
+				shelves = append(shelves, id)
+			}
+		}
+		g := buckets[mask]
+		g.Shelves = shelves
+		groups = append(groups, g)
+	}
+	return sections, primaryTracks, groups
 }
 
 type artistAlbumsResponse struct {
-	Storefront        string          `json:"storefront"`
-	Artist            *searchHit      `json:"artist"`
-	Include           string          `json:"include,omitempty"`
-	PrimaryTotal      int             `json:"primary_total,omitempty"`
-	PrimaryTrackCount int             `json:"primary_track_count,omitempty"`
-	Sections          []artistSection `json:"sections,omitempty"`
-	Albums            hitGroup        `json:"albums"`
+	Storefront        string               `json:"storefront"`
+	Artist            *searchHit           `json:"artist"`
+	Include           string               `json:"include,omitempty"`
+	PrimaryTotal      int                  `json:"primary_total,omitempty"`
+	PrimaryTrackCount int                  `json:"primary_track_count,omitempty"`
+	Sections          []artistSection      `json:"sections,omitempty"`
+	ReleaseGroups     []artistReleaseGroup `json:"release_groups,omitempty"`
+	Albums            hitGroup             `json:"albums"`
 }
 
 type discographyKey struct{ storefront, language, id string }
@@ -456,7 +512,7 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	include := strings.ToLower(strings.TrimSpace(q.Get("include")))
-	if strings.Contains(include, ",") || !domain.ValidArtistInclude(include) {
+	if !domain.ValidArtistBrowseInclude(include) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, artistIncludeError)
 		return
 	}
@@ -501,7 +557,7 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
 		return
 	}
-	sections, primaryTracks := buildArtistSections(disc)
+	sections, primaryTracks, releaseGroups := buildArtistSections(disc)
 	if include == domain.ArtistIncludeMusicVideos {
 		var slice []applemusic.Song
 		nextOffset := 0
@@ -519,6 +575,7 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 			PrimaryTotal:      disc.PrimaryCount(),
 			PrimaryTrackCount: primaryTracks,
 			Sections:          sections,
+			ReleaseGroups:     releaseGroups,
 			Albums:            hitGroup{Items: make([]*searchHit, 0, len(slice)), NextOffset: nextOffset},
 		}
 		for _, mv := range slice {
@@ -547,6 +604,7 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		PrimaryTotal:      disc.PrimaryCount(),
 		PrimaryTrackCount: primaryTracks,
 		Sections:          sections,
+		ReleaseGroups:     releaseGroups,
 		Albums:            hitGroup{Items: make([]*searchHit, 0, len(slice)), NextOffset: nextOffset},
 	}
 	for _, album := range slice {

@@ -195,9 +195,17 @@ func (a *App) localApplied() bool {
 }
 
 func (a *App) startLocal() {
+	prevMode := a.Settings.Mode
 	next := a.Settings
 	next.Mode = mode.Standalone
 	a.Settings = next
+	if prevMode != mode.Standalone && a.Store != nil {
+		// Drop any stale remote server snapshot synchronously so frame 0 on
+		// This computer falls back to the persisted local downloads_dir rather
+		// than flashing the previous remote server's storage paths.
+		a.Store.Server.System = nil
+		a.Store.Server.Read = time.Time{}
+	}
 	a.Act.ApplySettings(next)
 	if a.set.loaded {
 		a.set.syncConnectionSettings(next)

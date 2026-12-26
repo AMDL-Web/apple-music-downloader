@@ -183,6 +183,31 @@ func SplitArtistInclude(include string) (albumIncludes []string, includeMusicVid
 	return albumIncludes, includeMusicVideos
 }
 
+// ValidArtistBrowseInclude reports whether include is a single artist shelf
+// accepted by GET /api/v1/artists/{artist_id}/albums (no comma-separated lists).
+func ValidArtistBrowseInclude(include string) bool {
+	switch include {
+	case "", ArtistIncludeAll, ArtistIncludeAlbums, ArtistIncludeSingles,
+		ArtistIncludeLive, ArtistIncludeCompilations, ArtistIncludeAppearsOn,
+		ArtistIncludeMusicVideos, ArtistIncludeRaw:
+		return true
+	}
+	return false
+}
+
+// ValidArtistPageInclude reports whether include is a single user-browsable
+// artist page shelf supported by desktop/Wasm artist hash routes (excludes
+// comma-separated download filters and API-only "raw").
+func ValidArtistPageInclude(include string) bool {
+	switch include {
+	case "", ArtistIncludeAll, ArtistIncludeAlbums, ArtistIncludeSingles,
+		ArtistIncludeLive, ArtistIncludeCompilations, ArtistIncludeAppearsOn,
+		ArtistIncludeMusicVideos:
+		return true
+	}
+	return false
+}
+
 // ValidArtistInclude reports whether include picks an artist's releases: one
 // of the ArtistInclude values, a valid comma-separated shelf subset, or "" for
 // the default.

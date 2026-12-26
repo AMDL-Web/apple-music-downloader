@@ -297,6 +297,20 @@ func (a *App) connectionSettings() {
 				})
 			})
 		})
+		ui.Show(func() bool {
+			_ = a.sig.revSettingsForm.Get()
+			_ = a.sig.revServer.Get()
+			_ = a.sig.appRuntime.Get()
+			if d.Mode != mode.Standalone || a.Settings.Mode != mode.Standalone || a.Demo || a.BrowserDemo != nil || a.BrowserConsole || a.BrowserFiles != nil {
+				return false
+			}
+			if a.Store != nil && a.Store.Server.DownloadsStorage() != nil {
+				return true
+			}
+			return a.localDownloadsDir() != ""
+		}, func() {
+			a.setupFolderCard(a.localApplied)
+		})
 		// A test that answers quickly shows no Testing…, no grey button and no
 		// dimmed results: they would only flash.
 		slowFn := func() bool {

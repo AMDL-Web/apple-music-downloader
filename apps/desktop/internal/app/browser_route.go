@@ -9,12 +9,13 @@ import (
 // browserRouteHooks decouples the pure-Go browser hash routing state machine
 // from syscall/js so every transition can be unit-tested natively under -race.
 type browserRouteHooks struct {
-	pushState      func(hash string)
-	replaceState   func(hash string)
-	currentRoute   func() (appui.Route, bool)
-	applyRoute     func(r appui.Route, fromBrowser bool) appui.RouteApplyResult
-	isSetupBlocked func() bool
-	deferPost      func(fn func())
+	pushState           func(hash string)
+	replaceState        func(hash string)
+	currentRoute        func() (appui.Route, bool)
+	applyRoute          func(r appui.Route, fromBrowser bool) appui.RouteApplyResult
+	isSetupBlocked      func() bool
+	isRouteAsyncPending func() bool
+	deferPost           func(fn func())
 }
 
 // browserRouteController synchronizes in-app UI navigation with the browser's
@@ -30,6 +31,8 @@ type browserRouteController struct {
 	pendingRoute        *appui.Route
 	flushQueued         bool
 	asyncHash           string
+	hasAsyncStart       bool
+	asyncStartRoute     appui.Route
 }
 
 func newBrowserRouteController(hooks browserRouteHooks) *browserRouteController {
@@ -95,6 +98,12 @@ func (c *browserRouteController) OnBrowserHash(rawHash string) {
 	}
 	c.pendingRoute = nil
 	c.asyncHash = ""
+	c.hasAsyncStart = false
+	var preRoute appui.Route
+	var hasPre bool
+	if c.hooks.currentRoute != nil {
+		preRoute, hasPre = c.hooks.currentRoute()
+	}
 	c.applyingFromBrowser = true
 	res := appui.RouteApplied
 	if c.hooks.applyRoute != nil {
@@ -109,6 +118,7 @@ func (c *browserRouteController) OnBrowserHash(rawHash string) {
 		return
 	case appui.RouteAsync:
 		c.asyncHash = canon
+		c.asyncStartRoute, c.hasAsyncStart = preRoute, hasPre
 		c.hasLast, c.lastRoute, c.lastHash = true, r, canon
 		if trimmed := strings.TrimSpace(rawHash); trimmed != canon && c.hooks.replaceState != nil {
 			c.hooks.replaceState(canon)
@@ -149,26 +159,34 @@ func (c *browserRouteController) OnViewRoute(r appui.Route, ok bool) {
 	if c.asyncHash != "" {
 		if hash == c.asyncHash {
 			c.asyncHash = ""
+			c.hasAsyncStart = false
 			c.hasLast, c.lastRoute, c.lastHash = true, r, hash
 			return
 		}
-		// While an async job load is still resolving (e.g. cold-start
-		// #/queue/<jobID>), ignore the pre-load Home route until the async
-		// lookup either opens the job or falls back to Queue.
-		if r.Kind == appui.RouteHome && c.lastRoute.Kind == appui.RouteQueueJob {
+		stillPending := false
+		if c.hooks.isRouteAsyncPending != nil {
+			stillPending = c.hooks.isRouteAsyncPending()
+		} else {
+			stillPending = r.Kind == appui.RouteHome && c.lastRoute.Kind == appui.RouteQueueJob && (!c.hasAsyncStart || r == c.asyncStartRoute)
+		}
+		if stillPending && (!c.hasAsyncStart || r == c.asyncStartRoute) {
+			// While an async job load is genuinely still in flight (e.g. cold-start
+			// #/queue/<jobID>), ignore unrelated re-emissions of the pre-load route.
 			return
 		}
-		// A missing job falls back to Queue: replace the dead job hash rather
-		// than pushing a second entry over it.
-		if r.Kind == appui.RouteQueue && c.lastRoute.Kind == appui.RouteQueueJob {
-			c.asyncHash = ""
+		c.asyncHash = ""
+		wasSameStart := c.hasAsyncStart && r == c.asyncStartRoute
+		c.hasAsyncStart = false
+		// A missing job falls back to Queue (or stays on Queue when already
+		// there): replace the dead job hash rather than pushing a second entry
+		// over it or leaving the address bar stuck.
+		if c.lastRoute.Kind == appui.RouteQueueJob && (r.Kind == appui.RouteQueue || wasSameStart) {
 			c.hasLast, c.lastRoute, c.lastHash = true, r, hash
 			if c.hooks.replaceState != nil {
 				c.hooks.replaceState(hash)
 			}
 			return
 		}
-		c.asyncHash = ""
 	}
 	if !c.hasLast {
 		c.hasLast, c.lastRoute, c.lastHash = true, r, hash
@@ -217,6 +235,11 @@ func (c *browserRouteController) FlushPending() bool {
 	}
 	target := *c.pendingRoute
 	canon := target.Hash()
+	var preRoute appui.Route
+	var hasPre bool
+	if c.hooks.currentRoute != nil {
+		preRoute, hasPre = c.hooks.currentRoute()
+	}
 	c.applyingFromBrowser = true
 	res := appui.RouteApplied
 	if c.hooks.applyRoute != nil {
@@ -230,6 +253,7 @@ func (c *browserRouteController) FlushPending() bool {
 	case appui.RouteAsync:
 		c.pendingRoute = nil
 		c.asyncHash = canon
+		c.asyncStartRoute, c.hasAsyncStart = preRoute, hasPre
 		c.hasLast, c.lastRoute, c.lastHash = true, target, canon
 		if c.hooks.replaceState != nil {
 			c.hooks.replaceState(canon)
@@ -238,6 +262,7 @@ func (c *browserRouteController) FlushPending() bool {
 	default:
 		c.pendingRoute = nil
 		c.asyncHash = ""
+		c.hasAsyncStart = false
 		c.hasLast, c.lastRoute, c.lastHash = true, target, canon
 		if c.hooks.currentRoute != nil {
 			if actual, ok := c.hooks.currentRoute(); ok {

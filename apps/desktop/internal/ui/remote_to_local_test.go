@@ -18,7 +18,14 @@ func TestRemoteSwitchToInitializedLocalSkipsWizard(t *testing.T) {
 	s := remoteSettings()
 	s.RemoteURL = "http://127.0.0.1:19175"
 	a, act := newTestApp(s)
-	a.Dirs.Music = filepath.Join(t.TempDir(), "Music")
+	defaultMusic := filepath.Join(t.TempDir(), "Music")
+	a.Dirs.Music = defaultMusic
+	// Seed a stale remote downloads_dir to prove direct switch drops it on frame 0
+	// and shows the persisted local downloads_dir while connecting.
+	a.Store.Server.System = &client.SystemInfo{
+		Storage: []client.Storage{{Name: "downloads_dir", Path: "/remote/stale-downloads"}},
+	}
+	a.Store.Conn.Phase = client.Connecting
 	a.InspectLocalBackend = func() LocalBackendState {
 		return LocalBackendState{
 			Initialized:  true,
@@ -47,6 +54,12 @@ func TestRemoteSwitchToInitializedLocalSkipsWizard(t *testing.T) {
 	}
 	if tt.HasText(locales.SetupWelcomeTitle()) {
 		t.Fatalf("welcome wizard flashed on initialized local switch: %q", tt.Texts())
+	}
+	if !tt.HasText("/data/amdl-downloads") {
+		t.Fatalf("frame 0 after direct Remote->Local switch missing persisted downloads_dir /data/amdl-downloads: %q", tt.Texts())
+	}
+	if tt.HasText("/remote/stale-downloads") || tt.HasText(filepath.Join(defaultMusic, "AMDL")) {
+		t.Fatalf("frame 0 after direct Remote->Local switch flashed stale/default path: %q", tt.Texts())
 	}
 }
 

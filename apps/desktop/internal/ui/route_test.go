@@ -3,6 +3,9 @@ package ui
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -42,6 +45,8 @@ func TestParseAndFormatRouteHash(t *testing.T) {
 		{"artist-sf", "#/artist/jp/1490256993", Route{Kind: RouteArtist, Storefront: "jp", ID: "1490256993"}, true, "#/artist/jp/1490256993"},
 		{"artist-shelf", "#/artist/jp/1490256993?include=singles", Route{Kind: RouteArtist, Storefront: "jp", ID: "1490256993", Include: "singles"}, true, "#/artist/jp/1490256993?include=singles"},
 		{"artist-default-include-elided", "#/artist/jp/1490256993?include=all", Route{Kind: RouteArtist, Storefront: "jp", ID: "1490256993"}, true, "#/artist/jp/1490256993"},
+		{"artist-multi-shelf-normalized", "#/artist/us/123?include=albums,singles", Route{Kind: RouteArtist, Storefront: "us", ID: "123"}, true, "#/artist/us/123"},
+		{"artist-raw-normalized", "#/artist/us/123?include=raw", Route{Kind: RouteArtist, Storefront: "us", ID: "123"}, true, "#/artist/us/123"},
 		{"unknown-fallback", "#/not-a-route/123", Route{Kind: RouteHome}, true, "#/"},
 		{"deep-link-ignored-dash", "#wrapper-connect?server=https://hm.amdl.dev&ticket=t1", Route{}, false, ""},
 		{"deep-link-ignored-slash", "#wrapper/connect?server=https://hm.amdl.dev&ticket=t1", Route{}, false, ""},
@@ -226,5 +231,227 @@ func TestApplyRouteHonorsSetupBlocksNavigation(t *testing.T) {
 	}
 	if a.Screen != ScreenSetup {
 		t.Fatalf("screen escaped setup: %v", a.Screen)
+	}
+}
+
+func TestApplyRouteAsyncJobCancelledBySubsequentNavigation(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	jobReqStarted := make(chan struct{}, 1)
+	releaseJob := make(chan struct{})
+	var closeRelease sync.Once
+	t.Cleanup(func() { closeRelease.Do(func() { close(releaseJob) }) })
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/downloads/job_late": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case jobReqStarted <- struct{}{}:
+			default:
+			}
+			<-releaseJob
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{
+				Job: domain.Job{
+					ID:     "job_late",
+					Type:   "song",
+					Status: domain.JobCompleted,
+					Title:  "Late Song",
+					Input:  "https://music.apple.com/us/song/999",
+				},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+
+	// Open #/queue/job_late asynchronously while its GET is blocked.
+	if got := a.ApplyRoute(Route{Kind: RouteQueueJob, ID: "job_late"}, true); got != RouteAsync {
+		t.Fatalf("ApplyRoute(job_late) = %v, want RouteAsync", got)
+	}
+	if !a.RouteAsyncPending() {
+		t.Fatal("RouteAsyncPending() = false while job_late is in flight")
+	}
+	testkit.Await(t, jobReqStarted)
+
+	// User navigates to Library before job_late responds.
+	a.Go(ScreenLibrary)
+	if a.Screen != ScreenLibrary {
+		t.Fatalf("screen = %v, want ScreenLibrary", a.Screen)
+	}
+	if a.RouteAsyncPending() {
+		t.Fatal("RouteAsyncPending() stayed true after navigating to Library")
+	}
+
+	// Release the delayed GET response: it must NOT override Library.
+	closeRelease.Do(func() { close(releaseJob) })
+	run(func() bool { return a.Store.Job("job_late") != nil })
+	if a.Screen != ScreenLibrary || a.Store.DetailID != "" {
+		t.Fatalf("late job response hijacked navigation: screen=%v detail=%q", a.Screen, a.Store.DetailID)
+	}
+}
+
+func TestBrowserBackToSavedHomeAlbumRestoresHomeReturnStack(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const albumID = "1234"
+	albumHit := client.SearchHit{
+		Type: "album", ID: albumID, Name: "Saved Album",
+		URL: "https://music.apple.com/jp/album/saved-album/" + albumID,
+	}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/albums/" + albumID: func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Album{
+				ID: albumID, Title: "Saved Album", ArtistName: "Ado", Storefront: "jp",
+				Tracks: []client.AlbumTrack{{ID: "t1", TrackNumber: 1, DiscNumber: 1, Name: "Track 1"}},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+
+	// 1. Home -> Album -> Queue (saves Home album + stack into savedHomeView).
+	a.Go(ScreenHome)
+	a.OpenAlbum(albumHit)
+	run(func() bool {
+		return a.Store.Search.Album.ID == albumID && a.Store.Search.Album.Status == store.SearchReady
+	})
+	a.Go(ScreenQueue)
+	if a.Screen != ScreenQueue || a.savedHomeView == nil {
+		t.Fatalf("after Queue switch: screen=%v savedHomeView=%v", a.Screen, a.savedHomeView)
+	}
+
+	// 2. Browser Back restores the album: must consume savedHomeView and keep
+	// Home (NOT Queue) on the return stack.
+	if got := a.ApplyRoute(Route{Kind: RouteAlbum, Storefront: "jp", ID: albumID}, true); got != RouteApplied {
+		t.Fatalf("browser Back ApplyRoute = %v, want RouteApplied", got)
+	}
+	if a.Screen != ScreenAlbum || a.savedHomeView != nil {
+		t.Fatalf("browser Back did not consume savedHomeView: screen=%v savedHomeView=%v", a.Screen, a.savedHomeView)
+	}
+	if a.backTo() != ScreenHome {
+		t.Fatalf("backTo after browser Back = %v, want ScreenHome (not Queue)", a.backTo())
+	}
+
+	// 3. In-app Back lands on Home (not Queue), and Queue -> Home does not
+	// resurrect the exited album.
+	a.Back()
+	if a.Screen != ScreenHome {
+		t.Fatalf("in-app Back landed on %v, want ScreenHome", a.Screen)
+	}
+	a.Go(ScreenQueue)
+	a.Go(ScreenHome)
+	if a.Screen != ScreenHome {
+		t.Fatalf("Queue -> Home resurrected closed album: screen=%v", a.Screen)
+	}
+}
+
+func TestApplyRouteSameIDDifferentStorefrontDoesNotRestoreWrongRegion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const albumID = "1234"
+	var requestedUS atomic.Bool
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/albums/" + albumID: func(w http.ResponseWriter, r *http.Request) {
+			sf := strings.ToLower(r.URL.Query().Get("storefront"))
+			title := "JP Edition"
+			if sf == "us" {
+				requestedUS.Store(true)
+				title = "US Edition"
+			}
+			testkit.Reply(w, http.StatusOK, client.Album{
+				ID: albumID, Title: title, ArtistName: "Cross Region", Storefront: sf,
+				Tracks: []client.AlbumTrack{{ID: "t1", TrackNumber: 1, DiscNumber: 1, Name: "Track 1"}},
+			})
+		},
+		"GET /api/v1/artists/777/albums": func(w http.ResponseWriter, r *http.Request) {
+			sf := strings.ToLower(r.URL.Query().Get("storefront"))
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: sf,
+				Include:    domain.ArtistIncludeAll,
+				Artist:     client.SearchHit{Type: "artist", ID: "777", Name: "Cross Region"},
+				Sections:   []client.ArtistSection{{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1}},
+				Albums:     client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: albumID, Name: "JP Edition"}}},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+
+	// Open jp/1234 -> Artist 777 -> browser route to us/1234.
+	a.Go(ScreenHome)
+	a.OpenAlbum(client.SearchHit{
+		Type: "album", ID: albumID, Name: "JP Edition",
+		URL: "https://music.apple.com/jp/album/jp-edition/" + albumID,
+	})
+	run(func() bool {
+		return a.Store.Search.Album.Status == store.SearchReady && a.Store.Search.Album.Storefront == "jp"
+	})
+	a.openArtistDirect(client.SearchHit{Type: "artist", ID: "777", Name: "Cross Region"}, "jp")
+	run(func() bool {
+		return a.Store.Search.Artist.ID == "777" && a.Store.Search.Artist.Status == store.SearchReady
+	})
+
+	if got := a.ApplyRoute(Route{Kind: RouteAlbum, Storefront: "us", ID: albumID}, true); got != RouteApplied {
+		t.Fatalf("ApplyRoute(us/1234) = %v, want RouteApplied", got)
+	}
+	run(func() bool {
+		return a.Store.Search.Album.Status == store.SearchReady && a.Store.Search.Album.Album.Title == "US Edition"
+	})
+	if !requestedUS.Load() {
+		t.Fatal("ApplyRoute(us/1234) reused jp/1234 instead of fetching us/1234")
+	}
+	if cur, ok := a.CurrentRoute(); !ok || cur != (Route{Kind: RouteAlbum, Storefront: "us", ID: albumID}) {
+		t.Fatalf("CurrentRoute = (%+v, %v), want us/1234", cur, ok)
+	}
+}
+
+func TestArtistRouteNormalizesMultiShelfIncludeForBackend(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var seenIncludes []string
+	var mu sync.Mutex
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/artists/123/albums": func(w http.ResponseWriter, r *http.Request) {
+			inc := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("include")))
+			mu.Lock()
+			seenIncludes = append(seenIncludes, inc)
+			mu.Unlock()
+			if !domain.ValidArtistBrowseInclude(inc) {
+				testkit.Fail(w, http.StatusBadRequest, "invalid_request", "invalid artist include")
+				return
+			}
+			if inc == "" {
+				inc = domain.ArtistIncludeAll
+			}
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "us",
+				Include:    inc,
+				Artist:     client.SearchHit{Type: "artist", ID: "123", Name: "Strict Artist"},
+				Sections:   []client.ArtistSection{{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1}},
+				Albums:     client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "a1", Name: "Album 1"}}},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+
+	parsed, ok := ParseRouteHash("#/artist/us/123?include=albums,singles")
+	if !ok || parsed.Include != "" || parsed.Hash() != "#/artist/us/123" {
+		t.Fatalf("ParseRouteHash multi-shelf = (%+v, %v, hash=%q), want normalized default include", parsed, ok, parsed.Hash())
+	}
+
+	// Even if a caller passes a multi-shelf Include directly to ApplyRoute,
+	// it must normalize to default "all" rather than triggering HTTP 400.
+	if got := a.ApplyRoute(Route{Kind: RouteArtist, Storefront: "us", ID: "123", Include: "albums,singles"}, true); got != RouteApplied {
+		t.Fatalf("ApplyRoute = %v, want RouteApplied", got)
+	}
+	run(func() bool {
+		return a.Store.Search.Artist.ID == "123" && a.Store.Search.Artist.Status == store.SearchReady
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	for _, inc := range seenIncludes {
+		if strings.Contains(inc, ",") {
+			t.Fatalf("artist route sent comma-separated include %q to GET /artists/{id}/albums", inc)
+		}
 	}
 }

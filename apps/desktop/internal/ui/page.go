@@ -2393,9 +2393,10 @@ func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
 	if h.ID == "" || a.SetupBlocksNavigation() {
 		return
 	}
+	a.cancelPendingRouteJob()
 	prev := a.Screen
 	origin := a.captureCurrentNavEntry()
-	if prev != ScreenHome && len(a.Store.Omni.Links) > 0 {
+	if a.rootTab() != ScreenHome && len(a.Store.Omni.Links) > 0 {
 		a.Store.SetOmniText("")
 	}
 	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false

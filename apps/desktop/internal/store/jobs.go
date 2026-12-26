@@ -504,19 +504,13 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		s.Omni.Submitting = false
 		for _, link := range s.Omni.Links {
 			if link != nil {
-				if link.cancel != nil {
-					link.cancel()
-					link.cancel = nil
-				}
-				link.lookingUp = false
+				link.cancelReads()
 				link.Lookup.Resource = nil
 			}
 		}
 		for _, link := range s.Omni.cache {
-			if link != nil && link.cancel != nil {
-				link.cancel()
-				link.cancel = nil
-				link.lookingUp = false
+			if link != nil {
+				link.cancelReads()
 			}
 		}
 		clear(s.Omni.cache)
@@ -752,6 +746,9 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	}
 	if verifyOutOfWindowDetail != "" && s.client != nil {
 		s.verifyOpenDetailAfterRecovery(verifyOutOfWindowDetail)
+	}
+	if allowCursorReset && s.client != nil {
+		s.requeuePendingLinks()
 	}
 	return true
 }
