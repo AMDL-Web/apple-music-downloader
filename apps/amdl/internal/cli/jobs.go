@@ -272,10 +272,10 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		defer cancel()
 		var finals []map[string]any
 		var failed []client.DownloadDetail
-		for _, id := range ids {
+		for i, id := range ids {
 			d, err := e.follow(ctx, id, *watch, watchOpts{interval: *interval, stopAtTerminal: !*watch})
 			if err != nil {
-				return e.waitErr(err, id, d, finals)
+				return e.waitErr(err, id, d, finals, ids[i+1:])
 			}
 			s := summary(d)
 			if *watch {
@@ -677,22 +677,55 @@ func (e *env) renderProgressLine(d client.DownloadDetail, rate *progress.Rate, n
 
 // waitErr turns the end of a wait that did not see the job finish into the
 // right error, printing what is known so far first: d is the job's latest
-// detail and done holds the jobs of the same command that finished before it.
-func (e *env) waitErr(err error, id string, d client.DownloadDetail, done []map[string]any) error {
+// detail, done holds the jobs of the same command that finished before it, and
+// rest holds any remaining job IDs that were not yet waited on.
+func (e *env) waitErr(err error, id string, d client.DownloadDetail, done []map[string]any, rest []string) error {
 	switch {
 	case errors.Is(err, client.ErrJobGone):
 		return &cliError{Code: "job_not_found", exit: exitNotFound, Message: "job " + id + " no longer exists"}
 	case errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil:
-		if d.Job.ID != "" {
-			// One job is an object, as when it finishes; several are an array.
-			var out any = summary(d)
-			if len(done) > 0 {
-				out = append(done, summary(d))
+		if len(done) == 0 && len(rest) == 0 {
+			if d.Job.ID != "" {
+				_ = e.out.result(summary(d)) // the error below is the outcome either way
 			}
-			_ = e.out.result(out) // the error below is the outcome either way
+			return &cliError{Code: "wait_timeout", exit: exitWaitTimeout,
+				Message: "job " + id + " is still running", Hint: "amdl jobs wait " + id}
 		}
-		return &cliError{Code: "wait_timeout", exit: exitWaitTimeout,
-			Message: "job " + id + " is still running", Hint: "amdl jobs wait " + id}
+		out := make([]map[string]any, 0, len(done)+1+len(rest))
+		out = append(out, done...)
+		if d.Job.ID != "" {
+			out = append(out, summary(d))
+		} else {
+			out = append(out, map[string]any{"id": id})
+		}
+		var unwaited []string
+		if len(rest) > 0 {
+			snapCtx, snapCancel := context.WithTimeout(e.ctx, 2*time.Second)
+			defer snapCancel()
+			for _, remID := range rest {
+				if e.c != nil {
+					if rd, rerr := e.c.Download(snapCtx, remID); rerr == nil && rd.Job.ID != "" {
+						out = append(out, summary(rd))
+						if !client.Terminal(rd.Job.Status) {
+							unwaited = append(unwaited, remID)
+						}
+						continue
+					}
+				}
+				out = append(out, map[string]any{"id": remID})
+				unwaited = append(unwaited, remID)
+			}
+		}
+		_ = e.out.result(out) // the error below is the outcome either way
+		msg := "job " + id + " is still running"
+		hint := "amdl jobs wait " + id
+		if len(unwaited) > 0 {
+			msg += "; remaining jobs: " + strings.Join(unwaited, ", ")
+			for _, remID := range unwaited {
+				hint += "; amdl jobs wait " + remID
+			}
+		}
+		return &cliError{Code: "wait_timeout", exit: exitWaitTimeout, Message: msg, Hint: hint}
 	}
 	return err
 }
@@ -707,7 +740,7 @@ func jobsWaitCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		defer cancel()
 		d, err := e.follow(ctx, args[0], false, watchOpts{stopAtTerminal: true})
 		if err != nil {
-			return e.waitErr(err, args[0], d, nil)
+			return e.waitErr(err, args[0], d, nil, nil)
 		}
 		if err := e.out.result(summary(d)); err != nil {
 			return err
@@ -748,7 +781,7 @@ func jobsWatchCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		}
 		d, err := e.follow(ctx, args[0], true, o)
 		if err != nil {
-			return e.waitErr(err, args[0], d, nil)
+			return e.waitErr(err, args[0], d, nil, nil)
 		}
 		return e.out.line(map[string]any{"type": "job_snapshot", "job": summary(d)})
 	}

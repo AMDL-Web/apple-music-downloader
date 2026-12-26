@@ -523,3 +523,48 @@ func TestDownloadWaitTimeoutPreservesKnownJobIDsAcrossMixedBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadArtistJobWaitTimeoutPreservesRemainingJobIDs(t *testing.T) {
+	const artistURL = "https://music.apple.com/us/artist/multi/800"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":81}]}`, artistURL)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/81":
+			fmt.Fprint(w, `{"pending_id":81,"kind":"artist","catalog_id":"800","status":"job_created","job_ids":["job_a","job_b"],"updated_at":"2026-10-30T10:00:01Z"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job_a":
+			fmt.Fprint(w, detailJSON("running", "[]"))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job_b":
+			fmt.Fprint(w, `{"job":{"id":"job_b","input":"y","type":"album","status":"queued","title":"ALBUM B","total_items":1,"completed_items":0,"skipped_items":0,"failed_items":0,"cancelled_items":0,"created_at":"2026-10-30T10:00:00Z","updated_at":"2026-10-30T10:01:00Z"},"items":[],"hooks":[],"event_cursor":2}`)
+		case strings.HasSuffix(r.URL.Path, "/events"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origPoll := pendingPoll
+	pendingPoll = 5 * time.Millisecond
+	defer func() { pendingPoll = origPoll }()
+
+	for _, timeout := range []string{"0", "80ms"} {
+		r := run(t, srv, "", "download", artistURL, "--wait", "--timeout", timeout)
+		if r.code != exitWaitTimeout || errorCode(t, r.stderr) != "wait_timeout" {
+			t.Fatalf("--timeout %s = %+v, want exitWaitTimeout", timeout, r)
+		}
+		var arr []map[string]any
+		if err := json.Unmarshal([]byte(r.stdout), &arr); err != nil {
+			t.Fatalf("--timeout %s stdout is not a JSON array: %v (%s)", timeout, err, r.stdout)
+		}
+		if len(arr) != 2 || arr[0]["id"] != "job_a" || arr[1]["id"] != "job_b" {
+			t.Fatalf("--timeout %s stdout = %s, want both job_a and job_b", timeout, r.stdout)
+		}
+		if !strings.Contains(r.stderr, "job_a") || !strings.Contains(r.stderr, "job_b") {
+			t.Fatalf("--timeout %s stderr = %s, want both job_a and job_b", timeout, r.stderr)
+		}
+	}
+}

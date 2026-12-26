@@ -1782,3 +1782,160 @@ test('useResults coalesces 5 feed bursts across 30 pending songs without fan-out
   assert.ok(abortedCount >= 1, `expected in-flight detail reads to be aborted on cancel, got ${abortedCount}`);
   assert.equal(detailStarted, startedBeforeCancel, 'no queued detail reads may launch after cancel');
 });
+
+test('useResults replays terminal SSE job updates that arrive while sibling pending job details are still loading', async (t) => {
+  const ARTIST_A = 'https://music.apple.com/us/artist/a/601';
+  const ARTIST_B = 'https://music.apple.com/us/artist/b/602';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  let feedCb = null;
+  let jobADone = false;
+  let jobBStarted = false;
+  const jobBGate = Promise.withResolvers();
+
+  t.mock.method(globalThis, 'fetch', (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending/601') {
+      return Promise.resolve(jsonRes({ pending_id: 601, kind: 'artist', catalog_id: '601', status: 'job_created', job_ids: ['job_a'], updated_at: '2026-12-26T10:00:01Z' }));
+    }
+    if (u.pathname === '/api/v1/library/pending/602') {
+      return Promise.resolve(jsonRes({ pending_id: 602, kind: 'artist', catalog_id: '602', status: 'job_created', job_ids: ['job_b'], updated_at: '2026-12-26T10:00:01Z' }));
+    }
+    if (u.pathname === '/api/v1/downloads/job_a') {
+      jobADone = true;
+      return Promise.resolve(jsonRes({
+        job: { id: 'job_a', type: 'album', status: 'running', title: 'Album A', created_at: '2026-12-26T10:00:01Z', updated_at: '2026-12-26T10:00:01Z' },
+        items: [],
+      }));
+    }
+    if (u.pathname === '/api/v1/downloads/job_b') {
+      jobBStarted = true;
+      return jobBGate.promise;
+    }
+    return Promise.resolve(jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404));
+  });
+
+  let setRes = null;
+  let latest = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    setRes = setResults;
+    latest = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  const m = mount(html`<${Harness} />`, {
+    subscribeFeed: (cb) => {
+      feedCb = cb;
+      return () => { feedCb = null; };
+    },
+  });
+  try {
+    setRes({
+      rows: [
+        ...resultRows([{ url: ARTIST_A, result: { url: ARTIST_A, status: 'pending', pending_id: 601 } }], () => null, 'all', submittedMs),
+        ...resultRows([{ url: ARTIST_B, result: { url: ARTIST_B, status: 'pending', pending_id: 602 } }], () => null, 'all', submittedMs),
+      ],
+      overrides: {},
+    });
+    await flush();
+    // Kick off immediate reconcile via epoch resync.
+    m.draw(html`<${Harness} />`, { epoch: 1 });
+    await waitFor(() => jobADone && jobBStarted, { label: 'job_a fetched and job_b blocked' });
+
+    // While job_b is still blocked, SSE delivers job_a's newer terminal failed state!
+    feedCb([{
+      type: 'download_upserted',
+      job: { id: 'job_a', type: 'album', status: 'failed', title: 'Album A', created_at: '2026-12-26T10:00:01Z', updated_at: '2026-12-26T10:00:05Z' },
+    }]);
+    await flush(2);
+
+    // Release job_b -> both rows promote, and job_a MUST reflect failed (not stale running).
+    jobBGate.resolve(jsonRes({
+      job: { id: 'job_b', type: 'album', status: 'queued', title: 'Album B', created_at: '2026-12-26T10:00:01Z', updated_at: '2026-12-26T10:00:02Z' },
+      items: [],
+    }));
+    await waitFor(() => latest.every((r) => Boolean(r.job)), { label: 'both artist rows promoted to jobs' });
+
+    const rowA = latest.find((r) => r.url === ARTIST_A);
+    const rowB = latest.find((r) => r.url === ARTIST_B);
+    assert.equal(rowA.job.status, 'failed', 'job_a must reflect terminal failed event pushed while job_b was blocked');
+    assert.equal(rowB.job.id, 'job_b');
+  } finally {
+    jobBGate.resolve(jsonRes({ job: { id: 'job_b', status: 'queued' }, items: [] }));
+    setRes?.({ rows: [], overrides: {} });
+    m.unmount();
+  }
+});
+
+test('useResults aborts and discards stale pre-epoch pending responses on epoch resync', async (t) => {
+  const ARTIST_URL = 'https://music.apple.com/us/artist/resync/701';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const oldEpochGate = Promise.withResolvers();
+  let calls = 0;
+  let oldSignalAborted = false;
+
+  t.mock.method(globalThis, 'fetch', (url, init = {}) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending/701') {
+      calls++;
+      if (calls === 1) {
+        init.signal?.addEventListener('abort', () => { oldSignalAborted = true; }, { once: true });
+        return oldEpochGate.promise;
+      }
+      return Promise.resolve(jsonRes({
+        pending_id: 701,
+        kind: 'artist',
+        catalog_id: '701',
+        status: 'removed',
+        updated_at: '2026-12-26T10:00:05Z',
+      }));
+    }
+    return Promise.resolve(jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404));
+  });
+
+  let setRes = null;
+  let latest = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    setRes = setResults;
+    latest = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  // Seed pending row, unmount, and remount so mount triggers epoch-0 reconcile immediately.
+  const m1 = mount(html`<${Harness} />`);
+  setRes({
+    rows: resultRows([{ url: ARTIST_URL, result: { url: ARTIST_URL, status: 'pending', pending_id: 701 } }], () => null, 'all', submittedMs),
+    overrides: {},
+  });
+  await flush();
+  m1.unmount();
+
+  const m2 = mount(html`<${Harness} />`, { epoch: 0 });
+  try {
+    await waitFor(() => calls === 1, { label: 'old epoch pending check started' });
+
+    // Resync epoch while old epoch request is still blocked.
+    m2.draw(html`<${Harness} />`, { epoch: 1 });
+    await waitFor(() => calls === 2, { label: 'new epoch pending check started' });
+
+    // Release old epoch's stale completed+already_downloaded response (even ignoring AbortSignal).
+    oldEpochGate.resolve(jsonRes({
+      pending_id: 701,
+      kind: 'artist',
+      catalog_id: '701',
+      status: 'completed',
+      already_downloaded: true,
+      updated_at: '2026-12-26T10:00:01Z',
+    }));
+
+    await waitFor(() => latest.length === 1 && latest[0].view.status !== 'pending', { label: 'row settled from new epoch' });
+    assert.equal(oldSignalAborted, true, 'epoch resync must abort in-flight pre-epoch pending request');
+    assert.equal(latest[0].view.status, 'removed', 'new epoch removed status must win over stale completed+already_downloaded');
+    assert.equal(latest[0].view.label, 'Removed');
+  } finally {
+    oldEpochGate.resolve(jsonRes({ pending_id: 701, status: 'removed' }));
+    setRes?.({ rows: [], overrides: {} });
+    m2.unmount();
+  }
+});

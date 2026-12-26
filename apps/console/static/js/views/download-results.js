@@ -372,6 +372,21 @@ async function reconcilePendingAgainstServer(rows, reconcileState = null, signal
   };
 }
 
+function recordInFlightFeed(map, batch) {
+  for (const msg of batch || []) {
+    if (!msg) continue;
+    if (msg.type === 'download_deleted' && msg.job_id) {
+      map.set(msg.job_id, msg);
+    } else if (msg.type === 'download_upserted' && msg.job && msg.job.id) {
+      const prev = map.get(msg.job.id);
+      if (prev && prev.type === 'download_deleted') continue;
+      const prevTime = Date.parse((prev && prev.job && prev.job.updated_at) || '') || 0;
+      const nextTime = Date.parse(msg.job.updated_at || '') || 0;
+      if (!prev || nextTime >= prevTime) map.set(msg.job.id, msg);
+    }
+  }
+}
+
 /**
  * The page's results, {rows, overrides} (rows from lib/submit.js
  * resultRows), and a setter taking a value or an updater. Rows stay live
@@ -413,6 +428,7 @@ export function useResults() {
       disposed: false,
       offline: false,
       resetCacheOnNext: false,
+      inFlightFeed: new Map(),
       cancel() {
         if (ctrl.timer !== null) {
           clearTimeout(ctrl.timer);
@@ -420,6 +436,7 @@ export function useResults() {
         }
         ctrl.scheduledImmediate = false;
         ctrl.dirty = false;
+        ctrl.inFlightFeed.clear();
         if (ctrl.abort) {
           const ac = ctrl.abort;
           ctrl.abort = null;
@@ -467,6 +484,7 @@ export function useResults() {
         }
         ctrl.inFlight = true;
         ctrl.dirty = false;
+        ctrl.inFlightFeed.clear();
         const ac = new AbortController();
         ctrl.abort = ac;
         let ctx = null;
@@ -478,13 +496,19 @@ export function useResults() {
         if (ctrl.abort !== ac || ac.signal.aborted || ctrl.disposed) return;
         ctrl.abort = null;
         ctrl.inFlight = false;
+        const bufferedFeed = ctrl.inFlightFeed.size ? [...ctrl.inFlightFeed.values()] : null;
+        ctrl.inFlightFeed.clear();
 
         let stillPending = rowsRef.current.some(isPendingRow);
         if (ctx) {
-          const predicted = reconcilePendingRows(rowsRef.current, ctx);
+          const applyCtx = (list) => {
+            const reconciled = reconcilePendingRows(list, ctx);
+            return bufferedFeed ? applyFeedToResults(reconciled, bufferedFeed) : reconciled;
+          };
+          const predicted = applyCtx(rowsRef.current);
           stillPending = predicted.some(isPendingRow);
           setResults((r) => {
-            const nextRows = reconcilePendingRows(r.rows, ctx);
+            const nextRows = applyCtx(r.rows);
             if (nextRows === r.rows) return r;
             const promotedIds = nextRows.filter((x) => x.job && !r.rows.some((o) => o.job?.id === x.job.id)).map((x) => x.job.id);
             const watchIds = [...new Set([...promotedIds, ...(ctx.watchedJobIds || [])])];
@@ -520,6 +544,9 @@ export function useResults() {
   useEffect(
     () =>
       app.subscribeFeed((batch) => {
+        if (ctrlRef.current.inFlight) {
+          recordInFlightFeed(ctrlRef.current.inFlightFeed, batch);
+        }
         const currentRows = rowsRef.current;
         if (!currentRows.length) return;
         const previewNext = applyFeedToResults(currentRows, batch);
@@ -552,6 +579,11 @@ export function useResults() {
           ),
         ),
       ).then((msgs) => !off && setResults((r) => ({ ...r, rows: applyFeedToResults(r.rows, msgs) })));
+    }
+    if (!mount) {
+      // Epoch resync invalidates any in-flight pre-resync pending check so a
+      // late response from the prior epoch can never settle or mask new truth.
+      ctrlRef.current.cancel();
     }
     if (rowsRef.current.some(isPendingRow)) {
       ctrlRef.current.trigger({ immediate: true, resetCache: true });
