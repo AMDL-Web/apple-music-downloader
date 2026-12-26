@@ -19,6 +19,7 @@ const { MigrationsPanel } = await import('../static/js/views/settings-migrations
 const { WasmConsoleCompatDialog } = await import('../static/js/ui/wasm-console.js');
 const { useResults, ResultsCard } = await import('../static/js/views/download-results.js');
 const { useFeed } = await import('../static/js/ui/feed.js');
+const { getSystem } = await import('../static/js/api.js');
 const { resultRows } = await import('../static/js/lib/submit.js');
 const { primeStatus } = await import('../static/js/ui/system-status.js');
 const { optionDefaults } = await import('../static/js/lib/overrides.js');
@@ -1381,6 +1382,180 @@ test('R2/R3 (#3/#4/#6): bare song covers >6 album candidates across passes, pref
     assert.equal(latest.find((r) => r.url === KNOWN_ALBUM_SONG)?.view.status, 'pending', '#6: array [] RecordDetail must keep pending row intact');
   } finally {
     setRes?.({ rows: [], overrides: {} });
+    m.unmount();
+  }
+});
+
+test('Round-3 (#2/#3): terminal empty items:[] candidates are cached without starving #8, and tracks:[null] preserves pending rows', async (t) => {
+  const BARE_SONG = 'https://music.apple.com/us/song/after-cancelled/9990008';
+  const BAD_TRACKS_SONG = 'https://music.apple.com/us/album/bad-tracks/9990001?i=9990002';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const downloads = [
+    ...Array.from({ length: 7 }, (_, i) => ({
+      id: `alb_cancel_${i + 1}`,
+      type: 'album',
+      status: 'cancelled',
+      title: `Cancelled ${i + 1}`,
+      created_at: '2026-12-26T10:00:01Z',
+      updated_at: '2026-12-26T10:00:02Z',
+    })),
+    {
+      id: 'alb_hit_8',
+      type: 'album',
+      status: 'completed',
+      title: 'Album Hit 8',
+      created_at: '2026-12-26T10:00:01Z',
+      updated_at: '2026-12-26T10:00:03Z',
+    },
+  ];
+  const inspectCounts = new Map();
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending') return jsonRes({ items: [] });
+    if (u.pathname === '/api/v1/downloads') return jsonRes({ downloads });
+    if (u.pathname.startsWith('/api/v1/downloads/alb_')) {
+      const id = u.pathname.split('/').pop();
+      inspectCounts.set(id, (inspectCounts.get(id) || 0) + 1);
+      if (id === 'alb_hit_8') {
+        return jsonRes({ job: downloads[7], items: [{ song_id: '9990008' }] });
+      }
+      return jsonRes({ job: downloads.find((d) => d.id === id), items: [] });
+    }
+    if (u.pathname === '/api/v1/library/albums/9990001') {
+      // Round-3 #3: tracks contains null element -> invalid RecordDetail, must NOT prune/settle pending.
+      return jsonRes({ id: '9990001', state: 'complete', tracks: [null] });
+    }
+    return jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404);
+  });
+
+  let setRes = null;
+  let latest = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    setRes = setResults;
+    latest = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  const m = mount(html`<${Harness} />`);
+  try {
+    setRes({
+      rows: [
+        ...resultRows([{ url: BARE_SONG, result: { url: BARE_SONG, status: 'pending' } }], () => null, '', submittedMs),
+        ...resultRows([{ url: BAD_TRACKS_SONG, result: { url: BAD_TRACKS_SONG, status: 'pending' } }], () => null, '', submittedMs),
+      ],
+      overrides: {},
+    });
+    await flush();
+
+    // Poll pass 1 inspects alb_cancel_1..6 (caching terminal empty items:[]); pass 2 inspects alb_cancel_7 + alb_hit_8.
+    await waitFor(() => latest.find((r) => r.url === BARE_SONG)?.job?.id === 'alb_hit_8', {
+      timeoutMs: 5000,
+      label: 'Round-3 #2: bare song reached 8th album past 7 cancelled empty jobs',
+    });
+    for (let i = 1; i <= 6; i++) {
+      assert.equal(inspectCounts.get(`alb_cancel_${i}`), 1, `cancelled empty alb_cancel_${i} must be cached and not re-fetched`);
+    }
+    assert.equal(latest.find((r) => r.url === BAD_TRACKS_SONG)?.view.status, 'pending', 'Round-3 #3: tracks:[null] must keep pending row intact');
+  } finally {
+    setRes?.({ rows: [], overrides: {} });
+    m.unmount();
+  }
+});
+
+test('Round-3 (#5): useFeed fences stale Health probe failures so they cannot flip a newly recovered live stream offline', async (t) => {
+  const winListeners = new Map();
+  const prevAdd = globalThis.window.addEventListener;
+  const prevRemove = globalThis.window.removeEventListener;
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let onlineFlag = true;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: onlineFlag }),
+  });
+  globalThis.window.addEventListener = (type, fn) => {
+    const list = winListeners.get(type) || [];
+    if (!list.includes(fn)) list.push(fn);
+    winListeners.set(type, list);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    const list = winListeners.get(type);
+    if (list) {
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    }
+  };
+  const fireWin = (type) => {
+    for (const fn of [...(winListeners.get(type) || [])]) fn();
+  };
+  t.after(() => {
+    globalThis.window.addEventListener = prevAdd;
+    globalThis.window.removeEventListener = prevRemove;
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete globalThis.navigator;
+  });
+
+  const staleHealth = Promise.withResolvers();
+  let healthCalls = 0;
+  const sseStreams = [];
+
+  t.mock.method(globalThis, 'fetch', (url, init = {}) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/downloads') {
+      return Promise.resolve(jsonRes({ downloads: [], status_counts: { total: 0 }, event_cursor: 1 }));
+    }
+    if (u.pathname === '/api/v1/downloads/events') {
+      let ctrl;
+      const body = new ReadableStream({ start(c) { ctrl = c; } });
+      const rec = { aborted: false };
+      init.signal?.addEventListener('abort', () => {
+        rec.aborted = true;
+        try { ctrl.error(new DOMException('aborted', 'AbortError')); } catch {}
+      });
+      sseStreams.push(rec);
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    }
+    if (u.pathname === '/api/v1/system') {
+      return Promise.reject(new TypeError('transient api drop'));
+    }
+    if (u.pathname === '/api/v1/health') {
+      healthCalls++;
+      return staleHealth.promise;
+    }
+    return Promise.resolve(jsonRes({}));
+  });
+
+  let feedState = null;
+  function FeedHarness() {
+    feedState = useFeed({ toast() {}, route: { page: 'overview' } });
+    return html`<div class="feed-state">${feedState.conn.state}</div>`;
+  }
+
+  const m = mount(html`<${FeedHarness} />`);
+  try {
+    await waitFor(() => feedState.conn.state === 'live', { label: 'initial feed live' });
+
+    // Trigger an API transport error to launch a slow Health probe.
+    await assert.rejects(() => getSystem());
+    await waitFor(() => healthCalls === 1, { label: 'health probe started' });
+
+    // Meanwhile the browser drops offline and reconnects live on a fresh SSE stream.
+    onlineFlag = false;
+    fireWin('offline');
+    await waitFor(() => feedState.conn.state === 'offline', { label: 'feed went offline' });
+    onlineFlag = true;
+    fireWin('online');
+    await waitFor(() => feedState.conn.state === 'live' && sseStreams.length === 2, { label: 'feed recovered live on stream 2' });
+
+    // Now the stale Health probe from BEFORE reconnect rejects with network error.
+    staleHealth.reject(new TypeError('stale health timeout'));
+    await flush(6);
+
+    assert.equal(feedState.conn.state, 'live', 'Round-3 #5: stale Health probe failure must not flip live feed offline');
+    assert.equal(sseStreams[1].aborted, false, 'Round-3 #5: newly recovered SSE stream must stay open');
+  } finally {
+    staleHealth.resolve(jsonRes({ status: 'ok' }));
     m.unmount();
   }
 });

@@ -483,6 +483,14 @@ test('R7/R8/R10: disabled Library sync semantics, concurrent Set default/Disable
   assert.equal(beforeAccounts[0].accountEnabled, false);
   assert.equal(beforeAccounts[0].editable, false, '#9: missing /accounts must not unlock disabled account switch');
 
+  // Round-3 Nit #6: omitted enabled field must not default true (strict enabled === true).
+  const omittedEnabled = librarySyncLines(
+    { enabled: true, accounts: [{ account_id: 'acc-x', name: 'x@example.com', region: 'us', enabled: false }] },
+    { accounts: [{ id: 'acc-x', name: 'x@example.com', region: 'us', library_sync: true }] },
+  );
+  assert.equal(omittedEnabled[0].accountEnabled, false);
+  assert.equal(omittedEnabled[0].editable, false);
+
   // R8: Unified write lock blocks Disable while Set default is in flight and verifies updated.default === true.
   const deferredPatch = Promise.withResolvers();
   let patchCount = 0;

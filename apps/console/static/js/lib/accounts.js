@@ -131,7 +131,7 @@ export function librarySyncLines(sync, accountsBody = null) {
   return list.map((a) => {
     const acc = byId.get(a.account_id) || null;
     const accountKnown = accountsKnown && acc !== null;
-    const accountEnabled = accountKnown ? acc.enabled !== false : false;
+    const accountEnabled = accountKnown ? acc.enabled === true : false;
     const editable = accountKnown && accountEnabled;
     const enabled = acc ? acc.library_sync === true : Boolean(a.enabled);
     const active = Boolean(a.enabled) && (accountKnown ? accountEnabled : true);

@@ -456,7 +456,13 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 			delete(s.histories, id)
 		}
 	}
-	truncated := len(l.Downloads) >= client.SnapshotLimit || l.StatusCounts.Total > len(l.Downloads)
+	total := max(l.Total, l.StatusCounts.Total)
+	var truncated bool
+	if total > 0 {
+		truncated = total > len(l.Downloads)
+	} else {
+		truncated = len(l.Downloads) >= client.SnapshotLimit
+	}
 	var promotedDetail *Job
 	if s.DetailID != "" && keep[s.DetailID] == nil {
 		if cur := s.byID[s.DetailID]; cur != nil {
@@ -841,6 +847,9 @@ func (s *Store) applyDetail(id string, d client.DownloadDetail) {
 	sort.SliceStable(j.Items, func(a, b int) bool { return j.Items[a].Index < j.Items[b].Index })
 	j.Hooks = d.Hooks
 	j.snapshotCursor = d.EventCursor
+	if d.EventCursor > s.feedCursor {
+		s.feedCursor = d.EventCursor
+	}
 	j.rebuildHot()
 	j.finishRecompute(s.now())
 	s.noteStatus(j, true)
@@ -922,6 +931,9 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 	prevPhase := j.Phase()
 	for _, de := range batch {
 		e := de.ev
+		if e.ID > s.feedCursor {
+			s.feedCursor = e.ID
+		}
 		if text, kind, ok := describe(j, e); ok {
 			if j.logActivity(Activity{At: e.CreatedAt, Text: text, Kind: kind, id: e.ID}) {
 				s.markDirty(DirtyActivity)

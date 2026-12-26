@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -740,14 +741,16 @@ func TestBrowserRecoverySnapshotCursorGuardOutOfWindowDetailAndSameClientProbeFe
 			t.Fatalf("B2: stale cursor-5 recovery snapshot rolled back Counts: %+v", s.Counts)
 		}
 
-		// #7: 201 jobs exist; user has open DetailID on job #201 outside the 200-job window.
-		// A 200-job paginated recovery snapshot (cursor 10) must NOT clear DetailID or s.Detail().
+		// #7 + Round-3 #4: 201 jobs exist; user has open DetailID on job #201 outside the 200-job window.
+		// A 200-job paginated recovery snapshot (Total=201 > len=200) must preserve DetailID, whereas
+		// an exact 200/200 complete snapshot (Total=200 == len=200) after job-201 was deleted must clear DetailID.
 		all201 := make([]domain.Job, 0, 201)
 		for i := 1; i <= 201; i++ {
 			all201 = append(all201, domain.Job{ID: fmt.Sprintf("job-%03d", i), Status: domain.JobCompleted})
 		}
 		s.ApplySnapshot(client.DownloadList{
 			EventCursor:  9,
+			Total:        201,
 			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
 			Downloads:    all201,
 		})
@@ -756,6 +759,7 @@ func TestBrowserRecoverySnapshotCursorGuardOutOfWindowDetailAndSameClientProbeFe
 		recAct2 := a.beginBrowserOnlineRecovery(connState)
 		page200 := &client.DownloadList{
 			EventCursor:  10,
+			Total:        201,
 			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
 			Downloads:    all201[:client.SnapshotLimit],
 		}
@@ -763,7 +767,23 @@ func TestBrowserRecoverySnapshotCursorGuardOutOfWindowDetailAndSameClientProbeFe
 			t.Fatalf("finishBrowserOnlineRecovery for 200-job page returned false")
 		}
 		if s.DetailID != "job-201" || s.Detail() == nil || s.Detail().ID != "job-201" {
-			t.Fatalf("#7: paginated 200-job recovery cleared out-of-window DetailID=%q Detail=%v", s.DetailID, s.Detail())
+			t.Fatalf("#7: paginated 200/201 recovery cleared out-of-window DetailID=%q Detail=%v", s.DetailID, s.Detail())
+		}
+
+		// Exact 200/200 complete snapshot after deleting job-201 must clear DetailID.
+		a.applyBrowserOffline(connState)
+		recActExact200 := a.beginBrowserOnlineRecovery(connState)
+		exact200 := &client.DownloadList{
+			EventCursor:  11,
+			Total:        200,
+			StatusCounts: domain.JobStatusCounts{Completed: 200, Total: 200},
+			Downloads:    all201[:client.SnapshotLimit],
+		}
+		if !a.finishBrowserOnlineRecovery(connState, recActExact200, false, exact200, nil) {
+			t.Fatalf("finishBrowserOnlineRecovery for exact 200/200 snapshot returned false")
+		}
+		if s.DetailID != "" || s.Detail() != nil {
+			t.Fatalf("Round-3 #4: complete 200/200 snapshot failed to clear deleted DetailID=%q Detail=%v", s.DetailID, s.Detail())
 		}
 
 		// #8: Same-client stale Health down-probe timing out AFTER SSE reconnected (ConnChanged advanced)
@@ -806,6 +826,146 @@ func TestBrowserRecoverySnapshotCursorGuardOutOfWindowDetailAndSameClientProbeFe
 		}
 		if s.Conn.Phase != client.Live {
 			t.Fatalf("#8b: Conn.Phase = %v, want Live", s.Conn.Phase)
+		}
+	})
+}
+
+func TestPerJobDetailSSEAdvancesFeedCursorAgainstStaleRecoverySnapshot(t *testing.T) {
+	t.Parallel()
+
+	detailDone := make(chan struct{})
+	var detailOnce sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/v1/downloads/job-detail-2":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"job":{"id":"job-detail-2","status":"completed"},"items":[],"hooks":[],"event_cursor":8}`))
+			detailOnce.Do(func() { close(detailDone) })
+		case "/api/v1/downloads/job-detail-2/events":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"downloads":[],"event_cursor":0,"status_counts":{}}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	var (
+		postMu      sync.Mutex
+		appliedOnce sync.Once
+		appliedCh   = make(chan struct{})
+	)
+	var s *store.Store
+	runUI := func(fn func()) {
+		postMu.Lock()
+		defer postMu.Unlock()
+		fn()
+		if s != nil {
+			if j := s.Job("job-detail-2"); j != nil && j.Status == domain.JobCompleted {
+				appliedOnce.Do(func() { close(appliedCh) })
+			}
+		}
+	}
+	s = store.New(runUI, nil)
+	defer func() {
+		runUI(func() { s.Close() })
+	}()
+
+	a := &App{
+		store:    s,
+		settings: mode.Settings{Mode: mode.Remote, RemoteURL: srv.URL},
+	}
+	connState := &browserConnState{}
+
+	// Part 1: Per-job SSE event (ApplyEvent) at event ID 6 finishes job-detail-1;
+	// stale cursor-5 recovery snapshot MUST NOT roll job-detail-1 back to running.
+	runUI(func() {
+		s.Connect(c)
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  5,
+			Total:        2,
+			StatusCounts: domain.JobStatusCounts{Running: 2, Total: 2},
+			Downloads: []domain.Job{
+				{ID: "job-detail-1", Status: domain.JobRunning},
+				{ID: "job-detail-2", Status: domain.JobRunning},
+			},
+		})
+		payload, _ := json.Marshal(domain.Job{ID: "job-detail-1", Status: domain.JobCompleted})
+		s.ApplyEvent("job-detail-1", domain.Event{
+			ID:      6,
+			JobID:   "job-detail-1",
+			Type:    domain.EventJobFinished,
+			Payload: payload,
+		})
+		if got := s.Job("job-detail-1"); got == nil || got.Status != domain.JobCompleted {
+			t.Fatalf("precondition failed: job-detail-1 = %+v, want completed", got)
+		}
+
+		a.applyBrowserOffline(connState)
+		recAct := a.beginBrowserOnlineRecovery(connState)
+		staleSnap5 := &client.DownloadList{
+			EventCursor:  5,
+			Total:        2,
+			StatusCounts: domain.JobStatusCounts{Running: 2, Total: 2},
+			Downloads: []domain.Job{
+				{ID: "job-detail-1", Status: domain.JobRunning},
+				{ID: "job-detail-2", Status: domain.JobRunning},
+			},
+		}
+		if !a.finishBrowserOnlineRecovery(connState, recAct, false, staleSnap5, nil) {
+			t.Fatalf("finishBrowserOnlineRecovery returned false")
+		}
+		if got := s.Job("job-detail-1"); got == nil || got.Status != domain.JobCompleted {
+			t.Fatalf("Round-3 Blocker #1 (ApplyEvent): cursor-5 snapshot overwrote cursor-6 detail SSE completion: %+v", got)
+		}
+
+		// Part 2: Opening detail fetches GET /downloads/job-detail-2 (event_cursor: 8, completed).
+		s.OpenDetail("job-detail-2")
+	})
+
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-detailDone:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for GET /downloads/job-detail-2")
+	}
+
+	// Wait for applyDetail to land on UI thread and verify stale cursor-7 recovery cannot roll back cursor 8.
+	select {
+	case <-appliedCh:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for applyDetail to mark job-detail-2 completed")
+	}
+
+	runUI(func() {
+		a.applyBrowserOffline(connState)
+		recAct := a.beginBrowserOnlineRecovery(connState)
+		staleSnap7 := &client.DownloadList{
+			EventCursor:  7,
+			Total:        2,
+			StatusCounts: domain.JobStatusCounts{Running: 1, Completed: 1, Total: 2},
+			Downloads: []domain.Job{
+				{ID: "job-detail-1", Status: domain.JobCompleted},
+				{ID: "job-detail-2", Status: domain.JobRunning},
+			},
+		}
+		if !a.finishBrowserOnlineRecovery(connState, recAct, false, staleSnap7, nil) {
+			t.Fatalf("finishBrowserOnlineRecovery returned false")
+		}
+		if got := s.Job("job-detail-2"); got == nil || got.Status != domain.JobCompleted {
+			t.Fatalf("Round-3 Blocker #1 (applyDetail): cursor-7 snapshot overwrote cursor-8 detail completion: %+v", got)
 		}
 	})
 }

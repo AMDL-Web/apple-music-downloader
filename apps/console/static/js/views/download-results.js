@@ -51,7 +51,14 @@ function isValidRecordDetail(body) {
       body.id.length > 0 &&
       typeof body.state === 'string' &&
       body.state.length > 0 &&
-      Array.isArray(body.tracks),
+      Array.isArray(body.tracks) &&
+      body.tracks.every(
+        (t) =>
+          Boolean(t && typeof t === 'object' && !Array.isArray(t)) &&
+          typeof t.song_id === 'string' &&
+          t.song_id.length > 0 &&
+          (t.files === undefined || t.files === null || Array.isArray(t.files)),
+      ),
   );
 }
 
@@ -100,7 +107,7 @@ async function reconcilePendingAgainstServer(rows, pruneUnmatched, reconcileStat
     for (const j of downloads) {
       if (!j || !j.id) continue;
       const cached = checkedJobs.get(j.id);
-      if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
+      if (cached && Array.isArray(cached.items) && (cached.items.length > 0 || cached.terminal)) {
         itemsByJobId.set(j.id, cached.items);
         if (cached.job) mergeFresherJob(downloads, byJobId, cached.job);
       }
@@ -149,8 +156,10 @@ async function reconcilePendingAgainstServer(rows, pruneUnmatched, reconcileStat
           if (body.job && body.job.id) {
             mergeFresherJob(downloads, byJobId, body.job);
           }
-          if (checkedJobs && body.items.length > 0) {
-            checkedJobs.set(id, { items: body.items, job: body.job || byJobId.get(id) || null });
+          const job = body.job || byJobId.get(id) || null;
+          const terminal = Boolean(job && job.status && job.status !== 'queued' && job.status !== 'running');
+          if (checkedJobs && (body.items.length > 0 || terminal)) {
+            checkedJobs.set(id, { items: body.items, job, terminal });
             if (checkedJobs.size > CHECKED_JOBS_MAX) {
               checkedJobs.delete(checkedJobs.keys().next().value);
             }

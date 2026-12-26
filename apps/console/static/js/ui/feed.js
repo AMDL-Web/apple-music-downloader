@@ -125,7 +125,12 @@ export function useFeed({ toast, route }) {
     let attempt = 0;
     let downSince = null;
     let probing = false;
+    let healthProbeGen = 0;
     const isBrowserOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+    const invalidateHealthProbes = () => {
+      healthProbeGen++;
+      probing = false;
+    };
     const abortBoot = () => {
       bootGen++;
       if (bootCtrl) {
@@ -138,12 +143,14 @@ export function useFeed({ toast, route }) {
       }
     };
     const replaceClient = (next) => {
+      invalidateHealthProbes();
       if (client) client.stop();
       client = next;
     };
     const markOffline = ({ retry = false } = {}) => {
       if (stopped) return;
       if (downSince === null) downSince = Date.now();
+      invalidateHealthProbes();
       abortBoot();
       if (client) {
         client.goOffline({ retry });
@@ -257,6 +264,7 @@ export function useFeed({ toast, route }) {
           },
           // stop() reports 'stopped', which only a restart (below) causes.
           onState: (s) => {
+            if (s.state === 'live') invalidateHealthProbes();
             if (s.state !== 'stopped') setConn(s);
           },
           // Before every resume: a backend that came back on another database
@@ -303,6 +311,7 @@ export function useFeed({ toast, route }) {
     const onOffline = () => markOffline({ retry: false });
     const onOnline = () => {
       if (stopped) return;
+      invalidateHealthProbes();
       if (client) {
         client.goOnline();
       } else {
@@ -317,14 +326,16 @@ export function useFeed({ toast, route }) {
         return;
       }
       if (probing || (client && client.state === 'offline')) return;
+      const probeGen = ++healthProbeGen;
       probing = true;
       probeHealth(HEALTH_PROBE_TIMEOUT_MS).then(
         () => {
-          probing = false;
+          if (probeGen === healthProbeGen) probing = false;
         },
         (err) => {
+          if (stopped || probeGen !== healthProbeGen) return;
           probing = false;
-          if (!stopped && err && err.status === 0) {
+          if (err && err.status === 0) {
             markOffline({ retry: !isBrowserOffline() });
           }
         },
@@ -344,6 +355,7 @@ export function useFeed({ toast, route }) {
       offNetErr();
       if (burstTimer.current !== null) clearTimeout(burstTimer.current);
       stopped = true;
+      invalidateHealthProbes();
       abortBoot();
       coalescer.cancel();
       replaceClient(null);
