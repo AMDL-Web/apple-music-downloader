@@ -504,8 +504,8 @@ func TestBlurredWallpaperPreservesFractionalLevels(t *testing.T) {
 	veil := s.Hex("#0e1017").Alpha(0.56)
 	vals := wallpaperBlur16Shader.NewValues().
 		Color(wallpaperBlur16Veil, veil).
-		Float(wallpaperBlur16Fade, 1).
-		Float(wallpaperBlur16HasPrev, 0)
+		Float(wallpaperBlur16PrevWeight, 0).
+		Float(wallpaperBlur16CurrWeight, 1)
 
 	tt := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {

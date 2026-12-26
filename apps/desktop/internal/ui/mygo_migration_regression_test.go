@@ -942,7 +942,7 @@ func TestMyGoMigrationAppleLibraryRefreshUpdatesRetainedItems(t *testing.T) {
 	}
 	a.Sync()
 	tt.Frame()
-	if tt.HasText(locales.LibraryNoCatalogLink()) || !tt.HasText("Song With Link") || !tt.HasText(locales.ActionAdd()) {
-		t.Errorf("retained song row did not update title/Add action after URL resolved; texts=%v", tt.Texts())
+	if tt.HasText(locales.LibraryNoCatalogLink()) || !tt.HasText("Song With Link") || !tt.HasText(locales.ActionDownload()) {
+		t.Errorf("retained song row did not update title/Download action after URL resolved; texts=%v", tt.Texts())
 	}
 }
