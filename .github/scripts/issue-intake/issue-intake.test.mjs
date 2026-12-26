@@ -10,12 +10,15 @@ import {
   OUTCOME_SCHEMA,
   applyClarifyingQuestionFilter,
   buildAmdlSystemPrompt,
+  buildAnalyzeStepSummary,
   collectValidatedModelSpamComments,
   compareSemverTags,
   computeSessionWatermarkId,
   enforceOutcomeAudit,
   fetchActiveIntakeSnapshot,
   fetchLatestGithubReleaseTag,
+  formatOutboundGuardLogLine,
+  formatSafeToolArgs,
   prepareCommentsForAnalysis,
   resolveAmdlBaseline,
   runInspectReleaseRef,
@@ -66,6 +69,7 @@ import {
   normalizeRootCauseCluster,
   runDeterministicOutboundGate,
   runModelOutboundAudit,
+  sanitizeGuardViolations,
 } from './outbound-guard.mjs';
 import {
   blockOrgMaliciousUsers,
@@ -4406,4 +4410,161 @@ test('intake context limits & mid-flight issue edit guard: preserves long issue 
   const intakeYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'issue-intake.yml'), 'utf8');
   assert.match(intakeYml, /issues:\s*\n\s*types:\s*\[opened,\s*edited\]/);
   assert.ok(intakeYml.includes('SyngUp\\\\/amcore-hiro-go'));
+});
+
+test('outbound-guard, analyze & publish: expose specific hard-gate codes, sanitized violations, safe tool logs, and step summary diagnostics', async () => {
+  const opId = buildDeterministicOpId([REPO_FULL_NAME, 779, 'handoff', 0]);
+
+  // 1. Deterministic hard gate returns structured sub-codes and exact sanitized violation reasons
+  const webhookExampleReply = [
+    'Currently AMDL only emits job lifecycle events.',
+    '```yaml',
+    'url: "http://127.0.0.1:8080/hook"',
+    '```',
+  ].join('\n');
+  const gate = runDeterministicOutboundGate({
+    replyMarkdown: webhookExampleReply,
+    opKind: 'reply',
+    opId,
+    existingLabels: [],
+    botReplyCount: 0,
+  });
+  assert.equal(gate.passed, false);
+  assert.ok(gate.reasonCodes.includes('HARD_GATE_INTERNAL_TOKEN'));
+  assert.ok(gate.reasonCodes.includes('HARD_GATE_UNWHITELISTED_LINK'));
+  assert.ok(gate.violations.some((v) => v.includes('private_ip')));
+  assert.ok(gate.violations.some((v) => v.includes('http://127.0.0.1:8080')));
+
+  // 2. Sanitizer redacts raw secret tokens even if they slip into a violation string or malformed URL
+  const fakeTok = ['ghp', '_', '1234567890abcdefghijklmnopqrstuvwxyz1234'].join('');
+  const scrubbed = sanitizeGuardViolations([
+    `Unwhitelisted external link(s): https://${fakeTok}@evil.example/x`,
+    'Forbidden internal token/path detected (private_ip).',
+  ]);
+  assert.equal(scrubbed.length, 2);
+  assert.ok(!scrubbed[0].includes(fakeTok));
+  assert.match(scrubbed[0], /^Unwhitelisted external link\(s\): \[redacted\]$/);
+  assert.equal(scrubbed[1], 'Forbidden internal token/path detected (private_ip).');
+
+  // 3. enforceOutcomeAudit propagates structured reasonCodes and sanitized violations
+  const auditRes = await enforceOutcomeAudit({
+    candidate: {
+      kind: 'handoff',
+      language: 'en',
+      replyMarkdown: webhookExampleReply,
+      reason: 'feature request',
+      citedRefs: ['configs/hooks.example.yaml'],
+      handoffDossier: {
+        mode: 'research',
+        goal: 'Evaluate repair-failure webhook event',
+        affectedFiles: ['configs/hooks.example.yaml'],
+        evidence: 'Verified hooks only expose job lifecycle events.',
+        suggestedApproach: 'Assess event design.',
+        openQuestions: [],
+      },
+      updatedSummary: 'Feature request for repair-failure webhook.',
+    },
+    issueNumber: 779,
+    issueTitle: '[Feature]: webhook event when repair fails',
+    latestUserText: 'Need a webhook when repair fails.',
+    existingLabels: ['enhancement'],
+    botReplyCount: 0,
+    latestHumanId: 0,
+    verifiedToolRefs: ['configs/hooks.example.yaml'],
+    baseline: null,
+    skipModel: true,
+  });
+  assert.equal(auditRes.ok, false);
+  assert.equal(auditRes.stage, 'hard_gate');
+  assert.ok(auditRes.reasonCodes.includes('HARD_GATE_UNWHITELISTED_LINK'));
+  assert.ok(auditRes.violations.some((v) => v.includes('Unwhitelisted external link')));
+
+  // 4. Safe tool log formatter normalizes paths, summarizes submit_outcome, and redacts secrets
+  assert.equal(
+    formatSafeToolArgs('read', { path: '/repo/configs/hooks.example.yaml', offset: 1, limit: 80 }, { amdlRoot: '/repo' }),
+    'path="configs/hooks.example.yaml" offset=1 limit=80',
+  );
+  assert.equal(
+    formatSafeToolArgs('grep', { path: 'internal/notify', pattern: fakeTok }),
+    'path="internal/notify" pattern="[redacted]"',
+  );
+  assert.equal(
+    formatSafeToolArgs('submit_outcome', {
+      kind: 'handoff',
+      language: 'en',
+      replyMarkdown: webhookExampleReply,
+      handoffDossier: { mode: 'research', affectedFiles: ['a.go', 'b.go'] },
+      citedRefs: ['a.go'],
+    }),
+    `kind=handoff handoffMode=research lang=en replyChars=${webhookExampleReply.trim().length} clarifying=0 affectedFiles=2 citedRefs=1`,
+  );
+
+  // 5. Outbound guard log line & step summary include exact codes and violations
+  const logLine = formatOutboundGuardLogLine(1, auditRes);
+  assert.ok(logLine.includes('stage=hard_gate'));
+  assert.ok(logLine.includes('HARD_GATE_UNWHITELISTED_LINK'));
+  assert.ok(logLine.includes('violations='));
+  const summaryLines = buildAnalyzeStepSummary({
+    issueNumber: 779,
+    model: 'gemini-4-neon',
+    thinking: 'medium',
+    stats: { durationMs: 12000, toolCalls: 31, reproCalls: 0, reproMatched: 0, retries: 1, usedFallbackGcp: true },
+    candidateMeta: { kind: 'handoff', handoffMode: 'research', language: 'en', replyChars: 800, clarifyingCount: 0, affectedFilesCount: 2, citedRefsCount: 1 },
+    guardAttempts: [{ attempt: 1, ...auditRes }],
+    revisionAttempted: false,
+    revisionSkippedReason: 'stage_hard_gate_not_revisable',
+    finalOutcome: { kind: 'needs_human', reason: 'OUTBOUND_GUARD_BLOCKED:hard_gate:HARD_GATE_INTERNAL_TOKEN,HARD_GATE_UNWHITELISTED_LINK' },
+  });
+  const summaryMd = summaryLines.join('\n');
+  assert.ok(summaryMd.includes('revisionSkipped=`stage_hard_gate_not_revisable`'));
+  assert.ok(summaryMd.includes('HARD_GATE_UNWHITELISTED_LINK'));
+  assert.ok(summaryMd.includes('private_ip'));
+
+  // 6. publishIssueOutcome propagates upstreamReason, guardStage, guardReasonCodes, and violations on needs_human
+  const pubRes = await publishIssueOutcome({
+    issueNumber: 779,
+    outcomePayload: {
+      repo: REPO_FULL_NAME,
+      issueNumber: 779,
+      issueTitle: '[Feature]: webhook event when repair fails',
+      latestHumanCommentId: 0,
+      outcome: {
+        kind: 'needs_human',
+        language: 'en',
+        replyMarkdown: null,
+        reason: 'OUTBOUND_GUARD_BLOCKED:hard_gate:HARD_GATE_INTERNAL_TOKEN,HARD_GATE_UNWHITELISTED_LINK',
+      },
+      guardAudit: {
+        ok: false,
+        stage: 'hard_gate',
+        reasonCodes: auditRes.reasonCodes,
+        violations: auditRes.violations,
+        payloadDigest: null,
+      },
+    },
+    token: 'tok',
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      const method = init.method ?? 'GET';
+      if (u.includes('/comments') && method === 'GET') return new Response(JSON.stringify([]), { status: 200 });
+      if (u.includes('/labels')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return new Response(
+        JSON.stringify({
+          number: 779,
+          state: 'open',
+          title: '[Feature]: webhook event when repair fails',
+          body: 'Need webhook',
+          html_url: 'https://github.com/AMDL-Web/apple-music-downloader/issues/779',
+          user: { id: 101, login: 'Kuri-yama' },
+          labels: [{ name: 'enhancement' }],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(pubRes.action, 'needs_human');
+  assert.equal(pubRes.guardStage, 'hard_gate');
+  assert.ok(pubRes.guardReasonCodes.includes('HARD_GATE_UNWHITELISTED_LINK'));
+  assert.ok(pubRes.violations.some((v) => v.includes('Unwhitelisted external link')));
+  assert.ok(pubRes.upstreamReason.includes('OUTBOUND_GUARD_BLOCKED:hard_gate:'));
 });
