@@ -245,6 +245,7 @@ table files
   column alac_damage TEXT notnull=1 default='' pk=0
   column codec_fallback TEXT notnull=1 default='' pk=0
   column path_fold TEXT notnull=1 default='' pk=0
+  column replace_pending INTEGER notnull=1 default=0 pk=0
   constraint pk(owner_kind, owner_id, song_id, slot)
 table library_sync_anchor
   column account_id TEXT notnull=1 default='' pk=1

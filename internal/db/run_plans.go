@@ -48,6 +48,8 @@ func slotJoin(kind domain.ResourceKind) (string, error) {
 // PlanSlot is one slot a run plans, with what the run needs of its track.
 type PlanSlot struct {
 	File domain.File
+	// ReplacePending belongs to this pending reset, across claims and pauses.
+	ReplacePending bool
 	// MainPath is the stored path of the track's main slot; an extra slot's
 	// file is named after it. Empty for a main slot and while main has none.
 	MainPath string
@@ -96,7 +98,7 @@ func (s *Store) planSlots(ctx context.Context, kind domain.ResourceKind, id, con
 	case domain.ResourceMusicVideo:
 		position, kindCol, artCol, order = "1", "'music-video'", "''", "f.slot"
 	}
-	rows, err := s.readDB.QueryContext(ctx, `SELECT `+prefixedFileColumns+`, `+position+`, `+kindCol+`, t.name, t.artist_name, `+artCol+`, t.duration_ms,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+prefixedFileColumns+`, f.replace_pending, `+position+`, `+kindCol+`, t.name, t.artist_name, `+artCol+`, t.duration_ms,
 			COALESCE((SELECT m.path FROM files m WHERE m.owner_kind = f.owner_kind AND m.owner_id = f.owner_id
 				AND m.song_id = f.song_id AND m.slot = 'main' AND f.slot <> 'main'), ''),
 			COALESCE((SELECT GROUP_CONCAT(CASE WHEN e.codec <> '' AND e.codec <> e.slot THEN e.slot || ',' || e.codec ELSE e.slot END, ',')
@@ -112,7 +114,7 @@ func (s *Store) planSlots(ctx context.Context, kind domain.ResourceKind, id, con
 		var slot PlanSlot
 		var otherSlotsRaw string
 		scan := func(dest ...any) error {
-			return rows.Scan(append(dest, &slot.Position, &slot.Kind, &slot.Name, &slot.ArtistName, &slot.ArtworkURL, &slot.DurationMS, &slot.MainPath, &otherSlotsRaw)...)
+			return rows.Scan(append(dest, &slot.ReplacePending, &slot.Position, &slot.Kind, &slot.Name, &slot.ArtistName, &slot.ArtworkURL, &slot.DurationMS, &slot.MainPath, &otherSlotsRaw)...)
 		}
 		if slot.File, err = scanFile(scannerFunc(scan)); err != nil {
 			return nil, err

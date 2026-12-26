@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"amdl/internal/config"
@@ -37,10 +36,8 @@ type Plan struct {
 	// SongIDs limits a lyrics or covers run to these songs; empty is every
 	// song of the record.
 	SongIDs []string `json:"song_ids,omitempty"`
-	// Replace authorizes this audio reset run to replace existing completed
-	// files on disk (bounded to ReplaceSlots when non-empty). Runs without
-	// Replace (adds, fill-missing, retries, missing/failed-only resets) adopt
-	// existing files on disk when download.overwrite_existing is false.
+	// Older reset runs may carry an explicit list. New resets store the
+	// authorization on each pending slot so it survives a change of run.
 	Replace      bool             `json:"replace,omitempty"`
 	ReplaceSlots []domain.FileKey `json:"replace_slots,omitempty"`
 	Slots        []PlannedSlot    `json:"slots"`
@@ -76,8 +73,8 @@ type PlannedSlot struct {
 	// ExcludedCodecs lists codecs already held by secondary quality slots on
 	// the same track so main-slot fallback never creates duplicate qualities.
 	ExcludedCodecs []string `json:"excluded_codecs,omitempty"`
-	// Replace is set when the slot was done before this run: the new copy
-	// replaces the file at FixedPath once complete; a failure keeps it.
+	// Replace authorizes replacing the file at FixedPath once the new copy
+	// is complete. A previous completion alone never grants permission.
 	Replace bool `json:"replace,omitempty"`
 }
 
@@ -236,19 +233,27 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 		existing[item.AdamID+"\x00"+item.Slot] = item
 	}
 	downloadsDir := m.config().Download.DownloadsDir
+	// Old per-slot flags were inferred from completion. Only an explicit
+	// allowlist from the same reset can authorize an older pending slot.
+	var legacyReplace map[domain.FileKey]bool
+	if stored.Trigger == domain.TriggerReset && plan.Replace && len(plan.ReplaceSlots) > 0 {
+		legacyReplace = make(map[domain.FileKey]bool, len(plan.ReplaceSlots))
+		for _, key := range plan.ReplaceSlots {
+			legacyReplace[key] = true
+		}
+	}
 	plan.Slots = make([]PlannedSlot, 0, len(due))
 	reused := map[string]bool{}
 	var toCreate []domain.JobItem
 	for _, slot := range due {
 		f := slot.File
 		completed := f.CompletedAt != nil && f.Path != ""
-		replace := completed && plan.Replace && (len(plan.ReplaceSlots) == 0 || slices.Contains(plan.ReplaceSlots, f.FileKey))
 		planned := PlannedSlot{
 			FileKey: f.FileKey, Position: slot.Position,
 			MainPath:        domain.ResolveStoredPath(downloadsDir, slot.MainPath),
 			QualityPriority: f.QualityPriority,
 			ExcludedCodecs:  slot.OtherSlotCodecs,
-			Replace:         replace,
+			Replace:         completed && f.AudioState == domain.AudioPending && (slot.ReplacePending || legacyReplace[f.FileKey]),
 		}
 		if completed {
 			planned.FixedPath = domain.ResolveStoredPath(downloadsDir, f.Path)

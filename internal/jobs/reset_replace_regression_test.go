@@ -12,6 +12,93 @@ import (
 	"amdl/internal/domain"
 )
 
+func TestResetReplaceFollowsPendingSlot(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, store := newRecordManager(t, keyedProcessor{}, config.Default())
+	m.capacity = 1
+	blocker := submitOne(t, m, "station|us|block")
+	seedPendingAlbum(t, store, "album", domain.AudioDone, domain.AudioDone)
+	first := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "album", SongID: "101", Slot: domain.SlotMain}
+	second := first
+	second.SongID = "102"
+	// The second song is independently due and still has its previous file.
+	failure := db.FileFailure{Error: "timeout", Now: time.Now().Add(-time.Hour)}
+	if _, err := store.MarkFileFailed(ctx, second, failure); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := []string{"101:main"}
+	res, err := m.Reset(ctx, ResetRequest{
+		Kind: first.OwnerKind, ID: first.OwnerID, What: ResetAudio, SongIDs: []string{first.SongID}, ReplaceSlots: &confirmed,
+	})
+	if err != nil || res.Run != nil || res.Slots != 1 {
+		t.Fatalf("reset at capacity = %+v, %v", res, err)
+	}
+	if err := m.Cancel(ctx, blocker); err != nil {
+		t.Fatal(err)
+	}
+	m.pickOnce(ctx)
+	check := func(wantReplace bool) {
+		t.Helper()
+		runs, err := store.ListActiveJobs(ctx, false)
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("queued runs = %+v, %v", runs, err)
+		}
+		plan, err := m.PlanRun(ctx, runs[0])
+		if err != nil || len(plan.Slots) != 2 {
+			t.Fatalf("plan = %+v, %v", plan, err)
+		}
+		a, b := plan.Slots[0], plan.Slots[1]
+		if a.FileKey != first || b.FileKey != second || a.FixedPath == "" || b.FixedPath == "" || a.Replace != wantReplace || b.Replace {
+			t.Errorf("%s plan = %+v, want replace %v/false", runs[0].Trigger, plan.Slots, wantReplace)
+		}
+	}
+	check(true)
+	if err := m.Pause(ctx, first.OwnerKind, first.OwnerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Resume(ctx, first.OwnerKind, first.OwnerID); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	// A recovered run can replan after the failed slot's backoff expires.
+	if _, err := store.MarkFileFailed(ctx, first, failure); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
+func TestResetLegacyPlanRequiresExplicitSlots(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, store := newRecordManager(t, keyedProcessor{}, config.Default())
+	seedPendingAlbum(t, store, "album", domain.AudioDone)
+	key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "album", SongID: "101", Slot: domain.SlotMain}
+	if _, err := store.MarkFileFailed(ctx, key, db.FileFailure{Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.Reset(ctx, ResetRequest{Kind: key.OwnerKind, ID: key.OwnerID, What: ResetAudio, States: []domain.AudioState{domain.AudioFailed}})
+	if err != nil || res.Run == nil {
+		t.Fatalf("reset = %+v, %v", res, err)
+	}
+	// Older per-slot flags were true for any previously completed file.
+	legacy := Plan{Replace: true, Planned: true, Slots: []PlannedSlot{{FileKey: key, Replace: true}}}
+	for _, scope := range [][]domain.FileKey{nil, {key}} {
+		legacy.ReplaceSlots = scope
+		raw, err := encodePlan(legacy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetRunPlan(ctx, res.Run.ID, raw); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := m.PlanRun(ctx, *res.Run)
+		if err != nil || len(plan.Slots) != 1 || plan.Slots[0].Replace != (len(scope) > 0) {
+			t.Fatalf("legacy scope %v: plan = %+v, %v", scope, plan, err)
+		}
+	}
+}
+
 // TestFillMissingDoesNotSetReplaceOnFailedSlotWithOldFile verifies that when
 // two tracks completed ALAC and track 2 later failed a redownload while its
 // old ALAC file remains on disk (completed_at != nil && path != ""), filling

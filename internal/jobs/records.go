@@ -672,14 +672,10 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 		if reset.Slot == "" && len(reset.QualityPriority) == 0 {
 			reset.SkipConflictingSecondary = true
 		}
-		resetRes, err := m.store.ResetFilesDetail(ctx, reset)
+		reset.AllowReplace = len(reset.States) == 0 || slices.Contains(reset.States, domain.AudioDone)
+		result.Slots, err = m.store.ResetFiles(ctx, reset)
 		if err != nil {
 			return ResetResult{}, err
-		}
-		result.Slots = resetRes.Slots
-		allowReplace := r.What == ResetAll || len(reset.States) == 0 || slices.Contains(reset.States, domain.AudioDone)
-		if allowReplace && len(resetRes.ReplaceSlots) > 0 {
-			plan = &Plan{Replace: true, ReplaceSlots: resetRes.ReplaceSlots}
 		}
 		if r.What == ResetAll {
 			if err := m.store.SetCoverStates(ctx, r.Kind, r.ID, domain.CoverPending, domain.CoverPending, now); err != nil {
@@ -707,7 +703,7 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 	if rec.paused {
 		return result, nil
 	}
-	if plan == nil || plan.Scope == ScopeAudio {
+	if plan == nil {
 		needs, err := m.store.RecordNeedsRun(ctx, r.Kind, r.ID, now)
 		if err != nil || !needs {
 			return result, err
@@ -719,7 +715,7 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 		}
 	}
 	job, _, err := m.queueRecordRunLocked(ctx, r.Kind, r.ID, domain.TriggerReset, plan)
-	if errors.Is(err, ErrQueueFull) && (plan == nil || plan.Scope == ScopeAudio) {
+	if errors.Is(err, ErrQueueFull) && plan == nil {
 		m.pickWake.broadcast()
 		return result, nil
 	}
