@@ -4,6 +4,8 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -18,657 +20,695 @@ const maxTrackedPendingHistory = 4096
 // deleted or cleared before its records/jobs were committed.
 var errPendingRemoved = errors.New("pending add removed")
 
+// resolveRow reports the immediate job for the resolution trace. Batch
+// status always comes from the members, including later picker matches.
 type pendingResolveResult struct {
-	resources    []domain.ResourceRef
-	jobIDs       []string
-	alreadyCount int
-	pausedCount  int
+	jobIDs []string
 }
 
-func (r *pendingResolveResult) addResource(kind domain.ResourceKind, id string) {
-	if id == "" {
-		return
-	}
-	ref := domain.ResourceRef{Kind: kind, ID: id}
-	if !slices.Contains(r.resources, ref) {
-		r.resources = append(r.resources, ref)
+func (r *pendingResolveResult) noteJob(jobID string) {
+	if jobID != "" && len(r.jobIDs) == 0 {
+		r.jobIDs = []string{jobID}
 	}
 }
 
-func (r *pendingResolveResult) addJob(jobID string) {
-	if jobID == "" {
-		return
-	}
-	if !slices.Contains(r.jobIDs, jobID) {
-		r.jobIDs = append(r.jobIDs, jobID)
-	}
+// A zero result still awaits a covering audio run. A job means the run took
+// this work, independently of the eventual download outcome.
+type pendingResult struct {
+	status domain.PendingStatus
+	jobID  string
+	reason string
 }
 
-type pendingRecordWatch struct {
-	watchID    uint64
-	avoidJobID string
-	songID     string
+func matchedJob(id string) pendingResult {
+	return pendingResult{status: domain.PendingStatusJobCreated, jobID: id}
+}
+
+func pendingFailure(reason string) pendingResult {
+	if reason == "" {
+		reason = "record cannot be scheduled"
+	}
+	return pendingResult{status: domain.PendingStatusFailed, reason: reason}
+}
+
+type pendingItem struct {
+	key         recordKey
+	songID      string // empty for a whole record
+	observedJob string // the active run whose plan can arrive during resolution
+	result      pendingResult
 }
 
 type pendingTrackEntry struct {
-	status            domain.PendingStatus
-	kind              domain.PendingAddKind
-	catalogID         string
-	resources         []domain.ResourceRef
-	jobIDs            []string
-	alreadyDownloaded bool
-	errText           string
-	updatedAt         time.Time
-	// waiting tracks records created/widened by this pending add that had no
-	// immediate run (queue full or widened while an active run was in flight).
-	waiting          map[recordKey]pendingRecordWatch
-	completedRecords int
-	removedRecords   int
-	pausedRecords    int
-	// histElem points to this entry's node in pendingTracker.history when it is
-	// in a terminal state, enabling O(1) deduplicated FIFO eviction.
-	histElem *list.Element
+	status domain.PendingAddStatus
+	// items is in resolution order. Both indexes below point at these same
+	// items. Once terminal, only the projected public status is retained.
+	items      []*pendingItem
+	waiting    map[recordKey]*pendingItem
+	clearHolds int
+	histElem   *list.Element
 }
 
 type pendingTracker struct {
-	mu              sync.Mutex
-	entries         map[int64]*pendingTrackEntry
-	waitingByRecord map[recordKey]map[int64]pendingRecordWatch
-	nextWatchID     uint64
-	history         *list.List
-	maxHistory      int
+	mu      sync.Mutex
+	store   *db.Store // bound during resolution and used at admission, both under coordMu
+	entries map[int64]*pendingTrackEntry
+	// Keep every member of an unfinished batch reachable, even if it already
+	// matched a job. A cancel or delete can still change the batch outcome.
+	waitingByRecord map[recordKey]map[int64]*pendingItem
+	history         list.List
+
+	// A failed run can still appear active between settlement and its terminal
+	// write. Guarded by Manager.stateMu, pruned against the live worker set.
+	failedRuns map[string]string
 }
 
 func newPendingTracker() *pendingTracker {
 	return &pendingTracker{
-		entries:         map[int64]*pendingTrackEntry{},
-		waitingByRecord: map[recordKey]map[int64]pendingRecordWatch{},
-		history:         list.New(),
-		maxHistory:      maxTrackedPendingHistory,
+		entries:         make(map[int64]*pendingTrackEntry),
+		waitingByRecord: make(map[recordKey]map[int64]*pendingItem),
+		failedRuns:      make(map[string]string),
 	}
 }
 
-func (t *pendingTracker) clearWatchesLocked(id int64, e *pendingTrackEntry) {
-	if e == nil || len(e.waiting) == 0 {
-		return
+func (t *pendingTracker) entryLocked(id int64) *pendingTrackEntry {
+	if e := t.entries[id]; e != nil {
+		return e
 	}
-	for key := range e.waiting {
-		if waiters := t.waitingByRecord[key]; waiters != nil {
-			delete(waiters, id)
-			if len(waiters) == 0 {
-				delete(t.waitingByRecord, key)
-			}
-		}
-	}
-	e.waiting = nil
-}
-
-func (t *pendingTracker) removeFromHistoryLocked(e *pendingTrackEntry) {
-	if e != nil && e.histElem != nil {
-		t.history.Remove(e.histElem)
-		e.histElem = nil
-	}
-}
-
-func (t *pendingTracker) isTerminalLocked(e *pendingTrackEntry) bool {
-	return e != nil &&
-		e.status != domain.PendingStatusResolving &&
-		e.status != domain.PendingStatusQueuedForPicker &&
-		len(e.waiting) == 0
-}
-
-func (t *pendingTracker) recordHistoryLocked(id int64, e *pendingTrackEntry) {
-	if !t.isTerminalLocked(e) {
-		t.removeFromHistoryLocked(e)
-		return
-	}
-	if e.histElem != nil {
-		t.history.MoveToBack(e.histElem)
-	} else {
-		e.histElem = t.history.PushBack(id)
-	}
-	limit := t.maxHistory
-	if limit <= 0 {
-		limit = maxTrackedPendingHistory
-	}
-	for t.history.Len() > limit {
-		front := t.history.Front()
-		if front == nil {
-			break
-		}
-		evictID := front.Value.(int64)
-		t.history.Remove(front)
-		if old := t.entries[evictID]; old != nil && old.histElem == front {
-			old.histElem = nil
-			t.clearWatchesLocked(evictID, old)
-			delete(t.entries, evictID)
-		}
-	}
-}
-
-func (t *pendingTracker) ensureEntryLocked(id int64, kind domain.PendingAddKind, catalogID string) *pendingTrackEntry {
-	e := t.entries[id]
-	if e == nil {
-		e = &pendingTrackEntry{
-			status:    domain.PendingStatusResolving,
-			kind:      kind,
-			catalogID: catalogID,
-			updatedAt: time.Now().UTC(),
-		}
-		t.entries[id] = e
-	}
-	if kind != "" {
-		e.kind = kind
-	}
-	if catalogID != "" {
-		e.catalogID = catalogID
-	}
+	e := &pendingTrackEntry{status: domain.PendingAddStatus{
+		PendingID: id, Status: domain.PendingStatusResolving, UpdatedAt: time.Now().UTC(),
+	}}
+	t.entries[id] = e
 	return e
 }
 
-func (t *pendingTracker) isRemoved(id int64) bool {
-	if t == nil || id <= 0 {
-		return false
+// A duplicate submit can extend a resolving artist. Only a failed row can
+// be re-armed with the same AUTOINCREMENT id.
+func (t *pendingTracker) markPending(p domain.PendingAdd) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e := t.entries[p.ID]; e != nil && e.status.Status == domain.PendingStatusFailed {
+		if p.Kind == "" {
+			p.Kind, p.CatalogID = e.status.Kind, e.status.CatalogID
+		}
+		t.history.Remove(e.histElem)
+		delete(t.entries, p.ID)
 	}
+	e := t.entryLocked(p.ID)
+	if e.status.Status == domain.PendingStatusResolving && p.Kind != "" {
+		e.status.Kind, e.status.CatalogID = p.Kind, p.CatalogID
+	}
+}
+
+func (t *pendingTracker) isRemoved(id int64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e := t.entries[id]
-	return e != nil && e.status == domain.PendingStatusRemoved
+	return e != nil && e.status.Status == domain.PendingStatusRemoved
 }
 
-func (t *pendingTracker) markPending(p domain.PendingAdd) {
-	if t == nil || p.ID <= 0 {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if existing := t.entries[p.ID]; existing != nil {
-		switch existing.status {
-		case domain.PendingStatusResolving:
-			// Duplicate submit reusing the same in-flight pending_id while still
-			// resolving must preserve already-recorded resources, job_ids, and
-			// waiting watches so concurrent resolution never loses tracked items.
-			if (existing.kind == "" || existing.kind == p.Kind) &&
-				(existing.catalogID == "" || existing.catalogID == p.CatalogID) {
-				if p.Kind != "" {
-					existing.kind = p.Kind
-				}
-				if p.CatalogID != "" {
-					existing.catalogID = p.CatalogID
-				}
-				existing.errText = ""
-				existing.updatedAt = time.Now().UTC()
-				t.removeFromHistoryLocked(existing)
-				return
-			}
-		case domain.PendingStatusQueuedForPicker,
-			domain.PendingStatusJobCreated,
-			domain.PendingStatusCompleted,
-			domain.PendingStatusRemoved:
-			// Pending IDs are AUTOINCREMENT and rows are deleted before reaching
-			// these states; never regress an already-progressed entry back to
-			// resolving or wipe its recorded jobs/watches.
-			return
+// project derives resource and job references from the same member results
+// that decide success. No stale job IDs survive replacement of a member.
+func (e *pendingTrackEntry) project() domain.PendingAddStatus {
+	out := e.status
+	problems, removed := 0, 0
+	var reason string
+	for _, item := range e.items {
+		r := item.result
+		if r.status == domain.PendingStatusRemoved {
+			removed++
+		} else {
+			out.Resources = append(out.Resources, domain.ResourceRef{Kind: item.key.kind, ID: item.key.id})
 		}
-		t.clearWatchesLocked(p.ID, existing)
-		t.removeFromHistoryLocked(existing)
-	}
-	t.entries[p.ID] = &pendingTrackEntry{
-		status:    domain.PendingStatusResolving,
-		kind:      p.Kind,
-		catalogID: p.CatalogID,
-		updatedAt: time.Now().UTC(),
-	}
-}
-
-func (t *pendingTracker) markRetry(id int64, p *domain.PendingAdd) {
-	if t == nil || id <= 0 {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if existing := t.entries[id]; existing != nil {
-		t.clearWatchesLocked(id, existing)
-		t.removeFromHistoryLocked(existing)
-	}
-	var kind domain.PendingAddKind
-	var catalogID string
-	if p != nil {
-		kind, catalogID = p.Kind, p.CatalogID
-	}
-	t.entries[id] = &pendingTrackEntry{
-		status:    domain.PendingStatusResolving,
-		kind:      kind,
-		catalogID: catalogID,
-		updatedAt: time.Now().UTC(),
-	}
-}
-
-// watchRecord registers pendingID to receive the next newly created audio run
-// for key (ignoring avoidJobID if non-empty, and assigning a monotonic watchID
-// so deleting and recreating the record can never cross-bind).
-// Caller holds Manager.coordMu.
-func (t *pendingTracker) watchRecord(pendingID int64, key recordKey, avoidJobID, songID string) {
-	if t == nil || pendingID <= 0 {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	e := t.ensureEntryLocked(pendingID, "", "")
-	if e.status == domain.PendingStatusRemoved {
-		return
-	}
-	t.removeFromHistoryLocked(e)
-	t.nextWatchID++
-	w := pendingRecordWatch{
-		watchID:    t.nextWatchID,
-		avoidJobID: avoidJobID,
-		songID:     songID,
-	}
-	if e.waiting == nil {
-		e.waiting = map[recordKey]pendingRecordWatch{}
-	}
-	e.waiting[key] = w
-	if t.waitingByRecord[key] == nil {
-		t.waitingByRecord[key] = map[int64]pendingRecordWatch{}
-	}
-	t.waitingByRecord[key][pendingID] = w
-	ref := domain.ResourceRef{Kind: key.kind, ID: key.id}
-	if !slices.Contains(e.resources, ref) {
-		e.resources = append(e.resources, ref)
-	}
-	e.updatedAt = time.Now().UTC()
-}
-
-// waitingKeys returns a snapshot of all record keys that currently have
-// pending adds waiting for the picker.
-func (t *pendingTracker) waitingKeys() []recordKey {
-	if t == nil {
-		return nil
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if len(t.waitingByRecord) == 0 {
-		return nil
-	}
-	keys := make([]recordKey, 0, len(t.waitingByRecord))
-	for k := range t.waitingByRecord {
-		keys = append(keys, k)
-	}
-	return keys
-}
-
-// isAudioDownloadRun reports whether job is a normal audio download run rather
-// than a covers/lyrics-only reset run.
-func isAudioDownloadRun(job domain.Job) bool {
-	plan, err := ParsePlan(job)
-	if err != nil {
-		return false
-	}
-	return plan.Scope == ScopeAudio
-}
-
-func jobMatchesPendingWatch(job domain.Job, w pendingRecordWatch) bool {
-	if job.ID == "" || (w.avoidJobID != "" && job.ID == w.avoidJobID) {
-		return false
-	}
-	plan, err := ParsePlan(job)
-	if err != nil || plan.Scope != ScopeAudio {
-		return false
-	}
-	if w.songID != "" {
-		if len(plan.SongIDs) > 0 && !slices.Contains(plan.SongIDs, w.songID) {
-			return false
+		if r.jobID != "" {
+			out.JobIDs = append(out.JobIDs, r.jobID)
 		}
-		if plan.Planned {
-			matched := false
-			for _, slot := range plan.Slots {
-				if slot.SongID == w.songID && (slot.Slot == "" || slot.Slot == domain.SlotMain) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				return false
+		if r.status == domain.PendingStatusFailed || r.status == domain.PendingStatusRemoved {
+			problems++
+			if reason == "" {
+				reason = r.reason
 			}
 		}
 	}
-	return true
-}
-
-// settleQueuedEntryLocked transitions a queued_for_picker entry to its final
-// state once all waiting records have settled. While len(e.waiting) > 0, the
-// entry MUST remain queued_for_picker (still exposing known job_ids).
-func (t *pendingTracker) settleQueuedEntryLocked(id int64, e *pendingTrackEntry, now time.Time) {
-	if e.status != domain.PendingStatusQueuedForPicker || len(e.waiting) > 0 {
-		return
+	if out.Status != domain.PendingStatusQueuedForPicker || len(e.waiting) != 0 || e.clearHolds != 0 {
+		return out
 	}
 	switch {
-	case len(e.jobIDs) > 0:
-		e.status = domain.PendingStatusJobCreated
-	case e.completedRecords > 0:
-		e.status = domain.PendingStatusCompleted
-		e.alreadyDownloaded = true
-	case e.removedRecords > 0 && e.pausedRecords == 0:
-		e.status = domain.PendingStatusRemoved
-		if e.errText == "" {
-			e.errText = "target record was removed before a job was queued"
+	case removed > 0 && removed == len(e.items):
+		out.Status = domain.PendingStatusRemoved
+	case problems > 0:
+		out.Status, out.Error = domain.PendingStatusFailed, reason
+		if len(e.items) > 1 {
+			out.Error = fmt.Sprintf("%d of %d records could not be scheduled: %s", problems, len(e.items), reason)
 		}
-	case e.pausedRecords > 0:
-		e.status = domain.PendingStatusFailed
-		if e.errText == "" {
-			e.errText = "record is paused"
-		}
+	case len(out.JobIDs) > 0:
+		out.Status = domain.PendingStatusJobCreated
 	default:
-		e.status = domain.PendingStatusCompleted
-	}
-	e.updatedAt = now
-	t.recordHistoryLocked(id, e)
-}
-
-// onRecordJobCreated attaches a newly queued audio run for key to every
-// matching pending add waiting on the picker for that record. Non-audio runs
-// (such as ResetCovers / ResetLyrics) are ignored. Caller holds coordMu.
-func (t *pendingTracker) onRecordJobCreated(key recordKey, job domain.Job) {
-	if t == nil || job.ID == "" || !isAudioDownloadRun(job) {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	waiters := t.waitingByRecord[key]
-	if len(waiters) == 0 {
-		return
-	}
-	now := time.Now().UTC()
-	for pendingID, w := range waiters {
-		if !jobMatchesPendingWatch(job, w) {
-			continue
-		}
-		e := t.entries[pendingID]
-		if e == nil || e.status == domain.PendingStatusRemoved {
-			delete(waiters, pendingID)
-			continue
-		}
-		if cur, ok := e.waiting[key]; !ok || cur.watchID != w.watchID {
-			delete(waiters, pendingID)
-			continue
-		}
-		if !slices.Contains(e.jobIDs, job.ID) {
-			e.jobIDs = append(e.jobIDs, job.ID)
-		}
-		delete(e.waiting, key)
-		delete(waiters, pendingID)
-		e.updatedAt = now
-		// Only transition queued_for_picker -> job_created once ALL waiting
-		// records for this pending add have been scheduled or settled.
-		if e.status == domain.PendingStatusQueuedForPicker && len(e.waiting) == 0 {
-			e.status = domain.PendingStatusJobCreated
-			t.recordHistoryLocked(pendingID, e)
-		}
-	}
-	if len(waiters) == 0 {
-		delete(t.waitingByRecord, key)
-	}
-}
-
-// onRecordDeleted detaches all watches on key without retaining per-key
-// state so deleting and re-adding a record can never bind a new job to an old
-// pending_id and repeated deletions never leak memory. Caller holds coordMu.
-func (t *pendingTracker) onRecordDeleted(key recordKey) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	waiters := t.waitingByRecord[key]
-	if len(waiters) == 0 {
-		return
-	}
-	delete(t.waitingByRecord, key)
-	now := time.Now().UTC()
-	for pendingID := range waiters {
-		e := t.entries[pendingID]
-		if e == nil || e.status == domain.PendingStatusRemoved {
-			continue
-		}
-		delete(e.waiting, key)
-		e.removedRecords++
-		e.updatedAt = now
-		t.settleQueuedEntryLocked(pendingID, e, now)
-	}
-}
-
-// onRecordPaused detaches watches on a paused record so ClearQueue / Pause
-// does not leak waitingByRecord entries or leave waiters hanging.
-func (t *pendingTracker) onRecordPaused(key recordKey) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	waiters := t.waitingByRecord[key]
-	if len(waiters) == 0 {
-		return
-	}
-	delete(t.waitingByRecord, key)
-	now := time.Now().UTC()
-	for pendingID := range waiters {
-		e := t.entries[pendingID]
-		if e == nil || e.status == domain.PendingStatusRemoved {
-			continue
-		}
-		delete(e.waiting, key)
-		e.pausedRecords++
-		e.updatedAt = now
-		t.settleQueuedEntryLocked(pendingID, e, now)
-	}
-}
-
-func (t *pendingTracker) finishResolve(row domain.PendingAdd, res pendingResolveResult, remaining bool) {
-	if t == nil || row.ID <= 0 {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	e := t.ensureEntryLocked(row.ID, row.Kind, row.CatalogID)
-	// Terminal monotonicity: once removed, a late resolve must never overwrite it.
-	if e.status == domain.PendingStatusRemoved {
-		t.clearWatchesLocked(row.ID, e)
-		return
-	}
-	for _, ref := range res.resources {
-		if !slices.Contains(e.resources, ref) {
-			e.resources = append(e.resources, ref)
-		}
-	}
-	for _, jid := range res.jobIDs {
-		if !slices.Contains(e.jobIDs, jid) {
-			e.jobIDs = append(e.jobIDs, jid)
-		}
-	}
-	e.completedRecords += res.alreadyCount
-	e.pausedRecords += res.pausedCount
-	e.errText = ""
-	e.updatedAt = time.Now().UTC()
-	if remaining {
-		e.status = domain.PendingStatusResolving
-		t.removeFromHistoryLocked(e)
-		return
-	}
-	// Check waiting BEFORE jobIDs so a partial artist batch (e.g. capacity=1
-	// with 1 job created and 2 albums still waiting for picker) stays in
-	// queued_for_picker until all associated records are scheduled or settled.
-	switch {
-	case len(e.waiting) > 0:
-		e.status = domain.PendingStatusQueuedForPicker
-		t.removeFromHistoryLocked(e)
-	case len(e.jobIDs) > 0:
-		e.status = domain.PendingStatusJobCreated
-		t.recordHistoryLocked(row.ID, e)
-	case e.completedRecords > 0 && e.pausedRecords == 0 && e.removedRecords == 0:
-		e.status = domain.PendingStatusCompleted
-		e.alreadyDownloaded = true
-		t.recordHistoryLocked(row.ID, e)
-	case e.removedRecords > 0 && e.pausedRecords == 0 && e.completedRecords == 0:
-		e.status = domain.PendingStatusRemoved
-		e.errText = "target record was removed before a job was queued"
-		t.recordHistoryLocked(row.ID, e)
-	case e.pausedRecords > 0 && e.completedRecords == 0:
-		e.status = domain.PendingStatusFailed
-		e.errText = "record is paused"
-		t.recordHistoryLocked(row.ID, e)
-	default:
-		e.status = domain.PendingStatusCompleted
-		e.alreadyDownloaded = e.completedRecords > 0
-		t.recordHistoryLocked(row.ID, e)
-	}
-}
-
-func (t *pendingTracker) markFailed(row domain.PendingAdd, errText string) {
-	if t == nil || row.ID <= 0 {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	e := t.ensureEntryLocked(row.ID, row.Kind, row.CatalogID)
-	if e.status == domain.PendingStatusRemoved {
-		t.clearWatchesLocked(row.ID, e)
-		return
-	}
-	t.clearWatchesLocked(row.ID, e)
-	e.status = domain.PendingStatusFailed
-	e.errText = errText
-	if e.errText == "" {
-		e.errText = "pending add could not be resolved"
-	}
-	e.updatedAt = time.Now().UTC()
-	t.recordHistoryLocked(row.ID, e)
-}
-
-func (t *pendingTracker) markRemoved(ids ...int64) {
-	if t == nil || len(ids) == 0 {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	now := time.Now().UTC()
-	for _, id := range ids {
-		if id <= 0 {
-			continue
-		}
-		e := t.ensureEntryLocked(id, "", "")
-		t.clearWatchesLocked(id, e)
-		e.status = domain.PendingStatusRemoved
-		e.errText = ""
-		e.updatedAt = now
-		t.recordHistoryLocked(id, e)
-	}
-}
-
-func (t *pendingTracker) snapshot(id int64) (domain.PendingAddStatus, map[recordKey]pendingRecordWatch, bool) {
-	if t == nil || id <= 0 {
-		return domain.PendingAddStatus{}, nil, false
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	e, ok := t.entries[id]
-	if !ok {
-		return domain.PendingAddStatus{}, nil, false
-	}
-	out := entryToStatus(id, e)
-	var waiting map[recordKey]pendingRecordWatch
-	if len(e.waiting) > 0 {
-		waiting = make(map[recordKey]pendingRecordWatch, len(e.waiting))
-		for k, v := range e.waiting {
-			waiting[k] = v
-		}
-	}
-	return out, waiting, true
-}
-
-func entryToStatus(id int64, e *pendingTrackEntry) domain.PendingAddStatus {
-	out := domain.PendingAddStatus{
-		PendingID:         id,
-		Kind:              e.kind,
-		CatalogID:         e.catalogID,
-		Status:            e.status,
-		AlreadyDownloaded: e.alreadyDownloaded,
-		Error:             e.errText,
-		UpdatedAt:         e.updatedAt,
-	}
-	if len(e.resources) > 0 {
-		out.Resources = slices.Clone(e.resources)
-		ref := e.resources[0]
-		out.Resource = &ref
-	}
-	if len(e.jobIDs) > 0 {
-		out.JobIDs = slices.Clone(e.jobIDs)
+		out.Status = domain.PendingStatusCompleted
+		out.AlreadyDownloaded = len(e.items) != 0
 	}
 	return out
 }
 
-func (t *pendingTracker) resolveWaitingResult(id int64, attachByKey map[recordKey]string, doneKeys, removedKeys, pausedKeys []recordKey, expectedWatch map[recordKey]uint64) (domain.PendingAddStatus, bool) {
+func (t *pendingTracker) finishLocked(e *pendingTrackEntry) {
+	e.status.UpdatedAt = time.Now().UTC()
+	switch e.status.Status {
+	case domain.PendingStatusResolving:
+		return
+	case domain.PendingStatusQueuedForPicker:
+		if len(e.waiting) != 0 || e.clearHolds != 0 {
+			return
+		}
+	}
+	e.status = e.project()
+	id := e.status.PendingID
+	for _, item := range e.items {
+		links := t.waitingByRecord[item.key]
+		delete(links, id)
+		if len(links) == 0 {
+			delete(t.waitingByRecord, item.key)
+		}
+	}
+	e.items, e.waiting = nil, nil
+	if e.histElem != nil {
+		t.history.MoveToBack(e.histElem)
+		return
+	}
+	e.histElem = t.history.PushBack(id)
+	if t.history.Len() > maxTrackedPendingHistory {
+		delete(t.entries, t.history.Remove(t.history.Front()).(int64))
+	}
+}
+
+func (t *pendingTracker) finishResolve(row domain.PendingAdd, res pendingResolveResult, remaining bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e, ok := t.entries[id]
-	if !ok {
-		return domain.PendingAddStatus{}, false
+	e := t.entryLocked(row.ID)
+	if e.status.Status != domain.PendingStatusResolving {
+		return
 	}
-	if e.status == domain.PendingStatusRemoved {
-		return entryToStatus(id, e), true
-	}
-	now := time.Now().UTC()
-	matchesWatch := func(key recordKey) bool {
-		w, stillWaiting := e.waiting[key]
-		if !stillWaiting {
-			return false
+	e.status.Kind, e.status.CatalogID = row.Kind, row.CatalogID
+	if !remaining {
+		e.status.Status = domain.PendingStatusQueuedForPicker
+		if len(e.items) == 0 {
+			e.status.JobIDs = res.jobIDs
 		}
-		if wid, has := expectedWatch[key]; has && w.watchID != wid {
-			return false
-		}
-		return true
 	}
-	dropWait := func(key recordKey) {
-		delete(e.waiting, key)
-		if waiters := t.waitingByRecord[key]; waiters != nil {
-			delete(waiters, id)
-			if len(waiters) == 0 {
-				delete(t.waitingByRecord, key)
+	t.finishLocked(e)
+}
+
+func (t *pendingTracker) markFailed(row domain.PendingAdd, reason string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.entryLocked(row.ID)
+	if e.status.Status == domain.PendingStatusRemoved {
+		return
+	}
+	e.status.Kind, e.status.CatalogID = row.Kind, row.CatalogID
+	e.status.Status, e.status.Error = domain.PendingStatusFailed, reason
+	t.finishLocked(e)
+}
+
+func (t *pendingTracker) markRemoved(ids ...int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, id := range ids {
+		e := t.entryLocked(id)
+		e.status.Status, e.status.Error = domain.PendingStatusRemoved, ""
+		e.status.AlreadyDownloaded = false
+		t.finishLocked(e)
+		e.status.Resources, e.status.JobIDs = nil, nil
+	}
+}
+
+func (t *pendingTracker) snapshot(id int64) (domain.PendingAddStatus, map[recordKey]*pendingItem, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.entries[id]
+	if e == nil {
+		return domain.PendingAddStatus{}, nil, false
+	}
+	out := e.project()
+	if e.histElem != nil {
+		out.Resources, out.JobIDs = slices.Clone(out.Resources), slices.Clone(out.JobIDs)
+	}
+	if len(out.Resources) != 0 {
+		ref := out.Resources[0]
+		out.Resource = &ref
+	}
+	return out, maps.Clone(e.waiting), true
+}
+
+// Register before inspecting the current run. Only the original waiting
+// item may consume a later query result, even across a delete and re-add.
+func (t *pendingTracker) watchRecord(id int64, key recordKey, observedJob, songID string) *pendingItem {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.entryLocked(id)
+	if e.histElem != nil {
+		return nil
+	}
+	links := t.waitingByRecord[key]
+	if links == nil {
+		links = make(map[int64]*pendingItem)
+		t.waitingByRecord[key] = links
+	}
+	if links[id] != nil {
+		return e.waiting[key]
+	}
+	item := &pendingItem{key: key, songID: songID, observedJob: observedJob}
+	links[id] = item
+	e.items = append(e.items, item)
+	if e.waiting == nil {
+		e.waiting = make(map[recordKey]*pendingItem)
+	}
+	e.waiting[key] = item
+	e.status.UpdatedAt = time.Now().UTC()
+	return item
+}
+
+func (t *pendingTracker) snapshotWaiters(key recordKey) map[int64]*pendingItem {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out map[int64]*pendingItem
+	for id, item := range t.waitingByRecord[key] {
+		if item.result.status == "" {
+			if out == nil {
+				out = make(map[int64]*pendingItem)
+			}
+			out[id] = item
+		}
+	}
+	return out
+}
+
+func (t *pendingTracker) waitingKeys() []recordKey {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var keys []recordKey
+	for key, links := range t.waitingByRecord {
+		for _, item := range links {
+			if item.result.status == "" {
+				keys = append(keys, key)
+				break
 			}
 		}
 	}
-	for key, jid := range attachByKey {
-		if !matchesWatch(key) {
+	return keys
+}
+
+func (t *pendingTracker) apply(id int64, item *pendingItem, result pendingResult) {
+	if result.status == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e := t.entries[id]; e != nil && e.waiting[item.key] == item {
+		t.updateLocked(e, item, result)
+	}
+}
+
+func (t *pendingTracker) updateLocked(e *pendingTrackEntry, item *pendingItem, result pendingResult) {
+	delete(e.waiting, item.key)
+	item.result = result
+	t.finishLocked(e)
+}
+
+func (t *pendingTracker) onRecordDeleted(key recordKey) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, item := range t.waitingByRecord[key] {
+		t.updateLocked(t.entries[id], item, pendingResult{status: domain.PendingStatusRemoved, reason: "record was removed"})
+	}
+}
+
+func (t *pendingTracker) onRecordPaused(key recordKey) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, item := range t.waitingByRecord[key] {
+		if item.result.status == "" || item.result.status == domain.PendingStatusJobCreated {
+			t.updateLocked(t.entries[id], item, pendingFailure("record is paused"))
+		}
+	}
+}
+
+// ClearQueue temporarily pauses runs before deciding which records to delete.
+// Keep the affected batches open until every member has its final disposition.
+func (t *pendingTracker) holdForClear(targets []domain.Job) func() {
+	t.mu.Lock()
+	held := make(map[int64]*pendingTrackEntry)
+	for _, job := range targets {
+		for id := range t.waitingByRecord[recordKey{job.ResourceKind, job.ResourceID}] {
+			held[id] = t.entries[id]
+		}
+	}
+	for _, e := range held {
+		e.clearHolds++
+	}
+	t.mu.Unlock()
+	return func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		for id, e := range held {
+			e.clearHolds--
+			if t.entries[id] == e && e.histElem == nil {
+				t.finishLocked(e)
+			}
+		}
+	}
+}
+
+// A song targets its main slot, even if a different track or an extra
+// quality made this record eligible for an audio run.
+func songResult(slot db.PendingSlot, queuedJob string) pendingResult {
+	switch {
+	case slot.State == domain.AudioDone:
+		return pendingResult{status: domain.PendingStatusCompleted}
+	case slot.Due && queuedJob != "":
+		return matchedJob(queuedJob)
+	case slot.Due || slot.State == domain.AudioRunning:
+		return pendingResult{}
+	case slot.LastError != "":
+		return pendingFailure(slot.LastError)
+	case slot.State == "" || slot.State == domain.AudioUnavailable:
+		return pendingFailure("track is unavailable")
+	default:
+		return pendingFailure("track cannot be scheduled: " + string(slot.State))
+	}
+}
+
+type slotKey struct{ song, slot string }
+
+func plannedSlots(plan Plan) map[slotKey]bool {
+	if !plan.Planned || plan.Scope != ScopeAudio {
+		return nil
+	}
+	keys := make(map[slotKey]bool, len(plan.Slots))
+	for _, slot := range plan.Slots {
+		name := slot.Slot
+		if name == "" {
+			name = domain.SlotMain
+		}
+		keys[slotKey{slot.SongID, name}] = true
+	}
+	return keys
+}
+
+// Whole records include outstanding secondary qualities too. A main slot
+// already done and present in the plan counts exactly once.
+func coversRecord(plan map[slotKey]bool, slots []db.PendingSlot) bool {
+	matched := false
+	for _, slot := range slots {
+		if plan[slotKey{slot.SongID, slot.Slot}] {
+			matched = true
 			continue
 		}
-		if jid != "" && !slices.Contains(e.jobIDs, jid) {
-			e.jobIDs = append(e.jobIDs, jid)
+		if slot.Due || slot.State == domain.AudioRunning {
+			return false
 		}
-		dropWait(key)
+		if slot.Slot == domain.SlotMain && slot.State != domain.AudioDone && slot.State != domain.AudioUnavailable {
+			return false
+		}
 	}
-	for _, k := range doneKeys {
-		if !matchesWatch(k) {
+	return matched
+}
+
+// Load only when a record actually has song waiters. A single query handles
+// both a full queue draining and a worker settling an omitted song.
+func pendingMainSlots(ctx context.Context, store *db.Store, key recordKey, waiters map[int64]*pendingItem, now time.Time) (map[string]db.PendingSlot, error) {
+	for _, item := range waiters {
+		if item.songID == "" {
 			continue
 		}
-		dropWait(k)
-		e.completedRecords++
+		slots, err := store.PendingSlots(ctx, key.kind, key.id, "", now)
+		if err != nil {
+			return nil, err
+		}
+		main := make(map[string]db.PendingSlot, len(slots))
+		for _, slot := range slots {
+			if slot.Slot == domain.SlotMain {
+				main[slot.SongID] = slot
+			}
+		}
+		return main, nil
 	}
-	for _, k := range removedKeys {
-		if !matchesWatch(k) {
+	return nil, nil
+}
+
+// onRecordJobCreated runs under coordMu before a worker can claim the job.
+// A plan-less audio job takes every due slot. Read the main slots once for
+// all song waiters, never assume an unrelated reset covers a failed lookup.
+func (t *pendingTracker) onRecordJobCreated(key recordKey, job domain.Job) {
+	waiters := t.snapshotWaiters(key)
+	if len(waiters) == 0 {
+		return
+	}
+	plan, err := ParsePlan(job)
+	if err == nil && plan.Scope != ScopeAudio {
+		return
+	}
+	var main map[string]db.PendingSlot
+	if err == nil {
+		main, err = pendingMainSlots(context.Background(), t.store, key, waiters, time.Now().UTC())
+	}
+	for id, item := range waiters {
+		switch {
+		case err != nil:
+			t.apply(id, item, pendingFailure(err.Error()))
+		case item.songID == "":
+			t.apply(id, item, matchedJob(job.ID))
+		default:
+			t.apply(id, item, songResult(main[item.songID], job.ID))
+		}
+	}
+}
+
+// Inspect a whole record with the picker's own all-quality predicate. Its
+// main-slot rollup alone cannot distinguish complete from overflow.
+func (m *Manager) wholeRecordResult(ctx context.Context, key recordKey, rec recordStatus, now time.Time) (pendingResult, error) {
+	needs, err := m.store.RecordNeedsRun(ctx, key.kind, key.id, now)
+	switch {
+	case err != nil:
+		return pendingResult{}, err
+	case needs:
+		return pendingResult{}, nil
+	case rec.state == domain.RecordComplete:
+		return pendingResult{status: domain.PendingStatusCompleted}, nil
+	default:
+		return pendingFailure("record has no downloadable tracks"), nil
+	}
+}
+
+// resolvePendingRecordOutcomeLocked registers first, then checks durable
+// state, so a concurrent plan, settlement or pause either sees this waiter
+// or is visible in the re-read. Caller holds coordMu.
+func (m *Manager) resolvePendingRecordOutcomeLocked(ctx context.Context, id int64, key recordKey, songID string, outcome AddOutcome, job domain.Job, now time.Time) (AddOutcome, domain.Job, error) {
+	t := m.pendingTrack
+	t.store = m.store
+	item := t.watchRecord(id, key, job.ID, songID)
+	if item == nil {
+		return AddRecorded, domain.Job{}, nil
+	}
+	result, err := m.inspectPendingAdd(ctx, key, songID, outcome, job, now)
+	if err != nil {
+		return "", domain.Job{}, err
+	}
+	t.apply(id, item, result)
+	switch result.status {
+	case domain.PendingStatusJobCreated:
+		return outcome, job, nil
+	case domain.PendingStatusCompleted:
+		return AddAlreadyDone, domain.Job{}, nil
+	default:
+		return AddRecorded, domain.Job{}, nil
+	}
+}
+
+func (m *Manager) inspectPendingAdd(ctx context.Context, key recordKey, songID string, outcome AddOutcome, job domain.Job, now time.Time) (pendingResult, error) {
+	plan, err := ParsePlan(job)
+	if err != nil {
+		return pendingResult{}, err
+	}
+	// An add that observed the run before planning owns the match even
+	// if the worker finished that slot between registration and this read.
+	beforePlan := job.Status == domain.JobRunning && !plan.Planned
+	if beforePlan {
+		job, err = m.store.GetJob(ctx, job.ID)
+		if err != nil {
+			return pendingResult{}, err
+		}
+		plan, err = ParsePlan(job)
+		if err != nil {
+			return pendingResult{}, err
+		}
+	}
+	rec, err := m.recordStatus(ctx, key.kind, key.id)
+	if err != nil {
+		return pendingResult{}, err
+	}
+	if rec.paused {
+		return pendingFailure("record is paused"), nil
+	}
+	if rec.catalog != domain.CatalogOK {
+		return pendingFailure("record catalog state is " + string(rec.catalog)), nil
+	}
+	queued := job.Status == domain.JobQueued && plan.Scope == ScopeAudio
+	planned := plannedSlots(plan)
+	if songID != "" {
+		covered := planned[slotKey{songID, domain.SlotMain}]
+		if beforePlan && covered {
+			return matchedJob(job.ID), nil
+		}
+		// A later submission cannot reuse a slot that already gave up,
+		// even while the rest of its old plan is still running.
+		slots, err := m.store.PendingSlots(ctx, key.kind, key.id, songID, now)
+		if err != nil {
+			return pendingResult{}, err
+		}
+		var main db.PendingSlot
+		if len(slots) != 0 {
+			main = slots[0]
+		}
+		if result := songResult(main, ""); result.status != "" {
+			return result, nil
+		}
+		if covered || (queued && main.Due) {
+			return matchedJob(job.ID), nil
+		}
+	} else if queued {
+		return matchedJob(job.ID), nil
+	} else if rec.resolved && len(planned) != 0 {
+		slots, err := m.store.PendingSlots(ctx, key.kind, key.id, "", now)
+		if err != nil {
+			return pendingResult{}, err
+		}
+		if coversRecord(planned, slots) {
+			return matchedJob(job.ID), nil
+		}
+	}
+	if outcome == AddActive {
+		m.stateMu.Lock()
+		reason := m.pendingTrack.failedRuns[job.ID]
+		m.stateMu.Unlock()
+		if reason != "" {
+			return pendingFailure(reason), nil
+		}
+		if job.Status == domain.JobFailed && job.FailedItems == 0 {
+			return pendingFailure(job.Error), nil
+		}
+		if job.Status == domain.JobRunning && !plan.Planned && plan.Scope == ScopeAudio {
+			return pendingResult{}, nil
+		}
+	}
+	if songID != "" {
+		return pendingResult{}, nil
+	}
+	return m.wholeRecordResult(ctx, key, rec, now)
+}
+
+// PlanRun has durably selected these slots. Match songs directly from that
+// plan, even when the next event will be given_up or unavailable. Omitted
+// work is rechecked at settlement before the next picker pass.
+func (m *Manager) onRunPlanned(ctx context.Context, job domain.Job, plan Plan) {
+	key := recordKey{job.ResourceKind, job.ResourceID}
+	waiters := m.pendingTrack.snapshotWaiters(key)
+	if len(waiters) == 0 {
+		return
+	}
+	planned := plannedSlots(plan)
+	if len(planned) == 0 {
+		return
+	}
+	var checked, covers bool
+	var err error
+	for id, item := range waiters {
+		if item.observedJob != "" && item.observedJob != job.ID {
 			continue
 		}
-		dropWait(k)
-		e.removedRecords++
-	}
-	for _, k := range pausedKeys {
-		if !matchesWatch(k) {
+		if item.songID != "" {
+			if planned[slotKey{item.songID, domain.SlotMain}] {
+				m.pendingTrack.apply(id, item, matchedJob(job.ID))
+			}
 			continue
 		}
-		dropWait(k)
-		e.pausedRecords++
+		if !checked {
+			checked = true
+			var slots []db.PendingSlot
+			slots, err = m.store.PendingSlots(context.WithoutCancel(ctx), key.kind, key.id, "", time.Now().UTC())
+			covers = err == nil && coversRecord(planned, slots)
+		}
+		if err != nil {
+			m.pendingTrack.apply(id, item, pendingFailure(err.Error()))
+		} else if covers {
+			m.pendingTrack.apply(id, item, matchedJob(job.ID))
+		}
 	}
-	t.settleQueuedEntryLocked(id, e, now)
-	return entryToStatus(id, e), true
+}
+
+func (m *Manager) onRecordRunSettled(ctx context.Context, job domain.Job, stopped bool, runErr error, rest settled) {
+	// Pause and ClearQueue send the final pause/delete notification. A stopped
+	// worker only releases slots and cannot decide which of the two applies.
+	if stopped {
+		return
+	}
+	reason := ""
+	if rest.unplanned || (runErr != nil && rest.failures == 0) {
+		reason = errRunNotPlanned.Error()
+		if runErr != nil {
+			reason = runErr.Error()
+		}
+		m.stateMu.Lock()
+		for id := range m.pendingTrack.failedRuns {
+			if m.cancels[id] == nil {
+				delete(m.pendingTrack.failedRuns, id)
+			}
+		}
+		m.pendingTrack.failedRuns[job.ID] = reason
+		m.stateMu.Unlock()
+	}
+	key := recordKey{job.ResourceKind, job.ResourceID}
+	if err := m.recheckPending(ctx, key, reason, time.Now().UTC()); err != nil {
+		m.logger.Error("check pending records after run", "job_id", job.ID, "error", err)
+	}
+}
+
+// Reconcile all remaining waiters from one record read, before a follow-up
+// queue admission can consume them. Leave only work the picker can still take.
+func (m *Manager) recheckPending(ctx context.Context, key recordKey, backoff string, now time.Time) error {
+	waiters := m.pendingTrack.snapshotWaiters(key)
+	if len(waiters) == 0 {
+		return nil
+	}
+	var result pendingResult
+	var main map[string]db.PendingSlot
+	rec, err := m.recordStatus(ctx, key.kind, key.id)
+	switch {
+	case errors.Is(err, db.ErrRecordNotFound):
+		m.pendingTrack.onRecordDeleted(key)
+		return nil
+	case err != nil:
+	case rec.paused:
+		result = pendingFailure("record is paused")
+	case rec.catalog != domain.CatalogOK:
+		result = pendingFailure("record catalog state is " + string(rec.catalog))
+	default:
+		result, err = m.wholeRecordResult(ctx, key, rec, now)
+		if err == nil {
+			main, err = pendingMainSlots(ctx, m.store, key, waiters, now)
+		}
+	}
+	for id, item := range waiters {
+		r := result
+		if err != nil {
+			r = pendingFailure(err.Error())
+		} else if item.songID != "" && main != nil {
+			r = songResult(main[item.songID], "")
+		}
+		if r.status == "" && backoff != "" {
+			r = pendingFailure(backoff)
+		}
+		m.pendingTrack.apply(id, item, r)
+	}
+	return err
 }
 
 // pendingStillActiveLocked reports whether pendingID is still an active
@@ -692,8 +732,9 @@ func (m *Manager) pendingStillActiveLocked(ctx context.Context, pendingID int64)
 }
 
 // GetPendingStatus returns the deterministic lifecycle status, resolved
-// resources, and exact job_ids for pending add id. Returns db.ErrPendingNotFound
-// when id exists neither in pending_adds nor in the manager's resolution tracker.
+// resources, and exact job_ids for pending add id without mutating tracker or
+// database state. Returns db.ErrPendingNotFound when id exists neither in
+// pending_adds nor in the manager's resolution tracker.
 func (m *Manager) GetPendingStatus(ctx context.Context, id int64) (domain.PendingAddStatus, error) {
 	if id <= 0 {
 		return domain.PendingAddStatus{}, db.ErrPendingNotFound
@@ -733,73 +774,9 @@ func (m *Manager) GetPendingStatus(ctx context.Context, id int64) (domain.Pendin
 		return domain.PendingAddStatus{}, err
 	}
 
-	out, waiting, ok := m.pendingTrack.snapshot(id)
+	out, _, ok := m.pendingTrack.snapshot(id)
 	if !ok {
 		return domain.PendingAddStatus{}, db.ErrPendingNotFound
-	}
-	if out.Status != domain.PendingStatusQueuedForPicker || len(waiting) == 0 {
-		return out, nil
-	}
-
-	// Reconcile records still waiting on the picker in case a record was
-	// paused, removed, already completed by an in-flight run, or already has a
-	// newly active matching audio run.
-	now := time.Now().UTC()
-	var (
-		attachByKey   = map[recordKey]string{}
-		expectedWatch = map[recordKey]uint64{}
-		doneKeys      []recordKey
-		removedKeys   []recordKey
-		pausedKeys    []recordKey
-	)
-	for key, w := range waiting {
-		expectedWatch[key] = w.watchID
-		rec, rerr := m.recordStatus(ctx, key.kind, key.id)
-		if errors.Is(rerr, db.ErrRecordNotFound) {
-			removedKeys = append(removedKeys, key)
-			continue
-		}
-		if rerr != nil {
-			return domain.PendingAddStatus{}, rerr
-		}
-		activeID, found, aerr := m.store.ActiveRunID(ctx, key.kind, key.id)
-		if aerr != nil {
-			return domain.PendingAddStatus{}, aerr
-		}
-		if found && activeID != "" && activeID != w.avoidJobID {
-			if job, jerr := m.store.GetJob(ctx, activeID); jerr == nil && jobMatchesPendingWatch(job, w) {
-				attachByKey[key] = activeID
-				continue
-			}
-		}
-		if rec.paused {
-			pausedKeys = append(pausedKeys, key)
-			continue
-		}
-		if !found {
-			needs, nerr := m.store.RecordNeedsRun(ctx, key.kind, key.id, now)
-			if nerr != nil {
-				return domain.PendingAddStatus{}, nerr
-			}
-			if !needs && rec.resolved && rec.state == domain.RecordComplete {
-				if w.songID != "" {
-					marks, merr := m.store.SongMarks(ctx, []string{w.songID})
-					if merr != nil {
-						return domain.PendingAddStatus{}, merr
-					}
-					if mark, ok := marks[w.songID]; !ok || mark.ID != key.id {
-						removedKeys = append(removedKeys, key)
-						continue
-					}
-				}
-				doneKeys = append(doneKeys, key)
-			}
-		}
-	}
-	if len(attachByKey) > 0 || len(doneKeys) > 0 || len(removedKeys) > 0 || len(pausedKeys) > 0 {
-		if updated, ok := m.pendingTrack.resolveWaitingResult(id, attachByKey, doneKeys, removedKeys, pausedKeys, expectedWatch); ok {
-			return updated, nil
-		}
 	}
 	return out, nil
 }

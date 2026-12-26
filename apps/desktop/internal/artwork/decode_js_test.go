@@ -129,6 +129,16 @@ func TestBrowserCoverGrowsDuringDecode(t *testing.T) {
 	if x, _ := ui.ImageSize(tile.Peek()); x < 512 || requests.Load() != 1 {
 		t.Fatalf("upgrade stopped at %gpx after %d requests", x, requests.Load())
 	}
+	// A second signed URL for the same image can reuse the large bitmap.
+	// The old row bitmap still serves as its browser thumbnail.
+	other, releaseOther := w.c.Hold(cdnURL+"/other?X-Amz-Signature=2", 512)
+	defer releaseOther()
+	for w.c.running != 0 {
+		(<-w.posted)()
+	}
+	if other.Peek() != tile.Peek() {
+		t.Error("decoded a second copy of the upgraded cover")
+	}
 }
 
 func TestBrowserCoverKeepsSharpTileUntilDetailArrives(t *testing.T) {

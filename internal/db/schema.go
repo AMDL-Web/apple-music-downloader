@@ -50,6 +50,7 @@ var migrations = []migrationStep{
 	{18, 19, migrateTo19}, // materialized and indexed activity_at on albums, playlists, and music_videos with runs triggers
 	{19, 20, migrateTo20}, // uploaded flag on apple_library_items and apple_library_playlist_tracks
 	{20, 21, migrateTo21}, // cloud library jobs, account identity and dedupe ledger
+	{21, 22, migrateTo22}, // per-slot overwrite authorization for pending audio resets
 }
 
 // latestSchemaVersion is the user_version a database has after Open.

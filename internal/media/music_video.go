@@ -512,7 +512,7 @@ func (r *trackRun) adoptExistingVideo(ctx context.Context) (bool, error) {
 	if r.target.replace || d.cfg.Download.OverwriteExisting {
 		return false, nil
 	}
-	if r.target.fixedPath == "" && fileNamesQuality(pathPattern(d.cfg, r.target.collectionType)) {
+	if r.target.fixedPath == "" && pathNamesQuality(pathPattern(d.cfg, r.target.collectionType)) {
 		return false, nil
 	}
 

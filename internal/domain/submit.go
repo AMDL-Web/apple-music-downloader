@@ -58,11 +58,12 @@ const (
 // invalid_configuration, unsupported_input, catalog_not_found,
 // decryptor_unavailable). The SubmitErrorCode enum in openapi.yaml lists both.
 const (
-	SubmitCodeCatalogNotFound    = "catalog_not_found"
-	SubmitCodeDuplicateInRequest = "duplicate_in_request"
-	SubmitCodeDuplicateActive    = "duplicate_active"
-	SubmitCodeQueueFull          = "queue_full"
-	SubmitCodeStoreError         = "store_error"
+	SubmitCodeCatalogNotFound           = "catalog_not_found"
+	SubmitCodeDuplicateInRequest        = "duplicate_in_request"
+	SubmitCodeDuplicateActive           = "duplicate_active"
+	SubmitCodePendingStorefrontConflict = "pending_storefront_conflict"
+	SubmitCodeQueueFull                 = "queue_full"
+	SubmitCodeStoreError                = "store_error"
 	// SubmitCodeInternalError is a validator failure that is not a request
 	// error; it is reported with SubmitServerError.
 	SubmitCodeInternalError = "internal_error"

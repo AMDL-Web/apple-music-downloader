@@ -35,8 +35,8 @@ type AlbumAdd struct {
 	// zero means manual. An existing record keeps the higher class.
 	Priority int
 	// Overrides replaces the record's overrides on a new record and on a
-	// manual add while none of its tracks is done: once one is, the record's
-	// first quality is chosen, and another quality is a slot of its own.
+	// manual add while no main slot is done and no confirmed replacement
+	// still depends on the record's settings.
 	Overrides *config.DownloadOverrides
 	// Paused sets the record's paused flag when non-nil; nil leaves an
 	// existing record's flag alone and makes a new one unpaused.
@@ -153,6 +153,23 @@ func (s *Store) AddMusicVideo(ctx context.Context, add MusicVideoAdd) (domain.Mu
 	})
 }
 
+// Resetting the last done main slot drops tracks_done to zero. Its replacement
+// still uses the saved overrides, even while claimed or outside the track list.
+const manualAddCanOverride = `tracks_done = 0 AND NOT EXISTS (
+	SELECT 1 FROM files WHERE owner_kind = ? AND owner_id = ? AND replace_pending = 1)`
+
+// ManualAddCanOverride reports whether a manual add may change the record's
+// settings. Use the upsert predicate when validating slots before the add.
+func (s *Store) ManualAddCanOverride(ctx context.Context, kind domain.ResourceKind, id string) (bool, error) {
+	table, err := recordTable(kind)
+	if err != nil {
+		return false, err
+	}
+	var allowed bool
+	err = s.readDB.QueryRowContext(ctx, `SELECT `+manualAddCanOverride+` FROM `+table+` WHERE id = ?`, string(kind), id, id).Scan(&allowed)
+	return allowed, err
+}
+
 func upsertRecord(ctx context.Context, tx *sql.Tx, kind domain.ResourceKind, id string, source domain.RecordSource,
 	priority int, overrides *config.DownloadOverrides, paused *bool, pin string, now time.Time) error {
 	if id == "" {
@@ -179,11 +196,11 @@ func upsertRecord(ctx context.Context, tx *sql.Tx, kind domain.ResourceKind, id 
 		ON CONFLICT(id) DO UPDATE SET
 			paused = CASE WHEN ? THEN excluded.paused ELSE paused END,
 			priority = MIN(priority, excluded.priority),
-			overrides = CASE WHEN ? AND tracks_done = 0 THEN excluded.overrides ELSE overrides END,
+			overrides = CASE WHEN ? AND `+manualAddCanOverride+` THEN excluded.overrides ELSE overrides END,
 			pinned_storefront = CASE WHEN excluded.pinned_storefront <> '' AND catalog_state <> 'ok' THEN excluded.pinned_storefront ELSE pinned_storefront END,
 			updated_at = excluded.updated_at`,
 		id, newPaused, priority, encoded, strings.ToLower(pin), stamp, stamp, string(kind), id, stamp,
-		paused != nil, source == domain.SourceManual)
+		paused != nil, source == domain.SourceManual, string(kind), id)
 	if err != nil {
 		return fmt.Errorf("add %s %s: %w", kind, id, err)
 	}

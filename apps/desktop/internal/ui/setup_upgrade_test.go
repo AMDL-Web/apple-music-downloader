@@ -611,7 +611,7 @@ func TestSetupUpgradeReleaseWelcomeFlow(t *testing.T) {
 			"Quick setup & upgrade notes",
 			"Remote lossless ALAC repair (optional)",
 			"Open Quality settings",
-			"Database upgraded to v21 & remote rate limit",
+			"Database upgraded to v22 & remote rate limit",
 			"Back",
 			"Open AMDL",
 		} {

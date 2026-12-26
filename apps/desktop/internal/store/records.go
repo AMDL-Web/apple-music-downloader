@@ -10,6 +10,7 @@ import (
 
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/format"
 )
@@ -592,17 +593,37 @@ func (s *Store) recordAction(ref domain.ResourceRef, act func(*client.Client) er
 // each slot's). A record with a queued or running run is refused: pause
 // it first.
 func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name string) {
+	s.ResetWithReplaceSlots(ref, songs, codecs, nil, name)
+}
+
+// ResetWithReplaceSlots is Reset with an optional confirmation set of
+// "<song_id>:<slot>" entries (replaceSlots) whose existing files the user
+// authorized overwriting. Nil keeps legacy behavior without expansion checks.
+func (s *Store) ResetWithReplaceSlots(ref domain.ResourceRef, songs, codecs []string, replaceSlots *[]string, name string) {
 	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	if c == nil {
 		return
 	}
-	r := client.RecordReset{What: "audio", Songs: songs}
+	r := client.RecordReset{What: "audio", Songs: songs, ReplaceSlots: replaceSlots}
 	if codecs != nil {
 		r.Slot, r.Codecs = domain.SlotMain, codecs
 	}
 	go func() {
 		job, err := c.ResetRecord(ctx, ref.Kind, ref.ID, r)
 		s.postEpoch(ctx, epoch, func() {
+			// An older server rejects the confirmation field. Never retry an
+			// unbounded reset, even when the confirmed set was empty.
+			var api *client.APIError
+			if r.ReplaceSlots != nil && errors.As(err, &api) {
+				switch {
+				case api.Code == "overwrite_changed":
+					s.setNoticeFormat(locales.DownloadOverwriteChanged, NoticeError)
+					return
+				case api.Code == "invalid_request" && strings.Contains(api.Message, `unknown field "replace_slots"`):
+					s.setNoticeFormat(locales.DownloadOverwriteNeedsUpgrade, NoticeError)
+					return
+				}
+			}
 			switch {
 			case err != nil:
 				s.setNotice(Reason(err), true)
@@ -679,6 +700,7 @@ type OverwriteInfo struct {
 	SampleRate   int
 	Bitrate      int
 	Slots        []client.RecordFileSlot
+	Overrides    *config.DownloadOverrides
 	Loaded       bool
 	Err          string
 }
@@ -692,11 +714,14 @@ type OverwriteSummary struct {
 	SavedCodecs       []string
 	TargetCodecs      []string
 	PlannedSlotCodecs map[string][]string
-	QualityLabel      string
-	BitDepth          int
-	SampleRate        int
-	Bitrate           int
-	Downgrade         bool
+	// ConfirmedReplace lists the exact "<song_id>:<slot>" entries counted in
+	// Files so Desktop can pass them as replace_slots on POST /reset.
+	ConfirmedReplace []string
+	QualityLabel     string
+	BitDepth         int
+	SampleRate       int
+	Bitrate          int
+	Downgrade        bool
 	// ResetConflict is true when db.ResetFiles would abort the reset
 	// transaction with db.ErrQualityPresent (0 files reset).
 	ResetConflict bool
@@ -719,6 +744,57 @@ func (s OverwriteSummary) BlocksConfirm() bool {
 	return s.ResetConflict || (s.SlotConflict && s.AllMainSlotsConflict)
 }
 
+func timePtrEqual(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+func stringSlicePtrEqual(a, b *[]string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return slices.Equal(*a, *b)
+}
+
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func stringPtrEqual(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func intPtrEqual(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func downloadOverridesEqual(a, b *config.DownloadOverrides) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return stringSlicePtrEqual(a.QualityPriority, b.QualityPriority) &&
+		boolPtrEqual(a.CodecAlternative, b.CodecAlternative) &&
+		intPtrEqual(a.ALACMaxSampleRate, b.ALACMaxSampleRate) &&
+		intPtrEqual(a.ALACMaxBitDepth, b.ALACMaxBitDepth) &&
+		stringPtrEqual(a.LosslessFormat, b.LosslessFormat) &&
+		intPtrEqual(a.FLACCompressionLevel, b.FLACCompressionLevel) &&
+		stringPtrEqual(a.MusicVideoQuality, b.MusicVideoQuality) &&
+		stringPtrEqual(a.MusicVideoCodec, b.MusicVideoCodec) &&
+		stringPtrEqual(a.MusicVideoDynamicRange, b.MusicVideoDynamicRange) &&
+		stringPtrEqual(a.MusicVideoAudio, b.MusicVideoAudio)
+}
+
 func recordFileSlotSliceEqual(a, b []client.RecordFileSlot) bool {
 	if len(a) != len(b) {
 		return false
@@ -734,6 +810,7 @@ func recordFileSlotSliceEqual(a, b []client.RecordFileSlot) bool {
 			a[i].SampleRate != b[i].SampleRate ||
 			a[i].Bitrate != b[i].Bitrate ||
 			a[i].FileSize != b[i].FileSize ||
+			!timePtrEqual(a[i].CompletedAt, b[i].CompletedAt) ||
 			!slices.Equal(a[i].QualityPriority, b[i].QualityPriority) {
 			return false
 		}
@@ -752,7 +829,8 @@ func OverwriteInfoEqual(a, b OverwriteInfo) bool {
 		a.Err == b.Err &&
 		slices.Equal(a.Samples, b.Samples) &&
 		slices.Equal(a.Codecs, b.Codecs) &&
-		recordFileSlotSliceEqual(a.Slots, b.Slots)
+		recordFileSlotSliceEqual(a.Slots, b.Slots) &&
+		downloadOverridesEqual(a.Overrides, b.Overrides)
 }
 
 // SummarizeOverwrite computes the exact set of existing on-disk files that a
@@ -760,7 +838,18 @@ func OverwriteInfoEqual(a, b OverwriteInfo) bool {
 // per-slot saved and predicted target codecs using the shared internal/format
 // algorithms executed by db.ResetFiles and media.trackRun.slotCodecs().
 func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot string, overrideCodecs, globalPriority []string, codecAlternative bool, losslessFmt string) OverwriteSummary {
-	var out OverwriteSummary
+	return SummarizeOverwriteWithOverrides(allFiles, songID, resetSlot, overrideCodecs, config.DownloadConfig{
+		QualityPriority:  globalPriority,
+		CodecAlternative: codecAlternative,
+		LosslessFormat:   losslessFmt,
+	}, nil)
+}
+
+// SummarizeOverwriteWithOverrides is SummarizeOverwrite with record-level
+// DownloadOverrides applied over base before running the shared format planner.
+func SummarizeOverwriteWithOverrides(allFiles []client.RecordFileSlot, songID, resetSlot string, overrideCodecs []string, base config.DownloadConfig, overrides *config.DownloadOverrides) OverwriteSummary {
+	eff := overrides.Apply(config.Config{Download: base}).Download
+	out := OverwriteSummary{ConfirmedReplace: make([]string, 0)}
 	var (
 		hasSpec    bool
 		specUnique = true
@@ -786,9 +875,9 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 
 	allowSkipConflicting := resetSlot == "" && len(overrideCodecs) == 0
 
-	// Phase 1: run format.PlanTrackReset across every targeted track first,
-	// mirroring db.ResetFiles's atomic transaction: if ANY track conflicts,
-	// ResetFiles aborts with ErrQualityPresent and resets 0 files.
+	// Phase 1: run format.PlanTrackResetWithConfig across every targeted track
+	// first, mirroring db.ResetFiles's atomic transaction: if ANY track
+	// conflicts, ResetFiles aborts with ErrQualityPresent and resets 0 files.
 	skipBySong := make(map[string]map[string]bool, len(songOrder))
 	trackSlotsBySong := make(map[string][]format.TrackSlot, len(songOrder))
 	for _, sid := range songOrder {
@@ -799,11 +888,13 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 				Slot:            f.Slot,
 				AudioState:      string(f.AudioState),
 				Codec:           f.Codec,
+				Path:            f.Path,
+				HasCompleted:    f.CompletedAt != nil,
 				QualityPriority: f.QualityPriority,
 				WillReset:       resetSlot == "" || resetSlot == f.Slot,
 			}
 		}
-		skip, conflict, mainTarget, conflictSlot := format.PlanTrackReset(tSlots, overrideCodecs, allowSkipConflicting)
+		skip, conflict, mainTarget, conflictSlot := format.PlanTrackResetWithConfig(tSlots, overrideCodecs, eff.QualityPriority, eff.CodecAlternative, allowSkipConflicting)
 		if conflict {
 			return OverwriteSummary{
 				ResetConflict: true,
@@ -821,10 +912,11 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 	mainConflictCount := 0
 	for _, sid := range songOrder {
 		slots := bySong[sid]
+		tSlots := trackSlotsBySong[sid]
 		skipSecondary := skipBySong[sid]
-		excludedForMain := format.SecondaryExcludedCodecs(trackSlotsBySong[sid], skipSecondary)
+		excludedForMain := format.SecondaryExcludedCodecs(tSlots, skipSecondary)
 
-		for _, f := range slots {
+		for i, f := range slots {
 			willReset := (resetSlot == "" || resetSlot == f.Slot) && !skipSecondary[f.Slot]
 			if !willReset {
 				continue
@@ -839,18 +931,18 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 					slotPrio = f.QualityPriority
 				}
 			}
-			planned, planErr := format.PlanSlotCodecs(f.Slot, slotPrio, globalPriority, codecAlternative, excludedForMain)
+			planned, planErr := format.PlanSlotCodecs(f.Slot, slotPrio, eff.QualityPriority, eff.CodecAlternative, excludedForMain)
 			if errors.Is(planErr, format.ErrSlotQualityConflict) {
 				out.SlotConflict = true
 				if f.Slot == domain.SlotMain {
 					mainConflictCount++
 				}
 				if out.ConflictCodec == "" {
-					effPrio := globalPriority
+					effPrio := eff.QualityPriority
 					if len(slotPrio) > 0 {
 						effPrio = slotPrio
 					}
-					if expanded, cerr := format.ConfiguredCodecs(effPrio, codecAlternative); cerr == nil && len(expanded) > 0 {
+					if expanded, cerr := format.ConfiguredCodecs(format.NormalizeQualityPriority(effPrio), eff.CodecAlternative); cerr == nil && len(expanded) > 0 {
 						out.ConflictCodec = expanded[0]
 					}
 				}
@@ -864,10 +956,11 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 				out.PlannedSlotCodecs[sid+"\x00"+f.Slot] = planned
 			}
 
-			if f.AudioState != domain.AudioDone && !(f.AudioState == "" && f.Path != "") {
+			if !format.SlotHasExistingFile(tSlots[i]) {
 				continue
 			}
 			out.Files++
+			out.ConfirmedReplace = append(out.ConfirmedReplace, format.SlotKey(sid, f.Slot))
 			if p := strings.TrimSpace(f.Path); p != "" && len(out.Samples) < 2 && !slices.Contains(out.Samples, p) {
 				out.Samples = append(out.Samples, p)
 			}
@@ -891,7 +984,7 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 
 			if planErr == nil && len(planned) > 0 {
 				targetTok := planned[0]
-				if targetTok == "alac" && strings.EqualFold(strings.TrimSpace(losslessFmt), "flac") {
+				if targetTok == "alac" && strings.EqualFold(strings.TrimSpace(eff.LosslessFormat), "flac") {
 					targetTok = "flac"
 				}
 				if !slices.Contains(out.TargetCodecs, targetTok) {
@@ -916,8 +1009,8 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 	return out
 }
 
-func overwriteInfoFromSlots(files []client.RecordFileSlot, songID string) OverwriteInfo {
-	sum := SummarizeOverwrite(files, songID, "", nil, nil, true, "")
+func overwriteInfoFromSlots(files []client.RecordFileSlot, overrides *config.DownloadOverrides, songID string) OverwriteInfo {
+	sum := SummarizeOverwriteWithOverrides(files, songID, "", nil, config.DownloadConfig{CodecAlternative: true}, overrides)
 	return OverwriteInfo{
 		Files:        sum.Files,
 		Samples:      sum.Samples,
@@ -927,6 +1020,7 @@ func overwriteInfoFromSlots(files []client.RecordFileSlot, songID string) Overwr
 		SampleRate:   sum.SampleRate,
 		Bitrate:      sum.Bitrate,
 		Slots:        slices.Clone(files),
+		Overrides:    overrides,
 		Loaded:       true,
 	}
 }
@@ -941,7 +1035,7 @@ func (s *Store) LocalOverwrite(ref domain.ResourceRef, songID string) OverwriteI
 		return OverwriteInfo{}
 	}
 	if p := &s.Search.Album; p.ID == ref.ID && p.Kind() == ref.Kind && p.Run.OK && len(p.Run.AllFiles) > 0 {
-		info := overwriteInfoFromSlots(p.Run.AllFiles, songID)
+		info := overwriteInfoFromSlots(p.Run.AllFiles, nil, songID)
 		info.Loaded = s.client == nil
 		return info
 	}
@@ -1058,7 +1152,7 @@ func (s *Store) InspectOverwriteFresh(ref domain.ResourceRef, songID string, for
 				done(OverwriteInfo{Loaded: false, Err: Reason(err)})
 				return
 			}
-			done(overwriteInfoFromSlots(files.Files, songID))
+			done(overwriteInfoFromSlots(files.Files, files.Overrides, songID))
 		})
 	}()
 }

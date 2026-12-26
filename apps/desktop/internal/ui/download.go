@@ -211,7 +211,14 @@ func (a *App) start(d *downloadAsk) {
 	if d.hit.Type == "song" {
 		songs = []string{d.hit.ID}
 	}
-	s.Reset(ref, songs, d.codecOrder(), hitName(d.hit))
+	var replaceSlots *[]string
+	if d.overwriteSig != nil {
+		if ov := d.overwriteSig.Peek(); ov.Loaded && ov.Err == "" {
+			confirmed := a.downloadConfirmedReplaceSlots(d, ov, d.codec)
+			replaceSlots = &confirmed
+		}
+	}
+	s.ResetWithReplaceSlots(ref, songs, d.codecOrder(), replaceSlots, hitName(d.hit))
 }
 
 // downloadSheet asks what download waits on: its quality, or whether to
@@ -350,6 +357,16 @@ func (a *App) downloadSheet() {
 	})
 }
 
+func (d *downloadAsk) baseCodecConfig() config.DownloadConfig {
+	return config.DownloadConfig{
+		QualityPriority:   d.priority,
+		CodecAlternative:  d.codecAlt,
+		LosslessFormat:    d.losslessFmt,
+		MusicVideoQuality: d.mvQuality,
+		MusicVideoCodec:   d.mvCodec,
+	}
+}
+
 func (a *App) downloadOverwritePlan(d *downloadAsk, ov store.OverwriteInfo, codecIdx int) (store.OverwriteSummary, bool) {
 	if len(ov.Slots) == 0 || d.hit.Type == "music-video" {
 		return store.OverwriteSummary{}, false
@@ -359,7 +376,35 @@ func (a *App) downloadOverwritePlan(d *downloadAsk, ov store.OverwriteInfo, code
 	if overrideCodecs != nil {
 		resetSlot = domain.SlotMain
 	}
-	return store.SummarizeOverwrite(ov.Slots, d.songID, resetSlot, overrideCodecs, d.priority, d.codecAlt, d.losslessFmt), true
+	return store.SummarizeOverwriteWithOverrides(ov.Slots, d.songID, resetSlot, overrideCodecs, d.baseCodecConfig(), ov.Overrides), true
+}
+
+func (a *App) downloadConfirmedReplaceSlots(d *downloadAsk, ov store.OverwriteInfo, codecIdx int) []string {
+	if sum, ok := a.downloadOverwritePlan(d, ov, codecIdx); ok {
+		if sum.ConfirmedReplace == nil {
+			return []string{}
+		}
+		return slices.Clone(sum.ConfirmedReplace)
+	}
+	confirmed := make([]string, 0, len(ov.Slots))
+	for _, f := range ov.Slots {
+		if d.songID != "" && f.SongID != d.songID {
+			continue
+		}
+		slot := f.Slot
+		if slot == "" {
+			slot = domain.SlotMain
+		}
+		if format.SlotHasExistingFile(format.TrackSlot{
+			Slot:         slot,
+			AudioState:   string(f.AudioState),
+			Path:         f.Path,
+			HasCompleted: f.CompletedAt != nil,
+		}) {
+			confirmed = append(confirmed, format.SlotKey(f.SongID, slot))
+		}
+	}
+	return confirmed
 }
 
 func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int]) {
@@ -413,7 +458,7 @@ func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int])
 			}
 		}
 		saved := a.formatOverwriteSaved(d, ov)
-		target, targetRaw := formatOverwriteTarget(d, codecIdx)
+		target, targetRaw := formatOverwriteTarget(d, ov, codecIdx)
 		return ovKey{
 			loaded:    true,
 			files:     ov.Files,
@@ -618,34 +663,35 @@ func (a *App) formatOverwriteSaved(d *downloadAsk, ov store.OverwriteInfo) strin
 	return a.formatOverwriteCodecs(ov.Codecs, ov.BitDepth, ov.SampleRate, ov.Bitrate)
 }
 
-func formatOverwriteTarget(d *downloadAsk, codecIdx int) (label, raw string) {
+func formatOverwriteTarget(d *downloadAsk, ov store.OverwriteInfo, codecIdx int) (label, raw string) {
+	eff := ov.Overrides.Apply(config.Config{Download: d.baseCodecConfig()}).Download
 	if d.hit.Type == "music-video" {
 		var q, c string
-		if v := strings.TrimSpace(d.mvQuality); v != "" && !strings.EqualFold(v, "best") && !strings.EqualFold(v, "auto") {
+		if v := strings.TrimSpace(eff.MusicVideoQuality); v != "" && !strings.EqualFold(v, "best") && !strings.EqualFold(v, "auto") {
 			q = v
 		}
-		switch strings.ToLower(strings.TrimSpace(d.mvCodec)) {
+		switch strings.ToLower(strings.TrimSpace(eff.MusicVideoCodec)) {
 		case "hevc", "h265":
 			c, raw = "HEVC", "hevc"
 		case "avc", "h264":
 			c, raw = "H.264", "avc"
 		case "auto", "":
 		default:
-			c, raw = strings.ToUpper(d.mvCodec), strings.ToLower(d.mvCodec)
+			c, raw = strings.ToUpper(eff.MusicVideoCodec), strings.ToLower(eff.MusicVideoCodec)
 		}
 		return videoFacts(q, c), raw
 	}
 	var tok string
 	if len(d.codecs) > 0 && codecIdx >= 0 && codecIdx < len(d.codecs) {
 		tok = d.codecs[codecIdx]
-	} else if len(d.priority) > 0 {
-		tok = d.priority[0]
+	} else if len(eff.QualityPriority) > 0 {
+		tok = eff.QualityPriority[0]
 	}
 	if tok == "" {
 		return "", ""
 	}
 	low := strings.ToLower(strings.TrimSpace(tok))
-	if low == "alac" && strings.EqualFold(d.losslessFmt, "flac") {
+	if low == "alac" && strings.EqualFold(eff.LosslessFormat, "flac") {
 		return locales.CodecName("flac"), "flac"
 	}
 	return downloadTargetCodecName(low), low

@@ -1732,3 +1732,327 @@ func TestRecoverUnfinishedClaimAndDisplayOrderAgreement(t *testing.T) {
 		t.Fatalf("display order after RecoverUnfinished = %v, want %v", display, want)
 	}
 }
+
+func TestFullCapacityFrontIntentPreservedAcrossResumeRetryAndCancellations(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "full-capacity-front.db")
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.Default())
+	ctx := context.Background()
+	base := time.Now().UTC().Add(-time.Hour)
+
+	if m.capacity != queueCapacity || queueCapacity != 256 {
+		t.Fatalf("default capacity = %d (const %d), want 256", m.capacity, queueCapacity)
+	}
+
+	// Fill queue to exact default capacity (256 queued backlog jobs).
+	backlogIDs := make([]string, 0, queueCapacity)
+	for i := range queueCapacity {
+		res := m.SubmitBatch(ctx, []string{fmt.Sprintf("album|us|backlog-%03d", i)}, nil)
+		if res.Accepted != 1 || res.Results[0].Job == nil {
+			t.Fatalf("seed backlog-%03d: %+v", i, res)
+		}
+		backlogIDs = append(backlogIDs, res.Results[0].Job.ID)
+	}
+	if got := m.QueueStats().QueueDepth; got != queueCapacity {
+		t.Fatalf("initial QueueDepth = %d, want %d", got, queueCapacity)
+	}
+
+	// Seed older eligible overflow albums (earlier added_at than our targets) so
+	// ListEligibleRecords would pick them first if front intent were lost.
+	for i := range 3 {
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{
+			ID: fmt.Sprintf("overflow-old-%d", i), WantedAll: true,
+			Source: domain.SourceManual, Priority: domain.PriorityManual,
+			Now: base.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Seed a paused album and a failed album (with newer added_at than overflow-old-*).
+	pausedTrue := true
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{
+		ID: "paused-at-256", WantedAll: true, Source: domain.SourceManual,
+		Priority: domain.PriorityManual, Paused: &pausedTrue, Now: base.Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{
+		ID: "failed-at-256", WantedAll: true, Source: domain.SourceManual,
+		Priority: domain.PriorityManual, Now: base.Add(11 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	failedJob := domain.Job{
+		ID: "job-failed-at-256", Input: "album|us|failed-at-256", Type: "album", Storefront: "us",
+		Status: domain.JobFailed, ResourceKind: domain.ResourceAlbum, ResourceID: "failed-at-256",
+		CreatedAt: base.Add(11 * time.Minute), UpdatedAt: base.Add(11 * time.Minute),
+	}
+	if err := store.CreateJob(ctx, failedJob); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Resume paused album while queue is at 256/256 -> capacity must NOT be relaxed.
+	if err := m.Resume(ctx, domain.ResourceAlbum, "paused-at-256"); err != nil {
+		t.Fatalf("Resume at 256 capacity: %v", err)
+	}
+	if got := m.QueueStats().QueueDepth; got != queueCapacity {
+		t.Fatalf("QueueDepth after Resume at full = %d, want %d (must not relax capacity)", got, queueCapacity)
+	}
+	if _, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "paused-at-256"); err != nil || found {
+		t.Fatalf("paused-at-256 unexpectedly got active run before slot freed: found=%v err=%v", found, err)
+	}
+
+	// Release 1 slot -> picker must admit paused-at-256 at 1/256 with PriorityNow (not 256/256, not overflow-old-0).
+	if err := m.Cancel(ctx, backlogIDs[len(backlogIDs)-1]); err != nil {
+		t.Fatalf("Cancel backlog tail: %v", err)
+	}
+	backlogIDs = backlogIDs[:len(backlogIDs)-1]
+	m.pickOnce(ctx)
+
+	resumedID, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "paused-at-256")
+	if err != nil || !found {
+		t.Fatalf("paused-at-256 not picked after freeing 1 slot: found=%v err=%v", found, err)
+	}
+	resumedJob, err := store.GetJob(ctx, resumedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumedJob.Priority != domain.PriorityNow {
+		t.Fatalf("picked resumed job priority = %d, want PriorityNow (%d)", resumedJob.Priority, domain.PriorityNow)
+	}
+	if got := m.QueueStats().QueueDepth; got != queueCapacity {
+		t.Fatalf("QueueDepth after picker refill = %d, want %d", got, queueCapacity)
+	}
+	claim, err := store.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claim) != queueCapacity || claim[0] != resumedID {
+		t.Fatalf("claim[0] = %q (len=%d), want %q at 1/256", claim[0], len(claim), resumedID)
+	}
+	listed, _, err := store.ListJobs(ctx, db.JobListFilter{
+		Statuses: []domain.JobStatus{domain.JobQueued}, Sort: db.JobListSortQueueOrder, Order: db.JobListOrderAsc, Limit: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) == 0 || listed[0].ID != resumedID {
+		t.Fatalf("display[0] = %+v, want %q at 1/256", listed, resumedID)
+	}
+
+	// 2. Retry failed album while queue is at 256/256 -> release 1 slot -> lands at 1/256 ahead of earlier resumed job.
+	retryRes, err := m.RetryRun(ctx, failedJob.ID)
+	if err != nil || retryRes.Job != nil {
+		t.Fatalf("RetryRun at full = (%+v, %v), want deferred nil job", retryRes, err)
+	}
+	if err := m.Cancel(ctx, backlogIDs[len(backlogIDs)-1]); err != nil {
+		t.Fatal(err)
+	}
+	backlogIDs = backlogIDs[:len(backlogIDs)-1]
+	m.pickOnce(ctx)
+
+	retriedID, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "failed-at-256")
+	if err != nil || !found {
+		t.Fatalf("failed-at-256 not picked after freeing 1 slot: found=%v err=%v", found, err)
+	}
+	retriedJob, err := store.GetJob(ctx, retriedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retriedJob.Priority != domain.PriorityNow || retriedJob.Trigger != domain.TriggerReset {
+		t.Fatalf("retried job = priority:%d trigger:%s, want PriorityNow + reset", retriedJob.Priority, retriedJob.Trigger)
+	}
+	claim, err = store.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claim) != queueCapacity || claim[0] != retriedID || claim[1] != resumedID {
+		t.Fatalf("claim[:2] = %v (len=%d), want [%s %s]", claim[:2], len(claim), retriedID, resumedID)
+	}
+
+	// 3. Multiple deferred front intents (A then B) -> LIFO head order ([B, A, ...]) across 1-by-1 slot release.
+	for _, id := range []string{"lifo-a", "lifo-b"} {
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{
+			ID: id, WantedAll: true, Source: domain.SourceManual, Paused: &pausedTrue, Now: base.Add(12 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Resume(ctx, domain.ResourceAlbum, "lifo-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.DownloadRecord(ctx, RecordDownload{Kind: domain.ResourceAlbum, ID: "lifo-b", Now: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Release 1st slot -> lifo-b (most recent) lands at 1/256.
+	if err := m.Cancel(ctx, backlogIDs[len(backlogIDs)-1]); err != nil {
+		t.Fatal(err)
+	}
+	backlogIDs = backlogIDs[:len(backlogIDs)-1]
+	m.pickOnce(ctx)
+	lifoBID, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "lifo-b")
+	if err != nil || !found {
+		t.Fatalf("lifo-b not picked first: found=%v err=%v", found, err)
+	}
+	if _, foundA, _ := store.ActiveRunID(ctx, domain.ResourceAlbum, "lifo-a"); foundA {
+		t.Fatalf("lifo-a should still wait while queue is back at 256")
+	}
+	// Release 2nd slot -> lifo-a lands at 2/256 right behind lifo-b and ahead of retried/resumed/backlog.
+	if err := m.Cancel(ctx, backlogIDs[len(backlogIDs)-1]); err != nil {
+		t.Fatal(err)
+	}
+	backlogIDs = backlogIDs[:len(backlogIDs)-1]
+	m.pickOnce(ctx)
+	lifoAID, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "lifo-a")
+	if err != nil || !found {
+		t.Fatalf("lifo-a not picked on second slot: found=%v err=%v", found, err)
+	}
+	claim, err = store.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHead := []string{lifoBID, lifoAID, retriedID, resumedID}
+	if !slices.Equal(claim[:4], wantHead) {
+		t.Fatalf("LIFO claim[:4] = %v, want %v", claim[:4], wantHead)
+	}
+
+	// 4. Cancellation handling: Pause and Delete (including subsequent normal re-add) clear front intent.
+	for _, id := range []string{"cancel-pause", "cancel-pause-readd", "cancel-del", "cancel-del-readd"} {
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{
+			ID: id, WantedAll: true, Source: domain.SourceManual, Paused: &pausedTrue, Now: base.Add(15 * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Resume(ctx, domain.ResourceAlbum, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Pause(ctx, domain.ResourceAlbum, "cancel-pause"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Pause(ctx, domain.ResourceAlbum, "cancel-pause-readd"); err != nil {
+		t.Fatal(err)
+	}
+	_ = m.SubmitBatch(ctx, []string{"album|us|cancel-pause-readd"}, nil)
+	if err := m.DeleteRecord(ctx, domain.ResourceAlbum, "cancel-del"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteRecord(ctx, domain.ResourceAlbum, "cancel-del-readd"); err != nil {
+		t.Fatal(err)
+	}
+	_ = m.SubmitBatch(ctx, []string{"album|us|cancel-del-readd"}, nil)
+
+	// Release 1 slot -> none of the 4 cancelled records may jump to front; normal overflow-old-0 takes the tail slot.
+	if err := m.Cancel(ctx, backlogIDs[len(backlogIDs)-1]); err != nil {
+		t.Fatal(err)
+	}
+	m.pickOnce(ctx)
+	for _, id := range []string{"cancel-pause", "cancel-pause-readd", "cancel-del", "cancel-del-readd"} {
+		if _, found, _ := store.ActiveRunID(ctx, domain.ResourceAlbum, id); found {
+			t.Fatalf("cancelled record %q unexpectedly admitted ahead of normal overflow", id)
+		}
+	}
+	ov0ID, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "overflow-old-0")
+	if err != nil || !found {
+		t.Fatalf("normal overflow-old-0 not picked after front intents cancelled: found=%v err=%v", found, err)
+	}
+	ov0Job, err := store.GetJob(ctx, ov0ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov0Job.Priority != domain.PriorityManual {
+		t.Fatalf("normal overflow-old-0 priority = %d, want PriorityManual", ov0Job.Priority)
+	}
+	claim, err = store.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim[len(claim)-1] != ov0ID || !slices.Equal(claim[:4], wantHead) {
+		t.Fatalf("normal overflow disturbed order: head=%v tail=%s (want tail=%s)", claim[:4], claim[len(claim)-1], ov0ID)
+	}
+
+	// 5. Restart recovery preserves admitted PriorityNow head order and backlog order.
+	wantAll := append([]string(nil), claim...)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store2, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store2.Close() })
+	m2 := NewManager(store2, events.NewHub(), keyedProcessor{}, 1, slog.Default())
+	if recovered, err := m2.RecoverUnfinished(ctx); err != nil || recovered != queueCapacity {
+		t.Fatalf("RecoverUnfinished = (%d, %v), want (%d, nil)", recovered, err, queueCapacity)
+	}
+	gotAfterRestart, err := store2.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(gotAfterRestart, wantAll) {
+		t.Fatalf("claim order after restart differed: head=%v wantHead=%v", gotAfterRestart[:4], wantAll[:4])
+	}
+}
+
+func TestFullCapacityDirectSingleTargetLandsFirstAndReResumeAfterPauseWorks(t *testing.T) {
+	t.Parallel()
+	store := dbtest.Open(t)
+	m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.Default())
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Fill to default 256 capacity with no competing overflow records.
+	backlog := make([]string, 0, queueCapacity)
+	for i := range queueCapacity {
+		res := m.SubmitBatch(ctx, []string{fmt.Sprintf("album|us|b-%03d", i)}, nil)
+		if res.Accepted != 1 || res.Results[0].Job == nil {
+			t.Fatalf("seed b-%03d: %+v", i, res)
+		}
+		backlog = append(backlog, res.Results[0].Job.ID)
+	}
+	pausedTrue := true
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{
+		ID: "solo-paused", WantedAll: true, Source: domain.SourceManual, Paused: &pausedTrue, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Resume -> Pause -> Resume while still full must keep the refreshed front intent.
+	if err := m.Resume(ctx, domain.ResourceAlbum, "solo-paused"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Pause(ctx, domain.ResourceAlbum, "solo-paused"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Resume(ctx, domain.ResourceAlbum, "solo-paused"); err != nil {
+		t.Fatal(err)
+	}
+	// Release 1 slot -> picker must place solo-paused at 1/256 (not 256/256).
+	if err := m.Cancel(ctx, backlog[len(backlog)-1]); err != nil {
+		t.Fatal(err)
+	}
+	m.pickOnce(ctx)
+
+	runID, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "solo-paused")
+	if err != nil || !found {
+		t.Fatalf("solo-paused not picked: found=%v err=%v", found, err)
+	}
+	claim, err := store.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claim) != queueCapacity || claim[0] != runID {
+		t.Fatalf("solo-paused placed at %d/%d (claim[0]=%q), want 1/256 (%q)", slices.Index(claim, runID)+1, len(claim), claim[0], runID)
+	}
+	job, err := store.GetJob(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Priority != domain.PriorityNow {
+		t.Fatalf("solo-paused priority = %d, want PriorityNow", job.Priority)
+	}
+}

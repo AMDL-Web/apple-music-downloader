@@ -466,7 +466,7 @@ func (a *App) setupWelcomePipelineBody() {
 
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(adaptiveInk.Line))
 
-				// 3. Automatic SQLite v21 upgrade & remote backend rate-limit note
+				// 3. Automatic SQLite v22 upgrade & remote backend rate-limit note
 				upgradeAiryFactListCompact([]upgradeAiryFact{
 					{
 						Icon:  icDisk,

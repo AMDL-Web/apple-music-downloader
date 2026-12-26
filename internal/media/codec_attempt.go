@@ -239,8 +239,10 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 	// template on playlists/stations where early placement skip did not run)
 	// and an existing file would be adopted, check disk BEFORE requesting the
 	// device manifest (/m3u8) or HLS playlists.
-	if !r.target.replace && !d.cfg.Download.OverwriteExisting &&
-		(r.target.fixedPath != "" || (!r.target.extra && !fileNamesQuality(pathPattern(d.cfg, r.target.collectionType)))) {
+	canAdopt := !r.target.replace && !d.cfg.Download.OverwriteExisting
+	pattern := pathPattern(d.cfg, r.target.collectionType)
+	pathKnown := r.target.fixedPath != "" || (!r.target.extra && !pathNamesQuality(pattern))
+	if canAdopt && pathKnown {
 		prePath := r.target.outputPath(d.cfg, r.song, attempt.codec, "")
 		if _, exists := r.media.statOutput(prePath); exists {
 			prevCodec := item.Codec
@@ -255,8 +257,12 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 			item.Codec = prevCodec
 		}
 	}
-	preDir := filepath.Dir(r.target.outputPath(d.cfg, r.song, attempt.codec, ""))
-	if checker, ok := r.media.(outputDirChecker); ok {
+	// A quality-specific path can resolve to an existing file or a different
+	// directory. Even an explicit overwrite must check the actual directory.
+	// For unresolved paths the check below claimOutput still precedes transfer.
+	var preDir string
+	if checker, ok := r.media.(outputDirChecker); ok && (pathKnown || (!canAdopt && !pathNamesQuality(filepath.Dir(pattern)))) {
+		preDir = filepath.Dir(r.target.outputPath(d.cfg, r.song, attempt.codec, ""))
 		if err := checker.checkOutputDir(preDir); err != nil {
 			return err
 		}

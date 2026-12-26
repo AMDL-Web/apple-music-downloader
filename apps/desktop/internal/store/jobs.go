@@ -38,7 +38,15 @@ type Job struct {
 	// active run while preventing snapshot replays of historical failed runs
 	// from hijacking the preview.
 	PreviewPromoting bool
-	Hooks            []domain.HookState
+	// PreviewAccount holds the Apple Library account selected when opening an
+	// MV preview from the Library screen so playback from the preview carries
+	// that exact account without putting account identifiers into shareable URLs.
+	PreviewAccount string
+	// PreviewDBEpoch records s.dbEpoch when this synthetic preview was created
+	// so stale preview state (including PreviewAccount) is never reused across
+	// database replacements or reconnects.
+	PreviewDBEpoch uint64
+	Hooks          []domain.HookState
 	// Activity is what happened to the job, newest first, from its events.
 	Activity []Activity
 	// Stages is how far the job's tracks have come on average, and Progress
@@ -504,6 +512,9 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 			delete(s.histories, id)
 		}
 		clear(s.tracksRead)
+		clear(s.notified)
+		s.batch = downloadBatch{}
+		s.notifyBatch = notifyBatch{}
 		s.Queue.countBusy, s.Queue.countAgain = false, false
 		for t := range s.Queue.tabs {
 			s.Queue.tabs[t].busy = false
@@ -616,7 +627,7 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		s.Library.songReading = nil
 		s.move = nil
 		s.submittedBeforeSnap = nil
-		s.markDirty(DirtySearch | DirtyArtist | DirtyAlbum | DirtyOmni | DirtyLibrary)
+		s.markDirty(DirtySearch | DirtyArtist | DirtyAlbum | DirtyOmni | DirtyLibrary | DirtyActivity)
 	} else if !enforceCursor {
 		s.clearDeletedJobs()
 	}
@@ -627,7 +638,10 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	keep := map[string]*Job{}
 	s.Jobs = s.Jobs[:0]
 	for _, dj := range l.Downloads {
-		j := s.byID[dj.ID]
+		var j *Job
+		if !allowCursorReset {
+			j = s.byID[dj.ID]
+		}
 		if j == nil {
 			j = &Job{}
 		} else if preserveNewer && j.stateCursor > l.EventCursor {
@@ -645,10 +659,6 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		j.seq = s.nextSeq
 		s.nextSeq++
 		j.stateCursor = l.EventCursor
-		if allowCursorReset {
-			j.snapshotCursor = 0
-			j.itemsCursor = 0
-		}
 		j.saveTerminalCounts(dj)
 		s.pruneStaleTerminalItems(j, dj)
 		j.recompute(s.now())
@@ -707,22 +717,19 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	if s.DetailID != "" && keep[s.DetailID] == nil {
 		if cur := s.byID[s.DetailID]; cur != nil {
 			if cur.PreviewOnly {
-				if cur.PreviewPromoting {
-					if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil && !real.Status.IsTerminal() {
-						promotedDetail = real
-					} else {
-						keep[s.DetailID] = cur
-					}
-				} else {
-					keep[s.DetailID] = cur
+				// promoteRecordDetail checks the download intent in the new
+				// index before handing the preview over to the real run.
+				keep[s.DetailID] = cur
+				if cur.PreviewPromoting && cur.PreviewDBEpoch == s.dbEpoch {
+					promotedDetail = s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID})
 				}
 			} else if cur.RecordOnly {
 				if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
 					promotedDetail = real
-				} else {
+				} else if !allowCursorReset {
 					keep[s.DetailID] = cur
 				}
-			} else if truncated {
+			} else if truncated && !allowCursorReset {
 				// Paginated snapshots only hold SnapshotLimit (200) runs; absence
 				// from a truncated window does not prove the open detail was deleted.
 				keep[s.DetailID] = cur
@@ -752,7 +759,7 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
 	if promotedDetail != nil {
 		s.promoteRecordDetail(promotedDetail)
-	} else if s.DetailID != "" && keep[s.DetailID] == nil && !truncated {
+	} else if s.DetailID != "" && keep[s.DetailID] == nil && (!truncated || allowCursorReset) {
 		oldDetailID := s.DetailID
 		s.DetailID = ""
 		if cancel := s.followers[oldDetailID]; cancel != nil {
@@ -770,6 +777,11 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	s.markDirty(DirtyJobStatus)
 	s.bumpAllRecordsChange()
 	s.bumpJobs()
+	if allowCursorReset && s.DetailID != "" {
+		if detail := keep[s.DetailID]; detail != nil && !detail.RecordOnly {
+			s.follow(detail, true)
+		}
+	}
 	for _, j := range s.Jobs {
 		if j.Status == domain.JobRunning {
 			s.follow(j, false)
@@ -1040,7 +1052,7 @@ func (s *Store) promoteRecordDetail(j *Job) bool {
 	if j.ResourceKind == domain.ResourceMusicVideo {
 		prevID := videoPreviewJobID(j.ResourceID)
 		if s.DetailID == prevID {
-			if prev := s.byID[prevID]; prev != nil && prev.PreviewPromoting && !j.Status.IsTerminal() {
+			if prev := s.byID[prevID]; prev != nil && prev.PreviewPromoting && prev.PreviewDBEpoch == s.dbEpoch && !j.Status.IsTerminal() {
 				delete(s.byID, prevID)
 				s.OpenDetail(j.ID)
 				return true
@@ -1198,16 +1210,22 @@ func (s *Store) acceptJobSince(j domain.Job, sinceDelSeq uint64) (*Job, bool) {
 // start or for an older job outside the snapshot window). Returns false without
 // calling then if the store has no client yet.
 func (s *Store) LoadJob(id string, then func(found bool)) bool {
-	if id == "" {
+	return s.loadJob(id, func(j *Job, _ error) {
 		if then != nil {
-			then(false)
+			then(j != nil)
 		}
+	})
+}
+
+// loadJob gives route and queue callers the same snapshot and epoch checks.
+// Only the queue owns paginated rows and reports a failed fetch to the user.
+func (s *Store) loadJob(id string, then func(*Job, error)) bool {
+	if id == "" || s.isJobDeleted(id) {
+		then(nil, nil)
 		return true
 	}
-	if s.byID[id] != nil {
-		if then != nil {
-			then(true)
-		}
+	if j := s.Job(id); j != nil {
+		then(j, nil)
 		return true
 	}
 	if s.client == nil || s.ctx == nil {
@@ -1217,25 +1235,16 @@ func (s *Store) LoadJob(id string, then func(found bool)) bool {
 	go func() {
 		d, err := c.Download(ctx, id)
 		s.post(func() {
-			if ctx.Err() != nil || s.dbEpoch != epoch {
-				// Old DB or connection was replaced: never apply stale job data,
-				// but still settle the caller's pending async route state.
-				if then != nil {
-					s.runObserved(func() { then(false) })
-				}
-				return
-			}
 			s.runObserved(func() {
-				if err != nil || d.Job.ID == "" {
-					if then != nil {
-						then(s.byID[id] != nil)
-					}
+				// Always settle a pending route, even after the DB or connection changes.
+				if ctx.Err() != nil || s.dbEpoch != epoch {
+					then(nil, nil)
 					return
 				}
-				s.applyDetailFrom(id, d, snapSeq)
-				if then != nil {
-					then(s.byID[id] != nil)
+				if err == nil && d.Job.ID == id {
+					s.applyDetailFrom(id, d, snapSeq)
 				}
+				then(s.Job(id), err)
 			})
 		})
 	}()

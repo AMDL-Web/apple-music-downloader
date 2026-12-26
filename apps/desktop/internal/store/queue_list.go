@@ -6,8 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -905,11 +908,19 @@ func (s *Store) clearVideoPreviewPromoting(id string) {
 // preview detail screen with online playback and an explicit Download button
 // without starting a download silently.
 func (s *Store) OpenVideoPreview(h client.SearchHit) *Job {
+	return s.OpenVideoPreviewFor(h, "")
+}
+
+// OpenVideoPreviewFor is OpenVideoPreview scoped to an optional Apple Library
+// account (for example when opening a Library MV card while two accounts share
+// the same storefront).
+func (s *Store) OpenVideoPreviewFor(h client.SearchHit, account string) *Job {
 	if h.ID == "" {
 		return nil
 	}
+	account = strings.TrimSpace(account)
 	synID := videoPreviewJobID(h.ID)
-	sf := cmp.Or(LinkStorefront(h.URL), s.SearchRegion())
+	sf := cmp.Or(LinkStorefront(h.URL), s.PlaybackStorefront(h.URL, account), s.SearchRegion())
 	link := h.URL
 	if link == "" {
 		link = "https://music.apple.com/" + cmp.Or(sf, "us") + "/music-video/" + h.ID
@@ -953,12 +964,89 @@ func (s *Store) OpenVideoPreview(h client.SearchHit) *Job {
 			OwnerKind:  domain.ResourceMusicVideo,
 			OwnerID:    h.ID,
 		}},
-		RecordOnly:  true,
-		PreviewOnly: true,
+		RecordOnly:     true,
+		PreviewOnly:    true,
+		PreviewAccount: account,
+		PreviewDBEpoch: s.dbEpoch,
+	}
+	// The submit may still be in flight when returning to this preview.
+	// Only the live store knows if it failed while the page was closed.
+	if prev := s.byID[synID]; prev != nil && prev.PreviewPromoting &&
+		prev.PreviewDBEpoch == s.dbEpoch && prev.PreviewAccount == account && prev.Storefront == sf {
+		j.PreviewPromoting = true
 	}
 	s.byID[synID] = j
 	s.markDirty(DirtyJobs | DirtyJobStatus)
 	return j
+}
+
+// LoadVideoPreview resolves catalog metadata for a music-video preview route
+// via POST /api/v1/lookup without creating a download job or mutating s.byID
+// until the caller accepts the result. Returns false without invoking then if
+// the store has no connected client yet.
+func (s *Store) LoadVideoPreview(storefront, id string, then func(hit client.SearchHit, found bool)) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		if then != nil {
+			then(client.SearchHit{}, false)
+		}
+		return true
+	}
+	if s.client == nil || s.ctx == nil {
+		return false
+	}
+	sf := strings.ToLower(strings.TrimSpace(storefront))
+	lookupSF := cmp.Or(sf, strings.ToLower(strings.TrimSpace(s.SearchRegion())), "us")
+	link := "https://music.apple.com/" + lookupSF + "/music-video/" + id
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
+	go func() {
+		lk, err := c.Lookup(ctx, link)
+		s.post(func() {
+			if ctx.Err() != nil || s.dbEpoch != epoch {
+				if then != nil {
+					s.runObserved(func() { then(client.SearchHit{}, false) })
+				}
+				return
+			}
+			s.runObserved(func() {
+				if err != nil || lk.Type != "music-video" || strings.TrimSpace(lk.ID) == "" {
+					if then != nil {
+						then(client.SearchHit{}, false)
+					}
+					return
+				}
+				resolvedSF := cmp.Or(strings.ToLower(strings.TrimSpace(lk.Storefront)), LinkStorefront(lk.Input), sf, strings.ToLower(strings.TrimSpace(s.SearchRegion())))
+				hitURL := strings.TrimSpace(lk.Input)
+				if hitURL == "" || (resolvedSF != "" && LinkStorefront(hitURL) != resolvedSF) {
+					hitURL = "https://music.apple.com/" + cmp.Or(resolvedSF, "us") + "/music-video/" + lk.ID
+				}
+				hit := client.SearchHit{
+					Type:              "music-video",
+					ID:                lk.ID,
+					Name:              lk.Title,
+					ArtistName:        lk.ArtistName,
+					ArtistID:          cmp.Or(lk.ArtistID, ampapi.ArtistIDFromURL(lk.ArtistURL)),
+					AlbumName:         lk.AlbumName,
+					URL:               hitURL,
+					ArtworkURL:        lk.ArtworkURL,
+					ArtworkBgColor:    lk.ArtworkBgColor,
+					ArtworkTextColor1: lk.ArtworkTextColor1,
+					ArtworkTextColor2: lk.ArtworkTextColor2,
+					ArtworkTextColor3: lk.ArtworkTextColor3,
+					ArtworkTextColor4: lk.ArtworkTextColor4,
+					ReleaseDate:       lk.ReleaseDate,
+					Genre:             lk.Genre,
+					DurationMS:        lk.DurationMS,
+					ContentRating:     lk.ContentRating,
+					Resource:          lk.Resource,
+				}
+				if then != nil {
+					then(hit, true)
+				}
+			})
+		})
+	}()
+	return true
 }
 
 func recordMatchesCachedRun(r *Record, j *Job) bool {
@@ -968,11 +1056,11 @@ func recordMatchesCachedRun(r *Record, j *Job) bool {
 	if !j.Status.IsTerminal() {
 		return true
 	}
-	if pausedOf(*r) && j.Status != domain.JobCancelled {
-		return false
-	}
-	if r.TracksFailed+r.TracksGivenUp > 0 && j.Status != domain.JobFailed {
-		return false
+	switch {
+	case pausedOf(*r):
+		return j.Status == domain.JobCancelled
+	case r.TracksFailed+r.TracksGivenUp > 0:
+		return j.Status == domain.JobFailed
 	}
 	return true
 }
@@ -1231,6 +1319,11 @@ func (s *Store) LoadRecordRun(r *Record, done func(*Job)) {
 		}
 		return
 	}
+	if j != nil && id != "" {
+		// Cached explicit ID (such as a stale ActiveJobID or older VideoFile.LastJobID)
+		// no longer matches the record's current state; query the latest run instead.
+		id = ""
+	}
 	if ref.Kind == "" || ref.ID == "" {
 		return
 	}
@@ -1256,39 +1349,42 @@ func (s *Store) LoadRecordRun(r *Record, done func(*Job)) {
 		if id != "" {
 			d, err := c.Download(ctx, id)
 			if err == nil {
-				s.postIf(ctx, func() {
-					if s.dbEpoch != epoch {
+				if recordMatchesCachedRun(&recCopy, &Job{Job: d.Job}) {
+					s.postIf(ctx, func() {
+						if s.dbEpoch != epoch {
+							if done != nil {
+								done(nil)
+							}
+							return
+						}
+						s.applyDetailFrom(id, d, startedSnapSeq)
+						if got := s.Job(id); got != nil && recordMatchesCachedRun(&recCopy, got) {
+							if done != nil {
+								done(got)
+							}
+							return
+						}
+						finishFallback(nil)
+					})
+					return
+				}
+			} else {
+				var apiErr *client.APIError
+				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+					s.postIf(ctx, func() {
+						if s.dbEpoch != epoch {
+							if done != nil {
+								done(nil)
+							}
+							return
+						}
+						s.setNotice(Reason(err), true)
 						if done != nil {
 							done(nil)
 						}
-						return
-					}
-					s.applyDetailFrom(id, d, startedSnapSeq)
-					if got := s.Job(id); got != nil {
-						if done != nil {
-							done(got)
-						}
-						return
-					}
-					finishFallback(nil)
-				})
-				return
-			}
-			var apiErr *client.APIError
-			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
-				s.postIf(ctx, func() {
-					if s.dbEpoch != epoch {
-						if done != nil {
-							done(nil)
-						}
-						return
-					}
-					s.setNotice(Reason(err), true)
-					if done != nil {
-						done(nil)
-					}
-				})
-				return
+					})
+					return
+				}
 			}
 		}
 		l, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Sort: "updated_at", Limit: 1})
@@ -1302,6 +1398,14 @@ func (s *Store) LoadRecordRun(r *Record, done func(*Job)) {
 				}
 				dj := l.Downloads[0]
 				if s.byID[dj.ID] == nil && s.completeSnapshotSeq > startedSnapSeq {
+					finishFallback(nil)
+					return
+				}
+				candidate := &Job{Job: dj}
+				if existing := s.byID[dj.ID]; existing != nil && isStaleNonTerminalUpdate(existing.Job, dj) {
+					candidate = existing
+				}
+				if !recordMatchesCachedRun(&recCopy, candidate) {
 					finishFallback(nil)
 					return
 				}
@@ -1357,6 +1461,30 @@ func (s *Store) LoadRecordRun(r *Record, done func(*Job)) {
 			finishFallback(&detail)
 		})
 	}()
+}
+
+// LoadRun opens a paginated queue entry by ID even if it has fallen out of
+// the recent feed snapshot. Forget a stale row only on a confirmed 404.
+func (s *Store) LoadRun(id string, done func(*Job)) {
+	finish := func(j *Job, err error) {
+		if err != nil && j == nil {
+			var apiErr *client.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+				s.remove(id)
+			}
+			s.setNotice(Reason(err), true)
+		}
+		if done != nil {
+			done(j)
+		}
+	}
+	if !s.loadJob(id, finish) {
+		var j *Job
+		if run := s.Queue.FindRun(id); run != nil {
+			j = s.upsertWith(run.Job, true)
+		}
+		finish(j, nil)
+	}
 }
 
 // MoreQueue reads the next page of tab t's stream whose last item read is

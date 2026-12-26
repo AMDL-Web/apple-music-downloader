@@ -244,6 +244,9 @@ type claimed struct {
 func (m *Manager) claimNext(parent context.Context) (claimed, bool, error) {
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
+	// A cancellation can free capacity while the picker is still asleep.
+	// Resolve front requests before reading the persisted claim order.
+	m.fillFrontLocked(parent)
 	m.stateMu.Lock()
 	canClaim := len(m.waiting.ids) > 0 && m.canClaimLocked()
 	m.stateMu.Unlock()
@@ -286,6 +289,8 @@ func (m *Manager) claimNext(parent context.Context) (claimed, bool, error) {
 		m.claimSeq++
 		seq := m.claimSeq
 		m.stateMu.Unlock()
+		// Claiming a queued run also releases an admission slot.
+		m.fillFrontLocked(parent)
 		return claimed{job: job, ctx: ctx, cancel: cancel, claimSeq: seq}, true, nil
 	}
 }
@@ -308,7 +313,17 @@ func (m *Manager) passOver(parent context.Context, jobID, op string, err error) 
 // that leaves the job in place records none.
 func (m *Manager) Move(ctx context.Context, jobID string, place db.Placement) (domain.Job, error) {
 	m.coordMu.Lock()
-	job, events, err := m.store.MoveQueuedJob(ctx, jobID, place)
+	var (
+		job    domain.Job
+		events []domain.Event
+		err    error
+	)
+	if place.Edge == db.EdgeFirst && len(m.deferredFront) != 0 {
+		// The logical head is a PriorityNow run not yet visible to MoveQueuedJob.
+		job, events, err = m.promoteLocked(ctx, jobID)
+	} else {
+		job, events, err = m.store.MoveQueuedJob(ctx, jobID, place)
+	}
 	m.coordMu.Unlock()
 	if err != nil {
 		if errors.Is(err, db.ErrJobNotFound) {

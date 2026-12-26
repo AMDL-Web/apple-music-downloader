@@ -196,13 +196,14 @@ func waitOnePending(parentCtx, waitCtx, batchCtx context.Context, c *client.Clie
 		out.Resources = slices.Clone(st.Resources)
 		out.AlreadyDownloaded = st.AlreadyDownloaded
 		out.Error = st.Error
+		// A multi-album artist can have queued jobs before the picker has
+		// admitted every record. Preserve those IDs even on timeout.
+		out.JobIDs = dedupStrings(st.JobIDs)
 
 		switch st.Status {
 		case domain.PendingStatusJobCreated:
-			ids := dedupStrings(st.JobIDs)
-			if len(ids) > 0 {
-				out.JobIDs = ids
-				out.JobID = ids[0]
+			if len(out.JobIDs) > 0 {
+				out.JobID = out.JobIDs[0]
 				return out, nil
 			}
 			// Defensive: job_created without job_ids is not settled; keep waiting until deadline.

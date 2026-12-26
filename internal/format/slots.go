@@ -13,13 +13,88 @@ var ErrSlotQualityConflict = errors.New("quality_present")
 
 // TrackSlot captures the slot state needed to plan audio resets and predict
 // post-reset target codecs. Both internal/db.ResetFiles and desktop overwrite
-// preview execute PlanTrackReset / PlanSlotCodecs over this single model.
+// preview execute PlanTrackResetWithConfig / PlanSlotCodecs /
+// SlotHasExistingFile over this single model.
 type TrackSlot struct {
 	Slot            string
 	AudioState      string
 	Codec           string
+	Path            string
+	HasCompleted    bool
 	QualityPriority []string
 	WillReset       bool
+}
+
+// NormalizeQualityPriority normalizes legacy codec tokens (such as "aac-lc"
+// -> "aac") and deduplicates repeated entries while preserving precedence.
+func NormalizeQualityPriority(priority []string) []string {
+	if len(priority) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(priority))
+	seen := make(map[string]struct{}, len(priority))
+	for _, raw := range priority {
+		tok := strings.ToLower(strings.TrimSpace(raw))
+		if tok == "" {
+			continue
+		}
+		if tok == "aac-lc" {
+			tok = "aac"
+		}
+		if _, dup := seen[tok]; dup {
+			continue
+		}
+		seen[tok] = struct{}{}
+		out = append(out, tok)
+	}
+	return out
+}
+
+// SlotHasExistingFile reports whether slot currently refers to an existing
+// completed file on disk that an overwriting audio reset would replace:
+//   - "done" slots always count (including partial test fixtures without completed_at),
+//   - "missing" slots do not (a disk check confirmed the file is absent),
+//   - empty AudioState (minimal fixtures) counts when Path is non-empty,
+//   - other states (failed, given_up, pending, running, unavailable) count
+//     when a previous download completed (HasCompleted) and Path is non-empty.
+func SlotHasExistingFile(slot TrackSlot) bool {
+	switch slot.AudioState {
+	case "done":
+		return true
+	case "missing":
+		return false
+	case "":
+		return strings.TrimSpace(slot.Path) != ""
+	default:
+		return slot.HasCompleted && strings.TrimSpace(slot.Path) != ""
+	}
+}
+
+// SlotKey formats a canonical "<song_id>:<slot>" identifier for binding
+// overwrite confirmation to exact slots across preview and backend reset.
+func SlotKey(songID, slot string) string {
+	songID = strings.TrimSpace(songID)
+	slot = strings.TrimSpace(slot)
+	if slot == "" {
+		slot = "main"
+	}
+	return songID + ":" + slot
+}
+
+// ParseSlotKey parses a "<song_id>:<slot>" identifier, splitting on the last
+// colon so song IDs remain unambiguous.
+func ParseSlotKey(raw string) (songID, slot string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	idx := strings.LastIndexByte(raw, ':')
+	if idx <= 0 || idx >= len(raw)-1 {
+		return "", "", false
+	}
+	songID = strings.TrimSpace(raw[:idx])
+	slot = strings.TrimSpace(raw[idx+1:])
+	if songID == "" || slot == "" {
+		return "", "", false
+	}
+	return songID, slot, true
 }
 
 // ConfiguredCodec validates and normalizes one configured audio codec token.
@@ -132,21 +207,37 @@ func IsLosslessCodec(codec string) bool {
 	return low == "alac" || low == "flac"
 }
 
-// PlanTrackReset evaluates one track's slots under an audio reset request,
-// mirroring internal/db.Store.ResetFiles atomically:
+// PlanTrackReset evaluates one track's slots under an audio reset request
+// without an explicit effective codec policy. Callers that know the effective
+// (quality_priority, codec_alternative) should call PlanTrackResetWithConfig
+// so implicit main-slot candidate exhaustion is caught atomically before any
+// database write.
+func PlanTrackReset(slots []TrackSlot, overridePriority []string, allowSkipConflicting bool) (skipSecondary map[string]bool, conflict bool, mainTarget, conflictSlot string) {
+	return PlanTrackResetWithConfig(slots, overridePriority, nil, true, allowSkipConflicting)
+}
+
+// PlanTrackResetWithConfig evaluates one track's slots under an audio reset
+// request against effective (effectivePriority, codecAlternative), mirroring
+// internal/db.Store.ResetFiles and media.trackRun.slotCodecs() atomically:
+//   - untouched tracks (no slot with WillReset) and untouched (main, sec)
+//     pairs with historical overlap are ignored so missing-only or scoped
+//     resets are never blocked by unrelated completed tracks;
 //   - skipSecondary names secondary slots skipped (instead of conflicting)
-//     when allowSkipConflicting is true and they would be reset alongside main.
+//     when allowSkipConflicting is true and they would be reset alongside main;
 //   - conflict is true when the reset would abort with db.ErrQualityPresent
 //     (0 slots reset across the entire transaction).
-func PlanTrackReset(slots []TrackSlot, overridePriority []string, allowSkipConflicting bool) (skipSecondary map[string]bool, conflict bool, mainTarget, conflictSlot string) {
+func PlanTrackResetWithConfig(slots []TrackSlot, overridePriority, effectivePriority []string, codecAlternative, allowSkipConflicting bool) (skipSecondary map[string]bool, conflict bool, mainTarget, conflictSlot string) {
+	anyReset := false
 	var mainSlot *TrackSlot
 	for i := range slots {
+		if slots[i].WillReset {
+			anyReset = true
+		}
 		if slots[i].Slot == "main" {
 			mainSlot = &slots[i]
-			break
 		}
 	}
-	if mainSlot == nil {
+	if !anyReset || mainSlot == nil {
 		return nil, false, "", ""
 	}
 	mActiveAfter := mainSlot.WillReset || mainSlot.AudioState != "unavailable"
@@ -170,28 +261,89 @@ func PlanTrackReset(slots []TrackSlot, overridePriority []string, allowSkipConfl
 	default:
 		mainTarget = mainSlot.Codec
 	}
-	if mainTarget == "" {
-		return nil, false, "", ""
-	}
-	for _, sec := range slots {
-		if sec.Slot == "main" {
-			continue
-		}
-		secActiveAfter := sec.WillReset || sec.AudioState != "unavailable"
-		if !secActiveAfter {
-			continue
-		}
-		if !CodecOverlapsSlot(mainTarget, sec.Slot, sec.Codec) {
-			continue
-		}
-		if allowSkipConflicting && sec.WillReset {
-			if skipSecondary == nil {
-				skipSecondary = make(map[string]bool)
+	if mainTarget != "" {
+		for _, sec := range slots {
+			if sec.Slot == "main" {
+				continue
 			}
-			skipSecondary[sec.Slot] = true
-			continue
+			if !mainSlot.WillReset && !sec.WillReset {
+				continue
+			}
+			secActiveAfter := sec.WillReset || sec.AudioState != "unavailable"
+			if !secActiveAfter {
+				continue
+			}
+			if !CodecOverlapsSlot(mainTarget, sec.Slot, sec.Codec) {
+				continue
+			}
+			if allowSkipConflicting && sec.WillReset {
+				if skipSecondary == nil {
+					skipSecondary = make(map[string]bool)
+				}
+				skipSecondary[sec.Slot] = true
+				continue
+			}
+			return nil, true, mainTarget, sec.Slot
 		}
-		return nil, true, mainTarget, sec.Slot
+	}
+	if !mainSlot.WillReset {
+		return skipSecondary, false, mainTarget, ""
+	}
+	slotPrio := mainSlot.QualityPriority
+	if len(overridePriority) > 0 {
+		slotPrio = overridePriority
+	}
+	effPrio := effectivePriority
+	if len(slotPrio) > 0 {
+		effPrio = slotPrio
+	}
+	if len(effPrio) == 0 {
+		return skipSecondary, false, mainTarget, ""
+	}
+	// On a joint reset with allowSkipConflicting, avoid reactivating an
+	// unavailable secondary slot that collides with main's first candidate
+	// codec (skipping an unavailable slot leaves it inactive).
+	if allowSkipConflicting {
+		if candidates, cerr := ConfiguredCodecs(NormalizeQualityPriority(effPrio), codecAlternative); cerr == nil && len(candidates) > 0 {
+			first := candidates[0]
+			for _, sec := range slots {
+				if sec.Slot == "main" || !sec.WillReset || sec.AudioState != "unavailable" || skipSecondary[sec.Slot] {
+					continue
+				}
+				if CodecOverlapsSlot(first, sec.Slot, sec.Codec) {
+					if skipSecondary == nil {
+						skipSecondary = make(map[string]bool)
+					}
+					skipSecondary[sec.Slot] = true
+				}
+			}
+		}
+	}
+	excluded := SecondaryExcludedCodecs(slots, skipSecondary)
+	if len(excluded) == 0 {
+		return skipSecondary, false, mainTarget, ""
+	}
+	_, planErr := PlanSlotCodecs("main", slotPrio, effectivePriority, codecAlternative, excluded)
+	if errors.Is(planErr, ErrSlotQualityConflict) {
+		conflictTarget := mainTarget
+		if candidates, cerr := ConfiguredCodecs(NormalizeQualityPriority(effPrio), codecAlternative); cerr == nil && len(candidates) > 0 {
+			conflictTarget = candidates[0]
+		}
+		conflictSec := excluded[0]
+		for _, sec := range slots {
+			if sec.Slot == "main" {
+				continue
+			}
+			willReset := sec.WillReset && !skipSecondary[sec.Slot]
+			if !willReset && sec.AudioState == "unavailable" {
+				continue
+			}
+			if CodecOverlapsSlot(conflictTarget, sec.Slot, sec.Codec) {
+				conflictSec = sec.Slot
+				break
+			}
+		}
+		return nil, true, conflictTarget, conflictSec
 	}
 	return skipSecondary, false, mainTarget, ""
 }
@@ -236,9 +388,9 @@ func PlanSlotCodecs(slot string, slotPriority, globalPriority []string, codecAlt
 		}
 		return []string{codec}, nil
 	}
-	prio := globalPriority
+	prio := NormalizeQualityPriority(globalPriority)
 	if len(slotPriority) > 0 {
-		prio = slotPriority
+		prio = NormalizeQualityPriority(slotPriority)
 	}
 	codecs, err := ConfiguredCodecs(prio, codecAlternative)
 	if err != nil || len(excludedCodecs) == 0 {

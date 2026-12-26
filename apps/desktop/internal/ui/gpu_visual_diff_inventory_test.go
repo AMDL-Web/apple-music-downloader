@@ -29,7 +29,8 @@ func TestGPUVisualDiffLocalizedJourneys(t *testing.T) {
 			ids := []string{
 				"settings-rule-editor-1280", "roundtrip-rule-editor-1048-to-1280",
 				"upgrade-wizard-step3-1280", "upgrade-wizard-step5-1280",
-				"catalog-album-download-modal-1280", "queue-clear-modal-1280", "player-spatial-tuning-popover-1280",
+				"catalog-album-download-modal-1280", "catalog-album-replace-1280", "mv-search-preview-1280",
+				"queue-clear-modal-1280", "player-spatial-tuning-popover-1280",
 				"home-links-1280", "home-links-hover-1280", "album-detail-track-rest-1280", "album-detail-track-hover-1280",
 				"cloud-library-upload-1280", "cloud-library-transfer-catalog-1280", "cloud-library-transfer-mixed-1280", "cloud-library-uploaded-edit-1280",
 			}
@@ -72,6 +73,14 @@ func TestGPUVisualDiffLocalizedJourneys(t *testing.T) {
 			}
 			if !has("catalog-album-download-modal-1280", "dialog", "") {
 				t.Errorf("catalog-album-download-modal-1280 missing dialog")
+			}
+			if !has("catalog-album-replace-1280", "button", locales.ActionDownloadAgain()) ||
+				!slices.Contains(got["catalog-album-replace-1280"].Texts, locales.DownloadSheetOverwriteMany(2)) {
+				t.Error("album replacement must identify both saved tracks before confirmation")
+			}
+			if !has("mv-search-preview-1280", "button", locales.ActionDownload()) ||
+				has("mv-search-preview-1280", "button", locales.ActionDelete()) {
+				t.Error("video preview must offer download without a job deletion action")
 			}
 			if !has("queue-clear-modal-1280", "alertdialog", "") {
 				t.Errorf("queue-clear-modal-1280 missing alertdialog")

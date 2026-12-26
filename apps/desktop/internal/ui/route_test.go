@@ -48,6 +48,12 @@ func TestParseAndFormatRouteHash(t *testing.T) {
 		{"artist-default-include-elided", "#/artist/jp/1490256993?include=all", Route{Kind: RouteArtist, Storefront: "jp", ID: "1490256993"}, true, "#/artist/jp/1490256993"},
 		{"artist-multi-shelf-normalized", "#/artist/us/123?include=albums,singles", Route{Kind: RouteArtist, Storefront: "us", ID: "123"}, true, "#/artist/us/123"},
 		{"artist-raw-normalized", "#/artist/us/123?include=raw", Route{Kind: RouteArtist, Storefront: "us", ID: "123"}, true, "#/artist/us/123"},
+		{"music-video-sf", "#/music-video/jp/1558533900", Route{Kind: RouteMusicVideo, Storefront: "jp", ID: "1558533900"}, true, "#/music-video/jp/1558533900"},
+		{"music-video-no-sf", "#/music-video/1558533900", Route{Kind: RouteMusicVideo, ID: "1558533900"}, true, "#/music-video/1558533900"},
+		{"music-video-invalid", "#/music-video/bad-sf/1558533900", Route{Kind: RouteHome}, true, "#/"},
+		{"legacy-mv-preview-escaped", "#/queue/preview%3Amusic-video%3A1558533900", Route{Kind: RouteMusicVideo, ID: "1558533900"}, true, "#/music-video/1558533900"},
+		{"legacy-mv-preview-raw", "#/queue/preview:music-video:1558533900", Route{Kind: RouteMusicVideo, ID: "1558533900"}, true, "#/music-video/1558533900"},
+		{"legacy-mv-preview-empty", "#/queue/preview%3Amusic-video%3A", Route{Kind: RouteHome}, true, "#/"},
 		{"unknown-fallback", "#/not-a-route/123", Route{Kind: RouteHome}, true, "#/"},
 		{"deep-link-ignored-dash", "#wrapper-connect?server=https://hm.amdl.dev&ticket=t1", Route{}, false, ""},
 		{"deep-link-ignored-slash", "#wrapper/connect?server=https://hm.amdl.dev&ticket=t1", Route{}, false, ""},
@@ -89,6 +95,12 @@ func TestShouldReplaceRoute(t *testing.T) {
 	}
 	if !ShouldReplaceRoute(Route{Kind: RouteAlbum, ID: "10"}, Route{Kind: RouteAlbum, Storefront: "jp", ID: "10"}) {
 		t.Fatal("same album storefront fill-in should replaceState")
+	}
+	if !ShouldReplaceRoute(Route{Kind: RouteMusicVideo, ID: "900"}, Route{Kind: RouteMusicVideo, Storefront: "jp", ID: "900"}) {
+		t.Fatal("same music video storefront fill-in should replaceState")
+	}
+	if ShouldReplaceRoute(Route{Kind: RouteMusicVideo, Storefront: "jp", ID: "900"}, Route{Kind: RouteMusicVideo, Storefront: "jp", ID: "901"}) {
+		t.Fatal("different music video IDs should pushState")
 	}
 	if ShouldReplaceRoute(Route{Kind: RouteHome}, Route{Kind: RouteQueue}) {
 		t.Fatal("Home -> Queue should pushState")
@@ -315,6 +327,7 @@ func TestBrowserBackToSavedHomeAlbumRestoresHomeReturnStack(t *testing.T) {
 	run(func() bool {
 		return a.Store.Search.Album.ID == albumID && a.Store.Search.Album.Status == store.SearchReady
 	})
+	a.BindRouteState("album")
 	a.Go(ScreenQueue)
 	if a.Screen != ScreenQueue || a.savedHomeView == nil {
 		t.Fatalf("after Queue switch: screen=%v savedHomeView=%v", a.Screen, a.savedHomeView)
@@ -322,7 +335,7 @@ func TestBrowserBackToSavedHomeAlbumRestoresHomeReturnStack(t *testing.T) {
 
 	// 2. Browser Back restores the album: must consume savedHomeView and keep
 	// Home (NOT Queue) on the return stack.
-	if got := a.ApplyRoute(Route{Kind: RouteAlbum, Storefront: "jp", ID: albumID}, true); got != RouteApplied {
+	if got := visitHistory(a, "album", Route{Kind: RouteAlbum, Storefront: "jp", ID: albumID}); got != RouteApplied {
 		t.Fatalf("browser Back ApplyRoute = %v, want RouteApplied", got)
 	}
 	if a.Screen != ScreenAlbum || a.savedHomeView != nil {
@@ -598,13 +611,14 @@ func TestBrowserBackPrefersActiveQueueStackOverSavedHomeView(t *testing.T) {
 	run(func() bool {
 		return a.Store.Search.Artist.ID == "99" && a.Store.Search.Artist.Status == store.SearchReady
 	})
+	a.BindRouteState("queue-artist")
 	a.OpenAlbum(album456)
 	run(func() bool {
 		return a.Store.Search.Album.ID == "456" && a.Store.Search.Album.Status == store.SearchReady
 	})
 
 	// 3. Browser Back to Artist 99 must pop the active Queue stack, NOT hijack savedHomeView.
-	if got := a.ApplyRoute(Route{Kind: RouteArtist, Storefront: "jp", ID: "99"}, true); got != RouteApplied {
+	if got := visitHistory(a, "queue-artist", Route{Kind: RouteArtist, Storefront: "jp", ID: "99"}); got != RouteApplied {
 		t.Fatalf("browser Back to Artist 99 = %v, want RouteApplied", got)
 	}
 	if a.Screen != ScreenHome || a.Store.Search.Artist.ID != "99" {

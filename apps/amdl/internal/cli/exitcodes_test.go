@@ -26,6 +26,7 @@ func TestAPIErrorsMapToExitStatuses(t *testing.T) {
 			"catalog_not_found", exitNotFound, ""},
 		{400, `{"error":{"code":"invalid_request","message":"bad"}}`, "invalid_request", exitInput, ""},
 		{422, `{"error":{"code":"no_urls_accepted","message":"none"}}`, "no_urls_accepted", exitInput, ""},
+		{409, `{"error":{"code":"overwrite_changed","message":"review again"}}`, "overwrite_changed", exitConflict, ""},
 		{409, `{"error":{"code":"job_active","message":"running"}}`, "job_active", exitConflict, ""},
 		{503, `{"error":{"code":"queue_full","message":"full"}}`, "queue_full", exitUnavailable, ""},
 		{401, `{"error":{"code":"authentication_failed","message":"no"}}`, "authentication_failed", exitAuth, ""},

@@ -161,6 +161,47 @@ func (s *Store) PlaybackStorefront(url, id string) string {
 	return ""
 }
 
+// BrowseOwner returns the active account/region scope serving catalog reads
+// in storefront sf (or the default account when sf is empty).
+func (s *Store) BrowseOwner(sf string) string {
+	return s.browseOwner(strings.ToLower(strings.TrimSpace(sf)))
+}
+
+// AccountsKnown reports whether the backend account list has been loaded.
+func (s *Store) AccountsKnown() bool {
+	return s.Server.Accounts != nil || s.Library.AppleSync != nil
+}
+
+// AccountUsable reports whether account id is currently present and enabled on
+// the connected backend. When no account catalog has been loaded yet, it
+// returns true so early startup states and minimal fixtures are not blocked.
+func (s *Store) AccountUsable(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return true
+	}
+	if len(s.Server.Accounts) > 0 {
+		for _, a := range s.Server.Accounts {
+			if strings.EqualFold(a.ID, id) {
+				return a.Enabled && a.State != client.AccountMissing
+			}
+		}
+		return false
+	}
+	if s.Server.Accounts != nil {
+		return false
+	}
+	if s.Library.AppleSync != nil && len(s.Library.AppleSync.Accounts) > 0 {
+		for _, a := range s.Library.AppleSync.Accounts {
+			if strings.EqualFold(a.AccountID, id) {
+				return a.Enabled
+			}
+		}
+		return false
+	}
+	return true
+}
+
 func (p *AlbumPage) stopRead() {
 	p.gen++
 	if p.cancel != nil {
@@ -369,7 +410,8 @@ func libraryAlbum(h client.SearchHit, t client.AppleLibraryTracks) client.Album 
 // tracks separate from explicit catalog links and private library copies.
 func (s *Store) albumCacheKey(h client.SearchHit, sf string, from PageSource) string {
 	if from.Playlist != "" {
-		return "library:" + cmp.Or(from.Account, s.browseOwner("")) + ":" + albumKey("", from.Playlist)
+		ver := strings.ReplaceAll(from.Version, "\x00", "")
+		return "library:" + cmp.Or(from.Account, s.browseOwner("")) + ":" + ver + ":" + albumKey("", from.Playlist)
 	}
 	if from.LibraryAlbum != "" {
 		return "library-album:" + cmp.Or(from.Account, s.browseOwner("")) + ":" + albumKey("", from.LibraryAlbum)

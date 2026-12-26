@@ -266,6 +266,7 @@ type Lookup struct {
 	Input               string   `json:"input"`
 	Type                string   `json:"type"`
 	Storefront          string   `json:"storefront"`
+	StorefrontRead      string   `json:"storefront_read,omitempty"`
 	ID                  string   `json:"id"`
 	TrackID             string   `json:"track_id,omitempty"`
 	Title               string   `json:"title"`

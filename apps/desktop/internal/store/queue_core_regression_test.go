@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,5 +192,42 @@ func TestActivityFormatReRendersInCurrentLocale(t *testing.T) {
 	s.RefreshActivityLocale()
 	if j.Activity[0].Text != locales.In("en").ActivityFinished() {
 		t.Fatalf("RefreshActivityLocale text = %q, want %q", j.Activity[0].Text, locales.In("en").ActivityFinished())
+	}
+}
+
+func TestResetNeverRetriesWithoutConfirmedFiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code, message string
+		status        int
+		notice        func() string
+	}{
+		{"invalid_request", `json: unknown field "replace_slots"`, http.StatusBadRequest, locales.DownloadOverwriteNeedsUpgrade},
+		{"overwrite_changed", "stale confirmation", http.StatusConflict, locales.DownloadOverwriteChanged},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			})
+			mux.HandleFunc("POST /api/v1/library/albums/album/reset", func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var req client.RecordReset
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ReplaceSlots == nil || len(*req.ReplaceSlots) != 1 || (*req.ReplaceSlots)[0] != "1:main" {
+					t.Errorf("reset without the confirmed set: %+v, %v", req, err)
+				}
+				testkit.Fail(w, tc.status, tc.code, tc.message)
+			})
+			s, settle := live(t, mux)
+			settle(func() bool { return s.Loaded })
+			keys := []string{"1:main"}
+			s.ResetWithReplaceSlots(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "album"}, nil, nil, &keys, "Album")
+			settle(func() bool { return s.Notice.Error })
+			if calls.Load() != 1 || s.Notice.Text != tc.notice() {
+				t.Fatalf("reset calls=%d, notice=%q", calls.Load(), s.Notice.Text)
+			}
+		})
 	}
 }

@@ -183,6 +183,68 @@ func (a *App) playVideoHit(h client.SearchHit) {
 	a.Player.expanded.Set(true)
 }
 
+func (a *App) videoPreviewAccount(j *store.Job) string {
+	if j == nil || !j.PreviewOnly {
+		return ""
+	}
+	acct := strings.TrimSpace(j.PreviewAccount)
+	if acct == "" || a.Store == nil {
+		return acct
+	}
+	if j.PreviewDBEpoch != 0 && j.PreviewDBEpoch != a.Store.DBEpoch() {
+		return ""
+	}
+	if !a.Store.AccountUsable(acct) {
+		return ""
+	}
+	return acct
+}
+
+func (a *App) openVideoPreviewFor(h client.SearchHit, account string) {
+	a.openVideoPreviewFrom(h, account, Route{})
+}
+
+func (a *App) openVideoPreviewFrom(h client.SearchHit, account string, back Route) {
+	if h.ID == "" || a.SetupBlocksNavigation() {
+		return
+	}
+	origin := a.leaveRoute(false)
+	prevScreen := a.Screen
+
+	j := a.Store.OpenVideoPreviewFor(h, account)
+	if j == nil {
+		return
+	}
+	a.openedByJob = true
+	a.albumCatalogOnly = false
+	a.fromLibraryAlbum = false
+	a.fly.next = ""
+	a.Store.CloseAlbum()
+	newKey := a.pageIdentityKey(domain.ResourceRef{}, j.ID)
+	a.openPage(domain.ResourceRef{}, j.ID)
+	a.Store.OpenDetail(j.ID)
+	recordOrigin := prevScreen != ScreenSetup && (prevScreen != ScreenAlbum || (origin.pageKey != "" && origin.pageKey != newKey))
+	if back.Kind != "" {
+		a.clearNavStack()
+		recordOrigin = true
+		origin = navEntry{kind: navEntryScreen, screen: ScreenHome}
+		switch back.Kind {
+		case RouteLibrary:
+			origin.screen = ScreenLibrary
+		case RouteQueue:
+			origin.screen = ScreenQueue
+		case RouteRecognize:
+			origin.screen = ScreenRecognize
+		case RouteArtist:
+			if back.ID != "" {
+				origin = navEntry{kind: navEntryArtist, screen: ScreenHome, storefront: back.Storefront,
+					hit: client.SearchHit{ID: back.ID, Type: "artist"}, include: back.Include, dbEpoch: a.Store.DBEpoch()}
+			}
+		}
+	}
+	a.pushWithOrigin(ScreenAlbum, origin, recordOrigin)
+}
+
 func (a *App) playVideoJob(j *store.Job) {
 	if a.Player == nil || j == nil {
 		return
@@ -215,6 +277,7 @@ func (a *App) playVideoJob(j *store.Job) {
 			artistURL = firstNonEmptyStr(artistURL, r.ArtistURL)
 		}
 	}
+	acct := a.videoPreviewAccount(j)
 	t := listening.Track{
 		Entry:      itemID,
 		ID:         vidID,
@@ -223,7 +286,8 @@ func (a *App) playVideoJob(j *store.Job) {
 		ArtistID:   artistID,
 		Cover:      j.ArtworkURL,
 		Background: j.ArtworkBgColor,
-		Storefront: firstNonEmptyStr(j.Storefront, store.LinkStorefront(j.Input), store.LinkStorefront(artistURL), a.Store.SearchRegion()),
+		Account:    acct,
+		Storefront: firstNonEmptyStr(j.Storefront, a.Store.PlaybackStorefront(j.Input, acct), store.LinkStorefront(j.Input), store.LinkStorefront(artistURL), a.Store.SearchRegion()),
 		Duration:   dur,
 		Origin:     jobOrigin(j),
 		IsVideo:    true,
@@ -321,6 +385,43 @@ func (a *App) videoJobHit(j *store.Job) client.SearchHit {
 		ArtworkBgColor: j.ArtworkBgColor,
 		URL:            url,
 		DurationMS:     dur,
+	}
+}
+
+func (a *App) videoPreviewHit(j *store.Job) client.SearchHit {
+	if !j.IsMusicVideo() {
+		return client.SearchHit{}
+	}
+	id := j.ResourceID
+	var dur int
+	var albumName string
+	if it := videoItem(j); it != nil {
+		id = cmp.Or(id, it.AdamID)
+		dur = it.DurationMS
+		albumName = it.Album
+	}
+	link := a.pageURL(nil, j)
+	if link == "" && id != "" {
+		sf := cmp.Or(j.Storefront, a.Store.PlaybackStorefront("", a.videoPreviewAccount(j)), a.Store.SearchRegion(), "us")
+		link = fmt.Sprintf("https://music.apple.com/%s/music-video/%s", sf, id)
+	}
+	return client.SearchHit{
+		ID:                id,
+		Type:              "music-video",
+		Name:              j.Title,
+		ArtistName:        j.ArtistName,
+		ArtistID:          ampapi.ArtistIDFromURL(j.ArtistURL),
+		AlbumName:         albumName,
+		ArtworkURL:        j.ArtworkURL,
+		ArtworkBgColor:    j.ArtworkBgColor,
+		ArtworkTextColor1: j.ArtworkTextColor1,
+		ArtworkTextColor2: j.ArtworkTextColor2,
+		ArtworkTextColor3: j.ArtworkTextColor3,
+		ArtworkTextColor4: j.ArtworkTextColor4,
+		ReleaseDate:       j.ReleaseDate,
+		Genre:             j.Genre,
+		URL:               link,
+		DurationMS:        dur,
 	}
 }
 

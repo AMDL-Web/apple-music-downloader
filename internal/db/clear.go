@@ -77,32 +77,35 @@ func (s *Store) ListNoRecordTerminalJobIDs(ctx context.Context, statuses []domai
 	return out, rows.Err()
 }
 
-// RecordHasDoneFiles reports whether any file slot of record kind/id has
-// reached audio_state = 'done'.
+// RecordHasDoneFiles includes an existing file awaiting a confirmed
+// replacement. Clearing that run must keep the record and its original path.
 func (s *Store) RecordHasDoneFiles(ctx context.Context, kind domain.ResourceKind, id string) (bool, error) {
 	var has bool
-	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE owner_kind = ? AND owner_id = ? AND audio_state = ?)`,
-		string(kind), id, string(domain.AudioDone)).Scan(&has)
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE owner_kind=? AND owner_id=?
+		AND (audio_state='done' OR replace_pending=1))`, string(kind), id).Scan(&has)
 	return has, err
 }
 
-// ListOverflowQueuedRecords returns unresolved, unpaused records with catalog
-// state ok that have no run yet (for example, records admitted past the queue
-// capacity waiting for the picker to create their first run).
+// ListOverflowQueuedRecords includes first adds waiting for their first run
+// and confirmed replacements waiting for space, even after a restart.
+// Running records are handled separately according to IncludeRunning.
 func (s *Store) ListOverflowQueuedRecords(ctx context.Context) ([]RecordRef, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT 'album', a.id, a.priority, a.added_at FROM albums a
-		WHERE a.paused = 0 AND a.catalog_state = 'ok' AND a.resolved_at IS NULL
-			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'album' AND r.resource_id = a.id)
-		UNION ALL
-		SELECT 'playlist', p.id, p.priority, p.added_at FROM playlists p
-		WHERE p.paused = 0 AND p.catalog_state = 'ok' AND p.resolved_at IS NULL
-			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'playlist' AND r.resource_id = p.id)
-		UNION ALL
-		SELECT 'music-video', m.id, m.priority, m.added_at FROM music_videos m
-		WHERE m.paused = 0 AND m.catalog_state = 'ok' AND m.resolved_at IS NULL
-			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'music-video' AND r.resource_id = m.id)
-		ORDER BY 3, 4, 2`)
+		WITH ready(kind,id,priority,added_at,resolved_at) AS (
+			SELECT 'album',id,priority,added_at,resolved_at FROM albums WHERE paused=0 AND catalog_state='ok'
+			UNION ALL
+			SELECT 'playlist',id,priority,added_at,resolved_at FROM playlists WHERE paused=0 AND catalog_state='ok'
+			UNION ALL
+			SELECT 'music-video',id,priority,added_at,resolved_at FROM music_videos WHERE paused=0 AND catalog_state='ok'
+		)
+		SELECT kind,id,priority,added_at FROM ready q WHERE
+			(q.resolved_at IS NULL AND NOT EXISTS (
+				SELECT 1 FROM runs r WHERE r.resource_kind=q.kind AND r.resource_id=q.id))
+			OR ((q.kind,q.id) IN (
+				SELECT owner_kind,owner_id FROM files WHERE audio_state='pending' AND replace_pending=1)
+				AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind=q.kind AND r.resource_id=q.id
+								AND r.status IN ('queued','running')))
+		ORDER BY 3,4,2`)
 	if err != nil {
 		return nil, err
 	}

@@ -234,6 +234,7 @@ type Store struct {
 	accountsDirty   bool
 	accountsInvSeq  uint64
 	everLive        bool
+	feedLive        bool
 
 	nextSeq             int
 	connGen             uint64
@@ -426,7 +427,7 @@ func (s *Store) reset() {
 	s.DRM = defaultDRMState()
 	s.Cloud = nil
 	s.CloudActivity.reset()
-	s.accountsRead, s.accountsReading, s.accountsDirty, s.accountsInvSeq, s.everLive = time.Time{}, false, false, 0, false
+	s.accountsRead, s.accountsReading, s.accountsDirty, s.accountsInvSeq, s.everLive, s.feedLive = time.Time{}, false, false, 0, false, false
 	s.Records.reset()
 	s.Queue.reset()
 	s.Library.reset()
@@ -743,6 +744,8 @@ func (s *Store) postMaybeIf(ctx context.Context, fn func() bool) {
 
 func (s *Store) setConn(st client.ConnState) {
 	prev := s.Conn.Phase
+	wasFeedLive := s.feedLive
+	s.feedLive = st.Phase == client.Live
 	if st.Phase != prev {
 		s.ConnChanged = s.now()
 	}
@@ -759,21 +762,39 @@ func (s *Store) setConn(st client.ConnState) {
 	case st.Phase == client.Connecting && (prev != client.Connecting || st.Err != nil || s.submittedBeforeSnap == nil):
 		s.submittedBeforeSnap = make(map[string]struct{})
 	}
-	if prev != client.Live && st.Phase == client.Live {
-		if s.everLive {
-			s.invalidateControlPlane()
-		} else {
-			s.everLive = true
-		}
-		if s.Config.Restarting || s.Config.stale {
-			s.Config.tried = time.Time{}
-			s.WatchConfig()
-		} else if !s.Server.Read.IsZero() && (s.Server.HealthErr != "" || s.Server.System == nil) {
-			s.refreshServer()
-			s.WatchServer()
-		}
-		s.requeuePendingLinks()
+	if st.Phase == client.Live && (prev != client.Live || !wasFeedLive) {
+		s.reconcileLive(false)
 	}
+}
+
+// RecoverOnline transitions Conn to Live after an out-of-band browser HTTP
+// recovery probe succeeds before SSE reconnects. It invalidates loaded
+// control-plane slices immediately without marking the SSE feed itself live,
+// so a subsequent FollowFeed reconnect still reconciles beacons missed while
+// the stream was down.
+func (s *Store) RecoverOnline() {
+	now := s.now()
+	s.Conn = client.ConnState{Phase: client.Live}
+	s.ConnChanged = now
+	s.LastLive = now
+	s.markDirty(DirtyConn)
+	s.submittedBeforeSnap = nil
+	s.reconcileLive(true)
+}
+
+func (s *Store) reconcileLive(forceInvalidate bool) {
+	if s.everLive || forceInvalidate {
+		s.invalidateControlPlane()
+	}
+	s.everLive = true
+	if s.Config.Restarting || s.Config.stale {
+		s.Config.tried = time.Time{}
+		s.WatchConfig()
+	} else if !s.Server.Read.IsZero() && (s.Server.HealthErr != "" || s.Server.System == nil) {
+		s.refreshServer()
+		s.WatchServer()
+	}
+	s.requeuePendingLinks()
 }
 
 // Job returns the job with id, or nil.

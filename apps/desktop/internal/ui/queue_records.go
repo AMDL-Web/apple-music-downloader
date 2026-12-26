@@ -592,19 +592,11 @@ func recordHit(r store.Record) client.SearchHit {
 // queued, paused, completed, failed, or unresolved) across albums, playlists,
 // music videos, and stations. from names the cover the page flies from.
 func (a *App) showDetails(r *store.Record, j *store.Job, from string) {
-	if j != nil {
-		a.openingFrom(from)
-		a.OpenJob(j.ID)
-		return
-	}
-	if r == nil {
-		return
-	}
 	a.openRowSeq++
 	seq := a.openRowSeq
 	screen := a.Screen
-	rec := *r
-	a.Store.LoadRecordRun(&rec, func(found *store.Job) {
+	var rec store.Record
+	open := func(found *store.Job) {
 		if found == nil || seq != a.openRowSeq || screen != a.Screen {
 			return
 		}
@@ -616,7 +608,13 @@ func (a *App) showDetails(r *store.Record, j *store.Job, from string) {
 		a.openingFrom(from)
 		a.OpenJob(found.ID)
 		a.Sync()
-	})
+	}
+	if j != nil {
+		a.Store.LoadRun(j.ID, open)
+	} else if r != nil {
+		rec = *r
+		a.Store.LoadRecordRun(&rec, open)
+	}
 }
 
 // rowRecord is the record of j, a record's run, as the queue last read it,

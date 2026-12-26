@@ -90,6 +90,11 @@ func (m *Manager) SubmitBatchWith(ctx context.Context, urls []string, overrides 
 			continue
 		}
 		seenKeys[key] = true
+		if validated.Type == "artist" {
+			// Keep URL deduplication on the original link. Resolve the shelf
+			// region before taking submitMu, then use the normal pin policy.
+			validated.Storefront = m.artistReadStorefront(validateCtx, validated.Storefront)
+		}
 		candidates = append(candidates, candidate{index: i, url: url, key: key, valid: validated})
 	}
 
@@ -210,6 +215,16 @@ func addResult(url string, kind domain.ResourceKind, id string) func(AddOutcome,
 func (m *Manager) pendingResult(ctx context.Context, url string, p domain.PendingAdd) domain.SubmitResult {
 	stored, err := m.AddPending(ctx, p)
 	if err != nil {
+		if errors.Is(err, db.ErrPendingStorefrontConflict) {
+			return domain.SubmitResult{
+				URL:    url,
+				Status: domain.SubmitInvalid,
+				Error: &domain.SubmitError{
+					Code:    domain.SubmitCodePendingStorefrontConflict,
+					Message: err.Error(),
+				},
+			}
+		}
 		return storeFailure(url, "add pending", err)
 	}
 	return domain.SubmitResult{URL: url, Status: domain.SubmitPending, PendingID: stored.ID}
@@ -226,13 +241,20 @@ func (m *Manager) addPlaylistWithFront(ctx context.Context, add db.PlaylistAdd, 
 	}()
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
+	before, err := m.store.GetPlaylist(ctx, add.ID)
+	if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
+		return "", domain.Job{}, err
+	}
+	if err == nil {
+		reset := db.FileReset{Kind: domain.ResourcePlaylist, ID: add.ID, Now: add.Now}
+		if err := m.rearmForAddLocked(ctx, reset, before.Overrides, add.Overrides); err != nil {
+			return "", domain.Job{}, err
+		}
+	}
 	if _, err := m.store.AddPlaylist(ctx, add); err != nil {
 		return "", domain.Job{}, err
 	}
 	changed = true
-	if err := m.rearmLocked(ctx, domain.ResourcePlaylist, add.ID, nil, add.Now); err != nil {
-		return "", domain.Job{}, err
-	}
 	return m.afterAddWithFrontLocked(ctx, domain.ResourcePlaylist, add.ID, domain.TriggerManual, add.Now, front)
 }
 
@@ -275,6 +297,9 @@ func (m *Manager) duplicateOrFull(ctx context.Context, url, key string) domain.S
 func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid ValidationResult, overrides *config.DownloadOverrides, now time.Time, front bool) domain.SubmitResult {
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
+	if !front {
+		m.fillFrontLocked(ctx)
+	}
 	m.stateMu.Lock()
 	full := m.waiting.admitted() >= m.capacity
 	m.stateMu.Unlock()
@@ -285,7 +310,7 @@ func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid Valid
 	var frontOrder *int64
 	if front {
 		priority = domain.PriorityNow
-		ord, oerr := m.store.FrontQueueOrder(ctx)
+		ord, oerr := m.frontOrderLocked(ctx)
 		if oerr != nil {
 			return storeFailure(url, "compute front queue order", oerr)
 		}
@@ -346,9 +371,6 @@ func (m *Manager) RetryRun(ctx context.Context, jobID string) (RecordDownloadRes
 	}
 	now := time.Now().UTC()
 	if job.ResourceID != "" {
-		if err := m.store.SetPaused(ctx, job.ResourceKind, job.ResourceID, false, now); err != nil {
-			return RecordDownloadResult{}, err
-		}
 		m.coordMu.Lock()
 		defer m.coordMu.Unlock()
 		if _, found, err := m.store.ActiveRunID(ctx, job.ResourceKind, job.ResourceID); err != nil {
@@ -356,12 +378,15 @@ func (m *Manager) RetryRun(ctx context.Context, jobID string) (RecordDownloadRes
 		} else if found {
 			return RecordDownloadResult{}, db.ErrDuplicateActive
 		}
-		m.stateMu.Lock()
-		delete(m.backoff, recordKey{job.ResourceKind, job.ResourceID})
-		m.stateMu.Unlock()
-		if _, err := m.store.ResetFiles(ctx, db.FileReset{
-			Kind: job.ResourceKind, ID: job.ResourceID, States: []domain.AudioState{domain.AudioFailed, domain.AudioGivenUp, domain.AudioMissing}, Now: now,
-		}); err != nil {
+		rec, err := m.recordStatus(ctx, job.ResourceKind, job.ResourceID)
+		if err != nil {
+			return RecordDownloadResult{}, err
+		}
+		reset := db.FileReset{Kind: job.ResourceKind, ID: job.ResourceID, Now: now}
+		if err := m.rearmFilesLocked(ctx, reset, rec.overrides, rec.resolved && rec.catalog == domain.CatalogOK); err != nil {
+			return RecordDownloadResult{}, err
+		}
+		if err := m.store.SetPaused(ctx, job.ResourceKind, job.ResourceID, false, now); err != nil {
 			return RecordDownloadResult{}, err
 		}
 		outcome, run, err := m.afterAddWithFrontLocked(ctx, job.ResourceKind, job.ResourceID, domain.TriggerReset, now, true)

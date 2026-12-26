@@ -159,6 +159,64 @@ func TestLookupReadsInTheAccountStorefront(t *testing.T) {
 	}
 }
 
+func TestLookupArtistFallsBackToAccountStorefrontAndKeepsCoveredLinkStorefront(t *testing.T) {
+	t.Parallel()
+	catalog := &fakeCatalog{
+		t:      t,
+		artist: &applemusic.Artist{ID: "159260351", Name: "Taylor Swift", URL: "https://music.apple.com/jp/artist/159260351"},
+	}
+
+	// 1. Only JP account: US artist URL reads JP catalog and reports storefront_read="jp" while keeping storefront="us".
+	tokensJP := usertoken.NewReading(nil)
+	tokensJP.SetAccounts([]usertoken.Account{{ID: "acc-jp", Region: "jp", Active: true}})
+	handlerJP := newServer(t, Deps{
+		Config:            config.NewStore(config.Default()),
+		Catalog:           catalog,
+		Tokens:            tokensJP,
+		AppleLibrary:      &fakeAppleLibrary{},
+		AccountStorefront: func(context.Context) (string, error) { return "jp", nil },
+	}).Routes()
+
+	rec := requestJSON(t, handlerJP, http.MethodPost, "/api/v1/lookup", `{"url":"https://music.apple.com/us/artist/taylor-swift/159260351"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	got := decodeLookup(t, rec.Body.Bytes())
+	if got["storefront"] != "us" || got["storefront_read"] != "jp" {
+		t.Fatalf("jp-only lookup = %v, want storefront=us storefront_read=jp", got)
+	}
+	if want := []string{"artist jp/159260351"}; !reflect.DeepEqual(catalog.calls, want) {
+		t.Fatalf("catalog calls = %v, want %v", catalog.calls, want)
+	}
+
+	// 2. JP default + US covered account: US artist URL explicitly confirms the US read even when it matches the link.
+	catalog.calls = nil
+	tokensBoth := usertoken.NewReading(nil)
+	tokensBoth.SetAccounts([]usertoken.Account{
+		{ID: "acc-jp", Region: "jp", Active: true},
+		{ID: "acc-us", Region: "us", Active: true},
+	})
+	handlerBoth := newServer(t, Deps{
+		Config:            config.NewStore(config.Default()),
+		Catalog:           catalog,
+		Tokens:            tokensBoth,
+		AppleLibrary:      &fakeAppleLibrary{},
+		AccountStorefront: func(context.Context) (string, error) { return "jp", nil },
+	}).Routes()
+
+	recUS := requestJSON(t, handlerBoth, http.MethodPost, "/api/v1/lookup", `{"url":"https://music.apple.com/us/artist/taylor-swift/159260351"}`)
+	if recUS.Code != http.StatusOK {
+		t.Fatalf("covered us status = %d, body = %s", recUS.Code, recUS.Body.String())
+	}
+	gotUS := decodeLookup(t, recUS.Body.Bytes())
+	if gotUS["storefront"] != "us" || gotUS["storefront_read"] != "us" {
+		t.Fatalf("covered us lookup = %v, want storefront=us storefront_read=us", gotUS)
+	}
+	if want := []string{"artist us/159260351"}; !reflect.DeepEqual(catalog.calls, want) {
+		t.Fatalf("covered us catalog calls = %v, want %v", catalog.calls, want)
+	}
+}
+
 func TestLookupStationAndArtist(t *testing.T) {
 	t.Parallel()
 	station := &fakeCatalog{t: t, station: &applemusic.StationInfo{Name: "Chill Station", ArtworkURL: "st-art", Format: "tracks"}}

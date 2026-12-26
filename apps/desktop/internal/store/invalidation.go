@@ -646,6 +646,9 @@ func (s *Store) fetchServerDomainsForced(domains ServerDomain, markFull, force b
 			s.markDirty(dirty)
 			if accountsUpdated {
 				s.accountListChanged()
+			} else if domains&DomainWrapper != 0 && gotWrapper != nil {
+				// A remote wrapper can change served regions without a local login.
+				s.refreshArtistLinks()
 			}
 			if shouldAutoProbe {
 				s.ProbeStorage(false)

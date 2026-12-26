@@ -1,17 +1,32 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/png"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 
+	"amdl/internal/accounts"
+	"amdl/internal/cloudupload"
+	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/testwait"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 )
@@ -513,6 +528,418 @@ func TestUpdateAccountReenableWarmScenarios(t *testing.T) {
 		tok, _ := list[0].(map[string]any)["media_user_token"].(map[string]any)
 		if tok == nil || tok["source"] != "none" {
 			t.Fatalf("disabled account leaked warmed token: %v", tok)
+		}
+	})
+}
+
+type blockingCloudProvider struct {
+	cloudupload.CloudClient
+	onUpload func(ctx context.Context, accountID string, req cloudlibrary.UploadRequest) (*cloudlibrary.UploadResult, error)
+}
+
+type accountScopedCloudClient struct {
+	cloudupload.CloudClient
+	accountID string
+	provider  *blockingCloudProvider
+}
+
+func (p *blockingCloudProvider) CloudLibrary(accountID, _ string) (cloudupload.CloudClient, error) {
+	return &accountScopedCloudClient{accountID: accountID, provider: p}, nil
+}
+
+func (c *accountScopedCloudClient) ListTracks(context.Context) ([]cloudlibrary.TrackItem, uint32, error) {
+	return nil, 1, nil
+}
+func (c *accountScopedCloudClient) ListTracksDelta(context.Context, uint32) (cloudlibrary.TrackDelta, error) {
+	return cloudlibrary.TrackDelta{Revision: 1}, nil
+}
+func (c *accountScopedCloudClient) Upload(ctx context.Context, req cloudlibrary.UploadRequest) (*cloudlibrary.UploadResult, error) {
+	if c.provider.onUpload != nil {
+		return c.provider.onUpload(ctx, c.accountID, req)
+	}
+	return &cloudlibrary.UploadResult{CloudID: 88, UniversalID: "i.88", UploadedBytes: len(req.Audio)}, nil
+}
+
+func TestDeleteAccountCleansUpManagedCloudUploadsAndProtectsExternalAndConcurrent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	makeMP3 := func(title string) []byte {
+		frameLen := len(title) + 1
+		id3Len := 10 + frameLen
+		hdr := []byte{'I', 'D', '3', 3, 0, 0, 0, 0, 0, byte(id3Len), 'T', 'I', 'T', '2', 0, 0, 0, byte(frameLen), 0, 0, 3}
+		buf := append(hdr, []byte(title)...)
+		payload := make([]byte, 834)
+		copy(payload[0:], "\xff\xfb\x90\x00")
+		copy(payload[417:], "\xff\xfb\x90\x00")
+		return append(buf, payload...)
+	}
+	makePNG := func() []byte {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	postForm := func(handler http.Handler, accountID, filename string, audio, cover []byte) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		fw, err := w.CreateFormFile("file", filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write(audio); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.WriteField("account_id", accountID); err != nil {
+			t.Fatal(err)
+		}
+		if len(cover) > 0 {
+			cw, err := w.CreateFormFile("artwork", "cover.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cw.Write(cover); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/cloud-library/uploads/file", &buf)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("cancelled form upload cleans staged audio and cover on delete while preserving external files and rollback safety", func(t *testing.T) {
+		t.Parallel()
+		tempDir := t.TempDir()
+		cfg := config.Default()
+		cfg.Download.TempDir = tempDir
+		cfgStore := config.NewStore(cfg)
+		store := openStore(t)
+		fakeWrap := &fakeWrapperService{statusResult: wrapper.Status{
+			Ready: true, Listed: true, LoginSupported: true,
+			Instances: []wrapper.Instance{
+				{ID: "acc-del", Region: "us", Name: "del@icloud.com", Ready: true},
+				{ID: "acc-fail", Region: "jp", Name: "fail@icloud.com", Ready: true},
+			},
+		}}
+		tokens := usertoken.New()
+		t.Cleanup(tokens.Close)
+		acctSvc := accounts.New(store, fakeWrap, tokens, cfgStore.Get, quietLogger)
+		cloudSvc := cloudupload.New(cloudupload.Deps{
+			Store:        store,
+			Accounts:     acctSvc,
+			CloudClients: &blockingCloudProvider{},
+			TempDir:      func() string { return tempDir },
+		})
+		t.Cleanup(func() { _ = cloudSvc.Close() })
+		server := newServer(t, Deps{
+			Config:       cfgStore,
+			Store:        store,
+			Wrapper:      fakeWrap,
+			Tokens:       tokens,
+			Accounts:     acctSvc,
+			CloudLibrary: cloudSvc,
+		})
+		if _, err := store.SyncAccounts(ctx, db.AccountDiscovery{
+			Seen: []db.SeenAccount{
+				{ID: "acc-del", Name: "del@icloud.com", Region: "us"},
+				{ID: "acc-fail", Name: "fail@icloud.com", Region: "jp"},
+			},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		handler := server.Routes()
+
+		// 1. Multipart form upload (audio + cover) for acc-del -> cancel -> files stay for retry.
+		rec := postForm(handler, "acc-del", "form.mp3", makeMP3("Form Track"), makePNG())
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("form upload = %d %s", rec.Code, rec.Body.String())
+		}
+		var formJob cloudupload.JobDetail
+		if err := json.Unmarshal(rec.Body.Bytes(), &formJob); err != nil {
+			t.Fatal(err)
+		}
+		if rec := requestJSON(t, handler, http.MethodPost, "/api/v1/cloud-library/jobs/"+formJob.ID+"/cancel", ""); rec.Code != http.StatusOK {
+			t.Fatalf("cancel form job = %d %s", rec.Code, rec.Body.String())
+		}
+		entriesBefore, err := os.ReadDir(tempDir)
+		if err != nil || len(entriesBefore) != 2 {
+			t.Fatalf("staged files after cancel = %v (err=%v), want 2 (audio + cover)", entriesBefore, err)
+		}
+
+		// 2. External file upload (CleanupPathsAfterDone=false) for acc-del -> cancel.
+		extDir := t.TempDir()
+		extAudio := filepath.Join(extDir, "user-track.mp3")
+		extCover := filepath.Join(extDir, "user-cover.png")
+		if err := os.WriteFile(extAudio, makeMP3("External Track"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(extCover, makePNG(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		extBody, _ := json.Marshal(domain.CloudUploadRequest{
+			AccountID:   "acc-del",
+			Paths:       []string{extAudio},
+			ArtworkPath: extCover,
+		})
+		extRec := requestJSON(t, handler, http.MethodPost, "/api/v1/cloud-library/uploads", string(extBody))
+		if extRec.Code != http.StatusAccepted {
+			t.Fatalf("external upload = %d %s", extRec.Code, extRec.Body.String())
+		}
+		var extJob cloudupload.JobDetail
+		if err := json.Unmarshal(extRec.Body.Bytes(), &extJob); err != nil {
+			t.Fatal(err)
+		}
+		if rec := requestJSON(t, handler, http.MethodPost, "/api/v1/cloud-library/jobs/"+extJob.ID+"/cancel", ""); rec.Code != http.StatusOK {
+			t.Fatalf("cancel ext job = %d %s", rec.Code, rec.Body.String())
+		}
+
+		// 3. Delete acc-del -> staged audio + cover MUST be removed; external audio + cover MUST stay.
+		delRec := requestJSON(t, handler, http.MethodDelete, "/api/v1/accounts/acc-del", "")
+		if delRec.Code != http.StatusOK {
+			t.Fatalf("DELETE acc-del = %d %s", delRec.Code, delRec.Body.String())
+		}
+		entriesAfter, err := os.ReadDir(tempDir)
+		if err != nil || len(entriesAfter) != 0 {
+			t.Fatalf("staged files leaked after DELETE acc-del: %v (err=%v)", entriesAfter, err)
+		}
+		if _, err := os.Stat(extAudio); err != nil {
+			t.Fatalf("external audio erroneously deleted: %v", err)
+		}
+		if _, err := os.Stat(extCover); err != nil {
+			t.Fatalf("external cover erroneously deleted: %v", err)
+		}
+
+		// 4. Failed delete (wrapper logout fails) on acc-fail -> staged files MUST remain and job stays retryable.
+		failForm := postForm(handler, "acc-fail", "keep-on-fail.mp3", makeMP3("Keep On Fail"), makePNG())
+		if failForm.Code != http.StatusAccepted {
+			t.Fatalf("acc-fail form upload = %d %s", failForm.Code, failForm.Body.String())
+		}
+		var failJob cloudupload.JobDetail
+		if err := json.Unmarshal(failForm.Body.Bytes(), &failJob); err != nil {
+			t.Fatal(err)
+		}
+		if rec := requestJSON(t, handler, http.MethodPost, "/api/v1/cloud-library/jobs/"+failJob.ID+"/cancel", ""); rec.Code != http.StatusOK {
+			t.Fatalf("cancel failJob = %d %s", rec.Code, rec.Body.String())
+		}
+		fakeWrap.logoutErr = errors.New("wrapper logout refused")
+		if rec := requestJSON(t, handler, http.MethodDelete, "/api/v1/accounts/acc-fail", ""); rec.Code < 400 {
+			t.Fatalf("DELETE acc-fail unexpectedly succeeded: %d %s", rec.Code, rec.Body.String())
+		}
+		entriesFail, err := os.ReadDir(tempDir)
+		if err != nil || len(entriesFail) != 2 {
+			t.Fatalf("staged files removed despite failed DELETE acc-fail: %v (err=%v)", entriesFail, err)
+		}
+		if rec := requestJSON(t, handler, http.MethodPost, "/api/v1/cloud-library/jobs/"+failJob.ID+"/retry", ""); rec.Code != http.StatusAccepted {
+			t.Fatalf("RetryJob after failed DELETE acc-fail = %d %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("deleting one account cancels and cleans its running upload without disrupting concurrent uploads on another account", func(t *testing.T) {
+		t.Parallel()
+		tempDir := t.TempDir()
+		cfg := config.Default()
+		cfg.Download.TempDir = tempDir
+		cfgStore := config.NewStore(cfg)
+		store := openStore(t)
+		fakeWrap := &fakeWrapperService{statusResult: wrapper.Status{
+			Ready: true, Listed: true, LoginSupported: true,
+			Instances: []wrapper.Instance{
+				{ID: "acc-del", Region: "us", Name: "del@icloud.com", Ready: true},
+				{ID: "acc-keep", Region: "jp", Name: "keep@icloud.com", Ready: true},
+			},
+		}}
+		tokens := usertoken.New()
+		t.Cleanup(tokens.Close)
+		acctSvc := accounts.New(store, fakeWrap, tokens, cfgStore.Get, quietLogger)
+
+		delStarted := make(chan struct{})
+		keepStarted := make(chan struct{})
+		releaseKeep := make(chan struct{})
+		var delOnce, keepOnce sync.Once
+		provider := &blockingCloudProvider{
+			onUpload: func(uCtx context.Context, accountID string, req cloudlibrary.UploadRequest) (*cloudlibrary.UploadResult, error) {
+				if accountID == "acc-del" {
+					delOnce.Do(func() { close(delStarted) })
+					<-uCtx.Done()
+					return nil, uCtx.Err()
+				}
+				keepOnce.Do(func() { close(keepStarted) })
+				select {
+				case <-releaseKeep:
+					return &cloudlibrary.UploadResult{CloudID: 99, UniversalID: "i.99", UploadedBytes: len(req.Audio)}, nil
+				case <-uCtx.Done():
+					return nil, uCtx.Err()
+				}
+			},
+		}
+		cloudSvc := cloudupload.New(cloudupload.Deps{
+			Store:        store,
+			Accounts:     acctSvc,
+			CloudClients: provider,
+			TempDir:      func() string { return tempDir },
+		})
+		t.Cleanup(func() {
+			select {
+			case <-releaseKeep:
+			default:
+				close(releaseKeep)
+			}
+			_ = cloudSvc.Close()
+		})
+		server := newServer(t, Deps{
+			Config:       cfgStore,
+			Store:        store,
+			Wrapper:      fakeWrap,
+			Tokens:       tokens,
+			Accounts:     acctSvc,
+			CloudLibrary: cloudSvc,
+		})
+		if _, err := store.SyncAccounts(ctx, db.AccountDiscovery{
+			Seen: []db.SeenAccount{
+				{ID: "acc-del", Name: "del@icloud.com", Region: "us"},
+				{ID: "acc-keep", Name: "keep@icloud.com", Region: "jp"},
+			},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		handler := server.Routes()
+
+		// Queue running upload on acc-del and another upload on acc-keep.
+		delForm := postForm(handler, "acc-del", "del-running.mp3", makeMP3("Del Running"), makePNG())
+		if delForm.Code != http.StatusAccepted {
+			t.Fatalf("del form = %d %s", delForm.Code, delForm.Body.String())
+		}
+		var delJob cloudupload.JobDetail
+		if err := json.Unmarshal(delForm.Body.Bytes(), &delJob); err != nil {
+			t.Fatal(err)
+		}
+		keepForm := postForm(handler, "acc-keep", "keep-queued.mp3", makeMP3("Keep Running"), makePNG())
+		if keepForm.Code != http.StatusAccepted {
+			t.Fatalf("keep form = %d %s", keepForm.Code, keepForm.Body.String())
+		}
+		var keepJob cloudupload.JobDetail
+		if err := json.Unmarshal(keepForm.Body.Bytes(), &keepJob); err != nil {
+			t.Fatal(err)
+		}
+
+		cloudSvc.Start(ctx)
+		select {
+		case <-delStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for acc-del upload to start")
+		}
+
+		// Delete acc-del while its upload is actively running: must cancel, clean up acc-del's
+		// staged files, and leave acc-keep's queued/running upload intact.
+		if rec := requestJSON(t, handler, http.MethodDelete, "/api/v1/accounts/acc-del", ""); rec.Code != http.StatusOK {
+			t.Fatalf("DELETE acc-del = %d %s", rec.Code, rec.Body.String())
+		}
+		if _, err := os.Stat(delJob.Items[0].LocalPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("acc-del running staged audio leaked: %v", err)
+		}
+
+		// acc-keep's job must now run and succeed with its staged files intact until completion.
+		select {
+		case <-keepStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("acc-keep upload never started after acc-del deletion")
+		}
+		if _, err := os.Stat(keepJob.Items[0].LocalPath); err != nil {
+			t.Fatalf("acc-keep staged audio prematurely deleted: %v", err)
+		}
+		close(releaseKeep)
+		done := testwait.Until(t, 5*time.Second, "acc-keep completion", func() cloudupload.JobDetail {
+			j, err := cloudSvc.GetJob(ctx, keepJob.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return j
+		}, func(j cloudupload.JobDetail) bool {
+			return j.Status == cloudupload.JobCompleted || j.Status == cloudupload.JobFailed
+		})
+		if done.Status != cloudupload.JobCompleted {
+			t.Fatalf("acc-keep job = %+v, want completed", done)
+		}
+		if entries, err := os.ReadDir(tempDir); err != nil || len(entries) != 0 {
+			t.Fatalf("tempDir not empty after both jobs finished: %v (err=%v)", entries, err)
+		}
+	})
+
+	t.Run("concurrent form upload racing DELETE account leaves zero orphan jobs and zero leaked files", func(t *testing.T) {
+		t.Parallel()
+		tempDir := t.TempDir()
+		cfg := config.Default()
+		cfg.Download.TempDir = tempDir
+		cfgStore := config.NewStore(cfg)
+		store := openStore(t)
+		fakeWrap := &fakeWrapperService{statusResult: wrapper.Status{
+			Ready: true, Listed: true, LoginSupported: true,
+			Instances: []wrapper.Instance{{ID: "acc-race", Region: "us", Name: "race@icloud.com", Ready: true}},
+		}}
+		tokens := usertoken.New()
+		t.Cleanup(tokens.Close)
+		acctSvc := accounts.New(store, fakeWrap, tokens, cfgStore.Get, quietLogger)
+		cloudSvc := cloudupload.New(cloudupload.Deps{
+			Store:        store,
+			Accounts:     acctSvc,
+			CloudClients: &blockingCloudProvider{},
+			TempDir:      func() string { return tempDir },
+		})
+		t.Cleanup(func() { _ = cloudSvc.Close() })
+		server := newServer(t, Deps{
+			Config:       cfgStore,
+			Store:        store,
+			Wrapper:      fakeWrap,
+			Tokens:       tokens,
+			Accounts:     acctSvc,
+			CloudLibrary: cloudSvc,
+		})
+		if _, err := store.SyncAccounts(ctx, db.AccountDiscovery{
+			Seen:     []db.SeenAccount{{ID: "acc-race", Name: "race@icloud.com", Region: "us"}},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		handler := server.Routes()
+
+		audio := makeMP3("Race Track")
+		cover := makePNG()
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = postForm(handler, "acc-race", "race.mp3", audio, cover)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			rec := requestJSON(t, handler, http.MethodDelete, "/api/v1/accounts/acc-race", "")
+			if rec.Code != http.StatusOK {
+				t.Errorf("DELETE acc-race = %d %s", rec.Code, rec.Body.String())
+			}
+		}()
+		close(start)
+		wg.Wait()
+
+		jobs, err := store.ListCloudJobs(ctx, domain.CloudJobListFilter{Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(jobs.Jobs) != 0 {
+			t.Fatalf("orphan cloud jobs left after concurrent form upload + DELETE account: %+v", jobs.Jobs)
+		}
+		if entries, err := os.ReadDir(tempDir); err != nil || len(entries) != 0 {
+			t.Fatalf("staged files leaked after concurrent form upload + DELETE account: %v (err=%v)", entries, err)
 		}
 	})
 }

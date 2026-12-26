@@ -488,6 +488,107 @@ func (b *preflightCheckBackend) fetch(ctx context.Context, req fetchRequest, pro
 	return b.mediaBackend.fetch(ctx, req, progress)
 }
 
+type readOnlyOutputBackend struct {
+	preflightCheckBackend
+	writableDir string
+}
+
+func (b *readOnlyOutputBackend) checkOutputDir(dir string) error {
+	if dir == b.writableDir {
+		return nil
+	}
+	return wrapLocalStorageError(&fs.PathError{Op: "access", Path: dir, Err: syscall.EACCES})
+}
+
+func TestOverwritePreflightChecksSelectedQualityDirectory(t *testing.T) {
+	t.Parallel()
+	cfg := simulateConfig(t)
+	cfg.Download.PlaylistPathFormat = "{Quality}/{SongName}"
+	cfg.Download.OverwriteExisting = true
+	d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+	run := newOutputRun(d, newStoreReporter(), false)
+	run.target.collectionType = applemusic.TypePlaylist
+	run.song = applemusic.Song{ID: "song", Name: "Song"}
+	path := run.target.outputPath(cfg, run.song, "aac-classic", "256Kbps")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &readOnlyOutputBackend{preflightCheckBackend{mediaBackend: run.media}, filepath.Dir(path)}
+	run.media = backend
+	ctx := t.Context()
+	if err := run.finish(ctx, run.runCodecs(ctx, []string{"aac-classic"}, run.stageSetter(ctx))); err != nil {
+		t.Fatal(err)
+	}
+	if len(backend.fetchCalls) != 1 || run.item.Status != domain.ItemCompleted || run.item.OutputPath != path {
+		t.Fatalf("overwrite %q: transfers=%v status=%s path=%q", path, backend.fetchCalls, run.item.Status, run.item.OutputPath)
+	}
+}
+
+func TestOutputPreflightAllowsAdoptionWithoutWriteAccess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		kind              applemusic.URLType
+		name, pattern     string
+		exists, overwrite bool
+	}{
+		{applemusic.TypeAlbum, "codec", "{AlbumName}/{SongNumber}. {SongName} [{Codec}]", true, false},
+		{applemusic.TypeAlbum, "quality", "{AlbumName}/{SongNumber}. {SongName} [{Codec} {Quality}]", true, false},
+		{applemusic.TypePlaylist, "playlist directory", "{Quality}/{SongName}", true, false},
+		{applemusic.TypeStation, "station directory", "{Quality}/{SongName}", true, false},
+		{applemusic.TypePlaylist, "missing", "{Quality}/{SongName}", false, false},
+		{applemusic.TypeAlbum, "overwrite", "{AlbumName}/{SongNumber}. {SongName} [{Codec}]", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := simulateConfig(t)
+			switch tc.kind {
+			case applemusic.TypePlaylist:
+				cfg.Download.PlaylistPathFormat = tc.pattern
+			case applemusic.TypeStation:
+				cfg.Download.StationPathFormat = tc.pattern
+			default:
+				cfg.Download.LibraryPathFormat = tc.pattern
+			}
+			cfg.Download.OverwriteExisting = tc.overwrite
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+			run := newOutputRun(d, newStoreReporter(), false)
+			run.target.collectionType = tc.kind
+			run.song = applemusic.Song{ID: "song", Name: "Song", AlbumName: "Album"}
+			backend := &readOnlyOutputBackend{preflightCheckBackend: preflightCheckBackend{mediaBackend: run.media}}
+			run.media = backend
+			path := run.target.outputPath(cfg, run.song, "aac-classic", "256Kbps")
+			if tc.exists {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("existing"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := t.Context()
+			err := run.finish(ctx, run.runCodecs(ctx, []string{"aac-classic"}, run.stageSetter(ctx)))
+			if len(backend.fetchCalls) != 0 {
+				t.Fatalf("unexpected transfers: %v", backend.fetchCalls)
+			}
+			if !tc.exists || tc.overwrite {
+				if !errors.Is(err, syscall.EACCES) || !jobs.IsNonRetryable(err) {
+					t.Fatalf("expected fatal write refusal, got %v", err)
+				}
+				return
+			}
+			if err != nil || run.item.Status != domain.ItemSkipped || run.item.OutputPath != path {
+				t.Fatalf("adopt %q: status=%s path=%q err=%v", path, run.item.Status, run.item.OutputPath, err)
+			}
+		})
+	}
+}
+
 // R4 regression: main-slot codec fallback must exclude qualities already held
 // by secondary slots on the same track so fallback never creates duplicate slots.
 func TestSlotCodecsExcludesSecondarySlotCodecsFromFallback(t *testing.T) {

@@ -175,7 +175,9 @@ func (f *artistFlight) onStage(box ui.Rect) bool {
 
 func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 	a.cancelPendingRouteJob()
+	a.leaveRoute(false)
 	s := a.Store
+	a.navEpoch = s.DBEpoch()
 	q := &s.Search
 	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	a.backKeyed, a.focusArtistBack = false, false
@@ -220,6 +222,7 @@ func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 
 func (a *App) closeArtist(keyed bool) {
 	a.cancelPendingRouteJob()
+	a.leaveRoute(false)
 	s := a.Store
 	ar := s.Search.Artist
 	a.backKeyed, a.focusArtistBack = false, false

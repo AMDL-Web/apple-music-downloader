@@ -3168,10 +3168,13 @@ paths:
         absent). The animated-cover and Enhanced HLS reads are never made. The
         whole lookup is bounded by 15 seconds.
 
-        A song, album or playlist is read in the account storefront, as its
-        download is, so track_count is what the download gets and a link the
+        A song, album, playlist, music video or artist is read in the account
+        storefront when no account serves the link's storefront, as its download
+        is, so preview scope matches what the download gets and a link the
         account storefront lacks is 404 catalog_not_found; storefront stays the
-        link's. A station is read in its own storefront.
+        link's. For artists, storefront_read always identifies the storefront
+        to use for shelves. Other types report it only on fallback. A station
+        is read in its own storefront.
 
         An album, playlist or song amdl keeps a record of carries resource (a
         ResourceMark).
@@ -5755,7 +5758,9 @@ components:
         apple_library_sync_running, run_active (the record has a queued or
         running run; pause it first), main_not_done (another quality needs the
         track's first quality done), quality_present (the first quality is that
-        codec or of unknown quality), check_running; 413 request_too_large; 422
+        codec or of unknown quality), overwrite_changed (the record's existing
+        files expanded beyond the caller's confirmed replace_slots),
+        check_running; 413 request_too_large; 422
         invalid_overrides, config_key_not_mutable, invalid_config, invalid_hook,
         invalid_hooks_file, no_urls_accepted; 429 upstream_rate_limited (Apple
         throttled the catalog read; Retry-After is forwarded when Apple sent
@@ -5803,6 +5808,7 @@ components:
         - run_active
         - main_not_done
         - quality_present
+        - overwrite_changed
         - check_running
         - drm_credential_duplicate
         - drm_credential_limit_reached
@@ -9265,7 +9271,9 @@ components:
         later may succeed, or no signed-in account serves the storefront the run
         reads in; a link's own storefront only names a record, which is read in
         the account storefront), invalid_configuration (the runtime configuration
-        cannot parse this link). With the status of the same name:
+        cannot parse this link), pending_storefront_conflict (the same artist
+        already has a pending download for another storefront; wait for it to
+        finish or remove it before adding another storefront). With the status of the same name:
         duplicate_in_request, duplicate_active, queue_full. With status error:
         store_error, internal_error (the validator failed unexpectedly).
       enum:
@@ -9273,6 +9281,7 @@ components:
         - invalid_configuration
         - catalog_not_found
         - decryptor_unavailable
+        - pending_storefront_conflict
         - duplicate_in_request
         - duplicate_active
         - queue_full
@@ -9444,6 +9453,12 @@ components:
             type:
               type: string
               enum: [song, album, playlist, artist, station, music-video]
+            storefront_read:
+              type: string
+              description: >-
+                The storefront used for the catalog preview. Always present
+                for artists, even when equal to storefront. For other types
+                present only when the read fell back to another storefront.
             title:
               type: string
               description: Song, album, playlist, station or artist name.
@@ -10612,6 +10627,15 @@ components:
           items:
             $ref: '#/components/schemas/AudioState'
           description: With audio, only slots in these states (missing downloads the missing files again).
+        replace_slots:
+          type: array
+          items: {type: string}
+          description: >-
+            Optional confirmation set of "<song_id>:<slot>" entries whose
+            existing local files the caller authorized overwriting. When
+            present, any resetting slot that currently holds an existing file
+            outside this set aborts with 409 overwrite_changed before writing;
+            omit for legacy callers.
     LibraryResetRequest:
       type: object
       additionalProperties: false

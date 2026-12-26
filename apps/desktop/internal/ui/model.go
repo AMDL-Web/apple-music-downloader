@@ -7,7 +7,6 @@ package ui
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
@@ -370,7 +369,12 @@ type App struct {
 	// savedHomeView keeps an open Home album/playlist/artist view and its
 	// return stack alive when the user switches to another sidebar tab and
 	// switches back to Home.
-	savedHomeView *savedNavState
+	savedHomeView *navSnapshot
+	navEpoch      uint64 // Epoch when this page opened, before a possible cursor reset.
+	// Only opaque browser entry IDs index the bounded in-memory history.
+	routeStates      map[string]*navSnapshot
+	routeStateOrder  []string
+	curRouteStateKey string
 	// pendingScrolls restores saved scroll offsets once a restored scroll
 	// container finishes its first layout pass with MaxY > 0.
 	pendingScrolls map[string]pendingScrollTarget
@@ -852,6 +856,9 @@ func (a *App) setScreen(next Screen) {
 		a.folderPickSeq++
 	}
 	a.Screen = next
+	if a.Store != nil {
+		a.navEpoch = a.Store.DBEpoch()
+	}
 	a.dismissScreenDialogs(previous, next)
 	if next != ScreenRecognize && (previous == ScreenRecognize || a.micStop != nil) {
 		a.endRecognition(true)
@@ -862,36 +869,22 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	a.cancelPendingRouteJob()
 	a.mobileSettingsPending = ""
 	a.closeSidebarDrawer()
-
-	// Preserve an open Home album/playlist/artist view (with scroll position
-	// and full return stack) when switching from Home to another top-level tab.
 	leavingHome := a.rootTab() == ScreenHome
-	if s != ScreenHome && leavingHome {
-		if a.Screen == ScreenAlbum || (a.Screen == ScreenHome && a.Store != nil && a.Store.Search.Artist.ID != "") {
-			a.savedHomeView = &savedNavState{
-				current: a.captureCurrentNavEntry(),
-				stack:   slices.Clone(a.navStack),
-			}
-		} else {
-			a.savedHomeView = nil
-		}
+	keepHome := s != ScreenHome && leavingHome && (a.Screen == ScreenAlbum ||
+		(a.Screen == ScreenHome && a.Store != nil && a.Store.Search.Artist.ID != ""))
+	if leavingHome && !keepHome {
+		a.savedHomeView = nil
 	}
+	if s == ScreenHome && !leavingHome && a.restoreNavSnapshot(a.savedHomeView) {
+		return
+	}
+	a.leaveRoute(keepHome)
 
 	// Returning to Home from another top-level tab restores any kept-alive
 	// Home detail view; otherwise landing on Home (whether re-clicking Home or
 	// exiting a non-Home detail such as Queue -> Artist) resets to Home root
 	// and closes any lingering artist view.
 	if s == ScreenHome {
-		if !leavingHome && a.savedHomeView != nil {
-			saved := a.savedHomeView
-			a.savedHomeView = nil
-			if saved.current.kind != navEntryArtist && a.Store != nil && a.Store.Search.Artist.ID != "" {
-				a.artistFly.reset()
-				a.Store.OpenArtist("")
-			}
-			a.restoreHomeKeepalive(saved)
-			return
-		}
 		a.savedHomeView = nil
 		if a.Store != nil && a.Store.Search.Artist.ID != "" {
 			a.artistFly.reset()
@@ -936,6 +929,7 @@ func (a *App) goHomeRoot(focusHome bool) {
 		return
 	}
 	a.cancelPendingRouteJob()
+	a.leaveRoute(false)
 	a.cancelSettingsWarm()
 	a.savedHomeView = nil
 	a.mobileSettingsPending = ""
@@ -1144,6 +1138,7 @@ func (a *App) navScreen() Screen {
 // restoring scroll position and keeping search state intact.
 func (a *App) Back() {
 	a.cancelPendingRouteJob()
+	a.leaveRoute(false)
 	a.cancelSettingsWarm()
 	a.albumCatalogOnly = false
 	entry, hasEntry := a.popNavEntry()
@@ -1177,14 +1172,14 @@ func (a *App) Back() {
 		return
 	case navEntryArtist:
 		// Restore the source artist on Home before transitioning back.
-		if a.Store != nil && entry.artist.ID != "" {
-			if a.Store.Search.Artist.ID != entry.artist.ID || a.Store.Search.Artist.Storefront != entry.storefront {
-				a.Store.OpenArtistIn(entry.artist, entry.storefront)
+		if a.Store != nil && entry.hit.ID != "" {
+			if a.Store.Search.Artist.ID != entry.hit.ID || a.Store.Search.Artist.Storefront != entry.storefront {
+				a.Store.OpenArtistIn(entry.hit, entry.storefront)
 			}
 			if entry.include != "" && a.Store.Search.Artist.Include != entry.include {
 				a.Store.SelectArtistInclude(entry.include)
 			}
-			a.setPendingScroll("home-artist", entry.artist.ID, entry.scroll.artistY)
+			a.setPendingScroll("home-artist", entry.hit.ID, entry.scroll.artistY)
 			if entry.scroll.artistY > 0 {
 				if st := a.scrolls["home-artist"]; st != nil {
 					st.ScrollTo(0, entry.scroll.artistY)

@@ -24,6 +24,50 @@ import (
 	"amdl/internal/wrapper"
 )
 
+func TestMissingFixedPathUsesOutputExtensionWithoutReplacingFiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, existing, want string
+		status               domain.ItemStatus
+	}{
+		{"missing", "", "song.m4a", domain.ItemCompleted},
+		{"keep original", "song.flac", "song.flac", domain.ItemSkipped},
+		{"keep destination", "song.m4a", "song.m4a", domain.ItemSkipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cfg := simulateConfig(t)
+				cfg.Download.QualityPriority = []string{"aac"}
+				cfg.Download.OverwriteExisting = false
+				dir := cfg.Download.DownloadsDir
+				if tc.existing != "" {
+					if err := os.WriteFile(filepath.Join(dir, tc.existing), []byte("original"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				song := applemusic.Song{ID: "1", Name: "New title"}
+				d := newTestDownloader(&Downloader{cfg: cfg, catalog: fakeDownloaderCatalog{song: song}})
+				target := trackTarget{collectionType: applemusic.TypeAlbum, fixedPath: filepath.Join(dir, "song.flac")}
+				run := d.newTrackRun(domain.Job{ID: "job"}, domain.JobItem{ID: "item", AdamID: song.ID}, song, target, newTrackMetadataResolver(d, "cn"), &recordingReporter{})
+				if err := run.run(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if run.item.Status != tc.status || run.item.OutputPath != filepath.Join(dir, tc.want) {
+					t.Fatalf("got %s at %q, want %s at %q", run.item.Status, run.item.OutputPath, tc.status, tc.want)
+				}
+				if tc.existing == "" {
+					if run.item.Codec != "aac" {
+						t.Fatalf("downloaded codec = %q, want aac", run.item.Codec)
+					}
+				} else if data, err := os.ReadFile(filepath.Join(dir, tc.existing)); err != nil || string(data) != "original" {
+					t.Fatalf("existing file = %q, %v", data, err)
+				}
+			})
+		})
+	}
+}
+
 func TestProcessTrackEventsCarryRESTItemSnapshot(t *testing.T) {
 	t.Parallel()
 	cfg := config.Default()

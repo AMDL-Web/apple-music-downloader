@@ -2,7 +2,10 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -602,17 +605,107 @@ func TestAccountSyncMigrationAndDeleteIncludeCloudTables(t *testing.T) {
 		}
 
 		// 2. Replace acc-old -> acc-new via SyncAccounts; late WithoutCancel SaveCloudItem
-		// bearing stale account_id="acc-old" MUST return ErrCloudJobAccountMismatch and
-		// leave zero orphan ledger rows for acc-old and preserve item status.
-		if _, err := store.SyncAccounts(ctx, AccountDiscovery{Seen: nil, Complete: true}); err != nil {
-			t.Fatal(err)
-		}
+		// for THIS migrated job bearing prior owner "acc-old" MUST succeed, record the
+		// receipt on the migrated job and write cloud_upload_ledger under acc-new with
+		// zero orphan rows for acc-old — while unrelated accounts, non-migrated jobs,
+		// and post-completion stale writes stay blocked by ErrCloudJobAccountMismatch.
 		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
-			Seen:     []SeenAccount{{ID: "acc-new", Name: "replace@icloud.com", Region: "jp"}},
+			Seen: []SeenAccount{
+				{ID: "acc-old", Name: "replace@icloud.com", Region: "jp"},
+				{ID: "acc-other", Name: "other@icloud.com", Region: "us"},
+			},
 			Complete: true,
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen:     []SeenAccount{{ID: "acc-other", Name: "other@icloud.com", Region: "us"}},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen: []SeenAccount{
+				{ID: "acc-other", Name: "other@icloud.com", Region: "us"},
+				{ID: "acc-new", Name: "replace@icloud.com", Region: "jp"},
+			},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// 2a. Unrelated account must still be rejected with ErrCloudJobAccountMismatch.
+		err = store.SaveCloudItem(context.WithoutCancel(cancelled), "acc-other", domain.CloudJobItem{
+			ID:          "cj-inflight-rep-1",
+			JobID:       "cj-inflight-rep",
+			Position:    1,
+			SourceKind:  "local_file",
+			SourceRef:   "/tmp/rep.flac",
+			Title:       "Rep Track",
+			Status:      domain.CloudItemCompleted,
+			Outcome:     domain.CloudOutcomeUploaded,
+			CloudID:     9099,
+			UniversalID: "i.9099",
+			DedupeKey:   "file:rep-unrelated",
+			UpdatedAt:   now.Add(time.Second),
+		})
+		if !errors.Is(err, ErrCloudJobAccountMismatch) {
+			t.Fatalf("unrelated SaveCloudItem err = %v, want ErrCloudJobAccountMismatch", err)
+		}
+
+		// 2b. Brand-new job created directly on acc-new was never migrated from acc-old -> rejected.
+		if err := store.CreateCloudJob(ctx, domain.CloudJobDetail{
+			JobSummary: domain.CloudJobSummary{
+				ID:               "cj-native-new",
+				Kind:             domain.CloudJobKindUploadFiles,
+				AccountID:        "acc-new",
+				TargetStorefront: "jp",
+				Title:            "Native New Job",
+				Status:           domain.CloudJobRunning,
+				CreatedAt:        now,
+				UpdatedAt:        now,
+			},
+			Items: []domain.CloudJobItem{{
+				ID:         "cj-native-new-1",
+				JobID:      "cj-native-new",
+				Position:   1,
+				SourceKind: "local_file",
+				SourceRef:  "/tmp/new.flac",
+				Title:      "New Track",
+				Status:     domain.CloudItemUploading,
+				DedupeKey:  "file:native-new",
+				UpdatedAt:  now,
+			}},
+		}, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		err = store.SaveCloudItem(context.WithoutCancel(cancelled), "acc-old", domain.CloudJobItem{
+			ID:          "cj-native-new-1",
+			JobID:       "cj-native-new",
+			Position:    1,
+			SourceKind:  "local_file",
+			SourceRef:   "/tmp/new.flac",
+			Title:       "New Track",
+			Status:      domain.CloudItemCompleted,
+			Outcome:     domain.CloudOutcomeUploaded,
+			CloudID:     9098,
+			UniversalID: "i.9098",
+			DedupeKey:   "file:native-new",
+			UpdatedAt:   now.Add(time.Second),
+		})
+		if !errors.Is(err, ErrCloudJobAccountMismatch) {
+			t.Fatalf("stale acc-old write to non-migrated acc-new job err = %v, want ErrCloudJobAccountMismatch", err)
+		}
+
+		// An item ID belongs to its own job, even if the caller owns the supplied parent.
+		if err := store.SaveCloudItem(ctx, "acc-old", domain.CloudJobItem{
+			ID: "cj-native-new-1", JobID: "cj-inflight-rep", Position: 2, Status: domain.CloudItemFailed, UpdatedAt: now,
+		}); !errors.Is(err, ErrCloudJobAccountMismatch) {
+			t.Fatalf("cross-job item overwrite: %v", err)
+		}
+
+		// 2c. Genuine migrated job cj-inflight-rep accepts receipt from prior owner acc-old
+		// and persists ledger under current owner acc-new with zero orphans under acc-old.
 		err = store.SaveCloudItem(context.WithoutCancel(cancelled), "acc-old", domain.CloudJobItem{
 			ID:          "cj-inflight-rep-1",
 			JobID:       "cj-inflight-rep",
@@ -624,21 +717,272 @@ func TestAccountSyncMigrationAndDeleteIncludeCloudTables(t *testing.T) {
 			Outcome:     domain.CloudOutcomeUploaded,
 			CloudID:     9002,
 			UniversalID: "i.9002",
-			DedupeKey:   "file:rep-orphan",
+			DedupeKey:   "file:rep-migrated",
 			UpdatedAt:   now.Add(time.Second),
 		})
-		if !errors.Is(err, ErrCloudJobAccountMismatch) {
-			t.Fatalf("late SaveCloudItem after account replacement err = %v, want ErrCloudJobAccountMismatch", err)
+		if err != nil {
+			t.Fatalf("migrated SaveCloudItem after SyncAccounts replacement err = %v, want nil", err)
 		}
 		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_upload_ledger WHERE account_id = 'acc-old'`); n != 0 {
 			t.Fatalf("stale acc-old ledger rows = %d, want 0", n)
 		}
-		if n := countRows(t, store, `SELECT COUNT(*) FROM cloud_upload_ledger`); n != 0 {
-			t.Fatalf("unexpected ledger rows written on mismatch = %d, want 0", n)
+		if hit, ok, err := store.CloudUpload(ctx, "acc-new", "file:rep-migrated"); err != nil || !ok || hit.CloudID != 9002 {
+			t.Fatalf("CloudUpload(acc-new) = (%+v, %v, %v), want cloud_id=9002", hit, ok, err)
+		}
+		if hit, ok, err := store.CloudJobUpload(ctx, "cj-inflight-rep", "acc-old", "file:rep-migrated"); err != nil || !ok || hit.CloudID != 9002 {
+			t.Fatalf("worker checking with its original claim missed migrated receipt: hit=%+v ok=%v err=%v", hit, ok, err)
 		}
 		jobAfter, err := store.CloudJob(ctx, "cj-inflight-rep")
-		if err != nil || len(jobAfter.Items) != 1 || jobAfter.Items[0].Status != domain.CloudItemUploading {
-			t.Fatalf("mismatched SaveCloudItem mutated transferred job item: %+v err=%v", jobAfter, err)
+		if err != nil || jobAfter.AccountID != "acc-new" || len(jobAfter.Items) != 1 || jobAfter.Items[0].Status != domain.CloudItemCompleted || jobAfter.Items[0].CloudID != 9002 {
+			t.Fatalf("migrated job item not saved: %+v err=%v", jobAfter, err)
+		}
+
+		// 2d. Once the migrated job settles, migration provenance is cleared and stale acc-old is rejected again.
+		finishedAt := now.Add(2 * time.Second)
+		if err := store.SetCloudJob(ctx, domain.CloudJobSummary{
+			ID:         "cj-inflight-rep",
+			Status:     domain.CloudJobCompleted,
+			FinishedAt: &finishedAt,
+			UpdatedAt:  finishedAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err = store.SaveCloudItem(ctx, "acc-old", domain.CloudJobItem{
+			ID:         "cj-inflight-rep-1",
+			JobID:      "cj-inflight-rep",
+			Position:   1,
+			SourceKind: "local_file",
+			SourceRef:  "/tmp/rep.flac",
+			Title:      "Rep Track",
+			Status:     domain.CloudItemFailed,
+			UpdatedAt:  now.Add(3 * time.Second),
+		})
+		if !errors.Is(err, ErrCloudJobAccountMismatch) {
+			t.Fatalf("post-completion stale acc-old SaveCloudItem err = %v, want ErrCloudJobAccountMismatch", err)
+		}
+
+		if _, _, err := store.CloudJobUpload(ctx, "cj-inflight-rep", "acc-old", "file:rep-migrated"); !errors.Is(err, ErrCloudJobAccountMismatch) {
+			t.Fatalf("expired worker could check another account's receipt: %v", err)
+		}
+
+		// 2e. A queued (not yet running) job migrated across SyncAccounts must NOT accept
+		// writes from the old account ID because no worker ever ran it under acc-old.
+		if err := store.CreateCloudJob(ctx, domain.CloudJobDetail{
+			JobSummary: domain.CloudJobSummary{
+				ID:               "cj-queued-mig",
+				Kind:             domain.CloudJobKindUploadFiles,
+				AccountID:        "acc-new",
+				TargetStorefront: "jp",
+				Title:            "Queued Before Migration",
+				Status:           domain.CloudJobQueued,
+				CreatedAt:        now,
+				UpdatedAt:        now,
+			},
+			Items: []domain.CloudJobItem{{
+				ID:         "cj-queued-mig-1",
+				JobID:      "cj-queued-mig",
+				Position:   1,
+				SourceKind: "local_file",
+				SourceRef:  "/tmp/queued.flac",
+				Title:      "Queued Track",
+				Status:     domain.CloudItemQueued,
+				DedupeKey:  "file:queued-mig",
+				UpdatedAt:  now,
+			}},
+		}, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen:     []SeenAccount{{ID: "acc-other", Name: "other@icloud.com", Region: "us"}},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen: []SeenAccount{
+				{ID: "acc-other", Name: "other@icloud.com", Region: "us"},
+				{ID: "acc-v3", Name: "replace@icloud.com", Region: "jp"},
+			},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err = store.SaveCloudItem(ctx, "acc-new", domain.CloudJobItem{
+			ID:          "cj-queued-mig-1",
+			JobID:       "cj-queued-mig",
+			Position:    1,
+			SourceKind:  "local_file",
+			SourceRef:   "/tmp/queued.flac",
+			Title:       "Queued Track",
+			Status:      domain.CloudItemCompleted,
+			Outcome:     domain.CloudOutcomeUploaded,
+			CloudID:     9097,
+			UniversalID: "i.9097",
+			DedupeKey:   "file:queued-mig",
+			UpdatedAt:   now.Add(4 * time.Second),
+		})
+		if !errors.Is(err, ErrCloudJobAccountMismatch) {
+			t.Fatalf("stale SaveCloudItem on queued-only migrated job err = %v, want ErrCloudJobAccountMismatch", err)
+		}
+	})
+
+	t.Run("DeleteAccount cleans self-managed cloud files only after commit and never touches external, symlink, or shared files", func(t *testing.T) {
+		t.Parallel()
+		store, err := Open(create6Database(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		ctx := t.Context()
+
+		if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+			Seen: []SeenAccount{
+				{ID: "acc-del", Name: "del@icloud.com", Region: "us"},
+				{ID: "acc-keep", Name: "keep@icloud.com", Region: "jp"},
+			},
+			Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		dir := t.TempDir()
+		writeTmp := func(name string) string {
+			p := filepath.Join(dir, name)
+			if err := os.WriteFile(p, []byte(name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		managedAudio := writeTmp("cloud-upload-audio.flac")
+		managedCover := writeTmp("cloud-upload-cover.png")
+		extAudio := writeTmp("external-audio.flac")
+		extCover := writeTmp("external-cover.jpg")
+		libAudio := writeTmp("library-track.m4a")
+		sharedAudio := writeTmp("shared-audio.flac")
+		sharedAlias := filepath.Join(dir, "shared-alias.flac")
+		if err := os.Symlink(sharedAudio, sharedAlias); err != nil {
+			t.Fatal(err)
+		}
+		replaced := writeTmp("replaced.flac")
+		symlinkTarget := writeTmp("symlink-target.flac")
+		symlinkPath := filepath.Join(dir, "symlink-audio.flac")
+		if err := os.Symlink(symlinkTarget, symlinkPath); err != nil {
+			t.Fatal(err)
+		}
+		keepAudio := writeTmp("keep-audio.flac")
+
+		marshalInput := func(cleanup bool, artwork string) []byte {
+			b, err := json.Marshal(struct {
+				ArtworkPath string
+				Cleanup     bool
+			}{ArtworkPath: artwork, Cleanup: cleanup})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+
+		// Cancelled self-managed upload on acc-del -> MUST be deleted after commit.
+		if err := store.CreateCloudJob(ctx, domain.CloudJobDetail{
+			JobSummary: domain.CloudJobSummary{
+				ID: "cj-managed", Kind: domain.CloudJobKindUploadFiles, AccountID: "acc-del",
+				TargetStorefront: "us", Title: "Managed", Status: domain.CloudJobCancelled,
+				CreatedAt: now, UpdatedAt: now,
+			},
+			Items: []domain.CloudJobItem{
+				{ID: "cj-managed-1", JobID: "cj-managed", Position: 1, SourceKind: "local_file", SourceRef: managedAudio, LocalPath: managedAudio, Status: domain.CloudItemCancelled, UpdatedAt: now},
+				{ID: "cj-managed-2", JobID: "cj-managed", Position: 2, SourceKind: "local_file", SourceRef: sharedAudio, LocalPath: sharedAudio, Status: domain.CloudItemCancelled, UpdatedAt: now},
+				{ID: "cj-managed-4", JobID: "cj-managed", Position: 4, SourceKind: "local_file", SourceRef: replaced, LocalPath: replaced, Status: domain.CloudItemCancelled, UpdatedAt: now},
+				{ID: "cj-managed-3", JobID: "cj-managed", Position: 3, SourceKind: "local_file", SourceRef: symlinkPath, LocalPath: symlinkPath, Status: domain.CloudItemCancelled, UpdatedAt: now},
+			},
+		}, marshalInput(true, managedCover)); err != nil {
+			t.Fatal(err)
+		}
+		// A foreign replacement may preserve both length and mtime.
+		info, err := os.Stat(replaced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(replaced, replaced+".original"); err != nil {
+			t.Fatal(err)
+		}
+		writeTmp("replaced.flac")
+		if err := os.Chtimes(replaced, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		// Cancelled external upload (Cleanup=false) -> MUST stay intact.
+		if err := store.CreateCloudJob(ctx, domain.CloudJobDetail{
+			JobSummary: domain.CloudJobSummary{
+				ID: "cj-ext", Kind: domain.CloudJobKindUploadFiles, AccountID: "acc-del",
+				TargetStorefront: "us", Title: "External", Status: domain.CloudJobCancelled,
+				CreatedAt: now, UpdatedAt: now,
+			},
+			Items: []domain.CloudJobItem{
+				{ID: "cj-ext-1", JobID: "cj-ext", Position: 1, SourceKind: "local_file", SourceRef: extAudio, LocalPath: extAudio, Status: domain.CloudItemCancelled, UpdatedAt: now},
+			},
+		}, marshalInput(false, extCover)); err != nil {
+			t.Fatal(err)
+		}
+		// Library upload -> MUST stay intact even if Cleanup were true.
+		if err := store.CreateCloudJob(ctx, domain.CloudJobDetail{
+			JobSummary: domain.CloudJobSummary{
+				ID: "cj-lib", Kind: domain.CloudJobKindUploadLibrary, AccountID: "acc-del",
+				TargetStorefront: "us", Title: "Lib", Status: domain.CloudJobCancelled,
+				CreatedAt: now, UpdatedAt: now,
+			},
+			Items: []domain.CloudJobItem{
+				{ID: "cj-lib-1", JobID: "cj-lib", Position: 1, SourceKind: "library_song", SourceRef: "song-1", LocalPath: libAudio, Status: domain.CloudItemCancelled, UpdatedAt: now},
+			},
+		}, marshalInput(true, "")); err != nil {
+			t.Fatal(err)
+		}
+		// Surviving account acc-keep references keepAudio and sharedAudio -> both MUST stay intact.
+		if err := store.CreateCloudJob(ctx, domain.CloudJobDetail{
+			JobSummary: domain.CloudJobSummary{
+				ID: "cj-keep", Kind: domain.CloudJobKindUploadFiles, AccountID: "acc-keep",
+				TargetStorefront: "jp", Title: "Keep", Status: domain.CloudJobCancelled,
+				CreatedAt: now, UpdatedAt: now,
+			},
+			Items: []domain.CloudJobItem{
+				{ID: "cj-keep-1", JobID: "cj-keep", Position: 1, SourceKind: "local_file", SourceRef: keepAudio, LocalPath: keepAudio, Status: domain.CloudItemCancelled, UpdatedAt: now},
+				{ID: "cj-keep-2", JobID: "cj-keep", Position: 2, SourceKind: "local_file", SourceRef: sharedAlias, LocalPath: sharedAlias, Status: domain.CloudItemCancelled, UpdatedAt: now},
+			},
+		}, marshalInput(true, "")); err != nil {
+			t.Fatal(err)
+		}
+
+		// Force DeleteAccount transaction to abort & roll back -> ZERO files may be removed.
+		if _, err := store.db.ExecContext(ctx, `CREATE TRIGGER abort_cloud_job_delete BEFORE DELETE ON cloud_jobs BEGIN SELECT RAISE(ABORT, 'injected rollback'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.DeleteAccount(ctx, "acc-del"); err == nil {
+			t.Fatal("DeleteAccount succeeded despite abort trigger")
+		}
+		for _, p := range []string{managedAudio, managedCover, extAudio, extCover, libAudio, sharedAudio, symlinkTarget, keepAudio, replaced} {
+			if _, err := os.Stat(p); err != nil {
+				t.Fatalf("file %s deleted despite rolled-back DeleteAccount: %v", p, err)
+			}
+		}
+
+		// Drop abort trigger -> DeleteAccount commits -> ONLY managedAudio & managedCover are deleted.
+		if _, err := store.db.ExecContext(ctx, `DROP TRIGGER abort_cloud_job_delete`); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.DeleteAccount(ctx, "acc-del"); err != nil {
+			t.Fatalf("DeleteAccount after dropping trigger: %v", err)
+		}
+		for _, gone := range []string{managedAudio, managedCover} {
+			if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("managed file %s leaked after DeleteAccount commit: err=%v", gone, err)
+			}
+		}
+		for _, kept := range []string{extAudio, extCover, libAudio, sharedAudio, symlinkTarget, keepAudio, replaced} {
+			if _, err := os.Stat(kept); err != nil {
+				t.Fatalf("non-managed/protected file %s was erroneously deleted: %v", kept, err)
+			}
+		}
+		if _, err := os.Lstat(symlinkPath); err != nil {
+			t.Fatalf("symlink %s was erroneously deleted: %v", symlinkPath, err)
 		}
 	})
 }

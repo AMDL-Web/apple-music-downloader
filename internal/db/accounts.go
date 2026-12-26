@@ -192,6 +192,13 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 				return out, fmt.Errorf("add account %s: %w", seen.ID, err)
 			}
 			if replacing != nil {
+				// Only a running worker can have a receipt in flight. Preserve the
+				// original claimant across further replacements until this run ends.
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO config_meta(key,value,updated_at)
+					SELECT ? || id,account_id,? FROM cloud_jobs WHERE account_id=? AND status='running'`,
+					cloudJobMigratedMetaPrefix, stamp, replacing.ID); err != nil {
+					return out, fmt.Errorf("record migrating cloud job claimant: %w", err)
+				}
 				if err := transferAccountRows(ctx, tx, replacing.ID, seen.ID); err != nil {
 					return out, err
 				}
@@ -323,6 +330,9 @@ func (s *Store) ResetLegacyAccountsForMigration(ctx context.Context) error {
 				return struct{}{}, err
 			}
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM config_meta WHERE key GLOB ?`, cloudJobMigratedMetaPrefix+"*"); err != nil {
+			return struct{}{}, fmt.Errorf("clear legacy cloud job migration metadata: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM accounts`); err != nil {
 			return struct{}{}, fmt.Errorf("clear legacy accounts: %w", err)
 		}
@@ -448,33 +458,55 @@ func renumberAccounts(ctx context.Context, tx *sql.Tx, order []domain.Account) e
 // Library state (cloud_account_state, cloud_upload_ledger, cloud_jobs, and
 // their cloud_job_items). Records, files and runs stay. The accounts after it
 // move up, so a deleted default hands that role to the next account.
+// Leave a running worker's entire batch of account files alone until it
+// exits. A cancelled sibling can own a file the running job is still using.
 func (s *Store) DeleteAccount(ctx context.Context, id string) error {
-	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+	running, err := withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
 		res, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id)
 		if err != nil {
-			return struct{}{}, err
+			return false, err
 		}
 		if n, err := res.RowsAffected(); err != nil {
-			return struct{}{}, err
+			return false, err
 		} else if n == 0 {
-			return struct{}{}, ErrAccountNotFound
+			return false, ErrAccountNotFound
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO config_meta(key,value,updated_at) VALUES(?,'1',?)`,
+			accountsTableActiveMetaKey, formatTime(now())); err != nil {
+			return false, err
+		}
+		var running bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cloud_jobs WHERE account_id=? AND status='running')`, id).Scan(&running); err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM config_meta WHERE key IN (SELECT ? || id FROM cloud_jobs WHERE account_id = ?)`, cloudJobMigratedMetaPrefix, id); err != nil {
+			return false, fmt.Errorf("delete cloud job migration metadata for account %s: %w", id, err)
+		}
+		// Read ownership here, including any SyncAccounts replacements. Removing
+		// the job makes its staged files eligible only when this transaction commits.
+		if _, err := tx.ExecContext(ctx, `UPDATE config_meta SET value=json_set(value,'$.AccountID',?)
+			WHERE key IN (SELECT ? || id FROM cloud_jobs WHERE account_id=?)`, id, cloudCleanupPendingMetaPrefix, id); err != nil {
+			return false, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM cloud_job_items WHERE job_id IN (SELECT id FROM cloud_jobs WHERE account_id = ?)`, id); err != nil {
-			return struct{}{}, fmt.Errorf("delete the cloud_job_items rows of account %s: %w", id, err)
+			return false, fmt.Errorf("delete the cloud_job_items rows of account %s: %w", id, err)
 		}
 		for _, table := range accountTables {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE account_id = ?`, id); err != nil {
-				return struct{}{}, fmt.Errorf("delete the %s rows of account %s: %w", table, id, err)
+				return false, fmt.Errorf("delete the %s rows of account %s: %w", table, id, err)
 			}
 		}
 		rest, err := listAccounts(ctx, tx)
 		if err != nil {
-			return struct{}{}, err
+			return false, err
 		}
 		if promoted, changed := promoteEnabledDefault(rest); changed {
 			rest = promoted
 		}
-		return struct{}{}, renumberAccounts(ctx, tx, rest)
+		return running, renumberAccounts(ctx, tx, rest)
 	})
+	if err == nil && !running {
+		s.CleanupCloudFiles(context.WithoutCancel(ctx), id, "")
+	}
 	return err
 }

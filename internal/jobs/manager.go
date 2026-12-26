@@ -94,6 +94,9 @@ type Manager struct {
 	// backoff holds records the picker passes over after a failed run with no
 	// slot to carry the failure, guarded by stateMu (noteRecordRunEnd).
 	backoff map[recordKey]recordBackoff
+	// deferredFront holds one outstanding front request per record, oldest
+	// first. coordMu protects both the requests and their admission.
+	deferredFront []frontRequest
 	// check is the running or last disk check (StartCheck).
 	check   checkState
 	checkWG sync.WaitGroup

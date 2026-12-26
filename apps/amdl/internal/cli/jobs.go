@@ -127,7 +127,8 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		} else if err := json.Unmarshal(raw, &batch); err != nil {
 			return err
 		}
-		if hint := alreadyHaveHint(batch, *codecs); hint != "" {
+		hint := alreadyHaveHint(batch, *codecs)
+		if hint != "" {
 			e.note("%s", hint)
 			if raw, err = withHint(raw, hint); err != nil {
 				return err
@@ -157,8 +158,12 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		}
 		deadline := time.Now().Add(*timeout)
 		var pendingFailed []string
+		var pendingTimedOut []pendingTimeoutItem
+		seenTimedOut := map[int64]bool{}
 		var firstFailedPendingID int64
 		var resolvedCompleted bool
+		var unexpectedPendingErr error
+		outcomeByPendingID := map[int64]jobview.PendingOutcome{}
 		if len(trackable) > 0 {
 			tracks := make([]jobview.PendingTrack, len(trackable))
 			for i, p := range trackable {
@@ -171,18 +176,20 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			}
 			for i, outcome := range outcomes {
 				p := trackable[i]
+				outcomeByPendingID[p.PendingID] = outcome
 				switch {
 				case outcome.TimedOut:
-					statusWord := string(outcome.Status)
-					if statusWord == "" {
-						statusWord = string(domain.PendingStatusResolving)
-					}
-					_ = e.out.result(raw)
-					return &cliError{
-						Code:    "wait_timeout",
-						exit:    exitWaitTimeout,
-						Message: fmt.Sprintf("pending add #%d is still %s", p.PendingID, statusWord),
-						Hint:    fmt.Sprintf("amdl library pending get %d", p.PendingID),
+					ids = append(ids, outcome.JobIDs...)
+					if !seenTimedOut[p.PendingID] {
+						seenTimedOut[p.PendingID] = true
+						statusWord := outcome.Status
+						if statusWord == "" {
+							statusWord = domain.PendingStatusResolving
+						}
+						pendingTimedOut = append(pendingTimedOut, pendingTimeoutItem{
+							pendingID: p.PendingID,
+							status:    statusWord,
+						})
 					}
 				case outcome.Failed:
 					if firstFailedPendingID == 0 {
@@ -206,16 +213,38 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 						}
 					}
 				default:
-					return &cliError{
-						Code:    "internal_error",
-						exit:    exitInternal,
-						Message: fmt.Sprintf("pending add #%d ended in unexpected state %q", p.PendingID, outcome.Status),
-						Hint:    fmt.Sprintf("amdl library pending get %d", p.PendingID),
+					if unexpectedPendingErr == nil {
+						unexpectedPendingErr = &cliError{
+							Code:    "internal_error",
+							exit:    exitInternal,
+							Message: fmt.Sprintf("pending add #%d ended in unexpected state %q", p.PendingID, outcome.Status),
+							Hint:    fmt.Sprintf("amdl library pending get %d", p.PendingID),
+						}
 					}
 				}
 			}
 		}
 		ids = dedupIDs(ids)
+		if len(pendingTimedOut) > 0 {
+			_ = e.out.result(buildPendingTimeoutResponse(batch, hint, ids, outcomeByPendingID))
+			msgs := make([]string, 0, len(pendingTimedOut))
+			for _, item := range pendingTimedOut {
+				msgs = append(msgs, fmt.Sprintf("pending add #%d is still %s", item.pendingID, item.status))
+			}
+			timeoutHint := fmt.Sprintf("amdl library pending get %d", pendingTimedOut[0].pendingID)
+			if len(ids) > 0 {
+				timeoutHint += "; amdl jobs wait " + ids[0]
+			}
+			return &cliError{
+				Code:    "wait_timeout",
+				exit:    exitWaitTimeout,
+				Message: strings.Join(msgs, "; "),
+				Hint:    timeoutHint,
+			}
+		}
+		if unexpectedPendingErr != nil {
+			return unexpectedPendingErr
+		}
 		if len(ids) == 0 {
 			if len(pendingFailed) > 0 {
 				hint := "amdl library pending list"
@@ -243,10 +272,10 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		defer cancel()
 		var finals []map[string]any
 		var failed []client.DownloadDetail
-		for _, id := range ids {
+		for i, id := range ids {
 			d, err := e.follow(ctx, id, *watch, watchOpts{interval: *interval, stopAtTerminal: !*watch})
 			if err != nil {
-				return e.waitErr(err, id, d, finals)
+				return e.waitErr(err, id, d, finals, ids[i+1:], *watch)
 			}
 			s := summary(d)
 			if *watch {
@@ -386,6 +415,85 @@ func splitPending(b domain.BatchSubmitResponse) (trackable []domain.SubmitResult
 		}
 	}
 	return trackable, untracked
+}
+
+type pendingTimeoutItem struct {
+	pendingID int64
+	status    domain.PendingStatus
+}
+
+type pendingTimeoutResult struct {
+	domain.SubmitResult
+	JobID         string               `json:"job_id,omitempty"`
+	JobIDs        []string             `json:"job_ids,omitempty"`
+	PendingStatus domain.PendingStatus `json:"pending_status,omitempty"`
+}
+
+type pendingTimeoutResponse struct {
+	Accepted int                    `json:"accepted"`
+	Rejected int                    `json:"rejected"`
+	Hint     string                 `json:"hint,omitempty"`
+	JobIDs   []string               `json:"job_ids,omitempty"`
+	Results  []pendingTimeoutResult `json:"results"`
+}
+
+func buildPendingTimeoutResponse(
+	batch domain.BatchSubmitResponse,
+	hint string,
+	ids []string,
+	outcomes map[int64]jobview.PendingOutcome,
+) pendingTimeoutResponse {
+	out := pendingTimeoutResponse{
+		Accepted: batch.Accepted,
+		Rejected: batch.Rejected,
+		Hint:     hint,
+		JobIDs:   ids,
+		Results:  make([]pendingTimeoutResult, 0, len(batch.Results)),
+	}
+	for _, r := range batch.Results {
+		item := pendingTimeoutResult{SubmitResult: r}
+		switch {
+		case r.Job != nil:
+			item.JobID = r.Job.ID
+		case r.ExistingJobID != "":
+			item.JobID = r.ExistingJobID
+		}
+		if r.PendingID > 0 {
+			if o, ok := outcomes[r.PendingID]; ok {
+				if o.Resource != nil {
+					item.Resource = o.Resource
+				}
+				if len(o.JobIDs) > 0 {
+					item.JobID, item.JobIDs = o.JobIDs[0], o.JobIDs
+				}
+				switch {
+				case o.TimedOut:
+					item.Status = domain.SubmitPending
+					if o.Status != "" {
+						item.PendingStatus = o.Status
+					} else {
+						item.PendingStatus = domain.PendingStatusResolving
+					}
+				case o.Status == domain.PendingStatusJobCreated && len(o.JobIDs) > 0:
+					item.Status = domain.SubmitAccepted
+				case o.Status == domain.PendingStatusCompleted:
+					if o.AlreadyDownloaded {
+						item.Status = domain.SubmitAlreadyDownloaded
+					} else {
+						item.Status = domain.SubmitAccepted
+					}
+				case o.Failed:
+					item.Status = domain.SubmitServerError
+					item.Error = &domain.SubmitError{Code: "pending_failed", Message: o.Error}
+				case o.Removed:
+					item.Status = domain.SubmitStatus("removed")
+					item.Error = &domain.SubmitError{Code: "pending_removed", Message: o.Error}
+				}
+			}
+		}
+		out.Results = append(out.Results, item)
+	}
+	return out
 }
 
 func dedupIDs(in []string) []string {
@@ -569,22 +677,41 @@ func (e *env) renderProgressLine(d client.DownloadDetail, rate *progress.Rate, n
 
 // waitErr turns the end of a wait that did not see the job finish into the
 // right error, printing what is known so far first: d is the job's latest
-// detail and done holds the jobs of the same command that finished before it.
-func (e *env) waitErr(err error, id string, d client.DownloadDetail, done []map[string]any) error {
+// detail, done holds the jobs of the same command that finished before it, and
+// rest holds any remaining job IDs that were not yet waited on.
+func (e *env) waitErr(err error, id string, d client.DownloadDetail, done []map[string]any, rest []string, watch bool) error {
 	switch {
 	case errors.Is(err, client.ErrJobGone):
 		return &cliError{Code: "job_not_found", exit: exitNotFound, Message: "job " + id + " no longer exists"}
 	case errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil:
+		// The wait budget is already spent. Preserve unvisited IDs without
+		// issuing a second round of requests or guessing their status.
+		out := done
 		if d.Job.ID != "" {
-			// One job is an object, as when it finishes; several are an array.
-			var out any = summary(d)
-			if len(done) > 0 {
-				out = append(done, summary(d))
-			}
-			_ = e.out.result(out) // the error below is the outcome either way
+			out = append(out, summary(d))
+		} else if len(done) > 0 || len(rest) > 0 {
+			out = append(out, map[string]any{"id": id})
 		}
-		return &cliError{Code: "wait_timeout", exit: exitWaitTimeout,
-			Message: "job " + id + " is still running", Hint: "amdl jobs wait " + id}
+		for _, remID := range rest {
+			out = append(out, map[string]any{"id": remID})
+		}
+		switch {
+		case watch:
+			for _, item := range out {
+				_ = e.out.line(item)
+			}
+		case len(out) == 1:
+			_ = e.out.result(out[0])
+		case len(out) > 1:
+			_ = e.out.result(out)
+		}
+		msg := "job " + id + " is still running"
+		hint := "amdl jobs wait " + id
+		if len(rest) > 0 {
+			msg += "; remaining jobs: " + strings.Join(rest, ", ")
+			hint += "; amdl jobs wait " + strings.Join(rest, "; amdl jobs wait ")
+		}
+		return &cliError{Code: "wait_timeout", exit: exitWaitTimeout, Message: msg, Hint: hint}
 	}
 	return err
 }
@@ -599,7 +726,7 @@ func jobsWaitCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		defer cancel()
 		d, err := e.follow(ctx, args[0], false, watchOpts{stopAtTerminal: true})
 		if err != nil {
-			return e.waitErr(err, args[0], d, nil)
+			return e.waitErr(err, args[0], d, nil, nil, false)
 		}
 		if err := e.out.result(summary(d)); err != nil {
 			return err
@@ -640,7 +767,7 @@ func jobsWatchCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		}
 		d, err := e.follow(ctx, args[0], true, o)
 		if err != nil {
-			return e.waitErr(err, args[0], d, nil)
+			return e.waitErr(err, args[0], d, nil, nil, true)
 		}
 		return e.out.line(map[string]any{"type": "job_snapshot", "job": summary(d)})
 	}

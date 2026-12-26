@@ -690,3 +690,117 @@ func TestLayoutIndentQuitClearsViewAndHeaderErrorConcise(t *testing.T) {
 		t.Errorf("header(80) unreachable error lost root cause:\n%s", hErr)
 	}
 }
+
+func TestUnrelatedFeedDoesNotStarveInFlightPendingJobCreated(t *testing.T) {
+	t.Parallel()
+	var statusPolls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
+			fmt.Fprint(w, `{"items":[]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/42":
+			n := statusPolls.Add(1)
+			if n == 1 {
+				fmt.Fprint(w, `{"pending_id":42,"kind":"song","catalog_id":"1680872726","status":"job_created","resource":{"kind":"album","id":"1680872700"},"job_ids":["job_z"],"updated_at":"2026-10-30T10:00:02Z"}`)
+				return
+			}
+			fmt.Fprint(w, `{"pending_id":42,"kind":"song","catalog_id":"1680872726","status":"job_created","resource":{"kind":"album","id":"1680872700"},"job_ids":["job_z"],"updated_at":"2026-10-30T10:00:03Z"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	m := sample(t)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.c = c
+
+	// 1. Submit pending song #42 -> launches in-flight requestPending at gen0.
+	m.Update(submitMsg{batch: domain.BatchSubmitResponse{
+		Accepted: 1,
+		Results: []domain.SubmitResult{{
+			URL:       "https://music.apple.com/us/song/idol/1680872726",
+			Status:    domain.SubmitPending,
+			PendingID: 42,
+		}},
+	}})
+	inFlightGen := m.pendingGen
+	if !m.pendingInFlight || m.activePendingCount() != 1 {
+		t.Fatalf("after submit: inFlight=%v active=%d, want true and 1", m.pendingInFlight, m.activePendingCount())
+	}
+
+	// 2. While the pending fetch is in flight, unrelated feed events arrive for another job.
+	// They MUST NOT advance pendingGen and discard the valid in-flight response.
+	otherJob := &domain.Job{ID: "job_unrelated", Status: domain.JobRunning, Title: "Other Album"}
+	m.Update(feedMsg{m: domain.DownloadFeedMessage{Type: "download_upserted", Job: otherJob}})
+	m.Update(feedBatchMsg{ms: []domain.DownloadFeedMessage{
+		{Type: "download_upserted", Job: otherJob},
+		{Type: "resource_updated"},
+	}})
+	if m.pendingGen != inFlightGen {
+		t.Fatalf("unrelated feed advanced pendingGen from %d to %d while fetch in flight", inFlightGen, m.pendingGen)
+	}
+
+	// 3. The in-flight fetch returns job_created for #42 -> MUST be accepted and clear #42.
+	msg := fetchPending(m.ctx, m.c, inFlightGen, m.trackedPendingIDs())()
+	m.Update(msg)
+	if m.activePendingCount() != 0 || len(m.trackedPending) != 0 {
+		t.Fatalf("valid job_created was dropped after unrelated feed: active=%d tracked=%+v", m.activePendingCount(), m.trackedPending)
+	}
+	if m.pendingInFlight {
+		t.Fatal("pendingInFlight remained true after matching pendingMsg settled")
+	}
+
+	// 4. Trailing refresh: if an in-flight fetch returns resolving while a feed event
+	// arrived mid-flight, Update must schedule a trailing fetch that observes job_created.
+	var phase atomic.Int32
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
+			fmt.Fprint(w, `{"items":[]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/43":
+			if phase.Add(1) == 1 {
+				fmt.Fprint(w, `{"pending_id":43,"kind":"song","catalog_id":"1680872727","status":"resolving","updated_at":"2026-10-30T10:00:01Z"}`)
+				return
+			}
+			fmt.Fprint(w, `{"pending_id":43,"kind":"song","catalog_id":"1680872727","status":"job_created","job_ids":["job_y"],"updated_at":"2026-10-30T10:00:02Z"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv2.Close)
+	c2, err := client.New(srv2.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2 := sample(t)
+	m2.c = c2
+	m2.Update(submitMsg{batch: domain.BatchSubmitResponse{
+		Accepted: 1,
+		Results: []domain.SubmitResult{{
+			URL:       "https://music.apple.com/us/song/second/1680872727",
+			Status:    domain.SubmitPending,
+			PendingID: 43,
+		}},
+	}})
+	gen1 := m2.pendingGen
+	// Fetch 1 runs (returns resolving) while a feed arrives mid-flight.
+	msg1 := fetchPending(m2.ctx, m2.c, gen1, m2.trackedPendingIDs())()
+	m2.Update(feedBatchMsg{ms: []domain.DownloadFeedMessage{{Type: "download_upserted", Job: otherJob}}})
+	_, followCmd := m2.Update(msg1)
+	if m2.activePendingCount() != 1 {
+		t.Fatalf("after resolving response: active=%d, want 1", m2.activePendingCount())
+	}
+	if followCmd == nil || !m2.pendingInFlight {
+		t.Fatalf("expected trailing pending refresh after mid-flight feed: followCmd=%v inFlight=%v", followCmd != nil, m2.pendingInFlight)
+	}
+	// Run the trailing fetch and apply it -> #43 clears cleanly.
+	msg2 := fetchPending(m2.ctx, m2.c, m2.pendingGen, m2.trackedPendingIDs())()
+	m2.Update(msg2)
+	if m2.activePendingCount() != 0 || len(m2.trackedPending) != 0 {
+		t.Fatalf("trailing refresh did not settle #43: active=%d tracked=%+v", m2.activePendingCount(), m2.trackedPending)
+	}
+}

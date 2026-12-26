@@ -685,3 +685,277 @@ test('R9: PlaylistTracks retries on app.epoch reconnect and LibraryPage refreshe
     host.remove();
   }
 });
+
+for (const cached of ['us', 'cn']) test(`LibraryPage account=us keeps the upload and tracks target while status is pending (cached jp/${cached})`, async (t) => {
+  const statusRes = Promise.withResolvers();
+  const trackCalls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/apple-library/status') return statusRes.promise;
+    if (u.pathname === '/api/v1/apple-library/albums') {
+      return jsonRes({
+        items: [{ id: 'l.us-1', catalog_id: '200', name: 'US Album', url: 'https://music.apple.com/us/album/a/200' }],
+        total: 1,
+      });
+    }
+    if (u.pathname === '/api/v1/cloud-library/jobs') return jsonRes({ jobs: [], total: 0 });
+    if (u.pathname === '/api/v1/cloud-library/tracks') {
+      const acc = u.searchParams.get('account_id') || '';
+      trackCalls.push(acc);
+      return jsonRes({ account_id: acc, tracks: [{ cloud_id: 1, title: `Track-${acc}`, artist: 'Artist', album: 'Album' }] });
+    }
+    if (u.pathname === '/api/v1/cloud-library/transfers/preview') {
+      return jsonRes({
+        account_id: 'jp',
+        source_account_id: 'us',
+        source_storefront: 'us',
+        target_storefront: 'jp',
+        summary: { total: 1, catalog_add: 1, upload: 0, reuse_existing: 0, unavailable: 0 },
+      });
+    }
+    return jsonRes({ items: [], total: 0 });
+  });
+
+  primeStatus('accounts', {
+    accounts: [
+      { id: 'jp', name: 'jp@example.com', region: 'jp', default: true, enabled: true, state: 'active' },
+      { id: cached, name: `${cached}@example.com`, region: cached, default: false, enabled: true, state: 'active' },
+    ],
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const app = {
+    navigate() {},
+    toast() {},
+    announce() {},
+    subscribeFeed: () => () => {},
+    epoch: 0,
+    recordsStamp: 0,
+  };
+  try {
+    render(
+      html`<${AppContext.Provider} value=${app}><${LibraryPage} route=${{ page: 'library', params: { account: 'us' } }} /></${AppContext.Provider}>`,
+      host,
+    );
+    if (cached === 'us') {
+      const transferBtn = await waitFor(
+        () => host.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Transfer US Album to another account'),
+        { label: 'Transfer button rendered while status pending' },
+      );
+      transferBtn.click();
+      const transferDlg = await waitFor(() => host.querySelector('[data-dialog="cloud-transfer"]'), { label: 'CloudTransferDialog rendered' });
+      assert.match(transferDlg.textContent, /From US/);
+      assert.match(transferDlg.textContent, /jp@example\.com · JP/);
+      host.querySelectorAll('[data-dialog="cloud-transfer"] button').find((b) => b.getAttribute('aria-label') === 'Close').click();
+    }
+
+    const uploadBtn = await waitFor(
+      () => host.querySelectorAll('button').find((b) => b.textContent.includes('Upload to cloud')),
+      { label: 'Upload to cloud button rendered while status pending' },
+    );
+    uploadBtn.click();
+
+    const uploadSelect = await waitFor(
+      () => host.querySelector('[data-dialog="cloud-upload"] select'),
+      { label: 'CloudUploadDialog account selector' },
+    );
+    assert.equal(uploadSelect.value, 'us', 'CloudUploadDialog must inherit account=us while /apple-library/status is still pending');
+
+    // Open "Uploaded" tracks modal while status is still pending -> must query us, never jp.
+    const uploadedBtn = host.querySelectorAll('[data-dialog="cloud-upload"] button').find((b) => b.textContent.trim() === 'Uploaded');
+    uploadedBtn.click();
+    await waitFor(() => host.textContent.includes('Track-us'), { label: 'US uploaded tracks rendered' });
+    assert.deepEqual(trackCalls, ['us'], 'Uploaded tracks query must use us instead of falling back to default jp');
+    assert.equal(host.querySelector('[data-dialog="cloud-tracks"] select')?.value, 'us');
+
+    const resolveStatus = () => statusRes.resolve(jsonRes({
+      accounts: [
+        { account_id: 'jp', name: 'jp@example.com', region: 'jp', default: true, enabled: true, available: true, state: 'idle', counts: { albums: 1 } },
+        { account_id: 'us', name: 'us@example.com', region: 'us', default: false, enabled: true, available: true, state: 'idle', counts: { albums: 1 } },
+      ],
+    }));
+    if (cached !== 'us') {
+      const edit = host.querySelectorAll('[data-dialog="cloud-tracks"] button').find((b) => b.textContent.trim() === 'Edit');
+      assert.equal(edit.disabled, true, 'read-only until the cached accounts confirm the target');
+      resolveStatus();
+      await waitFor(() => host.querySelector('.library-account-select'), { label: 'Apple status arrived before account cache' });
+      assert.equal(host.querySelector('[data-dialog="cloud-tracks"] select')?.value, 'us');
+      assert.deepEqual(trackCalls, ['us']);
+    }
+
+    // Back to Upload dialog, manually switch target account to jp, then resolve status -> must NOT overwrite manual jp choice.
+    host.querySelectorAll('[data-dialog="cloud-tracks"] button').find((b) => b.getAttribute('aria-label') === 'Back').click();
+    const uploadSelectAgain = await waitFor(
+      () => host.querySelector('[data-dialog="cloud-upload"] select'),
+      { label: 'CloudUploadDialog back from Uploaded' },
+    );
+    assert.equal(uploadSelectAgain.value, 'us');
+    uploadSelectAgain.value = 'jp';
+    uploadSelectAgain.fire('change');
+    await flush();
+    assert.equal(uploadSelectAgain.value, 'jp');
+
+    if (cached === 'us') resolveStatus();
+    await flush();
+    await flush();
+    assert.equal(host.querySelector('[data-dialog="cloud-upload"] select')?.value, 'jp', 'late status resolution must not overwrite manual account selection');
+
+    // Opening Uploaded after manual switch must query jp.
+    host.querySelectorAll('[data-dialog="cloud-upload"] button').find((b) => b.textContent.trim() === 'Uploaded').click();
+    await waitFor(() => host.textContent.includes('Track-jp'), { label: 'manual JP uploaded tracks rendered' });
+    assert.deepEqual(trackCalls, ['us', 'jp']);
+  } finally {
+    statusRes.resolve(jsonRes({ accounts: [] }));
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('LibraryPage cloud upload syncs unresolved initial account once status arrives without overriding manual picks', async (t) => {
+  const statusRes1 = Promise.withResolvers();
+  const statusRes2 = Promise.withResolvers();
+  let statusCall = 0;
+  const trackCalls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/apple-library/status') {
+      statusCall++;
+      return statusCall === 1 ? statusRes1.promise : statusRes2.promise;
+    }
+    if (u.pathname === '/api/v1/apple-library/albums') return jsonRes({ items: [], total: 0 });
+    if (u.pathname === '/api/v1/cloud-library/jobs') return jsonRes({ jobs: [], total: 0 });
+    if (u.pathname === '/api/v1/cloud-library/tracks') {
+      const acc = u.searchParams.get('account_id') || '';
+      trackCalls.push(acc);
+      return jsonRes({ account_id: acc, tracks: [{ cloud_id: 2, title: `Tracks-${acc}` }] });
+    }
+    return jsonRes({ items: [], total: 0 });
+  });
+
+  primeStatus('accounts', {
+    accounts: [
+      { id: 'jp', name: 'jp@example.com', region: 'jp', default: true, enabled: true, state: 'active' },
+      { id: 'us', name: 'us@example.com', region: 'us', default: false, enabled: true, state: 'active' },
+      { id: 'cn', name: 'cn@example.com', region: 'cn', default: false, enabled: true, state: 'active' },
+    ],
+  });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const app = { navigate() {}, toast() {}, announce() {}, subscribeFeed: () => () => {}, epoch: 0, recordsStamp: 0 };
+  try {
+    // 1. Open /library with no ?account= while status is pending; only 'us' has apple_library enabled in status.
+    render(
+      html`<${AppContext.Provider} value=${app}><${LibraryPage} route=${{ page: 'library', params: {} }} /></${AppContext.Provider}>`,
+      host,
+    );
+    const uploadBtn = await waitFor(
+      () => host.querySelectorAll('button').find((b) => b.textContent.includes('Upload to cloud')),
+      { label: 'Upload button rendered' },
+    );
+    uploadBtn.click();
+    const sel = await waitFor(() => host.querySelector('[data-dialog="cloud-upload"] select'), { label: 'upload select' });
+    assert.equal(sel.value, 'jp');
+
+    // Status resolves to 'us' while user has NOT manually picked -> selector updates to 'us'.
+    statusRes1.resolve(jsonRes({
+      accounts: [
+        { account_id: 'us', name: 'us@example.com', region: 'us', default: false, enabled: true, available: true, state: 'idle', counts: { albums: 0 } },
+      ],
+    }));
+    await waitFor(
+      () => host.querySelector('[data-dialog="cloud-upload"] select')?.value === 'us',
+      { label: 'unresolved initial account updated to us once status returned' },
+    );
+    host.querySelectorAll('[data-dialog="cloud-upload"] button').find((b) => b.textContent.trim() === 'Uploaded').click();
+    await waitFor(() => host.textContent.includes('Tracks-us'), { label: 'US tracks queried after late resolution' });
+    assert.deepEqual(trackCalls, ['us']);
+
+    // 2. Remount with pending status, open Uploaded, manually pick 'cn', then resolve status to 'us' -> must stay 'cn'.
+    render(null, host);
+    render(
+      html`<${AppContext.Provider} value=${app}><${LibraryPage} route=${{ page: 'library', params: {} }} /></${AppContext.Provider}>`,
+      host,
+    );
+    const uploadBtn2 = await waitFor(
+      () => host.querySelectorAll('button').find((b) => b.textContent.includes('Upload to cloud')),
+      { label: 'second Upload button rendered' },
+    );
+    uploadBtn2.click();
+    const uploadedBtn2 = await waitFor(
+      () => host.querySelectorAll('[data-dialog="cloud-upload"] button').find((b) => b.textContent.trim() === 'Uploaded'),
+      { label: 'second Uploaded button rendered' },
+    );
+    uploadedBtn2.click();
+    const tracksSel = await waitFor(() => host.querySelector('[data-dialog="cloud-tracks"] select'), { label: 'tracks select' });
+    tracksSel.value = 'cn';
+    tracksSel.fire('change');
+    await waitFor(() => host.textContent.includes('Tracks-cn'), { label: 'manual CN tracks rendered' });
+
+    statusRes2.resolve(jsonRes({
+      accounts: [
+        { account_id: 'us', name: 'us@example.com', region: 'us', default: false, enabled: true, available: true, state: 'idle', counts: { albums: 0 } },
+      ],
+    }));
+    await flush();
+    await flush();
+    assert.equal(host.querySelector('[data-dialog="cloud-tracks"] select')?.value, 'cn', 'late status resolution must not overwrite manual pick inside CloudTracksDialog');
+    host.querySelector('[data-dialog="cloud-tracks"] button[aria-label="Back"]').click();
+    const uploadSel2 = await waitFor(() => host.querySelector('[data-dialog="cloud-upload"] select'), { label: 'upload select after back' });
+    assert.equal(uploadSel2.value, 'cn', 'manual pick inside CloudTracksDialog must persist back to CloudUploadDialog');
+  } finally {
+    statusRes1.resolve(jsonRes({ accounts: [] }));
+    statusRes2.resolve(jsonRes({ accounts: [] }));
+    render(null, host);
+    host.remove();
+  }
+});
+
+test('removing the library account never redirects an upload draft to the new default', async (t) => {
+  let ids = ['jp', 'us'];
+  const requests = [];
+  const cache = () => primeStatus('accounts', {
+    accounts: ids.map((id) => ({ id, name: id, region: id, apple_library: true, enabled: true, state: 'active', default: id === 'jp' })),
+  });
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const path = new URL(url, 'http://local').pathname;
+    if (path.endsWith('/apple-library/status')) {
+      return jsonRes({ accounts: ids.map((id) => ({
+        account_id: id, name: id, region: id, enabled: true, available: true, default: id === 'jp', counts: { albums: 1 },
+      })) });
+    }
+    if (path.endsWith('/check')) {
+      requests.push(JSON.parse(opts.body).account_id);
+      return jsonRes({ total: 1, duplicates: [] });
+    }
+    return jsonRes({ items: [], jobs: [], total: 0 });
+  });
+  cache();
+  const navs = [];
+  const app = { navigate: (h) => navs.push(h), toast() {}, announce() {}, subscribeFeed: () => () => {}, epoch: 0, recordsStamp: 0 };
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const draw = (params) => render(
+    html`<${AppContext.Provider} value=${app}><${LibraryPage} route=${{ page: 'library', params }} /></${AppContext.Provider}>`,
+    host,
+  );
+  try {
+    draw({ account: 'us' });
+    await waitFor(() => host.querySelector('.library-account-select')?.value === 'us');
+    host.querySelectorAll('button').find((b) => b.textContent.includes('Upload to cloud')).click();
+    const file = await waitFor(() => host.querySelector('[data-dialog="cloud-upload"] input'));
+    file.files = [new File(['synthetic'], 'US-only.flac')];
+    file.fire('change');
+    await waitFor(() => requests.includes('us'));
+    ids = ['jp'];
+    cache();
+    await waitFor(() => navs.length > 0);
+    draw({});
+    await flush();
+    await flush();
+    assert.ok(!host.querySelector('[data-dialog="cloud-upload"]'));
+    assert.deepEqual(requests, ['us']);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});

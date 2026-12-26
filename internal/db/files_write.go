@@ -27,6 +27,11 @@ var ErrMainNotDone = errors.New("main_not_done")
 // holds that codec, or holds a file whose codec is unknown.
 var ErrQualityPresent = errors.New("quality_present")
 
+// ErrOverwriteChanged is returned by ResetFiles when a
+// caller provided an explicit ReplaceSlots confirmation set and at least one
+// resetting slot now has an existing file outside that confirmed set.
+var ErrOverwriteChanged = errors.New("overwrite_changed")
+
 // PathTakenError reports that another slot already holds the output path.
 type PathTakenError struct {
 	Path  string
@@ -159,7 +164,7 @@ func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOu
 		}
 		stamp := formatTime(out.Now)
 		storedFold := pathformat.FoldPath(stored)
-		res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = 'done', path = CASE WHEN ? <> '' THEN ? ELSE path END,
+		res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = 'done', replace_pending = 0, path = CASE WHEN ? <> '' THEN ? ELSE path END,
 				path_fold = CASE WHEN ? <> '' THEN ? ELSE path_fold END,
 				codec = ?, quality_label = ?, bit_depth = ?, sample_rate = ?, bitrate = ?, file_size = ?, alac_damage = ?, codec_fallback = ?, lyrics_state = ?,
 				failures = 0, next_attempt_at = NULL, last_error = '', last_run_id = ?, completed_at = ?, updated_at = ?
@@ -222,7 +227,7 @@ func (s *Store) MarkFileFailed(ctx context.Context, key domain.FileKey, f FileFa
 		if err != nil {
 			return "", err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = ?, failures = ?, next_attempt_at = ?, last_error = ?, last_run_id = ?, updated_at = ?
+		if _, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = ?, replace_pending = 0, failures = ?, next_attempt_at = ?, last_error = ?, last_run_id = ?, updated_at = ?
 			WHERE `+fileKeyWhere,
 			append([]any{string(state), failures, next, f.Error, f.RunID, formatTime(f.Now)}, fileKeyArgs(key)...)...); err != nil {
 			return "", err
@@ -244,7 +249,7 @@ func (s *Store) FailPendingOrRunningFiles(ctx context.Context, keys []domain.Fil
 			return 0, err
 		}
 		defer sel.Close()
-		upd, err := tx.PrepareContext(ctx, `UPDATE files SET audio_state = ?, failures = ?, next_attempt_at = ?, last_error = ?, last_run_id = ?, updated_at = ? WHERE `+fileKeyWhere)
+		upd, err := tx.PrepareContext(ctx, `UPDATE files SET audio_state = ?, replace_pending = 0, failures = ?, next_attempt_at = ?, last_error = ?, last_run_id = ?, updated_at = ? WHERE `+fileKeyWhere)
 		if err != nil {
 			return 0, err
 		}
@@ -301,7 +306,7 @@ func (s *Store) FailPendingOrRunningFiles(ctx context.Context, keys []domain.Fil
 // MarkFileUnavailable records that the track does not offer the slot's codec.
 // It is not retried and counts no failure.
 func (s *Store) MarkFileUnavailable(ctx context.Context, key domain.FileKey, runID string, now time.Time) error {
-	return s.setFileState(ctx, key, `audio_state = 'unavailable', next_attempt_at = NULL, last_run_id = ?`, []any{runID}, now)
+	return s.setFileState(ctx, key, `audio_state = 'unavailable', replace_pending = 0, next_attempt_at = NULL, last_run_id = ?`, []any{runID}, now)
 }
 
 // SetFileLyricsState records a lyrics refresh of a done slot. The audio
@@ -588,6 +593,21 @@ type FileReset struct {
 	States  []domain.AudioState
 	// QualityPriority, when set, becomes the main slots' codec order.
 	QualityPriority []string
+	// EffectivePriority and CodecAlternative supply the record's effective
+	// codec policy (runtime config with record overrides applied) so implicit
+	// resets reject ErrQualityPresent atomically before mutating SQLite.
+	// Nil EffectivePriority skips the effective-policy check for direct callers
+	// without config context.
+	EffectivePriority []string
+	CodecAlternative  *bool
+	// AllowReplace permits replacing previously completed files selected by
+	// this reset. Ordinary retries and fill-missing requests leave it false.
+	AllowReplace bool
+	// ReplaceSlots, when non-nil, lists the "<song_id>:<slot>" keys whose
+	// existing files the caller confirmed overwriting. Any resetting slot that
+	// currently has an existing file outside this set aborts with
+	// ErrOverwriteChanged before any write. Nil keeps legacy behavior.
+	ReplaceSlots *[]string
 	// SkipConflictingSecondary, when true on a joint reset (Slot == "" and
 	// QualityPriority empty), leaves secondary quality slots that collide with
 	// their track's active or resetting main slot untouched instead of aborting
@@ -621,14 +641,15 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 		return 0, err
 	}
 	var rev uint64
-	n, err := withTx(ctx, s.db, func(tx *sql.Tx) (int64, error) {
+	out, err := withTx(ctx, s.db, func(tx *sql.Tx) (int64, error) {
 		if err := refuseActiveRun(ctx, tx, r.Kind, r.ID); err != nil {
 			return 0, err
 		}
 
 		// Inspect every slot of every targeted track atomically so no reset
 		// (main-only, secondary-only, or joint all-slot) can leave both the
-		// main slot and a secondary quality slot active for the same codec.
+		// main slot and a secondary quality slot active for the same codec,
+		// exhaust main's effective candidates, or silently expand overwrite scope.
 		type songSlot struct {
 			songID string
 			slot   string
@@ -642,7 +663,7 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			}
 		}
 		rows, err := tx.QueryContext(ctx,
-			`SELECT song_id, slot, audio_state, codec, COALESCE(quality_priority, '')
+			`SELECT song_id, slot, audio_state, codec, COALESCE(quality_priority, ''), path, COALESCE(completed_at, '')
 			 FROM files
 			 WHERE `+scanWhere+`
 			 ORDER BY song_id, slot`,
@@ -653,8 +674,8 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 		var songOrder []string
 		bySong := make(map[string][]format.TrackSlot)
 		for rows.Next() {
-			var songID, slot, stateStr, codec, prioRaw string
-			if err := rows.Scan(&songID, &slot, &stateStr, &codec, &prioRaw); err != nil {
+			var songID, slot, stateStr, codec, prioRaw, path, completedAt string
+			if err := rows.Scan(&songID, &slot, &stateStr, &codec, &prioRaw, &path, &completedAt); err != nil {
 				rows.Close()
 				return 0, err
 			}
@@ -667,6 +688,8 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 				Slot:            slot,
 				AudioState:      stateStr,
 				Codec:           codec,
+				Path:            path,
+				HasCompleted:    completedAt != "",
 				QualityPriority: parseQualityPriority(prioRaw),
 				WillReset:       willReset,
 			})
@@ -677,15 +700,51 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 		}
 		rows.Close()
 
+		codecAlt := true
+		if r.CodecAlternative != nil {
+			codecAlt = *r.CodecAlternative
+		}
 		skipSecondary := make(map[songSlot]bool)
 		allowSkip := r.SkipConflictingSecondary && r.Slot == "" && len(r.QualityPriority) == 0
 		for _, songID := range songOrder {
-			skip, conflict, mainTarget, conflictSlot := format.PlanTrackReset(bySong[songID], r.QualityPriority, allowSkip)
+			skip, conflict, mainTarget, conflictSlot := format.PlanTrackResetWithConfig(bySong[songID], r.QualityPriority, r.EffectivePriority, codecAlt, allowSkip)
 			if conflict {
 				return 0, fmt.Errorf("%w: track %s main slot (%q) conflicts with secondary quality slot %q", ErrQualityPresent, songID, mainTarget, conflictSlot)
 			}
 			for secSlot := range skip {
 				skipSecondary[songSlot{songID: songID, slot: secSlot}] = true
+			}
+		}
+
+		var confirmed map[songSlot]bool
+		if r.ReplaceSlots != nil {
+			confirmed = make(map[songSlot]bool, len(*r.ReplaceSlots))
+			for _, raw := range *r.ReplaceSlots {
+				if sid, sl, ok := format.ParseSlotKey(raw); ok {
+					confirmed[songSlot{songID: sid, slot: sl}] = true
+				}
+			}
+		}
+		// Persist the exact scope on the slots in the same write that arms them.
+		// A pause or crash only releases claims. Any slot outcome clears it.
+		var selected int
+		replace := make(map[songSlot]bool)
+		for _, songID := range songOrder {
+			for _, sl := range bySong[songID] {
+				key := songSlot{songID: songID, slot: sl.Slot}
+				if !sl.WillReset || skipSecondary[key] {
+					continue
+				}
+				selected++
+				if !format.SlotHasExistingFile(sl) {
+					continue
+				}
+				if confirmed != nil && !confirmed[key] {
+					return 0, fmt.Errorf("%w: track %s slot %s has an unconfirmed existing file", ErrOverwriteChanged, songID, sl.Slot)
+				}
+				if r.AllowReplace {
+					replace[key] = true
+				}
 			}
 		}
 
@@ -699,14 +758,16 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			set += `, quality_priority = CASE WHEN slot = 'main' THEN ? ELSE quality_priority END`
 			args = append(args, string(raw))
 		}
+		set += `, replace_pending = ?`
 		change, err := captureRollup(ctx, tx, r.Kind, r.ID, r.SongIDs)
 		if err != nil {
 			return 0, err
 		}
 		var n int64
-		if len(skipSecondary) == 0 {
+		// Keep the bulk update when every selected slot gets the same flag.
+		if len(skipSecondary) == 0 && (len(replace) == 0 || len(replace) == selected) {
 			where := `owner_kind = ? AND owner_id = ?`
-			args = append(args, string(r.Kind), r.ID)
+			args = append(args, len(replace) > 0, string(r.Kind), r.ID)
 			if len(r.SongIDs) > 0 {
 				where += ` AND song_id IN (` + placeholders(len(r.SongIDs)) + `)`
 				for _, id := range r.SongIDs {
@@ -740,10 +801,11 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			defer stmt.Close()
 			for _, songID := range songOrder {
 				for _, sl := range bySong[songID] {
-					if !sl.WillReset || skipSecondary[songSlot{songID: songID, slot: sl.Slot}] {
+					key := songSlot{songID: songID, slot: sl.Slot}
+					if !sl.WillReset || skipSecondary[key] {
 						continue
 					}
-					rowArgs := append(append([]any(nil), args...), string(r.Kind), r.ID, songID, sl.Slot)
+					rowArgs := append(append([]any(nil), args...), replace[key], string(r.Kind), r.ID, songID, sl.Slot)
 					res, err := stmt.ExecContext(ctx, rowArgs...)
 					if err != nil {
 						return 0, err
@@ -778,7 +840,7 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 	if err == nil && rev > 0 {
 		storeMaxUint64(&s.filesExtRev, rev)
 	}
-	return n, err
+	return out, err
 }
 
 // RecoverRunningFiles sets every running slot back to pending, without

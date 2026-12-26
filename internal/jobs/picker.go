@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"amdl/internal/db"
@@ -25,6 +26,61 @@ type recordBackoff struct {
 	failures int
 	until    time.Time
 	givenUp  bool
+}
+
+// A front request reserves its place in the run order, not a queue slot.
+// Keep the original trigger even if library sync updates the record.
+type frontRequest struct {
+	key     recordKey
+	trigger domain.RunTrigger
+	order   int64
+}
+
+func (m *Manager) forgetFrontLocked(key recordKey) {
+	m.deferredFront = slices.DeleteFunc(m.deferredFront, func(r frontRequest) bool { return r.key == key })
+}
+
+// frontOrderLocked includes requests that do not have a runs row yet.
+// A later front action must precede them even if the old head has left.
+func (m *Manager) frontOrderLocked(ctx context.Context) (int64, error) {
+	order, err := m.store.FrontQueueOrder(ctx)
+	if n := len(m.deferredFront); n > 0 {
+		order = min(order, m.deferredFront[n-1].order-db.QueueOrderGap)
+	}
+	return order, err
+}
+
+// promoteLocked moves an existing job, which the store can only position
+// relative to other persisted jobs. On a tie, queuedRunOrder takes the
+// existing row before later inserts, then the requests in admission order.
+func (m *Manager) promoteLocked(ctx context.Context, id string) (domain.Job, []domain.Event, error) {
+	job, events, err := m.store.PromoteQueuedJob(ctx, id, domain.PriorityNow)
+	if err == nil {
+		for i := range m.deferredFront {
+			r := &m.deferredFront[i]
+			r.order = max(r.order, *job.QueueOrder)
+		}
+	}
+	return job, events, err
+}
+
+// fillFrontLocked gives available slots to the most recent requests before
+// an ordinary admission or claim. Use the same eligibility and backoff
+// checks as any picker pass. Caller holds coordMu.
+func (m *Manager) fillFrontLocked(ctx context.Context) {
+	for i := len(m.deferredFront) - 1; i >= 0 && ctx.Err() == nil; i-- {
+		r := m.deferredFront[i]
+		ref := db.RecordRef{Kind: r.key.kind, ID: r.key.id}
+		err := m.pickOneLocked(ctx, ref, time.Now().UTC(), &r)
+		if errors.Is(err, ErrQueueFull) {
+			return
+		}
+		if err != nil {
+			m.logger.Error("queue deferred record", "resource_kind", ref.Kind, "resource_id", ref.ID, "error", err)
+			continue
+		}
+		m.deferredFront = slices.Delete(m.deferredFront, i, i+1)
+	}
 }
 
 // picker queues one run per record that has work (db.ListEligibleRecords:
@@ -52,6 +108,12 @@ func (m *Manager) picker(ctx context.Context, interval time.Duration) {
 
 // pickOnce queues the runs one picker pass finds.
 func (m *Manager) pickOnce(ctx context.Context) {
+	m.stateMu.Lock()
+	full := m.waiting.admitted() >= m.capacity
+	m.stateMu.Unlock()
+	if full {
+		return
+	}
 	now := time.Now().UTC()
 	refs, err := m.store.ListEligibleRecords(ctx, now)
 	if err != nil {
@@ -86,18 +148,30 @@ func (m *Manager) recordHeldLocked(key recordKey, now time.Time) bool {
 }
 
 func (m *Manager) pickOne(ctx context.Context, ref db.RecordRef, now time.Time) (queueFull bool) {
-	key := recordKey{ref.Kind, ref.ID}
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
+	m.fillFrontLocked(ctx)
+	err := m.pickOneLocked(ctx, ref, now, nil)
+	if errors.Is(err, ErrQueueFull) {
+		return true
+	}
+	if err != nil {
+		m.logger.Error("queue a run for a record", "resource_kind", ref.Kind, "resource_id", ref.ID, "error", err)
+	}
+	return false
+}
+
+func (m *Manager) pickOneLocked(ctx context.Context, ref db.RecordRef, now time.Time, front *frontRequest) error {
+	key := recordKey{ref.Kind, ref.ID}
 	m.stateMu.Lock()
 	full := m.waiting.admitted() >= m.capacity
 	held := m.recordHeldLocked(key, now)
 	m.stateMu.Unlock()
 	if full {
-		return true
+		return ErrQueueFull
 	}
 	if held {
-		return false
+		return nil
 	}
 	if m.beforePickRecheck != nil {
 		m.beforePickRecheck()
@@ -105,12 +179,15 @@ func (m *Manager) pickOne(ctx context.Context, ref db.RecordRef, now time.Time) 
 	// The list was read before coordMu: a Pause since then has stopped the
 	// record's run, so without this check the record would get a new one.
 	if st, err := m.recordStatus(ctx, ref.Kind, ref.ID); err != nil || st.paused || st.catalog != domain.CatalogOK {
-		return false
+		if errors.Is(err, db.ErrRecordNotFound) {
+			return nil
+		}
+		return err
 	}
 	// A run that ended since may have done the work the list saw, so
 	// without this check the record would get an empty run.
 	if needs, err := m.store.RecordNeedsRun(ctx, ref.Kind, ref.ID, now); err != nil || !needs {
-		return false
+		return err
 	}
 	// run() notes record backoff before persisting the terminal job row,
 	// without holding coordMu. Re-check under stateMu after RecordNeedsRun so
@@ -120,18 +197,20 @@ func (m *Manager) pickOne(ctx context.Context, ref db.RecordRef, now time.Time) 
 	held = m.recordHeldLocked(key, now)
 	m.stateMu.Unlock()
 	if held {
-		return false
+		return nil
 	}
-	job, created, err := m.queueRecordRunLocked(ctx, ref.Kind, ref.ID, m.pickTrigger(ctx, ref), nil)
-	switch {
-	case errors.Is(err, ErrQueueFull):
-		return true
-	case err != nil:
-		m.logger.Error("queue a run for a record", "resource_kind", ref.Kind, "resource_id", ref.ID, "error", err)
-	case created:
+	var trigger domain.RunTrigger
+	var order *int64
+	if front != nil {
+		trigger, order = front.trigger, &front.order
+	} else {
+		trigger = m.pickTrigger(ctx, ref)
+	}
+	job, created, err := m.queueRecordRunAtLocked(ctx, ref.Kind, ref.ID, trigger, nil, order)
+	if created {
 		m.logger.Info("job queued", "job_id", job.ID, "resource_kind", ref.Kind, "resource_id", ref.ID, "trigger", job.Trigger)
 	}
-	return false
+	return err
 }
 
 // pickTrigger is the trigger of a run the picker queues: retry when a slot

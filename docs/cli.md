@@ -180,8 +180,9 @@ downloads it again (`--what audio`), and `library check` then `library reset --w
   `jobs wait` and for `download --wait|--watch` (all its jobs together), and to no limit for
   `jobs watch` and `logs tail`, which otherwise run until interrupted. When it runs out,
   `jobs watch` without an id and `logs tail` end normally.
-- A timed-out wait prints the job it was waiting for before the error: an object for one job,
-  an array for several.
+- When a batch times out, the CLI reports the jobs already visited and keeps each remaining
+  ID as an `{"id":"…"}` entry without fetching it. `--wait` prints one object for a single job
+  or an array for a batch. `--watch` prints one object per line.
 - A job that ends without completing exits 7 with `job_failed`, and the `hint` says what to
   do: `amdl library resume <kind> <id>` for a run that ended cancelled with the error `paused`
   (its record was paused; resuming queues a new run, whose id `jobs list --q <id>` or the

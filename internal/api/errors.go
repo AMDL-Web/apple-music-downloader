@@ -65,6 +65,9 @@ const (
 	CodeMainNotDone ErrorCode = "main_not_done"
 	// CodeQualityPresent: the main slot already holds that codec.
 	CodeQualityPresent ErrorCode = "quality_present"
+	// CodeOverwriteChanged: the record's existing files expanded beyond the
+	// caller's confirmed replace_slots before the reset ran.
+	CodeOverwriteChanged ErrorCode = "overwrite_changed"
 	// CodeCheckRunning: POST /library/check while a check runs.
 	CodeCheckRunning ErrorCode = "check_running"
 	// CodeDRMDuplicate: imported DRM credential already exists in the pool.

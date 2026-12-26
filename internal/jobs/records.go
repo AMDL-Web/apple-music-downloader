@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,16 +87,18 @@ func (m *Manager) RecordPin(ctx context.Context, kind domain.ResourceKind, id st
 // run comes back with false. ErrQueueFull leaves the record to the picker.
 // Caller holds coordMu.
 func (m *Manager) queueRecordRunLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, plan *Plan) (domain.Job, bool, error) {
-	return m.queueRecordRunWithFrontLocked(ctx, kind, id, trigger, plan, false)
+	m.fillFrontLocked(ctx)
+	return m.queueRecordRunAtLocked(ctx, kind, id, trigger, plan, nil)
 }
 
-func (m *Manager) queueRecordRunWithFrontLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, plan *Plan, front bool) (domain.Job, bool, error) {
+func (m *Manager) queueRecordRunAtLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, plan *Plan, frontOrder *int64) (domain.Job, bool, error) {
+	key := recordKey{kind, id}
 	if active, found, err := m.store.ActiveRunID(ctx, kind, id); err != nil {
 		return domain.Job{}, false, err
 	} else if found {
 		job, err := m.store.GetJob(ctx, active)
-		if err == nil && front && job.Status == domain.JobQueued {
-			if moved, events, perr := m.store.PromoteQueuedJob(ctx, job.ID, domain.PriorityNow); perr == nil {
+		if err == nil && frontOrder != nil && job.Status == domain.JobQueued {
+			if moved, events, perr := m.promoteLocked(ctx, job.ID); perr == nil {
 				job = moved
 				for _, ev := range events {
 					m.hub.Publish(ev)
@@ -118,14 +121,8 @@ func (m *Manager) queueRecordRunWithFrontLocked(ctx context.Context, kind domain
 	}
 	now := time.Now().UTC()
 	priority := rec.priority
-	var frontOrder *int64
-	if front {
+	if frontOrder != nil {
 		priority = domain.PriorityNow
-		ord, oerr := m.store.FrontQueueOrder(ctx)
-		if oerr != nil {
-			return domain.Job{}, false, oerr
-		}
-		frontOrder = &ord
 	}
 	job := domain.Job{
 		ID: ids.NewID("job"), Input: m.recordRunURL(kind, id, rec.pin), Type: string(kind), Overrides: rec.overrides,
@@ -156,7 +153,7 @@ func (m *Manager) queueRecordRunWithFrontLocked(ctx context.Context, kind domain
 		job = stored
 	}
 	m.admittedLocked(ctx, job)
-	m.pendingTrack.onRecordJobCreated(recordKey{kind, id}, job)
+	m.pendingTrack.onRecordJobCreated(key, job)
 	return job, true, nil
 }
 
@@ -288,100 +285,46 @@ func (m *Manager) addAlbumTrackedWithFront(ctx context.Context, add db.AlbumAdd,
 	if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
 		return "", domain.Job{}, err
 	}
+	if err == nil && trigger == domain.TriggerManual && !add.CreateOnly {
+		reset := db.FileReset{Kind: domain.ResourceAlbum, ID: add.ID, SongIDs: add.SongIDs, Now: add.Now}
+		if err := m.rearmForAddLocked(ctx, reset, before.Overrides, add.Overrides); err != nil {
+			return "", domain.Job{}, err
+		}
+	}
 	after, err := m.store.AddAlbum(ctx, add)
 	if err != nil {
 		return "", domain.Job{}, err
 	}
 	changed = true
-	if trigger == domain.TriggerManual {
-		if err := m.rearmLocked(ctx, domain.ResourceAlbum, add.ID, add.SongIDs, add.Now); err != nil {
-			return "", domain.Job{}, err
-		}
-	}
 	outcome, job, err := m.afterAddWithFrontLocked(ctx, domain.ResourceAlbum, add.ID, trigger, add.Now, front)
 	widened := after.TracksWanted > before.TracksWanted || (after.WantedAll && !before.WantedAll)
 	if err != nil {
 		return outcome, job, err
 	}
+	if pendingID > 0 {
+		return m.resolvePendingRecordOutcomeLocked(ctx, pendingID, recordKey{domain.ResourceAlbum, add.ID}, watchSongID, outcome, job, add.Now)
+	}
 	if outcome == AddActive && widened {
 		if plan, perr := ParsePlan(job); perr == nil && plan.Scope == ScopeAudio && job.Status == domain.JobQueued {
 			return AddQueued, job, nil
 		}
-		if pendingID > 0 {
-			// Register while coordMu is held so picker cannot slip in before us,
-			// and exclude the already-running job that planned before widening.
-			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID, watchSongID)
-		}
 		return AddRecorded, domain.Job{}, nil
-	}
-	if outcome == AddActive && pendingID > 0 {
-		// Verify the active run actually covers our target scope and track(s).
-		// For example, a covers/lyrics run or an already-planned running audio
-		// job that omitted watchSongID (or omitted remaining tracks of a
-		// whole-album add) must NOT be bound; wait for the picker's next run.
-		coversTarget := jobMatchesPendingWatch(job, pendingRecordWatch{songID: watchSongID})
-		if coversTarget && add.WantedAll && job.Status == domain.JobRunning {
-			if plan, perr := ParsePlan(job); perr == nil && plan.Planned {
-				coversTarget = m.runningPlanCoversAlbumLocked(ctx, add.ID, after, plan)
-			}
-		}
-		if !coversTarget {
-			if watchSongID != "" {
-				if marks, merr := m.store.SongMarks(ctx, []string{watchSongID}); merr == nil && marks[watchSongID].ID == add.ID && marks[watchSongID].SongState == domain.AudioDone {
-					return AddAlreadyDone, domain.Job{}, nil
-				}
-			}
-			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID, watchSongID)
-			return AddRecorded, domain.Job{}, nil
-		}
-	}
-	if outcome == AddRecorded && pendingID > 0 {
-		if rec, rerr := m.recordStatus(ctx, domain.ResourceAlbum, add.ID); rerr == nil && !rec.paused && rec.catalog == domain.CatalogOK {
-			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, "", watchSongID)
-		}
 	}
 	return outcome, job, nil
 }
 
-// runningPlanCoversAlbumLocked reports whether the union of main-slot songs
-// already done and main-slot songs in plan.Slots covers every wanted available
-// track of albumID. Computing the union by song ID avoids double-counting a
-// planned track that has already finished during the running job.
-// Caller holds coordMu.
+// runningPlanCoversAlbumLocked checks all outstanding qualities by song
+// and slot, including the main slots of newly wanted tracks.
 func (m *Manager) runningPlanCoversAlbumLocked(ctx context.Context, albumID string, after domain.Album, plan Plan) bool {
-	tracks, err := m.store.ListAlbumTracks(ctx, albumID)
-	if err != nil {
+	if after.ResolvedAt == nil {
 		return false
 	}
-	states, err := m.store.AlbumTrackStates(ctx, albumID)
+	slots, err := m.store.PendingSlots(ctx, domain.ResourceAlbum, albumID, "", time.Now().UTC())
 	if err != nil {
+		m.logger.Error("check pending album plan", "album_id", albumID, "error", err)
 		return false
 	}
-	covered := make(map[string]struct{}, len(states))
-	for _, slot := range plan.Slots {
-		if slot.SongID != "" && (slot.Slot == "" || slot.Slot == domain.SlotMain) {
-			covered[slot.SongID] = struct{}{}
-		}
-	}
-	for songID, state := range states {
-		if state == domain.AudioDone {
-			covered[songID] = struct{}{}
-		}
-	}
-	wantedCount := 0
-	for _, tr := range tracks {
-		if !tr.Wanted || tr.Availability != domain.Available {
-			continue
-		}
-		if states[tr.SongID] == domain.AudioUnavailable {
-			continue
-		}
-		wantedCount++
-		if _, ok := covered[tr.SongID]; !ok {
-			return false
-		}
-	}
-	return wantedCount >= after.TracksWanted
+	return coversRecord(plannedSlots(plan), slots)
 }
 
 // rearmLocked sets the failed, given-up and missing slots of a record the
@@ -390,10 +333,62 @@ func (m *Manager) runningPlanCoversAlbumLocked(ctx context.Context, albumID stri
 // songIDs limits it to those tracks. A record with an active run is left as
 // is: the add reports that run. Caller holds coordMu.
 func (m *Manager) rearmLocked(ctx context.Context, kind domain.ResourceKind, id string, songIDs []string, now time.Time) error {
-	_, err := m.store.ResetFiles(ctx, db.FileReset{
-		Kind: kind, ID: id, SongIDs: songIDs,
-		States: []domain.AudioState{domain.AudioFailed, domain.AudioGivenUp, domain.AudioMissing}, Now: now,
-	})
+	rec, err := m.recordStatus(ctx, kind, id)
+	if err != nil {
+		return err
+	}
+	return m.rearmFilesLocked(ctx, db.FileReset{Kind: kind, ID: id, SongIDs: songIDs, Now: now}, rec.overrides, false)
+}
+
+// Check existing slots before the manual add resumes or widens the record.
+func (m *Manager) rearmForAddLocked(ctx context.Context, reset db.FileReset, saved, requested *config.DownloadOverrides) error {
+	if saved != nil || requested != nil {
+		allowed, err := m.store.ManualAddCanOverride(ctx, reset.Kind, reset.ID)
+		if err != nil {
+			return err
+		}
+		if allowed {
+			saved = requested
+		}
+	}
+	return m.rearmFilesLocked(ctx, reset, saved, false)
+}
+
+func (m *Manager) rearmFilesLocked(ctx context.Context, reset db.FileReset, overrides *config.DownloadOverrides, retryUnavailable bool) error {
+	reset.States = []domain.AudioState{domain.AudioFailed, domain.AudioGivenUp, domain.AudioMissing}
+	if retryUnavailable {
+		// Check the whole retry in one transaction, including secondary slots
+		// that would otherwise be reactivated after validating main.
+		reset.States = append(reset.States, domain.AudioUnavailable)
+		reset.SkipConflictingSecondary = true
+	}
+
+	// PendingSlots uses the run planner's wanted, listed and available tracks.
+	// ResetFiles alone would also inspect historical slots of removed tracks.
+	slots, err := m.store.PendingSlots(ctx, reset.Kind, reset.ID, "", reset.Now)
+	if err != nil {
+		return err
+	}
+	only := make(map[string]bool, len(reset.SongIDs))
+	for _, id := range reset.SongIDs {
+		only[id] = true
+	}
+	reset.SongIDs = nil
+	seen := make(map[string]bool)
+	for _, slot := range slots {
+		if seen[slot.SongID] || (len(only) > 0 && !only[slot.SongID]) || !slices.Contains(reset.States, slot.State) {
+			continue
+		}
+		seen[slot.SongID] = true
+		reset.SongIDs = append(reset.SongIDs, slot.SongID)
+	}
+	if len(reset.SongIDs) == 0 {
+		return nil // An empty filter would reset the whole record.
+	}
+	download := overrides.Apply(m.config()).Download
+	reset.EffectivePriority = download.QualityPriority
+	reset.CodecAlternative = &download.CodecAlternative
+	_, err = m.store.ResetFiles(ctx, reset)
 	if errors.Is(err, db.ErrRunActive) {
 		return nil
 	}
@@ -407,8 +402,9 @@ func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, 
 }
 
 func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, now time.Time, front bool) (AddOutcome, domain.Job, error) {
+	key := recordKey{kind, id}
 	m.stateMu.Lock()
-	delete(m.backoff, recordKey{kind, id})
+	delete(m.backoff, key)
 	m.stateMu.Unlock()
 	rec, err := m.recordStatus(ctx, kind, id)
 	if err != nil {
@@ -420,36 +416,15 @@ func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.Resou
 		}
 	}
 	if rec.paused || rec.catalog != domain.CatalogOK {
+		m.forgetFrontLocked(key)
 		return AddRecorded, domain.Job{}, nil
 	}
 	needs, err := m.store.RecordNeedsRun(ctx, kind, id, now)
 	if err != nil {
 		return "", domain.Job{}, err
 	}
-	// When an explicit RetryRun (TriggerReset) retries a resolved record,
-	// always re-arm non-conflicting unavailable slots even if another track
-	// already made needs=true (for example a missing track), while skipping
-	// any secondary slot whose codec is already held or targeted by its
-	// track's main slot.
-	if trigger == domain.TriggerReset && rec.resolved {
-		n, rerr := m.store.ResetFiles(ctx, db.FileReset{
-			Kind:                     kind,
-			ID:                       id,
-			States:                   []domain.AudioState{domain.AudioUnavailable},
-			SkipConflictingSecondary: true,
-			Now:                      now,
-		})
-		if rerr != nil {
-			return "", domain.Job{}, rerr
-		}
-		if n > 0 && !needs {
-			needs, err = m.store.RecordNeedsRun(ctx, kind, id, now)
-			if err != nil {
-				return "", domain.Job{}, err
-			}
-		}
-	}
 	if !needs {
+		m.forgetFrontLocked(key)
 		if active, found, err := m.store.ActiveRunID(ctx, kind, id); err != nil {
 			return "", domain.Job{}, err
 		} else if !found {
@@ -459,7 +434,7 @@ func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.Resou
 			return AddRecorded, domain.Job{}, nil
 		} else if job, err := m.store.GetJob(ctx, active); err == nil {
 			if front && job.Status == domain.JobQueued {
-				if moved, events, perr := m.store.PromoteQueuedJob(ctx, job.ID, domain.PriorityNow); perr == nil {
+				if moved, events, perr := m.promoteLocked(ctx, job.ID); perr == nil {
 					job = moved
 					for _, ev := range events {
 						m.hub.Publish(ev)
@@ -472,7 +447,23 @@ func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.Resou
 		}
 		return AddRecorded, domain.Job{}, nil
 	}
-	job, created, err := m.queueRecordRunWithFrontLocked(ctx, kind, id, trigger, nil, front)
+	var job domain.Job
+	var created bool
+	if front {
+		order, orderErr := m.frontOrderLocked(ctx)
+		if orderErr != nil {
+			return "", domain.Job{}, orderErr
+		}
+		job, created, err = m.queueRecordRunAtLocked(ctx, kind, id, trigger, nil, &order)
+		if err == nil || errors.Is(err, ErrQueueFull) {
+			m.forgetFrontLocked(key)
+		}
+		if errors.Is(err, ErrQueueFull) {
+			m.deferredFront = append(m.deferredFront, frontRequest{key: key, trigger: trigger, order: order})
+		}
+	} else {
+		job, created, err = m.queueRecordRunLocked(ctx, kind, id, trigger, nil)
+	}
 	if errors.Is(err, ErrQueueFull) {
 		m.pickWake.broadcast()
 		return AddRecorded, domain.Job{}, nil
@@ -518,12 +509,16 @@ func triggerFor(source domain.RecordSource) domain.RunTrigger {
 // ended, up to pauseWait, so a delete or reset right after is not refused.
 // Pausing a paused record does nothing more.
 func (m *Manager) Pause(ctx context.Context, kind domain.ResourceKind, id string) error {
+	m.coordMu.Lock()
 	if err := m.store.SetPaused(ctx, kind, id, true, time.Now().UTC()); err != nil {
+		m.coordMu.Unlock()
 		return err
 	}
+	m.forgetFrontLocked(recordKey{kind, id})
+	active, found, err := m.store.ActiveRunID(ctx, kind, id)
+	m.coordMu.Unlock()
 	m.pendingTrack.onRecordPaused(recordKey{kind, id})
 	defer m.recordChanged(ctx, kind, id)
-	active, found, err := m.store.ActiveRunID(ctx, kind, id)
 	if err != nil || !found {
 		return err
 	}
@@ -572,13 +567,14 @@ func (m *Manager) awaitRunEnd(ctx context.Context, jobID string) {
 // reads back names that run (active_job_id); a full queue leaves it to the picker.
 func (m *Manager) Resume(ctx context.Context, kind domain.ResourceKind, id string) error {
 	now := time.Now().UTC()
+	m.coordMu.Lock()
 	if err := m.store.SetPaused(ctx, kind, id, false, now); err != nil {
+		m.coordMu.Unlock()
 		return err
 	}
-	defer m.recordChanged(ctx, kind, id)
-	m.coordMu.Lock()
 	_, _, err := m.afterAddWithFrontLocked(ctx, kind, id, domain.TriggerManual, now, true)
 	m.coordMu.Unlock()
+	m.recordChanged(ctx, kind, id)
 	m.pickWake.broadcast()
 	return err
 }
@@ -612,6 +608,11 @@ type ResetRequest struct {
 	// States limits an audio reset to slots in these states (missing for
 	// "download missing"); empty is every state.
 	States []domain.AudioState
+	// ReplaceSlots, when non-nil, lists the "<song_id>:<slot>" keys whose
+	// existing files the caller confirmed overwriting. Any resetting slot with
+	// an existing file outside this set aborts with db.ErrOverwriteChanged
+	// before any database write. Nil preserves legacy behavior.
+	ReplaceSlots *[]string
 }
 
 // ResetResult is what Reset did.
@@ -638,6 +639,11 @@ func (m *Manager) Reset(ctx context.Context, r ResetRequest) (ResetResult, error
 }
 
 func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error) {
+	switch r.What {
+	case ResetAll, ResetAudio, "", ResetLyrics, ResetCovers:
+	default:
+		return ResetResult{}, fmt.Errorf("unknown reset %q", r.What)
+	}
 	now := time.Now().UTC()
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
@@ -646,25 +652,36 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 	} else if found {
 		return ResetResult{}, db.ErrRunActive
 	}
-	m.stateMu.Lock()
-	delete(m.backoff, recordKey{r.Kind, r.ID})
-	m.stateMu.Unlock()
+	rec, err := m.recordStatus(ctx, r.Kind, r.ID)
+	if err != nil {
+		return ResetResult{}, err
+	}
 	var result ResetResult
 	var plan *Plan
 	switch r.What {
 	case ResetAll, ResetAudio, "":
-		reset := db.FileReset{Kind: r.Kind, ID: r.ID, SongIDs: r.SongIDs, Now: now}
+		effCfg := rec.overrides.Apply(m.config())
+		codecAlt := effCfg.Download.CodecAlternative
+		reset := db.FileReset{
+			Kind:              r.Kind,
+			ID:                r.ID,
+			SongIDs:           r.SongIDs,
+			EffectivePriority: effCfg.Download.QualityPriority,
+			CodecAlternative:  &codecAlt,
+			ReplaceSlots:      r.ReplaceSlots,
+			Now:               now,
+		}
 		if r.What == ResetAudio {
 			reset.Slot, reset.QualityPriority, reset.States = r.Slot, r.Codecs, r.States
 		}
 		if reset.Slot == "" && len(reset.QualityPriority) == 0 {
 			reset.SkipConflictingSecondary = true
 		}
-		n, err := m.store.ResetFiles(ctx, reset)
+		reset.AllowReplace = len(reset.States) == 0 || slices.Contains(reset.States, domain.AudioDone)
+		result.Slots, err = m.store.ResetFiles(ctx, reset)
 		if err != nil {
 			return ResetResult{}, err
 		}
-		result.Slots = n
 		if r.What == ResetAll {
 			if err := m.store.SetCoverStates(ctx, r.Kind, r.ID, domain.CoverPending, domain.CoverPending, now); err != nil {
 				return ResetResult{}, err
@@ -672,6 +689,7 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 			if err := m.store.SetPaused(ctx, r.Kind, r.ID, false, now); err != nil {
 				return ResetResult{}, err
 			}
+			rec.paused = false
 		}
 	case ResetLyrics:
 		plan = &Plan{Scope: ScopeLyrics, SongIDs: r.SongIDs}
@@ -680,13 +698,10 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 			return ResetResult{}, err
 		}
 		plan = &Plan{Scope: ScopeCovers, SongIDs: r.SongIDs}
-	default:
-		return ResetResult{}, fmt.Errorf("unknown reset %q", r.What)
 	}
-	rec, err := m.recordStatus(ctx, r.Kind, r.ID)
-	if err != nil {
-		return result, err
-	}
+	m.stateMu.Lock()
+	delete(m.backoff, recordKey{r.Kind, r.ID})
+	m.stateMu.Unlock()
 	if _, err := m.recatalogLocked(ctx, r.Kind, r.ID, rec.catalog, now); err != nil {
 		return result, err
 	}
@@ -720,7 +735,7 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 // highest priority class (domain.PriorityNow).
 func (m *Manager) DownloadNow(ctx context.Context, jobID string) (domain.Job, error) {
 	m.coordMu.Lock()
-	moved, events, err := m.store.PromoteQueuedJob(ctx, jobID, domain.PriorityNow)
+	moved, events, err := m.promoteLocked(ctx, jobID)
 	m.coordMu.Unlock()
 	if err != nil {
 		return domain.Job{}, err

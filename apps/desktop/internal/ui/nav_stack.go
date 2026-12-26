@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -11,7 +12,10 @@ import (
 	"amdl/internal/domain"
 )
 
-const maxNavStackDepth = 24
+const (
+	maxNavStackDepth     = 24
+	maxRouteStateEntries = 64
+)
 
 type navEntryKind int
 
@@ -31,7 +35,6 @@ type navScrollSnap struct {
 type navEntry struct {
 	kind             navEntryKind
 	screen           Screen
-	artist           client.SearchHit
 	storefront       string
 	include          string
 	hit              client.SearchHit
@@ -40,13 +43,23 @@ type navEntry struct {
 	openedByJob      bool
 	albumCatalogOnly bool
 	fromLibraryAlbum bool
+	previewVideo     bool
+	previewAccount   string
+	entryID          string
+	dbEpoch          uint64
+	browseOwner      string
+	defaultOwner     string
+	accountsKnown    bool
 	pageKey          string
 	title            string
 	scroll           navScrollSnap
 	returnTarget     detailReturnTarget
 }
 
-type savedNavState struct {
+// Home keepalive and browser history share the same immutable departure
+// snapshot. Only the active return stack is mutable.
+type navSnapshot struct {
+	route   Route
 	current navEntry
 	stack   []navEntry
 }
@@ -56,9 +69,16 @@ type pendingScrollTarget struct {
 	y   float32
 }
 
+func navEntryBoundAccount(e navEntry) string {
+	if acct := strings.TrimSpace(e.previewAccount); acct != "" {
+		return acct
+	}
+	return strings.TrimSpace(e.from.Account)
+}
+
 func (a *App) captureScrollSnap() navScrollSnap {
 	var snap navScrollSnap
-	if a.albumList != nil {
+	if a.albumList != nil && (a.albumListKey == "" || a.albumListKey == "page:"+a.pageKey) {
 		snap.albumListY = a.albumList.Y()
 	}
 	if st := a.scrolls["album"]; st != nil {
@@ -70,12 +90,62 @@ func (a *App) captureScrollSnap() navScrollSnap {
 	if st := a.scrolls["home-artist"]; st != nil {
 		snap.artistY = st.Y()
 	}
+	if p, ok := a.pendingScrolls["album"]; ok && p.y > 0 && (p.key == "" || p.key == a.pendingScrollIdentity("album")) {
+		snap.albumListY = p.y
+		snap.albumY = p.y
+	}
+	if p, ok := a.pendingScrolls["album-mobile"]; ok && p.y > 0 && (p.key == "" || p.key == a.pendingScrollIdentity("album-mobile")) {
+		snap.albumMobileY = p.y
+	}
+	if p, ok := a.pendingScrolls["home-artist"]; ok && p.y > 0 && (p.key == "" || p.key == a.pendingScrollIdentity("home-artist")) {
+		snap.artistY = p.y
+	}
 	return snap
 }
 
 func (a *App) captureCurrentNavEntry() navEntry {
+	e := a.currentNavEntry()
+	if s := a.Store; s != nil && e.kind != navEntryScreen {
+		e.dbEpoch = a.navEpoch
+		if e.dbEpoch == 0 {
+			e.dbEpoch = s.DBEpoch()
+		}
+		e.browseOwner = s.BrowseOwner(e.storefront)
+		e.defaultOwner = s.BrowseOwner("")
+		e.accountsKnown = s.AccountsKnown()
+		e.entryID = a.curRouteStateKey
+	}
+	return e
+}
+
+func (a *App) currentNavEntry() navEntry {
 	snap := a.captureScrollSnap()
 	if a.Screen == ScreenAlbum {
+		if a.Store != nil && a.Store.Search.Album.ID == "" {
+			if j := a.Store.Detail(); j != nil && j.PreviewOnly && j.IsMusicVideo() {
+				pvHit := a.videoPreviewHit(j)
+				sf := normalizeRouteStorefront(j.Storefront)
+				if sf == "" {
+					sf = normalizeRouteStorefront(store.LinkStorefront(j.Input))
+				}
+				if sf == "" {
+					sf = normalizeRouteStorefront(store.LinkStorefront(pvHit.URL))
+				}
+				return navEntry{
+					kind:           navEntryAlbum,
+					screen:         ScreenAlbum,
+					storefront:     sf,
+					detailID:       j.ID,
+					openedByJob:    true,
+					previewVideo:   true,
+					hit:            pvHit,
+					previewAccount: j.PreviewAccount,
+					pageKey:        a.pageKey,
+					title:          j.Name(),
+					scroll:         snap,
+				}
+			}
+		}
 		var (
 			hit        client.SearchHit
 			from       store.PageSource
@@ -95,7 +165,7 @@ func (a *App) captureCurrentNavEntry() navEntry {
 			if storefront == "" {
 				storefront = normalizeRouteStorefront(store.LinkStorefront(hit.URL))
 			}
-			if hit.URL == "" && storefront != "" && hit.ID != "" {
+			if hit.URL == "" && storefront != "" && hit.ID != "" && from.Playlist == "" && from.LibraryAlbum == "" {
 				kind := "album"
 				if p.Kind() == domain.ResourcePlaylist {
 					kind = "playlist"
@@ -143,7 +213,7 @@ func (a *App) captureCurrentNavEntry() navEntry {
 		return navEntry{
 			kind:       navEntryArtist,
 			screen:     ScreenHome,
-			artist:     hit,
+			hit:        hit,
 			storefront: sf,
 			include:    ar.Include,
 			title:      hit.Name,
@@ -213,7 +283,7 @@ func (a *App) pushNavEntry(e navEntry) {
 					return
 				}
 			case navEntryArtist:
-				if last.artist.ID != "" && last.artist.ID == e.artist.ID && last.storefront == e.storefront {
+				if last.hit.ID != "" && last.hit.ID == e.hit.ID && last.storefront == e.storefront {
 					a.navStack[n-1] = e
 					a.syncTrailFromNavStack()
 					return
@@ -238,11 +308,19 @@ func (a *App) pushNavEntry(e navEntry) {
 }
 
 func (a *App) popNavEntry() (navEntry, bool) {
-	if n := len(a.navStack); n > 0 {
-		e := a.navStack[n-1]
-		a.navStack = a.navStack[:n-1]
+	for len(a.navStack) > 0 {
+		n := len(a.navStack) - 1
+		e := a.navStack[n]
+		a.navStack = a.navStack[:n]
 		a.syncTrailFromNavStack()
-		return e, true
+		if a.validNavEntry(e) {
+			return e, true
+		}
+		// An artist can leave the old album mounted in the store. Drop a
+		// rejected private source as well as skipping its return entry.
+		if e.kind == navEntryAlbum && a.Store != nil && a.Store.Search.Album.From == e.from && e.from != (store.PageSource{}) {
+			a.Store.CloseAlbum()
+		}
 	}
 	if n := len(a.trail); n > 0 {
 		sc := a.trail[n-1]
@@ -258,8 +336,13 @@ func (a *App) popNavEntry() (navEntry, bool) {
 }
 
 func (a *App) peekNavEntry() (navEntry, bool) {
-	if n := len(a.navStack); n > 0 {
-		return a.navStack[n-1], true
+	if len(a.navStack) > 0 {
+		for i := len(a.navStack) - 1; i >= 0; i-- {
+			if e := a.navStack[i]; a.validNavEntry(e) {
+				return e, true
+			}
+		}
+		return navEntry{}, false
 	}
 	if n := len(a.trail); n > 0 {
 		return navEntry{kind: navEntryScreen, screen: a.trail[n-1]}, true
@@ -344,39 +427,49 @@ func (a *App) restoreAlbumEntry(e navEntry) {
 	mobileY := e.scroll.albumMobileY
 
 	var detailID string
-	if e.detailID != "" && s.Job(e.detailID) != nil {
-		detailID = e.detailID
-	}
 	var ref domain.ResourceRef
-	if e.hit.ID != "" {
-		hit := e.hit
-		if hit.URL == "" && e.storefront != "" {
-			kind := "album"
-			if store.PageKind(hit) == domain.ResourcePlaylist {
-				kind = "playlist"
-			}
-			hit.URL = catalogEntityURL(kind, e.storefront, hit.ID)
+	if e.previewVideo && e.hit.ID != "" {
+		a.openedByJob = true
+		a.albumCatalogOnly = false
+		a.fromLibraryAlbum = false
+		s.CloseAlbum()
+		if j := s.OpenVideoPreviewFor(e.hit, e.previewAccount); j != nil {
+			detailID = j.ID
 		}
-		ref = domain.ResourceRef{Kind: store.PageKind(hit), ID: hit.ID}
-		s.OpenAlbumFrom(hit, e.from)
-		if !e.openedByJob && !e.albumCatalogOnly && detailID == "" {
-			job := s.AlbumJob(ref.Kind, ref.ID)
-			if j := s.Job(job); j != nil {
-				hit := a.albumPageHit(&s.Search.Album)
-				if r := s.HitRecord(hit); r != nil && !r.WantedAll {
-					rec := s.Queue.Find(ref)
-					failedRun := j.Status == domain.JobFailed || (rec != nil && rec.Failed())
-					if !failedRun {
-						if mark, _ := s.HitMark(hit); mark == store.MarkPartial {
-							job = ""
+	} else {
+		if e.detailID != "" && s.Job(e.detailID) != nil {
+			detailID = e.detailID
+		}
+		if e.hit.ID != "" {
+			hit := e.hit
+			if hit.URL == "" && e.storefront != "" && e.from.Playlist == "" && e.from.LibraryAlbum == "" {
+				kind := "album"
+				if store.PageKind(hit) == domain.ResourcePlaylist {
+					kind = "playlist"
+				}
+				hit.URL = catalogEntityURL(kind, e.storefront, hit.ID)
+			}
+			ref = domain.ResourceRef{Kind: store.PageKind(hit), ID: hit.ID}
+			s.OpenAlbumFrom(hit, e.from)
+			if !e.openedByJob && !e.albumCatalogOnly && detailID == "" {
+				job := s.AlbumJob(ref.Kind, ref.ID)
+				if j := s.Job(job); j != nil {
+					hit := a.albumPageHit(&s.Search.Album)
+					if r := s.HitRecord(hit); r != nil && !r.WantedAll {
+						rec := s.Queue.Find(ref)
+						failedRun := j.Status == domain.JobFailed || (rec != nil && rec.Failed())
+						if !failedRun {
+							if mark, _ := s.HitMark(hit); mark == store.MarkPartial {
+								job = ""
+							}
 						}
 					}
 				}
+				detailID = job
 			}
-			detailID = job
+		} else if detailID != "" {
+			s.CloseAlbum()
 		}
-	} else if detailID != "" {
-		s.CloseAlbum()
 	}
 
 	pageKey := a.pageIdentityKey(ref, detailID)
@@ -429,12 +522,12 @@ func (a *App) restoreArtistEntry(e navEntry) {
 	a.artistFly.instant = true
 	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	a.backKeyed, a.focusArtistBack = false, false
-	if e.artist.ID != "" {
-		s.OpenArtistIn(e.artist, e.storefront)
+	if e.hit.ID != "" {
+		s.OpenArtistIn(e.hit, e.storefront)
 		if e.include != "" && s.Search.Artist.Include != e.include {
 			s.SelectArtistInclude(e.include)
 		}
-		a.setPendingScroll("home-artist", e.artist.ID, e.scroll.artistY)
+		a.setPendingScroll("home-artist", e.hit.ID, e.scroll.artistY)
 		if e.scroll.artistY > 0 {
 			if st := a.scrolls["home-artist"]; st != nil {
 				st.ScrollTo(0, e.scroll.artistY)
@@ -448,27 +541,118 @@ func (a *App) restoreArtistEntry(e navEntry) {
 	a.Sync()
 }
 
-func (a *App) restoreHomeKeepalive(saved *savedNavState) {
-	if saved == nil {
+// The same guard applies to Esc, the Home tab, and browser history. DBEpoch
+// also advances on disconnect/reconnect. A real job must still exist, while a
+// catalog page or synthetic preview can be rebuilt from its hit.
+func (a *App) validNavEntry(e navEntry) bool {
+	if e.kind == navEntryScreen {
+		return true
+	}
+	s := a.Store
+	if s == nil || e.dbEpoch != s.DBEpoch() {
+		return false
+	}
+	if e.openedByJob && !e.previewVideo && s.Job(e.detailID) == nil {
+		return false
+	}
+	if acct := navEntryBoundAccount(e); acct != "" {
+		if !s.AccountUsable(acct) || !strings.EqualFold(a.appleLibraryAccount(), acct) {
+			return false
+		}
+	}
+	if !e.accountsKnown && e.browseOwner == "" && e.defaultOwner == "" {
+		return true
+	}
+	return e.browseOwner == s.BrowseOwner(e.storefront) && e.defaultOwner == s.BrowseOwner("")
+}
+
+// BindRouteState reserves a browser history slot. Capture the live contents
+// only when leaving, after scrolling and asynchronous page reads have settled.
+func (a *App) BindRouteState(key string) {
+	a.curRouteStateKey = ""
+	if key == "" {
 		return
+	}
+	r, ok := a.CurrentRoute()
+	if !ok || (r.ID == "" && r.Kind != RouteLibraryDetail) {
+		return
+	}
+	if a.routeStates == nil {
+		a.routeStates = make(map[string]*navSnapshot)
+	}
+	if _, exists := a.routeStates[key]; !exists {
+		a.routeStateOrder = append(a.routeStateOrder, key)
+		if len(a.routeStateOrder) > maxRouteStateEntries {
+			delete(a.routeStates, a.routeStateOrder[0])
+			a.routeStateOrder = a.routeStateOrder[1:]
+		}
+	}
+	a.curRouteStateKey = key
+	a.routeStates[key] = &navSnapshot{route: r}
+}
+
+// Consume the binding before a compound transition (e.g. Queue -> job) can
+// save an intermediate screen over the departure entry.
+func (a *App) leaveRoute(keepHome bool) navEntry {
+	cur := a.captureCurrentNavEntry()
+	snap := a.routeStates[a.curRouteStateKey]
+	a.curRouteStateKey = ""
+	if keepHome && snap == nil {
+		snap = &navSnapshot{}
+	}
+	if snap != nil {
+		snap.current = cur
+		snap.stack = slices.Clone(a.navStack)
+	}
+	if keepHome {
+		a.savedHomeView = snap
+	}
+	return cur
+}
+
+func (a *App) restoreNavSnapshot(snap *navSnapshot) bool {
+	if snap == nil || snap.current.kind == navEntryScreen || !a.validNavEntry(snap.current) {
+		return false
+	}
+	for _, e := range snap.stack {
+		if !a.validNavEntry(e) {
+			return false
+		}
+	}
+
+	live := a.leaveRoute(false)
+	stack := slices.Clone(snap.stack)
+	if n := len(stack); n > 0 && live.entryID != "" && stack[n-1].entryID == live.entryID {
+		// Back, scroll, Forward, Esc should use the latest offset, including zero.
+		stack[n-1].scroll = live.scroll
 	}
 	a.mobileSettingsPending = ""
 	a.closeSidebarDrawer()
 	a.cancelSettingsWarm()
-	a.Store.CloseLibrary()
-	a.navStack = slices.Clone(saved.stack)
+	a.navStack = stack
 	a.syncTrailFromNavStack()
-	switch saved.current.kind {
-	case navEntryAlbum:
-		a.restoreAlbumEntry(saved.current)
-	case navEntryArtist:
-		a.Store.CloseDetail()
-		a.restoreArtistEntry(saved.current)
-	default:
-		a.Store.CloseDetail()
-		a.setScreen(ScreenHome)
-		a.Sync()
+	if a.savedHomeView == snap {
+		a.savedHomeView = nil
 	}
+
+	s := a.Store
+	if a.rootTab() != ScreenLibrary {
+		s.CloseLibrary()
+	}
+	if snap.current.kind == navEntryArtist {
+		s.CloseDetail()
+		a.restoreArtistEntry(snap.current)
+	} else {
+		if id := s.Search.Artist.ID; id != "" {
+			top, ok := a.peekNavEntry()
+			if !ok || top.kind != navEntryArtist || top.hit.ID != id {
+				a.artistFly.reset()
+				s.OpenArtist("")
+			}
+		}
+		a.restoreAlbumEntry(snap.current)
+	}
+	return true
 }
 
 // artistBackCopy computes the visible and accessible label of the Artist page's
