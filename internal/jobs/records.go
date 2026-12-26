@@ -287,7 +287,7 @@ func (m *Manager) addAlbumTrackedWithFront(ctx context.Context, add db.AlbumAdd,
 	}
 	if err == nil && trigger == domain.TriggerManual && !add.CreateOnly {
 		reset := db.FileReset{Kind: domain.ResourceAlbum, ID: add.ID, SongIDs: add.SongIDs, Now: add.Now}
-		if err := m.rearmForAddLocked(ctx, reset, before.TracksDone, before.Overrides, add.Overrides); err != nil {
+		if err := m.rearmForAddLocked(ctx, reset, before.Overrides, add.Overrides); err != nil {
 			return "", domain.Job{}, err
 		}
 	}
@@ -341,10 +341,15 @@ func (m *Manager) rearmLocked(ctx context.Context, kind domain.ResourceKind, id 
 }
 
 // Check existing slots before the manual add resumes or widens the record.
-// Match db.upsertRecord: a manual add replaces overrides until a main slot is done.
-func (m *Manager) rearmForAddLocked(ctx context.Context, reset db.FileReset, tracksDone int, saved, requested *config.DownloadOverrides) error {
-	if tracksDone == 0 {
-		saved = requested
+func (m *Manager) rearmForAddLocked(ctx context.Context, reset db.FileReset, saved, requested *config.DownloadOverrides) error {
+	if saved != nil || requested != nil {
+		allowed, err := m.store.ManualAddCanOverride(ctx, reset.Kind, reset.ID)
+		if err != nil {
+			return err
+		}
+		if allowed {
+			saved = requested
+		}
 	}
 	return m.rearmFilesLocked(ctx, reset, saved, false)
 }

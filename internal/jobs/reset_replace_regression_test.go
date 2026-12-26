@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -529,6 +530,73 @@ func TestClearQueuePausesDeferredReplacement(t *testing.T) {
 			}
 			if runs, err := store.ListActiveJobs(ctx, true); err != nil || len(runs) > 0 {
 				t.Fatalf("active after clear = %d, %v", len(runs), err)
+			}
+		})
+	}
+}
+
+func TestAddPreservesConfirmedReplacementQuality(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"direct", "pending at capacity"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx, now := t.Context(), time.Now().UTC()
+			pending := mode == "pending at capacity"
+			cfg := config.Default()
+			cfg.Download.QualityPriority = []string{"aac"}
+			cfg.Download.CodecAlternative = false
+			cfg.Download.OverwriteExisting = false
+			cfg.Download.MaxAttempts = 1
+			m, store := newRecordManager(t, keyedProcessor{}, cfg)
+			alac := []string{"alac"}
+			if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "album", Source: domain.SourceManual,
+				Overrides: &config.DownloadOverrides{QualityPriority: &alac}, Now: now}); err != nil {
+				t.Fatal(err)
+			}
+			seedPendingAlbum(t, store, "album", domain.AudioDone, domain.AudioDone)
+			second := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "album", SongID: "102", Slot: domain.SlotMain}
+			if !pending {
+				// An old path on 102 must not inherit 101's overwrite permission.
+				if _, err := store.MarkFileFailed(ctx, second, db.FileFailure{Error: "timeout", Now: now}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// Only the saved ALAC policy can rearm 102 alongside its AAC slot.
+				seedRearmConflict(t, store, second)
+				m.capacity = 1
+				submitOne(t, m, "station|us|block")
+			}
+			confirmed := []string{"101:main"}
+			res, err := m.Reset(ctx, ResetRequest{Kind: domain.ResourceAlbum, ID: "album", What: ResetAudio,
+				SongIDs: []string{"101"}, ReplaceSlots: &confirmed})
+			if err != nil || res.Slots != 1 || (res.Run == nil) != pending {
+				t.Fatalf("reset = %+v, %v", res, err)
+			}
+			if cleared, err := m.ClearQueue(ctx, ClearQueueRequest{}); err != nil || cleared.PausedRecords != 1 {
+				t.Fatalf("clear = %+v, %v", cleared, err)
+			}
+			if !pending {
+				if resp := m.SubmitBatch(ctx, []string{"song|us|102|album"}, nil); resp.Accepted != 1 {
+					t.Fatalf("submit 102 = %+v", resp)
+				}
+			} else {
+				pendingSong(t, m)
+				m.resolvePending(ctx)
+			}
+			runs, err := store.ListActiveJobs(ctx, true)
+			if err != nil || len(runs) != 1 {
+				t.Fatalf("runs = %+v, %v", runs, err)
+			}
+			if got := runs[0].Overrides.Apply(cfg).Download.QualityPriority; !slices.Equal(got, alac) {
+				t.Fatalf("adding 102 changed the confirmed quality to %v", got)
+			}
+			plan, err := m.PlanRun(ctx, runs[0])
+			if err != nil || len(plan.Slots) != 2 {
+				t.Fatalf("plan = %+v, %v", plan, err)
+			}
+			a, b := plan.Slots[0], plan.Slots[1]
+			if a.SongID != "101" || !a.Replace || a.FixedPath == "" || b.FileKey != second || b.Replace {
+				t.Fatalf("unexpected replacement scope: %+v", plan.Slots)
 			}
 		})
 	}

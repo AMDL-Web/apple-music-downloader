@@ -266,6 +266,37 @@ func TestAlbumRecordLifecycleKeepsRollupInStep(t *testing.T) {
 	}
 }
 
+func TestPlaylistAddKeepsOverridesUntilReplacementEnds(t *testing.T) {
+	t.Parallel()
+	ctx, store, now := t.Context(), openStore(t), time.Now()
+	key := mainSlot(domain.ResourcePlaylist, "pl.1", "101")
+	add := func(request, want string) {
+		t.Helper()
+		priority := []string{request}
+		p, err := store.AddPlaylist(ctx, PlaylistAdd{ID: key.OwnerID, Source: domain.SourceManual,
+			Overrides: &config.DownloadOverrides{QualityPriority: &priority}, Now: now})
+		must(t, err)
+		if got := p.Overrides.Apply(config.Default()).Download.QualityPriority; !slices.Equal(got, []string{want}) {
+			t.Fatalf("add %s: got %v, want %s", request, got, want)
+		}
+	}
+	add("aac", "aac")
+	must(t, store.ApplyPlaylistRead(ctx, PlaylistRead{Playlist: domain.Playlist{ID: key.OwnerID},
+		Tracks: []domain.PlaylistTrack{{SongID: key.SongID}}, Now: now}))
+	add("alac", "alac")
+	must(t, store.MarkFileDone(ctx, key, FileOutcome{Path: "101.m4a", Codec: "alac", Now: now}))
+	add("aac", "alac")
+	confirmed := []string{"101:main"}
+	_, err := store.ResetFiles(ctx, FileReset{Kind: key.OwnerKind, ID: key.OwnerID, AllowReplace: true, ReplaceSlots: &confirmed, Now: now})
+	must(t, err)
+	must(t, store.ClaimPath(ctx, key, "101.m4a", "run", now))
+	add("aac", "alac")
+	// Failure clears the permission even though the old path remains.
+	_, err = store.MarkFileFailed(ctx, key, FileFailure{Error: "timeout", Now: now})
+	must(t, err)
+	add("aac", "aac")
+}
+
 func TestPlaylistRecordTracksRemovalAndPathClaims(t *testing.T) {
 	t.Parallel()
 	store := openStore(t)

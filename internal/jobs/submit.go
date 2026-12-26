@@ -247,7 +247,7 @@ func (m *Manager) addPlaylistWithFront(ctx context.Context, add db.PlaylistAdd, 
 	}
 	if err == nil {
 		reset := db.FileReset{Kind: domain.ResourcePlaylist, ID: add.ID, Now: add.Now}
-		if err := m.rearmForAddLocked(ctx, reset, before.TracksDone, before.Overrides, add.Overrides); err != nil {
+		if err := m.rearmForAddLocked(ctx, reset, before.Overrides, add.Overrides); err != nil {
 			return "", domain.Job{}, err
 		}
 	}
