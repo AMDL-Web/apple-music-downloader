@@ -191,7 +191,11 @@ type entry struct {
 	img ui.ImageSource
 	// A fixed URL has a single entry even if its signed query changes.
 	// A browser can show a small rendition until a larger holder arrives.
+	// holdWants counts active Hold callers per coverSizes bucket (key.px == 0);
+	// getWant tracks the largest bucket asked for by Get in the active frame.
 	want, loaded int
+	holdWants    [len(coverSizes)]int32
+	getWant      int
 	// fit is the display size requested for this decode. A native upload
 	// keeps its full pixels even when the first view only uses a thumbnail.
 	fit int
@@ -227,6 +231,15 @@ type entry struct {
 
 func (e *entry) ready() bool {
 	return e.img != nil && e.loaded >= e.want
+}
+
+func (e *entry) maxHoldWant() int {
+	for i := len(coverSizes) - 1; i >= 0; i-- {
+		if e.holdWants[i] > 0 {
+			return coverSizes[i]
+		}
+	}
+	return 0
 }
 
 func (e *entry) setImage(img ui.ImageSource) {
@@ -372,6 +385,8 @@ func (c *Cache) request(key coverKey, px int, now time.Time) *entry {
 			e.img = nil
 			e.bytes = 0
 			e.loaded = 0
+			e.want = 0
+			e.getWant = 0
 			e.pixelsReleased = false
 			e.sig = nil
 		}
@@ -384,9 +399,6 @@ func (c *Cache) request(key coverKey, px int, now time.Time) *entry {
 		}
 	}
 	e.fit = px
-	if key.px == 0 {
-		e.want = max(e.want, bucket(px))
-	}
 	return e
 }
 
@@ -402,6 +414,12 @@ func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func(
 	now := c.now()
 	e := c.request(key, px, now)
 	e.holders++
+	var wantIdx int
+	if key.px == 0 {
+		wantIdx = bucketIndex(px)
+		e.holdWants[wantIdx]++
+		c.recomputeWant(e)
+	}
 	e.used, e.src, e.pixelsReleased = now, template, false
 	if e.sig == nil {
 		img := e.img
@@ -429,6 +447,12 @@ func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func(
 		released = true
 		if e.holders > 0 {
 			e.holders--
+		}
+		if key.px == 0 {
+			if e.holdWants[wantIdx] > 0 {
+				e.holdWants[wantIdx]--
+			}
+			c.recomputeWant(e)
 		}
 		t := c.now()
 		e.used = t
@@ -466,7 +490,17 @@ func (c *Cache) Get(template string, px int) ui.ImageSource {
 	now := c.now()
 	e := c.request(key, px, now)
 	first := e.lastGet.IsZero()
+	if key.px == 0 {
+		if e.lastGet.IsZero() || now.Sub(e.lastGet) > lastFrame {
+			e.getWant = bucket(px)
+		} else {
+			e.getWant = max(e.getWant, bucket(px))
+		}
+	}
 	e.used, e.lastGet, e.src, e.pixelsReleased, c.lastGet = now, now, template, false, now
+	if key.px == 0 {
+		c.recomputeWant(e)
+	}
 	if !c.paused {
 		c.ensureLoaded(key, e, now)
 	}
@@ -584,22 +618,35 @@ func retryWait(n int) time.Duration {
 
 var coverSizes = [...]int{64, 128, 256, 384, 512, 768, 1200}
 
-func bucket(px int) int {
-	for _, b := range coverSizes {
+func bucketIndex(px int) int {
+	for i, b := range coverSizes {
 		if px <= b {
-			return b
+			return i
 		}
 	}
-	return coverSizes[len(coverSizes)-1]
+	return len(coverSizes) - 1
+}
+
+func bucket(px int) int {
+	return coverSizes[bucketIndex(px)]
+}
+
+func (c *Cache) getShown(e *entry) bool {
+	return !e.lastGet.IsZero() && !e.lastGet.Before(c.lastGet.Add(-lastFrame))
+}
+
+func (c *Cache) recomputeWant(e *entry) {
+	w := e.maxHoldWant()
+	if c.getShown(e) {
+		w = max(w, e.getWant)
+	}
+	e.want = w
 }
 
 // shown reports whether e is currently retained via Hold or was asked for by
 // the window's last Get frame.
 func (c *Cache) shown(e *entry) bool {
-	if e.holders > 0 {
-		return true
-	}
-	return !e.lastGet.IsZero() && !e.lastGet.Before(c.lastGet.Add(-lastFrame))
+	return e.holders > 0 || c.getShown(e)
 }
 
 // coverLoad snapshots the preview on the UI thread. A worker decoding the same
@@ -617,6 +664,9 @@ func (c *Cache) start(key coverKey, e *entry) {
 	e.gen++
 	gen := e.gen
 	e.running, e.cancel = true, cancel
+	if key.px == 0 {
+		c.recomputeWant(e)
+	}
 	load := coverLoad{Cache: c, fit: e.fit, thumb: c.previews.reusable(key.template)}
 	go load.fetch(ctx, cancel, key, e, e.src, gen, max(key.px, e.want))
 }
@@ -676,6 +726,13 @@ func (c *Cache) dropUnshown() {
 		e := c.entries[k]
 		if e == nil || !e.loading || e.running {
 			return true
+		}
+		if k.px == 0 {
+			c.recomputeWant(e)
+			if e.ready() {
+				e.loading = false
+				return true
+			}
 		}
 		if !c.shown(e) {
 			e.loading = false
@@ -779,6 +836,9 @@ func (c coverLoad) fetch(ctx context.Context, cancel context.CancelFunc, key cov
 		c.retainCover(pic.img)
 		now := c.now()
 		// A larger view can have joined the same upload during decode.
+		if key.px == 0 {
+			c.recomputeWant(e)
+		}
 		if !e.ready() && c.shown(e) {
 			c.ensureLoaded(key, e, now)
 		}
@@ -1670,6 +1730,12 @@ func (c *Cache) ReleaseDecoded() {
 			e.failures = 0
 			e.failedAt = time.Time{}
 			e.bytes = 0
+			e.loaded = 0
+			e.getWant = 0
+			e.lastGet = time.Time{}
+			if k.px == 0 {
+				e.want = e.maxHoldWant()
+			}
 			e.pixelsReleased = false
 			e.setImage(nil)
 			continue

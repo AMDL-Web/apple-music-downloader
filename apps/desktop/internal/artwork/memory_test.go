@@ -90,6 +90,274 @@ func TestFixedURLThumbnailSizingAndCleanUpgrade(t *testing.T) {
 	}
 }
 
+func smoothJPEG(t *testing.T, side int) []byte {
+	t.Helper()
+	im := image.NewRGBA(image.Rect(0, 0, side, side))
+	draw.Draw(im, im.Bounds(), image.NewUniform(color.RGBA{30, 80, 160, 255}), image.Point{}, draw.Src)
+	draw.Draw(im, image.Rect(0, 0, side/2, side/2), image.NewUniform(color.RGBA{220, 90, 40, 255}), image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, im, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestFixedURLReloadAfterIdleReleaseUsesCurrentWant(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	oversized := photo(t, 1400)
+	compact := smoothJPEG(t, 1400)
+	if len(compact) > rawMaxBytes {
+		t.Fatalf("compact test JPEG too large for RAM raw cache: %d > %d", len(compact), rawMaxBytes)
+	}
+
+	t.Run("presigned idle release and signature rotation reloads at 128px", func(t *testing.T) {
+		dir := t.TempDir()
+		synctest.Test(t, func(t *testing.T) {
+			var hits atomic.Int32
+			cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.Header().Set("Content-Length", strconv.Itoa(len(oversized)))
+				_, _ = w.Write(oversized)
+			})}
+			win := newWindow(t, cdn)
+			win.c.now = time.Now
+			win.c.disk = &diskCache{dir: dir}
+
+			u1 := cdnURL + "/sq-mq/upload/image?X-Amz-Signature=sig1"
+			u2 := cdnURL + "/sq-mq/upload/image?X-Amz-Signature=sig2"
+			u3 := cdnURL + "/sq-mq/upload/image?X-Amz-Signature=sig3"
+
+			// 1. Initial 80px Hold decodes to bucket 128px.
+			thumbSig, relThumb := win.c.Hold(u1, 80)
+			for thumbSig.Peek() == nil || win.c.running != 0 {
+				synctest.Wait()
+				drainPosted(win.posted)
+			}
+			if w, h := ui.ImageSize(thumbSig.Peek()); w != 128 || h != 128 {
+				t.Fatalf("initial fixed-URL Hold(80) decoded at %gx%g, want 128x128", w, h)
+			}
+
+			// 2. Detail 800px Hold upgrades cleanly to bucket 1200px without extra HTTP.
+			detailSig, relDetail := win.c.Hold(u1, 800)
+			if detailSig != thumbSig || detailSig.Peek() == nil {
+				t.Fatal("detail upgrade did not keep existing thumbnail Signal")
+			}
+			for win.c.running != 0 {
+				synctest.Wait()
+				drainPosted(win.posted)
+			}
+			if w, h := ui.ImageSize(detailSig.Peek()); w != 1200 || h != 1200 {
+				t.Fatalf("upgraded fixed-URL Hold(800) decoded at %gx%g, want 1200x1200", w, h)
+			}
+
+			// 3. Another 80px Hold while 800px detail is still held must not downgrade.
+			thumbSig2, relThumb2 := win.c.Hold(u1, 80)
+			if win.c.running != 0 {
+				t.Fatal("small Hold while large detail is held started an unexpected decode")
+			}
+			if w, h := ui.ImageSize(thumbSig2.Peek()); w != 1200 || h != 1200 {
+				t.Fatalf("active large cover downgraded to %gx%g, want 1200x1200", w, h)
+			}
+
+			// 4. Release all holders and let the 6s idle sweep reclaim CPU pixels.
+			relThumb()
+			relThumb2()
+			relDetail()
+			time.Sleep(6 * time.Second)
+			synctest.Wait()
+			drainPosted(win.posted)
+
+			k, b := Key(u1, 80)
+			e := win.c.entries[coverKey{k, b}]
+			if e == nil || !e.pixelsReleased {
+				t.Fatalf("expected idle sweep to release pixels: %+v", e)
+			}
+
+			// 5. After signature rotation, Hold(80) alone must reload asynchronously
+			// at 128x128 (not historical 1200x1200) reusing cached bytes offline.
+			revisitSig, relRevisit := win.c.Hold(u2, 80)
+			if revisitSig.Peek() != nil {
+				t.Fatal("Hold after pixelsReleased exposed pixel-less bitmap synchronously")
+			}
+			for revisitSig.Peek() == nil || win.c.running != 0 {
+				synctest.Wait()
+				drainPosted(win.posted)
+			}
+			if w, h := ui.ImageSize(revisitSig.Peek()); w != 128 || h != 128 {
+				t.Fatalf("revisit Hold(80) after 800px release decoded at %gx%g, want 128x128", w, h)
+			}
+			if got := hits.Load(); got != 1 {
+				t.Fatalf("HTTP hits after revisit = %d, want 1", got)
+			}
+
+			// 6. Upgrade to 512px, release, idle-reclaim again, and revisit at 80px.
+			midSig, relMid := win.c.Hold(u2, 512)
+			for win.c.running != 0 {
+				synctest.Wait()
+				drainPosted(win.posted)
+			}
+			if w, h := ui.ImageSize(midSig.Peek()); w != 512 || h != 512 {
+				t.Fatalf("re-upgraded Hold(512) decoded at %gx%g, want 512x512", w, h)
+			}
+			relRevisit()
+			relMid()
+			time.Sleep(6 * time.Second)
+			synctest.Wait()
+			drainPosted(win.posted)
+
+			revisit2, relRevisit2 := win.c.Hold(u3, 80)
+			defer relRevisit2()
+			for revisit2.Peek() == nil || win.c.running != 0 {
+				synctest.Wait()
+				drainPosted(win.posted)
+			}
+			if w, h := ui.ImageSize(revisit2.Peek()); w != 128 || h != 128 {
+				t.Fatalf("revisit Hold(80) after 512px release decoded at %gx%g, want 128x128", w, h)
+			}
+			if got := hits.Load(); got != 1 {
+				t.Fatalf("HTTP hits after second revisit = %d, want 1", got)
+			}
+		})
+	})
+
+	t.Run("diskless RAM raw reuse after idle release reloads at 128px", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var hits atomic.Int32
+			cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.Header().Set("Content-Length", strconv.Itoa(len(compact)))
+				_, _ = w.Write(compact)
+			})}
+			win := newWindow(t, cdn)
+			win.c.now = time.Now
+
+			u1 := cdnURL + "/sq-mq/ram-only/image?X-Amz-Signature=sig1"
+			u2 := cdnURL + "/sq-mq/ram-only/image?X-Amz-Signature=sig2"
+
+			sig1, rel1 := win.c.Hold(u1, 512)
+			for sig1.Peek() == nil || win.c.running != 0 {
+				synctest.Wait()
+				drainPosted(win.posted)
+			}
+			if w, h := ui.ImageSize(sig1.Peek()); w != 512 || h != 512 {
+				t.Fatalf("initial Hold(512) decoded at %gx%g, want 512x512", w, h)
+			}
+			rel1()
+
+			time.Sleep(6 * time.Second)
+			synctest.Wait()
+			drainPosted(win.posted)
+
+			sig2, rel2 := win.c.Hold(u2, 80)
+			defer rel2()
+			for sig2.Peek() == nil || win.c.running != 0 {
+				synctest.Wait()
+				drainPosted(win.posted)
+			}
+			if w, h := ui.ImageSize(sig2.Peek()); w != 128 || h != 128 {
+				t.Fatalf("diskless revisit Hold(80) decoded at %gx%g, want 128x128", w, h)
+			}
+			if got := hits.Load(); got != 1 {
+				t.Fatalf("HTTP hits = %d, want 1 (should reuse RAM raw bytes)", got)
+			}
+		})
+	})
+
+	t.Run("concurrent upgrade keeps live bitmap and ReleaseDecoded resumes at remaining holder want", func(t *testing.T) {
+		var hits atomic.Int32
+		blockFirst := make(chan struct{})
+		cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				<-blockFirst
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(oversized)))
+			_, _ = w.Write(oversized)
+		})}
+		posted := make(chan func(), 64)
+		c := NewWith(func(fn func()) { posted <- fn }, cdn).WithDisk(t.TempDir())
+		u := cdnURL + "/sq-mq/concurrent/image?X-Amz-Signature=sig1"
+
+		thumbSig, relThumb := c.Hold(u, 80)
+		defer relThumb()
+		detailSig, relDetail := c.Hold(u, 512)
+		if detailSig != thumbSig {
+			t.Fatal("concurrent Hold on fixed URL created separate Signals")
+		}
+		close(blockFirst)
+		for c.running != 0 {
+			(<-posted)()
+		}
+		if w, h := ui.ImageSize(detailSig.Peek()); w != 512 || h != 512 {
+			t.Fatalf("concurrent upgrade ended at %gx%g, want 512x512", w, h)
+		}
+
+		// Releasing detail while 80px remains held must not downgrade the live bitmap.
+		relDetail()
+		if w, h := ui.ImageSize(thumbSig.Peek()); w != 512 || h != 512 {
+			t.Fatalf("releasing detail downgraded live bitmap to %gx%g, want 512x512", w, h)
+		}
+
+		// After hide-to-tray ReleaseDecoded + Resume, only the 80px holder remains,
+		// so Resume must reload at 128px instead of the released 512px detail size.
+		c.Pause()
+		c.ReleaseDecoded()
+		c.Resume()
+		for thumbSig.Peek() == nil || c.running != 0 {
+			(<-posted)()
+		}
+		if w, h := ui.ImageSize(thumbSig.Peek()); w != 128 || h != 128 {
+			t.Fatalf("Resume with only 80px holder decoded at %gx%g, want 128x128", w, h)
+		}
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("HTTP hits = %d, want 1", got)
+		}
+	})
+
+	t.Run("budget eviction does not resurrect oversized upload bitmap for 80px thumbnail", func(t *testing.T) {
+		var hits atomic.Int32
+		cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Length", strconv.Itoa(len(compact)))
+			_, _ = w.Write(compact)
+		})}
+		win := newWindow(t, cdn)
+		c := win.c
+
+		u1 := cdnURL + "/sq-mq/evict/image?X-Amz-Signature=sig1"
+		u2 := cdnURL + "/sq-mq/evict/image?X-Amz-Signature=sig2"
+
+		sig1, rel1 := c.Hold(u1, 512)
+		for sig1.Peek() == nil || c.running != 0 {
+			(<-win.posted)()
+		}
+		evictedBM := sig1.Peek()
+		rel1()
+
+		c.keep = 1
+		c.sweep(win.clock)
+		drainPosted(win.posted)
+		if c.Peek(u1, 512) != nil {
+			t.Fatal("expected budget sweep to evict unheld 512px cover")
+		}
+
+		c.keep = keepBytes
+		sig2, rel2 := c.Hold(u2, 80)
+		defer rel2()
+		for sig2.Peek() == nil || c.running != 0 {
+			(<-win.posted)()
+		}
+		runtime.KeepAlive(evictedBM)
+		if w, h := ui.ImageSize(sig2.Peek()); w != 128 || h != 128 {
+			t.Fatalf("Hold(80) after budget eviction decoded at %gx%g, want 128x128", w, h)
+		}
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("HTTP hits = %d, want 1", got)
+		}
+	})
+}
+
 func TestDecodeBitmapScaledReleasePixelsFreesAndRestoresUpright(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

@@ -170,6 +170,7 @@ func (c *Cache) forgetCover(e *entry) {
 			return
 		}
 		delete(c.refs, bm)
+		c.uploads.dropBitmap(bm)
 	}
 	c.bytes -= e.bytes
 }
