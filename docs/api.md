@@ -446,6 +446,14 @@ answers `{reset, skipped_active}`; an audio reset by the `failed`, `given_up` or
 flag re-arms only the slots in that state, so the second line above downloads every
 missing file again.
 
+For a single record, a client that previews an `audio` or `all` reset can send
+`"replace_slots":["101:main","102:alac"]` to limit replacement to the confirmed
+song IDs and quality slots. Keep the reset filters in the request. An empty array
+authorizes no replacements. Omitting the field retains the legacy reset behavior.
+If the selection now includes an existing file outside that list, the server returns
+`409 overwrite_changed` before changing the record. Refresh the preview and ask for
+confirmation again. If an older server rejects the field, do not retry without it.
+
 **Pending adds.** A song link without its album (unless an album record already lists the
 song), an artist link and a library playlist's songs need a catalog read before they
 become records. `POST /downloads` answers them
