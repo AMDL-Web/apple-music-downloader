@@ -285,16 +285,17 @@ func (m *Manager) addAlbumTrackedWithFront(ctx context.Context, add db.AlbumAdd,
 	if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
 		return "", domain.Job{}, err
 	}
+	if err == nil && trigger == domain.TriggerManual && !add.CreateOnly {
+		reset := db.FileReset{Kind: domain.ResourceAlbum, ID: add.ID, SongIDs: add.SongIDs, Now: add.Now}
+		if err := m.rearmForAddLocked(ctx, reset, before.TracksDone, before.Overrides, add.Overrides); err != nil {
+			return "", domain.Job{}, err
+		}
+	}
 	after, err := m.store.AddAlbum(ctx, add)
 	if err != nil {
 		return "", domain.Job{}, err
 	}
 	changed = true
-	if trigger == domain.TriggerManual {
-		if err := m.rearmLocked(ctx, domain.ResourceAlbum, add.ID, add.SongIDs, add.Now); err != nil {
-			return "", domain.Job{}, err
-		}
-	}
 	outcome, job, err := m.afterAddWithFrontLocked(ctx, domain.ResourceAlbum, add.ID, trigger, add.Now, front)
 	widened := after.TracksWanted > before.TracksWanted || (after.WantedAll && !before.WantedAll)
 	if err != nil {
@@ -332,10 +333,57 @@ func (m *Manager) runningPlanCoversAlbumLocked(ctx context.Context, albumID stri
 // songIDs limits it to those tracks. A record with an active run is left as
 // is: the add reports that run. Caller holds coordMu.
 func (m *Manager) rearmLocked(ctx context.Context, kind domain.ResourceKind, id string, songIDs []string, now time.Time) error {
-	_, err := m.store.ResetFiles(ctx, db.FileReset{
-		Kind: kind, ID: id, SongIDs: songIDs,
-		States: []domain.AudioState{domain.AudioFailed, domain.AudioGivenUp, domain.AudioMissing}, Now: now,
-	})
+	rec, err := m.recordStatus(ctx, kind, id)
+	if err != nil {
+		return err
+	}
+	return m.rearmFilesLocked(ctx, db.FileReset{Kind: kind, ID: id, SongIDs: songIDs, Now: now}, rec.overrides, false)
+}
+
+// Check existing slots before the manual add resumes or widens the record.
+// Match db.upsertRecord: a manual add replaces overrides until a main slot is done.
+func (m *Manager) rearmForAddLocked(ctx context.Context, reset db.FileReset, tracksDone int, saved, requested *config.DownloadOverrides) error {
+	if tracksDone == 0 {
+		saved = requested
+	}
+	return m.rearmFilesLocked(ctx, reset, saved, false)
+}
+
+func (m *Manager) rearmFilesLocked(ctx context.Context, reset db.FileReset, overrides *config.DownloadOverrides, retryUnavailable bool) error {
+	reset.States = []domain.AudioState{domain.AudioFailed, domain.AudioGivenUp, domain.AudioMissing}
+	if retryUnavailable {
+		// Check the whole retry in one transaction, including secondary slots
+		// that would otherwise be reactivated after validating main.
+		reset.States = append(reset.States, domain.AudioUnavailable)
+		reset.SkipConflictingSecondary = true
+	}
+
+	// PendingSlots uses the run planner's wanted, listed and available tracks.
+	// ResetFiles alone would also inspect historical slots of removed tracks.
+	slots, err := m.store.PendingSlots(ctx, reset.Kind, reset.ID, "", reset.Now)
+	if err != nil {
+		return err
+	}
+	only := make(map[string]bool, len(reset.SongIDs))
+	for _, id := range reset.SongIDs {
+		only[id] = true
+	}
+	reset.SongIDs = nil
+	seen := make(map[string]bool)
+	for _, slot := range slots {
+		if seen[slot.SongID] || (len(only) > 0 && !only[slot.SongID]) || !slices.Contains(reset.States, slot.State) {
+			continue
+		}
+		seen[slot.SongID] = true
+		reset.SongIDs = append(reset.SongIDs, slot.SongID)
+	}
+	if len(reset.SongIDs) == 0 {
+		return nil // An empty filter would reset the whole record.
+	}
+	download := overrides.Apply(m.config()).Download
+	reset.EffectivePriority = download.QualityPriority
+	reset.CodecAlternative = &download.CodecAlternative
+	_, err = m.store.ResetFiles(ctx, reset)
 	if errors.Is(err, db.ErrRunActive) {
 		return nil
 	}
@@ -369,29 +417,6 @@ func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.Resou
 	needs, err := m.store.RecordNeedsRun(ctx, kind, id, now)
 	if err != nil {
 		return "", domain.Job{}, err
-	}
-	// When an explicit RetryRun (TriggerReset) retries a resolved record,
-	// always re-arm non-conflicting unavailable slots even if another track
-	// already made needs=true (for example a missing track), while skipping
-	// any secondary slot whose codec is already held or targeted by its
-	// track's main slot.
-	if trigger == domain.TriggerReset && rec.resolved {
-		n, rerr := m.store.ResetFiles(ctx, db.FileReset{
-			Kind:                     kind,
-			ID:                       id,
-			States:                   []domain.AudioState{domain.AudioUnavailable},
-			SkipConflictingSecondary: true,
-			Now:                      now,
-		})
-		if rerr != nil {
-			return "", domain.Job{}, rerr
-		}
-		if n > 0 && !needs {
-			needs, err = m.store.RecordNeedsRun(ctx, kind, id, now)
-			if err != nil {
-				return "", domain.Job{}, err
-			}
-		}
 	}
 	if !needs {
 		m.forgetFrontLocked(key)
