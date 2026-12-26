@@ -1169,9 +1169,13 @@ func (h handlers) getJob(ctx context.Context, _ *mcp.CallToolRequest, args map[s
 	if err != nil {
 		return nil, err
 	}
-	detail, _ := args["detail"].(string)
-	if detail != "" && detail != "summary" && detail != "full" {
-		return nil, argError{"detail must be summary or full"}
+	var detail string
+	if rawDetail, exists := args["detail"]; exists && rawDetail != nil {
+		s, ok := rawDetail.(string)
+		if !ok || (s != "summary" && s != "full") {
+			return nil, argError{"detail must be summary or full"}
+		}
+		detail = s
 	}
 	d, err := h.c.Download(ctx, id)
 	if err != nil {
@@ -1359,6 +1363,12 @@ func (h handlers) setConfig(ctx context.Context, _ *mcp.CallToolRequest, args ma
 	}
 	patch := map[string]any{}
 	for key, v := range changes {
+		// Never forward masked secret placeholders ("...") returned by get_config
+		// back to PUT /api/v1/config so round-tripping config edits cannot
+		// overwrite real saved credentials.
+		if (key == "wrapper.token" || key == "download.alac_repair_remote_token") && v == "..." {
+			continue
+		}
 		parts := strings.Split(key, ".")
 		node := patch
 		for _, p := range parts[:len(parts)-1] {

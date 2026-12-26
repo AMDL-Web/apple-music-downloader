@@ -17,13 +17,49 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"amdl/internal/capability"
 	"amdl/internal/client"
 )
 
 func TestMCPConfigRedactsALACRepairRemoteToken(t *testing.T) {
 	t.Parallel()
+	var (
+		mu          sync.Mutex
+		savedToken  = "repair-secret-tok"
+		savedLevel  = "info"
+		lastPutBody map[string]any
+	)
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"config":{"download":{"alac_repair_remote_url":"https://repair.example.com","alac_repair_remote_token":"repair-secret-tok"}},"persisted":true}`)
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPut {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			lastPutBody = body
+			if dl, ok := body["download"].(map[string]any); ok {
+				if tok, ok := dl["alac_repair_remote_token"].(string); ok {
+					savedToken = tok
+				}
+			}
+			if lg, ok := body["logging"].(map[string]any); ok {
+				if lvl, ok := lg["level"].(string); ok {
+					savedLevel = lvl
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"config": map[string]any{
+				"logging": map[string]any{"level": savedLevel},
+				"download": map[string]any{
+					"alac_repair_remote_url":   "https://repair.example.com",
+					"alac_repair_remote_token": savedToken,
+				},
+			},
+			"persisted": true,
+		})
 	}))
 
 	// 1. Full get_config must mask download.alac_repair_remote_token even when wrapper is absent.
@@ -43,10 +79,41 @@ func TestMCPConfigRedactsALACRepairRemoteToken(t *testing.T) {
 		t.Fatalf("get_config keyed download.alac_repair_remote_token = %v (isErr=%v), want \"...\"", one, isErr)
 	}
 
-	// 3. set_config echo must also mask download.alac_repair_remote_token.
-	setOut, isErr := s.call(t, "set_config", map[string]any{"changes": map[string]any{"download.alac_repair_remote_token": "repair-secret-tok"}})
+	// 3. Round-tripping the redacted "..." placeholder alongside another field must not overwrite the real token.
+	rtOut, isErr := s.call(t, "set_config", map[string]any{
+		"changes": map[string]any{
+			"download.alac_repair_remote_token": dl["alac_repair_remote_token"],
+			"logging.level":                     "debug",
+		},
+	})
+	if isErr {
+		t.Fatalf("set_config roundtrip failed: %v", rtOut)
+	}
+	mu.Lock()
+	gotToken := savedToken
+	gotLevel := savedLevel
+	gotPut := lastPutBody
+	mu.Unlock()
+	if gotToken != "repair-secret-tok" {
+		t.Fatalf("roundtrip overwrote savedToken to %q, want %q (PUT body=%v)", gotToken, "repair-secret-tok", gotPut)
+	}
+	if gotLevel != "debug" {
+		t.Fatalf("roundtrip logging.level = %q, want debug", gotLevel)
+	}
+	if rtCfg, _ := rtOut["config"].(map[string]any); rtCfg["download.alac_repair_remote_token"] != "..." {
+		t.Fatalf("roundtrip echo download.alac_repair_remote_token = %v, want \"...\"", rtCfg["download.alac_repair_remote_token"])
+	}
+
+	// 4. Explicit token update still reaches backend and its echo remains masked.
+	setOut, isErr := s.call(t, "set_config", map[string]any{"changes": map[string]any{"download.alac_repair_remote_token": "updated-secret-tok"}})
 	if isErr {
 		t.Fatalf("set_config failed: %v", setOut)
+	}
+	mu.Lock()
+	gotToken = savedToken
+	mu.Unlock()
+	if gotToken != "updated-secret-tok" {
+		t.Fatalf("explicit set_config savedToken = %q, want updated-secret-tok", gotToken)
 	}
 	setCfg, _ := setOut["config"].(map[string]any)
 	if setCfg["download.alac_repair_remote_token"] != "..." {
@@ -95,10 +162,12 @@ func TestListJobsAndGetJobValidateSchemaBoundsAndEnum(t *testing.T) {
 		}
 	}
 
-	out, isErr := s.call(t, "get_job", map[string]any{"job_id": "job_a", "detail": "verbose"})
-	e := errorOf(t, out)
-	if !isErr || e["code"] != "invalid_request" {
-		t.Errorf("get_job(detail=verbose) = %v (isErr=%v), want invalid_request", out, isErr)
+	for _, badDetail := range []string{"", "verbose"} {
+		out, isErr := s.call(t, "get_job", map[string]any{"job_id": "job_a", "detail": badDetail})
+		e := errorOf(t, out)
+		if !isErr || e["code"] != "invalid_request" {
+			t.Errorf("get_job(detail=%q) = %v (isErr=%v), want invalid_request", badDetail, out, isErr)
+		}
 	}
 
 	if hits.Load() != 0 {
@@ -585,6 +654,34 @@ func TestConcurrentToolCallsRaceFree(t *testing.T) {
 		}
 	}))
 
+	callRawErr := func(name string, args map[string]any) (map[string]any, bool, error) {
+		p := &mcp.CallToolParams{Name: name, Arguments: args}
+		p.SetProgressToken("p1")
+		res, err := s.cs.CallTool(context.Background(), p)
+		if err != nil {
+			return nil, false, fmt.Errorf("%s: %w", name, err)
+		}
+		if len(res.Content) == 0 {
+			return nil, res.IsError, fmt.Errorf("%s returned empty content", name)
+		}
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !ok {
+			return nil, res.IsError, fmt.Errorf("%s returned %T, want *mcp.TextContent", name, res.Content[0])
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(tc.Text), &out); err != nil {
+			return nil, res.IsError, fmt.Errorf("%s answered %q: %w", name, tc.Text, err)
+		}
+		return out, res.IsError, nil
+	}
+	callErr := func(name string, args map[string]any) (map[string]any, bool, error) {
+		c, ok := capability.Find(name)
+		if !ok || c.Tool != name {
+			return nil, false, fmt.Errorf("unknown capability %q", name)
+		}
+		return callRawErr(callerFor(effectiveSafety(c)), map[string]any{"tool": name, "arguments": args})
+	}
+
 	const workers = 12
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
@@ -595,26 +692,31 @@ func TestConcurrentToolCallsRaceFree(t *testing.T) {
 			var (
 				out   map[string]any
 				isErr bool
+				err   error
 			)
 			switch id % 6 {
 			case 0:
-				out, isErr = s.callRaw(t, toolSearch, map[string]any{"query": "download"})
+				out, isErr, err = callRawErr(toolSearch, map[string]any{"query": "download"})
 			case 1:
-				out, isErr = s.call(t, "get_status", map[string]any{})
+				out, isErr, err = callErr("get_status", map[string]any{})
 			case 2:
-				out, isErr = s.call(t, "list_jobs", map[string]any{"limit": 10})
+				out, isErr, err = callErr("list_jobs", map[string]any{"limit": 10})
 			case 3:
-				out, isErr = s.call(t, "get_job", map[string]any{"job_id": "job_a"})
+				out, isErr, err = callErr("get_job", map[string]any{"job_id": "job_a"})
 			case 4:
-				out, isErr = s.call(t, "start_download", map[string]any{"urls": []string{"https://music.apple.com/us/album/x/1"}})
+				out, isErr, err = callErr("start_download", map[string]any{"urls": []string{"https://music.apple.com/us/album/x/1"}})
 			case 5:
-				out, isErr = s.call(t, "set_config", map[string]any{"changes": map[string]any{"logging.level": "debug"}})
-				if !isErr {
+				out, isErr, err = callErr("set_config", map[string]any{"changes": map[string]any{"logging.level": "debug"}})
+				if err == nil && !isErr {
 					if cfg, _ := out["config"].(map[string]any); cfg["logging.level"] != "debug" {
 						errs <- fmt.Errorf("worker %d: unexpected set_config %v", id, out)
 						return
 					}
 				}
+			}
+			if err != nil {
+				errs <- fmt.Errorf("worker %d transport/decode error: %w", id, err)
+				return
 			}
 			if isErr {
 				errs <- fmt.Errorf("worker %d returned tool error: %v", id, out)

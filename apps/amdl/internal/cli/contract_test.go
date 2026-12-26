@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"amdl/apps/amdl/internal/service"
+	"amdl/internal/buildinfo"
 	"amdl/internal/capability"
 	"amdl/internal/client"
 )
@@ -50,16 +51,18 @@ func TestDownloadCodecFallbackRejectsInvalidBool(t *testing.T) {
 	}
 }
 
-// withClosedDefaultURL redirects defaultURL to a closed loopback address so
-// tests never probe a real amdl server that may be running on host port 18080.
+// withClosedDefaultURL redirects defaultURL to a live 404 loopback server held
+// open until test cleanup so tests never probe a real amdl server on host port
+// 18080 and never race on ephemeral port reuse (probe only accepts 200/503).
 func withClosedDefaultURL(t *testing.T) {
 	t.Helper()
 	dead := httptest.NewServer(http.NotFoundHandler())
-	deadURL := dead.URL
-	dead.Close()
 	orig := defaultURL
-	defaultURL = deadURL
-	t.Cleanup(func() { defaultURL = orig })
+	defaultURL = dead.URL
+	t.Cleanup(func() {
+		defaultURL = orig
+		dead.Close()
+	})
 }
 
 func TestMetaCommandsSchemaSearchAndSetup(t *testing.T) {
@@ -539,7 +542,9 @@ func TestConfigGetSetVersionServeTUIAndMCPContracts(t *testing.T) {
 		verObj["server"].(map[string]any)["version"] != "2.7.0" {
 		t.Fatalf("-v with server = %+v", verOK)
 	}
-	verDead := run(t, nil, "", "version", "--server", "http://127.0.0.1:1")
+	failingSrv := httptest.NewServer(http.NotFoundHandler())
+	defer failingSrv.Close()
+	verDead := run(t, nil, "", "version", "--server", failingSrv.URL)
 	verObj = nil
 	if verDead.code != exitOK || json.Unmarshal([]byte(verDead.stdout), &verObj) != nil ||
 		verObj["server"].(map[string]any)["error"] == nil {
@@ -566,6 +571,8 @@ func TestConfigGetSetVersionServeTUIAndMCPContracts(t *testing.T) {
 	if fromDef.ConfigPath != "configs/config.yaml" || fromDef.HooksPath != "configs/hooks.yaml" {
 		t.Errorf("serveOptions defaults = %+v", fromDef)
 	}
+	origApp := buildinfo.App()
+	t.Cleanup(func() { buildinfo.SetApp(origApp) })
 	for _, args := range [][]string{
 		{"serve", "extra"},
 		{"serve", "--background"},

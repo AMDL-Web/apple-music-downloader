@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,7 +16,7 @@ import (
 
 func TestLogsTailStreamsFilteredNDJSONAndHandlesTimeoutAndCancel(t *testing.T) {
 	var gotQuery atomic.Value
-	connected := make(chan struct{}, 2)
+	var onConnect atomic.Pointer[chan struct{}]
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/logs/stream" {
 			http.NotFound(w, r)
@@ -25,42 +27,75 @@ func TestLogsTailStreamsFilteredNDJSONAndHandlesTimeoutAndCancel(t *testing.T) {
 		fmt.Fprint(w, "id: 1\nevent: log\ndata: {\"seq\":1,\"level\":\"error\",\"msg\":\"first\",\"extra\":\"drop\"}\n\n")
 		fmt.Fprint(w, "id: 2\nevent: log\ndata: {\"seq\":2,\"level\":\"error\",\"msg\":\"second\",\"extra\":\"drop\"}\n\n")
 		w.(http.Flusher).Flush()
-		select {
-		case connected <- struct{}{}:
-		default:
+		if ch := onConnect.Load(); ch != nil {
+			select {
+			case *ch <- struct{}{}:
+			default:
+			}
 		}
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
 
-	// 1. --timeout ends logs tail cleanly with exit 0 and applies --fields per NDJSON line.
-	r := runWith(t, opts{srv: srv, tty: true}, "logs", "tail", "--level", "error", "--job-id", "job_a", "--fields", "seq,msg", "--timeout", "80ms")
-	if r.code != exitOK {
-		t.Fatalf("logs tail --timeout = %+v, want exit 0", r)
+	// 1. Filtered NDJSON content, query forwarding, and TTY "live" note via deterministic pipe sync (no clock race).
+	pr, pw := io.Pipe()
+	var stderr bytes.Buffer
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	codeCh := make(chan int, 1)
+	go func() {
+		defer pw.Close()
+		codeCh <- Run(ctx1, []string{"logs", "tail", "--server", srv.URL, "--level", "error", "--job-id", "job_a", "--fields", "seq,msg"}, IO{
+			Stdin:  strings.NewReader(""),
+			Stdout: pw,
+			Stderr: &stderr,
+			OutTTY: true,
+			ErrTTY: true,
+			Getenv: func(string) string { return "" },
+		})
+	}()
+	sc := bufio.NewScanner(pr)
+	var lines []string
+	for len(lines) < 2 && sc.Scan() {
+		lines = append(lines, sc.Text())
 	}
-	if q := gotQuery.Load().(string); !strings.Contains(q, "level=error") || !strings.Contains(q, "job_id=job_a") {
+	cancel1()
+	_, _ = io.Copy(io.Discard, pr)
+	_ = pr.Close()
+	if code := <-codeCh; code != exitInterrupted {
+		t.Fatalf("logs tail content run exit = %d (stderr=%s), want %d", code, stderr.String(), exitInterrupted)
+	}
+	q, _ := gotQuery.Load().(string)
+	if !strings.Contains(q, "level=error") || !strings.Contains(q, "job_id=job_a") {
 		t.Errorf("logs tail query = %q, want level=error and job_id=job_a", q)
 	}
-	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
 	if len(lines) != 2 || lines[0] != `{"msg":"first","seq":1}` || lines[1] != `{"msg":"second","seq":2}` {
-		t.Fatalf("logs tail NDJSON lines = %q", r.stdout)
+		t.Fatalf("logs tail NDJSON lines = %q", lines)
 	}
-	if !strings.Contains(r.stderr, "live") {
-		t.Errorf("TTY stderr missing live note: %q", r.stderr)
+	if !strings.Contains(stderr.String(), "live") {
+		t.Errorf("TTY stderr missing live note: %q", stderr.String())
 	}
 
-	// 2. Parent context cancellation exits 130 (exitInterrupted).
+	// 2. --timeout exits 0 cleanly on an open SSE stream without relying on event-arrival speed.
+	tr := runWith(t, opts{srv: srv}, "logs", "tail", "--timeout", "80ms")
+	if tr.code != exitOK {
+		t.Fatalf("logs tail --timeout = %+v, want exit 0", tr)
+	}
+
+	// 3. Parent context cancellation on a fresh live SSE stream exits 130 (exitInterrupted).
+	cancelConnected := make(chan struct{}, 1)
+	onConnect.Store(&cancelConnected)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		<-connected
+		<-cancelConnected
 		cancel()
 	}()
 	cr := runWith(t, opts{srv: srv, ctx: ctx}, "logs", "tail")
+	onConnect.Store(nil)
 	if cr.code != exitInterrupted {
 		t.Fatalf("cancelled logs tail exit = %d (stderr=%s), want %d", cr.code, cr.stderr, exitInterrupted)
 	}
 
-	// 3. Extra positional args rejected with exit 2.
+	// 4. Extra positional args rejected with exit 2.
 	ur := run(t, srv, "", "logs", "tail", "unexpected")
 	if ur.code != exitInput || errorCode(t, ur.stderr) != "usage_error" {
 		t.Fatalf("logs tail extra arg = %+v, want exit 2 usage_error", ur)
@@ -123,19 +158,48 @@ func TestJobsWatchFiltersTypesThrottlesProgressAndHandlesGone(t *testing.T) {
 		t.Fatalf("jobs watch job_gone = %+v, want exit 3 job_not_found", gone)
 	}
 
-	// 3. Overview feed filters by --types and ends cleanly on --timeout.
-	feed := runWith(t, opts{srv: srv, tty: true}, "jobs", "watch", "--types", "job_created", "--timeout", "80ms")
-	if feed.code != exitOK {
-		t.Fatalf("jobs watch feed = %+v", feed)
+	// 3. Overview feed filters by --types cleanly via deterministic pipe sync (no 80ms clock race).
+	pr, pw := io.Pipe()
+	var feedErr bytes.Buffer
+	fctx, fcancel := context.WithCancel(context.Background())
+	fcode := make(chan int, 1)
+	go func() {
+		defer pw.Close()
+		fcode <- Run(fctx, []string{"jobs", "watch", "--server", srv.URL, "--types", "job_created"}, IO{
+			Stdin:  strings.NewReader(""),
+			Stdout: pw,
+			Stderr: &feedErr,
+			OutTTY: true,
+			ErrTTY: true,
+			Getenv: func(string) string { return "" },
+		})
+	}()
+	fsc := bufio.NewScanner(pr)
+	var feedLines []string
+	if fsc.Scan() {
+		feedLines = append(feedLines, fsc.Text())
 	}
-	if strings.Contains(feed.stdout, `"job_updated"`) || !strings.Contains(feed.stdout, `"job_created"`) {
-		t.Errorf("feed filter mismatch: %s", feed.stdout)
+	fcancel()
+	_, _ = io.Copy(io.Discard, pr)
+	_ = pr.Close()
+	if code := <-fcode; code != exitInterrupted {
+		t.Fatalf("jobs watch feed filter run exit = %d (stderr=%s), want %d", code, feedErr.String(), exitInterrupted)
 	}
-	if !strings.Contains(feed.stderr, "live") {
-		t.Errorf("TTY feed stderr missing live note: %q", feed.stderr)
+	feedOut := strings.Join(feedLines, "\n")
+	if strings.Contains(feedOut, `"job_updated"`) || !strings.Contains(feedOut, `"job_created"`) {
+		t.Errorf("feed filter mismatch: %s", feedOut)
+	}
+	if !strings.Contains(feedErr.String(), "live") {
+		t.Errorf("TTY feed stderr missing live note: %q", feedErr.String())
 	}
 
-	// 4. Too many args fails with exit 2.
+	// 4. Overview feed ends cleanly with exit 0 when --timeout expires on an open stream.
+	feedTimeout := runWith(t, opts{srv: srv}, "jobs", "watch", "--types", "job_created", "--timeout", "80ms")
+	if feedTimeout.code != exitOK {
+		t.Fatalf("jobs watch feed --timeout = %+v, want exit 0", feedTimeout)
+	}
+
+	// 5. Too many args fails with exit 2.
 	bad := run(t, srv, "", "jobs", "watch", "job_a", "job_b")
 	if bad.code != exitInput || errorCode(t, bad.stderr) != "usage_error" {
 		t.Fatalf("jobs watch extra args = %+v", bad)
