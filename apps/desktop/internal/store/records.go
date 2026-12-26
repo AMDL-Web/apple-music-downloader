@@ -731,21 +731,6 @@ func (s OverwriteSummary) BlocksConfirm() bool {
 	return s.ResetConflict || (s.SlotConflict && s.AllMainSlotsConflict)
 }
 
-// FormatCodecOverrides adapts config.DownloadOverrides into the leaf
-// format.CodecConfigOverrides representation shared across preview and reset.
-func FormatCodecOverrides(o *config.DownloadOverrides) *format.CodecConfigOverrides {
-	if o == nil {
-		return nil
-	}
-	return &format.CodecConfigOverrides{
-		QualityPriority:   o.QualityPriority,
-		CodecAlternative:  o.CodecAlternative,
-		LosslessFormat:    o.LosslessFormat,
-		MusicVideoQuality: o.MusicVideoQuality,
-		MusicVideoCodec:   o.MusicVideoCodec,
-	}
-}
-
 func timePtrEqual(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -840,7 +825,7 @@ func OverwriteInfoEqual(a, b OverwriteInfo) bool {
 // per-slot saved and predicted target codecs using the shared internal/format
 // algorithms executed by db.ResetFiles and media.trackRun.slotCodecs().
 func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot string, overrideCodecs, globalPriority []string, codecAlternative bool, losslessFmt string) OverwriteSummary {
-	return SummarizeOverwriteWithOverrides(allFiles, songID, resetSlot, overrideCodecs, format.CodecConfig{
+	return SummarizeOverwriteWithOverrides(allFiles, songID, resetSlot, overrideCodecs, config.DownloadConfig{
 		QualityPriority:  globalPriority,
 		CodecAlternative: codecAlternative,
 		LosslessFormat:   losslessFmt,
@@ -849,8 +834,8 @@ func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot stri
 
 // SummarizeOverwriteWithOverrides is SummarizeOverwrite with record-level
 // DownloadOverrides applied over base before running the shared format planner.
-func SummarizeOverwriteWithOverrides(allFiles []client.RecordFileSlot, songID, resetSlot string, overrideCodecs []string, base format.CodecConfig, overrides *config.DownloadOverrides) OverwriteSummary {
-	eff := FormatCodecOverrides(overrides).Apply(base)
+func SummarizeOverwriteWithOverrides(allFiles []client.RecordFileSlot, songID, resetSlot string, overrideCodecs []string, base config.DownloadConfig, overrides *config.DownloadOverrides) OverwriteSummary {
+	eff := overrides.Apply(config.Config{Download: base}).Download
 	out := OverwriteSummary{ConfirmedReplace: make([]string, 0)}
 	var (
 		hasSpec    bool
@@ -1012,7 +997,7 @@ func SummarizeOverwriteWithOverrides(allFiles []client.RecordFileSlot, songID, r
 }
 
 func overwriteInfoFromSlots(files []client.RecordFileSlot, overrides *config.DownloadOverrides, songID string) OverwriteInfo {
-	sum := SummarizeOverwriteWithOverrides(files, songID, "", nil, format.CodecConfig{CodecAlternative: true}, overrides)
+	sum := SummarizeOverwriteWithOverrides(files, songID, "", nil, config.DownloadConfig{CodecAlternative: true}, overrides)
 	return OverwriteInfo{
 		Files:        sum.Files,
 		Samples:      sum.Samples,

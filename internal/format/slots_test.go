@@ -1,9 +1,6 @@
 package format
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
 func TestSlotHasExistingFile(t *testing.T) {
 	t.Parallel()
@@ -45,39 +42,6 @@ func TestSlotKeyRoundTrip(t *testing.T) {
 		if _, _, ok := ParseSlotKey(bad); ok {
 			t.Fatalf("ParseSlotKey(%q) unexpectedly succeeded", bad)
 		}
-	}
-}
-
-func TestCodecConfigOverridesApply(t *testing.T) {
-	t.Parallel()
-	base := CodecConfig{
-		QualityPriority:   []string{"alac", "aac-lc", "aac"},
-		CodecAlternative:  false,
-		LosslessFormat:    "alac",
-		MusicVideoQuality: "best",
-		MusicVideoCodec:   "auto",
-	}
-	gotBase := (*CodecConfigOverrides)(nil).Apply(base)
-	if !slices.Equal(gotBase.QualityPriority, []string{"alac", "aac"}) || gotBase.CodecAlternative {
-		t.Fatalf("nil overrides Apply = %+v", gotBase)
-	}
-
-	prio := []string{"ec3", "aac-lc", "alac"}
-	alt := true
-	lf := "flac"
-	mvq := "1080p"
-	mvc := "hevc"
-	ov := &CodecConfigOverrides{
-		QualityPriority:   &prio,
-		CodecAlternative:  &alt,
-		LosslessFormat:    &lf,
-		MusicVideoQuality: &mvq,
-		MusicVideoCodec:   &mvc,
-	}
-	got := ov.Apply(base)
-	if !slices.Equal(got.QualityPriority, []string{"ec3", "aac", "alac"}) || !got.CodecAlternative ||
-		got.LosslessFormat != "flac" || got.MusicVideoQuality != "1080p" || got.MusicVideoCodec != "hevc" {
-		t.Fatalf("overrides Apply = %+v", got)
 	}
 }
 

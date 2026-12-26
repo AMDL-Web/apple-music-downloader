@@ -25,26 +25,6 @@ type TrackSlot struct {
 	WillReset       bool
 }
 
-// CodecConfig captures the effective audio/video quality policy shared across
-// reset validation, slot codec planning, and desktop overwrite preview.
-type CodecConfig struct {
-	QualityPriority   []string
-	CodecAlternative  bool
-	LosslessFormat    string
-	MusicVideoQuality string
-	MusicVideoCodec   string
-}
-
-// CodecConfigOverrides holds optional per-record overrides layered over a
-// base CodecConfig, mirroring internal/config.DownloadOverrides.Apply.
-type CodecConfigOverrides struct {
-	QualityPriority   *[]string
-	CodecAlternative  *bool
-	LosslessFormat    *string
-	MusicVideoQuality *string
-	MusicVideoCodec   *string
-}
-
 // NormalizeQualityPriority normalizes legacy codec tokens (such as "aac-lc"
 // -> "aac") and deduplicates repeated entries while preserving precedence.
 func NormalizeQualityPriority(priority []string) []string {
@@ -66,34 +46,6 @@ func NormalizeQualityPriority(priority []string) []string {
 		}
 		seen[tok] = struct{}{}
 		out = append(out, tok)
-	}
-	return out
-}
-
-// Apply returns base with every non-nil override substituted. Nil-safe.
-func (o *CodecConfigOverrides) Apply(base CodecConfig) CodecConfig {
-	out := base
-	out.QualityPriority = NormalizeQualityPriority(base.QualityPriority)
-	out.LosslessFormat = strings.TrimSpace(base.LosslessFormat)
-	out.MusicVideoQuality = strings.TrimSpace(base.MusicVideoQuality)
-	out.MusicVideoCodec = strings.TrimSpace(base.MusicVideoCodec)
-	if o == nil {
-		return out
-	}
-	if o.QualityPriority != nil {
-		out.QualityPriority = NormalizeQualityPriority(*o.QualityPriority)
-	}
-	if o.CodecAlternative != nil {
-		out.CodecAlternative = *o.CodecAlternative
-	}
-	if o.LosslessFormat != nil {
-		out.LosslessFormat = strings.TrimSpace(*o.LosslessFormat)
-	}
-	if o.MusicVideoQuality != nil {
-		out.MusicVideoQuality = strings.TrimSpace(*o.MusicVideoQuality)
-	}
-	if o.MusicVideoCodec != nil {
-		out.MusicVideoCodec = strings.TrimSpace(*o.MusicVideoCodec)
 	}
 	return out
 }

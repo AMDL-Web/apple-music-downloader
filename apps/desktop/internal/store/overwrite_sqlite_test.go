@@ -661,7 +661,7 @@ func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
 			}
 
 			// Side A: desktop store.SummarizeOverwriteWithOverrides prediction.
-			sum := store.SummarizeOverwriteWithOverrides(apiSlots, tc.songID, tc.resetSlot, tc.overrideCodecs, format.CodecConfig{
+			sum := store.SummarizeOverwriteWithOverrides(apiSlots, tc.songID, tc.resetSlot, tc.overrideCodecs, config.DownloadConfig{
 				QualityPriority:  tc.globalPrio,
 				CodecAlternative: tc.codecAlt,
 			}, tc.overrides)

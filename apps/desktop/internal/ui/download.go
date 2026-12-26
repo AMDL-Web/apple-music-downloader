@@ -357,8 +357,8 @@ func (a *App) downloadSheet() {
 	})
 }
 
-func (d *downloadAsk) baseCodecConfig() format.CodecConfig {
-	return format.CodecConfig{
+func (d *downloadAsk) baseCodecConfig() config.DownloadConfig {
+	return config.DownloadConfig{
 		QualityPriority:   d.priority,
 		CodecAlternative:  d.codecAlt,
 		LosslessFormat:    d.losslessFmt,
@@ -664,7 +664,7 @@ func (a *App) formatOverwriteSaved(d *downloadAsk, ov store.OverwriteInfo) strin
 }
 
 func formatOverwriteTarget(d *downloadAsk, ov store.OverwriteInfo, codecIdx int) (label, raw string) {
-	eff := store.FormatCodecOverrides(ov.Overrides).Apply(d.baseCodecConfig())
+	eff := ov.Overrides.Apply(config.Config{Download: d.baseCodecConfig()}).Download
 	if d.hit.Type == "music-video" {
 		var q, c string
 		if v := strings.TrimSpace(eff.MusicVideoQuality); v != "" && !strings.EqualFold(v, "best") && !strings.EqualFold(v, "auto") {

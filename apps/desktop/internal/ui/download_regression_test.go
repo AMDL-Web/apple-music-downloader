@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -552,4 +553,27 @@ func TestPost28RedownloadPreviewAndExecutionParity(t *testing.T) {
 			t.Fatalf("plain control replacement count = %d, want 2", replacements)
 		}
 	})
+}
+
+func TestOverwriteVideoUsesEffectiveRecordQuality(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.MusicVideoQuality = "720p"
+	cfg.Download.MusicVideoCodec = "h264"
+	d := &downloadAsk{hit: client.SearchHit{Type: "music-video"}, mvQuality: cfg.Download.MusicVideoQuality, mvCodec: cfg.Download.MusicVideoCodec}
+	for _, v := range []struct{ quality, codec string }{{"1080p", "hevc"}, {"best", ""}, {"4k", "h264"}} {
+		overrides := &config.DownloadOverrides{MusicVideoQuality: &v.quality, MusicVideoCodec: &v.codec}
+		run, err := overrides.ApplyValidated(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		label, codec := formatOverwriteTarget(d, store.OverwriteInfo{Overrides: overrides}, 0)
+		want := run.Download.MusicVideoCodec
+		if want == "h264" {
+			want = "avc"
+		}
+		if !strings.Contains(label, run.Download.MusicVideoQuality) || codec != want {
+			t.Errorf("override %q/%q previews as %q/%q, run uses %q/%q", v.quality, v.codec, label, codec, run.Download.MusicVideoQuality, run.Download.MusicVideoCodec)
+		}
+	}
 }
