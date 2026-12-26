@@ -186,7 +186,8 @@ func (a *App) wallpaperHeadingPill(children func()) ui.Element {
 			_ = a.sig.revThemeDraft.Get()
 			if a.hasWallpaper(c) {
 				return style.Of(
-					style.Padding(4, 14, 4, 10),
+					style.Height(settingsHeadingHeight),
+					style.Padding(0, 14, 0, 10),
 					style.Radius(radiusFull),
 					style.Background(adaptiveInk.SidebarBg),
 					style.BorderWidth(1),

@@ -270,12 +270,11 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 		}
 		right := max(left, winW-rightPad)
 		if tc != nil && a.titleAlbumChromeVisible() {
-			const albumGap = float32(14)
 			if lw := tc.leftW.Get(); lw > 0 {
-				left += lw + albumGap
+				left += lw + titlePlayerGap
 			}
 			if rw := tc.rightW.Get(); rw > 0 {
-				right = max(left, right-rw-albumGap)
+				right = max(left, right-rw-titlePlayerGap)
 			}
 		}
 		avail := max(0, right-left)
@@ -300,9 +299,10 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 				return false
 			}
 			// Require enough room between leading Back and trailing toolbar
-			// actions so transport controls (>>) never crowd or touch buttons
-			// on narrow tablet viewports while remaining centered at >=820px.
-			return target.Get().w >= 120
+			// actions so transport controls (90 DIP) never crowd or touch buttons
+			// on 768px tablet viewports while remaining centered at >=820px
+			// across wider Linux/CJK system fonts.
+			return target.Get().w >= 96
 		}, func() {
 			init := ui.Untrack(target.Get)
 			animX := ui.NewAnimated(init.x, ui.Animation{})

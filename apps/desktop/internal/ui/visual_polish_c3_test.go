@@ -95,8 +95,7 @@ func TestCommit3ShortViewportMiniQueueDoesNotCoverNav(t *testing.T) {
 }
 
 func TestCommit3SidebarCollapseSyncPageWidthAndMutuallyExclusiveMiniPlayer(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
+	// Serial: SetLocale overrides process-wide catalog state.
 
 	a, run := demoApp(t)
 	run(func() bool { return a.Store.Loaded })
@@ -203,8 +202,7 @@ func TestCommit3DesktopSearchCapsuleConcentricSymmetry(t *testing.T) {
 }
 
 func TestCommit3DetailMetricsCJKTopAligned(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
+	// Serial: SetLocale overrides process-wide catalog state.
 
 	a, _ := newTestApp(remoteSettings())
 	hit := client.SearchHit{
@@ -249,8 +247,7 @@ func TestCommit3DetailMetricsCJKTopAligned(t *testing.T) {
 }
 
 func TestCommit3JapaneseMVFilterInputUntruncated(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
+	// Serial: SetLocale overrides process-wide catalog state.
 
 	a, run := demoApp(t)
 	run(func() bool { return a.Store.Loaded })
@@ -277,8 +274,7 @@ func TestCommit3JapaneseMVFilterInputUntruncated(t *testing.T) {
 }
 
 func TestCommit3RestartBarDockedNoOverlapAndLocalizedSeparator(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
+	// Serial: SetLocale overrides process-wide catalog state.
 
 	a, _ := newTestApp(remoteSettings())
 	a.Store.Server.Read = time.Now()

@@ -453,8 +453,7 @@ func TestAstraR4AsyncAlbumGlassCoverRefreshesContrastReadout(t *testing.T) {
 // zh-Hans -> ja -> zh-Hans within the 4s TTL, while Format-backed toasts continue
 // re-translating live across all switches.
 func TestAstraR5LocaleSwitchPermanentlyClearsStaticToastNoResurrection(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
+	// Serial: SetLocale overrides process-wide catalog state.
 
 	a, _ := newTestApp(remoteSettings())
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -600,8 +599,7 @@ func TestWallpaperHeadingPillOnlyOnWallpaper(t *testing.T) {
 // ("MVを絞り込む") may truncate with an ellipsis, and the storefront switcher
 // must stay completely inside 1280 DIP.
 func TestJapaneseLibraryMV1280NoTruncation(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
+	// Serial: SetLocale overrides process-wide catalog state.
 
 	a, _ := newTestApp(remoteSettings())
 	a.Store.Library.AppleSync = &client.AppleLibraryStatus{
