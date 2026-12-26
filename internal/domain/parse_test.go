@@ -123,6 +123,8 @@ func TestParseFormatAndSplitArtistIncludeMultiShelf(t *testing.T) {
 		{"all,music_videos", "albums,singles,live,compilations,music_videos", []string{"all"}, true},
 		{"music_videos", "music_videos", nil, true},
 		{"raw", "raw", []string{"raw"}, false},
+		{"raw,music_videos", "raw,music_videos", []string{"raw"}, true},
+		{"music_videos,raw", "raw,music_videos", []string{"raw"}, true},
 	}
 	for _, tc := range cases {
 		got, ok := ParseArtistInclude(tc.raw)
@@ -155,7 +157,7 @@ func TestParseFormatAndSplitArtistIncludeMultiShelf(t *testing.T) {
 			t.Fatalf("ValidArtistBrowseInclude(%q) = false, want true", okBrowse)
 		}
 	}
-	for _, badBrowse := range []string{"albums,singles", "albums,music_videos", "bogus"} {
+	for _, badBrowse := range []string{"albums,singles", "albums,music_videos", "raw,music_videos", "bogus"} {
 		if ValidArtistBrowseInclude(badBrowse) {
 			t.Fatalf("ValidArtistBrowseInclude(%q) = true, want false", badBrowse)
 		}
@@ -180,6 +182,10 @@ func TestParseFormatAndSplitArtistIncludeMultiShelf(t *testing.T) {
 		{"albums,singles", "live,compilations", "all"},
 		{"albums", "appears_on", "albums,appears_on"},
 		{"raw", "albums", "raw"},
+		{"raw", "albums,music_videos", "raw,music_videos"},
+		{"albums,music_videos", "raw", "raw,music_videos"},
+		{"raw", "music_videos", "raw,music_videos"},
+		{"raw,music_videos", "live", "raw,music_videos"},
 	} {
 		if got := UnionArtistInclude(tc.a, tc.b); got != tc.want {
 			t.Fatalf("UnionArtistInclude(%q, %q) = %q, want %q", tc.a, tc.b, got, tc.want)
@@ -198,6 +204,10 @@ func TestParseFormatAndSplitArtistIncludeMultiShelf(t *testing.T) {
 		{"albums", "all", "", false},
 		{"albums,music_videos", "albums,music_videos", "", false},
 		{"albums,music_videos", "raw", "music_videos", true},
+		{"raw,music_videos", "raw", "music_videos", true},
+		{"raw,music_videos", "albums,music_videos", "raw", true},
+		{"raw,music_videos", "albums", "raw,music_videos", true},
+		{"raw,music_videos", "raw,music_videos", "", false},
 	} {
 		got, rem := SubtractArtistInclude(tc.cur, tc.res)
 		if got != tc.want || rem != tc.wantRem {

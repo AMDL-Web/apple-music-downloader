@@ -7937,7 +7937,7 @@ components:
             each of its runs, so they apply after a retry or a restart recovery.
         include:
           type: string
-          pattern: '^(raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
+          pattern: '^(raw(,music_videos)?|music_videos,raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
           default: all
           description: >-
             An artist link's releases by Apple Music native shelf: all (the four
@@ -10414,7 +10414,7 @@ components:
         paused: {type: boolean, description: Becomes paused records (the 1.x import).}
         include:
           type: string
-          pattern: '^(raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
+          pattern: '^(raw(,music_videos)?|music_videos,raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
           description: An artist add's albums or comma-separated shelves.
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
@@ -10553,7 +10553,7 @@ components:
           description: Each run the add queues starts next (priority 0).
         include:
           type: string
-          pattern: '^(raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
+          pattern: '^(raw(,music_videos)?|music_videos,raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
           default: all
           description: >-
             An artist link's releases: all of them, a single shelf (albums,

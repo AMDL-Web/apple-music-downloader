@@ -1141,3 +1141,132 @@ func TestResolvePendingArtistMultiShelfWithMusicVideos(t *testing.T) {
 		t.Fatalf("expected music video mv_combo to be added: %v", err)
 	}
 }
+
+type rawAndMVStubCatalog struct {
+	mu           sync.Mutex
+	albumsByInc  map[string][]string
+	mvs          []string
+	gotIncludes  []string
+	mvCalls      int
+	blockInclude string
+	blocked      chan struct{}
+	release      chan struct{}
+	blockedOnce  sync.Once
+}
+
+func (c *rawAndMVStubCatalog) AccountStorefront(context.Context) (string, error) { return "us", nil }
+
+func (c *rawAndMVStubCatalog) SongAlbumID(context.Context, string, string) (string, error) {
+	return "", nonRetryableErr{msg: "unused"}
+}
+
+func (c *rawAndMVStubCatalog) ArtistAlbumIDs(_ context.Context, _, _, include string) ([]string, error) {
+	c.mu.Lock()
+	c.gotIncludes = append(c.gotIncludes, include)
+	shouldBlock := c.blockInclude != "" && include == c.blockInclude
+	c.mu.Unlock()
+	if shouldBlock {
+		c.blockedOnce.Do(func() { close(c.blocked) })
+		<-c.release
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.albumsByInc[include]), nil
+}
+
+func (c *rawAndMVStubCatalog) ArtistMusicVideoIDs(context.Context, string, string) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.mvCalls++
+	return slices.Clone(c.mvs), nil
+}
+
+func TestResolvePendingArtistRawMergedWithMusicVideosBothOrders(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		first    string
+		second   string
+		inFlight bool
+		blockOn  string
+	}{
+		{name: "raw-then-albums-mv-queued", first: domain.ArtistIncludeRaw, second: "albums,music_videos"},
+		{name: "albums-mv-then-raw-queued", first: "albums,music_videos", second: domain.ArtistIncludeRaw},
+		{name: "raw-in-flight-then-albums-mv", first: domain.ArtistIncludeRaw, second: "albums,music_videos", inFlight: true, blockOn: domain.ArtistIncludeRaw},
+		{name: "albums-mv-in-flight-then-raw", first: "albums,music_videos", second: domain.ArtistIncludeRaw, inFlight: true, blockOn: domain.ArtistIncludeAlbums},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			m, store := newRecordManager(t, &recordProcessor{dir: t.TempDir(), tracks: []string{"101"}}, config.Default())
+			cat := &rawAndMVStubCatalog{
+				albumsByInc: map[string][]string{
+					domain.ArtistIncludeAlbums: {"alb_std"},
+					domain.ArtistIncludeRaw:    {"alb_std", "alb_raw_only"},
+				},
+				mvs:     []string{"mv_keep"},
+				blocked: make(chan struct{}),
+				release: make(chan struct{}),
+			}
+			var closeRelease sync.Once
+			release := func() { closeRelease.Do(func() { close(cat.release) }) }
+			t.Cleanup(func() {
+				release()
+				_ = m.Shutdown(context.Background())
+			})
+
+			if tc.inFlight {
+				cat.blockInclude = tc.blockOn
+				m.SetCatalog(cat)
+				m.Start(ctx)
+				r1 := m.SubmitBatchWith(ctx, []string{"artist|us|900"}, nil, SubmitOptions{ArtistInclude: tc.first})
+				if r1.Accepted != 1 {
+					t.Fatalf("first submit = %+v", r1)
+				}
+				select {
+				case <-cat.blocked:
+				case <-time.After(5 * time.Second):
+					t.Fatalf("timed out waiting for %q resolve to start", tc.blockOn)
+				}
+				r2 := m.SubmitBatchWith(ctx, []string{"artist|us|900"}, nil, SubmitOptions{ArtistInclude: tc.second})
+				if r2.Accepted != 1 {
+					t.Fatalf("second submit = %+v", r2)
+				}
+				release()
+			} else {
+				// Queue both before starting the resolver so SQLite merges them before resolve.
+				r1 := m.SubmitBatchWith(ctx, []string{"artist|us|900"}, nil, SubmitOptions{ArtistInclude: tc.first})
+				r2 := m.SubmitBatchWith(ctx, []string{"artist|us|900"}, nil, SubmitOptions{ArtistInclude: tc.second})
+				if r1.Accepted != 1 || r2.Accepted != 1 {
+					t.Fatalf("submits = %+v / %+v", r1, r2)
+				}
+				rows, err := store.ListPending(ctx, domain.PendingAddPending)
+				if err != nil || len(rows) != 1 || rows[0].Include != "raw,music_videos" {
+					t.Fatalf("merged pending rows = %+v (err=%v), want single raw,music_videos", rows, err)
+				}
+				m.SetCatalog(cat)
+				m.Start(ctx)
+			}
+
+			// Wait until pending table drains completely.
+			testwait.Until(t, 10*time.Second, "pending drains", func() int {
+				rows, err := store.ListPending(ctx, "")
+				if err != nil {
+					return -1
+				}
+				return len(rows)
+			}, func(n int) bool { return n == 0 })
+
+			if _, err := store.GetAlbum(ctx, "alb_raw_only"); err != nil {
+				t.Fatalf("raw album missing after merge (%s -> %s): %v", tc.first, tc.second, err)
+			}
+			if _, err := store.GetMusicVideo(ctx, "mv_keep"); err != nil {
+				t.Fatalf("music video dropped after merge (%s -> %s): %v", tc.first, tc.second, err)
+			}
+		})
+	}
+}

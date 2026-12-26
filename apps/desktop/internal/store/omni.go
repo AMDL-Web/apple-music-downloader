@@ -940,6 +940,57 @@ func (s *Store) CanSubmit() bool {
 type omniSubmitGroup struct {
 	urls    []string
 	include string
+	// aliases maps canonical(repURL) -> all pasted URLs merged into repURL
+	// when multiple pasted links name the same artist (e.g. differing only by
+	// ?l=en-US). Always contains repURL itself when set.
+	aliases map[string][]string
+}
+
+func (g omniSubmitGroup) expandURL(u string) []string {
+	if len(g.aliases) > 0 {
+		if all := g.aliases[canonicalLinkMatch(strings.TrimSpace(u))]; len(all) > 0 {
+			return all
+		}
+	}
+	return []string{u}
+}
+
+type artistIdentity struct {
+	storefront string
+	id         string
+}
+
+var artistURLIdentityPattern = regexp.MustCompile(`(?i)music\.apple\.com/([a-z]{2})/artist/(?:[^/?#]+/)?([^/?#]+)`)
+
+func artistLinkIdentity(l *Link) (artistIdentity, bool) {
+	if l == nil || l.Lookup.Type != "artist" {
+		return artistIdentity{}, false
+	}
+	sf := strings.ToLower(strings.TrimSpace(l.Lookup.Storefront))
+	id := strings.TrimSpace(l.Lookup.ID)
+	if sf == "" || id == "" {
+		if m := artistURLIdentityPattern.FindStringSubmatch(l.URL); m != nil {
+			if sf == "" {
+				sf = strings.ToLower(m[1])
+			}
+			if id == "" {
+				id = m[2]
+			}
+		} else if strings.HasPrefix(l.URL, "artist|") {
+			if parts := strings.Split(l.URL, "|"); len(parts) >= 3 {
+				if sf == "" {
+					sf = strings.ToLower(strings.TrimSpace(parts[1]))
+				}
+				if id == "" {
+					id = strings.TrimSpace(parts[2])
+				}
+			}
+		}
+	}
+	if id == "" {
+		return artistIdentity{}, false
+	}
+	return artistIdentity{storefront: sf, id: id}, true
 }
 
 const errCodeUnsupportedMultiShelf = "unsupported_multi_shelf"
@@ -959,15 +1010,15 @@ func groupStartableLinks(links []*Link, legacySingleInclude bool) (groups []omni
 	if len(links) == 0 {
 		return nil, nil
 	}
-	var nonArtists []string
-	var artistOrder []string
-	byInclude := map[string][]string{}
-	addArtistInclude := func(inc, u string) {
-		if _, ok := byInclude[inc]; !ok {
-			artistOrder = append(artistOrder, inc)
-		}
-		byInclude[inc] = append(byInclude[inc], u)
+	type mergedArtist struct {
+		identity artistIdentity
+		repURL   string
+		urls     []string
+		include  string
 	}
+	var nonArtists []string
+	var artistList []*mergedArtist
+	artistByKey := map[string]*mergedArtist{}
 	for _, l := range links {
 		if l.Lookup.Type != "artist" {
 			nonArtists = append(nonArtists, l.URL)
@@ -977,14 +1028,63 @@ func groupStartableLinks(links []*Link, legacySingleInclude bool) (groups []omni
 		if inc == "" {
 			inc = domain.ArtistIncludeAll
 		}
-		if legacySingleInclude && strings.Contains(inc, ",") {
+		ident, hasIdent := artistLinkIdentity(l)
+		key := "url:" + canonicalLinkMatch(strings.TrimSpace(l.URL))
+		if hasIdent {
+			key = ident.storefront + ":" + ident.id
+		}
+		if cur, ok := artistByKey[key]; ok {
+			cur.urls = append(cur.urls, l.URL)
+			cur.include = domain.UnionArtistInclude(cur.include, inc)
+			continue
+		}
+		entry := &mergedArtist{
+			identity: ident,
+			repURL:   l.URL,
+			urls:     []string{l.URL},
+			include:  inc,
+		}
+		artistByKey[key] = entry
+		artistList = append(artistList, entry)
+	}
+	// On legacy backends, pending_adds has UNIQUE(kind, catalog_id) without
+	// storefront; if two storefront variants of the same artist ID select
+	// different shelves whose union requires commas, refuse all of them
+	// together so no two colliding single-shelf POSTs are sent.
+	legacyConflictID := map[string]bool{}
+	if legacySingleInclude {
+		includeByID := map[string]string{}
+		for _, a := range artistList {
+			if a.identity.id == "" {
+				continue
+			}
+			if prev, ok := includeByID[a.identity.id]; ok {
+				combined := domain.UnionArtistInclude(prev, a.include)
+				includeByID[a.identity.id] = combined
+				if strings.Contains(combined, ",") {
+					legacyConflictID[a.identity.id] = true
+				}
+			} else {
+				includeByID[a.identity.id] = a.include
+			}
+		}
+	}
+	var artistOrder []string
+	byInclude := map[string][]*mergedArtist{}
+	for _, a := range artistList {
+		if legacySingleInclude && (strings.Contains(a.include, ",") || legacyConflictID[a.identity.id]) {
 			// Legacy backends do not support comma-separated artist includes and
 			// degrade consecutive single-shelf pending merges to "all"/"singles".
 			// Refuse cleanly without issuing colliding split POSTs.
-			refused = append(refused, legacyMultiShelfRefusal(l.URL))
+			for _, u := range a.urls {
+				refused = append(refused, legacyMultiShelfRefusal(u))
+			}
 			continue
 		}
-		addArtistInclude(inc, l.URL)
+		if _, ok := byInclude[a.include]; !ok {
+			artistOrder = append(artistOrder, a.include)
+		}
+		byInclude[a.include] = append(byInclude[a.include], a)
 	}
 	if len(artistOrder) == 0 {
 		if len(nonArtists) == 0 {
@@ -992,32 +1092,40 @@ func groupStartableLinks(links []*Link, legacySingleInclude bool) (groups []omni
 		}
 		return []omniSubmitGroup{{urls: nonArtists}}, refused
 	}
-	// Never bundle non-artist URLs into a comma-separated include request so
-	// legacy servers that reject comma includes cannot reject regular links
-	// alongside the artist.
-	if len(artistOrder) == 1 && !strings.Contains(artistOrder[0], ",") {
-		urls := make([]string, 0, len(links))
-		urls = append(urls, nonArtists...)
-		urls = append(urls, byInclude[artistOrder[0]]...)
-		inc := artistOrder[0]
-		if inc == domain.ArtistIncludeAll {
-			inc = ""
-		}
-		return []omniSubmitGroup{{urls: urls, include: inc}}, refused
-	}
-	groups = make([]omniSubmitGroup, 0, len(artistOrder)+1)
-	nonArtistsAttached := false
-	for _, inc := range artistOrder {
-		urls := slices.Clone(byInclude[inc])
-		if !nonArtistsAttached && len(nonArtists) > 0 && !strings.Contains(inc, ",") {
-			urls = append(slices.Clone(nonArtists), urls...)
-			nonArtistsAttached = true
+	buildGroup := func(prefix []string, entries []*mergedArtist, inc string) omniSubmitGroup {
+		urls := make([]string, 0, len(prefix)+len(entries))
+		urls = append(urls, prefix...)
+		var aliases map[string][]string
+		for _, a := range entries {
+			urls = append(urls, a.repURL)
+			if len(a.urls) > 1 {
+				if aliases == nil {
+					aliases = make(map[string][]string)
+				}
+				aliases[canonicalLinkMatch(strings.TrimSpace(a.repURL))] = slices.Clone(a.urls)
+			}
 		}
 		reqInc := inc
 		if reqInc == domain.ArtistIncludeAll {
 			reqInc = ""
 		}
-		groups = append(groups, omniSubmitGroup{urls: urls, include: reqInc})
+		return omniSubmitGroup{urls: urls, include: reqInc, aliases: aliases}
+	}
+	// Never bundle non-artist URLs into a comma-separated include request so
+	// legacy servers that reject comma includes cannot reject regular links
+	// alongside the artist.
+	if len(artistOrder) == 1 && !strings.Contains(artistOrder[0], ",") {
+		return []omniSubmitGroup{buildGroup(nonArtists, byInclude[artistOrder[0]], artistOrder[0])}, refused
+	}
+	groups = make([]omniSubmitGroup, 0, len(artistOrder)+1)
+	nonArtistsAttached := false
+	for _, inc := range artistOrder {
+		var prefix []string
+		if !nonArtistsAttached && len(nonArtists) > 0 && !strings.Contains(inc, ",") {
+			prefix = nonArtists
+			nonArtistsAttached = true
+		}
+		groups = append(groups, buildGroup(prefix, byInclude[inc], inc))
 	}
 	if !nonArtistsAttached && len(nonArtists) > 0 {
 		groups = append([]omniSubmitGroup{{urls: nonArtists}}, groups...)
@@ -1122,10 +1230,11 @@ func (s *Store) Submit() {
 			}
 			if detectedLegacy && strings.Contains(g.include, ",") {
 				for _, u := range g.urls {
-					canon := canonicalLinkMatch(strings.TrimSpace(u))
-					failedURLs[canon] = true
-					merged.Rejected++
-					merged.Results = append(merged.Results, legacyMultiShelfRefusal(u))
+					for _, au := range g.expandURL(u) {
+						failedURLs[canonicalLinkMatch(strings.TrimSpace(au))] = true
+						merged.Rejected++
+						merged.Results = append(merged.Results, legacyMultiShelfRefusal(au))
+					}
 				}
 				continue
 			}
@@ -1139,34 +1248,54 @@ func (s *Store) Submit() {
 			if initialCap != artistMultiIncludeSupported && err != nil && res.Accepted == 0 && !hasStructuredSubmitResults(res) && strings.Contains(g.include, ",") && client.ErrorCode(err) == "invalid_request" {
 				detectedLegacy = true
 				for _, u := range g.urls {
-					canon := canonicalLinkMatch(strings.TrimSpace(u))
-					failedURLs[canon] = true
-					merged.Rejected++
-					merged.Results = append(merged.Results, legacyMultiShelfRefusal(u))
+					for _, au := range g.expandURL(u) {
+						failedURLs[canonicalLinkMatch(strings.TrimSpace(au))] = true
+						merged.Rejected++
+						merged.Results = append(merged.Results, legacyMultiShelfRefusal(au))
+					}
 				}
 				continue
 			}
 			groupTaken := takenSubmitURLs(g.urls, res, err)
-			for _, u := range g.urls {
-				canon := canonicalLinkMatch(strings.TrimSpace(u))
-				if groupTaken[canon] {
-					takenURLs[canon] = true
-				} else {
-					failedURLs[canon] = true
+			resByCanon := make(map[string]domain.SubmitResult, len(res.Results))
+			for _, r := range res.Results {
+				if r.URL != "" {
+					resByCanon[canonicalLinkMatch(strings.TrimSpace(r.URL))] = r
 				}
 			}
 			merged.Accepted += res.Accepted
 			merged.Rejected += res.Rejected
 			merged.Results = append(merged.Results, res.Results...)
+			covered := make(map[string]bool, len(res.Results))
+			for canon := range resByCanon {
+				covered[canon] = true
+			}
+			for _, u := range g.urls {
+				canon := canonicalLinkMatch(strings.TrimSpace(u))
+				ok := groupTaken[canon]
+				for _, au := range g.expandURL(u) {
+					auCanon := canonicalLinkMatch(strings.TrimSpace(au))
+					if ok {
+						takenURLs[auCanon] = true
+						continue
+					}
+					failedURLs[auCanon] = true
+					// Mirror structured failures from the representative URL
+					// onto duplicate alias URLs so every kept card shows the reason.
+					if auCanon != canon && !covered[auCanon] {
+						if repRes, hasRep := resByCanon[canon]; hasRep && !repRes.Taken() {
+							mirror := repRes
+							mirror.URL = au
+							merged.Rejected++
+							merged.Results = append(merged.Results, mirror)
+							covered[auCanon] = true
+						}
+					}
+				}
+			}
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
-				}
-				covered := make(map[string]bool, len(res.Results))
-				for _, r := range res.Results {
-					if r.URL != "" {
-						covered[canonicalLinkMatch(strings.TrimSpace(r.URL))] = true
-					}
 				}
 				// Synthesize per-URL errors for bodyless non-2xx responses
 				// (e.g. HTTP 503) or omitted URLs so cards show why they were
@@ -1175,15 +1304,22 @@ func (s *Store) Submit() {
 				errMsg := Reason(err)
 				for _, u := range g.urls {
 					canon := canonicalLinkMatch(strings.TrimSpace(u))
-					if groupTaken[canon] || covered[canon] {
+					if groupTaken[canon] {
 						continue
 					}
-					merged.Rejected++
-					merged.Results = append(merged.Results, domain.SubmitResult{
-						URL:    u,
-						Status: domain.SubmitServerError,
-						Error:  &domain.SubmitError{Code: errCode, Message: errMsg},
-					})
+					for _, au := range g.expandURL(u) {
+						auCanon := canonicalLinkMatch(strings.TrimSpace(au))
+						if covered[auCanon] {
+							continue
+						}
+						merged.Rejected++
+						merged.Results = append(merged.Results, domain.SubmitResult{
+							URL:    au,
+							Status: domain.SubmitServerError,
+							Error:  &domain.SubmitError{Code: errCode, Message: errMsg},
+						})
+						covered[auCanon] = true
+					}
 				}
 			}
 		}

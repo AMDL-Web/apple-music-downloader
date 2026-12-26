@@ -1555,3 +1555,311 @@ func TestSubmitPartialBodyless503KeepsFailedLinksAndPrunesSucceededLinks(t *test
 		t.Fatalf("unstructured partial Accepted pruned ambiguous URLs: %v", taken)
 	}
 }
+
+func TestSubmitSameArtistDifferentQueryURLsMergedSafelyOnLegacyAndModernBackends(t *testing.T) {
+	t.Parallel()
+	const (
+		artistBase  = "https://music.apple.com/us/artist/same-artist/707"
+		artistQuery = "https://music.apple.com/us/artist/same-artist/707?l=en-US"
+		albumURL    = "https://music.apple.com/us/album/mixed-album/808"
+	)
+
+	makePair := func(firstShelf, secondShelf string, modern bool) (*Link, *Link, *Link) {
+		sections := []client.ArtistSection{
+			{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+			{ID: domain.ArtistIncludeLive, Label: "Live", Count: 1, TrackCount: 8},
+			{ID: domain.ArtistIncludeMusicVideos, Label: "Music Videos", Count: 2},
+		}
+		groups := []client.ArtistReleaseGroup{
+			{Shelves: []string{domain.ArtistIncludeAlbums}, Count: 1, TrackCount: 10},
+			{Shelves: []string{domain.ArtistIncludeLive}, Count: 1, TrackCount: 8},
+		}
+		mkArtist := func(u, onlyShelf string) *Link {
+			l := &Link{
+				URL:    u,
+				State:  LinkReady,
+				Lookup: client.Lookup{Type: "artist", ID: "707", Title: "Same Artist", Storefront: "us"},
+			}
+			if modern {
+				l.InitArtistShelvesWithGroups(sections, 2, 18, groups)
+			} else {
+				l.InitArtistShelves(sections, 2, 18)
+			}
+			l.SelectedShelves = map[string]bool{onlyShelf: true}
+			return l
+		}
+		al := &Link{
+			URL:    albumURL,
+			State:  LinkReady,
+			Lookup: client.Lookup{Type: "album", ID: "808", Title: "Mixed Album", TrackCount: 10, Storefront: "us"},
+		}
+		return mkArtist(artistBase, firstShelf), mkArtist(artistQuery, secondShelf), al
+	}
+
+	combos := []struct {
+		name        string
+		firstShelf  string
+		secondShelf string
+		wantInclude string
+	}{
+		{"albums-and-music-videos", domain.ArtistIncludeAlbums, domain.ArtistIncludeMusicVideos, "albums,music_videos"},
+		{"albums-and-live", domain.ArtistIncludeAlbums, domain.ArtistIncludeLive, "albums,live"},
+	}
+
+	for _, tc := range combos {
+		t.Run("legacy-proactive/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var artistPosts, albumPosts atomic.Int32
+			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/downloads":
+					testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+				case "POST /api/v1/downloads":
+					var req domain.DownloadRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					for _, u := range req.URLs {
+						if strings.Contains(u, "/artist/") {
+							artistPosts.Add(1)
+						}
+						if u == albumURL {
+							albumPosts.Add(1)
+						}
+					}
+					if strings.Contains(req.Include, ",") {
+						testkit.Fail(w, http.StatusBadRequest, "invalid_request", "include must be single shelf")
+						return
+					}
+					results := make([]domain.SubmitResult, len(req.URLs))
+					for i, u := range req.URLs {
+						results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitAccepted}
+					}
+					testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: len(req.URLs), Results: results})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			settle(func() bool { return s.Loaded })
+			s.artistMultiInclude = artistMultiIncludeLegacy
+
+			a1, a2, al := makePair(tc.firstShelf, tc.secondShelf, false)
+			s.Omni.Text = artistBase + "\n" + artistQuery + "\n" + albumURL
+			s.Omni.Links = []*Link{a1, a2, al}
+
+			s.Submit()
+			settle(func() bool { return !s.Omni.Submitting })
+
+			if artistPosts.Load() != 0 {
+				t.Fatalf("legacy backend received %d colliding artist POST(s), want 0", artistPosts.Load())
+			}
+			if albumPosts.Load() != 1 {
+				t.Fatalf("album POST count = %d, want 1", albumPosts.Load())
+			}
+			if len(s.Omni.Links) != 2 || s.Omni.Links[0].URL != artistBase || s.Omni.Links[1].URL != artistQuery {
+				t.Fatalf("conflicting artist URLs not preserved: %+v", s.Omni.Links)
+			}
+			if s.Omni.Text != artistBase+"\n"+artistQuery {
+				t.Fatalf("Omni.Text = %q, want both artist URLs preserved", s.Omni.Text)
+			}
+			if s.Omni.Result == nil || len(s.Omni.Result.Results) < 2 {
+				t.Fatalf("expected refusal results for both artist URLs, got %+v", s.Omni.Result)
+			}
+		})
+
+		t.Run("legacy-reactive/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var singleShelfArtistPosts, commaArtistPosts, albumPosts atomic.Int32
+			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/downloads":
+					testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+				case "POST /api/v1/downloads":
+					var req domain.DownloadRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					for _, u := range req.URLs {
+						if strings.Contains(u, "/artist/") {
+							if strings.Contains(req.Include, ",") {
+								commaArtistPosts.Add(1)
+							} else {
+								singleShelfArtistPosts.Add(1)
+							}
+						}
+						if u == albumURL {
+							albumPosts.Add(1)
+						}
+					}
+					if strings.Contains(req.Include, ",") {
+						testkit.Fail(w, http.StatusBadRequest, "invalid_request", "include must be single shelf")
+						return
+					}
+					results := make([]domain.SubmitResult, len(req.URLs))
+					for i, u := range req.URLs {
+						results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitAccepted}
+					}
+					testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: len(req.URLs), Results: results})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			settle(func() bool { return s.Loaded })
+			// Unknown capability initially: merged comma include hits 400 once, NEVER splits into single-shelf POSTs.
+			a1, a2, al := makePair(tc.firstShelf, tc.secondShelf, false)
+			s.Omni.Text = artistBase + "\n" + artistQuery + "\n" + albumURL
+			s.Omni.Links = []*Link{a1, a2, al}
+
+			s.Submit()
+			settle(func() bool { return !s.Omni.Submitting })
+
+			if singleShelfArtistPosts.Load() != 0 {
+				t.Fatalf("legacy backend received %d colliding single-shelf artist POST(s), want 0", singleShelfArtistPosts.Load())
+			}
+			if commaArtistPosts.Load() != 1 || albumPosts.Load() != 1 {
+				t.Fatalf("posts: comma=%d album=%d, want 1 and 1", commaArtistPosts.Load(), albumPosts.Load())
+			}
+			if s.artistMultiInclude != artistMultiIncludeLegacy {
+				t.Fatalf("artistMultiInclude = %v, want legacy", s.artistMultiInclude)
+			}
+			if s.Omni.Text != artistBase+"\n"+artistQuery || len(s.Omni.Links) != 2 {
+				t.Fatalf("both artist URLs must stay intact after reactive 400: text=%q links=%+v", s.Omni.Text, s.Omni.Links)
+			}
+		})
+
+		t.Run("modern-union/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var artistReqs []domain.DownloadRequest
+			var albumPosts atomic.Int32
+			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/downloads":
+					testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+				case "POST /api/v1/downloads":
+					var req domain.DownloadRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					for _, u := range req.URLs {
+						if strings.Contains(u, "/artist/") {
+							mu.Lock()
+							artistReqs = append(artistReqs, req)
+							mu.Unlock()
+						}
+						if u == albumURL {
+							albumPosts.Add(1)
+						}
+					}
+					results := make([]domain.SubmitResult, len(req.URLs))
+					for i, u := range req.URLs {
+						results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitPending}
+					}
+					testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: len(req.URLs), Results: results})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			settle(func() bool { return s.Loaded })
+			s.artistMultiInclude = artistMultiIncludeSupported
+
+			a1, a2, al := makePair(tc.firstShelf, tc.secondShelf, true)
+			s.Omni.Text = artistBase + "\n" + artistQuery + "\n" + albumURL
+			s.Omni.Links = []*Link{a1, a2, al}
+
+			s.Submit()
+			settle(func() bool { return !s.Omni.Submitting })
+
+			mu.Lock()
+			gotReqs := slices.Clone(artistReqs)
+			mu.Unlock()
+			if len(gotReqs) != 1 || len(gotReqs[0].URLs) != 1 || gotReqs[0].Include != tc.wantInclude {
+				t.Fatalf("modern artist POSTs = %+v, want single deduplicated POST with include=%q", gotReqs, tc.wantInclude)
+			}
+			if albumPosts.Load() != 1 {
+				t.Fatalf("album POST count = %d, want 1", albumPosts.Load())
+			}
+			if s.Omni.Text != "" || len(s.Omni.Links) != 0 {
+				t.Fatalf("all merged artist aliases + album should be pruned on 202: text=%q links=%+v", s.Omni.Text, s.Omni.Links)
+			}
+		})
+	}
+
+	t.Run("legacy-same-shelf-dedupes-single-post", func(t *testing.T) {
+		t.Parallel()
+		var artistReqs []domain.DownloadRequest
+		var mu sync.Mutex
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			case "POST /api/v1/downloads":
+				var req domain.DownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				artistReqs = append(artistReqs, req)
+				mu.Unlock()
+				results := make([]domain.SubmitResult, len(req.URLs))
+				for i, u := range req.URLs {
+					results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitAccepted}
+				}
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: len(req.URLs), Results: results})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		settle(func() bool { return s.Loaded })
+		s.artistMultiInclude = artistMultiIncludeLegacy
+
+		a1, a2, al := makePair(domain.ArtistIncludeAlbums, domain.ArtistIncludeAlbums, false)
+		s.Omni.Text = artistBase + "\n" + artistQuery + "\n" + albumURL
+		s.Omni.Links = []*Link{a1, a2, al}
+
+		s.Submit()
+		settle(func() bool { return !s.Omni.Submitting })
+
+		mu.Lock()
+		got := slices.Clone(artistReqs)
+		mu.Unlock()
+		if len(got) != 1 || got[0].Include != domain.ArtistIncludeAlbums || len(got[0].URLs) != 2 {
+			t.Fatalf("legacy same-shelf POSTs = %+v, want 1 deduplicated POST [album, artistBase] with include=albums", got)
+		}
+		if s.Omni.Text != "" || len(s.Omni.Links) != 0 {
+			t.Fatalf("both duplicate artist aliases + album should be pruned: text=%q links=%+v", s.Omni.Text, s.Omni.Links)
+		}
+	})
+
+	t.Run("modern-503-keeps-both-merged-artist-aliases", func(t *testing.T) {
+		t.Parallel()
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			case "POST /api/v1/downloads":
+				var req domain.DownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if strings.Contains(req.Include, ",") {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				results := make([]domain.SubmitResult, len(req.URLs))
+				for i, u := range req.URLs {
+					results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitAccepted}
+				}
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: len(req.URLs), Results: results})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		settle(func() bool { return s.Loaded })
+		s.artistMultiInclude = artistMultiIncludeSupported
+
+		a1, a2, al := makePair(domain.ArtistIncludeAlbums, domain.ArtistIncludeMusicVideos, true)
+		s.Omni.Text = artistBase + "\n" + artistQuery + "\n" + albumURL
+		s.Omni.Links = []*Link{a1, a2, al}
+
+		s.Submit()
+		settle(func() bool { return !s.Omni.Submitting })
+
+		if s.Omni.Text != artistBase+"\n"+artistQuery || len(s.Omni.Links) != 2 {
+			t.Fatalf("503 failed merged artist aliases must both be preserved: text=%q links=%+v", s.Omni.Text, s.Omni.Links)
+		}
+		if s.Omni.Result == nil || !hasRefusedLink(s.Omni.Links, *s.Omni.Result) {
+			t.Fatalf("missing error on Omni.Result for 503 merged artist aliases: %+v", s.Omni.Result)
+		}
+	})
+}

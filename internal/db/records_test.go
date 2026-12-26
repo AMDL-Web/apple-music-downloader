@@ -695,6 +695,67 @@ func TestAddPendingExactMultiShelfUnionAndSubtractInSQLite(t *testing.T) {
 	if len(rows) != 1 || rows[0].Include != "albums,live,music_videos" {
 		t.Fatalf("AddPendingBatch merged rows = %+v, want albums,live,music_videos", rows)
 	}
+	must(t, store.DeletePending(ctx, rows[0].ID))
+
+	// 6. raw + albums,music_videos (both orders) preserves music_videos as
+	// raw,music_videos and subtracts cleanly when either side completes first.
+	r1, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "106", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeRaw, AddedAt: now,
+	})
+	must(t, err)
+	r2, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "106", Source: domain.SourceManual,
+		Include: "albums,music_videos", AddedAt: now.Add(time.Second),
+	})
+	must(t, err)
+	if r2.Include != "raw,music_videos" {
+		t.Fatalf("raw + albums,music_videos = %q, want raw,music_videos", r2.Include)
+	}
+	rem, err = store.CompletePending(ctx, r1)
+	must(t, err)
+	if !rem {
+		t.Fatal("CompletePending(raw) remaining = false, want true (music_videos)")
+	}
+	rows, err = store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeMusicVideos {
+		t.Fatalf("after completing raw, rows = %+v, want music_videos", rows)
+	}
+	rem, err = store.CompletePending(ctx, rows[0])
+	must(t, err)
+	if rem {
+		t.Fatal("CompletePending(music_videos) remaining = true, want false")
+	}
+
+	s1, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "107", Source: domain.SourceManual,
+		Include: "albums,music_videos", AddedAt: now,
+	})
+	must(t, err)
+	s2, err := store.AddPending(ctx, domain.PendingAdd{
+		Kind: domain.PendingArtist, CatalogID: "107", Source: domain.SourceManual,
+		Include: domain.ArtistIncludeRaw, AddedAt: now.Add(time.Second),
+	})
+	must(t, err)
+	if s2.Include != "raw,music_videos" {
+		t.Fatalf("albums,music_videos + raw = %q, want raw,music_videos", s2.Include)
+	}
+	rem, err = store.CompletePending(ctx, s1)
+	must(t, err)
+	if !rem {
+		t.Fatal("CompletePending(albums,music_videos) remaining = false, want true (raw)")
+	}
+	rows, err = store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeRaw {
+		t.Fatalf("after completing albums,music_videos, rows = %+v, want raw", rows)
+	}
+	rem, err = store.CompletePending(ctx, rows[0])
+	must(t, err)
+	if rem {
+		t.Fatal("CompletePending(raw) remaining = true, want false")
+	}
 }
 
 func TestResumeOwnersExcludesCompletedAndInactiveRecords(t *testing.T) {
