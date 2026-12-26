@@ -578,9 +578,19 @@ func (a *App) homeField(width func() float32) {
 				Lines(1, fieldMaxLines).
 				OnTextKey(a.fieldKey).
 				OnChange(func() {
+					if a.sig.suppressHoverTip != nil && !a.sig.suppressHoverTip.Peek() {
+						a.sig.suppressHoverTip.Set(true)
+					}
 					txt := a.sig.fieldTxt.Peek()
+					prevLinks := len(s.Omni.Links)
+					prevTxt := s.Omni.Text
 					a.fieldTxt = txt
 					s.SetOmniText(txt)
+					if len(s.Omni.Links) > 0 && (prevLinks == 0 || txt != prevTxt) {
+						if st := a.scrolls["home-body"]; st != nil {
+							st.ScrollTo(0, 0)
+						}
+					}
 					if s.Search.Artist.ID != "" {
 						s.OpenArtist("")
 						a.artistFly.reset()
@@ -591,6 +601,11 @@ func (a *App) homeField(width func() float32) {
 					s.WantSearch(term)
 					a.Sync()
 				})
+			in.OnFocus(func(on bool) {
+				if on && a.sig.suppressHoverTip != nil && !a.sig.suppressHoverTip.Peek() {
+					a.sig.suppressHoverTip.Set(true)
+				}
+			})
 			a.field = in
 			in.Key("field").
 				Label(locales.HomePlaceholder()).

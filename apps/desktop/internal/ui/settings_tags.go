@@ -53,7 +53,7 @@ func (a *App) tagSettings(f *configField) {
 	off := a.controlOff(f)
 	settingsGroup("fields-"+f.group, func() {
 		ui.Column().Style(style.Padding(10, 0), style.Gap(8)).Children(func() {
-			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(12), style.MinHeight(26), style.Align(style.Center)).Children(func() {
 				settingsHelp(f.helpFn).Style(style.Grow(1), style.MinWidth(0))
 				ui.Show(func() bool {
 					return len(strs(a.configVal(f.key))) > 0

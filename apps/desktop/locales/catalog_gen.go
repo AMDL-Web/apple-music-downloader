@@ -23389,13 +23389,13 @@ func (msgs Messages) HookQueuedExclusiveHint() string {
 	return Catalog.Format(msgs.locale, "hookQueuedExclusiveHint", nil)
 }
 
-// StatusDownloadedCardTitle says "Downloads"
+// StatusDownloadedCardTitle says "Download stats"
 // in the language the app shows.
 func StatusDownloadedCardTitle() string {
 	return Catalog.Say("statusDownloadedCardTitle", nil)
 }
 
-// StatusDownloadedCardTitle says "Downloads"
+// StatusDownloadedCardTitle says "Download stats"
 // in the language of msgs.
 func (msgs Messages) StatusDownloadedCardTitle() string {
 	return Catalog.Format(msgs.locale, "statusDownloadedCardTitle", nil)

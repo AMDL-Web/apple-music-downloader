@@ -440,7 +440,7 @@ func (a *App) View() {
 	a.ruleDialog()
 	a.updateNotesDialog()
 	a.wrapperConnectDialog()
-	a.toast()
+	a.toast(sideWidth)
 	a.tunePanel()
 	a.scrollbars()
 	// Last: keep root transparent when vibrancy paints behind the sidebar.
@@ -649,8 +649,10 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 	})
 }
 
-// toast shows the store's latest notice for a few seconds.
-func (a *App) toast() {
+// toast shows the store's latest notice for a few seconds, centered within the
+// active main content area (accounting for desktop sidebar width) and styled
+// with an elevated dark charcoal surface in dark mode.
+func (a *App) toast(sideWidth func() float32) {
 	c := ui.Current()
 	tick := ui.NewSignal(uint64(0))
 	var cancel func()
@@ -687,16 +689,34 @@ func (a *App) toast() {
 			cancel = c.After(nextWait, func() { tick.Set(tick.Peek() + 1) })
 		}
 	})
+	noticeText := func(n store.Notice) string {
+		if n.Format != nil {
+			return n.Format()
+		}
+		return n.Text
+	}
+	suppressDuplicateSync := func(n store.Notice) bool {
+		if !n.SyncLibrary {
+			return false
+		}
+		_ = a.sig.revLibrary.Get()
+		return a.sig.screen.Get() == ScreenLibrary && a.Store != nil && a.Store.Library.AppleSyncing()
+	}
 	ui.Show(func() bool {
 		_ = a.sig.revNotice.Get()
 		_ = a.sig.dropping.Get()
 		_ = a.sig.dropSinceNano.Get()
+		_ = a.sig.screen.Get()
+		_ = a.sig.revLibrary.Get()
 		_ = tick.Get()
 		if a.waited(a.dropping != "", a.dropSince) {
 			return true
 		}
 		n := a.Store.Notice
-		return n.Text != "" && c.Now().Sub(n.At) < 4*time.Second
+		if suppressDuplicateSync(n) {
+			return false
+		}
+		return noticeText(n) != "" && c.Now().Sub(n.At) < 4*time.Second
 	}, func() {
 		ui.Overlay(func() {
 			type toastKey struct {
@@ -707,23 +727,26 @@ func (a *App) toast() {
 				dock     bool
 			}
 			ui.DynamicOn(func() toastKey {
+				_ = c.Locale()
 				_ = a.sig.revNotice.Get()
 				_ = a.sig.dropping.Get()
 				_ = a.sig.dropSinceNano.Get()
 				_ = a.sig.screen.Get()
 				_ = a.sig.revOmni.Get()
+				_ = a.sig.revLibrary.Get()
 				_ = a.sig.artistActive.Get()
 				_ = tick.Get()
 				dropping := a.waited(a.dropping != "", a.dropSince)
 				n := a.Store.Notice
-				activeNotice := n.Text != "" && c.Now().Sub(n.At) < 4*time.Second
+				txt := noticeText(n)
+				activeNotice := txt != "" && !suppressDuplicateSync(n) && c.Now().Sub(n.At) < 4*time.Second
 				kind := n.Kind
 				if n.Error {
 					kind = store.NoticeError
 				}
 				showErr := activeNotice && kind == store.NoticeError
 				showDropping := dropping && !showErr
-				text := n.Text
+				text := txt
 				if showDropping {
 					text = locales.ToastLookingUpLink()
 				}
@@ -733,6 +756,9 @@ func (a *App) toast() {
 				}
 				return toastKey{text: text, kind: kind, errKind: errKind, dropping: showDropping, dock: a.dockShown()}
 			}, func(tk toastKey) {
+				if tk.text == "" {
+					return
+				}
 				ic, col := icCheck, adaptiveInk.ToastOK
 				switch tk.kind {
 				case store.NoticeError:
@@ -746,8 +772,16 @@ func (a *App) toast() {
 					ic, col = icLink, adaptiveInk.ToastAccent
 				}
 				winSize := c.Size()
-				ui.Row().Style(
-					s.Attach(s.AnchorBottom, s.AnchorBottom),
+				leftInset := func() float32 {
+					if sideWidth == nil || a.playerExpanded() || a.sig.screen.Get() == ScreenSetup {
+						return 0
+					}
+					return sideWidth()
+				}
+				ui.Row().Key("toast-lane").PassThrough(true).Style(
+					s.Position(s.Absolute),
+					s.Left(func() s.Length { return s.Px(leftInset()) }),
+					s.Right(0),
 					s.Bottom(func() s.Length {
 						inset := a.overlayBottomInset()
 						if tk.dock && !a.playerExpanded() {
@@ -758,34 +792,39 @@ func (a *App) toast() {
 						}
 						return s.Px(24)
 					}),
-					s.MaxWidth(func() s.Length {
-						if w := winSize.Get().Width; w > 0 {
-							return s.Px(max(180, w-32))
-						}
-						return s.Auto
-					}),
-					s.Padding(9, 14, 9, 14), s.Gap(8), s.Radius(radiusFull), s.Align(s.Center),
-					s.Background(adaptiveInk.Pill),
-					s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
+					s.Justify(s.Center),
 				).Children(func() {
-					ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col), s.NoShrink(true))
-					ui.Text(tk.text).Style(
-						s.FontSize(12.5), s.FontWeight(600), s.TextColor(adaptiveInk.PillInk),
-						s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-					)
-					if tk.errKind == store.ErrKindAccount && !tk.dropping {
-						ui.ButtonBase().Key("toast-signin-action").Label(locales.ActionLogIn()).Style(
-							s.Padding(3, 9), s.Radius(radiusFull), s.NoShrink(true),
-							s.Background(adaptiveInk.Accent), s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(adaptiveInk.Accent.Alpha(0.88))),
-						).OnClick(func() {
-							a.GoSettings("account")
-						}).Children(func() {
-							ui.Text(locales.ActionLogIn()).Style(
-								s.FontSize(11.5), s.FontWeight(600), s.TextColor(adaptiveInk.AccentInk), s.SingleLine(true),
-							)
-						})
-					}
+					ui.Row().Key("toast-pill").Style(
+						s.MaxWidth(func() s.Length {
+							if w := winSize.Get().Width - leftInset(); w > 0 {
+								return s.Px(max(180, w-32))
+							}
+							return s.Auto
+						}),
+						s.Padding(8, 14, 8, 14), s.Gap(8), s.Radius(radiusFull), s.Align(s.Center),
+						s.Background(adaptiveInk.ToastBg),
+						s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
+						s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
+					).Children(func() {
+						ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col), s.NoShrink(true))
+						ui.Text(tk.text).Style(
+							s.FontSize(12.5), s.FontWeight(600), s.TextColor(adaptiveInk.ToastFg),
+							s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+						)
+						if tk.errKind == store.ErrKindAccount && !tk.dropping {
+							ui.ButtonBase().Key("toast-signin-action").Label(locales.ActionLogIn()).Style(
+								s.Padding(3, 9), s.Radius(radiusFull), s.NoShrink(true),
+								s.Background(adaptiveInk.Accent), s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(adaptiveInk.Accent.Alpha(0.88))),
+							).OnClick(func() {
+								a.GoSettings("account")
+							}).Children(func() {
+								ui.Text(locales.ActionLogIn()).Style(
+									s.FontSize(11.5), s.FontWeight(600), s.TextColor(adaptiveInk.AccentInk), s.SingleLine(true),
+								)
+							})
+						}
+					})
 				})
 			})
 		})

@@ -40,6 +40,7 @@ func decodeWallpaperEntry(raw []byte, needFull bool) (*wallpaperEntry, error) {
 		hasDigest: true,
 		loaded:    true,
 	}
+	populateWallpaperStats(entry)
 	if needFull {
 		full, err := ib.Fit(wallpaperMaxSideJS)
 		if err != nil {

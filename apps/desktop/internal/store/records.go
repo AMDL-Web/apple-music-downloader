@@ -560,7 +560,7 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 					// response: do not reattach ActiveJobID, decrement done,
 					// or downgrade a completed record back to Partial.
 					s.bumpJobs()
-					s.setNotice(locales.StoreDownloadingAgain(name), false)
+					s.setNoticeFormat(func() string { return locales.StoreDownloadingAgain(name) }, NoticePending)
 					break
 				}
 				wasDone := false
@@ -588,7 +588,7 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 						s.markDirty(DirtySearch)
 					}
 				}
-				s.setNotice(locales.StoreDownloadingAgain(name), false)
+				s.setNoticeFormat(func() string { return locales.StoreDownloadingAgain(name) }, NoticePending)
 			default:
 				for _, songID := range songs {
 					if songID != "" {
@@ -596,7 +596,7 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 						s.markDirty(DirtySearch)
 					}
 				}
-				s.setNotice(locales.StoreWaitsToDownloadAgain(name), false)
+				s.setNoticeFormat(func() string { return locales.StoreWaitsToDownloadAgain(name) }, NoticePending)
 			}
 			s.recordsChanged()
 		})

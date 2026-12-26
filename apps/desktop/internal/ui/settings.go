@@ -945,7 +945,21 @@ func (a *App) settingsNavigation(available func() bool) {
 		return adaptiveInk.Muted
 	})
 	const navPadTop, navPadBottom float32 = 4, 12
-	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
+	c := ui.Current()
+	navCol := ui.Column().Style(
+		style.Width(settingsNavWidth),
+		style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
+		style.Dynamic(func() style.Attr {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			if ThemeHasWallpaperFor(a.activeThemeDef(), a.isDark(c)) {
+				return style.Background(adaptiveInk.SidebarBg)
+			}
+			return style.Attr{}
+		}),
+	)
+	a.glassSurface(navCol)
+	navCol.Children(func() {
 		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
 		ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			nav := ui.ScrollView().Key("settings-nav").Style(

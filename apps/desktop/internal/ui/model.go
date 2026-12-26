@@ -830,7 +830,12 @@ func (a *App) Back() {
 }
 
 // FocusField shows home and puts the keyboard in its field.
-func (a *App) FocusField() { a.goScreen(ScreenHome, true) }
+func (a *App) FocusField() {
+	if a.sig.suppressHoverTip != nil && !a.sig.suppressHoverTip.Peek() {
+		a.sig.suppressHoverTip.Set(true)
+	}
+	a.goScreen(ScreenHome, true)
+}
 
 // PanelClosed forgets the tray panel's size, so the next one fits again.
 func (a *App) PanelClosed() {

@@ -4798,6 +4798,6 @@
     }
   },
   "hookQueuedExclusiveHint": "Queued runs separately from finished/failed/cancelled events.",
-  "statusDownloadedCardTitle": "Downloads",
+  "statusDownloadedCardTitle": "Download stats",
   "settingsListSeparator": ", "
 }

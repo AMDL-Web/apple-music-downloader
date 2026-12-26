@@ -1278,13 +1278,57 @@ func (st *spatialStageState) paintEntities(paint *ui.Painter, cam spatialCamera,
 				continue
 			}
 			isHov := hovered == it.index
-			showTag := isHov || mix.Soloed(it.index) || !isTagOccluded(it.index)
-			st.paintObjectOrb(paint, cam, it.index, p.sx, p.sy, p.depth, p.radius, p.edgeAlpha, isHov, showTag, mix)
+			st.paintObjectOrb(paint, cam, it.index, p.sx, p.sy, p.depth, p.radius, p.edgeAlpha, isHov, mix)
 			if isHov || mix.Soloed(it.index) {
 				calloutIdx = append(calloutIdx, it.index)
 			}
 		}
 	}
+
+	// Paint floating micro-index tags in a front-to-back pass with 2D bounding-box
+	// collision avoidance so close/neighboring objects (e.g. 8 and 9) never overlap.
+	var orbCoreBuf [spatial.MaxObjects]ui.Rect
+	orbCores := orbCoreBuf[:0]
+	for i := range proj {
+		p := proj[i]
+		if !p.ok {
+			continue
+		}
+		cr := clamp32(p.radius*0.36, 3.6, 13.5) + 1
+		orbCores = append(orbCores, ui.Rect{X: p.sx - cr, Y: p.sy - cr, W: 2 * cr, H: 2 * cr})
+	}
+	var placedBuf [spatial.MaxObjects]ui.Rect
+	placedTags := placedBuf[:0]
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if it.kind != entityOrb {
+			continue
+		}
+		idx := it.index
+		p := proj[idx]
+		if !p.ok || p.edgeAlpha <= 0.35 {
+			continue
+		}
+		isHov := hovered == idx
+		soloed := mix.Soloed(idx)
+		if isHov || soloed || isTagOccluded(idx) || !mix.Audible(idx) {
+			continue
+		}
+		level := st.orbs[idx].level
+		if level <= 0.14 {
+			continue
+		}
+		obj := st.lastSnap.Object[idx]
+		tl := st.shapeText(paint, spatialChannelTag(obj), 9.5, 650, true)
+		coreR := clamp32(p.radius*0.36, 3.6, 13.5)
+		rect, ok := placeSpatialTagRect(p.sx, p.sy, coreR, level, tl.Width, tl.Height, placedTags, orbCores)
+		if !ok {
+			continue
+		}
+		placedTags = append(placedTags, rect)
+		paint.Text(tl, rect.X, rect.Y, s.RGBA(255, 255, 255, (0.58+0.30*level)*p.edgeAlpha))
+	}
+
 	// Paint hover/solo callout pills in a top foreground pass so they are never clipped by siblings.
 	for _, idx := range calloutIdx {
 		p := proj[idx]
@@ -1502,7 +1546,7 @@ func (st *spatialStageState) paintAcousticBeams(paint *ui.Painter, cam spatialCa
 	}
 }
 
-func (st *spatialStageState) paintObjectOrb(paint *ui.Painter, cam spatialCamera, index int, sx, sy, depth, sr, edgeAlpha float32, isHovered, showTag bool, mix spatial.ObjectMix) {
+func (st *spatialStageState) paintObjectOrb(paint *ui.Painter, cam spatialCamera, index int, sx, sy, depth, sr, edgeAlpha float32, isHovered bool, mix spatial.ObjectMix) {
 	obj := st.lastSnap.Object[index]
 	anim := &st.orbs[index]
 
@@ -1600,14 +1644,56 @@ func (st *spatialStageState) paintObjectOrb(paint *ui.Painter, cam spatialCamera
 		b := ui.Rect{X: sx - outerR, Y: sy - outerR, W: 2 * outerR, H: 2 * outerR}
 		paint.Border(b, s.RGBA(255, 255, 255, 0.88*edgeAlpha), 1.35, outerR)
 	}
+}
 
-	// Subtle floating micro-index beneath active luminous nodes (cached layout).
-	tag := spatialChannelTag(obj)
-	if showTag && audible && (level > 0.14 || isHovered || soloed) && edgeAlpha > 0.35 && !isHovered && !soloed {
-		tl := st.shapeText(paint, tag, 9.5, 650, true)
-		ty := sy + coreR + 5.5 + level*3.2
-		paint.Text(tl, sx-tl.Width/2, ty, s.RGBA(255, 255, 255, (0.58+0.30*level)*edgeAlpha))
+// rectsOverlapPad reports whether a and b overlap when expanded by pad DIP.
+func rectsOverlapPad(a, b ui.Rect, pad float32) bool {
+	return a.X < b.X+b.W+pad && a.X+a.W+pad > b.X &&
+		a.Y < b.Y+b.H+pad && a.Y+a.H+pad > b.Y
+}
+
+// placeSpatialTagRect finds a non-overlapping 2D bounding box for a spatial
+// object's micro-index tag around its projected orb center (sx, sy). It prefers
+// a quadrant clear of both already-placed tags and sibling orb cores, falling
+// back to clear-of-tags-only if a cluster is tight, and returning ok=false if
+// all four quadrants collide with existing tags.
+func placeSpatialTagRect(sx, sy, coreR, level, tw, th float32, placed, avoidOrbs []ui.Rect) (ui.Rect, bool) {
+	gap := coreR + 5.5 + level*3.2
+	const tagPad float32 = 3
+	const orbPad float32 = 2
+	candidates := [4]ui.Rect{
+		{X: sx - tw/2, Y: sy + gap, W: tw, H: th},         // below (canonical)
+		{X: sx - tw/2, Y: sy - gap - th, W: tw, H: th},    // above
+		{X: sx + gap + 2, Y: sy - th/2, W: tw, H: th},     // right
+		{X: sx - gap - 2 - tw, Y: sy - th/2, W: tw, H: th}, // left
 	}
+	hitsPlaced := func(cand ui.Rect) bool {
+		for _, r := range placed {
+			if rectsOverlapPad(cand, r, tagPad) {
+				return true
+			}
+		}
+		return false
+	}
+	hitsOrb := func(cand ui.Rect) bool {
+		for _, r := range avoidOrbs {
+			if rectsOverlapPad(cand, r, orbPad) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, cand := range candidates {
+		if !hitsPlaced(cand) && !hitsOrb(cand) {
+			return cand, true
+		}
+	}
+	for _, cand := range candidates {
+		if !hitsPlaced(cand) {
+			return cand, true
+		}
+	}
+	return ui.Rect{}, false
 }
 
 func (st *spatialStageState) paintOrbCallout(paint *ui.Painter, index int, sx, sy, sr float32, soloed bool) {

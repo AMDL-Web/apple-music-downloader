@@ -343,13 +343,14 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 		// The head is as tall whatever its title (collectionHero), so the lower
 		// panel is placed under it, and built first: absolute layers paint in
 		// the order they are built, and the head's parts fly over the panel.
-		// Opaque, so the backdrop, which lights the head, ends under it.
+		// flyPanel feathers the top transition smoothly into detailGround on
+		// classic themes and stays transparent over wallpaper themes so the
+		// backdrop never suffers a hard horizontal cut.
 		lower := ui.Row().Style(
 			style.Position(style.Absolute),
 			style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
 			style.Left(0), style.Right(0), style.Bottom(0),
 			style.Align(style.Stretch),
-			style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
 		).Label(locales.AlbumTracksLabel())
 		a.flyPanel(lower)
 		lower.Children(func() {
@@ -815,7 +816,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 		key  string
 		unit string
 	}
-	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand)).Children(func() {
+	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand), style.Align(style.Start)).Children(func() {
 		for idx := range 4 {
 			i := idx
 			nameMemo := ui.NewMemo(func() string {

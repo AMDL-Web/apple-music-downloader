@@ -124,18 +124,42 @@ func (ed *themeEditorState) activeColors() *themes.Colors {
 }
 
 func (ed *themeEditorState) ensureBackground() *themes.Background {
-	if ed.draft.Background == nil {
+	dark := ed.previewSide != "light"
+	// Migrate legacy single-background drafts into explicit per-side copies the
+	// first time either side is edited so Dark and Light modes can configure
+	// independent wallpapers and veil opacity without breaking saved JSON.
+	if ed.draft.DarkBackground == nil && ed.draft.LightBackground == nil && ed.draft.Background != nil {
+		cpD := *ed.draft.Background
+		cpL := *ed.draft.Background
+		ed.draft.DarkBackground = &cpD
+		ed.draft.LightBackground = &cpL
+	}
+	initDefault := func(isDark bool) *themes.Background {
 		blur := float32(14)
 		dim := float32(0.58)
+		if !isDark {
+			dim = 0.72
+		}
 		cardOp := float32(0.78)
-		ed.draft.Background = &themes.Background{
+		return &themes.Background{
 			Mode:        "none",
 			Blur:        &blur,
 			Dim:         &dim,
 			CardOpacity: &cardOp,
 		}
 	}
-	return ed.draft.Background
+	if dark {
+		if ed.draft.DarkBackground == nil {
+			ed.draft.DarkBackground = initDefault(true)
+		}
+		// Keep legacy Background mirrored to DarkBackground for older readers.
+		ed.draft.Background = ed.draft.DarkBackground
+		return ed.draft.DarkBackground
+	}
+	if ed.draft.LightBackground == nil {
+		ed.draft.LightBackground = initDefault(false)
+	}
+	return ed.draft.LightBackground
 }
 
 func (ed *themeEditorState) syncSignalsFromDraft(osAccent style.Color) {
@@ -172,8 +196,14 @@ func (ed *themeEditorState) syncSignalsFromDraft(osAccent style.Color) {
 	ed.colBad.Set(tok.Bad.Alpha(1))
 	ed.colSkip.Set(tok.Skip.Alpha(1))
 
-	bg := ed.ensureBackground()
-	switch bg.Mode {
+	bg := ed.draft.BackgroundFor(dark)
+	bgMode := "none"
+	bgURL := ""
+	if bg != nil {
+		bgMode = bg.Mode
+		bgURL = bg.ImageURL
+	}
+	switch bgMode {
 	case "image":
 		ed.bgModeSig.Set(1)
 	case "album":
@@ -181,10 +211,10 @@ func (ed *themeEditorState) syncSignalsFromDraft(osAccent style.Color) {
 	default:
 		ed.bgModeSig.Set(0)
 	}
-	ed.bgURLSig.Set(bg.ImageURL)
-	ed.blurSig.Set(float64(ThemeBackgroundBlur(&ed.draft)))
+	ed.bgURLSig.Set(bgURL)
+	ed.blurSig.Set(float64(ThemeBackgroundBlurFor(&ed.draft, dark)))
 	ed.dimSig.Set(math.Round(float64(ThemeBackgroundDim(&ed.draft, dark) * 100)))
-	ed.cardOpSig.Set(math.Round(float64(ThemeBackgroundCardOpacity(&ed.draft) * 100)))
+	ed.cardOpSig.Set(math.Round(float64(ThemeBackgroundCardOpacityFor(&ed.draft, dark) * 100)))
 
 	switch ed.draft.Backdrop {
 	case "subtle":
@@ -710,12 +740,12 @@ func (a *App) themeStudio(c *ui.Context) {
 				notifyDraft()
 			})
 
-			// Compile once per draft revision. Both the readout and its color
-			// depend on the same token set.
+			// Compute real WCAG contrast incorporating active wallpaper luminance,
+			// veil dim, and card opacity so low-dim extreme wallpapers warn honestly.
 			contrast := ui.NewMemo(func() float64 {
 				_ = a.sig.revThemeDraft.Get()
-				tok := CompileTokens(&ed.draft, ed.previewSide != "light", c.Preferences().Accent)
-				return Contrast(tok.Fg, tok.Ground)
+				_ = a.sig.revWallpaper.Get()
+				return a.wallpaperCanvasContrast(&ed.draft, ed.previewSide != "light", c.Preferences().Accent)
 			})
 			// Live WCAG contrast readout for Fg on Ground.
 			ui.Text(func() string {
@@ -817,7 +847,7 @@ func (a *App) themeStudio(c *ui.Context) {
 							ui.Text(locales.SettingsThemeImageSource()).Style(childLabel(), style.NoShrink(true))
 							ui.Show(func() bool {
 								_ = a.sig.revThemeDraft.Get()
-								bg := ed.draft.Background
+								bg := ed.draft.BackgroundFor(ed.previewSide != "light")
 								return strings.TrimSpace(ed.bgURLSig.Get()) != "" || (bg != nil && (bg.AssetID != "" || bg.ImageURL != ""))
 							}, func() {
 								button(buttonGhost, locales.SettingsThemeClearImage(), icCross).OnClick(func() {
@@ -842,8 +872,8 @@ func (a *App) themeStudio(c *ui.Context) {
 								if ed.uploadName != "" {
 									return ed.uploadName
 								}
-								if ed.draft.Background != nil && ed.draft.Background.AssetID != "" {
-									return ed.draft.Background.AssetID[:12] + "…"
+								if bg := ed.draft.BackgroundFor(ed.previewSide != "light"); bg != nil && bg.AssetID != "" {
+									return bg.AssetID[:12] + "…"
 								}
 								return ""
 							}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
@@ -1129,7 +1159,7 @@ func (a *App) chooseAndUploadWallpaper(c *ui.Context) {
 			if a.wallpapers == nil {
 				a.wallpapers = newWallpaperCache()
 			}
-			a.wallpapers.getEntryFromBytes(a.Store.ThemeAssetURL(meta.AssetID), data, ThemeBackgroundBlur(&ed.draft) <= 0, func() {
+			a.wallpapers.getEntryFromBytes(a.Store.ThemeAssetURL(meta.AssetID), data, ThemeBackgroundBlurFor(&ed.draft, ed.previewSide != "light") <= 0, func() {
 				c.Post(func() { bumpSignal(a.sig.revWallpaper) })
 			})
 			bumpSignal(a.sig.revThemeDraft)

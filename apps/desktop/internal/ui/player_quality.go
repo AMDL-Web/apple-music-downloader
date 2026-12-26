@@ -699,8 +699,9 @@ func goldTagText(text string) {
 
 // deckPopoverGlass provides AMDL's unified translucent Liquid Glass material
 // for Now Playing and Spatial Stage popovers so they inherit the active cover
-// light or wallpaper theme naturally while blurring text behind them.
-var deckPopoverGlass = glass.Glass{Tint: s.RGBA(12, 14, 20, 0.66)}
+// light or wallpaper theme naturally while keeping crisp readability without
+// looking like a heavy black box.
+var deckPopoverGlass = glass.Glass{Tint: s.RGBA(18, 22, 32, 0.56)}
 
 func (a *App) qualityBadge() {
 	p := a.Player
@@ -768,11 +769,19 @@ func (a *App) qualityBadge() {
 				})
 			})
 		})
-		a.deckStreamPopover(trigger, open, "player-quality-popover", ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12}, func() {
-			ui.Show(moreMode.Get, func() {
-				a.qualityMoreEditor(func() { moreMode.Set(false) })
-			}, func() {
-				a.qualityOuterMenu(func() { moreMode.Set(true) })
+		ui.DynamicOn(func() bool {
+			return narrowPlayer(ui.Current().Size().Get())
+		}, func(narrow bool) {
+			place := ui.Placement{Side: ui.SideRight, Align: s.Start, Offset: 14, EdgeMargin: 12}
+			if narrow {
+				place = ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12}
+			}
+			a.deckStreamPopover(trigger, open, "player-quality-popover", place, func() {
+				ui.Show(moreMode.Get, func() {
+					a.qualityMoreEditor(func() { moreMode.Set(false) })
+				}, func() {
+					a.qualityOuterMenu(func() { moreMode.Set(true) })
+				})
 			})
 		})
 	})

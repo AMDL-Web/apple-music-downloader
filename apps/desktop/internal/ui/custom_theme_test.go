@@ -1214,37 +1214,37 @@ func TestWallpaperLowerPanelCohesiveOpenCloseCurves(t *testing.T) {
 	}
 	a.Sync()
 
-	// Sample mid-open where wallpaperPanelShown is around 0.40..0.70: the top edge
-	// of lower must be strictly lighter (more transparent mist) than deep inside
-	// the dark translucent panel body.
-	sawFeathered := false
+	// On wallpaper themes the lower panel no longer paints a dark 42%-opaque slab
+	// over the track list, so both mid-open flight and settled states keep one
+	// continuous, seamless wallpaper across hero and tracks with zero horizontal
+	// seam at the lower panel's top edge.
+	sawFlight := false
 	for range 25 {
 		tt.Advance(16 * time.Millisecond)
 		if !a.fly.moving || !a.fly.ready {
-			continue
-		}
-		op := a.fly.wallpaperPanelShown()
-		if op < 0.35 || op > 0.70 {
 			continue
 		}
 		lr, ok := tt.Find(locales.AlbumTracksLabel())
 		if !ok || lr.H < 250 {
 			continue
 		}
-		// Sample empty right side x=1100 near top of lower vs deep inside body.
+		sawFlight = true
 		im := testRegion(t, tt, image.Rect(1092, int(lr.Y), 1108, int(lr.Y)+228))
 		topPx := im.RGBAAt(1100, int(lr.Y)+4)
 		bodyPx := im.RGBAAt(1100, int(lr.Y)+220)
-		if int(topPx.B) > int(bodyPx.B)+4 {
-			sawFeathered = true
-			break
+		diff := int(topPx.B) - int(bodyPx.B)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 4 {
+			t.Fatalf("unexpected seam across lower panel during flight: top=%v body=%v", topPx, bodyPx)
 		}
 	}
-	if !sawFeathered {
-		t.Fatalf("expected feathered top mist gradient on lower glass panel during mid-open flight")
+	if !sawFlight {
+		t.Fatalf("expected album open flight frames with lower panel present")
 	}
 
-	// Settle fully and confirm top & body pixels match uniformly (no leftover gradient).
+	// Settle fully and confirm top & body pixels match uniformly (no cut line).
 	for range 40 {
 		tt.Advance(16 * time.Millisecond)
 	}

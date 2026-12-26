@@ -172,6 +172,9 @@ func (a *App) sidebarToggle() {
 			return locales.SidebarShow()
 		}
 		tooltipFn := func() string {
+			if a.sig.suppressHoverTip != nil && a.sig.suppressHoverTip.Get() {
+				return ""
+			}
 			_ = a.sig.revConn.Get()
 			_ = a.sig.revServer.Get()
 			_ = a.sig.appRuntime.Get()
@@ -182,7 +185,14 @@ func (a *App) sidebarToggle() {
 			}
 			return labelFn()
 		}
-		b := ui.ButtonBase().Key("sidebar-toggle").Label(labelFn).Tooltip(tooltipFn).Style(
+		b := ui.ButtonBase().Key("sidebar-toggle").Label(labelFn).Tooltip(tooltipFn).
+			TooltipPlacement(ui.Placement{Side: ui.SideRight, Align: style.Center, Offset: 8}).
+			OnHover(func(in bool) {
+				if in && a.sig.suppressHoverTip != nil && a.sig.suppressHoverTip.Peek() {
+					a.sig.suppressHoverTip.Set(false)
+				}
+			}).
+			Style(
 			style.Width(toggleSize), style.Height(toggleSize),
 			style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
 			style.Position(style.Absolute),

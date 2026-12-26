@@ -106,6 +106,10 @@ type wallpaperEntry struct {
 	bmp          *ui.Bitmap
 	small        []float32 // sw * sh * 3 RGB in [0, 1]
 	sw, sh       int
+	avgColor     style.Color
+	brightColor  style.Color // ~90th percentile bright tone (worst-case for dark theme text)
+	darkColor    style.Color // ~10th percentile dark tone (worst-case for light theme text)
+	hasStats     bool
 	raw          []byte // unused/nil; full-res decode re-fetches on demand instead of pinning raw bytes in RAM
 	rawDigest    [sha256.Size]byte
 	hasDigest    bool
@@ -121,6 +125,85 @@ type wallpaperEntry struct {
 	blurReady    func() // latest UI invalidation while one radius is being built
 	err          string
 	loaded       bool
+}
+
+func populateWallpaperStats(ent *wallpaperEntry) {
+	if ent == nil || len(ent.small) < 3 {
+		return
+	}
+	n := len(ent.small) / 3
+	// Sample up to 512 evenly spaced pixels for sub-millisecond luminance percentiles.
+	step := max(1, n/512)
+	type sample struct {
+		lum     float64
+		r, g, b float32
+	}
+	samples := make([]sample, 0, min(n, 512))
+	var sumR, sumG, sumB float64
+	for i := 0; i < n; i += step {
+		o := i * 3
+		r, g, b := ent.small[o], ent.small[o+1], ent.small[o+2]
+		sumR += float64(r)
+		sumG += float64(g)
+		sumB += float64(b)
+		c := style.RGB(uint8(r*255+0.5), uint8(g*255+0.5), uint8(b*255+0.5))
+		samples = append(samples, sample{lum: luminance(c), r: r, g: g, b: b})
+	}
+	if len(samples) == 0 {
+		return
+	}
+	// Insertion sort on <= 512 samples (no extra slices import needed, <0.02ms).
+	for i := 1; i < len(samples); i++ {
+		cur := samples[i]
+		j := i - 1
+		for j >= 0 && samples[j].lum > cur.lum {
+			samples[j+1] = samples[j]
+			j--
+		}
+		samples[j+1] = cur
+	}
+	toColor := func(r, g, b float64) style.Color {
+		clamp := func(v float64) uint8 { return uint8(math.Round(max(0, min(1, v)) * 255)) }
+		return style.RGB(clamp(r), clamp(g), clamp(b))
+	}
+	cnt := float64(len(samples))
+	ent.avgColor = toColor(sumR/cnt, sumG/cnt, sumB/cnt)
+	lo := samples[len(samples)/10]
+	hi := samples[(len(samples)*9)/10]
+	ent.darkColor = toColor(float64(lo.r), float64(lo.g), float64(lo.b))
+	ent.brightColor = toColor(float64(hi.r), float64(hi.g), float64(hi.b))
+	ent.hasStats = true
+}
+
+// adaptiveAlbumVeilDim raises the veil opacity on automatic Album Glass cover
+// art when a strongly opposing cover (e.g. pitch-black cover on Light mode, or
+// pure-white cover on Dark mode) would drop Muted text below 4.5:1.
+func adaptiveAlbumVeilDim(baseDim float32, ent *wallpaperEntry, rk *Tokens) float32 {
+	if ent == nil || !ent.hasStats || rk == nil {
+		return baseDim
+	}
+	worst := ent.darkColor
+	if rk.Dark {
+		worst = ent.brightColor
+	}
+	targetText := rk.Muted
+	if Contrast(targetText, rk.Ground) < 4.5 {
+		targetText = rk.Fg
+	}
+	comp := worst.Mix(rk.Ground.Alpha(1), baseDim)
+	if Contrast(targetText, comp) >= 4.5 {
+		return baseDim
+	}
+	lo, hi := baseDim, float32(0.92)
+	for range 12 {
+		mid := (lo + hi) / 2
+		if Contrast(targetText, worst.Mix(rk.Ground.Alpha(1), mid)) >= 4.5 {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return hi
 }
 
 // isValidWallpaperURL reports whether raw is a supported wallpaper URL:
@@ -494,6 +577,10 @@ func (wc *wallpaperCache) ensureFull(ent *wallpaperEntry, onReady func()) {
 				ent.small = rebuilt.small
 				ent.sw = rebuilt.sw
 				ent.sh = rebuilt.sh
+				ent.avgColor = rebuilt.avgColor
+				ent.brightColor = rebuilt.brightColor
+				ent.darkColor = rebuilt.darkColor
+				ent.hasStats = rebuilt.hasStats
 				ent.blurred = nil
 				ent.blurKeys = nil
 				ent.blurGen++
@@ -764,7 +851,7 @@ func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) 
 	smallRGBA := image.NewRGBA(image.Rect(0, 0, sw, sh))
 	draw.BiLinear.Scale(smallRGBA, smallRGBA.Bounds(), scaleSrc, scaleSrc.Bounds(), draw.Src, nil)
 	small := rgbaBytesToFloatRGB(smallRGBA.Pix, sw, sh)
-	return &wallpaperEntry{
+	ent := &wallpaperEntry{
 		bmp:       bmp,
 		small:     small,
 		sw:        sw,
@@ -772,7 +859,9 @@ func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) 
 		rawDigest: sha256.Sum256(raw),
 		hasDigest: true,
 		loaded:    true,
-	}, nil
+	}
+	populateWallpaperStats(ent)
+	return ent, nil
 }
 
 func decodeWallpaperFullGo(raw []byte) (*ui.Bitmap, error) {
@@ -976,24 +1065,89 @@ func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
 	}
 }
 
-// wallpaperURLFor resolves the image URL for th's custom image wallpaper.
-func (a *App) wallpaperURLFor(th *themes.Theme) string {
-	if th == nil || th.Background == nil || th.Background.Mode != "image" {
+// wallpaperURLFor resolves the image URL for th's custom image wallpaper on the
+// requested appearance side.
+func (a *App) wallpaperURLForSide(th *themes.Theme, dark bool) string {
+	bg := th.BackgroundFor(dark)
+	if bg == nil || bg.Mode != "image" {
 		return ""
 	}
-	if id := strings.TrimSpace(th.Background.AssetID); id != "" {
+	if id := strings.TrimSpace(bg.AssetID); id != "" {
 		if a.Store != nil {
 			return a.Store.ThemeAssetURL(id)
 		}
 		return themes.AssetURL(id)
 	}
-	raw := strings.TrimSpace(th.Background.ImageURL)
+	raw := strings.TrimSpace(bg.ImageURL)
 	if strings.HasPrefix(raw, "/api/v1/themes/assets/") && isValidWallpaperURL(raw) {
 		if a.Store != nil && a.Store.Client() != nil {
 			return strings.TrimRight(a.Store.Client().Base(), "/") + raw
 		}
 	}
 	return raw
+}
+
+// wallpaperURLFor resolves the image URL for th's custom image wallpaper.
+func (a *App) wallpaperURLFor(th *themes.Theme) string {
+	return a.wallpaperURLForSide(th, true)
+}
+
+// wallpaperCanvasContrast evaluates real worst-case WCAG contrast for th on
+// dark/light taking active wallpaper luminance, veil dim, and card opacity into
+// account (never ignoring extreme pure-white/pure-black wallpapers at low dim).
+func (a *App) wallpaperCanvasContrast(th *themes.Theme, dark bool, osAccent style.Color) float64 {
+	tok := CompileTokens(th, dark, osAccent)
+	groundContrast := Contrast(tok.Fg, tok.Ground)
+	if !ThemeHasWallpaperFor(th, dark) {
+		return groundContrast
+	}
+	bg := th.BackgroundFor(dark)
+	dim := ThemeBackgroundDim(th, dark)
+	var ent *wallpaperEntry
+	if a.wallpapers != nil && bg != nil {
+		switch bg.Mode {
+		case "image":
+			u := a.wallpaperURLForSide(th, dark)
+			if u != "" {
+				ent, _ = a.wallpapers.getCached(u)
+			}
+		case "album":
+			u := a.currentWallpaperCoverTpl()
+			k := u
+			if norm, _ := artKey(u, 600); norm != "" {
+				k = norm
+			}
+			if k != "" {
+				ent, _ = a.wallpapers.getCached("album:" + k)
+			}
+		}
+	}
+	if bg != nil && bg.Mode == "album" {
+		dim = adaptiveAlbumVeilDim(dim, ent, &tok)
+	}
+	var sample style.Color
+	if ent != nil && ent.hasStats {
+		if dark {
+			sample = ent.brightColor
+		} else {
+			sample = ent.darkColor
+		}
+	} else {
+		// Before image bytes decode (or when previewing an album-glass theme
+		// without a loaded cover), conservatively model an opposing tone so
+		// low-dim warnings stay honest.
+		if dark {
+			sample = style.RGB(210, 210, 210)
+		} else {
+			sample = style.RGB(45, 45, 45)
+		}
+	}
+	effCanvas := sample.Mix(tok.Ground.Alpha(1), dim)
+	canvasRatio := Contrast(tok.Fg, effCanvas)
+	cardOp := ThemeBackgroundCardOpacityFor(th, dark)
+	effCard := effCanvas.Mix(tok.Raise.Alpha(1), cardOp)
+	cardRatio := Contrast(tok.Fg, effCard)
+	return min(groundContrast, min(canvasRatio, cardRatio))
 }
 
 // currentWallpaperCoverTpl picks the best album cover template for "album" wallpaper mode.
@@ -1078,7 +1232,7 @@ func (a *App) wallpaperLayer() {
 	hasWallpaper := ui.NewMemo(func() bool {
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		return ThemeHasWallpaper(a.activeThemeDef())
+		return ThemeHasWallpaperFor(a.activeThemeDef(), a.isDark(c))
 	})
 
 	ui.Show(hasWallpaper.Get, func() {
@@ -1095,13 +1249,15 @@ func (a *App) wallpaperLayer() {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			th := a.activeThemeDef()
-			if !ThemeHasWallpaper(th) {
+			dark := a.isDark(c)
+			if !ThemeHasWallpaperFor(th, dark) {
 				return wallTarget{}
 			}
-			mode := th.Background.Mode
+			bg := th.BackgroundFor(dark)
+			mode := bg.Mode
 			switch mode {
 			case "image":
-				u := a.wallpaperURLFor(th)
+				u := a.wallpaperURLForSide(th, dark)
 				return wallTarget{mode: mode, url: u, key: u}
 			case "album":
 				u := a.currentWallpaperCoverTpl()
@@ -1117,15 +1273,20 @@ func (a *App) wallpaperLayer() {
 		blurMemo := ui.NewMemo(func() float32 {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
-			return ThemeBackgroundBlur(a.activeThemeDef())
+			return ThemeBackgroundBlurFor(a.activeThemeDef(), a.isDark(c))
 		})
+		currEntSig := ui.NewSignal[*wallpaperEntry](nil)
 		veilMemo := ui.NewMemo(func() style.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			th := a.activeThemeDef()
 			dark := a.isDark(c)
 			rk := a.rawTokens(c)
-			return rk.Ground.Alpha(ThemeBackgroundDim(th, dark))
+			dim := ThemeBackgroundDim(th, dark)
+			if bg := th.BackgroundFor(dark); bg != nil && bg.Mode == "album" {
+				dim = adaptiveAlbumVeilDim(dim, currEntSig.Get(), rk)
+			}
+			return rk.Ground.Alpha(dim)
 		})
 
 		var (
@@ -1140,7 +1301,6 @@ func (a *App) wallpaperLayer() {
 		heldSigRef := ui.NewSignal[*ui.Signal[ui.ImageSource]](nil)
 		currImgSig := ui.NewSignal[ui.ImageSource](nil)
 		prevImgSig := ui.NewSignal[ui.ImageSource](nil)
-		currEntSig := ui.NewSignal[*wallpaperEntry](nil)
 		prevEntSig := ui.NewSignal[*wallpaperEntry](nil)
 		fadeAnim := ui.NewAnimated(1, wallpaperCrossfade)
 

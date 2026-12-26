@@ -975,9 +975,20 @@ func (s *Store) SubmitHitWith(h client.SearchHit, overrides *config.DownloadOver
 			itemErr := &client.APIError{Code: res.Results[0].Error.Code, Message: res.Results[0].Error.Message}
 			s.setNoticeErr(FriendlyDownloadError(res.Results[0].Error.Message), ClassifyError(itemErr))
 		default:
-			s.setNotice(submitNotice(res.Results[0], h.Name), false)
+			s.setNoticeFormat(submitNoticeFormat(res.Results[0], h.Name), submitNoticeKind(res.Results[0]))
 		}
 	})
+}
+
+func submitNoticeKind(r domain.SubmitResult) NoticeKind {
+	if r.Status == domain.SubmitAlreadyDownloaded {
+		return NoticeOK
+	}
+	return NoticePending
+}
+
+func submitNoticeFormat(r domain.SubmitResult, name string) func() string {
+	return func() string { return submitNotice(r, name) }
 }
 
 // submitNotice is what a taken link says: started, waiting for a catalog

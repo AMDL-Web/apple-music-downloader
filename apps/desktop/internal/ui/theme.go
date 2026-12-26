@@ -109,17 +109,24 @@ type Ink struct {
 	Dialog          style.Color
 	Popover         style.Color
 	DetailGround    style.Color
-	ToastOK         style.Color
-	ToastWarn       style.Color
-	ToastBad        style.Color
-	ToastAccent     style.Color
-	CoverBorder     style.Color
-	SetupIconRim    style.Color
-	HomeShadowRest  style.Color
-	HomeShadowLift  style.Color
-	PlanetAccentMid style.Color
-	PlanetWarnMid   style.Color
-	PlanetBadMid    style.Color
+	ToastOK            style.Color
+	ToastWarn          style.Color
+	ToastBad           style.Color
+	ToastAccent        style.Color
+	ToastBg            style.Color
+	ToastFg            style.Color
+	PrimaryDisabledBg  style.Color
+	PrimaryDisabledInk style.Color
+	CoverBorder        style.Color
+	SetupIconRim       style.Color
+	HomeShadowRest     style.Color
+	HomeShadowLift     style.Color
+	PlanetAccentMid    style.Color
+	PlanetWarnMid      style.Color
+	PlanetBadMid       style.Color
+	PlanetAccentDeep   style.Color
+	PlanetWarnDeep     style.Color
+	PlanetBadDeep      style.Color
 }
 
 // Custom theme slot indices resolved from ui.Theme.Custom[i] via style.Custom(i).
@@ -166,13 +173,15 @@ const (
 	custToastWarn
 	custToastBad
 	custToastAccent
+	custToastBg
+	custToastFg
+	custPrimaryDisabledBg
+	custPrimaryDisabledInk
 	custCoverBorder
-	custSetupIconRim
-	custHomeShadowRest
-	custHomeShadowLift
 	custPlanetAccentMid
 	custPlanetWarnMid
 	custPlanetBadMid
+	custPlanetAccentDeep
 )
 
 var (
@@ -205,17 +214,24 @@ func makeAdaptiveInk() Ink {
 		Dialog:          cs(custDialog),
 		Popover:         cs(custPopover),
 		DetailGround:    cs(custDetailGround),
-		ToastOK:         cs(custToastOK),
-		ToastWarn:       cs(custToastWarn),
-		ToastBad:        cs(custToastBad),
-		ToastAccent:     cs(custToastAccent),
-		CoverBorder:     cs(custCoverBorder),
-		SetupIconRim:    cs(custSetupIconRim),
-		HomeShadowRest:  cs(custHomeShadowRest),
-		HomeShadowLift:  cs(custHomeShadowLift),
-		PlanetAccentMid: cs(custPlanetAccentMid),
-		PlanetWarnMid:   cs(custPlanetWarnMid),
-		PlanetBadMid:    cs(custPlanetBadMid),
+		ToastOK:            cs(custToastOK),
+		ToastWarn:          cs(custToastWarn),
+		ToastBad:           cs(custToastBad),
+		ToastAccent:        cs(custToastAccent),
+		ToastBg:            cs(custToastBg),
+		ToastFg:            cs(custToastFg),
+		PrimaryDisabledBg:  cs(custPrimaryDisabledBg),
+		PrimaryDisabledInk: cs(custPrimaryDisabledInk),
+		CoverBorder:        cs(custCoverBorder),
+		SetupIconRim:       style.LightDark(style.RGB(0, 0, 0).Alpha(0.10), style.RGB(255, 255, 255).Alpha(0.14)),
+		HomeShadowRest:     style.LightDark(style.RGBA(20, 22, 34, 0.12), style.RGBA(0, 0, 0, 0.32)),
+		HomeShadowLift:     style.LightDark(style.RGBA(20, 22, 34, 0.18), style.RGBA(0, 0, 0, 0.45)),
+		PlanetAccentMid:    cs(custPlanetAccentMid),
+		PlanetWarnMid:      cs(custPlanetWarnMid),
+		PlanetBadMid:       cs(custPlanetBadMid),
+		PlanetAccentDeep:   cs(custPlanetAccentDeep),
+		PlanetWarnDeep:     style.LightDark(style.Hex("#a65a00"), style.Hex("#472904")),
+		PlanetBadDeep:      style.LightDark(style.Hex("#8f1e18"), style.Hex("#4a1214")),
 	}
 }
 
@@ -322,8 +338,10 @@ func themeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 		sidebarBg = k.Ground.Mix(k.Raise, 0.55)
 	}
 	detailGround := k.Ground.Mix(k.Ink, detailInk)
-	if k.HasWallpaper && k.CardOpacity > 0 && k.CardOpacity < 0.99 {
-		detailGround = detailGround.Alpha(max(float32(0.24), k.CardOpacity*0.58))
+	if k.HasWallpaper {
+		// Keep wallpaper themes unified as a single full-page backdrop rather
+		// than slicing Album Detail horizontally with a lower-half tint slab.
+		detailGround = k.Ground.Alpha(0)
 	}
 	planetDeep := style.Hex("#05104b")
 	if k.NonDefaultCanvas {
@@ -374,24 +392,67 @@ func themeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	t.Custom[custDialog] = opaque(k.Raise)
 	t.Custom[custPopover] = opaque(k.Raise2)
 	t.Custom[custDetailGround] = detailGround
-	t.Custom[custToastOK] = k.OK.Mix(k.PillInk, 0.2)
-	t.Custom[custToastWarn] = k.Warn.Mix(k.PillInk, 0.2)
-	t.Custom[custToastBad] = k.Bad.Mix(k.PillInk, 0.2)
-	t.Custom[custToastAccent] = k.Accent.Mix(k.PillInk, 0.2)
+	if k.Dark {
+		// Elevated dark charcoal surface for dark-mode toasts & tooltips
+		// (avoids glaring near-white Inverse pills on dark canvases).
+		toastBg := opaque(k.Raise2.Mix(k.Fg, 0.06))
+		toastFg := opaque(k.Fg)
+		if Contrast(toastFg, toastBg) < 4.5 {
+			toastFg = bestInkOn(toastBg, k.Ink)
+		}
+		t.Custom[custToastBg] = toastBg
+		t.Custom[custToastFg] = toastFg
+		t.Custom[custToastOK] = k.OK
+		t.Custom[custToastWarn] = k.Warn
+		t.Custom[custToastBad] = k.Bad
+		t.Custom[custToastAccent] = k.Accent
+		t.Inverse, t.InverseText = toastBg, toastFg
+	} else {
+		toastBg := opaque(k.Pill)
+		toastFg := opaque(k.PillInk)
+		if Contrast(toastFg, toastBg) < 4.5 {
+			toastFg = bestInkOn(toastBg, k.Ground)
+		}
+		t.Custom[custToastBg] = toastBg
+		t.Custom[custToastFg] = toastFg
+		t.Custom[custToastOK] = DarkTokens.OK
+		t.Custom[custToastWarn] = DarkTokens.Warn
+		t.Custom[custToastBad] = DarkTokens.Bad
+		t.Custom[custToastAccent] = DarkTokens.Accent
+	}
+	// Disabled primary button: crisp neutral grey surface with >= 4.5:1 ink
+	// in both light and dark modes (never translucent blue washed out to 1.5:1).
+	var disBg, disInk style.Color
+	if k.Dark {
+		disBg = opaque(k.Ground.Mix(k.Fg, 0.14))
+		disInk = opaque(k.Muted)
+	} else {
+		disBg = opaque(k.Ground.Mix(k.Fg, 0.11))
+		disInk = opaque(k.Muted)
+	}
+	if Contrast(disInk, disBg) < 4.5 {
+		disInk = opaque(k.Fg)
+	}
+	if Contrast(disInk, disBg) < 4.5 {
+		disInk = bestInkOn(disBg, k.Ink)
+	}
+	t.Custom[custPrimaryDisabledBg] = disBg
+	t.Custom[custPrimaryDisabledInk] = disInk
 	if k.Dark {
 		t.Custom[custCoverBorder] = style.Transparent
-		t.Custom[custSetupIconRim] = style.RGB(255, 255, 255).Alpha(0.14)
-		t.Custom[custHomeShadowRest] = style.RGBA(0, 0, 0, 0.32)
-		t.Custom[custHomeShadowLift] = style.RGBA(0, 0, 0, 0.45)
+		t.Custom[custPlanetAccentMid] = k.Accent.Mix(planetDeep, 0.7)
+		t.Custom[custPlanetWarnMid] = k.Warn.Mix(planetDeep, 0.55)
+		t.Custom[custPlanetBadMid] = k.Bad.Mix(planetDeep, 0.6)
+		t.Custom[custPlanetAccentDeep] = planetDeep
 	} else {
 		t.Custom[custCoverBorder] = k.Line
-		t.Custom[custSetupIconRim] = style.RGB(0, 0, 0).Alpha(0.10)
-		t.Custom[custHomeShadowRest] = style.RGBA(20, 22, 34, 0.12)
-		t.Custom[custHomeShadowLift] = style.RGBA(20, 22, 34, 0.18)
+		// Light-mode status orbs keep warm, luminous color stops instead of
+		// mixing amber/red with dark navy #05104b into muddy brown.
+		t.Custom[custPlanetAccentMid] = k.Accent.Mix(style.Hex("#1f308a"), 0.35)
+		t.Custom[custPlanetWarnMid] = style.Hex("#e08b14")
+		t.Custom[custPlanetBadMid] = style.Hex("#cf3a2e")
+		t.Custom[custPlanetAccentDeep] = style.Hex("#24327a")
 	}
-	t.Custom[custPlanetAccentMid] = k.Accent.Mix(planetDeep, 0.7)
-	t.Custom[custPlanetWarnMid] = k.Warn.Mix(planetDeep, 0.7)
-	t.Custom[custPlanetBadMid] = k.Bad.Mix(planetDeep, 0.7)
 	return &t
 }
 
@@ -499,6 +560,15 @@ func (a *App) syncThemeAlpha(c *ui.Context, scrollbarAlpha float32) {
 	default:
 		c.SetThemes(light, dark)
 	}
+	c.SetTooltipStyle(style.Of(
+		style.Padding(5, 9),
+		style.Radius(radiusControl),
+		style.Background(adaptiveInk.ToastBg),
+		style.TextColor(adaptiveInk.ToastFg),
+		style.BorderWidth(1),
+		style.BorderColor(adaptiveInk.Line2),
+		style.Shadow(style.BoxShadow{Y: 4, Blur: 14, Color: style.RGBA(0, 0, 0, 0.28)}),
+	))
 }
 
 // Palette is an album's colors from the catalog: a background and four text

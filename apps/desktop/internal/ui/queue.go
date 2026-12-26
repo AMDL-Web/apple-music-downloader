@@ -397,14 +397,14 @@ const backdropReach = 560
 // light fades out above the results instead of ending in a line; the
 // album page's ends under its opaque list.
 func paletteBackdrop(k *Tokens, pal Palette, home bool) widgets.Backdrop {
-	strength, height := float32(0.55), float32(420)
+	strength, height := float32(0.55), float32(backdropReach)
 	switch {
 	case home && k.Dark:
 		strength, height = 0.45, backdropReach
 	case home:
 		strength, height = 0.22, backdropReach
 	case !k.Dark:
-		strength = 0.28
+		strength = 0.26
 	}
 	ground := k.Ground
 	if k.HasWallpaper {
@@ -431,11 +431,19 @@ func paletteBackdrop(k *Tokens, pal Palette, home bool) widgets.Backdrop {
 		b.Strength = strength
 	}
 	if pal.OK {
-		deepBase := style.Hex("#05081f")
-		if k.NonDefaultCanvas {
-			deepBase = k.Ink
+		if k.Dark {
+			deepBase := style.Hex("#05081f")
+			if k.NonDefaultCanvas {
+				deepBase = k.Ink
+			}
+			b.Light, b.Deep = backdropColors(k.Ground, pal.Bg, strength, deepBase, 0.65, min(strength*1.45, 1), true, true)
+		} else {
+			// Light themes blend the secondary top-right disc toward the bright
+			// canvas instead of deep navy #05081f so bright pages never get a
+			// muddy grey-brown cloud behind top-right controls.
+			lightBase := k.Ground.Mix(k.Ink, 0.20)
+			b.Light, b.Deep = backdropColors(k.Ground, pal.Bg, strength, lightBase, 0.72, min(strength*0.85, 0.35), false, true)
 		}
-		b.Light, b.Deep = backdropColors(k.Ground, pal.Bg, strength, deepBase, 0.65, min(strength*1.45, 1), k.Dark, true)
 	}
 	return b
 }

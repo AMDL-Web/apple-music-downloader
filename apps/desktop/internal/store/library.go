@@ -1434,7 +1434,7 @@ func (s *Store) SyncApple() {
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.Code == "apple_library_sync_running" {
-					s.setNotice(locales.StoreSyncAlreadyRunning(), false)
+					s.setLibrarySyncNotice(locales.StoreSyncAlreadyRunning)
 					s.PollAppleSync()
 					return
 				}
@@ -1452,7 +1452,7 @@ func (s *Store) SyncApple() {
 			} else {
 				s.PollAppleSync()
 			}
-			s.setNotice(locales.StoreSyncingLibrary(), false)
+			s.setLibrarySyncNotice(locales.StoreSyncingLibrary)
 		})
 	}()
 }
@@ -1635,7 +1635,7 @@ func (s *Store) AddApple(url, name string) {
 					}
 				}
 			}
-			s.setNotice(submitNotice(res.Results[0], name), false)
+			s.setNoticeFormat(submitNoticeFormat(res.Results[0], name), submitNoticeKind(res.Results[0]))
 		}
 	})
 }
@@ -1664,9 +1664,9 @@ func (s *Store) downloadRecord(ref domain.ResourceRef, name string, now bool) {
 			case a.Job != nil:
 				s.acceptJobSince(*a.Job, delSeq)
 				if a.Job.Status == domain.JobRunning {
-					s.setNotice(locales.StoreDownloadingItem(name), false)
+					s.setNoticeFormat(func() string { return locales.StoreDownloadingItem(name) }, NoticePending)
 				} else {
-					s.setNotice(locales.StoreQueuedItem(name), false)
+					s.setNoticeFormat(func() string { return locales.StoreQueuedItem(name) }, NoticePending)
 				}
 			default:
 				s.setNotice(runAnswerNotice(a), false)
