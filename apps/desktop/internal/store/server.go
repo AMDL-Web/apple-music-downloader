@@ -56,6 +56,15 @@ type Server struct {
 	HealthErr string
 	// WrapperErr says why the wrapper's status could not be read.
 	WrapperErr string
+	// Per-domain transient load errors so the status board distinguishes
+	// unreachable/5xx failures from genuine unsupported features.
+	SystemErr string
+	StatsErr  string
+	SyncErr   string
+	ErrorsErr string
+	// FailedDomains tracks domains whose last read failed transiently so
+	// periodic polling automatically recovers them once the server returns.
+	FailedDomains ServerDomain
 	// Read is when the last read finished.
 	Read time.Time
 	// Active are the last readings of System.Jobs.Active, oldest first: the
@@ -95,6 +104,28 @@ func (s *Store) refreshServer() {
 	s.Server.readSeq++
 	s.Server.stale = true
 	s.Server.invSeq++
+	s.markDirty(DirtyServer)
+}
+
+// HasFailedDomains reports whether any status domain failed transiently and
+// should be retried on the faster polling cadence.
+func (sv *Server) HasFailedDomains() bool {
+	return sv.FailedDomains != 0
+}
+
+// RefreshServerNow marks all server domains stale and triggers an immediate
+// full reload (used by the Status screen's manual Refresh/Retry action).
+func (s *Store) RefreshServerNow() {
+	if s.client == nil || s.Config.Restarting {
+		return
+	}
+	s.Server.readSeq++
+	s.Server.stale = false
+	s.Server.dirtyDomains = DomainAll
+	s.Server.readingDomains = 0
+	s.Server.reading = false
+	s.Server.invSeq++
+	s.fetchServerDomains(DomainAll, true)
 	s.markDirty(DirtyServer)
 }
 
@@ -203,13 +234,16 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 	}
 	if s.Conn.Phase == client.Live {
 		driftEvery := s.ServerDriftEvery()
+		if sv.FailedDomains != 0 && ServerEvery < driftEvery {
+			driftEvery = ServerEvery
+		}
 		if every > 0 && every < driftEvery && s.Counts.Running > 0 {
 			driftEvery = every
 		}
 		if now.Sub(sv.driftRead) < driftEvery {
 			return
 		}
-		domains := DomainDrift
+		domains := DomainDrift | sv.FailedDomains
 		if sv.Wrapper != nil && sv.Wrapper.Remote != nil && sv.Wrapper.Remote.Active {
 			domains |= DomainWrapper
 		}
@@ -247,12 +281,15 @@ type ErrorLogs struct {
 // errorLimit bounds the errors one read lists.
 const errorLimit = 200
 
-func readErrors(ctx context.Context, c *client.Client, now time.Time) *ErrorLogs {
+func readErrors(ctx context.Context, c *client.Client, now time.Time) (*ErrorLogs, error) {
 	q := url.Values{"level": {"error"}, "since": {now.Add(-24 * time.Hour).UTC().Format(time.RFC3339)}, "limit": {strconv.Itoa(errorLimit)}}
 	raw, err := c.Call(ctx, http.MethodGet, "/api/v1/logs", q, nil)
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) && apiErr.Code == "feature_unavailable" {
-		return &ErrorLogs{Off: true}
+		return &ErrorLogs{Off: true}, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	var v struct {
 		Logs []struct {
@@ -260,15 +297,15 @@ func readErrors(ctx context.Context, c *client.Client, now time.Time) *ErrorLogs
 			Message string    `json:"message"`
 		} `json:"logs"`
 	}
-	if err != nil || json.Unmarshal(raw, &v) != nil {
-		return nil
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, err
 	}
 	e := &ErrorLogs{Full: len(v.Logs) >= errorLimit}
 	for _, l := range v.Logs {
 		e.Times = append(e.Times, l.Time)
 		e.Last = l.Message
 	}
-	return e
+	return e, nil
 }
 
 // DownloadsStorage is the free space of the backend's downloads folder,

@@ -296,18 +296,25 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			gotHealth      *client.Health
 			gotHealthEr    string
 			gotSystem      *client.SystemInfo
+			gotSystemErr   string
 			gotStartup     *Startup
 			gotErrors      *ErrorLogs
+			gotErrorsErr   string
 			gotWrapper     *client.WrapperStatus
 			gotWrapErr     string
 			gotAccounts    []client.Account
+			gotAccountsErr bool
 			gotStats       *client.Stats
+			gotStatsErr    string
 			gotSync        *client.LibrarySync
+			gotSyncErr     string
 			gotHooks       *client.Hooks
 			gotHooksErr    string
+			gotHooksFail   bool
 			gotPresets     []client.HookPreset
 			gotRules       *client.Rules
 			gotRulesErr    string
+			gotRulesFail   bool
 			gotRuleCatalog []client.RuleProcessor
 		)
 		var wg sync.WaitGroup
@@ -320,7 +327,7 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 				if h, err := c.Health(ctx); err == nil {
 					gotHealth = &h
 				} else {
-					gotHealthEr = err.Error()
+					gotHealthEr = Reason(err)
 				}
 			})
 		}
@@ -330,20 +337,38 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 					client.SystemInfo
 					Startup *Startup `json:"startup"`
 				}
-				if raw, err := c.Call(ctx, http.MethodGet, "/api/v1/system", nil, nil); err == nil && json.Unmarshal(raw, &v) == nil {
-					gotSystem, gotStartup = &v.SystemInfo, v.Startup
+				raw, err := c.Call(ctx, http.MethodGet, "/api/v1/system", nil, nil)
+				if err != nil {
+					if !isFeatureAbsentErr(err) {
+						gotSystemErr = Reason(err)
+					}
+					return
 				}
+				if uerr := json.Unmarshal(raw, &v); uerr != nil {
+					gotSystemErr = Reason(uerr)
+					return
+				}
+				gotSystem, gotStartup = &v.SystemInfo, v.Startup
 			})
 		}
 		if domains&DomainErrors != 0 {
-			read(func(ctx context.Context) { gotErrors = readErrors(ctx, c, now) })
+			read(func(ctx context.Context) {
+				e, err := readErrors(ctx, c, now)
+				if err != nil {
+					if !isFeatureAbsentErr(err) {
+						gotErrorsErr = Reason(err)
+					}
+					return
+				}
+				gotErrors = e
+			})
 		}
 		if domains&DomainWrapper != 0 {
 			read(func(ctx context.Context) {
 				if v, err := c.WrapperStatus(ctx); err == nil {
 					gotWrapper = &v
 				} else {
-					gotWrapErr = err.Error()
+					gotWrapErr = Reason(err)
 				}
 			})
 		}
@@ -354,6 +379,8 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 					if gotAccounts == nil {
 						gotAccounts = []client.Account{}
 					}
+				} else if !isFeatureAbsentErr(err) {
+					gotAccountsErr = true
 				}
 			})
 		}
@@ -361,6 +388,8 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			read(func(ctx context.Context) {
 				if v, err := c.Stats(ctx, StatsDays); err == nil {
 					gotStats = &v
+				} else if !isFeatureAbsentErr(err) {
+					gotStatsErr = Reason(err)
 				}
 			})
 		}
@@ -368,6 +397,8 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			read(func(ctx context.Context) {
 				if v, err := c.LibrarySync(ctx); err == nil {
 					gotSync = &v
+				} else if !isFeatureAbsentErr(err) {
+					gotSyncErr = Reason(err)
 				}
 			})
 		}
@@ -377,6 +408,7 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 					gotHooks = &v
 				} else {
 					gotHooksErr = Reason(err)
+					gotHooksFail = !isFeatureAbsentErr(err)
 				}
 			})
 		}
@@ -393,6 +425,7 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 					gotRules = &v
 				} else {
 					gotRulesErr = Reason(err)
+					gotRulesFail = !isFeatureAbsentErr(err)
 				}
 			})
 		}
@@ -436,12 +469,22 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 			}
 			if domains&DomainHealth != 0 {
 				sv.Health, sv.HealthErr = gotHealth, gotHealthEr
+				if gotHealth == nil && gotHealthEr != "" {
+					sv.FailedDomains |= DomainHealth
+				} else {
+					sv.FailedDomains &^= DomainHealth
+				}
 			}
 			shouldAutoProbe := false
 			if domains&DomainSystem != 0 {
 				oldDL, oldTmp := sv.DownloadsStorage(), sv.TempStorage()
 				sv.systemRead = finished
-				sv.System, sv.Startup = gotSystem, gotStartup
+				sv.System, sv.Startup, sv.SystemErr = gotSystem, gotStartup, gotSystemErr
+				if gotSystem == nil && gotSystemErr != "" {
+					sv.FailedDomains |= DomainSystem
+				} else {
+					sv.FailedDomains &^= DomainSystem
+				}
 				// A remount can also retire a probe that hasn't answered yet.
 				if sv.System != nil {
 					dl, tmp := sv.DownloadsStorage(), sv.TempStorage()
@@ -464,30 +507,69 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 				}
 			}
 			if domains&DomainErrors != 0 {
-				sv.Errors = gotErrors
+				sv.Errors, sv.ErrorsErr = gotErrors, gotErrorsErr
+				if gotErrors == nil && gotErrorsErr != "" {
+					sv.FailedDomains |= DomainErrors
+				} else {
+					sv.FailedDomains &^= DomainErrors
+				}
 			}
 			if domains&DomainWrapper != 0 {
 				sv.Wrapper, sv.WrapperErr = gotWrapper, gotWrapErr
+				if gotWrapper == nil && gotWrapErr != "" {
+					sv.FailedDomains |= DomainWrapper
+				} else {
+					sv.FailedDomains &^= DomainWrapper
+				}
 			}
 			accountsUpdated := false
-			if readAccounts && s.accountsCurrent(accountsVer) && gotAccounts != nil {
-				sv.Accounts = gotAccounts
-				s.accountsRead = finished
-				accountsUpdated = true
+			if readAccounts && s.accountsCurrent(accountsVer) {
+				if gotAccounts != nil {
+					sv.Accounts = gotAccounts
+					s.accountsRead = finished
+					sv.FailedDomains &^= DomainAccounts
+					accountsUpdated = true
+				} else if gotAccountsErr {
+					sv.FailedDomains |= DomainAccounts
+				}
 			}
 			if domains&DomainStats != 0 {
-				sv.Stats = gotStats
+				sv.StatsErr = gotStatsErr
+				if gotStats != nil {
+					sv.Stats = gotStats
+					sv.FailedDomains &^= DomainStats
+				} else if gotStatsErr != "" {
+					sv.FailedDomains |= DomainStats
+				} else {
+					sv.Stats = nil
+					sv.FailedDomains &^= DomainStats
+				}
 			}
 			if domains&DomainLibrarySync != 0 {
-				sv.Sync = gotSync
+				sv.SyncErr = gotSyncErr
+				if gotSync != nil {
+					sv.Sync = gotSync
+					sv.FailedDomains &^= DomainLibrarySync
+				} else if gotSyncErr != "" {
+					sv.FailedDomains |= DomainLibrarySync
+				} else {
+					sv.Sync = nil
+					sv.FailedDomains &^= DomainLibrarySync
+				}
 			}
 			if readHooks && hooksRev == s.hookRevision {
 				if gotHooks != nil {
 					sv.Hooks = gotHooks
 					sv.HooksErr = ""
+					sv.FailedDomains &^= DomainHooks
 				} else if gotHooksErr != "" {
 					// Preserve last known Hooks on transient failure and surface the error.
 					sv.HooksErr = gotHooksErr
+					if gotHooksFail {
+						sv.FailedDomains |= DomainHooks
+					} else {
+						sv.FailedDomains &^= DomainHooks
+					}
 				}
 			}
 			if needPresets && gotPresets != nil {
@@ -497,9 +579,15 @@ func (s *Store) fetchServerDomains(domains ServerDomain, markFull bool) {
 				if gotRules != nil {
 					sv.Rules = gotRules
 					sv.RulesErr = ""
+					sv.FailedDomains &^= DomainRules
 				} else if gotRulesErr != "" {
 					// Preserve last known Rules on transient failure and surface the error.
 					sv.RulesErr = gotRulesErr
+					if gotRulesFail {
+						sv.FailedDomains |= DomainRules
+					} else {
+						sv.FailedDomains &^= DomainRules
+					}
 				}
 			}
 			if needRuleCatalog && gotRuleCatalog != nil {

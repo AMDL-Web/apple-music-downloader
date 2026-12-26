@@ -339,7 +339,10 @@ func (a *App) serverState() serverStatus {
 	default:
 		st.host, st.word, st.tone = locales.SidebarNotConnected(), locales.SidebarSetUp(), toneBad
 	}
-	issue := activeAccountIssue(a.Store.Server.Accounts)
+	sv := &a.Store.Server
+	issue := activeAccountIssue(sv.Accounts)
+	allDisabled := allLocalAccountsDisabled(sv.Accounts, sv.Wrapper)
+	signedOut := sv.Wrapper != nil && sv.Wrapper.Ready && !sv.Wrapper.LoggedIn
 	switch {
 	case st.tone == toneBad:
 	case a.Act.StartErr() != "":
@@ -350,13 +353,19 @@ func (a *App) serverState() serverStatus {
 		st.word, st.tone = locales.SidebarOffline(), toneBad
 	case a.Store.Conn.Phase == client.Connecting:
 		st.word, st.tone = locales.SidebarConnecting(), toneWait
+	case sv.Health == nil && sv.HealthErr != "":
+		st.word, st.tone = locales.StatusUnreachable(), toneBad
 	case issue == accountIssueLocked:
 		st.word, st.tone = locales.SidebarAccountLocked(), toneWait
 	case issue == accountIssueDeviceLimit:
 		st.word, st.tone = locales.SidebarAccountDeviceLimit(), toneWait
 	case issue == accountIssueNeedsLogin:
 		st.word, st.tone = locales.SidebarAccountNeedsLogin(), toneWait
-	case a.Store.Server.Health != nil && a.Store.Server.Health.Status != "ok":
+	case allDisabled:
+		st.word, st.tone = locales.SidebarAccountDisabled(), toneWait
+	case signedOut:
+		st.word, st.tone = locales.StatusSignedOut(), toneWait
+	case sv.Health != nil && sv.Health.Status != "ok":
 		st.word, st.tone = locales.SidebarCheck(), toneWait
 	}
 	st.fg, st.soft = adaptiveInk.OK, adaptiveInk.OKSoft
@@ -528,21 +537,32 @@ func (a *App) classicConsoleSlot() {
 // opens Settings at the connection, and shows selected while Settings is
 // up, as the sidebar's way there.
 func (a *App) serverCard() {
-	stateFn := func() serverStatus {
+	stateMemo := ui.NewMemo(func() serverStatus {
 		_ = a.sig.revConn.Get()
 		_ = a.sig.revServer.Get()
 		_ = a.sig.appRuntime.Get()
 		return a.serverState()
-	}
+	})
+	stateFn := stateMemo.Get
 	card := ui.ButtonBase().Key("server").Style(a.sidebarCardPadding(), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
-		Label(locales.SidebarConnectionSettings())
+		Label(locales.SidebarConnectionSettings()).
+		Value(func() string {
+			st := stateFn()
+			if st.host == "" {
+				return st.word
+			}
+			return st.host + " · " + st.word
+		})
 	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	card.OnClick(func() {
-		if activeAccountIssue(a.Store.Server.Accounts) != accountIssueNone {
+		sv := &a.Store.Server
+		if activeAccountIssue(sv.Accounts) != accountIssueNone ||
+			allLocalAccountsDisabled(sv.Accounts, sv.Wrapper) ||
+			(sv.Wrapper != nil && sv.Wrapper.Ready && !sv.Wrapper.LoggedIn) {
 			a.GoSettings("account")
 			return
 		}
-		a.GoSettings("")
+		a.GoSettings("connection")
 	})
 	card.OnHover(func(in bool) {
 		if in {

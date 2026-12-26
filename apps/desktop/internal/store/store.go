@@ -731,7 +731,7 @@ func (s *Store) act(id, okText string, call func(*client.Client, context.Context
 		err := call(c, ctx, id)
 		s.postIf(ctx, func() {
 			if err != nil {
-				s.setNotice(err.Error(), true)
+				s.setNotice(Reason(err), true)
 			} else {
 				s.setNotice(okText, false)
 			}

@@ -167,15 +167,17 @@ func TestSetupContainmentBlocksRoutingDuringFirstRunAndLockedUpgrade(t *testing.
 		assertBlocked(t, "locked running upgrade", a, act)
 	})
 
-	t.Run("locked upgrade wizard done", func(t *testing.T) {
-		a, act := newTestApp(remoteSettings())
+	t.Run("upgrade wizard done is unlocked", func(t *testing.T) {
+		a, _ := newTestApp(remoteSettings())
 		a.Store.Upgrades.Loaded = true
 		a.Store.Upgrades.Tools = []client.UpgradeTool{{
 			ID:    client.UpgradeToolALACToFLAC,
 			State: client.UpgradeStateDone,
 		}}
 		a.OpenUpgradeToolGuide(client.UpgradeToolALACToFLAC, false)
-		assertBlocked(t, "locked done upgrade", a, act)
+		if a.SetupBlocksNavigation() {
+			t.Fatal("completed upgrade wizard (done) must not trap navigation")
+		}
 	})
 
 	t.Run("locked legacy upgrade busy", func(t *testing.T) {

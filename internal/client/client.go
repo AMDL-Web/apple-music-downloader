@@ -398,11 +398,22 @@ func (c *Client) ImportConfig(ctx context.Context, raw []byte) (ConfigImportResu
 }
 
 // Health reads GET /api/v1/health. A degraded backend answers 503 with the
-// same body, which is returned without an error.
+// same Health JSON body (status != ""), which is returned without an error;
+// a proxy 503 or non-AMDL response without a status field is returned as an error.
 func (c *Client) Health(ctx context.Context) (Health, error) {
 	var h Health
 	err := c.do(ctx, http.MethodGet, "/api/v1/health", nil, nil, &h, http.StatusOK, http.StatusServiceUnavailable)
-	return h, err
+	if err != nil {
+		return h, err
+	}
+	if strings.TrimSpace(h.Status) == "" {
+		return Health{}, &APIError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "invalid_health_response",
+			Message: "server did not return an AMDL health status",
+		}
+	}
+	return h, nil
 }
 
 // System reads GET /api/v1/system.

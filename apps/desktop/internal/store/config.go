@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -1027,14 +1028,157 @@ func (s *Store) applyUpdatedAccounts(updated []client.Account) {
 	}
 }
 
-// Reason is an error in the backend's words: its message, or the error.
-func Reason(err error) string {
-	var apiErr *client.APIError
-	if errors.As(err, &apiErr) && apiErr.Message != "" {
-		return apiErr.Message
+// ErrorKind classifies user-facing backend and transport failures so screens
+// (search, links, status) choose accurate titles instead of blaming Apple Music.
+type ErrorKind int
+
+const (
+	ErrKindUnknown ErrorKind = iota
+	ErrKindUnreachable
+	ErrKindRateLimit
+	ErrKindServer
+	ErrKindTimeout
+	ErrKindNotFound
+	ErrKindAccount
+	ErrKindUpstream
+)
+
+// ClassifyError maps a backend or transport error into an ErrorKind.
+func ClassifyError(err error) ErrorKind {
+	if err == nil {
+		return ErrKindUnknown
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return locales.StoreBackendTimeout()
+		return ErrKindTimeout
 	}
-	return err.Error()
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return ErrKindTimeout
+	}
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) {
+		lower := strings.ToLower(apiErr.Message)
+		switch {
+		case apiErr.Status == http.StatusTooManyRequests || apiErr.Code == "rate_limited":
+			return ErrKindRateLimit
+		case apiErr.Code == "catalog_not_found":
+			return ErrKindNotFound
+		case apiErr.Code == "upstream_timeout" || apiErr.Status == http.StatusGatewayTimeout:
+			return ErrKindTimeout
+		case strings.Contains(lower, "the apple music engine is not ready"),
+			strings.Contains(lower, "no logged-in account"),
+			strings.Contains(lower, "native apple music engine unavailable"):
+			return ErrKindAccount
+		case apiErr.Status == http.StatusBadGateway || apiErr.Status == http.StatusServiceUnavailable:
+			if strings.Contains(lower, "apple music") || strings.Contains(lower, "catalog") {
+				return ErrKindUpstream
+			}
+			return ErrKindUnreachable
+		case apiErr.Status >= 500:
+			return ErrKindServer
+		}
+		return ErrKindUnknown
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "context deadline exceeded"),
+		strings.Contains(lower, "client.timeout"),
+		strings.Contains(lower, "i/o timeout"),
+		strings.Contains(lower, "did not answer within"):
+		return ErrKindTimeout
+	case strings.Contains(lower, "connection refused"),
+		strings.Contains(lower, "connectex"),
+		strings.Contains(lower, "no such host"),
+		strings.Contains(lower, "fetch() failed"),
+		strings.Contains(lower, "failed to fetch"),
+		strings.Contains(lower, "typeerror: load failed"),
+		strings.Contains(lower, "network is unreachable"),
+		strings.Contains(lower, "broken pipe"),
+		strings.Contains(lower, "connection reset"),
+		strings.Contains(lower, "unexpected eof"),
+		strings.Contains(lower, "dial tcp"),
+		strings.Contains(lower, "eof"):
+		return ErrKindUnreachable
+	}
+	return ErrKindUnknown
+}
+
+func isFeatureAbsentErr(err error) bool {
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.Status == http.StatusNotFound || apiErr.Code == "feature_unavailable"
+}
+
+// Reason turns a backend or transport error into a concise localized message,
+// avoiding raw Go net/http URLs, Wasm fetch() exceptions, and untranslated
+// engine errors.
+func Reason(err error) string {
+	if err == nil {
+		return ""
+	}
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.Status == http.StatusTooManyRequests || apiErr.Code == "rate_limited":
+			return locales.ErrRateLimited()
+		case apiErr.Code == "catalog_not_found":
+			if apiErr.Message != "" {
+				if friendly := FriendlyDownloadError(apiErr.Message); friendly != apiErr.Message {
+					return friendly
+				}
+			}
+			return locales.ErrCatalogNotFound()
+		case apiErr.Code == "upstream_timeout" || apiErr.Status == http.StatusGatewayTimeout:
+			return locales.ErrCatalogTimeout()
+		}
+		if apiErr.Message != "" {
+			if apiErr.Status == http.StatusBadGateway || apiErr.Status == http.StatusServiceUnavailable {
+				if isRawHTTPErrorText(apiErr.Message) {
+					return locales.ErrServerUnreachable()
+				}
+			}
+			if apiErr.Status >= 500 && isRawHTTPErrorText(apiErr.Message) {
+				return locales.ErrServerError()
+			}
+			friendly := FriendlyDownloadError(apiErr.Message)
+			if friendly != apiErr.Message {
+				return friendly
+			}
+			return friendly
+		}
+		switch apiErr.Status {
+		case http.StatusBadGateway, http.StatusServiceUnavailable:
+			return locales.ErrServerUnreachable()
+		default:
+			if apiErr.Status >= 500 {
+				return locales.ErrServerError()
+			}
+		}
+	}
+	switch ClassifyError(err) {
+	case ErrKindTimeout:
+		return locales.StoreBackendTimeout()
+	case ErrKindUnreachable:
+		return locales.ErrServerUnreachable()
+	case ErrKindRateLimit:
+		return locales.ErrRateLimited()
+	case ErrKindServer:
+		return locales.ErrServerError()
+	}
+	return FriendlyDownloadError(err.Error())
+}
+
+func isRawHTTPErrorText(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return true
+	}
+	for _, prefix := range []string{"http 5", "http 429", "bad gateway", "service unavailable", "internal server error", "gateway timeout", "<html>", "<!doctype"} {
+		if strings.HasPrefix(lower, prefix) || strings.Contains(lower, "connection refused") {
+			return true
+		}
+	}
+	return false
 }

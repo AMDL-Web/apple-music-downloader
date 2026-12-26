@@ -8,6 +8,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -133,8 +134,8 @@ func TestFailedLinkCardsShowURLAndDockSeparatesFailed(t *testing.T) {
 	if !tt.HasText("cn/album/999") {
 		t.Errorf("failed link card did not show URL path: %q", tt.Texts())
 	}
-	if !tt.HasText("Apple Music has no album 999 in storefront cn (404)") {
-		t.Errorf("failed link card did not show cleaned reason: %q", tt.Texts())
+	if !tt.HasText(locales.DownloadErrNotFound("CN")) {
+		t.Errorf("failed link card did not show localized reason: %q", tt.Texts())
 	}
 	if !tt.HasText("1 not supported · 1 not found") {
 		t.Errorf("dock did not separate unsupported and failed links: %q", tt.Texts())

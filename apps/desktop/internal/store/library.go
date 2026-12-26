@@ -1611,10 +1611,10 @@ func (s *Store) AddApple(url, name string) {
 		s.markDirty(DirtyLibrary)
 		switch {
 		case err != nil && res.Rejected == 0:
-			s.setNotice(err.Error(), true)
+			s.setNotice(Reason(err), true)
 		case len(res.Results) == 0:
 		case res.Results[0].Error != nil:
-			s.setNotice(res.Results[0].Error.Message, true)
+			s.setNotice(FriendlyDownloadError(res.Results[0].Error.Message), true)
 		default:
 			l.Added[url] = res.Results[0].Status
 			if l.AppleKind == "songs" {
@@ -1690,7 +1690,7 @@ func (s *Store) ResetFlagged(flag string) {
 		s.postIf(ctx, func() {
 			switch {
 			case err != nil:
-				s.setNotice(err.Error(), true)
+				s.setNotice(Reason(err), true)
 			case skipped > 0:
 				s.setNotice(locales.StoreRecordsResetSkipped(locales.CountRecords(n), locales.CountRecords(skipped)), false)
 			default:

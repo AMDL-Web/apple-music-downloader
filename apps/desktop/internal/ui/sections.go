@@ -72,14 +72,29 @@ func (a *App) localAccountSectionNotice(key string) {
 
 func (a *App) sectionAccountNotice(key string, show func() bool) {
 	ui.Show(show, func() {
+		allDisabled := func() bool {
+			_ = a.sig.revServer.Get()
+			return a.localAccountState() == localAccountAllDisabled
+		}
 		settingsNoticeRow(key, func() {
 			ui.Icon(icInfo).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
-			ui.Text(locales.SettingsRequiresLocalAccount()).TooltipTruncated().Style(
+			ui.Text(func() string {
+				if allDisabled() {
+					return locales.SettingsAllLocalAccountsDisabled()
+				}
+				return locales.SettingsRequiresLocalAccount()
+			}).TooltipTruncated().Style(
 				style.Grow(1), style.Shrink(1), style.MinWidth(0),
 				style.FontSize(13), style.FontWeight(500), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"),
 			)
-			button(buttonPlain, locales.PlayerVideoPreviewSignIn(), nil).Key(key + "-signin").Style(style.NoShrink(true)).OnClick(func() {
-				a.GoSettings("account")
+			ui.DynamicOn(allDisabled, func(disabled bool) {
+				lbl := locales.PlayerVideoPreviewSignIn()
+				if disabled {
+					lbl = locales.ActionManageAccounts()
+				}
+				button(buttonPlain, lbl, nil).Key(key + "-signin").Style(style.NoShrink(true)).OnClick(func() {
+					a.GoSettings("account")
+				})
 			})
 		})
 	})
@@ -1232,7 +1247,7 @@ func formatPortableImportFeedback(res client.ConfigImportResult) (string, int) {
 // logsCard is the backend's errors of the last day, by hour.
 func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 	type logsSnap struct {
-		mode  int // 0=nil, 1=off, 2=active
+		mode  int // 0=nil, 1=off, 2=active, 3=loadFailed
 		count int
 		full  bool
 		last  string
@@ -1243,6 +1258,8 @@ func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 		_ = a.sig.revServer.Get()
 		e := sv.Errors
 		switch {
+		case e == nil && (sv.ErrorsErr != "" || (sv.Health == nil && sv.HealthErr != "")):
+			return logsSnap{mode: 3}
 		case e == nil:
 			return logsSnap{mode: 0}
 		case e.Off:
@@ -1278,6 +1295,10 @@ func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 	}, func() {
 		ui.DynamicOn(modeMemo.Get, func(mode int) {
 			switch mode {
+			case 3:
+				bigValue("—", "", 30)
+				ui.Box().Style(style.Height(barsHeight))
+				cardFoot(locales.StatusLoadFailed())
 			case 0:
 				bigValue("—", "", 30)
 				ui.Box().Style(style.Height(barsHeight))

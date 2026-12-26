@@ -1021,7 +1021,11 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			}
 			a.upgradePipelineFooter(
 				false, false, nil,
-				"", false, nil,
+				locales.UpgradeScanAgain(), ck.busy, func() {
+					f.upgradeStep = 0
+					scanOrReload()
+					a.Sync()
+				},
 				doneLbl, false, func() {
 					if t != nil {
 						a.Store.DismissUpgrade(t.ID, true)

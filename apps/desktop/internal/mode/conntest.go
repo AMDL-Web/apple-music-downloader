@@ -2,13 +2,33 @@ package mode
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"time"
 
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
+
+// ValidateServerURL reports whether raw is a syntactically valid http(s) server
+// URL with a non-empty host and no embedded whitespace.
+func ValidateServerURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return strings.TrimSpace(u.Hostname()) != ""
+}
 
 // Check is one line of a connection test.
 type Check struct {
@@ -31,13 +51,23 @@ func TestServer(ctx context.Context, c *client.Client) []Check {
 	start := time.Now()
 	h, err := c.Health(ctx)
 	if err != nil {
-		return append(checks, Check{Text: locales.ConnNoAnswerFrom(c.Base()), Note: shortErr(err)})
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == "invalid_health_response" {
+			return append(checks, Check{Text: locales.ConnNotAMDLServer(), Taken: time.Since(start)})
+		}
+		return append(checks, Check{Text: locales.ConnNoAnswerFrom(c.Base()), Note: friendlyConnErr(err)})
 	}
-	checks = append(checks, Check{OK: h.Status == "ok", Text: locales.ConnReachedServer(), Note: h.Status, Taken: time.Since(start)})
+	if h.Status != "ok" {
+		return append(checks, Check{OK: false, Text: locales.ConnServerUnhealthy(), Note: h.Status, Taken: time.Since(start)})
+	}
+	checks = append(checks, Check{OK: true, Text: locales.ConnReachedServer(), Note: h.Status, Taken: time.Since(start)})
 	start = time.Now()
 	sys, err := c.System(ctx)
 	if err != nil {
-		return append(checks, Check{Text: locales.ConnCouldNotReadVersion(), Note: shortErr(err)})
+		return append(checks, Check{Text: locales.ConnCouldNotReadVersion(), Note: friendlyConnErr(err)})
+	}
+	if strings.TrimSpace(sys.Version) == "" {
+		return append(checks, Check{OK: false, Text: locales.ConnNotAMDLServer(), Taken: time.Since(start)})
 	}
 	note := "amdl " + sys.Version
 	if sys.Simulate {
@@ -47,9 +77,45 @@ func TestServer(ctx context.Context, c *client.Client) []Check {
 	start = time.Now()
 	ws, err := c.WrapperStatus(ctx)
 	if err != nil {
-		return append(checks, Check{Text: locales.ConnServerCannotReachWrapper(), Note: shortErr(err)})
+		return append(checks, Check{Text: locales.ConnServerCannotReachWrapper(), Note: friendlyConnErr(err)})
 	}
 	return append(checks, accountCheck(ws.Ready, ws.LoggedIn, ws.Regions, time.Since(start)))
+}
+
+// FriendlyConnErr translates low-level network/transport errors into localized
+// concise descriptions instead of raw Go syscall strings.
+func FriendlyConnErr(err error) string { return friendlyConnErr(err) }
+
+func friendlyConnErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.Code == "invalid_health_response" {
+			return locales.ConnNotAMDLServer()
+		}
+		if apiErr.Message != "" {
+			return shortErr(errors.New(apiErr.Message))
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return locales.ConnErrTimeout()
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return locales.ConnErrTimeout()
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "connection refused"), strings.Contains(lower, "connectex"):
+		return locales.ConnErrRefused()
+	case strings.Contains(lower, "no such host"), strings.Contains(lower, "lookup "):
+		return locales.ConnErrHostNotFound()
+	case strings.Contains(lower, "timeout"), strings.Contains(lower, "deadline exceeded"):
+		return locales.ConnErrTimeout()
+	}
+	return shortErr(err)
 }
 
 func accountCheck(ready, signedIn bool, regions []string, taken time.Duration) Check {

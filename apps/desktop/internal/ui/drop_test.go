@@ -337,7 +337,7 @@ func TestRapidConsecutiveDropsIgnoreStaleCompletion(t *testing.T) {
 			}
 			close(second)
 			th.Until(func() bool { return a.dropping == "" })
-			if !a.Store.Notice.Error || !strings.Contains(a.Store.Notice.Text, "lookup timed out") || a.sig.dropping.Peek() != "" {
+			if !a.Store.Notice.Error || a.Store.Notice.Text != locales.ErrCatalogTimeout() || a.sig.dropping.Peek() != "" {
 				t.Fatalf("latest failure did not replace the loading state: %+v", a.Store.Notice)
 			}
 		}

@@ -793,3 +793,44 @@ func TestFollowJobKeepsReadingAfterRejectedHookItem(t *testing.T) {
 		t.Fatalf("hook messages %v, err %v", messages, err)
 	}
 }
+
+func TestHealthRejectsEmpty503AndNonAMDLJSON(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr bool
+		wantSt  string
+	}{
+		{name: "proxy-503-no-status", status: http.StatusServiceUnavailable, body: `{"error":"service unavailable"}`, wantErr: true},
+		{name: "non-amdl-200-ok", status: http.StatusOK, body: `{"ok":true}`, wantErr: true},
+		{name: "degraded-amdl-503", status: http.StatusServiceUnavailable, body: `{"status":"degraded","database_error":"busy"}`, wantErr: false, wantSt: "degraded"},
+		{name: "healthy-amdl-200", status: http.StatusOK, body: `{"status":"ok"}`, wantErr: false, wantSt: "ok"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c, err := New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := c.Health(context.Background())
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Health() = (%+v, nil), want error", h)
+				}
+				return
+			}
+			if err != nil || h.Status != tc.wantSt {
+				t.Fatalf("Health() = (%+v, %v), want status %q", h, err, tc.wantSt)
+			}
+		})
+	}
+}

@@ -22153,6 +22153,7 @@ func (msgs Messages) AlacRepairStarting() string {
 	return Catalog.Format(msgs.locale, "alacRepairStarting", nil)
 }
 
+<<<<<<< HEAD
 // AlacRepairFailed says "ALAC repair failed for {count} track(s)."
 // in the language the app shows.
 func AlacRepairFailed(count string) string {
@@ -22187,4 +22188,352 @@ func AlacRepairPartialFailed(repaired string, failed string) string {
 // in the language of msgs.
 func (msgs Messages) AlacRepairPartialFailed(repaired string, failed string) string {
 	return Catalog.Format(msgs.locale, "alacRepairPartialFailed", map[string]any{"repaired": repaired, "failed": failed})
+=======
+// ErrServerUnreachable says "Could not reach the AMDL server."
+// in the language the app shows.
+func ErrServerUnreachable() string {
+	return Catalog.Say("errServerUnreachable", nil)
+}
+
+// ErrServerUnreachable says "Could not reach the AMDL server."
+// in the language of msgs.
+func (msgs Messages) ErrServerUnreachable() string {
+	return Catalog.Format(msgs.locale, "errServerUnreachable", nil)
+}
+
+// ErrServerError says "The AMDL server returned an error."
+// in the language the app shows.
+func ErrServerError() string {
+	return Catalog.Say("errServerError", nil)
+}
+
+// ErrServerError says "The AMDL server returned an error."
+// in the language of msgs.
+func (msgs Messages) ErrServerError() string {
+	return Catalog.Format(msgs.locale, "errServerError", nil)
+}
+
+// ErrRateLimited says "Too many requests. Try again shortly."
+// in the language the app shows.
+func ErrRateLimited() string {
+	return Catalog.Say("errRateLimited", nil)
+}
+
+// ErrRateLimited says "Too many requests. Try again shortly."
+// in the language of msgs.
+func (msgs Messages) ErrRateLimited() string {
+	return Catalog.Format(msgs.locale, "errRateLimited", nil)
+}
+
+// ErrCatalogNotFound says "Not found in Apple Music for this region."
+// in the language the app shows.
+func ErrCatalogNotFound() string {
+	return Catalog.Say("errCatalogNotFound", nil)
+}
+
+// ErrCatalogNotFound says "Not found in Apple Music for this region."
+// in the language of msgs.
+func (msgs Messages) ErrCatalogNotFound() string {
+	return Catalog.Format(msgs.locale, "errCatalogNotFound", nil)
+}
+
+// ErrCatalogTimeout says "Apple Music catalog did not answer in time."
+// in the language the app shows.
+func ErrCatalogTimeout() string {
+	return Catalog.Say("errCatalogTimeout", nil)
+}
+
+// ErrCatalogTimeout says "Apple Music catalog did not answer in time."
+// in the language of msgs.
+func (msgs Messages) ErrCatalogTimeout() string {
+	return Catalog.Format(msgs.locale, "errCatalogTimeout", nil)
+}
+
+// SearchServerNoAnswer says "Server did not answer"
+// in the language the app shows.
+func SearchServerNoAnswer() string {
+	return Catalog.Say("searchServerNoAnswer", nil)
+}
+
+// SearchServerNoAnswer says "Server did not answer"
+// in the language of msgs.
+func (msgs Messages) SearchServerNoAnswer() string {
+	return Catalog.Format(msgs.locale, "searchServerNoAnswer", nil)
+}
+
+// SearchRateLimited says "Too many requests"
+// in the language the app shows.
+func SearchRateLimited() string {
+	return Catalog.Say("searchRateLimited", nil)
+}
+
+// SearchRateLimited says "Too many requests"
+// in the language of msgs.
+func (msgs Messages) SearchRateLimited() string {
+	return Catalog.Format(msgs.locale, "searchRateLimited", nil)
+}
+
+// SearchServerFailed says "Server error"
+// in the language the app shows.
+func SearchServerFailed() string {
+	return Catalog.Say("searchServerFailed", nil)
+}
+
+// SearchServerFailed says "Server error"
+// in the language of msgs.
+func (msgs Messages) SearchServerFailed() string {
+	return Catalog.Format(msgs.locale, "searchServerFailed", nil)
+}
+
+// SearchTimedOut says "Request timed out"
+// in the language the app shows.
+func SearchTimedOut() string {
+	return Catalog.Say("searchTimedOut", nil)
+}
+
+// SearchTimedOut says "Request timed out"
+// in the language of msgs.
+func (msgs Messages) SearchTimedOut() string {
+	return Catalog.Format(msgs.locale, "searchTimedOut", nil)
+}
+
+// StatusLoadFailed says "Couldn't load"
+// in the language the app shows.
+func StatusLoadFailed() string {
+	return Catalog.Say("statusLoadFailed", nil)
+}
+
+// StatusLoadFailed says "Couldn't load"
+// in the language of msgs.
+func (msgs Messages) StatusLoadFailed() string {
+	return Catalog.Format(msgs.locale, "statusLoadFailed", nil)
+}
+
+// StatusLibrarySynced says "Library synced"
+// in the language the app shows.
+func StatusLibrarySynced() string {
+	return Catalog.Say("statusLibrarySynced", nil)
+}
+
+// StatusLibrarySynced says "Library synced"
+// in the language of msgs.
+func (msgs Messages) StatusLibrarySynced() string {
+	return Catalog.Format(msgs.locale, "statusLibrarySynced", nil)
+}
+
+// StatusLibrarySyncAutoOff says "Auto-download off"
+// in the language the app shows.
+func StatusLibrarySyncAutoOff() string {
+	return Catalog.Say("statusLibrarySyncAutoOff", nil)
+}
+
+// StatusLibrarySyncAutoOff says "Auto-download off"
+// in the language of msgs.
+func (msgs Messages) StatusLibrarySyncAutoOff() string {
+	return Catalog.Format(msgs.locale, "statusLibrarySyncAutoOff", nil)
+}
+
+// StatusAllAccountsDisabled says "All local accounts are disabled"
+// in the language the app shows.
+func StatusAllAccountsDisabled() string {
+	return Catalog.Say("statusAllAccountsDisabled", nil)
+}
+
+// StatusAllAccountsDisabled says "All local accounts are disabled"
+// in the language of msgs.
+func (msgs Messages) StatusAllAccountsDisabled() string {
+	return Catalog.Format(msgs.locale, "statusAllAccountsDisabled", nil)
+}
+
+// SettingsAllLocalAccountsDisabled says "All local accounts are disabled. Enable one in Accounts."
+// in the language the app shows.
+func SettingsAllLocalAccountsDisabled() string {
+	return Catalog.Say("settingsAllLocalAccountsDisabled", nil)
+}
+
+// SettingsAllLocalAccountsDisabled says "All local accounts are disabled. Enable one in Accounts."
+// in the language of msgs.
+func (msgs Messages) SettingsAllLocalAccountsDisabled() string {
+	return Catalog.Format(msgs.locale, "settingsAllLocalAccountsDisabled", nil)
+}
+
+// ActionManageAccounts says "Enable account"
+// in the language the app shows.
+func ActionManageAccounts() string {
+	return Catalog.Say("actionManageAccounts", nil)
+}
+
+// ActionManageAccounts says "Enable account"
+// in the language of msgs.
+func (msgs Messages) ActionManageAccounts() string {
+	return Catalog.Format(msgs.locale, "actionManageAccounts", nil)
+}
+
+// SidebarAccountDisabled says "Accounts disabled"
+// in the language the app shows.
+func SidebarAccountDisabled() string {
+	return Catalog.Say("sidebarAccountDisabled", nil)
+}
+
+// SidebarAccountDisabled says "Accounts disabled"
+// in the language of msgs.
+func (msgs Messages) SidebarAccountDisabled() string {
+	return Catalog.Format(msgs.locale, "sidebarAccountDisabled", nil)
+}
+
+// ConnInvalidAddress says "Enter a valid http:// or https:// address."
+// in the language the app shows.
+func ConnInvalidAddress() string {
+	return Catalog.Say("connInvalidAddress", nil)
+}
+
+// ConnInvalidAddress says "Enter a valid http:// or https:// address."
+// in the language of msgs.
+func (msgs Messages) ConnInvalidAddress() string {
+	return Catalog.Format(msgs.locale, "connInvalidAddress", nil)
+}
+
+// ConnNotAMDLServer says "Not an AMDL server"
+// in the language the app shows.
+func ConnNotAMDLServer() string {
+	return Catalog.Say("connNotAMDLServer", nil)
+}
+
+// ConnNotAMDLServer says "Not an AMDL server"
+// in the language of msgs.
+func (msgs Messages) ConnNotAMDLServer() string {
+	return Catalog.Format(msgs.locale, "connNotAMDLServer", nil)
+}
+
+// ConnServerUnhealthy says "Server reported an unhealthy status"
+// in the language the app shows.
+func ConnServerUnhealthy() string {
+	return Catalog.Say("connServerUnhealthy", nil)
+}
+
+// ConnServerUnhealthy says "Server reported an unhealthy status"
+// in the language of msgs.
+func (msgs Messages) ConnServerUnhealthy() string {
+	return Catalog.Format(msgs.locale, "connServerUnhealthy", nil)
+}
+
+// ConnErrRefused says "Connection refused"
+// in the language the app shows.
+func ConnErrRefused() string {
+	return Catalog.Say("connErrRefused", nil)
+}
+
+// ConnErrRefused says "Connection refused"
+// in the language of msgs.
+func (msgs Messages) ConnErrRefused() string {
+	return Catalog.Format(msgs.locale, "connErrRefused", nil)
+}
+
+// ConnErrHostNotFound says "Host not found"
+// in the language the app shows.
+func ConnErrHostNotFound() string {
+	return Catalog.Say("connErrHostNotFound", nil)
+}
+
+// ConnErrHostNotFound says "Host not found"
+// in the language of msgs.
+func (msgs Messages) ConnErrHostNotFound() string {
+	return Catalog.Format(msgs.locale, "connErrHostNotFound", nil)
+}
+
+// ConnErrTimeout says "Connection timed out"
+// in the language the app shows.
+func ConnErrTimeout() string {
+	return Catalog.Say("connErrTimeout", nil)
+}
+
+// ConnErrTimeout says "Connection timed out"
+// in the language of msgs.
+func (msgs Messages) ConnErrTimeout() string {
+	return Catalog.Format(msgs.locale, "connErrTimeout", nil)
+}
+
+// ConnApplyFailedHint says "Connection test failed. Fix the address and test again."
+// in the language the app shows.
+func ConnApplyFailedHint() string {
+	return Catalog.Say("connApplyFailedHint", nil)
+}
+
+// ConnApplyFailedHint says "Connection test failed. Fix the address and test again."
+// in the language of msgs.
+func (msgs Messages) ConnApplyFailedHint() string {
+	return Catalog.Format(msgs.locale, "connApplyFailedHint", nil)
+}
+
+// RecognizeErrAudioService says "Audio service unavailable on this system."
+// in the language the app shows.
+func RecognizeErrAudioService() string {
+	return Catalog.Say("recognizeErrAudioService", nil)
+}
+
+// RecognizeErrAudioService says "Audio service unavailable on this system."
+// in the language of msgs.
+func (msgs Messages) RecognizeErrAudioService() string {
+	return Catalog.Format(msgs.locale, "recognizeErrAudioService", nil)
+}
+
+// RecognizeErrNoDevice says "No audio input device found."
+// in the language the app shows.
+func RecognizeErrNoDevice() string {
+	return Catalog.Say("recognizeErrNoDevice", nil)
+}
+
+// RecognizeErrNoDevice says "No audio input device found."
+// in the language of msgs.
+func (msgs Messages) RecognizeErrNoDevice() string {
+	return Catalog.Format(msgs.locale, "recognizeErrNoDevice", nil)
+}
+
+// RecognizeErrPermission says "Audio capture permission was denied."
+// in the language the app shows.
+func RecognizeErrPermission() string {
+	return Catalog.Say("recognizeErrPermission", nil)
+}
+
+// RecognizeErrPermission says "Audio capture permission was denied."
+// in the language of msgs.
+func (msgs Messages) RecognizeErrPermission() string {
+	return Catalog.Format(msgs.locale, "recognizeErrPermission", nil)
+}
+
+// RecognizeErrCaptureFailed says "Could not start audio capture."
+// in the language the app shows.
+func RecognizeErrCaptureFailed() string {
+	return Catalog.Say("recognizeErrCaptureFailed", nil)
+}
+
+// RecognizeErrCaptureFailed says "Could not start audio capture."
+// in the language of msgs.
+func (msgs Messages) RecognizeErrCaptureFailed() string {
+	return Catalog.Format(msgs.locale, "recognizeErrCaptureFailed", nil)
+}
+
+// RecognizeDropToMatch says "Drop an audio clip to recognize"
+// in the language the app shows.
+func RecognizeDropToMatch() string {
+	return Catalog.Say("recognizeDropToMatch", nil)
+}
+
+// RecognizeDropToMatch says "Drop an audio clip to recognize"
+// in the language of msgs.
+func (msgs Messages) RecognizeDropToMatch() string {
+	return Catalog.Format(msgs.locale, "recognizeDropToMatch", nil)
+}
+
+// UpgradeScanAgain says "Scan again"
+// in the language the app shows.
+func UpgradeScanAgain() string {
+	return Catalog.Say("upgradeScanAgain", nil)
+}
+
+// UpgradeScanAgain says "Scan again"
+// in the language of msgs.
+func (msgs Messages) UpgradeScanAgain() string {
+	return Catalog.Format(msgs.locale, "upgradeScanAgain", nil)
+>>>>>>> e989c261e (fix(desktop,client): improve error attribution, recognize, omni links, artist shelf, connection, and migration)
 }

@@ -1131,7 +1131,7 @@ func (a *App) watchSettingsPolling() {
 			every := store.ServerEvery
 			if s.Config.Restarting {
 				every = 200 * time.Millisecond
-			} else if s.Conn.Phase == client.Live {
+			} else if s.Conn.Phase == client.Live && !s.Server.HasFailedDomains() {
 				every = s.ServerDriftEvery()
 			}
 			cancelPoll = c.After(every, func() {

@@ -73,12 +73,13 @@ func (a *App) setupRemote() {
 					})
 				})
 				type remoteBodyKey struct {
-					tested  bool
-					slow    bool
-					state   setup.State
-					reach   setup.Line
-					account setup.Line
-					folder  setup.Line
+					tested     bool
+					slow       bool
+					state      setup.State
+					reachLocal bool
+					reach      setup.Line
+					account    setup.Line
+					folder     setup.Line
 				}
 				ui.DynamicOn(func() remoteBodyKey {
 					_ = a.sig.revSetup.Get()
@@ -90,12 +91,13 @@ func (a *App) setupRemote() {
 						return remoteBodyKey{slow: slow}
 					}
 					return remoteBodyKey{
-						tested:  true,
-						slow:    slow,
-						state:   sv.State,
-						reach:   sv.Reach,
-						account: sv.Account,
-						folder:  sv.Folder,
+						tested:     true,
+						slow:       slow,
+						state:      sv.State,
+						reachLocal: sv.ReachLocal,
+						reach:      sv.Reach,
+						account:    sv.Account,
+						folder:     sv.Folder,
 					}
 				}, func(rk remoteBodyKey) {
 					switch {
@@ -112,7 +114,7 @@ func (a *App) setupRemote() {
 							if rk.slow {
 								setupRow("server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
 							} else {
-								remoteRow("server", locales.SetupServer(), rk.reach, true)
+								remoteRow("server", locales.SetupServer(), rk.reach, !rk.reachLocal)
 							}
 							if rk.state != setup.Ready {
 								return
@@ -168,7 +170,12 @@ func (a *App) setupRemote() {
 			})
 			return
 		}
-		buttonOff(buttonPrimary, locales.SetupUseThisServer(), nil, !fk.usable).Style(style.Width(style.Fill), style.Height(42), style.Radius(radiusMenu)).OnClick(func() {
+		// Only show the primary commit CTA once the remote server passed reachability;
+		// mounting a full-width disabled button on failure causes a 124px vertical jump.
+		if !fk.usable {
+			return
+		}
+		button(buttonPrimary, locales.SetupUseThisServer(), nil).Style(style.Width(style.Fill), style.Height(42), style.Radius(radiusMenu)).OnClick(func() {
 			next := a.Settings
 			next.Mode, next.RemoteURL = mode.Remote, f.serverAddr
 			a.Act.ApplySettings(next)

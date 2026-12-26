@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/i18n"
@@ -310,6 +311,22 @@ func (a *App) connectionSettings() {
 				_ = a.sig.appRuntime.Get()
 				return f.remoteURLSig.Get() != a.Settings.RemoteURL
 			}
+			validAddr := func() bool {
+				return mode.ValidateServerURL(f.remoteURLSig.Get())
+			}
+			testFailedForAddr := func() bool {
+				_ = a.sig.revSettingsForm.Get()
+				addr := f.remoteURLSig.Get()
+				if addr == "" || f.tested != addr || len(f.checks) == 0 {
+					return false
+				}
+				for _, ch := range f.checks {
+					if !ch.OK {
+						return true
+					}
+				}
+				return false
+			}
 			settingsCard().Children(func() {
 				ui.Column().Style(style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsServerAddress()).Style(style.FontSize(13), style.FontWeight(600))
@@ -341,24 +358,39 @@ func (a *App) connectionSettings() {
 								text = locales.ActionTesting()
 							}
 							buttonRooms(buttonPlain, text, nil, false, locales.ActionTestConnection(), locales.ActionTesting()).Disabled(func() bool {
-								return slowFn() || f.remoteURLSig.Get() == ""
+								return slowFn() || !validAddr()
 							}).OnClick(func() {
 								addr := f.remoteURLSig.Peek()
-								if !f.testing && addr != "" {
+								if !f.testing && mode.ValidateServerURL(addr) {
 									a.runTest(addr, c.Now())
 								}
 							})
 						})
 						button(buttonPrimary, locales.ActionApply(), nil).Disabled(func() bool {
-							return !changed()
+							return !changed() || !validAddr() || testFailedForAddr()
 						}).OnClick(func() {
-							d.RemoteURL = f.remoteURLSig.Peek()
+							addr := f.remoteURLSig.Peek()
+							if !mode.ValidateServerURL(addr) {
+								return
+							}
+							d.RemoteURL = addr
 							next := a.Settings
 							next.RemoteURL = d.RemoteURL
 							a.Act.ApplySettings(next)
 							a.Sync()
 						})
 					})
+				})
+				ui.Show(func() bool {
+					addr := strings.TrimSpace(f.remoteURLSig.Get())
+					return addr != "" && !mode.ValidateServerURL(addr)
+				}, func() {
+					ui.Text(locales.ConnInvalidAddress()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
+				})
+				ui.Show(func() bool {
+					return changed() && validAddr() && testFailedForAddr()
+				}, func() {
+					ui.Text(locales.ConnApplyFailedHint()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 				})
 				ui.Show(func() bool {
 					_ = a.sig.revSettingsForm.Get()

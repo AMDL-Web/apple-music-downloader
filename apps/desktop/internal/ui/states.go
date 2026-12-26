@@ -242,8 +242,21 @@ func (a *App) emptyQueue(quiet bool) {
 			display(locales.LibraryNothingHere(), 24)
 		}, func() {
 			display(locales.StateNothingDownloading(), 24)
-			button(buttonPrimary, locales.StateNewDownload(), nil).Style(style.Height(36), style.Padding(0, 16, 0, 16)).OnClick(func() {
-				a.Go(ScreenHome)
+			signedOut := func() bool {
+				_ = a.sig.revServer.Get()
+				w := a.Store.Server.Wrapper
+				return w != nil && w.Ready && !w.LoggedIn
+			}
+			ui.DynamicOn(signedOut, func(out bool) {
+				if out {
+					button(buttonPrimary, locales.PlayerVideoPreviewSignIn(), nil).Style(style.Height(36), style.Padding(0, 16, 0, 16)).OnClick(func() {
+						a.GoSettings("account")
+					})
+					return
+				}
+				button(buttonPrimary, locales.StateNewDownload(), nil).Style(style.Height(36), style.Padding(0, 16, 0, 16)).OnClick(func() {
+					a.Go(ScreenHome)
+				})
 			})
 		})
 	})

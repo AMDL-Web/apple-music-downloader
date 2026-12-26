@@ -486,12 +486,16 @@ func (a *App) currentReleaseVersion() string {
 }
 
 func (a *App) mainWindowOptions(winW, winH int) mygo.WindowOptions {
+	return a.mainWindowOptionsFor(winW, winH, minHeadedWidth, minHeadedHeight)
+}
+
+func (a *App) mainWindowOptionsFor(winW, winH, minW, minH int) mygo.WindowOptions {
 	return mygo.WindowOptions{
 		Title:           "AMDL",
 		Width:           winW,
 		Height:          winH,
-		MinWidth:        minHeadedWidth,
-		MinHeight:       minHeadedHeight,
+		MinWidth:        minW,
+		MinHeight:       minH,
 		StateKey:        "main",
 		TitleBarStyle:   mygo.TitleBarHidden,
 		Vibrancy:        vibrancy(),
@@ -506,6 +510,35 @@ func (a *App) mainWindowOptions(winW, winH int) mygo.WindowOptions {
 	}
 }
 
+// clampWindowSizeToWorkArea ensures initial window dimensions and minimum size
+// hints never overflow a short or narrow display's usable work area.
+func clampWindowSizeToWorkArea(w, h, minW, minH int, area mygo.Rectangle) (outW, outH, effMinW, effMinH int) {
+	outW, outH, effMinW, effMinH = w, h, minW, minH
+	if area.Width > 0 {
+		if effMinW > area.Width {
+			effMinW = area.Width
+		}
+		if outW > area.Width {
+			outW = area.Width
+		}
+		if outW < effMinW {
+			outW = effMinW
+		}
+	}
+	if area.Height > 0 {
+		if effMinH > area.Height {
+			effMinH = area.Height
+		}
+		if outH > area.Height {
+			outH = area.Height
+		}
+		if outH < effMinH {
+			outH = effMinH
+		}
+	}
+	return outW, outH, effMinW, effMinH
+}
+
 func (a *App) ready() {
 	if err := a.initView(); err != nil {
 		mygo.Dialog.Error(locales.AppCannotStart(), err.Error())
@@ -517,10 +550,14 @@ func (a *App) ready() {
 	}
 	mygo.Theme.SetSource(a.appearance)
 	winW, winH := defaultShotWidth, defaultShotHeight
+	minW, minH := minHeadedWidth, minHeadedHeight
 	if a.opts.Shots != "" {
 		winW, winH = a.shotW, a.shotH
+	} else if runtime.GOOS != "js" {
+		area := mygo.Screen.PrimaryDisplay().WorkArea
+		winW, winH, minW, minH = clampWindowSizeToWorkArea(winW, winH, minW, minH, area)
 	}
-	a.win = mygo.NewWindow(a.mainWindowOptions(winW, winH))
+	a.win = mygo.NewWindow(a.mainWindowOptionsFor(winW, winH, minW, minH))
 	keepOnScreen(a.win)
 	a.stopSafeArea = a.watchWebSafeArea()
 	mygo.Theme.OnUpdated(func() {
@@ -686,8 +723,14 @@ func keepOnScreen(w *mygo.Window) {
 	if d.Width == 0 || d.Height == 0 {
 		return
 	}
-	x := min(max(b.X, d.X), d.X+max(d.Width-b.Width, 0))
-	y := min(max(b.Y, d.Y), d.Y+max(d.Height-b.Height, 0))
+	width, height := b.Width, b.Height
+	if width > d.Width || height > d.Height {
+		width = min(width, d.Width)
+		height = min(height, d.Height)
+		w.SetSize(width, height)
+	}
+	x := min(max(b.X, d.X), d.X+max(d.Width-width, 0))
+	y := min(max(b.Y, d.Y), d.Y+max(d.Height-height, 0))
 	if x != b.X || y != b.Y {
 		w.SetPosition(x, y)
 	}

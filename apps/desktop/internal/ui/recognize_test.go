@@ -824,7 +824,7 @@ func TestRecognizeLateFileCallbacksAndErrorReset(t *testing.T) {
 			t.Fatalf("stale NoMatch survived file error: result=%+v texts=%v", a.Store.Recognize.Result, tt.Texts())
 		}
 		clickAll(t, tt, locales.RecognizeListen())
-		if !tt.HasText("NotAllowedError: Permission denied") || strings.Join(cmds, ",") != "pause,resume" {
+		if !tt.HasText(locales.RecognizeErrPermission()) || strings.Join(cmds, ",") != "pause,resume" {
 			t.Fatalf("sync permission denied failed recovery: err=%q cmds=%v", a.Store.Recognize.Err, cmds)
 		}
 		assertNoTesterDiagnostics(t, tt)

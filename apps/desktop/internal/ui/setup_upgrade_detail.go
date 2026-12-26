@@ -123,7 +123,7 @@ func (a *App) upgradeWizardLocked() bool {
 		return a.su.upgradeBusy
 	case upgradeStageFaststart, upgradeStageALACToFLAC, upgradeStageALACRepair:
 		t := a.upgradeTool(string(st))
-		return t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateDone)
+		return t != nil && t.State == client.UpgradeStateRunning
 	default:
 		return false
 	}

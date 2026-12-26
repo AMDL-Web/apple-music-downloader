@@ -295,7 +295,14 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 				})
 				ui.Text(facts).Style(metaTextStyle(11), style.TextColor(adaptiveInk.Faint), style.Ellipsis("…"), style.SingleLine(true))
 				ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
-					ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true))
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+						ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+						ui.Show(func() bool { return refusedMemo.Get() == locales.DownloadErrNoAccount() }, func() {
+							button(buttonPlain, locales.PlayerVideoPreviewSignIn(), nil).Key("link-signin").Style(style.Height(24), style.Padding(0, 8), style.NoShrink(true)).OnClick(func() {
+								a.GoSettings("account")
+							})
+						})
+					})
 				})
 				// On phone place the status pill beneath the facts line so long
 				// localized statuses never crush the title down to zero width.
@@ -390,9 +397,10 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 
 func linkTextSnap(l omniLinkSnap) (title, meta string) {
 	return linkText(&store.Link{
-		URL:   l.URL,
-		State: l.State,
-		Err:   l.Err,
+		URL:     l.URL,
+		State:   l.State,
+		Err:     l.Err,
+		ErrCode: l.ErrCode,
 		Lookup: client.Lookup{
 			Type:        l.LookupType,
 			ID:          l.LookupID,
@@ -499,7 +507,11 @@ func linkText(l *store.Link) (title, meta string) {
 		case store.LinkUnsupported:
 			return locales.LinkNotDownloadable(), u
 		case store.LinkFailed:
+			if l.ErrCode == "catalog_not_found" {
+				return u, locales.ErrCatalogNotFound()
+			}
 			errText := strings.TrimPrefix(l.Err, "read Apple Music catalog: ")
+			errText = store.FriendlyDownloadError(errText)
 			if errText == "" {
 				errText = locales.LinkCouldNotLookUp()
 			}
@@ -534,7 +546,7 @@ func refused(s *store.Store, l *store.Link) string {
 	}
 	for _, res := range r.Results {
 		if res.URL == l.URL && res.Error != nil {
-			return res.Error.Message
+			return store.FriendlyDownloadError(res.Error.Message)
 		}
 	}
 	return ""

@@ -70,10 +70,14 @@ type Link struct {
 	ErrCode string
 
 	lookingUp bool
+	cancel    context.CancelFunc
 }
 
 // linkPattern finds Apple Music links and isrc: tokens in pasted text.
-var linkPattern = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[^\s"'<>]+|\bisrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}\b`)
+// The URL path class is restricted to RFC 3986 ASCII characters (including
+// percent-encoding) so trailing CJK punctuation or share commentary (e.g.
+// "https://music.apple.com/...，太好听了！") never contaminates the extracted URL.
+var linkPattern = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+|\bisrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}\b`)
 
 // ParsedISRC is one normalized isrc: input ("isrc:USUG11901472" or
 // "isrc:jp:JPP302300157"), parsed via amcore-hiro-go/ampapi without pulling the
@@ -110,7 +114,28 @@ func StandaloneISRC(text string) (ParsedISRC, bool) {
 }
 
 func canonicalLinkMatch(m string) string {
-	m = strings.TrimRight(m, ".,;)")
+	for len(m) > 0 {
+		last := m[len(m)-1]
+		switch last {
+		case '.', ',', ';', '!', '?', '\'', '"':
+			m = m[:len(m)-1]
+		case ')':
+			if strings.Count(m, ")") > strings.Count(m, "(") {
+				m = m[:len(m)-1]
+				continue
+			}
+			goto done
+		case ']':
+			if strings.Count(m, "]") > strings.Count(m, "[") {
+				m = m[:len(m)-1]
+				continue
+			}
+			goto done
+		default:
+			goto done
+		}
+	}
+done:
 	if parsed, ok := parseISRC(m); ok {
 		return parsed.Canonical()
 	}
@@ -152,9 +177,11 @@ func (s *Store) SetOmniText(text string) {
 	}
 	o.Links = nil
 	s.markDirty(DirtyOmni)
+	kept := make(map[string]bool)
 	pending := false
 	if _, singleISRC := StandaloneISRC(text); !singleISRC {
 		for _, u := range FindLinks(text) {
+			kept[u] = true
 			l := visible[u]
 			if l == nil {
 				l = o.cache[u]
@@ -166,6 +193,34 @@ func (s *Store) SetOmniText(text string) {
 				pending = true
 			}
 			o.Links = append(o.Links, l)
+		}
+	}
+	// Cancel any in-flight lookup for links removed or cleared from the input
+	// and evict pending/failed entries so clearing the field leaves no ghost work.
+	for u, old := range visible {
+		if kept[u] {
+			continue
+		}
+		if old.cancel != nil {
+			old.cancel()
+			old.cancel = nil
+		}
+		old.lookingUp = false
+		if o.cache[u] == old && old.State != LinkReady {
+			delete(o.cache, u)
+		}
+	}
+	if len(o.Links) == 0 {
+		o.gen++
+		for u, cached := range o.cache {
+			if cached.State != LinkReady {
+				if cached.cancel != nil {
+					cached.cancel()
+					cached.cancel = nil
+				}
+				cached.lookingUp = false
+				delete(o.cache, u)
+			}
 		}
 	}
 	if !pending || s.client == nil {
@@ -222,12 +277,23 @@ func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
 		return
 	}
 	// Manual retries and delayed lookups share the same in-flight entry.
+	lookupCtx, cancel := context.WithCancel(ctx)
 	s.Omni.cache[l.URL] = l
 	l.lookingUp = true
+	l.cancel = cancel
 	go func() {
-		res, err := c.Lookup(ctx, l.URL)
+		res, err := c.Lookup(lookupCtx, l.URL)
+		if lookupCtx.Err() != nil {
+			return
+		}
 		s.postIf(ctx, func() {
+			if l.cancel == nil || lookupCtx.Err() != nil {
+				cancel()
+				return
+			}
+			cancel()
 			l.lookingUp = false
+			l.cancel = nil
 			switch {
 			case err == nil:
 				l.State, l.Lookup, l.Err, l.ErrCode = LinkReady, res, "", ""
@@ -305,7 +371,7 @@ func (s *Store) LookupOne(url string, then func(client.Lookup, error)) bool {
 }
 
 // LookupError shows the failure of the current dropped link.
-func (s *Store) LookupError(err error) { s.setNotice(err.Error(), true) }
+func (s *Store) LookupError(err error) { s.setNotice(Reason(err), true) }
 
 // ResourceFor is the record mark of what a preview names, with the
 // newest news; nil for none.
@@ -384,9 +450,11 @@ func (s *Store) Submit() {
 		}
 		switch {
 		case err != nil && res.Rejected == 0:
-			s.setNotice(err.Error(), true)
+			s.setNotice(Reason(err), true)
 		case res.Rejected == 0:
 			s.setNotice(batchNotice(res), false)
+		case res.Accepted == 0 && len(res.Results) == 1 && res.Results[0].Error != nil:
+			s.setNotice(FriendlyDownloadError(res.Results[0].Error.Message), true)
 		default:
 			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}
@@ -557,7 +625,7 @@ func (s *Store) FailPendingDirectSubmits(err error) {
 	pending := s.pendingDirectSubmits
 	s.pendingDirectSubmits = nil
 	if err != nil {
-		s.setNotice(err.Error(), true)
+		s.setNotice(Reason(err), true)
 	}
 	for _, req := range pending {
 		if req.then != nil {
@@ -570,11 +638,13 @@ func (s *Store) submitDirect(urls []string, then func(domain.BatchSubmitResponse
 	s.submit(urls, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
 		switch {
 		case err != nil && res.Accepted == 0 && res.Rejected == 0:
-			s.setNotice(err.Error(), true)
+			s.setNotice(Reason(err), true)
 		case res.Rejected == 0:
 			s.setNotice(batchNotice(res), false)
 		case res.AllDuplicates():
 			s.setNotice(locales.NotifyShareAlreadyQueuedTitle(), false)
+		case res.Accepted == 0 && len(res.Results) == 1 && res.Results[0].Error != nil:
+			s.setNotice(FriendlyDownloadError(res.Results[0].Error.Message), true)
 		default:
 			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}

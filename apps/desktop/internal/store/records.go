@@ -467,7 +467,7 @@ func (s *Store) recordAction(ref domain.ResourceRef, act func(*client.Client) er
 		err := act(c)
 		s.postIf(ctx, func() {
 			if err != nil {
-				s.setNotice(err.Error(), true)
+				s.setNotice(Reason(err), true)
 				return
 			}
 			if done != "" {
@@ -496,7 +496,7 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 		s.postIf(ctx, func() {
 			switch {
 			case err != nil:
-				s.setNotice(err.Error(), true)
+				s.setNotice(Reason(err), true)
 			case job != nil:
 				wasDone := false
 				if existing := s.Queue.Find(ref); existing != nil && existing.State == domain.RecordComplete {
