@@ -58,6 +58,10 @@ test('library album transfer excludes source account, hides URL/tabs, and reveal
 });
 
 test('library moves Uploaded into Upload modal footer with batch upload and 14-field edit', async ({ page }) => {
+  // The selected library account is still missing from the writable cloud list.
+  await page.route('**/api/v1/apple-library/status', (r) => r.fulfill({ json: {
+    accounts: [{ account_id: 'us', region: 'us', default: true, enabled: true, available: true, state: 'idle' }],
+  } }));
   let track = {
     cloud_id: 81, title: 'Sweet Escape', artist: 'sumimi', album: 'Single',
     album_artist: 'sumimi', genre: 'Anime', composer: 'Old', comment: '',
@@ -85,13 +89,15 @@ test('library moves Uploaded into Upload modal footer with batch upload and 14-f
     const body = r.request().postDataJSON();
     return r.fulfill({ json: { account_id: body.account_id, total: body.file_sha256.length, duplicates: [] } });
   });
-  let batchHit = false;
-  await page.route('**/api/v1/cloud-library/uploads/batch', (r) => {
-    batchHit = true;
+  let batchAccount;
+  await page.route('**/api/v1/cloud-library/uploads/batch', async (r) => {
+    const request = r.request();
+    const form = await new Response(request.postDataBuffer(), { headers: request.headers() }).formData();
+    batchAccount = form.get('account_id');
     return r.fulfill({ status: 202, json: { id: 'cj-b1', status: 'queued' } });
   });
 
-  await open(page, '#/library');
+  await open(page, '#/library?account=us');
   // Top bar only exposes "Upload to cloud"; "Uploaded" now lives in the upload modal's bottom-left footer.
   await expect(page.getByRole('button', { name: 'Uploaded', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Upload to cloud' }).click();
@@ -106,15 +112,23 @@ test('library moves Uploaded into Upload modal footer with batch upload and 14-f
   ]);
   await expect(upModal.getByText(/2 tracks · /)).toBeVisible();
 
+  const upload = upModal.getByRole('button', { name: 'Upload 2 tracks' });
+  const target = upModal.getByRole('combobox', { name: 'Target account' });
+  await expect(target).toHaveValue('us');
+  await expect(upload).toBeDisabled();
+  await target.selectOption('a1');
+  await expect(upload).toBeEnabled();
+
   // Clicking "Uploaded" in the upload modal footer switches to Uploaded tracks and Back returns with staged files intact.
   await upModal.getByRole('button', { name: 'Uploaded', exact: true }).click();
   const modal = page.getByRole('dialog', { name: 'Uploaded tracks' });
   await modal.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(upModal.getByText(/2 tracks · /)).toBeVisible();
 
-  await upModal.getByRole('button', { name: 'Upload 2 tracks' }).click();
+  await expect(target).toHaveValue('a1');
+  await upload.click();
   await expect(upModal).toBeHidden();
-  expect(batchHit).toBe(true);
+  expect(batchAccount).toBe('a1');
 
   // Reopen Upload modal -> Uploaded tracks for full 14-field partial PATCH edit & delete.
   await page.getByRole('button', { name: 'Upload to cloud' }).click();
