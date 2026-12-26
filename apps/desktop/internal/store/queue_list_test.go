@@ -1236,3 +1236,193 @@ func TestPausedPaginationStalePageDoesNotResurrectDoneRecord(t *testing.T) {
 		t.Fatalf("[R3] Done tab rows = %+v, want single p-101 record", doneRows)
 	}
 }
+
+func TestLoadRecordRunPausedWithFailedTracksMatchesCancelledRunAndRejectsStaleHistory(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 27, 1, 0, 0, 0, time.UTC)
+	ref := domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "123"}
+	pausedWithFailure := Record{
+		Ref: ref, Name: "Four Tracks", By: "Band", ResolvedAt: true, Paused: true, ActivityAt: now,
+		Rollup: domain.Rollup{State: domain.RecordPartial, TracksWanted: 4, TracksDone: 1, TracksFailed: 1},
+	}
+	realCancelled := domain.Job{
+		ID: "job-paused-real", Type: "album", Status: domain.JobCancelled,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "123", Title: "Four Tracks",
+		TotalItems: 4, CompletedItems: 1, FailedItems: 1, CancelledItems: 2,
+		Error: "paused", CreatedAt: now, UpdatedAt: now, FinishedAt: &now,
+	}
+	staleFailed := domain.Job{
+		ID: "job-old-failed", Type: "album", Status: domain.JobFailed,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "123", Title: "Four Tracks",
+		TotalItems: 4, CompletedItems: 1, FailedItems: 1,
+		Error: "old error", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
+	}
+	staleDone := domain.Job{
+		ID: "job-old-done", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "123", Title: "Four Tracks",
+		TotalItems: 1, CompletedItems: 1,
+		CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
+	}
+
+	t.Run("cached_cancelled_run_matches_paused_record_with_failed_track", func(t *testing.T) {
+		t.Parallel()
+		s := New(func(fn func()) { fn() }, nil)
+		s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{realCancelled}, StatusCounts: domain.JobStatusCounts{Cancelled: 1, Total: 1}})
+		var got *Job
+		s.LoadRecordRun(&pausedWithFailure, func(j *Job) { got = j })
+		if got == nil || got.ID != realCancelled.ID || got.RecordOnly {
+			t.Fatalf("LoadRecordRun(cached paused+failed) = %+v, want real job %q", got, realCancelled.ID)
+		}
+	})
+
+	t.Run("uncached_cancelled_run_reads_back_from_backend_even_when_stale_history_cached", func(t *testing.T) {
+		t.Parallel()
+		var listCalls int
+		var mu sync.Mutex
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/downloads":
+				if r.URL.Query().Get("resource_id") == "123" {
+					mu.Lock()
+					listCalls++
+					mu.Unlock()
+					_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{realCancelled}, Total: 1})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{staleFailed}, Total: 201})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+			}
+		}))
+		settle(func() bool { return s.Job(staleFailed.ID) != nil })
+
+		var got *Job
+		s.LoadRecordRun(&pausedWithFailure, func(j *Job) { got = j })
+		settle(func() bool { return got != nil })
+		if got.ID != realCancelled.ID || got.RecordOnly {
+			t.Fatalf("LoadRecordRun(stale cached + backend cancelled) = %+v, want real %q", got, realCancelled.ID)
+		}
+		mu.Lock()
+		calls := listCalls
+		mu.Unlock()
+		if calls != 1 {
+			t.Fatalf("backend read-back calls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("stale_history_never_hijacks_paused_or_failed_record", func(t *testing.T) {
+		t.Parallel()
+		// Backend only has stale JobFailed / JobCompleted for a paused record -> must fall back to synthetic record, NOT hijack.
+		for _, stale := range []domain.Job{staleFailed, staleDone} {
+			stale := stale
+			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v1/downloads" && r.URL.Query().Get("resource_id") == "123" {
+					_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{stale}, Total: 1})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(client.DownloadList{})
+			}))
+			settle(func() bool { return s.snapshotIn })
+			var got *Job
+			s.LoadRecordRun(&pausedWithFailure, func(j *Job) { got = j })
+			settle(func() bool { return got != nil })
+			if !got.RecordOnly || got.ID != "record:album:123" || got.Status != domain.JobCancelled {
+				t.Fatalf("paused record with only stale %v returned %+v, want synthetic cancelled record:album:123", stale.Status, got)
+			}
+			if s.Job(stale.ID) != nil {
+				t.Fatalf("unmatched stale %v run %q polluted s.byID", stale.Status, stale.ID)
+			}
+		}
+
+		// Non-paused failed record must still reject stale JobCancelled and JobCompleted.
+		unpausedFailed := pausedWithFailure
+		unpausedFailed.Paused = false
+		for _, stale := range []domain.Job{realCancelled, staleDone} {
+			s := New(func(fn func()) { fn() }, nil)
+			s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{stale}})
+			var got *Job
+			s.LoadRecordRun(&unpausedFailed, func(j *Job) { got = j })
+			if got == nil || !got.RecordOnly || got.ID != "record:album:123" || got.Status != domain.JobFailed {
+				t.Fatalf("unpaused failed record with stale %v returned %+v, want synthetic failed record:album:123", stale.Status, got)
+			}
+		}
+	})
+}
+
+func TestLoadRunFetchesOlderStationByIDAndHandles404AndDeletion(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 27, 1, 0, 0, 0, time.UTC)
+	oldStation := domain.Job{
+		ID: "st-old-205", Type: "station", Status: domain.JobFailed,
+		Title: "Night Drive Radio", Storefront: "jp",
+		TotalItems: 5, CompletedItems: 1, FailedItems: 1,
+		Error: "stream expired", CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
+	}
+	missingStation := domain.Job{
+		ID: "st-gone-206", Type: "station", Status: domain.JobFailed,
+		Title: "Deleted Radio", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
+	}
+
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/downloads" && r.URL.Query().Get("resource_kind") == "none":
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Downloads: []domain.Job{oldStation, missingStation}, Total: 2})
+		case r.URL.Path == "/api/v1/downloads":
+			_ = json.NewEncoder(w).Encode(client.DownloadList{Total: 250, StatusCounts: domain.JobStatusCounts{Failed: 2, Total: 250}})
+		case r.URL.Path == "/api/v1/downloads/"+oldStation.ID:
+			_ = json.NewEncoder(w).Encode(client.DownloadDetail{
+				Job: oldStation,
+				Items: []domain.JobItem{
+					{ID: "st-item-1", JobID: oldStation.ID, Index: 1, Title: "Track A", Status: domain.ItemFailed, Error: "stream expired"},
+				},
+				EventCursor: 42,
+			})
+		case r.URL.Path == "/api/v1/downloads/"+missingStation.ID:
+			http.NotFound(w, r)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	}))
+	s.OpenQueue(TabFailed)
+	settle(func() bool {
+		return s.Queue.FindRun(oldStation.ID) != nil && s.Queue.FindRun(missingStation.ID) != nil
+	})
+	if s.Job(oldStation.ID) != nil {
+		t.Fatalf("expected %q outside feed snapshot before LoadRun", oldStation.ID)
+	}
+
+	var got *Job
+	var called bool
+	s.LoadRun(oldStation.ID, func(j *Job) {
+		got = j
+		called = true
+	})
+	settle(func() bool { return called })
+	if got == nil || got.ID != oldStation.ID || len(got.Items) != 1 || got.Items[0].Error != "stream expired" {
+		t.Fatalf("LoadRun(%q) = %+v, want loaded station with error item", oldStation.ID, got)
+	}
+	if s.Job(oldStation.ID) == nil {
+		t.Fatalf("LoadRun(%q) did not populate s.byID", oldStation.ID)
+	}
+
+	// 404 removes the stale station row from the queue and sets a notice.
+	var got404 *Job
+	var called404 bool
+	s.LoadRun(missingStation.ID, func(j *Job) {
+		got404 = j
+		called404 = true
+	})
+	settle(func() bool { return called404 })
+	if got404 != nil {
+		t.Fatalf("LoadRun(404) = %+v, want nil", got404)
+	}
+	if s.Queue.FindRun(missingStation.ID) != nil {
+		t.Fatalf("404 station %q remained in Queue.FindRun", missingStation.ID)
+	}
+	if !s.Notice.Error || s.Notice.Text == "" {
+		t.Fatalf("404 LoadRun did not set error notice: %+v", s.Notice)
+	}
+}

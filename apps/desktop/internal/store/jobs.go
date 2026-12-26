@@ -1205,16 +1205,22 @@ func (s *Store) acceptJobSince(j domain.Job, sinceDelSeq uint64) (*Job, bool) {
 // start or for an older job outside the snapshot window). Returns false without
 // calling then if the store has no client yet.
 func (s *Store) LoadJob(id string, then func(found bool)) bool {
-	if id == "" {
+	return s.loadJob(id, func(j *Job, _ error) {
 		if then != nil {
-			then(false)
+			then(j != nil)
 		}
+	})
+}
+
+// loadJob gives route and queue callers the same snapshot and epoch checks.
+// Only the queue owns paginated rows and reports a failed fetch to the user.
+func (s *Store) loadJob(id string, then func(*Job, error)) bool {
+	if id == "" || s.isJobDeleted(id) {
+		then(nil, nil)
 		return true
 	}
-	if s.byID[id] != nil {
-		if then != nil {
-			then(true)
-		}
+	if j := s.Job(id); j != nil {
+		then(j, nil)
 		return true
 	}
 	if s.client == nil || s.ctx == nil {
@@ -1224,25 +1230,16 @@ func (s *Store) LoadJob(id string, then func(found bool)) bool {
 	go func() {
 		d, err := c.Download(ctx, id)
 		s.post(func() {
-			if ctx.Err() != nil || s.dbEpoch != epoch {
-				// Old DB or connection was replaced: never apply stale job data,
-				// but still settle the caller's pending async route state.
-				if then != nil {
-					s.runObserved(func() { then(false) })
-				}
-				return
-			}
 			s.runObserved(func() {
-				if err != nil || d.Job.ID == "" {
-					if then != nil {
-						then(s.byID[id] != nil)
-					}
+				// Always settle a pending route, even after the DB or connection changes.
+				if ctx.Err() != nil || s.dbEpoch != epoch {
+					then(nil, nil)
 					return
 				}
-				s.applyDetailFrom(id, d, snapSeq)
-				if then != nil {
-					then(s.byID[id] != nil)
+				if err == nil && d.Job.ID == id {
+					s.applyDetailFrom(id, d, snapSeq)
 				}
+				then(s.Job(id), err)
 			})
 		})
 	}()

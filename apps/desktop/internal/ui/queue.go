@@ -2101,8 +2101,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 	}
 	row.OnClick(func() {
 		a.rememberDetailReturn(row, row.FocusVisible())
-		a.openingFrom("row:" + jobID)
-		a.OpenJob(jobID)
+		a.showDetails(nil, curJob(), "row:"+jobID)
 	})
 	menu := func(m *ui.Menu) { a.jobMenu(m, curJob()) }
 	row.ContextMenu(menu)

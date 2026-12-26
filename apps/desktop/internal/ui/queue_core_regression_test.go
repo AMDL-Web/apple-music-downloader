@@ -701,3 +701,190 @@ func TestAllQueueRowStatesUniformlyOpenJobDetailWithAlbumJump(t *testing.T) {
 		}
 	}
 }
+
+func TestPausedRowWithFailedTrackOpensRealCancelledJobWithErrorLogs(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Date(2026, 12, 27, 1, 0, 0, 0, time.UTC)
+	const (
+		albumID = "123"
+		jobID   = "job-paused-123"
+	)
+	realJob := domain.Job{
+		ID: jobID, Type: "album", Status: domain.JobCancelled,
+		ResourceKind: domain.ResourceAlbum, ResourceID: albumID,
+		Title: "Paused With Error", ArtistName: "Band",
+		TotalItems: 4, CompletedItems: 1, FailedItems: 1, CancelledItems: 2,
+		Error: "paused", CreatedAt: now, UpdatedAt: now, FinishedAt: &now,
+	}
+	realItems := []domain.JobItem{
+		{ID: "it-1", JobID: jobID, Index: 1, Title: "Track One", Status: domain.ItemCompleted},
+		{ID: "it-2", JobID: jobID, Index: 2, Title: "Track Two", Status: domain.ItemFailed, Error: "drm license timeout"},
+		{ID: "it-3", JobID: jobID, Index: 3, Title: "Track Three", Status: domain.ItemCancelled},
+		{ID: "it-4", JobID: jobID, Index: 4, Title: "Track Four", Status: domain.ItemCancelled},
+	}
+
+	a, run := queueRegApp(t, func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads" && r.URL.Query().Get("resource_id") == albumID:
+			testkit.Reply(w, http.StatusOK, client.DownloadList{Downloads: []domain.Job{realJob}, Total: 1})
+			return true
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/"+jobID:
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{Job: realJob, Items: realItems, EventCursor: 10})
+			return true
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/"+jobID+"/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, "event: detail\ndata: {\"job\":{\"id\":%q,\"type\":\"album\",\"status\":\"cancelled\",\"resource_kind\":\"album\",\"resource_id\":%q,\"title\":\"Paused With Error\",\"artist_name\":\"Band\",\"total_items\":4,\"completed_items\":1,\"failed_items\":1,\"cancelled_items\":2,\"error\":\"paused\"},\"items\":[{\"id\":\"it-1\",\"job_id\":%q,\"index\":1,\"title\":\"Track One\",\"status\":\"completed\"},{\"id\":\"it-2\",\"job_id\":%q,\"index\":2,\"title\":\"Track Two\",\"status\":\"failed\",\"error\":\"drm license timeout\"},{\"id\":\"it-3\",\"job_id\":%q,\"index\":3,\"title\":\"Track Three\",\"status\":\"cancelled\"},{\"id\":\"it-4\",\"job_id\":%q,\"index\":4,\"title\":\"Track Four\",\"status\":\"cancelled\"}],\"event_cursor\":10}\n\n", jobID, albumID, jobID, jobID, jobID, jobID)
+			_, _ = fmt.Fprintf(w, "id: 9\nevent: item_failed\ndata: {\"id\":9,\"job_id\":%q,\"type\":\"item_failed\",\"message\":\"drm license timeout\"}\n\n", jobID)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+			return true
+		}
+		return false
+	})
+
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabActive)
+	// Seed paused record with 4 tracks: 1 done, 1 failed -> TracksFailed=1, Paused=true.
+	// Real cancelled job is NOT in the recent snapshot so read-back is exercised too.
+	a.Store.SeedQueue([]store.Record{{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: albumID},
+		Name:       "Paused With Error",
+		By:         "Band",
+		ResolvedAt: true,
+		Paused:     true,
+		ActivityAt: now,
+		Rollup:     domain.Rollup{State: domain.RecordPartial, TracksWanted: 4, TracksDone: 1, TracksFailed: 1},
+	}})
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Paused With Error"); err != nil {
+		t.Fatalf("click paused row: %v in %q", err, tt.Texts())
+	}
+	run(func() bool {
+		j := a.Store.Detail()
+		return a.Screen == ScreenAlbum && j != nil && j.ID == jobID && len(j.Items) == 4 && len(j.Activity) > 0
+	})
+	a.Sync()
+	tt.Frame()
+
+	got := a.Store.Detail()
+	if got == nil || got.ID != jobID || got.RecordOnly {
+		t.Fatalf("paused row opened %+v, want real job %q (not record:album:123)", got, jobID)
+	}
+	if !tt.HasText("drm license timeout") {
+		t.Fatalf("real cancelled job detail lost track error log: %q", tt.Texts())
+	}
+}
+
+func TestOlderFailedStationOutsideSnapshotOpensDetailOnClickAndMenu(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Date(2026, 12, 27, 1, 0, 0, 0, time.UTC)
+	finishedAt := now.Add(-2 * time.Hour)
+	oldStation := domain.Job{
+		ID: "st-old-201", Type: "station", Status: domain.JobFailed,
+		Title: "Midnight Synth Radio", Storefront: "jp",
+		TotalItems: 8, CompletedItems: 2, FailedItems: 1,
+		Error: "station stream expired", CreatedAt: finishedAt, UpdatedAt: finishedAt, FinishedAt: &finishedAt,
+	}
+	stationItems := []domain.JobItem{
+		{ID: "st-it-1", JobID: oldStation.ID, Index: 1, Title: "Neon Drift", Status: domain.ItemCompleted},
+		{ID: "st-it-2", JobID: oldStation.ID, Index: 2, Title: "Broken Signal", Status: domain.ItemFailed, Error: "station stream expired"},
+	}
+
+	var detailCalls int
+	var mu sync.Mutex
+	a, run := queueRegApp(t, func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
+			if r.URL.Query().Get("resource_kind") == "none" {
+				st := r.URL.Query().Get("status")
+				if st == "" || strings.Contains(st, string(domain.JobFailed)) {
+					testkit.Reply(w, http.StatusOK, client.DownloadList{Downloads: []domain.Job{oldStation}, Total: 1})
+					return true
+				}
+			}
+			// Main 200-job feed snapshot does NOT contain oldStation.
+			testkit.Reply(w, http.StatusOK, client.DownloadList{Total: 250, StatusCounts: domain.JobStatusCounts{Failed: 1, Total: 250}})
+			return true
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/"+oldStation.ID:
+			mu.Lock()
+			detailCalls++
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, client.DownloadDetail{Job: oldStation, Items: stationItems, EventCursor: 50})
+			return true
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/"+oldStation.ID+"/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, "event: detail\ndata: {\"job\":{\"id\":%q,\"type\":\"station\",\"status\":\"failed\",\"title\":\"Midnight Synth Radio\",\"storefront\":\"jp\",\"total_items\":8,\"completed_items\":2,\"failed_items\":1,\"error\":\"station stream expired\"},\"items\":[{\"id\":\"st-it-1\",\"job_id\":%q,\"index\":1,\"title\":\"Neon Drift\",\"status\":\"completed\"},{\"id\":\"st-it-2\",\"job_id\":%q,\"index\":2,\"title\":\"Broken Signal\",\"status\":\"failed\",\"error\":\"station stream expired\"}],\"event_cursor\":50}\n\n", oldStation.ID, oldStation.ID, oldStation.ID)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+			return true
+		}
+		return false
+	})
+
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabFailed)
+	a.Store.OpenQueue(store.TabFailed)
+	run(func() bool { return a.Store.Queue.FindRun(oldStation.ID) != nil })
+	a.Sync()
+
+	if a.Store.Job(oldStation.ID) != nil {
+		t.Fatalf("precondition violated: %q should be outside the 200-job snapshot", oldStation.ID)
+	}
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	// 1. Clicking the station history row loads detail by job ID and opens Job Detail.
+	if err := tt.Click("Midnight Synth Radio"); err != nil {
+		t.Fatalf("click older failed station row: %v in %q", err, tt.Texts())
+	}
+	run(func() bool {
+		return a.Screen == ScreenAlbum && a.Store.DetailID == oldStation.ID && a.Store.Detail() != nil
+	})
+	a.Sync()
+	tt.Frame()
+	if a.Screen != ScreenAlbum || a.Store.DetailID != oldStation.ID || a.Store.Detail() == nil {
+		t.Fatalf("clicking older station row failed: screen=%v detailID=%q detail=%v", a.Screen, a.Store.DetailID, a.Store.Detail())
+	}
+	if !tt.HasText("Midnight Synth Radio") || !tt.HasText("station stream expired") {
+		t.Fatalf("station detail missing title/error: %q", tt.Texts())
+	}
+
+	// 2. Return to Queue, evict oldStation back out of the snapshot, and verify context menu "Show details".
+	a.Back()
+	a.Store.ApplySnapshot(client.DownloadList{Total: 250, StatusCounts: domain.JobStatusCounts{Failed: 1, Total: 250}})
+	a.Sync()
+	tt.Frame()
+	if a.Store.Job(oldStation.ID) != nil {
+		t.Fatalf("expected %q evicted from snapshot before menu check", oldStation.ID)
+	}
+	openRowMenuItem(t, tt, "Midnight Synth Radio", locales.RecordMenuShowDetails())
+	run(func() bool {
+		return a.Screen == ScreenAlbum && a.Store.DetailID == oldStation.ID && a.Store.Detail() != nil
+	})
+	a.Sync()
+	tt.Frame()
+	if a.Screen != ScreenAlbum || a.Store.DetailID != oldStation.ID || a.Store.Detail() == nil {
+		t.Fatalf("menu Show details on older station failed: screen=%v detailID=%q detail=%v", a.Screen, a.Store.DetailID, a.Store.Detail())
+	}
+	mu.Lock()
+	gotDetailCalls := detailCalls
+	mu.Unlock()
+	if gotDetailCalls < 2 {
+		t.Fatalf("expected GET /downloads/%s on both click and menu open, got %d calls", oldStation.ID, gotDetailCalls)
+	}
+}
