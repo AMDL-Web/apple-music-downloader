@@ -12,19 +12,21 @@ import (
 )
 
 // lyricForcePrebakedForTest lets deterministic CPU unit tests exercise the
-// Wasm pre-baked Gaussian shaders even when paint.Accelerated() is false or on
-// non-js hosts. Zero in production.
-var lyricForcePrebakedForTest bool
-
-func usePrebakedLyricBlur() bool {
-	return runtime.GOOS == "js" || lyricForcePrebakedForTest
-}
-
-func useNativeLyricBlur() bool {
-	return runtime.GOOS != "js" && !lyricForcePrebakedForTest
-}
+// Wasm pre-baked Gaussian shaders even when paint.Accelerated() is false on
+// js/wasm. lyricForceCPUFallbackForTest lets tests verify the crisp fallback
+// path on desktop hosts. Both are zero in production.
+var (
+	lyricForcePrebakedForTest    bool
+	lyricForceCPUFallbackForTest bool
+)
 
 func usePrebakedLyricShader(paint *ui.Painter) bool {
+	if lyricForceCPUFallbackForTest {
+		return false
+	}
+	if runtime.GOOS != "js" {
+		return true
+	}
 	return paint.Accelerated() || lyricForcePrebakedForTest
 }
 
@@ -148,14 +150,35 @@ type lyricBlurPyramid struct {
 
 // lyricRowBlur keeps independent pre-baked Gaussian pyramids for the main lyric
 // line and optional secondary line (pronunciation/translation) of inactive rows
-// on Wasm. Separating the pyramids ensures toggling translation/pronunciation
-// never invalidates the main line cache and lets non-active secondary lines
-// fade in smoothly across the 300ms transition with zero per-frame rebakes.
-// The single active row's sung-syllable halo stays on native Element.Blur so
-// sharp glyphs are clipped before blurring for an exact letter-hugging glow.
+// on Desktop and Wasm. Separating the pyramids ensures toggling translation or
+// pronunciation never invalidates the main line cache and lets non-active
+// secondary lines fade in smoothly across the 300ms transition with zero
+// per-frame rebakes. The single active row's sung-syllable halo stays on native
+// Element.Blur so sharp glyphs are clipped before blurring for an exact
+// letter-hugging glow.
 type lyricRowBlur struct {
 	main  lyricBlurPyramid
 	extra lyricBlurPyramid
+}
+
+func (py *lyricBlurPyramid) release() {
+	py.key = lyricBlurKey{}
+	py.sharp = nil
+	py.blur1 = nil
+	py.blur2 = nil
+	py.blur3 = nil
+	py.blendVals = nil
+}
+
+// release drops all retained GPU canvas references immediately when a row
+// unmounts (scrolled out of viewport, track switch, or lyrics pane closed) so
+// MyGo's renderer sweep can reclaim VRAM without waiting for closure GC.
+func (rb *lyricRowBlur) release() {
+	if rb == nil {
+		return
+	}
+	rb.main.release()
+	rb.extra.release()
 }
 
 func lyricBlurSigmas(font float32) (sigma1, sigma2, sigma3 float32) {

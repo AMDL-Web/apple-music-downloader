@@ -7,6 +7,10 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
+
+	"amdl/apps/desktop/internal/mode"
+	"amdl/internal/client"
+	"amdl/internal/themes"
 )
 
 // A view opened before the GPU is ready can switch from the CPU mask
@@ -193,5 +197,51 @@ func TestSolidScrollEdgeFadeUpdatesOnThemeSwitch(t *testing.T) {
 	darkAgain := testImage(t, tt).RGBAAt(50, 0)
 	if darkAgain.R > 40 || darkAgain.G > 40 || darkAgain.B > 50 {
 		t.Fatalf("expected dark ground after switching back, got %v", darkAgain)
+	}
+}
+
+// Regression test: on Album Glass / wallpaper themes, scrollPane must use
+// zero-FBO 28-DIP wallpaper edge strips instead of wrapping the entire
+// ScrollView in wallpaperGlass.Effect, preserving MyGo copyMoved reuse and
+// keeping per-scroll offscreen FBO layers at zero.
+func TestAlbumGlassScrollRestoresCopyMovedAndZeroFBO(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Standalone
+	a, act := newTestApp(prefs)
+	a.Act = applyingActions{fakeActions: act, app: a}
+	a.Theme = "dark"
+	a.EdgeFades = true
+	a.Store.Conn.Phase = client.Live
+	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	a.Store.Loaded = true
+	a.SyncStore()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.SetDark(true)
+	a.Go(ScreenSettings)
+	for range 20 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	// Prime scrolling so top and bottom edge fade bands are active.
+	tt.Scroll(ui.Point{X: 800, Y: 450}, 0, 120)
+	tt.Frame()
+	tt.Frame()
+
+	before := tt.Stats()
+	for range 6 {
+		tt.Scroll(ui.Point{X: 800, Y: 450}, 0, 20)
+		tt.Frame()
+	}
+	after := tt.Stats()
+	if moved := after.Moved - before.Moved; moved <= 0 {
+		t.Fatalf("expected Album Glass Settings scroll to hit copyMoved (Moved > 0), got Moved=%d Painted=%d Layers=%d",
+			moved, after.Painted-before.Painted, after.Layers-before.Layers)
+	}
+	if layers := after.Layers - before.Layers; layers != 0 {
+		t.Fatalf("expected 0 offscreen scroll FBO layers on Album Glass Settings scroll, got Layers=%d", layers)
 	}
 }
