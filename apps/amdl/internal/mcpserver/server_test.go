@@ -887,3 +887,91 @@ func TestRuleLibraryToolsAndBundle(t *testing.T) {
 		t.Fatalf("preview_rules_library: %v", out)
 	}
 }
+
+func TestEveryToolInputSchemaIsValidJSONSchema(t *testing.T) {
+	t.Parallel()
+	var walk func(path string, node any)
+	walk = func(path string, node any) {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		if tv, ok := m["type"]; ok {
+			switch typ := tv.(type) {
+			case string:
+				if typ == "" {
+					t.Errorf("%s.type is empty", path)
+				}
+			case []any:
+				if len(typ) == 0 {
+					t.Errorf("%s.type is empty array", path)
+				}
+			default:
+				t.Errorf("%s.type = %T (%v), want string", path, tv, tv)
+			}
+		}
+		for _, k := range []string{"description", "format"} {
+			if v, ok := m[k]; ok {
+				if _, ok := v.(string); !ok {
+					t.Errorf("%s.%s = %T (%v), want string", path, k, v, v)
+				}
+			}
+		}
+		if items, ok := m["items"]; ok {
+			im, ok := items.(map[string]any)
+			if !ok || len(im) == 0 {
+				t.Errorf("%s.items = %T (%v), want non-empty object", path, items, items)
+			} else {
+				walk(path+".items", im)
+			}
+		}
+		if anyOf, ok := m["anyOf"]; ok {
+			list, ok := anyOf.([]any)
+			if !ok || len(list) == 0 {
+				t.Errorf("%s.anyOf = %T (%v), want non-empty array", path, anyOf, anyOf)
+			} else {
+				for i, sub := range list {
+					sm, ok := sub.(map[string]any)
+					if !ok || len(sm) == 0 {
+						t.Errorf("%s.anyOf[%d] = %T (%v), want non-empty object", path, i, sub, sub)
+					} else {
+						walk(fmt.Sprintf("%s.anyOf[%d]", path, i), sm)
+					}
+				}
+			}
+		}
+		if props, ok := m["properties"].(map[string]any); ok {
+			for k, v := range props {
+				walk(path+".properties."+k, v)
+			}
+		}
+		if ap, ok := m["additionalProperties"].(map[string]any); ok {
+			walk(path+".additionalProperties", ap)
+		}
+	}
+	for _, c := range capability.All {
+		if c.Tool == "" {
+			continue
+		}
+		tl := tool(c)
+		walk(c.Tool, tl.InputSchema)
+	}
+}
+
+func TestCLIMCPSafetyTiersAndSkillCountMatchCapability(t *testing.T) {
+	t.Parallel()
+	mcpCount := 0
+	for _, c := range capability.All {
+		if c.Tool == "" {
+			continue
+		}
+		mcpCount++
+		if got := effectiveSafety(c); got != c.Safety {
+			t.Errorf("%s (%s): MCP effectiveSafety = %s, capability.Safety = %s", c.Tool, c.Command, got, c.Safety)
+		}
+	}
+	wantPhrase := fmt.Sprintf("all %d capabilities", mcpCount)
+	if !strings.Contains(skill.Text, wantPhrase) {
+		t.Errorf("SKILL.md does not mention %q", wantPhrase)
+	}
+}

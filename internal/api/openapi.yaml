@@ -7386,6 +7386,7 @@ components:
       properties:
         ids:
           type: array
+          description: Ordered list containing every configured rule id exactly once.
           items:
             type: string
     RuleShowWhen:
@@ -7716,7 +7717,7 @@ components:
         include_pending:
           type: boolean
           default: true
-          description: Also drop pending adds waiting for catalog resolution.
+          description: Drop pending adds waiting for catalog resolution (default true; pass false to keep them).
     ClearQueueResponse:
       type: object
       required: [cancelled_runs, paused_records, removed_records, removed_pending, skipped_running]

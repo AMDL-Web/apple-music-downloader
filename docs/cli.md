@@ -345,8 +345,7 @@ all capabilities in `internal/capability#All`:
   `clear_downloads`, `reset_resource`, `delete_resource`, `delete_library_pending`,
   `delete_cloud_library_tracks`, `delete_cloud_library_job`,
   `reset_library_sync`, `delete_account`, `set_config`, `delete_hook`, `delete_rule`, `run_migration`;
-  `set_config`, `cancel_job`, and `run_migration` count as destructive too,
-  `apps/amdl/internal/mcpserver#alsoDestructive`).
+  all share `internal/capability#Destructive` across CLI and MCP).
 
 The server enforces safety tiers on every call: invoking a capability through the wrong
 caller fails with `wrong_safety_tier` (naming `details.expected_caller`), and an unknown

@@ -301,13 +301,7 @@ func (r *registry) callTier(tier capability.Safety) runner {
 }
 
 func effectiveSafety(c capability.Capability) capability.Safety {
-	if c.Safety == capability.Read {
-		return capability.Read
-	}
-	if c.Safety == capability.Destructive || alsoDestructive[c.Tool] {
-		return capability.Destructive
-	}
-	return capability.Write
+	return c.Safety
 }
 
 func callerFor(s capability.Safety) string {
@@ -529,12 +523,6 @@ var idempotent = map[string]bool{
 	"reorder_rules": true, "delete_rule": true,
 	"cancel_migration": true, "dismiss_migration": true,
 }
-
-// alsoDestructive are changing tools marked destructive although their CLI
-// command needs no --yes: set_config replaces settings, cancel_job throws
-// away a job's unfinished work, and run_migration rewrites or converts audio
-// files on disk, so a client should confirm them.
-var alsoDestructive = map[string]bool{"set_config": true, "cancel_job": true, "run_migration": true}
 
 func ptr[T any](v T) *T { return &v }
 

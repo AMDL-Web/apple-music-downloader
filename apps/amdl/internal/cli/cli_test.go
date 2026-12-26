@@ -216,3 +216,53 @@ func TestFieldsKeepOnlyTheNamedKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestClearQueueHelpShowsIncludePendingDefaultTrue(t *testing.T) {
+	r := run(t, nil, "", "jobs", "clear-queue", "--help")
+	if r.code != 0 {
+		t.Fatalf("help exit %d: %s", r.code, r.stderr)
+	}
+	for _, line := range strings.Split(r.stdout, "\n") {
+		if strings.Contains(line, "--include-pending") {
+			lower := strings.ToLower(line)
+			if !strings.Contains(lower, "default") || !strings.Contains(lower, "true") || strings.Contains(lower, "also drop") {
+				t.Fatalf("--include-pending help line misleading: %q", line)
+			}
+			return
+		}
+	}
+	t.Fatalf("--include-pending missing from help:\n%s", r.stdout)
+}
+
+func TestHelpDoesNotTruncateAbbreviationsOrLeadWithSemicolon(t *testing.T) {
+	for _, c := range commands() {
+		r := run(t, nil, "", append(strings.Fields(c.Command), "--help")...)
+		if r.code != 0 {
+			t.Fatalf("amdl %s --help exit %d: %s", c.Command, r.code, r.stderr)
+		}
+		for _, line := range strings.Split(r.stdout, "\n") {
+			for _, bad := range []string{"(e.g", "(i.e", "(feat"} {
+				if strings.HasSuffix(strings.TrimSpace(line), bad) {
+					t.Errorf("amdl %s --help truncated abbreviation: %q", c.Command, line)
+				}
+			}
+			if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "-") {
+				fields := strings.Fields(trimmed)
+				if len(fields) >= 2 && strings.HasPrefix(fields[1], ";") {
+					t.Errorf("amdl %s --help flag has leading semicolon: %q", c.Command, line)
+				}
+			}
+		}
+	}
+}
+
+func TestMigrateRunRequiresYesConfirmation(t *testing.T) {
+	r := run(t, nil, "", "migrate", "run", "alac-to-flac-v1", "--scope", "db")
+	if r.code != exitConfirm || errorCode(t, r.stderr) != "confirmation_required" {
+		t.Fatalf("migrate run without --yes: %+v", r)
+	}
+	rWait := run(t, nil, "", "migrate", "run", "alac-to-flac-v1", "--scope", "db", "--wait")
+	if rWait.code != exitConfirm || errorCode(t, rWait.stderr) != "confirmation_required" {
+		t.Fatalf("migrate run --wait without --yes: %+v", rWait)
+	}
+}
