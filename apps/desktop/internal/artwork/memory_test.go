@@ -11,12 +11,14 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+	"weak"
 
 	"amdl/apps/desktop/internal/testkit"
 	"github.com/egoist/mygo/style"
@@ -527,5 +529,155 @@ func TestGetOnReleasedEntryTriggersAsyncReload(t *testing.T) {
 	img := testkit.RenderImage(t, tt)
 	if img.RGBAAt(64, 20).R < 200 || img.RGBAAt(64, 100).B < 200 {
 		t.Fatalf("Get->Hold reload rendered blank: top=%v bottom=%v", img.RGBAAt(64, 20), img.RGBAAt(64, 100))
+	}
+}
+
+func TestSweepDuringSignedUploadDecodeAndJoinIsRaceFree(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	small := photo(t, 128)
+	big := photo(t, 1200)
+
+	t.Run("sweep while second signed upload is decoding", func(t *testing.T) {
+		w := newWindow(t, memLink{http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/a" {
+				_, _ = rw.Write(small)
+				return
+			}
+			_, _ = rw.Write(big)
+		})})
+		c := w.c
+		defer c.Pause()
+
+		_, relA := c.Hold(cdnURL+"/a?X-Amz-Signature=foo", 128)
+		for c.running != 0 {
+			(<-w.posted)()
+		}
+		relA()
+
+		w.clock = w.clock.Add(shownLately + time.Second)
+		_, relB := c.Hold(cdnURL+"/b?X-Amz-Signature=bar", 1200)
+		defer relB()
+
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			c.uploads.mu.Lock()
+			n := len(c.uploads.recent)
+			c.uploads.mu.Unlock()
+			if n == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for second upload record, got n=%d", n)
+			}
+			runtime.Gosched()
+		}
+		c.sweep(w.clock)
+		for c.running != 0 {
+			(<-w.posted)()
+		}
+	})
+
+	t.Run("sweep after signed upload joins intercepts released bitmap", func(t *testing.T) {
+		w := newWindow(t, memLink{http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			_, _ = rw.Write(small)
+		})})
+		c := w.c.WithDisk(t.TempDir())
+		defer c.Pause()
+
+		sigA, relA := c.Hold(cdnURL+"/a?X-Amz-Signature=foo", 128)
+		for c.running != 0 {
+			(<-w.posted)()
+		}
+		old := sigA.Peek()
+		relA()
+
+		w.clock = w.clock.Add(shownLately + time.Second)
+		sigB, relB := c.Hold(cdnURL+"/b?X-Amz-Signature=bar", 128)
+		defer relB()
+
+		deadline := time.Now().Add(5 * time.Second)
+		for len(w.posted) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for joined upload completion")
+			}
+			runtime.Gosched()
+		}
+		// Release A's pixels before B's posted completion runs on the UI thread.
+		c.sweep(w.clock)
+		for c.running != 0 {
+			(<-w.posted)()
+		}
+		if sigB.Peek() == nil || sigB.Peek() == old {
+			t.Fatalf("in-flight upload join published released bitmap: got=%p old=%p", sigB.Peek(), old)
+		}
+	})
+}
+
+func TestWeakPreviewDoesNotReuseReleasedBitmap(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	raw := exifRotatedJPEG(t, 256, 256)
+	w := newWindow(t, memLink{http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		_, _ = rw.Write(raw)
+	})})
+	c := w.c
+	defer c.Pause()
+
+	a := cdnURL + "/weak-a?X-Amz-Signature=a"
+	b := cdnURL + "/weak-b?X-Amz-Signature=b"
+	sigA, relA := c.Hold(a, 256)
+	for c.running != 0 {
+		(<-w.posted)()
+	}
+	bm := sigA.Peek().(*ui.Bitmap)
+	sigB, relB := c.Hold(b, 256)
+	for c.running != 0 {
+		(<-w.posted)()
+	}
+	if sigB.Peek() != bm {
+		t.Fatal("expected identical signed uploads to share bitmap")
+	}
+
+	// Simulate Wasm preview storing weak full reference to bm when A is evicted,
+	// while B later releases bm's pixels and raw bytes are evicted.
+	thumb := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 128, 128)))
+	c.previews.put(keyOf(a), thumb)
+	relA()
+	c.previews.images[keyOf(a)] = preview{thumb: thumb, full: weak.Make(bm), loaded: 256}
+	delete(c.entries, coverKey{keyOf(a), 0})
+	c.refs[bm] = 1
+
+	relB()
+	w.clock = w.clock.Add(shownLately + time.Second)
+	c.sweep(w.clock)
+	if !c.isBitmapReleased(bm) {
+		t.Fatal("expected shared bitmap pixels released after B swept")
+	}
+	for i := range rawMaxEntries {
+		c.putRaw(fmt.Sprintf("%s/evict-%d", cdnURL, i), 64, []byte{1})
+	}
+	if _, ok := c.PeekBytes(b); ok {
+		t.Fatal("expected raw bytes evicted")
+	}
+
+	revisit, relRevisit := c.Hold(a, 256)
+	defer relRevisit()
+	if revisit.Peek() == bm || c.running == 0 {
+		t.Fatalf("weak preview reused released bitmap: same=%v running=%d", revisit.Peek() == bm, c.running)
+	}
+	for c.running != 0 {
+		(<-w.posted)()
+	}
+	tt := ui.NewTester(func() {
+		ui.Image(revisit).Fit(ui.Contain).Style(style.Width(128), style.Height(128))
+	}, 128, 128)
+	defer tt.Close()
+	tt.Frame()
+	img := testkit.RenderImage(t, tt)
+	if img.RGBAAt(64, 20).R < 200 || img.RGBAAt(64, 100).B < 200 {
+		t.Fatalf("reloaded cover after weak preview skip rendered blank: top=%v bottom=%v", img.RGBAAt(64, 20), img.RGBAAt(64, 100))
 	}
 }

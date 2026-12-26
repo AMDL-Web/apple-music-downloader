@@ -356,7 +356,7 @@ func (c *Cache) request(key coverKey, px int, now time.Time) *entry {
 	if e == nil {
 		e = &entry{}
 		c.entries[key] = e
-		if img, loaded := c.previews.ready(key.template, px); img != nil {
+		if img, loaded := c.previews.ready(key.template, px); img != nil && !c.isBitmapReleased(img) {
 			e.img, e.bytes, e.loaded = img, decodedBytes(img), loaded
 			c.retainCover(img)
 			c.PeekBytes(key.template)
@@ -772,7 +772,9 @@ func (c coverLoad) fetch(ctx context.Context, cancel context.CancelFunc, key cov
 			loaded = max(want, maxSide)
 		}
 		e.failures, e.bytes, e.pixelsReleased, e.loaded = 0, decodedBytes(pic.img), false, loaded
-		c.previews.put(key.template, pic.thumb)
+		if pic.thumb != nil && !c.isBitmapReleased(pic.thumb) {
+			c.previews.put(key.template, pic.thumb)
+		}
 		e.setImage(pic.img)
 		c.retainCover(pic.img)
 		now := c.now()

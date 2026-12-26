@@ -403,3 +403,126 @@ func TestWallpaperEnsureFullRebuildsSmallAndBlurWhenRemoteChanges(t *testing.T) 
 		t.Fatalf("rebuilt blur pair aspect %dx%d does not match sharp %dx%d", nw, nh, bw, bh)
 	}
 }
+
+func TestWallpaperBlurToggleMidFlightChangeAndError(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, tc := range []struct {
+		name    string
+		success bool
+	}{
+		{name: "remote image changes while blur moved back >0", success: true},
+		{name: "cached fullErr surfaces when blur returns to 0", success: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			portraitImg := image.NewRGBA(image.Rect(0, 0, 200, 320))
+			var portraitBuf bytes.Buffer
+			if err := png.Encode(&portraitBuf, portraitImg); err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan struct{}, 4)
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				started <- struct{}{}
+				<-release
+				if tc.success {
+					w.Header().Set("Content-Type", "image/png")
+					_, _ = w.Write(portraitBuf.Bytes())
+				} else {
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			defer func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
+
+			a, _ := newTestApp(mode.DefaultSettings())
+			a.ensureSignals()
+			a.wallpapers = newWallpaperCache()
+			wc := a.wallpapers
+			u := srv.URL + "/toggle.png"
+
+			seeded := make(chan struct{})
+			wc.getEntryFromBytes(u, smallValidWallpaperPNG(t), false, func() { close(seeded) })
+			<-seeded
+			ent, _ := wc.getCached(u)
+			wc.blurPair(ent, 12)
+			wc.blurPair(ent, 0)
+
+			ed := a.ensureThemeEditor()
+			ed.open = true
+			ed.draft = BuiltinThemeByID("default").Clone()
+			blur := float32(12)
+			ed.draft.Background = &themes.Background{Mode: "image", ImageURL: u, Blur: &blur}
+
+			tt := ui.NewTester(a.wallpaperLayer, 320, 240)
+			defer tt.Close()
+			step := func() {
+				tt.Frame()
+				tt.Advance(16 * time.Millisecond)
+			}
+			slide := func(b float32) {
+				blur = b
+				bumpSignal(a.sig.revThemeDraft)
+				for range 4 {
+					step()
+				}
+			}
+
+			for range 4 {
+				step()
+			}
+			// Lower blur to 0 to trigger ensureFull, then slide back to 12 mid-flight.
+			slide(0)
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing ensureFull GET")
+			}
+			slide(12)
+			close(release)
+
+			if tc.success {
+				deadline := time.After(3 * time.Second)
+				for {
+					step()
+					wc.mu.Lock()
+					rebuilt := ent.bmp != nil && ent.sw < ent.sh && ent.blurred[wallpaperBlurKey(12)] != nil
+					wc.mu.Unlock()
+					if rebuilt {
+						break
+					}
+					select {
+					case <-deadline:
+						wc.mu.Lock()
+						t.Fatalf("mid-flight dynamic change did not rebuild active blur=12: bmp=%v small=%dx%d blur12=%v",
+							ent.bmp != nil, ent.sw, ent.sh, ent.blurred[wallpaperBlurKey(12)] != nil)
+						wc.mu.Unlock()
+					default:
+					}
+				}
+			} else {
+				deadline := time.After(3 * time.Second)
+				for wc.entryFullErr(ent) == "" {
+					step()
+					select {
+					case <-deadline:
+						t.Fatal("timed out waiting for cached fullErr")
+					default:
+					}
+				}
+				// Returning to blur=0 must surface the cached fullErr immediately.
+				slide(0)
+				if a.wallpaperErrFor(u) == "" {
+					t.Fatalf("cached fullErr=%q not surfaced when blur returned to 0", wc.entryFullErr(ent))
+				}
+			}
+		})
+	}
+}

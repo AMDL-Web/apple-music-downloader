@@ -1359,6 +1359,7 @@ func (a *App) wallpaperLayer() {
 								} else {
 									a.setWallpaperErr("", "")
 								}
+								bumpSignal(blurRev)
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
 							} else if errText != "" {
 								clearWallpaper()
@@ -1504,6 +1505,7 @@ func (a *App) wallpaperLayer() {
 								} else {
 									a.setWallpaperErr("", "")
 								}
+								bumpSignal(blurRev)
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
 							} else if errText != "" {
 								clearWallpaper()
@@ -1676,6 +1678,12 @@ func (a *App) wallpaperLayer() {
 				return
 			}
 			ent := next.ent
+			if a.wallpapers.entryFullErr(ent) != "" {
+				if cur := ui.Untrack(targetMemo.Get); cur.mode == "image" {
+					a.setWallpaperErr(cur.url, locales.SettingsThemeWallpaperLoadFailed())
+				}
+				return
+			}
 			a.wallpapers.ensureFull(ent, func() {
 				c.Post(func() {
 					if !alive || currEntSig.Peek() != ent {
@@ -1684,6 +1692,7 @@ func (a *App) wallpaperLayer() {
 					if bmp := a.wallpapers.entryBitmap(ent); bmp != nil {
 						a.setWallpaperErr("", "")
 						currImgSig.Set(bmp)
+						bumpSignal(blurRev)
 					} else if a.wallpapers.entryFullErr(ent) != "" && blurMemo.Peek() <= 0 {
 						if cur := ui.Untrack(targetMemo.Get); cur.mode == "image" {
 							a.setWallpaperErr(cur.url, locales.SettingsThemeWallpaperLoadFailed())

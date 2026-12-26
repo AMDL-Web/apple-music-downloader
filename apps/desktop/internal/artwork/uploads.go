@@ -39,8 +39,11 @@ func (u *uploads) reset() {
 	u.mu.Unlock()
 }
 
-// dropBitmap invalidates any recent upload dedup record pointing to bm so
+// dropBitmap invalidates any finished upload dedup record pointing to bm so
 // future fetches never join a bitmap whose CPU pixels have been released.
+// Unfinished records are skipped (their ready channel is still open) and
+// published record fields stay immutable for any goroutine that already joined
+// before removal; Cache.releasedSet intercepts late publishes on the UI thread.
 func (u *uploads) dropBitmap(bm *ui.Bitmap) {
 	if bm == nil {
 		return
@@ -48,12 +51,15 @@ func (u *uploads) dropBitmap(bm *ui.Bitmap) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.recent = slices.DeleteFunc(u.recent, func(r *upload) bool {
+		select {
+		case <-r.ready:
+		default:
+			return false
+		}
 		if r.bitmap.Value() != bm && r.thumb.Value() != bm {
 			return false
 		}
 		u.removeIndexLocked(r)
-		r.bitmap = weak.Pointer[ui.Bitmap]{}
-		r.thumb = weak.Pointer[ui.Bitmap]{}
 		return true
 	})
 }
