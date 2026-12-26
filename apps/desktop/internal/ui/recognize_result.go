@@ -128,7 +128,7 @@ func (a *App) recognizeActions(song *client.SearchHit, h client.SearchHit, store
 		if song == nil {
 			action(true, locales.RecognizeSearchCatalog(), icSearch).OnClick(func() {
 				a.clearSearchSelection()
-				a.Go(ScreenHome)
+				a.goHomeRoot(a.autoFocusHome())
 				a.Store.SetOmniText(strings.TrimSpace(h.Name + " " + h.ArtistName))
 				a.Sync()
 			})

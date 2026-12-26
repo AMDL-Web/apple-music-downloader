@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"amdl/internal/db"
@@ -376,7 +377,20 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (res pe
 		if source == domain.SourceManual {
 			source = domain.SourceArtist
 		}
-		if include == domain.ArtistIncludeMusicVideos {
+		albumShelves, wantMV := domain.SplitArtistInclude(include)
+		if len(albumShelves) > 0 {
+			albumInclude := strings.Join(albumShelves, ",")
+			albumIDs, err := catalog.ArtistAlbumIDs(ctx, sf, row.CatalogID, albumInclude)
+			if err != nil {
+				return res, fmt.Errorf("read the albums of artist %s in storefront %s: %w", row.CatalogID, sf, err)
+			}
+			for _, id := range albumIDs {
+				if err := album(id, true, nil, source); err != nil {
+					return res, err
+				}
+			}
+		}
+		if wantMV {
 			type artistMusicVideosCatalog interface {
 				ArtistMusicVideoIDs(ctx context.Context, storefront, artistID string) ([]string, error)
 			}
@@ -433,16 +447,6 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (res pe
 				if outcome == AddAlreadyDone {
 					res.alreadyCount++
 				}
-			}
-			return res, nil
-		}
-		albumIDs, err := catalog.ArtistAlbumIDs(ctx, sf, row.CatalogID, include)
-		if err != nil {
-			return res, fmt.Errorf("read the albums of artist %s in storefront %s: %w", row.CatalogID, sf, err)
-		}
-		for _, id := range albumIDs {
-			if err := album(id, true, nil, source); err != nil {
-				return res, err
 			}
 		}
 		return res, nil

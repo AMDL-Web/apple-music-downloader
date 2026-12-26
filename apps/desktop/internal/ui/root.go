@@ -253,9 +253,14 @@ func (a *App) View() {
 	type sideState struct {
 		open     bool
 		measured bool
+		inSetup  bool
 	}
 	readSide := func() sideState {
-		return sideState{open: shown(), measured: winSize.Get().Width > 0}
+		return sideState{
+			open:     shown(),
+			measured: winSize.Get().Width > 0,
+			inSetup:  a.sig.screen.Get() == ScreenSetup,
+		}
 	}
 	initSideState := ui.Untrack(readSide)
 	initSide := float32(0)
@@ -268,9 +273,11 @@ func (a *App) View() {
 		if next.open {
 			target = sidebarWidth
 		}
-		if (!prev.measured && next.measured) || !a.isDesktop() {
+		if (!prev.measured && next.measured) || !a.isDesktop() || next.inSetup || prev.inSetup {
 			// Initial viewport measurement (e.g. WASM before first ResizeObserver /
-			// drawFrame) or entering narrow tiers settles the push sidebar at once.
+			// drawFrame), entering narrow tiers, or transitioning into/out of
+			// full-screen Setup settles the push sidebar immediately so frame 0
+			// never displays a split sidebar alongside Setup.
 			side.Jump(target)
 			return
 		}
@@ -303,6 +310,10 @@ func (a *App) View() {
 		}
 		return sw
 	}
+	a.sideWidthFn = sideWidth
+	ui.OnCleanup(func() {
+		a.sideWidthFn = nil
+	})
 	pageWidth := func() float32 {
 		return max(0, winSize.Get().Width-sideWidth())
 	}
@@ -312,6 +323,13 @@ func (a *App) View() {
 	}
 
 	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
+	a.rootEl = root
+	ui.OnCleanup(func() {
+		if a.rootEl == root {
+			a.rootEl = ui.Element{}
+		}
+	})
+	root.ObserveInput(a.observeUserInput)
 	a.linkTarget(root)
 	a.fileTarget(root)
 	a.bindOrderRoot(root)
@@ -342,7 +360,7 @@ func (a *App) View() {
 					s.Background(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return s.Transparent
 						}
 						return adaptiveInk.Ground
@@ -378,15 +396,15 @@ func (a *App) View() {
 								a.setupScreen()
 							})
 						}, func() {
+							a.titleBar(sideWidth, func() bool {
+								_ = a.sig.fly.Get()
+								return !a.fly.grow
+							}, titleClear)
 							ui.Box().Style(
 								s.Position(s.Absolute),
 								s.Top(0),
 								s.Left(0), s.Right(0), s.Bottom(0),
 							).Children(func() { a.screens(pageWidth) })
-							a.titleBar(sideWidth, func() bool {
-								_ = a.sig.fly.Get()
-								return !a.fly.grow
-							}, titleClear)
 						})
 					})
 					ui.Show(func() bool {
@@ -407,6 +425,7 @@ func (a *App) View() {
 			})
 			a.mobileTabBar()
 			a.sidebarDrawer(vib, drawer)
+			a.wallpaperTopEdgeFeather(sideWidth)
 			ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
 				a.sidebarToggle()
 				a.playerTitleSlot(func() bool { return !a.titlePlayerAllowed() }, titleClear)
@@ -489,6 +508,7 @@ func (a *App) shortcuts() {
 				a.exitMotionPlayback()
 				return
 			}
+			a.backKeyedReturn = true
 			a.Back()
 		})
 	})
@@ -534,7 +554,7 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 	// 52 DIP desktop drag strip so content starts cleanly near the top.
 	ui.Show(func() bool { return !a.isPhone() || album() }, func() {
 		ui.Row().Style(
-			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.ZIndex(2),
 			s.Height(func() s.Length {
 				if a.isPhone() {
 					return s.Px(mobileTopBarHeight)
@@ -616,9 +636,32 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 						a.flyFade(b)
 						b.OnClick(func() {
 							if a.Screen == ScreenAlbum {
+								a.backKeyedReturn = b.FocusVisible()
 								a.Back()
 							}
 						})
+						if bk.in {
+							a.albumBackEl = b
+							ui.OnCleanup(func() {
+								if a.albumBackEl == b {
+									a.albumBackEl = ui.Element{}
+								}
+							})
+							ui.AfterFrame(func() {
+								if !a.focusAlbumBack || a.Screen != ScreenAlbum || !b.Valid() {
+									return
+								}
+								if a.PageMotion && !a.fly.ready {
+									return
+								}
+								a.focusAlbumBack = false
+								if a.inputSeq != a.albumFocusSeq || c.FocusInOverlay() {
+									return
+								}
+								keyed := a.albumOpenedByKeys
+								b.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+							})
+						}
 					})
 				})
 			})
@@ -687,7 +730,45 @@ func (a *App) toast() {
 			cancel = c.After(nextWait, func() { tick.Set(tick.Peek() + 1) })
 		}
 	})
+	currentLocale := func() string {
+		if loc := c.Locale(); loc != "" {
+			return loc
+		}
+		return locales.Current()
+	}
+	// Permanently clear any pre-formatted (non-Format) toast when the UI
+	// language changes so switching A -> B -> A within 4s never resurrects it,
+	// while Format-backed toasts continue re-translating live.
+	ui.Effect(func() {
+		loc := currentLocale()
+		_ = a.sig.revNotice.Get()
+		if a.Store == nil {
+			a.lastToastLocale = loc
+			return
+		}
+		n := a.Store.Notice
+		localeChanged := a.lastToastLocale != "" && a.lastToastLocale != loc
+		noticeMismatch := n.Locale != "" && n.Locale != loc
+		if (localeChanged || noticeMismatch) && n.Format == nil && n.Text != "" {
+			a.Store.ClearStaticNotice()
+		}
+		a.lastToastLocale = loc
+	})
+	noticeText := func(n store.Notice) string {
+		if n.Format != nil {
+			return n.Format()
+		}
+		if n.Text == "" {
+			return ""
+		}
+		loc := currentLocale()
+		if (n.Locale != "" && n.Locale != loc) || (a.lastToastLocale != "" && a.lastToastLocale != loc) {
+			return ""
+		}
+		return n.Text
+	}
 	ui.Show(func() bool {
+		_ = c.Locale()
 		_ = a.sig.revNotice.Get()
 		_ = a.sig.dropping.Get()
 		_ = a.sig.dropSinceNano.Get()
@@ -696,7 +777,7 @@ func (a *App) toast() {
 			return true
 		}
 		n := a.Store.Notice
-		return n.Text != "" && c.Now().Sub(n.At) < 4*time.Second
+		return noticeText(n) != "" && c.Now().Sub(n.At) < 4*time.Second
 	}, func() {
 		ui.Overlay(func() {
 			type toastKey struct {
@@ -707,6 +788,7 @@ func (a *App) toast() {
 				dock     bool
 			}
 			ui.DynamicOn(func() toastKey {
+				_ = c.Locale()
 				_ = a.sig.revNotice.Get()
 				_ = a.sig.dropping.Get()
 				_ = a.sig.dropSinceNano.Get()
@@ -716,14 +798,15 @@ func (a *App) toast() {
 				_ = tick.Get()
 				dropping := a.waited(a.dropping != "", a.dropSince)
 				n := a.Store.Notice
-				activeNotice := n.Text != "" && c.Now().Sub(n.At) < 4*time.Second
+				txt := noticeText(n)
+				activeNotice := txt != "" && c.Now().Sub(n.At) < 4*time.Second
 				kind := n.Kind
 				if n.Error {
 					kind = store.NoticeError
 				}
 				showErr := activeNotice && kind == store.NoticeError
 				showDropping := dropping && !showErr
-				text := n.Text
+				text := txt
 				if showDropping {
 					text = locales.ToastLookingUpLink()
 				}
@@ -733,6 +816,9 @@ func (a *App) toast() {
 				}
 				return toastKey{text: text, kind: kind, errKind: errKind, dropping: showDropping, dock: a.dockShown()}
 			}, func(tk toastKey) {
+				if tk.text == "" {
+					return
+				}
 				ic, col := icCheck, adaptiveInk.ToastOK
 				switch tk.kind {
 				case store.NoticeError:

@@ -428,7 +428,7 @@ func (a *App) setupFLACReviewOptionsRecap(probe *client.UpgradeProbeSummary, f *
 	if f.upgradeMtime {
 		parts = append(parts, locales.UpgradePreserveMtimeLabel())
 	}
-	parts = append(parts, locales.UpgradeFLACCoverModeLabel()+": "+coverLbl)
+	parts = append(parts, locales.UpgradeKeyValue(locales.UpgradeFLACCoverModeLabel(), coverLbl))
 	if probe != nil && probe.OversizedCovers > 0 {
 		parts = append(parts, locales.UpgradeFLACOversizedNotice(probe.OversizedCovers))
 	}

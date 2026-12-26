@@ -7,6 +7,7 @@ package ui
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
@@ -184,6 +185,13 @@ type WrapperRedeemResult struct {
 	Err          string
 }
 
+// LocalBackendState describes this computer's local backend on disk without
+// creating or mutating any files.
+type LocalBackendState struct {
+	Initialized  bool
+	DownloadsDir string
+}
+
 // AccountImportResult reports the outcome of an in-process account credential
 // bundle import.
 type AccountImportResult struct {
@@ -225,8 +233,10 @@ type AudioSelection struct {
 // App is the main window's view and the state of its screens. Use it on the
 // UI thread.
 type App struct {
-	cloud *cloudForm
-	sig   appSignals
+	cloud           *cloudForm
+	sig             appSignals
+	sideWidthFn     func() float32
+	lastToastLocale string
 
 	Store *store.Store
 	Art   *artwork.Cache
@@ -270,6 +280,10 @@ type App struct {
 	BrowserDemo *BrowserDemo
 	// BrowserFiles replaces host path editors only for in-browser backends.
 	BrowserFiles *BrowserFiles
+	// InspectLocalBackend probes whether this computer's local embedded
+	// backend database is already initialized and reads its persisted download
+	// folder without mutating files on disk (nil on browser/demo builds).
+	InspectLocalBackend func() LocalBackendState
 	// MarkWASMWelcomeSeen records the current AMDL version in this browser's
 	// localStorage once the user dismisses the first-time WASM console welcome.
 	MarkWASMWelcomeSeen func(version string)
@@ -347,9 +361,19 @@ type App struct {
 	FlatBackdrop bool
 
 	Screen Screen
-	// trail holds the screens Back returns to, the last one on top: the
-	// album screen pushes the one it was opened from.
+	// trail holds the screens Back returns to, kept in sync with navStack for
+	// callers and tests that inspect the screen-level breadcrumb.
 	trail []Screen
+	// navStack holds the full multi-level browsing return stack (including
+	// source albums, playlists, artists, and their scroll positions).
+	navStack []navEntry
+	// savedHomeView keeps an open Home album/playlist/artist view and its
+	// return stack alive when the user switches to another sidebar tab and
+	// switches back to Home.
+	savedHomeView *savedNavState
+	// pendingScrolls restores saved scroll offsets once a restored scroll
+	// container finishes its first layout pass with MaxY > 0.
+	pendingScrolls map[string]pendingScrollTarget
 	// pageKey is the album and download the album screen last opened on,
 	// albumSeen the album's download as it was then (followAlbumJob),
 	// openedByJob records whether the screen was opened directly via OpenJob,
@@ -358,7 +382,9 @@ type App struct {
 	pageKey          string
 	albumSeen        string
 	openedByJob      bool
+	albumCatalogOnly bool
 	fromLibraryAlbum bool
+	openRowSeq       uint64
 	copiedURL        string
 	copiedAt         time.Time
 	// fly is the album page's way in and out.
@@ -393,6 +419,7 @@ type App struct {
 	scrolledAt    time.Time
 	appliedThemes map[*ui.Context]appliedTheme
 	darkMemos     map[*ui.Context]*ui.Memo[bool]
+	wallLive      map[*ui.Context]*wallpaperLiveState
 	backdropLit   *ui.Memo[bool]
 
 	albumList       *ui.ScrollState
@@ -431,15 +458,17 @@ type App struct {
 	// scrolls it into view once, after the keyboard moved it. searchKeyed
 	// is set while the keys chose it, which rings it: one chosen otherwise,
 	// as the album Back returns to, is only where the keys go on from.
-	searchSel    string
-	searchReveal bool
-	searchKeyed  bool
-	// gridFocus holds keyboard focus while browsing search results so
-	// arrow keys navigate the 2D grid without keeping a second focus ring
-	// on the search field. tabsTrack/activeTab and artistBack connect the
-	// top bar into the same vertical flow; tabsKeyed/backKeyed show their
-	// focus ring when entered via Up even if focus arrived after a click.
-	gridFocus          ui.Element
+	searchSel          string
+	searchReveal       bool
+	searchKeyed        bool
+	searchColAnchor    float64
+	searchColAnchorSet bool
+	// searchHitEls maps active layer + hit key to each mounted result card's
+	// primary focusable button so roving tabindex and arrow keys move real
+	// keyboard focus directly between cards. tabsTrack/activeTab and artistBack
+	// connect the top bar into the same vertical flow; tabsKeyed/backKeyed show
+	// their focus ring when entered via Up even if focus arrived after a click.
+	searchHitEls       map[string]ui.Element
 	tabsTrack          ui.Element
 	activeTab          ui.Element
 	artistBack         ui.Element
@@ -449,6 +478,44 @@ type App struct {
 	tabsKeyed          bool
 	backKeyed          bool
 	artistOpenedByKeys bool
+	// Detail/sidebar/screen focus handoff state for accessible navigation.
+	rootEl                ui.Element
+	inputSeq              uint64
+	tabSeq                uint64
+	lastInputKey          ui.Key
+	lastInputMods         ui.Modifiers
+	gridFocusSeq          uint64
+	albumFocusSeq         uint64
+	setupFocusSeq         uint64
+	albumBackEl           ui.Element
+	focusAlbumBack        bool
+	albumOpenedByKeys     bool
+	detailReturnStack     []detailReturnTarget
+	nextDetailReturn      detailReturnTarget
+	hasNextDetailReturn   bool
+	pendingDetailReturn   *detailReturnTarget
+	pendingDetailReturnTo Screen
+	backKeyedReturn       bool
+	sidebarNavEl          map[Screen]ui.Element
+	sidebarFooterEl       ui.Element
+	// Setup/upgrade dialog and rule/hook delete return-focus tracking.
+	setupReturnKey        string
+	setupReturnKeyed      bool
+	setupCloseKeyed       bool
+	pendingReturnKey      string
+	pendingReturnKeyed    bool
+	pendingReturnSeq      uint64
+	ruleAddBtn            ui.Element
+	ruleMoreBtns          map[string]ui.Element
+	pendingRuleDeleteID   string
+	pendingRuleFocus      []string
+	pendingRuleFocusKeyed bool
+	hookAddBtn            ui.Element
+	hookToggleBtn         ui.Element
+	hookMoreBtns          map[string]ui.Element
+	pendingHookDeleteName string
+	pendingHookFocus      []string
+	pendingHookFocusKeyed bool
 	// searchWidth is the results container's last laid-out width, in DIPs,
 	// so 2D grid navigation uses the exact rendered column count.
 	searchWidth float32
@@ -496,6 +563,12 @@ type App struct {
 	dropConnGen uint64
 	// A native folder picker can outlive a screen or a setup mode switch.
 	folderPickSeq uint64
+	// routeJobSeq fences asynchronous #/queue/<jobID> deep-link loads so stale
+	// responses never override newer user or browser navigation.
+	routeJobSeq     uint64
+	routeJobPending bool
+	routeJobEpoch   uint64
+	routeResolveSeq uint64
 	// hookAsk is the hook sheet that is up, or nil.
 	hookAsk *hookSheet
 	// ruleAsk is the processing-rule sheet that is up, or nil.
@@ -540,6 +613,20 @@ func (a *App) registerDarkMemo(c *ui.Context) *ui.Memo[bool] {
 	a.darkMemos[c] = m
 	ui.OnCleanup(func() { delete(a.darkMemos, c) })
 	return m
+}
+
+// localBackendState inspects this computer's local embedded backend state on
+// disk (read-only), returning the zero value when no local inspector is wired.
+func (a *App) localBackendState() LocalBackendState {
+	if a.InspectLocalBackend == nil {
+		return LocalBackendState{}
+	}
+	return a.InspectLocalBackend()
+}
+
+// localDownloadsDir returns the persisted local downloads_dir if known on disk.
+func (a *App) localDownloadsDir() string {
+	return a.localBackendState().DownloadsDir
 }
 
 func (a *App) effectiveAppearanceMode() string {
@@ -621,6 +708,21 @@ func (a *App) isDark(c *ui.Context) bool {
 	return a.resolveDark(c)
 }
 
+// hasWallpaper reports whether the active theme enables a visible wallpaper on
+// c's current dark/light appearance side.
+func (a *App) hasWallpaper(c *ui.Context) bool {
+	return ThemeHasWallpaperFor(a.activeThemeDef(), a.isDark(c))
+}
+
+// hasWallpaperNow reports whether the active theme enables a visible wallpaper
+// on the current appearance side without subscribing to reactive signals (safe
+// for imperative handlers like growsFromPage).
+func (a *App) hasWallpaperNow() bool {
+	return ui.Untrack(func() bool {
+		return ThemeHasWallpaperFor(a.activeThemeDef(), a.isDark(a.sig.ctx))
+	})
+}
+
 // rawTokens returns the concrete sRGB Tokens for c's active appearance and
 // active theme (for WCAG contrast, backdrop shaders, and per-frame flight
 // color interpolation).
@@ -668,6 +770,7 @@ func (a *App) goScreen(s Screen, focusHome bool) {
 }
 
 func (a *App) goScreenAllowed(s Screen, focusHome bool) {
+	a.cancelPendingRouteJob()
 	if s == ScreenSettings && a.sig.ctx != nil && a.Screen != ScreenSettings && a.Screen != ScreenSetup && a.settingsNeedsWarm() {
 		if a.Screen == ScreenRecognize || a.micStop != nil {
 			a.endRecognition(true)
@@ -717,9 +820,34 @@ func (a *App) dismissAccountSectionDialogs() {
 	}
 }
 
+// RouteAsyncPending reports whether an asynchronous #/queue/<jobID> route load
+// is currently in flight and has not been superseded by newer navigation or a
+// database replacement.
+func (a *App) RouteAsyncPending() bool {
+	return a.routeJobPending && (a.Store == nil || a.Store.DBEpoch() == a.routeJobEpoch)
+}
+
+func (a *App) settleRouteJobEpoch() {
+	if a.routeJobPending && a.Store != nil && a.Store.DBEpoch() != a.routeJobEpoch {
+		a.cancelPendingRouteJob()
+	}
+}
+
+func (a *App) cancelPendingRouteJob() {
+	a.routeJobSeq++
+	if a.routeJobPending {
+		a.routeJobPending = false
+		a.routeResolveSeq++
+		if a.sig.ready && a.sig.revRoute != nil {
+			a.sig.revRoute.Set(a.routeResolveSeq)
+		}
+	}
+}
+
 // All navigation paths, including Back and forced setup, retire dialogs
 // and pending recognition callbacks owned by the screen being left.
 func (a *App) setScreen(next Screen) {
+	a.cancelPendingRouteJob()
 	previous := a.Screen
 	if previous != next {
 		a.folderPickSeq++
@@ -732,8 +860,51 @@ func (a *App) setScreen(next Screen) {
 }
 
 func (a *App) enterScreenNow(s Screen, focusHome bool) {
+	a.cancelPendingRouteJob()
 	a.mobileSettingsPending = ""
 	a.closeSidebarDrawer()
+
+	// Preserve an open Home album/playlist/artist view (with scroll position
+	// and full return stack) when switching from Home to another top-level tab.
+	leavingHome := a.rootTab() == ScreenHome
+	if s != ScreenHome && leavingHome {
+		if a.Screen == ScreenAlbum || (a.Screen == ScreenHome && a.Store != nil && a.Store.Search.Artist.ID != "") {
+			a.savedHomeView = &savedNavState{
+				current: a.captureCurrentNavEntry(),
+				stack:   slices.Clone(a.navStack),
+			}
+		} else {
+			a.savedHomeView = nil
+		}
+	}
+
+	// Returning to Home from another top-level tab restores any kept-alive
+	// Home detail view; otherwise landing on Home (whether re-clicking Home or
+	// exiting a non-Home detail such as Queue -> Artist) resets to Home root
+	// and closes any lingering artist view.
+	if s == ScreenHome {
+		if !leavingHome && a.savedHomeView != nil {
+			saved := a.savedHomeView
+			a.savedHomeView = nil
+			if saved.current.kind != navEntryArtist && a.Store != nil && a.Store.Search.Artist.ID != "" {
+				a.artistFly.reset()
+				a.Store.OpenArtist("")
+			}
+			a.restoreHomeKeepalive(saved)
+			return
+		}
+		a.savedHomeView = nil
+		if a.Store != nil && a.Store.Search.Artist.ID != "" {
+			a.artistFly.reset()
+			a.Store.OpenArtist("")
+		}
+	} else if !leavingHome && a.Store != nil && a.Store.Search.Artist.ID != "" {
+		// Leaving a non-Home-owned artist view (e.g. Queue -> Artist -> Library)
+		// must close that artist so it never leaks into Home later.
+		a.artistFly.reset()
+		a.Store.OpenArtist("")
+	}
+
 	if s != ScreenAlbum {
 		a.Store.CloseDetail()
 	}
@@ -741,10 +912,7 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 		a.artistFly.snap()
 	}
 	a.fly.instant = true
-	a.trail = nil
-	a.artistReturn = ScreenHome
-	a.artistReturnTrail = nil
-	a.artistReturnDetailID = ""
+	a.clearNavStack()
 	a.setScreen(s)
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
@@ -762,9 +930,160 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	a.Sync()
 }
 
+// goHomeRoot resets Home directly to its root search/links view, discarding
+// any kept-alive album/playlist/artist view and return stack.
+func (a *App) goHomeRoot(focusHome bool) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
+	a.cancelPendingRouteJob()
+	a.cancelSettingsWarm()
+	a.savedHomeView = nil
+	a.mobileSettingsPending = ""
+	a.closeSidebarDrawer()
+	if a.Store != nil {
+		a.Store.CloseDetail()
+		a.Store.CloseLibrary()
+		if a.Store.Search.Artist.ID != "" {
+			a.artistFly.reset()
+			a.Store.OpenArtist("")
+		}
+	}
+	a.fly.instant = true
+	a.clearNavStack()
+	a.setScreen(ScreenHome)
+	if focusHome {
+		a.requestFieldFocus()
+	} else {
+		a.focusField = false
+	}
+	a.Sync()
+}
+
+type detailReturnTarget struct {
+	el          ui.Element
+	hitKey      string
+	artistLayer bool
+	keyed       bool
+	seq         uint64
+}
+
+func (a *App) observeUserInput(ev ui.InputEvent) {
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if ev.Button == 0 {
+			a.inputSeq++
+		}
+	case ui.InputKeyDown:
+		a.inputSeq++
+		a.lastInputKey = ev.Key
+		a.lastInputMods = ev.Mods
+		if ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
+			a.tabSeq++
+		}
+	}
+}
+
+// focusMovedAway reports whether newer user input, an active overlay, or focus
+// landing outside container has superseded a deferred focus request from wantSeq.
+func (a *App) focusMovedAway(c *ui.Context, wantSeq uint64, container ui.Element) bool {
+	if a.inputSeq != wantSeq {
+		return true
+	}
+	if c != nil && c.FocusInOverlay() {
+		return true
+	}
+	if a.rootEl.Valid() && a.rootEl.FocusWithin() && (!container.Valid() || !container.FocusWithin()) {
+		return true
+	}
+	return false
+}
+
+func (a *App) rememberDetailReturn(el ui.Element, keyed bool) {
+	a.nextDetailReturn = detailReturnTarget{el: el, keyed: keyed}
+	a.hasNextDetailReturn = true
+}
+
+func (a *App) rememberSearchDetailReturn(hitKey string, artistLayer, keyed bool) {
+	a.nextDetailReturn = detailReturnTarget{hitKey: hitKey, artistLayer: artistLayer, keyed: keyed}
+	a.hasNextDetailReturn = true
+}
+
+func (a *App) registerSidebarNavFocus(s Screen, el ui.Element) {
+	if a.sidebarNavEl == nil {
+		a.sidebarNavEl = map[Screen]ui.Element{}
+	}
+	a.sidebarNavEl[s] = el
+	ui.OnCleanup(func() {
+		if cur, ok := a.sidebarNavEl[s]; ok && cur == el {
+			delete(a.sidebarNavEl, s)
+		}
+	})
+}
+
+func (a *App) registerSidebarFooterFocus(el ui.Element) {
+	a.sidebarFooterEl = el
+	ui.OnCleanup(func() {
+		if a.sidebarFooterEl == el {
+			a.sidebarFooterEl = ui.Element{}
+		}
+	})
+}
+
+func (a *App) rememberSetupReturn(key string, keyed bool) {
+	a.setupReturnKey = key
+	a.setupReturnKeyed = keyed
+	a.setupCloseKeyed = false
+}
+
+func (a *App) bindReturnFocus(key string, el ui.Element) {
+	if a.pendingReturnKey != key || key == "" {
+		return
+	}
+	c := ui.Current()
+	keyed := a.pendingReturnKeyed
+	wantSeq := a.pendingReturnSeq
+	a.pendingReturnKey = ""
+	a.pendingReturnKeyed = false
+	afterNextFrame(func() {
+		if a.inputSeq != wantSeq || (c != nil && c.FocusInOverlay()) {
+			return
+		}
+		if el.Valid() {
+			el.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+		}
+	})
+}
+
+func (a *App) focusAdjacentSidebar(keyed bool) bool {
+	opts := ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed}
+	if a.sidebarFooterEl.Valid() {
+		a.sidebarFooterEl.Focus(opts)
+		return true
+	}
+	if el, ok := a.sidebarNavEl[a.navScreen()]; ok && el.Valid() {
+		el.Focus(opts)
+		return true
+	}
+	for _, sc := range []Screen{ScreenSettings, ScreenRecognize, ScreenLibrary, ScreenQueue, ScreenHome} {
+		if el, ok := a.sidebarNavEl[sc]; ok && el.Valid() {
+			el.Focus(opts)
+			return true
+		}
+	}
+	return false
+}
+
 // push shows s, which Back leaves for the screen shown now. Setup is left
 // behind: Back never returns to it.
 func (a *App) push(s Screen) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
+	a.pushWithOrigin(s, a.captureCurrentNavEntry(), a.Screen != s && a.Screen != ScreenSetup)
+}
+
+func (a *App) pushWithOrigin(s Screen, origin navEntry, recordOrigin bool) {
 	if a.SetupBlocksNavigation() {
 		return
 	}
@@ -773,8 +1092,23 @@ func (a *App) push(s Screen) {
 	if a.Screen == ScreenHome && s != ScreenHome {
 		a.artistFly.snap()
 	}
-	if a.Screen != s && a.Screen != ScreenSetup {
-		a.trail = append(a.trail, a.Screen)
+	var ret detailReturnTarget
+	if a.hasNextDetailReturn {
+		ret = a.nextDetailReturn
+		a.hasNextDetailReturn = false
+		a.nextDetailReturn = detailReturnTarget{}
+	}
+	if recordOrigin {
+		origin.returnTarget = ret
+		a.pushNavEntry(origin)
+	}
+	if s == ScreenAlbum {
+		a.focusAlbumBack = true
+		a.albumOpenedByKeys = ret.keyed
+		a.albumFocusSeq = a.inputSeq
+	}
+	if a.rootTab() == ScreenHome {
+		a.savedHomeView = nil
 	}
 	a.setScreen(s)
 	a.Sync()
@@ -784,54 +1118,141 @@ func (a *App) push(s Screen) {
 // from, else the queue, as for a download opened from a notification over
 // setup.
 func (a *App) backTo() Screen {
-	if n := len(a.trail); n > 0 {
-		return a.trail[n-1]
+	if top, ok := a.peekNavEntry(); ok {
+		switch top.kind {
+		case navEntryScreen:
+			return top.screen
+		case navEntryArtist:
+			return ScreenHome
+		case navEntryAlbum:
+			return ScreenAlbum
+		}
 	}
 	return ScreenQueue
 }
 
 // navScreen is the sidebar's screen for the one shown: the album screen
-// lights the screen it was opened from.
+// lights the root tab it was opened from.
 func (a *App) navScreen() Screen {
 	if a.Screen == ScreenAlbum {
-		return a.backTo()
+		return a.rootTab()
 	}
 	return a.Screen
 }
 
-// Back returns to the screen the album screen was opened from: home keeps
-// its words, results, artist and place, so the search comes back as it was
-// left, with the keyboard in its field; the queue keeps its tab and place.
-// The page goes out over it showing its download, which closes once the
-// page is gone.
+// Back returns to the previous entry in the navigation stack: an album returns
+// to its source artist, source album, search results, queue, or library,
+// restoring scroll position and keeping search state intact.
 func (a *App) Back() {
+	a.cancelPendingRouteJob()
 	a.cancelSettingsWarm()
-	to := a.backTo()
-	if n := len(a.trail); n > 0 {
-		a.trail = a.trail[:n-1]
+	a.albumCatalogOnly = false
+	entry, hasEntry := a.popNavEntry()
+	if !hasEntry {
+		entry = navEntry{kind: navEntryScreen, screen: ScreenQueue}
 	}
-	if a.PageMotion && a.Screen == ScreenAlbum {
-		a.beginMotionCapture("Album close", max(650*time.Millisecond, time.Duration(a.tune.Out*2.2)*time.Millisecond))
-		a.fly.under, a.fly.closeDetail = to, true
-	} else {
-		a.Store.CloseDetail()
-	}
-	if to == ScreenHome {
-		if a.Screen == ScreenAlbum {
-			a.revealAlbum()
-		}
-		if a.autoFocusHome() {
+	ret := entry.returnTarget
+	keyed := a.backKeyedReturn || ret.keyed
+	a.backKeyedReturn = false
+	a.focusAlbumBack = false
+	applyHomeReturnFocus := func() {
+		if ret.hitKey != "" && keyed {
+			a.searchSel = ret.hitKey
+			a.searchKeyed = true
+			a.focusField = false
+			retCopy := detailReturnTarget{hitKey: ret.hitKey, artistLayer: ret.artistLayer, keyed: true, seq: a.inputSeq}
+			a.pendingDetailReturn = &retCopy
+			a.pendingDetailReturnTo = ScreenHome
+		} else if a.autoFocusHome() {
 			a.requestFieldFocus()
 		} else {
 			a.focusField = false
 		}
 	}
-	a.setScreen(to)
-	a.Sync()
+	switch entry.kind {
+	case navEntryAlbum:
+		a.focusAlbumBack = true
+		a.albumOpenedByKeys = keyed
+		a.albumFocusSeq = a.inputSeq
+		a.restoreAlbumEntry(entry)
+		return
+	case navEntryArtist:
+		// Restore the source artist on Home before transitioning back.
+		if a.Store != nil && entry.artist.ID != "" {
+			if a.Store.Search.Artist.ID != entry.artist.ID || a.Store.Search.Artist.Storefront != entry.storefront {
+				a.Store.OpenArtistIn(entry.artist, entry.storefront)
+			}
+			if entry.include != "" && a.Store.Search.Artist.Include != entry.include {
+				a.Store.SelectArtistInclude(entry.include)
+			}
+			a.setPendingScroll("home-artist", entry.artist.ID, entry.scroll.artistY)
+			if entry.scroll.artistY > 0 {
+				if st := a.scrolls["home-artist"]; st != nil {
+					st.ScrollTo(0, entry.scroll.artistY)
+					if a.scrollSeen != nil {
+						a.scrollSeen["home-artist"] = entry.scroll.artistY
+					}
+				}
+			}
+		}
+		if a.PageMotion && a.Screen == ScreenAlbum {
+			a.beginMotionCapture("Album close", max(650*time.Millisecond, time.Duration(a.tune.Out*2.2)*time.Millisecond))
+			a.fly.under, a.fly.closeDetail = ScreenHome, true
+		} else {
+			a.Store.CloseDetail()
+		}
+		if a.Screen == ScreenAlbum {
+			a.revealAlbum()
+		}
+		applyHomeReturnFocus()
+		a.setScreen(ScreenHome)
+		a.Sync()
+		return
+	default:
+		to := entry.screen
+		if a.PageMotion && a.Screen == ScreenAlbum {
+			a.beginMotionCapture("Album close", max(650*time.Millisecond, time.Duration(a.tune.Out*2.2)*time.Millisecond))
+			a.fly.under, a.fly.closeDetail = to, true
+		} else {
+			a.Store.CloseDetail()
+		}
+		if to == ScreenHome {
+			// Returning directly to Home root closes any stale artist layer so
+			// search results/home show cleanly.
+			if a.Store != nil && a.Store.Search.Artist.ID != "" && len(a.navStack) == 0 {
+				a.artistFly.reset()
+				a.Store.OpenArtist("")
+			}
+			if a.Screen == ScreenAlbum {
+				a.revealAlbum()
+			}
+			applyHomeReturnFocus()
+		} else {
+			retCopy := ret
+			retCopy.keyed = keyed
+			retCopy.seq = a.inputSeq
+			a.pendingDetailReturn = &retCopy
+			a.pendingDetailReturnTo = to
+		}
+		a.setScreen(to)
+		a.Sync()
+	}
 }
 
 // FocusField shows home and puts the keyboard in its field.
-func (a *App) FocusField() { a.goScreen(ScreenHome, true) }
+func (a *App) FocusField() {
+	if a.SetupBlocksNavigation() {
+		return
+	}
+	if a.sig.suppressHoverTip != nil && !a.sig.suppressHoverTip.Peek() {
+		a.sig.suppressHoverTip.Set(true)
+	}
+	if a.Screen == ScreenHome {
+		a.requestFieldFocus()
+		return
+	}
+	a.goHomeRoot(true)
+}
 
 // PanelClosed forgets the tray panel's size, so the next one fits again.
 func (a *App) PanelClosed() {

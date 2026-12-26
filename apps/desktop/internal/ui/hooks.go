@@ -54,6 +54,7 @@ type hookSheet struct {
 	// replace, when editing, points the hook at a service anew.
 	preset           string
 	replace          bool
+	focusFirst       bool
 	name             string
 	fields           map[string]*string
 	choice           map[string]*int
@@ -194,7 +195,14 @@ func (a *App) hookList() {
 			// Built from the right, so the switch, not its title, is what
 			// "Run hooks" names first.
 			ui.Row().Key("hooks-on-row").Style(style.Reverse(true), style.Gap(12), style.Padding(12, 0, 12, 0), style.MinHeight(54), style.Align(style.Center)).Children(func() {
-				toggle("hooks-on", onSig, locales.HookRunHooks()).OnChange(func() {
+				togBtn := toggle("hooks-on", onSig, locales.HookRunHooks())
+				a.hookToggleBtn = togBtn
+				ui.OnCleanup(func() {
+					if a.hookToggleBtn == togBtn {
+						a.hookToggleBtn = ui.Element{}
+					}
+				})
+				togBtn.OnChange(func() {
 					a.Store.SetHooksEnabled(onSig.Peek())
 					a.Sync()
 				})
@@ -204,7 +212,14 @@ func (a *App) hookList() {
 					h := a.Store.Server.Hooks
 					return h != nil && len(h.Entries) > 0 && (len(a.Store.Server.HookPresets) > 0 || a.localCommands() != nil)
 				}, func() {
-					button(buttonPlain, locales.HookAddHook(), icPlus).OnClick(func() {
+					addBtn := button(buttonPlain, locales.HookAddHook(), icPlus)
+					a.hookAddBtn = addBtn
+					ui.OnCleanup(func() {
+						if a.hookAddBtn == addBtn {
+							a.hookAddBtn = ui.Element{}
+						}
+					})
+					addBtn.OnClick(func() {
 						a.openHookSheet(nil, "")
 					})
 				})
@@ -415,13 +430,14 @@ func (a *App) hookRowControls(name string, item *ui.Store[hookSnap], command boo
 		a.Store.SwitchHook(name, onSig.Peek())
 		a.Sync()
 	})
-	moreIconButton("more-"+name, func(m *ui.Menu) {
+	moreBtn := moreIconButton("more-"+name, func(m *ui.Menu) {
 		m.Item(locales.HookEditEllipsis()).OnClick(func() {
 			entry := a.hookEntry(name)
 			a.openHookSheet(&entry, "")
 		})
 		m.Separator()
 		m.Item(locales.HookDeleteEllipsis()).OnClick(func() {
+			neighbors := a.adjacentHookNames(name)
 			a.openConfirm(&pendingChange{open: true, danger: true, verb: locales.ActionDelete(),
 				title: locales.HookDeleteTitle(name),
 				body:  locales.HookDeleteBody(),
@@ -434,9 +450,77 @@ func (a *App) hookRowControls(name string, item *ui.Store[hookSnap], command boo
 					}
 					a.Store.DeleteHook(name)
 				},
+				afterConfirm: func(keyed bool) {
+					a.pendingHookDeleteName = name
+					a.pendingHookFocus = neighbors
+					a.pendingHookFocusKeyed = keyed
+					if _, exists := a.hookEntryByName(name); !exists {
+						a.restoreHookDeleteFocus()
+					}
+				},
 			})
 		})
 	}).Label(locales.AccountMoreActionsFor(name))
+	if a.hookMoreBtns == nil {
+		a.hookMoreBtns = map[string]ui.Element{}
+	}
+	a.hookMoreBtns[name] = moreBtn
+	ui.OnCleanup(func() {
+		if cur, ok := a.hookMoreBtns[name]; ok && cur == moreBtn {
+			delete(a.hookMoreBtns, name)
+		}
+		if a.pendingHookDeleteName == name {
+			if c := a.uiCtx(); c != nil {
+				c.Post(a.restoreHookDeleteFocus)
+			} else {
+				a.restoreHookDeleteFocus()
+			}
+		}
+	})
+}
+
+func (a *App) adjacentHookNames(name string) []string {
+	h := a.Store.Server.Hooks
+	if h == nil {
+		return nil
+	}
+	idx := slices.IndexFunc(h.Entries, func(e client.HookEntry) bool { return e.Name == name })
+	if idx < 0 {
+		return nil
+	}
+	var out []string
+	if idx+1 < len(h.Entries) {
+		out = append(out, h.Entries[idx+1].Name)
+	}
+	if idx-1 >= 0 {
+		out = append(out, h.Entries[idx-1].Name)
+	}
+	return out
+}
+
+func (a *App) restoreHookDeleteFocus() {
+	if a.pendingHookDeleteName == "" {
+		return
+	}
+	targets := a.pendingHookFocus
+	keyed := a.pendingHookFocusKeyed
+	a.pendingHookDeleteName = ""
+	a.pendingHookFocus = nil
+	a.pendingHookFocusKeyed = false
+	opts := ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed}
+	for _, n := range targets {
+		if el, ok := a.hookMoreBtns[n]; ok && el.Valid() {
+			el.Focus(opts)
+			return
+		}
+	}
+	if a.hookAddBtn.Valid() {
+		a.hookAddBtn.Focus(opts)
+		return
+	}
+	if a.hookToggleBtn.Valid() {
+		a.hookToggleBtn.Focus(opts)
+	}
 }
 
 // hookSubtitleSnap is the line under a hook's name: how its last test went for
@@ -457,7 +541,7 @@ func (a *App) hookSubtitleSnap(h hookSnap, command bool) (string, style.Color, s
 			if h.TestSucceeded {
 				return locales.HookTestSent(), adaptiveInk.OK, ""
 			}
-			msg := locales.HookTestFailed(h.TestErr)
+			msg := locales.HookTestFailed(localizeHookTestError(h.TestErr))
 			return msg, adaptiveInk.Bad, msg
 		}
 	}
@@ -467,7 +551,7 @@ func (a *App) hookSubtitleSnap(h hookSnap, command bool) (string, style.Color, s
 	host := strings.TrimPrefix(strings.TrimPrefix(h.Origin, "https://"), "http://")
 	pKind, pName := "custom", locales.HookCustom()
 	if h.PresetFound {
-		pKind, pName = h.PresetKind, h.PresetName
+		pKind, pName = h.PresetKind, hookPresetName(client.HookPreset{ID: h.Preset, Name: h.PresetName, Kind: h.PresetKind})
 	}
 	if strings.EqualFold(h.Name, pName) || pKind == "custom" {
 		return host, adaptiveInk.Muted, ""
@@ -541,7 +625,8 @@ func (a *App) presetGrid(adding bool, pick func(id string)) {
 							}
 							ic, tile := hookLook(p.Kind, p.ID == execPresetID)
 							id := p.ID
-							b := ui.ButtonBase().Key("preset-"+p.ID).Label(p.Name).Style(
+							name := hookPresetName(p)
+							b := ui.ButtonBase().Key("preset-"+p.ID).Label(name).Style(
 								style.Height(36), style.Padding(0, 12, 0, 12), style.Gap(8),
 								style.Radius(radiusControl), style.Align(style.Center),
 								style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
@@ -553,7 +638,7 @@ func (a *App) presetGrid(adding bool, pick func(id string)) {
 							})
 							b.Children(func() {
 								ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
-								ui.Text(p.Name).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true))
+								ui.Text(name).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true))
 							})
 						}
 					})
@@ -727,7 +812,7 @@ func (a *App) syncHookConflict(d *hookSheet) bool {
 // events.
 func (a *App) choosePreset(d *hookSheet, id string) {
 	p, _ := a.findPreset(id)
-	d.preset, d.err = id, ""
+	d.preset, d.focusFirst, d.err = id, true, ""
 	d.fields, d.choice = map[string]*string{}, map[string]*int{}
 	d.fieldSigs, d.secretShown, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[bool]{}, map[string]*ui.Signal[int]{}
 	for _, f := range p.Fields {
@@ -834,7 +919,12 @@ func (a *App) hookDialog() {
 			})
 		})
 		d.ensureSignals()
-		panel.Key("hook-sheet").Style(
+		sheetTitle := func() string {
+			_ = a.sig.revHooks.Get()
+			_ = a.sig.revHookForm.Get()
+			return a.hookSheetTitle(d)
+		}
+		panel.Key("hook-sheet").Label(sheetTitle).Style(
 			style.Dynamic(func() style.Attr {
 				if a.isPhone() {
 					return style.Of(style.Width(style.Fill), style.Padding(16), style.Gap(14))
@@ -881,11 +971,7 @@ func (a *App) hookDialog() {
 					ui.Icon(icBack).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
 				})
 			})
-			ui.Text(func() string {
-				_ = a.sig.revHooks.Get()
-				_ = a.sig.revHookForm.Get()
-				return a.hookSheetTitle(d)
-			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+			ui.Text(sheetTitle).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 		})
 		ui.Watch(func() uint64 {
 			return a.sig.revHooks.Get()
@@ -1000,7 +1086,12 @@ func (a *App) hookDialog() {
 				})
 			})
 		})
-		dialogScroll("hook-sheet-scroll", style.Shrink(1), style.MinHeight(0)).Children(func() {
+		sheetScrollSt := ui.NewScrollState()
+		sheetScroll := dialogScroll("hook-sheet-scroll", style.Shrink(1), style.MinHeight(0)).TrackScroll(sheetScrollSt)
+		a.bindScrollbar(sheetScroll)
+		a.watchScroll("hook-sheet-scroll", sheetScrollSt)
+		a.fadeEdges(sheetScroll, sheetScrollSt)
+		sheetScroll.Children(func() {
 			ui.DynamicOn(func() hookBodyKey {
 				picking := isPicking()
 				return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace, reloadGen: d.reloadGen}
@@ -1067,25 +1158,164 @@ func (a *App) hookSheetTitle(d *hookSheet) string {
 		return d.editing
 	}
 	if p, ok := a.findPreset(d.preset); ok {
-		return p.Name
+		return hookPresetName(p)
 	}
 	return locales.HookAddHook()
+}
+
+func hookPresetName(p client.HookPreset) string {
+	switch p.ID {
+	case "custom":
+		return locales.HookCustom()
+	case execPresetID:
+		return locales.HookCommand()
+	}
+	if p.Name != "" {
+		return p.Name
+	}
+	return locales.HookCustom()
+}
+
+func hookFieldLabel(presetID string, f client.HookField) string {
+	if presetID == execPresetID {
+		return f.Label
+	}
+	switch f.Key {
+	case "server":
+		return locales.HookFieldServer()
+	case "topic":
+		return locales.HookFieldTopic()
+	case "token":
+		switch presetID {
+		case "telegram":
+			return locales.HookFieldBotToken()
+		case "gotify":
+			return locales.HookFieldAppToken()
+		case "plex":
+			return locales.HookFieldPlexToken()
+		default:
+			return locales.HookFieldAccessToken()
+		}
+	case "key":
+		if presetID == "bark" {
+			return locales.HookFieldDeviceKey()
+		}
+		return locales.HookFieldAPIKey()
+	case "chat":
+		return locales.HookFieldChatID()
+	case "url":
+		if presetID == "custom" {
+			return locales.HookFieldAddress()
+		}
+		return locales.HookFieldWebhookURL()
+	case "section":
+		return locales.HookFieldSectionID()
+	case "username":
+		return locales.HookFieldAdminUsername()
+	case "password":
+		return locales.HookFieldPassword()
+	case "method":
+		return locales.HookFieldMethod()
+	case "header":
+		return locales.HookFieldHeader()
+	case "secret":
+		return locales.HookFieldSigningSecret()
+	case "body":
+		return locales.HookFieldBody()
+	}
+	return f.Label
+}
+
+func hookFieldPlaceholder(presetID string, f client.HookField) string {
+	if presetID != execPresetID {
+		switch {
+		case presetID == "plex" && f.Key == "section":
+			return locales.HookPlaceholderAllLibraries()
+		case presetID == "custom" && f.Key == "secret":
+			return locales.HookPlaceholderSigningSecret()
+		case presetID == "custom" && f.Key == "body":
+			return locales.HookPlaceholderBody()
+		}
+	}
+	if f.Placeholder != "" {
+		return f.Placeholder
+	}
+	return f.Default
+}
+
+func localizeHookError(p client.HookPreset, reason string) string {
+	msg := strings.TrimSpace(reason)
+	if msg == "" {
+		return ""
+	}
+	for _, f := range p.Fields {
+		lbl := hookFieldLabel(p.ID, f)
+		if msg == f.Label+" is needed" {
+			return locales.HookErrFieldNeeded(lbl)
+		}
+		if prefix := f.Label + " is one of "; strings.HasPrefix(msg, prefix) {
+			return locales.HookErrFieldOneOf(lbl, strings.TrimPrefix(msg, prefix))
+		}
+		if msg == f.Label+" cannot hold {{ or }}" {
+			return locales.HookErrFieldNoTemplate(lbl)
+		}
+	}
+	switch msg {
+	case "Bot token is the one BotFather gave, as 123456:ABC…":
+		return locales.HookErrTelegramToken()
+	case "Library section ID must be digits only":
+		return locales.HookErrPlexSectionDigits()
+	case "API key is the one Jellyfin's dashboard shows, letters and digits":
+		return locales.HookErrJellyfinKey()
+	case "Header is Name: value":
+		return locales.HookErrHeaderFormat()
+	case "Signing secret cannot be used with GET requests":
+		return locales.HookErrSecretWithGET()
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "must use http or https") || strings.Contains(lower, "url must include a host") || strings.Contains(lower, "invalid webhook url") || strings.Contains(lower, "invalid url") {
+		return locales.HookErrInvalidURL()
+	}
+	return reason
+}
+
+func localizeHookTestError(reason string) string {
+	msg := strings.TrimSpace(reason)
+	if rest, ok := strings.CutPrefix(msg, "unexpected status "); ok && rest != "" {
+		return locales.HookTestUnexpectedStatus(rest)
+	}
+	return reason
 }
 
 // hookForm is the sheet's fields: the name of a new hook, the service's
 // values, when the hook runs and for which downloads.
 func (a *App) hookForm(d *hookSheet) {
 	d.ensureSignals()
+	clearErr := func() {
+		if d.err != "" {
+			d.err = ""
+		}
+	}
 	formLabel := func(s string) {
 		ui.Text(s).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted))
 	}
 	ui.Column().Style(style.Gap(14)).Children(func() {
+		focusedFirst := false
+		maybeAutoFocus := func(el ui.Element) {
+			if d.focusFirst && !focusedFirst {
+				d.focusFirst = false
+				focusedFirst = true
+				el.AutoFocus(ui.FocusOptions{PreventScroll: true})
+			}
+		}
 		if d.editing == "" || d.preset == execPresetID {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				formLabel(locales.HookName())
-				in := field("hook-name", d.nameSig, "", true)
+				in := fieldLabeled("hook-name", locales.HookName(), d.nameSig, "", true)
+				maybeAutoFocus(in.Element)
 				in.OnChange(func() {
 					d.name = d.nameSig.Peek()
+					clearErr()
 					a.Sync()
 				})
 			})
@@ -1096,7 +1326,7 @@ func (a *App) hookForm(d *hookSheet) {
 			insetRow("", style.Padding(8, 8, 8, 12), style.Background(adaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line)).Children(func() {
 				ic, tile := hookLook(p.Kind, false)
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
-				metaText(p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				metaText(hookPresetName(p)+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 				button(buttonGhost, locales.ActionReplaceEllipsis(), nil).Disabled(func() bool {
 					_ = a.sig.revHookForm.Get()
 					return a.waited(d.busy, d.since)
@@ -1106,19 +1336,18 @@ func (a *App) hookForm(d *hookSheet) {
 					}
 					d.savedDebounce = d.debounce
 					d.replace, d.preset = true, ""
+					clearErr()
 					a.Sync()
 				})
 			})
 		} else if p, ok := a.findPreset(d.preset); ok {
 			for _, pf := range p.Fields {
 				f := pf
+				fieldLabel := hookFieldLabel(p.ID, f)
 				ui.Column().Style(style.Gap(6)).Children(func() {
-					formLabel(f.Label)
+					formLabel(fieldLabel)
 					key := "hook-" + p.ID + "-" + f.Key
-					placeholder := f.Placeholder
-					if placeholder == "" {
-						placeholder = f.Default
-					}
+					placeholder := hookFieldPlaceholder(p.ID, f)
 					switch {
 					case len(f.Choices) > 0:
 						chSig := d.choiceSigs[f.Key]
@@ -1126,6 +1355,7 @@ func (a *App) hookForm(d *hookSheet) {
 							track := settingsSegments(key, chSig, f.Choices)
 							track.OnChange(func() {
 								*d.choice[f.Key] = chSig.Peek()
+								clearErr()
 								a.Sync()
 							})
 						})
@@ -1136,21 +1366,24 @@ func (a *App) hookForm(d *hookSheet) {
 						box.Children(func() {
 							in = ui.TextAreaBase(fSig).Placeholder(placeholder).OnChange(func() {
 								*d.fields[f.Key] = fSig.Peek()
+								clearErr()
 								a.Sync()
 							})
-							in.Key(key).Label(f.Label).FocusRing(false).Style(style.Grow(1), style.Font(MonoFont), style.FontSize(12), stTextCursor)
+							in.Key(key).Label(fieldLabel).FocusRing(false).Style(style.Grow(1), style.Font(MonoFont), style.FontSize(12), stTextCursor)
 						})
 						bindInputFocusFrame(box, in.Element, radiusControl, editorFrameHitSlop, in.Focused)
 					default:
 						fSig := d.fieldSigs[f.Key]
 						var in *ui.TextInputElement
 						if f.Secret {
-							_, in = fieldBoxSecret(key, fSig, d.secretShown[f.Key], placeholder, true)
+							_, in = fieldBoxSecretLabeled(key, fieldLabel, fSig, d.secretShown[f.Key], placeholder, true)
 						} else {
-							in = field(key, fSig, placeholder, true)
+							in = fieldLabeled(key, fieldLabel, fSig, placeholder, true)
 						}
+						maybeAutoFocus(in.Element)
 						in.OnChange(func() {
 							*d.fields[f.Key] = fSig.Peek()
+							clearErr()
 							a.Sync()
 						})
 					}
@@ -1183,10 +1416,12 @@ func (a *App) hookForm(d *hookSheet) {
 						} else {
 							delete(d.events, ev.id)
 						}
+						clearErr()
 						a.Sync()
 					})
 				}
 			})
+			ui.Text(locales.HookQueuedExclusiveHint()).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"))
 		})
 		ui.Column().Style(style.Gap(8)).Children(func() {
 			formLabel(locales.HookSystemAlerts())
@@ -1202,6 +1437,7 @@ func (a *App) hookForm(d *hookSheet) {
 						} else {
 							d.events[ev.id] = true
 						}
+						clearErr()
 						a.Sync()
 					})
 				}
@@ -1215,6 +1451,7 @@ func (a *App) hookForm(d *hookSheet) {
 					return len(d.types) == 0
 				}, func() {
 					d.types = map[string]bool{}
+					clearErr()
 					a.Sync()
 				})
 				for _, tItem := range hookTypes {
@@ -1231,6 +1468,7 @@ func (a *App) hookForm(d *hookSheet) {
 						if len(d.types) == len(hookTypes) {
 							d.types = map[string]bool{}
 						}
+						clearErr()
 						a.Sync()
 					})
 				}
@@ -1239,6 +1477,7 @@ func (a *App) hookForm(d *hookSheet) {
 		ui.Row().Key("hook-skip-empty-row").Style(style.Reverse(true), style.Gap(12), style.Align(style.Center)).Children(func() {
 			toggle("hook-skip-empty", d.skipEmptySig, locales.HookSkipEmpty()).OnChange(func() {
 				d.skipEmpty = d.skipEmptySig.Peek()
+				clearErr()
 				a.Sync()
 			})
 			ui.Text(locales.HookSkipEmpty()).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
@@ -1246,9 +1485,11 @@ func (a *App) hookForm(d *hookSheet) {
 		if a.hookSheetIsLibrary(d) {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				formLabel(locales.HookDebounceSeconds())
-				in := field("hook-debounce", d.debounceSig, locales.HookDebouncePlaceholder(), true)
+				in := fieldLabeled("hook-debounce", locales.HookDebounceSeconds(), d.debounceSig, locales.HookDebouncePlaceholder(), true)
+				maybeAutoFocus(in.Element)
 				in.OnChange(func() {
 					d.debounce = d.debounceSig.Peek()
+					clearErr()
 					a.Sync()
 				})
 			})
@@ -1276,7 +1517,7 @@ func (a *App) hookEntry(name string) client.HookEntry {
 
 // choiceChip is one choice of several that can be on together.
 func choiceChip(key, text string, on func() bool, onClick func()) {
-	b := ui.ButtonBase().Key(key).Label(text).Style(
+	b := ui.ButtonBase().Key(key).Role(ui.RoleToggleButton).Label(text).Checked(on).Style(
 		style.Height(28), style.Padding(0, 12, 0, 12), style.Radius(radiusFull),
 		style.Align(style.Center), style.Cursor(style.CursorPointer),
 		style.BorderWidth(1),
@@ -1616,7 +1857,8 @@ func (a *App) saveHook(d *hookSheet) {
 			sheet.conflictLocked = false
 			sheet.conflictHooksPtr = nil
 			if reason != "" {
-				sheet.err = reason
+				preset, _ := a.findPreset(sheet.preset)
+				sheet.err = localizeHookError(preset, reason)
 				a.Sync()
 				return
 			}

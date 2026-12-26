@@ -76,6 +76,25 @@ func TestDeckWasmGlassSamplesAlbumLightAndFallsBack(t *testing.T) {
 	if fallback == flat.RGBAAt(10, 90) || fallback != flat.RGBAAt(250, 90) {
 		t.Fatalf("missing flat fallback when album light is unavailable: %v", fallback)
 	}
+
+	// Software / unaccelerated Wasm fallback must stay >= 0.96 opaque over
+	// bright artwork/title text so nothing bleeds through the menu (w16-web-wasm-deep-09).
+	deckPopoverGlassModeForTest = deckPopoverGlassAuto
+	whiteTT := ui.NewTester(func() {
+		ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(paint *ui.Painter, r ui.Rect) {
+			paint.Fill(r, s.RGB(255, 255, 255), 0)
+			mat := &deckWasmGlass{p: p}
+			mat.PaintMaterial(paint, ui.Rect{X: 30, Y: 30, W: 260, H: 120}, [4]float32{18, 18, 18, 18})
+		})
+	}, w, h)
+	defer whiteTT.Close()
+	whiteTT.SetScale(1)
+	whiteTT.Frame()
+	overWhite := testImage(t, whiteTT).RGBAAt(160, 90)
+	// Over #ffffff with base (16, 19, 28) at alpha >= 0.96, R <= 16*0.96 + 255*0.04 = 26.
+	if overWhite.R > 28 || overWhite.G > 31 || overWhite.B > 40 {
+		t.Fatalf("software Wasm popover fallback bled white background through: %v (want >= 0.96 opacity)", overWhite)
+	}
 }
 
 func TestCoverIconShadowPrebakesOncePerKeyAndFallsBackOnCPU(t *testing.T) {

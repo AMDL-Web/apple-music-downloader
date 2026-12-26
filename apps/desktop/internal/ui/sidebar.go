@@ -63,7 +63,11 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 				if a.wallpaperCards() && !c.PreparingGPU() {
 					return style.Attr{}
 				}
-				solid := ThemeHasWallpaper(th)
+				dark := a.isDark(c)
+				if ThemeHasWallpaperFor(th, dark) {
+					return style.Background(a.effectiveSidebarBg(c, th, dark))
+				}
+				solid := false
 				if th != nil {
 					switch th.SidebarMaterial {
 					case "solid":
@@ -83,7 +87,9 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 			}),
 		)
 		if !isDrawer {
-			a.glassTintSurface(bg, func() style.Color { return adaptiveInk.SidebarBg })
+			a.glassTintSurface(bg, func() style.Color {
+				return a.effectiveSidebarBg(c, a.activeThemeDef(), a.isDark(c))
+			})
 		}
 		col := ui.Column().Style(
 			style.Position(style.Absolute),
@@ -189,6 +195,9 @@ func (a *App) sidebarToggle() {
 			return locales.SidebarShow()
 		}
 		tooltipFn := func() string {
+			if a.sig.suppressHoverTip != nil && a.sig.suppressHoverTip.Get() {
+				return ""
+			}
 			_ = a.sig.revConn.Get()
 			_ = a.sig.revServer.Get()
 			_ = a.sig.appRuntime.Get()
@@ -199,16 +208,23 @@ func (a *App) sidebarToggle() {
 			}
 			return labelFn()
 		}
-		b := ui.ButtonBase().Key("sidebar-toggle").Label(labelFn).Tooltip(tooltipFn).Style(
-			style.Width(toggleSize), style.Height(toggleSize),
-			style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
-			style.Position(style.Absolute),
-			style.Left(func() style.Length { return style.Px(toggleLeft(bar.Get())) }),
-			style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
-			style.Hover(style.Background(adaptiveInk.Track)),
-			style.Pressed(style.Background(adaptiveInk.TrackPressed)),
-			style.Cursor(style.CursorPointer),
-		)
+		b := ui.ButtonBase().Key("sidebar-toggle").Label(labelFn).Tooltip(tooltipFn).
+			TooltipPlacement(ui.Placement{Side: ui.SideRight, Align: style.Center, Offset: 8}).
+			OnHover(func(in bool) {
+				if in && a.sig.suppressHoverTip != nil && a.sig.suppressHoverTip.Peek() {
+					a.sig.suppressHoverTip.Set(false)
+				}
+			}).
+			Style(
+				style.Width(toggleSize), style.Height(toggleSize),
+				style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+				style.Position(style.Absolute),
+				style.Left(func() style.Length { return style.Px(toggleLeft(bar.Get())) }),
+				style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
+				style.Hover(style.Background(adaptiveInk.Track)),
+				style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+				style.Cursor(style.CursorPointer),
+			)
 		b.OnClick(func() {
 			a.sidebarToggleAction()
 		})
@@ -296,6 +312,7 @@ func (a *App) navItem(navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, na
 		style.When(isOn, style.Background(adaptiveInk.Track)),
 		style.When(func() bool { return !isOn() }, style.Hover(style.Background(adaptiveInk.Wash))),
 	)
+	a.registerSidebarNavFocus(s, item)
 	item.OnClick(func() {
 		a.Go(s)
 	})
@@ -499,6 +516,7 @@ func (a *App) browserDemoCard() {
 		style.Height(50), style.Padding(0, 10), style.Gap(10), style.Radius(radiusControl),
 		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
 	)
+	a.registerSidebarFooterFocus(card)
 	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	card.OnClick(func() { a.GoSettings("connection") })
 	card.OnHover(func(in bool) {
@@ -570,6 +588,7 @@ func (a *App) serverCard() {
 			}
 			return st.host + " · " + st.word
 		})
+	a.registerSidebarFooterFocus(card)
 	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	card.OnClick(func() {
 		sv := &a.Store.Server

@@ -213,7 +213,7 @@ func (a *App) videoDetailScreen() {
 		s.Background(func() s.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
-			if ThemeHasWallpaper(a.activeThemeDef()) {
+			if a.hasWallpaper(c) {
 				return s.Transparent
 			}
 			return adaptiveInk.Ground
@@ -258,7 +258,7 @@ func (a *App) videoDetailScreen() {
 					s.BorderColor(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return adaptiveInk.Line
 						}
 						return s.Transparent
@@ -266,7 +266,7 @@ func (a *App) videoDetailScreen() {
 					s.Background(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return detailGround()
 						}
 						return s.Transparent
@@ -414,7 +414,7 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 				s.TextColor(func() s.Color {
 					_ = a.sig.revThemes.Get()
 					_ = a.sig.revThemeDraft.Get()
-					if a.isDark(c) || ThemeHasWallpaper(a.activeThemeDef()) {
+					if a.isDark(c) || a.hasWallpaper(c) {
 						return s.RGBA(238, 240, 247, 0.84)
 					}
 					return adaptiveInk.Muted
@@ -448,7 +448,7 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 					s.TextColor(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return s.RGB(246, 247, 250)
 						}
 						return adaptiveInk.Fg
@@ -470,7 +470,7 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 				a.artistText(jobLine, func() s.Color {
 					_ = a.sig.revThemes.Get()
 					_ = a.sig.revThemeDraft.Get()
-					if ThemeHasWallpaper(a.activeThemeDef()) {
+					if a.hasWallpaper(c) {
 						return s.RGBA(236, 238, 246, 0.80)
 					}
 					return adaptiveInk.Muted
@@ -510,6 +510,11 @@ func (a *App) videoPlayPill(readJob func() *store.Job) {
 type videoDossierKey struct {
 	id           string
 	status       domain.JobStatus
+	previewOnly  bool
+	releaseDate  string
+	genre        string
+	durationMS   int
+	starting     bool
 	quality      string
 	codec        string
 	fileSize     int64
@@ -530,16 +535,27 @@ func (a *App) videoDossierBody(readJob func() *store.Job, copiedPath *ui.Signal[
 	keyMemo := ui.NewMemo(func() videoDossierKey {
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revServer.Get()
+		_ = a.sig.revSearch.Get()
 		j := readJob()
 		if j == nil {
 			return videoDossierKey{}
 		}
 		k := videoDossierKey{
-			id:       j.ID,
-			status:   j.Status,
-			sf:       j.Storefront,
-			reason:   j.Error,
-			playable: a.canPlayStandaloneVideo(j),
+			id:          j.ID,
+			status:      j.Status,
+			previewOnly: j.PreviewOnly,
+			releaseDate: j.ReleaseDate,
+			genre:       j.Genre,
+			sf:          j.Storefront,
+			reason:      j.Error,
+			playable:    a.canPlayStandaloneVideo(j),
+		}
+		if j.PreviewOnly {
+			if it := videoItem(j); it != nil {
+				k.durationMS = it.DurationMS
+			}
+			_, k.starting = a.Store.Search.Starting[store.HitKey(a.videoJobHit(j))]
+			return k
 		}
 		r := a.videoRecord(j)
 		if r != nil {
@@ -581,6 +597,10 @@ func (a *App) videoDossierBody(readJob func() *store.Job, copiedPath *ui.Signal[
 		if k.id == "" {
 			return
 		}
+		if k.previewOnly {
+			a.videoPreviewDossier(k, readJob)
+			return
+		}
 		switch k.status {
 		case domain.JobQueued, domain.JobRunning:
 			a.videoRunningDossier(readJob)
@@ -592,20 +612,85 @@ func (a *App) videoDossierBody(readJob func() *store.Job, copiedPath *ui.Signal[
 	})
 }
 
+func (a *App) videoPreviewDossier(k videoDossierKey, readJob func() *store.Job) {
+	// Keep the exact 44px-min-height rail as Completed/Running/Failed so
+	// clicking Download transitions in-place to the 5-stage pipeline with
+	// zero Play-pill vertical shift.
+	ui.Row().Key("video-preview-row").Style(
+		s.Width(s.Fill), s.MinHeight(44), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(20),
+	).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Wrap(true), s.Gap(28)).Children(func() {
+			addFig := func(name, val string) {
+				if val == "" {
+					return
+				}
+				ui.Column().Style(s.Gap(3)).Children(func() {
+					label(name)
+					metaText(val, 16).Style(s.FontWeight(600), s.TextColor(adaptiveInk.Fg), s.SingleLine(true))
+				})
+			}
+			fullDate, year := releaseDateForms(k.releaseDate)
+			if rel := cmp.Or(fullDate, year); rel != "" {
+				addFig(locales.AlbumFigureReleased(), rel)
+			}
+			if k.genre != "" {
+				addFig(locales.AlbumFigureGenre(), k.genre)
+			}
+			if k.durationMS > 0 {
+				addFig(locales.AlbumFigureLength(), a.songLength(k.durationMS))
+			}
+			if k.sf != "" {
+				addFig(locales.AlbumFigureRegion(), region.Name(k.sf))
+			}
+		})
+		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+			a.videoPlayPill(readJob)
+			lbl := locales.ActionDownload()
+			if k.starting {
+				lbl = locales.LinkStarting()
+			}
+			dl := ui.ButtonBase().Key("video-download-primary").Label(lbl).Disabled(k.starting).Style(
+				s.Height(36), s.Padding(0, 18, 0, 18), s.Gap(7),
+				s.Radius(radiusFull), s.Align(s.Center), s.Justify(s.Center),
+				s.Cursor(s.CursorPointer), s.NoShrink(true),
+				s.Background(adaptiveInk.Accent),
+				s.Hover(s.Opacity(0.90)),
+				s.Pressed(s.Scale(0.97)),
+			).OnClick(func() {
+				if j := a.Store.Detail(); j != nil && j.PreviewOnly {
+					hit := a.videoJobHit(j)
+					if _, busy := a.Store.Search.Starting[store.HitKey(hit)]; !busy {
+						a.download(hit)
+					}
+				}
+			})
+			dl.Children(func() {
+				if !k.starting {
+					ui.Icon(icDown).Style(s.FontSize(14), s.TextColor(adaptiveInk.AccentInk))
+				}
+				ui.Text(lbl).Style(
+					s.FontSize(13), s.FontWeight(650), s.TextColor(adaptiveInk.AccentInk), s.SingleLine(true),
+				)
+			})
+		})
+	})
+}
+
 func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob func() *store.Job, copiedPath *ui.Signal[bool], triggerCopyPath func(string)) {
 	// C2 + P3 Row: Open borderless figures on the left, right-anchored Play capsule on the right.
 	// MinHeight(44) locks the Play pill's vertical center identically across Completed, Running, and Failed states.
 	ui.Row().Key("video-specs-play-row").Style(
 		s.Width(s.Fill), s.MinHeight(44), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(20),
 	).Children(func() {
-		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Wrap(true), s.Gap(28)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Wrap(true), s.Align(s.Start), s.Gap(28)).Children(func() {
+			const figLineH float32 = 22
 			addFig := func(name, val, unit string, gold bool) {
 				if val == "" {
 					return
 				}
 				ui.Column().Style(s.Gap(3)).Children(func() {
 					label(name)
-					ui.Row().Style(s.Align(s.Baseline), s.Gap(3)).Children(func() {
+					ui.Row().Style(s.Align(s.Baseline), s.MinHeight(figLineH), s.Gap(3)).Children(func() {
 						valCol := func() s.Color {
 							if gold {
 								if a.isDark(c) {
@@ -615,9 +700,9 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 							}
 							return adaptiveInk.Fg
 						}
-						metaText(val, 16).Style(s.FontWeight(600), s.TextColor(valCol), s.SingleLine(true))
+						metaText(val, 16).Style(s.FixedLineHeight(figLineH), s.FontWeight(600), s.TextColor(valCol), s.SingleLine(true))
 						if unit != "" {
-							metaText(unit, 12).Style(s.TextColor(adaptiveInk.Muted), s.SingleLine(true))
+							metaText(unit, 12).Style(s.FixedLineHeight(figLineH), s.TextColor(adaptiveInk.Muted), s.SingleLine(true))
 						}
 					})
 				})

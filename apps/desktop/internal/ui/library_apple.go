@@ -469,14 +469,19 @@ func (a *App) appleList() {
 	ui.DynamicOn(a.isPhone, func(phone bool) {
 		appleTabs := []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists(), locales.FieldGroupMusicVideos()}
 		if phone {
+			// On 390px narrow screens, keep the 4 category tabs on Row 1 and
+			// place the region switcher beside the filter field on Row 2 so the
+			// region pill is never clipped at the right edge (c07-web-dual-14).
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, 16, 10, 16)).Children(func() {
 				scrollXStrip("library-tabs-scroll", func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						segmented("apple", f.appleSig, appleTabs, nil)
-						a.appleAccounts()
 					})
 				}).Style(style.Width(style.Fill))
-				a.appleFilterField()
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					a.appleFilterField()
+					a.appleAccounts()
+				})
 			})
 			return
 		}
@@ -499,7 +504,7 @@ func (a *App) appleList() {
 						count = locales.LibraryCountFiltered(len(filterCache.filter(rev, l.Apple.Items, q)), count)
 					}
 					return count
-				}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.FontFeatures("tnum"))
+				}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true), style.FontFeatures("tnum"))
 			})
 			ui.Spacer()
 			a.appleFilterField()
@@ -1046,9 +1051,15 @@ func (a *App) appleFilterField() {
 	wrap := ui.Box().Key("apple-filter-wrap").Style(
 		style.Dynamic(func() style.Attr {
 			if a.isPhone() {
-				return style.Width(style.Fill)
+				return style.Of(style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			}
-			return style.Width(210)
+			// Size the desktop filter input to fit the active locale's
+			// placeholder (e.g. Japanese Music Videos) without truncation
+			// while keeping room for the count label and multi-account pills.
+			_ = c.Locale()
+			tw := c.ShapeText(phFn(), style.Of(style.FontSize(12.5), style.SingleLine(true)), 0).Width
+			w := min(float32(280), max(float32(210), tw+56))
+			return style.Width(w)
 		}),
 		style.Height(30), style.Radius(radiusControl),
 	)
@@ -1402,6 +1413,7 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 			open.OnClick(func() {
 				cur := ui.Untrack(curItem)
 				if act := a.appleOpen(kind, cur); act != nil {
+					a.rememberDetailReturn(open, open.FocusVisible())
 					// The page grows out of this cover (flight_grow.go); a
 					// playlist's tracks open in place and fly nothing.
 					a.openingFrom(a.appleFrom(kind, cur))
@@ -1675,7 +1687,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 						return cur
 					}
 					return h
-				}, func() bool { return hover() || a.isTouch() }, open)
+				}, func() bool { return hover() || a.isTouch() }, open, true)
 			}
 			return
 		case "kept":
@@ -1693,14 +1705,14 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 			return
 		}
 		b := tileCorner()
-		look, wait := markLook{glass: true, fg: adaptiveInk.Fg, ic: icPlus}, false
+		look, wait := markLook{glass: true, fg: adaptiveInk.Fg, ic: icDown}, false
 		switch {
 		case ck.slow:
 			// The button changes only when the add is slow, as a pill does.
 			b.Label(locales.TileAddingItem(it.Name))
 			look.ic = nil
 		case ck.sent && ck.status == "":
-			b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
+			b.Label(locales.TileDownloadItem(it.Name)).Style(style.Cursor(style.CursorPointer))
 			look.interactive = true
 		case ck.status == domain.SubmitAccepted, ck.status == domain.SubmitDuplicateActive:
 			b.Label(locales.TileInQueueLabel(it.Name)).Tooltip(locales.TileInQueue())
@@ -1716,7 +1728,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 			b.Label(locales.TileInLibraryItemLabel(it.Name)).Tooltip(locales.LibraryInLibraryBadge())
 			look = done
 		default:
-			b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
+			b.Label(locales.TileDownloadItem(it.Name)).Style(style.Cursor(style.CursorPointer))
 			look.interactive, wait = true, true
 			b.OnClick(func() {
 				cur := ui.Untrack(curItem)
@@ -1997,7 +2009,7 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 		case st == domain.SubmitAlreadyDownloaded:
 			pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
 		default:
-			btn := button(buttonPlain, locales.ActionAdd(), icPlus).Label(locales.TileAddItem(it.Name)).OnClick(func() {
+			btn := button(buttonPlain, locales.ActionDownload(), icDown).Label(locales.TileDownloadItem(it.Name)).OnClick(func() {
 				s.AddApple(it.URL, it.Name)
 				a.Sync()
 			})

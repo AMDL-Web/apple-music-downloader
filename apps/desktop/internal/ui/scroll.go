@@ -78,6 +78,9 @@ func (a *App) bindScrollbar(el ui.Element) {
 // updating scrolledAt and scheduling scrollbar fade when it moves.
 func (a *App) watchScroll(key string, st *ui.ScrollState) {
 	c := ui.Current()
+	if a.scrollSeen == nil {
+		a.scrollSeen = map[string]float32{}
+	}
 	if _, ok := a.scrollSeen[key]; !ok {
 		a.scrollSeen[key] = ui.Untrack(st.Y)
 	}
@@ -311,7 +314,7 @@ func (a *App) wallpaperScrimSurface(el ui.Element) {
 	ui.Watch(func() bool {
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		return ThemeHasWallpaper(a.activeThemeDef()) && !c.PreparingGPU()
+		return a.hasWallpaper(c) && !c.PreparingGPU()
 	}, func(enabled, prev bool) {
 		if enabled {
 			el.Effect(wallpaperGlass.Effect(shader.Options{}))
@@ -395,10 +398,12 @@ func dialogScroll(key any, extra ...s.Attr) ui.Element {
 }
 
 func (a *App) wallpaperCards() bool {
+	c := ui.Current()
 	_ = a.sig.revThemes.Get()
 	_ = a.sig.revThemeDraft.Get()
+	dark := a.isDark(c)
 	th := a.activeThemeDef()
-	return ThemeHasWallpaper(th) && ThemeBackgroundCardOpacity(th) < 1
+	return ThemeHasWallpaperFor(th, dark) && ThemeBackgroundCardOpacityFor(th, dark) < 1
 }
 
 var (
@@ -430,6 +435,7 @@ func (a *App) scrollPane(key string, gutter float32, children func(scrollViewpor
 		sc := ui.ScrollView().Key(key).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).TrackScroll(st)
 		a.bindScrollbar(sc)
 		a.watchScroll(key, st)
+		a.applyPendingScrollEffect(key, st)
 		// The album and activity lists already sit inside one glass panel.
 		cards := key != "album" && key != "activity"
 		// Settings and Recognize have no radial backdrop on non-wallpaper themes, so solid
@@ -654,7 +660,7 @@ func (a *App) scrollEdgeOverlayInset(key string, st *ui.ScrollState, ground func
 		themeRev := a.sig.revThemes.Get()
 		draftRev := a.sig.revThemeDraft.Get()
 		dark := a.isDark(c)
-		wall := ThemeHasWallpaper(a.activeThemeDef())
+		wall := ThemeHasWallpaperFor(a.activeThemeDef(), dark)
 		preparing := c.PreparingGPU()
 		var presRev uint64
 		var rsz ui.Size
@@ -683,7 +689,8 @@ func (a *App) scrollEdgeOverlayInset(key string, st *ui.ScrollState, ground func
 		}
 	})
 	return func(y, maxY float32) {
-		wall := ThemeHasWallpaper(a.activeThemeDef())
+		dark := ui.Untrack(func() bool { return a.isDark(c) })
+		wall := ThemeHasWallpaperFor(a.activeThemeDef(), dark)
 		flying := wall && opacity == nil && (a.fly.moving || a.artistFly.moving)
 		wallSettled := wall && a.wallpaperPresented.settled
 		usingGlass := wall && ui.Untrack(func() bool { return a.scrollUsesWallpaperGlass(c, cards) })
@@ -692,7 +699,6 @@ func (a *App) scrollEdgeOverlayInset(key string, st *ui.ScrollState, ground func
 		if canShow {
 			nextBG = ui.Untrack(ground)
 		}
-		dark := ui.Untrack(func() bool { return a.isDark(c) })
 		preparing := ui.Untrack(c.PreparingGPU)
 		rsz := ui.Untrack(rootSize.Get)
 		update(y, maxY, canShow, wall, nextBG, a.sig.revThemes.Peek(), a.sig.revThemeDraft.Peek(), a.sig.revWallpaperPresented.Peek(), rsz, dark, preparing)
@@ -732,7 +738,8 @@ func (a *App) scrollEffectInset(sc ui.Element, st *ui.ScrollState, cards, solid,
 	var topUniform, bottomUniform shader.Uniform
 	var lastTop, lastBottom float32
 	paint := func(y, maxY float32) {
-		wall := ThemeHasWallpaper(a.activeThemeDef())
+		dark := ui.Untrack(func() bool { return a.isDark(c) })
+		wall := ThemeHasWallpaperFor(a.activeThemeDef(), dark)
 		flying := flyingMemo()
 		wallSettled := wall && a.wallpaperPresented.settled
 		overlayHandles := hasOverlay && ((wall && wallSettled) || (!wall && solid))

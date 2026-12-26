@@ -108,7 +108,28 @@ type Theme struct {
 	Dark            *Colors     `json:"dark,omitempty"`
 	Light           *Colors     `json:"light,omitempty"`
 	Background      *Background `json:"background,omitempty"`
+	DarkBackground  *Background `json:"dark_background,omitempty"`
+	LightBackground *Background `json:"light_background,omitempty"`
 	UpdatedAt       time.Time   `json:"updated_at,omitempty"`
+}
+
+// BackgroundFor returns the background config for the requested dark/light
+// side, falling back to the legacy shared Background when side-specific config
+// is omitted.
+func (t *Theme) BackgroundFor(dark bool) *Background {
+	if t == nil {
+		return nil
+	}
+	if dark {
+		if t.DarkBackground != nil {
+			return t.DarkBackground
+		}
+		return t.Background
+	}
+	if t.LightBackground != nil {
+		return t.LightBackground
+	}
+	return t.Background
 }
 
 // Selection records the active synced theme selection across clients.
@@ -223,6 +244,16 @@ func NormalizeAndValidate(t *Theme) error {
 			return err
 		}
 	}
+	if t.DarkBackground != nil {
+		if err := validateBackground(t.DarkBackground); err != nil {
+			return err
+		}
+	}
+	if t.LightBackground != nil {
+		if err := validateBackground(t.LightBackground); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -319,6 +350,28 @@ func validateBackground(bg *Background) error {
 	return nil
 }
 
+// CloneBackground returns a deep copy of bg (including Blur/Dim/CardOpacity
+// pointers), or nil if bg is nil.
+func CloneBackground(bg *Background) *Background {
+	if bg == nil {
+		return nil
+	}
+	cp := *bg
+	if cp.Blur != nil {
+		v := *cp.Blur
+		cp.Blur = &v
+	}
+	if cp.Dim != nil {
+		v := *cp.Dim
+		cp.Dim = &v
+	}
+	if cp.CardOpacity != nil {
+		v := *cp.CardOpacity
+		cp.CardOpacity = &v
+	}
+	return &cp
+}
+
 // Clone returns a deep copy of t.
 func (t Theme) Clone() Theme {
 	out := t
@@ -330,21 +383,8 @@ func (t Theme) Clone() Theme {
 		cp := *t.Light
 		out.Light = &cp
 	}
-	if t.Background != nil {
-		cp := *t.Background
-		if cp.Blur != nil {
-			v := *cp.Blur
-			cp.Blur = &v
-		}
-		if cp.Dim != nil {
-			v := *cp.Dim
-			cp.Dim = &v
-		}
-		if cp.CardOpacity != nil {
-			v := *cp.CardOpacity
-			cp.CardOpacity = &v
-		}
-		out.Background = &cp
-	}
+	out.Background = CloneBackground(t.Background)
+	out.DarkBackground = CloneBackground(t.DarkBackground)
+	out.LightBackground = CloneBackground(t.LightBackground)
 	return out
 }

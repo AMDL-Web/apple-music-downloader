@@ -26,6 +26,7 @@ export function CommandPalette({ onClose, navigate, setTheme }) {
   const touch = useMedia(TOUCH);
   const input = useRef(null);
   const panel = useRef(null);
+  const listRef = useRef(null);
   // Focus starts in the input, Tab stays in the panel, Escape closes it, and
   // focus returns to whatever had it when the palette opened (a command that
   // opens another page moves it to that page's heading instead).
@@ -56,6 +57,31 @@ export function CommandPalette({ onClose, navigate, setTheme }) {
   const current = Math.min(active, Math.max(0, items.length - 1));
 
   useEffect(() => setActive(0), [query, jobs.items.length]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return undefined;
+    const mark = () => {
+      const start = el.scrollTop > 1;
+      const end = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+      const fade = start && end ? 'both' : start ? 'start' : end ? 'end' : '';
+      if (fade) el.setAttribute('data-fade', fade);
+      else el.removeAttribute('data-fade');
+    };
+    mark();
+    el.addEventListener('scroll', mark, { passive: true });
+    window.addEventListener('resize', mark);
+    return () => {
+      el.removeEventListener('scroll', mark);
+      window.removeEventListener('resize', mark);
+    };
+  }, [items.length, jobs.loading]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    const cur = el && el.querySelector(`#pal-${current}`);
+    if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+  }, [current]);
 
   const run = (it) => {
     if (!it) return;
@@ -128,7 +154,7 @@ export function CommandPalette({ onClose, navigate, setTheme }) {
         <button type="button" class="btn btn-ghost palette-close" onClick=${onClose}>Cancel</button>
       </div>
       <p class="sr-only" role="status" aria-live="polite">${settled ? resultCount(items.length) : ''}</p>
-      <ul id="palette-list" role="listbox" class="palette-list" aria-label="Results">
+      <ul id="palette-list" ref=${listRef} role="listbox" class="palette-list" aria-label="Results">
         ${rows}
         ${items.length === 0 && !jobs.loading ? html`<li role="presentation" class="palette-empty">No results</li>` : null}
         ${jobs.loading ? html`<li role="presentation" class="palette-empty">Searching jobs…</li>` : null}

@@ -699,8 +699,9 @@ func goldTagText(text string) {
 
 // deckPopoverGlass provides AMDL's unified translucent Liquid Glass material
 // for Now Playing and Spatial Stage popovers so they inherit the active cover
-// light or wallpaper theme naturally while blurring text behind them.
-var deckPopoverGlass = glass.Glass{Tint: s.RGBA(12, 14, 20, 0.66)}
+// light or wallpaper theme naturally while keeping crisp readability without
+// looking like a heavy black box.
+var deckPopoverGlass = glass.Glass{Tint: s.RGBA(18, 22, 32, 0.56)}
 
 func (a *App) qualityBadge() {
 	p := a.Player

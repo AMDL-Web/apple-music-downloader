@@ -611,3 +611,28 @@
 .cloud-warning > div {
   overflow: hidden;
 }
+
+/* On narrow phones (<=639px), wrap the 5-tab Library kind strip cleanly into
+   two balanced rows so "Music videos" is immediately visible without right-edge
+   fade clipping or hidden off-screen tabs. Higher specificity overrides
+   skins/music.css's pill radius cleanly for the wrapped container. */
+@media (max-width: 639px) {
+  :root .page-library .seg,
+  :root[data-skin="music"] .page-library .seg {
+    width: 100%;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    border-radius: var(--r-control);
+    mask-image: none;
+    -webkit-mask-image: none;
+    gap: var(--s-1);
+    padding: var(--s-1);
+  }
+
+  :root .page-library .seg-btn,
+  :root[data-skin="music"] .page-library .seg-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 0 var(--s-2_5, var(--s-2));
+  }
+}

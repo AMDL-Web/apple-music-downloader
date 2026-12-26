@@ -52,6 +52,8 @@
   "actionReload": "Reload",
   "actionReloading": "Reloading…",
   "actionOpenAgain": "Open again",
+  "actionOpenAlbum": "Open album",
+  "actionOpenPlaylist": "Open playlist",
   "actionRevealFinder": "Reveal in Finder",
   "actionShowExplorer": "Show in Explorer",
   "actionShowFolder": "Show in folder",
@@ -681,6 +683,16 @@
       }
     }
   },
+  "linkNoShelvesSelected": "No shelves selected",
+  "linkArtistMultiShelfNeedsUpgrade": "Update server for custom shelf sets, or select All or one shelf",
+  "linkSummaryIncludesArtists": "incl. {artists}",
+  "@linkSummaryIncludesArtists": {
+    "placeholders": {
+      "artists": {
+        "type": "String"
+      }
+    }
+  },
   "searchOverview": "Overview",
   "searchGroupAlbums": "Albums",
   "searchGroupSongs": "Songs",
@@ -952,6 +964,27 @@
   "downloadSheetMissingTracks": "Missing tracks",
   "downloadSheetAllTracks": "All tracks",
   "downloadSheetReplacesFiles": "Replaces the downloaded files.",
+  "downloadSheetOverwriteOne": "Will overwrite 1 existing local file.",
+  "downloadSheetOverwriteMany": "Will overwrite {count} existing local files.",
+  "@downloadSheetOverwriteMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "downloadSheetMoreFiles": "+{count} more",
+  "@downloadSheetMoreFiles": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "downloadSheetFormatChange": "Format",
+  "downloadSheetCheckingFiles": "Checking existing files…",
+  "downloadSheetCheckFailed": "Could not check existing files.",
+  "downloadSheetQualityConflict": "{codec} is already downloaded as another quality.",
   "queueTabAll": "All",
   "queueTabActive": "Active · {count}",
   "@queueTabActive": {
@@ -979,6 +1012,7 @@
   },
   "queueNewestFirst": "Newest first",
   "queueEarlier": "Earlier",
+  "queueSectionPaused": "Paused",
   "queueWaitingForWorker": "waiting for a worker",
   "queueFailedCount": "{count} failed",
   "@queueFailedCount": {
@@ -1050,6 +1084,10 @@
       }
     }
   },
+  "queueFocusHero": "Show in top card",
+  "queueFocusHeroActive": "Shown in top card",
+  "queueHeroPrev": "Previous active download",
+  "queueHeroNext": "Next active download",
   "queueOrderHintMac": "Drag it, or press Option-Up or Option-Down, to change when it runs.",
   "queueOrderHintOther": "Drag it, or press Alt+Up or Alt+Down, to change when it runs.",
   "queueOrderActive": "Active",
@@ -1117,8 +1155,8 @@
   "recordMenuShowDetails": "Show details",
   "recordMenuRunNext": "Run next",
   "recordMenuRunLast": "Run last",
-  "recordMenuRemoveFromAMDL": "Remove from amdl…",
-  "recordRemoveTitle": "Remove “{name}” from amdl?",
+  "recordMenuRemoveFromAMDL": "Remove from AMDL…",
+  "recordRemoveTitle": "Remove “{name}” from AMDL?",
   "@recordRemoveTitle": {
     "placeholders": {
       "name": {
@@ -1202,7 +1240,7 @@
     }
   },
   "albumDeleteDownloadLabel": "Delete this download",
-  "albumRemoveFromAMDLLabel": "Remove from amdl",
+  "albumRemoveFromAMDLLabel": "Remove from AMDL",
   "trackStateOnDisk": "On disk",
   "trackStateWaiting": "Waiting",
   "trackStatePreparing": "Preparing",
@@ -1948,7 +1986,7 @@
     }
   },
   "fieldCustom": "Custom…",
-  "fieldPasteKey": "Paste the key",
+  "fieldPasteKey": "Paste token or key",
   "fieldNotUsed": "Not used",
   "fieldOrderInUse": "{pos} of {total} in use",
   "@fieldOrderInUse": {
@@ -3274,7 +3312,7 @@
   },
   "connReachedServer": "Reached the server",
   "connCouldNotReadVersion": "Could not read the server's version",
-  "connSimulateMode": "amdl {version} · simulate mode",
+  "connSimulateMode": "AMDL {version} · simulate mode",
   "@connSimulateMode": {
     "placeholders": {
       "version": {
@@ -3282,7 +3320,7 @@
       }
     }
   },
-  "connIsAMDLServer": "It is an amdl server",
+  "connIsAMDLServer": "It is an AMDL server",
   "connServerCannotReachWrapper": "Could not read Apple Music engine status",
   "connWrapperStarting": "Apple Music engine is still starting",
   "connNoAccountWrapper": "No Apple Music account is signed in",
@@ -3302,7 +3340,7 @@
       }
     }
   },
-  "setupServerNotAMDL": "Not an amdl server · {err}",
+  "setupServerNotAMDL": "Not an AMDL server · {err}",
   "@setupServerNotAMDL": {
     "placeholders": {
       "err": {
@@ -3310,7 +3348,7 @@
       }
     }
   },
-  "setupServerNeedsMajor": "amdl {version} · this app needs amdl {major}",
+  "setupServerNeedsMajor": "AMDL {version} · this app needs AMDL {major}",
   "@setupServerNeedsMajor": {
     "placeholders": {
       "version": {
@@ -4569,7 +4607,7 @@
   "recognizeStop": "Stop",
   "recognizeRateLimited": "Too many requests. Try again later.",
   "recognizeListeningTitle": "Listening…",
-  "recognizeEmptyTitle": "Tap to identify",
+  "recognizeEmptyTitle": "Identify a song",
   "recognizeEmptyHint": "Drop an audio or video clip of at least 3 seconds",
   "recognizeMicSource": "Microphone",
   "recognizeShowMoreEditions": "Show {count} more editions",
@@ -4629,7 +4667,7 @@
   "upgradeALACRepairStartAction": "Repair {count} tracks",
   "upgradeALACRepairRetryAction": "Retry {count} tracks",
   "upgradeALACRepairRepairedStat": "{count} repaired",
-  "upgradeALACRepairNotScannedSub": "Scan library records or a folder to find damaged ALAC tracks.",
+  "upgradeALACRepairNotScannedSub": "Scan library records or a folder to find damaged ALAC tracks",
   "upgradeALACRepairAllCleanSub": "All {count} scanned tracks have no damaged ALAC frames.",
   "fieldALACRepairMarkLabel": "After repair",
   "fieldALACRepairMarkHelpRepaired": "Clears AlacBroken, writes AlacRepaired, and shows repaired.",
@@ -4693,5 +4731,111 @@
   "settingsThemeWallpaperLoadFailed": "Couldn't load image from this URL.",
   "searchSignInRequired": "Sign in to Apple Music",
   "ruleErrInvalidFieldType": "Invalid value type for this field.",
-  "connTestingHint": "Wait for the connection test to finish."
+  "connTestingHint": "Wait for the connection test to finish.",
+  "fieldMoreVariables": "More variables",
+  "fieldLogLevelDebug": "Debug",
+  "fieldLogLevelInfo": "Info",
+  "fieldLogLevelWarn": "Warn",
+  "fieldLogLevelError": "Error",
+  "settingsThemeVeil": "Soft veil",
+  "settingsThemeColorHue": "Hue",
+  "settingsThemeColorOpacity": "Opacity",
+  "settingsThemeColorHex": "Hex",
+  "settingsTagResetDefaults": "Reset defaults",
+  "settingsMigrationsRemoteSub": "Migrate existing library files on the connected server.",
+  "upgradeFaststartEmptySub": "No M4A files found in your library.",
+  "upgradeFLACEmptySub": "No ALAC files found in your library.",
+  "upgradeALACRepairEmptySub": "No ALAC files found to scan.",
+  "upgradeEmptyStat": "No files",
+  "upgradeMoveBackgroundManual": "Continue in background",
+  "upgradeALACRepairEffectsTitle": "Before you repair",
+  "upgradeFLACDetailSegFrames": "FLAC frames (MD5)",
+  "upgradeALACRepairSegBroken": "moov · damaged mark",
+  "upgradeALACRepairSegTail": "damaged tail",
+  "upgradeALACRepairSegClean": "moov · clean",
+  "upgradeALACRepairSegVerified": "verified",
+  "upgradeKeyValue": "{label}: {value}",
+  "@upgradeKeyValue": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      },
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "playerCrossfadeOption": "Crossfade · {seconds} s",
+  "@playerCrossfadeOption": {
+    "placeholders": {
+      "seconds": {
+        "type": "String"
+      }
+    }
+  },
+  "hookFieldServer": "Server",
+  "hookFieldTopic": "Topic",
+  "hookFieldAccessToken": "Access token",
+  "hookFieldDeviceKey": "Device key",
+  "hookFieldBotToken": "Bot token",
+  "hookFieldChatID": "Chat ID",
+  "hookFieldWebhookURL": "Webhook URL",
+  "hookFieldAppToken": "App token",
+  "hookFieldPlexToken": "Plex token",
+  "hookFieldSectionID": "Library section ID",
+  "hookFieldAPIKey": "API key",
+  "hookFieldAdminUsername": "Admin username",
+  "hookFieldPassword": "Password",
+  "hookFieldAddress": "Address",
+  "hookFieldMethod": "Method",
+  "hookFieldHeader": "Header",
+  "hookFieldSigningSecret": "Signing secret",
+  "hookFieldBody": "Body",
+  "hookPlaceholderAllLibraries": "All libraries",
+  "hookPlaceholderSigningSecret": "Optional HMAC-SHA256 secret",
+  "hookPlaceholderBody": "JSON payload (supports '{{.event}}', '{{.job.title}}')",
+  "hookErrFieldNeeded": "{field} is needed",
+  "@hookErrFieldNeeded": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "hookErrFieldOneOf": "{field} is one of {choices}",
+  "@hookErrFieldOneOf": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "choices": {
+        "type": "String"
+      }
+    }
+  },
+  "hookErrFieldNoTemplate": "{field} cannot hold template braces",
+  "@hookErrFieldNoTemplate": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "hookErrTelegramToken": "Bot token must match BotFather format (123456:ABC…)",
+  "hookErrPlexSectionDigits": "Library section ID must be digits only",
+  "hookErrJellyfinKey": "API key must only contain letters and digits",
+  "hookErrHeaderFormat": "Header must use Name: value format",
+  "hookErrSecretWithGET": "Signing secret cannot be used with GET requests",
+  "hookErrInvalidURL": "Enter a valid http:// or https:// address",
+  "hookTestUnexpectedStatus": "HTTP {status}",
+  "@hookTestUnexpectedStatus": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "hookQueuedExclusiveHint": "Queued runs separately from finished/failed/cancelled events.",
+  "statusDownloadedCardTitle": "Download stats",
+  "settingsListSeparator": ", "
 }

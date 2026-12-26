@@ -220,7 +220,7 @@ func TestSetupUpgradeWizardSteppedFlow(t *testing.T) {
 		t.Fatalf("failed reopen mismatch: step=%d texts=%q", a.su.upgradeStep, tt.Texts())
 	}
 
-	// Done state.
+	// Done state (opened manually from Settings -> Done instead of Open AMDL).
 	a.Store.Upgrades.Tools[0].State = client.UpgradeStateDone
 	a.Store.Upgrades.Tools[0].LastError = ""
 	a.Store.Upgrades.Tools[0].Probe.Actionable = 0
@@ -231,7 +231,7 @@ func TestSetupUpgradeWizardSteppedFlow(t *testing.T) {
 	}
 	a.OpenUpgradeGuide(false)
 	tt.Frame()
-	if !tt.HasText("Migration Complete") || !tt.HasText("312 upgraded") || !tt.HasText("Open AMDL") {
+	if !tt.HasText("Migration Complete") || !tt.HasText("312 upgraded") || !tt.HasText("Done") {
 		t.Fatalf("done state mismatch: %q", tt.Texts())
 	}
 }
@@ -1288,7 +1288,7 @@ func TestSetupUpgradeALACRepairWizardFlow(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	for _, want := range []string{"ALAC lossless repair", "3 / 12", "moov + AlacBroken", "v2 verified", "Continue"} {
+	for _, want := range []string{"ALAC lossless repair", "3 / 12", locales.UpgradeALACRepairSegBroken(), locales.UpgradeALACRepairSegVerified(), "Continue"} {
 		if !tt.HasText(want) {
 			t.Fatalf("step 1 missing %q in %q", want, tt.Texts())
 		}

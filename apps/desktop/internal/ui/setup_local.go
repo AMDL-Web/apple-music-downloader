@@ -181,7 +181,11 @@ func (a *App) setupLocalCTA(kind setupAccountKind) {
 		button(buttonPlain, locales.SetupFinishLater(), nil).Style(
 			style.Width(style.Fill), style.Height(42), style.Radius(radiusMenu),
 		).OnClick(func() {
-			a.finishFirstSetup()
+			if a.su.first {
+				a.finishFirstSetup()
+				return
+			}
+			a.closeSetup()
 		})
 	}
 }
@@ -191,8 +195,17 @@ func (a *App) localApplied() bool {
 }
 
 func (a *App) startLocal() {
+	prevMode := a.Settings.Mode
 	next := a.Settings
 	next.Mode = mode.Standalone
+	a.Settings = next
+	if prevMode != mode.Standalone && a.Store != nil {
+		// Drop any stale remote server snapshot synchronously so frame 0 on
+		// This computer falls back to the persisted local downloads_dir rather
+		// than flashing the previous remote server's storage paths.
+		a.Store.Server.System = nil
+		a.Store.Server.Read = time.Time{}
+	}
 	a.Act.ApplySettings(next)
 	if a.set.loaded {
 		a.set.syncConnectionSettings(next)
@@ -547,7 +560,7 @@ func (a *App) setupRemoteWrapper() {
 
 	ui.Column().Style(style.Gap(10)).Children(func() {
 		renderURLAndTest := func(stacked bool) {
-			urlBox, urlIn := fieldBox("setup-rw-addr", f.rwAddrSig, "https://wrapper.example.com", true)
+			urlBox, urlIn := fieldBoxLabeled("setup-rw-addr", locales.FieldWrapperAddressLabel(), f.rwAddrSig, "https://wrapper.example.com", true)
 			if stacked {
 				urlBox.Style(style.Height(38), style.Width(style.Fill))
 			} else {
@@ -658,7 +671,7 @@ func (a *App) setupRemoteWrapper() {
 		})
 
 		tokShown := ui.NewSignal(false)
-		tokBox, tokIn := fieldBoxSecret("setup-rw-token", f.rwTokenSig, tokShown, locales.SetupRemoteWrapperTokenPlaceholder(), true)
+		tokBox, tokIn := fieldBoxSecretLabeled("setup-rw-token", locales.FieldRemoteWrapperTokenLabel(), f.rwTokenSig, tokShown, locales.SetupRemoteWrapperTokenPlaceholder(), true)
 		tokBox.Style(style.Height(38), style.Width(style.Fill))
 		tokIn.OnChange(func() {
 			f.rwToken = f.rwTokenSig.Peek()
@@ -800,7 +813,11 @@ func (a *App) folderRow(appliedFn func() bool) {
 			}
 		}
 		if st.Path == "" {
-			return folderRowKey{state: setup.Unchecked, text: filepath.Join(a.Dirs.Music, "AMDL")}
+			dir := a.localDownloadsDir()
+			if dir == "" {
+				dir = filepath.Join(a.Dirs.Music, "AMDL")
+			}
+			return folderRowKey{state: setup.Unchecked, text: dir}
 		}
 		line := setup.FolderLine(st)
 		return folderRowKey{path: st.Path, state: line.State, text: line.Text, locked: a.Store.Config.LockedBy("download.downloads_dir") != ""}

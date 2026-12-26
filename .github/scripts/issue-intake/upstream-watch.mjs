@@ -25,8 +25,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import {
+  buildOutboundRevisionPrompt,
+  canAutoReviseOutboundGuard,
   classifyAnalyzeFallbackReason,
   createVertexFailoverController,
+  formatOutboundGuardLogLine,
+  formatSafeToolArgs,
   loadPiSdk,
   resolveAmdlBaseline,
   runAnalysisPrompts,
@@ -57,7 +61,7 @@ import {
   summarizeProviderError,
   wrapUntrustedExternalInput,
 } from './common.mjs';
-import { runDeterministicOutboundGate, runModelOutboundAudit } from './outbound-guard.mjs';
+import { runDeterministicOutboundGate, runModelOutboundAudit, sanitizeGuardViolations } from './outbound-guard.mjs';
 import { postOpCommentIdempotent, syncIntakeLabels } from './publish.mjs';
 import { filterGrepOutput, readAllowed } from './sandbox-guard.mjs';
 
@@ -855,8 +859,8 @@ export async function enforceUpstreamOutcomeAudit({
     return {
       ok: false,
       stage: 'hard_gate',
-      reasonCodes: ['HARD_GATE_BLOCKED'],
-      violations: hard.violations,
+      reasonCodes: hard.reasonCodes?.length > 0 ? hard.reasonCodes : ['HARD_GATE_BLOCKED'],
+      violations: sanitizeGuardViolations(hard.violations),
       payloadDigest: null,
     };
   }
@@ -1375,11 +1379,18 @@ async function analyzeOneUpstreamItem({
 
   session.subscribe((event) => {
     if (event.type === 'tool_execution_start' && event.toolName) {
-      console.log(`[upstream-pi] issue=#${item.issueNumber} tool=${quote(event.toolName)}`);
+      const argSummary = formatSafeToolArgs(event.toolName, event.args ?? event.input, { amdlRoot, amcoreRoot: upstreamRoot });
+      console.log(`[upstream-pi] issue=#${item.issueNumber} tool=${quote(event.toolName)}${argSummary ? ` ${argSummary}` : ''}`);
       if (!softNudgeSent && inspectCalls === SOFT_PI_TOOL_WARNING) {
         softNudgeSent = true;
         console.log(`[upstream-pi] issue=#${item.issueNumber} soft tool budget (${SOFT_PI_TOOL_WARNING}/${MAX_PI_TOOL_CALLS}) reached.`);
       }
+      return;
+    }
+    if (event.type === 'tool_execution_end' && event.isError) {
+      const rawErr = event.result?.content?.[0]?.text ?? '';
+      const detail = rawErr ? ` detail=${quote(summarizeProviderError(rawErr, 240))}` : '';
+      console.log(`[upstream-pi] issue=#${item.issueNumber} tool_error tool=${quote(event.toolName)}${detail}`);
       return;
     }
     if (event.type === 'auto_retry_start') {
@@ -1477,16 +1488,14 @@ async function analyzeOneUpstreamItem({
       preferFallbackVertex: vertexFailover.usingFallback,
       auditModel,
     });
+    console.log(formatOutboundGuardLogLine(1, audit, `[upstream-outbound-guard] issue=#${item.issueNumber}`));
 
-    if (!audit.ok && audit.stage === 'vetoed_model' && !timedOut) {
+    if (canAutoReviseOutboundGuard(audit, { timedOut })) {
       submittedRaw = null;
       session.setActiveToolsByName?.(['submit_upstream_verdict']);
       const revTimeoutMs = Math.min(120_000, Math.max(45_000, deadlineMs - Date.now()));
       await runBoundedPrompt(
-        [
-          `The independent Outbound Guard rejected \`replyMarkdown\` with reason code(s): ${audit.reasonCodes.join(', ')}.`,
-          'Revise ONLY `replyMarkdown` to resolve those code(s) while keeping your verified facts and verdict unchanged, then call `submit_upstream_verdict` again.',
-        ].join('\n'),
+        buildOutboundRevisionPrompt(audit, { submitToolName: 'submit_upstream_verdict' }),
         revTimeoutMs,
       );
       const revised = sanitizeUpstreamVerdict(submittedRaw, {
@@ -1509,6 +1518,7 @@ async function analyzeOneUpstreamItem({
           preferFallbackVertex: vertexFailover.usingFallback,
           auditModel,
         });
+        console.log(formatOutboundGuardLogLine(2, audit, `[upstream-outbound-guard] issue=#${item.issueNumber}`));
       }
     }
 
@@ -1522,6 +1532,12 @@ async function analyzeOneUpstreamItem({
         opId: item.opId,
         status: 'skipped_audit_failed',
         reasonCode: `OUTBOUND_GUARD_${audit.stage.toUpperCase()}:${(audit.reasonCodes ?? []).join(',')}`,
+        guardAudit: {
+          ok: false,
+          stage: audit.stage,
+          reasonCodes: audit.reasonCodes ?? [],
+          violations: sanitizeGuardViolations(audit.violations ?? []),
+        },
         telemetry,
       };
     }
@@ -1733,8 +1749,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           piStateDir,
           itemDeadlineMs,
         });
+        const guardViolations = sanitizeGuardViolations(res.guardAudit?.violations ?? []);
+        const violationPart = guardViolations.length > 0 ? ` violations=${JSON.stringify(guardViolations)}` : '';
         console.log(
-          `[upstream-watch] mode=analyze issue=#${item.issueNumber} tag=${item.targetRelease.tagName} status=${res.status} verdict=${res.verdict ?? 'none'} code=${res.reasonCode ?? 'OK'}`,
+          `[upstream-watch] mode=analyze issue=#${item.issueNumber} tag=${item.targetRelease.tagName} status=${res.status} verdict=${res.verdict ?? 'none'} code=${res.reasonCode ?? 'OK'}${violationPart}`,
         );
         outcomes.push(res);
         flushOutcomes();

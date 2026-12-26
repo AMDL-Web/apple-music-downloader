@@ -190,7 +190,7 @@ func (a *App) syncGuideDialog() {
 		}
 	})
 	a.dialogBase(f.syncGuideOpen, func(_, panel ui.Element) {
-		panel.Key("sync-guide").Style(a.dialogWidth(460), style.Gap(16))
+		panel.Key("sync-guide").Label(locales.SyncGuideTitle()).Style(a.dialogWidth(460), style.Gap(16))
 		ui.DynamicOn(a.sig.syncGuide.Get, func(g *syncGuideState) {
 			if g == nil {
 				return

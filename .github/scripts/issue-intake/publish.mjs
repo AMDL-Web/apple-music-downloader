@@ -71,6 +71,7 @@ import {
   computeAuditPayloadDigest,
   normalizeHandoffDossier,
   runDeterministicOutboundGate,
+  sanitizeGuardViolations,
 } from './outbound-guard.mjs';
 
 export async function ensureLabelExists(repoFullName, labelName, token, fetchImpl = globalThis.fetch, sleepImpl = sleep) {
@@ -924,7 +925,15 @@ export async function publishIssueOutcome({
           token,
           fetchImpl,
         });
-        return { action: 'blocked_invalid_dossier', postedCommentId: null, labels, t3Handoff: null, hiddenComments, reasonCode: 'INVALID_HANDOFF_DOSSIER' };
+        return {
+          action: 'blocked_invalid_dossier',
+          postedCommentId: null,
+          labels,
+          t3Handoff: null,
+          hiddenComments,
+          reasonCode: 'INVALID_HANDOFF_DOSSIER',
+          violations: sanitizeGuardViolations(dossierCheck.violations),
+        };
       }
     }
 
@@ -942,7 +951,18 @@ export async function publishIssueOutcome({
         token,
         fetchImpl,
       });
-      return { action: 'blocked_missing_audit', postedCommentId: null, labels, t3Handoff: null, hiddenComments, reasonCode: 'MISSING_OR_MISMATCHED_AUDIT_DIGEST' };
+      return {
+        action: 'blocked_missing_audit',
+        postedCommentId: null,
+        labels,
+        t3Handoff: null,
+        hiddenComments,
+        reasonCode: 'MISSING_OR_MISMATCHED_AUDIT_DIGEST',
+        upstreamReason: sanitizeUntrustedField(outcome.reason ?? '', 240) || null,
+        guardStage: outcomePayload.guardAudit?.stage ?? null,
+        guardReasonCodes: Array.isArray(outcomePayload.guardAudit?.reasonCodes) ? outcomePayload.guardAudit.reasonCodes : [],
+        violations: sanitizeGuardViolations(outcomePayload.guardAudit?.violations ?? []),
+      };
     }
 
     const stats = outcomePayload.stats ?? {};
@@ -977,7 +997,17 @@ export async function publishIssueOutcome({
         token,
         fetchImpl,
       });
-      return { action: 'blocked_hard_gate', postedCommentId: null, labels, t3Handoff: null, hiddenComments, reasonCode: 'HARD_GATE_BLOCKED' };
+      return {
+        action: 'blocked_hard_gate',
+        postedCommentId: null,
+        labels,
+        t3Handoff: null,
+        hiddenComments,
+        reasonCode: hardGate.reasonCodes?.[0] ?? 'HARD_GATE_BLOCKED',
+        guardStage: 'publish_hard_gate',
+        guardReasonCodes: hardGate.reasonCodes ?? ['HARD_GATE_BLOCKED'],
+        violations: sanitizeGuardViolations(hardGate.violations),
+      };
     }
 
     let postedCommentId = null;
@@ -1122,6 +1152,10 @@ export async function publishIssueOutcome({
     t3Handoff: null,
     hiddenComments,
     reasonCode: 'ESCALATED_NEEDS_HUMAN',
+    upstreamReason: sanitizeUntrustedField(outcome.reason ?? '', 240) || null,
+    guardStage: outcomePayload.guardAudit?.stage ?? null,
+    guardReasonCodes: Array.isArray(outcomePayload.guardAudit?.reasonCodes) ? outcomePayload.guardAudit.reasonCodes : [],
+    violations: sanitizeGuardViolations(outcomePayload.guardAudit?.violations ?? []),
   };
 }
 
@@ -1948,11 +1982,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     writeGithubOutput({
       has_block_candidates: blockCandidates.length > 0 ? 'true' : 'false',
     });
-    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} code=${res.reasonCode ?? 'OK'} commentId=${res.postedCommentId ?? 'none'} redactedSpam=${redactedList.length} redactionFailed=${redactionFailedList.length} hiddenSpam=${hidden.minimized.length}/${hidden.attempted} hiddenFailed=${hidden.failed.length} blockCandidates=${blockCandidates.length} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
+    const diagReasonPart = res.upstreamReason ? ` reason=${quote(res.upstreamReason)}` : '';
+    const diagStagePart = res.guardStage ? ` guardStage=${res.guardStage}` : '';
+    const diagViolations = sanitizeGuardViolations(res.violations ?? []);
+    const diagViolationsPart = diagViolations.length > 0 ? ` violations=${JSON.stringify(diagViolations)}` : '';
+    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} code=${res.reasonCode ?? 'OK'}${diagReasonPart}${diagStagePart}${diagViolationsPart} commentId=${res.postedCommentId ?? 'none'} redactedSpam=${redactedList.length} redactionFailed=${redactionFailedList.length} hiddenSpam=${hidden.minimized.length}/${hidden.attempted} hiddenFailed=${hidden.failed.length} blockCandidates=${blockCandidates.length} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
     appendStepSummary([
       `### AMDL Issue Intake Publish (#${issueNumber})`,
       `- **Action**: \`${res.action}\``,
       `- **Code**: \`${res.reasonCode ?? 'OK'}\``,
+      ...(res.upstreamReason ? [`- **Upstream Reason**: \`${res.upstreamReason}\``] : []),
+      ...(res.guardStage ? [`- **Guard Stage**: \`${res.guardStage}\` (codes: \`${(res.guardReasonCodes ?? []).join(', ') || 'none'}\`)`] : []),
+      ...(diagViolations.length > 0
+        ? ['- **Guard Violations**:', ...diagViolations.map((v) => `  - ${v}`)]
+        : []),
       `- **Comment ID**: \`${res.postedCommentId ?? 'none'}\``,
       `- **Labels**: +[${res.labels.added.join(', ')}] / -[${res.labels.removed.join(', ')}]`,
       ...(hidden.attempted > 0

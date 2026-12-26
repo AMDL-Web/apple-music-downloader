@@ -1323,6 +1323,15 @@ func (a *App) spatialHeadModelPicker(headSig *ui.Signal[string], open *ui.Signal
 	models := spatial.HeadModels()
 	glassRow().Children(func() {
 		sel := ui.SelectBaseOpen(headSig, open)
+		headLabel := func() string {
+			id := headSig.Get()
+			for _, m := range models {
+				if m.ID == id {
+					return m.ID + " " + m.Name
+				}
+			}
+			return id
+		}
 		trig := sel.Trigger.Key("spatial-head-model").Label(locales.PlayerSpatialHeadModel()).Style(
 			s.Height(deckButton), s.Padding(0, 10), s.Radius(deckButton/2), s.Gap(5),
 			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
@@ -1330,6 +1339,7 @@ func (a *App) spatialHeadModelPicker(headSig *ui.Signal[string], open *ui.Signal
 			s.When(func() bool { return !open.Get() }, s.Hover(s.Background(deckWhite.Alpha(.10)))),
 			ui.Animate(deckTouch),
 		)
+		bindSelectA11y(trig, locales.PlayerSpatialHeadModel(), open.Get, headLabel)
 		trig.OnChange(func() {
 			onPick(headSig.Peek())
 		})

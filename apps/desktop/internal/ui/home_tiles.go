@@ -691,17 +691,27 @@ func (a *App) videoSearchTile(h client.SearchHit, live func() client.SearchHit, 
 	}
 	card.Children(func() {
 		selected := func() bool { return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer }
-		click := func() { a.actOnVideo(ui.Untrack(live)) }
-		open := a.videoPoster(h, size, click)
-		focusRingWhen(open, videoRadius, func() bool { return selected() && a.keyedRing() })
-		ui.Effect(func() {
-			if selected() {
-				_ = a.sig.searchReveal.Get()
-				if a.searchReveal {
-					card.ScrollIntoView(ui.ScrollIntoViewOptions{})
-					a.searchReveal = false
-				}
+		isRoving := func() bool { return a.sig.rovingHitIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer }
+		var open ui.Element
+		openClick := func() {
+			a.rememberSearchDetailReturn(hk, inArtistLayer, open.FocusVisible())
+			a.actOnVideo(ui.Untrack(live))
+		}
+		actionClick := func() {
+			a.rememberSearchDetailReturn(hk, inArtistLayer, open.FocusVisible())
+			a.actOnVideoDownload(ui.Untrack(live))
+		}
+		open = a.videoPoster(h, size, openClick).FocusRing(false)
+		if sub := a.tileLine(h); sub != "" {
+			open.Description(sub)
+		}
+		a.bindSearchHitCard(inArtistLayer, hk, open, card, selected, isRoving)
+		focusRingWhen(open, videoRadius, func() bool {
+			if !selected() {
+				return false
 			}
+			_ = a.sig.fly.Get()
+			return a.keyedRing() && open.Focused()
 		})
 		state := ui.NewMemo(func() tileControlKey {
 			_ = a.sig.revJobStatus.Get()
@@ -732,7 +742,7 @@ func (a *App) videoSearchTile(h client.SearchHit, live func() client.SearchHit, 
 					return a.tileActionLabel(tileLabelDownload, h.Name)
 				}
 			}
-			ui.ButtonBase().Key("action").Label(label).Tooltip(label).OnClick(click).Style(
+			ui.ButtonBase().Key("action").TabStop(false).Label(label).Tooltip(label).OnClick(actionClick).Style(
 				mygostyle.Width(tileControlSize), mygostyle.Height(tileControlSize), mygostyle.NoShrink(true),
 				mygostyle.Radius(radiusFull), mygostyle.Background(adaptiveInk.Wash),
 				mygostyle.Hover(mygostyle.Background(adaptiveInk.Track)), mygostyle.Cursor(mygostyle.CursorPointer),
@@ -772,7 +782,22 @@ func (a *App) savedVideoText(id string, mark *domain.ResourceMark) string {
 	return a.videoFileText(r, a.Store.LastRun(ref))
 }
 
+// actOnVideo opens the music video preview detail page (or its existing
+// download/library detail page when already active, paused, or saved) without
+// silently starting a download on card body click.
 func (a *App) actOnVideo(h client.SearchHit) {
+	mark, job := a.Store.HitMark(h)
+	switch mark {
+	case store.MarkActive, store.MarkDone, store.MarkPaused:
+		a.openVideoJob(h.ID, job, a.Store.HitRecord(h))
+	default:
+		a.openVideoPreview(h)
+	}
+}
+
+// actOnVideoDownload handles the explicit download icon button on an MV card,
+// enqueueing the download directly when not already active or completed.
+func (a *App) actOnVideoDownload(h client.SearchHit) {
 	mark, job := a.Store.HitMark(h)
 	switch mark {
 	case store.MarkActive, store.MarkDone:
@@ -784,12 +809,23 @@ func (a *App) actOnVideo(h client.SearchHit) {
 	}
 }
 
+func (a *App) openVideoPreview(h client.SearchHit) {
+	if h.ID == "" {
+		return
+	}
+	if j := a.Store.OpenVideoPreview(h); j != nil {
+		a.OpenJob(j.ID)
+	}
+}
+
 func (a *App) openVideoJob(id, job string, mark *domain.ResourceMark) {
 	// Historical records may no longer have a run in the live snapshot.
 	// Use the queue's fallback fetch rather than offering to re-download.
 	r := &store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: id}, ActiveJobID: job}
 	if mark != nil {
 		r.VideoFile = mark.File
+		r.Paused = mark.Paused
+		r.Rollup.State = mark.State
 	}
 	a.showDetails(r, nil, "")
 }
@@ -799,6 +835,61 @@ func (a *App) openVideoJob(id, job string, mark *domain.ResourceMark) {
 // and a playlist's downloads it, or opens the download a mark names; both
 // carry the best quality and one control, which downloads it or says it is
 // in the queue or the library (tileControl). An artist's opens its albums.
+// bindSearchHitCard wires a result card's primary button into the single-stop
+// roving tabindex group, real keyboard focus transfer, virtualized row reveal,
+// and 2D grid navigation keys.
+func (a *App) bindSearchHitCard(inArtistLayer bool, hk string, open, revealTarget ui.Element, isSelected, isRoving func() bool) {
+	c := ui.Current()
+	a.registerSearchHitEl(inArtistLayer, hk, open)
+	a.bindGridKeys(open)
+	open.TabStop(ui.Untrack(isRoving))
+	ui.Effect(func() {
+		open.TabStop(isRoving())
+	})
+	open.OnFocus(func(focused bool) {
+		if !focused {
+			if a.searchKeyed && !a.focusGrid && !a.resultsGridFocused() {
+				a.searchKeyed = false
+				a.syncSearchSel()
+			}
+			return
+		}
+		keyed := open.FocusVisible()
+		if a.searchSel != hk {
+			a.searchColAnchorSet = false
+			a.searchSel = hk
+			a.searchKeyed = keyed
+			a.syncSearchSel()
+			return
+		}
+		if a.searchKeyed != keyed {
+			a.searchKeyed = keyed
+			a.syncSearchSel()
+		}
+	})
+	ui.Effect(func() {
+		if !isSelected() {
+			return
+		}
+		_ = a.sig.searchReveal.Get()
+		_ = a.sig.gridFocusReq.Get()
+		_ = a.sig.fly.Get()
+		if a.artistFly.moving {
+			return
+		}
+		if a.searchReveal {
+			revealTarget.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			a.searchReveal = false
+		}
+		if a.focusGrid {
+			a.focusGrid = false
+			if a.inputSeq == a.gridFocusSeq && !c.FocusInOverlay() && (!open.Focused() || !open.FocusVisible()) {
+				open.Focus(ui.FocusOptions{FocusVisible: true, PreventScroll: true})
+			}
+		}
+	})
+}
+
 func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key string, size func() float32, inArtistLayer bool, withCardMotion bool) {
 	hk, from := a.hitKey(h), a.hitFrom(h)
 	round := h.Type == "artist"
@@ -810,6 +901,9 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 	}
 	isSelected := func() bool {
 		return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
+	}
+	isRoving := func() bool {
+		return a.sig.rovingHitIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
 	}
 
 	tileAttrs := []mygostyle.Attr{
@@ -838,25 +932,18 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 				mygostyle.Radius(radius),
 				mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: -14, Color: mygostyle.RGBA(0, 0, 0, 0.5)}),
 				mygostyle.Cursor(mygostyle.CursorPointer),
-			).Label(h.Name)
+			).Label(h.Name).FocusRing(false)
+			if sub := a.tileLine(h); sub != "" {
+				open.Description(sub)
+			}
+			a.bindSearchHitCard(inArtistLayer, hk, open, open, isSelected, isRoving)
 
 			focusRingWhen(open, radius, func() bool {
 				if !isSelected() {
 					return false
 				}
 				_ = a.sig.fly.Get()
-				return a.keyedRing() && !a.artistFly.moving
-			})
-			ui.Effect(func() {
-				if !isSelected() {
-					return
-				}
-				_ = a.sig.searchReveal.Get()
-				_ = a.sig.fly.Get()
-				if a.searchReveal && !a.artistFly.moving {
-					open.ScrollIntoView(ui.ScrollIntoViewOptions{})
-					a.searchReveal = false
-				}
+				return a.keyedRing() && open.Focused()
 			})
 
 			open.OnClick(func() {
@@ -867,9 +954,11 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 					a.openArtist(cur, open.Bounds(), ui.Untrack(artPixels))
 					a.Sync()
 				case "album", "playlist":
+					a.rememberSearchDetailReturn(hk, inArtistLayer, open.FocusVisible())
 					a.openingFrom("hit:" + hk)
 					a.OpenAlbum(cur)
 				default:
+					a.rememberSearchDetailReturn(hk, inArtistLayer, open.FocusVisible())
 					a.openingFrom("hit:" + hk)
 					a.openOrDownload(cur)
 					a.Sync()
@@ -921,7 +1010,7 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 					a.flySourceBadge(hint, from, partHint, func() ui.Element { return qualityHint(hints) })
 				})
 			})
-			a.tileControlReactive(h, liveHit, func() bool { return hover.Get() || isSelected() }, nil)
+			a.tileControlReactive(h, liveHit, func() bool { return hover.Get() || isSelected() }, nil, false)
 		})
 
 		textAttrs := []mygostyle.Attr{
@@ -998,7 +1087,7 @@ type tileControlKey struct {
 // queue's mark while a download of the album runs, which opens its page;
 // the library's check, which turns into a download button while pointed at,
 // to fetch the tracks missing from disk (those on disk are skipped).
-func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.SearchHit, shown func() bool, openActive func()) {
+func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.SearchHit, shown func() bool, openActive func(), tabStop bool) {
 	s := a.Store
 	hk, from := a.hitKey(h), a.hitFrom(h)
 
@@ -1099,7 +1188,7 @@ func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.Sear
 			attrs = append(attrs, mygostyle.Width(tileControlSize))
 		}
 
-		b := ui.ButtonBase().Key("control").Style(attrs...).
+		b := ui.ButtonBase().Key("control").TabStop(tabStop).Style(attrs...).
 			Hidden(func() bool { return shownOp.Get() < 0.01 }).
 			Label(func() string {
 				_ = a.sig.revSearch.Get()
@@ -1491,6 +1580,9 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 	isSelected := func() bool {
 		return a.sig.searchSelIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
 	}
+	isRoving := func() bool {
+		return a.sig.rovingHitIdx.Is(hk) && a.sig.artistActive.Get() == inArtistLayer
+	}
 
 	cardAttrs := []mygostyle.Attr{
 		stSongCardBase,
@@ -1500,33 +1592,28 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 		cardAttrs = append(cardAttrs, a.hitMotion())
 	}
 	card := ui.Row().Key(key).Style(cardAttrs...).Group()
-	focusRingWhen(card, radiusTile, func() bool {
-		if !isSelected() {
-			return false
-		}
-		_ = a.sig.fly.Get()
-		return a.keyedRing()
-	})
-	ui.Effect(func() {
-		if !isSelected() {
-			return
-		}
-		_ = a.sig.searchReveal.Get()
-		if a.searchReveal {
-			card.ScrollIntoView(ui.ScrollIntoViewOptions{})
-			a.searchReveal = false
-		}
-	})
 
 	card.Children(func() {
-		openBtn := ui.ButtonBase().Key("open").Style(
+		openBtn := ui.ButtonBase().Key("open").FocusRing(false).Style(
 			mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0),
 			mygostyle.Gap(12), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Start),
 			mygostyle.Cursor(mygostyle.CursorPointer),
 		).Label(a.tileActionLabel(tileLabelOpen, h.Name))
+		if sub := a.songLine(h); sub != "" {
+			openBtn.Description(sub)
+		}
+		a.bindSearchHitCard(inArtistLayer, hk, openBtn, card, isSelected, isRoving)
+		focusRingWhen(card, radiusTile, func() bool {
+			if !isSelected() {
+				return false
+			}
+			_ = a.sig.fly.Get()
+			return a.keyedRing() && openBtn.Focused()
+		})
 		openBtn.OnClick(func() {
 			cur := ui.Untrack(liveHit)
 			mark, job := s.HitMark(cur)
+			a.rememberSearchDetailReturn(hk, inArtistLayer, openBtn.FocusVisible())
 			a.openingFrom("song:" + hk)
 			a.openSongCard(cur, mark, job)
 			a.Sync()
@@ -1588,7 +1675,7 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			return mark, job, wait, startingOn
 		}
 
-		act := ui.ButtonBase().Key("action").Style(
+		act := ui.ButtonBase().Key("action").TabStop(false).Style(
 			mygostyle.Dynamic(func() mygostyle.Attr {
 				if a.isPhone() {
 					return mygostyle.Of(mygostyle.Width(38), mygostyle.Height(38))

@@ -63,14 +63,14 @@ func DownloadErrDeviceLimit(account string) string {
 		return fmt.Sprintf(pickLang(
 			"%s reached Apple's 10-device limit (3058). Open Settings → Account → Manage Devices to unbind an unused device.",
 			"%s 已达 Apple ID 10 台设备上限（3058），请前往设置 → 账号点击「管理设备」删除不再使用的设备",
-			"%s 已達 Apple ID 10 台裝置上限（3058），請前往設定 → 帳號點擊「管理裝置」移除未使用的裝置",
+			"%s 已達 Apple ID 10 台裝置上限（3058），請前往設定 → 帳號點選「管理裝置」移除未使用的裝置",
 			"%s はデバイス上限（10 台・3058）に達しました。「設定 → アカウント → デバイスを管理」から不要なデバイスを解除してください",
 		), account)
 	}
 	return pickLang(
 		"Apple ID reached the 10-device limit (3058). Open Settings → Account → Manage Devices to unbind an unused device.",
 		"Apple ID 已达 10 台设备上限（3058），请前往设置 → 账号点击「管理设备」删除不再使用的设备",
-		"Apple ID 已達 10 台裝置上限（3058），請前往設定 → 帳號點擊「管理裝置」移除未使用的裝置",
+		"Apple ID 已達 10 台裝置上限（3058），請前往設定 → 帳號點選「管理裝置」移除未使用的裝置",
 		"Apple ID のデバイス上限（10 台・3058）に達しました。「設定 → アカウント → デバイスを管理」から不要なデバイスを解除してください",
 	)
 }
@@ -80,14 +80,14 @@ func DownloadErrSessionExpired(account string) string {
 		return fmt.Sprintf(pickLang(
 			"%s session expired or hit the 10-device limit. Open Settings → Account to sign in again or unbind an unused device in Manage Devices.",
 			"%s 授权已失效或已达 10 台设备上限，请前往设置 → 账号重新登录，或点「管理设备」删除不再使用的设备",
-			"%s 授權已失效或已達 10 台裝置上限，請前往設定 → 帳號重新登入，或點「管理裝置」移除未使用的裝置",
+			"%s 授權已失效或已達 10 台裝置上限，請前往設定 → 帳號重新登入，或點選「管理裝置」移除未使用的裝置",
 			"%s の認証が失効したかデバイス上限（10 台）に達しました。「設定 → アカウント」で再ログインするか「デバイスを管理」で不要なデバイスを解除してください",
 		), account)
 	}
 	return pickLang(
 		"Apple ID session expired or hit the 10-device limit. Open Settings → Account to sign in again or unbind an unused device in Manage Devices.",
 		"Apple ID 授权已失效或已达 10 台设备上限，请前往设置 → 账号重新登录，或点「管理设备」删除不再使用的设备",
-		"Apple ID 授權已失效或已達 10 台裝置上限，請前往設定 → 帳號重新登入，或點「管理裝置」移除未使用的裝置",
+		"Apple ID 授權已失效或已達 10 台裝置上限，請前往設定 → 帳號重新登入，或點選「管理裝置」移除未使用的裝置",
 		"Apple ID の認証が失効したかデバイス上限（10 台）に達しました。「設定 → アカウント」で再ログインするか「デバイスを管理」で不要なデバイスを解除してください",
 	)
 }
@@ -111,7 +111,7 @@ func AccountDevicesSummary(total, limit int) string {
 }
 
 func AccountDevicesLoading() string {
-	return pickLang("Loading devices…", "正在读取设备列表…", "正在讀取裝置列表…", "デバイスを読み込み中…")
+	return pickLang("Loading devices…", "正在读取设备列表…", "正在讀取裝置清單…", "デバイスを読み込み中…")
 }
 
 func AccountDevicesEmpty() string {
@@ -122,13 +122,13 @@ func AccountDevicesReauthRequired() string {
 	return pickLang(
 		"Apple requires a fresh sign-in to manage devices; list reopens after.",
 		"Apple 要求重新登录后方可管理设备，验证后将自动打开列表。",
-		"Apple 要求重新登入後方可管理裝置，驗證後將自動開啟列表。",
+		"Apple 要求重新登入後方可管理裝置，驗證後將自動開啟清單。",
 		"デバイス管理には再認証が必要です。完了後に一覧が自動で開きます。",
 	)
 }
 
 func AccountReauthAction() string {
-	return pickLang("Re-authenticate & open devices", "重新登录并打开设备列表", "重新登入並開啟裝置列表", "再認証して一覧を開く")
+	return pickLang("Re-authenticate & open devices", "重新登录并打开设备列表", "重新登入並開啟裝置清單", "再認証して一覧を開く")
 }
 
 func AccountDeviceCurrent() string {
@@ -187,7 +187,7 @@ func LoginErrDeviceLimit() string {
 	return pickLang(
 		"This Apple ID reached Apple's 10-device limit (3058). Open Manage Devices to unbind an older device.",
 		"该 Apple ID 已达苹果 10 台设备上限（3058），请打开「管理设备」解绑旧设备。",
-		"此 Apple ID 已達蘋果 10 台裝置上限（3058），請開啟「管理裝置」解除舊裝置。",
+		"此 Apple ID 已達 Apple 10 台裝置上限（3058），請開啟「管理裝置」解除舊裝置。",
 		"この Apple ID は上限（10 台・3058）に達しています。「デバイスを管理」から古いデバイスを解除してください。",
 	)
 }
@@ -201,7 +201,7 @@ func FieldOptHEBinaural() string {
 }
 
 func FieldOptHEDownmix() string {
-	return pickLang("HE-AAC Dolby downmix", "HE-AAC 杜比混缩", "HE-AAC 杜比混縮", "HE-AAC Dolby ダウンミックス")
+	return pickLang("HE-AAC Dolby downmix", "HE-AAC 杜比混缩", "HE-AAC 杜比混音", "HE-AAC Dolby ダウンミックス")
 }
 
 func StatusDownloadPool(dl int) string {
@@ -274,8 +274,8 @@ func SetupUseLocalLink() string {
 	return pickLang(
 		"Set up on this computer instead",
 		"返回在本机运行",
-		"返回在本機執行",
-		"このパソコンでセットアップする",
+		"改在這部電腦執行",
+		"このコンピュータでセットアップする",
 	)
 }
 
@@ -313,7 +313,7 @@ func SetupReadySubtitle() string {
 	return pickLang(
 		"Your Apple Music account and downloads folder are ready.",
 		"你的 Apple Music 账号与下载目录均已配置妥当。",
-		"你的 Apple Music 帳號與下載目錄皆已設定完成。",
+		"你的 Apple Music 帳號與下載資料夾皆已設定完成。",
 		"アカウントと保存先フォルダの準備が完了しました。",
 	)
 }
@@ -335,7 +335,7 @@ func SetupStartAccountHint() string {
 	return pickLang(
 		"Sign in with your Apple ID right after starting.",
 		"点击下方启动后即可直接登录你的 Apple ID。",
-		"點擊下方啟動後即可直接登入你的 Apple ID。",
+		"點選下方啟動後即可直接登入你的 Apple ID。",
 		"起動後すぐに Apple ID でサインインできます。",
 	)
 }
@@ -353,7 +353,7 @@ func FieldWrapperAddressLabel() string {
 }
 
 func FieldRemoteWrapperTokenLabel() string {
-	return pickLang("Access token", "访问密钥（Token）", "存取金鑰（Token）", "アクセストークン")
+	return pickLang("Access token", "访问令牌", "存取權杖", "アクセストークン")
 }
 
 func FieldWrapperRateLimitLabel() string {
@@ -570,7 +570,7 @@ func SetupReadyRemoteWrapperSubtitle() string {
 	return pickLang(
 		"Your remote decryption backend and downloads folder are ready.",
 		"远程解密后端与下载目录均已配置妥当。",
-		"遠端解密後端與下載目錄皆已設定完成。",
+		"遠端解密後端與下載資料夾皆已設定完成。",
 		"リモート復号と保存先フォルダの準備が整いました。",
 	)
 }
@@ -617,7 +617,7 @@ func SetupUpgradeAccountsTitle() string {
 	return pickLang(
 		"Legacy accounts",
 		"旧版账号记录",
-		"舊版帳號記錄",
+		"舊版帳號紀錄",
 		"旧アカウント記録",
 	)
 }
@@ -651,7 +651,7 @@ func SetupUpgradeWrapperDirSub() string {
 	return pickLang(
 		"Local wrapper folder (removed to free space)",
 		"本地 wrapper 目录（清除后释放空间）",
-		"本機 wrapper 目錄（清除後釋放空間）",
+		"本機 wrapper 資料夾（清除後釋放空間）",
 		"ローカル wrapper フォルダ（削除して空き容量を確保）",
 	)
 }
@@ -724,7 +724,7 @@ func DrmPoolNeedsLicenseBackend() string {
 	return pickLang(
 		"External DRM keys require a local account or a license-capable remote decryption backend.",
 		"导入外部 DRM 密钥需要本地账号或支持 DRM 许可证的远程解密后端。",
-		"匯入外部 DRM 金鑰需要本地帳號或支援 DRM 授權的遠端解密後端。",
+		"匯入外部 DRM 金鑰需要本機帳號或支援 DRM 授權的遠端解密後端。",
 		"外部 DRM 鍵にはローカルアカウントまたはライセンス対応のリモート復号バックエンドが必要です。",
 	)
 }
@@ -733,7 +733,7 @@ func UpgradeGuideSubtitle() string {
 	return pickLang(
 		"One migration improves streaming and tag editing. New downloads are ready.",
 		"一次迁移就能让旧歌更快起播，也更方便改标签。新下载的歌曲已采用新布局。",
-		"一次移轉就能讓舊歌更快播放，也更方便改標籤。新下載的歌曲已採用新配置。",
+		"一次遷移就能讓舊歌更快播放，也更方便改標籤。新下載歌曲已採用新版面配置。",
 		"再生開始とタグ編集を一度で最適化。新規分は適用済みです。",
 	)
 }
@@ -742,7 +742,7 @@ func UpgradeLegacyGuideSubtitle() string {
 	return pickLang(
 		"Migration helps older songs start faster. New downloads already do.",
 		"一次迁移就能让旧歌更快起播。新下载的歌曲已采用新布局。",
-		"一次移轉就能讓舊歌更快播放。新下載的歌曲已採用新配置。",
+		"一次遷移就能讓舊歌更快播放。新下載歌曲已採用新版面配置。",
 		"一度の移行で再生開始を最適化。新規分は適用済みです。",
 	)
 }
@@ -751,13 +751,13 @@ func UpgradeGuideScanningSubtitle() string {
 	return pickLang(
 		"Inspecting M4A box headers in your library without decoding audio.",
 		"正在检查曲库封装盒头，仅读文件头，不解码音频。",
-		"正在檢查曲庫封裝盒頭，僅讀取檔頭，不解碼音訊。",
+		"正在檢查資料庫封裝盒頭，僅讀取檔頭，不解碼音訊。",
 		"音声をデコードせず、M4A ヘッダーのみ高速に検査しています。",
 	)
 }
 
 func UpgradeGuideRunningTitle() string {
-	return pickLang("Upgrading Library Containers", "正在迁移曲库封装", "正在遷移曲庫封裝", "ライブラリを最適化中")
+	return pickLang("Upgrading Library Containers", "正在迁移曲库封装", "正在遷移資料庫封裝", "ライブラリを最適化中")
 }
 
 func UpgradeGuideRunningSubtitle() string {
@@ -776,9 +776,9 @@ func UpgradeGuideDoneTitle() string {
 func UpgradeGuideDoneSubtitle() string {
 	return pickLang(
 		"Tracks now stream instantly and update tags in place.",
-		"存量曲库已升级，后续歌词与标签更新将原地零拷贝完成。",
-		"現有曲庫已升級，後續歌詞與標籤更新將原地零拷貝完成。",
-		"即再生とゼロコピーのタグ・歌詞更新に対応しました。",
+		"存量曲库已升级，后续修改歌词与标签更快捷。",
+		"現有資料庫已升級，後續修改歌詞與標籤更快速。",
+		"即再生と高速なタグ・歌詞更新に対応しました。",
 	)
 }
 
@@ -801,7 +801,7 @@ func UpgradeTagOptional() string {
 func UpgradeTagSubtitle() string {
 	return pickLang("Playback is already optimized. Skip this if you rarely use external tag editors.",
 		"上次迁移已优化起播。如果你很少用外部工具改标签，可以跳过这次优化。",
-		"上次移轉已加快播放。如果很少用外部工具改標籤，可以略過這次最佳化。",
+		"上次遷移已加快播放。如果很少用外部工具改標籤，可以略過這次最佳化。",
 		"再生は最適化済みです。外部タグ編集を使わなければ不要です。")
 }
 
@@ -820,7 +820,7 @@ func UpgradeTagNewCaption() string {
 }
 
 func UpgradeTagOldBadge() string {
-	return pickLang("After the first migration", "上次迁移后", "上次移轉後", "前回の移行後")
+	return pickLang("After the first migration", "上次迁移后", "上次遷移後", "前回の移行後")
 }
 
 func UpgradeTagOldTag() string {
@@ -842,7 +842,7 @@ func UpgradeTagSub(size string) string {
 func UpgradeTagHashBody() string {
 	return pickLang("This one-time rewrite changes the checksum and may trigger a cloud sync.",
 		"这次优化需要重写一次文件，校验值会变化，云盘可能会重新同步。",
-		"這次最佳化需重寫一次檔案，校驗值會變更，雲端硬碟可能會重新同步。",
+		"這次最佳化需重寫一次檔案，雜湊值會變更，雲端硬碟可能會重新同步。",
 		"ハッシュ値が変わり、クラウド再同期が走る場合があります。")
 }
 
@@ -863,17 +863,17 @@ func UpgradeLegacyFaststartStatusSub(sizeText string) string {
 	return fmt.Sprintf(pickLang(
 		"Faster playback start · %s to rewrite",
 		"优化起播 · 预计重写 %s",
-		"加快起播 · 預計重寫 %s",
+		"加快開始播放 · 預計重寫 %s",
 		"再生開始を高速化 · 書き換え予定 %s",
 	), sizeText)
 }
 
 func UpgradeFaststartAllCompliantSub(total int) string {
 	return fmt.Sprintf(pickLang(
-		"All %d M4A files already use the golden faststart layout",
-		"全部 %d 首 M4A 均已符合黄金格式，无需迁移",
-		"全部 %d 首 M4A 皆已符合黃金格式，無需遷移",
-		"全 %d 件の M4A はすでに faststart 形式です",
+		"All %d M4A files already use the optimized faststart layout",
+		"全部 %d 首 M4A 均已完成优化，无需迁移",
+		"全部 %d 首 M4A 皆已完成最佳化，無需遷移",
+		"全 %d 件の M4A はすでに最適化済みです",
 	), total)
 }
 
@@ -930,11 +930,11 @@ func UpgradeScopeLabel() string {
 }
 
 func UpgradeScopeDB() string {
-	return pickLang("AMDL library", "AMDL 曲库", "AMDL 曲庫", "AMDL ライブラリ")
+	return pickLang("AMDL library", "AMDL 曲库", "AMDL 資料庫", "AMDL ライブラリ")
 }
 
 func UpgradeScopeDir() string {
-	return pickLang("Full folder", "整个目录", "整個目錄", "フォルダ全体")
+	return pickLang("Full folder", "整个目录", "整個資料夾", "フォルダ全体")
 }
 
 func UpgradeScopeDBDesc() string {
@@ -942,7 +942,7 @@ func UpgradeScopeDBDesc() string {
 }
 
 func UpgradeScopeDirDesc() string {
-	return pickLang("Walk all .m4a files in your downloads folder", "遍历下载目录内全部 .m4a 文件", "遍歷下載目錄內全部 .m4a 檔案", "保存先フォルダ内の全 .m4a を走査")
+	return pickLang("Walk all .m4a files in your downloads folder", "遍历下载目录内全部 .m4a 文件", "掃描下載資料夾內全部 .m4a 檔案", "保存先フォルダ内の全 .m4a を走査")
 }
 
 func UpgradePreserveMtimeLabel() string {
@@ -954,7 +954,7 @@ func UpgradePreserveMtimeDesc() string {
 }
 
 func UpgradeStartAction(count int) string {
-	return fmt.Sprintf(pickLang("Upgrade %d files", "开始迁移 %d 首文件", "開始遷移 %d 首檔案", "%d 件のファイルを移行"), count)
+	return fmt.Sprintf(pickLang("Upgrade %d files", "开始迁移 %d 首曲目", "開始遷移 %d 首曲目", "%d 件のファイルを移行"), count)
 }
 
 func UpgradeRetryAction(count int) string {
@@ -969,7 +969,7 @@ func UpgradeRescanAction() string {
 }
 
 func UpgradeScanningBtn() string {
-	return pickLang("Scanning library…", "正在扫描曲库…", "正在掃描曲庫…", "ライブラリをスキャン中…")
+	return pickLang("Scanning library…", "正在扫描曲库…", "正在掃描資料庫…", "ライブラリをスキャン中…")
 }
 
 func UpgradeMoveBackgroundAction() string {
@@ -1020,7 +1020,7 @@ func SettingsMigrationsSub() string {
 	return pickLang(
 		"Migrate library files or import legacy accounts locally.",
 		"按需迁移存量曲库文件，或本地导入旧版账号数据。",
-		"按需遷移現有曲庫檔案，或本機匯入舊版帳號資料。",
+		"依需求遷移現有資料庫檔案，或本機匯入舊版帳號資料。",
 		"曲ライブラリファイルの移行や旧アカウントのローカル取込。",
 	)
 }
@@ -1029,7 +1029,7 @@ func DialogImportWrapperDir() string {
 	return pickLang(
 		"Select Wrapper or Native Lite data folder",
 		"选择 Wrapper 或 Native Lite 数据目录",
-		"選擇 Wrapper 或 Native Lite 資料目錄",
+		"選擇 Wrapper 或 Native Lite 資料夾",
 		"Wrapper / Native Lite のデータフォルダを選択",
 	)
 }
@@ -1047,13 +1047,13 @@ func MigrationWrapperSub() string {
 	return pickLang(
 		"Read a legacy data folder locally without modifying source files.",
 		"读取旧版数据目录并本地导入账号，不修改原文件。",
-		"讀取舊版資料目錄並本機匯入帳號，不修改原檔案。",
+		"讀取舊版資料夾並本機匯入帳號，不修改原檔案。",
 		"旧データフォルダを読み取り、元ファイルを変更せず移行。",
 	)
 }
 
 func MigrationWrapperAction() string {
-	return pickLang("Import folder…", "选择目录…", "選擇目錄…", "フォルダを選択…")
+	return pickLang("Import folder…", "选择目录…", "選擇資料夾…", "フォルダを選択…")
 }
 
 func MigrationWrapperImporting() string {
@@ -1114,7 +1114,7 @@ func UpgradeFaststartCompareOldCaption() string {
 	return pickLang(
 		"Index sits at the tail — NAS, Plex/Jellyfin, and car players must read to the end before starting.",
 		"索引在文件末尾，从 NAS 串流播放时，播放器可能要先读取文件尾部。",
-		"索引在檔案尾端，NAS / Emby / Plex 與車載播放器需先讀至尾端才能起播或拖曳。",
+		"索引在檔案尾端，NAS / Emby / Plex 與車載播放器需先讀至尾端才能播放。",
 		"末尾に索引があるため、再生前に末尾読込が必要です。",
 	)
 }
@@ -1129,11 +1129,11 @@ func UpgradeFaststartCompareNewCaption() string {
 }
 
 func UpgradeFaststartDetailOldBadge() string {
-	return pickLang("Previous layout", "旧布局", "舊佈局", "旧レイアウト")
+	return pickLang("Previous layout", "旧布局", "舊版面配置", "旧レイアウト")
 }
 
 func UpgradeFaststartDetailNewBadge() string {
-	return pickLang("After migration", "迁移后", "移轉後", "移行後")
+	return pickLang("After migration", "迁移后", "遷移後", "移行後")
 }
 
 func UpgradeFaststartDetailSegMdat() string {
@@ -1184,14 +1184,14 @@ func UpgradeFaststartFactLosslessBody() string {
 }
 
 func UpgradeFaststartFactHashTitle() string {
-	return pickLang("File size & checksum change", "文件大小与校验值会变化", "檔案大小與校驗值會變化", "サイズとハッシュ値が変化")
+	return pickLang("File size & checksum change", "文件大小与校验值会变化", "檔案大小與雜湊值會變更", "サイズとハッシュ値が変化")
 }
 
 func UpgradeFaststartFactHashBody() string {
 	return pickLang(
 		"Adds ~16 KiB and changes hash; Syncthing/rclone will re-sync once.",
 		"每首约增 16 KiB 且校验值变化，Syncthing / rclone 会重传一次。",
-		"每首約增 16 KiB 且校驗值變化，Syncthing / rclone 會重傳一次。",
+		"每首約增 16 KiB 且雜湊值變更，Syncthing / rclone 會重傳一次。",
 		"約 16 KiB 増えハッシュが変わるため、同期ツールは初回のみ再送します。",
 	)
 }
@@ -1303,11 +1303,11 @@ func UpgradeStageWelcomeLabel(version string) string {
 		return pickLang(
 			"What's New",
 			version+" 新特性",
-			version+" 新特性",
+			version+" 新功能",
 			version+" の新機能",
 		)
 	}
-	return pickLang("What's New", "新特性", "新特性", "新機能")
+	return pickLang("What's New", "新特性", "新功能", "新機能")
 }
 
 func UpgradeStageChangesLabel() string {
@@ -1352,7 +1352,7 @@ func UpgradeWelcomeFactRecognizeTitle() string {
 	return pickLang(
 		"Four-platform song recognition",
 		"四端听歌识曲与实时续播",
-		"四端聽歌識曲與即時續播",
+		"四端聽歌辨識與即時續播",
 		"4 プラットフォーム対応の楽曲認識",
 	)
 }
@@ -1361,7 +1361,7 @@ func UpgradeWelcomeFactRecognizeBody() string {
 	return pickLang(
 		"Identify tracks from clips, mic, or system audio with synced live playback.",
 		"支持音频片段、麦克风与系统内录本地算指纹，跨区匹配并支持实时同步续播。",
-		"支援音訊片段、麥克風與系統內錄本地算指紋，跨區比對並支援即時同步續播。",
+		"支援音訊片段、麥克風與系統內錄本機計算指紋，跨區比對並支援即時同步續播。",
 		"ファイル・マイク・システム音声から端末側で照合し、同期再生までシームレスに接続。",
 	)
 }
@@ -1379,7 +1379,7 @@ func UpgradeWelcomeFactALACRepairBody() string {
 	return pickLang(
 		"Opt-in v2 repair restores Apple ALAC escape-frame tail damage losslessly.",
 		"可选开启远程挑战-响应修复，下载或批量迁移时无损还原 Apple 转义帧尾损。",
-		"可選開啟遠端挑戰-回應修復，下載或批次遷移時無損還原 Apple 轉義幀尾損。",
+		"可選開啟遠端挑戰-回應修復，下載或批次遷移時無損還原 Apple 逃逸幀尾損。",
 		"任意のチャレンジ照合修復で、Apple 側の ALAC フレーム破損を無劣化復元。",
 	)
 }
@@ -1388,7 +1388,7 @@ func UpgradeWelcomeFactPersonalShareTitle() string {
 	return pickLang(
 		"Uploaded songs, personal playlists & Share",
 		"自上传曲目、私密歌单与系统整合",
-		"自上傳曲目、私密歌單與系統整合",
+		"自上傳曲目、私人播放清單與系統整合",
 		"自前アップロード曲・個人プレイリストと連携",
 	)
 }
@@ -1397,7 +1397,7 @@ func UpgradeWelcomeFactPersonalShareBody() string {
 	return pickLang(
 		"Play or download iCloud uploads and private playlists, plus macOS Share & hooks.",
 		"支持播放与下载自上传曲目和私密歌单，新增 macOS 分享扩展、深度链接与本地钩子。",
-		"支援播放與下載自上傳曲目和私密歌單，新增 macOS 分享延伸、深度連結與本地鉤子。",
+		"支援播放與下載自上傳曲目和私人播放清單，新增 macOS 分享延伸、深度連結與本機鉤子。",
 		"自前曲や非公開プレイリストの再生・保存に加え、macOS 共有とローカルフックに対応。",
 	)
 }
@@ -1428,14 +1428,14 @@ func UpgradeWelcomeALACFlowReply() string {
 }
 
 func UpgradeWelcomeALACFlowVerify() string {
-	return pickLang("Local 4-gate verify", "本地四重校验写回", "本地四重校驗寫回", "端末 4 重検証・書込")
+	return pickLang("Local 4-gate verify", "本地四重校验写回", "本機四重驗證寫回", "端末 4 重検証・書込")
 }
 
 func UpgradeWelcomeALACHowChallengeTitle() string {
 	return pickLang(
 		"Challenge-response, no audio uploaded",
 		"挑战-响应校验，不上传音频",
-		"挑戰-回應校驗，不上傳音訊",
+		"挑戰-回應驗證，不上傳音訊",
 		"音声を送らないチャレンジ照合",
 	)
 }
@@ -1444,7 +1444,7 @@ func UpgradeWelcomeALACHowChallengeBody() string {
 	return pickLang(
 		"Apple clobbers 23 tail bits; AMDL sends only ISRC, anchors, and a nonce.",
 		"Apple 转义帧尾损覆盖 23 位末采样；本地仅发 ISRC、锚点与随机 nonce。",
-		"Apple 轉義幀尾損覆蓋 23 位末採樣；本地僅傳 ISRC、錨點與隨機 nonce。",
+		"Apple 逃逸幀尾損覆蓋 23 位末取樣；本機僅傳 ISRC、錨點與隨機 nonce。",
 		"破損した末尾 23bit に対し、ISRC・アンカー・乱数 nonce のみ送信します。",
 	)
 }
@@ -1453,7 +1453,7 @@ func UpgradeWelcomeALACHowVerifyTitle() string {
 	return pickLang(
 		"Four local checks verify the same master",
 		"本地四重校验验证同母带，拦截错源与假冒",
-		"本地四重校驗驗證同母帶，攔截錯源與假冒",
+		"本機四重驗證同母帶，攔截錯源與假冒",
 		"4 重検証で同一マスター確認・誤修復を遮断",
 	)
 }
@@ -1471,7 +1471,7 @@ func UpgradeWelcomeALACLimitScopeTitle() string {
 	return pickLang(
 		"Matching masters & standard tail damage",
 		"依赖同母带收录与标准单采样尾损",
-		"依賴同母帶收錄與標準單採樣尾損",
+		"依賴同母帶收錄與標準單取樣尾損",
 		"同一マスター収録と標準破損が前提",
 	)
 }
@@ -1480,7 +1480,7 @@ func UpgradeWelcomeALACLimitScopeBody() string {
 	return pickLang(
 		"Needs an ISRC and 16/24-bit tail damage; misses or timeouts fall back to local.",
 		"需有效 ISRC 且仅修 16/24-bit 单采样尾损；未收录或超时自动回退本地修复。",
-		"需有效 ISRC 且僅修 16/24-bit 單採樣尾損；未收錄或逾時自動回退本地修復。",
+		"需有效 ISRC 且僅修 16/24-bit 單取樣尾損；未收錄或逾時自動改用本機修復。",
 		"有効な ISRC と 16/24bit 単一破損が条件。未収録や失敗時はローカル修復へ。",
 	)
 }
@@ -1489,7 +1489,7 @@ func UpgradeWelcomeALACLimitFallbackTitle() string {
 	return pickLang(
 		"Still requires trusting the repair service",
 		"仍需信任所选的远程修复服务端",
-		"仍需信任所選的遠端修復服務端",
+		"仍需信任所選的遠端修復伺服器",
 		"修復サーバー自体への信頼は必要",
 	)
 }
@@ -1498,7 +1498,7 @@ func UpgradeWelcomeALACLimitFallbackBody() string {
 	return pickLang(
 		"Lost 23 bits can't be self-proven; use only a trusted or self-hosted server.",
 		"丢失的 23 位无法本地自证，仅证服务端持有真母带；请只用可信或自建节点。",
-		"遺失的 23 位無法本地自證，僅證服務端持有真母帶；請只用可信或自建節點。",
+		"遺失的 23 位無法本機自證，僅證伺服器持有真母帶；請只用可信或自建節點。",
 		"欠損 23bit 自体は証明不可。信頼できる公開または自前サーバーでのみ利用。",
 	)
 }
@@ -1525,7 +1525,7 @@ func UpgradeWelcomeALACRepairBody() string {
 	return pickLang(
 		"Off by default with repair.amdl.dev ready; opt in under Quality settings.",
 		"默认关闭并预填 repair.amdl.dev，可在音质设置的文件校验中按需开启。",
-		"預設關閉並預填 repair.amdl.dev，可在音質設定的檔案驗證中按需開啟。",
+		"預設關閉並預填 repair.amdl.dev，可在音質設定的檔案驗證中依需求開啟。",
 		"既定はオフ（repair.amdl.dev 設定済み）。音質設定のファイル検証から有効化できます。",
 	)
 }

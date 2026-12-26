@@ -7,9 +7,9 @@ import { useEffect } from '../ui/preact.js';
 const ROW = '.page-queue .seg';
 
 /** Keeps the open tab in view and marks which edges of the chip row hide chips. Re-runs when `key` changes. */
-export function useChipRow(key) {
+export function useChipRow(key, selector = ROW) {
   useEffect(() => {
-    const row = document.querySelector(ROW);
+    const row = document.querySelector(selector);
     if (!row) return undefined;
     const mark = () => {
       const start = row.scrollLeft > 1;
@@ -27,5 +27,5 @@ export function useChipRow(key) {
       row.removeEventListener('scroll', mark);
       window.removeEventListener('resize', mark);
     };
-  }, [key]);
+  }, [key, selector]);
 }

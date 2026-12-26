@@ -648,7 +648,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		if !a.clearOpen || a.clearAsk == nil || !a.sig.clearOpen.Peek() {
 			t.Fatalf("queue-clear-modal-1280 (%s): queue clear confirmation dialog did not open", gpuDiffLocale())
 		}
-		if dlg, ok := tt.AccessByRole(ui.RoleDialog, ""); !ok || dlg.Offscreen || dlg.Bounds.W <= 0 || dlg.Bounds.H <= 0 {
+		if !gpuDiffDialogHasVisible(tt) {
 			t.Fatalf("queue-clear-modal-1280 (%s): missing visible dialog node", gpuDiffLocale())
 		}
 		for _, want := range []string{locales.QueueClearCompletedTitle(doneCount), locales.QueueClearHistoryBody()} {
@@ -671,7 +671,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		if a.clearOpen || a.sig.clearOpen.Peek() {
 			t.Fatalf("queue-clear-modal-1280 (%s): queue clear confirmation dialog stayed open after Escape", gpuDiffLocale())
 		}
-		if dlg, ok := tt.AccessByRole(ui.RoleDialog, ""); ok && !dlg.Offscreen && dlg.Bounds.W > 0 {
+		if gpuDiffDialogHasVisible(tt) {
 			t.Fatalf("queue-clear-modal-1280 (%s): dialog node stayed visible after Escape", gpuDiffLocale())
 		}
 		tt.Close()

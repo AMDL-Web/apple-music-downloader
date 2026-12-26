@@ -119,14 +119,30 @@ export const PR_PREVIEW_IMAGE_PATH_PREFIX = '/amdl/';
 export const ALLOWED_LINK_DOMAINS = [
   'github.com',
   'amdl-web.github.io',
+  'repair.amdl.dev',
   'docs.github.com',
   'music.apple.com',
+  'mzstatic.com',
   'ffmpeg.org',
   'pkg.go.dev',
   ...PR_PREVIEW_IMAGE_HOSTS,
 ];
 
-export const ALLOWED_GITHUB_OWNER_PREFIXES = ['/amdl-web/', '/lyjw131/', '/egoist/'];
+export const ALLOWED_GITHUB_OWNER_PREFIXES = ['/amdl-web/', '/syngup/', '/lyjw131/', '/egoist/'];
+
+// RFC 2606 documentation domains and local loopback/mDNS hosts allowed in
+// outbound bot reply examples (including http:// and explicit ports), while
+// remaining excluded from inbound spam-benign URL exemptions.
+export const ALLOWED_PLACEHOLDER_LINK_DOMAINS = [
+  'example.com',
+  'example.org',
+  'example.net',
+  'localhost',
+  'local',
+  'lan',
+];
+
+export const ALLOWED_PLACEHOLDER_LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]']);
 
 export function cleanText(input) {
   return String(input ?? '')

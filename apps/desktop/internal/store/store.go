@@ -10,6 +10,7 @@ import (
 	"errors"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"amdl/apps/desktop/locales"
@@ -237,6 +238,8 @@ type Store struct {
 	nextSeq             int
 	connGen             uint64
 	dbEpoch             uint64
+	dbEpochAtomic       atomic.Uint64
+	artistMultiInclude  artistMultiIncludeCap
 	snapshotSeq         uint64
 	completeSnapshotSeq uint64
 	completeSnapCursor  int64
@@ -271,6 +274,8 @@ type Store struct {
 	nowVer              uint64
 	nowValid            bool
 	nowCache            *Job
+	pinnedNowID         string
+	nextProgressSeq     uint64
 	batch               downloadBatch
 	notifyBatch         notifyBatch
 	notifyBatchDepth    int
@@ -359,6 +364,8 @@ const (
 // Notice is a short message about an action's outcome.
 type Notice struct {
 	Text    string
+	Format  func() string
+	Locale  string
 	Error   bool
 	Kind    NoticeKind
 	ErrKind ErrorKind
@@ -427,7 +434,8 @@ func (s *Store) reset() {
 	s.pendingDirectSubmits = nil
 	s.submittedBeforeSnap = nil
 	s.connGen++
-	s.dbEpoch++
+	s.advanceDBEpoch()
+	s.artistMultiInclude = artistMultiIncludeUnknown
 	s.snapshotSeq = 0
 	s.completeSnapshotSeq = 0
 	s.completeSnapCursor = 0
@@ -502,7 +510,13 @@ func (s *Store) ConnGen() uint64 { return s.connGen }
 
 // DBEpoch returns a monotonic counter incremented on reset, Connect, and
 // confirmed backend database replacement (CursorReset).
+// DBEpoch returns the store's monotonic database epoch counter.
 func (s *Store) DBEpoch() uint64 { return s.dbEpoch }
+
+func (s *Store) advanceDBEpoch() {
+	s.dbEpoch++
+	s.dbEpochAtomic.Store(s.dbEpoch)
+}
 
 // Connect starts following c, dropping everything known about the previous
 // backend. A nil c only disconnects.
@@ -888,7 +902,12 @@ func (s *Store) Delete(id string) { s.act(id, locales.StoreDeleted(), (*client.C
 // job the detail screen moves to when it showed id.
 func (s *Store) Retry(id string) {
 	if j := s.byID[id]; j != nil && j.RecordOnly && j.ResourceID != "" {
-		s.DownloadRecord(domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}, j.Name())
+		ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+		if r := s.Queue.Find(ref); (r != nil && pausedOf(*r)) || j.Status == domain.JobCancelled {
+			s.Resume(ref)
+		} else {
+			s.DownloadRecordNow(ref, j.Name())
+		}
 		return
 	}
 	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
@@ -945,11 +964,31 @@ func (s *Store) setNotice(text string, isErr bool) {
 }
 
 func (s *Store) setNoticeKind(text string, kind NoticeKind) {
-	s.Notice = Notice{Text: text, Error: kind == NoticeError, Kind: kind, At: s.now()}
+	s.Notice = Notice{Text: text, Locale: locales.Current(), Error: kind == NoticeError, Kind: kind, At: s.now()}
+	s.markDirty(DirtyNotice)
+}
+
+func (s *Store) setNoticeFormat(format func() string, kind NoticeKind) {
+	text := ""
+	if format != nil {
+		text = format()
+	}
+	s.Notice = Notice{Text: text, Format: format, Locale: locales.Current(), Error: kind == NoticeError, Kind: kind, At: s.now()}
 	s.markDirty(DirtyNotice)
 }
 
 func (s *Store) setNoticeErr(text string, errKind ErrorKind) {
-	s.Notice = Notice{Text: text, Error: true, Kind: NoticeError, ErrKind: errKind, At: s.now()}
+	s.Notice = Notice{Text: text, Locale: locales.Current(), Error: true, Kind: NoticeError, ErrKind: errKind, At: s.now()}
 	s.markDirty(DirtyNotice)
+}
+
+// ClearStaticNotice permanently discards any pre-formatted Notice that lacks a
+// dynamic Format closure (used on UI locale switches so stale language toasts
+// never resurrect if the user switches back within the 4s TTL).
+func (s *Store) ClearStaticNotice() bool {
+	if s == nil || s.Notice.Format != nil || s.Notice.Text == "" {
+		return false
+	}
+	s.Notice = Notice{}
+	return true
 }

@@ -42,7 +42,7 @@ func growsFrom(from string) bool { return from != "" && !strings.HasPrefix(from,
 // row, wall, library, or search cover uses direct shared-element cover flight
 // instead of spawning a temporary frosted card box that dissolves on landing.
 func (a *App) growsFromPage(from string) bool {
-	return !a.isPhoneNow() && growsFrom(from) && !ThemeHasWallpaper(a.activeThemeDef())
+	return !a.isPhoneNow() && growsFrom(from) && !a.hasWallpaperNow()
 }
 
 // growing reports whether the page grows in this frame.
@@ -183,7 +183,7 @@ func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *tit
 			_ = a.sig.fly.Get()
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
-			if !ThemeHasWallpaper(a.activeThemeDef()) {
+			if !a.hasWallpaper(c) {
 				return adaptiveInk.Ground
 			}
 			if !f.growing() {
@@ -307,6 +307,7 @@ func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *tit
 			})
 			ui.Box().Key("content").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
 				bar := c.TitleBar()
+				a.titleBar(sideWidth, func() bool { return true }, tc)
 				ui.Box().Style(
 					style.Position(style.Absolute),
 					style.Top(func() style.Length {
@@ -320,7 +321,6 @@ func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *tit
 					ui.Column().Key(screenLayer(ScreenAlbum)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).
 						Children(func() { a.albumScreen(ui.Untrack(page)) })
 				})
-				a.titleBar(sideWidth, func() bool { return true }, tc)
 			})
 		})
 	})
@@ -330,12 +330,13 @@ func (a *App) growSurface(sideWidth func() float32, page func() float32, tc *tit
 // and dimmed as far as the page has come.
 func (a *App) growUnder(el ui.Element) {
 	a.ensureSignals()
+	c := ui.Current()
 	f := &a.fly
 	el.Style(ui.LiveOpacity(func() float32 {
 		_ = a.sig.fly.Get()
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		if !ThemeHasWallpaper(a.activeThemeDef()) {
+		if !a.hasWallpaper(c) {
 			return 1
 		}
 		if f.growing() {
@@ -363,12 +364,13 @@ func (a *App) growUnder(el ui.Element) {
 // growDim dims the screen under the growing page.
 func (a *App) growDim() {
 	a.ensureSignals()
+	c := ui.Current()
 	f := &a.fly
 	ui.Show(func() bool {
 		_ = a.sig.fly.Get()
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		return f.growing() && !ThemeHasWallpaper(a.activeThemeDef())
+		return f.growing() && !a.hasWallpaper(c)
 	}, func() {
 		ui.Box().Key("grow-dim").Style(
 			style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),

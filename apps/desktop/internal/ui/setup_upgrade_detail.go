@@ -24,6 +24,15 @@ const (
 	upgradeStageALACRepair  upgradePipelineStage = client.UpgradeToolALACRepair
 )
 
+func (s upgradePipelineStage) toolID() string {
+	switch s {
+	case upgradeStageFaststart, upgradeStageALACToFLAC, upgradeStageALACRepair:
+		return string(s)
+	default:
+		return ""
+	}
+}
+
 func (s upgradePipelineStage) stepCount() int {
 	switch s {
 	case upgradeStageWelcome:
@@ -245,7 +254,9 @@ func upgradePipelineHeaderWithAction(showIcon bool, kicker, title, subtitle stri
 
 // upgradeFooterStepDots renders quiet, grouped step dots centered in the bottom
 // action bar. Prior stages show subtle green dots, the active step elongates in
-// Accent, and future steps stay faint.
+// Accent, and future steps stay faint. When a single-stage migration tool has
+// nothing to act on or is already running/done, hide the dots so the footer
+// never displays a dangling step indicator beside a single terminal button.
 func (a *App) upgradeFooterStepDots() {
 	if a.upgradeWizardLocked() {
 		return
@@ -253,6 +264,19 @@ func (a *App) upgradeFooterStepDots() {
 	stages := a.su.upgradeStages
 	if len(stages) == 0 {
 		return
+	}
+	if len(stages) == 1 {
+		if toolID := stages[0].toolID(); toolID != "" {
+			st, _ := a.upgradeToolState(toolID)
+			if st == client.UpgradeStateRunning || st == client.UpgradeStateDone {
+				return
+			}
+			t := a.upgradeTool(toolID)
+			if toolID != client.UpgradeToolALACRepair && a.su.upgradeStep == 0 && st == client.UpgradeStateIdle &&
+				t != nil && t.Probe != nil && t.Probe.Actionable == 0 && t.Probe.DBPathSync == 0 {
+				return
+			}
+		}
 	}
 	totalSteps := 0
 	for _, st := range stages {
@@ -583,7 +607,12 @@ func (a *App) upgradePipelineFooter(
 		ui.Row().Style(
 			style.Width(style.Fill),
 			style.BorderWidth(1, 0, 0, 0), style.BorderColor(adaptiveInk.Line),
-			style.Margin(6, 0, 0, 0), style.Padding(18, 0, 0, 0),
+			style.Dynamic(func() style.Attr {
+				if a.shortSetupViewport() {
+					return style.Of(style.Margin(0), style.Padding(12, 0, 0, 0))
+				}
+				return style.Of(style.Margin(6, 0, 0, 0), style.Padding(18, 0, 0, 0))
+			}),
 			style.Align(style.Center), style.Gap(12),
 		).Children(func() {
 			ui.Row().Style(style.Grow(1), style.Basis(0), style.Justify(style.Start), style.Align(style.Center), style.Gap(6)).Children(renderLeft)
@@ -712,7 +741,7 @@ func alacToFLACCompareRows() []upgradeCompareRow {
 				{Label: "VORBIS", Weight: 0.95, Tone: "accent"},
 				{Label: "PIC", Weight: 0.6, Tone: "accent"},
 				{Label: "PAD", Weight: 0.6, Tone: "ok"},
-				{Label: "FLAC frames (MD5)", Weight: 2.5, Tone: "muted"},
+				{Label: locales.UpgradeFLACDetailSegFrames(), Weight: 2.5, Tone: "muted"},
 			},
 		},
 	}
@@ -754,9 +783,9 @@ func alacRepairCompareRows() []upgradeCompareRow {
 			Tag:     locales.UpgradeALACRepairOldTag(),
 			TagTone: "muted",
 			Segments: []upgradeCompareSegment{
-				{Label: "moov + AlacBroken", Weight: 1.4, Tone: "neutral"},
+				{Label: locales.UpgradeALACRepairSegBroken(), Weight: 1.4, Tone: "neutral"},
 				{Label: "mdat (ALAC)", Weight: 2.7, Tone: "muted"},
-				{Label: "escape tail", Weight: 1.2, Tone: "neutral"},
+				{Label: locales.UpgradeALACRepairSegTail(), Weight: 1.2, Tone: "neutral"},
 			},
 		},
 		{
@@ -765,9 +794,9 @@ func alacRepairCompareRows() []upgradeCompareRow {
 			TagTone: "ok",
 			Caption: locales.UpgradeALACRepairCompareCaption(),
 			Segments: []upgradeCompareSegment{
-				{Label: "moov (clean)", Weight: 1.4, Tone: "ok"},
+				{Label: locales.UpgradeALACRepairSegClean(), Weight: 1.4, Tone: "ok"},
 				{Label: "mdat (ALAC)", Weight: 2.7, Tone: "muted"},
-				{Label: "v2 verified", Weight: 1.2, Tone: "accent"},
+				{Label: locales.UpgradeALACRepairSegVerified(), Weight: 1.2, Tone: "accent"},
 			},
 		},
 	}

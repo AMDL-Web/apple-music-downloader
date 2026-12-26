@@ -167,7 +167,11 @@ func (a *App) jobSubtitle(j *store.Job) string {
 		r := a.Store.Queue.Find(domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: j.ResourceID})
 		return videoFacts(j.ArtistName, "MV", a.videoDuration(r, j))
 	}
-	k := rowSubKey{by: j.By(), typ: j.Type, title: j.Title}
+	by := j.ArtistName
+	if by == "" {
+		by = j.CuratorName
+	}
+	k := rowSubKey{by: by, typ: j.Type, title: j.Title}
 	if j.Status == domain.JobCompleted && j.FinishedAt != nil {
 		k.finished = *j.FinishedAt
 	}

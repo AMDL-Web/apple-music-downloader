@@ -2522,7 +2522,7 @@
 }
 
 :root[data-skin="music"] .palette-input {
-  height: 54px;
+  height: 50px;
   padding: 0 var(--s-5);
 }
 
@@ -2539,16 +2539,16 @@
 }
 
 :root[data-skin="music"] .palette-list {
-  padding: var(--s-2);
+  padding: var(--s-1_5) var(--s-2);
 }
 
 :root[data-skin="music"] .palette-group {
-  padding: var(--s-3) var(--s-3) var(--s-1);
+  padding: var(--s-2) var(--s-3) var(--s-0_5);
   font-weight: var(--w-semibold);
 }
 
 :root[data-skin="music"] .palette-item {
-  min-height: 38px;
+  min-height: 34px;
   border-radius: var(--r-control);
   font-size: var(--fs-15);
 }

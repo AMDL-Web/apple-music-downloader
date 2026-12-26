@@ -41,7 +41,7 @@ func (a *App) setupRemote() {
 		a.setupAnimatedHeight("setup-remote-clip", func() {
 			ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 				renderServerInput := func(stacked bool) {
-					in := field("setup-server", f.serverAddrSig, "http://192.168.3.5:18570", true)
+					in := fieldLabeled("setup-server", locales.SettingsServerAddress(), f.serverAddrSig, "https://amdl.example.com", true)
 					in.OnChange(func() {
 						f.serverAddr = f.serverAddrSig.Peek()
 						a.Sync()

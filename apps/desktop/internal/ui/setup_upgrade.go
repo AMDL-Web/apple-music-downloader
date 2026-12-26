@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
+	"amdl/internal/format"
 )
 
 // upgradeDisplayVersion extracts "major.minor" (e.g. "2.5") from clean release
@@ -225,33 +226,66 @@ func isWelcomePipelineStage(stage upgradePipelineStage) bool {
 	return stage == upgradeStageWelcome || stage == upgradeStageALACInfo || stage == upgradeStageChanges
 }
 
+// shortSetupViewport reports whether the window is a compact short desktop/tablet
+// height (<640 DIP, e.g. 1280x560) where the upgrade wizard pins its footer and
+// tightens vertical spacing.
+func (a *App) shortSetupViewport() bool {
+	h := a.winHeight()
+	return !a.isPhone() && h > 0 && h < 640
+}
+
 // setupUpgradePipeline renders the unified multi-version upgrade pipeline:
 // spacious unboxed stage content + balanced macOS footer with centered dots.
 func (a *App) setupUpgradePipeline() {
-	f := &a.su
-	f.ensureSignals()
+	a.setupUpgradePipelineBody()
+	a.setupUpgradePipelineFooter()
+}
 
-	ui.DynamicOn(func() upgradePipelineStage {
-		_ = a.sig.revSetup.Get()
-		st := a.currentUpgradeStage()
-		if isWelcomePipelineStage(st) {
-			return upgradeStageWelcome
-		}
-		return st
-	}, func(stage upgradePipelineStage) {
+func (a *App) upgradePipelineStageKey() upgradePipelineStage {
+	_ = a.sig.revSetup.Get()
+	st := a.currentUpgradeStage()
+	if isWelcomePipelineStage(st) {
+		return upgradeStageWelcome
+	}
+	return st
+}
+
+func (a *App) setupUpgradePipelineBody() {
+	a.su.ensureSignals()
+	ui.DynamicOn(a.upgradePipelineStageKey, func(stage upgradePipelineStage) {
 		switch stage {
 		case upgradeStageWelcome:
-			a.setupWelcomePipelineStage()
+			a.setupWelcomePipelineBody()
 		case upgradeStageWASMWelcome:
-			a.setupWASMWelcomePipelineStage()
+			a.setupWASMWelcomePipelineBody()
 		case upgradeStageLegacy:
-			a.setupLegacyPipelineStage()
+			a.setupLegacyPipelineBody()
 		case upgradeStageFaststart:
-			a.setupToolPipelineStage(client.UpgradeToolFaststartM4A)
+			a.setupToolPipelineBody(client.UpgradeToolFaststartM4A)
 		case upgradeStageALACToFLAC:
-			a.setupToolPipelineStage(client.UpgradeToolALACToFLAC)
+			a.setupToolPipelineBody(client.UpgradeToolALACToFLAC)
 		case upgradeStageALACRepair:
-			a.setupToolPipelineStage(client.UpgradeToolALACRepair)
+			a.setupToolPipelineBody(client.UpgradeToolALACRepair)
+		}
+	})
+}
+
+func (a *App) setupUpgradePipelineFooter() {
+	a.su.ensureSignals()
+	ui.DynamicOn(a.upgradePipelineStageKey, func(stage upgradePipelineStage) {
+		switch stage {
+		case upgradeStageWelcome:
+			a.setupWelcomePipelineFooter()
+		case upgradeStageWASMWelcome:
+			a.setupWASMWelcomePipelineFooter()
+		case upgradeStageLegacy:
+			a.setupLegacyPipelineFooter()
+		case upgradeStageFaststart:
+			a.setupToolPipelineFooter(client.UpgradeToolFaststartM4A)
+		case upgradeStageALACToFLAC:
+			a.setupToolPipelineFooter(client.UpgradeToolALACToFLAC)
+		case upgradeStageALACRepair:
+			a.setupToolPipelineFooter(client.UpgradeToolALACRepair)
 		}
 	})
 }
@@ -282,7 +316,7 @@ func (a *App) welcomeOpenQualitySettingsButton(key string) {
 	})
 }
 
-func (a *App) setupWelcomePipelineStage() {
+func (a *App) setupWelcomePipelineBody() {
 	f := &a.su
 	f.ensureSignals()
 
@@ -314,7 +348,7 @@ func (a *App) setupWelcomePipelineStage() {
 	ui.Box().Style(
 		style.Width(style.Fill),
 		style.Dynamic(func() style.Attr {
-			if a.isPhone() {
+			if a.isPhone() || a.shortSetupViewport() {
 				return style.MinHeight(0)
 			}
 			return style.Height(welcomeStageBodyHeight)
@@ -445,6 +479,11 @@ func (a *App) setupWelcomePipelineStage() {
 		})
 	})
 
+}
+
+func (a *App) setupWelcomePipelineFooter() {
+	f := &a.su
+	f.ensureSignals()
 	type footerKey struct {
 		stage   upgradePipelineStage
 		step    int
@@ -480,12 +519,14 @@ func (a *App) setupWelcomePipelineStage() {
 	})
 }
 
-func (a *App) setupWASMWelcomePipelineStage() {
+func (a *App) setupWASMWelcomePipelineBody() {
 	ui.Column().Key("wasm-welcome-stage").Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
 		upgradePipelineHeader(true, locales.WasmWelcomeEyebrow(), locales.WasmWelcomeTitle(), "")
 		upgradeAiryFactListCompact(wasmWelcomeHighlightFacts(), 16, 2)
 	})
+}
 
+func (a *App) setupWASMWelcomePipelineFooter() {
 	skipLabel := ""
 	var onSkip func()
 	if a.SwitchToClassicConsole != nil {
@@ -505,18 +546,27 @@ func (a *App) setupWASMWelcomePipelineStage() {
 	)
 }
 
-func (a *App) setupLegacyPipelineStage() {
+func (a *App) setupLegacyPipelineBody() {
 	f := &a.su
 	legacy := f.upgrade
 	if legacy == nil {
 		return
 	}
 
-	ui.DynamicOn(func() int {
+	type legacyBodyKey struct {
+		step    int
+		compact bool
+	}
+	ui.DynamicOn(func() legacyBodyKey {
 		_ = a.sig.revSetup.Get()
-		return f.upgradeStep
-	}, func(step int) {
-		ui.Column().Key(fmt.Sprintf("legacy-stage-%d", step)).Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+		return legacyBodyKey{step: f.upgradeStep, compact: a.shortSetupViewport()}
+	}, func(lk legacyBodyKey) {
+		step := lk.step
+		gap := float32(24)
+		if lk.compact {
+			gap = 14
+		}
+		ui.Column().Key(fmt.Sprintf("legacy-stage-%d", step)).Style(style.Width(style.Fill), style.Gap(gap)).Children(func() {
 			kicker := a.upgradeStageKicker()
 			if step == 0 {
 				title := a.currentUpgradeTitle()
@@ -562,6 +612,13 @@ func (a *App) setupLegacyPipelineStage() {
 		}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45))
 	})
 
+}
+
+func (a *App) setupLegacyPipelineFooter() {
+	f := &a.su
+	if f.upgrade == nil {
+		return
+	}
 	type legacyNavKey struct {
 		step    int
 		busy    bool
@@ -745,7 +802,7 @@ func (a *App) leaveUpgradeGuide() {
 	a.leaveSetup(a.su.back)
 }
 
-func (a *App) setupToolPipelineStage(toolID string) {
+func (a *App) setupToolPipelineBody(toolID string) {
 	f := &a.su
 	f.ensureSignals()
 	isFLAC := toolID == client.UpgradeToolALACToFLAC
@@ -759,6 +816,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 		scanning     bool   // only affects step 0 subtitle
 		paddingOnly  bool
 		legacyServer bool
+		compact      bool
 	}
 	ui.DynamicOn(func() bodyKey {
 		_ = a.sig.revSetup.Get()
@@ -778,9 +836,14 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			paddingOnly:  a.upgradeTool(toolID).PaddingOnly(),
 			legacyServer: !isFLAC && !isALACRepair && !a.supportsTagPadding(),
 			scanning:     f.upgradeStep == 0 && st == client.UpgradeStateScanning && !stalled,
+			compact:      a.shortSetupViewport(),
 		}
 	}, func(bk bodyKey) {
 		kicker := a.upgradeStageKicker()
+		stepGap := float32(22)
+		if bk.compact {
+			stepGap = 14
+		}
 		if bk.phase == client.UpgradeStateRunning {
 			title, sub := locales.UpgradeGuideRunningTitle(), locales.UpgradeGuideRunningSubtitle()
 			if isFLAC {
@@ -788,7 +851,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			} else if isALACRepair {
 				title, sub = locales.UpgradeALACRepairRunningTitle(), locales.UpgradeALACRepairRunningSubtitle()
 			}
-			ui.Column().Key(toolID+"-running").Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+			ui.Column().Key(toolID+"-running").Style(style.Width(style.Fill), style.Gap(stepGap)).Children(func() {
 				upgradePipelineHeader(false, kicker, title, sub)
 				a.setupToolLiveProgressBlock(toolID)
 			})
@@ -801,7 +864,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			} else if isALACRepair {
 				title, sub = locales.UpgradeALACRepairDoneTitle(), locales.UpgradeALACRepairDoneSubtitle()
 			}
-			ui.Column().Key(toolID+"-done").Style(style.Width(style.Fill), style.Gap(24)).Children(func() {
+			ui.Column().Key(toolID+"-done").Style(style.Width(style.Fill), style.Gap(stepGap)).Children(func() {
 				upgradePipelineHeader(false, kicker, title, sub)
 				a.setupToolStatusStrip(toolID)
 			})
@@ -810,7 +873,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 
 		switch bk.step {
 		case 0:
-			ui.Column().Key(toolID+"-step-0").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+			ui.Column().Key(toolID+"-step-0").Style(style.Width(style.Fill), style.Gap(stepGap)).Children(func() {
 				title := a.currentUpgradeTitle()
 				sub := locales.UpgradeGuideSubtitle()
 				if bk.legacyServer {
@@ -828,13 +891,13 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				if bk.scanning {
 					sub = locales.UpgradeGuideScanningSubtitle()
 				}
-				if !isFLAC && !isALACRepair && f.upgradeStageIdx > 0 {
+				if !isFLAC && !isALACRepair && (f.upgradeStageIdx > 0 || (!f.first && !f.upgradeWelcomeFlow)) {
 					title = locales.UpgradeFaststartTitle()
 				}
 				if bk.paddingOnly && !bk.scanning {
 					kicker, title, sub = locales.UpgradeTagOptional(), locales.UpgradeTagTitle(), locales.UpgradeTagSubtitle()
 				}
-				upgradePipelineHeader(f.upgradeStageIdx == 0, kicker, title, sub)
+				upgradePipelineHeader(f.upgradeStageIdx == 0 && !bk.compact, kicker, title, sub)
 				a.setupToolStatusStrip(toolID)
 				if isFLAC {
 					upgradeAiryCompare(alacToFLACCompareRows())
@@ -845,12 +908,16 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				}
 			})
 		case 1:
-			ui.Column().Key(toolID+"-step-1").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+			ui.Column().Key(toolID+"-step-1").Style(style.Width(style.Fill), style.Gap(stepGap)).Children(func() {
+				title := locales.UpgradeStepEffectsTitle()
 				sub := locales.UpgradeStepEffectsSub()
-				if isFLAC || isALACRepair {
+				if isFLAC {
+					sub = ""
+				} else if isALACRepair {
+					title = locales.UpgradeALACRepairEffectsTitle()
 					sub = ""
 				}
-				upgradePipelineHeader(false, kicker, locales.UpgradeStepEffectsTitle(), sub)
+				upgradePipelineHeader(false, kicker, title, sub)
 				if isFLAC {
 					upgradeAiryFactList(alacToFLACEffectFacts())
 				} else if isALACRepair {
@@ -864,7 +931,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				}
 			})
 		case 2:
-			ui.Column().Key(toolID+"-step-2").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+			ui.Column().Key(toolID+"-step-2").Style(style.Width(style.Fill), style.Gap(stepGap)).Children(func() {
 				title := locales.UpgradeStepConfirmTitle()
 				sub := locales.UpgradeStepConfirmSub()
 				if isFLAC {
@@ -899,6 +966,13 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			return ""
 		}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Bad), style.LineHeight(1.45), a.revealMotion())
 	})
+}
+
+func (a *App) setupToolPipelineFooter(toolID string) {
+	f := &a.su
+	f.ensureSignals()
+	isFLAC := toolID == client.UpgradeToolALACToFLAC
+	isALACRepair := toolID == client.UpgradeToolALACRepair
 
 	type ctaKey struct {
 		toolID       string
@@ -984,8 +1058,15 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			retryLoad()
 		}
 
+		closeLbl := locales.UpgradeEnterAMDLAction()
+		bgCloseLbl := locales.UpgradeMoveBackgroundAction()
+		if !f.first && !f.upgradeWelcomeFlow {
+			closeLbl = locales.ActionDone()
+			bgCloseLbl = locales.UpgradeMoveBackgroundManual()
+		}
+
 		if ck.state == client.UpgradeStateRunning {
-			bgLbl := locales.UpgradeMoveBackgroundAction()
+			bgLbl := bgCloseLbl
 			onBg := func() {
 				if f.upgradeWelcomeFlow {
 					a.markReleaseWelcomeSeen()
@@ -1015,7 +1096,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			return
 		}
 		if ck.state == client.UpgradeStateDone {
-			doneLbl := locales.UpgradeEnterAMDLAction()
+			doneLbl := closeLbl
 			if ck.hasMore {
 				doneLbl = locales.UpgradeStepNext()
 			}
@@ -1033,7 +1114,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 					}
 					a.advanceUpgradeStage()
 				},
-				locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
+				locales.UpgradeStepNext(), closeLbl,
 			)
 			return
 		}
@@ -1074,7 +1155,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 						a.advanceUpgradeStage()
 					}
 				} else {
-					nextLbl = locales.UpgradeEnterAMDLAction()
+					nextLbl = closeLbl
 					onNext = func() {
 						if t != nil {
 							a.Store.DismissUpgrade(t.ID, true)
@@ -1088,7 +1169,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				ck.canBack, false, func() { a.stepUpgradePipelineBack() },
 				skipLbl, false, onSkip,
 				nextLbl, false, onNext,
-				locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
+				locales.UpgradeStepNext(), closeLbl,
 			)
 			return
 		}
@@ -1697,6 +1778,9 @@ func (a *App) toolStatText(toolID string) string {
 				totalPending += t.Probe.DBPathSync
 			}
 			if totalPending == 0 {
+				if t.Probe.Scanned == 0 {
+					return locales.UpgradeEmptyStat()
+				}
 				return locales.UpgradeFaststartAllCompliantStat()
 			}
 			return locales.UpgradeFaststartStat(totalPending, t.Probe.Scanned)
@@ -1723,6 +1807,9 @@ func (a *App) toolStatColor(toolID string) style.Color {
 		return adaptiveInk.Bad
 	default:
 		if t.Probe != nil && t.Probe.Actionable == 0 && (!isFLAC || t.Probe.DBPathSync == 0) {
+			if t.Probe.Scanned == 0 {
+				return adaptiveInk.Muted
+			}
 			return adaptiveInk.OK
 		}
 		return adaptiveInk.Accent
@@ -1790,10 +1877,19 @@ func (a *App) toolSubText(toolID string) string {
 					if t.Probe.DBPathSync > 0 {
 						return locales.UpgradeFLACSyncOnlySub(t.Probe.DBPathSync)
 					}
+					if t.Probe.Scanned == 0 {
+						return locales.UpgradeFLACEmptySub()
+					}
 					return locales.UpgradeFLACAllCompliantSub(t.Probe.Scanned)
 				}
 				if isALACRepair {
+					if t.Probe.Scanned == 0 {
+						return locales.UpgradeALACRepairEmptySub()
+					}
 					return locales.UpgradeALACRepairAllCleanSub(strconv.Itoa(t.Probe.Scanned))
+				}
+				if t.Probe.Scanned == 0 {
+					return locales.UpgradeFaststartEmptySub()
 				}
 				return locales.UpgradeFaststartAllCompliantSub(t.Probe.Scanned)
 			}
@@ -1863,26 +1959,12 @@ func (a *App) toolProgressRight(toolID string) string {
 }
 
 func formatUpgradeBytes(b int64) string {
-	const (
-		kib = 1024
-		mib = 1024 * kib
-		gib = 1024 * mib
-	)
-	switch {
-	case b >= gib:
-		return fmt.Sprintf("%.1f GiB", float64(b)/float64(gib))
-	case b >= mib:
-		return fmt.Sprintf("%.0f MiB", float64(b)/float64(mib))
-	case b >= kib:
-		return fmt.Sprintf("%.0f KiB", float64(b)/float64(kib))
-	default:
-		return fmt.Sprintf("%d B", b)
-	}
+	return format.Bytes(b)
 }
 
 func formatUpgradeDuration(ms int64) string {
 	if ms < 1000 {
-		return fmt.Sprintf("%dms", max(1, ms))
+		return fmt.Sprintf("%d ms", max(1, ms))
 	}
 	sec := ms / 1000
 	if sec < 60 {

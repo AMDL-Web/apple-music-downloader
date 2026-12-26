@@ -3,7 +3,6 @@ package ui
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,8 +29,14 @@ func (a *App) OpenAlbum(h client.SearchHit) { a.openAlbumFrom(h, store.PageSourc
 
 // openAlbumFrom is OpenAlbum reading the songs from from.
 func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
 	s := a.Store
+	prevScreen := a.Screen
+	origin := a.captureCurrentNavEntry()
 	a.openedByJob = false
+	a.albumCatalogOnly = false
 	a.fromLibraryAlbum = false
 	ref := domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}
 	s.OpenAlbumFrom(h, from)
@@ -54,13 +59,39 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 			}
 		}
 	}
+	newKey := a.pageIdentityKey(ref, job)
 	a.openPage(ref, job)
 	if job != "" {
 		s.OpenDetail(job)
 	} else {
 		s.CloseDetail()
 	}
-	a.push(ScreenAlbum)
+	recordOrigin := prevScreen != ScreenSetup && (prevScreen != ScreenAlbum || (origin.pageKey != "" && origin.pageKey != newKey))
+	a.pushWithOrigin(ScreenAlbum, origin, recordOrigin)
+}
+
+// OpenAlbumCatalog switches from an open job detail page to the associated
+// album or playlist catalog view without auto-binding an existing download run
+// until a new active download starts.
+func (a *App) OpenAlbumCatalog(h client.SearchHit) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
+	s := a.Store
+	a.openedByJob = false
+	a.albumCatalogOnly = true
+	a.fromLibraryAlbum = false
+	ref := domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}
+	s.CloseDetail()
+	s.OpenAlbum(h)
+	a.albumSeen = s.AlbumJob(ref.Kind, ref.ID)
+	a.pageKey = a.pageIdentityKey(ref, "")
+	if a.Screen != ScreenAlbum {
+		a.openPage(ref, "")
+		a.push(ScreenAlbum)
+		return
+	}
+	a.Sync()
 }
 
 // OpenJob shows the page of the record run id is a run of: an album's or a
@@ -71,7 +102,10 @@ func (a *App) OpenJob(id string) {
 		return
 	}
 	s := a.Store
+	prevScreen := a.Screen
+	origin := a.captureCurrentNavEntry()
 	a.openedByJob = true
+	a.albumCatalogOnly = false
 	a.fromLibraryAlbum = false
 	j := s.Job(id)
 	h, album := s.JobAlbum(j)
@@ -86,9 +120,12 @@ func (a *App) OpenJob(id string) {
 	} else {
 		s.CloseAlbum()
 	}
-	a.openPage(domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}, id)
+	ref := domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}
+	newKey := a.pageIdentityKey(ref, id)
+	a.openPage(ref, id)
 	s.OpenDetail(id)
-	a.push(ScreenAlbum)
+	recordOrigin := prevScreen != ScreenSetup && (prevScreen != ScreenAlbum || (origin.pageKey != "" && origin.pageKey != newKey))
+	a.pushWithOrigin(ScreenAlbum, origin, recordOrigin)
 }
 
 // pageIdentityKey identifies the album/playlist page source and active job so
@@ -135,6 +172,8 @@ func (a *App) openPage(album domain.ResourceRef, job string) {
 	}
 	if key := a.pageIdentityKey(album, job); key != a.pageKey {
 		a.pageKey = key
+		a.clearPendingScroll("album")
+		a.clearPendingScroll("album-mobile")
 		a.setAlbumMobilePane(0)
 		a.discReveal.reset()
 		if st := a.scrolls["album"]; st != nil {
@@ -166,6 +205,9 @@ func (a *App) followAlbumJob() {
 	p := &s.Search.Album
 	if p.ID == "" {
 		if j := s.Detail(); j.IsMusicVideo() && j.ResourceID != "" {
+			if j.PreviewOnly && !j.PreviewPromoting {
+				return
+			}
 			if id := s.AlbumJob(domain.ResourceMusicVideo, j.ResourceID); id != a.albumSeen {
 				next := s.Job(id)
 				if id == "" || next != nil {
@@ -192,7 +234,14 @@ func (a *App) followAlbumJob() {
 	if id := s.AlbumJob(p.Kind(), p.ID); id != a.albumSeen {
 		a.albumSeen = id
 		if id != "" {
-			s.OpenDetail(id)
+			if a.albumCatalogOnly {
+				if next := s.Job(id); next != nil && !next.Status.IsTerminal() {
+					a.albumCatalogOnly = false
+					s.OpenDetail(id)
+				}
+			} else {
+				s.OpenDetail(id)
+			}
 		}
 	}
 }
@@ -213,6 +262,18 @@ func (a *App) revealAlbum() {
 // backLabel names the screen Back returns to.
 func (a *App) backLabel() string {
 	s := a.Store
+	if top, ok := a.peekNavEntry(); ok {
+		switch top.kind {
+		case navEntryArtist:
+			if name := firstNonEmptyStr(top.title, top.artist.Name, s.Search.Artist.Artist.Name); name != "" {
+				return clip(name, 28)
+			}
+		case navEntryAlbum:
+			if name := firstNonEmptyStr(top.title, top.hit.Name); name != "" {
+				return clip(name, 28)
+			}
+		}
+	}
 	switch a.backTo() {
 	case ScreenHome:
 		if s.Search.Artist.ID != "" && s.Search.Artist.Artist.Name != "" {
@@ -340,50 +401,17 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 			a.albumScreenMobile(c, layoutFn, hcLive)
 			return
 		}
-		// The head is as tall whatever its title (collectionHero), so the lower
-		// panel is placed under it, and built first: absolute layers paint in
-		// the order they are built, and the head's parts fly over the panel.
-		// Opaque, so the backdrop, which lights the head, ends under it.
-		lower := ui.Row().Style(
-			style.Position(style.Absolute),
-			style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
-			style.Left(0), style.Right(0), style.Bottom(0),
-			style.Align(style.Stretch),
-			style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
-		).Label(locales.AlbumTracksLabel())
-		a.flyPanel(lower)
-		lower.Children(func() {
-			rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
-			a.flyRows(rows)
-			rows.Children(func() {
-				a.pageTracks(hcLive.accent.Get)
-				ui.DynamicOn(func() string {
-					_ = a.sig.revJobStatus.Get()
-					if j := s.Detail(); j != nil {
-						return j.ID
-					}
-					return ""
-				}, func(jobID string) {
-					if jobID == "" {
-						return
-					}
-					a.activity(jobID, func() float32 {
-						if a.pageWidth() < 1000 {
-							return 240
-						}
-						return 280
-					})
-				})
-			})
-		})
-
+		// Build the hero before the lower panel so DOM, accessibility, and Tab
+		// traversal follow visual top-to-bottom order (TitleBar -> Hero -> Tracks),
+		// while ZIndex(1) keeps hero parts painting above the lower panel during
+		// flights.
 		type pageHeroMountKey struct {
 			albumID string
 			jobID   string
 			compact bool
 		}
 
-		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0)).Children(func() {
+		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.ZIndex(1)).Children(func() {
 			ui.DynamicOn(func() pageHeroMountKey {
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.revAlbum.Get()
@@ -464,6 +492,41 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 					a.pageBand(layoutFn, hcLive)
 				}
 				a.collectionHero(layoutFn, hcLive, specFn, coverFn, bandFn)
+			})
+		})
+
+		// flyPanel feathers the top transition smoothly into detailGround on
+		// classic themes and stays transparent over wallpaper themes so the
+		// backdrop never suffers a hard horizontal cut (w03-02).
+		lower := ui.Row().Style(
+			style.Position(style.Absolute),
+			style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
+			style.Left(0), style.Right(0), style.Bottom(0),
+			style.Align(style.Stretch),
+		).Label(locales.AlbumTracksLabel())
+		a.flyPanel(lower)
+		lower.Children(func() {
+			rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
+			a.flyRows(rows)
+			rows.Children(func() {
+				a.pageTracks(hcLive.accent.Get)
+				ui.DynamicOn(func() string {
+					_ = a.sig.revJobStatus.Get()
+					if j := s.Detail(); j != nil {
+						return j.ID
+					}
+					return ""
+				}, func(jobID string) {
+					if jobID == "" {
+						return
+					}
+					a.activity(jobID, func() float32 {
+						if a.pageWidth() < 1000 {
+							return 240
+						}
+						return 280
+					})
+				})
 			})
 		})
 		a.flightCopies()
@@ -815,7 +878,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 		key  string
 		unit string
 	}
-	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand)).Children(func() {
+	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand), style.Align(style.Start)).Children(func() {
 		for idx := range 4 {
 			i := idx
 			nameMemo := ui.NewMemo(func() string {
@@ -941,18 +1004,22 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 							if vk.key == "" {
 								return
 							}
-							row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline))
+							// Lock a uniform line box height across numeric/Latin and CJK/kana
+							// values so columns never drift vertically by 2-2.5px (c02-desk-audio-13).
+							statLineH := statSize * 1.32
+							row := ui.Row().Key(vk.key+"\x00"+vk.unit).Style(style.Align(style.Baseline), style.MinHeight(statLineH))
 							a.restFadeTransition(row)
 							row.Children(func() {
 								if vk.key == "live" {
-									ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+									ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FixedLineHeight(statLineH), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 								} else {
-									metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+									metaText(vk.key, statSize).Style(style.FixedLineHeight(statLineH), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 									ui.DynamicOn(suffixMemo.Get, func(suffix string) {
 										if suffix == "" {
 											return
 										}
 										el := metaText(suffix, statSize).Key("sfx:"+suffix).Style(
+											style.FixedLineHeight(statLineH),
 											style.FontWeight(600),
 											style.TextColor(fg),
 											style.SingleLine(true),
@@ -962,7 +1029,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 									})
 								}
 								if vk.unit != "" {
-									metaText(vk.unit, 14).Style(style.TextColor(func() style.Color {
+									metaText(vk.unit, 14).Style(style.FixedLineHeight(statLineH), style.TextColor(func() style.Color {
 										return hcLive.meta.Get().Alpha(0.8)
 									}))
 								}
@@ -1888,11 +1955,13 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		show         bool
 		live         bool
 		phone        bool
+		openedByJob  bool
 		pageID       string
 		hitURL       string
 		hitName      string
 		jobID        string
 		jobStatus    domain.JobStatus
+		previewOnly  bool
 		accountIssue store.AccountIssueKind
 		accountName  string
 		hasRes       bool
@@ -1931,19 +2000,21 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		since, starting := s.Search.Starting[store.HitKey(h)]
 		wait := (p.ID != "" || (j != nil && j.IsMusicVideo())) && a.waited(starting, since)
 		ak := actionsKey{
-			show:    true,
-			live:    live,
-			phone:   a.isPhone(),
-			pageID:  p.ID,
-			hitURL:  h.URL,
-			hitName: h.Name,
-			link:    link,
-			copied:  copied,
-			wait:    wait,
+			show:        true,
+			live:        live,
+			phone:       a.isPhone(),
+			openedByJob: a.openedByJob,
+			pageID:      p.ID,
+			hitURL:      h.URL,
+			hitName:     h.Name,
+			link:        link,
+			copied:      copied,
+			wait:        wait,
 		}
 		if j != nil {
 			ak.jobID = j.ID
 			ak.jobStatus = j.Status
+			ak.previewOnly = j.PreviewOnly
 			if j.Status == domain.JobFailed {
 				ak.accountIssue, ak.accountName = store.ClassifyJobAccountIssue(j)
 			}
@@ -2235,9 +2306,10 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[her
 		issue, acctName = store.ClassifyJobAccountIssue(j)
 	}
 	hasRetryZip := j != nil && j.Status == domain.JobCompleted && a.BrowserFiles != nil && a.BrowserFiles.RetryZip != nil && a.BrowserFiles.RetryZip(j.ID) != nil
+	hasOpenCollection := a.openedByJob && j != nil && p.ID != "" && !standaloneMV
 	hasDelete := j != nil && j.Status.IsTerminal()
 
-	if link != "" || canCancel || canAgain || hasReveal || issue != store.AccountIssueNone || hasRetryZip || hasDelete {
+	if link != "" || canCancel || canAgain || hasReveal || hasOpenCollection || issue != store.AccountIssueNone || hasRetryZip || hasDelete {
 		var more ui.Element
 		if standaloneMV {
 			more = videoTheaterTopBtn("", icMore, false)
@@ -2249,6 +2321,15 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[her
 		more.PopoverMenuButton(func(m *ui.Menu) {
 			if !live {
 				return
+			}
+			if hasOpenCollection {
+				openLbl := locales.ActionOpenAlbum()
+				if p.Kind() == domain.ResourcePlaylist {
+					openLbl = locales.ActionOpenPlaylist()
+				}
+				m.Item(openLbl).OnClick(func() {
+					a.OpenAlbumCatalog(a.albumPageHit(&s.Search.Album))
+				})
 			}
 			if canCancel {
 				m.Item(cancelWord(j)).OnClick(func() {
@@ -2360,37 +2441,50 @@ func (a *App) pageURL(p *store.AlbumPage, j *store.Job) string {
 }
 
 // openArtistDirect jumps to Home and opens artist h directly by its exact
-// Apple Music catalog ID, without running a name search. When jumping from a
-// non-Home screen (such as Queue or an Album page), it records the origin for
-// the Back button and clears any stale multiline pasted URLs on Home so the
-// old URL box doesn't pin above the artist shelf.
+// Apple Music catalog ID, without running a name search. It pushes the current
+// screen (including any source Album/Playlist and its scroll position) onto the
+// navigation return stack so Back walks cleanly back through multi-level
+// drill-downs.
 func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
-	if h.ID == "" {
+	if h.ID == "" || a.SetupBlocksNavigation() {
 		return
 	}
+	a.cancelPendingRouteJob()
 	prev := a.Screen
-	var prevTrail []Screen
-	var prevDetailID string
-	if prev == ScreenAlbum {
-		prevTrail = slices.Clone(a.trail)
-		prevDetailID = a.Store.DetailID
-	}
-	if prev != ScreenHome && len(a.Store.Omni.Links) > 0 {
+	origin := a.captureCurrentNavEntry()
+	if a.rootTab() != ScreenHome && len(a.Store.Omni.Links) > 0 {
 		a.Store.SetOmniText("")
 	}
 	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	a.backKeyed, a.focusArtistBack = false, false
+	a.clearPendingScroll("home-artist")
 	if st := a.scrolls["home-artist"]; st != nil {
 		st.ScrollTo(0, 0)
 	}
 	a.artistFly.reset()
 	a.artistFly.instant = true
-	a.Store.OpenArtistIn(h, storefront)
-	a.goScreen(ScreenHome, false)
-	if prev != ScreenHome {
-		a.artistReturn = prev
-		a.artistReturnTrail = prevTrail
-		a.artistReturnDetailID = prevDetailID
-		a.Sync()
+	a.mobileSettingsPending = ""
+	a.closeSidebarDrawer()
+	a.cancelSettingsWarm()
+	a.fly.instant = true
+	if prev == ScreenAlbum {
+		a.Store.CloseDetail()
 	}
+	if prev != ScreenLibrary {
+		a.Store.CloseLibrary()
+	}
+	if prev != ScreenSetup {
+		// Avoid duplicating the exact same artist if already viewing it.
+		sameArtist := origin.kind == navEntryArtist && origin.artist.ID == h.ID && origin.storefront == storefront
+		if !sameArtist {
+			a.pushNavEntry(origin)
+		}
+	}
+	if a.rootTab() == ScreenHome {
+		a.savedHomeView = nil
+	}
+	a.Store.OpenArtistIn(h, storefront)
+	a.focusField = false
+	a.setScreen(ScreenHome)
+	a.Sync()
 }

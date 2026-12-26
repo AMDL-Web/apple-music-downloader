@@ -189,10 +189,16 @@ func (g *deckWasmGlass) PaintMaterial(paint *ui.Painter, box ui.Rect, radii [4]f
 	if box.W <= 0 || box.H <= 0 {
 		return
 	}
-	fallback := s.RGBA(16, 19, 28, .88)
+	// When real backdrop blur is unavailable (software / 2D Canvas Wasm
+	// fallback, ReduceTransparency, or unready albumLight), paint a high-opacity
+	// dark charcoal surface (>= 0.96 alpha) with a crisp hairline rim so album
+	// artwork and bright title text never bleed through the menu (w16-web-wasm-deep-09).
+	fallback := s.RGBA(16, 19, 28, 0.97)
 	if paint.Preferences().ReduceTransparency || g.p == nil || !g.p.light.ready ||
 		(!paint.Accelerated() && deckPopoverGlassModeForTest != deckPopoverGlassWasm) {
 		paint.FillRadii(box, radii, fallback)
+		rad := max(max(radii[0], radii[1]), max(radii[2], radii[3]))
+		paint.Border(box, s.RGBA(255, 255, 255, 0.14), 1, rad)
 		return
 	}
 	light := &g.p.light

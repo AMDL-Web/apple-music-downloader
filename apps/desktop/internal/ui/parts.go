@@ -331,6 +331,8 @@ func buttonRooms(kind buttonKind, text string, ic *ui.SVG, off bool, rooms ...st
 		if ic != nil {
 			if kind == buttonGhost {
 				ui.Icon(ic).Style(style.FontSize(14), stGhostChildInk)
+			} else if kind == buttonPrimary {
+				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(fg), style.Disabled(style.TextColor(adaptiveInk.PrimaryDisabledInk)))
 			} else {
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(fg))
 			}
@@ -347,6 +349,8 @@ func buttonRooms(kind buttonKind, text string, ic *ui.SVG, off bool, rooms ...st
 			colAttr := style.TextColor(fg)
 			if kind == buttonGhost {
 				colAttr = stGhostChildInk
+			} else if kind == buttonPrimary {
+				colAttr = style.Of(style.TextColor(fg), style.Disabled(style.TextColor(adaptiveInk.PrimaryDisabledInk)))
 			}
 			needRoom := false
 			for _, r := range rooms {

@@ -958,14 +958,22 @@ func (s *Store) SubmitHitWith(h client.SearchHit, overrides *config.DownloadOver
 	if h.Type == "song" {
 		s.watchSong(h)
 	}
+	if h.Type == "music-video" && h.ID != "" {
+		s.BeginVideoPreviewDownload(h.ID)
+	}
 	s.submit([]string{h.URL}, overrides, client.SubmitOptions{Include: include}, func(res domain.BatchSubmitResponse, err error) {
 		delete(q.Starting, key)
 		s.markDirty(DirtySearch)
+		promoted := false
 		for _, r := range res.Results {
 			if r.Job != nil {
 				q.sent[key] = r.Job.ID
 				delete(q.gone, r.Job.ID)
+				promoted = true
 			}
+		}
+		if h.Type == "music-video" && h.ID != "" && (!promoted || err != nil) {
+			s.clearVideoPreviewPromoting(h.ID)
 		}
 		switch {
 		case err != nil && res.Rejected == 0:
@@ -975,9 +983,13 @@ func (s *Store) SubmitHitWith(h client.SearchHit, overrides *config.DownloadOver
 			itemErr := &client.APIError{Code: res.Results[0].Error.Code, Message: res.Results[0].Error.Message}
 			s.setNoticeErr(FriendlyDownloadError(res.Results[0].Error.Message), ClassifyError(itemErr))
 		default:
-			s.setNotice(submitNotice(res.Results[0], h.Name), false)
+			s.setNoticeFormat(submitNoticeFormat(res.Results[0], h.Name), NoticeOK)
 		}
 	})
+}
+
+func submitNoticeFormat(r domain.SubmitResult, name string) func() string {
+	return func() string { return submitNotice(r, name) }
 }
 
 // submitNotice is what a taken link says: started, waiting for a catalog

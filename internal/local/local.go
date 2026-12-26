@@ -107,6 +107,7 @@ func (b Backend) DBPath() string { return b.Dirs.DBPath() }
 type Status struct {
 	Configured   bool
 	DatabasePath string
+	DownloadsDir string
 }
 
 // Inspect checks whether this machine's local backend is configured (in amdl.db
@@ -135,13 +136,18 @@ func Inspect(dirs Dirs) Status {
 
 	st := Status{DatabasePath: dbPath}
 	if initialized, entries, err := db.InspectRuntimeConfig(context.Background(), dbPath); err == nil && (initialized || len(entries) > 0) {
-		if _, _, applyErr := config.ApplyDBEntries(config.Default(), entries); applyErr == nil {
+		if cfg, _, applyErr := config.ApplyDBEntries(config.Default(), entries); applyErr == nil {
 			st.Configured = true
+			st.DownloadsDir = strings.TrimSpace(cfg.Download.DownloadsDir)
+			if fileExists && !fileIsGen && fileExplicit["download.downloads_dir"] && strings.TrimSpace(fileCfg.Download.DownloadsDir) != "" {
+				st.DownloadsDir = strings.TrimSpace(fileCfg.Download.DownloadsDir)
+			}
 			return st
 		}
 	}
 	if fileExists && fileIsGen {
 		st.Configured = true
+		st.DownloadsDir = strings.TrimSpace(fileCfg.Download.DownloadsDir)
 	}
 	return st
 }

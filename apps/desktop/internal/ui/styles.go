@@ -112,6 +112,7 @@ var (
 		stBtnBase,
 		style.Background(adaptiveInk.Accent),
 		style.Hover(style.Opacity(0.92)),
+		style.Disabled(style.Background(adaptiveInk.PrimaryDisabledBg), style.Opacity(1)),
 	)
 	stBtnGhost = style.Of(
 		stBtnBase,

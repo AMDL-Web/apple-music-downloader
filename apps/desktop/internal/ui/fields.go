@@ -452,7 +452,10 @@ var configFields = []configField{
 
 	{key: "logging.level", section: "logging", kind: fieldSelect, labelFn: locales.FieldLogLevelLabel,
 		options: []option{
-			{value: "debug", label: "Debug"}, {value: "info", label: "Info"}, {value: "warn", label: "Warn"}, {value: "error", label: "Error"},
+			{value: "debug", labelFn: locales.FieldLogLevelDebug},
+			{value: "info", labelFn: locales.FieldLogLevelInfo},
+			{value: "warn", labelFn: locales.FieldLogLevelWarn},
+			{value: "error", labelFn: locales.FieldLogLevelError},
 		}},
 }
 

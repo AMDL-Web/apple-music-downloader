@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -305,14 +306,12 @@ func waitNoticeTooltip(n *domain.WaitNotice, now time.Time) string {
 
 // outcomeCountsBar builds a counter-only AlbumBar preserving completed,
 // skipped, failed and cancelled colors in outcome order. A job that failed
-// before listing any tracks renders a full failed bar.
+// before listing any tracks keeps an empty progress track (no misleading 100%
+// full red bar when 0 tracks were processed).
 func outcomeCountsBar(completed, skipped, failed, cancelled, total int, failedJob bool, al progress.Album) progress.Album {
 	if total <= 0 {
 		if failedJob {
-			return progress.Album{
-				Total: 1, Lit: 1, Failed: 1, Done: 1, Live: 1,
-				Runs: []progress.Run{{Status: domain.ItemFailed, Share: 1}},
-			}
+			return progress.Album{Failed: 1}
 		}
 		return al
 	}
@@ -433,19 +432,25 @@ const (
 )
 
 // pageWidth is the width of the page beside the sidebar when pushed open.
+// During desktop sidebar open/close animations it tracks the animated sidebar
+// width synchronously so centered screens (like Settings) never jump by
+// ±sidebarWidth before the sidebar finishes sliding.
 func (a *App) pageWidth() float32 {
 	c := a.uiCtx()
 	w := c.Size().Get().Width
 	if a.sig.ready {
+		if a.sideWidthFn != nil {
+			return max(0, w-a.sideWidthFn())
+		}
 		if a.sidebarPushOpen() {
 			w -= sidebarWidth
 		}
-		return w
+		return max(0, w)
 	}
 	if a.SidebarShown() && w >= tabletOverlayBreakpoint {
 		w -= sidebarWidth
 	}
-	return w
+	return max(0, w)
 }
 
 // stageWidth is the width of the stage bars on a page width wide: all of
@@ -489,12 +494,111 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 		return domain.JobItem{ID: id}
 	}
 	ui.Box().Key("album-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-		list := ui.List(itemIDs, func(id string) string { return id }, func(id string, r ui.ListRow) {
+		rowEls := map[string]ui.Element{}
+		keptIdx := -1
+		listCtx := ui.Current()
+		pendingID := ""
+		var pendingSeq uint64
+		var list *ui.ListElement[string, string]
+		keepFn := func() []int {
+			if keptIdx >= 0 && keptIdx < len(ui.Untrack(itemIDs.Get)) {
+				return []int{keptIdx}
+			}
+			return nil
+		}
+		focusRow := func(targetIdx int) {
+			cur := ui.Untrack(itemIDs.Get)
+			if targetIdx < 0 || targetIdx >= len(cur) {
+				return
+			}
+			keptIdx = targetIdx
+			if list != nil {
+				list.Keep(keepFn)
+				list.ScrollTo(targetIdx, 0)
+			}
+			tid := cur[targetIdx]
+			if el, ok := rowEls[tid]; ok && el.Valid() {
+				pendingID = ""
+				el.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+				return
+			}
+			pendingID = tid
+			pendingSeq = a.inputSeq
+		}
+		list = ui.List(itemIDs, func(id string) string { return id }, func(id string, r ui.ListRow) {
+			rowEl := r.Element()
+			rowEl.Focusable()
+			rowEls[id] = rowEl
+			ui.OnCleanup(func() {
+				if cur, ok := rowEls[id]; ok && cur == rowEl {
+					delete(rowEls, id)
+				}
+			})
+			if pendingID == id {
+				wantSeq := pendingSeq
+				pendingID = ""
+				if a.Screen == ScreenAlbum && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+					afterNextFrame(func() {
+						if a.Screen == ScreenAlbum && rowEl.Valid() && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+							rowEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						}
+					})
+				}
+			}
+			rowEl.OnKey(func(k ui.KeyEvent) bool {
+				if k.Mods != 0 {
+					return false
+				}
+				switch k.Key {
+				case ui.KeyDown:
+					focusRow(r.Index() + 1)
+					return true
+				case ui.KeyUp:
+					focusRow(r.Index() - 1)
+					return true
+				case ui.KeyHome:
+					focusRow(0)
+					return true
+				case ui.KeyEnd:
+					focusRow(len(ui.Untrack(itemIDs.Get)) - 1)
+					return true
+				case ui.KeyEnter:
+					if !rowEl.Focused() {
+						return false
+					}
+					if a.Player != nil {
+						it := lookupItem(id)
+						restricted := jobItemRightsRestricted(&it)
+						if it.Kind == "music-video" {
+							if a.Player.CanPlayVideo() && !restricted && ampapi.IsCatalogID(it.AdamID) {
+								a.playJob(id)
+							}
+						} else if a.Player.Enabled() && !restricted && isPlayableSongID(it.AdamID) {
+							if a.Player.matchesTrack(it.AdamID, id, true) {
+								a.Player.toggle()
+							} else {
+								a.playJob(id)
+							}
+						}
+					}
+					return true
+				case ui.KeySpace:
+					if !rowEl.Focused() {
+						return false
+					}
+					if !k.Repeat && a.Player != nil && a.Player.active() {
+						a.Player.toggle()
+					}
+					return true
+				}
+				return false
+			})
 			initial := ui.Untrack(func() domain.JobItem { return lookupItem(id) })
 			ui.Column().Style(s.Width(s.Fill), s.Padding(0, scrollGutter, 0, 0)).Children(func() {
 				a.trackRow(initial, r, accent, bar)
 			})
 		}).EstimatedRowHeight(trackRowHeight)
+		list.Keep(keepFn)
 		listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("album").TrackScroll(st)
 		if a.PageMotion {
 			list.Overscan(0)
@@ -835,7 +939,7 @@ func stageCellFn(itemFn func() *domain.JobItem, accent func() s.Color, bar *ui.A
 }
 
 func trackSub(it *domain.JobItem) string {
-	q := strings.ToLower(format.Quality(it.Codec, it.BitDepth, it.SampleRate, it.Bitrate))
+	q := format.Quality(it.Codec, it.BitDepth, it.SampleRate, it.Bitrate)
 	// A queued track's wait is said by its state column (stateLabel).
 	switch {
 	case it.Attempt > 1 && it.MaxAttempts > 0 && it.Status != domain.ItemCompleted:
@@ -1000,7 +1104,36 @@ func (a *App) activity(jobID string, width func() float32) {
 		s.Width(func() s.Length { return s.Px(width()) }),
 		s.Padding(16, 20), s.Gap(4), s.BorderColor(adaptiveInk.Line), s.BorderWidth(0, 0, 0, 1),
 	).Children(func() {
-		label(locales.DetailActivity()).Style(s.Margin(0, 0, 6, 0))
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Margin(0, 0, 6, 0)).Children(func() {
+			label(locales.DetailActivity()).Style(s.Grow(1))
+			ui.DynamicOn(func() string {
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revAlbum.Get()
+				p := &a.Store.Search.Album
+				if !a.openedByJob || p.ID == "" {
+					return ""
+				}
+				if p.Kind() == domain.ResourcePlaylist {
+					return locales.ActionOpenPlaylist()
+				}
+				return locales.ActionOpenAlbum()
+			}, func(openLbl string) {
+				if openLbl == "" {
+					return
+				}
+				b := ui.ButtonBase().Key("open-collection").Label(openLbl).Tooltip(openLbl).Style(
+					s.Height(22), s.Gap(3), s.Align(s.Center),
+					s.Cursor(s.CursorPointer), s.NoShrink(true),
+					s.Hover(s.Opacity(0.72)), s.Pressed(s.Scale(0.96)),
+				).OnClick(func() {
+					a.OpenAlbumCatalog(a.albumPageHit(&a.Store.Search.Album))
+				})
+				b.Children(func() {
+					ui.Text(openLbl).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(adaptiveInk.Muted), s.SingleLine(true))
+					ui.Icon(icForward).Style(s.FontSize(11), s.TextColor(adaptiveInk.Muted))
+				})
+			})
+		})
 		ui.Box().Key("activity-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			list := ui.List(items, func(e activityEntry) int64 { return e.key }, func(e activityEntry, _ ui.ListRow) {
 				ev := e.ev

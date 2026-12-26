@@ -70,31 +70,47 @@ type failedAddSnap struct {
 	LastError  string
 }
 
+const maxOmniArtistShelves = 6
+
+type omniArtistShelfSnap struct {
+	ID         string
+	Label      string
+	Count      int
+	TrackCount int
+	Selected   bool
+}
+
 type omniLinkSnap struct {
-	URL           string
-	State         store.LinkState
-	Err           string
-	ErrCode       string
-	LookupType    string
-	LookupID      string
-	Title         string
-	ArtistName    string
-	CuratorName   string
-	ArtworkURL    string
-	BgColor       string
-	TextColor1    string
-	TextColor2    string
-	TextColor3    string
-	TextColor4    string
-	TrackCount    int
-	DurationMS    int
-	Storefront    string
-	ContentRating string
-	Refused       string
-	HasClient     bool
-	Running       bool
-	Held          bool
-	Openable      bool
+	URL              string
+	State            store.LinkState
+	Err              string
+	ErrCode          string
+	LookupType       string
+	LookupID         string
+	Title            string
+	ArtistName       string
+	CuratorName      string
+	ArtworkURL       string
+	BgColor          string
+	TextColor1       string
+	TextColor2       string
+	TextColor3       string
+	TextColor4       string
+	TrackCount       int
+	DurationMS       int
+	Storefront       string
+	ContentRating    string
+	Refused          string
+	HasClient        bool
+	Running          bool
+	Held             bool
+	Openable         bool
+	ArtistReleases   int
+	ArtistTracks     int
+	ArtistVideos     int
+	ArtistNoShelves  bool
+	ArtistShelfCount int
+	ArtistShelves    [maxOmniArtistShelves]omniArtistShelfSnap
 }
 
 type panelMiniSnap struct {
@@ -222,7 +238,7 @@ func (a *App) snapshotHooks() []hookSnap {
 			HooksEnabled: h.Enabled,
 			PresetFound:  pFound,
 			PresetKind:   p.Kind,
-			PresetName:   p.Name,
+			PresetName:   hookPresetName(p),
 			EventsMask:   evMask,
 			JobTypesMask: typeMask,
 			StatsOK:      okCnt,
@@ -314,7 +330,7 @@ func (a *App) snapshotOmniLinks() []omniLinkSnap {
 	hasClient := s.Client() != nil
 	for i, l := range links {
 		lk := l.Lookup
-		out[i] = omniLinkSnap{
+		snap := omniLinkSnap{
 			URL:           l.URL,
 			State:         l.State,
 			Err:           l.Err,
@@ -340,6 +356,23 @@ func (a *App) snapshotOmniLinks() []omniLinkSnap {
 			Held:          s.Held(l),
 			Openable:      a.linkOpenAction(l) != nil,
 		}
+		if lk.Type == "artist" && len(l.ArtistSections) > 0 {
+			snap.ArtistReleases, snap.ArtistTracks, snap.ArtistVideos = l.ArtistSelectedCounts()
+			snap.ArtistNoShelves = l.ArtistInclude() == ""
+			n := min(len(l.ArtistSections), maxOmniArtistShelves)
+			snap.ArtistShelfCount = n
+			for j := range n {
+				sec := l.ArtistSections[j]
+				snap.ArtistShelves[j] = omniArtistShelfSnap{
+					ID:         sec.ID,
+					Label:      sec.Label,
+					Count:      sec.Count,
+					TrackCount: sec.TrackCount,
+					Selected:   l.SelectedShelves[sec.ID],
+				}
+			}
+		}
+		out[i] = snap
 	}
 	return out
 }

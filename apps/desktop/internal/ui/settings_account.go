@@ -520,14 +520,15 @@ func (a *App) logoutDialog() {
 		}
 	})
 	a.dialogBase(f.logoutOpenSig, func(_, panel ui.Element) {
-		panel.Key("logout").Style(a.dialogWidth(440))
 		named := !f.logoutAsk && f.logout != ""
 		title := locales.AccountLogOutTitle()
 		if named {
 			title = locales.AccountLogOutUserTitle(f.logout)
 		}
+		panel.Key("logout").Role(ui.RoleAlertDialog).Label(title).Style(a.dialogWidth(440))
 		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650))
-		ui.Text(locales.AccountLogOutBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted))
+		bodyEl := ui.Text(locales.AccountLogOutBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted))
+		panel.DescribedBy(bodyEl)
 		submit := func() {
 			id := f.logoutSig.Peek()
 			f.logout = id
@@ -578,7 +579,10 @@ func (a *App) deviceSlotsDialog() {
 		}
 	})
 	a.dialogBase(openSig, func(_, panel ui.Element) {
-		panel.Key("device-slots").Style(a.dialogWidth(540))
+		panel.Key("device-slots").Label(func() string {
+			_ = a.sig.revServer.Get()
+			return locales.AccountDevicesTitle(a.Store.DeviceSlots.Label)
+		}).Style(a.dialogWidth(540))
 		ui.Dynamic(func() {
 			_ = a.sig.revServer.Get()
 			ds := a.Store.DeviceSlots

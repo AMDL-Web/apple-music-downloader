@@ -131,6 +131,18 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 		}
 		built, err := p.Build(req.Values)
 		if err != nil {
+			var valErr *hookpreset.ValidationError
+			if errors.As(err, &valErr) {
+				details := map[string]any{"preset": p.ID, "error_code": valErr.Code}
+				if valErr.Field != "" {
+					details["field_key"] = valErr.Field
+				}
+				if len(valErr.Choices) > 0 {
+					details["choices"] = valErr.Choices
+				}
+				writeErrorDetails(w, http.StatusUnprocessableEntity, CodeInvalidHook, valErr.Error(), details)
+				return
+			}
 			writeError(w, http.StatusUnprocessableEntity, CodeInvalidHook, err.Error())
 			return
 		}

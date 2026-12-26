@@ -79,7 +79,9 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"widgets/backdrop.go", "Element.Cache"}: 2, // static opaque radial glow layer (invalidated only on palette change)
 
 		// --- fadeEdges / scrollArea / scrollPane (non-solid scroll FBO audit) ---
+		{"ui/hooks.go", "fadeEdges"}:        1, // bounded hook modal sheet body (skipped on wallpaper themes; rare edit modal)
 		{"ui/player_queue.go", "fadeEdges"}: 1, // miniQueue over translucent sidebar card (tiny 180px height)
+		{"ui/setup.go", "fadeEdges"}:        1, // short-viewport (<640 DIP) upgrade wizard body only (skipped on wallpaper themes)
 		{"ui/home.go", "scrollArea"}:        2, // home-body links/too-long (edgeFade skipped on js flights)
 		{"ui/home_search.go", "scrollArea"}: 2, // home-body search & home-artist (edgeFade skipped on js flights)
 		{"ui/settings.go", "scrollArea"}:    2, // phone Settings index & drill-down detail scroll views (LayoutPhone only; desktop keeps scrollPane)
@@ -156,6 +158,9 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 				}
 				switch sel.Sel.Name {
 				case "Blur":
+					if len(call.Args) == 0 {
+						return true // (*ui.Context).Blur() clears keyboard focus, not a blur layer
+					}
 					if recvName == "style" || recvName == "s" || recvName == "mygostyle" {
 						found[siteKey{rel, "style.Blur"}]++
 					} else {

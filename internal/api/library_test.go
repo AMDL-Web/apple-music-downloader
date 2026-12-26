@@ -1658,3 +1658,96 @@ func TestResetRecordRefusesMainCodecCollidingWithSecondarySlot(t *testing.T) {
 		t.Fatalf("partial bulk reset body = %+v, want reset=1 skipped_active=0 skipped_conflict=1", partialBody)
 	}
 }
+
+func TestLibraryRecordAllSlotsAndQualityPriorityMatchResetScope(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.QualityPriority = []string{"alac", "aac"}
+	s := newServer(t, Deps{Config: config.NewStore(cfg)})
+	h := s.Routes()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Album with track s1 holding BOTH main (ALAC) + secondary (aac) slots,
+	// plus track s2 holding main pinned to quality_priority=["aac"].
+	if _, err := s.store.AddAlbum(ctx, db.AlbumAdd{
+		ID: "alb-slots", SongIDs: []string{"s1", "s2"}, Source: domain.SourceManual, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "alb-slots", Name: "Multi Slot", ArtistName: "Band"},
+		Tracks: []domain.Track{
+			{SongID: "s1", DiscNumber: 1, TrackNumber: 1, Name: "Track 1"},
+			{SongID: "s2", DiscNumber: 1, TrackNumber: 2, Name: "Track 2"},
+		},
+		Storefront: "jp",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Pin s2 main to ["aac"] while global priority is ["alac", "aac"].
+	if _, err := s.store.ResetFiles(ctx, db.FileReset{
+		Kind: domain.ResourceAlbum, ID: "alb-slots", SongIDs: []string{"s2"},
+		Slot: domain.SlotMain, QualityPriority: []string{"aac"}, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-slots", SongID: "s1", Slot: domain.SlotMain},
+		db.FileOutcome{Path: "a/01-alac.m4a", Codec: "alac", BitDepth: 24, SampleRate: 96000, FileSize: 1000, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	secKey := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-slots", SongID: "s1", Slot: "aac"}
+	if err := s.store.RequestSlot(ctx, secKey, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.MarkFileDone(ctx, secKey,
+		db.FileOutcome{Path: "a/01-aac.m4a", Codec: "aac", Bitrate: 256, FileSize: 400, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-slots", SongID: "s2", Slot: domain.SlotMain},
+		db.FileOutcome{Path: "a/02-aac.m4a", Codec: "aac", Bitrate: 256, FileSize: 400, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	// OpenAPI-validated GET must return all 3 slots AND expose s2's quality_priority=["aac"].
+	rec := requestJSON(t, h, http.MethodGet, "/api/v1/library/albums/alb-slots", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET album = %d %s", rec.Code, rec.Body.String())
+	}
+	var detail struct {
+		Tracks []struct {
+			SongID string `json:"song_id"`
+			Files  []struct {
+				Slot            string   `json:"slot"`
+				Codec           string   `json:"codec"`
+				QualityPriority []string `json:"quality_priority"`
+			} `json:"files"`
+		} `json:"tracks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Tracks) != 2 || len(detail.Tracks[0].Files) != 2 || len(detail.Tracks[1].Files) != 1 {
+		t.Fatalf("unexpected track file slots: %+v", detail.Tracks)
+	}
+	if got := detail.Tracks[1].Files[0].QualityPriority; len(got) != 1 || got[0] != "aac" {
+		t.Fatalf("s2 main quality_priority = %v, want [aac]", got)
+	}
+
+	// Unscoped reset on s1 (no slot, no codecs) resets BOTH main and secondary aac (slots == 2).
+	resetAll := requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/alb-slots/reset", `{"what":"audio","songs":["s1"]}`)
+	if resetAll.Code != http.StatusOK {
+		t.Fatalf("unscoped reset = %d %s", resetAll.Code, resetAll.Body.String())
+	}
+	var resetAllBody struct {
+		Slots int64 `json:"slots"`
+	}
+	if err := json.Unmarshal(resetAll.Body.Bytes(), &resetAllBody); err != nil {
+		t.Fatal(err)
+	}
+	if resetAllBody.Slots != 2 {
+		t.Fatalf("unscoped reset slots = %d, want 2 (main + secondary aac)", resetAllBody.Slots)
+	}
+}

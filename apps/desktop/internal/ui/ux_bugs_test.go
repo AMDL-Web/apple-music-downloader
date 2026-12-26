@@ -109,13 +109,13 @@ func TestAppleSongsShowDownloadedStateAndEmptyLinkNote(t *testing.T) {
 	}
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()
-	for _, want := range []string{"In Library", "In the queue", "No catalog link", "Add Fresh Song"} {
+	for _, want := range []string{"In Library", "In the queue", "No catalog link", "Download Fresh Song"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
 	}
-	if _, ok := tt.Find("Add Saved Song"); ok {
-		t.Errorf("already-downloaded song still offered Add")
+	if _, ok := tt.Find("Download Saved Song"); ok {
+		t.Errorf("already-downloaded song still offered Download")
 	}
 }
 
@@ -179,7 +179,7 @@ func TestFollowUpRunUsesFullAlbumTrackCount(t *testing.T) {
 	if !hasTextSequence(tt, "TRACKS", "4") {
 		t.Errorf("expected full album track count 4 on completed follow-up detail page: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("Remove from amdl"); !ok {
+	if _, ok := tt.Find("Remove from AMDL"); !ok {
 		t.Errorf("expected Remove button on completed album record page: %q", tt.Texts())
 	}
 }
