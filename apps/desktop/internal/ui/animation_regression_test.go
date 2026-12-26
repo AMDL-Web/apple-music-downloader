@@ -677,9 +677,9 @@ func TestAppleLibraryHoverRetainsFadeAcrossUnrelatedSync(t *testing.T) {
 	tt.MoveTo(ui.Point{X: coverBox.X + coverBox.W/2, Y: coverBox.Y + coverBox.H/2})
 	// Advance partway through the 120ms hover fade-in.
 	tt.Advance(32 * time.Millisecond)
-	btnBox, ok := tt.Find("Add Glass Weather")
+	btnBox, ok := tt.Find("Download Glass Weather")
 	if !ok {
-		t.Fatalf("expected Add button to appear during hover fade: %q", tt.Texts())
+		t.Fatalf("expected Download button to appear during hover fade: %q", tt.Texts())
 	}
 	x0, y0 := max(0, int(btnBox.X)-4), max(0, int(btnBox.Y)-4)
 	x1, y1 := min(1280, int(btnBox.X+btnBox.W)+4), min(800, int(btnBox.Y+btnBox.H)+4)

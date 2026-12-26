@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"image"
 	"net/http"
@@ -8,9 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -283,17 +286,17 @@ func TestTheLibraryAddsFromTheAppleLibrary(t *testing.T) {
 	if !tt.HasText("Orchard Lights is in your library: download again") || !tt.HasText("Glass Weather is in the queue") {
 		t.Errorf("no album marked: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("Add Salt & Static"); ok {
-		t.Errorf("a tile not pointed at shows its Add")
+	if _, ok := tt.Find("Download Salt & Static"); ok {
+		t.Errorf("a tile not pointed at shows its Download action")
 	}
 	pointAt(t, tt, "Salt & Static")
-	if err := tt.Click("Add Salt & Static"); err != nil {
+	if err := tt.Click("Download Salt & Static"); err != nil {
 		t.Fatalf("%v in %q", err, tt.Texts())
 	}
 	run(func() bool { return s.Library.Kept["920004"] })
 	tt.Frame()
-	if _, ok := tt.Find("Add Salt & Static"); ok {
-		t.Errorf("the added album still offers Add: %q", tt.Texts())
+	if _, ok := tt.Find("Download Salt & Static"); ok {
+		t.Errorf("the downloaded album still offers Download: %q", tt.Texts())
 	}
 }
 
@@ -791,8 +794,8 @@ func TestAppleLibrarySongRowUpdatesFromAddingToInLibraryInPlace(t *testing.T) {
 	})
 	tt.Frame()
 
-	// Click "+ Add" on the song row.
-	if err := tt.Click("Add Yoru to Ao"); err != nil {
+	// Click "Download" on the song row.
+	if err := tt.Click("Download Yoru to Ao"); err != nil {
 		t.Fatalf("%v in %q", err, tt.Texts())
 	}
 	run(func() bool {
@@ -1690,4 +1693,157 @@ func TestLibraryFilterAndBulkActionStayTogetherOnReentry(t *testing.T) {
 			t.Fatalf("bulk action disagrees with active query %q: %q", a.lib.currentFilter(false), tt.Texts())
 		}
 	}
+}
+
+// TestAppleLibrarySongsAndTilesUseDownloadSemantics verifies that Apple Library
+// song rows and tile hover actions use explicit Download wording and icDown
+// across all 4 shipped locales instead of the ambiguous "+ Add" label, while
+// still queueing the download flow on click.
+func TestAppleLibrarySongsAndTilesUseDownloadSemantics(t *testing.T) {
+	// Not t.Parallel(): setTestLocale mutates process-wide MYGO_LOCALE.
+	ui.TakeTurn(t)
+
+	const songURL = "https://music.apple.com/jp/song/idol/1680187250"
+	const songName = "Idol"
+
+	for _, loc := range []string{"en", "zh-Hans", "zh-Hant", "ja"} {
+		t.Run(loc, func(t *testing.T) {
+			setTestLocale(t, loc)
+			var submittedURL atomic.Value
+			a, run := demoOver(t, map[string]http.HandlerFunc{
+				"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+					testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{
+						Accounts: []client.AppleLibraryAccountStatus{{
+							AccountID: "jp", Name: "jp@example.com", Region: "jp",
+							Default: true, Enabled: true, Available: true, State: "idle",
+							Counts: map[string]int{"songs": 1},
+						}},
+					})
+				},
+				"GET /api/v1/apple-library/songs": func(w http.ResponseWriter, _ *http.Request) {
+					testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+						Kind: "songs", Total: 1,
+						Items: []domain.AppleLibraryItem{{
+							Kind: "songs", ID: "i.idol", CatalogID: "1680187250",
+							URL: songURL, Name: songName, ArtistName: "YOASOBI", AlbumName: "THE BOOK 3",
+						}},
+					})
+				},
+				"POST /api/v1/downloads": func(w http.ResponseWriter, r *http.Request) {
+					var body struct {
+						URLs []string `json:"urls"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if len(body.URLs) > 0 {
+						submittedURL.Store(body.URLs[0])
+					}
+					testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+						Accepted: 1,
+						Results:  []domain.SubmitResult{{URL: songURL, Status: domain.SubmitAccepted}},
+					})
+				},
+			})
+			s := a.Store
+			run(func() bool { return s.Loaded })
+			a.Go(ScreenLibrary)
+			a.AppleKind("songs")
+			tt := stillTester(a.View, 1280, 800)
+			tt.SetLocale(loc)
+			run(func() bool {
+				tt.Frame()
+				return s.Library.AppleStatus == store.SearchReady && len(s.Library.Apple.Items) == 1
+			})
+			tt.Frame()
+
+			wantBtnText := locales.ActionDownload()
+			wantAria := locales.TileDownloadItem(songName)
+			if !tt.HasText(wantBtnText) {
+				t.Fatalf("[%s] missing Download text %q on song row; texts=%q", loc, wantBtnText, tt.Texts())
+			}
+			if slices.Contains(tt.Texts(), locales.ActionAdd()) {
+				t.Fatalf("[%s] ambiguous Add label %q still present on song row; texts=%q", loc, locales.ActionAdd(), tt.Texts())
+			}
+			btn, ok := tt.AccessByRole(ui.RoleButton, wantAria)
+			if !ok {
+				t.Fatalf("[%s] missing accessible download button %q", loc, wantAria)
+			}
+			if _, wrong := tt.AccessByRole(ui.RoleButton, locales.TileAddItem(songName)); wrong {
+				t.Fatalf("[%s] ambiguous Add accessible label %q still present", loc, locales.TileAddItem(songName))
+			}
+
+			// Verify clicking the Download button triggers AddApple -> POST /api/v1/downloads.
+			tt.ClickAt(btn.Bounds.Center())
+			run(func() bool {
+				tt.Frame()
+				got, _ := submittedURL.Load().(string)
+				return got == songURL && s.Library.Added[songURL] == domain.SubmitAccepted
+			})
+		})
+	}
+
+	// Verify icDown (not icPlus) is painted on the song row button.
+	t.Run("icon-pixels", func(t *testing.T) {
+		skipHeadlessPixelProbe(t)
+		setTestLocale(t, "en")
+		theme := themeFromTokens(&DarkTokens, 0)
+		cropAt := func(tt *ui.Tester, r ui.Rect) *image.RGBA {
+			im := testImage(t, tt)
+			rect := image.Rect(int(r.X), int(r.Y), int(r.X+r.W), int(r.Y+r.H)).Intersect(im.Bounds())
+			out := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
+			for y := range rect.Dy() {
+				for x := range rect.Dx() {
+					out.SetRGBA(x, y, im.RGBAAt(rect.Min.X+x, rect.Min.Y+y))
+				}
+			}
+			return out
+		}
+		renderBtn := func(ic *ui.SVG) *image.RGBA {
+			var el ui.Element
+			bt := ui.NewTester(func() {
+				ui.Themed(theme).Children(func() {
+					ui.Row().Style(style.Background(adaptiveInk.Ground)).Children(func() {
+						el = button(buttonPlain, locales.ActionDownload(), ic)
+					})
+				})
+			}, 200, 60)
+			bt.SetScale(1)
+			bt.Frame()
+			out := cropAt(bt, el.LayoutBounds())
+			bt.Close()
+			return out
+		}
+		a, _ := newTestApp(remoteSettings())
+		a.ensureSignals()
+		it := domain.AppleLibraryItem{ID: "i.icon", Name: songName, URL: songURL}
+		a.Store.Library.Added = map[string]domain.SubmitStatus{}
+		rt := ui.NewTester(func() {
+			ui.Themed(theme).Children(func() {
+				ui.Row().Style(style.Background(adaptiveInk.Ground)).Children(func() {
+					a.appleAdd(it)
+				})
+			})
+		}, 200, 60)
+		rt.SetScale(1)
+		rt.Frame()
+		br, ok := rt.Find(locales.TileDownloadItem(songName))
+		if !ok {
+			rt.Close()
+			t.Fatalf("missing Download button in appleAdd: %q", rt.Texts())
+		}
+		gotImg := cropAt(rt, br)
+		rt.Close()
+
+		downImg := renderBtn(icDown)
+		plusImg := renderBtn(icPlus)
+		w := min(gotImg.Bounds().Dx(), min(downImg.Bounds().Dx(), plusImg.Bounds().Dx()))
+		h := min(gotImg.Bounds().Dy(), min(downImg.Bounds().Dy(), plusImg.Bounds().Dy()))
+		if w < 40 || h < 20 {
+			t.Fatalf("unexpected button crop bounds: %dx%d", w, h)
+		}
+		diffDown := countRegionDiff(gotImg, downImg, 0, w, 0, h)
+		diffPlus := countRegionDiff(gotImg, plusImg, 0, w, 0, h)
+		if diffDown != 0 || diffPlus == 0 {
+			t.Fatalf("appleAdd button icon mismatch: diffVsDown=%d diffVsPlus=%d (want icDown, not icPlus)", diffDown, diffPlus)
+		}
+	})
 }

@@ -1705,14 +1705,14 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 			return
 		}
 		b := tileCorner()
-		look, wait := markLook{glass: true, fg: adaptiveInk.Fg, ic: icPlus}, false
+		look, wait := markLook{glass: true, fg: adaptiveInk.Fg, ic: icDown}, false
 		switch {
 		case ck.slow:
 			// The button changes only when the add is slow, as a pill does.
 			b.Label(locales.TileAddingItem(it.Name))
 			look.ic = nil
 		case ck.sent && ck.status == "":
-			b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
+			b.Label(locales.TileDownloadItem(it.Name)).Style(style.Cursor(style.CursorPointer))
 			look.interactive = true
 		case ck.status == domain.SubmitAccepted, ck.status == domain.SubmitDuplicateActive:
 			b.Label(locales.TileInQueueLabel(it.Name)).Tooltip(locales.TileInQueue())
@@ -1728,7 +1728,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 			b.Label(locales.TileInLibraryItemLabel(it.Name)).Tooltip(locales.LibraryInLibraryBadge())
 			look = done
 		default:
-			b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
+			b.Label(locales.TileDownloadItem(it.Name)).Style(style.Cursor(style.CursorPointer))
 			look.interactive, wait = true, true
 			b.OnClick(func() {
 				cur := ui.Untrack(curItem)
@@ -2009,7 +2009,7 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 		case st == domain.SubmitAlreadyDownloaded:
 			pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
 		default:
-			btn := button(buttonPlain, locales.ActionAdd(), icPlus).Label(locales.TileAddItem(it.Name)).OnClick(func() {
+			btn := button(buttonPlain, locales.ActionDownload(), icDown).Label(locales.TileDownloadItem(it.Name)).OnClick(func() {
 				s.AddApple(it.URL, it.Name)
 				a.Sync()
 			})

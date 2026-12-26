@@ -17,7 +17,7 @@ func DownloadErrPathTaken(holderKind, holderID string) string {
 			return fmt.Sprintf(pickLang(
 				"Save path already used by another playlist (ID %s). Adjust the path template in Settings → Files to avoid conflicts",
 				"保存路径已被另一歌单（ID %s）占用，请在「设置 → 文件」中调整路径模板以避免冲突",
-				"儲存路徑已被另一歌單（ID %s）佔用，請在「設定 → 檔案」中調整路徑範本以避免衝突",
+				"儲存路徑已被另一播放清單（ID %s）佔用，請在「設定 → 檔案」中調整路徑範本以避免衝突",
 				"保存先パスは別のプレイリスト（ID %s）で使用中です。「設定 → ファイル」でパス形式を調整してください",
 			), holderID)
 		}
@@ -132,7 +132,7 @@ func DownloadErrNoDownloadableSongs() string {
 	return pickLang(
 		"No downloadable tracks found in this release or playlist",
 		"未找到可下载的曲目（专辑或歌单为空，或曲目暂未开放）",
-		"找不到可下載的曲目（專輯或歌單為空，或曲目暫未開放）",
+		"找不到可下載的曲目（專輯或播放清單為空，或曲目暫未開放）",
 		"ダウンロード可能なトラックが見つかりません",
 	)
 }
@@ -380,7 +380,7 @@ func DownloadErrDiskFull() string {
 	return pickLang(
 		"Disk full — free up space on the downloads or temp drive",
 		"磁盘空间不足，请清理下载目录或临时目录所在磁盘",
-		"磁碟空間不足，請清理下載目錄或暫存目錄所在磁碟",
+		"磁碟空間不足，請清理下載資料夾或暫存資料夾所在磁碟",
 		"ディスク容量が不足しています。保存先または一時フォルダの空き容量を確保してください",
 	)
 }
@@ -389,7 +389,7 @@ func DownloadErrPermissionDenied() string {
 	return pickLang(
 		"Permission denied writing to folder — check directory permissions",
 		"无权写入目标目录，请检查文件夹权限或更换保存路径",
-		"無權寫入目標目錄，請檢查資料夾權限或更換儲存路徑",
+		"無權寫入目標資料夾，請檢查資料夾權限或更換儲存路徑",
 		"フォルダへの書き込み権限がありません。ディレクトリの権限を確認してください",
 	)
 }
@@ -398,7 +398,7 @@ func DownloadErrPathTooLong() string {
 	return pickLang(
 		"Output file path is too long — shorten the downloads folder or path template in Settings → Files",
 		"生成的文件路径过长，请缩短「设置 → 文件」的路径模板或下载目录",
-		"產生的檔案路徑過長，請縮短「設定 → 檔案」的路徑範本或下載目錄",
+		"產生的檔案路徑過長，請縮短「設定 → 檔案」的路徑範本或下載資料夾",
 		"出力ファイルパスが長すぎます。「設定 → ファイル」のパス形式または保存先を短くしてください",
 	)
 }
@@ -407,7 +407,7 @@ func DownloadErrFolderUnavailable() string {
 	return pickLang(
 		"Downloads or temp folder unavailable — check paths in Settings → Files",
 		"下载目录或临时目录不可用，请在「设置 → 文件」中检查路径",
-		"下載目錄或暫存目錄不可用，請在「設定 → 檔案」中檢查路徑",
+		"下載資料夾或暫存資料夾無法使用，請在「設定 → 檔案」中檢查路徑",
 		"保存先または一時フォルダが利用できません。「設定 → ファイル」でパスを確認してください",
 	)
 }
@@ -482,7 +482,7 @@ func DownloadErrStoredSettingsUnreadable() string {
 	return pickLang(
 		"Stored job settings are unreadable — remove and re-add the link",
 		"该任务的配置记录已损坏，请删除后重新添加链接",
-		"該任務的設定記錄已損毀，請刪除後重新加入連結",
+		"該任務的設定紀錄已損毀，請刪除後重新加入連結",
 		"保存されたジョブ設定を読み取れません。削除してリンクを再追加してください",
 	)
 }
