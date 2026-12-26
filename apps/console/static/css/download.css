@@ -211,10 +211,21 @@
 
 /* ---- Custom quality sheet ----------------------------------------- */
 
+/* Center vertically with bounded padding so Use Settings / Done stay inside
+   800 px viewports while .new-custom-body scrolls internally. */
+.overlay-host:has(> .sheet-custom)[data-placement="center"] {
+  align-items: center;
+  padding-block: clamp(var(--s-4), 6vh, var(--s-10));
+}
+
 .sheet-custom {
   width: min(420px, 100%);
-  max-height: calc(94vh - var(--s-2));
+  max-height: calc(88dvh - 2 * var(--s-4));
   overflow: hidden;
+}
+
+.overlay-host[data-placement="center"] > .sheet-custom {
+  max-height: 100%;
 }
 
 .sheet-custom > * {
@@ -311,7 +322,7 @@
 }
 
 .overlay-host[data-placement="center"] > .sheet-quality {
-  max-height: calc(94vh - var(--s-2));
+  max-height: 100%;
 }
 
 .quality-error-msg {

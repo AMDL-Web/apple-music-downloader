@@ -12,7 +12,7 @@
 import { html, useState, useEffect, useRef, useMemo } from '../ui/preact.js';
 import { newDownloadUrls, buildHash } from '../lib/route.js';
 import { scanLinks, removeLink } from '../lib/links.js';
-import { handledUrls, resultRows, submitSummary, groupRetryByInclude } from '../lib/submit.js';
+import { handledUrls, resultRows, submitSummary, submitToastRole, groupRetryByInclude } from '../lib/submit.js';
 import { downloadLabel, servedRegions } from '../lib/submit-check.js';
 import { tokenState } from '../lib/user-token.js';
 import { optionDefaults, presetOverrides, presetValues, qualityText, linkQuality, dockQuality } from '../lib/overrides.js';
@@ -223,7 +223,7 @@ export function DownloadPage({ route }) {
     const ids = rows.filter((r) => r.job).map((r) => r.job.id);
     app.toast({
       message: submitSummary(rows),
-      role: ids.length ? 'success' : 'warning',
+      role: submitToastRole(rows),
       action: ids.length ? { label: 'View in Activity', hash: '#/queue' } : null,
     });
     if (ids.length && app.watchJobs) app.watchJobs(ids);
@@ -337,7 +337,7 @@ export function DownloadPage({ route }) {
     setResults((r) => ({ ...r, rows: r.rows.map((row) => fresh.get(row.url) || row) }));
     const done = handledUrls(allPairs);
     if (done.size) setText((t) => [...done].reduce(removeLink, t));
-    app.toast({ message: submitSummary([...fresh.values()]), role: [...fresh.values()].some((r) => r.job) ? 'success' : 'warning' });
+    app.toast({ message: submitSummary([...fresh.values()]), role: submitToastRole([...fresh.values()]) });
   };
 
   // Clear removes the card that held focus; the text box takes it (the

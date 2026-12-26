@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { scanLinks } from '../static/js/lib/links.js';
 import { linkIssue, submittable } from '../static/js/lib/submit-check.js';
+import { hitPreview } from '../static/js/lib/search.js';
 import {
   pairResults,
   keptAfterSubmit,
   resultRows,
   applyFeedToResults,
+  reconcilePendingRows,
+  submitToastRole,
   storedResults,
   parseStoredResults,
 } from '../static/js/lib/submit.js';
@@ -141,4 +145,126 @@ test('stored results round-trip with only the known overrides', () => {
   assert.deepEqual(parseStoredResults(text), { rows, overrides: { quality_priority: ['aac'] } });
   assert.equal(storedResults({ rows: [], overrides: {} }), '');
   for (const bad of [null, '', '{', '{"rows":[{"url":1}]}', '[]']) assert.equal(parseStoredResults(bad), null);
+});
+
+test('pending song rows promote via SSE, settle on complete resource, and use neutral toast role', () => {
+  const SONG_URL = 'https://music.apple.com/us/song/patient-zero/6814997425';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const preview = hitPreview({
+    type: 'song',
+    id: '6814997425',
+    name: 'Patient Zero',
+    artist_name: 'Artist',
+    album_id: '6814997249',
+  });
+  assert.equal(preview.album_id, '6814997249');
+
+  const rows = resultRows(
+    [{ url: SONG_URL, result: { url: SONG_URL, status: 'pending' } }],
+    () => preview,
+    '',
+    submittedMs,
+  );
+  assert.equal(rows[0].view.status, 'pending');
+  assert.equal(rows[0].view.role, 'neutral', 'pending row must not highlight in danger/accent red');
+  assert.equal(rows[0].pending.albumId, '6814997249');
+  assert.equal(rows[0].pending.songId, '6814997425');
+  assert.equal(submitToastRole(rows), 'neutral', 'clean pending submit must not show warning icon toast');
+  assert.equal(submitToastRole([{ view: { status: 'already_downloaded' }, job: null }]), 'neutral');
+  assert.equal(submitToastRole([{ view: { status: 'error' }, job: null }]), 'warning');
+  assert.equal(submitToastRole([{ view: { status: 'accepted' }, job: job('j1', 'queued', '2026-12-26T10:00:01Z') }]), 'success');
+
+  // Pending metadata survives sessionStorage round-trip.
+  const roundTripped = parseStoredResults(storedResults({ rows, overrides: {} }));
+  assert.deepEqual(roundTripped.rows[0].pending, rows[0].pending);
+
+  // Ancient finished album job from hours earlier must not falsely match.
+  const staleJob = {
+    id: 'job_old',
+    type: 'album',
+    status: 'completed',
+    created_at: '2026-12-26T08:00:00Z',
+    updated_at: '2026-12-26T08:01:00Z',
+    resource: { kind: 'album', id: '6814997249' },
+  };
+  assert.equal(applyFeedToResults(rows, [{ type: 'download_upserted', job: staleJob }]), rows);
+
+  // Live album job resolving the pending song promotes the row and tracks subsequent SSE updates.
+  const liveJob = {
+    id: 'job_live',
+    type: 'album',
+    status: 'running',
+    created_at: '2026-12-26T10:00:01Z',
+    updated_at: '2026-12-26T10:00:02Z',
+    resource: { kind: 'album', id: '6814997249' },
+  };
+  const promoted = applyFeedToResults(rows, [{ type: 'download_upserted', job: liveJob }]);
+  assert.equal(promoted[0].job.id, 'job_live');
+  assert.equal(promoted[0].view.status, 'accepted');
+  assert.equal('pending' in promoted[0], false);
+  const finished = applyFeedToResults(promoted, [{ type: 'download_upserted', job: { ...liveJob, status: 'completed', updated_at: '2026-12-26T10:00:10Z' } }]);
+  assert.equal(finished[0].job.status, 'completed');
+
+  // Completed resource without active job resolves pending row as already_downloaded.
+  const settled = applyFeedToResults(rows, [
+    { type: 'resource_updated', resource: { kind: 'album', id: '6814997249', state: 'complete' } },
+  ]);
+  assert.equal(settled[0].view.status, 'already_downloaded');
+  assert.equal('pending' in settled[0], false);
+});
+
+test('reconcilePendingRows clears or promotes resolved pending rows across live polling and reload', () => {
+  const SONG_URL = 'https://music.apple.com/us/song/track/6814997425';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const bareRows = resultRows([{ url: SONG_URL, result: { url: SONG_URL, status: 'pending' } }], () => null, '', submittedMs);
+
+  // 1. Still pending on server -> kept unchanged.
+  assert.equal(
+    reconcilePendingRows(bareRows, {
+      pendingAdds: [{ kind: 'song', catalog_id: '6814997425', state: 'pending' }],
+      downloads: [],
+    }),
+    bareRows,
+  );
+
+  // 2. Failed in resolver -> retryable error.
+  const failed = reconcilePendingRows(bareRows, {
+    pendingAdds: [{ kind: 'song', catalog_id: '6814997425', state: 'failed', last_error: 'catalog timeout' }],
+    downloads: [],
+  });
+  assert.equal(failed[0].view.status, 'error');
+  assert.equal(failed[0].view.retry, true);
+  assert.match(failed[0].view.message, /Catalog timeout/);
+
+  // 3. Resolved without albumId -> matched via GET /downloads/:id items.song_id.
+  const resolvedJob = { id: 'job_99', type: 'album', status: 'completed', created_at: '2026-12-26T10:00:01Z', updated_at: '2026-12-26T10:00:05Z' };
+  const promoted = reconcilePendingRows(bareRows, {
+    pendingAdds: [],
+    downloads: [resolvedJob],
+    itemsByJobId: new Map([['job_99', [{ song_id: '6814997425' }]]]),
+    pruneUnmatched: true,
+  });
+  assert.equal(promoted[0].job.id, 'job_99');
+  assert.equal(promoted[0].view.status, 'accepted');
+
+  // 4. Stale pending row on reload whose PendingAdd and job are gone -> pruned cleanly.
+  assert.deepEqual(reconcilePendingRows(bareRows, { pendingAdds: [], downloads: [], pruneUnmatched: true }), []);
+
+  // 5. In-session resolved artist/batch pending add without a single job -> settles cleanly to Added.
+  const liveSettled = reconcilePendingRows(bareRows, { pendingAdds: [], downloads: [], pruneUnmatched: false });
+  assert.equal(liveSettled[0].view.status, 'accepted');
+  assert.equal(liveSettled[0].view.label, 'Added');
+});
+
+test('Custom quality sheet fits centered viewport and page-new does not trap modals below topbar', () => {
+  const drawerCss = readFileSync(new URL('../static/css/drawer.css', import.meta.url), 'utf8');
+  const downloadCss = readFileSync(new URL('../static/css/download.css', import.meta.url), 'utf8');
+  const musicCss = readFileSync(new URL('../static/css/skins/music.css', import.meta.url), 'utf8');
+
+  assert.match(drawerCss, /\.overlay-host\[data-placement="center"\]\s*>\s*\[data-dialog\]\s*\{[^}]*max-height:\s*100%/);
+  assert.match(downloadCss, /\.overlay-host:has\(>\s*\.sheet-custom\)\[data-placement="center"\]\s*\{[^}]*align-items:\s*center/);
+  assert.match(downloadCss, /\.overlay-host\[data-placement="center"\]\s*>\s*\.sheet-custom\s*\{[^}]*max-height:\s*100%/);
+  const newMainBlock = /:root\[data-skin="music"\]\s*\.main\[data-page="new"\]\s*\{[^}]*\}/.exec(musicCss);
+  assert.ok(newMainBlock, 'music.css defines .main[data-page="new"]');
+  assert.doesNotMatch(newMainBlock[0], /isolation\s*:\s*isolate/, '.main[data-page="new"] must not trap fixed overlays under .topbar');
 });

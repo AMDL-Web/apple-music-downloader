@@ -4,9 +4,9 @@
 // Browser shortcut (the bookmarklet), and the send behind every submit.
 
 import { html, useMemo, useState, useEffect, useRef, useCallback } from '../ui/preact.js';
-import { createDownload, getDownload } from '../api.js';
+import { createDownload, getDownload, listDownloads, listPendingAdds, getRecord } from '../api.js';
 import { buildHash } from '../lib/route.js';
-import { chunk, pairResults, classifySubmitError, submitSummary, bookmarklet, applyFeedToResults, storedResults, parseStoredResults, seedJob, RESULTS_KEY } from '../lib/submit.js';
+import { chunk, pairResults, classifySubmitError, submitSummary, bookmarklet, applyFeedToResults, reconcilePendingRows, storedResults, parseStoredResults, seedJob, RESULTS_KEY } from '../lib/submit.js';
 import { servedNote } from '../lib/submit-check.js';
 import { readPref, writePref } from '../lib/prefs.js';
 import { jobTitle, sentence } from '../lib/format.js';
@@ -37,12 +37,70 @@ const keep = (next) => {
 
 /** Accepted jobs read again when the page has not seen their feed batches; the rest wait for the feed. */
 const REFRESH_MAX = 25;
+const PENDING_POLL_MS = 2000;
+const PENDING_INITIAL_MS = 800;
+
+async function reconcilePendingAgainstServer(rows, pruneUnmatched) {
+  const pendingRows = rows.filter((r) => r.view?.status === 'pending' && !r.job && !r.deleted);
+  if (pendingRows.length === 0) return null;
+  const [addsRes, dlRes] = await Promise.all([
+    listPendingAdds(),
+    listDownloads({ limit: 30 }).catch(() => ({ downloads: [] })),
+  ]);
+  const pendingAdds = (addsRes && Array.isArray(addsRes.items)) ? addsRes.items : [];
+  const downloads = (dlRes && Array.isArray(dlRes.downloads)) ? dlRes.downloads : [];
+
+  // For song pending rows lacking an albumId (e.g. pasted /song/ links), inspect
+  // recent album jobs created near submission to match by song_id.
+  const needsSongDetail = pendingRows.some((r) => r.pending?.songId && !r.pending?.albumId);
+  const itemsByJobId = new Map();
+  if (needsSongDetail && downloads.length > 0) {
+    const earliest = pendingRows.reduce((min, r) => {
+      const t = Date.parse(r.pending?.submittedAt || '');
+      return !Number.isNaN(t) && t < min ? t : min;
+    }, Infinity);
+    const candidates = downloads
+      .filter((j) => j && j.id && j.type === 'album' && (earliest === Infinity || Date.parse(j.updated_at || j.created_at || '') >= earliest - 15000))
+      .slice(0, 6);
+    await Promise.all(
+      candidates.map((j) =>
+        getDownload(j.id).then(
+          (body) => {
+            if (body && Array.isArray(body.items)) itemsByJobId.set(j.id, body.items);
+          },
+          () => {},
+        ),
+      ),
+    );
+  }
+
+  // For pending rows with a known albumId whose PendingAdd already vanished
+  // without a matching job in the recent list, check if the album is complete.
+  const recordsByAlbumId = new Map();
+  const albumIds = [...new Set(pendingRows.map((r) => r.pending?.albumId).filter(Boolean))];
+  if (albumIds.length > 0) {
+    await Promise.all(
+      albumIds.map((id) =>
+        getRecord('album', id).then(
+          (body) => {
+            if (body) recordsByAlbumId.set(id, body);
+          },
+          () => {},
+        ),
+      ),
+    );
+  }
+
+  return { pendingAdds, downloads, itemsByJobId, recordsByAlbumId, pruneUnmatched };
+}
 
 /**
  * The page's results, {rows, overrides} (rows from lib/submit.js
  * resultRows), and a setter taking a value or an updater. Rows stay live
  * through the feed; restored rows and those left after a feed resync
- * (app.epoch) are read again with GET downloads/:id.
+ * (app.epoch) are read again with GET downloads/:id, and async pending
+ * rows reconcile against GET /library/pending and GET /downloads so they
+ * never stay stuck in "Adding".
  */
 export function useResults() {
   const app = useApp();
@@ -62,21 +120,71 @@ export function useResults() {
     // On mount only rows restored from an earlier visit are stale.
     const mount = firstEpoch.current === null;
     if (mount) firstEpoch.current = app.epoch;
-    const ids = rowsRef.current.filter((r) => r.job && !r.deleted).map((r) => r.job.id).slice(0, REFRESH_MAX);
-    if (ids.length === 0 || (!mount && app.epoch === firstEpoch.current)) return undefined;
+    if (!mount && app.epoch === firstEpoch.current) return undefined;
     let off = false;
-    Promise.all(
-      ids.map((id) =>
-        getDownload(id).then(
-          (body) => ({ type: 'download_upserted', job: body.job }),
-          (err) => (err.status === 404 ? { type: 'download_deleted', job_id: id } : null),
+    const ids = rowsRef.current.filter((r) => r.job && !r.deleted).map((r) => r.job.id).slice(0, REFRESH_MAX);
+    if (ids.length > 0) {
+      Promise.all(
+        ids.map((id) =>
+          getDownload(id).then(
+            (body) => ({ type: 'download_upserted', job: body.job }),
+            (err) => (err.status === 404 ? { type: 'download_deleted', job_id: id } : null),
+          ),
         ),
-      ),
-    ).then((msgs) => !off && setResults((r) => ({ ...r, rows: applyFeedToResults(r.rows, msgs) })));
+      ).then((msgs) => !off && setResults((r) => ({ ...r, rows: applyFeedToResults(r.rows, msgs) })));
+    }
+    if (rowsRef.current.some((r) => r.view?.status === 'pending' && !r.job && !r.deleted)) {
+      reconcilePendingAgainstServer(rowsRef.current, mount).then(
+        (ctx) => {
+          if (off || !ctx) return;
+          setResults((r) => {
+            const nextRows = reconcilePendingRows(r.rows, ctx);
+            if (nextRows === r.rows) return r;
+            const promotedIds = nextRows.filter((x) => x.job && !r.rows.some((o) => o.job?.id === x.job.id)).map((x) => x.job.id);
+            if (promotedIds.length && app.watchJobs) app.watchJobs(promotedIds);
+            return { ...r, rows: nextRows };
+          });
+        },
+        () => {},
+      );
+    }
     return () => {
       off = true;
     };
   }, [app.epoch]);
+
+  const hasPending = results.rows.some((r) => r.view?.status === 'pending' && !r.job && !r.deleted);
+  const offline = Boolean(app.conn && app.conn.state === 'offline');
+  useEffect(() => {
+    if (!hasPending || offline) return undefined;
+    let off = false;
+    let timer = null;
+    const step = async () => {
+      try {
+        const ctx = await reconcilePendingAgainstServer(rowsRef.current, false);
+        if (off) return;
+        if (ctx) {
+          setResults((r) => {
+            const nextRows = reconcilePendingRows(r.rows, ctx);
+            if (nextRows === r.rows) return r;
+            const promotedIds = nextRows.filter((x) => x.job && !r.rows.some((o) => o.job?.id === x.job.id)).map((x) => x.job.id);
+            if (promotedIds.length && app.watchJobs) app.watchJobs(promotedIds);
+            return { ...r, rows: nextRows };
+          });
+        }
+      } catch {
+        // Retry on the next interval if the server is momentarily unreachable.
+      }
+      if (!off && rowsRef.current.some((r) => r.view?.status === 'pending' && !r.job && !r.deleted)) {
+        timer = setTimeout(step, PENDING_POLL_MS);
+      }
+    };
+    timer = setTimeout(step, PENDING_INITIAL_MS);
+    return () => {
+      off = true;
+      clearTimeout(timer);
+    };
+  }, [hasPending, offline]);
 
   return [results, setResults];
 }

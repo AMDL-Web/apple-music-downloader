@@ -17,6 +17,7 @@ const { CloudTransferDialog, CloudTracksDialog } = await import('../static/js/vi
 const { AskDialog } = await import('../static/js/views/download-ask.js');
 const { MigrationsPanel } = await import('../static/js/views/settings-migrations.js');
 const { WasmConsoleCompatDialog } = await import('../static/js/ui/wasm-console.js');
+const { useResults, ResultsCard } = await import('../static/js/views/download-results.js');
 const { primeStatus } = await import('../static/js/ui/system-status.js');
 const { optionDefaults } = await import('../static/js/lib/overrides.js');
 const { FIELDS, FIELD_KEYS } = await import('../static/js/lib/settings.js');
@@ -1007,4 +1008,61 @@ test('CloudTransferDialog locks target/options & blocks duplicate submit in flig
     assert.equal(previewBodies.length, beforePreviews);
     assert.equal(Boolean(mEmpty.host.querySelector('[data-dialog="cloud-transfer"]')), false);
   } finally { mEmpty.unmount(); }
+});
+
+test('useResults reconciles restored pending song rows on mount instead of sticking in Adding', async (t) => {
+  const SONG_URL = 'https://music.apple.com/us/song/patient-zero/6814997425';
+  const stored = JSON.stringify({
+    rows: [{
+      url: SONG_URL,
+      view: { status: 'pending', code: '', role: 'neutral', icon: 'clock', label: 'Adding', message: '', detail: '', retry: false },
+      job: null,
+      deleted: false,
+      preview: { title: 'Patient Zero', artist_name: 'Artist' },
+      pending: { kind: 'song', catalogId: '6814997425', albumId: '6814997249', songId: '6814997425', submittedAt: '2026-12-26T10:00:00Z' },
+    }],
+    overrides: {},
+  });
+  const store = new Map([['amdl.console.download.results', stored]]);
+  const prevStorage = globalThis.window.sessionStorage;
+  globalThis.window.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  t.after(() => { globalThis.window.sessionStorage = prevStorage; });
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending') return jsonRes({ items: [] });
+    if (u.pathname === '/api/v1/downloads') {
+      return jsonRes({
+        downloads: [{
+          id: 'job_reconciled',
+          type: 'album',
+          status: 'completed',
+          title: 'Resolved Album',
+          created_at: '2026-12-26T10:00:01Z',
+          updated_at: '2026-12-26T10:00:05Z',
+          resource: { kind: 'album', id: '6814997249' },
+        }],
+      });
+    }
+    return jsonRes({});
+  });
+
+  function Harness() {
+    const [results] = useResults();
+    if (!results.rows.length) return html`<div class="empty-results">empty</div>`;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  const m = mount(html`<${Harness} />`);
+  try {
+    await waitFor(() => m.host.textContent.includes('Resolved Album'), { label: 'restored pending row promoted to resolved job' });
+    assert.equal(m.host.textContent.includes('Adding'), false, 'reconciled row must not remain stuck in Adding');
+    assert.equal(m.host.querySelector('.new-result')?.getAttribute('data-status'), 'accepted');
+  } finally {
+    m.unmount();
+  }
 });
