@@ -1,14 +1,74 @@
 package app
 
 import (
+	"errors"
 	"net/url"
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/shell"
+	"amdl/apps/desktop/internal/store"
+	appui "amdl/apps/desktop/internal/ui"
+	"amdl/internal/client"
 )
+
+const (
+	// browserThemeKey is shared with the classic Web Console (/console/) so
+	// switching between /console/ and /wasm/ preserves the chosen theme.
+	browserThemeKey       = "amdl.theme"
+	legacyWasmThemeKey    = "amdl:wasm:theme"
+	legacyConsoleThemeKey = "amdl.console.theme"
+)
+
+var (
+	browserThemeReadKeys = []string{
+		browserThemeKey,
+		legacyWasmThemeKey,
+		legacyConsoleThemeKey,
+	}
+	errBrowserOffline = errors.New("browser offline")
+)
+
+func normalizeBrowserTheme(raw string) string {
+	switch v := strings.TrimSpace(raw); v {
+	case "system", "light", "dark":
+		return v
+	default:
+		return ""
+	}
+}
+
+func resolveBrowserTheme(getItem func(key string) (string, bool)) string {
+	if getItem == nil {
+		return ""
+	}
+	for _, k := range browserThemeReadKeys {
+		if v, ok := getItem(k); ok {
+			if norm := normalizeBrowserTheme(v); norm != "" {
+				return norm
+			}
+		}
+	}
+	return ""
+}
+
+func persistBrowserTheme(theme string, setItem func(key, value string), removeItem func(key string)) {
+	norm := normalizeBrowserTheme(theme)
+	if norm != "" {
+		if setItem != nil {
+			setItem(browserThemeKey, norm)
+		}
+	} else if removeItem != nil {
+		removeItem(browserThemeKey)
+	}
+	if removeItem != nil {
+		removeItem(legacyWasmThemeKey)
+		removeItem(legacyConsoleThemeKey)
+	}
+}
 
 // loadBrowserRemote configures an in-memory remote session for a js/wasm
 // build pointed at a real backend via ?remote= or /wasm/, skipping local
@@ -49,6 +109,169 @@ func (a *App) loadBrowserRemote() {
 	}
 	a.settings.V24UpgradeDismissed = true
 	a.settings.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
+	a.watchBrowserConnectivity()
+}
+
+type browserViewSnapshot struct {
+	omniText     string
+	searchRegion string
+	searchTerm   string
+	searchFocus  string
+	artistID     string
+	artistHit    client.SearchHit
+	artistSF     string
+	albumID      string
+	albumHit     client.SearchHit
+	albumFrom    store.PageSource
+	libraryOpen  bool
+	libraryKind  string
+	libraryAcc   string
+	queueOpen    bool
+	queueTab     store.Tab
+	detailID     string
+}
+
+func snapshotBrowserView(s *store.Store, v *appui.App) browserViewSnapshot {
+	if s == nil {
+		return browserViewSnapshot{}
+	}
+	snap := browserViewSnapshot{
+		omniText:     s.Omni.Text,
+		searchRegion: s.Search.Region,
+		searchTerm:   s.Search.Term,
+		searchFocus:  s.Search.Focus,
+		artistID:     s.Search.Artist.ID,
+		artistHit:    s.Search.Artist.Artist,
+		artistSF:     s.Search.Artist.Storefront,
+		albumID:      s.Search.Album.ID,
+		albumHit:     s.Search.Album.Hit,
+		albumFrom:    s.Search.Album.From,
+		libraryOpen:  s.Library.Open(),
+		libraryKind:  s.Library.Kind(),
+		libraryAcc:   s.Library.AppleAccount,
+		detailID:     s.DetailID,
+	}
+	if v != nil && v.Screen == appui.ScreenQueue {
+		snap.queueOpen = true
+		snap.queueTab = store.Tab(v.Tab)
+	}
+	return snap
+}
+
+func restoreBrowserView(s *store.Store, snap browserViewSnapshot) {
+	if s == nil {
+		return
+	}
+	if snap.searchRegion != "" {
+		s.SetSearchRegion(snap.searchRegion)
+	}
+	if snap.omniText != "" {
+		s.SetOmniText(snap.omniText)
+	}
+	if snap.searchTerm != "" {
+		s.WantSearch(snap.searchTerm)
+		if snap.searchFocus != "" {
+			s.Search.Focus = snap.searchFocus
+		}
+	}
+	if snap.artistID != "" {
+		if snap.artistHit.ID != "" {
+			s.OpenArtistIn(snap.artistHit, snap.artistSF)
+		} else {
+			s.OpenArtist(snap.artistID)
+		}
+	}
+	if snap.albumID != "" && snap.albumHit.ID != "" {
+		s.OpenAlbumFrom(snap.albumHit, snap.albumFrom)
+	}
+	if snap.libraryOpen {
+		if snap.libraryKind != "" {
+			s.SetAppleKind(snap.libraryKind)
+		}
+		if snap.libraryAcc != "" {
+			s.SetAppleAccount(snap.libraryAcc)
+		}
+		s.OpenLibrary()
+	}
+	if snap.queueOpen {
+		s.OpenQueue(snap.queueTab)
+	}
+	if snap.detailID != "" {
+		s.OpenDetail(snap.detailID)
+	}
+	s.RefreshAccounts()
+}
+
+func hasFailedBrowserView(s *store.Store) bool {
+	if s == nil {
+		return false
+	}
+	if s.Library.Open() && (s.Library.AppleStatus == store.SearchFailed || s.Library.AppleErr != "") {
+		return true
+	}
+	if s.Search.Term != "" && s.Search.Status == store.SearchFailed {
+		return true
+	}
+	if s.Search.Artist.ID != "" && s.Search.Artist.Status == store.SearchFailed {
+		return true
+	}
+	if s.Search.Album.ID != "" && s.Search.Album.Status == store.SearchFailed {
+		return true
+	}
+	return false
+}
+
+func retryFailedBrowserViews(s *store.Store) {
+	if s == nil || s.Client() == nil {
+		return
+	}
+	if s.Library.Open() && (s.Library.AppleStatus == store.SearchFailed || s.Library.AppleErr != "") {
+		s.RetryAppleLibrary()
+	}
+	if s.Search.Term != "" && s.Search.Status == store.SearchFailed {
+		s.RetrySearch()
+	}
+	if s.Search.Artist.ID != "" && s.Search.Artist.Status == store.SearchFailed {
+		s.RetryArtist()
+	}
+	if s.Search.Album.ID != "" && s.Search.Album.Status == store.SearchFailed {
+		s.RetryAlbum()
+	}
+}
+
+func (a *App) applyBrowserOffline() {
+	if a.demo != nil || a.store == nil || a.quitting {
+		return
+	}
+	if a.store.Conn.Phase == client.Offline {
+		return
+	}
+	a.store.Conn = client.ConnState{Phase: client.Offline, Err: errBrowserOffline}
+	a.store.ConnChanged = time.Now()
+}
+
+func (a *App) applyBrowserOnline() {
+	if a.demo != nil || a.store == nil || a.quitting {
+		return
+	}
+	if a.settings.Mode == mode.Remote {
+		snap := snapshotBrowserView(a.store, a.view)
+		a.connect()
+		restoreBrowserView(a.store, snap)
+		return
+	}
+	retryFailedBrowserViews(a.store)
+}
+
+func (a *App) applyBrowserResume() {
+	if a.demo != nil || a.store == nil || a.quitting {
+		return
+	}
+	if a.store.Conn.Phase == client.Offline {
+		a.applyBrowserOnline()
+		return
+	}
+	retryFailedBrowserViews(a.store)
 }
 
 // defaultBrowserAtmos validates the optional initial Dolby Atmos playback mode

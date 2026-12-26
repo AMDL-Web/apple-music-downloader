@@ -1,11 +1,17 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/shell"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/internal/client"
 )
 
 func TestResolveBrowserRemote(t *testing.T) {
@@ -292,4 +298,166 @@ func TestShouldPersistBrowserNotify(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBrowserThemeUnifiedKeyAndLegacyMigration(t *testing.T) {
+	t.Parallel()
+
+	if browserThemeKey != "amdl.theme" {
+		t.Fatalf("browserThemeKey = %q, want amdl.theme", browserThemeKey)
+	}
+	readFrom := func(m map[string]string) string {
+		return resolveBrowserTheme(func(k string) (string, bool) {
+			v, ok := m[k]
+			return v, ok
+		})
+	}
+
+	if got := readFrom(map[string]string{"amdl.console.theme": "dark"}); got != "dark" {
+		t.Fatalf("console fallback = %q, want dark", got)
+	}
+	if got := readFrom(map[string]string{"amdl:wasm:theme": "light"}); got != "light" {
+		t.Fatalf("wasm fallback = %q, want light", got)
+	}
+	if got := readFrom(map[string]string{"amdl.theme": "system", "amdl:wasm:theme": "dark", "amdl.console.theme": "light"}); got != "system" {
+		t.Fatalf("unified key precedence = %q, want system", got)
+	}
+
+	kv := map[string]string{
+		"amdl:wasm:theme":    "light",
+		"amdl.console.theme": "light",
+	}
+	persistBrowserTheme("dark",
+		func(k, v string) { kv[k] = v },
+		func(k string) { delete(kv, k) },
+	)
+	if kv["amdl.theme"] != "dark" {
+		t.Fatalf("persisted amdl.theme = %q, want dark", kv["amdl.theme"])
+	}
+	if _, ok := kv["amdl:wasm:theme"]; ok {
+		t.Fatalf("legacy amdl:wasm:theme should be removed on save")
+	}
+	if _, ok := kv["amdl.console.theme"]; ok {
+		t.Fatalf("legacy amdl.console.theme should be removed on save")
+	}
+}
+
+func TestBrowserConnectivityOfflineAndOnlineRecovery(t *testing.T) {
+	t.Parallel()
+
+	var (
+		songsOnce  sync.Once
+		searchOnce sync.Once
+		songsCh    = make(chan struct{})
+		searchCh   = make(chan struct{})
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			_, _ = w.Write([]byte(`{"downloads":[],"event_cursor":1,"status_counts":{}}`))
+		case "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/v1/accounts":
+			_, _ = w.Write([]byte(`{"accounts":[]}`))
+		case "/api/v1/apple-library/status":
+			_, _ = w.Write([]byte(`{"accounts":[{"account_id":"us","name":"us@example.com","region":"us","enabled":true,"available":true,"state":"idle"}]}`))
+		case "/api/v1/apple-library/songs":
+			if r.URL.Query().Get("account") == "us" {
+				songsOnce.Do(func() { close(songsCh) })
+			}
+			_, _ = w.Write([]byte(`{"items":[],"total":0}`))
+		case "/api/v1/search":
+			if r.URL.Query().Get("term") == "Taylor" {
+				searchOnce.Do(func() { close(searchCh) })
+			}
+			_, _ = w.Write([]byte(`{"albums":{"items":[]},"songs":{"items":[]},"playlists":{"items":[]},"artists":{"items":[]},"music_videos":{"items":[]}}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	var postMu sync.Mutex
+	runUI := func(fn func()) {
+		postMu.Lock()
+		defer postMu.Unlock()
+		fn()
+	}
+	s := store.New(runUI, nil)
+	s.SetAfter(func(_ time.Duration, fn func()) { go fn() })
+	defer func() {
+		runUI(func() { s.Close() })
+	}()
+
+	a := &App{
+		store:    s,
+		settings: mode.Settings{Mode: mode.Remote, RemoteURL: srv.URL},
+	}
+
+	// Simulate active live state with failed Library (non-default US account) and Search views.
+	runUI(func() {
+		s.Conn = client.ConnState{Phase: client.Live}
+		s.Library.AppleKind = "songs"
+		s.Library.AppleAccount = "us"
+		s.Library.AppleStatus = store.SearchFailed
+		s.Library.AppleErr = "network error"
+		s.OpenLibrary()
+		s.Library.AppleStatus = store.SearchFailed
+		s.Library.AppleErr = "network error"
+		s.Search.Term = "Taylor"
+		s.Search.Status = store.SearchFailed
+		s.Search.Err = "network error"
+
+		if !hasFailedBrowserView(s) {
+			t.Fatalf("expected hasFailedBrowserView=true for failed Library/Search")
+		}
+
+		// Browser offline event immediately turns Conn.Phase Offline without wiping views.
+		a.applyBrowserOffline()
+		if s.Conn.Phase != client.Offline {
+			t.Fatalf("Conn.Phase after applyBrowserOffline = %v, want Offline", s.Conn.Phase)
+		}
+		if !s.Library.Open() || s.Library.AppleAccount != "us" || s.Search.Term != "Taylor" {
+			t.Fatalf("applyBrowserOffline unexpectedly wiped view state: libOpen=%v acc=%q term=%q",
+				s.Library.Open(), s.Library.AppleAccount, s.Search.Term)
+		}
+
+		// Browser online event reconnects immediately and re-fetches active Library (US songs) & Search.
+		a.applyBrowserOnline()
+	})
+	timeout := time.NewTimer(3 * time.Second)
+	defer timeout.Stop()
+	for _, wait := range []struct {
+		name string
+		ch   <-chan struct{}
+	}{
+		{name: "apple-library/songs?account=us", ch: songsCh},
+		{name: "search?term=Taylor", ch: searchCh},
+	} {
+		select {
+		case <-wait.ch:
+		case <-timeout.C:
+			t.Fatalf("online recovery did not re-fetch %s", wait.name)
+		}
+	}
+	runUI(func() {
+		if !s.Library.Open() || s.Library.Kind() != "songs" || s.Library.AppleAccount != "us" {
+			t.Fatalf("restored Library state = (open=%v, kind=%q, acc=%q), want (true, songs, us)",
+				s.Library.Open(), s.Library.Kind(), s.Library.AppleAccount)
+		}
+		// Resume while already Live also retries any view left in SearchFailed.
+		s.Conn = client.ConnState{Phase: client.Live}
+		s.Library.AppleStatus = store.SearchFailed
+		s.Library.AppleErr = "transient"
+		a.applyBrowserResume()
+		if s.Library.AppleStatus == store.SearchFailed {
+			t.Fatalf("applyBrowserResume did not trigger retry for failed Library")
+		}
+	})
 }

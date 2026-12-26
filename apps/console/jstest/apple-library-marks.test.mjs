@@ -582,3 +582,34 @@ test('LibraryPage switches between multiple accounts and forwards account to lis
     host.remove();
   }
 });
+
+test('AppleLibrary shows Offline or sync error instead of Not synced yet when status is unavailable', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Promise.reject(new TypeError('Failed to fetch')));
+  primeStatus('accounts', { accounts: [] });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  const draw = (status, conn) => {
+    render(
+      html`<${AppContext.Provider} value=${{ navigate() {}, toast() {}, announce() {}, subscribeFeed: () => () => {}, epoch: 0, recordsStamp: 0, conn }}>
+        <${AppleLibrary} filters=${{ kind: 'albums', q: '', account: '' }} status=${status} reloadStatus=${() => {}} syncing=${false} />
+      </${AppContext.Provider}>`,
+      host,
+    );
+  };
+  try {
+    draw({ data: null, accounts: [], error: null }, { state: 'offline' });
+    await flush();
+    const offlineText = host.querySelector('[data-section="apple-sync"] .library-check-text')?.textContent || '';
+    assert.match(offlineText, /Offline/);
+    assert.doesNotMatch(offlineText, /Not synced yet/);
+
+    draw({ data: null, accounts: [], error: new Error('network down') }, { state: 'live' });
+    await flush();
+    const errText = host.querySelector('[data-section="apple-sync"] .library-check-text')?.textContent || '';
+    assert.match(errText, /Couldn’t check sync status/);
+    assert.doesNotMatch(errText, /Not synced yet/);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});

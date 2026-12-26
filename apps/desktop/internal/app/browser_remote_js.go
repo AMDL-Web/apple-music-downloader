@@ -3,16 +3,20 @@
 package app
 
 import (
+	"context"
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall/js"
+	"time"
 
+	"amdl/apps/desktop/internal/mode"
 	appui "amdl/apps/desktop/internal/ui"
+	"amdl/internal/client"
 )
 
 const (
-	browserThemeKey           = "amdl:wasm:theme"
 	browserFontKey            = "amdl:wasm:font"
 	browserNotifyKey          = "amdl:wasm:notify"
 	browserWelcomeVerKey      = "amdl:wasm:welcomeSeenVersion"
@@ -23,6 +27,8 @@ const (
 	consolePrefCookie         = "amdl_console"
 	consolePrefMaxAge         = "31536000"
 	classicConsoleRelTo       = "../console/"
+	browserHealthProbeTimeout = 3 * time.Second
+	browserHealthProbeMinGap  = 5 * time.Second
 )
 
 // browserRemoteURL computes the backend URL for js/wasm builds. When hosted
@@ -150,16 +156,13 @@ func loadBrowserTheme() string {
 	if storage.IsUndefined() || storage.IsNull() {
 		return ""
 	}
-	v := storage.Call("getItem", browserThemeKey)
-	if v.Type() != js.TypeString {
-		return ""
-	}
-	switch v.String() {
-	case "system", "light", "dark":
-		return v.String()
-	default:
-		return ""
-	}
+	return resolveBrowserTheme(func(key string) (string, bool) {
+		v := storage.Call("getItem", key)
+		if v.Type() != js.TypeString {
+			return "", false
+		}
+		return v.String(), true
+	})
 }
 
 func saveBrowserTheme(theme string) {
@@ -168,12 +171,180 @@ func saveBrowserTheme(theme string) {
 	if storage.IsUndefined() || storage.IsNull() {
 		return
 	}
-	switch theme {
-	case "system", "light", "dark":
-		storage.Call("setItem", browserThemeKey, theme)
-	default:
-		storage.Call("removeItem", browserThemeKey)
+	persistBrowserTheme(
+		theme,
+		func(key, value string) { storage.Call("setItem", key, value) },
+		func(key string) { storage.Call("removeItem", key) },
+	)
+}
+
+func browserNavigatorOffline() bool {
+	defer func() { _ = recover() }()
+	nav := js.Global().Get("navigator")
+	if nav.IsUndefined() || nav.IsNull() {
+		return false
 	}
+	onLine := nav.Get("onLine")
+	return onLine.Type() == js.TypeBoolean && !onLine.Bool()
+}
+
+func browserDocumentHidden() bool {
+	defer func() { _ = recover() }()
+	doc := js.Global().Get("document")
+	if doc.IsUndefined() || doc.IsNull() {
+		return false
+	}
+	hidden := doc.Get("hidden")
+	return hidden.Type() == js.TypeBoolean && hidden.Bool()
+}
+
+func (a *App) canPostBrowserUpdate() bool {
+	return !a.quitting && (a.preview != nil || a.headless != nil || a.win != nil)
+}
+
+func (a *App) watchBrowserConnectivity() {
+	if a.demo != nil {
+		return
+	}
+	win := js.Global().Get("window")
+	if win.IsUndefined() || win.IsNull() || win.Get("addEventListener").Type() != js.TypeFunction {
+		return
+	}
+	doc := js.Global().Get("document")
+	var browserOffline atomic.Bool
+	browserOffline.Store(browserNavigatorOffline())
+
+	onOffline := js.FuncOf(func(js.Value, []js.Value) any {
+		browserOffline.Store(true)
+		if a.canPostBrowserUpdate() {
+			go a.post(a.applyBrowserOffline)
+		}
+		return nil
+	})
+	onOnline := js.FuncOf(func(js.Value, []js.Value) any {
+		browserOffline.Store(false)
+		if a.canPostBrowserUpdate() {
+			go a.post(a.applyBrowserOnline)
+		}
+		return nil
+	})
+	onVisibility := js.FuncOf(func(js.Value, []js.Value) any {
+		if browserDocumentHidden() || !a.canPostBrowserUpdate() {
+			return nil
+		}
+		if browserNavigatorOffline() {
+			browserOffline.Store(true)
+			go a.post(a.applyBrowserOffline)
+			return nil
+		}
+		if browserOffline.Swap(false) {
+			go a.post(a.applyBrowserOnline)
+			return nil
+		}
+		go a.post(a.applyBrowserResume)
+		return nil
+	})
+
+	win.Call("addEventListener", "offline", onOffline)
+	win.Call("addEventListener", "online", onOnline)
+	hasVis := !doc.IsUndefined() && !doc.IsNull() && doc.Get("addEventListener").Type() == js.TypeFunction
+	if hasVis {
+		doc.Call("addEventListener", "visibilitychange", onVisibility)
+	}
+
+	stop := a.stopCh()
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		defer func() {
+			win.Call("removeEventListener", "offline", onOffline)
+			win.Call("removeEventListener", "online", onOnline)
+			if hasVis {
+				doc.Call("removeEventListener", "visibilitychange", onVisibility)
+			}
+			onOffline.Release()
+			onOnline.Release()
+			onVisibility.Release()
+		}()
+
+		var (
+			bootChecked bool
+			prevPhase   client.Phase
+			lastProbe   time.Time
+			probing     atomic.Bool
+		)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if !a.canPostBrowserUpdate() || a.store == nil {
+					continue
+				}
+				if !bootChecked {
+					bootChecked = true
+					if browserNavigatorOffline() {
+						browserOffline.Store(true)
+						a.post(a.applyBrowserOffline)
+						continue
+					}
+				}
+				if browserDocumentHidden() {
+					continue
+				}
+				var (
+					phase         client.Phase
+					offlineByHook bool
+					failedView    bool
+					remoteMode    bool
+					c             *client.Client
+				)
+				if !a.runOnMain(func() {
+					if a.store == nil {
+						return
+					}
+					phase = a.store.Conn.Phase
+					offlineByHook = phase == client.Offline && a.store.Conn.Err == errBrowserOffline
+					failedView = hasFailedBrowserView(a.store)
+					remoteMode = a.settings.Mode == mode.Remote
+					c = a.store.Client()
+				}) {
+					return
+				}
+				// Recover views (including Library) if FollowFeed reconnected on its own.
+				if prevPhase == client.Offline && phase == client.Live && failedView {
+					a.post(func() { retryFailedBrowserViews(a.store) })
+				}
+				prevPhase = phase
+
+				if !remoteMode || c == nil || browserNavigatorOffline() {
+					continue
+				}
+				// When a view failed while SSE still looks live (half-open), or while
+				// waiting in probe-triggered offline without a browser online event,
+				// run a bounded health probe to reflect real reachability promptly.
+				needDownProbe := phase == client.Live && failedView
+				needUpProbe := offlineByHook
+				if (needDownProbe || needUpProbe) && time.Since(lastProbe) >= browserHealthProbeMinGap && probing.CompareAndSwap(false, true) {
+					lastProbe = time.Now()
+					go func(cl *client.Client, checkUp bool) {
+						defer probing.Store(false)
+						ctx, cancel := context.WithTimeout(context.Background(), browserHealthProbeTimeout)
+						defer cancel()
+						_, err := cl.Health(ctx)
+						if !a.canPostBrowserUpdate() {
+							return
+						}
+						if err != nil && !checkUp {
+							a.post(a.applyBrowserOffline)
+						} else if err == nil && checkUp {
+							a.post(a.applyBrowserOnline)
+						}
+					}(c, needUpProbe)
+				}
+			}
+		}
+	}()
 }
 
 func loadBrowserNotify() (bool, bool) {

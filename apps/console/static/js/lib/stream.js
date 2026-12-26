@@ -129,6 +129,7 @@ export class StreamClient {
     this.state = 'idle';
     this.opened = false;
     this.wasPaused = false;
+    this.forcedResync = false;
     this.attempt = 0;
     this.downSince = null;
     this.retryAt = null;
@@ -162,6 +163,49 @@ export class StreamClient {
     if (this.state === 'reconnecting' || this.state === 'offline' || this.state === 'paused') {
       this.connect();
     }
+  }
+
+  /**
+   * Immediately drops the active stream and marks the client offline (e.g.
+   * browser offline event or failed connectivity probe). Pass `retry: true`
+   * when connectivity may return without a browser `online` event.
+   */
+  goOffline({ retry = false } = {}) {
+    if (this.state === 'ended' || this.state === 'stopped') return;
+    this.generation++;
+    this.abort();
+    const { now, setTimeout, clearTimeout } = this.env;
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.retryTimer = null;
+    this.idleTimer = null;
+    if (this.downSince === null) this.downSince = now();
+    this.forcedResync = true;
+    if (retry) {
+      const delay = backoffDelay(this.attempt, this.env.random);
+      this.attempt++;
+      this.retryAt = now() + delay;
+      this.setState('offline');
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        this.connect();
+      }, delay);
+    } else {
+      this.retryAt = null;
+      this.setState('offline');
+    }
+  }
+
+  /**
+   * Reconnects immediately when the browser regains connectivity, even if the
+   * current stream appeared live (half-open), and guarantees onResync fires
+   * once live again so failed views automatically reload.
+   */
+  goOnline() {
+    if (this.state === 'ended' || this.state === 'stopped') return;
+    this.forcedResync = true;
+    if (this.downSince === null) this.downSince = this.env.now();
+    this.connect();
   }
 
   setState(state) {
@@ -249,15 +293,17 @@ export class StreamClient {
     const { now } = this.env;
     const wasDownSince = this.downSince;
     const wasPaused = this.wasPaused;
+    const wasForcedResync = this.forcedResync;
     this.attempt = 0;
     this.downSince = null;
     this.wasPaused = false;
+    this.forcedResync = false;
     this.opened = true;
     this.setState('live');
-    if (wasDownSince !== null || wasPaused) {
+    if (wasDownSince !== null || wasPaused || wasForcedResync) {
       this.onReconnect();
       if (gen !== this.generation) return;
-      if (wasDownSince !== null && now() - wasDownSince >= this.resyncAfterMs) this.onResync();
+      if (wasForcedResync || (wasDownSince !== null && now() - wasDownSince >= this.resyncAfterMs)) this.onResync();
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();

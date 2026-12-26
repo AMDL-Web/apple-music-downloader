@@ -521,3 +521,63 @@ test('a stream resumes only after its cursor checks out; a replaced database end
   assert.equal(env.timers.size, 0, 'a stopped client leaves no timers behind');
   assert.ok(states.includes('reconnecting'));
 });
+
+test('goOffline drops live stream immediately and goOnline recovers half-open streams with forced resync', async () => {
+  const env = fakeEnv();
+  let calls = 0;
+  const signals = [];
+  env.fetch = async (url, init) => {
+    calls++;
+    signals.push(init.signal);
+    return new Response(liveBody(init.signal).body, { status: 200 });
+  };
+  let reconnects = 0;
+  let resyncs = 0;
+  const client = new StreamClient({
+    url: 'http://h/api/v1/downloads/events',
+    cursor: 10,
+    env,
+    resyncAfterMs: EPOCH_AFTER_MS,
+    onEvent: () => {},
+    onReconnect: () => reconnects++,
+    onResync: () => resyncs++,
+  }).start();
+  await settle();
+  assert.equal(client.state, 'live');
+  assert.equal(calls, 1);
+
+  // Browser offline event drops the stream immediately and marks offline without waiting 60s.
+  client.goOffline();
+  assert.equal(client.state, 'offline');
+  assert.equal(signals[0].aborted, true);
+  assert.equal(env.timers.size, 0, 'pure browser offline does not spin retry timers');
+
+  // Short offline outage (< EPOCH_AFTER_MS) still triggers onReconnect + onResync on goOnline().
+  env.advance(500);
+  client.goOnline();
+  await settle();
+  assert.equal(client.state, 'live');
+  assert.equal(calls, 2);
+  assert.equal(reconnects, 1);
+  assert.equal(resyncs, 1);
+
+  // Half-open stream (still reports live) is torn down and resynced on goOnline().
+  client.goOnline();
+  await settle();
+  assert.equal(signals[1].aborted, true);
+  assert.equal(client.state, 'live');
+  assert.equal(calls, 3);
+  assert.equal(reconnects, 2);
+  assert.equal(resyncs, 2);
+
+  // Transport-probe offline with retry: true marks offline immediately and schedules automatic reconnect.
+  client.goOffline({ retry: true });
+  assert.equal(client.state, 'offline');
+  assert.equal(signals[2].aborted, true);
+  assert.ok(env.runNext(), 'retry timer scheduled');
+  await settle();
+  assert.equal(client.state, 'live');
+  assert.equal(calls, 4);
+  assert.equal(resyncs, 3);
+  client.stop();
+});

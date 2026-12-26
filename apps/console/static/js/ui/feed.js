@@ -3,7 +3,7 @@
 // and screen-reader announcements.
 
 import { useState, useEffect, useRef, useCallback } from './preact.js';
-import { listDownloads, feedStreamUrl, parseData } from '../api.js';
+import { listDownloads, feedStreamUrl, parseData, onNetworkError, probeHealth } from '../api.js';
 import { applyFeedMessage, countsEqual, EMPTY_COUNTS, FEED_TYPES } from '../lib/store.js';
 import { StreamClient, createCoalescer, backoffDelay, isOlderCursor, EPOCH_AFTER_MS } from '../lib/stream.js';
 import { jobTitle, typeLabel, isUnresolved } from '../lib/format.js';
@@ -13,6 +13,11 @@ import { BURST_MS, endsWatch, addEnded, finishedToast } from '../lib/watch.js';
 import { invalidateDomains, invalidateAllStatus, invalidateIfPolled } from './system-status.js';
 
 const ANNOUNCE_GAP_MS = 5000;
+// Server keepalive interval is 15 s; 22 s catches half-open browser streams
+// quickly while tolerating jitter, and 15 s turns sustained failures offline.
+const FEED_IDLE_TIMEOUT_MS = 22000;
+const FEED_OFFLINE_AFTER_MS = 15000;
+const HEALTH_PROBE_TIMEOUT_MS = 4000;
 
 /**
  * Downloads feed, connection state and live announcements for App():
@@ -117,6 +122,25 @@ export function useFeed({ toast, route }) {
     let bootTimer = null;
     let attempt = 0;
     let downSince = null;
+    let probing = false;
+    const isBrowserOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+    const markOffline = ({ retry = false } = {}) => {
+      if (stopped) return;
+      if (downSince === null) downSince = Date.now();
+      if (bootTimer !== null) {
+        clearTimeout(bootTimer);
+        bootTimer = null;
+      }
+      if (client) {
+        client.goOffline({ retry });
+      } else if (retry) {
+        const delay = backoffDelay(attempt++);
+        setConn({ state: 'offline', retryAt: Date.now() + delay, downSince });
+        bootTimer = setTimeout(boot, delay);
+      } else {
+        setConn({ state: 'offline', retryAt: null, downSince });
+      }
+    };
     const noteTransitions = (batch) => {
       for (const msg of batch) {
         const job = msg.job;
@@ -197,10 +221,16 @@ export function useFeed({ toast, route }) {
         feedRef.current = { counts: nextCounts, cursor: body.event_cursor ?? null };
         setCounts(nextCounts);
         // The first snapshot failed, so the pages that loaded with it did too.
-        if (downSince !== null) setEpoch((e) => e + 1);
+        if (downSince !== null) {
+          downSince = null;
+          invalidateAllStatus();
+          setEpoch((e) => e + 1);
+        }
         client = new StreamClient({
           url: feedStreamUrl(),
           cursor: body.event_cursor ?? null,
+          idleTimeoutMs: FEED_IDLE_TIMEOUT_MS,
+          offlineAfterMs: FEED_OFFLINE_AFTER_MS,
           onEvent: (ev) => {
             if (!FEED_TYPES.has(ev.type)) return;
             const msg = parseData(ev);
@@ -229,12 +259,24 @@ export function useFeed({ toast, route }) {
           onEnd: ({ status }) => setConn({ state: 'offline', retryAt: null, downSince: Date.now(), endStatus: status }),
         });
         retryRef.current = () => client.retryNow();
-        client.start();
+        if (isBrowserOffline()) {
+          client.goOffline();
+        } else {
+          client.start();
+        }
       } catch {
         if (stopped) return;
         if (downSince === null) downSince = Date.now();
+        if (isBrowserOffline()) {
+          setConn({ state: 'offline', retryAt: null, downSince });
+          retryRef.current = () => {
+            if (bootTimer !== null) clearTimeout(bootTimer);
+            boot();
+          };
+          return;
+        }
         const delay = backoffDelay(attempt++);
-        const state = Date.now() - downSince >= 60000 ? 'offline' : 'reconnecting';
+        const state = Date.now() - downSince >= FEED_OFFLINE_AFTER_MS ? 'offline' : 'reconnecting';
         setConn({ state, retryAt: Date.now() + delay, downSince });
         bootTimer = setTimeout(boot, delay);
         retryRef.current = () => {
@@ -245,14 +287,55 @@ export function useFeed({ toast, route }) {
         };
       }
     };
-    // The device came back online: retry now instead of at the end of the
-    // backoff. No epoch bump here: the server may still be unreachable, and
-    // the stream bumps it once it is live after a real outage.
-    const onOnline = () => retryRef.current();
+    const onOffline = () => markOffline({ retry: false });
+    const onOnline = () => {
+      if (stopped) return;
+      if (client) {
+        client.goOnline();
+      } else {
+        if (bootTimer !== null) {
+          clearTimeout(bootTimer);
+          bootTimer = null;
+        }
+        if (downSince === null) downSince = Date.now();
+        boot();
+      }
+    };
+    const offNetErr = onNetworkError(() => {
+      if (stopped) return;
+      if (isBrowserOffline()) {
+        markOffline({ retry: false });
+        return;
+      }
+      if (probing || (client && client.state === 'offline')) return;
+      probing = true;
+      probeHealth(HEALTH_PROBE_TIMEOUT_MS).then(
+        () => {
+          probing = false;
+        },
+        (err) => {
+          probing = false;
+          if (!stopped && err && err.status === 0) {
+            markOffline({ retry: !isBrowserOffline() });
+          }
+        },
+      );
+    });
+    window.addEventListener('offline', onOffline);
     window.addEventListener('online', onOnline);
-    boot();
+    if (isBrowserOffline()) {
+      markOffline({ retry: false });
+      retryRef.current = () => {
+        if (bootTimer !== null) clearTimeout(bootTimer);
+        boot();
+      };
+    } else {
+      boot();
+    }
     return () => {
+      window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
+      offNetErr();
       if (burstTimer.current !== null) clearTimeout(burstTimer.current);
       stopped = true;
       if (bootTimer !== null) clearTimeout(bootTimer);

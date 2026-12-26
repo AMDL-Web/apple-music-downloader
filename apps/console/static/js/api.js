@@ -32,6 +32,14 @@ const LOOKUP_TIMEOUT_MS = 20000;
 const HOOK_TEST_TIMEOUT_MS = 135000;
 
 /** Resolves an "/api/..." path against the server root above /console/. */
+const networkErrorListeners = new Set();
+
+/** Registers a callback invoked when any non-aborted API request fails at the transport layer (status 0). */
+export function onNetworkError(fn) {
+  networkErrorListeners.add(fn);
+  return () => networkErrorListeners.delete(fn);
+}
+
 export function resolveUrl(path, query, base = globalThis.document ? globalThis.document.baseURI : 'http://localhost/console/') {
   const root = new URL('../', base);
   const url = new URL(path.replace(/^\//, ''), root);
@@ -84,7 +92,11 @@ async function request(method, path, query, opts = {}) {
     if (signal) signal.removeEventListener('abort', cancel);
     if (signal && signal.aborted) throw new ApiError(0, 'aborted', 'The request was cancelled.');
     const timedOut = e && e.name === 'AbortError';
-    throw new ApiError(0, timedOut ? 'timeout' : 'network_error', timedOut ? 'The server did not answer in time.' : 'Cannot reach the server.');
+    const err = new ApiError(0, timedOut ? 'timeout' : 'network_error', timedOut ? 'The server did not answer in time.' : 'Cannot reach the server.');
+    if (!opts.skipNetworkNotify) {
+      for (const fn of networkErrorListeners) fn(err);
+    }
+    throw err;
   }
   let body = null;
   try {
@@ -110,6 +122,9 @@ export async function settle(promise) {
 }
 
 export const getHealth = () => request('GET', '/api/v1/health');
+/** Fast bounded connectivity probe that does not re-trigger network-error listeners. */
+export const probeHealth = (timeoutMs = 4000) =>
+  request('GET', '/api/v1/health', undefined, { timeoutMs, skipNetworkNotify: true });
 export const getSystem = () => request('GET', '/api/v1/system');
 export const getStats = (days = 14) => request('GET', '/api/v1/stats', { days });
 export const getConfig = () => request('GET', '/api/v1/config');

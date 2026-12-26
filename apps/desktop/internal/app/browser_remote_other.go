@@ -28,3 +28,4 @@ func saveBrowserFont(string)                {}
 func loadBrowserPlexFonts(func(string))     {}
 func resetBrowserPlexFonts()                {}
 func switchToClassicConsole()               {}
+func (a *App) watchBrowserConnectivity()    {}

@@ -243,7 +243,15 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
           <${Icon} name="rotate" />
           <span>
             ${accountName ? html`<strong class="library-account-label">${accountName}</strong> · ` : null}
-            ${syncing ? 'Syncing…' : last && last.finished_at ? html`Synced <${RelTime} value=${last.finished_at} />${last.ok ? '' : ' · failed'}` : 'Not synced yet'}
+            ${syncing
+              ? 'Syncing…'
+              : last && last.finished_at
+                ? html`Synced <${RelTime} value=${last.finished_at} />${last.ok ? '' : ' · failed'}`
+                : offline
+                  ? 'Offline'
+                  : status.error
+                    ? 'Couldn’t check sync status'
+                    : 'Not synced yet'}
           </span>
         </span>
         <span class="library-check-actions">
