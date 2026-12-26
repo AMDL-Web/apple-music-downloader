@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
+	"amdl/internal/format"
 )
 
 // upgradeDisplayVersion extracts "major.minor" (e.g. "2.5") from clean release
@@ -828,7 +829,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				if bk.scanning {
 					sub = locales.UpgradeGuideScanningSubtitle()
 				}
-				if !isFLAC && !isALACRepair && f.upgradeStageIdx > 0 {
+				if !isFLAC && !isALACRepair && (f.upgradeStageIdx > 0 || (!f.first && !f.upgradeWelcomeFlow)) {
 					title = locales.UpgradeFaststartTitle()
 				}
 				if bk.paddingOnly && !bk.scanning {
@@ -846,11 +847,15 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			})
 		case 1:
 			ui.Column().Key(toolID+"-step-1").Style(style.Width(style.Fill), style.Gap(22)).Children(func() {
+				title := locales.UpgradeStepEffectsTitle()
 				sub := locales.UpgradeStepEffectsSub()
-				if isFLAC || isALACRepair {
+				if isFLAC {
+					sub = ""
+				} else if isALACRepair {
+					title = locales.UpgradeALACRepairEffectsTitle()
 					sub = ""
 				}
-				upgradePipelineHeader(false, kicker, locales.UpgradeStepEffectsTitle(), sub)
+				upgradePipelineHeader(false, kicker, title, sub)
 				if isFLAC {
 					upgradeAiryFactList(alacToFLACEffectFacts())
 				} else if isALACRepair {
@@ -984,8 +989,15 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			retryLoad()
 		}
 
+		closeLbl := locales.UpgradeEnterAMDLAction()
+		bgCloseLbl := locales.UpgradeMoveBackgroundAction()
+		if !f.first && !f.upgradeWelcomeFlow {
+			closeLbl = locales.ActionDone()
+			bgCloseLbl = locales.UpgradeMoveBackgroundManual()
+		}
+
 		if ck.state == client.UpgradeStateRunning {
-			bgLbl := locales.UpgradeMoveBackgroundAction()
+			bgLbl := bgCloseLbl
 			onBg := func() {
 				if f.upgradeWelcomeFlow {
 					a.markReleaseWelcomeSeen()
@@ -1015,7 +1027,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 			return
 		}
 		if ck.state == client.UpgradeStateDone {
-			doneLbl := locales.UpgradeEnterAMDLAction()
+			doneLbl := closeLbl
 			if ck.hasMore {
 				doneLbl = locales.UpgradeStepNext()
 			}
@@ -1033,7 +1045,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 					}
 					a.advanceUpgradeStage()
 				},
-				locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
+				locales.UpgradeStepNext(), closeLbl,
 			)
 			return
 		}
@@ -1074,7 +1086,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 						a.advanceUpgradeStage()
 					}
 				} else {
-					nextLbl = locales.UpgradeEnterAMDLAction()
+					nextLbl = closeLbl
 					onNext = func() {
 						if t != nil {
 							a.Store.DismissUpgrade(t.ID, true)
@@ -1088,7 +1100,7 @@ func (a *App) setupToolPipelineStage(toolID string) {
 				ck.canBack, false, func() { a.stepUpgradePipelineBack() },
 				skipLbl, false, onSkip,
 				nextLbl, false, onNext,
-				locales.UpgradeStepNext(), locales.UpgradeEnterAMDLAction(),
+				locales.UpgradeStepNext(), closeLbl,
 			)
 			return
 		}
@@ -1697,6 +1709,9 @@ func (a *App) toolStatText(toolID string) string {
 				totalPending += t.Probe.DBPathSync
 			}
 			if totalPending == 0 {
+				if t.Probe.Scanned == 0 {
+					return locales.UpgradeEmptyStat()
+				}
 				return locales.UpgradeFaststartAllCompliantStat()
 			}
 			return locales.UpgradeFaststartStat(totalPending, t.Probe.Scanned)
@@ -1723,6 +1738,9 @@ func (a *App) toolStatColor(toolID string) style.Color {
 		return adaptiveInk.Bad
 	default:
 		if t.Probe != nil && t.Probe.Actionable == 0 && (!isFLAC || t.Probe.DBPathSync == 0) {
+			if t.Probe.Scanned == 0 {
+				return adaptiveInk.Muted
+			}
 			return adaptiveInk.OK
 		}
 		return adaptiveInk.Accent
@@ -1790,10 +1808,19 @@ func (a *App) toolSubText(toolID string) string {
 					if t.Probe.DBPathSync > 0 {
 						return locales.UpgradeFLACSyncOnlySub(t.Probe.DBPathSync)
 					}
+					if t.Probe.Scanned == 0 {
+						return locales.UpgradeFLACEmptySub()
+					}
 					return locales.UpgradeFLACAllCompliantSub(t.Probe.Scanned)
 				}
 				if isALACRepair {
+					if t.Probe.Scanned == 0 {
+						return locales.UpgradeALACRepairEmptySub()
+					}
 					return locales.UpgradeALACRepairAllCleanSub(strconv.Itoa(t.Probe.Scanned))
+				}
+				if t.Probe.Scanned == 0 {
+					return locales.UpgradeFaststartEmptySub()
 				}
 				return locales.UpgradeFaststartAllCompliantSub(t.Probe.Scanned)
 			}
@@ -1863,26 +1890,12 @@ func (a *App) toolProgressRight(toolID string) string {
 }
 
 func formatUpgradeBytes(b int64) string {
-	const (
-		kib = 1024
-		mib = 1024 * kib
-		gib = 1024 * mib
-	)
-	switch {
-	case b >= gib:
-		return fmt.Sprintf("%.1f GiB", float64(b)/float64(gib))
-	case b >= mib:
-		return fmt.Sprintf("%.0f MiB", float64(b)/float64(mib))
-	case b >= kib:
-		return fmt.Sprintf("%.0f KiB", float64(b)/float64(kib))
-	default:
-		return fmt.Sprintf("%d B", b)
-	}
+	return format.Bytes(b)
 }
 
 func formatUpgradeDuration(ms int64) string {
 	if ms < 1000 {
-		return fmt.Sprintf("%dms", max(1, ms))
+		return fmt.Sprintf("%d ms", max(1, ms))
 	}
 	sec := ms / 1000
 	if sec < 60 {

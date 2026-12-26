@@ -115,7 +115,7 @@ func (a *App) templateVariables(f *configField, in *ui.TextInputElement, off fun
 			add(m, "StationName", "StationId")
 		}
 		add(m, "SongName", "SongNumber:02d", "ArtistName", "AlbumName", "AlbumArtist", "ReleaseYear", "Codec", "Quality", "Tag")
-		m.Submenu(locales.ActionMoreActions(), func(sub *ui.Menu) {
+		m.Submenu(locales.FieldMoreVariables(), func(sub *ui.Menu) {
 			add(sub, "SongNumber", "TrackNumber", "TrackNumber:02d", "TrackCount", "DiscNumber", "DiscCount", "PrimaryAlbumArtist", "ReleaseDate", "ReleaseDate:YYYY.MM.DD", "RecordLabel", "Copyright", "UPC", "SongId", "AlbumId", "ArtistId")
 		})
 	})

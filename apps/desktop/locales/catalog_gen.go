@@ -4177,25 +4177,25 @@ func (msgs Messages) RecordMenuRunLast() string {
 	return Catalog.Format(msgs.locale, "recordMenuRunLast", nil)
 }
 
-// RecordMenuRemoveFromAMDL says "Remove from amdl…"
+// RecordMenuRemoveFromAMDL says "Remove from AMDL…"
 // in the language the app shows.
 func RecordMenuRemoveFromAMDL() string {
 	return Catalog.Say("recordMenuRemoveFromAMDL", nil)
 }
 
-// RecordMenuRemoveFromAMDL says "Remove from amdl…"
+// RecordMenuRemoveFromAMDL says "Remove from AMDL…"
 // in the language of msgs.
 func (msgs Messages) RecordMenuRemoveFromAMDL() string {
 	return Catalog.Format(msgs.locale, "recordMenuRemoveFromAMDL", nil)
 }
 
-// RecordRemoveTitle says "Remove “{name}” from amdl?"
+// RecordRemoveTitle says "Remove “{name}” from AMDL?"
 // in the language the app shows.
 func RecordRemoveTitle(name string) string {
 	return Catalog.Say("recordRemoveTitle", map[string]any{"name": name})
 }
 
-// RecordRemoveTitle says "Remove “{name}” from amdl?"
+// RecordRemoveTitle says "Remove “{name}” from AMDL?"
 // in the language of msgs.
 func (msgs Messages) RecordRemoveTitle(name string) string {
 	return Catalog.Format(msgs.locale, "recordRemoveTitle", map[string]any{"name": name})
@@ -4609,13 +4609,13 @@ func (msgs Messages) AlbumDeleteDownloadLabel() string {
 	return Catalog.Format(msgs.locale, "albumDeleteDownloadLabel", nil)
 }
 
-// AlbumRemoveFromAMDLLabel says "Remove from amdl"
+// AlbumRemoveFromAMDLLabel says "Remove from AMDL"
 // in the language the app shows.
 func AlbumRemoveFromAMDLLabel() string {
 	return Catalog.Say("albumRemoveFromAMDLLabel", nil)
 }
 
-// AlbumRemoveFromAMDLLabel says "Remove from amdl"
+// AlbumRemoveFromAMDLLabel says "Remove from AMDL"
 // in the language of msgs.
 func (msgs Messages) AlbumRemoveFromAMDLLabel() string {
 	return Catalog.Format(msgs.locale, "albumRemoveFromAMDLLabel", nil)
@@ -8077,13 +8077,13 @@ func (msgs Messages) FieldCustom() string {
 	return Catalog.Format(msgs.locale, "fieldCustom", nil)
 }
 
-// FieldPasteKey says "Paste the key"
+// FieldPasteKey says "Paste token or key"
 // in the language the app shows.
 func FieldPasteKey() string {
 	return Catalog.Say("fieldPasteKey", nil)
 }
 
-// FieldPasteKey says "Paste the key"
+// FieldPasteKey says "Paste token or key"
 // in the language of msgs.
 func (msgs Messages) FieldPasteKey() string {
 	return Catalog.Format(msgs.locale, "fieldPasteKey", nil)
@@ -14005,25 +14005,25 @@ func (msgs Messages) ConnCouldNotReadVersion() string {
 	return Catalog.Format(msgs.locale, "connCouldNotReadVersion", nil)
 }
 
-// ConnSimulateMode says "amdl {version} · simulate mode"
+// ConnSimulateMode says "AMDL {version} · simulate mode"
 // in the language the app shows.
 func ConnSimulateMode(version string) string {
 	return Catalog.Say("connSimulateMode", map[string]any{"version": version})
 }
 
-// ConnSimulateMode says "amdl {version} · simulate mode"
+// ConnSimulateMode says "AMDL {version} · simulate mode"
 // in the language of msgs.
 func (msgs Messages) ConnSimulateMode(version string) string {
 	return Catalog.Format(msgs.locale, "connSimulateMode", map[string]any{"version": version})
 }
 
-// ConnIsAMDLServer says "It is an amdl server"
+// ConnIsAMDLServer says "It is an AMDL server"
 // in the language the app shows.
 func ConnIsAMDLServer() string {
 	return Catalog.Say("connIsAMDLServer", nil)
 }
 
-// ConnIsAMDLServer says "It is an amdl server"
+// ConnIsAMDLServer says "It is an AMDL server"
 // in the language of msgs.
 func (msgs Messages) ConnIsAMDLServer() string {
 	return Catalog.Format(msgs.locale, "connIsAMDLServer", nil)
@@ -14089,25 +14089,25 @@ func (msgs Messages) SetupServerNoAnswer(err string) string {
 	return Catalog.Format(msgs.locale, "setupServerNoAnswer", map[string]any{"err": err})
 }
 
-// SetupServerNotAMDL says "Not an amdl server · {err}"
+// SetupServerNotAMDL says "Not an AMDL server · {err}"
 // in the language the app shows.
 func SetupServerNotAMDL(err string) string {
 	return Catalog.Say("setupServerNotAMDL", map[string]any{"err": err})
 }
 
-// SetupServerNotAMDL says "Not an amdl server · {err}"
+// SetupServerNotAMDL says "Not an AMDL server · {err}"
 // in the language of msgs.
 func (msgs Messages) SetupServerNotAMDL(err string) string {
 	return Catalog.Format(msgs.locale, "setupServerNotAMDL", map[string]any{"err": err})
 }
 
-// SetupServerNeedsMajor says "amdl {version} · this app needs amdl {major}"
+// SetupServerNeedsMajor says "AMDL {version} · this app needs AMDL {major}"
 // in the language the app shows.
 func SetupServerNeedsMajor(version string, major int) string {
 	return Catalog.Say("setupServerNeedsMajor", map[string]any{"version": version, "major": major})
 }
 
-// SetupServerNeedsMajor says "amdl {version} · this app needs amdl {major}"
+// SetupServerNeedsMajor says "AMDL {version} · this app needs AMDL {major}"
 // in the language of msgs.
 func (msgs Messages) SetupServerNeedsMajor(version string, major int) string {
 	return Catalog.Format(msgs.locale, "setupServerNeedsMajor", map[string]any{"version": version, "major": major})
@@ -21217,13 +21217,13 @@ func (msgs Messages) RecognizeListeningTitle() string {
 	return Catalog.Format(msgs.locale, "recognizeListeningTitle", nil)
 }
 
-// RecognizeEmptyTitle says "Tap to identify"
+// RecognizeEmptyTitle says "Identify a song"
 // in the language the app shows.
 func RecognizeEmptyTitle() string {
 	return Catalog.Say("recognizeEmptyTitle", nil)
 }
 
-// RecognizeEmptyTitle says "Tap to identify"
+// RecognizeEmptyTitle says "Identify a song"
 // in the language of msgs.
 func (msgs Messages) RecognizeEmptyTitle() string {
 	return Catalog.Format(msgs.locale, "recognizeEmptyTitle", nil)
@@ -21433,13 +21433,13 @@ func (msgs Messages) FieldALACRepairRemoteURLLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLLabel", nil)
 }
 
-// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
+// FieldALACRepairRemoteURLHelp says "HTTP/HTTPS endpoint for v2 challenge-response."
 // in the language the app shows.
 func FieldALACRepairRemoteURLHelp() string {
 	return Catalog.Say("fieldALACRepairRemoteURLHelp", nil)
 }
 
-// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
+// FieldALACRepairRemoteURLHelp says "HTTP/HTTPS endpoint for v2 challenge-response."
 // in the language of msgs.
 func (msgs Messages) FieldALACRepairRemoteURLHelp() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLHelp", nil)
@@ -21937,13 +21937,13 @@ func (msgs Messages) UpgradeALACRepairRepairedStat(count string) string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairRepairedStat", map[string]any{"count": count})
 }
 
-// UpgradeALACRepairNotScannedSub says "Scan library records or a folder to find damaged ALAC tracks."
+// UpgradeALACRepairNotScannedSub says "Scan library records or a folder to find damaged ALAC tracks"
 // in the language the app shows.
 func UpgradeALACRepairNotScannedSub() string {
 	return Catalog.Say("upgradeALACRepairNotScannedSub", nil)
 }
 
-// UpgradeALACRepairNotScannedSub says "Scan library records or a folder to find damaged ALAC tracks."
+// UpgradeALACRepairNotScannedSub says "Scan library records or a folder to find damaged ALAC tracks"
 // in the language of msgs.
 func (msgs Messages) UpgradeALACRepairNotScannedSub() string {
 	return Catalog.Format(msgs.locale, "upgradeALACRepairNotScannedSub", nil)
@@ -22715,4 +22715,700 @@ func ConnTestingHint() string {
 // in the language of msgs.
 func (msgs Messages) ConnTestingHint() string {
 	return Catalog.Format(msgs.locale, "connTestingHint", nil)
+}
+
+// FieldMoreVariables says "More variables"
+// in the language the app shows.
+func FieldMoreVariables() string {
+	return Catalog.Say("fieldMoreVariables", nil)
+}
+
+// FieldMoreVariables says "More variables"
+// in the language of msgs.
+func (msgs Messages) FieldMoreVariables() string {
+	return Catalog.Format(msgs.locale, "fieldMoreVariables", nil)
+}
+
+// FieldLogLevelDebug says "Debug"
+// in the language the app shows.
+func FieldLogLevelDebug() string {
+	return Catalog.Say("fieldLogLevelDebug", nil)
+}
+
+// FieldLogLevelDebug says "Debug"
+// in the language of msgs.
+func (msgs Messages) FieldLogLevelDebug() string {
+	return Catalog.Format(msgs.locale, "fieldLogLevelDebug", nil)
+}
+
+// FieldLogLevelInfo says "Info"
+// in the language the app shows.
+func FieldLogLevelInfo() string {
+	return Catalog.Say("fieldLogLevelInfo", nil)
+}
+
+// FieldLogLevelInfo says "Info"
+// in the language of msgs.
+func (msgs Messages) FieldLogLevelInfo() string {
+	return Catalog.Format(msgs.locale, "fieldLogLevelInfo", nil)
+}
+
+// FieldLogLevelWarn says "Warn"
+// in the language the app shows.
+func FieldLogLevelWarn() string {
+	return Catalog.Say("fieldLogLevelWarn", nil)
+}
+
+// FieldLogLevelWarn says "Warn"
+// in the language of msgs.
+func (msgs Messages) FieldLogLevelWarn() string {
+	return Catalog.Format(msgs.locale, "fieldLogLevelWarn", nil)
+}
+
+// FieldLogLevelError says "Error"
+// in the language the app shows.
+func FieldLogLevelError() string {
+	return Catalog.Say("fieldLogLevelError", nil)
+}
+
+// FieldLogLevelError says "Error"
+// in the language of msgs.
+func (msgs Messages) FieldLogLevelError() string {
+	return Catalog.Format(msgs.locale, "fieldLogLevelError", nil)
+}
+
+// SettingsThemeVeil says "Soft veil"
+// in the language the app shows.
+func SettingsThemeVeil() string {
+	return Catalog.Say("settingsThemeVeil", nil)
+}
+
+// SettingsThemeVeil says "Soft veil"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeVeil() string {
+	return Catalog.Format(msgs.locale, "settingsThemeVeil", nil)
+}
+
+// SettingsThemeColorHue says "Hue"
+// in the language the app shows.
+func SettingsThemeColorHue() string {
+	return Catalog.Say("settingsThemeColorHue", nil)
+}
+
+// SettingsThemeColorHue says "Hue"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorHue() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorHue", nil)
+}
+
+// SettingsThemeColorOpacity says "Opacity"
+// in the language the app shows.
+func SettingsThemeColorOpacity() string {
+	return Catalog.Say("settingsThemeColorOpacity", nil)
+}
+
+// SettingsThemeColorOpacity says "Opacity"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorOpacity() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorOpacity", nil)
+}
+
+// SettingsThemeColorHex says "Hex"
+// in the language the app shows.
+func SettingsThemeColorHex() string {
+	return Catalog.Say("settingsThemeColorHex", nil)
+}
+
+// SettingsThemeColorHex says "Hex"
+// in the language of msgs.
+func (msgs Messages) SettingsThemeColorHex() string {
+	return Catalog.Format(msgs.locale, "settingsThemeColorHex", nil)
+}
+
+// SettingsTagResetDefaults says "Reset defaults"
+// in the language the app shows.
+func SettingsTagResetDefaults() string {
+	return Catalog.Say("settingsTagResetDefaults", nil)
+}
+
+// SettingsTagResetDefaults says "Reset defaults"
+// in the language of msgs.
+func (msgs Messages) SettingsTagResetDefaults() string {
+	return Catalog.Format(msgs.locale, "settingsTagResetDefaults", nil)
+}
+
+// SettingsMigrationsRemoteSub says "Migrate existing library files on the connected server."
+// in the language the app shows.
+func SettingsMigrationsRemoteSub() string {
+	return Catalog.Say("settingsMigrationsRemoteSub", nil)
+}
+
+// SettingsMigrationsRemoteSub says "Migrate existing library files on the connected server."
+// in the language of msgs.
+func (msgs Messages) SettingsMigrationsRemoteSub() string {
+	return Catalog.Format(msgs.locale, "settingsMigrationsRemoteSub", nil)
+}
+
+// UpgradeFaststartEmptySub says "No M4A files found in your library."
+// in the language the app shows.
+func UpgradeFaststartEmptySub() string {
+	return Catalog.Say("upgradeFaststartEmptySub", nil)
+}
+
+// UpgradeFaststartEmptySub says "No M4A files found in your library."
+// in the language of msgs.
+func (msgs Messages) UpgradeFaststartEmptySub() string {
+	return Catalog.Format(msgs.locale, "upgradeFaststartEmptySub", nil)
+}
+
+// UpgradeFLACEmptySub says "No ALAC files found in your library."
+// in the language the app shows.
+func UpgradeFLACEmptySub() string {
+	return Catalog.Say("upgradeFLACEmptySub", nil)
+}
+
+// UpgradeFLACEmptySub says "No ALAC files found in your library."
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACEmptySub() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACEmptySub", nil)
+}
+
+// UpgradeALACRepairEmptySub says "No ALAC files found to scan."
+// in the language the app shows.
+func UpgradeALACRepairEmptySub() string {
+	return Catalog.Say("upgradeALACRepairEmptySub", nil)
+}
+
+// UpgradeALACRepairEmptySub says "No ALAC files found to scan."
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairEmptySub() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairEmptySub", nil)
+}
+
+// UpgradeEmptyStat says "No files"
+// in the language the app shows.
+func UpgradeEmptyStat() string {
+	return Catalog.Say("upgradeEmptyStat", nil)
+}
+
+// UpgradeEmptyStat says "No files"
+// in the language of msgs.
+func (msgs Messages) UpgradeEmptyStat() string {
+	return Catalog.Format(msgs.locale, "upgradeEmptyStat", nil)
+}
+
+// UpgradeMoveBackgroundManual says "Continue in background"
+// in the language the app shows.
+func UpgradeMoveBackgroundManual() string {
+	return Catalog.Say("upgradeMoveBackgroundManual", nil)
+}
+
+// UpgradeMoveBackgroundManual says "Continue in background"
+// in the language of msgs.
+func (msgs Messages) UpgradeMoveBackgroundManual() string {
+	return Catalog.Format(msgs.locale, "upgradeMoveBackgroundManual", nil)
+}
+
+// UpgradeALACRepairEffectsTitle says "Before you repair"
+// in the language the app shows.
+func UpgradeALACRepairEffectsTitle() string {
+	return Catalog.Say("upgradeALACRepairEffectsTitle", nil)
+}
+
+// UpgradeALACRepairEffectsTitle says "Before you repair"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairEffectsTitle() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairEffectsTitle", nil)
+}
+
+// UpgradeFLACDetailSegFrames says "FLAC frames (MD5)"
+// in the language the app shows.
+func UpgradeFLACDetailSegFrames() string {
+	return Catalog.Say("upgradeFLACDetailSegFrames", nil)
+}
+
+// UpgradeFLACDetailSegFrames says "FLAC frames (MD5)"
+// in the language of msgs.
+func (msgs Messages) UpgradeFLACDetailSegFrames() string {
+	return Catalog.Format(msgs.locale, "upgradeFLACDetailSegFrames", nil)
+}
+
+// UpgradeALACRepairSegBroken says "moov · damaged mark"
+// in the language the app shows.
+func UpgradeALACRepairSegBroken() string {
+	return Catalog.Say("upgradeALACRepairSegBroken", nil)
+}
+
+// UpgradeALACRepairSegBroken says "moov · damaged mark"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairSegBroken() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairSegBroken", nil)
+}
+
+// UpgradeALACRepairSegTail says "damaged tail"
+// in the language the app shows.
+func UpgradeALACRepairSegTail() string {
+	return Catalog.Say("upgradeALACRepairSegTail", nil)
+}
+
+// UpgradeALACRepairSegTail says "damaged tail"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairSegTail() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairSegTail", nil)
+}
+
+// UpgradeALACRepairSegClean says "moov · clean"
+// in the language the app shows.
+func UpgradeALACRepairSegClean() string {
+	return Catalog.Say("upgradeALACRepairSegClean", nil)
+}
+
+// UpgradeALACRepairSegClean says "moov · clean"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairSegClean() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairSegClean", nil)
+}
+
+// UpgradeALACRepairSegVerified says "verified"
+// in the language the app shows.
+func UpgradeALACRepairSegVerified() string {
+	return Catalog.Say("upgradeALACRepairSegVerified", nil)
+}
+
+// UpgradeALACRepairSegVerified says "verified"
+// in the language of msgs.
+func (msgs Messages) UpgradeALACRepairSegVerified() string {
+	return Catalog.Format(msgs.locale, "upgradeALACRepairSegVerified", nil)
+}
+
+// UpgradeKeyValue says "{label}: {value}"
+// in the language the app shows.
+func UpgradeKeyValue(label string, value string) string {
+	return Catalog.Say("upgradeKeyValue", map[string]any{"label": label, "value": value})
+}
+
+// UpgradeKeyValue says "{label}: {value}"
+// in the language of msgs.
+func (msgs Messages) UpgradeKeyValue(label string, value string) string {
+	return Catalog.Format(msgs.locale, "upgradeKeyValue", map[string]any{"label": label, "value": value})
+}
+
+// PlayerCrossfadeOption says "Crossfade · {seconds} s"
+// in the language the app shows.
+func PlayerCrossfadeOption(seconds string) string {
+	return Catalog.Say("playerCrossfadeOption", map[string]any{"seconds": seconds})
+}
+
+// PlayerCrossfadeOption says "Crossfade · {seconds} s"
+// in the language of msgs.
+func (msgs Messages) PlayerCrossfadeOption(seconds string) string {
+	return Catalog.Format(msgs.locale, "playerCrossfadeOption", map[string]any{"seconds": seconds})
+}
+
+// HookFieldServer says "Server"
+// in the language the app shows.
+func HookFieldServer() string {
+	return Catalog.Say("hookFieldServer", nil)
+}
+
+// HookFieldServer says "Server"
+// in the language of msgs.
+func (msgs Messages) HookFieldServer() string {
+	return Catalog.Format(msgs.locale, "hookFieldServer", nil)
+}
+
+// HookFieldTopic says "Topic"
+// in the language the app shows.
+func HookFieldTopic() string {
+	return Catalog.Say("hookFieldTopic", nil)
+}
+
+// HookFieldTopic says "Topic"
+// in the language of msgs.
+func (msgs Messages) HookFieldTopic() string {
+	return Catalog.Format(msgs.locale, "hookFieldTopic", nil)
+}
+
+// HookFieldAccessToken says "Access token"
+// in the language the app shows.
+func HookFieldAccessToken() string {
+	return Catalog.Say("hookFieldAccessToken", nil)
+}
+
+// HookFieldAccessToken says "Access token"
+// in the language of msgs.
+func (msgs Messages) HookFieldAccessToken() string {
+	return Catalog.Format(msgs.locale, "hookFieldAccessToken", nil)
+}
+
+// HookFieldDeviceKey says "Device key"
+// in the language the app shows.
+func HookFieldDeviceKey() string {
+	return Catalog.Say("hookFieldDeviceKey", nil)
+}
+
+// HookFieldDeviceKey says "Device key"
+// in the language of msgs.
+func (msgs Messages) HookFieldDeviceKey() string {
+	return Catalog.Format(msgs.locale, "hookFieldDeviceKey", nil)
+}
+
+// HookFieldBotToken says "Bot token"
+// in the language the app shows.
+func HookFieldBotToken() string {
+	return Catalog.Say("hookFieldBotToken", nil)
+}
+
+// HookFieldBotToken says "Bot token"
+// in the language of msgs.
+func (msgs Messages) HookFieldBotToken() string {
+	return Catalog.Format(msgs.locale, "hookFieldBotToken", nil)
+}
+
+// HookFieldChatID says "Chat ID"
+// in the language the app shows.
+func HookFieldChatID() string {
+	return Catalog.Say("hookFieldChatID", nil)
+}
+
+// HookFieldChatID says "Chat ID"
+// in the language of msgs.
+func (msgs Messages) HookFieldChatID() string {
+	return Catalog.Format(msgs.locale, "hookFieldChatID", nil)
+}
+
+// HookFieldWebhookURL says "Webhook URL"
+// in the language the app shows.
+func HookFieldWebhookURL() string {
+	return Catalog.Say("hookFieldWebhookURL", nil)
+}
+
+// HookFieldWebhookURL says "Webhook URL"
+// in the language of msgs.
+func (msgs Messages) HookFieldWebhookURL() string {
+	return Catalog.Format(msgs.locale, "hookFieldWebhookURL", nil)
+}
+
+// HookFieldAppToken says "App token"
+// in the language the app shows.
+func HookFieldAppToken() string {
+	return Catalog.Say("hookFieldAppToken", nil)
+}
+
+// HookFieldAppToken says "App token"
+// in the language of msgs.
+func (msgs Messages) HookFieldAppToken() string {
+	return Catalog.Format(msgs.locale, "hookFieldAppToken", nil)
+}
+
+// HookFieldPlexToken says "Plex token"
+// in the language the app shows.
+func HookFieldPlexToken() string {
+	return Catalog.Say("hookFieldPlexToken", nil)
+}
+
+// HookFieldPlexToken says "Plex token"
+// in the language of msgs.
+func (msgs Messages) HookFieldPlexToken() string {
+	return Catalog.Format(msgs.locale, "hookFieldPlexToken", nil)
+}
+
+// HookFieldSectionID says "Library section ID"
+// in the language the app shows.
+func HookFieldSectionID() string {
+	return Catalog.Say("hookFieldSectionID", nil)
+}
+
+// HookFieldSectionID says "Library section ID"
+// in the language of msgs.
+func (msgs Messages) HookFieldSectionID() string {
+	return Catalog.Format(msgs.locale, "hookFieldSectionID", nil)
+}
+
+// HookFieldAPIKey says "API key"
+// in the language the app shows.
+func HookFieldAPIKey() string {
+	return Catalog.Say("hookFieldAPIKey", nil)
+}
+
+// HookFieldAPIKey says "API key"
+// in the language of msgs.
+func (msgs Messages) HookFieldAPIKey() string {
+	return Catalog.Format(msgs.locale, "hookFieldAPIKey", nil)
+}
+
+// HookFieldAdminUsername says "Admin username"
+// in the language the app shows.
+func HookFieldAdminUsername() string {
+	return Catalog.Say("hookFieldAdminUsername", nil)
+}
+
+// HookFieldAdminUsername says "Admin username"
+// in the language of msgs.
+func (msgs Messages) HookFieldAdminUsername() string {
+	return Catalog.Format(msgs.locale, "hookFieldAdminUsername", nil)
+}
+
+// HookFieldPassword says "Password"
+// in the language the app shows.
+func HookFieldPassword() string {
+	return Catalog.Say("hookFieldPassword", nil)
+}
+
+// HookFieldPassword says "Password"
+// in the language of msgs.
+func (msgs Messages) HookFieldPassword() string {
+	return Catalog.Format(msgs.locale, "hookFieldPassword", nil)
+}
+
+// HookFieldAddress says "Address"
+// in the language the app shows.
+func HookFieldAddress() string {
+	return Catalog.Say("hookFieldAddress", nil)
+}
+
+// HookFieldAddress says "Address"
+// in the language of msgs.
+func (msgs Messages) HookFieldAddress() string {
+	return Catalog.Format(msgs.locale, "hookFieldAddress", nil)
+}
+
+// HookFieldMethod says "Method"
+// in the language the app shows.
+func HookFieldMethod() string {
+	return Catalog.Say("hookFieldMethod", nil)
+}
+
+// HookFieldMethod says "Method"
+// in the language of msgs.
+func (msgs Messages) HookFieldMethod() string {
+	return Catalog.Format(msgs.locale, "hookFieldMethod", nil)
+}
+
+// HookFieldHeader says "Header"
+// in the language the app shows.
+func HookFieldHeader() string {
+	return Catalog.Say("hookFieldHeader", nil)
+}
+
+// HookFieldHeader says "Header"
+// in the language of msgs.
+func (msgs Messages) HookFieldHeader() string {
+	return Catalog.Format(msgs.locale, "hookFieldHeader", nil)
+}
+
+// HookFieldSigningSecret says "Signing secret"
+// in the language the app shows.
+func HookFieldSigningSecret() string {
+	return Catalog.Say("hookFieldSigningSecret", nil)
+}
+
+// HookFieldSigningSecret says "Signing secret"
+// in the language of msgs.
+func (msgs Messages) HookFieldSigningSecret() string {
+	return Catalog.Format(msgs.locale, "hookFieldSigningSecret", nil)
+}
+
+// HookFieldBody says "Body"
+// in the language the app shows.
+func HookFieldBody() string {
+	return Catalog.Say("hookFieldBody", nil)
+}
+
+// HookFieldBody says "Body"
+// in the language of msgs.
+func (msgs Messages) HookFieldBody() string {
+	return Catalog.Format(msgs.locale, "hookFieldBody", nil)
+}
+
+// HookPlaceholderAllLibraries says "All libraries"
+// in the language the app shows.
+func HookPlaceholderAllLibraries() string {
+	return Catalog.Say("hookPlaceholderAllLibraries", nil)
+}
+
+// HookPlaceholderAllLibraries says "All libraries"
+// in the language of msgs.
+func (msgs Messages) HookPlaceholderAllLibraries() string {
+	return Catalog.Format(msgs.locale, "hookPlaceholderAllLibraries", nil)
+}
+
+// HookPlaceholderSigningSecret says "Optional HMAC-SHA256 secret"
+// in the language the app shows.
+func HookPlaceholderSigningSecret() string {
+	return Catalog.Say("hookPlaceholderSigningSecret", nil)
+}
+
+// HookPlaceholderSigningSecret says "Optional HMAC-SHA256 secret"
+// in the language of msgs.
+func (msgs Messages) HookPlaceholderSigningSecret() string {
+	return Catalog.Format(msgs.locale, "hookPlaceholderSigningSecret", nil)
+}
+
+// HookPlaceholderBody says "JSON payload (supports '{{.event}}', '{{.job.title}}')"
+// in the language the app shows.
+func HookPlaceholderBody() string {
+	return Catalog.Say("hookPlaceholderBody", nil)
+}
+
+// HookPlaceholderBody says "JSON payload (supports '{{.event}}', '{{.job.title}}')"
+// in the language of msgs.
+func (msgs Messages) HookPlaceholderBody() string {
+	return Catalog.Format(msgs.locale, "hookPlaceholderBody", nil)
+}
+
+// HookErrFieldNeeded says "{field} is needed"
+// in the language the app shows.
+func HookErrFieldNeeded(field string) string {
+	return Catalog.Say("hookErrFieldNeeded", map[string]any{"field": field})
+}
+
+// HookErrFieldNeeded says "{field} is needed"
+// in the language of msgs.
+func (msgs Messages) HookErrFieldNeeded(field string) string {
+	return Catalog.Format(msgs.locale, "hookErrFieldNeeded", map[string]any{"field": field})
+}
+
+// HookErrFieldOneOf says "{field} is one of {choices}"
+// in the language the app shows.
+func HookErrFieldOneOf(field string, choices string) string {
+	return Catalog.Say("hookErrFieldOneOf", map[string]any{"field": field, "choices": choices})
+}
+
+// HookErrFieldOneOf says "{field} is one of {choices}"
+// in the language of msgs.
+func (msgs Messages) HookErrFieldOneOf(field string, choices string) string {
+	return Catalog.Format(msgs.locale, "hookErrFieldOneOf", map[string]any{"field": field, "choices": choices})
+}
+
+// HookErrFieldNoTemplate says "{field} cannot hold template braces"
+// in the language the app shows.
+func HookErrFieldNoTemplate(field string) string {
+	return Catalog.Say("hookErrFieldNoTemplate", map[string]any{"field": field})
+}
+
+// HookErrFieldNoTemplate says "{field} cannot hold template braces"
+// in the language of msgs.
+func (msgs Messages) HookErrFieldNoTemplate(field string) string {
+	return Catalog.Format(msgs.locale, "hookErrFieldNoTemplate", map[string]any{"field": field})
+}
+
+// HookErrTelegramToken says "Bot token must match BotFather format (123456:ABC…)"
+// in the language the app shows.
+func HookErrTelegramToken() string {
+	return Catalog.Say("hookErrTelegramToken", nil)
+}
+
+// HookErrTelegramToken says "Bot token must match BotFather format (123456:ABC…)"
+// in the language of msgs.
+func (msgs Messages) HookErrTelegramToken() string {
+	return Catalog.Format(msgs.locale, "hookErrTelegramToken", nil)
+}
+
+// HookErrPlexSectionDigits says "Library section ID must be digits only"
+// in the language the app shows.
+func HookErrPlexSectionDigits() string {
+	return Catalog.Say("hookErrPlexSectionDigits", nil)
+}
+
+// HookErrPlexSectionDigits says "Library section ID must be digits only"
+// in the language of msgs.
+func (msgs Messages) HookErrPlexSectionDigits() string {
+	return Catalog.Format(msgs.locale, "hookErrPlexSectionDigits", nil)
+}
+
+// HookErrJellyfinKey says "API key must only contain letters and digits"
+// in the language the app shows.
+func HookErrJellyfinKey() string {
+	return Catalog.Say("hookErrJellyfinKey", nil)
+}
+
+// HookErrJellyfinKey says "API key must only contain letters and digits"
+// in the language of msgs.
+func (msgs Messages) HookErrJellyfinKey() string {
+	return Catalog.Format(msgs.locale, "hookErrJellyfinKey", nil)
+}
+
+// HookErrHeaderFormat says "Header must use Name: value format"
+// in the language the app shows.
+func HookErrHeaderFormat() string {
+	return Catalog.Say("hookErrHeaderFormat", nil)
+}
+
+// HookErrHeaderFormat says "Header must use Name: value format"
+// in the language of msgs.
+func (msgs Messages) HookErrHeaderFormat() string {
+	return Catalog.Format(msgs.locale, "hookErrHeaderFormat", nil)
+}
+
+// HookErrSecretWithGET says "Signing secret cannot be used with GET requests"
+// in the language the app shows.
+func HookErrSecretWithGET() string {
+	return Catalog.Say("hookErrSecretWithGET", nil)
+}
+
+// HookErrSecretWithGET says "Signing secret cannot be used with GET requests"
+// in the language of msgs.
+func (msgs Messages) HookErrSecretWithGET() string {
+	return Catalog.Format(msgs.locale, "hookErrSecretWithGET", nil)
+}
+
+// HookErrInvalidURL says "Enter a valid http:// or https:// address"
+// in the language the app shows.
+func HookErrInvalidURL() string {
+	return Catalog.Say("hookErrInvalidURL", nil)
+}
+
+// HookErrInvalidURL says "Enter a valid http:// or https:// address"
+// in the language of msgs.
+func (msgs Messages) HookErrInvalidURL() string {
+	return Catalog.Format(msgs.locale, "hookErrInvalidURL", nil)
+}
+
+// HookTestUnexpectedStatus says "HTTP {status}"
+// in the language the app shows.
+func HookTestUnexpectedStatus(status string) string {
+	return Catalog.Say("hookTestUnexpectedStatus", map[string]any{"status": status})
+}
+
+// HookTestUnexpectedStatus says "HTTP {status}"
+// in the language of msgs.
+func (msgs Messages) HookTestUnexpectedStatus(status string) string {
+	return Catalog.Format(msgs.locale, "hookTestUnexpectedStatus", map[string]any{"status": status})
+}
+
+// HookQueuedExclusiveHint says "Queued runs separately from finished/failed/cancelled events."
+// in the language the app shows.
+func HookQueuedExclusiveHint() string {
+	return Catalog.Say("hookQueuedExclusiveHint", nil)
+}
+
+// HookQueuedExclusiveHint says "Queued runs separately from finished/failed/cancelled events."
+// in the language of msgs.
+func (msgs Messages) HookQueuedExclusiveHint() string {
+	return Catalog.Format(msgs.locale, "hookQueuedExclusiveHint", nil)
+}
+
+// StatusDownloadedCardTitle says "Downloads"
+// in the language the app shows.
+func StatusDownloadedCardTitle() string {
+	return Catalog.Say("statusDownloadedCardTitle", nil)
+}
+
+// StatusDownloadedCardTitle says "Downloads"
+// in the language of msgs.
+func (msgs Messages) StatusDownloadedCardTitle() string {
+	return Catalog.Format(msgs.locale, "statusDownloadedCardTitle", nil)
+}
+
+// SettingsListSeparator says ", "
+// in the language the app shows.
+func SettingsListSeparator() string {
+	return Catalog.Say("settingsListSeparator", nil)
+}
+
+// SettingsListSeparator says ", "
+// in the language of msgs.
+func (msgs Messages) SettingsListSeparator() string {
+	return Catalog.Format(msgs.locale, "settingsListSeparator", nil)
 }

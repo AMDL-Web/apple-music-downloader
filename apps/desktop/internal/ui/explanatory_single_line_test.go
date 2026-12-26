@@ -441,6 +441,11 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			stt.Frame()
 
 			assertOneLine(stt, sa.uiCtx(), "settings-migrations-sub", locales.SettingsMigrationsSub(), 12.5, 1.45)
+			assertOneLineInBox("settings-migrations-remote-sub", locales.SettingsMigrationsRemoteSub(), 680, 12.5, 1.45)
+			assertOneLineInBox("hook-queued-exclusive-hint", locales.HookQueuedExclusiveHint(), 432, 11.5, 1.4)
+			assertOneLineInBox("upgrade-faststart-empty-sub", locales.UpgradeFaststartEmptySub(), 540, 12, 1.45)
+			assertOneLineInBox("upgrade-flac-empty-sub", locales.UpgradeFLACEmptySub(), 540, 12, 1.45)
+			assertOneLineInBox("upgrade-alac-repair-empty-sub", locales.UpgradeALACRepairEmptySub(), 540, 12, 1.45)
 			assertOneLine(stt, sa.uiCtx(), "settings-migration-wrapper-sub", locales.MigrationWrapperSub(), 12, 1.45)
 			assertOneLine(stt, sa.uiCtx(), "settings-migration-wrapper-expired", locales.MigrationWrapperExpiredHint(), 12, 1.45)
 			assertOneLine(stt, sa.uiCtx(), "settings-flac-conversion", locales.FieldLosslessFormatHelp(), 12, 1.45)

@@ -222,7 +222,7 @@ func (a *App) snapshotHooks() []hookSnap {
 			HooksEnabled: h.Enabled,
 			PresetFound:  pFound,
 			PresetKind:   p.Kind,
-			PresetName:   p.Name,
+			PresetName:   hookPresetName(p),
 			EventsMask:   evMask,
 			JobTypesMask: typeMask,
 			StatsOK:      okCnt,

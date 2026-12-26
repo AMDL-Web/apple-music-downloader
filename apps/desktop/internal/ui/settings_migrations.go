@@ -33,7 +33,14 @@ func (a *App) migrationsSettings() {
 	})
 
 	ui.Column().Style(style.Gap(12)).Children(func() {
-		ui.Text(locales.SettingsMigrationsSub()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
+		ui.Text(func() string {
+			_ = a.sig.revServer.Get()
+			_ = a.sig.appRuntime.Get()
+			if a.canManageLocalCredentials() {
+				return locales.SettingsMigrationsSub()
+			}
+			return locales.SettingsMigrationsRemoteSub()
+		}).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.45))
 
 		settingsGroup("settings-migrations-card", func() {
 			a.migrationSettingsRow(client.UpgradeToolFaststartM4A)
@@ -285,7 +292,7 @@ func (a *App) migrationSettingsRow(toolID string) {
 		ui.DynamicOn(func() string {
 			_ = a.sig.revServer.Get()
 			if t := a.upgradeTool(toolID); t != nil {
-				if t.State == client.UpgradeStateIdle && t.Probe != nil && t.Probe.Actionable == 0 {
+				if t.State == client.UpgradeStateIdle && t.Probe != nil && t.Probe.Actionable == 0 && t.Probe.Scanned > 0 {
 					return client.UpgradeStateDone
 				}
 				return t.State

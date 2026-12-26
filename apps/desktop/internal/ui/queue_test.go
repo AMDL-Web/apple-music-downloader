@@ -84,10 +84,10 @@ func TestTheRowMenuOpensOnAClickAndDeletesOnlyAFinishedJob(t *testing.T) {
 	if tt.HasText("Check files") {
 		t.Errorf("a downloaded record's menu offers a disk check: %q", tt.Texts())
 	}
-	if err := tt.Click("Remove from amdl…"); err != nil {
+	if err := tt.Click("Remove from AMDL…"); err != nil {
 		t.Fatalf("a downloaded record's menu: %v in %q", err, tt.Texts())
 	}
-	if !tt.HasText("Remove “" + name + "” from amdl?") {
+	if !tt.HasText("Remove “" + name + "” from AMDL?") {
 		t.Fatalf("no remove dialog in %q", tt.Texts())
 	}
 	if err := tt.Click("Remove"); err != nil {
@@ -95,7 +95,7 @@ func TestTheRowMenuOpensOnAClickAndDeletesOnlyAFinishedJob(t *testing.T) {
 	}
 	run(func() bool { return a.Store.Queue.Find(done.Ref) == nil })
 	tt.Frame()
-	if tt.HasText("Remove “" + name + "” from amdl?") {
+	if tt.HasText("Remove “" + name + "” from AMDL?") {
 		t.Errorf("the dialog stays after the removal: %q", tt.Texts())
 	}
 	if rows, _ := a.Store.QueueRows(store.TabDone); len(rows) > 0 && rows[0].Record != nil && rows[0].Record.Ref == done.Ref {

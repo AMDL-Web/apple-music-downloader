@@ -274,8 +274,8 @@ func SetupUseLocalLink() string {
 	return pickLang(
 		"Set up on this computer instead",
 		"返回在本机运行",
-		"返回在本機執行",
-		"このパソコンでセットアップする",
+		"改在這部電腦執行",
+		"このコンピュータでセットアップする",
 	)
 }
 
@@ -353,7 +353,7 @@ func FieldWrapperAddressLabel() string {
 }
 
 func FieldRemoteWrapperTokenLabel() string {
-	return pickLang("Access token", "访问密钥（Token）", "存取金鑰（Token）", "アクセストークン")
+	return pickLang("Access token", "访问令牌", "存取權杖", "アクセストークン")
 }
 
 func FieldWrapperRateLimitLabel() string {
@@ -733,7 +733,7 @@ func UpgradeGuideSubtitle() string {
 	return pickLang(
 		"One migration improves streaming and tag editing. New downloads are ready.",
 		"一次迁移就能让旧歌更快起播，也更方便改标签。新下载的歌曲已采用新布局。",
-		"一次移轉就能讓舊歌更快播放，也更方便改標籤。新下載的歌曲已採用新配置。",
+		"一次遷移就能讓舊歌更快播放，也更方便改標籤。新下載的歌曲已採用新配置。",
 		"再生開始とタグ編集を一度で最適化。新規分は適用済みです。",
 	)
 }
@@ -742,7 +742,7 @@ func UpgradeLegacyGuideSubtitle() string {
 	return pickLang(
 		"Migration helps older songs start faster. New downloads already do.",
 		"一次迁移就能让旧歌更快起播。新下载的歌曲已采用新布局。",
-		"一次移轉就能讓舊歌更快播放。新下載的歌曲已採用新配置。",
+		"一次遷移就能讓舊歌更快播放。新下載的歌曲已採用新配置。",
 		"一度の移行で再生開始を最適化。新規分は適用済みです。",
 	)
 }
@@ -776,9 +776,9 @@ func UpgradeGuideDoneTitle() string {
 func UpgradeGuideDoneSubtitle() string {
 	return pickLang(
 		"Tracks now stream instantly and update tags in place.",
-		"存量曲库已升级，后续歌词与标签更新将原地零拷贝完成。",
-		"現有曲庫已升級，後續歌詞與標籤更新將原地零拷貝完成。",
-		"即再生とゼロコピーのタグ・歌詞更新に対応しました。",
+		"存量曲库已升级，后续修改歌词与标签更快捷。",
+		"現有曲庫已升級，後續修改歌詞與標籤更快捷。",
+		"即再生と高速なタグ・歌詞更新に対応しました。",
 	)
 }
 
@@ -801,7 +801,7 @@ func UpgradeTagOptional() string {
 func UpgradeTagSubtitle() string {
 	return pickLang("Playback is already optimized. Skip this if you rarely use external tag editors.",
 		"上次迁移已优化起播。如果你很少用外部工具改标签，可以跳过这次优化。",
-		"上次移轉已加快播放。如果很少用外部工具改標籤，可以略過這次最佳化。",
+		"上次遷移已加快播放。如果很少用外部工具改標籤，可以略過這次最佳化。",
 		"再生は最適化済みです。外部タグ編集を使わなければ不要です。")
 }
 
@@ -820,7 +820,7 @@ func UpgradeTagNewCaption() string {
 }
 
 func UpgradeTagOldBadge() string {
-	return pickLang("After the first migration", "上次迁移后", "上次移轉後", "前回の移行後")
+	return pickLang("After the first migration", "上次迁移后", "上次遷移後", "前回の移行後")
 }
 
 func UpgradeTagOldTag() string {
@@ -870,10 +870,10 @@ func UpgradeLegacyFaststartStatusSub(sizeText string) string {
 
 func UpgradeFaststartAllCompliantSub(total int) string {
 	return fmt.Sprintf(pickLang(
-		"All %d M4A files already use the golden faststart layout",
-		"全部 %d 首 M4A 均已符合黄金格式，无需迁移",
-		"全部 %d 首 M4A 皆已符合黃金格式，無需遷移",
-		"全 %d 件の M4A はすでに faststart 形式です",
+		"All %d M4A files already use the optimized faststart layout",
+		"全部 %d 首 M4A 均已完成优化，无需迁移",
+		"全部 %d 首 M4A 皆已完成最佳化，無需遷移",
+		"全 %d 件の M4A はすでに最適化済みです",
 	), total)
 }
 
@@ -954,7 +954,7 @@ func UpgradePreserveMtimeDesc() string {
 }
 
 func UpgradeStartAction(count int) string {
-	return fmt.Sprintf(pickLang("Upgrade %d files", "开始迁移 %d 首文件", "開始遷移 %d 首檔案", "%d 件のファイルを移行"), count)
+	return fmt.Sprintf(pickLang("Upgrade %d files", "开始迁移 %d 首曲目", "開始遷移 %d 首曲目", "%d 件のファイルを移行"), count)
 }
 
 func UpgradeRetryAction(count int) string {
@@ -1133,7 +1133,7 @@ func UpgradeFaststartDetailOldBadge() string {
 }
 
 func UpgradeFaststartDetailNewBadge() string {
-	return pickLang("After migration", "迁移后", "移轉後", "移行後")
+	return pickLang("After migration", "迁移后", "遷移後", "移行後")
 }
 
 func UpgradeFaststartDetailSegMdat() string {

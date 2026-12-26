@@ -320,7 +320,14 @@ func (a *App) alacRepairPromptBanner() {
 	ui.Show(func() bool {
 		_ = a.sig.revConfig.Get()
 		_ = a.sig.revServer.Get()
-		return a.alacRemoteRepairActive()
+		_ = a.sig.revSettingsForm.Get()
+		if !a.alacRemoteRepairActive() {
+			return false
+		}
+		if t := a.upgradeTool(client.UpgradeToolALACRepair); t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning) {
+			return true
+		}
+		return !a.set.alacRepairPromptDismissed
 	}, func() {
 		inlineBanner("alac-repair-prompt", bannerAccent,
 			style.Padding(7, 10, 7, 11),
@@ -347,15 +354,29 @@ func (a *App) alacRepairPromptBanner() {
 				t := a.upgradeTool(client.UpgradeToolALACRepair)
 				return t != nil && (t.State == client.UpgradeStateRunning || t.State == client.UpgradeStateScanning)
 			}, func(active bool) {
-				lbl, room := locales.SettingsMigrationsOpenGuide(), locales.SettingsMigrationsViewProgress()
+				openLbl := locales.FieldFLACMigrateOpenGuide()
+				progLbl := locales.SettingsMigrationsViewProgress()
+				lbl := openLbl
 				if active {
-					lbl, room = room, lbl
+					lbl = progLbl
 				}
-				buttonRoom(buttonPlain, lbl, room, nil, false).Key("open-alac-repair-guide").Style(
+				buttonRooms(buttonPlain, lbl, nil, false, openLbl, progLbl).Key("open-alac-repair-guide").Style(
 					style.Height(28), style.Padding(0, 10), style.NoShrink(true),
 				).OnClick(func() {
 					a.OpenUpgradeToolGuide(client.UpgradeToolALACRepair, false)
 				})
+				if !active {
+					ui.ButtonBase().Key("dismiss-alac-repair-prompt").Label(locales.ActionClose()).Style(
+						style.Width(26), style.Height(26), style.Radius(radiusInner),
+						style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+						style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
+					).OnClick(func() {
+						a.set.alacRepairPromptDismissed = true
+						a.Sync()
+					}).Children(func() {
+						ui.Icon(icCross).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+					})
+				}
 			})
 		})
 	})

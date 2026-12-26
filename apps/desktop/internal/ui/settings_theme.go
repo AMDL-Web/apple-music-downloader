@@ -746,7 +746,7 @@ func (a *App) themeStudio(c *ui.Context) {
 				ui.Text(title).TooltipTruncated().Style(style.FontSize(12.5), style.FontWeight(500), style.Grow(1),
 					style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
 				ui.Text(func() string { return FormatHex(sig.Get()) }).Style(monoStyle(11), style.TextColor(adaptiveInk.Muted))
-				ui.ColorWell(sig).Label(title).OnChange(func() {
+				themeColorWell(sig, title, func() {
 					apply(FormatHex(sig.Peek()))
 					notifyDraft()
 				})
@@ -913,8 +913,8 @@ func (a *App) themeStudio(c *ui.Context) {
 					})
 				})
 
-				// Wallpaper sliders (Blur, Overlay Dim, Card Opacity).
-				sliderRow := func(key, title string, sig *ui.Signal[float64], lo, hi float64, unit string, apply func(float64)) {
+				// Wallpaper sliders (Blur, Overlay Dim / Soft Veil, Card Opacity).
+				sliderRow := func(key string, titleFn func() string, sig *ui.Signal[float64], lo, hi float64, unit string, apply func(float64)) {
 					readout := func() {
 						ui.Text(func() string {
 							return fmt.Sprintf("%.0f%s", math.Round(sig.Get()), unit)
@@ -924,10 +924,10 @@ func (a *App) themeStudio(c *ui.Context) {
 						if phone {
 							ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(10, 0), style.Gap(6)).Children(func() {
 								ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-									ui.Text(title).Style(childLabel(), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+									ui.Text(titleFn).Style(childLabel(), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 									readout()
 								})
-								ui.Slider(sig, lo, hi).Label(title).Style(style.Width(style.Fill)).OnChange(func() {
+								ui.Slider(sig, lo, hi).Label(titleFn).Style(style.Width(style.Fill)).OnChange(func() {
 									apply(sig.Peek())
 									notifyDraft()
 								})
@@ -935,8 +935,8 @@ func (a *App) themeStudio(c *ui.Context) {
 							return
 						}
 						ui.Row().Key(key).Style(style.Height(settingsRowHeight), style.Gap(12), style.Align(style.Center)).Children(func() {
-							ui.Text(title).Style(childLabel(), style.Grow(1), style.SingleLine(true))
-							ui.Slider(sig, lo, hi).Label(title).Style(style.Width(260), style.Shrink(1)).OnChange(func() {
+							ui.Text(titleFn).Style(childLabel(), style.Grow(1), style.SingleLine(true))
+							ui.Slider(sig, lo, hi).Label(titleFn).Style(style.Width(260), style.Shrink(1)).OnChange(func() {
 								apply(sig.Peek())
 								notifyDraft()
 							})
@@ -944,15 +944,20 @@ func (a *App) themeStudio(c *ui.Context) {
 						})
 					})
 				}
-				sliderRow("bg-blur", locales.SettingsThemeBlur(), ed.blurSig, 0, 48, " px", func(v float64) {
+				sliderRow("bg-blur", locales.SettingsThemeBlur, ed.blurSig, 0, 48, " px", func(v float64) {
 					f := float32(math.Round(v))
 					ed.ensureBackground().Blur = &f
 				})
-				sliderRow("bg-dim", locales.SettingsThemeDim(), ed.dimSig, 15, 90, "%", func(v float64) {
+				sliderRow("bg-dim", func() string {
+					if ed.sideSig.Get() == 1 {
+						return locales.SettingsThemeVeil()
+					}
+					return locales.SettingsThemeDim()
+				}, ed.dimSig, 15, 90, "%", func(v float64) {
 					f := float32(math.Round(v)) / 100
 					ed.ensureBackground().Dim = &f
 				})
-				sliderRow("bg-card-op", locales.SettingsThemeCardOpacity(), ed.cardOpSig, 55, 100, "%", func(v float64) {
+				sliderRow("bg-card-op", locales.SettingsThemeCardOpacity, ed.cardOpSig, 55, 100, "%", func(v float64) {
 					f := float32(math.Round(v)) / 100
 					ed.ensureBackground().CardOpacity = &f
 				})

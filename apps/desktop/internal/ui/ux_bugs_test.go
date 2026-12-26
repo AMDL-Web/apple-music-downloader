@@ -179,7 +179,7 @@ func TestFollowUpRunUsesFullAlbumTrackCount(t *testing.T) {
 	if !hasTextSequence(tt, "TRACKS", "4") {
 		t.Errorf("expected full album track count 4 on completed follow-up detail page: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("Remove from amdl"); !ok {
+	if _, ok := tt.Find("Remove from AMDL"); !ok {
 		t.Errorf("expected Remove button on completed album record page: %q", tt.Texts())
 	}
 }

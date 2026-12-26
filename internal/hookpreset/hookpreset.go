@@ -67,6 +67,17 @@ type Request struct {
 	Secret      string
 }
 
+// ValidationError describes a structured preset field validation failure while
+// keeping Error() identical to the human-readable English message.
+type ValidationError struct {
+	Code    string   `json:"code"`
+	Field   string   `json:"field,omitempty"`
+	Choices []string `json:"choices,omitempty"`
+	Message string   `json:"message"`
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+
 // Build is the request that calls the service with values, keyed by field.
 // A required field left empty, a key the preset does not ask for and
 // template braces in a value are errors, worded for the person filling the
@@ -74,7 +85,11 @@ type Request struct {
 func (p Preset) Build(values map[string]string) (Request, error) {
 	for k := range values {
 		if !slices.ContainsFunc(p.Fields, func(f Field) bool { return f.Key == k }) {
-			return Request{}, fmt.Errorf("%s has no field %q", p.Name, k)
+			return Request{}, &ValidationError{
+				Code:    "unknown_field",
+				Field:   k,
+				Message: fmt.Sprintf("%s has no field %q", p.Name, k),
+			}
 		}
 	}
 	v := map[string]string{}
@@ -87,13 +102,26 @@ func (p Preset) Build(values map[string]string) (Request, error) {
 			s = f.Default
 		}
 		if s == "" && !f.Optional {
-			return Request{}, fmt.Errorf("%s is needed", f.Label)
+			return Request{}, &ValidationError{
+				Code:    "field_needed",
+				Field:   f.Key,
+				Message: fmt.Sprintf("%s is needed", f.Label),
+			}
 		}
 		if len(f.Choices) > 0 && s != "" && !slices.Contains(f.Choices, s) {
-			return Request{}, fmt.Errorf("%s is one of %s", f.Label, strings.Join(f.Choices, ", "))
+			return Request{}, &ValidationError{
+				Code:    "field_one_of",
+				Field:   f.Key,
+				Choices: slices.Clone(f.Choices),
+				Message: fmt.Sprintf("%s is one of %s", f.Label, strings.Join(f.Choices, ", ")),
+			}
 		}
 		if !f.Multiline && !f.allowTemplate && (strings.Contains(s, "{{") || strings.Contains(s, "}}")) {
-			return Request{}, fmt.Errorf("%s cannot hold {{ or }}", f.Label)
+			return Request{}, &ValidationError{
+				Code:    "field_no_template",
+				Field:   f.Key,
+				Message: fmt.Sprintf("%s cannot hold {{ or }}", f.Label),
+			}
 		}
 		v[f.Key] = s
 	}
@@ -219,7 +247,11 @@ var All = []Preset{
 		// The Bot API's sendMessage takes chat_id and text as JSON.
 		build: func(v map[string]string) (Request, error) {
 			if strings.ContainsAny(v["token"], "/ ?#") {
-				return Request{}, fmt.Errorf("Bot token is the one BotFather gave, as 123456:ABC…")
+				return Request{}, &ValidationError{
+					Code:    "telegram_token",
+					Field:   "token",
+					Message: "Bot token is the one BotFather gave, as 123456:ABC…",
+				}
 			}
 			body := jsonTemplateBody(
 				jsonField{"chat_id", v["chat"]},
@@ -275,7 +307,11 @@ var All = []Preset{
 			if sec := v["section"]; sec != "" {
 				for i := 0; i < len(sec); i++ {
 					if sec[i] < '0' || sec[i] > '9' {
-						return Request{}, fmt.Errorf("Library section ID must be digits only")
+						return Request{}, &ValidationError{
+							Code:    "plex_section_digits",
+							Field:   "section",
+							Message: "Library section ID must be digits only",
+						}
 					}
 				}
 				path = "/library/sections/" + sec + "/refresh"
@@ -292,7 +328,11 @@ var All = []Preset{
 		// Authorization header's MediaBrowser scheme.
 		build: func(v map[string]string) (Request, error) {
 			if strings.ContainsAny(v["key"], `"\`) {
-				return Request{}, fmt.Errorf("API key is the one Jellyfin's dashboard shows, letters and digits")
+				return Request{}, &ValidationError{
+					Code:    "jellyfin_key",
+					Field:   "key",
+					Message: "API key is the one Jellyfin's dashboard shows, letters and digits",
+				}
 			}
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/Library/Refresh"),
 				Headers: map[string]string{"Authorization": `MediaBrowser Token="` + v["key"] + `"`}}, nil
@@ -346,7 +386,11 @@ var All = []Preset{
 			if line := v["header"]; line != "" {
 				name, value, ok := strings.Cut(line, ":")
 				if !ok || strings.TrimSpace(name) == "" {
-					return Request{}, fmt.Errorf("Header is Name: value")
+					return Request{}, &ValidationError{
+						Code:    "header_format",
+						Field:   "header",
+						Message: "Header is Name: value",
+					}
 				}
 				h[strings.TrimSpace(name)] = strings.TrimSpace(value)
 			}
@@ -355,7 +399,11 @@ var All = []Preset{
 			if v["method"] == http.MethodGet {
 				body = ""
 				if secret != "" {
-					return Request{}, fmt.Errorf("Signing secret cannot be used with GET requests")
+					return Request{}, &ValidationError{
+						Code:    "secret_with_get",
+						Field:   "secret",
+						Message: "Signing secret cannot be used with GET requests",
+					}
 				}
 			}
 			return Request{Method: v["method"], URL: v["url"], Headers: h, Body: body, Secret: secret}, nil

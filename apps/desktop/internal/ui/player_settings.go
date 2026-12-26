@@ -189,7 +189,7 @@ func (a *App) playerOutputSettings() {
 		settingsRow(locales.PlayerTransition(), locales.PlayerTransitionHelp, func() {
 			options := []settingsChoice{{"0", locales.PlayerGapless()}}
 			for _, n := range []string{"3", "6", "9"} {
-				options = append(options, settingsChoice{n, locales.PlayerCrossfade() + " · " + n + " s"})
+				options = append(options, settingsChoice{n, locales.PlayerCrossfadeOption(n)})
 			}
 			a.playbackChoice("transition", locales.PlayerTransition(), strconv.Itoa(prefs.CrossfadeSeconds), options,
 				func(s *mode.Settings, v string) { s.CrossfadeSeconds, _ = strconv.Atoi(v) })

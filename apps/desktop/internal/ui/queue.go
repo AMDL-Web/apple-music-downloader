@@ -2206,9 +2206,12 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 }
 
 func rowSubtitle(j *store.Job) string {
-	parts := []string{j.By()}
-	if j.By() != j.Type {
-		parts = append(parts, locales.MediaKind(j.Kind()))
+	var parts []string
+	if j.ArtistName != "" || j.CuratorName != "" {
+		parts = append(parts, j.By())
+	}
+	if kind := locales.MediaKind(j.Kind()); kind != "" {
+		parts = append(parts, kind)
 	}
 	if j.Status == domain.JobCompleted && j.FinishedAt != nil {
 		parts = append(parts, locales.QueueFinishedAt(format.Clock(*j.FinishedAt)))

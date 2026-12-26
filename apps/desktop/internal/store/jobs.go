@@ -196,7 +196,7 @@ func AlbumKind(title string) (kind, name string) {
 	return "Album", title
 }
 
-// By is the job's artist, curator or, failing both, its type.
+// By is the job's artist, curator or, failing both, its localized media kind.
 func (j *Job) By() string {
 	switch {
 	case j.ArtistName != "":
@@ -204,7 +204,7 @@ func (j *Job) By() string {
 	case j.CuratorName != "":
 		return j.CuratorName
 	}
-	return j.Type
+	return locales.MediaKind(j.Kind())
 }
 
 // hasAllItems reports whether j.Items holds the job's complete track list.

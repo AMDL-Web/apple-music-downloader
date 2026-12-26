@@ -316,17 +316,7 @@ func decodeCloudBitmap(raw []byte) *ui.Bitmap {
 }
 
 func cloudAccountLabel(acc client.Account) string {
-	name := strings.TrimSpace(acc.Name)
-	if region := strings.ToUpper(strings.TrimSpace(acc.Region)); region != "" {
-		if name != "" {
-			name += " · "
-		}
-		name += region
-	}
-	if name == "" {
-		return acc.ID
-	}
-	return name
+	return accountLabel(acc)
 }
 
 func (a *App) canOpenCloud() bool {

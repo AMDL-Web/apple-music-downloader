@@ -305,14 +305,12 @@ func waitNoticeTooltip(n *domain.WaitNotice, now time.Time) string {
 
 // outcomeCountsBar builds a counter-only AlbumBar preserving completed,
 // skipped, failed and cancelled colors in outcome order. A job that failed
-// before listing any tracks renders a full failed bar.
+// before listing any tracks keeps an empty progress track (no misleading 100%
+// full red bar when 0 tracks were processed).
 func outcomeCountsBar(completed, skipped, failed, cancelled, total int, failedJob bool, al progress.Album) progress.Album {
 	if total <= 0 {
 		if failedJob {
-			return progress.Album{
-				Total: 1, Lit: 1, Failed: 1, Done: 1, Live: 1,
-				Runs: []progress.Run{{Status: domain.ItemFailed, Share: 1}},
-			}
+			return progress.Album{Failed: 1}
 		}
 		return al
 	}
@@ -835,7 +833,7 @@ func stageCellFn(itemFn func() *domain.JobItem, accent func() s.Color, bar *ui.A
 }
 
 func trackSub(it *domain.JobItem) string {
-	q := strings.ToLower(format.Quality(it.Codec, it.BitDepth, it.SampleRate, it.Bitrate))
+	q := format.Quality(it.Codec, it.BitDepth, it.SampleRate, it.Bitrate)
 	// A queued track's wait is said by its state column (stateLabel).
 	switch {
 	case it.Attempt > 1 && it.MaxAttempts > 0 && it.Status != domain.ItemCompleted:
