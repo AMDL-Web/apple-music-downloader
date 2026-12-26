@@ -110,17 +110,17 @@ export const DESKTOP_UI_PKG = './apps/desktop/internal/ui';
 
 // Balanced 4-way RE2-safe disjoint partition for `apps/desktop/internal/ui`.
 // Kept identical across verify-changed.mjs, test-ui-split.sh, and cover-ui.sh.
-// Shards 1-2 are pure CPU (`TestGPUDiffSettings*` + pure-CPU TransitionGate /
-// Settings{Narrow,Wheel,Nav,Scroll} / Rule / RemoteWrapper vs other
+// Shards 1-2 are pure CPU (`TestGPUDiffSettings*` + pure-CPU
+// Settings{Narrow,Wheel,Scroll} / Rule / RemoteWrapper vs other
 // `TestGPUDiff*`); Shards 3-4 split the remaining GPU + CPU tests so only 2
 // processes touch the hardware GPU. Shard 4 skips the exact union of Shards
 // 1-3 so every top-level test, subtest, Example*, and Fuzz* seed runs exactly
 // once while preserving Go's native test cache.
 export const DESKTOP_UI_TEST_SHARDS = Object.freeze([
-  Object.freeze({ name: 'ui-1', flag: '-run', pattern: '^Test(GPUDiffSettings|TransitionGate|Settings(Narrow|Wheel|Nav|Scroll)|Rule|RemoteWrapper)' }),
+  Object.freeze({ name: 'ui-1', flag: '-run', pattern: '^Test(GPUDiffSettings|Settings(Narrow|Wheel|Scroll)|Rule|RemoteWrapper)' }),
   Object.freeze({ name: 'ui-2', flag: '-run', pattern: '^TestGPUDiff[^S]' }),
   Object.freeze({ name: 'ui-3', flag: '-run', pattern: '^Test(GPUVisual|[A-FH-N])' }),
-  Object.freeze({ name: 'ui-4', flag: '-skip', pattern: '^Test(GPUDiffSettings|TransitionGate|Settings(Narrow|Wheel|Nav|Scroll)|Rule|RemoteWrapper|GPUDiff[^S]|GPUVisual|[A-FH-N])' }),
+  Object.freeze({ name: 'ui-4', flag: '-skip', pattern: '^Test(GPUDiffSettings|Settings(Narrow|Wheel|Scroll)|Rule|RemoteWrapper|GPUDiff[^S]|GPUVisual|[A-FH-N])' }),
 ]);
 
 // Plan `go test` invocations for `pkgs`, sharding `apps/desktop/internal/ui`
