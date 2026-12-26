@@ -136,22 +136,28 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 					_ = a.sig.appRuntime.Get()
 					return a.revealDir(curJob())
 				}, func(dir string) {
-					openDetails := func() {
-						a.openingFrom(heroFrom(curJob()))
-						a.OpenJob(jobID)
+					openDetails := func(src ui.Element) func() {
+						return func() {
+							a.rememberDetailReturn(src, src.FocusVisible())
+							a.openingFrom(heroFrom(curJob()))
+							a.OpenJob(jobID)
+						}
 					}
 					if dir == "" {
-						b := ui.ButtonBase().Style(
+						var b ui.Element
+						b = ui.ButtonBase().Style(
 							s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(hcLive.title.Get), s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
-						).OnClick(openDetails)
+						)
+						b.OnClick(openDetails(b))
 						b.Children(func() {
 							ui.Text(locales.ActionDetails()).Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(hcLive.ink.Get), s.SingleLine(true))
 						})
 						return
 					}
-					button(buttonOnArt, locales.ActionDetails(), nil).OnClick(openDetails)
+					detBtn := button(buttonOnArt, locales.ActionDetails(), nil)
+					detBtn.OnClick(openDetails(detBtn))
 					b := ui.ButtonBase().Style(
 						s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
 						s.Align(s.Center), s.Justify(s.Center),

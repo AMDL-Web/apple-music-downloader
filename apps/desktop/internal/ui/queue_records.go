@@ -116,6 +116,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 	})
 	a.paintRowHover(row, adaptiveInk.Track.Alpha(0.5), nil)
 	row.OnClick(func() {
+		a.rememberDetailReturn(row, row.FocusVisible())
 		r := curRecord()
 		a.showDetails(r, nil, from)
 	})

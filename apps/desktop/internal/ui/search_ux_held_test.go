@@ -116,7 +116,7 @@ func TestSearchUXHeldSuggestionsSuppressAndGracefulDegrade(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyDown)
 	tt.Advance(200 * time.Millisecond)
-	if !a.gridFocus.Focused() || a.searchSel == "" {
-		t.Fatalf("Down did not enter results grid when no distinct suggestions exist: grid=%v sel=%q", a.gridFocus.Focused(), a.searchSel)
+	if !a.resultsGridFocused() || a.searchSel == "" {
+		t.Fatalf("Down did not enter results grid when no distinct suggestions exist: grid=%v sel=%q", a.resultsGridFocused(), a.searchSel)
 	}
 }

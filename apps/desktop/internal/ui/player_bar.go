@@ -72,7 +72,18 @@ func (a *App) playerSlot(gap ui.Element) {
 		return
 	}
 	ui.Show(p.active, func() {
-		ui.Column().Key("player-mini").OnShortcut(0, ui.KeySpace, p.space).Style(s.Padding(0, 0, 8, 0), a.fadePresence()).Children(func() {
+		c := ui.Current()
+		miniCol := ui.Column().Key("player-mini").OnShortcut(0, ui.KeySpace, p.space).Style(s.Padding(0, 0, 8, 0), a.fadePresence())
+		ui.OnCleanup(func() {
+			if miniCol.Valid() && miniCol.FocusWithin() {
+				c.Post(func() {
+					if !c.Root().FocusWithin() {
+						a.focusAdjacentSidebar(true)
+					}
+				})
+			}
+		})
+		miniCol.Children(func() {
 			card := miniCard().Style(s.Padding(8, 6, 6, 6))
 			card.Children(func() {
 				ui.Show(func() bool { return p.Current().IsVideo }, func() {
@@ -111,8 +122,13 @@ func (a *App) playerSlot(gap ui.Element) {
 				ui.Row().Style(s.Align(s.Start), s.PaddingStart(3), s.Gap(2)).Group().Children(func() {
 					a.playerIdentity(38, true)
 					// Center the full close target on the title line, above Queue.
-					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
-						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)), s.When(a.isTouch, s.Opacity(.82)))
+					var stopBtn ui.Element
+					stopBtn = playerButton("stop", locales.PlayerStop(), icCross, func() {
+						if stopBtn.Focused() || (miniCol.Valid() && miniCol.FocusWithin()) {
+							a.focusAdjacentSidebar(stopBtn.FocusVisible())
+						}
+						p.Send("stop", 0)
+					}).Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)), s.When(a.isTouch, s.Opacity(.82)))
 				})
 				miniPopoverOpen := ui.NewSignal(false)
 				prevOnPress := p.onMiniSeekPress

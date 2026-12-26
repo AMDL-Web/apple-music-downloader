@@ -203,23 +203,6 @@ func (a *App) searchStage(width, bottom func() float32) {
 	)
 	a.artistFlightQ(stage)
 	stage.Children(func() {
-		grid := ui.Box().Key("grid-focus").Style(
-			style.Position(style.Absolute), style.Top(0), style.Left(0),
-			style.Width(0), style.Height(0),
-		).TabStop(false).FocusRing(false).Ref(&a.gridFocus)
-		a.bindGridKeys(grid)
-		grid.OnFocusLeave(func() {
-			a.searchKeyed = false
-			a.syncSearchSel()
-		})
-		ui.Effect(func() {
-			_ = a.sig.gridFocusReq.Get()
-			if a.focusGrid && a.gridFocus.Valid() {
-				a.focusGrid = false
-				a.gridFocus.Focus()
-			}
-		})
-
 		ui.Show(func() bool {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
@@ -241,6 +224,12 @@ func (a *App) searchStage(width, bottom func() float32) {
 					a.resultsBody(width)
 				})
 			}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
+			layer.OnFocusLeave(func() {
+				if a.searchKeyed && !a.focusGrid && !a.resultsGridFocused() {
+					a.searchKeyed = false
+					a.syncSearchSel()
+				}
+			})
 			a.styleArtistResults(layer)
 		})
 
@@ -265,6 +254,12 @@ func (a *App) searchStage(width, bottom func() float32) {
 					a.artistBody(width)
 				})
 			}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
+			layer.OnFocusLeave(func() {
+				if a.searchKeyed && !a.focusGrid && !a.resultsGridFocused() {
+					a.searchKeyed = false
+					a.syncSearchSel()
+				}
+			})
 			a.styleArtistView(layer)
 		})
 
@@ -1927,11 +1922,96 @@ func (a *App) chosenHit(hits []client.SearchHit) *client.SearchHit {
 	return nil
 }
 
+func searchHitRegKey(inArtistLayer bool, hk string) string {
+	if inArtistLayer {
+		return "artist:" + hk
+	}
+	return "results:" + hk
+}
+
+func (a *App) registerSearchHitEl(inArtistLayer bool, hk string, el ui.Element) {
+	if a.searchHitEls == nil {
+		a.searchHitEls = map[string]ui.Element{}
+	}
+	rk := searchHitRegKey(inArtistLayer, hk)
+	a.searchHitEls[rk] = el
+	ui.OnCleanup(func() {
+		if cur, ok := a.searchHitEls[rk]; ok && cur == el {
+			delete(a.searchHitEls, rk)
+		}
+	})
+}
+
+func (a *App) searchHitEl(inArtistLayer bool, hk string) (ui.Element, bool) {
+	if hk == "" || a.searchHitEls == nil {
+		return ui.Element{}, false
+	}
+	el, ok := a.searchHitEls[searchHitRegKey(inArtistLayer, hk)]
+	return el, ok && el.Valid()
+}
+
+// resultsGridFocused reports whether any mounted result card in the active
+// search or artist results layer currently holds real keyboard focus.
+func (a *App) resultsGridFocused() bool {
+	if a.Store == nil {
+		return false
+	}
+	inArtist := a.Store.Search.Artist.ID != ""
+	if el, ok := a.searchHitEl(inArtist, a.searchSel); ok && el.Focused() {
+		return true
+	}
+	prefix := "results:"
+	if inArtist {
+		prefix = "artist:"
+	}
+	for k, el := range a.searchHitEls {
+		if strings.HasPrefix(k, prefix) && el.Valid() && el.Focused() {
+			return true
+		}
+	}
+	return false
+}
+
+// computeRovingHitKey returns the single HitKey that owns TabStop(true) in the
+// active results grid: the current searchSel while shown, else the first shown hit.
+func (a *App) computeRovingHitKey() string {
+	if a.Store == nil {
+		return ""
+	}
+	hits := a.Store.Search.ShownHits()
+	if len(hits) == 0 {
+		return ""
+	}
+	if a.searchSel != "" && a.chosenHit(hits) != nil {
+		return a.searchSel
+	}
+	return store.HitKey(hits[0])
+}
+
+// hitAnnouncement formats a concise localized screen-reader announcement for a
+// keyboard-navigated search result card.
+func (a *App) hitAnnouncement(h client.SearchHit) string {
+	name := hitName(h)
+	if name == "" {
+		name = h.Name
+	}
+	var sub string
+	if h.Type == "song" {
+		sub = a.songLine(h)
+	} else {
+		sub = a.tileLine(h)
+	}
+	if sub != "" {
+		return name + ", " + sub
+	}
+	return name
+}
+
 // keyedRing reports whether the hit the keys chose shows its ring: only
-// while the results grid itself holds keyboard focus and no artist flight
+// while the results grid card itself holds keyboard focus and no artist flight
 // is in progress, so at most one focus ring is ever shown.
 func (a *App) keyedRing() bool {
-	return a.sig.searchKeyed.Get() && !a.artistFly.moving && a.gridFocus.Valid() && a.gridFocus.Focused()
+	return a.sig.searchKeyed.Get() && !a.artistFly.moving
 }
 
 // requestFieldFocus moves keyboard focus to home's search field and clears
@@ -1946,8 +2026,9 @@ func (a *App) requestFieldFocus() {
 	a.Sync()
 }
 
-// requestGridFocus moves keyboard focus into the results grid browsing
-// anchor so only the chosen result card shows a focus ring.
+// requestGridFocus moves real keyboard focus directly onto the active result
+// card (or defers until its virtualized row mounts via ui.List.Keep) so screen
+// readers track the card and only the chosen result card shows a focus ring.
 func (a *App) requestGridFocus() {
 	a.focusGrid = true
 	a.focusField = false
@@ -1956,10 +2037,11 @@ func (a *App) requestGridFocus() {
 	a.tabsKeyed = false
 	a.backKeyed = false
 	a.syncSearchSel()
-	if a.gridFocus.Valid() {
+	inArtist := a.Store != nil && a.Store.Search.Artist.ID != ""
+	if el, ok := a.searchHitEl(inArtist, a.searchSel); ok {
 		a.focusGrid = false
-		if !a.gridFocus.Focused() {
-			a.gridFocus.Focus()
+		if !el.Focused() || !el.FocusVisible() {
+			el.Focus(ui.FocusOptions{FocusVisible: true, PreventScroll: true})
 		}
 		return
 	}
@@ -1971,6 +2053,7 @@ func (a *App) requestGridFocus() {
 func (a *App) enterTabs() {
 	a.searchSel = ""
 	a.searchKeyed = false
+	a.searchColAnchorSet = false
 	a.focusTabs = true
 	a.tabsKeyed = true
 	a.focusField = false
@@ -1985,6 +2068,7 @@ func (a *App) enterTabs() {
 func (a *App) enterArtistBack() {
 	a.searchSel = ""
 	a.searchKeyed = false
+	a.searchColAnchorSet = false
 	a.focusArtistBack = true
 	a.backKeyed = true
 	a.focusField = false
@@ -2018,11 +2102,18 @@ func (a *App) enterResults(keepChosen bool) bool {
 	if len(hits) == 0 {
 		return false
 	}
-	if !keepChosen || a.chosenHit(hits) == nil {
-		a.searchSel = store.HitKey(hits[0])
+	a.searchColAnchorSet = false
+	var picked client.SearchHit
+	if keepChosen {
+		if ch := a.chosenHit(hits); ch != nil {
+			picked = *ch
+		} else {
+			picked = hits[0]
+		}
+	} else {
+		picked = hits[0]
 	}
-	a.searchReveal, a.searchKeyed = true, true
-	a.requestGridFocus()
+	a.selectHit(picked)
 	return true
 }
 
@@ -2109,22 +2200,24 @@ func (a *App) searchSections() []searchSection {
 	return out
 }
 
-// mapGridCol projects column col in a fromCols-wide grid onto the
-// horizontally aligned column in a toCols-wide grid.
-func mapGridCol(col, fromCols, toCols int) int {
-	if fromCols <= 1 || toCols <= 1 {
+// mapGridColAnchor projects a normalized horizontal column anchor in [0, 1)
+// onto the matching column in a toCols-wide grid.
+func mapGridColAnchor(anchor float64, toCols int) int {
+	if toCols <= 1 {
 		return 0
 	}
-	if fromCols == toCols {
-		return min(max(col, 0), toCols-1)
-	}
-	return min(((2*col+1)*toCols)/(2*fromCols), toCols-1)
+	return min(max(int(anchor*float64(toCols)), 0), toCols-1)
 }
 
 func (a *App) selectHit(h client.SearchHit) {
 	a.searchSel = store.HitKey(h)
 	a.searchReveal, a.searchKeyed = true, true
 	a.requestGridFocus()
+	if c := a.uiCtx(); c != nil {
+		if msg := a.hitAnnouncement(h); msg != "" {
+			c.Announce(msg)
+		}
+	}
 }
 
 // moveHitX steps horizontally through shown results in reading order.
@@ -2136,6 +2229,7 @@ func (a *App) moveHitX(dx int) {
 	if len(hits) == 0 {
 		return
 	}
+	a.searchColAnchorSet = false
 	i := -1
 	for j := range hits {
 		if store.HitKey(hits[j]) == a.searchSel {
@@ -2155,8 +2249,9 @@ func (a *App) moveHitX(dx int) {
 }
 
 // moveHitY steps vertically by the rendered grid's column count, crossing
-// between stacked overview groups with aligned columns and moving up from
-// the first row into the top group tabs (or the artist view's Results button).
+// between stacked overview groups with a preserved horizontal proportion anchor
+// so moving e.g. 5-col Albums -> 3-col Songs -> 5-col Albums restores the
+// original column instead of drifting back to column 0.
 func (a *App) moveHitY(dy int) {
 	if a.searchHitsStale() {
 		return
@@ -2186,6 +2281,7 @@ func (a *App) moveHitY(dy int) {
 		}
 	}
 	if secIdx < 0 {
+		a.searchColAnchorSet = false
 		if dy > 0 {
 			a.selectHit(sections[0].items[0])
 			return
@@ -2204,12 +2300,19 @@ func (a *App) moveHitY(dy int) {
 	if dy > 0 {
 		if row+1 < rows {
 			nextIdx := min((row+1)*sec.cols+col, len(sec.items)-1)
+			if nextIdx%sec.cols != col {
+				a.searchColAnchorSet = false
+			}
 			a.selectHit(sec.items[nextIdx])
 			return
 		}
 		if secIdx+1 < len(sections) {
+			if !a.searchColAnchorSet {
+				a.searchColAnchor = (float64(col) + 0.5) / float64(sec.cols)
+				a.searchColAnchorSet = true
+			}
 			next := sections[secIdx+1]
-			targetCol := mapGridCol(col, sec.cols, next.cols)
+			targetCol := mapGridColAnchor(a.searchColAnchor, next.cols)
 			rowLen := min(next.cols, len(next.items))
 			a.selectHit(next.items[min(targetCol, rowLen-1)])
 			return
@@ -2222,11 +2325,15 @@ func (a *App) moveHitY(dy int) {
 		return
 	}
 	if secIdx > 0 {
+		if !a.searchColAnchorSet {
+			a.searchColAnchor = (float64(col) + 0.5) / float64(sec.cols)
+			a.searchColAnchorSet = true
+		}
 		prev := sections[secIdx-1]
 		prevLastRow := (len(prev.items) - 1) / prev.cols
 		rowStart := prevLastRow * prev.cols
 		rowLen := len(prev.items) - rowStart
-		targetCol := mapGridCol(col, sec.cols, prev.cols)
+		targetCol := mapGridColAnchor(a.searchColAnchor, prev.cols)
 		a.selectHit(prev.items[rowStart+min(targetCol, rowLen-1)])
 		return
 	}
@@ -2246,6 +2353,7 @@ func (a *App) jumpHit(last bool) {
 	if len(hits) == 0 {
 		return
 	}
+	a.searchColAnchorSet = false
 	if last {
 		a.selectHit(hits[len(hits)-1])
 		return
@@ -2253,17 +2361,34 @@ func (a *App) jumpHit(last bool) {
 	a.selectHit(hits[0])
 }
 
-// bindGridKeys attaches 2D grid navigation shortcuts to the results grid
-// focus anchor so they only run while browsing results, never competing
-// with text inputs, group tabs, region selects, or popover menus.
-func (a *App) bindGridKeys(grid ui.Element) {
-	grid.OnShortcut(0, ui.KeyDown, func() { a.moveHitY(1) })
-	grid.OnShortcut(0, ui.KeyUp, func() { a.moveHitY(-1) })
-	grid.OnShortcut(0, ui.KeyRight, func() { a.moveHitX(1) })
-	grid.OnShortcut(0, ui.KeyLeft, func() { a.moveHitX(-1) })
-	grid.OnShortcut(0, ui.KeyHome, func() { a.jumpHit(false) })
-	grid.OnShortcut(0, ui.KeyEnd, func() { a.jumpHit(true) })
-	grid.OnShortcut(0, ui.KeyEnter, a.actOnHit)
+// bindGridKeys attaches 2D grid navigation to each result card's primary
+// focusable button so arrow keys, Home/End, and Enter run directly on real
+// focused cards without competing with text inputs, tabs, or popups.
+func (a *App) bindGridKeys(el ui.Element) {
+	el.OnKey(func(k ui.KeyEvent) bool {
+		if k.Mods != 0 {
+			return false
+		}
+		switch k.Key {
+		case ui.KeyDown:
+			a.moveHitY(1)
+		case ui.KeyUp:
+			a.moveHitY(-1)
+		case ui.KeyRight:
+			a.moveHitX(1)
+		case ui.KeyLeft:
+			a.moveHitX(-1)
+		case ui.KeyHome:
+			a.jumpHit(false)
+		case ui.KeyEnd:
+			a.jumpHit(true)
+		case ui.KeyEnter:
+			a.actOnHit()
+		default:
+			return false
+		}
+		return true
+	})
 }
 
 // searchKeys are the search's window keys: layered Escape unwind from
@@ -2328,10 +2453,12 @@ func (a *App) actOnHit() {
 		a.Sync()
 		return
 	case "album", "playlist":
+		a.rememberSearchDetailReturn(store.HitKey(*h), s.Search.Artist.ID != "", true)
 		a.openingFrom("hit:" + store.HitKey(*h))
 		a.OpenAlbum(*h)
 		return
 	case "music-video":
+		a.rememberSearchDetailReturn(store.HitKey(*h), s.Search.Artist.ID != "", true)
 		a.actOnVideo(*h)
 		return
 	}

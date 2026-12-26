@@ -2041,6 +2041,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 		place(row)
 	}
 	row.OnClick(func() {
+		a.rememberDetailReturn(row, row.FocusVisible())
 		a.openingFrom("row:" + jobID)
 		a.OpenJob(jobID)
 	})

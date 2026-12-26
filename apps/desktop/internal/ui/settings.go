@@ -139,7 +139,10 @@ type settingsForm struct {
 	syncGuideOpen    *ui.Signal[bool]
 	followTick       *ui.Signal[uint64]
 	secEls           map[string]ui.Element
+	secHeads         map[string]ui.Element
 	secSizes         map[string]ui.Reader[ui.Size]
+	focusSection     string
+	focusSectionKey  bool
 }
 
 func (f *settingsForm) ensureSignals() {
@@ -169,6 +172,9 @@ func (f *settingsForm) ensureSignals() {
 	}
 	if f.secEls == nil {
 		f.secEls = map[string]ui.Element{}
+	}
+	if f.secHeads == nil {
+		f.secHeads = map[string]ui.Element{}
 	}
 	if f.secSizes == nil {
 		f.secSizes = map[string]ui.Reader[ui.Size]{}
@@ -946,7 +952,7 @@ func (a *App) settingsNavigation(available func() bool) {
 	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
 		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
 		ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			nav := ui.ScrollView().Key("settings-nav").Style(
+			nav := ui.ScrollView().Key("settings-nav").Role(ui.RoleNavigation).Label(locales.NavSettings()).FocusGroup(ui.Vertical).Style(
 				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 			).TrackScroll(navSt)
 			a.bindScrollbar(nav)
@@ -1222,7 +1228,22 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 	sec.Children(func() {
 		ui.Row().Style(style.Height(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
 			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
-			display(p.label(), 20).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
+			head := display(p.label(), 20).Role(ui.RoleHeading).Level(1).TabStop(false).Style(style.SingleLine(true))
+			f.secHeads[p.id] = head
+			ui.OnCleanup(func() {
+				if cur, ok := f.secHeads[p.id]; ok && cur == head {
+					delete(f.secHeads, p.id)
+				}
+			})
+			if f.focusSection == p.id && f.focusSectionKey {
+				f.focusSection = ""
+				f.focusSectionKey = false
+				ui.AfterFrame(func() {
+					if head.Valid() {
+						head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+					}
+				})
+			}
 			if p.id == "connection" && !a.BrowserConsole && a.BrowserDemo == nil {
 				ui.Show(func() bool {
 					_ = a.sig.appRuntime.Get()
@@ -1473,6 +1494,12 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 		}
 	})
 	it.OnClick(func() {
+		keyed := it.FocusVisible()
+		if !keyed {
+			if c := a.uiCtx(); c != nil && c.FocusTakesText() {
+				c.Blur()
+			}
+		}
 		f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff = p.id, p.id, true, -1, false, 0
 		f.pageSig.Set(p.id)
 		if st := a.scrolls["settings"]; st != nil {
@@ -1493,6 +1520,24 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 				if math.Abs(float64(target-st.Y())) <= .5 && !st.Scrolling() {
 					f.pinY, f.pinMax, f.pinPending = target, limit, false
 				}
+			}
+		}
+		if keyed {
+			if head, ok := f.secHeads[p.id]; ok && head.Valid() {
+				f.focusSection = ""
+				f.focusSectionKey = false
+				if c := a.uiCtx(); c != nil {
+					c.Post(func() {
+						if head.Valid() {
+							head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						}
+					})
+				} else {
+					head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+				}
+			} else {
+				f.focusSection = p.id
+				f.focusSectionKey = true
 			}
 		}
 	})
