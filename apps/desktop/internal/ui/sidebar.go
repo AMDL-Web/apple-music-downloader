@@ -46,13 +46,23 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 		style.Width(sidebarWidth), style.Grow(1),
 	)
 	shell.Children(func() {
-		// Paint the sidebar background on a dedicated static sibling layer
-		// behind interactive/animated content so 30fps StageBar/AlbumBar
-		// progress ticks or nav hovers never dirty a full-sidebar offscreen
-		// FBO or repaint sibling sidebar items.
-		bg := ui.Box().PassThrough(true).Style(
+		// Keep the wallpaper shader off the animated controls. For ordinary
+		// themes paint the background and border together on the column so
+		// their shared edge is blended only once.
+		if !isDrawer {
+			bg := ui.Box().PassThrough(true).Style(
+				style.Position(style.Absolute),
+				style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+			)
+			a.glassTintSurface(bg, func() style.Color {
+				return a.effectiveSidebarBg(c, a.activeThemeDef(), a.isDark(c))
+			})
+		}
+		col := ui.Column().Style(
 			style.Position(style.Absolute),
 			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+			style.Padding(0, 10, 12, 10),
+			style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
 			style.Dynamic(func() style.Attr {
 				_ = a.sig.revThemes.Get()
 				_ = a.sig.revThemeDraft.Get()
@@ -85,17 +95,6 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 				}
 				return style.Attr{}
 			}),
-		)
-		if !isDrawer {
-			a.glassTintSurface(bg, func() style.Color {
-				return a.effectiveSidebarBg(c, a.activeThemeDef(), a.isDark(c))
-			})
-		}
-		col := ui.Column().Style(
-			style.Position(style.Absolute),
-			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-			style.Padding(0, 10, 12, 10),
-			style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
 		)
 		col.Children(func() {
 			// The band of the traffic lights and the sidebar button
