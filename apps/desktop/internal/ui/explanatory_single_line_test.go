@@ -617,17 +617,22 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("devices-reauth", locales.AccountDevicesReauthRequired(), 508, 12.5, 1.45)
 
 			for name, txt := range map[string]string{
-				"queue-delete":          locales.QueueDeleteBody(),
-				"queue-clear-queue":     locales.QueueClearQueueBody(),
-				"queue-clear-history":   locales.QueueClearHistoryBody(),
-				"artist-confirm-excl":   locales.ArtistConfirmAllBodyExcluding(),
-				"artist-confirm-all":    locales.ArtistConfirmAllBodyAll(),
-				"artist-confirm-albums": locales.ArtistConfirmAlbumsBody(),
-				"artist-confirm-single": locales.ArtistConfirmSinglesBody(),
-				"artist-confirm-live":   locales.ArtistConfirmLiveBody(),
-				"artist-confirm-comp":   locales.ArtistConfirmCompilationsBody(),
-				"artist-confirm-appear": locales.ArtistConfirmAppearsOnBody(),
-				"artist-confirm-mv":     locales.ArtistConfirmMusicVideosBody(),
+				"queue-delete":              locales.QueueDeleteBody(),
+				"queue-clear-queue":         locales.QueueClearQueueBody(),
+				"queue-clear-history":       locales.QueueClearHistoryBody(),
+				"download-overwrite-one":    locales.DownloadSheetOverwriteOne(),
+				"download-overwrite-many":   locales.DownloadSheetOverwriteMany(12),
+				"download-checking-files":   locales.DownloadSheetCheckingFiles(),
+				"download-check-failed":     locales.DownloadSheetCheckFailed(),
+				"download-quality-conflict": locales.DownloadSheetQualityConflict(locales.QualityDolbyAtmos()),
+				"artist-confirm-excl":       locales.ArtistConfirmAllBodyExcluding(),
+				"artist-confirm-all":        locales.ArtistConfirmAllBodyAll(),
+				"artist-confirm-albums":     locales.ArtistConfirmAlbumsBody(),
+				"artist-confirm-single":     locales.ArtistConfirmSinglesBody(),
+				"artist-confirm-live":       locales.ArtistConfirmLiveBody(),
+				"artist-confirm-comp":       locales.ArtistConfirmCompilationsBody(),
+				"artist-confirm-appear":     locales.ArtistConfirmAppearsOnBody(),
+				"artist-confirm-mv":         locales.ArtistConfirmMusicVideosBody(),
 			} {
 				assertOneLineInBox(name, txt, 408, 12.5, 1.45)
 			}

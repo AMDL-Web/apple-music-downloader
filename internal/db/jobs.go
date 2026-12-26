@@ -593,9 +593,10 @@ func queryJobsPage(ctx context.Context, tx *sql.Tx, filter JobListFilter, where 
 	case JobListSortUpdatedAt:
 		orderBy = "j.updated_at " + orderDir
 	case JobListSortQueueOrder:
-		// Only a queued job's queue_order orders anything; the others keep
-		// their last value, so they follow the queue in insertion order.
+		// Queued jobs sort in exact worker claim order (priority, queue_order)
+		// ahead of non-queued rows; non-queued rows keep insertion order.
 		orderBy = "CASE WHEN j.status = '" + string(domain.JobQueued) + "' THEN 0 ELSE 1 END, " +
+			"CASE WHEN j.status = '" + string(domain.JobQueued) + "' THEN j.priority END " + orderDir + ", " +
 			"CASE WHEN j.status = '" + string(domain.JobQueued) + "' THEN j.queue_order END " + orderDir
 	}
 	listArgs := make([]any, 0, len(args)+2)
@@ -777,7 +778,7 @@ func (s *Store) ListRecoverableJobs(ctx context.Context) ([]domain.Job, error) {
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.status IN (?,?)
-		ORDER BY CASE WHEN j.status = ? THEN 0 ELSE 1 END, j.queue_order ASC, j.rowid ASC`,
+		ORDER BY CASE WHEN j.status = ? THEN 0 ELSE 1 END, j.priority ASC, j.queue_order ASC, j.rowid ASC`,
 		string(domain.JobQueued), string(domain.JobRunning), string(domain.JobRunning))
 	if err != nil {
 		return nil, err

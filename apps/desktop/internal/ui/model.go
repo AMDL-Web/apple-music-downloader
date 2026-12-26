@@ -380,7 +380,9 @@ type App struct {
 	pageKey          string
 	albumSeen        string
 	openedByJob      bool
+	albumCatalogOnly bool
 	fromLibraryAlbum bool
+	openRowSeq       uint64
 	copiedURL        string
 	copiedAt         time.Time
 	// fly is the album page's way in and out.
@@ -1125,6 +1127,7 @@ func (a *App) navScreen() Screen {
 func (a *App) Back() {
 	a.cancelPendingRouteJob()
 	a.cancelSettingsWarm()
+	a.albumCatalogOnly = false
 	entry, hasEntry := a.popNavEntry()
 	if !hasEntry {
 		entry = navEntry{kind: navEntryScreen, screen: ScreenQueue}

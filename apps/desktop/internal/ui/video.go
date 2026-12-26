@@ -39,7 +39,7 @@ func (a *App) videoDuration(r *store.Record, j *store.Job) string {
 // The selected tier can change during fallback. Advertise only the saved
 // slot's label, never the preference, an event message or the file name.
 func videoFile(r *store.Record, j *store.Job) domain.VideoFileSpec {
-	if j != nil && j.Status != domain.JobCompleted {
+	if j != nil && (j.PreviewOnly || j.Status != domain.JobCompleted) {
 		return domain.VideoFileSpec{}
 	}
 	if r != nil {

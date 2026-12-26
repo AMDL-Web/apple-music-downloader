@@ -314,7 +314,7 @@ func (a *App) pageTracks(accent func() style.Color) {
 			return trackPaneKey{state: "ready", id: p.ID, gen: gen}
 		case len(items) > 0:
 			return trackPaneKey{state: "items", id: j.ID, gen: gen}
-		case p.ID != "" && p.Status == store.SearchFailed && j == nil:
+		case p.ID != "" && p.Status == store.SearchFailed && (j == nil || j.RecordOnly):
 			return trackPaneKey{state: "failed", id: p.ID, gen: gen}
 		default:
 			return trackPaneKey{state: "skeleton", id: p.ID, gen: gen}
@@ -1232,7 +1232,7 @@ func (a *App) pageTracksMobile(accent func() style.Color) {
 			return trackPaneKey{state: "ready", id: p.ID}
 		case len(items) > 0:
 			return trackPaneKey{state: "items", id: j.ID}
-		case p.ID != "" && p.Status == store.SearchFailed && j == nil:
+		case p.ID != "" && p.Status == store.SearchFailed && (j == nil || j.RecordOnly):
 			return trackPaneKey{state: "failed", id: p.ID}
 		default:
 			return trackPaneKey{state: "skeleton", id: p.ID}

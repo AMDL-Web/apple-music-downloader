@@ -38,6 +38,7 @@ type navEntry struct {
 	from             store.PageSource
 	detailID         string
 	openedByJob      bool
+	albumCatalogOnly bool
 	fromLibraryAlbum bool
 	pageKey          string
 	title            string
@@ -119,6 +120,7 @@ func (a *App) captureCurrentNavEntry() navEntry {
 			from:             from,
 			detailID:         detailID,
 			openedByJob:      a.openedByJob,
+			albumCatalogOnly: a.albumCatalogOnly,
 			fromLibraryAlbum: a.fromLibraryAlbum,
 			pageKey:          a.pageKey,
 			title:            title,
@@ -335,6 +337,7 @@ func (a *App) restoreAlbumEntry(e navEntry) {
 		return
 	}
 	a.openedByJob = e.openedByJob
+	a.albumCatalogOnly = e.albumCatalogOnly
 	a.fromLibraryAlbum = e.fromLibraryAlbum
 
 	albumY := max(e.scroll.albumListY, e.scroll.albumY)
@@ -356,7 +359,7 @@ func (a *App) restoreAlbumEntry(e navEntry) {
 		}
 		ref = domain.ResourceRef{Kind: store.PageKind(hit), ID: hit.ID}
 		s.OpenAlbumFrom(hit, e.from)
-		if !e.openedByJob && detailID == "" {
+		if !e.openedByJob && !e.albumCatalogOnly && detailID == "" {
 			job := s.AlbumJob(ref.Kind, ref.ID)
 			if j := s.Job(job); j != nil {
 				hit := a.albumPageHit(&s.Search.Album)

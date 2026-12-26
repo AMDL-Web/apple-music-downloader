@@ -52,6 +52,8 @@
   "actionReload": "Reload",
   "actionReloading": "Reloading…",
   "actionOpenAgain": "Open again",
+  "actionOpenAlbum": "Open album",
+  "actionOpenPlaylist": "Open playlist",
   "actionRevealFinder": "Reveal in Finder",
   "actionShowExplorer": "Show in Explorer",
   "actionShowFolder": "Show in folder",
@@ -962,6 +964,27 @@
   "downloadSheetMissingTracks": "Missing tracks",
   "downloadSheetAllTracks": "All tracks",
   "downloadSheetReplacesFiles": "Replaces the downloaded files.",
+  "downloadSheetOverwriteOne": "Will overwrite 1 existing local file.",
+  "downloadSheetOverwriteMany": "Will overwrite {count} existing local files.",
+  "@downloadSheetOverwriteMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "downloadSheetMoreFiles": "+{count} more",
+  "@downloadSheetMoreFiles": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "downloadSheetFormatChange": "Format",
+  "downloadSheetCheckingFiles": "Checking existing files…",
+  "downloadSheetCheckFailed": "Could not check existing files.",
+  "downloadSheetQualityConflict": "{codec} is already downloaded as another quality.",
   "queueTabAll": "All",
   "queueTabActive": "Active · {count}",
   "@queueTabActive": {
@@ -989,6 +1012,7 @@
   },
   "queueNewestFirst": "Newest first",
   "queueEarlier": "Earlier",
+  "queueSectionPaused": "Paused",
   "queueWaitingForWorker": "waiting for a worker",
   "queueFailedCount": "{count} failed",
   "@queueFailedCount": {
@@ -1060,6 +1084,10 @@
       }
     }
   },
+  "queueFocusHero": "Show in top card",
+  "queueFocusHeroActive": "Shown in top card",
+  "queueHeroPrev": "Previous active download",
+  "queueHeroNext": "Next active download",
   "queueOrderHintMac": "Drag it, or press Option-Up or Option-Down, to change when it runs.",
   "queueOrderHintOther": "Drag it, or press Alt+Up or Alt+Down, to change when it runs.",
   "queueOrderActive": "Active",

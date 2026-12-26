@@ -36,6 +36,7 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 	prevScreen := a.Screen
 	origin := a.captureCurrentNavEntry()
 	a.openedByJob = false
+	a.albumCatalogOnly = false
 	a.fromLibraryAlbum = false
 	ref := domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}
 	s.OpenAlbumFrom(h, from)
@@ -69,6 +70,30 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 	a.pushWithOrigin(ScreenAlbum, origin, recordOrigin)
 }
 
+// OpenAlbumCatalog switches from an open job detail page to the associated
+// album or playlist catalog view without auto-binding an existing download run
+// until a new active download starts.
+func (a *App) OpenAlbumCatalog(h client.SearchHit) {
+	if a.SetupBlocksNavigation() {
+		return
+	}
+	s := a.Store
+	a.openedByJob = false
+	a.albumCatalogOnly = true
+	a.fromLibraryAlbum = false
+	ref := domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}
+	s.CloseDetail()
+	s.OpenAlbum(h)
+	a.albumSeen = s.AlbumJob(ref.Kind, ref.ID)
+	a.pageKey = a.pageIdentityKey(ref, "")
+	if a.Screen != ScreenAlbum {
+		a.openPage(ref, "")
+		a.push(ScreenAlbum)
+		return
+	}
+	a.Sync()
+}
+
 // OpenJob shows the page of the record run id is a run of: an album's or a
 // playlist's with its songs, else the run's own page. Back returns to the
 // screen it was opened from.
@@ -80,6 +105,7 @@ func (a *App) OpenJob(id string) {
 	prevScreen := a.Screen
 	origin := a.captureCurrentNavEntry()
 	a.openedByJob = true
+	a.albumCatalogOnly = false
 	a.fromLibraryAlbum = false
 	j := s.Job(id)
 	h, album := s.JobAlbum(j)
@@ -179,6 +205,9 @@ func (a *App) followAlbumJob() {
 	p := &s.Search.Album
 	if p.ID == "" {
 		if j := s.Detail(); j.IsMusicVideo() && j.ResourceID != "" {
+			if j.PreviewOnly && !j.PreviewPromoting {
+				return
+			}
 			if id := s.AlbumJob(domain.ResourceMusicVideo, j.ResourceID); id != a.albumSeen {
 				next := s.Job(id)
 				if id == "" || next != nil {
@@ -205,7 +234,14 @@ func (a *App) followAlbumJob() {
 	if id := s.AlbumJob(p.Kind(), p.ID); id != a.albumSeen {
 		a.albumSeen = id
 		if id != "" {
-			s.OpenDetail(id)
+			if a.albumCatalogOnly {
+				if next := s.Job(id); next != nil && !next.Status.IsTerminal() {
+					a.albumCatalogOnly = false
+					s.OpenDetail(id)
+				}
+			} else {
+				s.OpenDetail(id)
+			}
 		}
 	}
 }
@@ -1913,11 +1949,13 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		show         bool
 		live         bool
 		phone        bool
+		openedByJob  bool
 		pageID       string
 		hitURL       string
 		hitName      string
 		jobID        string
 		jobStatus    domain.JobStatus
+		previewOnly  bool
 		accountIssue store.AccountIssueKind
 		accountName  string
 		hasRes       bool
@@ -1956,19 +1994,21 @@ func (a *App) titleActionsBar(liveFn func() bool) {
 		since, starting := s.Search.Starting[store.HitKey(h)]
 		wait := (p.ID != "" || (j != nil && j.IsMusicVideo())) && a.waited(starting, since)
 		ak := actionsKey{
-			show:    true,
-			live:    live,
-			phone:   a.isPhone(),
-			pageID:  p.ID,
-			hitURL:  h.URL,
-			hitName: h.Name,
-			link:    link,
-			copied:  copied,
-			wait:    wait,
+			show:        true,
+			live:        live,
+			phone:       a.isPhone(),
+			openedByJob: a.openedByJob,
+			pageID:      p.ID,
+			hitURL:      h.URL,
+			hitName:     h.Name,
+			link:        link,
+			copied:      copied,
+			wait:        wait,
 		}
 		if j != nil {
 			ak.jobID = j.ID
 			ak.jobStatus = j.Status
+			ak.previewOnly = j.PreviewOnly
 			if j.Status == domain.JobFailed {
 				ak.accountIssue, ak.accountName = store.ClassifyJobAccountIssue(j)
 			}
@@ -2260,9 +2300,10 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[her
 		issue, acctName = store.ClassifyJobAccountIssue(j)
 	}
 	hasRetryZip := j != nil && j.Status == domain.JobCompleted && a.BrowserFiles != nil && a.BrowserFiles.RetryZip != nil && a.BrowserFiles.RetryZip(j.ID) != nil
+	hasOpenCollection := a.openedByJob && j != nil && p.ID != "" && !standaloneMV
 	hasDelete := j != nil && j.Status.IsTerminal()
 
-	if link != "" || canCancel || canAgain || hasReveal || issue != store.AccountIssueNone || hasRetryZip || hasDelete {
+	if link != "" || canCancel || canAgain || hasReveal || hasOpenCollection || issue != store.AccountIssueNone || hasRetryZip || hasDelete {
 		var more ui.Element
 		if standaloneMV {
 			more = videoTheaterTopBtn("", icMore, false)
@@ -2274,6 +2315,15 @@ func (a *App) pageActionsMobile(p *store.AlbumPage, j *store.Job, _ *ui.Memo[her
 		more.PopoverMenuButton(func(m *ui.Menu) {
 			if !live {
 				return
+			}
+			if hasOpenCollection {
+				openLbl := locales.ActionOpenAlbum()
+				if p.Kind() == domain.ResourcePlaylist {
+					openLbl = locales.ActionOpenPlaylist()
+				}
+				m.Item(openLbl).OnClick(func() {
+					a.OpenAlbumCatalog(a.albumPageHit(&s.Search.Album))
+				})
 			}
 			if canCancel {
 				m.Item(cancelWord(j)).OnClick(func() {

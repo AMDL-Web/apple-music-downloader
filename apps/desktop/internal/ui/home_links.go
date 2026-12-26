@@ -565,6 +565,17 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 		if lk.ID != "" && a.Store.Held(l) {
 			return func() { a.openVideoJob(lk.ID, "", a.Store.ResourceFor(lk)) }
 		}
+		if lk.ID != "" {
+			hit := client.SearchHit{
+				Type: "music-video", ID: lk.ID, Name: lk.Title, ArtistName: lk.ArtistName,
+				ArtistID: cmp.Or(lk.ArtistID, ampapi.ArtistIDFromURL(lk.ArtistURL)),
+				URL:      l.URL, ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
+				ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
+				ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
+				DurationMS: lk.DurationMS, ContentRating: lk.ContentRating, Resource: lk.Resource,
+			}
+			return func() { a.openVideoPreview(hit) }
+		}
 	case "album", "playlist":
 		if lk.ID == "" {
 			return nil
