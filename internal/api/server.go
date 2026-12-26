@@ -162,6 +162,11 @@ type Server struct {
 	// streams is cancelled by EndStreams; every SSE loop also watches it.
 	streams    context.Context
 	endStreams context.CancelFunc
+	// appleSyncWatch* deduplicates background SSE invalidation watchers for
+	// active Apple Music library sync passes.
+	appleSyncWatchMu  sync.Mutex
+	appleSyncWatchers map[string]string
+	appleSyncWatchWG  sync.WaitGroup
 	// pendingUnlimitedInit tracks a newly added remote wrapper whose
 	// max_requests_per_second was left at the legacy default (5) so the first
 	// ready /status reporting tier="unlimited" can initialize it to 0 once.
@@ -228,15 +233,16 @@ func New(deps Deps) (*Server, error) {
 		runtimePressure: deps.RuntimePressure,
 		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, fontPack: deps.FontPack, hooks: deps.Hooks, rules: deps.Rules,
-		restart:         deps.Restart,
-		upgrades:        deps.Upgrades,
-		player:          deps.Player,
-		themes:          deps.Themes,
-		drm:             deps.DRM,
-		storageProbeSem: make(chan struct{}, 1),
-		mediaCDNOpt:     newMediaCDNOptimizer(),
-		mediaCDNAuto:    newMediaCDNAuto(),
-		artistCache:     newDiscographyCache(),
+		restart:           deps.Restart,
+		upgrades:          deps.Upgrades,
+		player:            deps.Player,
+		themes:            deps.Themes,
+		drm:               deps.DRM,
+		storageProbeSem:   make(chan struct{}, 1),
+		mediaCDNOpt:       newMediaCDNOptimizer(),
+		mediaCDNAuto:      newMediaCDNAuto(),
+		artistCache:       newDiscographyCache(),
+		appleSyncWatchers: make(map[string]string),
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
 	// logging.buffer_size is a restart key, so the snapshot read here is the

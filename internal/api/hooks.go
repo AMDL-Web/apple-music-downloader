@@ -11,6 +11,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/hookpreset"
 	"amdl/internal/hooks"
+	"amdl/internal/logging"
 )
 
 // HooksService manages the hooks master switch, SQLite webhook entries, and
@@ -189,7 +190,9 @@ func (s *Server) testHook(w http.ResponseWriter, r *http.Request) {
 	err := ed.Test(r.Context(), name)
 	var fileErr *hooks.FileError
 	switch {
-	case errors.Is(err, hooks.ErrNotFound), errors.Is(err, hooks.ErrReadOnly), errors.As(err, &fileErr):
+	case errors.Is(err, hooks.ErrReadOnly):
+		s.writeExecTestRefused(w, ed, name)
+	case errors.Is(err, hooks.ErrNotFound), errors.As(err, &fileErr):
 		writeHookError(w, name, err)
 	case err != nil:
 		writeJSON(w, http.StatusOK, map[string]any{"succeeded": false, "error": err.Error()})
@@ -248,7 +251,9 @@ func (s *Server) replayHook(w http.ResponseWriter, r *http.Request) {
 	err = ed.Replay(r.Context(), name, payload)
 	var fileErr *hooks.FileError
 	switch {
-	case errors.Is(err, hooks.ErrNotFound), errors.Is(err, hooks.ErrReadOnly), errors.As(err, &fileErr):
+	case errors.Is(err, hooks.ErrReadOnly):
+		s.writeExecTestRefused(w, ed, name)
+	case errors.Is(err, hooks.ErrNotFound), errors.As(err, &fileErr):
 		writeHookError(w, name, err)
 	case err != nil:
 		writeJSON(w, http.StatusOK, map[string]any{"succeeded": false, "error": err.Error()})
@@ -267,11 +272,36 @@ func (s *Server) reloadHooks(w http.ResponseWriter, r *http.Request) {
 	}
 	listing, err := ed.ReloadExec(r.Context())
 	if err != nil {
+		logErr := err
+		var fileErr *hooks.FileError
+		if errors.As(err, &fileErr) && fileErr.Raw != nil {
+			logErr = fileErr.Raw
+		}
+		logging.FromContext(r.Context(), s.logger).Error("hooks.yaml reload failed", "error", logErr)
 		writeHookError(w, "", err)
 		return
 	}
 	s.invalidate(domain.StateHooks)
 	writeJSON(w, http.StatusOK, listing)
+}
+
+func (s *Server) writeExecTestRefused(w http.ResponseWriter, ed HooksService, name string) {
+	details := map[string]any{
+		"type":   "exec",
+		"reason": "remote_exec_disabled",
+	}
+	if inspector, ok := ed.(interface {
+		InspectExec(name string) (hooks.ExecDiagnostic, bool)
+	}); ok {
+		if diag, found := inspector.InspectExec(name); found {
+			details["enabled"] = diag.Enabled
+			details["events"] = diag.Events
+			details["executable_found"] = diag.ExecutableFound
+		}
+	}
+	writeErrorDetails(w, http.StatusConflict, CodeHookReadOnly,
+		name+" is a command hook; remote execution over the HTTP API is disabled for security — edit hooks.yaml and test on the server host",
+		details)
 }
 
 func hookName(w http.ResponseWriter, r *http.Request) (string, bool) {

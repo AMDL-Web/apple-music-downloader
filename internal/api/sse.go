@@ -54,6 +54,7 @@ func (s *Server) EndStreams() {
 	if s.endStreams != nil {
 		s.endStreams()
 	}
+	s.appleSyncWatchWG.Wait()
 }
 
 // streamContext is r's context, also cancelled by EndStreams. A Server built

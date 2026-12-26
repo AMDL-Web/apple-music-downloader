@@ -288,3 +288,59 @@ func TestUpdateAccountEnabled(t *testing.T) {
 		t.Fatalf("re-enabled enabled = %v, want true", got)
 	}
 }
+
+func TestUpdateAccountDisableAndReenableRestoresMediaUserToken(t *testing.T) {
+	t.Parallel()
+	fake := &fakeWrapperService{statusResult: wrapper.Status{
+		Ready: true, Listed: true, LoginSupported: true,
+		Instances: []wrapper.Instance{{ID: "us-id", Region: "us", Name: "u@icloud.com", Ready: true}},
+	}}
+	tokens := usertoken.New()
+	t.Cleanup(tokens.Close)
+	tokens.UseNative(usertoken.NativeSource{Fetch: func(_ context.Context, id string, _ bool) (wrapper.TokenReply, error) {
+		return wrapper.TokenReply{MusicToken: strings.Repeat("W", 96) + id[:2] + "zz"}, nil
+	}})
+	server := newServer(t, Deps{Wrapper: fake, Tokens: tokens})
+	if _, err := server.store.SyncAccounts(context.Background(), db.AccountDiscovery{
+		Seen: []db.SeenAccount{{ID: "us-id", Name: "u@icloud.com", Region: "us"}}, Complete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Push active account into tokens provider as accounts.Service does on sync.
+	tokens.SetAccounts([]usertoken.Account{{ID: "us-id", Region: "us", Active: true}})
+	handler := server.Routes()
+
+	// Warm initial token via GET /media-user-token.
+	src := decodeBody(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts/us-id/media-user-token", "").Body.Bytes())
+	if src["source"] != "wrapper" {
+		t.Fatalf("initial source = %v, want wrapper", src)
+	}
+
+	// Disable account -> media_user_token.source becomes "none".
+	dis := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/us-id", `{"enabled":false}`)
+	if dis.Code != http.StatusOK {
+		t.Fatalf("disable = %d %s", dis.Code, dis.Body)
+	}
+	disTok, _ := decodeBody(t, dis.Body.Bytes())["media_user_token"].(map[string]any)
+	if disTok == nil || disTok["source"] != "none" {
+		t.Fatalf("disabled media_user_token = %v, want source=none", disTok)
+	}
+
+	// Re-enable account -> PATCH response immediately carries media_user_token.source == "wrapper",
+	// and subsequent GET /accounts retains it (no disappearance until manual sync).
+	en := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/us-id", `{"enabled":true}`)
+	if en.Code != http.StatusOK {
+		t.Fatalf("re-enable = %d %s", en.Code, en.Body)
+	}
+	enTok, _ := decodeBody(t, en.Body.Bytes())["media_user_token"].(map[string]any)
+	if enTok == nil || enTok["source"] != "wrapper" {
+		t.Fatalf("re-enabled PATCH media_user_token = %v, want source=wrapper", enTok)
+	}
+
+	list := decodeBody(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts", "").Body.Bytes())["accounts"].([]any)
+	first := list[0].(map[string]any)
+	listTok, _ := first["media_user_token"].(map[string]any)
+	if listTok == nil || listTok["source"] != "wrapper" {
+		t.Fatalf("GET /accounts after re-enable media_user_token = %v, want source=wrapper", listTok)
+	}
+}

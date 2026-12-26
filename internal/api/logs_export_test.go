@@ -307,3 +307,44 @@ func TestDiagnosticSummaryDereferencesStorageBytes(t *testing.T) {
 		t.Fatalf("system.json storage mismatch: %+v", sysDoc.Storage)
 	}
 }
+
+func TestDiagnosticSummaryIncludesHookFailures(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srv := newServer(t, Deps{})
+	now := time.Now().UTC()
+	if err := srv.store.CreateJob(ctx, domain.Job{
+		ID: "job_hk_diag", Input: "album|us|1", Type: "album", Status: domain.JobCompleted,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.store.AddEvent(ctx, domain.Event{
+		JobID: "job_hk_diag", Type: domain.EventHookFailed, Phase: "broken-webhook",
+		Message: "unexpected status 500", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := srv.buildDiagnosticZip(ctx, nil, "")
+	if err != nil {
+		t.Fatalf("buildDiagnosticZip: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := zr.Open("summary.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := string(b)
+	if !strings.Contains(summary, "broken-webhook") || !strings.Contains(summary, "unexpected status 500") {
+		t.Fatalf("summary.txt missing recent hook failure diagnostics:\n%s", summary)
+	}
+}

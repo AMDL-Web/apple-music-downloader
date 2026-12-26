@@ -210,8 +210,23 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
+	if s.tokens != nil && req.Enabled != nil && *req.Enabled && a.Enabled && a.State == domain.AccountActive && !a.Locked {
+		warmCtx, cancel := context.WithTimeout(r.Context(), accountEnableTokenWait)
+		token := s.tokens.AccountContext(warmCtx, s.currentConfig(), a.ID)
+		cancel()
+		if warmCtx.Err() == nil {
+			writeJSON(w, http.StatusOK, accountResponse{
+				Account:        a,
+				Default:        a.Position == 0 && a.Enabled,
+				MediaUserToken: s.describeToken(token),
+			})
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, s.accountResponse(a))
 }
+
+const accountEnableTokenWait = 3 * time.Second
 
 // deleteAccount answers DELETE /accounts/{account_id}: it logs the account
 // out of the wrapper and drops its library-sync anchor, Apple library cache

@@ -228,6 +228,17 @@ func (p *Provider) RefreshAccount(id string) {
 	}
 }
 
+// WarmAccount triggers a non-blocking native media-user-token lookup for an
+// active account whose in-memory slot is cold (such as right after re-enabling
+// an account), so subsequent account snapshots retain media_user_token without
+// requiring a manual sync.
+func (p *Provider) WarmAccount(id string) {
+	if p == nil {
+		return
+	}
+	_, _ = p.fetchNative(context.Background(), id, false)
+}
+
 // RefreshSoon starts new login generations after a global reconfiguration.
 func (p *Provider) RefreshSoon() {
 	if p == nil {

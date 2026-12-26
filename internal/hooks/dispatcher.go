@@ -577,7 +577,7 @@ func (d *Dispatcher) executeBatch(batch *debounceBatch) {
 			return
 		}
 		d.mu.Unlock()
-		d.logger.Warn("debounced hook dropped: hook queue saturated", "hook", batch.entry.Name, "hook_event", batch.sourceEvent, "coalesced_count", batch.coalescedCount)
+		d.logger.Error("debounced hook dropped: hook queue saturated", "hook", batch.entry.Name, "hook_event", batch.sourceEvent, "coalesced_count", batch.coalescedCount)
 		d.wg.Done()
 		return
 	}
@@ -609,7 +609,7 @@ func (d *Dispatcher) recordSaturated(entry Entry, payload Payload, recordJobID s
 		d.wg.Done()
 	}()
 	logger := d.logger.With("job_id", recordJobID, "hook", entry.Name, "hook_event", payload.Event)
-	logger.Warn("hook not run: execution queue saturated", "type", entry.Type)
+	logger.Error("hook not run: execution queue saturated", "type", entry.Type)
 	d.record(logger, entry, recordJobID, domain.EventHookFailed, "not run: hook queue saturated", mergeExtra(extra, map[string]any{"attempts": 0}))
 }
 
@@ -684,11 +684,16 @@ func (d *Dispatcher) execute(entry Entry, payload Payload, recordJobID string, e
 			return
 		}
 		lastErr = err
-		logger.Warn("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", err)
-		if attempt < maxAttempts && !d.waitRetry() {
-			lastErr = fmt.Errorf("%w (not retried: the backend is shutting down)", lastErr)
-			break
+		if attempt < maxAttempts {
+			logger.Warn("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", err)
+			if !d.waitRetry() {
+				lastErr = fmt.Errorf("%w (not retried: the backend is shutting down)", lastErr)
+				logger.Error("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", lastErr)
+				break
+			}
+			continue
 		}
+		logger.Error("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", err)
 	}
 	d.record(logger, entry, recordJobID, domain.EventHookFailed, lastErr.Error(), mergeExtra(extra, map[string]any{"attempts": attempt}))
 }

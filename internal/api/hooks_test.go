@@ -287,3 +287,33 @@ func TestAPresetBuildsTheWebhook(t *testing.T) {
 		assertErrorCode(t, requestJSON(t, routes, http.MethodPut, "/api/v1/hooks/new", c.body), c.status, c.code)
 	}
 }
+
+func TestExecHookTestReturnsClearSecurityReasonAndNonSecretDiagnostics(t *testing.T) {
+	t.Parallel()
+	routes, _ := hooksServer(t)
+
+	rec := requestJSON(t, routes, http.MethodPost, "/api/v1/hooks/cleanup/test", "")
+	assertErrorCode(t, rec, http.StatusConflict, CodeHookReadOnly)
+	body := rec.Body.String()
+	// Must explain remote HTTP execution restriction rather than claiming only "edited in hooks.yaml".
+	if !strings.Contains(strings.ToLower(body), "remote") && !strings.Contains(strings.ToLower(body), "http api") {
+		t.Fatalf("exec test 409 message did not explain remote execution restriction: %s", body)
+	}
+	// Must NEVER leak the command line or secret args.
+	for _, secret := range []string{"secret-command", "--token", "abc"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("exec test response leaked secret %q: %s", secret, body)
+		}
+	}
+	var env struct {
+		Error struct {
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Error.Details["type"] != "exec" || env.Error.Details["reason"] != "remote_exec_disabled" || env.Error.Details["executable_found"] != false {
+		t.Fatalf("unexpected exec test diagnostics details = %+v", env.Error.Details)
+	}
+}

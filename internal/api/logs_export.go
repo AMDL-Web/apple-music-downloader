@@ -469,6 +469,30 @@ func (s *Server) buildDiagnosticSummary(ctx context.Context, sys systemInfo, ent
 		}
 		fmt.Fprintf(&b, "  - [%s] %s (%s): %s\n", f.UpdatedAt.UTC().Format("2006-01-02 15:04:05Z"), f.Title, f.ID, f.Error)
 	}
+	if s.store != nil {
+		if st, err := s.store.Stats(ctx, s.clock(), 7); err == nil {
+			var failedHooks []db.HookStats
+			for _, h := range st.Hooks {
+				if h.Failed > 0 {
+					failedHooks = append(failedHooks, h)
+				}
+			}
+			if len(failedHooks) > 0 {
+				fmt.Fprintf(&b, "\nRecent Hook Failures (7d): %d\n", len(failedHooks))
+				for _, h := range failedHooks {
+					at := "unknown"
+					if h.LastFailedAt != nil {
+						at = h.LastFailedAt.UTC().Format("2006-01-02 15:04:05Z")
+					}
+					errText := logging.SanitizeExportText(h.LastError, homeDir)
+					if errText == "" {
+						errText = "no error detail recorded"
+					}
+					fmt.Fprintf(&b, "  - [%s] %s (failed=%d succeeded=%d): %s\n", at, h.Name, h.Failed, h.Succeeded, errText)
+				}
+			}
+		}
+	}
 
 	fmt.Fprintf(&b, "\nLatest Warnings/Errors (%d):\n", len(recentErrs))
 	for i := len(recentErrs) - 1; i >= 0; i-- {

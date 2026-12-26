@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,5 +190,66 @@ func TestReloadHooksRouteAtomicity(t *testing.T) {
 	}
 	if len(after.Entries) != 1 || after.Entries[0].Name != "cmd-two" {
 		t.Fatalf("entries after failed reload = %+v, want preserved [cmd-two]", after.Entries)
+	}
+}
+
+type apiCaptureHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *apiCaptureHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *apiCaptureHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r.Clone())
+	h.mu.Unlock()
+	return nil
+}
+func (h *apiCaptureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *apiCaptureHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestReloadHooksLogsErrorAndReturnsActionableDiagnostics(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	hooksFile := filepath.Join(dir, "hooks.yaml")
+	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: cmd-ok\n    type: exec\n    events: [job_finished]\n    command: echo ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cap := &apiCaptureHandler{}
+	deps := fillDeps(t, Deps{Logger: slog.New(cap)})
+	initialExec, err := hooks.ReloadExecFile(hooksFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := hooks.MergeConfig(true, initialExec, nil)
+	d := hooks.NewDispatcher(cfg, nil, quietLogger)
+	ed := hooks.NewEditor(testDBHooksStore{s: deps.Store}, initialExec, d)
+	ed.SetHooksPath(hooksFile)
+	deps.Hooks = ed
+	deps.Manager.SetHooks(d)
+	h := newServer(t, deps).Routes()
+
+	// Write an unknown field to hooks.yaml and trigger reload.
+	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: cmd-bad\n    type: exec\n    events: [job_finished]\n    command: echo ok\n    bogus_option: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := requestJSON(t, h, http.MethodPost, "/api/v1/hooks/reload", "")
+	assertErrorCode(t, rec, http.StatusUnprocessableEntity, CodeInvalidHooksFile)
+	if !strings.Contains(rec.Body.String(), "bogus_option") {
+		t.Fatalf("reload response lost unknown field name: %s", rec.Body.String())
+	}
+
+	cap.mu.Lock()
+	loggedErr := false
+	for _, r := range cap.records {
+		if r.Level == slog.LevelError && strings.Contains(r.Message, "hooks.yaml reload failed") {
+			loggedErr = true
+			break
+		}
+	}
+	cap.mu.Unlock()
+	if !loggedErr {
+		t.Fatal("failed POST /api/v1/hooks/reload wrote no ERROR log entry to server logger")
 	}
 }

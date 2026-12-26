@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -224,5 +225,63 @@ entries:
 	}
 	if d.List().Entries[0].Name != "tag-v2" {
 		t.Fatalf("dispatcher mutated on missing file: %+v", d.List().Entries)
+	}
+}
+
+func TestReloadExecFilePreservesDiagnosticsAndChecksExecutable(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// 1. Unknown YAML field preserves line number and unknown field name without leaking values.
+	unknownPath := filepath.Join(dir, "unknown.yaml")
+	if err := os.WriteFile(unknownPath, []byte("entries:\n  - name: tagger\n    type: exec\n    events: [job_finished]\n    command: \"echo ok\"\n    bogus_key: \"super-secret-value\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ReloadExecFile(unknownPath)
+	var fileErr *FileError
+	if !errors.As(err, &fileErr) {
+		t.Fatalf("unknown field err = %v, want *FileError", err)
+	}
+	if !strings.Contains(fileErr.Error(), "bogus_key") || !strings.Contains(fileErr.Error(), "line 6") {
+		t.Fatalf("unknown field error lost location/field name: %q", fileErr.Error())
+	}
+	if strings.Contains(fileErr.Error(), "super-secret-value") {
+		t.Fatalf("unknown field error leaked secret value: %q", fileErr.Error())
+	}
+	if fileErr.Raw == nil {
+		t.Fatal("FileError.Raw is nil, want underlying parse error for server logging")
+	}
+
+	// 2. YAML syntax error preserves line info.
+	syntaxPath := filepath.Join(dir, "syntax.yaml")
+	if err := os.WriteFile(syntaxPath, []byte("entries:\n  - name: [broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ReloadExecFile(syntaxPath)
+	if !errors.As(err, &fileErr) || !strings.Contains(fileErr.Error(), "line ") {
+		t.Fatalf("syntax error = %v, want *FileError preserving line number", err)
+	}
+
+	// 3. Enabled exec hook referencing nonexistent binary is rejected with a clear message.
+	missingBinPath := filepath.Join(dir, "missing-bin.yaml")
+	if err := os.WriteFile(missingBinPath, []byte("entries:\n  - name: broken-exec\n    type: exec\n    events: [job_finished]\n    command: \"amdl-nonexistent-binary-99999 --token secret123\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ReloadExecFile(missingBinPath)
+	if !errors.As(err, &fileErr) || !strings.Contains(fileErr.Error(), "not found") || !strings.Contains(fileErr.Error(), "broken-exec") {
+		t.Fatalf("missing binary err = %v, want *FileError mentioning not found and hook name", err)
+	}
+	if strings.Contains(fileErr.Error(), "secret123") {
+		t.Fatalf("missing binary error leaked command args: %q", fileErr.Error())
+	}
+
+	// 4. Disabled exec hook referencing nonexistent binary is still allowed.
+	disabledBinPath := filepath.Join(dir, "disabled-bin.yaml")
+	if err := os.WriteFile(disabledBinPath, []byte("entries:\n  - name: disabled-exec\n    enabled: false\n    type: exec\n    events: [job_finished]\n    command: \"amdl-nonexistent-binary-99999\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ReloadExecFile(disabledBinPath)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("disabled exec with missing binary = (%+v, %v), want allowed", entries, err)
 	}
 }

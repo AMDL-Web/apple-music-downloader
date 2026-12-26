@@ -61,6 +61,7 @@ type HookStats struct {
 	Succeeded    int
 	Failed       int
 	LastFailedAt *time.Time
+	LastError    string
 }
 
 // statsDateLayout is the YYYY-MM-DD prefix of a formatTime timestamp.
@@ -246,7 +247,22 @@ func statsHooks(ctx context.Context, tx *sql.Tx, from, until string) ([]HookStat
 		hooks = append(hooks, h)
 		return nil
 	})
-	return hooks, err
+	if err != nil {
+		return nil, err
+	}
+	for i := range hooks {
+		if hooks[i].Failed == 0 {
+			continue
+		}
+		var msg string
+		if qerr := tx.QueryRowContext(ctx,
+			`SELECT message FROM run_events WHERE type = ? AND phase = ? AND created_at >= ? AND created_at < ? ORDER BY created_at DESC, id DESC LIMIT 1`,
+			failed, hooks[i].Name, from, until,
+		).Scan(&msg); qerr == nil {
+			hooks[i].LastError = msg
+		}
+	}
+	return hooks, nil
 }
 
 // scanRows calls scan for each row, then closes rows and returns the first

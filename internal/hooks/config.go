@@ -3,10 +3,14 @@ package hooks
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -199,43 +203,198 @@ func LoadConfig(path string) (Config, error) {
 // remain authoritative in SQLite.
 func ReloadExecFile(path string) ([]Entry, error) {
 	if strings.TrimSpace(path) == "" {
-		return nil, &FileError{Err: fmt.Errorf("no hooks.yaml path configured")}
+		err := fmt.Errorf("no hooks.yaml path configured")
+		return nil, &FileError{Err: err, Raw: err}
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, &FileError{Err: fmt.Errorf("hooks file not found")}
+			return nil, &FileError{Err: fmt.Errorf("hooks file not found"), Raw: err}
 		}
-		return nil, &FileError{Err: fmt.Errorf("could not read hooks file")}
+		return nil, &FileError{Err: fmt.Errorf("could not read hooks file"), Raw: err}
 	}
 	cfg, err := ParseConfig(raw)
 	if err != nil {
 		// Avoid echoing raw command lines or header secrets from YAML parse
-		// errors over the HTTP API.
-		return nil, &FileError{Err: sanitizeReloadError(err)}
+		// errors over the HTTP API while preserving line numbers and field names.
+		return nil, &FileError{Err: sanitizeReloadError(err), Raw: err}
 	}
 	execEntries, _ := SplitEntries(cfg)
+	for _, e := range execEntries {
+		if !e.IsEnabled() {
+			continue
+		}
+		if checkErr := checkExecCommandExecutable(e); checkErr != nil {
+			return nil, &FileError{Err: checkErr, Raw: checkErr}
+		}
+	}
 	return execEntries, nil
 }
 
+var yamlBacktickLiteralRe = regexp.MustCompile("`[^`]*`")
+
 func sanitizeReloadError(err error) error {
+	if err == nil {
+		return nil
+	}
 	msg := err.Error()
 	if strings.HasPrefix(msg, "removed hooks key(s)") {
 		return err
 	}
+	var typeErr *yaml.TypeError
+	if errors.As(err, &typeErr) && len(typeErr.Errors) > 0 {
+		parts := make([]string, 0, len(typeErr.Errors))
+		for _, line := range typeErr.Errors {
+			// Strip any backtick-quoted scalar values so secrets/tokens in
+			// hooks.yaml are never echoed while preserving line numbers and
+			// unknown field names.
+			clean := yamlBacktickLiteralRe.ReplaceAllString(strings.TrimSpace(line), "`<redacted>`")
+			if clean != "" {
+				parts = append(parts, clean)
+			}
+		}
+		if len(parts) > 0 {
+			return fmt.Errorf("yaml: %s", strings.Join(parts, "; "))
+		}
+	}
+	if strings.HasPrefix(msg, "yaml: line ") {
+		clean := yamlBacktickLiteralRe.ReplaceAllString(strings.TrimSpace(msg), "`<redacted>`")
+		return errors.New(clean)
+	}
 	if strings.HasPrefix(msg, "hooks.entries[") {
-		// Keep only the entry prefix and field name so raw URLs, templates,
-		// or secret values from hooks.yaml are never echoed over HTTP.
+		// Keep safe validation messages verbatim; redact sub-details only for
+		// fields that may carry URLs, secrets, or templates.
 		if idx := strings.Index(msg, "]: "); idx > 0 {
 			prefix := msg[:idx+3]
 			rest := msg[idx+3:]
-			if colon := strings.Index(rest, ":"); colon > 0 && colon < 32 {
-				return fmt.Errorf("%s%s is invalid (check server logs or hooks.yaml)", prefix, strings.TrimSpace(rest[:colon]))
+			if strings.HasPrefix(rest, "url:") || strings.HasPrefix(rest, "body:") || strings.HasPrefix(rest, "header ") {
+				field := strings.SplitN(rest, ":", 2)[0]
+				return fmt.Errorf("%s%s is invalid (check server logs or hooks.yaml)", prefix, strings.TrimSpace(field))
 			}
-			return fmt.Errorf("%sinvalid entry configuration (check server logs or hooks.yaml)", prefix)
+			return errors.New(msg)
 		}
 	}
 	return fmt.Errorf("invalid YAML syntax or unknown field in hooks.yaml")
+}
+
+// checkExecCommandExecutable checks whether the primary executable named by
+// an exec hook command exists on disk or on PATH. Shell builtins, expressions,
+// and variable expansions are allowed through because exec hooks run via a shell.
+func checkExecCommandExecutable(entry Entry) error {
+	tok := firstShellCommandToken(entry.Command)
+	if tok == "" || isShellBuiltinOrExpr(tok) {
+		return nil
+	}
+	if strings.ContainsAny(tok, `/\`) || filepath.IsAbs(tok) {
+		target := tok
+		if !filepath.IsAbs(target) && strings.TrimSpace(entry.Workdir) != "" {
+			target = filepath.Join(entry.Workdir, target)
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			return fmt.Errorf("hooks.entries[%q]: executable %q not found", entry.Name, filepath.Base(tok))
+		}
+		if info.IsDir() {
+			return fmt.Errorf("hooks.entries[%q]: executable %q is a directory", entry.Name, filepath.Base(tok))
+		}
+		return nil
+	}
+	if _, err := exec.LookPath(tok); err != nil {
+		return fmt.Errorf("hooks.entries[%q]: executable %q not found on PATH", entry.Name, tok)
+	}
+	return nil
+}
+
+// firstShellCommandToken extracts the first command token from a shell command
+// line, honoring single/double quotes and skipping leading KEY=VALUE env prefix
+// assignments.
+func firstShellCommandToken(cmd string) string {
+	s := strings.TrimSpace(cmd)
+	for len(s) > 0 {
+		tok, rest := nextShellToken(s)
+		if tok == "" {
+			return ""
+		}
+		if isEnvAssignment(tok) {
+			s = strings.TrimSpace(rest)
+			continue
+		}
+		return tok
+	}
+	return ""
+}
+
+func nextShellToken(s string) (string, string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	var b strings.Builder
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+				continue
+			}
+			if quote == '"' && c == '\\' && i+1 < len(s) {
+				i++
+				b.WriteByte(s[i])
+				continue
+			}
+			b.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case ' ', '\t', '\r', '\n':
+			return b.String(), s[i+1:]
+		case ';', '|', '&':
+			if b.Len() == 0 {
+				return string(c), s[i+1:]
+			}
+			return b.String(), s[i:]
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), ""
+}
+
+func isEnvAssignment(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	name := tok[:eq]
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if i == 0 && !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+		if !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isShellBuiltinOrExpr(tok string) bool {
+	if tok == "" {
+		return true
+	}
+	if strings.ContainsAny(tok, "$`(){}[]!*?;|&<>~") {
+		return true
+	}
+	switch strings.ToLower(tok) {
+	case ".", ":", "echo", "printf", "true", "false", "exit", "cd", "pwd", "test",
+		"set", "unset", "export", "read", "shift", "return", "eval", "exec", "command",
+		"type", "if", "for", "while", "until", "case", "time", "rem", "call":
+		return true
+	}
+	return false
 }
 
 // ParseConfig decodes and validates the contents of a hooks.yaml.

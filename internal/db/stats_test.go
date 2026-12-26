@@ -156,3 +156,38 @@ func TestStatsWindowQueriesUseTypeCreatedIndex(t *testing.T) {
 		}
 	}
 }
+
+func TestStatsPopulatesHookLastError(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	at := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if err := store.CreateJob(ctx, domain.Job{
+		ID: "job_h", Input: "album|us|1", Type: "album", Status: domain.JobCompleted,
+		CreatedAt: at("2026-10-27T00:00:00Z"), UpdatedAt: at("2026-10-27T00:00:00Z"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []domain.Event{
+		{JobID: "job_h", Type: domain.EventHookFailed, Phase: "notify", Message: "first timeout", CreatedAt: at("2026-10-27T08:00:00Z")},
+		{JobID: "job_h", Type: domain.EventHookFailed, Phase: "notify", Message: "unexpected status 500", CreatedAt: at("2026-10-28T07:00:00Z")},
+		{JobID: "job_h", Type: domain.EventHookSucceeded, Phase: "notify", Message: "ok", CreatedAt: at("2026-10-28T09:00:00Z")},
+	} {
+		if _, err := store.AddEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.Stats(ctx, at("2026-10-28T15:00:00Z"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Hooks) != 1 || got.Hooks[0].LastError != "unexpected status 500" {
+		t.Fatalf("Stats().Hooks = %+v, want LastError=%q", got.Hooks, "unexpected status 500")
+	}
+}

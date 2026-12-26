@@ -69,11 +69,57 @@ var (
 )
 
 // FileError is kept for API error-mapping compatibility when a hooks file on
-// disk fails to load.
-type FileError struct{ Err error }
+// disk fails to load. Raw holds the unsanitized underlying error for server
+// logging only and is never returned by Error().
+type FileError struct {
+	Err error
+	Raw error
+}
 
 func (e *FileError) Error() string { return "hooks.yaml does not load: " + e.Err.Error() }
 func (e *FileError) Unwrap() error { return e.Err }
+
+// ExecDiagnostic describes non-secret diagnostic status for a configured
+// read-only exec hook without exposing its raw command line or working directory.
+type ExecDiagnostic struct {
+	Name            string   `json:"name"`
+	Enabled         bool     `json:"enabled"`
+	Events          []string `json:"events"`
+	ExecutableFound bool     `json:"executable_found"`
+	ExecutableError string   `json:"executable_error,omitempty"`
+}
+
+// InspectExec returns non-secret readiness diagnostics for a read-only exec
+// entry by name, or false when no exec entry has that name.
+func (ed *Editor) InspectExec(name string) (ExecDiagnostic, bool) {
+	ed.mu.Lock()
+	var (
+		entry Entry
+		found bool
+	)
+	for _, e := range ed.execEntries {
+		if e.Name == name {
+			entry = e
+			found = true
+			break
+		}
+	}
+	ed.mu.Unlock()
+	if !found {
+		return ExecDiagnostic{}, false
+	}
+	diag := ExecDiagnostic{
+		Name:            entry.Name,
+		Enabled:         entry.IsEnabled(),
+		Events:          slices.Clone(entry.Events),
+		ExecutableFound: true,
+	}
+	if err := checkExecCommandExecutable(entry); err != nil {
+		diag.ExecutableFound = false
+		diag.ExecutableError = err.Error()
+	}
+	return diag, true
+}
 
 // InvalidError is a write whose result fails hook validation.
 type InvalidError struct{ Err error }
