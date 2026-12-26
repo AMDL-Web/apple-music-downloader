@@ -362,7 +362,11 @@ func (a *App) virtualGridList(
 		margin := tileNearExtraRows * ui.Untrack(rowH.Get)
 		near := el.InView(ui.InViewOptions{Margin: mygostyle.Edges{Top: margin, Bottom: margin}})
 		ui.Show(func() bool {
-			return near.Get() || item.Index() == selectedRowMemo.Get() || el.FocusWithin()
+			// InView is reported after layout. Search already renders its head
+			// and nearby rows outside this list. Give artist cards the same
+			// first-frame bounds and hit targets before InView can fire.
+			return (inArtistLayer && item.Index() <= tileNearExtraRows) ||
+				near.Get() || item.Index() == selectedRowMemo.Get() || el.FocusWithin()
 		}, func() { renderRow(r) })
 	}).RowHeight(ui.Untrack(rowH.Get)).RowStyle(mygostyle.Attr{})
 	if fixedHeight {
