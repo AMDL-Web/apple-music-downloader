@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"image"
-	"runtime"
 	"testing"
 	"time"
 
@@ -201,11 +200,9 @@ func TestLyricPrebakedBlurBakesOnceAndProgressesSmoothly(t *testing.T) {
 		}
 	})
 
-	// 5. On forced crisp CPU fallback, paintDepth degrades cleanly to crisp text
-	// with zero shader bakes.
-	prevCPU := lyricForceCPUFallbackForTest
-	lyricForceCPUFallbackForTest = true
-	t.Cleanup(func() { lyricForceCPUFallbackForTest = prevCPU })
+	// 5. On pure CPU software fallback (!paint.Accelerated()), paintDepth
+	// degrades cleanly to crisp text with zero shader bakes.
+	lyricForcePrebakedForTest = false
 	cpuRB := &lyricRowBlur{}
 	cpuTT := ui.NewTester(func() {
 		ui.Box().Style(s.Width(w), s.Height(h)).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -291,95 +288,5 @@ func TestLyricHoverTransitionHasNoBrightnessDipOrSnap(t *testing.T) {
 	}
 	if prevPeak < 250 {
 		t.Fatalf("expected full-white sharp glyph at sigma=0, got peak=%d", prevPeak)
-	}
-}
-
-// TestDesktopLyricsPrebakedBlurReleaseAnd60FPSCapping verifies that desktop
-// lyrics use the pre-baked Gaussian pyramid by default (zero per-frame blur
-// layers on inactive rows), release GPU canvases on cleanup, and pace active
-// syllable/halo animation via AnimationFrameRate(60) instead of uncapped
-// AnimationFrame.
-func TestDesktopLyricsPrebakedBlurReleaseAnd60FPSCapping(t *testing.T) {
-	ui.TakeTurn(t)
-	if lyricForcePrebakedForTest || lyricForceCPUFallbackForTest {
-		t.Fatalf("expected default desktop flags (force=%v cpu=%v)", lyricForcePrebakedForTest, lyricForceCPUFallbackForTest)
-	}
-
-	// 1. Default desktop paintDepth bakes once without needing test overrides,
-	// and release() drops all retained canvases cleanly. On js/wasm CPU Tester
-	// (!paint.Accelerated()), force prebaked shaders to verify release().
-	if runtime.GOOS == "js" {
-		prevForce := lyricForcePrebakedForTest
-		lyricForcePrebakedForTest = true
-		t.Cleanup(func() { lyricForcePrebakedForTest = prevForce })
-	}
-	line := listening.Line{
-		At:          0,
-		Text:        "Desktop prebaked Gaussian blur line",
-		Translation: "桌面端预烘焙高斯模糊行",
-	}
-	var face lyricFace
-	rb := &lyricRowBlur{}
-	tt := ui.NewTester(func() {
-		if face.layout == nil {
-			face = shapeLyric(line, 34, 480)
-		}
-		ui.Box().Style(s.Width(540), s.Height(140)).Draw(func(p *ui.Painter, r ui.Rect) {
-			rb.paintDepth(p, ui.Rect{X: 20, Y: 20, W: 480, H: face.layout.Height}, face, lyricMix{translation: 1}, 1.8, 0.75)
-		})
-	}, 540, 140)
-	defer tt.Close()
-	tt.Frame()
-	if rb.main.bakes != 1 || rb.extra.bakes != 1 {
-		t.Fatalf("expected desktop default prebaked bakes main=1 extra=1, got main=%d extra=%d", rb.main.bakes, rb.extra.bakes)
-	}
-	if rb.main.sharp == nil || rb.main.blur3 == nil || rb.extra.blur3 == nil {
-		t.Fatal("expected retained blur pyramid canvases after bake")
-	}
-	rb.release()
-	if rb.main.sharp != nil || rb.main.blur1 != nil || rb.main.blur2 != nil || rb.main.blur3 != nil ||
-		rb.extra.sharp != nil || rb.extra.blur1 != nil || rb.extra.blur2 != nil || rb.extra.blur3 != nil {
-		t.Fatal("release() did not clear all retained blur pyramid canvases")
-	}
-
-	// 2. Playing synced lyrics paces syllable/halo glow via AnimationFrameRate(60)
-	// (timer-paced on >60Hz displays, never uncapped display-rate AnimationFrame).
-	a, _ := newTestApp(remoteSettings())
-	a.NoMotion = false
-	a.PageMotion = true
-	p := NewPlayback()
-	a.Player = p
-	p.pane.Set(lyricsPane)
-	lines := []listening.Line{
-		{
-			At:   0,
-			Text: "Shining across the dusk sky",
-			Sung: true,
-			Words: []lyrics.Word{
-				{Text: "Shining ", Start: 0, End: time.Second},
-				{Text: "across ", Start: time.Second, End: 2 * time.Second},
-				{Text: "the dusk sky", Start: 2 * time.Second, End: 4 * time.Second},
-			},
-		},
-		{At: 4 * time.Second, Text: "Second verse waiting below"},
-	}
-	p.Update(listening.Status{ID: "pace-1", Playing: true, Position: 500 * time.Millisecond, Duration: time.Minute})
-	p.Lines.Set(lines)
-	ltt := ui.NewTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#101218"))).Children(func() {
-			a.syncedLyrics(ui.NewAnimated(1, ui.Animation{}), func() string { return "" })
-		})
-	}, 520, 640)
-	defer ltt.Close()
-	// Settle entry animations so only the active syllable/halo requests frames.
-	for range 25 {
-		ltt.Advance(25 * time.Millisecond)
-	}
-	ltt.Frame()
-	if ltt.FrameRequested() {
-		t.Fatal("synced lyrics syllable/halo requested uncapped AnimationFrame instead of AnimationFrameRate(60)")
-	}
-	if d, ok := ltt.NextTimer(); !ok || d > 25*time.Millisecond {
-		t.Fatalf("expected 60fps pacing timer during active lyric syllable, got ok=%v delay=%v", ok, d)
 	}
 }

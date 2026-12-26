@@ -149,6 +149,7 @@ func (a *App) lyricWait(c *ui.Context) func() float32 {
 	})
 	ui.Show(func() bool { return wait.Get() > 0 }, func() {
 		var skelVals *shader.Values
+		prebaked := usePrebakedLyricBlur()
 		skeleton := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 			ui.LiveOpacity(wait.Get)).Draw(func(paint *ui.Painter, r ui.Rect) {
 			if r.W < 50 || r.H < 50 {
@@ -165,10 +166,18 @@ func (a *App) lyricWait(c *ui.Context) func() float32 {
 				}
 				bar := ui.Rect{X: r.X + padX, Y: r.Y + y, W: (r.W - 2*padX) * fraction, H: h}
 				col := deckWhite.Alpha(.20 - .035*float32(i))
-				paintSoftSkeletonBar(paint, &skelVals, bar, sigma, col)
+				if prebaked {
+					paintSoftSkeletonBar(paint, &skelVals, bar, sigma, col)
+				} else {
+					paint.Fill(bar, col, h/2)
+				}
 			}
 		})
-		ui.Effect(func() { _ = soft.Get(); skeleton.Repaint() })
+		if useNativeLyricBlur() {
+			skeleton.Blur(func() float64 { return float64(soft.Get()) })
+		} else if prebaked {
+			ui.Effect(func() { _ = soft.Get(); skeleton.Repaint() })
+		}
 		ui.Effect(func() { _ = a.lyricSizeScale(); skeleton.Repaint() })
 	})
 	return wait.Get
@@ -450,11 +459,20 @@ func (a *App) lyricPage(c *ui.Context, lines []listening.Line, size ui.Size, sca
 							z := zoom.Get()
 							return s.Transform{Scale: z, Y: rowLag.Get() + (1-z)*(padY+face.layout.Height/2)}
 						})).PassThrough(true).Children(func() {
-						rowBlur := &lyricRowBlur{}
-						ui.OnCleanup(rowBlur.release)
-						row := ui.Box().Style(s.Width(width), s.Height(height)).PassThrough(true)
+						if usePrebakedLyricBlur() {
+							rowBlur := &lyricRowBlur{}
+							row := ui.Box().Style(s.Width(width), s.Height(height)).PassThrough(true)
+							row.Children(func() {
+								face.show(p, &clock, on, alpha, soft, opacity, mix, rowBlur)
+							})
+							return
+						}
+						row := ui.Box().Style(s.Width(width), s.Height(height), ui.LiveOpacity(opacity)).PassThrough(true)
+						if useNativeLyricBlur() {
+							row.Blur(func() float64 { return math.Round(float64(soft.Get())*2) / 2 })
+						}
 						row.Children(func() {
-							face.show(p, &clock, on, alpha, soft, opacity, mix, rowBlur)
+							face.show(p, &clock, on, alpha, soft, nil, mix, nil)
 						})
 					})
 				})
@@ -708,7 +726,7 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha, s
 					pos := clock.position(paint.Now())
 					f.paint(paint, r, pos, 1, op, true)
 					if clock.st.Playing && !clock.st.Loading && pos < f.spans[len(f.spans)-1].end+350*time.Millisecond {
-						paint.AnimationFrameRate(60)
+						paint.AnimationFrame()
 					}
 				})
 				ui.Effect(func() {
@@ -757,7 +775,7 @@ func (f lyricFace) show(p *Playback, clock *lyricClock, on func() bool, alpha, s
 		// darker during the first frame of a change of focus.
 		f.paint(paint, r, pos, min(1, .51/max(.01, alpha.Peek())), op, false)
 		if clock.st.Playing && !clock.st.Loading && pos < f.spans[len(f.spans)-1].end+300*time.Millisecond {
-			paint.AnimationFrameRate(60)
+			paint.AnimationFrame()
 		}
 	})
 	ui.Effect(func() {

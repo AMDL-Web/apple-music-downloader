@@ -50,7 +50,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/hero.go", "Element.Blur"}:           1, // guarded runtime.GOOS != "js"
 		{"ui/player.go", "Element.Blur"}:         1, // guarded runtime.GOOS != "js" (cover play icon shadow)
 		{"ui/player_deck.go", "Element.Blur"}:    1, // guarded runtime.GOOS != "js"
-		{"ui/player_lyrics.go", "Element.Blur"}:  1, // active lyric syllable halo only (inactive rows & skeleton use 0-FBO pre-baked Gaussian shaders)
+		{"ui/player_lyrics.go", "Element.Blur"}:  3, // native skeleton and inactive lines, active halo on both
 		{"ui/player_motion.go", "Element.Blur"}:  2, // both guarded runtime.GOOS != "js" (pane switch, deckPartBlur)
 		{"ui/player_spatial.go", "Element.Blur"}: 2, // both guarded runtime.GOOS != "js" (canvas, promptOverlay)
 		{"ui/screens.go", "Element.Blur"}:        1, // guarded runtime.GOOS != "js" (underScreen flight blur)
