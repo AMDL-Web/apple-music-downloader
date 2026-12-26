@@ -309,27 +309,26 @@ func TestAstraR1_3_BrightToDarkCrossfadeNoBrightFlash(t *testing.T) {
 			tok := CompileTokens(&th, true, s.Color{})
 			basePx := testPixel(t, tt, 620, 380)
 
-			// Switch White -> Black and inspect t=0, 32ms, 96ms, 200ms, settled.
+			// Switch White -> Black and inspect exact keyframes t=0, 32ms, 96ms, 200ms, 600ms.
 			p.Update(listening.Status{ID: "t-black", Index: 1, Playing: true, Duration: 180 * time.Second})
 			drain()
 			tt.Frame()
+			t0 := a.uiCtx().Now()
 			prevR := int(basePx.R)
-			steps := []time.Duration{0, 32 * time.Millisecond, 64 * time.Millisecond, 104 * time.Millisecond, 400 * time.Millisecond}
-			for i, dt := range steps {
-				if dt > 0 {
-					tt.Advance(dt)
-					drain()
-				}
+			targets := []time.Duration{0, 32 * time.Millisecond, 96 * time.Millisecond, 200 * time.Millisecond, 600 * time.Millisecond}
+			for i, target := range targets {
+				advanceToElapsed(t, tt, a.uiCtx(), t0, target)
+				drain()
 				px := testPixel(t, tt, 620, 380)
 				bg := s.RGB(px.R, px.G, px.B)
 				if rFg := Contrast(tok.Fg, bg); rFg < 4.5 {
-					t.Fatalf("step %d (dt=%v): Fg contrast = %.2f < 4.5 (px=%v, base=%v)", i, dt, rFg, px, basePx)
+					t.Fatalf("step %d (t=%v): Fg contrast = %.2f < 4.5 (px=%v, base=%v)", i, target, rFg, px, basePx)
 				}
 				if rMuted := Contrast(tok.Muted, bg); rMuted < 4.5 {
-					t.Fatalf("step %d (dt=%v): Muted contrast = %.2f < 4.5 (px=%v, base=%v)", i, dt, rMuted, px, basePx)
+					t.Fatalf("step %d (t=%v): Muted contrast = %.2f < 4.5 (px=%v, base=%v)", i, target, rMuted, px, basePx)
 				}
 				if int(px.R) > prevR+3 {
-					t.Fatalf("step %d (dt=%v): bright flash detected switching white->black (R jumped %d -> %d, px=%v, base=%v)", i, dt, prevR, px.R, px, basePx)
+					t.Fatalf("step %d (t=%v): bright flash detected switching white->black (R jumped %d -> %d, px=%v, base=%v)", i, target, prevR, px.R, px, basePx)
 				}
 				prevR = int(px.R)
 			}
@@ -452,7 +451,8 @@ func TestAstraR1_4_InterruptedFadeContinuity(t *testing.T) {
 			p.Update(listening.Status{ID: "t-green", Index: 1, Playing: true, Duration: 180 * time.Second})
 			drain()
 			tt.Frame()
-			tt.Advance(32 * time.Millisecond)
+			tRev := a.uiCtx().Now()
+			advanceToElapsed(t, tt, a.uiCtx(), tRev, 32*time.Millisecond)
 			beforeStopReveal := testPixel(t, tt, 620, 380)
 			p.Clear()
 			tt.Frame()
@@ -470,7 +470,8 @@ func TestAstraR1_4_InterruptedFadeContinuity(t *testing.T) {
 			p.Update(listening.Status{ID: "t-green", Index: 1, Playing: true, Duration: 180 * time.Second})
 			drain()
 			tt.Frame()
-			tt.Advance(64 * time.Millisecond)
+			tCross := a.uiCtx().Now()
+			advanceToElapsed(t, tt, a.uiCtx(), tCross, 64*time.Millisecond)
 			beforeStopCross := testPixel(t, tt, 620, 380)
 			p.Clear()
 			tt.Frame()
@@ -487,7 +488,8 @@ func TestAstraR1_4_InterruptedFadeContinuity(t *testing.T) {
 			settle()
 			p.Clear()
 			tt.Frame()
-			tt.Advance(96 * time.Millisecond)
+			tOut := a.uiCtx().Now()
+			advanceToElapsed(t, tt, a.uiCtx(), tOut, 96*time.Millisecond)
 			beforePlayNew := testPixel(t, tt, 620, 380)
 			p.Begin(tracks, listening.Start{Index: 0})
 			p.Update(listening.Status{ID: "t-blue", Index: 0, Playing: true, Duration: 180 * time.Second})

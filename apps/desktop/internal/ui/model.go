@@ -419,6 +419,7 @@ type App struct {
 	scrolledAt    time.Time
 	appliedThemes map[*ui.Context]appliedTheme
 	darkMemos     map[*ui.Context]*ui.Memo[bool]
+	wallLive      map[*ui.Context]*wallpaperLiveState
 	backdropLit   *ui.Memo[bool]
 
 	albumList       *ui.ScrollState

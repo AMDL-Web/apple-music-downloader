@@ -99,8 +99,23 @@ func Fragment(dst vec4, pos vec2) vec4 {
 )
 
 type blur16Pair struct {
-	hi *ui.Bitmap
-	lo *ui.Bitmap
+	hi  *ui.Bitmap
+	lo  *ui.Bitmap
+	w   int
+	h   int
+	q16 []uint16 // w * h * 3 packed 16-bit RGB channels for zero-FBO composite snapshots
+}
+
+type sidebarStripKey struct {
+	winW  int
+	winH  int
+	sideW int
+}
+
+type sidebarStripStats struct {
+	key    sidebarStripKey
+	bright style.Color
+	dark   style.Color
 }
 
 type wallpaperEntry struct {
@@ -112,8 +127,9 @@ type wallpaperEntry struct {
 	topAvgColor        style.Color // mean tone of the top ~19% strip behind window controls
 	brightColor        style.Color // ~90th percentile bright tone (worst-case for dark theme text)
 	darkColor          style.Color // ~10th percentile dark tone (worst-case for light theme text)
-	sidebarBrightColor style.Color // ~95th percentile bright tone within the left sidebar strip
-	sidebarDarkColor   style.Color // ~5th percentile dark tone within the left sidebar strip
+	sidebarBrightColor style.Color // fallback bright tone within the default left sidebar strip
+	sidebarDarkColor   style.Color // fallback dark tone within the default left sidebar strip
+	sidebarCache       []sidebarStripStats
 	hasStats           bool
 	raw                []byte // unused/nil; full-res decode re-fetches on demand instead of pinning raw bytes in RAM
 	rawDigest          [sha256.Size]byte
@@ -123,13 +139,91 @@ type wallpaperEntry struct {
 	fullInflight       bool
 	fullSubs           []func()
 	fullErr            string
-	fullErrGen         uint64
+	fullGen            uint64
 	blurred            map[int]*blur16Pair // keyed by int(math.Round(blur * 2))
 	blurKeys           []int
 	blurGen            uint64
 	blurReady          func() // latest UI invalidation while one radius is being built
 	err                string
 	loaded             bool
+}
+
+// sidebarStripWorstColors computes the ~98th / ~2nd percentile bright and dark
+// tones visible strictly behind the left sidebar (width sideW) for a Cover-fit
+// viewport of size winW x winH using ent.small (zero FBOs, sub-50µs).
+func sidebarStripWorstColors(small []float32, sw, sh int, winW, winH, sideW float32) (bright, dark style.Color, ok bool) {
+	if len(small) < 3 || sw <= 0 || sh <= 0 || sw*sh*3 > len(small) {
+		return style.Color{}, style.Color{}, false
+	}
+	if winW <= 0 || winH <= 0 {
+		winW, winH = 1280, 800
+	}
+	if sideW <= 0 {
+		sideW = sidebarWidth
+	}
+	if sideW > winW {
+		sideW = winW
+	}
+	fsw, fsh := float32(sw), float32(sh)
+	scale := max(winW/fsw, winH/fsh)
+	if scale <= 0 {
+		return style.Color{}, style.Color{}, false
+	}
+	inv := 1 / scale
+	offX := (fsw*scale - winW) * 0.5 * inv
+	offY := (fsh*scale - winH) * 0.5 * inv
+
+	const cols, rows = 12, 32
+	type sample struct {
+		lum     float64
+		r, g, b float32
+	}
+	samples := make([]sample, 0, cols*rows)
+	for gy := range rows {
+		vy := (float32(gy) + 0.5) * winH / rows
+		sy := int(math.Floor(float64(vy*inv + offY)))
+		if sy < 0 {
+			sy = 0
+		} else if sy >= sh {
+			sy = sh - 1
+		}
+		rowOff := sy * sw
+		for gx := range cols {
+			vx := (float32(gx) + 0.5) * sideW / cols
+			sx := int(math.Floor(float64(vx*inv + offX)))
+			if sx < 0 {
+				sx = 0
+			} else if sx >= sw {
+				sx = sw - 1
+			}
+			o := (rowOff + sx) * 3
+			r, g, b := small[o], small[o+1], small[o+2]
+			c := style.RGB(uint8(r*255+0.5), uint8(g*255+0.5), uint8(b*255+0.5))
+			samples = append(samples, sample{lum: luminance(c), r: r, g: g, b: b})
+		}
+	}
+	if len(samples) == 0 {
+		return style.Color{}, style.Color{}, false
+	}
+	for i := 1; i < len(samples); i++ {
+		cur := samples[i]
+		j := i - 1
+		for j >= 0 && samples[j].lum > cur.lum {
+			samples[j+1] = samples[j]
+			j--
+		}
+		samples[j+1] = cur
+	}
+	toColor := func(r, g, b float32) style.Color {
+		clamp := func(v float32) uint8 { return uint8(math.Round(max(0, min(1, float64(v))) * 255)) }
+		return style.RGB(clamp(r), clamp(g), clamp(b))
+	}
+	// ~2nd / ~98th percentile (~7 cells out of 384) catches localized patches
+	// behind even 1-2 navigation rows while ignoring single-pixel noise.
+	tail := len(samples) / 50
+	sLo := samples[tail]
+	sHi := samples[len(samples)-1-tail]
+	return toColor(sHi.r, sHi.g, sHi.b), toColor(sLo.r, sLo.g, sLo.b), true
 }
 
 func populateWallpaperStats(ent *wallpaperEntry) {
@@ -147,24 +241,11 @@ func populateWallpaperStats(ent *wallpaperEntry) {
 	cols := min(w, 32)
 	rows := min(h, 16)
 	topRows := max(1, (rows+4)/5)
-	// Cover the left ~25% strip behind the desktop sidebar (adjusted for
-	// horizontal center-cropping on panoramic w > 2*h images under Cover fit)
-	// using 97th/3rd percentiles so localized bright/dark patches behind even a
-	// couple of navigation rows cannot slip past whole-image 90th/10th percentiles.
-	sideStart := 0
-	if w > h*2 {
-		// On a 16:10 viewport, Cover fit crops (w - 1.6*h)/2 from each side.
-		leftFrac := (float64(w) - 1.6*float64(h)) / (2 * float64(w))
-		sideStart = max(0, min(cols-1, int(leftFrac*float64(cols))))
-	}
-	sideSpan := max(1, (cols+3)/4)
-	sideEnd := min(cols, sideStart+sideSpan)
 	type sample struct {
 		lum     float64
 		r, g, b float32
 	}
 	samples := make([]sample, 0, cols*rows)
-	sideSamples := make([]sample, 0, (sideEnd-sideStart)*rows)
 	var sumR, sumG, sumB float64
 	var topR, topG, topB float64
 	var topCnt float64
@@ -191,29 +272,21 @@ func populateWallpaperStats(ent *wallpaperEntry) {
 				topCnt++
 			}
 			c := style.RGB(uint8(r*255+0.5), uint8(g*255+0.5), uint8(b*255+0.5))
-			sm := sample{lum: luminance(c), r: r, g: g, b: b}
-			samples = append(samples, sm)
-			if gx >= sideStart && gx < sideEnd {
-				sideSamples = append(sideSamples, sm)
-			}
+			samples = append(samples, sample{lum: luminance(c), r: r, g: g, b: b})
 		}
 	}
 	if len(samples) == 0 {
 		return
 	}
-	sortSamples := func(s []sample) {
-		for i := 1; i < len(s); i++ {
-			cur := s[i]
-			j := i - 1
-			for j >= 0 && s[j].lum > cur.lum {
-				s[j+1] = s[j]
-				j--
-			}
-			s[j+1] = cur
+	for i := 1; i < len(samples); i++ {
+		cur := samples[i]
+		j := i - 1
+		for j >= 0 && samples[j].lum > cur.lum {
+			samples[j+1] = samples[j]
+			j--
 		}
+		samples[j+1] = cur
 	}
-	sortSamples(samples)
-	sortSamples(sideSamples)
 	toColor := func(r, g, b float64) style.Color {
 		clamp := func(v float64) uint8 { return uint8(math.Round(max(0, min(1, v)) * 255)) }
 		return style.RGB(clamp(r), clamp(g), clamp(b))
@@ -229,16 +302,14 @@ func populateWallpaperStats(ent *wallpaperEntry) {
 	hi := samples[(len(samples)*9)/10]
 	ent.darkColor = toColor(float64(lo.r), float64(lo.g), float64(lo.b))
 	ent.brightColor = toColor(float64(hi.r), float64(hi.g), float64(hi.b))
-	if len(sideSamples) > 0 {
-		tail := len(sideSamples) / 33 // ~3rd / 97th percentile
-		sLo := sideSamples[tail]
-		sHi := sideSamples[len(sideSamples)-1-tail]
-		ent.sidebarDarkColor = toColor(float64(sLo.r), float64(sLo.g), float64(sLo.b))
-		ent.sidebarBrightColor = toColor(float64(sHi.r), float64(sHi.g), float64(sHi.b))
+	if sbBright, sbDark, ok := sidebarStripWorstColors(ent.small, w, h, 1280, 800, sidebarWidth); ok {
+		ent.sidebarBrightColor = sbBright
+		ent.sidebarDarkColor = sbDark
 	} else {
 		ent.sidebarDarkColor = ent.darkColor
 		ent.sidebarBrightColor = ent.brightColor
 	}
+	ent.sidebarCache = nil
 	ent.hasStats = true
 }
 
@@ -345,69 +416,76 @@ func adaptiveAlbumVeilDim(baseDim float32, ent *wallpaperEntry, rk *Tokens) floa
 	return adaptiveAlbumVeilDimForColor(baseDim, worst, rk)
 }
 
-// adaptiveAlbumVeilDimBlended computes the adaptive veil dim for a live
-// weighted blend of prevEnt (wPrev), currEnt (wCurr), and Ground (1-wPrev-wCurr)
-// so bright->dark crossfades never drop veil protection early and flash bright.
-func adaptiveAlbumVeilDimBlended(baseDim float32, prevEnt *wallpaperEntry, wPrev float32, currEnt *wallpaperEntry, wCurr float32, rk *Tokens) float32 {
-	if rk == nil {
+type wallVisLayer struct {
+	ent    *wallpaperEntry
+	weight float32
+}
+
+type wallpaperLiveState struct {
+	read func(th *themes.Theme, dark bool, rk *Tokens) (layers []wallVisLayer, dim float32)
+}
+
+func opposingFallbackTone(dark bool) style.Color {
+	if dark {
+		return style.RGB(210, 210, 210)
+	}
+	return style.RGB(45, 45, 45)
+}
+
+// adaptiveAlbumVeilDimLayers computes the adaptive veil dim across all live
+// visible wallpaper layers (outgoing stack + current + Ground remainder) so
+// multi-layer crossfades and fade-outs never drop protection early.
+func adaptiveAlbumVeilDimLayers(baseDim float32, layers []wallVisLayer, wc *wallpaperCache, rk *Tokens) float32 {
+	if rk == nil || len(layers) == 0 {
 		return baseDim
 	}
-	cPrev, okPrev := entryWorstColor(prevEnt, rk.Dark)
-	cCurr, okCurr := entryWorstColor(currEnt, rk.Dark)
-	fallbackWorst := style.RGB(45, 45, 45)
-	if rk.Dark {
-		fallbackWorst = style.RGB(210, 210, 210)
-	}
-	if !okPrev {
-		if wPrev > 0.0005 {
-			cPrev = fallbackWorst
-		} else {
-			wPrev = 0
+	var sumW float32
+	for _, l := range layers {
+		if l.weight > 0.0005 {
+			sumW += l.weight
 		}
 	}
-	if !okCurr {
-		if wCurr > 0.0005 {
-			cCurr = fallbackWorst
-		} else {
-			wCurr = 0
-		}
-	}
-	if wPrev <= 0.0005 && wCurr <= 0.0005 {
+	if sumW <= 0.0005 {
 		return baseDim
+	}
+	scale := float32(1)
+	if sumW > 1 {
+		scale = 1 / sumW
+		sumW = 1
 	}
 	ground := opaqueColor(rk.Ground)
-	wGround := max(float32(0), 1-wPrev-wCurr)
-	r := float32(ground.R)*wGround + float32(cPrev.R)*wPrev + float32(cCurr.R)*wCurr
-	g := float32(ground.G)*wGround + float32(cPrev.G)*wPrev + float32(cCurr.G)*wCurr
-	b := float32(ground.B)*wGround + float32(cPrev.B)*wPrev + float32(cCurr.B)*wCurr
+	wGround := max(float32(0), 1-sumW)
+	r := float32(ground.R) * wGround
+	g := float32(ground.G) * wGround
+	b := float32(ground.B) * wGround
+	fallback := opposingFallbackTone(rk.Dark)
+	for _, l := range layers {
+		w := l.weight * scale
+		if w <= 0.0005 {
+			continue
+		}
+		var stats wallpaperEntry
+		if l.ent != nil {
+			stats = wc.entryStats(l.ent)
+		}
+		c, ok := entryWorstColor(&stats, rk.Dark)
+		if !ok {
+			c = fallback
+		}
+		r += float32(c.R) * w
+		g += float32(c.G) * w
+		b += float32(c.B) * w
+	}
 	clamp := func(v float32) uint8 { return uint8(math.Round(max(0, min(255, float64(v))))) }
 	blendedWorst := style.RGB(clamp(r), clamp(g), clamp(b))
 	return adaptiveAlbumVeilDimForColor(baseDim, blendedWorst, rk)
 }
 
-// adaptiveSidebarGlassOpacity preserves the airy frosted-glass sidebar fill
-// whenever contrast holds (including Dark/Light Album Glass across all covers)
-// and only lifts opacity under extreme opposing low-dim wallpapers or localized
-// bright/dark patches behind the sidebar so navigation, selected pills,
-// mini-player, and server status cards stay >= 4.5:1.
-func adaptiveSidebarGlassOpacity(baseOp float32, ent *wallpaperEntry, dim float32, rk *Tokens) float32 {
-	if ent == nil || !ent.hasStats || rk == nil || baseOp >= 0.995 {
+func adaptiveSidebarGlassOpacityForColor(baseOp float32, worst style.Color, dim float32, rk *Tokens) float32 {
+	if rk == nil || worst.A == 0 || baseOp >= 0.995 {
 		return baseOp
 	}
-	worst, ok := entryWorstColor(ent, rk.Dark)
-	if !ok {
-		return baseOp
-	}
-	if rk.Dark {
-		if ent.sidebarBrightColor.A != 0 && luminance(opaqueColor(ent.sidebarBrightColor)) > luminance(worst) {
-			worst = opaqueColor(ent.sidebarBrightColor)
-		}
-	} else {
-		if ent.sidebarDarkColor.A != 0 && luminance(opaqueColor(ent.sidebarDarkColor)) < luminance(worst) {
-			worst = opaqueColor(ent.sidebarDarkColor)
-		}
-	}
-	under := worst.Mix(opaqueColor(rk.Ground), dim)
+	under := opaqueColor(worst).Mix(opaqueColor(rk.Ground), dim)
 	sbOpaque := opaqueColor(rk.SidebarBg)
 	pairs := [][2]style.Color{
 		{rk.Fg, {}},
@@ -441,28 +519,116 @@ func adaptiveSidebarGlassOpacity(baseOp float32, ent *wallpaperEntry, dim float3
 	return hi
 }
 
+// adaptiveSidebarGlassOpacity preserves the airy frosted-glass sidebar fill
+// whenever contrast holds (including Dark/Light Album Glass across all covers)
+// and only lifts opacity under extreme opposing low-dim wallpapers or localized
+// bright/dark patches behind the sidebar so navigation, selected pills,
+// mini-player, and server status cards stay >= 4.5:1.
+func adaptiveSidebarGlassOpacity(baseOp float32, ent *wallpaperEntry, dim float32, rk *Tokens) float32 {
+	if ent == nil || !ent.hasStats || rk == nil || baseOp >= 0.995 {
+		return baseOp
+	}
+	worst, ok := entryWorstColor(ent, rk.Dark)
+	if !ok {
+		return baseOp
+	}
+	if rk.Dark {
+		if ent.sidebarBrightColor.A != 0 && luminance(opaqueColor(ent.sidebarBrightColor)) > luminance(worst) {
+			worst = opaqueColor(ent.sidebarBrightColor)
+		}
+	} else {
+		if ent.sidebarDarkColor.A != 0 && luminance(opaqueColor(ent.sidebarDarkColor)) < luminance(worst) {
+			worst = opaqueColor(ent.sidebarDarkColor)
+		}
+	}
+	return adaptiveSidebarGlassOpacityForColor(baseOp, worst, dim, rk)
+}
+
 // effectiveSidebarBg resolves the sidebar's frosted-glass background color over
-// an active wallpaper, keeping adaptiveInk.SidebarBg untouched when contrast
-// already passes and lifting opacity smoothly only on extreme opposing walls.
+// an active wallpaper, incorporating exact Cover-fit viewport sidebar sampling
+// and every live visible transition layer so opacity never drops early when
+// switching wallpapers or resizing to non-16:10 viewports.
 func (a *App) effectiveSidebarBg(c *ui.Context, th *themes.Theme, dark bool) style.Color {
 	_ = a.sig.revWallpaper.Get()
 	if !ThemeHasWallpaperFor(th, dark) {
 		return adaptiveInk.SidebarBg
 	}
 	var osAccent style.Color
+	var winW, winH float32
 	if c != nil {
 		osAccent = ui.Untrack(func() style.Color { return c.Preferences().Accent })
+		sz := c.Size().Get()
+		winW, winH = sz.Width, sz.Height
 	}
+	if winW <= 0 {
+		winW = a.winW
+	}
+	if winW <= 0 {
+		winW = 1280
+	}
+	if winH <= 0 {
+		winH = 800
+	}
+	sideW := float32(sidebarWidth)
 	tok := CompileTokens(th, dark, osAccent)
 	if tok.SidebarBg.A == 255 {
 		return adaptiveInk.SidebarBg
 	}
-	stats, dim := a.wallpaperActiveEntryAndDim(th, dark, &tok)
-	if !stats.hasStats {
+	baseOp := float32(tok.SidebarBg.A) / 255
+
+	var (
+		layers []wallVisLayer
+		dim    float32
+	)
+	if c != nil && a.wallLive != nil {
+		if live := a.wallLive[c]; live != nil {
+			layers, dim = live.read(th, dark, &tok)
+		}
+	}
+	if layers == nil && (c == nil || a.wallLive == nil || a.wallLive[c] == nil) {
+		ent, d := a.wallpaperActiveRawEntryAndDim(th, dark, &tok)
+		if ent == nil {
+			return adaptiveInk.SidebarBg
+		}
+		layers = []wallVisLayer{{ent: ent, weight: 1}}
+		dim = d
+	}
+	var sumW float32
+	for _, l := range layers {
+		if l.weight > 0.0005 {
+			sumW += l.weight
+		}
+	}
+	if sumW <= 0.0005 {
 		return adaptiveInk.SidebarBg
 	}
-	baseOp := float32(tok.SidebarBg.A) / 255
-	effOp := adaptiveSidebarGlassOpacity(baseOp, &stats, dim, &tok)
+	scale := float32(1)
+	if sumW > 1 {
+		scale = 1 / sumW
+		sumW = 1
+	}
+	ground := opaqueColor(tok.Ground)
+	wGround := max(float32(0), 1-sumW)
+	r := float32(ground.R) * wGround
+	g := float32(ground.G) * wGround
+	b := float32(ground.B) * wGround
+	fallback := opposingFallbackTone(dark)
+	for _, l := range layers {
+		w := l.weight * scale
+		if w <= 0.0005 {
+			continue
+		}
+		cWorst, ok := a.wallpapers.entrySidebarWorstColor(l.ent, dark, winW, winH, sideW)
+		if !ok {
+			cWorst = fallback
+		}
+		r += float32(cWorst.R) * w
+		g += float32(cWorst.G) * w
+		b += float32(cWorst.B) * w
+	}
+	clamp := func(v float32) uint8 { return uint8(math.Round(max(0, min(255, float64(v))))) }
+	blendedWorst := style.RGB(clamp(r), clamp(g), clamp(b))
+	effOp := adaptiveSidebarGlassOpacityForColor(baseOp, blendedWorst, dim, &tok)
 	if effOp <= baseOp+0.005 {
 		return adaptiveInk.SidebarBg
 	}
@@ -543,11 +709,9 @@ func (wc *wallpaperCache) entryFullErr(ent *wallpaperEntry) string {
 		return ""
 	}
 	wc.mu.Lock()
-	defer wc.mu.Unlock()
-	if ent.fullErr == "" || ent.fullErrGen != wc.errGen[ent.key] {
-		return ""
-	}
-	return ent.fullErr
+	errText := ent.fullErr
+	wc.mu.Unlock()
+	return errText
 }
 
 func (wc *wallpaperCache) entryStats(ent *wallpaperEntry) wallpaperEntry {
@@ -569,6 +733,72 @@ func (wc *wallpaperCache) entryStats(ent *wallpaperEntry) wallpaperEntry {
 	}
 }
 
+// entrySidebarWorstColor returns the strictest opposing color for text behind
+// the sidebar across both whole-image percentiles and the exact Cover-fit
+// sidebar viewport region (winW x winH, sidebar width sideW), caching up to 4
+// recent viewport geometries on ent.
+func (wc *wallpaperCache) entrySidebarWorstColor(ent *wallpaperEntry, dark bool, winW, winH, sideW float32) (style.Color, bool) {
+	if ent == nil {
+		return style.Color{}, false
+	}
+	if wc != nil {
+		wc.mu.Lock()
+		defer wc.mu.Unlock()
+	}
+	if !ent.hasStats {
+		return style.Color{}, false
+	}
+	worst, ok := entryWorstColor(ent, dark)
+	if !ok {
+		return style.Color{}, false
+	}
+	var sbBright, sbDark style.Color
+	var sbOK bool
+	if len(ent.small) > 0 && ent.sw > 0 && ent.sh > 0 {
+		key := sidebarStripKey{
+			winW:  int(math.Round(float64(winW))),
+			winH:  int(math.Round(float64(winH))),
+			sideW: int(math.Round(float64(sideW))),
+		}
+		for i := range ent.sidebarCache {
+			if ent.sidebarCache[i].key == key {
+				sbBright = ent.sidebarCache[i].bright
+				sbDark = ent.sidebarCache[i].dark
+				sbOK = true
+				break
+			}
+		}
+		if !sbOK {
+			sbBright, sbDark, sbOK = sidebarStripWorstColors(ent.small, ent.sw, ent.sh, winW, winH, sideW)
+			if sbOK {
+				if len(ent.sidebarCache) >= 4 {
+					ent.sidebarCache = ent.sidebarCache[1:]
+				}
+				ent.sidebarCache = append(ent.sidebarCache, sidebarStripStats{
+					key:    key,
+					bright: sbBright,
+					dark:   sbDark,
+				})
+			}
+		}
+	} else {
+		sbBright, sbDark = ent.sidebarBrightColor, ent.sidebarDarkColor
+		sbOK = sbBright.A != 0 || sbDark.A != 0
+	}
+	if sbOK {
+		if dark {
+			if sbBright.A != 0 && luminance(opaqueColor(sbBright)) > luminance(worst) {
+				worst = opaqueColor(sbBright)
+			}
+		} else {
+			if sbDark.A != 0 && luminance(opaqueColor(sbDark)) < luminance(worst) {
+				worst = opaqueColor(sbDark)
+			}
+		}
+	}
+	return worst, true
+}
+
 func (wc *wallpaperCache) entryKey(ent *wallpaperEntry) string {
 	if wc == nil || ent == nil {
 		return ""
@@ -579,27 +809,66 @@ func (wc *wallpaperCache) entryKey(ent *wallpaperEntry) string {
 	return k
 }
 
+// wallpaperInflight tracks a single active fetch/decode attempt per cache key.
+// Each attempt owns a unique monotonic request ID and separates current active
+// subscribers from abandoned subscribers (after clearError) so revisiting a URL
+// while a stale attempt is still in flight triggers a clean retry if the old
+// attempt fails, without ever leaving unbounded per-URL tombstones.
+type wallpaperInflight struct {
+	id            uint64
+	abandoned     bool
+	reattached    bool
+	subs          []func()
+	abandonedSubs []func()
+	fetchFn       func(context.Context, string) ([]byte, error)
+	fetchURL      string
+	needFull      bool
+}
+
 // wallpaperCache asynchronously fetches, decodes, and caches custom background
 // images and Album Glass cover bitmaps along with high-precision float32
 // thumbnails for zero-banding 16-bit Gaussian blur rendering.
 type wallpaperCache struct {
 	mu        sync.Mutex
+	nextReqID uint64
 	entries   map[string]*wallpaperEntry
 	order     []string
 	fullOrder []string
-	inflight  map[string][]func()
+	inflight  map[string]*wallpaperInflight
 	lastErr   map[string]string
-	errGen    map[string]uint64
+	errOrder  []string
 	client    *http.Client
 }
 
 func newWallpaperCache() *wallpaperCache {
 	return &wallpaperCache{
 		entries:  map[string]*wallpaperEntry{},
-		inflight: map[string][]func(){},
+		inflight: map[string]*wallpaperInflight{},
 		lastErr:  map[string]string{},
-		errGen:   map[string]uint64{},
 		client:   &http.Client{Timeout: 20 * time.Second},
+	}
+}
+
+func (wc *wallpaperCache) setErrLocked(key, errText string) {
+	if idx := slices.Index(wc.errOrder, key); idx >= 0 {
+		wc.errOrder = slices.Delete(wc.errOrder, idx, idx+1)
+	}
+	wc.errOrder = append(wc.errOrder, key)
+	wc.lastErr[key] = errText
+	for len(wc.errOrder) > wallpaperCacheKeep {
+		old := wc.errOrder[0]
+		wc.errOrder = wc.errOrder[1:]
+		delete(wc.lastErr, old)
+	}
+}
+
+func (wc *wallpaperCache) deleteErrLocked(key string) {
+	if _, ok := wc.lastErr[key]; !ok {
+		return
+	}
+	delete(wc.lastErr, key)
+	if idx := slices.Index(wc.errOrder, key); idx >= 0 {
+		wc.errOrder = slices.Delete(wc.errOrder, idx, idx+1)
 	}
 }
 
@@ -609,10 +878,18 @@ func (wc *wallpaperCache) clearError(key string) {
 		return
 	}
 	wc.mu.Lock()
-	delete(wc.lastErr, key)
-	wc.errGen[key]++
+	wc.deleteErrLocked(key)
+	if req := wc.inflight[key]; req != nil {
+		req.abandoned = true
+		req.reattached = false
+		if len(req.subs) > 0 {
+			req.abandonedSubs = append(req.abandonedSubs, req.subs...)
+			req.subs = nil
+		}
+	}
 	if ent := wc.entries[key]; ent != nil {
 		ent.fullErr = ""
+		ent.fullGen++
 	}
 	wc.mu.Unlock()
 }
@@ -630,6 +907,72 @@ func (wc *wallpaperCache) getCached(key string) (*wallpaperEntry, string) {
 		return ent, ""
 	}
 	return nil, errText
+}
+
+func (wc *wallpaperCache) runFetch(key string, req *wallpaperInflight, fetchURL string, fetchFn func(context.Context, string) ([]byte, error), needFull bool) {
+	ent := wc.fetch(fetchURL, fetchFn, needFull)
+	if ent != nil {
+		ent.fetchURL = fetchURL
+		ent.fetchFn = fetchFn
+	}
+	wc.mu.Lock()
+	active := wc.inflight[key] == req
+	var (
+		notify        []func()
+		retryReq      *wallpaperInflight
+		retryFetchURL string
+		retryFetchFn  func(context.Context, string) ([]byte, error)
+		retryNeedFull bool
+	)
+	if wc.hasImageLocked(ent) {
+		wc.deleteErrLocked(key)
+		wc.putLocked(key, ent)
+		if active {
+			delete(wc.inflight, key)
+		}
+		notify = append(notify, req.subs...)
+		notify = append(notify, req.abandonedSubs...)
+	} else if active && req.reattached {
+		// An earlier abandoned attempt returned an error after the caller
+		// revisited this key: spawn one clean fresh retry for the active
+		// subscribers instead of silently dropping their callbacks or caching
+		// the stale error.
+		wc.nextReqID++
+		retryFetchURL = req.fetchURL
+		retryFetchFn = req.fetchFn
+		retryNeedFull = req.needFull
+		retryReq = &wallpaperInflight{
+			id:       wc.nextReqID,
+			subs:     req.subs,
+			fetchFn:  retryFetchFn,
+			fetchURL: retryFetchURL,
+			needFull: retryNeedFull,
+		}
+		wc.inflight[key] = retryReq
+		notify = append(notify, req.abandonedSubs...)
+	} else {
+		if active {
+			delete(wc.inflight, key)
+			if !req.abandoned {
+				errText := "load failed"
+				if ent != nil && ent.err != "" {
+					errText = ent.err
+				}
+				wc.setErrLocked(key, errText)
+			}
+		}
+		notify = append(notify, req.subs...)
+		notify = append(notify, req.abandonedSubs...)
+	}
+	wc.mu.Unlock()
+	if retryReq != nil {
+		go wc.runFetch(key, retryReq, retryFetchURL, retryFetchFn, retryNeedFull)
+	}
+	for _, cb := range notify {
+		if cb != nil {
+			cb()
+		}
+	}
 }
 
 func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, string) ([]byte, error), fetchURL string, needFull bool, onReady func()) (*wallpaperEntry, string) {
@@ -663,50 +1006,39 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 		wc.mu.Unlock()
 		return nil, errText
 	}
-	if subs, ok := wc.inflight[key]; ok {
+	if req, ok := wc.inflight[key]; ok {
+		if req.abandoned {
+			req.reattached = true
+		}
+		if fetchFn != nil {
+			req.fetchFn = fetchFn
+		}
+		if fetchURL != "" {
+			req.fetchURL = fetchURL
+		}
+		if needFull {
+			req.needFull = true
+		}
 		if onReady != nil {
-			wc.inflight[key] = append(subs, onReady)
+			req.subs = append(req.subs, onReady)
 		}
 		wc.mu.Unlock()
 		return nil, ""
 	}
-	var subs []func()
-	if onReady != nil {
-		subs = []func(){onReady}
+	wc.nextReqID++
+	req := &wallpaperInflight{
+		id:       wc.nextReqID,
+		fetchFn:  fetchFn,
+		fetchURL: fetchURL,
+		needFull: needFull,
 	}
-	wc.inflight[key] = subs
-	gen := wc.errGen[key]
+	if onReady != nil {
+		req.subs = []func(){onReady}
+	}
+	wc.inflight[key] = req
 	wc.mu.Unlock()
 
-	go func() {
-		ent := wc.fetch(fetchURL, fetchFn, needFull)
-		if ent != nil {
-			ent.fetchURL = fetchURL
-			ent.fetchFn = fetchFn
-		}
-		wc.mu.Lock()
-		callbacks := wc.inflight[key]
-		delete(wc.inflight, key)
-		if wc.hasImageLocked(ent) {
-			delete(wc.lastErr, key)
-			wc.putLocked(key, ent)
-		} else if wc.errGen[key] == gen {
-			// Only record failure when this key was not cleared/switched away
-			// while the fetch was in flight; abandoned failures must not block
-			// a subsequent retry when the user returns to the URL.
-			errText := "load failed"
-			if ent != nil && ent.err != "" {
-				errText = ent.err
-			}
-			wc.lastErr[key] = errText
-		}
-		wc.mu.Unlock()
-		for _, cb := range callbacks {
-			if cb != nil {
-				cb()
-			}
-		}
-	}()
+	go wc.runFetch(key, req, fetchURL, fetchFn, needFull)
 	return nil, ""
 }
 
@@ -728,19 +1060,25 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 		}
 		return ent
 	}
-	if subs, ok := wc.inflight[key]; ok {
+	if req, ok := wc.inflight[key]; ok {
+		if req.abandoned {
+			req.reattached = true
+		}
 		if onReady != nil {
-			wc.inflight[key] = append(subs, onReady)
+			req.subs = append(req.subs, onReady)
 		}
 		wc.mu.Unlock()
 		return nil
 	}
-	var subs []func()
-	if onReady != nil {
-		subs = []func(){onReady}
+	wc.nextReqID++
+	req := &wallpaperInflight{
+		id:       wc.nextReqID,
+		needFull: needFull,
 	}
-	wc.inflight[key] = subs
-	gen := wc.errGen[key]
+	if onReady != nil {
+		req.subs = []func(){onReady}
+	}
+	wc.inflight[key] = req
 	wc.mu.Unlock()
 
 	go func() {
@@ -751,20 +1089,25 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 			ent.fetchURL = key
 		}
 		wc.mu.Lock()
-		callbacks := wc.inflight[key]
-		delete(wc.inflight, key)
+		active := wc.inflight[key] == req
+		var notify []func()
+		if active {
+			delete(wc.inflight, key)
+		}
 		if wc.hasImageLocked(ent) {
-			delete(wc.lastErr, key)
+			wc.deleteErrLocked(key)
 			wc.putLocked(key, ent)
-		} else if wc.errGen[key] == gen {
+		} else if active && (!req.abandoned || req.reattached) {
 			errText := "decode failed"
 			if ent != nil && ent.err != "" {
 				errText = ent.err
 			}
-			wc.lastErr[key] = errText
+			wc.setErrLocked(key, errText)
 		}
+		notify = append(notify, req.subs...)
+		notify = append(notify, req.abandonedSubs...)
 		wc.mu.Unlock()
-		for _, cb := range callbacks {
+		for _, cb := range notify {
 			if cb != nil {
 				cb()
 			}
@@ -792,10 +1135,10 @@ func (wc *wallpaperCache) ensureFull(ent *wallpaperEntry, onReady func()) {
 		wc.mu.Unlock()
 		return
 	}
-	gen := wc.errGen[ent.key]
+	gen := ent.fullGen
 	// Do not auto-retry a same-generation full-load failure (e.g., 404 after
-	// revWallpaper bump); explicit clearError/URL change advances errGen.
-	if ent.fullErr != "" && ent.fullErrGen == gen {
+	// revWallpaper bump); explicit clearError/URL change advances ent.fullGen.
+	if ent.fullErr != "" {
 		wc.mu.Unlock()
 		return
 	}
@@ -865,6 +1208,7 @@ func (wc *wallpaperCache) ensureFull(ent *wallpaperEntry, onReady func()) {
 				ent.darkColor = rebuilt.darkColor
 				ent.sidebarBrightColor = rebuilt.sidebarBrightColor
 				ent.sidebarDarkColor = rebuilt.sidebarDarkColor
+				ent.sidebarCache = nil
 				ent.hasStats = rebuilt.hasStats
 				ent.blurred = nil
 				ent.blurKeys = nil
@@ -873,13 +1217,12 @@ func (wc *wallpaperCache) ensureFull(ent *wallpaperEntry, onReady func()) {
 			if ent.key != "" && wc.entries[ent.key] == ent {
 				wc.touchFullLocked(ent.key, ent)
 			}
-		} else if wc.errGen[ent.key] == gen {
+		} else if ent.fullGen == gen {
 			errText := "load failed"
 			if err != nil && err.Error() != "" {
 				errText = err.Error()
 			}
 			ent.fullErr = errText
-			ent.fullErrGen = gen
 		}
 		wc.mu.Unlock()
 		for _, cb := range subs {
@@ -1216,32 +1559,31 @@ func coverTexMap(r ui.Rect, bmp *ui.Bitmap) [4]float32 {
 // and packs each RGB channel at 16-bit precision (65,536 levels) into hi/lo
 // byte bitmaps for zero-banding reconstruction in wallpaperBlur16Shader.
 func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
-	pack := func(v float32) (uint8, uint8) {
+	quant := func(v float32) uint16 {
 		if v <= 0 {
-			return 0, 0
+			return 0
 		}
 		if v >= 1 {
-			return 255, 255
+			return 65535
 		}
-		q := uint16(float64(v)*65535.0 + .5)
-		return uint8(q >> 8), uint8(q & 0xff)
+		return uint16(float64(v)*65535.0 + .5)
 	}
 	if blurDIP <= 0.05 {
 		hiImg := image.NewRGBA(image.Rect(0, 0, w, h))
 		loImg := image.NewRGBA(image.Rect(0, 0, w, h))
+		q16 := make([]uint16, w*h*3)
 		for y := range h {
 			for x := range w {
 				o := (y*w + x) * 3
-				rh, rl := pack(src[o])
-				ghb, gl := pack(src[o+1])
-				bh, bl := pack(src[o+2])
+				rq, gq, bq := quant(src[o]), quant(src[o+1]), quant(src[o+2])
+				q16[o], q16[o+1], q16[o+2] = rq, gq, bq
 				i := (y*w + x) * 4
 				hi, lo := hiImg.Pix[i:i+4], loImg.Pix[i:i+4]
-				hi[0], hi[1], hi[2], hi[3] = rh, ghb, bh, 255
-				lo[0], lo[1], lo[2], lo[3] = rl, gl, bl, 255
+				hi[0], hi[1], hi[2], hi[3] = uint8(rq>>8), uint8(gq>>8), uint8(bq>>8), 255
+				lo[0], lo[1], lo[2], lo[3] = uint8(rq&0xff), uint8(gq&0xff), uint8(bq&0xff), 255
 			}
 		}
-		return &blur16Pair{hi: ui.NewBitmap(hiImg), lo: ui.NewBitmap(loImg)}
+		return &blur16Pair{hi: ui.NewBitmap(hiImg), lo: ui.NewBitmap(loImg), w: w, h: h, q16: q16}
 	}
 	work, gw, gh := src, w, h
 	// For medium/large blur radii (>= 6 DIPs), downsample 2× in float32 once so
@@ -1319,6 +1661,7 @@ func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
 	// Vertical separable pass (edge-clamped) + 16-bit packing into hi/lo bitmaps.
 	hiImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
 	loImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
+	q16 := make([]uint16, gw*gh*3)
 	for y := range gh {
 		for x := range gw {
 			var r, g, b float32
@@ -1335,19 +1678,123 @@ func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
 				g += tmp[o+1] * wgt
 				b += tmp[o+2] * wgt
 			}
-			rh, rl := pack(r)
-			ghb, gl := pack(g)
-			bh, bl := pack(b)
+			o := (y*gw + x) * 3
+			rq, gq, bq := quant(r), quant(g), quant(b)
+			q16[o], q16[o+1], q16[o+2] = rq, gq, bq
 			i := (y*gw + x) * 4
 			hi, lo := hiImg.Pix[i:i+4], loImg.Pix[i:i+4]
-			hi[0], hi[1], hi[2], hi[3] = rh, ghb, bh, 255
-			lo[0], lo[1], lo[2], lo[3] = rl, gl, bl, 255
+			hi[0], hi[1], hi[2], hi[3] = uint8(rq>>8), uint8(gq>>8), uint8(bq>>8), 255
+			lo[0], lo[1], lo[2], lo[3] = uint8(rq&0xff), uint8(gq&0xff), uint8(bq&0xff), 255
 		}
 	}
 	return &blur16Pair{
-		hi: ui.NewBitmap(hiImg),
-		lo: ui.NewBitmap(loImg),
+		hi:  ui.NewBitmap(hiImg),
+		lo:  ui.NewBitmap(loImg),
+		w:   gw,
+		h:   gh,
+		q16: q16,
 	}
+}
+
+// sampleBlur16Bilinear samples a 16-bit packed RGB blur pair at fractional
+// texel coordinates (ux, uy) matching imageNSample's clamped bilinear filter.
+func sampleBlur16Bilinear(p *blur16Pair, ux, uy float32) (r, g, b float32) {
+	if p == nil || p.w <= 0 || p.h <= 0 || len(p.q16) < p.w*p.h*3 {
+		return 0, 0, 0
+	}
+	fx := max(float32(0), min(float32(p.w-1), ux-0.5))
+	fy := max(float32(0), min(float32(p.h-1), uy-0.5))
+	x0 := int(math.Floor(float64(fx)))
+	y0 := int(math.Floor(float64(fy)))
+	x1 := min(p.w-1, x0+1)
+	y1 := min(p.h-1, y0+1)
+	tx := fx - float32(x0)
+	ty := fy - float32(y0)
+	w00 := (1 - tx) * (1 - ty)
+	w10 := tx * (1 - ty)
+	w01 := (1 - tx) * ty
+	w11 := tx * ty
+	i00 := (y0*p.w + x0) * 3
+	i10 := (y0*p.w + x1) * 3
+	i01 := (y1*p.w + x0) * 3
+	i11 := (y1*p.w + x1) * 3
+	r = float32(p.q16[i00])*w00 + float32(p.q16[i10])*w10 + float32(p.q16[i01])*w01 + float32(p.q16[i11])*w11
+	g = float32(p.q16[i00+1])*w00 + float32(p.q16[i10+1])*w10 + float32(p.q16[i01+1])*w01 + float32(p.q16[i11+1])*w11
+	b = float32(p.q16[i00+2])*w00 + float32(p.q16[i10+2])*w10 + float32(p.q16[i01+2])*w01 + float32(p.q16[i11+2])*w11
+	return r, g, b
+}
+
+// compositeBlur16Pair blends two live 16-bit blur pairs weighted by (w1, w2)
+// into a single normalized 16-bit pair so interrupting a crossfade or dual
+// fade-out with a third cover preserves both outgoing layers with zero jump
+// and zero additional FBOs.
+func compositeBlur16Pair(p1 *blur16Pair, w1 float32, p2 *blur16Pair, w2 float32, winW, winH float32) *blur16Pair {
+	if p1 == nil || w1 <= 0.0005 {
+		return p2
+	}
+	if p2 == nil || w2 <= 0.0005 {
+		return p1
+	}
+	sum := w1 + w2
+	a, b := w1/sum, w2/sum
+	clamp16 := func(v float32) uint16 {
+		if v <= 0 {
+			return 0
+		}
+		if v >= 65535 {
+			return 65535
+		}
+		return uint16(v + 0.5)
+	}
+	if p1.w == p2.w && p1.h == p2.h && len(p1.q16) == len(p2.q16) && p1.w > 0 && p1.h > 0 {
+		gw, gh := p1.w, p1.h
+		hiImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
+		loImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
+		q16 := make([]uint16, gw*gh*3)
+		for idx := range gw * gh {
+			o := idx * 3
+			rq := clamp16(float32(p1.q16[o])*a + float32(p2.q16[o])*b)
+			gq := clamp16(float32(p1.q16[o+1])*a + float32(p2.q16[o+1])*b)
+			bq := clamp16(float32(p1.q16[o+2])*a + float32(p2.q16[o+2])*b)
+			q16[o], q16[o+1], q16[o+2] = rq, gq, bq
+			i := idx * 4
+			hi, lo := hiImg.Pix[i:i+4], loImg.Pix[i:i+4]
+			hi[0], hi[1], hi[2], hi[3] = uint8(rq>>8), uint8(gq>>8), uint8(bq>>8), 255
+			lo[0], lo[1], lo[2], lo[3] = uint8(rq&0xff), uint8(gq&0xff), uint8(bq&0xff), 255
+		}
+		return &blur16Pair{hi: ui.NewBitmap(hiImg), lo: ui.NewBitmap(loImg), w: gw, h: gh, q16: q16}
+	}
+	// Aspect-mismatch path: resample both pairs under the exact Cover-fit map
+	// for the current viewport aspect ratio so composite geometry aligns 1:1.
+	if winW <= 0 || winH <= 0 {
+		winW, winH = 1280, 800
+	}
+	maxSide := max(128, max(max(p1.w, p1.h), max(p2.w, p2.h)))
+	gw, gh := fitInside(int(math.Round(float64(winW))), int(math.Round(float64(winH))), min(maxSide, wallpaperSmallSide))
+	dstRect := ui.Rect{W: float32(gw), H: float32(gh)}
+	m1 := coverTexMap(dstRect, p1.hi)
+	m2 := coverTexMap(dstRect, p2.hi)
+	hiImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
+	loImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
+	q16 := make([]uint16, gw*gh*3)
+	for y := range gh {
+		py := float32(y) + 0.5
+		for x := range gw {
+			px := float32(x) + 0.5
+			r1, g1, b1 := sampleBlur16Bilinear(p1, px*m1[0]+m1[2], py*m1[1]+m1[3])
+			r2, g2, b2 := sampleBlur16Bilinear(p2, px*m2[0]+m2[2], py*m2[1]+m2[3])
+			rq := clamp16(r1*a + r2*b)
+			gq := clamp16(g1*a + g2*b)
+			bq := clamp16(b1*a + b2*b)
+			o := (y*gw + x) * 3
+			q16[o], q16[o+1], q16[o+2] = rq, gq, bq
+			i := (y*gw + x) * 4
+			hi, lo := hiImg.Pix[i:i+4], loImg.Pix[i:i+4]
+			hi[0], hi[1], hi[2], hi[3] = uint8(rq>>8), uint8(gq>>8), uint8(bq>>8), 255
+			lo[0], lo[1], lo[2], lo[3] = uint8(rq&0xff), uint8(gq&0xff), uint8(bq&0xff), 255
+		}
+	}
+	return &blur16Pair{hi: ui.NewBitmap(hiImg), lo: ui.NewBitmap(loImg), w: gw, h: gh, q16: q16}
 }
 
 // wallpaperURLFor resolves the image URL for th's custom image wallpaper on the
@@ -1377,11 +1824,11 @@ func (a *App) wallpaperURLFor(th *themes.Theme) string {
 	return a.wallpaperURLForSide(th, true)
 }
 
-// wallpaperActiveEntryAndDim returns the cached luminance statistics and
+// wallpaperActiveRawEntryAndDim returns the cached wallpaperEntry pointer and
 // effective veil opacity for th on dark/light.
-func (a *App) wallpaperActiveEntryAndDim(th *themes.Theme, dark bool, tok *Tokens) (wallpaperEntry, float32) {
+func (a *App) wallpaperActiveRawEntryAndDim(th *themes.Theme, dark bool, tok *Tokens) (*wallpaperEntry, float32) {
 	if !ThemeHasWallpaperFor(th, dark) {
-		return wallpaperEntry{}, 0
+		return nil, 0
 	}
 	bg := th.BackgroundFor(dark)
 	dim := ThemeBackgroundDim(th, dark)
@@ -1408,7 +1855,14 @@ func (a *App) wallpaperActiveEntryAndDim(th *themes.Theme, dark bool, tok *Token
 	if bg != nil && bg.Mode == "album" {
 		dim = adaptiveAlbumVeilDim(dim, &stats, tok)
 	}
-	return stats, dim
+	return ent, dim
+}
+
+// wallpaperActiveEntryAndDim returns the cached luminance statistics and
+// effective veil opacity for th on dark/light.
+func (a *App) wallpaperActiveEntryAndDim(th *themes.Theme, dark bool, tok *Tokens) (wallpaperEntry, float32) {
+	ent, dim := a.wallpaperActiveRawEntryAndDim(th, dark, tok)
+	return a.wallpapers.entryStats(ent), dim
 }
 
 // wallpaperEffectiveCanvasColor computes the live composited canvas tone
@@ -1711,6 +2165,7 @@ func (a *App) wallpaperLayer() {
 		_ = a.sig.revThemeDraft.Get()
 		return ThemeHasWallpaperFor(a.activeThemeDef(), a.isDark(c))
 	})
+	initHasWallpaper := ui.Untrack(hasWallpaper.Get)
 
 	ui.Show(hasWallpaper.Get, func() {
 		type wallID struct {
@@ -1752,26 +2207,34 @@ func (a *App) wallpaperLayer() {
 			_ = a.sig.revThemeDraft.Get()
 			return ThemeBackgroundBlurFor(a.activeThemeDef(), a.isDark(c))
 		})
+		const maxSharpOutgoing = 4
+		type wallOutLayer struct {
+			id          wallID
+			img         ui.ImageSource
+			ent         *wallpaperEntry
+			startWeight float32
+		}
+		type wallOutStack struct {
+			items [maxSharpOutgoing]wallOutLayer
+			n     int
+		}
 		type wallBlend struct {
-			prevStart  float32
 			currStart  float32
 			currTarget float32
 		}
 		var (
 			alive            = true
 			heldRel          func()
-			prevHeldRel      func()
+			outgoingHolds    []func()
 			heldSig          *ui.Signal[ui.ImageSource]
 			currID           wallID
-			prevID           wallID
-			fadingCurrID     wallID
 			lastTarget       wallTarget
 			clearWallpaper   func()
 			fadeOutWallpaper func()
 			currImgSig       *ui.Signal[ui.ImageSource]
 			currEntSig       *ui.Signal[*wallpaperEntry]
-			prevImgSig       *ui.Signal[ui.ImageSource]
-			prevEntSig       *ui.Signal[*wallpaperEntry]
+			outLayersSig     *ui.Signal[wallOutStack]
+			outBlurSig       *ui.Signal[*blur16Pair]
 		)
 		type pendingCover struct {
 			id      wallID
@@ -1928,8 +2391,7 @@ func (a *App) wallpaperLayer() {
 								if !hasSharp && fadeOutWallpaper != nil {
 									hadWall := (currImgSig != nil && currImgSig.Peek() != nil) ||
 										(currEntSig != nil && currEntSig.Peek() != nil) ||
-										(prevImgSig != nil && prevImgSig.Peek() != nil) ||
-										(prevEntSig != nil && prevEntSig.Peek() != nil)
+										(outLayersSig != nil && outLayersSig.Peek().n > 0)
 									fadeOutWallpaper()
 									if hadWall {
 										bumpSignal(a.sig.revWallpaper)
@@ -2005,32 +2467,113 @@ func (a *App) wallpaperLayer() {
 		heldSigRef := ui.NewSignal(initHeld)
 		currImgSig = ui.NewSignal(initImg)
 		currEntSig = ui.NewSignal(initEnt)
-		prevImgSig = ui.NewSignal[ui.ImageSource](nil)
-		prevEntSig = ui.NewSignal[*wallpaperEntry](nil)
+		outLayersSig = ui.NewSignal(wallOutStack{})
+		outBlurSig = ui.NewSignal[*blur16Pair](nil)
+		var outImgSigs [maxSharpOutgoing]*ui.Signal[ui.ImageSource]
+		for i := range outImgSigs {
+			outImgSigs[i] = ui.NewSignal[ui.ImageSource](nil)
+		}
+		setOutLayers := func(layers []wallOutLayer, blurSnap *blur16Pair) {
+			var st wallOutStack
+			st.n = min(len(layers), maxSharpOutgoing)
+			copy(st.items[:st.n], layers[:st.n])
+			outLayersSig.Set(st)
+			outBlurSig.Set(blurSnap)
+			for i := range outImgSigs {
+				var im ui.ImageSource
+				if i < st.n {
+					im = st.items[i].img
+				}
+				if outImgSigs[i].Peek() != im {
+					outImgSigs[i].Set(im)
+				}
+			}
+		}
 		blendSig := ui.NewSignal(initBlend)
 		fadeAnim := ui.NewAnimated(1, wallpaperCrossfade)
 
-		weightsAt := func(b wallBlend, t float32) (wPrev, wCurr float32) {
+		outSumStart := func(st wallOutStack) float32 {
+			var sum float32
+			for i := range st.n {
+				sum += st.items[i].startWeight
+			}
+			return sum
+		}
+		weightsAt := func(st wallOutStack, b wallBlend, t float32) (wOutTotal, wCurr float32) {
 			t = max(0, min(1, t))
-			wPrev = max(0, min(1, b.prevStart*(1-t)))
+			wOutTotal = max(0, min(1, outSumStart(st)*(1-t)))
 			wCurr = max(0, min(1, b.currStart+(b.currTarget-b.currStart)*t))
-			if sum := wPrev + wCurr; sum > 1 {
+			if sum := wOutTotal + wCurr; sum > 1 {
 				inv := 1 / sum
-				wPrev *= inv
+				wOutTotal *= inv
 				wCurr *= inv
 			}
-			return wPrev, wCurr
+			return wOutTotal, wCurr
 		}
-		liveWeights := func() (wPrev, wCurr float32) {
-			b := blendSig.Get()
+		liveT := func() float32 {
 			t := fadeAnim.Peek()
 			if !fadeAnim.Settled() {
 				t = fadeAnim.Get()
 			}
-			return weightsAt(b, t)
+			return max(0, min(1, t))
 		}
-		peekWeights := func() (wPrev, wCurr float32) {
-			return weightsAt(blendSig.Peek(), fadeAnim.Peek())
+		liveWeights := func() (wOutTotal, wCurr float32) {
+			return weightsAt(outLayersSig.Get(), blendSig.Get(), liveT())
+		}
+		peekWeights := func() (wOutTotal, wCurr float32) {
+			return weightsAt(outLayersSig.Peek(), blendSig.Peek(), fadeAnim.Peek())
+		}
+		liveVisLayers := func() []wallVisLayer {
+			out := outLayersSig.Get()
+			ce := currEntSig.Get()
+			ci := currImgSig.Get()
+			b := blendSig.Get()
+			t := liveT()
+			wCurr := max(0, min(1, b.currStart+(b.currTarget-b.currStart)*t))
+			hasCurr := (ce != nil || ci != nil) && wCurr > 0.0005
+			if out.n == 0 && !hasCurr {
+				return nil
+			}
+			vis := make([]wallVisLayer, 0, out.n+1)
+			for i := range out.n {
+				l := out.items[i]
+				w := l.startWeight * (1 - t)
+				if w > 0.0005 && (l.ent != nil || l.img != nil) {
+					vis = append(vis, wallVisLayer{ent: l.ent, weight: w})
+				}
+			}
+			if hasCurr {
+				vis = append(vis, wallVisLayer{ent: ce, weight: wCurr})
+			}
+			return vis
+		}
+
+		// Register live reactive wallpaper state for effectiveSidebarBg so the
+		// sidebar samples exact live transition layers and weights with zero
+		// OwnedWrites and zero idle frame wakeups.
+		liveState := &wallpaperLiveState{
+			read: func(th *themes.Theme, dark bool, rk *Tokens) ([]wallVisLayer, float32) {
+				vis := liveVisLayers()
+				dim := ThemeBackgroundDim(th, dark)
+				if bg := th.BackgroundFor(dark); bg != nil && bg.Mode == "album" {
+					dim = adaptiveAlbumVeilDimLayers(dim, vis, a.wallpapers, rk)
+				}
+				return vis, dim
+			},
+		}
+		if a.wallLive == nil {
+			a.wallLive = map[*ui.Context]*wallpaperLiveState{}
+		}
+		a.wallLive[c] = liveState
+		if !initHasWallpaper {
+			// If wallpaper turned on after initial mount (e.g. switching from
+			// Default to Album Glass mid-session), wake sidebar once so it
+			// binds to liveState immediately on subsequent track transitions.
+			c.Post(func() {
+				if alive {
+					bumpSignal(a.sig.revWallpaper)
+				}
+			})
 		}
 
 		veilMemo := ui.NewMemo(func() style.Color {
@@ -2041,35 +2584,23 @@ func (a *App) wallpaperLayer() {
 			rk := a.rawTokens(c)
 			dim := ThemeBackgroundDim(th, dark)
 			if bg := th.BackgroundFor(dark); bg != nil && bg.Mode == "album" {
-				ce := currEntSig.Get()
-				pe := prevEntSig.Get()
-				wPrev, wCurr := liveWeights()
-				var currStats, prevStats wallpaperEntry
-				var currPtr, prevPtr *wallpaperEntry
-				if ce != nil {
-					currStats = a.wallpapers.entryStats(ce)
-					currPtr = &currStats
-				}
-				if pe != nil {
-					prevStats = a.wallpapers.entryStats(pe)
-					prevPtr = &prevStats
-				}
-				dim = adaptiveAlbumVeilDimBlended(dim, prevPtr, wPrev, currPtr, wCurr, rk)
+				dim = adaptiveAlbumVeilDimLayers(dim, liveVisLayers(), a.wallpapers, rk)
 			}
 			return rk.Ground.Alpha(dim)
 		})
 
-		releasePrevHold := func() {
-			if prevHeldRel != nil {
-				prevHeldRel()
-				prevHeldRel = nil
+		releaseOutgoingHolds := func() {
+			for _, rel := range outgoingHolds {
+				if rel != nil {
+					rel()
+				}
 			}
+			outgoingHolds = nil
 		}
 		releaseActiveHold := func(keepForCrossfade bool) {
 			if heldRel != nil {
 				if keepForCrossfade {
-					releasePrevHold()
-					prevHeldRel = heldRel
+					outgoingHolds = append(outgoingHolds, heldRel)
 				} else {
 					heldRel()
 				}
@@ -2082,9 +2613,103 @@ func (a *App) wallpaperLayer() {
 		}
 		ui.OnCleanup(func() {
 			alive = false
+			if a.wallLive != nil && a.wallLive[c] == liveState {
+				delete(a.wallLive, c)
+			}
 			releaseActiveHold(false)
-			releasePrevHold()
+			releaseOutgoingHolds()
 		})
+
+		// snapshotLiveToOutgoing freezes every currently visible layer (previous
+		// outgoing stack plus active curr) at its exact live weight into a new
+		// outgoing slice + optional 16-bit composite blur pair.
+		snapshotLiveToOutgoing := func() ([]wallOutLayer, *blur16Pair) {
+			tNow := max(0, min(1, fadeAnim.Peek()))
+			curOut := outLayersSig.Peek()
+			curBlur := outBlurSig.Peek()
+			b := blendSig.Peek()
+			curImg, curEnt := currImgSig.Peek(), currEntSig.Peek()
+
+			var nextOut []wallOutLayer
+			var wOutPrev float32
+			for i := range curOut.n {
+				l := curOut.items[i]
+				w := l.startWeight * (1 - tNow)
+				if w > 0.0005 && (l.img != nil || l.ent != nil) {
+					nextOut = append(nextOut, wallOutLayer{
+						id:          l.id,
+						img:         l.img,
+						ent:         l.ent,
+						startWeight: w,
+					})
+					wOutPrev += w
+				}
+			}
+			wCurr := max(0, min(1, b.currStart+(b.currTarget-b.currStart)*tNow))
+			hasCurr := (curImg != nil || curEnt != nil) && wCurr > 0.0005
+			if hasCurr {
+				nextOut = append(nextOut, wallOutLayer{
+					id:          currID,
+					img:         curImg,
+					ent:         curEnt,
+					startWeight: wCurr,
+				})
+			}
+			// Keep total outgoing weight <= 1 and cap sharp slot count.
+			if total := wOutPrev + wCurr; total > 1 {
+				inv := 1 / total
+				for i := range nextOut {
+					nextOut[i].startWeight *= inv
+				}
+				wOutPrev *= inv
+				wCurr *= inv
+			}
+			for len(nextOut) > maxSharpOutgoing {
+				minIdx := 0
+				for i := 1; i < len(nextOut); i++ {
+					if nextOut[i].startWeight < nextOut[minIdx].startWeight {
+						minIdx = i
+					}
+				}
+				dropped := nextOut[minIdx].startWeight
+				nextOut = slices.Delete(nextOut, minIdx, minIdx+1)
+				var rem float32
+				for _, l := range nextOut {
+					rem += l.startWeight
+				}
+				if rem > 0.0005 {
+					scale := (rem + dropped) / rem
+					for i := range nextOut {
+						nextOut[i].startWeight *= scale
+					}
+				}
+			}
+
+			if len(nextOut) <= 1 {
+				return nextOut, nil
+			}
+			// Build/preserve 16-bit composite pair for blur16 path with zero FBOs.
+			blur := blurMemo.Peek()
+			pOut := curBlur
+			if pOut == nil && curOut.n == 1 && curOut.items[0].ent != nil && a.wallpapers.hasSmall(curOut.items[0].ent) {
+				pOut = a.wallpapers.blurPair(curOut.items[0].ent, blur)
+			}
+			if !hasCurr {
+				return nextOut, pOut
+			}
+			var pCurr *blur16Pair
+			if curEnt != nil && a.wallpapers.hasSmall(curEnt) {
+				pCurr = a.wallpapers.blurPair(curEnt, blur)
+			}
+			if pOut != nil && pCurr != nil {
+				sz := ui.Untrack(func() ui.Size { return c.Size().Get() })
+				return nextOut, compositeBlur16Pair(pOut, wOutPrev, pCurr, wCurr, sz.Width, sz.Height)
+			}
+			if pOut != nil {
+				return nextOut, pOut
+			}
+			return nextOut, pCurr
+		}
 
 		showReady := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
 			if img == nil && ent != nil {
@@ -2104,103 +2729,51 @@ func (a *App) wallpaperLayer() {
 			}
 			instant := !a.PageMotion || ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 			if initial || instant {
-				currID, prevID, fadingCurrID = id, wallID{}, wallID{}
+				currID = id
 				currImgSig.Set(img)
 				currEntSig.Set(ent)
-				prevImgSig.Set(nil)
-				prevEntSig.Set(nil)
-				releasePrevHold()
-				blendSig.Set(wallBlend{prevStart: 0, currStart: 1, currTarget: 1})
+				setOutLayers(nil, nil)
+				releaseOutgoingHolds()
+				blendSig.Set(wallBlend{currStart: 1, currTarget: 1})
 				fadeAnim.Jump(1)
 				return
 			}
-			wPrev, wCurr := peekWeights()
-			prvImg, prvEnt := prevImgSig.Peek(), prevEntSig.Peek()
-			curImg, curEnt := currImgSig.Peek(), currEntSig.Peek()
-			hasPrev := (prvImg != nil || prvEnt != nil) && wPrev > 0.001
-			hasCurr := (curImg != nil || curEnt != nil) && wCurr > 0.001
-
-			// Returning to the layer currently fading out in prev: reverse smoothly
-			// from its exact live weight without jumping.
-			if hasPrev && id == prevID {
-				if hasCurr {
-					oldID := currID
-					if oldID == (wallID{}) {
-						oldID = fadingCurrID
-					}
-					prevID = oldID
-					prevImgSig.Set(curImg)
-					prevEntSig.Set(curEnt)
-					currID, fadingCurrID = id, wallID{}
-					currImgSig.Set(img)
-					currEntSig.Set(ent)
-					blendSig.Set(wallBlend{prevStart: wCurr, currStart: wPrev, currTarget: 1})
-				} else {
-					prevID = wallID{}
-					prevImgSig.Set(nil)
-					prevEntSig.Set(nil)
-					releasePrevHold()
-					currID, fadingCurrID = id, wallID{}
-					currImgSig.Set(img)
-					currEntSig.Set(ent)
-					blendSig.Set(wallBlend{prevStart: 0, currStart: wPrev, currTarget: 1})
-				}
-				fadeAnim.Jump(0)
-				fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
-				return
-			}
-
-			// Returning to the cover currently fading out in curr (mid-dual-fade-out).
-			if hasCurr && id == fadingCurrID {
-				currID, fadingCurrID = id, wallID{}
-				currImgSig.Set(img)
-				currEntSig.Set(ent)
-				if hasPrev {
-					blendSig.Set(wallBlend{prevStart: wPrev, currStart: wCurr, currTarget: 1})
-				} else {
-					prevID = wallID{}
-					prevImgSig.Set(nil)
-					prevEntSig.Set(nil)
-					releasePrevHold()
-					blendSig.Set(wallBlend{prevStart: 0, currStart: wCurr, currTarget: 1})
-				}
-				fadeAnim.Jump(0)
-				fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
-				return
-			}
+			nextOut, nextBlur := snapshotLiveToOutgoing()
 
 			// Clean reveal from solid Ground when nothing is visible.
-			if !hasPrev && !hasCurr {
-				currID, prevID, fadingCurrID = id, wallID{}, wallID{}
+			if len(nextOut) == 0 {
+				currID = id
 				currImgSig.Set(img)
 				currEntSig.Set(ent)
-				prevImgSig.Set(nil)
-				prevEntSig.Set(nil)
-				releasePrevHold()
-				blendSig.Set(wallBlend{prevStart: 0, currStart: 0, currTarget: 1})
+				setOutLayers(nil, nil)
+				releaseOutgoingHolds()
+				blendSig.Set(wallBlend{currStart: 0, currTarget: 1})
 				fadeAnim.Jump(0)
 				fadeAnim.Animate(1, a.tune.slowed(wallpaperReveal))
 				return
 			}
 
-			// Crossfade to a new cover while preserving the stronger currently-visible
-			// layer at its exact live weight (never dropping a mid-fade-out layer or
-			// snapping a partial layer back to full intensity).
-			if hasCurr && (!hasPrev || wCurr >= wPrev) {
-				oldID := currID
-				if oldID == (wallID{}) {
-					oldID = fadingCurrID
-				}
-				prevID = oldID
-				prevImgSig.Set(curImg)
-				prevEntSig.Set(curEnt)
-				blendSig.Set(wallBlend{prevStart: wCurr, currStart: 0, currTarget: 1})
-			} else {
-				blendSig.Set(wallBlend{prevStart: wPrev, currStart: 0, currTarget: 1})
+			// Single outgoing layer matching id: reverse smoothly without duplicating it.
+			if len(nextOut) == 1 && nextOut[0].id == id {
+				wStart := nextOut[0].startWeight
+				currID = id
+				currImgSig.Set(img)
+				currEntSig.Set(ent)
+				setOutLayers(nil, nil)
+				releaseOutgoingHolds()
+				blendSig.Set(wallBlend{currStart: wStart, currTarget: 1})
+				fadeAnim.Jump(0)
+				fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
+				return
 			}
-			currID, fadingCurrID = id, wallID{}
+
+			// General multi-layer crossfade: preserve every visible outgoing layer
+			// at its exact live weight while fading in the new cover from 0 -> 1.
+			currID = id
 			currImgSig.Set(img)
 			currEntSig.Set(ent)
+			setOutLayers(nextOut, nextBlur)
+			blendSig.Set(wallBlend{currStart: 0, currTarget: 1})
 			fadeAnim.Jump(0)
 			fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
 		}
@@ -2240,16 +2813,14 @@ func (a *App) wallpaperLayer() {
 			if !settled || fadeAnim.Peek() < 0.999 {
 				return
 			}
-			releasePrevHold()
-			if prevImgSig.Peek() != nil || prevEntSig.Peek() != nil {
-				prevID = wallID{}
-				prevImgSig.Set(nil)
-				prevEntSig.Set(nil)
+			releaseOutgoingHolds()
+			if outLayersSig.Peek().n > 0 || outBlurSig.Peek() != nil {
+				setOutLayers(nil, nil)
 			}
 			b := blendSig.Peek()
 			if b.currTarget <= 0.001 {
 				releaseActiveHold(false)
-				currID, fadingCurrID = wallID{}, wallID{}
+				currID = wallID{}
 				if currImgSig.Peek() != nil {
 					currImgSig.Set(nil)
 				}
@@ -2257,31 +2828,26 @@ func (a *App) wallpaperLayer() {
 					currEntSig.Set(nil)
 				}
 				blendSig.Set(wallBlend{})
-			} else if b.prevStart != 0 || b.currStart != 1 || b.currTarget != 1 {
-				blendSig.Set(wallBlend{prevStart: 0, currStart: 1, currTarget: 1})
+			} else if b.currStart != 1 || b.currTarget != 1 {
+				blendSig.Set(wallBlend{currStart: 1, currTarget: 1})
 			}
 		})
 
 		clearWallpaper = func() {
 			pending.Set(nil)
-			releasePrevHold()
-			currID, prevID, fadingCurrID = wallID{}, wallID{}, wallID{}
+			releaseOutgoingHolds()
+			currID = wallID{}
 			currImgSig.Set(nil)
-			prevImgSig.Set(nil)
 			currEntSig.Set(nil)
-			prevEntSig.Set(nil)
+			setOutLayers(nil, nil)
 			blendSig.Set(wallBlend{})
 			fadeAnim.Jump(1)
 		}
 
 		fadeOutWallpaper = func() {
 			pending.Set(nil)
-			curImg, curEnt := currImgSig.Peek(), currEntSig.Peek()
-			prvImg, prvEnt := prevImgSig.Peek(), prevEntSig.Peek()
-			wPrev, wCurr := peekWeights()
-			hasPrev := (prvImg != nil || prvEnt != nil) && wPrev > 0.001
-			hasCurr := (curImg != nil || curEnt != nil) && wCurr > 0.001
-			if !hasPrev && !hasCurr {
+			nextOut, nextBlur := snapshotLiveToOutgoing()
+			if len(nextOut) == 0 {
 				releaseActiveHold(false)
 				clearWallpaper()
 				return
@@ -2292,44 +2858,12 @@ func (a *App) wallpaperLayer() {
 				clearWallpaper()
 				return
 			}
-			if hasPrev && hasCurr {
-				// Mid-crossfade stop: keep both layers at their live blend weights
-				// and fade them proportionally toward Ground with zero jump.
-				if currID != (wallID{}) {
-					fadingCurrID = currID
-				}
-				currID = wallID{}
-				blendSig.Set(wallBlend{prevStart: wPrev, currStart: wCurr, currTarget: 0})
-				fadeAnim.Jump(0)
-				fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
-				return
-			}
-			if hasCurr {
-				// Mid-reveal or settled cover stop: keep its exact live weight wCurr
-				// (never jumping back to full intensity 1.0).
-				releaseActiveHold(true)
-				prevID = currID
-				if prevID == (wallID{}) {
-					prevID = fadingCurrID
-				}
-				fadingCurrID = wallID{}
-				prevImgSig.Set(curImg)
-				prevEntSig.Set(curEnt)
-				currID = wallID{}
-				currImgSig.Set(nil)
-				currEntSig.Set(nil)
-				blendSig.Set(wallBlend{prevStart: wCurr, currStart: 0, currTarget: 0})
-				fadeAnim.Jump(0)
-				fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
-				return
-			}
-			// Already fading out prev alone: continue from its current weight.
-			releaseActiveHold(false)
-			fadingCurrID = wallID{}
+			releaseActiveHold(true)
 			currID = wallID{}
 			currImgSig.Set(nil)
 			currEntSig.Set(nil)
-			blendSig.Set(wallBlend{prevStart: wPrev, currStart: 0, currTarget: 0})
+			setOutLayers(nextOut, nextBlur)
+			blendSig.Set(wallBlend{currStart: 0, currTarget: 0})
 			fadeAnim.Jump(0)
 			fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
 		}
@@ -2421,16 +2955,14 @@ func (a *App) wallpaperLayer() {
 				}
 			case "album":
 				if t.url == "" {
-					hadWallpaper := currImgSig.Peek() != nil || currEntSig.Peek() != nil || prevImgSig.Peek() != nil || prevEntSig.Peek() != nil
+					hadWallpaper := currImgSig.Peek() != nil || currEntSig.Peek() != nil || outLayersSig.Peek().n > 0
 					fadeOutWallpaper()
 					if hadWallpaper {
 						bumpSignal(a.sig.revWallpaper)
 					}
 					return
 				}
-				wPrevNow, wCurrNow := peekWeights()
-				keepHold := !(prevHeldRel != nil && wPrevNow > wCurrNow)
-				releaseActiveHold(keepHold)
+				releaseActiveHold(true)
 				// Populate the high-precision float thumbnail cache for zero-banding
 				// 16-bit Gaussian blur rendering. Prefer already-fetched cover bytes
 				// in a.Art's RAM cache so opening an album from Search/Queue/Library
@@ -2454,7 +2986,7 @@ func (a *App) wallpaperLayer() {
 							} else if errText != "" {
 								hasSharp := blurMemo.Peek() <= 0 && heldSig != nil && heldSig.Peek() != nil
 								if !hasSharp {
-									hadWall := currImgSig.Peek() != nil || currEntSig.Peek() != nil || prevImgSig.Peek() != nil || prevEntSig.Peek() != nil
+									hadWall := currImgSig.Peek() != nil || currEntSig.Peek() != nil || outLayersSig.Peek().n > 0
 									fadeOutWallpaper()
 									if hadWall {
 										bumpSignal(a.sig.revWallpaper)
@@ -2511,7 +3043,7 @@ func (a *App) wallpaperLayer() {
 				} else if sharp != nil && needSharp {
 					present(id, sharp, nil, initial)
 				} else if cachedErr != "" {
-					hadWall := currImgSig.Peek() != nil || currEntSig.Peek() != nil || prevImgSig.Peek() != nil || prevEntSig.Peek() != nil
+					hadWall := currImgSig.Peek() != nil || currEntSig.Peek() != nil || outLayersSig.Peek().n > 0
 					fadeOutWallpaper()
 					if hadWall {
 						bumpSignal(a.sig.revWallpaper)
@@ -2623,11 +3155,46 @@ func (a *App) wallpaperLayer() {
 				return blurMemo.Get() > 0 || currImgSig.Get() == nil
 			}
 			// Keep fading out on the 16-bit shader when clearing back to Ground.
-			if prev := prevEntSig.Get(); a.wallpapers.hasSmall(prev) {
-				return blurMemo.Get() > 0 || prevImgSig.Get() == nil
+			if out := outLayersSig.Get(); out.n > 0 {
+				if outBlurSig.Get() != nil {
+					return blurMemo.Get() > 0 || outImgSigs[0].Get() == nil
+				}
+				if a.wallpapers.hasSmall(out.items[0].ent) {
+					return blurMemo.Get() > 0 || outImgSigs[0].Get() == nil
+				}
 			}
 			return false
 		})
+
+		sharpOutOpacity := func(slot int) float32 {
+			out := outLayersSig.Get()
+			if slot >= out.n || out.items[slot].img == nil {
+				return 0
+			}
+			t := liveT()
+			b := blendSig.Get()
+			wCurr := max(0, min(1, b.currStart+(b.currTarget-b.currStart)*t))
+			if currImgSig.Get() == nil {
+				wCurr = 0
+			}
+			// Exact telescoping Porter-Duff Source-Over opacity:
+			// alpha_i = w_i / (1 - sum_{j > i} w_j - wCurr)
+			above := wCurr
+			for j := slot + 1; j < out.n; j++ {
+				if out.items[j].img != nil {
+					above += out.items[j].startWeight * (1 - t)
+				}
+			}
+			wi := out.items[slot].startWeight * (1 - t)
+			if wi <= 0.0005 {
+				return 0
+			}
+			rem := 1 - above
+			if rem <= 0.0005 {
+				return 0
+			}
+			return min(float32(1), wi/rem)
+		}
 
 		ui.Box().Key("wallpaper-layer").Style(
 			style.Position(style.Absolute),
@@ -2637,24 +3204,22 @@ func (a *App) wallpaperLayer() {
 		).PassThrough(true).Children(func() {
 			// Sharp (blur == 0) path or transient fallback while float thumbnail decodes.
 			ui.Show(func() bool { return !useBlur16.Get() }, func() {
-				ui.Image(prevImgSig).Fit(ui.Cover).Key("wallpaper-prev").Style(
+				outKeys := [maxSharpOutgoing]string{"wallpaper-prev", "wallpaper-prev-1", "wallpaper-prev-2", "wallpaper-prev-3"}
+				ui.Image(outImgSigs[0]).Fit(ui.Cover).Key(outKeys[0]).Style(
 					style.Position(style.Absolute),
 					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-					style.Opacity(func() float32 {
-						if prevImgSig.Get() == nil {
-							return 0
-						}
-						wPrev, wCurr := liveWeights()
-						if wPrev <= 0.0005 {
-							return 0
-						}
-						rem := 1 - wCurr
-						if rem <= 0.0005 {
-							return 0
-						}
-						return min(float32(1), wPrev/rem)
-					}),
+					style.Opacity(func() float32 { return sharpOutOpacity(0) }),
 				)
+				for idx := 1; idx < maxSharpOutgoing; idx++ {
+					slot := idx
+					ui.Show(func() bool { return outImgSigs[slot].Get() != nil }, func() {
+						ui.Image(outImgSigs[slot]).Fit(ui.Cover).Key(outKeys[slot]).Style(
+							style.Position(style.Absolute),
+							style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+							style.Opacity(func() float32 { return sharpOutOpacity(slot) }),
+						)
+					})
+				}
 				ui.Image(currImgSig).Fit(ui.Cover).Key("wallpaper-curr").Style(
 					style.Position(style.Absolute),
 					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
@@ -2673,7 +3238,7 @@ func (a *App) wallpaperLayer() {
 				values := wallpaperDim.NewValues()
 				ui.Effect(func() {
 					tint := veilMemo.Get()
-					if tint.A == 0 || (currImgSig.Get() == nil && prevImgSig.Get() == nil) {
+					if tint.A == 0 || (currImgSig.Get() == nil && outLayersSig.Get().n == 0) {
 						veil.Draw(nil)
 						return
 					}
@@ -2696,7 +3261,7 @@ func (a *App) wallpaperLayer() {
 				// shader cost.
 				fadeSettled := ui.NewMemo(func() bool {
 					b := blendSig.Get()
-					return fadeAnim.Settled() && fadeAnim.Peek() >= 0.999 && b.prevStart == 0 && b.currTarget > 0.5 && prevEntSig.Get() == nil && currEntSig.Get() != nil
+					return fadeAnim.Settled() && fadeAnim.Peek() >= 0.999 && outLayersSig.Get().n == 0 && b.currTarget > 0.5 && currEntSig.Get() != nil
 				})
 				drawBlur16 := func(p *ui.Painter, r ui.Rect, values *shader.Values, currPair, prevPair *blur16Pair, veil style.Color, wPrev, wCurr float32) {
 					if prevPair == nil {
@@ -2770,9 +3335,15 @@ func (a *App) wallpaperLayer() {
 						if next := a.wallpapers.requestBlur(ce, blur, blurDone); next != nil || ce == nil {
 							currPair = next
 						}
-						pe := prevEntSig.Get()
-						if nextPrev := a.wallpapers.requestBlur(pe, blur, blurDone); nextPrev != nil || pe == nil {
-							prevPair = nextPrev
+						out := outLayersSig.Get()
+						if snap := outBlurSig.Get(); snap != nil {
+							prevPair = snap
+						} else if out.n > 0 && out.items[0].ent != nil {
+							if nextPrev := a.wallpapers.requestBlur(out.items[0].ent, blur, blurDone); nextPrev != nil {
+								prevPair = nextPrev
+							}
+						} else {
+							prevPair = nil
 						}
 						veil = veilMemo.Get()
 						_ = blendSig.Get()
