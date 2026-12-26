@@ -488,10 +488,43 @@ func (b *preflightCheckBackend) fetch(ctx context.Context, req fetchRequest, pro
 	return b.mediaBackend.fetch(ctx, req, progress)
 }
 
-type readOnlyOutputBackend struct{ preflightCheckBackend }
+type readOnlyOutputBackend struct {
+	preflightCheckBackend
+	writableDir string
+}
 
-func (*readOnlyOutputBackend) checkOutputDir(dir string) error {
+func (b *readOnlyOutputBackend) checkOutputDir(dir string) error {
+	if dir == b.writableDir {
+		return nil
+	}
 	return wrapLocalStorageError(&fs.PathError{Op: "access", Path: dir, Err: syscall.EACCES})
+}
+
+func TestOverwritePreflightChecksSelectedQualityDirectory(t *testing.T) {
+	t.Parallel()
+	cfg := simulateConfig(t)
+	cfg.Download.PlaylistPathFormat = "{Quality}/{SongName}"
+	cfg.Download.OverwriteExisting = true
+	d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+	run := newOutputRun(d, newStoreReporter(), false)
+	run.target.collectionType = applemusic.TypePlaylist
+	run.song = applemusic.Song{ID: "song", Name: "Song"}
+	path := run.target.outputPath(cfg, run.song, "aac-classic", "256Kbps")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &readOnlyOutputBackend{preflightCheckBackend{mediaBackend: run.media}, filepath.Dir(path)}
+	run.media = backend
+	ctx := t.Context()
+	if err := run.finish(ctx, run.runCodecs(ctx, []string{"aac-classic"}, run.stageSetter(ctx))); err != nil {
+		t.Fatal(err)
+	}
+	if len(backend.fetchCalls) != 1 || run.item.Status != domain.ItemCompleted || run.item.OutputPath != path {
+		t.Fatalf("overwrite %q: transfers=%v status=%s path=%q", path, backend.fetchCalls, run.item.Status, run.item.OutputPath)
+	}
 }
 
 func TestOutputPreflightAllowsAdoptionWithoutWriteAccess(t *testing.T) {
@@ -527,7 +560,7 @@ func TestOutputPreflightAllowsAdoptionWithoutWriteAccess(t *testing.T) {
 			run := newOutputRun(d, newStoreReporter(), false)
 			run.target.collectionType = tc.kind
 			run.song = applemusic.Song{ID: "song", Name: "Song", AlbumName: "Album"}
-			backend := &readOnlyOutputBackend{preflightCheckBackend{mediaBackend: run.media}}
+			backend := &readOnlyOutputBackend{preflightCheckBackend: preflightCheckBackend{mediaBackend: run.media}}
 			run.media = backend
 			path := run.target.outputPath(cfg, run.song, "aac-classic", "256Kbps")
 			if tc.exists {

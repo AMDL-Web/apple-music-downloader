@@ -240,9 +240,9 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 	// and an existing file would be adopted, check disk BEFORE requesting the
 	// device manifest (/m3u8) or HLS playlists.
 	canAdopt := !r.target.replace && !d.cfg.Download.OverwriteExisting
-	earlyAdopt := canAdopt && (r.target.fixedPath != "" ||
-		(!r.target.extra && !pathNamesQuality(pathPattern(d.cfg, r.target.collectionType))))
-	if earlyAdopt {
+	pattern := pathPattern(d.cfg, r.target.collectionType)
+	pathKnown := r.target.fixedPath != "" || (!r.target.extra && !pathNamesQuality(pattern))
+	if canAdopt && pathKnown {
 		prePath := r.target.outputPath(d.cfg, r.song, attempt.codec, "")
 		if _, exists := r.media.statOutput(prePath); exists {
 			prevCodec := item.Codec
@@ -257,11 +257,11 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 			item.Codec = prevCodec
 		}
 	}
-	// A quality-specific name can still resolve to a file in a read-only
-	// directory. In that case check writability only after claimOutput has
-	// ruled out adoption, before starting any transfers.
+	// A quality-specific path can resolve to an existing file or a different
+	// directory. Even an explicit overwrite must check the actual directory.
+	// For unresolved paths the check below claimOutput still precedes transfer.
 	var preDir string
-	if checker, ok := r.media.(outputDirChecker); ok && (!canAdopt || earlyAdopt) {
+	if checker, ok := r.media.(outputDirChecker); ok && (pathKnown || (!canAdopt && !pathNamesQuality(filepath.Dir(pattern)))) {
 		preDir = filepath.Dir(r.target.outputPath(d.cfg, r.song, attempt.codec, ""))
 		if err := checker.checkOutputDir(preDir); err != nil {
 			return err
