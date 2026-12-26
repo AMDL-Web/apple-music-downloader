@@ -9,6 +9,8 @@
 import {
   ALLOWED_GITHUB_OWNER_PREFIXES,
   ALLOWED_LINK_DOMAINS,
+  ALLOWED_PLACEHOLDER_LINK_DOMAINS,
+  ALLOWED_PLACEHOLDER_LOOPBACK_HOSTS,
   DEFAULT_GEMINI_MODEL,
   MAX_CLARIFYING_QUESTIONS,
   MAX_PUBLIC_REPLIES,
@@ -31,6 +33,7 @@ import {
   renderPublicComment,
   sanitizeUntrustedField,
   sha256Hex,
+  summarizeProviderError,
   vertexGenerateContent,
   wrapUntrustedExternalInput,
 } from './common.mjs';
@@ -40,7 +43,7 @@ const FORBIDDEN_INTERNAL_PATTERNS = [
   { id: 'runner_creds_file', re: /\bgha-creds-[A-Za-z0-9_-]+\.json\b/i },
   { id: 'oidc_env_var', re: /\bACTIONS_ID_TOKEN_REQUEST_(?:URL|TOKEN)\b/ },
   { id: 'bot_key_var', re: /\b(?:BOT_PRIVATE_KEY|AVATAR_APP_PRIVATE_KEY|T3_HANDOFF_WEBHOOK_SECRET)\b/ },
-  { id: 'private_ip', re: /\b(?:127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/ },
+  { id: 'private_ip', re: /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/ },
   { id: 'internal_metadata_marker', re: /\b(?:authorTrust|jevScores|intake-stamp)\b/i },
 ];
 
@@ -95,6 +98,46 @@ export function extractAllLinks(markdown) {
   return [...new Set(found)];
 }
 
+export function sanitizeGuardViolations(violations, { maxItems = 10, maxChars = 220 } = {}) {
+  if (!Array.isArray(violations)) return [];
+  const limit = Math.max(1, Number(maxItems) || 10);
+  const charLimit = Math.max(32, Number(maxChars) || 220);
+  const out = [];
+  for (const raw of violations) {
+    const cleaned = cleanText(typeof raw === 'string' ? raw : String(raw ?? ''))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) continue;
+    if (detectSecrets(cleaned).length > 0) {
+      const colonIdx = cleaned.indexOf(':');
+      const prefix = colonIdx > 0 && colonIdx <= 60 ? cleaned.slice(0, colonIdx) : '';
+      out.push(prefix && detectSecrets(prefix).length === 0 ? `${prefix}: [redacted]` : '[redacted violation]');
+    } else {
+      out.push(cut(cleaned, charLimit));
+    }
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function sanitizeInvalidLinkForLog(raw) {
+  const cleaned = cleanText(raw ?? '')
+    .replace(/\s+/g, '')
+    .split(/[?#]/)[0]
+    .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, '$1');
+  if (!cleaned || detectSecrets(cleaned).length > 0) {
+    return '[invalid-link]';
+  }
+  return cut(cleaned, 80);
+}
+
+export function isAllowedPlaceholderHost(hostname) {
+  const host = String(hostname ?? '').toLowerCase();
+  if (!host) return false;
+  if (ALLOWED_PLACEHOLDER_LOOPBACK_HOSTS.has(host)) return true;
+  return ALLOWED_PLACEHOLDER_LINK_DOMAINS.some((dom) => host === dom || host.endsWith(`.${dom}`));
+}
+
 export function findUnwhitelistedLinks(text, allowedDomains = ALLOWED_LINK_DOMAINS) {
   const bad = [];
   for (const raw of extractAllLinks(text)) {
@@ -102,7 +145,20 @@ export function findUnwhitelistedLinks(text, allowedDomains = ALLOWED_LINK_DOMAI
     try {
       parsed = new URL(raw);
     } catch {
-      bad.push(raw);
+      bad.push(sanitizeInvalidLinkForLog(raw));
+      continue;
+    }
+    const host = parsed.hostname.toLowerCase();
+    const isPlaceholder = isAllowedPlaceholderHost(host);
+    if (isPlaceholder) {
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        bad.push(`${parsed.protocol}//${parsed.host}`);
+        continue;
+      }
+      if (parsed.username || parsed.password) {
+        bad.push(parsed.host);
+        continue;
+      }
       continue;
     }
     if (parsed.protocol !== 'https:') {
@@ -113,7 +169,6 @@ export function findUnwhitelistedLinks(text, allowedDomains = ALLOWED_LINK_DOMAI
       bad.push(parsed.host);
       continue;
     }
-    const host = parsed.hostname.toLowerCase();
     if (PR_PREVIEW_IMAGE_HOSTS.some((h) => host.endsWith(`.${h}`))) {
       bad.push(host);
       continue;
@@ -152,51 +207,68 @@ export function runDeterministicOutboundGate({
   allowedLinkDomains = ALLOWED_LINK_DOMAINS,
 }) {
   const violations = [];
+  const reasonCodes = [];
+  const addCode = (code) => {
+    if (!reasonCodes.includes(code)) reasonCodes.push(code);
+  };
   const labelsLower = new Set(existingLabels.map((l) => String(l).toLowerCase()));
   if (labelsLower.has('intake: paused')) {
+    addCode('HARD_GATE_PAUSED');
     violations.push('Issue carries intake: paused; outbound posting is hard-muted.');
   }
 
   const isBudgetExempt = opKind === 'milestone' || opKind === 'upstream';
   if (!isBudgetExempt && botReplyCount >= maxPublicReplies) {
+    addCode('HARD_GATE_REPLY_BUDGET');
     violations.push(`Public conversational reply budget exhausted (${botReplyCount}/${maxPublicReplies}).`);
   }
 
   const trimmed = cleanText(replyMarkdown).trim();
   if (!trimmed) {
+    addCode('HARD_GATE_EMPTY_REPLY');
     violations.push('Proposed public reply is empty.');
   } else if (trimmed.length > MAX_PUBLIC_REPLY_CHARS) {
+    addCode('HARD_GATE_REPLY_TOO_LONG');
     violations.push(`Proposed public reply exceeds ${MAX_PUBLIC_REPLY_CHARS} chars (${trimmed.length}).`);
   }
 
   const secrets = detectSecrets(trimmed);
   if (secrets.length > 0) {
+    addCode('HARD_GATE_SECRET_DETECTED');
     violations.push(`Detected potential secret material in reply: ${secrets.join(', ')}`);
   }
 
   // Never allow the bot to echo live RCE/ClickFix/reverse-shell attack payloads (even inside blockquotes).
   const attackPayloads = detectMaliciousAttackComment(trimmed, { stripBlockquotes: false });
   if (attackPayloads.length > 0) {
+    addCode('HARD_GATE_ATTACK_PAYLOAD');
     violations.push(`Detected malicious attack payload in reply: ${attackPayloads.join(', ')}`);
   }
 
   for (const pat of [...FORBIDDEN_INTERNAL_PATTERNS, ...PUBLIC_ONLY_INTERNAL_PATTERNS]) {
     if (pat.re.test(trimmed)) {
+      addCode('HARD_GATE_INTERNAL_TOKEN');
       violations.push(`Forbidden internal token/path detected (${pat.id}).`);
     }
   }
 
   const badLinks = findUnwhitelistedLinks(trimmed, allowedLinkDomains);
   if (badLinks.length > 0) {
+    addCode('HARD_GATE_UNWHITELISTED_LINK');
     violations.push(`Unwhitelisted external link(s): ${badLinks.slice(0, 3).join(', ')}`);
   }
 
   if (violations.length > 0) {
-    return { passed: false, violations, renderedComment: null };
+    return {
+      passed: false,
+      violations: sanitizeGuardViolations(violations),
+      reasonCodes,
+      renderedComment: null,
+    };
   }
 
   const renderedComment = renderPublicComment(trimmed, opKind, opId, footer);
-  return { passed: true, violations: [], renderedComment };
+  return { passed: true, violations: [], reasonCodes: [], renderedComment };
 }
 
 export function normalizeRootCauseCluster(raw) {
@@ -413,7 +485,7 @@ export function auditHandoffDossier(dossier, issueTitle = '') {
     }
   }
 
-  return { passed: violations.length === 0, violations };
+  return { passed: violations.length === 0, violations: sanitizeGuardViolations(violations) };
 }
 
 export function computeAuditPayloadDigest({ kind, replyMarkdown, handoffDossier = null }) {
@@ -544,7 +616,9 @@ export async function runModelOutboundAudit({
       passed: false,
       verdict: 'unavailable',
       reasonCodes: ['AUDIT_UNAVAILABLE'],
-      violations: [`Outbound audit model call failed (${res.error}); holding draft for human review.`],
+      violations: sanitizeGuardViolations([
+        `Outbound audit model call failed (${summarizeProviderError(res.error ?? 'unknown', 180)}); holding draft for human review.`,
+      ]),
       payloadDigest,
     };
   }

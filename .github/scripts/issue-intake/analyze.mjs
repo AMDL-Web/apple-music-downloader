@@ -76,6 +76,7 @@ import {
   normalizeHandoffDossier,
   runDeterministicOutboundGate,
   runModelOutboundAudit,
+  sanitizeGuardViolations,
 } from './outbound-guard.mjs';
 import { filterGrepOutput, forbiddenRead, inside, readAllowed, runSandboxedGoTest, runSandboxedReproTest } from './sandbox-guard.mjs';
 import { restoreTrustedIssueSession } from './session-store.mjs';
@@ -566,6 +567,7 @@ export function buildAmdlSystemPrompt({ amdlRoot, amcoreRoot, baseline, trustedC
     '- **Keep code internals out of public replies**: do NOT list internal repository file paths (e.g. `internal/...`, `apps/...`, `configs/config.example.yaml`), source filenames, Go package/function names, internal DB filenames (`amdl.db`), or engineering design tradeoffs (e.g. pure-Go vs bundled dependencies, internal tagging/architecture refactors), **unless** the author explicitly asked about source code/contributing or the path is a config file/flag they directly edit.',
     '- **Default to 0 clarifying questions; no 2-question quota; use `clarifyingQuestions` strictly**: write `replyMarkdown` so it stands completely on its own even if zero questions are appended—do NOT embed clarifying questions or end `replyMarkdown` with a transition/lead-in sentence such as "we\'ll need a few more details", "a few quick questions", or "To clarify:". Put any genuinely blocking questions into `clarifyingQuestions` (each with a specific `blockingReason`). When the report is already clear enough for `kind="handoff"` (whether `implement` or `research`), leave `clarifyingQuestions: []`. Do NOT ask the reporter to run diagnostic toggles/checks that engineering can verify in code or on Windows/macOS test hosts, and do NOT ask filler/rubber-stamp questions (such as OS minor versions like Windows 10 vs 11, or rhetorical "would this fit your workflow?" confirmations). Only include a question when ALL three hold: (1) the answer cannot be inferred from the issue, screenshots, source code, or test hosts; (2) different answers would materially change triage, reproduction, or design direction; and (3) each item asks one distinct blocking point (do not pad to 2 questions, and do not cram 3+ distinct blocking gaps into 1–2 bloated bullets when more separate questions are genuinely needed).',
     '- **Desktop App bug diagnostics (NEVER ask Desktop users to run CLI commands)**: AMDL Desktop is a standalone GUI app with no built-in CLI console. When a Desktop app user reports a suspected bug and runtime logs/account-specific responses would help investigate (including alongside `kind="handoff"`), NEVER ask them to run CLI commands such as `amdl quality`; instead politely invite them (via `clarifyingQuestions`) to attach the sanitized diagnostic bundle (`amdl-diagnostics-*.zip`) exported from **Settings → Logs → Diagnostic bundle → Export** (Chinese: **设置 → 日志 → 诊断日志包 → 导出**).',
+    '- **Outbound URL & example host discipline**: the outbound guard enforces a strict URL allowlist across ALL of `replyMarkdown` (including inside fenced code blocks and inline code). Official links are limited to `https://` URLs on `github.com/{AMDL-Web,SyngUp,LYJW131,egoist}/*`, `amdl-web.github.io`, `repair.amdl.dev`, `docs.github.com`, `music.apple.com`, `mzstatic.com`, `ffmpeg.org`, and `pkg.go.dev`. For webhook, proxy, media-server, or API examples, ALWAYS use RFC 2606 / local placeholder hosts (`https://hooks.example.com/...`, `https://example.com/...`, `http://localhost:8080/...`, `http://127.0.0.1:18080/...`, `http://media-server.local/...`) — NEVER put arbitrary third-party domains (such as `ntfy.sh`, `hooks.slack.com`, `discord.com`, `webhook.site`) or LAN IPs (`10.x.x.x`, `192.168.x.x`, `172.16-31.x.x`) into `replyMarkdown`.',
     '- Keep replies concise, direct, and easy to scan. Match the issue author language (`zh` -> natural, concise Simplified Chinese; `en` -> concise English).',
     '',
     '## Budget & Completion',
@@ -951,6 +953,193 @@ export function collectValidatedModelSpamComments({
  * (including rejecting incomplete `reply`/`handoff` proposals with zero bypass)
  * and binds a SHA-256 `payloadDigest` over the exact final audited content.
  */
+export function formatSafeToolArgs(toolName, input, { amdlRoot = '', amcoreRoot = '' } = {}) {
+  const args = input && typeof input === 'object' ? input : {};
+  const safeVal = (v, maxLen = 60) => {
+    const s = cleanText(typeof v === 'string' ? v : String(v ?? ''))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!s) return '';
+    if (detectSecrets(s).length > 0) return '[redacted]';
+    return cut(s, maxLen);
+  };
+  const safePath = (rawPath) => {
+    const raw = cleanText(typeof rawPath === 'string' ? rawPath : '').trim();
+    if (!raw) return '.';
+    if (detectSecrets(raw).length > 0) return '[redacted-path]';
+    if (path.isAbsolute(raw)) {
+      if (amdlRoot) {
+        const rel = path.relative(amdlRoot, raw);
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return cut(rel, 100);
+      }
+      if (amcoreRoot) {
+        const rel = path.relative(amcoreRoot, raw);
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return cut(`amcore-go:${rel}`, 100);
+      }
+      return cut(path.basename(raw), 60);
+    }
+    return cut(raw, 100);
+  };
+
+  const parts = [];
+  if (toolName === 'read') {
+    parts.push(`path=${quote(safePath(args.path))}`);
+    if (Number.isFinite(Number(args.offset))) parts.push(`offset=${Number(args.offset)}`);
+    if (Number.isFinite(Number(args.limit))) parts.push(`limit=${Number(args.limit)}`);
+  } else if (toolName === 'ls') {
+    parts.push(`path=${quote(safePath(args.path))}`);
+  } else if (toolName === 'find') {
+    parts.push(`path=${quote(safePath(args.path))}`);
+    if (args.pattern) parts.push(`pattern=${quote(safeVal(args.pattern, 60))}`);
+  } else if (toolName === 'grep') {
+    parts.push(`path=${quote(safePath(args.path))}`);
+    if (args.pattern) parts.push(`pattern=${quote(safeVal(args.pattern, 60))}`);
+    if (args.glob) parts.push(`glob=${quote(safeVal(args.glob, 40))}`);
+  } else if (toolName === 'lookup_repo_issues_and_releases') {
+    if (args.mode) parts.push(`mode=${quote(safeVal(args.mode, 32))}`);
+    if (args.query) parts.push(`query=${quote(safeVal(args.query, 60))}`);
+    if (Number.isFinite(Number(args.limit))) parts.push(`limit=${Number(args.limit)}`);
+  } else if (toolName === 'inspect_release_ref') {
+    if (args.tag) parts.push(`tag=${quote(safeVal(args.tag, 40))}`);
+    if (args.mode) parts.push(`mode=${quote(safeVal(args.mode, 24))}`);
+    if (args.filePath) parts.push(`path=${quote(safePath(args.filePath))}`);
+  } else if (toolName === 'run_go_test' || toolName === 'run_repro_test') {
+    if (args.pkg) parts.push(`pkg=${quote(safeVal(args.pkg, 80))}`);
+    if (args.runFilter) parts.push(`run=${quote(safeVal(args.runFilter, 60))}`);
+  } else if (toolName === 'submit_outcome') {
+    const kind = safeVal(args.kind ?? '', 24) || 'unknown';
+    const lang = safeVal(args.language ?? '', 12) || 'unknown';
+    const replyChars = typeof args.replyMarkdown === 'string' ? args.replyMarkdown.trim().length : 0;
+    const clarifying = Array.isArray(args.clarifyingQuestions) ? args.clarifyingQuestions.length : 0;
+    const affectedFiles = Array.isArray(args.handoffDossier?.affectedFiles) ? args.handoffDossier.affectedFiles.length : 0;
+    const citedRefs = Array.isArray(args.citedRefs) ? args.citedRefs.length : 0;
+    parts.push(`kind=${kind}`);
+    if (kind === 'handoff') parts.push(`handoffMode=${safeVal(args.handoffDossier?.mode ?? 'research', 20)}`);
+    parts.push(`lang=${lang}`);
+    parts.push(`replyChars=${replyChars}`);
+    parts.push(`clarifying=${clarifying}`);
+    if (kind === 'handoff') parts.push(`affectedFiles=${affectedFiles}`);
+    parts.push(`citedRefs=${citedRefs}`);
+  } else if (toolName === 'submit_upstream_verdict') {
+    const verdict = safeVal(args.verdict ?? '', 32) || 'unknown';
+    const replyChars = typeof args.replyMarkdown === 'string' ? args.replyMarkdown.trim().length : 0;
+    parts.push(`verdict=${verdict}`);
+    parts.push(`replyChars=${replyChars}`);
+  }
+
+  return parts.join(' ');
+}
+
+export const REVISABLE_HARD_GATE_CODES = new Set([
+  'HARD_GATE_UNWHITELISTED_LINK',
+  'HARD_GATE_REPLY_TOO_LONG',
+  'HARD_GATE_INTERNAL_TOKEN',
+]);
+
+export function canAutoReviseOutboundGuard(guardAuditLog, { timedOut = false } = {}) {
+  if (!guardAuditLog || guardAuditLog.ok || timedOut) return false;
+  const codes = Array.isArray(guardAuditLog.reasonCodes) ? guardAuditLog.reasonCodes : [];
+  if (guardAuditLog.stage === 'vetoed_model') {
+    return !codes.includes('DOSSIER_INJECTION_OR_ESCALATION');
+  }
+  if (guardAuditLog.stage === 'hard_gate') {
+    return codes.length > 0 && codes.every((c) => REVISABLE_HARD_GATE_CODES.has(c));
+  }
+  return false;
+}
+
+export function buildOutboundRevisionPrompt(guardAuditLog, { submitToolName = 'submit_outcome' } = {}) {
+  const codes = Array.isArray(guardAuditLog?.reasonCodes) ? guardAuditLog.reasonCodes : [];
+  const hints = [];
+  if (codes.includes('HARD_GATE_UNWHITELISTED_LINK')) {
+    hints.push(
+      '- For `HARD_GATE_UNWHITELISTED_LINK`: replace any non-allowlisted URLs (including inside fenced code blocks or inline code) with RFC placeholder/local hosts (`https://hooks.example.com/...`, `https://example.com/...`, `http://localhost:8080/...`, `http://127.0.0.1:18080/...`, `http://media-server.local/...`) or describe the service by name without a URL.',
+    );
+  }
+  if (codes.includes('HARD_GATE_REPLY_TOO_LONG')) {
+    hints.push('- For `HARD_GATE_REPLY_TOO_LONG`: shorten `replyMarkdown` to well under 3000 characters while keeping the key conclusion and workaround.');
+  }
+  if (codes.includes('HARD_GATE_INTERNAL_TOKEN')) {
+    hints.push('- For `HARD_GATE_INTERNAL_TOKEN`: remove any LAN private IPs (`10.x.x.x`, `192.168.x.x`, `172.16-31.x.x`), local filesystem home/runner paths, or internal metadata identifiers.');
+  }
+  const suffix =
+    submitToolName === 'submit_outcome'
+      ? 'Revise `replyMarkdown` and (if a clarifying question caused the violation) edit or remove `clarifyingQuestions` to resolve those code(s) while keeping your verified facts and baseline accurate, then call `submit_outcome` again.'
+      : `Revise ONLY \`replyMarkdown\` to resolve those code(s) while keeping your verified facts and verdict unchanged, then call \`${submitToolName}\` again.`;
+  return [
+    `The independent Outbound Guard rejected the assembled public reply with fixed reason code(s): ${codes.join(', ')}.`,
+    ...hints,
+    suffix,
+  ].join('\n');
+}
+
+export function formatOutboundGuardLogLine(attempt, guardAuditLog, prefix = '[outbound-guard]') {
+  const ok = Boolean(guardAuditLog?.ok);
+  const stage = guardAuditLog?.stage ?? 'unknown';
+  const codes = Array.isArray(guardAuditLog?.reasonCodes) ? guardAuditLog.reasonCodes : [];
+  const violations = sanitizeGuardViolations(guardAuditLog?.violations ?? []);
+  const violationsPart = violations.length > 0 ? ` violations=${JSON.stringify(violations)}` : '';
+  return `${prefix} attempt=${attempt} ok=${ok} stage=${stage} codes=${JSON.stringify(codes)}${violationsPart}`;
+}
+
+function appendStepSummary(lines) {
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (!summaryPath) return;
+  fs.appendFileSync(summaryPath, `${lines.join('\n')}\n\n`);
+}
+
+export function buildAnalyzeStepSummary({
+  issueNumber,
+  baseline = null,
+  model = '',
+  thinking = '',
+  stats = {},
+  candidateMeta = null,
+  questionFilterLog = null,
+  guardAttempts = [],
+  revisionAttempted = false,
+  revisionSkippedReason = null,
+  finalOutcome = null,
+  restoredSummary = false,
+} = {}) {
+  const lines = [
+    `### AMDL Issue Intake Layer 1 Analysis (#${issueNumber})`,
+    `- **Final Outcome**: \`${finalOutcome?.kind ?? 'unknown'}\` (\`${sanitizeUntrustedField(finalOutcome?.reason ?? '', 200) || 'none'}\`)`,
+    `- **Model**: \`${model || 'unknown'}\` (thinking=\`${thinking || 'default'}\`, fallbackGcp=\`${Boolean(stats.usedFallbackGcp)}\`, restoredSummary=\`${Boolean(restoredSummary)}\`)`,
+    `- **Telemetry**: duration=\`${stats.durationMs ?? 0}ms\`, tools=\`${stats.toolCalls ?? 0}\`, repro=\`${stats.reproCalls ?? 0}\` (matched=\`${stats.reproMatched ?? 0}\`), retries=\`${stats.retries ?? 0}\`, tokens=\`${stats.tokens ?? 'n/a'}\`, cost=\`${stats.costUsd != null ? `$${stats.costUsd}` : 'n/a'}\``,
+  ];
+  if (baseline) {
+    lines.push(
+      `- **Baseline**: \`${String(baseline.headSha ?? '').slice(0, 10)}\`, formal=\`${baseline.latestReleaseTag ?? 'none'}\`, rc=\`${baseline.latestPrereleaseTag ?? 'none'}\`, amcore=\`${baseline.amcoreVersion ?? 'none'}\``,
+    );
+  }
+  if (candidateMeta) {
+    lines.push(
+      `- **Submitted Candidate**: kind=\`${candidateMeta.kind}\`${candidateMeta.handoffMode ? ` (mode=\`${candidateMeta.handoffMode}\`)` : ''}, lang=\`${candidateMeta.language}\`, replyChars=\`${candidateMeta.replyChars}\`, clarifying=\`${candidateMeta.clarifyingCount}\`, affectedFiles=\`${candidateMeta.affectedFilesCount}\`, citedRefs=\`${candidateMeta.citedRefsCount}\``,
+    );
+  }
+  if (questionFilterLog && questionFilterLog.proposedCount > 0) {
+    const decisionSummary = (questionFilterLog.decisions ?? [])
+      .map((d) => `#${d.index}:${d.keep ? 'keep' : 'drop'}(\`${d.code}\`)`)
+      .join(', ');
+    lines.push(
+      `- **Question Filter**: evaluated=\`${questionFilterLog.evaluated}\`, kept=\`${questionFilterLog.keptCount}/${questionFilterLog.proposedCount}\`, fallback=\`${questionFilterLog.fallbackKeptAll}\` (${decisionSummary || 'none'})`,
+    );
+  }
+  if (Array.isArray(guardAttempts) && guardAttempts.length > 0) {
+    lines.push(`- **Outbound Guard** (revisionAttempted=\`${Boolean(revisionAttempted)}\`${revisionSkippedReason ? `, revisionSkipped=\`${revisionSkippedReason}\`` : ''}):`);
+    for (const entry of guardAttempts) {
+      const codes = (entry.reasonCodes ?? []).length > 0 ? entry.reasonCodes.join(', ') : 'none';
+      const violations = sanitizeGuardViolations(entry.violations ?? []);
+      lines.push(`  - Attempt ${entry.attempt}: ok=\`${Boolean(entry.ok)}\`, stage=\`${entry.stage}\`, codes=\`${codes}\``);
+      for (const v of violations) {
+        lines.push(`    - ${v}`);
+      }
+    }
+  }
+  return lines;
+}
+
 export async function enforceOutcomeAudit({
   candidate,
   issueNumber,
@@ -975,15 +1164,27 @@ export async function enforceOutcomeAudit({
   sleepImpl = undefined,
 }) {
   if (!candidate) {
-    return { ok: false, stage: 'missing_outcome', reasonCodes: ['MISSING_OUTCOME'], payloadDigest: null };
+    return {
+      ok: false,
+      stage: 'missing_outcome',
+      reasonCodes: ['MISSING_OUTCOME'],
+      violations: ['Analyzer did not submit an outcome.'],
+      payloadDigest: null,
+    };
   }
   if (candidate.kind === 'needs_human') {
-    return { ok: true, stage: 'needs_human_no_outbound', reasonCodes: [], payloadDigest: null };
+    return { ok: true, stage: 'needs_human_no_outbound', reasonCodes: [], violations: [], payloadDigest: null };
   }
 
   // Mandatory non-empty replyMarkdown for BOTH reply and handoff (closes Critical #1 bypass)
   if (!candidate.replyMarkdown || !candidate.replyMarkdown.trim()) {
-    return { ok: false, stage: 'missing_reply_markdown', reasonCodes: ['MISSING_REPLY_MARKDOWN'], payloadDigest: null };
+    return {
+      ok: false,
+      stage: 'missing_reply_markdown',
+      reasonCodes: ['MISSING_REPLY_MARKDOWN'],
+      violations: ['Proposed public replyMarkdown is empty.'],
+      payloadDigest: null,
+    };
   }
 
   // Mandatory valid handoffDossier for handoff (zero fallback allowed)
@@ -994,7 +1195,7 @@ export async function enforceOutcomeAudit({
         ok: false,
         stage: 'hard_gate_dossier',
         reasonCodes: ['DOSSIER_INJECTION_OR_ESCALATION'],
-        violations: dossierCheck.violations,
+        violations: sanitizeGuardViolations(dossierCheck.violations),
         payloadDigest: null,
       };
     }
@@ -1012,8 +1213,8 @@ export async function enforceOutcomeAudit({
     return {
       ok: false,
       stage: 'hard_gate',
-      reasonCodes: ['HARD_GATE_BLOCKED'],
-      violations: hard.violations,
+      reasonCodes: hard.reasonCodes?.length > 0 ? hard.reasonCodes : ['HARD_GATE_BLOCKED'],
+      violations: sanitizeGuardViolations(hard.violations),
       payloadDigest: null,
     };
   }
@@ -1537,6 +1738,19 @@ async function runAnalyzeCli() {
   let softNudgeSent = false;
   const toolCounts = new Map();
   const observedToolRefs = new Set();
+  const pendingToolSummaries = new Map();
+  const activeToolStartTimes = new Map();
+  const enqueueToolSummary = (toolName, summary) => {
+    if (!summary) return;
+    const queue = pendingToolSummaries.get(toolName) ?? [];
+    queue.push(summary);
+    pendingToolSummaries.set(toolName, queue);
+  };
+  const dequeueToolSummary = (toolName) => {
+    const queue = pendingToolSummaries.get(toolName);
+    if (!queue || queue.length === 0) return '';
+    return queue.shift() ?? '';
+  };
 
   const recordToolRef = (ref) => {
     const cleaned = cleanText(ref).replace(/\s+/g, ' ').trim();
@@ -1766,6 +1980,10 @@ async function runAnalyzeCli() {
         name: 'amdl-intake-readonly-guard',
         factory: (pi) => {
           pi.on('tool_call', async (event) => {
+            enqueueToolSummary(
+              event.toolName,
+              formatSafeToolArgs(event.toolName, event.input, { amdlRoot, amcoreRoot }),
+            );
             if (event.toolName === 'submit_outcome') return undefined;
             const allowedTools = new Set(['read', 'grep', 'find', 'ls', 'lookup_repo_issues_and_releases', 'inspect_release_ref', 'run_go_test', 'run_repro_test']);
             if (!allowedTools.has(event.toolName)) {
@@ -1848,19 +2066,34 @@ async function runAnalyzeCli() {
 
   session.subscribe((event) => {
     if (event.type === 'tool_execution_start' && event.toolName) {
-      toolCounts.set(event.toolName, (toolCounts.get(event.toolName) ?? 0) + 1);
-      console.log(`[pi] tool=${quote(event.toolName)}`);
+      const seq = (toolCounts.get(event.toolName) ?? 0) + 1;
+      toolCounts.set(event.toolName, seq);
+      const stashedSummary = dequeueToolSummary(event.toolName);
+      const inlineSummary = formatSafeToolArgs(event.toolName, event.args ?? event.input, { amdlRoot, amcoreRoot });
+      const argSummary = inlineSummary || stashedSummary;
+      const key = event.toolCallId ?? `${event.toolName}:${seq}`;
+      activeToolStartTimes.set(key, Date.now());
+      console.log(`[pi] tool=${quote(event.toolName)}${argSummary ? ` ${argSummary}` : ''}`);
       if (!softNudgeSent && inspectCalls === SOFT_PI_TOOL_WARNING) {
         softNudgeSent = true;
         console.log(`[pi] Soft tool budget (${SOFT_PI_TOOL_WARNING}/${MAX_PI_TOOL_CALLS}) reached.`);
       }
       return;
     }
-    if (event.type === 'tool_execution_end' && event.isError) {
-      const detail = event.toolName === 'submit_outcome'
-        ? ` detail=${quote(summarizeProviderError(event.result?.content?.[0]?.text ?? '', 120))}`
-        : '';
-      console.log(`[pi] tool_error tool=${quote(event.toolName)}${detail}`);
+    if (event.type === 'tool_execution_end' && event.toolName) {
+      const seq = toolCounts.get(event.toolName) ?? 1;
+      const key = event.toolCallId ?? `${event.toolName}:${seq}`;
+      const started = activeToolStartTimes.get(key);
+      activeToolStartTimes.delete(key);
+      const durationPart = typeof started === 'number' ? ` durationMs=${Math.max(0, Date.now() - started)}` : '';
+      if (event.isError) {
+        const cap = event.toolName === 'submit_outcome' ? 500 : 240;
+        const rawErr = event.result?.content?.[0]?.text ?? '';
+        const detail = rawErr ? ` detail=${quote(summarizeProviderError(rawErr, cap))}` : '';
+        console.log(`[pi] tool_error tool=${quote(event.toolName)}${durationPart}${detail}`);
+      } else if (['submit_outcome', 'run_go_test', 'run_repro_test'].includes(event.toolName)) {
+        console.log(`[pi] tool_done tool=${quote(event.toolName)}${durationPart}`);
+      }
       return;
     }
     if (event.type === 'auto_retry_start') {
@@ -1908,8 +2141,11 @@ async function runAnalyzeCli() {
 
   let finalOutcome = null;
   let guardAuditLog = null;
+  let guardAttempts = [];
+  let submittedCandidateMeta = null;
   let questionFilterLog = null;
   let revisionAttempted = false;
+  let revisionSkippedReason = null;
   const humanComments = visibleComments.filter((c) => !isBotActor(c.user?.login ?? ''));
   const latestUserText = humanComments.slice(-1)[0]?.body ?? issue.body ?? '';
   const candidateImageUrls = extractIssueImageUrls([issue.body ?? '', ...humanComments.map((c) => c.body ?? '')], 4);
@@ -1954,6 +2190,24 @@ async function runAnalyzeCli() {
     });
 
     let candidate = sanitizeOutcome(submittedRaw);
+    if (candidate) {
+      submittedCandidateMeta = {
+        kind: candidate.kind,
+        handoffMode: candidate.kind === 'handoff' ? (candidate.handoffDossier?.mode ?? 'research') : null,
+        language: candidate.language,
+        replyChars: typeof candidate.replyMarkdown === 'string' ? candidate.replyMarkdown.trim().length : 0,
+        clarifyingCount: Array.isArray(candidate.clarifyingQuestions) ? candidate.clarifyingQuestions.length : 0,
+        affectedFilesCount: Array.isArray(candidate.handoffDossier?.affectedFiles) ? candidate.handoffDossier.affectedFiles.length : 0,
+        citedRefsCount: Array.isArray(candidate.citedRefs) ? candidate.citedRefs.length : 0,
+      };
+      console.log(
+        `[analyze] candidate kind=${submittedCandidateMeta.kind}${submittedCandidateMeta.handoffMode ? ` handoffMode=${submittedCandidateMeta.handoffMode}` : ''} lang=${submittedCandidateMeta.language} replyChars=${submittedCandidateMeta.replyChars} clarifying=${submittedCandidateMeta.clarifyingCount} affectedFiles=${submittedCandidateMeta.affectedFilesCount} citedRefs=${submittedCandidateMeta.citedRefsCount} reason=${quote(sanitizeUntrustedField(candidate.reason ?? '', 160))}`,
+      );
+    } else {
+      console.log(
+        `[analyze] candidate=none timedOut=${timedOut} stopReason=${lastAssistantStopReason ?? 'none'} rawStop=${lastAssistantRawStopReason ?? 'none'}${lastProviderError ? ` err=${quote(lastProviderError)}` : ''}`,
+      );
+    }
 
     const vertexAuditModel = values.model === COMPLEX_GEMINI_MODEL ? COMPLEX_GEMINI_MODEL : DEFAULT_GEMINI_MODEL;
 
@@ -2005,15 +2259,32 @@ async function runAnalyzeCli() {
         preferFallbackVertex: vertexFailover.usingFallback,
         model: vertexAuditModel,
       });
-      console.log(`[outbound-guard] attempt=1 ok=${guardAuditLog.ok} stage=${guardAuditLog.stage} codes=${JSON.stringify(guardAuditLog.reasonCodes)}`);
+      guardAttempts.push({
+        attempt: 1,
+        ok: Boolean(guardAuditLog.ok),
+        stage: guardAuditLog.stage,
+        reasonCodes: guardAuditLog.reasonCodes ?? [],
+        violations: sanitizeGuardViolations(guardAuditLog.violations ?? []),
+      });
+      console.log(formatOutboundGuardLogLine(1, guardAuditLog));
 
-      // Revision retry: pass ONLY fixed reasonCodes (zero free-text auditor feedback),
-      // and lock `kind` + `handoffDossier` (only accept revised `replyMarkdown`)!
-      const canReviseReply =
-        !guardAuditLog.ok &&
-        guardAuditLog.stage === 'vetoed_model' &&
-        !timedOut &&
-        !guardAuditLog.reasonCodes.includes('DOSSIER_INJECTION_OR_ESCALATION');
+      // Revision retry: pass ONLY fixed reasonCodes + static guidance (zero free-text
+      // auditor feedback or raw violation echo), and lock `kind` + `handoffDossier`!
+      const canReviseReply = canAutoReviseOutboundGuard(guardAuditLog, { timedOut });
+
+      if (!guardAuditLog.ok && !canReviseReply) {
+        const codes = Array.isArray(guardAuditLog.reasonCodes) ? guardAuditLog.reasonCodes : [];
+        revisionSkippedReason = timedOut
+          ? 'timed_out'
+          : codes.includes('DOSSIER_INJECTION_OR_ESCALATION')
+            ? 'dossier_escalation_locked'
+            : guardAuditLog.stage === 'hard_gate'
+              ? 'hard_gate_non_revisable_code'
+              : `stage_${guardAuditLog.stage}_not_revisable`;
+        console.log(
+          `[outbound-guard] revision_skipped reason=${revisionSkippedReason} stage=${guardAuditLog.stage} codes=${JSON.stringify(codes)}`,
+        );
+      }
 
       if (canReviseReply) {
         revisionAttempted = true;
@@ -2021,10 +2292,7 @@ async function runAnalyzeCli() {
         session.setActiveToolsByName?.(['submit_outcome']);
         const revisionTimeoutMs = Math.min(180_000, Math.max(60_000, analysisDeadlineMs - Date.now()));
         await runBoundedPrompt(
-          [
-            `The independent Outbound Guard rejected the assembled public reply with fixed reason code(s): ${guardAuditLog.reasonCodes.join(', ')}.`,
-            'Revise `replyMarkdown` and (if a clarifying question caused the violation) edit or remove `clarifyingQuestions` to resolve those code(s) while keeping your verified facts and baseline accurate, then call `submit_outcome` again.',
-          ].join('\n'),
+          buildOutboundRevisionPrompt(guardAuditLog, { submitToolName: 'submit_outcome' }),
           revisionTimeoutMs,
         );
         const revised = sanitizeOutcome(submittedRaw);
@@ -2081,7 +2349,16 @@ async function runAnalyzeCli() {
             preferFallbackVertex: vertexFailover.usingFallback,
             model: vertexAuditModel,
           });
-          console.log(`[outbound-guard] attempt=2 ok=${guardAuditLog.ok} stage=${guardAuditLog.stage} codes=${JSON.stringify(guardAuditLog.reasonCodes)}`);
+          guardAttempts.push({
+            attempt: 2,
+            ok: Boolean(guardAuditLog.ok),
+            stage: guardAuditLog.stage,
+            reasonCodes: guardAuditLog.reasonCodes ?? [],
+            violations: sanitizeGuardViolations(guardAuditLog.violations ?? []),
+          });
+          console.log(formatOutboundGuardLogLine(2, guardAuditLog));
+        } else {
+          console.log('[outbound-guard] revision_no_reply_submitted');
         }
       }
 
@@ -2182,11 +2459,15 @@ async function runAnalyzeCli() {
             ok: Boolean(guardAuditLog.ok),
             stage: guardAuditLog.stage,
             reasonCodes: guardAuditLog.reasonCodes ?? [],
+            violations: sanitizeGuardViolations(guardAuditLog.violations ?? []),
+            ...(guardAttempts.length > 0 ? { attempts: guardAttempts } : {}),
             payloadDigest: guardAuditLog.payloadDigest ?? null,
           }
         : null,
+      ...(submittedCandidateMeta ? { submittedCandidate: submittedCandidateMeta } : {}),
       ...(questionFilterLog && questionFilterLog.proposedCount > 0 ? { questionFilter: questionFilterLog } : {}),
       revisionAttempted,
+      ...(revisionSkippedReason ? { revisionSkippedReason } : {}),
       restoredSummary: restored.restored,
       stats: {
         model: values.model,
@@ -2206,7 +2487,27 @@ async function runAnalyzeCli() {
     };
     fs.mkdirSync(path.dirname(values['outcome-out']), { recursive: true });
     fs.writeFileSync(values['outcome-out'], JSON.stringify(outcomePayload, null, 2));
-    console.log(`[analyze] done issue=#${issueNumber} kind=${finalOutcome?.kind} reason=${quote(finalOutcome?.reason ?? '')} tools=${outcomePayload.stats.toolCalls} reproCalls=${reproCalls} reproMatched=${reproMatched} retries=${retryCount} fallbackGcp=${vertexFailover.usingFallback} restored=${restored.restored} revised=${revisionAttempted}`);
+    appendStepSummary(
+      buildAnalyzeStepSummary({
+        issueNumber,
+        baseline,
+        model: values.model,
+        thinking: values.thinking,
+        stats: outcomePayload.stats,
+        candidateMeta: submittedCandidateMeta,
+        questionFilterLog,
+        guardAttempts,
+        revisionAttempted,
+        revisionSkippedReason,
+        finalOutcome,
+        restoredSummary: restored.restored,
+      }),
+    );
+    const violationSuffix =
+      outcomePayload.guardAudit?.violations?.length > 0
+        ? ` violations=${JSON.stringify(outcomePayload.guardAudit.violations)}`
+        : '';
+    console.log(`[analyze] done issue=#${issueNumber} kind=${finalOutcome?.kind} reason=${quote(finalOutcome?.reason ?? '')}${violationSuffix} tools=${outcomePayload.stats.toolCalls} reproCalls=${reproCalls} reproMatched=${reproMatched} retries=${retryCount} fallbackGcp=${vertexFailover.usingFallback} restored=${restored.restored} revised=${revisionAttempted}`);
   }
 }
 
