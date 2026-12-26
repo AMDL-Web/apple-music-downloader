@@ -237,10 +237,18 @@ func currentStatusStream(st listening.Status) (playerstate.TrackStream, bool) {
 	}, true
 }
 
-// Browser playback only offers streams. Keep the local slot out of both
-// blocks, including their numbering and drag targets, without mutating defaults.
+func (a *App) isRemotePlayback() bool {
+	return a.isBrowserHost() || (a.Player != nil && a.Player.RemoteSource != nil && a.Player.RemoteSource.Peek())
+}
+
+func (a *App) remotePlaybackTracked() bool {
+	return a.isBrowserHost() || (a.Player != nil && a.Player.RemoteSource != nil && a.Player.RemoteSource.Get())
+}
+
+// Browser and remote playback only offer streams. Keep the local slot out of
+// both blocks, including their numbering and drag targets, without mutating defaults.
 func (a *App) qualitySlots(slots []string) []string {
-	if a.isBrowserHost() {
+	if a.isRemotePlayback() {
 		if i := slices.Index(slots, playerstate.SlotLocal); i >= 0 {
 			return slices.Concat(slots[:i], slots[i+1:])
 		}
@@ -696,7 +704,10 @@ var deckPopoverGlass = glass.Glass{Tint: s.RGBA(12, 14, 20, 0.66)}
 
 func (a *App) qualityBadge() {
 	p := a.Player
-	open := ui.NewSignal(false)
+	if p.qualityOpen == nil {
+		p.qualityOpen = ui.NewSignal(false)
+	}
+	open := p.qualityOpen
 	moreMode := ui.NewSignal(false)
 	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
 		if !expanded {
@@ -788,9 +799,11 @@ func (a *App) qualityOuterMenu(openMore func()) {
 		streamsResolved string
 		streamsFailed   string
 		streamsLen      int
+		remote          bool
 	}
 	keyFn := func() outerKey {
 		_ = p.qualityOrder.rev.Get()
+		remote := a.remotePlaybackTracked()
 		st := p.status.Get()
 		on, _ := a.savedQualityMenuLists()
 		trackKey := trackStreamsKey(p.Current(), st.ID)
@@ -815,6 +828,7 @@ func (a *App) qualityOuterMenu(openMore func()) {
 			streamsResolved: p.streamsResolved.Get(),
 			streamsFailed:   p.streamsFailed.Get(),
 			streamsLen:      len(streams),
+			remote:          remote,
 		}
 	}
 
@@ -898,6 +912,9 @@ func (a *App) qualityOuterMenu(openMore func()) {
 							LocalIndex: it.LocalIndex,
 							AudioGroup: it.AudioGroup,
 						})
+						if p.qualityOpen != nil {
+							p.qualityOpen.Set(false)
+						}
 					},
 				})
 			}
@@ -920,6 +937,7 @@ func (a *App) qualityMoreEditor(goBack func()) {
 
 	curLists := func() (on, off []string) {
 		_ = d.rev.Get()
+		_ = a.remotePlaybackTracked()
 		if d.item != "" {
 			return d.on, d.off
 		}
@@ -1004,9 +1022,11 @@ func (a *App) qualityMoreEditor(goBack func()) {
 					s.Radius(radiusControl), s.BorderWidth(1), s.BorderStyle(s.Dashed), s.BorderColor(deckWhite.Alpha(.18)),
 				).PassThrough(true)
 			})
-			for _, slot := range a.qualitySlots(playerstate.AllStreamSlots) {
-				a.qualityCodecRow(box, slot, curLists)
-			}
+			ui.DynamicOn(a.remotePlaybackTracked, func(bool) {
+				for _, slot := range a.qualitySlots(playerstate.AllStreamSlots) {
+					a.qualityCodecRow(box, slot, curLists)
+				}
+			})
 			ui.Show(func() bool {
 				_ = d.rev.Get()
 				return d.item != ""
@@ -1161,6 +1181,9 @@ func (a *App) qualityCodecRow(box ui.Element, slot string, curLists func() ([]st
 							LocalIndex: st.LocalIndex,
 							AudioGroup: st.AudioGroup,
 						})
+						if p.qualityOpen != nil {
+							p.qualityOpen.Set(false)
+						}
 					}
 				}
 			}

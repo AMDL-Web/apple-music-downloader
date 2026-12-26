@@ -119,7 +119,7 @@ func (a *App) appleSongCurrent(it domain.AppleLibraryItem) bool {
 		return false
 	}
 	entry := appleSongEntry(a.appleLibraryAccount(), it)
-	return entry == "" || cur.Entry == entry
+	return entry == "" || cur.Entry == "" || cur.Entry == entry
 }
 
 func (a *App) appleSongPlay(item func() domain.AppleLibraryItem) {

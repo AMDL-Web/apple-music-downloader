@@ -215,6 +215,21 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 			var back, mute, volume, extra, spatialBtn, lyrics, queue, seek ui.Element
 			detail := ui.NewSignal(a.Settings.LyricDetail)
 			desktopOptionsOpen, portraitOptionsOpen := ui.NewSignal(false), ui.NewSignal(false)
+			if p.qualityOpen == nil {
+				p.qualityOpen = ui.NewSignal(false)
+			}
+			// Keep fullscreen audio popovers mutually exclusive so quality and
+			// lyric-detail menus never overlap.
+			ui.Watch(desktopOptionsOpen.Get, func(open, _ bool) {
+				if open && p.qualityOpen.Peek() {
+					p.qualityOpen.Set(false)
+				}
+			})
+			ui.Watch(p.qualityOpen.Get, func(open, _ bool) {
+				if open && desktopOptionsOpen.Peek() {
+					desktopOptionsOpen.Set(false)
+				}
+			})
 			narrow := func() bool { return narrowPlayer(c.Size().Get()) }
 			portraitActivePane := p.portraitActivePane
 			isSpatial := func() bool { return p.pane.Get() == spatialPane }
@@ -418,7 +433,12 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 				ui.Column().Style(s.Position(s.Absolute), s.Left(left), s.Top(0), s.Bottom(0), s.Width(width), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 					desktopArtwork = a.deckCover(cover, travel, desktopReady)
 					el := ui.Column().Style(s.Width(cover), s.MarginTop(func() float32 { return min(32, width()*.07) }))
-					deckPart(el, travel, .78, 26).Children(func() { seek = a.playingDeck(width) })
+					deckPart(el, travel, .78, 26).Children(func() {
+						seek = a.playingDeck(width)
+						if !ui.Untrack(narrow) {
+							seek.AutoFocus(ui.FocusOptions{PreventScroll: true})
+						}
+					})
 				})
 				// Both panes share the same track. Sliding it must not re-wrap
 				// lyrics or rebuild the list on the cover's first moving frame.
@@ -671,7 +691,9 @@ func (a *App) nowPlaying(travel *ui.Animated) {
 					queue = deckTool("queue", locales.PlayerQueue(), icQueue, func() bool { return p.pane.Get() == queuePane }, func() { p.togglePane(queuePane) })
 				})
 			})
-			fade := a.deckEdgeFade(root, func() bool { return desktopOptionsOpen.Get() || isSpatial() }, back, mute, volume, extra, spatialBtn, lyrics, queue)
+			fade := a.deckEdgeFade(root, func() bool {
+				return desktopOptionsOpen.Get() || (p.qualityOpen != nil && p.qualityOpen.Get()) || isSpatial() || p.failed()
+			}, back, mute, volume, extra, spatialBtn, lyrics, queue)
 			head.Style(fade)
 			foot.Style(fade)
 

@@ -1372,12 +1372,9 @@ func (a *App) trackLineMobile(live *albumLiveCache, initial client.AlbumTrack, c
 		return a.Player != nil && a.Player.Enabled() && isPlayableAlbumTrack(curTrack()) && !metaMemo.Get().restricted
 	}
 	entry := albumEntry(a.Store.Search.Album.ID, trackIdx)
+	firstOccurrence := a.isFirstAlbumTrackOccurrence(trackIdx, initial.ID)
 	isCurrent := func() bool {
-		if a.Player == nil {
-			return false
-		}
-		cur := a.Player.Current()
-		return cur.ID == initial.ID && cur.Entry == entry
+		return a.Player != nil && a.Player.matchesTrack(initial.ID, entry, firstOccurrence)
 	}
 
 	ui.Column().Key(rowKey).Style(

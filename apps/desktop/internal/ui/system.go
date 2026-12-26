@@ -70,7 +70,7 @@ func (a *App) statusBoard(widthFn func() float32) {
 			ready:        ready,
 			cols:         statusColumns(width),
 			narrow:       width < 780,
-			reduceMotion: !ready && c.Preferences().ReduceMotion,
+			reduceMotion: !ready && (c.Preferences().ReduceMotion || c.WindowHidden().Get() || a.sig.screen.Get() != ScreenSettings || a.playerExpanded()),
 		}
 	}, func(lk boardLayoutKey) {
 		ui.Box().Style(style.Columns(style.Repeat(lk.cols, style.Fr(1))), style.Gap(statusCardGap)).Children(func() {
@@ -251,74 +251,54 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 }
 
 // planetFn is the health card's glowing sphere, lit from the top left in
-// glowFn()'s color. It breathes slowly unless the system asks for less motion,
-// responding live to ReduceMotion preference changes.
+// glowFn()'s color. It renders a static float32-dithered ambient halo so the
+// status screen settles cleanly at 0% idle CPU instead of repainting at 60fps.
 func (a *App) planetFn(glowFn func() style.Color) {
-	c := ui.Current()
 	deep := style.Hex("#05104b")
 	inset := style.BoxShadow{Spread: 1, Color: style.RGBA(255, 255, 255, 0.08), Inset: true}
-	ui.DynamicOn(func() bool {
-		return c.Preferences().ReduceMotion || a.sig.screen.Get() != ScreenSettings || a.playerExpanded() || a.scrollState("settings").Y() >= 320
-	}, func(reduced bool) {
-		var breathAnim *ui.Animated
-		if !reduced {
-			breathAnim = ui.Loop(5*time.Second, ui.Bounce(ui.EaseInOut))
+	ui.DynamicOn(glowFn, func(glow style.Color) {
+		mid := adaptiveInk.PlanetAccentMid
+		switch glow {
+		case adaptiveInk.Warn:
+			mid = adaptiveInk.PlanetWarnMid
+		case adaptiveInk.Bad:
+			mid = adaptiveInk.PlanetBadMid
 		}
-		ui.DynamicOn(glowFn, func(glow style.Color) {
-			mid := adaptiveInk.PlanetAccentMid
-			switch glow {
-			case adaptiveInk.Warn:
-				mid = adaptiveInk.PlanetWarnMid
-			case adaptiveInk.Bad:
-				mid = adaptiveInk.PlanetBadMid
-			}
-			attrs := []style.Attr{
-				style.Width(58), style.Height(58), style.NoShrink(true), style.Radius(radiusFull), style.Overflow(style.Clip),
-				ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
-					{Color: style.Hex("#f7ebf6"), At: 0},
-					{Color: glow, At: 0.3},
-					{Color: mid, At: 0.75},
-					{Color: deep, At: 1},
-				}}),
-				style.Shadow(inset),
-				style.BorderWidth(1), style.BorderColor(adaptiveInk.CoverBorder),
-			}
-			// Wrap the orb so its breathing ambient halo composites in float32
-			// with IGN dithering over the live card surface (preserving hover
-			// fill, borders, and wallpaper glass).
-			ui.Box().Style(style.Width(58), style.Height(58), style.NoShrink(true)).Children(func() {
-				haloFor := func(b float32) widgets.SoftShadow {
-					return widgets.SoftShadow{
-						Blur:   22 + 12*b,
-						Radius: 29,
-						Color:  glow.Alpha(0.25 + 0.15*b),
-						Ground: style.Transparent,
-						Pad:    64,
-					}
-				}
-				if breathAnim != nil {
-					widgets.ShowSoftShadow(func() widgets.SoftShadow {
-						return haloFor(breathAnim.Get())
-					})
-				} else {
-					widgets.ShowSoftShadowStatic(haloFor(0.5))
-				}
-				// The light's reflection, high on the left.
-				ui.Box().Style(attrs...).Children(func() {
-					ui.Box().Style(
-						style.Width(22), style.Height(19), style.Radius(radiusFull),
-						style.Position(style.Absolute), style.Left(10), style.Top(7),
-					).Draw(func(paint *ui.Painter, r ui.Rect) {
-						// A radial gradient keeps the reflection on the main pass. Blur
-						// would allocate a transient FBO on every breathing tick.
-						paint.FillRadialGradient(r, ui.RadialGradient{
-							Center: ui.Point{X: .5, Y: .5}, Radius: r.W / 2,
-							Stops: []ui.GradientStop{
-								{Color: style.RGBA(255, 255, 255, .55), At: 0},
-								{Color: style.RGBA(255, 255, 255, 0), At: 1},
-							},
-						}, r.H/2)
-					})
+		attrs := []style.Attr{
+			style.Width(58), style.Height(58), style.NoShrink(true), style.Radius(radiusFull), style.Overflow(style.Clip),
+			ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
+				{Color: style.Hex("#f7ebf6"), At: 0},
+				{Color: glow, At: 0.3},
+				{Color: mid, At: 0.75},
+				{Color: deep, At: 1},
+			}}),
+			style.Shadow(inset),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.CoverBorder),
+		}
+		// Wrap the orb so its ambient halo composites in float32 with IGN
+		// dithering over the live card surface without per-frame idle redraws.
+		ui.Box().Style(style.Width(58), style.Height(58), style.NoShrink(true)).Children(func() {
+			widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+				Blur:   28,
+				Radius: 29,
+				Color:  glow.Alpha(0.325),
+				Ground: style.Transparent,
+				Pad:    64,
+			})
+			// The light's reflection, high on the left.
+			ui.Box().Style(attrs...).Children(func() {
+				ui.Box().Style(
+					style.Width(22), style.Height(19), style.Radius(radiusFull),
+					style.Position(style.Absolute), style.Left(10), style.Top(7),
+				).Draw(func(paint *ui.Painter, r ui.Rect) {
+					// A radial gradient keeps the reflection on the main pass.
+					paint.FillRadialGradient(r, ui.RadialGradient{
+						Center: ui.Point{X: .5, Y: .5}, Radius: r.W / 2,
+						Stops: []ui.GradientStop{
+							{Color: style.RGBA(255, 255, 255, .55), At: 0},
+							{Color: style.RGBA(255, 255, 255, 0), At: 1},
+						},
+					}, r.H/2)
 				})
 			})
 		})

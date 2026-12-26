@@ -19273,6 +19273,30 @@ func (msgs Messages) PlayerCaptionsReset() string {
 	return Catalog.Format(msgs.locale, "playerCaptionsReset", nil)
 }
 
+// PlayerVideoPluginMissing says "Missing GStreamer plugins (good/bad/libav)"
+// in the language the app shows.
+func PlayerVideoPluginMissing() string {
+	return Catalog.Say("playerVideoPluginMissing", nil)
+}
+
+// PlayerVideoPluginMissing says "Missing GStreamer plugins (good/bad/libav)"
+// in the language of msgs.
+func (msgs Messages) PlayerVideoPluginMissing() string {
+	return Catalog.Format(msgs.locale, "playerVideoPluginMissing", nil)
+}
+
+// PlayerVideoFailed says "Couldn't play this video"
+// in the language the app shows.
+func PlayerVideoFailed() string {
+	return Catalog.Say("playerVideoFailed", nil)
+}
+
+// PlayerVideoFailed says "Couldn't play this video"
+// in the language of msgs.
+func (msgs Messages) PlayerVideoFailed() string {
+	return Catalog.Format(msgs.locale, "playerVideoFailed", nil)
+}
+
 // VideoStageResolve says "Resolve"
 // in the language the app shows.
 func VideoStageResolve() string {

@@ -28,7 +28,7 @@ func (a *App) playerCredits(line s.Attr) {
 			ui.Dynamic(func() {
 				t := shown.Get()
 				if t.ID == "" {
-					ui.Text(p.artistOrError).Style(line, s.TextColor(s.Hex("#ffe2d9")))
+					ui.Text(p.artistOrError).Style(line, s.FontWeight(550), s.TextColor(s.Hex("#ffd4c8")))
 					return
 				}
 				both := t.Artist != "" && t.Album != ""

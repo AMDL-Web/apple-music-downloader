@@ -4358,6 +4358,8 @@
   "playerCaptionsEarlier": "Earlier 0.1s",
   "playerCaptionsLater": "Later 0.1s",
   "playerCaptionsReset": "Reset timing",
+  "playerVideoPluginMissing": "Missing GStreamer plugins (good/bad/libav)",
+  "playerVideoFailed": "Couldn't play this video",
   "videoStageResolve": "Resolve",
   "videoStageDownload": "Download",
   "videoStageDecrypt": "Decrypt",

@@ -1763,6 +1763,8 @@
   "recognizeListenAgain": "继续识曲",
   "recognizeStop": "停止",
   "recognizeRateLimited": "请求过于频繁，请稍后再试。",
+  "playerVideoPluginMissing": "缺少 GStreamer 媒体插件（good/bad/libav）",
+  "playerVideoFailed": "无法播放此视频",
   "recognizeListeningTitle": "正在聆听…",
   "recognizeEmptyTitle": "点击识曲",
   "recognizeEmptyHint": "拖入至少 3 秒的音视频片段",

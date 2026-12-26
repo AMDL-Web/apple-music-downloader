@@ -790,6 +790,7 @@ func (a *App) wallpaperLayer() {
 		})
 
 		var (
+			alive       = true
 			heldRel     func()
 			prevHeldRel func()
 			heldSig     *ui.Signal[ui.ImageSource]
@@ -821,9 +822,12 @@ func (a *App) wallpaperLayer() {
 				heldRel = nil
 			}
 			heldSig = nil
-			heldSigRef.Set(nil)
+			if alive && heldSigRef.Peek() != nil {
+				heldSigRef.Set(nil)
+			}
 		}
 		ui.OnCleanup(func() {
+			alive = false
 			releaseActiveHold(false)
 			releasePrevHold()
 		})
@@ -910,8 +914,18 @@ func (a *App) wallpaperLayer() {
 		}
 		pending := ui.NewSignal[*pendingCover](nil)
 		blurRev := ui.NewSignal(uint64(0))
-		blurDone := func() { c.Post(func() { bumpSignal(blurRev) }) }
+		blurDone := func() {
+			c.Post(func() {
+				if !alive {
+					return
+				}
+				bumpSignal(blurRev)
+			})
+		}
 		present := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
+			if !alive {
+				return
+			}
 			pending.Set(&pendingCover{id, img, ent, initial})
 		}
 		type readyKey struct {
@@ -985,6 +999,9 @@ func (a *App) wallpaperLayer() {
 				needFull := blurMemo.Peek() <= 0
 				ent, _ := a.wallpapers.getEntry(u, fetchFn, u, needFull, func() {
 					c.Post(func() {
+						if !alive {
+							return
+						}
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "image" && cur.url == u {
 							if ready, _ := a.wallpapers.getEntry(u, nil, u, false, nil); a.wallpapers.hasImage(ready) {
@@ -1012,6 +1029,9 @@ func (a *App) wallpaperLayer() {
 				artCache := a.Art
 				onAlbumReady := func() {
 					c.Post(func() {
+						if !alive {
+							return
+						}
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "album" && cur.key == t.key {
 							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, false, nil); a.wallpapers.hasImage(ready) {
@@ -1076,7 +1096,134 @@ func (a *App) wallpaperLayer() {
 			}
 		}
 
-		syncTarget(ui.Untrack(targetMemo.Get), true, true)
+		// Seed initial wallpaper state without mutating signals inside the
+		// component body: when an image or cover is already cached in memory,
+		// initialize the signals directly so frame 1 paints with zero flash,
+		// and defer any pending blur/async trigger out of the render pass.
+		initTarget := ui.Untrack(targetMemo.Get)
+		initBlur := ui.Untrack(blurMemo.Get)
+		seedInitialWallpaper := func() {
+			lastTarget = initTarget
+			id := wallID{mode: initTarget.mode, key: initTarget.key}
+			switch initTarget.mode {
+			case "image":
+				if initTarget.url == "" {
+					return
+				}
+				var fetchFn func(context.Context, string) ([]byte, error)
+				if a.Store != nil && a.Store.Client() != nil && strings.HasPrefix(initTarget.url, a.Store.Client().Base()) {
+					cl := a.Store.Client()
+					fetchFn = cl.FetchThemeAssetBytes
+				}
+				u := initTarget.url
+				ent, _ := a.wallpapers.getEntry(u, fetchFn, u, initBlur <= 0, func() {
+					c.Post(func() {
+						if !alive {
+							return
+						}
+						cur := ui.Untrack(targetMemo.Get)
+						if cur.mode == "image" && cur.url == u {
+							if ready, _ := a.wallpapers.getEntry(u, nil, u, false, nil); a.wallpapers.hasImage(ready) {
+								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+							}
+						}
+						bumpSignal(a.sig.revWallpaper)
+					})
+				})
+				if a.wallpapers.hasImage(ent) {
+					img := a.wallpapers.entryImage(ent)
+					if len(ent.small) > 0 && (initBlur > 0 || img == nil) {
+						if a.wallpapers.requestBlur(ent, initBlur, blurDone) == nil {
+							c.Post(func() {
+								if alive {
+									present(id, img, ent, true)
+								}
+							})
+							return
+						}
+					}
+					currID = id
+					currImgSig = ui.NewSignal(img)
+					currEntSig = ui.NewSignal(ent)
+				}
+			case "album":
+				if initTarget.url == "" {
+					return
+				}
+				cacheKey := "album:" + initTarget.key
+				tpl := initTarget.url
+				artCache := a.Art
+				onAlbumReady := func() {
+					c.Post(func() {
+						if !alive {
+							return
+						}
+						cur := ui.Untrack(targetMemo.Get)
+						if cur.mode == "album" && cur.key == initTarget.key {
+							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, false, nil); a.wallpapers.hasImage(ready) {
+								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+							}
+						}
+					})
+				}
+				var ent *wallpaperEntry
+				decodedFromRaw := false
+				if artCache != nil {
+					if raw, ok := artCache.PeekBytes(tpl); ok {
+						ent = a.wallpapers.getEntryFromBytes(cacheKey, raw, false, onAlbumReady)
+						decodedFromRaw = true
+					}
+				}
+				if !decodedFromRaw {
+					var albumFetch func(context.Context, string) ([]byte, error)
+					if artCache != nil {
+						albumFetch = func(ctx context.Context, _ string) ([]byte, error) {
+							return artCache.FetchBytes(ctx, tpl, 256)
+						}
+					}
+					ent, _ = a.wallpapers.getEntry(cacheKey, albumFetch, tpl, false, onAlbumReady)
+				}
+				var sharp ui.ImageSource
+				if initBlur <= 0 {
+					sig, rel := a.holdArt(initTarget.url, 600)
+					heldSig, heldRel = sig, rel
+					heldSigRef = ui.NewSignal(sig)
+					if sig != nil {
+						sharp = sig.Peek()
+					}
+					if sharp == nil {
+						for _, px := range []int{1200, 768, 512, 256, 128, 64} {
+							if src := a.peekArt(initTarget.url, px); src != nil {
+								sharp = src
+								break
+							}
+						}
+					}
+				}
+				if a.wallpapers.hasImage(ent) {
+					if sharp == nil {
+						sharp = a.wallpapers.entryImage(ent)
+					}
+					if len(ent.small) > 0 && (initBlur > 0 || sharp == nil) {
+						if a.wallpapers.requestBlur(ent, initBlur, blurDone) == nil {
+							c.Post(func() {
+								if alive {
+									present(id, sharp, ent, true)
+								}
+							})
+							return
+						}
+					}
+					currID = id
+					currImgSig = ui.NewSignal(sharp)
+					currEntSig = ui.NewSignal(ent)
+				} else if sharp != nil && initBlur <= 0 {
+					currID = id
+					currImgSig = ui.NewSignal(sharp)
+				}
+			}
+		}
+		seedInitialWallpaper()
 		ui.Watch(func() struct {
 			t   wallTarget
 			rev uint64

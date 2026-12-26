@@ -17,6 +17,7 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/playerstate"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/mvstream"
 )
 
@@ -170,6 +171,14 @@ func (a *App) startVideoSourceWithAudio(mq *mixedQueue, track listening.Track, d
 		a.beginVideoSwitch(vs)
 	} else {
 		a.player.video = vs
+		if a.view != nil && a.view.Player != nil {
+			if a.view.Player.VideoErrorDetail != nil {
+				a.view.Player.VideoErrorDetail.Set("")
+			}
+			if a.view.Player.VideoSwitchError != nil {
+				a.view.Player.VideoSwitchError.Set("")
+			}
+		}
 		a.pushMixedStatus(mq, listening.Status{
 			ID:       track.ID,
 			Index:    displayIndex,
@@ -291,10 +300,14 @@ func (a *App) startVideoSourceWithAudio(mq *mixedQueue, track listening.Track, d
 					return
 				}
 				if switching {
-					a.failVideoSwitch()
+					a.failVideoSwitchWith(err)
 					return
 				}
-				vs.failure = listening.ClassifyVideoError(err)
+				code, detail := classifyVideoRuntimeError(err)
+				vs.failure = code
+				if a.view != nil && a.view.Player != nil && a.view.Player.VideoErrorDetail != nil {
+					a.view.Player.VideoErrorDetail.Set(detail)
+				}
 				vs.close()
 				a.pushVideoStatus(vs, mq)
 				return
@@ -448,7 +461,11 @@ func (a *App) pollVideoSession(vs *videoSession, mq *mixedQueue) {
 		if a.retryClassicVideo(vs, mq) {
 			return
 		}
-		vs.failure = "play"
+		code, detail := classifyVideoRuntimeError(err)
+		vs.failure = code
+		if a.view != nil && a.view.Player != nil && a.view.Player.VideoErrorDetail != nil {
+			a.view.Player.VideoErrorDetail.Set(detail)
+		}
 		a.log.Warn("video playback error", "video", vs.track.ID, "error", err)
 	}
 	if vs.pendingSeek > 0 && !vs.seekApplied && vp.Ready() {
@@ -714,6 +731,9 @@ func (a *App) beginVideoSwitch(v *videoSession) {
 	}
 	p.VideoSwitching.Set(true)
 	p.VideoSwitchFailed.Set(false)
+	if p.VideoSwitchError != nil {
+		p.VideoSwitchError.Set("")
+	}
 }
 
 func (a *App) resumeStandbyVideo(old *videoSession, mq *mixedQueue, quality string) bool {
@@ -765,8 +785,63 @@ func (a *App) cancelVideoSwitch() {
 }
 
 func (a *App) failVideoSwitch() {
+	a.failVideoSwitchWith(nil)
+}
+
+func (a *App) failVideoSwitchWith(err error) {
 	a.cancelVideoSwitch()
-	a.view.Player.VideoSwitchFailed.Set(true)
+	if a.view != nil && a.view.Player != nil {
+		if a.view.Player.VideoSwitchError != nil {
+			if isVideoPluginError(err) {
+				a.view.Player.VideoSwitchError.Set(locales.PlayerVideoPluginMissing())
+			} else if err != nil {
+				a.view.Player.VideoSwitchError.Set(strings.TrimSpace(err.Error()))
+			} else {
+				a.view.Player.VideoSwitchError.Set("")
+			}
+		}
+		a.view.Player.VideoSwitchFailed.Set(true)
+	}
+}
+
+func isVideoPluginError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"no uri handler",
+		"uri handler",
+		"uri 处理器",
+		"uri 處理器",
+		"uriハンドラ",
+		"missing plugin",
+		"souphttpsrc",
+		"hlsdemux",
+		"gstreamer",
+		"playbin",
+		"no such element",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyVideoRuntimeError(err error) (string, string) {
+	if err == nil {
+		return "play", ""
+	}
+	detail := strings.TrimSpace(err.Error())
+	if isVideoPluginError(err) {
+		return "video_plugin", detail
+	}
+	code := listening.ClassifyVideoError(err)
+	if code == "" {
+		code = "play"
+	}
+	return code, detail
 }
 
 // Play on one clock again at a transport discontinuity, or if the old
@@ -830,7 +905,7 @@ func (a *App) pollVideoSwitch(next *videoSession, mq *mixedQueue) {
 		if err != nil && a.retryClassicVideo(next, mq) {
 			return
 		}
-		a.failVideoSwitch()
+		a.failVideoSwitchWith(err)
 		return
 	}
 	now := time.Now()

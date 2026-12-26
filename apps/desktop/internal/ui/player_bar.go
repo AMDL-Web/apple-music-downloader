@@ -114,9 +114,17 @@ func (a *App) playerSlot(gap ui.Element) {
 					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
 						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)), s.When(a.isTouch, s.Opacity(.82)))
 				})
+				miniPopoverOpen := ui.NewSignal(false)
+				prevOnPress := p.onMiniSeekPress
+				p.onMiniSeekPress = func() {
+					if miniPopoverOpen.Peek() {
+						miniPopoverOpen.Set(false)
+					}
+				}
+				ui.OnCleanup(func() { p.onMiniSeekPress = prevOnPress })
 				ui.Row().Style(s.Width(s.Fill)).Children(func() { p.playerSlider(miniTimeline) })
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-					a.miniControls(card, gap)
+					a.miniControls(card, gap, miniPopoverOpen)
 				})
 			})
 		})
@@ -125,9 +133,9 @@ func (a *App) playerSlot(gap ui.Element) {
 
 // Both tools share one layer anchored to the card so switching tools doesn't
 // dismiss the first click or change the expanded player's selected pane.
-func (a *App) miniControls(card, gap ui.Element) {
+func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 	p := a.Player
-	open, queue := ui.NewSignal(false), ui.NewSignal(false)
+	queue := ui.NewSignal(false)
 	toggle := func(showQueue bool) func() {
 		return func() {
 			if open.Peek() && queue.Peek() == showQueue {
@@ -323,12 +331,17 @@ func (p *Playback) artistOrError() string {
 		return locales.PlayerUnavailable()
 	case "account":
 		return locales.PlayerAccount()
+	case "video_plugin":
+		return locales.PlayerVideoPluginMissing()
 	case "":
 		if p.slow() {
 			return locales.PlayerSlowConnection()
 		}
 		return p.Current().Artist
 	default:
+		if p.Current().IsVideo {
+			return locales.PlayerVideoFailed()
+		}
 		return locales.PlayerFailed()
 	}
 }

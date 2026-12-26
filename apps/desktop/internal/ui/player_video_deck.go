@@ -699,6 +699,36 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			}, func() {
 				a.slowBufferingNotice("player-video-slow-notice", s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 			})
+			// Center diagnostic overlay on video playback failure so the user
+			// sees the real reason (e.g. missing GStreamer plugin) instead of a
+			// dead black stage.
+			ui.Show(func() bool {
+				return !p.VideoFloating.Get() && p.failed()
+			}, func() {
+				ui.Column().Key("player-video-error-overlay").Style(
+					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+					s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(0, 32),
+				).Children(func() {
+					ui.Icon(icWarn).Style(s.FontSize(30), s.TextColor(s.Hex("#ffd4c8")))
+					ui.Text(p.artistOrError).Style(
+						s.FontSize(15), s.FontWeight(650), s.TextColor(deckWhite.Alpha(.94)),
+						s.TextAlign(s.Center), s.MaxWidth(520),
+					)
+					ui.Show(func() bool {
+						return p.VideoErrorDetail != nil && p.VideoErrorDetail.Get() != ""
+					}, func() {
+						ui.Text(func() string {
+							if p.VideoErrorDetail == nil {
+								return ""
+							}
+							return p.VideoErrorDetail.Get()
+						}).Style(
+							s.FontSize(12), s.TextColor(deckMuted), s.TextAlign(s.Center),
+							s.MaxWidth(520), s.MaxLines(2), s.Ellipsis("…"),
+						)
+					})
+				})
+			})
 		})
 
 		// Sliding right queue drawer (full-width overlay when narrow).
@@ -987,7 +1017,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 		ui.OnCleanup(c.After(3*time.Second, func() { p.VideoSwitchFailed.Set(false) }))
 		ui.Row().Style(
 			s.Position(s.Absolute), s.Left(0), s.Right(stageRight),
-			s.Bottom(func() s.Length { return hudOverlayBottom(124) }),
+			s.Bottom(func() s.Length { return hudOverlayBottom(142) }),
 			s.Padding(0, 16), s.Justify(s.Center),
 		).PassThrough(true).Children(func() {
 			toast := ui.Row().Style(
@@ -999,7 +1029,14 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 			)
 			a.deckPopoverSurface(toast)
 			toast.Children(func() {
-				ui.Text(locales.PlayerVideoUnavailable()).Style(s.FontSize(12), s.TextColor(deckWhite), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+				ui.Text(func() string {
+					if p.VideoSwitchError != nil {
+						if msg := p.VideoSwitchError.Get(); msg != "" {
+							return msg
+						}
+					}
+					return locales.PlayerVideoUnavailable()
+				}).Style(s.FontSize(12), s.TextColor(deckWhite), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 			})
 		})
 	})
@@ -1008,7 +1045,7 @@ func (a *App) videoDeckContent(root ui.Element, travel *ui.Animated, header func
 	// registering every interactive leaf so focus keeps chrome awake and faded
 	// buttons pass pointer hits cleanly to the video stage.
 	keepChrome := func() bool {
-		return qualityOpen.Get() || qualityToolOpen.Get() || captionsOpen.Get() || queueOpen() || previewIntro.Get() || p.VideoSwitching.Get() || !p.Playing() || p.status.Get().Loading || artistFocused() || previewSignInHover.Get() || (previewSignInBtn.Valid() && previewSignInBtn.FocusVisible())
+		return qualityOpen.Get() || qualityToolOpen.Get() || captionsOpen.Get() || queueOpen() || previewIntro.Get() || p.VideoSwitching.Get() || p.failed() || !p.Playing() || p.status.Get().Loading || artistFocused() || previewSignInHover.Get() || (previewSignInBtn.Valid() && previewSignInBtn.FocusVisible())
 	}
 	controls := make([]ui.Element, 0, 16)
 	controls = append(controls, back, mute, volume, sliderEl, queueBtn, fsBtn)

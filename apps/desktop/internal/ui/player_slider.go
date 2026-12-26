@@ -198,6 +198,12 @@ func (p *Playback) playerSliderWith(kind playerSliderKind, layout func(mount fun
 		}
 		return 100
 	}).Get
+	peekLimit := func() float64 {
+		if seek {
+			return p.status.Peek().Duration.Seconds()
+		}
+		return 100
+	}
 	read := func() float64 {
 		if seek {
 			return p.State.Get().Position.Seconds()
@@ -227,6 +233,9 @@ func (p *Playback) playerSliderWith(kind playerSliderKind, layout func(mount fun
 		ui.OnCleanup(cancel)
 	}
 	update := func() {
+		if p.Send == nil {
+			return
+		}
 		v := at.Peek()
 		if seek {
 			if p.State.Peek().Duration > 0 {
@@ -290,6 +299,9 @@ func (p *Playback) playerSliderWith(kind playerSliderKind, layout func(mount fun
 			switch e.Kind {
 			case ui.PointerPress:
 				if e.Button == 0 {
+					if kind == miniTimeline && p.onMiniSeekPress != nil {
+						p.onMiniSeekPress()
+					}
 					if seek {
 						drag = current()
 					}
@@ -353,7 +365,7 @@ func (p *Playback) playerSliderWith(kind playerSliderKind, layout func(mount fun
 			r.X += inset
 			r.W = max(0, r.W-2*inset)
 			var frac float32
-			if maxV := limit(); maxV > 0 {
+			if maxV := peekLimit(); maxV > 0 {
 				frac = unit(float32(at.Peek() / maxV))
 			}
 			paintCapsuleSlider(paint, &sliderVals, r, h, frac, unfilled, ink)

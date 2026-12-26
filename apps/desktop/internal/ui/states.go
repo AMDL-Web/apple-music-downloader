@@ -14,13 +14,40 @@ import (
 )
 
 // skeletonPulse returns a shared breathing opacity attribute for skeleton
-// placeholders, falling back to a steady opacity under ReduceMotion.
+// placeholders, falling back to a steady opacity under ReduceMotion or when
+// the window is hidden.
 func skeletonPulse() style.Attr {
-	if c := ui.Current(); c != nil && ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
+	if c := ui.Current(); c != nil && ui.Untrack(func() bool { return c.Preferences().ReduceMotion || c.WindowHidden().Get() }) {
 		return style.Opacity(0.75)
 	}
 	pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
 	return ui.LiveOpacity(func() float32 { return 0.55 + 0.45*pulse.Get() })
+}
+
+// settingsSkeletonPulse avoids spinning 60fps skeleton loops on offscreen
+// settings sections or while another screen/modal covers Settings.
+func (a *App) settingsSkeletonPulse(sectionID string) style.Attr {
+	c := ui.Current()
+	if c == nil {
+		return style.Opacity(0.75)
+	}
+	visible := ui.Untrack(func() bool {
+		if c.Preferences().ReduceMotion || c.WindowHidden().Get() {
+			return false
+		}
+		if a.sig.screen.Get() != ScreenSettings || a.playerExpanded() {
+			return false
+		}
+		if a.set.pageSig != nil {
+			cur := a.set.pageSig.Get()
+			return cur == sectionID
+		}
+		return false
+	})
+	if !visible {
+		return style.Opacity(0.75)
+	}
+	return skeletonPulse()
 }
 
 // skeleton is a translucent, shimmering placeholder bar. All skeleton shapes
