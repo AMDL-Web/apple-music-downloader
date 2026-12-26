@@ -515,6 +515,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 	var failure error
 	var switchFailure string
 	lastSongID := ""
+	var lastToken uint64
 	// The engine checks the activation under its lock, even if a handoff
 	// happens between this status post and the next pointer event.
 	var target *playerstate.SeekTarget
@@ -527,12 +528,15 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			return s.Err
 		}
 		curID := songTrackID(s.Song)
+		if (lastSongID != "" && curID != lastSongID) || (lastToken != 0 && s.Token != lastToken) {
+			stopPauseSettle()
+		}
 		if lastSongID != "" && curID != lastSongID {
 			src.override.Store(nil)
 			engine.SetSpatialObjectMix(spatial.ObjectMix{})
-			stopPauseSettle()
 		}
 		lastSongID = curID
+		lastToken = s.Token
 		if token := s.Token; token == 0 {
 			target = nil
 		} else if target == nil || target.Token != token {
@@ -580,7 +584,9 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			}
 		} else {
 			stopTick()
-			if wasPlaying && !s.Ended && !s.Failed {
+			if s.Ended || s.Failed {
+				stopPauseSettle()
+			} else if wasPlaying {
 				// Engine.Pause() clears Playing before the async fade-out
 				// finishes without emitting another Changes() signal. Schedule
 				// a single delayed resample so the post-fade position settles,
@@ -597,10 +603,6 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		case c, ok := <-commands.Commands:
 			if !ok {
 				return ctx.Err()
-			}
-			switch c.Action {
-			case "seek", "resume", "playAt", "next", "previous":
-				stopPauseSettle()
 			}
 			// If both channels were ready, a skip still needs the latest
 			// quality. Flush at most one snapshot to avoid starving keys.
