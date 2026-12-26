@@ -485,9 +485,17 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		}
 		return nil
 	}
-	const statusTickInterval = 250 * time.Millisecond
-	var tick *time.Ticker
-	var tickC <-chan time.Time
+	const (
+		statusTickInterval = 250 * time.Millisecond
+		pauseFadeSettle    = 350 * time.Millisecond
+	)
+	var (
+		tick         *time.Ticker
+		tickC        <-chan time.Time
+		pauseSettle  *time.Timer
+		pauseSettleC <-chan time.Time
+		wasPlaying   bool
+	)
 	stopTick := func() {
 		if tick != nil {
 			tick.Stop()
@@ -495,7 +503,15 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			tickC = nil
 		}
 	}
+	stopPauseSettle := func() {
+		if pauseSettle != nil {
+			pauseSettle.Stop()
+			pauseSettle = nil
+			pauseSettleC = nil
+		}
+	}
 	defer stopTick()
+	defer stopPauseSettle()
 	var failure error
 	var switchFailure string
 	lastSongID := ""
@@ -514,6 +530,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		if lastSongID != "" && curID != lastSongID {
 			src.override.Store(nil)
 			engine.SetSpatialObjectMix(spatial.ObjectMix{})
+			stopPauseSettle()
 		}
 		lastSongID = curID
 		if token := s.Token; token == 0 {
@@ -556,19 +573,34 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		failure = nil
 		switchFailure = ""
 		if s.Playing || s.Loading || s.Starved {
+			stopPauseSettle()
 			if tick == nil {
 				tick = time.NewTicker(statusTickInterval)
 				tickC = tick.C
 			}
 		} else {
 			stopTick()
+			if wasPlaying && !s.Ended && !s.Failed {
+				// Engine.Pause() clears Playing before the async fade-out
+				// finishes without emitting another Changes() signal. Schedule
+				// a single delayed resample so the post-fade position settles,
+				// then stay at 0 Hz while paused.
+				stopPauseSettle()
+				pauseSettle = time.NewTimer(pauseFadeSettle)
+				pauseSettleC = pauseSettle.C
+			}
 		}
+		wasPlaying = s.Playing
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case c, ok := <-commands.Commands:
 			if !ok {
 				return ctx.Err()
+			}
+			switch c.Action {
+			case "seek", "resume", "playAt", "next", "previous":
+				stopPauseSettle()
 			}
 			// If both channels were ready, a skip still needs the latest
 			// quality. Flush at most one snapshot to avoid starving keys.
@@ -609,6 +641,9 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 				return p.State().Err
 			}
 		case <-tickC:
+		case <-pauseSettleC:
+			pauseSettle = nil
+			pauseSettleC = nil
 		}
 	}
 }

@@ -149,6 +149,7 @@ func (a *App) syncPlayerSnapshot(force bool) {
 		return
 	}
 	vol := a.playerVolume()
+	beforeMute := clampUnit(p.BeforeMute())
 	now := time.Now()
 	s := &a.player.state
 	s.mu.Lock()
@@ -170,10 +171,11 @@ func (a *App) syncPlayerSnapshot(force bool) {
 		}
 		nextPlaying := st.Playing && !st.Loading && st.Failure == ""
 		unchangedPaused := !force && !s.lastWrite.IsZero() && !nextPlaying && !s.latestPlaying && !st.Loading &&
-			durMS == s.latest.DurationMS && posMS == s.latest.PositionMS
+			durMS == s.latest.DurationMS && posMS == s.latest.PositionMS && s.latest.BeforeMute == beforeMute
 		if !due || unchangedPaused {
 			s.latest.DurationMS = durMS
 			s.latest.PositionMS = posMS
+			s.latest.BeforeMute = beforeMute
 			s.latestAt = now
 			s.latestPlaying = nextPlaying
 			if unchangedPaused && due {
@@ -245,15 +247,17 @@ func (a *App) scheduleVolumeStateSave() {
 	p := a.view.Player
 	st := p.State.Peek()
 	vol := a.playerVolume()
+	beforeMute := clampUnit(p.BeforeMute())
 	now := time.Now()
 	s := &a.player.state
 	s.mu.Lock()
 	s.dataDir = a.dirs.Data
 	// If a transient album preview is loading, preserve the previously stored
-	// queue while updating the latest volume.
+	// queue while updating the latest volume and pre-mute memory.
 	if (st.Loading && st.ID == "" && s.hasLatest) || s.sameQueueMetaLocked(st) {
 		v := vol
 		s.latest.Volume = &v
+		s.latest.BeforeMute = beforeMute
 		if !(st.Loading && st.ID == "") {
 			s.latestAt = now
 			s.latestPlaying = st.Playing && !st.Loading && st.Failure == ""

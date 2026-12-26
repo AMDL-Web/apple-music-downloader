@@ -374,10 +374,12 @@ func New(post func(func()), notifier Notifier) *Store {
 }
 
 func (s *Store) reset() {
-	if s.sseBatch != nil {
-		s.sseBatch.stop()
-		s.sseBatch = nil
-	}
+	// Detach without calling stop() synchronously under the UI lock: an
+	// in-flight flush() holds batcher.mu while calling post(), which would
+	// ABBA-deadlock against synchronous UI dispatchers. Cancelling s.ctx in
+	// Connect/Close already drops any in-flight batch and triggers async
+	// cleanup via context.AfterFunc / FollowFeed's defer batcher.stop().
+	s.sseBatch = nil
 	s.Conn, s.ConnChanged, s.LastLive, s.Loaded, s.snapshotIn, s.feedCursor = client.ConnState{Phase: client.Connecting}, s.now(), time.Time{}, false, false, 0
 	s.Jobs, s.byID, s.Counts, s.move = nil, map[string]*Job{}, domain.JobStatusCounts{}, nil
 	s.Selection, s.DetailID = map[string]bool{}, ""
@@ -583,11 +585,15 @@ func (s *Store) Connect(c *client.Client) {
 }
 
 func (s *Store) newSharedSSEBatcher(connCtx context.Context) *sseBatcher[sseBatchItem] {
-	return newSSEBatcher[sseBatchItem](sseCoalesceInterval, func(batch []sseBatchItem) {
+	b := newSSEBatcher[sseBatchItem](sseCoalesceInterval, func(batch []sseBatchItem) {
 		s.postIf(connCtx, func() {
 			s.applySSEBatch(batch)
 		})
 	})
+	if connCtx != nil {
+		context.AfterFunc(connCtx, b.stop)
+	}
+	return b
 }
 
 func (s *Store) applySSEBatch(batch []sseBatchItem) {

@@ -318,3 +318,66 @@ func TestStoreSharedSSEBatcherPreservesEpochAndCancelFences(t *testing.T) {
 		t.Fatal("j2 deletion tombstone missing after feed barrier")
 	}
 }
+
+// TestStoreCloseDoesNotDeadlockWithSyncPostFlush guards against ABBA deadlock
+// between sseBatcher.flush() (holding batcher.mu while calling a synchronous
+// UI-locked post) and UI-thread Close()/Connect(nil) -> reset().
+func TestStoreCloseDoesNotDeadlockWithSyncPostFlush(t *testing.T) {
+	t.Parallel()
+	var (
+		uiMu     sync.Mutex
+		inPost   = make(chan struct{})
+		postOnce sync.Once
+	)
+	s := New(func(fn func()) {
+		postOnce.Do(func() { close(inPost) })
+		uiMu.Lock()
+		fn()
+		uiMu.Unlock()
+	}, nil)
+
+	// Simulate an active connection with a shared batcher.
+	ctx, cancel := context.WithCancel(context.Background())
+	s.ctx, s.cancel = ctx, cancel
+	b := s.newSharedSSEBatcher(ctx)
+	s.sseBatch = b
+	b.push(sseBatchItem{
+		kind: sseBatchFeed,
+		ctx:  ctx,
+		feed: decodedFeedMsg{msg: domain.DownloadFeedMessage{EventID: 1, Type: "download_deleted", JobID: "x"}},
+	})
+
+	// Hold uiMu on the "UI thread" so background flush() blocks inside post()
+	// while still holding b.mu, then call s.Close() under uiMu.
+	uiMu.Lock()
+	flushDone := make(chan struct{})
+	go func() {
+		b.flush()
+		close(flushDone)
+	}()
+	select {
+	case <-inPost:
+	case <-time.After(3 * time.Second):
+		uiMu.Unlock()
+		t.Fatal("flush did not reach post")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		s.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(3 * time.Second):
+		uiMu.Unlock()
+		t.Fatal("Store.Close() deadlocked against in-flight sseBatcher.flush()")
+	}
+	uiMu.Unlock()
+
+	select {
+	case <-flushDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight sseBatcher.flush() did not unwind after UI lock release")
+	}
+}

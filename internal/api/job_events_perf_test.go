@@ -152,11 +152,22 @@ func TestRunJobEventStreamSkipsExhaustedOnNonTerminalAndClosesOnTerminal(t *test
 		return evs, err
 	}
 
+	keepalive := make(chan time.Time)
 	done := make(chan struct{})
 	go func() {
-		server.runJobEventStream(streamCtx, sink, job.ID, 0, nil, wake, streamTicks{})
+		server.runJobEventStream(streamCtx, sink, job.ID, 0, nil, wake, streamTicks{keepalive: keepalive})
 		close(done)
 	}()
+
+	// Synchronize strictly past initial send(backlog) + done(true) before
+	// mutating DB status so the test is deterministic even under GOMAXPROCS=1.
+	select {
+	case keepalive <- time.Now():
+	case <-done:
+		t.Fatal("stream exited before entering event loop")
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for stream to enter event loop")
+	}
 
 	// Emit 15 non-terminal progress events while the job row is already marked
 	// terminal WITHOUT a terminal event: because hub wakes delivering

@@ -10,6 +10,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/store"
+	appui "amdl/apps/desktop/internal/ui"
+	"amdl/apps/desktop/locales"
 )
 
 // BenchmarkPausedPlayerState500Tracks measures the per-tick cost of periodic
@@ -171,5 +175,66 @@ func TestPlayerStatePausedSkipsRemarshalAndUpdatesLastWrite(t *testing.T) {
 	a.player.state.mu.Unlock()
 	if !afterEqualFlush.After(stale) {
 		t.Fatalf("flushPlayerStateNow(encoded == lastSaved) left lastWrite stale: %v <= %v", afterEqualFlush, stale)
+	}
+}
+
+// TestPlayerStateMuteWhilePausedPersistsBeforeMute verifies that muting via
+// the player controls while paused updates BeforeMute on the fast volume-save
+// path without cloning the queue, so a cold restart still remembers the
+// pre-mute volume.
+func TestPlayerStateMuteWhilePausedPersistsBeforeMute(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	dataDir := t.TempDir()
+	a := newStatefulTestApp(dataDir)
+	settings := mode.DefaultSettings()
+	settings.Mode = mode.Standalone
+	a.view = &appui.App{
+		Store:        store.New(func(fn func()) { fn() }, nil),
+		Settings:     settings,
+		Act:          shotActions{},
+		NoMotion:     true,
+		FlatBackdrop: true,
+	}
+	a.initPlayer()
+	a.bindPlayer(&listening.Library{}, nil, false)
+	p := a.view.Player
+
+	p.Begin([]listening.Track{{ID: "3000001", Title: "Paused Song", Artist: "Art", Duration: 3 * time.Minute}}, listening.Start{Index: 0, Volume: 0.72})
+	a.setPlayerVolume(0.72)
+	p.Update(listening.Status{
+		ID:       "3000001",
+		Index:    0,
+		Playing:  false,
+		Loading:  false,
+		Position: 20 * time.Second,
+		Duration: 3 * time.Minute,
+		Volume:   0.72,
+	})
+	a.syncPlayerSnapshot(true)
+	a.flushPlayerStateNow()
+	p.Expand()
+
+	tt := ui.NewTester(a.view.View, 1280, 840)
+	defer tt.Close()
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Click(locales.PlayerMute()); err != nil {
+		t.Fatalf("click Mute while paused: %v", err)
+	}
+	tt.Frame()
+
+	// Periodic paused tick after muting must preserve BeforeMute and persist it.
+	a.syncPlayerSnapshot(false)
+	a.quit()
+
+	persisted, ok := listening.UnmarshalSnapshot(loadPlayerStateRaw(dataDir))
+	if !ok {
+		t.Fatal("failed to unmarshal persisted player_state.json")
+	}
+	if persisted.Volume == nil || *persisted.Volume != 0 {
+		t.Fatalf("persisted Volume = %v, want 0", persisted.Volume)
+	}
+	if persisted.BeforeMute != 0.72 {
+		t.Fatalf("persisted BeforeMute = %v, want 0.72", persisted.BeforeMute)
 	}
 }

@@ -195,6 +195,9 @@ func (p *Playback) mainVideo() *ui.VideoPlayer {
 func (p *Playback) Playing() bool            { return p.playing.Get() }
 func (p *Playback) Current() listening.Track { return p.current.Get() }
 
+// BeforeMute returns the last non-zero volume remembered before muting.
+func (p *Playback) BeforeMute() float64 { return p.beforeMute }
+
 func (p *Playback) ClearSwitchingStream() {
 	p.SwitchingStream.Set(playerstate.StreamSwitch{})
 }
