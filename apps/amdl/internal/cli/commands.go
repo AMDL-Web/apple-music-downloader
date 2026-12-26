@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -70,6 +71,12 @@ var offline = map[string]bool{
 // they would register or remove instead of sending a request.
 var planned = map[string]bool{"service install": true, "service uninstall": true}
 
+// noFields marks commands that do not output filterable JSON results.
+var noFields = map[string]bool{"mcp": true, "tui": true, "serve": true, "rules guide": true}
+
+// noDryRun marks interactive or long-running commands that cannot preview a request.
+var noDryRun = map[string]bool{"mcp": true, "tui": true, "serve": true}
+
 func noFlags(run func(e *env, args []string) error) func(*flag.FlagSet) func(*env, []string) error {
 	return func(*flag.FlagSet) func(*env, []string) error { return run }
 }
@@ -82,10 +89,15 @@ func commands() []command {
 		if c.Command == "" {
 			continue
 		}
-		cmd := command{Capability: c, noServer: offline[c.Command], serverOptional: c.Command == "mcp"}
+		cmd := command{
+			Capability:     c,
+			noFields:       noFields[c.Command],
+			noServer:       offline[c.Command],
+			serverOptional: c.Command == "mcp",
+		}
 		if setup, ok := handwritten[c.Command]; ok {
 			cmd.setup = setup
-			cmd.dryRun = c.Safety != capability.Read && !cmd.serverOptional && (!cmd.noServer || planned[c.Command])
+			cmd.dryRun = c.Safety != capability.Read && !noDryRun[c.Command] && (!cmd.noServer || planned[c.Command])
 		} else {
 			cmd.setup = passthrough(c)
 			cmd.dryRun = c.Safety != capability.Read
@@ -307,6 +319,9 @@ func (e *env) send(req capability.Request, out func([]byte) error) error {
 	}
 	if out != nil {
 		return out(raw)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return e.out.result(map[string]any{"ok": true})
 	}
 	return e.out.result(raw)
 }

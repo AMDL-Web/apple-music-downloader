@@ -283,15 +283,35 @@ func contextList(e *env, _ []string) error {
 	}
 	rows := []row{}
 	for name, u := range ctxs.Servers {
-		rows = append(rows, row{name, u, name == ctxs.Current})
+		rows = append(rows, row{name, u, ctxs.Current != "" && name == ctxs.Current})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
 	return e.out.result(map[string]any{"file": path, "contexts": rows})
 }
 
+func validateContextName(name string) error {
+	if name == "" {
+		return usageErr("context name must not be empty")
+	}
+	switch strings.ToLower(name) {
+	case "embedded", "localhost", "default":
+		return usageErr("context name %q is reserved", name)
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return usageErr("context name %q may contain only letters, digits, '-' and '_'", name)
+		}
+	}
+	return nil
+}
+
 func contextAdd(e *env, args []string) error {
 	if len(args) != 2 {
 		return usageErr("usage: amdl context add <name> <url>")
+	}
+	if err := validateContextName(args[0]); err != nil {
+		return err
 	}
 	u, err := client.NormalizeBase(args[1])
 	if err != nil {

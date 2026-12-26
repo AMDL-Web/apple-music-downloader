@@ -684,6 +684,9 @@ func logsExportCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			return err
 		}
 		if outPath == "-" {
+			if len(e.out.fields) > 0 {
+				return usageErr("--fields cannot be used when exporting raw logs to stdout (-o -)")
+			}
 			_, err = e.Stdout.Write(data)
 			return err
 		}
