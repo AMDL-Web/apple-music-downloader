@@ -1,6 +1,7 @@
 package applemusic
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -13,6 +14,7 @@ const (
 	constrainedCatalogCacheBytes int64 = 8 << 20
 
 	searchCacheTTL        = 60 * time.Second
+	suggestionsCacheTTL   = 20 * time.Second
 	songCacheTTL          = 2 * time.Minute
 	stationCacheTTL       = 30 * time.Second
 	albumCacheTTL         = 2 * time.Minute
@@ -122,6 +124,14 @@ func motionCacheBytes(v any) int64 {
 	return int64(256 + len(m.Square) + len(m.Tall))
 }
 
+func suggestionsCacheBytes(v any) int64 {
+	n := 128
+	for _, term := range v.([]string) {
+		n += 16 + len(term)
+	}
+	return int64(n)
+}
+
 func searchResultsCacheBytes(v any) int64 {
 	r, ok := v.(SearchResults)
 	if !ok {
@@ -130,6 +140,12 @@ func searchResultsCacheBytes(v any) int64 {
 	n := int64(256)
 	for _, s := range r.Songs {
 		n += songCacheBytes(s)
+	}
+	for _, mv := range r.MusicVideos {
+		n += songCacheBytes(mv)
+	}
+	for id, snippet := range r.LyricSnippets {
+		n += int64(32 + len(id) + len(snippet))
 	}
 	for _, a := range r.Albums {
 		n += collectionCacheBytes(a)
@@ -233,6 +249,7 @@ func cloneSearchResults(r SearchResults) SearchResults {
 		}
 		r.MusicVideos = mvs
 	}
+	r.LyricSnippets = maps.Clone(r.LyricSnippets)
 	if r.NextOffset != nil {
 		next := make(map[SearchType]int, len(r.NextOffset))
 		for k, v := range r.NextOffset {

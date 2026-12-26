@@ -1264,12 +1264,26 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			})
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(3)).Children(func() {
 				ui.Row().Style(mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
-					ui.Text(h.Name).Style(mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.Ellipsis("…"), mygostyle.SingleLine(true), mygostyle.Shrink(1))
+					// A lyric query can return several recordings with the same
+					// title and excerpt. Keep the performer on the title line.
+					ui.Text(func() string {
+						cur := liveHit()
+						if cur.LyricSnippet != "" && cur.ArtistName != "" {
+							return cur.Name + " · " + cur.ArtistName
+						}
+						return cur.Name
+					}).Style(mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.Ellipsis("…"), mygostyle.SingleLine(true), mygostyle.Shrink(1))
 					if h.ContentRating == "explicit" {
 						explicitBadge()
 					}
 				})
-				ui.Text(a.songLine(h)).Style(mygostyle.FontSize(12), mygostyle.TextColor(adaptiveInk.Muted), mygostyle.Ellipsis("…"), mygostyle.SingleLine(true))
+				ui.Text(func() string {
+					cur := liveHit()
+					if cur.LyricSnippet != "" {
+						return "“" + cur.LyricSnippet + "”"
+					}
+					return a.songLine(cur)
+				}).Style(mygostyle.FontSize(12), mygostyle.TextColor(adaptiveInk.Muted), mygostyle.Ellipsis("…"), mygostyle.SingleLine(true))
 			})
 		})
 

@@ -442,7 +442,9 @@ func TestAccountPollRefreshesVisibleSearchAndArtistWithoutTyping(t *testing.T) {
 		testkit.Reply(w, http.StatusOK, client.AccountList{Accounts: accounts})
 	})
 	mux.HandleFunc("/api/v1/search", func(w http.ResponseWriter, r *http.Request) {
-		searches.Add(1)
+		if r.URL.Query().Get("types") == "" {
+			searches.Add(1)
+		}
 		testkit.Reply(w, http.StatusOK, client.SearchResult{Storefront: "jp", Albums: group(0, hit("album", "new"))})
 	})
 	mux.HandleFunc("/api/v1/artists/7/albums", func(w http.ResponseWriter, r *http.Request) {
@@ -514,9 +516,9 @@ func TestCachedSearchMusicVideosProbe(t *testing.T) {
 	}
 
 	// Non-MV tab skips probe; cached MV probes once and skips probed empty/hit entries.
+	s.FocusGroup("albums")
 	ready("foo")
 	ready("empty")
-	s.FocusGroup("albums")
 	s.WantSearch("foo")
 	if q.More["albums"] != PageIdle || count("", "foo", "albums") != 0 || count("", "foo", "music-videos") != 0 {
 		t.Fatalf("non-MV cached tab probed: %v", q.More)
@@ -536,7 +538,7 @@ func TestCachedSearchMusicVideosProbe(t *testing.T) {
 	}
 
 	// Region switch cache hit on music-videos probes restored storefront.
-	s.FocusGroup("")
+	s.FocusGroup("albums")
 	s.SetSearchRegion("us")
 	ready("reg")
 	s.SetSearchRegion("jp")
@@ -552,10 +554,10 @@ func TestCachedSearchMusicVideosProbe(t *testing.T) {
 	// Failed probe stays PageFailed across tab switch, recovers on retry; stale probe dropped; ISRC skips.
 	s.FocusGroup("")
 	ready("flaky")
-	s.WantSearch("empty")
-	s.FocusGroup("music-videos")
-	s.WantSearch("flaky")
 	settle(func() bool { return q.More["music-videos"] == PageFailed })
+	if q.Status != SearchReady || q.Err != "" || ids(q.ShownHits()) != "alb-flaky" {
+		t.Fatalf("failed probe disturbed overview: %+v", q)
+	}
 	s.FocusGroup("albums")
 	s.FocusGroup("music-videos")
 	if q.More["music-videos"] != PageFailed || count("us", "flaky", "music-videos") != 1 {
@@ -564,11 +566,9 @@ func TestCachedSearchMusicVideosProbe(t *testing.T) {
 	s.MoreSearch("music-videos")
 	settle(func() bool { return q.More["music-videos"] == PageIdle && ids(q.ShownHits()) == "mv-flakyus" })
 
-	s.FocusGroup("")
+	s.FocusGroup("albums")
 	ready("race")
-	s.WantSearch("empty")
-	s.FocusGroup("music-videos")
-	s.WantSearch("race")
+	s.FocusGroup("")
 	staleGen := q.gen
 	select {
 	case <-raceStarted:
@@ -577,6 +577,7 @@ func TestCachedSearchMusicVideosProbe(t *testing.T) {
 		t.Fatal("music video probe request never arrived")
 	}
 	s.WantSearch("empty")
+	s.FocusGroup("music-videos")
 	s.WantSearch("race")
 	settle(func() bool { return q.More["music-videos"] == PageIdle && ids(q.ShownHits()) == "mv-fresh" })
 	releaseRace()
@@ -587,5 +588,51 @@ func TestCachedSearchMusicVideosProbe(t *testing.T) {
 	ready("isrc:USUM71703861")
 	if count("us", "isrc:USUM71703861", "music-videos") != 0 {
 		t.Fatalf("ISRC unexpectedly probed music-videos")
+	}
+}
+
+func TestSearchCancelsPreviousOwnersReads(t *testing.T) {
+	t.Parallel()
+	for _, typ := range []string{"", "songs", "music-videos"} {
+		t.Run("types="+typ, func(t *testing.T) {
+			t.Parallel()
+			started, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			defer close(release)
+			var held atomic.Bool
+			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/search" {
+					http.NotFound(w, r)
+					return
+				}
+				if r.URL.Query().Get("types") == typ && held.CompareAndSwap(false, true) {
+					close(started)
+					select {
+					case <-r.Context().Done():
+						close(canceled)
+					case <-release:
+					}
+					return
+				}
+				testkit.Reply(w, http.StatusOK, client.SearchResult{Term: "t", Songs: group(6, hit("song", "1"))})
+			}))
+			s.Server.Accounts = accountsIn("jp")
+			s.WantSearch("t")
+			settle(func() bool { return !s.Search.Sent.IsZero() })
+			if typ != "" {
+				settle(func() bool { return s.Search.Status == SearchReady })
+				if typ == "songs" {
+					s.MoreSearch("songs")
+				}
+			}
+			testkit.Await(t, started)
+			s.Server.Accounts[0].ID = "another"
+			s.followSearchOwner()
+			select {
+			case <-canceled:
+			case <-time.After(3 * time.Second):
+				t.Fatal("old account request still in flight")
+			}
+			settle(func() bool { return s.Search.Status == SearchReady })
+		})
 	}
 }

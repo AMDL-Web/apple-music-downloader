@@ -17,7 +17,7 @@ import { downloadLabel, servedRegions } from '../lib/submit-check.js';
 import { tokenState } from '../lib/user-token.js';
 import { optionDefaults, presetOverrides, presetValues, qualityText, linkQuality, dockQuality } from '../lib/overrides.js';
 import { isPicked } from '../lib/lookup.js';
-import { searchTerm, searchCountLine, shownHits, SEARCH_DEBOUNCE_MS } from '../lib/search.js';
+import { searchTerm, searchGroup, searchCountLine, shownHits, SEARCH_DEBOUNCE_MS } from '../lib/search.js';
 import { artPalette } from '../lib/format.js';
 import { useApp } from '../ui/components.js';
 import { useDebounced } from '../ui/hooks.js';
@@ -77,6 +77,7 @@ export function DownloadPage({ route }) {
   const showSearch = searching || Boolean(artistId);
   const search = useSearch({
     term,
+    group: searchGroup(route.params.group),
     debounced: useDebounced(term, SEARCH_DEBOUNCE_MS),
     artistId,
     storefront: searchStorefront,

@@ -130,6 +130,10 @@ func (c *massOSTCatalog) ArtistDiscography(context.Context, string, string) (app
 func (c *massOSTCatalog) Artist(context.Context, string, string) (applemusic.Artist, error) {
 	return applemusic.Artist{}, nil
 }
+func (c *massOSTCatalog) SearchSuggestions(context.Context, string, string, int) ([]string, error) {
+	return nil, nil
+}
+
 func (c *massOSTCatalog) Search(context.Context, string, string, []applemusic.SearchType, int, int, string) (applemusic.SearchResults, error) {
 	return applemusic.SearchResults{}, nil
 }

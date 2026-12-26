@@ -368,6 +368,7 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/quality", h(s.queryQuality)},
 		{http.MethodPost, "/api/v1/lookup", h(s.lookupLink)},
 		{http.MethodGet, "/api/v1/search", h(s.search)},
+		{http.MethodGet, "/api/v1/search/suggestions", h(s.searchSuggestions)},
 		{http.MethodPost, "/api/v1/recognize", h(s.recognizeSignatures)},
 		{http.MethodGet, "/api/v1/artists/{artist_id}/albums", h(s.artistAlbums)},
 		{http.MethodGet, "/api/v1/albums/{album_id}", h(s.getAlbum)},

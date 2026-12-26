@@ -2257,6 +2257,8 @@ func (a *App) searchKeys() {
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
+		case a.sig.suggestions.Peek() != nil:
+			a.sig.suggestions.Set(nil)
 		case s.Search.Artist.ID != "":
 			a.closeArtist(a.artistOpenedByKeys)
 			a.Sync()

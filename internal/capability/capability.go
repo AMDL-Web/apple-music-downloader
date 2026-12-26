@@ -390,6 +390,7 @@ var All = []Capability{
 
 // NotExposed lists the operations no capability calls, with the reason.
 var NotExposed = map[string]string{
+	"searchSuggestions":       "completes partial input in the interactive Desktop/WASM search field",
 	"uploadCloudLibraryFile":  "Streaming multipart binary input is available through the HTTP client.",
 	"uploadCloudLibraryBatch": "Streaming multi-file multipart binary input is available through the HTTP client.",
 	"checkCloudLibraryUpload": "interactive Desktop/Web preflight duplicate lookup for local upload confirmation dialogs",

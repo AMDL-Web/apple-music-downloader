@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"amdl/internal/client"
 )
@@ -37,6 +39,48 @@ func (b *Backend) lookup(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Unlock()
 	writeJSON(w, http.StatusOK, l)
+}
+
+var suggestionStorefront = regexp.MustCompile(`^[a-z]{2}$`)
+
+func (b *Backend) searchSuggestions(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	term := strings.Join(strings.Fields(q.Get("term")), " ")
+	sf := strings.ToLower(strings.TrimSpace(q.Get("storefront")))
+	if sf == "" {
+		sf = "us"
+	}
+	limit := 6
+	if q.Has("limit") {
+		limit, _ = strconv.Atoi(q.Get("limit"))
+	}
+	if term == "" || utf8.RuneCountInString(term) > 200 || !suggestionStorefront.MatchString(sf) || limit < 1 || limit > 10 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid suggestion query")
+		return
+	}
+	out := client.SearchSuggestions{Term: term, Storefront: sf, Suggestions: []string{}}
+	seen := make(map[string]bool)
+	needle := strings.ToLower(term)
+	add := func(name string) {
+		key := strings.ToLower(name)
+		if len(out.Suggestions) < limit && !seen[key] && strings.Contains(key, needle) {
+			out.Suggestions = append(out.Suggestions, name)
+			seen[key] = true
+		}
+	}
+	for _, a := range artists {
+		add(a.name)
+	}
+	for _, a := range albums {
+		add(a.title)
+		for _, track := range a.tracks {
+			add(track)
+		}
+	}
+	for _, p := range playlists {
+		add(p.name)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (b *Backend) search(w http.ResponseWriter, r *http.Request) {

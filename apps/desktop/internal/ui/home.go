@@ -244,6 +244,14 @@ func (a *App) home(page func() float32) {
 			)
 			ui.Column().Style(
 				style.Width(func() style.Length { return style.Px(fieldWidth()) }),
+				// Keep the field shadow behind the scrolling content unless
+				// the suggestions need to receive input above it.
+				style.ZIndex(func() int {
+					if a.sig.suggestions.Get() != nil {
+						return 1
+					}
+					return 0
+				}),
 				style.Padding(homeTop, 0, 0, 0),
 				style.Align(style.Center),
 			).Children(func() {
@@ -689,6 +697,7 @@ func (a *App) homeField(width func() float32) {
 			heightAnim.Animate(target, a.tune.slowed(ui.Animation{Duration: heroGlide, Ease: ui.EaseOut}))
 		})
 
+		a.fieldSuggestions(in, heightAnim.Get)
 		focusRingWhenFn(lift, boxRadius, func() bool {
 			return in.Focused()
 		})
@@ -780,6 +789,9 @@ func focusRingWhenFn(el ui.Element, radius func() float32, show func() bool) {
 // Down enter the results grid, Cmd+Return starts the links, while Left,
 // Right and Up stay with the text editor.
 func (a *App) fieldKey(key ui.TextKey) bool {
+	if a.suggestionKey(key) {
+		return true
+	}
 	s := a.Store
 	term, long := a.searchText()
 	browse := (term != "" && !long) || s.Search.Artist.ID != ""

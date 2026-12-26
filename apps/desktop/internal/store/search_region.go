@@ -154,7 +154,7 @@ func (s *Store) SetSearchRegion(region string) {
 	if SearchTermStorefront(q.want) != "" {
 		return
 	}
-	q.gen++
+	q.stopReads()
 	s.OpenArtist("")
 	if q.want != "" && !s.showCachedSearch(q.want) {
 		q.Result = nil
@@ -171,9 +171,7 @@ func (s *Store) showCachedSearch(term string) bool {
 	if ok {
 		q.Term, q.Status, q.Result, q.Stale, q.Err, q.More = term, SearchReady, &r, false, "", nil
 		s.markDirty(DirtySearch)
-		if q.Focus == "music-videos" {
-			s.ensureFocusedGroup(q.Focus)
-		}
+		s.ensureMusicVideos()
 	}
 	return ok
 }

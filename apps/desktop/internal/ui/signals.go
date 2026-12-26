@@ -232,6 +232,7 @@ type appSignals struct {
 	wrapperConnectOpen *ui.Signal[bool]
 
 	fieldTxt         *ui.Signal[string]
+	suggestions      *ui.Signal[*suggestionMenu]
 	searchSel        *ui.Signal[string]
 	searchSelIdx     *ui.Selector[string]
 	searchKeyed      *ui.Signal[bool]
@@ -350,6 +351,7 @@ func (a *App) ensureSignals() {
 		txt = a.Store.Omni.Text
 	}
 	a.sig.fieldTxt = ui.NewSignal(txt)
+	a.sig.suggestions = ui.NewSignal[*suggestionMenu](nil)
 	a.sig.searchSel = ui.NewSignal(a.searchSel)
 	a.sig.searchSelIdx = ui.NewSelector(a.sig.searchSel)
 	a.sig.searchKeyed = ui.NewSignal(a.searchKeyed)

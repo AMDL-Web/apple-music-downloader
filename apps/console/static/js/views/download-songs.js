@@ -26,17 +26,19 @@ export function HitRow({ hit, row }) {
   const queued = Boolean(mark && mark.state === 'active');
   const again = Boolean(mark && mark.state === 'complete');
   const cls = ['new-hit', palette ? 'has-palette' : ''].filter(Boolean).join(' ');
-  const meta = v.facts.map((f) => f.text).join(' · ');
+  const title = hit.lyric_snippet && hit.artist_name ? `${v.title} · ${hit.artist_name}` : v.title;
+  const facts = hit.lyric_snippet ? [{ key: 'lyric', text: `“${hit.lyric_snippet}”`, auto: true }] : v.facts;
+  const meta = facts.map((f) => f.text).join(' · ');
   return html`<li class=${cls} data-kind=${hit.type} data-id=${hit.id} data-prior=${mark ? mark.state : undefined} style=${paletteStyle(palette)}>
     <${Artwork} url=${hit.artwork_url} bg=${palette && palette.bg} px=${100} widths=${HIT_ART} sizes="48px" className="art-48 new-hit-art" />
     <div class="new-hit-main">
       <span class="new-hit-head">
-        <span class="new-hit-title" dir="auto" title=${v.title}>${v.title}</span>
+        <span class="new-hit-title" dir="auto" title=${title}>${title}</span>
         ${v.explicit ? html`<span class="new-link-explicit" title="Explicit" aria-label="Explicit">E</span>` : null}
         ${v.quality.map((q) => html`<span key=${q} class="chip new-hit-quality">${q}</span>`)}
       </span>
       <span class="new-hit-sub" title=${meta}>
-        ${v.facts.map((f) => html`<span key=${f.key} class="new-hit-fact" data-key=${f.key} dir=${f.auto ? 'auto' : undefined}>${f.text}</span>`)}
+        ${facts.map((f) => html`<span key=${f.key} class="new-hit-fact" data-key=${f.key} dir=${f.auto ? 'auto' : undefined}>${f.text}</span>`)}
       </span>
       ${mark ? html`<${MarkNote} mark=${mark} href=${markHref(mark, row.jobHref)} focusable=${false} />` : null}
     </div>

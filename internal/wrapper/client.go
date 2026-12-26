@@ -2359,6 +2359,8 @@ func mapError(err error) error {
 		return &ReplyError{Code: code, Body: remoteReply.Msg}
 	}
 	switch {
+	case errors.Is(err, amwrapper.ErrUnsafeRemoteURL):
+		return fmt.Errorf("%w: %w", ErrWrapperResponse, err)
 	case errors.Is(err, amwrapper.ErrUnauthorized):
 		return fmt.Errorf("%w: %v", ErrUnauthorized, err)
 	case errors.Is(err, amwrapper.ErrUnsafeRemoteURL):

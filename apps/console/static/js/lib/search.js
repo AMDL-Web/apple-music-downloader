@@ -5,6 +5,7 @@
 // is in lib/marks.js. No DOM; the
 // caller passes the network functions.
 
+import { isStandaloneISRC } from './links.js';
 import { releaseYear, trackLength, count } from './format.js';
 
 /** The longest term the backend searches (GET search `term`). */
@@ -74,6 +75,10 @@ function remember(cache, key, value) {
   while (cache.size > SEARCH_CACHE_MAX) cache.delete(cache.keys().next().value);
 }
 
+// A successful empty probe follows the cached group across mounts. Aborted
+// requests and evicted answers must never suppress a later read.
+const emptyProbed = new WeakSet();
+
 /**
  * A searcher. `search(query, signal)` returns a promise of a SearchResponse
  * for query {term, types?, offset?, limit}; `onChange()` runs whenever the
@@ -98,7 +103,6 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
   let st = { term: '', storefront: '', status: 'idle', data: null, error: null, stale: false, more: {} };
   let ctrl = null;
   const moreCtrls = new Map();
-  const emptyProbed = new Set();
   let disposed = false;
   const set = (next) => {
     st = next;
@@ -191,14 +195,16 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
           },
         );
     },
+    ensureOverview() {
+      if (st.status !== 'ready' || st.more.music_videos || !SEARCH_GROUPS.some((g) => itemsOf(st.data, g.id).length)) return;
+      this.ensureGroup('music_videos');
+    },
     ensureGroup(group) {
       const data = st.status === 'ready' ? st.data : null;
-      if (!data || !st.term || moreCtrls.has(group)) return;
+      if (!data || !st.term || isStandaloneISRC(st.term) || moreCtrls.has(group)) return;
       const g = data[group];
       if ((g && Array.isArray(g.items) && g.items.length > 0) || (g && g.next_offset)) return;
-      const probeKey = `${keyOf(st.term, st.storefront)}\0${group}`;
-      if (emptyProbed.has(probeKey)) return;
-      emptyProbed.add(probeKey);
+      if (emptyProbed.has(g)) return;
       const term = st.term;
       const sf = st.storefront;
       const mine = new AbortController();
@@ -213,6 +219,7 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
             if (moreCtrls.get(group) !== mine || mine.signal.aborted) return;
             moreCtrls.delete(group);
             const next = { ...st.data, [group]: appendPage(st.data[group], page && page[group]) };
+            if (!next[group].items.length) emptyProbed.add(next[group]);
             remember(cache, keyOf(term, sf), next);
             const more = { ...st.more };
             delete more[group];
@@ -221,7 +228,6 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
           (error) => {
             if (moreCtrls.get(group) !== mine || mine.signal.aborted || ABORTED(error)) return;
             moreCtrls.delete(group);
-            emptyProbed.delete(probeKey);
             set({ ...st, more: { ...st.more, [group]: 'error' } });
           },
         );
