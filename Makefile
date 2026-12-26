@@ -128,7 +128,7 @@ cover: ## Run the Go tests with coverage across packages and print a summary
 # desktop's concurrent code, store and artwork, is still checked.
 # A list that comes out empty fails, because an empty list would make
 # `go test` run the current directory.
-RACE_SKIP = ^amdl/(apps/desktop/internal/(ui|golden)|tools/repocheck)$$
+RACE_SKIP = ^amdl/(apps/desktop/internal/(ui(/.*)?|golden)|tools/repocheck)$$
 RACE_SHARD ?=
 
 race: ## Run the Go tests under the race detector (set RACE_SHARD=1/2, api:1/2, or other:1/3)
