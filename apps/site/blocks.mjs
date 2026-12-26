@@ -64,6 +64,7 @@ export const ICON = {
   play: svg('<path d="M5 4.6c0-1.6 1.6-2.4 3-1.6l12 7.5c1.2.7 1.2 2.3 0 3L8 21c-1.4.8-3 0-3-1.6Z" fill="currentColor" stroke="none"/>'),
   disc: svg('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M6.5 12A5.5 5.5 0 0 1 12 6.5"/>'),
   queue: svg('<path d="M3 6h12M3 12h9M3 18h7M16 12l5 3.5-5 3.5z"/>'),
+  recognize: svg('<path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Z"/><path d="M19 11v1a7 7 0 0 1-14 0v-1M12 19v3"/>'),
   lyrics: svg('<path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-5 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm3 5h8m-8 4h5"/>'),
   spatial: svg('<path d="M2 10v4m5-8v12m5-15v18m5-13v8m5-6v4"/>'),
   video: svg('<rect x="2" y="5" width="20" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/>'),

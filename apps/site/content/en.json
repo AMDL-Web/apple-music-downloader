@@ -55,6 +55,11 @@
         "alt": "The download queue with a mini-player in the sidebar"
       },
       {
+        "tab": "Recognize",
+        "caption": "Identify songs from mic, system audio or clips and jump straight to lossless.",
+        "alt": "YOASOBI’s アイドル matched via system audio recognition with Hi-Res Lossless, Dolby Atmos and alternate editions"
+      },
+      {
         "tab": "Lyrics",
         "caption": "Follow each word as it’s sung, with translations and romanization where available.",
         "alt": "Word-synced lyrics for YOASOBI’s アイドル"

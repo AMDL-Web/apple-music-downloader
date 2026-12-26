@@ -212,7 +212,7 @@ footer { padding-block: 64px 44px; border-top: 1px solid var(--line); font-size:
   .seg button { white-space: nowrap; padding-inline: 10px; font-size: 12px; }
   .screens .seg { margin-bottom: 20px; }
   .screens .seg span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-  .screens .seg button { position: relative; width: min(13.7vw,56px); }
+  .screens .seg button { position: relative; width: min(12.2vw,52px); }
   figcaption { font-size: 13px; margin-top: 20px; min-height: 3.1em; }
   .tour { margin-bottom: 48px; }
   .guides { gap: 14px 18px; }
