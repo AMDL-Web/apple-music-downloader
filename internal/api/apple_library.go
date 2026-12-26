@@ -219,12 +219,6 @@ func (s *Server) appleLibraryAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := newAlbumResponse(storefront, id, album)
-	for i := range resp.Tracks {
-		if i < len(album.Tracks) && album.Tracks[i].Unavailable {
-			resp.Tracks[i].URL = ""
-			resp.Tracks[i].State = domain.AudioUnavailable
-		}
-	}
 	if resp.Resource = s.resourceMark(ctx, applemusic.TypeAlbum, id); resp.Resource != nil {
 		if states, err := s.store.AlbumTrackStates(ctx, id); err == nil {
 			for i := range resp.Tracks {

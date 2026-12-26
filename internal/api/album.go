@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -99,10 +100,13 @@ func (s *Server) getAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := newAlbumResponse(storefront, id, album)
+	fillWithheldAlbumTracks(&resp, album)
 	if resp.Resource = s.resourceMark(ctx, applemusic.TypeAlbum, id); resp.Resource != nil {
 		if states, err := s.store.AlbumTrackStates(ctx, id); err == nil {
 			for i := range resp.Tracks {
-				resp.Tracks[i].State = states[resp.Tracks[i].ID]
+				if st := states[resp.Tracks[i].ID]; st != "" {
+					resp.Tracks[i].State = st
+				}
 			}
 		}
 	}
@@ -206,10 +210,129 @@ func newAlbumResponse(storefront, id string, album applemusic.Collection) albumR
 			DurationMS:    song.DurationInMillis, ContentRating: song.ContentRating,
 			AppleDigitalMaster: song.AppleDigitalMaster, AudioTraits: song.AudioTraits, HasLyrics: song.HasLyrics,
 		}
+		if song.Unavailable {
+			track.URL = ""
+			track.State = domain.AudioUnavailable
+		}
 		resp.Tracks = append(resp.Tracks, track)
 	}
 	slices.SortStableFunc(resp.Tracks, func(a, b albumTrack) int {
 		return cmp.Or(cmp.Compare(a.DiscNumber, b.DiscNumber), cmp.Compare(a.TrackNumber, b.TrackNumber))
 	})
 	return resp
+}
+
+// maxWithheldPlaceholderSlots caps synthesized unavailable slots so a corrupt
+// upstream trackCount cannot allocate unbounded memory.
+const maxWithheldPlaceholderSlots = 500
+
+// fillWithheldAlbumTracks preserves catalog release track positions when a
+// storefront withholds region-restricted or delisted songs from the album's
+// tracks relationship, avoiding silent track-number jumps and count mismatches
+// without fabricating song titles. Only used for catalog albums (getAlbum),
+// never personal library albums where a user may intentionally keep a subset.
+func fillWithheldAlbumTracks(resp *albumResponse, album applemusic.Collection) {
+	if resp == nil {
+		return
+	}
+	discCount := resp.DiscCount
+	for _, s := range album.Tracks {
+		if s.DiscCount > discCount {
+			discCount = s.DiscCount
+		}
+	}
+	if discCount == 0 && album.TrackCount > 0 {
+		discCount = 1
+	}
+
+	present := make(map[[2]int]bool, len(resp.Tracks))
+	discMax := make(map[int]int, discCount)
+	discHasNumbered := make(map[int]bool, discCount)
+	for _, tr := range resp.Tracks {
+		if tr.TrackNumber <= 0 {
+			continue
+		}
+		disc := max(1, tr.DiscNumber)
+		present[[2]int{disc, tr.TrackNumber}] = true
+		discHasNumbered[disc] = true
+		if tr.TrackNumber > discMax[disc] {
+			discMax[disc] = tr.TrackNumber
+		}
+	}
+	for _, s := range album.Tracks {
+		disc := max(1, s.DiscNumber)
+		if s.DiscTrackCount > discMax[disc] {
+			discMax[disc] = s.DiscTrackCount
+		}
+		if discCount == 1 && s.TrackCount > discMax[disc] {
+			discMax[disc] = s.TrackCount
+		}
+	}
+	if discCount == 1 && album.TrackCount > discMax[1] {
+		discMax[1] = album.TrackCount
+	}
+
+	added := 0
+	for disc := 1; disc <= discCount; disc++ {
+		limit := discMax[disc]
+		if limit <= 0 {
+			continue
+		}
+		// Only fill discs that either have numbered tracks or represent the sole
+		// disc of an all-withheld release.
+		if !discHasNumbered[disc] && !(discCount == 1 && len(resp.Tracks) == 0) {
+			continue
+		}
+		for n := 1; n <= limit && added < maxWithheldPlaceholderSlots; n++ {
+			if present[[2]int{disc, n}] {
+				continue
+			}
+			resp.Tracks = append(resp.Tracks, albumTrack{
+				ID:          fmt.Sprintf("withheld:%d:%d", disc, n),
+				URL:         "",
+				DiscNumber:  disc,
+				TrackNumber: n,
+				Name:        "",
+				State:       domain.AudioUnavailable,
+			})
+			present[[2]int{disc, n}] = true
+			added++
+		}
+	}
+
+	// If a multi-disc release still has trailing withheld tracks beyond the
+	// highest returned track on the final disc, append them onto the last disc
+	// so the track list matches Apple's release trackCount.
+	if discCount > 1 && album.TrackCount > len(resp.Tracks) {
+		lastDisc := discCount
+		n := discMax[lastDisc] + 1
+		if n < 1 {
+			n = 1
+		}
+		for len(resp.Tracks) < album.TrackCount && added < maxWithheldPlaceholderSlots {
+			if !present[[2]int{lastDisc, n}] {
+				resp.Tracks = append(resp.Tracks, albumTrack{
+					ID:          fmt.Sprintf("withheld:%d:%d", lastDisc, n),
+					URL:         "",
+					DiscNumber:  lastDisc,
+					TrackNumber: n,
+					Name:        "",
+					State:       domain.AudioUnavailable,
+				})
+				present[[2]int{lastDisc, n}] = true
+				added++
+			}
+			n++
+		}
+	}
+
+	if added > 0 {
+		if discCount > resp.DiscCount {
+			resp.DiscCount = discCount
+		}
+		slices.SortStableFunc(resp.Tracks, func(a, b albumTrack) int {
+			return cmp.Or(cmp.Compare(a.DiscNumber, b.DiscNumber), cmp.Compare(a.TrackNumber, b.TrackNumber))
+		})
+	}
+	resp.TrackCount = max(len(resp.Tracks), album.TrackCount)
 }

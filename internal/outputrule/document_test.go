@@ -293,3 +293,70 @@ func TestRegexOverflowDoesNotRestoreARemovedTag(t *testing.T) {
 		t.Fatalf("overflow restored a deleted tag: %v %s", err, got.ErrorText())
 	}
 }
+
+func TestPreviewDraftRuleAcceptsDocumentDefaultsEnabledAndDoesNotFakeDisabledMatch(t *testing.T) {
+	t.Parallel()
+
+	// 1. Portable Document (with version: 1, no enabled) unmarshals cleanly into
+	// PreviewInput and defaults Enabled=true so actions run.
+	var in PreviewInput
+	rawDoc := `{"album":"Sky - EP","draft_rule":` + ruleExample + `}`
+	if err := json.Unmarshal([]byte(rawDoc), &in); err != nil {
+		t.Fatalf("unmarshal portable document draft_rule: %v", err)
+	}
+	if in.DraftRule == nil || !in.DraftRule.Enabled {
+		t.Fatalf("portable document draft_rule Enabled = %+v, want true", in.DraftRule)
+	}
+	res, err := Preview(nil, in)
+	if err != nil {
+		t.Fatalf("Preview(portable document): %v", err)
+	}
+	if res.Matched == nil || !*res.Matched || res.AfterTags["ALBUM"] != "Sky" {
+		t.Fatalf("portable document preview = %+v, want matched=true and ALBUM=Sky", res)
+	}
+
+	// 2. Rule JSON omitting "enabled" defaults to Enabled=true so actions execute.
+	var omitted PreviewInput
+	if err := json.Unmarshal([]byte(`{
+		"album":"Sky - EP",
+		"draft_rule":{"name":"Strip","actions":[{"processor":"text_replace","params":{"field":"album","match_mode":"regex","pattern":" - EP$","replacement":"","apply_to":"both"}}]}
+	}`), &omitted); err != nil {
+		t.Fatalf("unmarshal rule without enabled: %v", err)
+	}
+	resOmitted, err := Preview(nil, omitted)
+	if err != nil || resOmitted.Matched == nil || !*resOmitted.Matched || resOmitted.AfterTags["ALBUM"] != "Sky" {
+		t.Fatalf("omitted enabled preview = %+v (err=%v), want matched=true and ALBUM=Sky", resOmitted, err)
+	}
+
+	// 3. Explicit enabled: false skips actions AND reports matched=false (never
+	// lying matched=true while leaving tags/paths untouched).
+	var disabled PreviewInput
+	if err := json.Unmarshal([]byte(`{
+		"album":"Sky - EP",
+		"draft_rule":{"name":"Strip","enabled":false,"conditions":[{"field":"album","op":"suffix","value":" - EP"}],"actions":[{"processor":"text_replace","params":{"field":"album","match_mode":"regex","pattern":" - EP$","replacement":"","apply_to":"both"}}]}
+	}`), &disabled); err != nil {
+		t.Fatalf("unmarshal disabled draft_rule: %v", err)
+	}
+	resDisabled, err := Preview(nil, disabled)
+	if err != nil {
+		t.Fatalf("Preview(disabled): %v", err)
+	}
+	if resDisabled.Matched == nil || *resDisabled.Matched || resDisabled.PathChanged || resDisabled.AfterTags["ALBUM"] != "Sky - EP" {
+		t.Fatalf("disabled draft preview = %+v, want matched=false and untouched ALBUM", resDisabled)
+	}
+
+	// 4. LibraryPreviewRequest also accepts portable Document and rejects bad version.
+	var libReq LibraryPreviewRequest
+	if err := json.Unmarshal([]byte(`{"draft_rule":`+ruleExample+`}`), &libReq); err != nil {
+		t.Fatalf("unmarshal LibraryPreviewRequest document: %v", err)
+	}
+	if libReq.DraftRule == nil || !libReq.DraftRule.Enabled {
+		t.Fatalf("LibraryPreviewRequest draft_rule = %+v, want enabled=true", libReq.DraftRule)
+	}
+	var badVer PreviewInput
+	err = json.Unmarshal([]byte(`{"draft_rule":{"version":2,"actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}}`), &badVer)
+	var invalid InvalidError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("bad version error = %v, want InvalidError", err)
+	}
+}

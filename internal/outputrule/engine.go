@@ -3,6 +3,7 @@ package outputrule
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -548,6 +549,68 @@ type PreviewInput struct {
 	DisabledTags      []string `json:"-"`
 }
 
+// draftRuleJSON accepts both a stored Rule and a portable rule Document
+// (including optional version: 1) in preview requests, defaulting an omitted
+// enabled flag to true so drafts run their actions unless explicitly disabled.
+type draftRuleJSON struct {
+	Version    *int        `json:"version,omitempty"`
+	ID         string      `json:"id,omitempty"`
+	Name       string      `json:"name,omitempty"`
+	Enabled    *bool       `json:"enabled,omitempty"`
+	Match      string      `json:"match,omitempty"`
+	Conditions []Condition `json:"conditions,omitempty"`
+	Actions    []Action    `json:"actions"`
+	Tests      []TestCase  `json:"tests,omitempty"`
+}
+
+func (d *draftRuleJSON) toRule() (*Rule, error) {
+	if d == nil {
+		return nil, nil
+	}
+	if d.Version != nil {
+		if err := checkVersion(*d.Version); err != nil {
+			return nil, err
+		}
+	}
+	enabled := true
+	if d.Enabled != nil {
+		enabled = *d.Enabled
+	}
+	r := Rule{
+		ID:         d.ID,
+		Name:       d.Name,
+		Enabled:    enabled,
+		Match:      d.Match,
+		Conditions: d.Conditions,
+		Actions:    d.Actions,
+		Tests:      d.Tests,
+	}
+	return &r, nil
+}
+
+// UnmarshalJSON decodes PreviewInput while accepting either a portable rule
+// Document or a Rule in draft_rule and defaulting omitted enabled to true.
+func (p *PreviewInput) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Sample
+		Isolated    bool           `json:"isolated,omitempty"`
+		ExactSample bool           `json:"exact_sample,omitempty"`
+		DraftRule   *draftRuleJSON `json:"draft_rule,omitempty"`
+	}
+	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return err
+	}
+	draft, err := wire.DraftRule.toRule()
+	if err != nil {
+		return err
+	}
+	p.Sample = wire.Sample
+	p.Isolated = wire.Isolated
+	p.ExactSample = wire.ExactSample
+	p.DraftRule = draft
+	return nil
+}
+
 // Sample is the metadata shared by interactive previews and explicit test inputs.
 type Sample struct {
 	SongID             string   `json:"song_id,omitempty"`
@@ -772,9 +835,13 @@ func (pipeline *Pipeline) evaluate(in PreviewInput) PreviewResult {
 		AffectsAlbumPath:  pipeline.AffectsAlbumPath(),
 	}
 	if in.DraftRule != nil {
-		// Report the condition independently of whether the draft is enabled.
-		match := pipeline.predicates[in.DraftRule.ID]
-		matches := match == nil || match(ctx)
+		// A disabled draft never executes its actions, so it must not report
+		// matched=true while silently leaving paths and tags unchanged.
+		var matches bool
+		if in.DraftRule.Enabled {
+			match := pipeline.predicates[in.DraftRule.ID]
+			matches = match == nil || match(ctx)
+		}
 		res.Matched = &matches
 	}
 	if in.AlbumID != "" && res.AffectsAlbumPath && beforeFolder != afterFolder {
