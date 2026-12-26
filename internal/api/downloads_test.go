@@ -47,6 +47,7 @@ func TestCreateDownloadPassesAnArtistsInclude(t *testing.T) {
 		{"1", "", "all"},
 		{"2", "albums", "albums"},
 		{"3", "raw", "raw"},
+		{"4", "singles,albums,music_videos", "albums,singles,music_videos"},
 	}
 	for _, tt := range tests {
 		body := `{"urls":["artist|us|` + tt.artistID + `"]}`

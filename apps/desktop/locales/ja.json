@@ -231,6 +231,8 @@
   "linkStarting": "開始中…",
   "linkDownloadWithNoun": "{noun}をダウンロード",
   "linkSummaryWithTracks": "{noun} · {tracks}",
+  "linkNoShelvesSelected": "カテゴリ未選択",
+  "linkSummaryIncludesArtists": "{artists}を含む",
   "searchOverview": "すべて",
   "searchGroupAlbums": "アルバム",
   "searchGroupSongs": "曲",

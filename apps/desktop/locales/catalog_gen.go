@@ -2797,6 +2797,30 @@ func (msgs Messages) LinkSummaryWithTracks(noun string, tracks string) string {
 	return Catalog.Format(msgs.locale, "linkSummaryWithTracks", map[string]any{"noun": noun, "tracks": tracks})
 }
 
+// LinkNoShelvesSelected says "No shelves selected"
+// in the language the app shows.
+func LinkNoShelvesSelected() string {
+	return Catalog.Say("linkNoShelvesSelected", nil)
+}
+
+// LinkNoShelvesSelected says "No shelves selected"
+// in the language of msgs.
+func (msgs Messages) LinkNoShelvesSelected() string {
+	return Catalog.Format(msgs.locale, "linkNoShelvesSelected", nil)
+}
+
+// LinkSummaryIncludesArtists says "incl. {artists}"
+// in the language the app shows.
+func LinkSummaryIncludesArtists(artists string) string {
+	return Catalog.Say("linkSummaryIncludesArtists", map[string]any{"artists": artists})
+}
+
+// LinkSummaryIncludesArtists says "incl. {artists}"
+// in the language of msgs.
+func (msgs Messages) LinkSummaryIncludesArtists(artists string) string {
+	return Catalog.Format(msgs.locale, "linkSummaryIncludesArtists", map[string]any{"artists": artists})
+}
+
 // SearchOverview says "Overview"
 // in the language the app shows.
 func SearchOverview() string {
@@ -21433,13 +21457,13 @@ func (msgs Messages) FieldALACRepairRemoteURLLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLLabel", nil)
 }
 
-// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
+// FieldALACRepairRemoteURLHelp says "HTTP/HTTPS endpoint for v2 challenge-response."
 // in the language the app shows.
 func FieldALACRepairRemoteURLHelp() string {
 	return Catalog.Say("fieldALACRepairRemoteURLHelp", nil)
 }
 
-// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
+// FieldALACRepairRemoteURLHelp says "HTTP/HTTPS endpoint for v2 challenge-response."
 // in the language of msgs.
 func (msgs Messages) FieldALACRepairRemoteURLHelp() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLHelp", nil)

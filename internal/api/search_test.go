@@ -201,11 +201,14 @@ func TestArtistAlbumsReturnsTheArtistAndNativeShelves(t *testing.T) {
 	artist, _ := got["artist"].(map[string]any)
 	albums, _ := got["albums"].(map[string]any)
 	sections, _ := got["sections"].([]any)
-	if got["storefront"] != "cn" || artist["name"] != "Ado" || got["include"] != "all" || got["primary_total"] != float64(4) || albums["next_offset"] != float64(3) {
+	if got["storefront"] != "cn" || artist["name"] != "Ado" || got["include"] != "all" || got["primary_total"] != float64(4) || got["primary_track_count"] != float64(38) || albums["next_offset"] != float64(3) {
 		t.Fatalf("response = %v", got)
 	}
 	if len(sections) != 4 {
 		t.Fatalf("sections = %v, want 4 non-empty shelves", sections)
+	}
+	if sec0 := sections[0].(map[string]any); sec0["id"] != "albums" || sec0["track_count"] != float64(16) {
+		t.Fatalf("sections[0] = %v, want albums with track_count=16", sec0)
 	}
 	if items, _ := albums["items"].([]any); len(items) != 2 || items[0].(map[string]any)["id"] != "a1" || items[0].(map[string]any)["release_kind"] != "albums" {
 		t.Fatalf("albums = %v", albums)

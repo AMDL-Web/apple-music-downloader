@@ -681,6 +681,15 @@
       }
     }
   },
+  "linkNoShelvesSelected": "No shelves selected",
+  "linkSummaryIncludesArtists": "incl. {artists}",
+  "@linkSummaryIncludesArtists": {
+    "placeholders": {
+      "artists": {
+        "type": "String"
+      }
+    }
+  },
   "searchOverview": "Overview",
   "searchGroupAlbums": "Albums",
   "searchGroupSongs": "Songs",

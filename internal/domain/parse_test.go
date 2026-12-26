@@ -107,3 +107,47 @@ func TestParseDomainEnums(t *testing.T) {
 		t.Fatal("ParseArtistInclude accepted bogus")
 	}
 }
+
+func TestParseFormatAndSplitArtistIncludeMultiShelf(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		raw        string
+		want       string
+		wantAlbums []string
+		wantMV     bool
+	}{
+		{"singles,albums", "albums,singles", []string{"albums", "singles"}, false},
+		{"music_videos,albums,albums", "albums,music_videos", []string{"albums"}, true},
+		{"albums,singles,live,compilations", "all", []string{"all"}, false},
+		{"albums,singles,live,compilations,music_videos", "albums,singles,live,compilations,music_videos", []string{"all"}, true},
+		{"all,music_videos", "albums,singles,live,compilations,music_videos", []string{"all"}, true},
+		{"music_videos", "music_videos", nil, true},
+		{"raw", "raw", []string{"raw"}, false},
+	}
+	for _, tc := range cases {
+		got, ok := ParseArtistInclude(tc.raw)
+		if !ok || got != tc.want {
+			t.Fatalf("ParseArtistInclude(%q) = (%q, %v), want (%q, true)", tc.raw, got, ok, tc.want)
+		}
+		albums, mv := SplitArtistInclude(got)
+		if mv != tc.wantMV || len(albums) != len(tc.wantAlbums) {
+			t.Fatalf("SplitArtistInclude(%q) = (%v, %v), want (%v, %v)", got, albums, mv, tc.wantAlbums, tc.wantMV)
+		}
+		for i := range albums {
+			if albums[i] != tc.wantAlbums[i] {
+				t.Fatalf("SplitArtistInclude(%q)[%d] = %q, want %q", got, i, albums[i], tc.wantAlbums[i])
+			}
+		}
+	}
+	for _, bad := range []string{"raw,albums", "albums,", ",singles", "albums,bogus"} {
+		if got, ok := ParseArtistInclude(bad); ok {
+			t.Fatalf("ParseArtistInclude(%q) = (%q, true), want false", bad, got)
+		}
+	}
+	if got := FormatArtistInclude(map[string]bool{"music_videos": true, "singles": true, "albums": true}); got != "albums,singles,music_videos" {
+		t.Fatalf("FormatArtistInclude = %q, want albums,singles,music_videos", got)
+	}
+	if got := FormatArtistInclude(map[string]bool{"compilations": true, "live": true, "singles": true, "albums": true}); got != "all" {
+		t.Fatalf("FormatArtistInclude(primary4) = %q, want all", got)
+	}
+}

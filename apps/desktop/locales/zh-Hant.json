@@ -231,6 +231,8 @@
   "linkStarting": "正在開始…",
   "linkDownloadWithNoun": "下載 {noun}",
   "linkSummaryWithTracks": "{noun} · {tracks}",
+  "linkNoShelvesSelected": "未選類別",
+  "linkSummaryIncludesArtists": "含 {artists}",
   "searchOverview": "總覽",
   "searchGroupAlbums": "專輯",
   "searchGroupSongs": "歌曲",

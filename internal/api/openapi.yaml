@@ -7937,12 +7937,14 @@ components:
             each of its runs, so they apply after a retry or a restart recovery.
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
+          pattern: '^(raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
           default: all
           description: >-
             An artist link's releases by Apple Music native shelf: all (the four
-            primary shelves excluding appears_on), albums, singles, live,
-            compilations or appears_on. Ignored for every other link type.
+            primary shelves excluding appears_on), a single shelf (albums,
+            singles, live, compilations, appears_on, music_videos, raw), or a
+            comma-separated subset of selectable shelves (e.g.
+            albums,music_videos). Ignored for every other link type.
     DownloadOverrides:
       type: object
       additionalProperties: false
@@ -9786,6 +9788,9 @@ components:
         count:
           type: integer
           minimum: 1
+        track_count:
+          type: integer
+          minimum: 0
     ArtistAlbumsResponse:
       type: object
       required: [storefront, artist, albums]
@@ -9802,6 +9807,10 @@ components:
           type: integer
           minimum: 0
           description: Total deduplicated releases across the four primary shelves (what include=all selects).
+        primary_track_count:
+          type: integer
+          minimum: 0
+          description: Total deduplicated audio tracks across the four primary shelves when reported by the catalog.
         sections:
           type: array
           items:
@@ -10384,8 +10393,8 @@ components:
         paused: {type: boolean, description: Becomes paused records (the 1.x import).}
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
-          description: An artist add's albums.
+          pattern: '^(raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
+          description: An artist add's albums or comma-separated shelves.
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
         added_at: {type: string, format: date-time}
@@ -10523,12 +10532,12 @@ components:
           description: Each run the add queues starts next (priority 0).
         include:
           type: string
-          enum: [all, albums, singles, live, compilations, appears_on, music_videos, raw]
+          pattern: '^(raw|((all|albums|singles|live|compilations|appears_on|music_videos)(,(all|albums|singles|live|compilations|appears_on|music_videos))*))$'
           default: all
           description: >-
-            An artist link's releases: all of them, albums (the full-length
-            albums, leaving singles and EPs out) or singles (only the singles
-            and EPs).
+            An artist link's releases: all of them, a single shelf (albums,
+            singles, live, compilations, appears_on, music_videos, raw), or a
+            comma-separated subset of selectable shelves.
     RecordDownloadRequest:
       type: object
       additionalProperties: false

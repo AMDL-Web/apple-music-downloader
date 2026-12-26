@@ -1091,3 +1091,53 @@ func TestPendingTrackWholeAlbumActiveRunUnionNotDoubleCounted(t *testing.T) {
 		t.Fatalf("artist pending final job_ids = %v, want single new job != %s", final.JobIDs, jobA)
 	}
 }
+
+type multiShelfStubCatalog struct {
+	trackStubCatalog
+	gotInclude string
+	mvs        map[string][]string
+}
+
+func (c *multiShelfStubCatalog) ArtistAlbumIDs(_ context.Context, _, artistID, include string) ([]string, error) {
+	c.gotInclude = include
+	return c.artists[artistID], nil
+}
+
+func (c *multiShelfStubCatalog) ArtistMusicVideoIDs(_ context.Context, _, artistID string) ([]string, error) {
+	return c.mvs[artistID], nil
+}
+
+func TestResolvePendingArtistMultiShelfWithMusicVideos(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m, store := newRecordManager(t, &recordProcessor{dir: t.TempDir(), tracks: []string{"101"}}, config.Default())
+	cat := &multiShelfStubCatalog{
+		trackStubCatalog: trackStubCatalog{
+			artists: map[string][]string{"art_combo": {"alb_combo"}},
+		},
+		mvs: map[string][]string{"art_combo": {"mv_combo"}},
+	}
+	m.SetCatalog(cat)
+
+	row, err := m.AddPending(ctx, domain.PendingAdd{
+		Kind:      domain.PendingArtist,
+		CatalogID: "art_combo",
+		Include:   "albums,singles,music_videos",
+		Source:    domain.SourceManual,
+	})
+	if err != nil {
+		t.Fatalf("AddPending: %v", err)
+	}
+	if _, err := m.resolveRow(ctx, row); err != nil {
+		t.Fatalf("resolveRow: %v", err)
+	}
+	if cat.gotInclude != "albums,singles" {
+		t.Fatalf("ArtistAlbumIDs include = %q, want albums,singles", cat.gotInclude)
+	}
+	if _, err := store.GetAlbum(ctx, "alb_combo"); err != nil {
+		t.Fatalf("expected album alb_combo to be added: %v", err)
+	}
+	if _, err := store.GetMusicVideo(ctx, "mv_combo"); err != nil {
+		t.Fatalf("expected music video mv_combo to be added: %v", err)
+	}
+}

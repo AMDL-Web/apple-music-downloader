@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 // The values of DownloadRequest.Include: which of an artist link's releases
 // the request adds, matching Apple Music's native artist shelves.
 const (
@@ -41,6 +43,17 @@ var ArtistPrimaryIncludes = []string{
 	ArtistIncludeCompilations,
 }
 
+// ArtistAllSelectableIncludes lists every user-selectable artist shelf (album
+// shelves plus music videos) in canonical display and serialization order.
+var ArtistAllSelectableIncludes = []string{
+	ArtistIncludeAlbums,
+	ArtistIncludeSingles,
+	ArtistIncludeLive,
+	ArtistIncludeCompilations,
+	ArtistIncludeAppearsOn,
+	ArtistIncludeMusicVideos,
+}
+
 // ArtistSectionLabel returns the human-readable shelf label for an include key.
 func ArtistSectionLabel(include string) string {
 	switch include {
@@ -65,6 +78,9 @@ func ArtistSectionLabel(include string) string {
 
 // ParseArtistInclude normalizes include into a canonical artist shelf selector
 // (mapping "" to ArtistIncludeAll) and reports false for unsupported values.
+// Supports both single shelf keys ("all", "albums", "singles", "live",
+// "compilations", "appears_on", "music_videos", "raw") and comma-separated
+// multi-shelf combinations (e.g. "albums,singles" or "albums,music_videos").
 func ParseArtistInclude(include string) (string, bool) {
 	if include == "" {
 		return ArtistIncludeAll, true
@@ -75,11 +91,101 @@ func ParseArtistInclude(include string) (string, bool) {
 		ArtistIncludeMusicVideos, ArtistIncludeRaw:
 		return include, true
 	}
-	return "", false
+	if !strings.Contains(include, ",") {
+		return "", false
+	}
+	selected := make(map[string]bool)
+	for _, raw := range strings.Split(include, ",") {
+		switch raw {
+		case ArtistIncludeAll:
+			for _, p := range ArtistPrimaryIncludes {
+				selected[p] = true
+			}
+		case ArtistIncludeAlbums, ArtistIncludeSingles, ArtistIncludeLive,
+			ArtistIncludeCompilations, ArtistIncludeAppearsOn, ArtistIncludeMusicVideos:
+			selected[raw] = true
+		default:
+			return "", false
+		}
+	}
+	formatted := FormatArtistInclude(selected)
+	if formatted == "" {
+		return "", false
+	}
+	return formatted, true
+}
+
+// FormatArtistInclude serializes a set of selected artist shelves into the
+// canonical include string ("", "all", single shelf, or comma-separated list in
+// ArtistAllSelectableIncludes order). Returns "" when no valid shelf is checked.
+func FormatArtistInclude(selected map[string]bool) string {
+	if len(selected) == 0 {
+		return ""
+	}
+	var ordered []string
+	primaryCount := 0
+	hasExtra := false
+	for _, id := range ArtistAllSelectableIncludes {
+		if !selected[id] {
+			continue
+		}
+		ordered = append(ordered, id)
+		switch id {
+		case ArtistIncludeAlbums, ArtistIncludeSingles, ArtistIncludeLive, ArtistIncludeCompilations:
+			primaryCount++
+		default:
+			hasExtra = true
+		}
+	}
+	if len(ordered) == 0 {
+		return ""
+	}
+	if primaryCount == len(ArtistPrimaryIncludes) && !hasExtra {
+		return ArtistIncludeAll
+	}
+	return strings.Join(ordered, ",")
+}
+
+// SplitArtistInclude separates a canonical include string into album-shelf
+// selectors (for ArtistAlbumIDs) and whether music_videos is also requested.
+func SplitArtistInclude(include string) (albumIncludes []string, includeMusicVideos bool) {
+	inc, ok := ParseArtistInclude(include)
+	if !ok {
+		return []string{ArtistIncludeAll}, false
+	}
+	switch inc {
+	case ArtistIncludeRaw, ArtistIncludeAll:
+		return []string{inc}, false
+	case ArtistIncludeMusicVideos:
+		return nil, true
+	}
+	if !strings.Contains(inc, ",") {
+		return []string{inc}, false
+	}
+	primaryCount := 0
+	hasAppearsOn := false
+	for _, part := range strings.Split(inc, ",") {
+		if part == ArtistIncludeMusicVideos {
+			includeMusicVideos = true
+			continue
+		}
+		albumIncludes = append(albumIncludes, part)
+		switch part {
+		case ArtistIncludeAlbums, ArtistIncludeSingles, ArtistIncludeLive, ArtistIncludeCompilations:
+			primaryCount++
+		case ArtistIncludeAppearsOn:
+			hasAppearsOn = true
+		}
+	}
+	if primaryCount == len(ArtistPrimaryIncludes) && !hasAppearsOn {
+		albumIncludes = []string{ArtistIncludeAll}
+	}
+	return albumIncludes, includeMusicVideos
 }
 
 // ValidArtistInclude reports whether include picks an artist's releases: one
-// of the ArtistInclude values, or "" for the default.
+// of the ArtistInclude values, a valid comma-separated shelf subset, or "" for
+// the default.
 func ValidArtistInclude(include string) bool {
 	_, ok := ParseArtistInclude(include)
 	return ok
