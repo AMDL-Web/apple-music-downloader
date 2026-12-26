@@ -578,7 +578,7 @@ func (d *Dispatcher) executeBatch(batch *debounceBatch) {
 			return
 		}
 		d.mu.Unlock()
-		d.logger.Error("debounced hook dropped: hook queue saturated", "hook", batch.entry.Name, "hook_event", batch.sourceEvent, "coalesced_count", batch.coalescedCount)
+		d.logger.Error("debounced hook dropped: hook queue saturated", "hook", SanitizeHookName(batch.entry.Name), "hook_event", batch.sourceEvent, "coalesced_count", batch.coalescedCount)
 		d.wg.Done()
 		return
 	}
@@ -609,7 +609,7 @@ func (d *Dispatcher) recordSaturated(entry Entry, payload Payload, recordJobID s
 		}
 		d.wg.Done()
 	}()
-	logger := d.logger.With("job_id", recordJobID, "hook", entry.Name, "hook_event", payload.Event)
+	logger := d.logger.With("job_id", recordJobID, "hook", SanitizeHookName(entry.Name), "hook_event", payload.Event)
 	logger.Error("hook not run: execution queue saturated", "type", entry.Type)
 	d.record(logger, entry, recordJobID, domain.EventHookFailed, "not run: hook queue saturated", mergeExtra(extra, map[string]any{"attempts": 0}))
 }
@@ -637,7 +637,7 @@ func (d *Dispatcher) execute(entry Entry, payload Payload, recordJobID string, e
 		}
 		d.wg.Done()
 	}()
-	logger := d.logger.With("job_id", recordJobID, "hook", entry.Name, "hook_event", payload.Event)
+	logger := d.logger.With("job_id", recordJobID, "hook", SanitizeHookName(entry.Name), "hook_event", payload.Event)
 
 	select {
 	case pool.sem <- struct{}{}:

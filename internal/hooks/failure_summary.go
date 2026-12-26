@@ -1,6 +1,8 @@
 package hooks
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -19,7 +21,29 @@ type FailureSummary struct {
 var (
 	execExitStatusRe    = regexp.MustCompile(`(?i)\bexit status\s+(\d+)\b`)
 	webhookHTTPStatusRe = regexp.MustCompile(`(?i)\bunexpected status\s+(\d{3})\b`)
+	safeHookSlugRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
+
+// SanitizeHookName returns a safe, path-free, secret-free identifier for a
+// hook name suitable for diagnostic bundles, structured server logs, and
+// readiness warnings.
+//
+// Plain identifier slugs (such as "broken-webhook" or "missing-bin") are kept
+// verbatim. Any name containing directory separators, whitespace/arguments,
+// flag prefixes, URL/key-value punctuation, JWT structure, or exceeding 64
+// bytes is collapsed to a deterministic opaque label ("hook#<8-hex>") so
+// filesystem paths, command lines, and credentials can never leak.
+func SanitizeHookName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if safeHookSlugRe.MatchString(s) && !strings.Contains(s, "..") && !(strings.HasPrefix(s, "eyJ") && strings.Count(s, ".") == 2) {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	return "hook#" + hex.EncodeToString(sum[:4])
+}
 
 // ClassifyFailure parses a stored hook_failed error string into a strictly
 // bounded, secret-free structured FailureSummary. Raw stderr tails and

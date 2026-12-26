@@ -391,16 +391,22 @@ func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, 
 		return "", domain.Job{}, err
 	}
 	// When an explicit RetryRun (TriggerReset) retries a resolved record whose
-	// main or secondary slots ended unavailable, re-arm those unavailable slots
-	// so the retry actually queues instead of returning waiting or already_downloaded.
+	// main or secondary slots ended unavailable, re-arm non-conflicting
+	// unavailable slots (skipping any secondary slot whose codec is already
+	// held or targeted by the track's main slot so other retryable slots such
+	// as aac are never dropped).
 	if !needs && trigger == domain.TriggerReset && rec.resolved {
 		n, rerr := m.store.ResetFiles(ctx, db.FileReset{
-			Kind: kind, ID: id, States: []domain.AudioState{domain.AudioUnavailable}, Now: now,
+			Kind:                     kind,
+			ID:                       id,
+			States:                   []domain.AudioState{domain.AudioUnavailable},
+			SkipConflictingSecondary: true,
+			Now:                      now,
 		})
-		if rerr != nil && !errors.Is(rerr, db.ErrQualityPresent) {
+		if rerr != nil {
 			return "", domain.Job{}, rerr
 		}
-		if rerr == nil && n > 0 {
+		if n > 0 {
 			needs, err = m.store.RecordNeedsRun(ctx, kind, id, now)
 			if err != nil {
 				return "", domain.Job{}, err
@@ -604,6 +610,9 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 		reset := db.FileReset{Kind: r.Kind, ID: r.ID, SongIDs: r.SongIDs, Now: now}
 		if r.What == ResetAudio {
 			reset.Slot, reset.QualityPriority, reset.States = r.Slot, r.Codecs, r.States
+		}
+		if reset.Slot == "" && len(reset.QualityPriority) == 0 {
+			reset.SkipConflictingSecondary = true
 		}
 		n, err := m.store.ResetFiles(ctx, reset)
 		if err != nil {

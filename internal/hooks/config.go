@@ -246,7 +246,7 @@ func CheckExecWarnings(entries []Entry) []ExecWarning {
 		}
 		if code, err := checkExecCommandExecutable(e); err != nil {
 			warnings = append(warnings, ExecWarning{
-				Hook:    e.Name,
+				Hook:    SanitizeHookName(e.Name),
 				Code:    code,
 				Message: err.Error(),
 			})
@@ -360,20 +360,21 @@ func checkExecCommandExecutable(entry Entry) (string, error) {
 		if !filepath.IsAbs(target) && strings.TrimSpace(entry.Workdir) != "" {
 			target = filepath.Join(entry.Workdir, target)
 		}
+		safeHook := SanitizeHookName(entry.Name)
 		info, err := os.Stat(target)
 		if err != nil {
-			return "executable_not_found", fmt.Errorf("hooks.entries[%q]: executable %q not found", entry.Name, filepath.Base(tok))
+			return "executable_not_found", fmt.Errorf("hooks.entries[%q]: executable %q not found", safeHook, filepath.Base(tok))
 		}
 		if info.IsDir() {
-			return "executable_is_directory", fmt.Errorf("hooks.entries[%q]: executable %q is a directory", entry.Name, filepath.Base(tok))
+			return "executable_is_directory", fmt.Errorf("hooks.entries[%q]: executable %q is a directory", safeHook, filepath.Base(tok))
 		}
 		if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
-			return "executable_not_executable", fmt.Errorf("hooks.entries[%q]: executable %q is not executable", entry.Name, filepath.Base(tok))
+			return "executable_not_executable", fmt.Errorf("hooks.entries[%q]: executable %q is not executable", safeHook, filepath.Base(tok))
 		}
 		return "", nil
 	}
 	if _, err := exec.LookPath(tok); err != nil {
-		return "executable_not_found", fmt.Errorf("hooks.entries[%q]: executable %q not found on PATH", entry.Name, tok)
+		return "executable_not_found", fmt.Errorf("hooks.entries[%q]: executable %q not found on PATH", SanitizeHookName(entry.Name), tok)
 	}
 	return "", nil
 }

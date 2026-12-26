@@ -3,11 +3,13 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/hooks"
 	"amdl/internal/logging"
 	"amdl/internal/media"
 )
@@ -368,16 +371,107 @@ func TestDiagnosticSummaryRedactsHookNamesAndExecStderr(t *testing.T) {
 		}
 	}
 
+	wantRedacted := hooks.SanitizeHookName("/home/alice/secret-hook")
 	summary := files["summary.txt"]
 	if !strings.Contains(summary, "broken-webhook") || !strings.Contains(summary, "category=http_status status_code=500") {
 		t.Fatalf("summary.txt missing structured webhook failure:\n%s", summary)
 	}
-	if !strings.Contains(summary, "~/secret-hook") || !strings.Contains(summary, "category=exit_error exit_code=13") {
-		t.Fatalf("summary.txt missing sanitized exec hook name or structured exit_code:\n%s", summary)
+	if !strings.Contains(summary, wantRedacted) || !strings.Contains(summary, "category=exit_error exit_code=13") {
+		t.Fatalf("summary.txt missing sanitized exec hook label %q or structured exit_code:\n%s", wantRedacted, summary)
 	}
 
 	recent := files["recent_failures.json"]
-	if !strings.Contains(recent, "~/secret-hook") || !strings.Contains(recent, "category=exit_error exit_code=13") {
-		t.Fatalf("recent_failures.json missing sanitized EventHookFailed phase/classification:\n%s", recent)
+	if !strings.Contains(recent, wantRedacted) || !strings.Contains(recent, "category=exit_error exit_code=13") {
+		t.Fatalf("recent_failures.json missing sanitized EventHookFailed phase %q or classification:\n%s", wantRedacted, recent)
+	}
+}
+
+func TestDiagnosticZipRedactsHookNameWithPathAndSecretArgs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	cfg := config.Default()
+	cfg.Logging.Level = "info"
+	cfg.Logging.Console = false
+	cfg.Logging.AccessLog = false
+	logSys, err := logging.NewWithOptions(cfg.Logging, logging.Options{
+		FlightCapacity: 64,
+		ErrorCapacity:  16,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logSys.Close() })
+
+	srv := newServer(t, Deps{Config: config.NewStore(cfg), Logger: logSys.Logger, Logging: logSys})
+	now := time.Now().UTC()
+
+	const rawHookName = "/srv/private/hooks/secret-hook --api-key FAKE_PHASE_KEY"
+	failedJob := domain.Job{
+		ID: "job_hk_path_secret", Input: "album|us|2", Type: "album", Status: domain.JobFailed,
+		Error: "track failed", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := srv.store.CreateJob(ctx, failedJob); err != nil {
+		t.Fatal(err)
+	}
+
+	// Execute a real exec hook via Dispatcher wired to both logSys and store so
+	// logs.jsonl, summary.txt, AND recent_failures.json are all exercised end-to-end.
+	failCmd := `echo "curl --api-key FAKE_STDERR_KEY https://internal.local/secret" >&2; exit 13`
+	if runtime.GOOS == "windows" {
+		failCmd = `echo curl --api-key FAKE_STDERR_KEY https://internal.local/secret 1>&2 && exit /b 13`
+	}
+	disp := hooks.NewDispatcher(hooks.Config{
+		Enabled: true,
+		Entries: []hooks.Entry{{
+			Name:        rawHookName,
+			Type:        "exec",
+			Events:      []string{"job_failed"},
+			Command:     failCmd,
+			MaxAttempts: 1,
+		}},
+	}, func(evCtx context.Context, ev domain.Event) error {
+		_, err := srv.store.AddEvent(evCtx, ev)
+		return err
+	}, logSys.Logger)
+	disp.Dispatch(string(domain.EventJobFailed), failedJob, nil)
+	disp.Shutdown(ctx)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/logs/export?format=zip", nil)
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /logs/export?format=zip = %d %s", rec.Code, rec.Body.String())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f.Name] = string(b)
+	}
+
+	for name, content := range files {
+		for _, leaked := range []string{"/srv/private", "secret-hook", "--api-key", "FAKE_PHASE_KEY", "FAKE_STDERR_KEY", "internal.local/secret"} {
+			if strings.Contains(content, leaked) {
+				t.Fatalf("%s leaked sensitive hook token %q:\n%s", name, leaked, content)
+			}
+		}
+	}
+	wantLabel := hooks.SanitizeHookName(rawHookName)
+	for _, member := range []string{"summary.txt", "recent_failures.json", "logs.jsonl"} {
+		if !strings.Contains(files[member], wantLabel) || !strings.Contains(files[member], "category=exit_error exit_code=13") {
+			t.Fatalf("%s missing sanitized label %q or classified exit error:\n%s", member, wantLabel, files[member])
+		}
 	}
 }

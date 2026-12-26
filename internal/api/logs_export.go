@@ -400,7 +400,18 @@ func (s *Server) collectRecentFailures(ctx context.Context, homeDir string) []ex
 		}
 		if evs, err := s.store.ListEventsAfterLimit(ctx, j.ID, 0, exportMaxEventsPerJob); err == nil {
 			for _, ev := range evs {
+				phase := logging.SanitizeExportText(ev.Phase, homeDir)
 				msg := logging.SanitizeExportText(ev.Message, homeDir)
+				if ev.Type == domain.EventHookStarted ||
+					ev.Type == domain.EventHookSucceeded ||
+					ev.Type == domain.EventHookFailed ||
+					ev.Type == domain.EventHookNotice ||
+					ev.Type == domain.EventHookFileUpdated ||
+					strings.HasPrefix(string(ev.Type), "hook_") {
+					// Never export raw hook names containing filesystem paths,
+					// command flags, or embedded credentials.
+					phase = hooks.SanitizeHookName(ev.Phase)
+				}
 				if ev.Type == domain.EventHookFailed {
 					// Never export raw exec stderr or arbitrary webhook error text.
 					msg = hooks.ClassifyFailure(ev.Message).FormatDiagnostic()
@@ -409,7 +420,7 @@ func (s *Server) collectRecentFailures(ctx context.Context, homeDir string) []ex
 					ID:        ev.ID,
 					ItemID:    ev.ItemID,
 					Type:      ev.Type,
-					Phase:     logging.SanitizeExportText(ev.Phase, homeDir),
+					Phase:     phase,
 					Message:   msg,
 					CreatedAt: ev.CreatedAt,
 				})
@@ -490,7 +501,10 @@ func (s *Server) buildDiagnosticSummary(ctx context.Context, sys systemInfo, ent
 					if h.LastFailedAt != nil {
 						at = h.LastFailedAt.UTC().Format("2006-01-02 15:04:05Z")
 					}
-					safeName := logging.SanitizeExportText(h.Name, homeDir)
+					safeName := hooks.SanitizeHookName(h.Name)
+					if safeName == "" {
+						safeName = "hook"
+					}
 					summary := hooks.ClassifyFailure(h.LastError).FormatDiagnostic()
 					fmt.Fprintf(&b, "  - [%s] %s (failed=%d succeeded=%d): %s\n", at, safeName, h.Failed, h.Succeeded, summary)
 				}

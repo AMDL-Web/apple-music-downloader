@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -586,7 +587,28 @@ type FileReset struct {
 	States  []domain.AudioState
 	// QualityPriority, when set, becomes the main slots' codec order.
 	QualityPriority []string
-	Now             time.Time
+	// SkipConflictingSecondary, when true on a joint reset (Slot == "" and
+	// QualityPriority empty), leaves secondary quality slots that collide with
+	// their track's active or resetting main slot untouched instead of aborting
+	// the entire reset with ErrQualityPresent. Non-conflicting slots (including
+	// the main slot and other secondary codecs) are still reset atomically.
+	SkipConflictingSecondary bool
+	Now                      time.Time
+}
+
+func matchesAudioStates(state domain.AudioState, filter []domain.AudioState) bool {
+	return len(filter) == 0 || slices.Contains(filter, state)
+}
+
+func firstQualityPriority(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var prio []string
+	if json.Unmarshal([]byte(raw), &prio) == nil && len(prio) > 0 {
+		return prio[0]
+	}
+	return ""
 }
 
 // ResetFiles sets the selected slots pending with no failures, keeping their
@@ -602,123 +624,117 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 		if err := refuseActiveRun(ctx, tx, r.Kind, r.ID); err != nil {
 			return 0, err
 		}
-		if len(r.QualityPriority) > 0 && (r.Slot == "" || r.Slot == domain.SlotMain) {
-			primary := r.QualityPriority[0]
-			checkWhere := `m.owner_kind = ? AND m.owner_id = ? AND m.slot = 'main'`
-			checkArgs := []any{string(r.Kind), r.ID}
-			if len(r.SongIDs) > 0 {
-				checkWhere += ` AND m.song_id IN (` + placeholders(len(r.SongIDs)) + `)`
-				for _, id := range r.SongIDs {
-					checkArgs = append(checkArgs, id)
-				}
+
+		// Inspect every slot of every targeted track atomically so no reset
+		// (main-only, secondary-only, or joint all-slot) can leave both the
+		// main slot and a secondary quality slot active for the same codec.
+		type slotSnapshot struct {
+			slot      string
+			state     domain.AudioState
+			codec     string
+			prioRaw   string
+			willReset bool
+		}
+		type songSlot struct {
+			songID string
+			slot   string
+		}
+		scanWhere := `owner_kind = ? AND owner_id = ?`
+		scanArgs := []any{string(r.Kind), r.ID}
+		if len(r.SongIDs) > 0 {
+			scanWhere += ` AND song_id IN (` + placeholders(len(r.SongIDs)) + `)`
+			for _, id := range r.SongIDs {
+				scanArgs = append(scanArgs, id)
 			}
-			if len(r.States) > 0 {
-				checkWhere += ` AND m.audio_state IN (` + placeholders(len(r.States)) + `)`
-				for _, state := range r.States {
-					checkArgs = append(checkArgs, string(state))
-				}
-			}
-			rows, err := tx.QueryContext(ctx,
-				`SELECT e.song_id, e.slot, e.codec
-				 FROM files m
-				 JOIN files e ON e.owner_kind = m.owner_kind AND e.owner_id = m.owner_id AND e.song_id = m.song_id
-				 WHERE `+checkWhere+` AND e.slot <> 'main' AND e.audio_state <> 'unavailable'`,
-				checkArgs...)
-			if err != nil {
-				return 0, err
-			}
-			var conflictSong, conflictSlot string
-			for rows.Next() {
-				var songID, slot, slotCodec string
-				if err := rows.Scan(&songID, &slot, &slotCodec); err != nil {
-					rows.Close()
-					return 0, err
-				}
-				if codecOverlapsSlot(primary, slot, slotCodec) {
-					conflictSong, conflictSlot = songID, slot
-					break
-				}
-			}
-			if err := rows.Err(); err != nil {
+		}
+		rows, err := tx.QueryContext(ctx,
+			`SELECT song_id, slot, audio_state, codec, COALESCE(quality_priority, '')
+			 FROM files
+			 WHERE `+scanWhere+`
+			 ORDER BY song_id, slot`,
+			scanArgs...)
+		if err != nil {
+			return 0, err
+		}
+		var songOrder []string
+		bySong := make(map[string][]slotSnapshot)
+		for rows.Next() {
+			var songID, slot, stateStr, codec, prioRaw string
+			if err := rows.Scan(&songID, &slot, &stateStr, &codec, &prioRaw); err != nil {
 				rows.Close()
 				return 0, err
 			}
-			rows.Close()
-			if conflictSlot != "" {
-				return 0, fmt.Errorf("%w: track %s already has secondary quality slot %q matching %q", ErrQualityPresent, conflictSong, conflictSlot, primary)
+			if _, seen := bySong[songID]; !seen {
+				songOrder = append(songOrder, songID)
 			}
+			st := domain.AudioState(stateStr)
+			willReset := (r.Slot == "" || r.Slot == slot) && matchesAudioStates(st, r.States)
+			bySong[songID] = append(bySong[songID], slotSnapshot{
+				slot:      slot,
+				state:     st,
+				codec:     codec,
+				prioRaw:   prioRaw,
+				willReset: willReset,
+			})
 		}
-		// Reactivating or resetting any secondary quality slot (directly via
-		// Slot != "main" or implicitly via Slot == "") must also refuse to
-		// duplicate a codec already held or targeted by the track's main slot.
-		if r.Slot != domain.SlotMain {
-			secWhere := `e.owner_kind = ? AND e.owner_id = ? AND e.slot <> 'main'`
-			secArgs := []any{string(r.Kind), r.ID}
-			if r.Slot != "" {
-				secWhere += ` AND e.slot = ?`
-				secArgs = append(secArgs, r.Slot)
-			}
-			if len(r.SongIDs) > 0 {
-				secWhere += ` AND e.song_id IN (` + placeholders(len(r.SongIDs)) + `)`
-				for _, id := range r.SongIDs {
-					secArgs = append(secArgs, id)
-				}
-			}
-			if len(r.States) > 0 {
-				secWhere += ` AND e.audio_state IN (` + placeholders(len(r.States)) + `)`
-				for _, state := range r.States {
-					secArgs = append(secArgs, string(state))
-				}
-			}
-			rows, err := tx.QueryContext(ctx,
-				`SELECT e.song_id, e.slot, e.codec, m.codec, COALESCE(m.quality_priority, '')
-				 FROM files e
-				 JOIN files m ON m.owner_kind = e.owner_kind AND m.owner_id = e.owner_id AND m.song_id = e.song_id AND m.slot = 'main'
-				 WHERE `+secWhere+` AND m.audio_state <> 'unavailable'`,
-				secArgs...)
-			if err != nil {
-				return 0, err
-			}
-			var conflictSong, conflictSlot, conflictMain string
-			for rows.Next() {
-				var songID, secSlot, secCodec, mainCodec, mainPrioRaw string
-				if err := rows.Scan(&songID, &secSlot, &secCodec, &mainCodec, &mainPrioRaw); err != nil {
-					rows.Close()
-					return 0, err
-				}
-				var candidates []string
-				if len(r.QualityPriority) > 0 && r.Slot == "" {
-					candidates = append(candidates, r.QualityPriority[0])
-				} else {
-					if mainCodec != "" {
-						candidates = append(candidates, mainCodec)
-					}
-					if mainPrioRaw != "" {
-						var prio []string
-						if json.Unmarshal([]byte(mainPrioRaw), &prio) == nil && len(prio) > 0 && prio[0] != "" {
-							candidates = append(candidates, prio[0])
-						}
-					}
-				}
-				for _, mc := range candidates {
-					if codecOverlapsSlot(mc, secSlot, secCodec) {
-						conflictSong, conflictSlot, conflictMain = songID, secSlot, mc
-						break
-					}
-				}
-				if conflictSlot != "" {
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		rows.Close()
+
+		skipSecondary := make(map[songSlot]bool)
+		allowSkip := r.SkipConflictingSecondary && r.Slot == "" && len(r.QualityPriority) == 0
+		for _, songID := range songOrder {
+			slots := bySong[songID]
+			var mainSlotSnap *slotSnapshot
+			for i := range slots {
+				if slots[i].slot == domain.SlotMain {
+					mainSlotSnap = &slots[i]
 					break
 				}
 			}
-			if err := rows.Err(); err != nil {
-				rows.Close()
-				return 0, err
+			if mainSlotSnap == nil {
+				continue
 			}
-			rows.Close()
-			if conflictSlot != "" {
-				return 0, fmt.Errorf("%w: track %s main slot already holds or targets %q, conflicting with secondary quality slot %q", ErrQualityPresent, conflictSong, conflictMain, conflictSlot)
+			mActiveAfter := mainSlotSnap.willReset || mainSlotSnap.state != domain.AudioUnavailable
+			if !mActiveAfter {
+				continue
+			}
+			var mainTarget string
+			switch {
+			case mainSlotSnap.willReset && len(r.QualityPriority) > 0:
+				mainTarget = r.QualityPriority[0]
+			case !mainSlotSnap.willReset && mainSlotSnap.state == domain.AudioDone && mainSlotSnap.codec != "":
+				mainTarget = mainSlotSnap.codec
+			default:
+				mainTarget = firstQualityPriority(mainSlotSnap.prioRaw)
+				if mainTarget == "" {
+					mainTarget = mainSlotSnap.codec
+				}
+			}
+			if mainTarget == "" {
+				continue
+			}
+			for _, sec := range slots {
+				if sec.slot == domain.SlotMain {
+					continue
+				}
+				secActiveAfter := sec.willReset || sec.state != domain.AudioUnavailable
+				if !secActiveAfter {
+					continue
+				}
+				if !codecOverlapsSlot(mainTarget, sec.slot, sec.codec) {
+					continue
+				}
+				if allowSkip && sec.willReset {
+					skipSecondary[songSlot{songID: songID, slot: sec.slot}] = true
+					continue
+				}
+				return 0, fmt.Errorf("%w: track %s main slot (%q) conflicts with secondary quality slot %q", ErrQualityPresent, songID, mainTarget, sec.slot)
 			}
 		}
+
 		set := `audio_state = 'pending', failures = 0, next_attempt_at = NULL, last_error = '', updated_at = ?`
 		args := []any{formatTime(r.Now)}
 		if len(r.QualityPriority) > 0 {
@@ -729,35 +745,62 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			set += `, quality_priority = CASE WHEN slot = 'main' THEN ? ELSE quality_priority END`
 			args = append(args, string(raw))
 		}
-		where := `owner_kind = ? AND owner_id = ?`
-		args = append(args, string(r.Kind), r.ID)
-		if len(r.SongIDs) > 0 {
-			where += ` AND song_id IN (` + placeholders(len(r.SongIDs)) + `)`
-			for _, id := range r.SongIDs {
-				args = append(args, id)
-			}
-		}
-		if r.Slot != "" {
-			where += ` AND slot = ?`
-			args = append(args, r.Slot)
-		}
-		if len(r.States) > 0 {
-			where += ` AND audio_state IN (` + placeholders(len(r.States)) + `)`
-			for _, state := range r.States {
-				args = append(args, string(state))
-			}
-		}
 		change, err := captureRollup(ctx, tx, r.Kind, r.ID, r.SongIDs)
 		if err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE files SET `+set+` WHERE `+where, args...)
-		if err != nil {
-			return 0, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return 0, err
+		var n int64
+		if len(skipSecondary) == 0 {
+			where := `owner_kind = ? AND owner_id = ?`
+			args = append(args, string(r.Kind), r.ID)
+			if len(r.SongIDs) > 0 {
+				where += ` AND song_id IN (` + placeholders(len(r.SongIDs)) + `)`
+				for _, id := range r.SongIDs {
+					args = append(args, id)
+				}
+			}
+			if r.Slot != "" {
+				where += ` AND slot = ?`
+				args = append(args, r.Slot)
+			}
+			if len(r.States) > 0 {
+				where += ` AND audio_state IN (` + placeholders(len(r.States)) + `)`
+				for _, state := range r.States {
+					args = append(args, string(state))
+				}
+			}
+			res, err := tx.ExecContext(ctx, `UPDATE files SET `+set+` WHERE `+where, args...)
+			if err != nil {
+				return 0, err
+			}
+			n, err = res.RowsAffected()
+			if err != nil {
+				return 0, err
+			}
+		} else {
+			stmt, err := tx.PrepareContext(ctx,
+				`UPDATE files SET `+set+` WHERE owner_kind = ? AND owner_id = ? AND song_id = ? AND slot = ?`)
+			if err != nil {
+				return 0, err
+			}
+			defer stmt.Close()
+			for _, songID := range songOrder {
+				for _, sl := range bySong[songID] {
+					if !sl.willReset || skipSecondary[songSlot{songID: songID, slot: sl.slot}] {
+						continue
+					}
+					rowArgs := append(append([]any(nil), args...), string(r.Kind), r.ID, songID, sl.slot)
+					res, err := stmt.ExecContext(ctx, rowArgs...)
+					if err != nil {
+						return 0, err
+					}
+					affected, err := res.RowsAffected()
+					if err != nil {
+						return 0, err
+					}
+					n += affected
+				}
+			}
 		}
 		if n == 0 {
 			table, _ := recordTable(r.Kind)

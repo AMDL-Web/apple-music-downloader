@@ -1549,6 +1549,86 @@ func TestAllUnavailableFailedFilterRetryRunAndErrorPropagation(t *testing.T) {
 			t.Fatalf("RetryRun(secondary unavailable) = %+v, want queued retry job (not AlreadyDownloaded)", res)
 		}
 	})
+
+	// R5 R3 counterexample: When main is done as ec3 and both secondary ec3
+	// (conflicting) and secondary aac (retryable) are unavailable, RetryRun
+	// must skip only conflicting ec3 and still re-arm and queue aac instead of
+	// returning AlreadyDownloaded.
+	t.Run("RetryRun skips conflicting ec3 secondary slot but still retries unavailable aac slot", func(t *testing.T) {
+		t.Parallel()
+		store := dbtest.Open(t)
+		m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb_sec_mix", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album: domain.Album{ID: "alb_sec_mix", Name: "Mixed Slots", ArtistName: "Artist"}, Storefront: "us", Now: now,
+			Tracks: []domain.Track{{SongID: "s1", TrackNumber: 1, Name: "Track 1", Availability: domain.Available}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Main done first as alac so RequestSlots can attach ec3 + aac; then both
+		// secondary slots end unavailable and main switches/finishes as ec3.
+		if err := store.MarkFileDone(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_mix", SongID: "s1", Slot: domain.SlotMain,
+		}, db.FileOutcome{Path: "a/1-alac.m4a", Codec: "alac", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RequestSlots(ctx, domain.ResourceAlbum, "alb_sec_mix", []string{"s1"}, "ec3", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RequestSlots(ctx, domain.ResourceAlbum, "alb_sec_mix", []string{"s1"}, "aac", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileUnavailable(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_mix", SongID: "s1", Slot: "ec3",
+		}, "run_mix_prev", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileUnavailable(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_mix", SongID: "s1", Slot: "aac",
+		}, "run_mix_prev", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileDone(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_mix", SongID: "s1", Slot: domain.SlotMain,
+		}, db.FileOutcome{Path: "a/1-ec3.m4a", Codec: "ec3", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateJob(ctx, domain.Job{
+			ID: "run_mix_prev", Input: "https://music.apple.com/us/album/alb_sec_mix", Type: "album",
+			CanonicalKey: "album:us:alb_sec_mix", Status: domain.JobFailed, Error: "no tracks available for download",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb_sec_mix",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := m.RetryRun(ctx, "run_mix_prev")
+		if err != nil {
+			t.Fatalf("RetryRun(mixed unavailable): %v", err)
+		}
+		if res.Job == nil || res.AlreadyDownloaded {
+			t.Fatalf("RetryRun(mixed unavailable) = %+v, want queued retry job for aac (not AlreadyDownloaded)", res)
+		}
+		files, err := store.ListFiles(ctx, domain.ResourceAlbum, "alb_sec_mix")
+		if err != nil {
+			t.Fatal(err)
+		}
+		states := map[string]domain.AudioState{}
+		for _, f := range files {
+			states[f.Slot] = f.AudioState
+		}
+		if states[domain.SlotMain] != domain.AudioDone {
+			t.Fatalf("main slot state = %q, want done", states[domain.SlotMain])
+		}
+		if states["ec3"] != domain.AudioUnavailable {
+			t.Fatalf("conflicting secondary ec3 slot state = %q, want unavailable", states["ec3"])
+		}
+		if states["aac"] != domain.AudioPending {
+			t.Fatalf("retryable secondary aac slot state = %q, want pending", states["aac"])
+		}
+	})
 }
 
 // R4 regression: ResetMany logs and surfaces secondary-slot quality conflicts

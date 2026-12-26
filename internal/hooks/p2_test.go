@@ -327,4 +327,15 @@ func TestReloadExecFilePreservesDiagnosticsAndNonBlockingExecWarnings(t *testing
 	if warns := CheckExecWarnings(disabledEntries); len(warns) != 0 {
 		t.Fatalf("disabled exec warnings = %+v, want none", warns)
 	}
+
+	// 8. R6 R3 counterexample: Path-bearing hook name must not leak raw
+	// directory path in ExecWarning.Hook.
+	pathHookEntries := []Entry{{Name: "/srv/private/hooks/PRIVATE-HOOK", Type: "exec", Events: []string{"job_finished"}, Command: "amdl-nonexistent-binary-99999"}}
+	pathWarns := CheckExecWarnings(pathHookEntries)
+	if len(pathWarns) != 1 || pathWarns[0].Code != "executable_not_found" {
+		t.Fatalf("path-bearing hook warnings = %+v, want 1 executable_not_found warning", pathWarns)
+	}
+	if pathWarns[0].Hook == "" || strings.Contains(pathWarns[0].Hook, "/srv/private") || strings.Contains(pathWarns[0].Hook, "PRIVATE-HOOK") || strings.ContainsAny(pathWarns[0].Hook, `/\`) {
+		t.Fatalf("ExecWarning.Hook leaked raw path: %q", pathWarns[0].Hook)
+	}
 }

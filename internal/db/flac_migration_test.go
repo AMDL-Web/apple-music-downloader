@@ -342,6 +342,61 @@ func TestResetFilesRejectsMainSlotCollidingWithSecondarySlot(t *testing.T) {
 	}
 }
 
+func TestResetFilesJointUnavailableRefusesActivatingConflictingMainAndSecondary(t *testing.T) {
+	t.Parallel()
+	s, ctx, stamp := openStore(t), t.Context(), now()
+	_, err := s.AddAlbum(ctx, AlbumAdd{ID: "alb_joint_ec3", SongIDs: []string{"s1"}, Source: domain.SourceManual, Now: stamp})
+	must(t, err)
+	// Seed main as done first (so RequestSlots can create secondary ec3), mark
+	// secondary ec3 unavailable, retarget main to ec3, then mark main unavailable too.
+	must(t, s.MarkFileDone(ctx, mainSlot(domain.ResourceAlbum, "alb_joint_ec3", "s1"), FileOutcome{
+		Path: "/music/s1.m4a", Codec: "alac", FileSize: 1000, Now: stamp,
+	}))
+	must(t, s.RequestSlots(ctx, domain.ResourceAlbum, "alb_joint_ec3", []string{"s1"}, "ec3", stamp))
+	must(t, s.MarkFileUnavailable(ctx, domain.FileKey{
+		OwnerKind: domain.ResourceAlbum, OwnerID: "alb_joint_ec3", SongID: "s1", Slot: "ec3",
+	}, "run1", stamp.Add(time.Minute)))
+	if _, err := s.ResetFiles(ctx, FileReset{
+		Kind: domain.ResourceAlbum, ID: "alb_joint_ec3", SongIDs: []string{"s1"},
+		Slot: domain.SlotMain, QualityPriority: []string{"ec3"}, Now: stamp.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("set main priority to ec3: %v", err)
+	}
+	must(t, s.MarkFileUnavailable(ctx, domain.FileKey{
+		OwnerKind: domain.ResourceAlbum, OwnerID: "alb_joint_ec3", SongID: "s1", Slot: domain.SlotMain,
+	}, "run2", stamp.Add(3*time.Minute)))
+
+	// Joint reset of all unavailable slots must NOT activate both main(ec3) and secondary(ec3).
+	n, err := s.ResetFiles(ctx, FileReset{
+		Kind: domain.ResourceAlbum, ID: "alb_joint_ec3", SongIDs: []string{"s1"},
+		States: []domain.AudioState{domain.AudioUnavailable}, Now: stamp.Add(4 * time.Minute),
+	})
+	if !errors.Is(err, ErrQualityPresent) || n != 0 {
+		t.Fatalf("joint ResetFiles(both unavailable, main->ec3 + sec ec3) = (%d, %v), want (0, ErrQualityPresent)", n, err)
+	}
+
+	// With SkipConflictingSecondary=true, only main is activated while the
+	// conflicting secondary ec3 slot stays unavailable (never both active).
+	n, err = s.ResetFiles(ctx, FileReset{
+		Kind: domain.ResourceAlbum, ID: "alb_joint_ec3", SongIDs: []string{"s1"},
+		States:                   []domain.AudioState{domain.AudioUnavailable},
+		SkipConflictingSecondary: true,
+		Now:                      stamp.Add(5 * time.Minute),
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("joint ResetFiles(SkipConflictingSecondary=true) = (%d, %v), want (1, nil)", n, err)
+	}
+	files, err := s.ListFiles(ctx, domain.ResourceAlbum, "alb_joint_ec3")
+	must(t, err)
+	gotStates := map[string]domain.AudioState{}
+	for _, f := range files {
+		gotStates[f.Slot] = f.AudioState
+	}
+	if gotStates[domain.SlotMain] != domain.AudioPending || gotStates["ec3"] != domain.AudioUnavailable {
+		t.Fatalf("slot states after deduplicated joint reset = %+v, want main=pending ec3=unavailable", gotStates)
+	}
+}
+
 // N1 regression: FilesVersion tracks external mutations separately from upgrade
 // writes in O(1) memory and persists monotonically across Store reopens.
 func TestStoreFilesVersionDistinguishesExternalAndUpgradeWrites(t *testing.T) {

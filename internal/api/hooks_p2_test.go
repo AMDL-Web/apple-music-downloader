@@ -284,4 +284,24 @@ func TestReloadHooksLogsErrorAndReturnsActionableDiagnostics(t *testing.T) {
 	if len(reloaded.Warnings) != 1 || reloaded.Warnings[0].Hook != "missing-bin" || reloaded.Warnings[0].Code != "executable_not_found" {
 		t.Fatalf("reloaded warnings = %+v, want [{Hook:missing-bin Code:executable_not_found}]", reloaded.Warnings)
 	}
+
+	// R6 R3 counterexample: A valid exec hook whose name contains a filesystem
+	// path must have its warnings[].hook redacted without leaking the path.
+	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: /srv/private/hooks/PRIVATE-HOOK\n    type: exec\n    events: [job_finished]\n    command: \"amdl-nonexistent-binary-99999\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pathWarnRec := requestJSON(t, h, http.MethodPost, "/api/v1/hooks/reload", "")
+	if pathWarnRec.Code != http.StatusOK {
+		t.Fatalf("reload with path-named hook = %d %s, want 200", pathWarnRec.Code, pathWarnRec.Body.String())
+	}
+	var pathReloaded hooks.Listing
+	if err := json.Unmarshal(pathWarnRec.Body.Bytes(), &pathReloaded); err != nil {
+		t.Fatal(err)
+	}
+	if len(pathReloaded.Warnings) != 1 || pathReloaded.Warnings[0].Code != "executable_not_found" {
+		t.Fatalf("pathReloaded warnings = %+v, want 1 executable_not_found", pathReloaded.Warnings)
+	}
+	if got := pathReloaded.Warnings[0].Hook; got == "" || strings.Contains(got, "/srv/private") || strings.Contains(got, "PRIVATE-HOOK") || strings.ContainsAny(got, `/\`) {
+		t.Fatalf("HTTP reload warnings[].hook leaked raw path: %q", got)
+	}
 }
