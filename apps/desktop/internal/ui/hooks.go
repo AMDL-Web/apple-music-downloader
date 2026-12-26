@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -658,13 +659,18 @@ func (d *hookSheet) loadEntry(e client.HookEntry) {
 }
 
 func hookEntrySnapshot(e client.HookEntry) string {
-	evs := slices.Clone(e.Events)
-	slices.Sort(evs)
-	types := slices.Clone(e.JobTypes)
-	slices.Sort(types)
-	return fmt.Sprintf("%s|%s|%s|%s|%t|%t|%d|%s|%s",
-		e.Name, e.Type, e.Preset, e.Origin, e.Enabled, e.SkipEmpty, e.DebounceSeconds,
-		strings.Join(evs, ","), strings.Join(types, ","))
+	cp := e
+	cp.Events = slices.Clone(e.Events)
+	slices.Sort(cp.Events)
+	cp.JobTypes = slices.Clone(e.JobTypes)
+	slices.Sort(cp.JobTypes)
+	cp.HeaderNames = slices.Clone(e.HeaderNames)
+	slices.Sort(cp.HeaderNames)
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		return fmt.Sprintf("%+v", cp)
+	}
+	return string(raw)
 }
 
 func (a *App) hookEntryByName(name string) (client.HookEntry, bool) {
@@ -907,7 +913,16 @@ func (a *App) hookDialog() {
 									d.conflictAck = false
 									d.replace = false
 									d.recreating = false
+									d.err = ""
+									d.kind = cur.Preset
+									d.preset = cur.Preset
+									if d.preset == "" {
+										d.preset = "custom"
+									}
+									d.fields, d.choice = map[string]*string{}, map[string]*int{}
+									d.fieldSigs, d.secretShown, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[bool]{}, map[string]*ui.Signal[int]{}
 									d.loadEntry(cur)
+									d.ensureSignals()
 									a.Sync()
 								}
 							})
@@ -1402,17 +1417,58 @@ func (a *App) saveHook(d *hookSheet) {
 	d.busy, d.since, d.err = true, now, ""
 	a.Sync()
 
+	enterCreateCollision := func(existing client.HookEntry) {
+		sheet.saveConnGen = 0
+		sheet.editing = existing.Name
+		sheet.kind = existing.Preset
+		sheet.baseSnap = "__created_collision__"
+		sheet.seenRemoteSnap = hookEntrySnapshot(existing)
+		sheet.conflictKind = "changed"
+		sheet.conflictAck = false
+		sheet.replace = true
+		sheet.recreating = false
+		sheet.err = locales.EditorConflictChanged()
+		a.Sync()
+	}
+
+	createOnly := sheet.editing == "" && !sheet.conflictAck
 	commitPut := func() {
-		a.Store.PutHook(name, w, func(reason string) {
+		a.Store.PutHookEx(name, w, createOnly, func(reason string, alreadyExists bool) {
 			if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+				return
+			}
+			if reason == store.ErrSaveSuperseded {
+				sheet.busy = false
+				sheet.saveConnGen = 0
+				a.Sync()
+				return
+			}
+			if alreadyExists {
+				// Atomic server-side If-None-Match: * caught a concurrent
+				// same-name creation between our pre-save check and PUT.
+				// Fetch the authoritative list and transition into conflict
+				// mode so the user can Reload or explicitly Overwrite.
+				a.Store.FetchHooksNow(func(_ *client.Hooks, fetchErr string) {
+					if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+						return
+					}
+					sheet.busy = false
+					if existing, exists := a.hookEntryByName(name); exists {
+						enterCreateCollision(existing)
+						return
+					}
+					sheet.saveConnGen = 0
+					if fetchErr != "" {
+						sheet.err = fetchErr
+					} else {
+						sheet.err = reason
+					}
+					a.Sync()
+				})
 				return
 			}
 			sheet.busy = false
 			sheet.saveConnGen = 0
-			if reason == store.ErrSaveSuperseded {
-				a.Sync()
-				return
-			}
 			if reason != "" {
 				sheet.err = reason
 				a.Sync()
@@ -1455,19 +1511,7 @@ func (a *App) saveHook(d *hookSheet) {
 			// Another client created or recreated a webhook with the same name
 			// before SSE arrived; surface a conflict instead of silently
 			// overwriting its target and credentials via PUT upsert.
-			sheet.saveConnGen = 0
-			sheet.editing = existing.Name
-			if existing.Preset != "" {
-				sheet.kind = existing.Preset
-			}
-			sheet.baseSnap = "__created_collision__"
-			sheet.seenRemoteSnap = hookEntrySnapshot(existing)
-			sheet.conflictKind = "changed"
-			sheet.conflictAck = false
-			sheet.replace = true
-			sheet.recreating = false
-			sheet.err = locales.EditorConflictChanged()
-			a.Sync()
+			enterCreateCollision(existing)
 			return
 		}
 		sheet.busy = true

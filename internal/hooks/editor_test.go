@@ -353,3 +353,55 @@ func TestWebhookTransportErrorsRedactURLCredentials(t *testing.T) {
 		t.Errorf("transport error dropped origin %q: %s", closedURL, msg)
 	}
 }
+
+func TestEditorPutWebhookCreateOnlyRejectsExistingAtomically(t *testing.T) {
+	t.Parallel()
+	ed, _, st := newTestEditor(t, true, nil, nil)
+
+	urlA := "https://a.example/hook"
+	urlB := "https://b.example/hook"
+	events := []string{"job_finished"}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, target := range []string{urlA, urlB} {
+		wg.Add(1)
+		go func(idx int, u string) {
+			defer wg.Done()
+			<-start
+			_, errs[idx] = ed.PutWebhook("alerts", WebhookPatch{
+				CreateOnly: true,
+				Events:     &events,
+				URL:        &u,
+			})
+		}(i, target)
+	}
+	close(start)
+	wg.Wait()
+
+	var okCount, existsCount int
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			okCount++
+		case errors.Is(err, ErrAlreadyExists):
+			existsCount++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if okCount != 1 || existsCount != 1 {
+		t.Fatalf("concurrent CreateOnly results = (ok=%d, exists=%d), want (1, 1); errs=%v", okCount, existsCount, errs)
+	}
+
+	// Normal upsert (CreateOnly: false) still updates existing webhook.
+	urlC := "https://c.example/hook"
+	if _, err := ed.PutWebhook("alerts", WebhookPatch{URL: &urlC}); err != nil {
+		t.Fatalf("normal overwrite PutWebhook failed: %v", err)
+	}
+	_, _, rows, err := st.LoadHooksState(context.Background())
+	if err != nil || len(rows) != 1 || !strings.Contains(string(rows[0].EntryJSON), urlC) {
+		t.Fatalf("stored hook after overwrite = %+v (err=%v), want %q", rows, err, urlC)
+	}
+}

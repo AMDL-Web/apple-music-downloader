@@ -111,7 +111,8 @@ func (s *Server) updateHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	patch := hooks.WebhookPatch{
-		Enabled: req.Enabled, Events: req.Events, JobTypes: req.JobTypes,
+		CreateOnly: strings.TrimSpace(r.Header.Get("If-None-Match")) == "*",
+		Enabled:    req.Enabled, Events: req.Events, JobTypes: req.JobTypes,
 		SkipEmpty: req.SkipEmpty, DebounceSeconds: req.DebounceSeconds,
 		TimeoutSeconds: req.TimeoutSeconds, MaxAttempts: req.MaxAttempts,
 		Method: req.Method, URL: req.URL, Headers: req.Headers, Body: req.Body, Secret: req.Secret,
@@ -337,6 +338,8 @@ func writeHookError(w http.ResponseWriter, name string, err error) {
 		writeError(w, http.StatusNotFound, CodeHookNotFound, "no hook is named "+safeName)
 	case errors.Is(err, hooks.ErrReadOnly):
 		writeError(w, http.StatusConflict, CodeHookReadOnly, safeName+" is a command hook; command hooks are edited in hooks.yaml")
+	case errors.Is(err, hooks.ErrAlreadyExists):
+		writeError(w, http.StatusConflict, CodeHookExists, safeName+" already exists")
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusUnprocessableEntity, CodeInvalidHook, invalid.Error())
 	case errors.As(err, &fileErr):

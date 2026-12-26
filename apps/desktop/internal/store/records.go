@@ -215,6 +215,7 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 // none from now on, and the open album and the queue counts are read again.
 func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	delete(s.Records.marks, ref)
+	delete(s.Records.staleMarks, ref)
 	delete(s.Records.releaseTracks, ref)
 	s.Records.gone[ref] = true
 	if ref.Kind == domain.ResourceMusicVideo {
@@ -237,7 +238,25 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	}
 	s.songsMoved(ref)
 	if s.Queue.open {
-		s.Queue.count(s)
+		q := &s.Queue
+		q.minCountGen = q.countGen + 1
+		q.count(s)
+		idx := recordStreamIndex(ref.Kind)
+		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+			l := &q.tabs[t]
+			if idx >= 0 && idx < streamStations {
+				// Bump stream view so any in-flight MoreQueue page started
+				// before this deletion is discarded.
+				l.views[idx]++
+			}
+			if l.busy {
+				// Invalidate any in-flight readTab started before this
+				// deletion so stale rows cannot resurrect the deleted record.
+				l.minReadGen = l.readGen + 1
+				l.stale = true
+				l.again = true
+			}
+		}
 	}
 }
 
@@ -246,6 +265,9 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
 	for _, r := range res.Results {
 		if r.Resource == nil {
+			continue
+		}
+		if r.Job != nil && s.isJobDeleted(r.Job.ID) {
 			continue
 		}
 		// A taken link names a record amdl now keeps, even when it queued no
@@ -262,6 +284,9 @@ func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
 			job = r.ExistingJobID
 		}
 		if job == "" {
+			continue
+		}
+		if s.isJobDeleted(job) {
 			continue
 		}
 		if cur := s.byID[job]; cur != nil && cur.Status.IsTerminal() {

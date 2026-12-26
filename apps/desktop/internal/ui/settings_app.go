@@ -316,7 +316,8 @@ func (a *App) connectionSettings() {
 			}
 			testInFlightForAddr := func() bool {
 				_ = a.sig.revSettingsForm.Get()
-				return f.testing
+				norm := mode.NormalizeServerURL(f.remoteURLSig.Get())
+				return (norm != "" && f.inFlight[norm] > 0) || (f.testing && f.tested == norm)
 			}
 			testFailedForAddr := func() bool {
 				_ = a.sig.revSettingsForm.Get()
@@ -338,16 +339,17 @@ func (a *App) connectionSettings() {
 					in.OnChange(func() {
 						d.RemoteURL = f.remoteURLSig.Peek()
 						norm := mode.NormalizeServerURL(d.RemoteURL)
-						if f.testing && norm != "" && norm == f.tested {
-							// Equivalent normalized URL (e.g. adding/removing a
-							// trailing slash or changing host case): keep the
-							// in-flight test alive so its result is preserved
-							// and Apply stays blocked until it finishes.
+						if norm != "" && f.inFlight[norm] > 0 {
+							// Keep in-flight state active when editing to an
+							// equivalent URL or returning to a URL whose test
+							// has not yet completed.
+							f.testing = true
+							f.tested = norm
+							f.checks = nil
 							a.Sync()
 							return
 						}
 						f.testing = false
-						f.testSeq++
 						if norm != "" && f.testedChecks != nil {
 							if cached, ok := f.testedChecks[norm]; ok {
 								f.checks = cached
@@ -384,7 +386,8 @@ func (a *App) connectionSettings() {
 							return !changed() || !validAddr() || testInFlightForAddr() || testFailedForAddr()
 						}).OnClick(func() {
 							addr := f.remoteURLSig.Peek()
-							if !mode.ValidateServerURL(addr) || f.testing || hasBlockingConnFailure(a.checksForServerAddr(addr)) {
+							norm := mode.NormalizeServerURL(addr)
+							if !mode.ValidateServerURL(addr) || f.inFlight[norm] > 0 || (f.testing && f.tested == norm) || hasBlockingConnFailure(a.checksForServerAddr(addr)) {
 								return
 							}
 							d.RemoteURL = addr
@@ -466,11 +469,22 @@ func (a *App) checksForServerAddr(raw string) []mode.Check {
 func (a *App) runTest(addr string, now time.Time) {
 	f := &a.set
 	norm := mode.NormalizeServerURL(addr)
+	if f.inFlight == nil {
+		f.inFlight = map[string]int{}
+	}
+	f.inFlight[norm]++
 	f.testSeq++
 	seq := f.testSeq
 	f.testing, f.tested, f.testFrom, f.checks = true, norm, now, nil
 	a.Sync()
 	a.Act.TestServer(addr, func(checks []mode.Check) {
+		if f.inFlight != nil {
+			if n := f.inFlight[norm] - 1; n > 0 {
+				f.inFlight[norm] = n
+			} else {
+				delete(f.inFlight, norm)
+			}
+		}
 		if f.testedChecks == nil {
 			f.testedChecks = map[string][]mode.Check{}
 		}
@@ -481,11 +495,15 @@ func (a *App) runTest(addr string, now time.Time) {
 			f.testedSeq[norm] = seq
 			f.testedChecks[norm] = checks
 		}
-		if f.tested == norm && f.testSeq == seq {
-			f.testing, f.checks = false, checks
+		curNorm := mode.NormalizeServerURL(f.remoteURLSig.Peek())
+		if curNorm == norm {
+			f.testing = f.inFlight[norm] > 0
+			if seq >= f.testedSeq[norm] {
+				f.checks, f.tested = checks, norm
+			}
 			a.Sync()
-		} else if mode.NormalizeServerURL(f.remoteURLSig.Peek()) == norm && seq >= f.testedSeq[norm] {
-			f.checks, f.tested = checks, norm
+		} else if f.tested == norm && f.testSeq == seq {
+			f.testing = false
 			a.Sync()
 		}
 	})

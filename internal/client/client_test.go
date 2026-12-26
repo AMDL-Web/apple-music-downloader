@@ -865,3 +865,65 @@ func TestFollowFeed4xxBackoffPreventsSnapshotSpinLoop(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowFeedSingleEmptyEOFResumesFromCursorBeforeSnapshotFallback(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var snapshots int
+	var streamCalls int
+	var cursors []string
+	var deletedIDs []string
+
+	srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			if r.URL.Query().Get("limit") == "1" {
+				// Event 11 (out-of-window deletion) landed during the brief EOF.
+				encodeJSON(w, DownloadList{EventCursor: 11, Downloads: []domain.Job{}})
+				return
+			}
+			snapshots++
+			encodeJSON(w, DownloadList{
+				EventCursor:  10,
+				Total:        202,
+				StatusCounts: domain.JobStatusCounts{Completed: 202, Total: 202},
+				Downloads:    []domain.Job{{ID: "j-head", Type: "album", Status: domain.JobCompleted}},
+			})
+		case "/api/v1/downloads/events":
+			streamCalls++
+			cursors = append(cursors, r.URL.Query().Get("cursor"))
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if streamCalls == 1 {
+				// Single transient HTTP 200 EOF with 0 events.
+				return
+			}
+			// Reconnect must resume from cursor=10 and replay event 11 deletion.
+			fmt.Fprint(w, "id: 11\nevent: download_deleted\ndata: {\"event_id\":11,\"type\":\"download_deleted\",\"job_id\":\"job-202\",\"status_counts\":{\"completed\":201,\"total\":201}}\n\n")
+		}
+	})
+	c := newTestClient(t, srv)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.FollowFeed(ctx, FeedHandlers{
+		Message: func(m domain.DownloadFeedMessage) {
+			if m.Type == "download_deleted" {
+				deletedIDs = append(deletedIDs, m.JobID)
+				cancel()
+			}
+		},
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if snapshots != 1 {
+		t.Fatalf("snapshots = %d, want 1 (single empty EOF must not skip cursor to a recovery snapshot)", snapshots)
+	}
+	if fmt.Sprint(cursors) != "[10 10]" {
+		t.Fatalf("stream cursors = %v, want [10 10]", cursors)
+	}
+	if fmt.Sprint(deletedIDs) != "[job-202]" {
+		t.Fatalf("deletedIDs = %v, want [job-202]", deletedIDs)
+	}
+}

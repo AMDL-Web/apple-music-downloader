@@ -1079,7 +1079,24 @@ func (s *Store) MoreQueue(t Tab) {
 	go func() {
 		items, total, err := readStream(ctx, c, pick, t, offset, queuePage)
 		s.postIf(ctx, func() {
+			prevLen := len(l.streams[pick].items)
 			l.applyMore(view, pick, offset, items, total, err)
+			if t == TabAll && err == nil && pick != streamStations && len(l.streams[pick].items) >= prevLen {
+				for _, row := range l.streams[pick].items[prevLen:] {
+					if row.Record == nil {
+						continue
+					}
+					if pick == streamAlbums {
+						s.noteReleaseTrackCount(row.Record)
+					}
+					if s.Records.staleMarks[row.Record.Ref] {
+						s.putMark(*row.Record.Mark())
+					}
+				}
+				if len(s.Records.staleMarks) > 0 && len(l.streams[pick].items) >= l.streams[pick].total {
+					s.pruneStaleMarksForCompletedStream(pick)
+				}
+			}
 			s.bumpQueueTab(t, true)
 		})
 	}()
@@ -1210,24 +1227,30 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 					}
 				}
 				if t == TabAll && len(s.Records.staleMarks) > 0 {
-					// Any pre-recovery mark not refreshed by this authoritative
-					// TabAll read (nor by a post-recovery SSE resource_updated)
-					// must be cleared—even when ActiveJobID is empty—so records
-					// deleted while disconnected stop showing as Done.
+					// Only prune pre-recovery staleMarks whose stream has been
+					// completely read (len >= total). Partial page 1 reads
+					// (len < total) preserve page 2+ marks until paged or
+					// refreshed by SSE.
+					pruned := false
 					for ref := range s.Records.staleMarks {
-						if _, ok := s.Records.marks[ref]; ok {
-							delete(s.Records.marks, ref)
-							s.markRecordDirty(ref)
-						}
 						idx := recordStreamIndex(ref.Kind)
-						if idx >= 0 && idx < streamStations && len(l.streams[idx].items) >= l.streams[idx].total {
-							s.Records.gone[ref] = true
-							delete(s.Records.releaseTracks, ref)
-							s.markRecordDirty(ref)
+						if idx < 0 || idx >= streamStations {
+							delete(s.Records.staleMarks, ref)
+							continue
 						}
+						if len(l.streams[idx].items) < l.streams[idx].total {
+							continue
+						}
+						delete(s.Records.marks, ref)
+						delete(s.Records.releaseTracks, ref)
+						s.Records.gone[ref] = true
+						s.markRecordDirty(ref)
 						delete(s.Records.staleMarks, ref)
+						pruned = true
 					}
-					s.markDirty(DirtyLibrary)
+					if pruned {
+						s.markDirty(DirtyLibrary)
+					}
 				}
 				l.read, l.Status, l.Err = true, SearchReady, ""
 				s.bumpQueueTab(t, true)
@@ -1472,6 +1495,56 @@ func firstErr(was, err error) error {
 // via a full download snapshot (which skips intermediate resource_updated SSE
 // events). Generation floors prevent pre-recovery in-flight reads from
 // overwriting newer state.
+func (s *Store) pruneStaleMarksForCompletedStream(streamIdx int) {
+	pruned := false
+	for ref := range s.Records.staleMarks {
+		if recordStreamIndex(ref.Kind) != streamIdx {
+			continue
+		}
+		delete(s.Records.marks, ref)
+		delete(s.Records.releaseTracks, ref)
+		s.Records.gone[ref] = true
+		s.markRecordDirty(ref)
+		delete(s.Records.staleMarks, ref)
+		pruned = true
+	}
+	if pruned {
+		s.markDirty(DirtyLibrary)
+	}
+}
+
+func (s *Store) markRefStale(ref domain.ResourceRef) {
+	if ref.Kind == "" || ref.ID == "" {
+		return
+	}
+	if s.Records.staleMarks == nil {
+		s.Records.staleMarks = map[domain.ResourceRef]bool{}
+	}
+	s.Records.staleMarks[ref] = true
+}
+
+func (s *Store) markHitGroupStale(g *client.HitGroup) {
+	if g == nil {
+		return
+	}
+	for _, h := range g.Items {
+		if h.Resource != nil {
+			s.markRefStale(domain.ResourceRef{Kind: h.Resource.Kind, ID: h.Resource.ID})
+		}
+	}
+}
+
+func (s *Store) markSearchResultStale(r *client.SearchResult) {
+	if r == nil {
+		return
+	}
+	s.markHitGroupStale(r.Songs)
+	s.markHitGroupStale(r.Albums)
+	s.markHitGroupStale(r.Playlists)
+	s.markHitGroupStale(r.Artists)
+	s.markHitGroupStale(r.MusicVideos)
+}
+
 func (s *Store) reconcileRecordsAfterSnapshot() {
 	if s.Records.staleMarks == nil {
 		s.Records.staleMarks = map[domain.ResourceRef]bool{}
@@ -1486,7 +1559,71 @@ func (s *Store) reconcileRecordsAfterSnapshot() {
 			}
 		}
 	}
+	// Collect every pre-recovery record known to the client across queue tabs,
+	// Library, cached search/artist/album responses, and Omni link previews so
+	// cold-start records deleted while disconnected also transition to gone
+	// once the authoritative post-recovery stream finishes.
 	q := &s.Queue
+	for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+		for i := range streamStations {
+			for _, row := range q.tabs[t].streams[i].items {
+				if row.Record != nil {
+					s.markRefStale(row.Record.Ref)
+				}
+			}
+		}
+	}
+	for ref := range s.Library.Marks {
+		s.markRefStale(ref)
+	}
+	for _, it := range s.Library.Apple.Items {
+		if it.Resource != nil {
+			s.markRefStale(domain.ResourceRef{Kind: it.Resource.Kind, ID: it.Resource.ID})
+		}
+	}
+	s.markSearchResultStale(s.Search.Result)
+	if s.Search.cache != nil {
+		for _, res := range s.Search.cache.items {
+			r := res
+			s.markSearchResultStale(&r)
+		}
+	}
+	s.markHitGroupStale(&s.Search.Artist.Albums)
+	if s.Search.Artist.cache != nil {
+		for _, ent := range s.Search.Artist.cache.items {
+			g := ent.Albums
+			s.markHitGroupStale(&g)
+		}
+	}
+	if s.Search.Album.Hit.Resource != nil {
+		r := s.Search.Album.Hit.Resource
+		s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+	}
+	if s.Search.Album.Album.Resource != nil {
+		r := s.Search.Album.Album.Resource
+		s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+	}
+	if s.Search.Album.cache != nil {
+		for _, ent := range s.Search.Album.cache.items {
+			if ent.album.Resource != nil {
+				r := ent.album.Resource
+				s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+			}
+		}
+	}
+	for _, l := range s.Omni.Links {
+		if l != nil && l.Lookup.Resource != nil {
+			r := l.Lookup.Resource
+			s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+		}
+	}
+	for _, l := range s.Omni.cache {
+		if l != nil && l.Lookup.Resource != nil {
+			r := l.Lookup.Resource
+			s.markRefStale(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
+		}
+	}
+
 	if !q.open {
 		s.OpenQueue(TabAll)
 	} else {

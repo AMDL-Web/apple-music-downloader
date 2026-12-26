@@ -1397,10 +1397,21 @@ paths:
 
         Only webhook entries are written here. A command (exec) entry is edited in
         hooks.yaml itself: a write to one answers 409 hook_read_only, and a body
-        with a type other than webhook answers 400.
+        with a type other than webhook answers 400. Sending `If-None-Match: *`
+        enforces atomic create-only semantics and answers 409 hook_exists when a
+        webhook with this name already exists.
       operationId: updateHook
       parameters:
         - $ref: '#/components/parameters/HookName'
+        - name: If-None-Match
+          in: header
+          required: false
+          description: >-
+            When set to `*`, fails atomically with 409 hook_exists if a webhook
+            entry with this name already exists instead of upserting it.
+          schema:
+            type: string
+            enum: ['*']
       requestBody:
         required: true
         content:
@@ -1417,7 +1428,14 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '409':
-          $ref: '#/components/responses/HookReadOnly'
+          description: >-
+            hook_read_only (the entry is a command hook in hooks.yaml) or
+            hook_exists (If-None-Match: * was sent and a webhook with this name
+            already exists).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '413':
           $ref: '#/components/responses/JSONBodyTooLarge'
         '422':
@@ -5714,7 +5732,7 @@ components:
         method_not_allowed (with an Allow header); 409 job_active,
         job_not_retryable, job_not_cancellable, job_not_queued,
         duplicate_active, already_logged_in, login_pending,
-        account_limit_reached, hook_read_only,
+        account_limit_reached, hook_read_only, hook_exists,
         apple_library_sync_running, run_active (the record has a queued or
         running run; pause it first), main_not_done (another quality needs the
         track's first quality done), quality_present (the first quality is that
@@ -5760,6 +5778,7 @@ components:
         - account_limit_reached
         - device_limit_reached
         - hook_read_only
+        - hook_exists
         - apple_library_sync_running
         - run_active
         - main_not_done

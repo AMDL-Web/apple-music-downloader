@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"slices"
 	"time"
 
@@ -120,26 +122,47 @@ func (s *Store) FetchHooksNow(done func(*client.Hooks, string)) {
 // PutHook writes the webhook name, then calls done on the UI thread with
 // the backend's reason when it refused, "" when it took the write.
 func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string)) {
+	s.PutHookEx(name, w, false, func(reason string, _ bool) {
+		if done != nil {
+			done(reason)
+		}
+	})
+}
+
+// PutHookEx writes the webhook name. When createOnly is true, the client sends
+// If-None-Match: * so the server atomically refuses concurrent same-name
+// creation with 409 hook_exists (reported via alreadyExists=true).
+func (s *Store) PutHookEx(name string, w client.HookWrite, createOnly bool, done func(reason string, alreadyExists bool)) {
 	c, ctx := s.client, s.ctx
 	if c == nil {
 		if done != nil {
-			done(locales.StoreNotConnected())
+			done(locales.StoreNotConnected(), false)
 		}
 		return
 	}
 	seq := s.beginHookWrite(name)
 	go func() {
-		e, err := c.PutHook(ctx, name, w)
+		var (
+			e   client.HookEntry
+			err error
+		)
+		if createOnly {
+			e, err = c.PutHookCreateOnly(ctx, name, w)
+		} else {
+			e, err = c.PutHook(ctx, name, w)
+		}
 		s.postIf(ctx, func() {
 			if !s.finishHookWrite(name, seq) {
 				if done != nil {
-					done(ErrSaveSuperseded)
+					done(ErrSaveSuperseded, false)
 				}
 				return
 			}
 			if err != nil {
+				var apiErr *client.APIError
+				alreadyExists := createOnly && errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == "hook_exists"
 				if done != nil {
-					done(Reason(err))
+					done(Reason(err), alreadyExists)
 				}
 				return
 			}
@@ -156,7 +179,7 @@ func (s *Store) PutHook(name string, w client.HookWrite, done func(reason string
 			}
 			s.markDirty(DirtyHooks | DirtyServer)
 			if done != nil {
-				done("")
+				done("", false)
 			}
 		})
 	}()

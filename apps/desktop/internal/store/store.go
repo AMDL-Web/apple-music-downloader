@@ -267,6 +267,45 @@ type Store struct {
 	// A non-nil set tracks accepted jobs while a feed snapshot can still
 	// replace the list. It belongs to this connection attempt only.
 	submittedBeforeSnap map[string]struct{}
+	// deletedJobs tombstones job IDs removed via download_deleted (bounded
+	// FIFO) so delayed HTTP submit/reset/detail responses cannot resurrect a
+	// deleted job. Cleared on reset and confirmed DB CursorReset.
+	deletedJobs  map[string]struct{}
+	deletedOrder []string
+}
+
+const maxDeletedJobs = 2048
+
+func (s *Store) markJobDeleted(id string) {
+	if id == "" {
+		return
+	}
+	if s.deletedJobs == nil {
+		s.deletedJobs = make(map[string]struct{})
+	}
+	if _, ok := s.deletedJobs[id]; ok {
+		return
+	}
+	s.deletedJobs[id] = struct{}{}
+	s.deletedOrder = append(s.deletedOrder, id)
+	for len(s.deletedOrder) > maxDeletedJobs {
+		oldest := s.deletedOrder[0]
+		s.deletedOrder = s.deletedOrder[1:]
+		delete(s.deletedJobs, oldest)
+	}
+}
+
+func (s *Store) isJobDeleted(id string) bool {
+	if id == "" || len(s.deletedJobs) == 0 {
+		return false
+	}
+	_, ok := s.deletedJobs[id]
+	return ok
+}
+
+func (s *Store) clearDeletedJobs() {
+	s.deletedJobs = nil
+	s.deletedOrder = nil
 }
 
 // NoticeKind classifies a transient toast's visual semantics.
@@ -300,6 +339,7 @@ func (s *Store) reset() {
 	s.Conn, s.ConnChanged, s.LastLive, s.Loaded, s.snapshotIn, s.feedCursor = client.ConnState{Phase: client.Connecting}, s.now(), time.Time{}, false, false, 0
 	s.Jobs, s.byID, s.Counts, s.move = nil, map[string]*Job{}, domain.JobStatusCounts{}, nil
 	s.Selection, s.DetailID = map[string]bool{}, ""
+	s.clearDeletedJobs()
 	s.followers, s.histories, s.notified, s.tracksRead = map[string]context.CancelFunc{}, map[string]bool{}, map[string]domain.JobStatus{}, map[string]bool{}
 	s.tracksSem = make(chan struct{}, tracksConcurrency)
 	s.jobsVer++

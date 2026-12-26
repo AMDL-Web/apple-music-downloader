@@ -841,3 +841,287 @@ func TestConnectionInFlightEquivalentTrailingSlashKeepsTestAndBlocksApply(t *tes
 		t.Fatalf("unexpected ApplySettings calls: %+v", applied)
 	}
 }
+
+func TestHookCreateTOCTOU409EntersConflictBannerAndExplicitOverwriteSucceeds(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		getCalls       atomic.Int32
+		putCalls       atomic.Int32
+		seenIfNone     atomic.Int32
+		seenOverwrite  atomic.Int32
+		createdByOther atomic.Bool
+	)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/hooks": func(w http.ResponseWriter, r *http.Request) {
+			getCalls.Add(1)
+			if createdByOther.Load() {
+				testkit.Reply(w, http.StatusOK, client.Hooks{
+					Enabled: true,
+					Entries: []client.HookEntry{{
+						Name: "alerts", Type: "webhook", Preset: "ntfy", Enabled: true,
+						Origin: "https://b.example", Events: []string{"job_finished"},
+					}},
+				})
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.Hooks{Enabled: true})
+		},
+		"PUT /api/v1/hooks/{name}": func(w http.ResponseWriter, r *http.Request) {
+			putCalls.Add(1)
+			if r.Header.Get("If-None-Match") == "*" {
+				seenIfNone.Add(1)
+				// Simulate Client B winning the race between A's pre-save GET and PUT.
+				createdByOther.Store(true)
+				testkit.Reply(w, http.StatusConflict, map[string]any{
+					"error": map[string]string{"code": "hook_exists", "message": "alerts already exists"},
+				})
+				return
+			}
+			seenOverwrite.Add(1)
+			testkit.Reply(w, http.StatusOK, client.HookEntry{
+				Name: r.PathValue("name"), Type: "webhook", Preset: "ntfy", Enabled: true,
+				Origin: "https://a.example", Events: []string{"job_finished"},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Server.HookPresets = []client.HookPreset{{
+		ID: "ntfy", Name: "ntfy", Kind: "notify", Events: []string{"job_finished"},
+		Fields: []client.HookField{{Key: "url", Label: "Topic URL"}},
+	}}
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true}
+
+	tt := stillTester(a.View, 1280, 840)
+	defer tt.Close()
+	tt.Frame()
+
+	a.openHookSheet(nil, "ntfy")
+	tt.Frame()
+	a.hookAsk.name = "alerts"
+	a.hookAsk.nameSig.Set("alerts")
+	a.hookAsk.fieldSigs["url"].Set("https://a.example/topic")
+	a.saveHook(a.hookAsk)
+	run(func() bool { return !a.hookAsk.busy })
+	tt.Frame()
+
+	if seenIfNone.Load() != 1 {
+		t.Fatalf("create PUT did not send If-None-Match: * (seen=%d)", seenIfNone.Load())
+	}
+	if a.hookAsk == nil || !a.hookAsk.open || a.hookAsk.conflictKind != "changed" || a.hookAsk.editing != "alerts" {
+		t.Fatalf("409 hook_exists did not enter conflict banner: %+v", a.hookAsk)
+	}
+	if !tt.HasText(locales.ActionOverwrite()) || !tt.HasText(locales.ActionReload()) {
+		t.Fatalf("conflict banner missing Overwrite/Reload actions; texts=%v", tt.Texts())
+	}
+
+	// Explicit Overwrite sends PUT without If-None-Match: * and closes cleanly.
+	if err := tt.Click(locales.ActionOverwrite()); err != nil {
+		t.Fatalf("click Overwrite: %v", err)
+	}
+	run(func() bool { return seenOverwrite.Load() == 1 && !a.hookAsk.open })
+	if putCalls.Load() != 2 || seenIfNone.Load() != 1 || seenOverwrite.Load() != 1 {
+		t.Fatalf("unexpected PUT sequence: total=%d ifNone=%d overwrite=%d", putCalls.Load(), seenIfNone.Load(), seenOverwrite.Load())
+	}
+}
+
+func TestHookConflictDetectsHasSecretAndAllHookEntryFields(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	orig := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "ntfy", Enabled: true,
+		Origin: "https://ntfy.sh", Method: "POST", Events: []string{"job_finished"},
+		HasSecret: false, TimeoutSeconds: 30, MaxAttempts: 1, HeaderNames: []string{"X-Title"},
+	}
+	withSecret := orig
+	withSecret.HasSecret = true
+
+	if hookEntrySnapshot(orig) == hookEntrySnapshot(withSecret) {
+		t.Fatal("hookEntrySnapshot failed to distinguish HasSecret change")
+	}
+	withHeader := orig
+	withHeader.HeaderNames = []string{"Authorization", "X-Title"}
+	if hookEntrySnapshot(orig) == hookEntrySnapshot(withHeader) {
+		t.Fatal("hookEntrySnapshot failed to distinguish HeaderNames change")
+	}
+	withTimeout := orig
+	withTimeout.TimeoutSeconds = 60
+	if hookEntrySnapshot(orig) == hookEntrySnapshot(withTimeout) {
+		t.Fatal("hookEntrySnapshot failed to distinguish TimeoutSeconds change")
+	}
+
+	var puts atomic.Int32
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/hooks": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Hooks{Enabled: true, Entries: []client.HookEntry{withSecret}})
+		},
+		"PUT /api/v1/hooks/{name}": func(w http.ResponseWriter, r *http.Request) {
+			puts.Add(1)
+			testkit.Reply(w, http.StatusOK, orig)
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Server.HookPresets = []client.HookPreset{{
+		ID: "ntfy", Name: "ntfy", Kind: "notify", Events: []string{"job_finished"},
+		Fields: []client.HookField{{Key: "url", Label: "Topic URL"}},
+	}}
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{orig}}
+
+	tt := stillTester(a.View, 1280, 840)
+	defer tt.Close()
+	tt.Frame()
+
+	// Client A opens existing ntfy and enters Replace while Client B adds a signing secret.
+	a.openHookSheet(&orig, "")
+	a.hookAsk.replace = true
+	a.choosePreset(a.hookAsk, "ntfy")
+	a.hookAsk.fieldSigs["url"].Set("https://ntfy.sh/new")
+	tt.Frame()
+
+	a.saveHook(a.hookAsk)
+	run(func() bool { return !a.hookAsk.busy })
+	if puts.Load() != 0 || a.hookAsk.conflictKind != "changed" {
+		t.Fatalf("saving Replace after external HasSecret change was not blocked: puts=%d conflict=%q", puts.Load(), a.hookAsk.conflictKind)
+	}
+}
+
+func TestHookConflictReloadResetsServicePresetAndLibraryDebounce(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(mode.DefaultSettings())
+	a.Store.Conn.Phase = client.Live
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Health = &client.Health{Status: "ok"}
+	a.Store.Server.HookPresets = []client.HookPreset{
+		{ID: "ntfy", Name: "ntfy", Kind: "notify", Events: []string{"job_finished"}, Fields: []client.HookField{{Key: "url", Label: "URL"}}},
+		{ID: "plex", Name: "Plex", Kind: "library", Events: []string{"job_finished"}, DebounceSeconds: 15, Fields: []client.HookField{{Key: "url", Label: "Server"}}},
+	}
+	origNtfy := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "ntfy", Enabled: true,
+		Origin: "https://ntfy.sh", Events: []string{"job_finished"},
+	}
+	remotePlex := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "plex", Enabled: true,
+		Origin: "http://plex.local:32400", Events: []string{"job_finished"}, DebounceSeconds: 15,
+	}
+	remoteCustom := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "", Enabled: true,
+		Origin: "https://custom.example", Events: []string{"job_failed"},
+	}
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{origNtfy}}
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	// 1. ntfy Recreate -> external client creates Plex with same name -> click Reload.
+	a.openHookSheet(&origNtfy, "")
+	a.recreateDeletedHook(a.hookAsk)
+	d := a.hookAsk
+	d.editing = "alerts"
+	d.kind = remotePlex.Preset
+	d.baseSnap = "__created_collision__"
+	d.seenRemoteSnap = hookEntrySnapshot(remotePlex)
+	d.conflictKind = "changed"
+	d.replace = true
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{remotePlex}}
+	bumpSignal(a.sig.revHooks)
+	a.Sync()
+	tt.Frame()
+
+	if err := tt.Click(locales.ActionReload()); err != nil {
+		t.Fatalf("click Reload (ntfy->plex): %v", err)
+	}
+	tt.Frame()
+	if d.preset != "plex" || d.kind != "plex" || d.replace || !a.hookSheetIsLibrary(d) || d.debounce != "15" {
+		t.Fatalf("Reload ntfy->plex failed: preset=%q kind=%q replace=%v isLib=%v debounce=%q", d.preset, d.kind, d.replace, a.hookSheetIsLibrary(d), d.debounce)
+	}
+	if !tt.HasText(locales.HookDebounceSeconds()) {
+		t.Fatalf("Reload ntfy->plex did not show Plex debounce control; texts=%v", tt.Texts())
+	}
+
+	// 2. plex -> ntfy Reload hides library debounce and resets preset/kind.
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{origNtfy}}
+	bumpSignal(a.sig.revHooks)
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click(locales.ActionReload()); err != nil {
+		t.Fatalf("click Reload (plex->ntfy): %v", err)
+	}
+	tt.Frame()
+	if d.preset != "ntfy" || d.kind != "ntfy" || a.hookSheetIsLibrary(d) || tt.HasText(locales.HookDebounceSeconds()) {
+		t.Fatalf("Reload plex->ntfy failed: preset=%q kind=%q isLib=%v", d.preset, d.kind, a.hookSheetIsLibrary(d))
+	}
+
+	// 3. ntfy -> custom (empty Preset) Reload sets preset="custom" and kind="".
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{remoteCustom}}
+	bumpSignal(a.sig.revHooks)
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click(locales.ActionReload()); err != nil {
+		t.Fatalf("click Reload (ntfy->custom): %v", err)
+	}
+	tt.Frame()
+	if d.preset != "custom" || d.kind != "" || a.hookSheetIsLibrary(d) {
+		t.Fatalf("Reload ntfy->custom failed: preset=%q kind=%q isLib=%v", d.preset, d.kind, a.hookSheetIsLibrary(d))
+	}
+}
+
+func TestConnectionEditAwayAndBackKeepsInFlightTestAndBlocksApply(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Remote
+	prefs.RemoteURL = "http://127.0.0.1:18570"
+	a, act := newTestApp(prefs)
+	var applied []mode.Settings
+	var finishTest func([]mode.Check)
+	a.Act = customConnActions{
+		fakeActions: act,
+		onApply:     func(s mode.Settings) { applied = append(applied, s) },
+		onTest:      func(_ string, done func([]mode.Check)) { finishTest = done },
+	}
+	a.Store.Conn.Phase = client.Live
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Health = &client.Health{Status: "ok"}
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	a.GoSettings("connection")
+	tt.Frame()
+
+	a.set.remoteURLSig.Set("http://bad-host:9999")
+	a.set.draft.RemoteURL = "http://bad-host:9999"
+	a.runTest("http://bad-host:9999", time.Now())
+	tt.Frame()
+
+	// Edit to another URL ("1" appended) and backspace back while test is still in flight.
+	field, found := tt.AccessByRole(ui.RoleTextField, locales.SettingsServerAddress())
+	if !found {
+		t.Fatal("missing server address input")
+	}
+	tt.ClickAt(field.Bounds.Center())
+	tt.Key(0, ui.KeyEnd)
+	tt.Type("1")
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionApply()); !ok || !btn.Disabled {
+		t.Fatalf("Apply must stay disabled after editing away and back during in-flight test: ok=%v btn=%+v", ok, btn)
+	}
+	if len(applied) != 0 {
+		t.Fatalf("ApplySettings unexpectedly fired while test was in flight: %+v", applied)
+	}
+
+	// In-flight test finishes with failure -> Apply stays disabled permanently for this URL.
+	finishTest([]mode.Check{{OK: false, Text: locales.ConnNotAMDLServer()}})
+	tt.Frame()
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionApply()); !ok || !btn.Disabled {
+		t.Fatalf("Apply enabled after late failure of original in-flight test: ok=%v btn=%+v", ok, btn)
+	}
+}

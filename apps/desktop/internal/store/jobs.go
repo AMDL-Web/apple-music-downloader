@@ -2,7 +2,9 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -470,6 +472,9 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		s.noteLoaded()
 	}()
 	preserveNewer := !allowCursorReset && enforceCursor
+	if allowCursorReset || !enforceCursor {
+		s.clearDeletedJobs()
+	}
 	if allowCursorReset || l.EventCursor > s.feedCursor {
 		s.feedCursor = l.EventCursor
 	}
@@ -553,6 +558,7 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		}
 	}
 	var promotedDetail *Job
+	var verifyOutOfWindowDetail string
 	if s.DetailID != "" && keep[s.DetailID] == nil {
 		if cur := s.byID[s.DetailID]; cur != nil {
 			if cur.RecordOnly {
@@ -565,6 +571,9 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 				// Paginated snapshots only hold SnapshotLimit (200) runs; absence
 				// from a truncated window does not prove the open detail was deleted.
 				keep[s.DetailID] = cur
+				if recovery {
+					verifyOutOfWindowDetail = s.DetailID
+				}
 			}
 		}
 	}
@@ -589,7 +598,33 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 			s.follow(j, false)
 		}
 	}
+	if verifyOutOfWindowDetail != "" && s.client != nil {
+		s.verifyOpenDetailAfterRecovery(verifyOutOfWindowDetail)
+	}
 	return true
+}
+
+// verifyOpenDetailAfterRecovery reconciles an open detail that fell outside a
+// truncated recovery snapshot window, removing it cleanly if the server now
+// answers 404 or updating it if still present.
+func (s *Store) verifyOpenDetailAfterRecovery(id string) {
+	c, ctx := s.client, s.ctx
+	if c == nil || id == "" {
+		return
+	}
+	go func() {
+		d, err := c.Download(ctx, id)
+		s.postIf(ctx, func() {
+			if err != nil {
+				var apiErr *client.APIError
+				if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+					s.remove(id)
+				}
+				return
+			}
+			s.applyDetail(id, d)
+		})
+	}()
 }
 
 // ApplyMessage applies one decoded download feed SSE message (used by tests to
@@ -887,6 +922,9 @@ func (s *Store) noteStatus(j *Job, fromDetail bool) {
 // It reports whether the returned job was accepted (not rejected as a stale
 // non-terminal snapshot behind a newer/terminal state already in the store).
 func (s *Store) acceptJob(j domain.Job) (*Job, bool) {
+	if j.ID != "" && s.isJobDeleted(j.ID) {
+		return nil, false
+	}
 	prev := s.byID[j.ID]
 	if prev != nil && isStaleNonTerminalUpdate(prev.Job, j) {
 		return prev, false
@@ -966,6 +1004,7 @@ func subStatusCount(c *domain.JobStatusCounts, status domain.JobStatus) {
 }
 
 func (s *Store) remove(id string) {
+	s.markJobDeleted(id)
 	delete(s.submittedBeforeSnap, id)
 	j := s.byID[id]
 	if j == nil {
@@ -1017,6 +1056,9 @@ func (s *Store) sortJobs() {
 }
 
 func (s *Store) applyDetail(id string, d client.DownloadDetail) {
+	if id != "" && s.isJobDeleted(id) {
+		return
+	}
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()
 	j := s.byID[id]

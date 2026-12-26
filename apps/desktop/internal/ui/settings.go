@@ -67,6 +67,7 @@ type settingsForm struct {
 	tested       string
 	testedChecks map[string][]mode.Check
 	testedSeq    map[string]uint64
+	inFlight     map[string]int
 	edit         fieldEdit
 	login        loginForm
 	order        orderDrag

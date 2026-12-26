@@ -64,9 +64,10 @@ const SnapshotLimit = 200
 func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 	retry := c.newRetry()
 	var cursor int64
-	// resumed is set once a stream ran since the snapshot; lastDelivered
-	// tracks whether the last stream delivered at least one event.
-	haveSnapshot, hadSnapshot, resumed, lastDelivered, cursorReset := false, false, false, false, false
+	// resumed is set once a stream ran since the snapshot; consecutiveEmptyEOF
+	// counts back-to-back HTTP 200 SSE closes with zero delivered events.
+	haveSnapshot, hadSnapshot, resumed, cursorReset := false, false, false, false
+	consecutiveEmptyEOF := 0
 	consecutive4xx := 0
 	state := func(s ConnState) {
 		if h.State != nil {
@@ -92,11 +93,14 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 			if head.EventCursor < cursor {
 				haveSnapshot = false
 				cursorReset = true
-			} else if !lastDelivered && head.EventCursor > cursor {
-				// Re-fetch a full snapshot if the previous stream ended without
-				// delivering events while newer events already landed on the
-				// backend (e.g. proxy dropping SSE streams with HTTP 200 EOF).
+				consecutiveEmptyEOF = 0
+			} else if consecutiveEmptyEOF >= 2 && head.EventCursor > cursor {
+				// Only after >= 2 consecutive HTTP-200 0-event EOFs while newer
+				// events landed on the backend (e.g. a proxy stripping SSE)
+				// fall back to a full snapshot; a single transient EOF still
+				// resumes from cursor so out-of-window deletions replay cleanly.
 				haveSnapshot = false
+				consecutiveEmptyEOF = 0
 			}
 		}
 		if !haveSnapshot {
@@ -116,7 +120,8 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 			if h.Snapshot != nil {
 				h.Snapshot(list)
 			}
-			cursor, haveSnapshot, hadSnapshot, resumed, lastDelivered, cursorReset = list.EventCursor, true, true, false, false, false
+			cursor, haveSnapshot, hadSnapshot, resumed, cursorReset = list.EventCursor, true, true, false, false
+			consecutiveEmptyEOF = 0
 		}
 		opened := time.Time{}
 		hadEvent := false
@@ -152,7 +157,13 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 			return
 		}
 		resumed = true
-		lastDelivered = hadEvent
+		if hadEvent {
+			consecutiveEmptyEOF = 0
+		} else if res.Status == http.StatusOK && !opened.IsZero() {
+			consecutiveEmptyEOF++
+		} else {
+			consecutiveEmptyEOF = 0
+		}
 		switch {
 		case res.Status >= 400 && res.Status < 500:
 			haveSnapshot = false

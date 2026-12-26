@@ -238,6 +238,10 @@ func (c *Client) WithTimeout(d time.Duration) *Client {
 // do sends one request and decodes a 2xx JSON body into out (when non-nil).
 // okStatus lists the statuses that count as success; empty means any 2xx.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any, okStatus ...int) error {
+	return c.doWithHeaders(ctx, method, path, query, nil, body, out, okStatus...)
+}
+
+func (c *Client) doWithHeaders(ctx context.Context, method, path string, query url.Values, headers http.Header, body, out any, okStatus ...int) error {
 	var reader io.Reader
 	var contentType string
 	if body != nil {
@@ -250,10 +254,14 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		reader = bytes.NewReader(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
 		contentType = "application/json"
 	}
-	return c.doRaw(ctx, method, path, query, contentType, reader, out, okStatus...)
+	return c.doRawWithHeaders(ctx, method, path, query, contentType, headers, reader, out, okStatus...)
 }
 
 func (c *Client) doRaw(ctx context.Context, method, path string, query url.Values, contentType string, body io.Reader, out any, okStatus ...int) error {
+	return c.doRawWithHeaders(ctx, method, path, query, contentType, nil, body, out, okStatus...)
+}
+
+func (c *Client) doRawWithHeaders(ctx context.Context, method, path string, query url.Values, contentType string, headers http.Header, body io.Reader, out any, okStatus ...int) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.url(path, query), body)
 	if err != nil {
 		return err
@@ -261,6 +269,11 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query url.Value
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	for k, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
 	}
 	resp, err := c.api.Do(req)
 	if err != nil {
@@ -502,6 +515,16 @@ func (c *Client) SetHooksEnabled(ctx context.Context, on bool) (Hooks, error) {
 func (c *Client) PutHook(ctx context.Context, name string, w HookWrite) (HookEntry, error) {
 	var e HookEntry
 	err := c.do(ctx, http.MethodPut, "/api/v1/hooks/"+url.PathEscape(name), nil, w, &e)
+	return e, err
+}
+
+// PutHookCreateOnly creates the webhook hook name only if it does not already
+// exist, sending If-None-Match: * so the server returns 409 hook_exists on
+// concurrent same-name creation instead of silently overwriting.
+func (c *Client) PutHookCreateOnly(ctx context.Context, name string, w HookWrite) (HookEntry, error) {
+	var e HookEntry
+	hdr := http.Header{"If-None-Match": []string{"*"}}
+	err := c.doWithHeaders(ctx, http.MethodPut, "/api/v1/hooks/"+url.PathEscape(name), nil, hdr, w, &e)
 	return e, err
 }
 
