@@ -489,6 +489,16 @@ func rgbaL1(a, b color.RGBA) float64 {
 	return (d(a.R, b.R) + d(a.G, b.G) + d(a.B, b.B)) / 3.0
 }
 
+// Exercise both font families and display scales without replaying the
+// full set of navigation paths or rendering extra GPU snapshots.
+var figureLayouts = []struct {
+	locale string
+	scale  float32
+}{
+	{"en", 1}, {"en", 2}, {"zh-Hans", 1}, {"zh-Hans", 2},
+	{"zh-Hant", 1}, {"zh-Hant", 2}, {"ja", 1}, {"ja", 2},
+}
+
 // TestAlbumFiguresSearchReadyLockstepFade verifies that when an album opened
 // from Apple Library resolves SearchReady at rest (after the opening cover
 // flight has settled), all four hero figures (RELEASED, GENRE, LENGTH, TRACKS)
@@ -499,12 +509,9 @@ func rgbaL1(a, b color.RGBA) float64 {
 //     trough, and 200ms fade-in, both in default YYYY mode and ReleaseDateFull.
 func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 	t.Parallel()
-	for _, fullDate := range []bool{false, true} {
-		name := "year-default"
-		if fullDate {
-			name = "full-date"
-		}
+	run := func(name, locale string, scale float32, fullDate bool) {
 		t.Run(name, func(t *testing.T) {
+			pixels := locale == "en" && scale == 1
 			t.Parallel()
 			ui.TakeTurn(t)
 			a, _ := newTestApp(remoteSettings())
@@ -527,7 +534,9 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 
 			tt := ui.NewTester(a.View, 1280, 800)
 			defer tt.Close()
-			tt.SetScale(1)
+			tt.SetScale(scale)
+			tt.SetLocale(locale)
+			defer tt.SetLocale("")
 			tt.SetDark(false)
 			tt.Frame()
 
@@ -574,7 +583,13 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 			if !okKicker {
 				t.Fatalf("missing hero kicker %q before SearchReady: %q", kicker, tt.Texts())
 			}
-			beforeImg := captureFrameForPixelCheck(t, tt)
+			capture := func() *image.RGBA {
+				if !pixels {
+					return nil
+				}
+				return captureFrameForPixelCheck(t, tt)
+			}
+			beforeImg := capture()
 
 			// Adding the smaller minutes unit must not push the bottom-aligned
 			// band upward, even while the previous dashes are still visible.
@@ -609,28 +624,28 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 			// Frame 1 (~17ms): old "—" barely started fading; new values must not have appeared.
 			tt.Frame()
 			checkBand()
-			f1Img := captureFrameForPixelCheck(t, tt)
+			f1Img := capture()
 
 			// Frame 4 (~67ms): inside the fade-out / 55ms enter-delay trough.
 			for range 3 {
 				tt.Frame()
 				checkBand()
 			}
-			f4Img := captureFrameForPixelCheck(t, tt)
+			f4Img := capture()
 
 			// Frame 8 (~133ms): mid fade-in; all four new values fade in together.
 			for range 4 {
 				tt.Frame()
 				checkBand()
 			}
-			f8Img := captureFrameForPixelCheck(t, tt)
+			f8Img := capture()
 
 			// Settle completely.
 			for range 10 {
 				tt.Advance(80 * time.Millisecond)
 				checkBand()
 			}
-			settledImg := captureFrameForPixelCheck(t, tt)
+			settledImg := capture()
 
 			wantRel := "2025"
 			if fullDate {
@@ -643,6 +658,9 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 				t.Fatalf("expected interactive RoleButton for %q after SearchReady, got ok=%v node=%+v", wantRel, ok, node)
 			}
 
+			if !pixels {
+				return
+			}
 			t.Run("pixels", func(t *testing.T) {
 				skipHeadlessPixelProbe(t)
 				// Separate incoming-only pixels (1 - alpha_in) from outgoing-only
@@ -760,4 +778,12 @@ func TestAlbumFiguresSearchReadyLockstepFade(t *testing.T) {
 			})
 		})
 	}
+	for _, layout := range figureLayouts {
+		name := fmt.Sprintf("%s/%gx", layout.locale, layout.scale)
+		if layout.locale == "en" && layout.scale == 1 {
+			name = "year-default"
+		}
+		run(name, layout.locale, layout.scale, false)
+	}
+	run("full-date", "en", 1, true)
 }
