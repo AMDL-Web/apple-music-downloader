@@ -91,17 +91,17 @@ func (s *Service) newOwnerHTTPClient() (*cdnhttp.EdgeTransport, *http.Client) {
 	hc := &http.Client{Timeout: 30 * time.Second}
 	if pt := browsernet.PlaylistRoundTripper(8); pt != nil {
 		hc.Transport = pt
-		hc.CheckRedirect = media.CheckPlaybackRedirect(true, true)
+		hc.CheckRedirect = media.CheckPlaybackRedirect(true)
 	} else if s.cfg.NewPlaybackTransport != nil {
 		edge = s.cfg.NewPlaybackTransport()
 		if edge != nil {
 			hc.Transport = edge
-			hc.CheckRedirect = media.CheckPlaybackRedirect(true, true)
+			hc.CheckRedirect = media.CheckPlaybackRedirect(true)
 		} else {
 			hc = media.NewDefaultPlaybackHTTPClient(30 * time.Second)
 		}
 	} else {
-		hc.CheckRedirect = media.CheckPlaybackRedirect(false, false)
+		hc.CheckRedirect = media.CheckPlaybackRedirect(false)
 	}
 	return edge, hc
 }

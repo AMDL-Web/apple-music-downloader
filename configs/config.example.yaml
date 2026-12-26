@@ -441,10 +441,10 @@ download:
   # source-damage warnings remain visible in all modes. Runtime key: applies immediately.
   alac_escape_repair: "end_only"
   # Opt-in external v2 challenge-response service for bit-exact lossless ALAC
-  # escape-frame repair. Requires check_integrity: true and an HTTPS endpoint
-  # in alac_repair_remote_url. When active, alac_escape_repair acts as the
-  # local fallback if the remote service does not return a verified match.
-  # Runtime keys: apply immediately.
+  # escape-frame repair. Requires check_integrity: true and an http:// or
+  # https:// endpoint in alac_repair_remote_url. When active, alac_escape_repair
+  # acts as the local fallback if the remote service does not return a verified
+  # match. Runtime keys: apply immediately.
   alac_repair_remote_enabled: false
   alac_repair_remote_url: "https://repair.amdl.dev"
   alac_repair_remote_token: ""

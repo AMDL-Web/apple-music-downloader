@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"amdl/internal/config"
-
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
@@ -24,16 +22,17 @@ const (
 	drmHTTPDialTimeout           = 30 * time.Second
 	drmHTTPTLSHandshakeTimeout   = 15 * time.Second
 	drmHTTPResponseHeaderTimeout = 30 * time.Second
-	drmHappyEyeballsDelay        = 300 * time.Millisecond
-	drmMinPerAddrDialBudget      = 2 * time.Second
 	maxDRMRedirects              = 5
 )
 
 // ErrUnsafeRemoteURL reports that a remote wrapper returned or redirected to a
-// disallowed URL (non-HTTP(S), private/loopback IP, or unsafe redirect).
+// disallowed URL (non-HTTP(S), non-Apple host, or unsafe redirect).
 var ErrUnsafeRemoteURL = amwrapper.ErrUnsafeRemoteURL
 
-type drmProxyAddrKey struct{}
+var (
+	drmIPv4Loopback = netip.MustParseAddr("127.0.0.1")
+	drmIPv6Loopback = netip.MustParseAddr("::1")
+)
 
 type drmGuardedTransport struct {
 	base *http.Transport
@@ -45,244 +44,22 @@ func (t *drmGuardedTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if req == nil || req.URL == nil {
 		return nil, fmt.Errorf("%w: missing request URL", ErrUnsafeRemoteURL)
 	}
-	if _, err := validatePublicDRMURL(req.URL.String()); err != nil {
+	if _, err := validateAppleDRMURL(req.URL.String(), false); err != nil {
 		return nil, err
-	}
-	if proxyURL, err := http.ProxyFromEnvironment(req); err != nil {
-		return nil, err
-	} else if proxyURL != nil {
-		if proxyAddr := normalizedDRMProxyHostPort(proxyURL); proxyAddr != "" {
-			req = req.WithContext(context.WithValue(req.Context(), drmProxyAddrKey{}, proxyAddr))
-		}
 	}
 	return t.base.RoundTrip(req)
 }
 
 var defaultDRMHTTPClient = newDefaultDRMHTTPClient()
 
-func newGuardedDRMDialContext(
-	timeout time.Duration,
-	fallbackDelay time.Duration,
-	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	if timeout <= 0 {
-		timeout = drmHTTPDialTimeout
-	}
-	if fallbackDelay <= 0 {
-		fallbackDelay = drmHappyEyeballsDelay
-	}
-	if lookupFn == nil {
-		lookupFn = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		}
-	}
-	if dialFn == nil {
-		d := &net.Dialer{
-			Timeout:   timeout,
-			KeepAlive: 30 * time.Second,
-		}
-		dialFn = d.DialContext
-	}
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if proxyAddr, ok := ctx.Value(drmProxyAddrKey{}).(string); ok && proxyAddr != "" && strings.EqualFold(addr, proxyAddr) {
-			return dialFn(ctx, network, addr)
-		}
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
-			if !isPublicDRMIP(ip) {
-				return nil, fmt.Errorf("%w: non-public IP %s", ErrUnsafeRemoteURL, ip.Unmap())
-			}
-			dialCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			return dialFn(dialCtx, network, net.JoinHostPort(ip.Unmap().String(), port))
-		}
-		canon := canonicalDRMHost(host)
-		if !isValidPublicDRMHostname(canon) {
-			return nil, fmt.Errorf("%w: disallowed host %q", ErrUnsafeRemoteURL, canon)
-		}
-		dialCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		ips, err := lookupFn(dialCtx, host)
-		if err != nil {
-			return nil, err
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("wrapper: no IP addresses resolved for %q", canon)
-		}
-		allowed := make([]netip.Addr, 0, len(ips))
-		for _, ip := range ips {
-			if !isPublicDRMIP(ip) {
-				return nil, fmt.Errorf("%w: %s resolved to non-public IP %s", ErrUnsafeRemoteURL, canon, ip.Unmap())
-			}
-			allowed = append(allowed, ip.Unmap())
-		}
-		return dialPublicDRMIPs(dialCtx, network, port, allowed, fallbackDelay, dialFn)
-	}
-}
-
-func dialPublicDRMIPs(
-	ctx context.Context,
-	network, port string,
-	addrs []netip.Addr,
-	fallbackDelay time.Duration,
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) (net.Conn, error) {
-	filtered := filterDRMIPsForNetwork(network, addrs)
-	if len(filtered) == 0 {
-		return nil, fmt.Errorf("wrapper: no suitable IP addresses for network %q", network)
-	}
-	primaryIsV6 := filtered[0].Is6()
-	var primaries, fallbacks []netip.Addr
-	for _, ip := range filtered {
-		if ip.Is6() == primaryIsV6 {
-			primaries = append(primaries, ip)
-		} else {
-			fallbacks = append(fallbacks, ip)
-		}
-	}
-	if len(fallbacks) == 0 || fallbackDelay <= 0 {
-		return dialDRMSerial(ctx, network, port, primaries, dialFn)
-	}
-
-	raceCtx, raceCancel := context.WithCancel(ctx)
-	defer raceCancel()
-	returned := make(chan struct{})
-	defer close(returned)
-
-	type dialResult struct {
-		conn    net.Conn
-		err     error
-		primary bool
-	}
-	results := make(chan dialResult)
-	primaryFailed := make(chan struct{})
-
-	startRacer := func(primary bool) {
-		var list []netip.Addr
-		if primary {
-			list = primaries
-		} else {
-			list = fallbacks
-		}
-		conn, err := dialDRMSerial(raceCtx, network, port, list, dialFn)
-		select {
-		case results <- dialResult{conn: conn, err: err, primary: primary}:
-		case <-returned:
-			if conn != nil {
-				_ = conn.Close()
-			}
-		}
-	}
-
-	go startRacer(true)
-	go func() {
-		timer := time.NewTimer(fallbackDelay)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-primaryFailed:
-		case <-raceCtx.Done():
-			select {
-			case results <- dialResult{err: raceCtx.Err(), primary: false}:
-			case <-returned:
-			}
-			return
-		}
-		startRacer(false)
-	}()
-
-	var primaryErr, fallbackErr error
-	for range 2 {
-		res := <-results
-		if res.err == nil {
-			raceCancel()
-			return res.conn, nil
-		}
-		if res.primary {
-			primaryErr = res.err
-			close(primaryFailed)
-		} else {
-			fallbackErr = res.err
-		}
-	}
-	if primaryErr != nil {
-		return nil, primaryErr
-	}
-	return nil, fallbackErr
-}
-
-func filterDRMIPsForNetwork(network string, addrs []netip.Addr) []netip.Addr {
-	out := make([]netip.Addr, 0, len(addrs))
-	for _, ip := range addrs {
-		ip = ip.Unmap()
-		switch network {
-		case "tcp4":
-			if !ip.Is4() {
-				continue
-			}
-		case "tcp6":
-			if !ip.Is6() {
-				continue
-			}
-		}
-		out = append(out, ip)
-	}
-	return out
-}
-
-func dialDRMSerial(
-	ctx context.Context,
-	network, port string,
-	addrs []netip.Addr,
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) (net.Conn, error) {
-	var lastErr error
-	for i, ip := range addrs {
-		if err := ctx.Err(); err != nil {
-			if lastErr != nil {
-				return nil, lastErr
-			}
-			return nil, err
-		}
-		attemptCtx := ctx
-		var cancel context.CancelFunc
-		if dl, ok := ctx.Deadline(); ok && len(addrs)-i > 1 {
-			rem := time.Until(dl)
-			if rem <= 0 {
-				if lastErr != nil {
-					return nil, lastErr
-				}
-				return nil, context.DeadlineExceeded
-			}
-			share := rem / time.Duration(len(addrs)-i)
-			if share < drmMinPerAddrDialBudget {
-				share = min(rem, drmMinPerAddrDialBudget)
-			}
-			attemptCtx, cancel = context.WithTimeout(ctx, share)
-		}
-		conn, err := dialFn(attemptCtx, network, net.JoinHostPort(ip.String(), port))
-		if cancel != nil {
-			cancel()
-		}
-		if err == nil {
-			return conn, nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
-}
-
 func newDefaultDRMHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   drmHTTPDialTimeout,
+		KeepAlive: 30 * time.Second,
+	}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           newGuardedDRMDialContext(drmHTTPDialTimeout, drmHappyEyeballsDelay, nil, nil),
+		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   8,
@@ -297,67 +74,24 @@ func newDefaultDRMHTTPClient() *http.Client {
 	}
 }
 
-func normalizedDRMProxyHostPort(u *url.URL) string {
-	if u == nil || u.Hostname() == "" {
-		return ""
-	}
-	port := u.Port()
-	if port == "" {
-		switch strings.ToLower(u.Scheme) {
-		case "https":
-			port = "443"
-		case "socks5", "socks5h":
-			port = "1080"
-		default:
-			port = "80"
-		}
-	}
-	return net.JoinHostPort(u.Hostname(), port)
-}
-
 func canonicalDRMHost(host string) string {
-	return strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), ".")
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 }
 
-func isPublicDRMIP(addr netip.Addr) bool {
-	if !config.IsPublicGlobalIP(addr) {
+func isExplicitLoopbackDRMHost(rawHost string) bool {
+	h := strings.ToLower(strings.TrimSpace(rawHost))
+	if h == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	if err != nil || !addr.IsValid() || addr.Zone() != "" || addr.Is4In6() {
 		return false
 	}
-	u := addr.Unmap()
-	if u.Is6() {
-		b := u.As16()
-		// Reject IPv6 transition/translation prefixes (Teredo 2001::/32,
-		// 6to4 2002::/16, SIIT ::ffff:0:0:0/96, local NAT64 64:ff9b:1::/48).
-		if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00 {
-			return false
-		}
-		if b[0] == 0x20 && b[1] == 0x02 {
-			return false
-		}
-		if b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
-			b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
-			b[8] == 0xff && b[9] == 0xff && b[10] == 0 && b[11] == 0 {
-			return false
-		}
-		if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1 {
-			return false
-		}
-	}
-	return true
+	return addr == drmIPv4Loopback || addr == drmIPv6Loopback
 }
 
 func isValidPublicDRMHostname(host string) bool {
 	if host == "" || len(host) > 253 || !strings.Contains(host, ".") {
-		return false
-	}
-	if host == "localhost" ||
-		host == "metadata.goog" ||
-		strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") ||
-		strings.HasSuffix(host, ".localdomain") ||
-		strings.HasSuffix(host, ".internal") ||
-		strings.HasSuffix(host, ".home.arpa") ||
-		strings.HasSuffix(host, ".metadata.goog") {
 		return false
 	}
 	labels := strings.Split(host, ".")
@@ -398,6 +132,8 @@ func isAppleDRMCDNHost(host string) bool {
 		".aaplimg.com",
 		".akamaized.net",
 		".akadns.net",
+		".icloud.com",
+		".shazam.com",
 	} {
 		if len(h) > len(suffix) && strings.HasSuffix(h, suffix) {
 			return true
@@ -434,19 +170,17 @@ func validateDRMURLSyntax(rawURL string) (*url.URL, error) {
 	return u, nil
 }
 
-func validatePublicDRMURL(rawURL string) (*url.URL, error) {
+func validateAppleDRMURL(rawURL string, allowLoopback bool) (*url.URL, error) {
 	u, err := validateDRMURLSyntax(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	host := canonicalDRMHost(u.Hostname())
-	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
-		if !isPublicDRMIP(ip) {
-			return nil, fmt.Errorf("%w: non-public IP %s", ErrUnsafeRemoteURL, ip.Unmap())
-		}
+	rawHost := u.Hostname()
+	if allowLoopback && isExplicitLoopbackDRMHost(rawHost) {
 		return u, nil
 	}
-	if !isValidPublicDRMHostname(host) {
+	host := canonicalDRMHost(rawHost)
+	if !isAppleDRMCDNHost(host) {
 		return nil, fmt.Errorf("%w: disallowed host %q", ErrUnsafeRemoteURL, host)
 	}
 	return u, nil
@@ -485,7 +219,7 @@ func checkDRMRedirect(req *http.Request, via []*http.Request) error {
 	if req == nil || req.URL == nil {
 		return fmt.Errorf("%w: missing redirect URL", ErrUnsafeRemoteURL)
 	}
-	if _, err := validatePublicDRMURL(req.URL.String()); err != nil {
+	if _, err := validateAppleDRMURL(req.URL.String(), false); err != nil {
 		return err
 	}
 	if len(via) == 0 || via[len(via)-1] == nil || via[len(via)-1].URL == nil {
@@ -517,6 +251,35 @@ func checkDRMRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+// AllowsLoopbackRemoteURLs reports whether the active remote wrapper targets a
+// loopback host (localhost, 127.0.0.1, ::1), matching amcore-hiro-go/wrapper's
+// loopback exception for local/dev wrappers.
+func (c *Client) AllowsLoopbackRemoteURLs() bool {
+	if c == nil {
+		return false
+	}
+	c.remoteMu.RLock()
+	active := c.remote != nil && c.remoteCfg.Enabled && strings.TrimSpace(c.remoteCfg.Address) != ""
+	addr := strings.TrimSpace(c.remoteCfg.Address)
+	c.remoteMu.RUnlock()
+	if !active {
+		return false
+	}
+	if !strings.Contains(addr, "://") {
+		addr = "http://" + addr
+	}
+	u, err := url.Parse(addr)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsValid() && ip.Zone() == "" && ip.Unmap().IsLoopback()
+}
+
 func (c *Client) enforcesPublicRemoteURLs() bool {
 	if c == nil || c.httpClient == nil || c.httpClient == http.DefaultClient {
 		return true
@@ -533,9 +296,12 @@ func (c *Client) enforcesPublicRemoteURLs() bool {
 }
 
 func (c *Client) validateRemoteWebPlaybackVideo(vid ampapi.WebPlaybackVideo) error {
+	allowLoopback := c.AllowsLoopbackRemoteURLs()
 	check := validateDRMURLSyntax
 	if c.enforcesPublicRemoteURLs() {
-		check = validatePublicDRMURL
+		check = func(raw string) (*url.URL, error) {
+			return validateAppleDRMURL(raw, allowLoopback)
+		}
 	}
 	if _, err := check(vid.HLSPlaylistURL); err != nil {
 		return fmt.Errorf("remote webPlayback m3u8: %w", err)

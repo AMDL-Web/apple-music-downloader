@@ -48,8 +48,8 @@ func (d *Downloader) NewPlaybackTransport() *cdnhttp.EdgeTransport {
 // CheckPlaybackRedirect returns the same HTTP redirect policy enforced by
 // download clients (max hops, no HTTPS->HTTP downgrades, same-origin or Apple
 // CDN cross-host only, and cross-origin sensitive header stripping).
-func CheckPlaybackRedirect(requirePublic, dialGuarded bool) func(req *http.Request, via []*http.Request) error {
-	return checkMediaRedirect(requirePublic, dialGuarded)
+func CheckPlaybackRedirect(requireAppleHost bool) func(req *http.Request, via []*http.Request) error {
+	return checkMediaRedirect(requireAppleHost)
 }
 
 // NewPlaybackHTTPClient builds a bounded playback *http.Client that enforces
@@ -65,12 +65,12 @@ func (d *Downloader) NewPlaybackHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:       timeout,
 		Transport:     newGuardedMediaTransport(d.cfg.Download.MaxParallelDownloads, cdnIP),
-		CheckRedirect: checkMediaRedirect(true, true),
+		CheckRedirect: checkMediaRedirect(true),
 	}
 }
 
 // NewDefaultPlaybackHTTPClient returns a bounded playback *http.Client using
-// the guarded DNS-pinned media transport and download redirect policy.
+// the guarded media transport and download redirect policy.
 func NewDefaultPlaybackHTTPClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = playlistRequestTimeout
@@ -78,8 +78,32 @@ func NewDefaultPlaybackHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:       timeout,
 		Transport:     newGuardedMediaTransport(16, nil),
-		CheckRedirect: checkMediaRedirect(true, true),
+		CheckRedirect: checkMediaRedirect(true),
 	}
+}
+
+type loopbackRemoteURLProvider interface {
+	AllowsLoopbackRemoteURLs() bool
+}
+
+func (d *Downloader) allowsLoopbackMediaURLs() bool {
+	if d == nil {
+		return false
+	}
+	if p, ok := d.wrapper.(loopbackRemoteURLProvider); ok && p.AllowsLoopbackRemoteURLs() {
+		return true
+	}
+	if p, ok := d.drmLive.(loopbackRemoteURLProvider); ok && p.AllowsLoopbackRemoteURLs() {
+		return true
+	}
+	return false
+}
+
+func (d *Downloader) mediaURLContext(ctx context.Context) context.Context {
+	if d.allowsLoopbackMediaURLs() {
+		return withAllowLoopbackMedia(ctx)
+	}
+	return ctx
 }
 
 func (d *Downloader) audioPlaylistClient() *http.Client {
@@ -90,7 +114,8 @@ func (d *Downloader) audioPlaylistClient() *http.Client {
 }
 
 func (d *Downloader) fetchAudioPlaylistText(ctx context.Context, rawURL string) (string, error) {
-	if err := validateMediaURLForClient(rawURL, d.http); err != nil {
+	ctx = d.mediaURLContext(ctx)
+	if err := validateMediaURLForClientWithLoopback(rawURL, d.http, d.allowsLoopbackMediaURLs()); err != nil {
 		return "", err
 	}
 	if d.routes == nil || d.cfg.Simulate.Enabled {

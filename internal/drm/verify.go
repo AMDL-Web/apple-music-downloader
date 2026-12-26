@@ -2,7 +2,6 @@ package drm
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -149,7 +148,8 @@ func (s *Store) probeCredentialLive(ctx context.Context, live ProbeProvider, par
 		if strings.TrimSpace(vid.HLSPlaylistURL) == "" {
 			return local
 		}
-		master, err := fetchMasterPlaylist(ctx, live.HTTPClient(), vid.HLSPlaylistURL)
+		fetchCtx := playlistFetchContext(ctx, live)
+		master, err := fetchMasterPlaylist(fetchCtx, live.HTTPClient(), vid.HLSPlaylistURL)
 		if err != nil {
 			if errors.Is(err, errPlaylistGone) {
 				return local
@@ -256,7 +256,7 @@ func pickProbeVariant(variants []hls.VideoVariant, kind Kind, want4K bool) (hls.
 }
 
 func probeVariantLicense(ctx context.Context, live LiveProvider, adamID string, variant hls.VideoVariant, parsed *parsedCredential) verifyOutcome {
-	pl, err := fetchMediaPlaylist(ctx, live.HTTPClient(), variant.URI)
+	pl, err := fetchMediaPlaylist(playlistFetchContext(ctx, live), live.HTTPClient(), variant.URI)
 	if errors.Is(err, errPlaylistGone) {
 		return verifyOutcome{incomplete: true}
 	}
@@ -393,12 +393,10 @@ var (
 )
 
 const (
-	maxPlaylistRedirects       = 5
-	verifyHTTPTimeout          = 30 * time.Second
-	verifyDialTimeout          = 15 * time.Second
-	verifyTLSHandshakeLimit    = 15 * time.Second
-	verifyHappyEyeballsDelay   = 300 * time.Millisecond
-	verifyMinPerAddrDialBudget = 2 * time.Second
+	maxPlaylistRedirects    = 5
+	verifyHTTPTimeout       = 30 * time.Second
+	verifyDialTimeout       = 15 * time.Second
+	verifyTLSHandshakeLimit = 15 * time.Second
 )
 
 type unsafePlaylistURLError struct {
@@ -416,18 +414,42 @@ type ssrfGuardedTransport interface {
 	SSRFGuarded() bool
 }
 
-type verifyProxyAddrKey struct{}
+type loopbackURLAllowProvider interface {
+	AllowsLoopbackRemoteURLs() bool
+}
+
+type allowLoopbackPlaylistKey struct{}
+
+func withAllowLoopbackPlaylist(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, allowLoopbackPlaylistKey{}, true)
+}
+
+func allowsLoopbackPlaylist(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	allow, _ := ctx.Value(allowLoopbackPlaylistKey{}).(bool)
+	return allow
+}
+
+func playlistFetchContext(ctx context.Context, live LiveProvider) context.Context {
+	if p, ok := live.(loopbackURLAllowProvider); ok && p.AllowsLoopbackRemoteURLs() {
+		return withAllowLoopbackPlaylist(ctx)
+	}
+	return ctx
+}
 
 var (
 	defaultVerifyHTTPClient = newGuardedVerifyHTTPClient()
-	resolvePlaylistIPs      = func(ctx context.Context, host string) ([]netip.Addr, error) {
-		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	}
+	ipv4LoopbackAddr        = netip.MustParseAddr("127.0.0.1")
+	ipv6LoopbackAddr        = netip.MustParseAddr("::1")
 )
 
 type verifyGuardedTransport struct {
-	base     http.RoundTripper
-	proxyURL func() string
+	base http.RoundTripper
 }
 
 func (t *verifyGuardedTransport) SSRFGuarded() bool { return true }
@@ -442,313 +464,47 @@ func (t *verifyGuardedTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if req == nil || req.URL == nil {
 		return nil, unsafePlaylistURLError{reason: "missing request URL"}
 	}
-	if _, err := validatePublicPlaylistURL(req.URL.String()); err != nil {
+	if _, err := validateApplePlaylistURL(req.URL.String(), allowsLoopbackPlaylist(req.Context())); err != nil {
 		return nil, err
 	}
-	var (
-		proxyU *url.URL
-		err    error
-	)
-	if t.proxyURL != nil {
-		if raw := t.proxyURL(); raw != "" {
-			proxyU, err = cdnhttp.ParseProxyURL(raw)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	if proxyU == nil {
-		proxyU, err = http.ProxyFromEnvironment(req)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if proxyU != nil {
-		if proxyAddr := normalizedProxyHostPort(proxyU); proxyAddr != "" {
-			req = req.WithContext(context.WithValue(req.Context(), verifyProxyAddrKey{}, proxyAddr))
-		}
-	}
 	return t.base.RoundTrip(req)
-}
-
-func newGuardedPlaylistDialContext(
-	timeout time.Duration,
-	fallbackDelay time.Duration,
-	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	if timeout <= 0 {
-		timeout = verifyDialTimeout
-	}
-	if fallbackDelay <= 0 {
-		fallbackDelay = verifyHappyEyeballsDelay
-	}
-	if lookupFn == nil {
-		lookupFn = resolvePlaylistIPs
-	}
-	if dialFn == nil {
-		d := &net.Dialer{
-			Timeout:   timeout,
-			KeepAlive: 30 * time.Second,
-		}
-		dialFn = d.DialContext
-	}
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if proxyAddr, ok := ctx.Value(verifyProxyAddrKey{}).(string); ok && proxyAddr != "" && strings.EqualFold(addr, proxyAddr) {
-			return dialFn(ctx, network, addr)
-		}
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
-			if !isPublicGlobalIP(ip) {
-				return nil, unsafePlaylistURLError{reason: fmt.Sprintf("non-public IP %s", ip.Unmap())}
-			}
-			dialCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			return dialFn(dialCtx, network, net.JoinHostPort(ip.Unmap().String(), port))
-		}
-		canon := canonicalPlaylistHost(host)
-		if !isValidPublicPlaylistHostname(canon) {
-			return nil, unsafePlaylistURLError{reason: fmt.Sprintf("disallowed host %q", canon)}
-		}
-		dialCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		ips, err := lookupFn(dialCtx, host)
-		if err != nil {
-			return nil, err
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("drm: no IP addresses resolved for %q", canon)
-		}
-		allowed := make([]netip.Addr, 0, len(ips))
-		for _, ip := range ips {
-			if !isPublicGlobalIP(ip) {
-				return nil, unsafePlaylistURLError{reason: fmt.Sprintf("%s resolved to non-public IP %s", canon, ip.Unmap())}
-			}
-			allowed = append(allowed, ip.Unmap())
-		}
-		return dialPublicPlaylistIPs(dialCtx, network, port, allowed, fallbackDelay, dialFn)
-	}
-}
-
-func dialPublicPlaylistIPs(
-	ctx context.Context,
-	network, port string,
-	addrs []netip.Addr,
-	fallbackDelay time.Duration,
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) (net.Conn, error) {
-	filtered := filterPlaylistIPsForNetwork(network, addrs)
-	if len(filtered) == 0 {
-		return nil, fmt.Errorf("drm: no suitable IP addresses for network %q", network)
-	}
-	primaryIsV6 := filtered[0].Is6()
-	var primaries, fallbacks []netip.Addr
-	for _, ip := range filtered {
-		if ip.Is6() == primaryIsV6 {
-			primaries = append(primaries, ip)
-		} else {
-			fallbacks = append(fallbacks, ip)
-		}
-	}
-	if len(fallbacks) == 0 || fallbackDelay <= 0 {
-		return dialPlaylistSerial(ctx, network, port, primaries, dialFn)
-	}
-
-	raceCtx, raceCancel := context.WithCancel(ctx)
-	defer raceCancel()
-	returned := make(chan struct{})
-	defer close(returned)
-
-	type dialResult struct {
-		conn    net.Conn
-		err     error
-		primary bool
-	}
-	results := make(chan dialResult)
-	primaryFailed := make(chan struct{})
-
-	startRacer := func(primary bool) {
-		var list []netip.Addr
-		if primary {
-			list = primaries
-		} else {
-			list = fallbacks
-		}
-		conn, err := dialPlaylistSerial(raceCtx, network, port, list, dialFn)
-		select {
-		case results <- dialResult{conn: conn, err: err, primary: primary}:
-		case <-returned:
-			if conn != nil {
-				_ = conn.Close()
-			}
-		}
-	}
-
-	go startRacer(true)
-	go func() {
-		timer := time.NewTimer(fallbackDelay)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-primaryFailed:
-		case <-raceCtx.Done():
-			select {
-			case results <- dialResult{err: raceCtx.Err(), primary: false}:
-			case <-returned:
-			}
-			return
-		}
-		startRacer(false)
-	}()
-
-	var primaryErr, fallbackErr error
-	for range 2 {
-		res := <-results
-		if res.err == nil {
-			raceCancel()
-			return res.conn, nil
-		}
-		if res.primary {
-			primaryErr = res.err
-			close(primaryFailed)
-		} else {
-			fallbackErr = res.err
-		}
-	}
-	if primaryErr != nil {
-		return nil, primaryErr
-	}
-	return nil, fallbackErr
-}
-
-func filterPlaylistIPsForNetwork(network string, addrs []netip.Addr) []netip.Addr {
-	out := make([]netip.Addr, 0, len(addrs))
-	for _, ip := range addrs {
-		ip = ip.Unmap()
-		switch network {
-		case "tcp4":
-			if !ip.Is4() {
-				continue
-			}
-		case "tcp6":
-			if !ip.Is6() {
-				continue
-			}
-		}
-		out = append(out, ip)
-	}
-	return out
-}
-
-func dialPlaylistSerial(
-	ctx context.Context,
-	network, port string,
-	addrs []netip.Addr,
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) (net.Conn, error) {
-	var lastErr error
-	for i, ip := range addrs {
-		if err := ctx.Err(); err != nil {
-			if lastErr != nil {
-				return nil, lastErr
-			}
-			return nil, err
-		}
-		attemptCtx := ctx
-		var cancel context.CancelFunc
-		if dl, ok := ctx.Deadline(); ok && len(addrs)-i > 1 {
-			rem := time.Until(dl)
-			if rem <= 0 {
-				if lastErr != nil {
-					return nil, lastErr
-				}
-				return nil, context.DeadlineExceeded
-			}
-			share := rem / time.Duration(len(addrs)-i)
-			if share < verifyMinPerAddrDialBudget {
-				share = min(rem, verifyMinPerAddrDialBudget)
-			}
-			attemptCtx, cancel = context.WithTimeout(ctx, share)
-		}
-		conn, err := dialFn(attemptCtx, network, net.JoinHostPort(ip.String(), port))
-		if cancel != nil {
-			cancel()
-		}
-		if err == nil {
-			return conn, nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
 }
 
 // NewGuardedProxyHTTPClient constructs a production *http.Client backed by
 // cdnhttp.ProxyTransport that dynamically follows proxyURL (falling back to
 // http.ProxyFromEnvironment when empty), retains scoped Apple GSA Root CAs,
-// and enforces DNS-pinned public-IP Happy Eyeballs dialing and redirect guards
-// at actual dial time. When baseTransport is non-nil (for example on js/wasm
-// Wisp transports), it is cloned as the underlying proxy transport base.
+// and enforces Apple host allowlist and redirect safety at the URL layer
+// without blocking DNS-resolved Fake-IP, TUN, or local proxy routes at dial time.
+// When baseTransport is non-nil (for example on js/wasm Wisp transports), it is
+// cloned as the underlying proxy transport base.
 func NewGuardedProxyHTTPClient(maxParallel int, proxyURL func() string, baseTransport *http.Transport) *http.Client {
-	return newGuardedProxyHTTPClientWith(maxParallel, proxyURL, baseTransport, verifyDialTimeout, verifyHappyEyeballsDelay, nil, nil)
-}
-
-func newGuardedProxyHTTPClientWith(
-	maxParallel int,
-	proxyURL func() string,
-	baseTransport *http.Transport,
-	dialTimeout time.Duration,
-	fallbackDelay time.Duration,
-	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) *http.Client {
 	if maxParallel <= 0 {
 		maxParallel = 1
 	}
-	if dialTimeout <= 0 {
-		dialTimeout = verifyDialTimeout
-	}
-	var base *http.Transport
-	if baseTransport != nil {
-		base = baseTransport.Clone()
-	} else {
-		base = &http.Transport{
-			DialContext:           newGuardedPlaylistDialContext(dialTimeout, fallbackDelay, lookupFn, dialFn),
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          max(64, maxParallel*4),
-			MaxIdleConnsPerHost:   max(16, maxParallel*2),
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   verifyTLSHandshakeLimit,
-			ResponseHeaderTimeout: verifyHTTPTimeout,
-			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		}
-	}
 	pt := cdnhttp.NewProxyTransport(proxyURL, cdnhttp.ProxyOptions{
 		MaxParallel:           maxParallel,
-		DialTimeout:           dialTimeout,
+		DialTimeout:           verifyDialTimeout,
 		TLSHandshakeTimeout:   verifyTLSHandshakeLimit,
 		ResponseHeaderTimeout: verifyHTTPTimeout,
-		BaseTransport:         base,
+		BaseTransport:         baseTransport,
 	})
 	return &http.Client{
 		Timeout: verifyHTTPTimeout,
 		Transport: &verifyGuardedTransport{
-			base:     pt,
-			proxyURL: proxyURL,
+			base: pt,
 		},
-		CheckRedirect: checkPlaylistRedirect(true, true),
+		CheckRedirect: checkPlaylistRedirect(true),
 	}
 }
 
 func newGuardedVerifyHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   verifyDialTimeout,
+		KeepAlive: 30 * time.Second,
+	}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           newGuardedPlaylistDialContext(verifyDialTimeout, verifyHappyEyeballsDelay, nil, nil),
+		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   4,
@@ -759,100 +515,28 @@ func newGuardedVerifyHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout:       verifyHTTPTimeout,
 		Transport:     &verifyGuardedTransport{base: tr},
-		CheckRedirect: checkPlaylistRedirect(true, true),
+		CheckRedirect: checkPlaylistRedirect(true),
 	}
-}
-
-func normalizedProxyHostPort(u *url.URL) string {
-	if u == nil || u.Hostname() == "" {
-		return ""
-	}
-	port := u.Port()
-	if port == "" {
-		switch strings.ToLower(u.Scheme) {
-		case "https":
-			port = "443"
-		case "socks5", "socks5h":
-			port = "1080"
-		default:
-			port = "80"
-		}
-	}
-	return net.JoinHostPort(u.Hostname(), port)
-}
-
-// isPublicGlobalIP mirrors internal/config.IsPublicGlobalIP so internal/drm
-// remains a leaf package with no internal/* imports.
-func isPublicGlobalIP(addr netip.Addr) bool {
-	if !addr.IsValid() || addr.Zone() != "" {
-		return false
-	}
-	addr = addr.Unmap()
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() ||
-		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
-		addr.IsInterfaceLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-		return false
-	}
-	if addr.Is4() {
-		b := addr.As4()
-		if b[0] == 0 || b[0] >= 240 {
-			return false
-		}
-		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
-			return false
-		}
-		if b[0] == 192 && b[1] == 0 && b[2] == 2 {
-			return false
-		}
-		if b[0] == 198 && (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100)) {
-			return false
-		}
-		if b[0] == 203 && b[1] == 0 && b[2] == 113 {
-			return false
-		}
-	} else if addr.Is6() {
-		b := addr.As16()
-		// Reject NAT64 (64:ff9b::/96, 64:ff9b:1::/48), SIIT (::ffff:0:0:0/96),
-		// Teredo (2001::/32), 6to4 (2002::/16), and documentation (2001:db8::/32).
-		if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b &&
-			((b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0) ||
-				(b[4] == 0 && b[5] == 1)) {
-			return false
-		}
-		if b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
-			b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
-			b[8] == 0xff && b[9] == 0xff && b[10] == 0 && b[11] == 0 {
-			return false
-		}
-		if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00 {
-			return false
-		}
-		if b[0] == 0x20 && b[1] == 0x02 {
-			return false
-		}
-		if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8 {
-			return false
-		}
-	}
-	return true
 }
 
 func canonicalPlaylistHost(host string) string {
-	return strings.TrimRight(strings.ToLower(strings.TrimSpace(host)), ".")
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
+func isExplicitLoopbackPlaylistHost(rawHost string) bool {
+	h := strings.ToLower(strings.TrimSpace(rawHost))
+	if h == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	if err != nil || !addr.IsValid() || addr.Zone() != "" || addr.Is4In6() {
+		return false
+	}
+	return addr == ipv4LoopbackAddr || addr == ipv6LoopbackAddr
 }
 
 func isValidPublicPlaylistHostname(host string) bool {
 	if host == "" || len(host) > 253 || !strings.Contains(host, ".") {
-		return false
-	}
-	if host == "localhost" ||
-		host == "metadata.goog" ||
-		strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") ||
-		strings.HasSuffix(host, ".localdomain") ||
-		strings.HasSuffix(host, ".internal") ||
-		strings.HasSuffix(host, ".home.arpa") ||
-		strings.HasSuffix(host, ".metadata.goog") {
 		return false
 	}
 	labels := strings.Split(host, ".")
@@ -893,6 +577,8 @@ func isApplePlaylistCDNHost(host string) bool {
 		".aaplimg.com",
 		".akamaized.net",
 		".akadns.net",
+		".icloud.com",
+		".shazam.com",
 	} {
 		if len(h) > len(suffix) && strings.HasSuffix(h, suffix) {
 			return true
@@ -929,19 +615,17 @@ func validatePlaylistURLSyntax(rawURL string) (*url.URL, error) {
 	return u, nil
 }
 
-func validatePublicPlaylistURL(rawURL string) (*url.URL, error) {
+func validateApplePlaylistURL(rawURL string, allowLoopback bool) (*url.URL, error) {
 	u, err := validatePlaylistURLSyntax(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	host := canonicalPlaylistHost(u.Hostname())
-	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
-		if !isPublicGlobalIP(ip) {
-			return nil, unsafePlaylistURLError{reason: fmt.Sprintf("non-public IP %s", ip.Unmap())}
-		}
+	rawHost := u.Hostname()
+	if allowLoopback && isExplicitLoopbackPlaylistHost(rawHost) {
 		return u, nil
 	}
-	if !isValidPublicPlaylistHostname(host) {
+	host := canonicalPlaylistHost(rawHost)
+	if !isApplePlaylistCDNHost(host) {
 		return nil, unsafePlaylistURLError{reason: fmt.Sprintf("disallowed host %q", host)}
 	}
 	return u, nil
@@ -986,7 +670,7 @@ func stripPlaylistRedirectHeaders(req *http.Request) {
 	}
 }
 
-func checkPlaylistRedirect(requirePublic, dialGuarded bool) func(req *http.Request, via []*http.Request) error {
+func checkPlaylistRedirect(requireAppleHost bool) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxPlaylistRedirects {
 			return unsafePlaylistURLError{reason: "too many redirects"}
@@ -994,14 +678,10 @@ func checkPlaylistRedirect(requirePublic, dialGuarded bool) func(req *http.Reque
 		if req == nil || req.URL == nil {
 			return unsafePlaylistURLError{reason: "missing redirect URL"}
 		}
-		if requirePublic {
-			if _, err := validatePublicPlaylistURL(req.URL.String()); err != nil {
+		allowLoopback := allowsLoopbackPlaylist(req.Context())
+		if requireAppleHost {
+			if _, err := validateApplePlaylistURL(req.URL.String(), allowLoopback); err != nil {
 				return err
-			}
-			if !dialGuarded {
-				if err := precheckDirectPlaylistDNS(req.Context(), req); err != nil {
-					return err
-				}
 			}
 		} else {
 			if _, err := validatePlaylistURLSyntax(req.URL.String()); err != nil {
@@ -1020,7 +700,7 @@ func checkPlaylistRedirect(requirePublic, dialGuarded bool) func(req *http.Reque
 			if !isApplePlaylistCDNHost(prev.Hostname()) || !isApplePlaylistCDNHost(req.URL.Hostname()) || !isStandardPlaylistPort(req.URL) {
 				return unsafePlaylistURLError{reason: fmt.Sprintf("cross-host redirect from %s to %s blocked", prev.Host, req.URL.Host)}
 			}
-			if _, err := validatePublicPlaylistURL(req.URL.String()); err != nil {
+			if _, err := validateApplePlaylistURL(req.URL.String(), false); err != nil {
 				return err
 			}
 		}
@@ -1033,62 +713,21 @@ func checkPlaylistRedirect(requirePublic, dialGuarded bool) func(req *http.Reque
 	}
 }
 
-func precheckDirectPlaylistDNS(ctx context.Context, req *http.Request) error {
-	return precheckDirectPlaylistDNSWith(ctx, req, http.ProxyFromEnvironment, resolvePlaylistIPs)
-}
-
-func precheckDirectPlaylistDNSWith(
-	ctx context.Context,
-	req *http.Request,
-	proxyFn func(*http.Request) (*url.URL, error),
-	lookupFn func(ctx context.Context, host string) ([]netip.Addr, error),
-) error {
-	if req == nil || req.URL == nil {
-		return nil
-	}
-	host := canonicalPlaylistHost(req.URL.Hostname())
-	if _, parseErr := netip.ParseAddr(host); parseErr == nil {
-		return nil
-	}
-	if proxyFn != nil {
-		proxyURL, perr := proxyFn(req)
-		if perr != nil {
-			return perr
-		}
-		if proxyURL != nil {
-			return nil
-		}
-	}
-	ips, derr := lookupFn(ctx, host)
-	if derr != nil {
-		return derr
-	}
-	if len(ips) == 0 {
-		return fmt.Errorf("drm: no IP addresses resolved for %q", host)
-	}
-	for _, ip := range ips {
-		if !isPublicGlobalIP(ip) {
-			return unsafePlaylistURLError{reason: fmt.Sprintf("%s resolved to non-public IP %s", host, ip.Unmap())}
-		}
-	}
-	return nil
-}
-
-func isGuardedPlaylistClient(hc *http.Client) (guarded bool, dialGuarded bool) {
+func isGuardedPlaylistClient(hc *http.Client) bool {
 	if hc == nil || hc == http.DefaultClient {
-		return true, true
+		return true
 	}
 	if hc.Transport == nil {
-		return false, false
+		return false
 	}
 	if g, ok := hc.Transport.(ssrfGuardedTransport); ok && g.SSRFGuarded() {
-		return true, true
+		return true
 	}
 	switch hc.Transport.(type) {
 	case *cdnhttp.ProxyTransport, *cdnhttp.EdgeTransport:
-		return true, false
+		return true
 	default:
-		return false, false
+		return false
 	}
 }
 
@@ -1096,13 +735,13 @@ func fetchPlaylistText(ctx context.Context, hc *http.Client, rawURL string) (str
 	if hc == nil || hc == http.DefaultClient {
 		hc = defaultVerifyHTTPClient
 	}
-	requirePublic, dialGuarded := isGuardedPlaylistClient(hc)
+	requireAppleHost := isGuardedPlaylistClient(hc)
 	var (
 		parsed *url.URL
 		err    error
 	)
-	if requirePublic {
-		parsed, err = validatePublicPlaylistURL(rawURL)
+	if requireAppleHost {
+		parsed, err = validateApplePlaylistURL(rawURL, allowsLoopbackPlaylist(ctx))
 	} else {
 		parsed, err = validatePlaylistURLSyntax(rawURL)
 	}
@@ -1113,17 +752,9 @@ func fetchPlaylistText(ctx context.Context, hc *http.Client, rawURL string) (str
 	if err != nil {
 		return "", err
 	}
-	// When using a production proxy/edge transport whose dialer is outside this
-	// package (e.g. server.go's nativeHTTP), pre-check direct DNS resolution so
-	// hostnames resolving to loopback/private IPs are rejected before dialing.
-	if requirePublic && !dialGuarded {
-		if err := precheckDirectPlaylistDNS(ctx, req); err != nil {
-			return "", err
-		}
-	}
 	client := *hc
 	if client.CheckRedirect == nil {
-		client.CheckRedirect = checkPlaylistRedirect(requirePublic, dialGuarded)
+		client.CheckRedirect = checkPlaylistRedirect(requireAppleHost)
 	}
 	// Omit browser User-Agent so Apple retains 4K SL3000/L1 variants in the master playlist.
 	resp, err := client.Do(req)

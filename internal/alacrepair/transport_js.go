@@ -15,7 +15,7 @@ import (
 )
 
 // newSecureHTTPClient builds a browser CORS fetch() client for js/wasm so
-// standalone amdl-web can talk directly to user-configured HTTPS v2 repair
+// standalone amdl-web can talk directly to user-configured HTTP(S) v2 repair
 // endpoints without routing through a relay.
 func newSecureHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
@@ -34,8 +34,12 @@ func (t *wasmCORSRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
-		return nil, errors.New("alacrepair: browser transport requires https:// URL")
+	if req.URL == nil {
+		return nil, errors.New("alacrepair: browser transport requires http:// or https:// URL")
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, errors.New("alacrepair: browser transport requires http:// or https:// URL")
 	}
 
 	var bodyBytes []byte

@@ -20,29 +20,72 @@ import (
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
-func TestValidateEndpointRejectsUnsafeURLs(t *testing.T) {
+func TestValidateEndpointAllowsLocalhostHTTPAndRejectsMalformedURLs(t *testing.T) {
 	t.Parallel()
 
-	bad := []string{
+	good := []string{
+		"https://repair.example.com",
 		"http://repair.example.com",
-		"https://127.0.0.1/v2",
-		"https://[::1]/v2",
-		"https://10.0.0.1",
+		"http://127.0.0.1:8080/v2",
+		"http://[::1]:8080/v2",
+		"http://localhost:8080",
+		"http://10.0.0.1:8080",
 		"https://192.168.1.10",
-		"https://169.254.169.254",
-		"https://100.64.0.1",
-		"https://localhost",
-		"https://svc.internal",
+		"http://100.64.0.1:8080",
+		"https://198.18.0.5",
+		"http://svc.internal:8080",
+	}
+	for _, u := range good {
+		if _, err := NewClient(Config{Endpoint: u}); err != nil {
+			t.Errorf("NewClient(%q) failed: %v", u, err)
+		}
+	}
+
+	bad := []string{
+		"file:///etc/passwd",
+		"ftp://repair.example.com",
 		"https://user:pass@repair.example.com",
 		"https://repair.example.com?foo=bar",
+		"https://repair.example.com#frag",
+		"https://localhost..",
+		"https://repair.example.com:",
 	}
 	for _, u := range bad {
 		if _, err := NewClient(Config{Endpoint: u}); err == nil {
-			t.Errorf("NewClient(%q) succeeded, want SSRF/HTTPS error", u)
+			t.Errorf("NewClient(%q) succeeded, want validation error", u)
 		}
 	}
-	if _, err := NewClient(Config{Endpoint: "https://repair.example.com"}); err != nil {
-		t.Fatalf("NewClient(valid public HTTPS) failed: %v", err)
+
+	// Default native client reaches a local HTTP server directly (without
+	// SkipURLValidation or custom HTTPClient) and still blocks redirects.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/health":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"protocol_version":"v2","status":"ok"}`))
+		case "/redir/v2/health":
+			http.Redirect(w, r, "/v2/health", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{Endpoint: srv.URL})
+	if err != nil {
+		t.Fatalf("NewClient(%q): %v", srv.URL, err)
+	}
+	res, err := c.Probe(t.Context())
+	if err != nil || res.ProtocolVersion != "v2" || res.Status != "ok" {
+		t.Fatalf("Probe(localhost HTTP) = (%+v, %v), want v2 ok", res, err)
+	}
+
+	cRedir, err := NewClient(Config{Endpoint: srv.URL + "/redir"})
+	if err != nil {
+		t.Fatalf("NewClient(redir): %v", err)
+	}
+	if _, err := cRedir.Probe(t.Context()); !errors.Is(err, ErrUnsafeRedirect) {
+		t.Fatalf("Probe(redirect) err = %v, want ErrUnsafeRedirect", err)
 	}
 }
 

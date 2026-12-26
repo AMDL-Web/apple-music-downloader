@@ -261,12 +261,12 @@ the file intact and falls back transparently to the configured local
 
 ## Security & Browser (`amdl-web`) Requirements
 
-- **SSRF protection**: native AMDL enforces `https://` public hosts only, validates
-  resolved IPs at dial time (blocking loopback, RFC 1918/4193 private, link-local, CGNAT,
-  RFC 5737 documentation, Class E, NAT64, and multicast addresses), and refuses HTTP
-  redirects. In standalone browser (`js/wasm`) builds, network requests use browser
-  `fetch()` (where the browser sandbox enforces CORS and scheme rules instead of custom
-  TCP dialers).
+- **Network & redirect safety**: native AMDL accepts user-configured `http://` and `https://`
+  endpoints (including `localhost`, LAN, Tailscale, proxy, and TUN/Fake-IP routes), rejects
+  embedded URL credentials, query parameters, and fragments, honors standard environment
+  proxies, and refuses HTTP redirects so Bearer tokens and challenge payloads are never
+  forwarded to another host. In standalone browser (`js/wasm`) builds, network requests use
+  browser `fetch()` (where the browser sandbox enforces CORS and mixed-content rules).
 - **CORS for standalone browser builds**: to support browser-hosted WASM clients, the
   endpoint should answer `OPTIONS /v2/health` and `OPTIONS /v2/repair` with `204` and emit
   `Access-Control-Allow-Origin`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, and

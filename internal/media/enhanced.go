@@ -124,7 +124,7 @@ func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, co
 			if strings.TrimSpace(u) == "" {
 				return "", nil
 			}
-			if err := validateMediaURLForClient(u, d.audioPlaylistClient()); err != nil {
+			if err := validateMediaURLForClientWithLoopback(u, d.audioPlaylistClient(), d.allowsLoopbackMediaURLs()); err != nil {
 				return "", fmt.Errorf("device manifest URL rejected: %w", err)
 			}
 			return u, nil
@@ -173,7 +173,7 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 		return selectedMediaInfo{}, err
 	}
 	if strings.TrimSpace(sel.MediaURI) != "" {
-		if err := validateMediaURLForClient(sel.MediaURI, d.http); err != nil {
+		if err := validateMediaURLForClientWithLoopback(sel.MediaURI, d.http, d.allowsLoopbackMediaURLs()); err != nil {
 			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, err)
 		}
 	}
@@ -229,7 +229,7 @@ func (d *Downloader) selectClassicAudioStream(ctx context.Context, storefront st
 		if err := ctx.Err(); err != nil {
 			return selectedMediaInfo{}, err
 		}
-		if err := validateMediaURLForClient(asset.URL, d.http); err != nil {
+		if err := validateMediaURLForClientWithLoopback(asset.URL, d.http, d.allowsLoopbackMediaURLs()); err != nil {
 			lastErr = err
 			continue
 		}

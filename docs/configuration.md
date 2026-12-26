@@ -231,16 +231,17 @@ It never promotes a route on the strength of a single download.
 ### Remote lossless ALAC repair
 
 When `download.check_integrity` is enabled, AMDL can optionally contact a user-configured
-external HTTPS endpoint implementing the vendor-neutral
+HTTP or HTTPS endpoint implementing the vendor-neutral
 [v2 ALAC repair protocol](alac-repair-protocol.md) to restore Apple Music server-side
 ALAC escape-frame tail damage bit-accurately:
 
 - `download.alac_repair_remote_enabled` (default `false`): enables remote lossless repair.
   In Settings (**Quality → File verification**), select **Remote lossless repair** under
   **ALAC frame repair** to reveal the endpoint URL, optional token, and local fallback.
-- `download.alac_repair_remote_url` (default `"https://repair.amdl.dev"`): public `https://`
-  base URL of the v2 repair service (private/loopback IPs and redirects are blocked at dial
-  time; can be pointed at any self-hosted v2 endpoint). Use **Test** in Settings
+- `download.alac_repair_remote_url` (default `"https://repair.amdl.dev"`): `http://` or
+  `https://` base URL of the v2 repair service (supports public hosts, `localhost`, LAN,
+  Tailscale, and proxy/TUN setups; embedded credentials, query/fragment components, and
+  HTTP redirects are rejected). Use **Test** in Settings
   (`POST /api/v1/config/test-network` with `target: "alac_repair_remote"`) to probe
   `GET /v2/health` without saving.
 - `download.alac_repair_remote_token` (default `""`): optional Bearer token; omitted from
