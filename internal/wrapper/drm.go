@@ -2,7 +2,6 @@ package wrapper
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -32,7 +31,7 @@ const (
 
 // ErrUnsafeRemoteURL reports that a remote wrapper returned or redirected to a
 // disallowed URL (non-HTTP(S), private/loopback IP, or unsafe redirect).
-var ErrUnsafeRemoteURL = errors.New("wrapper: unsafe remote media URL")
+var ErrUnsafeRemoteURL = amwrapper.ErrUnsafeRemoteURL
 
 type drmProxyAddrKey struct{}
 

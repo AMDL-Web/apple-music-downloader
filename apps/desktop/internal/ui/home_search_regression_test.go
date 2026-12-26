@@ -533,7 +533,7 @@ func TestSuggestionKeysCommitBeforeCatalogDebounce(t *testing.T) {
 	}
 	edge, ok := tt.Find("Field height")
 	first, found := tt.Find("first")
-	if !ok || !found || first.Y < edge.Y+edge.H || first.X-edge.X != edge.X+edge.W-first.X-first.W || first.W < edge.W-12 {
+	if !ok || !found || first.Y < edge.Y+edge.H || first.X-edge.X != padTile || first.W != edge.W-2*padTile {
 		t.Fatalf("unanchored menu: edge=%+v first=%+v", edge, first)
 	}
 	tt.Key(0, ui.KeyDown)

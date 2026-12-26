@@ -64,11 +64,11 @@ func (a *App) fieldSuggestions(in *ui.TextAreaElement, height func() float32) {
 		ui.Column().Key("search-suggestions").KeepFocus().Style(
 			style.Position(style.Absolute), style.Left(0), style.Right(0),
 			style.Top(func() style.Length { return style.Px(height() + 8) }),
-			popoverPanelFrame(radiusMenu), style.Padding(padControl-1), style.Gap(1), a.fadePresence(),
+			popoverPanelFrame(radiusTile), style.Padding(padTile-1), style.Gap(2), a.fadePresence(),
 		).Children(func() {
 			for i, term := range m.terms {
 				ui.ButtonBase().TabStop(false).Label(term).Style(
-					style.Width(style.Fill), style.Height(34), style.PaddingX(12), style.Gap(10),
+					style.Width(style.Fill), style.Height(34), style.PaddingX(16), style.Gap(10),
 					style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start),
 					style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
 					style.Background(func() style.Color {
