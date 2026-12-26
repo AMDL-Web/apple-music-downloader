@@ -915,18 +915,23 @@ func prepareStagedFileForRename(src string, ops commitFileOps) error {
 		}
 		return ops.sync(ro)
 	}
-	defer f.Close()
 	info, statErr := f.Stat()
 	if statErr != nil {
+		_ = f.Close()
 		return statErr
 	}
 	if !info.Mode().IsRegular() {
-		return nil
+		return f.Close()
 	}
 	if ops.fchmod(f, 0o644) != nil {
 		_ = ops.chmod(src, 0o644)
 	}
-	return ops.sync(f)
+	syncErr := ops.sync(f)
+	closeErr := f.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
 }
 
 func commitToOutput(ctx context.Context, src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error, pressure *diskPressure) (int64, error) {
