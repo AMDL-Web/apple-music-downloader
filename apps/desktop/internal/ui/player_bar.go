@@ -58,6 +58,21 @@ func (p *Playback) space() {
 	}
 }
 
+// bindSpaceKey handles Space inside mini-player containers directly via OnKey
+// so held-key repeats (k.Repeat) are consumed without oscillating playback
+// (MyGo's Element.OnShortcut does not populate Context.ShortcutRepeated).
+func (p *Playback) bindSpaceKey(el ui.Element) ui.Element {
+	return el.OnKey(func(k ui.KeyEvent) bool {
+		if k.Mods != 0 || k.Key != ui.KeySpace {
+			return false
+		}
+		if !k.Repeat {
+			p.toggle()
+		}
+		return true
+	})
+}
+
 func (p *Playback) active() bool { return p.Current().ID != "" || p.status.Get().Loading }
 
 func miniCard() ui.Element {
@@ -72,7 +87,19 @@ func (a *App) playerSlot(gap ui.Element) {
 		return
 	}
 	ui.Show(p.active, func() {
-		ui.Column().Key("player-mini").OnShortcut(0, ui.KeySpace, p.space).Style(s.Padding(0, 0, 8, 0), a.fadePresence()).Children(func() {
+		c := ui.Current()
+		miniCol := p.bindSpaceKey(ui.Column().Key("player-mini")).Style(s.Padding(0, 0, 8, 0), a.fadePresence())
+		ui.OnCleanup(func() {
+			if miniCol.Valid() && miniCol.FocusWithin() {
+				wantSeq := a.inputSeq
+				c.Post(func() {
+					if a.inputSeq == wantSeq && !c.Root().FocusWithin() && !c.FocusInOverlay() {
+						a.focusAdjacentSidebar(true)
+					}
+				})
+			}
+		})
+		miniCol.Children(func() {
 			card := miniCard().Style(s.Padding(8, 6, 6, 6))
 			card.Children(func() {
 				ui.Show(func() bool { return p.Current().IsVideo }, func() {
@@ -111,8 +138,13 @@ func (a *App) playerSlot(gap ui.Element) {
 				ui.Row().Style(s.Align(s.Start), s.PaddingStart(3), s.Gap(2)).Group().Children(func() {
 					a.playerIdentity(38, true)
 					// Center the full close target on the title line, above Queue.
-					playerButton("stop", locales.PlayerStop(), icCross, func() { p.Send("stop", 0) }).
-						Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)), s.When(a.isTouch, s.Opacity(.82)))
+					var stopBtn ui.Element
+					stopBtn = playerButton("stop", locales.PlayerStop(), icCross, func() {
+						if stopBtn.Focused() || (miniCol.Valid() && miniCol.FocusWithin()) {
+							a.focusAdjacentSidebar(stopBtn.FocusVisible())
+						}
+						p.Send("stop", 0)
+					}).Style(s.MarginTop((miniTitleHeight-miniButtonSize)/2), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.FocusVisible(s.Opacity(1)), s.When(a.isTouch, s.Opacity(.82)))
 				})
 				miniPopoverOpen := ui.NewSignal(false)
 				prevOnPress := p.onMiniSeekPress
@@ -135,27 +167,82 @@ func (a *App) playerSlot(gap ui.Element) {
 // dismiss the first click or change the expanded player's selected pane.
 func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 	p := a.Player
+	ctrlCtx := ui.Current()
 	queue := ui.NewSignal(false)
+	var speakerBtn, queueBtn, activeTrigger, muteEl, sliderEl ui.Element
+	openedByKey := false
+	var openTabSeq uint64
 	toggle := func(showQueue bool) func() {
 		return func() {
+			btn := speakerBtn
+			if showQueue {
+				btn = queueBtn
+			}
+			keyed := btn.Valid() && btn.FocusVisible()
 			if open.Peek() && queue.Peek() == showQueue {
 				open.Set(false)
+				if btn.Valid() && (keyed || btn.Focused()) {
+					btn.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+				}
 				return
 			}
+			activeTrigger = btn
+			openedByKey = keyed
+			openTabSeq = a.tabSeq
 			queue.Set(showQueue)
 			open.Set(true)
 		}
 	}
-	transportKey("speaker", miniButtonSize, toggle(false)).Label(locales.PlayerVolume()).
+	speakerBtn = transportKey("speaker", miniButtonSize, toggle(false)).Label(locales.PlayerVolume()).
+		HasPopup(ui.PopupDialog).Expanded(func() bool { return open.Get() && !queue.Get() }).
 		Style(s.TextColor(adaptiveInk.Muted), s.When(func() bool { return open.Get() && !queue.Get() }, s.TextColor(adaptiveInk.Accent))).
 		Children(func() { p.volumeIcon(16) })
+	speakerBtn.OnKey(func(k ui.KeyEvent) bool {
+		if k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 && open.Peek() && !queue.Peek() {
+			if sliderEl.Valid() {
+				sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+			} else if muteEl.Valid() {
+				muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+			}
+			return true
+		}
+		return false
+	})
 	p.transport(false, 6)
-	playerButton("queue", locales.PlayerQueue(), icQueue, toggle(true)).
+	queueBtn = playerButton("queue", locales.PlayerQueue(), icQueue, toggle(true)).
+		HasPopup(ui.PopupDialog).Expanded(func() bool { return open.Get() && queue.Get() }).
 		Style(s.When(func() bool { return open.Get() && queue.Get() }, s.TextColor(adaptiveInk.Accent)))
+	queueBtn.OnKey(func(k ui.KeyEvent) bool {
+		// If Tab arrives on the same frame Enter opened the queue dialog
+		// before afterNextFrame moves focus in, consume it so focus stays
+		// trapped inside the opening dialog rather than escaping to the page.
+		return k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 && open.Peek() && queue.Peek()
+	})
 	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
 		if expanded {
 			open.Set(false)
 		}
+	})
+	ui.Watch(open.Get, func(isOpen, prev bool) {
+		if !prev || isOpen {
+			return
+		}
+		target := activeTrigger
+		keyed := openedByKey
+		if !target.Valid() {
+			return
+		}
+		ctrlCtx.Post(func() {
+			if open.Peek() || !target.Valid() {
+				return
+			}
+			// Restore focus to the trigger when dismissal left the window
+			// unfocused (e.g. clicking empty canvas), without stealing focus
+			// from a real focusable control clicked outside.
+			if (!a.rootEl.Valid() || !a.rootEl.FocusWithin()) && !ctrlCtx.FocusInOverlay() {
+				target.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+			}
+		})
 	})
 	const offset, volumePad = 6, 7
 	space := gap.Size()
@@ -163,7 +250,17 @@ func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 		// Only back the wash with solid sidebar paint when the tool would
 		// otherwise show navigation text through it on a short window.
 		ctx := ui.Current()
-		panel.Style(s.Radius(radiusControl), s.Background(func() s.Color {
+		muteEl, sliderEl = ui.Element{}, ui.Element{}
+		ui.OnCleanup(func() {
+			muteEl, sliderEl = ui.Element{}, ui.Element{}
+		})
+		panel.ObserveInput(a.observeUserInput)
+		panel.Role(ui.RoleDialog).Label(func() string {
+			if queue.Get() {
+				return locales.PlayerQueue()
+			}
+			return locales.PlayerVolume()
+		}).Style(s.Radius(radiusControl), s.Background(func() s.Color {
 			height := float32(miniButtonSize + 2*volumePad)
 			if queue.Get() {
 				height = p.miniQueueHeight()
@@ -175,9 +272,69 @@ func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 			bg.A = 255
 			return bg
 		}))
-		ui.Show(queue.Get, a.miniQueue, func() {
+		panel.OnKey(func(k ui.KeyEvent) bool {
+			if k.Key == ui.KeyEscape && k.Mods == 0 {
+				target := activeTrigger
+				wantSeq := a.inputSeq
+				open.Set(false)
+				if target.Valid() {
+					ctx.Post(func() {
+						if a.inputSeq == wantSeq && target.Valid() {
+							target.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						}
+					})
+				}
+				return true
+			}
+			if k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
+				if !queue.Peek() {
+					shift := k.Mods&ui.Shift != 0
+					if muteEl.Valid() && muteEl.Focused() && sliderEl.Valid() {
+						sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+					} else if sliderEl.Valid() && sliderEl.Focused() && muteEl.Valid() {
+						muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+					} else if shift && sliderEl.Valid() {
+						sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+					} else if muteEl.Valid() {
+						muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+					}
+					return true
+				}
+				// Queue rows handle cyclic Tab/Shift+Tab directly; keep any
+				// fallback Tab trapped inside the queue dialog as well.
+				return true
+			}
+			return false
+		})
+		panel.OnFocusLeave(func() {
+			if !open.Peek() {
+				return
+			}
+			if (speakerBtn.Valid() && speakerBtn.Focused() && !speakerBtn.FocusVisible()) ||
+				(queueBtn.Valid() && queueBtn.Focused() && !queueBtn.FocusVisible()) {
+				return
+			}
+			open.Set(false)
+		})
+		ui.Show(queue.Get, func() {
+			a.miniQueue(openedByKey, openTabSeq, open.Peek)
+		}, func() {
 			miniCard().Style(s.Padding(volumePad, 6)).Children(func() {
-				p.volumeRow(false)
+				muteEl, sliderEl = p.volumeRow(false)
+			})
+			keyed := openedByKey
+			wantTabSeq := openTabSeq
+			afterNextFrame(func() {
+				if !open.Peek() || queue.Peek() || panel.FocusWithin() {
+					return
+				}
+				if a.tabSeq > wantTabSeq && sliderEl.Valid() {
+					sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+					return
+				}
+				if muteEl.Valid() {
+					muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+				}
 			})
 		})
 	}, ui.Placement{Side: ui.SideTop, Offset: offset, MatchWidth: true})
@@ -288,7 +445,7 @@ func (a *App) playerTitleSlot(sidebar func() bool, tc *titleClearance) {
 				animX.Animate(next.x, anim)
 				animW.Animate(next.w, anim)
 			})
-			ui.Row().Key("player-title").OnShortcut(0, ui.KeySpace, p.space).Style(
+			p.bindSpaceKey(ui.Row().Key("player-title")).Style(
 				s.Position(s.Absolute),
 				s.Top(func() s.Length { return s.Px((max(52, bar.Get().Height) - titlePlayerHeight) / 2) }),
 				s.Left(func() s.Length { return s.Px(snapAnimatedHeight(c, animX.Get(), target.Get().x)) }),
@@ -381,7 +538,7 @@ func (a *App) mobilePlayerBar() {
 					Color:   s.RGBA(0, 0, 0, 0.4),
 					Ground:  s.Transparent,
 				})
-				bar := ui.Box().Key("mobile-player-bar").OnShortcut(0, ui.KeySpace, p.space).Style(
+				bar := p.bindSpaceKey(ui.Box().Key("mobile-player-bar")).Style(
 					s.Width(s.Fill),
 					s.Height(s.Fill),
 					s.Radius(radiusFull),

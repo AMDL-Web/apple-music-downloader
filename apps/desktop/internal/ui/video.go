@@ -283,6 +283,7 @@ func (a *App) videoPosterPlayButton(id string, hero bool, play func()) {
 			ui.Animate(deckTouch),
 		)
 		if !hero {
+			b.TabStop(false)
 			b.Style(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(a.isTouch, s.Opacity(1)), s.When(current, s.Opacity(1)))
 		}
 		b.Children(func() {

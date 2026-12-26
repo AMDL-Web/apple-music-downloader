@@ -293,6 +293,102 @@ func settingsSelect(key, title string, width float32, curSig *ui.Signal[string],
 	return settingsSelectOptions(key, title, width, curSig, ui.SelectBase(curSig), func() []settingsChoice { return choices })
 }
 
+// bindSelectA11y attaches live Value, PopupListBox semantics, selection change
+// announcements, and popup-close focus restoration to any SelectBase/SelectBaseOpen
+// trigger without interfering with caller OnChange handlers.
+func bindSelectA11y(trigger ui.Element, title string, openFn func() bool, currentLabel func() string) {
+	bindSelectA11yWith(trigger, title, openFn, currentLabel, nil)
+}
+
+func bindSelectA11yWith(trigger ui.Element, title string, openFn func() bool, currentLabel func() string, ownInput *ui.TextInputElement) {
+	c := ui.Current()
+	trigger.Value(currentLabel).HasPopup(ui.PopupListBox)
+	// Focus the trigger before SelectBase's pointer handler opens the layer so
+	// MyGo records the trigger—never a scrolled-offscreen text input—as the
+	// focus restoration target. Preserve focus when an editable combo's own
+	// input is active so opening presets does not prematurely blur/commit drafts.
+	focusedBeforeOpen := false
+	trigger.ObserveInput(func(ev ui.InputEvent) {
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			if ev.Button == 0 && trigger.Valid() {
+				if !trigger.Focused() && (ownInput == nil || !ownInput.Focused()) {
+					trigger.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+				}
+				focusedBeforeOpen = trigger.Focused()
+			}
+		case ui.InputKeyDown:
+			focusedBeforeOpen = trigger.Valid() && trigger.Focused() &&
+				(ev.Key == ui.KeyEnter || ev.Key == ui.KeySpace || ev.Key == ui.KeyDown || ev.Key == ui.KeyUp)
+		}
+	})
+	var before string
+	wasOpen := false
+	openedKeyed := false
+	openedOnTrigger := false
+	openedOnOwnInput := false
+	var openTabSeq uint64
+	ui.Watch(openFn, func(open, prev bool) {
+		if open {
+			wasOpen = true
+			if trigger.Valid() && !trigger.Focused() && (ownInput == nil || !ownInput.Focused()) {
+				// Focus the trigger synchronously BEFORE SelectBase's showLayer
+				// runs pushLayer and snapshots l.ret = e.focused. That guarantees
+				// even programmatic/a11y opens never record an unrelated offscreen
+				// text input as l.ret—so synchronous Escape+typing and Tab/Shift+Tab
+				// always anchor to this trigger instead of jumping back to the old input.
+				trigger.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+			}
+			openedOnTrigger = focusedBeforeOpen || (trigger.Valid() && trigger.Focused())
+			openedOnOwnInput = ownInput != nil && ownInput.Focused()
+			focusedBeforeOpen = false
+			openedKeyed = trigger.Valid() && trigger.FocusVisible()
+			if a := windowApp(c); a != nil {
+				openTabSeq = a.tabSeq
+			}
+			before = ui.Untrack(currentLabel)
+			return
+		}
+		if prev && wasOpen {
+			wasOpen = false
+			keyed := openedKeyed
+			restoreFallback := !openedOnTrigger && !openedOnOwnInput
+			openedOnTrigger = false
+			openedOnOwnInput = false
+			a := windowApp(c)
+			var closeSeq uint64
+			closedByTab := false
+			if a != nil {
+				closeSeq = a.inputSeq
+				closedByTab = a.tabSeq > openTabSeq && a.lastInputKey == ui.KeyTab && a.lastInputMods&^ui.Shift == 0
+			}
+			markPopupClosing(c)
+			if restoreFallback && !closedByTab && trigger.Valid() && !trigger.Focused() && c.FocusTakesText() && (ownInput == nil || !ownInput.Focused()) {
+				trigger.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+			}
+			c.Post(func() {
+				defer unmarkPopupClosing(c)
+				if !restoreFallback || closedByTab {
+					return
+				}
+				if a != nil && a.inputSeq != closeSeq {
+					return
+				}
+				if trigger.Valid() && !trigger.Focused() && c.FocusTakesText() && (ownInput == nil || !ownInput.Focused()) {
+					trigger.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+				}
+			})
+			if next := ui.Untrack(currentLabel); next != "" && next != before {
+				if title != "" {
+					c.Announce(title + ": " + next)
+				} else {
+					c.Announce(next)
+				}
+			}
+		}
+	})
+}
+
 func settingsSelectTrigger(key, title string, width float32, sel *ui.SelectParts[string], currentLabel func() string) ui.Element {
 	widthAttr := style.Dynamic(func() style.Attr {
 		switch {
@@ -323,6 +419,7 @@ func settingsSelectTrigger(key, title string, width float32, sel *ui.SelectParts
 		style.Align(style.Center), style.Justify(style.SpaceBetween),
 		stPointerCursor,
 	)
+	bindSelectA11y(trigger, title, sel.Open, currentLabel)
 	trigger.Children(func() {
 		ui.Text(currentLabel).TooltipTruncated().Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
 		ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
@@ -437,6 +534,9 @@ func settingsSelectItemRich(item ui.Element, ch settingsRichChoice, checked func
 }
 
 func settingsSelectPanel(panel ui.Element, width float32) {
+	if a := windowApp(ui.Current()); a != nil {
+		panel.ObserveInput(a.observeUserInput)
+	}
 	panel.Style(
 		style.MinWidth(width+2*settingsMenuInset), style.Padding(settingsMenuInset-1), style.Gap(1),
 		style.Dynamic(func() style.Attr {

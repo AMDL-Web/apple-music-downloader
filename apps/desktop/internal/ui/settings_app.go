@@ -118,8 +118,7 @@ func (a *App) demoSettings(d *BrowserDemo) {
 				if d.SelfHosted {
 					placeholder = "wss://example.com/wisp/"
 				}
-				in := field("demo-wisp", f.demoWisp, placeholder, true)
-				in.Label(locales.DemoWisp())
+				in := fieldLabeled("demo-wisp", locales.DemoWisp(), f.demoWisp, placeholder, true)
 				in.OnChange(edited)
 			})
 		})
@@ -248,12 +247,14 @@ func (a *App) connectionSettings() {
 				attrs = append(attrs, style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Raise2)))
 			}
 			cardEl := ui.ButtonBase().Key(string(m)).Disabled(off).Label(title).Checked(isOn).Style(attrs...)
+			a.bindReturnFocus("setup-mode-"+string(m), cardEl)
 			cardEl.OnClick(func() {
 				if d.Mode != m {
 					if m == mode.Standalone && !a.Demo && a.BrowserDemo == nil && a.localBackendState().Initialized {
 						a.startLocal()
 						return
 					}
+					a.rememberSetupReturn("setup-mode-"+string(m), cardEl.FocusVisible())
 					a.OpenSetup(m)
 				}
 			})
@@ -352,8 +353,7 @@ func (a *App) connectionSettings() {
 					}
 					return style.Of(style.Direction(style.Horizontal), style.Align(style.Center))
 				})).Children(func() {
-					in := field("addr-remote", f.remoteURLSig, "https://amdl.example.com", true)
-					in.Label(locales.SettingsServerAddress())
+					in := fieldLabeled("addr-remote", locales.SettingsServerAddress(), f.remoteURLSig, "https://amdl.example.com", true)
 					in.OnChange(func() {
 						d.RemoteURL = f.remoteURLSig.Peek()
 						norm := mode.NormalizeServerURL(d.RemoteURL)

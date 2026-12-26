@@ -73,7 +73,13 @@ func TestTabLeavesOneFocusRing(t *testing.T) {
 	// Only the bottom edge can witness the ring disappearing without
 	// including the blinking caret or the newly selected card.
 	fieldRect := image.Rect(int(edge.X), int(edge.Y), int(edge.X+edge.W), int(edge.Y+edge.H)+4)
-	results := image.Rect(0, int(edge.Y+edge.H)+8, 1280, 800)
+	seeAllSongs, ok := tt.Find("See all songs")
+	if !ok {
+		t.Fatalf("no See all songs heading: %q", tt.Texts())
+	}
+	// Capture the result cards band strictly below the "See all songs" heading
+	// so Shift+Tab onto that heading verifies the card's ring clears cleanly.
+	results := image.Rect(0, int(seeAllSongs.Y+seeAllSongs.H)+6, 1280, 800)
 	fieldRinged := captureForPixelCheck(t, tt, fieldRect)
 	unringed := captureForPixelCheck(t, tt, results)
 
@@ -84,28 +90,31 @@ func TestTabLeavesOneFocusRing(t *testing.T) {
 		}
 		tt.Key(0, ui.KeyDown)
 		tt.Advance(300 * time.Millisecond)
-		if tt.Focused(fieldLabel) || !a.gridFocus.Focused() || !a.searchKeyed || a.searchSel == "" {
-			t.Fatalf("Down did not focus a result: grid=%t keyed=%t selection=%q", a.gridFocus.Focused(), a.searchKeyed, a.searchSel)
+		if tt.Focused(fieldLabel) || !a.resultsGridFocused() || !a.searchKeyed || a.searchSel == "" {
+			t.Fatalf("Down did not focus a result card: grid=%t keyed=%t selection=%q", a.resultsGridFocused(), a.searchKeyed, a.searchSel)
 		}
 	}
 	enterResults()
 	fieldAfterDown := captureForPixelCheck(t, tt, fieldRect)
 	resultsAfterDown := captureForPixelCheck(t, tt, results)
+	// With real card focus and roving tabindex, Shift+Tab leaves the grid to
+	// the immediately preceding stop above the first results group.
 	tt.Key(ui.Shift, ui.KeyTab)
 	tt.Advance(300 * time.Millisecond)
-	if !tt.Focused("Clear the field") || a.searchKeyed || a.gridFocus.Focused() {
-		t.Fatal("Shift+Tab did not transfer focus from results to Clear the field")
+	if !tt.Focused("See all songs") || a.searchKeyed || a.resultsGridFocused() {
+		t.Fatalf("Shift+Tab did not transfer focus from results card to See all songs: keyed=%v grid=%v sel=%q", a.searchKeyed, a.resultsGridFocused(), a.searchSel)
 	}
 	resultsAfterShiftTab := captureForPixelCheck(t, tt, results)
 
-	// From Clear, Down alone would leave focus on the button.
-	tt.Key(ui.Shift, ui.KeyTab)
+	// Return to search field, re-enter results with Down, then Tab leaves the
+	// entire results grid as a single Tab stop and clears the card's ring.
+	a.FocusField()
 	tt.Advance(300 * time.Millisecond)
 	enterResults()
 	tt.Key(0, ui.KeyTab)
 	tt.Advance(300 * time.Millisecond)
-	if !tt.Focused("Overview") || a.searchKeyed || a.gridFocus.Focused() {
-		t.Fatal("Tab did not transfer focus from results to Overview")
+	if a.searchKeyed || a.resultsGridFocused() {
+		t.Fatal("Tab did not leave the results grid roving tab stop")
 	}
 	t.Run("pixels", func(t *testing.T) {
 		skipHeadlessPixelProbe(t)

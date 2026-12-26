@@ -453,15 +453,17 @@ type App struct {
 	// scrolls it into view once, after the keyboard moved it. searchKeyed
 	// is set while the keys chose it, which rings it: one chosen otherwise,
 	// as the album Back returns to, is only where the keys go on from.
-	searchSel    string
-	searchReveal bool
-	searchKeyed  bool
-	// gridFocus holds keyboard focus while browsing search results so
-	// arrow keys navigate the 2D grid without keeping a second focus ring
-	// on the search field. tabsTrack/activeTab and artistBack connect the
-	// top bar into the same vertical flow; tabsKeyed/backKeyed show their
-	// focus ring when entered via Up even if focus arrived after a click.
-	gridFocus          ui.Element
+	searchSel          string
+	searchReveal       bool
+	searchKeyed        bool
+	searchColAnchor    float64
+	searchColAnchorSet bool
+	// searchHitEls maps active layer + hit key to each mounted result card's
+	// primary focusable button so roving tabindex and arrow keys move real
+	// keyboard focus directly between cards. tabsTrack/activeTab and artistBack
+	// connect the top bar into the same vertical flow; tabsKeyed/backKeyed show
+	// their focus ring when entered via Up even if focus arrived after a click.
+	searchHitEls       map[string]ui.Element
 	tabsTrack          ui.Element
 	activeTab          ui.Element
 	artistBack         ui.Element
@@ -471,6 +473,44 @@ type App struct {
 	tabsKeyed          bool
 	backKeyed          bool
 	artistOpenedByKeys bool
+	// Detail/sidebar/screen focus handoff state for accessible navigation.
+	rootEl                ui.Element
+	inputSeq              uint64
+	tabSeq                uint64
+	lastInputKey          ui.Key
+	lastInputMods         ui.Modifiers
+	gridFocusSeq          uint64
+	albumFocusSeq         uint64
+	setupFocusSeq         uint64
+	albumBackEl           ui.Element
+	focusAlbumBack        bool
+	albumOpenedByKeys     bool
+	detailReturnStack     []detailReturnTarget
+	nextDetailReturn      detailReturnTarget
+	hasNextDetailReturn   bool
+	pendingDetailReturn   *detailReturnTarget
+	pendingDetailReturnTo Screen
+	backKeyedReturn       bool
+	sidebarNavEl          map[Screen]ui.Element
+	sidebarFooterEl       ui.Element
+	// Setup/upgrade dialog and rule/hook delete return-focus tracking.
+	setupReturnKey        string
+	setupReturnKeyed      bool
+	setupCloseKeyed       bool
+	pendingReturnKey      string
+	pendingReturnKeyed    bool
+	pendingReturnSeq      uint64
+	ruleAddBtn            ui.Element
+	ruleMoreBtns          map[string]ui.Element
+	pendingRuleDeleteID   string
+	pendingRuleFocus      []string
+	pendingRuleFocusKeyed bool
+	hookAddBtn            ui.Element
+	hookToggleBtn         ui.Element
+	hookMoreBtns          map[string]ui.Element
+	pendingHookDeleteName string
+	pendingHookFocus      []string
+	pendingHookFocusKeyed bool
 	// searchWidth is the results container's last laid-out width, in DIPs,
 	// so 2D grid navigation uses the exact rendered column count.
 	searchWidth float32
@@ -899,6 +939,120 @@ func (a *App) goHomeRoot(focusHome bool) {
 	a.Sync()
 }
 
+type detailReturnTarget struct {
+	el          ui.Element
+	hitKey      string
+	artistLayer bool
+	keyed       bool
+	seq         uint64
+}
+
+func (a *App) observeUserInput(ev ui.InputEvent) {
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if ev.Button == 0 {
+			a.inputSeq++
+		}
+	case ui.InputKeyDown:
+		a.inputSeq++
+		a.lastInputKey = ev.Key
+		a.lastInputMods = ev.Mods
+		if ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
+			a.tabSeq++
+		}
+	}
+}
+
+// focusMovedAway reports whether newer user input, an active overlay, or focus
+// landing outside container has superseded a deferred focus request from wantSeq.
+func (a *App) focusMovedAway(c *ui.Context, wantSeq uint64, container ui.Element) bool {
+	if a.inputSeq != wantSeq {
+		return true
+	}
+	if c != nil && c.FocusInOverlay() {
+		return true
+	}
+	if a.rootEl.Valid() && a.rootEl.FocusWithin() && (!container.Valid() || !container.FocusWithin()) {
+		return true
+	}
+	return false
+}
+
+func (a *App) rememberDetailReturn(el ui.Element, keyed bool) {
+	a.nextDetailReturn = detailReturnTarget{el: el, keyed: keyed}
+	a.hasNextDetailReturn = true
+}
+
+func (a *App) rememberSearchDetailReturn(hitKey string, artistLayer, keyed bool) {
+	a.nextDetailReturn = detailReturnTarget{hitKey: hitKey, artistLayer: artistLayer, keyed: keyed}
+	a.hasNextDetailReturn = true
+}
+
+func (a *App) registerSidebarNavFocus(s Screen, el ui.Element) {
+	if a.sidebarNavEl == nil {
+		a.sidebarNavEl = map[Screen]ui.Element{}
+	}
+	a.sidebarNavEl[s] = el
+	ui.OnCleanup(func() {
+		if cur, ok := a.sidebarNavEl[s]; ok && cur == el {
+			delete(a.sidebarNavEl, s)
+		}
+	})
+}
+
+func (a *App) registerSidebarFooterFocus(el ui.Element) {
+	a.sidebarFooterEl = el
+	ui.OnCleanup(func() {
+		if a.sidebarFooterEl == el {
+			a.sidebarFooterEl = ui.Element{}
+		}
+	})
+}
+
+func (a *App) rememberSetupReturn(key string, keyed bool) {
+	a.setupReturnKey = key
+	a.setupReturnKeyed = keyed
+	a.setupCloseKeyed = false
+}
+
+func (a *App) bindReturnFocus(key string, el ui.Element) {
+	if a.pendingReturnKey != key || key == "" {
+		return
+	}
+	c := ui.Current()
+	keyed := a.pendingReturnKeyed
+	wantSeq := a.pendingReturnSeq
+	a.pendingReturnKey = ""
+	a.pendingReturnKeyed = false
+	afterNextFrame(func() {
+		if a.inputSeq != wantSeq || (c != nil && c.FocusInOverlay()) {
+			return
+		}
+		if el.Valid() {
+			el.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+		}
+	})
+}
+
+func (a *App) focusAdjacentSidebar(keyed bool) bool {
+	opts := ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed}
+	if a.sidebarFooterEl.Valid() {
+		a.sidebarFooterEl.Focus(opts)
+		return true
+	}
+	if el, ok := a.sidebarNavEl[a.navScreen()]; ok && el.Valid() {
+		el.Focus(opts)
+		return true
+	}
+	for _, sc := range []Screen{ScreenSettings, ScreenRecognize, ScreenLibrary, ScreenQueue, ScreenHome} {
+		if el, ok := a.sidebarNavEl[sc]; ok && el.Valid() {
+			el.Focus(opts)
+			return true
+		}
+	}
+	return false
+}
+
 // push shows s, which Back leaves for the screen shown now. Setup is left
 // behind: Back never returns to it.
 func (a *App) push(s Screen) {
@@ -917,8 +1071,20 @@ func (a *App) pushWithOrigin(s Screen, origin navEntry, recordOrigin bool) {
 	if a.Screen == ScreenHome && s != ScreenHome {
 		a.artistFly.snap()
 	}
+	var ret detailReturnTarget
+	if a.hasNextDetailReturn {
+		ret = a.nextDetailReturn
+		a.hasNextDetailReturn = false
+		a.nextDetailReturn = detailReturnTarget{}
+	}
 	if recordOrigin {
+		origin.returnTarget = ret
 		a.pushNavEntry(origin)
+	}
+	if s == ScreenAlbum {
+		a.focusAlbumBack = true
+		a.albumOpenedByKeys = ret.keyed
+		a.albumFocusSeq = a.inputSeq
 	}
 	if a.rootTab() == ScreenHome {
 		a.savedHomeView = nil
@@ -963,8 +1129,29 @@ func (a *App) Back() {
 	if !hasEntry {
 		entry = navEntry{kind: navEntryScreen, screen: ScreenQueue}
 	}
+	ret := entry.returnTarget
+	keyed := a.backKeyedReturn || ret.keyed
+	a.backKeyedReturn = false
+	a.focusAlbumBack = false
+	applyHomeReturnFocus := func() {
+		if ret.hitKey != "" && keyed {
+			a.searchSel = ret.hitKey
+			a.searchKeyed = true
+			a.focusField = false
+			retCopy := detailReturnTarget{hitKey: ret.hitKey, artistLayer: ret.artistLayer, keyed: true, seq: a.inputSeq}
+			a.pendingDetailReturn = &retCopy
+			a.pendingDetailReturnTo = ScreenHome
+		} else if a.autoFocusHome() {
+			a.requestFieldFocus()
+		} else {
+			a.focusField = false
+		}
+	}
 	switch entry.kind {
 	case navEntryAlbum:
+		a.focusAlbumBack = true
+		a.albumOpenedByKeys = keyed
+		a.albumFocusSeq = a.inputSeq
 		a.restoreAlbumEntry(entry)
 		return
 	case navEntryArtist:
@@ -995,11 +1182,7 @@ func (a *App) Back() {
 		if a.Screen == ScreenAlbum {
 			a.revealAlbum()
 		}
-		if a.autoFocusHome() {
-			a.requestFieldFocus()
-		} else {
-			a.focusField = false
-		}
+		applyHomeReturnFocus()
 		a.setScreen(ScreenHome)
 		a.Sync()
 		return
@@ -1021,11 +1204,13 @@ func (a *App) Back() {
 			if a.Screen == ScreenAlbum {
 				a.revealAlbum()
 			}
-			if a.autoFocusHome() {
-				a.requestFieldFocus()
-			} else {
-				a.focusField = false
-			}
+			applyHomeReturnFocus()
+		} else {
+			retCopy := ret
+			retCopy.keyed = keyed
+			retCopy.seq = a.inputSeq
+			a.pendingDetailReturn = &retCopy
+			a.pendingDetailReturnTo = to
 		}
 		a.setScreen(to)
 		a.Sync()

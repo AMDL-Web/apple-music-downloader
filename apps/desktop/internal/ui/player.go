@@ -1275,6 +1275,9 @@ func (a *App) playerEntryWithOccurrence(id, entry string, firstOccurrence bool, 
 		iconSize = 14
 	} else {
 		const size = songHeight - 2*padTile
+		// Search song cards belong to a single-stop roving grid; keep the
+		// cover play button clickable without adding extra Tab stops per card.
+		b.TabStop(false)
 		// The row centers the cover vertically inside its one-DIP border.
 		b.Style(s.Left(padTile), s.Top(padTile-1), s.Width(size), s.Height(size), s.Radius(radiusControl))
 	}

@@ -319,6 +319,13 @@ func (a *App) View() {
 	}
 
 	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
+	a.rootEl = root
+	ui.OnCleanup(func() {
+		if a.rootEl == root {
+			a.rootEl = ui.Element{}
+		}
+	})
+	root.ObserveInput(a.observeUserInput)
 	a.linkTarget(root)
 	a.fileTarget(root)
 	a.bindOrderRoot(root)
@@ -385,15 +392,15 @@ func (a *App) View() {
 								a.setupScreen()
 							})
 						}, func() {
+							a.titleBar(sideWidth, func() bool {
+								_ = a.sig.fly.Get()
+								return !a.fly.grow
+							}, titleClear)
 							ui.Box().Style(
 								s.Position(s.Absolute),
 								s.Top(0),
 								s.Left(0), s.Right(0), s.Bottom(0),
 							).Children(func() { a.screens(pageWidth) })
-							a.titleBar(sideWidth, func() bool {
-								_ = a.sig.fly.Get()
-								return !a.fly.grow
-							}, titleClear)
 						})
 					})
 					ui.Show(func() bool {
@@ -496,6 +503,7 @@ func (a *App) shortcuts() {
 				a.exitMotionPlayback()
 				return
 			}
+			a.backKeyedReturn = true
 			a.Back()
 		})
 	})
@@ -541,7 +549,7 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 	// 52 DIP desktop drag strip so content starts cleanly near the top.
 	ui.Show(func() bool { return !a.isPhone() || album() }, func() {
 		ui.Row().Style(
-			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.ZIndex(2),
 			s.Height(func() s.Length {
 				if a.isPhone() {
 					return s.Px(mobileTopBarHeight)
@@ -623,9 +631,32 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 						a.flyFade(b)
 						b.OnClick(func() {
 							if a.Screen == ScreenAlbum {
+								a.backKeyedReturn = b.FocusVisible()
 								a.Back()
 							}
 						})
+						if bk.in {
+							a.albumBackEl = b
+							ui.OnCleanup(func() {
+								if a.albumBackEl == b {
+									a.albumBackEl = ui.Element{}
+								}
+							})
+							ui.AfterFrame(func() {
+								if !a.focusAlbumBack || a.Screen != ScreenAlbum || !b.Valid() {
+									return
+								}
+								if a.PageMotion && !a.fly.ready {
+									return
+								}
+								a.focusAlbumBack = false
+								if a.inputSeq != a.albumFocusSeq || c.FocusInOverlay() {
+									return
+								}
+								keyed := a.albumOpenedByKeys
+								b.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+							})
+						}
 					})
 				})
 			})

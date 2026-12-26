@@ -36,9 +36,10 @@ type fieldEdit struct {
 type pendingChange struct {
 	title, body, verb string
 	// detail is the new value, shown under the body.
-	detail string
-	danger bool
-	apply  func()
+	detail       string
+	danger       bool
+	apply        func()
+	afterConfirm func(keyed bool)
 	// open is the dialog's: Escape and a click beside it clear it too.
 	open bool
 	// configKey and connGen let confirmDialog dismiss stale confirmations when
@@ -1148,7 +1149,7 @@ func (a *App) bindFieldFocus(f *configField, in *ui.TextInputElement, savedFn fu
 func (a *App) textField(f *configField, savedFn func() string, width float32, off func() bool, commit func(string)) *ui.TextInputElement {
 	e, cf := &a.set.edit, &a.Store.Config
 	sig := a.bindFieldSignal(f, savedFn)
-	box, in := fieldBoxUnit(f.key, sig, f.placeholder, true, f.Unit())
+	box, in := fieldBoxUnitLabeled(f.key, f.Label(), sig, f.placeholder, true, f.Unit())
 	if width > 0 {
 		box.Style(style.Grow(0), style.Width(width))
 	}
@@ -1196,10 +1197,17 @@ func (a *App) textField(f *configField, savedFn func() string, width float32, of
 		cf.ClearProbe(f.key)
 		a.Sync()
 	})
-	in.OnSubmit(doCommit)
+	in.OnSubmit(func() {
+		doCommit()
+		if e.errs[f.key] == "" {
+			if c := a.uiCtx(); c != nil {
+				c.Blur()
+			}
+		}
+	})
 	a.bindFieldFocus(f, in, savedFn, doCommit)
 	box.Disabled(off).DimDisabled(false)
-	in.Label(f.Label()).Disabled(off)
+	in.Disabled(off)
 	return in
 }
 
@@ -1544,7 +1552,7 @@ func (a *App) tokenField(f *configField, off func() bool) {
 		}
 	}
 	ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
-		_, in := fieldBox(f.key, sig, locales.FieldPasteKey(), true)
+		_, in := fieldBoxLabeled(f.key, f.Label(), sig, locales.FieldPasteKey(), true)
 		in.Password(func() bool { return !shown.Get() })
 		in.OnChange(func() {
 			e.text[f.key] = sig.Peek()
@@ -1553,9 +1561,16 @@ func (a *App) tokenField(f *configField, off func() bool) {
 			cf.ClearProbe("wrapper.address")
 			a.Sync()
 		})
-		in.OnSubmit(doCommit)
+		in.OnSubmit(func() {
+			doCommit()
+			if e.errs[f.key] == "" {
+				if c := a.uiCtx(); c != nil {
+					c.Blur()
+				}
+			}
+		})
 		a.bindFieldFocus(f, in, savedFn, doCommit)
-		in.Label(f.Label()).Disabled(off)
+		in.Disabled(off)
 		ui.Show(func() bool {
 			_ = a.sig.revConfig.Get()
 			_ = a.sig.revSettingsForm.Get()
@@ -1605,7 +1620,7 @@ func (a *App) setField(f *configField, off func() bool) {
 			isOn := func() bool {
 				return slices.Contains(strs(a.configVal(f.key)), v)
 			}
-			b := ui.ButtonBase().Key(v).Label(lbl).Checked(isOn).Disabled(off).Style(
+			b := ui.ButtonBase().Key(v).Role(ui.RoleToggleButton).Label(lbl).Checked(isOn).Disabled(off).Style(
 				style.Height(28), style.Padding(0, 10, 0, 10), style.Radius(radiusControl),
 				style.Align(style.Center), stPointerCursor,
 				style.BorderWidth(1),
@@ -1660,13 +1675,18 @@ func (a *App) confirmDialog() {
 		}
 	})
 	a.dialogBase(e.confirmSig, func(_, panel ui.Element) {
+		c := ui.Current()
 		pc := e.confirm
 		if pc == nil {
 			return
 		}
-		panel.Key("confirm").Style(a.dialogWidth(460))
+		panel.Key("confirm").Label(pc.title).Style(a.dialogWidth(460))
+		if pc.danger {
+			panel.Role(ui.RoleAlertDialog)
+		}
 		ui.Text(pc.title).Style(style.FontSize(15), style.FontWeight(650))
-		ui.Text(pc.body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
+		bodyEl := ui.Text(pc.body).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
+		panel.DescribedBy(bodyEl)
 		if pc.detail != "" {
 			mono(pc.detail, 12).Style(style.TextColor(adaptiveInk.Fg), style.MaxLines(3), style.Ellipsis("…"))
 		}
@@ -1684,6 +1704,9 @@ func (a *App) confirmDialog() {
 				ok.Style(style.Background(adaptiveInk.Bad))
 			}
 			ok.OnClick(func() {
+				keyed := ok.FocusVisible()
+				after := pc.afterConfirm
+				wantSeq := a.inputSeq
 				if !a.confirmStale(pc) {
 					pc.apply()
 				}
@@ -1693,6 +1716,13 @@ func (a *App) confirmDialog() {
 				}
 				e.confirmSig.Set(false)
 				a.Sync()
+				if after != nil {
+					c.Post(func() {
+						if a.inputSeq == wantSeq && !c.FocusInOverlay() {
+							after(keyed)
+						}
+					})
+				}
 			})
 		})
 	})

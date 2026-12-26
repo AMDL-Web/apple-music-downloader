@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -489,12 +490,111 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 		return domain.JobItem{ID: id}
 	}
 	ui.Box().Key("album-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-		list := ui.List(itemIDs, func(id string) string { return id }, func(id string, r ui.ListRow) {
+		rowEls := map[string]ui.Element{}
+		keptIdx := -1
+		listCtx := ui.Current()
+		pendingID := ""
+		var pendingSeq uint64
+		var list *ui.ListElement[string, string]
+		keepFn := func() []int {
+			if keptIdx >= 0 && keptIdx < len(ui.Untrack(itemIDs.Get)) {
+				return []int{keptIdx}
+			}
+			return nil
+		}
+		focusRow := func(targetIdx int) {
+			cur := ui.Untrack(itemIDs.Get)
+			if targetIdx < 0 || targetIdx >= len(cur) {
+				return
+			}
+			keptIdx = targetIdx
+			if list != nil {
+				list.Keep(keepFn)
+				list.ScrollTo(targetIdx, 0)
+			}
+			tid := cur[targetIdx]
+			if el, ok := rowEls[tid]; ok && el.Valid() {
+				pendingID = ""
+				el.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+				return
+			}
+			pendingID = tid
+			pendingSeq = a.inputSeq
+		}
+		list = ui.List(itemIDs, func(id string) string { return id }, func(id string, r ui.ListRow) {
+			rowEl := r.Element()
+			rowEl.Focusable()
+			rowEls[id] = rowEl
+			ui.OnCleanup(func() {
+				if cur, ok := rowEls[id]; ok && cur == rowEl {
+					delete(rowEls, id)
+				}
+			})
+			if pendingID == id {
+				wantSeq := pendingSeq
+				pendingID = ""
+				if a.Screen == ScreenAlbum && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+					afterNextFrame(func() {
+						if a.Screen == ScreenAlbum && rowEl.Valid() && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+							rowEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						}
+					})
+				}
+			}
+			rowEl.OnKey(func(k ui.KeyEvent) bool {
+				if k.Mods != 0 {
+					return false
+				}
+				switch k.Key {
+				case ui.KeyDown:
+					focusRow(r.Index() + 1)
+					return true
+				case ui.KeyUp:
+					focusRow(r.Index() - 1)
+					return true
+				case ui.KeyHome:
+					focusRow(0)
+					return true
+				case ui.KeyEnd:
+					focusRow(len(ui.Untrack(itemIDs.Get)) - 1)
+					return true
+				case ui.KeyEnter:
+					if !rowEl.Focused() {
+						return false
+					}
+					if a.Player != nil {
+						it := lookupItem(id)
+						restricted := jobItemRightsRestricted(&it)
+						if it.Kind == "music-video" {
+							if a.Player.CanPlayVideo() && !restricted && ampapi.IsCatalogID(it.AdamID) {
+								a.playJob(id)
+							}
+						} else if a.Player.Enabled() && !restricted && isPlayableSongID(it.AdamID) {
+							if a.Player.matchesTrack(it.AdamID, id, true) {
+								a.Player.toggle()
+							} else {
+								a.playJob(id)
+							}
+						}
+					}
+					return true
+				case ui.KeySpace:
+					if !rowEl.Focused() {
+						return false
+					}
+					if !k.Repeat && a.Player != nil && a.Player.active() {
+						a.Player.toggle()
+					}
+					return true
+				}
+				return false
+			})
 			initial := ui.Untrack(func() domain.JobItem { return lookupItem(id) })
 			ui.Column().Style(s.Width(s.Fill), s.Padding(0, scrollGutter, 0, 0)).Children(func() {
 				a.trackRow(initial, r, accent, bar)
 			})
 		}).EstimatedRowHeight(trackRowHeight)
+		list.Keep(keepFn)
 		listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("album").TrackScroll(st)
 		if a.PageMotion {
 			list.Overscan(0)

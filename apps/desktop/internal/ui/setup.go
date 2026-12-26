@@ -177,6 +177,7 @@ func (a *App) OpenSetup(m mode.Kind) {
 		a.Setup.ForgetServer()
 	}
 	f.ensureSignals()
+	a.setupFocusSeq = a.inputSeq
 	a.Store.CloseDetail()
 	a.setScreen(ScreenSetup)
 	a.Sync()
@@ -203,7 +204,24 @@ func (a *App) SetupBlocksNavigation() bool {
 // leaveSetup exits ScreenSetup after an authorized setup completion or
 // dismissal hook has run.
 func (a *App) leaveSetup(s Screen) {
+	wasFirst := a.su.first
 	a.su.first = false
+	if !wasFirst {
+		retKey := a.setupReturnKey
+		retKeyed := a.setupReturnKeyed || a.setupCloseKeyed
+		a.setupReturnKey = ""
+		a.setupReturnKeyed = false
+		a.setupCloseKeyed = false
+		if retKey != "" {
+			a.pendingReturnKey = retKey
+			a.pendingReturnKeyed = retKeyed
+			a.pendingReturnSeq = a.inputSeq
+		} else if s == ScreenSettings {
+			a.set.focusSection = a.set.page
+			a.set.focusSectionKey = retKeyed
+			a.set.focusSectionSeq = a.inputSeq
+		}
+	}
 	a.goScreenAllowed(s, a.autoFocusHome())
 }
 
@@ -274,6 +292,7 @@ func (a *App) setupScreen() {
 			}
 		}
 		if !f.first && !a.upgradeWizardLocked() {
+			a.setupCloseKeyed = true
 			a.closeSetup()
 		}
 	})
@@ -286,7 +305,17 @@ func (a *App) setupScreen() {
 		f.syncSignals()
 	}, nil)
 
-	ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
+	setupRoot := ui.Box().Key("setup-screen").Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip))
+	if !a.su.first {
+		setupRoot.Role(ui.RoleDialog).Label(func() string {
+			_ = a.sig.revSetup.Get()
+			if a.upgradePipelineActive() {
+				return locales.SettingsNavMigrations()
+			}
+			return locales.SettingsSetupChecks()
+		})
+	}
+	setupRoot.Children(func() {
 		widgets.ShowPrismBackdrop(adaptiveInk.Ground, a.FlatBackdrop)
 
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
@@ -315,8 +344,21 @@ func (a *App) setupScreen() {
 				}, func(action string) {
 					switch action {
 					case "close":
-						button(buttonGhost, locales.ActionClose(), nil).Style(style.Height(30)).OnClick(func() {
+						closeBtn := button(buttonGhost, locales.ActionClose(), nil).Key("setup-close").Style(style.Height(30))
+						closeBtn.OnClick(func() {
+							a.setupCloseKeyed = closeBtn.FocusVisible()
 							a.closeSetup()
+						})
+						keyed := a.setupReturnKeyed
+						wantSeq := a.setupFocusSeq
+						setupCtx := ui.Current()
+						afterNextFrame(func() {
+							if a.inputSeq != wantSeq || (setupCtx != nil && setupCtx.FocusInOverlay()) {
+								return
+							}
+							if a.Screen == ScreenSetup && !a.su.first && closeBtn.Valid() && !setupRoot.FocusWithin() {
+								closeBtn.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+							}
 						})
 					case "skip-welcome":
 						button(buttonGhost, locales.UpgradeWelcomeSkip(), nil).Style(style.Height(30)).OnClick(func() {

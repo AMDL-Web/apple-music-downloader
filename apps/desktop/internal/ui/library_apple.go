@@ -1402,6 +1402,7 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 			open.OnClick(func() {
 				cur := ui.Untrack(curItem)
 				if act := a.appleOpen(kind, cur); act != nil {
+					a.rememberDetailReturn(open, open.FocusVisible())
 					// The page grows out of this cover (flight_grow.go); a
 					// playlist's tracks open in place and fly nothing.
 					a.openingFrom(a.appleFrom(kind, cur))
@@ -1675,7 +1676,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 						return cur
 					}
 					return h
-				}, func() bool { return hover() || a.isTouch() }, open)
+				}, func() bool { return hover() || a.isTouch() }, open, true)
 			}
 			return
 		case "kept":

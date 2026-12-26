@@ -42,6 +42,7 @@ type navEntry struct {
 	pageKey          string
 	title            string
 	scroll           navScrollSnap
+	returnTarget     detailReturnTarget
 }
 
 type savedNavState struct {
@@ -157,10 +158,13 @@ func (a *App) captureCurrentNavEntry() navEntry {
 func (a *App) syncTrailFromNavStack() {
 	if len(a.navStack) == 0 {
 		a.trail = nil
+		a.detailReturnStack = nil
 		return
 	}
 	trail := make([]Screen, len(a.navStack))
+	rets := make([]detailReturnTarget, len(a.navStack))
 	for i, e := range a.navStack {
+		rets[i] = e.returnTarget
 		switch e.kind {
 		case navEntryScreen:
 			trail[i] = e.screen
@@ -171,11 +175,16 @@ func (a *App) syncTrailFromNavStack() {
 		}
 	}
 	a.trail = trail
+	a.detailReturnStack = rets
 }
 
 func (a *App) clearNavStack() {
 	a.navStack = nil
 	a.trail = nil
+	a.detailReturnStack = nil
+	a.pendingDetailReturn = nil
+	a.hasNextDetailReturn = false
+	a.focusAlbumBack = false
 	a.artistReturn = ScreenHome
 	a.artistReturnTrail = nil
 	a.artistReturnDetailID = ""
@@ -236,7 +245,12 @@ func (a *App) popNavEntry() (navEntry, bool) {
 	if n := len(a.trail); n > 0 {
 		sc := a.trail[n-1]
 		a.trail = a.trail[:n-1]
-		return navEntry{kind: navEntryScreen, screen: sc}, true
+		var ret detailReturnTarget
+		if m := len(a.detailReturnStack); m > 0 {
+			ret = a.detailReturnStack[m-1]
+			a.detailReturnStack = a.detailReturnStack[:m-1]
+		}
+		return navEntry{kind: navEntryScreen, screen: sc, returnTarget: ret}, true
 	}
 	return navEntry{}, false
 }

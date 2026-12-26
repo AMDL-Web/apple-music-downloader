@@ -156,7 +156,17 @@ func (a *App) downloadSheet() {
 		}
 	})
 	a.dialogBase(a.sig.downloadOpen, func(_, panel ui.Element) {
-		panel.Key("download").Style(a.dialogWidth(420), style.Gap(16))
+		panel.Key("download").Label(func() string {
+			d := a.sig.downloadAsk.Get()
+			if d == nil {
+				return locales.ActionDownload()
+			}
+			name := clip(hitName(d.hit), 44)
+			if d.again == store.MarkDone {
+				return locales.DownloadSheetTitleAgain(name)
+			}
+			return locales.DownloadSheetTitle(name)
+		}).Style(a.dialogWidth(420), style.Gap(16))
 		ui.DynamicOn(a.sig.downloadAsk.Get, func(d *downloadAsk) {
 			if d == nil {
 				return

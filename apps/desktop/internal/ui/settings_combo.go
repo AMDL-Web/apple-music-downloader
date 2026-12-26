@@ -112,6 +112,7 @@ func (a *App) editableCombo(spec editableComboSpec) {
 			})
 		}
 		sel = ui.SelectBaseOpen(selected, open)
+		bindSelectA11yWith(sel.Trigger, spec.title, open.Get, shown, in)
 		sel.Trigger.Key(spec.key+"-presets").Label(spec.title).KeepFocus().Disabled(off).FocusRing(false).Style(
 			style.Width(32), style.Height(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
 			stPointerCursor, style.Radius(0, radiusControl, radiusControl, 0),
