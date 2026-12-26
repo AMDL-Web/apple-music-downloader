@@ -35,12 +35,8 @@ type Plan struct {
 	Scope RunScope `json:"scope,omitempty"`
 	// SongIDs limits a lyrics or covers run to these songs; empty is every
 	// song of the record.
-	SongIDs []string `json:"song_ids,omitempty"`
-	// Older reset runs may carry an explicit list. New resets store the
-	// authorization on each pending slot so it survives a change of run.
-	Replace      bool             `json:"replace,omitempty"`
-	ReplaceSlots []domain.FileKey `json:"replace_slots,omitempty"`
-	Slots        []PlannedSlot    `json:"slots"`
+	SongIDs []string      `json:"song_ids,omitempty"`
+	Slots   []PlannedSlot `json:"slots"`
 	// Planned is false until PlanRun ran for this run.
 	Planned bool `json:"planned"`
 }
@@ -233,15 +229,6 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 		existing[item.AdamID+"\x00"+item.Slot] = item
 	}
 	downloadsDir := m.config().Download.DownloadsDir
-	// Old per-slot flags were inferred from completion. Only an explicit
-	// allowlist from the same reset can authorize an older pending slot.
-	var legacyReplace map[domain.FileKey]bool
-	if stored.Trigger == domain.TriggerReset && plan.Replace && len(plan.ReplaceSlots) > 0 {
-		legacyReplace = make(map[domain.FileKey]bool, len(plan.ReplaceSlots))
-		for _, key := range plan.ReplaceSlots {
-			legacyReplace[key] = true
-		}
-	}
 	plan.Slots = make([]PlannedSlot, 0, len(due))
 	reused := map[string]bool{}
 	var toCreate []domain.JobItem
@@ -253,7 +240,7 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 			MainPath:        domain.ResolveStoredPath(downloadsDir, slot.MainPath),
 			QualityPriority: f.QualityPriority,
 			ExcludedCodecs:  slot.OtherSlotCodecs,
-			Replace:         completed && f.AudioState == domain.AudioPending && (slot.ReplacePending || legacyReplace[f.FileKey]),
+			Replace:         completed && f.AudioState == domain.AudioPending && slot.ReplacePending,
 		}
 		if completed {
 			planned.FixedPath = domain.ResolveStoredPath(downloadsDir, f.Path)

@@ -68,7 +68,7 @@ func TestResetReplaceFollowsPendingSlot(t *testing.T) {
 	check(false)
 }
 
-func TestResetLegacyPlanRequiresExplicitSlots(t *testing.T) {
+func TestResetIgnoresInferredReplacementFromLegacyPlan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	m, store := newRecordManager(t, keyedProcessor{}, config.Default())
@@ -82,20 +82,17 @@ func TestResetLegacyPlanRequiresExplicitSlots(t *testing.T) {
 		t.Fatalf("reset = %+v, %v", res, err)
 	}
 	// Older per-slot flags were true for any previously completed file.
-	legacy := Plan{Replace: true, Planned: true, Slots: []PlannedSlot{{FileKey: key, Replace: true}}}
-	for _, scope := range [][]domain.FileKey{nil, {key}} {
-		legacy.ReplaceSlots = scope
-		raw, err := encodePlan(legacy)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := store.SetRunPlan(ctx, res.Run.ID, raw); err != nil {
-			t.Fatal(err)
-		}
-		plan, err := m.PlanRun(ctx, *res.Run)
-		if err != nil || len(plan.Slots) != 1 || plan.Slots[0].Replace != (len(scope) > 0) {
-			t.Fatalf("legacy scope %v: plan = %+v, %v", scope, plan, err)
-		}
+	legacy := Plan{Planned: true, Slots: []PlannedSlot{{FileKey: key, Replace: true}}}
+	raw, err := encodePlan(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetRunPlan(ctx, res.Run.ID, raw); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := m.PlanRun(ctx, *res.Run)
+	if err != nil || len(plan.Slots) != 1 || plan.Slots[0].Replace {
+		t.Fatalf("legacy plan authorized replacement: %+v, %v", plan, err)
 	}
 }
 
@@ -498,5 +495,41 @@ func TestResetReplaceSlotsGuardAndLegacyContract(t *testing.T) {
 	}
 	if len(plan.Slots) != 2 || !plan.Slots[0].Replace || !plan.Slots[1].Replace {
 		t.Fatalf("legacy Reset plan = %+v, want 2 Replace=true slots", plan.Slots)
+	}
+}
+
+func TestClearQueuePausesDeferredReplacement(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"one track", "all tracks"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			m, store := newRecordManager(t, keyedProcessor{}, config.Default())
+			m.capacity = 1
+			submitOne(t, m, "station|us|block")
+			seedPendingAlbum(t, store, "album", domain.AudioDone, domain.AudioDone)
+			songs := []string{"101"}
+			keys := []string{"101:main"}
+			if name == "all tracks" {
+				songs = nil
+				keys = append(keys, "102:main")
+			}
+			res, err := m.Reset(ctx, ResetRequest{Kind: domain.ResourceAlbum, ID: "album", What: ResetAudio, SongIDs: songs, ReplaceSlots: &keys})
+			if err != nil || res.Run != nil || res.Slots != int64(len(keys)) {
+				t.Fatalf("deferred reset = %+v, %v", res, err)
+			}
+			cleared, err := m.ClearQueue(ctx, ClearQueueRequest{IncludeRunning: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.pickOnce(ctx)
+			record, err := store.GetAlbum(ctx, "album")
+			if err != nil || !record.Paused || cleared.PausedRecords != 1 {
+				t.Errorf("clear = %+v, paused = %v, %v", cleared, record.Paused, err)
+			}
+			if runs, err := store.ListActiveJobs(ctx, true); err != nil || len(runs) > 0 {
+				t.Fatalf("active after clear = %d, %v", len(runs), err)
+			}
+		})
 	}
 }

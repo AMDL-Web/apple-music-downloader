@@ -57,6 +57,29 @@ type ClearDownloadsResult struct {
 	SkippedActive  int `json:"skipped_active"`
 }
 
+// pauseQueueOverflow prevents the picker from admitting a waiting record
+// between the overflow and active-run snapshots. A manual front request can
+// have previous runs without being a first add or a pending replacement.
+func (m *Manager) pauseQueueOverflow(ctx context.Context, now time.Time) ([]db.RecordRef, error) {
+	m.coordMu.Lock()
+	defer m.coordMu.Unlock()
+
+	records, err := m.store.ListOverflowQueuedRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range m.deferredFront {
+		records = append(records, db.RecordRef{Kind: r.key.kind, ID: r.key.id})
+	}
+	for _, r := range records {
+		if err := m.store.SetPaused(ctx, r.Kind, r.ID, true, now); err != nil && !errors.Is(err, db.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	m.deferredFront = nil
+	return records, nil
+}
+
 // ClearQueue empties the active download queue: it drops waiting pending adds
 // (unless IncludePending is false), stops queued runs (and running runs when
 // IncludeRunning is true), removes unstarted records that have no downloaded
@@ -83,19 +106,11 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 		out.RemovedPending = n
 	}
 
-	// A deferred retry can have historical runs and no active one, so it
-	// appears in neither ListOverflowQueuedRecords nor ListActiveJobs. Pause
-	// these requests before the snapshot so none can be admitted behind it.
-	m.coordMu.Lock()
-	deferred := m.deferredFront
-	for _, r := range deferred {
-		if err := m.store.SetPaused(ctx, r.key.kind, r.key.id, true, time.Now().UTC()); err != nil && !errors.Is(err, db.ErrRecordNotFound) {
-			m.coordMu.Unlock()
-			return out, err
-		}
+	now := time.Now().UTC()
+	overflow, err := m.pauseQueueOverflow(ctx, now)
+	if err != nil {
+		return out, err
 	}
-	m.deferredFront = nil
-	m.coordMu.Unlock()
 
 	active, err := m.store.ListActiveJobs(ctx, true)
 	if err != nil {
@@ -119,7 +134,6 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 		targets = append(targets, running...)
 	}
 
-	now := time.Now().UTC()
 	seenRecords := map[recordKey]bool{}
 	var touchedRecords []recordKey
 	addRecord := func(kind domain.ResourceKind, id string) {
@@ -130,8 +144,8 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 		}
 	}
 
-	for _, r := range deferred {
-		addRecord(r.key.kind, r.key.id)
+	for _, r := range overflow {
+		addRecord(r.Kind, r.ID)
 	}
 	release := m.pendingTrack.holdForClear(targets)
 	defer release()
@@ -148,18 +162,6 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 		addRecord(j.ResourceKind, j.ResourceID)
 	}
 
-	// Also capture unresolved overflow records waiting for a queue slot so the
-	// picker does not immediately refill the queue after clearing.
-	overflow, err := m.store.ListOverflowQueuedRecords(ctx)
-	if err != nil {
-		return out, err
-	}
-	for _, ref := range overflow {
-		if err := m.store.SetPaused(ctx, ref.Kind, ref.ID, true, now); err != nil && !errors.Is(err, db.ErrRecordNotFound) {
-			return out, err
-		}
-		addRecord(ref.Kind, ref.ID)
-	}
 	// Also capture any already-resolved records (such as partially downloaded
 	// albums widened while the queue was full) with no active run that still
 	// hold pending tracker watches so ClearQueue leaves no orphaned watches.
