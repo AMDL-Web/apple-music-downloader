@@ -8,7 +8,7 @@ import (
 // A settings section can mix ordinary rows, a table or a custom editor.
 // Give them the same surface. Keep dividers inside the content inset.
 func settingsCard() ui.Element {
-	return card().Style(style.Radius(radiusTile))
+	return card().Style(style.Radius(radiusTile), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line))
 }
 
 func settingsGroupCard(key string) ui.Element {

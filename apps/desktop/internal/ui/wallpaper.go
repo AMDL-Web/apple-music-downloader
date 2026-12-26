@@ -106,6 +106,11 @@ type wallpaperEntry struct {
 	bmp          *ui.Bitmap
 	small        []float32 // sw * sh * 3 RGB in [0, 1]
 	sw, sh       int
+	avgColor     style.Color
+	topAvgColor  style.Color // mean tone of the top ~19% strip behind window controls
+	brightColor  style.Color // ~90th percentile bright tone (worst-case for dark theme text)
+	darkColor    style.Color // ~10th percentile dark tone (worst-case for light theme text)
+	hasStats     bool
 	raw          []byte // unused/nil; full-res decode re-fetches on demand instead of pinning raw bytes in RAM
 	rawDigest    [sha256.Size]byte
 	hasDigest    bool
@@ -121,6 +126,117 @@ type wallpaperEntry struct {
 	blurReady    func() // latest UI invalidation while one radius is being built
 	err          string
 	loaded       bool
+}
+
+func populateWallpaperStats(ent *wallpaperEntry) {
+	if ent == nil || len(ent.small) < 3 {
+		return
+	}
+	w, h := ent.sw, ent.sh
+	if w <= 0 || h <= 0 || w*h*3 > len(ent.small) {
+		w = len(ent.small) / 3
+		h = 1
+	}
+	// 2D stratified grid-center sampling (up to 32x16 = 512 cells) avoids
+	// periodic column aliasing that 1D fixed-step striding hits on power-of-two
+	// widths while staying sub-millisecond.
+	cols := min(w, 32)
+	rows := min(h, 16)
+	topRows := max(1, (rows+4)/5)
+	type sample struct {
+		lum     float64
+		r, g, b float32
+	}
+	samples := make([]sample, 0, cols*rows)
+	var sumR, sumG, sumB float64
+	var topR, topG, topB float64
+	var topCnt float64
+	for gy := range rows {
+		y := (gy*2 + 1) * h / (2 * rows)
+		if y >= h {
+			y = h - 1
+		}
+		rowOff := y * w
+		for gx := range cols {
+			x := (gx*2 + 1) * w / (2 * cols)
+			if x >= w {
+				x = w - 1
+			}
+			o := (rowOff + x) * 3
+			r, g, b := ent.small[o], ent.small[o+1], ent.small[o+2]
+			sumR += float64(r)
+			sumG += float64(g)
+			sumB += float64(b)
+			if gy < topRows {
+				topR += float64(r)
+				topG += float64(g)
+				topB += float64(b)
+				topCnt++
+			}
+			c := style.RGB(uint8(r*255+0.5), uint8(g*255+0.5), uint8(b*255+0.5))
+			samples = append(samples, sample{lum: luminance(c), r: r, g: g, b: b})
+		}
+	}
+	if len(samples) == 0 {
+		return
+	}
+	// Insertion sort on <= 512 samples (no extra slices import needed, <0.02ms).
+	for i := 1; i < len(samples); i++ {
+		cur := samples[i]
+		j := i - 1
+		for j >= 0 && samples[j].lum > cur.lum {
+			samples[j+1] = samples[j]
+			j--
+		}
+		samples[j+1] = cur
+	}
+	toColor := func(r, g, b float64) style.Color {
+		clamp := func(v float64) uint8 { return uint8(math.Round(max(0, min(1, v)) * 255)) }
+		return style.RGB(clamp(r), clamp(g), clamp(b))
+	}
+	cnt := float64(len(samples))
+	ent.avgColor = toColor(sumR/cnt, sumG/cnt, sumB/cnt)
+	if topCnt > 0 {
+		ent.topAvgColor = toColor(topR/topCnt, topG/topCnt, topB/topCnt)
+	} else {
+		ent.topAvgColor = ent.avgColor
+	}
+	lo := samples[len(samples)/10]
+	hi := samples[(len(samples)*9)/10]
+	ent.darkColor = toColor(float64(lo.r), float64(lo.g), float64(lo.b))
+	ent.brightColor = toColor(float64(hi.r), float64(hi.g), float64(hi.b))
+	ent.hasStats = true
+}
+
+// adaptiveAlbumVeilDim raises the veil opacity on automatic Album Glass cover
+// art when a strongly opposing cover (e.g. pitch-black cover on Light mode, or
+// pure-white cover on Dark mode) would drop Muted text below 4.5:1.
+func adaptiveAlbumVeilDim(baseDim float32, ent *wallpaperEntry, rk *Tokens) float32 {
+	if ent == nil || !ent.hasStats || rk == nil {
+		return baseDim
+	}
+	worst := ent.darkColor
+	if rk.Dark {
+		worst = ent.brightColor
+	}
+	targetText := rk.Muted
+	if Contrast(targetText, rk.Ground) < 4.5 {
+		targetText = rk.Fg
+	}
+	comp := worst.Mix(rk.Ground.Alpha(1), baseDim)
+	if Contrast(targetText, comp) >= 4.5 {
+		return baseDim
+	}
+	lo, hi := baseDim, float32(0.92)
+	for range 12 {
+		mid := (lo + hi) / 2
+		if Contrast(targetText, worst.Mix(rk.Ground.Alpha(1), mid)) >= 4.5 {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return hi
 }
 
 // isValidWallpaperURL reports whether raw is a supported wallpaper URL:
@@ -202,6 +318,23 @@ func (wc *wallpaperCache) entryFullErr(ent *wallpaperEntry) string {
 		return ""
 	}
 	return ent.fullErr
+}
+
+func (wc *wallpaperCache) entryStats(ent *wallpaperEntry) wallpaperEntry {
+	if ent == nil {
+		return wallpaperEntry{}
+	}
+	if wc != nil {
+		wc.mu.Lock()
+		defer wc.mu.Unlock()
+	}
+	return wallpaperEntry{
+		avgColor:    ent.avgColor,
+		topAvgColor: ent.topAvgColor,
+		brightColor: ent.brightColor,
+		darkColor:   ent.darkColor,
+		hasStats:    ent.hasStats,
+	}
 }
 
 func (wc *wallpaperCache) entryKey(ent *wallpaperEntry) string {
@@ -494,6 +627,11 @@ func (wc *wallpaperCache) ensureFull(ent *wallpaperEntry, onReady func()) {
 				ent.small = rebuilt.small
 				ent.sw = rebuilt.sw
 				ent.sh = rebuilt.sh
+				ent.avgColor = rebuilt.avgColor
+				ent.topAvgColor = rebuilt.topAvgColor
+				ent.brightColor = rebuilt.brightColor
+				ent.darkColor = rebuilt.darkColor
+				ent.hasStats = rebuilt.hasStats
 				ent.blurred = nil
 				ent.blurKeys = nil
 				ent.blurGen++
@@ -764,7 +902,7 @@ func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) 
 	smallRGBA := image.NewRGBA(image.Rect(0, 0, sw, sh))
 	draw.BiLinear.Scale(smallRGBA, smallRGBA.Bounds(), scaleSrc, scaleSrc.Bounds(), draw.Src, nil)
 	small := rgbaBytesToFloatRGB(smallRGBA.Pix, sw, sh)
-	return &wallpaperEntry{
+	ent := &wallpaperEntry{
 		bmp:       bmp,
 		small:     small,
 		sw:        sw,
@@ -772,7 +910,9 @@ func decodeWallpaperEntryGo(raw []byte, needFull bool) (*wallpaperEntry, error) 
 		rawDigest: sha256.Sum256(raw),
 		hasDigest: true,
 		loaded:    true,
-	}, nil
+	}
+	populateWallpaperStats(ent)
+	return ent, nil
 }
 
 func decodeWallpaperFullGo(raw []byte) (*ui.Bitmap, error) {
@@ -976,24 +1116,283 @@ func buildBlur16(src []float32, w, h int, blurDIP float32) *blur16Pair {
 	}
 }
 
-// wallpaperURLFor resolves the image URL for th's custom image wallpaper.
-func (a *App) wallpaperURLFor(th *themes.Theme) string {
-	if th == nil || th.Background == nil || th.Background.Mode != "image" {
+// wallpaperURLFor resolves the image URL for th's custom image wallpaper on the
+// requested appearance side.
+func (a *App) wallpaperURLForSide(th *themes.Theme, dark bool) string {
+	bg := th.BackgroundFor(dark)
+	if bg == nil || bg.Mode != "image" {
 		return ""
 	}
-	if id := strings.TrimSpace(th.Background.AssetID); id != "" {
+	if id := strings.TrimSpace(bg.AssetID); id != "" {
 		if a.Store != nil {
 			return a.Store.ThemeAssetURL(id)
 		}
 		return themes.AssetURL(id)
 	}
-	raw := strings.TrimSpace(th.Background.ImageURL)
+	raw := strings.TrimSpace(bg.ImageURL)
 	if strings.HasPrefix(raw, "/api/v1/themes/assets/") && isValidWallpaperURL(raw) {
 		if a.Store != nil && a.Store.Client() != nil {
 			return strings.TrimRight(a.Store.Client().Base(), "/") + raw
 		}
 	}
 	return raw
+}
+
+// wallpaperURLFor resolves the image URL for th's custom image wallpaper.
+func (a *App) wallpaperURLFor(th *themes.Theme) string {
+	return a.wallpaperURLForSide(th, true)
+}
+
+// wallpaperActiveEntryAndDim returns the cached luminance statistics and
+// effective veil opacity for th on dark/light.
+func (a *App) wallpaperActiveEntryAndDim(th *themes.Theme, dark bool, tok *Tokens) (wallpaperEntry, float32) {
+	if !ThemeHasWallpaperFor(th, dark) {
+		return wallpaperEntry{}, 0
+	}
+	bg := th.BackgroundFor(dark)
+	dim := ThemeBackgroundDim(th, dark)
+	var ent *wallpaperEntry
+	if a.wallpapers != nil && bg != nil {
+		switch bg.Mode {
+		case "image":
+			u := a.wallpaperURLForSide(th, dark)
+			if u != "" {
+				ent, _ = a.wallpapers.getCached(u)
+			}
+		case "album":
+			u := a.currentWallpaperCoverTpl()
+			k := u
+			if norm, _ := artKey(u, 600); norm != "" {
+				k = norm
+			}
+			if k != "" {
+				ent, _ = a.wallpapers.getCached("album:" + k)
+			}
+		}
+	}
+	stats := a.wallpapers.entryStats(ent)
+	if bg != nil && bg.Mode == "album" {
+		dim = adaptiveAlbumVeilDim(dim, &stats, tok)
+	}
+	return stats, dim
+}
+
+// wallpaperEffectiveCanvasColor computes the live composited canvas tone
+// (full-page mean and top-edge strip mean) over the decoded wallpaper + dim
+// veil. Returns ok=false when no wallpaper is active or its pixels have not
+// been decoded yet, so bare text never falsely flips before stats exist.
+func (a *App) wallpaperEffectiveCanvasColor(th *themes.Theme, dark bool, osAccent style.Color) (effCanvas, effTopCanvas style.Color, ok bool) {
+	if !ThemeHasWallpaperFor(th, dark) {
+		return style.Color{}, style.Color{}, false
+	}
+	tok := CompileTokens(th, dark, osAccent)
+	stats, dim := a.wallpaperActiveEntryAndDim(th, dark, &tok)
+	if !stats.hasStats {
+		return style.Color{}, style.Color{}, false
+	}
+	ground := tok.Ground.Alpha(1)
+	effCanvas = stats.avgColor.Mix(ground, dim)
+	topTone := stats.topAvgColor
+	if topTone.A == 0 {
+		topTone = stats.avgColor
+	}
+	effTopCanvas = topTone.Mix(ground, dim)
+	return effCanvas, effTopCanvas, true
+}
+
+// wallpaperBackdropPalette holds ink and gentle wash colors for bare typography
+// sitting directly over the wallpaper canvas (Settings sub-navigation & bare
+// section headings). When inverted is false, every field resolves to the
+// standard theme token with zero visual difference.
+type wallpaperBackdropPalette struct {
+	inverted bool
+	fg       style.Color
+	muted    style.Color
+	accent   style.Color
+	line     style.Color
+	activeBg style.Color
+	hoverBg  style.Color
+}
+
+func defaultWallpaperBackdropPalette() wallpaperBackdropPalette {
+	return wallpaperBackdropPalette{
+		fg:       adaptiveInk.Fg,
+		muted:    adaptiveInk.Muted,
+		accent:   adaptiveInk.Accent,
+		line:     adaptiveInk.Line,
+		activeBg: adaptiveInk.Raise,
+		hoverBg:  adaptiveInk.Track,
+	}
+}
+
+func nudgeAccentForContrast(accent, target, bg style.Color, minRatio float64) style.Color {
+	accent = accent.Alpha(1)
+	if Contrast(accent, bg) >= minRatio {
+		return accent
+	}
+	lo, hi := float32(0), float32(1)
+	for range 12 {
+		mid := (lo + hi) / 2
+		if Contrast(accent.Mix(target, mid), bg) >= minRatio {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return accent.Mix(target, hi)
+}
+
+// wallpaperBackdropPalette reactively computes bare-text contrast colors over
+// the active wallpaper canvas. It leaves solid themes and already-legible
+// wallpapers (including Light Album Glass) completely untouched, flipping ink
+// to high-contrast dark charcoal or soft white only when decoded wallpaper
+// contrast drops below 4.5:1.
+func (a *App) wallpaperBackdropPalette(c *ui.Context) wallpaperBackdropPalette {
+	_ = a.sig.revThemes.Get()
+	_ = a.sig.revThemeDraft.Get()
+	_ = a.sig.revWallpaper.Get()
+	th := a.activeThemeDef()
+	dark := a.isDark(c)
+	if !ThemeHasWallpaperFor(th, dark) {
+		return defaultWallpaperBackdropPalette()
+	}
+	var osAccent style.Color
+	if c != nil {
+		osAccent = ui.Untrack(func() style.Color { return c.Preferences().Accent })
+	}
+	effCanvas, _, ok := a.wallpaperEffectiveCanvasColor(th, dark, osAccent)
+	if !ok {
+		return defaultWallpaperBackdropPalette()
+	}
+	tok := CompileTokens(th, dark, osAccent)
+	baseRatio := Contrast(tok.Fg, effCanvas)
+	if baseRatio >= 4.5 {
+		return defaultWallpaperBackdropPalette()
+	}
+	darkInk := style.Hex("#161822")
+	lightInk := style.Hex("#eef0f7")
+	darkRatio := Contrast(darkInk, effCanvas)
+	lightRatio := Contrast(lightInk, effCanvas)
+	toDark := darkRatio >= lightRatio
+	altRatio := lightRatio
+	if toDark {
+		altRatio = darkRatio
+	}
+	if altRatio < 4.5 || altRatio <= baseRatio {
+		return defaultWallpaperBackdropPalette()
+	}
+	if toDark {
+		return wallpaperBackdropPalette{
+			inverted: true,
+			fg:       darkInk,
+			muted:    style.RGBA(22, 24, 34, 0.72),
+			accent:   nudgeAccentForContrast(tok.Accent, darkInk, effCanvas, 4.5),
+			line:     style.RGBA(22, 24, 34, 0.14),
+			activeBg: style.RGBA(22, 24, 34, 0.12),
+			hoverBg:  style.RGBA(22, 24, 34, 0.07),
+		}
+	}
+	return wallpaperBackdropPalette{
+		inverted: true,
+		fg:       lightInk,
+		muted:    style.RGBA(238, 240, 247, 0.76),
+		accent:   nudgeAccentForContrast(tok.Accent, lightInk, effCanvas, 4.5),
+		line:     style.RGBA(238, 240, 247, 0.16),
+		activeBg: style.RGBA(238, 240, 247, 0.14),
+		hoverBg:  style.RGBA(238, 240, 247, 0.08),
+	}
+}
+
+type wallpaperTopFeatherSpec struct {
+	active    bool
+	tint      style.Color
+	peakAlpha float32
+}
+
+// wallpaperTopEdgeFeatherSpec computes whether the native top-right window
+// controls (—, □, ×) need a borderless top-edge linear feather gradient over
+// an extreme low-contrast wallpaper. Returns active=false whenever the top
+// strip already meets 4.5:1 contrast (including Light Album Glass).
+func (a *App) wallpaperTopEdgeFeatherSpec(c *ui.Context) wallpaperTopFeatherSpec {
+	_ = a.sig.revThemes.Get()
+	_ = a.sig.revThemeDraft.Get()
+	_ = a.sig.revWallpaper.Get()
+	th := a.activeThemeDef()
+	dark := a.isDark(c)
+	if !ThemeHasWallpaperFor(th, dark) {
+		return wallpaperTopFeatherSpec{}
+	}
+	var osAccent style.Color
+	if c != nil {
+		osAccent = ui.Untrack(func() style.Color { return c.Preferences().Accent })
+	}
+	_, effTop, ok := a.wallpaperEffectiveCanvasColor(th, dark, osAccent)
+	if !ok {
+		return wallpaperTopFeatherSpec{}
+	}
+	ctrlFg := style.Hex("#161822")
+	tint := style.RGB(247, 247, 250)
+	if dark {
+		ctrlFg = style.Hex("#eef0f7")
+		tint = style.RGB(11, 12, 18)
+	}
+	if Contrast(ctrlFg, effTop) >= 4.5 {
+		return wallpaperTopFeatherSpec{}
+	}
+	// Solve the minimum opacity at the window-control centerline (~y=26 in a
+	// 68 DIP feather, where the smooth S-curve holds 0.85 * peakAlpha) needed
+	// to lift control contrast >= 4.6:1 while keeping the wash as subtle as
+	// possible.
+	lo, hi := float32(0), float32(0.80)
+	for range 12 {
+		mid := (lo + hi) / 2
+		if Contrast(ctrlFg, effTop.Mix(tint, mid)) >= 4.6 {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	peak := min(float32(0.68), max(float32(0.28), hi/0.85))
+	return wallpaperTopFeatherSpec{
+		active:    true,
+		tint:      tint,
+		peakAlpha: peak,
+	}
+}
+
+// wallpaperCanvasContrast evaluates real worst-case WCAG contrast for th on
+// dark/light taking active wallpaper luminance, veil dim, and card opacity into
+// account (never ignoring extreme pure-white/pure-black wallpapers at low dim).
+func (a *App) wallpaperCanvasContrast(th *themes.Theme, dark bool, osAccent style.Color) float64 {
+	tok := CompileTokens(th, dark, osAccent)
+	groundContrast := Contrast(tok.Fg, tok.Ground)
+	if !ThemeHasWallpaperFor(th, dark) {
+		return groundContrast
+	}
+	stats, dim := a.wallpaperActiveEntryAndDim(th, dark, &tok)
+	var sample style.Color
+	if stats.hasStats {
+		if dark {
+			sample = stats.brightColor
+		} else {
+			sample = stats.darkColor
+		}
+	} else {
+		// Before image bytes decode (or when previewing an album-glass theme
+		// without a loaded cover), conservatively model an opposing tone so
+		// low-dim warnings stay honest.
+		if dark {
+			sample = style.RGB(210, 210, 210)
+		} else {
+			sample = style.RGB(45, 45, 45)
+		}
+	}
+	effCanvas := sample.Mix(tok.Ground.Alpha(1), dim)
+	canvasRatio := Contrast(tok.Fg, effCanvas)
+	cardOp := ThemeBackgroundCardOpacityFor(th, dark)
+	effCard := effCanvas.Mix(tok.Raise.Alpha(1), cardOp)
+	cardRatio := Contrast(tok.Fg, effCard)
+	return min(groundContrast, min(canvasRatio, cardRatio))
 }
 
 // currentWallpaperCoverTpl picks the best album cover template for "album" wallpaper mode.
@@ -1078,7 +1477,7 @@ func (a *App) wallpaperLayer() {
 	hasWallpaper := ui.NewMemo(func() bool {
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		return ThemeHasWallpaper(a.activeThemeDef())
+		return ThemeHasWallpaperFor(a.activeThemeDef(), a.isDark(c))
 	})
 
 	ui.Show(hasWallpaper.Get, func() {
@@ -1095,13 +1494,15 @@ func (a *App) wallpaperLayer() {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			th := a.activeThemeDef()
-			if !ThemeHasWallpaper(th) {
+			dark := a.isDark(c)
+			if !ThemeHasWallpaperFor(th, dark) {
 				return wallTarget{}
 			}
-			mode := th.Background.Mode
+			bg := th.BackgroundFor(dark)
+			mode := bg.Mode
 			switch mode {
 			case "image":
-				u := a.wallpaperURLFor(th)
+				u := a.wallpaperURLForSide(th, dark)
 				return wallTarget{mode: mode, url: u, key: u}
 			case "album":
 				u := a.currentWallpaperCoverTpl()
@@ -1117,15 +1518,21 @@ func (a *App) wallpaperLayer() {
 		blurMemo := ui.NewMemo(func() float32 {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
-			return ThemeBackgroundBlur(a.activeThemeDef())
+			return ThemeBackgroundBlurFor(a.activeThemeDef(), a.isDark(c))
 		})
+		currEntSig := ui.NewSignal[*wallpaperEntry](nil)
 		veilMemo := ui.NewMemo(func() style.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			th := a.activeThemeDef()
 			dark := a.isDark(c)
 			rk := a.rawTokens(c)
-			return rk.Ground.Alpha(ThemeBackgroundDim(th, dark))
+			dim := ThemeBackgroundDim(th, dark)
+			if bg := th.BackgroundFor(dark); bg != nil && bg.Mode == "album" {
+				stats := a.wallpapers.entryStats(currEntSig.Get())
+				dim = adaptiveAlbumVeilDim(dim, &stats, rk)
+			}
+			return rk.Ground.Alpha(dim)
 		})
 
 		var (
@@ -1140,7 +1547,6 @@ func (a *App) wallpaperLayer() {
 		heldSigRef := ui.NewSignal[*ui.Signal[ui.ImageSource]](nil)
 		currImgSig := ui.NewSignal[ui.ImageSource](nil)
 		prevImgSig := ui.NewSignal[ui.ImageSource](nil)
-		currEntSig := ui.NewSignal[*wallpaperEntry](nil)
 		prevEntSig := ui.NewSignal[*wallpaperEntry](nil)
 		fadeAnim := ui.NewAnimated(1, wallpaperCrossfade)
 
@@ -1412,6 +1818,9 @@ func (a *App) wallpaperLayer() {
 						if cur.mode == "album" && cur.key == t.key {
 							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, false, nil); a.wallpapers.hasImage(ready) {
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+								if a.wallpapers.entryStats(ready).hasStats {
+									bumpSignal(a.sig.revWallpaper)
+								}
 							}
 						}
 					})
@@ -1570,6 +1979,9 @@ func (a *App) wallpaperLayer() {
 						if cur.mode == "album" && cur.key == initTarget.key {
 							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, false, nil); a.wallpapers.hasImage(ready) {
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+								if a.wallpapers.entryStats(ready).hasStats {
+									bumpSignal(a.sig.revWallpaper)
+								}
 							}
 						}
 					})

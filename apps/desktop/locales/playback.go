@@ -381,7 +381,7 @@ func PlayerTranslation() string {
 	return pickLang("Translation", "翻译", "翻譯", "翻訳")
 }
 func PlayerPronunciation() string {
-	return pickLang("Pronunciation", "注音", "注音", "読み方")
+	return pickLang("Pronunciation", "注音", "音譯", "読み方")
 }
 func PlayerCache() string {
 	return pickLang("Streaming cache", "播放缓存", "播放快取", "ストリーミングキャッシュ")

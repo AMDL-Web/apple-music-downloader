@@ -123,19 +123,51 @@ func (ed *themeEditorState) activeColors() *themes.Colors {
 	return ed.draft.Dark
 }
 
-func (ed *themeEditorState) ensureBackground() *themes.Background {
-	if ed.draft.Background == nil {
+func (ed *themeEditorState) ensureBackgroundFor(dark bool) *themes.Background {
+	initNone := func(isDark bool) *themes.Background {
 		blur := float32(14)
 		dim := float32(0.58)
+		if !isDark {
+			dim = 0.72
+		}
 		cardOp := float32(0.78)
-		ed.draft.Background = &themes.Background{
+		return &themes.Background{
 			Mode:        "none",
 			Blur:        &blur,
 			Dim:         &dim,
 			CardOpacity: &cardOp,
 		}
 	}
-	return ed.draft.Background
+	// Materialize BOTH sides before mutating either side by deep-copying each
+	// side's effective config (side-specific > legacy shared Background >
+	// explicit "none"). That guarantees editing one side never contaminates the
+	// other side and never wipes preset values such as Album Glass's Mode or
+	// CardOpacity when only Blur/Dim is adjusted.
+	if ed.draft.DarkBackground == nil {
+		if src := ed.draft.BackgroundFor(true); src != nil {
+			ed.draft.DarkBackground = themes.CloneBackground(src)
+		} else {
+			ed.draft.DarkBackground = initNone(true)
+		}
+	}
+	if ed.draft.LightBackground == nil {
+		if src := ed.draft.BackgroundFor(false); src != nil {
+			ed.draft.LightBackground = themes.CloneBackground(src)
+		} else {
+			ed.draft.LightBackground = initNone(false)
+		}
+	}
+	// Keep legacy Background mirrored to DarkBackground for older readers
+	// (LightBackground is guaranteed non-nil so Light never falls back to it).
+	ed.draft.Background = ed.draft.DarkBackground
+	if dark {
+		return ed.draft.DarkBackground
+	}
+	return ed.draft.LightBackground
+}
+
+func (ed *themeEditorState) ensureBackground() *themes.Background {
+	return ed.ensureBackgroundFor(ed.previewSide != "light")
 }
 
 func (ed *themeEditorState) syncSignalsFromDraft(osAccent style.Color) {
@@ -172,8 +204,14 @@ func (ed *themeEditorState) syncSignalsFromDraft(osAccent style.Color) {
 	ed.colBad.Set(tok.Bad.Alpha(1))
 	ed.colSkip.Set(tok.Skip.Alpha(1))
 
-	bg := ed.ensureBackground()
-	switch bg.Mode {
+	bg := ed.draft.BackgroundFor(dark)
+	bgMode := "none"
+	bgURL := ""
+	if bg != nil {
+		bgMode = bg.Mode
+		bgURL = bg.ImageURL
+	}
+	switch bgMode {
 	case "image":
 		ed.bgModeSig.Set(1)
 	case "album":
@@ -181,10 +219,10 @@ func (ed *themeEditorState) syncSignalsFromDraft(osAccent style.Color) {
 	default:
 		ed.bgModeSig.Set(0)
 	}
-	ed.bgURLSig.Set(bg.ImageURL)
-	ed.blurSig.Set(float64(ThemeBackgroundBlur(&ed.draft)))
+	ed.bgURLSig.Set(bgURL)
+	ed.blurSig.Set(float64(ThemeBackgroundBlurFor(&ed.draft, dark)))
 	ed.dimSig.Set(math.Round(float64(ThemeBackgroundDim(&ed.draft, dark) * 100)))
-	ed.cardOpSig.Set(math.Round(float64(ThemeBackgroundCardOpacity(&ed.draft) * 100)))
+	ed.cardOpSig.Set(math.Round(float64(ThemeBackgroundCardOpacityFor(&ed.draft, dark) * 100)))
 
 	switch ed.draft.Backdrop {
 	case "subtle":
@@ -495,7 +533,7 @@ func (a *App) themeEditorSection() {
 func (a *App) themePresetCard(th *themes.Theme, c *ui.Context) {
 	themeCopy := th.Clone()
 	id := themeCopy.ID
-	hasWall := ThemeHasWallpaper(&themeCopy)
+	hasWall := func() bool { return ThemeHasWallpaperFor(&themeCopy, a.isDark(c)) }
 	isCustom := !themes.IsBuiltin(id)
 
 	isActive := ui.NewMemo(func() bool {
@@ -545,13 +583,16 @@ func (a *App) themePresetCard(th *themes.Theme, c *ui.Context) {
 			style.Direction(style.Horizontal),
 			style.Background(adaptiveInk.Ground),
 			style.Overflow(style.Clip),
-		}
-		if hasWall {
-			previewAttrs = append(previewAttrs, ui.GradientFill(ui.LinearGradient{
-				From:  adaptiveInk.Accent.Alpha(0.42),
-				To:    adaptiveInk.Skip.Alpha(0.36),
-				Angle: 135,
-			}))
+			style.Dynamic(func() style.Attr {
+				if hasWall() {
+					return ui.GradientFill(ui.LinearGradient{
+						From:  adaptiveInk.Accent.Alpha(0.42),
+						To:    adaptiveInk.Skip.Alpha(0.36),
+						Angle: 135,
+					})
+				}
+				return style.Attr{}
+			}),
 		}
 		ui.Themed(previewMemo.Get).Style(previewAttrs...).Children(func() {
 			// Mini sidebar.
@@ -578,11 +619,11 @@ func (a *App) themePresetCard(th *themes.Theme, c *ui.Context) {
 			).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 					ui.Box().Style(style.Width(38), style.Height(5), style.Radius(2.5), style.Background(adaptiveInk.Fg))
-					if hasWall {
+					ui.Show(hasWall, func() {
 						ui.Icon(icImage).Style(style.FontSize(10), style.TextColor(adaptiveInk.Accent))
-					} else {
+					}, func() {
 						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(adaptiveInk.OK))
-					}
+					})
 				})
 				ui.Column().Style(
 					style.Width(style.Fill),
@@ -701,6 +742,16 @@ func (a *App) themeStudio(c *ui.Context) {
 				locales.SettingsThemeEditLight(),
 			})
 			sideTrack.OnChange(func() {
+				// Invalidate any in-flight upload or stale URL validation state
+				// from the previous side so callbacks or errors never bleed
+				// across Dark <-> Light modes (#768 + Astra B1).
+				ed.uploadGen++
+				ed.uploading = false
+				ed.uploadName = ""
+				ed.bgURLErr = ""
+				ed.statusMsg = ""
+				ed.statusErr = false
+				a.setWallpaperErr("", "")
 				if ed.sideSig.Peek() == 1 {
 					ed.previewSide = "light"
 				} else {
@@ -710,12 +761,12 @@ func (a *App) themeStudio(c *ui.Context) {
 				notifyDraft()
 			})
 
-			// Compile once per draft revision. Both the readout and its color
-			// depend on the same token set.
+			// Compute real WCAG contrast incorporating active wallpaper luminance,
+			// veil dim, and card opacity so low-dim extreme wallpapers warn honestly.
 			contrast := ui.NewMemo(func() float64 {
 				_ = a.sig.revThemeDraft.Get()
-				tok := CompileTokens(&ed.draft, ed.previewSide != "light", c.Preferences().Accent)
-				return Contrast(tok.Fg, tok.Ground)
+				_ = a.sig.revWallpaper.Get()
+				return a.wallpaperCanvasContrast(&ed.draft, ed.previewSide != "light", c.Preferences().Accent)
 			})
 			// Live WCAG contrast readout for Fg on Ground.
 			ui.Text(func() string {
@@ -746,7 +797,7 @@ func (a *App) themeStudio(c *ui.Context) {
 				ui.Text(title).TooltipTruncated().Style(style.FontSize(12.5), style.FontWeight(500), style.Grow(1),
 					style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
 				ui.Text(func() string { return FormatHex(sig.Get()) }).Style(monoStyle(11), style.TextColor(adaptiveInk.Muted))
-				ui.ColorWell(sig).Label(title).OnChange(func() {
+				themeColorWell(sig, title, func() {
 					apply(FormatHex(sig.Peek()))
 					notifyDraft()
 				})
@@ -795,10 +846,20 @@ func (a *App) themeStudio(c *ui.Context) {
 				bgTrack.OnChange(func() {
 					ed.uploadGen++
 					ed.uploading = false
+					ed.bgURLErr = ""
+					ed.uploadName = ""
+					a.setWallpaperErr("", "")
 					bg := ed.ensureBackground()
 					switch ed.bgModeSig.Peek() {
 					case 1:
 						bg.Mode = "image"
+						// Re-validate preserved draft input when returning to Image
+						// mode so an invalid URL never lingers without its inline
+						// validation error while keeping typed text editable.
+						if u := strings.TrimSpace(ed.bgURLSig.Peek()); u != "" && !isValidWallpaperURL(u) {
+							ed.bgURLErr = locales.SettingsThemeInvalidURL()
+							bg.ImageURL = ""
+						}
 					case 2:
 						bg.Mode = "album"
 					default:
@@ -817,7 +878,7 @@ func (a *App) themeStudio(c *ui.Context) {
 							ui.Text(locales.SettingsThemeImageSource()).Style(childLabel(), style.NoShrink(true))
 							ui.Show(func() bool {
 								_ = a.sig.revThemeDraft.Get()
-								bg := ed.draft.Background
+								bg := ed.draft.BackgroundFor(ed.previewSide != "light")
 								return strings.TrimSpace(ed.bgURLSig.Get()) != "" || (bg != nil && (bg.AssetID != "" || bg.ImageURL != ""))
 							}, func() {
 								button(buttonGhost, locales.SettingsThemeClearImage(), icCross).OnClick(func() {
@@ -842,8 +903,11 @@ func (a *App) themeStudio(c *ui.Context) {
 								if ed.uploadName != "" {
 									return ed.uploadName
 								}
-								if ed.draft.Background != nil && ed.draft.Background.AssetID != "" {
-									return ed.draft.Background.AssetID[:12] + "…"
+								if bg := ed.draft.BackgroundFor(ed.previewSide != "light"); bg != nil && bg.AssetID != "" {
+									if len(bg.AssetID) > 12 {
+										return bg.AssetID[:12] + "…"
+									}
+									return bg.AssetID
 								}
 								return ""
 							}).Style(style.FontSize(11.5), style.TextColor(adaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
@@ -913,8 +977,8 @@ func (a *App) themeStudio(c *ui.Context) {
 					})
 				})
 
-				// Wallpaper sliders (Blur, Overlay Dim, Card Opacity).
-				sliderRow := func(key, title string, sig *ui.Signal[float64], lo, hi float64, unit string, apply func(float64)) {
+				// Wallpaper sliders (Blur, Overlay Dim / Soft Veil, Card Opacity).
+				sliderRow := func(key string, titleFn func() string, sig *ui.Signal[float64], lo, hi float64, unit string, apply func(float64)) {
 					readout := func() {
 						ui.Text(func() string {
 							return fmt.Sprintf("%.0f%s", math.Round(sig.Get()), unit)
@@ -924,10 +988,10 @@ func (a *App) themeStudio(c *ui.Context) {
 						if phone {
 							ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(10, 0), style.Gap(6)).Children(func() {
 								ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-									ui.Text(title).Style(childLabel(), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+									ui.Text(titleFn).Style(childLabel(), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 									readout()
 								})
-								ui.Slider(sig, lo, hi).Label(title).Style(style.Width(style.Fill)).OnChange(func() {
+								ui.Slider(sig, lo, hi).Label(titleFn).Style(style.Width(style.Fill)).OnChange(func() {
 									apply(sig.Peek())
 									notifyDraft()
 								})
@@ -935,8 +999,8 @@ func (a *App) themeStudio(c *ui.Context) {
 							return
 						}
 						ui.Row().Key(key).Style(style.Height(settingsRowHeight), style.Gap(12), style.Align(style.Center)).Children(func() {
-							ui.Text(title).Style(childLabel(), style.Grow(1), style.SingleLine(true))
-							ui.Slider(sig, lo, hi).Label(title).Style(style.Width(260), style.Shrink(1)).OnChange(func() {
+							ui.Text(titleFn).Style(childLabel(), style.Grow(1), style.SingleLine(true))
+							ui.Slider(sig, lo, hi).Label(titleFn).Style(style.Width(260), style.Shrink(1)).OnChange(func() {
 								apply(sig.Peek())
 								notifyDraft()
 							})
@@ -944,15 +1008,20 @@ func (a *App) themeStudio(c *ui.Context) {
 						})
 					})
 				}
-				sliderRow("bg-blur", locales.SettingsThemeBlur(), ed.blurSig, 0, 48, " px", func(v float64) {
+				sliderRow("bg-blur", locales.SettingsThemeBlur, ed.blurSig, 0, 48, " px", func(v float64) {
 					f := float32(math.Round(v))
 					ed.ensureBackground().Blur = &f
 				})
-				sliderRow("bg-dim", locales.SettingsThemeDim(), ed.dimSig, 15, 90, "%", func(v float64) {
+				sliderRow("bg-dim", func() string {
+					if ed.sideSig.Get() == 1 {
+						return locales.SettingsThemeVeil()
+					}
+					return locales.SettingsThemeDim()
+				}, ed.dimSig, 15, 90, "%", func(v float64) {
 					f := float32(math.Round(v)) / 100
 					ed.ensureBackground().Dim = &f
 				})
-				sliderRow("bg-card-op", locales.SettingsThemeCardOpacity(), ed.cardOpSig, 55, 100, "%", func(v float64) {
+				sliderRow("bg-card-op", locales.SettingsThemeCardOpacity, ed.cardOpSig, 55, 100, "%", func(v float64) {
 					f := float32(math.Round(v)) / 100
 					ed.ensureBackground().CardOpacity = &f
 				})
@@ -1075,8 +1144,9 @@ func (a *App) chooseAndUploadWallpaper(c *ui.Context) {
 	ed := a.ensureThemeEditor()
 	ed.uploadGen++
 	gen := ed.uploadGen
+	targetDark := ed.previewSide != "light"
 	a.PickImageFile(func(name, contentType string, data []byte, errMsg string) {
-		if !ed.open || ed.uploadGen != gen {
+		if !ed.open || ed.uploadGen != gen || (ed.previewSide != "light") != targetDark {
 			return
 		}
 		if errMsg != "" {
@@ -1104,7 +1174,7 @@ func (a *App) chooseAndUploadWallpaper(c *ui.Context) {
 			return
 		}
 		a.Store.UploadThemeAsset(contentType, data, func(meta themes.AssetMeta, err error) {
-			if !ed.open || ed.uploadGen != gen {
+			if !ed.open || ed.uploadGen != gen || (ed.previewSide != "light") != targetDark {
 				return
 			}
 			ed.uploading = false
@@ -1114,7 +1184,7 @@ func (a *App) chooseAndUploadWallpaper(c *ui.Context) {
 				bumpSignal(a.sig.revThemeDraft)
 				return
 			}
-			bg := ed.ensureBackground()
+			bg := ed.ensureBackgroundFor(targetDark)
 			bg.Mode = "image"
 			bg.AssetID = meta.AssetID
 			bg.ImageURL = ""
@@ -1124,7 +1194,7 @@ func (a *App) chooseAndUploadWallpaper(c *ui.Context) {
 			if a.wallpapers == nil {
 				a.wallpapers = newWallpaperCache()
 			}
-			a.wallpapers.getEntryFromBytes(a.Store.ThemeAssetURL(meta.AssetID), data, ThemeBackgroundBlur(&ed.draft) <= 0, func() {
+			a.wallpapers.getEntryFromBytes(a.Store.ThemeAssetURL(meta.AssetID), data, ThemeBackgroundBlurFor(&ed.draft, targetDark) <= 0, func() {
 				c.Post(func() { bumpSignal(a.sig.revWallpaper) })
 			})
 			bumpSignal(a.sig.revThemeDraft)
@@ -1135,6 +1205,15 @@ func (a *App) chooseAndUploadWallpaper(c *ui.Context) {
 
 func (a *App) saveThemeEditorDraft() {
 	ed := a.ensureThemeEditor()
+	if curBG := ed.draft.BackgroundFor(ed.previewSide != "light"); curBG != nil && curBG.Mode == "image" {
+		if u := strings.TrimSpace(ed.bgURLSig.Peek()); u != "" && !isValidWallpaperURL(u) {
+			ed.bgURLErr = locales.SettingsThemeInvalidURL()
+			ed.statusMsg = locales.SettingsThemeInvalidURL()
+			ed.statusErr = true
+			bumpSignal(a.sig.revThemeDraft)
+			return
+		}
+	}
 	draft := ed.draft.Clone()
 	draft.Version = themes.SchemaVersion
 	draft.Name = strings.TrimSpace(draft.Name)

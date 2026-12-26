@@ -71,7 +71,7 @@ func TestDiagnoseNamesWhatTheServerLacks(t *testing.T) {
 	url := fakeServer(t, system("1.9.2", 1<<30),
 		`{"ready":true,"logged_in":false,"regions":[],"accounts":[],"login_supported":false}`)
 	sv := Diagnose(context.Background(), url, "2.0.0")
-	if sv.Reach.State != Failed || sv.Reach.Text != "amdl 1.9.2 · this app needs amdl 2" {
+	if sv.Reach.State != Failed || sv.Reach.Text != "AMDL 1.9.2 · this app needs AMDL 2" {
 		t.Errorf("an older major version: %+v", sv.Reach)
 	}
 	if sv.Account.State != Missing || sv.Folder.State != Missing {

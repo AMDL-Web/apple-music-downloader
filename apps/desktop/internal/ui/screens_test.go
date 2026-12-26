@@ -221,7 +221,7 @@ func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
 	for _, tile := range []struct{ label, section string }{
 		{locales.SettingsNavServer(), "server"},
 		{locales.SettingsNavAccount(), "account"},
-		{locales.SettingsNavQuality(), "quality"},
+		{locales.StatusDownloadedCardTitle(), "quality"},
 		{locales.SettingsNavFiles(), "files"},
 		{locales.SettingsNavJobs(), "jobs"},
 		{locales.SettingsNavLibrarySync(), "library_sync"},

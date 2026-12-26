@@ -288,15 +288,14 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 // glowFn()'s color. It renders a static float32-dithered ambient halo so the
 // status screen settles cleanly at 0% idle CPU instead of repainting at 60fps.
 func (a *App) planetFn(glowFn func() style.Color) {
-	deep := style.Hex("#05104b")
 	inset := style.BoxShadow{Spread: 1, Color: style.RGBA(255, 255, 255, 0.08), Inset: true}
 	ui.DynamicOn(glowFn, func(glow style.Color) {
-		mid := adaptiveInk.PlanetAccentMid
+		mid, deep := adaptiveInk.PlanetAccentMid, adaptiveInk.PlanetAccentDeep
 		switch glow {
 		case adaptiveInk.Warn:
-			mid = adaptiveInk.PlanetWarnMid
+			mid, deep = adaptiveInk.PlanetWarnMid, adaptiveInk.PlanetWarnDeep
 		case adaptiveInk.Bad:
-			mid = adaptiveInk.PlanetBadMid
+			mid, deep = adaptiveInk.PlanetBadMid, adaptiveInk.PlanetBadDeep
 		}
 		attrs := []style.Attr{
 			style.Width(58), style.Height(58), style.NoShrink(true), style.Radius(radiusFull), style.Overflow(style.Clip),
@@ -475,7 +474,7 @@ func (a *App) downloadedCard(sv *store.Server, span int) ui.Element {
 	hasStatsMemo := ui.NewMemo(func() bool { return dm.Get().hasStats })
 	tracksMemo := ui.NewMemo(func() int { return dm.Get().tracks })
 	nDaysMemo := ui.NewMemo(func() int { return dm.Get().nDays })
-	return statusCard("downloaded", span, icNote, locales.SettingsNavQuality(), func() {
+	return statusCard("downloaded", span, icNote, locales.StatusDownloadedCardTitle(), func() {
 		ui.DynamicOn(firstCodecMemo.Get, func(ch string) {
 			if ch != "" {
 				chip(ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))

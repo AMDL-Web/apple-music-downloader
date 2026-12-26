@@ -33,6 +33,24 @@ func defaultThemesState() ThemesState {
 	return ThemesState{Active: themes.Selection{ThemeID: themeID}}
 }
 
+// sanitizeRemoteTheme strips invalid asset IDs from remote/saved theme payloads
+// so malformed server data can never poison asset URLs or panic UI formatters.
+func sanitizeRemoteTheme(t themes.Theme) themes.Theme {
+	out := t.Clone()
+	scrub := func(bg *themes.Background) {
+		if bg == nil || bg.AssetID == "" {
+			return
+		}
+		if themes.ValidateAssetID(bg.AssetID) != nil {
+			bg.AssetID = ""
+		}
+	}
+	scrub(out.Background)
+	scrub(out.DarkBackground)
+	scrub(out.LightBackground)
+	return out
+}
+
 // CustomTheme finds a saved custom theme by id, or nil if absent.
 func (ts *ThemesState) CustomTheme(id string) *themes.Theme {
 	for i := range ts.Custom {
@@ -76,7 +94,11 @@ func (s *Store) LoadThemes() {
 				snap.Active.ThemeID = "default"
 			}
 			s.Themes.Active = snap.Active
-			s.Themes.Custom = snap.Themes
+			clean := make([]themes.Theme, len(snap.Themes))
+			for i, th := range snap.Themes {
+				clean[i] = sanitizeRemoteTheme(th)
+			}
+			s.Themes.Custom = clean
 			s.Themes.Rev++
 			s.markDirty(DirtyThemes)
 			if s.Themes.dirty {
@@ -157,13 +179,13 @@ func (s *Store) SaveCustomTheme(t themes.Theme, activate bool, done func(themes.
 			s.postIf(ctx, func() {
 				s.Themes.Saving = false
 				s.Themes.Err = ""
-				s.upsertCustomThemeLocal(saved)
+				s.upsertCustomThemeLocal(sanitizeRemoteTheme(saved))
 				s.Themes.Active = sel
 				s.Themes.Rev++
 				s.Themes.writeGen++
 				s.markDirty(DirtyThemes)
 				if done != nil {
-					done(saved, nil)
+					done(sanitizeRemoteTheme(saved), nil)
 				}
 			})
 			return
@@ -179,12 +201,13 @@ func (s *Store) SaveCustomTheme(t themes.Theme, activate bool, done func(themes.
 				return
 			}
 			s.Themes.Err = ""
-			s.upsertCustomThemeLocal(saved)
+			cleanSaved := sanitizeRemoteTheme(saved)
+			s.upsertCustomThemeLocal(cleanSaved)
 			s.Themes.Rev++
 			s.Themes.writeGen++
 			s.markDirty(DirtyThemes)
 			if done != nil {
-				done(saved, nil)
+				done(cleanSaved, nil)
 			}
 		})
 	}()
@@ -231,6 +254,9 @@ func (s *Store) DeleteCustomTheme(id string, done func(error)) {
 }
 
 // UploadThemeAsset uploads a PNG/JPEG/WebP wallpaper image to the backend.
+// When done is non-nil, the caller owns generation- and side-scoped error
+// reporting so a late failure from a superseded side cannot leak into global
+// Themes.Err.
 func (s *Store) UploadThemeAsset(contentType string, data []byte, done func(themes.AssetMeta, error)) {
 	if s.client == nil {
 		if done != nil {
@@ -240,16 +266,20 @@ func (s *Store) UploadThemeAsset(contentType string, data []byte, done func(them
 	}
 	c, ctx := s.client, s.ctx
 	s.Themes.Uploading = true
-	s.Themes.Err = ""
+	if done == nil {
+		s.Themes.Err = ""
+	}
 	s.markDirty(DirtyThemes)
 	go func() {
 		meta, err := c.UploadThemeAsset(ctx, contentType, data)
 		s.postIf(ctx, func() {
 			s.Themes.Uploading = false
-			if err != nil {
-				s.Themes.Err = err.Error()
-			} else {
-				s.Themes.Err = ""
+			if done == nil {
+				if err != nil {
+					s.Themes.Err = err.Error()
+				} else {
+					s.Themes.Err = ""
+				}
 			}
 			s.markDirty(DirtyThemes)
 			if done != nil {

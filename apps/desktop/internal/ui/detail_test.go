@@ -167,7 +167,7 @@ func TestARunPagesDeleteRemovesItsRecord(t *testing.T) {
 		confirm, path string
 	}{
 		{domain.Job{ID: "r", Type: "album", Status: domain.JobCompleted, Title: "Glass Weather", ResourceKind: domain.ResourceAlbum, ResourceID: "7", CreatedAt: now, FinishedAt: &now},
-			"Remove from amdl", "Remove “Glass Weather” from amdl?", "Remove", "/api/v1/library/albums/7"},
+			"Remove from AMDL", "Remove “Glass Weather” from AMDL?", "Remove", "/api/v1/library/albums/7"},
 		{domain.Job{ID: "s", Type: "station", Status: domain.JobCompleted, Title: "Chill Radio", CreatedAt: now, FinishedAt: &now},
 			"Delete this download", "Delete “Chill Radio”?", "Delete", "/api/v1/downloads/s"},
 	} {
@@ -236,7 +236,7 @@ func TestAPartAlbumOpensItsRecordsPageNotItsRun(t *testing.T) {
 		a.OpenAlbum(client.SearchHit{Type: "album", ID: "7", Name: "Glass Weather", URL: "https://music.apple.com/us/album/x/7", TrackCount: 6, Resource: &mark})
 		tt := ui.NewTester(a.View, 1280, 800)
 		tt.Frame()
-		if got := tt.HasText("Remove from amdl") || tt.HasText("Delete this download") || tt.HasText("Cancel"); got == tc.part {
+		if got := tt.HasText("Remove from AMDL") || tt.HasText("Delete this download") || tt.HasText("Cancel"); got == tc.part {
 			t.Errorf("%s: the run's page shows %v, want %v: %q", tc.name, got, !tc.part, tt.Texts())
 		}
 		share := false

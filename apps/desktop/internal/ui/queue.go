@@ -339,7 +339,7 @@ func (a *App) heroCoverBackdropShadows(host ui.Rect, forGrow bool) [2]widgets.Ba
 	}
 	if f.moving {
 		if f.under == ScreenQueue && !f.queueHeroCoverHidden() {
-			wallpaper := ui.Untrack(func() bool { return ThemeHasWallpaper(a.activeThemeDef()) })
+			wallpaper := a.hasWallpaperNow()
 			out[0] = fromQueueCover(f.underLayerOpacity(wallpaper))
 		}
 		out[1] = fromAlbumCover()
@@ -397,14 +397,14 @@ const backdropReach = 560
 // light fades out above the results instead of ending in a line; the
 // album page's ends under its opaque list.
 func paletteBackdrop(k *Tokens, pal Palette, home bool) widgets.Backdrop {
-	strength, height := float32(0.55), float32(420)
+	strength, height := float32(0.55), float32(backdropReach)
 	switch {
 	case home && k.Dark:
 		strength, height = 0.45, backdropReach
 	case home:
 		strength, height = 0.22, backdropReach
 	case !k.Dark:
-		strength = 0.28
+		strength = 0.26
 	}
 	ground := k.Ground
 	if k.HasWallpaper {
@@ -431,11 +431,19 @@ func paletteBackdrop(k *Tokens, pal Palette, home bool) widgets.Backdrop {
 		b.Strength = strength
 	}
 	if pal.OK {
-		deepBase := style.Hex("#05081f")
-		if k.NonDefaultCanvas {
-			deepBase = k.Ink
+		if k.Dark {
+			deepBase := style.Hex("#05081f")
+			if k.NonDefaultCanvas {
+				deepBase = k.Ink
+			}
+			b.Light, b.Deep = backdropColors(k.Ground, pal.Bg, strength, deepBase, 0.65, min(strength*1.45, 1), true, true)
+		} else {
+			// Light themes blend the secondary top-right disc toward the bright
+			// canvas instead of deep navy #05081f so bright pages never get a
+			// muddy grey-brown cloud behind top-right controls.
+			lightBase := k.Ground.Mix(k.Ink, 0.20)
+			b.Light, b.Deep = backdropColors(k.Ground, pal.Bg, strength, lightBase, 0.72, min(strength*0.85, 0.35), false, true)
 		}
-		b.Light, b.Deep = backdropColors(k.Ground, pal.Bg, strength, deepBase, 0.65, min(strength*1.45, 1), k.Dark, true)
 	}
 	return b
 }
@@ -1234,7 +1242,7 @@ func (a *App) queueScreen(_ bool) {
 			ui.Show(func() bool {
 				_ = a.sig.revThemes.Get()
 				_ = a.sig.revThemeDraft.Get()
-				return !c.PreparingGPU() && !ThemeHasWallpaper(a.activeThemeDef()) && groundMask.Get() > 0.001
+				return !c.PreparingGPU() && !a.hasWallpaper(c) && groundMask.Get() > 0.001
 			}, func() {
 				featherEl := ui.Box().Key("header-ground-feather").Style(
 					style.Position(style.Absolute),
@@ -1416,7 +1424,7 @@ func (a *App) queueScreen(_ bool) {
 		stage := ui.Box().Key("queue-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip), style.Background(func() style.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
-			if ThemeHasWallpaper(a.activeThemeDef()) {
+			if a.hasWallpaper(c) {
 				return style.Transparent
 			}
 			m := groundMask.Get()
@@ -1732,7 +1740,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 				}
 				tr := a.tune.slowedTransition(ui.Transition{Animation: searchSwitchOut, Opacity: true})
 				departBlur := searchSwitchBlur
-				if ui.Untrack(func() bool { return ThemeHasWallpaper(a.activeThemeDef()) }) {
+				if a.hasWallpaperNow() {
 					// Avoid blurring a rectangular slice of sharp wallpaper on desktop.
 					departBlur = 0
 				}
@@ -2308,9 +2316,12 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 }
 
 func rowSubtitle(j *store.Job) string {
-	parts := []string{j.By()}
-	if j.By() != j.Type {
-		parts = append(parts, locales.MediaKind(j.Kind()))
+	var parts []string
+	if j.ArtistName != "" || j.CuratorName != "" {
+		parts = append(parts, j.By())
+	}
+	if kind := locales.MediaKind(j.Kind()); kind != "" {
+		parts = append(parts, kind)
 	}
 	if j.Status == domain.JobCompleted && j.FinishedAt != nil {
 		parts = append(parts, locales.QueueFinishedAt(format.Clock(*j.FinishedAt)))

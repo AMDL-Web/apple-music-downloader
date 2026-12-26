@@ -145,7 +145,7 @@ func TestNowPlayingCreditsDoNotUnderlineOnPointerExpand(t *testing.T) {
 		artistID string
 		first    string
 	}{
-		{name: "album-first", artistID: "", first: "Burning - EP"},
+		{name: "album-first", artistID: "", first: "Burning"},
 		{name: "artist-first", artistID: "573943518", first: "Hitsujibungaku"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

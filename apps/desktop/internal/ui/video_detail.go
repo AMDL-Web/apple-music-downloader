@@ -213,7 +213,7 @@ func (a *App) videoDetailScreen() {
 		s.Background(func() s.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
-			if ThemeHasWallpaper(a.activeThemeDef()) {
+			if a.hasWallpaper(c) {
 				return s.Transparent
 			}
 			return adaptiveInk.Ground
@@ -258,7 +258,7 @@ func (a *App) videoDetailScreen() {
 					s.BorderColor(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return adaptiveInk.Line
 						}
 						return s.Transparent
@@ -266,7 +266,7 @@ func (a *App) videoDetailScreen() {
 					s.Background(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return detailGround()
 						}
 						return s.Transparent
@@ -414,7 +414,7 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 				s.TextColor(func() s.Color {
 					_ = a.sig.revThemes.Get()
 					_ = a.sig.revThemeDraft.Get()
-					if a.isDark(c) || ThemeHasWallpaper(a.activeThemeDef()) {
+					if a.isDark(c) || a.hasWallpaper(c) {
 						return s.RGBA(238, 240, 247, 0.84)
 					}
 					return adaptiveInk.Muted
@@ -448,7 +448,7 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 					s.TextColor(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return s.RGB(246, 247, 250)
 						}
 						return adaptiveInk.Fg
@@ -470,7 +470,7 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 				a.artistText(jobLine, func() s.Color {
 					_ = a.sig.revThemes.Get()
 					_ = a.sig.revThemeDraft.Get()
-					if ThemeHasWallpaper(a.activeThemeDef()) {
+					if a.hasWallpaper(c) {
 						return s.RGBA(236, 238, 246, 0.80)
 					}
 					return adaptiveInk.Muted
@@ -682,14 +682,15 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 	ui.Row().Key("video-specs-play-row").Style(
 		s.Width(s.Fill), s.MinHeight(44), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(20),
 	).Children(func() {
-		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Wrap(true), s.Gap(28)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Wrap(true), s.Align(s.Start), s.Gap(28)).Children(func() {
+			const figLineH float32 = 22
 			addFig := func(name, val, unit string, gold bool) {
 				if val == "" {
 					return
 				}
 				ui.Column().Style(s.Gap(3)).Children(func() {
 					label(name)
-					ui.Row().Style(s.Align(s.Baseline), s.Gap(3)).Children(func() {
+					ui.Row().Style(s.Align(s.Baseline), s.MinHeight(figLineH), s.Gap(3)).Children(func() {
 						valCol := func() s.Color {
 							if gold {
 								if a.isDark(c) {
@@ -699,9 +700,9 @@ func (a *App) videoCompletedDossier(c *ui.Context, k videoDossierKey, readJob fu
 							}
 							return adaptiveInk.Fg
 						}
-						metaText(val, 16).Style(s.FontWeight(600), s.TextColor(valCol), s.SingleLine(true))
+						metaText(val, 16).Style(s.FixedLineHeight(figLineH), s.FontWeight(600), s.TextColor(valCol), s.SingleLine(true))
 						if unit != "" {
-							metaText(unit, 12).Style(s.TextColor(adaptiveInk.Muted), s.SingleLine(true))
+							metaText(unit, 12).Style(s.FixedLineHeight(figLineH), s.TextColor(adaptiveInk.Muted), s.SingleLine(true))
 						}
 					})
 				})

@@ -310,6 +310,10 @@ func (a *App) View() {
 		}
 		return sw
 	}
+	a.sideWidthFn = sideWidth
+	ui.OnCleanup(func() {
+		a.sideWidthFn = nil
+	})
 	pageWidth := func() float32 {
 		return max(0, winSize.Get().Width-sideWidth())
 	}
@@ -356,7 +360,7 @@ func (a *App) View() {
 					s.Background(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return s.Transparent
 						}
 						return adaptiveInk.Ground
@@ -421,6 +425,7 @@ func (a *App) View() {
 			})
 			a.mobileTabBar()
 			a.sidebarDrawer(vib, drawer)
+			a.wallpaperTopEdgeFeather(sideWidth)
 			ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
 				a.sidebarToggle()
 				a.playerTitleSlot(func() bool { return !a.titlePlayerAllowed() }, titleClear)
@@ -725,7 +730,45 @@ func (a *App) toast() {
 			cancel = c.After(nextWait, func() { tick.Set(tick.Peek() + 1) })
 		}
 	})
+	currentLocale := func() string {
+		if loc := c.Locale(); loc != "" {
+			return loc
+		}
+		return locales.Current()
+	}
+	// Permanently clear any pre-formatted (non-Format) toast when the UI
+	// language changes so switching A -> B -> A within 4s never resurrects it,
+	// while Format-backed toasts continue re-translating live.
+	ui.Effect(func() {
+		loc := currentLocale()
+		_ = a.sig.revNotice.Get()
+		if a.Store == nil {
+			a.lastToastLocale = loc
+			return
+		}
+		n := a.Store.Notice
+		localeChanged := a.lastToastLocale != "" && a.lastToastLocale != loc
+		noticeMismatch := n.Locale != "" && n.Locale != loc
+		if (localeChanged || noticeMismatch) && n.Format == nil && n.Text != "" {
+			a.Store.ClearStaticNotice()
+		}
+		a.lastToastLocale = loc
+	})
+	noticeText := func(n store.Notice) string {
+		if n.Format != nil {
+			return n.Format()
+		}
+		if n.Text == "" {
+			return ""
+		}
+		loc := currentLocale()
+		if (n.Locale != "" && n.Locale != loc) || (a.lastToastLocale != "" && a.lastToastLocale != loc) {
+			return ""
+		}
+		return n.Text
+	}
 	ui.Show(func() bool {
+		_ = c.Locale()
 		_ = a.sig.revNotice.Get()
 		_ = a.sig.dropping.Get()
 		_ = a.sig.dropSinceNano.Get()
@@ -734,7 +777,7 @@ func (a *App) toast() {
 			return true
 		}
 		n := a.Store.Notice
-		return n.Text != "" && c.Now().Sub(n.At) < 4*time.Second
+		return noticeText(n) != "" && c.Now().Sub(n.At) < 4*time.Second
 	}, func() {
 		ui.Overlay(func() {
 			type toastKey struct {
@@ -745,6 +788,7 @@ func (a *App) toast() {
 				dock     bool
 			}
 			ui.DynamicOn(func() toastKey {
+				_ = c.Locale()
 				_ = a.sig.revNotice.Get()
 				_ = a.sig.dropping.Get()
 				_ = a.sig.dropSinceNano.Get()
@@ -754,14 +798,15 @@ func (a *App) toast() {
 				_ = tick.Get()
 				dropping := a.waited(a.dropping != "", a.dropSince)
 				n := a.Store.Notice
-				activeNotice := n.Text != "" && c.Now().Sub(n.At) < 4*time.Second
+				txt := noticeText(n)
+				activeNotice := txt != "" && c.Now().Sub(n.At) < 4*time.Second
 				kind := n.Kind
 				if n.Error {
 					kind = store.NoticeError
 				}
 				showErr := activeNotice && kind == store.NoticeError
 				showDropping := dropping && !showErr
-				text := n.Text
+				text := txt
 				if showDropping {
 					text = locales.ToastLookingUpLink()
 				}
@@ -771,6 +816,9 @@ func (a *App) toast() {
 				}
 				return toastKey{text: text, kind: kind, errKind: errKind, dropping: showDropping, dock: a.dockShown()}
 			}, func(tk toastKey) {
+				if tk.text == "" {
+					return
+				}
 				ic, col := icCheck, adaptiveInk.ToastOK
 				switch tk.kind {
 				case store.NoticeError:

@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/store"
 	"amdl/internal/client"
 )
 
@@ -47,12 +48,13 @@ func (a *App) playerCredits(line s.Attr) {
 				if t.Album == "" {
 					return
 				}
+				_, albumName := store.AlbumKind(t.Album)
 				albumSize := s.Of(s.MinWidth(0), s.Shrink(1))
 				if !ampapi.IsCatalogID(t.AlbumID) {
-					ui.Text(t.Album).Style(line, albumSize, s.TextColor(deckMuted))
+					ui.Text(albumName).Style(line, albumSize, s.TextColor(deckMuted))
 					return
 				}
-				b := ui.ButtonBase().Key("player-album").Role(ui.RoleLink).Label(t.Album).
+				b := ui.ButtonBase().Key("player-album").Role(ui.RoleLink).Label(albumName).
 					Style(albumSize, s.Cursor(s.CursorPointer), s.TextColor(deckMuted),
 						s.Hover(s.TextColor(deckWhite), s.Underline(true)),
 						s.FocusVisible(s.Underline(true))).OnClick(func() {
@@ -64,7 +66,7 @@ func (a *App) playerCredits(line s.Attr) {
 					a.OpenAlbum(h)
 				})
 				b.Children(func() {
-					ui.Text(t.Album).Style(line, s.Shrink(1), s.MinWidth(0))
+					ui.Text(albumName).Style(line, s.Shrink(1), s.MinWidth(0))
 				})
 			})
 		})

@@ -90,3 +90,34 @@ func TestMusicVideoSectionAndNavigationAgree(t *testing.T) {
 		t.Errorf("music video navigation, group and link labels diverge: %q, %q, %q", nav, group, link)
 	}
 }
+
+func TestUserFacingBrandUsesUppercaseAMDL(t *testing.T) {
+	t.Parallel()
+	for _, tag := range Supported {
+		raw, err := fs.ReadFile(files, tag+".json")
+		if err != nil {
+			t.Fatalf("read %s.json: %v", tag, err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("parse %s.json: %v", tag, err)
+		}
+		for k, v := range doc {
+			if strings.HasPrefix(k, "@") || strings.Contains(k, "CLI") {
+				continue
+			}
+			s, ok := v.(string)
+			if !ok {
+				continue
+			}
+			// Allow technical filenames, paths, hostnames, and sample flags.
+			cleaned := strings.ReplaceAll(s, "amdl.db", "")
+			cleaned = strings.ReplaceAll(cleaned, "amdl.example", "")
+			cleaned = strings.ReplaceAll(cleaned, "amdl-config", "")
+			cleaned = strings.ReplaceAll(cleaned, "/amdl", "")
+			if strings.Contains(cleaned, "amdl") {
+				t.Errorf("%s.json key %q contains lowercase brand name: %q", tag, k, s)
+			}
+		}
+	}
+}

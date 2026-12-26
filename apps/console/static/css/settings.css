@@ -2508,3 +2508,31 @@
 .wasm-card-desc[data-role="danger"] {
   color: var(--danger);
 }
+
+/* Placed after desktop .account-row-actions (flex: none) so narrow phones
+   always stack the account label full-width and wrap 4–5 action buttons cleanly
+   inside 390px without right-edge clipping or overflow. */
+@media (max-width: 639px) {
+  .account-row {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2);
+    padding: var(--s-3) 0;
+  }
+
+  .account-name {
+    flex: 1 0 100%;
+    overflow-wrap: break-word;
+  }
+
+  .account-row-actions {
+    display: flex;
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    margin-inline-start: 0;
+    gap: var(--s-1_5) var(--s-2);
+  }
+}

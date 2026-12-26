@@ -48,6 +48,7 @@ func (a *App) screens(page func() float32) {
 	}
 
 	ui.Show(func() bool { return underScreen() != ScreenAlbum }, func() {
+		c := ui.Current()
 		ui.DynamicOn(underScreen, func(u Screen) {
 			l := layer(u, barTop)
 			l.Hidden(func() bool { return !showUnder() })
@@ -56,7 +57,7 @@ func (a *App) screens(page func() float32) {
 				if f.moving && !f.growing() {
 					_ = a.sig.revThemes.Get()
 					_ = a.sig.revThemeDraft.Get()
-					return f.underLayerOpacity(ThemeHasWallpaper(a.activeThemeDef()))
+					return f.underLayerOpacity(a.hasWallpaper(c))
 				}
 				return 1
 			}))
@@ -66,7 +67,7 @@ func (a *App) screens(page func() float32) {
 					if f.moving && !f.growing() && !f.out && !f.still && !f.grow {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						op := f.underLayerOpacity(ThemeHasWallpaper(a.activeThemeDef()))
+						op := f.underLayerOpacity(a.hasWallpaper(c))
 						if op > 0 && op < 1 {
 							return flightBlurRadius(op)
 						}

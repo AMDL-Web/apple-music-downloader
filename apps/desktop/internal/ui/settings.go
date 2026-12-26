@@ -12,7 +12,6 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
-	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
@@ -81,6 +80,8 @@ type settingsForm struct {
 	// flacPNGWarnDismissed hides the inline FLAC + PNG cover warning for the
 	// current Settings session until the user changes a related setting.
 	flacPNGWarnDismissed bool
+	// alacRepairPromptDismissed hides the inline ALAC repair banner until re-enabled.
+	alacRepairPromptDismissed bool
 	// cdnOptOpen expands the inline Apple media CDN edge optimizer drawer
 	// beneath download.media_cdn_ip; cdnOptNodesOpen expands the raw node table.
 	cdnOptOpen             bool
@@ -453,22 +454,24 @@ func (a *App) settings() {
 		var area, contentEl ui.Element
 		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
 			a.settingsNavigation(available.Get)
-			area = a.scrollPane("settings", 0, func(sc scrollViewport) {
-				ui.Column().Style(
-					style.Width(style.Fill), style.Align(style.Center),
-					style.Dynamic(func() style.Attr {
-						pad := a.settingsPadX()
-						return style.Padding(settingsPinRoom, pad, settingsBottomRoom, pad)
-					}),
-				).Children(func() {
-					contentEl = ui.Column().Style(
-						style.Width(func() style.Length { return style.Px(width()) }),
-						style.Gap(settingsSectionGap),
-					)
-					contentEl.Children(func() { a.settingsSections(width, available.Get, sc) })
-				})
-			}).Style(style.Grow(1))
-			a.restartBar(width)
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+				area = a.scrollPane("settings", 0, func(sc scrollViewport) {
+					ui.Column().Style(
+						style.Width(style.Fill), style.Align(style.Center),
+						style.Dynamic(func() style.Attr {
+							pad := a.settingsPadX()
+							return style.Padding(settingsPinRoom, pad, settingsBottomRoom, pad)
+						}),
+					).Children(func() {
+						contentEl = ui.Column().Style(
+							style.Width(func() style.Length { return style.Px(width()) }),
+							style.Gap(settingsSectionGap),
+						)
+						contentEl.Children(func() { a.settingsSections(width, available.Get, sc) })
+					})
+				}).Style(style.Grow(1), style.MinHeight(0))
+				a.restartBar(width)
+			})
 		})
 		a.followSections(area, contentEl)
 	})
@@ -941,22 +944,38 @@ func (a *App) settingsPageForHost(p settingsPage) settingsPage {
 }
 
 func (a *App) settingsNavigation(available func() bool) {
+	c := ui.Current()
 	navSt := a.scrollState("settings-nav")
 	// The extent changes on resize and when a connection adds sections.
 	// Isolate it from the scroll offset so users can still browse the index.
 	navExtent := ui.NewMemo(navSt.MaxY)
 	pageSel := ui.NewSelector(a.set.pageSig)
-	// These labels sit directly over the wallpaper. Strengthen just their
-	// ink instead of covering the page with a second dimming layer.
+	bpMemo := ui.NewMemo(func() wallpaperBackdropPalette {
+		return a.wallpaperBackdropPalette(c)
+	})
+	// These labels sit directly over the wallpaper. Strengthen or invert just
+	// their ink instead of covering the page with a second dimming slab.
 	idle := ui.NewMemo(func() style.Color {
+		bp := bpMemo.Get()
+		if bp.inverted {
+			return bp.muted
+		}
 		if a.tokens().HasWallpaper {
 			return adaptiveInk.Fg.Alpha(0.9)
 		}
 		return adaptiveInk.Muted
 	})
 	const navPadTop, navPadBottom float32 = 4, 12
-	ui.Column().Style(style.Width(settingsNavWidth), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0)).Children(func() {
-		ui.Text(locales.NavSettings()).Style(style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650))
+	ui.Column().Style(
+		style.Width(settingsNavWidth),
+		style.NoShrink(true),
+		style.BorderColor(func() style.Color { return bpMemo.Get().line }),
+		style.BorderWidth(0, 1, 0, 0),
+	).Children(func() {
+		ui.Text(locales.NavSettings()).Style(
+			style.Padding(12, 20, 8, 20), style.FontSize(16), style.FontWeight(650),
+			style.TextColor(func() style.Color { return bpMemo.Get().fg }),
+		)
 		ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			nav := ui.ScrollView().Key("settings-nav").Style(
 				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
@@ -972,7 +991,7 @@ func (a *App) settingsNavigation(available func() bool) {
 						}
 						for _, p := range group.pages {
 							if a.showSettingsPage(p) {
-								a.settingsNavItem(nav, navSt, pageSel, navExtent, idle.Get, a.settingsPageForHost(p))
+								a.settingsNavItem(nav, navSt, pageSel, navExtent, idle.Get, bpMemo.Get, a.settingsPageForHost(p))
 							}
 						}
 					})
@@ -1000,10 +1019,10 @@ const settingsHeadingHeight, settingsBodyGap, settingsSectionGap = 28, 14, 34
 const restartBarWidth, restartBarHeight, restartBarBottom = 520, 44, 12
 
 // restartBar offers the restart that applies the saved keys waiting for one
-// (Config.PendingRestart), floating over the bottom of the sections, so its
-// coming and going moves nothing. A backend this app runs restarts by itself
-// (Store.AutoRestart) and offers none. The button keeps "Restarting…" until
-// the configuration read afterwards empties the list and the bar leaves.
+// (Config.PendingRestart) as a non-overlapping docked footer below the
+// Settings scroll pane so it never covers controls in mid-scroll sections
+// (w12-desk-cli-collision-11). A backend this app runs restarts by itself
+// (Store.AutoRestart) and offers none.
 func (a *App) restartBar(width func() float32) {
 	s := a.Store
 	cf := &s.Config
@@ -1013,15 +1032,18 @@ func (a *App) restartBar(width func() float32) {
 		return len(cf.PendingRestart) > 0 && !s.AutoRestart && !s.Server.Read.IsZero()
 	}, func() {
 		ui.Row().Key("restart-lane").Style(
-			style.Position(style.Absolute),
+			style.NoShrink(true),
+			style.Width(style.Fill),
+			style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
 			style.Dynamic(func() style.Attr {
 				if a.isPhone() {
-					return style.Of(style.Left(mobileSettingsPadX), style.Right(mobileSettingsPadX), style.Bottom(restartBarBottom+a.pageBottomInset()))
+					return style.Padding(8, mobileSettingsPadX, restartBarBottom+a.pageBottomInset(), mobileSettingsPadX)
 				}
-				return style.Of(style.Left(settingsNavWidth), style.Right(0), style.Bottom(restartBarBottom))
+				pad := a.settingsPadX()
+				return style.Padding(8, pad, restartBarBottom, pad)
 			}),
 			style.Justify(style.Center),
-		).PassThrough(true).Children(func() {
+		).Children(func() {
 			ui.Box().Style(
 				style.Dynamic(func() style.Attr {
 					if a.isPhone() {
@@ -1031,14 +1053,6 @@ func (a *App) restartBar(width func() float32) {
 				}),
 				style.Height(restartBarHeight),
 			).Children(func() {
-				widgets.ShowSoftShadowStatic(widgets.SoftShadow{
-					OffsetY: 18,
-					Blur:    40,
-					Spread:  -14,
-					Radius:  restartBarHeight / 2,
-					Color:   style.RGBA(0, 0, 0, 0.4),
-					Ground:  style.Transparent,
-				})
 				bar := ui.Row().Key("restart-bar").Style(
 					style.Width(style.Fill),
 					style.Height(style.Fill), style.Padding(7), style.PaddingStart(16), style.Gap(12),
@@ -1048,7 +1062,7 @@ func (a *App) restartBar(width func() float32) {
 				bar.Children(func() {
 					ui.Text(func() string {
 						_ = a.sig.revConfig.Get()
-						names := strings.Join(pendingLabels(cf.PendingRestart), ", ")
+						names := strings.Join(pendingLabels(cf.PendingRestart), locales.SettingsListSeparator())
 						return locales.SettingsRestartToApply(names)
 					}).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					ui.DynamicOn(func() bool {
@@ -1232,9 +1246,16 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 		sec.Style(style.Overflow(style.Clip), style.NoShrink(true))
 	}
 	sec.Children(func() {
+		c := ui.Current()
+		bpMemo := ui.NewMemo(func() wallpaperBackdropPalette {
+			return a.wallpaperBackdropPalette(c)
+		})
 		ui.Row().Style(style.Height(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
-			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
-			head := display(p.label(), 20).Role(ui.RoleHeading).Level(1).TabStop(false).Style(style.SingleLine(true))
+			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(func() style.Color { return bpMemo.Get().muted }))
+			head := display(p.label(), 20).Role(ui.RoleHeading).Level(1).TabStop(false).Style(
+				style.SingleLine(true),
+				style.TextColor(func() style.Color { return bpMemo.Get().fg }),
+			)
 			f.secHeads[p.id] = head
 			ui.OnCleanup(func() {
 				if cur, ok := f.secHeads[p.id]; ok && cur == head {
@@ -1242,7 +1263,6 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 				}
 			})
 			if f.focusSection == p.id && f.focusSectionKey {
-				c := ui.Current()
 				wantSeq := f.focusSectionSeq
 				f.focusSection = ""
 				f.focusSectionKey = false
@@ -1261,7 +1281,35 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 					return a.Settings.Mode != ""
 				}, func() {
 					ui.Box().Style(style.Grow(1))
-					btn := button(buttonGhost, locales.SettingsSetupChecks(), nil)
+					btn := ui.ButtonBase().Group().Style(
+						stBtnGhost,
+						style.Dynamic(func() style.Attr {
+							bp := bpMemo.Get()
+							if !bp.inverted {
+								return style.Attr{}
+							}
+							return style.Of(
+								style.Hover(style.Background(bp.hoverBg)),
+								style.Pressed(style.Background(bp.activeBg)),
+							)
+						}),
+					)
+					btn.Children(func() {
+						ui.Text(locales.SettingsSetupChecks()).Style(
+							style.FontSize(12.5), style.FontWeight(500), style.SingleLine(true),
+							style.Dynamic(func() style.Attr {
+								bp := bpMemo.Get()
+								if !bp.inverted {
+									return stGhostChildInk
+								}
+								return style.Of(
+									style.TextColor(bp.muted),
+									style.GroupHover(style.TextColor(bp.fg)),
+									style.GroupPressed(style.TextColor(bp.fg)),
+								)
+							}),
+						)
+					})
 					a.bindReturnFocus("setup-checks", btn)
 					btn.OnClick(func() {
 						a.rememberSetupReturn("setup-checks", btn.FocusVisible())
@@ -1469,7 +1517,7 @@ func (a *App) sectionAtScroll(yNow, maxY float32) string {
 	return cur
 }
 
-func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, p settingsPage) {
+func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui.Selector[string], navExtent *ui.Memo[float32], idle func() style.Color, bp func() wallpaperBackdropPalette, p settingsPage) {
 	f := &a.set
 	title := p.label()
 	active := func() bool {
@@ -1479,8 +1527,13 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(9),
 		style.Radius(radiusControl), style.Align(style.Center),
 		style.Cursor(style.CursorPointer),
-		style.When(active, style.Background(adaptiveInk.Raise)),
-		style.When(func() bool { return !active() }, style.Hover(style.Background(adaptiveInk.Track))),
+		style.Dynamic(func() style.Attr {
+			pal := bp()
+			if active() {
+				return style.Background(pal.activeBg)
+			}
+			return style.Hover(style.Background(pal.hoverBg))
+		}),
 	)
 	// A deep link or a scroll of the main pane can select a row well
 	// outside a short navigation pane. Keep it clear of edge fades while
@@ -1564,7 +1617,7 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 	})
 	col := func() style.Color {
 		if active() {
-			return adaptiveInk.Fg
+			return bp().fg
 		}
 		return idle()
 	}
@@ -1575,7 +1628,12 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 		return 500
 	}
 	it.Children(func() {
-		ui.Icon(p.icon).Style(style.FontSize(15), style.TextColor(idle), style.When(active, style.TextColor(adaptiveInk.Accent)))
+		ui.Icon(p.icon).Style(style.FontSize(15), style.TextColor(func() style.Color {
+			if active() {
+				return bp().accent
+			}
+			return idle()
+		}))
 		ui.Text(title).Style(style.FontSize(13), style.FontWeight(weight), style.TextColor(col), style.Grow(1), style.SingleLine(true))
 		type navMarkKey struct {
 			ic  *ui.SVG

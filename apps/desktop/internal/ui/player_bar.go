@@ -246,98 +246,142 @@ func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 	})
 	const offset, volumePad = 6, 7
 	space := gap.Size()
-	ui.PopoverBase(card, open, func(panel ui.Element) {
-		// Only back the wash with solid sidebar paint when the tool would
-		// otherwise show navigation text through it on a short window.
-		ctx := ui.Current()
-		muteEl, sliderEl = ui.Element{}, ui.Element{}
-		ui.OnCleanup(func() {
+	minTopQueueH := float32(2*miniQueueInset + miniQueuePitch*3)
+	// When remaining elastic space in the sidebar cannot fit the popover above
+	// the player card without overlapping sidebar navigation ("Recognize" /
+	// "Settings" on 560px short windows), pop the tool cleanly to the right
+	// over the open main canvas instead of covering navigation items.
+	popRight := ui.NewMemo(func() bool {
+		avail := space.Get().Height - offset
+		if queue.Get() {
+			need := min(p.miniQueueHeight(), minTopQueueH)
+			return avail < need
+		}
+		return avail < float32(miniButtonSize+2*volumePad)
+	})
+	queueHeight := func() float32 {
+		want := p.miniQueueHeight()
+		if popRight.Get() {
+			winH := ctrlCtx.Size().Get().Height
+			if winH > 0 {
+				return min(want, max(minTopQueueH, winH-96))
+			}
+			return want
+		}
+		avail := space.Get().Height - offset
+		if avail > 0 && avail < want {
+			return max(min(want, minTopQueueH), avail)
+		}
+		return want
+	}
+	ui.DynamicOn(popRight.Get, func(sideRight bool) {
+		place := ui.Placement{Side: ui.SideTop, Offset: offset, MatchWidth: true}
+		if sideRight {
+			place = ui.Placement{Side: ui.SideRight, Align: s.End, Offset: 10}
+		}
+		ui.PopoverBase(card, open, func(panel ui.Element) {
+			ctx := ui.Current()
 			muteEl, sliderEl = ui.Element{}, ui.Element{}
-		})
-		panel.ObserveInput(a.observeUserInput)
-		panel.Role(ui.RoleDialog).Label(func() string {
-			if queue.Get() {
-				return locales.PlayerQueue()
-			}
-			return locales.PlayerVolume()
-		}).Style(s.Radius(radiusControl), s.Background(func() s.Color {
-			height := float32(miniButtonSize + 2*volumePad)
-			if queue.Get() {
-				height = p.miniQueueHeight()
-			}
-			if space.Get().Height >= height+offset {
-				return s.Transparent
-			}
-			bg := ctx.Theme().Resolve(adaptiveInk.SidebarBg)
-			bg.A = 255
-			return bg
-		}))
-		panel.OnKey(func(k ui.KeyEvent) bool {
-			if k.Key == ui.KeyEscape && k.Mods == 0 {
-				target := activeTrigger
-				wantSeq := a.inputSeq
-				open.Set(false)
-				if target.Valid() {
-					ctx.Post(func() {
-						if a.inputSeq == wantSeq && target.Valid() {
-							target.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
-						}
-					})
+			ui.OnCleanup(func() {
+				muteEl, sliderEl = ui.Element{}, ui.Element{}
+			})
+			panel.ObserveInput(a.observeUserInput)
+			panel.Role(ui.RoleDialog).Label(func() string {
+				if queue.Get() {
+					return locales.PlayerQueue()
 				}
-				return true
-			}
-			if k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
-				if !queue.Peek() {
-					shift := k.Mods&ui.Shift != 0
-					if muteEl.Valid() && muteEl.Focused() && sliderEl.Valid() {
-						sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
-					} else if sliderEl.Valid() && sliderEl.Focused() && muteEl.Valid() {
-						muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
-					} else if shift && sliderEl.Valid() {
-						sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
-					} else if muteEl.Valid() {
-						muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+				return locales.PlayerVolume()
+			}).Style(
+				s.Radius(radiusControl),
+				s.Dynamic(func() s.Attr {
+					if sideRight {
+						return s.Of(
+							s.Width(sidebarWidth-20),
+							s.Background(adaptiveInk.Popover),
+							s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, 0.30)}),
+						)
+					}
+					// Only back the wash with solid sidebar paint when the tool would
+					// otherwise show navigation text through it on a short window.
+					height := float32(miniButtonSize + 2*volumePad)
+					if queue.Get() {
+						height = queueHeight()
+					}
+					if space.Get().Height >= height+offset {
+						return s.Background(s.Transparent)
+					}
+					bg := ctx.Theme().Resolve(adaptiveInk.SidebarBg)
+					bg.A = 255
+					return s.Background(bg)
+				}),
+			)
+			panel.OnKey(func(k ui.KeyEvent) bool {
+				if k.Key == ui.KeyEscape && k.Mods == 0 {
+					target := activeTrigger
+					wantSeq := a.inputSeq
+					open.Set(false)
+					if target.Valid() {
+						ctx.Post(func() {
+							if a.inputSeq == wantSeq && target.Valid() {
+								target.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+							}
+						})
 					}
 					return true
 				}
-				// Queue rows handle cyclic Tab/Shift+Tab directly; keep any
-				// fallback Tab trapped inside the queue dialog as well.
-				return true
-			}
-			return false
-		})
-		panel.OnFocusLeave(func() {
-			if !open.Peek() {
-				return
-			}
-			if (speakerBtn.Valid() && speakerBtn.Focused() && !speakerBtn.FocusVisible()) ||
-				(queueBtn.Valid() && queueBtn.Focused() && !queueBtn.FocusVisible()) {
-				return
-			}
-			open.Set(false)
-		})
-		ui.Show(queue.Get, func() {
-			a.miniQueue(openedByKey, openTabSeq, open.Peek)
-		}, func() {
-			miniCard().Style(s.Padding(volumePad, 6)).Children(func() {
-				muteEl, sliderEl = p.volumeRow(false)
+				if k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
+					if !queue.Peek() {
+						shift := k.Mods&ui.Shift != 0
+						if muteEl.Valid() && muteEl.Focused() && sliderEl.Valid() {
+							sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						} else if sliderEl.Valid() && sliderEl.Focused() && muteEl.Valid() {
+							muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						} else if shift && sliderEl.Valid() {
+							sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						} else if muteEl.Valid() {
+							muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						}
+						return true
+					}
+					// Queue rows handle cyclic Tab/Shift+Tab directly; keep any
+					// fallback Tab trapped inside the queue dialog as well.
+					return true
+				}
+				return false
 			})
-			keyed := openedByKey
-			wantTabSeq := openTabSeq
-			afterNextFrame(func() {
-				if !open.Peek() || queue.Peek() || panel.FocusWithin() {
+			panel.OnFocusLeave(func() {
+				if !open.Peek() {
 					return
 				}
-				if a.tabSeq > wantTabSeq && sliderEl.Valid() {
-					sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+				if (speakerBtn.Valid() && speakerBtn.Focused() && !speakerBtn.FocusVisible()) ||
+					(queueBtn.Valid() && queueBtn.Focused() && !queueBtn.FocusVisible()) {
 					return
 				}
-				if muteEl.Valid() {
-					muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
-				}
+				open.Set(false)
 			})
-		})
-	}, ui.Placement{Side: ui.SideTop, Offset: offset, MatchWidth: true})
+			ui.Show(queue.Get, func() {
+				a.miniQueueWithHeight(queueHeight, openedByKey, openTabSeq, open.Peek)
+			}, func() {
+				miniCard().Style(s.Padding(volumePad, 6)).Children(func() {
+					muteEl, sliderEl = p.volumeRow(false)
+				})
+				keyed := openedByKey
+				wantTabSeq := openTabSeq
+				afterNextFrame(func() {
+					if !open.Peek() || queue.Peek() || panel.FocusWithin() {
+						return
+					}
+					if a.tabSeq > wantTabSeq && sliderEl.Valid() {
+						sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						return
+					}
+					if muteEl.Valid() {
+						muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+					}
+				})
+			})
+		}, place)
+	})
 }
 
 const (

@@ -8,6 +8,7 @@ import { count } from '../lib/format.js';
 import { useApp, Icon, Segmented } from '../ui/components.js';
 import { useDebounced } from '../ui/hooks.js';
 import { AppleLibrary, useAppleStatus } from './library-apple.js';
+import { useChipRow } from './queue-chips.js';
 
 const KINDS = [
   { value: 'albums', label: 'Albums' },
@@ -36,6 +37,7 @@ export function LibraryPage({ route }) {
   useEffect(() => {
     if (q !== filters.q && q === qInput && !route.record) app.navigate(libraryHash({ ...filters, q }), { replace: true });
   }, [q]);
+  useChipRow(`${filters.kind}:${counts ? Object.values(counts).join(',') : ''}`, '.page-library .seg');
   return html`<div class="page page-library">
     <div class="toolbar">
       <${Segmented} label="Kind" size="sm"

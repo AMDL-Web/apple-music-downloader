@@ -364,6 +364,8 @@ const (
 // Notice is a short message about an action's outcome.
 type Notice struct {
 	Text    string
+	Format  func() string
+	Locale  string
 	Error   bool
 	Kind    NoticeKind
 	ErrKind ErrorKind
@@ -962,11 +964,31 @@ func (s *Store) setNotice(text string, isErr bool) {
 }
 
 func (s *Store) setNoticeKind(text string, kind NoticeKind) {
-	s.Notice = Notice{Text: text, Error: kind == NoticeError, Kind: kind, At: s.now()}
+	s.Notice = Notice{Text: text, Locale: locales.Current(), Error: kind == NoticeError, Kind: kind, At: s.now()}
+	s.markDirty(DirtyNotice)
+}
+
+func (s *Store) setNoticeFormat(format func() string, kind NoticeKind) {
+	text := ""
+	if format != nil {
+		text = format()
+	}
+	s.Notice = Notice{Text: text, Format: format, Locale: locales.Current(), Error: kind == NoticeError, Kind: kind, At: s.now()}
 	s.markDirty(DirtyNotice)
 }
 
 func (s *Store) setNoticeErr(text string, errKind ErrorKind) {
-	s.Notice = Notice{Text: text, Error: true, Kind: NoticeError, ErrKind: errKind, At: s.now()}
+	s.Notice = Notice{Text: text, Locale: locales.Current(), Error: true, Kind: NoticeError, ErrKind: errKind, At: s.now()}
 	s.markDirty(DirtyNotice)
+}
+
+// ClearStaticNotice permanently discards any pre-formatted Notice that lacks a
+// dynamic Format closure (used on UI locale switches so stale language toasts
+// never resurrect if the user switches back within the 4s TTL).
+func (s *Store) ClearStaticNotice() bool {
+	if s == nil || s.Notice.Format != nil || s.Notice.Text == "" {
+		return false
+	}
+	s.Notice = Notice{}
+	return true
 }

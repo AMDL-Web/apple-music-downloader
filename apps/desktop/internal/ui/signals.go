@@ -206,14 +206,16 @@ type appSignals struct {
 	// during stalls without rebuilding the rest of the window.
 	etaTick *ui.Signal[uint64]
 
-	screen   *ui.Signal[Screen]
-	tab      *ui.Signal[int]
-	theme    *ui.Signal[string]
-	opaque   *ui.Signal[bool]
-	sidebar  *ui.Signal[bool]
-	mainSize *ui.Signal[ui.Size]
-	linkOver *ui.Signal[bool]
-	fileOver *ui.Signal[bool]
+	screen           *ui.Signal[Screen]
+	tab              *ui.Signal[int]
+	theme            *ui.Signal[string]
+	opaque           *ui.Signal[bool]
+	sidebar          *ui.Signal[bool]
+	sideWidth        *ui.Signal[float32]
+	mainSize         *ui.Signal[ui.Size]
+	suppressHoverTip *ui.Signal[bool]
+	linkOver         *ui.Signal[bool]
+	fileOver         *ui.Signal[bool]
 
 	webSafeArea           *ui.Signal[ui.Insets]
 	drawerOpen            *ui.Signal[bool]
@@ -330,7 +332,9 @@ func (a *App) ensureSignals() {
 	a.sig.theme = ui.NewSignal(a.effectiveTheme())
 	a.sig.opaque = ui.NewSignal(a.Opaque)
 	a.sig.sidebar = ui.NewSignal(a.SidebarShown())
+	a.sig.sideWidth = ui.NewSignal(float32(0))
 	a.sig.mainSize = ui.NewSignal(ui.Size{})
+	a.sig.suppressHoverTip = ui.NewSignal(false)
 	a.sig.linkOver = ui.NewSignal(a.linkOver)
 	a.sig.fileOver = ui.NewSignal(a.fileOver)
 	a.sig.webSafeArea = ui.NewSignal(ui.Insets{})

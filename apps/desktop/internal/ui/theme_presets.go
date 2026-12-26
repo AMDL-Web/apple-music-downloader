@@ -107,8 +107,14 @@ var builtinThemesList = []themes.Theme{
 		Background: &themes.Background{
 			Mode:        "album",
 			Blur:        ptrFloat32(26),
-			Dim:         ptrFloat32(0.56),
-			CardOpacity: ptrFloat32(0.72),
+			Dim:         ptrFloat32(0.58),
+			CardOpacity: ptrFloat32(0.74),
+		},
+		LightBackground: &themes.Background{
+			Mode:        "album",
+			Blur:        ptrFloat32(26),
+			Dim:         ptrFloat32(0.80),
+			CardOpacity: ptrFloat32(0.84),
 		},
 	},
 	{
@@ -168,7 +174,7 @@ func CompileTokens(th *themes.Theme, dark bool, osAccent style.Color) Tokens {
 	if th == nil {
 		return base
 	}
-	hasWallpaper := ThemeHasWallpaper(th)
+	hasWallpaper := ThemeHasWallpaperFor(th, dark)
 	if th.ID == "default" && !hasWallpaper && th.Backdrop == "adaptive" && th.SidebarMaterial == "auto" {
 		return base
 	}
@@ -332,7 +338,7 @@ func CompileTokens(th *themes.Theme, dark bool, osAccent style.Color) Tokens {
 	// Wallpaper glass translucency for cards and sidebar.
 	k.HasWallpaper = hasWallpaper
 	if hasWallpaper {
-		cardOp := ThemeBackgroundCardOpacity(th)
+		cardOp := ThemeBackgroundCardOpacityFor(th, dark)
 		k.CardOpacity = cardOp
 		k.Raise = k.Raise.Alpha(cardOp)
 		k.Raise2 = k.Raise2.Alpha(min(float32(1), cardOp+0.08))
@@ -360,46 +366,74 @@ func bestInkOn(bg, darkCand style.Color) style.Color {
 	return best
 }
 
-// ThemeHasWallpaper reports whether th enables a visible wallpaper layer.
-func ThemeHasWallpaper(th *themes.Theme) bool {
-	if th == nil || th.Background == nil {
+func backgroundHasWallpaper(bg *themes.Background) bool {
+	if bg == nil {
 		return false
 	}
-	switch th.Background.Mode {
+	switch bg.Mode {
 	case "album":
 		return true
 	case "image":
-		return strings.TrimSpace(th.Background.AssetID) != "" || strings.TrimSpace(th.Background.ImageURL) != ""
+		return strings.TrimSpace(bg.AssetID) != "" || strings.TrimSpace(bg.ImageURL) != ""
 	default:
 		return false
 	}
 }
 
-// ThemeBackgroundBlur returns the effective blur radius in DIPs (default 14).
-func ThemeBackgroundBlur(th *themes.Theme) float32 {
-	if th == nil || th.Background == nil || th.Background.Blur == nil {
+// ThemeHasWallpaperFor reports whether th enables a visible wallpaper layer on
+// the requested dark/light side.
+func ThemeHasWallpaperFor(th *themes.Theme, dark bool) bool {
+	if th == nil {
+		return false
+	}
+	return backgroundHasWallpaper(th.BackgroundFor(dark))
+}
+
+// ThemeHasWallpaper reports whether th enables a visible wallpaper layer on
+// either appearance side.
+func ThemeHasWallpaper(th *themes.Theme) bool {
+	if th == nil {
+		return false
+	}
+	return backgroundHasWallpaper(th.Background) || backgroundHasWallpaper(th.DarkBackground) || backgroundHasWallpaper(th.LightBackground)
+}
+
+// ThemeBackgroundBlurFor returns the effective blur radius in DIPs for dark/light.
+func ThemeBackgroundBlurFor(th *themes.Theme, dark bool) float32 {
+	bg := th.BackgroundFor(dark)
+	if bg == nil || bg.Blur == nil {
 		return 14
 	}
-	return max(float32(0), min(float32(48), *th.Background.Blur))
+	return max(float32(0), min(float32(48), *bg.Blur))
+}
+
+// ThemeBackgroundBlur returns the effective blur radius in DIPs (default 14).
+func ThemeBackgroundBlur(th *themes.Theme) float32 {
+	return ThemeBackgroundBlurFor(th, true)
 }
 
 // ThemeBackgroundDim returns the effective veil opacity over the background image.
 func ThemeBackgroundDim(th *themes.Theme, dark bool) float32 {
-	if th != nil && th.Background != nil && th.Background.Dim != nil {
-		return max(float32(0), min(float32(0.95), *th.Background.Dim))
+	if bg := th.BackgroundFor(dark); bg != nil && bg.Dim != nil {
+		return max(float32(0), min(float32(0.95), *bg.Dim))
 	}
 	if dark {
 		return 0.58
 	}
-	return 0.68
+	return 0.72
+}
+
+// ThemeBackgroundCardOpacityFor returns the effective card/sidebar opacity for dark/light.
+func ThemeBackgroundCardOpacityFor(th *themes.Theme, dark bool) float32 {
+	if bg := th.BackgroundFor(dark); bg != nil && bg.CardOpacity != nil {
+		return max(float32(0.35), min(float32(1), *bg.CardOpacity))
+	}
+	return 0.78
 }
 
 // ThemeBackgroundCardOpacity returns the effective card/sidebar opacity over wallpaper.
 func ThemeBackgroundCardOpacity(th *themes.Theme) float32 {
-	if th != nil && th.Background != nil && th.Background.CardOpacity != nil {
-		return max(float32(0.35), min(float32(1), *th.Background.CardOpacity))
-	}
-	return 0.78
+	return ThemeBackgroundCardOpacityFor(th, true)
 }
 
 // PreviewTheme builds a *ui.Theme for rendering miniature theme gallery cards

@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
@@ -202,11 +203,14 @@ func (p *Playback) miniQueueHeight() float32 {
 	return 2*miniQueueInset + miniQueuePitch*float32(min(5, len(p.order.Get())))
 }
 
-func (a *App) miniQueue(keyed bool, openTabSeq uint64, isOpen func() bool) {
+func (a *App) miniQueueWithHeight(heightFn func() float32, keyed bool, openTabSeq uint64, isOpen func() bool) {
 	p := a.Player
+	if heightFn == nil {
+		heightFn = p.miniQueueHeight
+	}
 	miniCard().Key("player-mini-queue").Label(locales.PlayerQueue()).Style(
 		s.Padding(miniQueueInset), s.MinHeight(0), s.Shrink(1),
-		s.Height(func() s.Length { return s.Px(p.miniQueueHeight()) }),
+		s.Height(func() s.Length { return s.Px(heightFn()) }),
 	).Children(func() {
 		index := ui.NewMemo(func() int { return p.status.Get().Index })
 		numberWidth := ui.NewMemo(func() s.Length {
@@ -285,7 +289,8 @@ func (a *App) playerQueue() {
 			ui.Row().Style(s.Height(42), s.Gap(12), s.Align(s.Center), s.Padding(0, 16)).Children(func() {
 				ui.Text(func() string {
 					if layout.album != "" {
-						return layout.album
+						_, albumName := store.AlbumKind(layout.album)
+						return albumName
 					}
 					return locales.CountSongs(len(p.order.Get()))
 				}).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.FontSize(font*1.35), s.FontWeight(700), s.SingleLine(true), s.Ellipsis("…"))

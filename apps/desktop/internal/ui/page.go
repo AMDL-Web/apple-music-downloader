@@ -495,12 +495,14 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 			})
 		})
 
+		// flyPanel feathers the top transition smoothly into detailGround on
+		// classic themes and stays transparent over wallpaper themes so the
+		// backdrop never suffers a hard horizontal cut (w03-02).
 		lower := ui.Row().Style(
 			style.Position(style.Absolute),
 			style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
 			style.Left(0), style.Right(0), style.Bottom(0),
 			style.Align(style.Stretch),
-			style.BorderColor(adaptiveInk.Line), style.BorderWidth(1, 0, 0, 0),
 		).Label(locales.AlbumTracksLabel())
 		a.flyPanel(lower)
 		lower.Children(func() {
@@ -876,7 +878,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 		key  string
 		unit string
 	}
-	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand)).Children(func() {
+	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand), style.Align(style.Start)).Children(func() {
 		for idx := range 4 {
 			i := idx
 			nameMemo := ui.NewMemo(func() string {
@@ -1002,18 +1004,22 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 							if vk.key == "" {
 								return
 							}
-							row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline))
+							// Lock a uniform line box height across numeric/Latin and CJK/kana
+							// values so columns never drift vertically by 2-2.5px (c02-desk-audio-13).
+							statLineH := statSize * 1.32
+							row := ui.Row().Key(vk.key+"\x00"+vk.unit).Style(style.Align(style.Baseline), style.MinHeight(statLineH))
 							a.restFadeTransition(row)
 							row.Children(func() {
 								if vk.key == "live" {
-									ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+									ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FixedLineHeight(statLineH), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 								} else {
-									metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+									metaText(vk.key, statSize).Style(style.FixedLineHeight(statLineH), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 									ui.DynamicOn(suffixMemo.Get, func(suffix string) {
 										if suffix == "" {
 											return
 										}
 										el := metaText(suffix, statSize).Key("sfx:"+suffix).Style(
+											style.FixedLineHeight(statLineH),
 											style.FontWeight(600),
 											style.TextColor(fg),
 											style.SingleLine(true),
@@ -1023,7 +1029,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 									})
 								}
 								if vk.unit != "" {
-									metaText(vk.unit, 14).Style(style.TextColor(func() style.Color {
+									metaText(vk.unit, 14).Style(style.FixedLineHeight(statLineH), style.TextColor(func() style.Color {
 										return hcLive.meta.Get().Alpha(0.8)
 									}))
 								}

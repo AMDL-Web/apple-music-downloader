@@ -6,6 +6,8 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/widgets"
 )
 
 // flyEdge marks el, the top of the list of the screen under the page,
@@ -29,66 +31,74 @@ func (a *App) flyEdge(el ui.Element) {
 	})
 }
 
-// flyPanel shows the album page's opaque lower panel as this frame of a
-// flight has it: its top, a sharp edge, flies from the top of the list
-// under the page (flyEdge), or, with none, rises with the page; its ground
-// changes color with the page, and covers that list as the rows appear.
+// detailPanelFeather is the vertical band at the top of the album lower panel
+// over which the hero ambient glow dissolves into detailGround with zero hard
+// horizontal seam on classic non-wallpaper themes.
+const detailPanelFeather float32 = 120
+
+// flyPanel shows the album page's lower panel as this frame of a flight has it:
+// on classic themes its top feathers smoothly into detailGround so the ambient
+// hero glow dissolves naturally without a hard y=350px cut; on wallpaper themes
+// detailGround is transparent so the single full-window wallpaper layer stays
+// continuous across hero and tracks.
 func (a *App) flyPanel(el ui.Element) {
 	a.ensureSignals()
 	c := ui.Current()
 	f := &a.fly
 	a.glassSurface(el)
+	var (
+		drawCol   style.Color
+		drawAlpha float32
+		hasFill   bool
+	)
+	featherDraw := widgets.GroundFeatherAlpha(detailGround(), func() float32 { return drawAlpha })
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !hasFill || drawAlpha <= 0.001 || r.W <= 0 || r.H <= 0 {
+			return
+		}
+		fh := min(detailPanelFeather, r.H)
+		if fh > 0 {
+			topRect := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: fh}
+			if !f.moving || f.growing() {
+				featherDraw(p, topRect)
+			} else {
+				// During flight, interpolate color and alpha smoothly with
+				// zero hard top edge so landing matches the resting feather 1:1.
+				stops := make([]ui.GradientStop, 0, 9)
+				for i := 0; i <= 8; i++ {
+					t := float32(i) / 8
+					k := t * t * t * (t*(6*t-15) + 10)
+					stops = append(stops, ui.GradientStop{At: t, Color: drawCol.Alpha(drawAlpha * k)})
+				}
+				p.FillGradient(topRect, ui.LinearGradient{Angle: 180, Stops: stops}, 0)
+			}
+		}
+		if r.H > fh {
+			p.Fill(ui.Rect{X: r.X, Y: r.Y + fh, W: r.W, H: r.H - fh}, drawCol.Alpha(drawAlpha), 0)
+		}
+	})
+	ui.Effect(func() {
+		_ = a.sig.fly.Get()
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		dark := a.isDark(c)
+		if ThemeHasWallpaperFor(a.activeThemeDef(), dark) {
+			hasFill = false
+			drawAlpha = 0
+			el.Repaint()
+			return
+		}
+		hasFill = true
+		if !f.moving || f.growing() {
+			drawCol = resolveColorFor(c, detailGround(), dark)
+			drawAlpha = 1
+		} else {
+			drawCol = mixResolvedFor(c, adaptiveInk.Ground, detailGround(), f.light(), dark)
+			drawAlpha = f.groundShown(false)
+		}
+		el.Repaint()
+	})
 	el.Style(
-		style.Dynamic(func() style.Attr {
-			_ = a.sig.fly.Get()
-			_ = a.sig.revThemes.Get()
-			_ = a.sig.revThemeDraft.Get()
-			if !f.moving || f.growing() {
-				return style.Background(detailGround())
-			}
-			dark := a.isDark(c)
-			if ThemeHasWallpaper(a.activeThemeDef()) {
-				panelOp := f.wallpaperPanelShown()
-				if panelOp <= 0.001 {
-					return style.Background(style.Transparent)
-				}
-				dg := resolveColorFor(c, detailGround(), dark)
-				if panelOp >= 0.999 || f.still {
-					return style.Background(dg.Alpha(panelOp))
-				}
-				// Soften the translucent glass top edge with a collapsing mist
-				// gradient during flight so no razor-sharp horizontal cut slices
-				// across the wallpaper or flying cover (works identically on
-				// native and Wasm with zero offscreen blur vignette).
-				topOp := panelOp * panelOp * panelOp
-				featherEnd := (1 - panelOp) * 0.28
-				return style.Of(
-					style.Background(style.Transparent),
-					ui.GradientFill(ui.LinearGradient{
-						From:  dg.Alpha(topOp),
-						To:    dg.Alpha(panelOp),
-						Angle: 180,
-						Start: 0,
-						End:   featherEnd,
-					}),
-				)
-			}
-			shown := f.groundShown(false)
-			return style.Background(mixResolvedFor(c, adaptiveInk.Ground, detailGround(), f.light(), dark).Alpha(shown))
-		}),
-		style.BorderColor(func() style.Color {
-			_ = a.sig.fly.Get()
-			_ = a.sig.revThemes.Get()
-			_ = a.sig.revThemeDraft.Get()
-			if !f.moving || f.growing() {
-				return adaptiveInk.Line
-			}
-			if ThemeHasWallpaper(a.activeThemeDef()) {
-				return adaptiveInk.Line.Alpha(smoothstep(0.60, 0.98, f.wallpaperPanelShown()))
-			}
-			shown := f.groundShown(false)
-			return adaptiveInk.Line.Alpha(shown * unit((f.q-panelLined)/(1-panelLined)))
-		}),
 		ui.LivePose(func() style.Transform {
 			_ = a.sig.fly.Get()
 			_ = a.sig.revThemes.Get()
@@ -98,7 +108,7 @@ func (a *App) flyPanel(el ui.Element) {
 			}
 			t := f.travel()
 			y := flightRise * (1 - t)
-			wallpaper := ThemeHasWallpaper(a.activeThemeDef())
+			wallpaper := a.hasWallpaper(c)
 			if dst := el.LayoutBounds(); dst.H > 0 && f.tracksEdge(dst.Y, wallpaper) {
 				y = lerp(f.edge, dst.Y, t) - dst.Y
 			}
@@ -111,12 +121,13 @@ func (a *App) flyPanel(el ui.Element) {
 // flight. Keep them hidden until the edge passes, then reveal them once.
 // Otherwise a sliver of the selected tab flashes above the track list.
 func (a *App) flyQueueToolbar(el ui.Element) {
+	c := ui.Current()
 	f := &a.fly
 	el.Style(ui.LiveOpacity(func() float32 {
 		_ = a.sig.fly.Get()
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		if f.moving && f.blendQueue(ThemeHasWallpaper(a.activeThemeDef())) {
+		if f.moving && f.blendQueue(a.hasWallpaper(c)) {
 			return 1 - f.queueToolbarHidden()
 		}
 		return 1
@@ -255,7 +266,7 @@ func (a *App) flyRows(el ui.Element) {
 			return a.lateShown()
 		}
 		if f.moving {
-			return f.rowsShown(ThemeHasWallpaper(a.activeThemeDef()))
+			return f.rowsShown(a.hasWallpaper(a.uiCtx()))
 		}
 		return 1
 	}))
@@ -265,7 +276,7 @@ func (a *App) flyRows(el ui.Element) {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			if f.moving && !f.growing() && !f.still && !f.grow {
-				return flightBlurRadius(f.rowsShown(ThemeHasWallpaper(a.activeThemeDef())))
+				return flightBlurRadius(f.rowsShown(a.hasWallpaper(a.uiCtx())))
 			}
 			return 0
 		})

@@ -370,7 +370,7 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 			tracks: []client.AlbumTrack{
 				{ID: "t-1", DiscNumber: 1, TrackNumber: 1, Name: "Kao", DurationMS: 243_000},
 			},
-			trackFind: "alac 24/96 · 102.1 MB",
+			trackFind: "ALAC 24/96 · 102.1 MB",
 			newTag:    "E",
 		},
 		{
@@ -391,7 +391,7 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 				{ID: "t-1", DiscNumber: 1, TrackNumber: 1, Name: "Kao", DurationMS: 243_000},
 				{ID: "t-2", DiscNumber: 1, TrackNumber: 2, Name: "Kao (Inst.)", DurationMS: 243_000},
 			},
-			trackFind: "alac 24/96 · 102.1 MB",
+			trackFind: "ALAC 24/96 · 102.1 MB",
 			newTag:    "E",
 		},
 	}

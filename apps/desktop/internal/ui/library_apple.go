@@ -469,14 +469,19 @@ func (a *App) appleList() {
 	ui.DynamicOn(a.isPhone, func(phone bool) {
 		appleTabs := []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists(), locales.FieldGroupMusicVideos()}
 		if phone {
+			// On 390px narrow screens, keep the 4 category tabs on Row 1 and
+			// place the region switcher beside the filter field on Row 2 so the
+			// region pill is never clipped at the right edge (c07-web-dual-14).
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, 16, 10, 16)).Children(func() {
 				scrollXStrip("library-tabs-scroll", func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						segmented("apple", f.appleSig, appleTabs, nil)
-						a.appleAccounts()
 					})
 				}).Style(style.Width(style.Fill))
-				a.appleFilterField()
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					a.appleFilterField()
+					a.appleAccounts()
+				})
 			})
 			return
 		}
@@ -499,7 +504,7 @@ func (a *App) appleList() {
 						count = locales.LibraryCountFiltered(len(filterCache.filter(rev, l.Apple.Items, q)), count)
 					}
 					return count
-				}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.FontFeatures("tnum"))
+				}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true), style.FontFeatures("tnum"))
 			})
 			ui.Spacer()
 			a.appleFilterField()
@@ -1046,9 +1051,15 @@ func (a *App) appleFilterField() {
 	wrap := ui.Box().Key("apple-filter-wrap").Style(
 		style.Dynamic(func() style.Attr {
 			if a.isPhone() {
-				return style.Width(style.Fill)
+				return style.Of(style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			}
-			return style.Width(210)
+			// Size the desktop filter input to fit the active locale's
+			// placeholder (e.g. Japanese Music Videos) without truncation
+			// while keeping room for the count label and multi-account pills.
+			_ = c.Locale()
+			tw := c.ShapeText(phFn(), style.Of(style.FontSize(12.5), style.SingleLine(true)), 0).Width
+			w := min(float32(280), max(float32(210), tw+56))
+			return style.Width(w)
 		}),
 		style.Height(30), style.Radius(radiusControl),
 	)

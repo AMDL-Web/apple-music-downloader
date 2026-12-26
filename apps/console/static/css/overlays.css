@@ -1,5 +1,10 @@
 /* ---- Overlays ------------------------------------------------------ */
 
+.overlay-host:has(> .palette) {
+  padding-top: 5vh;
+  padding-bottom: 5vh;
+}
+
 .palette,
 .sheet {
   position: relative;
@@ -13,6 +18,10 @@
   background: var(--bg-raised);
   box-shadow: var(--shadow-float);
   animation: rise var(--dur-base) var(--ease-out);
+}
+
+.palette {
+  max-height: min(90vh, calc(100dvh - 10vh));
 }
 
 .sheet {
@@ -62,6 +71,19 @@
   margin: 0;
   padding: var(--s-1);
   overflow: auto;
+  scroll-padding-block: var(--s-1);
+}
+
+.palette-list[data-fade="end"] {
+  mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
+}
+
+.palette-list[data-fade="start"] {
+  mask-image: linear-gradient(to top, black calc(100% - 28px), transparent);
+}
+
+.palette-list[data-fade="both"] {
+  mask-image: linear-gradient(to bottom, transparent, black 20px, black calc(100% - 28px), transparent);
 }
 
 .palette-group {

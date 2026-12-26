@@ -233,8 +233,10 @@ type AudioSelection struct {
 // App is the main window's view and the state of its screens. Use it on the
 // UI thread.
 type App struct {
-	cloud *cloudForm
-	sig   appSignals
+	cloud           *cloudForm
+	sig             appSignals
+	sideWidthFn     func() float32
+	lastToastLocale string
 
 	Store *store.Store
 	Art   *artwork.Cache
@@ -702,6 +704,21 @@ func (a *App) isDark(c *ui.Context) bool {
 		}
 	}
 	return a.resolveDark(c)
+}
+
+// hasWallpaper reports whether the active theme enables a visible wallpaper on
+// c's current dark/light appearance side.
+func (a *App) hasWallpaper(c *ui.Context) bool {
+	return ThemeHasWallpaperFor(a.activeThemeDef(), a.isDark(c))
+}
+
+// hasWallpaperNow reports whether the active theme enables a visible wallpaper
+// on the current appearance side without subscribing to reactive signals (safe
+// for imperative handlers like growsFromPage).
+func (a *App) hasWallpaperNow() bool {
+	return ui.Untrack(func() bool {
+		return ThemeHasWallpaperFor(a.activeThemeDef(), a.isDark(a.sig.ctx))
+	})
 }
 
 // rawTokens returns the concrete sRGB Tokens for c's active appearance and
@@ -1224,6 +1241,9 @@ func (a *App) Back() {
 func (a *App) FocusField() {
 	if a.SetupBlocksNavigation() {
 		return
+	}
+	if a.sig.suppressHoverTip != nil && !a.sig.suppressHoverTip.Peek() {
+		a.sig.suppressHoverTip.Set(true)
 	}
 	if a.Screen == ScreenHome {
 		a.requestFieldFocus()
