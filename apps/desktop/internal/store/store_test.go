@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -1115,4 +1116,29 @@ func TestSnapshotDeletedCursorDetailItemsAndTruncatedCounts(t *testing.T) {
 			t.Fatalf("out-of-window download_deleted at EventID 11 was swallowed: job=%v detailID=%q", s.Job("job-201"), s.DetailID)
 		}
 	})
+}
+
+func TestStoreQueueOrderMatchesPriorityFirstClaimOrder(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	ordA, ordM, ordN, ordResumed := int64(100), int64(200), int64(300), int64(400)
+	s.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Queued: 4, Total: 4},
+		Downloads: []domain.Job{
+			{ID: "A", Status: domain.JobQueued, Priority: domain.PriorityAuto, QueueOrder: &ordA, CreatedAt: now},
+			{ID: "M", Status: domain.JobQueued, Priority: domain.PriorityAuto, QueueOrder: &ordM, CreatedAt: now.Add(time.Second)},
+			{ID: "N", Status: domain.JobQueued, Priority: domain.PriorityManual, QueueOrder: &ordN, CreatedAt: now.Add(2 * time.Second)},
+			{ID: "R", Status: domain.JobQueued, Priority: domain.PriorityNow, QueueOrder: &ordResumed, CreatedAt: now.Add(3 * time.Second)},
+		},
+	})
+	q := s.Queued()
+	got := make([]string, len(q))
+	for i, j := range q {
+		got[i] = j.ID
+	}
+	want := []string{"R", "N", "A", "M"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Store.Queued() = %v, want %v (priority ASC, queue_order ASC)", got, want)
+	}
 }

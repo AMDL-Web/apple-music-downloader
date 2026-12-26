@@ -428,3 +428,83 @@ func TestFrontQueueOrderPromoteAndMovePriorityConsistency(t *testing.T) {
 		t.Fatalf("m3 priority after moving behind manual = %d, want %d", m3After.Priority, domain.PriorityManual)
 	}
 }
+
+func TestMoveAndSubmitClaimDisplayOrderAgreement(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	assertOrderMatches := func(step string, want []string) {
+		t.Helper()
+		claim, err := store.QueuedJobIDs(ctx)
+		if err != nil {
+			t.Fatalf("%s: QueuedJobIDs: %v", step, err)
+		}
+		listed, _, err := store.ListJobs(ctx, JobListFilter{
+			Statuses: []domain.JobStatus{domain.JobQueued},
+			Sort:     JobListSortQueueOrder,
+			Order:    JobListOrderAsc,
+		})
+		if err != nil {
+			t.Fatalf("%s: ListJobs(sort=queue_order): %v", step, err)
+		}
+		display := idsOf(listed)
+		if !reflect.DeepEqual(claim, display) {
+			t.Fatalf("%s: claim order %v != display order %v", step, claim, display)
+		}
+		if want != nil && !reflect.DeepEqual(claim, want) {
+			t.Fatalf("%s: order = %v, want %v", step, claim, want)
+		}
+	}
+
+	// Seed manual M and auto A.
+	if err := store.CreateJob(ctx, domain.Job{
+		ID: "M", Input: "M", Type: "album", Storefront: "us",
+		Status: domain.JobQueued, Priority: domain.PriorityManual,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateJob(ctx, domain.Job{
+		ID: "A", Input: "A", Type: "album", Storefront: "us",
+		Status: domain.JobQueued, Priority: domain.PriorityAuto,
+		CreatedAt: now.Add(time.Second), UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertOrderMatches("initial [M A]", []string{"M", "A"})
+
+	// Move manual M behind auto A (relaxes M's priority to match A).
+	if _, _, err := store.MoveQueuedJob(ctx, "M", Placement{After: "A"}); err != nil {
+		t.Fatal(err)
+	}
+	assertOrderMatches("after moving M behind A", []string{"A", "M"})
+
+	// Submit new manual N (higher priority than auto A/M): both claim and
+	// display must place N ahead of A and M ([N A M]), never splitting into
+	// claim=[N A M] vs display=[A M N].
+	if err := store.CreateJob(ctx, domain.Job{
+		ID: "N", Input: "N", Type: "album", Storefront: "us",
+		Status: domain.JobQueued, Priority: domain.PriorityManual,
+		CreatedAt: now.Add(2 * time.Second), UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertOrderMatches("after submitting manual N", []string{"N", "A", "M"})
+
+	// Moving N explicitly to EdgeFirst keeps claim === display === [N A M].
+	if _, _, err := store.MoveQueuedJob(ctx, "N", Placement{Edge: EdgeFirst}); err != nil {
+		t.Fatal(err)
+	}
+	assertOrderMatches("after moving N to head", []string{"N", "A", "M"})
+
+	// Also verify ListRecoverableJobs agrees with QueuedJobIDs.
+	rec, err := store.ListRecoverableJobs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := idsOf(rec); !reflect.DeepEqual(got, []string{"N", "A", "M"}) {
+		t.Fatalf("ListRecoverableJobs = %v, want [N A M]", got)
+	}
+}

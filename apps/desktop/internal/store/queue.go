@@ -83,9 +83,13 @@ func (s *Store) Queued() []*Job {
 	return out
 }
 
-// runsBefore orders queued jobs as the backend's workers take them. Values
-// of queue_order only compare; a job without one goes last.
+// runsBefore orders queued jobs as the backend's workers take them: priority
+// class first (PriorityNow < PriorityManual < PriorityAuto), then ascending
+// queue_order; a job without a queue_order goes last within its priority.
 func runsBefore(a, b *Job) bool {
+	if a.Priority != b.Priority {
+		return a.Priority < b.Priority
+	}
 	switch qa, qb := a.QueueOrder, b.QueueOrder; {
 	case qa != nil && qb != nil && *qa != *qb:
 		return *qa < *qb

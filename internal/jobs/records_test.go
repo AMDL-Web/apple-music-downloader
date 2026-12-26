@@ -1653,3 +1653,82 @@ func TestResumeAndRetryJumpToQueueHeadAndPersistAcrossRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoverUnfinishedClaimAndDisplayOrderAgreement(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "recover-order.db")
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Seed an interrupted running job (PriorityManual, later queue_order) and a
+	// resumed queued job (PriorityNow, earlier queue_order), plus a backlog job.
+	ordRun := int64(2000)
+	ordResumed := int64(500)
+	ordBacklog := int64(3000)
+	for _, j := range []domain.Job{
+		{
+			ID: "was-running", Input: "album|us|was-running", Type: "album", Storefront: "us",
+			Status: domain.JobRunning, Priority: domain.PriorityManual, QueueOrder: &ordRun,
+			CreatedAt: now.Add(-3 * time.Minute), UpdatedAt: now,
+		},
+		{
+			ID: "resumed-head", Input: "album|us|resumed-head", Type: "album", Storefront: "us",
+			Status: domain.JobQueued, Priority: domain.PriorityNow, QueueOrder: &ordResumed,
+			CreatedAt: now.Add(-2 * time.Minute), UpdatedAt: now,
+		},
+		{
+			ID: "backlog-tail", Input: "album|us|backlog-tail", Type: "album", Storefront: "us",
+			Status: domain.JobQueued, Priority: domain.PriorityManual, QueueOrder: &ordBacklog,
+			CreatedAt: now.Add(-time.Minute), UpdatedAt: now,
+		},
+	} {
+		if err := store.CreateJob(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store2, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store2.Close() })
+	m2 := NewManager(store2, events.NewHub(), keyedProcessor{}, 1, slog.Default())
+	recovered, err := m2.RecoverUnfinished(ctx)
+	if err != nil {
+		t.Fatalf("RecoverUnfinished: %v", err)
+	}
+	if recovered != 3 {
+		t.Fatalf("RecoverUnfinished = %d, want 3", recovered)
+	}
+
+	want := []string{"was-running", "resumed-head", "backlog-tail"}
+	claim, err := store2.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, _, err := store2.ListJobs(ctx, db.JobListFilter{
+		Statuses: []domain.JobStatus{domain.JobQueued},
+		Sort:     db.JobListSortQueueOrder,
+		Order:    db.JobListOrderAsc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	display := make([]string, len(listed))
+	for i, j := range listed {
+		display[i] = j.ID
+	}
+	if !slices.Equal(claim, want) {
+		t.Fatalf("claim order after RecoverUnfinished = %v, want %v", claim, want)
+	}
+	if !slices.Equal(display, want) {
+		t.Fatalf("display order after RecoverUnfinished = %v, want %v", display, want)
+	}
+}
