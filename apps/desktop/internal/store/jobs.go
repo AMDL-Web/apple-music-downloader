@@ -398,22 +398,24 @@ func (j *Job) recompute(now time.Time) {
 // consumed, while preserving any per-job detail/SSE updates ahead of the
 // snapshot cursor.
 func (s *Store) ApplyRecoverySnapshot(l client.DownloadList) bool {
-	return s.applySnapshot(l, false)
+	return s.applySnapshot(l, false, true)
 }
 
 // ApplySnapshot replaces the job list with l, as the feed's first message
 // does; tests use it to seed the store. Following a backend, the store is
 // Loaded once the queue's lists and counts are read too, so the queue's
-// first frame shows them. Under the same backend/DB, snapshots older than
-// s.feedCursor (once an overview snapshot has been received) are ignored, while
-// newer snapshots still preserve any individual job whose stateCursor is ahead
-// of l.EventCursor.
+// first frame shows them. Under the same backend/DB, cursor-bearing snapshots
+// older than s.feedCursor (once an overview snapshot has been received) are
+// ignored, while newer snapshots preserve any individual job whose stateCursor
+// is ahead of l.EventCursor. A cursorless ApplySnapshot (EventCursor == 0)
+// acts as a direct test seed and replaces the list cleanly.
 func (s *Store) ApplySnapshot(l client.DownloadList) {
-	_ = s.applySnapshot(l, false)
+	_ = s.applySnapshot(l, false, false)
 }
 
-func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset bool) bool {
-	if !allowCursorReset && s.snapshotIn && s.feedCursor > 0 && l.EventCursor < s.feedCursor {
+func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed bool) bool {
+	enforceCursor := fromFeed || l.EventCursor > 0
+	if !allowCursorReset && enforceCursor && s.snapshotIn && s.feedCursor > 0 && l.EventCursor < s.feedCursor {
 		return false
 	}
 	s.beginNotifyBatch()
@@ -425,7 +427,7 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset bool) bool
 		}
 		s.noteLoaded()
 	}()
-	preserveNewer := !allowCursorReset
+	preserveNewer := !allowCursorReset && enforceCursor
 	if allowCursorReset || l.EventCursor > s.feedCursor {
 		s.feedCursor = l.EventCursor
 	}

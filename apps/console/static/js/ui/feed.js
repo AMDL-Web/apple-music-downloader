@@ -13,9 +13,10 @@ import { BURST_MS, endsWatch, addEnded, finishedToast } from '../lib/watch.js';
 import { invalidateDomains, invalidateAllStatus, invalidateIfPolled } from './system-status.js';
 
 const ANNOUNCE_GAP_MS = 5000;
-// Server keepalive interval is 15 s; 22 s catches half-open browser streams
-// quickly while tolerating jitter, and 15 s turns sustained failures offline.
-const FEED_IDLE_TIMEOUT_MS = 22000;
+// Server keepalive interval is 15 s; 45 s (3x keepalive, StreamClient's
+// default) avoids false disconnects under jitter/clock jumps while 15 s turns
+// sustained failures offline and browser offline / network probes react fast.
+const FEED_IDLE_TIMEOUT_MS = 45000;
 const FEED_OFFLINE_AFTER_MS = 15000;
 const HEALTH_PROBE_TIMEOUT_MS = 4000;
 

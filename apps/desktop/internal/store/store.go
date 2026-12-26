@@ -477,7 +477,7 @@ func (s *Store) Connect(c *client.Client) {
 				// feedCursor or newer per-job state.
 				allowReset := pendingCursorReset
 				pendingCursorReset = false
-				s.postIf(ctx, func() { _ = s.applySnapshot(l, allowReset) })
+				s.postIf(ctx, func() { _ = s.applySnapshot(l, allowReset, true) })
 			},
 			Message: func(m domain.DownloadFeedMessage) {
 				dm := decodedFeedMsg{msg: m}

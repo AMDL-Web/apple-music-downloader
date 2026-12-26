@@ -229,7 +229,7 @@ test('verification and automatic downloads gate only their dependent controls', 
   await verify.check();
   await expect(repair).toHaveValue('conceal');
   await open(page, '#/settings?section=library_sync');
-  const automatic = page.getByRole('switch', { name: 'Auto-download new albums' });
+  const automatic = page.getByRole('switch', { name: 'Auto-download new albums', exact: true });
   await automatic.uncheck();
   await expect(page.getByRole('textbox', { name: 'Check every' })).toBeDisabled();
   await expect(page.getByRole('textbox', { name: 'Full update' })).toBeEnabled();
