@@ -161,37 +161,72 @@ func isStaleCloudJobErr(err error) bool {
 	return errors.Is(err, db.ErrJobNotFound) || errors.Is(err, db.ErrCloudJobAccountMismatch)
 }
 
-func (s *Service) checkpoint(ctx context.Context, j *JobDetail, i *JobItem, status ItemStatus) error {
+// The claimant is fixed for a run. AccountID follows the job row, while a
+// client is usable only for the account whose lock and credentials it holds.
+type uploadRun struct {
+	*Service
+	*JobDetail
+	claimant string
+	bound    string
+	client   CloudClient
+	unlock   func()
+	delta    cloudlibrary.TrackDelta
+}
+
+func (r *uploadRun) checkpoint(ctx context.Context, i *JobItem, status ItemStatus) error {
 	i.Status, i.UpdatedAt = status, time.Now().UTC()
-	if err := s.deps.Store.SaveCloudItem(context.WithoutCancel(ctx), j.AccountID, *i); err != nil {
+	owner, err := r.deps.Store.SaveCloudItemResolved(context.WithoutCancel(ctx), r.claimant, *i)
+	if err != nil {
 		return err
 	}
-	s.invalidate()
+	r.AccountID = owner
+	r.invalidate()
+	return nil
+}
+
+func (r *uploadRun) bind(ctx context.Context) error {
+	if r.client != nil && r.bound == r.AccountID {
+		return nil
+	}
+	if r.unlock != nil {
+		r.unlock()
+		r.unlock, r.client = nil, nil
+	}
+	unlock, err := r.lock(ctx, r.AccountID)
+	if err != nil {
+		return err
+	}
+	cl, rev, err := r.Service.client(ctx, r.AccountID)
+	if err == nil && r.Kind == JobKindTransfer {
+		_, err = r.token(ctx, r.AccountID)
+	}
+	// A replacement still owns the same library. Never confirm an item
+	// against cached tracks from the old client.
+	delta := cloudlibrary.TrackDelta{IsDelta: true}
+	if err == nil && r.bound == "" {
+		delta, err = r.reconcile(ctx, cl, r.AccountID, rev)
+	}
+	if err != nil {
+		unlock()
+		return err
+	}
+	r.bound, r.client, r.unlock, r.delta = r.AccountID, cl, unlock, delta
 	return nil
 }
 
 func (s *Service) execute(ctx context.Context, j *JobDetail, in jobInput) error {
-	unlock, err := s.lock(ctx, j.AccountID)
-	if err != nil {
+	if j.Kind == JobKindTransfer && len(in.Songs) != len(j.Items) {
+		return ErrInvalidRequest
+	}
+	r := uploadRun{Service: s, JobDetail: j, claimant: j.AccountID}
+	if err := r.bind(ctx); err != nil {
 		return err
 	}
-	defer unlock()
-	cl, rev, err := s.client(ctx, j.AccountID)
-	if err != nil {
-		return err
-	}
-	if j.Kind == JobKindTransfer {
-		if len(in.Songs) != len(j.Items) {
-			return ErrInvalidRequest
+	defer func() {
+		if r.unlock != nil {
+			r.unlock()
 		}
-		if _, err = s.token(ctx, j.AccountID); err != nil {
-			return err
-		}
-	}
-	delta, err := s.reconcile(ctx, cl, j.AccountID, rev)
-	if err != nil {
-		return err
-	}
+	}()
 	var first error
 	changed := false
 	defer func() {
@@ -208,11 +243,25 @@ func (s *Service) execute(ctx context.Context, j *JobDetail, in jobInput) error 
 			continue
 		}
 		i.Error = ""
-		err = s.process(ctx, cl, delta, j, i, in)
-		status := ItemCompleted
+		status := ItemChecking
+		if i.Status == ItemUploadedUnconfirmed || i.Status == ItemCleanupFailed {
+			status = i.Status
+		}
+		if err := r.checkpoint(ctx, i, status); err != nil {
+			changed = changed && !isStaleCloudJobErr(err)
+			return err
+		}
+		if err := r.bind(ctx); err != nil {
+			return err
+		}
+		err := r.process(ctx, i, in)
+		status = ItemCompleted
 		if err != nil {
 			if isStaleCloudJobErr(err) {
 				changed = false
+				return err
+			}
+			if r.client == nil { // Rebinding failed before upload. Stop the entire batch.
 				return err
 			}
 			i.Error = err.Error()
@@ -230,7 +279,7 @@ func (s *Service) execute(ctx context.Context, j *JobDetail, in jobInput) error 
 		} else if i.Outcome != OutcomeReusedExisting {
 			changed = true
 		}
-		if err = s.checkpoint(ctx, j, i, status); err != nil {
+		if err = r.checkpoint(ctx, i, status); err != nil {
 			if isStaleCloudJobErr(err) {
 				changed = false
 			}
@@ -241,6 +290,9 @@ func (s *Service) execute(ctx context.Context, j *JobDetail, in jobInput) error 
 		return first
 	}
 	if j.ResolvedPlaylistID != "" || j.Options.CreatePlaylistName != "" {
+		if err := r.bind(ctx); err != nil {
+			return err
+		}
 		changed = true
 		return s.appendPlaylist(ctx, j)
 	}
@@ -272,18 +324,19 @@ func confirm(ctx context.Context, cl CloudClient, d cloudlibrary.TrackDelta, i *
 	return fmt.Errorf("cloud track %d still awaiting confirmation", i.CloudID)
 }
 
-func (s *Service) process(ctx context.Context, cl CloudClient, d cloudlibrary.TrackDelta, j *JobDetail, i *JobItem, in jobInput) error {
+func (r *uploadRun) process(ctx context.Context, i *JobItem, in jobInput) error {
+	s, j := r.Service, r.JobDetail
 	if i.Status == ItemUploadedUnconfirmed {
-		return confirm(ctx, cl, d, i)
+		return confirm(ctx, r.client, r.delta, i)
 	}
 	if i.Status == ItemCleanupFailed {
-		if _, err := cl.DeleteTracks(ctx, []uint32{i.CloudID}, cloudlibrary.DeleteEverywhere); err != nil {
+		if _, err := r.client.DeleteTracks(ctx, []uint32{i.CloudID}, cloudlibrary.DeleteEverywhere); err != nil {
 			return err
 		}
 		i.CloudID = 0
-	}
-	if err := s.checkpoint(ctx, j, i, ItemChecking); err != nil {
-		return err
+		if err := r.checkpoint(ctx, i, ItemChecking); err != nil {
+			return err
+		}
 	}
 	if i.TargetCatalogID != "" {
 		tok, err := s.token(ctx, j.AccountID)
@@ -307,7 +360,7 @@ func (s *Service) process(ctx context.Context, cl CloudClient, d cloudlibrary.Tr
 		i.DedupeKey = fmt.Sprintf("file:%x", sha256.Sum256(audio))
 	}
 	if !j.Options.AllowDuplicate {
-		hit, ok, err := s.deps.Store.CloudUpload(ctx, j.AccountID, i.DedupeKey)
+		hit, ok, err := s.deps.Store.CloudJobUpload(ctx, j.ID, r.claimant, i.DedupeKey)
 		if err != nil {
 			return err
 		}
@@ -320,7 +373,7 @@ func (s *Service) process(ctx context.Context, cl CloudClient, d cloudlibrary.Tr
 	var song applemusic.Song
 	if j.Kind == JobKindTransfer {
 		song = in.Songs[i.Position-1]
-		if err := s.checkpoint(ctx, j, i, ItemDownloading); err != nil {
+		if err := r.checkpoint(ctx, i, ItemDownloading); err != nil {
 			return err
 		}
 		var cleanup func()
@@ -374,13 +427,16 @@ func (s *Service) process(ctx context.Context, cl CloudClient, d cloudlibrary.Tr
 		return fmt.Errorf("%w: missing title tag or metadata override", ErrInvalidRequest)
 	}
 	i.Title, i.ArtistName, i.AlbumName, i.DurationMS, i.Format = m.Title, m.Artist, m.Album, m.DurationMS, string(m.Format)
-	if err = s.checkpoint(ctx, j, i, ItemUploading); err != nil {
+	if err = r.checkpoint(ctx, i, ItemUploading); err != nil {
+		return err
+	}
+	if err = r.bind(ctx); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	result, err := cl.Upload(ctx, req)
+	result, err := r.client.Upload(ctx, req)
 	if err != nil {
 		var partial *cloudlibrary.PartialUploadError
 		if errors.As(err, &partial) {

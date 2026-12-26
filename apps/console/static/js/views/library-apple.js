@@ -87,6 +87,11 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
   const st = status.data;
   const accountId = st?.account_id || filters.account || '';
   const accountName = accountLabel(st) || accountId;
+  // Keep an explicit route target visible while the two account lists catch up.
+  // It can be queried by ID, but isn't a writable target until confirmed.
+  const cloudAccounts = accountId && (!status.loaded || st?.available) && !accounts.some((a) => a.id === accountId)
+    ? [{ id: accountId, name: accountName, pending: true }, ...accounts] : accounts;
+  const sourceRegion = st?.region || accounts.find((a) => a.id === accountId)?.region || '';
   const key = `${accountId}|${kind}|${filters.q}`;
   const empty = { key, items: [], total: 0, loading: true, error: null, more: false, syncedAt: '' };
   const [page, setPage] = useState(empty);
@@ -267,12 +272,12 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
     </div>
     <${CloudActivityStrip} accounts=${accounts} trigger=${cloudTrigger} />
     ${cloudModal?.kind === 'upload' && html`<${CloudUploadDialog}
-      accounts=${accounts} initialId=${st?.account_id} initialFile=${cloudModal.file}
+      accounts=${cloudAccounts} initialId=${accountId} initialFile=${cloudModal.file}
       onStarted=${() => setCloudTrigger((n) => n + 1)}
       onClose=${() => setCloudModal(null)}
     />`}
     ${cloudModal?.kind === 'tracks' && html`<${CloudTracksDialog}
-      accounts=${accounts} initialId=${st?.account_id}
+      accounts=${cloudAccounts} initialId=${accountId}
       onClose=${() => setCloudModal(null)}
     />`}
     ${cloudModal?.kind === 'transfer' && html`<${CloudTransferDialog}
@@ -305,8 +310,8 @@ export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
                     ${cur.items.map((it) => html`<${AppleRow}
                       key=${it.id} it=${it} kind=${kind} account=${accountId} sent=${sent} add=${add} offline=${offline}
                       open=${open === it.id} onOpen=${() => setOpen(open === it.id ? '' : it.id)}
-                      onTransfer=${(kind === 'albums' || kind === 'playlists') && it.url && eligibleCloudTargets(accounts, st?.account_id).length > 0
-                        ? () => setCloudModal({ kind: 'transfer', source: { url: it.url, title: it.name, artist: it.artist_name, kind, accountId: st?.account_id, storefront: st?.region } })
+                      onTransfer=${(kind === 'albums' || kind === 'playlists') && it.url && accountId && eligibleCloudTargets(accounts, accountId).length > 0
+                        ? () => setCloudModal({ kind: 'transfer', source: { url: it.url, title: it.name, artist: it.artist_name, kind, accountId, storefront: sourceRegion } })
                         : null}
                     />`)}
                   </ul>`}

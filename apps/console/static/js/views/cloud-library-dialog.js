@@ -47,7 +47,7 @@ function TargetAccountRow({ label = 'Target account', accounts, value, onChange,
   }
   return html`<label class="cloud-row">${label}
     <select class="select" aria-label=${label} value=${value} disabled=${disabled} onChange=${(e) => onChange(e.currentTarget.value)}>
-      ${accounts.map((a) => html`<option key=${a.id} value=${a.id}>${accountLabel(a) || a.id}</option>`)}
+      ${accounts.map((a) => html`<option key=${a.id} value=${a.id} disabled=${a.pending}>${accountLabel(a) || a.id}</option>`)}
     </select>
   </label>`;
 }
@@ -158,9 +158,22 @@ function AlbumMetadataFields({ draft, onChange }) {
 // 1. Local upload modal (files/folder drop + album batch + local record)
 // ---------------------------------------------------------------------------
 
+// Resolve a missing initial account once. Subsequent library redirects must
+// never move an open draft to another account.
+function useCloudTarget(accounts, initialId, onClose) {
+  const [picked, select] = useState(initialId);
+  const id = picked || initialId || accounts[0]?.id;
+  const target = accounts.find((a) => a.id === id);
+  useEffect(() => {
+    if (!target) onClose();
+    else if (!picked && initialId) select(initialId);
+  }, [Boolean(target), picked, initialId]);
+  return { id, select, valid: Boolean(target), writable: Boolean(target && !target.pending) };
+}
+
 export function CloudUploadDialog({ accounts, initialId, record = null, initialFile = null, onClose, onStarted }) {
   const app = useApp();
-  const [id, setId] = useState(() => accounts.find((a) => a.id === initialId)?.id || accounts[0]?.id);
+  const { id, select, valid, writable } = useCloudTarget(accounts, initialId, onClose);
   const [entries, setEntries] = useState(() =>
     initialFile ? [{ key: `f-0-${initialFile.name}`, file: initialFile, digest: '', meta: emptyTrackMeta(initialFile), dirty: false }] : [],
   );
@@ -182,19 +195,14 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
   const folderInput = useRef(null);
   const coverInput = useRef(null);
 
-  const valid = accounts.some((a) => a.id === id);
-  useEffect(() => {
-    if (!valid) onClose();
-  }, [valid]);
-
   // Automatically hash & check cloud ledger for duplicates on target/source change.
   const entrySig = entries.map((e) => e.key).join('|');
   useEffect(() => {
-    if (!valid || (!record && entries.length === 0)) {
+    const current = ++seq.current;
+    if (!writable || (!record && entries.length === 0)) {
       setCheck({ loading: false, data: null, error: null });
       return;
     }
-    const current = ++seq.current;
     setCheck({ loading: true, data: null, error: null });
     (async () => {
       try {
@@ -215,7 +223,7 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
         if (current === seq.current) setCheck({ loading: false, data: null, error: err });
       }
     })();
-  }, [id, valid, record?.kind, record?.id, entrySig]);
+  }, [id, writable, record?.kind, record?.id, entrySig]);
 
   if (!valid) return null;
 
@@ -228,6 +236,7 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
       setError(new Error('No supported M4A, MP3 or FLAC files found.'));
       return;
     }
+    select((current) => current || id);
     setError(null);
     setEntries((prev) => {
       const base = replace ? [] : prev;
@@ -311,8 +320,10 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
   const totalBytes = entries.reduce((sum, x) => sum + (x.file.size || 0), 0);
   const batchTitle = albumMeta.album.trim() || folderName || entries[0]?.meta?.title || entries[0]?.file?.name || 'Upload';
 
+  const canSubmit = writable && !busy && !check.loading && !scanning && (Boolean(record) || entries.length > 0);
   const submit = async (allowDuplicate) => {
-    if (busy || (!record && entries.length === 0)) return;
+    if (!canSubmit) return;
+    select(id);
     setBusy(true);
     setError(null);
     try {
@@ -336,8 +347,9 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
 
   if (viewingTracks) {
     return html`<${CloudTracksDialog}
-      accounts=${accounts} initialId=${id}
-      onAccountChange=${setId}
+      accounts=${accounts}
+      initialId=${id}
+      onAccountChange=${select}
       onBack=${() => setViewingTracks(false)}
       onClose=${onClose}
     />`;
@@ -373,7 +385,7 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
         <h2 id="cloud-upload-title" class="card-title apple-bulk-title">Upload to cloud</h2>
         <${Button} variant="ghost" icon="x" aria-label="Close" onClick=${onClose} />
       </div>
-      <${TargetAccountRow} accounts=${accounts} value=${id} onChange=${setId} disabled=${busy} />
+      <${TargetAccountRow} accounts=${accounts} value=${id} onChange=${select} disabled=${busy} />
       <div class="cloud-content">
         ${!record && html`<input ref=${fileInput} hidden type="file" multiple accept=".m4a,.mp3,.flac" onChange=${onFilesPicked(false)} />
           <input ref=${folderInput} hidden type="file" webkitdirectory multiple onChange=${onFilesPicked(false)} />
@@ -456,11 +468,11 @@ export function CloudUploadDialog({ accounts, initialId, record = null, initialF
         <div class="cloud-foot-actions">
           <${Button} variant="ghost" disabled=${busy} onClick=${onClose}>Cancel</${Button}>
           ${partialDups
-            ? html`<${Button} disabled=${busy || check.loading || scanning} onClick=${() => submit(true)}>Re-upload all</${Button}>
-              <${Button} variant="primary" disabled=${busy || check.loading || scanning} onClick=${() => submit(false)}>Upload remaining (${total - dups})</${Button}>`
+            ? html`<${Button} disabled=${!canSubmit} onClick=${() => submit(true)}>Re-upload all</${Button}>
+              <${Button} variant="primary" disabled=${!canSubmit} onClick=${() => submit(false)}>Upload remaining (${total - dups})</${Button}>`
             : dups > 0
-              ? html`<${Button} variant="primary" disabled=${busy || check.loading || scanning || (!record && entries.length === 0)} onClick=${() => submit(true)}>${busy ? 'Uploading…' : 'Upload anyway'}</${Button}>`
-              : html`<${Button} variant="primary" disabled=${busy || check.loading || scanning || (!record && entries.length === 0)} onClick=${() => submit(false)}>
+              ? html`<${Button} variant="primary" disabled=${!canSubmit} onClick=${() => submit(true)}>${busy ? 'Uploading…' : 'Upload anyway'}</${Button}>`
+              : html`<${Button} variant="primary" disabled=${!canSubmit} onClick=${() => submit(false)}>
                   ${busy ? 'Uploading…' : (!record && entries.length > 1 ? `Upload ${entries.length} tracks` : 'Upload')}
                 </${Button}>`}
         </div>
@@ -664,9 +676,9 @@ export function CloudTransferDialog({ accounts, source, onClose, onStarted }) {
 // ---------------------------------------------------------------------------
 
 export function CloudTracksDialog({ accounts, initialId, onAccountChange, onBack, onClose }) {
-  const [id, setId] = useState(() => accounts.find((a) => a.id === initialId)?.id || accounts[0]?.id);
+  const { id, select, valid, writable } = useCloudTarget(accounts, initialId, onClose);
   const switchAccount = (next) => {
-    setId(next);
+    select(next);
     onAccountChange?.(next);
   };
   const [state, setState] = useState({ rows: null, error: null });
@@ -676,11 +688,6 @@ export function CloudTracksDialog({ accounts, initialId, onAccountChange, onBack
   const [failure, setFailure] = useState(null);
   const loadSeq = useRef(0);
   const live = useMountedRef();
-
-  const valid = accounts.some((a) => a.id === id);
-  useEffect(() => {
-    if (!valid) onClose();
-  }, [valid]);
 
   const load = useCallback(async () => {
     if (!valid) return;
@@ -706,6 +713,7 @@ export function CloudTracksDialog({ accounts, initialId, onAccountChange, onBack
   if (!valid) return null;
 
   const openEdit = (t) => {
+    switchAccount(id);
     setFailure(null);
     setDeletingId(0);
     setEditing({
@@ -808,8 +816,8 @@ export function CloudTracksDialog({ accounts, initialId, onAccountChange, onBack
             ${deleting
               ? html`<${Button} size="sm" variant="danger" disabled=${busy} onClick=${() => confirmDelete(t.cloud_id)}>Confirm delete</${Button}>
                 <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => setDeletingId(0)}>Cancel</${Button}>`
-              : html`<${Button} size="sm" disabled=${busy} onClick=${() => openEdit(t)}>Edit</${Button}>
-                <${Button} size="sm" variant="ghost" disabled=${busy} onClick=${() => setDeletingId(t.cloud_id)}>Delete</${Button}>`}
+              : html`<${Button} size="sm" disabled=${busy || !writable} onClick=${() => openEdit(t)}>Edit</${Button}>
+                <${Button} size="sm" variant="ghost" disabled=${busy || !writable} onClick=${() => { switchAccount(id); setDeletingId(t.cloud_id); }}>Delete</${Button}>`}
           </div>
         </div>`;
       })}

@@ -257,7 +257,10 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.librarySync.Forget(id)
-	s.invalidate(domain.StateAccounts, domain.StateWrapper, domain.StateLibrarySync, domain.StateSystem)
+	if s.cloud != nil {
+		s.cloud.ForgetAccount(r.Context(), id)
+	}
+	s.invalidate(domain.StateAccounts, domain.StateWrapper, domain.StateLibrarySync, domain.StateSystem, domain.StateCloudLibrary)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "logged_out": loggedOut})
 }
 

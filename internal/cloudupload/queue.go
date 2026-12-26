@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"os"
 	"time"
 
 	"amdl/internal/applemusic"
@@ -51,6 +50,9 @@ func (s *Service) enqueue(ctx context.Context, j JobDetail, in jobInput) (JobDet
 		}
 	}
 	if err = s.deps.Store.CreateCloudJob(ctx, j, data); err != nil {
+		if errors.Is(err, db.ErrAccountNotFound) {
+			return JobDetail{}, ErrAccountNotFound
+		}
 		return JobDetail{}, err
 	}
 	s.notify()
@@ -129,13 +131,14 @@ func (s *Service) Close() error {
 
 // recoverJobs runs under mu before the dispatcher starts.
 func (s *Service) recoverJobs(ctx context.Context) error {
+	s.deps.Store.CleanupCloudFiles(ctx, "", "")
 	for {
 		page, err := s.ListJobs(ctx, JobListFilter{Status: JobRunning})
 		if err != nil || len(page.Jobs) == 0 {
 			return err
 		}
 		for _, j := range page.Jobs {
-			if err := s.finish(ctx, j, JobFailed, errors.New("cloud job interrupted by shutdown")); err != nil {
+			if err := s.finish(ctx, j, JobFailed, errors.New("cloud job interrupted by shutdown")); err != nil && !errors.Is(err, db.ErrJobNotFound) {
 				return err
 			}
 		}
@@ -155,36 +158,27 @@ func (s *Service) finish(ctx context.Context, j JobSummary, status JobStatus, ca
 	return nil
 }
 
-func (s *Service) claim(ctx context.Context) (JobDetail, context.Context, error) {
+func (s *Service) claim(ctx context.Context) (JobDetail, []byte, context.Context, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id, err := s.deps.Store.NextCloudJob(ctx)
-	if err != nil || id == "" {
-		return JobDetail{}, nil, err
-	}
-	j, err := s.GetJob(ctx, id)
-	if err != nil {
-		return JobDetail{}, nil, err
-	}
-	now := time.Now().UTC()
-	j.Status, j.StartedAt, j.UpdatedAt = JobRunning, &now, now
-	if err = s.deps.Store.SetCloudJob(ctx, j.JobSummary); err != nil {
-		return JobDetail{}, nil, err
+	j, raw, ok, err := s.deps.Store.ClaimCloudJob(ctx, time.Now().UTC())
+	if err != nil || !ok {
+		return JobDetail{}, nil, nil, err
 	}
 	var jobCtx context.Context
 	jobCtx, s.cancel = context.WithCancel(ctx)
-	s.running, s.finished = id, make(chan struct{})
+	s.running, s.finished = j.ID, make(chan struct{})
 	s.invalidate()
-	return j, jobCtx, nil
+	return j, raw, jobCtx, nil
 }
 
 func (s *Service) dispatch(parent context.Context) (bool, error) {
-	j, ctx, err := s.claim(parent)
+	j, raw, ctx, err := s.claim(parent)
 	if err != nil || ctx == nil {
 		return false, err
 	}
 	var in jobInput
-	if err = s.deps.Store.CloudJobInput(ctx, j.ID, &in); err == nil {
+	if err = json.Unmarshal(raw, &in); err == nil {
 		err = s.execute(ctx, &j, in)
 	}
 	s.mu.Lock()
@@ -198,25 +192,49 @@ func (s *Service) dispatch(parent context.Context) (bool, error) {
 	} else if err != nil {
 		status = JobFailed
 	}
+	bgCtx := context.WithoutCancel(ctx)
 	if in.Cleanup && status == JobCompleted {
-		s.cleanup(j, in.ArtworkPath)
+		s.deps.Store.CleanupCloudFiles(bgCtx, "", j.ID)
 	}
-	return true, s.finish(context.WithoutCancel(ctx), j.JobSummary, status, err)
+	finishErr := s.finish(bgCtx, j.JobSummary, status, err)
+	if errors.Is(finishErr, db.ErrJobNotFound) {
+		// The account and all its job rows are gone. This worker may
+		// have shared another deleted job's file, including through an alias.
+		s.deps.Store.CleanupCloudFiles(bgCtx, "", "")
+		s.invalidate()
+		return true, nil
+	}
+	return true, finishErr
 }
 
-func (s *Service) cleanup(j JobDetail, artworkPath string) {
-	remove := func(path string) {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			s.deps.Logger.Warn("remove staged cloud upload", "err", err)
-		}
+// ForgetAccount runs after deletion commits. Only the dispatcher cleans up
+// a deleted running job, even when the caller stops waiting for it.
+func (s *Service) ForgetAccount(ctx context.Context, accountID string) {
+	if accountID == "" || ctx.Err() != nil {
+		return
 	}
-	for _, i := range j.Items {
-		if i.SourceKind == "local_file" {
-			remove(i.LocalPath)
-		}
+	s.mu.Lock()
+	defer s.invalidate()
+	if s.running == "" {
+		s.mu.Unlock()
+		return
 	}
-	if artworkPath != "" {
-		remove(artworkPath)
+	// A worker can have been claimed under an earlier ID. Check its job,
+	// not the cached account, before cancelling it.
+	_, err := s.deps.Store.CloudJob(ctx, s.running)
+	if !errors.Is(err, db.ErrJobNotFound) {
+		s.mu.Unlock()
+		if err != nil {
+			s.deps.Logger.Warn("check deleted cloud job", "account", accountID, "err", err)
+		}
+		return
+	}
+	s.cancel()
+	done := s.finished
+	s.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -242,6 +260,9 @@ func (s *Service) CancelJob(ctx context.Context, id string) (JobDetail, error) {
 		return JobDetail{}, ErrJobNotCancellable
 	}
 	if err = s.finish(ctx, j.JobSummary, JobCancelled, context.Canceled); err != nil {
+		if errors.Is(err, db.ErrJobNotFound) {
+			return JobDetail{}, ErrJobNotFound
+		}
 		return JobDetail{}, err
 	}
 	return s.GetJob(ctx, id)
@@ -259,6 +280,9 @@ func (s *Service) RetryJob(ctx context.Context, id string) (JobDetail, error) {
 	}
 	j.Status, j.Error, j.UpdatedAt, j.StartedAt, j.FinishedAt = JobQueued, "", time.Now().UTC(), nil, nil
 	if err = s.deps.Store.SetCloudJob(ctx, j.JobSummary); err != nil {
+		if errors.Is(err, db.ErrJobNotFound) {
+			return JobDetail{}, ErrJobNotFound
+		}
 		return JobDetail{}, err
 	}
 	s.notify()
@@ -275,16 +299,10 @@ func (s *Service) DeleteJob(ctx context.Context, id string) error {
 	if j.Status == JobRunning || j.Status == JobQueued {
 		return ErrJobActive
 	}
-	var in jobInput
-	if err = s.deps.Store.CloudJobInput(ctx, id, &in); err != nil {
-		return err
-	}
 	if err = s.deps.Store.DeleteCloudJob(ctx, id); err != nil {
 		return err
 	}
-	if in.Cleanup && j.Status != JobCompleted {
-		s.cleanup(j, in.ArtworkPath)
-	}
+	s.deps.Store.CleanupCloudFiles(context.WithoutCancel(ctx), "", id)
 	s.invalidate()
 	return nil
 }
