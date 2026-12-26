@@ -2004,9 +2004,7 @@ func (a *App) cloudAlbumMetadataForm(m *cloudAlbumMetaFields) {
 		var box ui.Element
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 			ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
-			var in *ui.TextInputElement
-			box, in = fieldBox(key, sig, "", false)
-			in.Label(title)
+			box, _ = fieldBoxLabeled(key, title, sig, "", false)
 			box.Style(style.Width(style.Fill), style.MinWidth(0))
 		})
 		return box
@@ -2351,9 +2349,7 @@ func (a *App) cloudMetadataForm(m *cloudMetaFields, includeRating bool) {
 		var box ui.Element
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
-			var in *ui.TextInputElement
-			box, in = fieldBox(key, sig, "", false)
-			in.Label(title)
+			box, _ = fieldBoxLabeled(key, title, sig, "", false)
 			box.Style(style.Width(style.Fill), style.MinWidth(0))
 		})
 		return box
@@ -2365,12 +2361,10 @@ func (a *App) cloudMetadataForm(m *cloudMetaFields, includeRating bool) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(title).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-				b1, in1 := fieldBox(key+"-num", numSig, "#", false)
-				in1.Label(title)
+				b1, _ := fieldBoxLabeled(key+"-num", title, numSig, "#", false)
 				b1.Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), numBorder(numSig))
 				ui.Text("/").Style(style.FontSize(12), style.TextColor(adaptiveInk.Faint))
-				b2, in2 := fieldBox(key+"-cnt", cntSig, "", false)
-				in2.Label(countLabel)
+				b2, _ := fieldBoxLabeled(key+"-cnt", countLabel, cntSig, "", false)
 				b2.Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), numBorder(cntSig))
 			})
 		})

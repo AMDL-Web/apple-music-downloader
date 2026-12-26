@@ -54,6 +54,7 @@ type hookSheet struct {
 	// replace, when editing, points the hook at a service anew.
 	preset           string
 	replace          bool
+	focusFirst       bool
 	name             string
 	fields           map[string]*string
 	choice           map[string]*int
@@ -194,7 +195,14 @@ func (a *App) hookList() {
 			// Built from the right, so the switch, not its title, is what
 			// "Run hooks" names first.
 			ui.Row().Key("hooks-on-row").Style(style.Reverse(true), style.Gap(12), style.Padding(12, 0, 12, 0), style.MinHeight(54), style.Align(style.Center)).Children(func() {
-				toggle("hooks-on", onSig, locales.HookRunHooks()).OnChange(func() {
+				togBtn := toggle("hooks-on", onSig, locales.HookRunHooks())
+				a.hookToggleBtn = togBtn
+				ui.OnCleanup(func() {
+					if a.hookToggleBtn == togBtn {
+						a.hookToggleBtn = ui.Element{}
+					}
+				})
+				togBtn.OnChange(func() {
 					a.Store.SetHooksEnabled(onSig.Peek())
 					a.Sync()
 				})
@@ -204,7 +212,14 @@ func (a *App) hookList() {
 					h := a.Store.Server.Hooks
 					return h != nil && len(h.Entries) > 0 && (len(a.Store.Server.HookPresets) > 0 || a.localCommands() != nil)
 				}, func() {
-					button(buttonPlain, locales.HookAddHook(), icPlus).OnClick(func() {
+					addBtn := button(buttonPlain, locales.HookAddHook(), icPlus)
+					a.hookAddBtn = addBtn
+					ui.OnCleanup(func() {
+						if a.hookAddBtn == addBtn {
+							a.hookAddBtn = ui.Element{}
+						}
+					})
+					addBtn.OnClick(func() {
 						a.openHookSheet(nil, "")
 					})
 				})
@@ -415,13 +430,14 @@ func (a *App) hookRowControls(name string, item *ui.Store[hookSnap], command boo
 		a.Store.SwitchHook(name, onSig.Peek())
 		a.Sync()
 	})
-	moreIconButton("more-"+name, func(m *ui.Menu) {
+	moreBtn := moreIconButton("more-"+name, func(m *ui.Menu) {
 		m.Item(locales.HookEditEllipsis()).OnClick(func() {
 			entry := a.hookEntry(name)
 			a.openHookSheet(&entry, "")
 		})
 		m.Separator()
 		m.Item(locales.HookDeleteEllipsis()).OnClick(func() {
+			neighbors := a.adjacentHookNames(name)
 			a.openConfirm(&pendingChange{open: true, danger: true, verb: locales.ActionDelete(),
 				title: locales.HookDeleteTitle(name),
 				body:  locales.HookDeleteBody(),
@@ -434,9 +450,77 @@ func (a *App) hookRowControls(name string, item *ui.Store[hookSnap], command boo
 					}
 					a.Store.DeleteHook(name)
 				},
+				afterConfirm: func(keyed bool) {
+					a.pendingHookDeleteName = name
+					a.pendingHookFocus = neighbors
+					a.pendingHookFocusKeyed = keyed
+					if _, exists := a.hookEntryByName(name); !exists {
+						a.restoreHookDeleteFocus()
+					}
+				},
 			})
 		})
 	}).Label(locales.AccountMoreActionsFor(name))
+	if a.hookMoreBtns == nil {
+		a.hookMoreBtns = map[string]ui.Element{}
+	}
+	a.hookMoreBtns[name] = moreBtn
+	ui.OnCleanup(func() {
+		if cur, ok := a.hookMoreBtns[name]; ok && cur == moreBtn {
+			delete(a.hookMoreBtns, name)
+		}
+		if a.pendingHookDeleteName == name {
+			if c := a.uiCtx(); c != nil {
+				c.Post(a.restoreHookDeleteFocus)
+			} else {
+				a.restoreHookDeleteFocus()
+			}
+		}
+	})
+}
+
+func (a *App) adjacentHookNames(name string) []string {
+	h := a.Store.Server.Hooks
+	if h == nil {
+		return nil
+	}
+	idx := slices.IndexFunc(h.Entries, func(e client.HookEntry) bool { return e.Name == name })
+	if idx < 0 {
+		return nil
+	}
+	var out []string
+	if idx+1 < len(h.Entries) {
+		out = append(out, h.Entries[idx+1].Name)
+	}
+	if idx-1 >= 0 {
+		out = append(out, h.Entries[idx-1].Name)
+	}
+	return out
+}
+
+func (a *App) restoreHookDeleteFocus() {
+	if a.pendingHookDeleteName == "" {
+		return
+	}
+	targets := a.pendingHookFocus
+	keyed := a.pendingHookFocusKeyed
+	a.pendingHookDeleteName = ""
+	a.pendingHookFocus = nil
+	a.pendingHookFocusKeyed = false
+	opts := ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed}
+	for _, n := range targets {
+		if el, ok := a.hookMoreBtns[n]; ok && el.Valid() {
+			el.Focus(opts)
+			return
+		}
+	}
+	if a.hookAddBtn.Valid() {
+		a.hookAddBtn.Focus(opts)
+		return
+	}
+	if a.hookToggleBtn.Valid() {
+		a.hookToggleBtn.Focus(opts)
+	}
 }
 
 // hookSubtitleSnap is the line under a hook's name: how its last test went for
@@ -728,7 +812,7 @@ func (a *App) syncHookConflict(d *hookSheet) bool {
 // events.
 func (a *App) choosePreset(d *hookSheet, id string) {
 	p, _ := a.findPreset(id)
-	d.preset, d.err = id, ""
+	d.preset, d.focusFirst, d.err = id, true, ""
 	d.fields, d.choice = map[string]*string{}, map[string]*int{}
 	d.fieldSigs, d.secretShown, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[bool]{}, map[string]*ui.Signal[int]{}
 	for _, f := range p.Fields {
@@ -835,7 +919,12 @@ func (a *App) hookDialog() {
 			})
 		})
 		d.ensureSignals()
-		panel.Key("hook-sheet").Style(
+		sheetTitle := func() string {
+			_ = a.sig.revHooks.Get()
+			_ = a.sig.revHookForm.Get()
+			return a.hookSheetTitle(d)
+		}
+		panel.Key("hook-sheet").Label(sheetTitle).Style(
 			style.Dynamic(func() style.Attr {
 				if a.isPhone() {
 					return style.Of(style.Width(style.Fill), style.Padding(16), style.Gap(14))
@@ -882,11 +971,7 @@ func (a *App) hookDialog() {
 					ui.Icon(icBack).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
 				})
 			})
-			ui.Text(func() string {
-				_ = a.sig.revHooks.Get()
-				_ = a.sig.revHookForm.Get()
-				return a.hookSheetTitle(d)
-			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+			ui.Text(sheetTitle).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 		})
 		ui.Watch(func() uint64 {
 			return a.sig.revHooks.Get()
@@ -1215,10 +1300,19 @@ func (a *App) hookForm(d *hookSheet) {
 		ui.Text(s).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(adaptiveInk.Muted))
 	}
 	ui.Column().Style(style.Gap(14)).Children(func() {
+		focusedFirst := false
+		maybeAutoFocus := func(el ui.Element) {
+			if d.focusFirst && !focusedFirst {
+				d.focusFirst = false
+				focusedFirst = true
+				el.AutoFocus(ui.FocusOptions{PreventScroll: true})
+			}
+		}
 		if d.editing == "" || d.preset == execPresetID {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				formLabel(locales.HookName())
-				in := field("hook-name", d.nameSig, "", true)
+				in := fieldLabeled("hook-name", locales.HookName(), d.nameSig, "", true)
+				maybeAutoFocus(in.Element)
 				in.OnChange(func() {
 					d.name = d.nameSig.Peek()
 					clearErr()
@@ -1282,11 +1376,11 @@ func (a *App) hookForm(d *hookSheet) {
 						fSig := d.fieldSigs[f.Key]
 						var in *ui.TextInputElement
 						if f.Secret {
-							_, in = fieldBoxSecret(key, fSig, d.secretShown[f.Key], placeholder, true)
+							_, in = fieldBoxSecretLabeled(key, fieldLabel, fSig, d.secretShown[f.Key], placeholder, true)
 						} else {
-							in = field(key, fSig, placeholder, true)
+							in = fieldLabeled(key, fieldLabel, fSig, placeholder, true)
 						}
-						in.Label(fieldLabel)
+						maybeAutoFocus(in.Element)
 						in.OnChange(func() {
 							*d.fields[f.Key] = fSig.Peek()
 							clearErr()
@@ -1391,7 +1485,8 @@ func (a *App) hookForm(d *hookSheet) {
 		if a.hookSheetIsLibrary(d) {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				formLabel(locales.HookDebounceSeconds())
-				in := field("hook-debounce", d.debounceSig, locales.HookDebouncePlaceholder(), true)
+				in := fieldLabeled("hook-debounce", locales.HookDebounceSeconds(), d.debounceSig, locales.HookDebouncePlaceholder(), true)
+				maybeAutoFocus(in.Element)
 				in.OnChange(func() {
 					d.debounce = d.debounceSig.Peek()
 					clearErr()
@@ -1422,7 +1517,7 @@ func (a *App) hookEntry(name string) client.HookEntry {
 
 // choiceChip is one choice of several that can be on together.
 func choiceChip(key, text string, on func() bool, onClick func()) {
-	b := ui.ButtonBase().Key(key).Label(text).Checked(on).Style(
+	b := ui.ButtonBase().Key(key).Role(ui.RoleToggleButton).Label(text).Checked(on).Style(
 		style.Height(28), style.Padding(0, 12, 0, 12), style.Radius(radiusFull),
 		style.Align(style.Center), style.Cursor(style.CursorPointer),
 		style.BorderWidth(1),

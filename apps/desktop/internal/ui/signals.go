@@ -236,6 +236,8 @@ type appSignals struct {
 	suggestions      *ui.Signal[*suggestionMenu]
 	searchSel        *ui.Signal[string]
 	searchSelIdx     *ui.Selector[string]
+	rovingHit        *ui.Signal[string]
+	rovingHitIdx     *ui.Selector[string]
 	searchKeyed      *ui.Signal[bool]
 	searchReveal     *ui.Signal[uint64]
 	artistActive     *ui.Signal[bool]
@@ -357,6 +359,8 @@ func (a *App) ensureSignals() {
 	a.sig.suggestions = ui.NewSignal[*suggestionMenu](nil)
 	a.sig.searchSel = ui.NewSignal(a.searchSel)
 	a.sig.searchSelIdx = ui.NewSelector(a.sig.searchSel)
+	a.sig.rovingHit = ui.NewSignal(a.computeRovingHitKey())
+	a.sig.rovingHitIdx = ui.NewSelector(a.sig.rovingHit)
 	a.sig.searchKeyed = ui.NewSignal(a.searchKeyed)
 	a.sig.searchReveal = ui.NewSignal(uint64(0))
 	a.sig.artistActive = ui.NewSignal(a.Store != nil && a.Store.Search.Artist.ID != "")
@@ -752,10 +756,12 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		}
 		if mask&store.DirtySearch != 0 {
 			bumpSignal(a.sig.revSearch)
+			a.sig.rovingHit.Set(a.computeRovingHitKey())
 		}
 		if mask&store.DirtyArtist != 0 {
 			bumpSignal(a.sig.revArtist)
 			a.sig.artistActive.Set(a.Store != nil && a.Store.Search.Artist.ID != "")
+			a.sig.rovingHit.Set(a.computeRovingHitKey())
 		}
 		if mask&store.DirtyAlbum != 0 {
 			bumpSignal(a.sig.revAlbum)
@@ -884,10 +890,11 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 }
 
 // syncSearchSel mirrors search selection and artist-layer state into targeted
-// signals + O(1) Selector without waking unrelated domain subscribers.
+// signals + O(1) Selectors without waking unrelated domain subscribers.
 func (a *App) syncSearchSel() {
 	a.ensureSignals()
 	a.sig.searchSel.Set(a.searchSel)
+	a.sig.rovingHit.Set(a.computeRovingHitKey())
 	a.sig.searchKeyed.Set(a.searchKeyed)
 	a.sig.artistActive.Set(a.Store != nil && a.Store.Search.Artist.ID != "")
 	if a.searchReveal {

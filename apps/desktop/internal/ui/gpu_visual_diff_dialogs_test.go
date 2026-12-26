@@ -25,8 +25,13 @@ func init() {
 }
 
 func gpuDiffDialogHasVisible(tt *ui.Tester) bool {
-	dlg, ok := tt.AccessByRole(ui.RoleDialog, "")
-	return ok && !dlg.Offscreen && dlg.Bounds.W > 0 && dlg.Bounds.H > 0
+	if dlg, ok := tt.AccessByRole(ui.RoleDialog, ""); ok && !dlg.Offscreen && dlg.Bounds.W > 0 && dlg.Bounds.H > 0 {
+		return true
+	}
+	if dlg, ok := tt.AccessByRole(ui.RoleAlertDialog, ""); ok && !dlg.Offscreen && dlg.Bounds.W > 0 && dlg.Bounds.H > 0 {
+		return true
+	}
+	return false
 }
 
 func gpuDiffDialogClick(t *testing.T, tt *ui.Tester, role ui.AccessRole, name, ctx string) {

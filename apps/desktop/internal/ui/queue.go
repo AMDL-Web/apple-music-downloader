@@ -2049,6 +2049,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 		place(row)
 	}
 	row.OnClick(func() {
+		a.rememberDetailReturn(row, row.FocusVisible())
 		a.openingFrom("row:" + jobID)
 		a.OpenJob(jobID)
 	})
@@ -2350,9 +2351,11 @@ func (a *App) deleteDialog() {
 		if j == nil {
 			return
 		}
-		panel.Key("delete").Style(a.dialogWidth(440))
-		ui.Text(locales.QueueDeleteTitle(clip(j.Name(), 48))).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
-		ui.Text(locales.QueueDeleteBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
+		title := locales.QueueDeleteTitle(clip(j.Name(), 48))
+		panel.Key("delete").Role(ui.RoleAlertDialog).Label(title).Style(a.dialogWidth(440))
+		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
+		bodyEl := ui.Text(locales.QueueDeleteBody()).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.5))
+		panel.DescribedBy(bodyEl)
 		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
 			button(buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.deleteOpen = false

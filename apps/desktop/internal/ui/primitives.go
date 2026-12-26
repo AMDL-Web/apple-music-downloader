@@ -1,9 +1,48 @@
 package ui
 
 import (
+	"sync"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+var (
+	popupCloseMu    sync.Mutex
+	popupCloseDepth = map[*ui.Context]int{}
+)
+
+func markPopupClosing(c *ui.Context) {
+	if c == nil {
+		return
+	}
+	popupCloseMu.Lock()
+	popupCloseDepth[c]++
+	popupCloseMu.Unlock()
+}
+
+func unmarkPopupClosing(c *ui.Context) {
+	if c == nil {
+		return
+	}
+	popupCloseMu.Lock()
+	if n := popupCloseDepth[c]; n <= 1 {
+		delete(popupCloseDepth, c)
+	} else {
+		popupCloseDepth[c] = n - 1
+	}
+	popupCloseMu.Unlock()
+}
+
+func isPopupClosing(c *ui.Context) bool {
+	if c == nil {
+		return false
+	}
+	popupCloseMu.Lock()
+	n := popupCloseDepth[c]
+	popupCloseMu.Unlock()
+	return n > 0
+}
 
 // Canonical Desktop UI Primitives Catalog
 // =======================================
@@ -405,12 +444,29 @@ func bindInputFocusFrame(frame, input ui.Element, radius, hitSlop float32, show 
 			revealOnUp = true
 			return
 		}
+		if isPopupClosing(c) {
+			return
+		}
 		revealFocusFrame(c, frame)
 	})
 	frame.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if on {
 			p.FocusRing(r, radius)
 		}
+	})
+}
+
+// afterNextFrame runs fn once after the next laid-out frame. Unlike raw
+// ui.AfterFrame (which repeats on every subsequent frame until cleanup), it
+// never re-fires or steals focus after its single execution.
+func afterNextFrame(fn func()) {
+	done := false
+	ui.AfterFrame(func() {
+		if done {
+			return
+		}
+		done = true
+		fn()
 	})
 }
 

@@ -29,8 +29,19 @@ func (e queueEntry) key() queueEntryKey {
 	return queueEntryKey{e.index, e.track.Entry, e.track.ID, e.track.Title, e.track.Artist, e.track.Album, e.track.Cover, e.track.Duration}
 }
 
+type queueRowsOpts struct {
+	initialFocus  bool
+	initialKeyed  bool
+	initialTabSeq uint64
+	trapTab       bool
+	inputSeq      func() uint64
+	tabSeq        func() uint64
+	lastTabShift  func() bool
+	isOpen        func() bool
+}
+
 // Both views address occurrences, not catalog IDs: a song can be queued twice.
-func (p *Playback) queueRows(pitch float32, index func() int, draw func(ui.Element, queueEntry, func() bool)) ui.Element {
+func (p *Playback) queueRows(pitch float32, index func() int, opts queueRowsOpts, draw func(ui.Element, queueEntry, func() bool)) ui.Element {
 	list := ui.NewMemoFunc(func() []queueEntry {
 		q := p.order.Get()
 		items := make([]queueEntry, len(q))
@@ -39,11 +50,108 @@ func (p *Playback) queueRows(pitch float32, index func() int, draw func(ui.Eleme
 		}
 		return items
 	}, nil)
-	rows := ui.List(list, queueEntry.key, func(e queueEntry, _ ui.ListRow) {
+	curSeq := func() uint64 {
+		if opts.inputSeq != nil {
+			return opts.inputSeq()
+		}
+		return 0
+	}
+	stillOpen := func() bool {
+		return opts.isOpen == nil || opts.isOpen()
+	}
+	rowEls := map[int]ui.Element{}
+	keptIdx := -1
+	pendingFocus := -1
+	pendingKeyed := false
+	var pendingSeq uint64
+	var rows *ui.ListElement[queueEntry, queueEntryKey]
+	keepFn := func() []int {
+		if keptIdx >= 0 && keptIdx < len(p.order.Peek()) {
+			return []int{keptIdx}
+		}
+		return nil
+	}
+	focusRow := func(target int, keyed bool) {
+		n := len(p.order.Peek())
+		if n == 0 {
+			return
+		}
+		target = min(max(target, 0), n-1)
+		keptIdx = target
+		if rows != nil {
+			rows.Keep(keepFn)
+			rows.ScrollTo(target, 0)
+		}
+		if el, ok := rowEls[target]; ok && el.Valid() {
+			pendingFocus = -1
+			el.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+			return
+		}
+		pendingFocus = target
+		pendingKeyed = keyed
+		pendingSeq = curSeq()
+	}
+	rows = ui.List(list, queueEntry.key, func(e queueEntry, _ ui.ListRow) {
 		active := func() bool { return e.index == index() }
 		b := ui.ButtonBase().Key(fmt.Sprint("up-next-", e.index)).Label(e.track.Title).Group().Style(
 			s.Height(pitch), s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center),
 			s.Cursor(s.CursorPointer), s.Pressed(s.Opacity(.7)))
+		rowEls[e.index] = b
+		ui.OnCleanup(func() {
+			if cur, ok := rowEls[e.index]; ok && cur == b {
+				delete(rowEls, e.index)
+			}
+		})
+		if pendingFocus == e.index {
+			keyed := pendingKeyed
+			wantSeq := pendingSeq
+			pendingFocus = -1
+			if curSeq() == wantSeq && stillOpen() {
+				afterNextFrame(func() {
+					if curSeq() == wantSeq && stillOpen() && b.Valid() {
+						b.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+					}
+				})
+			}
+		}
+		b.OnKey(func(k ui.KeyEvent) bool {
+			if opts.trapTab && k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
+				if n := len(p.order.Peek()); n > 0 {
+					next := (e.index + 1) % n
+					if k.Mods&ui.Shift != 0 {
+						next = (e.index - 1 + n) % n
+					}
+					focusRow(next, true)
+				}
+				return true
+			}
+			if k.Mods != 0 {
+				return false
+			}
+			switch k.Key {
+			case ui.KeyDown:
+				focusRow(e.index+1, true)
+			case ui.KeyUp:
+				focusRow(e.index-1, true)
+			case ui.KeyHome:
+				focusRow(0, true)
+			case ui.KeyEnd:
+				focusRow(len(p.order.Peek())-1, true)
+			case ui.KeyEnter:
+				if active() {
+					p.toggle()
+				} else {
+					p.playFrom(e.index)
+				}
+			case ui.KeySpace:
+				if !k.Repeat && p.active() {
+					p.toggle()
+				}
+			default:
+				return false
+			}
+			return true
+		})
 		b.OnClick(func() {
 			if active() {
 				p.toggle()
@@ -53,8 +161,37 @@ func (p *Playback) queueRows(pitch float32, index func() int, draw func(ui.Eleme
 		})
 		draw(b, e, active)
 	}).EstimatedRowHeight(pitch)
+	rows.Keep(keepFn)
 	prepareAppleRows(rows)
 	ui.Watch(index, func(i, _ int) { rows.ScrollTo(i, s.Center) })
+	if opts.initialFocus {
+		wantTabSeq := opts.initialTabSeq
+		afterNextFrame(func() {
+			if !stillOpen() || rows.FocusWithin() {
+				return
+			}
+			n := len(p.order.Peek())
+			if n == 0 {
+				return
+			}
+			target := ui.Untrack(index)
+			if target < 0 || target >= n {
+				target = 0
+			}
+			keyed := opts.initialKeyed
+			if opts.tabSeq != nil {
+				if steps := int(opts.tabSeq() - wantTabSeq); steps > 0 {
+					keyed = true
+					if opts.lastTabShift != nil && opts.lastTabShift() {
+						target = (target - steps%n + n) % n
+					} else {
+						target = (target + steps) % n
+					}
+				}
+			}
+			focusRow(target, keyed)
+		})
+	}
 	return rows.Style(s.Grow(1), s.MinHeight(0)).Element
 }
 
@@ -66,7 +203,7 @@ func (p *Playback) miniQueueHeight() float32 {
 	return 2*miniQueueInset + miniQueuePitch*float32(min(5, len(p.order.Get())))
 }
 
-func (a *App) miniQueueWithHeight(heightFn func() float32) {
+func (a *App) miniQueueWithHeight(heightFn func() float32, keyed bool, openTabSeq uint64, isOpen func() bool) {
 	p := a.Player
 	if heightFn == nil {
 		heightFn = p.miniQueueHeight
@@ -79,7 +216,16 @@ func (a *App) miniQueueWithHeight(heightFn func() float32) {
 		numberWidth := ui.NewMemo(func() s.Length {
 			return s.Px(7 * float32(max(2, len(strconv.Itoa(len(p.order.Get()))))))
 		})
-		rows := p.queueRows(miniQueuePitch, index.Get, func(b ui.Element, e queueEntry, active func() bool) {
+		rows := p.queueRows(miniQueuePitch, index.Get, queueRowsOpts{
+			initialFocus:  true,
+			initialKeyed:  keyed,
+			initialTabSeq: openTabSeq,
+			trapTab:       true,
+			inputSeq:      func() uint64 { return a.inputSeq },
+			tabSeq:        func() uint64 { return a.tabSeq },
+			lastTabShift:  func() bool { return a.lastInputMods&ui.Shift != 0 },
+			isOpen:        isOpen,
+		}, func(b ui.Element, e queueEntry, active func() bool) {
 			b.Description(e.track.Artist).Style(s.Padding(0, 7), s.Gap(6), s.Radius(radiusInner)).Children(func() {
 				ink := s.When(active, s.TextColor(adaptiveInk.Accent))
 				mono(strconv.Itoa(e.index+1), 11).Style(s.Width(numberWidth.Get), s.TextAlign(s.Center), s.NoShrink(true), s.TextColor(adaptiveInk.Muted), ink)
@@ -150,7 +296,9 @@ func (a *App) playerQueue() {
 				}).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.FontSize(font*1.35), s.FontWeight(700), s.SingleLine(true), s.Ellipsis("…"))
 				monoFn(func() string { return fmt.Sprintf("%d / %d", index.Get()+1, len(p.order.Get())) }, font*.8).Style(s.TextColor(deckMuted))
 			})
-			p.queueRows(pitch, index.Get, func(b ui.Element, e queueEntry, active func() bool) {
+			p.queueRows(pitch, index.Get, queueRowsOpts{
+				inputSeq: func() uint64 { return a.inputSeq },
+			}, func(b ui.Element, e queueEntry, active func() bool) {
 				// Only the current occurrence gets a backdrop. Hover lifts the ink
 				// without suggesting a second selection or replacing the number.
 				ink := func(rest s.Color) s.Attr {

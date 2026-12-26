@@ -85,11 +85,11 @@ func TestAPresetAddsAWebhook(t *testing.T) {
 	if !tt.HasText("Topic is needed") {
 		t.Fatalf("an empty topic was sent: %q", tt.Texts())
 	}
-	topicInput, ok := tt.AccessByRole(ui.RoleTextField, "Topic")
+	topicField, ok := tt.AccessByRole(ui.RoleTextField, "Topic")
 	if !ok {
 		t.Fatalf("missing Topic text input in %q", tt.Texts())
 	}
-	tt.ClickAt(topicInput.Bounds.Center())
+	tt.ClickAt(topicField.Bounds.Center())
 	tt.Type("my-amdl")
 	if err := tt.Click("Add"); err != nil {
 		t.Fatal(err)
@@ -167,11 +167,11 @@ func TestHookFieldFocusRingSurvivesScrollClip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	topicInput, ok := tt.AccessByRole(ui.RoleTextField, "Topic")
+	topicField, ok := tt.AccessByRole(ui.RoleTextField, "Topic")
 	if !ok {
 		t.Fatal("hook topic missing")
 	}
-	r := topicInput.Bounds
+	r := topicField.Bounds
 	// TextInputBase spans the full padded interior of fieldBox (1 DIP inside its border).
 	left, right := int(r.X)-1, int(r.X+r.W)+1
 	if left != 400+padCard+5 || right != 880-padCard-5 {

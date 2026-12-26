@@ -70,10 +70,11 @@ func TestGPUVisualDiffLocalizedJourneys(t *testing.T) {
 					}
 				}
 			}
-			for _, id := range []string{"catalog-album-download-modal-1280", "queue-clear-modal-1280"} {
-				if !has(id, "dialog", "") {
-					t.Errorf("%s missing dialog", id)
-				}
+			if !has("catalog-album-download-modal-1280", "dialog", "") {
+				t.Errorf("catalog-album-download-modal-1280 missing dialog")
+			}
+			if !has("queue-clear-modal-1280", "alertdialog", "") {
+				t.Errorf("queue-clear-modal-1280 missing alertdialog")
 			}
 			if !has("player-spatial-tuning-popover-1280", "slider", locales.PlayerSpatialFocus()) {
 				t.Error("spatial controls missing")

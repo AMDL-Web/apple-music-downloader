@@ -158,6 +158,9 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 				}
 				switch sel.Sel.Name {
 				case "Blur":
+					if len(call.Args) == 0 {
+						return true // (*ui.Context).Blur() clears keyboard focus, not a blur layer
+					}
 					if recvName == "style" || recvName == "s" || recvName == "mygostyle" {
 						found[siteKey{rel, "style.Blur"}]++
 					} else {

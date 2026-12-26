@@ -72,7 +72,7 @@ func TestCommit1HooksLocalizationErrorsAndCheckedA11y(t *testing.T) {
 	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
-	btn, ok := tt.AccessByRole(ui.RoleButton, "完成时")
+	btn, ok := tt.AccessByRole(ui.RoleToggleButton, "完成时")
 	if !ok || !btn.Checked {
 		t.Fatalf("choiceChip a11y Checked = %v (found=%v), want true", btn.Checked, ok)
 	}

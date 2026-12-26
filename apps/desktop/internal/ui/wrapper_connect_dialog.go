@@ -273,7 +273,7 @@ func (a *App) wrapperConnectDialog() {
 		}
 	})
 	a.dialogBase(a.sig.wrapperConnectOpen, func(_, panel ui.Element) {
-		panel.Key("wrapper-connect-dialog").Style(a.dialogWidth(460))
+		panel.Key("wrapper-connect-dialog").Label(locales.SetupRemoteWrapperTitle()).Style(a.dialogWidth(460))
 
 		type dialogSnap struct {
 			open         bool

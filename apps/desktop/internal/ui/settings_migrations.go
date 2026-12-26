@@ -370,7 +370,11 @@ func (a *App) migrationSettingsRow(toolID string) {
 			if active {
 				lbl, room = room, lbl
 			}
-			buttonRoom(buttonPlain, lbl, room, nil, false).Style(style.NoShrink(true)).OnClick(func() {
+			retKey := "settings-migration-" + toolID
+			btn := buttonRoom(buttonPlain, lbl, room, nil, false).Style(style.NoShrink(true))
+			a.bindReturnFocus(retKey, btn)
+			btn.OnClick(func() {
+				a.rememberSetupReturn(retKey, btn.FocusVisible())
 				a.OpenUpgradeToolGuide(toolID, false)
 			})
 		})

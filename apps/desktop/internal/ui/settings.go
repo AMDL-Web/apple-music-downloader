@@ -140,7 +140,11 @@ type settingsForm struct {
 	syncGuideOpen    *ui.Signal[bool]
 	followTick       *ui.Signal[uint64]
 	secEls           map[string]ui.Element
+	secHeads         map[string]ui.Element
 	secSizes         map[string]ui.Reader[ui.Size]
+	focusSection     string
+	focusSectionKey  bool
+	focusSectionSeq  uint64
 }
 
 func (f *settingsForm) ensureSignals() {
@@ -170,6 +174,9 @@ func (f *settingsForm) ensureSignals() {
 	}
 	if f.secEls == nil {
 		f.secEls = map[string]ui.Element{}
+	}
+	if f.secHeads == nil {
+		f.secHeads = map[string]ui.Element{}
 	}
 	if f.secSizes == nil {
 		f.secSizes = map[string]ui.Reader[ui.Size]{}
@@ -846,7 +853,10 @@ func (a *App) mobileSettingsDetail(sec string, page settingsPage, isBackend bool
 				_ = a.sig.appRuntime.Get()
 				return a.Settings.Mode != ""
 			}, func() {
-				button(buttonGhost, locales.SettingsSetupChecks(), nil).Style(style.Height(32), style.NoShrink(true)).OnClick(func() {
+				btn := button(buttonGhost, locales.SettingsSetupChecks(), nil).Style(style.Height(32), style.NoShrink(true))
+				a.bindReturnFocus("setup-checks", btn)
+				btn.OnClick(func() {
+					a.rememberSetupReturn("setup-checks", btn.FocusVisible())
 					a.OpenSetup(a.Settings.Mode)
 				})
 			})
@@ -978,7 +988,7 @@ func (a *App) settingsNavigation(available func() bool) {
 			).TrackScroll(navSt)
 			a.bindScrollbar(nav)
 			nav.Children(func() {
-				ui.Column().Style(style.Padding(navPadTop, 10, navPadBottom, 10), style.Gap(2)).Children(func() {
+				ui.Column().Role(ui.RoleNavigation).Label(locales.NavSettings()).FocusGroup(ui.Vertical).Style(style.Padding(navPadTop, 10, navPadBottom, 10), style.Gap(2)).Children(func() {
 					settingsGroups(available, func(group settingsNavGroup) {
 						if group.title != nil {
 							ui.Text(group.title()).Role(ui.RoleHeading).Level(2).Style(
@@ -1245,7 +1255,27 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 		ui.Row().Style(style.Height(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
 			a.wallpaperHeadingPill(func() {
 				ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
-				display(p.label(), 20).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
+				head := display(p.label(), 20).Role(ui.RoleHeading).Level(1).TabStop(false).Style(style.SingleLine(true))
+				f.secHeads[p.id] = head
+				ui.OnCleanup(func() {
+					if cur, ok := f.secHeads[p.id]; ok && cur == head {
+						delete(f.secHeads, p.id)
+					}
+				})
+				if f.focusSection == p.id && f.focusSectionKey {
+					c := ui.Current()
+					wantSeq := f.focusSectionSeq
+					f.focusSection = ""
+					f.focusSectionKey = false
+					afterNextFrame(func() {
+						if a.inputSeq != wantSeq || a.Screen != ScreenSettings || (c != nil && c.FocusInOverlay()) {
+							return
+						}
+						if head.Valid() {
+							head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						}
+					})
+				}
 			})
 			if p.id == "connection" && !a.BrowserConsole && a.BrowserDemo == nil {
 				ui.Show(func() bool {
@@ -1253,7 +1283,12 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 					return a.Settings.Mode != ""
 				}, func() {
 					ui.Box().Style(style.Grow(1))
-					button(buttonGhost, locales.SettingsSetupChecks(), nil).OnClick(func() { a.OpenSetup(a.Settings.Mode) })
+					btn := button(buttonGhost, locales.SettingsSetupChecks(), nil)
+					a.bindReturnFocus("setup-checks", btn)
+					btn.OnClick(func() {
+						a.rememberSetupReturn("setup-checks", btn.FocusVisible())
+						a.OpenSetup(a.Settings.Mode)
+					})
 				})
 			}
 		})
@@ -1497,6 +1532,12 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 		}
 	})
 	it.OnClick(func() {
+		keyed := it.FocusVisible()
+		if !keyed {
+			if c := a.uiCtx(); c != nil && c.FocusTakesText() {
+				c.Blur()
+			}
+		}
 		f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff = p.id, p.id, true, -1, false, 0
 		f.pageSig.Set(p.id)
 		if st := a.scrolls["settings"]; st != nil {
@@ -1517,6 +1558,29 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 				if math.Abs(float64(target-st.Y())) <= .5 && !st.Scrolling() {
 					f.pinY, f.pinMax, f.pinPending = target, limit, false
 				}
+			}
+		}
+		if keyed {
+			wantSeq := a.inputSeq
+			if head, ok := f.secHeads[p.id]; ok && head.Valid() {
+				f.focusSection = ""
+				f.focusSectionKey = false
+				if c := a.uiCtx(); c != nil {
+					c.Post(func() {
+						if a.inputSeq != wantSeq || a.Screen != ScreenSettings || c.FocusInOverlay() {
+							return
+						}
+						if head.Valid() {
+							head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						}
+					})
+				} else {
+					head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+				}
+			} else {
+				f.focusSection = p.id
+				f.focusSectionKey = true
+				f.focusSectionSeq = wantSeq
 			}
 		}
 	})
@@ -1620,7 +1684,13 @@ func (a *App) consoleURL() string {
 // fieldBox is a one-line text input in the design's look: the box and the
 // input inside it.
 func fieldBox(key string, value *ui.Signal[string], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
-	return fieldBoxUnit(key, value, placeholder, monoFace, "")
+	return fieldBoxUnitLabeled(key, placeholder, value, placeholder, monoFace, "")
+}
+
+// fieldBoxLabeled is fieldBox with an explicit accessible label distinct from
+// its example placeholder text.
+func fieldBoxLabeled(key, label string, value *ui.Signal[string], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
+	return fieldBoxUnitLabeled(key, label, value, placeholder, monoFace, "")
 }
 
 // A field's room either side of its text, and between its text and its unit,
@@ -1643,7 +1713,7 @@ func fieldBoxAdornment(focus func(), pad style.Edges, children func()) ui.Elemen
 // fieldBoxShell shares the outer inputRowBox frame, full-height TextInputBase
 // setup, and focus-frame reveal binding across fieldBox, fieldBoxUnit, and
 // fieldBoxSecret.
-func fieldBoxShell(key string, value *ui.Signal[string], placeholder string, monoFace bool, inPad, boxPad style.Edges, trailing func(ui.Element, *ui.TextInputElement)) (box ui.Element, in *ui.TextInputElement) {
+func fieldBoxShell(key, label string, value *ui.Signal[string], placeholder string, monoFace bool, inPad, boxPad style.Edges, trailing func(ui.Element, *ui.TextInputElement)) (box ui.Element, in *ui.TextInputElement) {
 	box = inputRowBox("",
 		style.Grow(1),
 		style.Height(func() style.Length {
@@ -1660,11 +1730,14 @@ func fieldBoxShell(key string, value *ui.Signal[string], placeholder string, mon
 		if monoFace {
 			fontAttr = style.Of(style.Font(MonoFont), style.FontSize(12))
 		}
-		in.Key(key).Label(placeholder).FocusRing(false).Style(
+		in.Key(key).FocusRing(false).Style(
 			stSingleLineInput,
 			style.Padding(inPad),
 			fontAttr,
 		)
+		if label != "" {
+			in.Label(label)
+		}
 		if trailing != nil {
 			trailing(box, in)
 		}
@@ -1675,11 +1748,16 @@ func fieldBoxShell(key string, value *ui.Signal[string], placeholder string, mon
 
 // fieldBoxUnit is fieldBox with unit, when there is one, at its right.
 func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
+	return fieldBoxUnitLabeled(key, placeholder, value, placeholder, monoFace, unit)
+}
+
+// fieldBoxUnitLabeled is fieldBoxUnit with an explicit accessible label.
+func fieldBoxUnitLabeled(key, label string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
 	if unit == "" {
-		return fieldBoxShell(key, value, placeholder, monoFace, style.Pad(0, fieldPadX, 0, fieldPadX), style.Pad(0), nil)
+		return fieldBoxShell(key, label, value, placeholder, monoFace, style.Pad(0, fieldPadX, 0, fieldPadX), style.Pad(0), nil)
 	}
 	c := ui.Current()
-	return fieldBoxShell(key, value, placeholder, monoFace, style.Pad(0, fieldUnitGap, 0, fieldPadX), style.Pad(0), func(box ui.Element, in *ui.TextInputElement) {
+	return fieldBoxShell(key, label, value, placeholder, monoFace, style.Pad(0, fieldUnitGap, 0, fieldPadX), style.Pad(0), func(box ui.Element, in *ui.TextInputElement) {
 		fieldBoxAdornment(func() { focusInputFrame(c, box, in) }, style.Pad(0, fieldPadX, 0, 0), func() {
 			ui.Text(unit).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true))
 		})
@@ -1689,7 +1767,12 @@ func fieldBoxUnit(key string, value *ui.Signal[string], placeholder string, mono
 // fieldBoxSecret is fieldBox with an inline eye toggle button at its right edge
 // so secrets stay masked by default but can be revealed on demand.
 func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
-	box, in = fieldBoxShell(key, value, placeholder, monoFace, style.Pad(0, 4, 0, fieldPadX), style.Pad(0, 4, 0, 0), func(_ ui.Element, _ *ui.TextInputElement) {
+	return fieldBoxSecretLabeled(key, placeholder, value, shown, placeholder, monoFace)
+}
+
+// fieldBoxSecretLabeled is fieldBoxSecret with an explicit accessible label.
+func fieldBoxSecretLabeled(key, label string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
+	box, in = fieldBoxShell(key, label, value, placeholder, monoFace, style.Pad(0, 4, 0, fieldPadX), style.Pad(0, 4, 0, 0), func(_ ui.Element, _ *ui.TextInputElement) {
 		ui.DynamicOn(func() bool { return shown.Get() }, func(vis bool) {
 			ic := icEye
 			lbl := locales.ActionShow()
@@ -1721,5 +1804,11 @@ func fieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 // field is fieldBox's input.
 func field(key string, value *ui.Signal[string], placeholder string, monoFace bool) *ui.TextInputElement {
 	_, in := fieldBox(key, value, placeholder, monoFace)
+	return in
+}
+
+// fieldLabeled is fieldBoxLabeled's input.
+func fieldLabeled(key, label string, value *ui.Signal[string], placeholder string, monoFace bool) *ui.TextInputElement {
+	_, in := fieldBoxLabeled(key, label, value, placeholder, monoFace)
 	return in
 }

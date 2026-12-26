@@ -289,6 +289,7 @@ func (a *App) navItem(navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, na
 		style.When(isOn, style.Background(adaptiveInk.Track)),
 		style.When(func() bool { return !isOn() }, style.Hover(style.Background(adaptiveInk.Wash))),
 	)
+	a.registerSidebarNavFocus(s, item)
 	item.OnClick(func() {
 		a.Go(s)
 	})
@@ -492,6 +493,7 @@ func (a *App) browserDemoCard() {
 		style.Height(50), style.Padding(0, 10), style.Gap(10), style.Radius(radiusControl),
 		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
 	)
+	a.registerSidebarFooterFocus(card)
 	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	card.OnClick(func() { a.GoSettings("connection") })
 	card.OnHover(func(in bool) {
@@ -563,6 +565,7 @@ func (a *App) serverCard() {
 			}
 			return st.host + " · " + st.word
 		})
+	a.registerSidebarFooterFocus(card)
 	paintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	card.OnClick(func() {
 		sv := &a.Store.Server

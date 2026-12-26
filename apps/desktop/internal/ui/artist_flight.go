@@ -244,9 +244,6 @@ func (a *App) closeArtist(keyed bool) {
 	if s.Search.Term != "" {
 		a.searchSel = store.HitKey(ar.Artist)
 		a.searchReveal, a.searchKeyed = true, keyed
-		if keyed {
-			a.requestGridFocus()
-		}
 	} else {
 		a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	}
@@ -254,6 +251,9 @@ func (a *App) closeArtist(keyed bool) {
 	if !a.PageMotion || ar.ID == "" || s.Search.Term == "" {
 		f.reset()
 		s.OpenArtist("")
+		if keyed && s.Search.Term != "" {
+			a.requestGridFocus()
+		}
 		a.Sync()
 		return
 	}
@@ -272,6 +272,9 @@ func (a *App) closeArtist(keyed bool) {
 		f.ready = f.srcOK || f.srcOKW
 	}
 	s.OpenArtist("")
+	if keyed {
+		a.requestGridFocus()
+	}
 	a.Sync()
 }
 
