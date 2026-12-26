@@ -2412,8 +2412,7 @@ func (a *App) searchKeys() {
 }
 
 // actOnHit is Return: the first press picks the first hit and enters the
-// results grid, then an album, a playlist or an artist opens, as a click
-// does, and a song downloads.
+// results grid. Subsequent presses activate the selected card's Open button.
 func (a *App) actOnHit() {
 	if a.searchHitsStale() {
 		return
@@ -2441,6 +2440,9 @@ func (a *App) actOnHit() {
 	case "music-video":
 		a.rememberSearchDetailReturn(store.HitKey(*h), s.Search.Artist.ID != "", true)
 		a.actOnVideo(*h)
+		return
+	case "song":
+		a.openSongCard(*h, s.Search.Artist.ID != "", true)
 		return
 	}
 	if m, _ := s.HitMark(*h); m != store.MarkActive {

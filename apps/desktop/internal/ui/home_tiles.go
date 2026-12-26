@@ -1611,12 +1611,7 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			return a.keyedRing() && openBtn.Focused()
 		})
 		openBtn.OnClick(func() {
-			cur := ui.Untrack(liveHit)
-			mark, job := s.HitMark(cur)
-			a.rememberSearchDetailReturn(hk, inArtistLayer, openBtn.FocusVisible())
-			a.openingFrom("song:" + hk)
-			a.openSongCard(cur, mark, job)
-			a.Sync()
+			a.openSongCard(ui.Untrack(liveHit), inArtistLayer, openBtn.FocusVisible())
 		})
 		palette := hitPalette(h)
 		sleeve := a.recordSlip(card, palette)
@@ -2047,9 +2042,14 @@ func (a *App) songAlbumHit(h client.SearchHit, albumID, sf string, r *domain.Res
 	}
 }
 
-// openSongCard opens a clicked song card's active job, downloaded place, or
+// openSongCard opens a song card's active job, downloaded place, or
 // parent album page when its metadata or URL carries an album id, else downloads it.
-func (a *App) openSongCard(h client.SearchHit, mark store.MarkState, job string) {
+func (a *App) openSongCard(h client.SearchHit, inArtistLayer, byKeys bool) {
+	hk := a.hitKey(h)
+	mark, job := a.Store.HitMark(h)
+	a.rememberSearchDetailReturn(hk, inArtistLayer, byKeys)
+	a.openingFrom("song:" + hk)
+	defer a.Sync()
 	switch mark {
 	case store.MarkActive:
 		if job != "" {

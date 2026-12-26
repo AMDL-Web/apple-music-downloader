@@ -69,6 +69,23 @@ func TestSearchSongOpenButtonActivation(t *testing.T) {
 				t.Error("activating the open button submitted a download")
 			default:
 			}
+			if action != "tab-enter" {
+				return
+			}
+			tt.Key(0, ui.KeyEscape)
+			settleTester(tt)
+			if n, ok := focusedAccess(tt); !ok || n.Name != label {
+				t.Fatalf("return focus = %v, want %q", n, label)
+			}
+			mustClick(t, tt, a.tileActionLabel(tileLabelDownload, hit.Name))
+			tt.Frame()
+			run(func() bool { return len(s.Search.Starting) == 0 })
+			select {
+			case <-posts:
+			default:
+				t.Fatal("explicit download button did not submit a download")
+			}
+			assertZeroDiagnostics(t, tt, "search-song-activation")
 		})
 	}
 }
