@@ -235,6 +235,7 @@ func (s *Store) accountsCurrent(version uint64) bool {
 func (s *Store) accountListChanged() {
 	s.markDirty(DirtyServer | DirtySearch)
 	s.followSearchOwner()
+	s.refreshArtistLinks()
 	s.onRecognizeAccountChanged()
 }
 

@@ -1863,3 +1863,641 @@ func TestSubmitSameArtistDifferentQueryURLsMergedSafelyOnLegacyAndModernBackends
 		}
 	})
 }
+
+func TestArtistLinkNotStartableWhileShelvesLoadingOrFailedAndRetriesCleanly(t *testing.T) {
+	t.Parallel()
+	const (
+		artistURL = "https://music.apple.com/us/artist/slow-artist/4041"
+		albumURL  = "https://music.apple.com/us/album/ready-album/4042"
+	)
+
+	shelfStarted := make(chan struct{}, 2)
+	releaseShelf := make(chan struct{})
+	var closeShelf sync.Once
+	t.Cleanup(func() { closeShelf.Do(func() { close(releaseShelf) }) })
+
+	var shelfCalls atomic.Int32
+	var mu sync.Mutex
+	var submitted []domain.DownloadRequest
+
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/downloads":
+			testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+		case "POST /api/v1/lookup":
+			var body struct{ URL string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.URL == artistURL {
+				testkit.Reply(w, http.StatusOK, client.Lookup{
+					Type: "artist", ID: "4041", Title: "Slow Artist", ArtistName: "Slow Artist", Storefront: "us",
+				})
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.Lookup{
+				Type: "album", ID: "4042", Title: "Ready Album", TrackCount: 8, Storefront: "us",
+			})
+		case "GET /api/v1/artists/4041/albums":
+			n := shelfCalls.Add(1)
+			if n == 1 {
+				select {
+				case shelfStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseShelf:
+				case <-r.Context().Done():
+					return
+				}
+				testkit.Fail(w, http.StatusGatewayTimeout, "upstream_timeout", "the Apple Music catalog did not answer within 15s")
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "us", Include: domain.ArtistIncludeAll, PrimaryTotal: 2, PrimaryTrackCount: 14,
+				Artist: client.SearchHit{Type: "artist", ID: "4041", Name: "Slow Artist"},
+				Sections: []client.ArtistSection{
+					{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+					{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 4},
+				},
+				ReleaseGroups: []client.ArtistReleaseGroup{
+					{Shelves: []string{domain.ArtistIncludeAlbums}, Count: 1, TrackCount: 10},
+					{Shelves: []string{domain.ArtistIncludeSingles}, Count: 1, TrackCount: 4},
+				},
+			})
+		case "POST /api/v1/downloads":
+			var req domain.DownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			submitted = append(submitted, req)
+			mu.Unlock()
+			results := make([]domain.SubmitResult, len(req.URLs))
+			for i, u := range req.URLs {
+				results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitPending}
+			}
+			testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: len(req.URLs), Results: results})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	settle(func() bool { return s.Loaded })
+
+	// 1. Lookup returned, shelves STILL IN FLIGHT -> artist MUST NOT be startable.
+	s.SetOmniText(artistURL)
+	settle(func() bool {
+		return len(s.Omni.Links) == 1 && s.Omni.Links[0].State == LinkReady && s.Omni.Links[0].shelvesLoading
+	})
+	testkit.Await(t, shelfStarted)
+	if s.CanSubmit() || len(s.Startable()) != 0 {
+		t.Fatalf("artist link with shelves still loading is startable: CanSubmit=%v Startable=%d", s.CanSubmit(), len(s.Startable()))
+	}
+	s.Submit()
+	mu.Lock()
+	if len(submitted) != 0 {
+		mu.Unlock()
+		t.Fatalf("Submit sent request while shelves were loading: %+v", submitted)
+	}
+	mu.Unlock()
+
+	// 2. Shelves return 504 -> artist MUST NOT be startable and MUST have error state.
+	closeShelf.Do(func() { close(releaseShelf) })
+	settle(func() bool {
+		return len(s.Omni.Links) == 1 && !s.Omni.Links[0].shelvesLoading && s.Omni.Links[0].Err != ""
+	})
+	if s.CanSubmit() || len(s.Startable()) != 0 {
+		t.Fatalf("artist link with 504 shelves is startable: CanSubmit=%v Startable=%d", s.CanSubmit(), len(s.Startable()))
+	}
+	if s.Omni.Links[0].ErrCode != "upstream_timeout" {
+		t.Fatalf("504 shelf ErrCode = %q, want upstream_timeout", s.Omni.Links[0].ErrCode)
+	}
+	s.Submit()
+	mu.Lock()
+	if len(submitted) != 0 {
+		mu.Unlock()
+		t.Fatalf("Submit sent request after 504 shelf failure: %+v", submitted)
+	}
+	mu.Unlock()
+
+	// 3. Mixed batch with a ready album submits ONLY the album and keeps the 504 artist intact.
+	s.SetOmniText(artistURL + "\n" + albumURL)
+	settle(func() bool {
+		return len(s.Omni.Links) == 2 && s.Omni.Links[1].State == LinkReady
+	})
+	if got := s.Startable(); len(got) != 1 || got[0].URL != albumURL {
+		t.Fatalf("mixed batch Startable = %+v, want only ready albumURL", got)
+	}
+	s.Submit()
+	settle(func() bool { return !s.Omni.Submitting && len(s.Omni.Links) == 1 })
+	if s.Omni.Links[0].URL != artistURL {
+		t.Fatalf("after mixed submit remaining links = %+v, want artistURL", s.Omni.Links)
+	}
+
+	// 4. RetryLink immediately retries shelves -> recovers and submits selected shelf.
+	s.RetryLink(artistURL)
+	settle(func() bool {
+		return len(s.Omni.Links) == 1 && s.Omni.Links[0].shelvesLoaded && len(s.Omni.Links[0].ArtistSections) == 2
+	})
+	if !s.CanSubmit() || s.Omni.Links[0].Err != "" {
+		t.Fatalf("after shelf retry: CanSubmit=%v Err=%q", s.CanSubmit(), s.Omni.Links[0].Err)
+	}
+	s.ToggleLinkShelf(artistURL, domain.ArtistIncludeSingles)
+	s.Submit()
+	settle(func() bool { return !s.Omni.Submitting && len(s.Omni.Links) == 0 })
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(submitted) != 2 || submitted[0].URLs[0] != albumURL || submitted[1].URLs[0] != artistURL || submitted[1].Include != domain.ArtistIncludeAlbums {
+		t.Fatalf("submitted requests = %+v, want [album, artist(albums)]", submitted)
+	}
+}
+
+func TestArtistLinkPreviewStorefrontMatchesAccountFallbackWithoutMutatingSearchRegion(t *testing.T) {
+	t.Parallel()
+	const (
+		usArtistURL = "https://music.apple.com/us/artist/region-artist/5051"
+		krArtistURL = "https://music.apple.com/kr/artist/region-artist/5051"
+	)
+
+	t.Run("jp-only-previews-us-artist-in-jp", func(t *testing.T) {
+		t.Parallel()
+		var gotShelfSF atomic.Value
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			case "POST /api/v1/lookup":
+				testkit.Reply(w, http.StatusOK, client.Lookup{
+					Type: "artist", ID: "5051", Title: "Region Artist", ArtistName: "Region Artist", Storefront: "us",
+				})
+			case "GET /api/v1/artists/5051/albums":
+				sf := r.URL.Query().Get("storefront")
+				gotShelfSF.Store(sf)
+				if sf == "jp" {
+					testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+						Storefront: "jp", Include: domain.ArtistIncludeAll, PrimaryTotal: 2, PrimaryTrackCount: 12,
+						Artist: client.SearchHit{Type: "artist", ID: "5051", Name: "Region Artist"},
+						Sections: []client.ArtistSection{
+							{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+							{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 2},
+						},
+						ReleaseGroups: []client.ArtistReleaseGroup{
+							{Shelves: []string{domain.ArtistIncludeAlbums}, Count: 1, TrackCount: 10},
+							{Shelves: []string{domain.ArtistIncludeSingles}, Count: 1, TrackCount: 2},
+						},
+					})
+					return
+				}
+				testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+					Storefront: "us", Include: domain.ArtistIncludeAll, PrimaryTotal: 1, PrimaryTrackCount: 10,
+					Artist: client.SearchHit{Type: "artist", ID: "5051", Name: "Region Artist"},
+					Sections: []client.ArtistSection{
+						{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+					},
+					ReleaseGroups: []client.ArtistReleaseGroup{
+						{Shelves: []string{domain.ArtistIncludeAlbums}, Count: 1, TrackCount: 10},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		settle(func() bool { return s.Loaded })
+		s.Server.Accounts = accountsIn("jp")
+
+		s.SetOmniText(usArtistURL)
+		settle(func() bool {
+			return len(s.Omni.Links) == 1 && s.Omni.Links[0].shelvesLoaded
+		})
+
+		if sf, _ := gotShelfSF.Load().(string); sf != "jp" {
+			t.Fatalf("artist shelf query storefront = %q, want jp (default account fallback)", sf)
+		}
+		rel, trk, _ := s.Omni.Links[0].ArtistSelectedCounts()
+		if rel != 2 || trk != 12 {
+			t.Fatalf("preview counts = (%d, %d), want (2, 12) from jp catalog", rel, trk)
+		}
+	})
+
+	t.Run("covered-link-wins-and-search-region-stays-independent", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var shelfSFs []string
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			case "POST /api/v1/lookup":
+				var body struct{ URL string }
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				sf := LinkStorefront(body.URL)
+				testkit.Reply(w, http.StatusOK, client.Lookup{
+					Type: "artist", ID: "5051", Title: "Region Artist", ArtistName: "Region Artist", Storefront: sf,
+				})
+			case "GET /api/v1/artists/5051/albums":
+				sf := r.URL.Query().Get("storefront")
+				mu.Lock()
+				shelfSFs = append(shelfSFs, sf)
+				mu.Unlock()
+				testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+					Storefront: sf, Include: domain.ArtistIncludeAll, PrimaryTotal: 1, PrimaryTrackCount: 10,
+					Artist: client.SearchHit{Type: "artist", ID: "5051", Name: "Region Artist"},
+					Sections: []client.ArtistSection{
+						{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+					},
+					ReleaseGroups: []client.ArtistReleaseGroup{
+						{Shelves: []string{domain.ArtistIncludeAlbums}, Count: 1, TrackCount: 10},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		settle(func() bool { return s.Loaded })
+		// Default account is JP; US is secondary; user switched Search Region to US.
+		s.Server.Accounts = accountsIn("jp", "us")
+		s.SetSearchRegion("us")
+
+		// 1. Unserved KR link MUST fall back to default account JP (NOT Search Region US!),
+		// and MUST NOT mutate Search.Region.
+		s.SetOmniText(krArtistURL)
+		settle(func() bool {
+			return len(s.Omni.Links) == 1 && s.Omni.Links[0].shelvesLoaded
+		})
+		if s.Search.Region != "us" {
+			t.Fatalf("Search.Region mutated to %q, want us preserved", s.Search.Region)
+		}
+
+		// 2. Covered US link MUST prioritize covered storefront US (NOT default JP),
+		// even when Search Region is JP.
+		s.SetSearchRegion("jp")
+		s.SetOmniText(usArtistURL)
+		settle(func() bool {
+			return len(s.Omni.Links) == 1 && s.Omni.Links[0].URL == usArtistURL && s.Omni.Links[0].shelvesLoaded
+		})
+		if s.Search.Region != "jp" {
+			t.Fatalf("Search.Region mutated to %q, want jp preserved", s.Search.Region)
+		}
+
+		mu.Lock()
+		got := slices.Clone(shelfSFs)
+		mu.Unlock()
+		if !slices.Equal(got, []string{"jp", "us"}) {
+			t.Fatalf("shelf query storefronts = %v, want [jp us]", got)
+		}
+	})
+}
+
+func TestSubmitMultiAccountSameArtistDifferentStorefrontsNotMergedAndRefused(t *testing.T) {
+	t.Parallel()
+	const (
+		usArtistURL = "https://music.apple.com/us/artist/cross-region/6062"
+		jpArtistURL = "https://music.apple.com/jp/artist/cross-region/6062"
+	)
+
+	t.Run("multi-account-keeps-us-and-jp-separate-and-surfaces-conflict", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var reqs []domain.DownloadRequest
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			case "POST /api/v1/downloads":
+				var req domain.DownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				reqs = append(reqs, req)
+				mu.Unlock()
+				if len(req.URLs) == 1 && req.URLs[0] == jpArtistURL {
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"error": map[string]any{
+							"code":    "no_urls_accepted",
+							"message": "no URL was accepted; see details.results",
+							"details": domain.BatchSubmitResponse{
+								Accepted: 0,
+								Rejected: 1,
+								Results: []domain.SubmitResult{{
+									URL:    jpArtistURL,
+									Status: domain.SubmitInvalid,
+									Error: &domain.SubmitError{
+										Code:    domain.SubmitCodePendingStorefrontConflict,
+										Message: "artist 6062 already has a pending download for storefront us; wait for it to finish or remove it before adding storefront jp",
+									},
+								}},
+							},
+						},
+					})
+					return
+				}
+				results := make([]domain.SubmitResult, len(req.URLs))
+				for i, u := range req.URLs {
+					results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitPending}
+				}
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: len(req.URLs), Results: results})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		settle(func() bool { return s.Loaded })
+		s.Server.Accounts = accountsIn("us", "jp")
+		s.artistMultiInclude = artistMultiIncludeSupported
+
+		mk := func(u, sf, onlyShelf string) *Link {
+			l := &Link{
+				URL:              u,
+				State:            LinkReady,
+				ArtistStorefront: sf,
+				Lookup:           client.Lookup{Type: "artist", ID: "6062", Title: "Cross Region", Storefront: sf, StorefrontRead: sf},
+			}
+			l.InitArtistShelves([]client.ArtistSection{
+				{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+				{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 3},
+				{ID: domain.ArtistIncludeMusicVideos, Label: "Music Videos", Count: 2},
+			}, 2, 13)
+			l.SelectedShelves = map[string]bool{onlyShelf: true}
+			return l
+		}
+
+		usL := mk(usArtistURL, "us", domain.ArtistIncludeAlbums)
+		jpL := mk(jpArtistURL, "jp", domain.ArtistIncludeMusicVideos)
+		s.Omni.Text = usArtistURL + "\n" + jpArtistURL
+		s.Omni.Links = []*Link{usL, jpL}
+
+		s.Submit()
+		settle(func() bool { return !s.Omni.Submitting })
+
+		mu.Lock()
+		gotReqs := slices.Clone(reqs)
+		mu.Unlock()
+		if len(gotReqs) != 2 || gotReqs[0].Include != domain.ArtistIncludeAlbums || gotReqs[1].Include != domain.ArtistIncludeMusicVideos {
+			t.Fatalf("multi-account requests = %+v, want separate [us albums] and [jp music_videos] without merging", gotReqs)
+		}
+		if s.Omni.Text != jpArtistURL || len(s.Omni.Links) != 1 || s.Omni.Links[0].URL != jpArtistURL {
+			t.Fatalf("after US accepted + JP conflict: text=%q links=%+v, want only JP preserved", s.Omni.Text, s.Omni.Links)
+		}
+		if s.Omni.Result == nil || !hasRefusedLink(s.Omni.Links, *s.Omni.Result) {
+			t.Fatalf("missing conflict refusal on JP link: %+v", s.Omni.Result)
+		}
+	})
+
+	t.Run("jp-only-coalesces-us-and-jp-urls-under-effective-jp", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var reqs []domain.DownloadRequest
+		s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /api/v1/downloads":
+				testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+			case "POST /api/v1/downloads":
+				var req domain.DownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				reqs = append(reqs, req)
+				mu.Unlock()
+				results := make([]domain.SubmitResult, len(req.URLs))
+				for i, u := range req.URLs {
+					results[i] = domain.SubmitResult{URL: u, Status: domain.SubmitPending}
+				}
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: len(req.URLs), Results: results})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		settle(func() bool { return s.Loaded })
+		s.Server.Accounts = accountsIn("jp")
+		s.artistMultiInclude = artistMultiIncludeSupported
+
+		mk := func(u, linkSF, onlyShelf string) *Link {
+			l := &Link{
+				URL:              u,
+				State:            LinkReady,
+				ArtistStorefront: "jp",
+				Lookup:           client.Lookup{Type: "artist", ID: "6062", Title: "Cross Region", Storefront: linkSF, StorefrontRead: "jp"},
+			}
+			l.InitArtistShelves([]client.ArtistSection{
+				{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+				{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 3},
+				{ID: domain.ArtistIncludeMusicVideos, Label: "Music Videos", Count: 2},
+			}, 2, 13)
+			l.SelectedShelves = map[string]bool{onlyShelf: true}
+			return l
+		}
+
+		usL := mk(usArtistURL, "us", domain.ArtistIncludeAlbums)
+		jpL := mk(jpArtistURL, "jp", domain.ArtistIncludeMusicVideos)
+		s.Omni.Text = usArtistURL + "\n" + jpArtistURL
+		s.Omni.Links = []*Link{usL, jpL}
+
+		s.Submit()
+		settle(func() bool { return !s.Omni.Submitting })
+
+		mu.Lock()
+		gotReqs := slices.Clone(reqs)
+		mu.Unlock()
+		if len(gotReqs) != 1 || gotReqs[0].Include != "albums,music_videos" {
+			t.Fatalf("jp-only coalesced requests = %+v, want single albums,music_videos POST", gotReqs)
+		}
+		if s.Omni.Text != "" || len(s.Omni.Links) != 0 {
+			t.Fatalf("both coalesced aliases should be pruned: text=%q links=%+v", s.Omni.Text, s.Omni.Links)
+		}
+	})
+}
+
+func TestArtistShelfFailureEvictsCacheOnClearAndZeroSectionArtistNotStartable(t *testing.T) {
+	t.Parallel()
+	const (
+		flakyURL = "https://music.apple.com/us/artist/flaky-repaste/6063"
+		emptyURL = "https://music.apple.com/us/artist/empty-discography/6064"
+	)
+
+	var flakyShelfCalls atomic.Int32
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/downloads":
+			testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 1})
+		case "POST /api/v1/lookup":
+			var body struct{ URL string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.URL == flakyURL {
+				testkit.Reply(w, http.StatusOK, client.Lookup{
+					Type: "artist", ID: "6063", Title: "Flaky Artist", ArtistName: "Flaky Artist", Storefront: "us",
+				})
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.Lookup{
+				Type: "artist", ID: "6064", Title: "Empty Artist", ArtistName: "Empty Artist", Storefront: "us",
+			})
+		case "GET /api/v1/artists/6063/albums":
+			if flakyShelfCalls.Add(1) == 1 {
+				// Bodyless HTTP 504 must still produce non-empty Err and retryable failure.
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "us", Include: domain.ArtistIncludeAll, PrimaryTotal: 1, PrimaryTrackCount: 8,
+				Artist:   client.SearchHit{Type: "artist", ID: "6063", Name: "Flaky Artist"},
+				Sections: []client.ArtistSection{{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 8}},
+			})
+		case "GET /api/v1/artists/6064/albums":
+			// Valid 200 OK artist with zero releases.
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront: "us", Include: domain.ArtistIncludeAll,
+				Artist: client.SearchHit{Type: "artist", ID: "6064", Name: "Empty Artist"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	settle(func() bool { return s.Loaded })
+
+	// 1. Bodyless 504 -> non-empty Err, ArtistShelvesFailed=true, not startable.
+	s.SetOmniText(flakyURL)
+	settle(func() bool {
+		return len(s.Omni.Links) == 1 && s.Omni.Links[0].ArtistShelvesFailed()
+	})
+	if s.Omni.Links[0].Err == "" || s.CanSubmit() {
+		t.Fatalf("bodyless 504 state: Err=%q CanSubmit=%v", s.Omni.Links[0].Err, s.CanSubmit())
+	}
+
+	// Clearing and re-pasting must NOT restore the stale failed entry from cache.
+	s.SetOmniText("")
+	s.SetOmniText(flakyURL)
+	settle(func() bool {
+		return len(s.Omni.Links) == 1 && s.Omni.Links[0].ArtistShelvesLoaded() && len(s.Omni.Links[0].ArtistSections) == 1
+	})
+	if !s.CanSubmit() || flakyShelfCalls.Load() < 2 {
+		t.Fatalf("re-paste after 504 did not recover: CanSubmit=%v calls=%d", s.CanSubmit(), flakyShelfCalls.Load())
+	}
+
+	// 2. Artist with zero sections and zero albums is loaded, not failed, and not startable.
+	s.SetOmniText(emptyURL)
+	settle(func() bool {
+		return len(s.Omni.Links) == 1 && s.Omni.Links[0].ArtistShelvesLoaded()
+	})
+	if s.Omni.Links[0].ArtistShelvesFailed() || s.CanSubmit() || len(s.Startable()) != 0 {
+		t.Fatalf("zero-section artist: failed=%v CanSubmit=%v startable=%d",
+			s.Omni.Links[0].ArtistShelvesFailed(), s.CanSubmit(), len(s.Startable()))
+	}
+}
+
+func TestArtistPreviewRechecksReadStorefront(t *testing.T) {
+	t.Parallel()
+	const url = "https://music.apple.com/us/artist/example/5051"
+	for _, mode := range []string{"visible", "repaste", "retry", "stale-accounts", "wrapper"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var servesUS atomic.Bool
+			servesUS.Store(mode == "stale-accounts")
+			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v1/downloads":
+					testkit.Reply(w, 200, client.DownloadList{EventCursor: 1})
+				case "GET /api/v1/wrapper/status":
+					testkit.Reply(w, 200, client.WrapperStatus{Ready: true, Regions: []string{"us"}})
+				case "POST /api/v1/lookup":
+					sf := "jp"
+					if servesUS.Load() {
+						sf = "us"
+					}
+					testkit.Reply(w, 200, client.Lookup{Type: "artist", ID: "5051", Storefront: "us", StorefrontRead: sf})
+				case "GET /api/v1/artists/5051/albums":
+					sf := r.URL.Query().Get("storefront")
+					if mode == "retry" && !servesUS.Load() {
+						testkit.Fail(w, 504, "upstream_timeout", "timeout")
+						return
+					}
+					sections := []client.ArtistSection{{ID: "albums", Count: 1}, {ID: "singles", Count: 1}}
+					if sf == "jp" {
+						sections = append(sections, client.ArtistSection{ID: "music_videos", Count: 1})
+					}
+					testkit.Reply(w, 200, client.ArtistAlbums{Storefront: sf, Sections: sections, ReleaseGroups: []client.ArtistReleaseGroup{{Shelves: []string{"albums"}, Count: 1}}})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			settle(func() bool { return s.Loaded })
+			s.Server.Accounts = accountsIn("jp")
+			s.SetOmniText(url)
+			ready := func() bool { return s.Omni.Links[0].ArtistShelvesLoaded() }
+			switch mode {
+			case "visible", "repaste":
+				settle(ready)
+				if mode == "visible" {
+					s.ToggleLinkShelf(url, "singles")
+					s.ToggleLinkShelf(url, "music_videos")
+				} else {
+					s.SetOmniText("")
+				}
+				servesUS.Store(true)
+				s.Server.Accounts = accountsIn("jp", "us")
+				s.accountListChanged()
+				s.SetOmniText(url)
+				if s.CanSubmit() {
+					t.Fatal("old JP shelves can still be submitted while switching to US")
+				}
+			case "retry":
+				settle(func() bool { return s.Omni.Links[0].ArtistShelvesFailed() })
+				servesUS.Store(true)
+				s.RetryLink(url)
+			case "wrapper":
+				settle(ready)
+				servesUS.Store(true)
+				s.fetchServerDomains(DomainWrapper, false)
+				settle(func() bool { return s.Server.Wrapper != nil })
+			}
+			settle(ready)
+			l := s.Omni.Links[0]
+			if l.ArtistStorefront != "us" || len(l.ArtistSections) != 2 {
+				t.Fatalf("US read returned %q shelves %+v", l.ArtistStorefront, l.ArtistSections)
+			}
+			if mode == "visible" && l.ArtistInclude() != "albums" {
+				t.Fatalf("selection after changing regions = %q, want only the surviving selected shelf", l.ArtistInclude())
+			}
+		})
+	}
+}
+
+func TestArtistWithoutReadStorefrontRefusesOnlyConflictingCards(t *testing.T) {
+	t.Parallel()
+	const us = "https://music.apple.com/us/artist/example/5051"
+	const jp = "https://music.apple.com/jp/artist/example/5051"
+	const other = "https://music.apple.com/jp/artist/other/5052"
+	var posts atomic.Int32
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/downloads":
+			testkit.Reply(w, 200, client.DownloadList{EventCursor: 1})
+		case "POST /api/v1/downloads":
+			var req domain.DownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			posts.Add(1)
+			if !slices.Equal(req.URLs, []string{other}) || req.Include != "albums" {
+				t.Errorf("unexpected legacy submission %+v", req)
+			}
+			testkit.Reply(w, 202, domain.BatchSubmitResponse{Accepted: 1, Results: []domain.SubmitResult{{URL: other, Status: domain.SubmitPending}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	settle(func() bool { return s.Loaded })
+	s.Server.Accounts = accountsIn("jp")               // The client has not learned about US yet.
+	s.artistMultiInclude = artistMultiIncludeSupported // #776 supports comma includes but merges regions.
+	for _, u := range []string{us, jp, other} {
+		_, id, _ := parseLink(u)
+		l := &Link{URL: u, State: LinkReady, Lookup: client.Lookup{Type: "artist", ID: id, Storefront: LinkStorefront(u)}}
+		l.InitArtistShelves([]client.ArtistSection{{ID: "albums"}, {ID: "singles"}, {ID: "music_videos"}}, 2, 3)
+		l.SelectedShelves = map[string]bool{"albums": u != jp, "music_videos": u == jp}
+		s.Omni.Links = append(s.Omni.Links, l)
+	}
+	s.Omni.Text = strings.Join([]string{us, jp, other}, "\n")
+	s.Submit()
+	settle(func() bool { return !s.Omni.Submitting })
+	if posts.Load() != 1 || s.Omni.Text != us+"\n"+jp || s.Omni.Result == nil || s.Omni.Result.Rejected != 2 {
+		t.Fatalf("legacy posts=%d, remaining=%q, result=%+v", posts.Load(), s.Omni.Text, s.Omni.Result)
+	}
+	for _, r := range s.Omni.Result.Results {
+		if r.URL != other && (r.Error == nil || r.Error.Code != domain.SubmitCodePendingStorefrontConflict) {
+			t.Errorf("missing storefront conflict: %+v", r)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"amdl/internal/domain"
+	"amdl/internal/usertoken"
 )
 
 func TestCreateDownloadSplitsBatchAndDedupes(t *testing.T) {
@@ -491,4 +492,59 @@ func TestCancelMissingJobIsNotFound(t *testing.T) {
 		})
 	}
 	assertErrorCode(t, requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads/clear", `{"scope":"bogus"}`), http.StatusBadRequest, "invalid_scope")
+}
+
+func TestCreateDownloadRejectsIncompatibleArtistPendingStorefrontConflict(t *testing.T) {
+	t.Parallel()
+	tokens := usertoken.NewReading(nil)
+	tokens.SetAccounts([]usertoken.Account{
+		{ID: "acc-us", Region: "us", Active: true},
+		{ID: "acc-jp", Region: "jp", Active: true},
+	})
+	server := newServer(t, Deps{Tokens: tokens})
+	server.manager.SetStorefronts(tokens)
+	routes := server.Routes()
+
+	// 1. Queue US artist albums.
+	rec1 := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads",
+		`{"urls":["artist|us|77601"],"include":"albums"}`)
+	if rec1.Code != http.StatusAccepted {
+		t.Fatalf("first US artist status = %d, body = %s", rec1.Code, rec1.Body.String())
+	}
+
+	// 2. Submitting JP music_videos for the same artist while US is pending
+	// MUST be rejected with 422 no_urls_accepted and pending_storefront_conflict.
+	rec2 := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads",
+		`{"urls":["artist|jp|77601"],"include":"music_videos"}`)
+	details := assertErrorCode(t, rec2, http.StatusUnprocessableEntity, CodeNoURLsAccepted)
+	var batch domain.BatchSubmitResponse
+	if err := json.Unmarshal(details, &batch); err != nil {
+		t.Fatalf("unmarshal details: %v", err)
+	}
+	if batch.Accepted != 0 || batch.Rejected != 1 || len(batch.Results) != 1 {
+		t.Fatalf("conflict batch = %+v, want 0 accepted / 1 rejected", batch)
+	}
+	if r := batch.Results[0]; r.Status != domain.SubmitInvalid || r.Error == nil || r.Error.Code != domain.SubmitCodePendingStorefrontConflict {
+		t.Fatalf("conflict result = %+v, want invalid + pending_storefront_conflict", r)
+	}
+
+	// 3. Same-region US live merge MUST still succeed (202) and keep storefront=us.
+	rec3 := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads",
+		`{"urls":["artist|us|77601"],"include":"live"}`)
+	if rec3.Code != http.StatusAccepted {
+		t.Fatalf("same-region US merge status = %d, body = %s", rec3.Code, rec3.Body.String())
+	}
+	pendingRec := requestJSON(t, routes, http.MethodGet, "/api/v1/library/pending", "")
+	if pendingRec.Code != http.StatusOK {
+		t.Fatalf("pending list status = %d", pendingRec.Code)
+	}
+	var pending struct {
+		Items []domain.PendingAdd `json:"items"`
+	}
+	if err := json.Unmarshal(pendingRec.Body.Bytes(), &pending); err != nil {
+		t.Fatal(err)
+	}
+	if len(pending.Items) != 1 || pending.Items[0].Storefront != "us" || pending.Items[0].Include != "albums,live" {
+		t.Fatalf("pending items = %+v, want single us albums,live", pending.Items)
+	}
 }

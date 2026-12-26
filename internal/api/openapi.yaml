@@ -3168,10 +3168,13 @@ paths:
         absent). The animated-cover and Enhanced HLS reads are never made. The
         whole lookup is bounded by 15 seconds.
 
-        A song, album or playlist is read in the account storefront, as its
-        download is, so track_count is what the download gets and a link the
+        A song, album, playlist, music video or artist is read in the account
+        storefront when no account serves the link's storefront, as its download
+        is, so preview scope matches what the download gets and a link the
         account storefront lacks is 404 catalog_not_found; storefront stays the
-        link's. A station is read in its own storefront.
+        link's. For artists, storefront_read always identifies the storefront
+        to use for shelves. Other types report it only on fallback. A station
+        is read in its own storefront.
 
         An album, playlist or song amdl keeps a record of carries resource (a
         ResourceMark).
@@ -9268,7 +9271,9 @@ components:
         later may succeed, or no signed-in account serves the storefront the run
         reads in; a link's own storefront only names a record, which is read in
         the account storefront), invalid_configuration (the runtime configuration
-        cannot parse this link). With the status of the same name:
+        cannot parse this link), pending_storefront_conflict (the same artist
+        already has a pending download for another storefront; wait for it to
+        finish or remove it before adding another storefront). With the status of the same name:
         duplicate_in_request, duplicate_active, queue_full. With status error:
         store_error, internal_error (the validator failed unexpectedly).
       enum:
@@ -9276,6 +9281,7 @@ components:
         - invalid_configuration
         - catalog_not_found
         - decryptor_unavailable
+        - pending_storefront_conflict
         - duplicate_in_request
         - duplicate_active
         - queue_full
@@ -9447,6 +9453,12 @@ components:
             type:
               type: string
               enum: [song, album, playlist, artist, station, music-video]
+            storefront_read:
+              type: string
+              description: >-
+                The storefront used for the catalog preview. Always present
+                for artists, even when equal to storefront. For other types
+                present only when the read fell back to another storefront.
             title:
               type: string
               description: Song, album, playlist, station or artist name.

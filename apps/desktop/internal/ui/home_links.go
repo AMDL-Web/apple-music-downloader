@@ -135,7 +135,9 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 	}
 	explicitMemo := item.Select(func(l *omniLinkSnap) bool { return l.ContentRating == "explicit" })
 	refusedMemo := item.Select(func(l *omniLinkSnap) string { return l.Refused })
-	failedMemo := item.Select(func(l *omniLinkSnap) bool { return l.State == store.LinkFailed })
+	failedMemo := item.Select(func(l *omniLinkSnap) bool {
+		return l.State == store.LinkFailed || (l.State == store.LinkReady && l.LookupType == "artist" && l.Err != "")
+	})
 	pillKeyMemo := item.Select(func(l *omniLinkSnap) linkPillKey {
 		switch {
 		case l.State == store.LinkPending && !l.HasClient:
@@ -147,6 +149,10 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		case l.State == store.LinkFailed && l.ErrCode == "catalog_not_found":
 			return linkPillKey{kind: linkPillNotFound}
 		case l.State == store.LinkFailed:
+			return linkPillKey{kind: linkPillFailed}
+		case l.State == store.LinkReady && l.LookupType == "artist" && l.Err != "" && l.ErrCode == "catalog_not_found":
+			return linkPillKey{kind: linkPillNotFound}
+		case l.State == store.LinkReady && l.LookupType == "artist" && l.Err != "":
 			return linkPillKey{kind: linkPillFailed}
 		case l.Running:
 			return linkPillKey{kind: linkPillRunning, openable: l.LookupType == "music-video" && l.Openable}
@@ -160,6 +166,31 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 			return linkPillKey{kind: linkPillReady}
 		}
 	})
+	pillKey := func() linkPillKey {
+		pk := pillKeyMemo.Get()
+		if pk.kind == linkPillReady {
+			snap := item.Get()
+			if snap.State == store.LinkReady && snap.LookupType == "artist" && snap.ArtistShelfCount == 0 {
+				_ = a.sig.revOmni.Get()
+				if live := findLive(); live != nil {
+					switch {
+					case live.ArtistShelvesFailed() && live.ErrCode == "catalog_not_found":
+						return linkPillKey{kind: linkPillNotFound}
+					case live.ArtistShelvesFailed():
+						return linkPillKey{kind: linkPillFailed}
+					case !live.ArtistShelvesLoaded():
+						if !snap.HasClient {
+							return linkPillKey{kind: linkPillNotConnected}
+						}
+						return linkPillKey{kind: linkPillLookingUp}
+					case live.ArtistInclude() == "":
+						return linkPillKey{kind: linkPillNoShelves}
+					}
+				}
+			}
+		}
+		return pk
+	}
 	shelvesMemo := item.Select(func(l *omniLinkSnap) struct {
 		ready bool
 		count int
@@ -177,7 +208,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 	})
 
 	renderPill := func(inButton bool) {
-		ui.DynamicOn(pillKeyMemo.Get, func(pk linkPillKey) {
+		ui.DynamicOn(pillKey, func(pk linkPillKey) {
 			switch pk.kind {
 			case linkPillNotConnected:
 				pill(pillWait, nil, locales.LinkNotConnected())
@@ -254,6 +285,20 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 		).Children(func() {
 			facts := func() string {
 				meta := textMemo.Get()[1]
+				if snap := item.Get(); snap.State == store.LinkReady && snap.LookupType == "artist" && snap.Err == "" {
+					_ = a.sig.revOmni.Get()
+					if l := findLive(); l != nil {
+						sf := a.Store.ArtistLinkStorefront(l)
+						if sf != "" && sf != snap.Storefront {
+							rel, trk, mv := snap.ArtistReleases, snap.ArtistTracks, snap.ArtistVideos
+							if snap.ArtistShelfCount == 0 {
+								rel, trk, mv = l.ArtistSelectedCounts()
+							}
+							_, meta = linkArtistText(l, sf, rel, trk, mv)
+						}
+					}
+					return meta
+				}
 				if id := heldVideo.Get(); id != "" {
 					_ = a.sig.revOmni.Get()
 					_ = a.sig.revRecords.Get()
@@ -400,7 +445,15 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 				}
 				btn.Description(func() string {
 					status := locales.LinkReady()
-					switch pillKeyMemo.Get().kind {
+					switch pillKey().kind {
+					case linkPillNotConnected:
+						status = locales.LinkNotConnected()
+					case linkPillLookingUp:
+						status = locales.LinkLookingUp()
+					case linkPillNotFound:
+						status = locales.LinkNotFound()
+					case linkPillFailed:
+						status = locales.LinkLookupFailed()
 					case linkPillRunning:
 						status = locales.LinkAlreadyRunning()
 					case linkPillHeld:
@@ -544,8 +597,11 @@ func linkTextSnap(l omniLinkSnap) (title, meta string) {
 			Storefront:  l.Storefront,
 		},
 	}
+	if l.State == store.LinkReady && l.LookupType == "artist" && l.Err != "" {
+		return firstNonEmptyStr(l.Title, l.ArtistName), linkFailedReason(l.ErrCode, l.Err)
+	}
 	if l.LookupType == "artist" && l.ArtistShelfCount > 0 {
-		return linkArtistText(link, l.ArtistReleases, l.ArtistTracks, l.ArtistVideos)
+		return linkArtistText(link, "", l.ArtistReleases, l.ArtistTracks, l.ArtistVideos)
 	}
 	return linkText(link)
 }
@@ -619,7 +675,7 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 			ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
 			ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
 		}
-		sf := lk.Storefront
+		sf := cmp.Or(a.Store.ArtistLinkStorefront(l), lk.Storefront)
 		return func() { a.openArtistDirect(hit, sf) }
 	}
 	return nil
@@ -643,7 +699,19 @@ func (a *App) removeLink(url string) {
 	a.Sync()
 }
 
-func linkArtistText(l *store.Link, releases, tracks, videos int) (title, meta string) {
+func linkFailedReason(errCode, errMsg string) string {
+	if errCode == "catalog_not_found" {
+		return locales.ErrCatalogNotFound()
+	}
+	errText := strings.TrimPrefix(errMsg, "read Apple Music catalog: ")
+	errText = store.FriendlyDownloadError(errText)
+	if errText == "" {
+		return locales.LinkCouldNotLookUp()
+	}
+	return errText
+}
+
+func linkArtistText(l *store.Link, storefront string, releases, tracks, videos int) (title, meta string) {
 	lk := l.Lookup
 	title = firstNonEmptyStr(lk.Title, lk.ArtistName)
 	parts := []string{locales.MediaKind("artist")}
@@ -656,8 +724,8 @@ func linkArtistText(l *store.Link, releases, tracks, videos int) (title, meta st
 	if videos > 0 {
 		parts = append(parts, locales.CountMusicVideos(videos))
 	}
-	if lk.Storefront != "" {
-		parts = append(parts, lk.Storefront)
+	if sf := cmp.Or(storefront, l.ArtistStorefront, lk.StorefrontRead, lk.Storefront); sf != "" {
+		parts = append(parts, sf)
 	}
 	return title, strings.Join(parts, " · ")
 }
@@ -674,21 +742,16 @@ func linkText(l *store.Link) (title, meta string) {
 		case store.LinkUnsupported:
 			return locales.LinkNotDownloadable(), u
 		case store.LinkFailed:
-			if l.ErrCode == "catalog_not_found" {
-				return u, locales.ErrCatalogNotFound()
-			}
-			errText := strings.TrimPrefix(l.Err, "read Apple Music catalog: ")
-			errText = store.FriendlyDownloadError(errText)
-			if errText == "" {
-				errText = locales.LinkCouldNotLookUp()
-			}
-			return u, errText
+			return u, linkFailedReason(l.ErrCode, l.Err)
 		}
 		return locales.LinkLookingUp(), u
 	}
 	if lk.Type == "artist" {
+		if l.Err != "" {
+			return firstNonEmptyStr(lk.Title, lk.ArtistName), linkFailedReason(l.ErrCode, l.Err)
+		}
 		releases, tracks, videos := l.ArtistSelectedCounts()
-		return linkArtistText(l, releases, tracks, videos)
+		return linkArtistText(l, "", releases, tracks, videos)
 	}
 	parts := []string{}
 	if by := firstNonEmptyStr(lk.ArtistName, lk.CuratorName); by != "" {
@@ -779,13 +842,13 @@ func (a *App) dockStats() dockSummary {
 		switch {
 		case l.State == store.LinkUnsupported:
 			unsupported++
-		case l.State == store.LinkFailed:
+		case l.State == store.LinkFailed || l.ArtistShelvesFailed():
 			failed++
 		case s.RunningID(l) != "":
 			running++
 		case s.Held(l):
 			held++
-		case l.State == store.LinkReady && l.Lookup.Type == "artist" && len(l.ArtistSections) > 0 && l.ArtistInclude() == "":
+		case l.State == store.LinkReady && l.Lookup.Type == "artist" && l.ArtistShelvesLoaded() && l.ArtistInclude() == "":
 			noShelves++
 		}
 	}

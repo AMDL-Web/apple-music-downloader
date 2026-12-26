@@ -90,6 +90,11 @@ func (m *Manager) SubmitBatchWith(ctx context.Context, urls []string, overrides 
 			continue
 		}
 		seenKeys[key] = true
+		if validated.Type == "artist" {
+			// Keep URL deduplication on the original link. Resolve the shelf
+			// region before taking submitMu, then use the normal pin policy.
+			validated.Storefront = m.artistReadStorefront(validateCtx, validated.Storefront)
+		}
 		candidates = append(candidates, candidate{index: i, url: url, key: key, valid: validated})
 	}
 
@@ -210,6 +215,16 @@ func addResult(url string, kind domain.ResourceKind, id string) func(AddOutcome,
 func (m *Manager) pendingResult(ctx context.Context, url string, p domain.PendingAdd) domain.SubmitResult {
 	stored, err := m.AddPending(ctx, p)
 	if err != nil {
+		if errors.Is(err, db.ErrPendingStorefrontConflict) {
+			return domain.SubmitResult{
+				URL:    url,
+				Status: domain.SubmitInvalid,
+				Error: &domain.SubmitError{
+					Code:    domain.SubmitCodePendingStorefrontConflict,
+					Message: err.Error(),
+				},
+			}
+		}
 		return storeFailure(url, "add pending", err)
 	}
 	return domain.SubmitResult{URL: url, Status: domain.SubmitPending, PendingID: stored.ID}

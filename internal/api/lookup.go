@@ -52,6 +52,9 @@ type lookupLinkFields struct {
 // names and meaning of the matching Job fields.
 type lookupResponse struct {
 	lookupLinkFields
+	// StorefrontRead is the catalog storefront for artist shelves, even
+	// when it matches the link. Other types report only a fallback.
+	StorefrontRead      string   `json:"storefront_read,omitempty"`
 	Title               string   `json:"title"`
 	ArtistName          string   `json:"artist_name,omitempty"`
 	ArtistID            string   `json:"artist_id,omitempty"`
@@ -135,6 +138,9 @@ func (s *Server) lookupLink(w http.ResponseWriter, r *http.Request) {
 		song := songs[0]
 		resp := songLookupResponse(song)
 		resp.lookupLinkFields = lookupLinkFields{Input: input, Type: applemusic.TypeSong, Storefront: sf, ID: song.ID}
+		if readSF != "" && !strings.EqualFold(readSF, sf) {
+			resp.StorefrontRead = strings.ToLower(readSF)
+		}
 		resp.Resource = s.resourceMark(r.Context(), applemusic.TypeSong, song.ID)
 		writeJSON(w, http.StatusOK, resp)
 		return
@@ -159,6 +165,9 @@ func (s *Server) lookupLink(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		resp.lookupLinkFields = link
+		if parsed.Type == applemusic.TypeArtist || !strings.EqualFold(read.Storefront, parsed.Storefront) {
+			resp.StorefrontRead = strings.ToLower(read.Storefront)
+		}
 		resp.Resource = s.resourceMark(r.Context(), parsed.Type, parsed.ID)
 		writeJSON(w, http.StatusOK, resp)
 	case errors.As(err, new(notDownloadableError)):
@@ -171,13 +180,14 @@ func (s *Server) lookupLink(w http.ResponseWriter, r *http.Request) {
 // readStorefront returns parsed with the storefront its download reads in,
 // so the preview shows what the run gets (or that it gets nothing): the
 // link's for a station, or when an account serves it; the default account's
-// for another song, album or playlist; the link's when that cannot be read.
+// for another song, album, playlist, music video or artist; the link's when
+// that cannot be read.
 func (s *Server) readStorefront(ctx context.Context, parsed applemusic.ParsedURL) applemusic.ParsedURL {
 	if s.accountStorefront == nil || s.tokens.Serves(parsed.Storefront) {
 		return parsed
 	}
 	switch parsed.Type {
-	case applemusic.TypeSong, applemusic.TypeAlbum, applemusic.TypePlaylist, applemusic.TypeVideo:
+	case applemusic.TypeSong, applemusic.TypeAlbum, applemusic.TypePlaylist, applemusic.TypeVideo, applemusic.TypeArtist:
 		if account, err := s.accountStorefront(ctx); err == nil && account != "" {
 			parsed.Storefront = account
 		}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -57,9 +58,8 @@ func (a *App) linkTarget(root ui.Element) {
 
 // dropLinks takes what was dropped on the window. A single standalone isrc:
 // opens catalog search on home so the person can pick from every matching
-// edition; one Apple Music link downloads as a search hit does, after the
-// same questions; several go to home's field, to start from its dock;
-// anything else is ignored.
+// edition. Artists and batches use home's preview cards so shelf choices
+// are ready before submission. Other single links behave like search hits.
 func (a *App) dropLinks(now time.Time, d transfer.Data) {
 	if a.Screen == ScreenSetup {
 		return
@@ -76,6 +76,10 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 	case 0:
 	case 1:
 		url := links[0]
+		if parsed, err := ampapi.ParseURL(url, ""); err == nil && parsed.Type == ampapi.TypeArtist {
+			a.previewDroppedLinks(links)
+			return
+		}
 		a.dropSeq++
 		seq := a.dropSeq
 		a.setDropState(url, now)
@@ -97,14 +101,22 @@ func (a *App) dropLinks(now time.Time, d transfer.Data) {
 			a.clearDropState()
 		}
 	default:
-		a.clearDropState()
-		var urls []string
-		for _, l := range a.Store.Omni.Links {
-			urls = append(urls, l.URL)
-		}
-		a.goHomeRoot(a.autoFocusHome())
-		a.Store.SetOmniText(strings.Join(append(urls, links...), "\n"))
+		a.previewDroppedLinks(links)
 	}
+}
+
+func (a *App) previewDroppedLinks(links []string) {
+	a.clearDropState()
+	a.goHomeRoot(a.autoFocusHome())
+	urls := make([]string, 0, len(a.Store.Omni.Links)+len(links))
+	for _, l := range a.Store.Omni.Links {
+		if len(links) == 1 && l.URL == links[0] {
+			a.Store.RetryLink(l.URL) // no-op for a loaded or in-flight card
+			return
+		}
+		urls = append(urls, l.URL)
+	}
+	a.Store.SetOmniText(strings.Join(append(urls, links...), "\n"))
 }
 
 func (a *App) setDropState(url string, now time.Time) {

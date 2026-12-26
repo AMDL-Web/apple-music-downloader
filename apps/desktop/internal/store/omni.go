@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -97,21 +98,52 @@ type Link struct {
 	// "catalog_not_found", "upstream_timeout"), or "" for transport errors.
 	ErrCode string
 	// ArtistSections, ArtistReleaseGroups, ArtistPrimaryTotal,
-	// ArtistPrimaryTracks, and SelectedShelves hold per-shelf counts, exact
-	// cross-shelf overlap buckets, and checkbox selections for a resolved
-	// artist link.
+	// ArtistPrimaryTracks, ArtistStorefront, and SelectedShelves hold per-shelf
+	// counts, exact cross-shelf overlap buckets, effective preview storefront,
+	// and checkbox selections for a resolved artist link.
 	ArtistSections      []client.ArtistSection
 	ArtistReleaseGroups []client.ArtistReleaseGroup
 	ArtistPrimaryTotal  int
 	ArtistPrimaryTracks int
+	ArtistStorefront    string
 	SelectedShelves     map[string]bool
 
-	lookingUp      bool
-	cancel         context.CancelFunc
-	shelvesLoaded  bool
-	shelvesLoading bool
-	shelvesGen     uint64
-	shelvesCancel  context.CancelFunc
+	lookingUp              bool
+	cancel                 context.CancelFunc
+	shelvesLoaded          bool
+	shelvesLoading         bool
+	shelvesFailed          bool
+	artistLegacyNoSections bool
+	shelvesGen             uint64
+	shelvesCancel          context.CancelFunc
+}
+
+// ArtistShelvesLoading reports whether an artist link's native shelves are
+// currently being fetched after lookup succeeded.
+func (l *Link) ArtistShelvesLoading() bool {
+	return l != nil && l.State == LinkReady && l.Lookup.Type == "artist" && l.shelvesLoading
+}
+
+// ArtistShelvesLoaded reports whether an artist link's native shelves have
+// finished loading successfully.
+func (l *Link) ArtistShelvesLoaded() bool {
+	return l != nil && l.State == LinkReady && l.Lookup.Type == "artist" && l.shelvesLoaded
+}
+
+// ArtistShelvesFailed reports whether fetching an artist link's native shelves
+// failed (e.g. HTTP 504) and awaits retry.
+func (l *Link) ArtistShelvesFailed() bool {
+	return l != nil && l.State == LinkReady && l.Lookup.Type == "artist" && l.shelvesFailed
+}
+
+func (l *Link) isCacheable() bool {
+	if l == nil || l.State != LinkReady {
+		return false
+	}
+	if l.Lookup.Type == "artist" {
+		return l.shelvesLoaded && !l.shelvesFailed
+	}
+	return true
 }
 
 func (l *Link) cancelReads() {
@@ -151,7 +183,12 @@ func (l *Link) InitArtistShelvesWithGroups(sections []client.ArtistSection, prim
 	l.ArtistPrimaryTotal = primaryTotal
 	l.ArtistPrimaryTracks = primaryTracks
 	l.shelvesLoaded = true
-	if l.SelectedShelves != nil || len(sections) == 0 {
+	l.shelvesLoading = false
+	l.shelvesFailed = false
+	l.artistLegacyNoSections = false
+	l.Err = ""
+	l.ErrCode = ""
+	if len(sections) == 0 {
 		return
 	}
 	sel := make(map[string]bool, len(sections))
@@ -163,10 +200,11 @@ func (l *Link) InitArtistShelvesWithGroups(sections []client.ArtistSection, prim
 		}
 	}
 	for _, sec := range sections {
-		if hasPrimary {
-			sel[sec.ID] = isPrimaryArtistShelf(sec.ID)
+		if l.SelectedShelves != nil {
+			// Keep only selections still available after an account change.
+			sel[sec.ID] = l.SelectedShelves[sec.ID]
 		} else {
-			sel[sec.ID] = true
+			sel[sec.ID] = !hasPrimary || isPrimaryArtistShelf(sec.ID)
 		}
 	}
 	l.SelectedShelves = sel
@@ -195,13 +233,17 @@ func (l *Link) ToggleArtistShelf(shelfID string) bool {
 }
 
 // ArtistInclude returns the canonical backend include parameter for an artist
-// link's currently selected shelves ("" when all shelves are unchecked).
+// link's currently selected shelves ("" when shelves have not loaded, failed,
+// are empty, or all shelves are unchecked).
 func (l *Link) ArtistInclude() string {
-	if l.Lookup.Type != "artist" {
+	if !l.ArtistShelvesLoaded() {
 		return ""
 	}
 	if len(l.ArtistSections) == 0 {
-		return domain.ArtistIncludeAll
+		if l.artistLegacyNoSections {
+			return domain.ArtistIncludeAll
+		}
+		return ""
 	}
 	if l.SelectedShelves == nil {
 		l.InitArtistShelves(l.ArtistSections, l.ArtistPrimaryTotal, l.ArtistPrimaryTracks)
@@ -546,7 +588,7 @@ func (s *Store) SetOmniText(text string) {
 			}
 			if l.State == LinkPending && !l.lookingUp {
 				pending = true
-			} else if l.State == LinkReady && l.Lookup.Type == "artist" && l.Lookup.ID != "" && !l.shelvesLoaded && !l.shelvesLoading && s.client != nil && s.ctx != nil {
+			} else if l.State == LinkReady && l.Lookup.Type == "artist" && l.Lookup.ID != "" && !l.shelvesLoaded && !l.shelvesLoading && !l.shelvesFailed && s.client != nil && s.ctx != nil {
 				s.loadLinkArtistShelves(s.ctx, s.client, l)
 			}
 			o.Links = append(o.Links, l)
@@ -559,14 +601,14 @@ func (s *Store) SetOmniText(text string) {
 			continue
 		}
 		old.cancelReads()
-		if o.cache[u] == old && old.State != LinkReady {
+		if o.cache[u] == old && !old.isCacheable() {
 			delete(o.cache, u)
 		}
 	}
 	if len(o.Links) == 0 {
 		o.gen++
 		for u, cached := range o.cache {
-			if cached.State != LinkReady {
+			if !cached.isCacheable() {
 				cached.cancelReads()
 				delete(o.cache, u)
 			}
@@ -591,25 +633,86 @@ func (s *Store) SetOmniText(text string) {
 	})
 }
 
-// RetryLink resets a failed link matching url to LinkPending, clears Err, and
-// starts a fresh lookup immediately without waiting for lookupDelay.
+// RetryLink repeats lookup as well as shelves: account routing may have
+// changed while the failed preview was on screen.
 func (s *Store) RetryLink(url string) {
+	for _, l := range s.Omni.Links {
+		if l.URL == url && (l.State == LinkFailed || l.ArtistShelvesFailed()) {
+			s.restartLink(l)
+			return
+		}
+	}
+}
+
+func (s *Store) restartLink(l *Link) {
 	if s.client == nil || s.ctx == nil {
 		return
 	}
-	for _, l := range s.Omni.Links {
-		if l.URL != url || l.State != LinkFailed {
-			continue
-		}
-		l.State = LinkPending
-		l.Err = ""
-		l.ErrCode = ""
-		l.shelvesLoaded = false
-		l.cancelReads()
-		s.markDirty(DirtyOmni)
-		s.lookup(s.ctx, s.client, l)
-		return
+	l.cancelReads()
+	*l = Link{URL: l.URL, SelectedShelves: l.SelectedShelves, shelvesGen: l.shelvesGen}
+	s.lookup(s.ctx, s.client, l)
+	s.markDirty(DirtyOmni)
+}
+
+// refreshArtistLinks evicts hidden previews and revalidates visible ones
+// after a change of accounts, including reads started before the change.
+func (s *Store) refreshArtistLinks() {
+	if len(s.Omni.Links) != 0 {
+		s.markDirty(DirtyOmni) // Startable also depends on an outstanding PATCH.
 	}
+	if s.AccountChanging() {
+		return // wait for the optimistic PATCH to settle
+	}
+	regions := s.SearchRegions()
+	// A late account snapshot that agrees with the read must not cancel a
+	// shelf request, hide a failure or interrupt an existing selection.
+	moved := func(l *Link) bool {
+		return len(regions) == 0 || l.ArtistStorefront != artistRegionForLink(l, regions)
+	}
+	for u, l := range s.Omni.cache {
+		if l.Lookup.Type == "artist" && moved(l) {
+			delete(s.Omni.cache, u)
+		}
+	}
+	for _, l := range s.Omni.Links {
+		if l.Lookup.Type == "artist" {
+			if !moved(l) {
+				continue
+			}
+		} else {
+			if !l.lookingUp {
+				continue
+			}
+			if parsed, err := ampapi.ParseURL(l.URL, ""); err != nil || parsed.Type != ampapi.TypeArtist {
+				continue
+			}
+		}
+		s.restartLink(l)
+	}
+}
+
+// ArtistLinkStorefront follows the server's actual catalog read. Only
+// older lookups need a best effort fallback using the account list, whose
+// first served region is the default regardless of the search selection.
+func (s *Store) ArtistLinkStorefront(l *Link) string {
+	if l == nil {
+		return ""
+	}
+	if sf := cmp.Or(l.ArtistStorefront, l.Lookup.StorefrontRead); sf != "" {
+		return strings.ToLower(strings.TrimSpace(sf))
+	}
+	return artistRegionForLink(l, s.SearchRegions())
+}
+
+func artistRegionForLink(l *Link, regions []string) string {
+	sf := strings.ToLower(strings.TrimSpace(l.Lookup.Storefront))
+	if sf == "" {
+		sf = LinkStorefront(l.URL)
+	}
+	if len(regions) > 0 && !slices.Contains(regions, sf) {
+		return regions[0]
+	}
+	return sf
 }
 
 // ToggleLinkShelf toggles shelfID on the pasted artist link matching url.
@@ -632,7 +735,7 @@ func (s *Store) requeuePendingLinks() {
 	for _, l := range s.Omni.Links {
 		if l.State == LinkPending {
 			s.lookup(s.ctx, s.client, l)
-		} else if l.State == LinkReady && l.Lookup.Type == "artist" && l.Lookup.ID != "" && !l.shelvesLoaded && !l.shelvesLoading {
+		} else if l.State == LinkReady && l.Lookup.Type == "artist" && l.Lookup.ID != "" && !l.shelvesLoaded && !l.shelvesLoading && !l.shelvesFailed {
 			s.loadLinkArtistShelves(s.ctx, s.client, l)
 		}
 	}
@@ -644,7 +747,13 @@ func (s *Store) loadLinkArtistShelves(ctx context.Context, c *client.Client, l *
 	}
 	shelvesCtx, cancel := context.WithCancel(ctx)
 	epoch := s.dbEpoch
-	id, sf := l.Lookup.ID, l.Lookup.Storefront
+	id := l.Lookup.ID
+	sf := s.ArtistLinkStorefront(l)
+	l.ArtistStorefront = sf
+	l.shelvesFailed = false
+	l.artistLegacyNoSections = false
+	l.Err = ""
+	l.ErrCode = ""
 	l.shelvesGen++
 	gen := l.shelvesGen
 	l.shelvesLoading = true
@@ -765,10 +874,48 @@ func (s *Store) loadLinkArtistShelves(ctx context.Context, c *client.Client, l *
 			if detectedCap != artistMultiIncludeUnknown && s.artistMultiInclude == artistMultiIncludeUnknown {
 				s.artistMultiInclude = detectedCap
 			}
-			if err == nil && len(res.Sections) > 0 {
+			switch {
+			case err != nil:
+				l.shelvesLoaded = false
+				l.shelvesFailed = true
+				l.artistLegacyNoSections = false
+				l.Err = Reason(err)
+				if l.Err == "" {
+					l.Err = err.Error()
+				}
+				if l.Err == "" {
+					l.Err = locales.LinkCouldNotLookUp()
+				}
+				l.ErrCode = client.ErrorCode(err)
+				if s.Omni.cache[l.URL] == l {
+					delete(s.Omni.cache, l.URL)
+				}
+			case len(res.Sections) > 0:
 				l.InitArtistShelvesWithGroups(res.Sections, res.PrimaryTotal, res.PrimaryTrackCount, res.ReleaseGroups)
-				s.markDirty(DirtyOmni)
+				if resSF := strings.ToLower(strings.TrimSpace(res.Storefront)); resSF != "" {
+					l.ArtistStorefront = resSF
+				}
+				if slices.Contains(s.Omni.Links, l) {
+					s.Omni.cache[l.URL] = l
+				}
+			default:
+				l.ArtistSections = nil
+				l.ArtistReleaseGroups = nil
+				l.ArtistPrimaryTotal = 0
+				l.ArtistPrimaryTracks = 0
+				l.shelvesLoaded = true
+				l.shelvesFailed = false
+				l.artistLegacyNoSections = len(res.Albums.Items) > 0
+				l.Err = ""
+				l.ErrCode = ""
+				if resSF := strings.ToLower(strings.TrimSpace(res.Storefront)); resSF != "" {
+					l.ArtistStorefront = resSF
+				}
+				if slices.Contains(s.Omni.Links, l) {
+					s.Omni.cache[l.URL] = l
+				}
 			}
+			s.markDirty(DirtyOmni)
 		})
 	}()
 }
@@ -780,11 +927,12 @@ func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
 	// Manual retries and delayed lookups share the same in-flight entry.
 	lookupCtx, cancel := context.WithCancel(ctx)
 	epoch := s.dbEpoch
-	s.Omni.cache[l.URL] = l
+	url := l.URL
+	s.Omni.cache[url] = l
 	l.lookingUp = true
 	l.cancel = cancel
 	go func() {
-		res, err := c.Lookup(lookupCtx, l.URL)
+		res, err := c.Lookup(lookupCtx, url)
 		if lookupCtx.Err() != nil {
 			return
 		}
@@ -799,8 +947,12 @@ func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
 			switch {
 			case err == nil:
 				l.State, l.Lookup, l.Err, l.ErrCode = LinkReady, res, "", ""
-				if res.Type == "artist" && res.ID != "" && !l.shelvesLoaded {
-					s.loadLinkArtistShelves(ctx, c, l)
+				l.shelvesFailed = false
+				l.artistLegacyNoSections = false
+				if res.Type == "artist" && res.ID != "" {
+					if !l.shelvesLoaded {
+						s.loadLinkArtistShelves(ctx, c, l)
+					}
 				}
 			case client.ErrorCode(err) == "invalid_request":
 				l.State, l.Err, l.ErrCode = LinkUnsupported, Reason(err), "invalid_request"
@@ -916,15 +1068,15 @@ func (s *Store) Held(l *Link) bool {
 }
 
 // Startable returns the links a submit would start: previewed, supported,
-// not already running, not already downloaded, and (for artist links with
-// loaded shelves) with at least one shelf selected.
+// not already running, not already downloaded, and (for artist links) with
+// shelves loaded and at least one shelf selected.
 func (s *Store) Startable() []*Link {
 	var out []*Link
 	for _, l := range s.Omni.Links {
 		if l.State != LinkReady || s.RunningID(l) != "" || s.Held(l) {
 			continue
 		}
-		if l.Lookup.Type == "artist" && len(l.ArtistSections) > 0 && l.ArtistInclude() == "" {
+		if l.Lookup.Type == "artist" && (s.AccountChanging() || l.ArtistInclude() == "") {
 			continue
 		}
 		out = append(out, l)
@@ -960,39 +1112,6 @@ type artistIdentity struct {
 	id         string
 }
 
-var artistURLIdentityPattern = regexp.MustCompile(`(?i)music\.apple\.com/([a-z]{2})/artist/(?:[^/?#]+/)?([^/?#]+)`)
-
-func artistLinkIdentity(l *Link) (artistIdentity, bool) {
-	if l == nil || l.Lookup.Type != "artist" {
-		return artistIdentity{}, false
-	}
-	sf := strings.ToLower(strings.TrimSpace(l.Lookup.Storefront))
-	id := strings.TrimSpace(l.Lookup.ID)
-	if sf == "" || id == "" {
-		if m := artistURLIdentityPattern.FindStringSubmatch(l.URL); m != nil {
-			if sf == "" {
-				sf = strings.ToLower(m[1])
-			}
-			if id == "" {
-				id = m[2]
-			}
-		} else if strings.HasPrefix(l.URL, "artist|") {
-			if parts := strings.Split(l.URL, "|"); len(parts) >= 3 {
-				if sf == "" {
-					sf = strings.ToLower(strings.TrimSpace(parts[1]))
-				}
-				if id == "" {
-					id = strings.TrimSpace(parts[2])
-				}
-			}
-		}
-	}
-	if id == "" {
-		return artistIdentity{}, false
-	}
-	return artistIdentity{storefront: sf, id: id}, true
-}
-
 const errCodeUnsupportedMultiShelf = "unsupported_multi_shelf"
 
 func legacyMultiShelfRefusal(u string) domain.SubmitResult {
@@ -1006,10 +1125,7 @@ func legacyMultiShelfRefusal(u string) domain.SubmitResult {
 	}
 }
 
-func groupStartableLinks(links []*Link, legacySingleInclude bool) (groups []omniSubmitGroup, refused []domain.SubmitResult) {
-	if len(links) == 0 {
-		return nil, nil
-	}
+func (s *Store) groupStartableLinks(links []*Link) (groups []omniSubmitGroup, refused []domain.SubmitResult) {
 	type mergedArtist struct {
 		identity artistIdentity
 		repURL   string
@@ -1018,64 +1134,54 @@ func groupStartableLinks(links []*Link, legacySingleInclude bool) (groups []omni
 	}
 	var nonArtists []string
 	var artistList []*mergedArtist
-	artistByKey := map[string]*mergedArtist{}
+	artistByKey := map[artistIdentity]*mergedArtist{}
+	// Some servers support comma includes but still merge pending artists
+	// by ID alone. Never deduplicate across link regions on a client guess.
+	type artistRegions struct {
+		first, other string
+		unconfirmed  bool
+	}
+	regions := map[string]artistRegions{}
 	for _, l := range links {
 		if l.Lookup.Type != "artist" {
 			nonArtists = append(nonArtists, l.URL)
 			continue
 		}
 		inc := l.ArtistInclude()
-		if inc == "" {
-			inc = domain.ArtistIncludeAll
+		id := l.Lookup.ID
+		sf := strings.ToLower(cmp.Or(l.Lookup.StorefrontRead, l.Lookup.Storefront, l.ArtistStorefront))
+		r := regions[id]
+		r.unconfirmed = r.unconfirmed || l.Lookup.StorefrontRead == ""
+		if r.first == "" {
+			r.first = sf
+		} else if r.first != sf {
+			r.other = sf
 		}
-		ident, hasIdent := artistLinkIdentity(l)
-		key := "url:" + canonicalLinkMatch(strings.TrimSpace(l.URL))
-		if hasIdent {
-			key = ident.storefront + ":" + ident.id
-		}
+		regions[id] = r
+		key := artistIdentity{storefront: sf, id: id}
 		if cur, ok := artistByKey[key]; ok {
 			cur.urls = append(cur.urls, l.URL)
 			cur.include = domain.UnionArtistInclude(cur.include, inc)
 			continue
 		}
-		entry := &mergedArtist{
-			identity: ident,
-			repURL:   l.URL,
-			urls:     []string{l.URL},
-			include:  inc,
-		}
+		entry := &mergedArtist{identity: key, repURL: l.URL, urls: []string{l.URL}, include: inc}
 		artistByKey[key] = entry
 		artistList = append(artistList, entry)
-	}
-	// On legacy backends, pending_adds has UNIQUE(kind, catalog_id) without
-	// storefront; if two storefront variants of the same artist ID select
-	// different shelves whose union requires commas, refuse all of them
-	// together so no two colliding single-shelf POSTs are sent.
-	legacyConflictID := map[string]bool{}
-	if legacySingleInclude {
-		includeByID := map[string]string{}
-		for _, a := range artistList {
-			if a.identity.id == "" {
-				continue
-			}
-			if prev, ok := includeByID[a.identity.id]; ok {
-				combined := domain.UnionArtistInclude(prev, a.include)
-				includeByID[a.identity.id] = combined
-				if strings.Contains(combined, ",") {
-					legacyConflictID[a.identity.id] = true
-				}
-			} else {
-				includeByID[a.identity.id] = a.include
-			}
-		}
 	}
 	var artistOrder []string
 	byInclude := map[string][]*mergedArtist{}
 	for _, a := range artistList {
-		if legacySingleInclude && (strings.Contains(a.include, ",") || legacyConflictID[a.identity.id]) {
-			// Legacy backends do not support comma-separated artist includes and
-			// degrade consecutive single-shelf pending merges to "all"/"singles".
-			// Refuse cleanly without issuing colliding split POSTs.
+		if r := regions[a.identity.id]; r.unconfirmed && r.other != "" {
+			msg := fmt.Sprintf("%s %s / %s · %s", locales.HomeRegionLabel(), strings.ToUpper(r.first), strings.ToUpper(r.other), locales.LinkNotSupported())
+			for _, u := range a.urls {
+				refused = append(refused, domain.SubmitResult{
+					URL: u, Status: domain.SubmitInvalid,
+					Error: &domain.SubmitError{Code: domain.SubmitCodePendingStorefrontConflict, Message: msg},
+				})
+			}
+			continue
+		}
+		if s.artistMultiInclude == artistMultiIncludeLegacy && strings.Contains(a.include, ",") {
 			for _, u := range a.urls {
 				refused = append(refused, legacyMultiShelfRefusal(u))
 			}
@@ -1166,7 +1272,7 @@ func (s *Store) Submit() {
 	if len(links) == 0 || s.client == nil || s.ctx == nil || s.Omni.Submitting {
 		return
 	}
-	groups, refused := groupStartableLinks(links, s.artistMultiInclude == artistMultiIncludeLegacy)
+	groups, refused := s.groupStartableLinks(links)
 	o := &s.Omni
 	submittedText := o.Text
 	finish := func(res domain.BatchSubmitResponse, taken map[string]bool, err error, detectedLegacy bool) {
