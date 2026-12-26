@@ -378,7 +378,7 @@ func (t trackTarget) earlySkipPathForCodec(cfg config.Config, initial applemusic
 	if t.placement == nil || t.extra {
 		return "", false
 	}
-	if fileNamesQuality(pathPattern(cfg, t.collectionType)) {
+	if pathNamesQuality(pathPattern(cfg, t.collectionType)) {
 		return "", false
 	}
 	if prefCodec == "" && len(cfg.Download.QualityPriority) > 0 {

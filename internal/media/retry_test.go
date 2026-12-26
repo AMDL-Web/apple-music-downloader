@@ -497,21 +497,35 @@ func (*readOnlyOutputBackend) checkOutputDir(dir string) error {
 func TestOutputPreflightAllowsAdoptionWithoutWriteAccess(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
+		kind              applemusic.URLType
 		name, pattern     string
 		exists, overwrite bool
 	}{
-		{"codec", "{SongName} [{Codec}]", true, false},
-		{"quality", "{SongName} [{Quality}]", true, false},
-		{"missing", "{SongName} [{Quality}]", false, false},
-		{"overwrite", "{SongName} [{Codec}]", true, true},
+		{applemusic.TypeAlbum, "codec", "{AlbumName}/{SongNumber}. {SongName} [{Codec}]", true, false},
+		{applemusic.TypeAlbum, "quality", "{AlbumName}/{SongNumber}. {SongName} [{Codec} {Quality}]", true, false},
+		{applemusic.TypePlaylist, "playlist directory", "{Quality}/{SongName}", true, false},
+		{applemusic.TypeStation, "station directory", "{Quality}/{SongName}", true, false},
+		{applemusic.TypePlaylist, "missing", "{Quality}/{SongName}", false, false},
+		{applemusic.TypeAlbum, "overwrite", "{AlbumName}/{SongNumber}. {SongName} [{Codec}]", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := simulateConfig(t)
-			cfg.Download.LibraryPathFormat = "{AlbumName}/" + tc.pattern
+			switch tc.kind {
+			case applemusic.TypePlaylist:
+				cfg.Download.PlaylistPathFormat = tc.pattern
+			case applemusic.TypeStation:
+				cfg.Download.StationPathFormat = tc.pattern
+			default:
+				cfg.Download.LibraryPathFormat = tc.pattern
+			}
 			cfg.Download.OverwriteExisting = tc.overwrite
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
 			d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
 			run := newOutputRun(d, newStoreReporter(), false)
+			run.target.collectionType = tc.kind
 			run.song = applemusic.Song{ID: "song", Name: "Song", AlbumName: "Album"}
 			backend := &readOnlyOutputBackend{preflightCheckBackend{mediaBackend: run.media}}
 			run.media = backend

@@ -241,7 +241,7 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 	// device manifest (/m3u8) or HLS playlists.
 	canAdopt := !r.target.replace && !d.cfg.Download.OverwriteExisting
 	earlyAdopt := canAdopt && (r.target.fixedPath != "" ||
-		(!r.target.extra && !fileNamesQuality(pathPattern(d.cfg, r.target.collectionType))))
+		(!r.target.extra && !pathNamesQuality(pathPattern(d.cfg, r.target.collectionType))))
 	if earlyAdopt {
 		prePath := r.target.outputPath(d.cfg, r.song, attempt.codec, "")
 		if _, exists := r.media.statOutput(prePath); exists {

@@ -75,8 +75,12 @@ func qualitySuffixedPathWithExt(mainPath, codec, label, ext string) string {
 // {Codec} or {Quality}; every quality is then named by the template, and no
 // suffix is added.
 func fileNamesQuality(pattern string) bool {
-	segments := strings.Split(pattern, "/")
-	return pathformat.References(segments[len(segments)-1], "Codec", "Quality")
+	return pathNamesQuality(pattern[strings.LastIndexByte(pattern, '/')+1:])
+}
+
+// A playlist or station can also use stream-specific fields in a directory.
+func pathNamesQuality(pattern string) bool {
+	return pathformat.References(pattern, "Codec", "Quality")
 }
 
 // outputPath expands the task type's path template into the final audio path
