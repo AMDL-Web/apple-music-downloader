@@ -208,9 +208,47 @@ func populateWallpaperStats(ent *wallpaperEntry) {
 	ent.hasStats = true
 }
 
+// opaqueColor returns c with A=255 (unlike style.Color.Alpha(1), which scales
+// existing alpha and leaves translucent colors translucent).
+func opaqueColor(c style.Color) style.Color {
+	c.A = 255
+	return c
+}
+
+// compositeOver blends an alpha-bearing overlay color over opaque bg.
+func compositeOver(bg, overlay style.Color) style.Color {
+	bg = opaqueColor(bg)
+	if overlay.A == 0 {
+		return bg
+	}
+	if overlay.A == 255 {
+		return overlay
+	}
+	return bg.Mix(opaqueColor(overlay), float32(overlay.A)/255)
+}
+
+// contrastChecksPass reports whether every (fg, overlay) pair that already
+// meets minRatio on refBg also meets minRatio on candidateBg.
+func contrastChecksPass(candidateBg, refBg style.Color, minRatio float64, pairs [][2]style.Color) bool {
+	for _, p := range pairs {
+		fg, overlay := p[0], p[1]
+		if fg.A == 0 {
+			continue
+		}
+		if Contrast(opaqueColor(fg), compositeOver(refBg, overlay)) < minRatio {
+			continue
+		}
+		if Contrast(opaqueColor(fg), compositeOver(candidateBg, overlay)) < minRatio {
+			return false
+		}
+	}
+	return true
+}
+
 // adaptiveAlbumVeilDim raises the veil opacity on automatic Album Glass cover
 // art when a strongly opposing cover (e.g. pitch-black cover on Light mode, or
-// pure-white cover on Dark mode) would drop Muted text below 4.5:1.
+// bright pink / pure-white cover on Dark mode) would drop primary/muted text,
+// wash cards, or semantic status badges below WCAG 4.5:1.
 func adaptiveAlbumVeilDim(baseDim float32, ent *wallpaperEntry, rk *Tokens) float32 {
 	if ent == nil || !ent.hasStats || rk == nil {
 		return baseDim
@@ -219,24 +257,114 @@ func adaptiveAlbumVeilDim(baseDim float32, ent *wallpaperEntry, rk *Tokens) floa
 	if rk.Dark {
 		worst = ent.brightColor
 	}
-	targetText := rk.Muted
-	if Contrast(targetText, rk.Ground) < 4.5 {
-		targetText = rk.Fg
+	if worst.A == 0 {
+		worst = ent.avgColor
 	}
-	comp := worst.Mix(rk.Ground.Alpha(1), baseDim)
-	if Contrast(targetText, comp) >= 4.5 {
+	ground := opaqueColor(rk.Ground)
+	pairs := [][2]style.Color{
+		{rk.Fg, {}},
+		{rk.Muted, {}},
+		{rk.Muted, rk.Wash},
+		{rk.OK, rk.OKSoft},
+		{rk.Warn, rk.WarnSoft},
+		{rk.Bad, rk.BadSoft},
+		{rk.Accent, rk.AccentSoft},
+	}
+	okAt := func(dim float32) bool {
+		comp := worst.Mix(ground, dim)
+		return contrastChecksPass(comp, ground, 4.5, pairs)
+	}
+	if okAt(baseDim) {
 		return baseDim
 	}
 	lo, hi := baseDim, float32(0.92)
 	for range 12 {
 		mid := (lo + hi) / 2
-		if Contrast(targetText, worst.Mix(rk.Ground.Alpha(1), mid)) >= 4.5 {
+		if okAt(mid) {
 			hi = mid
 		} else {
 			lo = mid
 		}
 	}
 	return hi
+}
+
+// adaptiveSidebarGlassOpacity preserves the airy frosted-glass sidebar fill
+// whenever contrast holds (including Dark/Light Album Glass across all covers)
+// and only lifts opacity under extreme opposing low-dim wallpapers (such as
+// pure white at 15% dim in Dark mode) so sidebar navigation, selected pills,
+// mini-player, and server status cards stay >= 4.5:1.
+func adaptiveSidebarGlassOpacity(baseOp float32, ent *wallpaperEntry, dim float32, rk *Tokens) float32 {
+	if ent == nil || !ent.hasStats || rk == nil || baseOp >= 0.995 {
+		return baseOp
+	}
+	worst := ent.darkColor
+	if rk.Dark {
+		worst = ent.brightColor
+	}
+	if worst.A == 0 {
+		worst = ent.avgColor
+	}
+	under := worst.Mix(opaqueColor(rk.Ground), dim)
+	sbOpaque := opaqueColor(rk.SidebarBg)
+	pairs := [][2]style.Color{
+		{rk.Fg, {}},
+		{rk.Muted, {}},
+		{rk.Fg, rk.Track},
+		{rk.Muted, rk.Track},
+		{rk.Fg, rk.Wash},
+		{rk.Muted, rk.Wash},
+		{rk.Warn, rk.Wash},
+		{rk.Bad, rk.Wash},
+		{rk.OK, rk.OKSoft},
+		{rk.Warn, rk.WarnSoft},
+		{rk.Bad, rk.BadSoft},
+	}
+	okAt := func(op float32) bool {
+		comp := under.Mix(sbOpaque, op)
+		return contrastChecksPass(comp, sbOpaque, 4.5, pairs)
+	}
+	if okAt(baseOp) {
+		return baseOp
+	}
+	lo, hi := baseOp, float32(0.90)
+	for range 12 {
+		mid := (lo + hi) / 2
+		if okAt(mid) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return hi
+}
+
+// effectiveSidebarBg resolves the sidebar's frosted-glass background color over
+// an active wallpaper, keeping adaptiveInk.SidebarBg untouched when contrast
+// already passes and lifting opacity smoothly only on extreme opposing walls.
+func (a *App) effectiveSidebarBg(c *ui.Context, th *themes.Theme, dark bool) style.Color {
+	_ = a.sig.revWallpaper.Get()
+	if !ThemeHasWallpaperFor(th, dark) {
+		return adaptiveInk.SidebarBg
+	}
+	var osAccent style.Color
+	if c != nil {
+		osAccent = ui.Untrack(func() style.Color { return c.Preferences().Accent })
+	}
+	tok := CompileTokens(th, dark, osAccent)
+	if tok.SidebarBg.A == 255 {
+		return adaptiveInk.SidebarBg
+	}
+	stats, dim := a.wallpaperActiveEntryAndDim(th, dark, &tok)
+	if !stats.hasStats {
+		return adaptiveInk.SidebarBg
+	}
+	baseOp := float32(tok.SidebarBg.A) / 255
+	effOp := adaptiveSidebarGlassOpacity(baseOp, &stats, dim, &tok)
+	if effOp <= baseOp+0.005 {
+		return adaptiveInk.SidebarBg
+	}
+	return opaqueColor(tok.SidebarBg).Alpha(effOp)
 }
 
 // isValidWallpaperURL reports whether raw is a supported wallpaper URL:
@@ -1396,7 +1524,15 @@ func (a *App) wallpaperCanvasContrast(th *themes.Theme, dark bool, osAccent styl
 }
 
 // currentWallpaperCoverTpl picks the best album cover template for "album" wallpaper mode.
+// Active playback (playing or paused) always takes priority so switching tabs
+// stays anchored to what is playing; when nothing is playing, it falls back
+// cleanly to the focused screen context and then to active/recent download jobs.
 func (a *App) currentWallpaperCoverTpl() string {
+	if p := a.Player; p != nil && p.active() {
+		if cur := p.Current(); cur.Cover != "" {
+			return cur.Cover
+		}
+	}
 	if a.Store == nil {
 		return ""
 	}
@@ -1413,11 +1549,6 @@ func (a *App) currentWallpaperCoverTpl() string {
 		if j := a.Store.Detail(); j != nil && j.ArtworkURL != "" {
 			return j.ArtworkURL
 		}
-	case ScreenQueue:
-		_ = a.sig.revJobStatus.Get()
-		if j := a.heroJob(); j != nil && j.ArtworkURL != "" {
-			return j.ArtworkURL
-		}
 	case ScreenRecognize:
 		_ = a.sig.revRecognize.Get()
 		if r := a.Store.Recognize.Result; r != nil && r.Song != nil && r.Song.ArtworkURL != "" {
@@ -1427,7 +1558,6 @@ func (a *App) currentWallpaperCoverTpl() string {
 		_ = a.sig.revSearch.Get()
 		_ = a.sig.revArtist.Get()
 		_ = a.sig.revOmni.Get()
-		_ = a.sig.revJobStatus.Get()
 		if a.Store.Search.Artist.ID != "" {
 			if a.Store.Search.Artist.Artist.ArtworkURL != "" {
 				return a.Store.Search.Artist.Artist.ArtworkURL
@@ -1448,18 +1578,14 @@ func (a *App) currentWallpaperCoverTpl() string {
 				return h.ArtworkURL
 			}
 		}
-		if j := a.heroJob(); j != nil && j.ArtworkURL != "" {
+	}
+	_ = a.sig.revJobStatus.Get()
+	if j := a.heroJob(); j != nil && j.ArtworkURL != "" {
+		return j.ArtworkURL
+	}
+	for _, j := range a.Store.Jobs {
+		if j != nil && j.ArtworkURL != "" {
 			return j.ArtworkURL
-		}
-	default:
-		_ = a.sig.revJobStatus.Get()
-		if j := a.heroJob(); j != nil && j.ArtworkURL != "" {
-			return j.ArtworkURL
-		}
-		for _, j := range a.Store.Jobs {
-			if j != nil && j.ArtworkURL != "" {
-				return j.ArtworkURL
-			}
 		}
 	}
 	return ""
@@ -1520,7 +1646,216 @@ func (a *App) wallpaperLayer() {
 			_ = a.sig.revThemeDraft.Get()
 			return ThemeBackgroundBlurFor(a.activeThemeDef(), a.isDark(c))
 		})
-		currEntSig := ui.NewSignal[*wallpaperEntry](nil)
+		var (
+			alive          = true
+			heldRel        func()
+			prevHeldRel    func()
+			heldSig        *ui.Signal[ui.ImageSource]
+			currID         wallID
+			prevID         wallID
+			lastTarget     wallTarget
+			clearWallpaper func()
+		)
+		type pendingCover struct {
+			id      wallID
+			img     ui.ImageSource
+			ent     *wallpaperEntry
+			initial bool
+		}
+		pending := ui.NewSignal[*pendingCover](nil)
+		blurRev := ui.NewSignal(uint64(0))
+		blurDone := func() {
+			c.Post(func() {
+				if !alive {
+					return
+				}
+				bumpSignal(blurRev)
+			})
+		}
+		present := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
+			if !alive {
+				return
+			}
+			pending.Set(&pendingCover{id, img, ent, initial})
+		}
+
+		// Seed initial wallpaper state before creating signals so frame 1 paints
+		// with zero flash, zero component-body signal writes, and all memos/closures
+		// capture one stable set of signal pointers.
+		initTarget := ui.Untrack(targetMemo.Get)
+		initBlur := ui.Untrack(blurMemo.Get)
+		var (
+			initHeld *ui.Signal[ui.ImageSource]
+			initImg  ui.ImageSource
+			initEnt  *wallpaperEntry
+		)
+		seedInitialWallpaper := func() {
+			lastTarget = initTarget
+			id := wallID{mode: initTarget.mode, key: initTarget.key}
+			switch initTarget.mode {
+			case "image":
+				if initTarget.url == "" {
+					return
+				}
+				if !isValidWallpaperURL(initTarget.url) {
+					badURL := initTarget.url
+					c.Post(func() {
+						if alive {
+							a.setWallpaperErr(badURL, locales.SettingsThemeInvalidURL())
+						}
+					})
+					return
+				}
+				var fetchFn func(context.Context, string) ([]byte, error)
+				if a.Store != nil && a.Store.Client() != nil && strings.HasPrefix(initTarget.url, a.Store.Client().Base()) {
+					cl := a.Store.Client()
+					fetchFn = cl.FetchThemeAssetBytes
+				}
+				u := initTarget.url
+				ent, cachedErr := a.wallpapers.getEntry(u, fetchFn, u, initBlur <= 0, func() {
+					c.Post(func() {
+						if !alive {
+							return
+						}
+						cur := ui.Untrack(targetMemo.Get)
+						if cur.mode == "image" && cur.url == u {
+							ready, errText := a.wallpapers.getCached(u)
+							if a.wallpapers.hasImage(ready) {
+								if a.wallpapers.entryFullErr(ready) != "" && blurMemo.Peek() <= 0 && a.wallpapers.entryBitmap(ready) == nil {
+									a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
+								} else {
+									a.setWallpaperErr("", "")
+								}
+								bumpSignal(blurRev)
+								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+							} else if errText != "" {
+								if clearWallpaper != nil {
+									clearWallpaper()
+								}
+								a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
+							}
+						}
+						bumpSignal(a.sig.revWallpaper)
+					})
+				})
+				if a.wallpapers.hasImage(ent) {
+					img := a.wallpapers.entryImage(ent)
+					if a.wallpapers.entryFullErr(ent) != "" && initBlur <= 0 && img == nil {
+						c.Post(func() {
+							if alive {
+								a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
+							}
+						})
+					}
+					if a.wallpapers.hasSmall(ent) && (initBlur > 0 || img == nil) {
+						if a.wallpapers.requestBlur(ent, initBlur, blurDone) == nil {
+							c.Post(func() {
+								if alive {
+									present(id, img, ent, true)
+								}
+							})
+							return
+						}
+					}
+					currID = id
+					initImg = img
+					initEnt = ent
+				} else if cachedErr != "" {
+					c.Post(func() {
+						if alive {
+							a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
+						}
+					})
+				}
+			case "album":
+				if initTarget.url == "" {
+					return
+				}
+				cacheKey := "album:" + initTarget.key
+				tpl := initTarget.url
+				artCache := a.Art
+				onAlbumReady := func() {
+					c.Post(func() {
+						if !alive {
+							return
+						}
+						cur := ui.Untrack(targetMemo.Get)
+						if cur.mode == "album" && cur.key == initTarget.key {
+							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, false, nil); a.wallpapers.hasImage(ready) {
+								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+								if a.wallpapers.entryStats(ready).hasStats {
+									bumpSignal(a.sig.revWallpaper)
+								}
+							}
+						}
+					})
+				}
+				var ent *wallpaperEntry
+				decodedFromRaw := false
+				if artCache != nil {
+					if raw, ok := artCache.PeekBytes(tpl); ok {
+						ent = a.wallpapers.getEntryFromBytes(cacheKey, raw, false, onAlbumReady)
+						decodedFromRaw = true
+					}
+				}
+				if !decodedFromRaw {
+					var albumFetch func(context.Context, string) ([]byte, error)
+					if artCache != nil {
+						albumFetch = func(ctx context.Context, _ string) ([]byte, error) {
+							return artCache.FetchBytes(ctx, tpl, 256)
+						}
+					}
+					ent, _ = a.wallpapers.getEntry(cacheKey, albumFetch, tpl, false, onAlbumReady)
+				}
+				var sharp ui.ImageSource
+				if initBlur <= 0 {
+					sig, rel := a.holdArt(initTarget.url, 600)
+					heldSig, heldRel = sig, rel
+					initHeld = sig
+					if sig != nil {
+						sharp = sig.Peek()
+					}
+					if sharp == nil {
+						for _, px := range []int{1200, 768, 512, 256, 128, 64} {
+							if src := a.peekArt(initTarget.url, px); src != nil {
+								sharp = src
+								break
+							}
+						}
+					}
+				}
+				if a.wallpapers.hasImage(ent) {
+					if sharp == nil {
+						sharp = a.wallpapers.entryImage(ent)
+					}
+					if a.wallpapers.hasSmall(ent) && (initBlur > 0 || sharp == nil) {
+						if a.wallpapers.requestBlur(ent, initBlur, blurDone) == nil {
+							c.Post(func() {
+								if alive {
+									present(id, sharp, ent, true)
+								}
+							})
+							return
+						}
+					}
+					currID = id
+					initImg = sharp
+					initEnt = ent
+				} else if sharp != nil && initBlur <= 0 {
+					currID = id
+					initImg = sharp
+				}
+			}
+		}
+		seedInitialWallpaper()
+
+		heldSigRef := ui.NewSignal(initHeld)
+		currImgSig := ui.NewSignal(initImg)
+		currEntSig := ui.NewSignal(initEnt)
+		prevImgSig := ui.NewSignal[ui.ImageSource](nil)
+		prevEntSig := ui.NewSignal[*wallpaperEntry](nil)
+		fadeAnim := ui.NewAnimated(1, wallpaperCrossfade)
+
 		veilMemo := ui.NewMemo(func() style.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
@@ -1529,26 +1864,15 @@ func (a *App) wallpaperLayer() {
 			rk := a.rawTokens(c)
 			dim := ThemeBackgroundDim(th, dark)
 			if bg := th.BackgroundFor(dark); bg != nil && bg.Mode == "album" {
-				stats := a.wallpapers.entryStats(currEntSig.Get())
+				ent := currEntSig.Get()
+				if ent == nil {
+					ent = prevEntSig.Get()
+				}
+				stats := a.wallpapers.entryStats(ent)
 				dim = adaptiveAlbumVeilDim(dim, &stats, rk)
 			}
 			return rk.Ground.Alpha(dim)
 		})
-
-		var (
-			alive       = true
-			heldRel     func()
-			prevHeldRel func()
-			heldSig     *ui.Signal[ui.ImageSource]
-			currID      wallID
-			prevID      wallID
-			lastTarget  wallTarget
-		)
-		heldSigRef := ui.NewSignal[*ui.Signal[ui.ImageSource]](nil)
-		currImgSig := ui.NewSignal[ui.ImageSource](nil)
-		prevImgSig := ui.NewSignal[ui.ImageSource](nil)
-		prevEntSig := ui.NewSignal[*wallpaperEntry](nil)
-		fadeAnim := ui.NewAnimated(1, wallpaperCrossfade)
 
 		releasePrevHold := func() {
 			if prevHeldRel != nil {
@@ -1598,6 +1922,20 @@ func (a *App) wallpaperLayer() {
 			oldID := currID
 			instant := !a.PageMotion || ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 			if initial || (oldImg == nil && oldEnt == nil) {
+				p := fadeAnim.Peek()
+				if !initial && !instant && id == prevID && (prevImgSig.Peek() != nil || prevEntSig.Peek() != nil) && p > 0 && p < 1 {
+					// Reverse smoothly when returning to the outgoing cover mid-fade-out.
+					currID = id
+					currImgSig.Set(img)
+					currEntSig.Set(ent)
+					prevID = wallID{}
+					prevImgSig.Set(nil)
+					prevEntSig.Set(nil)
+					releasePrevHold()
+					fadeAnim.Jump(1 - p)
+					fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
+					return
+				}
 				currID = id
 				currImgSig.Set(img)
 				currEntSig.Set(ent)
@@ -1649,30 +1987,6 @@ func (a *App) wallpaperLayer() {
 			fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
 		}
 
-		// Hold the outgoing cover until the incoming thumbnail is ready,
-		// including on a reduced-motion switch. A later selection supersedes it.
-		type pendingCover struct {
-			id      wallID
-			img     ui.ImageSource
-			ent     *wallpaperEntry
-			initial bool
-		}
-		pending := ui.NewSignal[*pendingCover](nil)
-		blurRev := ui.NewSignal(uint64(0))
-		blurDone := func() {
-			c.Post(func() {
-				if !alive {
-					return
-				}
-				bumpSignal(blurRev)
-			})
-		}
-		present := func(id wallID, img ui.ImageSource, ent *wallpaperEntry, initial bool) {
-			if !alive {
-				return
-			}
-			pending.Set(&pendingCover{id, img, ent, initial})
-		}
 		type readyKey struct {
 			req    *pendingCover
 			target wallTarget
@@ -1715,7 +2029,8 @@ func (a *App) wallpaperLayer() {
 			}
 		})
 
-		clearWallpaper := func() {
+		clearWallpaper = func() {
+			pending.Set(nil)
 			releasePrevHold()
 			currID, prevID = wallID{}, wallID{}
 			currImgSig.Set(nil)
@@ -1723,6 +2038,33 @@ func (a *App) wallpaperLayer() {
 			currEntSig.Set(nil)
 			prevEntSig.Set(nil)
 			fadeAnim.Jump(1)
+		}
+
+		fadeOutWallpaper := func() {
+			pending.Set(nil)
+			oldImg := currImgSig.Peek()
+			oldEnt := currEntSig.Peek()
+			oldID := currID
+			if oldImg == nil && oldEnt == nil {
+				releaseActiveHold(false)
+				clearWallpaper()
+				return
+			}
+			instant := !a.PageMotion || ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
+			if instant {
+				releaseActiveHold(false)
+				clearWallpaper()
+				return
+			}
+			releaseActiveHold(true)
+			prevID = oldID
+			prevImgSig.Set(oldImg)
+			prevEntSig.Set(oldEnt)
+			currID = wallID{}
+			currImgSig.Set(nil)
+			currEntSig.Set(nil)
+			fadeAnim.Jump(0)
+			fadeAnim.Animate(1, a.tune.slowed(wallpaperCrossfade))
 		}
 
 		syncTarget := func(t wallTarget, force, initial bool) {
@@ -1798,7 +2140,11 @@ func (a *App) wallpaperLayer() {
 				}
 			case "album":
 				if t.url == "" {
-					releaseActiveHold(false)
+					hadWallpaper := currImgSig.Peek() != nil || currEntSig.Peek() != nil || prevImgSig.Peek() != nil || prevEntSig.Peek() != nil
+					fadeOutWallpaper()
+					if hadWallpaper {
+						bumpSignal(a.sig.revWallpaper)
+					}
 					return
 				}
 				releaseActiveHold(true)
@@ -1871,179 +2217,10 @@ func (a *App) wallpaperLayer() {
 				}
 			default:
 				releaseActiveHold(false)
-				releasePrevHold()
-				currID, prevID = wallID{}, wallID{}
-				currImgSig.Set(nil)
-				prevImgSig.Set(nil)
-				currEntSig.Set(nil)
-				prevEntSig.Set(nil)
-				fadeAnim.Jump(1)
+				clearWallpaper()
 			}
 		}
 
-		// Seed initial wallpaper state without mutating signals inside the
-		// component body: when an image or cover is already cached in memory,
-		// initialize the signals directly so frame 1 paints with zero flash,
-		// and defer any pending blur/async trigger out of the render pass.
-		initTarget := ui.Untrack(targetMemo.Get)
-		initBlur := ui.Untrack(blurMemo.Get)
-		seedInitialWallpaper := func() {
-			lastTarget = initTarget
-			id := wallID{mode: initTarget.mode, key: initTarget.key}
-			switch initTarget.mode {
-			case "image":
-				if initTarget.url == "" {
-					return
-				}
-				if !isValidWallpaperURL(initTarget.url) {
-					badURL := initTarget.url
-					c.Post(func() {
-						if alive {
-							a.setWallpaperErr(badURL, locales.SettingsThemeInvalidURL())
-						}
-					})
-					return
-				}
-				var fetchFn func(context.Context, string) ([]byte, error)
-				if a.Store != nil && a.Store.Client() != nil && strings.HasPrefix(initTarget.url, a.Store.Client().Base()) {
-					cl := a.Store.Client()
-					fetchFn = cl.FetchThemeAssetBytes
-				}
-				u := initTarget.url
-				ent, cachedErr := a.wallpapers.getEntry(u, fetchFn, u, initBlur <= 0, func() {
-					c.Post(func() {
-						if !alive {
-							return
-						}
-						cur := ui.Untrack(targetMemo.Get)
-						if cur.mode == "image" && cur.url == u {
-							ready, errText := a.wallpapers.getCached(u)
-							if a.wallpapers.hasImage(ready) {
-								if a.wallpapers.entryFullErr(ready) != "" && blurMemo.Peek() <= 0 && a.wallpapers.entryBitmap(ready) == nil {
-									a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
-								} else {
-									a.setWallpaperErr("", "")
-								}
-								bumpSignal(blurRev)
-								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
-							} else if errText != "" {
-								clearWallpaper()
-								a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
-							}
-						}
-						bumpSignal(a.sig.revWallpaper)
-					})
-				})
-				if a.wallpapers.hasImage(ent) {
-					img := a.wallpapers.entryImage(ent)
-					if a.wallpapers.entryFullErr(ent) != "" && initBlur <= 0 && img == nil {
-						c.Post(func() {
-							if alive {
-								a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
-							}
-						})
-					}
-					if a.wallpapers.hasSmall(ent) && (initBlur > 0 || img == nil) {
-						if a.wallpapers.requestBlur(ent, initBlur, blurDone) == nil {
-							c.Post(func() {
-								if alive {
-									present(id, img, ent, true)
-								}
-							})
-							return
-						}
-					}
-					currID = id
-					currImgSig = ui.NewSignal(img)
-					currEntSig = ui.NewSignal(ent)
-				} else if cachedErr != "" {
-					c.Post(func() {
-						if alive {
-							a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
-						}
-					})
-				}
-			case "album":
-				if initTarget.url == "" {
-					return
-				}
-				cacheKey := "album:" + initTarget.key
-				tpl := initTarget.url
-				artCache := a.Art
-				onAlbumReady := func() {
-					c.Post(func() {
-						if !alive {
-							return
-						}
-						cur := ui.Untrack(targetMemo.Get)
-						if cur.mode == "album" && cur.key == initTarget.key {
-							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, false, nil); a.wallpapers.hasImage(ready) {
-								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
-								if a.wallpapers.entryStats(ready).hasStats {
-									bumpSignal(a.sig.revWallpaper)
-								}
-							}
-						}
-					})
-				}
-				var ent *wallpaperEntry
-				decodedFromRaw := false
-				if artCache != nil {
-					if raw, ok := artCache.PeekBytes(tpl); ok {
-						ent = a.wallpapers.getEntryFromBytes(cacheKey, raw, false, onAlbumReady)
-						decodedFromRaw = true
-					}
-				}
-				if !decodedFromRaw {
-					var albumFetch func(context.Context, string) ([]byte, error)
-					if artCache != nil {
-						albumFetch = func(ctx context.Context, _ string) ([]byte, error) {
-							return artCache.FetchBytes(ctx, tpl, 256)
-						}
-					}
-					ent, _ = a.wallpapers.getEntry(cacheKey, albumFetch, tpl, false, onAlbumReady)
-				}
-				var sharp ui.ImageSource
-				if initBlur <= 0 {
-					sig, rel := a.holdArt(initTarget.url, 600)
-					heldSig, heldRel = sig, rel
-					heldSigRef = ui.NewSignal(sig)
-					if sig != nil {
-						sharp = sig.Peek()
-					}
-					if sharp == nil {
-						for _, px := range []int{1200, 768, 512, 256, 128, 64} {
-							if src := a.peekArt(initTarget.url, px); src != nil {
-								sharp = src
-								break
-							}
-						}
-					}
-				}
-				if a.wallpapers.hasImage(ent) {
-					if sharp == nil {
-						sharp = a.wallpapers.entryImage(ent)
-					}
-					if a.wallpapers.hasSmall(ent) && (initBlur > 0 || sharp == nil) {
-						if a.wallpapers.requestBlur(ent, initBlur, blurDone) == nil {
-							c.Post(func() {
-								if alive {
-									present(id, sharp, ent, true)
-								}
-							})
-							return
-						}
-					}
-					currID = id
-					currImgSig = ui.NewSignal(sharp)
-					currEntSig = ui.NewSignal(ent)
-				} else if sharp != nil && initBlur <= 0 {
-					currID = id
-					currImgSig = ui.NewSignal(sharp)
-				}
-			}
-		}
-		seedInitialWallpaper()
 		ui.Watch(func() struct {
 			t   wallTarget
 			rev uint64
@@ -2129,12 +2306,16 @@ func (a *App) wallpaperLayer() {
 
 		useBlur16 := ui.NewMemo(func() bool {
 			ent := currEntSig.Get()
-			if !a.wallpapers.hasSmall(ent) {
-				return false
+			if a.wallpapers.hasSmall(ent) {
+				// Stay on the 16-bit shader while blur > 0, or while full-res bmp
+				// finishes lazy decoding after dragging blur down to 0.
+				return blurMemo.Get() > 0 || currImgSig.Get() == nil
 			}
-			// Stay on the 16-bit shader while blur > 0, or while full-res bmp
-			// finishes lazy decoding after dragging blur down to 0.
-			return blurMemo.Get() > 0 || currImgSig.Get() == nil
+			// Keep fading out on the 16-bit shader when clearing back to Ground.
+			if prev := prevEntSig.Get(); a.wallpapers.hasSmall(prev) {
+				return blurMemo.Get() > 0 || prevImgSig.Get() == nil
+			}
+			return false
 		})
 
 		ui.Box().Key("wallpaper-layer").Style(
@@ -2148,6 +2329,12 @@ func (a *App) wallpaperLayer() {
 				ui.Image(prevImgSig).Fit(ui.Cover).Key("wallpaper-prev").Style(
 					style.Position(style.Absolute),
 					style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					style.Opacity(func() float32 {
+						if currImgSig.Get() == nil && prevImgSig.Get() != nil {
+							return 1 - fadeAnim.Get()
+						}
+						return 1
+					}),
 				)
 				ui.Image(currImgSig).Fit(ui.Cover).Key("wallpaper-curr").Style(
 					style.Position(style.Absolute),
@@ -2161,7 +2348,7 @@ func (a *App) wallpaperLayer() {
 				values := wallpaperDim.NewValues()
 				ui.Effect(func() {
 					tint := veilMemo.Get()
-					if tint.A == 0 || currImgSig.Get() == nil {
+					if tint.A == 0 || (currImgSig.Get() == nil && prevImgSig.Get() == nil) {
 						veil.Draw(nil)
 						return
 					}
@@ -2185,6 +2372,17 @@ func (a *App) wallpaperLayer() {
 				})
 				drawBlur16 := func(p *ui.Painter, r ui.Rect, values *shader.Values, currPair, prevPair *blur16Pair, veil style.Color, fade float32) {
 					if currPair == nil {
+						if prevPair == nil || fade >= 0.999 {
+							return
+						}
+						prevMap := coverTexMap(r, prevPair.hi)
+						imgs := [4]*ui.Bitmap{prevPair.hi, prevPair.lo, prevPair.hi, prevPair.lo}
+						values.Color(wallpaperBlur16Veil, veil).
+							Float(wallpaperBlur16Fade, 1-fade).
+							Float(wallpaperBlur16HasPrev, 0).
+							Vec4(wallpaperBlur16PrevMap, prevMap[0], prevMap[1], prevMap[2], prevMap[3]).
+							Vec4(wallpaperBlur16CurrMap, prevMap[0], prevMap[1], prevMap[2], prevMap[3])
+						wallpaperBlur16Shader.Draw(p, r, shader.Options{Values: values, Images: imgs})
 						return
 					}
 					hasPrev := float32(0)

@@ -342,12 +342,27 @@ func CompileTokens(th *themes.Theme, dark bool, osAccent style.Color) Tokens {
 		k.CardOpacity = cardOp
 		k.Raise = k.Raise.Alpha(cardOp)
 		k.Raise2 = k.Raise2.Alpha(min(float32(1), cardOp+0.08))
-		k.SidebarBg = k.SidebarBg.Alpha(min(float32(1), cardOp+0.04))
+		k.SidebarBg = k.SidebarBg.Alpha(wallpaperSidebarOpacity(cardOp, dark))
 	} else {
 		k.CardOpacity = 1
 	}
 
 	return k
+}
+
+// wallpaperSidebarOpacity derives a lighter frosted-glass fill for the main
+// sidebar over wallpaper themes so the sidebar/content boundary stays airy and
+// unified with the translucent canvas rather than forming an opaque slab.
+// When the user explicitly pins CardOpacity to 100%, keep SidebarBg solid.
+func wallpaperSidebarOpacity(cardOp float32, dark bool) float32 {
+	if cardOp >= 0.995 {
+		return 1
+	}
+	scale := float32(0.50)
+	if dark {
+		scale = 0.48
+	}
+	return max(float32(0.24), min(float32(0.52), cardOp*scale))
 }
 
 func bestInkOn(bg, darkCand style.Color) style.Color {
