@@ -245,7 +245,7 @@
         ],
         [
           "MCP",
-          "Let an agent search, download, transfer and repair via 85 tools."
+          "Let an agent search, download, transfer and repair via 86 tools."
         ]
       ],
       "guide": "Explore commands and MCP",
@@ -288,7 +288,7 @@
     "hooks": "Automation hooks",
     "alacRepair": "ALAC repair protocol",
     "agents": {
-      "tools": "All 85 MCP capabilities",
+      "tools": "All 86 MCP capabilities",
       "groups": {
         "catalog": "Catalog and quality",
         "jobs": "Download jobs",

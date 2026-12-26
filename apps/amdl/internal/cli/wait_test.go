@@ -192,3 +192,203 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+func TestDownloadSongWaitTracksPendingToCompletion(t *testing.T) {
+	const songURL = "https://music.apple.com/us/song/idol/1680872726"
+	var pendingPolls int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":7}]}`, songURL)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/7":
+			mu.Lock()
+			pendingPolls++
+			n := pendingPolls
+			mu.Unlock()
+			switch n {
+			case 1:
+				fmt.Fprint(w, `{"pending_id":7,"kind":"song","catalog_id":"1680872726","status":"resolving","updated_at":"2026-10-30T10:00:00Z"}`)
+			case 2:
+				fmt.Fprint(w, `{"pending_id":7,"kind":"song","catalog_id":"1680872726","status":"queued_for_picker","resource":{"kind":"album","id":"1680872700"},"updated_at":"2026-10-30T10:00:01Z"}`)
+			default:
+				fmt.Fprint(w, `{"pending_id":7,"kind":"song","catalog_id":"1680872726","status":"job_created","resource":{"kind":"album","id":"1680872700"},"job_ids":["job_a"],"updated_at":"2026-10-30T10:00:02Z"}`)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job_a":
+			fmt.Fprint(w, detailJSON("completed", "[]"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origPoll := pendingPoll
+	pendingPoll = 5 * time.Millisecond
+	defer func() { pendingPoll = origPoll }()
+
+	r := run(t, srv, "", "download", songURL, "--wait", "--timeout", "5s")
+	var got map[string]any
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &got) != nil || got["id"] != "job_a" || got["status"] != "completed" {
+		t.Fatalf("download song --wait = %+v", r)
+	}
+}
+
+func TestDownloadSongWaitReportsPendingResolveFailure(t *testing.T) {
+	const songURL = "https://music.apple.com/us/song/missing/999"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":8}]}`, songURL)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/8":
+			fmt.Fprint(w, `{"pending_id":8,"kind":"song","catalog_id":"999","status":"failed","error":"song 999 not in storefront us","updated_at":"2026-10-30T10:00:00Z"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	r := run(t, srv, "", "download", songURL, "--wait", "--timeout", "5s")
+	if r.code != exitJobFailed || errorCode(t, r.stderr) != "job_failed" || !strings.Contains(r.stderr, "not in storefront") {
+		t.Fatalf("failed pending song = %+v", r)
+	}
+}
+
+func TestDownloadSongWaitTimesOutWhileStillPending(t *testing.T) {
+	const songURL = "https://music.apple.com/us/song/slow/111"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":9}]}`, songURL)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/9":
+			fmt.Fprint(w, `{"pending_id":9,"kind":"song","catalog_id":"111","status":"queued_for_picker","updated_at":"2026-10-30T10:00:00Z"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origPoll := pendingPoll
+	pendingPoll = 5 * time.Millisecond
+	defer func() { pendingPoll = origPoll }()
+
+	r := run(t, srv, "", "download", songURL, "--wait", "--timeout", "40ms")
+	if r.code != exitWaitTimeout || errorCode(t, r.stderr) != "wait_timeout" || !strings.Contains(r.stderr, "queued_for_picker") {
+		t.Fatalf("timed out queued_for_picker song = %+v", r)
+	}
+}
+
+func TestDownloadSongWaitRemovedAndServerErrorDoNotExitZero(t *testing.T) {
+	const songURL = "https://music.apple.com/us/song/removed/222"
+	const errURL = "https://music.apple.com/us/song/err/333"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			var req struct {
+				URLs []string `json:"urls"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.WriteHeader(http.StatusAccepted)
+			pid := 21
+			if len(req.URLs) > 0 && req.URLs[0] == errURL {
+				pid = 22
+			}
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":%d}]}`, req.URLs[0], pid)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/21":
+			fmt.Fprint(w, `{"pending_id":21,"status":"removed","updated_at":"2026-10-30T10:00:00Z"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/22":
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":{"code":"store_error","message":"db locked"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rem := run(t, srv, "", "download", songURL, "--wait", "--timeout", "2s")
+	if rem.code != exitJobFailed || errorCode(t, rem.stderr) != "job_failed" {
+		t.Fatalf("removed pending = %+v, want exitJobFailed", rem)
+	}
+
+	errRes := run(t, srv, "", "download", errURL, "--wait", "--timeout", "2s")
+	if errRes.code != exitInternal || errorCode(t, errRes.stderr) != "store_error" {
+		t.Fatalf("server error during pending wait = %+v, want store_error exit 1", errRes)
+	}
+}
+
+func TestDownloadSongWaitParentCancelExits130AndTimeoutZeroLooksOnce(t *testing.T) {
+	const slowURL = "https://music.apple.com/us/song/slow/444"
+	const doneURL = "https://music.apple.com/us/song/done/445"
+	var slowPolls int
+	var mu sync.Mutex
+	pollHit := make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			var req struct {
+				URLs []string `json:"urls"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.WriteHeader(http.StatusAccepted)
+			pid := 31
+			if len(req.URLs) > 0 && req.URLs[0] == doneURL {
+				pid = 32
+			}
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":%d}]}`, req.URLs[0], pid)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/31":
+			mu.Lock()
+			slowPolls++
+			mu.Unlock()
+			select {
+			case pollHit <- struct{}{}:
+			default:
+			}
+			fmt.Fprint(w, `{"pending_id":31,"status":"resolving","updated_at":"2026-10-30T10:00:00Z"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/32":
+			fmt.Fprint(w, `{"pending_id":32,"status":"job_created","job_ids":["job_a"],"updated_at":"2026-10-30T10:00:00Z"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job_a":
+			fmt.Fprint(w, detailJSON("completed", "[]"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origPoll := pendingPoll
+	pendingPoll = 10 * time.Millisecond
+	defer func() { pendingPoll = origPoll }()
+
+	// 1. Parent context cancellation (SIGINT) during pending wait MUST exit 130, NOT wait_timeout (8).
+	isolateHome(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var out, errBuf strings.Builder
+	go func() {
+		<-pollHit
+		cancel()
+	}()
+	code := Run(ctx, []string{"--server", srv.URL, "download", slowURL, "--wait", "--timeout", "10s"}, IO{
+		Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errBuf,
+	})
+	if code != exitInterrupted {
+		t.Fatalf("cancelled pending wait exit = %d (stderr=%s), want %d", code, errBuf.String(), exitInterrupted)
+	}
+
+	// 2. --timeout 0 performs one snapshot check: already-resolved job exits 0, still-resolving exits 8.
+	doneRes := run(t, srv, "", "download", doneURL, "--wait", "--timeout", "0")
+	var got map[string]any
+	if doneRes.code != 0 || json.Unmarshal([]byte(doneRes.stdout), &got) != nil || got["id"] != "job_a" {
+		t.Fatalf("--timeout 0 settled pending = %+v", doneRes)
+	}
+	mu.Lock()
+	slowPolls = 0
+	mu.Unlock()
+	stillRes := run(t, srv, "", "download", slowURL, "--wait", "--timeout", "0")
+	mu.Lock()
+	nPolls := slowPolls
+	mu.Unlock()
+	if stillRes.code != exitWaitTimeout || errorCode(t, stillRes.stderr) != "wait_timeout" || nPolls != 1 {
+		t.Fatalf("--timeout 0 resolving pending = %+v (polls=%d), want wait_timeout with 1 snapshot poll", stillRes, nPolls)
+	}
+}

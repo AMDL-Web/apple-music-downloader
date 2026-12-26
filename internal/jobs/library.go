@@ -70,6 +70,7 @@ func (m *Manager) deleteRecordUnpublished(ctx context.Context, kind domain.Resou
 		m.coordMu.Unlock()
 		return nil, err
 	}
+	m.pendingTrack.onRecordDeleted(recordKey{kind, id})
 	m.stateMu.Lock()
 	delete(m.backoff, recordKey{kind, id})
 	m.stateMu.Unlock()
@@ -244,7 +245,14 @@ func AudioStatesForFlags(flags []db.RecordFlag) []domain.AudioState {
 	return slices.Compact(out)
 }
 
-// DeletePending drops a pending add.
+// DeletePending drops a pending add atomically with respect to in-flight
+// resolver commits so a deleted pending add never creates records or jobs.
 func (m *Manager) DeletePending(ctx context.Context, id int64) error {
-	return m.store.DeletePending(ctx, id)
+	m.coordMu.Lock()
+	defer m.coordMu.Unlock()
+	if err := m.store.DeletePending(ctx, id); err != nil {
+		return err
+	}
+	m.pendingTrack.markRemoved(id)
+	return nil
 }

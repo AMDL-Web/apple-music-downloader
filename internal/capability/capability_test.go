@@ -1,9 +1,13 @@
 package capability
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 func TestEveryOperationIsExposed(t *testing.T) {
@@ -174,5 +178,326 @@ func TestSearchAndSuggestTools(t *testing.T) {
 	}
 	if got := SuggestTools(tools, "get_stauts"); len(got) < 2 || got[0] != "get_stats" || got[1] != "get_status" {
 		t.Errorf("SuggestTools(get_stauts) = %v, want get_stats then get_status", got)
+	}
+}
+
+func assertDraft202012Schema(t *testing.T, name string, raw map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatalf("%s: marshal schema: %v", name, err)
+	}
+	var s jsonschema.Schema
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Errorf("%s: invalid JSON Schema Draft 2020-12: %v", name, err)
+		return
+	}
+	if _, err := s.Resolve(nil); err != nil {
+		t.Errorf("%s: JSON Schema Draft 2020-12 resolve failed: %v", name, err)
+	}
+}
+
+func assertValidSchemaNode(t *testing.T, path string, node any) {
+	t.Helper()
+	m, ok := node.(map[string]any)
+	if !ok {
+		return
+	}
+	if tv, exists := m["type"]; exists {
+		switch typ := tv.(type) {
+		case string:
+			if typ == "" {
+				t.Errorf("%s.type is empty string", path)
+			}
+		case []any:
+			if len(typ) == 0 {
+				t.Errorf("%s.type is empty array", path)
+			}
+			for i, el := range typ {
+				if s, ok := el.(string); !ok || s == "" {
+					t.Errorf("%s.type[%d] = %T (%v), want non-empty string", path, i, el, el)
+				}
+			}
+		default:
+			t.Errorf("%s.type = %T (%v), want string or []string", path, tv, tv)
+		}
+	}
+	for _, strKey := range []string{"description", "format", "title"} {
+		if v, exists := m[strKey]; exists {
+			if _, ok := v.(string); !ok {
+				t.Errorf("%s.%s = %T (%v), want string", path, strKey, v, v)
+			}
+		}
+	}
+	for _, arrKey := range []string{"anyOf", "oneOf", "allOf", "required", "enum"} {
+		if v, exists := m[arrKey]; exists {
+			list, ok := v.([]any)
+			if !ok || len(list) == 0 {
+				t.Errorf("%s.%s = %T (%v), want non-empty array", path, arrKey, v, v)
+				continue
+			}
+			if arrKey == "anyOf" || arrKey == "oneOf" || arrKey == "allOf" {
+				for i, sub := range list {
+					subMap, ok := sub.(map[string]any)
+					if !ok || len(subMap) == 0 {
+						t.Errorf("%s.%s[%d] = %T (%v), want non-empty schema object", path, arrKey, i, sub, sub)
+						continue
+					}
+					assertValidSchemaNode(t, fmt.Sprintf("%s.%s[%d]", path, arrKey, i), subMap)
+				}
+			}
+		}
+	}
+	if items, exists := m["items"]; exists {
+		im, ok := items.(map[string]any)
+		if !ok || len(im) == 0 {
+			t.Errorf("%s.items = %T (%v), want non-empty schema object", path, items, items)
+		} else {
+			assertValidSchemaNode(t, path+".items", im)
+		}
+	}
+	if props, exists := m["properties"]; exists {
+		pm, ok := props.(map[string]any)
+		if !ok {
+			t.Errorf("%s.properties = %T, want object", path, props)
+		} else {
+			for k, pv := range pm {
+				sub, ok := pv.(map[string]any)
+				if !ok || len(sub) == 0 {
+					t.Errorf("%s.properties.%s = %T (%v), want non-empty schema object", path, k, pv, pv)
+					continue
+				}
+				assertValidSchemaNode(t, path+".properties."+k, sub)
+			}
+		}
+	}
+	if ap, exists := m["additionalProperties"]; exists {
+		if apm, ok := ap.(map[string]any); ok {
+			assertValidSchemaNode(t, path+".additionalProperties", apm)
+		}
+	}
+}
+
+func TestOperationSchemasHaveNoTruncatedEmptyObjects(t *testing.T) {
+	t.Parallel()
+	ops, err := Operations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, op := range ops {
+		for _, p := range op.Params {
+			assertDraft202012Schema(t, id+".params."+p.Name, p.Schema)
+			assertValidSchemaNode(t, id+".params."+p.Name, p.Schema)
+		}
+		if op.Body != nil {
+			assertDraft202012Schema(t, id+".body", op.Body)
+			assertValidSchemaNode(t, id+".body", op.Body)
+		}
+		if op.OutputSchema != nil {
+			assertDraft202012Schema(t, id+".output", op.OutputSchema)
+			assertValidSchemaNode(t, id+".output", op.OutputSchema)
+		}
+	}
+	// Specifically verify deeply nested draft_rule fields in previewRules and previewRulesLibrary.
+	for _, opID := range []string{"previewRules", "previewRulesLibrary"} {
+		op := ops[opID]
+		var draft Field
+		for _, f := range op.BodyFields() {
+			if f.Name == "draft_rule" {
+				draft = f
+			}
+		}
+		if draft.Description == "" {
+			t.Errorf("%s.draft_rule lost its sibling description", opID)
+		}
+		props := asMap(draft.Schema["properties"])
+		tests := asMap(props["tests"])
+		testProps := asMap(asMap(tests["items"])["properties"])
+		inputProps := asMap(asMap(testProps["input"])["properties"])
+		title := asMap(inputProps["title"])
+		if title["type"] != "string" {
+			t.Errorf("%s draft_rule.tests.items.input.title.type = %#v, want \"string\"", opID, title["type"])
+		}
+		artists := asMap(inputProps["artists"])
+		if artists["type"] != "array" || asMap(artists["items"])["type"] != "string" {
+			t.Errorf("%s draft_rule.tests.items.input.artists = %#v, want array of string", opID, artists)
+		}
+		expectTags := asMap(asMap(asMap(testProps["expect"])["properties"])["tags"])
+		anyOf, ok := asMap(expectTags["additionalProperties"])["anyOf"].([]any)
+		if !ok || len(anyOf) != 2 {
+			t.Errorf("%s draft_rule.tests.items.expect.tags.additionalProperties.anyOf = %#v, want 2-item array", opID, asMap(expectTags["additionalProperties"])["anyOf"])
+		}
+	}
+}
+
+func TestParseSpecHandlesCyclicRefAndDeepNesting(t *testing.T) {
+	t.Parallel()
+	const doc = `
+openapi: 3.1.0
+paths:
+  /deep:
+    post:
+      operationId: deepOp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/L0'
+      responses:
+        '200':
+          description: ok
+  /cycle:
+    post:
+      operationId: cycleOp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Node'
+      responses:
+        '200':
+          description: ok
+  /mutual:
+    post:
+      operationId: mutualOp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Expr'
+      responses:
+        '200':
+          description: ok
+  /shared:
+    post:
+      operationId: sharedOp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Pair'
+      responses:
+        '200':
+          description: ok
+components:
+  schemas:
+    L0:
+      type: object
+      properties:
+        a: { type: object, properties: { b: { type: object, properties: { c: { type: object, properties: { d: { type: object, properties: { e: { type: object, properties: { f: { type: object, properties: { g: { type: object, properties: { h: { type: object, properties: { leaf: { type: string, description: "deep leaf" } } } } } } } } } } } } } } } } }
+    Node:
+      type: object
+      properties:
+        value:
+          type: string
+        next:
+          $ref: '#/components/schemas/Node'
+    Expr:
+      type: object
+      properties:
+        kind:
+          type: string
+        group:
+          $ref: '#/components/schemas/Group'
+    Group:
+      type: object
+      properties:
+        label:
+          type: string
+        inner:
+          $ref: '#/components/schemas/Expr'
+    Leaf:
+      type: object
+      properties:
+        code:
+          type: string
+    Shared:
+      type: object
+      properties:
+        first:
+          $ref: '#/components/schemas/Leaf'
+        second:
+          $ref: '#/components/schemas/Leaf'
+    Pair:
+      type: object
+      properties:
+        left:
+          $ref: '#/components/schemas/Shared'
+          description: left branch
+        right:
+          $ref: '#/components/schemas/Shared'
+          description: right branch
+`
+	ops, err := parseSpec([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Traverse 9 nested object levels (> 18 JSON tree steps) without truncation.
+	cur := ops["deepOp"].Body
+	for _, k := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "leaf"} {
+		cur = asMap(asMap(cur["properties"])[k])
+	}
+	if cur["type"] != "string" || cur["description"] != "deep leaf" {
+		t.Fatalf("deep leaf = %#v, want string with description", cur)
+	}
+	// Cyclic $ref terminates and preserves non-cyclic sibling fields.
+	nodeProps := asMap(ops["cycleOp"].Body["properties"])
+	if asMap(nodeProps["value"])["type"] != "string" {
+		t.Fatalf("cycle Node.value = %#v, want string", nodeProps["value"])
+	}
+	// Mutual recursion (Expr -> Group -> Expr) terminates and preserves both levels.
+	exprProps := asMap(ops["mutualOp"].Body["properties"])
+	groupProps := asMap(asMap(exprProps["group"])["properties"])
+	if asMap(exprProps["kind"])["type"] != "string" || asMap(groupProps["label"])["type"] != "string" {
+		t.Fatalf("mutual recursion corrupted fields: expr=%#v group=%#v", exprProps, groupProps)
+	}
+	// Shared non-cyclic DAG $ref expands EVERY branch fully with distinct sibling descriptions.
+	pairProps := asMap(ops["sharedOp"].Body["properties"])
+	for _, tc := range []struct {
+		branch string
+		desc   string
+	}{{"left", "left branch"}, {"right", "right branch"}} {
+		br := asMap(pairProps[tc.branch])
+		if br["description"] != tc.desc {
+			t.Fatalf("shared %s description = %#v, want %q", tc.branch, br["description"], tc.desc)
+		}
+		brProps := asMap(br["properties"])
+		for _, sub := range []string{"first", "second"} {
+			leafCode := asMap(asMap(asMap(brProps[sub])["properties"])["code"])
+			if leafCode["type"] != "string" {
+				t.Fatalf("shared %s.%s.code = %#v, want string", tc.branch, sub, leafCode)
+			}
+		}
+	}
+}
+
+func TestSearchSupportsChineseTaskQueries(t *testing.T) {
+	t.Parallel()
+	var tools []Capability
+	for _, c := range All {
+		if c.Tool != "" {
+			tools = append(tools, c)
+		}
+	}
+	for _, tc := range []struct {
+		query   string
+		wantCmd string
+		wantMCP string
+	}{
+		{"下载歌曲", "download", "start_download"},
+		{"重试失败的下载", "jobs retry", "retry_job"},
+		{"搜索专辑", "search", "search_catalog"},
+		{"查看错误日志", "logs list", "get_logs"},
+		{"取消下载", "jobs cancel", "cancel_job"},
+		{"修改配置", "config set", "set_config"},
+	} {
+		cliHits := Search(All, tc.query)
+		if len(cliHits) == 0 || !slices.ContainsFunc(cliHits[:min(3, len(cliHits))], func(c Capability) bool { return c.Command == tc.wantCmd }) {
+			t.Errorf("Search(%q) top hits = %v, want %q in top 3", tc.query, cliHits[:min(3, len(cliHits))], tc.wantCmd)
+		}
+		mcpHits := SearchTools(tools, tc.query)
+		if len(mcpHits) == 0 || !slices.ContainsFunc(mcpHits[:min(3, len(mcpHits))], func(c Capability) bool { return c.Tool == tc.wantMCP }) {
+			t.Errorf("SearchTools(%q) top hits = %v, want %q in top 3", tc.query, mcpHits[:min(3, len(mcpHits))], tc.wantMCP)
+		}
 	}
 }

@@ -16,9 +16,9 @@ import (
 
 // Width breakpoints of the live region.
 const (
-	maxCols    = 120 // wider terminals keep this width rather than stretch the bars
+	maxCols    = 160 // wider terminals keep this width rather than stretch overly wide
 	wideCols   = 100 // track rows say why a track failed
-	mediumCols = 72  // cards name the artist and track rows carry a status column
+	mediumCols = 72  // cards show full quality/speed and track rows carry full status words
 	narrowCols = 48  // below this, cards drop their track rows
 	boxCols    = 40  // below this, the prompt loses its border
 )
@@ -29,10 +29,13 @@ var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "
 func (m *model) contentWidth() int { return min(max(m.width, 20), maxCols) }
 
 func (m *model) View() tea.View {
+	if m.quitting {
+		return tea.NewView("")
+	}
 	w := m.contentWidth()
 	var top []string
 	if !m.headerDone {
-		top = append(top, strings.TrimSuffix(m.header(w), "\n"))
+		top = append(top, m.header(w))
 	}
 	prompt := m.prompt(w)
 	promptH := strings.Count(prompt, "\n") + 1
@@ -108,21 +111,42 @@ func linkName(link string) string {
 	return link
 }
 
-// ref is how a person names a job to the commands: its session number, or
-// the start of its ID for one this session has not seen.
+// ref is how a person names a job to the commands: its stable short job ID
+// (expanded beyond 6 characters automatically if two known jobs collide), so
+// references never shift when earlier jobs are removed or the TUI restarts.
 func (m *model) ref(id string) string {
-	if n, ok := m.num[id]; ok {
-		return fmt.Sprintf("#%d", n)
-	}
-	return shortID(id)
+	return m.shortRef(id)
 }
 
-func shortID(id string) string {
+func (m *model) shortRef(id string) string {
 	s := strings.TrimPrefix(id, "job_")
-	if len(s) > 6 {
-		s = s[:6]
+	if s == "" {
+		return id
 	}
-	return s
+	n := min(6, len(s))
+	for n < len(s) {
+		prefix := s[:n]
+		collision := false
+		for other := range m.known {
+			if other != id && strings.HasPrefix(strings.TrimPrefix(other, "job_"), prefix) {
+				collision = true
+				break
+			}
+		}
+		if !collision {
+			for other := range m.jobs {
+				if other != id && strings.HasPrefix(strings.TrimPrefix(other, "job_"), prefix) {
+					collision = true
+					break
+				}
+			}
+		}
+		if !collision {
+			break
+		}
+		n++
+	}
+	return s[:n]
 }
 
 // finishedLine is what goes into scrollback when a job ends.
@@ -230,7 +254,8 @@ func (m *model) finishedLine(j domain.Job, d *client.DownloadDetail, n int) stri
 	if j.StartedAt != nil && j.FinishedAt != nil && j.FinishedAt.Sub(*j.StartedAt) >= time.Second {
 		parts = append(parts, dim.Render(format.Duration(j.FinishedAt.Sub(*j.StartedAt))))
 	}
-	parts = append(parts, dim.Render(fmt.Sprintf("#%d", n)))
+	jobRef := m.ref(j.ID)
+	parts = append(parts, dim.Render(jobRef))
 	name := t.bold().Render(jobName(j))
 	if j.ArtistName != "" {
 		name += dim.Render(" — " + j.ArtistName)
@@ -242,7 +267,7 @@ func (m *model) finishedLine(j domain.Job, d *client.DownloadDetail, n int) stri
 		if j.Error != "" {
 			line += t.style(t.bad).Render(j.Error) + sep
 		}
-		line += dim.Render(fmt.Sprintf("/retry %d", n))
+		line += dim.Render("/retry " + jobRef)
 	}
 	return line
 }
@@ -252,45 +277,94 @@ func (m *model) submitted(msg submitMsg) string {
 	if msg.err != nil {
 		return t.style(t.bad).Render("  ⎿ ") + errText(msg.err)
 	}
+	resultName := func(r domain.SubmitResult) string {
+		if r.Job != nil && r.Job.Title != "" {
+			return r.Job.Title
+		}
+		if title := m.titles[r.URL]; title != "" {
+			return title
+		}
+		return linkName(r.URL)
+	}
 	var lines []string
 	for _, r := range msg.batch.Results {
 		switch {
 		case r.Job != nil:
-			name := r.Job.Title
-			if name == "" {
-				name = m.titles[r.URL]
-			}
-			if name == "" {
-				name = linkName(r.URL)
-			}
-			lines = append(lines, "queued "+t.bold().Render(name)+t.style(t.dim).Render(" "+m.ref(r.Job.ID)))
+			lines = append(lines, "queued "+t.bold().Render(resultName(r))+t.style(t.dim).Render(" · "+m.ref(r.Job.ID)))
 		case r.ExistingJobID != "":
 			m.number(r.ExistingJobID) // so /cancel takes the number shown
 			lines = append(lines, t.style(t.dim).Render("already downloading "+m.ref(r.ExistingJobID)))
+		case r.Status == domain.SubmitPending:
+			line := "resolving " + t.bold().Render(resultName(r)) + "…"
+			if r.PendingID > 0 {
+				line += t.style(t.dim).Render(fmt.Sprintf(" (pending #%d)", r.PendingID))
+			}
+			lines = append(lines, line)
+		case r.Status == domain.SubmitAlreadyDownloaded:
+			lines = append(lines, t.style(t.dim).Render("already downloaded ")+t.bold().Render(resultName(r)))
+		case r.Status == domain.SubmitAccepted:
+			lines = append(lines, "added "+t.bold().Render(resultName(r))+t.style(t.dim).Render(" (waiting for queue)"))
 		case r.Error != nil:
 			lines = append(lines, t.style(t.bad).Render(r.Error.Message))
+		default:
+			lines = append(lines, t.style(t.dim).Render(string(r.Status)+" "+resultName(r)))
 		}
+	}
+	if len(lines) == 0 {
+		lines = append(lines, t.style(t.dim).Render("done"))
 	}
 	return t.style(t.dim).Render("  ⎿ ") + strings.Join(lines, "\n    ")
 }
 
-// jobTable lists jobs one a line. Each gets a session number, so the
-// commands take what the table shows.
+// jobTable lists jobs one a line alongside their stable short job IDs (plus
+// any active/failed pending adds waiting on catalog resolution). Jobs are
+// numbered chronologically so numbers do not invert across restarts.
 func (m *model) jobTable(jobs []domain.Job) string {
-	if len(jobs) == 0 {
+	if len(jobs) == 0 && len(m.pending) == 0 {
 		return "none"
 	}
 	t := m.theme
+	for _, j := range sortChronological(jobs) {
+		m.rememberJob(j)
+	}
 	nameW := 0
 	for _, j := range jobs {
-		m.number(j.ID)
 		nameW = max(nameW, lipgloss.Width(trunc(jobName(j), 40)))
 	}
+	for _, p := range m.pending {
+		label := string(p.Kind) + " " + p.CatalogID
+		nameW = max(nameW, lipgloss.Width(trunc(label, 40)))
+	}
 	var b strings.Builder
-	for i, j := range jobs {
-		if i > 0 {
+	wrote := false
+	for _, p := range m.pending {
+		if wrote {
 			b.WriteString("\n    ")
 		}
+		wrote = true
+		status, c := "resolving", t.accent
+		if p.State == domain.PendingAddFailed {
+			status, c = "failed", t.bad
+		} else if p.ID > 0 && m.pendingStatuses[p.ID] == domain.PendingStatusQueuedForPicker {
+			status, c = "queued", t.dim
+		}
+		pid := "-"
+		if p.ID > 0 {
+			pid = fmt.Sprintf("p#%d", p.ID)
+		}
+		label := strings.TrimSpace(string(p.Kind) + " " + p.CatalogID)
+		b.WriteString(t.style(c).Render(fmt.Sprintf("%-9s", status)) + " " +
+			t.style(t.dim).Render(fmt.Sprintf("%-8s", pid)) + " " +
+			t.style(t.fg).Render(pad(trunc(label, 40), nameW)))
+		if p.State == domain.PendingAddFailed && p.LastError != "" {
+			b.WriteString("  " + t.style(t.bad).Render(trunc(p.LastError, 32)))
+		}
+	}
+	for _, j := range jobs {
+		if wrote {
+			b.WriteString("\n    ")
+		}
+		wrote = true
 		c := t.dim
 		switch j.Status {
 		case domain.JobCompleted:
@@ -300,8 +374,9 @@ func (m *model) jobTable(jobs []domain.Job) string {
 		case domain.JobRunning:
 			c = t.accent
 		}
+		refCol := fmt.Sprintf("%-8s", m.ref(j.ID))
 		b.WriteString(t.style(c).Render(fmt.Sprintf("%-9s", j.Status)) + " " +
-			t.style(t.dim).Render(fmt.Sprintf("%-7s", m.ref(j.ID))) + " " +
+			t.style(t.dim).Render(refCol) + " " +
 			t.style(t.fg).Render(pad(trunc(jobName(j), 40), nameW)) +
 			t.style(t.dim).Render(fmt.Sprintf("  %d/%d", j.CompletedItems+j.SkippedItems, j.TotalItems)))
 		if j.FailedItems > 0 {
@@ -345,14 +420,25 @@ func (m *model) status(w int) string {
 			queued++
 		}
 	}
+	resolving := m.activePendingCount()
 	var left string
 	switch {
 	case m.conn.Phase == client.Offline:
 		left = t.style(t.warn).Render("○ offline")
 	case m.conn.Phase == client.Connecting && m.system == nil:
 		left = t.style(t.dim).Render("◌ connecting…")
+	case w < 56:
+		counts := fmt.Sprintf(" %dr · %dq", running, queued)
+		if resolving > 0 {
+			counts += fmt.Sprintf(" · %dp", resolving)
+		}
+		left = t.style(t.ok).Render("●") + t.style(t.dim).Render(counts)
 	default:
-		left = t.style(t.ok).Render("●") + t.style(t.dim).Render(fmt.Sprintf(" %d running · %d queued", running, queued))
+		counts := fmt.Sprintf(" %d running · %d queued", running, queued)
+		if resolving > 0 {
+			counts += fmt.Sprintf(" · %d resolving", resolving)
+		}
+		left = t.style(t.ok).Render("●") + t.style(t.dim).Render(counts)
 	}
 	if m.busy != "" {
 		left += t.style(t.dim).Render(" · " + m.busy + "…")
@@ -366,21 +452,63 @@ func (m *model) status(w int) string {
 		return pad(left, w-lipgloss.Width(quit)-1) + quit
 	}
 	room := w - lipgloss.Width(left) - 3
-	var right string
-	for _, h := range m.hints() {
-		next := h
-		if right != "" {
-			next = right + " · " + h
+	fitHints := func(hs []string) (string, int) {
+		var right string
+		count := 0
+		for _, h := range hs {
+			next := h
+			if right != "" {
+				next = right + " · " + h
+			}
+			if lipgloss.Width(next) > room {
+				break
+			}
+			right = next
+			count++
 		}
-		if lipgloss.Width(next) > room {
-			break
+		return right, count
+	}
+	hints := m.hints()
+	right, count := fitHints(hints)
+	if len(hints) > 0 && count < len(hints) {
+		if compact, cCount := fitHints(m.compactHints()); cCount > count {
+			right = compact
 		}
-		right = next
 	}
 	if right == "" {
 		return truncStyled(left, w)
 	}
 	return pad(left, w-lipgloss.Width(right)-1) + t.style(t.dim).Render(right)
+}
+
+func (m *model) compactHints() []string {
+	switch m.panel {
+	case panelResults:
+		h := []string{"↵ dl", "␣ sel"}
+		if m.res != nil && m.res.artist != nil {
+			return append(h, "← back")
+		}
+		return append(h, "tab")
+	case panelPreview:
+		return []string{"↵ dl"}
+	case panelConfirm:
+		return []string{"y del", "n keep"}
+	case panelPriority:
+		return []string{"↵ save", "␣ toggle", "S-↑↓"}
+	case panelQueue:
+		return []string{"S-↑↓ move"}
+	case panelAsk:
+		return []string{"↵ dl", "←→ pick"}
+	case panelHelp:
+		return []string{"↑↓", "esc"}
+	}
+	if len(m.menu()) > 0 {
+		return []string{"tab"}
+	}
+	if strings.TrimSpace(m.input.Value()) != "" {
+		return nil
+	}
+	return []string{"? help"}
 }
 
 // hints are the keys of the moment that a person would not guess, most
@@ -405,7 +533,7 @@ func (m *model) hints() []string {
 	case panelPreview:
 		return []string{"enter downloads"}
 	case panelConfirm:
-		return []string{"y deletes"}
+		return []string{"y deletes", "n cancels"}
 	case panelPriority:
 		return []string{"enter saves", "space turns on/off", "shift+↑↓ moves"}
 	case panelQueue:
@@ -416,7 +544,9 @@ func (m *model) hints() []string {
 			h = append(h, "↑↓ question")
 		}
 		return h
-	case panelLogin, panelHelp:
+	case panelHelp:
+		return []string{"↑↓ scrolls", "esc closes"}
+	case panelLogin:
 		return nil
 	}
 	if len(m.menu()) > 0 {

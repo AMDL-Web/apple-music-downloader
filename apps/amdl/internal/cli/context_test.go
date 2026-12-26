@@ -69,3 +69,37 @@ func TestAStaleLocalContextGivesWayToThisMachinesBackend(t *testing.T) {
 		t.Fatalf("a context on another host: %+v", r)
 	}
 }
+
+func TestContextAddRejectsInvalidAndReservedNames(t *testing.T) {
+	for _, bad := range []string{"", " ", "nas 1", "nas/1", "nas.local", "embedded", "EMBEDDED", "localhost", "default"} {
+		r := run(t, nil, "", "context", "add", bad, "http://127.0.0.1:18080")
+		if r.code != exitInput || errorCode(t, r.stderr) != "usage_error" {
+			t.Errorf("context add %q = %+v, want exit 2 usage_error", bad, r)
+		}
+	}
+
+	// Pre-existing empty key in cli.yaml must never report current:true when Current is "".
+	isolateHome(t)
+	path, err := contextsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (contexts{Current: "", Servers: map[string]string{"": "http://127.0.0.1:18080", "nas": "http://192.0.2.7:18080"}}).save(path); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, nil, "", "context", "list")
+	var out struct {
+		Contexts []struct {
+			Name    string `json:"name"`
+			Current bool   `json:"current"`
+		} `json:"contexts"`
+	}
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &out) != nil {
+		t.Fatalf("context list = %+v", r)
+	}
+	for _, c := range out.Contexts {
+		if c.Current {
+			t.Errorf("context %q unexpectedly reported current=true when Current is empty", c.Name)
+		}
+	}
+}

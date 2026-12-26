@@ -42,7 +42,8 @@ by meaning.
 | `jobs get <job_id> [--view summary\|full]` | `GET /downloads/{job_id}` | read |
 | `jobs watch [<job_id>] [--types] [--progress-interval] [--timeout]` | the job's event stream, or the overview feed | read |
 | `jobs wait <job_id> [--timeout]` | the job's event stream | read |
-| `jobs cancel <job_id>`, `jobs retry <job_id>`, `jobs move <job_id>` | `POST …/cancel`, `…/retry`, `…/move` | write |
+| `jobs cancel <job_id>` | `POST /downloads/{job_id}/cancel` | destructive |
+| `jobs retry <job_id>`, `jobs move <job_id>` | `POST …/retry`, `…/move` | write |
 | `jobs delete <job_id>` | `DELETE /downloads/{job_id}?record=true` (a record's run deletes its record, as in the apps) | destructive |
 | `jobs clear-queue [--include-running] [--include-pending]` | `POST /downloads/clear-queue` (clears queued runs and waiting pending adds; leaves files on disk) | destructive |
 | `jobs clear --scope completed\|failed\|all` | `POST /downloads/clear` (removes non-active records and terminal runs; leaves files on disk) | destructive |
@@ -54,7 +55,7 @@ by meaning.
 | `library repair-alac <kind> <id>` | `POST /library/{kind}/{id}/repair-alac` | write |
 | `library delete <kind> <id>` | `DELETE /library/{kind}/{id}` | destructive |
 | `library check [--kind --id] [--force] [--wait] [--timeout]`, `library check-status` | `POST`/`GET /library/check` | write, read |
-| `library pending list [--state]`, `library pending retry <pending_id>`, `library pending delete <pending_id>` | `/library/pending`, `…/{pending_id}/retry`, `DELETE …/{pending_id}` | read, write, destructive |
+| `library pending list [--state]`, `library pending get <pending_id>`, `library pending retry <pending_id>`, `library pending delete <pending_id>` | `/library/pending`, `GET …/{pending_id}`, `…/{pending_id}/retry`, `DELETE …/{pending_id}` | read, read, write, destructive |
 | `library sync get`, `library sync reset [--account]` | `/library-sync`, `…/reset` | read, destructive |
 | `apple-library list <kind> [--account] [--sort] [--order] [--q] [--limit] [--offset]`, `apple-library tracks <playlist_id> [--account]`, `apple-library status` | `GET /apple-library/{kind}`, `…/playlists/{playlist_id}/tracks`, `…/status` | read |
 | `apple-library sync [--account] [--mode full\|incremental]` | `POST /apple-library/sync` | write |
@@ -79,7 +80,7 @@ by meaning.
 | `rules import --document <JSON or @file or ->` | `POST /rules/import` | write |
 | `rules check --document <JSON or @file or ->` | offline, equivalent to `POST /rules/check` | read |
 | `rules set <id>`, `rules reorder --ids <ids>`, `rules delete <id>` | `PUT /rules/{id}`, `PUT /rules/order`, `DELETE /rules/{id}` | write, write, destructive |
-| `config get [key...]`, `config set <key=value>...`, `config reload` | `GET`/`PUT /config`, `…/reload` | read, write, write |
+| `config get [key...]`, `config set <key=value>...`, `config reload` | `GET`/`PUT /config`, `…/reload` | read, destructive, write |
 | `wrapper status`, `wrapper login [--username <id>] [--password-stdin]`, `wrapper 2fa <login_id>`, `wrapper logout --username <id>\|--account-id <id>` | `/wrapper/*` | read, write, write, destructive |
 | `context list\|add <name> <url>\|use <name>\|remove <name>`, `version` | local, `/system` | |
 | `serve [--listen] [--db] [--config] [--hooks] [--init key=value]... [--no-console]` | runs the backend in this process | |
@@ -139,8 +140,8 @@ downloads it again (`--what audio`), and `library check` then `library reset --w
 
 - `rules guide` prints the complete Markdown guide offline.
 - **API commands print one JSON value to stdout**, the API's response body as the spec describes it,
-  indented and coloured in a terminal and on one line in a pipe. A change with an empty
-  answer prints nothing. `NO_COLOR` turns colour off. Times are RFC 3339 in UTC, as the
+  indented and coloured in a terminal and on one line in a pipe. A change that answers
+  HTTP `204 No Content` prints `{"ok":true}`. `NO_COLOR` turns colour off. Times are RFC 3339 in UTC, as the
   API gives them; the backend's log lines use local time with its offset.
 - **`--fields a,b`** keeps only those keys: of the object itself when it has one of
   them, otherwise of each element of the arrays inside it (the jobs of a list, the hits of
@@ -165,9 +166,12 @@ downloads it again (`--what audio`), and `library check` then `library reset --w
 ## Waiting
 
 - `download --wait` and `jobs wait` return as soon as the job is finished, without waiting for
-  its post-download hooks. `download --wait` follows the links that have a job: a link
-  answered `pending` (a song, an artist or a library playlist, read into records first) or
-  `already_downloaded` has none, and when no link has one it prints the submit answer. A finished job's summary, here and in `jobs get`, carries
+  its post-download hooks. `download --wait` follows both immediate jobs and `pending` links
+  carrying a `pending_id` (polling `GET /library/pending/{pending_id}` through `resolving` and
+  `queued_for_picker` until concrete `job_ids` are created or the pending add settles as
+  `completed`, `failed` or `removed`), then waits for each resulting job. Only `already_downloaded`
+  links (or legacy pending answers without a `pending_id`) have no job to wait for, and when no
+  link has one it prints the submit answer. A finished job's summary, here and in `jobs get`, carries
   `hooks_running: true` while any still run.
 - `download --watch` and `jobs watch <job_id>` keep streaming until the hooks have ended too.
 - A finished job never ends in `wait_timeout`, and `--timeout 0` (or a negative value) looks
@@ -215,11 +219,12 @@ and prints the batch, whose results carry `existing_job_id`.
 
 ## Safety
 
-- **Destructive commands** (`jobs delete`, `jobs clear-queue`, `jobs clear`, `library reset`, `library reset-all`,
-  `library delete`, `library pending delete`, `library sync reset`, `accounts delete`, and
+- **Destructive commands** (`jobs cancel`, `jobs delete`, `jobs clear-queue`, `jobs clear`, `library reset`, `library reset-all`,
+  `library delete`, `library pending delete`, `library sync reset`, `cloud delete`, `cloud delete-job`, `accounts delete`,
+  `accounts devices remove`, `config set`, `hooks delete`, `rules delete`, `migrate run`, and
   `wrapper logout`) ask `[y/N]` when stdin and stderr are a terminal and otherwise
   need `--yes`; without it they exit 10 before changing anything.
-- **`--dry-run`** on every command that changes something, except `mcp`, prints
+- **`--dry-run`** on every command that changes something, except `mcp`, `tui`, and `serve`, prints
   `{"method","url","body"}` and sends nothing; it needs no reachable server.
   `service install` and `service uninstall` take it too and print their plan
   (`{"dry_run":true,"action","manager","definition",…}`, with the command line, log and
@@ -246,7 +251,9 @@ The first of these that is set wins:
 Otherwise the command fails with `server_not_configured`, except `amdl mcp`, which
 starts anyway on `http://127.0.0.1:18080`.
 
-`amdl context add` saves the server, and makes it current when it answers a health check.
+`amdl context add` validates the context name (non-empty `[A-Za-z0-9_-]+`, rejecting the
+reserved names `embedded`, `localhost`, and `default`), saves the server, and makes it
+current when it answers a health check.
 One that does not answer is saved but not made current, so a server can be registered
 before it starts; the result is `{name, url, current, reachable}` plus a `hint` to run
 `amdl context use <name>` once it answers.
@@ -345,8 +352,7 @@ all capabilities in `internal/capability#All`:
   `clear_downloads`, `reset_resource`, `delete_resource`, `delete_library_pending`,
   `delete_cloud_library_tracks`, `delete_cloud_library_job`,
   `reset_library_sync`, `delete_account`, `set_config`, `delete_hook`, `delete_rule`, `run_migration`;
-  `set_config`, `cancel_job`, and `run_migration` count as destructive too,
-  `apps/amdl/internal/mcpserver#alsoDestructive`).
+  all share `internal/capability#Destructive` across CLI and MCP).
 
 The server enforces safety tiers on every call: invoking a capability through the wrong
 caller fails with `wrong_safety_tier` (naming `details.expected_caller`), and an unknown
@@ -364,11 +370,13 @@ error. `set_config`, like `config set`, answers with the keys it set, `persisted
 - **From a search to a download takes two calls**: `call_read` with `search_catalog`, then
   `call_write` with `start_download` and the hits' `url` values (the handshake `instructions`
   include the quick-start signatures and grouped capability index so common flows need no
-  extra discovery turn). `start_download` answers at once with
-  `accepted[]` (`{url, status, job_id?, resource?}`: `accepted` with the record's run,
-  `pending` for a link read into records first, `already_downloaded` with nothing queued)
+  extra discovery turn). `start_download` answers with
+  `accepted[]` (`{url, status, job_id?, job_ids?, pending_id?, resource?, hint?}`: `accepted` with the record's run,
+  `pending` for a link still waiting on catalog resolution or the picker, `already_downloaded` with nothing queued)
   and `rejected[]`; links already queued or running come back rejected with
-  `existing_job_id`. `reset_resource` downloads a record again, `check_library` checks its
+  `existing_job_id`. Pending links in a batch share one `resolve_timeout_s` deadline (0–60s, default 15s) polled via
+  `GET /library/pending/{pending_id}` so resolved links return `job_id`/`job_ids` directly; pass `resolve_timeout_s: 0`
+  (or follow up on a timed-out `pending_id`) with `get_library_pending`. `reset_resource` downloads a record again, `check_library` checks its
   files on disk (read the result with `get_library_check`), and `list_library`, `get_resource`
   (an album), `list_library_playlists`, `get_library_playlist` and `get_library_summary` read the
   records. `download_resource` downloads a record now or adds a second quality with `codec`
@@ -449,9 +457,10 @@ it up.
   each. A queued job's card, and one still reading its tracklist, is one line; a running
   card keeps its height until the job ends (`apps/amdl/internal/tui#tracksPerCard`). The card takes its color from the album's
   artwork. `ctrl+o` shows every track, `ctrl+t` every job.
-- **Jobs have session numbers**, `#1`, `#2`, on their cards, finished lines and in
-  `/jobs` and `/library`, which `/cancel`, `/retry`, `/remove`, `/copy` and `/logs` take,
-  as well as the start of a job ID.
+- **Jobs use stable short job IDs** (for example, `0dcf58`) on their cards, finished lines,
+  `/queue`, and `/jobs`, which `/cancel`, `/retry`, `/remove`, `/copy`, and `/logs` accept
+  (a full ID or an unambiguous 4+ character prefix), so references never shift when earlier
+  jobs are deleted or the TUI restarts.
 - **Below the prompt** open the panels (the `/` menu, search hits, the preview, help),
   so opening one does not move the prompt, and under everything one status line: the
   connection, the job counts, and the keys of the moment that a person would not guess
@@ -484,9 +493,8 @@ directory, and downloads in `~/Music/AMDL` unless the config says otherwise. Whe
 backend is already running there, such as the desktop app's, the command connects to it
 instead, and so does a command that names no server at all.
 Otherwise amdl starts one on a loopback port and stops it when the command ends;
-unfinished jobs resume on its next start, and a `download` waits for its jobs so they
-can finish. A `pending` link has no job to wait for; the backend reads it on its next
-start. Sign in once with `amdl --server embedded wrapper login` (or in the desktop app /
+unfinished jobs resume on its next start, and a `download` waits for its jobs (including
+pending links carrying a `pending_id`) so they can finish. Sign in once with `amdl --server embedded wrapper login` (or in the desktop app /
 background service), and every local client shares the same signed-in accounts.
 
 Whichever process runs the backend holds `backend.lock` beside the database, and the

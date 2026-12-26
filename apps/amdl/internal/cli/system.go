@@ -195,6 +195,9 @@ func configExportCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			return err
 		}
 		if outPath == "" || outPath == "-" {
+			if len(e.out.fields) > 0 {
+				return e.out.result(json.RawMessage(data))
+			}
 			_, err = e.Stdout.Write(data)
 			return err
 		}

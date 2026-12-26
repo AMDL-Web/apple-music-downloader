@@ -371,3 +371,28 @@ func TestFullBatchStillReportsExistingOneOffAndOneEvent(t *testing.T) {
 		t.Fatalf("waiting=%d", m.waiting.admitted())
 	}
 }
+
+func TestSubmitPendingReturnsPendingID(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := newTestManager(t)
+	resp := m.SubmitBatch(ctx, []string{"song|us|333", "artist|us|9"}, nil)
+	if resp.Accepted != 2 || len(resp.Results) != 2 {
+		t.Fatalf("submit = %+v, want 2 accepted", resp)
+	}
+	pending, err := m.store.ListPending(ctx, domain.PendingAddPending)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("ListPending = %+v (%v), want 2", pending, err)
+	}
+	for i, r := range resp.Results {
+		if r.Status != domain.SubmitPending {
+			t.Errorf("result[%d].Status = %s, want pending", i, r.Status)
+		}
+		if r.PendingID <= 0 {
+			t.Errorf("result[%d].PendingID = %d, want > 0", i, r.PendingID)
+		}
+		if r.PendingID != pending[i].ID {
+			t.Errorf("result[%d].PendingID = %d, want stored ID %d", i, r.PendingID, pending[i].ID)
+		}
+	}
+}

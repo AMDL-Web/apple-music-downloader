@@ -77,7 +77,7 @@ func stageBar(t theme, w int, it domain.JobItem, accent color.Color) string {
 		switch {
 		case i == failedAt:
 			on, f = t.bad, 1
-		case it.Status == domain.ItemSkipped || it.Status == domain.ItemCancelled:
+		case it.Status == domain.ItemSkipped || it.Status == domain.ItemCancelled || it.Status == domain.ItemUnavailable:
 			on = t.skipped
 		}
 		b.WriteString(fill(t, cw, f, on))
@@ -106,7 +106,7 @@ func albumBar(t theme, w int, a progress.Album, accent color.Color) string {
 			return t.skipped
 		case domain.ItemFailed:
 			return t.bad
-		case domain.ItemCancelled:
+		case domain.ItemCancelled, domain.ItemUnavailable:
 			return t.dim
 		}
 		return accent

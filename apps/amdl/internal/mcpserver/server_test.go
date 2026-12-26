@@ -1,9 +1,11 @@
 package mcpserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -885,5 +888,390 @@ func TestRuleLibraryToolsAndBundle(t *testing.T) {
 	out, failed := s.call(t, "preview_rules_library", map[string]any{"album_id": first["album_id"], "limit": 1})
 	if failed || out["changed"] != float64(1) || out["items"].([]any)[0].(map[string]any)["song_id"] != first["song_id"] {
 		t.Fatalf("preview_rules_library: %v", out)
+	}
+}
+
+func TestEveryToolInputSchemaIsValidJSONSchema(t *testing.T) {
+	t.Parallel()
+	var walk func(path string, node any)
+	walk = func(path string, node any) {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		if tv, ok := m["type"]; ok {
+			switch typ := tv.(type) {
+			case string:
+				if typ == "" {
+					t.Errorf("%s.type is empty", path)
+				}
+			case []any:
+				if len(typ) == 0 {
+					t.Errorf("%s.type is empty array", path)
+				}
+			default:
+				t.Errorf("%s.type = %T (%v), want string", path, tv, tv)
+			}
+		}
+		for _, k := range []string{"description", "format"} {
+			if v, ok := m[k]; ok {
+				if _, ok := v.(string); !ok {
+					t.Errorf("%s.%s = %T (%v), want string", path, k, v, v)
+				}
+			}
+		}
+		if items, ok := m["items"]; ok {
+			im, ok := items.(map[string]any)
+			if !ok || len(im) == 0 {
+				t.Errorf("%s.items = %T (%v), want non-empty object", path, items, items)
+			} else {
+				walk(path+".items", im)
+			}
+		}
+		if anyOf, ok := m["anyOf"]; ok {
+			list, ok := anyOf.([]any)
+			if !ok || len(list) == 0 {
+				t.Errorf("%s.anyOf = %T (%v), want non-empty array", path, anyOf, anyOf)
+			} else {
+				for i, sub := range list {
+					sm, ok := sub.(map[string]any)
+					if !ok || len(sm) == 0 {
+						t.Errorf("%s.anyOf[%d] = %T (%v), want non-empty object", path, i, sub, sub)
+					} else {
+						walk(fmt.Sprintf("%s.anyOf[%d]", path, i), sm)
+					}
+				}
+			}
+		}
+		if props, ok := m["properties"].(map[string]any); ok {
+			for k, v := range props {
+				sm, ok := v.(map[string]any)
+				if !ok || len(sm) == 0 {
+					t.Errorf("%s.properties.%s = %T (%v), want non-empty schema object", path, k, v, v)
+					continue
+				}
+				walk(path+".properties."+k, sm)
+			}
+		}
+		if ap, ok := m["additionalProperties"].(map[string]any); ok {
+			walk(path+".additionalProperties", ap)
+		}
+	}
+	checkDraft202012 := func(name string, schema any) {
+		data, err := json.Marshal(schema)
+		if err != nil {
+			t.Fatalf("%s: marshal schema: %v", name, err)
+		}
+		var s jsonschema.Schema
+		if err := json.Unmarshal(data, &s); err != nil {
+			t.Errorf("%s: invalid Draft 2020-12 schema: %v", name, err)
+			return
+		}
+		if _, err := s.Resolve(nil); err != nil {
+			t.Errorf("%s: Draft 2020-12 resolve failed: %v", name, err)
+		}
+	}
+	for _, c := range capability.All {
+		if c.Tool == "" {
+			continue
+		}
+		tl := tool(c)
+		checkDraft202012(c.Tool, tl.InputSchema)
+		walk(c.Tool, tl.InputSchema)
+	}
+}
+
+func TestCLIMCPSafetyTiersAndSkillCountMatchCapability(t *testing.T) {
+	t.Parallel()
+	mcpCount := 0
+	for _, c := range capability.All {
+		if c.Tool == "" {
+			continue
+		}
+		mcpCount++
+		if got := effectiveSafety(c); got != c.Safety {
+			t.Errorf("%s (%s): MCP effectiveSafety = %s, capability.Safety = %s", c.Tool, c.Command, got, c.Safety)
+		}
+	}
+	wantPhrase := fmt.Sprintf("all %d capabilities", mcpCount)
+	if !strings.Contains(skill.Text, wantPhrase) {
+		t.Errorf("SKILL.md does not mention %q", wantPhrase)
+	}
+}
+
+func TestRunReturnsParseErrorOnMalformedJSONAndStaysAlive(t *testing.T) {
+	t.Parallel()
+	c, err := client.New("http://127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	runErr := make(chan error, 1)
+	go func() {
+		err := Run(ctx, c, "test", inR, outW)
+		_ = outW.Close()
+		runErr <- err
+	}()
+
+	sc := bufio.NewScanner(outR)
+	sc.Buffer(nil, 1<<20)
+	readMsg := func() map[string]any {
+		t.Helper()
+		if !sc.Scan() {
+			t.Fatalf("unexpected EOF reading MCP stdout (err=%v)", sc.Err())
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
+			t.Fatalf("stdout line not valid JSON: %q (%v)", sc.Text(), err)
+		}
+		return msg
+	}
+	send := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+
+	// 1. Malformed JSON before initialize yields -32700 and keeps session alive.
+	send(`{not valid json`)
+	msg := readMsg()
+	if errObj, _ := msg["error"].(map[string]any); errObj == nil || errObj["code"] != float64(jsonrpc.CodeParseError) {
+		t.Fatalf("first malformed line = %v, want -32700 Parse error", msg)
+	}
+
+	// 2. Normal initialize handshake succeeds on the same live session.
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`)
+	msg = readMsg()
+	if msg["id"] != float64(1) || msg["result"] == nil {
+		t.Fatalf("initialize = %v, want result for id 1", msg)
+	}
+	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+
+	// 3. Another malformed JSON line yields -32700; invalid JSON-RPC object yields -32600.
+	send(`still-broken`)
+	msg = readMsg()
+	if errObj, _ := msg["error"].(map[string]any); errObj == nil || errObj["code"] != float64(jsonrpc.CodeParseError) {
+		t.Fatalf("second malformed line = %v, want -32700 Parse error", msg)
+	}
+	send(`{}`)
+	msg = readMsg()
+	if errObj, _ := msg["error"].(map[string]any); errObj == nil || errObj["code"] != float64(jsonrpc.CodeInvalidRequest) {
+		t.Fatalf("empty object = %v, want -32600 Invalid Request", msg)
+	}
+
+	// 4. Subsequent valid request still succeeds on the same session.
+	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	msg = readMsg()
+	if msg["id"] != float64(2) || msg["result"] == nil {
+		t.Fatalf("tools/list = %v, want result for id 2", msg)
+	}
+
+	_ = inW.Close()
+	if err := <-runErr; err != nil {
+		t.Fatalf("Run returned error %v; want nil on clean EOF", err)
+	}
+}
+
+func TestRunSupportsMCP20250326JSONRPCBatchingAlongsideParseErrorRecovery(t *testing.T) {
+	t.Parallel()
+	c, err := client.New("http://127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	runErr := make(chan error, 1)
+	go func() {
+		err := Run(ctx, c, "test", inR, outW)
+		_ = outW.Close()
+		runErr <- err
+	}()
+
+	sc := bufio.NewScanner(outR)
+	sc.Buffer(nil, 1<<20)
+	readRaw := func() []byte {
+		t.Helper()
+		if !sc.Scan() {
+			t.Fatalf("unexpected EOF reading MCP stdout (err=%v)", sc.Err())
+		}
+		return append([]byte(nil), sc.Bytes()...)
+	}
+	send := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+
+	// Negotiate MCP 2025-03-26 (which supports JSON-RPC batching).
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"legacy","version":"1"}}}`)
+	var initResp map[string]any
+	if err := json.Unmarshal(readRaw(), &initResp); err != nil || initResp["result"] == nil {
+		t.Fatalf("initialize = %v (err=%v)", initResp, err)
+	}
+	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+
+	// Malformed JSON and empty batch return JSON-RPC errors without killing session.
+	send(`{bad`)
+	var errResp map[string]any
+	if err := json.Unmarshal(readRaw(), &errResp); err != nil || errResp["error"].(map[string]any)["code"] != float64(jsonrpc.CodeParseError) {
+		t.Fatalf("bad json = %v, want -32700", errResp)
+	}
+	send(`[]`)
+	if err := json.Unmarshal(readRaw(), &errResp); err != nil || errResp["error"].(map[string]any)["code"] != float64(jsonrpc.CodeInvalidRequest) {
+		t.Fatalf("empty batch = %v, want -32600", errResp)
+	}
+
+	// Valid MCP 2025-03-26 JSON-RPC batch array returns a JSON array with both responses.
+	send(`[{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}},{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}]`)
+	var batchResp []map[string]any
+	rawBatch := readRaw()
+	if err := json.Unmarshal(rawBatch, &batchResp); err != nil || len(batchResp) != 2 {
+		t.Fatalf("batch response = %s (err=%v), want 2-element JSON array", rawBatch, err)
+	}
+	gotIDs := map[float64]bool{}
+	for _, item := range batchResp {
+		if item["result"] == nil {
+			t.Fatalf("batch item missing result: %v", item)
+		}
+		gotIDs[item["id"].(float64)] = true
+	}
+	if !gotIDs[2] || !gotIDs[3] {
+		t.Fatalf("batch response ids = %v, want 2 and 3", gotIDs)
+	}
+
+	_ = inW.Close()
+	if err := <-runErr; err != nil {
+		t.Fatalf("Run returned error %v; want nil on clean EOF", err)
+	}
+}
+
+func TestStartDownloadTracksPendingSongToJobID(t *testing.T) {
+	t.Parallel()
+	const songURL = "https://music.apple.com/us/song/idol/1680872726"
+	var polls atomic.Int32
+	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			w.WriteHeader(http.StatusAccepted)
+			fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":9}]}`, songURL)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/9":
+			switch polls.Add(1) {
+			case 1:
+				fmt.Fprint(w, `{"pending_id":9,"kind":"song","catalog_id":"1680872726","status":"resolving","updated_at":"2026-10-30T10:00:00Z"}`)
+			case 2:
+				fmt.Fprint(w, `{"pending_id":9,"kind":"song","catalog_id":"1680872726","status":"queued_for_picker","resource":{"kind":"album","id":"1680872700"},"updated_at":"2026-10-30T10:00:01Z"}`)
+			default:
+				fmt.Fprint(w, `{"pending_id":9,"kind":"song","catalog_id":"1680872726","status":"job_created","resource":{"kind":"album","id":"1680872700"},"job_ids":["job_a"],"updated_at":"2026-10-30T10:00:02Z"}`)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	// Default resolve wait follows pending_id to a real job_id + resource.
+	out, isErr := s.call(t, "start_download", map[string]any{"urls": []string{songURL}})
+	if isErr {
+		t.Fatalf("start_download failed: %v", out)
+	}
+	acc := out["accepted"].([]any)
+	if len(acc) != 1 {
+		t.Fatalf("accepted = %v", acc)
+	}
+	item := acc[0].(map[string]any)
+	if item["status"] != "accepted" || item["job_id"] != "job_a" || item["pending_id"] != float64(9) {
+		t.Fatalf("start_download resolved item = %v, want status=accepted job_id=job_a pending_id=9", item)
+	}
+	res, _ := item["resource"].(map[string]any)
+	if res == nil || res["kind"] != "album" || res["id"] != "1680872700" {
+		t.Fatalf("resource = %v, want album 1680872700", res)
+	}
+
+	// resolve_timeout_s=0 returns pending_id immediately without polling and hints get_library_pending.
+	polls.Store(0)
+	outImmediate, isErr := s.call(t, "start_download", map[string]any{"urls": []string{songURL}, "resolve_timeout_s": 0})
+	if isErr {
+		t.Fatalf("start_download immediate failed: %v", outImmediate)
+	}
+	imm := outImmediate["accepted"].([]any)[0].(map[string]any)
+	if imm["status"] != "pending" || imm["pending_id"] != float64(9) || polls.Load() != 0 {
+		t.Fatalf("immediate item = %v (polls=%d), want status=pending pending_id=9 polls=0", imm, polls.Load())
+	}
+	if hint, _ := imm["hint"].(string); !strings.Contains(hint, "get_library_pending") {
+		t.Fatalf("immediate hint = %q, want mention of get_library_pending", hint)
+	}
+}
+
+func TestStartDownloadSharesBatchDeadlineAndPropagatesBackendErrors(t *testing.T) {
+	t.Parallel()
+	const (
+		u1   = "https://music.apple.com/us/song/a/1001"
+		u2   = "https://music.apple.com/us/song/b/1002"
+		u3   = "https://music.apple.com/us/song/c/1003"
+		uErr = "https://music.apple.com/us/song/e/1500"
+	)
+	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			var req struct {
+				URLs []string `json:"urls"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.WriteHeader(http.StatusAccepted)
+			if len(req.URLs) == 1 && req.URLs[0] == uErr {
+				fmt.Fprintf(w, `{"accepted":1,"rejected":0,"results":[{"url":%q,"status":"pending","pending_id":500}]}`, uErr)
+				return
+			}
+			fmt.Fprintf(w, `{"accepted":3,"rejected":0,"results":[
+				{"url":%q,"status":"pending","pending_id":101},
+				{"url":%q,"status":"pending","pending_id":102},
+				{"url":%q,"status":"pending","pending_id":103}
+			]}`, u1, u2, u3)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/library/pending/10"):
+			fmt.Fprintf(w, `{"pending_id":%s,"status":"resolving","updated_at":"2026-10-30T10:00:00Z"}`, strings.TrimPrefix(r.URL.Path, "/api/v1/library/pending/"))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/500":
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":{"code":"store_error","message":"sqlite failed"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	// 1. 3 unresolved pending URLs with resolve_timeout_s=1 MUST share one 1s deadline (< 2s, NOT 3s+).
+	start := time.Now()
+	out, isErr := s.call(t, "start_download", map[string]any{"urls": []string{u1, u2, u3}, "resolve_timeout_s": 1})
+	elapsed := time.Since(start)
+	if isErr {
+		t.Fatalf("batch timeout returned tool error: %v", out)
+	}
+	if elapsed > 2200*time.Millisecond {
+		t.Fatalf("3 pending URLs with resolve_timeout_s=1 took %v, want single shared ~1s deadline", elapsed)
+	}
+	acc := out["accepted"].([]any)
+	if len(acc) != 3 {
+		t.Fatalf("accepted = %v, want 3 pending items", acc)
+	}
+	for _, raw := range acc {
+		item := raw.(map[string]any)
+		if item["status"] != "pending" || !strings.Contains(item["hint"].(string), "get_library_pending") {
+			t.Fatalf("timed out item = %v, want status=pending with get_library_pending hint", item)
+		}
+	}
+
+	// 2. HTTP 500 during pending resolution MUST return a tool error, NOT a fake "still resolving" hint.
+	errOut, isErr := s.call(t, "start_download", map[string]any{"urls": []string{uErr}, "resolve_timeout_s": 2})
+	if !isErr {
+		t.Fatalf("HTTP 500 masked as success: %v", errOut)
+	}
+	errObj, _ := errOut["error"].(map[string]any)
+	if errObj == nil || errObj["code"] != "store_error" {
+		t.Fatalf("HTTP 500 error = %v, want store_error", errOut)
 	}
 }

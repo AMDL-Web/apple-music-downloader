@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -70,6 +71,12 @@ var offline = map[string]bool{
 // they would register or remove instead of sending a request.
 var planned = map[string]bool{"service install": true, "service uninstall": true}
 
+// noFields marks commands that do not output filterable JSON results.
+var noFields = map[string]bool{"mcp": true, "tui": true, "serve": true, "rules guide": true}
+
+// noDryRun marks interactive or long-running commands that cannot preview a request.
+var noDryRun = map[string]bool{"mcp": true, "tui": true, "serve": true}
+
 func noFlags(run func(e *env, args []string) error) func(*flag.FlagSet) func(*env, []string) error {
 	return func(*flag.FlagSet) func(*env, []string) error { return run }
 }
@@ -82,10 +89,15 @@ func commands() []command {
 		if c.Command == "" {
 			continue
 		}
-		cmd := command{Capability: c, noServer: offline[c.Command], serverOptional: c.Command == "mcp"}
+		cmd := command{
+			Capability:     c,
+			noFields:       noFields[c.Command],
+			noServer:       offline[c.Command],
+			serverOptional: c.Command == "mcp",
+		}
 		if setup, ok := handwritten[c.Command]; ok {
 			cmd.setup = setup
-			cmd.dryRun = c.Safety != capability.Read && !cmd.serverOptional && (!cmd.noServer || planned[c.Command])
+			cmd.dryRun = c.Safety != capability.Read && !noDryRun[c.Command] && (!cmd.noServer || planned[c.Command])
 		} else {
 			cmd.setup = passthrough(c)
 			cmd.dryRun = c.Safety != capability.Read
@@ -106,13 +118,18 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 	for _, a := range positional {
 		skip[a] = true
 	}
-	add := func(name, typ, desc string, enum []any) {
+	add := func(name, typ, desc string, enum []any, schema map[string]any) {
 		if skip[name] || fs.Lookup(flagName(name)) != nil {
 			return
 		}
 		usage := firstSentence(desc)
 		if len(enum) > 0 {
-			usage += fmt.Sprintf(" (%s)", joinAny(enum))
+			usage = appendUsage(usage, fmt.Sprintf("(%s)", joinAny(enum)))
+		}
+		if def, ok := schema["default"]; ok {
+			if b, isBool := def.(bool); isBool && b && !strings.Contains(strings.ToLower(usage), "default") {
+				usage = appendUsage(usage, fmt.Sprintf("default true; pass --%s=false to keep", flagName(name)))
+			}
 		}
 		switch typ {
 		case "boolean":
@@ -131,7 +148,7 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 				return nil
 			})
 		case "integer-array":
-			fs.Func(flagName(name), usage+"; comma-separated integers", func(s string) error {
+			fs.Func(flagName(name), appendUsage(usage, "comma-separated integers"), func(s string) error {
 				list, _ := values[name].([]int64)
 				for _, raw := range splitList(s) {
 					n, err := strconv.ParseInt(raw, 10, 64)
@@ -144,7 +161,7 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 				return nil
 			})
 		case "object-array":
-			fs.Func(flagName(name), usage+"; a JSON array of objects", func(s string) error {
+			fs.Func(flagName(name), appendUsage(usage, "a JSON array of objects"), func(s string) error {
 				var list []map[string]any
 				if err := json.Unmarshal([]byte(s), &list); err != nil || list == nil {
 					return fmt.Errorf("%s must be a JSON array of objects", name)
@@ -158,12 +175,12 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 				return nil
 			})
 		case "array":
-			fs.Func(flagName(name), usage+"; comma-separated", func(s string) error {
+			fs.Func(flagName(name), appendUsage(usage, "comma-separated"), func(s string) error {
 				values[name] = append(asStrings(values[name]), splitList(s)...)
 				return nil
 			})
 		case "object":
-			fs.Func(flagName(name), usage+"; a JSON object", func(s string) error {
+			fs.Func(flagName(name), appendUsage(usage, "a JSON object"), func(s string) error {
 				var obj map[string]any
 				if err := json.Unmarshal([]byte(s), &obj); err != nil {
 					return fmt.Errorf("not a JSON object: %s", s)
@@ -185,7 +202,7 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 		} else {
 			enum, _ = p.Schema["enum"].([]any)
 		}
-		add(p.Name, p.Type(), p.Description, enum)
+		add(p.Name, p.Type(), p.Description, enum, p.Schema)
 	}
 	for _, f := range op.BodyFields() {
 		typ, _ := f.Schema["type"].(string)
@@ -203,7 +220,7 @@ func specFlags(fs *flag.FlagSet, op capability.Operation, positional []string) m
 			typ = "object-array"
 		}
 		enum, _ := f.Schema["enum"].([]any)
-		add(f.Name, typ, f.Description, enum)
+		add(f.Name, typ, f.Description, enum, f.Schema)
 	}
 	return values
 }
@@ -303,6 +320,9 @@ func (e *env) send(req capability.Request, out func([]byte) error) error {
 	if out != nil {
 		return out(raw)
 	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return e.out.result(map[string]any{"ok": true})
+	}
 	return e.out.result(raw)
 }
 
@@ -320,12 +340,59 @@ func query(req capability.Request) string {
 	return "?" + req.Query.Encode()
 }
 
+func appendUsage(base, suffix string) string {
+	if base == "" {
+		return suffix
+	}
+	if strings.HasPrefix(suffix, "(") {
+		return base + " " + suffix
+	}
+	return base + "; " + suffix
+}
+
 func firstSentence(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if i := strings.Index(s, ". "); i > 0 {
-		s = s[:i]
+	parens := 0
+	inQuote := false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			if !inQuote {
+				parens++
+			}
+		case ')':
+			if !inQuote && parens > 0 {
+				parens--
+			}
+		case '"':
+			inQuote = !inQuote
+		case '.':
+			if inQuote || parens > 0 || i+1 >= len(s) || s[i+1] != ' ' {
+				continue
+			}
+			if isAbbreviation(s[:i+1]) {
+				continue
+			}
+			return s[:i]
+		}
 	}
 	return strings.TrimSuffix(s, ".")
+}
+
+func isAbbreviation(prefix string) bool {
+	lower := strings.ToLower(prefix)
+	for _, abbr := range []string{"e.g.", "i.e.", "feat.", "ft.", "vs.", "etc.", "approx.", "no."} {
+		if strings.HasSuffix(lower, abbr) {
+			if len(lower) == len(abbr) {
+				return true
+			}
+			prev := lower[len(lower)-len(abbr)-1]
+			if prev == ' ' || prev == '(' || prev == '"' || prev == '\'' || prev == ';' || prev == ',' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func joinAny(list []any) string {

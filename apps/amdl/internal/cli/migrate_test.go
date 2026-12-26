@@ -69,7 +69,7 @@ func TestMigrateScanWaitPrintsFinalSnapshot(t *testing.T) {
 func TestMigrateRunWaitReturnsFailureExitCode(t *testing.T) {
 	fastMigratePoll(t)
 	srv, _ := migrateServer(t, "failed", "disk full")
-	r := run(t, srv, "", "migrate", "run", "alac-to-flac-v1", "--scope", "db", "--cover-mode", "all_jpeg", "--preserve-mtime", "--wait", "--timeout", "30s")
+	r := run(t, srv, "", "migrate", "run", "alac-to-flac-v1", "--scope", "db", "--cover-mode", "all_jpeg", "--preserve-mtime", "--wait", "--timeout", "30s", "--yes")
 	if r.code != exitJobFailed || errorCode(t, r.stderr) != "migration_failed" || !strings.Contains(r.stderr, "disk full") {
 		t.Fatalf("got %+v", r)
 	}
@@ -80,7 +80,7 @@ func TestMigrateRunWaitReturnsFailureExitCode(t *testing.T) {
 
 func TestMigrateRunWaitTimesOutWhileRunning(t *testing.T) {
 	srv, gets := migrateServer(t, "done", "")
-	r := run(t, srv, "", "migrate", "run", "alac-to-flac-v1", "--wait", "--timeout", "0")
+	r := run(t, srv, "", "migrate", "run", "alac-to-flac-v1", "--wait", "--timeout", "0", "--yes")
 	if r.code != exitWaitTimeout || errorCode(t, r.stderr) != "wait_timeout" || !strings.Contains(r.stdout, `"alac-to-flac-v1"`) || gets.Load() != 0 {
 		t.Fatalf("got %+v after %d polls", r, gets.Load())
 	}

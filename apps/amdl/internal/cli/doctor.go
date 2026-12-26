@@ -166,9 +166,9 @@ func storageTopologyCheck(storage []client.Storage, rel *client.StorageRelation,
 		}
 		arg := shellQuoteArg("download.temp_dir=" + dir)
 		if serverFlag != "" && isSafeHintValue(serverFlag) {
-			return "amdl config set --server " + shellQuoteArg(serverFlag) + " " + arg
+			return "amdl config set --server " + shellQuoteArg(serverFlag) + " " + arg + " --yes"
 		}
-		return "amdl config set " + arg
+		return "amdl config set " + arg + " --yes"
 	}
 	c := check{Name: "storage", Required: false, Detail: detail}
 	switch rel.Recommendation {
@@ -235,7 +235,7 @@ func shellQuoteArg(s string) string {
 // jobs complete, but no file is written. It is never required.
 func simulateCheck() check {
 	return check{Name: "simulate", Detail: map[string]any{"simulate": true},
-		Hint: "simulate mode is on: downloads finish without writing any file; turn it off with amdl config set simulate.enabled=false"}
+		Hint: "simulate mode is on: downloads finish without writing any file; turn it off with amdl config set simulate.enabled=false --yes"}
 }
 
 // localCheck describes this machine's local files and service; it is never

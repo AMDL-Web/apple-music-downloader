@@ -43,6 +43,11 @@ func migrateActionCmd(opID, cmdName string, fs *flag.FlagSet) func(e *env, args 
 		if !*wait || e.dry {
 			return e.send(req, nil)
 		}
+		if e.cmd.Safety == capability.Destructive {
+			if err := e.confirm(confirmPrompt(e.cmd.Command)); err != nil {
+				return err
+			}
+		}
 		var body any
 		if req.Body != nil {
 			body = req.Body

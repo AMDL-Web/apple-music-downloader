@@ -188,7 +188,12 @@ func (m *model) priorityView(w, room int) string {
 	}
 	lines := []string{truncStyled(head, w)}
 	rows := p.rows()
-	n := min(len(rows), max(1, room-1))
+	avail := max(1, room-1)
+	needFooter := len(rows) > avail && avail > 1
+	if needFooter {
+		avail--
+	}
+	n := min(len(rows), avail)
 	start := max(0, p.cursor-n+1)
 	for i := start; i < start+n; i++ {
 		c := rows[i]
@@ -204,6 +209,11 @@ func (m *model) priorityView(w, room int) string {
 			box, order, name = rs.s(t.accent).Render("● "), rs.s(t.dim).Render(pad(strconv.Itoa(k+1), 3)), rs.bold(t.fg).Render(label)
 		}
 		lines = append(lines, rs.fill(truncStyled("  "+rs.s(t.accent).Render(mark)+box+order+name, w), w))
+	}
+	if needFooter {
+		if footer := viewportFooter(t, start, n, len(rows), w); footer != "" {
+			lines = append(lines, footer)
+		}
 	}
 	return strings.Join(lines, "\n")
 }

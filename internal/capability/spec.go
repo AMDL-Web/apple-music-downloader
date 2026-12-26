@@ -120,8 +120,8 @@ func parseSpec(raw []byte) (map[string]Operation, error) {
 			o.Parameters = append(slices.Clone(shared), o.Parameters...)
 			op := Operation{ID: o.OperationID, Method: strings.ToUpper(method), Path: path, Summary: o.Summary}
 			for _, p := range o.Parameters {
-				p = r.object(p)
-				schema, _ := r.resolve(p["schema"], 0).(map[string]any)
+				p = r.deref(p)
+				schema, _ := r.resolve(p["schema"], nil).(map[string]any)
 				name, _ := p["name"].(string)
 				in, _ := p["in"].(string)
 				if in == "header" {
@@ -132,7 +132,7 @@ func parseSpec(raw []byte) (map[string]Operation, error) {
 				op.Params = append(op.Params, Param{Name: name, In: in, Required: req || in == "path", Description: strings.TrimSpace(desc), Schema: schema})
 			}
 			if o.RequestBody != nil {
-				body := r.object(o.RequestBody)
+				body := r.deref(o.RequestBody)
 				op.Body = jsonContent(r, body)
 			}
 			op.Output, op.OutputSchema, op.Stream = success(r, o.Responses)
@@ -166,7 +166,7 @@ func success(r resolver, responses map[string]any) (string, map[string]any, bool
 		if ref, ok := raw["$ref"].(string); ok {
 			name = ref[strings.LastIndex(ref, "/")+1:]
 		}
-		schema, _ := r.resolve(raw, 0).(map[string]any)
+		schema, _ := r.resolve(raw, nil).(map[string]any)
 		return name, schema, false
 	}
 	return "", nil, false
@@ -174,50 +174,70 @@ func success(r resolver, responses map[string]any) (string, map[string]any, bool
 
 func jsonContent(r resolver, body map[string]any) map[string]any {
 	media := asMap(asMap(body["content"])["application/json"])
-	schema, _ := r.resolve(media["schema"], 0).(map[string]any)
+	schema, _ := r.resolve(media["schema"], nil).(map[string]any)
 	return schema
 }
 
 type resolver struct{ components map[string]map[string]any }
 
-// maxDepth bounds $ref inlining; the spec has no recursive schemas, so this only
-// guards against a future one.
-const maxDepth = 16
-
-// deref follows a top-level $ref without inlining the refs below it.
+// deref follows a top-level $ref chain without inlining the refs below it.
 func (r resolver) deref(m map[string]any) map[string]any {
-	for i := 0; i < maxDepth; i++ {
+	var seen map[string]bool
+	for {
 		ref, ok := m["$ref"].(string)
 		if !ok {
 			return m
 		}
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[ref] {
+			return nil
+		}
+		seen[ref] = true
 		parts := strings.Split(strings.TrimPrefix(ref, "#/components/"), "/")
 		if len(parts) != 2 {
 			return nil
 		}
 		m = asMap(r.components[parts[0]][parts[1]])
 	}
-	return m
 }
 
-func (r resolver) object(m map[string]any) map[string]any {
-	if v, ok := r.resolve(m, 0).(map[string]any); ok {
-		return v
-	}
-	return m
-}
-
-func (r resolver) resolve(v any, depth int) any {
-	if depth > maxDepth {
-		return map[string]any{}
-	}
+// resolve inlines $ref targets across a schema tree, guarding only against
+// cycles in the active $ref stack (so deep non-cyclic trees are never
+// truncated) and preserving OpenAPI 3.1 sibling keywords alongside $ref.
+func (r resolver) resolve(v any, visiting map[string]bool) any {
 	switch t := v.(type) {
 	case map[string]any:
 		if ref, ok := t["$ref"].(string); ok {
+			if visiting[ref] {
+				return map[string]any{}
+			}
 			parts := strings.Split(strings.TrimPrefix(ref, "#/components/"), "/")
 			if len(parts) == 2 {
 				if target, ok := r.components[parts[0]][parts[1]]; ok {
-					return r.resolve(target, depth+1)
+					if visiting == nil {
+						visiting = map[string]bool{}
+					}
+					visiting[ref] = true
+					resolved := r.resolve(target, visiting)
+					delete(visiting, ref)
+					if len(t) > 1 {
+						if rm, ok := resolved.(map[string]any); ok {
+							out := make(map[string]any, len(rm)+len(t)-1)
+							for k, x := range rm {
+								out[k] = x
+							}
+							for k, x := range t {
+								if k == "$ref" || k == "example" || k == "examples" {
+									continue
+								}
+								out[k] = r.resolve(x, visiting)
+							}
+							return out
+						}
+					}
+					return resolved
 				}
 			}
 			return map[string]any{}
@@ -227,13 +247,13 @@ func (r resolver) resolve(v any, depth int) any {
 			if k == "example" || k == "examples" {
 				continue
 			}
-			out[k] = r.resolve(x, depth+1)
+			out[k] = r.resolve(x, visiting)
 		}
 		return out
 	case []any:
 		out := make([]any, len(t))
 		for i, x := range t {
-			out[i] = r.resolve(x, depth+1)
+			out[i] = r.resolve(x, visiting)
 		}
 		return out
 	}

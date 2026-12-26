@@ -71,13 +71,15 @@ type command struct {
 	setup func(fs *flag.FlagSet) func(e *env, args []string) error
 	// dryRun marks a command that honours --dry-run.
 	dryRun bool
+	// noFields marks a command that does not emit filterable JSON results
+	// (mcp, tui, serve, rules guide).
+	noFields bool
 	// noServer marks a command that never talks to a server.
 	noServer bool
 	// serverOptional marks a command that starts although no server is
 	// configured or answering, using the default address: amdl mcp, whose
 	// client expects the handshake first and reports an unreachable server
-	// per tool call. It runs for as long as its client does, so it takes
-	// neither --dry-run nor --fields.
+	// per tool call.
 	serverOptional bool
 }
 
@@ -99,14 +101,31 @@ func Run(ctx context.Context, args []string, io IO) int {
 	if len(args) == 0 {
 		return rootHelp(io, cmds)
 	}
+	args = hoistGlobals(args)
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return rootHelp(io, cmds)
 	}
-	args = hoistGlobals(args)
 	if args[0] == "--version" || args[0] == "-v" || args[0] == "-V" {
 		args = append([]string{"version"}, args[1:]...)
 	}
 	cmd, rest, ok := match(cmds, args)
+	if ok {
+		words := leadingWords(args)
+		cmdWords := len(strings.Fields(cmd.Command))
+		if len(words) > cmdWords {
+			if group := groupOf(cmds, words); len(group) > 0 {
+				return groupHelp(io, strings.Join(words, " "), group)
+			}
+			for k := len(words) - 1; k > cmdWords; k-- {
+				if len(groupOf(cmds, words[:k])) > 0 {
+					return fail(io, &cliError{Code: "usage_error", exit: exitInput,
+						Message: fmt.Sprintf("unknown command %q", strings.Join(words, " ")),
+						Details: mustJSON(map[string]any{"did_you_mean": suggest(cmds, strings.Join(words, " "))}),
+						Hint:    `amdl cli search "<what you want to do>"`})
+				}
+			}
+		}
+	}
 	if !ok {
 		words := leadingWords(args)
 		if group := groupOf(cmds, words); len(group) > 0 {
@@ -127,7 +146,7 @@ func Run(ctx context.Context, args []string, io IO) int {
 	fs.SetOutput(discard) // fail reports a parse error once, as the error object
 	var fields string
 	fs.StringVar(&e.server, "server", "", "server URL, saved context name or embedded (default: $AMDL_URL, the current context, this machine's backend, then http://127.0.0.1:18080)")
-	if !cmd.serverOptional {
+	if !cmd.noFields {
 		fs.StringVar(&fields, "fields", "", "comma-separated keys to keep in each result")
 	}
 	fs.BoolVar(&e.quiet, "quiet", false, "write nothing to stderr but errors")
@@ -150,7 +169,7 @@ func Run(ctx context.Context, args []string, io IO) int {
 		return fail(io, flagErr(fs, err))
 	}
 	if help {
-		commandHelp(io.Stdout, cmd, fs)
+		commandHelp(io.Stdout, cmd, fs, groupOf(cmds, strings.Fields(cmd.Command)))
 		return exitOK
 	}
 	e.out = &printer{w: io.Stdout, pretty: io.OutTTY, color: io.OutTTY && io.Getenv("NO_COLOR") == ""}
@@ -210,13 +229,14 @@ func flagErr(fs *flag.FlagSet, err error) error {
 			if globalFlags[f.Name] {
 				return
 			}
-			own = append(own, "--"+f.Name)
+			flagStr := flagDisplay(f.Name)
+			own = append(own, flagStr)
 			if capability.EditDistance(m[1], f.Name) <= 2 {
-				near = append(near, "--"+f.Name)
+				near = append(near, flagStr)
 			}
 		})
 		sort.SliceStable(near, func(i, j int) bool {
-			return capability.EditDistance(m[1], near[i][2:]) < capability.EditDistance(m[1], near[j][2:])
+			return capability.EditDistance(m[1], strings.TrimLeft(near[i], "-")) < capability.EditDistance(m[1], strings.TrimLeft(near[j], "-"))
 		})
 		ue.Details = mustJSON(map[string]any{"did_you_mean": near, "flags": own})
 		ue.Hint = fs.Name() + " --help"
@@ -455,8 +475,15 @@ func rootHelp(io IO, cmds []command) int {
 	for _, e := range list {
 		fmt.Fprintf(io.Stdout, "  %-*s  %s\n", width, e.Command, e.Summary)
 	}
-	fmt.Fprintln(io.Stdout, "\nEvery command takes --help, --server and --quiet; all but mcp take --fields.")
+	fmt.Fprintln(io.Stdout, "\nEvery command takes --help, --server and --quiet; JSON commands take --fields.")
 	return exitOK
+}
+
+func flagDisplay(name string) string {
+	if len(name) == 1 {
+		return "-" + name
+	}
+	return "--" + name
 }
 
 func argSynopsis(c capability.Capability) string {
@@ -482,20 +509,31 @@ func argSynopsis(c capability.Capability) string {
 	return b.String()
 }
 
-func commandHelp(w io.Writer, c command, fs *flag.FlagSet) {
+func commandHelp(w io.Writer, c command, fs *flag.FlagSet, subcommands []command) {
 	fmt.Fprintf(w, "amdl %s%s\n\n%s.\n", c.Command, argSynopsis(c.Capability), c.Summary)
 	fmt.Fprintf(w, "Safety: %s.", c.Safety)
 	if c.Tool != "" {
 		fmt.Fprintf(w, " MCP tool: %s.", c.Tool)
 	}
 	fmt.Fprintln(w)
+	if len(subcommands) > 0 {
+		fmt.Fprintln(w, "\nSubcommands:")
+		list := helpEntries(subcommands)
+		width := 0
+		for _, e := range list {
+			width = max(width, len(e.Command))
+		}
+		for _, e := range list {
+			fmt.Fprintf(w, "  %-*s  %s\n", width, e.Command, e.Summary)
+		}
+	}
 	fmt.Fprintln(w, "\nFlags:")
 	var names []string
 	fs.VisitAll(func(f *flag.Flag) { names = append(names, f.Name) })
 	sort.Strings(names)
 	for _, n := range names {
 		f := fs.Lookup(n)
-		fmt.Fprintf(w, "  --%-22s %s\n", n, f.Usage)
+		fmt.Fprintf(w, "  %-24s %s\n", flagDisplay(n), f.Usage)
 	}
 	if len(c.Examples) > 0 {
 		fmt.Fprintln(w, "\nExamples:")
