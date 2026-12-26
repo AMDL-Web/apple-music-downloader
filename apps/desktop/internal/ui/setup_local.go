@@ -181,7 +181,11 @@ func (a *App) setupLocalCTA(kind setupAccountKind) {
 		button(buttonPlain, locales.SetupFinishLater(), nil).Style(
 			style.Width(style.Fill), style.Height(42), style.Radius(radiusMenu),
 		).OnClick(func() {
-			a.finishFirstSetup()
+			if a.su.first {
+				a.finishFirstSetup()
+				return
+			}
+			a.closeSetup()
 		})
 	}
 }
@@ -193,6 +197,7 @@ func (a *App) localApplied() bool {
 func (a *App) startLocal() {
 	next := a.Settings
 	next.Mode = mode.Standalone
+	a.Settings = next
 	a.Act.ApplySettings(next)
 	if a.set.loaded {
 		a.set.syncConnectionSettings(next)
@@ -800,7 +805,11 @@ func (a *App) folderRow(appliedFn func() bool) {
 			}
 		}
 		if st.Path == "" {
-			return folderRowKey{state: setup.Unchecked, text: filepath.Join(a.Dirs.Music, "AMDL")}
+			dir := a.localDownloadsDir()
+			if dir == "" {
+				dir = filepath.Join(a.Dirs.Music, "AMDL")
+			}
+			return folderRowKey{state: setup.Unchecked, text: dir}
 		}
 		line := setup.FolderLine(st)
 		return folderRowKey{path: st.Path, state: line.State, text: line.Text, locked: a.Store.Config.LockedBy("download.downloads_dir") != ""}

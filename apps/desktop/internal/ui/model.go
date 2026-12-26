@@ -185,6 +185,13 @@ type WrapperRedeemResult struct {
 	Err          string
 }
 
+// LocalBackendState describes this computer's local backend on disk without
+// creating or mutating any files.
+type LocalBackendState struct {
+	Initialized  bool
+	DownloadsDir string
+}
+
 // AccountImportResult reports the outcome of an in-process account credential
 // bundle import.
 type AccountImportResult struct {
@@ -271,6 +278,10 @@ type App struct {
 	BrowserDemo *BrowserDemo
 	// BrowserFiles replaces host path editors only for in-browser backends.
 	BrowserFiles *BrowserFiles
+	// InspectLocalBackend probes whether this computer's local embedded
+	// backend database is already initialized and reads its persisted download
+	// folder without mutating files on disk (nil on browser/demo builds).
+	InspectLocalBackend func() LocalBackendState
 	// MarkWASMWelcomeSeen records the current AMDL version in this browser's
 	// localStorage once the user dismisses the first-time WASM console welcome.
 	MarkWASMWelcomeSeen func(version string)
@@ -553,6 +564,20 @@ func (a *App) registerDarkMemo(c *ui.Context) *ui.Memo[bool] {
 	a.darkMemos[c] = m
 	ui.OnCleanup(func() { delete(a.darkMemos, c) })
 	return m
+}
+
+// localBackendState inspects this computer's local embedded backend state on
+// disk (read-only), returning the zero value when no local inspector is wired.
+func (a *App) localBackendState() LocalBackendState {
+	if a.InspectLocalBackend == nil {
+		return LocalBackendState{}
+	}
+	return a.InspectLocalBackend()
+}
+
+// localDownloadsDir returns the persisted local downloads_dir if known on disk.
+func (a *App) localDownloadsDir() string {
+	return a.localBackendState().DownloadsDir
 }
 
 func (a *App) effectiveAppearanceMode() string {

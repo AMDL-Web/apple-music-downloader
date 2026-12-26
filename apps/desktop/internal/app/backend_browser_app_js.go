@@ -14,6 +14,7 @@ import (
 	"syscall/js"
 
 	"amdl/apps/desktop/internal/mode"
+	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/client"
 )
 
@@ -410,5 +411,7 @@ func (a *App) wrapperDir() string { return "" }
 func (a *App) detectLegacyWrapper() (*mode.LegacyWrapper, error) { return nil, nil }
 
 func (a *App) clearLegacyWrapper(context.Context) error { return nil }
+
+func (a *App) inspectLocalBackend() appui.LocalBackendState { return appui.LocalBackendState{} }
 
 func (a *App) Shared() string { return "" }

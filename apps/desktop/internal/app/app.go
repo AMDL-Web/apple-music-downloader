@@ -316,6 +316,7 @@ func (a *App) initView() error {
 		Settings:              a.settings,
 		Dirs:                  dirs,
 		Act:                   a,
+		InspectLocalBackend:   a.inspectLocalBackend,
 		PickImageFile:         a.pickImageFile,
 		PickCoverImageFile:    a.pickCoverImageFile,
 		PickDRMFile:           a.pickDRMFile,

@@ -250,6 +250,10 @@ func (a *App) connectionSettings() {
 			cardEl := ui.ButtonBase().Key(string(m)).Disabled(off).Label(title).Checked(isOn).Style(attrs...)
 			cardEl.OnClick(func() {
 				if d.Mode != m {
+					if m == mode.Standalone && !a.Demo && a.BrowserDemo == nil && a.localBackendState().Initialized {
+						a.startLocal()
+						return
+					}
 					a.OpenSetup(m)
 				}
 			})
