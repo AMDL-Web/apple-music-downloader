@@ -325,7 +325,7 @@ func (m *Manager) runningPlanCoversAlbumLocked(ctx context.Context, albumID stri
 	if err != nil {
 		return false
 	}
-	covered := make(map[string]struct{}, len(plan.Slots)+len(states))
+	covered := make(map[string]struct{}, len(states))
 	for _, slot := range plan.Slots {
 		if slot.SongID != "" && (slot.Slot == "" || slot.Slot == domain.SlotMain) {
 			covered[slot.SongID] = struct{}{}
