@@ -104,6 +104,17 @@ Downloads require an active **Apple Music subscription**. The desktop app includ
       <sub>Widescreen music videos and sidebar playback</sub>
     </td>
   </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-recognize-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-recognize-light.webp">
+        <img src="./docs/assets/desktop-recognize-light.webp" width="100%" alt="AMDL Desktop Recognize screen showing YOASOBI’s アイドル matched via system audio with Hi-Res Lossless, Dolby Atmos, and alternate editions">
+      </picture>
+      <br>
+      <sub>Four-platform song recognition with Hi-Res catalog matching</sub>
+    </td>
+  </tr>
 </table>
 
 <a id="web-console"></a>

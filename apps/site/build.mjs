@@ -208,7 +208,7 @@ const demoLink = (h) => `<a class="btn primary" href="${DEMO}">${icon('play', 16
 // Four sleeves from the same storefront, in the order shown in the search capture.
 export function record(art) {
   return `<div class="art" aria-hidden="true">
-    ${['dive', 'awake', 'simulcast', 'weather'].map((id, i) =>
+    ${['dive', 'awake', 'weather', 'simulcast'].map((id, i) =>
       `<div class="origin ${id}"><div class="flight"><div class="sleeve">
         ${i ? '' : '<div class="vinyl"><div class="label">AMDL</div></div>'}
         <img src="${art}/${id}.webp" alt="" width="${i ? 480 : 800}" height="${i ? 480 : 800}" draggable="false">
@@ -231,7 +231,7 @@ function hero(h) {
 }
 
 const SCREENS = [
-  ['search', 'search'], ['hero', 'disc'], ['queue', 'queue'],
+  ['search', 'search'], ['hero', 'disc'], ['queue', 'queue'], ['recognize', 'recognize'],
   ['player', 'lyrics'], ['player-spatial', 'spatial'], ['mv-detail', 'video'],
 ];
 

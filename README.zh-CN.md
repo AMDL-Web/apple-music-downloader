@@ -104,6 +104,17 @@
       <sub>宽屏 MV 与侧栏迷你播放器</sub>
     </td>
   </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-recognize-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-recognize-light.webp">
+        <img src="./docs/assets/desktop-recognize-light.webp" width="100%" alt="AMDL 桌面端听歌识曲页面，展示通过系统内录识别出 YOASOBI 的《アイドル》，附带高解析度无损、杜比全景声与其他版本">
+      </picture>
+      <br>
+      <sub>四端听歌识曲与高解析度曲库版本匹配</sub>
+    </td>
+  </tr>
 </table>
 
 <a id="web-console"></a>

@@ -68,8 +68,8 @@ in both themes. Check the results and sidebar for private details, then export
 each at 1920 × 1200 as `static/art/search-<language>-<theme>.webp`.
 
 The four sleeves follow the order in the captured row. They show *Dive (Deluxe
-Version)*, *Awake (Deluxe Version)*, *Simulcast*, and *Weather* (Apple Music
-album IDs 1490459058, 1063455370, 1494184995, and 1462715186). If the row
+Version)*, *Awake (Deluxe Version)*, *Weather*, and *Simulcast* (Apple Music
+album IDs 1490459058, 1063455370, 1462715186, and 1494184995). If the row
 changes, update the WebPs, `record()`, and the landing geometry in
 `static/site.js` together. The page measures the search picture after layout
 and maps the native screen coordinates to the rendered width. Visitors can
