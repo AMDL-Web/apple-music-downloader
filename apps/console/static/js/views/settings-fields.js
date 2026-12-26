@@ -7,7 +7,7 @@ import { testNetworkConfig, getMediaCDNOptimize, startMediaCDNOptimize, cancelMe
 import { createMediaCDNOptimizer } from '../lib/media-cdn-optimizer.js';
 import { MediaCDNOptimizerDrawer } from './settings-cdn-optimizer.js';
 import { parseNumberInput, sameValue, createCustomSelectState, reduceCustomSelect, viewCustomSelect } from '../lib/settings-draft.js';
-import { valueLabel } from '../lib/settings.js';
+import { matchOption, valueLabel } from '../lib/settings.js';
 import { Button, Icon } from '../ui/components.js';
 import { ListEditor } from './settings-list.js';
 import { TemplateControl } from './settings-template.js';
@@ -95,7 +95,7 @@ export function SettingsField({ field, value, probeToken, losslessFormat, change
     onChange(v);
   };
   // The chosen option's note joins the help line, so the control column stays a bare control.
-  const picked = field.type === 'select' ? field.options.find((o) => o.value === value) : null;
+  const picked = field.type === 'select' ? matchOption(field, value) : null;
   const hint = picked && picked.hint ? picked.hint : '';
   const described = [field.help || hint ? `${id}-help` : '', showKeys && hasDefault ? `${id}-default` : '', error ? `${id}-error` : '', warning && !error ? `${id}-warn` : ''].filter(Boolean).join(' ');
   const ctl = {
@@ -250,7 +250,7 @@ const CUSTOM = '__custom__';
 function SelectControl({ field, id, value, changed, invalid, described, onChange }) {
   const [cs, dispatch] = useReducer(reduceCustomSelect, { value, changed }, createCustomSelectState);
   const inputRef = useRef(null);
-  const { known, typing, displayValue } = viewCustomSelect(cs, field, value);
+  const { known, typing, displayValue, selectValue } = viewCustomSelect(cs, field, value);
   useLayoutEffect(() => {
     if (!field.custom) return;
     if (cs.fromInput || cs.prevValue !== value || cs.prevChanged !== changed) {
@@ -265,7 +265,7 @@ function SelectControl({ field, id, value, changed, invalid, described, onChange
       id=${id}
       aria-invalid=${invalid && !typing ? 'true' : undefined}
       aria-describedby=${described}
-      value=${typing ? CUSTOM : String(value)}
+      value=${typing ? CUSTOM : String(selectValue)}
       onChange=${(e) => {
         const v = e.currentTarget.value;
         if (v === CUSTOM) {
@@ -291,7 +291,7 @@ function SelectControl({ field, id, value, changed, invalid, described, onChange
           aria-invalid=${invalid ? 'true' : undefined}
           aria-describedby=${described}
           autocomplete="off"
-          spellcheck="false"
+          spellcheck=${false}
           onFocus=${() => dispatch({ type: 'focus' })}
           onBlur=${() => dispatch({ type: 'blur' })}
           onInput=${(e) => {
@@ -315,7 +315,7 @@ function NumberControl({ field, id, value, invalid, described, onChange }) {
       id=${id}
       value=${value === undefined ? '' : String(value)}
       autocomplete="off"
-      spellcheck="false"
+      spellcheck=${false}
       aria-invalid=${invalid ? 'true' : undefined}
       aria-describedby=${described}
       onInput=${(e) => onChange(parseNumberInput(e.currentTarget.value))}
@@ -335,7 +335,7 @@ function TextControl({ field, id, value, invalid, described, onChange, probing, 
     placeholder=${field.placeholder || ''}
     autocomplete="off"
     autocapitalize="off"
-    spellcheck="false"
+    spellcheck=${false}
     aria-invalid=${invalid ? 'true' : undefined}
     aria-describedby=${described}
     onInput=${(e) => onChange(e.currentTarget.value)}

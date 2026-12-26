@@ -424,6 +424,29 @@ test('catalog.language defaults to following storefront without triggering patte
   assert.deepEqual(savedWarnings({ 'catalog.language': '' }), {});
 });
 
+test('catalog.language normalizes zh-CN and zh-Hans-CN onto presets without opening Custom', () => {
+  const lang = BY_KEY.get('catalog.language');
+  for (const [raw, wantVal, wantLabel] of [
+    ['zh-CN', 'zh-Hans_CN', 'Chinese, Simplified'],
+    ['zh-Hans-CN', 'zh-Hans_CN', 'Chinese, Simplified'],
+    ['zh-Hans_CN', 'zh-Hans_CN', 'Chinese, Simplified'],
+    ['zh-TW', 'zh-Hant_TW', 'Chinese, Traditional'],
+    ['zh-Hant-TW', 'zh-Hant_TW', 'Chinese, Traditional'],
+    ['en-us', 'en-US', 'English (US)'],
+    ['ja-jp', 'ja-JP', 'Japanese'],
+  ]) {
+    const view = viewCustomSelect(createCustomSelectState({ value: raw }), lang, raw);
+    assert.equal(view.known, true, `${raw} must match a preset`);
+    assert.equal(view.typing, false, `${raw} must not open Custom input`);
+    assert.equal(view.selectValue, wantVal, `${raw} selectValue`);
+    assert.equal(valueLabel(lang, raw), wantLabel, `${raw} valueLabel`);
+  }
+  const custom = viewCustomSelect(createCustomSelectState({ value: 'ko-KR' }), lang, 'ko-KR');
+  assert.equal(custom.known, false);
+  assert.equal(custom.typing, true);
+  assert.deepEqual(changedKeys({ 'catalog.language': 'zh-CN' }, { 'catalog.language': 'zh-Hans_CN' }), []);
+});
+
 test('diffConfig returns changed keys in field order', () => {
   const a = { 'logging.level': 'info', 'download.max_attempts': 3, 'download.quality_priority': ['alac'] };
   assert.deepEqual(diffConfig(a, { ...a }), []);

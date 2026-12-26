@@ -17,6 +17,10 @@ const { CloudTransferDialog, CloudTracksDialog } = await import('../static/js/vi
 const { AskDialog } = await import('../static/js/views/download-ask.js');
 const { MigrationsPanel } = await import('../static/js/views/settings-migrations.js');
 const { WasmConsoleCompatDialog } = await import('../static/js/ui/wasm-console.js');
+const { useResults, ResultsCard } = await import('../static/js/views/download-results.js');
+const { useFeed } = await import('../static/js/ui/feed.js');
+const { getSystem } = await import('../static/js/api.js');
+const { resultRows } = await import('../static/js/lib/submit.js');
 const { primeStatus } = await import('../static/js/ui/system-status.js');
 const { optionDefaults } = await import('../static/js/lib/overrides.js');
 const { FIELDS, FIELD_KEYS } = await import('../static/js/lib/settings.js');
@@ -1007,4 +1011,551 @@ test('CloudTransferDialog locks target/options & blocks duplicate submit in flig
     assert.equal(previewBodies.length, beforePreviews);
     assert.equal(Boolean(mEmpty.host.querySelector('[data-dialog="cloud-transfer"]')), false);
   } finally { mEmpty.unmount(); }
+});
+
+test('useResults reconciles restored pending song rows on mount instead of sticking in Adding', async (t) => {
+  const SONG_URL = 'https://music.apple.com/us/song/patient-zero/6814997425';
+  const stored = JSON.stringify({
+    rows: [{
+      url: SONG_URL,
+      view: { status: 'pending', code: '', role: 'neutral', icon: 'clock', label: 'Adding', message: '', detail: '', retry: false },
+      job: null,
+      deleted: false,
+      preview: { title: 'Patient Zero', artist_name: 'Artist' },
+      pending: { kind: 'song', catalogId: '6814997425', albumId: '6814997249', songId: '6814997425', submittedAt: '2026-12-26T10:00:00Z' },
+    }],
+    overrides: {},
+  });
+  const store = new Map([['amdl.console.download.results', stored]]);
+  const prevStorage = globalThis.window.sessionStorage;
+  globalThis.window.sessionStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  t.after(() => { globalThis.window.sessionStorage = prevStorage; });
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending') return jsonRes({ items: [] });
+    if (u.pathname === '/api/v1/downloads/job_reconciled') {
+      return jsonRes({
+        job: {
+          id: 'job_reconciled',
+          type: 'album',
+          status: 'completed',
+          title: 'Resolved Album',
+          created_at: '2026-12-26T10:00:01Z',
+          updated_at: '2026-12-26T10:00:05Z',
+          resource: { kind: 'album', id: '6814997249' },
+        },
+        items: [{ song_id: '6814997425' }],
+      });
+    }
+    if (u.pathname === '/api/v1/downloads') {
+      return jsonRes({
+        downloads: [{
+          id: 'job_reconciled',
+          type: 'album',
+          status: 'completed',
+          title: 'Resolved Album',
+          created_at: '2026-12-26T10:00:01Z',
+          updated_at: '2026-12-26T10:00:05Z',
+          resource: { kind: 'album', id: '6814997249' },
+        }],
+      });
+    }
+    return jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404);
+  });
+
+  function Harness() {
+    const [results] = useResults();
+    if (!results.rows.length) return html`<div class="empty-results">empty</div>`;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  const m = mount(html`<${Harness} />`);
+  try {
+    await waitFor(() => m.host.textContent.includes('Resolved Album'), { label: 'restored pending row promoted to resolved job' });
+    assert.equal(m.host.textContent.includes('Adding'), false, 'reconciled row must not remain stuck in Adding');
+    assert.equal(m.host.querySelector('.new-result')?.getAttribute('data-status'), 'accepted');
+  } finally {
+    m.unmount();
+  }
+});
+
+test('R1/R2/R3: useResults protects new submits from stale mount reconciliation, survives truncated 200 responses, and isolates same-album songs', async (t) => {
+  const SONG_A = 'https://music.apple.com/us/album/rec/6814997249?i=6814997425';
+  const SONG_B = 'https://music.apple.com/us/album/rec/6814997249?i=6814997499';
+  const mountPending = Promise.withResolvers();
+  let pendingCall = 0;
+  let truncatedMode = false;
+  let songADone = false;
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending') {
+      pendingCall++;
+      if (pendingCall === 1) return mountPending.promise;
+      if (truncatedMode) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => {
+            throw new TypeError('connection dropped mid-body');
+          },
+        };
+      }
+      return jsonRes({ items: [] });
+    }
+    if (u.pathname === '/api/v1/downloads') {
+      return jsonRes({
+        downloads: [{
+          id: 'job_other_track',
+          type: 'album',
+          status: 'running',
+          title: 'Other Track Job',
+          created_at: '2026-12-26T10:00:01Z',
+          updated_at: '2026-12-26T10:00:02Z',
+          resource: { kind: 'album', id: '6814997249' },
+        }],
+      });
+    }
+    if (u.pathname === '/api/v1/downloads/job_other_track') {
+      return jsonRes({
+        job: { id: 'job_other_track', type: 'album', status: 'running', resource: { kind: 'album', id: '6814997249' } },
+        items: [{ song_id: '6814997499' }],
+      });
+    }
+    if (u.pathname === '/api/v1/library/albums/6814997249') {
+      return jsonRes({
+        kind: 'album',
+        id: '6814997249',
+        state: 'partial',
+        wanted_all: false,
+        tracks: [
+          { song_id: '6814997499', wanted: true, availability: 'available', files: [{ slot: 'main', audio_state: 'done' }] },
+          { song_id: '6814997425', wanted: true, availability: 'available', files: [{ slot: 'main', audio_state: songADone ? 'done' : 'pending' }] },
+        ],
+      });
+    }
+    return jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404);
+  });
+
+  let apiSetResults = null;
+  let latestRows = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    apiSetResults = setResults;
+    latestRows = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  // Seed initial restored pending row A before mount via module cache update on first render.
+  const m = mount(html`<${Harness} />`);
+  try {
+    // Prepare restored pending row A, unmount, then remount to exercise mount reconciliation.
+    apiSetResults({ rows: resultRows([{ url: SONG_A, result: { url: SONG_A, status: 'pending' } }], () => null, '', Date.parse('2026-12-26T10:00:00Z')), overrides: {} });
+    await flush();
+    m.unmount();
+
+    // Remount with pending row A restored: mount reconciliation starts and blocks on mountPending.
+    pendingCall = 0;
+    const m2 = mount(html`<${Harness} />`);
+    t.after(() => m2.unmount());
+    await waitFor(() => pendingCall === 1, { label: 'mount reconciliation started' });
+
+    // R1: Submit SONG_B while stale mount reconciliation for SONG_A is still in flight.
+    const rowB = resultRows([{ url: SONG_B, result: { url: SONG_B, status: 'pending' } }], () => null, '', Date.parse('2026-12-26T10:00:02Z'));
+    apiSetResults((cur) => ({ ...cur, rows: [...cur.rows, ...rowB] }));
+    await flush();
+
+    // R2: Enable truncated 200 body for any subsequent poll before resolving the stale mount response.
+    truncatedMode = true;
+    mountPending.resolve(jsonRes({ items: [] }));
+    await flush(6);
+
+    // SONG_B must NOT be deleted by stale mount reconciliation; SONG_A stays pending (not bound to job_other_track!).
+    assert.equal(latestRows.some((r) => r.url === SONG_B && r.view.status === 'pending'), true, 'R1: new row B survives stale mount response');
+    const curA = latestRows.find((r) => r.url === SONG_A);
+    assert.ok(curA, 'R3: song A remains tracked while wanted/pending in RecordDetail');
+    assert.equal(curA.job, null, 'R3: song A must not bind to same-album job for song B');
+    assert.equal(curA.view.status, 'pending');
+
+    // R2 + R3: Trigger epoch reconnect while /library/pending returns a truncated 200 body -> rows must survive.
+    m2.draw(html`<${Harness} />`, { epoch: 1 });
+    await flush(6);
+    assert.equal(latestRows.length, 2, 'R2: interrupted 200 body must never delete or falsely settle pending rows');
+
+    // R3: Once /library/pending recovers and RecordDetail marks SONG_A audio_state='done', SONG_A settles as already_downloaded.
+    truncatedMode = false;
+    songADone = true;
+    m2.draw(html`<${Harness} />`, { epoch: 2 });
+    await waitFor(() => latestRows.find((r) => r.url === SONG_A)?.view.status === 'already_downloaded', {
+      label: 'R3: song A settled from OpenAPI RecordDetail track audio_state',
+    });
+    assert.equal(latestRows.find((r) => r.url === SONG_A).view.status, 'already_downloaded');
+  } finally {
+    mountPending.resolve(jsonRes({ items: [] }));
+    apiSetResults?.({ rows: [], overrides: {} });
+  }
+});
+
+test('R4: useFeed aborts and fences delayed initial boot snapshot across offline -> online without leaking duplicate SSE streams', async (t) => {
+  const winListeners = new Map();
+  const prevAdd = globalThis.window.addEventListener;
+  const prevRemove = globalThis.window.removeEventListener;
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let onlineFlag = true;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: onlineFlag }),
+  });
+  globalThis.window.addEventListener = (type, fn) => {
+    const list = winListeners.get(type) || [];
+    if (!list.includes(fn)) list.push(fn);
+    winListeners.set(type, list);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    const list = winListeners.get(type);
+    if (list) {
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    }
+  };
+  const fireWin = (type) => {
+    for (const fn of [...(winListeners.get(type) || [])]) fn();
+  };
+  t.after(() => {
+    globalThis.window.addEventListener = prevAdd;
+    globalThis.window.removeEventListener = prevRemove;
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete globalThis.navigator;
+  });
+
+  const bootDeferreds = [];
+  const bootSignals = [];
+  const sseStreams = [];
+
+  t.mock.method(globalThis, 'fetch', (url, init = {}) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/downloads') {
+      const d = Promise.withResolvers();
+      bootDeferreds.push(d);
+      bootSignals.push(init.signal);
+      return d.promise;
+    }
+    if (u.pathname === '/api/v1/downloads/events') {
+      let ctrl;
+      const body = new ReadableStream({ start(c) { ctrl = c; } });
+      const rec = { aborted: false, signal: init.signal };
+      init.signal?.addEventListener('abort', () => {
+        rec.aborted = true;
+        try { ctrl.error(new DOMException('aborted', 'AbortError')); } catch {}
+      });
+      sseStreams.push(rec);
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    }
+    return Promise.resolve(jsonRes({}));
+  });
+
+  let feedState = null;
+  function FeedHarness() {
+    feedState = useFeed({ toast() {}, route: { page: 'overview' } });
+    return html`<div class="feed-state">${feedState.conn.state}</div>`;
+  }
+
+  const m = mount(html`<${FeedHarness} />`);
+  try {
+    await waitFor(() => bootDeferreds.length === 1, { label: 'first boot snapshot in flight' });
+
+    // Trigger offline -> online while the first initial snapshot is still pending.
+    onlineFlag = false;
+    fireWin('offline');
+    await flush();
+    assert.equal(bootSignals[0].aborted, true, 'offline aborts in-flight initial boot snapshot');
+    assert.equal(feedState.conn.state, 'offline');
+
+    onlineFlag = true;
+    fireWin('online');
+    await waitFor(() => bootDeferreds.length === 2, { label: 'second boot snapshot started on online' });
+
+    // Even if the superseded first snapshot resolves (ignoring AbortSignal), bootGen must discard it.
+    bootDeferreds[0].resolve(jsonRes({ downloads: [], status_counts: { total: 0 }, event_cursor: 1 }));
+    bootDeferreds[1].resolve(jsonRes({ downloads: [], status_counts: { total: 0 }, event_cursor: 2 }));
+    await waitFor(() => feedState.conn.state === 'live', { label: 'feed live after online recovery' });
+    await flush(6);
+
+    assert.equal(sseStreams.length, 1, 'exactly one StreamClient / SSE connection must be opened');
+    assert.equal(sseStreams[0].aborted, false);
+  } finally {
+    for (const d of bootDeferreds) d.resolve(jsonRes({ downloads: [], status_counts: {}, event_cursor: 0 }));
+    m.unmount();
+  }
+  assert.equal(sseStreams[0]?.aborted, true, 'unmount stops the active StreamClient');
+});
+
+test('R2/R3 (#3/#4/#6): bare song covers >6 album candidates across passes, prefers fresher job detail, and rejects malformed RecordDetail', async (t) => {
+  const BARE_SONG = 'https://music.apple.com/us/song/deep-cut/7770007';
+  const KNOWN_ALBUM_SONG = 'https://music.apple.com/us/album/rec/8880001?i=8880002';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const sevenAlbumJobs = Array.from({ length: 7 }, (_, i) => ({
+    id: `alb_job_${i + 1}`,
+    type: 'album',
+    status: 'queued',
+    title: `Album ${i + 1}`,
+    created_at: '2026-12-26T10:00:01Z',
+    updated_at: '2026-12-26T10:00:01Z',
+  }));
+  const inspected = [];
+  let badRecordPayload = {};
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending') return jsonRes({ items: [] });
+    if (u.pathname === '/api/v1/downloads') return jsonRes({ downloads: sevenAlbumJobs });
+    if (u.pathname.startsWith('/api/v1/downloads/alb_job_')) {
+      const id = u.pathname.split('/').pop();
+      inspected.push(id);
+      if (id === 'alb_job_7') {
+        // #4: Detail endpoint carries fresher terminal status (`completed`) + adam_id match.
+        return jsonRes({
+          job: {
+            id: 'alb_job_7',
+            type: 'album',
+            status: 'completed',
+            title: 'Album 7',
+            created_at: '2026-12-26T10:00:01Z',
+            updated_at: '2026-12-26T10:00:09Z',
+          },
+          items: [{ adam_id: '7770007' }],
+        });
+      }
+      return jsonRes({
+        job: sevenAlbumJobs.find((j) => j.id === id),
+        items: [{ song_id: `other_${id}` }],
+      });
+    }
+    if (u.pathname === '/api/v1/library/albums/8880001') {
+      return jsonRes(badRecordPayload);
+    }
+    return jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404);
+  });
+
+  let setRes = null;
+  let latest = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    setRes = setResults;
+    latest = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  const m = mount(html`<${Harness} />`);
+  try {
+    // Seed bare song pending row (no albumId) + known-album song whose RecordDetail returns malformed {}.
+    setRes({
+      rows: [
+        ...resultRows([{ url: BARE_SONG, result: { url: BARE_SONG, status: 'pending' } }], () => null, '', submittedMs),
+        ...resultRows([{ url: KNOWN_ALBUM_SONG, result: { url: KNOWN_ALBUM_SONG, status: 'pending' } }], () => null, '', submittedMs),
+      ],
+      overrides: {},
+    });
+    await flush();
+
+    // Pass 1 (epoch 1) inspects first 6 candidates (alb_job_1..6); #6 malformed {} keeps KNOWN_ALBUM_SONG pending.
+    m.draw(html`<${Harness} />`, { epoch: 1 });
+    await waitFor(() => inspected.length >= 6, { label: 'first 6 bare album candidates inspected' });
+    await flush(4);
+    assert.equal(latest.find((r) => r.url === KNOWN_ALBUM_SONG)?.view.status, 'pending', '#6: empty {} RecordDetail must not prune or settle pending row');
+
+    // Also test array [] payload on RecordDetail -> still rejected as invalid.
+    badRecordPayload = [];
+    // Pass 2 (poll or reconnect) rotates/skips already-cached jobs and reaches alb_job_7!
+    // Trigger immediate poll via feedTouchesPendingCandidate without clearing checkedJobs cache.
+    const bareRow = () => latest.find((r) => r.url === BARE_SONG);
+    // Let the real 800ms initial poll run OR wait up to 3.5s for the 2nd poll pass to inspect alb_job_7.
+    await waitFor(() => bareRow()?.job?.id === 'alb_job_7', { timeoutMs: 4000, label: '#3: 7th candidate album inspected and matched' });
+
+    // #4: Promoted job MUST retain the fresher `completed` status from GET /downloads/alb_job_7, not stale `queued`.
+    assert.equal(bareRow().job.status, 'completed', '#4: fresher job state from GET /downloads/:id must replace stale list status');
+    assert.equal(latest.find((r) => r.url === KNOWN_ALBUM_SONG)?.view.status, 'pending', '#6: array [] RecordDetail must keep pending row intact');
+  } finally {
+    setRes?.({ rows: [], overrides: {} });
+    m.unmount();
+  }
+});
+
+test('Round-3 (#2/#3): terminal empty items:[] candidates are cached without starving #8, and tracks:[null] preserves pending rows', async (t) => {
+  const BARE_SONG = 'https://music.apple.com/us/song/after-cancelled/9990008';
+  const BAD_TRACKS_SONG = 'https://music.apple.com/us/album/bad-tracks/9990001?i=9990002';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const downloads = [
+    ...Array.from({ length: 7 }, (_, i) => ({
+      id: `alb_cancel_${i + 1}`,
+      type: 'album',
+      status: 'cancelled',
+      title: `Cancelled ${i + 1}`,
+      created_at: '2026-12-26T10:00:01Z',
+      updated_at: '2026-12-26T10:00:02Z',
+    })),
+    {
+      id: 'alb_hit_8',
+      type: 'album',
+      status: 'completed',
+      title: 'Album Hit 8',
+      created_at: '2026-12-26T10:00:01Z',
+      updated_at: '2026-12-26T10:00:03Z',
+    },
+  ];
+  const inspectCounts = new Map();
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending') return jsonRes({ items: [] });
+    if (u.pathname === '/api/v1/downloads') return jsonRes({ downloads });
+    if (u.pathname.startsWith('/api/v1/downloads/alb_')) {
+      const id = u.pathname.split('/').pop();
+      inspectCounts.set(id, (inspectCounts.get(id) || 0) + 1);
+      if (id === 'alb_hit_8') {
+        return jsonRes({ job: downloads[7], items: [{ song_id: '9990008' }] });
+      }
+      return jsonRes({ job: downloads.find((d) => d.id === id), items: [] });
+    }
+    if (u.pathname === '/api/v1/library/albums/9990001') {
+      // Round-3 #3: tracks contains null element -> invalid RecordDetail, must NOT prune/settle pending.
+      return jsonRes({ id: '9990001', state: 'complete', tracks: [null] });
+    }
+    return jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404);
+  });
+
+  let setRes = null;
+  let latest = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    setRes = setResults;
+    latest = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  const m = mount(html`<${Harness} />`);
+  try {
+    setRes({
+      rows: [
+        ...resultRows([{ url: BARE_SONG, result: { url: BARE_SONG, status: 'pending' } }], () => null, '', submittedMs),
+        ...resultRows([{ url: BAD_TRACKS_SONG, result: { url: BAD_TRACKS_SONG, status: 'pending' } }], () => null, '', submittedMs),
+      ],
+      overrides: {},
+    });
+    await flush();
+
+    // Poll pass 1 inspects alb_cancel_1..6 (caching terminal empty items:[]); pass 2 inspects alb_cancel_7 + alb_hit_8.
+    await waitFor(() => latest.find((r) => r.url === BARE_SONG)?.job?.id === 'alb_hit_8', {
+      timeoutMs: 5000,
+      label: 'Round-3 #2: bare song reached 8th album past 7 cancelled empty jobs',
+    });
+    for (let i = 1; i <= 6; i++) {
+      assert.equal(inspectCounts.get(`alb_cancel_${i}`), 1, `cancelled empty alb_cancel_${i} must be cached and not re-fetched`);
+    }
+    assert.equal(latest.find((r) => r.url === BAD_TRACKS_SONG)?.view.status, 'pending', 'Round-3 #3: tracks:[null] must keep pending row intact');
+  } finally {
+    setRes?.({ rows: [], overrides: {} });
+    m.unmount();
+  }
+});
+
+test('Round-3 (#5): useFeed fences stale Health probe failures so they cannot flip a newly recovered live stream offline', async (t) => {
+  const winListeners = new Map();
+  const prevAdd = globalThis.window.addEventListener;
+  const prevRemove = globalThis.window.removeEventListener;
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let onlineFlag = true;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: onlineFlag }),
+  });
+  globalThis.window.addEventListener = (type, fn) => {
+    const list = winListeners.get(type) || [];
+    if (!list.includes(fn)) list.push(fn);
+    winListeners.set(type, list);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    const list = winListeners.get(type);
+    if (list) {
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    }
+  };
+  const fireWin = (type) => {
+    for (const fn of [...(winListeners.get(type) || [])]) fn();
+  };
+  t.after(() => {
+    globalThis.window.addEventListener = prevAdd;
+    globalThis.window.removeEventListener = prevRemove;
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete globalThis.navigator;
+  });
+
+  const staleHealth = Promise.withResolvers();
+  let healthCalls = 0;
+  const sseStreams = [];
+
+  t.mock.method(globalThis, 'fetch', (url, init = {}) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/downloads') {
+      return Promise.resolve(jsonRes({ downloads: [], status_counts: { total: 0 }, event_cursor: 1 }));
+    }
+    if (u.pathname === '/api/v1/downloads/events') {
+      let ctrl;
+      const body = new ReadableStream({ start(c) { ctrl = c; } });
+      const rec = { aborted: false };
+      init.signal?.addEventListener('abort', () => {
+        rec.aborted = true;
+        try { ctrl.error(new DOMException('aborted', 'AbortError')); } catch {}
+      });
+      sseStreams.push(rec);
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    }
+    if (u.pathname === '/api/v1/system') {
+      return Promise.reject(new TypeError('transient api drop'));
+    }
+    if (u.pathname === '/api/v1/health') {
+      healthCalls++;
+      return staleHealth.promise;
+    }
+    return Promise.resolve(jsonRes({}));
+  });
+
+  let feedState = null;
+  function FeedHarness() {
+    feedState = useFeed({ toast() {}, route: { page: 'overview' } });
+    return html`<div class="feed-state">${feedState.conn.state}</div>`;
+  }
+
+  const m = mount(html`<${FeedHarness} />`);
+  try {
+    await waitFor(() => feedState.conn.state === 'live', { label: 'initial feed live' });
+
+    // Trigger an API transport error to launch a slow Health probe.
+    await assert.rejects(() => getSystem());
+    await waitFor(() => healthCalls === 1, { label: 'health probe started' });
+
+    // Meanwhile the browser drops offline and reconnects live on a fresh SSE stream.
+    onlineFlag = false;
+    fireWin('offline');
+    await waitFor(() => feedState.conn.state === 'offline', { label: 'feed went offline' });
+    onlineFlag = true;
+    fireWin('online');
+    await waitFor(() => feedState.conn.state === 'live' && sseStreams.length === 2, { label: 'feed recovered live on stream 2' });
+
+    // Now the stale Health probe from BEFORE reconnect rejects with network error.
+    staleHealth.reject(new TypeError('stale health timeout'));
+    await flush(6);
+
+    assert.equal(feedState.conn.state, 'live', 'Round-3 #5: stale Health probe failure must not flip live feed offline');
+    assert.equal(sseStreams[1].aborted, false, 'Round-3 #5: newly recovered SSE stream must stay open');
+  } finally {
+    staleHealth.resolve(jsonRes({ status: 'ok' }));
+    m.unmount();
+  }
 });

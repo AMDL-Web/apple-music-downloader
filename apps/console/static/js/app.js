@@ -6,7 +6,7 @@ import { html, useState, useEffect, useLayoutEffect, useRef, useCallback, useMem
 import { buildHash, newDownloadHash, newDownloadUrls, newSearchHash, settingsSection, settingsField, settingsHash, queueHash } from './lib/route.js';
 import { sectionById } from './lib/settings-sections.js';
 import { pastedLinks, standaloneISRC } from './lib/links.js';
-import { THEME_KEY, normalizeTheme, readPref, writePref } from './lib/prefs.js';
+import { readThemePref, writeThemePref } from './lib/prefs.js';
 import { count, pageSummary } from './lib/format.js';
 import { followRoute, settle, pageReady, PAGE_HOLD_MS } from './lib/page-swap.js';
 
@@ -56,7 +56,7 @@ const storage = () => {
 };
 
 /** Reads the stored theme; storage can be unavailable (private mode, blocked site data). */
-export const loadTheme = () => readPref(storage(), THEME_KEY, normalizeTheme);
+export const loadTheme = () => readThemePref(storage());
 
 /** Applies a theme to <html>: "system" follows prefers-color-scheme. */
 export function applyTheme(theme) {
@@ -154,7 +154,7 @@ export function App() {
 
   const setTheme = useCallback((t) => {
     setThemeState(t);
-    writePref(storage(), THEME_KEY, t);
+    writeThemePref(storage(), t);
   }, []);
   useEffect(() => applyTheme(theme), [theme]);
 

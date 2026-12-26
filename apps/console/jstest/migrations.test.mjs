@@ -6,6 +6,7 @@ import {
   TOOL_FLAC,
   TOOL_ALAC_REPAIR,
   orderedTools,
+  visibleTools,
   toolRowSummary,
   toolRowStat,
   flacReviewCategories,
@@ -108,4 +109,52 @@ test('migrations domain view reflects running, failed, and actionable counts', (
   });
   assert.equal(failed.role, 'warning');
   assert.equal(failed.tag.label, 'Failed');
+});
+
+test('migrationDomainView and visibleTools hide inactive remote ALAC repair so card count matches panel', () => {
+  const allThree = {
+    tools: [
+      { id: TOOL_FASTSTART, state: 'idle' },
+      { id: TOOL_FLAC, state: 'idle' },
+      { id: TOOL_ALAC_REPAIR, state: 'idle' },
+    ],
+  };
+  assert.deepEqual(
+    visibleTools(allThree, { remoteRepairActive: false }).map((t) => t.id),
+    [TOOL_FASTSTART, TOOL_FLAC],
+  );
+  const inactiveView = migrationDomainView({
+    upgrades: { data: allThree, okAt: Date.now() },
+    config: { data: { config: { download: { check_integrity: true, alac_repair_remote_enabled: false, alac_repair_remote_url: '' } } } },
+  });
+  assert.equal(inactiveView.figure.value, '2');
+  assert.equal(inactiveView.figure.unit, 'tools');
+  assert.equal(inactiveView.note.text, 'Faststart M4A · ALAC to FLAC');
+  assert.equal(inactiveView.summary.text, '2 tools ready');
+
+  const activeView = migrationDomainView({
+    upgrades: { data: allThree, okAt: Date.now() },
+    config: {
+      data: {
+        config: {
+          download: { check_integrity: true, alac_repair_remote_enabled: true, alac_repair_remote_url: 'https://repair.example' },
+        },
+      },
+    },
+  });
+  assert.equal(activeView.figure.value, '3');
+  assert.equal(activeView.note.text, 'Faststart M4A · ALAC to FLAC · ALAC repair');
+  assert.equal(activeView.summary.text, '3 tools ready');
+
+  // R10: Deep-linking ?section=migrations&tool=alac-remote-repair-v1 keeps head count consistent with panel.
+  const deepLinkedView = migrationDomainView(
+    {
+      upgrades: { data: allThree, okAt: Date.now() },
+      config: { data: { config: { download: { check_integrity: true, alac_repair_remote_enabled: false, alac_repair_remote_url: '' } } } },
+    },
+    { initialTool: TOOL_ALAC_REPAIR, remoteRepairActive: false },
+  );
+  assert.equal(deepLinkedView.figure.value, '3');
+  assert.equal(deepLinkedView.note.text, 'Faststart M4A · ALAC to FLAC · ALAC repair');
+  assert.equal(deepLinkedView.summary.text, '3 tools ready');
 });

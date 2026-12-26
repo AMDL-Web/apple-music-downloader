@@ -8,6 +8,7 @@ import { parseLink } from './links.js';
 import { sentence } from './format.js';
 import { sanitizeOverrides } from './overrides.js';
 import { summarizeError } from './health.js';
+import { trackState } from './records.js';
 
 /** The backend's per-request URL limit; larger batches are sent in chunks. */
 export const MAX_URLS_PER_REQUEST = 100;
@@ -40,7 +41,7 @@ const UNREACHABLE = /cannot reach the (?:remote )?(?:wrapper|Apple Music engine)
 
 // Results the server took without queuing a run now.
 const TAKEN = {
-  pending: { role: 'info', icon: 'clock', label: 'Adding' },
+  pending: { role: 'neutral', icon: 'clock', label: 'Adding' },
   already_downloaded: { role: 'neutral', icon: 'circle-check', label: 'Already downloaded' },
 };
 
@@ -162,22 +163,101 @@ export function seedJob(job, preview) {
 const INCLUDES = new Set(['all', 'albums', 'singles', 'live', 'compilations', 'appears_on', 'raw']);
 const sanitizeInclude = (v) => (typeof v === 'string' && INCLUDES.has(v) ? v : '');
 
+const PENDING_CLOCK_SKEW_MS = 15000;
+let pendingTokenSeq = 0;
+
+function nextPendingToken() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `p_${globalThis.crypto.randomUUID()}`;
+  }
+  return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}_${++pendingTokenSeq}`;
+}
+
+/** Whether a result row is still waiting for backend async resolution. */
+export const isPendingRow = (row) => Boolean(row && !row.job && !row.deleted && row.view?.status === 'pending');
+
+function pendingMeta(url, result, rawPreview, now = Date.now()) {
+  const link = parseLink(url);
+  const res = result && result.resource;
+  const albumId =
+    (res && res.kind === 'album' && typeof res.id === 'string' && res.id) ||
+    (rawPreview && typeof rawPreview.album_id === 'string' && rawPreview.album_id) ||
+    (link && link.kind === 'album' && link.id) ||
+    '';
+  const songId =
+    (link && link.kind === 'song' && link.id) ||
+    (link && link.kind === 'album' && link.trackId) ||
+    '';
+  const catalogId =
+    (res && typeof res.id === 'string' && res.id) ||
+    songId ||
+    (link && link.id) ||
+    '';
+  const kind = (res && typeof res.kind === 'string' && res.kind) || (songId ? 'song' : (link && link.kind) || '');
+  return {
+    token: nextPendingToken(),
+    ...(kind ? { kind } : {}),
+    ...(catalogId ? { catalogId } : {}),
+    ...(albumId ? { albumId } : {}),
+    ...(songId ? { songId } : {}),
+    submittedAt: new Date(now).toISOString(),
+  };
+}
+
+function sanitizePending(raw) {
+  const out = {};
+  if (raw && typeof raw === 'object') {
+    for (const k of ['kind', 'catalogId', 'albumId', 'songId', 'submittedAt']) {
+      if (typeof raw[k] === 'string' && raw[k]) out[k] = raw[k];
+    }
+  }
+  // Always mint a fresh per-session instance token when restoring persisted
+  // rows so a restored row can never collide with a new submit after reload.
+  out.token = nextPendingToken();
+  return out;
+}
+
+export function rowPendingIds(row) {
+  const link = parseLink(row && row.url);
+  const p = (row && row.pending) || {};
+  const songId = p.songId || (link && link.kind === 'song' ? link.id : '') || (link && link.kind === 'album' && link.trackId ? link.trackId : '') || '';
+  const albumId = p.albumId || (link && link.kind === 'album' ? link.id : '') || '';
+  const catalogId = p.catalogId || songId || (link && link.id) || '';
+  const kind = p.kind || (songId ? 'song' : (link && link.kind) || '');
+  return { kind, catalogId, albumId, songId, submittedAt: p.submittedAt || '' };
+}
+
+function dropPending(row) {
+  if (!Object.hasOwn(row, 'pending')) return row;
+  const { pending: _drop, ...rest } = row;
+  return rest;
+}
+
 /**
- * Result rows for the page: [{url, view, job, deleted, preview, include?}]
+ * Result rows for the page: [{url, view, job, deleted, preview, include?, pending?}]
  * where `job` is the Job of an accepted URL, kept live by applyFeedToResults,
  * `preview` the link's preview fields (previewOf(url), previewSeed), shown
- * until the job resolves, and `include` an artist link's scope for Retry.
+ * until the job resolves, `include` an artist link's scope for Retry, and
+ * `pending` the correlation hints kept on async pending rows until resolved.
  */
-export function resultRows(pairs, previewOf = () => null, include = '') {
+export function resultRows(pairs, previewOf = () => null, include = '', now = Date.now()) {
   const inc = sanitizeInclude(include);
-  return pairs.map(({ url, result }) => ({
-    url,
-    view: result ? resultView(result) : { status: 'error', role: 'danger', icon: 'circle-x', label: 'No answer', message: 'The server did not report on this link', detail: '', retry: true },
-    job: result && result.status === 'accepted' && result.job ? result.job : null,
-    deleted: false,
-    preview: previewSeed(previewOf(url)),
-    ...(inc ? { include: inc } : {}),
-  }));
+  return pairs.map(({ url, result }) => {
+    const rawPreview = previewOf(url);
+    const view = result
+      ? resultView(result)
+      : { status: 'error', role: 'danger', icon: 'circle-x', label: 'No answer', message: 'The server did not report on this link', detail: '', retry: true };
+    const isPending = view.status === 'pending' && !(result && result.job);
+    return {
+      url,
+      view,
+      job: result && result.status === 'accepted' && result.job ? result.job : null,
+      deleted: false,
+      preview: previewSeed(rawPreview),
+      ...(inc ? { include: inc } : {}),
+      ...(isPending ? { pending: pendingMeta(url, result, rawPreview, now) } : {}),
+    };
+  });
 }
 
 /**
@@ -201,29 +281,287 @@ const time = (v) => {
   return Number.isNaN(t) ? 0 : t;
 };
 
+/** Whether `job` (plus optional `items` from GET /downloads/:id) resolves a pending result row. */
+export function matchesPendingJob(row, job, items = null) {
+  if (!isPendingRow(row) || !job || !job.id) return false;
+  const ids = rowPendingIds(row);
+  const subAt = time(ids.submittedAt);
+  const active = job.status === 'queued' || job.status === 'running';
+  if (subAt > 0 && !active) {
+    const stamp = Math.max(time(job.created_at), time(job.updated_at));
+    if (stamp > 0 && stamp < subAt - PENDING_CLOCK_SKEW_MS) return false;
+  }
+  if (job.input && normalized(job.input) === normalized(row.url)) return true;
+  if (ids.songId) {
+    const jobLink = parseLink(job.input || '');
+    if (jobLink && ((jobLink.kind === 'song' && jobLink.id === ids.songId) || (jobLink.kind === 'album' && jobLink.trackId === ids.songId))) {
+      return true;
+    }
+    const list = Array.isArray(items) ? items : Array.isArray(job.items) ? job.items : null;
+    if (list && list.some((it) => it && (it.song_id === ids.songId || it.adam_id === ids.songId))) return true;
+    // Single-song rows require direct song-level proof; albumId is candidate-filtering only.
+    return false;
+  }
+  if (ids.albumId && job.resource?.kind === 'album' && job.resource.id === ids.albumId) return true;
+  return false;
+}
+
+/** Whether a feed batch touched a candidate album job or record for any pending song row. */
+export function feedTouchesPendingCandidate(rows, batch) {
+  const pendingSongs = (rows || []).filter((r) => isPendingRow(r) && rowPendingIds(r).songId);
+  if (!pendingSongs.length || !Array.isArray(batch) || !batch.length) return false;
+  const albumIds = new Set(pendingSongs.map((r) => rowPendingIds(r).albumId).filter(Boolean));
+  const hasBareSong = pendingSongs.some((r) => !rowPendingIds(r).albumId);
+  for (const msg of batch) {
+    if (!msg) continue;
+    if (msg.type === 'download_upserted' && msg.job) {
+      const j = msg.job;
+      if (j.resource?.kind === 'album' && j.resource.id && albumIds.has(j.resource.id)) return true;
+      if (hasBareSong && j.type === 'album') return true;
+    } else if (msg.type === 'resource_updated') {
+      const kind = msg.resource_kind || msg.resource?.kind || '';
+      const id = msg.resource_id || msg.resource?.id || '';
+      if (kind === 'album' && id && albumIds.has(id)) return true;
+    }
+  }
+  return false;
+}
+
+function recordConfirmsPending(rec, ids) {
+  if (!rec || typeof rec !== 'object') return false;
+  if (ids.songId) {
+    if (!Array.isArray(rec.tracks)) return false;
+    const track = rec.tracks.find((t) => t && t.song_id === ids.songId);
+    if (!track) return false;
+    const st = trackState(track);
+    return Boolean(
+      (st.main && st.main.audio_state === 'done') ||
+        st.extra.some((f) => f && f.audio_state === 'done'),
+    );
+  }
+  return rec.state === 'complete';
+}
+
+function hasUnresolvedSongCandidate(ids, jobs, itemsByJobId, rec) {
+  if (rec && typeof rec === 'object') {
+    if (Array.isArray(rec.tracks)) {
+      const track = rec.tracks.find((t) => t && t.song_id === ids.songId);
+      if (track && track.wanted && track.availability !== 'unavailable') {
+        const st = trackState(track);
+        const state = st.main ? st.main.audio_state : 'pending';
+        if (state === 'pending' || state === 'running') return true;
+      }
+    }
+    if (rec.active_job_id) {
+      const activeItems = itemsByJobId ? itemsByJobId.get(rec.active_job_id) : null;
+      if (!Array.isArray(activeItems) || activeItems.length === 0) return true;
+    }
+  }
+  const subAt = time(ids.submittedAt);
+  for (const j of jobs) {
+    if (!j || !j.id) continue;
+    const active = j.status === 'queued' || j.status === 'running';
+    if (subAt > 0 && !active) {
+      const stamp = Math.max(time(j.created_at), time(j.updated_at));
+      if (stamp > 0 && stamp < subAt - PENDING_CLOCK_SKEW_MS) continue;
+    }
+    const candidate = ids.albumId
+      ? (j.resource?.kind === 'album' && j.resource.id === ids.albumId) || (!j.resource?.id && j.type === 'album')
+      : j.type === 'album';
+    if (!candidate) continue;
+    const inspected = itemsByJobId && itemsByJobId.has(j.id) ? itemsByJobId.get(j.id) : Array.isArray(j.items) ? j.items : null;
+    if (inspected === null) return true;
+    if (active && inspected.length === 0) return true;
+  }
+  return false;
+}
+
+function inTargetSet(row, targets) {
+  if (!targets) return true;
+  if (targets.has(row)) return true;
+  const tok = row && row.pending && row.pending.token;
+  return Boolean(tok && targets.has(tok));
+}
+
+function promotePendingRow(row, job) {
+  return {
+    ...dropPending(row),
+    view: resultView({ status: 'accepted', job, resource: job.resource }),
+    job,
+  };
+}
+
 /**
  * Applies a batch of feed messages to result rows: a snapshot of a job a
- * row holds replaces it unless it is older; a deleted job marks its row.
- * Jobs the rows do not hold are ignored.
+ * row holds replaces it unless it is older; a deleted job marks its row;
+ * a pending row promotes when its resolved job or completed resource arrives.
+ * Unrelated jobs are ignored.
  */
 export function applyFeedToResults(rows, batch) {
   let next = rows;
+  const setAt = (index, updated) => {
+    if (updated === next[index]) return;
+    if (next === rows) next = rows.slice();
+    next[index] = updated;
+  };
   for (const msg of batch || []) {
     if (!msg) continue;
+    if (msg.type === 'resource_updated') {
+      const res = msg.resource;
+      const resKind = msg.resource_kind || res?.kind || '';
+      const resId = msg.resource_id || res?.id || '';
+      if (resKind === 'album' && resId && res?.state === 'complete' && !res.active_job_id) {
+        for (let i = 0; i < next.length; i++) {
+          const row = next[i];
+          if (!isPendingRow(row)) continue;
+          const ids = rowPendingIds(row);
+          if (ids.albumId !== resId) continue;
+          // Summary album resource_updated cannot prove a single song was
+          // downloaded (e.g. partial wanted_all:false or withheld_count > 0);
+          // leave pending so detail reconciliation verifies track audio_state.
+          if (ids.songId) continue;
+          setAt(i, { ...dropPending(row), view: resultView({ status: 'already_downloaded' }) });
+        }
+      }
+      continue;
+    }
     const id = msg.type === 'download_deleted' ? msg.job_id : msg.job && msg.job.id;
     if (!id) continue;
-    const i = next.findIndex((r) => r.job && r.job.id === id);
-    if (i < 0) continue;
-    const row = next[i];
-    let updated = row;
-    if (msg.type === 'download_deleted') updated = { ...row, deleted: true };
-    else if (msg.type === 'download_upserted' && time(msg.job.updated_at) >= time(row.job.updated_at)) updated = { ...row, job: msg.job };
-    if (updated !== row) {
-      next = next.slice();
-      next[i] = updated;
+    let matchedExisting = false;
+    for (let i = 0; i < next.length; i++) {
+      const row = next[i];
+      if (!row.job || row.job.id !== id) continue;
+      matchedExisting = true;
+      if (msg.type === 'download_deleted') setAt(i, { ...row, deleted: true });
+      else if (msg.type === 'download_upserted' && time(msg.job.updated_at) >= time(row.job.updated_at)) setAt(i, { ...row, job: msg.job });
+    }
+    if (matchedExisting || msg.type !== 'download_upserted') continue;
+    for (let i = 0; i < next.length; i++) {
+      if (matchesPendingJob(next[i], msg.job)) setAt(i, promotePendingRow(next[i], msg.job));
     }
   }
   return next;
+}
+
+/**
+ * Reconciles pending rows against server truth (GET /library/pending,
+ * GET /downloads, optional job items and album record snapshots) so async
+ * song/artist placeholders never stay stuck in "Adding" across SSE or reload.
+ */
+export function reconcilePendingRows(
+  rows,
+  {
+    pendingAdds = [],
+    downloads = [],
+    itemsByJobId = null,
+    recordsByAlbumId = null,
+    pruneUnmatched = false,
+    allowSettleUnmatched = true,
+    targets = null,
+  } = {},
+) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.some((r) => isPendingRow(r) && inTargetSet(r, targets))) return list;
+  const adds = Array.isArray(pendingAdds) ? pendingAdds : [];
+  const jobs = Array.isArray(downloads) ? downloads : [];
+  const out = [];
+  let changed = false;
+
+  for (const row of list) {
+    if (!isPendingRow(row) || !inTargetSet(row, targets)) {
+      out.push(row);
+      continue;
+    }
+    const ids = rowPendingIds(row);
+    const pa = adds.find(
+      (a) =>
+        a &&
+        ((ids.songId && a.kind === 'song' && a.catalog_id === ids.songId) ||
+          (!ids.songId && ids.catalogId && a.catalog_id === ids.catalogId && (!ids.kind || a.kind === ids.kind)) ||
+          (!ids.songId && ids.albumId && a.kind === 'album' && a.catalog_id === ids.albumId)),
+    );
+    if (pa && pa.state === 'pending') {
+      out.push(row);
+      continue;
+    }
+    if (pa && pa.state === 'failed') {
+      changed = true;
+      out.push({
+        ...dropPending(row),
+        view: {
+          status: 'error',
+          code: 'pending_failed',
+          role: 'danger',
+          icon: 'circle-x',
+          label: 'Failed to add',
+          message: sentence(pa.last_error) || 'The server could not resolve this link',
+          detail: '',
+          retry: true,
+          existingJobId: '',
+          storefronts: [],
+        },
+      });
+      continue;
+    }
+
+    const matchedJob = jobs.find((j) => matchesPendingJob(row, j, itemsByJobId ? itemsByJobId.get(j.id) : null));
+    if (matchedJob) {
+      changed = true;
+      out.push(promotePendingRow(row, matchedJob));
+      continue;
+    }
+
+    const rec = ids.albumId && recordsByAlbumId ? recordsByAlbumId.get(ids.albumId) : null;
+    if (recordConfirmsPending(rec, ids)) {
+      changed = true;
+      out.push({ ...dropPending(row), view: resultView({ status: 'already_downloaded' }) });
+      continue;
+    }
+
+    if (!allowSettleUnmatched || (ids.songId && hasUnresolvedSongCandidate(ids, jobs, itemsByJobId, rec))) {
+      out.push(row);
+      continue;
+    }
+
+    changed = true;
+    if (!pruneUnmatched) {
+      out.push({
+        ...dropPending(row),
+        view: {
+          status: 'accepted',
+          code: '',
+          role: 'success',
+          icon: 'circle-check',
+          label: 'Added',
+          message: '',
+          detail: '',
+          retry: false,
+          existingJobId: '',
+          storefronts: [],
+        },
+      });
+    }
+  }
+  return changed ? out : list;
+}
+
+/**
+ * Toast role for a submitted batch:
+ * - 'success' when any link was accepted (queued or waiting);
+ * - 'neutral' when every link was cleanly taken (pending, already downloaded,
+ *   or already downloading) without warnings/errors;
+ * - 'warning' otherwise.
+ */
+export function submitToastRole(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (list.some((r) => r.job || r.view?.status === 'accepted')) return 'success';
+  if (
+    list.length > 0 &&
+    list.every((r) => r.view && (r.view.status === 'pending' || r.view.status === 'already_downloaded' || r.view.status === 'duplicate_active'))
+  ) {
+    return 'neutral';
+  }
+  return 'warning';
 }
 
 // The summary's parts after "Started N downloads":
@@ -298,7 +636,16 @@ export function parseStoredResults(raw) {
     const rows = v && Array.isArray(v.rows)
       ? v.rows.filter(isRow).map((r) => {
           const inc = sanitizeInclude(r.include);
-          return { url: r.url, view: r.view, job: r.job, deleted: r.deleted === true, preview: previewSeed(r.preview), ...(inc ? { include: inc } : {}) };
+          const pending = r.view.status === 'pending' && !r.job ? sanitizePending(r.pending) : null;
+          return {
+            url: r.url,
+            view: r.view,
+            job: r.job,
+            deleted: r.deleted === true,
+            preview: previewSeed(r.preview),
+            ...(inc ? { include: inc } : {}),
+            ...(pending ? { pending } : {}),
+          };
         })
       : [];
     return rows.length ? { rows, overrides: sanitizeOverrides(v.overrides) } : null;

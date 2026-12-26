@@ -151,7 +151,7 @@ function RuleField({ index, processor, field, value, onChange, variables }) {
         value=${value}
         autocomplete="off"
         autocapitalize="off"
-        spellcheck="false"
+        spellcheck=${false}
         onInput=${(e) => onChange(e.currentTarget.value)}
       />
       ${template && html`<select class="select" aria-label="Insert variable" value="" onChange=${insert}>
@@ -553,13 +553,13 @@ function RuleEditor({ rules, editing, start, catalog, onSaved, onImported, onClo
                   <label class="field-label" for="rule-json">Rule JSON</label>
                   ${isBundle && editing && html`<p class="rule-form-desc">Rule bundles can only be imported when adding rules.</p>`}
                   <textarea id="rule-json" class="field-input mono" value=${source}
-                    autocapitalize="off" autocomplete="off" spellcheck="false"
+                    autocapitalize="off" autocomplete="off" spellcheck=${false}
                     placeholder="Paste JSON with or without Markdown fences"
                     onInput=${(e) => change({ raw: e.currentTarget.value })}></textarea>
                 </div>` : html`
                   <div class="form-row">
                     <label class="field-label" for="rule-name">Rule name</label>
-                    <input id="rule-name" class="field-input" autocomplete="off" spellcheck="false"
+                    <input id="rule-name" class="field-input" autocomplete="off" spellcheck=${false}
                       placeholder=${draft.steps[0]?.processor.name || 'Custom rule'} value=${draft.name}
                       onInput=${(e) => set({ name: e.currentTarget.value })} />
                   </div>
@@ -624,10 +624,10 @@ function RuleConditions({ draft, catalog, set }) {
                   value=${c.valuesText ?? formatConditionValues(c.values)} placeholder="Pop; J-Pop"
                   readOnly=${lossyList}
                   title=${lossyList ? 'Values contain ";" or surrounding spaces — edit in JSON mode' : undefined}
-                  autocomplete="off" spellcheck="false"
+                  autocomplete="off" spellcheck=${false}
                   onInput=${(e) => !lossyList && change(i, { valuesText: e.currentTarget.value })} />`
               : html`<input class="field-input" aria-label=${`Condition ${i + 1} value`}
-                  value=${c.value || ''} placeholder="Value" autocomplete="off" spellcheck="false"
+                  value=${c.value || ''} placeholder="Value" autocomplete="off" spellcheck=${false}
                   onInput=${(e) => change(i, { value: e.currentTarget.value })} />`}
         <${Button} icon="x" variant="ghost" size="sm" aria-label=${`Remove condition ${i + 1}`}
           onClick=${() => set({ conditions: conditions.filter((_, j) => j !== i) })} />
@@ -650,10 +650,10 @@ function MapEntries({ index, entries, onChange }) {
     <div class="rule-entries" role="group" aria-labelledby=${`rule-${index}-entries-label`}>
       ${rows.map((row, j) => html`<div key=${j} class="rule-entry">
         <input class="field-input" aria-label=${`Entry ${j + 1} from`} placeholder="From"
-          value=${row.from} autocomplete="off" autocapitalize="off" spellcheck="false"
+          value=${row.from} autocomplete="off" autocapitalize="off" spellcheck=${false}
           onInput=${(e) => update(j, 'from', e.currentTarget.value)} />
         <input class="field-input" aria-label=${`Entry ${j + 1} to`} placeholder="To"
-          value=${row.to} autocomplete="off" autocapitalize="off" spellcheck="false"
+          value=${row.to} autocomplete="off" autocapitalize="off" spellcheck=${false}
           onInput=${(e) => update(j, 'to', e.currentTarget.value)} />
         <${Button} icon="x" variant="ghost" size="sm" aria-label=${`Remove entry ${j + 1}`}
           disabled=${rows.length === 1 && !row.from && !row.to}

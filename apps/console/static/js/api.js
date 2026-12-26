@@ -32,6 +32,14 @@ const LOOKUP_TIMEOUT_MS = 20000;
 const HOOK_TEST_TIMEOUT_MS = 135000;
 
 /** Resolves an "/api/..." path against the server root above /console/. */
+const networkErrorListeners = new Set();
+
+/** Registers a callback invoked when any non-aborted API request fails at the transport layer (status 0). */
+export function onNetworkError(fn) {
+  networkErrorListeners.add(fn);
+  return () => networkErrorListeners.delete(fn);
+}
+
 export function resolveUrl(path, query, base = globalThis.document ? globalThis.document.baseURI : 'http://localhost/console/') {
   const root = new URL('../', base);
   const url = new URL(path.replace(/^\//, ''), root);
@@ -84,17 +92,40 @@ async function request(method, path, query, opts = {}) {
     if (signal) signal.removeEventListener('abort', cancel);
     if (signal && signal.aborted) throw new ApiError(0, 'aborted', 'The request was cancelled.');
     const timedOut = e && e.name === 'AbortError';
-    throw new ApiError(0, timedOut ? 'timeout' : 'network_error', timedOut ? 'The server did not answer in time.' : 'Cannot reach the server.');
+    const err = new ApiError(0, timedOut ? 'timeout' : 'network_error', timedOut ? 'The server did not answer in time.' : 'Cannot reach the server.');
+    if (!opts.skipNetworkNotify) {
+      for (const fn of networkErrorListeners) fn(err);
+    }
+    throw err;
   }
-  let body = null;
+  let text = '';
   try {
-    const text = await res.text();
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    body = null;
+    text = await res.text();
+  } catch (e) {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', cancel);
+    if (!res.ok) throw toApiError(res.status, null, `${method} ${path} failed with HTTP ${res.status}.`);
+    if (signal && signal.aborted) throw new ApiError(0, 'aborted', 'The request was cancelled.');
+    const timedOut = e && e.name === 'AbortError';
+    const err = new ApiError(0, timedOut ? 'timeout' : 'network_error', timedOut ? 'The server did not answer in time.' : 'Cannot reach the server.');
+    if (!opts.skipNetworkNotify) {
+      for (const fn of networkErrorListeners) fn(err);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', cancel);
+  }
+  let body = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      if (res.ok) {
+        throw new ApiError(res.status, 'invalid_response', `${method} ${path} returned an invalid JSON response.`);
+      }
+      body = null;
+    }
   }
   if (!res.ok) throw toApiError(res.status, body, `${method} ${path} failed with HTTP ${res.status}.`);
   return body;
@@ -110,6 +141,9 @@ export async function settle(promise) {
 }
 
 export const getHealth = () => request('GET', '/api/v1/health');
+/** Fast bounded connectivity probe that does not re-trigger network-error listeners. */
+export const probeHealth = (timeoutMs = 4000) =>
+  request('GET', '/api/v1/health', undefined, { timeoutMs, skipNetworkNotify: true });
 export const getSystem = () => request('GET', '/api/v1/system');
 export const getStats = (days = 14) => request('GET', '/api/v1/stats', { days });
 export const getConfig = () => request('GET', '/api/v1/config');
@@ -215,7 +249,7 @@ export const listAccountDevices = (id, { signal } = {}) =>
 export const removeAccountDevice = (id, guid) =>
   request('DELETE', `/api/v1/accounts/${encodeURIComponent(id)}/devices/${encodeURIComponent(guid)}`);
 export const getWrapperStatus = () => request('GET', '/api/v1/wrapper/status');
-export const listDownloads = (query) => request('GET', '/api/v1/downloads', query);
+export const listDownloads = (query, opts) => request('GET', '/api/v1/downloads', query, opts);
 export const getDownload = (id) => request('GET', `/api/v1/downloads/${encodeURIComponent(id)}`);
 export const cancelDownload = (id) => request('POST', `/api/v1/downloads/${encodeURIComponent(id)}/cancel`);
 export const retryDownload = (id) => request('POST', `/api/v1/downloads/${encodeURIComponent(id)}/retry`);
@@ -314,8 +348,9 @@ export const deletePendingAdd = (id) => request('DELETE', `/api/v1/library/pendi
 // The Apple Music account library cache.
 /** {sync_interval_minutes, full_sync_hours, accounts: [{account_id, name, region, default, enabled, available, reason?, state, current?, last_sync?, counts, ...}]}. */
 export const getAppleLibraryStatus = () => request('GET', '/api/v1/apple-library/status');
-/** Starts a full sync of the default account (answers its entry of the status); 409 apple_library_sync_running, 503 apple_library_unavailable. */
-export const syncAppleLibrary = () => request('POST', '/api/v1/apple-library/sync', undefined, { body: { mode: 'full' } });
+/** Starts a full sync of the selected (or default) account (answers its entry of the status); 409 apple_library_sync_running, 503 apple_library_unavailable. */
+export const syncAppleLibrary = (account = '') =>
+  request('POST', '/api/v1/apple-library/sync', undefined, { body: account ? { mode: 'full', account } : { mode: 'full' } });
 /** Previews or enqueues all eligible cached Apple Music library items of one kind (albums, songs, playlists, music-videos). */
 export const downloadAppleLibrary = (body, { signal } = {}) =>
   request('POST', '/api/v1/apple-library/download', undefined, { body, signal });
@@ -323,7 +358,8 @@ export const downloadAppleLibrary = (body, { signal } = {}) =>
 export const listAppleLibrary = (kind, query, { signal } = {}) =>
   request('GET', `/api/v1/apple-library/${encodeURIComponent(kind)}`, query, { signal });
 /** A library playlist's tracks in order (AppleLibraryTracks). */
-export const listAppleLibraryTracks = (id) => request('GET', `/api/v1/apple-library/playlists/${encodeURIComponent(id)}/tracks`);
+export const listAppleLibraryTracks = (id, account = '') =>
+  request('GET', `/api/v1/apple-library/playlists/${encodeURIComponent(id)}/tracks`, account ? { account } : undefined);
 
 /** Stream URLs; StreamClient appends ?cursor=. */
 export const listDRMCredentials = () => request('GET', '/api/v1/drm/credentials');

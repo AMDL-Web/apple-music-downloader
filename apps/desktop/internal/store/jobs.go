@@ -41,6 +41,8 @@ type Job struct {
 	rate           progress.Rate
 	seq            int
 	snapshotCursor int64
+	stateCursor    int64
+	itemsCursor    int64
 	// speed is the figure ShownSpeed shows, taken at speedAt.
 	speed   float64
 	speedAt time.Time
@@ -391,11 +393,31 @@ func (j *Job) recompute(now time.Time) {
 	j.finishRecompute(now)
 }
 
+// ApplyRecoverySnapshot applies an out-of-band recovery snapshot only when its
+// EventCursor is not older than the latest overview feed cursor already
+// consumed, while preserving any per-job detail/SSE updates ahead of the
+// snapshot cursor.
+func (s *Store) ApplyRecoverySnapshot(l client.DownloadList) bool {
+	return s.applySnapshot(l, false, true)
+}
+
 // ApplySnapshot replaces the job list with l, as the feed's first message
 // does; tests use it to seed the store. Following a backend, the store is
 // Loaded once the queue's lists and counts are read too, so the queue's
-// first frame shows them.
+// first frame shows them. Under the same backend/DB, cursor-bearing snapshots
+// older than s.feedCursor (once an overview snapshot has been received) are
+// ignored, while newer snapshots preserve any individual job whose stateCursor
+// is ahead of l.EventCursor. A cursorless ApplySnapshot (EventCursor == 0)
+// acts as a direct test seed and replaces the list cleanly.
 func (s *Store) ApplySnapshot(l client.DownloadList) {
+	_ = s.applySnapshot(l, false, false)
+}
+
+func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed bool) bool {
+	enforceCursor := fromFeed || l.EventCursor > 0
+	if !allowCursorReset && enforceCursor && s.snapshotIn && s.feedCursor > 0 && l.EventCursor < s.feedCursor {
+		return false
+	}
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()
 	defer func() {
@@ -405,6 +427,10 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		}
 		s.noteLoaded()
 	}()
+	preserveNewer := !allowCursorReset && enforceCursor
+	if allowCursorReset || l.EventCursor > s.feedCursor {
+		s.feedCursor = l.EventCursor
+	}
 	s.Counts = l.StatusCounts
 	keep := map[string]*Job{}
 	s.Jobs = s.Jobs[:0]
@@ -412,10 +438,25 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		j := s.byID[dj.ID]
 		if j == nil {
 			j = &Job{}
+		} else if preserveNewer && j.stateCursor > l.EventCursor {
+			if dj.Status != j.Status {
+				subStatusCount(&s.Counts, dj.Status)
+				addStatusCount(&s.Counts, j.Status)
+			}
+			j.seq = s.nextSeq
+			s.nextSeq++
+			keep[j.ID] = j
+			s.Jobs = append(s.Jobs, j)
+			continue
 		}
 		j.Job = dj
 		j.seq = s.nextSeq
 		s.nextSeq++
+		j.stateCursor = l.EventCursor
+		if allowCursorReset {
+			j.snapshotCursor = 0
+			j.itemsCursor = 0
+		}
 		j.saveTerminalCounts(dj)
 		s.pruneStaleTerminalItems(j, dj)
 		j.recompute(s.now())
@@ -436,6 +477,31 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		}
 	}
 	s.submittedBeforeSnap = nil
+	total := max(l.Total, l.StatusCounts.Total)
+	var truncated bool
+	if total > 0 {
+		truncated = total > len(l.Downloads)
+	} else {
+		truncated = len(l.Downloads) >= client.SnapshotLimit
+	}
+	// On a non-truncated snapshot, l.Downloads lists every job that existed at
+	// l.EventCursor, so any absent job with stateCursor > l.EventCursor was
+	// created strictly after l.EventCursor and is not yet counted in
+	// l.StatusCounts. On a truncated snapshot (>SnapshotLimit jobs),
+	// l.StatusCounts already includes out-of-window older jobs, so we must not
+	// re-add them to s.Counts (open out-of-window DetailID is preserved below).
+	if preserveNewer && !truncated {
+		for id, j := range s.byID {
+			if keep[id] != nil || j == nil || j.RecordOnly {
+				continue
+			}
+			if j.stateCursor > l.EventCursor {
+				keep[id] = j
+				s.Jobs = append(s.Jobs, j)
+				addStatusCount(&s.Counts, j.Status)
+			}
+		}
+	}
 	s.sortJobs()
 	for id, cancel := range s.followers {
 		if keep[id] == nil && id != s.DetailID {
@@ -446,10 +512,16 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 	}
 	var promotedDetail *Job
 	if s.DetailID != "" && keep[s.DetailID] == nil {
-		if cur := s.byID[s.DetailID]; cur != nil && cur.RecordOnly {
-			if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
-				promotedDetail = real
-			} else {
+		if cur := s.byID[s.DetailID]; cur != nil {
+			if cur.RecordOnly {
+				if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
+					promotedDetail = real
+				} else {
+					keep[s.DetailID] = cur
+				}
+			} else if truncated {
+				// Paginated snapshots only hold SnapshotLimit (200) runs; absence
+				// from a truncated window does not prove the open detail was deleted.
 				keep[s.DetailID] = cur
 			}
 		}
@@ -459,7 +531,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
 	if promotedDetail != nil {
 		s.promoteRecordDetail(promotedDetail)
-	} else if s.DetailID != "" && keep[s.DetailID] == nil {
+	} else if s.DetailID != "" && keep[s.DetailID] == nil && !truncated {
 		s.DetailID = ""
 	}
 	for id := range s.Selection {
@@ -475,6 +547,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 			s.follow(j, false)
 		}
 	}
+	return true
 }
 
 // ApplyMessage applies one decoded download feed SSE message (used by tests to
@@ -495,23 +568,41 @@ func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()
 	m := dm.msg
+	staleFeed := m.EventID > 0 && s.feedCursor > 0 && m.EventID < s.feedCursor
+	if m.EventID > s.feedCursor {
+		s.feedCursor = m.EventID
+	}
+	staleUpsert := m.Type == "download_upserted" && m.Job != nil && m.EventID > 0 &&
+		s.byID[m.Job.ID] != nil && s.byID[m.Job.ID].stateCursor > m.EventID
 	countsChanged := false
-	if s.Counts != m.StatusCounts {
-		runningOrQueuedChanged := s.Counts.Running != m.StatusCounts.Running || s.Counts.Queued != m.StatusCounts.Queued
-		s.Counts = m.StatusCounts
-		countsChanged = true
-		// The final count can arrive on a deletion of an unseen run.
-		s.batch.resetIfIdle(s.Count(TabActive))
-		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
-		if runningOrQueuedChanged && (!s.Server.Read.IsZero() || s.Server.System != nil) {
-			s.markServerDomainsDirty(DomainSystem)
-			s.markDirty(DirtyServer)
+	if !staleFeed {
+		nextCounts := m.StatusCounts
+		if staleUpsert {
+			cur := s.byID[m.Job.ID]
+			if cur.Status != m.Job.Status {
+				subStatusCount(&nextCounts, m.Job.Status)
+				addStatusCount(&nextCounts, cur.Status)
+			}
+		}
+		if s.Counts != nextCounts {
+			runningOrQueuedChanged := s.Counts.Running != nextCounts.Running || s.Counts.Queued != nextCounts.Queued
+			s.Counts = nextCounts
+			countsChanged = true
+			// The final count can arrive on a deletion of an unseen run.
+			s.batch.resetIfIdle(s.Count(TabActive))
+			s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
+			if runningOrQueuedChanged && (!s.Server.Read.IsZero() || s.Server.System != nil) {
+				s.markServerDomainsDirty(DomainSystem)
+				s.markDirty(DirtyServer)
+			}
 		}
 	}
 	switch m.Type {
 	case "download_upserted":
-		if m.Job != nil {
-			s.upsert(*m.Job)
+		if m.Job != nil && !staleFeed && !staleUpsert {
+			if j := s.upsert(*m.Job); j != nil && m.EventID > j.stateCursor {
+				j.stateCursor = m.EventID
+			}
 		}
 	case "download_deleted":
 		s.remove(m.JobID)
@@ -676,6 +767,7 @@ func (s *Store) pruneStaleTerminalItems(j *Job, dj domain.Job) bool {
 		return false
 	}
 	j.Items = nil
+	j.itemsCursor = 0
 	j.hot = nil
 	j.itemIdx = nil
 	j.finScratch = nil
@@ -757,6 +849,34 @@ func addStatusCount(c *domain.JobStatusCounts, status domain.JobStatus) {
 	}
 }
 
+func subStatusCount(c *domain.JobStatusCounts, status domain.JobStatus) {
+	if c.Total > 0 {
+		c.Total--
+	}
+	switch status {
+	case domain.JobQueued:
+		if c.Queued > 0 {
+			c.Queued--
+		}
+	case domain.JobRunning:
+		if c.Running > 0 {
+			c.Running--
+		}
+	case domain.JobCompleted:
+		if c.Completed > 0 {
+			c.Completed--
+		}
+	case domain.JobFailed:
+		if c.Failed > 0 {
+			c.Failed--
+		}
+	case domain.JobCancelled:
+		if c.Cancelled > 0 {
+			c.Cancelled--
+		}
+	}
+}
+
 func (s *Store) remove(id string) {
 	delete(s.submittedBeforeSnap, id)
 	j := s.byID[id]
@@ -810,15 +930,27 @@ func (s *Store) applyDetail(id string, d client.DownloadDetail) {
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()
 	j := s.byID[id]
+	staleJob := j != nil && d.EventCursor > 0 && j.stateCursor > d.EventCursor
+	staleItems := j != nil && d.EventCursor > 0 && j.itemsCursor > d.EventCursor && len(j.Items) > 0
 	if j == nil {
 		j = s.upsertWith(d.Job, true)
-	} else if !isStaleNonTerminalUpdate(j.Job, d.Job) {
+	} else if !staleJob && !isStaleNonTerminalUpdate(j.Job, d.Job) {
 		j.Job = d.Job
 	}
-	j.Items = append(j.Items[:0], d.Items...)
-	sort.SliceStable(j.Items, func(a, b int) bool { return j.Items[a].Index < j.Items[b].Index })
-	j.Hooks = d.Hooks
-	j.snapshotCursor = d.EventCursor
+	if !staleItems {
+		j.Items = append(j.Items[:0], d.Items...)
+		sort.SliceStable(j.Items, func(a, b int) bool { return j.Items[a].Index < j.Items[b].Index })
+		j.Hooks = d.Hooks
+		if d.EventCursor > j.snapshotCursor {
+			j.snapshotCursor = d.EventCursor
+		}
+		if d.EventCursor > j.itemsCursor {
+			j.itemsCursor = d.EventCursor
+		}
+	}
+	if d.EventCursor > j.stateCursor {
+		j.stateCursor = d.EventCursor
+	}
 	j.rebuildHot()
 	j.finishRecompute(s.now())
 	s.noteStatus(j, true)
@@ -915,6 +1047,12 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 			if de.item == nil {
 				continue
 			}
+			if e.ID > j.stateCursor {
+				j.stateCursor = e.ID
+			}
+			if e.ID > j.itemsCursor {
+				j.itemsCursor = e.ID
+			}
 			added, meta := j.applyItemHot(*de.item)
 			if j.Status == domain.JobRunning {
 				if now.IsZero() {
@@ -930,6 +1068,12 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 			continue
 		}
 		if de.job != nil {
+			if e.ID > 0 && j.stateCursor > e.ID {
+				continue
+			}
+			if e.ID > j.stateCursor {
+				j.stateCursor = e.ID
+			}
 			if now.IsZero() {
 				now = s.now()
 			}

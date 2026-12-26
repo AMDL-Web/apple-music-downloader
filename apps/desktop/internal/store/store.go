@@ -214,9 +214,10 @@ type Store struct {
 	accountsInvSeq  uint64
 	everLive        bool
 
-	nextSeq   int
-	connGen   uint64
-	followers map[string]context.CancelFunc
+	nextSeq    int
+	connGen    uint64
+	feedCursor int64
+	followers  map[string]context.CancelFunc
 	// histories names the jobs whose follower read their events from the
 	// first one, for the activity log.
 	histories map[string]bool
@@ -295,7 +296,7 @@ func New(post func(func()), notifier Notifier) *Store {
 }
 
 func (s *Store) reset() {
-	s.Conn, s.ConnChanged, s.LastLive, s.Loaded, s.snapshotIn = client.ConnState{Phase: client.Connecting}, s.now(), time.Time{}, false, false
+	s.Conn, s.ConnChanged, s.LastLive, s.Loaded, s.snapshotIn, s.feedCursor = client.ConnState{Phase: client.Connecting}, s.now(), time.Time{}, false, false, 0
 	s.Jobs, s.byID, s.Counts, s.move = nil, map[string]*Job{}, domain.JobStatusCounts{}, nil
 	s.Selection, s.DetailID = map[string]bool{}, ""
 	s.followers, s.histories, s.notified, s.tracksRead = map[string]context.CancelFunc{}, map[string]bool{}, map[string]domain.JobStatus{}, map[string]bool{}
@@ -463,10 +464,20 @@ func (s *Store) Connect(c *client.Client) {
 			})
 		})
 		defer batcher.stop()
+		var pendingCursorReset bool
 		c.FollowFeed(ctx, client.FeedHandlers{
+			CursorReset: func() {
+				pendingCursorReset = true
+			},
 			Snapshot: func(l client.DownloadList) {
 				batcher.flush()
-				s.postIf(ctx, func() { s.ApplySnapshot(l) })
+				// Only reset feedCursor and per-job cursors unconditionally
+				// when FollowFeed explicitly confirmed a backend cursor rollback
+				// (database replacement). Same-DB snapshots never roll back
+				// feedCursor or newer per-job state.
+				allowReset := pendingCursorReset
+				pendingCursorReset = false
+				s.postIf(ctx, func() { _ = s.applySnapshot(l, allowReset, true) })
 			},
 			Message: func(m domain.DownloadFeedMessage) {
 				dm := decodedFeedMsg{msg: m}

@@ -653,3 +653,419 @@ func TestOmniboxStandaloneISRCEntersSearchWhileBatchesStayLinks(t *testing.T) {
 		t.Fatalf("mixed ISRC + URL: Links=%d Query=%q, want 2 links and empty query", len(s.Omni.Links), s.Omni.Query())
 	}
 }
+
+// Cold-start per-job detail at cursor 11 arriving before the initial feed
+// snapshot at cursor 10 must NOT reject the initial snapshot: snapshotIn and
+// Loaded must still become true while job-a keeps its newer cursor-11 state.
+func TestColdStartDetailAheadOfInitialSnapshotStillMarksLoaded(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	s.applyDetail("job-a", client.DownloadDetail{
+		Job:         domain.Job{ID: "job-a", Status: domain.JobCompleted},
+		EventCursor: 11,
+	})
+	if s.snapshotIn || s.Loaded {
+		t.Fatalf("precondition failed: snapshotIn=%v Loaded=%v before initial snapshot", s.snapshotIn, s.Loaded)
+	}
+
+	s.ApplySnapshot(client.DownloadList{
+		EventCursor:  10,
+		Total:        2,
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 1, Total: 2},
+		Downloads: []domain.Job{
+			{ID: "job-a", Status: domain.JobRunning},
+			{ID: "job-b", Status: domain.JobQueued},
+		},
+	})
+	if !s.snapshotIn {
+		t.Fatalf("initial snapshot at cursor 10 was rejected after cold-start detail cursor 11")
+	}
+	if j := s.Job("job-a"); j == nil || j.Status != domain.JobCompleted {
+		t.Fatalf("job-a rolled back by older initial snapshot: %+v", j)
+	}
+	if j := s.Job("job-b"); j == nil || j.Status != domain.JobQueued {
+		t.Fatalf("job-b missing from initial snapshot: %+v", j)
+	}
+	if s.Counts.Total != 2 || s.Counts.Completed != 1 || s.Counts.Queued != 1 || s.Counts.Running != 0 {
+		t.Fatalf("Counts after initial snapshot merge = %+v, want {Queued:1 Completed:1 Total:2}", s.Counts)
+	}
+}
+
+// End-to-end FollowFeed cold-start regression: per-job detail at cursor 11
+// arrives before the initial GET /downloads snapshot at cursor 10; once the
+// initial snapshot and SSE replay event 11 arrive, snapshotIn and Loaded both
+// become true while job-a stays completed.
+func TestColdStartFollowFeedDetailAheadMarksLoaded(t *testing.T) {
+	t.Parallel()
+	allowInit := make(chan struct{})
+	initHit := make(chan struct{})
+	var initOnce sync.Once
+	event11Sent := make(chan struct{})
+	var evOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			initOnce.Do(func() { close(initHit) })
+			select {
+			case <-allowInit:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte(`{"downloads":[{"id":"job-a","status":"running"},{"id":"job-b","status":"queued"}],"event_cursor":10,"total":2,"status_counts":{"running":1,"queued":1,"total":2}}`))
+		case "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("id: 11\ndata: {\"type\":\"download_upserted\",\"event_id\":11,\"job\":{\"id\":\"job-a\",\"status\":\"completed\"},\"status_counts\":{\"queued\":1,\"completed\":1,\"total\":2}}\n\n"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			evOnce.Do(func() { close(event11Sent) })
+			<-r.Context().Done()
+		case "/api/v1/queue/counts":
+			_, _ = w.Write([]byte(`{"active":1,"done":1,"failed":0}`))
+		case "/api/v1/queue":
+			_, _ = w.Write([]byte(`{"rows":[],"total":0,"has_more":false}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+
+	var (
+		mu       sync.Mutex
+		s        *Store
+		loadedCh = make(chan struct{})
+		loadOnce sync.Once
+	)
+	runUI := func(fn func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		fn()
+		if s != nil && s.snapshotIn && s.Loaded {
+			loadOnce.Do(func() { close(loadedCh) })
+		}
+	}
+	s = New(runUI, nil)
+	defer func() { runUI(func() { s.Close() }) }()
+
+	runUI(func() { s.Connect(c) })
+
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-initHit:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for initial GET /downloads")
+	}
+
+	// Cold-start detail arrives at cursor 11 before initial snapshot cursor 10.
+	runUI(func() {
+		s.applyDetail("job-a", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-a", Status: domain.JobCompleted},
+			EventCursor: 11,
+		})
+	})
+
+	// Release initial snapshot (cursor 10) and wait for SSE event 11 + Loaded.
+	close(allowInit)
+	select {
+	case <-event11Sent:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for SSE event 11")
+	}
+	select {
+	case <-loadedCh:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for snapshotIn && Loaded after cold-start detail cursor 11")
+	}
+
+	runUI(func() {
+		if !s.snapshotIn || !s.Loaded {
+			t.Fatalf("expected snapshotIn=true Loaded=true, got snapshotIn=%v Loaded=%v", s.snapshotIn, s.Loaded)
+		}
+		if j := s.Job("job-a"); j == nil || j.Status != domain.JobCompleted {
+			t.Fatalf("job-a = %+v, want completed", j)
+		}
+		if j := s.Job("job-b"); j == nil || j.Status != domain.JobQueued {
+			t.Fatalf("job-b = %+v, want queued", j)
+		}
+	})
+}
+
+// Regression tests for R7 snapshot/detail cursor invariants:
+//  1. Recovery snapshot at cursor 8 deleting job-b must keep deletedCursor so a
+//     late cursor-7 429 retry snapshot cannot resurrect job-b or bump Total to 2.
+//  2. Detail 9 (ALAC damaged) -> global snapshot 12 (no items) -> detail 11
+//     (ALAC repaired) must still update Items/Hooks because 11 > snapshotCursor 9.
+//  3. Truncated 200-of-201 snapshot must NOT double-count an out-of-window job
+//     whose hook detail advanced stateCursor past the snapshot cursor.
+func TestSnapshotDeletedCursorDetailItemsAndTruncatedCounts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("recovery deletion blocks late older retry snapshot", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  6,
+			Total:        2,
+			StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+			Downloads: []domain.Job{
+				{ID: "job-a", Status: domain.JobQueued},
+				{ID: "job-b", Status: domain.JobQueued},
+			},
+		})
+		if !s.ApplyRecoverySnapshot(client.DownloadList{
+			EventCursor:  8,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-a", Status: domain.JobQueued}},
+		}) {
+			t.Fatalf("recovery snapshot 8 unexpectedly rejected")
+		}
+		// Late cursor-7 429 retry snapshot still includes deleted job-b.
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  7,
+			Total:        2,
+			StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+			Downloads: []domain.Job{
+				{ID: "job-a", Status: domain.JobQueued},
+				{ID: "job-b", Status: domain.JobQueued},
+			},
+		})
+		if s.Job("job-b") != nil {
+			t.Fatalf("late snapshot 7 resurrected deleted job-b: %+v", s.Job("job-b"))
+		}
+		if len(s.Jobs) != 1 || s.Counts.Total != 1 || s.Counts.Queued != 1 {
+			t.Fatalf("unexpected jobs/counts after late snapshot 7: len=%d counts=%+v", len(s.Jobs), s.Counts)
+		}
+	})
+
+	t.Run("detail 11 after global snapshot 12 still updates items beyond cached detail 9", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  9,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-alac", Status: domain.JobCompleted}},
+		})
+		s.applyDetail("job-alac", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-alac", Status: domain.JobCompleted},
+			EventCursor: 9,
+			Items: []domain.JobItem{{
+				ID: "it-1", JobID: "job-alac", Index: 1, Status: domain.ItemCompleted,
+				ALACDamage: &domain.ALACDamage{DamagedEscapeFrames: 2, FrameIndices: []int{10, 20}},
+			}},
+		})
+		// Global snapshot 12 advances stateCursor to 12 without touching Items.
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  12,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-alac", Status: domain.JobCompleted}},
+		})
+		// Detail 11 brings repaired ALAC items (11 > snapshotCursor 9).
+		s.applyDetail("job-alac", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-alac", Status: domain.JobCompleted},
+			EventCursor: 11,
+			Items: []domain.JobItem{{
+				ID: "it-1", JobID: "job-alac", Index: 1, Status: domain.ItemCompleted,
+				ALACDamage: &domain.ALACDamage{DamagedEscapeFrames: 2, FrameIndices: []int{10, 20}, RemoteRepaired: true},
+			}},
+		})
+		j := s.Job("job-alac")
+		if j == nil || len(j.Items) != 1 || j.Items[0].ALACDamage == nil || !j.Items[0].ALACDamage.RemoteRepaired {
+			t.Fatalf("detail 11 failed to update repaired ALAC item after snapshot 12: %+v", j)
+		}
+	})
+
+	t.Run("truncated 200-of-201 snapshot does not double-count out-of-window detail job", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		page := make([]domain.Job, 200)
+		for i := range page {
+			page[i] = domain.Job{ID: fmt.Sprintf("job-%03d", i+1), Status: domain.JobCompleted}
+		}
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  10,
+			Total:        201,
+			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
+			Downloads:    page,
+		})
+		// Out-of-window job-201 gets a hook detail update at cursor 15.
+		s.DetailID = "job-201"
+		s.applyDetail("job-201", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-201", Status: domain.JobCompleted},
+			EventCursor: 15,
+			Hooks:       []domain.HookState{{Name: "notify", Status: "succeeded"}},
+		})
+		// Next paginated snapshot at cursor 12 still returns top 200 of 201.
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  12,
+			Total:        201,
+			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
+			Downloads:    page,
+		})
+		if s.Counts.Total != 201 || s.Counts.Completed != 201 {
+			t.Fatalf("truncated snapshot double-counted out-of-window job: counts=%+v, want Total=201 Completed=201", s.Counts)
+		}
+		if s.Job("job-201") == nil || s.DetailID != "job-201" {
+			t.Fatalf("open out-of-window DetailID was lost on truncated snapshot")
+		}
+	})
+
+	t.Run("R8 #1: detail 9 -> SSE 12 item completed -> late detail 11 does not roll item back", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  9,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-it", Status: domain.JobRunning}},
+		})
+		s.applyDetail("job-it", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-it", Status: domain.JobRunning},
+			EventCursor: 9,
+			Items:       []domain.JobItem{{ID: "it-1", JobID: "job-it", Index: 1, Status: domain.ItemDownloading}},
+		})
+		// Per-job SSE event 12 completes track it-1.
+		s.applyEvent("job-it", domain.Event{
+			ID:      12,
+			JobID:   "job-it",
+			ItemID:  "it-1",
+			Type:    domain.EventItemCompleted,
+			Payload: mustJSON(domain.JobItem{ID: "it-1", JobID: "job-it", Index: 1, Status: domain.ItemCompleted}),
+		})
+		// Late detail 11 still shows it-1 downloading; must NOT roll it-1 back.
+		s.applyDetail("job-it", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-it", Status: domain.JobRunning},
+			EventCursor: 11,
+			Items:       []domain.JobItem{{ID: "it-1", JobID: "job-it", Index: 1, Status: domain.ItemDownloading}},
+		})
+		j := s.Job("job-it")
+		if j == nil || len(j.Items) != 1 || j.Items[0].Status != domain.ItemCompleted {
+			t.Fatalf("late detail 11 rolled item back from SSE 12 completed: %+v", j)
+		}
+	})
+
+	t.Run("R8 #2: recovery snapshot 15 (200/202) blocks late snapshot 12 (200/201)", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		page15 := make([]domain.Job, 200)
+		page15[0] = domain.Job{ID: "job-new-202", Status: domain.JobQueued}
+		for i := 1; i < 200; i++ {
+			page15[i] = domain.Job{ID: fmt.Sprintf("job-%03d", i), Status: domain.JobCompleted}
+		}
+		if !s.ApplyRecoverySnapshot(client.DownloadList{
+			EventCursor:  15,
+			Total:        202,
+			StatusCounts: domain.JobStatusCounts{Queued: 1, Completed: 201, Total: 202},
+			Downloads:    page15,
+		}) {
+			t.Fatalf("recovery snapshot 15 rejected")
+		}
+		page12 := make([]domain.Job, 200)
+		for i := range page12 {
+			page12[i] = domain.Job{ID: fmt.Sprintf("job-%03d", i+1), Status: domain.JobCompleted}
+		}
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  12,
+			Total:        201,
+			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
+			Downloads:    page12,
+		})
+		if s.Job("job-new-202") == nil || s.Counts.Total != 202 || s.Counts.Queued != 1 {
+			t.Fatalf("late snapshot 12 dropped job-new-202 or rolled back Total: job=%v counts=%+v", s.Job("job-new-202"), s.Counts)
+		}
+	})
+
+	t.Run("R8 #3: recovery snapshot 9 with only A blocks late snapshot 8 from introducing unseen deleted B", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		if !s.ApplyRecoverySnapshot(client.DownloadList{
+			EventCursor:  9,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-a", Status: domain.JobQueued}},
+		}) {
+			t.Fatalf("recovery snapshot 9 rejected")
+		}
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  8,
+			Total:        2,
+			StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+			Downloads: []domain.Job{
+				{ID: "job-a", Status: domain.JobQueued},
+				{ID: "job-b-never-cached", Status: domain.JobQueued},
+			},
+		})
+		if s.Job("job-b-never-cached") != nil || len(s.Jobs) != 1 || s.Counts.Total != 1 {
+			t.Fatalf("late snapshot 8 introduced deleted unseen job-b: len=%d counts=%+v", len(s.Jobs), s.Counts)
+		}
+	})
+
+	t.Run("R9 #1: same-cursor progress message (EventID == feedCursor) updates job progress", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		p10, p60 := 0.10, 0.60
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  10,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-prog", Status: domain.JobRunning, Progress: &p10}},
+		})
+		s.ApplyMessage(domain.DownloadFeedMessage{
+			Type:         "download_upserted",
+			EventID:      10,
+			StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+			Job:          &domain.Job{ID: "job-prog", Status: domain.JobRunning, Progress: &p60},
+		})
+		j := s.Job("job-prog")
+		if j == nil || j.Job.Progress == nil || *j.Job.Progress != 0.60 {
+			t.Fatalf("same-cursor EventID 10 progress tick was dropped: got %+v", j)
+		}
+	})
+
+	t.Run("R9 #2: out-of-window download_deleted at EventID 11 still removes DetailID after truncated snapshot 12", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		s.applyDetail("job-201", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-201", Status: domain.JobCompleted},
+			EventCursor: 10,
+		})
+		s.DetailID = "job-201"
+		page := make([]domain.Job, 200)
+		for i := range page {
+			page[i] = domain.Job{ID: fmt.Sprintf("job-%03d", i+1), Status: domain.JobCompleted}
+		}
+		if !s.ApplyRecoverySnapshot(client.DownloadList{
+			EventCursor:  12,
+			Total:        201,
+			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
+			Downloads:    page,
+		}) {
+			t.Fatalf("truncated recovery snapshot 12 rejected")
+		}
+		if s.DetailID != "job-201" || s.Job("job-201") == nil {
+			t.Fatalf("precondition failed: open out-of-window DetailID not kept")
+		}
+		// Late delete event 11 for job-201 must still remove job-201 and clear DetailID
+		// without rolling back cursor-12 StatusCounts.
+		s.ApplyMessage(domain.DownloadFeedMessage{
+			Type:         "download_deleted",
+			EventID:      11,
+			JobID:        "job-201",
+			StatusCounts: domain.JobStatusCounts{Completed: 200, Total: 200},
+		})
+		if s.Job("job-201") != nil || s.DetailID != "" {
+			t.Fatalf("out-of-window download_deleted at EventID 11 was swallowed: job=%v detailID=%q", s.Job("job-201"), s.DetailID)
+		}
+	})
+}

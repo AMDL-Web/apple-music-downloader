@@ -29,8 +29,8 @@ import {
 } from '../lib/settings-account.js';
 import { useApp, Button, Notice, Badge, Chip, SkeletonRows } from '../ui/components.js';
 import { ConfirmDialog, Dialog } from '../ui/dialogs.js';
-import { useStatus, refreshStatus } from '../ui/system-status.js';
-import { accountLabel, accountList } from '../lib/accounts.js';
+import { useStatus, refreshStatus, invalidateStatus, primeStatus } from '../ui/system-status.js';
+import { accountLabel, accountList, applyAccountPatch } from '../lib/accounts.js';
 
 /** The badge of an account whose Apple session stopped working: log it in again below. */
 const NEEDS_LOGIN = { role: 'warning', icon: 'triangle-alert', label: 'Session expired', title: 'Its Apple session stopped working. Log in again with this Apple ID or unbind an unused device.' };
@@ -50,12 +50,14 @@ function WrapperError({ error, step, role = 'danger' }) {
 
 export function AccountPanel() {
   const app = useApp();
+  const live = useMountedRef();
   const { wrapper: res, accounts: accountsRes } = useStatus(['wrapper', 'accounts']);
   // The account list follows a login or logout a moment later (the backend
   // discovers the wrapper's accounts after it).
   const reload = () => {
     refreshStatus('wrapper');
     refreshStatus('accounts');
+    invalidateStatus(['librarySync']);
     setTimeout(() => refreshStatus('accounts'), 1500);
   };
   // Login needs the session service; say why it cannot be used instead of failing late.
@@ -64,8 +66,17 @@ export function AccountPanel() {
   const [logout, setLogout] = useState(null);
   // Active account whose authorized device slots modal is open, or null.
   const [devicesAccount, setDevicesAccount] = useState(null);
-  // Per-account master switch mutations in flight (account id -> boolean target).
-  const [enabledBusy, setEnabledBusy] = useState({});
+  // Unified per-account write lock (account id -> {kind, enabled?, library_sync?})
+  // so Set default, Disable/Enable, and Auto-download cannot race each other.
+  const [rowOps, setRowOps] = useState({});
+  const rowOpsRef = useRef({});
+  const setOp = (id, op) => {
+    const next = { ...rowOpsRef.current };
+    if (op) next[id] = op;
+    else delete next[id];
+    rowOpsRef.current = next;
+    if (live.current) setRowOps(next);
+  };
   // Apple ID prefilled into LoginForm when re-authenticating from the devices modal.
   const [prefillUser, setPrefillUser] = useState('');
   const [prefillSeq, setPrefillSeq] = useState(0);
@@ -111,23 +122,67 @@ export function AccountPanel() {
 
   const showUnlisted = showUnlistedAccount(w);
 
-  const toggleEnabled = async (a, next) => {
-    if (enabledBusy[a.id] !== undefined) return;
-    setEnabledBusy((prev) => ({ ...prev, [a.id]: next }));
-    try {
-      await updateAccount(a.id, { enabled: next });
-      refreshStatus('accounts');
-      refreshStatus('wrapper');
-    } catch (error) {
-      app.toast({ message: `Couldn't update account: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
-    } finally {
-      setEnabledBusy((prev) => {
-        const copy = { ...prev };
-        delete copy[a.id];
-        return copy;
-      });
+  const hasDefaultOp = () => Object.values(rowOpsRef.current).some((op) => op.kind === 'default');
+  const applyUpdatedAccount = (updated) => {
+    if (accountsRes && !accountsRes.error && accountsRes.data && updated && updated.id) {
+      primeStatus('accounts', applyAccountPatch(accountsRes.data, updated));
     }
   };
+
+  const toggleEnabled = async (a, next) => {
+    if (rowOpsRef.current[a.id] || hasDefaultOp()) return;
+    setOp(a.id, { kind: 'enabled', enabled: next });
+    try {
+      const updated = await updateAccount(a.id, { enabled: next });
+      applyUpdatedAccount(updated);
+      await Promise.all([refreshStatus('accounts'), refreshStatus('wrapper'), refreshStatus('librarySync')]).catch(() => {});
+    } catch (error) {
+      if (live.current) app.toast({ message: `Couldn't update account: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
+      await refreshStatus('accounts').catch(() => {});
+    } finally {
+      setOp(a.id, null);
+    }
+  };
+
+  const toggleLibrarySync = async (a, next) => {
+    if (rowOpsRef.current[a.id] || hasDefaultOp() || a.enabled === false) return;
+    setOp(a.id, { kind: 'sync', library_sync: next });
+    try {
+      const updated = await updateAccount(a.id, { library_sync: next });
+      applyUpdatedAccount(updated);
+      await Promise.all([refreshStatus('accounts'), refreshStatus('librarySync')]).catch(() => {});
+    } catch (error) {
+      if (live.current) app.toast({ message: `Couldn't update automatic downloads: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
+      await refreshStatus('accounts').catch(() => {});
+    } finally {
+      setOp(a.id, null);
+    }
+  };
+
+  const setDefaultAccount = async (a) => {
+    if (Object.keys(rowOpsRef.current).length > 0 || a.enabled === false) return;
+    setOp(a.id, { kind: 'default' });
+    try {
+      const updated = await updateAccount(a.id, { position: 0 });
+      applyUpdatedAccount(updated);
+      await Promise.all([refreshStatus('accounts'), refreshStatus('wrapper'), refreshStatus('librarySync')]).catch(() => {});
+      if (live.current) {
+        if (updated && updated.default === true) {
+          app.toast({ message: `Set ${accountLabel(updated) || accountLabel(a) || a.id} as default account`, role: 'success' });
+        } else {
+          app.toast({ message: `${accountLabel(a) || a.id} could not be set as default account`, role: 'warning' });
+        }
+      }
+    } catch (error) {
+      if (live.current) app.toast({ message: `Couldn't update default account: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
+      await refreshStatus('accounts').catch(() => {});
+    } finally {
+      setOp(a.id, null);
+    }
+  };
+
+  const anyOpBusy = Object.keys(rowOps).length > 0;
+  const anyDefaultBusy = Object.values(rowOps).some((op) => op.kind === 'default');
 
   return html`<div class="account">
     ${res && res.error
@@ -141,21 +196,45 @@ export function AccountPanel() {
           ${accounts.length
             ? html`<ul class="account-rows">
                 ${accounts.map((a) => {
-                  const enabled = enabledBusy[a.id] !== undefined ? enabledBusy[a.id] : a.enabled !== false;
+                  const op = rowOps[a.id];
+                  const rowBusy = Boolean(op);
+                  const enabled = op && op.enabled !== undefined ? op.enabled : a.enabled !== false;
+                  const syncOn = op && op.library_sync !== undefined ? op.library_sync : a.library_sync === true;
                   const canManage = canManageAccountDevices(w, a);
                   const subBadge = canManage && enabled && !a.needs_login ? subscriptionBadgeView(subs[a.id]) : null;
-                  return html`<li key=${a.id} class=${enabled ? 'account-row' : 'account-row is-disabled'}>
+                  return html`<li key=${a.id} class=${enabled ? 'account-row' : 'account-row is-disabled'} data-account=${a.id}>
                     <span class="account-name mono">${accountLabel(a) || a.id}</span>
+                    ${accounts.length > 1 && a.default ? html`<${Chip}>Default</${Chip}>` : null}
                     ${!enabled ? html`<${Chip}>Disabled</${Chip}>` : null}
                     ${subBadge ? html`<${Badge} view=${subBadge} />` : null}
                     ${enabled && a.device_limit_reached ? html`<${Badge} view=${DEVICE_LIMIT} />` : null}
                     ${enabled && a.needs_login ? html`<${Badge} view=${NEEDS_LOGIN} />` : null}
                     <span class="account-row-actions">
+                      ${accounts.length > 1 && !a.default
+                        ? html`<${Button}
+                            variant="ghost"
+                            size="sm"
+                            className="account-set-default"
+                            disabled=${anyOpBusy || !enabled}
+                            title="Use as the default account for catalog lookups and library"
+                            onClick=${() => setDefaultAccount(a)}
+                          >Set default</${Button}>`
+                        : null}
+                      <${Button}
+                        variant="ghost"
+                        size="sm"
+                        icon=${syncOn ? 'circle-check' : 'circle-minus'}
+                        className="account-sync-toggle"
+                        aria-pressed=${String(syncOn)}
+                        disabled=${rowBusy || anyDefaultBusy || !enabled}
+                        title="Automatically download new albums added to this account’s Apple Music library"
+                        onClick=${() => toggleLibrarySync(a, !syncOn)}
+                      >Auto-download</${Button}>
                       <${Button}
                         variant="ghost"
                         size="sm"
                         room=${['Disable', 'Enable']}
-                        disabled=${enabledBusy[a.id] !== undefined}
+                        disabled=${rowBusy || anyDefaultBusy}
                         title="Pause or resume this account across downloads, load balancing, and library sync"
                         onClick=${() => toggleEnabled(a, !enabled)}
                       >${enabled ? 'Disable' : 'Enable'}</${Button}>
@@ -386,7 +465,7 @@ function LogoutDialog({ account, onClose, onDone }) {
               inputmode="email"
               autocomplete="username"
               autocapitalize="off"
-              spellcheck="false"
+              spellcheck=${false}
               aria-invalid=${missing && !target ? 'true' : undefined}
               data-autofocus
               value=${name}
@@ -507,7 +586,7 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
           type="text"
           inputmode="numeric"
           autocomplete="one-time-code"
-          spellcheck="false"
+          spellcheck=${false}
           required
           aria-invalid=${shortCode ? 'true' : undefined}
           aria-describedby=${shortCode ? 'login-code-error' : undefined}
@@ -540,7 +619,7 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
         inputmode="email"
         autocomplete="username"
         autocapitalize="off"
-        spellcheck="false"
+        spellcheck=${false}
         required
         value=${username}
         onInput=${(e) => setUsername(e.currentTarget.value)}
@@ -557,7 +636,7 @@ function LoginForm({ onDone, again, prefillUser = '', prefillSeq = 0 }) {
           name="password"
           autocomplete="current-password"
           autocapitalize="off"
-          spellcheck="false"
+          spellcheck=${false}
           required
           value=${password}
           onInput=${(e) => setPassword(e.currentTarget.value)}
@@ -655,7 +734,7 @@ function TokenEditor({ target, targets, setId, ready }) {
     ${targets.length > 1
       ? html`<div class="form-row">
           <label class="field-label" for="token-account">Account</label>
-          <select id="token-account" class="field-input" value=${target.id} onChange=${(e) => setId(e.currentTarget.value)}>
+          <select id="token-account" class="select" value=${target.id} onChange=${(e) => setId(e.currentTarget.value)}>
             ${targets.map((a) => html`<option key=${a.id} value=${a.id}>${accountLabel(a) || a.id}</option>`)}
           </select>
         </div>`
@@ -667,14 +746,14 @@ function TokenEditor({ target, targets, setId, ready }) {
     </p>
     <div class="form-row">
       <label class="field-label" for="token-value">Token</label>
-      <input id="token-value" class="field-input mono" type="password" autocomplete="off" spellcheck="false" value=${token} onInput=${(e) => {
+      <input id="token-value" class="field-input mono" type="password" autocomplete="off" spellcheck=${false} value=${token} onInput=${(e) => {
         setToken(e.currentTarget.value);
         setError(null);
       }} />
     </div>
     <div class="form-row">
       <label class="field-label" for="token-mode">Use it</label>
-      <select id="token-mode" class="field-input" value=${mode} onChange=${(e) => setMode(e.currentTarget.value)}>
+      <select id="token-mode" class="select" value=${mode} onChange=${(e) => setMode(e.currentTarget.value)}>
         <option value="fallback">Only when no session token is available</option>
         <option value="override">Instead of the session token</option>
       </select>

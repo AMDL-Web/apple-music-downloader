@@ -545,7 +545,7 @@ export const hitKey = (hit) => (hit ? `${hit.type}:${hit.id}` : '');
 export function hitPreview(hit) {
   if (!hit) return null;
   const out = { title: hit.name, type: hit.type };
-  for (const key of ['artist_name', 'artwork_url', 'release_date', 'genre', 'artwork_bg_color', 'artwork_text_color1', 'artwork_text_color2', 'artwork_text_color3', 'artwork_text_color4']) {
+  for (const key of ['artist_name', 'artwork_url', 'release_date', 'genre', 'album_id', 'artwork_bg_color', 'artwork_text_color1', 'artwork_text_color2', 'artwork_text_color3', 'artwork_text_color4']) {
     if (hit[key]) out[key] = hit[key];
   }
   if (hit.type === 'artist') out.artist_name = hit.name;

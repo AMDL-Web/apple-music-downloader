@@ -3,7 +3,7 @@
 // and screen-reader announcements.
 
 import { useState, useEffect, useRef, useCallback } from './preact.js';
-import { listDownloads, feedStreamUrl, parseData } from '../api.js';
+import { listDownloads, feedStreamUrl, parseData, onNetworkError, probeHealth } from '../api.js';
 import { applyFeedMessage, countsEqual, EMPTY_COUNTS, FEED_TYPES } from '../lib/store.js';
 import { StreamClient, createCoalescer, backoffDelay, isOlderCursor, EPOCH_AFTER_MS } from '../lib/stream.js';
 import { jobTitle, typeLabel, isUnresolved } from '../lib/format.js';
@@ -13,6 +13,12 @@ import { BURST_MS, endsWatch, addEnded, finishedToast } from '../lib/watch.js';
 import { invalidateDomains, invalidateAllStatus, invalidateIfPolled } from './system-status.js';
 
 const ANNOUNCE_GAP_MS = 5000;
+// Server keepalive interval is 15 s; 45 s (3x keepalive, StreamClient's
+// default) avoids false disconnects under jitter/clock jumps while 15 s turns
+// sustained failures offline and browser offline / network probes react fast.
+const FEED_IDLE_TIMEOUT_MS = 45000;
+const FEED_OFFLINE_AFTER_MS = 15000;
+const HEALTH_PROBE_TIMEOUT_MS = 4000;
 
 /**
  * Downloads feed, connection state and live announcements for App():
@@ -115,8 +121,48 @@ export function useFeed({ toast, route }) {
     let stopped = false;
     let client = null;
     let bootTimer = null;
+    let bootGen = 0;
+    let bootCtrl = null;
     let attempt = 0;
     let downSince = null;
+    let probing = false;
+    let healthProbeGen = 0;
+    const isBrowserOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+    const invalidateHealthProbes = () => {
+      healthProbeGen++;
+      probing = false;
+    };
+    const abortBoot = () => {
+      bootGen++;
+      if (bootCtrl) {
+        bootCtrl.abort();
+        bootCtrl = null;
+      }
+      if (bootTimer !== null) {
+        clearTimeout(bootTimer);
+        bootTimer = null;
+      }
+    };
+    const replaceClient = (next) => {
+      invalidateHealthProbes();
+      if (client) client.stop();
+      client = next;
+    };
+    const markOffline = ({ retry = false } = {}) => {
+      if (stopped) return;
+      if (downSince === null) downSince = Date.now();
+      invalidateHealthProbes();
+      abortBoot();
+      if (client) {
+        client.goOffline({ retry });
+      } else if (retry) {
+        const delay = backoffDelay(attempt++);
+        setConn({ state: 'offline', retryAt: Date.now() + delay, downSince });
+        bootTimer = setTimeout(boot, delay);
+      } else {
+        setConn({ state: 'offline', retryAt: null, downSince });
+      }
+    };
     const noteTransitions = (batch) => {
       for (const msg of batch) {
         const job = msg.job;
@@ -179,7 +225,8 @@ export function useFeed({ toast, route }) {
     // read a fresh snapshot and stream from its cursor, and have every page
     // refetch its lists.
     const restart = () => {
-      client = null;
+      abortBoot();
+      replaceClient(null);
       coalescer.cancel();
       lastStatus.current.clear();
       recentEnded.current.clear();
@@ -187,20 +234,30 @@ export function useFeed({ toast, route }) {
       boot();
     };
     const boot = async () => {
-      bootTimer = null;
+      abortBoot();
+      const gen = bootGen;
+      const ctrl = new AbortController();
+      bootCtrl = ctrl;
       try {
-        const body = await listDownloads({ limit: 1 });
-        if (stopped) return;
+        const body = await listDownloads({ limit: 1 }, { signal: ctrl.signal });
+        if (stopped || gen !== bootGen) return;
+        if (bootCtrl === ctrl) bootCtrl = null;
         for (const j of body.downloads || []) lastStatus.current.set(j.id, j.status);
         const merged = { ...EMPTY_COUNTS, ...body.status_counts };
         const nextCounts = countsEqual(feedRef.current.counts, merged) ? feedRef.current.counts : merged;
         feedRef.current = { counts: nextCounts, cursor: body.event_cursor ?? null };
         setCounts(nextCounts);
         // The first snapshot failed, so the pages that loaded with it did too.
-        if (downSince !== null) setEpoch((e) => e + 1);
-        client = new StreamClient({
+        if (downSince !== null) {
+          downSince = null;
+          invalidateAllStatus();
+          setEpoch((e) => e + 1);
+        }
+        const nextClient = new StreamClient({
           url: feedStreamUrl(),
           cursor: body.event_cursor ?? null,
+          idleTimeoutMs: FEED_IDLE_TIMEOUT_MS,
+          offlineAfterMs: FEED_OFFLINE_AFTER_MS,
           onEvent: (ev) => {
             if (!FEED_TYPES.has(ev.type)) return;
             const msg = parseData(ev);
@@ -208,6 +265,7 @@ export function useFeed({ toast, route }) {
           },
           // stop() reports 'stopped', which only a restart (below) causes.
           onState: (s) => {
+            if (s.state === 'live') invalidateHealthProbes();
             if (s.state !== 'stopped') setConn(s);
           },
           // Before every resume: a backend that came back on another database
@@ -228,36 +286,80 @@ export function useFeed({ toast, route }) {
           onResync: () => setEpoch((e) => e + 1),
           onEnd: ({ status }) => setConn({ state: 'offline', retryAt: null, downSince: Date.now(), endStatus: status }),
         });
-        retryRef.current = () => client.retryNow();
-        client.start();
+        replaceClient(nextClient);
+        retryRef.current = () => nextClient.retryNow();
+        if (isBrowserOffline()) {
+          nextClient.goOffline();
+        } else {
+          nextClient.start();
+        }
       } catch {
-        if (stopped) return;
+        if (stopped || gen !== bootGen) return;
+        if (bootCtrl === ctrl) bootCtrl = null;
         if (downSince === null) downSince = Date.now();
+        if (isBrowserOffline()) {
+          setConn({ state: 'offline', retryAt: null, downSince });
+          retryRef.current = () => boot();
+          return;
+        }
         const delay = backoffDelay(attempt++);
-        const state = Date.now() - downSince >= 60000 ? 'offline' : 'reconnecting';
+        const state = Date.now() - downSince >= FEED_OFFLINE_AFTER_MS ? 'offline' : 'reconnecting';
         setConn({ state, retryAt: Date.now() + delay, downSince });
         bootTimer = setTimeout(boot, delay);
-        retryRef.current = () => {
-          if (bootTimer !== null) {
-            clearTimeout(bootTimer);
-            boot();
-          }
-        };
+        retryRef.current = () => boot();
       }
     };
-    // The device came back online: retry now instead of at the end of the
-    // backoff. No epoch bump here: the server may still be unreachable, and
-    // the stream bumps it once it is live after a real outage.
-    const onOnline = () => retryRef.current();
+    const onOffline = () => markOffline({ retry: false });
+    const onOnline = () => {
+      if (stopped) return;
+      invalidateHealthProbes();
+      if (client) {
+        client.goOnline();
+      } else {
+        if (downSince === null) downSince = Date.now();
+        boot();
+      }
+    };
+    const offNetErr = onNetworkError(() => {
+      if (stopped) return;
+      if (isBrowserOffline()) {
+        markOffline({ retry: false });
+        return;
+      }
+      if (probing || (client && client.state === 'offline')) return;
+      const probeGen = ++healthProbeGen;
+      probing = true;
+      probeHealth(HEALTH_PROBE_TIMEOUT_MS).then(
+        () => {
+          if (probeGen === healthProbeGen) probing = false;
+        },
+        (err) => {
+          if (stopped || probeGen !== healthProbeGen) return;
+          probing = false;
+          if (err && err.status === 0) {
+            markOffline({ retry: !isBrowserOffline() });
+          }
+        },
+      );
+    });
+    window.addEventListener('offline', onOffline);
     window.addEventListener('online', onOnline);
-    boot();
+    if (isBrowserOffline()) {
+      markOffline({ retry: false });
+      retryRef.current = () => boot();
+    } else {
+      boot();
+    }
     return () => {
+      window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
+      offNetErr();
       if (burstTimer.current !== null) clearTimeout(burstTimer.current);
       stopped = true;
-      if (bootTimer !== null) clearTimeout(bootTimer);
+      invalidateHealthProbes();
+      abortBoot();
       coalescer.cancel();
-      if (client) client.stop();
+      replaceClient(null);
     };
   }, []);
 

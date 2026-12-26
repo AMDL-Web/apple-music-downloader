@@ -38,6 +38,11 @@ type FeedHandlers struct {
 	// Snapshot is a fresh copy of the job list, which replaces what the
 	// receiver holds: on start, and whenever resuming the feed is impossible.
 	Snapshot func(DownloadList)
+	// CursorReset, when non-nil, is called immediately before Snapshot only
+	// when FollowFeed confirms the backend's event cursor moved backwards
+	// (e.g. after database replacement), distinguishing a real DB reset from
+	// a same-DB 4xx snapshot retry.
+	CursorReset func()
 	// Message is one change after the latest snapshot.
 	Message func(domain.DownloadFeedMessage)
 	// State reports the connection.
@@ -60,7 +65,7 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 	retry := c.newRetry()
 	var cursor int64
 	// resumed is set once a stream ran since the snapshot.
-	haveSnapshot, resumed := false, false
+	haveSnapshot, hadSnapshot, resumed, cursorReset := false, false, false, false
 	state := func(s ConnState) {
 		if h.State != nil {
 			h.State(s)
@@ -82,7 +87,10 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 				offline(err)
 				continue
 			}
-			haveSnapshot = head.EventCursor >= cursor
+			if head.EventCursor < cursor {
+				haveSnapshot = false
+				cursorReset = true
+			}
 		}
 		if !haveSnapshot {
 			list, err := c.Downloads(ctx, ListQuery{Limit: SnapshotLimit})
@@ -93,10 +101,15 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 				offline(err)
 				continue
 			}
+			if cursorReset || (hadSnapshot && list.EventCursor < cursor) {
+				if h.CursorReset != nil {
+					h.CursorReset()
+				}
+			}
 			if h.Snapshot != nil {
 				h.Snapshot(list)
 			}
-			cursor, haveSnapshot, resumed = list.EventCursor, true, false
+			cursor, haveSnapshot, hadSnapshot, resumed, cursorReset = list.EventCursor, true, true, false, false
 		}
 		opened := time.Time{}
 		res, err := c.Stream(ctx, "/api/v1/downloads/events", strconv.FormatInt(cursor, 10),

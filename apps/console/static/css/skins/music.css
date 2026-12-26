@@ -1940,7 +1940,6 @@
 
 :root[data-skin="music"] .main[data-page="new"] {
   position: relative;
-  isolation: isolate;
 }
 
 :root[data-skin="music"] .page-new {

@@ -89,12 +89,17 @@ const LIBRARY_KINDS = ['albums', 'songs', 'playlists', 'artists', 'music-videos'
 export function libraryFilters(params = {}) {
   const q = typeof params.q === 'string' ? params.q : '';
   const kind = LIBRARY_KINDS.includes(params.kind) ? params.kind : LIBRARY_KINDS[0];
-  return { q, kind };
+  const account = typeof params.account === 'string' ? params.account.trim() : '';
+  return { q, kind, account };
 }
 
 /** The Library hash for these filters (defaults left out). */
 export function libraryHash(f = {}) {
-  return buildHash('library', { q: f.q || '', kind: f.kind && f.kind !== LIBRARY_KINDS[0] ? f.kind : '' });
+  return buildHash('library', {
+    account: f.account || '',
+    q: f.q || '',
+    kind: f.kind && f.kind !== LIBRARY_KINDS[0] ? f.kind : '',
+  });
 }
 
 /** Builds a hash from a page, optional job id and params (empty values omitted). */

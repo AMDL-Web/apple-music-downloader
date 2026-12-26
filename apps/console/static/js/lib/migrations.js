@@ -3,6 +3,7 @@
 
 import { count, bytes } from './format.js';
 import { frame, plural } from './domain-frame.js';
+import { alacRepairRemoteActive } from './settings.js';
 
 export const TOOL_FASTSTART = 'faststart-m4a-v1';
 export const TOOL_FLAC = 'alac-to-flac-v1';
@@ -109,6 +110,18 @@ export function orderedTools(upgradesData) {
   }
   for (const t of byId.values()) out.push(t);
   return out;
+}
+
+/** Tools shown in Settings -> Migrations and counted in its status card. */
+export function visibleTools(upgradesData, { remoteRepairActive = false, initialTool = '' } = {}) {
+  return orderedTools(upgradesData).filter(
+    (t) =>
+      t.id !== TOOL_ALAC_REPAIR ||
+      remoteRepairActive ||
+      isToolActive(t) ||
+      t.state === 'failed' ||
+      initialTool === TOOL_ALAC_REPAIR,
+  );
 }
 
 /** Progress fraction 0..1 when a tool is scanning or running. */
@@ -259,7 +272,11 @@ export function migrationDomainView(s, ctx = {}) {
   const e = s.upgrades;
   const v = frame('migrations', e, ctx);
   if (v.state !== 'ok') return v;
-  const tools = orderedTools(e.data);
+  const remoteRepairActive =
+    typeof ctx.remoteRepairActive === 'boolean'
+      ? ctx.remoteRepairActive
+      : alacRepairRemoteActive(s.config && s.config.data && s.config.data.config);
+  const tools = visibleTools(e.data, { remoteRepairActive, initialTool: ctx.initialTool || '' });
   const active = tools.find(isToolActive);
   if (active) {
     const p = active.progress;
@@ -296,19 +313,20 @@ export function migrationDomainView(s, ctx = {}) {
   if (pending > 0) {
     return {
       ...v,
-      tag: { icon: 'layers', role: 'neutral', label: `${count(tools.length)} tools` },
+      tag: { icon: 'layers', role: 'neutral', label: plural(tools.length, 'tool', 'tools') },
       figure: { value: count(pending), unit: pending === 1 ? 'track ready' : 'tracks ready' },
       viz: null,
       note: { text: 'Optional lossless library upgrades' },
       summary: { text: `${plural(pending, 'track', 'tracks')} ready` },
     };
   }
+  const noteText = tools.map((t) => toolMeta(t.id).shortTitle).join(' · ');
   return {
     ...v,
     tag: { icon: 'circle-check', role: 'success', label: 'Ready' },
     figure: { value: count(tools.length), unit: tools.length === 1 ? 'tool' : 'tools' },
     viz: null,
-    note: { text: 'Faststart M4A · ALAC to FLAC' },
+    note: noteText ? { text: noteText } : null,
     summary: { text: `${plural(tools.length, 'tool', 'tools')} ready` },
   };
 }
