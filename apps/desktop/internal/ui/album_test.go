@@ -108,7 +108,7 @@ func TestAlbumOpensFromSearchAndBackReturnsThere(t *testing.T) {
 		t.Fatalf("Back to search: screen %v text %q chosen %q", a.Screen, s.Omni.Text, a.searchSel)
 	}
 	tt.Frame()
-	if !tt.HasText("Album 29") || home.Y() != 400 {
+	if !tt.HasText("Album 19") || home.Y() != 400 {
 		t.Errorf("the results came back at %v, want 400: %q", home.Y(), tt.Texts())
 	}
 	if !tt.Focused("Paste links or search Apple Music") {

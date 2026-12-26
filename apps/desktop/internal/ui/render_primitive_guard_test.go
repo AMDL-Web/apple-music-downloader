@@ -57,7 +57,6 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 
 		// --- style.Blur (all guarded by searchSwitchBlur==0 or runtime.GOOS != "js") ---
 		{"ui/queue.go", "style.Blur"}:         2, // queue-depart ghost: Blur(0) enter + departBlur (0 on js / wallpaper)
-		{"ui/queueorder.go", "style.Blur"}:    1, // guarded runtime.GOOS != "js"
 		{"ui/switch_motion.go", "style.Blur"}: 4, // uses searchSwitchBlur (0 on js); stageBlurOutMotion short-circuits on js
 
 		// --- Element.Material (Liquid Glass backdrop capture + blur) ---

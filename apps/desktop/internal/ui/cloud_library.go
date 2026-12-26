@@ -5,6 +5,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -290,6 +291,8 @@ type cloudTransferDraft struct {
 type cloudTracksDraft struct {
 	editing        *ui.Signal[*domain.CloudTrack]
 	deleting       *ui.Signal[uint32]
+	scroll         *ui.ScrollState
+	listEl         *ui.ListElement[uint32, uint32]
 	meta           *cloudMetaFields
 	returnToUpload bool
 }
@@ -760,6 +763,7 @@ func (a *App) openCloudTracks() {
 		tracks: &cloudTracksDraft{
 			editing:  ui.NewSignal[*domain.CloudTrack](nil),
 			deleting: ui.NewSignal[uint32](0),
+			scroll:   ui.NewScrollState(),
 		},
 	}
 	a.SyncStore()
@@ -782,6 +786,7 @@ func (a *App) openCloudTracksFromUpload() {
 	f.tracks = &cloudTracksDraft{
 		editing:        ui.NewSignal[*domain.CloudTrack](nil),
 		deleting:       ui.NewSignal[uint32](0),
+		scroll:         ui.NewScrollState(),
 		returnToUpload: true,
 	}
 	a.Store.OpenCloudDialog(store.CloudModeTracks, id, "")
@@ -2091,9 +2096,14 @@ func mergeUploadOverrides(shared, item *domain.CloudMetadataOverride) *domain.Cl
 // 3. Uploaded tracks manager + full 14-field metadata editor
 // ---------------------------------------------------------------------------
 
+const cloudTrackRowHeight = 60
+
 func (a *App) cloudTracksDialog(d *cloudTracksDraft, open *ui.Signal[bool]) {
 	if d == nil {
 		return
+	}
+	if d.scroll == nil {
+		d.scroll = ui.NewScrollState()
 	}
 	s := a.Store
 	ui.DynamicOn(d.editing.Get, func(ed *domain.CloudTrack) {
@@ -2116,92 +2126,177 @@ func (a *App) cloudTracksDialog(d *cloudTracksDraft, open *ui.Signal[bool]) {
 			if len(accounts) > 1 {
 				a.cloudTargetRow(locales.SettingsNavAccount(), accounts, func(_ string) {
 					d.deleting.Set(0)
+					d.scroll.ScrollTo(0, 0)
 				})
 			}
 		})
-		type listSnap struct {
-			b             *store.CloudLibrary
-			tracks        *domain.CloudTracksResponse
-			loading, busy bool
-			err           string
-			actionErr     string
-			deleting      uint32
+		ui.DynamicOn(func() string {
+			_ = a.sig.revCloud.Get()
+			if s.Cloud == nil {
+				return ""
+			}
+			return s.Cloud.ActionErr
+		}, cloudError)
+
+		type tracksViewSnap struct {
+			b         *store.CloudLibrary
+			hasTracks bool
+			loading   bool
+			err       string
 		}
-		dialogScroll("cloud-tracks-body", style.Shrink(1), style.MinHeight(0)).Children(func() {
-			ui.DynamicOn(func() listSnap {
+		viewSnap := ui.NewMemo(func() tracksViewSnap {
+			_ = a.sig.revCloud.Get()
+			b := s.Cloud
+			if b == nil {
+				return tracksViewSnap{}
+			}
+			has := b.Tracks != nil && len(b.Tracks.Tracks) > 0
+			return tracksViewSnap{
+				b:         b,
+				hasTracks: has,
+				loading:   !has && b.LoadingTracks,
+				err:       b.TracksErr,
+			}
+		})
+
+		ui.DynamicOn(func() bool { return viewSnap.Get().hasTracks }, func(hasTracks bool) {
+			if !hasTracks {
+				dialogScroll("cloud-tracks-body", style.Shrink(1), style.MinHeight(0)).Children(func() {
+					ui.DynamicOn(viewSnap.Get, func(st tracksViewSnap) {
+						if st.b == nil {
+							return
+						}
+						retryTracks := func() {
+							if s.Cloud == st.b {
+								s.LoadCloudTracks()
+								a.SyncStore()
+							}
+						}
+						cloudListState(st.loading, st.err, locales.CloudNoTracks(), retryTracks)
+					})
+				})
+				return
+			}
+
+			ui.DynamicOn(func() string { return viewSnap.Get().err }, func(errMsg string) {
+				if errMsg == "" {
+					return
+				}
+				b := ui.Untrack(func() *store.CloudLibrary { return s.Cloud })
+				ui.Column().Style(style.Gap(10), style.Padding(6, 0, 10, 0)).Children(func() {
+					cloudError(errMsg)
+					ui.Row().Children(func() {
+						button(buttonPlain, locales.ActionRetry(), nil).OnClick(func() {
+							if s.Cloud == b {
+								s.LoadCloudTracks()
+								a.SyncStore()
+							}
+						})
+					})
+				})
+			})
+
+			deletingSel := ui.NewSelector(d.deleting)
+			busyMemo := ui.NewMemo(func() bool {
+				_ = a.sig.revCloud.Get()
+				return s.Cloud != nil && s.Cloud.Pending["track"]
+			})
+			type indexedCloudTracks struct {
+				tracks []domain.CloudTrack
+				byID   map[uint32]domain.CloudTrack
+				order  []uint32
+			}
+			tracksIdx := ui.NewMemoFunc(func() indexedCloudTracks {
 				_ = a.sig.revCloud.Get()
 				b := s.Cloud
-				if b == nil {
-					return listSnap{}
+				if b == nil || b.Tracks == nil {
+					return indexedCloudTracks{}
 				}
-				return listSnap{
-					b: b, tracks: b.Tracks, loading: b.LoadingTracks,
-					busy: b.Pending["track"], err: b.TracksErr,
-					actionErr: b.ActionErr, deleting: d.deleting.Get(),
+				src := b.Tracks.Tracks
+				copied := make([]domain.CloudTrack, len(src))
+				copy(copied, src)
+				byID := make(map[uint32]domain.CloudTrack, len(copied))
+				order := make([]uint32, len(copied))
+				for i, tr := range copied {
+					byID[tr.CloudID] = tr
+					order[i] = tr.CloudID
 				}
-			}, func(st listSnap) {
-				if st.b == nil {
-					return
-				}
-				retryTracks := func() {
-					if s.Cloud == st.b {
-						s.LoadCloudTracks()
-						a.SyncStore()
+				return indexedCloudTracks{tracks: copied, byID: byID, order: order}
+			}, func(a, b indexedCloudTracks) bool {
+				return slices.Equal(a.tracks, b.tracks)
+			})
+			trackIDs := ui.NewMemoFunc(func() []uint32 {
+				return tracksIdx.Get().order
+			}, slices.Equal)
+
+			list := ui.List(trackIDs, func(id uint32) uint32 { return id }, func(cloudID uint32, _ ui.ListRow) {
+				lastTrack := ui.Untrack(func() domain.CloudTrack {
+					return tracksIdx.Get().byID[cloudID]
+				})
+				trackMemo := ui.NewMemo(func() domain.CloudTrack {
+					if cur, ok := tracksIdx.Get().byID[cloudID]; ok {
+						lastTrack = cur
 					}
+					return lastTrack
+				})
+				titleFn := func() string { return trackMemo.Get().Title }
+				detailFn := func() string {
+					t := trackMemo.Get()
+					var detail []string
+					for _, part := range []string{t.Artist, t.Album, strings.ToUpper(t.Format), a.songLength(int(t.DurationMS))} {
+						if part != "" {
+							detail = append(detail, part)
+						}
+					}
+					return joinParts(detail)
 				}
-				cloudError(st.actionErr)
-				if st.tracks == nil || len(st.tracks.Tracks) == 0 {
-					cloudListState(st.loading, st.err, locales.CloudNoTracks(), retryTracks)
-					return
-				}
-				if st.err != "" {
-					ui.Column().Style(style.Gap(10), style.Padding(6, 0, 10, 0)).Children(func() {
-						cloudError(st.err)
-						ui.Row().Children(func() { button(buttonPlain, locales.ActionRetry(), nil).OnClick(retryTracks) })
-					})
-				}
-				ui.Column().Children(func() {
-					for _, tr := range st.tracks.Tracks {
-						t := tr
-						cloudListRow(t.CloudID, func() {
-							if st.deleting == t.CloudID {
-								cloudDetail(t.Title, locales.CloudDeleteWarning(), "")
-								buttonOff(buttonPlain, locales.CloudConfirmDelete(), nil, st.busy).OnClick(func() {
-									if s.Cloud == st.b {
-										s.DeleteCloudTracks([]uint32{t.CloudID}, func() { d.deleting.Set(0) })
-										a.SyncStore()
-									}
-								})
-								buttonOff(buttonGhost, locales.ActionCancel(), nil, st.busy).OnClick(func() {
-									s.ClearCloudActionErr()
-									d.deleting.Set(0)
+				cloudListRow(cloudID, func() {
+					ui.DynamicOn(func() bool { return deletingSel.Is(cloudID) }, func(isDeleting bool) {
+						if isDeleting {
+							cloudDetailFn(titleFn, func() string { return locales.CloudDeleteWarning() })
+							button(buttonPlain, locales.CloudConfirmDelete(), nil).Disabled(busyMemo.Get).OnClick(func() {
+								if s.Cloud != nil {
+									s.DeleteCloudTracks([]uint32{cloudID}, func() { d.deleting.Set(0) })
 									a.SyncStore()
-								})
-								return
-							}
-							var detail []string
-							for _, part := range []string{t.Artist, t.Album, strings.ToUpper(t.Format), a.songLength(int(t.DurationMS))} {
-								if part != "" {
-									detail = append(detail, part)
 								}
-							}
-							cloudDetail(t.Title, joinParts(detail), "")
-							buttonOff(buttonGhost, locales.CloudEdit(), nil, st.busy).OnClick(func() {
+							})
+							button(buttonGhost, locales.ActionCancel(), nil).Disabled(busyMemo.Get).OnClick(func() {
 								s.ClearCloudActionErr()
 								d.deleting.Set(0)
-								d.meta = newCloudMetaFromTrack(t)
-								copyTrack := t
-								d.editing.Set(&copyTrack)
 								a.SyncStore()
 							})
-							buttonOff(buttonGhost, locales.ActionDelete(), nil, st.busy).OnClick(func() {
-								s.ClearCloudActionErr()
-								d.deleting.Set(t.CloudID)
-								a.SyncStore()
-							})
+							return
+						}
+						cloudDetailFn(titleFn, detailFn)
+						button(buttonGhost, locales.CloudEdit(), nil).Disabled(busyMemo.Get).OnClick(func() {
+							t := trackMemo.Peek()
+							s.ClearCloudActionErr()
+							d.deleting.Set(0)
+							d.meta = newCloudMetaFromTrack(t)
+							copyTrack := t
+							d.editing.Set(&copyTrack)
+							a.SyncStore()
 						})
-					}
+						button(buttonGhost, locales.ActionDelete(), nil).Disabled(busyMemo.Get).OnClick(func() {
+							s.ClearCloudActionErr()
+							d.deleting.Set(cloudID)
+							a.SyncStore()
+						})
+					})
 				})
+			}).EstimatedRowHeight(cloudTrackRowHeight).RowStyle(style.Attr{})
+
+			list.Key("cloud-tracks-body").TrackScroll(d.scroll).Style(
+				style.Margin(-dialogFocusRingBleed),
+				style.Padding(dialogFocusRingBleed),
+				style.Shrink(1),
+				style.MinHeight(0),
+			)
+			d.listEl = list
+			ui.OnCleanup(func() {
+				if d.listEl == list {
+					d.listEl = nil
+				}
 			})
 		})
 	})
@@ -2545,5 +2640,14 @@ func cloudDetail(title, detail, err string) {
 		if err != "" {
 			cloudNote(err).Tooltip(err).Style(style.SingleLine(true), style.Ellipsis("…"), style.TextColor(adaptiveInk.Bad))
 		}
+	})
+}
+
+func cloudDetailFn(title, detail func() string) {
+	ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+		ui.Text(title).Tooltip(title).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+		ui.Show(func() bool { return detail() != "" }, func() {
+			ui.Text(detail).Tooltip(detail).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.LineHeight(1.4), style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
+		})
 	})
 }

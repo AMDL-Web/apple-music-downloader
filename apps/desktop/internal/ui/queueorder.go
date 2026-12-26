@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/domain"
 )
 
 // queueRow is a job row's height in the queue. Up next places its rows by
@@ -37,15 +38,10 @@ func (a *App) queueRowHeightNow() float32 {
 	return queueRow
 }
 
-// queueRowMotion is a bounded, zero-overshoot glide for queue rows and Up next
-// height changes: keeping brisk tail velocity avoids the multi-frame quiet tail
-// and 1px snap of underdamped springs while keeping all sliding rows in
-// pixel-exact lockstep.
+// queueRowMotion is a bounded, zero-overshoot glide for queue rows: keeping
+// brisk tail velocity avoids the multi-frame quiet tail and 1px snap of
+// underdamped springs while keeping all sliding rows in pixel-exact lockstep.
 var queueRowMotion = ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.CubicBezier(0.25, 0.1, 0.55, 0.92)}
-
-// queueSlide moves the drop slot of Up next in lockstep with its rows, while
-// leaving hover colors instant.
-var queueSlide = ui.Animate(&ui.Transition{Position: true, Animation: queueRowMotion})
 
 // queueHint tells assistive technology how the keyboard moves a queued job.
 func queueHint() string {
@@ -59,28 +55,34 @@ func queueHint() string {
 type jobDrag string
 
 // queueDrag is a queued job dragged through Up next: which, the queued
-// jobs' order as it goes, and where the pointer took its row. rows is the
-// box of rows. landed is the job let go last, whose row slides from where
-// its copy was (land) to its place.
+// jobs' order as it goes, and where the pointer took its row. headerH caches
+// the Up next section header height so slot-0 origin stays accurate even when
+// the header scrolls out of the virtualized list viewport. landed is the job
+// let go last, whose row slides from where its copy was (land) to its place.
 type queueDrag struct {
-	item         string
-	order        []string
-	press        string
-	grabX, grabY float32
-	needGrab     bool
-	dragW        float32
-	dragAt       *ui.Signal[ui.Point]
-	dragRow      ui.Element
-	rows         ui.Element
-	compact      func() bool
-	running      int
-	landed       string
-	land         style.Transform
-	landAt       time.Time
-	landGen      uint64
-	lastAt       ui.Point
-	dropped      bool
-	cancelLand   func()
+	item           string
+	order          []string
+	press          string
+	grabX, grabY   float32
+	needGrab       bool
+	dragW          float32
+	dragPrevSlot   int
+	landSlideDelta float32
+	mygoDragID     string
+	mygoDragGen    uint64
+	headerH        float32
+	dragAt         *ui.Signal[ui.Point]
+	dragRow        ui.Element
+	rows           ui.Element
+	compact        func() bool
+	running        int
+	landed         string
+	land           style.Transform
+	landAt         time.Time
+	landGen        uint64
+	lastAt         ui.Point
+	dropped        bool
+	cancelLand     func()
 }
 
 func (d *queueDrag) ensureSignals() {
@@ -118,23 +120,115 @@ func (a *App) scheduleQueueLandClear(c *ui.Context) {
 	})
 }
 
+// activeQueueDragID returns the currently dragged or landing queued job ID, or
+// "" when no queued drag is active (including after a dragged job is promoted
+// to running mid-drag).
+func (a *App) activeQueueDragID() string {
+	if id := a.qd.item; id != "" {
+		if j := a.Store.Job(id); j != nil && j.Status == domain.JobQueued {
+			return id
+		}
+	}
+	if id := a.qd.landed; id != "" {
+		if j := a.Store.Job(id); j != nil && j.Status == domain.JobQueued {
+			return id
+		}
+	}
+	return ""
+}
+
+// laidUpNextSlot returns the 0-based slot index below the "up-next" header for
+// id in the most recently laid-out queueList items snapshot.
+func (a *App) laidUpNextSlot(id string) (int, bool) {
+	want := "up:" + id
+	for i, it := range a.qf.laidItems {
+		if it.part == partUpNextJob && it.key == want && i > 0 {
+			return i - 1, true
+		}
+	}
+	return -1, false
+}
+
+// upNextOrigin returns the window-space top-left origin of Up next slot 0
+// (immediately below the "up-next" section header), preferring the mounted
+// header's LayoutBounds, then a mounted Up next row anchored against the most
+// recently laid-out item order (so same-frame drag previews before layout never
+// mix new order indices with previous-frame LayoutBounds), and falling back to
+// listArea - scrollY + headerH.
+func (a *App) upNextOrigin() (x, y float32, ok bool) {
+	if !a.qf.listArea.Valid() {
+		return 0, 0, false
+	}
+	ab := a.qf.listArea.Bounds()
+	if hdr, exists := a.qf.rowEls["up-next"]; exists && hdr.Valid() {
+		hb := hdr.LayoutBounds()
+		if hb.H > 0 {
+			a.qd.headerH = hb.H
+			return ab.X, hb.Y + hb.H, true
+		}
+	}
+	rowH := a.queueRowHeightNow()
+	d := &a.qd
+	for i, it := range a.qf.laidItems {
+		if it.part != partUpNextJob || i <= 0 {
+			continue
+		}
+		if el, exists := a.qf.rowEls[it.key]; exists && el.Valid() {
+			if lb := el.LayoutBounds(); lb.H > 0 {
+				return ab.X, lb.Y - float32(i-1)*rowH, true
+			}
+		}
+	}
+	hdrH := d.headerH
+	if hdrH <= 0 {
+		hdrH = 35
+	}
+	var scrollY float32
+	if a.qf.listScroll != nil {
+		scrollY = a.qf.listScroll.Y()
+	}
+	return ab.X, ab.Y - scrollY + hdrH, true
+}
+
 func (a *App) cancelQueueDragAt(c *ui.Context, id string, at ui.Point) {
 	d := &a.qd
-	if id == "" || (d.item != id && d.landed != id) || !d.rows.Valid() {
+	if id == "" || (d.item != id && d.landed != id) {
+		return
+	}
+	if j := a.Store.Job(id); j == nil || j.Status != domain.JobQueued {
+		d.item = ""
+		d.landed = ""
+		d.press = ""
+		d.needGrab = false
+		return
+	}
+	ox, oy, ok := a.upNextOrigin()
+	if !ok {
 		return
 	}
 	d.setDragAt(at)
-	b := d.rows.Bounds()
+	prevSlot, hasPrev := a.laidUpNextSlot(id)
+	if !hasPrev {
+		prevSlot = d.dragPrevSlot
+		if d.item == id {
+			prevSlot = d.running + max(0, slices.Index(d.order, id))
+		}
+	}
 	q := a.Store.Queued()
 	atIdx := slices.IndexFunc(q, func(j *store.Job) bool { return j.ID == id })
-	if atIdx < 0 {
-		atIdx = max(0, slices.Index(d.order, id))
+	targetSlot := prevSlot
+	if atIdx >= 0 {
+		targetSlot = d.running + atIdx
 	}
 	rowH := a.queueRowHeightNow()
 	d.land = style.Transform{
-		X: (at.X - b.X) - d.grabX,
-		Y: (at.Y - b.Y) - d.grabY - float32(d.running+atIdx)*rowH,
+		X: (at.X - ox) - d.grabX,
+		Y: (at.Y - oy) - d.grabY - float32(targetSlot)*rowH,
 	}
+	// ui.List.MoveAnimation slides the row from prevSlot to targetSlot by
+	// (prevSlot-targetSlot)*rowH; compensate in animY so the combined offset
+	// starts at d.land without double-counting the vertical slot shift.
+	d.landSlideDelta = float32(targetSlot-prevSlot) * rowH
 	d.landGen++
 	d.landed, d.landAt = id, c.Now()
 	d.item = ""
@@ -183,10 +277,9 @@ func (a *App) upNextJobs() (running []*store.Job, order []string, byID map[strin
 	return running, order, byID
 }
 
-// upNext is the jobs that run and those that wait, in the order they will
-// run: the running ones first, which stay put, then the queued, which drag
-// to another place, or move with Option-Up and Option-Down.
-func (a *App) upNext(compact func() bool) {
+// bindQueueDrag wires drag-cleanup lifecycle for the virtualized Up next rows
+// inside queueList so external job removals clear any active drag cleanly.
+func (a *App) bindQueueDrag(compact func() bool) {
 	d := &a.qd
 	d.ensureSignals()
 	d.compact = compact
@@ -206,195 +299,198 @@ func (a *App) upNext(compact func() bool) {
 			}
 		}
 	})
-	c := ui.Current()
-	itemsStore := a.upNextStore()
-	ui.Column().Key("up-next").Children(func() {
-		ui.Row().Style(style.Padding(14, 18, 6, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.DynamicOn(func() [2]int {
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revQueueDrag.Get()
-				running, order, _ := a.upNextJobs()
-				return [2]int{len(running), len(order)}
-			}, func(counts [2]int) {
-				nRun, nOrd := counts[0], counts[1]
-				switch {
-				case nRun > 0 && nOrd > 0:
-					ui.Text(locales.QueueOrderActive()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
-					metaText(locales.QueueOrderRunningQueued(nRun, nOrd), 11).Style(style.TextColor(adaptiveInk.Faint))
-				case nRun > 0:
-					ui.Text(locales.QueueOrderDownloading()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
-					if nRun > 1 {
-						mono(fmt.Sprint(nRun), 11).Style(style.TextColor(adaptiveInk.Faint))
-					}
-				default:
-					ui.Text(locales.QueueOrderUpNext()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
-					if nOrd > 0 {
-						mono(fmt.Sprint(nOrd), 11).Style(style.TextColor(adaptiveInk.Faint))
-					}
-				}
-			})
-		})
+}
 
-		targetBoxH := func() float32 {
+// upNextHeader is the section heading row ("Active", "Downloading", or
+// "Up next") rendered as virtualized row key "up-next" in queueList.
+func (a *App) upNextHeader() {
+	ui.Row().Key("up-next-header").Style(style.Padding(14, 18, 6, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.DynamicOn(func() [2]int {
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revQueueDrag.Get()
 			running, order, _ := a.upNextJobs()
-			return float32(len(running)+len(order)) * a.queueRowHeight()
-		}
-		boxH := ui.NewAnimated(ui.Untrack(targetBoxH), queueRowMotion)
-		ui.Watch(targetBoxH, func(h, _ float32) {
-			if !a.PageMotion || c.Preferences().ReduceMotion {
-				boxH.Jump(h)
-				return
-			}
-			boxH.Animate(h, ctxSlowed(c, queueRowMotion))
-		})
-
-		box := ui.Box().Key("up-next-rows").Ref(&d.rows).Style(
-			style.Height(func() style.Length { return style.Px(snapAnimatedHeight(c, boxH.Get(), boxH.Target())) }),
-			style.Overflow(func() style.OverflowMode {
-				_ = a.sig.revQueueDrag.Get()
-				if d.item != "" || d.landed != "" {
-					return style.Visible
+			return [2]int{len(running), len(order)}
+		}, func(counts [2]int) {
+			nRun, nOrd := counts[0], counts[1]
+			switch {
+			case nRun > 0 && nOrd > 0:
+				ui.Text(locales.QueueOrderActive()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
+				metaText(locales.QueueOrderRunningQueued(nRun, nOrd), 11).Style(style.TextColor(adaptiveInk.Faint))
+			case nRun > 0:
+				ui.Text(locales.QueueOrderDownloading()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
+				if nRun > 1 {
+					mono(fmt.Sprint(nRun), 11).Style(style.TextColor(adaptiveInk.Faint))
 				}
-				return style.Clip
-			}),
-		)
-		box.Children(func() {
-			// Render running and queued rows in one unified ForStore so a
-			// queued job promoted to running keeps its mounted element and
-			// glides smoothly from slot 1 to slot 0 in lockstep with boxH.
-			ui.ForStore(itemsStore, func(s upNextJobSnap) string { return s.ID }, func(item *ui.Store[upNextJobSnap]) {
-				id := item.Peek().ID
-				a.jobRow(id, a.Store.Job(id), compact, func(row ui.Element) {
-					a.upNextRow(row, id, item)
-				})
-			})
-
-			ui.Show(func() bool {
-				_ = a.sig.revJobStatus.Get()
-				_ = a.sig.revQueueDrag.Get()
-				return a.qd.item != ""
-			}, func() {
-				ui.Box().Key("slot").Style(
-					style.Position(style.Absolute),
-					style.Top(func() style.Length {
-						_ = a.sig.revJobStatus.Get()
-						_ = a.sig.revQueueDrag.Get()
-						running, order, _ := a.upNextJobs()
-						idx := slices.Index(order, a.qd.item)
-						if idx < 0 {
-							idx = 0
-						}
-						return style.Px(float32(len(running)+idx)*a.queueRowHeight() + 4)
-					}),
-					style.Left(10), style.Right(10), style.Height(func() style.Length { return style.Px(a.queueRowHeight() - 8) }),
-					style.Radius(radiusControl), style.Background(adaptiveInk.AccentSoft),
-					style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Accent), style.BorderStyle(style.Dashed),
-					queueSlide,
-				).PassThrough(true)
-			})
+			default:
+				ui.Text(locales.QueueOrderUpNext()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(adaptiveInk.Muted))
+				if nOrd > 0 {
+					mono(fmt.Sprint(nOrd), 11).Style(style.TextColor(adaptiveInk.Faint))
+				}
+			}
 		})
 	})
 }
 
-// upNextRow lays out one row of Up next (either running or queued), animating
-// slot moves, queue-to-running promotions, and drag landings through one
-// LivePose spring so rows never teleport or leave gaps while boxH resizes.
-func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]) {
+// upNextJobRow mounts one virtualized running or queued job row inside
+// queueList's ui.List, delegating vertical slot glides to ui.List.MoveAnimation
+// and running a local LivePose spring only for the single row landing from a
+// drag reorder or cancel.
+func (a *App) upNextJobRow(id string, compact func() bool, listRow ui.Element) {
+	draggedMemo := ui.NewMemo(func() bool {
+		_ = a.sig.revQueueDrag.Get()
+		_ = a.sig.revJobStatus.Get()
+		if a.qd.item != id {
+			return false
+		}
+		j := a.Store.Job(id)
+		return j != nil && j.Status == domain.JobQueued
+	})
+	var detachedGen uint64
+	rowEpoch := ui.NewMemo(func() uint64 {
+		_ = a.sig.revQueueDrag.Get()
+		_ = a.sig.revJobStatus.Get()
+		if a.qd.mygoDragID == id && a.qd.mygoDragGen != 0 {
+			j := a.Store.Job(id)
+			if j == nil || j.Status != domain.JobQueued {
+				detachedGen = a.qd.mygoDragGen
+			}
+		}
+		return detachedGen
+	})
+	ui.Box().Key("up-wrap-"+id).Style(
+		style.Width(style.Fill),
+		style.Height(func() style.Length { return style.Px(a.queueRowHeight()) }),
+	).Children(func() {
+		ui.DynamicOn(rowEpoch.Get, func(epoch uint64) {
+			a.jobRow(id, a.Store.Job(id), compact, func(row ui.Element) {
+				a.upNextRow(row, listRow, id, draggedMemo, rowEpoch, epoch)
+			})
+		})
+		ui.Show(draggedMemo.Get, func() {
+			ui.Box().Key("slot").Style(
+				style.Position(style.Absolute),
+				style.Top(4), style.Bottom(4), style.Left(10), style.Right(10),
+				style.Radius(radiusControl), style.Background(adaptiveInk.AccentSoft),
+				style.BorderWidth(1.5), style.BorderColor(adaptiveInk.Accent), style.BorderStyle(style.Dashed),
+			).PassThrough(true)
+		})
+	})
+}
+
+// upNextRow configures drag reorder, keyboard Option-Up/Down/Home/End moves,
+// accessibility position, and drag-landing LivePose on one mounted Up next row.
+func (a *App) upNextRow(row, listRow ui.Element, id string, draggedMemo *ui.Memo[bool], rowEpoch *ui.Memo[uint64], epoch uint64) {
 	c := ui.Current()
 	s, d := a.Store, &a.qd
-
-	slotTop := func(st *upNextJobSnap) float32 {
-		rowH := a.queueRowHeight()
-		if st.Running {
-			return float32(st.Index) * rowH
+	ui.OnCleanup(func() {
+		// If this row was detached while MyGo's dragger still keeps it as its
+		// active drag source (e.g. promoted to Running mid-drag), hide it so
+		// MyGo's default drag copy stops painting under the held pointer.
+		if row.Valid() {
+			row.Hidden(true)
 		}
-		return float32(st.RunningCount+st.Index) * rowH
-	}
-	topMemo := ui.NewMemo(func() float32 {
-		st := item.Get()
-		return slotTop(&st)
 	})
-	runningMemo := item.Select(func(st *upNextJobSnap) bool { return st.Running })
 
-	// Animate all vertical row motion (sibling slides, queued->running
-	// promotion, keyboard/menu moves, and drop/cancel landings) through one
-	// bounded LivePose track so rows never overshoot, cross, or double up.
+	runningMemo := ui.NewMemo(func() bool {
+		_ = a.sig.revJobStatus.Get()
+		j := s.Job(id)
+		return j != nil && j.Status == domain.JobRunning
+	})
+
 	animX := ui.NewAnimated(0, queueRowMotion)
 	animY := ui.NewAnimated(0, queueRowMotion)
-	prevTop := ui.Untrack(topMemo.Get)
 	var seenLandGen uint64
-	type queueRowAnimState struct {
-		top     float32
+	var pendingLandGen uint64
+	var pendingLandAnim ui.Animation
+	ui.AfterFrame(func() {
+		if pendingLandGen == 0 {
+			return
+		}
+		anim := pendingLandAnim
+		pendingLandGen = 0
+		animX.Animate(0, anim)
+		animY.Animate(0, anim)
+	})
+	type queueRowLandState struct {
 		landGen uint64
 		dragged bool
 	}
-	animState := item.Select(func(st *upNextJobSnap) queueRowAnimState {
-		return queueRowAnimState{
-			top:     slotTop(st),
-			landGen: st.LandGen,
-			dragged: st.Dragged,
+	landState := ui.NewMemo(func() queueRowLandState {
+		_ = a.sig.revQueueDrag.Get()
+		var lg uint64
+		if d.landed == id {
+			lg = d.landGen
 		}
+		return queueRowLandState{landGen: lg, dragged: draggedMemo.Get()}
 	})
-	ui.Watch(animState.Get, func(st, _ queueRowAnimState) {
+	ui.Watch(landState.Get, func(st, _ queueRowLandState) {
 		switch {
 		case st.landGen != 0 && st.landGen != seenLandGen:
 			seenLandGen = st.landGen
-			prevTop = st.top
 			if !a.PageMotion || c.Preferences().ReduceMotion {
+				pendingLandGen = 0
 				animX.Jump(0)
 				animY.Jump(0)
 				return
 			}
 			anim := ctxSlowed(c, queueRowMotion)
 			animX.Jump(d.land.X)
-			animY.Jump(d.land.Y)
-			animX.Animate(0, anim)
-			animY.Animate(0, anim)
+			animY.Jump(d.land.Y + d.landSlideDelta)
+			if d.landSlideDelta != 0 {
+				// Defer starting animX/animY until the layout frame's
+				// afterPresent so both start at the exact same clock tick as
+				// ui.List.MoveAnimation (which starts in layout) — keeping the
+				// opposing offsets in phase lockstep with <1 DIP drift.
+				pendingLandGen = st.landGen
+				pendingLandAnim = anim
+			} else {
+				pendingLandGen = 0
+				animX.Animate(0, anim)
+				animY.Animate(0, anim)
+			}
 		case st.dragged:
-			prevTop = st.top
+			pendingLandGen = 0
 			animX.Jump(0)
 			animY.Jump(0)
-		case st.top != prevTop:
-			delta := (prevTop + animY.Peek()) - st.top
-			prevTop = st.top
-			if !a.PageMotion || c.Preferences().ReduceMotion {
-				animY.Jump(0)
-				return
-			}
-			animY.Jump(delta)
-			animY.Animate(0, ctxSlowed(c, queueRowMotion))
 		}
 	})
 
-	zIdxMemo := item.Select(func(st *upNextJobSnap) int {
-		if st.LandGen != 0 && st.LandAtNano != 0 && c.Now().Sub(time.Unix(0, st.LandAtNano)) < orderLanding {
+	zIdxMemo := ui.NewMemo(func() int {
+		_ = a.sig.revQueueDrag.Get()
+		if d.landed == id && d.landGen != 0 && !d.landAt.IsZero() && c.Now().Sub(d.landAt) < orderLanding {
 			return 2
 		}
 		return 0
 	})
-	draggedMemo := item.Select(func(st *upNextJobSnap) bool { return st.Dragged })
-	posMemo := item.Select(func(st *upNextJobSnap) [2]int {
-		if st.Running {
+	if listRow.Valid() {
+		listRow.Style(style.ZIndex(zIdxMemo.Get))
+	}
+
+	posMemo := ui.NewMemo(func() [2]int {
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueueDrag.Get()
+		if runningMemo.Get() {
 			return [2]int{}
 		}
-		return [2]int{st.Index, st.QueuedCount}
+		_, order, _ := a.upNextJobs()
+		idx := slices.Index(order, id)
+		if idx < 0 {
+			return [2]int{}
+		}
+		return [2]int{idx, len(order)}
 	})
 
-	rowAttrs := []style.Attr{
-		style.Position(style.Absolute),
-		style.Top(func() style.Length { return style.Px(topMemo.Get()) }),
-		style.Left(0), style.Right(0), style.Height(func() style.Length { return style.Px(a.queueRowHeight()) }),
+	row.Style(
+		style.Width(style.Fill),
+		style.Height(func() style.Length { return style.Px(a.queueRowHeight()) }),
 		style.Cursor(func() style.CursorShape {
 			if runningMemo.Get() || a.isTouch() {
 				return style.CursorPointer
 			}
 			return style.CursorGrab
 		}),
-		style.ZIndex(zIdxMemo.Get),
 		ui.LiveOpacity(func() float32 {
-			if draggedMemo.Get() {
+			if draggedMemo.Get() || rowEpoch.Get() != epoch {
 				return 0
 			}
 			return 1
@@ -405,30 +501,7 @@ func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 				Y: snapAnimatedOffset(c, animY.Get()),
 			}
 		}),
-	}
-	if a.PageMotion {
-		rowAttrs = append(rowAttrs, style.Dynamic(func() style.Attr {
-			_ = a.sig.revTune.Get()
-			if c.Preferences().ReduceMotion {
-				return style.Attr{}
-			}
-			tr := a.tune.slowedTransition(ui.Transition{
-				Animation:    ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut},
-				Opacity:      true,
-				ExitDuration: 90 * time.Millisecond,
-				ExitEase:     ui.EaseOut,
-			})
-			exitAttr := style.Exit(style.Opacity(0))
-			if runtime.GOOS != "js" {
-				exitAttr = style.Exit(style.Of(style.Opacity(0), style.Blur(4)))
-			}
-			return style.Of(
-				exitAttr,
-				ui.Animate(&tr),
-			)
-		}))
-	}
-	row.Style(rowAttrs...).DragFrom(func() any {
+	).DragFrom(func() any {
 		if runningMemo.Peek() || a.isTouchNow() {
 			return nil
 		}
@@ -464,6 +537,7 @@ func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 		}
 	})
 
+	var myDragGen uint64
 	row.OnDragging(func(dragging bool) {
 		if dragging && (runningMemo.Peek() || a.isTouchNow()) {
 			return
@@ -471,7 +545,15 @@ func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 		rowH := a.queueRowHeightNow()
 		if dragging {
 			_, order, _ := a.upNextJobs()
+			d.mygoDragGen++
+			myDragGen = d.mygoDragGen
+			d.mygoDragID = id
 			d.item, d.order, d.landed, d.dropped = id, slices.Clone(order), "", false
+			if slot, ok := a.laidUpNextSlot(id); ok {
+				d.dragPrevSlot = slot
+			} else {
+				d.dragPrevSlot = d.running + max(0, slices.Index(d.order, id))
+			}
 			d.dragRow = row
 			rb := row.Bounds()
 			d.dragW = rb.W
@@ -491,20 +573,39 @@ func (a *App) upNextRow(row ui.Element, id string, item *ui.Store[upNextJobSnap]
 			a.Sync()
 			return
 		}
+		if d.mygoDragID == id && d.mygoDragGen == myDragGen {
+			d.mygoDragID = ""
+		}
 		if d.item == id {
-			if d.rows.Valid() && !d.dropped {
-				b := d.rows.Bounds()
+			j := s.Job(id)
+			if j == nil || j.Status != domain.JobQueued {
+				d.item = ""
+				d.press = ""
+				d.needGrab = false
+				a.Sync()
+				return
+			}
+			prevSlot, hasPrev := a.laidUpNextSlot(id)
+			if !hasPrev {
+				prevSlot = d.running + max(0, slices.Index(d.order, id))
+			}
+			d.dragPrevSlot = prevSlot
+			if ox, oy, ok := a.upNextOrigin(); ok && !d.dropped {
 				// On cancel/Escape, the row returns to its committed store slot,
-				// not the preview drag slot.
+				// not the preview drag slot. ui.List.MoveAnimation glides the row
+				// from prevSlot to targetSlot, so landSlideDelta cancels that
+				// shift in animY.
 				q := s.Queued()
 				at := slices.IndexFunc(q, func(j *store.Job) bool { return j.ID == id })
-				if at < 0 {
-					at = max(0, slices.Index(d.order, d.item))
+				targetSlot := prevSlot
+				if at >= 0 {
+					targetSlot = d.running + at
 				}
 				d.land = style.Transform{
-					X: (d.lastAt.X - b.X) - d.grabX,
-					Y: (d.lastAt.Y - b.Y) - d.grabY - float32(d.running+at)*rowH,
+					X: (d.lastAt.X - ox) - d.grabX,
+					Y: (d.lastAt.Y - oy) - d.grabY - float32(targetSlot)*rowH,
 				}
+				d.landSlideDelta = float32(targetSlot-prevSlot) * rowH
 				d.landGen++
 				d.landed, d.landAt = d.item, c.Now()
 				a.scheduleQueueLandClear(c)
@@ -556,11 +657,21 @@ func (a *App) bindQueueDrop(list ui.Element) {
 	d := &a.qd
 	d.ensureSignals()
 	list.OnDragMove(func(v jobDrag, at ui.Point) {
-		if d.item == "" || string(v) != d.item || !d.rows.Valid() {
+		if d.item == "" || string(v) != d.item {
+			return
+		}
+		if j := a.Store.Job(d.item); j == nil || j.Status != domain.JobQueued {
+			d.item = ""
+			d.press = ""
+			d.needGrab = false
+			return
+		}
+		_, oy, ok := a.upNextOrigin()
+		if !ok {
 			return
 		}
 		d.setDragAt(at)
-		py := at.Y - d.rows.Bounds().Y
+		py := at.Y - oy
 		rowH := a.queueRowHeightNow()
 		next := placeJobWith(d.order, d.item, py-d.grabY+rowH/2, d.running, rowH)
 		if !slices.Equal(next, d.order) {
@@ -575,17 +686,32 @@ func (a *App) bindQueueDrop(list ui.Element) {
 		if id == "" || (d.item != id && d.landed != id) {
 			return
 		}
+		if j := a.Store.Job(id); j == nil || j.Status != domain.JobQueued {
+			d.item = ""
+			d.landed = ""
+			d.press = ""
+			d.needGrab = false
+			return
+		}
 		d.setDragAt(at)
-		if d.rows.Valid() {
-			b := d.rows.Bounds()
-			px, py := at.X-b.X, at.Y-b.Y
+		prevSlot, hasPrev := a.laidUpNextSlot(id)
+		if !hasPrev {
+			prevSlot = d.dragPrevSlot
+			if d.item == id {
+				prevSlot = d.running + max(0, slices.Index(d.order, id))
+			}
+		}
+		if ox, oy, ok := a.upNextOrigin(); ok {
+			px, py := at.X-ox, at.Y-oy
 			rowH := a.queueRowHeightNow()
 			d.order = placeJobWith(d.order, id, py-d.grabY+rowH/2, d.running, rowH)
 			idx := slices.Index(d.order, id)
 			if idx < 0 {
 				idx = 0
 			}
-			d.land = style.Transform{X: px - d.grabX, Y: py - d.grabY - float32(d.running+idx)*rowH}
+			targetSlot := d.running + idx
+			d.land = style.Transform{X: px - d.grabX, Y: py - d.grabY - float32(targetSlot)*rowH}
+			d.landSlideDelta = float32(targetSlot-prevSlot) * rowH
 			d.landGen++
 			d.landed, d.landAt = id, c.Now()
 			a.scheduleQueueLandClear(c)
@@ -628,7 +754,11 @@ func (a *App) queueDragGhost() {
 	ui.Show(func() bool {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueueDrag.Get()
-		return d.item != "" && a.Store.Job(d.item) != nil
+		if d.item == "" {
+			return false
+		}
+		j := a.Store.Job(d.item)
+		return j != nil && j.Status == domain.JobQueued
 	}, func() {
 		curJob := func() *store.Job {
 			if j := a.Store.Job(d.item); j != nil {
