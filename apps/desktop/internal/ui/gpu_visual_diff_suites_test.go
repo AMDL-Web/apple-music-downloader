@@ -3,9 +3,14 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"time"
 
@@ -19,6 +24,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/themes"
 )
 
 func init() {
@@ -528,6 +534,73 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		})
 		gpuDiffCrawlDiscoveredControls(sess, tt, "settings-theme-editor-1280", "desktop", theme, 1280, 800, []string{"settings", "appearance"}, 0, 420)
 		tt.Close()
+	}
+	if sess.wantSuite("desktop", []string{"settings", "appearance", "wallpaper"}, "settings-wallpaper-image-1280", "settings-wallpaper-sharp-1280") {
+		im := image.NewRGBA(image.Rect(0, 0, 320, 200))
+		for y := range 200 {
+			for x := range 320 {
+				im.SetRGBA(x, y, color.RGBA{R: byte(x), G: byte(y), B: 180, A: 255})
+			}
+		}
+		var pngBuf bytes.Buffer
+		if err := png.Encode(&pngBuf, im); err != nil {
+			t.Fatal(err)
+		}
+		raw := pngBuf.Bytes()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(raw)
+		}))
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.Store.Conn.Phase = client.Live
+		a.Store.Server.Read = gpuDiffFixedNow
+		a.GoSettings("appearance")
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		gpuDiffSettle(tt, 5)
+		a.openThemeEditor(BuiltinThemeByID("default"), false, a.uiCtx())
+		blur := float32(12)
+		wpURL := srv.URL + "/wallpaper.png"
+		a.ensureThemeEditor().draft.Background = &themes.Background{Mode: "image", ImageURL: wpURL, Blur: &blur}
+		bumpSignal(a.sig.revThemeDraft)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			tt.Advance(16 * time.Millisecond)
+			if ent, _ := a.wallpapers.getCached(wpURL); ent != nil && a.wallpapers.hasImage(ent) && a.wallpapers.blurPair(ent, 12) != nil {
+				break
+			}
+		}
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-wallpaper-image-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "appearance", "wallpaper"},
+			Description: "Desktop 1280x800 Settings with blurred custom image wallpaper",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		blur = 0
+		bumpSignal(a.sig.revThemeDraft)
+		deadline = time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			tt.Advance(16 * time.Millisecond)
+			if ent, _ := a.wallpapers.getCached(wpURL); ent != nil {
+				a.wallpapers.mu.Lock()
+				hasFull := ent.bmp != nil
+				a.wallpapers.mu.Unlock()
+				if hasFull {
+					break
+				}
+			}
+		}
+		gpuDiffSettle(tt, 5)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "settings-wallpaper-sharp-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "appearance", "wallpaper"},
+			Description: "Desktop 1280x800 Settings with sharp (blur=0) custom image wallpaper via ensureFull",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		tt.Close()
+		srv.Close()
 	}
 	if sess.wantSuite("desktop", []string{"core", "queue", "modals", "actions"}, "queue-records-1280", "queue-clear-modal-1280") {
 		a, _ := newTestApp(remoteSettings())

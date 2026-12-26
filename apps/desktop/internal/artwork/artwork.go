@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -22,10 +23,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 )
 
 // keepBytes bounds decoded covers. Evict the least recently shown
@@ -35,15 +38,18 @@ import (
 // sweepEvery bounds how often to check outside memory pressure. maxSide
 // limits large uploads served at a fixed URL, such as playlist covers.
 const (
-	keepBytes     = 384 << 20
-	keepBytesJS   = 64 << 20
-	rawKeepBytes  = 8 << 20
-	rawMaxBytes   = 512 << 10
-	shownLately   = 5 * time.Second
-	lastFrame     = 250 * time.Millisecond
-	failedRelease = 2 * time.Minute
-	sweepEvery    = time.Minute
-	maxSide       = 1200
+	keepBytes           = 128 << 20
+	keepBytesJS         = 64 << 20
+	rawKeepBytes        = 8 << 20
+	rawMaxBytes         = 512 << 10
+	maxReleasedEntries  = 512
+	downloadPreallocMax = 1 << 20
+	shownLately         = 5 * time.Second
+	idleSweepGrace      = 100 * time.Millisecond
+	lastFrame           = 250 * time.Millisecond
+	failedRelease       = 2 * time.Minute
+	sweepEvery          = time.Minute
+	maxSide             = 1200
 )
 
 // retryFirst is how long a cover that failed to load waits before it is
@@ -107,6 +113,10 @@ type Cache struct {
 	uploads  uploads
 	previews previews
 	refs     map[*ui.Bitmap]int
+	// releasedSet tracks bitmaps whose CPU pixels were released via
+	// ReleasePixelsWith without preventing GC, so an in-flight upload dedup
+	// join cannot publish a pixel-released bitmap.
+	releasedSet map[weak.Pointer[ui.Bitmap]]struct{}
 	// queue are the covers waiting for a slot, in the order asked for;
 	// running counts the ones loading; pumpQueued says a pump waits for the
 	// end of the frame, and waiting that a loading Get-only cover is to be
@@ -132,13 +142,16 @@ type Cache struct {
 	rawTail  string
 	rawBytes int
 	// bytes is what the decoded covers of entries take, and keep its bound:
-	// keepBytes but in tests.
+	// keepBytes but in tests. maxReleased caps unheld released ghost entries.
 	bytes, keep int
+	maxReleased int
 	// lastGet is the last Get, in the window's last frame; sweepQueued
-	// says a sweep waits for the end of the frame.
-	lastGet     time.Time
-	sweepQueued bool
-	swept       time.Time
+	// says a sweep waits for the end of the frame. stopIdleSweep cancels
+	// the one-shot post-scroll sweep scheduled after holds release.
+	lastGet       time.Time
+	sweepQueued   bool
+	swept         time.Time
+	stopIdleSweep func()
 	// now is time.Now and after wraps time.AfterFunc, overridable in tests.
 	now   func() time.Time
 	after func(time.Duration, func()) func()
@@ -253,12 +266,13 @@ func NewWith(post func(func()), rt http.RoundTripper) *Cache {
 		limit = keepBytesJS
 	}
 	return &Cache{
-		post:    post,
-		http:    &http.Client{Transport: rt},
-		entries: map[coverKey]*entry{},
-		keep:    limit,
-		now:     time.Now,
-		after:   defaultAfter,
+		post:        post,
+		http:        &http.Client{Transport: rt},
+		entries:     map[coverKey]*entry{},
+		keep:        limit,
+		maxReleased: maxReleasedEntries,
+		now:         time.Now,
+		after:       defaultAfter,
 	}
 }
 
@@ -284,12 +298,12 @@ func Key(template string, px int) (string, int) {
 	return keyOf(template), 0
 }
 
-// ViewKey is the identity watched by a mounted cover. On the web, a
-// resize may need a larger decode of a single fixed URL. Watch its size
+// ViewKey is the identity watched by a mounted cover. A resize or detail
+// transition may need a larger decode of a single fixed URL. Watch its size
 // bucket without treating a renewed signature as new artwork.
 func ViewKey(template string, px int) (string, int) {
 	k, b := Key(template, px)
-	if runtime.GOOS == "js" && k != "" && b == 0 {
+	if k != "" && b == 0 {
 		return k, bucket(px)
 	}
 	return k, b
@@ -304,13 +318,14 @@ func URL(template string, px int) string {
 }
 
 // Peek returns the already-decoded cover for template at px pixels, or nil
-// when not decoded in RAM. It never starts a fetch or mutates cache state.
+// when not decoded in RAM or when its CPU pixels were released by a sweep.
+// It never starts a fetch or mutates cache state.
 func (c *Cache) Peek(template string, px int) ui.ImageSource {
 	k, b := Key(template, px)
 	if k == "" {
 		return nil
 	}
-	if e := c.entries[coverKey{k, b}]; e != nil {
+	if e := c.entries[coverKey{k, b}]; e != nil && !e.pixelsReleased {
 		return e.img
 	}
 	return nil
@@ -341,20 +356,35 @@ func (c *Cache) request(key coverKey, px int, now time.Time) *entry {
 	if e == nil {
 		e = &entry{}
 		c.entries[key] = e
-		if img, loaded := c.previews.ready(key.template, px); img != nil {
+		if img, loaded := c.previews.ready(key.template, px); img != nil && !c.isBitmapReleased(img) {
 			e.img, e.bytes, e.loaded = img, decodedBytes(img), loaded
 			c.retainCover(img)
 			c.PeekBytes(key.template)
 		}
-	} else if runtime.GOOS == "js" && e.img != nil && e.holders == 0 && now.Sub(e.lastGet) > lastFrame {
-		// Returning to a decoded tile bypasses both smaller caches. Keep
-		// them in display order too, or the next eviction can leave this
-		// page without even a thumbnail. Don't reorder on every Get frame.
-		c.previews.get(key.template)
-		c.PeekBytes(key.template)
+	} else {
+		// Offscreen entries whose CPU pixels were released (> shownLately) have
+		// typically also been evicted from the GPU texture cache (240 frames),
+		// and in diskless mode their raw bytes may have been evicted. Reload
+		// asynchronously via both Get and Hold rather than exposing a pixel-less
+		// bitmap or triggering a sync UI-thread Restore().
+		if e.holders == 0 && e.pixelsReleased {
+			c.forgetCover(e)
+			e.img = nil
+			e.bytes = 0
+			e.loaded = 0
+			e.pixelsReleased = false
+			e.sig = nil
+		}
+		if runtime.GOOS == "js" && e.img != nil && e.holders == 0 && now.Sub(e.lastGet) > lastFrame {
+			// Returning to a decoded tile bypasses both smaller caches. Keep
+			// them in display order too, or the next eviction can leave this
+			// page without even a thumbnail. Don't reorder on every Get frame.
+			c.previews.get(key.template)
+			c.PeekBytes(key.template)
+		}
 	}
 	e.fit = px
-	if runtime.GOOS == "js" && key.px == 0 {
+	if key.px == 0 {
 		e.want = max(e.want, bucket(px))
 	}
 	return e
@@ -408,8 +438,15 @@ func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func(
 				e.sig = nil
 			}
 			e.clearRetry()
+			if e.img == nil && e.failures == 0 && !e.loading && !c.shown(e) && c.entries[key] == e {
+				delete(c.entries, key)
+				return
+			}
 			if len(c.queue) > 0 && (e.running || e.loading) {
 				c.schedulePump()
+			}
+			if e.img != nil && !e.pixelsReleased && !c.paused {
+				c.scheduleIdleSweep(shownLately + idleSweepGrace)
 			}
 		}
 		c.maybeScheduleSweep(t)
@@ -493,6 +530,34 @@ func (c *Cache) scheduleRetry(key coverKey, e *entry, d time.Duration) {
 			}
 			e.used = c.now()
 			c.startOrQueue(key, e)
+		})
+	})
+}
+
+func (c *Cache) cancelIdleSweep() {
+	if c.stopIdleSweep != nil {
+		c.stopIdleSweep()
+		c.stopIdleSweep = nil
+	}
+}
+
+// scheduleIdleSweep arms a single one-shot timer to reclaim offscreen RGBA
+// buffers once scrolling settles and shownLately elapses, instead of waiting
+// for sweepEvery (60s) plus a subsequent interaction.
+func (c *Cache) scheduleIdleSweep(d time.Duration) {
+	if c.paused || c.post == nil || c.stopIdleSweep != nil {
+		return
+	}
+	if d < idleSweepGrace {
+		d = idleSweepGrace
+	}
+	c.stopIdleSweep = c.after(d, func() {
+		c.post(func() {
+			c.stopIdleSweep = nil
+			if c.paused {
+				return
+			}
+			c.sweep(c.now())
 		})
 	})
 }
@@ -614,6 +679,10 @@ func (c *Cache) dropUnshown() {
 		}
 		if !c.shown(e) {
 			e.loading = false
+			if e.img == nil && e.failures == 0 && e.holders == 0 {
+				e.clearRetry()
+				delete(c.entries, k)
+			}
 			return true
 		}
 		return false
@@ -659,6 +728,9 @@ func (c coverLoad) fetch(ctx context.Context, cancel context.CancelFunc, key cov
 			if e.holders > 0 && !c.paused && !e.ready() {
 				e.loading = true
 				c.queue = append(c.queue, key)
+			} else if e.holders == 0 && e.img == nil && e.failures == 0 {
+				e.clearRetry()
+				delete(c.entries, key)
 			}
 			return
 		}
@@ -680,17 +752,38 @@ func (c coverLoad) fetch(ctx context.Context, cancel context.CancelFunc, key cov
 			}
 			return
 		}
+		// Guard against an in-flight upload dedup join racing with ReleasePixelsWith
+		// on the UI thread: never publish a bitmap whose pixels were released.
+		if bm, ok := pic.img.(*ui.Bitmap); ok && c.isBitmapReleased(bm) {
+			if c.shown(e) && !c.paused && !e.ready() {
+				e.loading = true
+				c.queue = append(c.queue, key)
+			} else if e.holders == 0 && e.img == nil && e.failures == 0 {
+				e.clearRetry()
+				delete(c.entries, key)
+			}
+			return
+		}
 		if e.img != nil {
 			c.forgetCover(e)
 		}
-		e.failures, e.bytes, e.pixelsReleased, e.loaded = 0, decodedBytes(pic.img), false, want
-		c.previews.put(key.template, pic.thumb)
+		loaded := want
+		if key.px == 0 && pic.full {
+			loaded = max(want, maxSide)
+		}
+		e.failures, e.bytes, e.pixelsReleased, e.loaded = 0, decodedBytes(pic.img), false, loaded
+		if pic.thumb != nil && !c.isBitmapReleased(pic.thumb) {
+			c.previews.put(key.template, pic.thumb)
+		}
 		e.setImage(pic.img)
 		c.retainCover(pic.img)
 		now := c.now()
 		// A larger view can have joined the same upload during decode.
 		if !e.ready() && c.shown(e) {
 			c.ensureLoaded(key, e, now)
+		}
+		if e.holders == 0 && !c.shown(e) && !c.paused {
+			c.scheduleIdleSweep(shownLately + idleSweepGrace)
 		}
 		if c.bytes > c.keep {
 			c.sweep(now)
@@ -1011,55 +1104,172 @@ func (c coverLoad) load(ctx context.Context, template string, px int, url string
 	if err != nil {
 		return picture{}, status, err
 	}
-	if len(pic.resized) > 0 {
-		data = pic.resized
-	}
 	c.disk.put(keyOf(url), data)
 	c.putRaw(template, px, data)
 	return pic, status, nil
 }
 
 type picture struct {
-	img     ui.ImageSource
-	thumb   *ui.Bitmap
-	resized []byte
+	img   ui.ImageSource
+	thumb *ui.Bitmap
+	// full is true when the decoded bitmap already matches the original's
+	// natural dimensions (not shrunk to a smaller requested bucket).
+	full bool
 }
 
-// Decode a large upload once. Ordinary JPEGs can be resized directly from
-// YCbCr, without creating a full RGBA copy. Cache a smaller encoded JPEG
-// when possible so the next launch skips that work.
-func decodeAndFitGo(data []byte) (ui.ImageSource, []byte, error) {
+// decodeAndFitGo decodes a cover once, bounding raster output to limit pixels
+// (capped at maxSide). Non-EXIF oversized JPEGs scale directly from YCbCr into
+// a target-sized RGBA bitmap with no intermediate full-res RGBA copy and no
+// redundant JPEG re-encode/re-decode pass.
+func decodeAndFitGo(data []byte, limit int) (ui.ImageSource, bool, error) {
+	if limit <= 0 || limit > maxSide {
+		limit = maxSide
+	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	w, h := cfg.Width, cfg.Height
-	if err != nil || max(w, h) <= maxSide {
-		img, err := ui.DecodeImage(data)
-		return img, nil, err
+	if err != nil {
+		// Could be an SVG or unrecognized format.
+		img, derr := ui.DecodeImage(data)
+		return img, true, derr
+	}
+	if max(w, h) <= limit {
+		// DecodeBitmapScaled keeps upright EXIF orientation without pinning
+		// the compressed bytes slice inside Bitmap.remake.
+		if img, derr := ui.DecodeBitmapScaled(data, limit); derr == nil {
+			return img, true, nil
+		}
+		img, derr := ui.DecodeImage(data)
+		return img, true, derr
 	}
 	if format != "jpeg" || bytes.Contains(data, []byte("Exif\x00\x00")) {
-		// Let MyGo handle the orientation and alpha channel. Keep the
-		// original on disk rather than flattening it into a JPEG.
-		img, err := ui.DecodeBitmapScaled(data, maxSide)
-		if err != nil {
-			return nil, nil, err
+		// Let MyGo handle streaming PNG shrink, EXIF orientation, and alpha.
+		img, derr := ui.DecodeBitmapScaled(data, limit)
+		if derr != nil {
+			return nil, false, derr
 		}
-		return img, nil, nil
+		return img, false, nil
 	}
 	src, err := jpeg.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
-	f := float64(maxSide) / float64(max(w, h))
+	f := float64(limit) / float64(max(w, h))
 	dst := image.NewRGBA(image.Rect(0, 0, max(1, int(float64(w)*f)), max(1, int(float64(h)*f))))
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
-	var buf bytes.Buffer
-	var resized []byte
-	if jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 90}) == nil && buf.Len() < len(data) {
-		resized = buf.Bytes()
-		if bm, err := ui.DecodeBitmap(resized); err == nil {
-			return bm, resized, nil
+	return ui.NewBitmap(dst), false, nil
+}
+
+func decodeRestoredImage(data []byte, w, h int) (image.Image, error) {
+	img, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if format == "jpeg" {
+		if o := jpegExifOrientation(data); o > 1 {
+			img = orientImageRGBA(img, o)
 		}
 	}
-	return ui.NewBitmap(dst), resized, nil
+	b := img.Bounds()
+	if b.Dx() == w && b.Dy() == h {
+		return img, nil
+	}
+	if b.Dx() >= w && b.Dy() >= h {
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
+		return dst, nil
+	}
+	return img, nil
+}
+
+func jpegExifOrientation(jpg []byte) int {
+	if len(jpg) < 4 || jpg[0] != 0xff || jpg[1] != 0xd8 {
+		return 0
+	}
+	for i := 2; i+4 <= len(jpg); {
+		if jpg[i] != 0xff {
+			return 0
+		}
+		marker, size := jpg[i+1], int(binary.BigEndian.Uint16(jpg[i+2:]))
+		if marker == 0xda || size < 2 || i+2+size > len(jpg) {
+			return 0
+		}
+		seg := jpg[i+4 : i+2+size]
+		if marker == 0xe1 && len(seg) > 14 && string(seg[:6]) == "Exif\x00\x00" {
+			t := seg[6:]
+			var bo binary.ByteOrder
+			switch string(t[:2]) {
+			case "II":
+				bo = binary.LittleEndian
+			case "MM":
+				bo = binary.BigEndian
+			default:
+				return 0
+			}
+			ifd := int(bo.Uint32(t[4:]))
+			if ifd < 8 || ifd+2 > len(t) {
+				return 0
+			}
+			n := int(bo.Uint16(t[ifd:]))
+			for e := ifd + 2; e+12 <= len(t) && n > 0; e, n = e+12, n-1 {
+				if bo.Uint16(t[e:]) == 0x0112 && bo.Uint16(t[e+2:]) == 3 {
+					if o := int(bo.Uint16(t[e+8:])); o >= 1 && o <= 8 {
+						return o
+					}
+					return 0
+				}
+			}
+			return 0
+		}
+		i += 2 + size
+	}
+	return 0
+}
+
+func orientImageRGBA(img image.Image, o int) *image.RGBA {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	src, ok := img.(*image.RGBA)
+	if !ok || b.Min != (image.Point{}) || src.Stride != 4*w {
+		src = image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(src, src.Bounds(), img, b.Min, draw.Src)
+	}
+	dw, dh := w, h
+	if o >= 5 {
+		dw, dh = h, w
+	}
+	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	for y := range dh {
+		for x := range dw {
+			var sx, sy int
+			switch o {
+			case 2:
+				sx, sy = w-1-x, y
+			case 3:
+				sx, sy = w-1-x, h-1-y
+			case 4:
+				sx, sy = x, h-1-y
+			case 5:
+				sx, sy = y, x
+			case 6:
+				sx, sy = y, h-1-x
+			case 7:
+				sx, sy = w-1-y, h-1-x
+			case 8:
+				sx, sy = w-1-y, x
+			default:
+				sx, sy = x, y
+			}
+			copy(out.Pix[4*(y*dw+x):4*(y*dw+x)+4], src.Pix[4*(sy*w+sx):4*(sy*w+sx)+4])
+		}
+	}
+	return out
+}
+
+var downloadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32<<10)
+		return &b
+	},
 }
 
 // part is what a download that gave up had received of a picture, and the
@@ -1140,12 +1350,26 @@ func (c *Cache) download(ctx context.Context, url string) ([]byte, int, error) {
 	case resp.StatusCode == http.StatusPartialContent && len(have.data) > 0 &&
 		strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", len(have.data))):
 		data, validator = have.data, have.validator
+		if resp.ContentLength > 0 {
+			if total := int64(len(data)) + resp.ContentLength; total <= int64(downloadPreallocMax) && int(total) > cap(data) {
+				grown := make([]byte, len(data), int(total))
+				copy(grown, data)
+				data = grown
+			}
+		}
 	case resp.StatusCode == http.StatusOK:
 		// The whole picture: the server took no Range, or it changed.
+		// Preallocate safely bounded against oversized/lying Content-Length headers.
+		if resp.ContentLength > 0 {
+			pre := min(resp.ContentLength, int64(downloadPreallocMax))
+			data = make([]byte, 0, int(pre))
+		}
 	default:
 		return nil, resp.StatusCode, fmt.Errorf("artwork %s: %s", url, resp.Status)
 	}
-	buf := make([]byte, 32<<10)
+	bufPtr := downloadBufPool.Get().(*[]byte)
+	defer downloadBufPool.Put(bufPtr)
+	buf := *bufPtr
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
@@ -1156,84 +1380,232 @@ func (c *Cache) download(ctx context.Context, url string) ([]byte, int, error) {
 			}
 		}
 		if err == io.EOF {
-			return data, http.StatusOK, nil
+			return trimBytes(data), http.StatusOK, nil
 		}
 		if err != nil {
+			if cap(data) > len(data)*2 {
+				data = trimBytes(data)
+			}
 			c.keepPart(key, part{data, validator})
 			return nil, resp.StatusCode, why(err)
 		}
 	}
 }
 
+func trimBytes(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+	if cap(b) == len(b) {
+		return b
+	}
+	out := make([]byte, len(b))
+	copy(out, b)
+	return out
+}
+
 const sweepBatchLimit = 8
 
-// sweep forgets covers that failed and are not held or asked for, then releases
-// the covers shown longest ago while the kept ones take more than keep,
-// none that are currently held or that the last Get frame drew.
-// ReleasePixels and eviction work are bounded per UI turn so large sweeps
-// cannot cause frame spikes; remaining work is rescheduled via post.
+func (c *Cache) hasCachedOriginal(template string, px int) bool {
+	if template == "" {
+		return false
+	}
+	k, b := Key(template, px)
+	c.rawMu.Lock()
+	r, ok := c.raw[k]
+	matched := ok && (b == 0 || r.px == b || runtime.GOOS == "js" && r.px >= b || slices.Contains(r.fallback, b))
+	c.rawMu.Unlock()
+	return matched
+}
+
+func (c *Cache) isBitmapReleased(bm *ui.Bitmap) bool {
+	if bm == nil || len(c.releasedSet) == 0 {
+		return false
+	}
+	_, ok := c.releasedSet[weak.Make(bm)]
+	return ok
+}
+
+func (c *Cache) releaseBitmapPixels(bm *ui.Bitmap, k coverKey, e *entry) bool {
+	template := e.src
+	if template == "" {
+		return false
+	}
+	diskKey := keyOf(URL(template, k.px))
+	if c.disk == nil && !c.hasCachedOriginal(template, k.px) {
+		return false
+	}
+	c.uploads.dropBitmap(bm)
+	if c.releasedSet == nil {
+		c.releasedSet = map[weak.Pointer[ui.Bitmap]]struct{}{}
+	}
+	c.releasedSet[weak.Make(bm)] = struct{}{}
+	w, h := bm.Size()
+	px := k.px
+	bm.ReleasePixelsWith(func() (image.Image, error) {
+		data := c.cachedOriginal(template, px)
+		if len(data) == 0 && c.disk != nil {
+			data, _ = c.disk.get(diskKey)
+		}
+		if len(data) == 0 {
+			return nil, errors.New("artwork: backing bytes evicted")
+		}
+		return decodeRestoredImage(data, w, h)
+	})
+	return true
+}
+
+// sweep forgets covers that failed and are not held or asked for, evicts
+// unheld covers under memory pressure (bypassing shownLately so fast scrolling
+// cannot exceed keepBytes), releases CPU RGBA buffers on offscreen bitmaps via
+// ReleasePixelsWith (or evicts if no backing store exists), and bounds released
+// ghost entries. Work is batched per UI turn so large sweeps never spike frames.
 func (c *Cache) sweep(now time.Time) {
 	c.swept = now
-	var old []coverKey
-	released := 0
+	var evictCand []coverKey
+	var releaseCand []coverKey
+	var releasedUnheld []coverKey
+	var earliestGrace time.Time
 	hasMore := false
+
 	for k, e := range c.entries {
 		switch {
 		case e.loading || e.holders > 0:
-		case e.img == nil && now.Sub(e.used) > failedRelease:
-			e.clearRetry()
-			delete(c.entries, k)
+		case e.img == nil:
+			// Unheld canceled/unshown empty entries carry no failure backoff;
+			// drop them immediately instead of waiting failedRelease (2m).
+			if e.failures == 0 && !c.shown(e) {
+				e.clearRetry()
+				delete(c.entries, k)
+			} else if now.Sub(e.used) > failedRelease {
+				e.clearRetry()
+				delete(c.entries, k)
+			}
 		case e.img != nil && !c.shown(e):
-			// A fast scroll can visit hundreds of tiles in the grace
-			// period. Under memory pressure, a thumbnail can cover the
-			// first frame back while the full bitmap is decoded again.
 			if now.Sub(e.used) <= shownLately {
-				if c.bytes > c.keep && c.previews.images[k.template].thumb != nil {
-					old = append(old, k)
+				// Under memory pressure, evict unheld covers regardless of
+				// shownLately (even on native where previews.thumb is nil) so
+				// fast scrolling stays bounded by keepBytes.
+				if c.bytes > c.keep {
+					evictCand = append(evictCand, k)
+				} else if !e.pixelsReleased && (earliestGrace.IsZero() || e.used.Before(earliestGrace)) {
+					earliestGrace = e.used
 				}
 				continue
 			}
-			// Drop CPU-side RGBA pixels for offscreen bitmaps while keeping
-			// their GPU textures and compressed backing data for fast return.
+			evictCand = append(evictCand, k)
 			if !e.pixelsReleased {
-				if bm, ok := e.img.(*ui.Bitmap); ok && c.refs[bm] <= 1 {
-					if released < sweepBatchLimit {
-						bm.ReleasePixels()
-						e.pixelsReleased = true
-						released++
-					} else {
-						hasMore = true
-					}
-				}
+				releaseCand = append(releaseCand, k)
+			} else {
+				releasedUnheld = append(releasedUnheld, k)
 			}
-			old = append(old, k)
 		}
 	}
-	if c.bytes > c.keep {
-		slices.SortFunc(old, func(a, b coverKey) int { return c.entries[a].used.Compare(c.entries[b].used) })
-		evicted := 0
-		for i, k := range old {
+
+	evicted := 0
+	if c.bytes > c.keep && len(evictCand) > 0 {
+		slices.SortFunc(evictCand, func(a, b coverKey) int { return c.entries[a].used.Compare(c.entries[b].used) })
+		for i, k := range evictCand {
 			if c.bytes <= c.keep {
 				break
 			}
 			e := c.entries[k]
+			if e == nil {
+				continue
+			}
 			c.previews.remember(k.template, e)
 			c.forgetCover(e)
 			e.clearRetry()
 			delete(c.entries, k)
 			evicted++
-			if c.bytes > c.keep && evicted >= sweepBatchLimit && i < len(old)-1 {
+			if c.bytes > c.keep && evicted >= sweepBatchLimit && i < len(evictCand)-1 {
 				hasMore = true
 				break
 			}
 		}
 	}
+
+	for wp := range c.releasedSet {
+		if wp.Value() == nil {
+			delete(c.releasedSet, wp)
+		}
+	}
+
+	// Drop CPU-side RGBA pixels for remaining offscreen bitmaps (> shownLately)
+	// via ReleasePixelsWith so DecodeBitmapScaled/NewBitmap pixels are truly
+	// freed and DecodeBitmap drops pinned raw bytes. Keep tiny bitmaps aliased
+	// by previews intact so first-frame return thumbnails never render blank.
+	// If no backing store exists, evict the entry so its pixels are reclaimed.
+	released := 0
+	for _, k := range releaseCand {
+		e := c.entries[k]
+		if e == nil || e.pixelsReleased {
+			continue
+		}
+		bm, ok := e.img.(*ui.Bitmap)
+		if !ok || c.refs[bm] > 1 || c.previews.aliases(bm) {
+			continue
+		}
+		if released >= sweepBatchLimit {
+			hasMore = true
+			break
+		}
+		if c.releaseBitmapPixels(bm, k, e) {
+			e.pixelsReleased = true
+			e.sig = nil
+			releasedUnheld = append(releasedUnheld, k)
+			released++
+		} else if evicted < sweepBatchLimit {
+			c.previews.remember(k.template, e)
+			c.forgetCover(e)
+			e.clearRetry()
+			delete(c.entries, k)
+			evicted++
+		} else {
+			hasMore = true
+		}
+	}
+
+	// Cap retained released ghost entries so long browsing sessions cannot grow
+	// c.entries without bound.
+	capReleased := c.maxReleased
+	if capReleased <= 0 {
+		capReleased = maxReleasedEntries
+	}
+	// Filter out any released entries already deleted during budget eviction.
+	releasedUnheld = slices.DeleteFunc(releasedUnheld, func(k coverKey) bool {
+		return c.entries[k] == nil
+	})
+	if len(releasedUnheld) > capReleased {
+		slices.SortFunc(releasedUnheld, func(a, b coverKey) int { return c.entries[a].used.Compare(c.entries[b].used) })
+		excess := len(releasedUnheld) - capReleased
+		for i := range excess {
+			if evicted >= sweepBatchLimit {
+				hasMore = true
+				break
+			}
+			k := releasedUnheld[i]
+			e := c.entries[k]
+			if e == nil {
+				continue
+			}
+			c.forgetCover(e)
+			e.clearRetry()
+			delete(c.entries, k)
+			evicted++
+		}
+	}
+
 	if hasMore && !c.sweepQueued && !c.paused && c.post != nil {
 		c.sweepQueued = true
 		c.post(func() {
 			c.sweepQueued = false
 			c.sweep(c.now())
 		})
+	} else if !earliestGrace.IsZero() && !c.paused && c.post != nil {
+		// Re-arm one-shot idle sweep for covers released near the end of a scroll.
+		wait := earliestGrace.Add(shownLately + idleSweepGrace).Sub(now)
+		c.scheduleIdleSweep(wait)
 	}
 }
 
@@ -1242,6 +1614,7 @@ func (c *Cache) sweep(now time.Time) {
 // Resume can reload visible covers into their existing Signals.
 func (c *Cache) Pause() {
 	c.paused = true
+	c.cancelIdleSweep()
 	c.queue = nil
 	for _, e := range c.entries {
 		e.clearRetry()
@@ -1282,6 +1655,7 @@ func (c *Cache) Resume() {
 // to nil) so Resume delivers reloaded covers directly to mounted views.
 // Call on the UI thread (for example when hiding to tray).
 func (c *Cache) ReleaseDecoded() {
+	c.cancelIdleSweep()
 	c.queue = nil
 	for k, e := range c.entries {
 		e.clearRetry()
@@ -1304,6 +1678,7 @@ func (c *Cache) ReleaseDecoded() {
 	}
 	c.bytes = 0
 	clear(c.refs)
+	clear(c.releasedSet)
 	c.uploads.reset()
 	c.previews = previews{}
 	c.rawMu.Lock()
