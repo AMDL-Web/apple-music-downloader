@@ -51,9 +51,13 @@ func newStreamTicks() (ticks streamTicks, stop func()) {
 // to its timeout while a client is connected. EventSource clients reconnect on
 // their own and resume from Last-Event-ID.
 func (s *Server) EndStreams() {
+	s.appleSyncWatchMu.Lock()
+	s.appleSyncWatchClosed = true
 	if s.endStreams != nil {
 		s.endStreams()
 	}
+	s.appleSyncWatchMu.Unlock()
+	s.appleSyncWatchWG.Wait()
 }
 
 // streamContext is r's context, also cancelled by EndStreams. A Server built

@@ -305,6 +305,9 @@ func (r *trackRun) downloadUploadedFile(ctx context.Context, assetURL, tempDir s
 	defer releaseDL()
 
 	set(domain.ItemDownloading, "downloading uploaded audio", nil)
+	if err := checkOutputDir(tempDir); err != nil {
+		return "", 0, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
 	if err != nil {
 		return "", 0, fmt.Errorf("build upload download request: %w", playback.RedactURLs(err))
@@ -318,11 +321,11 @@ func (r *trackRun) downloadUploadedFile(ctx context.Context, assetURL, tempDir s
 		return "", 0, fmt.Errorf("download uploaded audio: upstream HTTP %d", resp.StatusCode)
 	}
 	if err := os.MkdirAll(tempDir, 0o755); err != nil {
-		return "", 0, fmt.Errorf("create temp dir: %w", err)
+		return "", 0, wrapLocalStorageError(fmt.Errorf("create temp dir: %w", err))
 	}
 	f, err := os.CreateTemp(tempDir, "upload-*.bin")
 	if err != nil {
-		return "", 0, fmt.Errorf("create upload temp file: %w", err)
+		return "", 0, wrapLocalStorageError(fmt.Errorf("create upload temp file: %w", err))
 	}
 	tempPath := f.Name()
 	cleanup := true
@@ -340,7 +343,7 @@ func (r *trackRun) downloadUploadedFile(ctx context.Context, assetURL, tempDir s
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := f.Write(buf[:n]); werr != nil {
-				return "", 0, fmt.Errorf("write uploaded audio: %w", werr)
+				return "", 0, wrapLocalStorageError(fmt.Errorf("write uploaded audio: %w", werr))
 			}
 			written += int64(n)
 			if total > 0 {
@@ -359,7 +362,7 @@ func (r *trackRun) downloadUploadedFile(ctx context.Context, assetURL, tempDir s
 		return "", 0, errors.New("uploaded audio response was empty")
 	}
 	if err := f.Close(); err != nil {
-		return "", 0, fmt.Errorf("close upload temp file: %w", err)
+		return "", 0, wrapLocalStorageError(fmt.Errorf("close upload temp file: %w", err))
 	}
 	cleanup = false
 	set(domain.ItemDownloading, "downloaded uploaded audio", downloadProgress(written, 1))
@@ -382,7 +385,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 		if _, exists := r.media.statOutput(r.target.fixedPath); exists {
 			skipped, err := r.claimOutput(ctx, r.target.fixedPath, "")
 			if err != nil {
-				return err
+				return wrapLocalStorageError(err)
 			}
 			if skipped {
 				r.output.release()
@@ -398,7 +401,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 		outPath := r.target.outputPath(d.cfg, r.song, probed.codec, probed.quality)
 		skipped, err := r.claimOutput(ctx, outPath, probed.quality)
 		if err != nil {
-			return err
+			return wrapLocalStorageError(err)
 		}
 		if skipped {
 			r.output.release()
@@ -407,7 +410,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 		r.startEnrich(ctx)
 		staged, cleanup, err := r.media.stage(encryptedMedia{codec: probed.codec, size: estimatedMediaBytes(r.song.DurationInMillis, probed.bitrate)})
 		if err != nil {
-			return err
+			return wrapLocalStorageError(err)
 		}
 		defer cleanup()
 		staged.codec = probed.codec
@@ -417,7 +420,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 			quality: probed.quality, awaitEnrich: r.awaitEnrich, staged: staged, outPath: outPath,
 			labels: uploadOutputLabels, timings: &r.timings,
 		}, set); err != nil {
-			return err
+			return wrapLocalStorageError(err)
 		}
 		r.completeUploadedItem(ctx, probed.codec)
 		return nil
@@ -471,7 +474,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "download", "upload", failure)
 	})
 	if dlErr != nil {
-		return dlErr
+		return wrapLocalStorageError(dlErr)
 	}
 	defer func() {
 		if tempPath != "" {
@@ -482,7 +485,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 
 	probed, probeErr := probeUploadedFile(tempPath, fileSize, info, r.song.DurationInMillis)
 	if probeErr != nil {
-		return probeErr
+		return wrapLocalStorageError(probeErr)
 	}
 	// Extra quality slots must only commit if the uploaded file satisfies the
 	// slot's requested codec; never silently store a different codec in an
@@ -508,7 +511,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 	outPath := r.target.outputPath(d.cfg, r.song, probed.codec, probed.quality)
 	skipped, err := r.claimOutput(ctx, outPath, probed.quality)
 	if err != nil {
-		return err
+		return wrapLocalStorageError(err)
 	}
 	if skipped {
 		r.output.release()
@@ -525,7 +528,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 	if probed.codec == "mp3" {
 		if err := r.finalizeRawUpload(ctx, tempPath, outPath, probed, set); err != nil {
 			r.output.release()
-			return err
+			return wrapLocalStorageError(err)
 		}
 		if _, statErr := os.Stat(tempPath); os.IsNotExist(statErr) {
 			tempPath = ""
@@ -545,7 +548,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 			timings: &r.timings,
 		}, set); err != nil {
 			r.output.release()
-			return err
+			return wrapLocalStorageError(err)
 		}
 		// finalizeTrackOutput committed tempPath (or its FLAC transcode) to outPath.
 		if _, statErr := os.Stat(tempPath); os.IsNotExist(statErr) {

@@ -131,7 +131,11 @@ func writeRecordError(w http.ResponseWriter, kind domain.ResourceKind, id string
 	case errors.Is(err, db.ErrMainNotDone):
 		writeError(w, http.StatusConflict, CodeMainNotDone, "another quality needs the track's first quality downloaded; reset with codecs to choose the first quality")
 	case errors.Is(err, db.ErrQualityPresent):
-		writeError(w, http.StatusConflict, CodeQualityPresent, "the track's first quality already is that codec")
+		msg := "the track's first quality already is that codec"
+		if err != db.ErrQualityPresent {
+			msg = err.Error()
+		}
+		writeError(w, http.StatusConflict, CodeQualityPresent, msg)
 	case errors.Is(err, jobs.ErrQueueFull):
 		writeError(w, http.StatusServiceUnavailable, CodeQueueFull, err.Error())
 	default:
@@ -671,6 +675,10 @@ func (s *Server) resetLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.manager.ResetMany(r.Context(), jobs.ResetSelection{Kinds: kinds, Filter: filter, What: what, Slot: req.Slot, Codecs: req.Codecs, States: states})
 	if err != nil {
+		if errors.Is(err, db.ErrQualityPresent) {
+			writeError(w, http.StatusBadRequest, CodeInvalidScope, err.Error())
+			return
+		}
 		writeStoreError(w, "reset records", err)
 		return
 	}

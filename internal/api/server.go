@@ -22,6 +22,7 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
 	"amdl/internal/playerrpc"
+	"amdl/internal/upgrade"
 	"amdl/internal/usertoken"
 )
 
@@ -161,6 +162,16 @@ type Server struct {
 	// streams is cancelled by EndStreams; every SSE loop also watches it.
 	streams    context.Context
 	endStreams context.CancelFunc
+	// appleSyncWatch* deduplicates background SSE invalidation watchers for
+	// active Apple Music library sync passes and serializes registration with
+	// EndStreams so WaitGroup.Add never races with Wait.
+	appleSyncWatchMu     sync.Mutex
+	appleSyncWatchClosed bool
+	appleSyncWatchers    map[string]string
+	appleSyncWatchWG     sync.WaitGroup
+	// accountEnableWait bounds how long PATCH /accounts/{id} waits for a cold
+	// native token warm before returning; zero defaults to accountEnableTokenWait.
+	accountEnableWait time.Duration
 	// pendingUnlimitedInit tracks a newly added remote wrapper whose
 	// max_requests_per_second was left at the legacy default (5) so the first
 	// ready /status reporting tier="unlimited" can initialize it to 0 once.
@@ -227,15 +238,16 @@ func New(deps Deps) (*Server, error) {
 		runtimePressure: deps.RuntimePressure,
 		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, fontPack: deps.FontPack, hooks: deps.Hooks, rules: deps.Rules,
-		restart:         deps.Restart,
-		upgrades:        deps.Upgrades,
-		player:          deps.Player,
-		themes:          deps.Themes,
-		drm:             deps.DRM,
-		storageProbeSem: make(chan struct{}, 1),
-		mediaCDNOpt:     newMediaCDNOptimizer(),
-		mediaCDNAuto:    newMediaCDNAuto(),
-		artistCache:     newDiscographyCache(),
+		restart:           deps.Restart,
+		upgrades:          deps.Upgrades,
+		player:            deps.Player,
+		themes:            deps.Themes,
+		drm:               deps.DRM,
+		storageProbeSem:   make(chan struct{}, 1),
+		mediaCDNOpt:       newMediaCDNOptimizer(),
+		mediaCDNAuto:      newMediaCDNAuto(),
+		artistCache:       newDiscographyCache(),
+		appleSyncWatchers: make(map[string]string),
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
 	// logging.buffer_size is a restart key, so the snapshot read here is the
@@ -247,6 +259,27 @@ func New(deps Deps) (*Server, error) {
 		} else {
 			s.logStore = deps.Logging.Store
 		}
+	}
+	if hookable, ok := deps.Upgrades.(interface {
+		AddOnRunFinished(func(id string, summary upgrade.RunSummary))
+	}); ok {
+		hookable.AddOnRunFinished(func(toolID string, summary upgrade.RunSummary) {
+			if summary.Migrated == 0 && summary.Synced == 0 && len(summary.AffectedRefs()) == 0 {
+				return
+			}
+			if !summary.RecordChangesEmitted() {
+				if refs := summary.AffectedRefs(); len(refs) > 0 {
+					if evs, err := deps.Store.AddRecordChanges(context.Background(), refs); err != nil {
+						s.logger.Warn("broadcast upgrade record changes failed", "tool", toolID, "count", len(refs), "error", err)
+					} else {
+						for _, ev := range evs {
+							deps.Hub.Publish(ev)
+						}
+					}
+				}
+			}
+			deps.Hub.Invalidate(domain.StateDownloads, domain.StateLibrary, domain.StateStats)
+		})
 	}
 	return s, nil
 }

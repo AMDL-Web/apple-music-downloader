@@ -390,6 +390,29 @@ func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, 
 	if err != nil {
 		return "", domain.Job{}, err
 	}
+	// When an explicit RetryRun (TriggerReset) retries a resolved record,
+	// always re-arm non-conflicting unavailable slots even if another track
+	// already made needs=true (for example a missing track), while skipping
+	// any secondary slot whose codec is already held or targeted by its
+	// track's main slot.
+	if trigger == domain.TriggerReset && rec.resolved {
+		n, rerr := m.store.ResetFiles(ctx, db.FileReset{
+			Kind:                     kind,
+			ID:                       id,
+			States:                   []domain.AudioState{domain.AudioUnavailable},
+			SkipConflictingSecondary: true,
+			Now:                      now,
+		})
+		if rerr != nil {
+			return "", domain.Job{}, rerr
+		}
+		if n > 0 && !needs {
+			needs, err = m.store.RecordNeedsRun(ctx, kind, id, now)
+			if err != nil {
+				return "", domain.Job{}, err
+			}
+		}
+	}
 	if !needs {
 		if active, found, err := m.store.ActiveRunID(ctx, kind, id); err != nil {
 			return "", domain.Job{}, err
@@ -561,6 +584,9 @@ func (m *Manager) Reset(ctx context.Context, r ResetRequest) (ResetResult, error
 	res, err := m.reset(ctx, r)
 	if err == nil {
 		m.recordChanged(ctx, r.Kind, r.ID)
+		if res.Slots > 0 && m.hub != nil {
+			m.hub.Invalidate(domain.StateUpgrades)
+		}
 	}
 	return res, err
 }
@@ -584,6 +610,9 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 		reset := db.FileReset{Kind: r.Kind, ID: r.ID, SongIDs: r.SongIDs, Now: now}
 		if r.What == ResetAudio {
 			reset.Slot, reset.QualityPriority, reset.States = r.Slot, r.Codecs, r.States
+		}
+		if reset.Slot == "" && len(reset.QualityPriority) == 0 {
+			reset.SkipConflictingSecondary = true
 		}
 		n, err := m.store.ResetFiles(ctx, reset)
 		if err != nil {

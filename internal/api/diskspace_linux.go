@@ -4,7 +4,6 @@ package api
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,9 +15,11 @@ import (
 )
 
 func inspectDisk(path string) (diskDetails, error) {
-	if path == "" {
-		return diskDetails{}, errors.New("no directory configured")
+	probePath, err := resolveInspectableDir(path, dirWritable)
+	if err != nil {
+		return diskDetails{}, err
 	}
+	path = probePath
 	var sfs unix.Statfs_t
 	if err := unix.Statfs(path, &sfs); err != nil {
 		return diskDetails{}, fmt.Errorf("statfs %s: %w", path, err)

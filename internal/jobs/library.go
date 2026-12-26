@@ -42,6 +42,9 @@ func (m *Manager) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id
 		m.hub.Publish(ev)
 	}
 	m.recordChanged(ctx, kind, id)
+	if m.hub != nil {
+		m.hub.Invalidate(domain.StateUpgrades)
+	}
 	return nil
 }
 
@@ -50,6 +53,10 @@ func (m *Manager) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id
 // overview SSE subscribers yet so bulk operations (ClearDownloads, ClearQueue)
 // can publish the whole batch atomically at the end.
 func (m *Manager) deleteRecordUnpublished(ctx context.Context, kind domain.ResourceKind, id string) ([]domain.Event, error) {
+	return m.deleteRecordUnpublishedWithOptions(ctx, kind, id, db.DeleteRecordOptions{})
+}
+
+func (m *Manager) deleteRecordUnpublishedWithOptions(ctx context.Context, kind domain.ResourceKind, id string, opts db.DeleteRecordOptions) ([]domain.Event, error) {
 	m.coordMu.Lock()
 	runs, err := m.store.RecordRuns(ctx, kind, id)
 	if err != nil {
@@ -65,7 +72,7 @@ func (m *Manager) deleteRecordUnpublished(ctx context.Context, kind domain.Resou
 		}
 	}
 	m.stateMu.Unlock()
-	tombstones, err := m.store.DeleteRecord(ctx, kind, id, time.Now().UTC())
+	tombstones, err := m.store.DeleteRecordWithOptions(ctx, kind, id, time.Now().UTC(), opts)
 	if err != nil {
 		m.coordMu.Unlock()
 		return nil, err
@@ -180,10 +187,12 @@ type ResetSelection struct {
 }
 
 // ResetSelectionResult counts the records ResetMany re-armed and those it
-// skipped because a run of theirs was queued or running.
+// skipped because a run of theirs was queued or running (or conflicted with an
+// existing secondary quality slot).
 type ResetSelectionResult struct {
-	Reset         int `json:"reset"`
-	SkippedActive int `json:"skipped_active"`
+	Reset           int `json:"reset"`
+	SkippedActive   int `json:"skipped_active"`
+	SkippedConflict int `json:"skipped_conflict,omitempty"`
 }
 
 // ResetMany resets every record a selection names, one at a time. A record
@@ -208,6 +217,7 @@ func (m *Manager) ResetMany(ctx context.Context, sel ResetSelection) (ResetSelec
 			refs = append(refs, domain.ResourceRef{Kind: kind, ID: id})
 		}
 	}
+	var firstConflict error
 	for _, ref := range refs {
 		res, err := m.Reset(ctx, ResetRequest{Kind: ref.Kind, ID: ref.ID, What: sel.What, Slot: sel.Slot, Codecs: sel.Codecs, States: sel.States})
 		switch {
@@ -215,11 +225,21 @@ func (m *Manager) ResetMany(ctx context.Context, sel ResetSelection) (ResetSelec
 			out.SkippedActive++
 		case errors.Is(err, db.ErrRecordNotFound):
 			// Deleted since the list was read.
+		case errors.Is(err, db.ErrQualityPresent):
+			out.SkippedConflict++
+			if firstConflict == nil {
+				firstConflict = err
+			}
+			m.logger.Warn("skip record reset: main codec conflicts with existing secondary quality slot",
+				"kind", ref.Kind, "id", ref.ID, "error", err)
 		case err != nil:
 			return out, err
 		case res.Slots > 0 || res.Run != nil || sel.What == ResetAll || sel.What == ResetCovers:
 			out.Reset++
 		}
+	}
+	if out.Reset == 0 && out.SkippedActive == 0 && out.SkippedConflict > 0 {
+		return out, firstConflict
 	}
 	return out, nil
 }
@@ -231,7 +251,9 @@ func AudioStatesForFlags(flags []db.RecordFlag) []domain.AudioState {
 	var out []domain.AudioState
 	for _, f := range flags {
 		switch f {
-		case db.FlagFailed, db.FlagWaiting:
+		case db.FlagFailed:
+			out = append(out, domain.AudioFailed, domain.AudioUnavailable)
+		case db.FlagWaiting:
 			out = append(out, domain.AudioFailed)
 		case db.FlagGivenUp:
 			out = append(out, domain.AudioGivenUp)

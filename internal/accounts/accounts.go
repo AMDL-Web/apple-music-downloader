@@ -415,6 +415,10 @@ func (s *Service) lockedSnapshot() map[string]bool {
 // Update changes an account's switches or position (db.AccountPatch).
 func (s *Service) Update(ctx context.Context, id string, p db.AccountPatch) (domain.Account, error) {
 	s.mu.Lock()
+	var prevEnabled bool
+	if before, berr := s.store.GetAccount(ctx, id); berr == nil {
+		prevEnabled = before.Enabled
+	}
 	a, err := s.store.UpdateAccount(ctx, id, p)
 	if err == nil {
 		err = s.pushLocked(ctx)
@@ -423,8 +427,12 @@ func (s *Service) Update(ctx context.Context, id string, p db.AccountPatch) (dom
 	if err != nil {
 		return domain.Account{}, err
 	}
+	withLogin := s.withLogin(a)
+	if !prevEnabled && withLogin.Enabled && withLogin.State == domain.AccountActive && !withLogin.Locked {
+		s.tokens.WarmAccountNotify(withLogin.ID, s.changed)
+	}
 	s.changed()
-	return s.withLogin(a), nil
+	return withLogin, nil
 }
 
 // Delete logs an account out of the wrapper and forgets what amdl keeps for

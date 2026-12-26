@@ -99,10 +99,20 @@ func (s *Server) getAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := newAlbumResponse(storefront, id, album)
+	// Preserve Apple's authoritative release track count without fabricating
+	// non-catalog placeholder tracks or guessing disc slots.
+	if album.TrackCount > resp.TrackCount {
+		resp.TrackCount = album.TrackCount
+	}
 	if resp.Resource = s.resourceMark(ctx, applemusic.TypeAlbum, id); resp.Resource != nil {
 		if states, err := s.store.AlbumTrackStates(ctx, id); err == nil {
 			for i := range resp.Tracks {
-				resp.Tracks[i].State = states[resp.Tracks[i].ID]
+				if st := states[resp.Tracks[i].ID]; st != "" {
+					if resp.Tracks[i].State == domain.AudioUnavailable && st != domain.AudioDone {
+						continue
+					}
+					resp.Tracks[i].State = st
+				}
 			}
 		}
 	}
@@ -192,7 +202,7 @@ func newAlbumResponse(storefront, id string, album applemusic.Collection) albumR
 	}
 	for _, song := range album.Tracks {
 		disc := max(1, song.DiscNumber)
-		resp.DiscCount = max(resp.DiscCount, disc)
+		resp.DiscCount = max(resp.DiscCount, disc, song.DiscCount)
 		urlType := applemusic.TypeSong
 		trackKind := ""
 		if song.IsMusicVideo() {
@@ -205,6 +215,10 @@ func newAlbumResponse(storefront, id string, album applemusic.Collection) albumR
 			ArtistCredits: song.ArtistCredits,
 			DurationMS:    song.DurationInMillis, ContentRating: song.ContentRating,
 			AppleDigitalMaster: song.AppleDigitalMaster, AudioTraits: song.AudioTraits, HasLyrics: song.HasLyrics,
+		}
+		if song.Unavailable {
+			track.URL = ""
+			track.State = domain.AudioUnavailable
 		}
 		resp.Tracks = append(resp.Tracks, track)
 	}

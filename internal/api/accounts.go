@@ -210,8 +210,34 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
+	if s.tokens != nil && req.Enabled != nil && *req.Enabled && a.Enabled && a.State == domain.AccountActive && !a.Locked {
+		waitDur := s.accountEnableWait
+		if waitDur <= 0 {
+			waitDur = accountEnableTokenWait
+		}
+		warmCtx, cancel := context.WithTimeout(r.Context(), waitDur)
+		token := s.tokens.AccountContext(warmCtx, s.currentConfig(), a.ID)
+		warmErr := warmCtx.Err()
+		cancel()
+		if warmErr == nil && token.Source != usertoken.SourceNone {
+			s.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
+			writeJSON(w, http.StatusOK, accountResponse{
+				Account:        a,
+				Default:        a.Position == 0 && a.Enabled,
+				MediaUserToken: s.describeToken(token),
+			})
+			return
+		}
+		// Slow cold warm: attach a completion notification so subscribers still
+		// learn when the detached native lookup succeeds (unless disabled first).
+		s.tokens.WarmAccountNotify(a.ID, func() {
+			s.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
+		})
+	}
 	writeJSON(w, http.StatusOK, s.accountResponse(a))
 }
+
+const accountEnableTokenWait = 3 * time.Second
 
 // deleteAccount answers DELETE /accounts/{account_id}: it logs the account
 // out of the wrapper and drops its library-sync anchor, Apple library cache

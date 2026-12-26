@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/domain"
+	"amdl/internal/jobs"
 	"amdl/internal/media"
 )
 
@@ -25,12 +28,36 @@ func (s *Server) queryQuality(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "url is required")
 		return
 	}
-	result, err := s.quality.QueryQuality(r.Context(), req)
-	if applemusic.IsNotFound(err) {
-		writeError(w, http.StatusNotFound, CodeCatalogNotFound, err.Error())
+	if _, isISRC, err := applemusic.ParseISRC(req.URL); isISRC {
+		if err != nil {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+			return
+		}
+	} else if _, err := applemusic.ParseWithAlbumTrackMode(req.URL, s.currentConfig().Catalog.AlbumTrackURLMode); err != nil {
+		if errors.Is(err, applemusic.ErrInvalidAlbumTrackURLMode) {
+			writeError(w, http.StatusBadGateway, CodeUpstreamError, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "not a supported Apple Music link: "+err.Error())
 		return
 	}
+	result, err := s.quality.QueryQuality(r.Context(), req)
 	if err != nil {
+		var reqErr *jobs.RequestError
+		if errors.As(err, &reqErr) {
+			switch reqErr.Code {
+			case "invalid_url", "invalid_storefront", "invalid_request":
+				writeError(w, http.StatusBadRequest, CodeInvalidRequest, reqErr.Message)
+				return
+			case domain.SubmitCodeCatalogNotFound:
+				writeError(w, http.StatusNotFound, CodeCatalogNotFound, reqErr.Message)
+				return
+			}
+		}
+		if applemusic.IsNotFound(err) {
+			writeError(w, http.StatusNotFound, CodeCatalogNotFound, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadGateway, CodeUpstreamError, err.Error())
 		return
 	}

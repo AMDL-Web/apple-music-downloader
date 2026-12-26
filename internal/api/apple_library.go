@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
@@ -219,12 +220,6 @@ func (s *Server) appleLibraryAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := newAlbumResponse(storefront, id, album)
-	for i := range resp.Tracks {
-		if i < len(album.Tracks) && album.Tracks[i].Unavailable {
-			resp.Tracks[i].URL = ""
-			resp.Tracks[i].State = domain.AudioUnavailable
-		}
-	}
 	if resp.Resource = s.resourceMark(ctx, applemusic.TypeAlbum, id); resp.Resource != nil {
 		if states, err := s.store.AlbumTrackStates(ctx, id); err == nil {
 			for i := range resp.Tracks {
@@ -282,20 +277,126 @@ func (s *Server) appleLibrarySync(w http.ResponseWriter, r *http.Request) {
 	}
 	status, err := s.appleLibrary.Trigger(r.Context(), req.Account, req.Mode)
 	if errors.Is(err, applelibrary.ErrRunning) {
-		writeErrorDetails(w, http.StatusConflict, CodeAppleLibrarySyncRunning, err.Error(),
-			map[string]string{"sync_id": s.appleLibrary.Running(r.Context(), req.Account)})
+		syncID := s.appleLibrary.Running(r.Context(), req.Account)
+		details := map[string]any{"sync_id": syncID}
+		if acctStatus, ok := s.findAppleLibraryAccountStatus(r.Context(), req.Account, syncID); ok {
+			details["status"] = acctStatus
+			if syncID != "" {
+				s.watchAppleLibrarySync(acctStatus.AccountID, syncID)
+			}
+		} else if syncID != "" {
+			s.watchAppleLibrarySync(req.Account, syncID)
+		}
+		writeErrorDetails(w, http.StatusConflict, CodeAppleLibrarySyncRunning, err.Error(), details)
 		return
 	}
 	if err != nil {
 		writeAppleLibraryError(w, err, "start apple library sync")
 		return
 	}
+	s.invalidate(domain.StateLibrarySync, domain.StateLibrary)
+	if status.Current != nil && status.Current.ID != "" {
+		s.watchAppleLibrarySync(status.AccountID, status.Current.ID)
+	}
 	writeJSON(w, http.StatusAccepted, status)
 }
 
 // appleLibraryStatus answers GET /apple-library/status.
 func (s *Server) appleLibraryStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.appleLibrary.Status(r.Context()))
+	st := s.appleLibrary.Status(r.Context())
+	for _, acct := range st.Accounts {
+		if acct.Current != nil && acct.Current.ID != "" {
+			s.watchAppleLibrarySync(acct.AccountID, acct.Current.ID)
+		}
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) findAppleLibraryAccountStatus(ctx context.Context, account, syncID string) (applelibrary.AccountStatus, bool) {
+	st := s.appleLibrary.Status(ctx)
+	if account != "" {
+		for _, a := range st.Accounts {
+			if a.AccountID == account {
+				return a, true
+			}
+		}
+	}
+	if syncID != "" {
+		for _, a := range st.Accounts {
+			if a.Current != nil && a.Current.ID == syncID {
+				return a, true
+			}
+		}
+	}
+	for _, a := range st.Accounts {
+		if a.Current != nil {
+			return a, true
+		}
+	}
+	return applelibrary.AccountStatus{}, false
+}
+
+const appleLibrarySyncWatchInterval = 100 * time.Millisecond
+
+// watchAppleLibrarySync observes an active Apple Music library sync pass and
+// pushes SSE state invalidation beacons on phase/kind transitions and on
+// completion so desktop/console clients never stay blind during idle polling.
+func (s *Server) watchAppleLibrarySync(account, syncID string) {
+	if s == nil || s.appleLibrary == nil || s.hub == nil || s.streams == nil || syncID == "" {
+		return
+	}
+	key := account
+	s.appleSyncWatchMu.Lock()
+	if s.appleSyncWatchClosed || s.streams.Err() != nil {
+		s.appleSyncWatchMu.Unlock()
+		return
+	}
+	if s.appleSyncWatchers == nil {
+		s.appleSyncWatchers = make(map[string]string)
+	}
+	if s.appleSyncWatchers[key] == syncID {
+		s.appleSyncWatchMu.Unlock()
+		return
+	}
+	s.appleSyncWatchers[key] = syncID
+	s.appleSyncWatchWG.Add(1)
+	s.appleSyncWatchMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.appleSyncWatchMu.Lock()
+			if s.appleSyncWatchers[key] == syncID {
+				delete(s.appleSyncWatchers, key)
+			}
+			s.appleSyncWatchMu.Unlock()
+			s.appleSyncWatchWG.Done()
+		}()
+
+		tick := time.NewTicker(appleLibrarySyncWatchInterval)
+		defer tick.Stop()
+		var lastSig string
+		for {
+			select {
+			case <-s.streams.Done():
+				return
+			case <-tick.C:
+			}
+			if s.streams.Err() != nil {
+				return
+			}
+			if s.appleLibrary.Running(s.streams, account) != syncID {
+				s.invalidate(domain.StateLibrarySync, domain.StateLibrary)
+				return
+			}
+			if acct, ok := s.findAppleLibraryAccountStatus(s.streams, account, syncID); ok && acct.Current != nil {
+				sig := acct.State + "|" + acct.Current.Phase + "|" + acct.Current.Kind
+				if lastSig != "" && sig != lastSig {
+					s.invalidate(domain.StateLibrarySync, domain.StateLibrary)
+				}
+				lastSig = sig
+			}
+		}
+	}()
 }
 
 type appleLibraryDownloadRequest struct {

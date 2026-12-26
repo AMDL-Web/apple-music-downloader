@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -145,15 +146,15 @@ type FileOutcome struct {
 // updates the record's rollup, in one transaction.
 func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOutcome) error {
 	stored := s.storedPath(out.Path)
-	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+	rev, err := withTx(ctx, s.db, func(tx *sql.Tx) (uint64, error) {
 		if stored != "" {
 			if err := checkPathFree(ctx, tx, key, stored); err != nil {
-				return struct{}{}, err
+				return 0, err
 			}
 		}
 		change, err := captureSong(ctx, tx, key)
 		if err != nil {
-			return struct{}{}, err
+			return 0, err
 		}
 		stamp := formatTime(out.Now)
 		storedFold := pathformat.FoldPath(stored)
@@ -165,17 +166,23 @@ func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOu
 			append([]any{stored, stored, stored, storedFold, out.Codec, out.QualityLabel, out.BitDepth, out.SampleRate, out.Bitrate, out.FileSize, out.ALACDamage.MarshalColumn(), out.CodecFallback.MarshalColumn(), string(out.LyricsState),
 				out.RunID, stamp, stamp}, fileKeyArgs(key)...)...)
 		if err := requireFileRow(res, err); err != nil {
-			return struct{}{}, err
+			return 0, err
 		}
 		if out.RunID != "" && out.QualityLabel != "" {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE run_items SET quality_label = ? WHERE job_id = ? AND adam_id = ? AND slot = ?`,
 				out.QualityLabel, out.RunID, key.SongID, itemSlot(key.Slot)); err != nil {
-				return struct{}{}, err
+				return 0, err
 			}
 		}
-		return struct{}{}, change.apply(ctx, tx, out.Now)
+		if err := change.apply(ctx, tx, out.Now); err != nil {
+			return 0, err
+		}
+		return bumpFilesRevTx(ctx, tx, metaFilesExtRevKey, out.Now)
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesExtRev, rev)
+	}
 	return err
 }
 
@@ -334,7 +341,8 @@ func (s *Store) MarkFilesMissing(ctx context.Context, files []DoneFile, now time
 	if len(files) == 0 {
 		return nil, nil
 	}
-	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
+	var rev uint64
+	changed, err := withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
 		stmt, err := tx.PrepareContext(ctx, `UPDATE files SET audio_state = 'missing', checked_at = ?, updated_at = ? WHERE `+doneFileWhere)
 		if err != nil {
 			return nil, err
@@ -373,8 +381,17 @@ func (s *Store) MarkFilesMissing(ctx context.Context, files []DoneFile, now time
 				return nil, err
 			}
 		}
+		if len(changed) > 0 {
+			if rev, err = bumpFilesRevTx(ctx, tx, metaFilesExtRevKey, now); err != nil {
+				return nil, err
+			}
+		}
 		return changed, nil
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesExtRev, rev)
+	}
+	return changed, err
 }
 
 func (s *Store) setFileState(ctx context.Context, key domain.FileKey, set string, args []any, now time.Time) error {
@@ -570,7 +587,44 @@ type FileReset struct {
 	States  []domain.AudioState
 	// QualityPriority, when set, becomes the main slots' codec order.
 	QualityPriority []string
-	Now             time.Time
+	// SkipConflictingSecondary, when true on a joint reset (Slot == "" and
+	// QualityPriority empty), leaves secondary quality slots that collide with
+	// their track's active or resetting main slot untouched instead of aborting
+	// the entire reset with ErrQualityPresent. Non-conflicting slots (including
+	// the main slot and other secondary codecs) are still reset atomically.
+	SkipConflictingSecondary bool
+	Now                      time.Time
+}
+
+func matchesAudioStates(state domain.AudioState, filter []domain.AudioState) bool {
+	return len(filter) == 0 || slices.Contains(filter, state)
+}
+
+func firstQualityPriority(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var prio []string
+	if json.Unmarshal([]byte(raw), &prio) == nil && len(prio) > 0 {
+		return prio[0]
+	}
+	return ""
+}
+
+func qualityPriorityContains(raw, codec string) bool {
+	if raw == "" || codec == "" {
+		return false
+	}
+	var prio []string
+	if json.Unmarshal([]byte(raw), &prio) != nil {
+		return false
+	}
+	for _, p := range prio {
+		if codecOverlapsSlot(p, codec, codec) {
+			return true
+		}
+	}
+	return false
 }
 
 // ResetFiles sets the selected slots pending with no failures, keeping their
@@ -581,10 +635,129 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 	if _, err := recordTable(r.Kind); err != nil {
 		return 0, err
 	}
-	return withTx(ctx, s.db, func(tx *sql.Tx) (int64, error) {
+	var rev uint64
+	n, err := withTx(ctx, s.db, func(tx *sql.Tx) (int64, error) {
 		if err := refuseActiveRun(ctx, tx, r.Kind, r.ID); err != nil {
 			return 0, err
 		}
+
+		// Inspect every slot of every targeted track atomically so no reset
+		// (main-only, secondary-only, or joint all-slot) can leave both the
+		// main slot and a secondary quality slot active for the same codec.
+		type slotSnapshot struct {
+			slot      string
+			state     domain.AudioState
+			codec     string
+			prioRaw   string
+			willReset bool
+		}
+		type songSlot struct {
+			songID string
+			slot   string
+		}
+		scanWhere := `owner_kind = ? AND owner_id = ?`
+		scanArgs := []any{string(r.Kind), r.ID}
+		if len(r.SongIDs) > 0 {
+			scanWhere += ` AND song_id IN (` + placeholders(len(r.SongIDs)) + `)`
+			for _, id := range r.SongIDs {
+				scanArgs = append(scanArgs, id)
+			}
+		}
+		rows, err := tx.QueryContext(ctx,
+			`SELECT song_id, slot, audio_state, codec, COALESCE(quality_priority, '')
+			 FROM files
+			 WHERE `+scanWhere+`
+			 ORDER BY song_id, slot`,
+			scanArgs...)
+		if err != nil {
+			return 0, err
+		}
+		var songOrder []string
+		bySong := make(map[string][]slotSnapshot)
+		for rows.Next() {
+			var songID, slot, stateStr, codec, prioRaw string
+			if err := rows.Scan(&songID, &slot, &stateStr, &codec, &prioRaw); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			if _, seen := bySong[songID]; !seen {
+				songOrder = append(songOrder, songID)
+			}
+			st := domain.AudioState(stateStr)
+			willReset := (r.Slot == "" || r.Slot == slot) && matchesAudioStates(st, r.States)
+			bySong[songID] = append(bySong[songID], slotSnapshot{
+				slot:      slot,
+				state:     st,
+				codec:     codec,
+				prioRaw:   prioRaw,
+				willReset: willReset,
+			})
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		rows.Close()
+
+		skipSecondary := make(map[songSlot]bool)
+		allowSkip := r.SkipConflictingSecondary && r.Slot == "" && len(r.QualityPriority) == 0
+		for _, songID := range songOrder {
+			slots := bySong[songID]
+			var mainSlotSnap *slotSnapshot
+			for i := range slots {
+				if slots[i].slot == domain.SlotMain {
+					mainSlotSnap = &slots[i]
+					break
+				}
+			}
+			if mainSlotSnap == nil {
+				continue
+			}
+			mActiveAfter := mainSlotSnap.willReset || mainSlotSnap.state != domain.AudioUnavailable
+			if !mActiveAfter {
+				continue
+			}
+			var mainTarget string
+			switch {
+			case mainSlotSnap.willReset && len(r.QualityPriority) > 0:
+				mainTarget = r.QualityPriority[0]
+			case mainSlotSnap.codec != "" && mainSlotSnap.state != domain.AudioUnavailable &&
+				(mainSlotSnap.state == domain.AudioDone || mainSlotSnap.state == domain.AudioMissing || qualityPriorityContains(mainSlotSnap.prioRaw, mainSlotSnap.codec)):
+				// When main already landed a codec (done, missing on disk after
+				// finishing, or retrying a previously landed fallback codec still
+				// permitted by its priority list) and no new QualityPriority is
+				// requested, main's occupied codec is its actual landed audio_codec
+				// (e.g. alac after fallback from [ec3, alac]), not the unattained
+				// head of its priority list.
+				mainTarget = mainSlotSnap.codec
+			default:
+				mainTarget = firstQualityPriority(mainSlotSnap.prioRaw)
+				if mainTarget == "" {
+					mainTarget = mainSlotSnap.codec
+				}
+			}
+			if mainTarget == "" {
+				continue
+			}
+			for _, sec := range slots {
+				if sec.slot == domain.SlotMain {
+					continue
+				}
+				secActiveAfter := sec.willReset || sec.state != domain.AudioUnavailable
+				if !secActiveAfter {
+					continue
+				}
+				if !codecOverlapsSlot(mainTarget, sec.slot, sec.codec) {
+					continue
+				}
+				if allowSkip && sec.willReset {
+					skipSecondary[songSlot{songID: songID, slot: sec.slot}] = true
+					continue
+				}
+				return 0, fmt.Errorf("%w: track %s main slot (%q) conflicts with secondary quality slot %q", ErrQualityPresent, songID, mainTarget, sec.slot)
+			}
+		}
+
 		set := `audio_state = 'pending', failures = 0, next_attempt_at = NULL, last_error = '', updated_at = ?`
 		args := []any{formatTime(r.Now)}
 		if len(r.QualityPriority) > 0 {
@@ -595,35 +768,62 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			set += `, quality_priority = CASE WHEN slot = 'main' THEN ? ELSE quality_priority END`
 			args = append(args, string(raw))
 		}
-		where := `owner_kind = ? AND owner_id = ?`
-		args = append(args, string(r.Kind), r.ID)
-		if len(r.SongIDs) > 0 {
-			where += ` AND song_id IN (` + placeholders(len(r.SongIDs)) + `)`
-			for _, id := range r.SongIDs {
-				args = append(args, id)
-			}
-		}
-		if r.Slot != "" {
-			where += ` AND slot = ?`
-			args = append(args, r.Slot)
-		}
-		if len(r.States) > 0 {
-			where += ` AND audio_state IN (` + placeholders(len(r.States)) + `)`
-			for _, state := range r.States {
-				args = append(args, string(state))
-			}
-		}
 		change, err := captureRollup(ctx, tx, r.Kind, r.ID, r.SongIDs)
 		if err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE files SET `+set+` WHERE `+where, args...)
-		if err != nil {
-			return 0, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return 0, err
+		var n int64
+		if len(skipSecondary) == 0 {
+			where := `owner_kind = ? AND owner_id = ?`
+			args = append(args, string(r.Kind), r.ID)
+			if len(r.SongIDs) > 0 {
+				where += ` AND song_id IN (` + placeholders(len(r.SongIDs)) + `)`
+				for _, id := range r.SongIDs {
+					args = append(args, id)
+				}
+			}
+			if r.Slot != "" {
+				where += ` AND slot = ?`
+				args = append(args, r.Slot)
+			}
+			if len(r.States) > 0 {
+				where += ` AND audio_state IN (` + placeholders(len(r.States)) + `)`
+				for _, state := range r.States {
+					args = append(args, string(state))
+				}
+			}
+			res, err := tx.ExecContext(ctx, `UPDATE files SET `+set+` WHERE `+where, args...)
+			if err != nil {
+				return 0, err
+			}
+			n, err = res.RowsAffected()
+			if err != nil {
+				return 0, err
+			}
+		} else {
+			stmt, err := tx.PrepareContext(ctx,
+				`UPDATE files SET `+set+` WHERE owner_kind = ? AND owner_id = ? AND song_id = ? AND slot = ?`)
+			if err != nil {
+				return 0, err
+			}
+			defer stmt.Close()
+			for _, songID := range songOrder {
+				for _, sl := range bySong[songID] {
+					if !sl.willReset || skipSecondary[songSlot{songID: songID, slot: sl.slot}] {
+						continue
+					}
+					rowArgs := append(append([]any(nil), args...), string(r.Kind), r.ID, songID, sl.slot)
+					res, err := stmt.ExecContext(ctx, rowArgs...)
+					if err != nil {
+						return 0, err
+					}
+					affected, err := res.RowsAffected()
+					if err != nil {
+						return 0, err
+					}
+					n += affected
+				}
+			}
 		}
 		if n == 0 {
 			table, _ := recordTable(r.Kind)
@@ -636,8 +836,18 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			}
 			return 0, nil
 		}
-		return n, change.apply(ctx, tx, r.Now)
+		if err := change.apply(ctx, tx, r.Now); err != nil {
+			return 0, err
+		}
+		if rev, err = bumpFilesRevTx(ctx, tx, metaFilesExtRevKey, r.Now); err != nil {
+			return 0, err
+		}
+		return n, nil
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesExtRev, rev)
+	}
+	return n, err
 }
 
 // RecoverRunningFiles sets every running slot back to pending, without
@@ -652,25 +862,66 @@ func (s *Store) RecoverRunningFiles(ctx context.Context, now time.Time) (int, er
 	return int(n), err
 }
 
-// UpdateFileSize updates the recorded byte size of a done file slot after an
-// in-place container migration (such as faststart M4A remuxing) without
-// altering its completion state or download history. Stale snapshots are ignored.
+// UpdateFileSize updates the recorded byte size of a done file slot (and its
+// linked run_item row when last_run_id is set) after an in-place container
+// migration (such as faststart M4A remuxing) without altering its completion
+// state or download history. Stale snapshots are ignored.
 func (s *Store) UpdateFileSize(ctx context.Context, file DoneFile, size int64, now time.Time) error {
-	args := append([]any{size, formatTime(now)}, file.matchArgs()...)
-	_, err := s.db.ExecContext(ctx, `UPDATE files SET file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
+	var rev uint64
+	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		var lastRunID string
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+doneFileWhere, file.matchArgs()...).Scan(&lastRunID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return struct{}{}, nil
+		}
+		if err != nil {
+			return struct{}{}, err
+		}
+		stamp := formatTime(now)
+		args := append([]any{size, stamp}, file.matchArgs()...)
+		res, err := tx.ExecContext(ctx, `UPDATE files SET file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
+		if err != nil {
+			return struct{}{}, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return struct{}{}, err
+		}
+		if lastRunID != "" {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE run_items SET file_size = ?, updated_at = ? WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ?`,
+				size, stamp, lastRunID, string(file.Key.OwnerKind), file.Key.OwnerID, file.Key.SongID, itemSlot(file.Key.Slot)); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if rev, err = bumpFilesRevTx(ctx, tx, metaFilesUpgRevKey, now); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, nil
+	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesUpgRev, rev)
+	}
 	return err
 }
 
 // UpdateFileMigrated atomically updates path, codec, and file_size of a done
-// file slot after a lossless container conversion (such as ALAC .m4a -> FLAC
-// .flac). False with no error means the source changed: do not remove it.
+// file slot (and its linked run_item row when last_run_id is set) after a
+// lossless container conversion (such as ALAC .m4a -> FLAC .flac). False with
+// no error means the source changed: do not remove it.
 func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, codec string, size int64, now time.Time) (bool, error) {
 	stored := s.storedPath(newPath)
-	return withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
+	resolved := domain.ResolveStoredPath(s.DownloadsDir(), stored)
+	var rev uint64
+	updated, err := withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
 		// A stale conversion must not report a conflict with a new owner
 		// of its destination, either.
-		var current bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE `+doneFileWhere+`)`, file.matchArgs()...).Scan(&current); err != nil || !current {
+		var lastRunID string
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+doneFileWhere, file.matchArgs()...).Scan(&lastRunID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
 			return false, err
 		}
 		if stored == "" {
@@ -679,14 +930,32 @@ func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, 
 		if err := checkPathFree(ctx, tx, file.Key, stored); err != nil {
 			return false, err
 		}
-		args := append([]any{stored, pathformat.FoldPath(stored), codec, size, formatTime(now)}, file.matchArgs()...)
+		stamp := formatTime(now)
+		args := append([]any{stored, pathformat.FoldPath(stored), codec, size, stamp}, file.matchArgs()...)
 		res, err := tx.ExecContext(ctx, `UPDATE files SET path = ?, path_fold = ?, codec = ?, file_size = ?, updated_at = ? WHERE `+doneFileWhere, args...)
 		if err != nil {
 			return false, err
 		}
 		n, err := res.RowsAffected()
-		return n != 0, err
+		if err != nil || n == 0 {
+			return false, err
+		}
+		if lastRunID != "" {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE run_items SET codec = ?, file_size = ?, output_path = ?, updated_at = ? WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ?`,
+				codec, size, resolved, stamp, lastRunID, string(file.Key.OwnerKind), file.Key.OwnerID, file.Key.SongID, itemSlot(file.Key.Slot)); err != nil {
+				return false, err
+			}
+		}
+		if rev, err = bumpFilesRevTx(ctx, tx, metaFilesUpgRevKey, now); err != nil {
+			return false, err
+		}
+		return true, nil
 	})
+	if err == nil && updated && rev > 0 {
+		storeMaxUint64(&s.filesUpgRev, rev)
+	}
+	return updated, err
 }
 
 // GetDoneFile returns the current done snapshot for key (with exact SQLite
@@ -728,7 +997,8 @@ func (s *Store) ClearFileALACDamage(ctx context.Context, file DoneFile, newSize 
 // in one transaction.
 func (s *Store) UpdateFileALACDamage(ctx context.Context, file DoneFile, next *domain.ALACDamage, newSize int64, now time.Time) (bool, error) {
 	encoded := next.MarshalColumn()
-	return withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
+	var rev uint64
+	updated, err := withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
 		var lastRunID string
 		err := tx.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+doneFileWhere, file.matchArgs()...).Scan(&lastRunID)
 		if err != nil {
@@ -761,8 +1031,15 @@ func (s *Store) UpdateFileALACDamage(ctx context.Context, file DoneFile, next *d
 		if err := change.apply(ctx, tx, now); err != nil {
 			return false, err
 		}
+		if rev, err = bumpFilesRevTx(ctx, tx, metaFilesUpgRevKey, now); err != nil {
+			return false, err
+		}
 		return true, nil
 	})
+	if err == nil && updated && rev > 0 {
+		storeMaxUint64(&s.filesUpgRev, rev)
+	}
+	return updated, err
 }
 
 // ALACRepairStageEvent carries details for non-matched remote ALAC repair
@@ -958,7 +1235,8 @@ func (s *Store) UpdateFileALACDamageByPath(ctx context.Context, absPath string, 
 	}
 	fold := pathformat.FoldPath(stored)
 	encoded := next.MarshalColumn()
-	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
+	var rev uint64
+	refs, err := withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
 		rows, err := tx.QueryContext(ctx,
 			`SELECT owner_kind, owner_id, song_id, slot, COALESCE(last_run_id, '') FROM files WHERE audio_state = 'done' AND path_fold = ? AND (alac_damage <> '' OR ? <> '')`,
 			fold, encoded)
@@ -1016,8 +1294,17 @@ func (s *Store) UpdateFileALACDamageByPath(ctx context.Context, absPath string, 
 				refs = append(refs, ref)
 			}
 		}
+		if len(refs) > 0 {
+			if rev, err = bumpFilesRevTx(ctx, tx, metaFilesUpgRevKey, now); err != nil {
+				return nil, err
+			}
+		}
 		return refs, nil
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesUpgRev, rev)
+	}
+	return refs, err
 }
 
 func codecSatisfiesSlot(existingCodec, requestedSlot string) bool {
@@ -1025,6 +1312,19 @@ func codecSatisfiesSlot(existingCodec, requestedSlot string) bool {
 		return true
 	}
 	return requestedSlot == "alac" && existingCodec == "flac"
+}
+
+func codecOverlapsSlot(codec, slot, slotCodec string) bool {
+	if codec == "" {
+		return false
+	}
+	if slot != "" && (codecSatisfiesSlot(codec, slot) || codecSatisfiesSlot(slot, codec)) {
+		return true
+	}
+	if slotCodec != "" && (codecSatisfiesSlot(codec, slotCodec) || codecSatisfiesSlot(slotCodec, codec)) {
+		return true
+	}
+	return false
 }
 
 func requireFileRow(res sql.Result, err error) error {

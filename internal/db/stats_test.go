@@ -135,7 +135,7 @@ func TestStatsWindowQueriesUseTypeCreatedIndex(t *testing.T) {
 	}{
 		"daily tracks": {statsDailyTracksSQL, []any{"item_completed", "2026", "2027", "completed"}},
 		"daily jobs":   {statsDailyJobsSQL, []any{"job_finished", "job_failed", "2026", "2027"}},
-		"hooks":        {statsHooksSQL, []any{"hook_succeeded", "hook_failed", "hook_failed", "hook_succeeded", "hook_failed", "2026", "2027"}},
+		"hooks":        {statsHooksSQL, []any{"hook_succeeded", "hook_failed", "hook_failed", "hook_failed", "hook_succeeded", "hook_failed", "2026", "2027"}},
 	} {
 		rows, err := store.db.Query(`EXPLAIN QUERY PLAN `+q.sql, q.args...)
 		if err != nil {
@@ -154,5 +154,41 @@ func TestStatsWindowQueriesUseTypeCreatedIndex(t *testing.T) {
 		if !strings.Contains(strings.Join(plan, "\n"), "idx_run_events_type_created") {
 			t.Errorf("%s: query plan %q does not use idx_run_events_type_created", name, plan)
 		}
+	}
+}
+
+func TestStatsPopulatesHookLastError(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	at := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if err := store.CreateJob(ctx, domain.Job{
+		ID: "job_h", Input: "album|us|1", Type: "album", Status: domain.JobCompleted,
+		CreatedAt: at("2026-10-27T00:00:00Z"), UpdatedAt: at("2026-10-27T00:00:00Z"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []domain.Event{
+		{JobID: "job_h", Type: domain.EventHookFailed, Phase: "notify", Message: "first timeout", CreatedAt: at("2026-10-27T08:00:00Z")},
+		{JobID: "job_h", Type: domain.EventHookFailed, Phase: "notify", Message: "unexpected status 502", CreatedAt: at("2026-10-28T07:00:00Z")},
+		{JobID: "job_h", Type: domain.EventHookFailed, Phase: "notify", Message: "unexpected status 500", CreatedAt: at("2026-10-28T07:00:00Z")},
+		{JobID: "job_h", Type: domain.EventHookSucceeded, Phase: "notify", Message: "ok", CreatedAt: at("2026-10-28T09:00:00Z")},
+	} {
+		if _, err := store.AddEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.Stats(ctx, at("2026-10-28T15:00:00Z"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Hooks) != 1 || got.Hooks[0].LastError != "unexpected status 500" {
+		t.Fatalf("Stats().Hooks = %+v, want LastError=%q", got.Hooks, "unexpected status 500")
 	}
 }

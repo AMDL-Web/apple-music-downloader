@@ -4,14 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/jobs"
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
@@ -328,4 +336,185 @@ func (p *finalAttemptKeyAndTransferProbe) prefetchKeys(ctx context.Context, _ st
 func (p *finalAttemptKeyAndTransferProbe) fetch(ctx context.Context, _ fetchRequest, _ transferProgress) (encryptedMedia, error) {
 	p.onFetch(ctx)
 	return encryptedMedia{}, errors.New("stop after probe")
+}
+
+type mkdirErrorBackend struct {
+	mediaBackend
+	fetchCalls   []string
+	decryptCalls int
+	mkdirErr     error
+}
+
+func (b *mkdirErrorBackend) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
+	b.fetchCalls = append(b.fetchCalls, req.codec)
+	return b.mediaBackend.fetch(ctx, req, progress)
+}
+
+func (b *mkdirErrorBackend) decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
+	b.decryptCalls++
+	return b.mediaBackend.decrypt(ctx, req, hooks)
+}
+
+func (b *mkdirErrorBackend) mkdirAll(string) error {
+	return b.mkdirErr
+}
+
+func TestLocalStorageFatalErrorStopsRetriesAndCodecFallback(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		// Local filesystem errors: fatal and non-retryable across media & jobs.
+		{"fs os.ErrPermission", fmt.Errorf("create output directory: %w", &fs.PathError{Op: "mkdir", Path: "/ro/album", Err: os.ErrPermission}), true},
+		{"fs EACCES", fmt.Errorf("create output directory: %w", &fs.PathError{Op: "mkdir", Path: "/ro/album", Err: syscall.EACCES}), true},
+		{"fs ENOTDIR", fmt.Errorf("create output directory: %w", &fs.PathError{Op: "mkdir", Path: "/file/album", Err: syscall.ENOTDIR}), true},
+		{"fs ENOSPC", fmt.Errorf("write output: %w", &fs.PathError{Op: "write", Path: "/full/track.m4a", Err: syscall.ENOSPC}), true},
+		{"fs ENAMETOOLONG", fmt.Errorf("create output directory: %w", &fs.PathError{Op: "mkdir", Path: "/long", Err: syscall.ENAMETOOLONG}), true},
+		{"fs LinkError EACCES", &os.LinkError{Op: "rename", Old: "/a", New: "/b", Err: syscall.EACCES}, true},
+		// Network socket EACCES (e.g. firewall/SELinux blocking TCP connect): MUST remain retryable.
+		{"tcp connect EACCES", &net.OpError{Op: "dial", Net: "tcp", Err: &os.SyscallError{Syscall: "connect", Err: syscall.EACCES}}, false},
+		// Bare non-FS errno: MUST NOT be misclassified as local storage failure.
+		{"bare EACCES", fmt.Errorf("upstream rejected: %w", syscall.EACCES), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isLocalStorageFatalError(tc.err); got != tc.want {
+				t.Fatalf("isLocalStorageFatalError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+			if got := isNonRetryableError(tc.err); got != tc.want {
+				t.Fatalf("isNonRetryableError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+			wrapped := wrapLocalStorageError(tc.err)
+			if got := jobs.IsNonRetryable(wrapped); got != tc.want {
+				t.Fatalf("jobs.IsNonRetryable(wrapLocalStorageError(%v)) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("mkdir EACCES aborts on first codec without retries or codec fallback", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			cfg := simulateConfig(t)
+			cfg.Download.MaxAttempts = 3
+			cfg.Download.EmbedCover = false
+			d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+			rep := newStoreReporter()
+			run := newOutputRun(d, rep, false)
+			run.song = applemusic.Song{ID: "s-ro", Name: "Song", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1}
+			backend := &mkdirErrorBackend{
+				mediaBackend: run.media,
+				mkdirErr:     &fs.PathError{Op: "mkdir", Path: "/ro/Artist/Album", Err: syscall.EACCES},
+			}
+			run.media = backend
+
+			err := run.finish(t.Context(), run.runCodecs(t.Context(), []string{"aac", "he", "aac-classic"}, run.stageSetter(t.Context())))
+			if !errors.Is(err, syscall.EACCES) {
+				t.Fatalf("err = %v, want syscall.EACCES", err)
+			}
+			if !jobs.IsNonRetryable(err) {
+				t.Fatalf("err = %v, want jobs.IsNonRetryable == true so SlotFailed stops cross-run retries", err)
+			}
+			if !slices.Equal(backend.fetchCalls, []string{"aac"}) {
+				t.Fatalf("fetch calls = %v, want single [aac] without codec fallback", backend.fetchCalls)
+			}
+			if backend.decryptCalls != 1 {
+				t.Fatalf("decrypt calls = %d, want 1 (no decrypt retry storm)", backend.decryptCalls)
+			}
+			if run.item.Codec != "aac" {
+				t.Fatalf("item.Codec = %q, want aac (must not be overwritten by fallback codec)", run.item.Codec)
+			}
+			for _, ev := range rep.events {
+				if ev.Type == domain.EventCodecFallback {
+					t.Fatalf("unexpected EventCodecFallback emitted on local permission error: %+v", ev)
+				}
+			}
+		})
+	})
+
+	t.Run("preflight check rejects unwritable or non-dir output before streaming", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		blocker := filepath.Join(base, "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("file"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkOutputDir(filepath.Join(blocker, "Artist", "Album")); err == nil || !isLocalStorageFatalError(err) {
+			t.Fatalf("checkOutputDir(nested under regular file) = %v, want local storage fatal error", err)
+		}
+		// Verify pipeline stops before fetching any stream when outputDirChecker rejects.
+		cfg := simulateConfig(t)
+		cfg.Download.DownloadsDir = blocker
+		cfg.Download.MaxAttempts = 3
+		cfg.Download.EmbedCover = false
+		d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+		rep := newStoreReporter()
+		run := newOutputRun(d, rep, false)
+		run.song = applemusic.Song{ID: "s-pre", Name: "Song", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1}
+		backend := &preflightCheckBackend{mediaBackend: run.media}
+		run.media = backend
+		err := run.finish(t.Context(), run.runCodecs(t.Context(), []string{"aac", "he"}, run.stageSetter(t.Context())))
+		if err == nil || !isLocalStorageFatalError(err) {
+			t.Fatalf("preflight run err = %v, want local storage fatal error", err)
+		}
+		if len(backend.fetchCalls) != 0 {
+			t.Fatalf("preflight failed but fetch was still called: %v", backend.fetchCalls)
+		}
+		if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+			roDir := filepath.Join(base, "ro")
+			if err := os.MkdirAll(roDir, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+			if err := checkOutputDir(filepath.Join(roDir, "Artist", "Album")); err == nil || !isLocalStorageFatalError(err) {
+				t.Fatalf("checkOutputDir(nested under read-only dir) = %v, want local storage fatal error", err)
+			}
+		}
+	})
+}
+
+type preflightCheckBackend struct {
+	mediaBackend
+	fetchCalls []string
+}
+
+func (b *preflightCheckBackend) checkOutputDir(dir string) error {
+	return checkOutputDir(dir)
+}
+
+func (b *preflightCheckBackend) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
+	b.fetchCalls = append(b.fetchCalls, req.codec)
+	return b.mediaBackend.fetch(ctx, req, progress)
+}
+
+// R4 regression: main-slot codec fallback must exclude qualities already held
+// by secondary slots on the same track so fallback never creates duplicate slots.
+func TestSlotCodecsExcludesSecondarySlotCodecsFromFallback(t *testing.T) {
+	t.Parallel()
+	cfg := simulateConfig(t)
+	cfg.Download.CodecAlternative = true
+	cfg.Download.QualityPriority = []string{"alac", "aac", "he"}
+	d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+	run := newOutputRun(d, newStoreReporter(), false)
+
+	// Main slot wants [alac, aac, he] while secondary slot already holds "aac".
+	run.slot = &jobs.PlannedSlot{
+		FileKey:         domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: domain.SlotMain},
+		QualityPriority: []string{"alac", "aac", "he"},
+		ExcludedCodecs:  []string{"aac"},
+	}
+	got, err := run.slotCodecs()
+	if err != nil {
+		t.Fatalf("slotCodecs: %v", err)
+	}
+	if !slices.Equal(got, []string{"alac", "he"}) {
+		t.Fatalf("slotCodecs with secondary aac = %v, want [alac he]", got)
+	}
+
+	// Secondary slot migrated to flac must also exclude alac on main.
+	run.slot.ExcludedCodecs = []string{"flac", "aac", "he"}
+	if _, err := run.slotCodecs(); !errors.Is(err, db.ErrQualityPresent) || !jobs.IsNonRetryable(err) {
+		t.Fatalf("slotCodecs when all candidates collide = %v, want non-retryable ErrQualityPresent", err)
+	}
 }

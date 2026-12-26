@@ -15,6 +15,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/hooks"
 	"amdl/internal/logging"
 	"amdl/internal/media"
 )
@@ -399,12 +400,28 @@ func (s *Server) collectRecentFailures(ctx context.Context, homeDir string) []ex
 		}
 		if evs, err := s.store.ListEventsAfterLimit(ctx, j.ID, 0, exportMaxEventsPerJob); err == nil {
 			for _, ev := range evs {
+				phase := logging.SanitizeExportText(ev.Phase, homeDir)
+				msg := logging.SanitizeExportText(ev.Message, homeDir)
+				if ev.Type == domain.EventHookStarted ||
+					ev.Type == domain.EventHookSucceeded ||
+					ev.Type == domain.EventHookFailed ||
+					ev.Type == domain.EventHookNotice ||
+					ev.Type == domain.EventHookFileUpdated ||
+					strings.HasPrefix(string(ev.Type), "hook_") {
+					// Never export raw hook names containing filesystem paths,
+					// command flags, or embedded credentials.
+					phase = hooks.SanitizeHookName(ev.Phase)
+				}
+				if ev.Type == domain.EventHookFailed {
+					// Never export raw exec stderr or arbitrary webhook error text.
+					msg = hooks.ClassifyFailure(ev.Message).FormatDiagnostic()
+				}
 				fj.RecentEvents = append(fj.RecentEvents, exportedFailureEvent{
 					ID:        ev.ID,
 					ItemID:    ev.ItemID,
 					Type:      ev.Type,
-					Phase:     ev.Phase,
-					Message:   logging.SanitizeExportText(ev.Message, homeDir),
+					Phase:     phase,
+					Message:   msg,
 					CreatedAt: ev.CreatedAt,
 				})
 			}
@@ -441,7 +458,7 @@ func (s *Server) buildDiagnosticSummary(ctx context.Context, sys systemInfo, ent
 		if st.Error != "" {
 			fmt.Fprintf(&b, "  - %s: %s (ERROR: %s)\n", st.Name, logging.AnonymizePath(st.Path, homeDir), logging.SanitizeExportText(st.Error, homeDir))
 		} else {
-			fmt.Fprintf(&b, "  - %s: %s (free=%d total=%d)\n", st.Name, logging.AnonymizePath(st.Path, homeDir), st.FreeBytes, st.TotalBytes)
+			fmt.Fprintf(&b, "  - %s: %s (free=%s total=%s)\n", st.Name, logging.AnonymizePath(st.Path, homeDir), formatOptionalUint64(st.FreeBytes), formatOptionalUint64(st.TotalBytes))
 		}
 	}
 	if s.accounts != nil {
@@ -469,12 +486,44 @@ func (s *Server) buildDiagnosticSummary(ctx context.Context, sys systemInfo, ent
 		}
 		fmt.Fprintf(&b, "  - [%s] %s (%s): %s\n", f.UpdatedAt.UTC().Format("2006-01-02 15:04:05Z"), f.Title, f.ID, f.Error)
 	}
+	if s.store != nil {
+		if st, err := s.store.Stats(ctx, s.clock(), 7); err == nil {
+			var failedHooks []db.HookStats
+			for _, h := range st.Hooks {
+				if h.Failed > 0 {
+					failedHooks = append(failedHooks, h)
+				}
+			}
+			if len(failedHooks) > 0 {
+				fmt.Fprintf(&b, "\nRecent Hook Failures (7d): %d\n", len(failedHooks))
+				for _, h := range failedHooks {
+					at := "unknown"
+					if h.LastFailedAt != nil {
+						at = h.LastFailedAt.UTC().Format("2006-01-02 15:04:05Z")
+					}
+					safeName := hooks.SanitizeHookName(h.Name)
+					if safeName == "" {
+						safeName = "hook"
+					}
+					summary := hooks.ClassifyFailure(h.LastError).FormatDiagnostic()
+					fmt.Fprintf(&b, "  - [%s] %s (failed=%d succeeded=%d): %s\n", at, safeName, h.Failed, h.Succeeded, summary)
+				}
+			}
+		}
+	}
 
 	fmt.Fprintf(&b, "\nLatest Warnings/Errors (%d):\n", len(recentErrs))
 	for i := len(recentErrs) - 1; i >= 0; i-- {
 		fmt.Fprintf(&b, "  %s\n", logging.FormatTextLine(recentErrs[i]))
 	}
 	return b.String()
+}
+
+func formatOptionalUint64(v *uint64) string {
+	if v == nil {
+		return "unknown"
+	}
+	return strconv.FormatUint(*v, 10)
 }
 
 // marshalSanitizedJSON marshals v to indented JSON and applies home-directory

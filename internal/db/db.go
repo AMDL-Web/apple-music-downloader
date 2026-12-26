@@ -33,6 +33,12 @@ type Store struct {
 	downloadsDir atomic.Pointer[string]
 	// downloadsDirFn, when set, is the live downloads dir (FollowDownloadsDir).
 	downloadsDirFn func() string
+	// filesExtRev and filesUpgRev are monotonic revision counters persisted in
+	// config_meta and mirrored atomically in memory so upgrade probe cache
+	// invalidation is O(1) without full-table scans and distinguishes external
+	// file mutations (downloads/resets/deletes/disk-checks) from upgrade runs.
+	filesExtRev atomic.Uint64
+	filesUpgRev atomic.Uint64
 }
 
 // Options configure OpenWith.
@@ -132,6 +138,9 @@ func (s *Store) initialize(path, backupPath string, opts Options) error {
 		}
 	}
 	if err := migrateWith(ctx, s.db, latestSchemaVersion(), migrationEnv{downloadsDir: opts.DownloadsDir, now: now()}); err != nil {
+		return err
+	}
+	if err := s.loadFilesVersions(ctx); err != nil {
 		return err
 	}
 	// Job rows written before overrides lost media_user_token may still hold

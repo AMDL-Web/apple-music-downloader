@@ -69,6 +69,7 @@ func newServer(t *testing.T, deps Deps) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(server.EndStreams)
 	return server
 }
 

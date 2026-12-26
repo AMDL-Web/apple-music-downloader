@@ -534,3 +534,109 @@ func TestALACToFLACToolProbeDamagedExistingFLACAndHookDBSync(t *testing.T) {
 		t.Fatalf("s1 after migration lost codec or alac_damage: %+v", s1File)
 	}
 }
+
+func TestALACToFLACPartialRunRecalculatesEstimatedBytes(t *testing.T) {
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found on PATH")
+	}
+
+	dir := t.TempDir()
+	musicDir := filepath.Join(dir, "music")
+	if err := os.MkdirAll(musicDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wavSmall := filepath.Join(dir, "small.wav")
+	wavLarge := filepath.Join(dir, "large.wav")
+	if err := writeTinyWAVForUpgradeTest(wavSmall, 44100, 2, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTinyWAVForUpgradeTest(wavLarge, 44100, 2, 44100); err != nil {
+		t.Fatal(err)
+	}
+	track1 := filepath.Join(musicDir, "01. Small.m4a")
+	track2 := filepath.Join(musicDir, "02. Large.m4a")
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavSmall, "-c:a", "alac", track1).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg track1: %v (%s)", err, string(out))
+	}
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-y", "-i", wavLarge, "-c:a", "alac", track2).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg track2: %v (%s)", err, string(out))
+	}
+	st1, err := os.Stat(track1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2, err := os.Stat(track2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store := dbtest.OpenWith(t, db.Options{DownloadsDir: musicDir})
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb1", SongIDs: []string{"s1", "s2"}, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		song string
+		path string
+		size int64
+	}{
+		{"s1", track1, st1.Size()},
+		{"s2", track2, st2.Size()},
+	} {
+		key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: tc.song, Slot: domain.SlotMain}
+		if err := store.MarkFileDone(ctx, key, db.FileOutcome{Path: tc.path, Codec: "alac", FileSize: tc.size, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	calls := 0
+	tool := &ALACToFLACTool{
+		Store:        store,
+		DownloadsDir: func() string { return musicDir },
+		Concurrency:  1,
+		FreeSpaceFn: func(string) (uint64, error) {
+			calls++
+			if calls == 2 {
+				return 0, nil // force disk-space stop after first track
+			}
+			return 1 << 40, nil
+		},
+	}
+	mgr := NewManager(store, nil, tool)
+	defer mgr.Close()
+
+	if _, err := mgr.StartScan(ToolIDALACToFLAC, Options{Scope: ScopeDB}); err != nil {
+		t.Fatal(err)
+	}
+	scanned := waitUntilIdleOrDone(t, mgr, ToolIDALACToFLAC)
+	if scanned.Probe == nil || scanned.Probe.Actionable != 2 || scanned.Probe.EstimatedBytes != st1.Size()+st2.Size() {
+		t.Fatalf("initial scan = %+v, want actionable=2 bytes=%d", scanned.Probe, st1.Size()+st2.Size())
+	}
+
+	// Partial run stops after migrating track1; remaining probe must carry exact track2 size.
+	if _, err := mgr.StartRun(ToolIDALACToFLAC, Options{Scope: ScopeDB}); err != nil {
+		t.Fatal(err)
+	}
+	partial := waitUntilIdleOrDone(t, mgr, ToolIDALACToFLAC)
+	if partial.LastRun == nil || partial.LastRun.Migrated != 1 {
+		t.Fatalf("partial last_run = %+v, want migrated=1", partial.LastRun)
+	}
+	if partial.Probe == nil || partial.Probe.Actionable != 1 || partial.Probe.Compliant != 1 || partial.Probe.EstimatedBytes != st2.Size() {
+		t.Fatalf("partial remaining probe = %+v, want actionable=1 compliant=1 estimated_bytes=%d", partial.Probe, st2.Size())
+	}
+
+	// Resuming migrates only track2 and zeros EstimatedBytes.
+	if _, err := mgr.StartRun(ToolIDALACToFLAC, Options{Scope: ScopeDB}); err != nil {
+		t.Fatal(err)
+	}
+	done := waitUntilIdleOrDone(t, mgr, ToolIDALACToFLAC)
+	if done.State != StateDone || done.LastRun == nil || done.LastRun.Migrated != 1 {
+		t.Fatalf("resume result = %+v, want done with migrated=1", done)
+	}
+	if done.Probe == nil || done.Probe.Actionable != 0 || done.Probe.Compliant != 2 || done.Probe.EstimatedBytes != 0 {
+		t.Fatalf("final probe = %+v, want actionable=0 compliant=2 estimated_bytes=0", done.Probe)
+	}
+}

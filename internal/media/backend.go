@@ -842,9 +842,17 @@ func (m realMedia) applyDeferredLocalConceal(ctx context.Context, staged stagedF
 	return dmg.Concealed, nil
 }
 
-func (m realMedia) mkdirAll(dir string) error { return os.MkdirAll(dir, 0o755) }
+func (m realMedia) mkdirAll(dir string) error { return wrapLocalStorageError(os.MkdirAll(dir, 0o755)) }
 
-func (m realMedia) writeFile(path string, data []byte) error { return writeFileAtomic(path, data) }
+type outputDirChecker interface {
+	checkOutputDir(dir string) error
+}
+
+func (m realMedia) checkOutputDir(dir string) error { return checkOutputDir(dir) }
+
+func (m realMedia) writeFile(path string, data []byte) error {
+	return wrapLocalStorageError(writeFileAtomic(path, data))
+}
 
 func (m realMedia) downloadMotionCover(ctx context.Context, masterURL, path, quality string) error {
 	return m.d.downloadMotionCoverFile(ctx, masterURL, path, quality)

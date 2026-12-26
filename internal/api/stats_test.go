@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -275,5 +276,64 @@ func TestStatsCacheRejectsStalePutAndMonotonicSyncRev(t *testing.T) {
 	got, ok := cache.get(7, now)
 	if !ok || got.Totals.TracksCompleted != 2 {
 		t.Fatalf("after lagging syncRev(1): ok=%v totals=%+v, want cached rev=2 entry", ok, got.Totals)
+	}
+}
+
+// Item 9 (R9 residual): GET /api/v1/stats exposes a redacted structured
+// failure_summary per failing hook (category, exit_code/status_code, failed,
+// last_failed_at) passing openapitest strictly and never leaking raw stderr.
+func TestStatsExposesRedactedHookFailureSummary(t *testing.T) {
+	t.Parallel()
+	server := newServer(t, Deps{})
+	now := time.Date(2026, 10, 28, 15, 0, 0, 0, time.UTC)
+	server.now = func() time.Time { return now }
+	ctx := context.Background()
+	job := domain.Job{ID: "job_hk_stats", Input: "album|us|1", Type: "album", CanonicalKey: "album:us:1", Status: domain.JobFailed, CreatedAt: now, UpdatedAt: now}
+	if err := server.store.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	t1 := now.Add(-20 * time.Minute)
+	t2 := now.Add(-10 * time.Minute)
+	for _, ev := range []domain.Event{
+		{JobID: job.ID, Type: domain.EventHookSucceeded, Phase: "ok-hook", CreatedAt: t1},
+		{JobID: job.ID, Type: domain.EventHookFailed, Phase: "webhook-err", Message: "unexpected status 502", CreatedAt: t1},
+		{JobID: job.ID, Type: domain.EventHookFailed, Phase: "exec-err", Message: "exit status 13: curl --api-key FAKE_STATS_SECRET", CreatedAt: t2},
+	} {
+		if _, err := server.store.AddEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/stats?days=7", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /stats = %d %s", rec.Code, rec.Body.String())
+	}
+	rawBody := rec.Body.String()
+	for _, secret := range []string{"FAKE_STATS_SECRET", "--api-key", "curl"} {
+		if strings.Contains(rawBody, secret) {
+			t.Fatalf("GET /stats leaked raw exec stderr token %q:\n%s", secret, rawBody)
+		}
+	}
+	var doc struct {
+		Hooks []statsHook `json:"hooks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]statsHook{}
+	for _, h := range doc.Hooks {
+		byName[h.Name] = h
+	}
+	if h := byName["ok-hook"]; h.FailureSummary != nil {
+		t.Fatalf("ok-hook with 0 failures should omit failure_summary, got %+v", h.FailureSummary)
+	}
+	if h := byName["webhook-err"]; h.FailureSummary == nil || h.FailureSummary.Category != "http_status" ||
+		h.FailureSummary.StatusCode == nil || *h.FailureSummary.StatusCode != 502 || h.FailureSummary.Failed != 1 {
+		t.Fatalf("webhook-err failure_summary = %+v, want http_status/502", h.FailureSummary)
+	}
+	if h := byName["exec-err"]; h.FailureSummary == nil || h.FailureSummary.Category != "exit_error" ||
+		h.FailureSummary.ExitCode == nil || *h.FailureSummary.ExitCode != 13 || h.FailureSummary.Failed != 1 ||
+		h.FailureSummary.LastFailedAt == nil || !h.FailureSummary.LastFailedAt.Equal(t2) {
+		t.Fatalf("exec-err failure_summary = %+v, want exit_error/13 at %v", h.FailureSummary, t2)
 	}
 }

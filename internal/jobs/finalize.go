@@ -348,7 +348,17 @@ func (m *Manager) run(ctx context.Context, cancel context.CancelCauseFunc, job d
 			job.Status = domain.JobFailed
 			job.Error = errRunNotPlanned.Error()
 		default:
-			job.Status = domain.JobCompleted
+			allUnavail, unavailErr := m.checkAllItemsUnavailable(context.Background(), job)
+			switch {
+			case unavailErr != nil:
+				job.Status = domain.JobFailed
+				job.Error = fmt.Sprintf("read final item states: %v", unavailErr)
+			case allUnavail:
+				job.Status = domain.JobFailed
+				job.Error = "no tracks available for download"
+			default:
+				job.Status = domain.JobCompleted
+			}
 		}
 		finish(domain.EventJobFinished, string(job.Status))
 	}
@@ -470,7 +480,39 @@ func (m *Manager) persistTerminal(ctx context.Context, job domain.Job, eventType
 		return job, err
 	}
 	m.hub.Publish(stored)
+	if job.CompletedItems > 0 && m.hub != nil {
+		m.hub.Invalidate(domain.StateUpgrades)
+	}
 	return job, nil
+}
+
+// allItemsUnavailable reports whether a run landed zero tracks on disk
+// (completed_items == 0, no already-on-disk skipped_existing tracks) and ended
+// with only unavailable items, so it must not be marked JobCompleted.
+// checkAllItemsUnavailable reports whether a zero-completed run ended with
+// every item unavailable (and zero skipped_existing/already-on-disk items).
+// Store errors are propagated instead of being swallowed into JobCompleted.
+func (m *Manager) checkAllItemsUnavailable(ctx context.Context, job domain.Job) (bool, error) {
+	if job.CompletedItems != 0 || job.SkippedItems == 0 || job.FailedItems != 0 || job.CancelledItems != 0 {
+		return false, nil
+	}
+	items, err := m.store.ListItems(ctx, job.ID)
+	if err != nil {
+		return false, err
+	}
+	if len(items) == 0 {
+		return false, nil
+	}
+	unavailable := 0
+	for _, it := range items {
+		switch it.Status {
+		case domain.ItemUnavailable:
+			unavailable++
+		case domain.ItemCompleted, domain.ItemSkipped:
+			return false, nil
+		}
+	}
+	return unavailable > 0, nil
 }
 
 // dispatchHooks fires any post-download hooks subscribed to job's terminal

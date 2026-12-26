@@ -640,3 +640,48 @@ func TestPerEntryTimeoutIsApplied(t *testing.T) {
 		t.Fatalf("attempt deadline remaining = %s, want ~45s", gotDeadline)
 	}
 }
+
+type captureSlogHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *captureSlogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *captureSlogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r.Clone())
+	h.mu.Unlock()
+	return nil
+}
+func (h *captureSlogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *captureSlogHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestDispatcherLogsTerminalFailureAtErrorLevel(t *testing.T) {
+	t.Parallel()
+	cap := &captureSlogHandler{}
+	logger := slog.New(cap)
+	d := NewDispatcher(Config{Enabled: true, Entries: []Entry{
+		{Name: "failing-hook", Type: "webhook", Events: []string{"job_finished"}, URL: "https://example.invalid/hook", MaxAttempts: 1},
+	}}, nil, logger)
+	d.runner = runnerFunc(func(context.Context, Entry, Payload) error {
+		return errors.New("unexpected status 500")
+	})
+
+	d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "album"}, nil)
+	if err := d.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	cap.mu.Lock()
+	defer cap.mu.Unlock()
+	foundErr := false
+	for _, r := range cap.records {
+		if r.Level == slog.LevelError && strings.Contains(r.Message, "hook execution failed") {
+			foundErr = true
+			break
+		}
+	}
+	if !foundErr {
+		t.Fatalf("expected terminal hook failure logged at ERROR level; got %d records", len(cap.records))
+	}
+}

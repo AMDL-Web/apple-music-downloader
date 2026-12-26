@@ -11,6 +11,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/hookpreset"
 	"amdl/internal/hooks"
+	"amdl/internal/logging"
 )
 
 // HooksService manages the hooks master switch, SQLite webhook entries, and
@@ -189,7 +190,9 @@ func (s *Server) testHook(w http.ResponseWriter, r *http.Request) {
 	err := ed.Test(r.Context(), name)
 	var fileErr *hooks.FileError
 	switch {
-	case errors.Is(err, hooks.ErrNotFound), errors.Is(err, hooks.ErrReadOnly), errors.As(err, &fileErr):
+	case errors.Is(err, hooks.ErrReadOnly):
+		s.writeExecTestRefused(w, ed, name)
+	case errors.Is(err, hooks.ErrNotFound), errors.As(err, &fileErr):
 		writeHookError(w, name, err)
 	case err != nil:
 		writeJSON(w, http.StatusOK, map[string]any{"succeeded": false, "error": err.Error()})
@@ -248,7 +251,9 @@ func (s *Server) replayHook(w http.ResponseWriter, r *http.Request) {
 	err = ed.Replay(r.Context(), name, payload)
 	var fileErr *hooks.FileError
 	switch {
-	case errors.Is(err, hooks.ErrNotFound), errors.Is(err, hooks.ErrReadOnly), errors.As(err, &fileErr):
+	case errors.Is(err, hooks.ErrReadOnly):
+		s.writeExecTestRefused(w, ed, name)
+	case errors.Is(err, hooks.ErrNotFound), errors.As(err, &fileErr):
 		writeHookError(w, name, err)
 	case err != nil:
 		writeJSON(w, http.StatusOK, map[string]any{"succeeded": false, "error": err.Error()})
@@ -267,11 +272,51 @@ func (s *Server) reloadHooks(w http.ResponseWriter, r *http.Request) {
 	}
 	listing, err := ed.ReloadExec(r.Context())
 	if err != nil {
+		errKind := "reload_error"
+		var fileErr *hooks.FileError
+		if errors.As(err, &fileErr) && fileErr.Kind != "" {
+			errKind = fileErr.Kind
+		}
+		// Log only the sanitized error and structured category; never emit raw
+		// YAML scalar values into logs or exported diagnostic bundles.
+		logging.FromContext(r.Context(), s.logger).Error("hooks.yaml reload failed",
+			"error_kind", errKind,
+			"error", err.Error(),
+		)
 		writeHookError(w, "", err)
 		return
 	}
+	if warner, ok := ed.(interface{ ExecWarnings() []hooks.ExecWarning }); ok {
+		warnings := warner.ExecWarnings()
+		for _, warn := range warnings {
+			logging.FromContext(r.Context(), s.logger).Warn("exec hook readiness warning",
+				"hook", warn.Hook,
+				"warning", warn.Code,
+			)
+		}
+		listing.Warnings = warnings
+	}
 	s.invalidate(domain.StateHooks)
 	writeJSON(w, http.StatusOK, listing)
+}
+
+func (s *Server) writeExecTestRefused(w http.ResponseWriter, ed HooksService, name string) {
+	details := map[string]any{
+		"type":   "exec",
+		"reason": "remote_exec_disabled",
+	}
+	if inspector, ok := ed.(interface {
+		InspectExec(name string) (hooks.ExecDiagnostic, bool)
+	}); ok {
+		if diag, found := inspector.InspectExec(name); found {
+			details["enabled"] = diag.Enabled
+			details["events"] = diag.Events
+			details["executable_found"] = diag.ExecutableFound
+		}
+	}
+	writeErrorDetails(w, http.StatusConflict, CodeHookReadOnly,
+		hooks.SanitizeHookName(name)+" is a command hook; remote execution over the HTTP API is disabled for security — edit hooks.yaml and test on the server host",
+		details)
 }
 
 func hookName(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -286,11 +331,12 @@ func hookName(w http.ResponseWriter, r *http.Request) (string, bool) {
 func writeHookError(w http.ResponseWriter, name string, err error) {
 	var invalid *hooks.InvalidError
 	var fileErr *hooks.FileError
+	safeName := hooks.SanitizeHookName(name)
 	switch {
 	case errors.Is(err, hooks.ErrNotFound):
-		writeError(w, http.StatusNotFound, CodeHookNotFound, "no hook is named "+name)
+		writeError(w, http.StatusNotFound, CodeHookNotFound, "no hook is named "+safeName)
 	case errors.Is(err, hooks.ErrReadOnly):
-		writeError(w, http.StatusConflict, CodeHookReadOnly, name+" is a command hook; command hooks are edited in hooks.yaml")
+		writeError(w, http.StatusConflict, CodeHookReadOnly, safeName+" is a command hook; command hooks are edited in hooks.yaml")
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusUnprocessableEntity, CodeInvalidHook, invalid.Error())
 	case errors.As(err, &fileErr):

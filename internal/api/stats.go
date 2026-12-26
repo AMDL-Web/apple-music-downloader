@@ -10,6 +10,7 @@ import (
 
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/hooks"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
@@ -58,11 +59,20 @@ type statsCodec struct {
 	Tracks     int    `json:"tracks"`
 }
 
-type statsHook struct {
-	Name         string     `json:"name"`
-	Succeeded    int        `json:"succeeded"`
+type statsHookFailureSummary struct {
+	Category     string     `json:"category"`
+	ExitCode     *int       `json:"exit_code,omitempty"`
+	StatusCode   *int       `json:"status_code,omitempty"`
 	Failed       int        `json:"failed"`
 	LastFailedAt *time.Time `json:"last_failed_at,omitempty"`
+}
+
+type statsHook struct {
+	Name           string                   `json:"name"`
+	Succeeded      int                      `json:"succeeded"`
+	Failed         int                      `json:"failed"`
+	LastFailedAt   *time.Time               `json:"last_failed_at,omitempty"`
+	FailureSummary *statsHookFailureSummary `json:"failure_summary,omitempty"`
 }
 
 type statsFlightKey struct {
@@ -190,7 +200,18 @@ func newStatsResponse(now time.Time, days int, summary db.Stats) statsResponse {
 		resp.Codecs = append(resp.Codecs, statsCodec{Codec: c.Codec, BitDepth: c.BitDepth, SampleRate: c.SampleRate, Tracks: c.Tracks})
 	}
 	for _, h := range summary.Hooks {
-		resp.Hooks = append(resp.Hooks, statsHook{Name: h.Name, Succeeded: h.Succeeded, Failed: h.Failed, LastFailedAt: h.LastFailedAt})
+		sh := statsHook{Name: h.Name, Succeeded: h.Succeeded, Failed: h.Failed, LastFailedAt: h.LastFailedAt}
+		if h.Failed > 0 {
+			classified := hooks.ClassifyFailure(h.LastError)
+			sh.FailureSummary = &statsHookFailureSummary{
+				Category:     classified.Category,
+				ExitCode:     classified.ExitCode,
+				StatusCode:   classified.StatusCode,
+				Failed:       h.Failed,
+				LastFailedAt: h.LastFailedAt,
+			}
+		}
+		resp.Hooks = append(resp.Hooks, sh)
 	}
 	return resp
 }

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -390,5 +391,72 @@ func TestStorageProbeCachingRefreshAndSystemSurfacing(t *testing.T) {
 	}
 	if res3.Cached || probeCalls.Load() != 4 {
 		t.Fatalf("probe #3 = %+v, calls = %d, want fresh with 4 calls", res3, probeCalls.Load())
+	}
+}
+
+func TestInspectDiskRejectsRegularFileAndReadOnlyDirectory(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	regularFile := filepath.Join(base, "not-a-dir")
+	if err := os.WriteFile(regularFile, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inspectDisk(regularFile); err == nil {
+		t.Fatalf("inspectDisk(%q) succeeded on a regular file, want error", regularFile)
+	}
+	fileInsp := inspectDirectory("downloads_dir", regularFile)
+	if fileInsp.info.Error == "" || fileInsp.info.FreeBytes != nil || fileInsp.info.TotalBytes != nil {
+		t.Fatalf("inspectDirectory on regular file = %+v, want error without free/total bytes", fileInsp.info)
+	}
+
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		roDir := filepath.Join(base, "readonly")
+		if err := os.MkdirAll(roDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+		if _, err := inspectDisk(roDir); err == nil {
+			t.Fatalf("inspectDisk(%q) succeeded on read-only directory, want error", roDir)
+		}
+		roInsp := inspectDirectory("downloads_dir", roDir)
+		if roInsp.info.Error == "" || roInsp.info.FreeBytes != nil || roInsp.info.TotalBytes != nil {
+			t.Fatalf("inspectDirectory on read-only dir = %+v, want error without free/total bytes", roInsp.info)
+		}
+		// Multi-level non-existent child under read-only ancestor must also fail.
+		roNested := filepath.Join(roDir, "level1", "level2")
+		if _, err := inspectDisk(roNested); err == nil {
+			t.Fatalf("inspectDisk(%q) succeeded under read-only ancestor, want error", roNested)
+		}
+	}
+
+	// R3 regression: multi-level non-existent subdir under a writable ancestor
+	// passes both config validation and inspectDirectory, preserving display path.
+	nested := filepath.Join(base, "new1", "new2", "downloads")
+	if err := validateConfiguredDir("download.downloads_dir", nested, nil); err != nil {
+		t.Fatalf("validateConfiguredDir(%q) = %v, want nil", nested, err)
+	}
+	nestedInsp := inspectDirectory("downloads_dir", nested)
+	if nestedInsp.info.Error != "" || nestedInsp.info.FreeBytes == nil || nestedInsp.info.TotalBytes == nil {
+		t.Fatalf("inspectDirectory(%q) = %+v, want healthy capacity from nearest writable ancestor", nested, nestedInsp.info)
+	}
+	if nestedInsp.info.Path != nested {
+		t.Fatalf("inspectDirectory display Path = %q, want original %q", nestedInsp.info.Path, nested)
+	}
+
+	// Broken/dangling symlink must be rejected by both validation and inspectDisk.
+	if runtime.GOOS != "windows" {
+		dangling := filepath.Join(base, "dangling-link")
+		if err := os.Symlink(filepath.Join(base, "does-not-exist-target"), dangling); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateConfiguredDir("download.downloads_dir", dangling, nil); err == nil {
+			t.Fatalf("validateConfiguredDir accepted broken symlink %q", dangling)
+		}
+		if _, err := inspectDisk(dangling); err == nil {
+			t.Fatalf("inspectDisk accepted broken symlink %q", dangling)
+		}
+		if _, err := inspectDisk(filepath.Join(dangling, "child")); err == nil {
+			t.Fatalf("inspectDisk accepted child under broken symlink %q", dangling)
+		}
 	}
 }

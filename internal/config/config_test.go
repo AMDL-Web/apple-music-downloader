@@ -739,3 +739,19 @@ func TestValidateWrapperMaxRequestsPerSecond(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateStorageDirectoriesNonEmpty(t *testing.T) {
+	t.Parallel()
+	for _, empty := range []string{"", "   "} {
+		cfg := Default()
+		cfg.Download.DownloadsDir = empty
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "download.downloads_dir") {
+			t.Errorf("Validate() with downloads_dir=%q error = %v, want download.downloads_dir error", empty, err)
+		}
+		cfg = Default()
+		cfg.Download.TempDir = empty
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "download.temp_dir") {
+			t.Errorf("Validate() with temp_dir=%q error = %v, want download.temp_dir error", empty, err)
+		}
+	}
+}

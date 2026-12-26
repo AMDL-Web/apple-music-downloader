@@ -69,11 +69,69 @@ var (
 )
 
 // FileError is kept for API error-mapping compatibility when a hooks file on
-// disk fails to load.
-type FileError struct{ Err error }
+// disk fails to load. Err is always sanitized to exclude raw YAML scalars,
+// command lines, and secret values, keeping only line numbers, field paths,
+// and error categories.
+type FileError struct {
+	Kind string
+	Err  error
+}
 
 func (e *FileError) Error() string { return "hooks.yaml does not load: " + e.Err.Error() }
 func (e *FileError) Unwrap() error { return e.Err }
+
+// ExecDiagnostic describes non-secret diagnostic status for a configured
+// read-only exec hook without exposing its raw command line or working directory.
+type ExecDiagnostic struct {
+	Name            string   `json:"name"`
+	Enabled         bool     `json:"enabled"`
+	Events          []string `json:"events"`
+	ExecutableFound bool     `json:"executable_found"`
+	ExecutableCode  string   `json:"executable_code,omitempty"`
+	ExecutableError string   `json:"executable_error,omitempty"`
+}
+
+// InspectExec returns non-secret readiness diagnostics for a read-only exec
+// entry by name, or false when no exec entry has that name.
+func (ed *Editor) InspectExec(name string) (ExecDiagnostic, bool) {
+	ed.mu.Lock()
+	var (
+		entry Entry
+		found bool
+	)
+	for _, e := range ed.execEntries {
+		if e.Name == name {
+			entry = e
+			found = true
+			break
+		}
+	}
+	ed.mu.Unlock()
+	if !found {
+		return ExecDiagnostic{}, false
+	}
+	diag := ExecDiagnostic{
+		Name:            entry.Name,
+		Enabled:         entry.IsEnabled(),
+		Events:          slices.Clone(entry.Events),
+		ExecutableFound: true,
+	}
+	if code, err := checkExecCommandExecutable(entry); err != nil {
+		diag.ExecutableFound = false
+		diag.ExecutableCode = code
+		diag.ExecutableError = err.Error()
+	}
+	return diag, true
+}
+
+// ExecWarnings returns non-blocking readiness warnings for currently loaded
+// enabled exec hooks.
+func (ed *Editor) ExecWarnings() []ExecWarning {
+	ed.mu.Lock()
+	entries := slices.Clone(ed.execEntries)
+	ed.mu.Unlock()
+	return CheckExecWarnings(entries)
+}
 
 // InvalidError is a write whose result fails hook validation.
 type InvalidError struct{ Err error }
@@ -166,7 +224,7 @@ func (ed *Editor) loadLocked(ctx context.Context) (bool, []Entry, error) {
 	for _, r := range rows {
 		e, err := DecodeEntry(r.EntryJSON)
 		if err != nil {
-			return false, nil, fmt.Errorf("decode webhook %q: %w", r.Name, err)
+			return false, nil, fmt.Errorf("decode webhook %q: %w", SanitizeHookName(r.Name), err)
 		}
 		if e.Name == "" {
 			e.Name = r.Name
@@ -339,7 +397,11 @@ func (ed *Editor) ReloadExec(ctx context.Context) (Listing, error) {
 	}
 	cfg, collisions := MergeConfig(enabled, execEntries, webhooks)
 	if len(collisions) > 0 {
-		return Listing{}, &InvalidError{Err: fmt.Errorf("reload refused: exec hook name(s) collide with existing webhook(s): %s", strings.Join(collisions, ", "))}
+		safe := make([]string, len(collisions))
+		for i, name := range collisions {
+			safe[i] = SanitizeHookName(name)
+		}
+		return Listing{}, &InvalidError{Err: fmt.Errorf("reload refused: exec hook name(s) collide with existing webhook(s): %s", strings.Join(safe, ", "))}
 	}
 	if err := cfg.validate(); err != nil {
 		return Listing{}, &InvalidError{Err: err}
@@ -370,7 +432,7 @@ func upgradeLegacyNotifyTemplate(entry *Entry) error {
 		entry.Body = strings.Replace(entry.Body, hookpreset.LegacyMessage, hookpreset.Message, 1)
 		return nil
 	}
-	return fmt.Errorf("hooks.entries[%q]: replace this notification hook to subscribe to system events", entry.Name)
+	return fmt.Errorf("hooks.entries[%q]: replace this notification hook to subscribe to system events", SanitizeHookName(entry.Name))
 }
 
 // samplePayload is what a test of entry sends: a finished one-track album

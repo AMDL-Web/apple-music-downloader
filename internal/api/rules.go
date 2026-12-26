@@ -67,6 +67,11 @@ func decodeRuleBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 		return false
 	}
 	if err := jsonv2.Unmarshal(raw, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
+		var invalid outputrule.InvalidError
+		if errors.As(err, &invalid) {
+			writeRuleError(w, "", invalid)
+			return false
+		}
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
 		return false
 	}

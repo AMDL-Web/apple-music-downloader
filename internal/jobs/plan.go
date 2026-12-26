@@ -66,6 +66,9 @@ type PlannedSlot struct {
 	// choice (nil = the effective config), or the extra slot's one codec,
 	// tried without codec_alternative.
 	QualityPriority []string `json:"quality_priority,omitempty"`
+	// ExcludedCodecs lists codecs already held by secondary quality slots on
+	// the same track so main-slot fallback never creates duplicate qualities.
+	ExcludedCodecs []string `json:"excluded_codecs,omitempty"`
 	// Replace is set when the slot was done before this run: the new copy
 	// replaces the file at FixedPath once complete; a failure keeps it.
 	Replace bool `json:"replace,omitempty"`
@@ -236,6 +239,7 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 			FileKey: f.FileKey, Position: slot.Position,
 			MainPath:        domain.ResolveStoredPath(downloadsDir, slot.MainPath),
 			QualityPriority: f.QualityPriority,
+			ExcludedCodecs:  slot.OtherSlotCodecs,
 			Replace:         completed,
 		}
 		if completed {

@@ -1,6 +1,9 @@
 package outputrule
 
-import "fmt"
+import (
+	jsonv2 "encoding/json/v2"
+	"fmt"
+)
 
 // LibrarySample identifies one track even when titles repeat across albums.
 type LibrarySample struct {
@@ -26,6 +29,29 @@ type LibraryPreviewRequest struct {
 	Isolated  bool   `json:"isolated,omitempty"`
 	AlbumID   string `json:"album_id,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
+}
+
+// UnmarshalJSON decodes LibraryPreviewRequest while accepting either a portable
+// rule Document or a Rule in draft_rule and defaulting omitted enabled to true.
+func (r *LibraryPreviewRequest) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		DraftRule *draftRuleJSON `json:"draft_rule,omitempty"`
+		Isolated  bool           `json:"isolated,omitempty"`
+		AlbumID   string         `json:"album_id,omitempty"`
+		Limit     int            `json:"limit,omitempty"`
+	}
+	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return err
+	}
+	draft, err := wire.DraftRule.toRule()
+	if err != nil {
+		return err
+	}
+	r.DraftRule = draft
+	r.Isolated = wire.Isolated
+	r.AlbumID = wire.AlbumID
+	r.Limit = wire.Limit
+	return nil
 }
 
 type LibraryPreviewItem struct {

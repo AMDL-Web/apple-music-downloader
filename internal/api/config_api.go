@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -412,6 +413,22 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			return config.Config{}, err
 		}
+		if merged.Download.DownloadsDir != current.Download.DownloadsDir {
+			if err := validateConfiguredDir("download.downloads_dir", merged.Download.DownloadsDir, s.dirWritableFn); err != nil {
+				reject = func(w http.ResponseWriter) {
+					writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+				}
+				return config.Config{}, err
+			}
+		}
+		if merged.Download.TempDir != current.Download.TempDir {
+			if err := validateConfiguredDir("download.temp_dir", merged.Download.TempDir, s.dirWritableFn); err != nil {
+				reject = func(w http.ResponseWriter) {
+					writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+				}
+				return config.Config{}, err
+			}
+		}
 		changedKeys = config.ChangedKeys(current, merged, func(string) bool { return true })
 		return merged, nil
 	})
@@ -460,6 +477,16 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		s.invalidateConfigDomains(changedKeys, updated.Wrapper != prevWrapper)
 	}
 	s.writeConfigResponse(w, updated, nil)
+}
+
+func validateConfiguredDir(key, raw string, writableFn func(string) bool) error {
+	if strings.TrimSpace(raw) == "" {
+		return fmt.Errorf("%s cannot be empty", key)
+	}
+	if _, err := resolveInspectableDir(raw, writableFn); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	return nil
 }
 
 func ensureLeafDir(path string) {

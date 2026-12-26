@@ -860,6 +860,9 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		r.fetchRetriesUsed += fetchAttempts - 1
 		if fetchErr != nil {
 			r.output.release()
+			if isLocalStorageFatalError(fetchErr) {
+				return wrapLocalStorageError(fetchErr)
+			}
 			if ctx.Err() != nil || isAccountFatalError(fetchErr) {
 				return fetchErr
 			}
@@ -985,6 +988,9 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		}
 		if decryptErr != nil {
 			r.output.release()
+			if isLocalStorageFatalError(decryptErr) {
+				return wrapLocalStorageError(decryptErr)
+			}
 			if ctx.Err() != nil || errors.Is(decryptErr, db.ErrPathTaken) || isAccountFatalError(decryptErr) {
 				return decryptErr
 			}

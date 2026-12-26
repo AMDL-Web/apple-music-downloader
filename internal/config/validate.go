@@ -281,6 +281,12 @@ func (c Config) Validate() error {
 	if c.Catalog.MaxParallelRequests > maxGlobalPoolLimit {
 		return fmt.Errorf("catalog.max_parallel_requests must be at most %d", maxGlobalPoolLimit)
 	}
+	if strings.TrimSpace(c.Download.DownloadsDir) == "" {
+		return fmt.Errorf("download.downloads_dir cannot be empty")
+	}
+	if strings.TrimSpace(c.Download.TempDir) == "" {
+		return fmt.Errorf("download.temp_dir cannot be empty")
+	}
 	for _, format := range []struct {
 		key   string
 		value string

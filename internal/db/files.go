@@ -7,6 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
 
 	"amdl/internal/domain"
 	"amdl/internal/pathformat"
@@ -261,4 +265,88 @@ func (s *Store) FindFilePathOwner(ctx context.Context, path, excludeSongID strin
 		return "", nil
 	}
 	return songID, err
+}
+
+const (
+	metaFilesExtRevKey = "internal.files_ext_rev"
+	metaFilesUpgRevKey = "internal.files_upg_rev"
+)
+
+func (s *Store) loadFilesVersions(ctx context.Context) error {
+	for _, item := range []struct {
+		key string
+		dst *atomic.Uint64
+	}{
+		{metaFilesExtRevKey, &s.filesExtRev},
+		{metaFilesUpgRevKey, &s.filesUpgRev},
+	} {
+		var raw string
+		err := s.db.QueryRowContext(ctx, `SELECT value FROM config_meta WHERE key = ?`, item.key).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("load %s: %w", item.key, err)
+		}
+		if v, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64); err == nil {
+			item.dst.Store(v)
+		}
+	}
+	return nil
+}
+
+func storeMaxUint64(dst *atomic.Uint64, v uint64) {
+	for {
+		cur := dst.Load()
+		if v <= cur {
+			return
+		}
+		if dst.CompareAndSwap(cur, v) {
+			return
+		}
+	}
+}
+
+func bumpFilesRevTx(ctx context.Context, tx *sql.Tx, key string, now time.Time) (uint64, error) {
+	var cur uint64
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM config_meta WHERE key = ?`, key).Scan(&raw)
+	if err == nil {
+		cur, _ = strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("read %s: %w", key, err)
+	}
+	next := cur + 1
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO config_meta (key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, strconv.FormatUint(next, 10), formatTime(now),
+	); err != nil {
+		return 0, fmt.Errorf("bump %s: %w", key, err)
+	}
+	return next, nil
+}
+
+// FilesVersion returns monotonic revision counters for done-file mutations:
+// external advances on downloads, resets, deletions, disk-check missing updates,
+// and post-download hook file updates; upgrade advances on upgrade tool writes
+// (faststart, ALAC->FLAC, ALAC repair). Both are O(1) atomic reads.
+func (s *Store) FilesVersion() (external, upgrade uint64) {
+	return s.filesExtRev.Load(), s.filesUpgRev.Load()
+}
+
+// FilesFingerprint returns a deterministic O(1) revision token over done-file
+// mutations and the normalized downloads root so upgrade probe caches expire
+// immediately on both file mutations and downloads_dir switches without
+// full-table aggregation.
+func (s *Store) FilesFingerprint(_ context.Context) (string, error) {
+	ext, upg := s.FilesVersion()
+	dir := strings.TrimSpace(s.DownloadsDir())
+	if dir != "" {
+		dir = filepath.Clean(domain.AbsolutePath(dir))
+	}
+	return fmt.Sprintf("v3:%d:%d:%s", ext, upg, dir), nil
 }

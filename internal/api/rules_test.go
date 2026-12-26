@@ -498,3 +498,53 @@ func TestRulesWithoutSampleStore(t *testing.T) {
 		t.Fatalf("missing store: %s, %v", rec.Body, err)
 	}
 }
+
+func TestRulesPreviewAcceptsPortableDocumentAndHonorsDraftEnabled(t *testing.T) {
+	t.Parallel()
+	h := rulesServer(t)
+
+	doc := `{"version":1,"name":"Strip","conditions":[{"field":"album","op":"suffix","value":" - EP"}],"actions":[{"processor":"text_replace","params":{"field":"album","match_mode":"regex","pattern":" - EP$","replacement":"","apply_to":"both"}}]}`
+
+	// 1. POST /api/v1/rules/preview accepts portable Document (version: 1, no enabled) and executes actions.
+	rec := requestJSON(t, h, http.MethodPost, "/api/v1/rules/preview", `{"album":"Sky - EP","draft_rule":`+doc+`}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview with portable document = %d %s", rec.Code, rec.Body.String())
+	}
+	var prev outputrule.PreviewResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
+		t.Fatal(err)
+	}
+	if prev.Matched == nil || !*prev.Matched || prev.AfterTags["ALBUM"] != "Sky" || !prev.PathChanged {
+		t.Fatalf("portable document preview = %+v, want matched=true ALBUM=Sky", prev)
+	}
+
+	// 2. POST /api/v1/rules/preview/library accepts portable Document too.
+	libDoc := `{"version":1,"name":"Rename","actions":[{"processor":"set","params":{"field":"title","template":"Edited","apply_to":"paths"}}]}`
+	rec = requestJSON(t, h, http.MethodPost, "/api/v1/rules/preview/library", `{"album_id":"10","isolated":true,"draft_rule":`+libDoc+`}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview/library with portable document = %d %s", rec.Code, rec.Body.String())
+	}
+	var libRes outputrule.LibraryPreviewResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &libRes); err != nil {
+		t.Fatal(err)
+	}
+	if libRes.Total != 2 || libRes.Matched != 2 || libRes.Changed != 2 {
+		t.Fatalf("preview/library portable document = %+v, want total=2 matched=2 changed=2", libRes)
+	}
+
+	// 3. Explicit enabled: false skips actions and reports matched=false.
+	rec = requestJSON(t, h, http.MethodPost, "/api/v1/rules/preview", `{"album":"Sky - EP","draft_rule":{"name":"Strip","enabled":false,"conditions":[{"field":"album","op":"suffix","value":" - EP"}],"actions":[{"processor":"text_replace","params":{"field":"album","match_mode":"regex","pattern":" - EP$","replacement":"","apply_to":"both"}}]}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview with disabled draft = %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
+		t.Fatal(err)
+	}
+	if prev.Matched == nil || *prev.Matched || prev.PathChanged || prev.AfterTags["ALBUM"] != "Sky - EP" {
+		t.Fatalf("disabled draft preview = %+v, want matched=false and unchanged ALBUM", prev)
+	}
+
+	// 4. Wrong document version -> 422 invalid_rule; unknown member -> 400 invalid_request.
+	assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/rules/preview", `{"draft_rule":{"version":2,"actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}}`), http.StatusUnprocessableEntity, CodeInvalidRule)
+	assertErrorCode(t, requestJSON(t, h, http.MethodPost, "/api/v1/rules/preview", `{"draft_rule":{"bogus":true,"actions":[{"processor":"remove_tag","params":{"tag_key":"COMPOSER"}}]}}`), http.StatusBadRequest, CodeInvalidRequest)
+}

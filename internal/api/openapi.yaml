@@ -3930,6 +3930,10 @@ paths:
                 properties:
                   reset: {type: integer}
                   skipped_active: {type: integer}
+                  skipped_conflict:
+                    type: integer
+                    minimum: 0
+                    description: Records skipped because the requested main codec conflicts with an existing secondary quality slot.
         '400':
           $ref: '#/components/responses/InvalidScope'
         '500':
@@ -6453,6 +6457,38 @@ components:
                 type: string
                 format: date-time
                 description: The latest failure inside the window; absent when there was none.
+              failure_summary:
+                type: object
+                additionalProperties: false
+                required: [category, failed]
+                description: Redacted structured summary of the latest failure in the window (absent when failed is 0). Never exposes raw exec stderr or credentials.
+                properties:
+                  category:
+                    type: string
+                    enum:
+                      - unknown
+                      - queue_saturated
+                      - timeout
+                      - cancelled
+                      - http_status
+                      - subsonic_error
+                      - exit_error
+                      - signal_terminated
+                      - http_transport
+                      - template_error
+                      - protocol_error
+                      - start_failed
+                      - execution_failed
+                  exit_code:
+                    type: integer
+                  status_code:
+                    type: integer
+                  failed:
+                    type: integer
+                    minimum: 1
+                  last_failed_at:
+                    type: string
+                    format: date-time
       example:
         generated_at: '2026-10-28T13:00:00Z'
         days: 2
@@ -6492,6 +6528,18 @@ components:
               current: {type: integer, minimum: 0}
               total: {type: integer, minimum: 0}
               message: {type: string}
+        warnings:
+          type: array
+          description: Non-blocking readiness warnings for enabled exec hooks (e.g. missing or non-executable binary); never includes command lines, arguments, or file paths.
+          items:
+            type: object
+            additionalProperties: false
+            required: [hook, code]
+            properties:
+              hook: {type: string}
+              code:
+                type: string
+                enum: [executable_not_found, executable_is_directory, executable_not_executable]
     HookEntry:
       type: object
       additionalProperties: false

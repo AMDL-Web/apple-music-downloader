@@ -3,11 +3,14 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/hooks"
 	"amdl/internal/logging"
 	"amdl/internal/media"
 )
@@ -240,5 +244,234 @@ func TestExportLogsRuntimePressureAndCompletedRoutes(t *testing.T) {
 	if p.CacheHits == nil || p.CacheHits.Key.Disk != 2 || p.CacheHits.Key.Memory != 7 || p.CacheHits.M3U8.Disk != 1 ||
 		p.TargetRegion != "JP" || p.PeerCounts["US"] != 3 || p.CrossRegionRefusals == nil || *p.CrossRegionRefusals != 1 {
 		t.Fatalf("missing route and key cache summary: %+v", p)
+	}
+}
+
+func TestDiagnosticSummaryDereferencesStorageBytes(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	srv := newServer(t, Deps{Config: config.NewStore(cfg)})
+
+	freeBytes := uint64(205944946688)
+	totalBytes := uint64(998501646336)
+	srv.inspectDir = func(name, path string) directoryInspection {
+		if name == "downloads_dir" {
+			f, tot := freeBytes, totalBytes
+			return directoryInspection{info: storageInfo{Name: name, Path: path, FreeBytes: &f, TotalBytes: &tot}}
+		}
+		// Nil pointers must render cleanly without crashing or leaking addresses.
+		return directoryInspection{info: storageInfo{Name: name, Path: path}}
+	}
+
+	raw, err := srv.buildDiagnosticZip(t.Context(), nil, "")
+	if err != nil {
+		t.Fatalf("buildDiagnosticZip: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readText := func(name string) string {
+		t.Helper()
+		f, err := zr.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		b, err := io.ReadAll(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	summary := readText("summary.txt")
+	wantPair := "free=" + strconv.FormatUint(freeBytes, 10) + " total=" + strconv.FormatUint(totalBytes, 10)
+	if !strings.Contains(summary, wantPair) {
+		t.Fatalf("summary.txt missing dereferenced byte counts %q:\n%s", wantPair, summary)
+	}
+	if !strings.Contains(summary, "free=unknown total=unknown") {
+		t.Fatalf("summary.txt missing unknown fallback for nil byte pointers:\n%s", summary)
+	}
+
+	var sysDoc struct {
+		Storage []struct {
+			Name       string  `json:"name"`
+			FreeBytes  *uint64 `json:"free_bytes"`
+			TotalBytes *uint64 `json:"total_bytes"`
+		} `json:"storage"`
+	}
+	if err := json.Unmarshal([]byte(readText("system.json")), &sysDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(sysDoc.Storage) == 0 || sysDoc.Storage[0].FreeBytes == nil || *sysDoc.Storage[0].FreeBytes != freeBytes || *sysDoc.Storage[0].TotalBytes != totalBytes {
+		t.Fatalf("system.json storage mismatch: %+v", sysDoc.Storage)
+	}
+}
+
+func TestDiagnosticSummaryRedactsHookNamesAndExecStderr(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srv := newServer(t, Deps{})
+	now := time.Now().UTC()
+	// Use JobFailed so recent_failures.json also exports the job and its EventHookFailed rows.
+	if err := srv.store.CreateJob(ctx, domain.Job{
+		ID: "job_hk_diag", Input: "album|us|1", Type: "album", Status: domain.JobFailed,
+		Error: "track failed", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []domain.Event{
+		{
+			JobID: "job_hk_diag", Type: domain.EventHookFailed, Phase: "broken-webhook",
+			Message: "unexpected status 500", CreatedAt: now,
+		},
+		{
+			JobID: "job_hk_diag", Type: domain.EventHookFailed, Phase: "/home/alice/secret-hook",
+			Message: "exit status 13: curl --api-key FAKE_TEST_KEY https://internal.local/secret", CreatedAt: now,
+		},
+	} {
+		if _, err := srv.store.AddEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	raw, err := srv.buildDiagnosticZip(ctx, nil, "/home/alice")
+	if err != nil {
+		t.Fatalf("buildDiagnosticZip: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f.Name] = string(b)
+	}
+
+	// B5 regression: EVERY member file in the diagnostic ZIP (including
+	// summary.txt AND recent_failures.json) must redact hook paths and strip
+	// raw exec stderr credentials.
+	for name, content := range files {
+		for _, leaked := range []string{"/home/alice", "FAKE_TEST_KEY", "internal.local/secret", "--api-key"} {
+			if strings.Contains(content, leaked) {
+				t.Fatalf("%s leaked sensitive token %q:\n%s", name, leaked, content)
+			}
+		}
+	}
+
+	wantRedacted := hooks.SanitizeHookName("/home/alice/secret-hook")
+	summary := files["summary.txt"]
+	if !strings.Contains(summary, "broken-webhook") || !strings.Contains(summary, "category=http_status status_code=500") {
+		t.Fatalf("summary.txt missing structured webhook failure:\n%s", summary)
+	}
+	if !strings.Contains(summary, wantRedacted) || !strings.Contains(summary, "category=exit_error exit_code=13") {
+		t.Fatalf("summary.txt missing sanitized exec hook label %q or structured exit_code:\n%s", wantRedacted, summary)
+	}
+
+	recent := files["recent_failures.json"]
+	if !strings.Contains(recent, wantRedacted) || !strings.Contains(recent, "category=exit_error exit_code=13") {
+		t.Fatalf("recent_failures.json missing sanitized EventHookFailed phase %q or classification:\n%s", wantRedacted, recent)
+	}
+}
+
+func TestDiagnosticZipRedactsHookNameWithPathAndSecretArgs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	cfg := config.Default()
+	cfg.Logging.Level = "info"
+	cfg.Logging.Console = false
+	cfg.Logging.AccessLog = false
+	logSys, err := logging.NewWithOptions(cfg.Logging, logging.Options{
+		FlightCapacity: 64,
+		ErrorCapacity:  16,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logSys.Close() })
+
+	srv := newServer(t, Deps{Config: config.NewStore(cfg), Logger: logSys.Logger, Logging: logSys})
+	now := time.Now().UTC()
+
+	const rawHookName = "/srv/private/hooks/secret-hook --api-key FAKE_PHASE_KEY"
+	failedJob := domain.Job{
+		ID: "job_hk_path_secret", Input: "album|us|2", Type: "album", Status: domain.JobFailed,
+		Error: "track failed", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := srv.store.CreateJob(ctx, failedJob); err != nil {
+		t.Fatal(err)
+	}
+
+	// Execute a real exec hook via Dispatcher wired to both logSys and store so
+	// logs.jsonl, summary.txt, AND recent_failures.json are all exercised end-to-end.
+	failCmd := `echo "curl --api-key FAKE_STDERR_KEY https://internal.local/secret" >&2; exit 13`
+	if runtime.GOOS == "windows" {
+		failCmd = `echo curl --api-key FAKE_STDERR_KEY https://internal.local/secret 1>&2 && exit /b 13`
+	}
+	disp := hooks.NewDispatcher(hooks.Config{
+		Enabled: true,
+		Entries: []hooks.Entry{{
+			Name:        rawHookName,
+			Type:        "exec",
+			Events:      []string{"job_failed"},
+			Command:     failCmd,
+			MaxAttempts: 1,
+		}},
+	}, func(evCtx context.Context, ev domain.Event) error {
+		_, err := srv.store.AddEvent(evCtx, ev)
+		return err
+	}, logSys.Logger)
+	disp.Dispatch(string(domain.EventJobFailed), failedJob, nil)
+	disp.Shutdown(ctx)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/logs/export?format=zip", nil)
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /logs/export?format=zip = %d %s", rec.Code, rec.Body.String())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f.Name] = string(b)
+	}
+
+	for name, content := range files {
+		for _, leaked := range []string{"/srv/private", "secret-hook", "--api-key", "FAKE_PHASE_KEY", "FAKE_STDERR_KEY", "internal.local/secret"} {
+			if strings.Contains(content, leaked) {
+				t.Fatalf("%s leaked sensitive hook token %q:\n%s", name, leaked, content)
+			}
+		}
+	}
+	wantLabel := hooks.SanitizeHookName(rawHookName)
+	for _, member := range []string{"summary.txt", "recent_failures.json", "logs.jsonl"} {
+		if !strings.Contains(files[member], wantLabel) || !strings.Contains(files[member], "category=exit_error exit_code=13") {
+			t.Fatalf("%s missing sanitized label %q or classified exit error:\n%s", member, wantLabel, files[member])
+		}
 	}
 }
