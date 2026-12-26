@@ -45,9 +45,9 @@ func (r *pendingResolveResult) addJob(jobID string) {
 }
 
 type pendingRecordWatch struct {
+	watchID    uint64
 	avoidJobID string
 	songID     string
-	recordGen  uint64
 }
 
 type pendingTrackEntry struct {
@@ -74,7 +74,7 @@ type pendingTracker struct {
 	mu              sync.Mutex
 	entries         map[int64]*pendingTrackEntry
 	waitingByRecord map[recordKey]map[int64]pendingRecordWatch
-	recordGen       map[recordKey]uint64
+	nextWatchID     uint64
 	history         *list.List
 	maxHistory      int
 }
@@ -83,7 +83,6 @@ func newPendingTracker() *pendingTracker {
 	return &pendingTracker{
 		entries:         map[int64]*pendingTrackEntry{},
 		waitingByRecord: map[recordKey]map[int64]pendingRecordWatch{},
-		recordGen:       map[recordKey]uint64{},
 		history:         list.New(),
 		maxHistory:      maxTrackedPendingHistory,
 	}
@@ -184,6 +183,23 @@ func (t *pendingTracker) markPending(p domain.PendingAdd) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if existing := t.entries[p.ID]; existing != nil {
+		// Duplicate submit reusing the same in-flight pending_id while still
+		// resolving must preserve already-recorded resources, job_ids, and
+		// waiting watches so concurrent resolution never loses tracked items.
+		if existing.status == domain.PendingStatusResolving &&
+			(existing.kind == "" || existing.kind == p.Kind) &&
+			(existing.catalogID == "" || existing.catalogID == p.CatalogID) {
+			if p.Kind != "" {
+				existing.kind = p.Kind
+			}
+			if p.CatalogID != "" {
+				existing.catalogID = p.CatalogID
+			}
+			existing.errText = ""
+			existing.updatedAt = time.Now().UTC()
+			t.removeFromHistoryLocked(existing)
+			return
+		}
 		t.clearWatchesLocked(p.ID, existing)
 		t.removeFromHistoryLocked(existing)
 	}
@@ -219,8 +235,8 @@ func (t *pendingTracker) markRetry(id int64, p *domain.PendingAdd) {
 }
 
 // watchRecord registers pendingID to receive the next newly created audio run
-// for key (ignoring avoidJobID if non-empty, and capturing the current record
-// generation so deleting and recreating the record can never cross-bind).
+// for key (ignoring avoidJobID if non-empty, and assigning a monotonic watchID
+// so deleting and recreating the record can never cross-bind).
 // Caller holds Manager.coordMu.
 func (t *pendingTracker) watchRecord(pendingID int64, key recordKey, avoidJobID, songID string) {
 	if t == nil || pendingID <= 0 {
@@ -233,10 +249,11 @@ func (t *pendingTracker) watchRecord(pendingID int64, key recordKey, avoidJobID,
 		return
 	}
 	t.removeFromHistoryLocked(e)
+	t.nextWatchID++
 	w := pendingRecordWatch{
+		watchID:    t.nextWatchID,
 		avoidJobID: avoidJobID,
 		songID:     songID,
-		recordGen:  t.recordGen[key],
 	}
 	if e.waiting == nil {
 		e.waiting = map[recordKey]pendingRecordWatch{}
@@ -251,6 +268,24 @@ func (t *pendingTracker) watchRecord(pendingID int64, key recordKey, avoidJobID,
 		e.resources = append(e.resources, ref)
 	}
 	e.updatedAt = time.Now().UTC()
+}
+
+// waitingKeys returns a snapshot of all record keys that currently have
+// pending adds waiting for the picker.
+func (t *pendingTracker) waitingKeys() []recordKey {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.waitingByRecord) == 0 {
+		return nil
+	}
+	keys := make([]recordKey, 0, len(t.waitingByRecord))
+	for k := range t.waitingByRecord {
+		keys = append(keys, k)
+	}
+	return keys
 }
 
 // isAudioDownloadRun reports whether job is a normal audio download run rather
@@ -334,18 +369,17 @@ func (t *pendingTracker) onRecordJobCreated(key recordKey, job domain.Job) {
 	if len(waiters) == 0 {
 		return
 	}
-	curGen := t.recordGen[key]
 	now := time.Now().UTC()
 	for pendingID, w := range waiters {
-		if w.recordGen != curGen {
-			delete(waiters, pendingID)
-			continue
-		}
 		if !jobMatchesPendingWatch(job, w) {
 			continue
 		}
 		e := t.entries[pendingID]
 		if e == nil || e.status == domain.PendingStatusRemoved {
+			delete(waiters, pendingID)
+			continue
+		}
+		if cur, ok := e.waiting[key]; !ok || cur.watchID != w.watchID {
 			delete(waiters, pendingID)
 			continue
 		}
@@ -367,16 +401,15 @@ func (t *pendingTracker) onRecordJobCreated(key recordKey, job domain.Job) {
 	}
 }
 
-// onRecordDeleted invalidates all watches on key and bumps key's record
-// generation so deleting a record and re-adding it later can never bind a new
-// job to an old pending_id. Caller holds coordMu.
+// onRecordDeleted detaches all watches on key without retaining per-key
+// state so deleting and re-adding a record can never bind a new job to an old
+// pending_id and repeated deletions never leak memory. Caller holds coordMu.
 func (t *pendingTracker) onRecordDeleted(key recordKey) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.recordGen[key]++
 	waiters := t.waitingByRecord[key]
 	if len(waiters) == 0 {
 		return
@@ -564,7 +597,7 @@ func entryToStatus(id int64, e *pendingTrackEntry) domain.PendingAddStatus {
 	return out
 }
 
-func (t *pendingTracker) resolveWaitingResult(id int64, attachByKey map[recordKey]string, doneKeys, removedKeys, pausedKeys []recordKey, expectedGen map[recordKey]uint64) (domain.PendingAddStatus, bool) {
+func (t *pendingTracker) resolveWaitingResult(id int64, attachByKey map[recordKey]string, doneKeys, removedKeys, pausedKeys []recordKey, expectedWatch map[recordKey]uint64) (domain.PendingAddStatus, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e, ok := t.entries[id]
@@ -575,12 +608,12 @@ func (t *pendingTracker) resolveWaitingResult(id int64, attachByKey map[recordKe
 		return entryToStatus(id, e), true
 	}
 	now := time.Now().UTC()
-	matchesGen := func(key recordKey) bool {
+	matchesWatch := func(key recordKey) bool {
 		w, stillWaiting := e.waiting[key]
 		if !stillWaiting {
 			return false
 		}
-		if gen, has := expectedGen[key]; has && (w.recordGen != gen || t.recordGen[key] != gen) {
+		if wid, has := expectedWatch[key]; has && w.watchID != wid {
 			return false
 		}
 		return true
@@ -595,7 +628,7 @@ func (t *pendingTracker) resolveWaitingResult(id int64, attachByKey map[recordKe
 		}
 	}
 	for key, jid := range attachByKey {
-		if !matchesGen(key) {
+		if !matchesWatch(key) {
 			continue
 		}
 		if jid != "" && !slices.Contains(e.jobIDs, jid) {
@@ -604,21 +637,21 @@ func (t *pendingTracker) resolveWaitingResult(id int64, attachByKey map[recordKe
 		dropWait(key)
 	}
 	for _, k := range doneKeys {
-		if !matchesGen(k) {
+		if !matchesWatch(k) {
 			continue
 		}
 		dropWait(k)
 		e.completedRecords++
 	}
 	for _, k := range removedKeys {
-		if !matchesGen(k) {
+		if !matchesWatch(k) {
 			continue
 		}
 		dropWait(k)
 		e.removedRecords++
 	}
 	for _, k := range pausedKeys {
-		if !matchesGen(k) {
+		if !matchesWatch(k) {
 			continue
 		}
 		dropWait(k)
@@ -703,14 +736,14 @@ func (m *Manager) GetPendingStatus(ctx context.Context, id int64) (domain.Pendin
 	// newly active matching audio run.
 	now := time.Now().UTC()
 	var (
-		attachByKey = map[recordKey]string{}
-		expectedGen = map[recordKey]uint64{}
-		doneKeys    []recordKey
-		removedKeys []recordKey
-		pausedKeys  []recordKey
+		attachByKey   = map[recordKey]string{}
+		expectedWatch = map[recordKey]uint64{}
+		doneKeys      []recordKey
+		removedKeys   []recordKey
+		pausedKeys    []recordKey
 	)
 	for key, w := range waiting {
-		expectedGen[key] = w.recordGen
+		expectedWatch[key] = w.watchID
 		rec, rerr := m.recordStatus(ctx, key.kind, key.id)
 		if errors.Is(rerr, db.ErrRecordNotFound) {
 			removedKeys = append(removedKeys, key)
@@ -754,7 +787,7 @@ func (m *Manager) GetPendingStatus(ctx context.Context, id int64) (domain.Pendin
 		}
 	}
 	if len(attachByKey) > 0 || len(doneKeys) > 0 || len(removedKeys) > 0 || len(pausedKeys) > 0 {
-		if updated, ok := m.pendingTrack.resolveWaitingResult(id, attachByKey, doneKeys, removedKeys, pausedKeys, expectedGen); ok {
+		if updated, ok := m.pendingTrack.resolveWaitingResult(id, attachByKey, doneKeys, removedKeys, pausedKeys, expectedWatch); ok {
 			return updated, nil
 		}
 	}

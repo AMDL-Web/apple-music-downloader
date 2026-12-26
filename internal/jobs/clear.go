@@ -140,6 +140,23 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 		}
 		addRecord(ref.Kind, ref.ID)
 	}
+	// Also capture any already-resolved records (such as partially downloaded
+	// albums widened while the queue was full) with no active run that still
+	// hold pending tracker watches so ClearQueue leaves no orphaned watches.
+	for _, key := range m.pendingTrack.waitingKeys() {
+		if seenRecords[key] {
+			continue
+		}
+		if _, active, aerr := m.store.ActiveRunID(ctx, key.kind, key.id); aerr != nil {
+			return out, aerr
+		} else if active {
+			continue
+		}
+		if err := m.store.SetPaused(ctx, key.kind, key.id, true, now); err != nil && !errors.Is(err, db.ErrRecordNotFound) {
+			return out, err
+		}
+		addRecord(key.kind, key.id)
+	}
 
 	// Stop queued jobs first so idle workers cannot claim them while running
 	// jobs are cancelling.

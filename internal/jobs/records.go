@@ -282,11 +282,32 @@ func (m *Manager) addAlbumTracked(ctx context.Context, add db.AlbumAdd, trigger 
 		}
 		return AddRecorded, domain.Job{}, nil
 	}
-	if outcome == AddActive && pendingID > 0 && !isAudioDownloadRun(job) {
-		// Active run is covers/lyrics-only: wait for the next audio run instead
-		// of binding the non-audio job to this pending add.
-		m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID, watchSongID)
-		return AddRecorded, domain.Job{}, nil
+	if outcome == AddActive && pendingID > 0 {
+		// Verify the active run actually covers our target scope and track(s).
+		// For example, a covers/lyrics run or an already-planned running audio
+		// job that omitted watchSongID (or omitted remaining tracks of a
+		// whole-album add) must NOT be bound; wait for the picker's next run.
+		coversTarget := jobMatchesPendingWatch(job, pendingRecordWatch{songID: watchSongID})
+		if coversTarget && add.WantedAll && job.Status == domain.JobRunning {
+			if plan, perr := ParsePlan(job); perr == nil && plan.Planned {
+				plannedSongs := make(map[string]struct{}, len(plan.Slots))
+				for _, slot := range plan.Slots {
+					plannedSongs[slot.SongID] = struct{}{}
+				}
+				if len(plannedSongs)+after.TracksDone < after.TracksWanted {
+					coversTarget = false
+				}
+			}
+		}
+		if !coversTarget {
+			if watchSongID != "" {
+				if marks, merr := m.store.SongMarks(ctx, []string{watchSongID}); merr == nil && marks[watchSongID].ID == add.ID && marks[watchSongID].SongState == domain.AudioDone {
+					return AddAlreadyDone, domain.Job{}, nil
+				}
+			}
+			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID, watchSongID)
+			return AddRecorded, domain.Job{}, nil
+		}
 	}
 	if outcome == AddRecorded && pendingID > 0 {
 		if rec, rerr := m.recordStatus(ctx, domain.ResourceAlbum, add.ID); rerr == nil && !rec.paused && rec.catalog == domain.CatalogOK {

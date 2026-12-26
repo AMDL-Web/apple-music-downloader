@@ -286,6 +286,8 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (res pe
 		case AddRecorded:
 			if paused != nil && *paused {
 				res.pausedCount++
+			} else if rec, rerr := m.recordStatus(ctx, domain.ResourceAlbum, id); rerr == nil && rec.paused {
+				res.pausedCount++
 			}
 		}
 		return nil

@@ -579,4 +579,278 @@ func TestPendingTrackHistoryEvictionDeduplicatesAndClearQueueCleansWatches(t *te
 	if err != nil || got.Status != domain.PendingStatusRemoved {
 		t.Fatalf("after ClearQueue status = %+v (err=%v), want removed", got, err)
 	}
+
+	// 3. Repeated record deletions must not retain unbounded per-key metadata.
+	for i := range 10000 {
+		tr.onRecordDeleted(recordKey{kind: domain.ResourceAlbum, id: fmt.Sprintf("del_%d", i)})
+	}
+	if len(tr.waitingByRecord) != 0 {
+		t.Fatalf("waitingByRecord grew to %d after deletions, want 0", len(tr.waitingByRecord))
+	}
+}
+
+type blockingArtistCatalog struct {
+	entered chan struct{}
+	release chan struct{}
+	albums  []string
+}
+
+func (c *blockingArtistCatalog) AccountStorefront(context.Context) (string, error) { return "us", nil }
+func (c *blockingArtistCatalog) SongAlbumID(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (c *blockingArtistCatalog) ArtistAlbumIDs(ctx context.Context, _, _, _ string) ([]string, error) {
+	select {
+	case c.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-c.release:
+		return c.albums, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestPendingTrackDuplicateArtistSubmitDuringResolvePreservesAllAlbums(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	albums := make([]string, 12)
+	for i := range albums {
+		albums[i] = fmt.Sprintf("dup_art_alb_%02d", i)
+	}
+	proc := &recordProcessor{dir: t.TempDir(), tracks: []string{"1"}}
+	m, _ := newRecordManager(t, proc, config.Default())
+	m.capacity = 2
+
+	cat := &blockingArtistCatalog{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		albums:  albums,
+	}
+	m.SetCatalog(cat)
+
+	// 1. First submit starts resolving artist with 12 albums (capacity=2 -> 2 queued + 10 waiting).
+	first := m.SubmitBatch(ctx, []string{"artist|us|art_dup"}, nil)
+	if first.Accepted != 1 || first.Results[0].PendingID <= 0 {
+		t.Fatalf("first artist submit = %+v", first)
+	}
+	pid := first.Results[0].PendingID
+
+	// Pre-register a watch on album 0 while status is resolving, simulating partial
+	// progress during in-flight resolution when a duplicate submit arrives.
+	m.pendingTrack.watchRecord(pid, recordKey{domain.ResourceAlbum, albums[0]}, "", "")
+
+	// 2. Duplicate submit of the SAME artist while resolving reuses pid and MUST NOT wipe watches!
+	dup := m.SubmitBatch(ctx, []string{"artist|us|art_dup"}, nil)
+	if dup.Accepted != 1 || dup.Results[0].PendingID != pid {
+		t.Fatalf("duplicate artist submit = %+v, want reused pending_id %d", dup, pid)
+	}
+	_, waitingAfterDup, ok := m.pendingTrack.snapshot(pid)
+	if !ok || len(waitingAfterDup) != 1 {
+		t.Fatalf("duplicate submit wiped in-flight watch: ok=%v waiting=%+v", ok, waitingAfterDup)
+	}
+
+	// 3. Also exercise concurrent duplicate submit right while ArtistAlbumIDs is in flight.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.resolvePending(ctx)
+	}()
+	select {
+	case <-cat.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ArtistAlbumIDs")
+	}
+	dup2 := m.SubmitBatch(ctx, []string{"artist|us|art_dup"}, nil)
+	if dup2.Results[0].PendingID != pid {
+		t.Fatalf("concurrent dup submit pending_id = %d, want %d", dup2.Results[0].PendingID, pid)
+	}
+	close(cat.release)
+	<-done
+
+	// Start workers so picker schedules all remaining albums to completion.
+	m.Start(ctx)
+	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+
+	final := waitPendingStatus(t, m, pid, domain.PendingStatusJobCreated)
+	if len(final.JobIDs) != 12 {
+		t.Fatalf("final job_ids count = %d (%v), want all 12 albums without drops", len(final.JobIDs), final.JobIDs)
+	}
+}
+
+func TestPendingTrackAddActiveNotWidenedChecksPlannedSongScope(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hold := make(chan struct{})
+	var closeHold sync.Once
+	releaseHold := func() { closeHold.Do(func() { close(hold) }) }
+	planned := make(chan struct{}, 2)
+	proc := &recordProcessor{
+		dir:    t.TempDir(),
+		tracks: []string{"101", "102"},
+		outcome: func(s PlannedSlot) error {
+			if s.FileKey.SongID == "101" {
+				select {
+				case planned <- struct{}{}:
+				default:
+				}
+				<-hold
+			}
+			return nil
+		},
+	}
+	m, _ := newRecordManager(t, proc, config.Default())
+	cat := &blockingSongCatalog{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		albumID: "alb_scope",
+	}
+	m.SetCatalog(cat)
+	m.Start(ctx)
+	t.Cleanup(func() {
+		releaseHold()
+		select {
+		case <-cat.release:
+		default:
+			close(cat.release)
+		}
+		_ = m.Shutdown(context.Background())
+	})
+
+	// 1. Submit bare song 102 first -> enters pending_adds and blocks in SongAlbumID.
+	pendSub := m.SubmitBatch(ctx, []string{"song|us|102"}, nil)
+	if pendSub.Accepted != 1 || pendSub.Results[0].PendingID <= 0 {
+		t.Fatalf("pending song 102 submit = %+v", pendSub)
+	}
+	pid := pendSub.Results[0].PendingID
+	select {
+	case <-cat.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SongAlbumID(102)")
+	}
+
+	// 2. Submit track 101 on alb_scope -> jobA starts and plans ONLY track 101.
+	first := m.SubmitBatch(ctx, []string{"song|us|101|alb_scope"}, nil)
+	if first.Accepted != 1 || first.Results[0].Job == nil {
+		t.Fatalf("track 101 submit = %+v", first)
+	}
+	jobA := first.Results[0].Job.ID
+	select {
+	case <-planned:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for jobA to plan track 101")
+	}
+
+	// 3. Submit song 102 via album-track link -> widens alb_scope BEFORE pending 102 commits,
+	// so when pending 102 commits it hits AddActive && !widened!
+	direct := m.SubmitBatch(ctx, []string{"song|us|102|alb_scope"}, nil)
+	if direct.Accepted != 1 {
+		t.Fatalf("direct track 102 submit = %+v", direct)
+	}
+
+	// 4. Unblock SongAlbumID for pending 102 -> MUST NOT bind jobA (which only planned 101)!
+	close(cat.release)
+	st := waitPendingStatus(t, m, pid, domain.PendingStatusQueuedForPicker)
+	if len(st.JobIDs) != 0 {
+		t.Fatalf("pending 102 falsely bound jobA (which only planned 101): %+v", st)
+	}
+
+	// 5. Release jobA -> picker queues jobB for song 102 -> pending 102 binds jobB!
+	releaseHold()
+	done := waitPendingStatus(t, m, pid, domain.PendingStatusJobCreated)
+	if len(done.JobIDs) != 1 || done.JobIDs[0] == jobA {
+		t.Fatalf("pending 102 final job_ids = %v, want single new job != %s", done.JobIDs, jobA)
+	}
+}
+
+func TestPendingTrackClearQueueCleansResolvedPartialAlbumOverflowWatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	proc := &recordProcessor{dir: t.TempDir(), tracks: []string{"101", "102"}}
+	m, _ := newRecordManager(t, proc, config.Default())
+	m.capacity = 1
+
+	// Seed an ALREADY-RESOLVED album with track 101 done (not returned by ListOverflowQueuedRecords).
+	if _, err := m.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb_partial", SongIDs: []string{"101"}, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "alb_partial", Name: "Partial", ReleaseTrackCount: 2},
+		Tracks: []domain.Track{
+			{SongID: "101", TrackNumber: 1, SongNumber: 1, Name: "Track 101"},
+			{SongID: "102", TrackNumber: 2, SongNumber: 2, Name: "Track 102"},
+		},
+		Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.store.MarkFileDone(ctx, domain.FileKey{
+		OwnerKind: domain.ResourceAlbum, OwnerID: "alb_partial", SongID: "101", Slot: domain.SlotMain,
+	}, db.FileOutcome{Path: "/tmp/t101.m4a", Codec: "alac", FileSize: 100, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fill capacity=1 so widening alb_partial via artist pending add enters queued_for_picker.
+	m.SubmitBatch(ctx, []string{"album|us|alb_full_blk"}, nil)
+	m.SetCatalog(&trackStubCatalog{artists: map[string][]string{"art_partial": {"alb_partial"}}})
+	sub := m.SubmitBatch(ctx, []string{"artist|us|art_partial"}, nil)
+	pid := sub.Results[0].PendingID
+	m.resolvePending(ctx)
+
+	st, err := m.GetPendingStatus(ctx, pid)
+	if err != nil || st.Status != domain.PendingStatusQueuedForPicker {
+		t.Fatalf("before ClearQueue status = %+v (err=%v), want queued_for_picker", st, err)
+	}
+
+	// ClearQueue must pause alb_partial (preserving done track 101) AND clear its watch!
+	res, err := m.ClearQueue(ctx, ClearQueueRequest{})
+	if err != nil {
+		t.Fatalf("ClearQueue: %v", err)
+	}
+	if res.PausedRecords < 1 {
+		t.Fatalf("ClearQueue result = %+v, want PausedRecords >= 1 for alb_partial", res)
+	}
+	m.pendingTrack.mu.Lock()
+	leaked := len(m.pendingTrack.waitingByRecord)
+	m.pendingTrack.mu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("ClearQueue leaked %d waitingByRecord entries for resolved partial album", leaked)
+	}
+	after, err := m.GetPendingStatus(ctx, pid)
+	if err != nil || after.Status != domain.PendingStatusFailed {
+		t.Fatalf("after ClearQueue status = %+v (err=%v), want failed (record is paused)", after, err)
+	}
+}
+
+func TestPendingTrackArtistSolePausedAlbumReportsFailedNotCompleted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	proc := &recordProcessor{dir: t.TempDir(), tracks: []string{"1"}}
+	m, _ := newRecordManager(t, proc, config.Default())
+
+	// Pre-seed sole album already paused by the user.
+	paused := true
+	if _, err := m.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb_paused_only", WantedAll: true, Paused: &paused, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	m.SetCatalog(&trackStubCatalog{artists: map[string][]string{"art_paused": {"alb_paused_only"}}})
+	sub := m.SubmitBatch(ctx, []string{"artist|us|art_paused"}, nil)
+	pid := sub.Results[0].PendingID
+	m.resolvePending(ctx)
+
+	st, err := m.GetPendingStatus(ctx, pid)
+	if err != nil {
+		t.Fatalf("GetPendingStatus: %v", err)
+	}
+	if st.Status != domain.PendingStatusFailed || st.Error == "" {
+		t.Fatalf("artist with sole paused album status = %+v, want failed with paused reason (not completed)", st)
+	}
 }
