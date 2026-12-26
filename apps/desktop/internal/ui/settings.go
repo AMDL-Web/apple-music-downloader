@@ -62,13 +62,14 @@ type settingsForm struct {
 	testing         bool
 	testSeq         uint64
 	// testFrom is when the running test started.
-	testFrom time.Time
-	checks   []mode.Check
-	tested   string
-	edit     fieldEdit
-	login    loginForm
-	order    orderDrag
-	drmOrder drmOrderDrag
+	testFrom     time.Time
+	checks       []mode.Check
+	tested       string
+	testedChecks map[string][]mode.Check
+	edit         fieldEdit
+	login        loginForm
+	order        orderDrag
+	drmOrder     drmOrderDrag
 	// syncGuide is the open library-sync onboarding confirmation sheet.
 	syncGuide *syncGuideState
 	// flacMigratePrompt shows an inline migration-guide shortcut under

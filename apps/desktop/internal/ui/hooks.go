@@ -891,30 +891,33 @@ func (a *App) hookDialog() {
 				if kind == "deleted" {
 					msg = locales.EditorConflictDeleted()
 				}
-				inlineBanner("hook-conflict-banner", bannerWarn, style.Gap(10), style.Align(style.Center)).Children(func() {
-					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
-					ui.Text(msg).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					if kind == "changed" {
-						button(buttonPlain, locales.ActionReload(), nil).Key("hook-conflict-reload").Disabled(slowFn).OnClick(func() {
-							if cur, ok := a.hookEntryByName(d.editing); ok {
-								d.baseSnap = hookEntrySnapshot(cur)
-								d.seenRemoteSnap = ""
-								d.conflictKind = ""
-								d.conflictAck = false
-								d.loadEntry(cur)
-								a.Sync()
-							}
-						})
-						button(buttonPlain, locales.ActionOverwrite(), nil).Key("hook-conflict-overwrite").Disabled(slowFn).OnClick(func() {
-							d.conflictAck = true
-							a.saveHook(d)
-						})
-					} else {
-						button(buttonPlain, locales.ActionRecreate(), nil).Key("hook-conflict-recreate").Disabled(slowFn).OnClick(func() {
-							d.conflictAck = true
-							a.saveHook(d)
-						})
-					}
+				inlineBannerColumn("hook-conflict-banner", bannerWarn, style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+						ui.Text(msg).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					})
+					ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+						if kind == "changed" {
+							button(buttonPlain, locales.ActionReload(), nil).Key("hook-conflict-reload").Disabled(slowFn).OnClick(func() {
+								if cur, ok := a.hookEntryByName(d.editing); ok {
+									d.baseSnap = hookEntrySnapshot(cur)
+									d.seenRemoteSnap = ""
+									d.conflictKind = ""
+									d.conflictAck = false
+									d.loadEntry(cur)
+									a.Sync()
+								}
+							})
+							button(buttonPlain, locales.ActionOverwrite(), nil).Key("hook-conflict-overwrite").Disabled(slowFn).OnClick(func() {
+								d.conflictAck = true
+								a.saveHook(d)
+							})
+						} else {
+							button(buttonPlain, locales.ActionRecreate(), nil).Key("hook-conflict-recreate").Disabled(slowFn).OnClick(func() {
+								a.recreateDeletedHook(d)
+							})
+						}
+					})
 				})
 			})
 		})
@@ -1233,6 +1236,50 @@ func choiceChip(key, text string, on func() bool, onClick func()) {
 	})
 }
 
+// recreateDeletedHook transitions an edit sheet whose target webhook was
+// deleted externally into a fresh creation flow that preserves the user's
+// chosen name, events, filters, and service preset while requiring the
+// non-readable service target/credentials to be entered anew.
+func (a *App) recreateDeletedHook(d *hookSheet) {
+	if d == nil || d.busy {
+		return
+	}
+	prevName := d.editing
+	prevPreset := d.kind
+	if prevPreset == "" {
+		prevPreset = d.preset
+	}
+	d.editing = ""
+	d.replace = false
+	d.conflictKind = ""
+	d.conflictAck = false
+	d.baseSnap = ""
+	d.seenRemoteSnap = ""
+	d.err = ""
+	d.name = prevName
+	if d.nameSig != nil {
+		d.nameSig.Set(prevName)
+	} else {
+		d.nameSig = ui.NewSignal(prevName)
+	}
+	d.fields, d.choice = map[string]*string{}, map[string]*int{}
+	d.fieldSigs, d.secretShown, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[bool]{}, map[string]*ui.Signal[int]{}
+	if p, ok := a.findPreset(prevPreset); ok {
+		d.preset = p.ID
+		for _, f := range p.Fields {
+			d.fields[f.Key] = new(string)
+			d.fieldSigs[f.Key] = ui.NewSignal("")
+			d.secretShown[f.Key] = ui.NewSignal(false)
+			i := max(0, slices.Index(f.Choices, f.Default))
+			d.choice[f.Key] = &i
+			d.choiceSigs[f.Key] = ui.NewSignal(i)
+		}
+	} else {
+		d.preset = ""
+	}
+	a.Sync()
+}
+
 // saveHook sends the sheet: events and job types, and the service's
 // request when the hook is new or pointed anew.
 func (a *App) saveHook(d *hookSheet) {
@@ -1251,7 +1298,6 @@ func (a *App) saveHook(d *hookSheet) {
 			return
 		}
 	}
-	wasNew := d.editing == ""
 	name := d.editing
 	if name == "" || d.preset == execPresetID {
 		if d.nameSig != nil {
@@ -1351,25 +1397,59 @@ func (a *App) saveHook(d *hookSheet) {
 	d.saveConnGen = connGen
 	d.busy, d.since, d.err = true, now, ""
 	a.Sync()
-	a.Store.PutHook(name, w, func(reason string) {
-		if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
-			return
-		}
-		sheet.busy = false
-		sheet.saveConnGen = 0
-		if reason == store.ErrSaveSuperseded {
+
+	commitPut := func() {
+		a.Store.PutHook(name, w, func(reason string) {
+			if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+				return
+			}
+			sheet.busy = false
+			sheet.saveConnGen = 0
+			if reason == store.ErrSaveSuperseded {
+				a.Sync()
+				return
+			}
+			if reason != "" {
+				sheet.err = reason
+				a.Sync()
+				return
+			}
+			sheet.open = false
 			a.Sync()
-			return
-		}
-		if reason != "" {
-			sheet.err = reason
-			a.Sync()
-			return
-		}
-		sheet.open = false
-		if wasNew && a.Store != nil && a.Store.Server.Hooks != nil && !a.Store.Server.Hooks.Enabled {
-			a.Store.SetHooksEnabled(true)
-		}
-		a.Sync()
-	})
+		})
+	}
+
+	// Pre-save authoritative check when editing an existing webhook so delayed
+	// or blocked SSE events cannot let stale editors silently overwrite or
+	// resurrect a webhook edited/deleted externally.
+	if sheet.editing != "" && sheet.baseSnap != "" {
+		a.Store.FetchHooksNow(func(_ *client.Hooks, fetchErr string) {
+			if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+				return
+			}
+			if fetchErr != "" {
+				sheet.busy = false
+				sheet.saveConnGen = 0
+				sheet.err = fetchErr
+				a.Sync()
+				return
+			}
+			sheet.busy = false
+			a.syncHookConflict(sheet)
+			if sheet.conflictKind != "" && !sheet.conflictAck {
+				sheet.saveConnGen = 0
+				if sheet.conflictKind == "deleted" {
+					sheet.err = locales.EditorConflictDeleted()
+				} else {
+					sheet.err = locales.EditorConflictChanged()
+				}
+				a.Sync()
+				return
+			}
+			sheet.busy = true
+			commitPut()
+		})
+		return
+	}
+	commitPut()
 }

@@ -1,0 +1,616 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/domain"
+	"amdl/internal/outputrule"
+	"amdl/internal/themes"
+)
+
+func TestNewWebhookDoesNotAutoEnableDisabledMasterSwitch(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var masterPutCount atomic.Int32
+	var hookPutCount atomic.Int32
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/hooks": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.Hooks{
+				Enabled: false,
+				Entries: []client.HookEntry{
+					{Name: "existing-1", Type: "webhook", Preset: "ntfy", Enabled: true, Events: []string{"job_finished"}},
+					{Name: "existing-2", Type: "exec", Enabled: true, Events: []string{"job_finished"}},
+				},
+			})
+		},
+		"PUT /api/v1/hooks": func(w http.ResponseWriter, r *http.Request) {
+			masterPutCount.Add(1)
+			testkit.Reply(w, http.StatusOK, client.Hooks{Enabled: true})
+		},
+		"PUT /api/v1/hooks/{name}": func(w http.ResponseWriter, r *http.Request) {
+			hookPutCount.Add(1)
+			testkit.Reply(w, http.StatusOK, client.HookEntry{
+				Name: r.PathValue("name"), Type: "webhook", Preset: "ntfy", Enabled: true, Events: []string{"job_finished"},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Server.HookPresets = []client.HookPreset{{
+		ID: "ntfy", Name: "ntfy", Kind: "notify", Events: []string{"job_finished"},
+		Fields: []client.HookField{{Key: "url", Label: "URL"}},
+	}}
+	a.Store.Server.Hooks = &client.Hooks{
+		Enabled: false,
+		Entries: []client.HookEntry{
+			{Name: "existing-1", Type: "webhook", Preset: "ntfy", Enabled: true, Events: []string{"job_finished"}},
+			{Name: "existing-2", Type: "exec", Enabled: true, Events: []string{"job_finished"}},
+		},
+	}
+
+	tt := stillTester(a.View, 1280, 840)
+	defer tt.Close()
+	tt.Frame()
+
+	a.openHookSheet(nil, "ntfy")
+	tt.Frame()
+	a.hookAsk.fieldSigs["url"].Set("https://ntfy.sh/test-topic")
+	a.saveHook(a.hookAsk)
+	run(func() bool { return hookPutCount.Load() == 1 && (a.hookAsk == nil || !a.hookAsk.open) })
+	tt.Frame()
+
+	if masterPutCount.Load() != 0 {
+		t.Fatalf("creating new webhook unexpectedly flipped master hooks switch (%d PUT /api/v1/hooks calls)", masterPutCount.Load())
+	}
+	if a.Store.Server.Hooks.Enabled {
+		t.Fatalf("master hooks switch became enabled after creating new webhook")
+	}
+}
+
+func TestRuleAndHookPreSaveFetchBlocksStaleOverwriteAndResurrectionWithoutSSE(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		ruleGetMode atomic.Int32 // 0=initial, 1=modified externally, 2=deleted externally, 3=fetch error
+		rulePuts    atomic.Int32
+		hookGetMode atomic.Int32 // 0=initial, 1=modified externally, 2=deleted externally, 3=fetch error
+		hookPuts    atomic.Int32
+	)
+	origRule := client.Rule{
+		ID: "r1", Name: "Initial Rule", Enabled: true, Match: "all",
+		Actions: []outputrule.Action{{Processor: outputrule.ProcessorJoin, Params: map[string]string{"separator": ", ", "apply_to": "both"}}},
+	}
+	modRule := origRule.Clone()
+	modRule.Name = "CLI Modified Rule"
+
+	origHook := client.HookEntry{Name: "h1", Type: "webhook", Preset: "ntfy", Enabled: true, Events: []string{"job_finished"}}
+	modHook := origHook
+	modHook.Events = []string{"job_finished", "job_failed"}
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/rules": func(w http.ResponseWriter, r *http.Request) {
+			switch ruleGetMode.Load() {
+			case 1:
+				testkit.Reply(w, http.StatusOK, client.Rules{Rules: []client.Rule{modRule}})
+			case 2:
+				testkit.Reply(w, http.StatusOK, client.Rules{Rules: nil})
+			case 3:
+				testkit.Reply(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]string{"code": "unavailable", "message": "backend down"}})
+			default:
+				testkit.Reply(w, http.StatusOK, client.Rules{Rules: []client.Rule{origRule}})
+			}
+		},
+		"PUT /api/v1/rules/{id}": func(w http.ResponseWriter, r *http.Request) {
+			rulePuts.Add(1)
+			testkit.Reply(w, http.StatusOK, origRule)
+		},
+		"GET /api/v1/hooks": func(w http.ResponseWriter, r *http.Request) {
+			switch hookGetMode.Load() {
+			case 1:
+				testkit.Reply(w, http.StatusOK, client.Hooks{Enabled: true, Entries: []client.HookEntry{modHook}})
+			case 2:
+				testkit.Reply(w, http.StatusOK, client.Hooks{Enabled: true, Entries: nil})
+			case 3:
+				testkit.Reply(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]string{"code": "unavailable", "message": "backend down"}})
+			default:
+				testkit.Reply(w, http.StatusOK, client.Hooks{Enabled: true, Entries: []client.HookEntry{origHook}})
+			}
+		},
+		"PUT /api/v1/hooks/{name}": func(w http.ResponseWriter, r *http.Request) {
+			hookPuts.Add(1)
+			testkit.Reply(w, http.StatusOK, origHook)
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Server.Rules = &client.Rules{Rules: []client.Rule{origRule}}
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{origHook}}
+	a.Store.Server.HookPresets = []client.HookPreset{{ID: "ntfy", Name: "ntfy", Kind: "notify"}}
+
+	tt := stillTester(a.View, 1280, 840)
+	defer tt.Close()
+	tt.Frame()
+
+	// 1. Rule edited externally without SSE: pre-save fetch must block PUT and enter conflict.
+	a.openRuleSheet(&origRule, "")
+	tt.Frame()
+	ruleGetMode.Store(1)
+	a.saveRule(a.ruleAsk)
+	run(func() bool { return !a.ruleAsk.busy })
+	if rulePuts.Load() != 0 || a.ruleAsk.conflictKind != "changed" {
+		t.Fatalf("rule pre-save conflict check failed: puts=%d conflict=%q err=%q", rulePuts.Load(), a.ruleAsk.conflictKind, a.ruleAsk.err)
+	}
+
+	// 2. Rule deleted externally without SSE: pre-save fetch must block resurrection.
+	a.ruleAsk = nil
+	a.Store.Server.Rules = &client.Rules{Rules: []client.Rule{origRule}}
+	a.openRuleSheet(&origRule, "")
+	tt.Frame()
+	ruleGetMode.Store(2)
+	a.saveRule(a.ruleAsk)
+	run(func() bool { return !a.ruleAsk.busy })
+	if rulePuts.Load() != 0 || a.ruleAsk.conflictKind != "deleted" {
+		t.Fatalf("rule pre-save delete check failed: puts=%d conflict=%q", rulePuts.Load(), a.ruleAsk.conflictKind)
+	}
+
+	// 3. Rule pre-save fetch error must abort write and surface error.
+	a.ruleAsk = nil
+	a.Store.Server.Rules = &client.Rules{Rules: []client.Rule{origRule}}
+	a.openRuleSheet(&origRule, "")
+	tt.Frame()
+	ruleGetMode.Store(3)
+	a.saveRule(a.ruleAsk)
+	run(func() bool { return !a.ruleAsk.busy })
+	if rulePuts.Load() != 0 || a.ruleAsk.err == "" {
+		t.Fatalf("rule pre-save fetch error must abort write: puts=%d err=%q", rulePuts.Load(), a.ruleAsk.err)
+	}
+
+	// 4. Hook edited externally without SSE: pre-save fetch must block PUT and enter conflict.
+	a.openHookSheet(&origHook, "")
+	tt.Frame()
+	hookGetMode.Store(1)
+	a.saveHook(a.hookAsk)
+	run(func() bool { return !a.hookAsk.busy })
+	if hookPuts.Load() != 0 || a.hookAsk.conflictKind != "changed" {
+		t.Fatalf("hook pre-save conflict check failed: puts=%d conflict=%q err=%q", hookPuts.Load(), a.hookAsk.conflictKind, a.hookAsk.err)
+	}
+
+	// 5. Hook deleted externally without SSE: pre-save fetch must block PUT and mark deleted.
+	a.hookAsk = nil
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{origHook}}
+	a.openHookSheet(&origHook, "")
+	tt.Frame()
+	hookGetMode.Store(2)
+	a.saveHook(a.hookAsk)
+	run(func() bool { return !a.hookAsk.busy })
+	if hookPuts.Load() != 0 || a.hookAsk.conflictKind != "deleted" {
+		t.Fatalf("hook pre-save delete check failed: puts=%d conflict=%q", hookPuts.Load(), a.hookAsk.conflictKind)
+	}
+}
+
+func TestDeletedHookRecreateEntersServiceConfigKeepingEvents(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var puts atomic.Int32
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"PUT /api/v1/hooks/{name}": func(w http.ResponseWriter, r *http.Request) {
+			puts.Add(1)
+			testkit.Reply(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": "invalid", "message": "url required"}})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Server.HookPresets = []client.HookPreset{{
+		ID: "ntfy", Name: "ntfy", Kind: "notify",
+		Fields: []client.HookField{{Key: "url", Label: "Topic URL"}},
+	}}
+	orig := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "ntfy", Enabled: true,
+		Events: []string{"job_finished", "job_failed"}, JobTypes: []string{"album"},
+	}
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{orig}}
+
+	tt := stillTester(a.View, 1280, 840)
+	defer tt.Close()
+	tt.Frame()
+
+	a.openHookSheet(&orig, "")
+	tt.Frame()
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true}
+	bumpSignal(a.sig.revHooks)
+	a.Sync()
+	tt.Frame()
+	if a.hookAsk.conflictKind != "deleted" {
+		t.Fatalf("expected deleted conflict, got %q", a.hookAsk.conflictKind)
+	}
+
+	if err := tt.Click(locales.ActionRecreate()); err != nil {
+		t.Fatalf("click Recreate: %v", err)
+	}
+	tt.Frame()
+
+	if puts.Load() != 0 {
+		t.Fatalf("Recreate sent premature PUT without service credentials (%d puts)", puts.Load())
+	}
+	d := a.hookAsk
+	if d == nil || d.editing != "" || d.preset != "ntfy" || d.name != "alerts" {
+		t.Fatalf("Recreate did not enter fresh service config for alerts/ntfy: %+v", d)
+	}
+	if !d.events["job_finished"] || !d.events["job_failed"] || !d.types["album"] {
+		t.Fatalf("Recreate dropped events/types: events=%v types=%v", d.events, d.types)
+	}
+	if _, ok := d.fieldSigs["url"]; !ok {
+		t.Fatalf("Recreate did not initialize service fields for entering URL/credentials")
+	}
+}
+
+func TestWallpaperCacheMultiSubscriberAndRetryAfterFailure(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	img.Set(0, 0, color.RGBA{R: 120, G: 180, B: 240, A: 255})
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	goodPNG := buf.Bytes()
+
+	var attempt atomic.Int32
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempt.Add(1)
+		if n == 1 {
+			started <- struct{}{}
+			<-release
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(goodPNG)
+	}))
+	defer srv.Close()
+
+	wc := newWallpaperCache()
+	url := srv.URL + "/bg.png"
+	sub1 := make(chan struct{}, 1)
+	sub2 := make(chan struct{}, 1)
+
+	wc.getEntry(url, nil, url, true, func() { sub1 <- struct{}{} })
+	<-started
+	// Second mount subscribes while first fetch is still in flight.
+	wc.getEntry(url, nil, url, true, func() { sub2 <- struct{}{} })
+	close(release)
+
+	for i, ch := range []chan struct{}{sub1, sub2} {
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("subscriber %d never notified for in-flight wallpaper fetch", i+1)
+		}
+	}
+	if ent, errText := wc.getCached(url); ent != nil || errText == "" {
+		t.Fatalf("expected failed fetch error recorded without caching entry: ent=%v err=%q", ent, errText)
+	}
+
+	// Clearing error (user re-entering/retrying URL) must retry and succeed!
+	wc.clearError(url)
+	sub3 := make(chan struct{}, 1)
+	wc.getEntry(url, nil, url, true, func() { sub3 <- struct{}{} })
+	select {
+	case <-sub3:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retry fetch never completed")
+	}
+	if ent, errText := wc.getCached(url); !wc.hasImage(ent) || errText != "" {
+		t.Fatalf("expected retry to decode wallpaper cleanly: hasImage=%v err=%q", wc.hasImage(ent), errText)
+	}
+}
+
+func TestWallpaperPathValidationAndUploadGenRaceGuard(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Strictly allow /api/v1/themes/assets/<id>, reject arbitrary /api/ and traversal.
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"/api/v1/themes/assets/abc123.png", true},
+		{"/api/v1/system", false},
+		{"/api/v1/themes/assets/", false},
+		{"/api/v1/themes/assets/../secret", false},
+		{"/api/v1/themes/assets/a?x=1", false},
+	} {
+		if got := isValidWallpaperURL(tc.raw); got != tc.want {
+			t.Fatalf("isValidWallpaperURL(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+
+	var releasePick func(name, ct string, data []byte, err string)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"POST /api/v1/themes/assets": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, themes.AssetMeta{AssetID: "asset-late"})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.PickImageFile = func(done func(name, contentType string, data []byte, err string)) {
+		releasePick = done
+	}
+
+	// Relative /api/v1/themes/assets/... resolves against client base URL.
+	resolved := a.wallpaperURLFor(&themes.Theme{
+		Background: &themes.Background{Mode: "image", ImageURL: "/api/v1/themes/assets/foo.png"},
+	})
+	if !strings.HasPrefix(resolved, "http://") || !strings.HasSuffix(resolved, "/api/v1/themes/assets/foo.png") {
+		t.Fatalf("wallpaperURLFor did not resolve theme asset path against client base: %q", resolved)
+	}
+
+	ed := a.ensureThemeEditor()
+	ed.open = true
+	ed.bgModeSig.Set(1)
+	ed.bgURLErr = locales.SettingsThemeInvalidURL()
+	tt := stillTester(a.View, 1280, 920)
+	defer tt.Close()
+	a.GoSettings("appearance")
+	tt.Frame()
+
+	// Start upload, then switch URL before picker callback arrives -> late upload must be ignored.
+	a.chooseAndUploadWallpaper(a.uiCtx())
+	if releasePick == nil {
+		t.Fatal("PickImageFile not invoked")
+	}
+	ed.bgURLSig.Set("https://example.com/manual.png")
+	ed.uploadGen++ // simulated source change / urlIn.OnChange
+	ed.ensureBackground().ImageURL = "https://example.com/manual.png"
+	releasePick("late.png", "image/png", []byte{1, 2, 3}, "")
+	tt.Frame()
+	if ed.draft.Background.ImageURL != "https://example.com/manual.png" || ed.draft.Background.AssetID != "" {
+		t.Fatalf("late upload overwrote newer manual URL: %+v", ed.draft.Background)
+	}
+}
+
+func TestLocalizeRuleErrorWithRealOutputruleCheckTextAndCJKColumns(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Real outputrule.CheckText Go unmarshal type errors must never leak Go types.
+	for _, raw := range []string{
+		`{"version":"bad","name":"x","actions":[{"processor":"trim"}]}`,
+		`{"version":1,"name":"x","conditions":"not-an-array","actions":[{"processor":"trim"}]}`,
+		`{"version":1,"name":"x","actions":[{"processor":123}]}`,
+	} {
+		_, err := outputrule.CheckText(raw)
+		if err == nil {
+			t.Fatalf("expected error from outputrule.CheckText(%s)", raw)
+		}
+		msg, _ := localizeRuleError(err, raw)
+		lower := strings.ToLower(msg)
+		for _, leaked := range []string{"cannot unmarshal", "into go", "outputrule.", "struct field"} {
+			if strings.Contains(lower, leaked) {
+				t.Fatalf("localizeRuleError leaked %q in %q (raw err=%v)", leaked, msg, err)
+			}
+		}
+		if !strings.Contains(msg, locales.RuleErrInvalidFieldType()) {
+			t.Fatalf("localizeRuleError(%s) = %q, want %q", raw, msg, locales.RuleErrInvalidFieldType())
+		}
+	}
+
+	// 2. Chinese JSON syntax error must compute 1-based column by Unicode rune, not UTF-8 bytes.
+	cjkBad := "{\"name\":\"中文名称\", bad}"
+	_, err := outputrule.CheckText(cjkBad)
+	if err == nil {
+		t.Fatal("expected syntax error on CJK JSON")
+	}
+	msg, _ := localizeRuleError(err, cjkBad)
+	// Characters before 'b': { " n a m e " : " 中 文 名 称 " , space -> 16 runes -> col 17 (bytes would be 25!).
+	want := locales.RuleErrSyntaxAt("1", "17")
+	if msg != want {
+		t.Fatalf("CJK JSON syntax location = %q, want rune-based %q (raw err=%v)", msg, want, err)
+	}
+}
+
+func TestConnectionApplyBlocksInFlightAndRevertedFailedURLAllowsSignedOutAMDL(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Remote
+	prefs.RemoteURL = "http://127.0.0.1:18570"
+	a, act := newTestApp(prefs)
+	var applied []mode.Settings
+	var finishTest func([]mode.Check)
+	a.Act = customConnActions{
+		fakeActions: act,
+		onApply:     func(s mode.Settings) { applied = append(applied, s) },
+		onTest:      func(_ string, done func([]mode.Check)) { finishTest = done },
+	}
+	a.Store.Conn.Phase = client.Live
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Health = &client.Health{Status: "ok"}
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	a.GoSettings("connection")
+	tt.Frame()
+
+	// 1. Start testing a new URL: while in flight, Apply must be disabled and blocked.
+	a.set.remoteURLSig.Set("http://bad-host:9999/")
+	a.set.draft.RemoteURL = "http://bad-host:9999/"
+	a.runTest("http://bad-host:9999/", time.Now())
+	tt.Frame()
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionApply()); !ok || !btn.Disabled {
+		t.Fatalf("Apply must be disabled while connection test is in flight: ok=%v btn=%+v", ok, btn)
+	}
+
+	// 2. Test fails as non-AMDL: Apply stays disabled even after editing away and reverting with different trailing slash/case.
+	finishTest([]mode.Check{{OK: false, Text: locales.ConnNotAMDLServer()}})
+	tt.Frame()
+	a.set.remoteURLSig.Set("http://other:1234")
+	a.set.draft.RemoteURL = "http://other:1234"
+	a.Sync()
+	tt.Frame()
+	a.set.remoteURLSig.Set("http://BAD-HOST:9999")
+	a.set.draft.RemoteURL = "http://BAD-HOST:9999"
+	a.Sync()
+	tt.Frame()
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionApply()); !ok || !btn.Disabled {
+		t.Fatalf("Apply must stay disabled when reverting to previously failed URL: ok=%v btn=%+v", ok, btn)
+	}
+	if len(applied) != 0 {
+		t.Fatalf("unexpected ApplySettings calls: %+v", applied)
+	}
+
+	// 3. Valid AMDL server that is simply signed out (Advisory: true) MUST allow Apply!
+	a.set.remoteURLSig.Set("http://valid-amdl:18570")
+	a.set.draft.RemoteURL = "http://valid-amdl:18570"
+	a.runTest("http://valid-amdl:18570", time.Now())
+	finishTest([]mode.Check{
+		{OK: true, Text: locales.ConnReachedServer()},
+		{OK: true, Text: locales.ConnIsAMDLServer()},
+		{OK: false, Advisory: true, Text: locales.ConnNoAccountWrapper()},
+	})
+	tt.Frame()
+	btn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionApply())
+	if !ok || btn.Disabled {
+		t.Fatalf("Apply must remain enabled for verified AMDL server that is only signed out: ok=%v btn=%+v", ok, btn)
+	}
+	tt.ClickAt(btn.Bounds.Center())
+	tt.Frame()
+	if len(applied) != 1 || applied[0].RemoteURL != "http://valid-amdl:18570" {
+		t.Fatalf("Apply did not persist verified signed-out AMDL server: %+v", applied)
+	}
+}
+
+type customConnActions struct {
+	*fakeActions
+	onApply func(mode.Settings)
+	onTest  func(string, func([]mode.Check))
+}
+
+func (c customConnActions) ApplySettings(s mode.Settings) {
+	if c.onApply != nil {
+		c.onApply(s)
+	}
+}
+
+func (c customConnActions) TestServer(addr string, done func([]mode.Check)) {
+	if c.onTest != nil {
+		c.onTest(addr, done)
+	}
+}
+
+func TestSignedOutSearchAndSubmitShowSignInCTAUsingErrKindAccount(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Search 503 engine-not-ready must map to SearchSignInRequired + Log in button -> account settings.
+	if got := searchFailureTitle(store.ErrKindAccount); got != locales.SearchSignInRequired() {
+		t.Fatalf("searchFailureTitle(ErrKindAccount) = %q, want %q", got, locales.SearchSignInRequired())
+	}
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/search": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusServiceUnavailable, map[string]any{
+				"error": map[string]string{"code": "unavailable", "message": "the Apple Music engine is not ready"},
+			})
+		},
+		"POST /api/v1/downloads": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusServiceUnavailable, map[string]any{
+				"error": map[string]string{"code": "unavailable", "message": "the Apple Music engine is not ready"},
+			})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Screen = ScreenHome
+	tt := stillTester(a.View, 1280, 840)
+	defer tt.Close()
+
+	a.Store.SetOmniText("yorushika")
+	run(func() bool { return a.Store.Search.Status == store.SearchFailed })
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.SearchSignInRequired()) {
+		t.Fatalf("signed-out search missing SearchSignInRequired title; texts=%v", tt.Texts())
+	}
+	if tt.HasText(locales.SearchAppleNoAnswer()) {
+		t.Fatalf("signed-out search still misattributed to Apple Music; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionLogIn()); err != nil {
+		t.Fatalf("signed-out search missing Log in button: %v (texts=%v)", err, tt.Texts())
+	}
+	run(func() bool { return a.Screen == ScreenSettings })
+	tt.Frame()
+	if a.Screen != ScreenSettings || a.set.page != "account" {
+		t.Fatalf("Log in CTA routed to screen=%v page=%q, want Settings/account", a.Screen, a.set.page)
+	}
+
+	// 2. Submit failure with engine-not-ready sets structured ErrKindAccount on Notice and renders toast Log in CTA.
+	a.Go(ScreenHome)
+	a.Store.SubmitHit(client.SearchHit{Type: "song", ID: "s1", Name: "Song", URL: "https://music.apple.com/jp/song/s/1"}, nil)
+	run(func() bool { return a.Store.Notice.ErrKind == store.ErrKindAccount })
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click(locales.ActionLogIn()); err != nil {
+		t.Fatalf("signed-out submit toast missing Log in CTA: %v (texts=%v)", err, tt.Texts())
+	}
+	run(func() bool { return a.Screen == ScreenSettings })
+	tt.Frame()
+	if a.Screen != ScreenSettings || a.set.page != "account" {
+		t.Fatalf("toast Log in CTA routed to screen=%v page=%q, want Settings/account", a.Screen, a.set.page)
+	}
+}
+
+func TestAppleLibraryUnpaginatedPartialAlbumHitMarkConservativeThenUpgrades(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(mode.DefaultSettings())
+	it := domain.AppleLibraryItem{
+		Kind: "albums", ID: "l.1", CatalogID: "alb-999",
+		URL: "https://music.apple.com/jp/album/x/alb-999", Name: "Library Subset",
+		TrackCount: 1, // User only added 1 track of a 20-track album to Apple Library.
+		Resource: &domain.ResourceMark{
+			Kind: domain.ResourceAlbum, ID: "alb-999",
+			State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, WantedAll: false,
+		},
+	}
+	h, ok := a.appleHit("albums", it)
+	if !ok {
+		t.Fatal("appleHit returned false")
+	}
+	if mark, _ := a.Store.HitMark(h); mark != store.MarkPartial {
+		t.Fatalf("unpaginated Apple Library 1-track partial album mark = %v, want MarkPartial", mark)
+	}
+	// Once authoritative ReleaseTrackCount=1 arrives for a real single, it upgrades cleanly to MarkDone.
+	a.Store.ApplyMessage(domain.DownloadFeedMessage{
+		Type: "resource_updated", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-999",
+		Resource: client.AlbumRecord{
+			ID: "alb-999", Name: "Library Subset", WantedAll: false, ReleaseTrackCount: 1,
+			Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+		},
+	})
+	h2, _ := a.appleHit("albums", it)
+	if mark, _ := a.Store.HitMark(h2); mark != store.MarkDone {
+		t.Fatalf("1-track single after authoritative ReleaseTrackCount=1 = %v, want MarkDone", mark)
+	}
+}
+
+// Keep unused context import guard clean if fetch stubs expand later.
+var _ context.Context

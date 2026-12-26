@@ -97,4 +97,35 @@ func TestServerRejectsNonAMDLAndUnhealthyWithoutContradiction(t *testing.T) {
 			t.Fatalf("checks = %+v, want check[1] failed with Not an AMDL server", checks)
 		}
 	})
+
+	t.Run("signed-out valid AMDL server marks account check advisory", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/health":
+				_, _ = w.Write([]byte(`{"status":"ok"}`))
+			case "/api/v1/system":
+				_, _ = w.Write([]byte(`{"version":"2.8.0"}`))
+			case "/api/v1/wrapper/status":
+				_, _ = w.Write([]byte(`{"ready":true,"logged_in":false}`))
+			}
+		}))
+		defer srv.Close()
+		c, err := client.New(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks := TestServer(context.Background(), c)
+		if len(checks) != 3 || !checks[0].OK || !checks[1].OK || checks[2].OK || !checks[2].Advisory {
+			t.Fatalf("checks = %+v, want [OK, OK, !OK+Advisory]", checks)
+		}
+	})
+}
+
+func TestNormalizeServerURL(t *testing.T) {
+	t.Parallel()
+	if got := NormalizeServerURL("  HTTP://AMDL.Local:18570/// "); got != "http://amdl.local:18570" {
+		t.Fatalf("NormalizeServerURL = %q, want http://amdl.local:18570", got)
+	}
 }

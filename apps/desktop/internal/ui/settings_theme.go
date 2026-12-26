@@ -789,6 +789,8 @@ func (a *App) themeStudio(c *ui.Context) {
 					locales.SettingsThemeBgAlbum(),
 				})
 				bgTrack.OnChange(func() {
+					ed.uploadGen++
+					ed.uploading = false
 					bg := ed.ensureBackground()
 					switch ed.bgModeSig.Peek() {
 					case 1:
@@ -815,7 +817,12 @@ func (a *App) themeStudio(c *ui.Context) {
 								return strings.TrimSpace(ed.bgURLSig.Get()) != "" || (bg != nil && (bg.AssetID != "" || bg.ImageURL != ""))
 							}, func() {
 								button(buttonGhost, locales.SettingsThemeClearImage(), icCross).OnClick(func() {
+									ed.uploadGen++
+									ed.uploading = false
 									bg := ed.ensureBackground()
+									if prev := bg.ImageURL; prev != "" && a.wallpapers != nil {
+										a.wallpapers.clearError(prev)
+									}
 									bg.AssetID = ""
 									bg.ImageURL = ""
 									ed.uploadName = ""
@@ -841,8 +848,21 @@ func (a *App) themeStudio(c *ui.Context) {
 							urlIn := field("theme-bg-url", ed.bgURLSig, locales.SettingsThemeImageURLPlaceholder(), true)
 							urlIn.Style(style.MinWidth(120))
 							urlIn.OnChange(func() {
+								ed.uploadGen++
+								ed.uploading = false
 								bg := ed.ensureBackground()
 								u := strings.TrimSpace(ed.bgURLSig.Peek())
+								if a.wallpapers != nil {
+									if bg.ImageURL != "" {
+										a.wallpapers.clearError(bg.ImageURL)
+									}
+									if u != "" {
+										a.wallpapers.clearError(u)
+										if strings.HasPrefix(u, "/api/v1/themes/assets/") && a.Store != nil && a.Store.Client() != nil {
+											a.wallpapers.clearError(strings.TrimRight(a.Store.Client().Base(), "/") + u)
+										}
+									}
+								}
 								if u != "" && !isValidWallpaperURL(u) {
 									ed.bgURLErr = locales.SettingsThemeInvalidURL()
 									bg.ImageURL = ""
@@ -1094,7 +1114,9 @@ func (a *App) chooseAndUploadWallpaper(c *ui.Context) {
 			bg.Mode = "image"
 			bg.AssetID = meta.AssetID
 			bg.ImageURL = ""
+			ed.bgURLErr = ""
 			ed.bgURLSig.Set("")
+			a.setWallpaperErr("", "")
 			if a.wallpapers == nil {
 				a.wallpapers = newWallpaperCache()
 			}

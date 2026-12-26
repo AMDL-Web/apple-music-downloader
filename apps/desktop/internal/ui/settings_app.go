@@ -309,23 +309,18 @@ func (a *App) connectionSettings() {
 			changed := func() bool {
 				_ = a.sig.revSettingsForm.Get()
 				_ = a.sig.appRuntime.Get()
-				return f.remoteURLSig.Get() != a.Settings.RemoteURL
+				return mode.NormalizeServerURL(f.remoteURLSig.Get()) != mode.NormalizeServerURL(a.Settings.RemoteURL)
 			}
 			validAddr := func() bool {
 				return mode.ValidateServerURL(f.remoteURLSig.Get())
 			}
+			testInFlightForAddr := func() bool {
+				_ = a.sig.revSettingsForm.Get()
+				return f.testing
+			}
 			testFailedForAddr := func() bool {
 				_ = a.sig.revSettingsForm.Get()
-				addr := f.remoteURLSig.Get()
-				if addr == "" || f.tested != addr || len(f.checks) == 0 {
-					return false
-				}
-				for _, ch := range f.checks {
-					if !ch.OK {
-						return true
-					}
-				}
-				return false
+				return hasBlockingConnFailure(a.checksForServerAddr(f.remoteURLSig.Get()))
 			}
 			settingsCard().Children(func() {
 				ui.Column().Style(style.Gap(3)).Children(func() {
@@ -342,8 +337,19 @@ func (a *App) connectionSettings() {
 					in.Label(locales.SettingsServerAddress())
 					in.OnChange(func() {
 						d.RemoteURL = f.remoteURLSig.Peek()
-						f.checks, f.testing, f.tested = nil, false, ""
+						f.testing = false
 						f.testSeq++
+						norm := mode.NormalizeServerURL(d.RemoteURL)
+						if norm != "" && f.testedChecks != nil {
+							if cached, ok := f.testedChecks[norm]; ok {
+								f.checks = cached
+								f.tested = norm
+							} else {
+								f.checks, f.tested = nil, ""
+							}
+						} else {
+							f.checks, f.tested = nil, ""
+						}
 						a.Sync()
 					})
 					ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Dynamic(func() style.Attr {
@@ -367,10 +373,10 @@ func (a *App) connectionSettings() {
 							})
 						})
 						button(buttonPrimary, locales.ActionApply(), nil).Disabled(func() bool {
-							return !changed() || !validAddr() || testFailedForAddr()
+							return !changed() || !validAddr() || testInFlightForAddr() || testFailedForAddr()
 						}).OnClick(func() {
 							addr := f.remoteURLSig.Peek()
-							if !mode.ValidateServerURL(addr) {
+							if !mode.ValidateServerURL(addr) || f.testing || hasBlockingConnFailure(a.checksForServerAddr(addr)) {
 								return
 							}
 							d.RemoteURL = addr
@@ -388,7 +394,12 @@ func (a *App) connectionSettings() {
 					ui.Text(locales.ConnInvalidAddress()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 				})
 				ui.Show(func() bool {
-					return changed() && validAddr() && testFailedForAddr()
+					return changed() && validAddr() && testInFlightForAddr()
+				}, func() {
+					ui.Text(locales.ConnTestingHint()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted))
+				})
+				ui.Show(func() bool {
+					return changed() && validAddr() && !testInFlightForAddr() && testFailedForAddr()
 				}, func() {
 					ui.Text(locales.ConnApplyFailedHint()).Style(style.FontSize(12), style.TextColor(adaptiveInk.Bad))
 				})
@@ -418,14 +429,45 @@ func (a *App) connectionSettings() {
 	})
 }
 
+func hasBlockingConnFailure(checks []mode.Check) bool {
+	for _, ch := range checks {
+		if !ch.OK && !ch.Advisory {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) checksForServerAddr(raw string) []mode.Check {
+	f := &a.set
+	norm := mode.NormalizeServerURL(raw)
+	if norm == "" {
+		return nil
+	}
+	if f.testedChecks != nil {
+		if checks, ok := f.testedChecks[norm]; ok {
+			return checks
+		}
+	}
+	if mode.NormalizeServerURL(f.tested) == norm {
+		return f.checks
+	}
+	return nil
+}
+
 func (a *App) runTest(addr string, now time.Time) {
 	f := &a.set
+	norm := mode.NormalizeServerURL(addr)
 	f.testSeq++
 	seq := f.testSeq
-	f.testing, f.tested, f.testFrom = true, addr, now
+	f.testing, f.tested, f.testFrom, f.checks = true, norm, now, nil
 	a.Sync()
 	a.Act.TestServer(addr, func(checks []mode.Check) {
-		if f.tested == addr && f.testSeq == seq {
+		if f.tested == norm && f.testSeq == seq {
+			if f.testedChecks == nil {
+				f.testedChecks = map[string][]mode.Check{}
+			}
+			f.testedChecks[norm] = checks
 			f.testing, f.checks = false, checks
 			a.Sync()
 		}
@@ -433,20 +475,32 @@ func (a *App) runTest(addr string, now time.Time) {
 }
 
 func (a *App) checkList(checks []mode.Check) {
-	allOK := true
+	hasErr, hasWarn := false, false
 	for _, ch := range checks {
-		allOK = allOK && ch.OK
+		if !ch.OK {
+			if ch.Advisory {
+				hasWarn = true
+			} else {
+				hasErr = true
+			}
+		}
 	}
 	tone := bannerOK
-	if !allOK {
+	if hasErr {
 		tone = bannerBad
+	} else if hasWarn {
+		tone = bannerWarn
 	}
 	inlineBannerColumn("", tone, style.Padding(4, 14), style.Gap(0)).Dividers(style.Rule{Width: 1, Color: adaptiveInk.Line}).Children(func() {
 		for i, ch := range checks {
 			ui.Row().Key(i).Style(style.Gap(10), style.Padding(7, 0, 7, 0), style.Align(style.Center)).Children(func() {
 				ic, col := icCheck, adaptiveInk.OK
 				if !ch.OK {
-					ic, col = icCross, adaptiveInk.Bad
+					if ch.Advisory {
+						ic, col = icWarn, adaptiveInk.Warn
+					} else {
+						ic, col = icCross, adaptiveInk.Bad
+					}
 				}
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(col))
 				ui.Text(ch.Text).Style(style.FontSize(12.5), style.Grow(1), style.Shrink(1))

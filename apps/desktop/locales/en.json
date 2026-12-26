@@ -4679,8 +4679,8 @@
   "recognizeErrCaptureFailed": "Could not start audio capture.",
   "recognizeDropToMatch": "Drop an audio clip to recognize",
   "upgradeScanAgain": "Scan again",
-  "editorConflictChanged": "Changed externally while editing. Reload or overwrite.",
-  "editorConflictDeleted": "Deleted externally while editing. Save will recreate it.",
+  "editorConflictChanged": "Changed externally while editing.",
+  "editorConflictDeleted": "Deleted externally while editing.",
   "actionRecreate": "Recreate",
   "ruleErrEnterValue": "Enter a value.",
   "ruleErrUnknownFieldOrOp": "Unknown field or operator.",
@@ -4690,5 +4690,8 @@
   "hookMasterDisabledNotice": "Hooks are paused globally. Turn on Run hooks for them to fire.",
   "actionEnableNow": "Enable",
   "settingsThemeInvalidURL": "Enter an http:// or https:// image URL, or use Choose image.",
-  "settingsThemeWallpaperLoadFailed": "Couldn't load image from this URL."
+  "settingsThemeWallpaperLoadFailed": "Couldn't load image from this URL.",
+  "searchSignInRequired": "Sign in to Apple Music",
+  "ruleErrInvalidFieldType": "Invalid value type for this field.",
+  "connTestingHint": "Wait for the connection test to finish."
 }

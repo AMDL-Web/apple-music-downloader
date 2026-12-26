@@ -30,12 +30,33 @@ func ValidateServerURL(raw string) bool {
 	return strings.TrimSpace(u.Hostname()) != ""
 }
 
+// NormalizeServerURL returns a canonical key for comparing server addresses
+// (trimmed, lowercased scheme and host, without trailing slashes).
+func NormalizeServerURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return strings.TrimRight(trimmed, "/")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u.String()
+}
+
 // Check is one line of a connection test.
 type Check struct {
-	OK    bool
-	Text  string
-	Note  string
-	Taken time.Duration
+	OK bool
+	// Advisory marks a non-OK check on a verified AMDL server (such as wrapper
+	// starting or Apple ID not yet signed in) that should inform the user
+	// without blocking Apply.
+	Advisory bool
+	Text     string
+	Note     string
+	Taken    time.Duration
 }
 
 // testTimeout bounds a whole connection test.
@@ -121,9 +142,9 @@ func friendlyConnErr(err error) string {
 func accountCheck(ready, signedIn bool, regions []string, taken time.Duration) Check {
 	switch {
 	case !ready:
-		return Check{Text: locales.ConnWrapperStarting(), Taken: taken}
+		return Check{Advisory: true, Text: locales.ConnWrapperStarting(), Taken: taken}
 	case !signedIn:
-		return Check{Text: locales.ConnNoAccountWrapper(), Taken: taken}
+		return Check{Advisory: true, Text: locales.ConnNoAccountWrapper(), Taken: taken}
 	}
 	return Check{OK: true, Text: locales.ConnAccountSignedInStorefronts(strings.Join(regions, ", ")), Taken: taken}
 }

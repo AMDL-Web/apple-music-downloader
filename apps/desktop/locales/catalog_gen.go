@@ -22153,7 +22153,6 @@ func (msgs Messages) AlacRepairStarting() string {
 	return Catalog.Format(msgs.locale, "alacRepairStarting", nil)
 }
 
-<<<<<<< HEAD
 // AlacRepairFailed says "ALAC repair failed for {count} track(s)."
 // in the language the app shows.
 func AlacRepairFailed(count string) string {
@@ -22188,7 +22187,8 @@ func AlacRepairPartialFailed(repaired string, failed string) string {
 // in the language of msgs.
 func (msgs Messages) AlacRepairPartialFailed(repaired string, failed string) string {
 	return Catalog.Format(msgs.locale, "alacRepairPartialFailed", map[string]any{"repaired": repaired, "failed": failed})
-=======
+}
+
 // ErrServerUnreachable says "Could not reach the AMDL server."
 // in the language the app shows.
 func ErrServerUnreachable() string {
@@ -22535,28 +22535,27 @@ func UpgradeScanAgain() string {
 // in the language of msgs.
 func (msgs Messages) UpgradeScanAgain() string {
 	return Catalog.Format(msgs.locale, "upgradeScanAgain", nil)
->>>>>>> e989c261e (fix(desktop,client): improve error attribution, recognize, omni links, artist shelf, connection, and migration)
 }
 
-// EditorConflictChanged says "Changed externally while editing. Reload or overwrite."
+// EditorConflictChanged says "Changed externally while editing."
 // in the language the app shows.
 func EditorConflictChanged() string {
 	return Catalog.Say("editorConflictChanged", nil)
 }
 
-// EditorConflictChanged says "Changed externally while editing. Reload or overwrite."
+// EditorConflictChanged says "Changed externally while editing."
 // in the language of msgs.
 func (msgs Messages) EditorConflictChanged() string {
 	return Catalog.Format(msgs.locale, "editorConflictChanged", nil)
 }
 
-// EditorConflictDeleted says "Deleted externally while editing. Save will recreate it."
+// EditorConflictDeleted says "Deleted externally while editing."
 // in the language the app shows.
 func EditorConflictDeleted() string {
 	return Catalog.Say("editorConflictDeleted", nil)
 }
 
-// EditorConflictDeleted says "Deleted externally while editing. Save will recreate it."
+// EditorConflictDeleted says "Deleted externally while editing."
 // in the language of msgs.
 func (msgs Messages) EditorConflictDeleted() string {
 	return Catalog.Format(msgs.locale, "editorConflictDeleted", nil)
@@ -22680,4 +22679,40 @@ func SettingsThemeWallpaperLoadFailed() string {
 // in the language of msgs.
 func (msgs Messages) SettingsThemeWallpaperLoadFailed() string {
 	return Catalog.Format(msgs.locale, "settingsThemeWallpaperLoadFailed", nil)
+}
+
+// SearchSignInRequired says "Sign in to Apple Music"
+// in the language the app shows.
+func SearchSignInRequired() string {
+	return Catalog.Say("searchSignInRequired", nil)
+}
+
+// SearchSignInRequired says "Sign in to Apple Music"
+// in the language of msgs.
+func (msgs Messages) SearchSignInRequired() string {
+	return Catalog.Format(msgs.locale, "searchSignInRequired", nil)
+}
+
+// RuleErrInvalidFieldType says "Invalid value type for this field."
+// in the language the app shows.
+func RuleErrInvalidFieldType() string {
+	return Catalog.Say("ruleErrInvalidFieldType", nil)
+}
+
+// RuleErrInvalidFieldType says "Invalid value type for this field."
+// in the language of msgs.
+func (msgs Messages) RuleErrInvalidFieldType() string {
+	return Catalog.Format(msgs.locale, "ruleErrInvalidFieldType", nil)
+}
+
+// ConnTestingHint says "Wait for the connection test to finish."
+// in the language the app shows.
+func ConnTestingHint() string {
+	return Catalog.Say("connTestingHint", nil)
+}
+
+// ConnTestingHint says "Wait for the connection test to finish."
+// in the language of msgs.
+func (msgs Messages) ConnTestingHint() string {
+	return Catalog.Format(msgs.locale, "connTestingHint", nil)
 }

@@ -1876,8 +1876,8 @@
   "recognizeErrCaptureFailed": "音声収録を開始できませんでした。",
   "recognizeDropToMatch": "音声クリップをドロップして曲を認識",
   "upgradeScanAgain": "再スキャン",
-  "editorConflictChanged": "編集中に外部で変更されました。再読み込みか上書きを選択してください。",
-  "editorConflictDeleted": "編集中に外部で削除されました。保存すると再作成されます。",
+  "editorConflictChanged": "編集中に外部で変更されました。",
+  "editorConflictDeleted": "編集中に外部で削除されました。",
   "actionRecreate": "再作成",
   "ruleErrEnterValue": "値を入力してください。",
   "ruleErrUnknownFieldOrOp": "不明なフィールドまたは演算子です。",
@@ -1887,5 +1887,8 @@
   "hookMasterDisabledNotice": "フック全体が無効です。実行するには「フックを実行」を有効にしてください。",
   "actionEnableNow": "有効にする",
   "settingsThemeInvalidURL": "http:// または https:// の画像 URL を入力するか、「画像を選択」を使ってください。",
-  "settingsThemeWallpaperLoadFailed": "この URL から画像を読み込めませんでした。"
+  "settingsThemeWallpaperLoadFailed": "この URL から画像を読み込めませんでした。",
+  "searchSignInRequired": "Apple Music にサインインしてください",
+  "ruleErrInvalidFieldType": "この項目の値の型が無効です。",
+  "connTestingHint": "接続テストの完了をお待ちください。"
 }

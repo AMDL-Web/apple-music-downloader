@@ -31,16 +31,25 @@ func TestPlanetIdleUsesStaticShadowAndSettles(t *testing.T) {
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true}
 	a.Store.Server.Accounts = []client.Account{{Name: "acc-1", Enabled: true, Default: true}}
 
-	tt := stillTester(a.View, 1280, 840)
+	// Use real normal motion (ReduceMotion: false) to prove the static ambient
+	// halo genuinely settles to zero per-frame redraws rather than spinning at 60fps.
+	tt := ui.NewTester(a.View, 1280, 840)
 	defer tt.Close()
-	for range 4 {
+	tt.SetPreferences(ui.Preferences{ReduceMotion: false})
+	for range 8 {
 		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
 	}
-	// Advance past any entry transitions; the static ambient halo must not
-	// schedule a perpetual 60fps repaint loop while idle on Status.
-	tt.Advance(2 * time.Second)
+	tt.Frame()
 	if !tt.HasText(locales.StatusAllGood()) {
 		t.Fatalf("status card missing All good state; texts=%v", tt.Texts())
+	}
+	for step := range 5 {
+		tt.Frame()
+		if tt.FrameRequested() || tt.Animating() {
+			t.Fatalf("status planet still repainting at idle step %d: FrameRequested=%v Animating=%v", step, tt.FrameRequested(), tt.Animating())
+		}
+		tt.Advance(100 * time.Millisecond)
 	}
 	assertZeroDiagnostics(t, tt, "status-planet-idle")
 }

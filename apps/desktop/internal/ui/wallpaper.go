@@ -112,16 +112,22 @@ type wallpaperEntry struct {
 }
 
 // isValidWallpaperURL reports whether raw is a supported wallpaper URL:
-// empty (cleared), an internal server theme-asset path (/api/...), or an
-// http(s) URL with a non-empty host. Local paths, file://, and data: URIs are
-// rejected with an inline error guiding the user to Choose image.
+// empty (cleared), a server theme-asset path (/api/v1/themes/assets/<id>), or
+// an http(s) URL with a non-empty host. Local paths, arbitrary /api/ paths,
+// file://, and data: URIs are rejected with an inline error guiding the user
+// to Choose image.
 func isValidWallpaperURL(raw string) bool {
 	u := strings.TrimSpace(raw)
-	if u == "" || strings.HasPrefix(u, "/api/") {
+	if u == "" {
 		return true
 	}
 	if strings.ContainsAny(u, " \t\r\n") {
 		return false
+	}
+	const assetPrefix = "/api/v1/themes/assets/"
+	if strings.HasPrefix(u, assetPrefix) {
+		rest := strings.TrimPrefix(u, assetPrefix)
+		return rest != "" && !strings.Contains(rest, "..") && !strings.ContainsAny(rest, "?#")
 	}
 	parsed, err := url.Parse(u)
 	if err != nil {
@@ -171,16 +177,43 @@ type wallpaperCache struct {
 	mu       sync.Mutex
 	entries  map[string]*wallpaperEntry
 	order    []string
-	inflight map[string]bool
+	inflight map[string][]func()
+	lastErr  map[string]string
 	client   *http.Client
 }
 
 func newWallpaperCache() *wallpaperCache {
 	return &wallpaperCache{
 		entries:  map[string]*wallpaperEntry{},
-		inflight: map[string]bool{},
+		inflight: map[string][]func(){},
+		lastErr:  map[string]string{},
 		client:   &http.Client{Timeout: 20 * time.Second},
 	}
+}
+
+func (wc *wallpaperCache) clearError(key string) {
+	key = strings.TrimSpace(key)
+	if wc == nil || key == "" {
+		return
+	}
+	wc.mu.Lock()
+	delete(wc.lastErr, key)
+	wc.mu.Unlock()
+}
+
+func (wc *wallpaperCache) getCached(key string) (*wallpaperEntry, string) {
+	key = strings.TrimSpace(key)
+	if wc == nil || key == "" {
+		return nil, ""
+	}
+	wc.mu.Lock()
+	ent := wc.entries[key]
+	errText := wc.lastErr[key]
+	wc.mu.Unlock()
+	if ent != nil {
+		return ent, ""
+	}
+	return nil, errText
 }
 
 func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, string) ([]byte, error), fetchURL string, needFull bool, onReady func()) (*wallpaperEntry, string) {
@@ -194,13 +227,24 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 		if needFull {
 			wc.ensureFull(ent, onReady)
 		}
-		return ent, ent.err
+		return ent, ""
 	}
-	if wc.inflight[key] {
+	if errText := wc.lastErr[key]; errText != "" {
+		wc.mu.Unlock()
+		return nil, errText
+	}
+	if subs, ok := wc.inflight[key]; ok {
+		if onReady != nil {
+			wc.inflight[key] = append(subs, onReady)
+		}
 		wc.mu.Unlock()
 		return nil, ""
 	}
-	wc.inflight[key] = true
+	var subs []func()
+	if onReady != nil {
+		subs = []func(){onReady}
+	}
+	wc.inflight[key] = subs
 	wc.mu.Unlock()
 
 	if fetchURL == "" {
@@ -209,11 +253,23 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 	go func() {
 		ent := wc.fetch(fetchURL, fetchFn, needFull)
 		wc.mu.Lock()
+		callbacks := wc.inflight[key]
 		delete(wc.inflight, key)
-		wc.putLocked(key, ent)
+		if wc.hasImageLocked(ent) {
+			delete(wc.lastErr, key)
+			wc.putLocked(key, ent)
+		} else {
+			errText := "load failed"
+			if ent != nil && ent.err != "" {
+				errText = ent.err
+			}
+			wc.lastErr[key] = errText
+		}
 		wc.mu.Unlock()
-		if onReady != nil {
-			onReady()
+		for _, cb := range callbacks {
+			if cb != nil {
+				cb()
+			}
 		}
 	}()
 	return nil, ""
@@ -232,11 +288,18 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 		}
 		return ent
 	}
-	if wc.inflight[key] {
+	if subs, ok := wc.inflight[key]; ok {
+		if onReady != nil {
+			wc.inflight[key] = append(subs, onReady)
+		}
 		wc.mu.Unlock()
 		return nil
 	}
-	wc.inflight[key] = true
+	var subs []func()
+	if onReady != nil {
+		subs = []func(){onReady}
+	}
+	wc.inflight[key] = subs
 	wc.mu.Unlock()
 
 	go func() {
@@ -245,11 +308,23 @@ func (wc *wallpaperCache) getEntryFromBytes(key string, raw []byte, needFull boo
 			ent = &wallpaperEntry{err: err.Error(), loaded: true}
 		}
 		wc.mu.Lock()
+		callbacks := wc.inflight[key]
 		delete(wc.inflight, key)
-		wc.putLocked(key, ent)
+		if wc.hasImageLocked(ent) {
+			delete(wc.lastErr, key)
+			wc.putLocked(key, ent)
+		} else {
+			errText := "decode failed"
+			if ent != nil && ent.err != "" {
+				errText = ent.err
+			}
+			wc.lastErr[key] = errText
+		}
 		wc.mu.Unlock()
-		if onReady != nil {
-			onReady()
+		for _, cb := range callbacks {
+			if cb != nil {
+				cb()
+			}
 		}
 	}()
 	return nil
@@ -699,7 +774,13 @@ func (a *App) wallpaperURLFor(th *themes.Theme) string {
 		}
 		return themes.AssetURL(id)
 	}
-	return strings.TrimSpace(th.Background.ImageURL)
+	raw := strings.TrimSpace(th.Background.ImageURL)
+	if strings.HasPrefix(raw, "/api/v1/themes/assets/") && isValidWallpaperURL(raw) {
+		if a.Store != nil && a.Store.Client() != nil {
+			return strings.TrimRight(a.Store.Client().Base(), "/") + raw
+		}
+	}
+	return raw
 }
 
 // currentWallpaperCoverTpl picks the best album cover template for "album" wallpaper mode.
@@ -1030,7 +1111,11 @@ func (a *App) wallpaperLayer() {
 			if !force && t == lastTarget && (t.mode != "album" || !needSharp || heldSig != nil || t.url == "") {
 				return
 			}
+			prevTarget := lastTarget
 			lastTarget = t
+			if prevTarget.mode == "image" && prevTarget.url != "" && prevTarget.url != t.url {
+				a.wallpapers.clearError(prevTarget.url)
+			}
 			id := wallID{mode: t.mode, key: t.key}
 			switch t.mode {
 			case "image":
@@ -1052,18 +1137,18 @@ func (a *App) wallpaperLayer() {
 				}
 				u := t.url
 				needFull := blurMemo.Peek() <= 0
-				ent, _ := a.wallpapers.getEntry(u, fetchFn, u, needFull, func() {
+				ent, cachedErr := a.wallpapers.getEntry(u, fetchFn, u, needFull, func() {
 					c.Post(func() {
 						if !alive {
 							return
 						}
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "image" && cur.url == u {
-							ready, errText := a.wallpapers.getEntry(u, nil, u, false, nil)
+							ready, errText := a.wallpapers.getCached(u)
 							if a.wallpapers.hasImage(ready) {
 								a.setWallpaperErr("", "")
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
-							} else if errText != "" || (ready != nil && ready.loaded && ready.err != "") {
+							} else if errText != "" {
 								clearWallpaper()
 								a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
 							}
@@ -1074,7 +1159,7 @@ func (a *App) wallpaperLayer() {
 				if a.wallpapers.hasImage(ent) {
 					a.setWallpaperErr("", "")
 					present(id, a.wallpapers.entryImage(ent), ent, initial)
-				} else if ent != nil && ent.loaded && ent.err != "" {
+				} else if cachedErr != "" {
 					clearWallpaper()
 					a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
 				}
@@ -1189,18 +1274,18 @@ func (a *App) wallpaperLayer() {
 					fetchFn = cl.FetchThemeAssetBytes
 				}
 				u := initTarget.url
-				ent, _ := a.wallpapers.getEntry(u, fetchFn, u, initBlur <= 0, func() {
+				ent, cachedErr := a.wallpapers.getEntry(u, fetchFn, u, initBlur <= 0, func() {
 					c.Post(func() {
 						if !alive {
 							return
 						}
 						cur := ui.Untrack(targetMemo.Get)
 						if cur.mode == "image" && cur.url == u {
-							ready, errText := a.wallpapers.getEntry(u, nil, u, false, nil)
+							ready, errText := a.wallpapers.getCached(u)
 							if a.wallpapers.hasImage(ready) {
 								a.setWallpaperErr("", "")
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
-							} else if errText != "" || (ready != nil && ready.loaded && ready.err != "") {
+							} else if errText != "" {
 								clearWallpaper()
 								a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
 							}
@@ -1223,7 +1308,7 @@ func (a *App) wallpaperLayer() {
 					currID = id
 					currImgSig = ui.NewSignal(img)
 					currEntSig = ui.NewSignal(ent)
-				} else if ent != nil && ent.loaded && ent.err != "" {
+				} else if cachedErr != "" {
 					c.Post(func() {
 						if alive {
 							a.setWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())

@@ -1088,33 +1088,37 @@ func (a *App) ruleDialog() {
 				if kind == "deleted" {
 					msg = locales.EditorConflictDeleted()
 				}
-				inlineBanner("rule-conflict-banner", bannerWarn, style.Gap(10), style.Align(style.Center)).Children(func() {
-					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
-					ui.Text(msg).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					if kind == "changed" {
-						button(buttonPlain, locales.ActionReload(), nil).Key("rule-conflict-reload").Disabled(slowFn).OnClick(func() {
-							if cur, ok := a.ruleByID(d.editing); ok {
-								d.baseJSON = cur.Document().JSON()
-								d.seenRemoteJSON = ""
-								d.conflictKind = ""
-								d.conflictAck = false
-								d.load(cur.Clone())
-								if d.jsonMode {
-									d.text.Set(d.baseJSON)
+				inlineBannerColumn("rule-conflict-banner", bannerWarn, style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+						ui.Text(msg).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					})
+					ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+						if kind == "changed" {
+							button(buttonPlain, locales.ActionReload(), nil).Key("rule-conflict-reload").Disabled(slowFn).OnClick(func() {
+								if cur, ok := a.ruleByID(d.editing); ok {
+									d.baseJSON = cur.Document().JSON()
+									d.seenRemoteJSON = ""
+									d.conflictKind = ""
+									d.conflictAck = false
+									d.load(cur.Clone())
+									if d.jsonMode {
+										d.text.Set(d.baseJSON)
+									}
+									a.rebuildRule(d)
 								}
-								a.rebuildRule(d)
-							}
-						})
-						button(buttonPlain, locales.ActionOverwrite(), nil).Key("rule-conflict-overwrite").Disabled(slowFn).OnClick(func() {
-							d.conflictAck = true
-							a.saveRule(d)
-						})
-					} else {
-						button(buttonPlain, locales.ActionRecreate(), nil).Key("rule-conflict-recreate").Disabled(slowFn).OnClick(func() {
-							d.conflictAck = true
-							a.saveRule(d)
-						})
-					}
+							})
+							button(buttonPlain, locales.ActionOverwrite(), nil).Key("rule-conflict-overwrite").Disabled(slowFn).OnClick(func() {
+								d.conflictAck = true
+								a.saveRule(d)
+							})
+						} else {
+							button(buttonPlain, locales.ActionRecreate(), nil).Key("rule-conflict-recreate").Disabled(slowFn).OnClick(func() {
+								d.conflictAck = true
+								a.saveRule(d)
+							})
+						}
+					})
 				})
 			})
 		})
@@ -1621,26 +1625,63 @@ func (a *App) saveRule(d *ruleSheet) {
 	d.saveConnGen = connGen
 	d.busy, d.since, d.err = true, time.Now(), ""
 	a.Sync()
-	a.Store.PutRule(id, w, func(reason string) {
-		if a.ruleAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
-			return
-		}
-		sheet.busy = false
-		sheet.saveConnGen = 0
-		if reason == store.ErrSaveSuperseded {
+
+	commitPut := func() {
+		a.Store.PutRule(id, w, func(reason string) {
+			if a.ruleAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+				return
+			}
+			sheet.busy = false
+			sheet.saveConnGen = 0
+			if reason == store.ErrSaveSuperseded {
+				a.Sync()
+				return
+			}
+			if reason != "" {
+				sheet.err = reason
+				a.Sync()
+				return
+			}
+			sheet.open = false
+			a.ruleAsk = nil
+			a.sig.ruleOpen.Set(false)
 			a.Sync()
-			return
-		}
-		if reason != "" {
-			sheet.err = reason
-			a.Sync()
-			return
-		}
-		sheet.open = false
-		a.ruleAsk = nil
-		a.sig.ruleOpen.Set(false)
-		a.Sync()
-	})
+		})
+	}
+
+	// Pre-save authoritative check when editing an existing rule so delayed or
+	// blocked SSE events cannot let stale editors silently overwrite or
+	// resurrect a rule modified/deleted externally.
+	if sheet.editing != "" && sheet.baseJSON != "" {
+		a.Store.FetchRulesNow(func(_ *client.Rules, fetchErr string) {
+			if a.ruleAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+				return
+			}
+			if fetchErr != "" {
+				sheet.busy = false
+				sheet.saveConnGen = 0
+				sheet.err = fetchErr
+				a.Sync()
+				return
+			}
+			sheet.busy = false
+			a.syncRuleConflict(sheet)
+			if sheet.conflictKind != "" && !sheet.conflictAck {
+				sheet.saveConnGen = 0
+				if sheet.conflictKind == "deleted" {
+					sheet.err = locales.EditorConflictDeleted()
+				} else {
+					sheet.err = locales.EditorConflictChanged()
+				}
+				a.Sync()
+				return
+			}
+			sheet.busy = true
+			commitPut()
+		})
+		return
+	}
+	commitPut()
 }
 
 func multiChoiceHas(raw, token string) bool {

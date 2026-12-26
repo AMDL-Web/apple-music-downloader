@@ -1557,8 +1557,21 @@ func (a *App) appleHit(kind string, it domain.AppleLibraryItem) (client.SearchHi
 	}
 	trackCount := it.TrackCount
 	if rk == domain.ResourceAlbum {
-		if rel := a.Store.ReleaseTrackCount(rk, targetID); rel > trackCount {
-			trackCount = rel
+		if rel := a.Store.ReleaseTrackCount(rk, targetID); rel > 0 {
+			if rel > trackCount {
+				trackCount = rel
+			}
+		} else {
+			latest := a.Store.Latest(m)
+			if latest == nil {
+				latest = a.Store.RecordMark(rk, targetID)
+			}
+			if latest != nil && !latest.WantedAll && latest.TracksDone > 0 && trackCount <= latest.TracksDone {
+				// Apple Library TrackCount only counts tracks saved in the user's
+				// library, not the authoritative catalog release count. Stay
+				// conservative (MarkPartial) until ReleaseTrackCount is known.
+				trackCount = 0
+			}
 		}
 	}
 	return client.SearchHit{Type: typ, ID: targetID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, URL: it.URL,

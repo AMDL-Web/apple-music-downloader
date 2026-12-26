@@ -441,7 +441,7 @@ func (a *App) resultsBody(width func() float32) {
 					_ = a.sig.revSearchUI.Get()
 					return failKey{kind: q.ErrKind, why: q.Err}
 				}, func(fk failKey) {
-					searchFailedKind(fk.kind, fk.why, func() {
+					a.searchFailedKind(fk.kind, fk.why, func() {
 						s.RetrySearch()
 						a.Sync()
 					})
@@ -1721,7 +1721,7 @@ func (a *App) artistView(width func() float32) {
 				ar := currentArtist()
 				return artistFailKey{kind: ar.ErrKind, why: ar.Err}
 			}, func(fk artistFailKey) {
-				searchFailedKind(fk.kind, fk.why, func() {
+				a.searchFailedKind(fk.kind, fk.why, func() {
 					s.RetryArtist()
 					a.Sync()
 				})
@@ -2747,6 +2747,8 @@ func searchMessage(ic *ui.SVG, title, help string) {
 
 func searchFailureTitle(kind store.ErrorKind) string {
 	switch kind {
+	case store.ErrKindAccount:
+		return locales.SearchSignInRequired()
 	case store.ErrKindUnreachable:
 		return locales.SearchServerNoAnswer()
 	case store.ErrKindRateLimit:
@@ -2762,16 +2764,31 @@ func searchFailureTitle(kind store.ErrorKind) string {
 
 // searchFailed stands for the results when their read failed, with a retry.
 func searchFailed(why string, retry func()) {
-	searchFailedKind(store.ErrKindUnknown, why, retry)
+	searchFailedWithSignIn(store.ErrKindUnknown, why, retry, nil)
 }
 
-func searchFailedKind(kind store.ErrorKind, why string, retry func()) {
+func (a *App) searchFailedKind(kind store.ErrorKind, why string, retry func()) {
+	var signIn func()
+	if kind == store.ErrKindAccount {
+		signIn = func() {
+			a.GoSettings("account")
+		}
+	}
+	searchFailedWithSignIn(kind, why, retry, signIn)
+}
+
+func searchFailedWithSignIn(kind store.ErrorKind, why string, retry, signIn func()) {
 	ui.Column().Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
 		ui.Icon(icWarn).Style(style.FontSize(26), style.TextColor(adaptiveInk.Bad))
 		ui.Text(searchFailureTitle(kind)).Style(style.FontSize(15), style.FontWeight(650))
 		ui.Text(why).Style(style.FontSize(12.5), style.TextColor(adaptiveInk.Muted), style.MaxWidth(420), style.TextAlign(style.Center), style.MaxLines(3), style.Ellipsis("…"))
-		button(buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
-			retry()
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			if signIn != nil {
+				button(buttonPrimary, locales.ActionLogIn(), nil).Key("search-error-signin").OnClick(signIn)
+			}
+			button(buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
+				retry()
+			})
 		})
 	})
 }

@@ -1876,8 +1876,8 @@
   "recognizeErrCaptureFailed": "無法啟動音訊擷取。",
   "recognizeDropToMatch": "拖入音訊片段以辨識歌曲",
   "upgradeScanAgain": "重新掃描",
-  "editorConflictChanged": "編輯期間已在外部修改，請重新載入或確認覆蓋。",
-  "editorConflictDeleted": "編輯期間已在外部刪除，繼續儲存將重新建立。",
+  "editorConflictChanged": "編輯期間已在外部修改。",
+  "editorConflictDeleted": "編輯期間已在外部刪除。",
   "actionRecreate": "重新建立",
   "ruleErrEnterValue": "請輸入比對值。",
   "ruleErrUnknownFieldOrOp": "未知的欄位或比對方式。",
@@ -1887,5 +1887,8 @@
   "hookMasterDisabledNotice": "全域鉤子開關已關閉，開啟後以下鉤子才會生效。",
   "actionEnableNow": "立即開啟",
   "settingsThemeInvalidURL": "請輸入 http:// 或 https:// 圖片位址，或點擊「選擇圖片」。",
-  "settingsThemeWallpaperLoadFailed": "無法載入該位址的圖片。"
+  "settingsThemeWallpaperLoadFailed": "無法載入該位址的圖片。",
+  "searchSignInRequired": "請先登入 Apple Music",
+  "ruleErrInvalidFieldType": "此欄位的值類型無效。",
+  "connTestingHint": "請等待連線測試完成。"
 }

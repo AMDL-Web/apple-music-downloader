@@ -702,6 +702,7 @@ func (a *App) toast() {
 			type toastKey struct {
 				text     string
 				kind     store.NoticeKind
+				errKind  store.ErrorKind
 				dropping bool
 				dock     bool
 			}
@@ -726,7 +727,11 @@ func (a *App) toast() {
 				if showDropping {
 					text = locales.ToastLookingUpLink()
 				}
-				return toastKey{text: text, kind: kind, dropping: showDropping, dock: a.dockShown()}
+				errKind := store.ErrKindUnknown
+				if !showDropping && kind == store.NoticeError {
+					errKind = n.ErrKind
+				}
+				return toastKey{text: text, kind: kind, errKind: errKind, dropping: showDropping, dock: a.dockShown()}
 			}, func(tk toastKey) {
 				ic, col := icCheck, adaptiveInk.ToastOK
 				switch tk.kind {
@@ -768,6 +773,19 @@ func (a *App) toast() {
 						s.FontSize(12.5), s.FontWeight(600), s.TextColor(adaptiveInk.PillInk),
 						s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
 					)
+					if tk.errKind == store.ErrKindAccount && !tk.dropping {
+						ui.ButtonBase().Key("toast-signin-action").Label(locales.ActionLogIn()).Style(
+							s.Padding(3, 9), s.Radius(radiusFull), s.NoShrink(true),
+							s.Background(adaptiveInk.Accent), s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(adaptiveInk.Accent.Alpha(0.88))),
+						).OnClick(func() {
+							a.GoSettings("account")
+						}).Children(func() {
+							ui.Text(locales.ActionLogIn()).Style(
+								s.FontSize(11.5), s.FontWeight(600), s.TextColor(adaptiveInk.AccentInk), s.SingleLine(true),
+							)
+						})
+					}
 				})
 			})
 		})

@@ -153,8 +153,11 @@ var (
 	reRuleJSONPtrCond     = regexp.MustCompile(`^/conditions/(\d+)/([a-z_]+):\s*(.*)$`)
 	reRuleJSONPtrActParam = regexp.MustCompile(`^/actions/(\d+)/params/([a-z_]+):\s*(.*)$`)
 	reRuleJSONPtrAction   = regexp.MustCompile(`^/actions/(\d+)/([a-z_]+):\s*(.*)$`)
+	reRuleJSONPtrAny      = regexp.MustCompile(`^(/[A-Za-z0-9_./-]+):\s*(.*)$`)
 	reRuleUnknownMember   = regexp.MustCompile(`unknown object member name "([^"]+)"`)
 	reRuleAfterOffset     = regexp.MustCompile(`after offset (\d+)`)
+	reRuleUnmarshalPrefix = regexp.MustCompile(`^cannot unmarshal(?:\s+JSON\s+[a-z]+)?\s+into\s+Go\b`)
+	reRuleIntoGoType      = regexp.MustCompile(`cannot unmarshal(?:\s+JSON\s+[a-z]+)?\s+into\s+Go\s+[^:]+(?::\s*)?`)
 )
 
 func offsetToLineCol(src string, offset int) (line, col int) {
@@ -165,8 +168,8 @@ func offsetToLineCol(src string, offset int) (line, col int) {
 		offset = len(src)
 	}
 	line, col = 1, 1
-	for i := 0; i < offset; i++ {
-		if src[i] == '\n' {
+	for _, r := range src[:offset] {
+		if r == '\n' {
 			line++
 			col = 1
 		} else {
@@ -177,9 +180,10 @@ func offsetToLineCol(src string, offset int) (line, col int) {
 }
 
 // localizeRuleError strips internal Go/draft wrappers from outputrule errors,
-// computes 1-based line/column coordinates for JSON syntax offsets, translates
-// known messages into the active locale, and maps JSON pointers back to visual
-// form field keys ("cond:<idx>:<field>", "action:<idx>:<param>").
+// computes 1-based line/column coordinates (counting Unicode runes) for JSON
+// syntax offsets, translates known messages into the active locale, and maps
+// JSON pointers back to visual form field keys ("cond:<idx>:<field>",
+// "action:<idx>:<param>").
 // When rawJSON != "" (JSON source editor), JSON pointer paths are preserved
 // alongside the localized message so authors can locate the offending key.
 func localizeRuleError(err error, rawJSON string) (string, map[string]string) {
@@ -189,8 +193,10 @@ func localizeRuleError(err error, rawJSON string) (string, map[string]string) {
 	s := strings.TrimSpace(err.Error())
 	s = reRuleDraftPrefix.ReplaceAllString(s, "")
 	s = strings.TrimPrefix(s, "json: ")
-	s = strings.TrimPrefix(s, "cannot unmarshal JSON object into ")
+	isGoUnmarshalType := reRuleUnmarshalPrefix.MatchString(s)
+	s = reRuleIntoGoType.ReplaceAllString(s, "")
 	s = reRuleGoTypePrefix.ReplaceAllString(s, "")
+	s = strings.TrimSpace(s)
 
 	fieldErrs := map[string]string{}
 	body := s
@@ -214,9 +220,12 @@ func localizeRuleError(err error, rawJSON string) (string, map[string]string) {
 		ptr = "/actions/" + idx + "/" + field
 		body = rest
 		fieldKeys = append(fieldKeys, "action:"+idx+":"+field)
+	} else if m := reRuleJSONPtrAny.FindStringSubmatch(s); len(m) == 3 {
+		ptr = m[1]
+		body = m[2]
 	}
 
-	localized := translateRuleErrorBody(body, rawJSON)
+	localized := translateRuleErrorBody(body, rawJSON, isGoUnmarshalType)
 	for _, k := range fieldKeys {
 		fieldErrs[k] = localized
 	}
@@ -229,7 +238,7 @@ func localizeRuleError(err error, rawJSON string) (string, map[string]string) {
 	return localized, fieldErrs
 }
 
-func translateRuleErrorBody(body, rawJSON string) string {
+func translateRuleErrorBody(body, rawJSON string, isGoUnmarshalType bool) string {
 	trimmed := strings.TrimSpace(body)
 	lower := strings.ToLower(trimmed)
 	switch {
@@ -251,6 +260,9 @@ func translateRuleErrorBody(body, rawJSON string) string {
 			}
 		}
 		return locales.RuleJSONInvalid()
+	}
+	if isGoUnmarshalType || strings.Contains(lower, "cannot unmarshal") || strings.Contains(lower, "into go ") || strings.Contains(trimmed, "outputrule.") || trimmed == "" {
+		return locales.RuleErrInvalidFieldType()
 	}
 	return trimmed
 }
