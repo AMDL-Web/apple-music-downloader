@@ -566,7 +566,7 @@ func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()
 	m := dm.msg
-	staleFeed := m.EventID > 0 && s.feedCursor > 0 && m.EventID <= s.feedCursor
+	staleFeed := m.EventID > 0 && s.feedCursor > 0 && m.EventID < s.feedCursor
 	if m.EventID > s.feedCursor {
 		s.feedCursor = m.EventID
 	}
@@ -603,9 +603,7 @@ func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 			}
 		}
 	case "download_deleted":
-		if !staleFeed {
-			s.remove(m.JobID)
-		}
+		s.remove(m.JobID)
 	case "resource_updated":
 		if dm.hasRec {
 			s.applyDecodedResource(dm.rec)

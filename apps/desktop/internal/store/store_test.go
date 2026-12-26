@@ -1010,4 +1010,62 @@ func TestSnapshotDeletedCursorDetailItemsAndTruncatedCounts(t *testing.T) {
 			t.Fatalf("late snapshot 8 introduced deleted unseen job-b: len=%d counts=%+v", len(s.Jobs), s.Counts)
 		}
 	})
+
+	t.Run("R9 #1: same-cursor progress message (EventID == feedCursor) updates job progress", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		p10, p60 := 0.10, 0.60
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  10,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-prog", Status: domain.JobRunning, Progress: &p10}},
+		})
+		s.ApplyMessage(domain.DownloadFeedMessage{
+			Type:         "download_upserted",
+			EventID:      10,
+			StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+			Job:          &domain.Job{ID: "job-prog", Status: domain.JobRunning, Progress: &p60},
+		})
+		j := s.Job("job-prog")
+		if j == nil || j.Job.Progress == nil || *j.Job.Progress != 0.60 {
+			t.Fatalf("same-cursor EventID 10 progress tick was dropped: got %+v", j)
+		}
+	})
+
+	t.Run("R9 #2: out-of-window download_deleted at EventID 11 still removes DetailID after truncated snapshot 12", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		s.applyDetail("job-201", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-201", Status: domain.JobCompleted},
+			EventCursor: 10,
+		})
+		s.DetailID = "job-201"
+		page := make([]domain.Job, 200)
+		for i := range page {
+			page[i] = domain.Job{ID: fmt.Sprintf("job-%03d", i+1), Status: domain.JobCompleted}
+		}
+		if !s.ApplyRecoverySnapshot(client.DownloadList{
+			EventCursor:  12,
+			Total:        201,
+			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
+			Downloads:    page,
+		}) {
+			t.Fatalf("truncated recovery snapshot 12 rejected")
+		}
+		if s.DetailID != "job-201" || s.Job("job-201") == nil {
+			t.Fatalf("precondition failed: open out-of-window DetailID not kept")
+		}
+		// Late delete event 11 for job-201 must still remove job-201 and clear DetailID
+		// without rolling back cursor-12 StatusCounts.
+		s.ApplyMessage(domain.DownloadFeedMessage{
+			Type:         "download_deleted",
+			EventID:      11,
+			JobID:        "job-201",
+			StatusCounts: domain.JobStatusCounts{Completed: 200, Total: 200},
+		})
+		if s.Job("job-201") != nil || s.DetailID != "" {
+			t.Fatalf("out-of-window download_deleted at EventID 11 was swallowed: job=%v detailID=%q", s.Job("job-201"), s.DetailID)
+		}
+	})
 }
