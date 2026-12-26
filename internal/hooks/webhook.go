@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"amdl/internal/buildinfo"
 )
 
 // SignatureHeader is the HTTP header carrying the HMAC-SHA256 digest of the
@@ -96,6 +98,9 @@ func (r *webhookRunner) Run(ctx context.Context, entry Entry, payload Payload) e
 			return fmt.Errorf("build header %q: %w", k, err)
 		}
 		req.Header.Set(k, rendered)
+	}
+	if _, exists := req.Header["User-Agent"]; !exists {
+		req.Header.Set("User-Agent", buildinfo.UserAgent())
 	}
 	if entry.Secret != "" {
 		mac := hmac.New(sha256.New, []byte(entry.Secret))

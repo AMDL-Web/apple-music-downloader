@@ -56,6 +56,8 @@ type Options struct {
 	ProxyURL func() *url.URL
 	// HTTPClient optionally overrides the HTTP client (tests).
 	HTTPClient *http.Client
+	// UserAgent optionally sets the outgoing HTTP User-Agent header.
+	UserAgent string
 	// OnChange is invoked asynchronously outside internal locks when status changes.
 	OnChange func(Status)
 	// Logger receives install diagnostics; nil uses slog.Default().
@@ -72,6 +74,7 @@ type Manager struct {
 	baseURLs   []string
 	proxyURL   func() *url.URL
 	httpClient *http.Client
+	userAgent  string
 	onChange   func(Status)
 	logger     *slog.Logger
 
@@ -121,6 +124,7 @@ func NewManager(opts Options) *Manager {
 		baseURLs:   bases,
 		proxyURL:   opts.ProxyURL,
 		httpClient: opts.HTTPClient,
+		userAgent:  strings.TrimSpace(opts.UserAgent),
 		onChange:   opts.OnChange,
 		logger:     log,
 	}
@@ -547,6 +551,9 @@ func (m *Manager) fetchAndVerify(ctx context.Context, hc *http.Client, rawURL st
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
+	}
+	if m.userAgent != "" {
+		req.Header.Set("User-Agent", m.userAgent)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

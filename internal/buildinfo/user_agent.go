@@ -35,10 +35,24 @@ func App() string {
 	return name
 }
 
+// UserAgent returns the RFC 9110 User-Agent header declaring AMDL's version,
+// build metadata, host platform, OS version/environment, runtime surface, and
+// Go toolchain, with optional trailing product tokens (for example
+// "amdl-alac-repair/v2" or "mygo-updater").
+func UserAgent(extraProducts ...string) string {
+	return formatWrapperUserAgent(wrapperUAInput{
+		Build:           Get(),
+		App:             App(),
+		GOOS:            runtime.GOOS,
+		GOARCH:          runtime.GOARCH,
+		PlatformDetails: cachedPlatformDetails(),
+		GoVersion:       runtime.Version(),
+		ExtraProducts:   extraProducts,
+	})
+}
+
 // WrapperUserAgent returns the RFC 9110 User-Agent header sent to remote
-// wrapper backends, declaring AMDL's version, build metadata, host platform,
-// OS version/environment, runtime surface, Go toolchain, and amcore-hiro-go
-// module version.
+// wrapper backends, including the amcore-hiro-go module version when known.
 func WrapperUserAgent() string {
 	bi, _ := debug.ReadBuildInfo()
 	return formatWrapperUserAgent(wrapperUAInput{
@@ -60,6 +74,7 @@ type wrapperUAInput struct {
 	PlatformDetails []string
 	GoVersion       string
 	SDKVersion      string
+	ExtraProducts   []string
 }
 
 func formatWrapperUserAgent(in wrapperUAInput) string {
@@ -97,6 +112,12 @@ func formatWrapperUserAgent(in wrapperUAInput) string {
 	if sdk := normalizeProductVersionOrEmpty(in.SDKVersion); sdk != "" {
 		b.WriteString(" amcore-hiro-go/")
 		b.WriteString(sdk)
+	}
+	for _, raw := range in.ExtraProducts {
+		if prod := sanitizeExtraProduct(raw); prod != "" {
+			b.WriteByte(' ')
+			b.WriteString(prod)
+		}
 	}
 	return b.String()
 }
@@ -164,6 +185,31 @@ func formatPlatformPair(goos, goarch string) string {
 	default:
 		return ""
 	}
+}
+
+// sanitizeExtraProduct keeps RFC 9110 product[/product-version] syntax (at most
+// one "/" separating non-empty product name and version tokens).
+func sanitizeExtraProduct(raw string) string {
+	if idx := strings.IndexAny(raw, "\r\n"); idx >= 0 {
+		raw = raw[:idx]
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	name, ver, hasSlash := strings.Cut(raw, "/")
+	name = sanitizeProductToken(name)
+	if name == "" {
+		return ""
+	}
+	if !hasSlash {
+		return name
+	}
+	ver = sanitizeProductToken(ver)
+	if ver == "" {
+		return name
+	}
+	return name + "/" + ver
 }
 
 // sanitizeProductToken keeps only RFC 9110 tchar-safe printable ASCII bytes

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"amdl/internal/buildinfo"
+
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
@@ -51,6 +53,9 @@ func TestProbeHealthAuthAndProtocolMismatch(t *testing.T) {
 		if r.URL.Path != "/v2/health" {
 			http.NotFound(w, r)
 			return
+		}
+		if got, want := r.Header.Get("User-Agent"), buildinfo.UserAgent("amdl-alac-repair/v2"); got != want {
+			t.Errorf("Probe User-Agent = %q, want %q", got, want)
 		}
 		if r.Header.Get("Authorization") != "Bearer good-token" {
 			w.WriteHeader(http.StatusUnauthorized)

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"amdl/internal/buildinfo"
 )
 
 func TestUnsignedWebhookDoesNotFollowRedirectsOrLeakSecrets(t *testing.T) {
@@ -98,5 +100,44 @@ func TestUnsignedWebhookDoesNotFollowRedirectsOrLeakSecrets(t *testing.T) {
 	if hits := targetHits.Load(); hits != 0 {
 		t.Fatalf("redirect target received %d requests (header=%v referer=%v body=%v), want 0",
 			hits, leakedHeader.Load(), leakedReferer.Load(), leakedBody.Load())
+	}
+}
+
+func TestWebhookUserAgentDefaultAndOverride(t *testing.T) {
+	t.Parallel()
+
+	var seenUA atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenUA.Store(r.Header.Get("User-Agent"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	runner := &webhookRunner{client: srv.Client()}
+	payload := Payload{Event: "job_finished", Job: JobPayload{ID: "job-ua"}}
+
+	if err := runner.Run(context.Background(), Entry{
+		Name:   "default-ua",
+		Type:   "webhook",
+		URL:    srv.URL,
+		Method: http.MethodPost,
+	}, payload); err != nil {
+		t.Fatalf("default UA webhook Run: %v", err)
+	}
+	if got, want := seenUA.Load().(string), buildinfo.UserAgent(); got != want {
+		t.Fatalf("default webhook User-Agent = %q, want %q", got, want)
+	}
+
+	if err := runner.Run(context.Background(), Entry{
+		Name:    "custom-ua",
+		Type:    "webhook",
+		URL:     srv.URL,
+		Method:  http.MethodPost,
+		Headers: map[string]string{"user-agent": "custom-hook-client/1.0"},
+	}, payload); err != nil {
+		t.Fatalf("custom UA webhook Run: %v", err)
+	}
+	if got := seenUA.Load().(string); got != "custom-hook-client/1.0" {
+		t.Fatalf("custom webhook User-Agent = %q, want custom-hook-client/1.0", got)
 	}
 }

@@ -155,4 +155,12 @@ func TestWrapperUserAgentRuntime(t *testing.T) {
 	if strings.Contains(ua, "Go-http-client") {
 		t.Fatalf("WrapperUserAgent() = %q, must not contain Go-http-client", ua)
 	}
+
+	repairUA := UserAgent("amdl-alac-repair/v2", "mygo-updater\r\nBad: 1", "   ")
+	if !strings.HasSuffix(repairUA, " amdl-alac-repair/v2 mygo-updater") {
+		t.Fatalf("UserAgent(extra) = %q, want trailing products", repairUA)
+	}
+	if strings.Contains(repairUA, "amcore-hiro-go/") {
+		t.Fatalf("UserAgent(extra) = %q, should not include amcore-hiro-go unless WrapperUserAgent is called", repairUA)
+	}
 }

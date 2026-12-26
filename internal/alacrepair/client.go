@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"amdl/internal/buildinfo"
 	"amdl/internal/config"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -34,8 +35,12 @@ const (
 	MaxResponseBytes = 64 << 10 // 64 KiB
 
 	defaultTimeout = 30 * time.Second
-	userAgent      = "amdl-alac-repair/v2"
+	repairProduct  = "amdl-alac-repair/" + ProtocolVersion
 )
+
+func repairUserAgent() string {
+	return buildinfo.UserAgent(repairProduct)
+}
 
 // Sentinel errors returned by Client operations.
 var (
@@ -185,7 +190,7 @@ func (c *Client) Probe(ctx context.Context) (ProbeResult, error) {
 		return ProbeResult{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", repairUserAgent())
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
@@ -371,7 +376,7 @@ func (c *Client) RequestPatches(ctx context.Context, ch *ammp4.ALACTrackChalleng
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", repairUserAgent())
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
