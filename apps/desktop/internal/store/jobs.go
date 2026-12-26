@@ -772,6 +772,7 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	}
 	s.dirty.AllJobs = true
 	s.markDirty(DirtyJobStatus)
+	s.bumpAllRecordsChange()
 	s.bumpJobs()
 	for _, j := range s.Jobs {
 		if j.Status == domain.JobRunning {
@@ -862,6 +863,9 @@ func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 		if m.Job != nil && !staleFeed && !staleUpsert {
 			if j := s.upsert(*m.Job); j != nil && m.EventID > j.stateCursor {
 				j.stateCursor = m.EventID
+			}
+			if m.Job.ResourceKind != "" && m.Job.ResourceID != "" {
+				s.bumpRecordChange(domain.ResourceRef{Kind: m.Job.ResourceKind, ID: m.Job.ResourceID})
 			}
 		}
 	case "download_deleted":
@@ -1239,6 +1243,7 @@ func (s *Store) remove(id string) {
 	delete(s.submittedBeforeSnap, id)
 	j := s.byID[id]
 	if j == nil {
+		s.bumpAllRecordsChange()
 		s.Queue.invalidateStationReads(s)
 		s.batch.forget(id)
 		s.batch.resetIfIdle(s.Count(TabActive))
@@ -1256,10 +1261,10 @@ func (s *Store) remove(id string) {
 	delete(s.byID, id)
 	if j.ResourceKind != "" && j.ResourceID != "" {
 		ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+		s.bumpRecordChange(ref)
 		if m, ok := s.Records.marks[ref]; ok && m.ActiveJobID == id {
 			m.ActiveJobID = ""
 			s.Records.marks[ref] = m
-			s.markRecordDirty(ref)
 		}
 	}
 	s.batch.forget(id)

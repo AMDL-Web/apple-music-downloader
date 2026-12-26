@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -796,4 +797,271 @@ func TestRedownloadOverwriteGuardsUnloadedErrorLiveSSEAndPartialJobCache(t *test
 	if tt.HasText("ALAC") {
 		t.Fatalf("[R1] pinned [aac] record falsely predicted ALAC under global [alac, aac]: %q", tt.Texts())
 	}
+}
+
+func TestRedownloadOverwriteR2ConflictAndUncachedActivitySSE(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Date(2026, 12, 26, 18, 0, 0, 0, time.UTC)
+
+	var (
+		mu            sync.Mutex
+		resets        int
+		uncachedGets  int
+		uncachedTwo   bool
+		uncachedGate  chan struct{}
+		uncachedInHit = make(chan struct{}, 4)
+	)
+
+	c := testkit.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/alb-conflict":
+			// [B1-derived]: main=ALAC + secondary=EC3.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"pinned_storefront": "jp",
+				"tracks": []map[string]any{{
+					"song_id": "s1",
+					"files": []map[string]any{
+						{"slot": "main", "audio_state": domain.AudioDone, "path": "/music/Band/Dual/01-alac.m4a", "codec": "alac", "bit_depth": 24, "sample_rate": 96000},
+						{"slot": "ec3", "audio_state": domain.AudioDone, "path": "/music/Band/Dual/01-atmos.m4a", "codec": "ec3"},
+					},
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/alb-aac-classic":
+			// [R1]: main=ALAC + secondary=aac under global=[aac-classic, alac, aac], codec_alternative=false.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"pinned_storefront": "jp",
+				"tracks": []map[string]any{{
+					"song_id": "s1",
+					"files": []map[string]any{
+						{"slot": "main", "audio_state": domain.AudioDone, "path": "/music/Band/Classic/01-alac.m4a", "codec": "alac", "bit_depth": 24, "sample_rate": 96000},
+						{"slot": "aac", "audio_state": domain.AudioDone, "path": "/music/Band/Classic/01-aac.m4a", "codec": "aac", "bitrate": 256},
+					},
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/alb-uncached":
+			mu.Lock()
+			uncachedGets++
+			two := uncachedTwo
+			gate := uncachedGate
+			mu.Unlock()
+			select {
+			case uncachedInHit <- struct{}{}:
+			default:
+			}
+			if gate != nil {
+				select {
+				case <-gate:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			files := []map[string]any{
+				{"slot": "main", "audio_state": domain.AudioDone, "path": "/music/Band/Uncached/01-alac.m4a", "codec": "alac", "bit_depth": 24, "sample_rate": 96000},
+			}
+			if two {
+				files = append(files, map[string]any{
+					"slot": "aac", "audio_state": domain.AudioDone, "path": "/music/Band/Uncached/01-aac.m4a", "codec": "aac", "bitrate": 256,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"pinned_storefront": "jp",
+				"tracks":            []map[string]any{{"song_id": "s1", "files": files}},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reset"):
+			mu.Lock()
+			resets++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job": domain.Job{ID: "j-reset", Type: "album", Status: domain.JobQueued, ResourceKind: domain.ResourceAlbum, ResourceID: "alb-uncached"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	a, run := threadApp(t, remoteSettings(), c, nil)
+	s := a.Store
+	a.Screen = ScreenQueue
+	a.Settings.HideSidebar = true
+	s.Conn.Phase = client.Live
+	s.Loaded = true
+	s.ApplySnapshot(client.DownloadList{})
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	// 1. [B1-derived]: main=ALAC + secondary=EC3, default quality choice is Dolby Atmos ([ec3, alac, aac]).
+	// Modal must warn quality_present conflict, disable Confirm, and fire 0 Reset until user switches to Lossless.
+	s.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":  []any{"ec3", "alac", "aac"},
+			"codec_alternative": true,
+		},
+	}
+	a.downloadAgain(client.SearchHit{
+		Type: "album", ID: "alb-conflict", Name: "Conflict Album",
+		URL:         "https://music.apple.com/jp/album/conflict/alb-conflict",
+		AudioTraits: []string{"lossless", "atmos"},
+	})
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+
+	wantConflictText := locales.DownloadSheetQualityConflict(locales.QualityDolbyAtmos())
+	if !tt.HasText(wantConflictText) {
+		t.Fatalf("[B1-derived] missing conflict warning %q in %q", wantConflictText, tt.Texts())
+	}
+	_ = tt.Click(locales.ActionDownloadAgain())
+	tt.Frame()
+	mu.Lock()
+	if resets != 0 {
+		mu.Unlock()
+		t.Fatalf("[B1-derived] Reset fired despite ErrQualityPresent conflict")
+	}
+	mu.Unlock()
+
+	// Switching quality segment to Lossless clears conflict and previews 1 main file.
+	if err := tt.Click(locales.QualityLossless()); err != nil {
+		t.Fatalf("[B1-derived] click Lossless segment: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if tt.HasText(wantConflictText) || !tt.HasText("Will overwrite 1 existing local file.") {
+		t.Fatalf("[B1-derived] switching to Lossless did not clear conflict: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionCancel()); err != nil {
+		t.Fatalf("cancel conflict modal: %v", err)
+	}
+	tt.Frame()
+
+	// 2. [R1]: main=ALAC + secondary=aac under global=[aac-classic, alac, aac], codec_alternative=false.
+	// Must show 2 files and target AAC Classic (NOT ALAC).
+	s.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":  []any{"aac-classic", "alac", "aac"},
+			"codec_alternative": false,
+		},
+	}
+	a.downloadAgain(client.SearchHit{
+		Type: "album", ID: "alb-aac-classic", Name: "Classic Album",
+		URL: "https://music.apple.com/jp/album/classic/alb-aac-classic",
+	})
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+	if !tt.HasText("Will overwrite 2 existing local files.") || !tt.HasText(locales.QualityAACClassic()+" · AAC 256") {
+		t.Fatalf("[R1] expected 2 files + AAC Classic · AAC 256 target in %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionCancel()); err != nil {
+		t.Fatalf("cancel classic modal: %v", err)
+	}
+	tt.Frame()
+
+	// 3. [B2]: Record is NOT cached in Queue; SSE resource_updated arrives with
+	// IDENTICAL TracksDone=1 and ONLY a newer ActivityAt (secondary slot added).
+	// Modal must immediately lock Confirm, trigger GET #2, block Reset while in
+	// flight, and update to 2 files once GET #2 completes.
+	uncachedRef := domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-uncached"}
+	if s.Queue.Find(uncachedRef) != nil {
+		t.Fatalf("precondition: alb-uncached must not be cached in Queue")
+	}
+	s.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority":  []any{"alac", "aac"},
+			"codec_alternative": true,
+		},
+	}
+	// Seed initial mark (TracksDone=1, TracksWanted=1) WITHOUT putting it into s.Queue.
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "resource_updated",
+		ResourceKind: domain.ResourceAlbum,
+		ResourceID:   "alb-uncached",
+		Resource: client.AlbumRecord{
+			Album: domain.Album{
+				ID: "alb-uncached", Name: "Uncached Album", ArtistName: "Band",
+				Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+			},
+			ActivityAt: now,
+		},
+	})
+	a.SyncStore()
+	if s.Queue.Find(uncachedRef) != nil {
+		t.Fatalf("precondition: Queue must still not cache alb-uncached")
+	}
+
+	a.downloadAgain(client.SearchHit{
+		Type: "album", ID: "alb-uncached", Name: "Uncached Album",
+		URL: "https://music.apple.com/jp/album/uncached/alb-uncached",
+	})
+	<-uncachedInHit
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+	if !tt.HasText("Will overwrite 1 existing local file.") {
+		t.Fatalf("[B2] initial GET did not show 1 file: %q", tt.Texts())
+	}
+
+	// Prepare blocked GET #2 returning 2 files (secondary aac slot added), then push
+	// resource_updated with identical TracksDone=1 and newer ActivityAt.
+	gate2 := make(chan struct{})
+	mu.Lock()
+	uncachedTwo = true
+	uncachedGate = gate2
+	mu.Unlock()
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "resource_updated",
+		ResourceKind: domain.ResourceAlbum,
+		ResourceID:   "alb-uncached",
+		Resource: client.AlbumRecord{
+			Album: domain.Album{
+				ID: "alb-uncached", Name: "Uncached Album", ArtistName: "Band",
+				Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+			},
+			ActivityAt: now.Add(30 * time.Second),
+		},
+	})
+	a.SyncStore()
+	tt.Frame()
+
+	// GET #2 must fire immediately and lock Confirm while in flight.
+	<-uncachedInHit
+	tt.Frame()
+	if a.asking.overwriteSig.Peek().Loaded {
+		t.Fatalf("[B2] modal stayed Loaded=true after ActivityAt-only SSE on uncached record")
+	}
+	_ = tt.Click(locales.ActionDownloadAgain())
+	tt.Frame()
+	mu.Lock()
+	gotGets := uncachedGets
+	gotResets := resets
+	mu.Unlock()
+	if gotGets < 2 {
+		t.Fatalf("[B2] expected GET #2 after uncached SSE update, got %d", gotGets)
+	}
+	if gotResets != 0 {
+		t.Fatalf("[B2] Reset fired (%d) while GET #2 was still in flight", gotResets)
+	}
+
+	// Release GET #2 -> modal updates to 2 files and unlocks Confirm.
+	close(gate2)
+	run(func() bool {
+		ov := a.asking.overwriteSig.Peek()
+		return ov.Loaded && ov.Files == 2
+	})
+	tt.Frame()
+	if !tt.HasText("Will overwrite 2 existing local files.") || !tt.HasText("01-aac.m4a") {
+		t.Fatalf("[B2] modal did not update to 2 files after GET #2: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionDownloadAgain()); err != nil {
+		t.Fatalf("[B2] confirm refreshed 2-file modal: %v", err)
+	}
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return resets == 1
+	})
 }

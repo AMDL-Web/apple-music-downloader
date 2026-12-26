@@ -3745,6 +3745,18 @@ func (msgs Messages) DownloadSheetCheckFailed() string {
 	return Catalog.Format(msgs.locale, "downloadSheetCheckFailed", nil)
 }
 
+// DownloadSheetQualityConflict says "{codec} is already downloaded as another quality."
+// in the language the app shows.
+func DownloadSheetQualityConflict(codec string) string {
+	return Catalog.Say("downloadSheetQualityConflict", map[string]any{"codec": codec})
+}
+
+// DownloadSheetQualityConflict says "{codec} is already downloaded as another quality."
+// in the language of msgs.
+func (msgs Messages) DownloadSheetQualityConflict(codec string) string {
+	return Catalog.Format(msgs.locale, "downloadSheetQualityConflict", map[string]any{"codec": codec})
+}
+
 // QueueTabAll says "All"
 // in the language the app shows.
 func QueueTabAll() string {

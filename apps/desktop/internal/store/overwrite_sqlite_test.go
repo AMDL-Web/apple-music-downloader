@@ -5,6 +5,8 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,7 @@ import (
 	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
+	"amdl/internal/format"
 	"amdl/internal/jobs"
 )
 
@@ -225,7 +228,7 @@ func TestOverwritePreviewMatchesRealSQLiteResetAndSlotCodecs(t *testing.T) {
 	ovDual := inspect(dualRef, "")
 
 	// 1a. Unscoped reset (empty slot, nil codecs) resets BOTH slots -> preview must report 2 files!
-	sumAll := store.SummarizeOverwrite(ovDual.Slots, "", "", nil, []string{"alac", "aac"}, "")
+	sumAll := store.SummarizeOverwrite(ovDual.Slots, "", "", nil, []string{"alac", "aac"}, true, "")
 	if sumAll.Files != 2 {
 		t.Fatalf("[B1] unscoped preview Files = %d, want 2 (main + secondary aac)", sumAll.Files)
 	}
@@ -265,7 +268,7 @@ func TestOverwritePreviewMatchesRealSQLiteResetAndSlotCodecs(t *testing.T) {
 
 	// 1b. Main-only override reset (slot=main, codecs=[ec3, alac]) resets ONLY main (1 slot)!
 	ovDual2 := inspect(dualRef, "")
-	sumMain := store.SummarizeOverwrite(ovDual2.Slots, "", domain.SlotMain, []string{"ec3", "alac"}, []string{"alac", "aac"}, "")
+	sumMain := store.SummarizeOverwrite(ovDual2.Slots, "", domain.SlotMain, []string{"ec3", "alac"}, []string{"alac", "aac"}, true, "")
 	if sumMain.Files != 1 || !slices.Equal(sumMain.TargetCodecs, []string{"ec3"}) || !sumMain.Downgrade {
 		t.Fatalf("[B1] main-only preview = %+v, want Files=1 TargetCodecs=[ec3] Downgrade=true", sumMain)
 	}
@@ -296,7 +299,7 @@ func TestOverwritePreviewMatchesRealSQLiteResetAndSlotCodecs(t *testing.T) {
 		t.Fatal(err)
 	}
 	ovPinAAC := inspect(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-pinned-aac"}, "")
-	sumPinAAC := store.SummarizeOverwrite(ovPinAAC.Slots, "", "", nil, []string{"alac", "aac"}, "")
+	sumPinAAC := store.SummarizeOverwrite(ovPinAAC.Slots, "", "", nil, []string{"alac", "aac"}, true, "")
 	if !slices.Equal(sumPinAAC.TargetCodecs, []string{"aac"}) || sumPinAAC.Downgrade {
 		t.Fatalf("[R1] pinned [aac] under global [alac, aac] predicted %+v, want TargetCodecs=[aac] Downgrade=false", sumPinAAC)
 	}
@@ -327,7 +330,7 @@ func TestOverwritePreviewMatchesRealSQLiteResetAndSlotCodecs(t *testing.T) {
 		t.Fatal(err)
 	}
 	ovPinALAC := inspect(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-pinned-alac"}, "")
-	sumPinALAC := store.SummarizeOverwrite(ovPinALAC.Slots, "", "", nil, []string{"aac", "alac"}, "")
+	sumPinALAC := store.SummarizeOverwrite(ovPinALAC.Slots, "", "", nil, []string{"aac", "alac"}, true, "")
 	if !slices.Equal(sumPinALAC.TargetCodecs, []string{"alac"}) || sumPinALAC.Downgrade {
 		t.Fatalf("[R1] pinned [alac] under global [aac, alac] predicted %+v, want TargetCodecs=[alac] Downgrade=false", sumPinALAC)
 	}
@@ -339,8 +342,311 @@ func TestOverwritePreviewMatchesRealSQLiteResetAndSlotCodecs(t *testing.T) {
 		t.Fatal(err)
 	}
 	ovUnpinALAC := inspect(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-unpinned-alac"}, "")
-	sumUnpinALAC := store.SummarizeOverwrite(ovUnpinALAC.Slots, "", "", nil, []string{"aac", "alac"}, "")
+	sumUnpinALAC := store.SummarizeOverwrite(ovUnpinALAC.Slots, "", "", nil, []string{"aac", "alac"}, true, "")
 	if !slices.Equal(sumUnpinALAC.TargetCodecs, []string{"aac"}) || !sumUnpinALAC.Downgrade {
 		t.Fatalf("[R1] unpinned ALAC under global [aac, alac] predicted %+v, want TargetCodecs=[aac] Downgrade=true", sumUnpinALAC)
+	}
+}
+
+// TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs runs a table-driven
+// head-to-head parity matrix comparing store.SummarizeOverwrite against real
+// SQLite db.ResetFiles + jobs.Manager.PlanRun + format.PlanSlotCodecs across
+// all GPT-Astra R2 counterexamples (aac-classic vs aac, ErrQualityPresent
+// override conflict, multi-track atomic abort, and codec_alternative=false).
+func TestOverwriteSummaryParityWithRealSQLiteResetAndSlotCodecs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	type slotSeed struct {
+		songID string
+		slot   string
+		codec  string
+		prio   []string
+	}
+	cases := []struct {
+		name              string
+		songs             []string
+		slots             []slotSeed
+		resetSlot         string
+		overrideCodecs    []string
+		globalPrio        []string
+		codecAlt          bool
+		wantFiles         int
+		wantResetConflict bool
+		wantSlotConflict  bool
+		wantMainCodecs    []string
+		wantTargets       []string
+		wantDowngrade     bool
+	}{
+		{
+			name:  "R2-B1 main=aac-classic + secondary=aac unscoped resets both (2 files)",
+			songs: []string{"s1"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "aac-classic"},
+				{songID: "s1", slot: "aac", codec: "aac"},
+			},
+			globalPrio:     []string{"alac", "aac", "aac-classic"},
+			codecAlt:       true,
+			wantFiles:      2,
+			wantMainCodecs: []string{"alac", "aac-classic"},
+			wantTargets:    []string{"alac", "aac"},
+			wantDowngrade:  false,
+		},
+		{
+			name:  "R2-B1-derived main=alac + secondary=ec3 explicit [ec3,alac,aac] aborts with ErrQualityPresent (0 files)",
+			songs: []string{"s1"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s1", slot: "ec3", codec: "ec3"},
+			},
+			resetSlot:         domain.SlotMain,
+			overrideCodecs:    []string{"ec3", "alac", "aac"},
+			globalPrio:        []string{"alac", "ec3", "aac"},
+			codecAlt:          true,
+			wantFiles:         0,
+			wantResetConflict: true,
+		},
+		{
+			name:  "R2-B1-derived multi-track album aborts atomically when track 2 conflicts (0 files)",
+			songs: []string{"s1", "s2"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s2", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s2", slot: "ec3", codec: "ec3"},
+			},
+			resetSlot:         domain.SlotMain,
+			overrideCodecs:    []string{"ec3", "alac"},
+			globalPrio:        []string{"alac", "ec3"},
+			codecAlt:          true,
+			wantFiles:         0,
+			wantResetConflict: true,
+		},
+		{
+			name:  "R2-R1 main=alac + secondary=aac global=[aac-classic,alac,aac] fallback=true targets aac-classic with Downgrade=true",
+			songs: []string{"s1"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s1", slot: "aac", codec: "aac"},
+			},
+			globalPrio:     []string{"aac-classic", "alac", "aac"},
+			codecAlt:       true,
+			wantFiles:      2,
+			wantMainCodecs: []string{"aac-classic", "alac"},
+			wantTargets:    []string{"aac-classic", "aac"},
+			wantDowngrade:  true,
+		},
+		{
+			name:  "R2-R1 main=alac + secondary=aac global=[aac-classic,alac,aac] fallback=false trims fallback list",
+			songs: []string{"s1"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s1", slot: "aac", codec: "aac"},
+			},
+			globalPrio:     []string{"aac-classic", "alac", "aac"},
+			codecAlt:       false,
+			wantFiles:      2,
+			wantMainCodecs: []string{"aac-classic"},
+			wantTargets:    []string{"aac-classic", "aac"},
+			wantDowngrade:  true,
+		},
+		{
+			name:  "R2-R1 main=alac + secondary=aac global=[aac,alac] fallback=false detects SlotConflict without false alac fallback",
+			songs: []string{"s1"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s1", slot: "aac", codec: "aac"},
+			},
+			globalPrio:       []string{"aac", "alac"},
+			codecAlt:         false,
+			wantFiles:        2,
+			wantSlotConflict: true,
+			wantTargets:      []string{"aac"},
+			wantDowngrade:    false,
+		},
+		{
+			name:  "R2-R1 main=alac + secondary=aac global=[aac,alac] fallback=true falls through to alac with Downgrade=false",
+			songs: []string{"s1"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s1", slot: "aac", codec: "aac"},
+			},
+			globalPrio:     []string{"aac", "alac"},
+			codecAlt:       true,
+			wantFiles:      2,
+			wantMainCodecs: []string{"alac"},
+			wantTargets:    []string{"alac", "aac"},
+			wantDowngrade:  false,
+		},
+		{
+			name:  "R2-B1 overlapping main=alac + secondary=alac unscoped skips conflicting secondary (1 file)",
+			songs: []string{"s1"},
+			slots: []slotSeed{
+				{songID: "s1", slot: domain.SlotMain, codec: "alac"},
+				{songID: "s1", slot: "alac", codec: "alac"},
+			},
+			globalPrio:     []string{"alac", "aac"},
+			codecAlt:       true,
+			wantFiles:      1,
+			wantMainCodecs: []string{"aac"},
+			wantTargets:    []string{"aac"},
+			wantDowngrade:  true,
+		},
+	}
+
+	for idx, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dbStore := dbtest.Open(t)
+			mgr := jobs.NewManager(dbStore, events.NewHub(), overwriteNopProcessor{}, 1, slog.New(slog.DiscardHandler))
+			albID := fmt.Sprintf("parity-%d", idx)
+
+			if _, err := dbStore.AddAlbum(ctx, db.AlbumAdd{
+				ID: albID, SongIDs: tc.songs, Source: domain.SourceManual, Now: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			tracks := make([]domain.Track, len(tc.songs))
+			for i, sid := range tc.songs {
+				tracks[i] = domain.Track{SongID: sid, DiscNumber: 1, TrackNumber: i + 1, Name: "Track " + sid}
+			}
+			if err := dbStore.ApplyAlbumRead(ctx, db.AlbumRead{
+				Album: domain.Album{ID: albID, Name: tc.name, ArtistName: "Band"}, Tracks: tracks, Storefront: "jp", Now: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			for i, sl := range tc.slots {
+				key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: albID, SongID: sl.songID, Slot: sl.slot}
+				if sl.slot != domain.SlotMain {
+					// RequestSlot refuses conflicting secondary when main already holds the same codec,
+					// so seed secondary rows via Reset/Request or direct SQL when testing overlap cases.
+					if err := dbStore.RequestSlot(ctx, key, now); err != nil {
+						if errors.Is(err, db.ErrQualityPresent) {
+							// Mark main temporarily with another codec, request secondary, then restore main.
+							mainKey := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: albID, SongID: sl.songID, Slot: domain.SlotMain}
+							if err2 := dbStore.MarkFileDone(ctx, mainKey, db.FileOutcome{Path: "/tmp/tmp.m4a", Codec: "ec3", FileSize: 100, Now: now}); err2 != nil {
+								t.Fatal(err2)
+							}
+							if err2 := dbStore.RequestSlot(ctx, key, now); err2 != nil {
+								t.Fatal(err2)
+							}
+							if err2 := dbStore.MarkFileDone(ctx, mainKey, db.FileOutcome{Path: fmt.Sprintf("/music/%s/0-main.m4a", albID), Codec: tc.slots[0].codec, FileSize: 1000, Now: now}); err2 != nil {
+								t.Fatal(err2)
+							}
+						} else {
+							t.Fatal(err)
+						}
+					}
+				} else if len(sl.prio) > 0 {
+					if _, err := dbStore.ResetFiles(ctx, db.FileReset{
+						Kind: domain.ResourceAlbum, ID: albID, SongIDs: []string{sl.songID},
+						Slot: domain.SlotMain, QualityPriority: sl.prio, Now: now,
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := dbStore.MarkFileDone(ctx, key, db.FileOutcome{
+					Path: fmt.Sprintf("/music/%s/%d-%s-%s.m4a", albID, i, sl.songID, sl.slot), Codec: sl.codec, FileSize: 1000, Now: now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Build client.RecordFileSlot slice directly from SQLite dbStore.ListFiles.
+			dbFiles, err := dbStore.ListFiles(ctx, domain.ResourceAlbum, albID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			apiSlots := make([]client.RecordFileSlot, len(dbFiles))
+			for i, f := range dbFiles {
+				apiSlots[i] = client.RecordFileSlot{
+					SongID:          f.SongID,
+					Slot:            f.Slot,
+					AudioState:      f.AudioState,
+					QualityPriority: f.QualityPriority,
+					Path:            f.Path,
+					Codec:           f.Codec,
+					BitDepth:        f.BitDepth,
+					SampleRate:      f.SampleRate,
+					Bitrate:         f.Bitrate,
+					FileSize:        f.FileSize,
+				}
+			}
+
+			// Side A: desktop store.SummarizeOverwrite prediction.
+			sum := store.SummarizeOverwrite(apiSlots, "", tc.resetSlot, tc.overrideCodecs, tc.globalPrio, tc.codecAlt, "")
+
+			// Side B: real SQLite jobs.Manager.Reset + PlanRun + format.PlanSlotCodecs.
+			res, resetErr := mgr.Reset(ctx, jobs.ResetRequest{
+				Kind:   domain.ResourceAlbum,
+				ID:     albID,
+				What:   jobs.ResetAudio,
+				Slot:   tc.resetSlot,
+				Codecs: tc.overrideCodecs,
+			})
+
+			// 1. Conflict parity: ErrQualityPresent === ResetConflict.
+			gotConflict := errors.Is(resetErr, db.ErrQualityPresent)
+			if gotConflict != tc.wantResetConflict || sum.ResetConflict != gotConflict {
+				t.Fatalf("ResetConflict mismatch: sum.ResetConflict=%v realErr=%v wantConflict=%v", sum.ResetConflict, resetErr, tc.wantResetConflict)
+			}
+			if gotConflict {
+				if sum.Files != 0 || res.Slots != 0 {
+					t.Fatalf("conflict case must reset 0 files: sum.Files=%d res.Slots=%d", sum.Files, res.Slots)
+				}
+				return
+			}
+			if resetErr != nil {
+				t.Fatalf("unexpected real Reset error: %v", resetErr)
+			}
+
+			// 2. File count parity: sum.Files === res.Slots === tc.wantFiles.
+			if sum.Files != tc.wantFiles || int64(sum.Files) != res.Slots {
+				t.Fatalf("file count mismatch: sum.Files=%d realResetSlots=%d want=%d", sum.Files, res.Slots, tc.wantFiles)
+			}
+
+			// 3. Per-slot codec plan parity against real SQLite PlanRun + PlanSlotCodecs.
+			if res.Run == nil {
+				t.Fatalf("expected queued run after reset")
+			}
+			plan, err := mgr.PlanRun(ctx, *res.Run)
+			if err != nil {
+				t.Fatalf("PlanRun: %v", err)
+			}
+			if len(plan.Slots) != sum.Files {
+				t.Fatalf("PlanRun len(Slots)=%d != sum.Files=%d", len(plan.Slots), sum.Files)
+			}
+			realSlotConflict := false
+			for _, ps := range plan.Slots {
+				realCodecs, perr := format.PlanSlotCodecs(ps.Slot, ps.QualityPriority, tc.globalPrio, tc.codecAlt, ps.ExcludedCodecs)
+				key := ps.SongID + "\x00" + ps.Slot
+				if errors.Is(perr, format.ErrSlotQualityConflict) {
+					realSlotConflict = true
+					if got := sum.PlannedSlotCodecs[key]; got != nil {
+						t.Fatalf("slot %s predicted %v when real slotCodecs conflicts", key, got)
+					}
+					continue
+				}
+				if perr != nil {
+					t.Fatalf("real PlanSlotCodecs(%s): %v", key, perr)
+				}
+				if !slices.Equal(sum.PlannedSlotCodecs[key], realCodecs) {
+					t.Fatalf("slot %s codec plan mismatch: preview=%v real=%v", key, sum.PlannedSlotCodecs[key], realCodecs)
+				}
+				if ps.Slot == domain.SlotMain && tc.wantMainCodecs != nil && !slices.Equal(realCodecs, tc.wantMainCodecs) {
+					t.Fatalf("main slot codecs = %v, want %v", realCodecs, tc.wantMainCodecs)
+				}
+			}
+			if sum.SlotConflict != realSlotConflict || sum.SlotConflict != tc.wantSlotConflict {
+				t.Fatalf("SlotConflict mismatch: preview=%v real=%v want=%v", sum.SlotConflict, realSlotConflict, tc.wantSlotConflict)
+			}
+			if !slices.Equal(sum.TargetCodecs, tc.wantTargets) {
+				t.Fatalf("TargetCodecs = %v, want %v", sum.TargetCodecs, tc.wantTargets)
+			}
+			if sum.Downgrade != tc.wantDowngrade {
+				t.Fatalf("Downgrade = %v, want %v", sum.Downgrade, tc.wantDowngrade)
+			}
+		})
 	}
 }

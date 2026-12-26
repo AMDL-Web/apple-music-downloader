@@ -310,6 +310,7 @@
   "downloadSheetFormatChange": "編碼",
   "downloadSheetCheckingFiles": "正在核對現有本機檔案…",
   "downloadSheetCheckFailed": "未能核對現有本機檔案。",
+  "downloadSheetQualityConflict": "{codec} 已作為其他音質下載。",
   "queueTabAll": "全部",
   "queueTabActive": "進行中 · {count}",
   "queueTabDone": "已完成 · {count}",

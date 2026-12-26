@@ -974,6 +974,7 @@
   "downloadSheetFormatChange": "Format",
   "downloadSheetCheckingFiles": "Checking existing files…",
   "downloadSheetCheckFailed": "Could not check existing files.",
+  "downloadSheetQualityConflict": "{codec} is already downloaded as another quality.",
   "queueTabAll": "All",
   "queueTabActive": "Active · {count}",
   "@queueTabActive": {

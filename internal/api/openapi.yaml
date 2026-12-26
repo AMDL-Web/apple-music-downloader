@@ -4484,9 +4484,10 @@ paths:
             Sort field; default created_at. Jobs that tie on it (a batch submitted
             together shares one created_at) list in submission order, whatever the
             order parameter says. queue_order lists the queued jobs in run order
-            (with order=asc, the job that starts next comes first) ahead of every
-            other job, which follow in submission order; combine it with
-            status=queued to page through the queue.
+            (priority ascending, then queue_order ascending when order=asc, so
+            the job that starts next comes first) ahead of every other job,
+            which follow in submission order; combine it with status=queued to
+            page through the queue.
           schema:
             type: string
             enum: [created_at, updated_at, queue_order]
@@ -4685,10 +4686,10 @@ paths:
         feed sends a download_upserted for each running job whose progress has
         moved since it was last sent, with the event_id already reached.
         A move (POST /downloads/{job_id}/move) pushes a download_upserted for
-        the moved job with its new queue_order; queued jobs sort by queue_order,
-        so a client re-sorts and needs nothing else. When the queue had to be
-        renumbered, every job whose queue_order changed gets its own
-        download_upserted.
+        the moved job with its updated priority and queue_order; queued jobs
+        sort ascending by priority then queue_order, so a client re-sorts and
+        needs nothing else. When the queue had to be renumbered, every job
+        whose queue_order changed gets its own download_upserted.
         The animated cover is the only kind of change that can still arrive after a
         job reaches a terminal state: it is resolved out of band, and by then the
         per-job event stream has usually closed, so only this endpoint delivers it.
@@ -4897,16 +4898,18 @@ paths:
       summary: Move a queued download job in the run order
       description: |
         Changes which queued job starts next. When a worker frees up it starts
-        the queued job with the lowest queue_order; this places the job before
-        or after another queued job, or first or last. Set exactly one of
-        before, after and to. Only queued jobs have a place in the run order:
-        running and finished jobs cannot be moved or used as the anchor.
-        Naming the job itself, or a place it already has, changes nothing.
+        the queued job with the lowest priority and then lowest queue_order;
+        this places the job before or after another queued job, or first or
+        last, adjusting its priority and queue_order together when crossing
+        priority classes. Set exactly one of before, after and to. Only queued
+        jobs have a place in the run order: running and finished jobs cannot be
+        moved or used as the anchor. Naming the job itself, or a place it
+        already has, changes nothing.
         A move records a job_moved event (an overview milestone) for the moved
-        job, so the overview feed pushes its new queue_order. Usually only the
-        moved job's queue_order changes; when no value is left between its new
-        neighbors the queue is renumbered and every job whose value changed
-        gets its own job_moved.
+        job, so the overview feed pushes its updated priority and queue_order.
+        Usually only the moved job's queue_order changes; when no value is left
+        between its new neighbors the queue is renumbered and every job whose
+        value changed gets its own job_moved.
       operationId: moveDownload
       parameters:
         - $ref: '#/components/parameters/JobID'

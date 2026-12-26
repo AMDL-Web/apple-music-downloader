@@ -310,6 +310,7 @@
   "downloadSheetFormatChange": "形式",
   "downloadSheetCheckingFiles": "既存ファイルを確認中…",
   "downloadSheetCheckFailed": "既存ファイルを確認できませんでした。",
+  "downloadSheetQualityConflict": "{codec}は別の音質としてすでにダウンロード済みです。",
   "queueTabAll": "すべて",
   "queueTabActive": "実行中 · {count}",
   "queueTabDone": "完了 · {count}",

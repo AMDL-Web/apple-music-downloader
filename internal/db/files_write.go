@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"amdl/internal/domain"
+	"amdl/internal/format"
 	"amdl/internal/pathformat"
 )
 
@@ -600,31 +601,15 @@ func matchesAudioStates(state domain.AudioState, filter []domain.AudioState) boo
 	return len(filter) == 0 || slices.Contains(filter, state)
 }
 
-func firstQualityPriority(raw string) string {
+func parseQualityPriority(raw string) []string {
 	if raw == "" {
-		return ""
-	}
-	var prio []string
-	if json.Unmarshal([]byte(raw), &prio) == nil && len(prio) > 0 {
-		return prio[0]
-	}
-	return ""
-}
-
-func qualityPriorityContains(raw, codec string) bool {
-	if raw == "" || codec == "" {
-		return false
+		return nil
 	}
 	var prio []string
 	if json.Unmarshal([]byte(raw), &prio) != nil {
-		return false
+		return nil
 	}
-	for _, p := range prio {
-		if codecOverlapsSlot(p, codec, codec) {
-			return true
-		}
-	}
-	return false
+	return prio
 }
 
 // ResetFiles sets the selected slots pending with no failures, keeping their
@@ -644,13 +629,6 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 		// Inspect every slot of every targeted track atomically so no reset
 		// (main-only, secondary-only, or joint all-slot) can leave both the
 		// main slot and a secondary quality slot active for the same codec.
-		type slotSnapshot struct {
-			slot      string
-			state     domain.AudioState
-			codec     string
-			prioRaw   string
-			willReset bool
-		}
 		type songSlot struct {
 			songID string
 			slot   string
@@ -673,7 +651,7 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			return 0, err
 		}
 		var songOrder []string
-		bySong := make(map[string][]slotSnapshot)
+		bySong := make(map[string][]format.TrackSlot)
 		for rows.Next() {
 			var songID, slot, stateStr, codec, prioRaw string
 			if err := rows.Scan(&songID, &slot, &stateStr, &codec, &prioRaw); err != nil {
@@ -685,12 +663,12 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			}
 			st := domain.AudioState(stateStr)
 			willReset := (r.Slot == "" || r.Slot == slot) && matchesAudioStates(st, r.States)
-			bySong[songID] = append(bySong[songID], slotSnapshot{
-				slot:      slot,
-				state:     st,
-				codec:     codec,
-				prioRaw:   prioRaw,
-				willReset: willReset,
+			bySong[songID] = append(bySong[songID], format.TrackSlot{
+				Slot:            slot,
+				AudioState:      stateStr,
+				Codec:           codec,
+				QualityPriority: parseQualityPriority(prioRaw),
+				WillReset:       willReset,
 			})
 		}
 		if err := rows.Err(); err != nil {
@@ -702,59 +680,12 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 		skipSecondary := make(map[songSlot]bool)
 		allowSkip := r.SkipConflictingSecondary && r.Slot == "" && len(r.QualityPriority) == 0
 		for _, songID := range songOrder {
-			slots := bySong[songID]
-			var mainSlotSnap *slotSnapshot
-			for i := range slots {
-				if slots[i].slot == domain.SlotMain {
-					mainSlotSnap = &slots[i]
-					break
-				}
+			skip, conflict, mainTarget, conflictSlot := format.PlanTrackReset(bySong[songID], r.QualityPriority, allowSkip)
+			if conflict {
+				return 0, fmt.Errorf("%w: track %s main slot (%q) conflicts with secondary quality slot %q", ErrQualityPresent, songID, mainTarget, conflictSlot)
 			}
-			if mainSlotSnap == nil {
-				continue
-			}
-			mActiveAfter := mainSlotSnap.willReset || mainSlotSnap.state != domain.AudioUnavailable
-			if !mActiveAfter {
-				continue
-			}
-			var mainTarget string
-			switch {
-			case mainSlotSnap.willReset && len(r.QualityPriority) > 0:
-				mainTarget = r.QualityPriority[0]
-			case mainSlotSnap.codec != "" && mainSlotSnap.state != domain.AudioUnavailable &&
-				(mainSlotSnap.state == domain.AudioDone || mainSlotSnap.state == domain.AudioMissing || qualityPriorityContains(mainSlotSnap.prioRaw, mainSlotSnap.codec)):
-				// When main already landed a codec (done, missing on disk after
-				// finishing, or retrying a previously landed fallback codec still
-				// permitted by its priority list) and no new QualityPriority is
-				// requested, main's occupied codec is its actual landed audio_codec
-				// (e.g. alac after fallback from [ec3, alac]), not the unattained
-				// head of its priority list.
-				mainTarget = mainSlotSnap.codec
-			default:
-				mainTarget = firstQualityPriority(mainSlotSnap.prioRaw)
-				if mainTarget == "" {
-					mainTarget = mainSlotSnap.codec
-				}
-			}
-			if mainTarget == "" {
-				continue
-			}
-			for _, sec := range slots {
-				if sec.slot == domain.SlotMain {
-					continue
-				}
-				secActiveAfter := sec.willReset || sec.state != domain.AudioUnavailable
-				if !secActiveAfter {
-					continue
-				}
-				if !codecOverlapsSlot(mainTarget, sec.slot, sec.codec) {
-					continue
-				}
-				if allowSkip && sec.willReset {
-					skipSecondary[songSlot{songID: songID, slot: sec.slot}] = true
-					continue
-				}
-				return 0, fmt.Errorf("%w: track %s main slot (%q) conflicts with secondary quality slot %q", ErrQualityPresent, songID, mainTarget, sec.slot)
+			for secSlot := range skip {
+				skipSecondary[songSlot{songID: songID, slot: secSlot}] = true
 			}
 		}
 
@@ -809,10 +740,10 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			defer stmt.Close()
 			for _, songID := range songOrder {
 				for _, sl := range bySong[songID] {
-					if !sl.willReset || skipSecondary[songSlot{songID: songID, slot: sl.slot}] {
+					if !sl.WillReset || skipSecondary[songSlot{songID: songID, slot: sl.Slot}] {
 						continue
 					}
-					rowArgs := append(append([]any(nil), args...), string(r.Kind), r.ID, songID, sl.slot)
+					rowArgs := append(append([]any(nil), args...), string(r.Kind), r.ID, songID, sl.Slot)
 					res, err := stmt.ExecContext(ctx, rowArgs...)
 					if err != nil {
 						return 0, err
@@ -1308,23 +1239,7 @@ func (s *Store) UpdateFileALACDamageByPath(ctx context.Context, absPath string, 
 }
 
 func codecSatisfiesSlot(existingCodec, requestedSlot string) bool {
-	if existingCodec == "" || existingCodec == requestedSlot {
-		return true
-	}
-	return requestedSlot == "alac" && existingCodec == "flac"
-}
-
-func codecOverlapsSlot(codec, slot, slotCodec string) bool {
-	if codec == "" {
-		return false
-	}
-	if slot != "" && (codecSatisfiesSlot(codec, slot) || codecSatisfiesSlot(slot, codec)) {
-		return true
-	}
-	if slotCodec != "" && (codecSatisfiesSlot(codec, slotCodec) || codecSatisfiesSlot(slotCodec, codec)) {
-		return true
-	}
-	return false
+	return format.CodecSatisfiesSlot(existingCodec, requestedSlot)
 }
 
 func requireFileRow(res sql.Result, err error) error {

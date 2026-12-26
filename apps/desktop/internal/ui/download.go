@@ -31,13 +31,16 @@ type downloadAsk struct {
 	again store.MarkState
 	all   int
 	open  bool
-	// ref, songID, and overwriteSig track the authoritative on-disk file
-	// inventory for overwrite confirmation and refresh live on SSE changes.
+	// ref, songID, initialStamp, and overwriteSig track the authoritative
+	// on-disk file inventory for overwrite confirmation and refresh live on
+	// every feed/snapshot mutation touching ref (even when uncached in Queue).
 	ref          domain.ResourceRef
 	hasRef       bool
 	songID       string
+	initialStamp store.RecordChangeStamp
 	inspectGen   uint64
 	overwriteSig *ui.Signal[store.OverwriteInfo]
+	codecAlt     bool
 	losslessFmt  string
 	mvQuality    string
 	mvCodec      string
@@ -74,10 +77,15 @@ func (a *App) downloadWith(h client.SearchHit, forceAgain bool) {
 	if h.Type != "music-video" {
 		codecs = format.QualityChoices(h.AudioTraits, priority)
 	}
+	codecAlt := true
+	if v, ok := s.Config.Value("download.codec_alternative").(bool); ok {
+		codecAlt = v
+	}
 	ask := downloadAsk{
 		hit:         h,
 		priority:    priority,
 		codecs:      codecs,
+		codecAlt:    codecAlt,
 		losslessFmt: strings.TrimSpace(valueText(s.Config.Value("download.lossless_format"))),
 		mvQuality:   strings.TrimSpace(valueText(s.Config.Value("download.music_video_quality"))),
 		mvCodec:     strings.TrimSpace(valueText(s.Config.Value("download.music_video_codec"))),
@@ -99,6 +107,7 @@ func (a *App) downloadWith(h client.SearchHit, forceAgain bool) {
 		if h.Type == "song" {
 			ask.songID = h.ID
 		}
+		ask.initialStamp = s.RecordChangeStamp(ask.ref)
 		localOv := s.LocalOverwrite(ask.ref, ask.songID)
 		ask.overwriteSig = ui.NewSignalFunc(localOv, store.OverwriteInfoEqual)
 	}
@@ -238,60 +247,25 @@ func (a *App) downloadSheet() {
 			ui.Watch(codecSig.Get, func(v, _ int) { d.codec = v })
 			ui.Watch(allSig.Get, func(v, _ int) { d.all = v })
 
-			// If background SSE or a recovery snapshot updates the target
-			// record while the confirmation modal is open (e.g. completed
-			// tracks 1 -> 3), lock Confirm and re-fetch authoritative files.
-			// Subscribe to record/queue/job rev signals for reactivity, but
-			// compare only domain fields so unrelated a.Sync() calls never
-			// trigger redundant fetches.
-			type recWatchKey struct {
-				connGen     uint64
-				state       domain.RecordState
-				done        int
-				wanted      int
-				failed      int
-				missing     int
-				paused      bool
-				activeJob   string
-				activityNS  int64
-				lastJobID   string
-				lastJobStat domain.JobStatus
-				lastJobDone int
-			}
-			readRecWatch := func() recWatchKey {
+			// If background SSE or a recovery/full snapshot updates the target
+			// record while the confirmation modal is open (even when not cached
+			// in Queue or when completed track counts stay unchanged, such as
+			// adding a secondary quality slot), lock Confirm and re-fetch
+			// authoritative files before allowing Reset.
+			lastStamp := d.initialStamp
+			readRecWatch := func() store.RecordChangeStamp {
 				if !d.hasRef || d.overwriteSig == nil {
-					return recWatchKey{}
+					return store.RecordChangeStamp{}
 				}
 				_ = a.recordRev(d.ref)
-				_ = a.sig.revQueue.Get()
-				_ = a.sig.revJobStatus.Get()
-				k := recWatchKey{connGen: a.Store.ConnGen()}
-				if m := a.Store.RecordMark(d.ref.Kind, d.ref.ID); m != nil {
-					k.state, k.done, k.wanted = m.State, m.TracksDone, m.TracksWanted
-					k.paused, k.activeJob = m.Paused, m.ActiveJobID
-				}
-				if r := a.Store.Queue.Find(d.ref); r != nil {
-					if k.state == "" {
-						k.state, k.done, k.wanted = r.State, r.TracksDone, r.TracksWanted
-						k.paused, k.activeJob = r.Paused, r.ActiveJobID
-					}
-					k.failed, k.missing = r.TracksFailed, r.TracksMissing
-					k.activityNS = r.ActivityAt.UnixNano()
-				}
-				if j := a.Store.LastRun(d.ref); j != nil {
-					k.lastJobID, k.lastJobStat, k.lastJobDone = j.ID, j.Status, j.CompletedItems
-				}
-				return k
+				_ = a.sig.revRecords.Get()
+				return a.Store.RecordChangeStamp(d.ref)
 			}
-			primed := false
-			ui.Watch(readRecWatch, func(next, prev recWatchKey) {
-				if !primed {
-					primed = true
+			ui.Watch(readRecWatch, func(next, _ store.RecordChangeStamp) {
+				if !d.hasRef || !d.open || a.asking != d || next == lastStamp {
 					return
 				}
-				if next == prev || !d.hasRef || !d.open || a.asking != d {
-					return
-				}
+				lastStamp = next
 				a.inspectDownloadOverwrite(d, true)
 			})
 
@@ -341,6 +315,11 @@ func (a *App) downloadSheet() {
 					if replaces && d.overwriteSig != nil {
 						ov := d.overwriteSig.Get()
 						disabled = !ov.Loaded || ov.Err != ""
+						if !disabled {
+							if sum, ok := a.downloadOverwritePlan(d, ov, codecSig.Get()); ok && sum.ResetConflict {
+								disabled = true
+							}
+						}
 					}
 					return confirmKey{replaces: replaces, disabled: disabled}
 				}, func(ck confirmKey) {
@@ -352,6 +331,9 @@ func (a *App) downloadSheet() {
 						if ck.replaces && d.overwriteSig != nil {
 							ov := d.overwriteSig.Peek()
 							if !ov.Loaded || ov.Err != "" {
+								return
+							}
+							if sum, ok := a.downloadOverwritePlan(d, ov, codecSig.Peek()); ok && sum.ResetConflict {
 								return
 							}
 						}
@@ -368,6 +350,18 @@ func (a *App) downloadSheet() {
 	})
 }
 
+func (a *App) downloadOverwritePlan(d *downloadAsk, ov store.OverwriteInfo, codecIdx int) (store.OverwriteSummary, bool) {
+	if len(ov.Slots) == 0 || d.hit.Type == "music-video" {
+		return store.OverwriteSummary{}, false
+	}
+	resetSlot := ""
+	overrideCodecs := d.codecOrderFor(codecIdx)
+	if overrideCodecs != nil {
+		resetSlot = domain.SlotMain
+	}
+	return store.SummarizeOverwrite(ov.Slots, d.songID, resetSlot, overrideCodecs, d.priority, d.codecAlt, d.losslessFmt), true
+}
+
 func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int]) {
 	readOv := func() store.OverwriteInfo {
 		if d.overwriteSig == nil {
@@ -376,13 +370,15 @@ func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int])
 		return d.overwriteSig.Get()
 	}
 	type ovKey struct {
-		loaded    bool
-		errText   string
-		files     int
-		samples   string
-		saved     string
-		target    string
-		downgrade bool
+		loaded        bool
+		errText       string
+		resetConflict bool
+		conflictCodec string
+		files         int
+		samples       string
+		saved         string
+		target        string
+		downgrade     bool
 	}
 	keyMemo := ui.NewMemo(func() ovKey {
 		ov := readOv()
@@ -390,13 +386,18 @@ func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int])
 			return ovKey{loaded: ov.Loaded, errText: ov.Err}
 		}
 		codecIdx := codecSig.Get()
-		resetSlot := ""
-		overrideCodecs := d.codecOrderFor(codecIdx)
-		if overrideCodecs != nil {
-			resetSlot = domain.SlotMain
-		}
-		if len(ov.Slots) > 0 && d.hit.Type != "music-video" {
-			sum := store.SummarizeOverwrite(ov.Slots, d.songID, resetSlot, overrideCodecs, d.priority, d.losslessFmt)
+		if sum, ok := a.downloadOverwritePlan(d, ov, codecIdx); ok {
+			if sum.ResetConflict {
+				cc := sum.ConflictCodec
+				if cc == "" {
+					cc = sum.ConflictSlot
+				}
+				return ovKey{
+					loaded:        true,
+					resetConflict: true,
+					conflictCodec: cc,
+				}
+			}
 			saved := a.formatOverwriteCodecs(sum.SavedCodecs, sum.BitDepth, sum.SampleRate, sum.Bitrate)
 			target := formatOverwriteTargetTokens(sum.TargetCodecs)
 			return ovKey{
@@ -453,6 +454,27 @@ func (a *App) downloadOverwriteSummary(d *downloadAsk, codecSig *ui.Signal[int])
 				ui.Spinner().Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted))
 				ui.Text(locales.DownloadSheetCheckingFiles()).Style(
 					style.FontSize(12.5), style.TextColor(adaptiveInk.Muted),
+					style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				)
+			})
+			return
+		}
+		if k.resetConflict {
+			codecLabel := downloadTargetCodecName(k.conflictCodec)
+			if codecLabel == "" {
+				codecLabel = k.conflictCodec
+			}
+			ui.Row().Key("overwrite-conflict").Style(
+				style.Width(style.Fill),
+				style.Padding(12, 0),
+				style.Gap(8),
+				style.Align(style.Center),
+				style.BorderWidth(1, 0, 1, 0),
+				style.BorderColor(adaptiveInk.Line),
+			).Children(func() {
+				ui.Icon(icWarn).Style(style.FontSize(13), style.TextColor(adaptiveInk.Warn), style.NoShrink(true))
+				ui.Text(locales.DownloadSheetQualityConflict(codecLabel)).Style(
+					style.FontSize(12.5), style.FontWeight(500), style.TextColor(adaptiveInk.Warn),
 					style.Grow(1), style.Shrink(1), style.MinWidth(0),
 				)
 			})
@@ -621,8 +643,10 @@ func downloadTargetCodecName(cd string) string {
 		return locales.QualityDolbyAtmos()
 	case "ac3":
 		return "Dolby Digital"
-	case "aac", "aac-classic":
+	case "aac":
 		return "AAC 256"
+	case "aac-classic":
+		return locales.CodecName("aac-classic")
 	case "aac-he", "he":
 		return "HE-AAC"
 	default:
