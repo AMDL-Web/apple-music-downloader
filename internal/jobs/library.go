@@ -246,5 +246,9 @@ func AudioStatesForFlags(flags []db.RecordFlag) []domain.AudioState {
 
 // DeletePending drops a pending add.
 func (m *Manager) DeletePending(ctx context.Context, id int64) error {
-	return m.store.DeletePending(ctx, id)
+	if err := m.store.DeletePending(ctx, id); err != nil {
+		return err
+	}
+	m.pendingTrack.markRemoved(id)
+	return nil
 }

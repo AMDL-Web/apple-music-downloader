@@ -114,6 +114,10 @@ type Manager struct {
 	liveNoticeMu sync.RWMutex
 	liveNotices  map[string]liveWaitEntry
 
+	// pendingTrack maps pending_id -> deterministic resolution status,
+	// resources, and resulting job_ids across resolver and picker transitions.
+	pendingTrack *pendingTracker
+
 	// lifecycle makes worker shutdown observable. In particular, callers must
 	// not close the store or processor dependencies until Shutdown/Wait says
 	// every worker (including an in-flight ProcessJob) has returned.
@@ -134,7 +138,7 @@ func NewManager(store *db.Store, hub *events.Hub, processor Processor, workers i
 		logger: logger, cancels: map[string]context.CancelCauseFunc{}, finalizing: map[string]bool{}, workers: workers,
 		capacity: queueCapacity, unclaimable: map[string]bool{}, workerDone: make(chan struct{}),
 		backoff: map[recordKey]recordBackoff{}, liveNotices: map[string]liveWaitEntry{},
-		prefetchTried: map[string]bool{},
+		prefetchTried: map[string]bool{}, pendingTrack: newPendingTracker(),
 	}
 }
 

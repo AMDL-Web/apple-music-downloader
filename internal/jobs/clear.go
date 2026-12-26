@@ -66,9 +66,17 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 	var out ClearQueueResult
 	includePending := req.IncludePending == nil || *req.IncludePending
 	if includePending {
+		pendingRows, _ := m.store.ListPending(ctx, domain.PendingAddPending)
 		n, err := m.store.ClearPending(ctx, domain.PendingAddPending)
 		if err != nil {
 			return out, err
+		}
+		if len(pendingRows) > 0 {
+			ids := make([]int64, len(pendingRows))
+			for i, r := range pendingRows {
+				ids[i] = r.ID
+			}
+			m.pendingTrack.markRemoved(ids...)
 		}
 		out.RemovedPending = n
 	}
@@ -307,9 +315,17 @@ func (m *Manager) ClearDownloads(ctx context.Context, scope ClearScope) (ClearDo
 	}
 
 	if clearFailedPending {
+		failedRows, _ := m.store.ListPending(ctx, domain.PendingAddFailed)
 		n, err := m.store.ClearPending(ctx, domain.PendingAddFailed)
 		if err != nil {
 			return out, err
+		}
+		if len(failedRows) > 0 {
+			ids := make([]int64, len(failedRows))
+			for i, r := range failedRows {
+				ids[i] = r.ID
+			}
+			m.pendingTrack.markRemoved(ids...)
 		}
 		out.RemovedPending = n
 	}

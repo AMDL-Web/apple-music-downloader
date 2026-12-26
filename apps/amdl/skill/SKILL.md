@@ -7,7 +7,7 @@ description: Download and manage Apple Music libraries with the amdl command lin
 
 One amdl server, two ways in:
 
-- **MCP tools** (`search_tools`, `call_read`, `call_write`, `call_destructive`) when this client has the amdl MCP server: use them in a conversation. `search_tools` discovers all 85 capabilities and their input schemas; invoke each capability through its safety tier (`call_read`, `call_write`, or `call_destructive`).
+- **MCP tools** (`search_tools`, `call_read`, `call_write`, `call_destructive`) when this client has the amdl MCP server: use them in a conversation. `search_tools` discovers all 86 capabilities and their input schemas; invoke each capability through its safety tier (`call_read`, `call_write`, or `call_destructive`).
 - **The `amdl` command** otherwise, and in shells, scripts and CI. `amdl cli search "<task>"` finds the command for a task; `amdl schema <command>` shows its flags, request and exit codes (`--view full` adds the body and output schemas).
 
 ## Download
@@ -17,7 +17,7 @@ Find music with search_catalog (or list_artist_albums for an artist hit), pass t
 On the command line:
 
 1. `amdl search "<terms>" --types albums,songs`, then `amdl artists albums <artist_id>` for an artist hit; `amdl albums get <album_id>` lists an album's songs and `amdl playlists get <playlist_id>` a playlist's (the `tracks` key), each with a `url` that downloads it alone; `amdl lookup <url>` previews a pasted link.
-2. `amdl download <url>...` starts jobs. A link already queued or running is rejected with `duplicate_active` and the `existing_job_id` to follow. A link whose every track is downloaded answers `already_downloaded` and queues nothing; `amdl library reset <kind> <id> --what audio` downloads it again, and `--codec` is ignored: `amdl library download <kind> <id> --codec <codec>` adds another quality as a second file. A bare song or artist link answers `pending` with a `pending_id` while it is read into records (`amdl library pending list` tracks it; `amdl download <url> --wait` waits for resolution and the resulting job).
+2. `amdl download <url>...` starts jobs. A link already queued or running is rejected with `duplicate_active` and the `existing_job_id` to follow. A link whose every track is downloaded answers `already_downloaded` and queues nothing; `amdl library reset <kind> <id> --what audio` downloads it again, and `--codec` is ignored: `amdl library download <kind> <id> --codec <codec>` adds another quality as a second file. A bare song or artist link answers `pending` with a `pending_id` while it is read into records (`amdl library pending get <pending_id>` or `get_library_pending` tracks its deterministic status and `job_ids`; `amdl download <url> --wait` waits for resolution and the resulting job).
 3. `amdl jobs wait <job_id> --timeout 30m` follows one; `amdl download <url> --wait` does both. Files land on the server's disk.
 
 ## Cloud library upload and cross-region transfer

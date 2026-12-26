@@ -387,6 +387,7 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/library/check", h(s.getCheck)},
 		{http.MethodPost, "/api/v1/library/check", h(s.startCheck)},
 		{http.MethodGet, "/api/v1/library/pending", h(s.listPending)},
+		{http.MethodGet, "/api/v1/library/pending/{pending_id}", h(s.getPending)},
 		{http.MethodDelete, "/api/v1/library/pending/{pending_id}", h(s.deletePending)},
 		{http.MethodPost, "/api/v1/library/pending/{pending_id}/retry", h(s.retryPending)},
 		{http.MethodPost, "/api/v1/library/{kind}/{id}/download", h(s.downloadRecord)},

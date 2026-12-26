@@ -111,7 +111,6 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		if e.dry {
 			return e.send(req, nil)
 		}
-		submitStart := time.Now().UTC()
 		raw, err := e.c.Call(e.ctx, req.Method, req.Path, nil, body)
 		var batch domain.BatchSubmitResponse
 		if err != nil {
@@ -152,43 +151,67 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			// No link has a job or trackable pending add to follow: print the submit answer.
 			return e.out.result(raw)
 		}
-		ctx, cancel := context.WithTimeout(e.ctx, *timeout)
-		defer cancel()
+		deadline := time.Now().Add(*timeout)
 		var pendingFailed []string
 		var firstFailedPendingID int64
-		var resolvedAlready bool
-		for _, p := range trackable {
-			e.note("resolving %s (pending #%d)...", p.URL, p.PendingID)
-			outcome, perr := jobview.WaitPending(ctx, e.c, jobview.PendingTrack{
-				URL: p.URL, PendingID: p.PendingID, Since: submitStart,
-			}, pendingPoll)
-			switch {
-			case outcome.TimedOut || (perr != nil && errors.Is(perr, context.DeadlineExceeded) && e.ctx.Err() == nil):
-				_ = e.out.result(raw)
-				return &cliError{Code: "wait_timeout", exit: exitWaitTimeout,
-					Message: fmt.Sprintf("pending add #%d is still resolving", p.PendingID),
-					Hint:    "amdl library pending list"}
-			case perr != nil:
+		var resolvedCompleted bool
+		if len(trackable) > 0 {
+			tracks := make([]jobview.PendingTrack, len(trackable))
+			for i, p := range trackable {
+				e.note("resolving %s (pending #%d)...", p.URL, p.PendingID)
+				tracks[i] = jobview.PendingTrack{URL: p.URL, PendingID: p.PendingID}
+			}
+			outcomes, perr := jobview.WaitPendingBatch(e.ctx, e.c, tracks, *timeout, pendingPoll)
+			if perr != nil {
 				return perr
-			case outcome.Failed:
-				if firstFailedPendingID == 0 {
-					firstFailedPendingID = p.PendingID
-				}
-				pendingFailed = append(pendingFailed, fmt.Sprintf("pending #%d (%s): %s", p.PendingID, p.URL, outcome.Error))
-			case outcome.JobID != "":
-				ids = append(ids, outcome.JobID)
-			case len(outcome.JobIDs) > 0:
-				ids = append(ids, outcome.JobIDs...)
-			case outcome.AlreadyDownloaded:
-				resolvedAlready = true
-				for i := range batch.Results {
-					if batch.Results[i].PendingID == p.PendingID {
-						batch.Results[i].Status = domain.SubmitAlreadyDownloaded
-						batch.Results[i].Resource = outcome.Resource
+			}
+			for i, outcome := range outcomes {
+				p := trackable[i]
+				switch {
+				case outcome.TimedOut:
+					statusWord := string(outcome.Status)
+					if statusWord == "" {
+						statusWord = string(domain.PendingStatusResolving)
+					}
+					_ = e.out.result(raw)
+					return &cliError{
+						Code:    "wait_timeout",
+						exit:    exitWaitTimeout,
+						Message: fmt.Sprintf("pending add #%d is still %s", p.PendingID, statusWord),
+						Hint:    fmt.Sprintf("amdl library pending get %d", p.PendingID),
+					}
+				case outcome.Failed:
+					if firstFailedPendingID == 0 {
+						firstFailedPendingID = p.PendingID
+					}
+					pendingFailed = append(pendingFailed, fmt.Sprintf("pending #%d (%s): %s", p.PendingID, p.URL, outcome.Error))
+				case outcome.Removed:
+					pendingFailed = append(pendingFailed, fmt.Sprintf("pending #%d (%s): %s", p.PendingID, p.URL, outcome.Error))
+				case outcome.Status == domain.PendingStatusJobCreated && len(outcome.JobIDs) > 0:
+					ids = append(ids, outcome.JobIDs...)
+				case outcome.Status == domain.PendingStatusCompleted:
+					resolvedCompleted = true
+					for j := range batch.Results {
+						if batch.Results[j].PendingID == p.PendingID {
+							batch.Results[j].Resource = outcome.Resource
+							if outcome.AlreadyDownloaded {
+								batch.Results[j].Status = domain.SubmitAlreadyDownloaded
+							} else {
+								batch.Results[j].Status = domain.SubmitAccepted
+							}
+						}
+					}
+				default:
+					return &cliError{
+						Code:    "internal_error",
+						exit:    exitInternal,
+						Message: fmt.Sprintf("pending add #%d ended in unexpected state %q", p.PendingID, outcome.Status),
+						Hint:    fmt.Sprintf("amdl library pending get %d", p.PendingID),
 					}
 				}
 			}
 		}
+		ids = dedupIDs(ids)
 		if len(ids) == 0 {
 			if len(pendingFailed) > 0 {
 				hint := "amdl library pending list"
@@ -198,11 +221,22 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 				return &cliError{Code: "job_failed", exit: exitJobFailed,
 					Message: strings.Join(pendingFailed, "; "), Hint: hint}
 			}
-			if resolvedAlready {
+			if resolvedCompleted {
 				return e.out.result(batch)
 			}
-			return e.out.result(raw)
+			return &cliError{
+				Code:    "internal_error",
+				exit:    exitInternal,
+				Message: "pending add resolved with no jobs or completed outcome",
+				Hint:    "amdl library pending list",
+			}
 		}
+		rem := time.Duration(0)
+		if *timeout > 0 {
+			rem = max(0, time.Until(deadline))
+		}
+		ctx, cancel := context.WithTimeout(e.ctx, rem)
+		defer cancel()
 		var finals []map[string]any
 		var failed []client.DownloadDetail
 		for _, id := range ids {
@@ -348,6 +382,22 @@ func splitPending(b domain.BatchSubmitResponse) (trackable []domain.SubmitResult
 		}
 	}
 	return trackable, untracked
+}
+
+func dedupIDs(in []string) []string {
+	if len(in) <= 1 {
+		return in
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, id := range in {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 // jobIDs are the jobs a submission created or found already running, in
@@ -520,7 +570,7 @@ func (e *env) waitErr(err error, id string, d client.DownloadDetail, done []map[
 	switch {
 	case errors.Is(err, client.ErrJobGone):
 		return &cliError{Code: "job_not_found", exit: exitNotFound, Message: "job " + id + " no longer exists"}
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded) && e.ctx.Err() == nil:
 		if d.Job.ID != "" {
 			// One job is an object, as when it finishes; several are an array.
 			var out any = summary(d)

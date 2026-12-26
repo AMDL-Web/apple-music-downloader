@@ -1,9 +1,13 @@
 package capability
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 func TestEveryOperationIsExposed(t *testing.T) {
@@ -177,6 +181,22 @@ func TestSearchAndSuggestTools(t *testing.T) {
 	}
 }
 
+func assertDraft202012Schema(t *testing.T, name string, raw map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatalf("%s: marshal schema: %v", name, err)
+	}
+	var s jsonschema.Schema
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Errorf("%s: invalid JSON Schema Draft 2020-12: %v", name, err)
+		return
+	}
+	if _, err := s.Resolve(nil); err != nil {
+		t.Errorf("%s: JSON Schema Draft 2020-12 resolve failed: %v", name, err)
+	}
+}
+
 func assertValidSchemaNode(t *testing.T, path string, node any) {
 	t.Helper()
 	m, ok := node.(map[string]any)
@@ -223,7 +243,7 @@ func assertValidSchemaNode(t *testing.T, path string, node any) {
 						t.Errorf("%s.%s[%d] = %T (%v), want non-empty schema object", path, arrKey, i, sub, sub)
 						continue
 					}
-					assertValidSchemaNode(t, path+"."+arrKey+"["+string(rune('0'+i))+"]", subMap)
+					assertValidSchemaNode(t, fmt.Sprintf("%s.%s[%d]", path, arrKey, i), subMap)
 				}
 			}
 		}
@@ -243,8 +263,8 @@ func assertValidSchemaNode(t *testing.T, path string, node any) {
 		} else {
 			for k, pv := range pm {
 				sub, ok := pv.(map[string]any)
-				if !ok {
-					t.Errorf("%s.properties.%s = %T, want schema object", path, k, pv)
+				if !ok || len(sub) == 0 {
+					t.Errorf("%s.properties.%s = %T (%v), want non-empty schema object", path, k, pv, pv)
 					continue
 				}
 				assertValidSchemaNode(t, path+".properties."+k, sub)
@@ -266,12 +286,15 @@ func TestOperationSchemasHaveNoTruncatedEmptyObjects(t *testing.T) {
 	}
 	for id, op := range ops {
 		for _, p := range op.Params {
+			assertDraft202012Schema(t, id+".params."+p.Name, p.Schema)
 			assertValidSchemaNode(t, id+".params."+p.Name, p.Schema)
 		}
 		if op.Body != nil {
+			assertDraft202012Schema(t, id+".body", op.Body)
 			assertValidSchemaNode(t, id+".body", op.Body)
 		}
 		if op.OutputSchema != nil {
+			assertDraft202012Schema(t, id+".output", op.OutputSchema)
 			assertValidSchemaNode(t, id+".output", op.OutputSchema)
 		}
 	}
@@ -334,6 +357,28 @@ paths:
       responses:
         '200':
           description: ok
+  /mutual:
+    post:
+      operationId: mutualOp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Expr'
+      responses:
+        '200':
+          description: ok
+  /shared:
+    post:
+      operationId: sharedOp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Pair'
+      responses:
+        '200':
+          description: ok
 components:
   schemas:
     L0:
@@ -347,6 +392,41 @@ components:
           type: string
         next:
           $ref: '#/components/schemas/Node'
+    Expr:
+      type: object
+      properties:
+        kind:
+          type: string
+        group:
+          $ref: '#/components/schemas/Group'
+    Group:
+      type: object
+      properties:
+        label:
+          type: string
+        inner:
+          $ref: '#/components/schemas/Expr'
+    Leaf:
+      type: object
+      properties:
+        code:
+          type: string
+    Shared:
+      type: object
+      properties:
+        first:
+          $ref: '#/components/schemas/Leaf'
+        second:
+          $ref: '#/components/schemas/Leaf'
+    Pair:
+      type: object
+      properties:
+        left:
+          $ref: '#/components/schemas/Shared'
+          description: left branch
+        right:
+          $ref: '#/components/schemas/Shared'
+          description: right branch
 `
 	ops, err := parseSpec([]byte(doc))
 	if err != nil {
@@ -364,6 +444,30 @@ components:
 	nodeProps := asMap(ops["cycleOp"].Body["properties"])
 	if asMap(nodeProps["value"])["type"] != "string" {
 		t.Fatalf("cycle Node.value = %#v, want string", nodeProps["value"])
+	}
+	// Mutual recursion (Expr -> Group -> Expr) terminates and preserves both levels.
+	exprProps := asMap(ops["mutualOp"].Body["properties"])
+	groupProps := asMap(asMap(exprProps["group"])["properties"])
+	if asMap(exprProps["kind"])["type"] != "string" || asMap(groupProps["label"])["type"] != "string" {
+		t.Fatalf("mutual recursion corrupted fields: expr=%#v group=%#v", exprProps, groupProps)
+	}
+	// Shared non-cyclic DAG $ref expands EVERY branch fully with distinct sibling descriptions.
+	pairProps := asMap(ops["sharedOp"].Body["properties"])
+	for _, tc := range []struct {
+		branch string
+		desc   string
+	}{{"left", "left branch"}, {"right", "right branch"}} {
+		br := asMap(pairProps[tc.branch])
+		if br["description"] != tc.desc {
+			t.Fatalf("shared %s description = %#v, want %q", tc.branch, br["description"], tc.desc)
+		}
+		brProps := asMap(br["properties"])
+		for _, sub := range []string{"first", "second"} {
+			leafCode := asMap(asMap(asMap(brProps[sub])["properties"])["code"])
+			if leafCode["type"] != "string" {
+				t.Fatalf("shared %s.%s.code = %#v, want string", tc.branch, sub, leafCode)
+			}
+		}
 	}
 }
 

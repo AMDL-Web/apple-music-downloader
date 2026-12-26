@@ -3,9 +3,13 @@ package jobview
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
-	"net/url"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"amdl/internal/applemusic"
@@ -17,23 +21,31 @@ import (
 // entry to resolve into library records and jobs.
 const DefaultPendingPoll = 250 * time.Millisecond
 
+const (
+	maxPendingConcurrency = 8
+	snapshotPollTimeout   = 10 * time.Second
+)
+
 // PendingTrack identifies a pending_adds row returned by POST /api/v1/downloads.
 type PendingTrack struct {
 	URL       string
 	PendingID int64
-	Since     time.Time
 }
 
-// PendingOutcome is the resolution outcome of a pending add.
+// PendingOutcome is the deterministic resolution outcome of a pending add from
+// GET /api/v1/library/pending/{pending_id}.
 type PendingOutcome struct {
 	PendingID         int64
 	Kind              domain.PendingAddKind
 	CatalogID         string
+	Status            domain.PendingStatus
 	JobID             string
 	JobIDs            []string
 	Resource          *domain.ResourceRef
+	Resources         []domain.ResourceRef
 	AlreadyDownloaded bool
 	Failed            bool
+	Removed           bool
 	Error             string
 	TimedOut          bool
 }
@@ -48,211 +60,221 @@ func IsSongLink(rawURL string) bool {
 	return err == nil && parsed.Type == applemusic.TypeSong
 }
 
-// WaitPending polls GET /api/v1/library/pending until track.PendingID either
-// fails or resolves, then locates the resulting library record and job(s) so
-// CLI --wait/--watch and MCP start_download can follow them deterministically.
-func WaitPending(ctx context.Context, c *client.Client, track PendingTrack, pollInterval time.Duration) (PendingOutcome, error) {
+// WaitPending waits for a single pending add using GET /api/v1/library/pending/{id}.
+// See WaitPendingBatch for timeout, cancellation, and error semantics.
+func WaitPending(parentCtx context.Context, c *client.Client, track PendingTrack, timeout, pollInterval time.Duration) (PendingOutcome, error) {
+	outcomes, err := WaitPendingBatch(parentCtx, c, []PendingTrack{track}, timeout, pollInterval)
+	if err != nil {
+		return PendingOutcome{PendingID: track.PendingID}, err
+	}
+	if len(outcomes) == 0 {
+		return PendingOutcome{PendingID: track.PendingID}, nil
+	}
+	return outcomes[0], nil
+}
+
+// WaitPendingBatch polls GET /api/v1/library/pending/{pending_id} concurrently
+// across all tracks under ONE shared timeout budget derived from parentCtx.
+//
+// Semantics:
+//   - When parentCtx is cancelled (e.g. SIGINT), returns parentCtx.Err() and
+//     never marks TimedOut.
+//   - When timeout <= 0, performs exactly one bounded snapshot check per track
+//     so already-settled items return immediately and still-active items report
+//     TimedOut=true.
+//   - Any backend or transport failure (such as HTTP 500) is propagated rather
+//     than masked as a timeout.
+//   - When the shared timeout expires while one or more tracks are still
+//     resolving or queued_for_picker, those tracks have TimedOut=true (keeping
+//     any already-settled sibling outcomes) and err is nil.
+func WaitPendingBatch(parentCtx context.Context, c *client.Client, tracks []PendingTrack, timeout, pollInterval time.Duration) ([]PendingOutcome, error) {
+	if len(tracks) == 0 {
+		return nil, nil
+	}
+	if err := parentCtx.Err(); err != nil {
+		return nil, err
+	}
 	if pollInterval <= 0 {
 		pollInterval = DefaultPendingPoll
 	}
-	out := PendingOutcome{PendingID: track.PendingID}
-	if parsed, err := applemusic.ParseURL(strings.TrimSpace(track.URL), applemusic.AlbumTrackModeSong); err == nil {
-		switch parsed.Type {
-		case applemusic.TypeSong:
-			out.Kind, out.CatalogID = domain.PendingSong, parsed.ID
-		case applemusic.TypeArtist:
-			out.Kind, out.CatalogID = domain.PendingArtist, parsed.ID
-		}
+
+	lookOnce := timeout <= 0
+	var (
+		waitCtx    context.Context
+		waitCancel context.CancelFunc
+	)
+	if lookOnce {
+		waitCtx, waitCancel = context.WithTimeout(parentCtx, snapshotPollTimeout)
+	} else {
+		waitCtx, waitCancel = context.WithTimeout(parentCtx, timeout)
+	}
+	defer waitCancel()
+
+	batchCtx, batchCancel := context.WithCancel(waitCtx)
+	defer batchCancel()
+
+	outcomes := make([]PendingOutcome, len(tracks))
+	var (
+		firstErr error
+		errOnce  sync.Once
+	)
+	recordErr := func(err error) {
+		errOnce.Do(func() {
+			firstErr = err
+			batchCancel()
+		})
 	}
 
+	sem := make(chan struct{}, min(len(tracks), maxPendingConcurrency))
+	var wg sync.WaitGroup
+	for i, tr := range tracks {
+		wg.Add(1)
+		go func(idx int, track PendingTrack) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			out, err := waitOnePending(parentCtx, waitCtx, batchCtx, c, track, lookOnce, pollInterval)
+			if err != nil {
+				recordErr(err)
+				return
+			}
+			outcomes[idx] = out
+		}(i, tr)
+	}
+	wg.Wait()
+
+	if err := parentCtx.Err(); err != nil {
+		return nil, err
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return outcomes, nil
+}
+
+func waitOnePending(parentCtx, waitCtx, batchCtx context.Context, c *client.Client, track PendingTrack, lookOnce bool, pollInterval time.Duration) (PendingOutcome, error) {
+	out := PendingOutcome{
+		PendingID: track.PendingID,
+		Status:    domain.PendingStatusResolving,
+	}
 	for {
-		items, err := c.PendingAdds(ctx)
+		if err := parentCtx.Err(); err != nil {
+			return out, err
+		}
+		st, err := fetchPendingStatus(batchCtx, c, track.PendingID)
 		if err != nil {
-			if ctx.Err() != nil {
+			if perr := parentCtx.Err(); perr != nil {
+				return out, perr
+			}
+			if !lookOnce && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 				out.TimedOut = true
-				return out, ctx.Err()
+				return out, nil
+			}
+			// If another track in the batch failed and cancelled batchCtx, stop quietly.
+			if batchCtx.Err() != nil && waitCtx.Err() == nil {
+				return out, nil
 			}
 			return out, err
 		}
-		var found *domain.PendingAdd
-		for i := range items {
-			if items[i].ID == track.PendingID {
-				found = &items[i]
-				break
+
+		out.Kind = st.Kind
+		out.CatalogID = st.CatalogID
+		out.Status = st.Status
+		out.Resource = st.Resource
+		out.Resources = slices.Clone(st.Resources)
+		out.AlreadyDownloaded = st.AlreadyDownloaded
+		out.Error = st.Error
+
+		switch st.Status {
+		case domain.PendingStatusJobCreated:
+			ids := dedupStrings(st.JobIDs)
+			if len(ids) > 0 {
+				out.JobIDs = ids
+				out.JobID = ids[0]
+				return out, nil
 			}
-		}
-		if found == nil {
-			break
-		}
-		if found.Kind != "" {
-			out.Kind = found.Kind
-		}
-		if found.CatalogID != "" {
-			out.CatalogID = found.CatalogID
-		}
-		if found.State == domain.PendingAddFailed {
+			// Defensive: job_created without job_ids is not settled; keep waiting until deadline.
+		case domain.PendingStatusCompleted:
+			return out, nil
+		case domain.PendingStatusFailed:
 			out.Failed = true
-			out.Error = found.LastError
 			if out.Error == "" {
 				out.Error = "pending add could not be resolved"
 			}
 			return out, nil
+		case domain.PendingStatusRemoved:
+			out.Removed = true
+			if out.Error == "" {
+				out.Error = fmt.Sprintf("pending add #%d was removed before resolution", track.PendingID)
+			}
+			return out, nil
+		case domain.PendingStatusResolving, domain.PendingStatusQueuedForPicker:
+			// Still in progress; continue polling unless lookOnce or deadline reached.
+		default:
+			return out, fmt.Errorf("pending add #%d returned unknown status %q", track.PendingID, st.Status)
 		}
+
+		if lookOnce {
+			out.TimedOut = true
+			return out, nil
+		}
+
 		timer := time.NewTimer(pollInterval)
 		select {
-		case <-ctx.Done():
+		case <-parentCtx.Done():
 			timer.Stop()
+			return out, parentCtx.Err()
+		case <-waitCtx.Done():
+			timer.Stop()
+			if perr := parentCtx.Err(); perr != nil {
+				return out, perr
+			}
 			out.TimedOut = true
-			return out, ctx.Err()
+			return out, nil
+		case <-batchCtx.Done():
+			timer.Stop()
+			return out, nil
 		case <-timer.C:
 		}
 	}
-
-	if out.Kind == domain.PendingArtist {
-		out.JobIDs = findArtistJobs(ctx, c, track.Since)
-		return out, nil
-	}
-	findSongOutcome(ctx, c, track, &out)
-	return out, nil
 }
 
-func findSongOutcome(ctx context.Context, c *client.Client, track PendingTrack, out *PendingOutcome) {
-	// 1. Prefer pure local SQLite reads via recent library albums by activity.
-	if out.CatalogID != "" {
-		if albums, err := c.LibraryAlbums(ctx, client.RecordQuery{Sort: "activity", Limit: 20}); err == nil {
-			for _, alb := range albums.Items {
-				if jobID, alreadyDone, matched := matchAlbumSong(ctx, c, alb.ID, alb.ActiveJobID, out.CatalogID, track.Since); matched {
-					out.Resource = &domain.ResourceRef{Kind: domain.ResourceAlbum, ID: alb.ID}
-					out.JobID = jobID
-					out.AlreadyDownloaded = alreadyDone
-					return
-				}
-			}
-		}
-	}
-
-	// 2. Fallback to POST /api/v1/lookup whose Resource comes from store.SongMarks
-	// regardless of how many albums exist in the library (and works for ISRC).
-	if l, err := c.Lookup(ctx, track.URL); err == nil && l.Resource != nil {
-		ref := &domain.ResourceRef{Kind: l.Resource.Kind, ID: l.Resource.ID}
-		out.Resource = ref
-		if l.Resource.ActiveJobID != "" {
-			out.JobID = l.Resource.ActiveJobID
-			return
-		}
-		if jobID := recentResourceJob(ctx, c, *ref, track.Since); jobID != "" {
-			out.JobID = jobID
-			return
-		}
-		if l.Resource.SongState == domain.AudioDone {
-			out.AlreadyDownloaded = true
-			return
-		}
-	}
-
-	// 3. Fallback to scanning recent jobs by item AdamID.
-	if out.CatalogID != "" {
-		if list, err := c.Downloads(ctx, client.ListQuery{Limit: 10}); err == nil {
-			cutoff := track.Since.Add(-2 * time.Second)
-			for _, j := range list.Downloads {
-				if !track.Since.IsZero() && j.CreatedAt.Before(cutoff) && client.Terminal(j.Status) {
-					continue
-				}
-				d, err := c.Download(ctx, j.ID)
-				if err != nil {
-					continue
-				}
-				for _, it := range d.Items {
-					if it.AdamID == out.CatalogID {
-						out.JobID = j.ID
-						if j.ResourceID != "" {
-							out.Resource = &domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
-						}
-						return
-					}
-				}
-			}
-		}
-	}
-}
-
-func matchAlbumSong(ctx context.Context, c *client.Client, albumID, activeJobID, songID string, since time.Time) (jobID string, alreadyDone bool, matched bool) {
-	raw, err := c.Call(ctx, http.MethodGet, "/api/v1/library/albums/"+url.PathEscape(albumID), nil, nil)
-	if err != nil || len(raw) == 0 {
-		return "", false, false
-	}
-	var detail struct {
-		ActiveJobID string `json:"active_job_id"`
-		Tracks      []struct {
-			SongID string `json:"song_id"`
-			Files  []struct {
-				Slot       string            `json:"slot"`
-				AudioState domain.AudioState `json:"audio_state"`
-				LastJobID  string            `json:"last_job_id"`
-			} `json:"files"`
-		} `json:"tracks"`
-	}
-	if err := json.Unmarshal(raw, &detail); err != nil {
-		return "", false, false
-	}
-	for _, tr := range detail.Tracks {
-		if tr.SongID != songID {
-			continue
-		}
-		if active := detail.ActiveJobID; active != "" {
-			return active, false, true
-		}
-		if activeJobID != "" {
-			return activeJobID, false, true
-		}
-		ref := domain.ResourceRef{Kind: domain.ResourceAlbum, ID: albumID}
-		if recent := recentResourceJob(ctx, c, ref, since); recent != "" {
-			return recent, false, true
-		}
-		var mainDone bool
-		var lastJobID string
-		for _, f := range tr.Files {
-			if f.Slot == domain.SlotMain {
-				mainDone = f.AudioState == domain.AudioDone
-				lastJobID = f.LastJobID
-			}
-		}
-		if mainDone {
-			return "", true, true
-		}
-		return lastJobID, false, true
-	}
-	return "", false, false
-}
-
-func recentResourceJob(ctx context.Context, c *client.Client, ref domain.ResourceRef, since time.Time) string {
-	list, err := c.Downloads(ctx, client.ListQuery{Resource: ref, Limit: 5})
-	if err != nil || len(list.Downloads) == 0 {
-		return ""
-	}
-	cutoff := since.Add(-2 * time.Second)
-	for _, j := range list.Downloads {
-		if !client.Terminal(j.Status) {
-			return j.ID
-		}
-		if since.IsZero() || !j.CreatedAt.Before(cutoff) {
-			return j.ID
-		}
-	}
-	return ""
-}
-
-func findArtistJobs(ctx context.Context, c *client.Client, since time.Time) []string {
-	list, err := c.Downloads(ctx, client.ListQuery{Limit: 50})
+func fetchPendingStatus(ctx context.Context, c *client.Client, id int64) (domain.PendingAddStatus, error) {
+	path := "/api/v1/library/pending/" + strconv.FormatInt(id, 10)
+	raw, err := c.Call(ctx, http.MethodGet, path, nil, nil)
 	if err != nil {
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Code == "resource_not_found") {
+			return domain.PendingAddStatus{
+				PendingID: id,
+				Status:    domain.PendingStatusRemoved,
+				Error:     apiErr.Message,
+			}, nil
+		}
+		return domain.PendingAddStatus{}, err
+	}
+	var st domain.PendingAddStatus
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return domain.PendingAddStatus{}, fmt.Errorf("decode pending status #%d: %w", id, err)
+	}
+	if st.PendingID == 0 {
+		st.PendingID = id
+	}
+	return st, nil
+}
+
+func dedupStrings(in []string) []string {
+	if len(in) == 0 {
 		return nil
 	}
-	cutoff := since.Add(-2 * time.Second)
-	var ids []string
-	for _, j := range list.Downloads {
-		if j.Trigger == domain.TriggerArtist && (since.IsZero() || !j.CreatedAt.Before(cutoff)) {
-			ids = append(ids, j.ID)
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s == "" || seen[s] {
+			continue
 		}
+		seen[s] = true
+		out = append(out, s)
 	}
-	return ids
+	return out
 }

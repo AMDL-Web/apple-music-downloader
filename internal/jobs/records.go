@@ -132,6 +132,7 @@ func (m *Manager) queueRecordRunLocked(ctx context.Context, kind domain.Resource
 		job = stored
 	}
 	m.admittedLocked(ctx, job)
+	m.pendingTrack.onRecordJobCreated(recordKey{kind, id}, job.ID)
 	return job, true, nil
 }
 
@@ -227,6 +228,10 @@ func (m *Manager) AddAlbums(ctx context.Context, source domain.RecordSource, sto
 // queued audio run plans when it starts and takes them, so the add reports
 // it as AddQueued.
 func (m *Manager) addAlbum(ctx context.Context, add db.AlbumAdd, trigger domain.RunTrigger) (AddOutcome, domain.Job, error) {
+	return m.addAlbumTracked(ctx, add, trigger, 0)
+}
+
+func (m *Manager) addAlbumTracked(ctx context.Context, add db.AlbumAdd, trigger domain.RunTrigger, pendingID int64) (AddOutcome, domain.Job, error) {
 	if add.Now.IsZero() {
 		add.Now = time.Now().UTC()
 	}
@@ -254,13 +259,26 @@ func (m *Manager) addAlbum(ctx context.Context, add db.AlbumAdd, trigger domain.
 	}
 	outcome, job, err := m.afterAddLocked(ctx, domain.ResourceAlbum, add.ID, trigger, add.Now)
 	widened := after.TracksWanted > before.TracksWanted || (after.WantedAll && !before.WantedAll)
-	if err != nil || outcome != AddActive || !widened {
+	if err != nil {
 		return outcome, job, err
 	}
-	if plan, err := ParsePlan(job); err == nil && plan.Scope == ScopeAudio && job.Status == domain.JobQueued {
-		return AddQueued, job, nil
+	if outcome == AddActive && widened {
+		if plan, perr := ParsePlan(job); perr == nil && plan.Scope == ScopeAudio && job.Status == domain.JobQueued {
+			return AddQueued, job, nil
+		}
+		if pendingID > 0 {
+			// Register while coordMu is held so picker cannot slip in before us,
+			// and exclude the already-running job that planned before widening.
+			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID)
+		}
+		return AddRecorded, domain.Job{}, nil
 	}
-	return AddRecorded, domain.Job{}, nil
+	if outcome == AddRecorded && pendingID > 0 {
+		if rec, rerr := m.recordStatus(ctx, domain.ResourceAlbum, add.ID); rerr == nil && !rec.paused && rec.catalog == domain.CatalogOK {
+			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, "")
+		}
+	}
+	return outcome, job, nil
 }
 
 // rearmLocked sets the failed, given-up and missing slots of a record the

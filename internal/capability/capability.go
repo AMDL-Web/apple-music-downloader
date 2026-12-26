@@ -77,7 +77,7 @@ var All = []Capability{
 		Examples: []string{"amdl quality https://music.apple.com/us/album/igor/1463409338"}},
 	{Command: "download", Tool: "start_download", Group: "jobs", Ops: []string{"createDownload", "streamDownloadEvents"}, Safety: Write, Args: []string{"urls"},
 		Summary:     "Download songs, albums, playlists, stations or artists by link; --wait blocks until their jobs are done (resolving pending links first)",
-		ToolSummary: "Add songs, albums, playlists, stations or artists by link and answer with {accepted: [{url, status, job_id, pending_id, resource, hint}], rejected: [{url, status, code, message, existing_job_id}]}; status accepted carries the record's queued run as job_id, pending carries pending_id while the link is read into records (bare song links wait up to resolve_timeout_s seconds, default 15, to resolve directly to job_id; pass 0 to return pending_id immediately), already_downloaded means the record has every track (download_resource with codec adds another quality, reset_resource downloads the files again); for an artist link include picks an Apple Music shelf: all (default, primary shelves excluding appears_on), albums, singles, live, compilations, appears_on or raw; follow each job_id with wait_for_job",
+		ToolSummary: "Add songs, albums, playlists, stations or artists by link and answer with {accepted: [{url, status, job_id, job_ids, pending_id, resource, hint}], rejected: [{url, status, code, message, existing_job_id}]}; status accepted carries the record's queued run as job_id, pending carries pending_id while the link is read into records (bare song links share one resolve_timeout_s budget across the batch, default 15s, to resolve directly to job_id; pass 0 to return pending_id immediately and poll with get_library_pending), already_downloaded means the record has every track (download_resource with codec adds another quality, reset_resource downloads the files again); for an artist link include picks an Apple Music shelf: all (default, primary shelves excluding appears_on), albums, singles, live, compilations, appears_on or raw; follow each job_id with wait_for_job",
 		Examples: []string{
 			"amdl download https://music.apple.com/us/album/igor/1463409338 --wait --timeout 20m",
 			"amdl download https://music.apple.com/us/artist/x/123 --include albums",
@@ -176,6 +176,8 @@ var All = []Capability{
 		ToolSummary: "Show the running or last disk check as {check}, null before the first: it is finished once finished_at is set, and aborted_reason says why it marked nothing; call again while it runs"},
 	{Command: "library pending list", Tool: "list_library_pending", Group: "library", Ops: []string{"listLibraryPending"}, Safety: Read,
 		Summary: "List adds waiting for a catalog read (songs without their album, artists), and the ones that failed"},
+	{Command: "library pending get", Tool: "get_library_pending", Group: "library", Ops: []string{"getLibraryPending"}, Safety: Read, Args: []string{"pending_id"},
+		Summary: "Show a pending add's resolution status, resolved resource(s) and resulting job_ids"},
 	{Command: "library pending retry", Tool: "retry_library_pending", Group: "library", Ops: []string{"retryLibraryPending"}, Safety: Write, Args: []string{"pending_id"},
 		Summary: "Read a failed pending add again"},
 	{Command: "library pending delete", Tool: "delete_library_pending", Group: "library", Ops: []string{"deleteLibraryPending"}, Safety: Destructive, Args: []string{"pending_id"},

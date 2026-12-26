@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"time"
+
 	"amdl/internal/config"
 )
 
@@ -101,6 +103,46 @@ type BatchSubmitResponse struct {
 	Accepted int            `json:"accepted"`
 	Rejected int            `json:"rejected"`
 	Results  []SubmitResult `json:"results"`
+}
+
+// PendingStatus is the deterministic lifecycle status of a pending add tracked
+// by GET /api/v1/library/pending/{pending_id}.
+type PendingStatus string
+
+const (
+	// PendingStatusResolving: the pending add is still in pending_adds waiting
+	// for catalog lookup or retry.
+	PendingStatusResolving PendingStatus = "resolving"
+	// PendingStatusQueuedForPicker: catalog lookup succeeded and created or
+	// widened library record(s), which are waiting for the picker to queue a
+	// run (queue full or an earlier run of the same record is still active).
+	PendingStatusQueuedForPicker PendingStatus = "queued_for_picker"
+	// PendingStatusJobCreated: one or more concrete download jobs were created
+	// or matched for this pending add (listed in JobIDs).
+	PendingStatusJobCreated PendingStatus = "job_created"
+	// PendingStatusCompleted: resolution finished with no download job needed
+	// (e.g. already downloaded, or an artist shelf with no downloadable items).
+	PendingStatusCompleted PendingStatus = "completed"
+	// PendingStatusFailed: catalog resolution gave up or the target record
+	// cannot be scheduled (e.g. paused).
+	PendingStatusFailed PendingStatus = "failed"
+	// PendingStatusRemoved: the pending add (or its waiting record) was deleted
+	// or cleared before producing a job.
+	PendingStatusRemoved PendingStatus = "removed"
+)
+
+// PendingAddStatus is the response of GET /api/v1/library/pending/{pending_id}.
+type PendingAddStatus struct {
+	PendingID         int64          `json:"pending_id"`
+	Kind              PendingAddKind `json:"kind,omitempty"`
+	CatalogID         string         `json:"catalog_id,omitempty"`
+	Status            PendingStatus  `json:"status"`
+	Resource          *ResourceRef   `json:"resource,omitempty"`
+	Resources         []ResourceRef  `json:"resources,omitempty"`
+	JobIDs            []string       `json:"job_ids,omitempty"`
+	AlreadyDownloaded bool           `json:"already_downloaded,omitempty"`
+	Error             string         `json:"error,omitempty"`
+	UpdatedAt         time.Time      `json:"updated_at"`
 }
 
 // AllDuplicates reports whether every link of the batch is already queued or

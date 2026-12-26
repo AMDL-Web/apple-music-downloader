@@ -163,12 +163,13 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 	attempts := max(m.config().Download.MaxAttempts, 1)
 	var backoff time.Duration
 	for attempt := 1; ; attempt++ {
-		err := m.resolveRow(ctx, row)
+		res, err := m.resolveRow(ctx, row)
 		if err == nil {
 			remaining, err := m.store.CompletePending(ctx, row)
 			if err != nil {
 				logger.Error("complete a resolved pending add", "error", err)
 			}
+			m.pendingTrack.finishResolve(row, res, remaining)
 			if remaining {
 				m.resolveWake.broadcast()
 			}
@@ -188,6 +189,7 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 			return
 		}
 		if giveUp {
+			m.pendingTrack.markFailed(row, err.Error())
 			logger.Warn("pending add could not be resolved", "attempts", attempt, "error", err)
 			return
 		}
@@ -204,7 +206,7 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 
 // resolveRow makes the records of one pending add and queues their runs. An
 // album or playlist row (the 1.x import's stopped jobs) needs no read.
-func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr error) {
+func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (res pendingResolveResult, retErr error) {
 	span := logging.BeginPerfSpan(ctx, m.logger, "pending_resolve", "detail", string(row.Kind))
 	var resolvedJobID string
 	defer func() {
@@ -239,17 +241,30 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 	// An add whose tracks are all downloaded queues no run, and the pending
 	// row is deleted once it resolves: the log says what became of it.
 	album := func(id string, wantedAll bool, songIDs []string, source domain.RecordSource) error {
-		outcome, job, err := m.addAlbum(ctx, db.AlbumAdd{
+		outcome, job, err := m.addAlbumTracked(ctx, db.AlbumAdd{
 			ID: id, WantedAll: wantedAll, SongIDs: songIDs, Source: source, Priority: row.Priority,
 			Overrides: row.Overrides, Paused: paused, Storefront: row.Storefront, Now: now,
-		}, triggerFor(source))
-		if job.ID != "" && resolvedJobID == "" {
-			resolvedJobID = job.ID
+		}, triggerFor(source), row.ID)
+		if err != nil {
+			return err
 		}
-		if err == nil && outcome == AddAlreadyDone {
+		res.addResource(domain.ResourceAlbum, id)
+		if job.ID != "" {
+			res.addJob(job.ID)
+			if resolvedJobID == "" {
+				resolvedJobID = job.ID
+			}
+		}
+		switch outcome {
+		case AddAlreadyDone:
+			res.alreadyCount++
 			m.logger.Info("pending add already downloaded", "pending_id", row.ID, "kind", row.Kind, "catalog_id", row.CatalogID, "album_id", id)
+		case AddRecorded:
+			if paused != nil && *paused {
+				res.pausedCount++
+			}
 		}
-		return err
+		return nil
 	}
 	storefront := func(catalog Catalog) (string, error) {
 		if row.Storefront != "" {
@@ -263,7 +278,7 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 	}
 	switch row.Kind {
 	case domain.PendingAlbum:
-		return album(row.CatalogID, true, nil, row.Source)
+		return res, album(row.CatalogID, true, nil, row.Source)
 	case domain.PendingPlaylist:
 		m.coordMu.Lock()
 		defer m.coordMu.Unlock()
@@ -271,37 +286,52 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 			ID: row.CatalogID, Source: row.Source, Priority: row.Priority, Overrides: row.Overrides, Paused: paused,
 			Storefront: row.Storefront, Now: now,
 		}); err != nil {
-			return err
+			return res, err
 		}
-		_, job, err := m.afterAddLocked(ctx, domain.ResourcePlaylist, row.CatalogID, trigger, now)
+		outcome, job, err := m.afterAddLocked(ctx, domain.ResourcePlaylist, row.CatalogID, trigger, now)
+		if err != nil {
+			return res, err
+		}
+		res.addResource(domain.ResourcePlaylist, row.CatalogID)
 		if job.ID != "" {
+			res.addJob(job.ID)
 			resolvedJobID = job.ID
 		}
-		return err
+		switch outcome {
+		case AddAlreadyDone:
+			res.alreadyCount++
+		case AddRecorded:
+			if rec, rerr := m.recordStatus(ctx, domain.ResourcePlaylist, row.CatalogID); rerr == nil && !rec.paused && rec.catalog == domain.CatalogOK {
+				m.pendingTrack.watchRecord(row.ID, recordKey{domain.ResourcePlaylist, row.CatalogID}, "")
+			} else {
+				res.pausedCount++
+			}
+		}
+		return res, nil
 	case domain.PendingSong:
 		albumID := row.AlbumHint
 		if albumID == "" {
 			catalog := m.catalogReads()
 			if catalog == nil {
-				return errNoCatalog
+				return res, errNoCatalog
 			}
 			sf, err := storefront(catalog)
 			if err != nil {
-				return err
+				return res, err
 			}
 			if albumID, err = catalog.SongAlbumID(ctx, sf, row.CatalogID); err != nil {
-				return fmt.Errorf("read song %s in storefront %s: %w", row.CatalogID, sf, err)
+				return res, fmt.Errorf("read song %s in storefront %s: %w", row.CatalogID, sf, err)
 			}
 		}
-		return album(albumID, false, []string{row.CatalogID}, row.Source)
+		return res, album(albumID, false, []string{row.CatalogID}, row.Source)
 	case domain.PendingArtist:
 		catalog := m.catalogReads()
 		if catalog == nil {
-			return errNoCatalog
+			return res, errNoCatalog
 		}
 		sf, err := storefront(catalog)
 		if err != nil {
-			return err
+			return res, err
 		}
 		include, ok := domain.ParseArtistInclude(row.Include)
 		if !ok {
@@ -317,11 +347,11 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 			}
 			mvCat, ok := catalog.(artistMusicVideosCatalog)
 			if !ok {
-				return nil
+				return res, nil
 			}
 			mvIDs, err := mvCat.ArtistMusicVideoIDs(ctx, sf, row.CatalogID)
 			if err != nil {
-				return fmt.Errorf("read the music videos of artist %s in storefront %s: %w", row.CatalogID, sf, err)
+				return res, fmt.Errorf("read the music videos of artist %s in storefront %s: %w", row.CatalogID, sf, err)
 			}
 			for _, id := range mvIDs {
 				m.coordMu.Lock()
@@ -329,32 +359,47 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr
 					ID: id, Source: source, Priority: row.Priority, Overrides: row.Overrides, Paused: paused,
 					Storefront: row.Storefront, Now: now,
 				})
+				var outcome AddOutcome
 				var job domain.Job
 				if addErr == nil {
-					_, job, addErr = m.afterAddLocked(ctx, domain.ResourceMusicVideo, id, triggerFor(source), now)
+					outcome, job, addErr = m.afterAddLocked(ctx, domain.ResourceMusicVideo, id, triggerFor(source), now)
+					if addErr == nil && outcome == AddRecorded {
+						if rec, rerr := m.recordStatus(ctx, domain.ResourceMusicVideo, id); rerr == nil && !rec.paused && rec.catalog == domain.CatalogOK {
+							m.pendingTrack.watchRecord(row.ID, recordKey{domain.ResourceMusicVideo, id}, "")
+						} else {
+							res.pausedCount++
+						}
+					}
 				}
 				m.coordMu.Unlock()
 				if addErr != nil {
-					return addErr
+					return res, addErr
 				}
-				if job.ID != "" && resolvedJobID == "" {
-					resolvedJobID = job.ID
+				res.addResource(domain.ResourceMusicVideo, id)
+				if job.ID != "" {
+					res.addJob(job.ID)
+					if resolvedJobID == "" {
+						resolvedJobID = job.ID
+					}
+				}
+				if outcome == AddAlreadyDone {
+					res.alreadyCount++
 				}
 			}
-			return nil
+			return res, nil
 		}
 		albumIDs, err := catalog.ArtistAlbumIDs(ctx, sf, row.CatalogID, include)
 		if err != nil {
-			return fmt.Errorf("read the albums of artist %s in storefront %s: %w", row.CatalogID, sf, err)
+			return res, fmt.Errorf("read the albums of artist %s in storefront %s: %w", row.CatalogID, sf, err)
 		}
 		for _, id := range albumIDs {
 			if err := album(id, true, nil, source); err != nil {
-				return err
+				return res, err
 			}
 		}
-		return nil
+		return res, nil
 	}
-	return fmt.Errorf("unknown pending add kind %q", row.Kind)
+	return res, fmt.Errorf("unknown pending add kind %q", row.Kind)
 }
 
 // AddPending stores an add that needs a catalog read and wakes the resolver.
@@ -366,6 +411,7 @@ func (m *Manager) AddPending(ctx context.Context, p domain.PendingAdd) (domain.P
 	if err != nil {
 		return stored, err
 	}
+	m.pendingTrack.markPending(stored)
 	m.resolveWake.broadcast()
 	return stored, nil
 }
@@ -393,6 +439,11 @@ func (m *Manager) RetryPending(ctx context.Context, id int64) error {
 	if err := m.store.RetryPending(ctx, id); err != nil {
 		return err
 	}
+	var p *domain.PendingAdd
+	if row, err := m.store.GetPending(ctx, id); err == nil {
+		p = &row
+	}
+	m.pendingTrack.markRetry(id, p)
 	m.resolveWake.broadcast()
 	return nil
 }

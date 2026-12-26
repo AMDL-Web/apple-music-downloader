@@ -2,9 +2,12 @@ package jobview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,19 +15,30 @@ import (
 	"amdl/internal/domain"
 )
 
-func TestWaitPendingLookupFallbackAndAlreadyDownloaded(t *testing.T) {
+func TestWaitPendingFollowsExplicitLifecycleStates(t *testing.T) {
 	t.Parallel()
-	const songURL = "https://music.apple.com/us/song/idol/1680872726"
+	var polls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
-			fmt.Fprint(w, `{"items":[]}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums":
-			fmt.Fprint(w, `{"items":[],"total":0}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/lookup":
-			fmt.Fprint(w, `{"input":"x","type":"song","storefront":"us","id":"1680872726","title":"Idol","resource":{"kind":"album","id":"1680872700","state":"complete","tracks_done":1,"tracks_wanted":1,"wanted_all":false,"song_state":"done"}}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
-			fmt.Fprint(w, `{"downloads":[],"status_counts":{},"total":0,"limit":5,"offset":0,"event_cursor":0}`)
+		switch r.URL.Path {
+		case "/api/v1/library/pending/10":
+			switch polls.Add(1) {
+			case 1:
+				fmt.Fprint(w, `{"pending_id":10,"kind":"song","catalog_id":"1680872726","status":"resolving","updated_at":"2026-10-30T10:00:00Z"}`)
+			case 2:
+				fmt.Fprint(w, `{"pending_id":10,"kind":"song","catalog_id":"1680872726","status":"queued_for_picker","resource":{"kind":"album","id":"1680872700"},"updated_at":"2026-10-30T10:00:01Z"}`)
+			default:
+				fmt.Fprint(w, `{"pending_id":10,"kind":"song","catalog_id":"1680872726","status":"job_created","resource":{"kind":"album","id":"1680872700"},"job_ids":["job_b","job_b","job_c"],"updated_at":"2026-10-30T10:00:02Z"}`)
+			}
+		case "/api/v1/library/pending/12":
+			fmt.Fprint(w, `{"pending_id":12,"kind":"song","catalog_id":"1680872726","status":"completed","resource":{"kind":"album","id":"1680872700"},"already_downloaded":true,"updated_at":"2026-10-30T10:00:00Z"}`)
+		case "/api/v1/library/pending/13":
+			fmt.Fprint(w, `{"pending_id":13,"status":"removed","updated_at":"2026-10-30T10:00:00Z"}`)
+		case "/api/v1/library/pending/14":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":{"code":"resource_not_found","message":"no pending add 14"}}`)
+		case "/api/v1/library/pending/15":
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":{"code":"store_error","message":"sqlite busy"}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -35,15 +49,120 @@ func TestWaitPendingLookupFallbackAndAlreadyDownloaded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := WaitPending(context.Background(), c, PendingTrack{
-		URL:       songURL,
-		PendingID: 12,
-		Since:     time.Now().UTC(),
-	}, time.Millisecond)
+
+	// resolving -> queued_for_picker -> job_created (deduplicated).
+	out, err := WaitPending(context.Background(), c, PendingTrack{PendingID: 10}, 2*time.Second, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("WaitPending(10) err = %v", err)
+	}
+	if out.Status != domain.PendingStatusJobCreated || !slices.Equal(out.JobIDs, []string{"job_b", "job_c"}) || out.JobID != "job_b" {
+		t.Fatalf("WaitPending(10) = %+v", out)
+	}
+	if polls.Load() < 3 {
+		t.Fatalf("expected >= 3 polls through resolving and queued_for_picker, got %d", polls.Load())
+	}
+
+	// completed + already_downloaded.
+	done, err := WaitPending(context.Background(), c, PendingTrack{PendingID: 12}, 2*time.Second, 5*time.Millisecond)
+	if err != nil || done.Status != domain.PendingStatusCompleted || !done.AlreadyDownloaded || done.Resource == nil || done.Resource.ID != "1680872700" {
+		t.Fatalf("WaitPending(12) = %+v, err=%v", done, err)
+	}
+
+	// removed (explicit status and 404).
+	for _, pid := range []int64{13, 14} {
+		rem, err := WaitPending(context.Background(), c, PendingTrack{PendingID: pid}, 2*time.Second, 5*time.Millisecond)
+		if err != nil || !rem.Removed || rem.Status != domain.PendingStatusRemoved {
+			t.Fatalf("WaitPending(%d) = %+v, err=%v; want removed", pid, rem, err)
+		}
+	}
+
+	// HTTP 500 must propagate as error, NEVER swallowed or masked as timeout.
+	_, err = WaitPending(context.Background(), c, PendingTrack{PendingID: 15}, 2*time.Second, 5*time.Millisecond)
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusInternalServerError {
+		t.Fatalf("WaitPending(15) err = %v, want 500 APIError", err)
+	}
+}
+
+func TestWaitPendingBatchSharedDeadlineCancelAndLookOnce(t *testing.T) {
+	t.Parallel()
+	var lookOncePolls atomic.Int32
+	cancelHit := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/library/pending/1", "/api/v1/library/pending/2", "/api/v1/library/pending/3":
+			if r.URL.Path == "/api/v1/library/pending/1" {
+				select {
+				case cancelHit <- struct{}{}:
+				default:
+				}
+			}
+			fmt.Fprintf(w, `{"pending_id":%s,"status":"resolving","updated_at":"2026-10-30T10:00:00Z"}`, r.URL.Path[len("/api/v1/library/pending/"):])
+		case "/api/v1/library/pending/20":
+			lookOncePolls.Add(1)
+			fmt.Fprint(w, `{"pending_id":20,"status":"job_created","job_ids":["job_fast"],"updated_at":"2026-10-30T10:00:00Z"}`)
+		case "/api/v1/library/pending/21":
+			lookOncePolls.Add(1)
+			fmt.Fprint(w, `{"pending_id":21,"status":"queued_for_picker","updated_at":"2026-10-30T10:00:00Z"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := client.New(srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !out.AlreadyDownloaded || out.Resource == nil || out.Resource.Kind != domain.ResourceAlbum || out.Resource.ID != "1680872700" {
-		t.Fatalf("outcome = %+v, want already_downloaded for album 1680872700", out)
+
+	// 1. 3 unresolved tracks share ONE 120ms deadline (must NOT take 3x = 360ms).
+	start := time.Now()
+	outcomes, err := WaitPendingBatch(context.Background(), c, []PendingTrack{
+		{PendingID: 1}, {PendingID: 2}, {PendingID: 3},
+	}, 120*time.Millisecond, 10*time.Millisecond)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("WaitPendingBatch err = %v", err)
+	}
+	if elapsed > 300*time.Millisecond {
+		t.Fatalf("3 tracks took %v for 120ms shared deadline; looks serialized", elapsed)
+	}
+	for i, o := range outcomes {
+		if !o.TimedOut {
+			t.Errorf("outcomes[%d] = %+v, want TimedOut=true", i, o)
+		}
+	}
+
+	// Drain any signal from part 1 before testing cancellation.
+	select {
+	case <-cancelHit:
+	default:
+	}
+
+	// 2. Parent cancellation returns context.Canceled (NOT TimedOut).
+	pctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-cancelHit
+		cancel()
+	}()
+	_, err = WaitPending(pctx, c, PendingTrack{PendingID: 1}, 5*time.Second, 10*time.Millisecond)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled WaitPending err = %v, want context.Canceled", err)
+	}
+
+	// 3. timeout=0 performs exactly one snapshot check per track.
+	lookOncePolls.Store(0)
+	snap, err := WaitPendingBatch(context.Background(), c, []PendingTrack{{PendingID: 20}, {PendingID: 21}}, 0, 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("timeout=0 err = %v", err)
+	}
+	if lookOncePolls.Load() != 2 {
+		t.Fatalf("timeout=0 made %d polls, want 2", lookOncePolls.Load())
+	}
+	if snap[0].TimedOut || snap[0].JobID != "job_fast" {
+		t.Fatalf("snap[0] = %+v, want settled job_fast", snap[0])
+	}
+	if !snap[1].TimedOut || snap[1].Status != domain.PendingStatusQueuedForPicker {
+		t.Fatalf("snap[1] = %+v, want TimedOut queued_for_picker", snap[1])
 	}
 }

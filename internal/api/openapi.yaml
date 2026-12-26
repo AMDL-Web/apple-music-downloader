@@ -4011,6 +4011,27 @@ paths:
         '500':
           $ref: '#/components/responses/StoreError'
   /api/v1/library/pending/{pending_id}:
+    get:
+      tags: [Library]
+      summary: Get a pending add's resolution status and resulting job IDs
+      description: |
+        Returns the deterministic resolution status for a pending add
+        (resolving, queued_for_picker, job_created, completed, failed or
+        removed), its resolved library resource(s), and any resulting job_ids.
+      operationId: getLibraryPending
+      parameters:
+        - $ref: '#/components/parameters/PendingID'
+      responses:
+        '200':
+          description: Current or settled resolution status of the pending add.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PendingAddStatus'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '500':
+          $ref: '#/components/responses/StoreError'
     delete:
       tags: [Library]
       summary: Drop a pending add
@@ -9080,7 +9101,7 @@ components:
         pending_id:
           type: integer
           format: int64
-          description: When status is pending, the id of the pending_adds row created for this link (trackable via GET /library/pending).
+          description: When status is pending, the id of the pending_adds row created for this link (trackable via GET /library/pending/{pending_id}).
         existing_job_id:
           type: string
           description: When status is duplicate_active, points to the job with the same content that is already in progress (absent when the store's uniqueness check caught a concurrent submit).
@@ -10248,6 +10269,40 @@ components:
           description: >-
             The storefront the add is read in and the pin of the records it
             becomes; "" reads it in the default account's.
+    PendingStatus:
+      type: string
+      enum: [resolving, queued_for_picker, job_created, completed, failed, removed]
+      description: >-
+        Deterministic lifecycle status of a pending add: resolving (waiting for
+        catalog read or retry), queued_for_picker (record stored/widened, waiting
+        for the scheduler to queue a run), job_created (one or more concrete
+        download jobs exist in job_ids), completed (resolved with no job needed),
+        failed (resolution gave up or record paused), or removed (dropped before
+        producing a job).
+    PendingAddStatus:
+      type: object
+      required: [pending_id, status, updated_at]
+      properties:
+        pending_id: {type: integer, format: int64}
+        kind:
+          type: string
+          enum: [song, artist, album, playlist]
+        catalog_id: {type: string}
+        status:
+          $ref: '#/components/schemas/PendingStatus'
+        resource:
+          $ref: '#/components/schemas/ResourceRef'
+        resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResourceRef'
+        job_ids:
+          type: array
+          items: {type: string}
+          description: Deduplicated download job IDs created or matched for this pending add.
+        already_downloaded: {type: boolean}
+        error: {type: string}
+        updated_at: {type: string, format: date-time}
     CheckRun:
       type: object
       required: [id, trigger, scope, started_at, checked, missing]
