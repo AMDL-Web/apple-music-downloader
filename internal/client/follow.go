@@ -94,11 +94,14 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 				haveSnapshot = false
 				cursorReset = true
 				consecutiveEmptyEOF = 0
-			} else if consecutiveEmptyEOF >= 2 && head.EventCursor > cursor {
+			} else if h.Snapshot != nil && consecutiveEmptyEOF >= 2 && head.EventCursor > cursor {
 				// Only after >= 2 consecutive HTTP-200 0-event EOFs while newer
 				// events landed on the backend (e.g. a proxy stripping SSE)
-				// fall back to a full snapshot; a single transient EOF still
-				// resumes from cursor so out-of-window deletions replay cleanly.
+				// fall back to a full snapshot for snapshot-capable callers;
+				// message-only callers (h.Snapshot == nil) cannot observe a
+				// snapshot and must keep replaying from cursor, while a single
+				// transient EOF still resumes from cursor so out-of-window
+				// deletions replay cleanly.
 				haveSnapshot = false
 				consecutiveEmptyEOF = 0
 			}

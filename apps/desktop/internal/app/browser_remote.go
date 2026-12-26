@@ -377,16 +377,12 @@ func (a *App) finishBrowserOnlineRecovery(
 		return false
 	}
 	a.store.ApplyRecoverySnapshot(*list)
-	now := time.Now()
-	a.store.Conn = client.ConnState{Phase: client.Live}
-	a.store.ConnChanged = now
-	a.store.LastLive = now
-	a.store.MarkDirty(store.DirtyConn)
+	a.store.RecoverOnline()
 	if st != nil {
 		st.probeSeq++
 		st.observed = true
 		st.prevPhase = client.Live
-		st.lastConnChanged = now
+		st.lastConnChanged = a.store.ConnChanged
 		st.lastConnGen = act.connGen
 		st.lastDBEpoch = a.store.DBEpoch()
 		st.lastProbedFailSig = ""
@@ -394,6 +390,9 @@ func (a *App) finishBrowserOnlineRecovery(
 	retryFailedBrowserViews(a.store)
 	a.store.RefreshAccounts()
 	a.store.WatchAccounts()
+	if a.store.Config.Values != nil || a.store.Config.Err != "" {
+		a.store.WatchConfig()
+	}
 	return true
 }
 

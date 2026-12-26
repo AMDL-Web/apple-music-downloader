@@ -504,6 +504,9 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 			delete(s.histories, id)
 		}
 		clear(s.tracksRead)
+		clear(s.notified)
+		s.batch = downloadBatch{}
+		s.notifyBatch = notifyBatch{}
 		s.Queue.countBusy, s.Queue.countAgain = false, false
 		for t := range s.Queue.tabs {
 			s.Queue.tabs[t].busy = false
@@ -616,7 +619,7 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		s.Library.songReading = nil
 		s.move = nil
 		s.submittedBeforeSnap = nil
-		s.markDirty(DirtySearch | DirtyArtist | DirtyAlbum | DirtyOmni | DirtyLibrary)
+		s.markDirty(DirtySearch | DirtyArtist | DirtyAlbum | DirtyOmni | DirtyLibrary | DirtyActivity)
 	} else if !enforceCursor {
 		s.clearDeletedJobs()
 	}
@@ -627,7 +630,10 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	keep := map[string]*Job{}
 	s.Jobs = s.Jobs[:0]
 	for _, dj := range l.Downloads {
-		j := s.byID[dj.ID]
+		var j *Job
+		if !allowCursorReset {
+			j = s.byID[dj.ID]
+		}
 		if j == nil {
 			j = &Job{}
 		} else if preserveNewer && j.stateCursor > l.EventCursor {
@@ -645,10 +651,6 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		j.seq = s.nextSeq
 		s.nextSeq++
 		j.stateCursor = l.EventCursor
-		if allowCursorReset {
-			j.snapshotCursor = 0
-			j.itemsCursor = 0
-		}
 		j.saveTerminalCounts(dj)
 		s.pruneStaleTerminalItems(j, dj)
 		j.recompute(s.now())
@@ -719,10 +721,10 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 			} else if cur.RecordOnly {
 				if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
 					promotedDetail = real
-				} else {
+				} else if !allowCursorReset {
 					keep[s.DetailID] = cur
 				}
-			} else if truncated {
+			} else if truncated && !allowCursorReset {
 				// Paginated snapshots only hold SnapshotLimit (200) runs; absence
 				// from a truncated window does not prove the open detail was deleted.
 				keep[s.DetailID] = cur
@@ -752,7 +754,7 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
 	if promotedDetail != nil {
 		s.promoteRecordDetail(promotedDetail)
-	} else if s.DetailID != "" && keep[s.DetailID] == nil && !truncated {
+	} else if s.DetailID != "" && keep[s.DetailID] == nil && (!truncated || allowCursorReset) {
 		oldDetailID := s.DetailID
 		s.DetailID = ""
 		if cancel := s.followers[oldDetailID]; cancel != nil {
@@ -770,6 +772,11 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	s.markDirty(DirtyJobStatus)
 	s.bumpAllRecordsChange()
 	s.bumpJobs()
+	if allowCursorReset && s.DetailID != "" {
+		if detail := keep[s.DetailID]; detail != nil && !detail.RecordOnly {
+			s.follow(detail, true)
+		}
+	}
 	for _, j := range s.Jobs {
 		if j.Status == domain.JobRunning {
 			s.follow(j, false)
