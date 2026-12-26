@@ -232,6 +232,7 @@
   "linkDownloadWithNoun": "{noun}をダウンロード",
   "linkSummaryWithTracks": "{noun} · {tracks}",
   "linkNoShelvesSelected": "カテゴリ未選択",
+  "linkArtistMultiShelfNeedsUpgrade": "複数カテゴリの組み合わせにはサーバー更新が必要です。「すべて」か単一カテゴリを選択してください",
   "linkSummaryIncludesArtists": "{artists}を含む",
   "searchOverview": "すべて",
   "searchGroupAlbums": "アルバム",

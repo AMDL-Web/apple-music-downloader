@@ -232,6 +232,7 @@
   "linkDownloadWithNoun": "下載 {noun}",
   "linkSummaryWithTracks": "{noun} · {tracks}",
   "linkNoShelvesSelected": "未選類別",
+  "linkArtistMultiShelfNeedsUpgrade": "請升級伺服器以支援自訂多類別，或改為預設全部 / 單選類別",
   "linkSummaryIncludesArtists": "含 {artists}",
   "searchOverview": "總覽",
   "searchGroupAlbums": "專輯",

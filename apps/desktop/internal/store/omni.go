@@ -942,28 +942,22 @@ type omniSubmitGroup struct {
 	include string
 }
 
-func splitLegacyArtistIncludes(include string) []string {
-	albumShelves, wantMV := domain.SplitArtistInclude(include)
-	out := make([]string, 0, len(albumShelves)+1)
-	for _, sh := range albumShelves {
-		if sh == domain.ArtistIncludeAll {
-			out = append(out, "")
-		} else {
-			out = append(out, sh)
-		}
+const errCodeUnsupportedMultiShelf = "unsupported_multi_shelf"
+
+func legacyMultiShelfRefusal(u string) domain.SubmitResult {
+	return domain.SubmitResult{
+		URL:    u,
+		Status: domain.SubmitInvalid,
+		Error: &domain.SubmitError{
+			Code:    errCodeUnsupportedMultiShelf,
+			Message: locales.LinkArtistMultiShelfNeedsUpgrade(),
+		},
 	}
-	if wantMV {
-		out = append(out, domain.ArtistIncludeMusicVideos)
-	}
-	if len(out) == 0 {
-		return []string{""}
-	}
-	return out
 }
 
-func groupStartableLinks(links []*Link, legacySingleInclude bool) []omniSubmitGroup {
+func groupStartableLinks(links []*Link, legacySingleInclude bool) (groups []omniSubmitGroup, refused []domain.SubmitResult) {
 	if len(links) == 0 {
-		return nil
+		return nil, nil
 	}
 	var nonArtists []string
 	var artistOrder []string
@@ -984,34 +978,34 @@ func groupStartableLinks(links []*Link, legacySingleInclude bool) []omniSubmitGr
 			inc = domain.ArtistIncludeAll
 		}
 		if legacySingleInclude && strings.Contains(inc, ",") {
-			for _, part := range splitLegacyArtistIncludes(inc) {
-				if part == "" {
-					part = domain.ArtistIncludeAll
-				}
-				addArtistInclude(part, l.URL)
-			}
+			// Legacy backends do not support comma-separated artist includes and
+			// degrade consecutive single-shelf pending merges to "all"/"singles".
+			// Refuse cleanly without issuing colliding split POSTs.
+			refused = append(refused, legacyMultiShelfRefusal(l.URL))
 			continue
 		}
 		addArtistInclude(inc, l.URL)
 	}
 	if len(artistOrder) == 0 {
-		return []omniSubmitGroup{{urls: nonArtists}}
+		if len(nonArtists) == 0 {
+			return nil, refused
+		}
+		return []omniSubmitGroup{{urls: nonArtists}}, refused
 	}
 	// Never bundle non-artist URLs into a comma-separated include request so
 	// legacy servers that reject comma includes cannot reject regular links
 	// alongside the artist.
 	if len(artistOrder) == 1 && !strings.Contains(artistOrder[0], ",") {
-		urls := make([]string, len(links))
-		for i, l := range links {
-			urls[i] = l.URL
-		}
+		urls := make([]string, 0, len(links))
+		urls = append(urls, nonArtists...)
+		urls = append(urls, byInclude[artistOrder[0]]...)
 		inc := artistOrder[0]
 		if inc == domain.ArtistIncludeAll {
 			inc = ""
 		}
-		return []omniSubmitGroup{{urls: urls, include: inc}}
+		return []omniSubmitGroup{{urls: urls, include: inc}}, refused
 	}
-	groups := make([]omniSubmitGroup, 0, len(artistOrder)+1)
+	groups = make([]omniSubmitGroup, 0, len(artistOrder)+1)
 	nonArtistsAttached := false
 	for _, inc := range artistOrder {
 		urls := slices.Clone(byInclude[inc])
@@ -1028,97 +1022,173 @@ func groupStartableLinks(links []*Link, legacySingleInclude bool) []omniSubmitGr
 	if !nonArtistsAttached && len(nonArtists) > 0 {
 		groups = append([]omniSubmitGroup{{urls: nonArtists}}, groups...)
 	}
-	return groups
+	return groups, refused
+}
+
+func hasStructuredSubmitResults(res domain.BatchSubmitResponse) bool {
+	for _, r := range res.Results {
+		if r.URL != "" || r.Status != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func commonRefusalError(res domain.BatchSubmitResponse) *domain.SubmitError {
+	var common *domain.SubmitError
+	for _, r := range res.Results {
+		if r.Error == nil || r.Error.Message == "" {
+			return nil
+		}
+		if common == nil {
+			common = r.Error
+		} else if common.Message != r.Error.Message || common.Code != r.Error.Code {
+			return nil
+		}
+	}
+	return common
 }
 
 // Submit starts the startable links with the backend's own settings and each
-// artist link's selected shelves. Only links accepted by the backend are
-// removed from the field; new input typed while submitting, unsubmitted links,
-// and rejected links stay intact.
+// artist link's selected shelves. Only links explicitly accepted by the backend
+// are removed from the field; new input typed while submitting, unsubmitted
+// links, failed requests, and refused links stay intact.
 func (s *Store) Submit() {
 	links := s.Startable()
 	if len(links) == 0 || s.client == nil || s.ctx == nil || s.Omni.Submitting {
 		return
 	}
-	urls := make([]string, len(links))
-	for i, l := range links {
-		urls[i] = l.URL
-	}
-	groups := groupStartableLinks(links, s.artistMultiInclude == artistMultiIncludeLegacy)
+	groups, refused := groupStartableLinks(links, s.artistMultiInclude == artistMultiIncludeLegacy)
 	o := &s.Omni
 	submittedText := o.Text
-	o.cancelSubmit()
-	submitCtx, submitCancel := context.WithCancel(s.ctx)
-	o.submitCancel = submitCancel
-	o.Submitting, o.SubmitSince = true, s.now()
-	s.markDirty(DirtyOmni)
-	finish := func(res domain.BatchSubmitResponse, err error, detectedLegacy bool) {
+	finish := func(res domain.BatchSubmitResponse, taken map[string]bool, err error, detectedLegacy bool) {
 		o.submitCancel = nil
 		o.Submitting = false
 		if detectedLegacy {
 			s.artistMultiInclude = artistMultiIncludeLegacy
 		}
-		s.pruneSubmittedLinks(submittedText, takenSubmitURLs(urls, res, err))
+		s.pruneSubmittedLinks(submittedText, taken)
 		if res.Rejected > 0 && hasRefusedLink(o.Links, res) {
 			o.Result = &res
 		} else {
 			o.Result = nil
 		}
 		switch {
-		case err != nil && res.Rejected == 0:
+		case err != nil && res.Accepted == 0 && res.Rejected == 0:
 			s.setNoticeErr(Reason(err), ClassifyError(err))
 		case res.Rejected == 0:
 			s.setNotice(batchNotice(res), false)
-		case res.Accepted == 0 && len(res.Results) == 1 && res.Results[0].Error != nil:
-			itemErr := &client.APIError{Code: res.Results[0].Error.Code, Message: res.Results[0].Error.Message}
-			s.setNoticeErr(FriendlyDownloadError(res.Results[0].Error.Message), ClassifyError(itemErr))
+		case res.Accepted == 0 && commonRefusalError(res) != nil:
+			se := commonRefusalError(res)
+			itemErr := &client.APIError{Code: se.Code, Message: se.Message}
+			s.setNoticeErr(FriendlyDownloadError(se.Message), ClassifyError(itemErr))
 		default:
 			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}
 		s.markDirty(DirtyOmni)
 	}
-	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
+	if len(groups) == 0 {
+		// All startable links were proactively refused (e.g. legacy backend +
+		// custom multi-shelf artist selection): surface error immediately.
+		res := domain.BatchSubmitResponse{Rejected: len(refused), Results: refused}
+		finish(res, nil, nil, false)
+		return
+	}
+	o.cancelSubmit()
+	submitCtx, submitCancel := context.WithCancel(s.ctx)
+	o.submitCancel = submitCancel
+	o.Submitting, o.SubmitSince = true, s.now()
+	s.markDirty(DirtyOmni)
+	c, ctx, epoch, delSeq, initialCap := s.client, s.ctx, s.dbEpoch, s.deleteSeq, s.artistMultiInclude
 	go func() {
 		defer submitCancel()
 		var merged domain.BatchSubmitResponse
 		var firstErr error
 		detectedLegacy := false
+		takenURLs := map[string]bool{}
+		failedURLs := map[string]bool{}
+		if len(refused) > 0 {
+			merged.Rejected += len(refused)
+			merged.Results = append(merged.Results, refused...)
+			for _, r := range refused {
+				if r.URL != "" {
+					failedURLs[canonicalLinkMatch(strings.TrimSpace(r.URL))] = true
+				}
+			}
+		}
 		for _, g := range groups {
 			if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
 				return
+			}
+			if detectedLegacy && strings.Contains(g.include, ",") {
+				for _, u := range g.urls {
+					canon := canonicalLinkMatch(strings.TrimSpace(u))
+					failedURLs[canon] = true
+					merged.Rejected++
+					merged.Results = append(merged.Results, legacyMultiShelfRefusal(u))
+				}
+				continue
 			}
 			res, err := c.SubmitWith(submitCtx, g.urls, nil, client.SubmitOptions{Include: g.include})
 			if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
 				return
 			}
-			// Legacy backend fallback: if a comma-separated artist include is
-			// rejected with 400 invalid_request and nothing was accepted, retry
-			// safely as individual single-shelf requests under the same epoch guard.
-			if err != nil && res.Accepted == 0 && strings.Contains(g.include, ",") && client.ErrorCode(err) == "invalid_request" {
+			// Legacy backend rejected comma-separated include: never split into
+			// colliding single-shelf POSTs. Preserve the artist links with an
+			// explicit upgrade/single-shelf hint while other groups proceed.
+			if initialCap != artistMultiIncludeSupported && err != nil && res.Accepted == 0 && !hasStructuredSubmitResults(res) && strings.Contains(g.include, ",") && client.ErrorCode(err) == "invalid_request" {
 				detectedLegacy = true
-				for _, singleInc := range splitLegacyArtistIncludes(g.include) {
-					if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
-						return
-					}
-					sRes, sErr := c.SubmitWith(submitCtx, g.urls, nil, client.SubmitOptions{Include: singleInc})
-					if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
-						return
-					}
-					merged.Accepted += sRes.Accepted
-					merged.Rejected += sRes.Rejected
-					merged.Results = append(merged.Results, sRes.Results...)
-					if sErr != nil && firstErr == nil {
-						firstErr = sErr
-					}
+				for _, u := range g.urls {
+					canon := canonicalLinkMatch(strings.TrimSpace(u))
+					failedURLs[canon] = true
+					merged.Rejected++
+					merged.Results = append(merged.Results, legacyMultiShelfRefusal(u))
 				}
 				continue
+			}
+			groupTaken := takenSubmitURLs(g.urls, res, err)
+			for _, u := range g.urls {
+				canon := canonicalLinkMatch(strings.TrimSpace(u))
+				if groupTaken[canon] {
+					takenURLs[canon] = true
+				} else {
+					failedURLs[canon] = true
+				}
 			}
 			merged.Accepted += res.Accepted
 			merged.Rejected += res.Rejected
 			merged.Results = append(merged.Results, res.Results...)
-			if err != nil && firstErr == nil {
-				firstErr = err
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				covered := make(map[string]bool, len(res.Results))
+				for _, r := range res.Results {
+					if r.URL != "" {
+						covered[canonicalLinkMatch(strings.TrimSpace(r.URL))] = true
+					}
+				}
+				// Synthesize per-URL errors for bodyless non-2xx responses
+				// (e.g. HTTP 503) or omitted URLs so cards show why they were
+				// kept for retry.
+				errCode := client.ErrorCode(err)
+				errMsg := Reason(err)
+				for _, u := range g.urls {
+					canon := canonicalLinkMatch(strings.TrimSpace(u))
+					if groupTaken[canon] || covered[canon] {
+						continue
+					}
+					merged.Rejected++
+					merged.Results = append(merged.Results, domain.SubmitResult{
+						URL:    u,
+						Status: domain.SubmitServerError,
+						Error:  &domain.SubmitError{Code: errCode, Message: errMsg},
+					})
+				}
 			}
+		}
+		for u := range failedURLs {
+			delete(takenURLs, u)
 		}
 		if submitCtx.Err() != nil || s.dbEpochAtomic.Load() != epoch {
 			return
@@ -1132,7 +1202,7 @@ func (s *Store) Submit() {
 			}
 			s.endNotifyBatch()
 			s.noteSubmitted(merged)
-			finish(merged, firstErr, detectedLegacy)
+			finish(merged, takenURLs, firstErr, detectedLegacy)
 		})
 	}()
 }
@@ -1161,9 +1231,9 @@ func takenSubmitURLs(urls []string, res domain.BatchSubmitResponse, err error) m
 	for u := range failed {
 		delete(taken, u)
 	}
-	if !hasStructured && err == nil && res.Rejected == 0 && res.Accepted > 0 {
+	if !hasStructured && err == nil && res.Rejected == 0 && res.Accepted >= len(urls) && len(urls) > 0 {
 		for _, u := range urls {
-			taken[u] = true
+			taken[canonicalLinkMatch(strings.TrimSpace(u))] = true
 		}
 	}
 	return taken
@@ -1176,7 +1246,7 @@ func (s *Store) pruneSubmittedLinks(submittedText string, taken map[string]bool)
 	}
 	rest := make([]*Link, 0, len(o.Links))
 	for _, l := range o.Links {
-		if !taken[l.URL] {
+		if !taken[canonicalLinkMatch(strings.TrimSpace(l.URL))] {
 			rest = append(rest, l)
 		}
 	}
@@ -1228,7 +1298,7 @@ func hasRefusedLink(links []*Link, res domain.BatchSubmitResponse) bool {
 			return false
 		}
 		u := canonicalLinkMatch(strings.TrimSpace(r.URL))
-		return slices.ContainsFunc(links, func(l *Link) bool { return l.URL == u })
+		return slices.ContainsFunc(links, func(l *Link) bool { return canonicalLinkMatch(strings.TrimSpace(l.URL)) == u })
 	})
 }
 

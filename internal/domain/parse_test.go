@@ -166,4 +166,42 @@ func TestParseFormatAndSplitArtistIncludeMultiShelf(t *testing.T) {
 	if ValidArtistPageInclude("raw") {
 		t.Fatal("ValidArtistPageInclude(raw) = true, want false")
 	}
+
+	// UnionArtistInclude & SubtractArtistInclude exact set algebra.
+	for _, tc := range []struct {
+		a, b, want string
+	}{
+		{"albums,music_videos", "live", "albums,live,music_videos"},
+		{"albums", "music_videos", "albums,music_videos"},
+		{"albums", "live", "albums,live"},
+		{"albums", "singles", "albums,singles"},
+		{"all", "albums", "all"},
+		{"", "music_videos", "albums,singles,live,compilations,music_videos"},
+		{"albums,singles", "live,compilations", "all"},
+		{"albums", "appears_on", "albums,appears_on"},
+		{"raw", "albums", "raw"},
+	} {
+		if got := UnionArtistInclude(tc.a, tc.b); got != tc.want {
+			t.Fatalf("UnionArtistInclude(%q, %q) = %q, want %q", tc.a, tc.b, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		cur, res, want string
+		wantRem        bool
+	}{
+		{"albums,live,music_videos", "albums,music_videos", "live", true},
+		{"albums,music_videos", "albums", "music_videos", true},
+		{"albums,live", "albums", "live", true},
+		{"albums,singles", "albums", "singles", true},
+		{"all", "albums", "singles,live,compilations", true},
+		{"albums,singles,live,compilations,music_videos", "all", "music_videos", true},
+		{"albums", "all", "", false},
+		{"albums,music_videos", "albums,music_videos", "", false},
+		{"albums,music_videos", "raw", "music_videos", true},
+	} {
+		got, rem := SubtractArtistInclude(tc.cur, tc.res)
+		if got != tc.want || rem != tc.wantRem {
+			t.Fatalf("SubtractArtistInclude(%q, %q) = (%q, %v), want (%q, %v)", tc.cur, tc.res, got, rem, tc.want, tc.wantRem)
+		}
+	}
 }

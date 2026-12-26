@@ -215,3 +215,85 @@ func ValidArtistInclude(include string) bool {
 	_, ok := ParseArtistInclude(include)
 	return ok
 }
+
+func expandArtistIncludeSet(include string) (shelves map[string]bool, isRaw bool) {
+	inc, ok := ParseArtistInclude(include)
+	if !ok {
+		inc = ArtistIncludeAll
+	}
+	if inc == ArtistIncludeRaw {
+		return nil, true
+	}
+	shelves = make(map[string]bool, len(ArtistAllSelectableIncludes))
+	if inc == ArtistIncludeAll {
+		for _, p := range ArtistPrimaryIncludes {
+			shelves[p] = true
+		}
+		return shelves, false
+	}
+	for _, part := range strings.Split(inc, ",") {
+		if part == ArtistIncludeAll {
+			for _, p := range ArtistPrimaryIncludes {
+				shelves[p] = true
+			}
+			continue
+		}
+		shelves[part] = true
+	}
+	return shelves, false
+}
+
+// UnionArtistInclude merges two artist include selectors into the exact
+// canonical shelf-set union (e.g. "albums,music_videos" ∪ "live" =
+// "albums,live,music_videos", expanding "" and "all" to the four primary
+// shelves).
+func UnionArtistInclude(a, b string) string {
+	setA, rawA := expandArtistIncludeSet(strings.TrimSpace(a))
+	setB, rawB := expandArtistIncludeSet(strings.TrimSpace(b))
+	if rawA || rawB {
+		return ArtistIncludeRaw
+	}
+	merged := make(map[string]bool, len(setA)+len(setB))
+	for k := range setA {
+		merged[k] = true
+	}
+	for k := range setB {
+		merged[k] = true
+	}
+	if out := FormatArtistInclude(merged); out != "" {
+		return out
+	}
+	return ArtistIncludeAll
+}
+
+// SubtractArtistInclude removes the shelves already resolved by resolved from
+// cur, returning the remaining canonical include selector and whether any
+// unresolved shelves still remain.
+func SubtractArtistInclude(cur, resolved string) (remaining string, hasRemaining bool) {
+	setCur, rawCur := expandArtistIncludeSet(cur)
+	setRes, rawRes := expandArtistIncludeSet(resolved)
+	if rawCur {
+		if rawRes {
+			return "", false
+		}
+		return ArtistIncludeRaw, true
+	}
+	if rawRes {
+		// raw resolves every catalog album shelf (including appears_on), leaving
+		// only music_videos if it was requested.
+		if setCur[ArtistIncludeMusicVideos] {
+			return ArtistIncludeMusicVideos, true
+		}
+		return "", false
+	}
+	diff := make(map[string]bool, len(setCur))
+	for k := range setCur {
+		if !setRes[k] {
+			diff[k] = true
+		}
+	}
+	if len(diff) == 0 {
+		return "", false
+	}
+	return FormatArtistInclude(diff), true
+}

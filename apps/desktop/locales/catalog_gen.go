@@ -2809,6 +2809,18 @@ func (msgs Messages) LinkNoShelvesSelected() string {
 	return Catalog.Format(msgs.locale, "linkNoShelvesSelected", nil)
 }
 
+// LinkArtistMultiShelfNeedsUpgrade says "Update server for custom shelf sets, or select All or one shelf"
+// in the language the app shows.
+func LinkArtistMultiShelfNeedsUpgrade() string {
+	return Catalog.Say("linkArtistMultiShelfNeedsUpgrade", nil)
+}
+
+// LinkArtistMultiShelfNeedsUpgrade says "Update server for custom shelf sets, or select All or one shelf"
+// in the language of msgs.
+func (msgs Messages) LinkArtistMultiShelfNeedsUpgrade() string {
+	return Catalog.Format(msgs.locale, "linkArtistMultiShelfNeedsUpgrade", nil)
+}
+
 // LinkSummaryIncludesArtists says "incl. {artists}"
 // in the language the app shows.
 func LinkSummaryIncludesArtists(artists string) string {
