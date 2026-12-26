@@ -173,6 +173,8 @@ type model struct {
 	started         map[string]int // the order jobs were first seen out of the queue, from 1
 	starts          int
 	pending         []domain.PendingAdd
+	trackedPending  map[int64]domain.PendingAdd
+	pendingStatuses map[int64]domain.PendingStatus
 	failedPending   map[int64]bool
 	pendingGen      int
 	pendingInFlight bool
@@ -216,7 +218,8 @@ func newModel(ctx context.Context, cancel context.CancelFunc, opts Options) *mod
 	m := &model{ctx: ctx, cancel: cancel, c: opts.Client, opts: opts, bus: &bus{},
 		width: 100, height: 30, now: time.Now, profile: colorprofile.TrueColor, theme: newTheme(true, nil), input: in, headerWait: true,
 		jobs: map[string]*jobState{}, known: map[string]domain.Job{}, printed: map[string]bool{}, num: map[string]int{},
-		started: map[string]int{}, failedPending: map[int64]bool{}, titles: map[string]string{}}
+		started: map[string]int{}, trackedPending: map[int64]domain.PendingAdd{}, pendingStatuses: map[int64]domain.PendingStatus{},
+		failedPending: map[int64]bool{}, titles: map[string]string{}}
 	m.restyleInput()
 	return m
 }
@@ -296,6 +299,20 @@ func pendingTick() tea.Cmd {
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return pendingTickMsg{} })
 }
 
+func (m *model) trackedPendingIDs() []int64 {
+	if len(m.trackedPending) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(m.trackedPending))
+	for id := range m.trackedPending {
+		if id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
 func (m *model) requestPending(force bool) tea.Cmd {
 	if m.c == nil {
 		return nil
@@ -305,7 +322,98 @@ func (m *model) requestPending(force bool) tea.Cmd {
 	}
 	m.pendingGen++
 	m.pendingInFlight = true
-	return fetchPending(m.ctx, m.c, m.pendingGen)
+	return fetchPending(m.ctx, m.c, m.pendingGen, m.trackedPendingIDs())
+}
+
+func (m *model) applyPendingSnapshot(items []domain.PendingAdd, tracked map[int64]trackedPendingResult) tea.Cmd {
+	if m.pendingStatuses == nil {
+		m.pendingStatuses = map[int64]domain.PendingStatus{}
+	}
+	merged := make([]domain.PendingAdd, 0, len(items)+len(m.trackedPending))
+	inList := make(map[int64]bool, len(items))
+	var cmds []tea.Cmd
+	for _, p := range items {
+		merged = append(merged, p)
+		if p.ID > 0 {
+			inList[p.ID] = true
+			if p.State == domain.PendingAddFailed {
+				m.pendingStatuses[p.ID] = domain.PendingStatusFailed
+				delete(m.trackedPending, p.ID)
+				if !m.failedPending[p.ID] {
+					m.failedPending[p.ID] = true
+					detail := p.LastError
+					if detail == "" {
+						detail = "catalog resolution failed"
+					}
+					cmds = append(cmds, m.fail(errorString("pending "+string(p.Kind)+" "+p.CatalogID+": "+detail)))
+				}
+			} else {
+				m.pendingStatuses[p.ID] = domain.PendingStatusResolving
+				if _, ok := m.trackedPending[p.ID]; ok {
+					m.trackedPending[p.ID] = p
+				}
+			}
+		}
+	}
+	for _, id := range m.trackedPendingIDs() {
+		if inList[id] {
+			continue
+		}
+		placeholder := m.trackedPending[id]
+		res, queried := tracked[id]
+		if !queried {
+			merged = append(merged, placeholder)
+			continue
+		}
+		if res.notFound {
+			delete(m.trackedPending, id)
+			delete(m.pendingStatuses, id)
+			continue
+		}
+		if res.err != nil {
+			// Keep the placeholder active on transient errors so polling retries.
+			merged = append(merged, placeholder)
+			continue
+		}
+		st := res.status
+		if st.Kind != "" {
+			placeholder.Kind = st.Kind
+		}
+		if st.CatalogID != "" {
+			placeholder.CatalogID = st.CatalogID
+		}
+		switch st.Status {
+		case domain.PendingStatusResolving, domain.PendingStatusQueuedForPicker:
+			placeholder.State = domain.PendingAddPending
+			m.trackedPending[id] = placeholder
+			m.pendingStatuses[id] = st.Status
+			merged = append(merged, placeholder)
+		case domain.PendingStatusFailed:
+			delete(m.trackedPending, id)
+			delete(m.pendingStatuses, id)
+			if !m.failedPending[id] {
+				m.failedPending[id] = true
+				detail := st.Error
+				if detail == "" {
+					detail = "catalog resolution failed"
+				}
+				cmds = append(cmds, m.fail(errorString("pending "+string(placeholder.Kind)+" "+placeholder.CatalogID+": "+detail)))
+			}
+		case domain.PendingStatusCompleted:
+			delete(m.trackedPending, id)
+			delete(m.pendingStatuses, id)
+			if st.AlreadyDownloaded {
+				label := strings.TrimSpace(string(placeholder.Kind) + " " + placeholder.CatalogID)
+				cmds = append(cmds, m.say("already downloaded "+label))
+			}
+		default:
+			// job_created or removed: no longer pending.
+			delete(m.trackedPending, id)
+			delete(m.pendingStatuses, id)
+		}
+	}
+	m.pending = merged
+	return tea.Batch(cmds...)
 }
 
 func (m *model) update(msg tea.Msg) tea.Cmd {
@@ -330,19 +438,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return nil
 		}
-		m.pending = msg.items
-		var cmds []tea.Cmd
-		for _, p := range msg.items {
-			if p.State == domain.PendingAddFailed && p.ID > 0 && !m.failedPending[p.ID] {
-				m.failedPending[p.ID] = true
-				detail := p.LastError
-				if detail == "" {
-					detail = "catalog resolution failed"
-				}
-				cmds = append(cmds, m.fail(errorString("pending "+string(p.Kind)+" "+p.CatalogID+": "+detail)))
-			}
-		}
-		return tea.Batch(cmds...)
+		return m.applyPendingSnapshot(msg.items, msg.tracked)
 	case removeCheckMsg:
 		if msg.gen != m.reqGen || msg.removeGen != m.removeGen || msg.targetID != m.removeTarget || m.panel != panelNone {
 			return nil
@@ -541,10 +637,11 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			return m.fail(msg.err)
 		}
+		var pendingCmd tea.Cmd
 		if msg.hasPending && msg.pendingGen == m.pendingGen {
-			m.pending = msg.pending
+			pendingCmd = m.applyPendingSnapshot(msg.pending, msg.tracked)
 		}
-		return m.say(m.jobTable(msg.jobs))
+		return tea.Batch(pendingCmd, m.say(m.jobTable(msg.jobs)))
 	case loginMsg:
 		return m.onLogin(msg)
 	case tea.PasteMsg:
@@ -704,17 +801,28 @@ func (m *model) rememberJob(j domain.Job) int {
 }
 
 func (m *model) recordPendingPlaceholder(r domain.SubmitResult) {
+	placeholder := domain.PendingAdd{
+		ID:        r.PendingID,
+		Kind:      domain.PendingSong,
+		CatalogID: linkName(r.URL),
+		State:     domain.PendingAddPending,
+	}
+	if r.PendingID > 0 {
+		if m.trackedPending == nil {
+			m.trackedPending = map[int64]domain.PendingAdd{}
+		}
+		m.trackedPending[r.PendingID] = placeholder
+		if m.pendingStatuses == nil {
+			m.pendingStatuses = map[int64]domain.PendingStatus{}
+		}
+		m.pendingStatuses[r.PendingID] = domain.PendingStatusResolving
+	}
 	for _, p := range m.pending {
 		if r.PendingID > 0 && p.ID == r.PendingID {
 			return
 		}
 	}
-	m.pending = append(m.pending, domain.PendingAdd{
-		ID:        r.PendingID,
-		Kind:      domain.PendingSong,
-		CatalogID: linkName(r.URL),
-		State:     domain.PendingAddPending,
-	})
+	m.pending = append(m.pending, placeholder)
 }
 
 func sortChronological(jobs []domain.Job) []domain.Job {

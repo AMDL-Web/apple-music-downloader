@@ -132,7 +132,7 @@ func (m *Manager) queueRecordRunLocked(ctx context.Context, kind domain.Resource
 		job = stored
 	}
 	m.admittedLocked(ctx, job)
-	m.pendingTrack.onRecordJobCreated(recordKey{kind, id}, job.ID)
+	m.pendingTrack.onRecordJobCreated(recordKey{kind, id}, job)
 	return job, true, nil
 }
 
@@ -228,10 +228,10 @@ func (m *Manager) AddAlbums(ctx context.Context, source domain.RecordSource, sto
 // queued audio run plans when it starts and takes them, so the add reports
 // it as AddQueued.
 func (m *Manager) addAlbum(ctx context.Context, add db.AlbumAdd, trigger domain.RunTrigger) (AddOutcome, domain.Job, error) {
-	return m.addAlbumTracked(ctx, add, trigger, 0)
+	return m.addAlbumTracked(ctx, add, trigger, 0, "")
 }
 
-func (m *Manager) addAlbumTracked(ctx context.Context, add db.AlbumAdd, trigger domain.RunTrigger, pendingID int64) (AddOutcome, domain.Job, error) {
+func (m *Manager) addAlbumTracked(ctx context.Context, add db.AlbumAdd, trigger domain.RunTrigger, pendingID int64, watchSongID string) (AddOutcome, domain.Job, error) {
 	if add.Now.IsZero() {
 		add.Now = time.Now().UTC()
 	}
@@ -243,6 +243,15 @@ func (m *Manager) addAlbumTracked(ctx context.Context, add db.AlbumAdd, trigger 
 	}()
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
+	if pendingID > 0 {
+		active, err := m.pendingStillActiveLocked(ctx, pendingID)
+		if err != nil {
+			return "", domain.Job{}, err
+		}
+		if !active {
+			return "", domain.Job{}, errPendingRemoved
+		}
+	}
 	before, err := m.store.GetAlbum(ctx, add.ID)
 	if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
 		return "", domain.Job{}, err
@@ -269,13 +278,19 @@ func (m *Manager) addAlbumTracked(ctx context.Context, add db.AlbumAdd, trigger 
 		if pendingID > 0 {
 			// Register while coordMu is held so picker cannot slip in before us,
 			// and exclude the already-running job that planned before widening.
-			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID)
+			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID, watchSongID)
 		}
+		return AddRecorded, domain.Job{}, nil
+	}
+	if outcome == AddActive && pendingID > 0 && !isAudioDownloadRun(job) {
+		// Active run is covers/lyrics-only: wait for the next audio run instead
+		// of binding the non-audio job to this pending add.
+		m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, job.ID, watchSongID)
 		return AddRecorded, domain.Job{}, nil
 	}
 	if outcome == AddRecorded && pendingID > 0 {
 		if rec, rerr := m.recordStatus(ctx, domain.ResourceAlbum, add.ID); rerr == nil && !rec.paused && rec.catalog == domain.CatalogOK {
-			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, "")
+			m.pendingTrack.watchRecord(pendingID, recordKey{domain.ResourceAlbum, add.ID}, "", watchSongID)
 		}
 	}
 	return outcome, job, nil
@@ -381,6 +396,7 @@ func (m *Manager) Pause(ctx context.Context, kind domain.ResourceKind, id string
 	if err := m.store.SetPaused(ctx, kind, id, true, time.Now().UTC()); err != nil {
 		return err
 	}
+	m.pendingTrack.onRecordPaused(recordKey{kind, id})
 	defer m.recordChanged(ctx, kind, id)
 	active, found, err := m.store.ActiveRunID(ctx, kind, id)
 	if err != nil || !found {

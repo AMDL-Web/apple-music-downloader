@@ -224,7 +224,7 @@ and prints the batch, whose results carry `existing_job_id`.
   `accounts devices remove`, `config set`, `hooks delete`, `rules delete`, `migrate run`, and
   `wrapper logout`) ask `[y/N]` when stdin and stderr are a terminal and otherwise
   need `--yes`; without it they exit 10 before changing anything.
-- **`--dry-run`** on every command that changes something, except `mcp`, prints
+- **`--dry-run`** on every command that changes something, except `mcp`, `tui`, and `serve`, prints
   `{"method","url","body"}` and sends nothing; it needs no reachable server.
   `service install` and `service uninstall` take it too and print their plan
   (`{"dry_run":true,"action","manager","definition",…}`, with the command line, log and

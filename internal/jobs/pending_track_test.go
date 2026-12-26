@@ -318,3 +318,265 @@ func TestPendingTrackFailedRemovedAndAlreadyDownloaded(t *testing.T) {
 		t.Fatalf("unknown pending id err = %v, want db.ErrPendingNotFound", err)
 	}
 }
+
+func TestPendingTrackArtistStaysQueuedForPickerUntilAllAlbumsScheduled(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	proc := &recordProcessor{dir: t.TempDir(), tracks: []string{"1"}}
+	m, _ := newRecordManager(t, proc, config.Default())
+	m.capacity = 1
+	m.SetCatalog(&trackStubCatalog{
+		artists: map[string][]string{"art3": {"art3_a1", "art3_a2", "art3_a3"}},
+	})
+
+	sub := m.SubmitBatch(ctx, []string{"artist|us|art3"}, nil)
+	if sub.Accepted != 1 || sub.Results[0].PendingID <= 0 {
+		t.Fatalf("artist submit = %+v", sub)
+	}
+	pid := sub.Results[0].PendingID
+
+	// Resolve while capacity=1 and workers not started: 1 album gets a job, 2 stay waiting.
+	m.resolvePending(ctx)
+	mid, err := m.GetPendingStatus(ctx, pid)
+	if err != nil {
+		t.Fatalf("GetPendingStatus(mid): %v", err)
+	}
+	if mid.Status != domain.PendingStatusQueuedForPicker || len(mid.JobIDs) != 1 {
+		t.Fatalf("partial artist status = %+v, want queued_for_picker with 1 known job_id", mid)
+	}
+
+	// Start workers so picker schedules alb2 and alb3 after each finishes.
+	m.Start(ctx)
+	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+
+	final := waitPendingStatus(t, m, pid, domain.PendingStatusJobCreated)
+	if len(final.JobIDs) != 3 {
+		t.Fatalf("final artist status = %+v, want all 3 job_ids", final)
+	}
+}
+
+func TestPendingTrackDeletedRecordReaddedWithOtherSongDoesNotBind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	proc := &recordProcessor{dir: t.TempDir(), tracks: []string{"101", "102"}}
+	m, _ := newRecordManager(t, proc, config.Default())
+	m.capacity = 1
+	m.SetCatalog(&trackStubCatalog{songs: map[string]string{"101": "alb_readd"}})
+
+	// Fill capacity so song 101 enters queued_for_picker on alb_readd.
+	blocker := m.SubmitBatch(ctx, []string{"album|us|alb_blk"}, nil)
+	blockerJob := blocker.Results[0].Job.ID
+
+	sub := m.SubmitBatch(ctx, []string{"song|us|101"}, nil)
+	pid := sub.Results[0].PendingID
+	m.resolvePending(ctx)
+	st, err := m.GetPendingStatus(ctx, pid)
+	if err != nil || st.Status != domain.PendingStatusQueuedForPicker {
+		t.Fatalf("before delete status = %+v (err=%v), want queued_for_picker", st, err)
+	}
+
+	// Delete alb_readd -> old pending_id must transition to removed and clear its watch.
+	if err := m.DeleteRecord(ctx, domain.ResourceAlbum, "alb_readd"); err != nil {
+		t.Fatalf("DeleteRecord: %v", err)
+	}
+	st, err = m.GetPendingStatus(ctx, pid)
+	if err != nil || st.Status != domain.PendingStatusRemoved {
+		t.Fatalf("after DeleteRecord status = %+v (err=%v), want removed", st, err)
+	}
+
+	// Free queue capacity and add song 102 on alb_readd -> creates a new job.
+	if err := m.Cancel(ctx, blockerJob); err != nil {
+		t.Fatalf("Cancel blocker: %v", err)
+	}
+	other := m.SubmitBatch(ctx, []string{"song|us|102|alb_readd"}, nil)
+	if other.Accepted != 1 || other.Results[0].Job == nil {
+		t.Fatalf("re-add song 102 = %+v, want new job", other)
+	}
+
+	// Old pending_id for song 101 must STILL be removed with zero job_ids!
+	st, err = m.GetPendingStatus(ctx, pid)
+	if err != nil || st.Status != domain.PendingStatusRemoved || len(st.JobIDs) != 0 {
+		t.Fatalf("after re-add status = %+v (err=%v), want removed with no job_ids", st, err)
+	}
+}
+
+func TestPendingTrackResetCoversDoesNotBindWaitingPendingSong(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	proc := &recordProcessor{dir: t.TempDir(), tracks: []string{"101"}}
+	m, _ := newRecordManager(t, proc, config.Default())
+	m.capacity = 1
+	m.SetCatalog(&trackStubCatalog{songs: map[string]string{"101": "alb_cov"}})
+
+	// Fill capacity so song 101 resolves into queued_for_picker on alb_cov.
+	blocker := m.SubmitBatch(ctx, []string{"album|us|alb_blk2"}, nil)
+	blockerJob := blocker.Results[0].Job.ID
+
+	sub := m.SubmitBatch(ctx, []string{"song|us|101"}, nil)
+	pid := sub.Results[0].PendingID
+	m.resolvePending(ctx)
+	st, err := m.GetPendingStatus(ctx, pid)
+	if err != nil || st.Status != domain.PendingStatusQueuedForPicker {
+		t.Fatalf("initial status = %+v (err=%v), want queued_for_picker", st, err)
+	}
+
+	// Free the queue slot (without starting picker) and trigger ResetCovers on alb_cov.
+	if err := m.Cancel(ctx, blockerJob); err != nil {
+		t.Fatalf("Cancel blocker: %v", err)
+	}
+	covRes, err := m.Reset(ctx, ResetRequest{Kind: domain.ResourceAlbum, ID: "alb_cov", What: ResetCovers})
+	if err != nil || covRes.Run == nil {
+		t.Fatalf("ResetCovers = %+v (err=%v), want cover reset run", covRes, err)
+	}
+
+	// Pending song 101 MUST stay queued_for_picker and MUST NOT bind the covers run!
+	st, err = m.GetPendingStatus(ctx, pid)
+	if err != nil || st.Status != domain.PendingStatusQueuedForPicker || len(st.JobIDs) != 0 {
+		t.Fatalf("status during ResetCovers = %+v (err=%v), want queued_for_picker with 0 job_ids (must not bind %s)", st, err, covRes.Run.ID)
+	}
+}
+
+type blockingSongCatalog struct {
+	entered chan struct{}
+	release chan struct{}
+	albumID string
+}
+
+func (c *blockingSongCatalog) AccountStorefront(context.Context) (string, error) { return "us", nil }
+func (c *blockingSongCatalog) SongAlbumID(ctx context.Context, _, _ string) (string, error) {
+	select {
+	case c.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-c.release:
+		return c.albumID, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+func (c *blockingSongCatalog) ArtistAlbumIDs(context.Context, string, string, string) ([]string, error) {
+	return nil, nil
+}
+
+func TestPendingTrackDeleteDuringBlockedCatalogReadCreatesNoJobAndStaysRemoved(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	proc := &recordProcessor{dir: t.TempDir(), tracks: []string{"777"}}
+	m, _ := newRecordManager(t, proc, config.Default())
+
+	cat := &blockingSongCatalog{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		albumID: "alb_ghost",
+	}
+	m.SetCatalog(cat)
+
+	sub := m.SubmitBatch(ctx, []string{"song|us|777"}, nil)
+	pid := sub.Results[0].PendingID
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.resolvePending(ctx)
+	}()
+
+	select {
+	case <-cat.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SongAlbumID to be entered")
+	}
+
+	// Delete the pending add while SongAlbumID is in flight.
+	if err := m.DeletePending(ctx, pid); err != nil {
+		t.Fatalf("DeletePending: %v", err)
+	}
+	st, err := m.GetPendingStatus(ctx, pid)
+	if err != nil || st.Status != domain.PendingStatusRemoved {
+		t.Fatalf("status right after delete = %+v (err=%v), want removed", st, err)
+	}
+
+	// Unblock SongAlbumID and let resolvePending finish.
+	close(cat.release)
+	<-done
+
+	// Status must stay removed, and neither alb_ghost nor any job may be created!
+	st, err = m.GetPendingStatus(ctx, pid)
+	if err != nil || st.Status != domain.PendingStatusRemoved || len(st.JobIDs) != 0 {
+		t.Fatalf("status after unblocked resolve = %+v (err=%v), want removed with no job_ids", st, err)
+	}
+	if _, err := m.store.GetAlbum(ctx, "alb_ghost"); !errors.Is(err, db.ErrRecordNotFound) {
+		t.Fatalf("alb_ghost should not exist after deleted pending add, got err=%v", err)
+	}
+	jobs, _, err := m.store.ListJobs(ctx, db.JobListFilter{Limit: 10})
+	if err != nil || len(jobs) != 0 {
+		t.Fatalf("expected 0 jobs created for deleted pending add, got %d (err=%v)", len(jobs), err)
+	}
+}
+
+func TestPendingTrackHistoryEvictionDeduplicatesAndClearQueueCleansWatches(t *testing.T) {
+	t.Parallel()
+	// 1. Repeated terminal transitions on the same ID must NOT inflate history
+	// or prematurely evict a freshly completed entry.
+	tr := newPendingTracker()
+	for range maxTrackedPendingHistory + 200 {
+		row := domain.PendingAdd{ID: 1, Kind: domain.PendingSong, CatalogID: "s1"}
+		tr.markPending(row)
+		tr.markFailed(row, "transient")
+	}
+	fresh := domain.PendingAdd{ID: 2, Kind: domain.PendingSong, CatalogID: "s2"}
+	tr.markPending(fresh)
+	tr.finishResolve(fresh, pendingResolveResult{jobIDs: []string{"job_fresh"}}, false)
+	if tr.history.Len() != 2 {
+		t.Fatalf("history len = %d, want 2 deduplicated entries", tr.history.Len())
+	}
+	st, _, ok := tr.snapshot(2)
+	if !ok || st.Status != domain.PendingStatusJobCreated || len(st.JobIDs) != 1 || st.JobIDs[0] != "job_fresh" {
+		t.Fatalf("fresh entry 2 prematurely evicted or corrupted: ok=%v st=%+v", ok, st)
+	}
+
+	// Eviction caps total terminal entries at maxTrackedPendingHistory.
+	for id := int64(10); id < int64(10+maxTrackedPendingHistory+50); id++ {
+		tr.markRemoved(id)
+	}
+	if tr.history.Len() != maxTrackedPendingHistory || len(tr.entries) != maxTrackedPendingHistory {
+		t.Fatalf("bounded eviction mismatch: history=%d entries=%d, want %d", tr.history.Len(), len(tr.entries), maxTrackedPendingHistory)
+	}
+	if _, _, stillThere := tr.snapshot(2); stillThere {
+		t.Fatal("oldest terminal entry 2 should have been evicted once > 4096 newer entries settled")
+	}
+
+	// 2. ClearQueue clears waitingByRecord entries with zero leaks.
+	ctx := context.Background()
+	proc := &recordProcessor{dir: t.TempDir(), tracks: []string{"901"}}
+	m, _ := newRecordManager(t, proc, config.Default())
+	m.capacity = 1
+	m.SetCatalog(&trackStubCatalog{songs: map[string]string{"901": "alb_cq"}})
+	m.SubmitBatch(ctx, []string{"album|us|alb_cq_blk"}, nil)
+	sub := m.SubmitBatch(ctx, []string{"song|us|901"}, nil)
+	pid := sub.Results[0].PendingID
+	m.resolvePending(ctx)
+
+	m.pendingTrack.mu.Lock()
+	beforeWatches := len(m.pendingTrack.waitingByRecord)
+	m.pendingTrack.mu.Unlock()
+	if beforeWatches == 0 {
+		t.Fatal("expected waitingByRecord to contain alb_cq before ClearQueue")
+	}
+
+	if _, err := m.ClearQueue(ctx, ClearQueueRequest{}); err != nil {
+		t.Fatalf("ClearQueue: %v", err)
+	}
+	m.pendingTrack.mu.Lock()
+	afterWatches := len(m.pendingTrack.waitingByRecord)
+	m.pendingTrack.mu.Unlock()
+	if afterWatches != 0 {
+		t.Fatalf("ClearQueue leaked %d waitingByRecord entries", afterWatches)
+	}
+	got, err := m.GetPendingStatus(ctx, pid)
+	if err != nil || got.Status != domain.PendingStatusRemoved {
+		t.Fatalf("after ClearQueue status = %+v (err=%v), want removed", got, err)
+	}
+}

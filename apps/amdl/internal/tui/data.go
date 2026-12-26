@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,13 +70,15 @@ type (
 		pendingGen int
 		jobs       []domain.Job
 		pending    []domain.PendingAdd
+		tracked    map[int64]trackedPendingResult
 		hasPending bool
 		err        error
 	}
 	pendingMsg struct {
-		gen   int
-		items []domain.PendingAdd
-		err   error
+		gen     int
+		items   []domain.PendingAdd
+		tracked map[int64]trackedPendingResult
+		err     error
 	}
 	removeCheckMsg struct {
 		gen       int
@@ -89,6 +92,12 @@ type (
 		err             error
 	}
 )
+
+type trackedPendingResult struct {
+	status   domain.PendingAddStatus
+	notFound bool
+	err      error
+}
 
 type lookupResult struct {
 	link string
@@ -310,7 +319,8 @@ func submit(ctx context.Context, c *client.Client, urls []string, o *config.Down
 	}
 }
 
-func listJobs(ctx context.Context, c *client.Client, gen, pendingGen int, q client.ListQuery) tea.Cmd {
+func listJobs(ctx context.Context, c *client.Client, gen, pendingGen int, trackedIDs []int64, q client.ListQuery) tea.Cmd {
+	ids := append([]int64(nil), trackedIDs...)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
@@ -325,20 +335,81 @@ func listJobs(ctx context.Context, c *client.Client, gen, pendingGen int, q clie
 		go func() { defer wg.Done(); l, listErr = c.Downloads(ctx, q) }()
 		go func() { defer wg.Done(); pend, pendErr = c.PendingAdds(ctx) }()
 		wg.Wait()
-		return jobsMsg{gen: gen, pendingGen: pendingGen, jobs: l.Downloads, pending: pend, hasPending: pendErr == nil, err: listErr}
+		var tracked map[int64]trackedPendingResult
+		if pendErr == nil && len(ids) > 0 {
+			tracked = fetchTrackedPending(ctx, c, pend, ids)
+		}
+		return jobsMsg{gen: gen, pendingGen: pendingGen, jobs: l.Downloads, pending: pend, tracked: tracked, hasPending: pendErr == nil, err: listErr}
 	}
 }
 
-func fetchPending(ctx context.Context, c *client.Client, gen int) tea.Cmd {
+func fetchPending(ctx context.Context, c *client.Client, gen int, trackedIDs []int64) tea.Cmd {
 	if c == nil {
 		return nil
 	}
+	ids := append([]int64(nil), trackedIDs...)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		items, err := c.PendingAdds(ctx)
-		return pendingMsg{gen: gen, items: items, err: err}
+		if err != nil {
+			return pendingMsg{gen: gen, err: err}
+		}
+		tracked := fetchTrackedPending(ctx, c, items, ids)
+		return pendingMsg{gen: gen, items: items, tracked: tracked}
 	}
+}
+
+// fetchTrackedPending checks GET /api/v1/library/pending/{id} for any
+// session-submitted pending_id that has already left pending_adds (for
+// example, while in queued_for_picker) so the TUI keeps showing progress and
+// polling until a terminal outcome is reached.
+func fetchTrackedPending(ctx context.Context, c *client.Client, items []domain.PendingAdd, trackedIDs []int64) map[int64]trackedPendingResult {
+	if c == nil || len(trackedIDs) == 0 {
+		return nil
+	}
+	inList := make(map[int64]bool, len(items))
+	for _, p := range items {
+		inList[p.ID] = true
+	}
+	var missing []int64
+	for _, id := range trackedIDs {
+		if id > 0 && !inList[id] {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	out := make(map[int64]trackedPendingResult, len(missing))
+	var mu sync.Mutex
+	sem := make(chan struct{}, min(len(missing), lookupConcurrency))
+	var wg sync.WaitGroup
+	for _, id := range missing {
+		wg.Add(1)
+		go func(pid int64) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			raw, err := c.Call(ctx, http.MethodGet, "/api/v1/library/pending/"+strconv.FormatInt(pid, 10), nil, nil)
+			var res trackedPendingResult
+			if err != nil {
+				var apiErr *client.APIError
+				if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Code == "resource_not_found") {
+					res.notFound = true
+				} else {
+					res.err = err
+				}
+			} else if uerr := jsonInto(raw, &res.status); uerr != nil {
+				res.err = uerr
+			}
+			mu.Lock()
+			out[pid] = res
+			mu.Unlock()
+		}(id)
+	}
+	wg.Wait()
+	return out
 }
 
 func checkJobForRemove(ctx context.Context, c *client.Client, gen, removeGen int, id string) tea.Cmd {

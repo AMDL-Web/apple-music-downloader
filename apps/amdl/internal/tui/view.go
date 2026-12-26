@@ -345,6 +345,8 @@ func (m *model) jobTable(jobs []domain.Job) string {
 		status, c := "resolving", t.accent
 		if p.State == domain.PendingAddFailed {
 			status, c = "failed", t.bad
+		} else if p.ID > 0 && m.pendingStatuses[p.ID] == domain.PendingStatusQueuedForPicker {
+			status, c = "queued", t.dim
 		}
 		pid := "-"
 		if p.ID > 0 {

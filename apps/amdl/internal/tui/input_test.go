@@ -414,6 +414,73 @@ func TestStalePendingSnapshotDoesNotWipeNewPlaceholderOrStopPolling(t *testing.T
 	}
 }
 
+func TestPendingQueuedForPickerKeepsPlaceholderAndPollingAlive(t *testing.T) {
+	t.Parallel()
+	var statusPolls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
+			// Row 42 already resolved and left pending_adds while waiting in queued_for_picker.
+			fmt.Fprint(w, `{"items":[]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/42":
+			if statusPolls.Add(1) == 1 {
+				fmt.Fprint(w, `{"pending_id":42,"kind":"song","catalog_id":"1680872726","status":"queued_for_picker","resource":{"kind":"album","id":"1680872700"},"updated_at":"2026-10-30T10:00:01Z"}`)
+				return
+			}
+			fmt.Fprint(w, `{"pending_id":42,"kind":"song","catalog_id":"1680872726","status":"job_created","resource":{"kind":"album","id":"1680872700"},"job_ids":["job_z"],"updated_at":"2026-10-30T10:00:02Z"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	m := sample(t)
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.c = c
+
+	// 1. Submit pending song #42 -> placeholder tracked & polling enabled.
+	m.Update(submitMsg{batch: domain.BatchSubmitResponse{
+		Accepted: 1,
+		Results: []domain.SubmitResult{{
+			URL:       "https://music.apple.com/us/song/idol/1680872726",
+			Status:    domain.SubmitPending,
+			PendingID: 42,
+		}},
+	}})
+	if m.activePendingCount() != 1 || !m.pendingTicking {
+		t.Fatalf("after submit: active=%d ticking=%v, want 1 and true", m.activePendingCount(), m.pendingTicking)
+	}
+
+	// 2. First poll sees empty /library/pending, queries /library/pending/42 -> queued_for_picker.
+	// Placeholder MUST remain active and polling MUST stay alive!
+	msg1 := fetchPending(m.ctx, m.c, m.pendingGen, m.trackedPendingIDs())()
+	m.Update(msg1)
+	if m.activePendingCount() != 1 {
+		t.Fatalf("queued_for_picker dropped placeholder: pending=%+v tracked=%+v", m.pending, m.trackedPending)
+	}
+	if tbl := stripANSI(m.jobTable(nil)); !strings.Contains(tbl, "queued") || !strings.Contains(tbl, "p#42") {
+		t.Errorf("jobTable during queued_for_picker = %q, want queued + p#42", tbl)
+	}
+	m.Update(pendingTickMsg{})
+	if !m.pendingTicking {
+		t.Fatal("pendingTicking stopped while pending #42 is still queued_for_picker")
+	}
+
+	// 3. Second poll returns job_created -> placeholder clears and next tick stops cleanly.
+	msg2 := fetchPending(m.ctx, m.c, m.pendingGen, m.trackedPendingIDs())()
+	m.Update(msg2)
+	if m.activePendingCount() != 0 || len(m.trackedPending) != 0 {
+		t.Fatalf("job_created did not clear placeholder: active=%d tracked=%+v", m.activePendingCount(), m.trackedPending)
+	}
+	m.Update(pendingTickMsg{})
+	if m.pendingTicking {
+		t.Fatal("pendingTicking stayed true after pending #42 settled to job_created")
+	}
+}
+
 func TestItemStateCoversEveryItemStatusIncludingUnavailable(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

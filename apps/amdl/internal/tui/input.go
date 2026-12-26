@@ -520,7 +520,7 @@ func (m *model) command(line string) tea.Cmd {
 		m.busy = "queueing"
 		return submit(m.ctx, m.c, links, nil)
 	case "/jobs":
-		return listJobs(m.ctx, m.c, m.read("reading jobs"), m.pendingGen, client.ListQuery{Limit: 10})
+		return listJobs(m.ctx, m.c, m.read("reading jobs"), m.pendingGen, m.trackedPendingIDs(), client.ListQuery{Limit: 10})
 	case "/library":
 		return m.do("reading the library", func(ctx context.Context) (string, error) {
 			l, err := m.c.LibraryAlbums(ctx, client.RecordQuery{Query: arg, Limit: 10})

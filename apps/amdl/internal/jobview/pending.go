@@ -131,9 +131,7 @@ func WaitPendingBatch(parentCtx context.Context, c *client.Client, tracks []Pend
 		wg.Add(1)
 		go func(idx int, track PendingTrack) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			out, err := waitOnePending(parentCtx, waitCtx, batchCtx, c, track, lookOnce, pollInterval)
+			out, err := waitOnePending(parentCtx, waitCtx, batchCtx, c, sem, track, lookOnce, pollInterval)
 			if err != nil {
 				recordErr(err)
 				return
@@ -152,7 +150,7 @@ func WaitPendingBatch(parentCtx context.Context, c *client.Client, tracks []Pend
 	return outcomes, nil
 }
 
-func waitOnePending(parentCtx, waitCtx, batchCtx context.Context, c *client.Client, track PendingTrack, lookOnce bool, pollInterval time.Duration) (PendingOutcome, error) {
+func waitOnePending(parentCtx, waitCtx, batchCtx context.Context, c *client.Client, sem chan struct{}, track PendingTrack, lookOnce bool, pollInterval time.Duration) (PendingOutcome, error) {
 	out := PendingOutcome{
 		PendingID: track.PendingID,
 		Status:    domain.PendingStatusResolving,
@@ -161,7 +159,21 @@ func waitOnePending(parentCtx, waitCtx, batchCtx context.Context, c *client.Clie
 		if err := parentCtx.Err(); err != nil {
 			return out, err
 		}
+		// Acquire a concurrency token only for the duration of one HTTP call
+		// so sleeping tracks never starve remaining tracks in batches > 8.
+		select {
+		case sem <- struct{}{}:
+		case <-batchCtx.Done():
+			if perr := parentCtx.Err(); perr != nil {
+				return out, perr
+			}
+			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+				out.TimedOut = true
+			}
+			return out, nil
+		}
 		st, err := fetchPendingStatus(batchCtx, c, track.PendingID)
+		<-sem
 		if err != nil {
 			if perr := parentCtx.Err(); perr != nil {
 				return out, perr
@@ -221,18 +233,14 @@ func waitOnePending(parentCtx, waitCtx, batchCtx context.Context, c *client.Clie
 
 		timer := time.NewTimer(pollInterval)
 		select {
-		case <-parentCtx.Done():
-			timer.Stop()
-			return out, parentCtx.Err()
-		case <-waitCtx.Done():
+		case <-batchCtx.Done():
 			timer.Stop()
 			if perr := parentCtx.Err(); perr != nil {
 				return out, perr
 			}
-			out.TimedOut = true
-			return out, nil
-		case <-batchCtx.Done():
-			timer.Stop()
+			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+				out.TimedOut = true
+			}
 			return out, nil
 		case <-timer.C:
 		}

@@ -166,3 +166,55 @@ func TestWaitPendingBatchSharedDeadlineCancelAndLookOnce(t *testing.T) {
 		t.Fatalf("snap[1] = %+v, want TimedOut queued_for_picker", snap[1])
 	}
 }
+
+func TestWaitPendingBatchOver8TracksDoesNotStarveRemainingTracks(t *testing.T) {
+	t.Parallel()
+	const total = 20
+	var polled [total + 1]atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var id int
+		if _, err := fmt.Sscanf(r.URL.Path, "/api/v1/library/pending/%d", &id); err != nil || id < 1 || id > total {
+			http.NotFound(w, r)
+			return
+		}
+		polled[id].Add(1)
+		// Tracks 1..8 stay resolving across the entire 300ms budget; tracks 9..20
+		// resolve immediately on their first poll and must NOT be starved by 1..8.
+		if id <= 8 {
+			fmt.Fprintf(w, `{"pending_id":%d,"status":"resolving","updated_at":"2026-10-30T10:00:00Z"}`, id)
+			return
+		}
+		fmt.Fprintf(w, `{"pending_id":%d,"status":"job_created","job_ids":["job_%02d"],"updated_at":"2026-10-30T10:00:00Z"}`, id, id)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tracks := make([]PendingTrack, total)
+	for i := range total {
+		tracks[i] = PendingTrack{PendingID: int64(i + 1)}
+	}
+	outcomes, err := WaitPendingBatch(context.Background(), c, tracks, 300*time.Millisecond, 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("WaitPendingBatch(20) err = %v", err)
+	}
+	for i := range total {
+		id := i + 1
+		if polled[id].Load() == 0 {
+			t.Errorf("track %d was starved (0 polls)", id)
+		}
+		if id <= 8 {
+			if !outcomes[i].TimedOut {
+				t.Errorf("track %d = %+v, want TimedOut=true", id, outcomes[i])
+			}
+		} else {
+			wantJob := fmt.Sprintf("job_%02d", id)
+			if outcomes[i].TimedOut || outcomes[i].JobID != wantJob {
+				t.Errorf("track %d = %+v, want settled job %q", id, outcomes[i], wantJob)
+			}
+		}
+	}
+}
