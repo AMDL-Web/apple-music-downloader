@@ -201,11 +201,14 @@ func TestArtistAlbumsReturnsTheArtistAndNativeShelves(t *testing.T) {
 	artist, _ := got["artist"].(map[string]any)
 	albums, _ := got["albums"].(map[string]any)
 	sections, _ := got["sections"].([]any)
-	if got["storefront"] != "cn" || artist["name"] != "Ado" || got["include"] != "all" || got["primary_total"] != float64(4) || albums["next_offset"] != float64(3) {
+	if got["storefront"] != "cn" || artist["name"] != "Ado" || got["include"] != "all" || got["primary_total"] != float64(4) || got["primary_track_count"] != float64(38) || albums["next_offset"] != float64(3) {
 		t.Fatalf("response = %v", got)
 	}
 	if len(sections) != 4 {
 		t.Fatalf("sections = %v, want 4 non-empty shelves", sections)
+	}
+	if sec0 := sections[0].(map[string]any); sec0["id"] != "albums" || sec0["track_count"] != float64(16) {
+		t.Fatalf("sections[0] = %v, want albums with track_count=16", sec0)
 	}
 	if items, _ := albums["items"].([]any); len(items) != 2 || items[0].(map[string]any)["id"] != "a1" || items[0].(map[string]any)["release_kind"] != "albums" {
 		t.Fatalf("albums = %v", albums)
@@ -223,6 +226,55 @@ func TestArtistAlbumsReturnsTheArtistAndNativeShelves(t *testing.T) {
 	}
 	if len(catalog.calls) != 1 {
 		t.Fatalf("catalog calls = %v, want 1 (second request should hit artist cache)", catalog.calls)
+	}
+
+	// GET /artists/{id}/albums rejects comma-separated multi-shelf include with HTTP 400.
+	recCombo := requestJSON(t, srv, http.MethodGet, "/api/v1/artists/159260351/albums?storefront=cn&include=albums,singles", "")
+	assertErrorCode(t, recCombo, http.StatusBadRequest, CodeInvalidRequest)
+}
+
+func TestArtistAlbumsReleaseGroupsDeduplicateCrossShelfOverlap(t *testing.T) {
+	t.Parallel()
+	shared := applemusic.Collection{ID: "dup-1", Name: "Live Album", ReleaseDate: "2024-07-10", TrackCount: 12}
+	soloSingle := applemusic.Collection{ID: "s-1", Name: "Solo Single", ReleaseDate: "2025-01-01", TrackCount: 3, IsSingle: true}
+	catalog := &fakeCatalog{
+		t: t,
+		discography: &applemusic.ArtistDiscography{
+			Artist: applemusic.Artist{ID: "555", Name: "Overlap Artist"},
+			Sections: []applemusic.ArtistSection{
+				{ID: domain.ArtistIncludeAlbums, Albums: []applemusic.Collection{shared}},
+				{ID: domain.ArtistIncludeLive, Albums: []applemusic.Collection{shared}},
+				{ID: domain.ArtistIncludeSingles, Albums: []applemusic.Collection{soloSingle}},
+			},
+			MusicVideos: []applemusic.Song{{ID: "mv-1", Name: "MV 1"}, {ID: "mv-2", Name: "MV 2"}},
+		},
+	}
+	srv := newLookupServer(t, catalog, nil)
+	rec := requestJSON(t, srv, http.MethodGet, "/api/v1/artists/555/albums?storefront=us&limit=1", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	got := decodeBody(t, rec.Body.Bytes())
+	if got["primary_total"] != float64(2) || got["primary_track_count"] != float64(15) {
+		t.Fatalf("primary totals = (%v, %v), want (2, 15)", got["primary_total"], got["primary_track_count"])
+	}
+	groups, _ := got["release_groups"].([]any)
+	if len(groups) != 2 {
+		t.Fatalf("release_groups = %v, want 2 disjoint buckets", groups)
+	}
+	wantOverlap := map[string]any{"shelves": []any{"albums", "live"}, "count": float64(1), "track_count": float64(12)}
+	wantSingle := map[string]any{"shelves": []any{"singles"}, "count": float64(1), "track_count": float64(3)}
+	seenOverlap, seenSingle := false, false
+	for _, raw := range groups {
+		if reflect.DeepEqual(raw, wantOverlap) {
+			seenOverlap = true
+		}
+		if reflect.DeepEqual(raw, wantSingle) {
+			seenSingle = true
+		}
+	}
+	if !seenOverlap || !seenSingle {
+		t.Fatalf("release_groups = %v, want buckets %v and %v", groups, wantOverlap, wantSingle)
 	}
 }
 

@@ -83,20 +83,31 @@ type SearchResult struct {
 
 // ArtistSection is one non-empty native Apple Music shelf on an artist page.
 type ArtistSection struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Count int    `json:"count"`
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Count      int    `json:"count"`
+	TrackCount int    `json:"track_count,omitempty"`
+}
+
+// ArtistReleaseGroup is one disjoint bucket of deduplicated artist releases
+// sharing the exact same set of native album shelves.
+type ArtistReleaseGroup struct {
+	Shelves    []string `json:"shelves"`
+	Count      int      `json:"count"`
+	TrackCount int      `json:"track_count,omitempty"`
 }
 
 // ArtistAlbums is the ArtistAlbumsResponse schema: the artist, its non-empty
 // native shelves, and one page of its releases for Include.
 type ArtistAlbums struct {
-	Storefront   string          `json:"storefront"`
-	Artist       SearchHit       `json:"artist"`
-	Include      string          `json:"include,omitempty"`
-	PrimaryTotal int             `json:"primary_total,omitempty"`
-	Sections     []ArtistSection `json:"sections,omitempty"`
-	Albums       HitGroup        `json:"albums"`
+	Storefront        string               `json:"storefront"`
+	Artist            SearchHit            `json:"artist"`
+	Include           string               `json:"include,omitempty"`
+	PrimaryTotal      int                  `json:"primary_total,omitempty"`
+	PrimaryTrackCount int                  `json:"primary_track_count,omitempty"`
+	Sections          []ArtistSection      `json:"sections,omitempty"`
+	ReleaseGroups     []ArtistReleaseGroup `json:"release_groups,omitempty"`
+	Albums            HitGroup             `json:"albums"`
 }
 
 // PageQuery is the storefront, shelf include and page of GET /api/v1/artists/{id}/albums;

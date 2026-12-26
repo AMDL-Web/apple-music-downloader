@@ -681,6 +681,16 @@
       }
     }
   },
+  "linkNoShelvesSelected": "No shelves selected",
+  "linkArtistMultiShelfNeedsUpgrade": "Update server for custom shelf sets, or select All or one shelf",
+  "linkSummaryIncludesArtists": "incl. {artists}",
+  "@linkSummaryIncludesArtists": {
+    "placeholders": {
+      "artists": {
+        "type": "String"
+      }
+    }
+  },
   "searchOverview": "Overview",
   "searchGroupAlbums": "Albums",
   "searchGroupSongs": "Songs",

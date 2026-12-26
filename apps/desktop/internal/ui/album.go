@@ -413,6 +413,10 @@ func (a *App) albumListState(key string) *ui.ScrollState {
 		}
 		a.scrolls["album"] = a.albumList
 		a.scrollSeen["album"] = 0
+		if pending, ok := a.pendingScrolls["album"]; ok && pending.y > 0 && (pending.key == "" || key == "page:"+pending.key || key == pending.key) {
+			a.albumList.ScrollTo(0, pending.y)
+			a.scrollSeen["album"] = pending.y
+		}
 	}
 	return a.albumList
 }
@@ -438,6 +442,7 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 		listKey = "page:" + a.pageKey
 	}
 	st := a.albumListState(listKey)
+	a.applyPendingScrollEffect("album", st)
 	live := &albumLiveCache{}
 
 	rows := ui.NewMemoFunc(func() []albumRow {

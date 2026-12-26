@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"amdl/internal/applemusic"
@@ -156,6 +157,27 @@ func (d *Downloader) ArtistAlbumIDs(ctx context.Context, storefront, artistID, i
 	disc, err := d.catalog.ArtistDiscography(ctx, storefront, artistID)
 	if err != nil {
 		return nil, err
+	}
+	if strings.Contains(include, ",") {
+		seen := make(map[string]bool)
+		var merged []applemusic.Collection
+		for _, part := range strings.Split(include, ",") {
+			for _, album := range disc.AlbumsFor(part) {
+				if album.ID == "" || seen[album.ID] {
+					continue
+				}
+				seen[album.ID] = true
+				merged = append(merged, album)
+			}
+		}
+		slices.SortStableFunc(merged, func(a, b applemusic.Collection) int {
+			return strings.Compare(b.ReleaseDate, a.ReleaseDate)
+		})
+		ids := make([]string, 0, len(merged))
+		for _, album := range merged {
+			ids = append(ids, album.ID)
+		}
+		return ids, nil
 	}
 	albums := disc.AlbumsFor(include)
 	ids := make([]string, 0, len(albums))

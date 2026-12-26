@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"amdl/apps/desktop/internal/mode"
+	appui "amdl/apps/desktop/internal/ui"
 )
 
 // A browser runs no backend of its own: it offers no standalone mode, and
@@ -27,6 +28,8 @@ func (a *App) wrapperDir() string { return "" }
 func (a *App) detectLegacyWrapper() (*mode.LegacyWrapper, error) { return nil, nil }
 
 func (a *App) clearLegacyWrapper(context.Context) error { return nil }
+
+func (a *App) inspectLocalBackend() appui.LocalBackendState { return appui.LocalBackendState{} }
 
 // Shared reports no backend of another program: a browser has none.
 func (a *App) Shared() string { return "" }

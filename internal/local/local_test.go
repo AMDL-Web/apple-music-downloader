@@ -387,3 +387,42 @@ func TestEnsureInitializedBackfillsClassicAACOnExistingDB(t *testing.T) {
 		t.Fatalf("quality_priority after EnsureInitialized = %s, want [alac,aac,aac-classic]", entries["download.quality_priority"])
 	}
 }
+
+func TestInspectReadsPersistedDownloadsDir(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := tempDirs(t)
+
+	// Uninitialized data directory returns Configured=false without creating files.
+	if st := Inspect(d); st.Configured || st.DownloadsDir != "" {
+		t.Fatalf("Inspect(fresh) = %+v, want unconfigured", st)
+	}
+	if _, err := os.Stat(d.DBPath()); !os.IsNotExist(err) {
+		t.Fatalf("Inspect(fresh) created database: err=%v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(d.DBPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := db.Open(d.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir := filepath.Join(t.TempDir(), "custom-downloads")
+	rawDir, err := json.Marshal(wantDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SeedInitialConfig(ctx, map[string]json.RawMessage{
+		"download.downloads_dir": rawDir,
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	st := Inspect(d)
+	if !st.Configured || st.DownloadsDir != wantDir {
+		t.Fatalf("Inspect(seeded) = %+v, want Configured=true DownloadsDir=%q", st, wantDir)
+	}
+}
