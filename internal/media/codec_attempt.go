@@ -119,7 +119,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	var replaceOldInfo os.FileInfo
 	if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(attempt.outPath) {
 		replaceOldPath = r.target.fixedPath
-		replaceOldInfo = snapshotSupersededFile(replaceOldPath)
+		replaceOldInfo = r.target.fixedPathInfo
 	}
 	_, decryptAttempts, decryptErr := retryValue(ctx, maxAttempts, retryBackoff, func(n int) (struct{}, error) {
 		item.ALACDamage = nil

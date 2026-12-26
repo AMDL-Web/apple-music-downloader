@@ -678,6 +678,9 @@ func (d *Downloader) slotRuns(job domain.Job, plan jobs.Plan, items []domain.Job
 			pathRules: d.activeRules,
 			fixedPath: slot.FixedPath, extra: slot.Slot != domain.SlotMain, mainPath: slot.MainPath, replace: slot.Replace,
 		}
+		if target.replace && target.fixedPath != "" {
+			target.fixedPathInfo = snapshotSupersededFile(target.fixedPath)
+		}
 		if i < len(resolved.Placements) {
 			placement := resolved.Placements[i]
 			target.collectionIndex = placement.Number

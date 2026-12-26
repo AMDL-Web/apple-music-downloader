@@ -943,7 +943,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		var replaceOldInfo os.FileInfo
 		if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(outPath) {
 			replaceOldPath = r.target.fixedPath
-			replaceOldInfo = snapshotSupersededFile(replaceOldPath)
+			replaceOldInfo = r.target.fixedPathInfo
 		}
 
 		// Decrypt, verify, tag (with stik=6 + embedded cover), and commit phase.

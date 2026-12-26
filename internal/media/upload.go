@@ -519,7 +519,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 	var replaceOldInfo os.FileInfo
 	if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(outPath) {
 		replaceOldPath = r.target.fixedPath
-		replaceOldInfo = snapshotSupersededFile(replaceOldPath)
+		replaceOldInfo = r.target.fixedPathInfo
 	}
 
 	if probed.codec == "mp3" {

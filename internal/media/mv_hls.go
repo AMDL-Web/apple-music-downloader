@@ -1612,7 +1612,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	var replaceOldInfo os.FileInfo
 	if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(outPath) {
 		replaceOldPath = r.target.fixedPath
-		replaceOldInfo = snapshotSupersededFile(replaceOldPath)
+		replaceOldInfo = r.target.fixedPathInfo
 	}
 
 	tmpBase := d.cfg.Download.TempDir
