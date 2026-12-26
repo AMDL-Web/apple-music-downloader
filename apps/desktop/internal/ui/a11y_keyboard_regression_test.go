@@ -1482,3 +1482,201 @@ func TestA11yMiniPlayerOutsideClickRestoresTriggerFocus(t *testing.T) {
 	}
 	assertZeroDiagnostics(t, tt, "r2-bug3-outside-click")
 }
+
+// TestA11yProgrammaticSelectEscSameFrameTypingDoesNotEditOffscreenInput verifies
+// R3 Bug 1: when an offscreen input (Active jobs) holds focus and a deep
+// dropdown (Language) is opened programmatically, Escape must synchronously
+// restore focus to the Language trigger inside popLayer—never momentarily back
+// to Active jobs—so immediate same-frame Key5 + TextInput("5") cannot edit the
+// offscreen Active jobs field.
+func TestA11yProgrammaticSelectEscSameFrameTypingDoesNotEditOffscreenInput(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	jobsSig := ui.NewSignal("3")
+	langSig := ui.NewSignal("en")
+	langOpen := ui.NewSignal(false)
+	st := ui.NewScrollState()
+
+	var jobsInput *ui.TextInputElement
+	var langTrigger ui.Element
+	syncSawJobsFocused := false
+	syncSawTriggerFocused := false
+
+	view := func() {
+		a.ensureSignals()
+		c := ui.Current()
+		bindWindowApp(c, a)
+		root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		a.rootEl = root
+		root.ObserveInput(a.observeUserInput)
+		root.Children(func() {
+			ui.ScrollView().TrackScroll(st).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(20)).Children(func() {
+					_, jobsInput = fieldBoxLabeled("active-jobs", locales.FieldMaxJobsLabel(), jobsSig, "3", false)
+					ui.ButtonBase().Label("Next focus stop").Style(style.Height(32)).Children(func() {
+						ui.Text("Next focus stop")
+					})
+					ui.Box().Style(style.Height(1750))
+					sel := ui.SelectBaseOpen(langSig, langOpen)
+					langTrigger = settingsSelectOptions("app-language", locales.SettingsLanguageLabel(), settingsChoiceWidth, langSig, sel, func() []settingsChoice {
+						return []settingsChoice{
+							{value: "en", label: "English"},
+							{value: "ja", label: "日本語"},
+						}
+					})
+					// Runs synchronously immediately after SelectBase's popLayer
+					// on close—before c.Post / next frame—proving no same-frame
+					// focus leak back onto the offscreen Active jobs input.
+					ui.Watch(langOpen.Get, func(open, prev bool) {
+						if prev && !open {
+							if jobsInput != nil && jobsInput.Focused() {
+								syncSawJobsFocused = true
+							}
+							if langTrigger.Valid() && langTrigger.Focused() {
+								syncSawTriggerFocused = true
+							}
+						}
+					})
+				})
+			})
+		})
+	}
+	tt := stillTester(view, 1280, 800)
+	defer tt.Close()
+	settleTester(tt)
+
+	// Focus Active jobs, scroll to bottom, programmatically open Language.
+	jobsIn, ok := tt.AccessByRole(ui.RoleTextField, locales.FieldMaxJobsLabel())
+	if !ok {
+		t.Fatal("missing Active jobs text field")
+	}
+	tt.ClickAt(jobsIn.Bounds.Center())
+	settleTester(tt)
+	st.ScrollTo(0, st.MaxY())
+	settleTester(tt)
+	langOpen.Set(true)
+	tt.Frame()
+	if btn, _ := tt.AccessByRole(ui.RolePopUpButton, locales.SettingsLanguageLabel()); !btn.Expanded {
+		t.Fatal("Language dropdown did not open programmatically")
+	}
+
+	// Dispatch Escape + Key5 + TextInput("5") back-to-back without settling.
+	tt.KeyPress(0, ui.KeyEscape)
+	tt.KeyPress(0, ui.Key5)
+	tt.Type("5")
+	tt.KeyRelease(0, ui.Key5)
+	tt.KeyRelease(0, ui.KeyEscape)
+	settleTester(tt)
+
+	if syncSawJobsFocused || !syncSawTriggerFocused {
+		t.Fatalf("synchronous post-popLayer focus wrong: jobsFocused=%v triggerFocused=%v (want false / true)", syncSawJobsFocused, syncSawTriggerFocused)
+	}
+	if jobsSig.Peek() != "3" {
+		t.Fatalf("same-frame Esc+Key5+Type mutated offscreen Active jobs to %q, want \"3\"", jobsSig.Peek())
+	}
+	if cur, ok := focusedAccess(tt); !ok || cur.Role != ui.RolePopUpButton || cur.Name != locales.SettingsLanguageLabel() {
+		t.Fatalf("focus after Esc+Key5+Type = (%v, %+v), want Language popUpButton", ok, cur)
+	}
+	assertZeroDiagnostics(t, tt, "r3-bug1-prog-select-esc-type")
+}
+
+// TestA11yProgrammaticSelectTabAdvancesFromTriggerWithoutScrollJump verifies
+// R3 Bug 2: after focusing an offscreen top input (Active jobs), scrolling to
+// the bottom, and programmatically opening Language, pressing Tab or Shift+Tab
+// must advance from the Language trigger to its immediate neighbors without
+// jumping the viewport back up to Active jobs.
+func TestA11yProgrammaticSelectTabAdvancesFromTriggerWithoutScrollJump(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	jobsSig := ui.NewSignal("3")
+	langSig := ui.NewSignal("en")
+	langOpen := ui.NewSignal(false)
+	st := ui.NewScrollState()
+
+	view := func() {
+		a.ensureSignals()
+		c := ui.Current()
+		bindWindowApp(c, a)
+		root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		a.rootEl = root
+		root.ObserveInput(a.observeUserInput)
+		root.Children(func() {
+			ui.ScrollView().TrackScroll(st).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(20)).Children(func() {
+					_, _ = fieldBoxLabeled("active-jobs", locales.FieldMaxJobsLabel(), jobsSig, "3", false)
+					ui.ButtonBase().Label("Next focus stop").Style(style.Height(32)).Children(func() {
+						ui.Text("Next focus stop")
+					})
+					ui.Box().Style(style.Height(1750))
+					ui.ButtonBase().Label("Before language").Style(style.Height(32)).Children(func() {
+						ui.Text("Before language")
+					})
+					sel := ui.SelectBaseOpen(langSig, langOpen)
+					settingsSelectOptions("app-language", locales.SettingsLanguageLabel(), settingsChoiceWidth, langSig, sel, func() []settingsChoice {
+						return []settingsChoice{
+							{value: "en", label: "English"},
+							{value: "ja", label: "日本語"},
+						}
+					})
+					ui.ButtonBase().Label("After language").Style(style.Height(32)).Children(func() {
+						ui.Text("After language")
+					})
+				})
+			})
+		})
+	}
+	tt := stillTester(view, 1280, 800)
+	defer tt.Close()
+	settleTester(tt)
+
+	openFromOffscreenJobs := func() float32 {
+		t.Helper()
+		st.ScrollTo(0, 0)
+		settleTester(tt)
+		jobsIn, ok := tt.AccessByRole(ui.RoleTextField, locales.FieldMaxJobsLabel())
+		if !ok {
+			t.Fatal("missing Active jobs text field")
+		}
+		tt.ClickAt(jobsIn.Bounds.Center())
+		settleTester(tt)
+		st.ScrollTo(0, st.MaxY())
+		settleTester(tt)
+		deepY := st.Y()
+		if deepY < 1000 {
+			t.Fatalf("expected scroll >= 1000 DIPs, got %.1f", deepY)
+		}
+		langOpen.Set(true)
+		tt.Frame()
+		if btn, _ := tt.AccessByRole(ui.RolePopUpButton, locales.SettingsLanguageLabel()); !btn.Expanded {
+			t.Fatal("Language dropdown did not open programmatically")
+		}
+		return deepY
+	}
+
+	// 1. Real Tab advances to "After language" with zero jump back to Active jobs.
+	deepY := openFromOffscreenJobs()
+	tt.Key(0, ui.KeyTab)
+	settleTester(tt)
+	if cur, ok := focusedAccess(tt); !ok || cur.Name != "After language" {
+		t.Fatalf("Tab from programmatically opened Language focused (%v, %+v), want \"After language\"", ok, cur)
+	}
+	if afterY := st.Y(); deepY-afterY > 120 {
+		t.Fatalf("Tab from programmatically opened Language jumped viewport %.1f -> %.1f", deepY, afterY)
+	}
+
+	// 2. Real Shift+Tab moves to "Before language" with zero jump back to Active jobs.
+	deepY = openFromOffscreenJobs()
+	tt.Key(ui.Shift, ui.KeyTab)
+	settleTester(tt)
+	if cur, ok := focusedAccess(tt); !ok || cur.Name != "Before language" {
+		t.Fatalf("Shift+Tab from programmatically opened Language focused (%v, %+v), want \"Before language\"", ok, cur)
+	}
+	if afterY := st.Y(); deepY-afterY > 120 {
+		t.Fatalf("Shift+Tab from programmatically opened Language jumped viewport %.1f -> %.1f", deepY, afterY)
+	}
+	assertZeroDiagnostics(t, tt, "r3-bug2-prog-select-tab")
+}

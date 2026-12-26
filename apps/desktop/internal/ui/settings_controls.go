@@ -331,6 +331,14 @@ func bindSelectA11yWith(trigger ui.Element, title string, openFn func() bool, cu
 	ui.Watch(openFn, func(open, prev bool) {
 		if open {
 			wasOpen = true
+			if trigger.Valid() && !trigger.Focused() && (ownInput == nil || !ownInput.Focused()) {
+				// Focus the trigger synchronously BEFORE SelectBase's showLayer
+				// runs pushLayer and snapshots l.ret = e.focused. That guarantees
+				// even programmatic/a11y opens never record an unrelated offscreen
+				// text input as l.ret—so synchronous Escape+typing and Tab/Shift+Tab
+				// always anchor to this trigger instead of jumping back to the old input.
+				trigger.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+			}
 			openedOnTrigger = focusedBeforeOpen || (trigger.Valid() && trigger.Focused())
 			openedOnOwnInput = ownInput != nil && ownInput.Focused()
 			focusedBeforeOpen = false
@@ -355,13 +363,11 @@ func bindSelectA11yWith(trigger ui.Element, title string, openFn func() bool, cu
 				closedByTab = a.tabSeq > openTabSeq && a.lastInputKey == ui.KeyTab && a.lastInputMods&^ui.Shift == 0
 			}
 			markPopupClosing(c)
+			if restoreFallback && !closedByTab && trigger.Valid() && !trigger.Focused() && c.FocusTakesText() && (ownInput == nil || !ownInput.Focused()) {
+				trigger.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+			}
 			c.Post(func() {
 				defer unmarkPopupClosing(c)
-				// When the trigger (or combo input) already owned focus before
-				// the popup opened, MyGo's popLayer restores it natively—so
-				// Tab or same-frame clicks onto another input must never be
-				// overwritten. Only guard rare programmatic opens that would
-				// otherwise fall back onto an unrelated offscreen text input.
 				if !restoreFallback || closedByTab {
 					return
 				}
