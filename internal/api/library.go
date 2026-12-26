@@ -955,6 +955,12 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		// Always operate on the fresh post-lock snapshot (never stale pre-lock f.ALACDamage).
 		f = fresh
 
+		s.recordALACRepairStageEvent(runCtx, f, db.ALACRepairStageEvent{
+			Stage:  "attempting",
+			Damage: f.ALACDamage,
+			Via:    client.EndpointHost(),
+		})
+
 		applyOpts := ammp4.ALACExactRepairOptions{ClearAlacBroken: true, PreserveModTime: true}
 		if markRepaired {
 			applyOpts.SetAlacRepairedTag = "auto"
@@ -1016,11 +1022,28 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			resp.Skipped++
 			item.Status = "missing_isrc"
 			item.Reason = repairErr.Error()
+			s.recordALACRepairStageEvent(runCtx, f, db.ALACRepairStageEvent{
+				Stage:      "no_match",
+				Damage:     f.ALACDamage,
+				Status:     item.Status,
+				Reason:     item.Reason,
+				Via:        client.EndpointHost(),
+				DurationMS: trackDurMS,
+			})
 			log.Info("alac repair: track skipped",
 				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
 				"status", item.Status, "reason", item.Reason, "duration_ms", trackDurMS)
 		case repairErr == nil:
 			resp.Skipped++
+			s.recordALACRepairStageEvent(runCtx, f, db.ALACRepairStageEvent{
+				Stage:      "no_match",
+				Damage:     f.ALACDamage,
+				Status:     outcome.Status,
+				Reason:     outcome.Reason,
+				Via:        client.EndpointHost(),
+				RequestID:  outcome.RequestID,
+				DurationMS: trackDurMS,
+			})
 			log.Info("alac repair: track skipped",
 				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
 				"status", outcome.Status, "reason", outcome.Reason,
@@ -1029,6 +1052,16 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 			resp.Failed++
 			item.Status = "error"
 			item.Error = repairErr.Error()
+			s.recordALACRepairStageEvent(runCtx, f, db.ALACRepairStageEvent{
+				Stage:      "failed",
+				Damage:     f.ALACDamage,
+				Status:     outcome.Status,
+				Reason:     outcome.Reason,
+				Error:      repairErr.Error(),
+				Via:        client.EndpointHost(),
+				RequestID:  outcome.RequestID,
+				DurationMS: trackDurMS,
+			})
 			log.Warn("alac repair: track failed",
 				"kind", kind, "id", id, "song_id", f.Key.SongID, "path", f.Path,
 				"status", outcome.Status, "reason", outcome.Reason,
@@ -1048,6 +1081,12 @@ func (s *Server) repairRecordALAC(w http.ResponseWriter, r *http.Request) {
 		"skipped", resp.Skipped, "failed", resp.Failed,
 		"duration_ms", time.Since(started).Milliseconds())
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) recordALACRepairStageEvent(ctx context.Context, f db.DoneFile, evData db.ALACRepairStageEvent) {
+	if ev, ok, evErr := s.store.RecordFileALACRepairStageEvent(context.WithoutCancel(ctx), f, evData, time.Now().UTC()); evErr == nil && ok && s.hub != nil {
+		s.hub.Publish(ev)
+	}
 }
 
 func (s *Server) syncRepairedRecordFile(ctx context.Context, kind domain.ResourceKind, id string, f db.DoneFile, outcome alacrepair.RepairOutcome, markRepaired bool, trackDurMS int64, log *slog.Logger) bool {

@@ -1835,5 +1835,12 @@
   "trackALACRepairedNotePlain": "已透過 v2 校驗無損還原 {count} 個 ALAC 受損幀",
   "activityTrackALACRemoteRepaired": "{track}：ALAC 遠端無損修復 {count} 幀（{where}）",
   "activityTrackALACRemoteRepairedPlain": "{track}：ALAC 遠端無損修復 {count} 幀",
-  "alacRepairStarting": "正在請求遠端無損修復 ALAC…"
+  "activityTrackALACRemoteAttempting": "{track}：正在請求遠端無損修復 ALAC…",
+  "activityTrackALACRemoteFailed": "{track}：遠端 ALAC 修復失敗",
+  "activityTrackALACRemoteNoMatch": "{track}：遠端 ALAC 修復未回傳精確比對",
+  "trackStateRepairingALAC": "修復中…",
+  "alacRepairStarting": "正在請求遠端無損修復 ALAC…",
+  "alacRepairFailed": "{count} 首曲目遠端 ALAC 修復失敗。",
+  "alacRepairFailedReason": "遠端 ALAC 修復失敗：{reason}",
+  "alacRepairPartialFailed": "已無損修復 {repaired} 首，另有 {failed} 首修復失敗。"
 }

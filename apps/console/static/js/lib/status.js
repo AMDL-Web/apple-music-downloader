@@ -479,6 +479,19 @@ export function activityView(entry) {
     if (payload && payload.remote_repaired) {
       label = 'ALAC repaired';
       role = 'success';
+    } else if (payload && payload.remote_stage === 'attempting') {
+      label = 'Repairing ALAC';
+      role = 'info';
+      text = 'Requesting remote lossless ALAC repair…';
+    } else if (payload && payload.remote_stage === 'failed') {
+      label = 'ALAC repair failed';
+      role = 'danger';
+      const why = errorSummary(payload.error || payload.reason || (entry && entry.message));
+      text = why || 'Remote repair service error';
+    } else if (payload && payload.remote_stage === 'no_match') {
+      label = 'ALAC no match';
+      role = 'warning';
+      text = 'No verified match returned by remote repair service';
     }
   }
   if (type === 'codec_fallback') {

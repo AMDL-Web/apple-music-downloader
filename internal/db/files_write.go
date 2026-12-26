@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"amdl/internal/domain"
@@ -762,6 +763,116 @@ func (s *Store) UpdateFileALACDamage(ctx context.Context, file DoneFile, next *d
 		}
 		return true, nil
 	})
+}
+
+// ALACRepairStageEvent carries details for non-matched remote ALAC repair
+// activity entries ("attempting", "failed", or "no_match") appended onto the
+// run that last wrote a track.
+type ALACRepairStageEvent struct {
+	Stage      string
+	Damage     *domain.ALACDamage
+	Status     string
+	Reason     string
+	Error      string
+	Via        string
+	RequestID  string
+	DurationMS int64
+}
+
+// RecordFileALACRepairStageEvent appends a remote ALAC repair lifecycle
+// EventALACRepaired entry ("attempting", "failed", or "no_match") onto the run
+// that last wrote file, so on-demand album/track repairs show live start and
+// failure details in the Activity Log.
+func (s *Store) RecordFileALACRepairStageEvent(ctx context.Context, file DoneFile, evData ALACRepairStageEvent, now time.Time) (domain.Event, bool, error) {
+	stage := strings.TrimSpace(evData.Stage)
+	if stage == "" {
+		return domain.Event{}, false, nil
+	}
+	var lastRunID string
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+doneFileWhere, file.matchArgs()...).Scan(&lastRunID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.Event{}, false, nil
+		}
+		return domain.Event{}, false, err
+	}
+	if lastRunID == "" {
+		return domain.Event{}, false, nil
+	}
+	var itemID, title string
+	var idx, sampleRate int
+	_ = s.db.QueryRowContext(ctx,
+		`SELECT id, idx, title, sample_rate FROM run_items WHERE job_id = ? AND owner_kind = ? AND owner_id = ? AND adam_id = ? AND slot = ? LIMIT 1`,
+		lastRunID, string(file.Key.OwnerKind), file.Key.OwnerID, file.Key.SongID, itemSlot(file.Key.Slot),
+	).Scan(&itemID, &idx, &title, &sampleRate)
+	if sampleRate <= 0 {
+		sampleRate = file.SampleRate
+	}
+	payloadMap := map[string]any{
+		"index":        idx,
+		"title":        title,
+		"sample_rate":  sampleRate,
+		"remote_stage": stage,
+	}
+	if evData.Damage != nil {
+		if evData.Damage.DamagedEscapeFrames > 0 {
+			payloadMap["damaged_escape_frames"] = evData.Damage.DamagedEscapeFrames
+		}
+		if len(evData.Damage.FrameIndices) > 0 {
+			payloadMap["frame_indices"] = evData.Damage.FrameIndices
+		}
+		if evData.Damage.SamplesPerFrame > 0 {
+			payloadMap["samples_per_frame"] = evData.Damage.SamplesPerFrame
+		}
+	}
+	if evData.Status != "" {
+		payloadMap["status"] = evData.Status
+	}
+	if evData.Reason != "" {
+		payloadMap["reason"] = evData.Reason
+	}
+	if evData.Error != "" {
+		payloadMap["error"] = evData.Error
+	}
+	if evData.Via != "" {
+		payloadMap["via"] = evData.Via
+	}
+	if evData.RequestID != "" {
+		payloadMap["request_id"] = evData.RequestID
+	}
+	if evData.DurationMS > 0 {
+		payloadMap["duration_ms"] = evData.DurationMS
+	}
+	msg := "requesting remote lossless ALAC repair"
+	switch stage {
+	case "failed":
+		if evData.Error != "" {
+			msg = evData.Error
+		} else if evData.Reason != "" {
+			msg = evData.Reason
+		} else {
+			msg = "remote ALAC repair failed"
+		}
+	case "no_match":
+		if evData.Reason != "" {
+			msg = evData.Reason
+		} else {
+			msg = "remote ALAC repair returned no verified match"
+		}
+	}
+	rawPayload, _ := json.Marshal(payloadMap)
+	ev, err := addEvent(ctx, s.db, domain.Event{
+		JobID:     lastRunID,
+		ItemID:    itemID,
+		Type:      domain.EventALACRepaired,
+		Phase:     "alac",
+		Message:   msg,
+		Payload:   rawPayload,
+		CreatedAt: now,
+	})
+	if err != nil {
+		return domain.Event{}, false, err
+	}
+	return ev, true, nil
 }
 
 // RecordFileALACRepairEvent appends an EventALACRepaired activity entry onto

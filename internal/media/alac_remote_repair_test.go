@@ -68,6 +68,17 @@ func TestFinalizeTrackOutputRemoteExactRepairAndFLACAndConcealFallback(t *testin
 			})
 			return
 		}
+		if mode == "http503" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"protocol_version": "v2",
+				"request_id":       "req-503",
+				"status":           "error",
+				"reason":           "upstream_unavailable",
+				"error":            "reference service temporarily unavailable",
+			})
+			return
+		}
 		nonce, _ := hex.DecodeString(req.ChallengeNonce)
 		f := req.Frames[0]
 		var hdr [12]byte
@@ -312,10 +323,12 @@ func TestFinalizeTrackOutputRemoteExactRepairAndFLACAndConcealFallback(t *testin
 	}
 	outM4A := filepath.Join(dir2, "out.m4a")
 	item2 := &domain.JobItem{ID: "i2", AdamID: song.ID, BitDepth: 16, SampleRate: 44100}
+	rep2 := &recordingReporter{}
+	var seenRepairingStage bool
 	err = d2.finalizeTrackOutput(context.Background(), backend2, trackOutput{
 		job:      domain.Job{ID: "j2"},
 		item:     item2,
-		reporter: &recordingReporter{},
+		reporter: rep2,
 		song:     song,
 		codec:    "alac",
 		quality:  "16-bit/44.1 kHz",
@@ -340,11 +353,90 @@ func TestFinalizeTrackOutputRemoteExactRepairAndFLACAndConcealFallback(t *testin
 		outPath:         outM4A,
 		allowALACRepair: true,
 		labels:          enhancedOutputLabels,
-	}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {})
+	}, func(st domain.ItemStatus, msg string, _ func(*domain.ItemProgress)) {
+		if st == domain.ItemSaving && msg == "repairing ALAC" {
+			seenRepairingStage = true
+		}
+	})
 	if err != nil {
 		t.Fatalf("finalizeTrackOutput(mismatch->conceal fallback): %v", err)
 	}
+	if !seenRepairingStage {
+		t.Fatal("expected ItemSaving 'repairing ALAC' stage before remote ALAC request")
+	}
 	if !item2.ALACDamage.HasDamage() || !item2.ALACDamage.Concealed {
 		t.Fatalf("expected deferred conceal fallback recorded, got %+v", item2.ALACDamage)
+	}
+	var stages2 []string
+	for _, ev := range eventsOfType(rep2, domain.EventALACRepaired) {
+		var p struct {
+			RemoteStage string `json:"remote_stage"`
+		}
+		_ = json.Unmarshal(ev.Payload, &p)
+		stages2 = append(stages2, p.RemoteStage)
+	}
+	if len(stages2) != 3 || stages2[0] != "attempting" || stages2[1] != "no_match" || stages2[2] != "" {
+		t.Fatalf("mismatch EventALACRepaired stages = %v, want [attempting no_match '']", stages2)
+	}
+
+	// Case 3: Remote HTTP 503 failure emits attempting -> failed (with error)
+	// before local fallback damage record.
+	mode = "http503"
+	dir3 := t.TempDir()
+	staged3 := filepath.Join(dir3, "staged3.m4a")
+	if err := os.WriteFile(staged3, buildDamagedBytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outM4A3 := filepath.Join(dir3, "out3.m4a")
+	item3 := &domain.JobItem{ID: "i3", AdamID: song.ID, BitDepth: 16, SampleRate: 44100}
+	rep3 := &recordingReporter{}
+	err = d2.finalizeTrackOutput(context.Background(), backend2, trackOutput{
+		job:      domain.Job{ID: "j3"},
+		item:     item3,
+		reporter: rep3,
+		song:     song,
+		codec:    "alac",
+		quality:  "16-bit/44.1 kHz",
+		staged: stagedFile{
+			path:       staged3,
+			codec:      "alac",
+			bitDepth:   16,
+			sampleRate: 44100,
+			inlineCheck: &inlineAudioCheck{
+				codec:       "alac",
+				verified:    true,
+				sampleCount: 3,
+				alacDamage: &domain.ALACDamage{
+					DamagedEscapeFrames: 1,
+					FrameIndices:        []int{2},
+					TotalFrames:         3,
+					EscapeFrames:        3,
+					SamplesPerFrame:     frameLen,
+				},
+			},
+		},
+		outPath:         outM4A3,
+		allowALACRepair: true,
+		labels:          enhancedOutputLabels,
+	}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {})
+	if err != nil {
+		t.Fatalf("finalizeTrackOutput(http503->fallback): %v", err)
+	}
+	var sawAttempt3, sawFailed503 bool
+	for _, ev := range eventsOfType(rep3, domain.EventALACRepaired) {
+		var p struct {
+			RemoteStage string `json:"remote_stage"`
+			Error       string `json:"error"`
+		}
+		_ = json.Unmarshal(ev.Payload, &p)
+		if p.RemoteStage == "attempting" {
+			sawAttempt3 = true
+		}
+		if p.RemoteStage == "failed" && strings.Contains(p.Error, "503") {
+			sawFailed503 = true
+		}
+	}
+	if !sawAttempt3 || !sawFailed503 {
+		t.Fatalf("http503 events missing attempting=%v or failed(503)=%v", sawAttempt3, sawFailed503)
 	}
 }

@@ -3,6 +3,8 @@ package store
 import (
 	"cmp"
 	"context"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -606,10 +608,43 @@ func (s *Store) refreshDetailForRecord(kind domain.ResourceKind, id string) {
 // ALACRepairNotice displays a transient toast notice for on-demand ALAC repair.
 func (s *Store) ALACRepairNotice(text string, failed bool) { s.setNotice(text, failed) }
 
+// ALACRepairNoticeKind displays a transient toast notice with explicit semantic kind.
+func (s *Store) ALACRepairNoticeKind(text string, kind NoticeKind) { s.setNoticeKind(text, kind) }
+
+const optimisticALACRepairActivityID = math.MaxInt64
+
+func (s *Store) setOptimisticALACRepairActivity(kind domain.ResourceKind, id string, show bool) {
+	j := s.Detail()
+	if j == nil || j.ResourceKind != kind || j.ResourceID != id {
+		return
+	}
+	removed := false
+	for i := 0; i < len(j.Activity); i++ {
+		if j.Activity[i].id == optimisticALACRepairActivityID {
+			j.Activity = slices.Delete(j.Activity, i, i+1)
+			removed = true
+			i--
+		}
+	}
+	if show {
+		j.logActivity(Activity{
+			At:   s.now(),
+			Text: locales.AlacRepairStarting(),
+			Kind: ActivityInfo,
+			id:   optimisticALACRepairActivityID,
+		})
+		s.markDirty(DirtyActivity)
+		return
+	}
+	if removed {
+		s.markDirty(DirtyActivity)
+	}
+}
+
 // RepairRecordALAC requests remote v2 lossless repair for damaged ALAC tracks
 // of the given album/playlist (or one track when songID is non-empty), then
-// forces a fresh RecordFiles read and terminal job detail reload on success so
-// the album page updates in place.
+// forces a fresh RecordFiles read and terminal job detail reload so the album
+// page and its Activity Log update in place.
 func (s *Store) RepairRecordALAC(kind domain.ResourceKind, id, songID string, done func(client.RecordALACRepairResult, error)) {
 	if s.client == nil || kind == "" || id == "" {
 		if done != nil {
@@ -617,12 +652,14 @@ func (s *Store) RepairRecordALAC(kind domain.ResourceKind, id, songID string, do
 		}
 		return
 	}
+	s.setOptimisticALACRepairActivity(kind, id, true)
 	c, ctx := s.client, s.ctx
 	go func() {
 		ctx2, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		res, err := c.RepairRecordALAC(ctx2, kind, id, songID)
 		s.postIf(ctx, func() {
+			s.setOptimisticALACRepairActivity(kind, id, false)
 			if err == nil {
 				if p := &s.Search.Album; p.ID == id && p.Kind() == kind {
 					p.runGen++
@@ -630,8 +667,8 @@ func (s *Store) RepairRecordALAC(kind domain.ResourceKind, id, songID string, do
 					s.markDirty(DirtyAlbum)
 					s.WatchRun(true)
 				}
-				s.refreshDetailForRecord(kind, id)
 			}
+			s.refreshDetailForRecord(kind, id)
 			if done != nil {
 				done(res, err)
 			}

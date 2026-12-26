@@ -297,6 +297,8 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		if rb, ok := backend.(interface {
 			repairALACRemote(context.Context, stagedFile, applemusic.Song, *domain.ALACDamage) (alacrepair.RepairOutcome, bool, error)
 		}); ok {
+			set(domain.ItemSaving, "repairing ALAC", nil)
+			d.recordALACRemoteAttempt(ctx, out, pendingDamage)
 			remoteStart := time.Now()
 			remoteSpan := logging.BeginPerfSpan(ctx, d.logger, "alac_remote_repair", "codec", out.codec)
 			outcome, fallbackConcealed, rErr := rb.repairALACRemote(ctx, out.staged, out.song, pendingDamage)
@@ -334,6 +336,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 					"status", outcome.Status, "reason", outcome.Reason, "request_id", outcome.RequestID,
 					"fallback", d.cfg.Download.ALACEscapeRepair, "concealed", fallbackConcealed,
 					"duration_ms", durMS, "error", errMsg)
+				d.recordALACRemoteOutcome(ctx, out, pendingDamage, outcome, rErr, durMS)
 				if fallbackConcealed {
 					pendingDamage.Concealed = true
 					out.staged.pcmLoudness = nil
@@ -640,6 +643,99 @@ func (d *Downloader) recordALACDamage(ctx context.Context, out trackOutput, dmg 
 		Type:    domain.EventALACRepaired,
 		Phase:   out.codec,
 		Message: cp.Summary(out.item.SampleRate),
+		Payload: payload,
+	})
+}
+
+// recordALACRemoteAttempt emits an EventALACRepaired activity log entry right
+// before contacting the remote v2 repair endpoint during download so users see
+// live progress while the request is in flight.
+func (d *Downloader) recordALACRemoteAttempt(ctx context.Context, out trackOutput, dmg *domain.ALACDamage) {
+	if out.reporter == nil || dmg == nil {
+		return
+	}
+	extra := map[string]any{
+		"remote_stage":          "attempting",
+		"damaged_escape_frames": dmg.DamagedEscapeFrames,
+	}
+	if len(dmg.FrameIndices) > 0 {
+		extra["frame_indices"] = dmg.FrameIndices
+	}
+	if dmg.SamplesPerFrame > 0 {
+		extra["samples_per_frame"] = dmg.SamplesPerFrame
+	}
+	if sr := out.item.SampleRate; sr > 0 {
+		extra["sample_rate"] = sr
+	} else if out.staged.sampleRate > 0 {
+		extra["sample_rate"] = out.staged.sampleRate
+	}
+	if via := alacrepair.EndpointHost(d.cfg.Download.ALACRepairRemoteURL); via != "" {
+		extra["via"] = via
+	}
+	payload := domain.MarshalEventPayload(*out.item, extra)
+	_ = out.reporter.Event(ctx, domain.Event{
+		JobID:   out.job.ID,
+		ItemID:  out.item.ID,
+		Type:    domain.EventALACRepaired,
+		Phase:   out.codec,
+		Message: "requesting remote lossless ALAC repair",
+		Payload: payload,
+	})
+}
+
+// recordALACRemoteOutcome emits an EventALACRepaired activity log entry when
+// download-time remote ALAC repair fails or returns no verified match, before
+// local escape-repair fallback records the remaining damage.
+func (d *Downloader) recordALACRemoteOutcome(ctx context.Context, out trackOutput, dmg *domain.ALACDamage, outcome alacrepair.RepairOutcome, repairErr error, durMS int64) {
+	if out.reporter == nil {
+		return
+	}
+	stage := "no_match"
+	msg := "remote ALAC repair returned no verified match"
+	isNoMatch := repairErr == nil || errors.Is(repairErr, alacrepair.ErrMissingISRC) || errors.Is(repairErr, errALACRemoteNoMatch)
+	if !isNoMatch {
+		stage = "failed"
+		msg = repairErr.Error()
+	}
+	extra := map[string]any{
+		"remote_stage": stage,
+		"duration_ms":  durMS,
+	}
+	if dmg != nil && dmg.DamagedEscapeFrames > 0 {
+		extra["damaged_escape_frames"] = dmg.DamagedEscapeFrames
+	}
+	if outcome.Status != "" {
+		extra["status"] = outcome.Status
+	}
+	if outcome.Reason != "" {
+		extra["reason"] = outcome.Reason
+	}
+	if repairErr != nil {
+		extra["error"] = repairErr.Error()
+		if errors.Is(repairErr, alacrepair.ErrMissingISRC) && outcome.Status == "" {
+			extra["status"] = "missing_isrc"
+		}
+	}
+	if outcome.RequestID != "" {
+		extra["request_id"] = outcome.RequestID
+	}
+	if via := outcome.EndpointHost; via != "" {
+		extra["via"] = via
+	} else if via := alacrepair.EndpointHost(d.cfg.Download.ALACRepairRemoteURL); via != "" {
+		extra["via"] = via
+	}
+	if sr := out.item.SampleRate; sr > 0 {
+		extra["sample_rate"] = sr
+	} else if out.staged.sampleRate > 0 {
+		extra["sample_rate"] = out.staged.sampleRate
+	}
+	payload := domain.MarshalEventPayload(*out.item, extra)
+	_ = out.reporter.Event(ctx, domain.Event{
+		JobID:   out.job.ID,
+		ItemID:  out.item.ID,
+		Type:    domain.EventALACRepaired,
+		Phase:   out.codec,
+		Message: msg,
 		Payload: payload,
 	})
 }

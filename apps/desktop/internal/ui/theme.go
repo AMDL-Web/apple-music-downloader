@@ -110,6 +110,7 @@ type Ink struct {
 	Popover         style.Color
 	DetailGround    style.Color
 	ToastOK         style.Color
+	ToastWarn       style.Color
 	ToastBad        style.Color
 	ToastAccent     style.Color
 	CoverBorder     style.Color
@@ -162,6 +163,7 @@ const (
 	custPopover
 	custDetailGround
 	custToastOK
+	custToastWarn
 	custToastBad
 	custToastAccent
 	custCoverBorder
@@ -204,6 +206,7 @@ func makeAdaptiveInk() Ink {
 		Popover:         cs(custPopover),
 		DetailGround:    cs(custDetailGround),
 		ToastOK:         cs(custToastOK),
+		ToastWarn:       cs(custToastWarn),
 		ToastBad:        cs(custToastBad),
 		ToastAccent:     cs(custToastAccent),
 		CoverBorder:     cs(custCoverBorder),
@@ -372,6 +375,7 @@ func themeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	t.Custom[custPopover] = opaque(k.Raise2)
 	t.Custom[custDetailGround] = detailGround
 	t.Custom[custToastOK] = k.OK.Mix(k.PillInk, 0.2)
+	t.Custom[custToastWarn] = k.Warn.Mix(k.PillInk, 0.2)
 	t.Custom[custToastBad] = k.Bad.Mix(k.PillInk, 0.2)
 	t.Custom[custToastAccent] = k.Accent.Mix(k.PillInk, 0.2)
 	if k.Dark {
