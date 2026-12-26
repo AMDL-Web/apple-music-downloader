@@ -542,10 +542,15 @@ test('desktop UI 4-way test shards are pairwise disjoint, catch-all complete, an
   };
 
   const expectedOwner = new Map([
-    // Shard 1: ^TestGPUDiffSettings
+    // Shard 1: ^Test(GPUDiffSettings|Settings(Narrow|Wheel|Scroll)|Rule|RemoteWrapper)
     ['TestGPUDiffSettings', 'ui-1'],
     ['TestGPUDiffSettingsLayout', 'ui-1'],
     ['TestGPUDiffSettingsThemeAndLocale', 'ui-1'],
+    ['TestSettingsNarrowAndTabletRowLayout', 'ui-1'],
+    ['TestSettingsWheelTailAndNavTraversal', 'ui-1'],
+    ['TestSettingsScrollBurstDuringOpen', 'ui-1'],
+    ['TestRulePromptFollowsAppLanguage', 'ui-1'],
+    ['TestRemoteWrapperDrawerRevealAndLocales', 'ui-1'],
     // Shard 2: ^TestGPUDiff[^S]
     ['TestGPUDiffInventory', 'ui-2'],
     ['TestGPUDiffDesktopScenes', 'ui-2'],
@@ -557,7 +562,9 @@ test('desktop UI 4-way test shards are pairwise disjoint, catch-all complete, an
     ['TestDownload', 'ui-3'],
     ['TestHome', 'ui-3'],
     ['TestNew', 'ui-3'],
-    // Shard 4: catch-all -skip union of Shards 1-3
+    // Shard 4: catch-all -skip union of Shards 1-3 (keeps GPU-backed TransitionGate & SettingsNav in GPU shard 4)
+    ['TestTransitionGateAlbumOpenMidFlightMatrix', 'ui-4'],
+    ['TestSettingsNavEdgeFadeAndTailCue', 'ui-4'],
     ['TestGPUDiff', 'ui-4'],
     ['TestGPUDiffS', 'ui-4'],
     ['TestGPUDiffSomething', 'ui-4'],

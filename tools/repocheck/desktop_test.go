@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,87 @@ import (
 	"strings"
 	"testing"
 )
+
+type desktopUIGoFile struct {
+	rel  string // slash-separated path relative to apps/desktop/internal/ui
+	path string // filesystem path to parse
+}
+
+// walkDesktopUIGoFiles recursively collects non-test Go source files under
+// apps/desktop/internal/ui (including extracted subpackages), skipping non-Go
+// asset and fixture directories (fonts/, testdata/).
+func walkDesktopUIGoFiles(t *testing.T, uiDir string) []desktopUIGoFile {
+	t.Helper()
+	var files []desktopUIGoFile
+	err := filepath.WalkDir(uiDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != uiDir {
+				switch d.Name() {
+				case "fonts", "testdata":
+					return fs.SkipDir
+				}
+			}
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(uiDir, path)
+		if err != nil {
+			return err
+		}
+		files = append(files, desktopUIGoFile{
+			rel:  filepath.ToSlash(rel),
+			path: path,
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", uiDir, err)
+	}
+	return files
+}
+
+func matchesOnlyFile(only map[string]bool, rel string) bool {
+	if len(only) == 0 {
+		return true
+	}
+	return only[rel] || only[filepath.Base(rel)]
+}
+
+func TestWalkDesktopUIGoFilesRecursesAndSkipsAssets(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, rel := range []string{
+		"model.go",
+		"model_test.go",
+		"spatial/canvas.go",
+		"spatial/canvas_test.go",
+		"fonts/ignored.go",
+		"testdata/fixture.go",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("package x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := walkDesktopUIGoFiles(t, root)
+	var rels []string
+	for _, f := range got {
+		rels = append(rels, f.rel)
+	}
+	want := []string{"model.go", "spatial/canvas.go"}
+	if strings.Join(rels, ",") != strings.Join(want, ",") {
+		t.Fatalf("walkDesktopUIGoFiles = %v, want %v", rels, want)
+	}
+}
 
 // Structural AST gate for apps/desktop transition coverage: ensures every
 // navigation flight source prefix used in apps/desktop/internal/ui is listed
@@ -27,19 +109,13 @@ var flightPrefixPattern = regexp.MustCompile(`^[a-z]+:$`)
 func TestDesktopOpeningFromSourcesCoveredByTransitionGate(t *testing.T) {
 	t.Parallel()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
-	entries, err := os.ReadDir(uiDir)
-	if err != nil {
-		t.Fatalf("read %s: %v", uiDir, err)
-	}
+	files := walkDesktopUIGoFiles(t, uiDir)
 
 	found := map[string]string{}
 	fset := token.NewFileSet()
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		path := filepath.Join(uiDir, name)
+	for _, file := range files {
+		name := file.rel
+		path := file.path
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
@@ -155,18 +231,12 @@ func collectFlightPrefixes(node ast.Node, file string, out map[string]string) {
 func TestDesktopDialogsAndBlurBandingGate(t *testing.T) {
 	t.Parallel()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
-	entries, err := os.ReadDir(uiDir)
-	if err != nil {
-		t.Fatalf("read %s: %v", uiDir, err)
-	}
+	files := walkDesktopUIGoFiles(t, uiDir)
 
 	fset := token.NewFileSet()
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		path := filepath.Join(uiDir, name)
+	for _, file := range files {
+		name := file.rel
+		path := file.path
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
@@ -398,27 +468,21 @@ func TestDesktopUIPrimitiveSurfaceGate(t *testing.T) {
 	t.Parallel()
 	only := repocheckOnlyFiles()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
-	entries, err := os.ReadDir(uiDir)
-	if err != nil {
-		t.Fatalf("read %s: %v", uiDir, err)
-	}
+	files := walkDesktopUIGoFiles(t, uiDir)
 
 	fset := token.NewFileSet()
 	counts := map[string]int{}
 	linesByFile := map[string][]int{}
 
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
+	for _, file := range files {
+		name := file.rel
 		if desktopPrimitiveFiles[name] {
 			continue
 		}
-		if len(only) > 0 && !only[name] {
+		if !matchesOnlyFile(only, name) {
 			continue
 		}
-		path := filepath.Join(uiDir, name)
+		path := file.path
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
@@ -465,10 +529,7 @@ func TestDesktopUIRadiusTokenGate(t *testing.T) {
 	t.Parallel()
 	only := repocheckOnlyFiles()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
-	entries, err := os.ReadDir(uiDir)
-	if err != nil {
-		t.Fatalf("read %s: %v", uiDir, err)
-	}
+	files := walkDesktopUIGoFiles(t, uiDir)
 
 	skip := map[string]bool{
 		"theme.go":             true,
@@ -480,18 +541,15 @@ func TestDesktopUIRadiusTokenGate(t *testing.T) {
 	counts := map[string]int{}
 	hitsByFile := map[string][]string{}
 
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
+	for _, file := range files {
+		name := file.rel
 		if skip[name] {
 			continue
 		}
-		if len(only) > 0 && !only[name] {
+		if !matchesOnlyFile(only, name) {
 			continue
 		}
-		path := filepath.Join(uiDir, name)
+		path := file.path
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
@@ -887,21 +945,15 @@ func TestDesktopWrappedRowAlignContentGate(t *testing.T) {
 	t.Parallel()
 	only := repocheckOnlyFiles()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
-	entries, err := os.ReadDir(uiDir)
-	if err != nil {
-		t.Fatalf("read %s: %v", uiDir, err)
-	}
+	files := walkDesktopUIGoFiles(t, uiDir)
 
 	fset := token.NewFileSet()
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+	for _, file := range files {
+		name := file.rel
+		if !matchesOnlyFile(only, name) {
 			continue
 		}
-		if len(only) > 0 && !only[name] {
-			continue
-		}
-		path := filepath.Join(uiDir, name)
+		path := file.path
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
@@ -990,27 +1042,21 @@ func TestDesktopScrollViewPrimitiveGate(t *testing.T) {
 	t.Parallel()
 	only := repocheckOnlyFiles()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
-	entries, err := os.ReadDir(uiDir)
-	if err != nil {
-		t.Fatalf("read %s: %v", uiDir, err)
-	}
+	files := walkDesktopUIGoFiles(t, uiDir)
 
 	fset := token.NewFileSet()
 	counts := map[string]int{}
 	linesByFile := map[string][]int{}
 
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
+	for _, file := range files {
+		name := file.rel
 		if name == "scroll.go" {
 			continue
 		}
-		if len(only) > 0 && !only[name] {
+		if !matchesOnlyFile(only, name) {
 			continue
 		}
-		path := filepath.Join(uiDir, name)
+		path := file.path
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
@@ -1254,24 +1300,18 @@ func TestDesktopTransitionRemountGuard(t *testing.T) {
 	t.Parallel()
 	only := repocheckOnlyFiles()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
-	entries, err := os.ReadDir(uiDir)
-	if err != nil {
-		t.Fatalf("read %s: %v", uiDir, err)
-	}
+	files := walkDesktopUIGoFiles(t, uiDir)
 
 	fset := token.NewFileSet()
 	counts := map[string]int{}
 	linesByFile := map[string][]int{}
 
-	for _, ent := range entries {
-		name := ent.Name()
-		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+	for _, file := range files {
+		name := file.rel
+		if !matchesOnlyFile(only, name) {
 			continue
 		}
-		if len(only) > 0 && !only[name] {
-			continue
-		}
-		path := filepath.Join(uiDir, name)
+		path := file.path
 		f, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)

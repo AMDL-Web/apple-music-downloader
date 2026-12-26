@@ -8,30 +8,36 @@
 //   go test -list '^Test' amdl/internal/api | grep '^Test' | node .github/scripts/race-packages.mjs --tests 1/2
 import { fileURLToPath } from 'node:url';
 
-// Rounded ubuntu-latest package medians from #550, #553–555 and #557.
-// apps/desktop uses the new race-aware CLI build (7–8s locally with four
-// Go workers), not the old ~105s plain rebuild. Unlisted packages weigh 1.
+// Rounded ubuntu-latest `-race` package medians from CI #766/#767.
+// Unlisted packages weigh 1.
 export const PACKAGE_WEIGHTS = {
+  'amdl/apps/desktop/internal/app': 150,
+  'amdl/internal/db': 130,
   'amdl/internal/api': 120,
-  'amdl/apps/desktop/internal/store': 70,
-  'amdl/internal/db': 62,
-  'amdl/internal/jobs': 47,
-  'amdl/apps/desktop/internal/app': 41,
-  'amdl/internal/server': 34,
-  'amdl/apps/amdl': 28,
-  'amdl/internal/media': 24,
-  'amdl/internal/local': 22,
-  'amdl/internal/media/integration': 19,
-  'amdl/apps/desktop/internal/widgets': 17,
+  'amdl/internal/jobs': 84,
+  'amdl/internal/server': 71,
+  'amdl/apps/desktop/internal/store': 60,
+  'amdl/internal/cloudupload': 40,
+  'amdl/internal/media': 38,
+  'amdl/apps/amdl': 34,
+  'amdl/internal/media/integration': 27,
+  'amdl/internal/local': 27,
+  'amdl/internal/upgrade': 21,
   'amdl/tools/upgradecheck': 15,
-  'amdl/apps/desktop/web/build': 14,
-  'amdl/internal/applelibrary': 11,
-  'amdl/apps/desktop': 10,
-  'amdl/internal/ext4': 8,
+  'amdl/internal/ext4': 14,
+  'amdl/apps/desktop': 12,
+  'amdl/internal/applelibrary': 8,
+  'amdl/apps/desktop/web/build': 8,
+  'amdl/internal/capability': 7,
+  'amdl/internal/demo': 5,
   'amdl/apps/console': 5,
-  'amdl/internal/upgrade': 5,
   'amdl/internal/accounts': 4,
-  'amdl/internal/demo': 3,
+  'amdl/internal/config': 4,
+  'amdl/internal/outputrule': 4,
+  'amdl/internal/drm': 4,
+  'amdl/internal/wrapper': 4,
+  'amdl/apps/amdl/internal/mcpserver': 3,
+  'amdl/apps/desktop/internal/listening': 3,
   'amdl/apps/amdl/internal/cli': 3,
 };
 

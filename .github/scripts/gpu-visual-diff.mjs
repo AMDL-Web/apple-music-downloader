@@ -528,11 +528,11 @@ function auditInteractiveHandlers(repoDir, cov) {
   if (!existsSync(uiDir)) return null;
   let files = [];
   try {
-    files = execFileSync('git', ['ls-files', 'apps/desktop/internal/ui/*.go'], {
+    files = execFileSync('git', ['ls-files', `${PROBE_UI_REL_DIR}/`], {
       cwd: repoDir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-    }).split('\n').map((s) => s.trim()).filter((f) => f && !f.endsWith('_test.go'));
+    }).split('\n').map((s) => s.trim()).filter((f) => f && f.endsWith('.go') && !f.endsWith('_test.go'));
   } catch {
     return null;
   }
@@ -1011,7 +1011,14 @@ export async function compileProbeBinary(dir, binPath, { probeSourceRoot = dir, 
       overlayTmpDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-probe-overlay-'));
       flags = buildProbeOverlay(dir, probeSourceRoot, flags, path.join(overlayTmpDir, 'overlay.json'));
     }
-    const args = ['test', ...flags, '-c', '-o', path.resolve(binPath), ...(withCover && !flags.includes('-cover') ? ['-cover'] : []), `./${PROBE_UI_REL_DIR}`];
+    const hasCoverPkg = flags.some((f) => f === '-coverpkg' || f.startsWith('-coverpkg='));
+    const coverArgs = withCover
+      ? [
+        ...(!flags.includes('-cover') ? ['-cover'] : []),
+        ...(!hasCoverPkg ? [`-coverpkg=./${PROBE_UI_REL_DIR}/...`] : []),
+      ]
+      : [];
+    const args = ['test', ...flags, '-c', '-o', path.resolve(binPath), ...coverArgs, `./${PROBE_UI_REL_DIR}`];
     const res = await runCommandAsync(goBin(), args, { cwd: dir });
     if (res.spawnError || res.signal || res.code !== 0) {
       throw Object.assign(

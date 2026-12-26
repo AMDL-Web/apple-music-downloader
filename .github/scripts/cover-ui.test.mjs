@@ -39,6 +39,7 @@ func probe(t *testing.T) {
     }
 }
 func TestGPUDiffSettings(t *testing.T) { diffSettings(); probe(t) }
+func TestSettingsNarrow(t *testing.T) { diffSettings(); probe(t) }
 func TestGPUDiffInventory(t *testing.T) { diffInventory(); probe(t) }
 func TestGPUVisual(t *testing.T) { visual(); probe(t) }
 func TestAlbum(t *testing.T) { album(); probe(t) }
@@ -63,12 +64,13 @@ func TestQueue(t *testing.T) { queue(); probe(t) }
   }
 
   const shardReps = ['TestGPUDiffSettings', 'TestGPUDiffInventory', 'TestAlbum', 'TestQueue'];
-  const allNames = ['TestGPUDiffSettings', 'TestGPUDiffInventory', 'TestGPUVisual', 'TestAlbum', 'TestGPUDiff', 'TestQueue'];
+  const allNames = ['TestGPUDiffSettings', 'TestSettingsNarrow', 'TestGPUDiffInventory', 'TestGPUVisual', 'TestAlbum', 'TestGPUDiff', 'TestQueue'];
 
   const clean = run('');
   assert.deepEqual([...clean.pidByTest.keys()].sort(), [...allNames].sort());
   assert.equal(new Set(clean.pidByTest.values()).size, 4, 'expected 4 distinct shard PIDs');
   // Verify intra-shard grouping and inter-shard isolation.
+  assert.equal(clean.pidByTest.get('TestSettingsNarrow'), clean.pidByTest.get('TestGPUDiffSettings'));
   assert.equal(clean.pidByTest.get('TestGPUVisual'), clean.pidByTest.get('TestAlbum'));
   assert.equal(clean.pidByTest.get('TestGPUDiff'), clean.pidByTest.get('TestQueue'));
   assert.equal(new Set(shardReps.map((n) => clean.pidByTest.get(n))).size, 4);

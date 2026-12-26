@@ -21,14 +21,15 @@ done
 # MyGo serializes frames per process. Keep the exact same 4-way RE2-safe
 # disjoint partition as `.github/scripts/test-ui-split.sh` and
 # `.github/scripts/verify-changed.mjs`:
-#   - Shards 1-2 are pure CPU (GPUDiffSettings* vs other GPUDiff*).
+#   - Shards 1-2 are pure CPU (GPUDiffSettings + pure-CPU
+#     Settings{Narrow,Wheel,Scroll}/Rule/RemoteWrapper vs other GPUDiff*).
 #   - Shards 3-4 split the remaining GPU + CPU tests (only 2 GPU shards).
 #   - Shard 4 skips the exact union of Shards 1-3 so every top-level test,
 #     subtest, Example*, and Fuzz* seed runs exactly once.
-shard1='^TestGPUDiffSettings'
+shard1='^Test(GPUDiffSettings|Settings(Narrow|Wheel|Scroll)|Rule|RemoteWrapper)'
 shard2='^TestGPUDiff[^S]'
 shard3='^Test(GPUVisual|[A-FH-N])'
-shard4_skip='^Test(GPUDiffSettings|GPUDiff[^S]|GPUVisual|[A-FH-N])'
+shard4_skip='^Test(GPUDiffSettings|Settings(Narrow|Wheel|Scroll)|Rule|RemoteWrapper|GPUDiff[^S]|GPUVisual|[A-FH-N])'
 
 # Go names temporary metadata with the binary hash and a timestamp.
 # Concurrent copies of this binary can pick the same name. Give each its
