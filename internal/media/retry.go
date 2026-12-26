@@ -3,7 +3,13 @@ package media
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"amdl/internal/wrapper"
@@ -37,8 +43,50 @@ func isAccountFatalError(err error) bool {
 		ampapi.IsUserTokenRejected(err)
 }
 
+// isLocalStorageFatalError reports deterministic local filesystem failures
+// (read-only mount, permission denied, non-directory ancestor, full disk, or
+// overlong path) where neither retries nor codec fallback can recover.
+func isLocalStorageFatalError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, ErrInsufficientDiskSpace) ||
+		isPlatformStorageFatalError(err)
+}
+
+// checkOutputDir performs a lightweight pre-flight check on dir (or its
+// nearest existing ancestor) before streaming media, ensuring the destination
+// is not blocked by a regular file or an unwritable directory.
+func checkOutputDir(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	cur := filepath.Clean(dir)
+	for {
+		info, err := os.Stat(cur)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("output directory %s: %w", cur, &fs.PathError{Op: "mkdir", Path: cur, Err: syscall.ENOTDIR})
+			}
+			if werr := checkDirWritable(cur); werr != nil {
+				return fmt.Errorf("output directory %s: %w", cur, werr)
+			}
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("output directory %s: %w", dir, err)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return nil
+		}
+		cur = parent
+	}
+}
+
 func isNonRetryableError(err error) bool {
-	if isAccountFatalError(err) || errors.Is(err, amcore.ErrRegionalUnavailable) {
+	if isAccountFatalError(err) || isLocalStorageFatalError(err) || errors.Is(err, amcore.ErrRegionalUnavailable) {
 		return true
 	}
 	var marker nonRetryable

@@ -3,7 +3,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"syscall"
 
@@ -11,8 +10,8 @@ import (
 )
 
 func inspectDisk(path string) (diskDetails, error) {
-	if path == "" {
-		return diskDetails{}, errors.New("no directory configured")
+	if err := checkInspectableDir(path); err != nil {
+		return diskDetails{}, err
 	}
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {

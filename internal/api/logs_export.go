@@ -441,7 +441,7 @@ func (s *Server) buildDiagnosticSummary(ctx context.Context, sys systemInfo, ent
 		if st.Error != "" {
 			fmt.Fprintf(&b, "  - %s: %s (ERROR: %s)\n", st.Name, logging.AnonymizePath(st.Path, homeDir), logging.SanitizeExportText(st.Error, homeDir))
 		} else {
-			fmt.Fprintf(&b, "  - %s: %s (free=%d total=%d)\n", st.Name, logging.AnonymizePath(st.Path, homeDir), st.FreeBytes, st.TotalBytes)
+			fmt.Fprintf(&b, "  - %s: %s (free=%s total=%s)\n", st.Name, logging.AnonymizePath(st.Path, homeDir), formatOptionalUint64(st.FreeBytes), formatOptionalUint64(st.TotalBytes))
 		}
 	}
 	if s.accounts != nil {
@@ -475,6 +475,13 @@ func (s *Server) buildDiagnosticSummary(ctx context.Context, sys systemInfo, ent
 		fmt.Fprintf(&b, "  %s\n", logging.FormatTextLine(recentErrs[i]))
 	}
 	return b.String()
+}
+
+func formatOptionalUint64(v *uint64) string {
+	if v == nil {
+		return "unknown"
+	}
+	return strconv.FormatUint(*v, 10)
 }
 
 // marshalSanitizedJSON marshals v to indented JSON and applies home-directory

@@ -4,7 +4,6 @@ package api
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -18,8 +17,8 @@ import (
 const ioctlVolumeGetVolumeDiskExtents = 0x00560000
 
 func inspectDisk(path string) (diskDetails, error) {
-	if path == "" {
-		return diskDetails{}, errors.New("no directory configured")
+	if err := checkInspectableDir(path); err != nil {
+		return diskDetails{}, err
 	}
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs

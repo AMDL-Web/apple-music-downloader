@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -412,6 +413,22 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			return config.Config{}, err
 		}
+		if merged.Download.DownloadsDir != current.Download.DownloadsDir {
+			if err := validateConfiguredDir("download.downloads_dir", merged.Download.DownloadsDir, s.dirWritableFn); err != nil {
+				reject = func(w http.ResponseWriter) {
+					writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+				}
+				return config.Config{}, err
+			}
+		}
+		if merged.Download.TempDir != current.Download.TempDir {
+			if err := validateConfiguredDir("download.temp_dir", merged.Download.TempDir, s.dirWritableFn); err != nil {
+				reject = func(w http.ResponseWriter) {
+					writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+				}
+				return config.Config{}, err
+			}
+		}
 		changedKeys = config.ChangedKeys(current, merged, func(string) bool { return true })
 		return merged, nil
 	})
@@ -460,6 +477,38 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		s.invalidateConfigDomains(changedKeys, updated.Wrapper != prevWrapper)
 	}
 	s.writeConfigResponse(w, updated, nil)
+}
+
+func validateConfiguredDir(key, raw string, writableFn func(string) bool) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("%s cannot be empty", key)
+	}
+	if writableFn == nil {
+		writableFn = dirWritable
+	}
+	abs := domain.AbsolutePath(trimmed)
+	cur := filepath.Clean(abs)
+	for {
+		info, err := os.Stat(cur)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("%s (%s) is not a directory", key, cur)
+			}
+			if !writableFn(cur) {
+				return fmt.Errorf("%s (%s) is not writable", key, cur)
+			}
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s (%s) is not accessible: %w", key, cur, err)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return fmt.Errorf("%s (%s) has no accessible parent directory", key, abs)
+		}
+		cur = parent
+	}
 }
 
 func ensureLeafDir(path string) {

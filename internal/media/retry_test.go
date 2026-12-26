@@ -4,7 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -328,4 +333,137 @@ func (p *finalAttemptKeyAndTransferProbe) prefetchKeys(ctx context.Context, _ st
 func (p *finalAttemptKeyAndTransferProbe) fetch(ctx context.Context, _ fetchRequest, _ transferProgress) (encryptedMedia, error) {
 	p.onFetch(ctx)
 	return encryptedMedia{}, errors.New("stop after probe")
+}
+
+type mkdirErrorBackend struct {
+	mediaBackend
+	fetchCalls   []string
+	decryptCalls int
+	mkdirErr     error
+}
+
+func (b *mkdirErrorBackend) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
+	b.fetchCalls = append(b.fetchCalls, req.codec)
+	return b.mediaBackend.fetch(ctx, req, progress)
+}
+
+func (b *mkdirErrorBackend) decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
+	b.decryptCalls++
+	return b.mediaBackend.decrypt(ctx, req, hooks)
+}
+
+func (b *mkdirErrorBackend) mkdirAll(string) error {
+	return b.mkdirErr
+}
+
+func TestLocalStorageFatalErrorStopsRetriesAndCodecFallback(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"os.ErrPermission", fmt.Errorf("create output directory: %w", &fs.PathError{Op: "mkdir", Path: "/ro/album", Err: os.ErrPermission})},
+		{"EACCES", fmt.Errorf("create output directory: %w", &fs.PathError{Op: "mkdir", Path: "/ro/album", Err: syscall.EACCES})},
+		{"ENOTDIR", fmt.Errorf("create output directory: %w", &fs.PathError{Op: "mkdir", Path: "/file/album", Err: syscall.ENOTDIR})},
+		{"ENOSPC", fmt.Errorf("write output: %w", &fs.PathError{Op: "write", Path: "/full/track.m4a", Err: syscall.ENOSPC})},
+		{"ENAMETOOLONG", fmt.Errorf("create output directory: %w", &fs.PathError{Op: "mkdir", Path: "/long", Err: syscall.ENAMETOOLONG})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !isNonRetryableError(tc.err) {
+				t.Fatalf("isNonRetryableError(%v) = false, want true", tc.err)
+			}
+		})
+	}
+
+	t.Run("mkdir EACCES aborts on first codec without retries or codec fallback", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			cfg := simulateConfig(t)
+			cfg.Download.MaxAttempts = 3
+			cfg.Download.EmbedCover = false
+			d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+			rep := newStoreReporter()
+			run := newOutputRun(d, rep, false)
+			run.song = applemusic.Song{ID: "s-ro", Name: "Song", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1}
+			backend := &mkdirErrorBackend{
+				mediaBackend: run.media,
+				mkdirErr:     &fs.PathError{Op: "mkdir", Path: "/ro/Artist/Album", Err: syscall.EACCES},
+			}
+			run.media = backend
+
+			err := run.finish(t.Context(), run.runCodecs(t.Context(), []string{"aac", "he", "aac-classic"}, run.stageSetter(t.Context())))
+			if !errors.Is(err, syscall.EACCES) {
+				t.Fatalf("err = %v, want syscall.EACCES", err)
+			}
+			if !slices.Equal(backend.fetchCalls, []string{"aac"}) {
+				t.Fatalf("fetch calls = %v, want single [aac] without codec fallback", backend.fetchCalls)
+			}
+			if backend.decryptCalls != 1 {
+				t.Fatalf("decrypt calls = %d, want 1 (no decrypt retry storm)", backend.decryptCalls)
+			}
+			if run.item.Codec != "aac" {
+				t.Fatalf("item.Codec = %q, want aac (must not be overwritten by fallback codec)", run.item.Codec)
+			}
+			for _, ev := range rep.events {
+				if ev.Type == domain.EventCodecFallback {
+					t.Fatalf("unexpected EventCodecFallback emitted on local permission error: %+v", ev)
+				}
+			}
+		})
+	})
+
+	t.Run("preflight check rejects unwritable or non-dir output before streaming", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		blocker := filepath.Join(base, "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("file"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkOutputDir(filepath.Join(blocker, "Artist", "Album")); err == nil || !isLocalStorageFatalError(err) {
+			t.Fatalf("checkOutputDir(nested under regular file) = %v, want local storage fatal error", err)
+		}
+		// Verify pipeline stops before fetching any stream when outputDirChecker rejects.
+		cfg := simulateConfig(t)
+		cfg.Download.DownloadsDir = blocker
+		cfg.Download.MaxAttempts = 3
+		cfg.Download.EmbedCover = false
+		d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+		rep := newStoreReporter()
+		run := newOutputRun(d, rep, false)
+		run.song = applemusic.Song{ID: "s-pre", Name: "Song", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1}
+		backend := &preflightCheckBackend{mediaBackend: run.media}
+		run.media = backend
+		err := run.finish(t.Context(), run.runCodecs(t.Context(), []string{"aac", "he"}, run.stageSetter(t.Context())))
+		if err == nil || !isLocalStorageFatalError(err) {
+			t.Fatalf("preflight run err = %v, want local storage fatal error", err)
+		}
+		if len(backend.fetchCalls) != 0 {
+			t.Fatalf("preflight failed but fetch was still called: %v", backend.fetchCalls)
+		}
+		if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+			roDir := filepath.Join(base, "ro")
+			if err := os.MkdirAll(roDir, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+			if err := checkOutputDir(filepath.Join(roDir, "Artist", "Album")); err == nil || !isLocalStorageFatalError(err) {
+				t.Fatalf("checkOutputDir(nested under read-only dir) = %v, want local storage fatal error", err)
+			}
+		}
+	})
+}
+
+type preflightCheckBackend struct {
+	mediaBackend
+	fetchCalls []string
+}
+
+func (b *preflightCheckBackend) checkOutputDir(dir string) error {
+	return checkOutputDir(dir)
+}
+
+func (b *preflightCheckBackend) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
+	b.fetchCalls = append(b.fetchCalls, req.codec)
+	return b.mediaBackend.fetch(ctx, req, progress)
 }

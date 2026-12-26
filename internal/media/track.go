@@ -644,7 +644,7 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 		if failedCP != "" {
 			failedCheckpoints = append(failedCheckpoints, failedCP)
 		}
-		if ctx.Err() != nil || errors.Is(err, db.ErrPathTaken) || isAccountFatalError(err) {
+		if ctx.Err() != nil || errors.Is(err, db.ErrPathTaken) || isAccountFatalError(err) || isLocalStorageFatalError(err) {
 			return err
 		}
 		if errors.Is(err, amcore.ErrRegionalUnavailable) {

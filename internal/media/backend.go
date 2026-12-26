@@ -844,6 +844,12 @@ func (m realMedia) applyDeferredLocalConceal(ctx context.Context, staged stagedF
 
 func (m realMedia) mkdirAll(dir string) error { return os.MkdirAll(dir, 0o755) }
 
+type outputDirChecker interface {
+	checkOutputDir(dir string) error
+}
+
+func (m realMedia) checkOutputDir(dir string) error { return checkOutputDir(dir) }
+
 func (m realMedia) writeFile(path string, data []byte) error { return writeFileAtomic(path, data) }
 
 func (m realMedia) downloadMotionCover(ctx context.Context, masterURL, path, quality string) error {

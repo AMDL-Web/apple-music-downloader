@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -240,5 +241,69 @@ func TestExportLogsRuntimePressureAndCompletedRoutes(t *testing.T) {
 	if p.CacheHits == nil || p.CacheHits.Key.Disk != 2 || p.CacheHits.Key.Memory != 7 || p.CacheHits.M3U8.Disk != 1 ||
 		p.TargetRegion != "JP" || p.PeerCounts["US"] != 3 || p.CrossRegionRefusals == nil || *p.CrossRegionRefusals != 1 {
 		t.Fatalf("missing route and key cache summary: %+v", p)
+	}
+}
+
+func TestDiagnosticSummaryDereferencesStorageBytes(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	srv := newServer(t, Deps{Config: config.NewStore(cfg)})
+
+	freeBytes := uint64(205944946688)
+	totalBytes := uint64(998501646336)
+	srv.inspectDir = func(name, path string) directoryInspection {
+		if name == "downloads_dir" {
+			f, tot := freeBytes, totalBytes
+			return directoryInspection{info: storageInfo{Name: name, Path: path, FreeBytes: &f, TotalBytes: &tot}}
+		}
+		// Nil pointers must render cleanly without crashing or leaking addresses.
+		return directoryInspection{info: storageInfo{Name: name, Path: path}}
+	}
+
+	raw, err := srv.buildDiagnosticZip(t.Context(), nil, "")
+	if err != nil {
+		t.Fatalf("buildDiagnosticZip: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readText := func(name string) string {
+		t.Helper()
+		f, err := zr.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		b, err := io.ReadAll(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	summary := readText("summary.txt")
+	wantPair := "free=" + strconv.FormatUint(freeBytes, 10) + " total=" + strconv.FormatUint(totalBytes, 10)
+	if !strings.Contains(summary, wantPair) {
+		t.Fatalf("summary.txt missing dereferenced byte counts %q:\n%s", wantPair, summary)
+	}
+	if !strings.Contains(summary, "free=unknown total=unknown") {
+		t.Fatalf("summary.txt missing unknown fallback for nil byte pointers:\n%s", summary)
+	}
+
+	var sysDoc struct {
+		Storage []struct {
+			Name       string  `json:"name"`
+			FreeBytes  *uint64 `json:"free_bytes"`
+			TotalBytes *uint64 `json:"total_bytes"`
+		} `json:"storage"`
+	}
+	if err := json.Unmarshal([]byte(readText("system.json")), &sysDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(sysDoc.Storage) == 0 || sysDoc.Storage[0].FreeBytes == nil || *sysDoc.Storage[0].FreeBytes != freeBytes || *sysDoc.Storage[0].TotalBytes != totalBytes {
+		t.Fatalf("system.json storage mismatch: %+v", sysDoc.Storage)
 	}
 }

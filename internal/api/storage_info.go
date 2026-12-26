@@ -1,8 +1,11 @@
 package api
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"amdl/internal/domain"
 )
@@ -69,6 +72,26 @@ type storageRelation struct {
 type directoryInspection struct {
 	info storageInfo
 	fsid string
+}
+
+// checkInspectableDir ensures path exists, is a directory (not a regular file),
+// and is writable by the current process before statfs/GetDiskFreeSpaceEx is
+// reported as healthy storage capacity.
+func checkInspectableDir(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("no directory configured")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", path)
+	}
+	if !dirWritable(path) {
+		return fmt.Errorf("%s is not writable", path)
+	}
+	return nil
 }
 
 // FreeDiskSpace returns the available free bytes on the volume holding dir.

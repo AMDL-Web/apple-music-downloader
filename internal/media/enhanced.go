@@ -478,7 +478,13 @@ func (p *keyPrefetch) end() {
 // verifies, tags and commits the result (finalizeTrackOutput). The encrypted
 // input is the fetch phase's checkpoint in temp_dir.
 func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, awaitEnrich enrichAwait, outPath string, selected selectedDownloadMedia, keys *keyPrefetch, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
-	backend := d.backend()
+	return d.downloadEnhancedCodecWithBackend(ctx, d.backend(), job, item, song, codec, awaitEnrich, outPath, selected, keys, reporter, set, timings)
+}
+
+func (d *Downloader) downloadEnhancedCodecWithBackend(ctx context.Context, backend mediaBackend, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, awaitEnrich enrichAwait, outPath string, selected selectedDownloadMedia, keys *keyPrefetch, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
+	if backend == nil {
+		backend = d.backend()
+	}
 	if live := selected.takeLiveDecrypt(); live != nil {
 		if !live.awaitStart(ctx) {
 			if err := ctx.Err(); err != nil {
