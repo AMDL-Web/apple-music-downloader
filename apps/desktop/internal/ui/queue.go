@@ -2200,6 +2200,45 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 					})
 				})
 			})
+			ui.Show(func() bool {
+				_ = a.sig.revJobStatus.Get()
+				return curJob().Status == domain.JobRunning && len(s.RunningJobs()) > 1
+			}, func() {
+				isHero := ui.NewMemo(func() bool {
+					_ = a.sig.revJobStatus.Get()
+					now := s.Now()
+					return now != nil && now.ID == jobID
+				})
+				focusLbl := func() string {
+					if isHero.Get() {
+						return locales.QueueFocusHeroActive()
+					}
+					return locales.QueueFocusHero()
+				}
+				b := ui.ButtonBase().Key("focus-hero-"+jobID).Label(focusLbl).Tooltip(focusLbl).Style(
+					style.Width(28), style.Height(28), style.NoShrink(true),
+					style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Background(func() style.Color {
+						if isHero.Get() {
+							return adaptiveInk.AccentSoft
+						}
+						return style.Transparent
+					}),
+					style.Hover(style.Background(adaptiveInk.Track)),
+				).OnClick(func() {
+					s.FocusNow(jobID)
+					a.Sync()
+				})
+				b.Children(func() {
+					ui.Icon(icEye).Style(style.FontSize(14), style.TextColor(func() style.Color {
+						if isHero.Get() {
+							return adaptiveInk.Accent
+						}
+						return adaptiveInk.Muted
+					}))
+				})
+			})
 			// PopoverMenu would open only for the secondary button.
 			moreIconButton("more", menu).Label(a.moreActionsLabel())
 		})

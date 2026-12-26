@@ -4347,7 +4347,7 @@ paths:
         - $ref: '#/components/parameters/RecordID'
       responses:
         '200':
-          description: The record; the scheduler queues its run when it needs one.
+          description: The record; when it still needs work, its newly queued run is placed at the front of the pending queue (highest priority).
           content:
             application/json:
               schema:
@@ -4832,12 +4832,13 @@ paths:
       summary: Retry a failed or cancelled download job
       description: |
         Starts a failed or cancelled job's download again as a new job, which
-        the answer names. For a record's run it resumes the record, re-arms the
+        the answer names, placing it at the front of the pending queue (highest
+        priority). For a record's run it resumes the record, re-arms the
         record's failed, given-up and missing slots and queues a run with
         trigger reset; done slots stay done. When no run is queued it answers 200, as POST
         /library/{kind}/{id}/download does. For a station it queues a new run
-        of the same link and overrides. The new job fires job_queued like any
-        other.
+        of the same link and overrides at the front of the queue. The new job
+        fires job_queued like any other.
       operationId: retryDownload
       parameters:
         - $ref: '#/components/parameters/JobID'

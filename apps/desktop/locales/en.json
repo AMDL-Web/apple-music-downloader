@@ -1050,6 +1050,10 @@
       }
     }
   },
+  "queueFocusHero": "Show in top card",
+  "queueFocusHeroActive": "Shown in top card",
+  "queueHeroPrev": "Previous active download",
+  "queueHeroNext": "Next active download",
   "queueOrderHintMac": "Drag it, or press Option-Up or Option-Down, to change when it runs.",
   "queueOrderHintOther": "Drag it, or press Alt+Up or Alt+Down, to change when it runs.",
   "queueOrderActive": "Active",

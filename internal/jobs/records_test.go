@@ -1493,3 +1493,163 @@ func TestLyricsResetAndPlanExcludeMusicVideos(t *testing.T) {
 		t.Fatalf("Reset(standalone mv, lyrics) queued %+v, want nil run", soloRes.Run)
 	}
 }
+
+func TestResumeAndRetryJumpToQueueHeadAndPersistAcrossRestart(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "queue-head.db")
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.Default())
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Seed 4 backlog queued album downloads.
+	backlogIDs := make([]string, 0, 4)
+	for i := 1; i <= 4; i++ {
+		res := m.SubmitBatch(ctx, []string{fmt.Sprintf("album|us|backlog-%d", i)}, nil)
+		if res.Accepted != 1 || res.Results[0].Job == nil {
+			t.Fatalf("seed backlog-%d: %+v", i, res)
+		}
+		backlogIDs = append(backlogIDs, res.Results[0].Job.ID)
+	}
+
+	// Seed a paused album record (has unfinished work) and a failed album run + failed station run.
+	pausedTrue := true
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "paused-alb", WantedAll: true, Source: domain.SourceManual, Paused: &pausedTrue, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "failed-alb", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	failedAlbJob := domain.Job{
+		ID: "job-failed-alb", Input: "album|us|failed-alb", Type: "album", Storefront: "us",
+		Status: domain.JobFailed, ResourceKind: domain.ResourceAlbum, ResourceID: "failed-alb",
+		CreatedAt: now.Add(-time.Minute), UpdatedAt: now,
+	}
+	if err := store.CreateJob(ctx, failedAlbJob); err != nil {
+		t.Fatal(err)
+	}
+	failedStation := domain.Job{
+		ID: "job-failed-st", Input: "station|us|ra.123", Type: "station", Storefront: "us",
+		CanonicalKey: "station:us:ra.123", Status: domain.JobFailed,
+		CreatedAt: now.Add(-time.Minute), UpdatedAt: now,
+	}
+	if err := store.CreateJob(ctx, failedStation); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Resume paused album -> jumps ahead of all backlog jobs.
+	if err := m.Resume(ctx, domain.ResourceAlbum, "paused-alb"); err != nil {
+		t.Fatalf("Resume(paused-alb): %v", err)
+	}
+	resumedRunID, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "paused-alb")
+	if err != nil || !found {
+		t.Fatalf("resumed ActiveRunID = (%q, %v, %v)", resumedRunID, found, err)
+	}
+	resumedJob, err := store.GetJob(ctx, resumedRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumedJob.Priority != domain.PriorityNow {
+		t.Fatalf("resumed priority = %d, want PriorityNow (%d)", resumedJob.Priority, domain.PriorityNow)
+	}
+
+	// 2. Retry failed album -> jumps ahead of backlog AND ahead of earlier resumed run.
+	retryAlb, err := m.RetryRun(ctx, failedAlbJob.ID)
+	if err != nil || retryAlb.Job == nil {
+		t.Fatalf("RetryRun(failed-alb) = (%+v, %v)", retryAlb, err)
+	}
+	if retryAlb.Job.Priority != domain.PriorityNow {
+		t.Fatalf("retried album priority = %d, want PriorityNow", retryAlb.Job.Priority)
+	}
+
+	// 3. Retry failed station (recordless) -> jumps to head too.
+	retrySt, err := m.RetryRun(ctx, failedStation.ID)
+	if err != nil || retrySt.Job == nil {
+		t.Fatalf("RetryRun(failed-station) = (%+v, %v)", retrySt, err)
+	}
+	if retrySt.Job.Priority != domain.PriorityNow {
+		t.Fatalf("retried station priority = %d, want PriorityNow", retrySt.Job.Priority)
+	}
+
+	wantOrder := append([]string{retrySt.Job.ID, retryAlb.Job.ID, resumedRunID}, backlogIDs...)
+	gotClaim, err := store.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(gotClaim, wantOrder) {
+		t.Fatalf("claim order before restart = %v, want %v", gotClaim, wantOrder)
+	}
+	listed, _, err := store.ListJobs(ctx, db.JobListFilter{
+		Statuses: []domain.JobStatus{domain.JobQueued}, Sort: db.JobListSortQueueOrder, Order: db.JobListOrderAsc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotListed := make([]string, len(listed))
+	for i, j := range listed {
+		gotListed[i] = j.ID
+	}
+	if !slices.Equal(gotListed, wantOrder) {
+		t.Fatalf("queue_order list before restart = %v, want %v", gotListed, wantOrder)
+	}
+
+	// 4. Close DB & reopen fresh Manager (simulating daemon restart) -> order persists.
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store2, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store2.Close() })
+	m2 := NewManager(store2, events.NewHub(), keyedProcessor{}, 1, slog.Default())
+	if _, err := m2.RecoverUnfinished(ctx); err != nil {
+		t.Fatalf("RecoverUnfinished: %v", err)
+	}
+	gotAfterRestart, err := store2.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(gotAfterRestart, wantOrder) {
+		t.Fatalf("claim order after restart = %v, want %v", gotAfterRestart, wantOrder)
+	}
+
+	// 5. Concurrent Resume + RetryRun + SubmitBatch under -race must stay consistent.
+	var wg sync.WaitGroup
+	for i := range 6 {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id := fmt.Sprintf("conc-%d", idx)
+			if idx%2 == 0 {
+				p := true
+				_, _ = store2.AddAlbum(ctx, db.AlbumAdd{ID: id, WantedAll: true, Source: domain.SourceManual, Paused: &p, Now: now})
+				_ = m2.Resume(ctx, domain.ResourceAlbum, id)
+			} else {
+				_ = m2.SubmitBatch(ctx, []string{"album|us|" + id}, nil)
+			}
+		}()
+	}
+	wg.Wait()
+	finalOrder, err := store2.QueuedJobIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every PriorityNow job must precede every PriorityManual backlog job.
+	seenManual := false
+	for _, id := range finalOrder {
+		j, gerr := store2.GetJob(ctx, id)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if j.Priority == domain.PriorityManual {
+			seenManual = true
+		} else if j.Priority == domain.PriorityNow && seenManual {
+			t.Fatalf("PriorityNow job %s appeared behind PriorityManual in %v", id, finalOrder)
+		}
+	}
+}

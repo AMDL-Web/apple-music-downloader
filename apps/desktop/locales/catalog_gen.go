@@ -3949,6 +3949,54 @@ func (msgs Messages) QueueHeroAvgRate(rate string) string {
 	return Catalog.Format(msgs.locale, "queueHeroAvgRate", map[string]any{"rate": rate})
 }
 
+// QueueFocusHero says "Show in top card"
+// in the language the app shows.
+func QueueFocusHero() string {
+	return Catalog.Say("queueFocusHero", nil)
+}
+
+// QueueFocusHero says "Show in top card"
+// in the language of msgs.
+func (msgs Messages) QueueFocusHero() string {
+	return Catalog.Format(msgs.locale, "queueFocusHero", nil)
+}
+
+// QueueFocusHeroActive says "Shown in top card"
+// in the language the app shows.
+func QueueFocusHeroActive() string {
+	return Catalog.Say("queueFocusHeroActive", nil)
+}
+
+// QueueFocusHeroActive says "Shown in top card"
+// in the language of msgs.
+func (msgs Messages) QueueFocusHeroActive() string {
+	return Catalog.Format(msgs.locale, "queueFocusHeroActive", nil)
+}
+
+// QueueHeroPrev says "Previous active download"
+// in the language the app shows.
+func QueueHeroPrev() string {
+	return Catalog.Say("queueHeroPrev", nil)
+}
+
+// QueueHeroPrev says "Previous active download"
+// in the language of msgs.
+func (msgs Messages) QueueHeroPrev() string {
+	return Catalog.Format(msgs.locale, "queueHeroPrev", nil)
+}
+
+// QueueHeroNext says "Next active download"
+// in the language the app shows.
+func QueueHeroNext() string {
+	return Catalog.Say("queueHeroNext", nil)
+}
+
+// QueueHeroNext says "Next active download"
+// in the language of msgs.
+func (msgs Messages) QueueHeroNext() string {
+	return Catalog.Format(msgs.locale, "queueHeroNext", nil)
+}
+
 // QueueOrderHintMac says "Drag it, or press Option-Up or Option-Down, to change when it runs."
 // in the language the app shows.
 func QueueOrderHintMac() string {
@@ -21433,13 +21481,13 @@ func (msgs Messages) FieldALACRepairRemoteURLLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLLabel", nil)
 }
 
-// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
+// FieldALACRepairRemoteURLHelp says "HTTP/HTTPS endpoint for v2 challenge-response."
 // in the language the app shows.
 func FieldALACRepairRemoteURLHelp() string {
 	return Catalog.Say("fieldALACRepairRemoteURLHelp", nil)
 }
 
-// FieldALACRepairRemoteURLHelp says "HTTPS endpoint for the v2 challenge-response protocol."
+// FieldALACRepairRemoteURLHelp says "HTTP/HTTPS endpoint for v2 challenge-response."
 // in the language of msgs.
 func (msgs Messages) FieldALACRepairRemoteURLHelp() string {
 	return Catalog.Format(msgs.locale, "fieldALACRepairRemoteURLHelp", nil)

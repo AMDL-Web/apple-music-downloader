@@ -41,9 +41,10 @@ type Job struct {
 	// when there is not enough to go on.
 	Remaining time.Duration
 
-	rate           progress.Rate
-	seq            int
-	snapshotCursor int64
+	rate             progress.Rate
+	seq              int
+	firstProgressSeq uint64
+	snapshotCursor   int64
 	stateCursor    int64
 	itemsCursor    int64
 	// speed is the figure ShownSpeed shows, taken at speedAt.
@@ -724,6 +725,15 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		}
 	}
 	s.byID = keep
+	if s.pinnedNowID != "" {
+		if pinned := keep[s.pinnedNowID]; pinned == nil || pinned.Status != domain.JobRunning {
+			s.pinnedNowID = ""
+		}
+	}
+	s.runningValid = false
+	for _, j := range s.RunningJobs() {
+		s.noteJobLiveProgress(j)
+	}
 	s.batch.snapshot(keep, s.Count(TabActive))
 	s.notifyBatch.snapshot(keep, s.Count(TabActive), s.notified)
 	if promotedDetail != nil {
@@ -973,6 +983,9 @@ func (s *Store) upsertChecked(dj domain.Job, fromDetail bool) (*Job, bool) {
 		structural = true
 	}
 	j.recompute(s.now())
+	if s.noteJobLiveProgress(j) {
+		structural = true
+	}
 	s.markJobDirty(j.ID)
 	if structural {
 		s.markDirty(DirtyJobStatus)
@@ -1304,6 +1317,7 @@ func (s *Store) applyDetailFrom(id string, d client.DownloadDetail, startedSnapS
 	}
 	j.rebuildHot()
 	j.finishRecompute(s.now())
+	s.noteJobLiveProgress(j)
 	s.noteStatus(j, true)
 	s.markJobDirty(j.ID)
 	s.markDirty(DirtyJobStatus)
@@ -1431,6 +1445,7 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 			}
 			j.Job = *de.job
 			j.recompute(now)
+			s.noteJobLiveProgress(j)
 			prevPhase = j.Phase()
 			s.markJobDirty(id)
 			s.markDirty(DirtyJobStatus)
@@ -1445,13 +1460,18 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 			now = s.now()
 		}
 		j.finishRecomputeBatch(now)
+		nowSwitched := s.noteJobLiveProgress(j)
 		// Non-terminal track stage changes wake per-job/per-item watchers;
-		// only escalate to global DirtyJobStatus on terminal/meta changes or
-		// when the aggregate job phase pill actually changes.
-		if metaChanged || j.Phase() != prevPhase {
+		// only escalate to global DirtyJobStatus on terminal/meta changes,
+		// when the aggregate job phase pill changes, or when smart hero focus
+		// switches onto a newly progressing job.
+		if metaChanged || nowSwitched || j.Phase() != prevPhase {
 			s.markDirty(DirtyJobStatus)
 		}
-		if j.Status == domain.JobRunning {
+		if nowSwitched {
+			s.markDirty(DirtySummary)
+			s.bumpJobs()
+		} else if j.Status == domain.JobRunning {
 			s.bumpJobProgress()
 		} else {
 			s.bumpJobs()
@@ -1559,19 +1579,135 @@ func (s *Store) Filter(t Tab, query string) []*Job {
 	return out
 }
 
-// Now returns the job the "downloading now" card shows: the running job
-// that started last, or nil.
+func jobHasLiveProgress(j *Job) bool {
+	if j == nil || j.Status != domain.JobRunning {
+		return false
+	}
+	if j.Progress > 0 || j.Done() > 0 || j.Transferred() > 0 {
+		return true
+	}
+	down, dec := j.ActiveCounts()
+	if down > 0 || dec > 0 {
+		return true
+	}
+	if j.hotOK() {
+		sc := &j.hotAgg.statusCounts
+		return sc[hotStatusRemuxing]+sc[hotStatusTagging]+sc[hotStatusSaving] > 0
+	}
+	for i := range j.Items {
+		switch j.Items[i].Status {
+		case domain.ItemDownloading, domain.ItemDecrypting, domain.ItemRemuxing, domain.ItemTagging, domain.ItemSaving:
+			return true
+		}
+	}
+	return false
+}
+
+// noteJobLiveProgress stamps the first-seen sequence when a running job gains
+// real download/transfer progress. It returns true only when that transition
+// displaces a currently cached 0%-progress auto-selected Now() job.
+func (s *Store) noteJobLiveProgress(j *Job) bool {
+	if j == nil {
+		return false
+	}
+	if j.Status != domain.JobRunning {
+		j.firstProgressSeq = 0
+		return false
+	}
+	if j.firstProgressSeq == 0 && jobHasLiveProgress(j) {
+		s.nextProgressSeq++
+		j.firstProgressSeq = s.nextProgressSeq
+		if s.pinnedNowID == "" && s.nowValid && s.nowCache != nil && s.nowCache != j && !jobHasLiveProgress(s.nowCache) {
+			s.nowValid = false
+			s.summaryValid = false
+			return true
+		}
+	}
+	return false
+}
+
+// FocusNow pins jobID as the queue hero while it remains running. Passing ""
+// clears the manual pin and returns to smart auto-selection.
+func (s *Store) FocusNow(jobID string) {
+	if jobID != "" {
+		j := s.byID[jobID]
+		if j == nil || j.Status != domain.JobRunning {
+			return
+		}
+	}
+	if s.pinnedNowID == jobID {
+		return
+	}
+	s.pinnedNowID = jobID
+	s.nowValid = false
+	s.summaryValid = false
+	s.markDirty(DirtyJobStatus | DirtySummary)
+	s.bumpJobs()
+}
+
+// StepNow cycles the queue hero focus across RunningJobs() by delta (+1 / -1).
+func (s *Store) StepNow(delta int) {
+	running := s.RunningJobs()
+	if len(running) < 2 || delta == 0 {
+		return
+	}
+	cur := s.Now()
+	idx := 0
+	for i, j := range running {
+		if cur != nil && j.ID == cur.ID {
+			idx = i
+			break
+		}
+	}
+	next := (idx + delta) % len(running)
+	if next < 0 {
+		next += len(running)
+	}
+	s.FocusNow(running[next].ID)
+}
+
+// Now returns the running job focused in the queue hero: a valid manual focus
+// pin when set, otherwise the earliest running job with real download progress
+// (or active transfer work), falling back to the earliest-started running job
+// (matching backend claim order).
 func (s *Store) Now() *Job {
 	if s.nowValid && s.nowVer == s.jobsVer {
 		return s.nowCache
 	}
 	var now *Job
-	for _, j := range s.Jobs {
-		if j.Status != domain.JobRunning {
-			continue
-		}
-		if now == nil || startedAt(j).After(startedAt(now)) {
+	if s.pinnedNowID != "" {
+		if j := s.byID[s.pinnedNowID]; j != nil && j.Status == domain.JobRunning {
 			now = j
+		} else {
+			s.pinnedNowID = ""
+		}
+	}
+	if now == nil {
+		running := s.RunningJobs()
+		var bestProg *Job
+		for _, j := range running {
+			if !jobHasLiveProgress(j) {
+				continue
+			}
+			if bestProg == nil {
+				bestProg = j
+				continue
+			}
+			aSeq, bSeq := j.firstProgressSeq, bestProg.firstProgressSeq
+			if aSeq > 0 && bSeq > 0 {
+				if aSeq < bSeq {
+					bestProg = j
+				}
+			} else if aSeq > 0 && bSeq == 0 {
+				bestProg = j
+			} else if aSeq == 0 && bSeq == 0 && startedBefore(j, bestProg) {
+				bestProg = j
+			}
+		}
+		if bestProg != nil {
+			now = bestProg
+		} else if len(running) > 0 {
+			now = running[0]
 		}
 	}
 	s.nowVer, s.nowValid, s.nowCache = s.jobsVer, true, now

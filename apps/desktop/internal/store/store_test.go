@@ -122,17 +122,64 @@ func TestEventsOlderThanSnapshotOnlyLog(t *testing.T) {
 	}
 }
 
-func TestNowIsTheLatestStartedRunningJob(t *testing.T) {
+func TestNowPrefersEarliestProgressRunningJobAndManualFocus(t *testing.T) {
 	t.Parallel()
 	s, _ := newTestStore(t)
-	early, late := at(1), at(7)
+	early, mid, late := at(1), at(4), at(7)
+	// 1. When all running jobs are at 0%, pick the earliest-started job
+	// (matching backend FIFO claimSeq priority) rather than the newest 0% job.
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
-		{ID: "a", Status: domain.JobRunning, StartedAt: &early, CreatedAt: at(9)},
-		{ID: "b", Status: domain.JobRunning, StartedAt: &late, CreatedAt: at(0)},
-		{ID: "c", Status: domain.JobQueued, CreatedAt: at(10)},
+		{ID: "a", Status: domain.JobRunning, StartedAt: &early, CreatedAt: at(9), TotalItems: 10},
+		{ID: "b", Status: domain.JobRunning, StartedAt: &mid, CreatedAt: at(5), TotalItems: 10},
+		{ID: "c", Status: domain.JobRunning, StartedAt: &late, CreatedAt: at(0), TotalItems: 10},
+		{ID: "q", Status: domain.JobQueued, CreatedAt: at(10)},
 	}})
+	if n := s.Now(); n == nil || n.ID != "a" {
+		t.Fatalf("all 0%%: now = %v, want a (earliest started)", n)
+	}
+
+	// 2. If "a" stays at 0% while "b" gains real progress first, Now switches to "b".
+	progB := 0.25
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type: "download_upserted",
+		Job:  &domain.Job{ID: "b", Status: domain.JobRunning, StartedAt: &mid, CreatedAt: at(5), TotalItems: 10, CompletedItems: 2, Progress: &progB},
+	})
 	if n := s.Now(); n == nil || n.ID != "b" {
-		t.Fatalf("now = %v", n)
+		t.Fatalf("b gained progress first: now = %v, want b", n)
+	}
+
+	// 3. When "a" later gets progress too, Hero stays stably on "b" (no thrashing).
+	progA := 0.10
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type: "download_upserted",
+		Job:  &domain.Job{ID: "a", Status: domain.JobRunning, StartedAt: &early, CreatedAt: at(9), TotalItems: 10, CompletedItems: 1, Progress: &progA},
+	})
+	if n := s.Now(); n == nil || n.ID != "b" {
+		t.Fatalf("a gained progress second: now = %v, want stable b", n)
+	}
+
+	// 4. Manual FocusNow / StepNow overrides auto selection across running jobs.
+	s.FocusNow("c")
+	if n := s.Now(); n == nil || n.ID != "c" {
+		t.Fatalf("after FocusNow(c): now = %v, want c", n)
+	}
+	s.StepNow(1) // wraps c -> a
+	if n := s.Now(); n == nil || n.ID != "a" {
+		t.Fatalf("after StepNow(+1): now = %v, want a", n)
+	}
+	s.StepNow(-1) // wraps a -> c
+	if n := s.Now(); n == nil || n.ID != "c" {
+		t.Fatalf("after StepNow(-1): now = %v, want c", n)
+	}
+
+	// 5. Once pinned job "c" finishes, Now falls back cleanly to earliest progressing job ("b").
+	fin := at(20)
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type: "download_upserted",
+		Job:  &domain.Job{ID: "c", Status: domain.JobCompleted, StartedAt: &late, FinishedAt: &fin, CreatedAt: at(0), TotalItems: 10, CompletedItems: 10},
+	})
+	if n := s.Now(); n == nil || n.ID != "b" {
+		t.Fatalf("after pinned job finished: now = %v, want b", n)
 	}
 }
 

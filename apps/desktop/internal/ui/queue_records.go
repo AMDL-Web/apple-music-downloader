@@ -649,6 +649,14 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 			a.showDetails(r, j, from)
 		})
 	}
+	if j != nil && j.Status == domain.JobRunning && len(s.RunningJobs()) > 1 {
+		if now := s.Now(); now == nil || now.ID != j.ID {
+			m.Item(locales.QueueFocusHero()).OnClick(func() {
+				s.FocusNow(j.ID)
+				a.Sync()
+			})
+		}
+	}
 	if j != nil && j.Status == domain.JobQueued {
 		if q := s.Queued(); len(q) > 1 {
 			at := slices.Index(q, j)

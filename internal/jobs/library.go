@@ -149,7 +149,7 @@ func (m *Manager) DownloadRecord(ctx context.Context, r RecordDownload) (RecordD
 			return RecordDownloadResult{}, err
 		}
 	}
-	outcome, job, err := m.afterAddLocked(ctx, r.Kind, r.ID, domain.TriggerManual, now)
+	outcome, job, err := m.afterAddWithFrontLocked(ctx, r.Kind, r.ID, domain.TriggerManual, now, r.Now)
 	m.coordMu.Unlock()
 	if err != nil {
 		return RecordDownloadResult{}, err
@@ -158,13 +158,6 @@ func (m *Manager) DownloadRecord(ctx context.Context, r RecordDownload) (RecordD
 	case AddAlreadyDone:
 		return RecordDownloadResult{AlreadyDownloaded: true}, nil
 	case AddQueued, AddActive:
-		if r.Now && job.Status == domain.JobQueued {
-			if moved, err := m.DownloadNow(ctx, job.ID); err == nil {
-				job = moved
-			} else if !errors.Is(err, db.ErrJobNotQueued) {
-				return RecordDownloadResult{}, err
-			}
-		}
 		return RecordDownloadResult{Job: &job}, nil
 	}
 	return RecordDownloadResult{}, nil

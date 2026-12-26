@@ -344,3 +344,87 @@ func TestParsePlacement(t *testing.T) {
 		}
 	}
 }
+
+func TestFrontQueueOrderPromoteAndMovePriorityConsistency(t *testing.T) {
+	t.Parallel()
+	store := openStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i, id := range []string{"m1", "m2", "m3"} {
+		job := domain.Job{
+			ID: id, Input: id, Type: "album", Storefront: "us",
+			Status: domain.JobQueued, Priority: domain.PriorityManual,
+			CreatedAt: now.Add(time.Duration(i) * time.Second), UpdatedAt: now,
+		}
+		if err := store.CreateJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Inserting a PriorityNow job with FrontQueueOrder places it strictly before
+	// every existing queued job in both claim order and queue_order listings.
+	frontOrd, err := store.FrontQueueOrder(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headJob := domain.Job{
+		ID: "head1", Input: "head1", Type: "album", Storefront: "us",
+		Status: domain.JobQueued, Priority: domain.PriorityNow, QueueOrder: &frontOrd,
+		CreatedAt: now.Add(10 * time.Second), UpdatedAt: now,
+	}
+	if err := store.CreateJob(ctx, headJob); err != nil {
+		t.Fatal(err)
+	}
+	if got := queuedIDs(t, store); !reflect.DeepEqual(got, []string{"head1", "m1", "m2", "m3"}) {
+		t.Fatalf("QueuedJobIDs after front insert = %v", got)
+	}
+	listed, _, err := store.ListJobs(ctx, JobListFilter{
+		Statuses: []domain.JobStatus{domain.JobQueued}, Sort: JobListSortQueueOrder, Order: JobListOrderAsc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := idsOf(listed); !reflect.DeepEqual(got, []string{"head1", "m1", "m2", "m3"}) {
+		t.Fatalf("ListJobs(sort=queue_order) = %v, want [head1 m1 m2 m3]", got)
+	}
+
+	// PromoteQueuedJob on m3 must update BOTH priority and queue_order below head1.
+	promoted, events, err := store.PromoteQueuedJob(ctx, "m3", domain.PriorityNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if promoted.Priority != domain.PriorityNow || promoted.QueueOrder == nil || *promoted.QueueOrder >= frontOrd {
+		t.Fatalf("promoted m3 = priority:%d order:%v, want PriorityNow and < %d", promoted.Priority, promoted.QueueOrder, frontOrd)
+	}
+	if len(events) != 1 || events[0].Type != domain.EventJobMoved || events[0].JobID != "m3" {
+		t.Fatalf("PromoteQueuedJob events = %+v", events)
+	}
+	if got := queuedIDs(t, store); !reflect.DeepEqual(got, []string{"m3", "head1", "m1", "m2"}) {
+		t.Fatalf("QueuedJobIDs after promote = %v", got)
+	}
+	listed, _, err = store.ListJobs(ctx, JobListFilter{
+		Statuses: []domain.JobStatus{domain.JobQueued}, Sort: JobListSortQueueOrder, Order: JobListOrderAsc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := idsOf(listed); !reflect.DeepEqual(got, []string{"m3", "head1", "m1", "m2"}) {
+		t.Fatalf("ListJobs after promote = %v, want [m3 head1 m1 m2]", got)
+	}
+
+	// Dragging PriorityNow job m3 behind PriorityManual job m1 relaxes its priority
+	// so claim order (priority, queue_order) agrees with the user's explicit move.
+	if _, _, err := store.MoveQueuedJob(ctx, "m3", Placement{After: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := queuedIDs(t, store); !reflect.DeepEqual(got, []string{"head1", "m1", "m3", "m2"}) {
+		t.Fatalf("QueuedJobIDs after moving m3 after m1 = %v, want [head1 m1 m3 m2]", got)
+	}
+	m3After, err := store.GetJob(ctx, "m3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m3After.Priority != domain.PriorityManual {
+		t.Fatalf("m3 priority after moving behind manual = %d, want %d", m3After.Priority, domain.PriorityManual)
+	}
+}

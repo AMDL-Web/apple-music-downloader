@@ -271,6 +271,8 @@ type Store struct {
 	nowVer              uint64
 	nowValid            bool
 	nowCache            *Job
+	pinnedNowID         string
+	nextProgressSeq     uint64
 	batch               downloadBatch
 	notifyBatch         notifyBatch
 	notifyBatchDepth    int
@@ -888,7 +890,7 @@ func (s *Store) Delete(id string) { s.act(id, locales.StoreDeleted(), (*client.C
 // job the detail screen moves to when it showed id.
 func (s *Store) Retry(id string) {
 	if j := s.byID[id]; j != nil && j.RecordOnly && j.ResourceID != "" {
-		s.DownloadRecord(domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}, j.Name())
+		s.DownloadRecordNow(domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}, j.Name())
 		return
 	}
 	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq

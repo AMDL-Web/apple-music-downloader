@@ -278,3 +278,71 @@ func TestCloudTransferHiddenForLibraryAlbumAndShortDurationAndDeadClick(t *testi
 		t.Fatalf("unlinked 0-track tile click produced notice %q, want %q", a.Store.Notice.Text, locales.LibraryAlbumUnavailableTip())
 	}
 }
+
+func TestSmartHeroSwitchAndRowFocusButtonDoNotConflictWithRowClick(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Now()
+	early, late := now.Add(-2*time.Minute), now.Add(-time.Minute)
+	prog := 0.45
+
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	a.Settings.HideSidebar = true
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 2, Total: 2},
+		Downloads: []domain.Job{
+			{
+				ID: "run-0", Type: "album", Status: domain.JobRunning,
+				Title: "Stalled Zero", ArtistName: "Artist A",
+				TotalItems: 10, CompletedItems: 0, StartedAt: &early, CreatedAt: early, UpdatedAt: early,
+			},
+			{
+				ID: "run-1", Type: "album", Status: domain.JobRunning,
+				Title: "Active FortyFive", ArtistName: "Artist B",
+				TotalItems: 10, CompletedItems: 4, Progress: &prog, StartedAt: &late, CreatedAt: late, UpdatedAt: late,
+			},
+		},
+	})
+	a.Store.SeedQueue(nil)
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Smart Hero locks onto the job with real progress ("run-1") and shows switcher 2/2.
+	if got := a.Store.Now(); got == nil || got.ID != "run-1" {
+		t.Fatalf("Smart Hero selected %v, want run-1", got)
+	}
+	if !tt.HasText("2/2") {
+		t.Fatalf("Hero switcher missing 2/2 indicator: %q", tt.Texts())
+	}
+
+	// Clicking Previous in Hero switcher switches Hero to run-0 without leaving Queue.
+	if err := tt.Click(locales.QueueHeroPrev()); err != nil {
+		t.Fatalf("click hero prev: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.Screen != ScreenQueue || a.Store.Now() == nil || a.Store.Now().ID != "run-0" || !tt.HasText("1/2") {
+		t.Fatalf("after hero prev: screen=%v now=%v texts=%q", a.Screen, a.Store.Now(), tt.Texts())
+	}
+
+	// Clicking the row focus button on run-1 focuses Hero back to run-1 without opening Detail.
+	if err := tt.Click(locales.QueueFocusHero()); err != nil {
+		t.Fatalf("click row focus hero button: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.Screen != ScreenQueue || a.Store.Now() == nil || a.Store.Now().ID != "run-1" || a.Store.DetailID != "" {
+		t.Fatalf("row focus button disturbed navigation: screen=%v now=%v detail=%q", a.Screen, a.Store.Now(), a.Store.DetailID)
+	}
+
+	// Clicking the row body itself still opens Job Detail cleanly.
+	if err := tt.Click("Stalled Zero"); err != nil {
+		t.Fatalf("click running row body: %v", err)
+	}
+	tt.Frame()
+	if a.Screen != ScreenAlbum || a.Store.DetailID != "run-0" {
+		t.Fatalf("clicking row body did not open run-0 detail: screen=%v detail=%q", a.Screen, a.Store.DetailID)
+	}
+}

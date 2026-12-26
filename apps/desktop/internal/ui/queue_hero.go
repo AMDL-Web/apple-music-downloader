@@ -207,7 +207,51 @@ func (a *App) hero(initial *store.Job, compact bool) {
 						ui.Text("%").Style(s.FontSize(26), s.FontWeight(700), s.TextColor(hcLive.meta.Get))
 					})
 				})
-				ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Show(func() bool {
+						_ = a.sig.revJobStatus.Get()
+						return len(a.Store.RunningJobs()) > 1
+					}, func() {
+						posMemo := ui.NewMemo(func() [2]int {
+							_ = a.sig.revJobStatus.Get()
+							running := a.Store.RunningJobs()
+							idx := 0
+							for i, rj := range running {
+								if rj.ID == jobID {
+									idx = i
+									break
+								}
+							}
+							return [2]int{idx + 1, len(running)}
+						})
+						ui.Row().Key("hero-switcher").Style(
+							s.Height(28), s.Gap(2), s.Align(s.Center),
+						).Children(func() {
+							stepBtn := func(key, lbl string, ic *ui.SVG, delta int) {
+								b := ui.ButtonBase().Key(key).Label(lbl).Tooltip(lbl).Style(
+									s.Width(26), s.Height(26), s.Radius(radiusControl-2),
+									s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+									s.Hover(s.Opacity(0.72)), s.Pressed(s.Scale(0.94)),
+								).OnClick(func() {
+									a.Store.StepNow(delta)
+									a.Sync()
+								})
+								b.Children(func() {
+									ui.Icon(ic).Style(s.FontSize(12), s.TextColor(hcLive.title.Get))
+								})
+							}
+							stepBtn("hero-prev", locales.QueueHeroPrev(), icBack, -1)
+							monoFn(func() string {
+								p := posMemo.Get()
+								return fmt.Sprintf("%d/%d", p[0], p[1])
+							}, 11.5).Style(
+								s.FontWeight(600), s.FontFeatures("tnum"),
+								s.TextColor(hcLive.title.Get),
+								s.Padding(0, 4, 0, 4), s.SingleLine(true),
+							)
+							stepBtn("hero-next", locales.QueueHeroNext(), icForward, 1)
+						})
+					})
 					ui.DynamicOn(func() string {
 						_ = a.sig.revJobStatus.Get()
 						return cancelWord(curJob())
