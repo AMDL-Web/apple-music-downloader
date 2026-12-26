@@ -1003,14 +1003,14 @@ func (s *Store) upsertChecked(dj domain.Job, fromDetail bool) (*Job, bool) {
 	return j, true
 }
 
-// promoteRecordDetail hands off an open synthetic RecordOnly music-video
-// detail view to a real job for the same resource, dropping the synthetic
-// placeholder from s.byID and opening/following the real job.
+// promoteRecordDetail hands off an open synthetic RecordOnly detail view to a
+// real job for the same resource, dropping the synthetic placeholder from
+// s.byID and opening/following the real job.
 func (s *Store) promoteRecordDetail(j *Job) bool {
-	if j == nil || j.RecordOnly || j.ResourceKind != domain.ResourceMusicVideo || j.ResourceID == "" {
+	if j == nil || j.RecordOnly || j.ResourceKind == "" || j.ResourceID == "" {
 		return false
 	}
-	synID := videoRecordJobID(j.ResourceID)
+	synID := recordJobID(domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID})
 	if s.DetailID != synID {
 		return false
 	}

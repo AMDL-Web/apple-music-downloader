@@ -52,6 +52,8 @@
   "actionReload": "重新加载",
   "actionReloading": "正在重载…",
   "actionOpenAgain": "重新打开",
+  "actionOpenAlbum": "打开专辑",
+  "actionOpenPlaylist": "打开歌单",
   "actionRevealFinder": "在访达中显示",
   "actionShowExplorer": "在资源管理器中显示",
   "actionShowFolder": "在文件夹中显示",

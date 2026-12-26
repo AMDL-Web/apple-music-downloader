@@ -52,6 +52,8 @@
   "actionReload": "Reload",
   "actionReloading": "Reloading…",
   "actionOpenAgain": "Open again",
+  "actionOpenAlbum": "Open album",
+  "actionOpenPlaylist": "Open playlist",
   "actionRevealFinder": "Reveal in Finder",
   "actionShowExplorer": "Show in Explorer",
   "actionShowFolder": "Show in folder",

@@ -531,3 +531,121 @@ func TestActiveTabPausedSectionVirtualizesWithLargeUpNext(t *testing.T) {
 		t.Fatalf("QueueCount(TabActive) = %d, want 150", got)
 	}
 }
+
+func TestAllQueueRowStatesUniformlyOpenJobDetailWithAlbumJump(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Date(2026, 12, 26, 11, 0, 0, 0, time.UTC)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabAll)
+	a.Settings.HideSidebar = true
+
+	runOrd, qOrd := int64(1), int64(2)
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 1, Total: 2},
+		Downloads: []domain.Job{
+			{
+				ID: "run-live", Type: "album", Status: domain.JobRunning, QueueOrder: &runOrd,
+				Title: "Live Running Album", ArtistName: "Band", TotalItems: 10, CompletedItems: 4,
+				ResourceKind: domain.ResourceAlbum, ResourceID: "alb-run", CreatedAt: now, UpdatedAt: now,
+			},
+			{
+				ID: "run-queued", Type: "album", Status: domain.JobQueued, QueueOrder: &qOrd,
+				Title: "Queued Waiting Album", ArtistName: "Band", TotalItems: 8,
+				ResourceKind: domain.ResourceAlbum, ResourceID: "alb-queued", CreatedAt: now.Add(-time.Minute), UpdatedAt: now,
+			},
+		},
+	})
+	a.Store.SeedQueue([]store.Record{
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-paused"}, Name: "Paused Record Album", By: "Band",
+			ResolvedAt: true, Paused: true, ActivityAt: now.Add(-2 * time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordPartial, TracksDone: 2, TracksWanted: 10},
+		},
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-done"}, Name: "Completed Record Album", By: "Band",
+			ResolvedAt: true, ActivityAt: now.Add(-3 * time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 6, TracksWanted: 6},
+		},
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-failed"}, Name: "Failed Record Album", By: "Band",
+			ResolvedAt: true, ActivityAt: now.Add(-4 * time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordPartial, TracksDone: 3, TracksFailed: 2, TracksWanted: 5},
+		},
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-unres"}, Name: "", By: "",
+			ResolvedAt: false, ActivityAt: now.Add(-5 * time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordNone},
+		},
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: "pl-done"}, Name: "Completed Playlist", By: "Curator",
+			ResolvedAt: true, ActivityAt: now.Add(-6 * time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 12, TracksWanted: 12},
+		},
+	})
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	tt.Frame()
+
+	cases := []struct {
+		name           string
+		clickLabel     string
+		wantDetailID   string
+		wantStatus     domain.JobStatus
+		wantAlbumID    string
+		wantOpenAction string
+	}{
+		{"running", "Live Running Album", "run-live", domain.JobRunning, "alb-run", locales.ActionOpenAlbum()},
+		{"queued", "Queued Waiting Album", "run-queued", domain.JobQueued, "alb-queued", locales.ActionOpenAlbum()},
+		{"paused", "Paused Record Album", "record:album:alb-paused", domain.JobCancelled, "alb-paused", locales.ActionOpenAlbum()},
+		{"completed", "Completed Record Album", "record:album:alb-done", domain.JobCompleted, "alb-done", locales.ActionOpenAlbum()},
+		{"failed", "Failed Record Album", "record:album:alb-failed", domain.JobFailed, "alb-failed", locales.ActionOpenAlbum()},
+		{"unresolved", locales.RecordNotReadYetID("alb-unres"), "record:album:alb-unres", domain.JobFailed, "alb-unres", locales.ActionOpenAlbum()},
+		{"playlist", "Completed Playlist", "record:playlist:pl-done", domain.JobCompleted, "pl-done", locales.ActionOpenPlaylist()},
+	}
+
+	for _, tc := range cases {
+		if err := tt.Click(tc.clickLabel); err != nil {
+			t.Fatalf("%s: click %q: %v in %q", tc.name, tc.clickLabel, err, tt.Texts())
+		}
+		tt.Frame()
+		if a.Screen != ScreenAlbum {
+			t.Fatalf("%s: Screen = %v, want ScreenAlbum", tc.name, a.Screen)
+		}
+		if !a.openedByJob {
+			t.Fatalf("%s: openedByJob = false, want true (must enter Job Detail)", tc.name)
+		}
+		got := a.Store.Detail()
+		if got == nil || got.ID != tc.wantDetailID || got.Status != tc.wantStatus {
+			t.Fatalf("%s: Detail() = %+v, want id=%q status=%v", tc.name, got, tc.wantDetailID, tc.wantStatus)
+		}
+		if a.Store.Search.Album.ID != tc.wantAlbumID {
+			t.Fatalf("%s: Search.Album.ID = %q, want %q", tc.name, a.Store.Search.Album.ID, tc.wantAlbumID)
+		}
+		if !tt.HasText(tc.wantOpenAction) {
+			t.Fatalf("%s: Job Detail missing secondary %q button in %q", tc.name, tc.wantOpenAction, tt.Texts())
+		}
+		// Clicking secondary Open album/playlist jumps to clean catalog view without Detail.
+		if tc.name == "completed" || tc.name == "playlist" {
+			if err := tt.Click(tc.wantOpenAction); err != nil {
+				t.Fatalf("%s: click %q: %v", tc.name, tc.wantOpenAction, err)
+			}
+			tt.Frame()
+			if a.Store.Detail() != nil || a.openedByJob || !a.albumCatalogOnly {
+				t.Fatalf("%s: OpenAlbumCatalog failed: detail=%v openedByJob=%v catalogOnly=%v", tc.name, a.Store.Detail(), a.openedByJob, a.albumCatalogOnly)
+			}
+			if a.Store.Search.Album.ID != tc.wantAlbumID {
+				t.Fatalf("%s: OpenAlbumCatalog lost album ID: got %q, want %q", tc.name, a.Store.Search.Album.ID, tc.wantAlbumID)
+			}
+		}
+		a.Back()
+		tt.Frame()
+		if a.Screen != ScreenQueue {
+			t.Fatalf("%s: Back() returned to %v, want ScreenQueue", tc.name, a.Screen)
+		}
+	}
+}

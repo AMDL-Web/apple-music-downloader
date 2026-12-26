@@ -229,8 +229,8 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	delete(s.Records.staleMarks, ref)
 	delete(s.Records.releaseTracks, ref)
 	s.Records.gone[ref] = true
-	if ref.Kind == domain.ResourceMusicVideo {
-		synID := videoRecordJobID(ref.ID)
+	if ref.Kind != "" && ref.ID != "" {
+		synID := recordJobID(ref)
 		delete(s.byID, synID)
 		if s.DetailID == synID {
 			s.CloseDetail()

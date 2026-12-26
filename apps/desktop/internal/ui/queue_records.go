@@ -588,50 +588,35 @@ func recordHit(r store.Record) client.SearchHit {
 		DurationMS: r.DurationMS, TrackCount: r.TrackCount(), Resource: r.Mark()}
 }
 
-// showDetails opens what shows a row: a live run opens its own run page
-// (matching clicking an active jobRow), a settled album or playlist record
-// opens its page, else a music-video or station run. from names the cover the
-// page flies from.
+// showDetails uniformly opens the job detail page for any queue row (running,
+// queued, paused, completed, failed, or unresolved) across albums, playlists,
+// music videos, and stations. from names the cover the page flies from.
 func (a *App) showDetails(r *store.Record, j *store.Job, from string) {
-	if j != nil && !j.Status.IsTerminal() {
-		a.openingFrom(from)
-		a.OpenJob(j.ID)
-		return
-	}
-	if r != nil && (r.Ref.Kind == domain.ResourceAlbum || r.Ref.Kind == domain.ResourcePlaylist) {
-		hit := recordHit(*r)
-		if hit.URL == "" {
-			if run := a.Store.LiveRun(r); run != nil && strings.HasPrefix(run.Input, "http") {
-				hit.URL = run.Input
-			} else if last := a.Store.LastRun(r.Ref); last != nil && strings.HasPrefix(last.Input, "http") {
-				hit.URL = last.Input
-			}
-		}
-		a.openingFrom(from)
-		a.OpenAlbum(hit)
-		return
-	}
-	if j == nil && r != nil && r.Ref.Kind == domain.ResourceMusicVideo {
-		screen := a.Screen
-		a.Store.LoadVideoRun(r, func(found *store.Job) {
-			if found == nil || screen != a.Screen {
-				return
-			}
-			if !found.RecordOnly {
-				if f := r.VideoFile; f != nil && f.LastJobID == found.ID {
-					found.VideoFile = f
-				}
-			}
-			a.openingFrom(from)
-			a.OpenJob(found.ID)
-			a.Sync()
-		})
-		return
-	}
 	if j != nil {
 		a.openingFrom(from)
 		a.OpenJob(j.ID)
+		return
 	}
+	if r == nil {
+		return
+	}
+	a.openRowSeq++
+	seq := a.openRowSeq
+	screen := a.Screen
+	rec := *r
+	a.Store.LoadRecordRun(&rec, func(found *store.Job) {
+		if found == nil || seq != a.openRowSeq || screen != a.Screen {
+			return
+		}
+		if !found.RecordOnly && rec.Ref.Kind == domain.ResourceMusicVideo {
+			if f := rec.VideoFile; f != nil && f.LastJobID == found.ID {
+				found.VideoFile = f
+			}
+		}
+		a.openingFrom(from)
+		a.OpenJob(found.ID)
+		a.Sync()
+	})
 }
 
 // rowRecord is the record of j, a record's run, as the queue last read it,

@@ -868,7 +868,95 @@ func (s *Store) LastRun(ref domain.ResourceRef) *Job {
 	return nil
 }
 
-func videoRecordJobID(id string) string { return "record:music-video:" + id }
+func recordJobID(ref domain.ResourceRef) string {
+	return "record:" + string(ref.Kind) + ":" + ref.ID
+}
+
+func videoRecordJobID(id string) string {
+	return recordJobID(domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: id})
+}
+
+func recordMatchesCachedRun(r *Record, j *Job) bool {
+	if r == nil || j == nil {
+		return false
+	}
+	if !j.Status.IsTerminal() {
+		return true
+	}
+	if pausedOf(*r) && j.Status != domain.JobCancelled {
+		return false
+	}
+	if r.TracksFailed+r.TracksGivenUp > 0 && j.Status != domain.JobFailed {
+		return false
+	}
+	return true
+}
+
+// openRecordJob stores a synthetic RecordOnly *Job in s.byID (outside s.Jobs)
+// so any record whose run history was cleared or has not started yet can still
+// open a full job detail page with actions and album/playlist jump-to link.
+func (s *Store) openRecordJob(r *Record, mvDetail *client.MusicVideoDetail) *Job {
+	if r.Ref.Kind == domain.ResourceMusicVideo {
+		return s.openVideoRecordJob(r, mvDetail)
+	}
+	synID := recordJobID(r.Ref)
+	typ := "album"
+	if r.Ref.Kind == domain.ResourcePlaylist {
+		typ = "playlist"
+	}
+	jobStatus := domain.JobFailed
+	switch {
+	case pausedOf(*r):
+		jobStatus = domain.JobCancelled
+	case r.TracksFailed+r.TracksGivenUp > 0 || (r.Catalog != "" && r.Catalog != domain.CatalogOK):
+		jobStatus = domain.JobFailed
+	case r.State == domain.RecordComplete || r.TracksMissing > 0 || (r.TracksDone > 0 && r.TracksDone >= r.TracksWanted):
+		jobStatus = domain.JobCompleted
+	}
+	total := max(r.TracksWanted, r.TracksDone)
+	if total == 0 && r.ReleaseTrackCount > 0 && r.WantedAll {
+		total = r.ReleaseTrackCount
+	}
+	failed := r.TracksFailed + r.TracksGivenUp
+	var cancelled int
+	if jobStatus == domain.JobCancelled && total > r.TracksDone+failed {
+		cancelled = total - r.TracksDone - failed
+	}
+	title := r.Name
+	if title == "" {
+		title = locales.RecordNotReadYetID(r.Ref.ID)
+	}
+	j := &Job{
+		Job: domain.Job{
+			ID:                synID,
+			Input:             r.Link(),
+			Type:              typ,
+			Storefront:        r.Storefront,
+			Title:             title,
+			ArtistName:        r.By,
+			ArtistURL:         r.ArtistURL,
+			ArtworkURL:        r.Artwork.URL,
+			ArtworkBgColor:    r.Artwork.Colors.Bg,
+			ArtworkTextColor1: r.Artwork.Colors.Text1,
+			ArtworkTextColor2: r.Artwork.Colors.Text2,
+			ArtworkTextColor3: r.Artwork.Colors.Text3,
+			ArtworkTextColor4: r.Artwork.Colors.Text4,
+			Status:            jobStatus,
+			TotalItems:        total,
+			CompletedItems:    r.TracksDone,
+			FailedItems:       failed,
+			CancelledItems:    cancelled,
+			ResourceKind:      r.Ref.Kind,
+			ResourceID:        r.Ref.ID,
+		},
+		RecordOnly: true,
+	}
+	j.saveTerminalCounts(j.Job)
+	j.recompute(s.now())
+	s.byID[synID] = j
+	s.markDirty(DirtyJobs | DirtyJobStatus)
+	return j
+}
 
 // openVideoRecordJob stores a synthetic RecordOnly *Job in s.byID (outside
 // s.Jobs) so a music-video record whose run history was cleared can still open
@@ -1022,12 +1110,23 @@ func (s *Store) openVideoRecordJob(r *Record, detail *client.MusicVideoDetail) *
 	return j
 }
 
-// LoadVideoRun follows the resource's exact active or saved run even when
-// the mark arrived before its job snapshot. When the run history has been
-// cleared (zero runs left on the server or offline), it falls back to reading
-// the music-video record detail and opening a record-backed detail view.
+// LoadVideoRun is a compatibility alias for LoadRecordRun.
 func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
+	s.LoadRecordRun(r, done)
+}
+
+// LoadRecordRun follows a record's exact active or saved run even when the
+// mark arrived before its job snapshot. When run history has been cleared
+// (zero runs left on the server or offline), it falls back to opening a
+// record-backed synthetic Job Detail view for albums, playlists, and videos.
+func (s *Store) LoadRecordRun(r *Record, done func(*Job)) {
 	if r == nil {
+		return
+	}
+	if live := s.LiveRun(r); live != nil {
+		if done != nil {
+			done(live)
+		}
 		return
 	}
 	ref, id := r.Ref, r.ActiveJobID
@@ -1041,7 +1140,7 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 	if id == "" {
 		j = s.LastRun(ref)
 	}
-	if j != nil {
+	if j != nil && recordMatchesCachedRun(r, j) {
 		if done != nil {
 			done(j)
 		}
@@ -1051,8 +1150,8 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 		return
 	}
 	if s.client == nil {
-		if ref.Kind == domain.ResourceMusicVideo && done != nil {
-			done(s.openVideoRecordJob(r, nil))
+		if done != nil {
+			done(s.openRecordJob(r, nil))
 		}
 		return
 	}
@@ -1062,8 +1161,8 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 		if done == nil {
 			return
 		}
-		if ref.Kind == domain.ResourceMusicVideo && !s.Records.gone[ref] {
-			done(s.openVideoRecordJob(&recCopy, detail))
+		if !s.Records.gone[ref] {
+			done(s.openRecordJob(&recCopy, detail))
 			return
 		}
 		done(nil)
@@ -1121,7 +1220,7 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 					finishFallback(nil)
 					return
 				}
-				if got := s.upsertWith(dj, false); got != nil {
+				if got := s.upsertWith(dj, false); got != nil && recordMatchesCachedRun(&recCopy, got) {
 					if done != nil {
 						done(got)
 					}
@@ -1148,9 +1247,13 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 		}
 		if ref.Kind != domain.ResourceMusicVideo {
 			s.postIf(ctx, func() {
-				if done != nil {
-					done(nil)
+				if s.dbEpoch != epoch {
+					if done != nil {
+						done(nil)
+					}
+					return
 				}
+				finishFallback(nil)
 			})
 			return
 		}

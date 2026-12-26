@@ -52,6 +52,8 @@
   "actionReload": "重新載入",
   "actionReloading": "正在重新載入…",
   "actionOpenAgain": "重新開啟",
+  "actionOpenAlbum": "開啟專輯",
+  "actionOpenPlaylist": "開啟播放列表",
   "actionRevealFinder": "在 Finder 中顯示",
   "actionShowExplorer": "在檔案總管中顯示",
   "actionShowFolder": "在資料夾中顯示",

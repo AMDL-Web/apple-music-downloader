@@ -52,6 +52,8 @@
   "actionReload": "再読み込み",
   "actionReloading": "再読み込み中…",
   "actionOpenAgain": "再度開く",
+  "actionOpenAlbum": "アルバムを開く",
+  "actionOpenPlaylist": "プレイリストを開く",
   "actionRevealFinder": "Finder で表示",
   "actionShowExplorer": "エクスプローラーで表示",
   "actionShowFolder": "フォルダで表示",

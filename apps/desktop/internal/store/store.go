@@ -890,7 +890,12 @@ func (s *Store) Delete(id string) { s.act(id, locales.StoreDeleted(), (*client.C
 // job the detail screen moves to when it showed id.
 func (s *Store) Retry(id string) {
 	if j := s.byID[id]; j != nil && j.RecordOnly && j.ResourceID != "" {
-		s.DownloadRecordNow(domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}, j.Name())
+		ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+		if r := s.Queue.Find(ref); (r != nil && pausedOf(*r)) || j.Status == domain.JobCancelled {
+			s.Resume(ref)
+		} else {
+			s.DownloadRecordNow(ref, j.Name())
+		}
 		return
 	}
 	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq

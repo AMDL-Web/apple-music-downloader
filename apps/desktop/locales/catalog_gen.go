@@ -649,6 +649,30 @@ func (msgs Messages) ActionOpenAgain() string {
 	return Catalog.Format(msgs.locale, "actionOpenAgain", nil)
 }
 
+// ActionOpenAlbum says "Open album"
+// in the language the app shows.
+func ActionOpenAlbum() string {
+	return Catalog.Say("actionOpenAlbum", nil)
+}
+
+// ActionOpenAlbum says "Open album"
+// in the language of msgs.
+func (msgs Messages) ActionOpenAlbum() string {
+	return Catalog.Format(msgs.locale, "actionOpenAlbum", nil)
+}
+
+// ActionOpenPlaylist says "Open playlist"
+// in the language the app shows.
+func ActionOpenPlaylist() string {
+	return Catalog.Say("actionOpenPlaylist", nil)
+}
+
+// ActionOpenPlaylist says "Open playlist"
+// in the language of msgs.
+func (msgs Messages) ActionOpenPlaylist() string {
+	return Catalog.Format(msgs.locale, "actionOpenPlaylist", nil)
+}
+
 // ActionRevealFinder says "Reveal in Finder"
 // in the language the app shows.
 func ActionRevealFinder() string {
