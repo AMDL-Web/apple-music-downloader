@@ -71,3 +71,47 @@ func TestBatchIncludesUnseenQueueTail(t *testing.T) {
 		t.Fatalf("batch survived removal of the unseen tail: %+v", b)
 	}
 }
+
+func TestBatchDropsClearedCompletedRunsWhileActive(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{
+			{ID: "r1", Type: "album", Status: domain.JobRunning, TotalItems: 4, CompletedItems: 2},
+			{ID: "r2", Type: "album", Status: domain.JobRunning, TotalItems: 4, CompletedItems: 0},
+			{ID: "r3", Type: "album", Status: domain.JobQueued, TotalItems: 4},
+		},
+		StatusCounts: domain.JobStatusCounts{Total: 3, Running: 2, Queued: 1},
+	})
+	// r1 finishes while r2 and r3 stay active.
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		Job:          &domain.Job{ID: "r1", Type: "album", Status: domain.JobCompleted, TotalItems: 4, CompletedItems: 4},
+		StatusCounts: domain.JobStatusCounts{Total: 3, Running: 1, Queued: 1, Completed: 1},
+	})
+	if b := s.Batch(); b.Completed != 1 || b.Total() != 3 {
+		t.Fatalf("before clear: %+v", b)
+	}
+	// Clear completed history while active jobs remain: ghost count must vanish.
+	s.applyClearedHistory("completed")
+	if b := s.Batch(); b.Completed != 0 || b.Total() != 2 || s.BatchProgress() != 0 {
+		t.Fatalf("after clear completed: batch=%+v progress=%v", b, s.BatchProgress())
+	}
+	// Complete r2 and then delete it individually via SSE: done count must drop back to 0.
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		Job:          &domain.Job{ID: "r2", Type: "album", Status: domain.JobCompleted, TotalItems: 4, CompletedItems: 4},
+		StatusCounts: domain.JobStatusCounts{Total: 2, Queued: 1, Completed: 1},
+	})
+	if b := s.Batch(); b.Completed != 1 || b.Total() != 2 {
+		t.Fatalf("after r2 complete: %+v", b)
+	}
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_deleted",
+		JobID:        "r2",
+		StatusCounts: domain.JobStatusCounts{Total: 1, Queued: 1},
+	})
+	if b := s.Batch(); b.Completed != 0 || b.Total() != 1 || s.BatchProgress() != 0 {
+		t.Fatalf("after deleting completed r2: batch=%+v progress=%v", b, s.BatchProgress())
+	}
+}

@@ -504,7 +504,7 @@ func buildSegments(key string, selected *ui.Signal[int], labels, room []func() s
 				}
 				roomFn := room[idx]
 				ui.Box().Children(func() {
-					ui.Text(roomFn).Style(segmentLabel, style.Invisible(true))
+					ui.Text(roomFn).AccessHidden(true).Style(segmentLabel, style.Invisible(true))
 					ui.Text(labelFn).Style(segmentLabel, style.TextColor(targetInk), style.TextAlign(style.Center), style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0))
 				})
 			})

@@ -1,14 +1,16 @@
 package store
 
-import "amdl/internal/domain"
+import (
+	"amdl/internal/client"
+	"amdl/internal/domain"
+)
 
 // A batch spans one busy period, even when the sidebar is closed. Only
 // runs observed in the queue can contribute a completion, never history
 // fetched on startup or when opening a record.
 type downloadBatch struct {
 	active  map[string]*Job
-	done    int
-	mixed   bool
+	doneIDs map[string]bool // jobID -> non-album (mixed)
 	last    [2]string
 	partial bool
 }
@@ -25,11 +27,41 @@ func (b *downloadBatch) observe(j *Job) {
 		return
 	}
 	if j.Status == domain.JobCompleted {
-		b.done++
-		b.mixed = b.mixed || j.Type != "album"
+		if b.doneIDs == nil {
+			b.doneIDs = make(map[string]bool)
+		}
+		b.doneIDs[j.ID] = j.Type != "album"
 		b.last = [2]string{j.ID, b.last[0]}
 	}
 	delete(b.active, j.ID)
+}
+
+func (b *downloadBatch) forget(id string) {
+	delete(b.active, id)
+	delete(b.doneIDs, id)
+	if b.last[0] == id {
+		b.last[0], b.last[1] = b.last[1], ""
+	} else if b.last[1] == id {
+		b.last[1] = ""
+	}
+}
+
+func (b *downloadBatch) clearDone() {
+	clear(b.doneIDs)
+	b.last = [2]string{}
+}
+
+func (b *downloadBatch) doneCount() int {
+	return len(b.doneIDs)
+}
+
+func (b *downloadBatch) hasMixedDone() bool {
+	for _, nonAlbum := range b.doneIDs {
+		if nonAlbum {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *downloadBatch) resetIfIdle(activeCount int) {
@@ -51,6 +83,20 @@ func (b *downloadBatch) snapshot(jobs map[string]*Job, activeCount int) {
 		}
 	}
 	b.resetIfIdle(activeCount)
+	// When the snapshot fits inside one feed page, drop any completed job IDs
+	// that were removed from history while disconnected.
+	if len(jobs) < client.SnapshotLimit {
+		for id := range b.doneIDs {
+			if jobs[id] == nil {
+				delete(b.doneIDs, id)
+			}
+		}
+		for i := range b.last {
+			if b.last[i] != "" && jobs[b.last[i]] == nil {
+				b.last[i] = ""
+			}
+		}
+	}
 	for _, j := range jobs {
 		if TabActive.Matches(j) {
 			b.observe(j)
@@ -76,13 +122,14 @@ func (s *Store) BatchProgress() float64 {
 	if active == 0 {
 		return 0
 	}
-	sum := float64(s.batch.done)
+	done := s.batch.doneCount()
+	sum := float64(done)
 	for _, j := range s.batch.active {
 		if j.Status == domain.JobRunning {
 			sum += j.Progress
 		}
 	}
-	return sum / float64(s.batch.done+active)
+	return sum / float64(done+active)
 }
 
 func (s *Store) batchSize() int {
@@ -95,7 +142,7 @@ func (s *Store) batchSize() int {
 // Batch prefers running covers, then queued and recently completed covers.
 // Use the store's stable order, not the order in which progress arrives.
 func (s *Store) Batch() Batch {
-	b := Batch{Completed: s.batch.done, Mixed: s.batch.mixed}
+	b := Batch{Completed: s.batch.doneCount(), Mixed: s.batch.hasMixedDone()}
 	var queued [3]*Job
 	for _, j := range s.Jobs {
 		switch j.Status {

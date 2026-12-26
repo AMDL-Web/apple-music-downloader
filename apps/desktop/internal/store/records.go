@@ -15,13 +15,47 @@ import (
 // the disk.
 type Records struct {
 	marks map[domain.ResourceRef]domain.ResourceMark
+	// releaseTracks caches known catalog release track counts learned from
+	// album records so views whose item metadata only carries a user-saved
+	// subset count (such as Apple Library) never misclassify partial albums.
+	releaseTracks map[domain.ResourceRef]int
 	// gone holds the records removed since an answer named them, so a
 	// cached answer's mark of one reads as none.
 	gone map[domain.ResourceRef]bool
 }
 
 func (r *Records) reset() {
-	*r = Records{marks: map[domain.ResourceRef]domain.ResourceMark{}, gone: map[domain.ResourceRef]bool{}}
+	*r = Records{
+		marks:         map[domain.ResourceRef]domain.ResourceMark{},
+		releaseTracks: map[domain.ResourceRef]int{},
+		gone:          map[domain.ResourceRef]bool{},
+	}
+}
+
+func (s *Store) noteReleaseTrackCount(r *Record) {
+	if r == nil || r.Ref.Kind != domain.ResourceAlbum || r.ReleaseTrackCount <= 0 {
+		return
+	}
+	if s.Records.releaseTracks == nil {
+		s.Records.releaseTracks = map[domain.ResourceRef]int{}
+	}
+	s.Records.releaseTracks[r.Ref] = r.ReleaseTrackCount
+}
+
+// ReleaseTrackCount returns the known full release track count for record
+// (kind, id), or 0 when unknown.
+func (s *Store) ReleaseTrackCount(kind domain.ResourceKind, id string) int {
+	if kind != domain.ResourceAlbum || id == "" {
+		return 0
+	}
+	ref := domain.ResourceRef{Kind: kind, ID: id}
+	if n := s.Records.releaseTracks[ref]; n > 0 {
+		return n
+	}
+	if r := s.Queue.Find(ref); r != nil && r.ReleaseTrackCount > 0 {
+		return r.ReleaseTrackCount
+	}
+	return 0
 }
 
 // decodeFeedResource parses a resource_updated message's Resource into a
@@ -112,6 +146,7 @@ func decodeFeedResource(m domain.DownloadFeedMessage) (Record, bool) {
 // newest mark, reads the open album again when its tracks moved on, and moves
 // the record's row in the queue.
 func (s *Store) applyDecodedResource(r Record) {
+	s.noteReleaseTrackCount(&r)
 	mark := *r.Mark()
 	s.putMark(mark)
 	s.Queue.recordFeed(s, r)
@@ -175,6 +210,7 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 // none from now on, and the open album and the queue counts are read again.
 func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	delete(s.Records.marks, ref)
+	delete(s.Records.releaseTracks, ref)
 	s.Records.gone[ref] = true
 	if ref.Kind == domain.ResourceMusicVideo {
 		synID := videoRecordJobID(ref.ID)
@@ -307,6 +343,8 @@ func MarkOf(r *domain.ResourceMark, song bool, tracks int) (MarkState, string) {
 		return MarkActive, r.ActiveJobID
 	case r.Paused && r.State != domain.RecordComplete:
 		return MarkPaused, ""
+	case r.State == domain.RecordComplete && r.TracksDone <= 0 && (r.TracksWanted > 0 || !r.WantedAll):
+		return MarkNone, ""
 	case r.State == domain.RecordComplete && r.TracksDone < MarkTotal(r, tracks):
 		return MarkPartial, ""
 	case r.State == domain.RecordComplete:
@@ -460,10 +498,23 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 			case err != nil:
 				s.setNotice(err.Error(), true)
 			case job != nil:
+				wasDone := false
+				if existing := s.Queue.Find(ref); existing != nil && existing.State == domain.RecordComplete {
+					wasDone = true
+				} else if oldMark, ok := s.Records.marks[ref]; ok && oldMark.State == domain.RecordComplete {
+					wasDone = true
+				}
 				s.acceptJob(*job)
 				mark := s.Records.marks[ref]
 				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
+				if len(songs) == 0 && mark.State == domain.RecordComplete {
+					mark.State = domain.RecordPartial
+				}
 				s.Records.marks[ref] = mark
+				if wasDone && s.Queue.done > 0 {
+					s.Queue.done--
+					s.markDirty(DirtyQueue)
+				}
 				s.markRecordDirty(ref)
 				s.bumpJobs()
 				for _, songID := range songs {

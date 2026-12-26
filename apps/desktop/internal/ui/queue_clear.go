@@ -191,12 +191,14 @@ func (a *App) clearDialog() {
 				switch ask.kind {
 				case clearKindQueue:
 					a.Store.ClearQueue(includeSig.Peek())
+					a.resetQueueScroll()
 				case clearKindCompleted:
 					a.Store.ClearHistory("completed")
 				case clearKindFailed:
 					a.Store.ClearHistory("failed")
 				case clearKindAll:
 					a.Store.ClearHistory("all")
+					a.resetQueueScroll()
 				}
 				a.clearOpen = false
 				a.clearAsk = nil

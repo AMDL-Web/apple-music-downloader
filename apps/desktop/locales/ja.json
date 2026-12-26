@@ -1104,6 +1104,8 @@
   "storeSyncingLibrary": "Apple Music ライブラリを同期中",
   "storeSyncAlreadyRunning": "Apple Music ライブラリはすでに同期中です",
   "storeDownloadingItem": "{name} をダウンロード中",
+  "storeQueuedItem": "{name} をキューに追加しました",
+  "libraryAlbumUnavailableTip": "カタログ一致なし・トラックがありません",
   "storeRecordsResetSkipped": "{reset} をリセット、{skipped} はダウンロード中のためスキップ",
   "storeRecordsReset": "{reset} をリセットしました",
   "storeAddingAgain": "再追加しています",

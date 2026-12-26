@@ -1556,6 +1556,23 @@ type queueListItem struct {
 	jobID     string
 }
 
+// resetQueueScroll clamps/returns the active queue list scroll containers
+// to the top after bulk queue clears so running jobs and section headers are
+// never stranded above the viewport.
+func (a *App) resetQueueScroll() {
+	if a.qf.listScroll != nil {
+		a.qf.listScroll.ScrollTo(0, 0)
+	}
+	for _, tab := range []store.Tab{store.TabAll, store.TabActive, store.TabDone, store.TabFailed} {
+		if a.qf.savedScroll != nil {
+			a.qf.savedScroll[tab] = 0
+		}
+		if st := a.scrolls[queueScrollKey(tab)]; st != nil {
+			st.ScrollTo(0, 0)
+		}
+	}
+}
+
 // queueList is the queue's list of filter tab: Up next, the failed adds,
 // then rows, one each, newest activity first, page after page. A mounted
 // queueList stays alive across All <-> Subtab switches (same stageGen) so
@@ -1569,6 +1586,26 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 	st := a.queueListState(mountTab)
 	localRows := map[string]ui.Element{}
 	lastTab := mountTab
+
+	// Clamp scroll back to the top whenever queued runs are bulk-cleared
+	// (either via ClearQueue or external removal collapsing partUpNext) while
+	// scrolled down inside Up next, so running jobs stay visible.
+	ui.Watch(func() uint64 {
+		_ = a.sig.revQueue.Get()
+		return s.Queue.ClearQueueGen
+	}, func(next, prev uint64) {
+		if next != prev && st.Y() > 0 {
+			st.ScrollTo(0, 0)
+		}
+	})
+	ui.Watch(func() int {
+		_ = a.sig.revJobStatus.Get()
+		return len(s.Queued())
+	}, func(cur, prev int) {
+		if prev > 1 && cur < prev-1 && st.Y() > 0 && (lastTab == store.TabAll || lastTab == store.TabActive) {
+			st.ScrollTo(0, 0)
+		}
+	})
 
 	// Once stageGen advances (Subtab <-> Subtab or list -> empty), freeze the
 	// departing list's tab so its rows stay intact while blurring & sliding out.

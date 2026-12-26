@@ -1632,19 +1632,32 @@ func (s *Store) AddApple(url, name string) {
 
 // DownloadRecord queues record ref's run, resuming it.
 func (s *Store) DownloadRecord(ref domain.ResourceRef, name string) {
+	s.downloadRecord(ref, name, false)
+}
+
+// DownloadRecordNow prioritizes record ref's run ahead of queued items.
+func (s *Store) DownloadRecordNow(ref domain.ResourceRef, name string) {
+	s.downloadRecord(ref, name, true)
+}
+
+func (s *Store) downloadRecord(ref domain.ResourceRef, name string, now bool) {
 	c, ctx := s.client, s.ctx
 	if c == nil {
 		return
 	}
 	go func() {
-		a, err := c.DownloadRecord(ctx, ref.Kind, ref.ID, "", false)
+		a, err := c.DownloadRecord(ctx, ref.Kind, ref.ID, "", now)
 		s.postIf(ctx, func() {
 			switch {
 			case err != nil:
-				s.setNotice(err.Error(), true)
+				s.setNotice(FriendlyDownloadError(Reason(err)), true)
 			case a.Job != nil:
 				s.acceptJob(*a.Job)
-				s.setNotice(locales.StoreDownloadingItem(name), false)
+				if a.Job.Status == domain.JobRunning {
+					s.setNotice(locales.StoreDownloadingItem(name), false)
+				} else {
+					s.setNotice(locales.StoreQueuedItem(name), false)
+				}
 			default:
 				s.setNotice(runAnswerNotice(a), false)
 			}

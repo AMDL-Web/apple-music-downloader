@@ -837,7 +837,14 @@ func (s *Store) HitMark(h client.SearchHit) (MarkState, string) {
 			}
 		}
 	}
-	m, job := MarkOf(s.HitRecord(h), h.Type == "song", h.TrackCount)
+	r := s.HitRecord(h)
+	tracks := h.TrackCount
+	if r != nil && r.Kind == domain.ResourceAlbum {
+		if rel := s.ReleaseTrackCount(r.Kind, r.ID); rel > tracks {
+			tracks = rel
+		}
+	}
+	m, job := MarkOf(r, h.Type == "song", tracks)
 	if m == MarkNone && s.songInFlight(h) {
 		return MarkActive, ""
 	}

@@ -95,10 +95,47 @@ type Activity struct {
 	// id is the event's, which orders the log and keeps an event that
 	// comes again, from a replay, from showing twice.
 	id int64
+	// event holds the raw structured event so Format re-renders the line in
+	// the active UI locale whenever the user switches languages.
+	event    domain.Event
+	hasEvent bool
 }
 
 // ID returns the event's stable sequence number (0 for synthetic entries).
 func (a Activity) ID() int64 { return a.id }
+
+// Format renders the activity line in the current UI locale when backed by a
+// structured event, falling back to Text for synthetic entries.
+func (a Activity) Format(j *Job) string {
+	if a.hasEvent && j != nil {
+		if text, _, ok := describe(j, a.event); ok {
+			return text
+		}
+	}
+	return a.Text
+}
+
+// RefreshActivityLocale re-formats cached activity texts on all known jobs in
+// the active UI locale and marks activity dirty.
+func (s *Store) RefreshActivityLocale() {
+	changed := false
+	for _, j := range s.byID {
+		for i := range j.Activity {
+			if j.Activity[i].hasEvent {
+				if text, kind, ok := describe(j, j.Activity[i].event); ok {
+					if j.Activity[i].Text != text || j.Activity[i].Kind != kind {
+						j.Activity[i].Text = text
+						j.Activity[i].Kind = kind
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	if changed {
+		s.markDirty(DirtyActivity)
+	}
+}
 
 // ActivityKind colors an activity line.
 type ActivityKind int
@@ -830,6 +867,14 @@ func (s *Store) acceptJob(j domain.Job) {
 	if s.submittedBeforeSnap != nil && j.ID != "" {
 		s.submittedBeforeSnap[j.ID] = struct{}{}
 	}
+	if prev := s.byID[j.ID]; prev == nil {
+		addStatusCount(&s.Counts, j.Status)
+		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
+	} else if prev.Status != j.Status {
+		subStatusCount(&s.Counts, prev.Status)
+		addStatusCount(&s.Counts, j.Status)
+		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
+	}
 	s.upsert(j)
 }
 
@@ -881,6 +926,8 @@ func (s *Store) remove(id string) {
 	delete(s.submittedBeforeSnap, id)
 	j := s.byID[id]
 	if j == nil {
+		s.batch.forget(id)
+		s.batch.resetIfIdle(s.Count(TabActive))
 		s.Queue.runGone(s, id)
 		s.notifyBatch.remove(id)
 		s.flushNotifyBatchIfIdle()
@@ -888,7 +935,7 @@ func (s *Store) remove(id string) {
 	}
 	s.Queue.runFeed(s, j, true)
 	delete(s.byID, id)
-	delete(s.batch.active, id)
+	s.batch.forget(id)
 	s.batch.resetIfIdle(s.Count(TabActive))
 	s.notifyBatch.remove(id)
 	s.Search.gone[id] = true
@@ -1033,7 +1080,7 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 	for _, de := range batch {
 		e := de.ev
 		if text, kind, ok := describe(j, e); ok {
-			if j.logActivity(Activity{At: e.CreatedAt, Text: text, Kind: kind, id: e.ID}) {
+			if j.logActivity(Activity{At: e.CreatedAt, Text: text, Kind: kind, id: e.ID, event: e, hasEvent: true}) {
 				s.markDirty(DirtyActivity)
 			}
 		}
@@ -1180,7 +1227,13 @@ func (s *Store) Count(t Tab) int {
 	c := s.Counts
 	switch t {
 	case TabActive:
-		return c.Queued + c.Running
+		localActive := 0
+		for _, j := range s.Jobs {
+			if j.Status == domain.JobQueued || j.Status == domain.JobRunning {
+				localActive++
+			}
+		}
+		return max(c.Queued+c.Running, localActive)
 	case TabDone:
 		return c.Completed
 	case TabFailed:

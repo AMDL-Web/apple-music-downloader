@@ -64,8 +64,9 @@ const SnapshotLimit = 200
 func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 	retry := c.newRetry()
 	var cursor int64
-	// resumed is set once a stream ran since the snapshot.
-	haveSnapshot, hadSnapshot, resumed, cursorReset := false, false, false, false
+	// resumed is set once a stream ran since the snapshot; lastDelivered
+	// tracks whether the last stream delivered at least one event.
+	haveSnapshot, hadSnapshot, resumed, lastDelivered, cursorReset := false, false, false, false, false
 	state := func(s ConnState) {
 		if h.State != nil {
 			h.State(s)
@@ -90,6 +91,11 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 			if head.EventCursor < cursor {
 				haveSnapshot = false
 				cursorReset = true
+			} else if !lastDelivered && head.EventCursor > cursor {
+				// Re-fetch a full snapshot if the previous stream ended without
+				// delivering events while newer events already landed on the
+				// backend (e.g. proxy dropping SSE streams with HTTP 200 EOF).
+				haveSnapshot = false
 			}
 		}
 		if !haveSnapshot {
@@ -109,9 +115,10 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 			if h.Snapshot != nil {
 				h.Snapshot(list)
 			}
-			cursor, haveSnapshot, hadSnapshot, resumed, cursorReset = list.EventCursor, true, true, false, false
+			cursor, haveSnapshot, hadSnapshot, resumed, lastDelivered, cursorReset = list.EventCursor, true, true, false, false, false
 		}
 		opened := time.Time{}
+		hadEvent := false
 		res, err := c.Stream(ctx, "/api/v1/downloads/events", strconv.FormatInt(cursor, 10),
 			func() {
 				opened = time.Now()
@@ -131,6 +138,7 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 				} else {
 					msg.Resource = nil
 				}
+				hadEvent = true
 				if msg.EventID > cursor {
 					cursor = msg.EventID
 				}
@@ -142,6 +150,7 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 			return
 		}
 		resumed = true
+		lastDelivered = hadEvent
 		switch {
 		case res.Status >= 400 && res.Status < 500:
 			haveSnapshot = false

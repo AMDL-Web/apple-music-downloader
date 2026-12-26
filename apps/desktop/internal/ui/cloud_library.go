@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -358,12 +359,22 @@ func (a *App) cloudTransferTargets(src cloudTransferSource) []client.Account {
 }
 
 func (a *App) cloudTransferSourceFor(p *store.AlbumPage, j *store.Job) (cloudTransferSource, bool) {
+	// Cross-region catalog transfer requires a public catalog album/playlist/song;
+	// private library-only items (l.*/p.*/i.*) cannot be queried via catalog APIs.
+	if p != nil && (p.From.LibraryAlbum != "" ||
+		ampapi.IsLibraryAlbumID(p.ID) || ampapi.IsLibraryPlaylistID(p.ID) || ampapi.IsLibrarySongID(p.ID)) {
+		return cloudTransferSource{}, false
+	}
 	link := a.pageURL(p, j)
 	if link == "" {
 		return cloudTransferSource{}, false
 	}
 	parsed, err := applemusic.ParseURL(link, applemusic.AlbumTrackModeSong)
 	if err != nil || (parsed.Type != applemusic.TypeAlbum && parsed.Type != applemusic.TypePlaylist && parsed.Type != applemusic.TypeSong) {
+		return cloudTransferSource{}, false
+	}
+	if ampapi.IsLibraryAlbumID(parsed.ID) || ampapi.IsLibraryPlaylistID(parsed.ID) || ampapi.IsLibrarySongID(parsed.ID) ||
+		ampapi.IsLibrarySongID(parsed.TrackID) {
 		return cloudTransferSource{}, false
 	}
 	src := cloudTransferSource{

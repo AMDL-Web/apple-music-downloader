@@ -777,6 +777,9 @@ func (a *App) languageSettingRow() {
 		settingsSelect("app-language", title, settingsChoiceWidth, cur, choices).OnChange(func() {
 			if a.Act != nil {
 				a.Act.SetLocale(cur.Peek())
+				if a.Store != nil {
+					a.Store.RefreshActivityLocale()
+				}
 				a.Sync()
 			}
 		})

@@ -13273,6 +13273,30 @@ func (msgs Messages) StoreDownloadingItem(name string) string {
 	return Catalog.Format(msgs.locale, "storeDownloadingItem", map[string]any{"name": name})
 }
 
+// StoreQueuedItem says "Queued {name}"
+// in the language the app shows.
+func StoreQueuedItem(name string) string {
+	return Catalog.Say("storeQueuedItem", map[string]any{"name": name})
+}
+
+// StoreQueuedItem says "Queued {name}"
+// in the language of msgs.
+func (msgs Messages) StoreQueuedItem(name string) string {
+	return Catalog.Format(msgs.locale, "storeQueuedItem", map[string]any{"name": name})
+}
+
+// LibraryAlbumUnavailableTip says "No catalog match or tracks available"
+// in the language the app shows.
+func LibraryAlbumUnavailableTip() string {
+	return Catalog.Say("libraryAlbumUnavailableTip", nil)
+}
+
+// LibraryAlbumUnavailableTip says "No catalog match or tracks available"
+// in the language of msgs.
+func (msgs Messages) LibraryAlbumUnavailableTip() string {
+	return Catalog.Format(msgs.locale, "libraryAlbumUnavailableTip", nil)
+}
+
 // StoreRecordsResetSkipped says "{reset} reset, {skipped} skipped while downloading"
 // in the language the app shows.
 func StoreRecordsResetSkipped(reset string, skipped string) string {

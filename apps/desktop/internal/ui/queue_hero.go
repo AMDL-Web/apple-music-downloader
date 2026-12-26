@@ -337,7 +337,10 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 		a.flySourceTextFn(func() ui.Element {
 			return ui.Text(func() string {
 				_ = a.sig.revJobStatus.Get()
-				name := curJob().Name()
+				_ = a.sig.revRecords.Get()
+				j := curJob()
+				_ = a.jobRev(j.ID)
+				name := a.heroDisplayName(j)
 				if compact {
 					return name
 				}
@@ -345,12 +348,14 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 			}).Style(
 				s.Dynamic(func() s.Attr {
 					_ = a.sig.revJobStatus.Get()
-					return displayStyleFor(curJob().Name(), size)
+					j := curJob()
+					_ = a.jobRev(j.ID)
+					return displayStyleFor(a.heroDisplayName(j), size)
 				}),
 				s.TextColor(hc.title.Get), s.MaxLines(lines), s.Ellipsis("…"),
 			)
 		}, func() ui.Span {
-			return displaySpan(curJob().Name(), size)
+			return displaySpan(a.heroDisplayName(curJob()), size)
 		}, from, partTitle, hc.title.Get, lines)
 	})
 	renderArtist := func() {
@@ -505,14 +510,53 @@ func jobFallbackBadge(j *store.Job) (string, bool) {
 	return formatFallbackBadge(downCodecs, latCodecs)
 }
 
+// singleTrackTitle returns the concrete track title for a single-track
+// partial album download (!WantedAll) or song run once its item is loaded,
+// returning "" for full-album releases or multi-track runs.
+func (a *App) singleTrackTitle(j *store.Job, r *store.Record) string {
+	if j == nil || j.IsMusicVideo() || j.TotalItems != 1 || len(j.Items) != 1 {
+		return ""
+	}
+	title := strings.TrimSpace(j.Items[0].Title)
+	if title == "" {
+		return ""
+	}
+	if r != nil && r.Ref.Kind == domain.ResourceAlbum && r.WantedAll {
+		return ""
+	}
+	if r == nil && j.Type != "song" {
+		return ""
+	}
+	return title
+}
+
+// heroDisplayName returns the title shown in the queue hero, surfacing the
+// downloaded song name for a single-track partial album download instead of
+// only showing the parent album name.
+func (a *App) heroDisplayName(j *store.Job) string {
+	if j == nil {
+		return ""
+	}
+	if track := a.singleTrackTitle(j, a.rowRecord(j)); track != "" {
+		return track
+	}
+	return j.Name()
+}
+
 // heroTrackCount returns the track count shown on the hero tag: for a completed
-// record run (such as a "Download the rest" follow-up run), prefer the full
-// record track count so the hero agrees with the queue row below it.
+// whole-album/playlist follow-up run (WantedAll), prefer the full record track
+// count so the hero agrees with the queue row below it; for partial album runs
+// (!WantedAll), keep the run's track count instead of jumping to the full
+// album release count.
 func (a *App) heroTrackCount(j *store.Job) int {
 	n := j.TotalItems
 	if j.Status == domain.JobCompleted && j.ResourceID != "" {
 		if r := a.rowRecord(j); r != nil {
-			n = max(n, r.TrackCount(), r.TracksDone)
+			if r.WantedAll {
+				n = max(n, r.TrackCount(), r.TracksDone)
+			} else if n <= 0 {
+				n = max(r.TracksWanted, r.TracksDone)
+			}
 		}
 	}
 	return n

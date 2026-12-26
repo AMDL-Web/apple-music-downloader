@@ -963,6 +963,7 @@ type activityEntry struct {
 }
 
 func (a *App) activity(jobID string, width func() float32) {
+	c := ui.Current()
 	st := a.activityListState(jobID)
 	curJob := func() *store.Job {
 		if j := a.Store.Detail(); j != nil && j.ID == jobID {
@@ -971,6 +972,7 @@ func (a *App) activity(jobID string, width func() float32) {
 		return a.Store.Job(jobID)
 	}
 	items := ui.NewMemoFunc(func() []activityEntry {
+		_ = c.Locale()
 		_ = a.sig.revActivity.Get()
 		_ = a.jobRev(jobID)
 		j := curJob()
@@ -984,6 +986,7 @@ func (a *App) activity(jobID string, width func() float32) {
 			if ek == 0 {
 				ek = -int64(n - i)
 			}
+			ev.Text = ev.Format(j)
 			out[i] = activityEntry{key: ek, ev: ev}
 		}
 		return out

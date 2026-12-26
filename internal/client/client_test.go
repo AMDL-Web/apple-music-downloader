@@ -442,6 +442,62 @@ func TestFollowFeedStartsOverWhenTheBackendHasFewerEvents(t *testing.T) {
 	}
 }
 
+func TestFollowFeedFallsBackToSnapshotWhenBrokenStreamMissesEvents(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	downloadsCalls := 0
+	streamCalls := 0
+	srv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			downloadsCalls++
+			limit := r.URL.Query().Get("limit")
+			if limit == "1" {
+				// Newer events landed while the SSE stream dropped.
+				encodeJSON(w, DownloadList{EventCursor: 15, Downloads: []domain.Job{}})
+				return
+			}
+			if downloadsCalls == 1 {
+				encodeJSON(w, DownloadList{
+					EventCursor:  10,
+					StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+					Downloads:    []domain.Job{{ID: "j1", Type: "song", Status: domain.JobQueued}},
+				})
+				return
+			}
+			encodeJSON(w, DownloadList{
+				EventCursor:  15,
+				StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+				Downloads:    []domain.Job{{ID: "j1", Type: "song", Status: domain.JobCompleted}},
+			})
+		case "/api/v1/downloads/events":
+			streamCalls++
+			// Simulate proxy cutting the SSE stream with HTTP 200 EOF and zero events.
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+	c := newTestClient(t, srv)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var statuses []domain.JobStatus
+	c.FollowFeed(ctx, FeedHandlers{
+		Snapshot: func(l DownloadList) {
+			if len(l.Downloads) > 0 {
+				statuses = append(statuses, l.Downloads[0].Status)
+				if l.Downloads[0].Status == domain.JobCompleted {
+					cancel()
+				}
+			}
+		},
+	})
+	if want := "[queued completed]"; fmt.Sprint(statuses) != want {
+		t.Fatalf("snapshot statuses = %v, want %s (streamCalls=%d)", statuses, want, streamCalls)
+	}
+}
+
 func TestFollowJobConfirmsTerminalAfter204(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex

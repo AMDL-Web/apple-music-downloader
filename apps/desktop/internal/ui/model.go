@@ -404,6 +404,11 @@ type App struct {
 
 	artistConfirmOpen bool
 	artistConfirm     artistDownloadConfirm
+	// artistReturn remembers the non-Home screen that jumped directly into an
+	// artist view (via openArtistDirect) so Back shows and returns to that screen.
+	artistReturn         Screen
+	artistReturnTrail    []Screen
+	artistReturnDetailID string
 	// field is home's field, and fieldTxt its text, which follows the
 	// store's Omni.Text.
 	field    *ui.TextAreaElement
@@ -734,6 +739,9 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	}
 	a.fly.instant = true
 	a.trail = nil
+	a.artistReturn = ScreenHome
+	a.artistReturnTrail = nil
+	a.artistReturnDetailID = ""
 	a.setScreen(s)
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()

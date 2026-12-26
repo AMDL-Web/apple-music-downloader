@@ -1038,8 +1038,10 @@ func (a *App) videoFailedDossier(k videoDossierKey, readJob func() *store.Job) {
 }
 
 func (a *App) videoActivityLog(readJob func() *store.Job) {
+	c := ui.Current()
 	expanded := ui.NewSignal(false)
 	items := ui.NewMemoFunc(func() []activityEntry {
+		_ = c.Locale()
 		_ = a.sig.revActivity.Get()
 		j := readJob()
 		if j == nil {
@@ -1052,6 +1054,7 @@ func (a *App) videoActivityLog(readJob func() *store.Job) {
 			if ek == 0 {
 				ek = -int64(n - i)
 			}
+			ev.Text = ev.Format(j)
 			out[i] = activityEntry{key: ek, ev: ev}
 		}
 		return out

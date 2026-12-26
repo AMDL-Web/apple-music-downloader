@@ -3,6 +3,7 @@ package ui
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,11 +42,15 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 	// record's share, with the rest to add. A whole-album record whose run
 	// partially failed keeps its run so failed tracks, progress, activity, and
 	// Retry/Remove remain visible.
-	if s.Job(job) != nil {
+	if j := s.Job(job); j != nil {
 		hit := a.albumPageHit(&s.Search.Album)
 		if r := s.HitRecord(hit); r != nil && !r.WantedAll {
-			if mark, _ := s.HitMark(hit); mark == store.MarkPartial {
-				job = ""
+			rec := s.Queue.Find(ref)
+			failedRun := j.Status == domain.JobFailed || (rec != nil && rec.Failed())
+			if !failedRun {
+				if mark, _ := s.HitMark(hit); mark == store.MarkPartial {
+					job = ""
+				}
 			}
 		}
 	}
@@ -1281,6 +1286,8 @@ func (a *App) pageFiguresWith(l heroLayout, p *store.AlbumPage, j *store.Job, f 
 	length := figure{name: locales.AlbumFigureLength(), value: "—"}
 	if m := int(duration.Round(time.Minute) / time.Minute); m > 0 {
 		length = figure{name: locales.AlbumFigureLength(), value: strconv.Itoa(m), unit: locales.AlbumFigureMinUnit()}
+	} else if duration > 0 {
+		length = figure{name: locales.AlbumFigureLength(), value: format.Duration(duration)}
 	}
 	if playlist {
 		count := "—"
@@ -2353,10 +2360,23 @@ func (a *App) pageURL(p *store.AlbumPage, j *store.Job) string {
 }
 
 // openArtistDirect jumps to Home and opens artist h directly by its exact
-// Apple Music catalog ID, without overwriting Omni or running a name search.
+// Apple Music catalog ID, without running a name search. When jumping from a
+// non-Home screen (such as Queue or an Album page), it records the origin for
+// the Back button and clears any stale multiline pasted URLs on Home so the
+// old URL box doesn't pin above the artist shelf.
 func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
 	if h.ID == "" {
 		return
+	}
+	prev := a.Screen
+	var prevTrail []Screen
+	var prevDetailID string
+	if prev == ScreenAlbum {
+		prevTrail = slices.Clone(a.trail)
+		prevDetailID = a.Store.DetailID
+	}
+	if prev != ScreenHome && len(a.Store.Omni.Links) > 0 {
+		a.Store.SetOmniText("")
 	}
 	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	a.backKeyed, a.focusArtistBack = false, false
@@ -2367,4 +2387,10 @@ func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
 	a.artistFly.instant = true
 	a.Store.OpenArtistIn(h, storefront)
 	a.goScreen(ScreenHome, false)
+	if prev != ScreenHome {
+		a.artistReturn = prev
+		a.artistReturnTrail = prevTrail
+		a.artistReturnDetailID = prevDetailID
+		a.Sync()
+	}
 }

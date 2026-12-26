@@ -230,10 +230,13 @@ type QueueList struct {
 	countBusy      bool
 	countAgain     bool
 	// countsIn is set once the first read of the counts landed or failed.
-	countsIn   bool
-	open       bool
-	byRef      map[domain.ResourceRef]*Record
-	byRefValid bool
+	countsIn bool
+	// ClearQueueGen increments whenever ClearQueue removes queued/running runs
+	// so the queue view can clamp/reset its scroll offset cleanly.
+	ClearQueueGen uint64
+	open          bool
+	byRef         map[domain.ResourceRef]*Record
+	byRefValid    bool
 }
 
 func (q *QueueList) reset() { *q = QueueList{} }
@@ -352,6 +355,8 @@ func (s *Store) ClearQueue(includeRunning bool) {
 			if total == 0 {
 				s.setNotice(locales.StoreNothingToClear(), false)
 			} else {
+				s.Queue.ClearQueueGen++
+				s.markDirty(DirtyQueue)
 				s.setNotice(locales.StoreClearedQueue(total), false)
 			}
 			s.recordsChanged()
@@ -470,6 +475,7 @@ func (s *Store) applyClearedHistory(scope string) {
 			continue
 		}
 		delete(s.byID, j.ID)
+		s.batch.forget(j.ID)
 		s.Search.gone[j.ID] = true
 		delete(s.Selection, j.ID)
 		delete(s.notified, j.ID)
@@ -551,13 +557,16 @@ func (s *Store) applyClearedHistory(scope string) {
 	switch scope {
 	case "all":
 		q.done, q.failed, q.history, q.stationTerm = 0, 0, 0, 0
+		s.batch.clearDone()
 	case "completed":
 		q.history = max(0, q.history-q.done)
 		q.done = 0
+		s.batch.clearDone()
 	case "failed":
 		q.history = max(0, q.history-q.failed)
 		q.failed = 0
 	}
+	s.batch.resetIfIdle(s.Count(TabActive))
 	s.dirty.AllJobs = true
 	s.markDirty(DirtyJobs | DirtyJobStatus | DirtyQueue | DirtyRecords | DirtySummary | DirtyLibrary)
 	s.bumpJobs()
@@ -778,17 +787,28 @@ func (q *QueueList) FindRun(id string) *Job {
 
 // LiveRun is the queued or running run of record r the store holds, or
 // nil: by the record's newest mark, which a download or reset sets before
-// the feed sends the record.
+// the feed sends the record, with a fallback scan of live jobs by ResourceRef
+// so stale marks during SSE drops never duplicate a row in Up next and Earlier.
 func (s *Store) LiveRun(r *Record) *Job {
 	if r == nil {
 		return nil
 	}
-	id := r.ActiveJobID
-	if m, ok := s.Records.marks[r.Ref]; ok {
-		id = m.ActiveJobID
+	if m, ok := s.Records.marks[r.Ref]; ok && m.ActiveJobID != "" {
+		if j := s.byID[m.ActiveJobID]; j != nil && !j.Status.IsTerminal() {
+			return j
+		}
 	}
-	if j := s.byID[id]; id != "" && j != nil && !j.Status.IsTerminal() {
-		return j
+	if r.ActiveJobID != "" {
+		if j := s.byID[r.ActiveJobID]; j != nil && !j.Status.IsTerminal() {
+			return j
+		}
+	}
+	if r.Ref.Kind != "" && r.Ref.ID != "" {
+		for _, j := range s.Jobs {
+			if !j.Status.IsTerminal() && j.ResourceKind == r.Ref.Kind && j.ResourceID == r.Ref.ID {
+				return j
+			}
+		}
 	}
 	return nil
 }
@@ -1160,6 +1180,11 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 					}
 					l.streams[i] = streams[i]
 					l.views[i]++
+					if i == streamAlbums {
+						for _, row := range streams[i].items {
+							s.noteReleaseTrackCount(row.Record)
+						}
+					}
 				}
 				l.read, l.Status, l.Err = true, SearchReady, ""
 				s.bumpQueueTab(t, true)
@@ -1186,6 +1211,7 @@ func (s *Store) SeedQueue(records []Record) {
 			continue
 		}
 		for _, r := range records {
+			s.noteReleaseTrackCount(&r)
 			if recordOnTab(r, t) {
 				rec := r
 				i := recordStreamIndex(r.Ref.Kind)
@@ -1442,6 +1468,11 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 		case ok:
 			st.removeAt(at)
 			st.total = max(0, st.total-1)
+			if t == TabDone {
+				q.done = max(0, q.done-1)
+			} else if t == TabFailed {
+				q.failed = max(0, q.failed-1)
+			}
 			moved = true
 			s.bumpQueueTab(t, true)
 			anyStructural = true
@@ -1449,6 +1480,11 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 			rec := r
 			st.insertSorted(QueueRow{Record: &rec}, false)
 			st.total++
+			if t == TabDone {
+				q.done++
+			} else if t == TabFailed {
+				q.failed++
+			}
 			moved = true
 			s.bumpQueueTab(t, true)
 			anyStructural = true

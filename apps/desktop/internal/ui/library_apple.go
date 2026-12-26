@@ -1384,9 +1384,20 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 					}
 					return style.CursorDefault
 				}),
+				style.Opacity(func() float32 {
+					if a.appleOpen(kind, curItem()) != nil {
+						return 1
+					}
+					return 0.65
+				}),
 			).Label(func() string {
 				name, _ := appleTileMeta(kind, curItem())
 				return name
+			}).Tooltip(func() string {
+				if a.appleOpen(kind, curItem()) == nil {
+					return locales.LibraryAlbumUnavailableTip()
+				}
+				return ""
 			})
 			open.OnClick(func() {
 				cur := ui.Untrack(curItem)
@@ -1395,7 +1406,10 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 					// playlist's tracks open in place and fly nothing.
 					a.openingFrom(a.appleFrom(kind, cur))
 					act()
+					return
 				}
+				a.Store.ShowNotice(locales.LibraryAlbumUnavailableTip(), false)
+				a.Sync()
 			})
 			open.Children(func() {
 				coverBorder := lightCoverBorder()
@@ -1541,8 +1555,14 @@ func (a *App) appleHit(kind string, it domain.AppleLibraryItem) (client.SearchHi
 	if m == nil {
 		m = it.Resource
 	}
+	trackCount := it.TrackCount
+	if rk == domain.ResourceAlbum {
+		if rel := a.Store.ReleaseTrackCount(rk, targetID); rel > trackCount {
+			trackCount = rel
+		}
+	}
 	return client.SearchHit{Type: typ, ID: targetID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, URL: it.URL,
-		TrackCount: it.TrackCount, DurationMS: it.DurationMS, Resource: m}, true
+		TrackCount: trackCount, DurationMS: it.DurationMS, Resource: m}, true
 }
 
 // appleFrom is the name a flight from an Apple tile's cover goes by: its
@@ -1598,7 +1618,11 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 				_ = a.jobRev(r.ActiveJobID)
 			}
 		}
+		emptyFinishedOrWanted := false
 		if h, ok := a.appleHit(kind, it); ok {
+			if r := s.HitRecord(h); r != nil && r.TracksDone == 0 && (r.State == domain.RecordComplete || r.TracksWanted > 0) {
+				emptyFinishedOrWanted = true
+			}
 			// The record's own mark, as a search tile's: queued, paused, partly
 			// downloaded (its click adds the rest) or downloaded.
 			if mark, _ := s.HitMark(h); mark != store.MarkNone {
@@ -1606,7 +1630,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 			}
 		}
 		switch {
-		case targetID != "" && l.Kept[targetID]:
+		case targetID != "" && !emptyFinishedOrWanted && l.Kept[targetID]:
 			return appleControlKey{mode: "kept", name: it.Name, catalogID: targetID}
 		case it.URL == "":
 			return appleControlKey{mode: "none"}

@@ -739,6 +739,11 @@ func (s *Store) act(id, okText string, call func(*client.Client, context.Context
 	}()
 }
 
+// ShowNotice displays a toast message to the user.
+func (s *Store) ShowNotice(text string, isErr bool) {
+	s.setNotice(text, isErr)
+}
+
 func (s *Store) setNotice(text string, isErr bool) {
 	kind := NoticeOK
 	if isErr {

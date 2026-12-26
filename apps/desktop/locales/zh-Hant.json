@@ -1104,6 +1104,8 @@
   "storeSyncingLibrary": "正在同步你的 Apple Music 資料庫",
   "storeSyncAlreadyRunning": "Apple Music 資料庫正在同步中",
   "storeDownloadingItem": "正在下載 {name}",
+  "storeQueuedItem": "已將 {name} 加入佇列",
+  "libraryAlbumUnavailableTip": "無目錄匹配且暫無曲目",
   "storeRecordsResetSkipped": "已重設 {reset}，{skipped} 因正在下載而略過",
   "storeRecordsReset": "已重設 {reset}",
   "storeAddingAgain": "正在重新加入",
