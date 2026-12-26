@@ -92,7 +92,7 @@
         ],
         [
           "Integrity",
-          "Check audio as it arrives and verify the final file."
+          "Verify audio as it arrives, with opt-in lossless ALAC repair."
         ],
         [
           "Loudness",
@@ -112,7 +112,7 @@
         ],
         [
           "Selection",
-          "Add tracks, albums, playlists, stations or artists."
+          "Save songs, albums, personal playlists, artists or uploads."
         ],
         [
           "Accounts",
@@ -135,16 +135,16 @@
           "Stream as you download or play your local copy."
         ],
         [
+          "Recognize",
+          "Identify songs from mic, clips or system audio with live sync."
+        ],
+        [
           "Spatial audio",
           "Orbit the room and follow each sound in 3D."
         ],
         [
           "Videos",
           "Watch in HDR or Dolby Vision with optional subtitles."
-        ],
-        [
-          "Appearance",
-          "Pick a theme, wallpaper or colors from the cover."
         ]
       ],
       "guide": "Try the player online",
@@ -192,7 +192,7 @@
         ],
         [
           "Upkeep",
-          "Scan for missing files, fill gaps or migrate a library."
+          "Scan missing files, convert to FLAC or run lossless ALAC repair."
         ]
       ],
       "guide": "Build a processing rule",
@@ -204,11 +204,11 @@
       "rows": [
         [
           "Library",
-          "Sync Apple Music songs and playlists per account."
+          "Sync Apple Music libraries per account and auto-download albums."
         ],
         [
-          "At home",
-          "Turn on auto-download to save the entire album."
+          "Cloud",
+          "Upload local albums to iCloud and transfer across storefronts."
         ],
         [
           "Servers",
@@ -216,7 +216,7 @@
         ],
         [
           "Hooks",
-          "Notify Telegram, Bark or Slack, or run a script."
+          "Notify chat apps or run bidirectional jsonl_v1 scripts."
         ]
       ],
       "guide": "Set up automation",
@@ -236,11 +236,11 @@
         ],
         [
           "HTTP API",
-          "Submit jobs and track live progress over SSE."
+          "Submit jobs over HTTP, SSE, amdl:// links or macOS Share."
         ],
         [
           "MCP",
-          "Let an agent find music, check quality and queue jobs."
+          "Let an agent search, download, transfer and repair via 85 tools."
         ]
       ],
       "guide": "Explore commands and MCP",
@@ -281,6 +281,7 @@
     "console": "Web console",
     "terminal": "CLI and terminal UI",
     "hooks": "Automation hooks",
+    "alacRepair": "ALAC repair protocol",
     "agents": {
       "tools": "All 85 MCP capabilities",
       "groups": {
