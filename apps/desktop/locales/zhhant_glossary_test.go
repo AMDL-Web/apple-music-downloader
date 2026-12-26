@@ -160,26 +160,6 @@ func isZhHantFieldName(name string) bool {
 	return strings.EqualFold(name, "zhhant") || strings.EqualFold(name, "zh_hant")
 }
 
-func structZhHantFieldIndex(st *ast.StructType) int {
-	if st == nil || st.Fields == nil {
-		return -1
-	}
-	idx := 0
-	for _, f := range st.Fields.List {
-		if len(f.Names) == 0 {
-			idx++
-			continue
-		}
-		for _, n := range f.Names {
-			if isZhHantFieldName(n.Name) {
-				return idx
-			}
-			idx++
-		}
-	}
-	return -1
-}
-
 type fallbackImporter struct {
 	base types.Importer
 }
