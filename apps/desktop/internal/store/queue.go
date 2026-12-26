@@ -128,14 +128,18 @@ func (s *Store) MoveJob(id string, to int) {
 	s.move = &queueMove{gen: s.moveGen, order: order}
 	s.markDirty(DirtyJobStatus)
 	s.bumpJobs()
+	var startedStateCursor int64
+	if cur := s.byID[id]; cur != nil {
+		startedStateCursor = cur.stateCursor
+	}
 	gen, c, ctx, epoch, startedSnapSeq := s.moveGen, s.client, s.ctx, s.dbEpoch, s.snapshotSeq
 	go func() {
 		j, err := c.Move(ctx, id, req)
-		s.postEpoch(ctx, epoch, func() { s.applyMove(gen, startedSnapSeq, j, err) })
+		s.postEpoch(ctx, epoch, func() { s.applyMove(gen, startedSnapSeq, startedStateCursor, j, err) })
 	}()
 }
 
-func (s *Store) applyMove(gen int, startedSnapSeq uint64, j domain.Job, err error) {
+func (s *Store) applyMove(gen int, startedSnapSeq uint64, startedStateCursor int64, j domain.Job, err error) {
 	// A later move keeps its order on screen until its own answer.
 	if s.move != nil && s.move.gen == gen {
 		s.move = nil
@@ -145,6 +149,9 @@ func (s *Store) applyMove(gen int, startedSnapSeq uint64, j domain.Job, err erro
 	switch {
 	case err == nil:
 		if s.snapshotSeq > startedSnapSeq {
+			return
+		}
+		if cur := s.byID[j.ID]; cur != nil && (cur.stateCursor > startedStateCursor || (!cur.UpdatedAt.IsZero() && !j.UpdatedAt.IsZero() && j.UpdatedAt.Before(cur.UpdatedAt))) {
 			return
 		}
 		s.upsert(j)
@@ -173,7 +180,17 @@ func (s *Store) readQueue() {
 				return
 			}
 			for _, dj := range l.Downloads {
-				s.upsert(dj)
+				if cur := s.byID[dj.ID]; cur != nil {
+					if l.EventCursor > 0 && cur.stateCursor > l.EventCursor {
+						continue
+					}
+					if l.EventCursor == 0 && !cur.UpdatedAt.IsZero() && !dj.UpdatedAt.IsZero() && dj.UpdatedAt.Before(cur.UpdatedAt) {
+						continue
+					}
+				}
+				if j := s.upsert(dj); j != nil && l.EventCursor > j.stateCursor {
+					j.stateCursor = l.EventCursor
+				}
 			}
 		})
 	}()

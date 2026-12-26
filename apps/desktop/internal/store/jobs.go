@@ -584,9 +584,9 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 		s.Library.stopRead()
 		s.Library.syncPolling = false
 		if s.Library.Bulk.inFlight {
-			// Keep Bulk.inFlight/Submitting active until the in-flight POST
-			// returns via postIf so no second concurrent bulk POST can fire.
-			s.Library.Bulk.gen++
+			// Keep Bulk.inFlight/Submitting and Bulk.gen intact so the
+			// in-flight POST blocks duplicate submits AND only closes the
+			// dialog if the user did not subsequently open a newer preview.
 			s.Library.Bulk.Loading = false
 			s.Library.Bulk.Preview = nil
 		} else if s.Library.Bulk.Open {

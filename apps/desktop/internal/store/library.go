@@ -1528,7 +1528,7 @@ func (s *Store) ConfirmAppleBulkDownload() {
 				b.inFlight = false
 			}
 			if s.dbEpoch != epoch {
-				if b.submitGen == submitGen {
+				if b.gen == gen {
 					b.Submitting = false
 					b.Open = false
 					b.Preview = nil

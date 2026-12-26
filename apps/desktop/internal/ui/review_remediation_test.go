@@ -1959,4 +1959,69 @@ func TestCursorResetBulkDownloadPreventsDuplicateSubmitAndShowsRetryOnPreview(t 
 			t.Fatalf("bulk preview Retry failed: preview=%+v calls=%d", a.Store.Library.Bulk.Preview, previewCalls.Load())
 		}
 	})
+
+	t.Run("old_albums_submit_across_CursorReset_does_not_close_newly_opened_songs_preview", func(t *testing.T) {
+		triggerReset := make(chan struct{})
+		submitEntered := make(chan struct{}, 1)
+		releaseSubmit := make(chan struct{})
+		var closeReset, closeSubmit sync.Once
+		t.Cleanup(func() {
+			closeReset.Do(func() { close(triggerReset) })
+			closeSubmit.Do(func() { close(releaseSubmit) })
+		})
+
+		a, run := cursorResetApp(t, triggerReset, map[string]http.HandlerFunc{
+			"POST /api/v1/apple-library/download": func(w http.ResponseWriter, r *http.Request) {
+				var req client.AppleLibraryDownloadRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.Preview {
+					eligible := 3
+					if req.Kind == "songs" {
+						eligible = 7
+					}
+					testkit.Reply(w, http.StatusOK, client.AppleLibraryDownloadResponse{
+						Kind: req.Kind, Preview: true, Total: eligible, Eligible: eligible,
+					})
+					return
+				}
+				select {
+				case submitEntered <- struct{}{}:
+				default:
+				}
+				<-releaseSubmit
+				testkit.Reply(w, http.StatusAccepted, client.AppleLibraryDownloadResponse{
+					Kind: req.Kind, Queued: 3,
+				})
+			},
+		})
+		run(func() bool { return a.Store.Loaded && a.Store.Conn.Phase == client.Live })
+		oldEpoch := a.Store.DBEpoch()
+
+		// 1. Start albums bulk submit (blocked in POST).
+		a.Store.PreviewAppleBulkDownload("albums", "acct-1", "")
+		run(func() bool { return a.Store.Library.Bulk.Preview != nil && !a.Store.Library.Bulk.Loading })
+		a.Store.ConfirmAppleBulkDownload()
+		testkit.Await(t, submitEntered)
+
+		// 2. CursorReset fires while albums POST is still in flight.
+		closeReset.Do(func() { close(triggerReset) })
+		run(func() bool { return a.Store.DBEpoch() > oldEpoch })
+
+		// 3. User dismisses the old dialog and opens a brand-new songs preview on the new DB.
+		a.Store.CloseAppleBulkDownload()
+		a.Store.PreviewAppleBulkDownload("songs", "acct-1", "")
+		run(func() bool {
+			return a.Store.Library.Bulk.Open && a.Store.Library.Bulk.Kind == "songs" &&
+				a.Store.Library.Bulk.Preview != nil && !a.Store.Library.Bulk.Loading
+		})
+
+		// 4. Old albums POST finally completes: must clear SubmitInFlight ONLY, NEVER close the new songs preview!
+		closeSubmit.Do(func() { close(releaseSubmit) })
+		run(func() bool { return !a.Store.Library.Bulk.SubmitInFlight() })
+
+		b := &a.Store.Library.Bulk
+		if !b.Open || b.Kind != "songs" || b.Preview == nil || b.Preview.Eligible != 7 {
+			t.Fatalf("old albums POST across CursorReset clobbered newly opened songs preview: %+v", *b)
+		}
+	})
 }

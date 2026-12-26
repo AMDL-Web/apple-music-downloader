@@ -2779,3 +2779,179 @@ func TestStaleMoveJobAndReadQueueDoNotOverwriteNewerSnapshotOrder(t *testing.T) 
 		t.Fatalf("j2.QueueOrder overwritten by stale response: %+v", got)
 	}
 }
+
+func TestStaleMoveJobAndReadQueueRespectPerJobStateCursor(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 13, 30, 0, 0, time.UTC)
+	q0, q1, q2, q3 := int64(0), int64(1), int64(2), int64(3)
+	j1 := domain.Job{ID: "j1", Type: "album", Status: domain.JobQueued, QueueOrder: &q1, CreatedAt: now, UpdatedAt: now}
+	j2 := domain.Job{ID: "j2", Type: "album", Status: domain.JobQueued, QueueOrder: &q2, CreatedAt: now.Add(time.Second), UpdatedAt: now}
+	j2First := j2
+	j2First.QueueOrder = &q0
+	j2BackLast := j2
+	j2BackLast.QueueOrder = &q3
+	j2BackLast.UpdatedAt = now.Add(2 * time.Second)
+
+	t.Run("MoveJob_does_not_roll_back_newer_SSE_11_and_12", func(t *testing.T) {
+		t.Parallel()
+		moveEntered := make(chan struct{}, 1)
+		releaseMove := make(chan struct{})
+		var closeMove sync.Once
+		t.Cleanup(func() { closeMove.Do(func() { close(releaseMove) }) })
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		})
+		mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.DownloadList{
+				EventCursor:  10,
+				Total:        2,
+				StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+				Downloads:    []domain.Job{j1, j2},
+			})
+		})
+		mux.HandleFunc("POST /api/v1/downloads/j2/move", func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case moveEntered <- struct{}{}:
+			default:
+			}
+			<-releaseMove
+			testkit.Reply(w, http.StatusOK, j2First)
+		})
+		mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+		})
+		mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.LibrarySummary{})
+		})
+		mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AlbumRecords{})
+		})
+		mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+		})
+		mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+		})
+
+		s, settle, posts := liveCounted(t, mux)
+		settle(func() bool { return s.Loaded && len(s.Queued()) == 2 })
+
+		// Block MoveJob("j2", 0) launched at cursor 10.
+		s.MoveJob("j2", 0)
+		testkit.Await(t, moveEntered)
+
+		// SSE @11 moves j2 first, then SSE @12 moves j2 back to last (queue_order=3).
+		s.ApplyMessage(domain.DownloadFeedMessage{
+			EventID:      11,
+			Type:         "download_upserted",
+			Job:          &j2First,
+			StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+		})
+		s.ApplyMessage(domain.DownloadFeedMessage{
+			EventID:      12,
+			Type:         "download_upserted",
+			Job:          &j2BackLast,
+			StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+		})
+
+		// Release delayed MoveJob response (queue_order=0): must NOT roll back @12!
+		before := posts.Load()
+		closeMove.Do(func() { close(releaseMove) })
+		settle(func() bool { return s.move == nil && posts.Load() >= before+1 })
+
+		queued := s.Queued()
+		if len(queued) != 2 || queued[0].ID != "j1" || queued[1].ID != "j2" {
+			t.Fatalf("delayed MoveJob rolled back SSE @12 order: got [%s, %s], want [j1, j2]", queued[0].ID, queued[1].ID)
+		}
+		if got := s.Job("j2"); got == nil || got.QueueOrder == nil || *got.QueueOrder != 3 {
+			t.Fatalf("j2.QueueOrder rolled back by delayed MoveJob: %+v", got)
+		}
+	})
+
+	t.Run("readQueue_at_11_does_not_roll_back_detail_cursor_12", func(t *testing.T) {
+		t.Parallel()
+		readQueueEntered := make(chan struct{}, 1)
+		releaseReadQueue := make(chan struct{})
+		var closeRQ sync.Once
+		t.Cleanup(func() { closeRQ.Do(func() { close(releaseReadQueue) }) })
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		})
+		mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			if q.Get("status") == "queued" && q.Get("sort") == "queue_order" {
+				select {
+				case readQueueEntered <- struct{}{}:
+				default:
+				}
+				<-releaseReadQueue
+				// Overview cursor is still 10, readQueue answers at cursor 11 with j2 first!
+				testkit.Reply(w, http.StatusOK, client.DownloadList{
+					EventCursor: 11,
+					Downloads:   []domain.Job{j2First, j1},
+					Total:       2,
+				})
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.DownloadList{
+				EventCursor:  10,
+				Total:        2,
+				StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+				Downloads:    []domain.Job{j1, j2},
+			})
+		})
+		mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+		})
+		mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.LibrarySummary{})
+		})
+		mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AlbumRecords{})
+		})
+		mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+		})
+		mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+		})
+
+		s, settle, posts := liveCounted(t, mux)
+		settle(func() bool { return s.Loaded && len(s.Queued()) == 2 })
+
+		// Block readQueue() returning EventCursor=11 (j2 first) while feedCursor stays 10.
+		s.readQueue()
+		testkit.Await(t, readQueueEntered)
+
+		// Per-job detail update advances j2's stateCursor to 12 (j2 moved back to last, queue_order=3)
+		// while global s.feedCursor remains 10.
+		s.applyDetail("j2", client.DownloadDetail{Job: j2BackLast, EventCursor: 12})
+
+		// Release readQueue @11: must NOT overwrite j2's per-job stateCursor @12!
+		before := posts.Load()
+		closeRQ.Do(func() { close(releaseReadQueue) })
+		settle(func() bool { return posts.Load() >= before+1 })
+
+		queued := s.Queued()
+		if len(queued) != 2 || queued[0].ID != "j1" || queued[1].ID != "j2" {
+			t.Fatalf("readQueue@11 rolled back per-job detail@12 order: got [%s, %s], want [j1, j2]", queued[0].ID, queued[1].ID)
+		}
+		if got := s.Job("j2"); got == nil || got.QueueOrder == nil || *got.QueueOrder != 3 || got.stateCursor != 12 {
+			t.Fatalf("j2 regressed after readQueue@11: %+v (stateCursor=%d)", got, got.stateCursor)
+		}
+	})
+}
