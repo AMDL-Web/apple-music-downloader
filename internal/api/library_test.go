@@ -1632,4 +1632,29 @@ func TestResetRecordRefusesMainCodecCollidingWithSecondarySlot(t *testing.T) {
 	// (strictly compliant with openapi.yaml) rather than silently returning 200 reset=0.
 	bulkRec := requestJSON(t, h, http.MethodPost, "/api/v1/library/reset", `{"what":"audio","slot":"main","codecs":["aac"],"filter":{"state":["partial","complete","none"]}}`)
 	assertErrorCode(t, bulkRec, http.StatusBadRequest, CodeInvalidScope)
+
+	// Item 6 (R4 residual): Partial-conflict bulk reset resets eligible records
+	// and reports skipped_conflict in the HTTP 200 JSON body (passing openapitest).
+	if _, err := s.store.AddAlbum(ctx, db.AlbumAdd{ID: "alb2", SongIDs: []string{"s2"}, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb2", SongID: "s2", Slot: domain.SlotMain},
+		db.FileOutcome{Path: "a/s2.m4a", Codec: "alac", FileSize: 1000, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	partialRec := requestJSON(t, h, http.MethodPost, "/api/v1/library/reset", `{"what":"audio","slot":"main","codecs":["aac"],"filter":{"state":["partial","complete","none"]}}`)
+	if partialRec.Code != http.StatusOK {
+		t.Fatalf("partial bulk reset = %d %s", partialRec.Code, partialRec.Body.String())
+	}
+	var partialBody struct {
+		Reset           int `json:"reset"`
+		SkippedActive   int `json:"skipped_active"`
+		SkippedConflict int `json:"skipped_conflict"`
+	}
+	if err := json.Unmarshal(partialRec.Body.Bytes(), &partialBody); err != nil {
+		t.Fatal(err)
+	}
+	if partialBody.Reset != 1 || partialBody.SkippedActive != 0 || partialBody.SkippedConflict != 1 {
+		t.Fatalf("partial bulk reset body = %+v, want reset=1 skipped_active=0 skipped_conflict=1", partialBody)
+	}
 }

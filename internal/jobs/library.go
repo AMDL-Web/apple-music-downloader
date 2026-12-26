@@ -192,7 +192,7 @@ type ResetSelection struct {
 type ResetSelectionResult struct {
 	Reset           int `json:"reset"`
 	SkippedActive   int `json:"skipped_active"`
-	SkippedConflict int `json:"-"`
+	SkippedConflict int `json:"skipped_conflict,omitempty"`
 }
 
 // ResetMany resets every record a selection names, one at a time. A record
@@ -251,7 +251,9 @@ func AudioStatesForFlags(flags []db.RecordFlag) []domain.AudioState {
 	var out []domain.AudioState
 	for _, f := range flags {
 		switch f {
-		case db.FlagFailed, db.FlagWaiting:
+		case db.FlagFailed:
+			out = append(out, domain.AudioFailed, domain.AudioUnavailable)
+		case db.FlagWaiting:
 			out = append(out, domain.AudioFailed)
 		case db.FlagGivenUp:
 			out = append(out, domain.AudioGivenUp)

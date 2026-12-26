@@ -400,12 +400,17 @@ func (s *Server) collectRecentFailures(ctx context.Context, homeDir string) []ex
 		}
 		if evs, err := s.store.ListEventsAfterLimit(ctx, j.ID, 0, exportMaxEventsPerJob); err == nil {
 			for _, ev := range evs {
+				msg := logging.SanitizeExportText(ev.Message, homeDir)
+				if ev.Type == domain.EventHookFailed {
+					// Never export raw exec stderr or arbitrary webhook error text.
+					msg = hooks.ClassifyFailure(ev.Message).FormatDiagnostic()
+				}
 				fj.RecentEvents = append(fj.RecentEvents, exportedFailureEvent{
 					ID:        ev.ID,
 					ItemID:    ev.ItemID,
 					Type:      ev.Type,
-					Phase:     ev.Phase,
-					Message:   logging.SanitizeExportText(ev.Message, homeDir),
+					Phase:     logging.SanitizeExportText(ev.Phase, homeDir),
+					Message:   msg,
 					CreatedAt: ev.CreatedAt,
 				})
 			}

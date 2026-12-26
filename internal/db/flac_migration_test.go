@@ -306,6 +306,40 @@ func TestResetFilesRejectsMainSlotCollidingWithSecondarySlot(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("ResetFiles(s2 main -> aac) = (%d, %v), want (1, nil)", n, err)
 	}
+
+	// Item 5 (R4 residual): Once secondary slot "ec3" is unavailable and main
+	// is changed to "ec3", reactivating secondary slot "ec3" (either explicitly
+	// via Slot:"ec3" or implicitly via Slot:"") must be refused with ErrQualityPresent,
+	// both while main is pending targeting "ec3" and after main finishes as "ec3".
+	if _, err := s.ResetFiles(ctx, FileReset{
+		Kind: domain.ResourceAlbum, ID: "alb1", SongIDs: []string{"s1"},
+		Slot: domain.SlotMain, QualityPriority: []string{"ec3"}, Now: stamp.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("reset s1 main -> ec3: %v", err)
+	}
+	if _, err := s.ResetFiles(ctx, FileReset{
+		Kind: domain.ResourceAlbum, ID: "alb1", SongIDs: []string{"s1"},
+		Slot: "ec3", Now: stamp.Add(6 * time.Minute),
+	}); !errors.Is(err, ErrQualityPresent) {
+		t.Fatalf("ResetFiles(reactivate ec3 while main targets ec3) = %v, want ErrQualityPresent", err)
+	}
+	// Mark s1 main done as "ec3", then try reactivating secondary "ec3" directly AND via Slot:"".
+	if err := s.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: domain.SlotMain},
+		FileOutcome{Path: "/music/01-ec3.m4a", Codec: "ec3", FileSize: 500, Now: stamp.Add(7 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResetFiles(ctx, FileReset{
+		Kind: domain.ResourceAlbum, ID: "alb1", SongIDs: []string{"s1"},
+		Slot: "ec3", Now: stamp.Add(8 * time.Minute),
+	}); !errors.Is(err, ErrQualityPresent) {
+		t.Fatalf("ResetFiles(reactivate ec3 while main holds done ec3) = %v, want ErrQualityPresent", err)
+	}
+	if _, err := s.ResetFiles(ctx, FileReset{
+		Kind: domain.ResourceAlbum, ID: "alb1", SongIDs: []string{"s1"},
+		States: []domain.AudioState{domain.AudioUnavailable}, Now: stamp.Add(9 * time.Minute),
+	}); !errors.Is(err, ErrQualityPresent) {
+		t.Fatalf("ResetFiles(all-slots unavailable reactivation conflicting with main ec3) = %v, want ErrQualityPresent", err)
+	}
 }
 
 // N1 regression: FilesVersion tracks external mutations separately from upgrade

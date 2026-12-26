@@ -752,3 +752,111 @@ func TestManagerDiscardsRemainingCacheOnConcurrentExternalWrite(t *testing.T) {
 		t.Fatalf("expected staleConfirmedPlan refusal, got state=%q lastPlanIn=%q", refused.State, tool.lastPlanIn)
 	}
 }
+
+type steppingVersionMetaStore struct {
+	*blockingMetaStore
+	mu          sync.Mutex
+	stepOnRead  bool
+	ext         uint64
+	upg         uint64
+	postRunRead int
+}
+
+func (s *steppingVersionMetaStore) FilesVersion() (uint64, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ext, upg := s.ext, s.upg
+	if s.stepOnRead {
+		s.postRunRead++
+		// Advance ext right after returning the first post-run sample: if
+		// StartRun sampled twice (once for endExt, once for afterFP), the
+		// second sample would wrongly bind remaining to ext+1.
+		s.ext++
+	}
+	return ext, upg
+}
+
+// Item 2 (R1 residual): StartRun must sample (ext, upg) ONCE after Run ends so
+// an external write arriving immediately afterward cannot be silently bound to
+// the stale remaining cache.
+func TestStartRunSamplesPostRunVersionOnceAtomically(t *testing.T) {
+	t.Parallel()
+	meta := &steppingVersionMetaStore{blockingMetaStore: &blockingMetaStore{}}
+	tool := &hookableTool{
+		id: ToolIDFaststartM4A,
+		probeFn: func(_ context.Context, _ Options) (ProbeSummary, error) {
+			return ProbeSummary{Scanned: 1, Actionable: 1, PaddingChecked: true, plan: "plan-1"}, nil
+		},
+		runFn: func(_ context.Context, _ Options) (RunSummary, error) {
+			meta.mu.Lock()
+			meta.upg++
+			meta.stepOnRead = true
+			meta.mu.Unlock()
+			return RunSummary{
+				Migrated:  1,
+				remaining: &ProbeSummary{Scanned: 1, Actionable: 0, Compliant: 1, PaddingChecked: true, plan: "plan-done"},
+			}, nil
+		},
+	}
+	mgr := NewManager(meta, nil, tool)
+	defer mgr.Close()
+
+	if _, err := mgr.StartRun(ToolIDFaststartM4A, Options{Scope: ScopeDB}); err != nil {
+		t.Fatal(err)
+	}
+	done := waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
+	// Because ext stepped right after StartRun's single post-run sample, the
+	// next read (done) sees the newer ext and expires the cached remaining probe
+	// rather than binding remaining to the post-step ext.
+	if done.Probe != nil {
+		t.Fatalf("remaining probe wrongly bound to post-step external version: %+v", done.Probe)
+	}
+}
+
+// Item 3: Switching downloads_dir from an empty directory to a directory
+// containing legacy M4A files must immediately expire the cached Scanned: 0
+// probe on List()/Get().
+func TestManagerProbeExpiresWhenDownloadsDirChanges(t *testing.T) {
+	t.Parallel()
+	emptyDir := t.TempDir()
+	populatedDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(populatedDir, "01. Legacy.m4a"), makeMinimalTailMP4(bytes.Repeat([]byte{0xab}, 512)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var curDir atomic.Value
+	curDir.Store(emptyDir)
+	store := dbtest.OpenWith(t, db.Options{DownloadsDir: emptyDir})
+	store.FollowDownloadsDir(func() string { return curDir.Load().(string) })
+
+	tool := &FaststartTool{
+		Store:        store,
+		DownloadsDir: func() string { return curDir.Load().(string) },
+	}
+	mgr := NewManager(store, nil, tool)
+	defer mgr.Close()
+
+	if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDir}); err != nil {
+		t.Fatal(err)
+	}
+	snap := waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
+	if snap.Probe == nil || snap.Probe.Scanned != 0 {
+		t.Fatalf("initial empty-dir probe = %+v, want scanned=0", snap.Probe)
+	}
+
+	// Switch downloads_dir to populatedDir (without mutating DB files).
+	curDir.Store(populatedDir)
+	listed := mgr.List()
+	if len(listed) != 1 || listed[0].Probe != nil {
+		t.Fatalf("List() after downloads_dir switch kept stale probe: %+v", listed)
+	}
+
+	// Rescanning picks up the legacy M4A in populatedDir.
+	if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDir}); err != nil {
+		t.Fatal(err)
+	}
+	after := waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
+	if after.Probe == nil || after.Probe.Scanned != 1 || after.Probe.Actionable != 1 {
+		t.Fatalf("rescanned populated-dir probe = %+v, want scanned=1 actionable=1", after.Probe)
+	}
+}

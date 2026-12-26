@@ -313,9 +313,10 @@ func TestDiagnosticSummaryRedactsHookNamesAndExecStderr(t *testing.T) {
 	ctx := t.Context()
 	srv := newServer(t, Deps{})
 	now := time.Now().UTC()
+	// Use JobFailed so recent_failures.json also exports the job and its EventHookFailed rows.
 	if err := srv.store.CreateJob(ctx, domain.Job{
-		ID: "job_hk_diag", Input: "album|us|1", Type: "album", Status: domain.JobCompleted,
-		CreatedAt: now, UpdatedAt: now,
+		ID: "job_hk_diag", Input: "album|us|1", Type: "album", Status: domain.JobFailed,
+		Error: "track failed", CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +327,7 @@ func TestDiagnosticSummaryRedactsHookNamesAndExecStderr(t *testing.T) {
 		},
 		{
 			JobID: "job_hk_diag", Type: domain.EventHookFailed, Phase: "/home/alice/secret-hook",
-			Message: "exit status 1: curl --api-key FAKE_TEST_KEY https://internal.local/secret", CreatedAt: now,
+			Message: "exit status 13: curl --api-key FAKE_TEST_KEY https://internal.local/secret", CreatedAt: now,
 		},
 	} {
 		if _, err := srv.store.AddEvent(ctx, ev); err != nil {
@@ -342,25 +343,41 @@ func TestDiagnosticSummaryRedactsHookNamesAndExecStderr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := zr.Open("summary.txt")
-	if err != nil {
-		t.Fatal(err)
+	files := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f.Name] = string(b)
 	}
-	defer f.Close()
-	b, err := io.ReadAll(f)
-	if err != nil {
-		t.Fatal(err)
+
+	// B5 regression: EVERY member file in the diagnostic ZIP (including
+	// summary.txt AND recent_failures.json) must redact hook paths and strip
+	// raw exec stderr credentials.
+	for name, content := range files {
+		for _, leaked := range []string{"/home/alice", "FAKE_TEST_KEY", "internal.local/secret", "--api-key"} {
+			if strings.Contains(content, leaked) {
+				t.Fatalf("%s leaked sensitive token %q:\n%s", name, leaked, content)
+			}
+		}
 	}
-	summary := string(b)
+
+	summary := files["summary.txt"]
 	if !strings.Contains(summary, "broken-webhook") || !strings.Contains(summary, "category=http_status status_code=500") {
 		t.Fatalf("summary.txt missing structured webhook failure:\n%s", summary)
 	}
-	if !strings.Contains(summary, "~/secret-hook") || !strings.Contains(summary, "category=exit_error exit_code=1") {
+	if !strings.Contains(summary, "~/secret-hook") || !strings.Contains(summary, "category=exit_error exit_code=13") {
 		t.Fatalf("summary.txt missing sanitized exec hook name or structured exit_code:\n%s", summary)
 	}
-	for _, leaked := range []string{"/home/alice", "FAKE_TEST_KEY", "internal.local/secret", "--api-key"} {
-		if strings.Contains(summary, leaked) {
-			t.Fatalf("summary.txt leaked sensitive token %q:\n%s", leaked, summary)
-		}
+
+	recent := files["recent_failures.json"]
+	if !strings.Contains(recent, "~/secret-hook") || !strings.Contains(recent, "category=exit_error exit_code=13") {
+		t.Fatalf("recent_failures.json missing sanitized EventHookFailed phase/classification:\n%s", recent)
 	}
 }

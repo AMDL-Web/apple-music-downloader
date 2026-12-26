@@ -56,6 +56,12 @@ type ALACToFLACTool struct {
 
 func (t *ALACToFLACTool) ID() string         { return ToolIDALACToFLAC }
 func (t *ALACToFLACTool) MinVersion() string { return "2.5.0" }
+func (t *ALACToFLACTool) EffectiveDownloadsDir() string {
+	if t == nil || t.DownloadsDir == nil {
+		return ""
+	}
+	return t.DownloadsDir()
+}
 func (t *ALACToFLACTool) DefaultOptions() Options {
 	return Options{
 		Scope:            ScopeDB,

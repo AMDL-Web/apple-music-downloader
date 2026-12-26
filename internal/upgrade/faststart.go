@@ -40,6 +40,12 @@ type FaststartTool struct {
 
 func (t *FaststartTool) ID() string         { return ToolIDFaststartM4A }
 func (t *FaststartTool) MinVersion() string { return "2.5.0" }
+func (t *FaststartTool) EffectiveDownloadsDir() string {
+	if t == nil || t.DownloadsDir == nil {
+		return ""
+	}
+	return t.DownloadsDir()
+}
 func (t *FaststartTool) DefaultOptions() Options {
 	return Options{
 		Scope:           ScopeDB,

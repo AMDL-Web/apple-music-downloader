@@ -339,8 +339,14 @@ func (s *Store) FilesVersion() (external, upgrade uint64) {
 }
 
 // FilesFingerprint returns a deterministic O(1) revision token over done-file
-// mutations so upgrade probe caches expire without full-table aggregation.
+// mutations and the normalized downloads root so upgrade probe caches expire
+// immediately on both file mutations and downloads_dir switches without
+// full-table aggregation.
 func (s *Store) FilesFingerprint(_ context.Context) (string, error) {
 	ext, upg := s.FilesVersion()
-	return fmt.Sprintf("v2:%d:%d", ext, upg), nil
+	dir := strings.TrimSpace(s.DownloadsDir())
+	if dir != "" {
+		dir = filepath.Clean(domain.AbsolutePath(dir))
+	}
+	return fmt.Sprintf("v3:%d:%d:%s", ext, upg, dir), nil
 }

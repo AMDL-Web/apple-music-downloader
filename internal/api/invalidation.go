@@ -25,6 +25,7 @@ func (s *Server) invalidateConfigDomains(changedKeys []string, wrapperChanged bo
 	hasWrapper := wrapperChanged
 	hasLibrarySync := false
 	hasAppleLibrary := false
+	hasDownloadsDir := false
 	for _, k := range changedKeys {
 		if strings.HasPrefix(k, "wrapper.") {
 			hasWrapper = true
@@ -35,6 +36,9 @@ func (s *Server) invalidateConfigDomains(changedKeys []string, wrapperChanged bo
 		if strings.HasPrefix(k, "apple_library.") {
 			hasAppleLibrary = true
 		}
+		if k == "download.downloads_dir" {
+			hasDownloadsDir = true
+		}
 	}
 	if hasWrapper {
 		domains = append(domains, domain.StateWrapper, domain.StateAccounts)
@@ -44,6 +48,12 @@ func (s *Server) invalidateConfigDomains(changedKeys []string, wrapperChanged bo
 	}
 	if hasAppleLibrary {
 		domains = append(domains, domain.StateLibrary)
+	}
+	if hasDownloadsDir {
+		if inv, ok := s.upgrades.(interface{ InvalidateProbes() }); ok {
+			inv.InvalidateProbes()
+		}
+		domains = append(domains, domain.StateUpgrades)
 	}
 	s.hub.Invalidate(domains...)
 }

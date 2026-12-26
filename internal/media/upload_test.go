@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
@@ -343,4 +347,152 @@ func TestLibraryPlaylistResolutionMarksWithdrawnUnavailableAndSkipsMotionCovers(
 	if got := cat.calls.with("playlist_motion "); len(got) != 0 {
 		t.Fatalf("library playlist must not query catalog motion artwork, got calls %v", got)
 	}
+}
+
+type uploadRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f uploadRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestUploadedTrackUnwritableTempDirReturnsNonRetryableStorageError(t *testing.T) {
+	t.Parallel()
+
+	newUploadEnv := func(t *testing.T, tempDir string, maxAttempts int, client *http.Client) (*Downloader, applemusic.Collection, *atomic.Int32) {
+		t.Helper()
+		var reqCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqCount.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(minimalMP3Bytes())
+		}))
+		t.Cleanup(srv.Close)
+
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.TempDir = tempDir
+		cfg.Download.MaxAttempts = maxAttempts
+		cfg.Download.EmbedCover = false
+		cfgStore := config.NewStore(cfg)
+
+		tokens := usertoken.New()
+		t.Cleanup(tokens.Close)
+		if err := tokens.LoadManual(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tokens.SetManual(tokens.DefaultAccount(), strings.Repeat("A", 32), usertoken.ManualOverride); err != nil {
+			t.Fatal(err)
+		}
+
+		album := applemusic.Collection{
+			ID: "l.alb-up-err", Type: applemusic.TypeAlbum, Name: "Uploads",
+			Tracks: []applemusic.Song{
+				{ID: "i.up-err-1", Name: "Uploaded Track", ArtistName: "Indie", AlbumName: "Uploads", AlbumArtist: "Indie", TrackNumber: 1, TrackCount: 1, DiscNumber: 1, DiscCount: 1, DurationInMillis: 12000, Uploaded: true},
+			},
+		}
+		cat := &uploadFakeCatalog{
+			fakeDownloaderCatalog: fakeDownloaderCatalog{calls: &callLog{}},
+			assets: map[string]applemusic.UploadAssetInfo{
+				"i.up-err-1": {URL: srv.URL + "/track.mp3", FileExtension: "mp3", Name: "Uploaded Track", ArtistName: "Indie", AlbumName: "Uploads", AlbumArtist: "Indie", TrackNumber: 1, TrackCount: 1, DurationMS: 12000},
+			},
+		}
+		d := NewDownloaderFrom(cfgStore, tokens, cat, nil, nil)
+		if client != nil {
+			d.SetHTTPClient(client)
+		} else {
+			d.SetHTTPClient(srv.Client())
+		}
+		return d, album, &reqCount
+	}
+
+	t.Run("unwritable 0555 temp_dir stops without retry and marks NonRetryable", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX 0555 permission test requires non-root unix")
+		}
+		roTemp := filepath.Join(t.TempDir(), "ro-temp")
+		if err := os.MkdirAll(roTemp, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roTemp, 0o755) })
+
+		d, album, reqCount := newUploadEnv(t, roTemp, 3, nil)
+		placements := albumPlacements(album)
+		rep := &recordingReporter{}
+		run := d.newTrackRun(
+			domain.Job{ID: "job-up-ro", Type: "album", Storefront: "jp"},
+			domain.JobItem{ID: "it-up-ro", AdamID: "i.up-err-1", Title: "Uploaded Track"},
+			album.Tracks[0],
+			trackTarget{storefront: "jp", collectionType: applemusic.TypeAlbum, placement: &placements[0]},
+			newTrackMetadataResolver(d, "jp"),
+			rep,
+		)
+		err := run.run(t.Context())
+		if err == nil {
+			t.Fatal("expected error when upload temp_dir is 0555")
+		}
+		if !isLocalStorageFatalError(err) {
+			t.Fatalf("expected isLocalStorageFatalError=true, got %v", err)
+		}
+		if !jobs.IsNonRetryable(err) {
+			t.Fatalf("expected jobs.IsNonRetryable=true for uploaded track storage error, got %T: %v", err, err)
+		}
+		if got := reqCount.Load(); got != 0 {
+			t.Fatalf("expected 0 blobstore HTTP fetches before preflight fails, got %d", got)
+		}
+	})
+
+	t.Run("regular-file blocker in temp_dir marks NonRetryable", func(t *testing.T) {
+		t.Parallel()
+		blocker := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d, album, reqCount := newUploadEnv(t, filepath.Join(blocker, "nested"), 3, nil)
+		placements := albumPlacements(album)
+		rep := &recordingReporter{}
+		run := d.newTrackRun(
+			domain.Job{ID: "job-up-file", Type: "album", Storefront: "jp"},
+			domain.JobItem{ID: "it-up-file", AdamID: "i.up-err-1", Title: "Uploaded Track"},
+			album.Tracks[0],
+			trackTarget{storefront: "jp", collectionType: applemusic.TypeAlbum, placement: &placements[0]},
+			newTrackMetadataResolver(d, "jp"),
+			rep,
+		)
+		err := run.run(t.Context())
+		if err == nil {
+			t.Fatal("expected error when upload temp_dir has regular-file ancestor")
+		}
+		if !jobs.IsNonRetryable(err) {
+			t.Fatalf("expected jobs.IsNonRetryable=true, got %T: %v", err, err)
+		}
+		if got := reqCount.Load(); got != 0 {
+			t.Fatalf("expected 0 HTTP fetches, got %d", got)
+		}
+	})
+
+	t.Run("TCP EACCES during upload download remains retryable", func(t *testing.T) {
+		t.Parallel()
+		netErrClient := &http.Client{
+			Transport: uploadRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EACCES}
+			}),
+		}
+		d, album, _ := newUploadEnv(t, t.TempDir(), 1, netErrClient)
+		placements := albumPlacements(album)
+		rep := &recordingReporter{}
+		run := d.newTrackRun(
+			domain.Job{ID: "job-up-net", Type: "album", Storefront: "jp"},
+			domain.JobItem{ID: "it-up-net", AdamID: "i.up-err-1", Title: "Uploaded Track"},
+			album.Tracks[0],
+			trackTarget{storefront: "jp", collectionType: applemusic.TypeAlbum, placement: &placements[0]},
+			newTrackMetadataResolver(d, "jp"),
+			rep,
+		)
+		err := run.run(t.Context())
+		if err == nil {
+			t.Fatal("expected TCP EACCES error")
+		}
+		if jobs.IsNonRetryable(err) {
+			t.Fatalf("TCP dial EACCES must NOT be classified as NonRetryable, got %T: %v", err, err)
+		}
+	})
 }

@@ -287,12 +287,14 @@ func (s *Server) reloadHooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if warner, ok := ed.(interface{ ExecWarnings() []hooks.ExecWarning }); ok {
-		for _, warn := range warner.ExecWarnings() {
+		warnings := warner.ExecWarnings()
+		for _, warn := range warnings {
 			logging.FromContext(r.Context(), s.logger).Warn("exec hook readiness warning",
-				"hook", warn.Name,
+				"hook", warn.Hook,
 				"warning", warn.Code,
 			)
 		}
+		listing.Warnings = warnings
 	}
 	s.invalidate(domain.StateHooks)
 	writeJSON(w, http.StatusOK, listing)

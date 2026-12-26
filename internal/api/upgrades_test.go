@@ -159,24 +159,94 @@ func TestUpgradeMigrationBroadcastsDownloadsAndLibraryInvalidation(t *testing.T)
 
 	dlBefore := s.hub.StateRev(domain.StateDownloads)
 	libBefore := s.hub.StateRev(domain.StateLibrary)
+	sub, unsub := s.hub.SubscribeAll()
+	defer unsub()
 
 	rec := requestJSON(t, h, http.MethodPost, "/api/v1/system/upgrades/"+upgrade.ToolIDFaststartM4A+"/run", `{"scope":"db"}`)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("POST run = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
 		snap, err := mgr.Get(upgrade.ToolIDFaststartM4A)
-		if err == nil && snap.State == upgrade.StateDone {
+		if err == nil && snap.State == upgrade.StateDone &&
+			s.hub.StateRev(domain.StateDownloads) > dlBefore &&
+			s.hub.StateRev(domain.StateLibrary) > libBefore {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-sub:
+		case <-timer.C:
+			t.Fatalf("timed out waiting for migration completion and SSE invalidation: state=%v downloads=%d->%d library=%d->%d",
+				snap.State, dlBefore, s.hub.StateRev(domain.StateDownloads), libBefore, s.hub.StateRev(domain.StateLibrary))
+		}
 	}
-	if s.hub.StateRev(domain.StateDownloads) <= dlBefore {
-		t.Fatalf("StateDownloads rev did not advance after migration (before=%d after=%d)", dlBefore, s.hub.StateRev(domain.StateDownloads))
+}
+
+// Item 3 API regression: updating download.downloads_dir via PUT /config must
+// expire cached upgrade probes and invalidate StateUpgrades.
+func TestUpdateDownloadsDirInvalidatesUpgradeProbes(t *testing.T) {
+	t.Parallel()
+	emptyDir := t.TempDir()
+	populatedDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(populatedDir, "01. Track.m4a"), makeTailMP4ForUpgradeAPITest(bytes.Repeat([]byte{0xab}, 512)), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if s.hub.StateRev(domain.StateLibrary) <= libBefore {
-		t.Fatalf("StateLibrary rev did not advance after migration (before=%d after=%d)", libBefore, s.hub.StateRev(domain.StateLibrary))
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = emptyDir
+	cfg.Download.TempDir = t.TempDir()
+	cfgStore := config.NewStore(cfg)
+
+	store, err := db.OpenWith(filepath.Join(t.TempDir(), "amdl.db"), db.Options{DownloadsDir: emptyDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	store.FollowDownloadsDir(func() string { return cfgStore.Get().Download.DownloadsDir })
+
+	tool := &upgrade.FaststartTool{
+		Store:        store,
+		DownloadsDir: func() string { return cfgStore.Get().Download.DownloadsDir },
+	}
+	mgr := upgrade.NewManager(store, nil, tool)
+	t.Cleanup(mgr.Close)
+
+	s := newServer(t, Deps{Config: cfgStore, Store: store, Upgrades: mgr})
+	h := s.Routes()
+
+	if _, err := mgr.StartScan(upgrade.ToolIDFaststartM4A, upgrade.Options{Scope: upgrade.ScopeDir}); err != nil {
+		t.Fatal(err)
+	}
+	sub, unsub := s.hub.SubscribeAll()
+	defer unsub()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		if snap, err := mgr.Get(upgrade.ToolIDFaststartM4A); err == nil && snap.State == upgrade.StateIdle && snap.Probe != nil {
+			break
+		}
+		select {
+		case <-sub:
+		case <-time.After(10 * time.Millisecond):
+		case <-timer.C:
+			t.Fatal("timed out waiting for initial upgrade scan")
+		}
+	}
+
+	upgBefore := s.hub.StateRev(domain.StateUpgrades)
+	body, _ := json.Marshal(map[string]any{"download": map[string]any{"downloads_dir": populatedDir}})
+	putRec := requestJSON(t, h, http.MethodPut, "/api/v1/config", string(body))
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /config = %d %s", putRec.Code, putRec.Body.String())
+	}
+	if s.hub.StateRev(domain.StateUpgrades) <= upgBefore {
+		t.Fatalf("StateUpgrades rev did not advance on downloads_dir change (%d -> %d)", upgBefore, s.hub.StateRev(domain.StateUpgrades))
+	}
+	snap, err := mgr.Get(upgrade.ToolIDFaststartM4A)
+	if err != nil || snap.Probe != nil {
+		t.Fatalf("cached probe survived downloads_dir config switch: %+v (err=%v)", snap.Probe, err)
 	}
 }

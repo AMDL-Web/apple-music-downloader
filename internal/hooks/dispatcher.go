@@ -192,6 +192,7 @@ type Listing struct {
 	ActiveRuns []domain.ActiveRun `json:"active_runs,omitempty"`
 	Enabled    bool               `json:"enabled"`
 	Entries    []ListedEntry      `json:"entries"`
+	Warnings   []ExecWarning      `json:"warnings,omitempty"`
 }
 
 // ListedEntry is one entry of Listing. A webhook's address shows only as

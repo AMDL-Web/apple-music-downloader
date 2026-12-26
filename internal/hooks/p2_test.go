@@ -304,7 +304,7 @@ func TestReloadExecFilePreservesDiagnosticsAndNonBlockingExecWarnings(t *testing
 		t.Fatalf("missing binary blocked ReloadExecFile: (%+v, %v), want non-blocking success", entries, err)
 	}
 	warns := CheckExecWarnings(entries)
-	if len(warns) != 1 || warns[0].Name != "broken-exec" || warns[0].Code != "executable_not_found" {
+	if len(warns) != 1 || warns[0].Hook != "broken-exec" || warns[0].Code != "executable_not_found" {
 		t.Fatalf("missing binary warnings = %+v, want executable_not_found for broken-exec", warns)
 	}
 	if strings.Contains(warns[0].Message, "secret123") {

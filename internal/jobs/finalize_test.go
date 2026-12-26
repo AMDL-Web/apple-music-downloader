@@ -1464,6 +1464,91 @@ func TestAllUnavailableFailedFilterRetryRunAndErrorPropagation(t *testing.T) {
 			t.Fatalf("RetryRun on all-unavailable failed job = %+v, want queued retry job", res)
 		}
 	})
+
+	// Item 7a (R5 residual): FlagFailed bulk ResetMany must re-arm unavailable slots
+	// consistently with FlagFailed filtering.
+	t.Run("FlagFailed bulk ResetMany re-arms all-unavailable record", func(t *testing.T) {
+		t.Parallel()
+		store := dbtest.Open(t)
+		m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb_unavail_bulk", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album: domain.Album{ID: "alb_unavail_bulk", Name: "Region Locked", ArtistName: "Artist"}, Storefront: "cn", Now: now,
+			Tracks: []domain.Track{{SongID: "s1", TrackNumber: 1, Name: "Track 1", Availability: domain.Available}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileUnavailable(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_unavail_bulk", SongID: "s1", Slot: domain.SlotMain,
+		}, "run_prev_bulk", now); err != nil {
+			t.Fatal(err)
+		}
+		flags := []db.RecordFlag{db.FlagFailed}
+		res, err := m.ResetMany(ctx, ResetSelection{
+			Kinds:  []domain.ResourceKind{domain.ResourceAlbum},
+			Filter: db.RecordFilter{Flags: flags, Now: now},
+			What:   ResetAudio,
+			States: AudioStatesForFlags(flags),
+		})
+		if err != nil {
+			t.Fatalf("ResetMany(FlagFailed): %v", err)
+		}
+		if res.Reset != 1 {
+			t.Fatalf("ResetMany(FlagFailed) on all-unavailable record = %+v, want reset=1", res)
+		}
+		if active, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "alb_unavail_bulk"); err != nil || !found || active == "" {
+			t.Fatalf("expected queued run after FlagFailed ResetMany, got active=%q found=%v err=%v", active, found, err)
+		}
+	})
+
+	// Item 7b (R5 residual): When main slot is done (record state=complete) and
+	// secondary quality slot ended unavailable, RetryRun on that failed run must
+	// re-arm the secondary slot and queue a retry instead of returning AlreadyDownloaded.
+	t.Run("RetryRun on secondary-slot all-unavailable failed run queues retry", func(t *testing.T) {
+		t.Parallel()
+		store := dbtest.Open(t)
+		m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb_sec_unavail", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album: domain.Album{ID: "alb_sec_unavail", Name: "Atmos Missing", ArtistName: "Artist"}, Storefront: "us", Now: now,
+			Tracks: []domain.Track{{SongID: "s1", TrackNumber: 1, Name: "Track 1", Availability: domain.Available}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileDone(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_unavail", SongID: "s1", Slot: domain.SlotMain,
+		}, db.FileOutcome{Path: "a/1.m4a", Codec: "alac", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RequestSlots(ctx, domain.ResourceAlbum, "alb_sec_unavail", []string{"s1"}, "ec3", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileUnavailable(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_sec_unavail", SongID: "s1", Slot: "ec3",
+		}, "run_sec_prev", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateJob(ctx, domain.Job{
+			ID: "run_sec_prev", Input: "https://music.apple.com/us/album/alb_sec_unavail", Type: "album",
+			CanonicalKey: "album:us:alb_sec_unavail", Status: domain.JobFailed, Error: "no tracks available for download",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb_sec_unavail",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := m.RetryRun(ctx, "run_sec_prev")
+		if err != nil {
+			t.Fatalf("RetryRun(secondary unavailable): %v", err)
+		}
+		if res.Job == nil || res.AlreadyDownloaded {
+			t.Fatalf("RetryRun(secondary unavailable) = %+v, want queued retry job (not AlreadyDownloaded)", res)
+		}
+	})
 }
 
 // R4 regression: ResetMany logs and surfaces secondary-slot quality conflicts

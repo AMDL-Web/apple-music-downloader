@@ -260,4 +260,28 @@ func TestReloadHooksLogsErrorAndReturnsActionableDiagnostics(t *testing.T) {
 	if !loggedErr {
 		t.Fatal("failed POST /api/v1/hooks/reload wrote no ERROR log entry to server logger")
 	}
+
+	// Item 8 (R6 residual): Valid hooks.yaml referencing a missing exec binary
+	// reloads with HTTP 200 and returns non-blocking structured warnings (passing
+	// openapitest) without leaking command arguments or paths.
+	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: safe-umask\n    type: exec\n    events: [job_finished]\n    command: \"umask 077; echo ok\"\n  - name: missing-bin\n    type: exec\n    events: [job_finished]\n    command: \"amdl-nonexistent-binary-99999 --token SUPER_SECRET_ARG\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	warnRec := requestJSON(t, h, http.MethodPost, "/api/v1/hooks/reload", "")
+	if warnRec.Code != http.StatusOK {
+		t.Fatalf("reload with missing binary = %d %s, want 200", warnRec.Code, warnRec.Body.String())
+	}
+	if strings.Contains(warnRec.Body.String(), "SUPER_SECRET_ARG") || strings.Contains(warnRec.Body.String(), "amdl-nonexistent-binary-99999") {
+		t.Fatalf("reload warnings leaked command or arguments: %s", warnRec.Body.String())
+	}
+	var reloaded hooks.Listing
+	if err := json.Unmarshal(warnRec.Body.Bytes(), &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Entries) != 2 {
+		t.Fatalf("reloaded entries = %+v, want 2", reloaded.Entries)
+	}
+	if len(reloaded.Warnings) != 1 || reloaded.Warnings[0].Hook != "missing-bin" || reloaded.Warnings[0].Code != "executable_not_found" {
+		t.Fatalf("reloaded warnings = %+v, want [{Hook:missing-bin Code:executable_not_found}]", reloaded.Warnings)
+	}
 }

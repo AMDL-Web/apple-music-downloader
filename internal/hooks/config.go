@@ -198,11 +198,12 @@ func LoadConfig(path string) (Config, error) {
 }
 
 // ExecWarning reports a non-blocking readiness check issue on an enabled exec
-// hook entry without exposing its full command line or working directory.
+// hook entry without exposing its full command line, arguments, or working
+// directory.
 type ExecWarning struct {
-	Name    string
-	Code    string
-	Message string
+	Hook    string `json:"hook"`
+	Code    string `json:"code"`
+	Message string `json:"-"`
 }
 
 // ReloadExecFile reads path strictly for live reloading read-only exec hooks.
@@ -245,7 +246,7 @@ func CheckExecWarnings(entries []Entry) []ExecWarning {
 		}
 		if code, err := checkExecCommandExecutable(e); err != nil {
 			warnings = append(warnings, ExecWarning{
-				Name:    e.Name,
+				Hook:    e.Name,
 				Code:    code,
 				Message: err.Error(),
 			})

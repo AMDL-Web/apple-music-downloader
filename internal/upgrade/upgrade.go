@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -321,7 +322,6 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 		now:        func() time.Time { return time.Now().UTC() },
 	}
 	ctx := context.Background()
-	curFP, hasFP := m.currentFilesFingerprint(ctx)
 	for _, t := range tools {
 		if t == nil || t.ID() == "" {
 			continue
@@ -361,10 +361,11 @@ func NewManager(meta MetaStore, logger *slog.Logger, tools ...Tool) *Manager {
 						}
 					}
 					// Expire persisted display probe snapshots whenever the
-					// library's done-file fingerprint changed (or predates
-					// fingerprinting), while keeping confirmedPlan intact so a
-					// stale StartRun can never bypass plan confirmation.
-					if entry.probe != nil && hasFP && entry.probeFilesFP != curFP {
+					// library's done-file revision or downloads_dir changed,
+					// while keeping confirmedPlan intact so a stale StartRun
+					// can never bypass plan confirmation.
+					curState := m.sampleToolFilesState(ctx, t)
+					if entry.probe != nil && curState.hasFP && entry.probeFilesFP != curState.fp {
 						entry.probe = nil
 						entry.probeFilesFP = ""
 					}
@@ -405,28 +406,79 @@ func (m *Manager) AddOnRunFinished(fn func(id string, summary RunSummary)) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) currentFilesVersion() (ext, upg uint64, ok bool) {
-	v, ok := m.meta.(FilesVersioner)
-	if !ok || v == nil {
-		return 0, 0, false
-	}
-	ext, upg = v.FilesVersion()
-	return ext, upg, true
+type downloadsDirProvider interface {
+	DownloadsDir() string
 }
 
-func (m *Manager) currentFilesFingerprint(ctx context.Context) (string, bool) {
-	if ext, upg, ok := m.currentFilesVersion(); ok {
-		return fmt.Sprintf("v2:%d:%d", ext, upg), true
+type toolDownloadsDirProvider interface {
+	EffectiveDownloadsDir() string
+}
+
+type filesStateSample struct {
+	ext    uint64
+	upg    uint64
+	hasVer bool
+	dir    string
+	fp     string
+	hasFP  bool
+}
+
+func normalizeDownloadsDir(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
 	}
-	fp, ok := m.meta.(FilesFingerprinter)
-	if !ok || fp == nil {
-		return "", false
+	return filepath.Clean(domain.AbsolutePath(trimmed))
+}
+
+func (m *Manager) effectiveDownloadsDir(t Tool) string {
+	if p, ok := t.(toolDownloadsDirProvider); ok && p != nil {
+		if dir := normalizeDownloadsDir(p.EffectiveDownloadsDir()); dir != "" {
+			return dir
+		}
 	}
-	val, err := fp.FilesFingerprint(ctx)
-	if err != nil {
-		return "", false
+	if p, ok := m.meta.(downloadsDirProvider); ok && p != nil {
+		return normalizeDownloadsDir(p.DownloadsDir())
 	}
-	return val, true
+	return ""
+}
+
+// sampleToolFilesState captures a single consistent snapshot of both done-file
+// revision counters and the effective normalized downloads root so comparison
+// and cache tagging never split across two separate reads.
+func (m *Manager) sampleToolFilesState(ctx context.Context, t Tool) filesStateSample {
+	dir := m.effectiveDownloadsDir(t)
+	if v, ok := m.meta.(FilesVersioner); ok && v != nil {
+		ext, upg := v.FilesVersion()
+		return filesStateSample{
+			ext:    ext,
+			upg:    upg,
+			hasVer: true,
+			dir:    dir,
+			fp:     fmt.Sprintf("v3:%d:%d:%s", ext, upg, dir),
+			hasFP:  true,
+		}
+	}
+	if fp, ok := m.meta.(FilesFingerprinter); ok && fp != nil {
+		if val, err := fp.FilesFingerprint(ctx); err == nil {
+			if dir != "" {
+				val = val + "|" + dir
+			}
+			return filesStateSample{
+				dir:   dir,
+				fp:    val,
+				hasFP: true,
+			}
+		}
+	}
+	if dir != "" {
+		return filesStateSample{
+			dir:   dir,
+			fp:    "v3:0:0:" + dir,
+			hasFP: true,
+		}
+	}
+	return filesStateSample{}
 }
 
 // InvalidateProbes clears cached display probe summaries for all idle tools so
@@ -473,12 +525,16 @@ func (m *Manager) InvalidateProbes() {
 // List returns memory-only snapshots of every registered tool in deterministic
 // order without acquiring persistSem or blocking on metadata writes.
 func (m *Manager) List() []ToolSnapshot {
-	curFP, hasFP := m.currentFilesFingerprint(context.Background())
+	ctx := context.Background()
+	states := make([]filesStateSample, len(m.order))
+	for i, id := range m.order {
+		states[i] = m.sampleToolFilesState(ctx, m.tools[id].tool)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]ToolSnapshot, 0, len(m.order))
-	for _, id := range m.order {
-		out = append(out, snapshotOfWithFP(m.tools[id], curFP, hasFP))
+	for i, id := range m.order {
+		out = append(out, snapshotOfWithFP(m.tools[id], states[i].fp, states[i].hasFP))
 	}
 	return out
 }
@@ -486,14 +542,14 @@ func (m *Manager) List() []ToolSnapshot {
 // Get returns one tool's memory-only snapshot or ErrUnknownTool without
 // acquiring persistSem or blocking on metadata writes.
 func (m *Manager) Get(id string) (ToolSnapshot, error) {
-	curFP, hasFP := m.currentFilesFingerprint(context.Background())
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	e, ok := m.tools[id]
 	if !ok {
 		return ToolSnapshot{}, fmt.Errorf("%w: %s", ErrUnknownTool, id)
 	}
-	return snapshotOfWithFP(e, curFP, hasFP), nil
+	st := m.sampleToolFilesState(context.Background(), e.tool)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return snapshotOfWithFP(e, st.fp, st.hasFP), nil
 }
 
 // StartScan begins an asynchronous read-only probe for tool id.
@@ -535,7 +591,7 @@ func (m *Manager) StartScan(id string, opts Options) (ToolSnapshot, error) {
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
-		preFP, _ := m.currentFilesFingerprint(ctx)
+		preState := m.sampleToolFilesState(ctx, e.tool)
 		summary, err := e.tool.Probe(ctx, merged, func(p RunProgress) {
 			p.Phase = "scanning"
 			p.StartedAt = &started
@@ -564,7 +620,7 @@ func (m *Manager) StartScan(id string, opts Options) (ToolSnapshot, error) {
 			summary.CompletedAt = &doneAt
 			cp := summary
 			e.probe = &cp
-			e.probeFilesFP = preFP
+			e.probeFilesFP = preState.fp
 			e.confirmedPlan = summary.plan
 			e.state = StateIdle
 			e.lastError = ""
@@ -636,8 +692,7 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
-		startExt, _, hasVer := m.currentFilesVersion()
-		startFP, hasStartFP := m.currentFilesFingerprint(ctx)
+		startState := m.sampleToolFilesState(ctx, e.tool)
 		summary, err := e.tool.Run(ctx, merged, func(p RunProgress) {
 			if p.Phase == "" {
 				p.Phase = "running"
@@ -657,15 +712,19 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 
 		doneAt := m.now()
 		_ = m.lockPersist(context.Background())
-		endExt, _, _ := m.currentFilesVersion()
-		afterFP, hasAfterFP := m.currentFilesFingerprint(context.Background())
+		// Sample once so externalChanged comparison and post-run cache tagging
+		// always come from the exact same atomic state snapshot.
+		endState := m.sampleToolFilesState(context.Background(), e.tool)
 		type pendingSave struct {
 			id string
 			ps persistedToolState
 		}
 		var otherSaves []pendingSave
 		mutated := summary.Migrated > 0 || summary.Synced > 0 || len(summary.affectedRefs) > 0
-		externalChanged := (hasVer && endExt != startExt) || (!hasVer && hasStartFP && hasAfterFP && !mutated && afterFP != startFP)
+		dirChanged := startState.dir != endState.dir
+		externalChanged := dirChanged ||
+			(startState.hasVer && endState.hasVer && endState.ext != startState.ext) ||
+			(!startState.hasVer && startState.hasFP && endState.hasFP && !mutated && endState.fp != startState.fp)
 		m.mu.Lock()
 		if m.activeID == id {
 			m.activeID = ""
@@ -675,10 +734,11 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 		summary.CompletedAt = &doneAt
 		summary.DurationMS = doneAt.Sub(started).Milliseconds()
 		if externalChanged {
-			// External writes (e.g. new downloads or resets) landed while this
-			// run was executing, so any pre-run remaining snapshot is stale.
-			// Discard the display probe and pin a non-matching confirmedPlan so
-			// plan-checked tools cannot bypass a fresh review.
+			// External writes (e.g. new downloads, resets, or downloads_dir
+			// switches) landed while this run was executing, so any pre-run
+			// remaining snapshot is stale. Discard the display probe and pin a
+			// non-matching confirmedPlan so plan-checked tools cannot bypass a
+			// fresh review.
 			hadPlan := e.confirmedPlan != "" || (summary.remaining != nil && summary.remaining.plan != "")
 			e.probe = nil
 			e.probeFilesFP = ""
@@ -689,29 +749,36 @@ func (m *Manager) StartRun(id string, opts Options) (ToolSnapshot, error) {
 		} else if summary.remaining != nil {
 			e.probe = summary.remaining
 			e.probe.CompletedAt = &doneAt
-			e.probeFilesFP = afterFP
+			e.probeFilesFP = endState.fp
 			if summary.remaining.plan != "" {
 				e.confirmedPlan = summary.remaining.plan
 			}
 			summary.remaining = nil
 		} else if e.probe != nil && (summary.Migrated > 0 || summary.Synced > 0) {
-			p := cloneProbeSummary(e.probe)
-			p.Actionable = max(0, p.Actionable-summary.Migrated)
-			p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
-			p.Compliant += summary.Migrated + summary.Synced
-			if summary.migratedSourceBytes > 0 {
-				p.EstimatedBytes = max(0, p.EstimatedBytes-summary.migratedSourceBytes)
+			if startState.hasFP && e.probeFilesFP != startState.fp {
+				// Pre-run probe was already stale before StartRun began; do not
+				// extrapolate counts or re-stamp it to endState.fp.
+				e.probe = nil
+				e.probeFilesFP = ""
+			} else {
+				p := cloneProbeSummary(e.probe)
+				p.Actionable = max(0, p.Actionable-summary.Migrated)
+				p.DBPathSync = max(0, p.DBPathSync-summary.Synced)
+				p.Compliant += summary.Migrated + summary.Synced
+				if summary.migratedSourceBytes > 0 {
+					p.EstimatedBytes = max(0, p.EstimatedBytes-summary.migratedSourceBytes)
+				}
+				if p.Actionable == 0 {
+					p.EstimatedBytes = 0
+					p.DamagedSources = 0
+					p.DamagedFiles = nil
+				}
+				if p.DBPathSync == 0 {
+					p.DBPathSyncFiles = nil
+				}
+				e.probe = p
+				e.probeFilesFP = endState.fp
 			}
-			if p.Actionable == 0 {
-				p.EstimatedBytes = 0
-				p.DamagedSources = 0
-				p.DamagedFiles = nil
-			}
-			if p.DBPathSync == 0 {
-				p.DBPathSyncFiles = nil
-			}
-			e.probe = p
-			e.probeFilesFP = afterFP
 		} else if e.probe != nil && len(summary.affectedRefs) > 0 {
 			// DB state was reconciled without Migrated/Synced counters (e.g.
 			// already-clean ALAC files); drop the pre-run probe so the next

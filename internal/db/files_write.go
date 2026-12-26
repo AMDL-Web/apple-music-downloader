@@ -648,6 +648,77 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 				return 0, fmt.Errorf("%w: track %s already has secondary quality slot %q matching %q", ErrQualityPresent, conflictSong, conflictSlot, primary)
 			}
 		}
+		// Reactivating or resetting any secondary quality slot (directly via
+		// Slot != "main" or implicitly via Slot == "") must also refuse to
+		// duplicate a codec already held or targeted by the track's main slot.
+		if r.Slot != domain.SlotMain {
+			secWhere := `e.owner_kind = ? AND e.owner_id = ? AND e.slot <> 'main'`
+			secArgs := []any{string(r.Kind), r.ID}
+			if r.Slot != "" {
+				secWhere += ` AND e.slot = ?`
+				secArgs = append(secArgs, r.Slot)
+			}
+			if len(r.SongIDs) > 0 {
+				secWhere += ` AND e.song_id IN (` + placeholders(len(r.SongIDs)) + `)`
+				for _, id := range r.SongIDs {
+					secArgs = append(secArgs, id)
+				}
+			}
+			if len(r.States) > 0 {
+				secWhere += ` AND e.audio_state IN (` + placeholders(len(r.States)) + `)`
+				for _, state := range r.States {
+					secArgs = append(secArgs, string(state))
+				}
+			}
+			rows, err := tx.QueryContext(ctx,
+				`SELECT e.song_id, e.slot, e.codec, m.codec, COALESCE(m.quality_priority, '')
+				 FROM files e
+				 JOIN files m ON m.owner_kind = e.owner_kind AND m.owner_id = e.owner_id AND m.song_id = e.song_id AND m.slot = 'main'
+				 WHERE `+secWhere+` AND m.audio_state <> 'unavailable'`,
+				secArgs...)
+			if err != nil {
+				return 0, err
+			}
+			var conflictSong, conflictSlot, conflictMain string
+			for rows.Next() {
+				var songID, secSlot, secCodec, mainCodec, mainPrioRaw string
+				if err := rows.Scan(&songID, &secSlot, &secCodec, &mainCodec, &mainPrioRaw); err != nil {
+					rows.Close()
+					return 0, err
+				}
+				var candidates []string
+				if len(r.QualityPriority) > 0 && r.Slot == "" {
+					candidates = append(candidates, r.QualityPriority[0])
+				} else {
+					if mainCodec != "" {
+						candidates = append(candidates, mainCodec)
+					}
+					if mainPrioRaw != "" {
+						var prio []string
+						if json.Unmarshal([]byte(mainPrioRaw), &prio) == nil && len(prio) > 0 && prio[0] != "" {
+							candidates = append(candidates, prio[0])
+						}
+					}
+				}
+				for _, mc := range candidates {
+					if codecOverlapsSlot(mc, secSlot, secCodec) {
+						conflictSong, conflictSlot, conflictMain = songID, secSlot, mc
+						break
+					}
+				}
+				if conflictSlot != "" {
+					break
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			rows.Close()
+			if conflictSlot != "" {
+				return 0, fmt.Errorf("%w: track %s main slot already holds or targets %q, conflicting with secondary quality slot %q", ErrQualityPresent, conflictSong, conflictMain, conflictSlot)
+			}
+		}
 		set := `audio_state = 'pending', failures = 0, next_attempt_at = NULL, last_error = '', updated_at = ?`
 		args := []any{formatTime(r.Now)}
 		if len(r.QualityPriority) > 0 {
