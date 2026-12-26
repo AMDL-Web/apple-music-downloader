@@ -450,7 +450,7 @@ func (s *Store) applySnapshot(l client.DownloadList, mode snapshotMode) bool {
 	keep := map[string]*Job{}
 	s.Jobs = s.Jobs[:0]
 	for _, dj := range l.Downloads {
-		if preserveNewer && l.EventCursor > 0 && s.deletedCursor[dj.ID] > l.EventCursor {
+		if preserveNewer && s.deletedCursor[dj.ID] > l.EventCursor {
 			subStatusCount(&s.Counts, dj.Status)
 			continue
 		}
@@ -495,10 +495,20 @@ func (s *Store) applySnapshot(l client.DownloadList, mode snapshotMode) bool {
 		}
 	}
 	s.submittedBeforeSnap = nil
-	// Keep jobs created strictly after l.EventCursor (known via per-job detail
-	// or newer feed updates) until the resumed stream catches up, while still
-	// dropping jobs at or below l.EventCursor that were deleted.
-	if preserveNewer {
+	total := max(l.Total, l.StatusCounts.Total)
+	var truncated bool
+	if total > 0 {
+		truncated = total > len(l.Downloads)
+	} else {
+		truncated = len(l.Downloads) >= client.SnapshotLimit
+	}
+	// On a non-truncated snapshot, l.Downloads lists every job that existed at
+	// l.EventCursor, so any absent job with stateCursor > l.EventCursor was
+	// created strictly after l.EventCursor and is not yet counted in
+	// l.StatusCounts. On a truncated snapshot (>SnapshotLimit jobs),
+	// l.StatusCounts already includes out-of-window older jobs, so we must not
+	// re-add them to s.Counts (open out-of-window DetailID is preserved below).
+	if preserveNewer && !truncated {
 		for id, j := range s.byID {
 			if keep[id] != nil || j == nil || j.RecordOnly {
 				continue
@@ -518,30 +528,17 @@ func (s *Store) applySnapshot(l client.DownloadList, mode snapshotMode) bool {
 			delete(s.histories, id)
 		}
 	}
-	total := max(l.Total, l.StatusCounts.Total)
-	var truncated bool
-	if total > 0 {
-		truncated = total > len(l.Downloads)
-	} else {
-		truncated = len(l.Downloads) >= client.SnapshotLimit
-	}
-	if preserveNewer && l.EventCursor > 0 {
-		if !truncated {
-			for id, prev := range s.byID {
-				if keep[id] == nil && prev != nil && !prev.RecordOnly {
-					if s.deletedCursor == nil {
-						s.deletedCursor = make(map[string]int64)
-					}
-					if l.EventCursor > s.deletedCursor[id] {
-						s.deletedCursor[id] = l.EventCursor
-					}
+	// Record deletions confirmed by a non-truncated snapshot so a slower
+	// older snapshot (e.g. an in-flight 429 retry snapshot) cannot resurrect
+	// the removed job. deletedCursor is cleared on Connect and snapshotReset.
+	if preserveNewer && l.EventCursor > 0 && !truncated {
+		for id, prev := range s.byID {
+			if keep[id] == nil && prev != nil && !prev.RecordOnly {
+				if s.deletedCursor == nil {
+					s.deletedCursor = make(map[string]int64)
 				}
-			}
-		}
-		if l.EventCursor >= s.feedCursor {
-			for id, dc := range s.deletedCursor {
-				if dc <= l.EventCursor {
-					delete(s.deletedCursor, id)
+				if l.EventCursor > s.deletedCursor[id] {
+					s.deletedCursor[id] = l.EventCursor
 				}
 			}
 		}
@@ -973,13 +970,14 @@ func (s *Store) applyDetail(id string, d client.DownloadDetail) {
 	s.beginNotifyBatch()
 	defer s.endNotifyBatch()
 	j := s.byID[id]
-	stale := j != nil && d.EventCursor > 0 && j.stateCursor > d.EventCursor
+	staleJob := j != nil && d.EventCursor > 0 && j.stateCursor > d.EventCursor
+	staleItems := j != nil && d.EventCursor > 0 && j.snapshotCursor > d.EventCursor && len(j.Items) > 0
 	if j == nil {
 		j = s.upsertWith(d.Job, true)
-	} else if !stale && !isStaleNonTerminalUpdate(j.Job, d.Job) {
+	} else if !staleJob && !isStaleNonTerminalUpdate(j.Job, d.Job) {
 		j.Job = d.Job
 	}
-	if !stale || len(j.Items) == 0 {
+	if !staleItems {
 		j.Items = append(j.Items[:0], d.Items...)
 		sort.SliceStable(j.Items, func(a, b int) bool { return j.Items[a].Index < j.Items[b].Index })
 		j.Hooks = d.Hooks
