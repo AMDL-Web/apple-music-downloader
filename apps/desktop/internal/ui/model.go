@@ -452,6 +452,13 @@ type App struct {
 	backKeyed          bool
 	artistOpenedByKeys bool
 	// Detail/sidebar/screen focus handoff state for accessible navigation.
+	rootEl                ui.Element
+	inputSeq              uint64
+	lastInputKey          ui.Key
+	lastInputMods         ui.Modifiers
+	gridFocusSeq          uint64
+	albumFocusSeq         uint64
+	setupFocusSeq         uint64
 	albumBackEl           ui.Element
 	focusAlbumBack        bool
 	albumOpenedByKeys     bool
@@ -469,6 +476,7 @@ type App struct {
 	setupCloseKeyed       bool
 	pendingReturnKey      string
 	pendingReturnKeyed    bool
+	pendingReturnSeq      uint64
 	ruleAddBtn            ui.Element
 	ruleMoreBtns          map[string]ui.Element
 	pendingRuleDeleteID   string
@@ -801,6 +809,35 @@ type detailReturnTarget struct {
 	hitKey      string
 	artistLayer bool
 	keyed       bool
+	seq         uint64
+}
+
+func (a *App) observeUserInput(ev ui.InputEvent) {
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if ev.Button == 0 {
+			a.inputSeq++
+		}
+	case ui.InputKeyDown:
+		a.inputSeq++
+		a.lastInputKey = ev.Key
+		a.lastInputMods = ev.Mods
+	}
+}
+
+// focusMovedAway reports whether newer user input, an active overlay, or focus
+// landing outside container has superseded a deferred focus request from wantSeq.
+func (a *App) focusMovedAway(c *ui.Context, wantSeq uint64, container ui.Element) bool {
+	if a.inputSeq != wantSeq {
+		return true
+	}
+	if c != nil && c.FocusInOverlay() {
+		return true
+	}
+	if a.rootEl.Valid() && a.rootEl.FocusWithin() && (!container.Valid() || !container.FocusWithin()) {
+		return true
+	}
+	return false
 }
 
 func (a *App) rememberDetailReturn(el ui.Element, keyed bool) {
@@ -844,10 +881,15 @@ func (a *App) bindReturnFocus(key string, el ui.Element) {
 	if a.pendingReturnKey != key || key == "" {
 		return
 	}
+	c := ui.Current()
 	keyed := a.pendingReturnKeyed
+	wantSeq := a.pendingReturnSeq
 	a.pendingReturnKey = ""
 	a.pendingReturnKeyed = false
 	afterNextFrame(func() {
+		if a.inputSeq != wantSeq || (c != nil && c.FocusInOverlay()) {
+			return
+		}
 		if el.Valid() {
 			el.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
 		}
@@ -897,6 +939,7 @@ func (a *App) push(s Screen) {
 	if s == ScreenAlbum {
 		a.focusAlbumBack = true
 		a.albumOpenedByKeys = ret.keyed
+		a.albumFocusSeq = a.inputSeq
 	}
 	a.setScreen(s)
 	a.Sync()
@@ -954,7 +997,7 @@ func (a *App) Back() {
 			a.searchSel = ret.hitKey
 			a.searchKeyed = true
 			a.focusField = false
-			retCopy := detailReturnTarget{hitKey: ret.hitKey, artistLayer: ret.artistLayer, keyed: true}
+			retCopy := detailReturnTarget{hitKey: ret.hitKey, artistLayer: ret.artistLayer, keyed: true, seq: a.inputSeq}
 			a.pendingDetailReturn = &retCopy
 			a.pendingDetailReturnTo = ScreenHome
 		} else if a.autoFocusHome() {
@@ -965,6 +1008,7 @@ func (a *App) Back() {
 	} else {
 		retCopy := ret
 		retCopy.keyed = keyed
+		retCopy.seq = a.inputSeq
 		a.pendingDetailReturn = &retCopy
 		a.pendingDetailReturnTo = to
 	}

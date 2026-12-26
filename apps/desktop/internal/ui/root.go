@@ -312,6 +312,13 @@ func (a *App) View() {
 	}
 
 	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
+	a.rootEl = root
+	ui.OnCleanup(func() {
+		if a.rootEl == root {
+			a.rootEl = ui.Element{}
+		}
+	})
+	root.ObserveInput(a.observeUserInput)
 	a.linkTarget(root)
 	a.fileTarget(root)
 	a.bindOrderRoot(root)
@@ -636,6 +643,9 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 									return
 								}
 								a.focusAlbumBack = false
+								if a.inputSeq != a.albumFocusSeq || c.FocusInOverlay() {
+									return
+								}
 								keyed := a.albumOpenedByKeys
 								b.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
 							})

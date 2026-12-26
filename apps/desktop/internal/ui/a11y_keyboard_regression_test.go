@@ -371,7 +371,7 @@ func TestA11yMiniPlayerPopoverSemanticsAndFocus(t *testing.T) {
 		t.Fatalf("player-speaker closed state = (%v, HasPopup=%v, Expanded=%v)", ok, spk.HasPopup, spk.Expanded)
 	}
 	qBtn, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue())
-	if !ok || qBtn.HasPopup != ui.PopupListBox || qBtn.Expanded {
+	if !ok || qBtn.HasPopup != ui.PopupDialog || qBtn.Expanded {
 		t.Fatalf("player-queue closed state = (%v, HasPopup=%v, Expanded=%v)", ok, qBtn.HasPopup, qBtn.Expanded)
 	}
 
@@ -817,4 +817,414 @@ func TestA11ySettingsPopupCloseNoStaleInputScrollJump(t *testing.T) {
 		t.Fatalf("closing deep Settings dropdown restored focus to 1500px offscreen input: %+v", cur)
 	}
 	assertZeroDiagnostics(t, tt, "w13-03-settings-popup-scroll")
+}
+
+// TestA11ySelectCloseDoesNotStealTabOrSameFrameClick verifies R1 Real Bug 1:
+// Tabbing out of an open Select/editableCombo (e.g. Catalog language) advances
+// cleanly to the next control, and Escape followed immediately by a same-frame
+// click onto a text field (e.g. Catalog proxy) keeps focus on that text field
+// instead of yanking it back to the dropdown trigger.
+func TestA11ySelectCloseDoesNotStealTabOrSameFrameClick(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Open Catalog language presets -> Tab must advance cleanly (never yank
+	// back onto Catalog language).
+	a, tt, _, _ := editSettingsApp(t, "account")
+	defer tt.Close()
+
+	langBtn, ok := tt.AccessByRole(ui.RolePopUpButton, locales.FieldCatalogLangLabel())
+	if !ok {
+		t.Fatalf("missing %q popUpButton", locales.FieldCatalogLangLabel())
+	}
+	tt.ClickAt(langBtn.Bounds.Center())
+	settleTester(tt)
+	if btn, _ := tt.AccessByRole(ui.RolePopUpButton, locales.FieldCatalogLangLabel()); !btn.Expanded {
+		t.Fatalf("%q popup did not open on click", locales.FieldCatalogLangLabel())
+	}
+	tt.Key(0, ui.KeyTab)
+	settleTester(tt)
+	if btn, _ := tt.AccessByRole(ui.RolePopUpButton, locales.FieldCatalogLangLabel()); btn.Expanded {
+		t.Fatalf("%q popup stayed open after Tab", locales.FieldCatalogLangLabel())
+	}
+	afterTab, ok := focusedAccess(tt)
+	if !ok {
+		t.Fatal("Tab out of Catalog language popup left window unfocused")
+	}
+	if afterTab.Name == locales.FieldCatalogLangLabel() {
+		t.Fatalf("Tab out of Catalog language popup was stolen back onto trigger: %+v", afterTab)
+	}
+
+	// Also verify when opened from the combobox text input via Down -> Tab -> Tab
+	// advances onto the following control (e.g. wrapper switch/URL), never stolen back.
+	langCombo, ok := tt.AccessByRole(ui.RoleComboBox, locales.FieldCatalogLangLabel())
+	if !ok {
+		t.Fatalf("missing %q combobox", locales.FieldCatalogLangLabel())
+	}
+	tt.ClickAt(langCombo.Bounds.Center())
+	tt.Key(0, ui.KeyDown)
+	settleTester(tt)
+	tt.Key(0, ui.KeyTab)
+	tt.Key(0, ui.KeyTab)
+	settleTester(tt)
+	afterComboTab, ok := focusedAccess(tt)
+	if !ok || afterComboTab.Name == locales.FieldCatalogLangLabel() {
+		t.Fatalf("Tab out of combobox-opened Catalog language was stolen back: (%v, %+v)", ok, afterComboTab)
+	}
+
+	// 2. Open Catalog language -> Escape + same-frame click onto a visible text
+	// field (wrapper URL or Catalog proxy): focus must stay on the clicked field.
+	tt.ClickAt(langBtn.Bounds.Center())
+	settleTester(tt)
+	addrField, ok := tt.AccessByRole(ui.RoleTextField, locales.FieldWrapperAddressLabel())
+	if !ok || addrField.Offscreen {
+		t.Fatalf("missing visible %q text field", locales.FieldWrapperAddressLabel())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.ClickAt(addrField.Bounds.Center())
+	settleTester(tt)
+	cur, ok := focusedAccess(tt)
+	if !ok || cur.Role != ui.RoleTextField || cur.Name != locales.FieldWrapperAddressLabel() {
+		t.Fatalf("Escape + same-frame click on %q was stolen to (%v, %+v)", locales.FieldWrapperAddressLabel(), ok, cur)
+	}
+
+	// 3. Same check with a plain non-custom SelectBase in Network section
+	// (open dropdown -> Escape + same-frame click onto Catalog proxy).
+	a.showSection("network")
+	settleTester(tt)
+	proxyField, ok := tt.AccessByRole(ui.RoleTextField, locales.FieldCatalogProxyLabel())
+	if !ok || proxyField.Offscreen {
+		t.Fatalf("missing visible %q text field", locales.FieldCatalogProxyLabel())
+	}
+	// Open any visible popUpButton while Catalog proxy is visible, Escape + click Catalog proxy.
+	var visiblePopup ui.AccessInfo
+	for _, n := range tt.AccessAll() {
+		if n.Role == ui.RolePopUpButton && !n.Offscreen && n.Bounds.H > 0 {
+			visiblePopup = n
+			break
+		}
+	}
+	if visiblePopup.Name != "" {
+		tt.ClickAt(visiblePopup.Bounds.Center())
+		settleTester(tt)
+		tt.Key(0, ui.KeyEscape)
+		tt.ClickAt(proxyField.Bounds.Center())
+		settleTester(tt)
+		if cur, ok := focusedAccess(tt); !ok || cur.Role != ui.RoleTextField || cur.Name != locales.FieldCatalogProxyLabel() {
+			t.Fatalf("Escape + same-frame click on %q was stolen to (%v, %+v)", locales.FieldCatalogProxyLabel(), ok, cur)
+		}
+	}
+	assertZeroDiagnostics(t, tt, "r1-bug1-select-close")
+}
+
+// TestA11yDeferredListRowFocusDoesNotOverrideSameFrameClick verifies R1 Real Bug 2:
+// Pressing End on track 1 of a 140-track virtualized album and clicking "Play all"
+// in the same frame starts playback without the next frame's deferred list-row
+// callback stealing focus onto Track 140.
+func TestA11yDeferredListRowFocusDoesNotOverrideSameFrameClick(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, albums := searchApp(t)
+	p := NewPlayback()
+	p.Available.Set(true)
+	playCount := 0
+	p.Play = func(tracks []listening.Track, start listening.Start) {
+		playCount++
+		p.Begin(tracks, start)
+		p.setState(listening.Status{ID: tracks[start.Index].ID, Index: start.Index, Playing: true, Volume: 0.8, Duration: tracks[start.Index].Duration})
+	}
+	a.Player = p
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetReduceMotion(true)
+	tt.Frame()
+
+	tracks := make([]client.AlbumTrack, 140)
+	for i := range tracks {
+		tracks[i] = client.AlbumTrack{
+			ID:          fmt.Sprintf("%d", 2001+i),
+			TrackNumber: i + 1,
+			DiscNumber:  1,
+			Name:        fmt.Sprintf("Long Track %03d", i+1),
+			DurationMS:  180_000,
+		}
+	}
+	a.OpenAlbum(albums[0])
+	page := &a.Store.Search.Album
+	page.Status = store.SearchReady
+	page.Album = client.Album{ID: albums[0].ID, Title: albums[0].Name, TrackCount: len(tracks), DiscCount: 1, Tracks: tracks}
+	a.Sync()
+	settleTester(tt)
+
+	if err := tt.Focus("Long Track 001"); err != nil {
+		t.Fatalf("focus Long Track 001: %v", err)
+	}
+	tt.Frame()
+
+	playAll, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerPlayAll())
+	if !ok || playAll.Offscreen {
+		t.Fatalf("missing %q button", locales.PlayerPlayAll())
+	}
+
+	// Press End (schedules virtualized Track 140 mount + deferred focus) and
+	// immediately click Play all without letting Track 140 steal focus on the
+	// following frame.
+	tt.Key(0, ui.KeyEnd)
+	tt.ClickAt(playAll.Bounds.Center())
+	settleTester(tt)
+
+	if playCount != 1 {
+		t.Fatalf("clicking Play all started playback %d times, want 1", playCount)
+	}
+	if cur, ok := focusedAccess(tt); ok && strings.Contains(cur.Name, "Long Track 140") {
+		t.Fatalf("deferred Track 140 focus overwrote user Play all click: %+v", cur)
+	}
+	assertZeroDiagnostics(t, tt, "r1-bug2-deferred-list-focus")
+}
+
+// TestA11ySpaceRepeatDoesNotOscillatePlayback verifies R1 Real Bug 3:
+// Holding Space (1 initial press + 5 auto-repeat KeyEvents) on a focused album
+// track row or mini-queue row toggles playback at most once and never scrolls.
+func TestA11ySpaceRepeatDoesNotOscillatePlayback(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, albums := searchApp(t)
+	p := NewPlayback()
+	p.Available.Set(true)
+	var cmds []string
+	p.Play = func(tracks []listening.Track, start listening.Start) {
+		p.Begin(tracks, start)
+		p.setState(listening.Status{ID: tracks[start.Index].ID, Index: start.Index, Playing: true, Volume: 0.8, Duration: tracks[start.Index].Duration})
+	}
+	p.Send = func(action string, _ float64) {
+		cmds = append(cmds, action)
+		st := p.State.Peek()
+		switch action {
+		case "pause":
+			st.Playing = false
+			p.applyStatus(st)
+		case "resume":
+			st.Playing = true
+			p.applyStatus(st)
+		}
+	}
+	a.Player = p
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetReduceMotion(true)
+	tt.Frame()
+
+	tracks := make([]client.AlbumTrack, 20)
+	for i := range tracks {
+		tracks[i] = client.AlbumTrack{
+			ID:          fmt.Sprintf("%d", 3001+i),
+			TrackNumber: i + 1,
+			DiscNumber:  1,
+			Name:        fmt.Sprintf("Repeat Track %02d", i+1),
+			DurationMS:  180_000,
+		}
+	}
+	a.OpenAlbum(albums[0])
+	page := &a.Store.Search.Album
+	page.Status = store.SearchReady
+	page.Album = client.Album{ID: albums[0].ID, Title: albums[0].Name, TrackCount: len(tracks), DiscCount: 1, Tracks: tracks}
+	a.Sync()
+	settleTester(tt)
+
+	// Start playback so Space toggles pause/resume.
+	a.playAlbum(0)
+	settleTester(tt)
+
+	// 1. Hold Space on focused album track RoleListItem (1 press + 5 repeats).
+	if err := tt.Focus("Repeat Track 02"); err != nil {
+		t.Fatalf("focus Repeat Track 02: %v", err)
+	}
+	tt.Frame()
+	if cur, ok := focusedAccess(tt); !ok || cur.Role != ui.RoleListItem || !strings.Contains(cur.Name, "Repeat Track 02") {
+		t.Fatalf("expected Repeat Track 02 listItem focused, got (%v, %+v)", ok, cur)
+	}
+	cmds = nil
+	yBefore := a.scrollState("album").Y()
+	tt.KeyPress(0, ui.KeySpace)
+	for range 5 {
+		tt.KeyRepeat(0, ui.KeySpace)
+	}
+	tt.KeyRelease(0, ui.KeySpace)
+	if len(cmds) != 1 || cmds[0] != "pause" {
+		t.Fatalf("album track held Space sent %v, want single [pause]", cmds)
+	}
+	if yAfter := a.scrollState("album").Y(); yAfter != yBefore {
+		t.Fatalf("album track held Space scrolled viewport %.1f -> %.1f", yBefore, yAfter)
+	}
+
+	// 2. Hold Space on focused mini-player sidebar control (OnKey repeat filter).
+	if err := tt.Focus("Repeat Track 01"); err != nil {
+		t.Fatalf("focus mini-player Repeat Track 01: %v", err)
+	}
+	tt.Frame()
+	cmds = nil
+	tt.KeyPress(0, ui.KeySpace)
+	for range 5 {
+		tt.KeyRepeat(0, ui.KeySpace)
+	}
+	tt.KeyRelease(0, ui.KeySpace)
+	if len(cmds) != 1 || cmds[0] != "resume" {
+		t.Fatalf("mini-player held Space sent %v, want single [resume]", cmds)
+	}
+
+	// 3. Hold Space on focused mini-queue row (1 press + 5 repeats).
+	if err := tt.Focus(locales.PlayerQueue()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	settleTester(tt)
+	cmds = nil
+	tt.KeyPress(0, ui.KeySpace)
+	for range 5 {
+		tt.KeyRepeat(0, ui.KeySpace)
+	}
+	tt.KeyRelease(0, ui.KeySpace)
+	if len(cmds) != 1 || cmds[0] != "pause" {
+		t.Fatalf("mini-queue held Space sent %v, want single [pause]", cmds)
+	}
+	assertZeroDiagnostics(t, tt, "r1-bug3-space-repeat")
+}
+
+// TestA11yMiniPlayerPopoversTrapTabAndMatchDialogRole verifies R1 Real Bugs 4 & 5:
+// Both volume and mini-queue popovers trap Tab/Shift+Tab cyclically inside the
+// popover (never leaking to background controls), preserve Escape dismissal +
+// trigger focus restoration, and expose consistent PopupDialog <-> RoleDialog
+// accessibility semantics on both triggers and mounted popover panels.
+func TestA11yMiniPlayerPopoversTrapTabAndMatchDialogRole(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	p := NewPlayback()
+	p.Available.Set(true)
+	p.Send = func(action string, value float64) {
+		st := p.State.Peek()
+		if action == "volume" {
+			st.Volume = value
+			p.setState(st)
+		}
+	}
+	a.Player = p
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetReduceMotion(true)
+	run(func() bool { return a.Store.Loaded })
+	a.Go(ScreenQueue)
+	settleTester(tt)
+
+	tracks := []listening.Track{
+		{ID: "trap-1", Title: "Trap Song One", Artist: "Artist A", Duration: 180 * time.Second},
+		{ID: "trap-2", Title: "Trap Song Two", Artist: "Artist B", Duration: 200 * time.Second},
+	}
+	p.Begin(tracks, listening.Start{Index: 0, Volume: 0.7})
+	p.setState(listening.Status{ID: "trap-1", Index: 0, Playing: true, Volume: 0.7, Duration: 180 * time.Second})
+	settleTester(tt)
+
+	// 1. Volume popover: PopupDialog <-> RoleDialog + cyclic Tab / Shift+Tab.
+	if err := tt.Focus(locales.PlayerVolume()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	settleTester(tt)
+
+	spk, _ := tt.AccessByRole(ui.RoleButton, locales.PlayerVolume())
+	if spk.HasPopup != ui.PopupDialog || !spk.Expanded {
+		t.Fatalf("volume trigger = HasPopup:%v Expanded:%v, want PopupDialog / true", spk.HasPopup, spk.Expanded)
+	}
+	if dlg, ok := tt.AccessByRole(ui.RoleDialog, locales.PlayerVolume()); !ok || dlg.Offscreen {
+		t.Fatalf("volume popover missing matching RoleDialog %q: ok=%v dlg=%+v", locales.PlayerVolume(), ok, dlg)
+	}
+	// Mute -> Tab -> Slider -> Tab -> wraps back to Mute (popover stays open).
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if cur, ok := focusedAccess(tt); !ok || cur.Role != ui.RoleSlider {
+		t.Fatalf("first Tab in volume popover focused (%v, %+v), want slider", ok, cur)
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if cur, ok := focusedAccess(tt); !ok || cur.Name != locales.PlayerMute() {
+		t.Fatalf("second Tab in volume popover escaped instead of wrapping to Mute: (%v, %+v)", ok, cur)
+	}
+	if spk, _ = tt.AccessByRole(ui.RoleButton, locales.PlayerVolume()); !spk.Expanded {
+		t.Fatal("volume popover closed unexpectedly on cyclic Tab")
+	}
+	// Shift+Tab from Mute wraps back to Slider.
+	tt.Key(ui.Shift, ui.KeyTab)
+	tt.Frame()
+	if cur, ok := focusedAccess(tt); !ok || cur.Role != ui.RoleSlider {
+		t.Fatalf("Shift+Tab from Mute escaped instead of wrapping to Slider: (%v, %+v)", ok, cur)
+	}
+	tt.Key(0, ui.KeyEscape)
+	settleTester(tt)
+	if spk, _ = tt.AccessByRole(ui.RoleButton, locales.PlayerVolume()); spk.Expanded || !spk.Focused {
+		t.Fatalf("Escape from volume popover: Expanded=%v Focused=%v, want false / true", spk.Expanded, spk.Focused)
+	}
+
+	// 2. 2-track mini-queue popover: PopupDialog <-> RoleDialog + cyclic Tab / Shift+Tab.
+	if err := tt.Focus(locales.PlayerQueue()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	settleTester(tt)
+
+	qBtn, _ := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue())
+	if qBtn.HasPopup != ui.PopupDialog || !qBtn.Expanded {
+		t.Fatalf("queue trigger = HasPopup:%v Expanded:%v, want PopupDialog / true", qBtn.HasPopup, qBtn.Expanded)
+	}
+	if dlg, ok := tt.AccessByRole(ui.RoleDialog, locales.PlayerQueue()); !ok || dlg.Offscreen {
+		t.Fatalf("queue popover missing matching RoleDialog %q: ok=%v dlg=%+v", locales.PlayerQueue(), ok, dlg)
+	}
+	// Track 1 -> Tab -> Track 2 -> Tab -> wraps back to Track 1 (never escapes).
+	if cur, ok := focusedAccess(tt); !ok || cur.Name != "Trap Song One" {
+		t.Fatalf("mini-queue initial focus = (%v, %+v), want Trap Song One", ok, cur)
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if cur, ok := focusedAccess(tt); !ok || cur.Name != "Trap Song Two" {
+		t.Fatalf("first Tab in mini-queue focused (%v, %+v), want Trap Song Two", ok, cur)
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if cur, ok := focusedAccess(tt); !ok || cur.Name != "Trap Song One" {
+		t.Fatalf("second Tab from last mini-queue track escaped instead of wrapping: (%v, %+v)", ok, cur)
+	}
+	if qBtn, _ = tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); !qBtn.Expanded {
+		t.Fatal("mini-queue popover closed unexpectedly on cyclic Tab")
+	}
+	// Shift+Tab from Track 1 wraps back to Track 2.
+	tt.Key(ui.Shift, ui.KeyTab)
+	tt.Frame()
+	if cur, ok := focusedAccess(tt); !ok || cur.Name != "Trap Song Two" {
+		t.Fatalf("Shift+Tab from first mini-queue track escaped instead of wrapping: (%v, %+v)", ok, cur)
+	}
+	tt.Key(0, ui.KeyEscape)
+	settleTester(tt)
+	if qBtn, _ = tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); qBtn.Expanded || !qBtn.Focused {
+		t.Fatalf("Escape from mini-queue popover: Expanded=%v Focused=%v, want false / true", qBtn.Expanded, qBtn.Focused)
+	}
+
+	// Re-open mini-queue and verify clicking outside dismisses it cleanly.
+	tt.Key(0, ui.KeyEnter)
+	settleTester(tt)
+	if qBtn, _ = tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); !qBtn.Expanded {
+		t.Fatal("mini-queue did not reopen on Enter")
+	}
+	tt.ClickAt(ui.Point{X: 900, Y: 400})
+	settleTester(tt)
+	if qBtn, _ = tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); qBtn.Expanded {
+		t.Fatal("clicking outside did not dismiss mini-queue popover")
+	}
+	assertZeroDiagnostics(t, tt, "r1-bugs4-5-mini-popovers")
 }

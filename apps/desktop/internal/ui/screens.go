@@ -83,6 +83,9 @@ func (a *App) screens(page func() float32) {
 				}
 				ret := *a.pendingDetailReturn
 				a.pendingDetailReturn = nil
+				if a.inputSeq != ret.seq || c.FocusInOverlay() {
+					return
+				}
 				if u == ScreenHome && ret.hitKey != "" && ret.keyed {
 					a.searchSel = ret.hitKey
 					a.searchKeyed = true

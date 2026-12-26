@@ -143,6 +143,7 @@ type settingsForm struct {
 	secSizes         map[string]ui.Reader[ui.Size]
 	focusSection     string
 	focusSectionKey  bool
+	focusSectionSeq  uint64
 }
 
 func (f *settingsForm) ensureSignals() {
@@ -1239,9 +1240,14 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 				}
 			})
 			if f.focusSection == p.id && f.focusSectionKey {
+				c := ui.Current()
+				wantSeq := f.focusSectionSeq
 				f.focusSection = ""
 				f.focusSectionKey = false
 				afterNextFrame(func() {
+					if a.inputSeq != wantSeq || a.Screen != ScreenSettings || (c != nil && c.FocusInOverlay()) {
+						return
+					}
 					if head.Valid() {
 						head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
 					}
@@ -1531,11 +1537,15 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 			}
 		}
 		if keyed {
+			wantSeq := a.inputSeq
 			if head, ok := f.secHeads[p.id]; ok && head.Valid() {
 				f.focusSection = ""
 				f.focusSectionKey = false
 				if c := a.uiCtx(); c != nil {
 					c.Post(func() {
+						if a.inputSeq != wantSeq || a.Screen != ScreenSettings || c.FocusInOverlay() {
+							return
+						}
 						if head.Valid() {
 							head.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
 						}
@@ -1546,6 +1556,7 @@ func (a *App) settingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 			} else {
 				f.focusSection = p.id
 				f.focusSectionKey = true
+				f.focusSectionSeq = wantSeq
 			}
 		}
 	})

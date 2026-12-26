@@ -1706,6 +1706,7 @@ func (a *App) confirmDialog() {
 			ok.OnClick(func() {
 				keyed := ok.FocusVisible()
 				after := pc.afterConfirm
+				wantSeq := a.inputSeq
 				if !a.confirmStale(pc) {
 					pc.apply()
 				}
@@ -1716,7 +1717,11 @@ func (a *App) confirmDialog() {
 				e.confirmSig.Set(false)
 				a.Sync()
 				if after != nil {
-					c.Post(func() { after(keyed) })
+					c.Post(func() {
+						if a.inputSeq == wantSeq && !c.FocusInOverlay() {
+							after(keyed)
+						}
+					})
 				}
 			})
 		})

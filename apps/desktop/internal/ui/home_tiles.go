@@ -809,6 +809,7 @@ func (a *App) openVideoJob(id, job string, mark *domain.ResourceMark) {
 // roving tabindex group, real keyboard focus transfer, virtualized row reveal,
 // and 2D grid navigation keys.
 func (a *App) bindSearchHitCard(inArtistLayer bool, hk string, open, revealTarget ui.Element, isSelected, isRoving func() bool) {
+	c := ui.Current()
 	a.registerSearchHitEl(inArtistLayer, hk, open)
 	a.bindGridKeys(open)
 	open.TabStop(ui.Untrack(isRoving))
@@ -852,7 +853,7 @@ func (a *App) bindSearchHitCard(inArtistLayer bool, hk string, open, revealTarge
 		}
 		if a.focusGrid {
 			a.focusGrid = false
-			if !open.Focused() || !open.FocusVisible() {
+			if a.inputSeq == a.gridFocusSeq && !c.FocusInOverlay() && (!open.Focused() || !open.FocusVisible()) {
 				open.Focus(ui.FocusOptions{FocusVisible: true, PreventScroll: true})
 			}
 		}

@@ -492,7 +492,9 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 	ui.Box().Key("album-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 		rowEls := map[string]ui.Element{}
 		keptIdx := -1
+		listCtx := ui.Current()
 		pendingID := ""
+		var pendingSeq uint64
 		var list *ui.ListElement[string, string]
 		keepFn := func() []int {
 			if keptIdx >= 0 && keptIdx < len(ui.Untrack(itemIDs.Get)) {
@@ -517,6 +519,7 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 				return
 			}
 			pendingID = tid
+			pendingSeq = a.inputSeq
 		}
 		list = ui.List(itemIDs, func(id string) string { return id }, func(id string, r ui.ListRow) {
 			rowEl := r.Element()
@@ -528,12 +531,15 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 				}
 			})
 			if pendingID == id {
+				wantSeq := pendingSeq
 				pendingID = ""
-				afterNextFrame(func() {
-					if rowEl.Valid() {
-						rowEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
-					}
-				})
+				if a.Screen == ScreenAlbum && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+					afterNextFrame(func() {
+						if a.Screen == ScreenAlbum && rowEl.Valid() && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+							rowEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+						}
+					})
+				}
 			}
 			rowEl.OnKey(func(k ui.KeyEvent) bool {
 				if k.Mods != 0 {
@@ -576,7 +582,7 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 					if !rowEl.Focused() {
 						return false
 					}
-					if a.Player != nil && a.Player.active() {
+					if !k.Repeat && a.Player != nil && a.Player.active() {
 						a.Player.toggle()
 					}
 					return true

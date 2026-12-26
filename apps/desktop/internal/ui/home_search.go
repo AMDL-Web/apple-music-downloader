@@ -2031,6 +2031,7 @@ func (a *App) requestFieldFocus() {
 // readers track the card and only the chosen result card shows a focus ring.
 func (a *App) requestGridFocus() {
 	a.focusGrid = true
+	a.gridFocusSeq = a.inputSeq
 	a.focusField = false
 	a.focusTabs = false
 	a.focusArtistBack = false

@@ -461,9 +461,11 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 	}, slices.Equal)
 
 	ui.Box().Key("album-area").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		listCtx := ui.Current()
 		rowEls := map[string]ui.Element{}
 		keptIdx := -1
 		pendingKey := ""
+		var pendingSeq uint64
 		var list *ui.ListElement[albumRow, string]
 		keepFn := func() []int {
 			if keptIdx >= 0 && keptIdx < len(ui.Untrack(rows.Get)) {
@@ -488,6 +490,7 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 				return
 			}
 			pendingKey = tk
+			pendingSeq = a.inputSeq
 		}
 		stepTrack := func(fromIdx, delta int) {
 			cur := ui.Untrack(rows.Get)
@@ -529,12 +532,15 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 					}
 				})
 				if pendingKey == r.key {
+					wantSeq := pendingSeq
 					pendingKey = ""
-					afterNextFrame(func() {
-						if rowEl.Valid() {
-							rowEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
-						}
-					})
+					if a.Screen == ScreenAlbum && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+						afterNextFrame(func() {
+							if a.Screen == ScreenAlbum && rowEl.Valid() && !a.focusMovedAway(listCtx, wantSeq, list.Element) {
+								rowEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+							}
+						})
+					}
 				}
 			}
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, scrollGutter, 0, 0)).Children(func() {
@@ -629,7 +635,7 @@ func (a *App) albumTracks(accent func() style.Color, bar *ui.Animated) {
 						if !rowEl.Focused() {
 							return false
 						}
-						if a.Player != nil && a.Player.active() {
+						if !k.Repeat && a.Player != nil && a.Player.active() {
 							a.Player.toggle()
 						}
 						return true

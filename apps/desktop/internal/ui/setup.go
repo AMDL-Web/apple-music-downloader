@@ -177,6 +177,7 @@ func (a *App) OpenSetup(m mode.Kind) {
 		a.Setup.ForgetServer()
 	}
 	f.ensureSignals()
+	a.setupFocusSeq = a.inputSeq
 	a.Store.CloseDetail()
 	a.setScreen(ScreenSetup)
 	a.Sync()
@@ -214,9 +215,11 @@ func (a *App) leaveSetup(s Screen) {
 		if retKey != "" {
 			a.pendingReturnKey = retKey
 			a.pendingReturnKeyed = retKeyed
+			a.pendingReturnSeq = a.inputSeq
 		} else if s == ScreenSettings {
 			a.set.focusSection = a.set.page
 			a.set.focusSectionKey = retKeyed
+			a.set.focusSectionSeq = a.inputSeq
 		}
 	}
 	a.goScreenAllowed(s, a.autoFocusHome())
@@ -347,7 +350,12 @@ func (a *App) setupScreen() {
 							a.closeSetup()
 						})
 						keyed := a.setupReturnKeyed
+						wantSeq := a.setupFocusSeq
+						setupCtx := ui.Current()
 						afterNextFrame(func() {
+							if a.inputSeq != wantSeq || (setupCtx != nil && setupCtx.FocusInOverlay()) {
+								return
+							}
 							if a.Screen == ScreenSetup && !a.su.first && closeBtn.Valid() && !setupRoot.FocusWithin() {
 								closeBtn.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
 							}

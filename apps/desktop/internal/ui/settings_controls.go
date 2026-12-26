@@ -307,17 +307,32 @@ func bindSelectA11yWith(trigger ui.Element, title string, openFn func() bool, cu
 	// MyGo records the trigger—never a scrolled-offscreen text input—as the
 	// focus restoration target. Preserve focus when an editable combo's own
 	// input is active so opening presets does not prematurely blur/commit drafts.
+	focusedBeforeOpen := false
 	trigger.ObserveInput(func(ev ui.InputEvent) {
-		if ev.Kind == ui.InputPointerDown && ev.Button == 0 && trigger.Valid() && !trigger.Focused() && (ownInput == nil || !ownInput.Focused()) {
-			trigger.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			if ev.Button == 0 && trigger.Valid() {
+				if !trigger.Focused() && (ownInput == nil || !ownInput.Focused()) {
+					trigger.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+				}
+				focusedBeforeOpen = trigger.Focused()
+			}
+		case ui.InputKeyDown:
+			focusedBeforeOpen = trigger.Valid() && trigger.Focused() &&
+				(ev.Key == ui.KeyEnter || ev.Key == ui.KeySpace || ev.Key == ui.KeyDown || ev.Key == ui.KeyUp)
 		}
 	})
 	var before string
 	wasOpen := false
 	openedKeyed := false
+	openedOnTrigger := false
+	openedOnOwnInput := false
 	ui.Watch(openFn, func(open, prev bool) {
 		if open {
 			wasOpen = true
+			openedOnTrigger = focusedBeforeOpen || (trigger.Valid() && trigger.Focused())
+			openedOnOwnInput = ownInput != nil && ownInput.Focused()
+			focusedBeforeOpen = false
 			openedKeyed = trigger.Valid() && trigger.FocusVisible()
 			before = ui.Untrack(currentLabel)
 			return
@@ -325,12 +340,33 @@ func bindSelectA11yWith(trigger ui.Element, title string, openFn func() bool, cu
 		if prev && wasOpen {
 			wasOpen = false
 			keyed := openedKeyed
+			restoreFallback := !openedOnTrigger && !openedOnOwnInput
+			openedOnTrigger = false
+			openedOnOwnInput = false
+			a := windowApp(c)
+			var closeSeq uint64
+			closedByTab := false
+			if a != nil {
+				closeSeq = a.inputSeq
+				closedByTab = a.lastInputKey == ui.KeyTab && a.lastInputMods&^ui.Shift == 0
+			}
 			markPopupClosing(c)
 			c.Post(func() {
+				defer unmarkPopupClosing(c)
+				// When the trigger (or combo input) already owned focus before
+				// the popup opened, MyGo's popLayer restores it natively—so
+				// Tab or same-frame clicks onto another input must never be
+				// overwritten. Only guard rare programmatic opens that would
+				// otherwise fall back onto an unrelated offscreen text input.
+				if !restoreFallback || closedByTab {
+					return
+				}
+				if a != nil && a.inputSeq != closeSeq {
+					return
+				}
 				if trigger.Valid() && !trigger.Focused() && c.FocusTakesText() && (ownInput == nil || !ownInput.Focused()) {
 					trigger.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
 				}
-				unmarkPopupClosing(c)
 			})
 			if next := ui.Untrack(currentLabel); next != "" && next != before {
 				if title != "" {
