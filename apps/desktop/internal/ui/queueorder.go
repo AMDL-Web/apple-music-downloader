@@ -400,6 +400,17 @@ func (a *App) upNextRow(row, listRow ui.Element, id string, draggedMemo *ui.Memo
 	animX := ui.NewAnimated(0, queueRowMotion)
 	animY := ui.NewAnimated(0, queueRowMotion)
 	var seenLandGen uint64
+	var pendingLandGen uint64
+	var pendingLandAnim ui.Animation
+	ui.AfterFrame(func() {
+		if pendingLandGen == 0 {
+			return
+		}
+		anim := pendingLandAnim
+		pendingLandGen = 0
+		animX.Animate(0, anim)
+		animY.Animate(0, anim)
+	})
 	type queueRowLandState struct {
 		landGen uint64
 		dragged bool
@@ -417,6 +428,7 @@ func (a *App) upNextRow(row, listRow ui.Element, id string, draggedMemo *ui.Memo
 		case st.landGen != 0 && st.landGen != seenLandGen:
 			seenLandGen = st.landGen
 			if !a.PageMotion || c.Preferences().ReduceMotion {
+				pendingLandGen = 0
 				animX.Jump(0)
 				animY.Jump(0)
 				return
@@ -424,9 +436,20 @@ func (a *App) upNextRow(row, listRow ui.Element, id string, draggedMemo *ui.Memo
 			anim := ctxSlowed(c, queueRowMotion)
 			animX.Jump(d.land.X)
 			animY.Jump(d.land.Y + d.landSlideDelta)
-			animX.Animate(0, anim)
-			animY.Animate(0, anim)
+			if d.landSlideDelta != 0 {
+				// Defer starting animX/animY until the layout frame's
+				// afterPresent so both start at the exact same clock tick as
+				// ui.List.MoveAnimation (which starts in layout) — keeping the
+				// opposing offsets in phase lockstep with <1 DIP drift.
+				pendingLandGen = st.landGen
+				pendingLandAnim = anim
+			} else {
+				pendingLandGen = 0
+				animX.Animate(0, anim)
+				animY.Animate(0, anim)
+			}
 		case st.dragged:
+			pendingLandGen = 0
 			animX.Jump(0)
 			animY.Jump(0)
 		}

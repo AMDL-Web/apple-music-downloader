@@ -620,6 +620,60 @@ func TestQueueUpNextVirtualizedDragEdgeCases(t *testing.T) {
 		assertZeroDiagnostics(t, tt, "queue-deep-same-frame-drop")
 	})
 
+	t.Run("same_frame_drop_landing_phase_aligned_no_rebound", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name    string
+			scrollY float32
+			from    int
+			to      int
+		}{
+			{name: "top_1_to_4", scrollY: 0, from: 1, to: 4},
+			{name: "deep_56_to_54", scrollY: 35 + 50*queueRow + 20, from: 56, to: 54},
+			{name: "deep_56_to_52", scrollY: 35 + 50*queueRow + 20, from: 56, to: 52},
+			{name: "deep_56_to_57", scrollY: 35 + 50*queueRow + 20, from: 56, to: 57},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ui.TakeTurn(t)
+				a, tt, _, _ := newDeepQueue(t)
+				if tc.scrollY > 0 {
+					a.qf.listScroll.ScrollTo(0, tc.scrollY)
+					tt.Frame()
+					tt.Frame()
+				}
+				fromTitle := fmt.Sprintf("UpNextQueue %03d", tc.from)
+				toTitle := fmt.Sprintf("UpNextQueue %03d", tc.to)
+				src, ok1 := tt.Find(fromTitle)
+				dst, ok2 := tt.Find(toTitle)
+				if !ok1 || !ok2 {
+					t.Fatalf("missing rows %q=%v %q=%v", fromTitle, ok1, toTitle, ok2)
+				}
+				tt.Drag(src.Center(), dst.Center())
+				wantID := fmt.Sprintf("q-%03d", tc.from)
+				if got := queuedIDs(a)[tc.to-1]; got != wantID {
+					t.Fatalf("same-frame drop %d->%d landed %q at slot %d, want %q", tc.from, tc.to, got, tc.to, wantID)
+				}
+				var maxDrift float32
+				var ys []float32
+				for range 17 {
+					r, ok := tt.Find(fromTitle)
+					if !ok {
+						t.Fatalf("missing dragged row %q during landing", fromTitle)
+					}
+					ys = append(ys, r.Y)
+					maxDrift = max(maxDrift, r.Y-dst.Y, dst.Y-r.Y)
+					tt.Frame()
+				}
+				if maxDrift > 1 {
+					t.Fatalf("same-frame drop %d->%d rebounded %.2f DIP (> 1 DIP): target=%.1f ys=%v", tc.from, tc.to, maxDrift, dst.Y, ys)
+				}
+				assertZeroDiagnostics(t, tt, "queue-same-frame-landing-"+tc.name)
+			})
+		}
+	})
+
 	t.Run("deep_scroll_top_anchor_drag_keeps_scroll_pinned", func(t *testing.T) {
 		t.Parallel()
 		ui.TakeTurn(t)
