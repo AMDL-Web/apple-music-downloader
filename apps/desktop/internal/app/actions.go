@@ -20,6 +20,7 @@ import (
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/buildinfo"
 )
 
 func updaterPrefs(s mode.Settings) updater.Preferences {
@@ -172,7 +173,9 @@ func (a *App) OpenURL(url string) {
 // POST <server>/connect/redeem off the UI thread after user confirmation.
 func (a *App) RedeemWrapperTicket(server, ticket string, done func(appui.WrapperRedeemResult)) {
 	go func() {
-		res, err := wrapper.RedeemConnectTicket(context.Background(), server, ticket, nil)
+		res, err := wrapper.RedeemConnectTicketWithOptions(context.Background(), server, ticket, wrapper.ConnectRedeemOptions{
+			UserAgent: buildinfo.WrapperUserAgent(),
+		})
 		tier := strings.TrimSpace(res.Tier)
 		var serverMaxRPS float64
 		if res.Limits != nil {

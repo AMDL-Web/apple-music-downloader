@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"amdl/internal/buildinfo"
 	"amdl/internal/config"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
@@ -442,5 +444,93 @@ func TestRemoteLimitsPropagationClampingAndAutoProbe(t *testing.T) {
 	}
 	if probed.Limits == nil || probed.Limits.MaxConcurrency != 32 || probed.Limits.MaxRequestsPerSecond != 0 || probed.Limits.EffectiveRPS != 5 || probed.Limits.Tier != "unlimited" {
 		t.Fatalf("unexpected ProbeRemote unlimited limits: %+v", probed.Limits)
+	}
+}
+
+func TestRemoteWrapperUserAgent(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu       sync.Mutex
+		seenByEP = map[string]string{}
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seenByEP[r.URL.Path] = r.Header.Get("User-Agent")
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/status":
+			_, _ = w.Write([]byte(`{"code":0,"msg":"SUCCESS","data":{"ready":true,"regions":["jp"]}}`))
+		case "/m3u8":
+			_, _ = w.Write([]byte(`{"code":0,"msg":"SUCCESS","data":{"m3u8":"https://cdn.example/master.m3u8"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	wantDefault := buildinfo.WrapperUserAgent()
+	if !strings.HasPrefix(wantDefault, "AMDL/") || strings.Contains(wantDefault, "Go-http-client") {
+		t.Fatalf("unexpected buildinfo.WrapperUserAgent() = %q", wantDefault)
+	}
+
+	// 1. ProbeRemote sends AMDL's platform/version User-Agent.
+	if _, err := ProbeRemote(t.Context(), config.WrapperConfig{Enabled: true, Address: srv.URL}); err != nil {
+		t.Fatalf("ProbeRemote: %v", err)
+	}
+	mu.Lock()
+	gotProbe := seenByEP["/status"]
+	mu.Unlock()
+	if gotProbe != wantDefault {
+		t.Fatalf("ProbeRemote User-Agent = %q, want %q", gotProbe, wantDefault)
+	}
+
+	// 2. Client.ConfigureRemote sends AMDL's platform/version User-Agent on status and playback endpoints.
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	if _, err := c.Status(t.Context()); err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if _, err := c.M3U8(amcore.WithRegion(t.Context(), "jp"), "12345"); err != nil {
+		t.Fatalf("M3U8: %v", err)
+	}
+	mu.Lock()
+	gotStatus := seenByEP["/status"]
+	gotM3U8 := seenByEP["/m3u8"]
+	mu.Unlock()
+	if gotStatus != wantDefault {
+		t.Fatalf("Client /status User-Agent = %q, want %q", gotStatus, wantDefault)
+	}
+	if gotM3U8 != wantDefault {
+		t.Fatalf("Client /m3u8 User-Agent = %q, want %q", gotM3U8, wantDefault)
+	}
+
+	// 3. Explicit OpenOptions.UserAgent override is honored.
+	const customUA = "AMDL/9.9.9 (linux/amd64; test)"
+	cCustom, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
+		UserAgent:   customUA,
+	})
+	if err != nil {
+		t.Fatalf("Open(custom UA): %v", err)
+	}
+	defer cCustom.Close()
+	if _, err := cCustom.Status(t.Context()); err != nil {
+		t.Fatalf("custom Status: %v", err)
+	}
+	mu.Lock()
+	gotCustom := seenByEP["/status"]
+	mu.Unlock()
+	if gotCustom != customUA {
+		t.Fatalf("custom /status User-Agent = %q, want %q", gotCustom, customUA)
 	}
 }

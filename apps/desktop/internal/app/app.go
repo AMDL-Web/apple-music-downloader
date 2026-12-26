@@ -182,6 +182,14 @@ type App struct {
 
 // Run runs the app until it quits.
 func Run(opts Options) error {
+	switch {
+	case opts.BrowserStandalone:
+		buildinfo.SetApp("browser-standalone")
+	case opts.BrowserConsole || runtime.GOOS == "js":
+		buildinfo.SetApp("web")
+	default:
+		buildinfo.SetApp("desktop")
+	}
 	shotW, shotH, err := parseShotSize(opts.Size)
 	if err != nil {
 		return err

@@ -181,7 +181,7 @@ func TestQuickIntegrityRejectsATruncatedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = quickTestProcessor().checkIntegrityQuick(context.Background(), path)
-	if err == nil || !strings.Contains(err.Error(), "outside the media data") {
+	if err == nil || (!strings.Contains(err.Error(), "outside the media data") && !strings.Contains(err.Error(), "exceeds file size")) {
 		t.Fatalf("quick check of a truncated mdat = %v, want the sample layout error", err)
 	}
 

@@ -887,7 +887,7 @@ func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
 	if err := badFile.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := media.verify(context.Background(), stagedFile{path: badOffsetPath, inlineCheck: &okCheck}); err == nil || !strings.Contains(err.Error(), "lies outside the media data") {
+	if err := media.verify(context.Background(), stagedFile{path: badOffsetPath, inlineCheck: &okCheck}); err == nil || (!strings.Contains(err.Error(), "lies outside the media data") && !strings.Contains(err.Error(), "exceeds file size")) {
 		t.Fatalf("verify with out-of-bounds stco = %v, want out-of-bounds error", err)
 	}
 
