@@ -10292,6 +10292,10 @@ components:
         lyrics_state:
           type: string
           enum: [fetched, none, disabled, failed, '']
+        quality_priority:
+          type: array
+          items: {type: string}
+          description: Per-slot codec preference pinned on the main slot when set; absent inherits global download.quality_priority.
         codec: {type: string, description: The codec that landed.}
         quality_label: {type: string}
         bit_depth: {type: integer}
@@ -10825,13 +10829,16 @@ components:
           type: integer
           format: int64
           description: >-
-            The job's place in the run order, present only while status is
-            queued: when a worker frees up it starts the queued job with the
-            lowest value. Sort queued jobs ascending by it to show the queue in
-            run order. Values are sparse and only their order means anything; a
-            new or retried job goes behind every other, POST
-            /downloads/{job_id}/move changes it, and a job recovered after a
-            restart that was running goes ahead of the queued ones.
+            The job's place in the run order within its priority class, present
+            only while status is queued: when a worker frees up it starts the
+            queued job with the lowest priority and then lowest queue_order.
+            Sort queued jobs ascending by priority then queue_order to show the
+            queue in run order. Values are sparse and only their order means
+            anything; a new manual or auto job goes behind existing jobs of its
+            priority class, manual retry and resume place the run at the front
+            of the pending queue (priority 0), POST /downloads/{job_id}/move
+            changes it, and a job recovered after a restart that was running
+            goes ahead of the queued ones.
         total_items:
           type: integer
           minimum: 0

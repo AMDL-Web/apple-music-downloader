@@ -12,6 +12,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -540,4 +541,259 @@ func TestQueueRedownloadOverwriteModalShowsFilesAndCodecsAndGuardsCancel(t *test
 		defer mu.Unlock()
 		return resets == 1
 	})
+}
+
+func TestRedownloadOverwriteGuardsUnloadedErrorLiveSSEAndPartialJobCache(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		mu          sync.Mutex
+		resets      int
+		albB2Calls  int
+		albB2Mode   string // "block-err", "one", "block-three", "three"
+		albB2Gate   chan struct{}
+		albB2InHit  chan struct{}
+		albB23Calls int
+	)
+	albB2Mode = "block-err"
+	albB2Gate = make(chan struct{})
+	albB2InHit = make(chan struct{}, 4)
+
+	c := testkit.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/alb-b2":
+			mu.Lock()
+			albB2Calls++
+			mode := albB2Mode
+			gate := albB2Gate
+			mu.Unlock()
+			select {
+			case albB2InHit <- struct{}{}:
+			default:
+			}
+			if mode == "block-err" || mode == "block-three" {
+				select {
+				case <-gate:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			if mode == "block-err" {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "boom"})
+				return
+			}
+			tracks := []map[string]any{{
+				"song_id": "s1",
+				"files": []map[string]any{{
+					"slot": "main", "audio_state": domain.AudioDone,
+					"path": "/music/Band/Live/01 First.m4a", "codec": "alac", "bit_depth": 24, "sample_rate": 96000,
+				}},
+			}}
+			if mode == "block-three" || mode == "three" {
+				tracks = append(tracks,
+					map[string]any{
+						"song_id": "s2",
+						"files": []map[string]any{{
+							"slot": "main", "audio_state": domain.AudioDone,
+							"path": "/music/Band/Live/02 Second.m4a", "codec": "alac", "bit_depth": 24, "sample_rate": 96000,
+						}},
+					},
+					map[string]any{
+						"song_id": "s3",
+						"files": []map[string]any{{
+							"slot": "main", "audio_state": domain.AudioDone,
+							"path": "/music/Band/Live/03 Third.m4a", "codec": "alac", "bit_depth": 24, "sample_rate": 96000,
+						}},
+					},
+				)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"pinned_storefront": "jp", "tracks": tracks})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/alb-b2-3":
+			mu.Lock()
+			albB23Calls++
+			mu.Unlock()
+			// 3-track album whose main slots are pinned to ["aac"] despite global ["alac", "aac"].
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"pinned_storefront": "jp",
+				"tracks": []map[string]any{
+					{"song_id": "t1", "files": []map[string]any{{"slot": "main", "audio_state": domain.AudioDone, "quality_priority": []string{"aac"}, "path": "/music/Band/Three/01 One.m4a", "codec": "aac", "bitrate": 256}}},
+					{"song_id": "t2", "files": []map[string]any{{"slot": "main", "audio_state": domain.AudioDone, "quality_priority": []string{"aac"}, "path": "/music/Band/Three/02 Two.m4a", "codec": "aac", "bitrate": 256}}},
+					{"song_id": "t3", "files": []map[string]any{{"slot": "main", "audio_state": domain.AudioDone, "quality_priority": []string{"aac"}, "path": "/music/Band/Three/03 Three.m4a", "codec": "aac", "bitrate": 256}}},
+				},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reset"):
+			mu.Lock()
+			resets++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job": domain.Job{ID: "j-reset", Type: "album", Status: domain.JobQueued, ResourceKind: domain.ResourceAlbum, ResourceID: "alb-b2"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	a, run := threadApp(t, remoteSettings(), c, nil)
+	s := a.Store
+	a.Screen = ScreenQueue
+	a.Settings.HideSidebar = true
+	s.Config.Values = map[string]any{"download": map[string]any{"quality_priority": []any{"alac", "aac"}}}
+	s.ApplySnapshot(client.DownloadList{})
+	s.SeedQueue([]store.Record{
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-b2"}, Name: "Live Album", By: "Band",
+			ResolvedAt: true, Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 3},
+		},
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-b2-3"}, Name: "Three Track Album", By: "Band",
+			ResolvedAt: true, Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 3, TracksWanted: 3},
+		},
+	})
+	s.Conn.Phase = client.Live
+	s.Loaded = true
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// (a) Blocking GET: Confirm must be disabled and clicking it sends 0 Reset requests.
+	openRowMenuItem(t, tt, "Live Album", "Download again")
+	<-albB2InHit
+	tt.Frame()
+	if !tt.HasText("Checking existing files…") {
+		t.Fatalf("[B2a] missing loading state while GET blocked: %q", tt.Texts())
+	}
+	_ = tt.Click("Download again")
+	tt.Frame()
+	mu.Lock()
+	if resets != 0 {
+		mu.Unlock()
+		t.Fatalf("[B2a] Reset fired while overwrite GET was still blocked")
+	}
+	mu.Unlock()
+
+	// Release GET with 500 error: Confirm stays disabled, Retry button appears.
+	close(albB2Gate)
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Err != ""
+	})
+	tt.Frame()
+	if !tt.HasText(locales.DownloadSheetCheckFailed()) || !tt.HasText(locales.ActionRetry()) {
+		t.Fatalf("[B2a] error state missing retry UI: %q", tt.Texts())
+	}
+	_ = tt.Click("Download again")
+	tt.Frame()
+	mu.Lock()
+	if resets != 0 {
+		mu.Unlock()
+		t.Fatalf("[B2a] Reset fired while overwrite GET was in error state")
+	}
+	albB2Mode = "one"
+	mu.Unlock()
+
+	// Clicking Retry loads 1 file and unlocks Confirm.
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("[B2a] click Retry: %v", err)
+	}
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+	if !tt.HasText("Will overwrite 1 existing local file.") || !tt.HasText("01 First.m4a") {
+		t.Fatalf("[B2a] Retry did not populate 1-file summary: %q", tt.Texts())
+	}
+
+	// (b) Live SSE update while modal is open (1 -> 3 completed tracks):
+	// modal must immediately lock Confirm, re-fetch authoritative files, and update to 3 files.
+	mu.Lock()
+	albB2Mode = "block-three"
+	albB2Gate = make(chan struct{})
+	gate2 := albB2Gate
+	mu.Unlock()
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "resource_updated",
+		ResourceKind: domain.ResourceAlbum,
+		ResourceID:   "alb-b2",
+		Resource: client.AlbumRecord{
+			Album: domain.Album{
+				ID: "alb-b2", Name: "Live Album", ArtistName: "Band",
+				Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 3, TracksWanted: 3},
+			},
+		},
+	})
+	a.Sync()
+	tt.Frame()
+	<-albB2InHit
+	tt.Frame()
+	if a.asking.overwriteSig.Peek().Loaded {
+		t.Fatalf("[B2b] Confirm stayed Loaded=true while SSE re-fetch was in flight")
+	}
+	_ = tt.Click("Download again")
+	tt.Frame()
+	mu.Lock()
+	if resets != 0 {
+		mu.Unlock()
+		t.Fatalf("[B2b] Reset fired with stale 1-file summary during SSE re-fetch")
+	}
+	mu.Unlock()
+
+	close(gate2)
+	run(func() bool {
+		ov := a.asking.overwriteSig.Peek()
+		return ov.Loaded && ov.Files == 3
+	})
+	tt.Frame()
+	if !tt.HasText("Will overwrite 3 existing local files.") || !tt.HasText("02 Second.m4a") {
+		t.Fatalf("[B2b] modal did not refresh to 3 files after SSE: %q", tt.Texts())
+	}
+	if err := tt.Click("Download again"); err != nil {
+		t.Fatalf("[B2b] confirm refreshed modal: %v", err)
+	}
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return resets == 1
+	})
+
+	// (c) 3-track completed album whose cached LastRun is only a 1-track retry job:
+	// LocalOverwrite must NOT return Loaded=true with Files=1; opening the modal
+	// must fetch authoritative GET showing all 3 files AND pinned AAC->AAC ([R1]).
+	s.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{{
+			ID: "retry-one-track", Type: "album", Status: domain.JobCompleted,
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb-b2-3",
+			Title: "Three Track Album", ArtistName: "Band", TotalItems: 1, CompletedItems: 1,
+		}},
+	})
+	s.Job("retry-one-track").Items = []domain.JobItem{{
+		ID: "i1", JobID: "retry-one-track", AdamID: "t1", Status: domain.ItemCompleted,
+		OutputPath: "/music/Band/Three/01 One.m4a", Codec: "aac", Bitrate: 256,
+	}}
+	if local := s.LocalOverwrite(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-b2-3"}, ""); local.Loaded {
+		t.Fatalf("[B2c] LocalOverwrite trusted 1-track retry job as Loaded=true: %+v", local)
+	}
+	a.Sync()
+	tt.Frame()
+	openRowMenuItem(t, tt, "Three Track Album", "Download again")
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+	mu.Lock()
+	gotB23 := albB23Calls
+	mu.Unlock()
+	if gotB23 == 0 {
+		t.Fatalf("[B2c] modal skipped authoritative GET for 3-track album with 1-track retry cache")
+	}
+	for _, want := range []string{"Will overwrite 3 existing local files.", "01 One.m4a", "02 Two.m4a", "+1 more", "AAC 256"} {
+		if !tt.HasText(want) {
+			t.Fatalf("[B2c/R1] missing %q in %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("ALAC") {
+		t.Fatalf("[R1] pinned [aac] record falsely predicted ALAC under global [alac, aac]: %q", tt.Texts())
+	}
 }

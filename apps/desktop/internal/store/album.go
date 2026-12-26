@@ -57,6 +57,7 @@ type PageRun struct {
 	Took          time.Duration
 	Storefront    string
 	MainFiles     []client.RecordMainFile
+	AllFiles      []client.RecordFileSlot
 	ALACDamage    map[string]client.RecordFileDamage
 	CodecFallback map[string]*domain.CodecFallback
 	OK            bool
@@ -577,7 +578,7 @@ func (s *Store) WatchRun(want bool) {
 		}
 		s.postEpoch(ctx, epoch, func() {
 			if q := &s.Search.Album; q.Run.Key == key && err == nil {
-				q.Run = PageRun{Key: key, Size: files.Size, Took: took, Storefront: files.Storefront, MainFiles: files.MainFiles, ALACDamage: files.ALACDamage, CodecFallback: files.CodecFallback, OK: true}
+				q.Run = PageRun{Key: key, Size: files.Size, Took: took, Storefront: files.Storefront, MainFiles: files.MainFiles, AllFiles: files.Files, ALACDamage: files.ALACDamage, CodecFallback: files.CodecFallback, OK: true}
 				s.markDirty(DirtyAlbum)
 			}
 		})

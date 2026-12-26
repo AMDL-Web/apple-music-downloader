@@ -308,6 +308,8 @@
   "downloadSheetOverwriteMany": "将覆盖 {count} 个已有本地文件。",
   "downloadSheetMoreFiles": "另有 {count} 个文件",
   "downloadSheetFormatChange": "编码",
+  "downloadSheetCheckingFiles": "正在核对已有本地文件…",
+  "downloadSheetCheckFailed": "未能核对已有本地文件。",
   "queueTabAll": "全部",
   "queueTabActive": "进行中 · {count}",
   "queueTabDone": "已完成 · {count}",

@@ -308,6 +308,8 @@
   "downloadSheetOverwriteMany": "既存のローカルファイル {count} 件を上書きします。",
   "downloadSheetMoreFiles": "ほか {count} 件",
   "downloadSheetFormatChange": "形式",
+  "downloadSheetCheckingFiles": "既存ファイルを確認中…",
+  "downloadSheetCheckFailed": "既存ファイルを確認できませんでした。",
   "queueTabAll": "すべて",
   "queueTabActive": "実行中 · {count}",
   "queueTabDone": "完了 · {count}",

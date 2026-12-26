@@ -618,8 +618,8 @@ func runAnswerNotice(a client.RunAnswer) string {
 	return ""
 }
 
-// OverwriteInfo summarizes existing local files that a redownload will
-// replace, including file count, up to two sample paths, and on-disk codecs.
+// OverwriteInfo holds the authoritative file-slot inventory (or loading/error
+// state) for a record before a redownload confirmation modal permits Reset.
 type OverwriteInfo struct {
 	Files        int
 	Samples      []string
@@ -628,7 +628,46 @@ type OverwriteInfo struct {
 	BitDepth     int
 	SampleRate   int
 	Bitrate      int
+	Slots        []client.RecordFileSlot
 	Loaded       bool
+	Err          string
+}
+
+// OverwriteSummary is the slot-scoped impact computed from OverwriteInfo.Slots
+// matching backend db.ResetFiles (including SkipConflictingSecondary) and
+// media.trackRun.slotCodecs() precedence.
+type OverwriteSummary struct {
+	Files        int
+	Samples      []string
+	SavedCodecs  []string
+	TargetCodecs []string
+	QualityLabel string
+	BitDepth     int
+	SampleRate   int
+	Bitrate      int
+	Downgrade    bool
+}
+
+func recordFileSlotSliceEqual(a, b []client.RecordFileSlot) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].SongID != b[i].SongID ||
+			a[i].Slot != b[i].Slot ||
+			a[i].AudioState != b[i].AudioState ||
+			a[i].Path != b[i].Path ||
+			a[i].Codec != b[i].Codec ||
+			a[i].QualityLabel != b[i].QualityLabel ||
+			a[i].BitDepth != b[i].BitDepth ||
+			a[i].SampleRate != b[i].SampleRate ||
+			a[i].Bitrate != b[i].Bitrate ||
+			a[i].FileSize != b[i].FileSize ||
+			!slices.Equal(a[i].QualityPriority, b[i].QualityPriority) {
+			return false
+		}
+	}
+	return true
 }
 
 // OverwriteInfoEqual reports whether two OverwriteInfo snapshots are equal.
@@ -639,68 +678,271 @@ func OverwriteInfoEqual(a, b OverwriteInfo) bool {
 		a.SampleRate == b.SampleRate &&
 		a.Bitrate == b.Bitrate &&
 		a.Loaded == b.Loaded &&
+		a.Err == b.Err &&
 		slices.Equal(a.Samples, b.Samples) &&
-		slices.Equal(a.Codecs, b.Codecs)
+		slices.Equal(a.Codecs, b.Codecs) &&
+		recordFileSlotSliceEqual(a.Slots, b.Slots)
 }
 
-func summarizeMainFiles(files []client.RecordMainFile, songID string) OverwriteInfo {
-	var out OverwriteInfo
+func normalizeOverwriteCodec(c string) string {
+	switch strings.ToLower(strings.TrimSpace(c)) {
+	case "alac":
+		return "alac"
+	case "flac":
+		return "flac"
+	case "ec3", "atmos":
+		return "ec3"
+	case "ac3":
+		return "ac3"
+	case "aac", "aac-classic":
+		return "aac"
+	case "aac-he", "he":
+		return "he"
+	default:
+		return strings.ToLower(strings.TrimSpace(c))
+	}
+}
+
+func overwriteCodecSatisfiesSlot(existing, slot string) bool {
+	e, s := normalizeOverwriteCodec(existing), normalizeOverwriteCodec(slot)
+	if e == "" || e == s {
+		return true
+	}
+	return s == "alac" && e == "flac"
+}
+
+func overwriteCodecOverlapsSlot(codec, slot, slotCodec string) bool {
+	if strings.TrimSpace(codec) == "" {
+		return false
+	}
+	if slot != "" && (overwriteCodecSatisfiesSlot(codec, slot) || overwriteCodecSatisfiesSlot(slot, codec)) {
+		return true
+	}
+	if slotCodec != "" && (overwriteCodecSatisfiesSlot(codec, slotCodec) || overwriteCodecSatisfiesSlot(slotCodec, codec)) {
+		return true
+	}
+	return false
+}
+
+func overwritePriorityContains(prio []string, codec string) bool {
+	for _, p := range prio {
+		if overwriteCodecOverlapsSlot(p, codec, codec) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLosslessCodecToken(c string) bool {
+	low := normalizeOverwriteCodec(c)
+	return low == "alac" || low == "flac"
+}
+
+// SummarizeOverwrite computes the exact set of existing on-disk files that a
+// Reset with (songID, resetSlot, overrideCodecs) will overwrite, along with
+// per-slot saved and predicted target codecs matching db.ResetFiles and
+// media.trackRun.slotCodecs().
+func SummarizeOverwrite(allFiles []client.RecordFileSlot, songID, resetSlot string, overrideCodecs, globalPriority []string, losslessFmt string) OverwriteSummary {
+	var out OverwriteSummary
 	var (
 		hasSpec    bool
 		specUnique = true
 		qlUnique   = true
 		hasQL      bool
 	)
-	for _, f := range files {
+
+	var songOrder []string
+	bySong := make(map[string][]client.RecordFileSlot)
+	for _, f := range allFiles {
 		if songID != "" && f.SongID != songID {
 			continue
 		}
-		if f.AudioState != domain.AudioDone && !(f.AudioState == "" && f.Path != "") {
-			continue
+		sid := f.SongID
+		if _, seen := bySong[sid]; !seen {
+			songOrder = append(songOrder, sid)
 		}
-		out.Files++
-		if p := strings.TrimSpace(f.Path); p != "" && len(out.Samples) < 2 && !slices.Contains(out.Samples, p) {
-			out.Samples = append(out.Samples, p)
+		if f.Slot == "" {
+			f.Slot = domain.SlotMain
 		}
-		if c := strings.TrimSpace(f.Codec); c != "" && !slices.Contains(out.Codecs, c) {
-			out.Codecs = append(out.Codecs, c)
-		}
-		if ql := strings.TrimSpace(f.QualityLabel); ql != "" {
-			if !hasQL {
-				out.QualityLabel, hasQL = ql, true
-			} else if out.QualityLabel != ql {
-				qlUnique = false
+		bySong[sid] = append(bySong[sid], f)
+	}
+
+	allowSkipConflicting := resetSlot == "" && len(overrideCodecs) == 0
+
+	for _, sid := range songOrder {
+		slots := bySong[sid]
+		var mainSlot *client.RecordFileSlot
+		for i := range slots {
+			if slots[i].Slot == domain.SlotMain {
+				mainSlot = &slots[i]
+				break
 			}
 		}
-		if f.BitDepth > 0 || f.SampleRate > 0 || f.Bitrate > 0 {
-			if !hasSpec {
-				out.BitDepth, out.SampleRate, out.Bitrate, hasSpec = f.BitDepth, f.SampleRate, f.Bitrate, true
-			} else if out.BitDepth != f.BitDepth || out.SampleRate != f.SampleRate || out.Bitrate != f.Bitrate {
-				specUnique = false
+
+		// Mirror db.ResetFiles SkipConflictingSecondary so the previewed file
+		// count matches the exact rows db.ResetFiles re-arms.
+		skipSecondary := make(map[string]bool)
+		if mainSlot != nil {
+			mainWillReset := resetSlot == "" || resetSlot == domain.SlotMain
+			mainActiveAfter := mainWillReset || mainSlot.AudioState != domain.AudioUnavailable
+			if mainActiveAfter {
+				var mainTarget string
+				switch {
+				case mainWillReset && len(overrideCodecs) > 0:
+					mainTarget = overrideCodecs[0]
+				case mainSlot.Codec != "" && mainSlot.AudioState != domain.AudioUnavailable &&
+					(mainSlot.AudioState == domain.AudioDone || mainSlot.AudioState == domain.AudioMissing || overwritePriorityContains(mainSlot.QualityPriority, mainSlot.Codec)):
+					mainTarget = mainSlot.Codec
+				case len(mainSlot.QualityPriority) > 0:
+					mainTarget = mainSlot.QualityPriority[0]
+				default:
+					mainTarget = mainSlot.Codec
+				}
+				if mainTarget != "" && allowSkipConflicting {
+					for _, sec := range slots {
+						if sec.Slot == domain.SlotMain {
+							continue
+						}
+						secActiveAfter := (resetSlot == "" || resetSlot == sec.Slot) || sec.AudioState != domain.AudioUnavailable
+						if secActiveAfter && overwriteCodecOverlapsSlot(mainTarget, sec.Slot, sec.Codec) {
+							skipSecondary[sec.Slot] = true
+						}
+					}
+				}
+			}
+		}
+
+		// Collect active secondary slots for main-slot exclusion matching slotCodecs().
+		var excludedForMain []string
+		for _, sec := range slots {
+			if sec.Slot == domain.SlotMain {
+				continue
+			}
+			secActiveAfter := ((resetSlot == "" || resetSlot == sec.Slot) && !skipSecondary[sec.Slot]) || sec.AudioState != domain.AudioUnavailable
+			if !secActiveAfter {
+				continue
+			}
+			excludedForMain = append(excludedForMain, sec.Slot)
+		}
+
+		for _, f := range slots {
+			willReset := (resetSlot == "" || resetSlot == f.Slot) && !skipSecondary[f.Slot]
+			if !willReset {
+				continue
+			}
+			if f.AudioState != domain.AudioDone && !(f.AudioState == "" && f.Path != "") {
+				continue
+			}
+			out.Files++
+			if p := strings.TrimSpace(f.Path); p != "" && len(out.Samples) < 2 && !slices.Contains(out.Samples, p) {
+				out.Samples = append(out.Samples, p)
+			}
+			if c := strings.TrimSpace(f.Codec); c != "" && !slices.Contains(out.SavedCodecs, c) {
+				out.SavedCodecs = append(out.SavedCodecs, c)
+			}
+			if ql := strings.TrimSpace(f.QualityLabel); ql != "" {
+				if !hasQL {
+					out.QualityLabel, hasQL = ql, true
+				} else if out.QualityLabel != ql {
+					qlUnique = false
+				}
+			}
+			if f.BitDepth > 0 || f.SampleRate > 0 || f.Bitrate > 0 {
+				if !hasSpec {
+					out.BitDepth, out.SampleRate, out.Bitrate, hasSpec = f.BitDepth, f.SampleRate, f.Bitrate, true
+				} else if out.BitDepth != f.BitDepth || out.SampleRate != f.SampleRate || out.Bitrate != f.Bitrate {
+					specUnique = false
+				}
+			}
+
+			// Predict target codec for this slot matching media.trackRun.slotCodecs():
+			//   - secondary slot: the slot's own codec
+			//   - main slot: explicit overrideCodecs > slot.QualityPriority > globalPriority,
+			//     excluding active secondary slot codecs.
+			var targetTok string
+			if f.Slot != domain.SlotMain {
+				targetTok = normalizeOverwriteCodec(f.Slot)
+			} else {
+				var prio []string
+				switch {
+				case len(overrideCodecs) > 0:
+					prio = overrideCodecs
+				case len(f.QualityPriority) > 0:
+					prio = f.QualityPriority
+				default:
+					prio = globalPriority
+				}
+				for _, cand := range prio {
+					norm := normalizeOverwriteCodec(cand)
+					if norm == "" {
+						continue
+					}
+					conflict := false
+					for _, ex := range excludedForMain {
+						if overwriteCodecOverlapsSlot(norm, ex, ex) {
+							conflict = true
+							break
+						}
+					}
+					if !conflict {
+						targetTok = norm
+						break
+					}
+				}
+			}
+			if targetTok == "alac" && strings.EqualFold(strings.TrimSpace(losslessFmt), "flac") {
+				targetTok = "flac"
+			}
+			if targetTok != "" {
+				if !slices.Contains(out.TargetCodecs, targetTok) {
+					out.TargetCodecs = append(out.TargetCodecs, targetTok)
+				}
+				if isLosslessCodecToken(f.Codec) && !isLosslessCodecToken(targetTok) {
+					out.Downgrade = true
+				}
 			}
 		}
 	}
+
 	if !qlUnique {
 		out.QualityLabel = ""
 	}
-	if !specUnique || len(out.Codecs) > 1 {
+	if !specUnique || len(out.SavedCodecs) > 1 {
 		out.BitDepth, out.SampleRate, out.Bitrate = 0, 0, 0
 	}
 	return out
 }
 
-// LocalOverwrite inspects already-loaded store state (cached album RecordFiles,
-// finished job items, queue records, and marks) to produce an immediate
-// overwrite summary without waiting on network I/O.
+func overwriteInfoFromSlots(files []client.RecordFileSlot, songID string) OverwriteInfo {
+	sum := SummarizeOverwrite(files, songID, "", nil, nil, "")
+	return OverwriteInfo{
+		Files:        sum.Files,
+		Samples:      sum.Samples,
+		Codecs:       sum.SavedCodecs,
+		QualityLabel: sum.QualityLabel,
+		BitDepth:     sum.BitDepth,
+		SampleRate:   sum.SampleRate,
+		Bitrate:      sum.Bitrate,
+		Slots:        slices.Clone(files),
+		Loaded:       true,
+	}
+}
+
+// LocalOverwrite inspects already-loaded store state for immediate preview
+// hints. When connected to a backend (s.client != nil), Loaded stays false so
+// InspectOverwriteFresh always reads the authoritative file inventory from
+// GET /api/v1/library/{kind}s/{id} before Confirm can issue Reset; offline
+// stores (s.client == nil) mark Loaded=true from local state.
 func (s *Store) LocalOverwrite(ref domain.ResourceRef, songID string) OverwriteInfo {
 	if !ref.Valid() {
 		return OverwriteInfo{}
 	}
-	if p := &s.Search.Album; p.ID == ref.ID && p.Kind() == ref.Kind && p.Run.OK && len(p.Run.MainFiles) > 0 {
-		ov := summarizeMainFiles(p.Run.MainFiles, songID)
-		ov.Loaded = true
-		return ov
+	if p := &s.Search.Album; p.ID == ref.ID && p.Kind() == ref.Kind && p.Run.OK && len(p.Run.AllFiles) > 0 {
+		info := overwriteInfoFromSlots(p.Run.AllFiles, songID)
+		info.Loaded = s.client == nil
+		return info
 	}
+	var out OverwriteInfo
 	var job *Job
 	if d := s.Detail(); d != nil && d.ResourceKind == ref.Kind && d.ResourceID == ref.ID && len(d.Items) > 0 {
 		job = d
@@ -708,16 +950,18 @@ func (s *Store) LocalOverwrite(ref domain.ResourceRef, songID string) OverwriteI
 		job = last
 	}
 	if job != nil {
-		var files []client.RecordMainFile
+		var files []client.RecordFileSlot
 		for _, it := range job.Items {
 			if !it.Finished() {
 				continue
 			}
-			if it.Slot != "" && it.Slot != domain.SlotMain {
-				continue
+			slot := it.Slot
+			if slot == "" {
+				slot = domain.SlotMain
 			}
-			files = append(files, client.RecordMainFile{
+			files = append(files, client.RecordFileSlot{
 				SongID:       it.AdamID,
+				Slot:         slot,
 				AudioState:   domain.AudioDone,
 				Path:         it.OutputPath,
 				Codec:        it.Codec,
@@ -728,54 +972,77 @@ func (s *Store) LocalOverwrite(ref domain.ResourceRef, songID string) OverwriteI
 				FileSize:     it.FileSize,
 			})
 		}
-		if ov := summarizeMainFiles(files, songID); ov.Files > 0 {
-			if len(ov.Samples) > 0 && len(ov.Codecs) > 0 {
-				ov.Loaded = true
+		if sum := SummarizeOverwrite(files, songID, "", nil, nil, ""); sum.Files > 0 {
+			out = OverwriteInfo{
+				Files:        sum.Files,
+				Samples:      sum.Samples,
+				Codecs:       sum.SavedCodecs,
+				QualityLabel: sum.QualityLabel,
+				BitDepth:     sum.BitDepth,
+				SampleRate:   sum.SampleRate,
+				Bitrate:      sum.Bitrate,
+				Slots:        files,
 			}
-			return ov
 		}
 	}
-	var out OverwriteInfo
-	if r := s.Queue.Find(ref); r != nil {
-		if r.TracksDone > 0 {
-			out.Files = r.TracksDone
-			if songID != "" && out.Files > 1 {
-				out.Files = 1
+	if out.Files == 0 {
+		if r := s.Queue.Find(ref); r != nil {
+			if r.TracksDone > 0 {
+				out.Files = r.TracksDone
+				if songID != "" && out.Files > 1 {
+					out.Files = 1
+				}
+			}
+			if r.VideoFile != nil {
+				if r.VideoFile.Codec != "" {
+					out.Codecs = []string{r.VideoFile.Codec}
+				}
+				out.QualityLabel = r.VideoFile.QualityLabel
+			}
+		} else if m, ok := s.Records.marks[ref]; ok {
+			if m.TracksDone > 0 {
+				out.Files = m.TracksDone
+				if songID != "" && out.Files > 1 {
+					out.Files = 1
+				}
+			}
+			if m.File != nil {
+				if m.File.Codec != "" {
+					out.Codecs = []string{m.File.Codec}
+				}
+				out.QualityLabel = m.File.QualityLabel
 			}
 		}
-		if r.VideoFile != nil {
-			if r.VideoFile.Codec != "" {
-				out.Codecs = []string{r.VideoFile.Codec}
-			}
-			out.QualityLabel = r.VideoFile.QualityLabel
-		}
-	} else if m, ok := s.Records.marks[ref]; ok {
-		if m.TracksDone > 0 {
-			out.Files = m.TracksDone
-			if songID != "" && out.Files > 1 {
-				out.Files = 1
-			}
-		}
-		if m.File != nil {
-			if m.File.Codec != "" {
-				out.Codecs = []string{m.File.Codec}
-			}
-			out.QualityLabel = m.File.QualityLabel
-		}
+	}
+	if s.client == nil {
+		out.Loaded = true
 	}
 	return out
 }
 
-// InspectOverwrite reads the record's persisted main-slot files from the
-// backend so the redownload confirmation dialog can show exact file count,
-// sample filenames, and on-disk codecs before any reset runs.
+// InspectOverwrite reads the record's persisted file slots from the backend,
+// using cached authoritative AlbumPage.Run slots when already valid.
 func (s *Store) InspectOverwrite(ref domain.ResourceRef, songID string, done func(OverwriteInfo)) {
+	s.InspectOverwriteFresh(ref, songID, false, done)
+}
+
+// InspectOverwriteFresh reads the record's authoritative file slots (all slots,
+// paths, landed codecs, and per-slot quality_priority) from the backend so the
+// redownload confirmation dialog can verify exact overwrite scope before Reset.
+// Errors are surfaced via OverwriteInfo.Err with Loaded=false so Confirm stays
+// blocked instead of falling back to stale or partial data.
+func (s *Store) InspectOverwriteFresh(ref domain.ResourceRef, songID string, forceFresh bool, done func(OverwriteInfo)) {
 	if done == nil || !ref.Valid() {
 		return
 	}
-	local := s.LocalOverwrite(ref, songID)
-	if s.client == nil || local.Loaded {
-		done(local)
+	if !forceFresh {
+		local := s.LocalOverwrite(ref, songID)
+		if s.client == nil || local.Loaded {
+			done(local)
+			return
+		}
+	} else if s.client == nil {
+		done(s.LocalOverwrite(ref, songID))
 		return
 	}
 	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
@@ -785,19 +1052,10 @@ func (s *Store) InspectOverwrite(ref domain.ResourceRef, songID string, done fun
 		files, err := c.RecordFiles(ctx2, ref)
 		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
-				done(local)
+				done(OverwriteInfo{Loaded: false, Err: Reason(err)})
 				return
 			}
-			ov := summarizeMainFiles(files.MainFiles, songID)
-			ov.Loaded = true
-			if ov.Files == 0 && local.Files > 0 {
-				ov.Files = local.Files
-			}
-			if len(ov.Codecs) == 0 && len(local.Codecs) > 0 {
-				ov.Codecs = local.Codecs
-				ov.QualityLabel = local.QualityLabel
-			}
-			done(ov)
+			done(overwriteInfoFromSlots(files.Files, songID))
 		})
 	}()
 }

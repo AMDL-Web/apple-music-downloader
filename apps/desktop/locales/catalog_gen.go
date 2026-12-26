@@ -3721,6 +3721,30 @@ func (msgs Messages) DownloadSheetFormatChange() string {
 	return Catalog.Format(msgs.locale, "downloadSheetFormatChange", nil)
 }
 
+// DownloadSheetCheckingFiles says "Checking existing files…"
+// in the language the app shows.
+func DownloadSheetCheckingFiles() string {
+	return Catalog.Say("downloadSheetCheckingFiles", nil)
+}
+
+// DownloadSheetCheckingFiles says "Checking existing files…"
+// in the language of msgs.
+func (msgs Messages) DownloadSheetCheckingFiles() string {
+	return Catalog.Format(msgs.locale, "downloadSheetCheckingFiles", nil)
+}
+
+// DownloadSheetCheckFailed says "Could not check existing files."
+// in the language the app shows.
+func DownloadSheetCheckFailed() string {
+	return Catalog.Say("downloadSheetCheckFailed", nil)
+}
+
+// DownloadSheetCheckFailed says "Could not check existing files."
+// in the language of msgs.
+func (msgs Messages) DownloadSheetCheckFailed() string {
+	return Catalog.Format(msgs.locale, "downloadSheetCheckFailed", nil)
+}
+
 // QueueTabAll says "All"
 // in the language the app shows.
 func QueueTabAll() string {

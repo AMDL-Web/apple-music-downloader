@@ -972,6 +972,8 @@
     }
   },
   "downloadSheetFormatChange": "Format",
+  "downloadSheetCheckingFiles": "Checking existing files…",
+  "downloadSheetCheckFailed": "Could not check existing files.",
   "queueTabAll": "All",
   "queueTabActive": "Active · {count}",
   "@queueTabActive": {

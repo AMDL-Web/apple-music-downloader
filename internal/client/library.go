@@ -296,6 +296,7 @@ type RecordFiles struct {
 	Storefront    string
 	SongStates    map[string]domain.AudioState
 	MainFiles     []RecordMainFile
+	Files         []RecordFileSlot
 	ALACDamage    map[string]RecordFileDamage
 	CodecFallback map[string]*domain.CodecFallback
 }
@@ -303,15 +304,32 @@ type RecordFiles struct {
 // RecordMainFile describes one track's main-slot file on disk returned by
 // GET /api/v1/library/{kind}s/{id}.
 type RecordMainFile struct {
-	SongID       string
-	AudioState   domain.AudioState
-	Path         string
-	Codec        string
-	QualityLabel string
-	BitDepth     int
-	SampleRate   int
-	Bitrate      int
-	FileSize     int64
+	SongID          string
+	AudioState      domain.AudioState
+	QualityPriority []string
+	Path            string
+	Codec           string
+	QualityLabel    string
+	BitDepth        int
+	SampleRate      int
+	Bitrate         int
+	FileSize        int64
+}
+
+// RecordFileSlot describes one track file slot (main or secondary quality)
+// returned by GET /api/v1/library/{kind}s/{id}.
+type RecordFileSlot struct {
+	SongID          string
+	Slot            string
+	AudioState      domain.AudioState
+	QualityPriority []string
+	Path            string
+	Codec           string
+	QualityLabel    string
+	BitDepth        int
+	SampleRate      int
+	Bitrate         int
+	FileSize        int64
 }
 
 // RecordFileDamage pairs a persisted ALACDamage with its slot sample rate for
@@ -329,17 +347,18 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 		Tracks           []struct {
 			SongID string `json:"song_id"`
 			Files  []struct {
-				Slot          string                `json:"slot"`
-				AudioState    domain.AudioState     `json:"audio_state"`
-				Path          string                `json:"path"`
-				Codec         string                `json:"codec"`
-				QualityLabel  string                `json:"quality_label"`
-				BitDepth      int                   `json:"bit_depth"`
-				FileSize      int64                 `json:"file_size"`
-				SampleRate    int                   `json:"sample_rate"`
-				Bitrate       int                   `json:"bitrate"`
-				ALACDamage    *domain.ALACDamage    `json:"alac_damage"`
-				CodecFallback *domain.CodecFallback `json:"codec_fallback"`
+				Slot            string                `json:"slot"`
+				AudioState      domain.AudioState     `json:"audio_state"`
+				QualityPriority []string              `json:"quality_priority"`
+				Path            string                `json:"path"`
+				Codec           string                `json:"codec"`
+				QualityLabel    string                `json:"quality_label"`
+				BitDepth        int                   `json:"bit_depth"`
+				FileSize        int64                 `json:"file_size"`
+				SampleRate      int                   `json:"sample_rate"`
+				Bitrate         int                   `json:"bitrate"`
+				ALACDamage      *domain.ALACDamage    `json:"alac_damage"`
+				CodecFallback   *domain.CodecFallback `json:"codec_fallback"`
 			} `json:"files"`
 		} `json:"tracks"`
 	}
@@ -352,18 +371,36 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 	}
 	for _, t := range d.Tracks {
 		for _, f := range t.Files {
-			if f.Slot == "main" {
+			slot := f.Slot
+			if slot == "" {
+				slot = domain.SlotMain
+			}
+			out.Files = append(out.Files, RecordFileSlot{
+				SongID:          t.SongID,
+				Slot:            slot,
+				AudioState:      f.AudioState,
+				QualityPriority: f.QualityPriority,
+				Path:            f.Path,
+				Codec:           f.Codec,
+				QualityLabel:    f.QualityLabel,
+				BitDepth:        f.BitDepth,
+				SampleRate:      f.SampleRate,
+				Bitrate:         f.Bitrate,
+				FileSize:        f.FileSize,
+			})
+			if slot == domain.SlotMain {
 				out.Size += f.FileSize
 				out.MainFiles = append(out.MainFiles, RecordMainFile{
-					SongID:       t.SongID,
-					AudioState:   f.AudioState,
-					Path:         f.Path,
-					Codec:        f.Codec,
-					QualityLabel: f.QualityLabel,
-					BitDepth:     f.BitDepth,
-					SampleRate:   f.SampleRate,
-					Bitrate:      f.Bitrate,
-					FileSize:     f.FileSize,
+					SongID:          t.SongID,
+					AudioState:      f.AudioState,
+					QualityPriority: f.QualityPriority,
+					Path:            f.Path,
+					Codec:           f.Codec,
+					QualityLabel:    f.QualityLabel,
+					BitDepth:        f.BitDepth,
+					SampleRate:      f.SampleRate,
+					Bitrate:         f.Bitrate,
+					FileSize:        f.FileSize,
 				})
 				if t.SongID != "" && f.AudioState != "" {
 					if out.SongStates == nil {

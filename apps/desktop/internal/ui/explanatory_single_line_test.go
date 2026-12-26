@@ -622,6 +622,8 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"queue-clear-history":     locales.QueueClearHistoryBody(),
 				"download-overwrite-one":  locales.DownloadSheetOverwriteOne(),
 				"download-overwrite-many": locales.DownloadSheetOverwriteMany(12),
+				"download-checking-files": locales.DownloadSheetCheckingFiles(),
+				"download-check-failed":   locales.DownloadSheetCheckFailed(),
 				"artist-confirm-excl":     locales.ArtistConfirmAllBodyExcluding(),
 				"artist-confirm-all":      locales.ArtistConfirmAllBodyAll(),
 				"artist-confirm-albums":   locales.ArtistConfirmAlbumsBody(),
