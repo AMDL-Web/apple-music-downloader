@@ -194,6 +194,23 @@ test('changed-line coverage includes edits and untracked sources with local Git 
   const pass = await check();
   assert.equal(pass.summary.coverage.changedLines.pct, 100);
   assert.equal(pass.exitCode, 0);
+
+  // Extracted subpackages under apps/desktop/internal/ui/<subpkg> must also be
+  // instrumented (-coverpkg=./apps/desktop/internal/ui/...) and scanned by
+  // interactive handler auditing.
+  const subDir = path.join(root, UI, 'subpkg');
+  mkdirSync(subDir, { recursive: true });
+  writeFileSync(path.join(subDir, 'widget.go'), 'package subpkg\ntype Btn struct{}\nfunc (Btn) OnClick(fn func()) { fn() }\nfunc Run() string { var b Btn; b.OnClick(func() {}); return "ok" }\nfunc Dead() string { return "dead" }\n');
+  writeFileSync(path.join(root, UI, 'app.go'), 'package ui\nimport "amdl/apps/desktop/internal/ui/subpkg"\nfunc AppRev() string { _ = Unseen(); return subpkg.Run() }\n');
+  git(root, ['add', path.join(UI, 'subpkg', 'widget.go')]);
+  const subPartial = await check();
+  assert.equal(subPartial.summary.diffCovGate.failed, true);
+  assert.ok(subPartial.summary.coverage.handlers.total >= 1, 'recursive handler audit must scan subpackages');
+  assert.equal(subPartial.summary.coverage.handlers.covered, 1);
+  writeFileSync(path.join(root, UI, 'app.go'), 'package ui\nimport "amdl/apps/desktop/internal/ui/subpkg"\nfunc AppRev() string { _ = Unseen(); _ = subpkg.Dead(); return subpkg.Run() }\n');
+  const subFull = await check();
+  assert.equal(subFull.summary.coverage.changedLines.pct, 100);
+  assert.equal(subFull.exitCode, 0);
 });
 
 test('list-scenes evaluates the requested scene filter, locale, theme, and scale', async (t) => {
