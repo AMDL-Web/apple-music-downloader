@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -679,6 +678,9 @@ func (d *Downloader) slotRuns(job domain.Job, plan jobs.Plan, items []domain.Job
 			pathRules: d.activeRules,
 			fixedPath: slot.FixedPath, extra: slot.Slot != domain.SlotMain, mainPath: slot.MainPath, replace: slot.Replace,
 		}
+		if target.replace && target.fixedPath != "" {
+			target.fixedPathInfo = snapshotSupersededFile(target.fixedPath)
+		}
 		if i < len(resolved.Placements) {
 			placement := resolved.Placements[i]
 			target.collectionIndex = placement.Number
@@ -772,9 +774,7 @@ func (r *trackRun) reportSlot(ctx context.Context, err error) {
 			return nil
 		})
 		if committed && r.replaceOldPath != "" && filepath.Clean(r.replaceOldPath) != filepath.Clean(out.Path) {
-			_ = os.Remove(r.replaceOldPath)
-			removeStagedFileParts(r.replaceOldPath)
-			r.replaceOldPath = ""
+			r.cleanupSupersededOutput(ctx, out.Path)
 		}
 		r.discardCheckpoint()
 	case err == nil:

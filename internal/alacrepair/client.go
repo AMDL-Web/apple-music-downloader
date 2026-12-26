@@ -85,13 +85,54 @@ type RepairOutcome struct {
 	Reason             string
 	EndpointHost       string
 	RepairedFrames     int
+	UnsupportedFrames  int
+	Partial            bool
 	ModifiedBytes      int
 	ClearedBroken      bool
 	WroteRepaired      bool
 	FrameIndices1Based []int
 	SamplesPerFrame    uint32
+	Channels           int
 	Patches            []ammp4.ALACSamplePatch
 	Nonce              []byte
+}
+
+// HasUnrepairedChallengeEvidence reports whether ch carries unrepairable or
+// unverified ALAC damage evidence (unsupported escape-frame geometry, a
+// truncated AlacBroken tag, or a remaining embedded AlacBroken tag) that must
+// never be classified as "clean".
+func HasUnrepairedChallengeEvidence(ch *ammp4.ALACTrackChallenge) bool {
+	_, ok := unsupportedChallengeReason(ch)
+	return ok
+}
+
+func unsupportedChallengeReason(ch *ammp4.ALACTrackChallenge) (string, bool) {
+	if ch == nil {
+		return "", false
+	}
+	if len(ch.UnsupportedFrames) > 0 {
+		return fmt.Sprintf("%d damaged ALAC escape frame(s) have unsupported corruption geometry", len(ch.UnsupportedFrames)), true
+	}
+	if ch.AlacBrokenTruncated {
+		return "embedded AlacBroken tag is truncated and cannot be fully verified", true
+	}
+	if strings.TrimSpace(ch.AlacBrokenTag) != "" {
+		return "embedded AlacBroken tag contains unverified or unsupported damage", true
+	}
+	return "", false
+}
+
+func partialRepairReason(ch *ammp4.ALACTrackChallenge) string {
+	if ch == nil {
+		return "partial repair: remaining damaged frames could not be verified"
+	}
+	if len(ch.UnsupportedFrames) > 0 {
+		return fmt.Sprintf("partial repair: %d damaged ALAC escape frame(s) have unsupported corruption geometry", len(ch.UnsupportedFrames))
+	}
+	if ch.AlacBrokenTruncated {
+		return "partial repair: embedded AlacBroken tag is truncated and cannot be fully verified"
+	}
+	return "partial repair: not all damaged ALAC frames were covered"
 }
 
 // Client talks to a remote v2 ALAC exact-repair service.
@@ -248,7 +289,17 @@ func (c *Client) RequestPatches(ctx context.Context, ch *ammp4.ALACTrackChalleng
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ch == nil || !ch.HasDamage() {
+	if ch == nil {
+		return RepairOutcome{Status: "clean"}, nil
+	}
+	if !ch.HasDamage() {
+		if reason, unsupported := unsupportedChallengeReason(ch); unsupported {
+			return RepairOutcome{
+				Status:            "unsupported",
+				Reason:            reason,
+				UnsupportedFrames: len(ch.UnsupportedFrames),
+			}, nil
+		}
 		return RepairOutcome{Status: "clean"}, nil
 	}
 	merged := mergeMetadata(ch.Tags, meta)
@@ -403,12 +454,43 @@ func (c *Client) RepairFile(
 	if err != nil {
 		return RepairOutcome{}, err
 	}
+	return c.RepairChallenge(ctx, path, ch, meta, applyOpts)
+}
+
+// RepairChallenge requests verified v2 patches for an already-extracted
+// ALACTrackChallenge and atomically applies them to path. Unsupported or
+// unverified damage (UnsupportedFrames, truncated or remaining AlacBroken
+// evidence) is reported as Status="unsupported" rather than "clean", and
+// partial repairs that do not cover all damaged frames (!ch.CanMarkAllRepaired)
+// set Partial=true with Status="unsupported" so callers preserve persisted DB
+// damage records.
+func (c *Client) RepairChallenge(
+	ctx context.Context,
+	path string,
+	ch *ammp4.ALACTrackChallenge,
+	meta TrackMetadata,
+	applyOpts ammp4.ALACExactRepairOptions,
+) (RepairOutcome, error) {
+	if ch == nil {
+		return RepairOutcome{Status: "clean"}, nil
+	}
 	if !ch.HasDamage() {
+		if reason, unsupported := unsupportedChallengeReason(ch); unsupported {
+			return RepairOutcome{
+				Status:            "unsupported",
+				Reason:            reason,
+				UnsupportedFrames: len(ch.UnsupportedFrames),
+			}, nil
+		}
 		return RepairOutcome{Status: "clean"}, nil
 	}
 	outcome, err := c.RequestPatches(ctx, ch, meta)
 	if err != nil || outcome.Status != "matched" {
 		return outcome, err
+	}
+	if !ch.CanMarkAllRepaired() {
+		applyOpts.SetAlacRepairedTag = ""
+		applyOpts.ClearAlacBroken = false
 	}
 	if applyOpts.SetAlacRepairedTag == "auto" {
 		applyOpts.SetAlacRepairedTag = FormatAlacRepairedTag(ch, c.EndpointHost(), time.Now().UTC())
@@ -418,15 +500,22 @@ func (c *Client) RepairFile(
 		return outcome, err
 	}
 	outcome.RepairedFrames = res.RepairedFrames
+	outcome.UnsupportedFrames = len(ch.UnsupportedFrames)
 	outcome.ModifiedBytes = res.ModifiedBytes
 	outcome.ClearedBroken = res.ClearedAlacBroken
 	outcome.WroteRepaired = res.WroteAlacRepaired
 	outcome.SamplesPerFrame = ch.Params.MaxSamplesPerFrame
+	outcome.Channels = int(ch.Params.Channels)
 	if len(ch.Frames) > 0 {
 		outcome.FrameIndices1Based = make([]int, 0, len(ch.Frames))
 		for _, fr := range ch.Frames {
 			outcome.FrameIndices1Based = append(outcome.FrameIndices1Based, fr.Pkt0+1)
 		}
+	}
+	if !ch.CanMarkAllRepaired() {
+		outcome.Partial = true
+		outcome.Status = "unsupported"
+		outcome.Reason = partialRepairReason(ch)
 	}
 	return outcome, nil
 }

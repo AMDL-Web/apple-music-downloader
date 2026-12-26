@@ -212,6 +212,15 @@ func (s *Store) SetConfigMeta(ctx context.Context, key, value string) error {
 	return nil
 }
 
+// DeleteConfigMeta deletes one config_meta key if present.
+func (s *Store) DeleteConfigMeta(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM config_meta WHERE key = ?`, key)
+	if err != nil {
+		return fmt.Errorf("delete config_meta %s: %w", key, err)
+	}
+	return nil
+}
+
 // ImportLegacyConfig atomically imports legacy config.yaml entries into
 // runtime_config once (guarded by MetaLegacyConfigImport) and also marks
 // MetaConfigInitialized. Existing runtime_config rows are preserved via

@@ -246,8 +246,19 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 	})
 }
 
-// accountTables are the tables whose rows belong to one account.
-var accountTables = []string{"library_sync_anchor", "apple_library_items", "apple_library_playlist_tracks", "apple_library_meta"}
+// accountTables are the tables whose rows belong to one account (keyed by
+// account_id). Child rows in cloud_job_items reference cloud_jobs(id) and must
+// be deleted explicitly before deleting cloud_jobs because Store connections
+// do not enable PRAGMA foreign_keys.
+var accountTables = []string{
+	"library_sync_anchor",
+	"apple_library_items",
+	"apple_library_playlist_tracks",
+	"apple_library_meta",
+	"cloud_account_state",
+	"cloud_upload_ledger",
+	"cloud_jobs",
+}
 
 // hasUnowned reports whether any table holds rows without an account.
 func hasUnowned(ctx context.Context, tx *sql.Tx) (bool, error) {
@@ -276,6 +287,11 @@ func transferAccountRows(ctx context.Context, tx *sql.Tx, fromID, toID string) e
 		if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE `+table+` SET account_id = ? WHERE account_id = ?`, toID, fromID); err != nil {
 			return fmt.Errorf("transfer %s rows from %q to %q: %w", table, fromID, toID, err)
 		}
+		if table == "cloud_jobs" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM cloud_job_items WHERE job_id IN (SELECT id FROM cloud_jobs WHERE account_id = ?)`, fromID); err != nil {
+				return fmt.Errorf("clean transferred cloud_job_items rows for %q: %w", fromID, err)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE account_id = ?`, fromID); err != nil {
 			return fmt.Errorf("clean transferred %s rows for %q: %w", table, fromID, err)
 		}
@@ -284,8 +300,9 @@ func transferAccountRows(ctx context.Context, tx *sql.Tx, fromID, toID string) e
 }
 
 // ResetLegacyAccountsForMigration clears all legacy account rows while moving
-// the default account's library sync anchor and Apple library cache back to
-// unowned (account_id = ”) so the first native account signed in adopts them.
+// the default account's per-account rows (library sync anchor, Apple library
+// cache, and cloud library state/ledger/jobs) back to unowned (account_id = ”)
+// so the first native account signed in adopts them.
 func (s *Store) ResetLegacyAccountsForMigration(ctx context.Context) error {
 	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
 		existing, err := listAccounts(ctx, tx)
@@ -294,6 +311,9 @@ func (s *Store) ResetLegacyAccountsForMigration(ctx context.Context) error {
 		}
 		if len(existing) > 0 {
 			defID := existing[0].ID
+			if _, err := tx.ExecContext(ctx, `DELETE FROM cloud_job_items WHERE job_id IN (SELECT id FROM cloud_jobs WHERE account_id <> ?)`, defID); err != nil {
+				return struct{}{}, fmt.Errorf("prune legacy cloud_job_items rows: %w", err)
+			}
 			for _, table := range accountTables {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE account_id <> ?`, defID); err != nil {
 					return struct{}{}, fmt.Errorf("prune legacy %s rows: %w", table, err)
@@ -424,9 +444,10 @@ func renumberAccounts(ctx context.Context, tx *sql.Tx, order []domain.Account) e
 }
 
 // DeleteAccount removes the account with id and everything amdl keeps for
-// it alone: its library-sync anchor and its Apple library cache. Records,
-// files and runs stay. The accounts after it move up, so a deleted default
-// hands that role to the next account.
+// it alone: its library-sync anchor, Apple library cache, and iCloud Music
+// Library state (cloud_account_state, cloud_upload_ledger, cloud_jobs, and
+// their cloud_job_items). Records, files and runs stay. The accounts after it
+// move up, so a deleted default hands that role to the next account.
 func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
 		res, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, id)
@@ -437,6 +458,9 @@ func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 			return struct{}{}, err
 		} else if n == 0 {
 			return struct{}{}, ErrAccountNotFound
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM cloud_job_items WHERE job_id IN (SELECT id FROM cloud_jobs WHERE account_id = ?)`, id); err != nil {
+			return struct{}{}, fmt.Errorf("delete the cloud_job_items rows of account %s: %w", id, err)
 		}
 		for _, table := range accountTables {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE account_id = ?`, id); err != nil {

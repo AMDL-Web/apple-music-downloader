@@ -688,6 +688,32 @@ func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, 
 	})
 }
 
+// GetDoneFile returns the current done snapshot for key (with exact SQLite
+// StoredPath, raw CompletedAt, fresh ALACDamage, and SampleRate), or
+// (zero, false, nil) when the slot does not exist, is not done, or has no path.
+func (s *Store) GetDoneFile(ctx context.Context, key domain.FileKey) (DoneFile, bool, error) {
+	var (
+		f          DoneFile
+		ownerKind  string
+		alacDamage string
+	)
+	err := s.readDB.QueryRowContext(ctx,
+		`SELECT owner_kind, owner_id, song_id, slot, path, COALESCE(completed_at, ''), alac_damage, sample_rate
+		 FROM files WHERE `+fileKeyWhere+` AND audio_state = 'done' AND path <> ''`,
+		fileKeyArgs(key)...,
+	).Scan(&ownerKind, &f.Key.OwnerID, &f.Key.SongID, &f.Key.Slot, &f.StoredPath, &f.CompletedAt, &alacDamage, &f.SampleRate)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DoneFile{}, false, nil
+	}
+	if err != nil {
+		return DoneFile{}, false, err
+	}
+	f.Key.OwnerKind = domain.ResourceKind(ownerKind)
+	f.Path = domain.ResolveStoredPath(s.DownloadsDir(), f.StoredPath)
+	f.ALACDamage = domain.ParseALACDamage(alacDamage)
+	return f, true, nil
+}
+
 // ClearFileALACDamage clears persisted alac_damage on a done file slot (and its
 // corresponding run_item row when linked via last_run_id), updates file_size,
 // and refreshes the owning record rollup in one transaction.
@@ -746,7 +772,7 @@ func (s *Store) RecordFileALACRepairEvent(ctx context.Context, file DoneFile, dm
 		return domain.Event{}, false, nil
 	}
 	var lastRunID string
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+fileKeyWhere, fileKeyArgs(file.Key)...).Scan(&lastRunID); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+doneFileWhere, file.matchArgs()...).Scan(&lastRunID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.Event{}, false, nil
 		}

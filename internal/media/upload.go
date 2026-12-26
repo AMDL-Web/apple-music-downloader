@@ -516,8 +516,10 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 	}
 
 	replaceOldPath := ""
+	var replaceOldInfo os.FileInfo
 	if r.target.replace && r.target.fixedPath != "" && filepath.Clean(r.target.fixedPath) != filepath.Clean(outPath) {
 		replaceOldPath = r.target.fixedPath
+		replaceOldInfo = r.target.fixedPathInfo
 	}
 
 	if probed.codec == "mp3" {
@@ -551,14 +553,7 @@ func (r *trackRun) runUploaded(ctx context.Context, set publishStage) error {
 		}
 	}
 
-	if replaceOldPath != "" {
-		if r.slot != nil {
-			r.replaceOldPath = replaceOldPath
-		} else {
-			_ = os.Remove(replaceOldPath)
-			removeStagedFileParts(replaceOldPath)
-		}
-	}
+	r.finishSupersededOutput(ctx, replaceOldPath, replaceOldInfo, outPath)
 
 	outCodec := firstNonEmpty(item.Codec, probed.codec)
 	r.completeUploadedItem(ctx, outCodec)

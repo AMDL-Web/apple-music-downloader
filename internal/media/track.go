@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -39,8 +40,11 @@ type trackTarget struct {
 	artistDir string
 	// fixedPath is the path of the file the slot completed before (a reset of
 	// a done slot). It wins over the template, so a template change since
-	// does not move the file.
-	fixedPath string
+	// does not move the file. fixedPathInfo snapshots its identity at reset
+	// start so cross-extension cleanup never deletes a concurrent replacement
+	// written while the new format downloaded.
+	fixedPath     string
+	fixedPathInfo os.FileInfo
 	// extra marks another quality of a downloaded track: unless the template
 	// names {Codec} or {Quality}, it is named after mainPath, the track's
 	// main file, with a quality suffix (qualitySuffixedPath).
@@ -151,6 +155,7 @@ type trackRun struct {
 	quality        string
 	lastOutPath    string
 	replaceOldPath string
+	replaceOldInfo os.FileInfo
 	// lyricsOnly makes the run a lyrics refresh of the slot's file
 	// (refreshLyrics) instead of a download.
 	lyricsOnly bool
@@ -190,6 +195,9 @@ type trackTimings struct {
 }
 
 func (d *Downloader) newTrackRun(job domain.Job, item domain.JobItem, initial applemusic.Song, target trackTarget, metadata *trackMetadataResolver, reporter jobs.Reporter) *trackRun {
+	if target.replace && target.fixedPath != "" && target.fixedPathInfo == nil {
+		target.fixedPathInfo = snapshotSupersededFile(target.fixedPath)
+	}
 	r := &trackRun{
 		d: d, media: d.backend(), job: job, item: item, initial: initial, target: target, metadata: metadata,
 		base: reporter, lastProgress: domain.ItemProgress{Download: -1, Decrypt: -1}, owner: resumeOwner(job),

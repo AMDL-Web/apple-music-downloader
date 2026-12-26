@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/db"
 	"amdl/internal/domain"
 
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
@@ -156,6 +157,10 @@ func applyMetadata(m *cloudlibrary.UploadMetadata, o *MetadataOverride) {
 	override(&m.Compilation, o.Compilation)
 }
 
+func isStaleCloudJobErr(err error) bool {
+	return errors.Is(err, db.ErrJobNotFound) || errors.Is(err, db.ErrCloudJobAccountMismatch)
+}
+
 func (s *Service) checkpoint(ctx context.Context, j *JobDetail, i *JobItem, status ItemStatus) error {
 	i.Status, i.UpdatedAt = status, time.Now().UTC()
 	if err := s.deps.Store.SaveCloudItem(context.WithoutCancel(ctx), j.AccountID, *i); err != nil {
@@ -206,6 +211,10 @@ func (s *Service) execute(ctx context.Context, j *JobDetail, in jobInput) error 
 		err = s.process(ctx, cl, delta, j, i, in)
 		status := ItemCompleted
 		if err != nil {
+			if isStaleCloudJobErr(err) {
+				changed = false
+				return err
+			}
 			i.Error = err.Error()
 			if first == nil {
 				first = err
@@ -222,6 +231,9 @@ func (s *Service) execute(ctx context.Context, j *JobDetail, in jobInput) error 
 			changed = true
 		}
 		if err = s.checkpoint(ctx, j, i, status); err != nil {
+			if isStaleCloudJobErr(err) {
+				changed = false
+			}
 			return err
 		}
 	}

@@ -292,6 +292,218 @@ func TestEndpointHostAndFormatAlacRepairedTag(t *testing.T) {
 	}
 }
 
+func TestRepairFileUnsupportedAndPartialDamageNeverClean(t *testing.T) {
+	t.Parallel()
+	const frameLen = 4096
+
+	// 1. Mono 16-bit damaged ALAC has 23 clobbered bits spanning 2 samples, so
+	// ExtractALACTrackChallenge reports UnsupportedFrames=[1] and HasDamage()==false.
+	// RepairFile MUST report Status="unsupported" (NEVER "clean") with 0 HTTP calls.
+	t.Run("mono 16-bit unsupported frames never clean", func(t *testing.T) {
+		t.Parallel()
+		pkts := make([][]byte, 3)
+		for i := 0; i < 3; i++ {
+			l := make([]int32, frameLen)
+			for s := 0; s < frameLen; s++ {
+				l[s] = int32((((i*frameLen + s) * 17) % 12000) - 6000)
+			}
+			var tail []byte
+			if i == 1 {
+				tail = []byte{0x10, 0x40, 0x01, 0x00}
+			}
+			pkts[i] = buildEscapePacketForTest(16, 1, l, nil, tail)
+		}
+		path := filepath.Join(t.TempDir(), "mono16-damaged.m4a")
+		if err := os.WriteFile(path, buildMinimalALACForTest(44100, 16, 1, frameLen, pkts), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ammp4.WriteTags(t.Context(), path, ammp4.TrackTags{
+			Title: "Mono Damaged",
+			Custom: map[string]string{
+				"ISRC":       "JPPO02501999",
+				"AlacBroken": "result=damaged; noEnd=1; frames=3; escapes=3; format=16/44100; bad=#1@0.093:noEnd; by=amdl",
+			},
+		}, ammp4.TagWriteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected HTTP request %s %s for unsupported mono 16-bit file", r.Method, r.URL.Path)
+			http.Error(w, "unexpected", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(Config{
+			Endpoint:          srv.URL,
+			HTTPClient:        srv.Client(),
+			SkipURLValidation: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := client.RepairFile(t.Context(), path, TrackMetadata{}, ammp4.ALACDamageProbeOptions{}, ammp4.ALACExactRepairOptions{ClearAlacBroken: true})
+		if err != nil {
+			t.Fatalf("RepairFile(mono 16-bit): %v", err)
+		}
+		if out.Status != "unsupported" || out.UnsupportedFrames != 1 {
+			t.Fatalf("RepairFile(mono 16-bit) = %+v, want Status=unsupported UnsupportedFrames=1", out)
+		}
+	})
+
+	// 2. Remaining/unverified AlacBroken tag (e.g. out-of-range bad index) with
+	// 0 repairable frames MUST report Status="unsupported", never "clean".
+	t.Run("remaining unverified AlacBroken tag never clean", func(t *testing.T) {
+		t.Parallel()
+		pkts := make([][]byte, 3)
+		for i := 0; i < 3; i++ {
+			l := make([]int32, frameLen)
+			r := make([]int32, frameLen)
+			pkts[i] = buildEscapePacketForTest(16, 2, l, r, nil)
+		}
+		path := filepath.Join(t.TempDir(), "unverified-tag.m4a")
+		if err := os.WriteFile(path, buildMinimalALACForTest(44100, 16, 2, frameLen, pkts), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ammp4.WriteTags(t.Context(), path, ammp4.TrackTags{
+			Title: "Unverified Tag",
+			Custom: map[string]string{
+				"ISRC":       "JPPO02501998",
+				"AlacBroken": "result=damaged; noEnd=1; frames=3; bad=#999@99.000:noEnd; by=amdl",
+			},
+		}, ammp4.TagWriteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		client, err := NewClient(Config{Endpoint: "https://repair.example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := client.RepairFile(t.Context(), path, TrackMetadata{}, ammp4.ALACDamageProbeOptions{}, ammp4.ALACExactRepairOptions{ClearAlacBroken: true})
+		if err != nil {
+			t.Fatalf("RepairFile(unverified tag): %v", err)
+		}
+		if out.Status != "unsupported" {
+			t.Fatalf("RepairFile(unverified tag) = %+v, want Status=unsupported", out)
+		}
+	})
+
+	// 3. Partial repair (repairable frame + truncated AlacBroken tag) leaves
+	// AlacBroken intact and returns Partial=true + Status="unsupported".
+	t.Run("partial repair with truncated AlacBroken never reports matched", func(t *testing.T) {
+		t.Parallel()
+		var fullL, fullR []int32
+		pkts := make([][]byte, 3)
+		for i := 0; i < 3; i++ {
+			l := make([]int32, frameLen)
+			r := make([]int32, frameLen)
+			for s := 0; s < frameLen; s++ {
+				idx := i*frameLen + s
+				l[s] = int32(((idx * 17) % 12000) - 6000)
+				r[s] = int32(((idx * 23) % 12000) - 6000)
+			}
+			fullL = append(fullL, l...)
+			fullR = append(fullR, r...)
+			var tail []byte
+			if i == 1 {
+				tail = []byte{0x10, 0x40, 0x01, 0x00}
+			}
+			pkts[i] = buildEscapePacketForTest(16, 2, l, r, tail)
+		}
+		path := filepath.Join(t.TempDir(), "partial.m4a")
+		if err := os.WriteFile(path, buildMinimalALACForTest(44100, 16, 2, frameLen, pkts), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ammp4.WriteTags(t.Context(), path, ammp4.TrackTags{
+			Title: "Partial Track",
+			Custom: map[string]string{
+				"ISRC":       "JPPO02501997",
+				"AlacBroken": "result=damaged; noEnd=55; frames=3; bad=#1@0.093:noEnd,…; by=amdl",
+			},
+		}, ammp4.TagWriteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req wireRepairRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			nonce, _ := hex.DecodeString(req.ChallengeNonce)
+			f := req.Frames[0]
+			var hdr [12]byte
+			binary.LittleEndian.PutUint32(hdr[0:4], uint32(f.Pkt0))
+			binary.LittleEndian.PutUint32(hdr[4:8], uint32(f.CtxLeft))
+			binary.LittleEndian.PutUint32(hdr[8:12], uint32(f.CtxRight))
+			h := sha256.New()
+			h.Write(nonce)
+			h.Write(hdr[:])
+			var le4 [4]byte
+			for rel := -f.CtxLeft; rel <= f.CtxRight; rel++ {
+				if rel == 0 {
+					continue
+				}
+				s := int(f.TargetSample) + rel
+				binary.LittleEndian.PutUint32(le4[:], uint32(fullL[s]))
+				h.Write(le4[:])
+				binary.LittleEndian.PutUint32(le4[:], uint32(fullR[s]))
+				h.Write(le4[:])
+			}
+			_ = json.NewEncoder(w).Encode(wireRepairResponse{
+				ProtocolVersion: "v2",
+				RequestID:       "req-partial",
+				Status:          "matched",
+				Patches: []wireSamplePatch{{
+					Pkt0:         f.Pkt0,
+					TargetSample: f.TargetSample,
+					L:            fullL[f.TargetSample],
+					R:            fullR[f.TargetSample],
+					ProofSHA256:  hex.EncodeToString(h.Sum(nil)),
+				}},
+			})
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(Config{
+			Endpoint:          srv.URL,
+			HTTPClient:        srv.Client(),
+			SkipURLValidation: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := client.RepairFile(t.Context(), path, TrackMetadata{}, ammp4.ALACDamageProbeOptions{}, ammp4.ALACExactRepairOptions{
+			ClearAlacBroken:    true,
+			SetAlacRepairedTag: "auto",
+		})
+		if err != nil {
+			t.Fatalf("RepairFile(partial): %v", err)
+		}
+		if out.Status != "unsupported" || !out.Partial || out.ClearedBroken || out.WroteRepaired {
+			t.Fatalf("RepairFile(partial) = %+v, want Status=unsupported Partial=true ClearedBroken=false WroteRepaired=false", out)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		tags, err := ammp4.ReadTags(f, info.Size())
+		_ = f.Close()
+		if err != nil {
+			t.Fatalf("ReadTags(partial): %v", err)
+		}
+		if tags.Custom["AlacBroken"] == "" {
+			t.Fatal("partial repair cleared AlacBroken on disk")
+		}
+		if tags.Custom["AlacRepaired"] != "" {
+			t.Fatalf("partial repair stamped AlacRepaired on disk: %q", tags.Custom["AlacRepaired"])
+		}
+	})
+}
+
 // Minimal local test builders for uncompressed ALAC escape frames & MP4 container.
 func buildEscapePacketForTest(sampleBits, channels int, left, right []int32, corruptTail4 []byte) []byte {
 	n := len(left)
