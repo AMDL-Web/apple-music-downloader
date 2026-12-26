@@ -356,15 +356,11 @@ func TestActiveTabMergesPausedSectionWithBadgeAndInlineResume(t *testing.T) {
 		resumedMu sync.Mutex
 		resumed   []string
 	)
-	pausedItem := func(id, name string, done, wanted int, dt time.Duration) client.AlbumRecord {
-		state := domain.RecordPartial
-		if done == 0 {
-			state = domain.RecordNone
-		}
+	albumItem := func(id, name string, state domain.RecordState, paused bool, done, wanted int, dt time.Duration) client.AlbumRecord {
 		return client.AlbumRecord{
 			Album: domain.Album{
 				ID: id, Name: name, ArtistName: "Band",
-				ResolvedAt: &now, Paused: true,
+				ResolvedAt: &now, Paused: paused,
 				Rollup: domain.Rollup{State: state, TracksDone: done, TracksWanted: wanted},
 			},
 			ActivityAt: now.Add(-dt),
@@ -398,14 +394,27 @@ func TestActiveTabMergesPausedSectionWithBadgeAndInlineResume(t *testing.T) {
 			})
 			return true
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums":
-			if r.URL.Query().Get("flag") == "paused" {
-				resumedMu.Lock()
-				nResumed := len(resumed)
-				resumedMu.Unlock()
-				items := []client.AlbumRecord{pausedItem("p2", "Paused Beta", 0, 5, 2*time.Minute)}
+			resumedMu.Lock()
+			nResumed := len(resumed)
+			resumedMu.Unlock()
+			p1 := albumItem("p1", "Paused Alpha", domain.RecordPartial, nResumed == 0, 3, 10, time.Minute)
+			p2 := albumItem("p2", "Paused Beta", domain.RecordNone, true, 0, 5, 2*time.Minute)
+			doneP := albumItem("done-p", "Completed Stale Paused", domain.RecordComplete, true, 6, 6, 3*time.Minute)
+			d1 := albumItem("d1", "Finished Clean", domain.RecordComplete, false, 4, 4, 4*time.Minute)
+			switch {
+			case r.URL.Query().Get("flag") == "paused":
+				items := []client.AlbumRecord{p2}
 				if nResumed == 0 {
-					items = append([]client.AlbumRecord{pausedItem("p1", "Paused Alpha", 3, 10, time.Minute)}, items...)
+					items = append([]client.AlbumRecord{p1}, items...)
 				}
+				testkit.Reply(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+				return true
+			case r.URL.Query().Get("state") == "complete":
+				items := []client.AlbumRecord{doneP, d1}
+				testkit.Reply(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+				return true
+			case r.URL.Query().Get("flag") == "":
+				items := []client.AlbumRecord{p1, p2, doneP, d1}
 				testkit.Reply(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
 				return true
 			}

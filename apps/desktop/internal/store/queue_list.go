@@ -1640,10 +1640,28 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 // the counts: tests seed a store without a backend with it.
 func (s *Store) SeedQueue(records []Record) {
 	q := &s.Queue
+	q.countGen++
+	q.minCountGen = q.countGen + 1
+	clear(s.Records.staleMarks)
+	clear(s.Records.gone)
 	q.open, q.counted, q.countsIn, q.paused, q.done, q.failed, q.history, q.stationTerm, q.pendingWaiting = true, true, true, 0, 0, 0, 0, 0, 0
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]
-		*l = tabList{read: true, Status: SearchReady}
+		nextGen := max(l.readGen, l.minReadGen) + 1
+		views := l.views
+		for i := range views {
+			views[i]++
+		}
+		*l = tabList{
+			read:       true,
+			Status:     SearchReady,
+			busy:       l.busy,
+			again:      l.again,
+			readGen:    nextGen,
+			minReadGen: nextGen + 1,
+			moreGen:    l.moreGen + 1,
+			views:      views,
+		}
 		for _, r := range records {
 			s.noteReleaseTrackCount(&r)
 			if recordOnTab(r, t) {
