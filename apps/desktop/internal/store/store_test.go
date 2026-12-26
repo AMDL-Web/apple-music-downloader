@@ -920,4 +920,94 @@ func TestSnapshotDeletedCursorDetailItemsAndTruncatedCounts(t *testing.T) {
 			t.Fatalf("open out-of-window DetailID was lost on truncated snapshot")
 		}
 	})
+
+	t.Run("R8 #1: detail 9 -> SSE 12 item completed -> late detail 11 does not roll item back", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  9,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-it", Status: domain.JobRunning}},
+		})
+		s.applyDetail("job-it", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-it", Status: domain.JobRunning},
+			EventCursor: 9,
+			Items:       []domain.JobItem{{ID: "it-1", JobID: "job-it", Index: 1, Status: domain.ItemDownloading}},
+		})
+		// Per-job SSE event 12 completes track it-1.
+		s.applyEvent("job-it", domain.Event{
+			ID:      12,
+			JobID:   "job-it",
+			ItemID:  "it-1",
+			Type:    domain.EventItemCompleted,
+			Payload: mustJSON(domain.JobItem{ID: "it-1", JobID: "job-it", Index: 1, Status: domain.ItemCompleted}),
+		})
+		// Late detail 11 still shows it-1 downloading; must NOT roll it-1 back.
+		s.applyDetail("job-it", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-it", Status: domain.JobRunning},
+			EventCursor: 11,
+			Items:       []domain.JobItem{{ID: "it-1", JobID: "job-it", Index: 1, Status: domain.ItemDownloading}},
+		})
+		j := s.Job("job-it")
+		if j == nil || len(j.Items) != 1 || j.Items[0].Status != domain.ItemCompleted {
+			t.Fatalf("late detail 11 rolled item back from SSE 12 completed: %+v", j)
+		}
+	})
+
+	t.Run("R8 #2: recovery snapshot 15 (200/202) blocks late snapshot 12 (200/201)", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		page15 := make([]domain.Job, 200)
+		page15[0] = domain.Job{ID: "job-new-202", Status: domain.JobQueued}
+		for i := 1; i < 200; i++ {
+			page15[i] = domain.Job{ID: fmt.Sprintf("job-%03d", i), Status: domain.JobCompleted}
+		}
+		if !s.ApplyRecoverySnapshot(client.DownloadList{
+			EventCursor:  15,
+			Total:        202,
+			StatusCounts: domain.JobStatusCounts{Queued: 1, Completed: 201, Total: 202},
+			Downloads:    page15,
+		}) {
+			t.Fatalf("recovery snapshot 15 rejected")
+		}
+		page12 := make([]domain.Job, 200)
+		for i := range page12 {
+			page12[i] = domain.Job{ID: fmt.Sprintf("job-%03d", i+1), Status: domain.JobCompleted}
+		}
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  12,
+			Total:        201,
+			StatusCounts: domain.JobStatusCounts{Completed: 201, Total: 201},
+			Downloads:    page12,
+		})
+		if s.Job("job-new-202") == nil || s.Counts.Total != 202 || s.Counts.Queued != 1 {
+			t.Fatalf("late snapshot 12 dropped job-new-202 or rolled back Total: job=%v counts=%+v", s.Job("job-new-202"), s.Counts)
+		}
+	})
+
+	t.Run("R8 #3: recovery snapshot 9 with only A blocks late snapshot 8 from introducing unseen deleted B", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newTestStore(t)
+		if !s.ApplyRecoverySnapshot(client.DownloadList{
+			EventCursor:  9,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+			Downloads:    []domain.Job{{ID: "job-a", Status: domain.JobQueued}},
+		}) {
+			t.Fatalf("recovery snapshot 9 rejected")
+		}
+		s.ApplySnapshot(client.DownloadList{
+			EventCursor:  8,
+			Total:        2,
+			StatusCounts: domain.JobStatusCounts{Queued: 2, Total: 2},
+			Downloads: []domain.Job{
+				{ID: "job-a", Status: domain.JobQueued},
+				{ID: "job-b-never-cached", Status: domain.JobQueued},
+			},
+		})
+		if s.Job("job-b-never-cached") != nil || len(s.Jobs) != 1 || s.Counts.Total != 1 {
+			t.Fatalf("late snapshot 8 introduced deleted unseen job-b: len=%d counts=%+v", len(s.Jobs), s.Counts)
+		}
+	})
 }
