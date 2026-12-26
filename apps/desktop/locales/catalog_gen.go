@@ -3721,6 +3721,18 @@ func (msgs Messages) QueueEarlier() string {
 	return Catalog.Format(msgs.locale, "queueEarlier", nil)
 }
 
+// QueueSectionPaused says "Paused"
+// in the language the app shows.
+func QueueSectionPaused() string {
+	return Catalog.Say("queueSectionPaused", nil)
+}
+
+// QueueSectionPaused says "Paused"
+// in the language of msgs.
+func (msgs Messages) QueueSectionPaused() string {
+	return Catalog.Format(msgs.locale, "queueSectionPaused", nil)
+}
+
 // QueueWaitingForWorker says "waiting for a worker"
 // in the language the app shows.
 func QueueWaitingForWorker() string {

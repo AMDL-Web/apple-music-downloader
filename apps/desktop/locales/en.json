@@ -979,6 +979,7 @@
   },
   "queueNewestFirst": "Newest first",
   "queueEarlier": "Earlier",
+  "queueSectionPaused": "Paused",
   "queueWaitingForWorker": "waiting for a worker",
   "queueFailedCount": "{count} failed",
   "@queueFailedCount": {

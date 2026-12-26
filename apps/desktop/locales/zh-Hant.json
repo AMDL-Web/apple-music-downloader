@@ -308,6 +308,7 @@
   "queueTabFailed": "失敗 · {count}",
   "queueNewestFirst": "最新優先",
   "queueEarlier": "較早",
+  "queueSectionPaused": "已暫停",
   "queueWaitingForWorker": "等待下載工作器",
   "queueFailedCount": "{count} 項失敗",
   "queueCancelledLower": "已取消",

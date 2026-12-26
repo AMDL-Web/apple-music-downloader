@@ -253,7 +253,7 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 		q.minCountGen = q.countGen + 1
 		q.count(s)
 		idx := recordStreamIndex(ref.Kind)
-		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+		for _, t := range []Tab{TabAll, TabActive, TabDone, TabFailed} {
 			l := &q.tabs[t]
 			if idx >= 0 && idx < streamStations {
 				// Bump stream view so any in-flight MoreQueue page started

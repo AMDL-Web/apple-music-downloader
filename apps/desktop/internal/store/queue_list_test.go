@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,18 +50,46 @@ func (f *queueFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/library/albums":
 		var items []client.AlbumRecord
 		for _, a := range f.albums {
-			if q.Get("state") == "" || string(a.State) == q.Get("state") {
-				items = append(items, a)
+			states := q["state"]
+			flags := q["flag"]
+			if len(states) > 0 && !slices.Contains(states, string(a.State)) {
+				continue
 			}
+			if len(flags) > 0 {
+				if slices.Contains(flags, FilterPaused) && !a.Paused {
+					continue
+				}
+			}
+			items = append(items, a)
 		}
 		from, to := page(len(items))
 		reply(map[string]any{"items": items[from:to], "total": len(items)})
 	case "/api/v1/library/playlists":
-		from, to := page(len(f.playlists))
-		reply(map[string]any{"items": f.playlists[from:to], "total": len(f.playlists)})
+		var items []client.PlaylistRecord
+		for _, p := range f.playlists {
+			if len(q["state"]) > 0 && !slices.Contains(q["state"], string(p.State)) {
+				continue
+			}
+			if len(q["flag"]) > 0 && slices.Contains(q["flag"], FilterPaused) && !p.Paused {
+				continue
+			}
+			items = append(items, p)
+		}
+		from, to := page(len(items))
+		reply(map[string]any{"items": items[from:to], "total": len(items)})
 	case "/api/v1/library/music-videos":
-		from, to := page(len(f.musicVideos))
-		reply(map[string]any{"items": f.musicVideos[from:to], "total": len(f.musicVideos)})
+		var items []client.MusicVideoRecord
+		for _, m := range f.musicVideos {
+			if len(q["state"]) > 0 && !slices.Contains(q["state"], string(m.State)) {
+				continue
+			}
+			if len(q["flag"]) > 0 && slices.Contains(q["flag"], FilterPaused) && !m.Paused {
+				continue
+			}
+			items = append(items, m)
+		}
+		from, to := page(len(items))
+		reply(map[string]any{"items": items[from:to], "total": len(items)})
 	case "/api/v1/downloads":
 		from, to := page(len(f.stations))
 		reply(client.DownloadList{Downloads: f.stations[from:to], Total: len(f.stations)})
@@ -197,8 +226,11 @@ func TestTheQueueCountsDoneAndFailed(t *testing.T) {
 			flags = append(flags, strings.Join(q["flag"], ","))
 			mu.Unlock()
 			n := 0
-			if q.Get("flag") != "" && r.URL.Path == "/api/v1/library/albums" {
+			fl := strings.Join(q["flag"], ",")
+			if fl == "failed,given_up,missing" && r.URL.Path == "/api/v1/library/albums" {
 				n = 4
+			} else if fl == "paused" && r.URL.Path == "/api/v1/library/albums" {
+				n = 2
 			}
 			reply(map[string]any{"items": []any{}, "total": n})
 		case "/api/v1/downloads":
@@ -221,14 +253,14 @@ func TestTheQueueCountsDoneAndFailed(t *testing.T) {
 	s, settle := live(t, h)
 	s.OpenQueue(TabAll)
 	settle(func() bool { return s.Queue.counted })
-	if d, f := s.QueueCount(TabDone), s.QueueCount(TabFailed); d != 10 || f != 5 {
-		t.Errorf("Done · %d, Failed · %d; want 10 (8 records, 2 stations) and 5 (4 records, 1 add)", d, f)
+	if a, d, f := s.QueueCount(TabActive), s.QueueCount(TabDone), s.QueueCount(TabFailed); a != 2 || d != 10 || f != 5 {
+		t.Errorf("Active · %d, Done · %d, Failed · %d; want 2 (paused), 10 (8 records, 2 stations) and 5 (4 records, 1 add)", a, d, f)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	for _, fl := range flags {
-		if fl != "" && fl != "failed,given_up,missing" {
-			t.Errorf("a record list read with flag %q, want the three in one read", fl)
+		if fl != "" && fl != "failed,given_up,missing" && fl != "paused" {
+			t.Errorf("a record list read with flag %q, want failed trio or paused", fl)
 		}
 	}
 }
@@ -1019,7 +1051,7 @@ func TestQueueClearCountsExcludesActiveStations(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/library/albums":
 			n := 0
-			if r.URL.Query().Get("flag") != "" {
+			if slices.Contains(r.URL.Query()["flag"], FilterFailed) {
 				n = 1
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": n})

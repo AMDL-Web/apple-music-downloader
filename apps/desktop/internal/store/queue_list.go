@@ -21,6 +21,10 @@ const queuePage = 100
 // of them.
 var failedFlags = []string{FilterFailed, FilterGivenUp, FilterMissing}
 
+// pausedStates are the incomplete record states listed in the Active tab's
+// Paused section (a completed record with a stale paused bit stays in Done).
+var pausedStates = []string{FilterNone, FilterPartial}
+
 // The streams the queue merges below Up next: amdl's album, playlist and
 // music-video records, and the runs of no record (stations, the 1.x history).
 const (
@@ -233,8 +237,9 @@ type QueueList struct {
 	Summary *client.LibrarySummary
 	// Adds are the adds the backend could not read ("Couldn't add").
 	Adds []domain.PendingAdd
-	// done, failed, history, stationTerm and pendingWaiting track the counts
-	// used by the queue tabs and the Clear menu; counted once read.
+	// paused, done, failed, history, stationTerm and pendingWaiting track the
+	// counts used by the queue tabs and the Clear menu; counted once read.
+	paused         int
 	done, failed   int
 	history        int
 	stationTerm    int
@@ -256,6 +261,9 @@ type QueueList struct {
 
 func (q *QueueList) reset() { *q = QueueList{} }
 
+// Open reports whether OpenQueue / SeedQueue has activated queue tracking.
+func (q *QueueList) Open() bool { return q.open }
+
 // List is how tab t's list stands.
 func (q *QueueList) List(t Tab) *tabList { return &q.tabs[t] }
 
@@ -269,7 +277,7 @@ func (s *Store) OpenQueue(shown Tab) {
 	q.open = true
 	q.count(s)
 	for t := TabAll; t <= TabFailed; t++ {
-		if t != TabActive && (!q.tabs[t].read || q.tabs[t].stale || t == shown) {
+		if !q.tabs[t].read || q.tabs[t].stale || t == shown {
 			q.readTab(s, t)
 		}
 	}
@@ -279,17 +287,38 @@ func (s *Store) OpenQueue(shown Tab) {
 // shows until the answer.
 func (s *Store) ShowQueueTab(t Tab) {
 	q := &s.Queue
-	if q.open && t != TabActive && (!q.tabs[t].read || q.tabs[t].stale) {
+	if q.open && (!q.tabs[t].read || q.tabs[t].stale) {
 		q.readTab(s, t)
 	}
 }
 
-// QueueCount is the count of the queue's tab t: the queued and running
-// runs, or the rows of Done or Failed with the failed adds.
+// PausedCount returns the number of paused incomplete records shown in the
+// Active tab's Paused section, excluding any record that currently has a live
+// run in Up next.
+func (s *Store) PausedCount() int {
+	if s.Queue.counted {
+		livePaused := 0
+		for _, j := range s.Jobs {
+			if j.ResourceID != "" && !j.Status.IsTerminal() {
+				ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+				if r := s.Queue.Find(ref); r != nil && pausedOf(*r) {
+					livePaused++
+				}
+			}
+		}
+		return max(0, s.Queue.paused-livePaused)
+	}
+	rows, _ := s.QueueRows(TabActive)
+	return len(rows)
+}
+
+// QueueCount is the count of the queue's tab t: the queued, running, and
+// paused incomplete items on Active, or the rows of Done or Failed with the
+// failed adds.
 func (s *Store) QueueCount(t Tab) int {
 	switch t {
 	case TabActive:
-		return s.Count(TabActive)
+		return s.Count(TabActive) + s.PausedCount()
 	case TabDone:
 		return s.Queue.done
 	case TabFailed:
@@ -333,11 +362,11 @@ func (s *Store) QueueClearCounts() ClearCounts {
 	}
 	history := s.Queue.history
 	if s.Queue.Summary != nil {
-		// Recompute against live active record runs so clearing or starting a
-		// run updates the menu label immediately without waiting for the next
-		// count read, and active station runs never eat into record history.
+		// Recompute against live active record runs and paused incomplete
+		// records (which backend ClearDownloads(all) preserves) so the Clear
+		// menu label stays exact without waiting for the next count read.
 		activeRecords := s.activeRecordRuns(queued + running)
-		history = max(0, s.Queue.Summary.Albums.Total+s.Queue.Summary.Playlists.Total+s.Queue.Summary.MusicVideos.Total+s.Queue.stationTerm+len(s.Queue.Adds)-activeRecords)
+		history = max(0, s.Queue.Summary.Albums.Total+s.Queue.Summary.Playlists.Total+s.Queue.Summary.MusicVideos.Total+s.Queue.stationTerm+len(s.Queue.Adds)-activeRecords-s.PausedCount())
 	}
 	return ClearCounts{
 		Queued:  queued,
@@ -428,7 +457,7 @@ func (s *Store) applyClearedHistory(scope string) {
 		case "failed":
 			return failedOf(*r)
 		case "all":
-			return true
+			return !pausedOf(*r)
 		default:
 			return false
 		}
@@ -463,9 +492,6 @@ func (s *Store) applyClearedHistory(scope string) {
 	// Collect cleared record refs first before pruning tabs/jobs.
 	clearedRefs := map[domain.ResourceRef]bool{}
 	for t := TabAll; t <= TabFailed; t++ {
-		if t == TabActive {
-			continue
-		}
 		for i := range q.tabs[t].streams[:streamStations] {
 			for _, row := range q.tabs[t].streams[i].items {
 				if recordMatchesScope(row.Record) {
@@ -516,9 +542,6 @@ func (s *Store) applyClearedHistory(scope string) {
 
 	// Prune matching rows from every loaded queue tab.
 	for t := TabAll; t <= TabFailed; t++ {
-		if t == TabActive {
-			continue
-		}
 		for i := range q.tabs[t].streams {
 			st := &q.tabs[t].streams[i]
 			kept := st.items[:0]
@@ -541,7 +564,7 @@ func (s *Store) applyClearedHistory(scope string) {
 			if dropped > 0 {
 				st.rebuildIndex()
 			}
-			if scope == "all" || (scope == "completed" && t == TabDone) || (scope == "failed" && t == TabFailed) {
+			if (scope == "all" && t != TabActive) || (scope == "completed" && t == TabDone) || (scope == "failed" && t == TabFailed) {
 				st.total = len(st.items)
 			} else {
 				st.total = max(len(st.items), st.total-dropped)
@@ -580,6 +603,11 @@ func (s *Store) applyClearedHistory(scope string) {
 	case "failed":
 		q.history = max(0, q.history-q.failed)
 		q.failed = 0
+		paused := 0
+		for i := range q.tabs[TabActive].streams[:streamStations] {
+			paused += q.tabs[TabActive].streams[i].total
+		}
+		q.paused = paused
 	}
 	s.batch.resetIfIdle(s.Count(TabActive))
 	s.dirty.AllJobs = true
@@ -606,7 +634,7 @@ func (q *QueueList) Ready() bool {
 		return true
 	}
 	for t := TabAll; t <= TabFailed; t++ {
-		if s := q.tabs[t].Status; t != TabActive && (s == SearchIdle || s == SearchLoading) {
+		if s := q.tabs[t].Status; s == SearchIdle || s == SearchLoading {
 			return false
 		}
 	}
@@ -629,9 +657,6 @@ func (s *Store) noteLoaded() {
 // On All, a record whose run is queued or running is in Up next instead,
 // and so is a station's run under way.
 func (s *Store) QueueRows(t Tab) (rows []QueueRow, more bool) {
-	if t == TabActive {
-		return nil, false
-	}
 	if ce := &s.queueRowsCache[t]; ce.valid && ce.jobsVer == s.jobsVer && ce.queueVer == s.tabQueueVer[t] {
 		return ce.rows, ce.more
 	}
@@ -719,12 +744,17 @@ func (s *Store) QueueRows(t Tab) (rows []QueueRow, more bool) {
 				r := items[pos[i]]
 				pos[i]++
 				if r.Run != nil {
+					if t == TabActive {
+						continue
+					}
 					if live := s.byID[r.Run.ID]; live != nil {
 						r.Run = live
 					}
 					if t == TabAll && !r.Run.Status.IsTerminal() {
 						continue
 					}
+				} else if t == TabActive && (!pausedOf(*r.Record) || s.LiveRun(r.Record) != nil) {
+					continue
 				} else if t == TabAll && s.LiveRun(r.Record) != nil {
 					continue
 				}
@@ -1146,7 +1176,7 @@ func (s *Store) LoadVideoRun(r *Record, done func(*Job)) {
 func (s *Store) MoreQueue(t Tab) {
 	q := &s.Queue
 	l := &q.tabs[t]
-	if s.client == nil || t == TabActive || !l.read || l.More == PageLoading {
+	if s.client == nil || !l.read || l.More == PageLoading {
 		return
 	}
 	pick := -1
@@ -1259,7 +1289,7 @@ func (l *tabList) applyMore(mgen uint64, view, i, offset int, items []QueueRow, 
 func (q *QueueList) readTab(s *Store, t Tab) {
 	l := &q.tabs[t]
 	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
-	if c == nil || t == TabActive {
+	if c == nil {
 		return
 	}
 	if l.busy {
@@ -1393,13 +1423,10 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 // the counts: tests seed a store without a backend with it.
 func (s *Store) SeedQueue(records []Record) {
 	q := &s.Queue
-	q.open, q.counted, q.countsIn, q.done, q.failed, q.history, q.stationTerm, q.pendingWaiting = true, true, true, 0, 0, 0, 0, 0
+	q.open, q.counted, q.countsIn, q.paused, q.done, q.failed, q.history, q.stationTerm, q.pendingWaiting = true, true, true, 0, 0, 0, 0, 0, 0
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]
 		*l = tabList{read: true, Status: SearchReady}
-		if t == TabActive {
-			continue
-		}
 		for _, r := range records {
 			s.noteReleaseTrackCount(&r)
 			if recordOnTab(r, t) {
@@ -1408,11 +1435,13 @@ func (s *Store) SeedQueue(records []Record) {
 				l.streams[i].items = append(l.streams[i].items, QueueRow{Record: &rec})
 			}
 		}
-		for _, j := range s.Jobs {
-			if j.ResourceID == "" && (t == TabAll || runOnTab(j, t)) {
-				l.streams[streamStations].items = append(l.streams[streamStations].items, QueueRow{Run: j})
-				if t == TabAll && (j.Status == domain.JobCompleted || j.Status == domain.JobFailed) {
-					q.stationTerm++
+		if t != TabActive {
+			for _, j := range s.Jobs {
+				if j.ResourceID == "" && (t == TabAll || runOnTab(j, t)) {
+					l.streams[streamStations].items = append(l.streams[streamStations].items, QueueRow{Run: j})
+					if t == TabAll && (j.Status == domain.JobCompleted || j.Status == domain.JobFailed) {
+						q.stationTerm++
+					}
 				}
 			}
 		}
@@ -1424,6 +1453,9 @@ func (s *Store) SeedQueue(records []Record) {
 			if t == TabAll {
 				q.history += st.total
 			}
+			if t == TabActive {
+				q.paused += st.total
+			}
 			if t == TabDone {
 				q.done += st.total
 			}
@@ -1432,7 +1464,7 @@ func (s *Store) SeedQueue(records []Record) {
 			}
 		}
 	}
-	q.history = max(0, q.history-s.Count(TabActive))
+	q.history = max(0, q.history-s.Count(TabActive)-q.paused)
 	s.bumpQueue()
 }
 
@@ -1462,6 +1494,9 @@ func readStreamPages(ctx context.Context, c *client.Client, i int, t Tab, want i
 // many the stream holds.
 func readStream(ctx context.Context, c *client.Client, i int, t Tab, offset, limit int) ([]QueueRow, int, error) {
 	if i == streamStations {
+		if t == TabActive {
+			return nil, 0, nil
+		}
 		q := client.ListQuery{NoRecord: true, Sort: "updated_at", Offset: offset, Limit: limit}
 		switch t {
 		case TabDone:
@@ -1491,6 +1526,9 @@ func readStream(ctx context.Context, c *client.Client, i int, t Tab, offset, lim
 	}
 	q := client.RecordQuery{Sort: "activity", Offset: offset, Limit: limit}
 	switch t {
+	case TabActive:
+		q.State = pausedStates
+		q.Flag = []string{FilterPaused}
 	case TabDone:
 		q.State = []string{FilterComplete}
 	case TabFailed:
@@ -1531,13 +1569,19 @@ func (q *QueueList) count(s *Store) {
 			errA     error
 			errP     error
 			errMV    error
+			pausedA  int
+			pausedP  int
+			pausedMV int
+			errPA    error
+			errPP    error
+			errPMV   error
 			doneSt   int
 			failSt   int
 			errDone  error
 			errFail  error
 			wg       sync.WaitGroup
 		)
-		wg.Add(7)
+		wg.Add(10)
 		go func() { defer wg.Done(); sum, sumErr = c.LibrarySummary(ctx) }()
 		go func() { defer wg.Done(); adds, addsErr = c.PendingAdds(ctx) }()
 		go func() {
@@ -1554,6 +1598,18 @@ func (q *QueueList) count(s *Store) {
 		}()
 		go func() {
 			defer wg.Done()
+			_, pausedA, errPA = readRecords(ctx, c, domain.ResourceAlbum, client.RecordQuery{State: pausedStates, Flag: []string{FilterPaused}, Limit: 1})
+		}()
+		go func() {
+			defer wg.Done()
+			_, pausedP, errPP = readRecords(ctx, c, domain.ResourcePlaylist, client.RecordQuery{State: pausedStates, Flag: []string{FilterPaused}, Limit: 1})
+		}()
+		go func() {
+			defer wg.Done()
+			_, pausedMV, errPMV = readRecords(ctx, c, domain.ResourceMusicVideo, client.RecordQuery{State: pausedStates, Flag: []string{FilterPaused}, Limit: 1})
+		}()
+		go func() {
+			defer wg.Done()
 			l, err := c.Downloads(ctx, client.ListQuery{NoRecord: true, Status: []domain.JobStatus{domain.JobCompleted}, Limit: 1})
 			doneSt, errDone = l.Total, err
 		}()
@@ -1564,7 +1620,8 @@ func (q *QueueList) count(s *Store) {
 		}()
 		wg.Wait()
 		failed := failedA + failedP + failedMV
-		failedErr := firstErr(errA, firstErr(errP, firstErr(errMV, firstErr(errDone, errFail))))
+		paused := pausedA + pausedP + pausedMV
+		failedErr := firstErr(errA, firstErr(errP, firstErr(errMV, firstErr(errPA, firstErr(errPP, firstErr(errPMV, firstErr(errDone, errFail)))))))
 		termSt := doneSt + failSt
 		s.postEpoch(ctx, epoch, func() {
 			q.countBusy, q.countsIn = false, true
@@ -1592,10 +1649,11 @@ func (q *QueueList) count(s *Store) {
 				}
 			}
 			if sumErr == nil && addsErr == nil && failedErr == nil {
+				q.paused = paused
 				q.done = sum.Albums.States[domain.RecordComplete] + sum.Playlists.States[domain.RecordComplete] + sum.MusicVideos.States[domain.RecordComplete] + doneSt
 				q.failed = failed + failSt + len(q.Adds)
 				q.stationTerm = termSt
-				q.history = max(0, sum.Albums.Total+sum.Playlists.Total+sum.MusicVideos.Total+termSt+len(q.Adds)-s.activeRecordRuns(s.Count(TabActive)))
+				q.history = max(0, sum.Albums.Total+sum.Playlists.Total+sum.MusicVideos.Total+termSt+len(q.Adds)-s.activeRecordRuns(s.Count(TabActive))-paused)
 				q.counted = true
 			}
 			if q.countAgain {
@@ -1688,7 +1746,7 @@ func (s *Store) reconcileRecordsAfterSnapshot() {
 	// cold-start records deleted while disconnected also transition to gone
 	// once the authoritative post-recovery stream finishes.
 	q := &s.Queue
-	for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+	for _, t := range []Tab{TabAll, TabActive, TabDone, TabFailed} {
 		for i := range streamStations {
 			for _, row := range q.tabs[t].streams[i].items {
 				if row.Record != nil {
@@ -1753,7 +1811,7 @@ func (s *Store) reconcileRecordsAfterSnapshot() {
 	} else {
 		q.minCountGen = q.countGen + 1
 		q.count(s)
-		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+		for _, t := range []Tab{TabAll, TabActive, TabDone, TabFailed} {
 			l := &q.tabs[t]
 			for i := range l.views {
 				l.views[i]++
@@ -1779,7 +1837,7 @@ func (s *Store) recordsChanged() {
 	if q.open {
 		q.minCountGen = q.countGen + 1
 		q.count(s)
-		for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+		for _, t := range []Tab{TabAll, TabActive, TabDone, TabFailed} {
 			l := &q.tabs[t]
 			for i := range l.views {
 				l.views[i]++
@@ -1809,7 +1867,7 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 	anyStructural := false
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]
-		if t == TabActive || !l.read {
+		if !l.read {
 			continue
 		}
 		st := &l.streams[i]
@@ -1825,11 +1883,13 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 				s.bumpQueueTab(t, false)
 				anyStructural = true
 			}
-			moved = moved || was.State != r.State || failedOf(was) != failedOf(r)
+			moved = moved || was.State != r.State || was.Paused != r.Paused || failedOf(was) != failedOf(r)
 		case ok:
 			st.removeAt(at)
 			st.total = max(0, st.total-1)
-			if t == TabDone {
+			if t == TabActive {
+				q.paused = max(0, q.paused-1)
+			} else if t == TabDone {
 				q.done = max(0, q.done-1)
 			} else if t == TabFailed {
 				q.failed = max(0, q.failed-1)
@@ -1841,7 +1901,9 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 			rec := r
 			st.insertSorted(QueueRow{Record: &rec}, false)
 			st.total++
-			if t == TabDone {
+			if t == TabActive {
+				q.paused++
+			} else if t == TabDone {
 				q.done++
 			} else if t == TabFailed {
 				q.failed++
@@ -1986,6 +2048,8 @@ func (q *QueueList) dropRecord(ref domain.ResourceRef) {
 // recordOnTab reports whether record r belongs on tab t's list.
 func recordOnTab(r Record, t Tab) bool {
 	switch t {
+	case TabActive:
+		return pausedOf(r)
 	case TabDone:
 		return r.State == domain.RecordComplete
 	case TabFailed:
@@ -1993,6 +2057,10 @@ func recordOnTab(r Record, t Tab) bool {
 	}
 	return t == TabAll
 }
+
+// pausedOf reports whether r is paused with unfinished work (shown in the
+// Active tab's Paused section and excluded from Clear All history).
+func pausedOf(r Record) bool { return r.Paused && r.State != domain.RecordComplete }
 
 // failedOf reports whether r is on the Failed tab: r.Failed.
 func failedOf(r Record) bool { return r.Failed() }

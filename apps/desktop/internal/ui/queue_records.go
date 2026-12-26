@@ -290,8 +290,28 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 					})
 				})
 			}
+			renderResumeBtn := func() {
+				b := ui.ButtonBase().Key("resume-"+ref.ID).Label(locales.ActionResume()).Tooltip(locales.ActionResume()).Style(
+					style.Width(28), style.Height(28), style.NoShrink(true),
+					style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(adaptiveInk.Track)),
+				).OnClick(func() {
+					s.Resume(ref)
+					a.Sync()
+				})
+				b.Children(func() {
+					ui.Icon(icPlayerPlay).Style(style.FontSize(13), style.TextColor(adaptiveInk.Fg))
+				})
+			}
+			isPausedIncomplete := func() bool {
+				_ = a.recordRev(ref)
+				_ = a.sig.revQueue.Get()
+				r := curRecord()
+				return r != nil && r.Paused && r.State != domain.RecordComplete
+			}
 			ui.Show(func() bool { return !compact() }, func() {
-				ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(pillColumn), style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.DynamicOn(func() recordPillKey {
 						_ = a.recordRev(ref)
 						_ = a.sig.revQueue.Get()
@@ -310,8 +330,12 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 					}, func(_ recordPillKey) {
 						a.recordPill(*curRecord())
 					})
+					ui.Show(isPausedIncomplete, renderResumeBtn)
 				})
 			})
+			ui.Show(func() bool {
+				return compact() && isPausedIncomplete()
+			}, renderResumeBtn)
 			moreIconButton("more", menu).Label(a.moreActionsLabel())
 		})
 	})

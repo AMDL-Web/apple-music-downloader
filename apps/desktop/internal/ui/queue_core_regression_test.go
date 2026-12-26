@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -344,5 +345,189 @@ func TestSmartHeroSwitchAndRowFocusButtonDoNotConflictWithRowClick(t *testing.T)
 	tt.Frame()
 	if a.Screen != ScreenAlbum || a.Store.DetailID != "run-0" {
 		t.Fatalf("clicking row body did not open run-0 detail: screen=%v detail=%q", a.Screen, a.Store.DetailID)
+	}
+}
+
+func TestActiveTabMergesPausedSectionWithBadgeAndInlineResume(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Now()
+	var (
+		resumedMu sync.Mutex
+		resumed   []string
+	)
+	a, run := queueRegApp(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/resume") {
+			resumedMu.Lock()
+			resumed = append(resumed, r.URL.Path)
+			resumedMu.Unlock()
+			testkit.Reply(w, http.StatusOK, domain.ResourceMark{
+				Kind: domain.ResourceAlbum, ID: "p1",
+				State: domain.RecordPartial, TracksDone: 3, TracksWanted: 10, Paused: false,
+			})
+			return true
+		}
+		return false
+	})
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabActive)
+
+	// 1 running + 2 paused incomplete + 1 paused-but-complete (should stay Done, not Paused) + 1 done.
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+		Downloads: []domain.Job{{
+			ID: "run-a", Type: "album", Status: domain.JobRunning,
+			ResourceKind: domain.ResourceAlbum, ResourceID: "act-1",
+			Title: "Running Live", ArtistName: "Band", TotalItems: 8, CompletedItems: 2,
+			CreatedAt: now, UpdatedAt: now,
+		}},
+	})
+	a.Store.SeedQueue([]store.Record{
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "p1"}, Name: "Paused Alpha", By: "Band",
+			ResolvedAt: true, Paused: true, ActivityAt: now.Add(-time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordPartial, TracksDone: 3, TracksWanted: 10},
+		},
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "p2"}, Name: "Paused Beta", By: "Band",
+			ResolvedAt: true, Paused: true, ActivityAt: now.Add(-2 * time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordNone, TracksDone: 0, TracksWanted: 5},
+		},
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "done-p"}, Name: "Completed Stale Paused", By: "Band",
+			ResolvedAt: true, Paused: true, ActivityAt: now.Add(-3 * time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 6, TracksWanted: 6},
+		},
+		{
+			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "d1"}, Name: "Finished Clean", By: "Band",
+			ResolvedAt: true, ActivityAt: now.Add(-4 * time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 4, TracksWanted: 4},
+		},
+	})
+	a.Sync()
+
+	// Active tab count = 1 running + 2 paused incomplete = 3.
+	if got := a.Store.QueueCount(store.TabActive); got != 3 {
+		t.Fatalf("QueueCount(TabActive) = %d, want 3 (1 running + 2 paused)", got)
+	}
+	if got := a.Store.PausedCount(); got != 2 {
+		t.Fatalf("PausedCount() = %d, want 2", got)
+	}
+	// Clear All history must exclude paused incomplete records (only 2 complete records remain).
+	if clearCounts := a.Store.QueueClearCounts(); clearCounts.History != 2 {
+		t.Fatalf("QueueClearCounts().History = %d, want 2 (excluding paused incomplete)", clearCounts.History)
+	}
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	for _, want := range []string{
+		locales.QueueTabActive("3"),
+		"Running Live",
+		locales.QueueSectionPaused(),
+		"Paused Alpha",
+		"Paused Beta",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("Active tab missing %q in %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Finished Clean") || tt.HasText("Completed Stale Paused") {
+		t.Fatalf("Completed records leaked into Active tab: %q", tt.Texts())
+	}
+
+	// Clicking inline Resume button triggers /resume without navigating away from Queue.
+	if err := tt.Click(locales.ActionResume()); err != nil {
+		t.Fatalf("click inline Resume: %v in %q", err, tt.Texts())
+	}
+	run(func() bool {
+		resumedMu.Lock()
+		defer resumedMu.Unlock()
+		return len(resumed) == 1
+	})
+	resumedMu.Lock()
+	gotResumed := append([]string(nil), resumed...)
+	resumedMu.Unlock()
+	if gotResumed[0] != "/api/v1/library/albums/p1/resume" {
+		t.Fatalf("inline Resume called %v, want /resume on p1", gotResumed)
+	}
+	if a.Screen != ScreenQueue {
+		t.Fatalf("inline Resume navigated away to screen %v", a.Screen)
+	}
+
+	// Even with 0 running/queued jobs, paused records keep Active tab non-empty (no empty state).
+	a.Store.ApplySnapshot(client.DownloadList{})
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.QueueSectionPaused()) || !tt.HasText("Paused Beta") {
+		t.Fatalf("Active tab with only paused items lost Paused section: %q", tt.Texts())
+	}
+}
+
+func TestActiveTabPausedSectionVirtualizesWithLargeUpNext(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabActive)
+	a.Settings.HideSidebar = true
+
+	var jobs []domain.Job
+	for i := range 100 {
+		st := domain.JobQueued
+		if i == 0 {
+			st = domain.JobRunning
+		}
+		ord := int64(i + 1)
+		jobs = append(jobs, domain.Job{
+			ID:           fmt.Sprintf("q-%03d", i),
+			Type:         "album",
+			Status:       st,
+			QueueOrder:   &ord,
+			Title:        fmt.Sprintf("Queued Album %03d", i),
+			ArtistName:   "Band",
+			TotalItems:   5,
+			ResourceKind: domain.ResourceAlbum,
+			ResourceID:   fmt.Sprintf("qa-%03d", i),
+			CreatedAt:    now.Add(-time.Duration(100-i) * time.Minute),
+			UpdatedAt:    now,
+		})
+	}
+	var recs []store.Record
+	for i := range 50 {
+		recs = append(recs, store.Record{
+			Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: fmt.Sprintf("pa-%03d", i)},
+			Name:       fmt.Sprintf("Paused Album %03d", i),
+			By:         "Band",
+			ResolvedAt: true,
+			Paused:     true,
+			ActivityAt: now.Add(-time.Duration(i) * time.Minute),
+			Rollup:     domain.Rollup{State: domain.RecordPartial, TracksDone: 1, TracksWanted: 5},
+		})
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 99, Total: 100},
+		Downloads:    jobs,
+	})
+	a.Store.SeedQueue(recs)
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Total logical items in Active tab: 1 up-next header + 100 jobs + 1 paused header + 50 paused rows = 152.
+	// Virtualized mounted elements must stay far below total logical items.
+	if got := len(a.qf.rowItems); got != 152 {
+		t.Fatalf("len(a.qf.rowItems) = %d, want 152", got)
+	}
+	if mounted := len(a.qf.rowEls); mounted > 40 {
+		t.Fatalf("virtualized Active tab mounted %d rows out of 152, expected <= 40", mounted)
+	}
+	if got := a.Store.QueueCount(store.TabActive); got != 150 {
+		t.Fatalf("QueueCount(TabActive) = %d, want 150", got)
 	}
 }
