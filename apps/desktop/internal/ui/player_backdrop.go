@@ -74,6 +74,18 @@ type albumSample struct {
 // Keep the same threshold on the return trip and during reversals.
 const deckOpaqueAt = .72
 
+const (
+	playerBackdropGPUFPS float32 = 30
+	playerBackdropCPUFPS float32 = 20
+)
+
+func playerBackdropFPS(accelerated bool) float32 {
+	if accelerated {
+		return playerBackdropGPUFPS
+	}
+	return playerBackdropCPUFPS
+}
+
 func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split, coverShadow func() float32, artwork func() ui.Rect) {
 	c, p := ui.Current(), a.Player
 	hidden := c.WindowHidden()
@@ -109,11 +121,7 @@ func (a *App) playerBackdrop(layer ui.Element, travel *ui.Animated, split, cover
 				phase += float32(dt.Seconds())
 			}
 			last = now
-			if paint.Accelerated() {
-				paint.AnimationFrameRate(30)
-			} else {
-				paint.AnimationFrame()
-			}
+			paint.AnimationFrameRate(playerBackdropFPS(gpu))
 		}
 		v.Color(oldColor, from.color).Color(newColor, to.color).Float(clock, phase).Float(mix, blend.Peek())
 		p.light = playerLightSnap{

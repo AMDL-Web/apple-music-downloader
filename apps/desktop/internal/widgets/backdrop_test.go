@@ -330,3 +330,53 @@ func TestShowBackdropLitMemoTracksEaseOut(t *testing.T) {
 		t.Fatal("lit Memo remained true after backdrop ease-out finished")
 	}
 }
+
+func TestShowPrismBackdropPacedAt30FPSAndPausesWhenHiddenOrReduced(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ShowPrismBackdrop(s.Hex("#111219"), false)
+		})
+	}, 120, 80)
+	defer tt.Close()
+
+	tt.Frame()
+	if tt.FrameRequested() || tt.Animating() {
+		t.Fatalf("ShowPrismBackdrop must pace via AnimationFrameRate(30), not uncapped OnFrame: frameReq=%v anim=%v", tt.FrameRequested(), tt.Animating())
+	}
+	if _, ok := tt.NextTimer(); !ok {
+		t.Fatal("ShowPrismBackdrop did not schedule a 30 fps pacing timer")
+	}
+	before := tt.Stats().Frames
+	tt.Advance(time.Second)
+	if frames := tt.Stats().Frames - before; frames < 24 || frames > 36 {
+		t.Fatalf("ShowPrismBackdrop drew %d frames in 1s, want 24..36 (30 fps)", frames)
+	}
+
+	tt.SetWindowHidden(true)
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("hidden ShowPrismBackdrop requested frame")
+	}
+	if td, ok := tt.NextTimer(); ok {
+		t.Fatalf("hidden ShowPrismBackdrop kept pacing timer (%v)", td)
+	}
+
+	tt.SetWindowHidden(false)
+	tt.Frame()
+	if _, ok := tt.NextTimer(); !ok {
+		t.Fatal("resumed ShowPrismBackdrop did not reschedule pacing timer")
+	}
+
+	tt.SetReduceMotion(true)
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("ReduceMotion ShowPrismBackdrop requested frame")
+	}
+	if td, ok := tt.NextTimer(); ok {
+		t.Fatalf("ReduceMotion ShowPrismBackdrop kept pacing timer (%v)", td)
+	}
+}

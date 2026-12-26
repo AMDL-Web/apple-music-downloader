@@ -280,3 +280,58 @@ func TestPlaybackFailureDetailClassifiesDecoderErrors(t *testing.T) {
 		}
 	}
 }
+
+// TestExecuteStopsTickerWhenNotPlayingOrLoading verifies that execute stops its
+// 250ms polling ticker whenever !Playing && !Loading && !Starved (e.g. paused,
+// ended, or failed), emitting 0 Hz instead of 4 Hz while still reacting
+// immediately to commands on the channel.
+func TestExecuteStopsTickerWhenNotPlayingOrLoading(t *testing.T) {
+	t.Parallel()
+	start := Start{IDs: []string{"11", "22"}}
+	r := runQueue(t, fixtureSession("", start.IDs...), start)
+
+	// Wait until the session settles into its non-playing, non-loading state.
+	timeout := time.After(3 * time.Second)
+	for {
+		select {
+		case st, ok := <-r.status:
+			if !ok {
+				t.Fatal("queue closed unexpectedly")
+			}
+			if !st.Playing && !st.Loading && !st.Starved && st.Failure != "" {
+				goto settled
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for non-playing settled state")
+		}
+	}
+settled:
+	// Drain any queued immediate transitions, then verify zero 250ms ticks
+	// fire over 650ms (would have fired 2-3 times with an always-on ticker).
+	drain := time.NewTimer(50 * time.Millisecond)
+	defer drain.Stop()
+drainLoop:
+	for {
+		select {
+		case <-r.status:
+		case <-drain.C:
+			break drainLoop
+		}
+	}
+	select {
+	case st := <-r.status:
+		t.Fatalf("unexpected status tick while idle/non-playing: %+v", st)
+	case <-time.After(650 * time.Millisecond):
+	}
+
+	// Commands (e.g. volume change) must still wake the loop immediately.
+	r.volume <- 0.42
+	select {
+	case st, ok := <-r.status:
+		if !ok || st.Volume != 0.42 {
+			t.Fatalf("command wake status = ok:%v vol:%v, want 0.42", ok, st.Volume)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("volume command did not wake idle session loop")
+	}
+}

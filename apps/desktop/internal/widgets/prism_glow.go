@@ -112,10 +112,13 @@ var (
 	IconIndigo = brand.IconIndigo
 )
 
+const prismBackdropFrameRate float32 = 30
+
 // ShowPrismBackdrop renders an asymmetric, slowly flowing five-color ambient
-// wash over ground using AMDL's icon palette. Motion pauses automatically when
-// the window is hidden or macOS Reduce Motion is enabled, and light/dark tint
-// weights follow the painter's active theme live without rebuilding the node.
+// wash over ground using AMDL's icon palette. Motion is paced at 30 fps via
+// Painter.AnimationFrameRate so ProMotion displays can step down instead of
+// running at full refresh rate, pauses automatically when the window is hidden
+// or Reduce Motion is enabled, and follows the active theme live.
 func ShowPrismBackdrop(ground s.Color, flat bool) {
 	if flat {
 		return
@@ -126,6 +129,7 @@ func ShowPrismBackdrop(ground s.Color, flat bool) {
 	const initialPhase = float32(2.4)
 	phase := initialPhase
 	lastTick := time.Time{}
+	moving := false
 	v := prismGlow.NewValues()
 
 	layer := ui.Box().Key("prism-backdrop").Style(
@@ -133,6 +137,17 @@ func ShowPrismBackdrop(ground s.Color, flat bool) {
 	).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 0 || r.H <= 0 {
 			return
+		}
+		if moving && !p.ReduceMotion() {
+			now := p.Now()
+			if !lastTick.IsZero() {
+				dt := now.Sub(lastTick).Seconds()
+				if dt > 0 && dt < 0.25 {
+					phase += float32(dt)
+				}
+			}
+			lastTick = now
+			p.AnimationFrameRate(prismBackdropFrameRate)
 		}
 		aRose, aAmber, aSky, aMint, aIndigo := float32(0.15), float32(0.10), float32(0.16), float32(0.12), float32(0.17)
 		if !p.Theme().Dark {
@@ -148,30 +163,9 @@ func ShowPrismBackdrop(ground s.Color, flat bool) {
 		prismGlow.Draw(p, r, shader.Options{Values: v})
 	})
 
-	loop := ui.OnFrame(func(fr ui.Frame) bool {
-		if !lastTick.IsZero() {
-			dt := fr.Now.Sub(lastTick).Seconds()
-			if dt > 0 && dt < 0.25 {
-				phase += float32(dt)
-			}
-		}
-		lastTick = fr.Now
-		layer.Repaint()
-		return true
-	})
-	loop.Stop()
-
 	ui.Effect(func() {
-		paused := hidden.Get() || c.Preferences().ReduceMotion
-		if paused {
-			loop.Stop()
-			lastTick = time.Time{}
-			return
-		}
+		moving = !hidden.Get() && !c.Preferences().ReduceMotion
 		lastTick = time.Time{}
-		loop.Start()
-	})
-	ui.OnCleanup(func() {
-		loop.Stop()
+		layer.Repaint()
 	})
 }

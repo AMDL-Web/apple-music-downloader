@@ -102,10 +102,19 @@ func (s *Store) LatestEventID(ctx context.Context, jobID string) (int64, error) 
 	return id, err
 }
 
+const listEventsAfterLimitSQL = `SELECT ` + eventColumns + ` FROM run_events WHERE job_id=? AND id>? ORDER BY id ASC LIMIT ?`
+
 // ListEventsAfterLimit returns up to limit of jobID's events with an id
 // greater than afterID, oldest first. limit <= 0 means no limit.
 func (s *Store) ListEventsAfterLimit(ctx context.Context, jobID string, afterID int64, limit int) ([]domain.Event, error) {
-	return s.queryEvents(ctx, `SELECT `+eventColumns+` FROM run_events WHERE job_id=? AND id>? ORDER BY id ASC LIMIT ?`, jobID, afterID, sqlLimit(limit))
+	if s.stmtListEventsAfterLimit != nil {
+		rows, err := s.stmtListEventsAfterLimit.QueryContext(ctx, jobID, afterID, sqlLimit(limit))
+		if err != nil {
+			return nil, err
+		}
+		return scanEvents(rows)
+	}
+	return s.queryEvents(ctx, listEventsAfterLimitSQL, jobID, afterID, sqlLimit(limit))
 }
 
 // LatestGlobalEventID returns the id of the most recent event across all jobs
@@ -178,6 +187,10 @@ func (s *Store) queryEvents(ctx context.Context, query string, args ...any) ([]d
 	if err != nil {
 		return nil, err
 	}
+	return scanEvents(rows)
+}
+
+func scanEvents(rows *sql.Rows) ([]domain.Event, error) {
 	defer rows.Close()
 	out := make([]domain.Event, 0)
 	for rows.Next() {

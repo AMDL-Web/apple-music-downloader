@@ -47,6 +47,26 @@ type decodedJobEvent struct {
 	job  *domain.Job
 }
 
+type sseBatchKind uint8
+
+const (
+	sseBatchFeed sseBatchKind = iota
+	sseBatchJob
+)
+
+// sseBatchItem is one queued entry in the store-wide SSE coalescing batcher.
+// Feed messages and per-job events share a single 33ms timer so N concurrent
+// active downloads coalesce into at most one UI-thread commit per window while
+// preserving each stream's cancellation context and database epoch fence.
+type sseBatchItem struct {
+	kind  sseBatchKind
+	ctx   context.Context
+	epoch uint64
+	jobID string
+	feed  decodedFeedMsg
+	event decodedJobEvent
+}
+
 // sseBatcher coalesces decoded SSE items off the UI thread with trailing-edge
 // delivery (~30 Hz cap during bursts). Deferring delivery by one coalesce
 // window lets rapid back-to-back stage transitions (such as a brief wait
@@ -222,6 +242,7 @@ type Store struct {
 	completeSnapCursor  int64
 	feedCursor          int64
 	followers           map[string]context.CancelFunc
+	sseBatch            *sseBatcher[sseBatchItem]
 	// histories names the jobs whose follower read their events from the
 	// first one, for the activity log.
 	histories map[string]bool
@@ -353,6 +374,10 @@ func New(post func(func()), notifier Notifier) *Store {
 }
 
 func (s *Store) reset() {
+	if s.sseBatch != nil {
+		s.sseBatch.stop()
+		s.sseBatch = nil
+	}
 	s.Conn, s.ConnChanged, s.LastLive, s.Loaded, s.snapshotIn, s.feedCursor = client.ConnState{Phase: client.Connecting}, s.now(), time.Time{}, false, false, 0
 	s.Jobs, s.byID, s.Counts, s.move = nil, map[string]*Job{}, domain.JobStatusCounts{}, nil
 	s.Selection, s.DetailID = map[string]bool{}, ""
@@ -512,6 +537,8 @@ func (s *Store) Connect(c *client.Client) {
 	s.submittedBeforeSnap = make(map[string]struct{})
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	ctx := s.ctx
+	batcher := s.newSharedSSEBatcher(ctx)
+	s.sseBatch = batcher
 	s.LoadThemes()
 	if pendingText != "" {
 		s.SetOmniText(pendingText)
@@ -520,15 +547,6 @@ func (s *Store) Connect(c *client.Client) {
 		s.submitDirect(req.urls, req.then)
 	}
 	go func() {
-		batcher := newSSEBatcher[decodedFeedMsg](sseCoalesceInterval, func(batch []decodedFeedMsg) {
-			s.postIf(ctx, func() {
-				s.beginNotifyBatch()
-				defer s.endNotifyBatch()
-				for _, dm := range batch {
-					s.applyDecodedMessage(dm)
-				}
-			})
-		})
 		defer batcher.stop()
 		var pendingCursorReset bool
 		c.FollowFeed(ctx, client.FeedHandlers{
@@ -550,7 +568,11 @@ func (s *Store) Connect(c *client.Client) {
 				if m.Type == "resource_updated" {
 					dm.rec, dm.hasRec = decodeFeedResource(m)
 				}
-				batcher.push(dm)
+				batcher.push(sseBatchItem{
+					kind: sseBatchFeed,
+					ctx:  ctx,
+					feed: dm,
+				})
 			},
 			State: func(st client.ConnState) {
 				batcher.flush()
@@ -558,6 +580,88 @@ func (s *Store) Connect(c *client.Client) {
 			},
 		})
 	}()
+}
+
+func (s *Store) newSharedSSEBatcher(connCtx context.Context) *sseBatcher[sseBatchItem] {
+	return newSSEBatcher[sseBatchItem](sseCoalesceInterval, func(batch []sseBatchItem) {
+		s.postIf(connCtx, func() {
+			s.applySSEBatch(batch)
+		})
+	})
+}
+
+func (s *Store) applySSEBatch(batch []sseBatchItem) {
+	if len(batch) == 0 {
+		return
+	}
+	s.beginNotifyBatch()
+	defer s.endNotifyBatch()
+
+	// Feed messages act as strict ordering barriers so per-job events never
+	// cross feed upserts, deletes, or resource updates. Within each contiguous
+	// segment of job events, group events by (jobID, ctx, epoch) in first-seen
+	// order so applyDecodedEvents runs finishRecomputeBatch once per job per
+	// 33ms coalesce window while honoring cancellation and dbEpoch fences.
+	type jobBatchKey struct {
+		jobID string
+		ctx   context.Context
+		epoch uint64
+	}
+	type jobGroup struct {
+		key    jobBatchKey
+		events []decodedJobEvent
+	}
+	var groups []jobGroup
+	var groupIdx map[jobBatchKey]int
+
+	flushJobGroups := func() {
+		for i := range groups {
+			g := &groups[i]
+			if g.key.ctx.Err() != nil || s.dbEpoch != g.key.epoch {
+				continue
+			}
+			s.applyDecodedEvents(g.key.jobID, g.events)
+		}
+		clear(groups)
+		groups = groups[:0]
+		if groupIdx != nil {
+			clear(groupIdx)
+		}
+	}
+
+	for i := range batch {
+		it := &batch[i]
+		if it.ctx.Err() != nil {
+			continue
+		}
+		if it.kind == sseBatchFeed {
+			if len(groups) > 0 {
+				flushJobGroups()
+			}
+			s.applyDecodedMessage(it.feed)
+			continue
+		}
+		if s.dbEpoch != it.epoch {
+			continue
+		}
+		key := jobBatchKey{jobID: it.jobID, ctx: it.ctx, epoch: it.epoch}
+		if len(groups) > 0 && groups[len(groups)-1].key == key {
+			groups[len(groups)-1].events = append(groups[len(groups)-1].events, it.event)
+			continue
+		}
+		if groupIdx == nil {
+			groupIdx = make(map[jobBatchKey]int, 8)
+		}
+		if idx, ok := groupIdx[key]; ok {
+			groups[idx].events = append(groups[idx].events, it.event)
+			continue
+		}
+		groupIdx[key] = len(groups)
+		groups = append(groups, jobGroup{key: key, events: []decodedJobEvent{it.event}})
+	}
+	if len(groups) > 0 {
+		flushJobGroups()
+	}
 }
 
 // Close stops all background work.
@@ -703,13 +807,13 @@ func (s *Store) follow(j *Job, history bool) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.followers[j.ID], s.histories[j.ID] = cancel, history
+	batcher := s.sseBatch
+	if batcher == nil {
+		batcher = s.newSharedSSEBatcher(s.ctx)
+		s.sseBatch = batcher
+	}
 	id, c, epoch, startedSnapSeq := j.ID, s.client, s.dbEpoch, s.snapshotSeq
 	go func() {
-		batcher := newSSEBatcher[decodedJobEvent](sseCoalesceInterval, func(batch []decodedJobEvent) {
-			s.postEpoch(ctx, epoch, func() {
-				s.applyDecodedEvents(id, batch)
-			})
-		})
 		err := c.FollowJob(ctx, id, client.JobHandlers{
 			FromStart: history,
 			Detail: func(d client.DownloadDetail) {
@@ -717,11 +821,16 @@ func (s *Store) follow(j *Job, history bool) {
 				s.postEpoch(ctx, epoch, func() { s.applyDetailFrom(id, d, startedSnapSeq) })
 			},
 			Event: func(e domain.Event) {
-				batcher.push(decodeJobEvent(id, e))
+				batcher.push(sseBatchItem{
+					kind:  sseBatchJob,
+					ctx:   ctx,
+					epoch: epoch,
+					jobID: id,
+					event: decodeJobEvent(id, e),
+				})
 			},
 		})
 		batcher.flush()
-		batcher.stop()
 		s.postEpoch(ctx, epoch, func() {
 			delete(s.followers, id)
 			delete(s.histories, id)

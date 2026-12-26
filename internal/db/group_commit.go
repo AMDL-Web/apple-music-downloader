@@ -368,14 +368,26 @@ func (s *Store) executeItemProgressBatch(batch []*itemProgressReq) (domain.Event
 func (s *Store) commitItemProgressBatch(ctx context.Context, batch []*itemProgressReq) ([]domain.Event, error) {
 	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.Event, error) {
 		s.itemProgress.txCount.Add(1)
-		updStmt, err := tx.PrepareContext(ctx, updateItemSQL)
-		if err != nil {
-			return nil, err
+		var (
+			updStmt, insStmt *sql.Stmt
+			err              error
+		)
+		if s.stmtUpdateItem != nil {
+			updStmt = tx.StmtContext(ctx, s.stmtUpdateItem)
+		} else {
+			updStmt, err = tx.PrepareContext(ctx, updateItemSQL)
+			if err != nil {
+				return nil, err
+			}
 		}
 		defer updStmt.Close()
-		insStmt, err := tx.PrepareContext(ctx, insertEventSQL)
-		if err != nil {
-			return nil, err
+		if s.stmtInsertEvent != nil {
+			insStmt = tx.StmtContext(ctx, s.stmtInsertEvent)
+		} else {
+			insStmt, err = tx.PrepareContext(ctx, insertEventSQL)
+			if err != nil {
+				return nil, err
+			}
 		}
 		defer insStmt.Close()
 
@@ -408,11 +420,32 @@ func (s *Store) commitItemProgressBatch(ctx context.Context, batch []*itemProgre
 func (s *Store) updateItemAndAddEventSingle(ctx context.Context, item domain.JobItem, event domain.Event) (domain.Event, error) {
 	return withTx(ctx, s.db, func(tx *sql.Tx) (domain.Event, error) {
 		s.itemProgress.txCount.Add(1)
-		if _, err := tx.ExecContext(ctx, updateItemSQL, itemUpdateArgs(item)...); err != nil {
-			return domain.Event{}, err
+		if s.stmtUpdateItem != nil {
+			updStmt := tx.StmtContext(ctx, s.stmtUpdateItem)
+			defer updStmt.Close()
+			if _, err := updStmt.ExecContext(ctx, itemUpdateArgs(item)...); err != nil {
+				return domain.Event{}, err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, updateItemSQL, itemUpdateArgs(item)...); err != nil {
+				return domain.Event{}, err
+			}
 		}
 		if err := syncEmbeddedVideoTrackArtwork(ctx, tx, item); err != nil {
 			return domain.Event{}, err
+		}
+		if s.stmtInsertEvent != nil {
+			if event.CreatedAt.IsZero() {
+				event.CreatedAt = now()
+			}
+			insStmt := tx.StmtContext(ctx, s.stmtInsertEvent)
+			defer insStmt.Close()
+			res, err := insStmt.ExecContext(ctx, event.JobID, event.ItemID, string(event.Type), event.Phase, event.Message, string(event.Payload), formatTime(event.CreatedAt))
+			if err != nil {
+				return event, err
+			}
+			event.ID, _ = res.LastInsertId()
+			return event, nil
 		}
 		return addEvent(ctx, tx, event)
 	})

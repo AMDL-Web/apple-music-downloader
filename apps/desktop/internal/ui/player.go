@@ -121,7 +121,7 @@ func NewPlayback() *Playback {
 	return &Playback{
 		Available:  ui.NewSignal(false),
 		Inspecting: ui.NewSignal(false), Details: ui.NewSignal[*playerstate.Details](nil),
-		State:  ui.NewSignalFunc(listening.Status{}, nil),
+		State:  ui.NewSignalFunc(listening.Status{}, equalPlaybackState),
 		status: ui.NewSignalFunc(listening.Status{}, equalPlaybackStatus), current: ui.NewSignalFunc(listening.Track{}, listening.Track.Equal),
 		playing: ui.NewSignal(false), expanded: ui.NewSignal(false), present: ui.NewSignal(false), pane: ui.NewSignal(lyricsPane), paneChosen: ui.NewSignal(false), lastDeckPane: lyricsPane,
 		Lines: ui.NewSignalFunc([]listening.Line(nil), nil), order: ui.NewSignalFunc([]listening.Track(nil), func(a, b []listening.Track) bool {
@@ -166,6 +166,14 @@ func equalPlaybackStatus(a, b listening.Status) bool {
 		a.Signal == b.Signal && a.DeviceUnavailable == b.DeviceUnavailable && a.PrefetchID == b.PrefetchID &&
 		a.Spatial == b.Spatial && a.Spectrum == b.Spectrum && a.SeekTarget == b.SeekTarget && a.Activity == b.Activity &&
 		a.Details == b.Details && slices.Equal(a.Order, b.Order)
+}
+
+func equalPlaybackState(a, b listening.Status) bool {
+	return equalPlaybackStatus(a, b) &&
+		a.Position == b.Position &&
+		a.Buffered == b.Buffered &&
+		a.Starved == b.Starved &&
+		a.FailureDetail == b.FailureDetail
 }
 
 func (p *Playback) setState(st listening.Status) {

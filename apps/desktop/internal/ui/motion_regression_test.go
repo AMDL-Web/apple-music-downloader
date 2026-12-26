@@ -873,8 +873,8 @@ func TestLayer4SSEChaos30HzConcurrent(t *testing.T) {
 		if a.Screen != ScreenAlbum || a.Store.DetailID != now.ID || a.fly.moving || a.fly.q != 1 {
 			t.Fatalf("flight did not land: screen=%v job=%q moving=%v q=%.3f", a.Screen, a.Store.DetailID, a.fly.moving, a.fly.q)
 		}
-		if tt.Animating() || !tt.FrameRequested() {
-			t.Errorf("active tracks after flight: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
+		if d, paced := tt.NextTimer(); tt.Animating() || (!tt.FrameRequested() && (!paced || d > 50*time.Millisecond)) {
+			t.Errorf("active tracks after flight: animating=%v frameReq=%v paced=%v delay=%v", tt.Animating(), tt.FrameRequested(), paced, d)
 		}
 		for _, it := range now.Items {
 			if itemRunning(&it) {
@@ -884,8 +884,10 @@ func TestLayer4SSEChaos30HzConcurrent(t *testing.T) {
 			}
 		}
 		settle()
-		if tt.Animating() || tt.FrameRequested() {
-			t.Errorf("post-SSE flight did not settle silent: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
+		beforeSilent := tt.Stats().Painted
+		tt.Advance(100 * time.Millisecond)
+		if tt.Animating() || tt.FrameRequested() || tt.Stats().Painted != beforeSilent {
+			t.Errorf("post-SSE flight did not settle silent: animating=%v frameReq=%v repainted=%d", tt.Animating(), tt.FrameRequested(), tt.Stats().Painted-beforeSilent)
 		}
 		assertZeroDiagnostics(t, tt, "l4-sse-flight")
 	})

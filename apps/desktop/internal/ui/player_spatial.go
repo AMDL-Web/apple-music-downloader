@@ -641,21 +641,17 @@ func (a *App) spatialStage(header func() float32, bar ui.Reader[ui.TitleBar], bo
 				}
 			}
 			if !fading && needAnim && p.pane.Peek() == spatialPane && p.expanded.Peek() && !hidden.Peek() && !a.NoMotion {
-				if runtime.GOOS == "js" {
-					// EC-3 JOC access units update at 31.25 Hz (1536/48000 s).
-					// Match passive Wasm rendering to 30 fps (in lockstep with
-					// the 30 fps ambient backdrop) so the single JS/Wasm thread
-					// retains generous headroom for audio & UI clicks, and boost
-					// to 60 fps during active pointer/camera interaction.
-					fps := float32(30)
-					if stage.dragging || stage.tour.Peek() ||
-						stage.walkKeys[0] || stage.walkKeys[1] || stage.walkKeys[2] || stage.walkKeys[3] {
-						fps = 60
-					}
-					paint.AnimationFrameRate(fps)
-				} else {
-					paint.AnimationFrame()
+				// EC-3 JOC access units update at 31.25 Hz (1536/48000 s).
+				// Pace passive rendering at 30 fps on both desktop and Wasm
+				// (in lockstep with the 30 fps ambient backdrop), and boost
+				// to 60 fps during active pointer, camera, tour, walk, or
+				// live head-tracking motion.
+				fps := float32(30)
+				if stage.dragging || stage.tour.Peek() || tracking ||
+					stage.walkKeys[0] || stage.walkKeys[1] || stage.walkKeys[2] || stage.walkKeys[3] {
+					fps = 60
 				}
+				paint.AnimationFrameRate(fps)
 			}
 		})
 		if stageOpacity != nil {

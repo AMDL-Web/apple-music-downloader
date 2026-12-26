@@ -99,6 +99,26 @@ func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request) {
 	s.runJobEventStream(ctx, stream, id, lastID, backlog, wake, ticks)
 }
 
+// isStreamTerminalEvent reports whether t may mark the end of a job's event
+// stream (a terminal job lifecycle transition or a post-download hook ending).
+// Non-terminal progress events delivered on a hub wake cannot themselves end a
+// live stream, so runJobEventStream skips redundant eventsExhausted checks on
+// those wakes while still checking unconditionally on initial drain, redrain
+// ticks, zero-event wakes (FinalizeJob/hook OnIdle), and terminal events.
+func isStreamTerminalEvent(t domain.EventType) bool {
+	switch t {
+	case domain.EventJobFinished,
+		domain.EventJobFailed,
+		domain.EventJobCancelled,
+		domain.EventJobDeleted,
+		domain.EventHookSucceeded,
+		domain.EventHookFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // runJobEventStream sends backlog, then every persisted event of jobID after
 // it, read from the store on each hub wake and re-drain tick, so delivery
 // never depends on the hub: a wake dropped by a full buffer is picked up by
@@ -126,7 +146,7 @@ func (s *Server) runJobEventStream(ctx context.Context, sink sseSink, jobID stri
 	// drain sends every stored event after lastID. complete is false when a
 	// store read failed: the stream stays open and the next wake or tick
 	// retries from the same cursor. err is a failed send, which ends it.
-	drain := func() (complete bool, err error) {
+	drain := func() (delivered int, sawTerminal, complete bool, err error) {
 		for {
 			read := s.store.ListEventsAfterLimit
 			if s.readEvents != nil {
@@ -134,13 +154,19 @@ func (s *Server) runJobEventStream(ctx context.Context, sink sseSink, jobID stri
 			}
 			events, err := read(ctx, jobID, lastID, streamEventPageSize)
 			if err != nil {
-				return false, nil
+				return delivered, sawTerminal, false, nil
+			}
+			for _, ev := range events {
+				if isStreamTerminalEvent(ev.Type) {
+					sawTerminal = true
+				}
 			}
 			if err := send(events); err != nil {
-				return false, err
+				return delivered, sawTerminal, false, err
 			}
+			delivered += len(events)
 			if len(events) < streamEventPageSize {
-				return true, nil
+				return delivered, sawTerminal, true, nil
 			}
 		}
 	}
@@ -150,19 +176,25 @@ func (s *Server) runJobEventStream(ctx context.Context, sink sseSink, jobID stri
 	// eventsExhausted sees the hook as no longer pending; that event is
 	// committed before Pending drops (hooks.Dispatcher.donePending), so the
 	// second drain delivers it. A failed read keeps the stream open.
-	done := func() bool {
-		complete, err := drain()
+	done := func(alwaysCheckExhausted bool) bool {
+		delivered, sawTerminal, complete, err := drain()
 		if err != nil {
 			return true
 		}
-		if !complete || !s.eventsExhausted(ctx, jobID) {
+		if !complete {
 			return false
 		}
-		complete, err = drain()
+		if !alwaysCheckExhausted && delivered > 0 && !sawTerminal {
+			return false
+		}
+		if !s.eventsExhausted(ctx, jobID) {
+			return false
+		}
+		_, _, complete, err = drain()
 		return complete || err != nil
 	}
 
-	if send(backlog) != nil || done() {
+	if send(backlog) != nil || done(true) {
 		return
 	}
 	for {
@@ -170,11 +202,11 @@ func (s *Server) runJobEventStream(ctx context.Context, sink sseSink, jobID stri
 		case <-ctx.Done():
 			return
 		case _, ok := <-wake:
-			if !ok || done() {
+			if !ok || done(false) {
 				return
 			}
 		case <-ticks.redrain:
-			if done() {
+			if done(true) {
 				return
 			}
 		case <-ticks.keepalive:

@@ -367,11 +367,19 @@ func (s *Store) GetJobsByIDs(ctx context.Context, ids []string) (map[string]doma
 	return out, nil
 }
 
+const getJobStatusSQL = `SELECT status FROM runs WHERE id=?`
+
 // GetJobStatus returns only the persisted status of job id (or sql.ErrNoRows),
 // avoiding item-count scans and JSON override decoding on SSE wake hot paths.
 func (s *Store) GetJobStatus(ctx context.Context, id string) (domain.JobStatus, error) {
 	var status string
-	if err := s.readDB.QueryRowContext(ctx, `SELECT status FROM runs WHERE id=?`, id).Scan(&status); err != nil {
+	var row *sql.Row
+	if s.stmtGetJobStatus != nil {
+		row = s.stmtGetJobStatus.QueryRowContext(ctx, id)
+	} else {
+		row = s.readDB.QueryRowContext(ctx, getJobStatusSQL, id)
+	}
+	if err := row.Scan(&status); err != nil {
 		return "", err
 	}
 	return domain.JobStatus(status), nil

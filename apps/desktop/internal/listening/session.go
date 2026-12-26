@@ -485,8 +485,17 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		}
 		return nil
 	}
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
+	const statusTickInterval = 250 * time.Millisecond
+	var tick *time.Ticker
+	var tickC <-chan time.Time
+	stopTick := func() {
+		if tick != nil {
+			tick.Stop()
+			tick = nil
+			tickC = nil
+		}
+	}
+	defer stopTick()
 	var failure error
 	var switchFailure string
 	lastSongID := ""
@@ -546,6 +555,14 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		output.write(st)
 		failure = nil
 		switchFailure = ""
+		if s.Playing || s.Loading || s.Starved {
+			if tick == nil {
+				tick = time.NewTicker(statusTickInterval)
+				tickC = tick.C
+			}
+		} else {
+			stopTick()
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -591,7 +608,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			if !ok {
 				return p.State().Err
 			}
-		case <-tick.C:
+		case <-tickC:
 		}
 	}
 }
