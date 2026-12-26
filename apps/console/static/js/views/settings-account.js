@@ -29,8 +29,8 @@ import {
 } from '../lib/settings-account.js';
 import { useApp, Button, Notice, Badge, Chip, SkeletonRows } from '../ui/components.js';
 import { ConfirmDialog, Dialog } from '../ui/dialogs.js';
-import { useStatus, refreshStatus, invalidateStatus } from '../ui/system-status.js';
-import { accountLabel, accountList } from '../lib/accounts.js';
+import { useStatus, refreshStatus, invalidateStatus, primeStatus } from '../ui/system-status.js';
+import { accountLabel, accountList, applyAccountPatch } from '../lib/accounts.js';
 
 /** The badge of an account whose Apple session stopped working: log it in again below. */
 const NEEDS_LOGIN = { role: 'warning', icon: 'triangle-alert', label: 'Session expired', title: 'Its Apple session stopped working. Log in again with this Apple ID or unbind an unused device.' };
@@ -66,10 +66,17 @@ export function AccountPanel() {
   const [logout, setLogout] = useState(null);
   // Active account whose authorized device slots modal is open, or null.
   const [devicesAccount, setDevicesAccount] = useState(null);
-  // Per-account switch mutations in flight (account id -> boolean target).
-  const [enabledBusy, setEnabledBusy] = useState({});
-  const [syncBusy, setSyncBusy] = useState({});
-  const [defaultBusy, setDefaultBusy] = useState('');
+  // Unified per-account write lock (account id -> {kind, enabled?, library_sync?})
+  // so Set default, Disable/Enable, and Auto-download cannot race each other.
+  const [rowOps, setRowOps] = useState({});
+  const rowOpsRef = useRef({});
+  const setOp = (id, op) => {
+    const next = { ...rowOpsRef.current };
+    if (op) next[id] = op;
+    else delete next[id];
+    rowOpsRef.current = next;
+    if (live.current) setRowOps(next);
+  };
   // Apple ID prefilled into LoginForm when re-authenticating from the devices modal.
   const [prefillUser, setPrefillUser] = useState('');
   const [prefillSeq, setPrefillSeq] = useState(0);
@@ -115,62 +122,67 @@ export function AccountPanel() {
 
   const showUnlisted = showUnlistedAccount(w);
 
+  const hasDefaultOp = () => Object.values(rowOpsRef.current).some((op) => op.kind === 'default');
+  const applyUpdatedAccount = (updated) => {
+    if (accountsRes && !accountsRes.error && accountsRes.data && updated && updated.id) {
+      primeStatus('accounts', applyAccountPatch(accountsRes.data, updated));
+    }
+  };
+
   const toggleEnabled = async (a, next) => {
-    if (enabledBusy[a.id] !== undefined) return;
-    setEnabledBusy((prev) => ({ ...prev, [a.id]: next }));
+    if (rowOpsRef.current[a.id] || hasDefaultOp()) return;
+    setOp(a.id, { kind: 'enabled', enabled: next });
     try {
-      await updateAccount(a.id, { enabled: next });
-      refreshStatus('accounts');
-      refreshStatus('wrapper');
-      invalidateStatus(['librarySync']);
+      const updated = await updateAccount(a.id, { enabled: next });
+      applyUpdatedAccount(updated);
+      await Promise.all([refreshStatus('accounts'), refreshStatus('wrapper'), refreshStatus('librarySync')]).catch(() => {});
     } catch (error) {
       if (live.current) app.toast({ message: `Couldn't update account: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
+      await refreshStatus('accounts').catch(() => {});
     } finally {
-      if (live.current) {
-        setEnabledBusy((prev) => {
-          const copy = { ...prev };
-          delete copy[a.id];
-          return copy;
-        });
-      }
+      setOp(a.id, null);
     }
   };
 
   const toggleLibrarySync = async (a, next) => {
-    if (syncBusy[a.id] !== undefined) return;
-    setSyncBusy((prev) => ({ ...prev, [a.id]: next }));
+    if (rowOpsRef.current[a.id] || hasDefaultOp() || a.enabled === false) return;
+    setOp(a.id, { kind: 'sync', library_sync: next });
     try {
-      await updateAccount(a.id, { library_sync: next });
-      refreshStatus('accounts');
-      invalidateStatus(['librarySync']);
+      const updated = await updateAccount(a.id, { library_sync: next });
+      applyUpdatedAccount(updated);
+      await Promise.all([refreshStatus('accounts'), refreshStatus('librarySync')]).catch(() => {});
     } catch (error) {
       if (live.current) app.toast({ message: `Couldn't update automatic downloads: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
+      await refreshStatus('accounts').catch(() => {});
     } finally {
-      if (live.current) {
-        setSyncBusy((prev) => {
-          const copy = { ...prev };
-          delete copy[a.id];
-          return copy;
-        });
-      }
+      setOp(a.id, null);
     }
   };
 
   const setDefaultAccount = async (a) => {
-    if (defaultBusy) return;
-    setDefaultBusy(a.id);
+    if (Object.keys(rowOpsRef.current).length > 0 || a.enabled === false) return;
+    setOp(a.id, { kind: 'default' });
     try {
-      await updateAccount(a.id, { position: 0 });
-      refreshStatus('accounts');
-      refreshStatus('wrapper');
-      invalidateStatus(['librarySync']);
-      if (live.current) app.toast({ message: `Set ${accountLabel(a) || a.id} as default account`, role: 'success' });
+      const updated = await updateAccount(a.id, { position: 0 });
+      applyUpdatedAccount(updated);
+      await Promise.all([refreshStatus('accounts'), refreshStatus('wrapper'), refreshStatus('librarySync')]).catch(() => {});
+      if (live.current) {
+        if (updated && updated.default === true) {
+          app.toast({ message: `Set ${accountLabel(updated) || accountLabel(a) || a.id} as default account`, role: 'success' });
+        } else {
+          app.toast({ message: `${accountLabel(a) || a.id} could not be set as default account`, role: 'warning' });
+        }
+      }
     } catch (error) {
       if (live.current) app.toast({ message: `Couldn't update default account: ${(error && error.message) || 'the request failed'}`, role: 'danger' });
+      await refreshStatus('accounts').catch(() => {});
     } finally {
-      if (live.current) setDefaultBusy('');
+      setOp(a.id, null);
     }
   };
+
+  const anyOpBusy = Object.keys(rowOps).length > 0;
+  const anyDefaultBusy = Object.values(rowOps).some((op) => op.kind === 'default');
 
   return html`<div class="account">
     ${res && res.error
@@ -184,8 +196,10 @@ export function AccountPanel() {
           ${accounts.length
             ? html`<ul class="account-rows">
                 ${accounts.map((a) => {
-                  const enabled = enabledBusy[a.id] !== undefined ? enabledBusy[a.id] : a.enabled !== false;
-                  const syncOn = syncBusy[a.id] !== undefined ? syncBusy[a.id] : a.library_sync === true;
+                  const op = rowOps[a.id];
+                  const rowBusy = Boolean(op);
+                  const enabled = op && op.enabled !== undefined ? op.enabled : a.enabled !== false;
+                  const syncOn = op && op.library_sync !== undefined ? op.library_sync : a.library_sync === true;
                   const canManage = canManageAccountDevices(w, a);
                   const subBadge = canManage && enabled && !a.needs_login ? subscriptionBadgeView(subs[a.id]) : null;
                   return html`<li key=${a.id} class=${enabled ? 'account-row' : 'account-row is-disabled'} data-account=${a.id}>
@@ -201,7 +215,7 @@ export function AccountPanel() {
                             variant="ghost"
                             size="sm"
                             className="account-set-default"
-                            disabled=${Boolean(defaultBusy) || enabledBusy[a.id] !== undefined || !enabled}
+                            disabled=${anyOpBusy || !enabled}
                             title="Use as the default account for catalog lookups and library"
                             onClick=${() => setDefaultAccount(a)}
                           >Set default</${Button}>`
@@ -212,7 +226,7 @@ export function AccountPanel() {
                         icon=${syncOn ? 'circle-check' : 'circle-minus'}
                         className="account-sync-toggle"
                         aria-pressed=${String(syncOn)}
-                        disabled=${syncBusy[a.id] !== undefined || enabledBusy[a.id] !== undefined || !enabled}
+                        disabled=${rowBusy || anyDefaultBusy || !enabled}
                         title="Automatically download new albums added to this account’s Apple Music library"
                         onClick=${() => toggleLibrarySync(a, !syncOn)}
                       >Auto-download</${Button}>
@@ -220,7 +234,7 @@ export function AccountPanel() {
                         variant="ghost"
                         size="sm"
                         room=${['Disable', 'Enable']}
-                        disabled=${enabledBusy[a.id] !== undefined}
+                        disabled=${rowBusy || anyDefaultBusy}
                         title="Pause or resume this account across downloads, load balancing, and library sync"
                         onClick=${() => toggleEnabled(a, !enabled)}
                       >${enabled ? 'Disable' : 'Enable'}</${Button}>

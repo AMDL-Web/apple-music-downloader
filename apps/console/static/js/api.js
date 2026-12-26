@@ -98,15 +98,34 @@ async function request(method, path, query, opts = {}) {
     }
     throw err;
   }
-  let body = null;
+  let text = '';
   try {
-    const text = await res.text();
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    body = null;
+    text = await res.text();
+  } catch (e) {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', cancel);
+    if (!res.ok) throw toApiError(res.status, null, `${method} ${path} failed with HTTP ${res.status}.`);
+    if (signal && signal.aborted) throw new ApiError(0, 'aborted', 'The request was cancelled.');
+    const timedOut = e && e.name === 'AbortError';
+    const err = new ApiError(0, timedOut ? 'timeout' : 'network_error', timedOut ? 'The server did not answer in time.' : 'Cannot reach the server.');
+    if (!opts.skipNetworkNotify) {
+      for (const fn of networkErrorListeners) fn(err);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', cancel);
+  }
+  let body = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      if (res.ok) {
+        throw new ApiError(res.status, 'invalid_response', `${method} ${path} returned an invalid JSON response.`);
+      }
+      body = null;
+    }
   }
   if (!res.ok) throw toApiError(res.status, body, `${method} ${path} failed with HTTP ${res.status}.`);
   return body;
@@ -230,7 +249,7 @@ export const listAccountDevices = (id, { signal } = {}) =>
 export const removeAccountDevice = (id, guid) =>
   request('DELETE', `/api/v1/accounts/${encodeURIComponent(id)}/devices/${encodeURIComponent(guid)}`);
 export const getWrapperStatus = () => request('GET', '/api/v1/wrapper/status');
-export const listDownloads = (query) => request('GET', '/api/v1/downloads', query);
+export const listDownloads = (query, opts) => request('GET', '/api/v1/downloads', query, opts);
 export const getDownload = (id) => request('GET', `/api/v1/downloads/${encodeURIComponent(id)}`);
 export const cancelDownload = (id) => request('POST', `/api/v1/downloads/${encodeURIComponent(id)}/cancel`);
 export const retryDownload = (id) => request('POST', `/api/v1/downloads/${encodeURIComponent(id)}/retry`);

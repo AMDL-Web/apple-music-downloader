@@ -189,11 +189,32 @@ test('pending song rows promote via SSE, settle on complete resource, and use ne
   };
   assert.equal(applyFeedToResults(rows, [{ type: 'download_upserted', job: staleJob }]), rows);
 
-  // Live album job resolving the pending song promotes the row and tracks subsequent SSE updates.
+  // Same-album job WITHOUT song-level proof must NOT falsely match song 6814997425.
+  const otherSongSameAlbumJob = {
+    id: 'job_other_song',
+    type: 'album',
+    status: 'running',
+    created_at: '2026-12-26T10:00:01Z',
+    updated_at: '2026-12-26T10:00:02Z',
+    resource: { kind: 'album', id: '6814997249' },
+    items: [{ song_id: '6814997499' }],
+  };
+  assert.equal(applyFeedToResults(rows, [{ type: 'download_upserted', job: otherSongSameAlbumJob }]), rows);
+
+  // Partial album resource_updated (wanted_all: false) must NOT settle a single song as already_downloaded.
+  assert.equal(
+    applyFeedToResults(rows, [
+      { type: 'resource_updated', resource: { kind: 'album', id: '6814997249', state: 'complete', wanted_all: false } },
+    ]),
+    rows,
+  );
+
+  // Live album job with direct song evidence promotes the row and tracks subsequent SSE updates.
   const liveJob = {
     id: 'job_live',
     type: 'album',
     status: 'running',
+    input: SONG_URL,
     created_at: '2026-12-26T10:00:01Z',
     updated_at: '2026-12-26T10:00:02Z',
     resource: { kind: 'album', id: '6814997249' },
@@ -205,9 +226,9 @@ test('pending song rows promote via SSE, settle on complete resource, and use ne
   const finished = applyFeedToResults(promoted, [{ type: 'download_upserted', job: { ...liveJob, status: 'completed', updated_at: '2026-12-26T10:00:10Z' } }]);
   assert.equal(finished[0].job.status, 'completed');
 
-  // Completed resource without active job resolves pending row as already_downloaded.
+  // Whole-album complete resource (wanted_all: true) without active job resolves pending row as already_downloaded.
   const settled = applyFeedToResults(rows, [
-    { type: 'resource_updated', resource: { kind: 'album', id: '6814997249', state: 'complete' } },
+    { type: 'resource_updated', resource: { kind: 'album', id: '6814997249', state: 'complete', wanted_all: true } },
   ]);
   assert.equal(settled[0].view.status, 'already_downloaded');
   assert.equal('pending' in settled[0], false);
@@ -254,6 +275,118 @@ test('reconcilePendingRows clears or promotes resolved pending rows across live 
   const liveSettled = reconcilePendingRows(bareRows, { pendingAdds: [], downloads: [], pruneUnmatched: false });
   assert.equal(liveSettled[0].view.status, 'accepted');
   assert.equal(liveSettled[0].view.label, 'Added');
+});
+
+test('R1/R2/R3: reconcilePendingRows scopes targets, keeps rows when secondary reads fail, and reads OpenAPI RecordDetail accurately', () => {
+  const SONG_A = 'https://music.apple.com/us/album/rec/6814997249?i=6814997425';
+  const SONG_B = 'https://music.apple.com/us/album/rec/6814997249?i=6814997499';
+  const submittedMs = Date.parse('2026-12-26T10:00:00Z');
+  const [rowA1] = resultRows([{ url: SONG_A, result: { url: SONG_A, status: 'pending' } }], () => null, '', submittedMs);
+  const [rowB] = resultRows([{ url: SONG_B, result: { url: SONG_B, status: 'pending' } }], () => null, '', submittedMs + 500);
+  const [rowA2] = resultRows([{ url: SONG_A, result: { url: SONG_A, status: 'pending' } }], () => null, '', submittedMs + 1000);
+
+  // R1: Snapshot targeted only rowA1 -> stale empty server snapshot must NOT delete or settle rowB or resubmitted rowA2.
+  const targets = new Set([rowA1, rowA1.pending.token]);
+  const afterStaleMount = reconcilePendingRows([rowA1, rowB, rowA2], {
+    pendingAdds: [],
+    downloads: [],
+    pruneUnmatched: true,
+    targets,
+  });
+  assert.deepEqual(afterStaleMount, [rowB, rowA2]);
+  assert.equal(afterStaleMount[0].view.status, 'pending');
+  assert.equal(afterStaleMount[1].view.status, 'pending');
+
+  // R2: Incomplete secondary fetch (allowSettleUnmatched: false) keeps unmatched pending row instead of pruning/settling.
+  const keptOnIncomplete = reconcilePendingRows([rowA1], {
+    pendingAdds: [],
+    downloads: [],
+    pruneUnmatched: true,
+    allowSettleUnmatched: false,
+  });
+  assert.equal(keptOnIncomplete, keptOnIncomplete);
+  assert.equal(keptOnIncomplete.length, 1);
+  assert.equal(keptOnIncomplete[0].view.status, 'pending');
+
+  // R3: Same-album job for SONG_B must NOT bind SONG_A; uninspected candidate keeps SONG_A pending.
+  const jobOtherSong = {
+    id: 'job_b',
+    type: 'album',
+    status: 'running',
+    created_at: '2026-12-26T10:00:01Z',
+    updated_at: '2026-12-26T10:00:02Z',
+    resource: { kind: 'album', id: '6814997249' },
+  };
+  const uninspected = reconcilePendingRows([rowA1], {
+    pendingAdds: [],
+    downloads: [jobOtherSong],
+    pruneUnmatched: false,
+  });
+  assert.equal(uninspected[0].view.status, 'pending', 'uninspected same-album job must keep song pending');
+
+  // Even when job_b items only list SONG_B and RecordDetail has SONG_B done & SONG_A wanted/pending, SONG_A stays pending.
+  const partialRecordPendingA = {
+    kind: 'album',
+    id: '6814997249',
+    state: 'partial',
+    wanted_all: false,
+    tracks: [
+      { song_id: '6814997499', wanted: true, availability: 'available', files: [{ slot: 'main', audio_state: 'done' }] },
+      { song_id: '6814997425', wanted: true, availability: 'available', files: [{ slot: 'main', audio_state: 'pending' }] },
+    ],
+  };
+  const stillPendingA = reconcilePendingRows([rowA1], {
+    pendingAdds: [],
+    downloads: [jobOtherSong],
+    itemsByJobId: new Map([['job_b', [{ song_id: '6814997499' }]]]),
+    recordsByAlbumId: new Map([['6814997249', partialRecordPendingA]]),
+    pruneUnmatched: false,
+  });
+  assert.equal(stillPendingA[0].view.status, 'pending');
+  assert.equal(stillPendingA[0].job, null);
+
+  // Standard OpenAPI RecordDetail with SONG_A main audio_state === 'done' settles SONG_A as already_downloaded.
+  const recordDoneA = {
+    kind: 'album',
+    id: '6814997249',
+    state: 'partial',
+    wanted_all: false,
+    tracks: [
+      { song_id: '6814997425', wanted: true, availability: 'available', files: [{ slot: 'main', audio_state: 'done' }] },
+    ],
+  };
+  const doneA = reconcilePendingRows([rowA1], {
+    pendingAdds: [],
+    downloads: [],
+    recordsByAlbumId: new Map([['6814997249', recordDoneA]]),
+    pruneUnmatched: false,
+  });
+  assert.equal(doneA[0].view.status, 'already_downloaded');
+
+  // Whole-album pending row reads top-level RecordDetail.state === 'complete' (not rec.record.state).
+  const [albumRow] = resultRows([{ url: IGOR, result: { url: IGOR, status: 'pending' } }], () => null, '', submittedMs);
+  const doneAlbum = reconcilePendingRows([albumRow], {
+    pendingAdds: [],
+    downloads: [],
+    recordsByAlbumId: new Map([['1463409338', { kind: 'album', id: '1463409338', state: 'complete', wanted_all: true, tracks: [] }]]),
+    pruneUnmatched: false,
+  });
+  assert.equal(doneAlbum[0].view.status, 'already_downloaded');
+});
+
+test('R2: API request rejects HTTP 200 interrupted body or malformed JSON instead of returning null', async (t) => {
+  const { listPendingAdds } = await import('../static/js/api.js');
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true,
+    status: 200,
+    text: async () => {
+      throw new TypeError('network stream aborted');
+    },
+  }));
+  await assert.rejects(() => listPendingAdds(), (err) => err.status === 0 && err.code === 'network_error');
+
+  t.mock.method(globalThis, 'fetch', async () => new Response('{"items":[', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  await assert.rejects(() => listPendingAdds(), (err) => err.status === 200 && err.code === 'invalid_response');
 });
 
 test('Custom quality sheet fits centered viewport and page-new does not trap modals below topbar', () => {

@@ -223,15 +223,29 @@ test('AccountPanel and SyncAccountLines support Set default and per-account libr
     { id: 'acc-us', name: 'us@example.com', region: 'us', default: false, enabled: true, library_sync: false, state: 'active' },
   ];
   const patches = [];
+  let currentAccounts = multiAccounts.map((a) => ({ ...a }));
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
     const u = String(url);
     if (init.method === 'PATCH' && u.includes('/api/v1/accounts/')) {
-      patches.push({ url: u, body: JSON.parse(init.body) });
-      return jsonRes({ ok: true });
+      const id = decodeURIComponent(u.split('/api/v1/accounts/')[1]);
+      const body = JSON.parse(init.body);
+      patches.push({ url: u, body });
+      const idx = currentAccounts.findIndex((a) => a.id === id);
+      if (idx >= 0) {
+        currentAccounts[idx] = { ...currentAccounts[idx], ...body };
+        if (body.position === 0) {
+          const [moved] = currentAccounts.splice(idx, 1);
+          moved.default = true;
+          currentAccounts = [moved, ...currentAccounts.map((a) => ({ ...a, default: false }))];
+          return jsonRes(moved);
+        }
+        return jsonRes(currentAccounts[idx]);
+      }
+      return jsonRes({ id, ...body });
     }
     if (u.endsWith('/subscription')) return jsonRes({ state: 'unknown' });
     if (u.endsWith('/wrapper/status')) return jsonRes({ ready: true, logged_in: true, login_supported: true, regions: ['jp', 'us'] });
-    if (u.endsWith('/accounts')) return jsonRes({ accounts: multiAccounts });
+    if (u.endsWith('/accounts')) return jsonRes({ accounts: currentAccounts });
     return jsonRes({ accounts: [] });
   });
 
@@ -422,4 +436,192 @@ test('Account settings shows wrapper.enabled off when URL is blank, styles Token
   };
   walkJs(jsRoot);
   assert.deepEqual(bad, []);
+});
+
+test('R7/R8/R10: disabled Library sync semantics, concurrent Set default/Disable lock, and Migrations deep-link parity', async (t) => {
+  const prev = {
+    window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement,
+    getComputedStyle: globalThis.getComputedStyle, requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame, CSS: globalThis.CSS, ResizeObserver: globalThis.ResizeObserver,
+  };
+  const { installMiniDom, tick, jsonRes } = await import('./fixtures/mini-dom.mjs');
+  const { doc } = installMiniDom();
+  let unmount = () => {};
+  t.after(() => { unmount(); Object.assign(globalThis, prev); });
+
+  // R7: Disabled account with library_sync: true in /accounts (but enabled: false in /library-sync)
+  // must show switch checked + disabled + clear "account disabled · monitoring paused" status.
+  const { librarySyncLines } = await import('../static/js/lib/accounts.js');
+  const lines = librarySyncLines(
+    {
+      enabled: true,
+      accounts: [
+        { account_id: 'acc-jp', name: 'jp@example.com', region: 'jp', enabled: false },
+        { account_id: 'acc-us', name: 'us@example.com', region: 'us', enabled: true, anchor_size: 12 },
+      ],
+    },
+    {
+      accounts: [
+        { id: 'acc-jp', name: 'jp@example.com', region: 'jp', enabled: false, library_sync: true },
+        { id: 'acc-us', name: 'us@example.com', region: 'us', enabled: true, library_sync: true },
+      ],
+    },
+  );
+  assert.equal(lines[0].enabled, true, 'switch reflects Account.library_sync even when account is disabled');
+  assert.equal(lines[0].accountEnabled, false);
+  assert.equal(lines[0].active, false);
+  assert.match(lines[0].text, /account disabled · monitoring paused/i);
+
+  // R8: Unified write lock blocks Disable while Set default is in flight and verifies updated.default === true.
+  const deferredPatch = Promise.withResolvers();
+  let patchCount = 0;
+  let patchMode = 'reject-default';
+  let serverAccounts = [
+    { id: 'acc-jp', name: 'jp@example.com', region: 'jp', position: 0, default: true, enabled: true, library_sync: false, state: 'active' },
+    { id: 'acc-us', name: 'us@example.com', region: 'us', position: 1, default: false, enabled: true, library_sync: false, state: 'active' },
+  ];
+  const toasts = [];
+
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const u = String(url);
+    if (init.method === 'PATCH' && u.includes('/api/v1/accounts/')) {
+      patchCount++;
+      if (patchCount === 1) return deferredPatch.promise;
+      if (patchMode === 'accept-default') {
+        serverAccounts = [
+          { ...serverAccounts[1], position: 0, default: true },
+          { ...serverAccounts[0], position: 1, default: false },
+        ];
+        return jsonRes(serverAccounts[0]);
+      }
+      return jsonRes({ ...serverAccounts[1], position: 0, default: false });
+    }
+    if (u.endsWith('/subscription')) return jsonRes({ state: 'unknown' });
+    if (u.endsWith('/wrapper/status')) return jsonRes({ ready: true, logged_in: true, login_supported: true, regions: ['jp', 'us'] });
+    if (u.endsWith('/accounts')) return jsonRes({ accounts: serverAccounts });
+    if (u.endsWith('/library-sync')) {
+      return jsonRes({
+        enabled: true,
+        accounts: [
+          { account_id: 'acc-jp', name: 'jp@example.com', region: 'jp', enabled: false },
+          { account_id: 'acc-us', name: 'us@example.com', region: 'us', enabled: true },
+        ],
+      });
+    }
+    if (u.endsWith('/config')) {
+      return jsonRes({
+        config: { download: { check_integrity: true, alac_repair_remote_enabled: false, alac_repair_remote_url: '' } },
+        persisted: true,
+        pending_restart: [],
+        locked_keys: {},
+      });
+    }
+    if (u.endsWith('/system/upgrades')) {
+      return jsonRes({
+        tools: [
+          { id: 'faststart-m4a-v1', state: 'idle' },
+          { id: 'alac-to-flac-v1', state: 'idle' },
+          { id: 'alac-remote-repair-v1', state: 'idle' },
+        ],
+      });
+    }
+    return jsonRes({});
+  });
+
+  const { html, render } = await import('../static/js/ui/preact.js');
+  const { AppContext } = await import('../static/js/ui/components.js');
+  const { primeStatus } = await import('../static/js/ui/system-status.js');
+  const { SectionBody } = await import('../static/js/views/settings-section.js');
+  const { SettingsPage } = await import('../static/js/views/settings.js');
+  const { FIELDS } = await import('../static/js/lib/settings.js');
+
+  primeStatus('wrapper', { ready: true, logged_in: true, login_supported: true, regions: ['jp', 'us'] });
+  primeStatus('accounts', { accounts: serverAccounts });
+  primeStatus('system', {});
+  primeStatus('health', { status: 'ok' });
+  primeStatus('upgrades', {
+    tools: [
+      { id: 'faststart-m4a-v1', state: 'idle' },
+      { id: 'alac-to-flac-v1', state: 'idle' },
+      { id: 'alac-remote-repair-v1', state: 'idle' },
+    ],
+  });
+  primeStatus('config', {
+    config: { download: { check_integrity: true, alac_repair_remote_enabled: false, alac_repair_remote_url: '' } },
+    persisted: true,
+  });
+
+  const base = Object.fromEntries(FIELDS.map((f) => [f.key, Array.isArray(f.defaultValue) ? [...f.defaultValue] : f.defaultValue]));
+  const form = { valueOf: (k) => base[k], dirtyKeys: [], errors: {}, warnings: {}, lockedKeys: {}, setValue() {}, revert() {}, showKeys: false };
+  const el = doc.createElement('div');
+  doc.body.appendChild(el);
+  unmount = () => { render(null, el); el.remove(); };
+  const app = { navigate() {}, toast: (t) => toasts.push(t), announce() {}, conn: { state: 'live' }, counts: {}, simulate: false };
+
+  // R7 UI verification: SyncAccountLines disables toggle for disabled account with library_sync: true.
+  const disabledSt = {
+    wrapper: { data: { ready: true, logged_in: true } },
+    accounts: {
+      data: {
+        accounts: [
+          { id: 'acc-jp', name: 'jp@example.com', region: 'jp', enabled: false, library_sync: true },
+          { id: 'acc-us', name: 'us@example.com', region: 'us', enabled: true, library_sync: true },
+        ],
+      },
+    },
+    librarySync: {
+      data: {
+        enabled: true,
+        accounts: [
+          { account_id: 'acc-jp', name: 'jp@example.com', region: 'jp', enabled: false },
+          { account_id: 'acc-us', name: 'us@example.com', region: 'us', enabled: true, anchor_size: 12 },
+        ],
+      },
+    },
+    system: { data: {} },
+  };
+  render(html`<${AppContext.Provider} value=${app}>
+    <${SectionBody} section=${{ id: 'library_sync' }} cfg=${{ loaded: true, base, persisted: true, lockedKeys: {} }} form=${form} dirty=${false} st=${disabledSt} now=${1000} offline=${false} />
+  </${AppContext.Provider}>`, el);
+  await tick(10);
+  const jpSyncSwitch = el.querySelector('li[data-account="acc-jp"] input[role="switch"]');
+  assert.equal(jpSyncSwitch.checked, true, 'R7: disabled account with library_sync=true renders switch checked');
+  assert.equal(jpSyncSwitch.disabled, true, 'R7: disabled account switch is locked in Library sync');
+  assert.match(el.querySelector('li[data-account="acc-jp"]').textContent, /account disabled · monitoring paused/i);
+
+  // R8 UI verification: Set default locks Disable concurrently, and never emits success toast when default !== true.
+  render(html`<${AppContext.Provider} value=${app}>
+    <${SectionBody} section=${{ id: 'account' }} cfg=${{ loaded: true, base, persisted: true, lockedKeys: {} }} form=${form} dirty=${false} st=${{ wrapper: { data: { ready: true, logged_in: true, login_supported: true } }, accounts: { data: { accounts: serverAccounts } }, system: { data: {} } }} now=${1000} offline=${false} />
+  </${AppContext.Provider}>`, el);
+  await tick(10);
+  const setDefBtn = el.querySelector('li[data-account="acc-us"] .account-set-default');
+  setDefBtn.click();
+  await tick(5);
+  const usDisableBtn = el.querySelectorAll('li[data-account="acc-us"] button').find((b) => b.textContent.trim() === 'Disable');
+  assert.equal(usDisableBtn.disabled, true, 'R8: Disable must be locked while Set default is in flight');
+  usDisableBtn.click();
+  await tick(5);
+  assert.equal(patchCount, 1, 'R8: concurrent Disable click must not fire a second PATCH');
+
+  // Resolve first Set default PATCH with default: false -> warning toast, NOT fake success toast.
+  deferredPatch.resolve(jsonRes({ ...serverAccounts[1], position: 0, default: false }));
+  await tick(15);
+  assert.equal(toasts.some((x) => x.role === 'success' && /as default account/.test(x.message)), false, 'R8: must not emit fake success toast when backend returns default: false');
+  assert.equal(toasts.some((x) => x.role === 'warning' && /could not be set as default/.test(x.message)), true);
+
+  // Second Set default succeeds with default: true -> cache updates immediately & emits success toast.
+  patchMode = 'accept-default';
+  el.querySelector('li[data-account="acc-us"] .account-set-default').click();
+  await tick(15);
+  assert.equal(toasts.some((x) => x.role === 'success' && /us@example\.com · US as default account/.test(x.message)), true);
+  assert.equal(el.querySelectorAll('li[data-account="acc-us"] .chip').some((c) => c.textContent.trim() === 'Default'), true);
+
+  // R10 UI verification: SettingsPage deep-link ?section=migrations&tool=alac-remote-repair-v1 matches head figure (3) and panel rows (3).
+  render(html`<${AppContext.Provider} value=${app}>
+    <${SettingsPage} route=${{ page: 'settings', params: { section: 'migrations', tool: 'alac-remote-repair-v1' } }} />
+  </${AppContext.Provider}>`, el);
+  await tick(20);
+  const headText = el.querySelector('.domain-head')?.textContent || '';
+  assert.match(headText, /3\s*tools/, 'R10: Migrations section head counts deep-linked ALAC repair tool');
+  assert.equal(el.querySelectorAll('.migration-row').length, 3, 'R10: Migrations panel renders all 3 tools consistently with head');
 });

@@ -14,7 +14,7 @@ import { html, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallbac
 import { useMedia, useNow } from '../ui/hooks.js';
 import { getConfig, putConfig } from '../api.js';
 import { useStatus, useStatusPoll, primeStatus, invalidateStatus, refreshStatus } from '../ui/system-status.js';
-import { FIELD_KEYS, fieldByKey, formatCoverSizeLabel } from '../lib/settings.js';
+import { FIELD_KEYS, fieldByKey, formatCoverSizeLabel, alacRepairRemoteActive } from '../lib/settings.js';
 import { SETTINGS_SECTIONS, BOARD_SECTIONS, sectionById, groupById } from '../lib/settings-sections.js';
 import { domainView } from '../lib/domains.js';
 import { refreshKeys } from '../lib/facts.js';
@@ -99,9 +99,13 @@ export function SettingsPage({ route }) {
   useStatusPoll(remoteWrapperActive ? ['health', 'system', 'wrapper'] : ['health', 'system'], 30000);
   const now = useNow(15000);
   const offline = app.conn && app.conn.state === 'offline';
-  const ctx = { now, counts: app.counts, conn: app.conn, simulate: app.simulate };
-  const views = Object.fromEntries(BOARD_SECTIONS.map((s) => [s.id, domainView(s.id, st, ctx)]));
   const [cfg, setCfg] = useState(EMPTY);
+  const initialTool = !board && section.id === 'migrations' ? settingsTool(route.params) : '';
+  const remoteRepairActive = cfg.loaded
+    ? alacRepairRemoteActive(cfg.base)
+    : alacRepairRemoteActive(st.config && st.config.data && st.config.data.config);
+  const ctx = { now, counts: app.counts, conn: app.conn, simulate: app.simulate, initialTool, remoteRepairActive };
+  const views = Object.fromEntries(BOARD_SECTIONS.map((s) => [s.id, domainView(s.id, st, ctx)]));
   const [draft, setDraft] = useState({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
@@ -465,7 +469,6 @@ export function SettingsPage({ route }) {
     flacMigrateDismissed,
     dismissFlacMigratePrompt: () => setFlacMigrateDismissed(true),
   };
-  const initialTool = section.id === 'migrations' ? settingsTool(route.params) : '';
   const refresh = REFRESH[section.id];
   const actions =
     section.id === 'logging'

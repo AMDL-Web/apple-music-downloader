@@ -95,15 +95,55 @@ export function flattenLibrarySync(sync) {
   };
 }
 
-/** Per-account automatic download status, separate from library browsing. */
-export function librarySyncLines(sync) {
+/**
+ * Applies a PATCH /api/v1/accounts/{id} Account response onto the cached
+ * GET /api/v1/accounts body so the UI updates immediately without flicker.
+ */
+export function applyAccountPatch(body, updated) {
+  if (!body || !Array.isArray(body.accounts) || !updated || !updated.id) return body;
+  const idx = body.accounts.findIndex((a) => a && a.id === updated.id);
+  if (idx < 0) return body;
+  const merged = { ...body.accounts[idx], ...updated };
+  const next = body.accounts.map((a, i) =>
+    i === idx ? merged : updated.default === true && a ? { ...a, default: false } : a,
+  );
+  if (typeof updated.position === 'number' && Number.isInteger(updated.position)) {
+    const targetIdx = Math.max(0, Math.min(next.length - 1, updated.position));
+    if (targetIdx !== idx) {
+      const [item] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, item);
+    }
+  }
+  return { ...body, accounts: next };
+}
+
+/**
+ * Per-account automatic download status, joined with GET /api/v1/accounts when
+ * available so the toggle reflects Account.library_sync while monitoring state
+ * separately reports disabled accounts.
+ */
+export function librarySyncLines(sync, accountsBody = null) {
   const list = sync && Array.isArray(sync.accounts) ? sync.accounts : [];
+  const byId = new Map(accountList(accountsBody).map((a) => [a.id, a]));
   return list.map((a) => {
+    const acc = byId.get(a.account_id) || null;
+    const accountEnabled = acc ? acc.enabled !== false : true;
+    const enabled = acc ? acc.library_sync === true : Boolean(a.enabled);
+    const active = Boolean(a.enabled) && accountEnabled;
     const prefix = accountLabel(a) || a.account_id;
     let text;
-    if (!a.enabled) text = 'off';
+    if (!accountEnabled) text = enabled ? 'account disabled · monitoring paused' : 'account disabled';
+    else if (!enabled) text = 'off';
     else if (a.last_error) text = keysToLabels(a.last_error);
     else text = [a.anchor_size > 0 ? `${a.anchor_size} tracks seen` : 'not anchored yet', a.total_submitted > 0 ? `${a.total_submitted} albums since start` : ''].filter(Boolean).join(' · ');
-    return { id: a.account_id, label: prefix, enabled: Boolean(a.enabled), text, role: a.enabled && a.last_error ? 'danger' : undefined };
+    return {
+      id: a.account_id,
+      label: prefix,
+      enabled,
+      accountEnabled,
+      active,
+      text,
+      role: active && a.last_error ? 'danger' : undefined,
+    };
   });
 }

@@ -6,7 +6,7 @@
 import { html, useMemo, useState, useEffect, useRef, useCallback } from '../ui/preact.js';
 import { createDownload, getDownload, listDownloads, listPendingAdds, getRecord } from '../api.js';
 import { buildHash } from '../lib/route.js';
-import { chunk, pairResults, classifySubmitError, submitSummary, bookmarklet, applyFeedToResults, reconcilePendingRows, storedResults, parseStoredResults, seedJob, RESULTS_KEY } from '../lib/submit.js';
+import { chunk, pairResults, classifySubmitError, submitSummary, bookmarklet, applyFeedToResults, reconcilePendingRows, isPendingRow, rowPendingIds, feedTouchesPendingCandidate, storedResults, parseStoredResults, seedJob, RESULTS_KEY } from '../lib/submit.js';
 import { servedNote } from '../lib/submit-check.js';
 import { readPref, writePref } from '../lib/prefs.js';
 import { jobTitle, sentence } from '../lib/format.js';
@@ -41,57 +41,107 @@ const PENDING_POLL_MS = 2000;
 const PENDING_INITIAL_MS = 800;
 
 async function reconcilePendingAgainstServer(rows, pruneUnmatched) {
-  const pendingRows = rows.filter((r) => r.view?.status === 'pending' && !r.job && !r.deleted);
+  const pendingRows = (rows || []).filter(isPendingRow);
   if (pendingRows.length === 0) return null;
-  const [addsRes, dlRes] = await Promise.all([
-    listPendingAdds(),
-    listDownloads({ limit: 30 }).catch(() => ({ downloads: [] })),
-  ]);
-  const pendingAdds = (addsRes && Array.isArray(addsRes.items)) ? addsRes.items : [];
-  const downloads = (dlRes && Array.isArray(dlRes.downloads)) ? dlRes.downloads : [];
-
-  // For song pending rows lacking an albumId (e.g. pasted /song/ links), inspect
-  // recent album jobs created near submission to match by song_id.
-  const needsSongDetail = pendingRows.some((r) => r.pending?.songId && !r.pending?.albumId);
-  const itemsByJobId = new Map();
-  if (needsSongDetail && downloads.length > 0) {
-    const earliest = pendingRows.reduce((min, r) => {
-      const t = Date.parse(r.pending?.submittedAt || '');
-      return !Number.isNaN(t) && t < min ? t : min;
-    }, Infinity);
-    const candidates = downloads
-      .filter((j) => j && j.id && j.type === 'album' && (earliest === Infinity || Date.parse(j.updated_at || j.created_at || '') >= earliest - 15000))
-      .slice(0, 6);
-    await Promise.all(
-      candidates.map((j) =>
-        getDownload(j.id).then(
-          (body) => {
-            if (body && Array.isArray(body.items)) itemsByJobId.set(j.id, body.items);
-          },
-          () => {},
-        ),
-      ),
-    );
+  const targets = new Set();
+  for (const r of pendingRows) {
+    targets.add(r);
+    if (r.pending?.token) targets.add(r.pending.token);
   }
 
-  // For pending rows with a known albumId whose PendingAdd already vanished
-  // without a matching job in the recent list, check if the album is complete.
+  const [addsRes, dlRes] = await Promise.all([
+    listPendingAdds(),
+    listDownloads({ limit: 30 }),
+  ]);
+  if (!addsRes || !Array.isArray(addsRes.items) || !dlRes || !Array.isArray(dlRes.downloads)) {
+    return null;
+  }
+  const pendingAdds = addsRes.items;
+  const downloads = dlRes.downloads.slice();
+  const byJobId = new Map(downloads.filter((j) => j && j.id).map((j) => [j.id, j]));
+  let secondaryOk = true;
+
+  // Inspect candidate album jobs for any pending song row (albumId filters
+  // candidates; direct song_id evidence comes from GET /downloads/:id items).
+  const songRows = pendingRows.map((r) => ({ row: r, ids: rowPendingIds(r) })).filter((x) => x.ids.songId);
+  const itemsByJobId = new Map();
+  const candidateIds = new Set();
+  if (songRows.length > 0 && downloads.length > 0) {
+    const knownAlbums = new Set(songRows.map((x) => x.ids.albumId).filter(Boolean));
+    const hasBareSong = songRows.some((x) => !x.ids.albumId);
+    const earliest = songRows.reduce((min, x) => {
+      const t = Date.parse(x.ids.submittedAt || '');
+      return !Number.isNaN(t) && t < min ? t : min;
+    }, Infinity);
+    let bareCount = 0;
+    for (const j of downloads) {
+      if (!j || !j.id) continue;
+      const active = j.status === 'queued' || j.status === 'running';
+      const stamp = Date.parse(j.updated_at || j.created_at || '');
+      if (earliest !== Infinity && !active && !Number.isNaN(stamp) && stamp < earliest - 15000) continue;
+      if (j.resource?.kind === 'album' && j.resource.id && knownAlbums.has(j.resource.id)) {
+        candidateIds.add(j.id);
+      } else if ((hasBareSong || (!j.resource?.id && knownAlbums.size > 0)) && j.type === 'album' && bareCount < 6) {
+        candidateIds.add(j.id);
+        bareCount++;
+      }
+    }
+  }
+
+  const inspectJob = (id) =>
+    getDownload(id).then(
+      (body) => {
+        if (body && Array.isArray(body.items)) {
+          itemsByJobId.set(id, body.items);
+          if (body.job && body.job.id && !byJobId.has(body.job.id)) {
+            byJobId.set(body.job.id, body.job);
+            downloads.push(body.job);
+          }
+        } else {
+          secondaryOk = false;
+        }
+      },
+      (err) => {
+        if (err?.status !== 404) secondaryOk = false;
+      },
+    );
+
+  if (candidateIds.size > 0) {
+    await Promise.all([...candidateIds].map(inspectJob));
+  }
+
+  // For pending rows with a known albumId, read RecordDetail (top-level state
+  // and tracks[].files[].audio_state) and inspect any active_job_id missed by
+  // the recent downloads window.
   const recordsByAlbumId = new Map();
-  const albumIds = [...new Set(pendingRows.map((r) => r.pending?.albumId).filter(Boolean))];
+  const albumIds = [...new Set(pendingRows.map((r) => rowPendingIds(r).albumId).filter(Boolean))];
   if (albumIds.length > 0) {
     await Promise.all(
       albumIds.map((id) =>
         getRecord('album', id).then(
           (body) => {
-            if (body) recordsByAlbumId.set(id, body);
+            if (body && typeof body === 'object') recordsByAlbumId.set(id, body);
+            else secondaryOk = false;
           },
-          () => {},
+          (err) => {
+            if (err?.status !== 404) secondaryOk = false;
+          },
         ),
       ),
     );
+    const extraJobIds = new Set();
+    for (const { ids } of songRows) {
+      const rec = ids.albumId ? recordsByAlbumId.get(ids.albumId) : null;
+      if (rec && rec.active_job_id && !itemsByJobId.has(rec.active_job_id) && !candidateIds.has(rec.active_job_id)) {
+        extraJobIds.add(rec.active_job_id);
+      }
+    }
+    if (extraJobIds.size > 0) {
+      await Promise.all([...extraJobIds].map(inspectJob));
+    }
   }
 
-  return { pendingAdds, downloads, itemsByJobId, recordsByAlbumId, pruneUnmatched };
+  return { pendingAdds, downloads, itemsByJobId, recordsByAlbumId, pruneUnmatched, allowSettleUnmatched: secondaryOk, targets };
 }
 
 /**
@@ -106,15 +156,27 @@ export function useResults() {
   const app = useApp();
   if (kept === null) kept = readPref(session(), RESULTS_KEY, parseStoredResults) || EMPTY;
   const [results, setState] = useState(kept);
+  const [reconcileBump, setReconcileBump] = useState(0);
   const setResults = useCallback((next) => setState((cur) => keep(typeof next === 'function' ? next(cur) : next || EMPTY)), []);
-
-  useEffect(
-    () => app.subscribeFeed((batch) => setResults((r) => (r.rows.length ? { ...r, rows: applyFeedToResults(r.rows, batch) } : r))),
-    [],
-  );
 
   const rowsRef = useRef(results.rows);
   rowsRef.current = results.rows;
+
+  useEffect(
+    () =>
+      app.subscribeFeed((batch) => {
+        let shouldReconcile = false;
+        setResults((r) => {
+          if (!r.rows.length) return r;
+          const nextRows = applyFeedToResults(r.rows, batch);
+          shouldReconcile = feedTouchesPendingCandidate(nextRows, batch);
+          return nextRows === r.rows ? r : { ...r, rows: nextRows };
+        });
+        if (shouldReconcile) setReconcileBump((n) => n + 1);
+      }),
+    [],
+  );
+
   const firstEpoch = useRef(null);
   useEffect(() => {
     // On mount only rows restored from an earlier visit are stale.
@@ -133,7 +195,7 @@ export function useResults() {
         ),
       ).then((msgs) => !off && setResults((r) => ({ ...r, rows: applyFeedToResults(r.rows, msgs) })));
     }
-    if (rowsRef.current.some((r) => r.view?.status === 'pending' && !r.job && !r.deleted)) {
+    if (rowsRef.current.some(isPendingRow)) {
       reconcilePendingAgainstServer(rowsRef.current, mount).then(
         (ctx) => {
           if (off || !ctx) return;
@@ -153,7 +215,7 @@ export function useResults() {
     };
   }, [app.epoch]);
 
-  const hasPending = results.rows.some((r) => r.view?.status === 'pending' && !r.job && !r.deleted);
+  const hasPending = results.rows.some(isPendingRow);
   const offline = Boolean(app.conn && app.conn.state === 'offline');
   useEffect(() => {
     if (!hasPending || offline) return undefined;
@@ -175,16 +237,16 @@ export function useResults() {
       } catch {
         // Retry on the next interval if the server is momentarily unreachable.
       }
-      if (!off && rowsRef.current.some((r) => r.view?.status === 'pending' && !r.job && !r.deleted)) {
+      if (!off && rowsRef.current.some(isPendingRow)) {
         timer = setTimeout(step, PENDING_POLL_MS);
       }
     };
-    timer = setTimeout(step, PENDING_INITIAL_MS);
+    timer = setTimeout(step, reconcileBump > 0 ? 0 : PENDING_INITIAL_MS);
     return () => {
       off = true;
       clearTimeout(timer);
     };
-  }, [hasPending, offline]);
+  }, [hasPending, offline, reconcileBump]);
 
   return [results, setResults];
 }

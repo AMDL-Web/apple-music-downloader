@@ -26,6 +26,12 @@ export function LibraryPage({ route }) {
   const selectedAccount = status.data?.account_id || filters.account || '';
   const [qInput, setQInput] = useState(filters.q);
   const q = useDebounced(qInput, 300);
+  useEffect(() => {
+    if (!filters.account || !status.loaded) return;
+    if (!accounts.some((a) => a.account_id === filters.account)) {
+      app.navigate(libraryHash({ ...filters, account: '' }), { replace: true });
+    }
+  }, [filters.account, filters.kind, filters.q, status.loaded, accounts, app]);
   useEffect(() => setQInput(filters.q), [filters.q, filters.kind, filters.account]);
   useEffect(() => {
     if (q !== filters.q && q === qInput && !route.record) app.navigate(libraryHash({ ...filters, q }), { replace: true });

@@ -272,8 +272,11 @@ export function migrationDomainView(s, ctx = {}) {
   const e = s.upgrades;
   const v = frame('migrations', e, ctx);
   if (v.state !== 'ok') return v;
-  const remoteRepairActive = alacRepairRemoteActive(s.config && s.config.data && s.config.data.config);
-  const tools = visibleTools(e.data, { remoteRepairActive });
+  const remoteRepairActive =
+    typeof ctx.remoteRepairActive === 'boolean'
+      ? ctx.remoteRepairActive
+      : alacRepairRemoteActive(s.config && s.config.data && s.config.data.config);
+  const tools = visibleTools(e.data, { remoteRepairActive, initialTool: ctx.initialTool || '' });
   const active = tools.find(isToolActive);
   if (active) {
     const p = active.progress;

@@ -651,7 +651,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
     case 'library_sync':
       return html`<${LocalAccountSectionNotice} show=${missingLocal} onSignIn=${() => app.navigate(settingsHash('account'))} />
         ${block('automatic')}
-        <${SyncAccountLines} sync=${st.librarySync && st.librarySync.data} disabled=${offline || missingLocal} /><${SyncResetAction} sync=${st.librarySync && st.librarySync.data} disabled=${offline || missingLocal} />
+        <${SyncAccountLines} sync=${st.librarySync && st.librarySync.data} accounts=${st.accounts && st.accounts.data} disabled=${offline || missingLocal} /><${SyncResetAction} sync=${st.librarySync && st.librarySync.data} disabled=${offline || missingLocal} />
         ${block('updates', 'setting-columns', {}, html`<p class="field-help">Set either interval to 0 to stop that schedule.</p>`)}`;
     case 'hooks': {
       return html`<${FactRows} section="hooks" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />

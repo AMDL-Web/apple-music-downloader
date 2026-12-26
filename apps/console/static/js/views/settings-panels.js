@@ -6,10 +6,10 @@ import { useMountedRef } from '../ui/hooks.js';
 import { flattenConfig, diffConfig, reloadSummary, splitReloadError, portableImportSummary } from '../lib/settings-draft.js';
 import { resetLibrarySync, reloadConfig, exportConfig, importConfig, logExportUrl, updateAccount } from '../api.js';
 import { count } from '../lib/format.js';
-import { librarySyncLines } from '../lib/accounts.js';
+import { librarySyncLines, applyAccountPatch } from '../lib/accounts.js';
 import { useApp, Button, LinkButton, Icon, Notice } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
-import { invalidateStatus } from '../ui/system-status.js';
+import { invalidateStatus, primeStatus, refreshStatus } from '../ui/system-status.js';
 
 const plural = (n, one, many) => `${count(n)} ${n === 1 ? one : many}`;
 
@@ -64,18 +64,21 @@ export function SyncResetAction({ sync, disabled }) {
 }
 
 /** One short line per account: "name · region", what its check last saw, and an auto-download toggle. */
-export function SyncAccountLines({ sync, disabled = false }) {
+export function SyncAccountLines({ sync, accounts = null, disabled = false }) {
   const app = useApp();
   const live = useMountedRef();
   const [busy, setBusy] = useState({});
-  const lines = librarySyncLines(sync);
+  const lines = librarySyncLines(sync, accounts);
   if (!lines.length) return null;
   const toggle = async (line, next) => {
-    if (disabled || busy[line.id] !== undefined) return;
+    if (disabled || !line.accountEnabled || busy[line.id] !== undefined) return;
     setBusy((prev) => ({ ...prev, [line.id]: next }));
     try {
-      await updateAccount(line.id, { library_sync: next });
-      invalidateStatus(['librarySync', 'accounts']);
+      const updated = await updateAccount(line.id, { library_sync: next });
+      if (accounts && updated && updated.id) {
+        primeStatus('accounts', applyAccountPatch(accounts, updated));
+      }
+      await Promise.all([refreshStatus('accounts'), refreshStatus('librarySync')]).catch(() => {});
     } catch (e) {
       if (live.current) app.toast({ message: `Couldn't update automatic downloads for ${line.label}: ${(e && e.message) || 'the request failed'}`, role: 'danger' });
     } finally {
@@ -92,7 +95,8 @@ export function SyncAccountLines({ sync, disabled = false }) {
     ${lines.map((l) => {
       const checked = busy[l.id] !== undefined ? busy[l.id] : l.enabled;
       const switchId = `sync-account-${l.id.replace(/[^a-z0-9_-]+/gi, '-')}`;
-      return html`<li key=${l.id} class="account-row" data-account=${l.id}>
+      const locked = disabled || !l.accountEnabled || busy[l.id] !== undefined;
+      return html`<li key=${l.id} class=${l.accountEnabled ? 'account-row' : 'account-row is-disabled'} data-account=${l.id}>
         <label class="account-name" for=${switchId}>
           <span class="mono">${l.label}</span> · <span data-role=${l.role}>${l.text}</span>
         </label>
@@ -102,7 +106,8 @@ export function SyncAccountLines({ sync, disabled = false }) {
           role="switch"
           class="field-switch"
           checked=${checked}
-          disabled=${disabled || busy[l.id] !== undefined}
+          disabled=${locked}
+          title=${!l.accountEnabled ? 'Enable this account in Account settings to change automatic downloads' : undefined}
           aria-label=${`Auto-download new albums for ${l.label}`}
           onChange=${(e) => toggle(l, e.currentTarget.checked)}
         />

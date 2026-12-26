@@ -613,3 +613,75 @@ test('AppleLibrary shows Offline or sync error instead of Not synced yet when st
     host.remove();
   }
 });
+
+test('R9: PlaylistTracks retries on app.epoch reconnect and LibraryPage refreshes/redirects on accounts invalidation', async (t) => {
+  let trackAttempts = 0;
+  let statusPhase = 0;
+  const navs = [];
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/apple-library/status') {
+      const accounts = statusPhase === 0
+        ? [
+            { account_id: 'jp', name: 'jp@example.com', region: 'jp', default: true, enabled: true, available: true, state: 'idle', counts: { albums: 1, playlists: 1 } },
+            { account_id: 'us', name: 'us@example.com', region: 'us', default: false, enabled: true, available: true, state: 'idle', counts: { albums: 2, playlists: 1 } },
+          ]
+        : [
+            { account_id: 'jp', name: 'jp@example.com', region: 'jp', default: true, enabled: true, available: true, state: 'idle', counts: { albums: 1, playlists: 1 } },
+          ];
+      return jsonRes({ accounts });
+    }
+    if (u.pathname === '/api/v1/apple-library/playlists/p.fav/tracks') {
+      trackAttempts++;
+      if (trackAttempts === 1) return Promise.reject(new TypeError('offline'));
+      return jsonRes({ items: [{ position: 0, name: 'Recovered Track', artist_name: 'Artist', duration_ms: 150000, url: 'https://music.apple.com/us/album/a/1?i=2' }] });
+    }
+    if (u.pathname === '/api/v1/apple-library/playlists') {
+      return jsonRes({ items: [{ id: 'p.fav', name: 'Favourite Songs', catalog_id: '', url: '' }], total: 1 });
+    }
+    return jsonRes({ items: [], total: 0 });
+  });
+
+  primeStatus('accounts', { accounts: [{ id: 'jp', region: 'jp', enabled: true }, { id: 'us', region: 'us', enabled: true }] });
+  const host = doc.createElement('div');
+  doc.body.appendChild(host);
+  let app = {
+    navigate: (h, opts) => navs.push({ h, opts }),
+    toast() {},
+    announce() {},
+    subscribeFeed: () => () => {},
+    epoch: 0,
+    recordsStamp: 0,
+  };
+  const draw = (params, nextApp) => {
+    if (nextApp) app = { ...app, ...nextApp };
+    render(html`<${AppContext.Provider} value=${app}><${LibraryPage} route=${{ page: 'library', params }} /></${AppContext.Provider}>`, host);
+  };
+  try {
+    draw({ kind: 'playlists', account: 'us' });
+    const tracksBtn = await waitFor(
+      () => host.querySelectorAll('button').find((b) => b.textContent.includes('Tracks')),
+      { label: 'Tracks button rendered' },
+    );
+    tracksBtn.click();
+    await waitFor(() => host.textContent.includes("Couldn't read its tracks"), { label: 'playlist tracks failure shown' });
+    assert.equal(trackAttempts, 1);
+
+    // Reconnect bumps app.epoch -> expanded PlaylistTracks automatically retries and succeeds.
+    draw({ kind: 'playlists', account: 'us' }, { epoch: 1 });
+    await waitFor(() => host.textContent.includes('Recovered Track'), { label: 'playlist tracks recovered after epoch bump' });
+    assert.equal(trackAttempts, 2);
+
+    // Accounts invalidation removes 'us' -> useAppleStatus reloads and LibraryPage replaces route to drop deleted account.
+    statusPhase = 1;
+    primeStatus('accounts', { accounts: [{ id: 'jp', region: 'jp', enabled: true }] });
+    await waitFor(() => navs.some((n) => n.h === '#/library?kind=playlists' && n.opts?.replace === true), {
+      label: 'deleted account stripped from library route',
+    });
+    assert.equal(host.querySelector('.library-account-select'), null, 'account switcher updates after accounts invalidation');
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});

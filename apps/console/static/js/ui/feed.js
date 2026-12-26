@@ -120,17 +120,31 @@ export function useFeed({ toast, route }) {
     let stopped = false;
     let client = null;
     let bootTimer = null;
+    let bootGen = 0;
+    let bootCtrl = null;
     let attempt = 0;
     let downSince = null;
     let probing = false;
     const isBrowserOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
-    const markOffline = ({ retry = false } = {}) => {
-      if (stopped) return;
-      if (downSince === null) downSince = Date.now();
+    const abortBoot = () => {
+      bootGen++;
+      if (bootCtrl) {
+        bootCtrl.abort();
+        bootCtrl = null;
+      }
       if (bootTimer !== null) {
         clearTimeout(bootTimer);
         bootTimer = null;
       }
+    };
+    const replaceClient = (next) => {
+      if (client) client.stop();
+      client = next;
+    };
+    const markOffline = ({ retry = false } = {}) => {
+      if (stopped) return;
+      if (downSince === null) downSince = Date.now();
+      abortBoot();
       if (client) {
         client.goOffline({ retry });
       } else if (retry) {
@@ -203,7 +217,8 @@ export function useFeed({ toast, route }) {
     // read a fresh snapshot and stream from its cursor, and have every page
     // refetch its lists.
     const restart = () => {
-      client = null;
+      abortBoot();
+      replaceClient(null);
       coalescer.cancel();
       lastStatus.current.clear();
       recentEnded.current.clear();
@@ -211,10 +226,14 @@ export function useFeed({ toast, route }) {
       boot();
     };
     const boot = async () => {
-      bootTimer = null;
+      abortBoot();
+      const gen = bootGen;
+      const ctrl = new AbortController();
+      bootCtrl = ctrl;
       try {
-        const body = await listDownloads({ limit: 1 });
-        if (stopped) return;
+        const body = await listDownloads({ limit: 1 }, { signal: ctrl.signal });
+        if (stopped || gen !== bootGen) return;
+        if (bootCtrl === ctrl) bootCtrl = null;
         for (const j of body.downloads || []) lastStatus.current.set(j.id, j.status);
         const merged = { ...EMPTY_COUNTS, ...body.status_counts };
         const nextCounts = countsEqual(feedRef.current.counts, merged) ? feedRef.current.counts : merged;
@@ -226,7 +245,7 @@ export function useFeed({ toast, route }) {
           invalidateAllStatus();
           setEpoch((e) => e + 1);
         }
-        client = new StreamClient({
+        const nextClient = new StreamClient({
           url: feedStreamUrl(),
           cursor: body.event_cursor ?? null,
           idleTimeoutMs: FEED_IDLE_TIMEOUT_MS,
@@ -258,33 +277,27 @@ export function useFeed({ toast, route }) {
           onResync: () => setEpoch((e) => e + 1),
           onEnd: ({ status }) => setConn({ state: 'offline', retryAt: null, downSince: Date.now(), endStatus: status }),
         });
-        retryRef.current = () => client.retryNow();
+        replaceClient(nextClient);
+        retryRef.current = () => nextClient.retryNow();
         if (isBrowserOffline()) {
-          client.goOffline();
+          nextClient.goOffline();
         } else {
-          client.start();
+          nextClient.start();
         }
       } catch {
-        if (stopped) return;
+        if (stopped || gen !== bootGen) return;
+        if (bootCtrl === ctrl) bootCtrl = null;
         if (downSince === null) downSince = Date.now();
         if (isBrowserOffline()) {
           setConn({ state: 'offline', retryAt: null, downSince });
-          retryRef.current = () => {
-            if (bootTimer !== null) clearTimeout(bootTimer);
-            boot();
-          };
+          retryRef.current = () => boot();
           return;
         }
         const delay = backoffDelay(attempt++);
         const state = Date.now() - downSince >= FEED_OFFLINE_AFTER_MS ? 'offline' : 'reconnecting';
         setConn({ state, retryAt: Date.now() + delay, downSince });
         bootTimer = setTimeout(boot, delay);
-        retryRef.current = () => {
-          if (bootTimer !== null) {
-            clearTimeout(bootTimer);
-            boot();
-          }
-        };
+        retryRef.current = () => boot();
       }
     };
     const onOffline = () => markOffline({ retry: false });
@@ -293,10 +306,6 @@ export function useFeed({ toast, route }) {
       if (client) {
         client.goOnline();
       } else {
-        if (bootTimer !== null) {
-          clearTimeout(bootTimer);
-          bootTimer = null;
-        }
         if (downSince === null) downSince = Date.now();
         boot();
       }
@@ -325,10 +334,7 @@ export function useFeed({ toast, route }) {
     window.addEventListener('online', onOnline);
     if (isBrowserOffline()) {
       markOffline({ retry: false });
-      retryRef.current = () => {
-        if (bootTimer !== null) clearTimeout(bootTimer);
-        boot();
-      };
+      retryRef.current = () => boot();
     } else {
       boot();
     }
@@ -338,9 +344,9 @@ export function useFeed({ toast, route }) {
       offNetErr();
       if (burstTimer.current !== null) clearTimeout(burstTimer.current);
       stopped = true;
-      if (bootTimer !== null) clearTimeout(bootTimer);
+      abortBoot();
       coalescer.cancel();
-      if (client) client.stop();
+      replaceClient(null);
     };
   }, []);
 

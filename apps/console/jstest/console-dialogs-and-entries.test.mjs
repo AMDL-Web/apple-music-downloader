@@ -18,6 +18,8 @@ const { AskDialog } = await import('../static/js/views/download-ask.js');
 const { MigrationsPanel } = await import('../static/js/views/settings-migrations.js');
 const { WasmConsoleCompatDialog } = await import('../static/js/ui/wasm-console.js');
 const { useResults, ResultsCard } = await import('../static/js/views/download-results.js');
+const { useFeed } = await import('../static/js/ui/feed.js');
+const { resultRows } = await import('../static/js/lib/submit.js');
 const { primeStatus } = await import('../static/js/ui/system-status.js');
 const { optionDefaults } = await import('../static/js/lib/overrides.js');
 const { FIELDS, FIELD_KEYS } = await import('../static/js/lib/settings.js');
@@ -1035,6 +1037,20 @@ test('useResults reconciles restored pending song rows on mount instead of stick
   t.mock.method(globalThis, 'fetch', async (url) => {
     const u = new URL(url, 'http://local');
     if (u.pathname === '/api/v1/library/pending') return jsonRes({ items: [] });
+    if (u.pathname === '/api/v1/downloads/job_reconciled') {
+      return jsonRes({
+        job: {
+          id: 'job_reconciled',
+          type: 'album',
+          status: 'completed',
+          title: 'Resolved Album',
+          created_at: '2026-12-26T10:00:01Z',
+          updated_at: '2026-12-26T10:00:05Z',
+          resource: { kind: 'album', id: '6814997249' },
+        },
+        items: [{ song_id: '6814997425' }],
+      });
+    }
     if (u.pathname === '/api/v1/downloads') {
       return jsonRes({
         downloads: [{
@@ -1048,7 +1064,7 @@ test('useResults reconciles restored pending song rows on mount instead of stick
         }],
       });
     }
-    return jsonRes({});
+    return jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404);
   });
 
   function Harness() {
@@ -1065,4 +1081,215 @@ test('useResults reconciles restored pending song rows on mount instead of stick
   } finally {
     m.unmount();
   }
+});
+
+test('R1/R2/R3: useResults protects new submits from stale mount reconciliation, survives truncated 200 responses, and isolates same-album songs', async (t) => {
+  const SONG_A = 'https://music.apple.com/us/album/rec/6814997249?i=6814997425';
+  const SONG_B = 'https://music.apple.com/us/album/rec/6814997249?i=6814997499';
+  const mountPending = Promise.withResolvers();
+  let pendingCall = 0;
+  let truncatedMode = false;
+  let songADone = false;
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/library/pending') {
+      pendingCall++;
+      if (pendingCall === 1) return mountPending.promise;
+      if (truncatedMode) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => {
+            throw new TypeError('connection dropped mid-body');
+          },
+        };
+      }
+      return jsonRes({ items: [] });
+    }
+    if (u.pathname === '/api/v1/downloads') {
+      return jsonRes({
+        downloads: [{
+          id: 'job_other_track',
+          type: 'album',
+          status: 'running',
+          title: 'Other Track Job',
+          created_at: '2026-12-26T10:00:01Z',
+          updated_at: '2026-12-26T10:00:02Z',
+          resource: { kind: 'album', id: '6814997249' },
+        }],
+      });
+    }
+    if (u.pathname === '/api/v1/downloads/job_other_track') {
+      return jsonRes({
+        job: { id: 'job_other_track', type: 'album', status: 'running', resource: { kind: 'album', id: '6814997249' } },
+        items: [{ song_id: '6814997499' }],
+      });
+    }
+    if (u.pathname === '/api/v1/library/albums/6814997249') {
+      return jsonRes({
+        kind: 'album',
+        id: '6814997249',
+        state: 'partial',
+        wanted_all: false,
+        tracks: [
+          { song_id: '6814997499', wanted: true, availability: 'available', files: [{ slot: 'main', audio_state: 'done' }] },
+          { song_id: '6814997425', wanted: true, availability: 'available', files: [{ slot: 'main', audio_state: songADone ? 'done' : 'pending' }] },
+        ],
+      });
+    }
+    return jsonRes({ error: { code: 'not_found', message: 'missing' } }, 404);
+  });
+
+  let apiSetResults = null;
+  let latestRows = [];
+  function Harness() {
+    const [results, setResults] = useResults();
+    apiSetResults = setResults;
+    latestRows = results.rows;
+    return html`<${ResultsCard} rows=${results.rows} params=${{}} busy=${new Set()} onRetry=${() => {}} onClear=${() => {}} />`;
+  }
+
+  // Seed initial restored pending row A before mount via module cache update on first render.
+  const m = mount(html`<${Harness} />`);
+  try {
+    // Prepare restored pending row A, unmount, then remount to exercise mount reconciliation.
+    apiSetResults({ rows: resultRows([{ url: SONG_A, result: { url: SONG_A, status: 'pending' } }], () => null, '', Date.parse('2026-12-26T10:00:00Z')), overrides: {} });
+    await flush();
+    m.unmount();
+
+    // Remount with pending row A restored: mount reconciliation starts and blocks on mountPending.
+    pendingCall = 0;
+    const m2 = mount(html`<${Harness} />`);
+    t.after(() => m2.unmount());
+    await waitFor(() => pendingCall === 1, { label: 'mount reconciliation started' });
+
+    // R1: Submit SONG_B while stale mount reconciliation for SONG_A is still in flight.
+    const rowB = resultRows([{ url: SONG_B, result: { url: SONG_B, status: 'pending' } }], () => null, '', Date.parse('2026-12-26T10:00:02Z'));
+    apiSetResults((cur) => ({ ...cur, rows: [...cur.rows, ...rowB] }));
+    await flush();
+
+    // R2: Enable truncated 200 body for any subsequent poll before resolving the stale mount response.
+    truncatedMode = true;
+    mountPending.resolve(jsonRes({ items: [] }));
+    await flush(6);
+
+    // SONG_B must NOT be deleted by stale mount reconciliation; SONG_A stays pending (not bound to job_other_track!).
+    assert.equal(latestRows.some((r) => r.url === SONG_B && r.view.status === 'pending'), true, 'R1: new row B survives stale mount response');
+    const curA = latestRows.find((r) => r.url === SONG_A);
+    assert.ok(curA, 'R3: song A remains tracked while wanted/pending in RecordDetail');
+    assert.equal(curA.job, null, 'R3: song A must not bind to same-album job for song B');
+    assert.equal(curA.view.status, 'pending');
+
+    // R2 + R3: Trigger epoch reconnect while /library/pending returns a truncated 200 body -> rows must survive.
+    m2.draw(html`<${Harness} />`, { epoch: 1 });
+    await flush(6);
+    assert.equal(latestRows.length, 2, 'R2: interrupted 200 body must never delete or falsely settle pending rows');
+
+    // R3: Once /library/pending recovers and RecordDetail marks SONG_A audio_state='done', SONG_A settles as already_downloaded.
+    truncatedMode = false;
+    songADone = true;
+    m2.draw(html`<${Harness} />`, { epoch: 2 });
+    await waitFor(() => latestRows.find((r) => r.url === SONG_A)?.view.status === 'already_downloaded', {
+      label: 'R3: song A settled from OpenAPI RecordDetail track audio_state',
+    });
+    assert.equal(latestRows.find((r) => r.url === SONG_A).view.status, 'already_downloaded');
+  } finally {
+    mountPending.resolve(jsonRes({ items: [] }));
+    apiSetResults?.({ rows: [], overrides: {} });
+  }
+});
+
+test('R4: useFeed aborts and fences delayed initial boot snapshot across offline -> online without leaking duplicate SSE streams', async (t) => {
+  const winListeners = new Map();
+  const prevAdd = globalThis.window.addEventListener;
+  const prevRemove = globalThis.window.removeEventListener;
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let onlineFlag = true;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: onlineFlag }),
+  });
+  globalThis.window.addEventListener = (type, fn) => {
+    const list = winListeners.get(type) || [];
+    if (!list.includes(fn)) list.push(fn);
+    winListeners.set(type, list);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    const list = winListeners.get(type);
+    if (list) {
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    }
+  };
+  const fireWin = (type) => {
+    for (const fn of [...(winListeners.get(type) || [])]) fn();
+  };
+  t.after(() => {
+    globalThis.window.addEventListener = prevAdd;
+    globalThis.window.removeEventListener = prevRemove;
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete globalThis.navigator;
+  });
+
+  const bootDeferreds = [];
+  const bootSignals = [];
+  const sseStreams = [];
+
+  t.mock.method(globalThis, 'fetch', (url, init = {}) => {
+    const u = new URL(url, 'http://local');
+    if (u.pathname === '/api/v1/downloads') {
+      const d = Promise.withResolvers();
+      bootDeferreds.push(d);
+      bootSignals.push(init.signal);
+      return d.promise;
+    }
+    if (u.pathname === '/api/v1/downloads/events') {
+      let ctrl;
+      const body = new ReadableStream({ start(c) { ctrl = c; } });
+      const rec = { aborted: false, signal: init.signal };
+      init.signal?.addEventListener('abort', () => {
+        rec.aborted = true;
+        try { ctrl.error(new DOMException('aborted', 'AbortError')); } catch {}
+      });
+      sseStreams.push(rec);
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    }
+    return Promise.resolve(jsonRes({}));
+  });
+
+  let feedState = null;
+  function FeedHarness() {
+    feedState = useFeed({ toast() {}, route: { page: 'overview' } });
+    return html`<div class="feed-state">${feedState.conn.state}</div>`;
+  }
+
+  const m = mount(html`<${FeedHarness} />`);
+  try {
+    await waitFor(() => bootDeferreds.length === 1, { label: 'first boot snapshot in flight' });
+
+    // Trigger offline -> online while the first initial snapshot is still pending.
+    onlineFlag = false;
+    fireWin('offline');
+    await flush();
+    assert.equal(bootSignals[0].aborted, true, 'offline aborts in-flight initial boot snapshot');
+    assert.equal(feedState.conn.state, 'offline');
+
+    onlineFlag = true;
+    fireWin('online');
+    await waitFor(() => bootDeferreds.length === 2, { label: 'second boot snapshot started on online' });
+
+    // Even if the superseded first snapshot resolves (ignoring AbortSignal), bootGen must discard it.
+    bootDeferreds[0].resolve(jsonRes({ downloads: [], status_counts: { total: 0 }, event_cursor: 1 }));
+    bootDeferreds[1].resolve(jsonRes({ downloads: [], status_counts: { total: 0 }, event_cursor: 2 }));
+    await waitFor(() => feedState.conn.state === 'live', { label: 'feed live after online recovery' });
+    await flush(6);
+
+    assert.equal(sseStreams.length, 1, 'exactly one StreamClient / SSE connection must be opened');
+    assert.equal(sseStreams[0].aborted, false);
+  } finally {
+    for (const d of bootDeferreds) d.resolve(jsonRes({ downloads: [], status_counts: {}, event_cursor: 0 }));
+    m.unmount();
+  }
+  assert.equal(sseStreams[0]?.aborted, true, 'unmount stops the active StreamClient');
 });

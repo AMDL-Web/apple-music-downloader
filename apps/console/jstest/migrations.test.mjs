@@ -145,4 +145,16 @@ test('migrationDomainView and visibleTools hide inactive remote ALAC repair so c
   assert.equal(activeView.figure.value, '3');
   assert.equal(activeView.note.text, 'Faststart M4A · ALAC to FLAC · ALAC repair');
   assert.equal(activeView.summary.text, '3 tools ready');
+
+  // R10: Deep-linking ?section=migrations&tool=alac-remote-repair-v1 keeps head count consistent with panel.
+  const deepLinkedView = migrationDomainView(
+    {
+      upgrades: { data: allThree, okAt: Date.now() },
+      config: { data: { config: { download: { check_integrity: true, alac_repair_remote_enabled: false, alac_repair_remote_url: '' } } } },
+    },
+    { initialTool: TOOL_ALAC_REPAIR, remoteRepairActive: false },
+  );
+  assert.equal(deepLinkedView.figure.value, '3');
+  assert.equal(deepLinkedView.note.text, 'Faststart M4A · ALAC to FLAC · ALAC repair');
+  assert.equal(deepLinkedView.summary.text, '3 tools ready');
 });

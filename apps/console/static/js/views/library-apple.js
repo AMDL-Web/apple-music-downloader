@@ -8,7 +8,7 @@
 
 import { CloudUploadDialog, CloudTracksDialog, CloudTransferDialog, CloudActivityStrip } from './cloud-library-dialog.js';
 import { eligibleCloudTargets } from '../lib/cloud-library.js';
-import { useCloudAccounts } from '../ui/system-status.js';
+import { useCloudAccounts, useStatus } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { useMountedRef } from '../ui/hooks.js';
 import { accountLabel, appleAccounts, selectAppleAccount } from '../lib/accounts.js';
@@ -52,6 +52,8 @@ function applyMarks(items, kind, changes) {
 
 /** The selected (or default) account's sync status and full account list, polled while a sync runs. */
 export function useAppleStatus(app, selectedAccount = '') {
+  const { accounts: accountsEntry } = useStatus(['accounts']);
+  const accountsRev = accountsEntry ? `${accountsEntry.at || 0}:${accountsEntry.okAt || 0}` : '';
   const [raw, setRaw] = useState({ data: null, error: null });
   const [stamp, setStamp] = useState(0);
   useEffect(() => {
@@ -63,7 +65,7 @@ export function useAppleStatus(app, selectedAccount = '') {
     return () => {
       live = false;
     };
-  }, [stamp, app.epoch]);
+  }, [stamp, app.epoch, accountsRev]);
   const accounts = appleAccounts(raw.data);
   const data = selectAppleAccount(raw.data, selectedAccount);
   const running = Boolean(data && data.state === 'running');
@@ -72,7 +74,7 @@ export function useAppleStatus(app, selectedAccount = '') {
     const t = setTimeout(() => setStamp((n) => n + 1), SYNC_POLL_MS);
     return () => clearTimeout(t);
   }, [running, stamp]);
-  return [{ data, accounts, error: raw.error }, () => setStamp((n) => n + 1), running];
+  return [{ data, accounts, error: raw.error, loaded: Boolean(raw.data) }, () => setStamp((n) => n + 1), running];
 }
 
 export function AppleLibrary({ filters, status, reloadStatus, syncing }) {
@@ -352,9 +354,11 @@ function AppleRow({ it, kind, account, sent, add, offline, open, onOpen, onTrans
 
 /** A library-only playlist's tracks, each with Add when it has a catalog link. */
 function PlaylistTracks({ id, account, sent, add, offline }) {
+  const app = useApp();
   const [state, setState] = useState({ items: null, error: null });
   useEffect(() => {
     let live = true;
+    setState((s) => (s.error ? { items: s.items, error: null } : s));
     listAppleLibraryTracks(id, account).then(
       (r) => live && setState({ items: r.items || [], error: null }),
       (error) => live && setState({ items: null, error }),
@@ -362,7 +366,7 @@ function PlaylistTracks({ id, account, sent, add, offline }) {
     return () => {
       live = false;
     };
-  }, [id, account]);
+  }, [id, account, app.epoch]);
   if (state.error) return html`<${ErrorNote} title="Couldn't read its tracks" error=${state.error} />`;
   if (!state.items) return html`<${SkeletonJobRows} n=${3} />`;
   if (state.items.length === 0) return html`<p class="apple-tracks-empty">No tracks read yet</p>`;
