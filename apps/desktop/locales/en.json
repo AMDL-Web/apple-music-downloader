@@ -954,6 +954,24 @@
   "downloadSheetMissingTracks": "Missing tracks",
   "downloadSheetAllTracks": "All tracks",
   "downloadSheetReplacesFiles": "Replaces the downloaded files.",
+  "downloadSheetOverwriteOne": "Will overwrite 1 existing local file.",
+  "downloadSheetOverwriteMany": "Will overwrite {count} existing local files.",
+  "@downloadSheetOverwriteMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "downloadSheetMoreFiles": "+{count} more",
+  "@downloadSheetMoreFiles": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "downloadSheetFormatChange": "Format",
   "queueTabAll": "All",
   "queueTabActive": "Active · {count}",
   "@queueTabActive": {

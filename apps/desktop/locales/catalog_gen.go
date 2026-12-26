@@ -3673,6 +3673,54 @@ func (msgs Messages) DownloadSheetReplacesFiles() string {
 	return Catalog.Format(msgs.locale, "downloadSheetReplacesFiles", nil)
 }
 
+// DownloadSheetOverwriteOne says "Will overwrite 1 existing local file."
+// in the language the app shows.
+func DownloadSheetOverwriteOne() string {
+	return Catalog.Say("downloadSheetOverwriteOne", nil)
+}
+
+// DownloadSheetOverwriteOne says "Will overwrite 1 existing local file."
+// in the language of msgs.
+func (msgs Messages) DownloadSheetOverwriteOne() string {
+	return Catalog.Format(msgs.locale, "downloadSheetOverwriteOne", nil)
+}
+
+// DownloadSheetOverwriteMany says "Will overwrite {count} existing local files."
+// in the language the app shows.
+func DownloadSheetOverwriteMany(count int) string {
+	return Catalog.Say("downloadSheetOverwriteMany", map[string]any{"count": count})
+}
+
+// DownloadSheetOverwriteMany says "Will overwrite {count} existing local files."
+// in the language of msgs.
+func (msgs Messages) DownloadSheetOverwriteMany(count int) string {
+	return Catalog.Format(msgs.locale, "downloadSheetOverwriteMany", map[string]any{"count": count})
+}
+
+// DownloadSheetMoreFiles says "+{count} more"
+// in the language the app shows.
+func DownloadSheetMoreFiles(count int) string {
+	return Catalog.Say("downloadSheetMoreFiles", map[string]any{"count": count})
+}
+
+// DownloadSheetMoreFiles says "+{count} more"
+// in the language of msgs.
+func (msgs Messages) DownloadSheetMoreFiles(count int) string {
+	return Catalog.Format(msgs.locale, "downloadSheetMoreFiles", map[string]any{"count": count})
+}
+
+// DownloadSheetFormatChange says "Format"
+// in the language the app shows.
+func DownloadSheetFormatChange() string {
+	return Catalog.Say("downloadSheetFormatChange", nil)
+}
+
+// DownloadSheetFormatChange says "Format"
+// in the language of msgs.
+func (msgs Messages) DownloadSheetFormatChange() string {
+	return Catalog.Format(msgs.locale, "downloadSheetFormatChange", nil)
+}
+
 // QueueTabAll says "All"
 // in the language the app shows.
 func QueueTabAll() string {

@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
+	"time"
 
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -613,4 +616,188 @@ func runAnswerNotice(a client.RunAnswer) string {
 		return locales.StoreWaitsForNextTry()
 	}
 	return ""
+}
+
+// OverwriteInfo summarizes existing local files that a redownload will
+// replace, including file count, up to two sample paths, and on-disk codecs.
+type OverwriteInfo struct {
+	Files        int
+	Samples      []string
+	Codecs       []string
+	QualityLabel string
+	BitDepth     int
+	SampleRate   int
+	Bitrate      int
+	Loaded       bool
+}
+
+// OverwriteInfoEqual reports whether two OverwriteInfo snapshots are equal.
+func OverwriteInfoEqual(a, b OverwriteInfo) bool {
+	return a.Files == b.Files &&
+		a.QualityLabel == b.QualityLabel &&
+		a.BitDepth == b.BitDepth &&
+		a.SampleRate == b.SampleRate &&
+		a.Bitrate == b.Bitrate &&
+		a.Loaded == b.Loaded &&
+		slices.Equal(a.Samples, b.Samples) &&
+		slices.Equal(a.Codecs, b.Codecs)
+}
+
+func summarizeMainFiles(files []client.RecordMainFile, songID string) OverwriteInfo {
+	var out OverwriteInfo
+	var (
+		hasSpec    bool
+		specUnique = true
+		qlUnique   = true
+		hasQL      bool
+	)
+	for _, f := range files {
+		if songID != "" && f.SongID != songID {
+			continue
+		}
+		if f.AudioState != domain.AudioDone && !(f.AudioState == "" && f.Path != "") {
+			continue
+		}
+		out.Files++
+		if p := strings.TrimSpace(f.Path); p != "" && len(out.Samples) < 2 && !slices.Contains(out.Samples, p) {
+			out.Samples = append(out.Samples, p)
+		}
+		if c := strings.TrimSpace(f.Codec); c != "" && !slices.Contains(out.Codecs, c) {
+			out.Codecs = append(out.Codecs, c)
+		}
+		if ql := strings.TrimSpace(f.QualityLabel); ql != "" {
+			if !hasQL {
+				out.QualityLabel, hasQL = ql, true
+			} else if out.QualityLabel != ql {
+				qlUnique = false
+			}
+		}
+		if f.BitDepth > 0 || f.SampleRate > 0 || f.Bitrate > 0 {
+			if !hasSpec {
+				out.BitDepth, out.SampleRate, out.Bitrate, hasSpec = f.BitDepth, f.SampleRate, f.Bitrate, true
+			} else if out.BitDepth != f.BitDepth || out.SampleRate != f.SampleRate || out.Bitrate != f.Bitrate {
+				specUnique = false
+			}
+		}
+	}
+	if !qlUnique {
+		out.QualityLabel = ""
+	}
+	if !specUnique || len(out.Codecs) > 1 {
+		out.BitDepth, out.SampleRate, out.Bitrate = 0, 0, 0
+	}
+	return out
+}
+
+// LocalOverwrite inspects already-loaded store state (cached album RecordFiles,
+// finished job items, queue records, and marks) to produce an immediate
+// overwrite summary without waiting on network I/O.
+func (s *Store) LocalOverwrite(ref domain.ResourceRef, songID string) OverwriteInfo {
+	if !ref.Valid() {
+		return OverwriteInfo{}
+	}
+	if p := &s.Search.Album; p.ID == ref.ID && p.Kind() == ref.Kind && p.Run.OK && len(p.Run.MainFiles) > 0 {
+		ov := summarizeMainFiles(p.Run.MainFiles, songID)
+		ov.Loaded = true
+		return ov
+	}
+	var job *Job
+	if d := s.Detail(); d != nil && d.ResourceKind == ref.Kind && d.ResourceID == ref.ID && len(d.Items) > 0 {
+		job = d
+	} else if last := s.LastRun(ref); last != nil && len(last.Items) > 0 {
+		job = last
+	}
+	if job != nil {
+		var files []client.RecordMainFile
+		for _, it := range job.Items {
+			if !it.Finished() {
+				continue
+			}
+			if it.Slot != "" && it.Slot != domain.SlotMain {
+				continue
+			}
+			files = append(files, client.RecordMainFile{
+				SongID:       it.AdamID,
+				AudioState:   domain.AudioDone,
+				Path:         it.OutputPath,
+				Codec:        it.Codec,
+				QualityLabel: it.QualityLabel,
+				BitDepth:     it.BitDepth,
+				SampleRate:   it.SampleRate,
+				Bitrate:      it.Bitrate,
+				FileSize:     it.FileSize,
+			})
+		}
+		if ov := summarizeMainFiles(files, songID); ov.Files > 0 {
+			if len(ov.Samples) > 0 && len(ov.Codecs) > 0 {
+				ov.Loaded = true
+			}
+			return ov
+		}
+	}
+	var out OverwriteInfo
+	if r := s.Queue.Find(ref); r != nil {
+		if r.TracksDone > 0 {
+			out.Files = r.TracksDone
+			if songID != "" && out.Files > 1 {
+				out.Files = 1
+			}
+		}
+		if r.VideoFile != nil {
+			if r.VideoFile.Codec != "" {
+				out.Codecs = []string{r.VideoFile.Codec}
+			}
+			out.QualityLabel = r.VideoFile.QualityLabel
+		}
+	} else if m, ok := s.Records.marks[ref]; ok {
+		if m.TracksDone > 0 {
+			out.Files = m.TracksDone
+			if songID != "" && out.Files > 1 {
+				out.Files = 1
+			}
+		}
+		if m.File != nil {
+			if m.File.Codec != "" {
+				out.Codecs = []string{m.File.Codec}
+			}
+			out.QualityLabel = m.File.QualityLabel
+		}
+	}
+	return out
+}
+
+// InspectOverwrite reads the record's persisted main-slot files from the
+// backend so the redownload confirmation dialog can show exact file count,
+// sample filenames, and on-disk codecs before any reset runs.
+func (s *Store) InspectOverwrite(ref domain.ResourceRef, songID string, done func(OverwriteInfo)) {
+	if done == nil || !ref.Valid() {
+		return
+	}
+	local := s.LocalOverwrite(ref, songID)
+	if s.client == nil || local.Loaded {
+		done(local)
+		return
+	}
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
+	go func() {
+		ctx2, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		files, err := c.RecordFiles(ctx2, ref)
+		s.postEpoch(ctx, epoch, func() {
+			if err != nil {
+				done(local)
+				return
+			}
+			ov := summarizeMainFiles(files.MainFiles, songID)
+			ov.Loaded = true
+			if ov.Files == 0 && local.Files > 0 {
+				ov.Files = local.Files
+			}
+			if len(ov.Codecs) == 0 && len(local.Codecs) > 0 {
+				ov.Codecs = local.Codecs
+				ov.QualityLabel = local.QualityLabel
+			}
+			done(ov)
+		})
+	}()
 }

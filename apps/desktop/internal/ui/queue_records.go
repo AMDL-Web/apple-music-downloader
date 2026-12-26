@@ -729,9 +729,9 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 			m.Item(locales.CloudRecord()).OnClick(func() { a.openCloudUploadRecord(rec) })
 		}
 		if !paused {
+			rec := *r
 			m.Item(locales.ActionDownloadAgain()).OnClick(func() {
-				s.Reset(r.Ref, nil, nil, name)
-				a.Sync()
+				a.downloadAgainRecord(&rec)
 			})
 		}
 	}
@@ -773,6 +773,22 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 			a.askDelete(j)
 		})
 	}
+}
+
+// downloadAgainRecord opens the redownload overwrite confirmation sheet for
+// queue record r instead of resetting its files without confirmation.
+func (a *App) downloadAgainRecord(r *store.Record) {
+	if r == nil {
+		return
+	}
+	hit := recordHit(*r)
+	if hit.URL == "" {
+		hit.URL = r.Link()
+	}
+	if p := &a.Store.Search.Album; p.ID == r.Ref.ID && p.Kind() == r.Ref.Kind && p.Status == store.SearchReady && len(p.Album.AudioTraits) > 0 {
+		hit.AudioTraits = p.Album.AudioTraits
+	}
+	a.downloadAgain(hit)
 }
 
 // removeDialog confirms a record's removal, which keeps its files.

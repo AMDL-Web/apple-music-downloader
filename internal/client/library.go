@@ -295,8 +295,23 @@ type RecordFiles struct {
 	Size          int64
 	Storefront    string
 	SongStates    map[string]domain.AudioState
+	MainFiles     []RecordMainFile
 	ALACDamage    map[string]RecordFileDamage
 	CodecFallback map[string]*domain.CodecFallback
+}
+
+// RecordMainFile describes one track's main-slot file on disk returned by
+// GET /api/v1/library/{kind}s/{id}.
+type RecordMainFile struct {
+	SongID       string
+	AudioState   domain.AudioState
+	Path         string
+	Codec        string
+	QualityLabel string
+	BitDepth     int
+	SampleRate   int
+	Bitrate      int
+	FileSize     int64
 }
 
 // RecordFileDamage pairs a persisted ALACDamage with its slot sample rate for
@@ -316,8 +331,13 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 			Files  []struct {
 				Slot          string                `json:"slot"`
 				AudioState    domain.AudioState     `json:"audio_state"`
+				Path          string                `json:"path"`
+				Codec         string                `json:"codec"`
+				QualityLabel  string                `json:"quality_label"`
+				BitDepth      int                   `json:"bit_depth"`
 				FileSize      int64                 `json:"file_size"`
 				SampleRate    int                   `json:"sample_rate"`
+				Bitrate       int                   `json:"bitrate"`
 				ALACDamage    *domain.ALACDamage    `json:"alac_damage"`
 				CodecFallback *domain.CodecFallback `json:"codec_fallback"`
 			} `json:"files"`
@@ -334,6 +354,17 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 		for _, f := range t.Files {
 			if f.Slot == "main" {
 				out.Size += f.FileSize
+				out.MainFiles = append(out.MainFiles, RecordMainFile{
+					SongID:       t.SongID,
+					AudioState:   f.AudioState,
+					Path:         f.Path,
+					Codec:        f.Codec,
+					QualityLabel: f.QualityLabel,
+					BitDepth:     f.BitDepth,
+					SampleRate:   f.SampleRate,
+					Bitrate:      f.Bitrate,
+					FileSize:     f.FileSize,
+				})
 				if t.SongID != "" && f.AudioState != "" {
 					if out.SongStates == nil {
 						out.SongStates = make(map[string]domain.AudioState)

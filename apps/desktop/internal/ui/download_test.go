@@ -392,3 +392,152 @@ func TestCompletedJobDownloadAgainOpensSheetAndResetsOnFirstClick(t *testing.T) 
 		t.Fatalf("paused album unexpectedly triggered reset (resets=%d, want 3)", gotResetCount)
 	}
 }
+
+func TestQueueRedownloadOverwriteModalShowsFilesAndCodecsAndGuardsCancel(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		mu     sync.Mutex
+		resets int
+	)
+	c := testkit.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums/alb-ov":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"pinned_storefront": "jp",
+				"tracks": []map[string]any{
+					{
+						"song_id": "s1",
+						"files": []map[string]any{{
+							"slot":        "main",
+							"audio_state": domain.AudioDone,
+							"path":        "/music/Band/Moonlight/01 Opening.m4a",
+							"codec":       "alac",
+							"bit_depth":   24,
+							"sample_rate": 96000,
+						}},
+					},
+					{
+						"song_id": "s2",
+						"files": []map[string]any{{
+							"slot":        "main",
+							"audio_state": domain.AudioDone,
+							"path":        "/music/Band/Moonlight/02 Encore.m4a",
+							"codec":       "alac",
+							"bit_depth":   24,
+							"sample_rate": 96000,
+						}},
+					},
+					{
+						"song_id": "s3",
+						"files": []map[string]any{{
+							"slot":        "main",
+							"audio_state": domain.AudioDone,
+							"path":        "/music/Band/Moonlight/03 Finale.m4a",
+							"codec":       "alac",
+							"bit_depth":   24,
+							"sample_rate": 96000,
+						}},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library/albums/alb-ov/reset":
+			mu.Lock()
+			resets++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job": domain.Job{
+					ID: "j-ov-reset", Type: "album", Status: domain.JobQueued,
+					ResourceKind: domain.ResourceAlbum, ResourceID: "alb-ov",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	a, run := threadApp(t, remoteSettings(), c, nil)
+	s := a.Store
+	a.Screen = ScreenQueue
+	a.Settings.HideSidebar = true
+	s.Config.Values = map[string]any{
+		"download": map[string]any{
+			"quality_priority": []any{"aac", "alac"},
+		},
+	}
+	s.ApplySnapshot(client.DownloadList{})
+	s.SeedQueue([]store.Record{{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-ov"},
+		Name:       "Moonlight",
+		By:         "Band",
+		Storefront: "jp",
+		ResolvedAt: true,
+		Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 3, TracksWanted: 3},
+	}})
+	s.Conn.Phase = client.Live
+	s.Loaded = true
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Triggering "Download again" from the Queue row menu must open the confirmation
+	// modal instead of firing Reset immediately.
+	openRowMenuItem(t, tt, "Moonlight", "Download again")
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+
+	mu.Lock()
+	beforeConfirm := resets
+	mu.Unlock()
+	if beforeConfirm != 0 {
+		t.Fatalf("Reset fired %d times before user confirmed overwrite modal", beforeConfirm)
+	}
+	for _, want := range []string{
+		"Will overwrite 3 existing local files.",
+		"01 Opening.m4a",
+		"02 Encore.m4a",
+		"+1 more",
+		"ALAC 24/96",
+		"→",
+		"AAC 256",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("overwrite modal missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	// Clicking Cancel closes the modal with zero writes/resets.
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	tt.Frame()
+	if a.asking != nil {
+		t.Fatalf("Cancel left download confirmation modal open")
+	}
+	mu.Lock()
+	afterCancel := resets
+	mu.Unlock()
+	if afterCancel != 0 {
+		t.Fatalf("Cancel triggered %d resets, want 0", afterCancel)
+	}
+
+	// Re-open and confirm -> triggers exactly 1 Reset.
+	openRowMenuItem(t, tt, "Moonlight", "Download again")
+	run(func() bool {
+		return a.asking != nil && a.asking.overwriteSig != nil && a.asking.overwriteSig.Peek().Loaded
+	})
+	tt.Frame()
+	if err := tt.Click("Download again"); err != nil {
+		t.Fatalf("click Download again confirm: %v", err)
+	}
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return resets == 1
+	})
+}
