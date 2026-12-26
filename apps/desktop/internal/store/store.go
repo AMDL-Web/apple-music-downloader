@@ -214,10 +214,11 @@ type Store struct {
 	accountsInvSeq  uint64
 	everLive        bool
 
-	nextSeq    int
-	connGen    uint64
-	feedCursor int64
-	followers  map[string]context.CancelFunc
+	nextSeq       int
+	connGen       uint64
+	feedCursor    int64
+	deletedCursor map[string]int64
+	followers     map[string]context.CancelFunc
 	// histories names the jobs whose follower read their events from the
 	// first one, for the activity log.
 	histories map[string]bool
@@ -296,7 +297,7 @@ func New(post func(func()), notifier Notifier) *Store {
 }
 
 func (s *Store) reset() {
-	s.Conn, s.ConnChanged, s.LastLive, s.Loaded, s.snapshotIn, s.feedCursor = client.ConnState{Phase: client.Connecting}, s.now(), time.Time{}, false, false, 0
+	s.Conn, s.ConnChanged, s.LastLive, s.Loaded, s.snapshotIn, s.feedCursor, s.deletedCursor = client.ConnState{Phase: client.Connecting}, s.now(), time.Time{}, false, false, 0, nil
 	s.Jobs, s.byID, s.Counts, s.move = nil, map[string]*Job{}, domain.JobStatusCounts{}, nil
 	s.Selection, s.DetailID = map[string]bool{}, ""
 	s.followers, s.histories, s.notified, s.tracksRead = map[string]context.CancelFunc{}, map[string]bool{}, map[string]domain.JobStatus{}, map[string]bool{}
@@ -471,12 +472,17 @@ func (s *Store) Connect(c *client.Client) {
 			},
 			Snapshot: func(l client.DownloadList) {
 				batcher.flush()
-				// Only allow resetting feedCursor when FollowFeed explicitly
-				// confirmed a backend cursor rollback (database replacement),
-				// never on initial connect or a same-DB 4xx (e.g. HTTP 429) retry.
-				allowReset := pendingCursorReset
-				pendingCursorReset = false
-				s.postIf(ctx, func() { _ = s.applySnapshot(l, allowReset) })
+				// Only reset per-job cursors unconditionally when FollowFeed
+				// explicitly confirmed a backend cursor rollback (DB replacement).
+				// Initial and same-DB 4xx retry snapshots still apply list
+				// additions/deletions and Loaded state while preserving any
+				// per-job state newer than l.EventCursor.
+				mode := snapshotMerge
+				if pendingCursorReset {
+					mode = snapshotReset
+					pendingCursorReset = false
+				}
+				s.postIf(ctx, func() { _ = s.applySnapshot(l, mode) })
 			},
 			Message: func(m domain.DownloadFeedMessage) {
 				dm := decodedFeedMsg{msg: m}

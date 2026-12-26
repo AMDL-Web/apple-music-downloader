@@ -1110,16 +1110,20 @@ func TestFollowFeedSameDB429DoesNotRollBackDetailCursor(t *testing.T) {
 			dlCalls++
 			n := dlCalls
 			mu.Unlock()
-			if n >= 2 {
-				select {
-				case <-allowSecondDl:
-				case <-r.Context().Done():
-					return
-				}
-				secondDlOnce.Do(func() { close(secondDlServed) })
+			if n == 1 {
+				// Initial snapshot at cursor 6 has job-429 and job-deleted.
+				_, _ = w.Write([]byte(`{"downloads":[{"id":"job-429","status":"queued"},{"id":"job-deleted","status":"queued"}],"event_cursor":6,"total":2,"status_counts":{"queued":2,"total":2}}`))
+				return
 			}
-			// Same DB at cursor 7 (queued). Detail SSE will advance Store to cursor 8 (completed)
-			// before snapshot #2 arrives after HTTP 429 retry.
+			select {
+			case <-allowSecondDl:
+			case <-r.Context().Done():
+				return
+			}
+			secondDlOnce.Do(func() { close(secondDlServed) })
+			// During 429 retry, job-deleted was removed at event 7 while job-429 finished at event 8
+			// on its detail SSE stream. Snapshot #2 at cursor 7 MUST remove job-deleted without
+			// rolling job-429 back from event 8 completed to queued.
 			_, _ = w.Write([]byte(`{"downloads":[{"id":"job-429","status":"queued"}],"event_cursor":7,"total":1,"status_counts":{"queued":1,"total":1}}`))
 		case "/api/v1/downloads/events":
 			mu.Lock()
@@ -1223,11 +1227,19 @@ func TestFollowFeedSameDB429DoesNotRollBackDetailCursor(t *testing.T) {
 		t.Fatalf("timed out waiting for second SSE stream after 429 retry")
 	}
 
-	// Synchronize with UI queue to verify stale cursor-7 snapshot did NOT roll back cursor-8 completed.
+	// Synchronize with UI queue to verify stale cursor-7 snapshot:
+	// 1. did NOT roll back job-429's cursor-8 detail completion, AND
+	// 2. DID apply job-deleted's removal at cursor 7 so len(Jobs) == 1 and Counts match.
 	runUI(func() {
 		j := s.Job("job-429")
 		if j == nil || j.Status != domain.JobCompleted {
 			t.Fatalf("same-DB 429 retry snapshot (cursor 7) rolled back detail completion (cursor 8): got %+v", j)
+		}
+		if gone := s.Job("job-deleted"); gone != nil {
+			t.Fatalf("same-DB 429 retry snapshot (cursor 7) failed to drop job-deleted: got %+v", gone)
+		}
+		if len(s.Jobs) != 1 || s.Counts.Total != 1 || s.Counts.Completed != 1 || s.Counts.Queued != 0 {
+			t.Fatalf("unexpected jobs/counts after 429 retry merge: len(Jobs)=%d counts=%+v", len(s.Jobs), s.Counts)
 		}
 	})
 }

@@ -653,3 +653,148 @@ func TestOmniboxStandaloneISRCEntersSearchWhileBatchesStayLinks(t *testing.T) {
 		t.Fatalf("mixed ISRC + URL: Links=%d Query=%q, want 2 links and empty query", len(s.Omni.Links), s.Omni.Query())
 	}
 }
+
+// Cold-start per-job detail at cursor 11 arriving before the initial feed
+// snapshot at cursor 10 must NOT reject the initial snapshot: snapshotIn and
+// Loaded must still become true while job-a keeps its newer cursor-11 state.
+func TestColdStartDetailAheadOfInitialSnapshotStillMarksLoaded(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	s.applyDetail("job-a", client.DownloadDetail{
+		Job:         domain.Job{ID: "job-a", Status: domain.JobCompleted},
+		EventCursor: 11,
+	})
+	if s.snapshotIn || s.Loaded {
+		t.Fatalf("precondition failed: snapshotIn=%v Loaded=%v before initial snapshot", s.snapshotIn, s.Loaded)
+	}
+
+	s.ApplySnapshot(client.DownloadList{
+		EventCursor:  10,
+		Total:        2,
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 1, Total: 2},
+		Downloads: []domain.Job{
+			{ID: "job-a", Status: domain.JobRunning},
+			{ID: "job-b", Status: domain.JobQueued},
+		},
+	})
+	if !s.snapshotIn {
+		t.Fatalf("initial snapshot at cursor 10 was rejected after cold-start detail cursor 11")
+	}
+	if j := s.Job("job-a"); j == nil || j.Status != domain.JobCompleted {
+		t.Fatalf("job-a rolled back by older initial snapshot: %+v", j)
+	}
+	if j := s.Job("job-b"); j == nil || j.Status != domain.JobQueued {
+		t.Fatalf("job-b missing from initial snapshot: %+v", j)
+	}
+	if s.Counts.Total != 2 || s.Counts.Completed != 1 || s.Counts.Queued != 1 || s.Counts.Running != 0 {
+		t.Fatalf("Counts after initial snapshot merge = %+v, want {Queued:1 Completed:1 Total:2}", s.Counts)
+	}
+}
+
+// End-to-end FollowFeed cold-start regression: per-job detail at cursor 11
+// arrives before the initial GET /downloads snapshot at cursor 10; once the
+// initial snapshot and SSE replay event 11 arrive, snapshotIn and Loaded both
+// become true while job-a stays completed.
+func TestColdStartFollowFeedDetailAheadMarksLoaded(t *testing.T) {
+	t.Parallel()
+	allowInit := make(chan struct{})
+	initHit := make(chan struct{})
+	var initOnce sync.Once
+	event11Sent := make(chan struct{})
+	var evOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			initOnce.Do(func() { close(initHit) })
+			select {
+			case <-allowInit:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte(`{"downloads":[{"id":"job-a","status":"running"},{"id":"job-b","status":"queued"}],"event_cursor":10,"total":2,"status_counts":{"running":1,"queued":1,"total":2}}`))
+		case "/api/v1/downloads/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("id: 11\ndata: {\"type\":\"download_upserted\",\"event_id\":11,\"job\":{\"id\":\"job-a\",\"status\":\"completed\"},\"status_counts\":{\"queued\":1,\"completed\":1,\"total\":2}}\n\n"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			evOnce.Do(func() { close(event11Sent) })
+			<-r.Context().Done()
+		case "/api/v1/queue/counts":
+			_, _ = w.Write([]byte(`{"active":1,"done":1,"failed":0}`))
+		case "/api/v1/queue":
+			_, _ = w.Write([]byte(`{"rows":[],"total":0,"has_more":false}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+
+	var (
+		mu       sync.Mutex
+		s        *Store
+		loadedCh = make(chan struct{})
+		loadOnce sync.Once
+	)
+	runUI := func(fn func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		fn()
+		if s != nil && s.snapshotIn && s.Loaded {
+			loadOnce.Do(func() { close(loadedCh) })
+		}
+	}
+	s = New(runUI, nil)
+	defer func() { runUI(func() { s.Close() }) }()
+
+	runUI(func() { s.Connect(c) })
+
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-initHit:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for initial GET /downloads")
+	}
+
+	// Cold-start detail arrives at cursor 11 before initial snapshot cursor 10.
+	runUI(func() {
+		s.applyDetail("job-a", client.DownloadDetail{
+			Job:         domain.Job{ID: "job-a", Status: domain.JobCompleted},
+			EventCursor: 11,
+		})
+	})
+
+	// Release initial snapshot (cursor 10) and wait for SSE event 11 + Loaded.
+	close(allowInit)
+	select {
+	case <-event11Sent:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for SSE event 11")
+	}
+	select {
+	case <-loadedCh:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for snapshotIn && Loaded after cold-start detail cursor 11")
+	}
+
+	runUI(func() {
+		if !s.snapshotIn || !s.Loaded {
+			t.Fatalf("expected snapshotIn=true Loaded=true, got snapshotIn=%v Loaded=%v", s.snapshotIn, s.Loaded)
+		}
+		if j := s.Job("job-a"); j == nil || j.Status != domain.JobCompleted {
+			t.Fatalf("job-a = %+v, want completed", j)
+		}
+		if j := s.Job("job-b"); j == nil || j.Status != domain.JobQueued {
+			t.Fatalf("job-b = %+v, want queued", j)
+		}
+	})
+}
