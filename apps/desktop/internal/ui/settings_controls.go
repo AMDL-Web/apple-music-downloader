@@ -327,6 +327,7 @@ func bindSelectA11yWith(trigger ui.Element, title string, openFn func() bool, cu
 	openedKeyed := false
 	openedOnTrigger := false
 	openedOnOwnInput := false
+	var openTabSeq uint64
 	ui.Watch(openFn, func(open, prev bool) {
 		if open {
 			wasOpen = true
@@ -334,6 +335,9 @@ func bindSelectA11yWith(trigger ui.Element, title string, openFn func() bool, cu
 			openedOnOwnInput = ownInput != nil && ownInput.Focused()
 			focusedBeforeOpen = false
 			openedKeyed = trigger.Valid() && trigger.FocusVisible()
+			if a := windowApp(c); a != nil {
+				openTabSeq = a.tabSeq
+			}
 			before = ui.Untrack(currentLabel)
 			return
 		}
@@ -348,7 +352,7 @@ func bindSelectA11yWith(trigger ui.Element, title string, openFn func() bool, cu
 			closedByTab := false
 			if a != nil {
 				closeSeq = a.inputSeq
-				closedByTab = a.lastInputKey == ui.KeyTab && a.lastInputMods&^ui.Shift == 0
+				closedByTab = a.tabSeq > openTabSeq && a.lastInputKey == ui.KeyTab && a.lastInputMods&^ui.Shift == 0
 			}
 			markPopupClosing(c)
 			c.Post(func() {
@@ -524,6 +528,9 @@ func settingsSelectItemRich(item ui.Element, ch settingsRichChoice, checked func
 }
 
 func settingsSelectPanel(panel ui.Element, width float32) {
+	if a := windowApp(ui.Current()); a != nil {
+		panel.ObserveInput(a.observeUserInput)
+	}
 	panel.Style(
 		style.MinWidth(width+2*settingsMenuInset), style.Padding(settingsMenuInset-1), style.Gap(1),
 		style.Dynamic(func() style.Attr {

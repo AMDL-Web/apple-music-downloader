@@ -454,6 +454,7 @@ type App struct {
 	// Detail/sidebar/screen focus handoff state for accessible navigation.
 	rootEl                ui.Element
 	inputSeq              uint64
+	tabSeq                uint64
 	lastInputKey          ui.Key
 	lastInputMods         ui.Modifiers
 	gridFocusSeq          uint64
@@ -822,6 +823,9 @@ func (a *App) observeUserInput(ev ui.InputEvent) {
 		a.inputSeq++
 		a.lastInputKey = ev.Key
 		a.lastInputMods = ev.Mods
+		if ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
+			a.tabSeq++
+		}
 	}
 }
 

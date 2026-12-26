@@ -167,10 +167,11 @@ func (a *App) playerSlot(gap ui.Element) {
 // dismiss the first click or change the expanded player's selected pane.
 func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 	p := a.Player
+	ctrlCtx := ui.Current()
 	queue := ui.NewSignal(false)
-	var speakerBtn, queueBtn, activeTrigger ui.Element
+	var speakerBtn, queueBtn, activeTrigger, muteEl, sliderEl ui.Element
 	openedByKey := false
-	var openSeq uint64
+	var openTabSeq uint64
 	toggle := func(showQueue bool) func() {
 		return func() {
 			btn := speakerBtn
@@ -187,7 +188,7 @@ func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 			}
 			activeTrigger = btn
 			openedByKey = keyed
-			openSeq = a.inputSeq
+			openTabSeq = a.tabSeq
 			queue.Set(showQueue)
 			open.Set(true)
 		}
@@ -196,14 +197,52 @@ func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 		HasPopup(ui.PopupDialog).Expanded(func() bool { return open.Get() && !queue.Get() }).
 		Style(s.TextColor(adaptiveInk.Muted), s.When(func() bool { return open.Get() && !queue.Get() }, s.TextColor(adaptiveInk.Accent))).
 		Children(func() { p.volumeIcon(16) })
+	speakerBtn.OnKey(func(k ui.KeyEvent) bool {
+		if k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 && open.Peek() && !queue.Peek() {
+			if sliderEl.Valid() {
+				sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+			} else if muteEl.Valid() {
+				muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+			}
+			return true
+		}
+		return false
+	})
 	p.transport(false, 6)
 	queueBtn = playerButton("queue", locales.PlayerQueue(), icQueue, toggle(true)).
 		HasPopup(ui.PopupDialog).Expanded(func() bool { return open.Get() && queue.Get() }).
 		Style(s.When(func() bool { return open.Get() && queue.Get() }, s.TextColor(adaptiveInk.Accent)))
+	queueBtn.OnKey(func(k ui.KeyEvent) bool {
+		// If Tab arrives on the same frame Enter opened the queue dialog
+		// before afterNextFrame moves focus in, consume it so focus stays
+		// trapped inside the opening dialog rather than escaping to the page.
+		return k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 && open.Peek() && queue.Peek()
+	})
 	ui.Watch(p.expanded.Get, func(expanded, _ bool) {
 		if expanded {
 			open.Set(false)
 		}
+	})
+	ui.Watch(open.Get, func(isOpen, prev bool) {
+		if !prev || isOpen {
+			return
+		}
+		target := activeTrigger
+		keyed := openedByKey
+		if !target.Valid() {
+			return
+		}
+		ctrlCtx.Post(func() {
+			if open.Peek() || !target.Valid() {
+				return
+			}
+			// Restore focus to the trigger when dismissal left the window
+			// unfocused (e.g. clicking empty canvas), without stealing focus
+			// from a real focusable control clicked outside.
+			if (!a.rootEl.Valid() || !a.rootEl.FocusWithin()) && !ctrlCtx.FocusInOverlay() {
+				target.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
+			}
+		})
 	})
 	const offset, volumePad = 6, 7
 	space := gap.Size()
@@ -211,7 +250,10 @@ func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 		// Only back the wash with solid sidebar paint when the tool would
 		// otherwise show navigation text through it on a short window.
 		ctx := ui.Current()
-		var muteEl, sliderEl ui.Element
+		muteEl, sliderEl = ui.Element{}, ui.Element{}
+		ui.OnCleanup(func() {
+			muteEl, sliderEl = ui.Element{}, ui.Element{}
+		})
 		panel.ObserveInput(a.observeUserInput)
 		panel.Role(ui.RoleDialog).Label(func() string {
 			if queue.Get() {
@@ -275,15 +317,22 @@ func (a *App) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 			open.Set(false)
 		})
 		ui.Show(queue.Get, func() {
-			a.miniQueue(openedByKey, openSeq, open.Peek)
+			a.miniQueue(openedByKey, openTabSeq, open.Peek)
 		}, func() {
 			miniCard().Style(s.Padding(volumePad, 6)).Children(func() {
 				muteEl, sliderEl = p.volumeRow(false)
 			})
 			keyed := openedByKey
-			wantSeq := openSeq
+			wantTabSeq := openTabSeq
 			afterNextFrame(func() {
-				if a.inputSeq == wantSeq && open.Peek() && !queue.Peek() && muteEl.Valid() && !panel.FocusWithin() {
+				if !open.Peek() || queue.Peek() || panel.FocusWithin() {
+					return
+				}
+				if a.tabSeq > wantTabSeq && sliderEl.Valid() {
+					sliderEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+					return
+				}
+				if muteEl.Valid() {
 					muteEl.Focus(ui.FocusOptions{PreventScroll: true, FocusVisible: keyed, NoRing: !keyed})
 				}
 			})

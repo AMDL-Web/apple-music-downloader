@@ -29,12 +29,14 @@ func (e queueEntry) key() queueEntryKey {
 }
 
 type queueRowsOpts struct {
-	initialFocus bool
-	initialKeyed bool
-	initialSeq   uint64
-	trapTab      bool
-	inputSeq     func() uint64
-	isOpen       func() bool
+	initialFocus  bool
+	initialKeyed  bool
+	initialTabSeq uint64
+	trapTab       bool
+	inputSeq      func() uint64
+	tabSeq        func() uint64
+	lastTabShift  func() bool
+	isOpen        func() bool
 }
 
 // Both views address occurrences, not catalog IDs: a song can be queued twice.
@@ -162,9 +164,9 @@ func (p *Playback) queueRows(pitch float32, index func() int, opts queueRowsOpts
 	prepareAppleRows(rows)
 	ui.Watch(index, func(i, _ int) { rows.ScrollTo(i, s.Center) })
 	if opts.initialFocus {
-		wantSeq := opts.initialSeq
+		wantTabSeq := opts.initialTabSeq
 		afterNextFrame(func() {
-			if curSeq() != wantSeq || !stillOpen() || rows.FocusWithin() {
+			if !stillOpen() || rows.FocusWithin() {
 				return
 			}
 			n := len(p.order.Peek())
@@ -175,7 +177,18 @@ func (p *Playback) queueRows(pitch float32, index func() int, opts queueRowsOpts
 			if target < 0 || target >= n {
 				target = 0
 			}
-			focusRow(target, opts.initialKeyed)
+			keyed := opts.initialKeyed
+			if opts.tabSeq != nil {
+				if steps := int(opts.tabSeq() - wantTabSeq); steps > 0 {
+					keyed = true
+					if opts.lastTabShift != nil && opts.lastTabShift() {
+						target = (target - steps%n + n) % n
+					} else {
+						target = (target + steps) % n
+					}
+				}
+			}
+			focusRow(target, keyed)
 		})
 	}
 	return rows.Style(s.Grow(1), s.MinHeight(0)).Element
@@ -189,7 +202,7 @@ func (p *Playback) miniQueueHeight() float32 {
 	return 2*miniQueueInset + miniQueuePitch*float32(min(5, len(p.order.Get())))
 }
 
-func (a *App) miniQueue(keyed bool, openSeq uint64, isOpen func() bool) {
+func (a *App) miniQueue(keyed bool, openTabSeq uint64, isOpen func() bool) {
 	p := a.Player
 	miniCard().Key("player-mini-queue").Label(locales.PlayerQueue()).Style(
 		s.Padding(miniQueueInset), s.MinHeight(0), s.Shrink(1),
@@ -200,12 +213,14 @@ func (a *App) miniQueue(keyed bool, openSeq uint64, isOpen func() bool) {
 			return s.Px(7 * float32(max(2, len(strconv.Itoa(len(p.order.Get()))))))
 		})
 		rows := p.queueRows(miniQueuePitch, index.Get, queueRowsOpts{
-			initialFocus: true,
-			initialKeyed: keyed,
-			initialSeq:   openSeq,
-			trapTab:      true,
-			inputSeq:     func() uint64 { return a.inputSeq },
-			isOpen:       isOpen,
+			initialFocus:  true,
+			initialKeyed:  keyed,
+			initialTabSeq: openTabSeq,
+			trapTab:       true,
+			inputSeq:      func() uint64 { return a.inputSeq },
+			tabSeq:        func() uint64 { return a.tabSeq },
+			lastTabShift:  func() bool { return a.lastInputMods&ui.Shift != 0 },
+			isOpen:        isOpen,
 		}, func(b ui.Element, e queueEntry, active func() bool) {
 			b.Description(e.track.Artist).Style(s.Padding(0, 7), s.Gap(6), s.Radius(radiusInner)).Children(func() {
 				ink := s.When(active, s.TextColor(adaptiveInk.Accent))

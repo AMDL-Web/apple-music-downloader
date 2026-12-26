@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
@@ -1223,8 +1224,261 @@ func TestA11yMiniPlayerPopoversTrapTabAndMatchDialogRole(t *testing.T) {
 	}
 	tt.ClickAt(ui.Point{X: 900, Y: 400})
 	settleTester(tt)
-	if qBtn, _ = tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); qBtn.Expanded {
-		t.Fatal("clicking outside did not dismiss mini-queue popover")
+	if qBtn, _ = tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); qBtn.Expanded || !qBtn.Focused {
+		t.Fatalf("clicking empty canvas outside mini-queue: Expanded=%v Focused=%v, want false / true", qBtn.Expanded, qBtn.Focused)
 	}
 	assertZeroDiagnostics(t, tt, "r1-bugs4-5-mini-popovers")
+}
+
+// TestA11yStaleTabDoesNotReFocusOffscreenInputOnEsc verifies R2 Bug 1:
+// Tab/Shift+Tab prior to opening a dropdown must not be misclassified as a
+// Tab-dismissal of that dropdown; programmatically opening a deep dropdown
+// (e.g. Language) after scrolling past an earlier focused text field (Active
+// jobs) and pressing Escape must return focus to the trigger so subsequent
+// typing never mutates the offscreen text field.
+func TestA11yStaleTabDoesNotReFocusOffscreenInputOnEsc(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Exact reproduction of programmatic SelectBaseOpen after stale Tab/Shift+Tab.
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Config.Values = map[string]any{
+		"download": map[string]any{"max_running_jobs": float64(3)},
+	}
+	jobsSig := ui.NewSignal("3")
+	langSig := ui.NewSignal("en")
+	langOpen := ui.NewSignal(false)
+	st := ui.NewScrollState()
+	view := func() {
+		a.ensureSignals()
+		c := ui.Current()
+		bindWindowApp(c, a)
+		root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		a.rootEl = root
+		root.ObserveInput(a.observeUserInput)
+		root.Children(func() {
+			ui.ScrollView().TrackScroll(st).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(20)).Children(func() {
+					_, _ = fieldBoxLabeled("active-jobs", locales.FieldMaxJobsLabel(), jobsSig, "3", false)
+					ui.ButtonBase().Label("Next focus stop").Style(style.Height(32)).Children(func() {
+						ui.Text("Next focus stop")
+					})
+					ui.Box().Style(style.Height(1750))
+					sel := ui.SelectBaseOpen(langSig, langOpen)
+					settingsSelectOptions("app-language", locales.SettingsLanguageLabel(), settingsChoiceWidth, langSig, sel, func() []settingsChoice {
+						return []settingsChoice{
+							{value: "en", label: "English"},
+							{value: "ja", label: "日本語"},
+						}
+					})
+				})
+			})
+		})
+	}
+	tt := stillTester(view, 1280, 800)
+	defer tt.Close()
+	settleTester(tt)
+
+	// Focus Active jobs -> Tab -> Shift+Tab (leaves stale KeyTab in lastInputKey).
+	jobsIn, ok := tt.AccessByRole(ui.RoleTextField, locales.FieldMaxJobsLabel())
+	if !ok {
+		t.Fatal("missing Active jobs text field")
+	}
+	tt.ClickAt(jobsIn.Bounds.Center())
+	tt.Key(0, ui.KeyTab)
+	tt.Key(ui.Shift, ui.KeyTab)
+	settleTester(tt)
+	if cur, ok := focusedAccess(tt); !ok || cur.Name != locales.FieldMaxJobsLabel() {
+		t.Fatalf("expected Active jobs focused after Tab+Shift+Tab, got (%v, %+v)", ok, cur)
+	}
+
+	// Scroll to bottom so Active jobs is ~1700px offscreen, programmatically open Language, then press Esc.
+	st.ScrollTo(0, st.MaxY())
+	settleTester(tt)
+	langOpen.Set(true)
+	settleTester(tt)
+	if btn, _ := tt.AccessByRole(ui.RolePopUpButton, locales.SettingsLanguageLabel()); !btn.Expanded {
+		t.Fatal("programmatic open did not expand Language dropdown")
+	}
+	tt.Key(0, ui.KeyEscape)
+	settleTester(tt)
+
+	// Typing "5" must NOT modify Active jobs, and focus must rest on Language trigger.
+	tt.Type("5")
+	settleTester(tt)
+	if jobsSig.Peek() != "3" {
+		t.Fatalf("offscreen Active jobs mutated to %q after Esc from Language", jobsSig.Peek())
+	}
+	if cur, ok := focusedAccess(tt); !ok || cur.Role != ui.RolePopUpButton || cur.Name != locales.SettingsLanguageLabel() {
+		t.Fatalf("focus after Esc from programmatic Language = (%v, %+v), want Language popUpButton", ok, cur)
+	}
+
+	// 2. Also verify on the full Settings screen (Active jobs -> Tab -> Shift+Tab -> scroll -> Language -> Esc -> Type("5")).
+	sa, stt, _, _ := editSettingsApp(t, "jobs")
+	defer stt.Close()
+	topJobs, ok := stt.AccessByRole(ui.RoleTextField, locales.FieldMaxJobsLabel())
+	if !ok {
+		t.Fatal("Settings missing Active jobs text field")
+	}
+	stt.ClickAt(topJobs.Bounds.Center())
+	stt.Key(0, ui.KeyTab)
+	stt.Key(ui.Shift, ui.KeyTab)
+	settleTester(stt)
+	sa.showSection("appearance")
+	settleTester(stt)
+	langBtn, ok := stt.AccessByRole(ui.RolePopUpButton, locales.SettingsLanguageLabel())
+	if !ok || langBtn.Offscreen {
+		t.Fatal("Settings missing visible Language popUpButton")
+	}
+	stt.ClickAt(langBtn.Bounds.Center())
+	settleTester(stt)
+	stt.Key(0, ui.KeyEscape)
+	settleTester(stt)
+	stt.Type("5")
+	settleTester(stt)
+	if got := valueText(sa.Store.Config.Value("download.max_running_jobs")); got != "3" || sa.set.edit.text["download.max_running_jobs"] != "" {
+		t.Fatalf("Settings Active jobs mutated after Language Esc: saved=%q draft=%q", got, sa.set.edit.text["download.max_running_jobs"])
+	}
+	if cur, ok := focusedAccess(stt); !ok || cur.Role != ui.RolePopUpButton || cur.Name != locales.SettingsLanguageLabel() {
+		t.Fatalf("Settings focus after Language Esc = (%v, %+v), want Language popUpButton", ok, cur)
+	}
+	assertZeroDiagnostics(t, stt, "r2-bug1-stale-tab-esc")
+}
+
+// TestA11yMiniPlayerSameFrameEnterTabKeepsFocusInPopover verifies R2 Bug 2:
+// Dispatching Enter and Tab back-to-back on player-speaker or player-queue
+// keeps the popover open and keeps focus strictly inside the popover rather
+// than escaping to Previous track or Downloading now.
+func TestA11yMiniPlayerSameFrameEnterTabKeepsFocusInPopover(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetReduceMotion(true)
+	run(func() bool { return a.Store.Loaded })
+	a.Go(ScreenQueue)
+	settleTester(tt)
+
+	tracks := []listening.Track{
+		{ID: "sf-1", Title: "SameFrame One", Artist: "Artist A", Duration: 180 * time.Second},
+		{ID: "sf-2", Title: "SameFrame Two", Artist: "Artist B", Duration: 200 * time.Second},
+	}
+	p.Begin(tracks, listening.Start{Index: 0, Volume: 0.7})
+	p.setState(listening.Status{ID: "sf-1", Index: 0, Playing: true, Volume: 0.7, Duration: 180 * time.Second})
+	settleTester(tt)
+
+	// 1. Volume trigger: Enter + immediate Tab (without intermediate settle).
+	if err := tt.Focus(locales.PlayerVolume()); err != nil {
+		t.Fatal(err)
+	}
+	tt.KeyPress(0, ui.KeyEnter)
+	tt.KeyPress(0, ui.KeyTab)
+	tt.KeyRelease(0, ui.KeyEnter)
+	tt.KeyRelease(0, ui.KeyTab)
+	settleTester(tt)
+
+	spk, _ := tt.AccessByRole(ui.RoleButton, locales.PlayerVolume())
+	if !spk.Expanded {
+		t.Fatal("volume popover closed after Enter+Tab")
+	}
+	cur, ok := focusedAccess(tt)
+	if !ok || (cur.Name != locales.PlayerMute() && cur.Role != ui.RoleSlider) {
+		t.Fatalf("Enter+Tab on volume trigger escaped popover to (%v, %+v)", ok, cur)
+	}
+	tt.Key(0, ui.KeyEscape)
+	settleTester(tt)
+
+	// 2. Mini-queue trigger: Enter + immediate Tab (without intermediate settle).
+	if err := tt.Focus(locales.PlayerQueue()); err != nil {
+		t.Fatal(err)
+	}
+	tt.KeyPress(0, ui.KeyEnter)
+	tt.KeyPress(0, ui.KeyTab)
+	tt.KeyRelease(0, ui.KeyEnter)
+	tt.KeyRelease(0, ui.KeyTab)
+	settleTester(tt)
+
+	qBtn, _ := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue())
+	if !qBtn.Expanded {
+		t.Fatal("mini-queue popover closed after Enter+Tab")
+	}
+	cur, ok = focusedAccess(tt)
+	if !ok || (cur.Name != "SameFrame One" && cur.Name != "SameFrame Two") {
+		t.Fatalf("Enter+Tab on queue trigger escaped popover to (%v, %+v)", ok, cur)
+	}
+	assertZeroDiagnostics(t, tt, "r2-bug2-enter-tab")
+}
+
+// TestA11yMiniPlayerOutsideClickRestoresTriggerFocus verifies R2 Bug 3:
+// Dismissing a keyboard-opened volume or queue popover by clicking empty
+// canvas restores focus to the originating trigger, whereas clicking a real
+// focusable button outside leaves focus on that clicked button.
+func TestA11yMiniPlayerOutsideClickRestoresTriggerFocus(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	p := NewPlayback()
+	p.Available.Set(true)
+	a.Player = p
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetReduceMotion(true)
+	run(func() bool { return a.Store.Loaded })
+	a.Go(ScreenQueue)
+	settleTester(tt)
+
+	tracks := []listening.Track{
+		{ID: "oc-1", Title: "Canvas Song One", Artist: "Artist A", Duration: 180 * time.Second},
+		{ID: "oc-2", Title: "Canvas Song Two", Artist: "Artist B", Duration: 200 * time.Second},
+	}
+	p.Begin(tracks, listening.Start{Index: 0, Volume: 0.7})
+	p.setState(listening.Status{ID: "oc-1", Index: 0, Playing: true, Volume: 0.7, Duration: 180 * time.Second})
+	settleTester(tt)
+
+	// 1. Keyboard open Volume -> click empty canvas (900, 400) -> focus returns to player-speaker.
+	if err := tt.Focus(locales.PlayerVolume()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	settleTester(tt)
+	tt.ClickAt(ui.Point{X: 900, Y: 400})
+	settleTester(tt)
+	if spk, _ := tt.AccessByRole(ui.RoleButton, locales.PlayerVolume()); spk.Expanded || !spk.Focused {
+		t.Fatalf("volume outside blank click: Expanded=%v Focused=%v, want false / true", spk.Expanded, spk.Focused)
+	}
+
+	// 2. Keyboard open Queue -> click empty canvas (900, 400) -> focus returns to player-queue.
+	if err := tt.Focus(locales.PlayerQueue()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	settleTester(tt)
+	tt.ClickAt(ui.Point{X: 900, Y: 400})
+	settleTester(tt)
+	if qBtn, _ := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); qBtn.Expanded || !qBtn.Focused {
+		t.Fatalf("queue outside blank click: Expanded=%v Focused=%v, want false / true", qBtn.Expanded, qBtn.Focused)
+	}
+
+	// 3. Keyboard open Queue -> click real outside sidebar button (Library) -> focus stays on Library (no steal).
+	tt.Key(0, ui.KeyEnter)
+	settleTester(tt)
+	libBtn, ok := tt.AccessByRole(ui.RoleButton, locales.NavLibrary())
+	if !ok {
+		t.Fatalf("missing %q nav button", locales.NavLibrary())
+	}
+	tt.ClickAt(libBtn.Bounds.Center())
+	settleTester(tt)
+	if qBtn, _ := tt.AccessByRole(ui.RoleButton, locales.PlayerQueue()); qBtn.Expanded {
+		t.Fatal("mini-queue stayed open after clicking external Library nav button")
+	}
+	if cur, ok := focusedAccess(tt); !ok || cur.Name != locales.NavLibrary() {
+		t.Fatalf("clicking external Library button lost/stole focus: (%v, %+v)", ok, cur)
+	}
+	assertZeroDiagnostics(t, tt, "r2-bug3-outside-click")
 }
