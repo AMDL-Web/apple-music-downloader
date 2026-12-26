@@ -53,10 +53,11 @@ Implement probing and transformation in its domain package (for example,
 
 ### Step 2 — Upgrade registry & zero-migration persistence (`internal/upgrade`)
 
-- Register the tool with a stable kebab-case ID (e.g. `faststart-m4a-v1`, `alac-to-flac-v1`) in
+- Register the tool with a stable kebab-case ID (e.g. `faststart-m4a-v1`, `alac-to-flac-v1`, `alac-remote-repair-v1`) in
   `internal/upgrade`.
   - **`faststart-m4a-v1`**: move a tail `moov` ahead of `mdat` and put available tag padding beside `ilst` within `moov/udta/meta` in one pass. Existing faststart files with reusable top-level padding can be upgraded separately from Settings → Migrations. This optional pass stages a full rewrite once, preserving file size and media offsets but changing checksums. Desktop keeps previous dismissals and shows a one-time release note rather than automatically opening the wizard for padding-only results. Old scans must be refreshed; `probe.metadata_padding` counts the padding-only subset of `actionable`.
   - **`alac-to-flac-v1`**: pure-Go lossless ALAC (`.m4a`) to FLAC (`.flac`) library converter with Vorbis Comment + picture tagging, embedded cover handling (`cover_mode`: `all_jpeg` [default], `oversized`, `none`) for FLAC's 16 MiB picture block limit, compression level `0..8` (`flac_compression_level`, default `5`), and atomic `amdl.db` path/codec synchronization before deleting the superseded `.m4a`. Strictly opt-in via **Settings → Migrations** or `amdl migrate run alac-to-flac-v1` (never auto-prompts on startup).
+  - **`alac-remote-repair-v1`**: opt-in dual-mode (`db` damaged records or local `dir` scan) lossless ALAC escape-frame repair via the vendor-neutral HTTP v2 challenge-response protocol ([docs/alac-repair-protocol.md](alac-repair-protocol.md)). Sends only track ISRC, short alignment anchors, and a random `challenge_nonce` (never uploads audio), verifies four local zero-trust checks before atomic replacement, and updates `amdl.db` damage state when running in `db` scope. Strictly opt-in via **Settings → Migrations** or `amdl migrate run alac-remote-repair-v1` (never auto-prompts on startup).
 - Persist per-tool state (`dismissed`, user options, latest probe, last run) in
   `amdl.db`'s existing `config_meta` key-value table so adding a tool never
   requires a DB schema migration.
@@ -94,11 +95,12 @@ Implement probing and transformation in its domain package (for example,
   instead of skipping it. Fresh installs stamp `LastSeenVersion` immediately and
   never see post-update welcome.
 - **One unified linear pipeline across versions**: when a user jumps across
-  multiple releases (for example v2.3 → v2.5+ requiring both Legacy Wrapper
-  cleanup and Faststart M4A migration), queue every pending stage into
+  multiple releases (for example v2.3 → v2.8 requiring Legacy Wrapper cleanup,
+  Faststart M4A migration, and the 2.8 Welcome Guide), queue every pending stage into
   `OpenUpgradePipeline(...)` in priority order (`[Legacy Wrapper]` → `Faststart
-  M4A` → `What's New` highlights; opt-in tools like `alac-to-flac-v1` stay in
-  **Settings → Migrations** rather than auto-expanding). Keep the space above the
+  M4A` → `What's New` / 2.8 3-step Welcome Guide; opt-in tools like
+  `alac-to-flac-v1` and `alac-remote-repair-v1` stay in **Settings → Migrations**
+  rather than auto-expanding). Keep the space above the
   app icon pure and open; show a quiet stage eyebrow above the heading when
   multiple stages are queued (`Stage 1 of 2 · Retire Legacy Wrapper`) and render
   grouped progress dots centered in the bottom action bar (completed stages turn

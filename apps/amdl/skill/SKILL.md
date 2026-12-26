@@ -1,13 +1,13 @@
 ---
 name: amdl
-description: Download music from Apple Music with the amdl command line or the amdl MCP server - search the catalog, start and follow downloads, check jobs, Apple Music accounts and the local backend. Use when asked to find, download or check Apple Music albums, songs, playlists or artists with amdl, when authoring or checking processing rules, when an amdl command exits non-zero, or when setting amdl up for an agent.
+description: Download and manage Apple Music libraries with the amdl command line or the amdl MCP server - search the catalog, start and follow downloads, manage jobs, upload or transfer tracks across Apple Music Cloud Libraries, repair damaged ALAC files, run library migrations, author processing rules or hooks, check accounts and diagnose the local backend. Use when asked to find, download, upload, transfer, repair or check Apple Music albums, songs, playlists or artists with amdl, when authoring or checking processing rules, when an amdl command exits non-zero, or when setting amdl up for an agent.
 ---
 
 # amdl
 
 One amdl server, two ways in:
 
-- **MCP tools** (`search_tools`, `call_read`, `call_write`, `call_destructive`) when this client has the amdl MCP server: use them in a conversation. `search_tools` discovers all 68 capabilities and their input schemas; invoke each capability through its safety tier (`call_read`, `call_write`, or `call_destructive`).
+- **MCP tools** (`search_tools`, `call_read`, `call_write`, `call_destructive`) when this client has the amdl MCP server: use them in a conversation. `search_tools` discovers all 85 capabilities and their input schemas; invoke each capability through its safety tier (`call_read`, `call_write`, or `call_destructive`).
 - **The `amdl` command** otherwise, and in shells, scripts and CI. `amdl cli search "<task>"` finds the command for a task; `amdl schema <command>` shows its flags, request and exit codes (`--view full` adds the body and output schemas).
 
 ## Download
@@ -19,6 +19,21 @@ On the command line:
 1. `amdl search "<terms>" --types albums,songs`, then `amdl artists albums <artist_id>` for an artist hit; `amdl albums get <album_id>` lists an album's songs and `amdl playlists get <playlist_id>` a playlist's (the `tracks` key), each with a `url` that downloads it alone; `amdl lookup <url>` previews a pasted link.
 2. `amdl download <url>...` starts jobs. A link already queued or running is rejected with `duplicate_active` and the `existing_job_id` to follow. A link whose every track is downloaded answers `already_downloaded` and queues nothing; `amdl library reset <kind> <id> --what audio` downloads it again, and `--codec` is ignored: `amdl library download <kind> <id> --codec <codec>` adds another quality as a second file. A song or artist link answers `pending` with no `job_id`: it is read into records first, and `amdl library pending list` shows it until then.
 3. `amdl jobs wait <job_id> --timeout 30m` follows one; `amdl download <url> --wait` does both. Files land on the server's disk.
+
+## Cloud library upload and cross-region transfer
+
+Cloud library operations require an **exact `account_id`** from `list_accounts` (`amdl accounts`); unlike catalog/Apple library reads, cloud tools do not resolve region shorthand.
+
+- **Upload**: `create_cloud_library_upload` (`amdl cloud upload --account-id <id> --paths <paths>` or `--library <json>`) uploads audio files from server paths or already-downloaded AMDL library records to Apple Music iCloud Music Library.
+- **Cross-region transfer**: always preview first with `preview_cloud_library_transfer` (`amdl cloud transfer-preview <url> --account-id <id>`) to inspect catalog matches, duplicates and required uploads without writing; then start with `create_cloud_library_transfer` (`amdl cloud transfer <url> --account-id <id>`).
+- **Track & edit**: follow upload/transfer jobs with `list_cloud_library_jobs` / `get_cloud_library_job` (`amdl cloud jobs`, `amdl cloud job <job_id>`), cancel or resume with `cancel_cloud_library_job` / `retry_cloud_library_job`, and inspect or edit uploaded metadata with `list_cloud_library_tracks` / `edit_cloud_library_tracks`.
+- **Delete**: `delete_cloud_library_tracks` and `delete_cloud_library_job` (`amdl cloud delete`, `amdl cloud delete-job`) are destructive; ask the user before invoking `call_destructive` or adding `--yes`.
+
+## ALAC repair, library migrations and hooks
+
+- **Per-record remote lossless ALAC repair**: when `download.alac_repair_remote_enabled` is enabled, `repair_resource_alac` (`amdl library repair-alac <kind> <id>`, optional `--song-id`) repairs damaged ALAC `.m4a` tracks via the configured remote v2 challenge-response endpoint without uploading audio.
+- **Library migrations**: check `list_migrations` (`amdl migrate list`) and run a read-only `scan_migration` (`amdl migrate scan <tool_id> --scope db --wait`) before starting `run_migration` (`amdl migrate run <tool_id> ...`) for `faststart-m4a-v1`, `alac-to-flac-v1`, or `alac-remote-repair-v1`. Because `run_migration` rewrites or converts files on disk, it runs under `call_destructive` in MCP — confirm with the user first.
+- **Job hooks**: inspect and manage webhooks with `list_hooks`, `list_hook_presets`, `set_hook`, `test_hook`, `replay_hook`, `reload_hooks`, and `delete_hook` (`amdl hooks ...`). `exec` hooks (including bidirectional `protocol: jsonl_v1` scripts that stream progress and verified `file_updates`) are read-only through the HTTP API and MCP and are edited in `hooks.yaml` (or the standalone native Desktop editor).
 
 ## Processing rules
 

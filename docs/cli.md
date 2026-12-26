@@ -335,7 +335,7 @@ all capabilities in `internal/capability#All`:
   read-only capabilities (`{tool, arguments?}`).
 - **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the
   non-destructive write capabilities (`start_download`, `retry_job`, `move_job`,
-  `download_resource`, `pause_resource`, `resume_resource`, `check_library`,
+  `download_resource`, `repair_resource_alac`, `pause_resource`, `resume_resource`, `check_library`,
   `edit_cloud_library_tracks`, `create_cloud_library_upload`, `create_cloud_library_transfer`,
   `cancel_cloud_library_job`, `retry_cloud_library_job`,
   `retry_library_pending`, `sync_apple_library`, `download_apple_library`, `update_account`,

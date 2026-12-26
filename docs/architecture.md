@@ -80,6 +80,24 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/demo` | a made-up backend held in memory behind an `http.RoundTripper`, for the products' browser demos | open a port or reach anything outside the process |
 | `internal/local` | the backend run inside a client's process (the desktop app, `amdl --server embedded`): its directories, its config, and the runtime file that lets a second client find it, and the lock that keeps one backend per data directory | |
 | `internal/playerrpc` | typed playback service, method signatures and wire types shared by the backend, remote desktop and browser Wasm | depend on the backend or audio engine |
+| `internal/accounts` | syncs the SQLite `accounts` table with the in-process native engine and feeds `internal/usertoken` | |
+| `internal/alacrepair` | vendor-neutral HTTP v2 challenge-response client and four local verification gates for lossless ALAC escape-frame repair | |
+| `internal/applelibrary` | per-account background sync of Apple Music library albums, songs, playlists, and artists into SQLite | |
+| `internal/browsernet` | browser Wasm fetch/Wisp transport adapters for standalone browser builds | |
+| `internal/browserturn` | cooperative JS event-loop yielding for long Wasm tasks (`js` build tag) | |
+| `internal/cloudprobe` | audio format probing and metadata inspection for Cloud Library uploads | |
+| `internal/cloudupload` | Apple Music iCloud Music Library upload, cross-region transfer, durable deduplication ledger, and cloud track editing | |
+| `internal/credstore` | atomic local credential storage with platform-specific file locking | |
+| `internal/drm` | remote decrypt-only backend credential registry, probing, and verification | |
+| `internal/ext4` | read-only single-file reader for legacy ext4 wrapper images during migration | |
+| `internal/flacprobe` | header-only FLAC stream/metadata validation shared across `internal/jobs` and `internal/media` | |
+| `internal/fontpack` | SHA-256-verified on-demand installation and serving of optional CJK/JP font packs | |
+| `internal/mvstream` | music-video HLS/fMP4 stream probing and delivery helpers | |
+| `internal/outputrule` | portable JSON processing rules, conditions, presets, evaluation, and test runner | |
+| `internal/pathformat` | Wasm-safe path template expansion and filename sanitization shared by downloader and Desktop preview | |
+| `internal/themes` | custom theme and wallpaper asset persistence and serving | |
+| `internal/upgrade` | optional major-upgrade migration registry (`faststart-m4a-v1`, `alac-to-flac-v1`, `alac-remote-repair-v1`), header scans, and background execution | |
+| `internal/wasmconsole` | SHA-256-verified on-demand installation and serving of the optional `/wasm/` console bundle | |
 | `internal/webplayer` | backend implementation of the playback service: stream resolution, lyrics, credits, motion artwork and opt-in listening history via the SDK | serve or relay audio bytes |
 
 ### 2.1 Native Apple Music engine and decryption
@@ -322,10 +340,15 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   `resource_sources`, `deleted_resources`, `check_runs` and the Apple library cache.
   It imports the 1.x jobs tables in the same transaction (`internal/db#import1x`) and
   drops them. Versions 2 to 5 belonged to the release candidates; `Open` refuses them.
-- Migrations 7 through 15 evolve the 2.x schema incrementally (v7–v9 multi-account and
+- Migrations 7 through 21 evolve the 2.x schema incrementally (v7–v9 multi-account and
   backfills, v10 indexes and `runs.scope`, v11 `alac_damage`, v12 `codec_fallback`, v13
   SQLite SSOT `runtime_config` / `config_meta` / `webhook_hooks`, v14 `accounts.enabled`
-  per-account master switch, v15 ordered `output_rules` and the `files.path_fold` index). Before running any
+  per-account master switch, v15 ordered `output_rules` and the `files.path_fold` index,
+  v16 first-class `music_videos` records and track `kind`, v17 `run_items.quality_label`
+  and track `artwork_url`, v18 composite Apple library ordering index, v19 materialized
+  `activity_at` columns with trigger synchronization, v20 `uploaded` flags on Apple
+  library items and playlist tracks, and v21 Cloud Library `cloud_account_state`,
+  `cloud_jobs`, `cloud_job_items`, and `cloud_upload_ledger` tables). Before running any
   migration, `Open` writes an automatic backup (`amdl.db.v<N>.bak`).
 - Migrations preserve every row of user data (runs, items, milestone events, records,
   files, the library-sync anchor). A test builds a database from the frozen 1.x schema
@@ -361,8 +384,13 @@ one records at most the last 4 KiB of its stderr. Webhook URLs must be absolute
 `method` and `body` template shape its request. Attempts run on a
 dispatcher-owned context, so shutdown can stop retries and cancel running attempts.
 `hooks.Editor` persists the master switch and webhook entries in SQLite (`amdl.db`),
-validating the result as startup does and swapping the dispatcher's config; it keeps
-`exec` entries from `hooks.yaml` read-only and refuses every write or test of them.
+validating the result as startup does and swapping the dispatcher's config; through the
+HTTP API it keeps `exec` entries from `hooks.yaml` read-only and refuses writes or tests
+of them (standalone native Desktop provides an opt-in local file editor that writes
+`hooks.yaml` atomically and triggers reload). An `exec` entry may set
+`protocol: "jsonl_v1"` to stream live in-memory progress lines and emit a terminal result
+carrying structured summaries, per-track notices, and server-verified `file_updates`
+(applied to SQLite and broadcast to open views; see [automation.md](automation.md#job-hooks)).
 
 ## 7. Web console
 

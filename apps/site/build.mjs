@@ -295,6 +295,7 @@ function apps(s, ui) {
       ${link(BLOB + '/docs/cli.md#terminal-interface', s.terminal)}
       ${link(BLOB + '/docs/api.md', 'HTTP API')}
       ${link(BLOB + '/docs/automation.md#job-hooks', s.hooks)}
+      ${link(BLOB + '/docs/alac-repair-protocol.md', s.alacRepair)}
     </div>
     <details>
       <summary>${esc(a.tools)}${icon('chevronDown', 18)}</summary>

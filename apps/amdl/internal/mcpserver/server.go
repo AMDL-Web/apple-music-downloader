@@ -174,7 +174,7 @@ func metaTools(reg *registry) []metaToolDef {
 		{
 			tool: &mcp.Tool{
 				Name:        toolCallWrite,
-				Description: "Invoke a non-destructive write AMDL capability (start_download, retry_job, move_job, download_resource, pause_resource, resume_resource, check_library, sync_apple_library, cloud uploads and transfers, update_account). Use search_tools to inspect parameters.",
+				Description: "Invoke a non-destructive write AMDL capability (start_download, retry_job, move_job, download_resource, repair_resource_alac, pause_resource, resume_resource, check_library, sync_apple_library, cloud uploads and transfers, update_account). Use search_tools to inspect parameters.",
 				InputSchema: writeSchema,
 				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(true)},
 			},
@@ -516,9 +516,9 @@ func tool(c capability.Capability) *mcp.Tool {
 	return t
 }
 
-// openWorld are the tools that contact Apple's external services rather than
-// only the amdl server's own state.
-var openWorld = map[string]bool{"search_catalog": true, "list_artist_albums": true, "get_album": true, "get_playlist": true, "lookup_link": true, "probe_quality": true, "sync_apple_library": true, "list_cloud_library_tracks": true, "edit_cloud_library_tracks": true, "delete_cloud_library_tracks": true, "create_cloud_library_upload": true, "preview_cloud_library_transfer": true, "create_cloud_library_transfer": true, "retry_cloud_library_job": true}
+// openWorld are the tools that contact Apple's external services or a
+// configured remote repair endpoint rather than only the amdl server's own state.
+var openWorld = map[string]bool{"search_catalog": true, "list_artist_albums": true, "get_album": true, "get_playlist": true, "lookup_link": true, "probe_quality": true, "repair_resource_alac": true, "sync_apple_library": true, "list_cloud_library_tracks": true, "edit_cloud_library_tracks": true, "delete_cloud_library_tracks": true, "create_cloud_library_upload": true, "preview_cloud_library_transfer": true, "create_cloud_library_transfer": true, "retry_cloud_library_job": true}
 
 // idempotent are the changing tools that a repeat leaves as the first call did.
 var idempotent = map[string]bool{

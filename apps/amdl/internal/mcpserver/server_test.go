@@ -366,6 +366,11 @@ func TestRulesMatchAgentSkill(t *testing.T) {
 			t.Errorf("SKILL.md does not contain rule %q", r)
 		}
 	}
+	reg := buildRegistry(nil)
+	wantCount := fmt.Sprintf("all %d capabilities", len(reg.order))
+	if !strings.Contains(skill.Text, wantCount) {
+		t.Errorf("SKILL.md should report %q to match internal/capability.All", wantCount)
+	}
 }
 
 func TestSearchThenDownloadInTwoCalls(t *testing.T) {
