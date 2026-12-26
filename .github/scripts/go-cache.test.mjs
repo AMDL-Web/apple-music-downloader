@@ -18,7 +18,7 @@ function keys(family, week, hash = 'sum', save = true) {
 test('a writer cannot carry old Go objects across generations; PRs stay warm', {
   skip: process.platform === 'win32',
 }, () => {
-  for (const family of ['plain', 'cover']) {
+  for (const family of ['plain', 'cover', 'race', 'dist', 'lint']) {
     const previous = keys(family, '2026-W53').key;
     const writer = keys(family, '2027-W01');
     const reader = keys(family, '2027-W01', 'sum', false);
@@ -26,9 +26,9 @@ test('a writer cannot carry old Go objects across generations; PRs stay warm', {
     assert.ok(!writer.accepts(previous));
     assert.ok(reader.accepts(previous));
     assert.ok(writer.accepts(keys(family, '2027-W01', 'other-sum').key));
-    assert.ok(!reader.accepts(keys('race', '2027-W01').key));
+    assert.ok(!reader.accepts(keys('desktop', '2027-W01').key));
   }
-  for (const family of ['race', 'dist', 'desktop']) {
+  for (const family of ['desktop']) {
     assert.equal(keys(family, '2026-W53').key, keys(family, '2027-W01').key);
   }
 });

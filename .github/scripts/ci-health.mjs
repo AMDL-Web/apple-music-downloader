@@ -161,6 +161,7 @@ export function isSetupFailure(name = '') {
 }
 
 const raceGroups = ['api', 'other'];
+const raceShardName = /^Race detector \((api|other) (\d+)\/(\d+)\)$/;
 
 function readRace(run, checks) {
   if (!checks || checks.totalCount !== checks.nodes.length) return;
@@ -172,17 +173,32 @@ function readRace(run, checks) {
     run.race = null; // Light CI; distinguish it from missing or partial data.
     return;
   }
-  if (jobs.length !== 4) return;
-  const pairs = {};
-  for (const group of raceGroups) {
-    pairs[group] = [1, 2].map(i => {
-      const job = jobs.find(j => j.ciName === `Race detector (${group} ${i}/2)`);
-      if (job?.conclusion !== 'SUCCESS') return NaN;
-      return (Date.parse(job.completedAt) - Date.parse(job.startedAt)) / 1000;
-    });
-    if (!pairs[group].every(s => s > 0)) return;
+  if (!jobs.length) return;
+  const parsed = {};
+  for (const group of raceGroups) parsed[group] = { total: 0, shards: new Map() };
+  for (const job of jobs) {
+    const match = raceShardName.exec(job.ciName);
+    if (!match) return;
+    const [, group, idxStr, totalStr] = match;
+    const idx = Number(idxStr);
+    const total = Number(totalStr);
+    if (!Number.isInteger(total) || total < 2 || idx < 1 || idx > total) return;
+    const bucket = parsed[group];
+    if (bucket.total && bucket.total !== total) return;
+    if (bucket.shards.has(idx)) return;
+    if (job.conclusion !== 'SUCCESS') return;
+    const seconds = (Date.parse(job.completedAt) - Date.parse(job.startedAt)) / 1000;
+    if (!(seconds > 0)) return;
+    bucket.total = total;
+    bucket.shards.set(idx, seconds);
   }
-  run.race = pairs;
+  const groups = {};
+  for (const group of raceGroups) {
+    const { total, shards } = parsed[group];
+    if (total < 2 || shards.size !== total) return;
+    groups[group] = Array.from({ length: total }, (_, i) => shards.get(i + 1));
+  }
+  run.race = groups;
 }
 
 async function readSuites(api, runs, source) {
@@ -261,18 +277,24 @@ function raceSummary(runs) {
   const incomplete = eligible.filter(r => r.race === undefined).length;
   const lines = ['', '### Race shard balance', '',
     `Green first attempts, job seconds including setup (nearest-rank P50 / P95). ${incomplete} incomplete; skipped matrices excluded.`,
-    '', '| Group | Runs | Shard 1 | Shard 2 | Absolute gap | Slower 1 / 2 (ties excluded) |',
+    '', '| Group | Runs | Fastest shard | Slowest shard | Spread | Slowest index (ties excluded) |',
     '|---|---:|---:|---:|---:|---:|'];
   for (const main of [false, true]) {
     const complete = eligible.filter(r => r.main === main && r.race);
     if (!complete.length) continue;
     for (const group of raceGroups) {
-      const pairs = complete.map(r => r.race[group]);
-      const first = percentiles(pairs.map(([a]) => a));
-      const second = percentiles(pairs.map(([, b]) => b));
-      const gap = percentiles(pairs.map(([a, b]) => Math.abs(a - b)));
-      const slower = `${pairs.filter(([a, b]) => a > b).length} / ${pairs.filter(([a, b]) => a < b).length}`;
-      lines.push(`| ${main ? 'main' : 'PR'} · ${group} | ${pairs.length} | ${first} | ${second} | ${gap} | ${slower} |`);
+      const tuples = complete.map(r => r.race[group]);
+      const fastest = percentiles(tuples.map(t => Math.min(...t)));
+      const slowest = percentiles(tuples.map(t => Math.max(...t)));
+      const spread = percentiles(tuples.map(t => Math.max(...t) - Math.min(...t)));
+      const maxShards = Math.max(...tuples.map(t => t.length));
+      const counts = Array.from({ length: maxShards }, () => 0);
+      for (const t of tuples) {
+        const hi = Math.max(...t);
+        const winners = t.map((v, i) => (v === hi ? i : -1)).filter(i => i >= 0);
+        if (winners.length === 1) counts[winners[0]]++;
+      }
+      lines.push(`| ${main ? 'main' : 'PR'} · ${group} | ${tuples.length} | ${fastest} | ${slowest} | ${spread} | ${counts.join(' / ')} |`);
     }
   }
   return lines;

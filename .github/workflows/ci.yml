@@ -136,7 +136,9 @@ jobs:
           AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
         run: node .github/scripts/gpu-visual-gate.mjs --verify-pr
 
-  # Split make ci-checks across two independent runners on full builds.
+  # Split make ci-checks across three independent runners on full builds:
+  # `unit` (fmt, build, cross-OS/wasm vet, i18n, tui-web), `lint` (staticcheck,
+  # govulncheck), and `scripts` (node-test, workflow/shell/release-notes lint).
   unit:
     name: Build and checks
     needs: changes
@@ -154,10 +156,31 @@ jobs:
         with:
           name: plain
           scope: plain
+
+      - name: Build, vet, and checks
+        run: make ci-go-build
+
+  lint:
+    name: Lint and vulnerability scan
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: ./.github/actions/go
+        with:
+          name: lint
+          scope: lint
           extra-cache-paths: ~/.cache/staticcheck
 
-      - name: Core checks
-        run: make ci-go-checks
+      - name: Staticcheck and govulncheck
+        run: make ci-go-lint
 
   scripts:
     name: Script tests
@@ -192,8 +215,8 @@ jobs:
   # Every Go test (`make test`: unit, integration and the amdl end-to-end
   # scripts) with a coverage summary on the run page (display only: no
   # threshold, and it never fails a run), and the same tests under the race
-  # detector split across four balanced shards (two test-level halves of
-  # amdl/internal/api on Blacksmith 4vCPU, and two package shards of the rest
+  # detector split across five balanced shards (two test-level halves of
+  # amdl/internal/api on Blacksmith 4vCPU, and three package shards of the rest
   # on free GitHub ubuntu-latest), all running in parallel.
   test:
     name: ${{ matrix.name }}
@@ -209,8 +232,9 @@ jobs:
           - { name: Tests, target: cover, cache_name: cover, cache_scope: cover, cache_save: auto, race_shard: '', heavy: true }
           - { name: 'Race detector (api 1/2)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'api:1/2', heavy: true }
           - { name: 'Race detector (api 2/2)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'api:2/2', heavy: true }
-          - { name: 'Race detector (other 1/2)', target: race, cache_name: race, cache_scope: race, cache_save: auto, race_shard: 'other:1/2', heavy: false }
-          - { name: 'Race detector (other 2/2)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'other:2/2', heavy: false }
+          - { name: 'Race detector (other 1/3)', target: race, cache_name: race, cache_scope: race, cache_save: auto, race_shard: 'other:1/3', heavy: false }
+          - { name: 'Race detector (other 2/3)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'other:2/3', heavy: false }
+          - { name: 'Race detector (other 3/3)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'other:3/3', heavy: false }
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -245,7 +269,7 @@ jobs:
         uses: ./.github/actions/ffmpeg
         with:
           phase: wait
-          save: ${{ (matrix.target == 'cover' || matrix.race_shard == 'other:1/2') && 'auto' || 'false' }}
+          save: ${{ (matrix.target == 'cover' || matrix.race_shard == 'other:1/3') && 'auto' || 'false' }}
 
       - name: Install CJK font for desktop UI text-layout tests
         if: ${{ matrix.target == 'cover' }}
@@ -401,7 +425,7 @@ jobs:
   # as passing to branch protection.
   build-and-test:
     name: Build and test
-    needs: [changes, gpu-gate, unit, scripts, test, light, console-e2e, dist, upgrade, docker, windows-os]
+    needs: [changes, gpu-gate, unit, lint, scripts, test, light, console-e2e, dist, upgrade, docker, windows-os]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { isSetupFailure } from './ci-health.mjs';
 
 export const fullChecks = [
-  'Build and test', 'Changed paths', 'Build and checks', 'Script tests', 'Tests',
+  'Build and test', 'Changed paths', 'Build and checks', 'Lint and vulnerability scan', 'Script tests', 'Tests',
   'Race detector (api 1/2)', 'Race detector (api 2/2)',
-  'Race detector (other 1/2)', 'Race detector (other 2/2)',
+  'Race detector (other 1/3)', 'Race detector (other 2/3)', 'Race detector (other 3/3)',
   'Release files', 'Upgrade check', 'Docker build', 'Console browser tests', 'Windows OS tests',
 ];
 

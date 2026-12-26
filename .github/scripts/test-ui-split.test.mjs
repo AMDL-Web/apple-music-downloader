@@ -54,11 +54,13 @@ func record(t *testing.T) {
 	}
 }
 
-// Shard 1: ^TestGPUDiffSettings
+// Shard 1: ^Test(GPUDiffSettings|TransitionGate|Settings(Narrow|Wheel|Nav|Scroll)|Rule|RemoteWrapper)
 func TestGPUDiffSettingsLayout(t *testing.T) {
 	record(t)
 	t.Run("Sub", func(t *testing.T) { record(t) })
 }
+
+func TestTransitionGateMatrix(t *testing.T) { record(t) }
 
 // Shard 2: ^TestGPUDiff[^S]
 func TestGPUDiffInventory(t *testing.T) {
@@ -206,6 +208,7 @@ test('make test splits apps/desktop/internal/ui into four processes, covers all 
     'TestOpen',
     'TestOpen/Album',
     'TestOpen/TestApple',
+    'TestTransitionGateMatrix',
     'TestZebra',
     'Test_under',
   ];
@@ -223,6 +226,7 @@ test('make test splits apps/desktop/internal/ui into four processes, covers all 
   const shard3Pid = pidByName.get('TestGPUVisualHome');
   const shard4Pid = pidByName.get('TestGPUDiff');
   assert.equal(new Set([shard1Pid, shard2Pid, shard3Pid, shard4Pid]).size, 4);
+  assert.equal(pidByName.get('TestTransitionGateMatrix'), shard1Pid);
   assert.equal(pidByName.get('TestAlbum'), shard3Pid);
   assert.equal(pidByName.get('TestNew'), shard3Pid);
   assert.equal(pidByName.get('TestGPUDiffSomething'), shard4Pid);

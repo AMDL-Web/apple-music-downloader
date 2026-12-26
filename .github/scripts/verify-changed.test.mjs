@@ -542,10 +542,17 @@ test('desktop UI 4-way test shards are pairwise disjoint, catch-all complete, an
   };
 
   const expectedOwner = new Map([
-    // Shard 1: ^TestGPUDiffSettings
+    // Shard 1: ^Test(GPUDiffSettings|TransitionGate|Settings(Narrow|Wheel|Nav|Scroll)|Rule|RemoteWrapper)
     ['TestGPUDiffSettings', 'ui-1'],
     ['TestGPUDiffSettingsLayout', 'ui-1'],
     ['TestGPUDiffSettingsThemeAndLocale', 'ui-1'],
+    ['TestTransitionGateAlbumOpenMidFlightMatrix', 'ui-1'],
+    ['TestSettingsNarrowAndTabletRowLayout', 'ui-1'],
+    ['TestSettingsWheelTailAndNavTraversal', 'ui-1'],
+    ['TestSettingsNavEdgeFadeAndTailCue', 'ui-1'],
+    ['TestSettingsScrollBurstDuringOpen', 'ui-1'],
+    ['TestRulePromptFollowsAppLanguage', 'ui-1'],
+    ['TestRemoteWrapperDrawerRevealAndLocales', 'ui-1'],
     // Shard 2: ^TestGPUDiff[^S]
     ['TestGPUDiffInventory', 'ui-2'],
     ['TestGPUDiffDesktopScenes', 'ui-2'],
