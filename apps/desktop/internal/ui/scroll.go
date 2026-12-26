@@ -160,7 +160,7 @@ func (a *App) wallpaperScrimSurface(el ui.Element) {
 	ui.Watch(func() bool {
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		return ThemeHasWallpaper(a.activeThemeDef()) && !c.PreparingGPU()
+		return a.hasWallpaper(c) && !c.PreparingGPU()
 	}, func(enabled, prev bool) {
 		if enabled {
 			el.Effect(wallpaperGlass.Effect(shader.Options{}))
@@ -244,10 +244,12 @@ func dialogScroll(key any, extra ...s.Attr) ui.Element {
 }
 
 func (a *App) wallpaperCards() bool {
+	c := ui.Current()
 	_ = a.sig.revThemes.Get()
 	_ = a.sig.revThemeDraft.Get()
+	dark := a.isDark(c)
 	th := a.activeThemeDef()
-	return ThemeHasWallpaper(th) && ThemeBackgroundCardOpacity(th) < 1
+	return ThemeHasWallpaperFor(th, dark) && ThemeBackgroundCardOpacityFor(th, dark) < 1
 }
 
 var (
@@ -436,7 +438,7 @@ func (a *App) solidScrollEdgeFadeInset(key string, st *ui.ScrollState, ground fu
 		themeRev := a.sig.revThemes.Get()
 		draftRev := a.sig.revThemeDraft.Get()
 		dark := a.isDark(c)
-		canShow := !ThemeHasWallpaper(a.activeThemeDef()) && a.sig.edgeFades.Get()
+		canShow := !ThemeHasWallpaperFor(a.activeThemeDef(), dark) && a.sig.edgeFades.Get()
 		var nextBG s.Color
 		if canShow {
 			nextBG = ground()
@@ -448,12 +450,12 @@ func (a *App) solidScrollEdgeFadeInset(key string, st *ui.ScrollState, ground fu
 		}
 	})
 	return func(y, maxY float32) {
-		canShow := !ThemeHasWallpaper(a.activeThemeDef()) && a.sig.edgeFades.Peek()
+		dark := ui.Untrack(func() bool { return a.isDark(c) })
+		canShow := !ThemeHasWallpaperFor(a.activeThemeDef(), dark) && a.sig.edgeFades.Peek()
 		var nextBG s.Color
 		if canShow {
 			nextBG = ui.Untrack(ground)
 		}
-		dark := ui.Untrack(func() bool { return a.isDark(c) })
 		update(y, maxY, canShow, nextBG, a.sig.revThemes.Peek(), a.sig.revThemeDraft.Peek(), dark)
 	}
 }
@@ -497,7 +499,8 @@ func (a *App) scrollEffectInset(sc ui.Element, st *ui.ScrollState, cards, solid 
 	var topUniform, bottomUniform shader.Uniform
 	var lastTop, lastBottom float32
 	paint := func(y, maxY float32) {
-		solidNow := solid && !ThemeHasWallpaper(a.activeThemeDef())
+		dark := ui.Untrack(func() bool { return a.isDark(c) })
+		solidNow := solid && !ThemeHasWallpaperFor(a.activeThemeDef(), dark)
 		skipEdgeFade := solidNow || (wasmFlying != nil && wasmFlying())
 		var fx *shader.Shader
 		var top, bottom float32

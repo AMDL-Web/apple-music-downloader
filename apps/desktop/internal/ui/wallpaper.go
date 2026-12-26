@@ -131,23 +131,41 @@ func populateWallpaperStats(ent *wallpaperEntry) {
 	if ent == nil || len(ent.small) < 3 {
 		return
 	}
-	n := len(ent.small) / 3
-	// Sample up to 512 evenly spaced pixels for sub-millisecond luminance percentiles.
-	step := max(1, n/512)
+	w, h := ent.sw, ent.sh
+	if w <= 0 || h <= 0 || w*h*3 > len(ent.small) {
+		w = len(ent.small) / 3
+		h = 1
+	}
+	// 2D stratified grid-center sampling (up to 32x16 = 512 cells) avoids
+	// periodic column aliasing that 1D fixed-step striding hits on power-of-two
+	// widths while staying sub-millisecond.
+	cols := min(w, 32)
+	rows := min(h, 16)
 	type sample struct {
 		lum     float64
 		r, g, b float32
 	}
-	samples := make([]sample, 0, min(n, 512))
+	samples := make([]sample, 0, cols*rows)
 	var sumR, sumG, sumB float64
-	for i := 0; i < n; i += step {
-		o := i * 3
-		r, g, b := ent.small[o], ent.small[o+1], ent.small[o+2]
-		sumR += float64(r)
-		sumG += float64(g)
-		sumB += float64(b)
-		c := style.RGB(uint8(r*255+0.5), uint8(g*255+0.5), uint8(b*255+0.5))
-		samples = append(samples, sample{lum: luminance(c), r: r, g: g, b: b})
+	for gy := range rows {
+		y := (gy*2 + 1) * h / (2 * rows)
+		if y >= h {
+			y = h - 1
+		}
+		rowOff := y * w
+		for gx := range cols {
+			x := (gx*2 + 1) * w / (2 * cols)
+			if x >= w {
+				x = w - 1
+			}
+			o := (rowOff + x) * 3
+			r, g, b := ent.small[o], ent.small[o+1], ent.small[o+2]
+			sumR += float64(r)
+			sumG += float64(g)
+			sumB += float64(b)
+			c := style.RGB(uint8(r*255+0.5), uint8(g*255+0.5), uint8(b*255+0.5))
+			samples = append(samples, sample{lum: luminance(c), r: r, g: g, b: b})
+		}
 	}
 	if len(samples) == 0 {
 		return
@@ -285,6 +303,22 @@ func (wc *wallpaperCache) entryFullErr(ent *wallpaperEntry) string {
 		return ""
 	}
 	return ent.fullErr
+}
+
+func (wc *wallpaperCache) entryStats(ent *wallpaperEntry) wallpaperEntry {
+	if ent == nil {
+		return wallpaperEntry{}
+	}
+	if wc != nil {
+		wc.mu.Lock()
+		defer wc.mu.Unlock()
+	}
+	return wallpaperEntry{
+		avgColor:    ent.avgColor,
+		brightColor: ent.brightColor,
+		darkColor:   ent.darkColor,
+		hasStats:    ent.hasStats,
+	}
 }
 
 func (wc *wallpaperCache) entryKey(ent *wallpaperEntry) string {
@@ -1122,15 +1156,16 @@ func (a *App) wallpaperCanvasContrast(th *themes.Theme, dark bool, osAccent styl
 			}
 		}
 	}
+	stats := a.wallpapers.entryStats(ent)
 	if bg != nil && bg.Mode == "album" {
-		dim = adaptiveAlbumVeilDim(dim, ent, &tok)
+		dim = adaptiveAlbumVeilDim(dim, &stats, &tok)
 	}
 	var sample style.Color
-	if ent != nil && ent.hasStats {
+	if stats.hasStats {
 		if dark {
-			sample = ent.brightColor
+			sample = stats.brightColor
 		} else {
-			sample = ent.darkColor
+			sample = stats.darkColor
 		}
 	} else {
 		// Before image bytes decode (or when previewing an album-glass theme
@@ -1284,7 +1319,8 @@ func (a *App) wallpaperLayer() {
 			rk := a.rawTokens(c)
 			dim := ThemeBackgroundDim(th, dark)
 			if bg := th.BackgroundFor(dark); bg != nil && bg.Mode == "album" {
-				dim = adaptiveAlbumVeilDim(dim, currEntSig.Get(), rk)
+				stats := a.wallpapers.entryStats(currEntSig.Get())
+				dim = adaptiveAlbumVeilDim(dim, &stats, rk)
 			}
 			return rk.Ground.Alpha(dim)
 		})
@@ -1572,6 +1608,9 @@ func (a *App) wallpaperLayer() {
 						if cur.mode == "album" && cur.key == t.key {
 							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, false, nil); a.wallpapers.hasImage(ready) {
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+								if a.wallpapers.entryStats(ready).hasStats {
+									bumpSignal(a.sig.revWallpaper)
+								}
 							}
 						}
 					})
@@ -1730,6 +1769,9 @@ func (a *App) wallpaperLayer() {
 						if cur.mode == "album" && cur.key == initTarget.key {
 							if ready, _ := a.wallpapers.getEntry(cacheKey, nil, tpl, false, nil); a.wallpapers.hasImage(ready) {
 								present(wallID{mode: cur.mode, key: cur.key}, a.wallpapers.entryImage(ready), ready, false)
+								if a.wallpapers.entryStats(ready).hasStats {
+									bumpSignal(a.sig.revWallpaper)
+								}
 							}
 						}
 					})

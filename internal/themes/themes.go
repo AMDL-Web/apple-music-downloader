@@ -350,7 +350,9 @@ func validateBackground(bg *Background) error {
 	return nil
 }
 
-func cloneBackground(bg *Background) *Background {
+// CloneBackground returns a deep copy of bg (including Blur/Dim/CardOpacity
+// pointers), or nil if bg is nil.
+func CloneBackground(bg *Background) *Background {
 	if bg == nil {
 		return nil
 	}
@@ -381,8 +383,8 @@ func (t Theme) Clone() Theme {
 		cp := *t.Light
 		out.Light = &cp
 	}
-	out.Background = cloneBackground(t.Background)
-	out.DarkBackground = cloneBackground(t.DarkBackground)
-	out.LightBackground = cloneBackground(t.LightBackground)
+	out.Background = CloneBackground(t.Background)
+	out.DarkBackground = CloneBackground(t.DarkBackground)
+	out.LightBackground = CloneBackground(t.LightBackground)
 	return out
 }

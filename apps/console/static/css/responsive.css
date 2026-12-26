@@ -266,27 +266,6 @@
     padding: 0 var(--s-2_5, var(--s-2));
   }
 
-  /* Stack logged-in account rows on narrow phones so the account label keeps
-     full width on row 1 instead of crushing into single-character vertical wrap. */
-  .account-row {
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--s-2);
-    padding: var(--s-3) 0;
-  }
-
-  .account-name {
-    flex: 1 0 100%;
-    overflow-wrap: break-word;
-  }
-
-  .account-row-actions {
-    flex: 1 0 100%;
-    flex-wrap: wrap;
-    margin-inline-start: 0;
-    gap: var(--s-1_5);
-  }
-
   .kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

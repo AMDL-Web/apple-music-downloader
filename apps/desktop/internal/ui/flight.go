@@ -1412,7 +1412,7 @@ func (a *App) flyCover() (tone, dim, shadow float32, border style.Color, videoFa
 	if f.under == ScreenQueue {
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		if active, over := f.queueToolbarShadowHandoff(ThemeHasWallpaper(a.activeThemeDef())); active {
+		if active, over := f.queueToolbarShadowHandoff(a.hasWallpaper(a.uiCtx())); active {
 			shadow *= over
 		}
 	}

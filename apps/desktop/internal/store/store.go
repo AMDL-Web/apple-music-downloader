@@ -974,3 +974,14 @@ func (s *Store) setNoticeErr(text string, errKind ErrorKind) {
 	s.Notice = Notice{Text: text, Locale: locales.Current(), Error: true, Kind: NoticeError, ErrKind: errKind, At: s.now()}
 	s.markDirty(DirtyNotice)
 }
+
+// ClearStaticNotice permanently discards any pre-formatted Notice that lacks a
+// dynamic Format closure (used on UI locale switches so stale language toasts
+// never resurrect if the user switches back within the 4s TTL).
+func (s *Store) ClearStaticNotice() bool {
+	if s == nil || s.Notice.Format != nil || s.Notice.Text == "" {
+		return false
+	}
+	s.Notice = Notice{}
+	return true
+}

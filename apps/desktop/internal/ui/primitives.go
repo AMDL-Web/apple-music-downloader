@@ -173,6 +173,88 @@ func insetWell(key any, extra ...style.Attr) ui.Element {
 	return withOptionalKey(ui.Column(), key).Style(attrs...)
 }
 
+// wallpaperHeadingPill wraps a bare section heading (icon + title) with a
+// subtle frosted capsule surface ONLY when a wallpaper is active on the
+// current appearance side, keeping non-wallpaper themes 100% bare typography
+// while preserving crisp readability over extreme bright/dark wallpapers.
+func (a *App) wallpaperHeadingPill(children func()) ui.Element {
+	c := ui.Current()
+	el := ui.Row().Style(
+		style.Gap(10), style.Align(style.Center), style.NoShrink(true),
+		style.Dynamic(func() style.Attr {
+			_ = a.sig.revThemes.Get()
+			_ = a.sig.revThemeDraft.Get()
+			if a.hasWallpaper(c) {
+				return style.Of(
+					style.Padding(4, 14, 4, 10),
+					style.Radius(radiusFull),
+					style.Background(adaptiveInk.SidebarBg),
+					style.BorderWidth(1),
+					style.BorderColor(adaptiveInk.Line),
+				)
+			}
+			return style.Attr{}
+		}),
+	)
+	a.glassSurface(el)
+	el.Children(children)
+	return el
+}
+
+// wallpaperWindowControlsScrim paints a lightweight frosted backdrop behind
+// Linux/Windows right-aligned window control glyphs (—, □, ×) ONLY when a
+// custom/album wallpaper is active on the current appearance side and the
+// fullscreen player is closed, ensuring controls stay clearly legible over
+// extreme bright/dark low-dim wallpapers with zero change to solid themes.
+func (a *App) wallpaperWindowControlsScrim() {
+	c := ui.Current()
+	bar := c.TitleBar()
+	show := func() bool {
+		_ = a.sig.revThemes.Get()
+		_ = a.sig.revThemeDraft.Get()
+		return !a.isPhone() && !a.playerExpanded() && a.hasWallpaper(c) && bar.Get().Right > 0
+	}
+	ui.Show(show, func() {
+		el := ui.Box().Key("wallpaper-win-controls-scrim").PassThrough(true).Style(
+			style.Position(style.Absolute),
+			style.Background(adaptiveInk.SidebarBg),
+			style.BorderWidth(1),
+			style.BorderColor(adaptiveInk.Line),
+			style.Dynamic(func() style.Attr {
+				b := bar.Get()
+				h := max(float32(32), b.Height)
+				if b.ControlsRight > 0 {
+					// Floating Linux GTK controls centered vertically inside b.Height
+					// with symmetric horizontal margin b.ControlsRight.
+					pillH := min(h-8, float32(34))
+					top := max(float32(4), (h-pillH)/2)
+					pad := min(float32(6), max(float32(0), b.ControlsRight-4))
+					right := b.ControlsRight - pad
+					width := max(float32(36), b.Right-2*b.ControlsRight+2*pad)
+					return style.Of(
+						style.Top(top),
+						style.Right(right),
+						style.Width(width),
+						style.Height(pillH),
+						style.Radius(radiusFull),
+					)
+				}
+				// Flush top-right caption buttons (Windows): rounded corner pill tucked
+				// neatly into the upper-right corner.
+				pillH := min(h, float32(40))
+				return style.Of(
+					style.Top(0),
+					style.Right(0),
+					style.Width(b.Right),
+					style.Height(pillH),
+					style.Radius(radiusControl),
+				)
+			}),
+		)
+		a.glassSurface(el)
+	})
+}
+
 // editorBox creates a bordered multiline editor container (radiusControl,
 // adaptiveInk.Raise2, adaptiveInk.Line2).
 func editorBox(key any, extra ...style.Attr) ui.Element {

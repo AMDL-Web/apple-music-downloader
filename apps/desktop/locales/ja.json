@@ -453,7 +453,7 @@
   "libraryFilterAlbums": "アルバムを絞り込み…",
   "libraryFilterSongs": "曲を絞り込み…",
   "libraryFilterPlaylists": "プレイリストを絞り込み…",
-  "libraryFilterMusicVideos": "ミュージックビデオを絞り込み…",
+  "libraryFilterMusicVideos": "MVを絞り込む",
   "libraryFilterDefault": "ライブラリを絞り込み…",
   "libraryClearFilter": "絞り込みをクリア",
   "libraryAccountFallback": "アカウント {n}",

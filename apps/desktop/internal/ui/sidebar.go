@@ -50,7 +50,7 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			th := a.activeThemeDef()
-			solid := isDrawer || ThemeHasWallpaper(th)
+			solid := isDrawer || ThemeHasWallpaperFor(th, a.isDark(c))
 			if th != nil {
 				switch th.SidebarMaterial {
 				case "solid":

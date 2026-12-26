@@ -339,7 +339,7 @@ func (a *App) heroCoverBackdropShadows(host ui.Rect, forGrow bool) [2]widgets.Ba
 	}
 	if f.moving {
 		if f.under == ScreenQueue && !f.queueHeroCoverHidden() {
-			wallpaper := ui.Untrack(func() bool { return ThemeHasWallpaper(a.activeThemeDef()) })
+			wallpaper := a.hasWallpaperNow()
 			out[0] = fromQueueCover(f.underLayerOpacity(wallpaper))
 		}
 		out[1] = fromAlbumCover()
@@ -1235,7 +1235,7 @@ func (a *App) queueScreen(_ bool) {
 			ui.Show(func() bool {
 				_ = a.sig.revThemes.Get()
 				_ = a.sig.revThemeDraft.Get()
-				return !c.PreparingGPU() && !ThemeHasWallpaper(a.activeThemeDef()) && groundMask.Get() > 0.001
+				return !c.PreparingGPU() && !a.hasWallpaper(c) && groundMask.Get() > 0.001
 			}, func() {
 				featherEl := ui.Box().Key("header-ground-feather").Style(
 					style.Position(style.Absolute),
@@ -1413,7 +1413,7 @@ func (a *App) queueScreen(_ bool) {
 		stage := ui.Box().Key("queue-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip), style.Background(func() style.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
-			if ThemeHasWallpaper(a.activeThemeDef()) {
+			if a.hasWallpaper(c) {
 				return style.Transparent
 			}
 			m := groundMask.Get()
@@ -1728,7 +1728,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 				}
 				tr := a.tune.slowedTransition(ui.Transition{Animation: searchSwitchOut, Opacity: true})
 				departBlur := searchSwitchBlur
-				if ui.Untrack(func() bool { return ThemeHasWallpaper(a.activeThemeDef()) }) {
+				if a.hasWallpaperNow() {
 					// Avoid blurring a rectangular slice of sharp wallpaper on desktop.
 					departBlur = 0
 				}

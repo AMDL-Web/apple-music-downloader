@@ -213,7 +213,7 @@ func (a *App) videoDetailScreen() {
 		s.Background(func() s.Color {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
-			if ThemeHasWallpaper(a.activeThemeDef()) {
+			if a.hasWallpaper(c) {
 				return s.Transparent
 			}
 			return adaptiveInk.Ground
@@ -258,7 +258,7 @@ func (a *App) videoDetailScreen() {
 					s.BorderColor(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return adaptiveInk.Line
 						}
 						return s.Transparent
@@ -266,7 +266,7 @@ func (a *App) videoDetailScreen() {
 					s.Background(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return detailGround()
 						}
 						return s.Transparent
@@ -414,7 +414,7 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 				s.TextColor(func() s.Color {
 					_ = a.sig.revThemes.Get()
 					_ = a.sig.revThemeDraft.Get()
-					if a.isDark(c) || ThemeHasWallpaper(a.activeThemeDef()) {
+					if a.isDark(c) || a.hasWallpaper(c) {
 						return s.RGBA(238, 240, 247, 0.84)
 					}
 					return adaptiveInk.Muted
@@ -448,7 +448,7 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 					s.TextColor(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return s.RGB(246, 247, 250)
 						}
 						return adaptiveInk.Fg
@@ -470,7 +470,7 @@ func (a *App) videoTheaterHero(readJob func() *store.Job, theaterHeight, padX fu
 				a.artistText(jobLine, func() s.Color {
 					_ = a.sig.revThemes.Get()
 					_ = a.sig.revThemeDraft.Get()
-					if ThemeHasWallpaper(a.activeThemeDef()) {
+					if a.hasWallpaper(c) {
 						return s.RGBA(236, 238, 246, 0.80)
 					}
 					return adaptiveInk.Muted

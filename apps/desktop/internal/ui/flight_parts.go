@@ -108,7 +108,7 @@ func (a *App) flyPanel(el ui.Element) {
 			}
 			t := f.travel()
 			y := flightRise * (1 - t)
-			wallpaper := ThemeHasWallpaper(a.activeThemeDef())
+			wallpaper := a.hasWallpaper(c)
 			if dst := el.LayoutBounds(); dst.H > 0 && f.tracksEdge(dst.Y, wallpaper) {
 				y = lerp(f.edge, dst.Y, t) - dst.Y
 			}
@@ -121,12 +121,13 @@ func (a *App) flyPanel(el ui.Element) {
 // flight. Keep them hidden until the edge passes, then reveal them once.
 // Otherwise a sliver of the selected tab flashes above the track list.
 func (a *App) flyQueueToolbar(el ui.Element) {
+	c := ui.Current()
 	f := &a.fly
 	el.Style(ui.LiveOpacity(func() float32 {
 		_ = a.sig.fly.Get()
 		_ = a.sig.revThemes.Get()
 		_ = a.sig.revThemeDraft.Get()
-		if f.moving && f.blendQueue(ThemeHasWallpaper(a.activeThemeDef())) {
+		if f.moving && f.blendQueue(a.hasWallpaper(c)) {
 			return 1 - f.queueToolbarHidden()
 		}
 		return 1
@@ -265,7 +266,7 @@ func (a *App) flyRows(el ui.Element) {
 			return a.lateShown()
 		}
 		if f.moving {
-			return f.rowsShown(ThemeHasWallpaper(a.activeThemeDef()))
+			return f.rowsShown(a.hasWallpaper(a.uiCtx()))
 		}
 		return 1
 	}))
@@ -275,7 +276,7 @@ func (a *App) flyRows(el ui.Element) {
 			_ = a.sig.revThemes.Get()
 			_ = a.sig.revThemeDraft.Get()
 			if f.moving && !f.growing() && !f.still && !f.grow {
-				return flightBlurRadius(f.rowsShown(ThemeHasWallpaper(a.activeThemeDef())))
+				return flightBlurRadius(f.rowsShown(a.hasWallpaper(a.uiCtx())))
 			}
 			return 0
 		})

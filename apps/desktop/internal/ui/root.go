@@ -346,7 +346,7 @@ func (a *App) View() {
 					s.Background(func() s.Color {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
-						if ThemeHasWallpaper(a.activeThemeDef()) {
+						if a.hasWallpaper(c) {
 							return s.Transparent
 						}
 						return adaptiveInk.Ground
@@ -416,6 +416,7 @@ func (a *App) View() {
 				a.playerTitleSlot(func() bool { return !a.titlePlayerAllowed() || sideWidth() >= 0.5 }, titleClear)
 				a.mobilePlayerBar()
 			})
+			a.wallpaperWindowControlsScrim()
 			// Home's field is where links land there; elsewhere a card
 			// over the whole shell (including tablet drawer) shows it.
 			ui.Show(func() bool {
@@ -699,6 +700,24 @@ func (a *App) toast(sideWidth func() float32) {
 		}
 		return locales.Current()
 	}
+	// Permanently clear any pre-formatted (non-Format) toast when the UI
+	// language changes so switching A -> B -> A within 4s never resurrects it,
+	// while Format-backed toasts continue re-translating live.
+	ui.Effect(func() {
+		loc := currentLocale()
+		_ = a.sig.revNotice.Get()
+		if a.Store == nil {
+			a.lastToastLocale = loc
+			return
+		}
+		n := a.Store.Notice
+		localeChanged := a.lastToastLocale != "" && a.lastToastLocale != loc
+		noticeMismatch := n.Locale != "" && n.Locale != loc
+		if (localeChanged || noticeMismatch) && n.Format == nil && n.Text != "" {
+			a.Store.ClearStaticNotice()
+		}
+		a.lastToastLocale = loc
+	})
 	noticeText := func(n store.Notice) string {
 		if n.Format != nil {
 			return n.Format()
@@ -706,10 +725,8 @@ func (a *App) toast(sideWidth func() float32) {
 		if n.Text == "" {
 			return ""
 		}
-		if n.Locale != "" && n.Locale != currentLocale() {
-			// Discard pre-formatted toasts created under a previous UI locale
-			// so stale language text never lingers after switching language
-			// (even across MyGo full-View rebuilds on locale change).
+		loc := currentLocale()
+		if (n.Locale != "" && n.Locale != loc) || (a.lastToastLocale != "" && a.lastToastLocale != loc) {
 			return ""
 		}
 		return n.Text

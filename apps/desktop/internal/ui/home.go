@@ -469,7 +469,7 @@ func (a *App) homeField(width func() float32) {
 			_ = a.sig.fly.Get()
 			ground := adaptiveInk.Ground
 			backdropLit := a.backdropLit != nil && a.backdropLit.Get()
-			if ThemeHasWallpaper(a.activeThemeDef()) || a.homePalette().OK || backdropLit || a.fly.moving {
+			if a.hasWallpaper(c) || a.homePalette().OK || backdropLit || a.fly.moving {
 				ground = style.Transparent
 			}
 			return widgets.SoftShadow{

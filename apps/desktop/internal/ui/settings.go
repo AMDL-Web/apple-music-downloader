@@ -1242,9 +1242,11 @@ func (a *App) settingsSection(p settingsPage, body func()) {
 		sec.Style(style.Overflow(style.Clip), style.NoShrink(true))
 	}
 	sec.Children(func() {
-		ui.Row().Style(style.Height(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
-			ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
-			display(p.label(), 20).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
+		ui.Row().Style(style.MinHeight(settingsHeadingHeight), style.Gap(10), style.Align(style.Center)).Children(func() {
+			a.wallpaperHeadingPill(func() {
+				ui.Icon(p.icon).Style(style.FontSize(16), style.TextColor(adaptiveInk.Muted))
+				display(p.label(), 20).Role(ui.RoleHeading).Level(1).Style(style.SingleLine(true))
+			})
 			if p.id == "connection" && !a.BrowserConsole && a.BrowserDemo == nil {
 				ui.Show(func() bool {
 					_ = a.sig.appRuntime.Get()

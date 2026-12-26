@@ -504,7 +504,7 @@ func (a *App) appleList() {
 						count = locales.LibraryCountFiltered(len(filterCache.filter(rev, l.Apple.Items, q)), count)
 					}
 					return count
-				}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.FontFeatures("tnum"))
+				}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true), style.FontFeatures("tnum"))
 			})
 			ui.Spacer()
 			a.appleFilterField()
@@ -1054,10 +1054,11 @@ func (a *App) appleFilterField() {
 				return style.Of(style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			}
 			// Size the desktop filter input to fit the active locale's
-			// placeholder (e.g. Japanese Music Videos) without truncation.
+			// placeholder (e.g. Japanese Music Videos) without truncation
+			// while keeping room for the count label and multi-account pills.
 			_ = c.Locale()
 			tw := c.ShapeText(phFn(), style.Of(style.FontSize(12.5), style.SingleLine(true)), 0).Width
-			w := min(float32(300), max(float32(210), tw+56))
+			w := min(float32(280), max(float32(210), tw+56))
 			return style.Width(w)
 		}),
 		style.Height(30), style.Radius(radiusControl),

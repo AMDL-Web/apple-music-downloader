@@ -93,29 +93,72 @@ test.describe('on a phone', () => {
   });
 
   test('narrow phone stacks account rows cleanly and keeps Library segmented tabs non-overlapping', async ({ page }) => {
-    // 1. Settings -> Account at 390px must keep .account-name full-width (never 30+ line vertical crush, c07-web-dual-01).
+    // 1. Settings -> Account at 390px with multiple accounts (non-default rows have 5 action buttons):
+    //    .account-name keeps full width (no 30+ line vertical crush) and all 5 action buttons wrap
+    //    cleanly inside 390px with zero clipping or horizontal overflow (c07-web-dual-01 + 09a).
+    await page.route('**/api/v1/accounts', (route) =>
+      route.fulfill({
+        json: {
+          accounts: [
+            { id: 'jp-def', name: 'member-jp-01', state: 'active', enabled: true, default: true, region: 'jp', apple_library: true },
+            { id: 'cn-alt', name: 'member-cn-02', state: 'active', enabled: true, default: false, region: 'cn', apple_library: true },
+            { id: 'us-alt', name: 'member-us-demo@example.invalid', state: 'active', enabled: true, default: false, region: 'us', apple_library: true },
+          ],
+        },
+      }),
+    );
     await open(page, '#/settings?section=account');
-    const accountName = page.locator('.account-row .account-name').first();
-    await expect(accountName).toBeVisible();
-    const nameBox = await accountName.boundingBox();
-    expect(nameBox).not.toBeNull();
-    expect(nameBox.width).toBeGreaterThan(220);
-    expect(nameBox.height).toBeLessThan(64);
+    const rows = page.locator('.account-row');
+    await expect(rows).toHaveCount(3);
+    const cardBox = await page.locator('.account-rows').boundingBox();
+    expect(cardBox).not.toBeNull();
+    const expectedBtnCounts = [4, 5, 5];
+    for (let idx = 0; idx < expectedBtnCounts.length; idx++) {
+      const row = rows.nth(idx);
+      const nameBox = await row.locator('.account-name').boundingBox();
+      expect(nameBox).not.toBeNull();
+      expect(nameBox.width).toBeGreaterThan(220);
+      expect(nameBox.height).toBeLessThan(64);
 
-    // 2. Library 5-tab .seg at 390px must scroll horizontally with zero button overlap or count clip (c07-web-dual-02).
+      const actionBtns = row.locator('.account-row-actions button');
+      await expect(actionBtns).toHaveCount(expectedBtnCounts[idx]);
+      const btnMetrics = await actionBtns.evaluateAll((els) =>
+        els.map((el) => {
+          const r = el.getBoundingClientRect();
+          return { text: el.textContent?.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
+        }),
+      );
+      for (const b of btnMetrics) {
+        expect(b.width, `row ${idx} button ${b.text}`).toBeGreaterThan(0);
+        expect(b.left, `row ${idx} button ${b.text}`).toBeGreaterThanOrEqual(cardBox.x - 1);
+        expect(b.right, `row ${idx} button ${b.text} stays inside card and 390px`).toBeLessThanOrEqual(Math.min(390, cardBox.x + cardBox.width + 1));
+      }
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    await page.unroute('**/api/v1/accounts');
+
+    // 2. Library 5-tab .seg at 390px must wrap cleanly so all 5 tabs (including Music videos)
+    // are fully visible inside the 390px viewport with zero clipping and zero overlap.
     await open(page, '#/library');
     const segBtns = page.locator('.page-library .seg .seg-btn');
     await expect(segBtns).toHaveCount(5);
     const metrics = await segBtns.evaluateAll((els) =>
       els.map((el) => {
         const r = el.getBoundingClientRect();
-        return { left: r.left, right: r.right, width: r.width, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
+        return { text: el.textContent?.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
       }),
     );
     for (let i = 0; i < metrics.length; i++) {
-      expect(metrics[i].scrollWidth).toBeLessThanOrEqual(metrics[i].clientWidth + 1);
-      if (i > 0) {
-        expect(metrics[i].left).toBeGreaterThanOrEqual(metrics[i - 1].right - 0.5);
+      expect(metrics[i].scrollWidth, metrics[i].text).toBeLessThanOrEqual(metrics[i].clientWidth + 1);
+      expect(metrics[i].left, `${metrics[i].text} left`).toBeGreaterThanOrEqual(0);
+      expect(metrics[i].right, `${metrics[i].text} right clipped past 390px`).toBeLessThanOrEqual(390);
+      for (let j = i + 1; j < metrics.length; j++) {
+        const sameRow = Math.min(metrics[i].bottom, metrics[j].bottom) - Math.max(metrics[i].top, metrics[j].top) > 1;
+        if (sameRow) {
+          const horizOverlap = Math.min(metrics[i].right, metrics[j].right) - Math.max(metrics[i].left, metrics[j].left);
+          expect(horizOverlap, `${metrics[i].text} vs ${metrics[j].text}`).toBeLessThanOrEqual(0.5);
+        }
       }
     }
   });
