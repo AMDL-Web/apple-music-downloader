@@ -11,9 +11,7 @@ import (
 	"syscall/js"
 	"time"
 
-	"amdl/apps/desktop/internal/mode"
 	appui "amdl/apps/desktop/internal/ui"
-	"amdl/internal/client"
 )
 
 const (
@@ -156,13 +154,17 @@ func loadBrowserTheme() string {
 	if storage.IsUndefined() || storage.IsNull() {
 		return ""
 	}
-	return resolveBrowserTheme(func(key string) (string, bool) {
-		v := storage.Call("getItem", key)
-		if v.Type() != js.TypeString {
-			return "", false
-		}
-		return v.String(), true
-	})
+	return resolveAndMigrateBrowserTheme(
+		func(key string) (string, bool) {
+			v := storage.Call("getItem", key)
+			if v.Type() != js.TypeString {
+				return "", false
+			}
+			return v.String(), true
+		},
+		func(key, value string) { storage.Call("setItem", key, value) },
+		func(key string) { storage.Call("removeItem", key) },
+	)
 }
 
 func saveBrowserTheme(theme string) {
@@ -213,18 +215,39 @@ func (a *App) watchBrowserConnectivity() {
 	doc := js.Global().Get("document")
 	var browserOffline atomic.Bool
 	browserOffline.Store(browserNavigatorOffline())
+	// connState is mutated exclusively on the UI thread via a.post / a.runOnMain.
+	connState := &browserConnState{}
+
+	launchOnlineProbe := func(act browserProbeAction) {
+		if act.kind != browserProbeUp || act.client == nil {
+			return
+		}
+		go func(probe browserProbeAction) {
+			ctx, cancel := context.WithTimeout(context.Background(), browserHealthProbeTimeout)
+			defer cancel()
+			list, err := executeBrowserOnlineProbe(ctx, probe.client)
+			if !a.canPostBrowserUpdate() {
+				return
+			}
+			a.post(func() {
+				a.finishBrowserOnlineRecovery(connState, probe, browserNavigatorOffline(), list, err)
+			})
+		}(act)
+	}
 
 	onOffline := js.FuncOf(func(js.Value, []js.Value) any {
 		browserOffline.Store(true)
 		if a.canPostBrowserUpdate() {
-			go a.post(a.applyBrowserOffline)
+			go a.post(func() { a.applyBrowserOffline(connState) })
 		}
 		return nil
 	})
 	onOnline := js.FuncOf(func(js.Value, []js.Value) any {
 		browserOffline.Store(false)
 		if a.canPostBrowserUpdate() {
-			go a.post(a.applyBrowserOnline)
+			go a.post(func() {
+				launchOnlineProbe(a.beginBrowserOnlineRecovery(connState))
+			})
 		}
 		return nil
 	})
@@ -234,14 +257,18 @@ func (a *App) watchBrowserConnectivity() {
 		}
 		if browserNavigatorOffline() {
 			browserOffline.Store(true)
-			go a.post(a.applyBrowserOffline)
+			go a.post(func() { a.applyBrowserOffline(connState) })
 			return nil
 		}
 		if browserOffline.Swap(false) {
-			go a.post(a.applyBrowserOnline)
+			go a.post(func() {
+				launchOnlineProbe(a.beginBrowserOnlineRecovery(connState))
+			})
 			return nil
 		}
-		go a.post(a.applyBrowserResume)
+		go a.post(func() {
+			launchOnlineProbe(a.applyBrowserResume(connState))
+		})
 		return nil
 	})
 
@@ -269,7 +296,6 @@ func (a *App) watchBrowserConnectivity() {
 
 		var (
 			bootChecked bool
-			prevPhase   client.Phase
 			lastProbe   time.Time
 			probing     atomic.Bool
 		)
@@ -285,62 +311,47 @@ func (a *App) watchBrowserConnectivity() {
 					bootChecked = true
 					if browserNavigatorOffline() {
 						browserOffline.Store(true)
-						a.post(a.applyBrowserOffline)
+						a.post(func() { a.applyBrowserOffline(connState) })
 						continue
 					}
 				}
 				if browserDocumentHidden() {
 					continue
 				}
-				var (
-					phase         client.Phase
-					offlineByHook bool
-					failedView    bool
-					remoteMode    bool
-					c             *client.Client
-				)
+				navOff := browserNavigatorOffline()
+				var act browserProbeAction
 				if !a.runOnMain(func() {
-					if a.store == nil {
-						return
-					}
-					phase = a.store.Conn.Phase
-					offlineByHook = phase == client.Offline && a.store.Conn.Err == errBrowserOffline
-					failedView = hasFailedBrowserView(a.store)
-					remoteMode = a.settings.Mode == mode.Remote
-					c = a.store.Client()
+					act = a.planBrowserConnTick(connState, navOff)
 				}) {
 					return
 				}
-				// Recover views (including Library) if FollowFeed reconnected on its own.
-				if prevPhase == client.Offline && phase == client.Live && failedView {
-					a.post(func() { retryFailedBrowserViews(a.store) })
-				}
-				prevPhase = phase
-
-				if !remoteMode || c == nil || browserNavigatorOffline() {
+				if act.kind == browserProbeNone || act.client == nil {
 					continue
 				}
-				// When a view failed while SSE still looks live (half-open), or while
-				// waiting in probe-triggered offline without a browser online event,
-				// run a bounded health probe to reflect real reachability promptly.
-				needDownProbe := phase == client.Live && failedView
-				needUpProbe := offlineByHook
-				if (needDownProbe || needUpProbe) && time.Since(lastProbe) >= browserHealthProbeMinGap && probing.CompareAndSwap(false, true) {
+				if time.Since(lastProbe) >= browserHealthProbeMinGap && probing.CompareAndSwap(false, true) {
 					lastProbe = time.Now()
-					go func(cl *client.Client, checkUp bool) {
+					go func(probe browserProbeAction) {
 						defer probing.Store(false)
 						ctx, cancel := context.WithTimeout(context.Background(), browserHealthProbeTimeout)
 						defer cancel()
-						_, err := cl.Health(ctx)
+						if probe.kind == browserProbeUp {
+							list, err := executeBrowserOnlineProbe(ctx, probe.client)
+							if !a.canPostBrowserUpdate() {
+								return
+							}
+							a.post(func() {
+								a.finishBrowserOnlineRecovery(connState, probe, browserNavigatorOffline(), list, err)
+							})
+							return
+						}
+						_, err := probe.client.Health(ctx)
 						if !a.canPostBrowserUpdate() {
 							return
 						}
-						if err != nil && !checkUp {
-							a.post(a.applyBrowserOffline)
-						} else if err == nil && checkUp {
-							a.post(a.applyBrowserOnline)
-						}
-					}(c, needUpProbe)
+						a.post(func() {
+							a.finishBrowserDownProbe(connState, probe, browserNavigatorOffline(), err)
+						})
+					}(act)
 				}
 			}
 		}

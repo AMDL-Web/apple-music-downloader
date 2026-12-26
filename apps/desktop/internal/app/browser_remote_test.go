@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -12,6 +14,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 func TestResolveBrowserRemote(t *testing.T) {
@@ -323,6 +326,33 @@ func TestBrowserThemeUnifiedKeyAndLegacyMigration(t *testing.T) {
 		t.Fatalf("unified key precedence = %q, want system", got)
 	}
 
+	// N1: Conflicting legacy keys follow the exact same precedence as Console
+	// (amdl.console.theme before amdl:wasm:theme) and eagerly write back amdl.theme.
+	migrated := map[string]string{
+		"amdl.console.theme": "light",
+		"amdl:wasm:theme":    "dark",
+	}
+	got := resolveAndMigrateBrowserTheme(
+		func(k string) (string, bool) {
+			v, ok := migrated[k]
+			return v, ok
+		},
+		func(k, v string) { migrated[k] = v },
+		func(k string) { delete(migrated, k) },
+	)
+	if got != "light" {
+		t.Fatalf("conflicting legacy precedence = %q, want light (matching console prefs.js)", got)
+	}
+	if migrated["amdl.theme"] != "light" {
+		t.Fatalf("eagerly migrated amdl.theme = %q, want light", migrated["amdl.theme"])
+	}
+	if _, ok := migrated["amdl.console.theme"]; ok {
+		t.Fatalf("legacy amdl.console.theme should be removed after migration")
+	}
+	if _, ok := migrated["amdl:wasm:theme"]; ok {
+		t.Fatalf("legacy amdl:wasm:theme should be removed after migration")
+	}
+
 	kv := map[string]string{
 		"amdl:wasm:theme":    "light",
 		"amdl.console.theme": "light",
@@ -342,20 +372,26 @@ func TestBrowserThemeUnifiedKeyAndLegacyMigration(t *testing.T) {
 	}
 }
 
-func TestBrowserConnectivityOfflineAndOnlineRecovery(t *testing.T) {
+func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) {
 	t.Parallel()
 
 	var (
-		songsOnce  sync.Once
-		searchOnce sync.Once
-		songsCh    = make(chan struct{})
-		searchCh   = make(chan struct{})
+		songsOnce    sync.Once
+		searchOnce   sync.Once
+		queueOnce    sync.Once
+		accountsOnce sync.Once
+		songsCh      = make(chan struct{})
+		searchCh     = make(chan struct{})
+		queueCh      = make(chan struct{})
+		accountsCh   = make(chan struct{})
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/api/v1/health":
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
 		case "/api/v1/downloads":
-			_, _ = w.Write([]byte(`{"downloads":[],"event_cursor":1,"status_counts":{}}`))
+			_, _ = w.Write([]byte(`{"downloads":[{"id":"job-snap-1","type":"album","status":"running","title":"Recovered Snapshot"}],"event_cursor":5,"status_counts":{"running":1,"total":1}}`))
 		case "/api/v1/downloads/events":
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
@@ -364,7 +400,11 @@ func TestBrowserConnectivityOfflineAndOnlineRecovery(t *testing.T) {
 			}
 			<-r.Context().Done()
 		case "/api/v1/accounts":
+			accountsOnce.Do(func() { close(accountsCh) })
 			_, _ = w.Write([]byte(`{"accounts":[]}`))
+		case "/api/v1/library/albums":
+			queueOnce.Do(func() { close(queueCh) })
+			_, _ = w.Write([]byte(`{"items":[],"total":0}`))
 		case "/api/v1/apple-library/status":
 			_, _ = w.Write([]byte(`{"accounts":[{"account_id":"us","name":"us@example.com","region":"us","enabled":true,"available":true,"state":"idle"}]}`))
 		case "/api/v1/apple-library/songs":
@@ -383,6 +423,10 @@ func TestBrowserConnectivityOfflineAndOnlineRecovery(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
 	var postMu sync.Mutex
 	runUI := func(fn func()) {
 		postMu.Lock()
@@ -399,38 +443,83 @@ func TestBrowserConnectivityOfflineAndOnlineRecovery(t *testing.T) {
 		store:    s,
 		settings: mode.Settings{Mode: mode.Remote, RemoteURL: srv.URL},
 	}
+	connState := &browserConnState{}
 
-	// Simulate active live state with failed Library (non-default US account) and Search views.
+	var (
+		origClient  *client.Client
+		origConnGen uint64
+		onlineAct   browserProbeAction
+	)
+
+	// R5: Connect once and populate active Search, Library (US), Queue, Detail & Jobs.
 	runUI(func() {
+		s.Connect(c)
+		origClient = s.Client()
+		origConnGen = s.ConnGen()
 		s.Conn = client.ConnState{Phase: client.Live}
+		s.ConnChanged = time.Now().Add(-5 * time.Second)
+		s.DetailID = "job-snap-1"
 		s.Library.AppleKind = "songs"
 		s.Library.AppleAccount = "us"
-		s.Library.AppleStatus = store.SearchFailed
-		s.Library.AppleErr = "network error"
 		s.OpenLibrary()
 		s.Library.AppleStatus = store.SearchFailed
 		s.Library.AppleErr = "network error"
 		s.Search.Term = "Taylor"
 		s.Search.Status = store.SearchFailed
 		s.Search.Err = "network error"
+		s.Search.Sent = time.Now().Add(-2 * time.Second)
+		s.Queue.List(store.TabAll).Status = store.SearchFailed
+		s.Queue.List(store.TabAll).Err = "queue network error"
 
 		if !hasFailedBrowserView(s) {
-			t.Fatalf("expected hasFailedBrowserView=true for failed Library/Search")
+			t.Fatalf("expected hasFailedBrowserView=true for failed Library/Search/Queue")
 		}
 
-		// Browser offline event immediately turns Conn.Phase Offline without wiping views.
-		a.applyBrowserOffline()
+		// Offline marks Store.Conn Offline without wiping any view state.
+		a.applyBrowserOffline(connState)
 		if s.Conn.Phase != client.Offline {
 			t.Fatalf("Conn.Phase after applyBrowserOffline = %v, want Offline", s.Conn.Phase)
 		}
-		if !s.Library.Open() || s.Library.AppleAccount != "us" || s.Search.Term != "Taylor" {
-			t.Fatalf("applyBrowserOffline unexpectedly wiped view state: libOpen=%v acc=%q term=%q",
-				s.Library.Open(), s.Library.AppleAccount, s.Search.Term)
-		}
 
-		// Browser online event reconnects immediately and re-fetches active Library (US songs) & Search.
-		a.applyBrowserOnline()
+		// Online recovery MUST NOT call connect()/store.Connect(nil); client & connGen stay identical.
+		onlineAct = a.beginBrowserOnlineRecovery(connState)
+		if onlineAct.kind != browserProbeUp || onlineAct.client != origClient || onlineAct.connGen != origConnGen {
+			t.Fatalf("beginBrowserOnlineRecovery = %+v, want browserProbeUp on same client/connGen", onlineAct)
+		}
+		if s.Client() != origClient || s.ConnGen() != origConnGen {
+			t.Fatalf("R5: online recovery unexpectedly reset Store connection (client/connGen changed)")
+		}
+		if s.DetailID != "job-snap-1" || !s.Library.Open() || s.Library.AppleAccount != "us" || s.Search.Term != "Taylor" {
+			t.Fatalf("R5: online recovery unexpectedly wiped view state: detail=%q libOpen=%v acc=%q term=%q",
+				s.DetailID, s.Library.Open(), s.Library.AppleAccount, s.Search.Term)
+		}
 	})
+
+	// Run bounded health + snapshot probe and commit on UI thread.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	list, probeErr := executeBrowserOnlineProbe(ctx, onlineAct.client)
+	if probeErr != nil || list == nil {
+		t.Fatalf("executeBrowserOnlineProbe failed: err=%v list=%v", probeErr, list)
+	}
+	runUI(func() {
+		if !a.finishBrowserOnlineRecovery(connState, onlineAct, false, list, nil) {
+			t.Fatalf("finishBrowserOnlineRecovery returned false for valid current probe")
+		}
+		if s.Conn.Phase != client.Live {
+			t.Fatalf("Conn.Phase after recovery = %v, want Live", s.Conn.Phase)
+		}
+		if s.Job("job-snap-1") == nil || s.Counts.Running != 1 {
+			t.Fatalf("R5: ApplySnapshot did not update jobs/counts in place (job=%v running=%d)", s.Job("job-snap-1"), s.Counts.Running)
+		}
+		if s.Client() != origClient || s.ConnGen() != origConnGen {
+			t.Fatalf("R5: finishBrowserOnlineRecovery changed client or connGen")
+		}
+		if s.DetailID != "job-snap-1" || !s.Library.Open() || s.Library.AppleAccount != "us" || s.Search.Term != "Taylor" {
+			t.Fatalf("R5: finishBrowserOnlineRecovery did not preserve active view state")
+		}
+	})
+
 	timeout := time.NewTimer(3 * time.Second)
 	defer timeout.Stop()
 	for _, wait := range []struct {
@@ -439,6 +528,8 @@ func TestBrowserConnectivityOfflineAndOnlineRecovery(t *testing.T) {
 	}{
 		{name: "apple-library/songs?account=us", ch: songsCh},
 		{name: "search?term=Taylor", ch: searchCh},
+		{name: "library/albums (queue tab)", ch: queueCh},
+		{name: "accounts refresh", ch: accountsCh},
 	} {
 		select {
 		case <-wait.ch:
@@ -446,18 +537,123 @@ func TestBrowserConnectivityOfflineAndOnlineRecovery(t *testing.T) {
 			t.Fatalf("online recovery did not re-fetch %s", wait.name)
 		}
 	}
+
+	// R6-1: Stale down-probe from an older client/connGen/seq MUST NOT mark the live connection Offline.
 	runUI(func() {
-		if !s.Library.Open() || s.Library.Kind() != "songs" || s.Library.AppleAccount != "us" {
-			t.Fatalf("restored Library state = (open=%v, kind=%q, acc=%q), want (true, songs, us)",
-				s.Library.Open(), s.Library.Kind(), s.Library.AppleAccount)
+		staleClient, _ := client.New("http://127.0.0.1:1")
+		if a.finishBrowserDownProbe(connState, browserProbeAction{
+			kind:    browserProbeDown,
+			client:  staleClient,
+			connGen: origConnGen,
+			seq:     connState.probeSeq,
+		}, false, errors.New("stale network error")) {
+			t.Fatalf("R6: stale client probe should be rejected")
 		}
-		// Resume while already Live also retries any view left in SearchFailed.
+		if a.finishBrowserDownProbe(connState, browserProbeAction{
+			kind:    browserProbeDown,
+			client:  origClient,
+			connGen: origConnGen - 1,
+			seq:     connState.probeSeq,
+		}, false, errors.New("stale gen error")) {
+			t.Fatalf("R6: stale connGen probe should be rejected")
+		}
+		if a.finishBrowserDownProbe(connState, browserProbeAction{
+			kind:    browserProbeDown,
+			client:  origClient,
+			connGen: origConnGen,
+			seq:     connState.probeSeq - 1,
+		}, false, errors.New("stale seq error")) {
+			t.Fatalf("R6: stale probeSeq probe should be rejected")
+		}
+		if s.Conn.Phase != client.Live {
+			t.Fatalf("R6: stale probes corrupted Conn.Phase = %v, want Live", s.Conn.Phase)
+		}
+
+		// R6-2: Persistent SearchFailed under healthy backend is probed ONCE, not repeatedly.
+		s.Search.Term = "PersistentFail"
+		s.Search.Status = store.SearchFailed
+		s.Search.Err = "catalog 502"
+		s.Search.Sent = time.Unix(1700000000, 0)
+		act1 := a.planBrowserConnTick(connState, false)
+		if act1.kind != browserProbeDown || act1.failSig == "" {
+			t.Fatalf("R6: first tick with SearchFailed = %+v, want browserProbeDown", act1)
+		}
+		// Backend Health succeeded -> fingerprint recorded -> next tick must NOT re-probe!
+		if a.finishBrowserDownProbe(connState, act1, false, nil) {
+			t.Fatalf("healthy down-probe must not mark Offline")
+		}
+		act2 := a.planBrowserConnTick(connState, false)
+		if act2.kind != browserProbeNone {
+			t.Fatalf("R6: persistent SearchFailed under healthy backend re-probed: %+v, want browserProbeNone", act2)
+		}
+		// A brand-new failed search attempt (newer Sent timestamp) IS probed once again.
+		s.Search.Sent = time.Unix(1700000010, 0)
+		act3 := a.planBrowserConnTick(connState, false)
+		if act3.kind != browserProbeDown {
+			t.Fatalf("R6: new failed search attempt should trigger a fresh down-probe, got %+v", act3)
+		}
+
+		// R6-3: Brief Connecting -> Live blip between 2s ticks advances ConnChanged -> retries failed views!
 		s.Conn = client.ConnState{Phase: client.Live}
+		s.ConnChanged = s.ConnChanged.Add(500 * time.Millisecond)
+		s.Library.AppleStatus = store.SearchFailed
+		s.Library.AppleErr = "blip error"
+		_ = a.planBrowserConnTick(connState, false)
+		if s.Library.AppleStatus == store.SearchFailed {
+			t.Fatalf("R6: short disconnect (ConnChanged advanced while Live) did not retry failed Library view")
+		}
+
+		// Resume while Live also retries any remaining failed view without resetting connection.
 		s.Library.AppleStatus = store.SearchFailed
 		s.Library.AppleErr = "transient"
-		a.applyBrowserResume()
+		if resumeAct := a.applyBrowserResume(connState); resumeAct.kind != browserProbeNone {
+			t.Fatalf("applyBrowserResume while Live returned %+v, want none", resumeAct)
+		}
 		if s.Library.AppleStatus == store.SearchFailed {
-			t.Fatalf("applyBrowserResume did not trigger retry for failed Library")
+			t.Fatalf("applyBrowserResume did not retry failed Library view")
+		}
+	})
+}
+
+func TestBrowserStandaloneIgnoresBrowserOffline(t *testing.T) {
+	t.Parallel()
+
+	var postMu sync.Mutex
+	runUI := func(fn func()) {
+		postMu.Lock()
+		defer postMu.Unlock()
+		fn()
+	}
+	s := store.New(runUI, nil)
+	defer func() {
+		runUI(func() { s.Close() })
+	}()
+
+	a := &App{
+		store:    s,
+		settings: mode.Settings{Mode: mode.Standalone},
+	}
+	connState := &browserConnState{}
+
+	runUI(func() {
+		s.Conn = client.ConnState{Phase: client.Live}
+		s.ApplySnapshot(client.DownloadList{
+			Downloads: []domain.Job{{ID: "local-1", Status: domain.JobRunning}},
+		})
+
+		// R6-4: BrowserStandalone runs an in-process backend; browser offline MUST NOT stick Store.Conn in Offline.
+		a.applyBrowserOffline(connState)
+		if s.Conn.Phase != client.Live {
+			t.Fatalf("R6: BrowserStandalone Conn.Phase after offline = %v, want Live", s.Conn.Phase)
+		}
+		if act := a.planBrowserConnTick(connState, true); act.kind != browserProbeNone {
+			t.Fatalf("R6: BrowserStandalone tick unexpectedly scheduled probe %+v", act)
+		}
+		if act := a.beginBrowserOnlineRecovery(connState); act.kind != browserProbeNone {
+			t.Fatalf("R6: BrowserStandalone online unexpectedly scheduled remote probe %+v", act)
+		}
+		if s.Conn.Phase != client.Live {
+			t.Fatalf("R6: BrowserStandalone Conn.Phase after online = %v, want Live", s.Conn.Phase)
 		}
 	})
 }

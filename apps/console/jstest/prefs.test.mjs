@@ -11,7 +11,8 @@ test('the blocking theme script reads the same key and the same explicit themes'
   for (const t of THEMES.filter((x) => x !== DEFAULT_THEME)) assert.ok(src.includes(`'${t}'`), `theme-boot.js applies ${t}`);
 });
 
-test('readThemePref and writeThemePref share amdl.theme across /console/ and /wasm/ with legacy fallback', () => {
+test('readThemePref and writeThemePref share amdl.theme across /console/ and /wasm/ with eager legacy migration', async () => {
+  const { readFile } = await import('node:fs/promises');
   const makeStorage = (init = {}) => {
     const map = new Map(Object.entries(init));
     return {
@@ -22,13 +23,30 @@ test('readThemePref and writeThemePref share amdl.theme across /console/ and /wa
     };
   };
 
-  assert.equal(readThemePref(makeStorage({ 'amdl:wasm:theme': 'dark' })), 'dark');
-  assert.equal(readThemePref(makeStorage({ 'amdl.console.theme': 'light' })), 'light');
-  assert.equal(readThemePref(makeStorage({ 'amdl.theme': 'system', 'amdl:wasm:theme': 'dark' })), 'system');
+  // Reading from a legacy key immediately migrates to amdl.theme and removes retired keys.
+  const fromWasm = makeStorage({ 'amdl:wasm:theme': 'dark' });
+  assert.equal(readThemePref(fromWasm), 'dark');
+  assert.equal(fromWasm.map.get('amdl.theme'), 'dark');
+  assert.equal(fromWasm.map.has('amdl:wasm:theme'), false);
+
+  // Conflicting legacy keys follow deterministic precedence (console before wasm) and converge immediately.
+  const conflicting = makeStorage({ 'amdl.console.theme': 'light', 'amdl:wasm:theme': 'dark' });
+  assert.equal(readThemePref(conflicting), 'light');
+  assert.equal(conflicting.map.get('amdl.theme'), 'light');
+  assert.equal(conflicting.map.has('amdl.console.theme'), false);
+  assert.equal(conflicting.map.has('amdl:wasm:theme'), false);
+
+  // Existing unified key wins over legacy keys without rewriting.
+  const unified = makeStorage({ 'amdl.theme': 'system', 'amdl:wasm:theme': 'dark' });
+  assert.equal(readThemePref(unified), 'system');
+  assert.equal(unified.map.get('amdl.theme'), 'system');
 
   const st = makeStorage({ 'amdl.console.theme': 'light', 'amdl:wasm:theme': 'dark' });
   assert.equal(writeThemePref(st, 'dark'), true);
   assert.equal(st.map.get('amdl.theme'), 'dark');
   assert.equal(st.map.has('amdl.console.theme'), false);
   assert.equal(st.map.has('amdl:wasm:theme'), false);
+
+  const bootSrc = await readFile(new URL('../static/js/theme-boot.js', import.meta.url), 'utf8');
+  assert.match(bootSrc, /setItem\('amdl\.theme',\s*theme\)/, 'theme-boot.js eagerly migrates legacy theme to amdl.theme');
 });

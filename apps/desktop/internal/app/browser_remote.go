@@ -1,17 +1,18 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/store"
-	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/client"
 )
 
@@ -24,10 +25,12 @@ const (
 )
 
 var (
+	// Keep precedence identical to apps/console/static/js/lib/prefs.js so both
+	// consoles resolve legacy keys to the exact same theme on first read.
 	browserThemeReadKeys = []string{
 		browserThemeKey,
-		legacyWasmThemeKey,
 		legacyConsoleThemeKey,
+		legacyWasmThemeKey,
 	}
 	errBrowserOffline = errors.New("browser offline")
 )
@@ -42,12 +45,26 @@ func normalizeBrowserTheme(raw string) string {
 }
 
 func resolveBrowserTheme(getItem func(key string) (string, bool)) string {
+	return resolveAndMigrateBrowserTheme(getItem, nil, nil)
+}
+
+// resolveAndMigrateBrowserTheme reads the unified browser theme key with
+// deterministic legacy fallback, eagerly writing back to amdl.theme and
+// removing retired legacy keys when a legacy key supplies the initial value.
+func resolveAndMigrateBrowserTheme(
+	getItem func(key string) (string, bool),
+	setItem func(key, value string),
+	removeItem func(key string),
+) string {
 	if getItem == nil {
 		return ""
 	}
-	for _, k := range browserThemeReadKeys {
+	for i, k := range browserThemeReadKeys {
 		if v, ok := getItem(k); ok {
 			if norm := normalizeBrowserTheme(v); norm != "" {
+				if i > 0 {
+					persistBrowserTheme(norm, setItem, removeItem)
+				}
 				return norm
 			}
 		}
@@ -112,113 +129,99 @@ func (a *App) loadBrowserRemote() {
 	a.watchBrowserConnectivity()
 }
 
-type browserViewSnapshot struct {
-	omniText     string
-	searchRegion string
-	searchTerm   string
-	searchFocus  string
-	artistID     string
-	artistHit    client.SearchHit
-	artistSF     string
-	albumID      string
-	albumHit     client.SearchHit
-	albumFrom    store.PageSource
-	libraryOpen  bool
-	libraryKind  string
-	libraryAcc   string
-	queueOpen    bool
-	queueTab     store.Tab
-	detailID     string
+type browserProbeKind int
+
+const (
+	browserProbeNone browserProbeKind = iota
+	browserProbeDown
+	browserProbeUp
+)
+
+type browserProbeAction struct {
+	kind    browserProbeKind
+	client  *client.Client
+	connGen uint64
+	seq     uint64
+	failSig string
 }
 
-func snapshotBrowserView(s *store.Store, v *appui.App) browserViewSnapshot {
-	if s == nil {
-		return browserViewSnapshot{}
-	}
-	snap := browserViewSnapshot{
-		omniText:     s.Omni.Text,
-		searchRegion: s.Search.Region,
-		searchTerm:   s.Search.Term,
-		searchFocus:  s.Search.Focus,
-		artistID:     s.Search.Artist.ID,
-		artistHit:    s.Search.Artist.Artist,
-		artistSF:     s.Search.Artist.Storefront,
-		albumID:      s.Search.Album.ID,
-		albumHit:     s.Search.Album.Hit,
-		albumFrom:    s.Search.Album.From,
-		libraryOpen:  s.Library.Open(),
-		libraryKind:  s.Library.Kind(),
-		libraryAcc:   s.Library.AppleAccount,
-		detailID:     s.DetailID,
-	}
-	if v != nil && v.Screen == appui.ScreenQueue {
-		snap.queueOpen = true
-		snap.queueTab = store.Tab(v.Tab)
-	}
-	return snap
+// browserConnState tracks UI-thread browser connectivity state, probe fencing,
+// failure deduplication, and short-disconnect detection across ticks.
+type browserConnState struct {
+	observed          bool
+	prevPhase         client.Phase
+	lastConnChanged   time.Time
+	lastConnGen       uint64
+	probeSeq          uint64
+	lastProbedFailSig string
 }
 
-func restoreBrowserView(s *store.Store, snap browserViewSnapshot) {
+var browserQueueTabs = []store.Tab{store.TabAll, store.TabDone, store.TabFailed}
+
+// browserFailureFingerprint summarizes currently failed browser views along
+// with their request timestamps/targets so healthy-SSE down-probes run once per
+// distinct failure rather than repeating every poll interval.
+func browserFailureFingerprint(s *store.Store) string {
 	if s == nil {
-		return
+		return ""
 	}
-	if snap.searchRegion != "" {
-		s.SetSearchRegion(snap.searchRegion)
+	var b strings.Builder
+	if s.Library.Open() && (s.Library.AppleStatus == store.SearchFailed || s.Library.AppleErr != "") {
+		b.WriteString("lib|")
+		b.WriteString(s.Library.AppleAccount)
+		b.WriteByte('|')
+		b.WriteString(s.Library.AppleKind)
+		b.WriteByte('|')
+		b.WriteString(s.Library.AppleErr)
+		b.WriteByte('|')
+		b.WriteString(strconv.FormatInt(s.Library.AppleReadSince.UnixNano(), 10))
+		b.WriteByte(';')
 	}
-	if snap.omniText != "" {
-		s.SetOmniText(snap.omniText)
+	if s.Search.Term != "" && s.Search.Status == store.SearchFailed {
+		b.WriteString("search|")
+		b.WriteString(s.Search.Region)
+		b.WriteByte('|')
+		b.WriteString(s.Search.Term)
+		b.WriteByte('|')
+		b.WriteString(s.Search.Err)
+		b.WriteByte('|')
+		b.WriteString(strconv.FormatInt(s.Search.Sent.UnixNano(), 10))
+		b.WriteByte(';')
 	}
-	if snap.searchTerm != "" {
-		s.WantSearch(snap.searchTerm)
-		if snap.searchFocus != "" {
-			s.Search.Focus = snap.searchFocus
+	if s.Search.Artist.ID != "" && s.Search.Artist.Status == store.SearchFailed {
+		b.WriteString("artist|")
+		b.WriteString(s.Search.Artist.ID)
+		b.WriteByte('|')
+		b.WriteString(s.Search.Artist.Storefront)
+		b.WriteByte('|')
+		b.WriteString(s.Search.Artist.Include)
+		b.WriteByte('|')
+		b.WriteString(s.Search.Artist.Err)
+		b.WriteByte(';')
+	}
+	if s.Search.Album.ID != "" && s.Search.Album.Status == store.SearchFailed {
+		b.WriteString("album|")
+		b.WriteString(s.Search.Album.ID)
+		b.WriteByte('|')
+		b.WriteString(s.Search.Album.Storefront)
+		b.WriteByte('|')
+		b.WriteString(s.Search.Album.Err)
+		b.WriteByte(';')
+	}
+	for _, t := range browserQueueTabs {
+		if tl := s.Queue.List(t); tl != nil && (tl.Status == store.SearchFailed || tl.Err != "") {
+			b.WriteString("queue|")
+			b.WriteString(strconv.Itoa(int(t)))
+			b.WriteByte('|')
+			b.WriteString(tl.Err)
+			b.WriteByte(';')
 		}
 	}
-	if snap.artistID != "" {
-		if snap.artistHit.ID != "" {
-			s.OpenArtistIn(snap.artistHit, snap.artistSF)
-		} else {
-			s.OpenArtist(snap.artistID)
-		}
-	}
-	if snap.albumID != "" && snap.albumHit.ID != "" {
-		s.OpenAlbumFrom(snap.albumHit, snap.albumFrom)
-	}
-	if snap.libraryOpen {
-		if snap.libraryKind != "" {
-			s.SetAppleKind(snap.libraryKind)
-		}
-		if snap.libraryAcc != "" {
-			s.SetAppleAccount(snap.libraryAcc)
-		}
-		s.OpenLibrary()
-	}
-	if snap.queueOpen {
-		s.OpenQueue(snap.queueTab)
-	}
-	if snap.detailID != "" {
-		s.OpenDetail(snap.detailID)
-	}
-	s.RefreshAccounts()
+	return b.String()
 }
 
 func hasFailedBrowserView(s *store.Store) bool {
-	if s == nil {
-		return false
-	}
-	if s.Library.Open() && (s.Library.AppleStatus == store.SearchFailed || s.Library.AppleErr != "") {
-		return true
-	}
-	if s.Search.Term != "" && s.Search.Status == store.SearchFailed {
-		return true
-	}
-	if s.Search.Artist.ID != "" && s.Search.Artist.Status == store.SearchFailed {
-		return true
-	}
-	if s.Search.Album.ID != "" && s.Search.Album.Status == store.SearchFailed {
-		return true
-	}
-	return false
+	return browserFailureFingerprint(s) != ""
 }
 
 func retryFailedBrowserViews(s *store.Store) {
@@ -237,41 +240,250 @@ func retryFailedBrowserViews(s *store.Store) {
 	if s.Search.Album.ID != "" && s.Search.Album.Status == store.SearchFailed {
 		s.RetryAlbum()
 	}
+	for _, t := range browserQueueTabs {
+		if tl := s.Queue.List(t); tl != nil && (tl.Status == store.SearchFailed || tl.Err != "") {
+			s.RetryQueue(t)
+		}
+	}
 }
 
-func (a *App) applyBrowserOffline() {
-	if a.demo != nil || a.store == nil || a.quitting {
-		return
+func executeBrowserOnlineProbe(ctx context.Context, c *client.Client) (*client.DownloadList, error) {
+	if c == nil {
+		return nil, errors.New("nil client")
 	}
-	if a.store.Conn.Phase == client.Offline {
-		return
+	if _, err := c.Health(ctx); err != nil {
+		return nil, err
 	}
-	a.store.Conn = client.ConnState{Phase: client.Offline, Err: errBrowserOffline}
-	a.store.ConnChanged = time.Now()
+	list, err := c.Downloads(ctx, client.ListQuery{Limit: client.SnapshotLimit})
+	if err != nil {
+		return nil, err
+	}
+	return &list, nil
 }
 
-func (a *App) applyBrowserOnline() {
-	if a.demo != nil || a.store == nil || a.quitting {
+// applyBrowserOffline maps browser offline signals to Store.Conn only in Remote
+// mode; BrowserStandalone runs an in-process backend and must never be forced
+// into a permanent Offline state by navigator.onLine.
+func (a *App) applyBrowserOffline(st *browserConnState) {
+	if a.demo != nil || a.store == nil || a.quitting || a.settings.Mode != mode.Remote {
 		return
 	}
-	if a.settings.Mode == mode.Remote {
-		snap := snapshotBrowserView(a.store, a.view)
+	if st != nil {
+		st.probeSeq++
+		st.lastProbedFailSig = ""
+	}
+	if a.store.Conn.Phase != client.Offline {
+		now := time.Now()
+		a.store.Conn = client.ConnState{Phase: client.Offline, Err: errBrowserOffline}
+		a.store.ConnChanged = now
+		a.store.MarkDirty(store.DirtyConn)
+	}
+	if st != nil {
+		st.observed = true
+		st.prevPhase = a.store.Conn.Phase
+		st.lastConnChanged = a.store.ConnChanged
+		st.lastConnGen = a.store.ConnGen()
+	}
+}
+
+// beginBrowserOnlineRecovery starts a non-destructive same-backend recovery
+// probe so Search/Library/Queue state and active playback are preserved. Only
+// an uninitialized Remote session with no client falls back to connect().
+func (a *App) beginBrowserOnlineRecovery(st *browserConnState) browserProbeAction {
+	if a.demo != nil || a.store == nil || a.quitting {
+		return browserProbeAction{}
+	}
+	if a.settings.Mode != mode.Remote {
+		retryFailedBrowserViews(a.store)
+		return browserProbeAction{}
+	}
+	c := a.store.Client()
+	if c == nil {
 		a.connect()
-		restoreBrowserView(a.store, snap)
-		return
+		return browserProbeAction{}
 	}
-	retryFailedBrowserViews(a.store)
-}
-
-func (a *App) applyBrowserResume() {
-	if a.demo != nil || a.store == nil || a.quitting {
-		return
+	var seq uint64
+	if st != nil {
+		st.probeSeq++
+		st.lastProbedFailSig = ""
+		seq = st.probeSeq
 	}
 	if a.store.Conn.Phase == client.Offline {
-		a.applyBrowserOnline()
-		return
+		now := time.Now()
+		a.store.Conn = client.ConnState{Phase: client.Connecting}
+		a.store.ConnChanged = now
+		a.store.MarkDirty(store.DirtyConn)
+	}
+	if st != nil {
+		st.observed = true
+		st.prevPhase = a.store.Conn.Phase
+		st.lastConnChanged = a.store.ConnChanged
+		st.lastConnGen = a.store.ConnGen()
+	}
+	return browserProbeAction{
+		kind:    browserProbeUp,
+		client:  c,
+		connGen: a.store.ConnGen(),
+		seq:     seq,
+	}
+}
+
+// finishBrowserOnlineRecovery commits a same-backend recovery result only if
+// the client instance, connection generation, probe sequence, and online state
+// still match.
+func (a *App) finishBrowserOnlineRecovery(
+	st *browserConnState,
+	act browserProbeAction,
+	navOffline bool,
+	list *client.DownloadList,
+	err error,
+) bool {
+	if a.demo != nil || a.store == nil || a.quitting || a.settings.Mode != mode.Remote {
+		return false
+	}
+	if act.client == nil || a.store.Client() != act.client || a.store.ConnGen() != act.connGen {
+		return false
+	}
+	if st != nil && act.seq != st.probeSeq {
+		return false
+	}
+	if navOffline {
+		a.applyBrowserOffline(st)
+		return false
+	}
+	if err != nil || list == nil {
+		if a.store.Conn.Phase != client.Live {
+			now := time.Now()
+			a.store.Conn = client.ConnState{Phase: client.Offline, Err: errBrowserOffline}
+			a.store.ConnChanged = now
+			a.store.MarkDirty(store.DirtyConn)
+			if st != nil {
+				st.observed = true
+				st.prevPhase = client.Offline
+				st.lastConnChanged = now
+				st.lastConnGen = act.connGen
+			}
+		}
+		return false
+	}
+	a.store.ApplySnapshot(*list)
+	now := time.Now()
+	a.store.Conn = client.ConnState{Phase: client.Live}
+	a.store.ConnChanged = now
+	a.store.LastLive = now
+	a.store.MarkDirty(store.DirtyConn)
+	if st != nil {
+		st.observed = true
+		st.prevPhase = client.Live
+		st.lastConnChanged = now
+		st.lastConnGen = act.connGen
+		st.lastProbedFailSig = ""
 	}
 	retryFailedBrowserViews(a.store)
+	a.store.RefreshAccounts()
+	a.store.WatchAccounts()
+	return true
+}
+
+// finishBrowserDownProbe commits a live-view failure health check after fencing
+// client identity, connection generation, and probe sequence. When the backend
+// is healthy, the failure fingerprint is remembered so persistent non-network
+// view errors are not re-probed repeatedly.
+func (a *App) finishBrowserDownProbe(
+	st *browserConnState,
+	act browserProbeAction,
+	navOffline bool,
+	err error,
+) bool {
+	if a.demo != nil || a.store == nil || a.quitting || a.settings.Mode != mode.Remote {
+		return false
+	}
+	if act.client == nil || a.store.Client() != act.client || a.store.ConnGen() != act.connGen {
+		return false
+	}
+	if st != nil && act.seq != st.probeSeq {
+		return false
+	}
+	if err == nil && !navOffline {
+		if st != nil {
+			st.lastProbedFailSig = act.failSig
+		}
+		return false
+	}
+	a.applyBrowserOffline(st)
+	return true
+}
+
+// planBrowserConnTick reconciles Store.Conn transitions (including brief
+// Connecting -> Live blips detected via ConnChanged) and decides whether a
+// bounded up- or down-probe should run.
+func (a *App) planBrowserConnTick(st *browserConnState, navOffline bool) browserProbeAction {
+	if a.demo != nil || a.store == nil || a.quitting {
+		return browserProbeAction{}
+	}
+	connGen := a.store.ConnGen()
+	phase := a.store.Conn.Phase
+	changed := a.store.ConnChanged
+	if st != nil {
+		if st.observed && connGen != st.lastConnGen {
+			st.lastProbedFailSig = ""
+			st.observed = false
+		}
+		reconnected := st.observed && phase == client.Live && (st.prevPhase != client.Live || !changed.Equal(st.lastConnChanged))
+		st.observed = true
+		st.prevPhase = phase
+		st.lastConnChanged = changed
+		st.lastConnGen = connGen
+		if phase != client.Live {
+			st.lastProbedFailSig = ""
+		}
+		if reconnected {
+			st.lastProbedFailSig = ""
+			retryFailedBrowserViews(a.store)
+		}
+	}
+	if a.settings.Mode != mode.Remote || navOffline {
+		return browserProbeAction{}
+	}
+	c := a.store.Client()
+	if c == nil {
+		return browserProbeAction{}
+	}
+	var seq uint64
+	if st != nil {
+		seq = st.probeSeq
+	}
+	if phase == client.Offline && a.store.Conn.Err == errBrowserOffline {
+		return browserProbeAction{
+			kind:    browserProbeUp,
+			client:  c,
+			connGen: connGen,
+			seq:     seq,
+		}
+	}
+	if phase == client.Live {
+		if failSig := browserFailureFingerprint(a.store); failSig != "" && (st == nil || failSig != st.lastProbedFailSig) {
+			return browserProbeAction{
+				kind:    browserProbeDown,
+				client:  c,
+				connGen: connGen,
+				seq:     seq,
+				failSig: failSig,
+			}
+		}
+	}
+	return browserProbeAction{}
+}
+
+func (a *App) applyBrowserResume(st *browserConnState) browserProbeAction {
+	if a.demo != nil || a.store == nil || a.quitting {
+		return browserProbeAction{}
+	}
+	if a.settings.Mode == mode.Remote && a.store.Conn.Phase == client.Offline {
+		return a.beginBrowserOnlineRecovery(st)
+	}
+	retryFailedBrowserViews(a.store)
+	return browserProbeAction{}
 }
 
 // defaultBrowserAtmos validates the optional initial Dolby Atmos playback mode

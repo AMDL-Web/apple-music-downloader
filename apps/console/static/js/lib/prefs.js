@@ -11,13 +11,26 @@ export function normalizeTheme(value) {
   return THEMES.includes(value) ? value : DEFAULT_THEME;
 }
 
-/** Reads the shared theme key, falling back to legacy /console/ and /wasm/ keys. */
+/**
+ * Reads the shared theme key, falling back to legacy /console/ and /wasm/ keys
+ * (same precedence as Wasm) and eagerly migrating the first valid legacy value
+ * into THEME_KEY so both web consoles converge immediately.
+ */
 export function readThemePref(storage) {
   if (!storage) return DEFAULT_THEME;
-  for (const key of [THEME_KEY, ...LEGACY_THEME_KEYS]) {
+  try {
+    const current = storage.getItem(THEME_KEY);
+    if (THEMES.includes(current)) return current;
+  } catch {
+    return DEFAULT_THEME;
+  }
+  for (const key of LEGACY_THEME_KEYS) {
     try {
       const raw = storage.getItem(key);
-      if (THEMES.includes(raw)) return raw;
+      if (THEMES.includes(raw)) {
+        writeThemePref(storage, raw);
+        return raw;
+      }
     } catch {
       return DEFAULT_THEME;
     }
