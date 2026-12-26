@@ -385,6 +385,30 @@ func TestClearDownloadsAllPreservesPausedIncompleteRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// 5. B4 regression: Paused album with main slot done (rollup state=complete)
+	// AND secondary quality slot pending -> MUST be preserved by ClearAll and
+	// stay resumable.
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "paused_secondary_pending", WantedAll: true, Source: domain.SourceManual, Paused: &paused, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "paused_secondary_pending", Name: "Paused Secondary", ArtistName: "C"}, Storefront: "us", Now: now,
+		Tracks: []domain.Track{{SongID: "ps1", TrackNumber: 1, Name: "T1", Availability: domain.Available}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "paused_secondary_pending", SongID: "ps1", Slot: domain.SlotMain},
+		db.FileOutcome{Path: "ps/1.m4a", Codec: "alac", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RequestSlots(ctx, domain.ResourceAlbum, "paused_secondary_pending", []string{"ps1"}, "aac", now); err != nil {
+		t.Fatal(err)
+	}
+	// Confirm rollup state is still 'complete' while secondary slot is pending.
+	if rec, err := store.GetAlbum(ctx, "paused_secondary_pending"); err != nil || rec.State != domain.RecordComplete || !rec.Paused {
+		t.Fatalf("paused_secondary_pending setup = (%+v, %v), want state=complete paused=true", rec, err)
+	}
+
 	res, err := m.ClearDownloads(ctx, ClearAll)
 	if err != nil {
 		t.Fatalf("ClearDownloads(all): %v", err)
@@ -392,7 +416,7 @@ func TestClearDownloadsAllPreservesPausedIncompleteRecords(t *testing.T) {
 	if res.RemovedRecords != 2 {
 		t.Fatalf("RemovedRecords = %d, want 2 (paused_done + unpaused_partial)", res.RemovedRecords)
 	}
-	for _, keep := range []string{"paused_partial", "paused_none"} {
+	for _, keep := range []string{"paused_partial", "paused_none", "paused_secondary_pending"} {
 		if _, err := store.GetAlbum(ctx, keep); err != nil {
 			t.Fatalf("paused incomplete record %q was unexpectedly deleted: %v", keep, err)
 		}
@@ -400,6 +424,103 @@ func TestClearDownloadsAllPreservesPausedIncompleteRecords(t *testing.T) {
 	for _, gone := range []string{"paused_done", "unpaused_partial"} {
 		if _, err := store.GetAlbum(ctx, gone); !errors.Is(err, db.ErrRecordNotFound) {
 			t.Fatalf("record %q should have been cleared, err=%v", gone, err)
+		}
+	}
+
+	// Resuming paused_secondary_pending must queue a run for its pending secondary slot.
+	if err := m.Resume(ctx, domain.ResourceAlbum, "paused_secondary_pending"); err != nil {
+		t.Fatalf("Resume paused_secondary_pending: %v", err)
+	}
+	if active, found, err := store.ActiveRunID(ctx, domain.ResourceAlbum, "paused_secondary_pending"); err != nil || !found || active == "" {
+		t.Fatalf("resumed paused_secondary_pending should queue secondary slot run: active=%q found=%v err=%v", active, found, err)
+	}
+}
+
+// B4 TOCTOU regression: even if a record is paused right after ClearAll reads
+// candidate IDs, the transactional guard in DeleteRecordWithOptions must refuse
+// deletion with ErrRecordPausedIncomplete, and concurrent Pause + ClearAll must
+// never delete a paused incomplete record.
+func TestClearDownloadsAllTransactionalPauseGuard(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := newTestManager(t)
+	store := m.store
+	now := time.Now().UTC()
+
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "toctou_alb", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "toctou_alb", Name: "TOCTOU Album", ArtistName: "A"}, Storefront: "us", Now: now,
+		Tracks: []domain.Track{{SongID: "t1", TrackNumber: 1, Name: "T1", Availability: domain.Available}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "toctou_alb", SongID: "t1", Slot: domain.SlotMain},
+		db.FileOutcome{Path: "toctou/1.m4a", Codec: "alac", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RequestSlots(ctx, domain.ResourceAlbum, "toctou_alb", []string{"t1"}, "aac", now); err != nil {
+		t.Fatal(err)
+	}
+	// Pause the record after list collection; transactional delete must refuse.
+	if err := store.SetPaused(ctx, domain.ResourceAlbum, "toctou_alb", true, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DeleteRecordWithOptions(ctx, domain.ResourceAlbum, "toctou_alb", now, db.DeleteRecordOptions{PreservePausedIncomplete: true}); !errors.Is(err, db.ErrRecordPausedIncomplete) {
+		t.Fatalf("DeleteRecordWithOptions err = %v, want ErrRecordPausedIncomplete", err)
+	}
+	if _, err := store.GetAlbum(ctx, "toctou_alb"); err != nil {
+		t.Fatalf("toctou_alb was deleted despite transactional guard: %v", err)
+	}
+
+	// Concurrent Pause vs ClearDownloads(ClearAll) on a secondary-slot-pending
+	// record must never trigger a data race or leave a paused record deleted
+	// after Pause succeeds.
+	for i := range 10 {
+		id := "race_alb_" + string(rune('a'+i))
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: id, WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album: domain.Album{ID: id, Name: "Race " + id, ArtistName: "A"}, Storefront: "us", Now: now,
+			Tracks: []domain.Track{{SongID: "s1", TrackNumber: 1, Name: "T1", Availability: domain.Available}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: id, SongID: "s1", Slot: domain.SlotMain},
+			db.FileOutcome{Path: id + "/1.m4a", Codec: "alac", Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RequestSlots(ctx, domain.ResourceAlbum, id, []string{"s1"}, "aac", now); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		pauseErr := make(chan error, 1)
+		clearErr := make(chan error, 1)
+		go func() {
+			<-start
+			pauseErr <- m.Pause(ctx, domain.ResourceAlbum, id)
+		}()
+		go func() {
+			<-start
+			_, err := m.ClearDownloads(ctx, ClearAll)
+			clearErr <- err
+		}()
+		close(start)
+		pErr := <-pauseErr
+		cErr := <-clearErr
+		if cErr != nil {
+			t.Fatalf("iter %d ClearDownloads(all): %v", i, cErr)
+		}
+		// If Pause succeeded (record existed when Pause ran), the record must NOT
+		// have been deleted while paused with a pending secondary slot.
+		if pErr == nil {
+			if rec, err := store.GetAlbum(ctx, id); err != nil || !rec.Paused {
+				t.Fatalf("iter %d Pause succeeded but record %q missing or unpaused: (%+v, %v)", i, id, rec, err)
+			}
+		} else if !errors.Is(pErr, db.ErrRecordNotFound) {
+			t.Fatalf("iter %d Pause unexpected err: %v", i, pErr)
 		}
 	}
 }

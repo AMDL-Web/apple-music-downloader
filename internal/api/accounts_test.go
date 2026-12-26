@@ -4,12 +4,14 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 
 	"amdl/internal/db"
+	"amdl/internal/domain"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 )
@@ -343,4 +345,174 @@ func TestUpdateAccountDisableAndReenableRestoresMediaUserToken(t *testing.T) {
 	if listTok == nil || listTok["source"] != "wrapper" {
 		t.Fatalf("GET /accounts after re-enable media_user_token = %v, want source=wrapper", listTok)
 	}
+}
+
+// R7 regression: cold cache fast warm, slow warm completion SSE broadcast, and
+// disable-during-slow-warm suppression.
+func TestUpdateAccountReenableWarmScenarios(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cold cache fast warm returns token immediately without premature cancel", func(t *testing.T) {
+		t.Parallel()
+		fake := &fakeWrapperService{statusResult: wrapper.Status{
+			Ready: true, Listed: true, LoginSupported: true,
+			Instances: []wrapper.Instance{{ID: "us-id", Region: "us", Name: "u@icloud.com", Ready: true}},
+		}}
+		var fetchCalls atomic.Int32
+		tokens := usertoken.New()
+		t.Cleanup(tokens.Close)
+		tokens.UseNative(usertoken.NativeSource{Fetch: func(_ context.Context, _ string, _ bool) (wrapper.TokenReply, error) {
+			fetchCalls.Add(1)
+			return wrapper.TokenReply{MusicToken: strings.Repeat("C", 96) + "fast"}, nil
+		}})
+		server := newServer(t, Deps{Wrapper: fake, Tokens: tokens})
+		if _, err := server.store.SyncAccounts(context.Background(), db.AccountDiscovery{
+			Seen: []db.SeenAccount{{ID: "us-id", Name: "u@icloud.com", Region: "us"}}, Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		handler := server.Routes()
+
+		// Disable while token cache is completely cold (never warmed before).
+		if rec := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/us-id", `{"enabled":false}`); rec.Code != http.StatusOK {
+			t.Fatalf("disable = %d %s", rec.Code, rec.Body)
+		}
+		revBefore := server.hub.StateRev(domain.StateAccounts)
+		// Re-enable from cold cache: PATCH must return media_user_token.source == "wrapper" immediately.
+		en := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/us-id", `{"enabled":true}`)
+		if en.Code != http.StatusOK {
+			t.Fatalf("enable = %d %s", en.Code, en.Body)
+		}
+		tok, _ := decodeBody(t, en.Body.Bytes())["media_user_token"].(map[string]any)
+		if tok == nil || tok["source"] != "wrapper" {
+			t.Fatalf("cold re-enable media_user_token = %v, want source=wrapper", tok)
+		}
+		if fetchCalls.Load() != 1 || server.hub.StateRev(domain.StateAccounts) <= revBefore {
+			t.Fatalf("fetchCalls=%d rev=%d->%d", fetchCalls.Load(), revBefore, server.hub.StateRev(domain.StateAccounts))
+		}
+	})
+
+	t.Run("slow warm broadcasts StateAccounts invalidation once ready", func(t *testing.T) {
+		t.Parallel()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		fake := &fakeWrapperService{statusResult: wrapper.Status{
+			Ready: true, Listed: true, LoginSupported: true,
+			Instances: []wrapper.Instance{{ID: "us-id", Region: "us", Name: "u@icloud.com", Ready: true}},
+		}}
+		tokens := usertoken.New()
+		t.Cleanup(func() {
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+			tokens.Close()
+		})
+		tokens.UseNative(usertoken.NativeSource{Fetch: func(ctx context.Context, _ string, _ bool) (wrapper.TokenReply, error) {
+			select {
+			case <-entered:
+			default:
+				close(entered)
+			}
+			select {
+			case <-release:
+				return wrapper.TokenReply{MusicToken: strings.Repeat("S", 96) + "slow"}, nil
+			case <-ctx.Done():
+				return wrapper.TokenReply{}, ctx.Err()
+			}
+		}})
+		server := newServer(t, Deps{Wrapper: fake, Tokens: tokens})
+		server.accountEnableWait = 25 * time.Millisecond
+		if _, err := server.store.SyncAccounts(context.Background(), db.AccountDiscovery{
+			Seen: []db.SeenAccount{{ID: "us-id", Name: "u@icloud.com", Region: "us"}}, Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		handler := server.Routes()
+
+		if rec := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/us-id", `{"enabled":false}`); rec.Code != http.StatusOK {
+			t.Fatalf("disable = %d", rec.Code)
+		}
+		en := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/us-id", `{"enabled":true}`)
+		if en.Code != http.StatusOK {
+			t.Fatalf("slow enable = %d %s", en.Code, en.Body)
+		}
+		<-entered
+		revAfterPatch := server.hub.StateRev(domain.StateAccounts)
+		sub, unsub := server.hub.SubscribeAll()
+		defer unsub()
+
+		close(release)
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		for server.hub.StateRev(domain.StateAccounts) <= revAfterPatch {
+			select {
+			case <-sub:
+			case <-timer.C:
+				t.Fatal("timed out waiting for StateAccounts invalidation after slow token warm")
+			}
+		}
+		list := decodeBody(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts", "").Body.Bytes())["accounts"].([]any)
+		tok, _ := list[0].(map[string]any)["media_user_token"].(map[string]any)
+		if tok == nil || tok["source"] != "wrapper" {
+			t.Fatalf("GET /accounts after slow warm = %v, want source=wrapper", tok)
+		}
+	})
+
+	t.Run("disable during slow warm suppresses stale token and notification", func(t *testing.T) {
+		t.Parallel()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		fake := &fakeWrapperService{statusResult: wrapper.Status{
+			Ready: true, Listed: true, LoginSupported: true,
+			Instances: []wrapper.Instance{{ID: "us-id", Region: "us", Name: "u@icloud.com", Ready: true}},
+		}}
+		tokens := usertoken.New()
+		t.Cleanup(func() {
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+			tokens.Close()
+		})
+		tokens.UseNative(usertoken.NativeSource{Fetch: func(_ context.Context, _ string, _ bool) (wrapper.TokenReply, error) {
+			select {
+			case <-entered:
+			default:
+				close(entered)
+			}
+			<-release
+			return wrapper.TokenReply{MusicToken: strings.Repeat("D", 96) + "late"}, nil
+		}})
+		server := newServer(t, Deps{Wrapper: fake, Tokens: tokens})
+		server.accountEnableWait = 25 * time.Millisecond
+		if _, err := server.store.SyncAccounts(context.Background(), db.AccountDiscovery{
+			Seen: []db.SeenAccount{{ID: "us-id", Name: "u@icloud.com", Region: "us"}}, Complete: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		handler := server.Routes()
+
+		if rec := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/us-id", `{"enabled":false}`); rec.Code != http.StatusOK {
+			t.Fatalf("disable = %d", rec.Code)
+		}
+		if rec := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/us-id", `{"enabled":true}`); rec.Code != http.StatusOK {
+			t.Fatalf("enable = %d", rec.Code)
+		}
+		<-entered
+		// Disable again while the slow fetch is still blocked.
+		if rec := requestJSON(t, handler, http.MethodPatch, "/api/v1/accounts/us-id", `{"enabled":false}`); rec.Code != http.StatusOK {
+			t.Fatalf("re-disable = %d", rec.Code)
+		}
+		close(release)
+		// Wait briefly for detached fetch goroutine to finish cleanly, then check GET /accounts.
+		tokens.Close()
+		list := decodeBody(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts", "").Body.Bytes())["accounts"].([]any)
+		tok, _ := list[0].(map[string]any)["media_user_token"].(map[string]any)
+		if tok == nil || tok["source"] != "none" {
+			t.Fatalf("disabled account leaked warmed token: %v", tok)
+		}
+	})
 }

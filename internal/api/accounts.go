@@ -211,10 +211,16 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
 	if s.tokens != nil && req.Enabled != nil && *req.Enabled && a.Enabled && a.State == domain.AccountActive && !a.Locked {
-		warmCtx, cancel := context.WithTimeout(r.Context(), accountEnableTokenWait)
+		waitDur := s.accountEnableWait
+		if waitDur <= 0 {
+			waitDur = accountEnableTokenWait
+		}
+		warmCtx, cancel := context.WithTimeout(r.Context(), waitDur)
 		token := s.tokens.AccountContext(warmCtx, s.currentConfig(), a.ID)
+		warmErr := warmCtx.Err()
 		cancel()
-		if warmCtx.Err() == nil {
+		if warmErr == nil && token.Source != usertoken.SourceNone {
+			s.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
 			writeJSON(w, http.StatusOK, accountResponse{
 				Account:        a,
 				Default:        a.Position == 0 && a.Enabled,
@@ -222,6 +228,11 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		// Slow cold warm: attach a completion notification so subscribers still
+		// learn when the detached native lookup succeeds (unless disabled first).
+		s.tokens.WarmAccountNotify(a.ID, func() {
+			s.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
+		})
 	}
 	writeJSON(w, http.StatusOK, s.accountResponse(a))
 }

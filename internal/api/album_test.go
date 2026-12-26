@@ -169,10 +169,10 @@ func (c libraryAlbumCatalog) LibraryAlbum(_ context.Context, _, _ string) (apple
 	return *c.libAlbum, nil
 }
 
-func TestAlbumPreservesWithheldTrackSlotsAndCount(t *testing.T) {
+func TestAlbumPreservesAuthoritativeTrackCountWithoutFabricatedTracks(t *testing.T) {
 	t.Parallel()
 
-	t.Run("single disc gap and trailing withheld tracks", func(t *testing.T) {
+	t.Run("single disc withheld tracks keep authoritative track_count and real catalog tracks only", func(t *testing.T) {
 		t.Parallel()
 		album := &applemusic.Collection{
 			ID:         "1781270319",
@@ -196,10 +196,21 @@ func TestAlbumPreservesWithheldTrackSlotsAndCount(t *testing.T) {
 			},
 		}
 		s := newServer(t, Deps{Catalog: &fakeCatalog{t: t, album: album}})
-		// Also seed an album record with track 1 done so we verify AlbumTrackStates
-		// does not wipe AudioUnavailable off withheld or unavailable tracks.
 		now := time.Now().UTC()
-		if _, err := s.store.AddAlbum(t.Context(), db.AlbumAdd{ID: album.ID, SongIDs: []string{"1"}, Source: domain.SourceManual, Now: now}); err != nil {
+		if _, err := s.store.AddAlbum(t.Context(), db.AlbumAdd{ID: album.ID, WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		dbTracks := make([]domain.Track, 0, len(album.Tracks))
+		for _, tr := range album.Tracks {
+			dbTracks = append(dbTracks, domain.Track{
+				AlbumID: album.ID, SongID: tr.ID, DiscNumber: tr.DiscNumber, TrackNumber: tr.TrackNumber,
+				Name: tr.Name, Availability: domain.Available,
+			})
+		}
+		if err := s.store.ApplyAlbumRead(t.Context(), db.AlbumRead{
+			Album:  domain.Album{ID: album.ID, Name: album.Name, ArtistName: album.Artist, ReleaseTrackCount: album.TrackCount},
+			Tracks: dbTracks, Storefront: "cn", Now: now,
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.store.MarkFileDone(t.Context(), domain.FileKey{
@@ -216,31 +227,57 @@ func TestAlbumPreservesWithheldTrackSlotsAndCount(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.TrackCount != 12 || len(got.Tracks) != 12 {
-			t.Fatalf("track_count=%d len(tracks)=%d, want 12/12", got.TrackCount, len(got.Tracks))
+		if got.TrackCount != 12 || len(got.Tracks) != 10 {
+			t.Fatalf("track_count=%d len(tracks)=%d, want 12/10 (authoritative count without fabricated placeholders)", got.TrackCount, len(got.Tracks))
 		}
-		for i, tr := range got.Tracks {
-			if tr.DiscNumber != 1 || tr.TrackNumber != i+1 {
-				t.Fatalf("tracks[%d] = disc %d track %d, want 1/%d", i, tr.DiscNumber, tr.TrackNumber, i+1)
+		if got.Resource == nil || got.Resource.WithheldCount != 2 {
+			t.Fatalf("resource.withheld_count = %+v, want 2", got.Resource)
+		}
+		for _, tr := range got.Tracks {
+			if len(tr.ID) >= 9 && tr.ID[:9] == "withheld:" {
+				t.Fatalf("found fabricated withheld track row: %+v", tr)
 			}
 		}
 		if got.Tracks[0].State != domain.AudioDone {
 			t.Fatalf("track 1 state = %q, want done", got.Tracks[0].State)
 		}
-		// Withheld track 6 and trailing track 12.
-		for _, idx := range []int{5, 11} {
-			tr := got.Tracks[idx]
-			if tr.State != domain.AudioUnavailable || tr.URL != "" || tr.DurationMS != 0 {
-				t.Fatalf("withheld track #%d = %+v, want unavailable placeholder", idx+1, tr)
-			}
-		}
-		// Explicitly unavailable track 11 preserves its name/id while marked unavailable and URL cleared.
-		if got.Tracks[10].State != domain.AudioUnavailable || got.Tracks[10].URL != "" || got.Tracks[10].Name != "Track 11" {
-			t.Fatalf("unavailable track #11 = %+v", got.Tracks[10])
+		// Explicitly unavailable Apple catalog track keeps its real ID/name while marked unavailable.
+		last := got.Tracks[len(got.Tracks)-1]
+		if last.ID != "11" || last.State != domain.AudioUnavailable || last.URL != "" || last.Name != "Track 11" {
+			t.Fatalf("unavailable catalog track #11 = %+v", last)
 		}
 	})
 
-	t.Run("multi disc gaps filled cleanly", func(t *testing.T) {
+	t.Run("track number zero and gap do not inflate tracks or fabricate withheld IDs", func(t *testing.T) {
+		t.Parallel()
+		album := &applemusic.Collection{
+			ID:         "200099",
+			Type:       applemusic.TypeAlbum,
+			Name:       "Odd Numbering",
+			Artist:     "Artist",
+			TrackCount: 2,
+			Tracks: []applemusic.Song{
+				{ID: "s0", Name: "Intro", DiscNumber: 1, TrackNumber: 0, DurationInMillis: 60000},
+				{ID: "s2", Name: "Main", DiscNumber: 1, TrackNumber: 2, DurationInMillis: 180000},
+			},
+		}
+		rec := requestJSON(t, newLookupServer(t, &fakeCatalog{t: t, album: album}, nil), http.MethodGet, "/api/v1/albums/200099?storefront=cn", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+		}
+		var got albumResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.TrackCount != 2 || len(got.Tracks) != 2 {
+			t.Fatalf("odd numbering got track_count=%d len=%d, want 2/2 (no inflation)", got.TrackCount, len(got.Tracks))
+		}
+		if got.Tracks[0].ID != "s0" || got.Tracks[1].ID != "s2" {
+			t.Fatalf("unexpected tracks: %+v", got.Tracks)
+		}
+	})
+
+	t.Run("multi disc preserves disc_count and real catalog tracks without guessing disc slots", func(t *testing.T) {
 		t.Parallel()
 		album := &applemusic.Collection{
 			ID:         "200001",
@@ -262,18 +299,15 @@ func TestAlbumPreservesWithheldTrackSlotsAndCount(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.TrackCount != 5 || len(got.Tracks) != 5 || got.DiscCount != 2 {
-			t.Fatalf("multi-disc got track_count=%d len=%d disc_count=%d", got.TrackCount, len(got.Tracks), got.DiscCount)
+		if got.TrackCount != 5 || len(got.Tracks) != 3 || got.DiscCount != 2 {
+			t.Fatalf("multi-disc got track_count=%d len=%d disc_count=%d, want 5/3/2", got.TrackCount, len(got.Tracks), got.DiscCount)
 		}
-		if got.Tracks[1].DiscNumber != 1 || got.Tracks[1].TrackNumber != 2 || got.Tracks[1].State != domain.AudioUnavailable {
-			t.Fatalf("missing D1T2 = %+v", got.Tracks[1])
-		}
-		if got.Tracks[3].DiscNumber != 2 || got.Tracks[3].TrackNumber != 1 || got.Tracks[3].State != domain.AudioUnavailable {
-			t.Fatalf("missing D2T1 = %+v", got.Tracks[3])
+		if got.Tracks[0].ID != "s1" || got.Tracks[1].ID != "s3" || got.Tracks[2].ID != "s5" {
+			t.Fatalf("multi-disc tracks = %+v", got.Tracks)
 		}
 	})
 
-	t.Run("personal library album does not fabricate unadded tracks", func(t *testing.T) {
+	t.Run("personal library album keeps subset track count", func(t *testing.T) {
 		t.Parallel()
 		libAlbum := &applemusic.Collection{
 			ID:         "l.abc123",
@@ -298,7 +332,7 @@ func TestAlbumPreservesWithheldTrackSlotsAndCount(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(got.Tracks) != 1 || got.TrackCount != 1 {
-			t.Fatalf("library album fabricated placeholders: track_count=%d len=%d", got.TrackCount, len(got.Tracks))
+			t.Fatalf("library album track_count=%d len=%d, want 1/1", got.TrackCount, len(got.Tracks))
 		}
 	})
 }

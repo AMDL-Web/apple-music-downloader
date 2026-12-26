@@ -1627,4 +1627,9 @@ func TestResetRecordRefusesMainCodecCollidingWithSecondarySlot(t *testing.T) {
 
 	rec := requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/alb1/reset", `{"what":"audio","slot":"main","codecs":["aac"]}`)
 	assertErrorCode(t, rec, http.StatusConflict, CodeQualityPresent)
+
+	// Bulk POST /api/v1/library/reset must also surface all-conflict as 400 invalid_scope
+	// (strictly compliant with openapi.yaml) rather than silently returning 200 reset=0.
+	bulkRec := requestJSON(t, h, http.MethodPost, "/api/v1/library/reset", `{"what":"audio","slot":"main","codecs":["aac"],"filter":{"state":["partial","complete","none"]}}`)
+	assertErrorCode(t, bulkRec, http.StatusBadRequest, CodeInvalidScope)
 }

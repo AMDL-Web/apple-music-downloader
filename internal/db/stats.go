@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"amdl/internal/domain"
@@ -85,7 +86,8 @@ const (
 	statsHooksSQL = `SELECT phase,
 			COUNT(CASE WHEN type = ? THEN 1 END),
 			COUNT(CASE WHEN type = ? THEN 1 END),
-			MAX(CASE WHEN type = ? THEN created_at END)
+			MAX(CASE WHEN type = ? THEN created_at END),
+			COALESCE(MAX(CASE WHEN type = ? THEN created_at || char(0) || printf('%020d', id) || char(0) || message END), '')
 		FROM run_events
 		WHERE type IN (?, ?) AND created_at >= ? AND created_at < ?
 		GROUP BY phase
@@ -230,7 +232,7 @@ func statsCodecs(ctx context.Context, tx *sql.Tx) ([]CodecStats, error) {
 
 func statsHooks(ctx context.Context, tx *sql.Tx, from, until string) ([]HookStats, error) {
 	succeeded, failed := string(domain.EventHookSucceeded), string(domain.EventHookFailed)
-	rows, err := tx.QueryContext(ctx, statsHooksSQL, succeeded, failed, failed, succeeded, failed, from, until)
+	rows, err := tx.QueryContext(ctx, statsHooksSQL, succeeded, failed, failed, failed, succeeded, failed, from, until)
 	if err != nil {
 		return nil, err
 	}
@@ -239,30 +241,21 @@ func statsHooks(ctx context.Context, tx *sql.Tx, from, until string) ([]HookStat
 		var (
 			h          HookStats
 			lastFailed sql.NullString
+			latestBlob string
 		)
-		if err := rows.Scan(&h.Name, &h.Succeeded, &h.Failed, &lastFailed); err != nil {
+		if err := rows.Scan(&h.Name, &h.Succeeded, &h.Failed, &lastFailed, &latestBlob); err != nil {
 			return err
 		}
 		h.LastFailedAt = parseOptionalTime(lastFailed)
+		if latestBlob != "" {
+			if parts := strings.SplitN(latestBlob, "\x00", 3); len(parts) == 3 {
+				h.LastError = parts[2]
+			}
+		}
 		hooks = append(hooks, h)
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	for i := range hooks {
-		if hooks[i].Failed == 0 {
-			continue
-		}
-		var msg string
-		if qerr := tx.QueryRowContext(ctx,
-			`SELECT message FROM run_events WHERE type = ? AND phase = ? AND created_at >= ? AND created_at < ? ORDER BY created_at DESC, id DESC LIMIT 1`,
-			failed, hooks[i].Name, from, until,
-		).Scan(&msg); qerr == nil {
-			hooks[i].LastError = msg
-		}
-	}
-	return hooks, nil
+	return hooks, err
 }
 
 // scanRows calls scan for each row, then closes rows and returns the first

@@ -74,24 +74,55 @@ type directoryInspection struct {
 	fsid string
 }
 
-// checkInspectableDir ensures path exists, is a directory (not a regular file),
-// and is writable by the current process before statfs/GetDiskFreeSpaceEx is
-// reported as healthy storage capacity.
-func checkInspectableDir(path string) error {
-	if strings.TrimSpace(path) == "" {
-		return errors.New("no directory configured")
+// resolveInspectableDir validates raw and returns the nearest existing
+// writable directory ancestor that can be probed for capacity/topology.
+// Regular files, broken/dangling symlinks, inaccessible paths, and unwritable
+// directories are rejected. Both PUT /config validation and inspectDisk share
+// this resolver so multi-level new directories stay consistent while keeping
+// the original configured path for display.
+func resolveInspectableDir(raw string, writableFn func(string) bool) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("no directory configured")
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
+	if writableFn == nil {
+		writableFn = dirWritable
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", path)
+	abs := domain.AbsolutePath(trimmed)
+	cur := filepath.Clean(abs)
+	for {
+		linfo, lerr := os.Lstat(cur)
+		if lerr == nil {
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				info, err := os.Stat(cur)
+				if err != nil {
+					return "", fmt.Errorf("%s is a broken symlink: %w", cur, err)
+				}
+				if !info.IsDir() {
+					return "", fmt.Errorf("%s is not a directory", cur)
+				}
+				if !writableFn(cur) {
+					return "", fmt.Errorf("%s is not writable", cur)
+				}
+				return cur, nil
+			}
+			if !linfo.IsDir() {
+				return "", fmt.Errorf("%s is not a directory", cur)
+			}
+			if !writableFn(cur) {
+				return "", fmt.Errorf("%s is not writable", cur)
+			}
+			return cur, nil
+		}
+		if !errors.Is(lerr, os.ErrNotExist) {
+			return "", fmt.Errorf("%s is not accessible: %w", cur, lerr)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", fmt.Errorf("%s has no accessible parent directory", abs)
+		}
+		cur = parent
 	}
-	if !dirWritable(path) {
-		return fmt.Errorf("%s is not writable", path)
-	}
-	return nil
 }
 
 // FreeDiskSpace returns the available free bytes on the volume holding dir.

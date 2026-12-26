@@ -860,7 +860,10 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		r.fetchRetriesUsed += fetchAttempts - 1
 		if fetchErr != nil {
 			r.output.release()
-			if ctx.Err() != nil || isAccountFatalError(fetchErr) || isLocalStorageFatalError(fetchErr) {
+			if isLocalStorageFatalError(fetchErr) {
+				return wrapLocalStorageError(fetchErr)
+			}
+			if ctx.Err() != nil || isAccountFatalError(fetchErr) {
 				return fetchErr
 			}
 			failedCheckpoints = append(failedCheckpoints, checkpointKey)
@@ -985,7 +988,10 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 		}
 		if decryptErr != nil {
 			r.output.release()
-			if ctx.Err() != nil || errors.Is(decryptErr, db.ErrPathTaken) || isAccountFatalError(decryptErr) || isLocalStorageFatalError(decryptErr) {
+			if isLocalStorageFatalError(decryptErr) {
+				return wrapLocalStorageError(decryptErr)
+			}
+			if ctx.Err() != nil || errors.Is(decryptErr, db.ErrPathTaken) || isAccountFatalError(decryptErr) {
 				return decryptErr
 			}
 			d.reportCodecFailed(ctx, r.reporter, r.job, *item, tier, "decrypt", maxAttempts, decryptAttempts, decryptErr)

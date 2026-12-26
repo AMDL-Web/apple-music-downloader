@@ -429,7 +429,7 @@ func (s *Service) Update(ctx context.Context, id string, p db.AccountPatch) (dom
 	}
 	withLogin := s.withLogin(a)
 	if !prevEnabled && withLogin.Enabled && withLogin.State == domain.AccountActive && !withLogin.Locked {
-		s.tokens.WarmAccount(withLogin.ID)
+		s.tokens.WarmAccountNotify(withLogin.ID, s.changed)
 	}
 	s.changed()
 	return withLogin, nil

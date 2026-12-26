@@ -69,11 +69,12 @@ var (
 )
 
 // FileError is kept for API error-mapping compatibility when a hooks file on
-// disk fails to load. Raw holds the unsanitized underlying error for server
-// logging only and is never returned by Error().
+// disk fails to load. Err is always sanitized to exclude raw YAML scalars,
+// command lines, and secret values, keeping only line numbers, field paths,
+// and error categories.
 type FileError struct {
-	Err error
-	Raw error
+	Kind string
+	Err  error
 }
 
 func (e *FileError) Error() string { return "hooks.yaml does not load: " + e.Err.Error() }
@@ -86,6 +87,7 @@ type ExecDiagnostic struct {
 	Enabled         bool     `json:"enabled"`
 	Events          []string `json:"events"`
 	ExecutableFound bool     `json:"executable_found"`
+	ExecutableCode  string   `json:"executable_code,omitempty"`
 	ExecutableError string   `json:"executable_error,omitempty"`
 }
 
@@ -114,11 +116,21 @@ func (ed *Editor) InspectExec(name string) (ExecDiagnostic, bool) {
 		Events:          slices.Clone(entry.Events),
 		ExecutableFound: true,
 	}
-	if err := checkExecCommandExecutable(entry); err != nil {
+	if code, err := checkExecCommandExecutable(entry); err != nil {
 		diag.ExecutableFound = false
+		diag.ExecutableCode = code
 		diag.ExecutableError = err.Error()
 	}
 	return diag, true
+}
+
+// ExecWarnings returns non-blocking readiness warnings for currently loaded
+// enabled exec hooks.
+func (ed *Editor) ExecWarnings() []ExecWarning {
+	ed.mu.Lock()
+	entries := slices.Clone(ed.execEntries)
+	ed.mu.Unlock()
+	return CheckExecWarnings(entries)
 }
 
 // InvalidError is a write whose result fails hook validation.

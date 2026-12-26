@@ -390,6 +390,23 @@ func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, 
 	if err != nil {
 		return "", domain.Job{}, err
 	}
+	// When an explicit RetryRun (TriggerReset) retries a resolved record whose
+	// tracks all ended unavailable (state=none), re-arm its unavailable slots
+	// so the retry actually runs instead of silently returning waiting.
+	if !needs && trigger == domain.TriggerReset && rec.resolved && rec.state == domain.RecordNone {
+		n, rerr := m.store.ResetFiles(ctx, db.FileReset{
+			Kind: kind, ID: id, States: []domain.AudioState{domain.AudioUnavailable}, Now: now,
+		})
+		if rerr != nil {
+			return "", domain.Job{}, rerr
+		}
+		if n > 0 {
+			needs, err = m.store.RecordNeedsRun(ctx, kind, id, now)
+			if err != nil {
+				return "", domain.Job{}, err
+			}
+		}
+	}
 	if !needs {
 		if active, found, err := m.store.ActiveRunID(ctx, kind, id); err != nil {
 			return "", domain.Job{}, err

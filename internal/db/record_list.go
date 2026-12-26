@@ -376,7 +376,7 @@ func recordWhere(kind domain.ResourceKind, f RecordFilter) (string, []any, error
 	for _, flag := range f.Flags {
 		switch flag {
 		case FlagFailed:
-			flagConds = append(flagConds, `(r.tracks_failed > 0 OR r.catalog_state <> 'ok')`)
+			flagConds = append(flagConds, `(r.tracks_failed > 0 OR r.catalog_state <> 'ok' OR `+allUnavailableRecordSQL(kind, "r.")+`)`)
 		case FlagGivenUp:
 			flagConds = append(flagConds, `r.tracks_given_up > 0`)
 		case FlagMissing:
@@ -400,7 +400,7 @@ func recordWhere(kind domain.ResourceKind, f RecordFilter) (string, []any, error
 		args = append(args, string(f.Source))
 	}
 	if f.ExcludePausedIncomplete {
-		conds = append(conds, `NOT (r.paused = 1 AND r.state <> 'complete')`)
+		conds = append(conds, `NOT (r.paused = 1 AND (r.state <> 'complete' OR EXISTS (SELECT 1 FROM `+unfinishedSlotJoinSQL(kind, "r.id")+`)))`)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		like := "%" + escapeLike(q) + "%"
@@ -460,7 +460,7 @@ func (s *Store) CountRecords(ctx context.Context, kind domain.ResourceKind, now 
 	var none, partial, complete, failed, givenUp, missing, paused, unresolved, waiting int
 	err = s.readDB.QueryRowContext(ctx, `SELECT COUNT(*),
 		COALESCE(SUM(state = 'none'), 0), COALESCE(SUM(state = 'partial'), 0), COALESCE(SUM(state = 'complete'), 0),
-		COALESCE(SUM(tracks_failed > 0 OR catalog_state <> 'ok'), 0), COALESCE(SUM(tracks_given_up > 0), 0), COALESCE(SUM(tracks_missing > 0), 0),
+		COALESCE(SUM(tracks_failed > 0 OR catalog_state <> 'ok' OR `+allUnavailableRecordSQL(kind, "")+`), 0), COALESCE(SUM(tracks_given_up > 0), 0), COALESCE(SUM(tracks_missing > 0), 0),
 		COALESCE(SUM(paused = 1), 0), COALESCE(SUM(resolved_at IS NULL), 0),
 		(SELECT COUNT(DISTINCT w.owner_id) FROM files w WHERE `+waitingSlotSQL(kind)+`)
 		FROM `+table, formatTime(now)).Scan(
@@ -632,4 +632,24 @@ func (s *Store) RecordTrackStates(ctx context.Context, kind domain.ResourceKind,
 		out[song] = domain.AudioState(state)
 	}
 	return out, rows.Err()
+}
+
+// unfinishedSlotJoinSQL returns the FROM+WHERE fragment matching any wanted/
+// available slot (including secondary quality slots) that still has unfinished
+// work for the record identified by ownerExpr.
+func unfinishedSlotJoinSQL(kind domain.ResourceKind, ownerExpr string) string {
+	switch kind {
+	case domain.ResourceAlbum:
+		return `files f JOIN tracks t ON t.album_id = f.owner_id AND t.song_id = f.song_id WHERE f.owner_kind = 'album' AND f.owner_id = ` + ownerExpr + ` AND t.wanted = 1 AND t.availability = 'available' AND f.audio_state IN ('pending', 'running', 'failed', 'missing')`
+	case domain.ResourcePlaylist:
+		return `files f JOIN playlist_tracks t ON t.playlist_id = f.owner_id AND t.song_id = f.song_id WHERE f.owner_kind = 'playlist' AND f.owner_id = ` + ownerExpr + ` AND t.removed_at IS NULL AND t.availability = 'available' AND f.audio_state IN ('pending', 'running', 'failed', 'missing')`
+	default:
+		return `files f WHERE f.owner_kind = '` + string(kind) + `' AND f.owner_id = ` + ownerExpr + ` AND f.audio_state IN ('pending', 'running', 'failed', 'missing')`
+	}
+}
+
+// allUnavailableRecordSQL matches a resolved record whose wanted tracks all
+// ended unavailable (so rollup reports state='none' and tracks_wanted=0).
+func allUnavailableRecordSQL(kind domain.ResourceKind, prefix string) string {
+	return `(` + prefix + `resolved_at IS NOT NULL AND ` + prefix + `state = 'none' AND ` + prefix + `tracks_wanted = 0 AND EXISTS (SELECT 1 FROM files u WHERE u.owner_kind = '` + string(kind) + `' AND u.owner_id = ` + prefix + `id AND u.slot = 'main' AND u.audio_state = 'unavailable'))`
 }

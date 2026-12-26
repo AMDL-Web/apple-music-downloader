@@ -145,15 +145,15 @@ type FileOutcome struct {
 // updates the record's rollup, in one transaction.
 func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOutcome) error {
 	stored := s.storedPath(out.Path)
-	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+	rev, err := withTx(ctx, s.db, func(tx *sql.Tx) (uint64, error) {
 		if stored != "" {
 			if err := checkPathFree(ctx, tx, key, stored); err != nil {
-				return struct{}{}, err
+				return 0, err
 			}
 		}
 		change, err := captureSong(ctx, tx, key)
 		if err != nil {
-			return struct{}{}, err
+			return 0, err
 		}
 		stamp := formatTime(out.Now)
 		storedFold := pathformat.FoldPath(stored)
@@ -165,17 +165,23 @@ func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOu
 			append([]any{stored, stored, stored, storedFold, out.Codec, out.QualityLabel, out.BitDepth, out.SampleRate, out.Bitrate, out.FileSize, out.ALACDamage.MarshalColumn(), out.CodecFallback.MarshalColumn(), string(out.LyricsState),
 				out.RunID, stamp, stamp}, fileKeyArgs(key)...)...)
 		if err := requireFileRow(res, err); err != nil {
-			return struct{}{}, err
+			return 0, err
 		}
 		if out.RunID != "" && out.QualityLabel != "" {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE run_items SET quality_label = ? WHERE job_id = ? AND adam_id = ? AND slot = ?`,
 				out.QualityLabel, out.RunID, key.SongID, itemSlot(key.Slot)); err != nil {
-				return struct{}{}, err
+				return 0, err
 			}
 		}
-		return struct{}{}, change.apply(ctx, tx, out.Now)
+		if err := change.apply(ctx, tx, out.Now); err != nil {
+			return 0, err
+		}
+		return bumpFilesRevTx(ctx, tx, metaFilesExtRevKey, out.Now)
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesExtRev, rev)
+	}
 	return err
 }
 
@@ -334,7 +340,8 @@ func (s *Store) MarkFilesMissing(ctx context.Context, files []DoneFile, now time
 	if len(files) == 0 {
 		return nil, nil
 	}
-	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
+	var rev uint64
+	changed, err := withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
 		stmt, err := tx.PrepareContext(ctx, `UPDATE files SET audio_state = 'missing', checked_at = ?, updated_at = ? WHERE `+doneFileWhere)
 		if err != nil {
 			return nil, err
@@ -373,8 +380,17 @@ func (s *Store) MarkFilesMissing(ctx context.Context, files []DoneFile, now time
 				return nil, err
 			}
 		}
+		if len(changed) > 0 {
+			if rev, err = bumpFilesRevTx(ctx, tx, metaFilesExtRevKey, now); err != nil {
+				return nil, err
+			}
+		}
 		return changed, nil
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesExtRev, rev)
+	}
+	return changed, err
 }
 
 func (s *Store) setFileState(ctx context.Context, key domain.FileKey, set string, args []any, now time.Time) error {
@@ -581,7 +597,8 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 	if _, err := recordTable(r.Kind); err != nil {
 		return 0, err
 	}
-	return withTx(ctx, s.db, func(tx *sql.Tx) (int64, error) {
+	var rev uint64
+	n, err := withTx(ctx, s.db, func(tx *sql.Tx) (int64, error) {
 		if err := refuseActiveRun(ctx, tx, r.Kind, r.ID); err != nil {
 			return 0, err
 		}
@@ -682,8 +699,18 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 			}
 			return 0, nil
 		}
-		return n, change.apply(ctx, tx, r.Now)
+		if err := change.apply(ctx, tx, r.Now); err != nil {
+			return 0, err
+		}
+		if rev, err = bumpFilesRevTx(ctx, tx, metaFilesExtRevKey, r.Now); err != nil {
+			return 0, err
+		}
+		return n, nil
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesExtRev, rev)
+	}
+	return n, err
 }
 
 // RecoverRunningFiles sets every running slot back to pending, without
@@ -703,6 +730,7 @@ func (s *Store) RecoverRunningFiles(ctx context.Context, now time.Time) (int, er
 // migration (such as faststart M4A remuxing) without altering its completion
 // state or download history. Stale snapshots are ignored.
 func (s *Store) UpdateFileSize(ctx context.Context, file DoneFile, size int64, now time.Time) error {
+	var rev uint64
 	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
 		var lastRunID string
 		err := tx.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+doneFileWhere, file.matchArgs()...).Scan(&lastRunID)
@@ -729,8 +757,14 @@ func (s *Store) UpdateFileSize(ctx context.Context, file DoneFile, size int64, n
 				return struct{}{}, err
 			}
 		}
+		if rev, err = bumpFilesRevTx(ctx, tx, metaFilesUpgRevKey, now); err != nil {
+			return struct{}{}, err
+		}
 		return struct{}{}, nil
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesUpgRev, rev)
+	}
 	return err
 }
 
@@ -741,7 +775,8 @@ func (s *Store) UpdateFileSize(ctx context.Context, file DoneFile, size int64, n
 func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, codec string, size int64, now time.Time) (bool, error) {
 	stored := s.storedPath(newPath)
 	resolved := domain.ResolveStoredPath(s.DownloadsDir(), stored)
-	return withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
+	var rev uint64
+	updated, err := withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
 		// A stale conversion must not report a conflict with a new owner
 		// of its destination, either.
 		var lastRunID string
@@ -775,8 +810,15 @@ func (s *Store) UpdateFileMigrated(ctx context.Context, file DoneFile, newPath, 
 				return false, err
 			}
 		}
+		if rev, err = bumpFilesRevTx(ctx, tx, metaFilesUpgRevKey, now); err != nil {
+			return false, err
+		}
 		return true, nil
 	})
+	if err == nil && updated && rev > 0 {
+		storeMaxUint64(&s.filesUpgRev, rev)
+	}
+	return updated, err
 }
 
 // GetDoneFile returns the current done snapshot for key (with exact SQLite
@@ -818,7 +860,8 @@ func (s *Store) ClearFileALACDamage(ctx context.Context, file DoneFile, newSize 
 // in one transaction.
 func (s *Store) UpdateFileALACDamage(ctx context.Context, file DoneFile, next *domain.ALACDamage, newSize int64, now time.Time) (bool, error) {
 	encoded := next.MarshalColumn()
-	return withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
+	var rev uint64
+	updated, err := withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
 		var lastRunID string
 		err := tx.QueryRowContext(ctx, `SELECT COALESCE(last_run_id, '') FROM files WHERE `+doneFileWhere, file.matchArgs()...).Scan(&lastRunID)
 		if err != nil {
@@ -851,8 +894,15 @@ func (s *Store) UpdateFileALACDamage(ctx context.Context, file DoneFile, next *d
 		if err := change.apply(ctx, tx, now); err != nil {
 			return false, err
 		}
+		if rev, err = bumpFilesRevTx(ctx, tx, metaFilesUpgRevKey, now); err != nil {
+			return false, err
+		}
 		return true, nil
 	})
+	if err == nil && updated && rev > 0 {
+		storeMaxUint64(&s.filesUpgRev, rev)
+	}
+	return updated, err
 }
 
 // ALACRepairStageEvent carries details for non-matched remote ALAC repair
@@ -1048,7 +1098,8 @@ func (s *Store) UpdateFileALACDamageByPath(ctx context.Context, absPath string, 
 	}
 	fold := pathformat.FoldPath(stored)
 	encoded := next.MarshalColumn()
-	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
+	var rev uint64
+	refs, err := withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.ResourceRef, error) {
 		rows, err := tx.QueryContext(ctx,
 			`SELECT owner_kind, owner_id, song_id, slot, COALESCE(last_run_id, '') FROM files WHERE audio_state = 'done' AND path_fold = ? AND (alac_damage <> '' OR ? <> '')`,
 			fold, encoded)
@@ -1106,8 +1157,17 @@ func (s *Store) UpdateFileALACDamageByPath(ctx context.Context, absPath string, 
 				refs = append(refs, ref)
 			}
 		}
+		if len(refs) > 0 {
+			if rev, err = bumpFilesRevTx(ctx, tx, metaFilesUpgRevKey, now); err != nil {
+				return nil, err
+			}
+		}
 		return refs, nil
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesUpgRev, rev)
+	}
+	return refs, err
 }
 
 func codecSatisfiesSlot(existingCodec, requestedSlot string) bool {

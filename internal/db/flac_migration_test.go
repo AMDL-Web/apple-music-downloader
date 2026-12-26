@@ -307,3 +307,60 @@ func TestResetFilesRejectsMainSlotCollidingWithSecondarySlot(t *testing.T) {
 		t.Fatalf("ResetFiles(s2 main -> aac) = (%d, %v), want (1, nil)", n, err)
 	}
 }
+
+// N1 regression: FilesVersion tracks external mutations separately from upgrade
+// writes in O(1) memory and persists monotonically across Store reopens.
+func TestStoreFilesVersionDistinguishesExternalAndUpgradeWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	stamp := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	dbPath := filepath.Join(t.TempDir(), "amdl.db")
+	musicDir := filepath.Join(t.TempDir(), "music")
+
+	store, err := OpenWith(dbPath, Options{DownloadsDir: musicDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext0, upg0 := store.FilesVersion()
+	if ext0 != 0 || upg0 != 0 {
+		t.Fatalf("initial FilesVersion = (%d, %d), want (0, 0)", ext0, upg0)
+	}
+
+	if _, err := store.AddAlbum(ctx, AlbumAdd{ID: "alb1", SongIDs: []string{"s1"}, Source: domain.SourceManual, Now: stamp}); err != nil {
+		t.Fatal(err)
+	}
+	key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb1", SongID: "s1", Slot: domain.SlotMain}
+	alacPath := filepath.Join(musicDir, "01.m4a")
+	if err := store.MarkFileDone(ctx, key, FileOutcome{Path: alacPath, Codec: "alac", FileSize: 1000, Now: stamp}); err != nil {
+		t.Fatal(err)
+	}
+	ext1, upg1 := store.FilesVersion()
+	if ext1 != 1 || upg1 != 0 {
+		t.Fatalf("after MarkFileDone FilesVersion = (%d, %d), want (1, 0)", ext1, upg1)
+	}
+
+	done, ok, err := store.GetDoneFile(ctx, key)
+	if err != nil || !ok {
+		t.Fatalf("GetDoneFile = (%+v, %v, %v)", done, ok, err)
+	}
+	if err := store.UpdateFileSize(ctx, done, 1024, stamp.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ext2, upg2 := store.FilesVersion()
+	if ext2 != 1 || upg2 != 1 {
+		t.Fatalf("after UpdateFileSize FilesVersion = (%d, %d), want (1, 1)", ext2, upg2)
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenWith(dbPath, Options{DownloadsDir: musicDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	reExt, reUpg := reopened.FilesVersion()
+	if reExt != ext2 || reUpg != upg2 {
+		t.Fatalf("reopened FilesVersion = (%d, %d), want (%d, %d)", reExt, reUpg, ext2, upg2)
+	}
+}

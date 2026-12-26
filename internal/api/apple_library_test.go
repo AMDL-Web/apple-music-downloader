@@ -805,18 +805,53 @@ func TestAppleLibrarySyncPushesSSEInvalidationAnd409IncludesStatus(t *testing.T)
 	// 3. Releasing sync causes completion to bump StateLibrarySync & StateLibrary again.
 	syncRunning := server.hub.StateRev(domain.StateLibrarySync)
 	libRunning := server.hub.StateRev(domain.StateLibrary)
+	sub, unsub := server.hub.SubscribeAll()
+	defer unsub()
 	close(apple.release)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
 		if set.Running(context.Background(), "") == "" &&
 			server.hub.StateRev(domain.StateLibrarySync) > syncRunning &&
 			server.hub.StateRev(domain.StateLibrary) > libRunning {
 			return
 		}
-		time.Sleep(15 * time.Millisecond)
+		select {
+		case <-sub:
+		case <-timer.C:
+			t.Fatalf("sync completion did not push SSE invalidation: running=%q sync=%d->%d lib=%d->%d",
+				set.Running(context.Background(), ""), syncRunning, server.hub.StateRev(domain.StateLibrarySync),
+				libRunning, server.hub.StateRev(domain.StateLibrary))
+		}
 	}
-	t.Fatalf("sync completion did not push SSE invalidation: running=%q sync=%d->%d lib=%d->%d",
-		set.Running(context.Background(), ""), syncRunning, server.hub.StateRev(domain.StateLibrarySync),
-		libRunning, server.hub.StateRev(domain.StateLibrary))
+}
+
+// B3 regression: concurrent watchAppleLibrarySync and EndStreams must never
+// trigger a WaitGroup.Add/Wait data race under -race.
+func TestWatchAppleLibrarySyncConcurrentEndStreamsNoRace(t *testing.T) {
+	t.Parallel()
+	for iter := range 25 {
+		server, _, _ := newAppleLibraryServer(t, mutToken)
+		start := make(chan struct{})
+		done := make(chan struct{}, 9)
+		for g := range 8 {
+			go func(id int) {
+				defer func() { done <- struct{}{} }()
+				<-start
+				server.watchAppleLibrarySync(fmt.Sprintf("acct-%d", id), fmt.Sprintf("sync-%d-%d", iter, id))
+			}(g)
+		}
+		go func() {
+			defer func() { done <- struct{}{} }()
+			<-start
+			server.EndStreams()
+		}()
+		close(start)
+		for range 9 {
+			<-done
+		}
+		// Calling watchAppleLibrarySync after EndStreams must be a safe no-op.
+		server.watchAppleLibrarySync("acct-late", "sync-late")
+	}
 }

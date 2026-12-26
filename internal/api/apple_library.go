@@ -345,11 +345,12 @@ func (s *Server) watchAppleLibrarySync(account, syncID string) {
 	if s == nil || s.appleLibrary == nil || s.hub == nil || s.streams == nil || syncID == "" {
 		return
 	}
-	if s.streams.Err() != nil {
-		return
-	}
 	key := account
 	s.appleSyncWatchMu.Lock()
+	if s.appleSyncWatchClosed || s.streams.Err() != nil {
+		s.appleSyncWatchMu.Unlock()
+		return
+	}
 	if s.appleSyncWatchers == nil {
 		s.appleSyncWatchers = make(map[string]string)
 	}

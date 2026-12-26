@@ -34,7 +34,7 @@ func (s *Server) queryQuality(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if _, err := applemusic.ParseWithAlbumTrackMode(req.URL, s.currentConfig().Catalog.AlbumTrackURLMode); err != nil {
-		if strings.Contains(err.Error(), "album_track_url_mode") {
+		if errors.Is(err, applemusic.ErrInvalidAlbumTrackURLMode) {
 			writeError(w, http.StatusBadGateway, CodeUpstreamError, err.Error())
 			return
 		}

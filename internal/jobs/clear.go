@@ -302,8 +302,9 @@ func (m *Manager) ClearDownloads(ctx context.Context, scope ClearScope) (ClearDo
 		m.publishClearBatch(ctx, tombstones, changedRefs)
 	}()
 
+	deleteOpts := db.DeleteRecordOptions{PreservePausedIncomplete: scope == ClearAll}
 	for _, ref := range refs {
-		evs, err := m.deleteRecordUnpublished(ctx, ref.Kind, ref.ID)
+		evs, err := m.deleteRecordUnpublishedWithOptions(ctx, ref.Kind, ref.ID, deleteOpts)
 		switch {
 		case err == nil:
 			out.RemovedRecords++
@@ -311,7 +312,7 @@ func (m *Manager) ClearDownloads(ctx context.Context, scope ClearScope) (ClearDo
 			changedRefs = append(changedRefs, ref)
 		case errors.Is(err, db.ErrRunActive):
 			out.SkippedActive++
-		case errors.Is(err, db.ErrRecordNotFound):
+		case errors.Is(err, db.ErrRecordNotFound), errors.Is(err, db.ErrRecordPausedIncomplete):
 		default:
 			return out, err
 		}

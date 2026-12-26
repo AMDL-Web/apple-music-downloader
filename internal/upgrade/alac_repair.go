@@ -771,6 +771,9 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 					summary.migratedSourceBytes += origSize
 					summary.BytesWritten += writtenBytes
 					recordAffected(repairedRefs...)
+					if t.OnRepaired != nil && len(repairedRefs) > 0 {
+						summary.recordChangesEmitted = true
+					}
 					if t.Logger != nil {
 						t.Logger.Info("alac repair: track repaired",
 							"path", cand.path, "repaired_frames", outcome.RepairedFrames,
@@ -785,6 +788,9 @@ func (t *ALACRepairTool) Run(ctx context.Context, opts Options, onProgress func(
 					(repairErr == nil && outcome.Status != "matched"):
 					summary.Skipped++
 					recordAffected(reconciledRefs...)
+					if t.OnRepaired != nil && len(reconciledRefs) > 0 {
+						summary.recordChangesEmitted = true
+					}
 					if t.Logger != nil {
 						status := outcome.Status
 						reason := outcome.Reason

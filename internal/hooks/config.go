@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -196,94 +197,162 @@ func LoadConfig(path string) (Config, error) {
 	return ParseConfig(raw)
 }
 
+// ExecWarning reports a non-blocking readiness check issue on an enabled exec
+// hook entry without exposing its full command line or working directory.
+type ExecWarning struct {
+	Name    string
+	Code    string
+	Message string
+}
+
 // ReloadExecFile reads path strictly for live reloading read-only exec hooks.
 // Unlike LoadConfig, a missing or unreadable file is an error so an atomic
 // editor save or temporary path glitch never silently clears active exec hooks.
 // Only exec entries are returned; webhooks and the top-level enabled switch
-// remain authoritative in SQLite.
+// remain authoritative in SQLite. Executable availability checks are reported
+// separately via CheckExecWarnings and never block valid YAML reloads.
 func ReloadExecFile(path string) ([]Entry, error) {
 	if strings.TrimSpace(path) == "" {
 		err := fmt.Errorf("no hooks.yaml path configured")
-		return nil, &FileError{Err: err, Raw: err}
+		return nil, &FileError{Kind: "missing_path", Err: err}
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, &FileError{Err: fmt.Errorf("hooks file not found"), Raw: err}
+			return nil, &FileError{Kind: "file_not_found", Err: fmt.Errorf("hooks file not found")}
 		}
-		return nil, &FileError{Err: fmt.Errorf("could not read hooks file"), Raw: err}
+		return nil, &FileError{Kind: "file_unreadable", Err: fmt.Errorf("could not read hooks file")}
 	}
 	cfg, err := ParseConfig(raw)
 	if err != nil {
-		// Avoid echoing raw command lines or header secrets from YAML parse
-		// errors over the HTTP API while preserving line numbers and field names.
-		return nil, &FileError{Err: sanitizeReloadError(err), Raw: err}
+		// Never expose raw YAML scalar values (secrets, tokens, headers,
+		// commands) in either HTTP responses or server logs; keep only line
+		// numbers, field names/paths, and safe error categories.
+		kind, safeErr := sanitizeReloadError(err)
+		return nil, &FileError{Kind: kind, Err: safeErr}
 	}
 	execEntries, _ := SplitEntries(cfg)
-	for _, e := range execEntries {
-		if !e.IsEnabled() {
-			continue
-		}
-		if checkErr := checkExecCommandExecutable(e); checkErr != nil {
-			return nil, &FileError{Err: checkErr, Raw: checkErr}
-		}
-	}
 	return execEntries, nil
 }
 
-var yamlBacktickLiteralRe = regexp.MustCompile("`[^`]*`")
-
-func sanitizeReloadError(err error) error {
-	if err == nil {
-		return nil
+// CheckExecWarnings inspects enabled exec entries for missing or non-executable
+// primary binaries and returns non-blocking structured warnings.
+func CheckExecWarnings(entries []Entry) []ExecWarning {
+	var warnings []ExecWarning
+	for _, e := range entries {
+		if !e.IsEnabled() {
+			continue
+		}
+		if code, err := checkExecCommandExecutable(e); err != nil {
+			warnings = append(warnings, ExecWarning{
+				Name:    e.Name,
+				Code:    code,
+				Message: err.Error(),
+			})
+		}
 	}
-	msg := err.Error()
+	return warnings
+}
+
+var (
+	yamlLinePrefixRe    = regexp.MustCompile(`^yaml:\s*line\s*(\d+):\s*(.*)$`)
+	yamlTypeFieldRe     = regexp.MustCompile(`^line\s+(\d+):\s+field\s+([A-Za-z0-9_.-]+)\s+not found in type\s+([A-Za-z0-9_.*\[\]]+)$`)
+	yamlTypeUnmarshalRe = regexp.MustCompile(`^line\s+(\d+):\s+cannot unmarshal\s+(!![A-Za-z0-9_]+)\s+.*\s+into\s+([A-Za-z0-9_.*\[\]]+)$`)
+	yamlEntryPrefixRe   = regexp.MustCompile(`^hooks\.entries\[[^\]]*\]:\s*(.*)$`)
+)
+
+func sanitizeReloadError(err error) (string, error) {
+	if err == nil {
+		return "", nil
+	}
+	msg := strings.TrimSpace(err.Error())
 	if strings.HasPrefix(msg, "removed hooks key(s)") {
-		return err
+		return "removed_keys", errors.New(msg)
 	}
 	var typeErr *yaml.TypeError
 	if errors.As(err, &typeErr) && len(typeErr.Errors) > 0 {
 		parts := make([]string, 0, len(typeErr.Errors))
-		for _, line := range typeErr.Errors {
-			// Strip any backtick-quoted scalar values so secrets/tokens in
-			// hooks.yaml are never echoed while preserving line numbers and
-			// unknown field names.
-			clean := yamlBacktickLiteralRe.ReplaceAllString(strings.TrimSpace(line), "`<redacted>`")
-			if clean != "" {
-				parts = append(parts, clean)
+		for _, rawLine := range typeErr.Errors {
+			line := strings.TrimSpace(rawLine)
+			switch {
+			case yamlTypeFieldRe.MatchString(line):
+				parts = append(parts, line)
+			case yamlTypeUnmarshalRe.MatchString(line):
+				m := yamlTypeUnmarshalRe.FindStringSubmatch(line)
+				parts = append(parts, fmt.Sprintf("line %s: cannot unmarshal %s into %s", m[1], m[2], m[3]))
+			default:
+				if idx := strings.Index(line, ":"); idx > 0 && strings.HasPrefix(line, "line ") {
+					parts = append(parts, line[:idx]+": invalid value type or field")
+				} else {
+					parts = append(parts, "invalid value type or field")
+				}
 			}
 		}
 		if len(parts) > 0 {
-			return fmt.Errorf("yaml: %s", strings.Join(parts, "; "))
+			return "yaml_type_error", fmt.Errorf("yaml: %s", strings.Join(parts, "; "))
 		}
 	}
-	if strings.HasPrefix(msg, "yaml: line ") {
-		clean := yamlBacktickLiteralRe.ReplaceAllString(strings.TrimSpace(msg), "`<redacted>`")
-		return errors.New(clean)
+	if m := yamlLinePrefixRe.FindStringSubmatch(msg); len(m) == 3 {
+		reason := classifyYAMLSyntaxReason(m[2])
+		return "yaml_syntax", fmt.Errorf("yaml: line %s: %s", m[1], reason)
 	}
-	if strings.HasPrefix(msg, "hooks.entries[") {
-		// Keep safe validation messages verbatim; redact sub-details only for
-		// fields that may carry URLs, secrets, or templates.
-		if idx := strings.Index(msg, "]: "); idx > 0 {
-			prefix := msg[:idx+3]
-			rest := msg[idx+3:]
-			if strings.HasPrefix(rest, "url:") || strings.HasPrefix(rest, "body:") || strings.HasPrefix(rest, "header ") {
-				field := strings.SplitN(rest, ":", 2)[0]
-				return fmt.Errorf("%s%s is invalid (check server logs or hooks.yaml)", prefix, strings.TrimSpace(field))
-			}
-			return errors.New(msg)
+	if m := yamlEntryPrefixRe.FindStringSubmatch(msg); len(m) == 2 {
+		fieldPath := classifyHookFieldError(m[1])
+		return "invalid_field", fmt.Errorf("hooks.entries: %s", fieldPath)
+	}
+	return "yaml_syntax", fmt.Errorf("invalid YAML syntax or unknown field in hooks.yaml")
+}
+
+func classifyYAMLSyntaxReason(detail string) string {
+	lower := strings.ToLower(strings.TrimSpace(detail))
+	switch {
+	case strings.Contains(lower, "did not find expected key"):
+		return "did not find expected key"
+	case strings.Contains(lower, "did not find expected node content"):
+		return "did not find expected node content"
+	case strings.Contains(lower, "did not find expected ',' or ']'"):
+		return "unterminated sequence"
+	case strings.Contains(lower, "did not find expected ',' or '}'"):
+		return "unterminated mapping"
+	case strings.Contains(lower, "could not find expected ':'"):
+		return "missing ':' in mapping"
+	case strings.Contains(lower, "mapping values are not allowed"):
+		return "mapping values are not allowed in this context"
+	case strings.Contains(lower, "block sequence entries are not allowed"):
+		return "block sequence entries are not allowed in this context"
+	case strings.Contains(lower, "found unexpected end of stream"):
+		return "unexpected end of file"
+	case strings.Contains(lower, "found character that cannot start any token"):
+		return "invalid syntax token"
+	default:
+		return "syntax error"
+	}
+}
+
+func classifyHookFieldError(rest string) string {
+	lower := strings.ToLower(strings.TrimSpace(rest))
+	for _, field := range []string{
+		"name", "type", "events", "job_types", "command", "workdir",
+		"timeout_seconds", "debounce_seconds", "max_attempts", "protocol",
+		"url", "method", "header", "body", "secret", "preset",
+	} {
+		if strings.HasPrefix(lower, field) {
+			return field + " is invalid"
 		}
 	}
-	return fmt.Errorf("invalid YAML syntax or unknown field in hooks.yaml")
+	if strings.Contains(lower, "duplicate") {
+		return "duplicate hook name"
+	}
+	return "entry validation failed"
 }
 
 // checkExecCommandExecutable checks whether the primary executable named by
-// an exec hook command exists on disk or on PATH. Shell builtins, expressions,
+// an exec hook command exists and is executable. Shell builtins, expressions,
 // and variable expansions are allowed through because exec hooks run via a shell.
-func checkExecCommandExecutable(entry Entry) error {
+func checkExecCommandExecutable(entry Entry) (string, error) {
 	tok := firstShellCommandToken(entry.Command)
 	if tok == "" || isShellBuiltinOrExpr(tok) {
-		return nil
+		return "", nil
 	}
 	if strings.ContainsAny(tok, `/\`) || filepath.IsAbs(tok) {
 		target := tok
@@ -292,17 +361,20 @@ func checkExecCommandExecutable(entry Entry) error {
 		}
 		info, err := os.Stat(target)
 		if err != nil {
-			return fmt.Errorf("hooks.entries[%q]: executable %q not found", entry.Name, filepath.Base(tok))
+			return "executable_not_found", fmt.Errorf("hooks.entries[%q]: executable %q not found", entry.Name, filepath.Base(tok))
 		}
 		if info.IsDir() {
-			return fmt.Errorf("hooks.entries[%q]: executable %q is a directory", entry.Name, filepath.Base(tok))
+			return "executable_is_directory", fmt.Errorf("hooks.entries[%q]: executable %q is a directory", entry.Name, filepath.Base(tok))
 		}
-		return nil
+		if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+			return "executable_not_executable", fmt.Errorf("hooks.entries[%q]: executable %q is not executable", entry.Name, filepath.Base(tok))
+		}
+		return "", nil
 	}
 	if _, err := exec.LookPath(tok); err != nil {
-		return fmt.Errorf("hooks.entries[%q]: executable %q not found on PATH", entry.Name, tok)
+		return "executable_not_found", fmt.Errorf("hooks.entries[%q]: executable %q not found on PATH", entry.Name, tok)
 	}
-	return nil
+	return "", nil
 }
 
 // firstShellCommandToken extracts the first command token from a shell command
@@ -391,7 +463,10 @@ func isShellBuiltinOrExpr(tok string) bool {
 	switch strings.ToLower(tok) {
 	case ".", ":", "echo", "printf", "true", "false", "exit", "cd", "pwd", "test",
 		"set", "unset", "export", "read", "shift", "return", "eval", "exec", "command",
-		"type", "if", "for", "while", "until", "case", "time", "rem", "call":
+		"type", "if", "for", "while", "until", "case", "time", "rem", "call",
+		"umask", "trap", "wait", "ulimit", "alias", "unalias", "hash", "getopts",
+		"local", "declare", "typeset", "readonly", "source", "builtin", "let",
+		"shopt", "fg", "bg", "jobs", "kill", "times", "fc", "history", "pushd", "popd", "dirs":
 		return true
 	}
 	return false

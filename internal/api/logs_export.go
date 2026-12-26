@@ -15,6 +15,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/hooks"
 	"amdl/internal/logging"
 	"amdl/internal/media"
 )
@@ -484,11 +485,9 @@ func (s *Server) buildDiagnosticSummary(ctx context.Context, sys systemInfo, ent
 					if h.LastFailedAt != nil {
 						at = h.LastFailedAt.UTC().Format("2006-01-02 15:04:05Z")
 					}
-					errText := logging.SanitizeExportText(h.LastError, homeDir)
-					if errText == "" {
-						errText = "no error detail recorded"
-					}
-					fmt.Fprintf(&b, "  - [%s] %s (failed=%d succeeded=%d): %s\n", at, h.Name, h.Failed, h.Succeeded, errText)
+					safeName := logging.SanitizeExportText(h.Name, homeDir)
+					summary := hooks.ClassifyFailure(h.LastError).FormatDiagnostic()
+					fmt.Fprintf(&b, "  - [%s] %s (failed=%d succeeded=%d): %s\n", at, safeName, h.Failed, h.Succeeded, summary)
 				}
 			}
 		}

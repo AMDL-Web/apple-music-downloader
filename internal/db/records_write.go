@@ -640,13 +640,41 @@ func (s *Store) SetPaused(ctx context.Context, kind domain.ResourceKind, id stri
 // returns a job_deleted tombstone event per run. A record with a queued or
 // running run is refused with ErrRunActive.
 func (s *Store) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id string, now time.Time) ([]domain.Event, error) {
-	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.Event, error) {
+	return s.deleteRecord(ctx, kind, id, now, DeleteRecordOptions{})
+}
+
+// DeleteRecordOptions controls optional transactional guards on DeleteRecord.
+type DeleteRecordOptions struct {
+	// PreservePausedIncomplete refuses deletion with ErrRecordPausedIncomplete
+	// inside the write transaction if the record is paused and still has
+	// unfinished tracks or slots (including secondary quality slots).
+	PreservePausedIncomplete bool
+}
+
+// ErrRecordPausedIncomplete is returned by DeleteRecordWithOptions when
+// PreservePausedIncomplete is set and the record is paused with unfinished work.
+var ErrRecordPausedIncomplete = errors.New("record is paused with unfinished tracks")
+
+// DeleteRecordWithOptions behaves like DeleteRecord while enforcing opts inside
+// the same SQLite write transaction so concurrent Pause calls cannot race past
+// ClearAll's protection.
+func (s *Store) DeleteRecordWithOptions(ctx context.Context, kind domain.ResourceKind, id string, now time.Time, opts DeleteRecordOptions) ([]domain.Event, error) {
+	return s.deleteRecord(ctx, kind, id, now, opts)
+}
+
+func (s *Store) deleteRecord(ctx context.Context, kind domain.ResourceKind, id string, now time.Time, opts DeleteRecordOptions) ([]domain.Event, error) {
+	var rev uint64
+	tombstones, err := withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.Event, error) {
 		table, err := recordTable(kind)
 		if err != nil {
 			return nil, err
 		}
-		var name string
-		if err := tx.QueryRowContext(ctx, `SELECT name FROM `+table+` WHERE id = ?`, id).Scan(&name); err != nil {
+		var (
+			name   string
+			paused bool
+			state  string
+		)
+		if err := tx.QueryRowContext(ctx, `SELECT name, paused, state FROM `+table+` WHERE id = ?`, id).Scan(&name, &paused, &state); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, ErrRecordNotFound
 			}
@@ -654,6 +682,19 @@ func (s *Store) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id s
 		}
 		if err := refuseActiveRun(ctx, tx, kind, id); err != nil {
 			return nil, err
+		}
+		if opts.PreservePausedIncomplete && paused {
+			incomplete := state != string(domain.RecordComplete)
+			if !incomplete {
+				var hasUnfinished bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+unfinishedSlotJoinSQL(kind, "?")+`)`, id).Scan(&hasUnfinished); err != nil {
+					return nil, err
+				}
+				incomplete = hasUnfinished
+			}
+			if incomplete {
+				return nil, ErrRecordPausedIncomplete
+			}
 		}
 		runIDs, err := recordRunIDs(ctx, tx, kind, id)
 		if err != nil {
@@ -667,9 +708,12 @@ func (s *Store) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id s
 			}
 			tombstones = append(tombstones, ev)
 		}
-		stmts := []string{
-			`DELETE FROM files WHERE owner_kind = '` + string(kind) + `' AND owner_id = ?`,
+		res, err := tx.ExecContext(ctx, `DELETE FROM files WHERE owner_kind = '`+string(kind)+`' AND owner_id = ?`, id)
+		if err != nil {
+			return nil, fmt.Errorf("delete %s %s: %w", kind, id, err)
 		}
+		deletedFiles, _ := res.RowsAffected()
+		var stmts []string
 		switch kind {
 		case domain.ResourceAlbum:
 			stmts = append(stmts, `DELETE FROM tracks WHERE album_id = ?`)
@@ -685,11 +729,20 @@ func (s *Store) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id s
 				return nil, fmt.Errorf("delete %s %s: %w", kind, id, err)
 			}
 		}
+		if deletedFiles > 0 {
+			if rev, err = bumpFilesRevTx(ctx, tx, metaFilesExtRevKey, now); err != nil {
+				return nil, err
+			}
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO deleted_resources(resource_kind, resource_id, name, deleted_at) VALUES(?, ?, ?, ?)
 			ON CONFLICT(resource_kind, resource_id) DO UPDATE SET name = excluded.name, deleted_at = excluded.deleted_at`,
 			string(kind), id, name, formatTime(now))
 		return tombstones, err
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesExtRev, rev)
+	}
+	return tombstones, err
 }
 
 func recordRunIDs(ctx context.Context, tx *sql.Tx, kind domain.ResourceKind, id string) ([]string, error) {

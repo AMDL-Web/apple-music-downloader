@@ -480,35 +480,13 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateConfiguredDir(key, raw string, writableFn func(string) bool) error {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if strings.TrimSpace(raw) == "" {
 		return fmt.Errorf("%s cannot be empty", key)
 	}
-	if writableFn == nil {
-		writableFn = dirWritable
+	if _, err := resolveInspectableDir(raw, writableFn); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
 	}
-	abs := domain.AbsolutePath(trimmed)
-	cur := filepath.Clean(abs)
-	for {
-		info, err := os.Stat(cur)
-		if err == nil {
-			if !info.IsDir() {
-				return fmt.Errorf("%s (%s) is not a directory", key, cur)
-			}
-			if !writableFn(cur) {
-				return fmt.Errorf("%s (%s) is not writable", key, cur)
-			}
-			return nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s (%s) is not accessible: %w", key, cur, err)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return fmt.Errorf("%s (%s) has no accessible parent directory", key, abs)
-		}
-		cur = parent
-	}
+	return nil
 }
 
 func ensureLeafDir(path string) {

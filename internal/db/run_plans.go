@@ -51,6 +51,11 @@ type PlanSlot struct {
 	// MainPath is the stored path of the track's main slot; an extra slot's
 	// file is named after it. Empty for a main slot and while main has none.
 	MainPath string
+	// OtherSlotCodecs lists the slot names and stored codecs of non-main,
+	// non-unavailable quality slots on the same track (populated for main slots
+	// so codec fallback never writes a duplicate quality already held in a
+	// secondary slot).
+	OtherSlotCodecs []string
 	// Kind is "song" or "music-video".
 	Kind string
 	// Position is the track's {SongNumber}: the album's song number, the
@@ -93,7 +98,10 @@ func (s *Store) planSlots(ctx context.Context, kind domain.ResourceKind, id, con
 	}
 	rows, err := s.readDB.QueryContext(ctx, `SELECT `+prefixedFileColumns+`, `+position+`, `+kindCol+`, t.name, t.artist_name, `+artCol+`, t.duration_ms,
 			COALESCE((SELECT m.path FROM files m WHERE m.owner_kind = f.owner_kind AND m.owner_id = f.owner_id
-				AND m.song_id = f.song_id AND m.slot = 'main' AND f.slot <> 'main'), '')
+				AND m.song_id = f.song_id AND m.slot = 'main' AND f.slot <> 'main'), ''),
+			COALESCE((SELECT GROUP_CONCAT(CASE WHEN e.codec <> '' AND e.codec <> e.slot THEN e.slot || ',' || e.codec ELSE e.slot END, ',')
+				FROM files e WHERE e.owner_kind = f.owner_kind AND e.owner_id = f.owner_id
+				AND e.song_id = f.song_id AND e.slot <> 'main' AND e.audio_state <> 'unavailable' AND f.slot = 'main'), '')
 		FROM `+join+` AND `+cond+` ORDER BY `+order, append([]any{id}, args...)...)
 	if err != nil {
 		return nil, err
@@ -102,11 +110,21 @@ func (s *Store) planSlots(ctx context.Context, kind domain.ResourceKind, id, con
 	var out []PlanSlot
 	for rows.Next() {
 		var slot PlanSlot
+		var otherSlotsRaw string
 		scan := func(dest ...any) error {
-			return rows.Scan(append(dest, &slot.Position, &slot.Kind, &slot.Name, &slot.ArtistName, &slot.ArtworkURL, &slot.DurationMS, &slot.MainPath)...)
+			return rows.Scan(append(dest, &slot.Position, &slot.Kind, &slot.Name, &slot.ArtistName, &slot.ArtworkURL, &slot.DurationMS, &slot.MainPath, &otherSlotsRaw)...)
 		}
 		if slot.File, err = scanFile(scannerFunc(scan)); err != nil {
 			return nil, err
+		}
+		if otherSlotsRaw != "" {
+			seen := map[string]bool{}
+			for _, part := range strings.Split(otherSlotsRaw, ",") {
+				if p := strings.TrimSpace(part); p != "" && !seen[p] {
+					seen[p] = true
+					slot.OtherSlotCodecs = append(slot.OtherSlotCodecs, p)
+				}
+			}
 		}
 		out = append(out, slot)
 	}

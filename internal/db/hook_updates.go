@@ -16,7 +16,8 @@ import (
 func (s *Store) ApplyHookFile(ctx context.Context, before, item domain.JobItem, clearDamage bool) (domain.Event, error) {
 	key := domain.FileKey{OwnerKind: before.OwnerKind, OwnerID: before.OwnerID, SongID: before.AdamID, Slot: before.Slot}
 	path := s.storedPath(item.OutputPath)
-	return withTx(ctx, s.db, func(tx *sql.Tx) (domain.Event, error) {
+	var rev uint64
+	ev, err := withTx(ctx, s.db, func(tx *sql.Tx) (domain.Event, error) {
 		var zero domain.Event
 		if err := checkPathFree(ctx, tx, key, path); err != nil {
 			return zero, err
@@ -49,10 +50,17 @@ func (s *Store) ApplyHookFile(ctx context.Context, before, item domain.JobItem, 
 		if err := change.apply(ctx, tx, item.UpdatedAt); err != nil {
 			return zero, err
 		}
+		if rev, err = bumpFilesRevTx(ctx, tx, metaFilesExtRevKey, item.UpdatedAt); err != nil {
+			return zero, err
+		}
 		raw, err := json.Marshal(item)
 		if err != nil {
 			return zero, err
 		}
 		return addEvent(ctx, tx, domain.Event{JobID: before.JobID, ItemID: before.ID, Type: domain.EventHookFileUpdated, Payload: raw})
 	})
+	if err == nil && rev > 0 {
+		storeMaxUint64(&s.filesExtRev, rev)
+	}
+	return ev, err
 }

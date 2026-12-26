@@ -308,7 +308,7 @@ func TestDiagnosticSummaryDereferencesStorageBytes(t *testing.T) {
 	}
 }
 
-func TestDiagnosticSummaryIncludesHookFailures(t *testing.T) {
+func TestDiagnosticSummaryRedactsHookNamesAndExecStderr(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	srv := newServer(t, Deps{})
@@ -319,14 +319,22 @@ func TestDiagnosticSummaryIncludesHookFailures(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.store.AddEvent(ctx, domain.Event{
-		JobID: "job_hk_diag", Type: domain.EventHookFailed, Phase: "broken-webhook",
-		Message: "unexpected status 500", CreatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
+	for _, ev := range []domain.Event{
+		{
+			JobID: "job_hk_diag", Type: domain.EventHookFailed, Phase: "broken-webhook",
+			Message: "unexpected status 500", CreatedAt: now,
+		},
+		{
+			JobID: "job_hk_diag", Type: domain.EventHookFailed, Phase: "/home/alice/secret-hook",
+			Message: "exit status 1: curl --api-key FAKE_TEST_KEY https://internal.local/secret", CreatedAt: now,
+		},
+	} {
+		if _, err := srv.store.AddEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	raw, err := srv.buildDiagnosticZip(ctx, nil, "")
+	raw, err := srv.buildDiagnosticZip(ctx, nil, "/home/alice")
 	if err != nil {
 		t.Fatalf("buildDiagnosticZip: %v", err)
 	}
@@ -344,7 +352,15 @@ func TestDiagnosticSummaryIncludesHookFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary := string(b)
-	if !strings.Contains(summary, "broken-webhook") || !strings.Contains(summary, "unexpected status 500") {
-		t.Fatalf("summary.txt missing recent hook failure diagnostics:\n%s", summary)
+	if !strings.Contains(summary, "broken-webhook") || !strings.Contains(summary, "category=http_status status_code=500") {
+		t.Fatalf("summary.txt missing structured webhook failure:\n%s", summary)
+	}
+	if !strings.Contains(summary, "~/secret-hook") || !strings.Contains(summary, "category=exit_error exit_code=1") {
+		t.Fatalf("summary.txt missing sanitized exec hook name or structured exit_code:\n%s", summary)
+	}
+	for _, leaked := range []string{"/home/alice", "FAKE_TEST_KEY", "internal.local/secret", "--api-key"} {
+		if strings.Contains(summary, leaked) {
+			t.Fatalf("summary.txt leaked sensitive token %q:\n%s", leaked, summary)
+		}
 	}
 }

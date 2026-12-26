@@ -230,8 +230,8 @@ func TestReloadHooksLogsErrorAndReturnsActionableDiagnostics(t *testing.T) {
 	deps.Manager.SetHooks(d)
 	h := newServer(t, deps).Routes()
 
-	// Write an unknown field to hooks.yaml and trigger reload.
-	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: cmd-bad\n    type: exec\n    events: [job_finished]\n    command: echo ok\n    bogus_option: true\n"), 0o600); err != nil {
+	// Write an unknown field + secret YAML scalar in timeout_seconds and trigger reload.
+	if err := os.WriteFile(hooksFile, []byte("entries:\n  - name: cmd-bad\n    type: exec\n    events: [job_finished]\n    command: echo ok\n    bogus_option: true\n    timeout_seconds: \"SECRET_YAML_SCALAR_XYZ\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	rec := requestJSON(t, h, http.MethodPost, "/api/v1/hooks/reload", "")
@@ -239,14 +239,22 @@ func TestReloadHooksLogsErrorAndReturnsActionableDiagnostics(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "bogus_option") {
 		t.Fatalf("reload response lost unknown field name: %s", rec.Body.String())
 	}
+	if strings.Contains(rec.Body.String(), "SECRET_YAML_SCALAR_XYZ") {
+		t.Fatalf("reload response leaked raw YAML scalar: %s", rec.Body.String())
+	}
 
 	cap.mu.Lock()
 	loggedErr := false
 	for _, r := range cap.records {
 		if r.Level == slog.LevelError && strings.Contains(r.Message, "hooks.yaml reload failed") {
 			loggedErr = true
-			break
 		}
+		r.Attrs(func(a slog.Attr) bool {
+			if strings.Contains(a.Value.String(), "SECRET_YAML_SCALAR_XYZ") {
+				t.Errorf("server log leaked raw YAML scalar in attr %s=%s", a.Key, a.Value.String())
+			}
+			return true
+		})
 	}
 	cap.mu.Unlock()
 	if !loggedErr {

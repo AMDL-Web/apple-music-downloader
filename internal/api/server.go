@@ -163,10 +163,15 @@ type Server struct {
 	streams    context.Context
 	endStreams context.CancelFunc
 	// appleSyncWatch* deduplicates background SSE invalidation watchers for
-	// active Apple Music library sync passes.
-	appleSyncWatchMu  sync.Mutex
-	appleSyncWatchers map[string]string
-	appleSyncWatchWG  sync.WaitGroup
+	// active Apple Music library sync passes and serializes registration with
+	// EndStreams so WaitGroup.Add never races with Wait.
+	appleSyncWatchMu     sync.Mutex
+	appleSyncWatchClosed bool
+	appleSyncWatchers    map[string]string
+	appleSyncWatchWG     sync.WaitGroup
+	// accountEnableWait bounds how long PATCH /accounts/{id} waits for a cold
+	// native token warm before returning; zero defaults to accountEnableTokenWait.
+	accountEnableWait time.Duration
 	// pendingUnlimitedInit tracks a newly added remote wrapper whose
 	// max_requests_per_second was left at the legacy default (5) so the first
 	// ready /status reporting tier="unlimited" can initialize it to 0 once.
@@ -258,14 +263,18 @@ func New(deps Deps) (*Server, error) {
 	if hookable, ok := deps.Upgrades.(interface {
 		AddOnRunFinished(func(id string, summary upgrade.RunSummary))
 	}); ok {
-		hookable.AddOnRunFinished(func(_ string, summary upgrade.RunSummary) {
+		hookable.AddOnRunFinished(func(toolID string, summary upgrade.RunSummary) {
 			if summary.Migrated == 0 && summary.Synced == 0 && len(summary.AffectedRefs()) == 0 {
 				return
 			}
-			if refs := summary.AffectedRefs(); len(refs) > 0 {
-				if evs, err := deps.Store.AddRecordChanges(context.Background(), refs); err == nil {
-					for _, ev := range evs {
-						deps.Hub.Publish(ev)
+			if !summary.RecordChangesEmitted() {
+				if refs := summary.AffectedRefs(); len(refs) > 0 {
+					if evs, err := deps.Store.AddRecordChanges(context.Background(), refs); err != nil {
+						s.logger.Warn("broadcast upgrade record changes failed", "tool", toolID, "count", len(refs), "error", err)
+					} else {
+						for _, ev := range evs {
+							deps.Hub.Publish(ev)
+						}
 					}
 				}
 			}

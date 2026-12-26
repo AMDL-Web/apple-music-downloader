@@ -675,6 +675,10 @@ func (s *Server) resetLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.manager.ResetMany(r.Context(), jobs.ResetSelection{Kinds: kinds, Filter: filter, What: what, Slot: req.Slot, Codecs: req.Codecs, States: states})
 	if err != nil {
+		if errors.Is(err, db.ErrQualityPresent) {
+			writeError(w, http.StatusBadRequest, CodeInvalidScope, err.Error())
+			return
+		}
 		writeStoreError(w, "reset records", err)
 		return
 	}

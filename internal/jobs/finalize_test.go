@@ -1396,3 +1396,112 @@ func TestRunAllItemsUnavailableFinalizesAsFailed(t *testing.T) {
 		})
 	}
 }
+
+// R5 regression: ListItems errors in checkAllItemsUnavailable must propagate
+// (never swallow into false/JobCompleted), and an all-unavailable record must
+// appear under FlagFailed and re-queue cleanly via RetryRun.
+func TestAllUnavailableFailedFilterRetryRunAndErrorPropagation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	t.Run("store error propagates instead of returning completed", func(t *testing.T) {
+		t.Parallel()
+		store := dbtest.Open(t)
+		m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		_, err := m.checkAllItemsUnavailable(ctx, domain.Job{ID: "job_closed", SkippedItems: 1})
+		if err == nil {
+			t.Fatal("checkAllItemsUnavailable swallowed closed-DB error as nil")
+		}
+	})
+
+	t.Run("all-unavailable record matches FlagFailed and RetryRun re-arms it", func(t *testing.T) {
+		t.Parallel()
+		store := dbtest.Open(t)
+		m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb_unavail", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+			Album: domain.Album{ID: "alb_unavail", Name: "Region Locked", ArtistName: "Artist"}, Storefront: "cn", Now: now,
+			Tracks: []domain.Track{{SongID: "s1", TrackNumber: 1, Name: "Track 1", Availability: domain.Available}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkFileUnavailable(ctx, domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb_unavail", SongID: "s1", Slot: domain.SlotMain,
+		}, "run_prev", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateJob(ctx, domain.Job{
+			ID: "run_prev", Input: "https://music.apple.com/cn/album/alb_unavail", Type: "album",
+			CanonicalKey: "album:cn:alb_unavail", Status: domain.JobFailed, Error: "no tracks available for download",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb_unavail",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Failed filter AND CountRecords must both include the all-unavailable record.
+		list, total, err := store.ListAlbums(ctx, db.RecordFilter{Flags: []db.RecordFlag{db.FlagFailed}, Now: now})
+		if err != nil || total != 1 || len(list) != 1 || list[0].Record.ID != "alb_unavail" {
+			t.Fatalf("ListAlbums(FlagFailed) = (%+v, %d, %v), want [alb_unavail]", list, total, err)
+		}
+		counts, err := store.CountRecords(ctx, domain.ResourceAlbum, now)
+		if err != nil || counts.Flags[db.FlagFailed] != 1 {
+			t.Fatalf("CountRecords(FlagFailed) = (%+v, %v), want 1", counts, err)
+		}
+
+		// RetryRun must re-arm the unavailable slot and queue a fresh run.
+		res, err := m.RetryRun(ctx, "run_prev")
+		if err != nil {
+			t.Fatalf("RetryRun: %v", err)
+		}
+		if res.Job == nil || res.AlreadyDownloaded {
+			t.Fatalf("RetryRun on all-unavailable failed job = %+v, want queued retry job", res)
+		}
+	})
+}
+
+// R4 regression: ResetMany logs and surfaces secondary-slot quality conflicts
+// rather than silently returning zero reset with nil error.
+func TestResetManyReportsQualityConflict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	store := dbtest.Open(t)
+	m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "alb_c", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "alb_c", Name: "Conflict Album", ArtistName: "A"}, Storefront: "us", Now: now,
+		Tracks: []domain.Track{{SongID: "s1", TrackNumber: 1, Name: "T1", Availability: domain.Available}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{
+		OwnerKind: domain.ResourceAlbum, OwnerID: "alb_c", SongID: "s1", Slot: domain.SlotMain,
+	}, db.FileOutcome{Path: "c/1.m4a", Codec: "alac", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RequestSlots(ctx, domain.ResourceAlbum, "alb_c", []string{"s1"}, "aac", now); err != nil {
+		t.Fatal(err)
+	}
+
+	// All selected records conflict -> returns ErrQualityPresent with SkippedConflict=1.
+	res, err := m.ResetMany(ctx, ResetSelection{
+		Kinds:  []domain.ResourceKind{domain.ResourceAlbum},
+		Filter: db.RecordFilter{States: []domain.RecordState{domain.RecordComplete}},
+		What:   ResetAudio,
+		Slot:   domain.SlotMain,
+		Codecs: []string{"aac"},
+	})
+	if !errors.Is(err, db.ErrQualityPresent) || res.SkippedConflict != 1 || res.Reset != 0 {
+		t.Fatalf("ResetMany(all conflict) = (%+v, %v), want SkippedConflict=1 and ErrQualityPresent", res, err)
+	}
+}

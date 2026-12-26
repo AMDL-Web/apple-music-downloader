@@ -135,7 +135,7 @@ func TestStatsWindowQueriesUseTypeCreatedIndex(t *testing.T) {
 	}{
 		"daily tracks": {statsDailyTracksSQL, []any{"item_completed", "2026", "2027", "completed"}},
 		"daily jobs":   {statsDailyJobsSQL, []any{"job_finished", "job_failed", "2026", "2027"}},
-		"hooks":        {statsHooksSQL, []any{"hook_succeeded", "hook_failed", "hook_failed", "hook_succeeded", "hook_failed", "2026", "2027"}},
+		"hooks":        {statsHooksSQL, []any{"hook_succeeded", "hook_failed", "hook_failed", "hook_failed", "hook_succeeded", "hook_failed", "2026", "2027"}},
 	} {
 		rows, err := store.db.Query(`EXPLAIN QUERY PLAN `+q.sql, q.args...)
 		if err != nil {
@@ -176,6 +176,7 @@ func TestStatsPopulatesHookLastError(t *testing.T) {
 	}
 	for _, ev := range []domain.Event{
 		{JobID: "job_h", Type: domain.EventHookFailed, Phase: "notify", Message: "first timeout", CreatedAt: at("2026-10-27T08:00:00Z")},
+		{JobID: "job_h", Type: domain.EventHookFailed, Phase: "notify", Message: "unexpected status 502", CreatedAt: at("2026-10-28T07:00:00Z")},
 		{JobID: "job_h", Type: domain.EventHookFailed, Phase: "notify", Message: "unexpected status 500", CreatedAt: at("2026-10-28T07:00:00Z")},
 		{JobID: "job_h", Type: domain.EventHookSucceeded, Phase: "notify", Message: "ok", CreatedAt: at("2026-10-28T09:00:00Z")},
 	} {

@@ -10,9 +10,11 @@ import (
 )
 
 func inspectDisk(path string) (diskDetails, error) {
-	if err := checkInspectableDir(path); err != nil {
+	probePath, err := resolveInspectableDir(path, dirWritable)
+	if err != nil {
 		return diskDetails{}, err
 	}
+	path = probePath
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
 		return diskDetails{}, fmt.Errorf("statfs %s: %w", path, err)

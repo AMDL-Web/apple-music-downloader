@@ -53,6 +53,10 @@ func (m *Manager) DeleteRecord(ctx context.Context, kind domain.ResourceKind, id
 // overview SSE subscribers yet so bulk operations (ClearDownloads, ClearQueue)
 // can publish the whole batch atomically at the end.
 func (m *Manager) deleteRecordUnpublished(ctx context.Context, kind domain.ResourceKind, id string) ([]domain.Event, error) {
+	return m.deleteRecordUnpublishedWithOptions(ctx, kind, id, db.DeleteRecordOptions{})
+}
+
+func (m *Manager) deleteRecordUnpublishedWithOptions(ctx context.Context, kind domain.ResourceKind, id string, opts db.DeleteRecordOptions) ([]domain.Event, error) {
 	m.coordMu.Lock()
 	runs, err := m.store.RecordRuns(ctx, kind, id)
 	if err != nil {
@@ -68,7 +72,7 @@ func (m *Manager) deleteRecordUnpublished(ctx context.Context, kind domain.Resou
 		}
 	}
 	m.stateMu.Unlock()
-	tombstones, err := m.store.DeleteRecord(ctx, kind, id, time.Now().UTC())
+	tombstones, err := m.store.DeleteRecordWithOptions(ctx, kind, id, time.Now().UTC(), opts)
 	if err != nil {
 		m.coordMu.Unlock()
 		return nil, err
@@ -183,10 +187,12 @@ type ResetSelection struct {
 }
 
 // ResetSelectionResult counts the records ResetMany re-armed and those it
-// skipped because a run of theirs was queued or running.
+// skipped because a run of theirs was queued or running (or conflicted with an
+// existing secondary quality slot).
 type ResetSelectionResult struct {
-	Reset         int `json:"reset"`
-	SkippedActive int `json:"skipped_active"`
+	Reset           int `json:"reset"`
+	SkippedActive   int `json:"skipped_active"`
+	SkippedConflict int `json:"-"`
 }
 
 // ResetMany resets every record a selection names, one at a time. A record
@@ -211,19 +217,29 @@ func (m *Manager) ResetMany(ctx context.Context, sel ResetSelection) (ResetSelec
 			refs = append(refs, domain.ResourceRef{Kind: kind, ID: id})
 		}
 	}
+	var firstConflict error
 	for _, ref := range refs {
 		res, err := m.Reset(ctx, ResetRequest{Kind: ref.Kind, ID: ref.ID, What: sel.What, Slot: sel.Slot, Codecs: sel.Codecs, States: sel.States})
 		switch {
 		case errors.Is(err, db.ErrRunActive):
 			out.SkippedActive++
-		case errors.Is(err, db.ErrRecordNotFound), errors.Is(err, db.ErrQualityPresent):
-			// Deleted since the list was read, or main slot codec collides with
-			// an existing secondary quality slot on this record.
+		case errors.Is(err, db.ErrRecordNotFound):
+			// Deleted since the list was read.
+		case errors.Is(err, db.ErrQualityPresent):
+			out.SkippedConflict++
+			if firstConflict == nil {
+				firstConflict = err
+			}
+			m.logger.Warn("skip record reset: main codec conflicts with existing secondary quality slot",
+				"kind", ref.Kind, "id", ref.ID, "error", err)
 		case err != nil:
 			return out, err
 		case res.Slots > 0 || res.Run != nil || sel.What == ResetAll || sel.What == ResetCovers:
 			out.Reset++
 		}
+	}
+	if out.Reset == 0 && out.SkippedActive == 0 && out.SkippedConflict > 0 {
+		return out, firstConflict
 	}
 	return out, nil
 }

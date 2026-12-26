@@ -684,16 +684,27 @@ func (d *Dispatcher) execute(entry Entry, payload Payload, recordJobID string, e
 			return
 		}
 		lastErr = err
+		logErr := any(err)
+		if entry.Type == typeExec {
+			// Exec errors may carry raw stderr tails with user flags or secrets;
+			// emit only structured classification in process/diagnostic logs.
+			logErr = ClassifyFailure(err.Error()).FormatDiagnostic()
+		}
 		if attempt < maxAttempts {
-			logger.Warn("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", err)
+			logger.Warn("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", logErr)
 			if !d.waitRetry() {
 				lastErr = fmt.Errorf("%w (not retried: the backend is shutting down)", lastErr)
-				logger.Error("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", lastErr)
+				if entry.Type == typeExec {
+					logErr = ClassifyFailure(lastErr.Error()).FormatDiagnostic()
+				} else {
+					logErr = lastErr
+				}
+				logger.Error("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", logErr)
 				break
 			}
 			continue
 		}
-		logger.Error("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", err)
+		logger.Error("hook execution failed", "attempt", attempt, "max_attempts", maxAttempts, "duration_ms", duration.Milliseconds(), "error", logErr)
 	}
 	d.record(logger, entry, recordJobID, domain.EventHookFailed, lastErr.Error(), mergeExtra(extra, map[string]any{"attempts": attempt}))
 }

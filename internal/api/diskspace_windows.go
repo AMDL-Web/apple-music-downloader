@@ -17,9 +17,11 @@ import (
 const ioctlVolumeGetVolumeDiskExtents = 0x00560000
 
 func inspectDisk(path string) (diskDetails, error) {
-	if err := checkInspectableDir(path); err != nil {
+	probePath, err := resolveInspectableDir(path, dirWritable)
+	if err != nil {
 		return diskDetails{}, err
 	}
+	path = probePath
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}

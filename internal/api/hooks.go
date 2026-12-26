@@ -272,14 +272,27 @@ func (s *Server) reloadHooks(w http.ResponseWriter, r *http.Request) {
 	}
 	listing, err := ed.ReloadExec(r.Context())
 	if err != nil {
-		logErr := err
+		errKind := "reload_error"
 		var fileErr *hooks.FileError
-		if errors.As(err, &fileErr) && fileErr.Raw != nil {
-			logErr = fileErr.Raw
+		if errors.As(err, &fileErr) && fileErr.Kind != "" {
+			errKind = fileErr.Kind
 		}
-		logging.FromContext(r.Context(), s.logger).Error("hooks.yaml reload failed", "error", logErr)
+		// Log only the sanitized error and structured category; never emit raw
+		// YAML scalar values into logs or exported diagnostic bundles.
+		logging.FromContext(r.Context(), s.logger).Error("hooks.yaml reload failed",
+			"error_kind", errKind,
+			"error", err.Error(),
+		)
 		writeHookError(w, "", err)
 		return
+	}
+	if warner, ok := ed.(interface{ ExecWarnings() []hooks.ExecWarning }); ok {
+		for _, warn := range warner.ExecWarnings() {
+			logging.FromContext(r.Context(), s.logger).Warn("exec hook readiness warning",
+				"hook", warn.Name,
+				"warning", warn.Code,
+			)
+		}
 	}
 	s.invalidate(domain.StateHooks)
 	writeJSON(w, http.StatusOK, listing)

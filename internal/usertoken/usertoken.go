@@ -233,10 +233,49 @@ func (p *Provider) RefreshAccount(id string) {
 // an account), so subsequent account snapshots retain media_user_token without
 // requiring a manual sync.
 func (p *Provider) WarmAccount(id string) {
+	p.WarmAccountNotify(id, nil)
+}
+
+// WarmAccountNotify starts a non-blocking native media-user-token lookup for an
+// active account and invokes onReady once a token becomes available while the
+// account is still active and enabled. If the account is disabled before the
+// lookup completes, onReady is never called.
+func (p *Provider) WarmAccountNotify(id string, onReady func()) {
 	if p == nil {
 		return
 	}
-	_, _ = p.fetchNative(context.Background(), id, false)
+	tok, err := p.fetchNative(context.Background(), id, false)
+	if err == nil && tok != "" {
+		if onReady != nil {
+			onReady()
+		}
+		return
+	}
+	if onReady == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	s := p.slots[id]
+	if s == nil || s.flight == nil {
+		p.mu.Unlock()
+		return
+	}
+	done := s.flight.done
+	p.workers.Go(func() {
+		<-done
+		p.mu.Lock()
+		ready := !p.closed && p.slots[id] == s && s.token != "" && p.clock().Before(s.hardExpiry)
+		_, active := p.activeInstanceLocked(id)
+		p.mu.Unlock()
+		if ready && active {
+			onReady()
+		}
+	})
+	p.mu.Unlock()
 }
 
 // RefreshSoon starts new login generations after a global reconfiguration.

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/config"
 	"amdl/internal/db"
 	"amdl/internal/jobs"
 )
@@ -66,6 +67,13 @@ func TestQueryQualityClassifiesInvalidURLAsBadRequest(t *testing.T) {
 			wantCalled: false,
 		},
 		{
+			name:       "non-apple-music URL containing album_track_url_mode substring still returns 400",
+			body:       `{"url":"https://album_track_url_mode.example.com/album/123"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidRequest,
+			wantCalled: false,
+		},
+		{
 			name:       "malformed non-URL string",
 			body:       `{"url":"not-a-valid-url"}`,
 			wantStatus: http.StatusBadRequest,
@@ -115,4 +123,17 @@ func TestQueryQualityClassifiesInvalidURLAsBadRequest(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("invalid server album_track_url_mode config returns 502 via sentinel", func(t *testing.T) {
+		t.Parallel()
+		cfg := config.Default()
+		cfg.Catalog.AlbumTrackURLMode = "bogus"
+		q := &fakeQualityService{}
+		h := newServer(t, Deps{Config: config.NewStore(cfg), Quality: q}).Routes()
+		rec := requestJSON(t, h, http.MethodPost, "/api/v1/quality", `{"url":"https://music.apple.com/us/album/foo/123?i=456"}`)
+		assertErrorCode(t, rec, http.StatusBadGateway, CodeUpstreamError)
+		if q.req.URL != "" {
+			t.Fatalf("QualityService should not be called on invalid config mode, got %q", q.req.URL)
+		}
+	})
 }

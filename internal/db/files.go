@@ -7,6 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
 
 	"amdl/internal/domain"
 	"amdl/internal/pathformat"
@@ -263,35 +267,80 @@ func (s *Store) FindFilePathOwner(ctx context.Context, path, excludeSongID strin
 	return songID, err
 }
 
-// FilesFingerprint returns a deterministic summary token over done file rows
-// so upgrade probe caches automatically expire when tracks are downloaded,
-// reset, migrated, repaired, or removed.
-func (s *Store) FilesFingerprint(ctx context.Context) (string, error) {
-	var (
-		count        int64
-		totalSize    int64
-		pathLen      int64
-		alacCount    int64
-		flacCount    int64
-		damageCount  int64
-		maxUpdated   sql.NullString
-		maxCompleted sql.NullString
-	)
-	err := s.readDB.QueryRowContext(ctx, `SELECT
-		COUNT(*),
-		COALESCE(SUM(file_size), 0),
-		COALESCE(SUM(LENGTH(path)), 0),
-		COALESCE(SUM(CASE WHEN codec = 'alac' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN codec = 'flac' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN alac_damage <> '' THEN 1 ELSE 0 END), 0),
-		MAX(updated_at),
-		MAX(completed_at)
-		FROM files WHERE audio_state = 'done'`).Scan(
-		&count, &totalSize, &pathLen, &alacCount, &flacCount, &damageCount, &maxUpdated, &maxCompleted,
-	)
-	if err != nil {
-		return "", err
+const (
+	metaFilesExtRevKey = "internal.files_ext_rev"
+	metaFilesUpgRevKey = "internal.files_upg_rev"
+)
+
+func (s *Store) loadFilesVersions(ctx context.Context) error {
+	for _, item := range []struct {
+		key string
+		dst *atomic.Uint64
+	}{
+		{metaFilesExtRevKey, &s.filesExtRev},
+		{metaFilesUpgRevKey, &s.filesUpgRev},
+	} {
+		var raw string
+		err := s.db.QueryRowContext(ctx, `SELECT value FROM config_meta WHERE key = ?`, item.key).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("load %s: %w", item.key, err)
+		}
+		if v, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64); err == nil {
+			item.dst.Store(v)
+		}
 	}
-	return fmt.Sprintf("v1:%d:%d:%d:%d:%d:%d:%s:%s",
-		count, totalSize, pathLen, alacCount, flacCount, damageCount, maxUpdated.String, maxCompleted.String), nil
+	return nil
+}
+
+func storeMaxUint64(dst *atomic.Uint64, v uint64) {
+	for {
+		cur := dst.Load()
+		if v <= cur {
+			return
+		}
+		if dst.CompareAndSwap(cur, v) {
+			return
+		}
+	}
+}
+
+func bumpFilesRevTx(ctx context.Context, tx *sql.Tx, key string, now time.Time) (uint64, error) {
+	var cur uint64
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM config_meta WHERE key = ?`, key).Scan(&raw)
+	if err == nil {
+		cur, _ = strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("read %s: %w", key, err)
+	}
+	next := cur + 1
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO config_meta (key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, strconv.FormatUint(next, 10), formatTime(now),
+	); err != nil {
+		return 0, fmt.Errorf("bump %s: %w", key, err)
+	}
+	return next, nil
+}
+
+// FilesVersion returns monotonic revision counters for done-file mutations:
+// external advances on downloads, resets, deletions, disk-check missing updates,
+// and post-download hook file updates; upgrade advances on upgrade tool writes
+// (faststart, ALAC->FLAC, ALAC repair). Both are O(1) atomic reads.
+func (s *Store) FilesVersion() (external, upgrade uint64) {
+	return s.filesExtRev.Load(), s.filesUpgRev.Load()
+}
+
+// FilesFingerprint returns a deterministic O(1) revision token over done-file
+// mutations so upgrade probe caches expire without full-table aggregation.
+func (s *Store) FilesFingerprint(_ context.Context) (string, error) {
+	ext, upg := s.FilesVersion()
+	return fmt.Sprintf("v2:%d:%d", ext, upg), nil
 }
