@@ -32,7 +32,11 @@ func TestWriteFileAtomicProtectsConfigWithOwnerOnlyDACL(t *testing.T) {
 		t.Fatalf("config.yaml DACL not protected (sddl=%s)", sd.String())
 	}
 	sddl := sd.String()
-	if !strings.Contains(sddl, u.User.Sid.String()) || strings.Count(sddl, "(") != 1 {
-		t.Fatalf("config.yaml SDDL = %q, want owner-only ACE for %s", sddl, u.User.Sid.String())
+	want := u.User.Sid.String()
+	matchesUser := strings.Contains(sddl, ";"+want+")") ||
+		(strings.HasSuffix(want, "-500") && strings.Contains(sddl, ";LA)")) ||
+		(want == "S-1-5-18" && strings.Contains(sddl, ";SY)"))
+	if !matchesUser || strings.Count(sddl, "(") != 1 {
+		t.Fatalf("config.yaml SDDL = %q, want owner-only ACE for %s", sddl, want)
 	}
 }

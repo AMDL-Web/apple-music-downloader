@@ -11,6 +11,25 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func sddlMatchesOwnerOnlyACE(sddl string, sid *windows.SID) bool {
+	if strings.Count(sddl, "(") != 1 {
+		return false
+	}
+	want := sid.String()
+	if strings.Contains(sddl, ";"+want+")") {
+		return true
+	}
+	// Windows SDDL abbreviates built-in Local Administrator (RID -500, used on
+	// GitHub Actions Windows runners) as "LA" and LocalSystem as "SY".
+	if strings.HasSuffix(want, "-500") && strings.Contains(sddl, ";LA)") {
+		return true
+	}
+	if want == "S-1-5-18" && strings.Contains(sddl, ";SY)") {
+		return true
+	}
+	return false
+}
+
 func TestRestrictPrivateFileACLSetsProtectedOwnerOnlyDACL(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "secret.key")
@@ -41,7 +60,7 @@ func TestRestrictPrivateFileACLSetsProtectedOwnerOnlyDACL(t *testing.T) {
 	// NTFS preserves SE_DACL_AUTO_INHERITED alongside SE_DACL_PROTECTED (e.g.
 	// "D:PAI(...)"), so rely on SE_DACL_PROTECTED above plus a single
 	// owner-only ACE rather than a literal "D:P(" prefix.
-	if !strings.Contains(sddl, wantSID) || strings.Count(sddl, "(") != 1 {
+	if !sddlMatchesOwnerOnlyACE(sddl, u.User.Sid) {
 		t.Fatalf("unexpected SDDL %q, want protected owner-only DACL for SID %s", sddl, wantSID)
 	}
 }
@@ -83,7 +102,7 @@ func TestCreatePrivateTempSetsProtectedOwnerOnlyDACLAtCreation(t *testing.T) {
 	}
 	sddl := sd.String()
 	wantSID := u.User.Sid.String()
-	if !strings.Contains(sddl, wantSID) || strings.Count(sddl, "(") != 1 {
+	if !sddlMatchesOwnerOnlyACE(sddl, u.User.Sid) {
 		t.Fatalf("unexpected creation SDDL %q, want protected owner-only DACL for SID %s", sddl, wantSID)
 	}
 

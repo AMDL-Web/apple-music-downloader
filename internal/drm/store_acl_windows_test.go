@@ -40,8 +40,12 @@ func TestStoreImportProtectsBlobWithOwnerOnlyDACL(t *testing.T) {
 			t.Fatalf("%s DACL not protected (sddl=%s)", path, sd.String())
 		}
 		sddl := sd.String()
-		if !strings.Contains(sddl, u.User.Sid.String()) || strings.Count(sddl, "(") != 1 {
-			t.Fatalf("%s SDDL = %q, want owner-only ACE for %s", path, sddl, u.User.Sid.String())
+		want := u.User.Sid.String()
+		matchesUser := strings.Contains(sddl, ";"+want+")") ||
+			(strings.HasSuffix(want, "-500") && strings.Contains(sddl, ";LA)")) ||
+			(want == "S-1-5-18" && strings.Contains(sddl, ";SY)"))
+		if !matchesUser || strings.Count(sddl, "(") != 1 {
+			t.Fatalf("%s SDDL = %q, want owner-only ACE for %s", path, sddl, want)
 		}
 	}
 }
