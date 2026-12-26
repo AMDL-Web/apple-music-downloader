@@ -71,6 +71,7 @@ type hookSheet struct {
 	seenRemoteSnap string
 	conflictKind   string // "", "changed", or "deleted"
 	conflictAck    bool
+	recreating     bool
 
 	nameSig      *ui.Signal[string]
 	skipEmptySig *ui.Signal[bool]
@@ -719,7 +720,7 @@ func (a *App) choosePreset(d *hookSheet, id string) {
 		d.choice[f.Key] = &i
 		d.choiceSigs[f.Key] = ui.NewSignal(i)
 	}
-	if d.editing != "" {
+	if d.editing != "" || d.recreating {
 		if p.Kind != "library" {
 			d.debounce = ""
 			if d.debounceSig != nil {
@@ -904,6 +905,8 @@ func (a *App) hookDialog() {
 									d.seenRemoteSnap = ""
 									d.conflictKind = ""
 									d.conflictAck = false
+									d.replace = false
+									d.recreating = false
 									d.loadEntry(cur)
 									a.Sync()
 								}
@@ -1251,6 +1254,7 @@ func (a *App) recreateDeletedHook(d *hookSheet) {
 	}
 	d.editing = ""
 	d.replace = false
+	d.recreating = true
 	d.conflictKind = ""
 	d.conflictAck = false
 	d.baseSnap = ""
@@ -1419,22 +1423,23 @@ func (a *App) saveHook(d *hookSheet) {
 		})
 	}
 
-	// Pre-save authoritative check when editing an existing webhook so delayed
-	// or blocked SSE events cannot let stale editors silently overwrite or
-	// resurrect a webhook edited/deleted externally.
-	if sheet.editing != "" && sheet.baseSnap != "" {
-		a.Store.FetchHooksNow(func(_ *client.Hooks, fetchErr string) {
-			if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
-				return
-			}
-			if fetchErr != "" {
-				sheet.busy = false
-				sheet.saveConnGen = 0
-				sheet.err = fetchErr
-				a.Sync()
-				return
-			}
+	// Pre-save authoritative check for every webhook save (edit, create, and
+	// recreate) so delayed or blocked SSE events cannot let stale editors
+	// silently overwrite an externally modified/recreated webhook or resurrect
+	// a deleted one.
+	a.Store.FetchHooksNow(func(_ *client.Hooks, fetchErr string) {
+		if a.hookAsk != sheet || sheet.saveSeq != seq || a.Store == nil || a.Store.ConnGen() != connGen {
+			return
+		}
+		if fetchErr != "" {
 			sheet.busy = false
+			sheet.saveConnGen = 0
+			sheet.err = fetchErr
+			a.Sync()
+			return
+		}
+		sheet.busy = false
+		if sheet.editing != "" && sheet.baseSnap != "" {
 			a.syncHookConflict(sheet)
 			if sheet.conflictKind != "" && !sheet.conflictAck {
 				sheet.saveConnGen = 0
@@ -1446,10 +1451,26 @@ func (a *App) saveHook(d *hookSheet) {
 				a.Sync()
 				return
 			}
-			sheet.busy = true
-			commitPut()
-		})
-		return
-	}
-	commitPut()
+		} else if existing, exists := a.hookEntryByName(name); exists {
+			// Another client created or recreated a webhook with the same name
+			// before SSE arrived; surface a conflict instead of silently
+			// overwriting its target and credentials via PUT upsert.
+			sheet.saveConnGen = 0
+			sheet.editing = existing.Name
+			if existing.Preset != "" {
+				sheet.kind = existing.Preset
+			}
+			sheet.baseSnap = "__created_collision__"
+			sheet.seenRemoteSnap = hookEntrySnapshot(existing)
+			sheet.conflictKind = "changed"
+			sheet.conflictAck = false
+			sheet.replace = true
+			sheet.recreating = false
+			sheet.err = locales.EditorConflictChanged()
+			a.Sync()
+			return
+		}
+		sheet.busy = true
+		commitPut()
+	})
 }

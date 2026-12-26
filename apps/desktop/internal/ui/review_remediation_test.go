@@ -327,12 +327,15 @@ func TestWallpaperPathValidationAndUploadGenRaceGuard(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	// Strictly allow /api/v1/themes/assets/<id>, reject arbitrary /api/ and traversal.
+	// Strictly allow /api/v1/themes/assets/<64-hex>.(png|jpg|webp), reject nested paths, non-asset IDs, arbitrary /api/, and traversal.
+	validAsset := "/api/v1/themes/assets/" + strings.Repeat("a", 64) + ".png"
 	for _, tc := range []struct {
 		raw  string
 		want bool
 	}{
-		{"/api/v1/themes/assets/abc123.png", true},
+		{validAsset, true},
+		{"/api/v1/themes/assets/dir/file.png", false},
+		{"/api/v1/themes/assets/abc123.png", false},
 		{"/api/v1/system", false},
 		{"/api/v1/themes/assets/", false},
 		{"/api/v1/themes/assets/../secret", false},
@@ -354,11 +357,11 @@ func TestWallpaperPathValidationAndUploadGenRaceGuard(t *testing.T) {
 		releasePick = done
 	}
 
-	// Relative /api/v1/themes/assets/... resolves against client base URL.
+	// Relative /api/v1/themes/assets/<valid-id> resolves against client base URL.
 	resolved := a.wallpaperURLFor(&themes.Theme{
-		Background: &themes.Background{Mode: "image", ImageURL: "/api/v1/themes/assets/foo.png"},
+		Background: &themes.Background{Mode: "image", ImageURL: validAsset},
 	})
-	if !strings.HasPrefix(resolved, "http://") || !strings.HasSuffix(resolved, "/api/v1/themes/assets/foo.png") {
+	if !strings.HasPrefix(resolved, "http://") || !strings.HasSuffix(resolved, validAsset) {
 		t.Fatalf("wallpaperURLFor did not resolve theme asset path against client base: %q", resolved)
 	}
 
@@ -614,3 +617,227 @@ func TestAppleLibraryUnpaginatedPartialAlbumHitMarkConservativeThenUpgrades(t *t
 
 // Keep unused context import guard clean if fetch stubs expand later.
 var _ context.Context
+
+func TestDeletedHookRecreatePreSaveDetectsExternalSameNameCollision(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var puts atomic.Int32
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/hooks": func(w http.ResponseWriter, r *http.Request) {
+			// Another client recreated "alerts" on the server before SSE arrived.
+			testkit.Reply(w, http.StatusOK, client.Hooks{
+				Enabled: true,
+				Entries: []client.HookEntry{{
+					Name: "alerts", Type: "webhook", Preset: "ntfy", Enabled: true, Events: []string{"job_finished"},
+				}},
+			})
+		},
+		"PUT /api/v1/hooks/{name}": func(w http.ResponseWriter, r *http.Request) {
+			puts.Add(1)
+			testkit.Reply(w, http.StatusOK, client.HookEntry{Name: r.PathValue("name"), Type: "webhook", Enabled: true})
+		},
+	})
+	run(func() bool { return a.Store.Loaded })
+	a.Store.Server.HookPresets = []client.HookPreset{{
+		ID: "ntfy", Name: "ntfy", Kind: "notify",
+		Fields: []client.HookField{{Key: "url", Label: "Topic URL"}},
+	}}
+	orig := client.HookEntry{
+		Name: "alerts", Type: "webhook", Preset: "ntfy", Enabled: true,
+		Events: []string{"job_finished", "job_failed"}, JobTypes: []string{"album"},
+	}
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{orig}}
+
+	tt := stillTester(a.View, 1280, 840)
+	defer tt.Close()
+	tt.Frame()
+
+	a.openHookSheet(&orig, "")
+	tt.Frame()
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true}
+	bumpSignal(a.sig.revHooks)
+	a.Sync()
+	tt.Frame()
+
+	if err := tt.Click(locales.ActionRecreate()); err != nil {
+		t.Fatalf("click Recreate: %v", err)
+	}
+	tt.Frame()
+
+	d := a.hookAsk
+	d.fieldSigs["url"].Set("https://example.org/new-target")
+	a.saveHook(d)
+	run(func() bool { return !d.busy })
+	tt.Frame()
+
+	if puts.Load() != 0 {
+		t.Fatalf("Recreate sent %d PUT(s) despite same-name webhook already recreated externally", puts.Load())
+	}
+	if d.conflictKind != "changed" || d.editing != "alerts" {
+		t.Fatalf("expected conflict banner for external same-name collision: conflict=%q editing=%q err=%q", d.conflictKind, d.editing, d.err)
+	}
+}
+
+func TestDeletedCustomHookRecreateChoosingPresetPreservesNameEventsAndSkipEmpty(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(mode.DefaultSettings())
+	a.Store.Server.HookPresets = []client.HookPreset{{
+		ID: "ntfy", Name: "ntfy", Kind: "notify",
+		Events: []string{"job_finished"},
+		Fields: []client.HookField{{Key: "url", Label: "Topic URL"}},
+	}}
+	a.Store.Server.Hooks = &client.Hooks{Enabled: true}
+
+	a.openHookSheet(&client.HookEntry{
+		Name: "alerts", Type: "webhook", Events: []string{"job_failed"}, JobTypes: []string{"album"}, SkipEmpty: true,
+	}, "")
+	d := a.hookAsk
+	a.recreateDeletedHook(d)
+	a.choosePreset(d, "ntfy")
+
+	if d.name != "alerts" || !d.events["job_failed"] || d.events["job_finished"] || !d.skipEmpty || !d.types["album"] {
+		t.Fatalf("choosePreset during Recreate clobbered settings: name=%q events=%v skipEmpty=%v types=%v", d.name, d.events, d.skipEmpty, d.types)
+	}
+	if _, ok := d.fieldSigs["url"]; !ok {
+		t.Fatal("choosePreset during Recreate did not initialize service fields")
+	}
+}
+
+func TestWallpaperCacheAbandonedInFlightFailureDoesNotBlockRetry(t *testing.T) {
+	t.Parallel()
+	wc := newWallpaperCache()
+	done := make(chan struct{})
+	release := make(chan struct{})
+	key := "https://example.org/image.png"
+
+	wc.getEntry(key, func(context.Context, string) ([]byte, error) {
+		<-release
+		return nil, context.DeadlineExceeded
+	}, key, false, func() { close(done) })
+
+	// User switches away while request is in flight -> clearError bumps errGen.
+	wc.clearError(key)
+	close(release)
+	<-done
+
+	// Returning to the URL must not see a stale cached failure and must retry.
+	retried := make(chan struct{})
+	_, msg := wc.getEntry(key, func(context.Context, string) ([]byte, error) {
+		close(retried)
+		return nil, nil
+	}, key, false, nil)
+	if msg != "" {
+		t.Fatalf("returning to abandoned failed URL was blocked without retry: %q", msg)
+	}
+	select {
+	case <-retried:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retry fetch was not started after abandoned failure")
+	}
+}
+
+func TestThemeEditorCloseAndReopenClearsStaleInvalidURLError(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Standalone
+	a, _ := newTestApp(prefs)
+	a.Screen = ScreenSettings
+	a.Store.Conn.Phase = client.Live
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Health = &client.Health{Status: "ok"}
+	tt := stillTester(a.View, 1280, 1050)
+	defer tt.Close()
+	a.GoSettings("appearance")
+	tt.Frame()
+
+	th := BuiltinThemeByID("default").Clone()
+	th.Background = &themes.Background{Mode: "image"}
+	a.openThemeEditor(&th, true, a.uiCtx())
+	a.Sync()
+	tt.Frame()
+
+	if err := tt.Click(locales.SettingsThemeImageURLPlaceholder()); err != nil {
+		t.Fatalf("click URL field: %v", err)
+	}
+	tt.Type("invalid")
+	tt.Frame()
+	if !tt.HasText(locales.SettingsThemeInvalidURL()) {
+		t.Fatalf("expected invalid URL error; texts=%v", tt.Texts())
+	}
+
+	a.closeThemeEditor()
+	a.Sync()
+	tt.Frame()
+
+	th2 := BuiltinThemeByID("default").Clone()
+	th2.Background = &themes.Background{Mode: "image", ImageURL: "http://127.0.0.1:1/valid.png"}
+	a.openThemeEditor(&th2, true, a.uiCtx())
+	a.Sync()
+	tt.Frame()
+	if tt.HasText(locales.SettingsThemeInvalidURL()) {
+		t.Fatalf("stale invalid URL error leaked into newly opened theme editor: bgURLErr=%q url=%q", a.themeEd.bgURLErr, a.themeEd.bgURLSig.Peek())
+	}
+}
+
+func TestConnectionInFlightEquivalentTrailingSlashKeepsTestAndBlocksApply(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	prefs := mode.DefaultSettings()
+	prefs.Mode = mode.Remote
+	prefs.RemoteURL = "http://127.0.0.1:18570"
+	a, act := newTestApp(prefs)
+	var applied []mode.Settings
+	var finishTest func([]mode.Check)
+	a.Act = customConnActions{
+		fakeActions: act,
+		onApply:     func(s mode.Settings) { applied = append(applied, s) },
+		onTest:      func(_ string, done func([]mode.Check)) { finishTest = done },
+	}
+	a.Store.Conn.Phase = client.Live
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Health = &client.Health{Status: "ok"}
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	a.GoSettings("connection")
+	tt.Frame()
+
+	a.set.remoteURLSig.Set("http://bad-host:9999")
+	a.set.draft.RemoteURL = "http://bad-host:9999"
+	a.runTest("http://bad-host:9999", time.Now())
+	tt.Frame()
+
+	// Append equivalent trailing slash while test is in flight.
+	field, found := tt.AccessByRole(ui.RoleTextField, locales.SettingsServerAddress())
+	if !found {
+		t.Fatal("missing server address input")
+	}
+	tt.ClickAt(field.Bounds.Center())
+	tt.Key(0, ui.KeyEnd)
+	tt.Type("/")
+	tt.Frame()
+
+	// Must remain testing (Apply still disabled).
+	if !a.set.testing {
+		t.Fatal("appending equivalent trailing slash cancelled in-flight connection test")
+	}
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionApply()); !ok || !btn.Disabled {
+		t.Fatalf("Apply enabled mid-test after trailing slash: ok=%v btn=%+v", ok, btn)
+	}
+
+	// Failure arrives: Apply must remain disabled and blocked.
+	finishTest([]mode.Check{{OK: false, Text: locales.ConnNotAMDLServer()}})
+	tt.Frame()
+	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.ActionApply()); !ok || !btn.Disabled {
+		t.Fatalf("Apply enabled after failed test with trailing slash: ok=%v btn=%+v", ok, btn)
+	}
+	if len(applied) != 0 {
+		t.Fatalf("unexpected ApplySettings calls: %+v", applied)
+	}
+}

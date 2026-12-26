@@ -337,9 +337,17 @@ func (a *App) connectionSettings() {
 					in.Label(locales.SettingsServerAddress())
 					in.OnChange(func() {
 						d.RemoteURL = f.remoteURLSig.Peek()
+						norm := mode.NormalizeServerURL(d.RemoteURL)
+						if f.testing && norm != "" && norm == f.tested {
+							// Equivalent normalized URL (e.g. adding/removing a
+							// trailing slash or changing host case): keep the
+							// in-flight test alive so its result is preserved
+							// and Apply stays blocked until it finishes.
+							a.Sync()
+							return
+						}
 						f.testing = false
 						f.testSeq++
-						norm := mode.NormalizeServerURL(d.RemoteURL)
 						if norm != "" && f.testedChecks != nil {
 							if cached, ok := f.testedChecks[norm]; ok {
 								f.checks = cached
@@ -463,12 +471,21 @@ func (a *App) runTest(addr string, now time.Time) {
 	f.testing, f.tested, f.testFrom, f.checks = true, norm, now, nil
 	a.Sync()
 	a.Act.TestServer(addr, func(checks []mode.Check) {
-		if f.tested == norm && f.testSeq == seq {
-			if f.testedChecks == nil {
-				f.testedChecks = map[string][]mode.Check{}
-			}
+		if f.testedChecks == nil {
+			f.testedChecks = map[string][]mode.Check{}
+		}
+		if f.testedSeq == nil {
+			f.testedSeq = map[string]uint64{}
+		}
+		if seq >= f.testedSeq[norm] {
+			f.testedSeq[norm] = seq
 			f.testedChecks[norm] = checks
+		}
+		if f.tested == norm && f.testSeq == seq {
 			f.testing, f.checks = false, checks
+			a.Sync()
+		} else if mode.NormalizeServerURL(f.remoteURLSig.Peek()) == norm && seq >= f.testedSeq[norm] {
+			f.checks, f.tested = checks, norm
 			a.Sync()
 		}
 	})

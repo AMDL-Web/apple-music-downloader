@@ -239,6 +239,8 @@ func (a *App) openThemeEditor(base *themes.Theme, asNew bool, c *ui.Context) {
 	ed.statusMsg = ""
 	ed.statusErr = false
 	ed.uploadName = ""
+	ed.bgURLErr = ""
+	a.setWallpaperErr("", "")
 	if a.isDark(c) {
 		ed.previewSide = "dark"
 	} else {
@@ -283,6 +285,8 @@ func (a *App) closeThemeEditor() {
 	a.themeEd.previewSide = ""
 	a.themeEd.statusMsg = ""
 	a.themeEd.statusErr = false
+	a.themeEd.bgURLErr = ""
+	a.setWallpaperErr("", "")
 	bumpSignal(a.sig.revThemeDraft)
 }
 

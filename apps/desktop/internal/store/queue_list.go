@@ -1210,14 +1210,20 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 					}
 				}
 				if t == TabAll && len(s.Records.staleMarks) > 0 {
-					// Drop any remaining pre-recovery marks whose jobs are no
-					// longer active so callers fall back to authoritative reads.
+					// Any pre-recovery mark not refreshed by this authoritative
+					// TabAll read (nor by a post-recovery SSE resource_updated)
+					// must be cleared—even when ActiveJobID is empty—so records
+					// deleted while disconnected stop showing as Done.
 					for ref := range s.Records.staleMarks {
-						if m, ok := s.Records.marks[ref]; ok && m.ActiveJobID != "" {
-							if j := s.byID[m.ActiveJobID]; j == nil || j.Status.IsTerminal() {
-								delete(s.Records.marks, ref)
-								s.markRecordDirty(ref)
-							}
+						if _, ok := s.Records.marks[ref]; ok {
+							delete(s.Records.marks, ref)
+							s.markRecordDirty(ref)
+						}
+						idx := recordStreamIndex(ref.Kind)
+						if idx >= 0 && idx < streamStations && len(l.streams[idx].items) >= l.streams[idx].total {
+							s.Records.gone[ref] = true
+							delete(s.Records.releaseTracks, ref)
+							s.markRecordDirty(ref)
 						}
 						delete(s.Records.staleMarks, ref)
 					}

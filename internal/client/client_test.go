@@ -834,3 +834,34 @@ func TestHealthRejectsEmpty503AndNonAMDLJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowFeed4xxBackoffPreventsSnapshotSpinLoop(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusGone} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/downloads" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+				attempts.Add(1)
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
+			c, err := New(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.RetryMin, c.RetryMax = 30*time.Millisecond, 50*time.Millisecond
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+			defer cancel()
+			c.FollowFeed(ctx, FeedHandlers{})
+			if got := attempts.Load(); got < 2 || got > 5 {
+				t.Fatalf("status=%d attempts=%d in 120ms, want bounded backoff [2,5]", status, got)
+			}
+		})
+	}
+}

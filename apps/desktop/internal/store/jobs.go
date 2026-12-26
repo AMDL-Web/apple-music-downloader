@@ -884,10 +884,12 @@ func (s *Store) noteStatus(j *Job, fromDetail bool) {
 }
 
 // acceptJob handles a run returned by a write, never an older feed row.
-func (s *Store) acceptJob(j domain.Job) {
+// It reports whether the returned job was accepted (not rejected as a stale
+// non-terminal snapshot behind a newer/terminal state already in the store).
+func (s *Store) acceptJob(j domain.Job) (*Job, bool) {
 	prev := s.byID[j.ID]
 	if prev != nil && isStaleNonTerminalUpdate(prev.Job, j) {
-		return
+		return prev, false
 	}
 	hadPrev := prev != nil
 	var prevStatus domain.JobStatus
@@ -905,7 +907,8 @@ func (s *Store) acceptJob(j domain.Job) {
 		addStatusCount(&s.Counts, j.Status)
 		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
 	}
-	if _, accepted := s.upsertChecked(j, false); !accepted {
+	cur, accepted := s.upsertChecked(j, false)
+	if !accepted {
 		// Defensive rollback if upsertChecked ever rejects after pre-check.
 		if !hadPrev {
 			subStatusCount(&s.Counts, j.Status)
@@ -913,7 +916,9 @@ func (s *Store) acceptJob(j domain.Job) {
 			subStatusCount(&s.Counts, j.Status)
 			addStatusCount(&s.Counts, prevStatus)
 		}
+		return cur, false
 	}
+	return cur, true
 }
 
 func addStatusCount(c *domain.JobStatusCounts, status domain.JobStatus) {

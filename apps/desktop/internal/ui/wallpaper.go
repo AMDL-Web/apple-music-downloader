@@ -127,7 +127,7 @@ func isValidWallpaperURL(raw string) bool {
 	const assetPrefix = "/api/v1/themes/assets/"
 	if strings.HasPrefix(u, assetPrefix) {
 		rest := strings.TrimPrefix(u, assetPrefix)
-		return rest != "" && !strings.Contains(rest, "..") && !strings.ContainsAny(rest, "?#")
+		return themes.ValidateAssetID(rest) == nil
 	}
 	parsed, err := url.Parse(u)
 	if err != nil {
@@ -179,6 +179,7 @@ type wallpaperCache struct {
 	order    []string
 	inflight map[string][]func()
 	lastErr  map[string]string
+	errGen   map[string]uint64
 	client   *http.Client
 }
 
@@ -187,6 +188,7 @@ func newWallpaperCache() *wallpaperCache {
 		entries:  map[string]*wallpaperEntry{},
 		inflight: map[string][]func(){},
 		lastErr:  map[string]string{},
+		errGen:   map[string]uint64{},
 		client:   &http.Client{Timeout: 20 * time.Second},
 	}
 }
@@ -198,6 +200,7 @@ func (wc *wallpaperCache) clearError(key string) {
 	}
 	wc.mu.Lock()
 	delete(wc.lastErr, key)
+	wc.errGen[key]++
 	wc.mu.Unlock()
 }
 
@@ -245,6 +248,7 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 		subs = []func(){onReady}
 	}
 	wc.inflight[key] = subs
+	gen := wc.errGen[key]
 	wc.mu.Unlock()
 
 	if fetchURL == "" {
@@ -258,7 +262,10 @@ func (wc *wallpaperCache) getEntry(key string, fetchFn func(context.Context, str
 		if wc.hasImageLocked(ent) {
 			delete(wc.lastErr, key)
 			wc.putLocked(key, ent)
-		} else {
+		} else if wc.errGen[key] == gen {
+			// Only record failure when this key was not cleared/switched away
+			// while the fetch was in flight; abandoned failures must not block
+			// a subsequent retry when the user returns to the URL.
 			errText := "load failed"
 			if ent != nil && ent.err != "" {
 				errText = ent.err
@@ -1113,8 +1120,13 @@ func (a *App) wallpaperLayer() {
 			}
 			prevTarget := lastTarget
 			lastTarget = t
-			if prevTarget.mode == "image" && prevTarget.url != "" && prevTarget.url != t.url {
-				a.wallpapers.clearError(prevTarget.url)
+			if prevTarget.url != t.url {
+				if prevTarget.mode == "image" && prevTarget.url != "" {
+					a.wallpapers.clearError(prevTarget.url)
+				}
+				if t.mode == "image" && t.url != "" {
+					a.wallpapers.clearError(t.url)
+				}
 			}
 			id := wallID{mode: t.mode, key: t.key}
 			switch t.mode {

@@ -264,6 +264,9 @@ func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
 		if job == "" {
 			continue
 		}
+		if cur := s.byID[job]; cur != nil && cur.Status.IsTerminal() {
+			continue
+		}
 		mark := s.Records.marks[*r.Resource]
 		mark.Kind, mark.ID, mark.ActiveJobID = r.Resource.Kind, r.Resource.ID, job
 		s.Records.marks[*r.Resource] = mark
@@ -505,13 +508,21 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 			case err != nil:
 				s.setNotice(Reason(err), true)
 			case job != nil:
+				cur, accepted := s.acceptJob(*job)
+				if !accepted || (cur != nil && cur.Status.IsTerminal()) {
+					// A terminal feed update already beat this delayed HTTP
+					// response: do not reattach ActiveJobID, decrement done,
+					// or downgrade a completed record back to Partial.
+					s.bumpJobs()
+					s.setNotice(locales.StoreDownloadingAgain(name), false)
+					break
+				}
 				wasDone := false
 				if existing := s.Queue.Find(ref); existing != nil && existing.State == domain.RecordComplete {
 					wasDone = true
 				} else if oldMark, ok := s.Records.marks[ref]; ok && oldMark.State == domain.RecordComplete {
 					wasDone = true
 				}
-				s.acceptJob(*job)
 				mark := s.Records.marks[ref]
 				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
 				if len(songs) == 0 && mark.State == domain.RecordComplete {

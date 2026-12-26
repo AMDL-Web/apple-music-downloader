@@ -493,3 +493,157 @@ func TestFindLinksPreservesCJKAlbumSlugsAndStopsAtSharePunctuation(t *testing.T)
 		})
 	}
 }
+
+func TestResetDelayedQueuedResponseAfterCompletedSSEPreservesDoneMark(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+
+	j := domain.Job{
+		ID: "j-reset", Type: "album", Status: domain.JobQueued,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-reset", UpdatedAt: now,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{})
+	})
+	mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.LibrarySummary{
+			Albums: client.RecordCounts{Total: 1, States: map[domain.RecordState]int{domain.RecordComplete: 1}},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AlbumRecords{
+			Total: 1,
+			Items: []client.AlbumRecord{{
+				ID: "alb-reset", Name: "Reset Album", ArtistName: "Artist",
+				WantedAll: true, ReleaseTrackCount: 10, ActivityAt: now,
+				Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 10, TracksWanted: 10},
+			}},
+		})
+	})
+	mux.HandleFunc("POST /api/v1/library/albums/alb-reset/reset", func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		testkit.Reply(w, http.StatusOK, map[string]any{"job": j})
+	})
+
+	s, settle := live(t, mux)
+	settle(func() bool { return s.Loaded })
+
+	ref := domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-reset"}
+	s.Reset(ref, nil, nil, "Reset Album")
+	<-started
+
+	// Completed SSE arrives BEFORE the delayed queued HTTP reset response.
+	done := j
+	done.Status = domain.JobCompleted
+	done.UpdatedAt = now.Add(time.Second)
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type: "download_upserted", Job: &done,
+		StatusCounts: domain.JobStatusCounts{Total: 1, Completed: 1},
+	})
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type: "resource_updated", ResourceKind: ref.Kind, ResourceID: ref.ID,
+		Resource: map[string]any{
+			"state": "complete", "tracks_done": 10, "tracks_wanted": 10, "wanted_all": true,
+		},
+	})
+
+	// Release delayed queued HTTP response: must not reattach ActiveJobID or downgrade to Partial.
+	close(release)
+	settle(func() bool { return s.Notice.Text != "" && !s.Queue.countBusy && !s.Queue.tabs[TabAll].busy })
+
+	mark := s.RecordMark(ref.Kind, ref.ID)
+	if mark == nil || mark.State != domain.RecordComplete || mark.ActiveJobID != "" {
+		t.Fatalf("delayed reset corrupted record mark: %+v", mark)
+	}
+	if got, _ := s.HitMark(client.SearchHit{Type: "album", ID: ref.ID}); got != MarkDone {
+		t.Fatalf("HitMark after completed SSE + delayed reset = %v, want MarkDone", got)
+	}
+}
+
+func TestRecoverySnapshotClearsDeletedCompletedMarkWithoutActiveJob(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{})
+	})
+	mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.LibrarySummary{})
+	})
+	mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AlbumRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+	})
+
+	s, settle := live(t, mux)
+	settle(func() bool { return s.Loaded })
+
+	// Completed album with empty ActiveJobID was cached before disconnect,
+	// then deleted on the backend while disconnected.
+	ref := domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-deleted"}
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type: "resource_updated", ResourceKind: ref.Kind, ResourceID: ref.ID,
+		Resource: map[string]any{
+			"state": "complete", "tracks_done": 5, "tracks_wanted": 5, "wanted_all": true,
+		},
+	})
+	if got, _ := s.HitMark(client.SearchHit{Type: "album", ID: ref.ID}); got != MarkDone {
+		t.Fatalf("seeded mark = %v, want MarkDone", got)
+	}
+
+	// Recovery snapshot arrives; authoritative TabAll read returns empty backend.
+	s.ApplySnapshot(client.DownloadList{})
+	settle(func() bool {
+		return !s.Queue.countBusy && !s.Queue.tabs[TabAll].busy && !s.Queue.tabs[TabDone].busy && !s.Queue.tabs[TabFailed].busy
+	})
+
+	if got, _ := s.HitMark(client.SearchHit{
+		Type: "album", ID: ref.ID,
+		Resource: &domain.ResourceMark{Kind: ref.Kind, ID: ref.ID, State: domain.RecordComplete, TracksDone: 5, TracksWanted: 5, WantedAll: true},
+	}); got != MarkNone {
+		t.Fatalf("deleted album still marked %v after recovery snapshot (mark=%+v)", got, s.RecordMark(ref.Kind, ref.ID))
+	}
+}
