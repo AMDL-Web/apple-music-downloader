@@ -1207,7 +1207,7 @@ paths:
                   enum: [catalog_proxy, media_cdn_ip, remote_wrapper, alac_repair_remote]
                 value:
                   type: string
-                  description: Candidate proxy URL, CDN IP address, remote wrapper base URL, or remote v2 ALAC repair HTTPS base URL.
+                  description: Candidate proxy URL, CDN IP address, remote wrapper base URL, or remote v2 ALAC repair HTTP/HTTPS base URL.
                 token:
                   type: string
                   description: Optional Bearer token for remote_wrapper or alac_repair_remote probes ("..." reuses the saved token).

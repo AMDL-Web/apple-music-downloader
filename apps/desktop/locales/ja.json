@@ -1780,7 +1780,7 @@
   "fieldOptALACEscapeRemote": "リモートロスレス修復",
   "fieldALACEscapeRepairHelpRemote": "外部検証サービスから原サンプルを取得し、ロスレスで復元します。",
   "fieldALACRepairRemoteURLLabel": "修復サービス URL",
-  "fieldALACRepairRemoteURLHelp": "v2 チャレンジ検証プロトコル対応の HTTPS エンドポイント。",
+  "fieldALACRepairRemoteURLHelp": "v2 チャレンジ検証対応の HTTP/HTTPS エンドポイント。",
   "fieldALACRepairRemoteTokenLabel": "アクセストークン",
   "fieldALACRepairRemoteTokenHelp": "任意。認証不要のサーバーでは空欄にします。",
   "fieldALACRepairFallbackLabel": "修復できない場合",

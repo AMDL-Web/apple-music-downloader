@@ -170,7 +170,7 @@ where in a file each sits:
   `"end_only"`) enables opt-in pure-Go bilateral VAR(16)/AR24 single-sample interpolation on
   damaged escape tails to suppress audible impulse clicks while keeping the persisted
   source-damage warning. When optional remote lossless repair is active
-  (`download.alac_repair_remote_enabled: true` with a configured public `https://`
+  (`download.alac_repair_remote_enabled: true` with a configured
   `download.alac_repair_remote_url`), AMDL runs the
   [v2 challenge-response repair protocol](alac-repair-protocol.md) on damaged tracks before
   recording `ALACDamage`, writing `AlacBroken`, applying local concealment, or transcoding

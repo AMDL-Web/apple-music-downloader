@@ -4,8 +4,8 @@
 
 AMDL supports an optional, vendor-neutral HTTP protocol (`protocol_version: "v2"`) for
 restoring Apple Music server-side ALAC escape-frame tail damage losslessly. The feature is
-disabled by default, pre-fills `https://repair.amdl.dev` as the default public `https://`
-endpoint (any compatible self-hosted endpoint can be configured instead), and uses a
+disabled by default, pre-fills `https://repair.amdl.dev` as the default endpoint (any
+compatible self-hosted `http://` or `https://` endpoint can be configured instead), and uses a
 **zero-trust challenge-response verification flow** so the client independently verifies
 master identity before writing a single byte to disk.
 

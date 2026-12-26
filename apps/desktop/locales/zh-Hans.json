@@ -1780,7 +1780,7 @@
   "fieldOptALACEscapeRemote": "远程无损修复",
   "fieldALACEscapeRepairHelpRemote": "向远端校验服务请求原始采样，验证通过后原位无损恢复。",
   "fieldALACRepairRemoteURLLabel": "修复服务地址",
-  "fieldALACRepairRemoteURLHelp": "兼容 v2 挑战校验协议的 HTTPS 服务地址。",
+  "fieldALACRepairRemoteURLHelp": "兼容 v2 挑战校验协议的 HTTP/HTTPS 服务地址。",
   "fieldALACRepairRemoteTokenLabel": "访问令牌",
   "fieldALACRepairRemoteTokenHelp": "可选，服务端无需鉴权时留空。",
   "fieldALACRepairFallbackLabel": "无法修复时",

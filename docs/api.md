@@ -1060,8 +1060,8 @@ curl -X POST http://localhost:18080/api/v1/config/test-network \
 `POST /api/v1/config/test-network` probes a candidate `catalog_proxy` URL (`HEAD` to
 `amp-api.music.apple.com`), `media_cdn_ip` address/pool (one or more comma-separated IPs
 probed concurrently via TLS + HTTP/1.1 `HEAD` with `aod.itunes.apple.com` SNI and `Host`),
-`remote_wrapper` URL, or `alac_repair_remote` URL (`GET /v2/health` against a public
-`https://` endpoint implementing [alac-repair-protocol.md](alac-repair-protocol.md), with
+`remote_wrapper` URL, or `alac_repair_remote` URL (`GET /v2/health` against a configured
+`http://` or `https://` endpoint implementing [alac-repair-protocol.md](alac-repair-protocol.md), with
 optional `token`) without saving it, answering `200` with
 `{succeeded, latency_ms, detail?, error?}` (or `422 invalid_config` when the candidate fails
 validation). An empty `value` tests the default direct/environment route or system DNS.
