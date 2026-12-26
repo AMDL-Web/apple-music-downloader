@@ -4448,9 +4448,10 @@ test('outbound-guard, analyze & publish: allow RFC placeholder/local URLs, infor
     trustedContext: '',
     maxToolCalls: 35,
   });
-  assert.ok(sysPrompt.includes('https://hooks.example.com/'));
-  assert.ok(sysPrompt.includes('http://127.0.0.1:18080/'));
-  assert.ok(sysPrompt.includes('http://media-server.local/'));
+  const sysCodeTokens = new Set([...sysPrompt.matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+  assert.ok(sysCodeTokens.has('https://hooks.example.com/...'));
+  assert.ok(sysCodeTokens.has('http://127.0.0.1:18080/...'));
+  assert.ok(sysCodeTokens.has('http://media-server.local/...'));
 
   // 1. Deterministic hard gate returns structured sub-codes and exact sanitized violation reasons
   const blockedWebhookReply = [
@@ -4470,8 +4471,10 @@ test('outbound-guard, analyze & publish: allow RFC placeholder/local URLs, infor
   assert.equal(gate.passed, false);
   assert.ok(gate.reasonCodes.includes('HARD_GATE_INTERNAL_TOKEN'));
   assert.ok(gate.reasonCodes.includes('HARD_GATE_UNWHITELISTED_LINK'));
-  assert.ok(gate.violations.some((v) => v.includes('private_ip')));
-  assert.ok(gate.violations.some((v) => v.includes('hooks.slack.com')));
+  assert.deepEqual(gate.violations, [
+    'Forbidden internal token/path detected (private_ip).',
+    'Unwhitelisted external link(s): http://192.168.1.50:8080, hooks.slack.com',
+  ]);
 
   // 1b. Safe hard-gate formatting/link mistakes allow 1 auto-revision; secrets/attacks/dossier stay fail-closed
   assert.equal(
@@ -4498,8 +4501,9 @@ test('outbound-guard, analyze & publish: allow RFC placeholder/local URLs, infor
     stage: 'hard_gate',
     reasonCodes: ['HARD_GATE_UNWHITELISTED_LINK'],
   });
-  assert.ok(revPrompt.includes('HARD_GATE_UNWHITELISTED_LINK'));
-  assert.ok(revPrompt.includes('https://hooks.example.com/'));
+  const revCodeTokens = new Set([...revPrompt.matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+  assert.ok(revCodeTokens.has('HARD_GATE_UNWHITELISTED_LINK'));
+  assert.ok(revCodeTokens.has('https://hooks.example.com/...'));
 
   // 2. Sanitizer redacts raw secret tokens even if they slip into a violation string or malformed URL
   const fakeTok = ['ghp', '_', '1234567890abcdefghijklmnopqrstuvwxyz1234'].join('');
