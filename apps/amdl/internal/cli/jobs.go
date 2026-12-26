@@ -179,6 +179,7 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 				outcomeByPendingID[p.PendingID] = outcome
 				switch {
 				case outcome.TimedOut:
+					ids = append(ids, outcome.JobIDs...)
 					if !seenTimedOut[p.PendingID] {
 						seenTimedOut[p.PendingID] = true
 						statusWord := outcome.Status
@@ -422,16 +423,10 @@ type pendingTimeoutItem struct {
 }
 
 type pendingTimeoutResult struct {
-	URL           string               `json:"url"`
-	Status        domain.SubmitStatus  `json:"status"`
-	Resource      *domain.ResourceRef  `json:"resource,omitempty"`
-	Job           *domain.Job          `json:"job,omitempty"`
+	domain.SubmitResult
 	JobID         string               `json:"job_id,omitempty"`
 	JobIDs        []string             `json:"job_ids,omitempty"`
-	PendingID     int64                `json:"pending_id,omitempty"`
 	PendingStatus domain.PendingStatus `json:"pending_status,omitempty"`
-	ExistingJobID string               `json:"existing_job_id,omitempty"`
-	Error         *domain.SubmitError  `json:"error,omitempty"`
 }
 
 type pendingTimeoutResponse struct {
@@ -456,15 +451,7 @@ func buildPendingTimeoutResponse(
 		Results:  make([]pendingTimeoutResult, 0, len(batch.Results)),
 	}
 	for _, r := range batch.Results {
-		item := pendingTimeoutResult{
-			URL:           r.URL,
-			Status:        r.Status,
-			Resource:      r.Resource,
-			Job:           r.Job,
-			PendingID:     r.PendingID,
-			ExistingJobID: r.ExistingJobID,
-			Error:         r.Error,
-		}
+		item := pendingTimeoutResult{SubmitResult: r}
 		switch {
 		case r.Job != nil:
 			item.JobID = r.Job.ID
@@ -476,6 +463,9 @@ func buildPendingTimeoutResponse(
 				if o.Resource != nil {
 					item.Resource = o.Resource
 				}
+				if len(o.JobIDs) > 0 {
+					item.JobID, item.JobIDs = o.JobIDs[0], o.JobIDs
+				}
 				switch {
 				case o.TimedOut:
 					item.Status = domain.SubmitPending
@@ -486,8 +476,6 @@ func buildPendingTimeoutResponse(
 					}
 				case o.Status == domain.PendingStatusJobCreated && len(o.JobIDs) > 0:
 					item.Status = domain.SubmitAccepted
-					item.JobID = o.JobIDs[0]
-					item.JobIDs = o.JobIDs
 				case o.Status == domain.PendingStatusCompleted:
 					if o.AlreadyDownloaded {
 						item.Status = domain.SubmitAlreadyDownloaded

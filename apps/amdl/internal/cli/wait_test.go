@@ -395,9 +395,10 @@ func TestDownloadSongWaitParentCancelExits130AndTimeoutZeroLooksOnce(t *testing.
 
 func TestDownloadWaitTimeoutPreservesKnownJobIDsAcrossMixedBatch(t *testing.T) {
 	const (
-		albumURL = "https://music.apple.com/us/album/ready/100"
-		songAURL = "https://music.apple.com/us/song/fast/201"
-		songBURL = "https://music.apple.com/us/song/slow/202"
+		albumURL  = "https://music.apple.com/us/album/ready/100"
+		songAURL  = "https://music.apple.com/us/song/fast/201"
+		songBURL  = "https://music.apple.com/us/song/slow/202"
+		artistURL = "https://music.apple.com/us/artist/band/300"
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -428,6 +429,8 @@ func TestDownloadWaitTimeoutPreservesKnownJobIDsAcrossMixedBatch(t *testing.T) {
 						Status:    domain.SubmitPending,
 						PendingID: 72,
 					})
+				case artistURL:
+					results = append(results, domain.SubmitResult{URL: u, Status: domain.SubmitPending, PendingID: 73})
 				}
 			}
 			_ = json.NewEncoder(w).Encode(domain.BatchSubmitResponse{
@@ -438,6 +441,8 @@ func TestDownloadWaitTimeoutPreservesKnownJobIDsAcrossMixedBatch(t *testing.T) {
 			fmt.Fprint(w, `{"pending_id":71,"kind":"song","catalog_id":"201","status":"job_created","resource":{"kind":"album","id":"200"},"job_ids":["job_resolved"],"updated_at":"2026-10-30T10:00:01Z"}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/72":
 			fmt.Fprint(w, `{"pending_id":72,"kind":"song","catalog_id":"202","status":"queued_for_picker","updated_at":"2026-10-30T10:00:01Z"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending/73":
+			fmt.Fprint(w, `{"pending_id":73,"kind":"artist","catalog_id":"300","status":"queued_for_picker","job_ids":["job_first_album"]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -447,6 +452,15 @@ func TestDownloadWaitTimeoutPreservesKnownJobIDsAcrossMixedBatch(t *testing.T) {
 	origPoll := pendingPoll
 	pendingPoll = 5 * time.Millisecond
 	defer func() { pendingPoll = origPoll }()
+
+	// One artist can have a running album while another still waits for queue space.
+	partial := run(t, srv, "", "download", artistURL, "--wait", "--timeout", "0")
+	var out pendingTimeoutResponse
+	if partial.code != exitWaitTimeout || json.Unmarshal([]byte(partial.stdout), &out) != nil ||
+		len(out.JobIDs) != 1 || out.JobIDs[0] != "job_first_album" || len(out.Results) != 1 ||
+		out.Results[0].Status != domain.SubmitPending || out.Results[0].JobID != out.JobIDs[0] {
+		t.Fatalf("partially scheduled artist lost its job or pending state: %+v", partial)
+	}
 
 	// 1. Direct accepted job + still-pending song -> timeout keeps job_direct and exits 8.
 	directAndPending := run(t, srv, "", "download", albumURL, songBURL, "--wait", "--timeout", "35ms")
