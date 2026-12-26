@@ -78,6 +78,9 @@ func (a *App) bindScrollbar(el ui.Element) {
 // updating scrolledAt and scheduling scrollbar fade when it moves.
 func (a *App) watchScroll(key string, st *ui.ScrollState) {
 	c := ui.Current()
+	if a.scrollSeen == nil {
+		a.scrollSeen = map[string]float32{}
+	}
 	if _, ok := a.scrollSeen[key]; !ok {
 		a.scrollSeen[key] = ui.Untrack(st.Y)
 	}

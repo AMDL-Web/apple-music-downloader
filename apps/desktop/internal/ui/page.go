@@ -945,7 +945,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 							// Lock a uniform line box height across numeric/Latin and CJK/kana
 							// values so columns never drift vertically by 2-2.5px (c02-desk-audio-13).
 							statLineH := statSize * 1.32
-							row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline), style.MinHeight(statLineH))
+							row := ui.Row().Key(vk.key+"\x00"+vk.unit).Style(style.Align(style.Baseline), style.MinHeight(statLineH))
 							a.restFadeTransition(row)
 							row.Children(func() {
 								if vk.key == "live" {

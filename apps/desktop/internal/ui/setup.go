@@ -412,7 +412,7 @@ func (a *App) setupScreen() {
 					ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
 						ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
 							st := ui.NewScrollState()
-							sc := ui.ScrollView().Key("setup-scroll").Style(
+							sc := dialogScroll("setup-scroll",
 								style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 							).TrackScroll(st)
 							a.bindScrollbar(sc)

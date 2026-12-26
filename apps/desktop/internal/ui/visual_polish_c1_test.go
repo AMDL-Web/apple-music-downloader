@@ -17,9 +17,17 @@ import (
 	"amdl/internal/progress"
 )
 
+func withTestLocale(t *testing.T, tag string) {
+	t.Helper()
+	tt := stillTester(func() {}, 10, 10)
+	t.Cleanup(tt.Close)
+	t.Cleanup(func() { tt.SetLocale("") })
+	tt.SetLocale(tag)
+}
+
 func TestCommit1HooksLocalizationErrorsAndCheckedA11y(t *testing.T) {
 	ui.TakeTurn(t)
-	setTestLocale(t, "zh-Hans")
+	withTestLocale(t, "zh-Hans")
 
 	for _, p := range hookpreset.All {
 		cp := client.HookPreset{ID: p.ID, Name: p.Name, Kind: string(p.Kind)}
@@ -60,7 +68,8 @@ func TestCommit1HooksLocalizationErrorsAndCheckedA11y(t *testing.T) {
 	tt := stillTester(func() {
 		choiceChip("chip-a", "完成时", on.Get, func() { on.Set(!on.Peek()) })
 	}, 240, 80)
-	defer tt.Close()
+	t.Cleanup(tt.Close)
+	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 	btn, ok := tt.AccessByRole(ui.RoleButton, "完成时")
@@ -71,7 +80,7 @@ func TestCommit1HooksLocalizationErrorsAndCheckedA11y(t *testing.T) {
 
 func TestCommit1UnresolvedQueueSubtitleAndZeroProgressFailedBar(t *testing.T) {
 	ui.TakeTurn(t)
-	setTestLocale(t, "zh-Hans")
+	withTestLocale(t, "zh-Hans")
 
 	j := &store.Job{Job: domain.Job{Type: "album", Status: domain.JobFailed}}
 	if got := j.By(); got != "专辑" {
@@ -108,7 +117,8 @@ func TestCommit1ManualZeroTrackMigrationAndRemoteSubtitle(t *testing.T) {
 	// Remote/Wasm Settings -> Migrations must not claim local legacy account import.
 	a.GoSettings("migrations")
 	tt := stillTester(a.View, 1280, 800)
-	defer tt.Close()
+	t.Cleanup(tt.Close)
+	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 	if tt.HasText("本地导入旧版账号") {
@@ -139,7 +149,8 @@ func TestCommit1ThemeColorWellAndVeilCopy(t *testing.T) {
 	tt := stillTester(func() {
 		themeColorWell(col, "强调色", nil)
 	}, 400, 480)
-	defer tt.Close()
+	t.Cleanup(tt.Close)
+	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 	if err := tt.Click("强调色"); err != nil {
@@ -163,11 +174,15 @@ func TestCommit1ThemeColorWellAndVeilCopy(t *testing.T) {
 func TestCommit1CrossSurfaceFormattingAndLocaleFixes(t *testing.T) {
 	ui.TakeTurn(t)
 
-	setTestLocale(t, "zh-Hant")
+	locTT := stillTester(func() {}, 10, 10)
+	t.Cleanup(locTT.Close)
+	t.Cleanup(func() { locTT.SetLocale("") })
+
+	locTT.SetLocale("zh-Hant")
 	if got := locales.PlayerPronunciation(); got != "音譯" {
 		t.Errorf("zh-Hant PlayerPronunciation = %q, want 音譯", got)
 	}
-	setTestLocale(t, "ja")
+	locTT.SetLocale("ja")
 	if got := locales.LibrarySyncedAgo("たった今"); got != "たった今に同期" {
 		t.Errorf("ja LibrarySyncedAgo = %q, want たった今に同期", got)
 	}
@@ -181,7 +196,8 @@ func TestCommit1CrossSurfaceFormattingAndLocaleFixes(t *testing.T) {
 	a.OpenSetup(mode.Remote)
 	a.Sync()
 	tt := stillTester(a.View, 1280, 800)
-	defer tt.Close()
+	t.Cleanup(tt.Close)
+	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale("en")
 	tt.Frame()
 	if tt.HasText("192.168.3.5") {

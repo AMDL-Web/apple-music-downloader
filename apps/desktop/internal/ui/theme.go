@@ -103,12 +103,12 @@ type Ink struct {
 
 	// Derived paint-time adaptive mixes precomputed once as LightDark pairs so
 	// view code never allocates LightDark slots on render or animation frames.
-	TrackPressed    style.Color
-	SidebarBg       style.Color
-	SidebarDrawer   style.Color
-	Dialog          style.Color
-	Popover         style.Color
-	DetailGround    style.Color
+	TrackPressed       style.Color
+	SidebarBg          style.Color
+	SidebarDrawer      style.Color
+	Dialog             style.Color
+	Popover            style.Color
+	DetailGround       style.Color
 	ToastOK            style.Color
 	ToastWarn          style.Color
 	ToastBad           style.Color
@@ -208,12 +208,12 @@ func makeAdaptiveInk() Ink {
 		TileHome: cs(custTileHome), TileQueue: cs(custTileQueue), TileLibrary: cs(custTileLibrary),
 		TileSystem: cs(custTileSystem), TileSettings: cs(custTileSettings), TileDisk: cs(custTileDisk),
 
-		TrackPressed:    cs(custTrackPressed),
-		SidebarBg:       cs(custSidebarBg),
-		SidebarDrawer:   cs(custSidebarDrawer),
-		Dialog:          cs(custDialog),
-		Popover:         cs(custPopover),
-		DetailGround:    cs(custDetailGround),
+		TrackPressed:       cs(custTrackPressed),
+		SidebarBg:          cs(custSidebarBg),
+		SidebarDrawer:      cs(custSidebarDrawer),
+		Dialog:             cs(custDialog),
+		Popover:            cs(custPopover),
+		DetailGround:       cs(custDetailGround),
 		ToastOK:            cs(custToastOK),
 		ToastWarn:          cs(custToastWarn),
 		ToastBad:           cs(custToastBad),
@@ -298,8 +298,6 @@ const (
 	// padField is the room inside home's field, rounded as a card, around
 	// its icon well and its clear button.
 	padField = 8
-	// radiusWell rounds the field's icon well.
-	radiusWell = radiusCard - padField
 	// padTile is the room inside the card of a song or a link around its
 	// cover, which is rounded as a control.
 	padTile = 8

@@ -193,15 +193,15 @@ func (a *App) sidebarToggle() {
 				}
 			}).
 			Style(
-			style.Width(toggleSize), style.Height(toggleSize),
-			style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
-			style.Position(style.Absolute),
-			style.Left(func() style.Length { return style.Px(toggleLeft(bar.Get())) }),
-			style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
-			style.Hover(style.Background(adaptiveInk.Track)),
-			style.Pressed(style.Background(adaptiveInk.TrackPressed)),
-			style.Cursor(style.CursorPointer),
-		)
+				style.Width(toggleSize), style.Height(toggleSize),
+				style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+				style.Position(style.Absolute),
+				style.Left(func() style.Length { return style.Px(toggleLeft(bar.Get())) }),
+				style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
+				style.Hover(style.Background(adaptiveInk.Track)),
+				style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+				style.Cursor(style.CursorPointer),
+			)
 		b.OnClick(func() {
 			a.sidebarToggleAction()
 		})

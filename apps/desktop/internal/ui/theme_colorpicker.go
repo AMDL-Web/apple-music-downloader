@@ -103,7 +103,7 @@ func themeColorWell(color *ui.Signal[style.Color], label string, onChange func()
 	b.Description(func() string { return colorHexString(color.Get()) })
 	b.OnClick(func() { open.Set(!open.Peek()) })
 	b.Children(func() {
-		chip := ui.Box().Style(style.Width(36), style.Height(20), style.Radius(4), style.Overflow(style.Clip), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		chip := ui.Box().Style(style.Width(36), style.Height(20), style.Radius(radiusInner), style.Overflow(style.Clip), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 			drawCheckers(p, r, 5)
 			p.Fill(r, color.Peek(), 0)
 		})

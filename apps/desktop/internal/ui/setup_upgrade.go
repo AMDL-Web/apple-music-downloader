@@ -553,12 +553,17 @@ func (a *App) setupLegacyPipelineBody() {
 		return
 	}
 
-	ui.DynamicOn(func() int {
+	type legacyBodyKey struct {
+		step    int
+		compact bool
+	}
+	ui.DynamicOn(func() legacyBodyKey {
 		_ = a.sig.revSetup.Get()
-		return f.upgradeStep
-	}, func(step int) {
+		return legacyBodyKey{step: f.upgradeStep, compact: a.shortSetupViewport()}
+	}, func(lk legacyBodyKey) {
+		step := lk.step
 		gap := float32(24)
-		if a.shortSetupViewport() {
+		if lk.compact {
 			gap = 14
 		}
 		ui.Column().Key(fmt.Sprintf("legacy-stage-%d", step)).Style(style.Width(style.Fill), style.Gap(gap)).Children(func() {

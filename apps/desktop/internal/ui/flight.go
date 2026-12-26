@@ -69,9 +69,6 @@ const (
 	// going out, they are gone before the screen under starts to show
 	// (cross), so that no word of the page is left over one of the screen.
 	inParts, outParts = 0.3, 0.72
-	// panelLined is the q from which the lower panel's top line shows, as
-	// it lands.
-	panelLined = 0.85
 	// textSwap is how far from its end of the way a text that morphs
 	// changes from its match's lines to the page's, or back: late, where
 	// the two nearly coincide, and while it still moves.

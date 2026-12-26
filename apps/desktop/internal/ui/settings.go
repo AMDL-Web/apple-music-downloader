@@ -394,11 +394,13 @@ func (a *App) settingsPadX() float32 {
 	return max(settingsCompactPad, settingsPad-max(0, regularWidth-a.pageWidth())/2)
 }
 
+// settingsNavW keeps full 196 DIP Settings sub-navigation across desktop panes
+// (>=780 DIP, including 1024px windows with the sidebar open) and gently
+// narrows down to 172 DIP on tighter tablet widths (<=732 DIP) at slope 0.5 so
+// the content column width stays strictly monotonically non-decreasing.
 func (a *App) settingsNavW() float32 {
-	if a.pageWidth() < 900 {
-		return 160
-	}
-	return settingsNavWidth
+	const narrowNav, rampStart = float32(172), float32(732)
+	return min(float32(settingsNavWidth), max(narrowNav, narrowNav+(a.pageWidth()-rampStart)*0.5))
 }
 
 func (a *App) settingsWidth() float32 {
@@ -1052,7 +1054,6 @@ func (a *App) restartBar(width func() float32) {
 					style.Height(style.Fill), style.Padding(7), style.PaddingStart(16), style.Gap(12),
 					style.Radius(radiusFull), style.Align(style.Center),
 					style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
-					style.Background(adaptiveInk.Raise),
 				).Material(glass.Glass{})
 				bar.Children(func() {
 					ui.Text(func() string {

@@ -1662,9 +1662,9 @@ func placeSpatialTagRect(sx, sy, coreR, level, tw, th float32, placed, avoidOrbs
 	const tagPad float32 = 3
 	const orbPad float32 = 2
 	candidates := [4]ui.Rect{
-		{X: sx - tw/2, Y: sy + gap, W: tw, H: th},         // below (canonical)
-		{X: sx - tw/2, Y: sy - gap - th, W: tw, H: th},    // above
-		{X: sx + gap + 2, Y: sy - th/2, W: tw, H: th},     // right
+		{X: sx - tw/2, Y: sy + gap, W: tw, H: th},          // below (canonical)
+		{X: sx - tw/2, Y: sy - gap - th, W: tw, H: th},     // above
+		{X: sx + gap + 2, Y: sy - th/2, W: tw, H: th},      // right
 		{X: sx - gap - 2 - tw, Y: sy - th/2, W: tw, H: th}, // left
 	}
 	hitsPlaced := func(cand ui.Rect) bool {

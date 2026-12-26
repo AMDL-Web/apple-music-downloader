@@ -66,10 +66,6 @@ func (p *Playback) miniQueueHeight() float32 {
 	return 2*miniQueueInset + miniQueuePitch*float32(min(5, len(p.order.Get())))
 }
 
-func (a *App) miniQueue() {
-	a.miniQueueWithHeight(a.Player.miniQueueHeight)
-}
-
 func (a *App) miniQueueWithHeight(heightFn func() float32) {
 	p := a.Player
 	if heightFn == nil {

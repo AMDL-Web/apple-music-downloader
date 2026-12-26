@@ -39,11 +39,12 @@ func TestJobAlbumHandlesPartialItemsAndOutcomeCounters(t *testing.T) {
 		}
 	}
 
-	// Failed job before tracks resolve renders a full failed bar.
+	// Failed job before tracks resolve must not paint a misleading 100% full
+	// red progress bar (w07-desk-queue-scale-14).
 	failedEarly := &store.Job{Job: domain.Job{Status: domain.JobFailed}}
 	al, resolving = a.jobAlbum(failedEarly)
-	if resolving || len(al.Runs) != 1 || al.Runs[0].Status != domain.ItemFailed || al.Done != 1 {
-		t.Fatalf("failed before resolve: album=%+v resolving=%v, want full failed bar", al, resolving)
+	if resolving || len(al.Runs) != 0 || al.Done != 0 || al.Failed != 1 {
+		t.Fatalf("failed before resolve: album=%+v resolving=%v, want empty 0-progress failed state", al, resolving)
 	}
 
 	// Regression: partial lookahead items (e.g. 12 of 96 tracks) must keep

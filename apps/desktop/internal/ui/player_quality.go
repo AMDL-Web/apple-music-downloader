@@ -770,11 +770,15 @@ func (a *App) qualityBadge() {
 			})
 		})
 		ui.DynamicOn(func() bool {
-			return narrowPlayer(ui.Current().Size().Get())
-		}, func(narrow bool) {
-			place := ui.Placement{Side: ui.SideRight, Align: s.Start, Offset: 14, EdgeMargin: 12}
-			if narrow {
-				place = ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12}
+			return ui.Current().Size().Get().Width >= 1000
+		}, func(wide bool) {
+			// Below 1000 DIP (compact decks), open above the timeline; on wide
+			// landscape decks (>=1000 DIP), open cleanly to the right of the
+			// quality chip aligned with its bottom so the track title, artist,
+			// and cover remain 100% unobstructed (w03-desk-player-spatial-12).
+			place := ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 14, EdgeMargin: 12}
+			if wide {
+				place = ui.Placement{Side: ui.SideRight, Align: s.End, Offset: 16, EdgeMargin: 12}
 			}
 			a.deckStreamPopover(trigger, open, "player-quality-popover", place, func() {
 				ui.Show(moreMode.Get, func() {

@@ -156,6 +156,7 @@ func TestCommit3SidebarCollapseSyncPageWidthAndMutuallyExclusiveMiniPlayer(t *te
 	if !tt.HasText("English only toast") {
 		t.Fatal("plain toast did not show")
 	}
+	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 	if tt.HasText("English only toast") {
@@ -221,6 +222,7 @@ func TestCommit3DetailMetricsCJKTopAligned(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1280, 800)
 	t.Cleanup(tt.Close)
+	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 	tt.Frame()
@@ -258,6 +260,7 @@ func TestCommit3JapaneseMVFilterInputUntruncated(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1280, 800)
 	t.Cleanup(tt.Close)
+	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale("ja")
 	tt.Frame()
 	tt.Frame()
@@ -286,6 +289,7 @@ func TestCommit3RestartBarDockedNoOverlapAndLocalizedSeparator(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1280, 800)
 	t.Cleanup(tt.Close)
+	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 	tt.Frame()
