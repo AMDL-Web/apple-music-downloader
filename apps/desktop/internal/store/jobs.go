@@ -33,7 +33,12 @@ type Job struct {
 	// PreviewOnly marks a synthetic catalog music-video preview opened from
 	// Search, Artist, or Library cards before any download has been started.
 	PreviewOnly bool
-	Hooks       []domain.HookState
+	// PreviewPromoting is set only after the user explicitly clicks Download
+	// from this preview session, authorizing promotion to the newly created
+	// active run while preventing snapshot replays of historical failed runs
+	// from hijacking the preview.
+	PreviewPromoting bool
+	Hooks            []domain.HookState
 	// Activity is what happened to the job, newest first, from its events.
 	Activity []Activity
 	// Stages is how far the job's tracks have come on average, and Progress
@@ -705,7 +710,17 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	var verifyOutOfWindowDetail string
 	if s.DetailID != "" && keep[s.DetailID] == nil {
 		if cur := s.byID[s.DetailID]; cur != nil {
-			if cur.RecordOnly {
+			if cur.PreviewOnly {
+				if cur.PreviewPromoting {
+					if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil && !real.Status.IsTerminal() {
+						promotedDetail = real
+					} else {
+						keep[s.DetailID] = cur
+					}
+				} else {
+					keep[s.DetailID] = cur
+				}
+			} else if cur.RecordOnly {
 				if real := s.LastRun(domain.ResourceRef{Kind: cur.ResourceKind, ID: cur.ResourceID}); real != nil {
 					promotedDetail = real
 				} else {
@@ -1022,9 +1037,11 @@ func (s *Store) promoteRecordDetail(j *Job) bool {
 	if j.ResourceKind == domain.ResourceMusicVideo {
 		prevID := videoPreviewJobID(j.ResourceID)
 		if s.DetailID == prevID {
-			delete(s.byID, prevID)
-			s.OpenDetail(j.ID)
-			return true
+			if prev := s.byID[prevID]; prev != nil && prev.PreviewPromoting && !j.Status.IsTerminal() {
+				delete(s.byID, prevID)
+				s.OpenDetail(j.ID)
+				return true
+			}
 		}
 	}
 	return false

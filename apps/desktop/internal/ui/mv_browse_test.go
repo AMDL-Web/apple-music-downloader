@@ -490,3 +490,131 @@ func TestMVCardBodyOpensPreviewDetailWhileDownloadButtonQueuesDirectly(t *testin
 		t.Fatalf("Apple Library MV click silently triggered download: submitted=%d, want 2", afterLibClick)
 	}
 }
+
+func TestMVPreviewOnlyNotHijackedByHistoricalFailedRunOnSnapshotReplay(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	const mvID = "905"
+
+	var (
+		mu        sync.Mutex
+		submitted int
+	)
+	failedOld := domain.Job{
+		ID: "mv-old-fail", Type: "music-video", Status: domain.JobFailed,
+		Input:        "https://music.apple.com/jp/music-video/replay-clip/" + mvID,
+		ResourceKind: domain.ResourceMusicVideo, ResourceID: mvID,
+		Title: "Replay Clip", ArtistName: "Artist", Storefront: "jp",
+		TotalItems: 1, FailedItems: 1, Error: "previous network timeout",
+		CreatedAt: now.Add(-10 * time.Minute), UpdatedAt: now.Add(-10 * time.Minute),
+	}
+	newRun := domain.Job{
+		ID: "mv-new-run", Type: "music-video", Status: domain.JobRunning,
+		Input:        "https://music.apple.com/jp/music-video/replay-clip/" + mvID,
+		ResourceKind: domain.ResourceMusicVideo, ResourceID: mvID,
+		Title: "Replay Clip", ArtistName: "Artist", Storefront: "jp",
+		TotalItems: 1, CreatedAt: now, UpdatedAt: now,
+	}
+
+	c := testkit.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			mu.Lock()
+			submitted++
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(domain.BatchSubmitResponse{
+				Accepted: 1,
+				Results: []domain.SubmitResult{{
+					URL:      newRun.Input,
+					Status:   domain.SubmitAccepted,
+					Resource: &domain.ResourceRef{Kind: domain.ResourceMusicVideo, ID: mvID},
+					Job:      &newRun,
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/mv-new-run":
+			_ = json.NewEncoder(w).Encode(client.DownloadDetail{Job: newRun})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+
+	a, run := threadApp(t, remoteSettings(), c, nil)
+	s := a.Store
+	s.Conn.Phase = client.Live
+	s.Loaded = true
+	a.Settings.HideSidebar = true
+
+	// Seed a historical failed run for MV 905, then open MV 905 in PreviewOnly mode.
+	snap := client.DownloadList{
+		EventCursor:  10,
+		Total:        1,
+		StatusCounts: domain.JobStatusCounts{Failed: 1, Total: 1},
+		Downloads:    []domain.Job{failedOld},
+	}
+	s.ApplySnapshot(snap)
+	hit := client.SearchHit{
+		Type: "music-video", ID: mvID, Name: "Replay Clip",
+		URL:        "https://music.apple.com/jp/music-video/replay-clip/" + mvID,
+		ArtistName: "Artist", Genre: "J-Pop", DurationMS: 205000,
+	}
+	a.openVideoPreview(hit)
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Replaying a recovery snapshot (or regular snapshot / failed upsert) with the
+	// historical failed run must NOT hijack PreviewOnly into Failed / Retry / Remove.
+	s.ApplyRecoverySnapshot(client.DownloadList{
+		EventCursor:  11,
+		Total:        1,
+		StatusCounts: domain.JobStatusCounts{Failed: 1, Total: 1},
+		Downloads:    []domain.Job{failedOld},
+	})
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		EventID:      12,
+		StatusCounts: domain.JobStatusCounts{Failed: 1, Total: 1},
+		Job:          &failedOld,
+	})
+	a.Sync()
+	tt.Frame()
+
+	d := s.Detail()
+	if d == nil || !d.PreviewOnly || d.ID == failedOld.ID {
+		t.Fatalf("[R4] recovery snapshot hijacked PreviewOnly MV detail: %+v", d)
+	}
+	if !tt.HasText(locales.ActionDownload()) {
+		t.Fatalf("[R4] PreviewOnly lost Download CTA after snapshot replay: %q", tt.Texts())
+	}
+	if tt.HasText(locales.ActionRetry()) || tt.HasText(locales.ActionRemove()) || tt.HasText("previous network timeout") {
+		t.Fatalf("[R4] historical failed run leaked Retry/Remove/Failed into PreviewOnly: %q", tt.Texts())
+	}
+
+	// Explicit click on Download promotes PreviewOnly cleanly to the new running job!
+	if err := tt.Click(locales.ActionDownload()); err != nil {
+		t.Fatalf("[R4] click Download on MV preview: %v in %q", err, tt.Texts())
+	}
+	run(func() bool {
+		cur := s.Detail()
+		return cur != nil && !cur.PreviewOnly && cur.ID == "mv-new-run"
+	})
+	tt.Frame()
+	if !tt.HasText(locales.VideoStageDownload()) {
+		t.Fatalf("[R4] explicit Download did not promote MV preview to running pipeline: %q", tt.Texts())
+	}
+	mu.Lock()
+	gotSubmitted := submitted
+	mu.Unlock()
+	if gotSubmitted != 1 {
+		t.Fatalf("[R4] submitted = %d, want 1", gotSubmitted)
+	}
+}

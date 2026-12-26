@@ -192,6 +192,9 @@ func (a *App) followAlbumJob() {
 	p := &s.Search.Album
 	if p.ID == "" {
 		if j := s.Detail(); j.IsMusicVideo() && j.ResourceID != "" {
+			if j.PreviewOnly && !j.PreviewPromoting {
+				return
+			}
 			if id := s.AlbumJob(domain.ResourceMusicVideo, j.ResourceID); id != a.albumSeen {
 				next := s.Job(id)
 				if id == "" || next != nil {

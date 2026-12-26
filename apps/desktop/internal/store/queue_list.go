@@ -880,6 +880,26 @@ func videoPreviewJobID(id string) string {
 	return "preview:music-video:" + id
 }
 
+// BeginVideoPreviewDownload marks an open catalog MV preview as actively
+// awaiting promotion after an explicit Download click by the user.
+func (s *Store) BeginVideoPreviewDownload(id string) {
+	if id == "" {
+		return
+	}
+	if j := s.byID[videoPreviewJobID(id)]; j != nil && j.PreviewOnly {
+		j.PreviewPromoting = true
+	}
+}
+
+func (s *Store) clearVideoPreviewPromoting(id string) {
+	if id == "" {
+		return
+	}
+	if j := s.byID[videoPreviewJobID(id)]; j != nil && j.PreviewOnly {
+		j.PreviewPromoting = false
+	}
+}
+
 // OpenVideoPreview stores a synthetic catalog preview *Job in s.byID (outside
 // s.Jobs) so clicking an un-downloaded music video card opens the full-bleed
 // preview detail screen with online playback and an explicit Download button
@@ -1368,36 +1388,58 @@ func (s *Store) MoreQueue(t Tab) {
 	go func() {
 		items, total, err := readStream(ctx, c, pick, t, offset, queuePage)
 		s.postEpoch(ctx, epoch, func() {
-			if pick == streamStations && err == nil {
-				filtered, dropped := s.filterDeletedStationRows(items)
-				if dropped > 0 {
-					items = filtered
-					total = max(len(l.streams[pick].items)+len(filtered), total-dropped)
+			if dropped := 0; err == nil {
+				if pick == streamStations {
+					var filtered []QueueRow
+					filtered, dropped = s.filterDeletedStationRows(items)
+					if dropped > 0 {
+						items = filtered
+						total = max(len(l.streams[pick].items)+len(filtered), total-dropped)
+					}
+				} else {
+					var filtered []QueueRow
+					filtered, dropped = s.filterFreshTabRecords(t, items)
+					if dropped > 0 {
+						items = filtered
+						total = max(len(l.streams[pick].items)+len(filtered), total-dropped)
+					}
 				}
+				prevLen := len(l.streams[pick].items)
+				applied, dirty := l.applyMore(mgen, view, pick, offset, items, total, err)
+				if !applied {
+					if dirty {
+						s.markDirty(DirtyQueue)
+					}
+					return
+				}
+				if dropped > 0 {
+					q.count(s)
+				}
+				if t == TabAll && pick != streamStations && len(l.streams[pick].items) >= prevLen {
+					for _, row := range l.streams[pick].items[prevLen:] {
+						if row.Record == nil {
+							continue
+						}
+						if pick == streamAlbums {
+							s.noteReleaseTrackCount(row.Record)
+						}
+						if s.Records.staleMarks[row.Record.Ref] {
+							s.putMark(*row.Record.Mark())
+						}
+					}
+					if len(s.Records.staleMarks) > 0 && !l.stale && l.read && l.readGen >= l.minReadGen && len(l.streams[pick].items) >= l.streams[pick].total {
+						s.pruneStaleMarksForCompletedStream(pick)
+					}
+				}
+				s.bumpQueueTab(t, true)
+				return
 			}
-			prevLen := len(l.streams[pick].items)
 			applied, dirty := l.applyMore(mgen, view, pick, offset, items, total, err)
 			if !applied {
 				if dirty {
 					s.markDirty(DirtyQueue)
 				}
 				return
-			}
-			if t == TabAll && pick != streamStations && len(l.streams[pick].items) >= prevLen {
-				for _, row := range l.streams[pick].items[prevLen:] {
-					if row.Record == nil {
-						continue
-					}
-					if pick == streamAlbums {
-						s.noteReleaseTrackCount(row.Record)
-					}
-					if s.Records.staleMarks[row.Record.Ref] {
-						s.putMark(*row.Record.Mark())
-					}
-				}
-				if len(s.Records.staleMarks) > 0 && !l.stale && l.read && l.readGen >= l.minReadGen && len(l.streams[pick].items) >= l.streams[pick].total {
-					s.pruneStaleMarksForCompletedStream(pick)
-				}
 			}
 			s.bumpQueueTab(t, true)
 		})
@@ -1523,6 +1565,13 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 					}
 					if i == streamStations {
 						filtered, dropped := s.filterDeletedStationRows(streams[i].items)
+						if dropped > 0 {
+							streams[i].items = filtered
+							streams[i].total = max(len(filtered), streams[i].total-dropped)
+							streams[i].rebuildIndex()
+						}
+					} else {
+						filtered, dropped := s.filterFreshTabRecords(t, streams[i].items)
 						if dropped > 0 {
 							streams[i].items = filtered
 							streams[i].total = max(len(filtered), streams[i].total-dropped)
@@ -2032,6 +2081,7 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 	i := recordStreamIndex(r.Ref.Kind)
 	key := r.Ref.ID
 	moved := false
+	seen := false
 	anyStructural := false
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]
@@ -2040,6 +2090,9 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 		}
 		st := &l.streams[i]
 		at, ok := st.index[key]
+		if ok {
+			seen = true
+		}
 		belongs := recordOnTab(r, t)
 		switch {
 		case ok && belongs:
@@ -2055,6 +2108,10 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 		case ok:
 			st.removeAt(at)
 			st.total = max(0, st.total-1)
+			l.views[i]++
+			if l.More == PageLoading && l.moreStream == i {
+				l.cancelMoreLoading()
+			}
 			if t == TabActive {
 				q.paused = max(0, q.paused-1)
 			} else if t == TabDone {
@@ -2069,6 +2126,10 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 			rec := r
 			st.insertSorted(QueueRow{Record: &rec}, false)
 			st.total++
+			l.views[i]++
+			if l.More == PageLoading && l.moreStream == i {
+				l.cancelMoreLoading()
+			}
 			if t == TabActive {
 				q.paused++
 			} else if t == TabDone {
@@ -2084,7 +2145,7 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 	if !anyStructural {
 		s.markDirty(DirtyQueue)
 	}
-	if moved {
+	if moved || !seen {
 		q.count(s)
 	}
 }
@@ -2145,6 +2206,57 @@ func (q *QueueList) runFeedWith(s *Store, j *Job, gone, hadPrev bool, prevUpdate
 	if moved || gone || j.Status.IsTerminal() {
 		q.count(s)
 	}
+}
+
+// filterFreshTabRecords reconciles paginated or refreshed record rows against
+// newer live SSE marks and deletions so an in-flight stale page (e.g. page 2 of
+// paused records) can never resurrect a deleted record or a record that already
+// transitioned out of tab t (such as Paused -> Complete).
+func (s *Store) filterFreshTabRecords(t Tab, rows []QueueRow) ([]QueueRow, int) {
+	if len(rows) == 0 {
+		return rows, 0
+	}
+	kept := make([]QueueRow, 0, len(rows))
+	dropped := 0
+	for _, row := range rows {
+		if row.Record == nil {
+			kept = append(kept, row)
+			continue
+		}
+		ref := row.Record.Ref
+		if s.Records.gone[ref] {
+			dropped++
+			continue
+		}
+		cp := *row.Record
+		if m, ok := s.Records.marks[ref]; ok && !s.Records.staleMarks[ref] {
+			if m.State != "" || m.Paused || m.TracksDone > 0 || m.TracksWanted > 0 {
+				cp.State = m.State
+				cp.Paused = m.Paused
+				cp.TracksDone = m.TracksDone
+				cp.TracksWanted = m.TracksWanted
+				cp.WithheldCount = m.WithheldCount
+				cp.WantedAll = m.WantedAll
+				if m.State == domain.RecordComplete && m.TracksDone >= m.TracksWanted {
+					cp.TracksFailed = 0
+					cp.TracksGivenUp = 0
+				}
+			}
+			if m.ActiveJobID != "" {
+				cp.ActiveJobID = m.ActiveJobID
+			}
+			if m.File != nil {
+				cp.VideoFile = m.File
+			}
+		}
+		if !recordOnTab(cp, t) {
+			dropped++
+			continue
+		}
+		row.Record = &cp
+		kept = append(kept, row)
+	}
+	return kept, dropped
 }
 
 // filterDeletedStationRows removes any station run rows already tombstoned via

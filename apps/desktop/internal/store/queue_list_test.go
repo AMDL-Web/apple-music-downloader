@@ -1078,3 +1078,161 @@ func TestQueueClearCountsExcludesActiveStations(t *testing.T) {
 		t.Fatalf("live count() q.history = %d, want 2", s.Queue.history)
 	}
 }
+
+func TestPausedPaginationStalePageDoesNotResurrectDoneRecord(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	const totalPaused = 101
+	pausedAlbums := make([]client.AlbumRecord, totalPaused)
+	for i := range totalPaused {
+		id := fmt.Sprintf("p-%03d", i+1)
+		pausedAlbums[i] = client.AlbumRecord{
+			Album: domain.Album{
+				ID:         id,
+				Name:       fmt.Sprintf("Paused %03d", i+1),
+				ArtistName: "Band",
+				ResolvedAt: &now,
+				Paused:     true,
+				Rollup:     domain.Rollup{State: domain.RecordPartial, TracksDone: 1, TracksWanted: 5},
+			},
+			ActivityAt: now.Add(-time.Duration(i) * time.Minute),
+		}
+	}
+
+	var (
+		mu          sync.Mutex
+		doneCount   = 0
+		pausedCount = totalPaused
+	)
+	page2Started := make(chan struct{}, 1)
+	page2Served := make(chan struct{}, 1)
+	releasePage2 := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releasePage2) }) })
+
+	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/api/v1/downloads":
+			_ = json.NewEncoder(w).Encode(client.DownloadList{})
+		case "/api/v1/library/summary":
+			mu.Lock()
+			pc, dc := pausedCount, doneCount
+			mu.Unlock()
+			var sum client.LibrarySummary
+			sum.Albums.Total = totalPaused
+			sum.Albums.States = map[domain.RecordState]int{
+				domain.RecordPartial:  pc,
+				domain.RecordComplete: dc,
+			}
+			sum.Albums.Flags = map[string]int{FilterPaused: pc}
+			_ = json.NewEncoder(w).Encode(sum)
+		case "/api/v1/library/albums":
+			if slices.Contains(q["flag"], FilterPaused) {
+				offset, _ := strconv.Atoi(q.Get("offset"))
+				limit, _ := strconv.Atoi(q.Get("limit"))
+				mu.Lock()
+				snapshot := pausedAlbums[:pausedCount]
+				mu.Unlock()
+				if offset >= 100 {
+					// Capture the stale 101-item snapshot BEFORE blocking so releasing
+					// page 2 delivers the stale response containing p-101 as Paused.
+					select {
+					case page2Started <- struct{}{}:
+					default:
+					}
+					select {
+					case <-releasePage2:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				from := min(offset, len(snapshot))
+				to := len(snapshot)
+				if limit > 0 {
+					to = min(from+limit, len(snapshot))
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": snapshot[from:to], "total": len(snapshot)})
+				if offset >= 100 {
+					select {
+					case page2Served <- struct{}{}:
+					default:
+					}
+				}
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		case "/api/v1/library/playlists", "/api/v1/library/music-videos", "/api/v1/library/pending":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	s.OpenQueue(TabDone)
+	s.OpenQueue(TabActive)
+	settle(func() bool {
+		rows, _ := s.QueueRows(TabActive)
+		return len(rows) == 100 && s.PausedCount() == totalPaused && s.Queue.List(TabDone).read
+	})
+
+	// Request page 2 (containing p-101) and wait until it is blocked in flight.
+	s.MoreQueue(TabActive)
+	select {
+	case <-page2Started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("page 2 paused request never reached server")
+	}
+
+	// While stale page 2 is still in flight, SSE completes p-101 (unpaused + Complete).
+	mu.Lock()
+	pausedCount = 100
+	doneCount = 1
+	mu.Unlock()
+	doneRec := client.AlbumRecord{
+		Album: domain.Album{
+			ID:         "p-101",
+			Name:       "Paused 101",
+			ArtistName: "Band",
+			ResolvedAt: &now,
+			Paused:     false,
+			Rollup:     domain.Rollup{State: domain.RecordComplete, TracksDone: 5, TracksWanted: 5},
+		},
+		ActivityAt: now.Add(time.Second),
+	}
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "resource_updated",
+		ResourceKind: domain.ResourceAlbum,
+		ResourceID:   "p-101",
+		Resource:     doneRec,
+	})
+	settle(func() bool { return s.PausedCount() == 100 })
+
+	// Release the stale page 2 response still listing p-101 as Paused+Partial.
+	releaseOnce.Do(func() { close(releasePage2) })
+	select {
+	case <-page2Served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale page 2 response did not finish")
+	}
+	settle(func() bool { return s.Queue.List(TabActive).More == PageIdle })
+
+	activeRows, _ := s.QueueRows(TabActive)
+	doneRows, _ := s.QueueRows(TabDone)
+	if len(activeRows) != 100 {
+		t.Fatalf("[R3] Active tab resurrected completed p-101: len(activeRows) = %d, want 100", len(activeRows))
+	}
+	if got := s.PausedCount(); got != 100 {
+		t.Fatalf("[R3] PausedCount after stale page 2 = %d, want 100", got)
+	}
+	for _, r := range activeRows {
+		if r.Record != nil && r.Record.Ref.ID == "p-101" {
+			t.Fatalf("[R3] completed record p-101 appeared in Active tab rows")
+		}
+	}
+	if len(doneRows) != 1 || doneRows[0].Record == nil || doneRows[0].Record.Ref.ID != "p-101" {
+		t.Fatalf("[R3] Done tab rows = %+v, want single p-101 record", doneRows)
+	}
+}

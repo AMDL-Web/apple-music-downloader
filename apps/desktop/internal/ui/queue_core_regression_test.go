@@ -356,8 +356,23 @@ func TestActiveTabMergesPausedSectionWithBadgeAndInlineResume(t *testing.T) {
 		resumedMu sync.Mutex
 		resumed   []string
 	)
+	pausedItem := func(id, name string, done, wanted int, dt time.Duration) client.AlbumRecord {
+		state := domain.RecordPartial
+		if done == 0 {
+			state = domain.RecordNone
+		}
+		return client.AlbumRecord{
+			Album: domain.Album{
+				ID: id, Name: name, ArtistName: "Band",
+				ResolvedAt: &now, Paused: true,
+				Rollup: domain.Rollup{State: state, TracksDone: done, TracksWanted: wanted},
+			},
+			ActivityAt: now.Add(-dt),
+		}
+	}
 	a, run := queueRegApp(t, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/resume") {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/resume"):
 			resumedMu.Lock()
 			resumed = append(resumed, r.URL.Path)
 			resumedMu.Unlock()
@@ -366,6 +381,34 @@ func TestActiveTabMergesPausedSectionWithBadgeAndInlineResume(t *testing.T) {
 				State: domain.RecordPartial, TracksDone: 3, TracksWanted: 10, Paused: false,
 			})
 			return true
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/summary":
+			resumedMu.Lock()
+			nResumed := len(resumed)
+			resumedMu.Unlock()
+			paused := 2 - nResumed
+			if paused < 0 {
+				paused = 0
+			}
+			testkit.Reply(w, http.StatusOK, client.LibrarySummary{
+				Albums: client.RecordCounts{
+					Total:  4,
+					States: map[domain.RecordState]int{domain.RecordComplete: 2, domain.RecordPartial: 1, domain.RecordNone: 1},
+					Flags:  map[string]int{"paused": paused},
+				},
+			})
+			return true
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/albums":
+			if r.URL.Query().Get("flag") == "paused" {
+				resumedMu.Lock()
+				nResumed := len(resumed)
+				resumedMu.Unlock()
+				items := []client.AlbumRecord{pausedItem("p2", "Paused Beta", 0, 5, 2*time.Minute)}
+				if nResumed == 0 {
+					items = append([]client.AlbumRecord{pausedItem("p1", "Paused Alpha", 3, 10, time.Minute)}, items...)
+				}
+				testkit.Reply(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+				return true
+			}
 		}
 		return false
 	})
