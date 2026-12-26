@@ -181,7 +181,7 @@ func (d *albumDraw) draw(p *ui.Painter, r ui.Rect) {
 	}
 	d.p = nil
 	if d.b.Resolving && !d.reduce {
-		p.AnimationFrame()
+		p.AnimationFrameRate(stripeFrameRate)
 	}
 }
 

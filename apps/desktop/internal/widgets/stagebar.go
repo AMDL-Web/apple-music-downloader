@@ -246,7 +246,7 @@ func (d *stageDraw) fillSeg() {
 	}
 	paintStripedFill(d.p, &d.stripeVals, done, d.fillCol, d.phase.shift(d.p.Now(), d.reduce))
 	if !d.reduce {
-		d.p.AnimationFrame()
+		d.p.AnimationFrameRate(stripeFrameRate)
 	}
 }
 
@@ -278,9 +278,13 @@ func paintStripedFillShader(p *ui.Painter, vals **shader.Values, r ui.Rect, base
 	stageStripeShader.Draw(p, r, shader.Options{Values: *vals})
 }
 
-// stripePeriod is the distance between two stripes, and stripeInk their
-// color.
-const stripePeriod = 11.3
+// stripePeriod is the distance between two stripes, stripeFrameRate caps
+// their motion at 30 fps (0.38 DIP/frame at 1 period/s), and stripeInk is
+// their color.
+const (
+	stripePeriod            = 11.3
+	stripeFrameRate float32 = 30
+)
 
 var stripeInk = style.RGBA(255, 255, 255, 0.28)
 

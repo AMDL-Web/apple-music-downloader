@@ -485,11 +485,37 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		}
 		return nil
 	}
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
+	const (
+		statusTickInterval = 250 * time.Millisecond
+		pauseFadeSettle    = 350 * time.Millisecond
+	)
+	var (
+		tick         *time.Ticker
+		tickC        <-chan time.Time
+		pauseSettle  *time.Timer
+		pauseSettleC <-chan time.Time
+		wasPlaying   bool
+	)
+	stopTick := func() {
+		if tick != nil {
+			tick.Stop()
+			tick = nil
+			tickC = nil
+		}
+	}
+	stopPauseSettle := func() {
+		if pauseSettle != nil {
+			pauseSettle.Stop()
+			pauseSettle = nil
+			pauseSettleC = nil
+		}
+	}
+	defer stopTick()
+	defer stopPauseSettle()
 	var failure error
 	var switchFailure string
 	lastSongID := ""
+	var lastToken uint64
 	// The engine checks the activation under its lock, even if a handoff
 	// happens between this status post and the next pointer event.
 	var target *playerstate.SeekTarget
@@ -502,11 +528,15 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			return s.Err
 		}
 		curID := songTrackID(s.Song)
+		if (lastSongID != "" && curID != lastSongID) || (lastToken != 0 && s.Token != lastToken) {
+			stopPauseSettle()
+		}
 		if lastSongID != "" && curID != lastSongID {
 			src.override.Store(nil)
 			engine.SetSpatialObjectMix(spatial.ObjectMix{})
 		}
 		lastSongID = curID
+		lastToken = s.Token
 		if token := s.Token; token == 0 {
 			target = nil
 		} else if target == nil || target.Token != token {
@@ -546,6 +576,27 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		output.write(st)
 		failure = nil
 		switchFailure = ""
+		if s.Playing || s.Loading || s.Starved {
+			stopPauseSettle()
+			if tick == nil {
+				tick = time.NewTicker(statusTickInterval)
+				tickC = tick.C
+			}
+		} else {
+			stopTick()
+			if s.Ended || s.Failed {
+				stopPauseSettle()
+			} else if wasPlaying {
+				// Engine.Pause() clears Playing before the async fade-out
+				// finishes without emitting another Changes() signal. Schedule
+				// a single delayed resample so the post-fade position settles,
+				// then stay at 0 Hz while paused.
+				stopPauseSettle()
+				pauseSettle = time.NewTimer(pauseFadeSettle)
+				pauseSettleC = pauseSettle.C
+			}
+		}
+		wasPlaying = s.Playing
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -591,7 +642,10 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			if !ok {
 				return p.State().Err
 			}
-		case <-tick.C:
+		case <-tickC:
+		case <-pauseSettleC:
+			pauseSettle = nil
+			pauseSettleC = nil
 		}
 	}
 }

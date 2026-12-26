@@ -190,8 +190,9 @@ func TestShowStageBarSkipsRepaintWhenStateUnchanged(t *testing.T) {
 	}
 }
 
-// A timer-paced stripe skips refreshes even when it is the only moving
-// element. Test each bar alone so another animation can't keep it alive.
+// Active stripes pace at 30 fps via Painter.AnimationFrameRate rather than
+// uncapped display-rate AnimationFrame, and settle cleanly when stilled,
+// hidden, or under Reduce Motion.
 func TestProgressStripesFollowRefresh(t *testing.T) {
 	t.Parallel()
 	for _, which := range []string{"album", "stage"} {
@@ -215,12 +216,31 @@ func TestProgressStripesFollowRefresh(t *testing.T) {
 			check := func(want bool) {
 				t.Helper()
 				tt.Frame()
-				tt.Frame()
-				if got := tt.FrameRequested(); got != want {
-					t.Errorf("asked for another frame = %v, want %v", got, want)
+				if !want {
+					// Drain any one-shot pacing timer already scheduled before going still.
+					tt.Advance(50 * time.Millisecond)
+					tt.Frame()
+					if tt.FrameRequested() {
+						t.Errorf("still bar requested immediate frame")
+					}
+					if d, ok := tt.NextTimer(); ok {
+						t.Errorf("still bar kept pacing timer (%v)", d)
+					}
+					return
+				}
+				if tt.FrameRequested() {
+					t.Errorf("stripes must use paced AnimationFrameRate(30), not uncapped AnimationFrame")
+				}
+				if _, ok := tt.NextTimer(); !ok {
+					t.Errorf("paced stripes did not schedule next frame timer")
 				}
 			}
 			check(true)
+			beforeFrames := tt.Stats().Frames
+			tt.Advance(500 * time.Millisecond)
+			if frames := tt.Stats().Frames - beforeFrames; frames < 10 || frames > 20 {
+				t.Errorf("30 fps stripes drew %d frames in 500ms, want 10..20", frames)
+			}
 			still.Set(true)
 			check(false)
 			still.Set(false)

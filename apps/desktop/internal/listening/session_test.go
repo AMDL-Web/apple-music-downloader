@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -279,4 +281,220 @@ func TestPlaybackFailureDetailClassifiesDecoderErrors(t *testing.T) {
 			t.Errorf("playbackFailureDetail(%v) = %q, want %q", tc.err, got, tc.want)
 		}
 	}
+}
+
+// TestExecuteStopsTickerWhenNotPlayingOrLoading verifies that execute stops its
+// 250ms polling ticker whenever !Playing && !Loading && !Starved (e.g. paused,
+// ended, or failed), emitting 0 Hz instead of 4 Hz while still reacting
+// immediately to commands on the channel.
+func TestExecuteStopsTickerWhenNotPlayingOrLoading(t *testing.T) {
+	t.Parallel()
+	start := Start{IDs: []string{"11", "22"}}
+	r := runQueue(t, fixtureSession("", start.IDs...), start)
+
+	// Wait until the session settles into its non-playing, non-loading state.
+	timeout := time.After(3 * time.Second)
+	for {
+		select {
+		case st, ok := <-r.status:
+			if !ok {
+				t.Fatal("queue closed unexpectedly")
+			}
+			if !st.Playing && !st.Loading && !st.Starved && st.Failure != "" {
+				goto settled
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for non-playing settled state")
+		}
+	}
+settled:
+	// Drain any queued immediate transitions, then verify zero 250ms ticks
+	// fire over 650ms (would have fired 2-3 times with an always-on ticker).
+	drain := time.NewTimer(50 * time.Millisecond)
+	defer drain.Stop()
+drainLoop:
+	for {
+		select {
+		case <-r.status:
+		case <-drain.C:
+			break drainLoop
+		}
+	}
+	select {
+	case st := <-r.status:
+		t.Fatalf("unexpected status tick while idle/non-playing: %+v", st)
+	case <-time.After(650 * time.Millisecond):
+	}
+
+	// Commands (e.g. volume change) must still wake the loop immediately.
+	r.volume <- 0.42
+	select {
+	case st, ok := <-r.status:
+		if !ok || st.Volume != 0.42 {
+			t.Fatalf("command wake status = ok:%v vol:%v, want 0.42", ok, st.Volume)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("volume command did not wake idle session loop")
+	}
+}
+
+// TestExecutePauseResamplesPostFadePositionThenStopsAtZeroHz verifies that
+// transitioning from Playing -> paused schedules one delayed resample to catch
+// the engine's async fade-out position, settles to 0 Hz afterwards, and resumes
+// periodic ticks when playback restarts.
+func TestExecutePauseResamplesPostFadePositionThenStopsAtZeroHz(t *testing.T) {
+	t.Parallel()
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg required to generate local audio fixture")
+	}
+	alac := filepath.Join(t.TempDir(), "tone.m4a")
+	if out, err := exec.CommandContext(t.Context(), ffmpeg, "-nostdin", "-loglevel", "error",
+		"-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "15", "-c:a", "alac", alac).CombinedOutput(); err != nil {
+		t.Fatalf("generate audio fixture: %v: %s", err, out)
+	}
+
+	r := runQueue(t, fixtureSession("fixture", "123"), Start{
+		IDs:   []string{"123"},
+		Files: map[string][]string{"123": {alac}},
+		Cache: t.TempDir(),
+	})
+
+	timeout := time.After(10 * time.Second)
+	waitStatus := func(match func(Status) bool) Status {
+		t.Helper()
+		for {
+			select {
+			case st, ok := <-r.status:
+				if !ok {
+					t.Fatal("queue closed unexpectedly")
+				}
+				if st.Activity != nil {
+					continue
+				}
+				if st.Failure != "" {
+					t.Fatalf("playback failed: %+v", st)
+				}
+				if match(st) {
+					return st
+				}
+			case <-timeout:
+				t.Fatal("timed out waiting for playback status")
+			}
+		}
+	}
+
+	assertQuiet := func(label string) {
+		t.Helper()
+		quietTimer := time.NewTimer(650 * time.Millisecond)
+		defer quietTimer.Stop()
+		for {
+			select {
+			case st, ok := <-r.status:
+				if !ok {
+					t.Fatalf("%s: queue closed during quiet window", label)
+				}
+				if st.Activity != nil {
+					continue
+				}
+				t.Fatalf("%s: unexpected status tick after pause fade settled: %+v", label, st)
+			case <-quietTimer.C:
+				return
+			}
+		}
+	}
+
+	probeLivePos := func(vol float64) time.Duration {
+		t.Helper()
+		r.volume <- vol
+		return waitStatus(func(st Status) bool { return st.Volume == vol }).Position
+	}
+
+	collectSettled := func(initial Status) (Status, int) {
+		t.Helper()
+		settled := initial
+		count := 0
+		win := time.NewTimer(500 * time.Millisecond)
+		defer win.Stop()
+		for {
+			select {
+			case st, ok := <-r.status:
+				if !ok {
+					t.Fatal("queue closed before post-fade settle")
+				}
+				if st.Activity != nil {
+					continue
+				}
+				if st.Playing {
+					t.Fatalf("unexpected playing status while paused: %+v", st)
+				}
+				settled = st
+				count++
+			case <-win.C:
+				return settled, count
+			}
+		}
+	}
+
+	// 1. Plain pause: delayed resample must match the engine's exact settled
+	// post-fade position, then remain at 0 Hz.
+	waitStatus(func(st Status) bool { return st.Playing && st.Position > 0 })
+	r.commands <- Command{Action: "pause"}
+	paused := waitStatus(func(st Status) bool { return !st.Playing && !st.Loading })
+	settled, count := collectSettled(paused)
+	if count == 0 {
+		t.Fatal("plain pause: missing delayed post-fade position resample")
+	}
+	if live := probeLivePos(0.61); settled.Position != live {
+		t.Fatalf("plain pause: settled position %v != live engine position %v (initial %v)", settled.Position, live, paused.Position)
+	}
+	assertQuiet("plain pause")
+
+	// 2. Boundary next on last track during pause fade-out (~60ms after pause)
+	// stays paused on the same track and must NOT cancel the post-fade resample.
+	r.commands <- Command{Action: "resume"}
+	waitStatus(func(st Status) bool { return st.Playing && st.Position > settled.Position })
+	r.commands <- Command{Action: "pause"}
+	pausedNext := waitStatus(func(st Status) bool { return !st.Playing && !st.Loading })
+	midFade := time.NewTimer(60 * time.Millisecond)
+	<-midFade.C
+	r.commands <- Command{Action: "next", SelectionID: 1}
+	settledNext, _ := collectSettled(pausedNext)
+	if live := probeLivePos(0.62); settledNext.Position != live {
+		t.Fatalf("boundary next during fade: settled position %v != live engine position %v (initial %v)", settledNext.Position, live, pausedNext.Position)
+	}
+	assertQuiet("boundary next during fade")
+
+	// 3. Paused seek + first-track previous during pause fade-out must likewise
+	// finish at the exact settled engine position and return to 0 Hz.
+	r.commands <- Command{Action: "resume"}
+	waitStatus(func(st Status) bool { return st.Playing && st.Position > settledNext.Position })
+	r.commands <- Command{Action: "pause"}
+	pausedSeek := waitStatus(func(st Status) bool { return !st.Playing && !st.Loading })
+	midFade.Reset(60 * time.Millisecond)
+	<-midFade.C
+	r.commands <- Command{Action: "seek", Value: 5}
+	settledSeek, _ := collectSettled(pausedSeek)
+	if live := probeLivePos(0.63); settledSeek.Position != live {
+		t.Fatalf("paused seek during fade: settled position %v != live engine position %v", settledSeek.Position, live)
+	}
+	assertQuiet("paused seek during fade")
+
+	// 4. First-track previous during fade-out (seeks to 0 while paused).
+	r.commands <- Command{Action: "resume"}
+	waitStatus(func(st Status) bool { return st.Playing && st.Position >= 5*time.Second })
+	r.commands <- Command{Action: "pause"}
+	pausedPrev := waitStatus(func(st Status) bool { return !st.Playing && !st.Loading })
+	midFade.Reset(60 * time.Millisecond)
+	<-midFade.C
+	r.commands <- Command{Action: "previous", SelectionID: 2}
+	settledPrev, _ := collectSettled(pausedPrev)
+	if live := probeLivePos(0.64); settledPrev.Position != live {
+		t.Fatalf("boundary previous during fade: settled position %v != live engine position %v", settledPrev.Position, live)
+	}
+	assertQuiet("boundary previous during fade")
+
+	// Resuming restarts the 250ms ticker and advances position again.
+	r.commands <- Command{Action: "resume"}
+	waitStatus(func(st Status) bool { return st.Playing && st.Position > settledPrev.Position })
 }

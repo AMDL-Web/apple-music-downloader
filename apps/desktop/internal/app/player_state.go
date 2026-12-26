@@ -149,28 +149,41 @@ func (a *App) syncPlayerSnapshot(force bool) {
 		return
 	}
 	vol := a.playerVolume()
+	beforeMute := clampUnit(p.BeforeMute())
 	now := time.Now()
 	s := &a.player.state
 	s.mu.Lock()
 	s.dataDir = a.dirs.Data
 	due := force || s.lastWrite.IsZero() || now.Sub(s.lastWrite) >= playerStateSaveInterval
-	if !due && s.sameQueueMetaLocked(st) && s.latest.Volume != nil && *s.latest.Volume == vol {
+	if s.sameQueueMetaLocked(st) && s.latest.Volume != nil && *s.latest.Volume == vol {
+		durMS := s.latest.DurationMS
+		posMS := s.latest.PositionMS
 		if len(s.latest.Tracks) > 0 {
-			if durMS := max(int64(0), st.Duration.Milliseconds()); durMS > 0 {
-				s.latest.DurationMS = durMS
+			if d := max(int64(0), st.Duration.Milliseconds()); d > 0 {
+				durMS = d
 			}
-			posMS := max(int64(0), st.Position.Milliseconds())
+			posMS = max(int64(0), st.Position.Milliseconds())
 			if st.Ended {
 				posMS = 0
-			} else if s.latest.DurationMS > 0 && posMS > s.latest.DurationMS {
-				posMS = s.latest.DurationMS
+			} else if durMS > 0 && posMS > durMS {
+				posMS = durMS
 			}
-			s.latest.PositionMS = posMS
 		}
-		s.latestAt = now
-		s.latestPlaying = st.Playing && !st.Loading && st.Failure == ""
-		s.mu.Unlock()
-		return
+		nextPlaying := st.Playing && !st.Loading && st.Failure == ""
+		unchangedPaused := !force && !s.lastWrite.IsZero() && !nextPlaying && !s.latestPlaying && !st.Loading &&
+			durMS == s.latest.DurationMS && posMS == s.latest.PositionMS && s.latest.BeforeMute == beforeMute
+		if !due || unchangedPaused {
+			s.latest.DurationMS = durMS
+			s.latest.PositionMS = posMS
+			s.latest.BeforeMute = beforeMute
+			s.latestAt = now
+			s.latestPlaying = nextPlaying
+			if unchangedPaused && due {
+				s.lastWrite = now
+			}
+			s.mu.Unlock()
+			return
+		}
 	}
 	s.mu.Unlock()
 
@@ -234,15 +247,17 @@ func (a *App) scheduleVolumeStateSave() {
 	p := a.view.Player
 	st := p.State.Peek()
 	vol := a.playerVolume()
+	beforeMute := clampUnit(p.BeforeMute())
 	now := time.Now()
 	s := &a.player.state
 	s.mu.Lock()
 	s.dataDir = a.dirs.Data
 	// If a transient album preview is loading, preserve the previously stored
-	// queue while updating the latest volume.
+	// queue while updating the latest volume and pre-mute memory.
 	if (st.Loading && st.ID == "" && s.hasLatest) || s.sameQueueMetaLocked(st) {
 		v := vol
 		s.latest.Volume = &v
+		s.latest.BeforeMute = beforeMute
 		if !(st.Loading && st.ID == "") {
 			s.latestAt = now
 			s.latestPlaying = st.Playing && !st.Loading && st.Failure == ""
@@ -405,6 +420,9 @@ func (a *App) flushPlayerStateNow() {
 	}
 	encoded := string(raw)
 	if encoded == s.lastSaved {
+		s.mu.Lock()
+		s.lastWrite = time.Now()
+		s.mu.Unlock()
 		return
 	}
 	if err := savePlayerStateRaw(dataDir, raw); err != nil {
