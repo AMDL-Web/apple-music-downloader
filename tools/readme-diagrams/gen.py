@@ -248,7 +248,7 @@ def architecture():
             "amdl pure-Go architecture",
             "Four client surfaces (Desktop App, Web Console, CLI and TUI, and MCP server with 4 progressive-disclosure tools covering 85 capabilities) "
             "share one pure-Go amdl engine over /api/v1 REST and SSE. Inside the single CGO_ENABLED=0 amdl binary (zero external wrapper, zero QEMU, zero FFmpeg), "
-            "the HTTP API feeds the job queue backed by SQLite Schema v21, dispatches 7 built-in webhook presets or exec "
+            "the HTTP API feeds the job queue backed by SQLite Schema v22, dispatches 7 built-in webhook presets or exec "
             "hooks, and runs each track through adaptive 4-stream Range downloads with tail hedging, "
             "in-process amcore-hiro-go Apple Music provisioning, FairPlay key acquisition, Hi-Res device manifests, and hardware AES-128-CBC decryption across all 6 desktop and server platforms (up to 10 accounts with in-app Apple ID and 2FA login), "
             "followed by a pure-Go streaming progressive M4A muxer and optional lossless ALAC-to-FLAC encoder with inline packet verification (ALAC Rice, Atmos CRC-16, AAC) and zero-copy faststart "
@@ -276,7 +276,7 @@ def architecture():
     s.group(336, 112, 514, 478, "amdl — single pure-Go binary (0 wrapper, 0 FFmpeg)", anchor="middle")
     API = s.node(450, 158, "HTTP API & SSE\ninternal/api", "check", w=196)
     JOBS = s.node(732, 158, "Job Queue & Sync\ninternal/jobs", "check", w=196)
-    DB = s.node(450, 290, "SQLite (Schema v21)\nrecords · runs · events", "wrote", w=196)
+    DB = s.node(450, 290, "SQLite (Schema v22)\nrecords · runs · events", "wrote", w=196)
     PIPE = s.node(732, 266, "Fetch & FairPlay\namcore-hiro-go in-proc\n4-stream Range · hw AES", "draw", w=196)
     MUX = s.node(732, 392, "Pure-Go Prog. M4A\nALAC · FLAC · Atmos\nfaststart · 0-copy tag", "check", w=196)
     HOOKS = s.node(450, 506, "Job Hooks\ninternal/hooks", "check", w=196)

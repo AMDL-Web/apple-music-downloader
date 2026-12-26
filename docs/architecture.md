@@ -340,16 +340,19 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   `resource_sources`, `deleted_resources`, `check_runs` and the Apple library cache.
   It imports the 1.x jobs tables in the same transaction (`internal/db#import1x`) and
   drops them. Versions 2 to 5 belonged to the release candidates; `Open` refuses them.
-- Migrations 7 through 21 evolve the 2.x schema incrementally (v7–v9 multi-account and
+- Migrations 7 through 22 evolve the 2.x schema incrementally (v7–v9 multi-account and
   backfills, v10 indexes and `runs.scope`, v11 `alac_damage`, v12 `codec_fallback`, v13
   SQLite SSOT `runtime_config` / `config_meta` / `webhook_hooks`, v14 `accounts.enabled`
   per-account master switch, v15 ordered `output_rules` and the `files.path_fold` index,
   v16 first-class `music_videos` records and track `kind`, v17 `run_items.quality_label`
   and track `artwork_url`, v18 composite Apple library ordering index, v19 materialized
   `activity_at` columns with trigger synchronization, v20 `uploaded` flags on Apple
-  library items and playlist tracks, and v21 Cloud Library `cloud_account_state`,
-  `cloud_jobs`, `cloud_job_items`, and `cloud_upload_ledger` tables). Before running any
-  migration, `Open` writes an automatic backup (`amdl.db.v<N>.bak`).
+  library items and playlist tracks, v21 Cloud Library `cloud_account_state`,
+  `cloud_jobs`, `cloud_job_items`, and `cloud_upload_ledger` tables, and v22
+  `files.replace_pending`). A confirmed replacement stays with its file slot
+  while the queue is full or paused. Existing slots start without permission
+  to replace a file. Before upgrading a database, `Open` writes an automatic
+  backup (`amdl.db.v<N>.bak`).
 - Migrations preserve every row of user data (runs, items, milestone events, records,
   files, the library-sync anchor). A test builds a database from the frozen 1.x schema
   SQL, inserts rows, migrates, and asserts the counts per table, that every row

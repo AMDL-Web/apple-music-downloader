@@ -1541,18 +1541,18 @@ func UpgradeWelcomeShareExtBody() string {
 
 func UpgradeWelcomeDBTitle() string {
 	return pickLang(
-		"Database upgraded to v21 & remote rate limit",
-		"数据库自动升级至 v21 与远程后端限速",
-		"資料庫自動升級至 v21 與遠端後端限速",
-		"DB の v21 自動更新とリモート制限",
+		"Database upgraded to v22 & remote rate limit",
+		"数据库自动升级至 v22 与远程后端限速",
+		"資料庫自動升級至 v22 與遠端後端限速",
+		"DB の v22 自動更新とリモート制限",
 	)
 }
 
 func UpgradeWelcomeDBBody() string {
 	return pickLang(
 		"SQLite upgrades automatically; remote backends cap at 5 req/s by default.",
-		"首次启动自动迁移至 v21 并保留数据；远程解密后端默认限速 5 次/秒（0 不限）。",
-		"首次啟動自動遷移至 v21 並保留資料；遠端解密後端預設限速 5 次/秒（0 不限）。",
-		"起動時に v21 へ自動移行。リモート復号バックエンドは既定 5 req/s（0 で無制限）。",
+		"首次启动自动迁移至 v22 并保留数据；远程解密后端默认限速 5 次/秒（0 不限）。",
+		"首次啟動自動遷移至 v22 並保留資料；遠端解密後端預設限速 5 次/秒（0 不限）。",
+		"起動時に v22 へ自動移行。リモート復号バックエンドは既定 5 req/s（0 で無制限）。",
 	)
 }
