@@ -22045,6 +22045,54 @@ func (msgs Messages) ActivityTrackALACRemoteRepairedPlain(track string, count st
 	return Catalog.Format(msgs.locale, "activityTrackALACRemoteRepairedPlain", map[string]any{"track": track, "count": count})
 }
 
+// ActivityTrackALACRemoteAttempting says "{track}: requesting remote lossless ALAC repair…"
+// in the language the app shows.
+func ActivityTrackALACRemoteAttempting(track string) string {
+	return Catalog.Say("activityTrackALACRemoteAttempting", map[string]any{"track": track})
+}
+
+// ActivityTrackALACRemoteAttempting says "{track}: requesting remote lossless ALAC repair…"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackALACRemoteAttempting(track string) string {
+	return Catalog.Format(msgs.locale, "activityTrackALACRemoteAttempting", map[string]any{"track": track})
+}
+
+// ActivityTrackALACRemoteFailed says "{track}: remote ALAC repair failed"
+// in the language the app shows.
+func ActivityTrackALACRemoteFailed(track string) string {
+	return Catalog.Say("activityTrackALACRemoteFailed", map[string]any{"track": track})
+}
+
+// ActivityTrackALACRemoteFailed says "{track}: remote ALAC repair failed"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackALACRemoteFailed(track string) string {
+	return Catalog.Format(msgs.locale, "activityTrackALACRemoteFailed", map[string]any{"track": track})
+}
+
+// ActivityTrackALACRemoteNoMatch says "{track}: remote ALAC repair returned no verified match"
+// in the language the app shows.
+func ActivityTrackALACRemoteNoMatch(track string) string {
+	return Catalog.Say("activityTrackALACRemoteNoMatch", map[string]any{"track": track})
+}
+
+// ActivityTrackALACRemoteNoMatch says "{track}: remote ALAC repair returned no verified match"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackALACRemoteNoMatch(track string) string {
+	return Catalog.Format(msgs.locale, "activityTrackALACRemoteNoMatch", map[string]any{"track": track})
+}
+
+// TrackStateRepairingALAC says "Repairing…"
+// in the language the app shows.
+func TrackStateRepairingALAC() string {
+	return Catalog.Say("trackStateRepairingALAC", nil)
+}
+
+// TrackStateRepairingALAC says "Repairing…"
+// in the language of msgs.
+func (msgs Messages) TrackStateRepairingALAC() string {
+	return Catalog.Format(msgs.locale, "trackStateRepairingALAC", nil)
+}
+
 // AlacRepairStarting says "Requesting remote lossless ALAC repair…"
 // in the language the app shows.
 func AlacRepairStarting() string {
@@ -22055,4 +22103,40 @@ func AlacRepairStarting() string {
 // in the language of msgs.
 func (msgs Messages) AlacRepairStarting() string {
 	return Catalog.Format(msgs.locale, "alacRepairStarting", nil)
+}
+
+// AlacRepairFailed says "ALAC repair failed for {count} track(s)."
+// in the language the app shows.
+func AlacRepairFailed(count string) string {
+	return Catalog.Say("alacRepairFailed", map[string]any{"count": count})
+}
+
+// AlacRepairFailed says "ALAC repair failed for {count} track(s)."
+// in the language of msgs.
+func (msgs Messages) AlacRepairFailed(count string) string {
+	return Catalog.Format(msgs.locale, "alacRepairFailed", map[string]any{"count": count})
+}
+
+// AlacRepairFailedReason says "ALAC repair failed: {reason}"
+// in the language the app shows.
+func AlacRepairFailedReason(reason string) string {
+	return Catalog.Say("alacRepairFailedReason", map[string]any{"reason": reason})
+}
+
+// AlacRepairFailedReason says "ALAC repair failed: {reason}"
+// in the language of msgs.
+func (msgs Messages) AlacRepairFailedReason(reason string) string {
+	return Catalog.Format(msgs.locale, "alacRepairFailedReason", map[string]any{"reason": reason})
+}
+
+// AlacRepairPartialFailed says "Repaired {repaired} track(s); {failed} failed."
+// in the language the app shows.
+func AlacRepairPartialFailed(repaired string, failed string) string {
+	return Catalog.Say("alacRepairPartialFailed", map[string]any{"repaired": repaired, "failed": failed})
+}
+
+// AlacRepairPartialFailed says "Repaired {repaired} track(s); {failed} failed."
+// in the language of msgs.
+func (msgs Messages) AlacRepairPartialFailed(repaired string, failed string) string {
+	return Catalog.Format(msgs.locale, "alacRepairPartialFailed", map[string]any{"repaired": repaired, "failed": failed})
 }

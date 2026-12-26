@@ -145,6 +145,55 @@ func TestDescribeALACRepairedEmitsWarningWithTrackAndTimestamps(t *testing.T) {
 	if !strings.Contains(remoteText, "4") || !strings.Contains(remoteText, "2.4s") {
 		t.Errorf("remote repaired activity text = %q, want frame count and duration", remoteText)
 	}
+
+	// Remote repair attempt, failure, and no-match lifecycle stages must render
+	// with clear distinct ActivityKind levels and preserve failure reasons.
+	attemptPayload, _ := json.Marshal(map[string]any{
+		"index":                 62,
+		"remote_stage":          "attempting",
+		"damaged_escape_frames": 2,
+	})
+	attemptText, attemptKind, attemptOK := describe(&Job{}, domain.Event{
+		ItemID:  "item-62",
+		Type:    domain.EventALACRepaired,
+		Phase:   "alac",
+		Payload: attemptPayload,
+	})
+	if !attemptOK || attemptKind != ActivityInfo || !strings.Contains(attemptText, "62") {
+		t.Fatalf("attempt describe = (%v, %v, %q), want (true, ActivityInfo, track 62)", attemptOK, attemptKind, attemptText)
+	}
+
+	failedPayload, _ := json.Marshal(map[string]any{
+		"index":        62,
+		"remote_stage": "failed",
+		"error":        "alacrepair: remote HTTP 503: reference service temporarily unavailable",
+		"duration_ms":  1519,
+	})
+	failedText, failedKind, failedOK := describe(&Job{}, domain.Event{
+		ItemID:  "item-62",
+		Type:    domain.EventALACRepaired,
+		Phase:   "alac",
+		Payload: failedPayload,
+	})
+	if !failedOK || failedKind != ActivityFailed || !strings.Contains(failedText, "503") || !strings.Contains(failedText, "reference service") || strings.Contains(failedText, "Apple") || !strings.Contains(failedText, "1.5s") {
+		t.Fatalf("failed describe = (%v, %v, %q), want (true, ActivityFailed, 503 + reference service + 1.5s without Apple misattribution)", failedOK, failedKind, failedText)
+	}
+
+	noMatchPayload, _ := json.Marshal(map[string]any{
+		"index":        7,
+		"remote_stage": "no_match",
+		"status":       "not_found",
+		"duration_ms":  640,
+	})
+	noMatchText, noMatchKind, noMatchOK := describe(&Job{}, domain.Event{
+		ItemID:  "item-7",
+		Type:    domain.EventALACRepaired,
+		Phase:   "alac",
+		Payload: noMatchPayload,
+	})
+	if !noMatchOK || noMatchKind != ActivityWarn || !strings.Contains(noMatchText, "7") || !strings.Contains(noMatchText, "0.6s") {
+		t.Fatalf("no_match describe = (%v, %v, %q), want (true, ActivityWarn, track 7 + 0.6s)", noMatchOK, noMatchKind, noMatchText)
+	}
 	if !untouchedOK || untouchedKind != ActivityWarn {
 		t.Fatalf("untouched describe = (%v, %v), want (true, ActivityWarn)", untouchedOK, untouchedKind)
 	}

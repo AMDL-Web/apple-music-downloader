@@ -96,6 +96,31 @@ test('alac_repaired activity renders as warning and alacDamageView formats times
   assert.equal(act.label, 'ALAC source damaged');
   assert.match(act.text, /2:36\.2/);
 
+  const attempt = activityView({
+    type: 'alac_repaired',
+    phase: 'alac',
+    payload: { remote_stage: 'attempting', damaged_escape_frames: 2 },
+  });
+  assert.equal(attempt.role, 'info');
+  assert.equal(attempt.label, 'Repairing ALAC');
+
+  const failed = activityView({
+    type: 'alac_repaired',
+    phase: 'alac',
+    payload: { remote_stage: 'failed', error: 'alacrepair: remote HTTP 502: upstream 401' },
+  });
+  assert.equal(failed.role, 'danger');
+  assert.equal(failed.label, 'ALAC repair failed');
+  assert.match(failed.text, /502/);
+
+  const noMatch = activityView({
+    type: 'alac_repaired',
+    phase: 'alac',
+    payload: { remote_stage: 'no_match', status: 'not_found' },
+  });
+  assert.equal(noMatch.role, 'warning');
+  assert.equal(noMatch.label, 'ALAC no match');
+
   assert.equal(alacDamageView(null, 48000), null);
   assert.equal(alacDamageView({ patched_packets: 0, damaged_escape_frames: 0 }, 48000), null);
 

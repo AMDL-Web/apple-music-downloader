@@ -1679,17 +1679,25 @@ func (a *App) pageActions(p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColo
 							return
 						}
 						a.sig.albumRepairingID.Set(recID)
-						s.ALACRepairNotice(locales.AlacRepairStarting(), false)
+						s.ALACRepairNoticeKind(locales.AlacRepairStarting(), store.NoticePending)
 						a.Sync()
 						s.RepairRecordALAC(kind, recID, "", func(res client.RecordALACRepairResult, err error) {
 							a.sig.albumRepairingID.Set("")
 							switch {
 							case err != nil:
-								s.ALACRepairNotice(err.Error(), true)
+								s.ALACRepairNoticeKind(err.Error(), store.NoticeError)
+							case res.Repaired > 0 && res.Failed > 0:
+								s.ALACRepairNoticeKind(locales.AlacRepairPartialFailed(strconv.Itoa(res.Repaired), strconv.Itoa(res.Failed)), store.NoticeWarn)
 							case res.Repaired > 0:
-								s.ALACRepairNotice(locales.AlacRepairSuccess(strconv.Itoa(res.Repaired)), false)
+								s.ALACRepairNoticeKind(locales.AlacRepairSuccess(strconv.Itoa(res.Repaired)), store.NoticeOK)
+							case res.Failed > 0:
+								if reason := firstALACRepairFailureReason(res); reason != "" {
+									s.ALACRepairNoticeKind(locales.AlacRepairFailedReason(reason), store.NoticeError)
+								} else {
+									s.ALACRepairNoticeKind(locales.AlacRepairFailed(strconv.Itoa(res.Failed)), store.NoticeError)
+								}
 							default:
-								s.ALACRepairNotice(locales.AlacRepairNoMatch(), false)
+								s.ALACRepairNoticeKind(locales.AlacRepairNoMatch(), store.NoticeWarn)
 							}
 							a.Sync()
 						})
@@ -2313,6 +2321,21 @@ func (a *App) titleActions(hc *ui.Memo[heroColors], live bool) {
 		return
 	}
 	a.pageActions(p, j, hc, live)
+}
+
+func firstALACRepairFailureReason(res client.RecordALACRepairResult) string {
+	for _, it := range res.Items {
+		raw := strings.TrimSpace(it.Error)
+		if raw == "" && strings.EqualFold(it.Status, "error") {
+			raw = strings.TrimSpace(it.Reason)
+		}
+		if raw == "" {
+			continue
+		}
+		raw = strings.TrimSpace(strings.TrimPrefix(raw, "alacrepair:"))
+		return raw
+	}
+	return ""
 }
 
 // pageURL returns the Apple Music URL of the open album/playlist/job, or "".

@@ -1835,5 +1835,12 @@
   "trackALACRepairedNotePlain": "v2 検証により {count} 個の ALAC 破損フレームを無劣化修復済み",
   "activityTrackALACRemoteRepaired": "{track}: ALAC 破損フレーム {count} 件をリモート無劣化修復（{where}）",
   "activityTrackALACRemoteRepairedPlain": "{track}: ALAC 破損フレーム {count} 件をリモート無劣化修復",
-  "alacRepairStarting": "リモート ALAC 無劣化修復をリクエスト中…"
+  "activityTrackALACRemoteAttempting": "{track}: リモート ALAC 無劣化修復をリクエスト中…",
+  "activityTrackALACRemoteFailed": "{track}: リモート ALAC 修復に失敗",
+  "activityTrackALACRemoteNoMatch": "{track}: リモート ALAC 修復で検証可能な一致なし",
+  "trackStateRepairingALAC": "修復中…",
+  "alacRepairStarting": "リモート ALAC 無劣化修復をリクエスト中…",
+  "alacRepairFailed": "{count} 曲のリモート ALAC 修復に失敗しました。",
+  "alacRepairFailedReason": "リモート ALAC 修復に失敗しました：{reason}",
+  "alacRepairPartialFailed": "{repaired} 曲を修復、{failed} 曲が失敗しました。"
 }

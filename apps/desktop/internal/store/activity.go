@@ -27,6 +27,8 @@ type eventItem struct {
 	InvisibleDamagedFrames int    `json:"invisible_damaged_frames"`
 	Concealed              bool   `json:"concealed"`
 	RemoteRepaired         bool   `json:"remote_repaired"`
+	RemoteStage            string `json:"remote_stage"`
+	Status                 string `json:"status"`
 	DurationMS             int64  `json:"duration_ms"`
 	FrameIndices           []int  `json:"frame_indices"`
 	SamplesPerFrame        uint32 `json:"samples_per_frame"`
@@ -138,6 +140,22 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		}
 		return locales.ActivityTrackPhaseFailed(track, strings.ToUpper(e.Phase)) + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
 	case domain.EventALACRepaired:
+		switch it.RemoteStage {
+		case "attempting":
+			return locales.ActivityTrackALACRemoteAttempting(track), ActivityInfo, true
+		case "failed":
+			line := locales.ActivityTrackALACRemoteFailed(track) + detail(cleanALACRepairError(firstNonEmpty(it.Error, it.Reason, e.Message)))
+			if it.DurationMS > 0 {
+				line += fmt.Sprintf(" · %.1fs", float64(it.DurationMS)/1000.0)
+			}
+			return line, ActivityFailed, true
+		case "no_match":
+			line := locales.ActivityTrackALACRemoteNoMatch(track)
+			if it.DurationMS > 0 {
+				line += fmt.Sprintf(" · %.1fs", float64(it.DurationMS)/1000.0)
+			}
+			return line, ActivityWarn, true
+		}
 		dmg := &domain.ALACDamage{
 			PatchedPackets:         it.PatchedPackets,
 			DamagedEscapeFrames:    it.DamagedEscapeFrames,
@@ -331,6 +349,17 @@ func formatALACDamageWhere(dmg *domain.ALACDamage, sampleRate int) string {
 		return out
 	}
 	return ""
+}
+
+func cleanALACRepairError(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, prefix := range []string{"alacrepair:", "ALACREPAIR:"} {
+		s = strings.TrimSpace(strings.TrimPrefix(s, prefix))
+	}
+	return s
 }
 
 func firstNonEmpty(s ...string) string {

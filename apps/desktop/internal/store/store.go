@@ -268,10 +268,21 @@ type Store struct {
 	submittedBeforeSnap map[string]struct{}
 }
 
+// NoticeKind classifies a transient toast's visual semantics.
+type NoticeKind uint8
+
+const (
+	NoticeOK NoticeKind = iota
+	NoticeError
+	NoticePending
+	NoticeWarn
+)
+
 // Notice is a short message about an action's outcome.
 type Notice struct {
 	Text  string
 	Error bool
+	Kind  NoticeKind
 	At    time.Time
 }
 
@@ -718,6 +729,14 @@ func (s *Store) act(id, okText string, call func(*client.Client, context.Context
 }
 
 func (s *Store) setNotice(text string, isErr bool) {
-	s.Notice = Notice{Text: text, Error: isErr, At: s.now()}
+	kind := NoticeOK
+	if isErr {
+		kind = NoticeError
+	}
+	s.setNoticeKind(text, kind)
+}
+
+func (s *Store) setNoticeKind(text string, kind NoticeKind) {
+	s.Notice = Notice{Text: text, Error: kind == NoticeError, Kind: kind, At: s.now()}
 	s.markDirty(DirtyNotice)
 }

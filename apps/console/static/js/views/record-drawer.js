@@ -173,12 +173,17 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
   const tracks = Array.isArray(record.tracks) ? record.tracks : [];
   const name = recordTitle(record);
 
-  const act = async (key, fn, done) => {
+  const act = async (key, fn, done, onStart) => {
     setBusy(key);
+    if (onStart) app.toast(typeof onStart === 'string' ? { message: onStart, role: 'info' } : onStart);
     try {
       const out = await fn();
       if (out && out.job && out.job.id && app.watchJobs) app.watchJobs([out.job.id]);
-      if (done) app.toast({ message: typeof done === 'function' ? done(out) : done, role: 'success' });
+      if (done) {
+        const res = typeof done === 'function' ? done(out) : done;
+        if (res && typeof res === 'object') app.toast(res);
+        else if (res) app.toast({ message: res, role: 'success' });
+      }
       reload();
       if (app.recordsChanged) app.recordsChanged();
       return true;
@@ -201,12 +206,21 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
         const repaired = out && out.repaired ? out.repaired : 0;
         const failed = out && out.failed ? out.failed : 0;
         if (repaired > 0 && failed > 0) {
-          return `Repaired ${count(repaired)} track(s); ${count(failed)} failed`;
+          return { message: `Repaired ${count(repaired)} track(s); ${count(failed)} failed`, role: 'warning' };
         }
-        if (repaired > 0) return `Repaired ${count(repaired)} damaged ALAC ${repaired === 1 ? 'track' : 'tracks'} losslessly`;
-        if (failed > 0) return `ALAC repair failed for ${count(failed)} ${failed === 1 ? 'track' : 'tracks'}`;
-        return 'No verified match returned by the remote repair service';
+        if (repaired > 0) return { message: `Repaired ${count(repaired)} damaged ALAC ${repaired === 1 ? 'track' : 'tracks'} losslessly`, role: 'success' };
+        if (failed > 0) {
+          const items = Array.isArray(out && out.items) ? out.items : [];
+          const bad = items.find((it) => it && (it.error || it.status === 'error'));
+          const detail = bad && (bad.error || bad.reason) ? String(bad.error || bad.reason).replace(/^alacrepair:\s*/i, '').trim() : '';
+          return {
+            message: detail ? `ALAC repair failed: ${detail}` : `ALAC repair failed for ${count(failed)} ${failed === 1 ? 'track' : 'tracks'}`,
+            role: 'danger',
+          };
+        }
+        return { message: 'No verified match returned by the remote repair service', role: 'warning' };
       },
+      { message: 'Requesting remote lossless ALAC repair…', role: 'info' },
     );
   const remove = async () => {
     setBusy('delete');

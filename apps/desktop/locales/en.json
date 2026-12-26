@@ -4631,5 +4631,12 @@
   "trackALACRepairedNotePlain": "Restored {count} ALAC escape frame(s) losslessly (v2 verified)",
   "activityTrackALACRemoteRepaired": "{track}: restored {count} ALAC frame(s) losslessly ({where})",
   "activityTrackALACRemoteRepairedPlain": "{track}: restored {count} ALAC frame(s) losslessly",
-  "alacRepairStarting": "Requesting remote lossless ALAC repair…"
+  "activityTrackALACRemoteAttempting": "{track}: requesting remote lossless ALAC repair…",
+  "activityTrackALACRemoteFailed": "{track}: remote ALAC repair failed",
+  "activityTrackALACRemoteNoMatch": "{track}: remote ALAC repair returned no verified match",
+  "trackStateRepairingALAC": "Repairing…",
+  "alacRepairStarting": "Requesting remote lossless ALAC repair…",
+  "alacRepairFailed": "ALAC repair failed for {count} track(s).",
+  "alacRepairFailedReason": "ALAC repair failed: {reason}",
+  "alacRepairPartialFailed": "Repaired {repaired} track(s); {failed} failed."
 }

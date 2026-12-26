@@ -425,19 +425,25 @@ func TestRepairRecordALACRefreshesAlbumRunAndOpenDetailInPlace(t *testing.T) {
 		}
 		doneCalled.Store(true)
 	})
+	if j := s.Detail(); j == nil || len(j.Activity) == 0 || j.Activity[0].Kind != ActivityInfo || j.Activity[0].id != optimisticALACRepairActivityID {
+		t.Fatalf("expected immediate optimistic activity entry on RepairRecordALAC start, got %+v", j)
+	}
 	settle(func() bool {
 		rf, ok := s.Search.Album.Run.ALACDamage["song-1"]
 		j := s.Detail()
 		hasRepairActivity := false
+		hasOptimistic := false
 		if j != nil {
 			for _, a := range j.Activity {
+				if a.id == optimisticALACRepairActivityID {
+					hasOptimistic = true
+				}
 				if a.Kind == ActivityDone && a.id == 2 {
 					hasRepairActivity = true
-					break
 				}
 			}
 		}
-		return doneCalled.Load() &&
+		return doneCalled.Load() && !hasOptimistic &&
 			s.Search.Album.Run.OK && ok && rf.Damage.IsRemoteRepaired() && !rf.Damage.HasDamage() &&
 			j != nil && len(j.Items) == 1 && j.Items[0].ALACDamage.IsRemoteRepaired() && !j.Items[0].ALACDamage.HasDamage() &&
 			hasRepairActivity

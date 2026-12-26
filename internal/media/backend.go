@@ -708,6 +708,8 @@ func (m realMedia) repairALAC(_ context.Context, staged stagedFile, damaged func
 	return nil
 }
 
+var errALACRemoteNoMatch = errors.New("remote ALAC repair returned no verified match")
+
 // repairALACRemote attempts bit-exact lossless repair of damaged ALAC escape
 // frames against the user-configured remote v2 service. On any miss, mismatch,
 // verification failure, or network error it falls back gracefully to the local
@@ -772,7 +774,7 @@ func (m realMedia) repairALACRemote(ctx context.Context, staged stagedFile, song
 		}
 	}
 	if repairErr == nil && outcome.Status != "matched" {
-		repairErr = fmt.Errorf("remote status=%s reason=%s", outcome.Status, outcome.Reason)
+		repairErr = fmt.Errorf("%w: status=%s reason=%s", errALACRemoteNoMatch, outcome.Status, outcome.Reason)
 	}
 	concealed, fatalErr := m.applyDeferredLocalConceal(ctx, staged, dl, dmg)
 	if fatalErr != nil {

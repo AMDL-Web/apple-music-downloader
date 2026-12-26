@@ -701,7 +701,7 @@ func (a *App) toast() {
 		ui.Overlay(func() {
 			type toastKey struct {
 				text     string
-				err      bool
+				kind     store.NoticeKind
 				dropping bool
 				dock     bool
 			}
@@ -716,17 +716,26 @@ func (a *App) toast() {
 				dropping := a.waited(a.dropping != "", a.dropSince)
 				n := a.Store.Notice
 				activeNotice := n.Text != "" && c.Now().Sub(n.At) < 4*time.Second
-				showErr := activeNotice && n.Error
+				kind := n.Kind
+				if n.Error {
+					kind = store.NoticeError
+				}
+				showErr := activeNotice && kind == store.NoticeError
 				showDropping := dropping && !showErr
 				text := n.Text
 				if showDropping {
 					text = locales.ToastLookingUpLink()
 				}
-				return toastKey{text: text, err: showErr, dropping: showDropping, dock: a.dockShown()}
+				return toastKey{text: text, kind: kind, dropping: showDropping, dock: a.dockShown()}
 			}, func(tk toastKey) {
 				ic, col := icCheck, adaptiveInk.ToastOK
-				if tk.err {
+				switch tk.kind {
+				case store.NoticeError:
 					ic, col = icCross, adaptiveInk.ToastBad
+				case store.NoticeWarn:
+					ic, col = icWarn, adaptiveInk.ToastWarn
+				case store.NoticePending:
+					ic, col = icSync, adaptiveInk.ToastAccent
 				}
 				if tk.dropping {
 					ic, col = icLink, adaptiveInk.ToastAccent

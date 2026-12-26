@@ -892,6 +892,9 @@ func stateLabel(it *domain.JobItem) (ic *ui.SVG, text string, working bool) {
 	case domain.ItemTagging:
 		return icNote, locales.TrackStateTagging(), true
 	case domain.ItemSaving:
+		if strings.EqualFold(strings.TrimSpace(it.StatusMessage), "repairing ALAC") {
+			return icBolt, locales.TrackStateRepairingALAC(), true
+		}
 		return icNote, locales.TrackStateSaving(), true
 	}
 	return icNote, locales.TrackStateWorking(), true
