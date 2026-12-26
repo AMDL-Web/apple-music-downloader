@@ -983,7 +983,7 @@ func (h handlers) startDownload(ctx context.Context, _ *mcp.CallToolRequest, arg
 	}
 	if include, _ := args["include"].(string); include != "" {
 		if !domain.ValidArtistInclude(include) {
-			return nil, fmt.Errorf("include must be all, albums, singles, live, compilations, appears_on, music_videos or raw")
+			return nil, argError{"include must be all, albums, singles, live, compilations, appears_on, music_videos or raw"}
 		}
 		body["include"] = include
 	}
@@ -1125,7 +1125,15 @@ func (h handlers) startDownload(ctx context.Context, _ *mcp.CallToolRequest, arg
 }
 
 func (h handlers) listJobs(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (any, error) {
-	q := client.ListQuery{Limit: intArg(args, "limit", 50), Offset: intArg(args, "offset", 0),
+	limit := intArg(args, "limit", 50)
+	if _, has := args["limit"]; has && (limit < 1 || limit > 200) {
+		return nil, argError{"limit must be between 1 and 200"}
+	}
+	offset := intArg(args, "offset", 0)
+	if _, has := args["offset"]; has && offset < 0 {
+		return nil, argError{"offset must be at least 0"}
+	}
+	q := client.ListQuery{Limit: limit, Offset: offset,
 		Types: stringsArg(args, "type")}
 	for _, s := range stringsArg(args, "status") {
 		q.Status = append(q.Status, domain.JobStatus(s))
@@ -1161,11 +1169,15 @@ func (h handlers) getJob(ctx context.Context, _ *mcp.CallToolRequest, args map[s
 	if err != nil {
 		return nil, err
 	}
+	detail, _ := args["detail"].(string)
+	if detail != "" && detail != "summary" && detail != "full" {
+		return nil, argError{"detail must be summary or full"}
+	}
 	d, err := h.c.Download(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if args["detail"] == "full" {
+	if detail == "full" {
 		return d, nil
 	}
 	return jobview.Summary(d), nil
@@ -1288,12 +1300,15 @@ func (h handlers) getStatus(ctx context.Context, _ *mcp.CallToolRequest, _ map[s
 }
 
 func redactMCPConfig(cfg map[string]any) {
-	wrapper, ok := cfg["wrapper"].(map[string]any)
-	if !ok {
-		return
+	if wrapper, ok := cfg["wrapper"].(map[string]any); ok {
+		if tok, ok := wrapper["token"].(string); ok && tok != "" {
+			wrapper["token"] = "..."
+		}
 	}
-	if tok, ok := wrapper["token"].(string); ok && tok != "" {
-		wrapper["token"] = "..."
+	if download, ok := cfg["download"].(map[string]any); ok {
+		if tok, ok := download["alac_repair_remote_token"].(string); ok && tok != "" {
+			download["alac_repair_remote_token"] = "..."
+		}
 	}
 }
 

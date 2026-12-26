@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,7 +65,10 @@ func downloadCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	codecs := fs.String("codec", "", "codec order for this download, such as alac,aac (download.quality_priority)")
 	var fallback *bool
 	fs.BoolFunc("codec-fallback", "fall back to the next codec when one is unavailable (download.codec_alternative)", func(s string) error {
-		b := s == "true"
+		b, err := strconv.ParseBool(s)
+		if err != nil {
+			return err
+		}
 		fallback = &b
 		return nil
 	})
