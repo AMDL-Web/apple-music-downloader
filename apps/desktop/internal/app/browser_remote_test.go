@@ -379,10 +379,12 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 	t.Parallel()
 
 	var (
+		sseOnce      sync.Once
 		songsOnce    sync.Once
 		searchOnce   sync.Once
 		queueOnce    sync.Once
 		accountsOnce sync.Once
+		sseCh        = make(chan struct{})
 		songsCh      = make(chan struct{})
 		searchCh     = make(chan struct{})
 		queueCh      = make(chan struct{})
@@ -401,6 +403,7 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
+			sseOnce.Do(func() { close(sseCh) })
 			<-r.Context().Done()
 		case "/api/v1/accounts":
 			accountsOnce.Do(func() { close(accountsCh) })
@@ -529,6 +532,7 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 		name string
 		ch   <-chan struct{}
 	}{
+		{name: "downloads SSE open", ch: sseCh},
 		{name: "apple-library/songs?account=us", ch: songsCh},
 		{name: "search?term=Taylor", ch: searchCh},
 		{name: "library/albums (queue tab)", ch: queueCh},
@@ -539,6 +543,28 @@ func TestBrowserConnectivityNonDestructiveRecoveryAndProbeFencing(t *testing.T) 
 		case <-timeout.C:
 			t.Fatalf("online recovery did not re-fetch %s", wait.name)
 		}
+	}
+
+	// Wait for FollowFeed's initial SSE Live callback to settle on the UI thread
+	// so it cannot advance s.ConnChanged mid-way through R6-2 and look like a
+	// fresh Connecting -> Live reconnect blip.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		settled := false
+		runUI(func() {
+			if s.Loaded && s.Conn.Phase == client.Live {
+				connState.observed = true
+				connState.prevPhase = s.Conn.Phase
+				connState.lastConnChanged = s.ConnChanged
+				connState.lastConnGen = s.ConnGen()
+				connState.lastDBEpoch = s.DBEpoch()
+				settled = true
+			}
+		})
+		if settled || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	// R6-1: Stale down-probe from an older client/connGen/seq MUST NOT mark the live connection Offline.
