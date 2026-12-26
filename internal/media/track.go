@@ -45,6 +45,9 @@ type trackTarget struct {
 	// written while the new format downloaded.
 	fixedPath     string
 	fixedPathInfo os.FileInfo
+	// A missing file can change extension without authorizing replacement
+	// of a file at the new path.
+	fixedPathMissing bool
 	// extra marks another quality of a downloaded track: unless the template
 	// names {Codec} or {Quality}, it is named after mainPath, the track's
 	// main file, with a quality suffix (qualitySuffixedPath).
@@ -53,20 +56,17 @@ type trackTarget struct {
 	// albumTrackCount carries the authoritative album track total cached for
 	// playlist and station tracks after metadata resolution.
 	albumTrackCount int
-	// replace is set when the slot was done before this run: a file at the
-	// target is replaced once the new copy is complete, instead of being
-	// adopted as the slot's file.
+	// replace authorizes this reset to replace the slot's existing file.
 	replace bool
 }
 
 // outputPath is the path of the attempt with codec and its quality label.
 // Every attempt expands the template again, so a template that names {Codec}
-// or {Quality} gives each codec its own name. On a replacing reset whose target
-// container extension changed (e.g. .m4a -> .flac after enabling FLAC output),
-// fixedPath keeps its folder and base name while updating only the extension.
+// or {Quality} gives each codec its own name. When replacing or restoring a
+// missing file, keep its folder and base name and use the attempt's extension.
 func (t trackTarget) outputPath(cfg config.Config, song applemusic.Song, codec, quality string) string {
 	if t.fixedPath != "" {
-		if t.replace && codec != "" && !song.IsMusicVideo() && t.collectionType != applemusic.TypeVideo {
+		if (t.replace || t.fixedPathMissing) && codec != "" && !song.IsMusicVideo() && t.collectionType != applemusic.TypeVideo {
 			_, wantExt := outputCodecAndExt(cfg.Download, codec)
 			if curExt := filepath.Ext(t.fixedPath); curExt != "" && !strings.EqualFold(curExt, wantExt) {
 				return stripAudioExt(t.fixedPath) + wantExt
@@ -462,6 +462,15 @@ func (r *trackRun) process(ctx context.Context) error {
 	}
 	if r.isMusicVideo() {
 		return r.runMusicVideo(ctx, set)
+	}
+	if r.target.fixedPath != "" && !r.target.replace {
+		// statOutput also reports false on access errors. Only a confirmed
+		// absence lets us choose a different extension for this download.
+		_, err := os.Lstat(r.target.fixedPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return wrapLocalStorageError(err)
+		}
+		r.target.fixedPathMissing = err != nil
 	}
 	if applemusic.IsLibrarySongID(r.song.ID) {
 		return r.runUploaded(ctx, set)
