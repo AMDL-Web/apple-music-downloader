@@ -86,16 +86,18 @@ func (m *Manager) RecordPin(ctx context.Context, kind domain.ResourceKind, id st
 // run comes back with false. ErrQueueFull leaves the record to the picker.
 // Caller holds coordMu.
 func (m *Manager) queueRecordRunLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, plan *Plan) (domain.Job, bool, error) {
-	return m.queueRecordRunWithFrontLocked(ctx, kind, id, trigger, plan, false)
+	m.fillFrontLocked(ctx)
+	return m.queueRecordRunAtLocked(ctx, kind, id, trigger, plan, nil)
 }
 
-func (m *Manager) queueRecordRunWithFrontLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, plan *Plan, front bool) (domain.Job, bool, error) {
+func (m *Manager) queueRecordRunAtLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, plan *Plan, frontOrder *int64) (domain.Job, bool, error) {
+	key := recordKey{kind, id}
 	if active, found, err := m.store.ActiveRunID(ctx, kind, id); err != nil {
 		return domain.Job{}, false, err
 	} else if found {
 		job, err := m.store.GetJob(ctx, active)
-		if err == nil && front && job.Status == domain.JobQueued {
-			if moved, events, perr := m.store.PromoteQueuedJob(ctx, job.ID, domain.PriorityNow); perr == nil {
+		if err == nil && frontOrder != nil && job.Status == domain.JobQueued {
+			if moved, events, perr := m.promoteLocked(ctx, job.ID); perr == nil {
 				job = moved
 				for _, ev := range events {
 					m.hub.Publish(ev)
@@ -118,14 +120,8 @@ func (m *Manager) queueRecordRunWithFrontLocked(ctx context.Context, kind domain
 	}
 	now := time.Now().UTC()
 	priority := rec.priority
-	var frontOrder *int64
-	if front {
+	if frontOrder != nil {
 		priority = domain.PriorityNow
-		ord, oerr := m.store.FrontQueueOrder(ctx)
-		if oerr != nil {
-			return domain.Job{}, false, oerr
-		}
-		frontOrder = &ord
 	}
 	job := domain.Job{
 		ID: ids.NewID("job"), Input: m.recordRunURL(kind, id, rec.pin), Type: string(kind), Overrides: rec.overrides,
@@ -156,7 +152,7 @@ func (m *Manager) queueRecordRunWithFrontLocked(ctx context.Context, kind domain
 		job = stored
 	}
 	m.admittedLocked(ctx, job)
-	m.pendingTrack.onRecordJobCreated(recordKey{kind, id}, job)
+	m.pendingTrack.onRecordJobCreated(key, job)
 	return job, true, nil
 }
 
@@ -407,8 +403,9 @@ func (m *Manager) afterAddLocked(ctx context.Context, kind domain.ResourceKind, 
 }
 
 func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.ResourceKind, id string, trigger domain.RunTrigger, now time.Time, front bool) (AddOutcome, domain.Job, error) {
+	key := recordKey{kind, id}
 	m.stateMu.Lock()
-	delete(m.backoff, recordKey{kind, id})
+	delete(m.backoff, key)
 	m.stateMu.Unlock()
 	rec, err := m.recordStatus(ctx, kind, id)
 	if err != nil {
@@ -420,6 +417,7 @@ func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.Resou
 		}
 	}
 	if rec.paused || rec.catalog != domain.CatalogOK {
+		m.forgetFrontLocked(key)
 		return AddRecorded, domain.Job{}, nil
 	}
 	needs, err := m.store.RecordNeedsRun(ctx, kind, id, now)
@@ -450,6 +448,7 @@ func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.Resou
 		}
 	}
 	if !needs {
+		m.forgetFrontLocked(key)
 		if active, found, err := m.store.ActiveRunID(ctx, kind, id); err != nil {
 			return "", domain.Job{}, err
 		} else if !found {
@@ -459,7 +458,7 @@ func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.Resou
 			return AddRecorded, domain.Job{}, nil
 		} else if job, err := m.store.GetJob(ctx, active); err == nil {
 			if front && job.Status == domain.JobQueued {
-				if moved, events, perr := m.store.PromoteQueuedJob(ctx, job.ID, domain.PriorityNow); perr == nil {
+				if moved, events, perr := m.promoteLocked(ctx, job.ID); perr == nil {
 					job = moved
 					for _, ev := range events {
 						m.hub.Publish(ev)
@@ -472,7 +471,23 @@ func (m *Manager) afterAddWithFrontLocked(ctx context.Context, kind domain.Resou
 		}
 		return AddRecorded, domain.Job{}, nil
 	}
-	job, created, err := m.queueRecordRunWithFrontLocked(ctx, kind, id, trigger, nil, front)
+	var job domain.Job
+	var created bool
+	if front {
+		order, orderErr := m.frontOrderLocked(ctx)
+		if orderErr != nil {
+			return "", domain.Job{}, orderErr
+		}
+		job, created, err = m.queueRecordRunAtLocked(ctx, kind, id, trigger, nil, &order)
+		if err == nil || errors.Is(err, ErrQueueFull) {
+			m.forgetFrontLocked(key)
+		}
+		if errors.Is(err, ErrQueueFull) {
+			m.deferredFront = append(m.deferredFront, frontRequest{key: key, trigger: trigger, order: order})
+		}
+	} else {
+		job, created, err = m.queueRecordRunLocked(ctx, kind, id, trigger, nil)
+	}
 	if errors.Is(err, ErrQueueFull) {
 		m.pickWake.broadcast()
 		return AddRecorded, domain.Job{}, nil
@@ -518,12 +533,16 @@ func triggerFor(source domain.RecordSource) domain.RunTrigger {
 // ended, up to pauseWait, so a delete or reset right after is not refused.
 // Pausing a paused record does nothing more.
 func (m *Manager) Pause(ctx context.Context, kind domain.ResourceKind, id string) error {
+	m.coordMu.Lock()
 	if err := m.store.SetPaused(ctx, kind, id, true, time.Now().UTC()); err != nil {
+		m.coordMu.Unlock()
 		return err
 	}
+	m.forgetFrontLocked(recordKey{kind, id})
+	active, found, err := m.store.ActiveRunID(ctx, kind, id)
+	m.coordMu.Unlock()
 	m.pendingTrack.onRecordPaused(recordKey{kind, id})
 	defer m.recordChanged(ctx, kind, id)
-	active, found, err := m.store.ActiveRunID(ctx, kind, id)
 	if err != nil || !found {
 		return err
 	}
@@ -572,13 +591,14 @@ func (m *Manager) awaitRunEnd(ctx context.Context, jobID string) {
 // reads back names that run (active_job_id); a full queue leaves it to the picker.
 func (m *Manager) Resume(ctx context.Context, kind domain.ResourceKind, id string) error {
 	now := time.Now().UTC()
+	m.coordMu.Lock()
 	if err := m.store.SetPaused(ctx, kind, id, false, now); err != nil {
+		m.coordMu.Unlock()
 		return err
 	}
-	defer m.recordChanged(ctx, kind, id)
-	m.coordMu.Lock()
 	_, _, err := m.afterAddWithFrontLocked(ctx, kind, id, domain.TriggerManual, now, true)
 	m.coordMu.Unlock()
+	m.recordChanged(ctx, kind, id)
 	m.pickWake.broadcast()
 	return err
 }
@@ -720,7 +740,7 @@ func (m *Manager) reset(ctx context.Context, r ResetRequest) (ResetResult, error
 // highest priority class (domain.PriorityNow).
 func (m *Manager) DownloadNow(ctx context.Context, jobID string) (domain.Job, error) {
 	m.coordMu.Lock()
-	moved, events, err := m.store.PromoteQueuedJob(ctx, jobID, domain.PriorityNow)
+	moved, events, err := m.promoteLocked(ctx, jobID)
 	m.coordMu.Unlock()
 	if err != nil {
 		return domain.Job{}, err

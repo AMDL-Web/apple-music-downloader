@@ -275,6 +275,9 @@ func (m *Manager) duplicateOrFull(ctx context.Context, url, key string) domain.S
 func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid ValidationResult, overrides *config.DownloadOverrides, now time.Time, front bool) domain.SubmitResult {
 	m.coordMu.Lock()
 	defer m.coordMu.Unlock()
+	if !front {
+		m.fillFrontLocked(ctx)
+	}
 	m.stateMu.Lock()
 	full := m.waiting.admitted() >= m.capacity
 	m.stateMu.Unlock()
@@ -285,7 +288,7 @@ func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid Valid
 	var frontOrder *int64
 	if front {
 		priority = domain.PriorityNow
-		ord, oerr := m.store.FrontQueueOrder(ctx)
+		ord, oerr := m.frontOrderLocked(ctx)
 		if oerr != nil {
 			return storeFailure(url, "compute front queue order", oerr)
 		}

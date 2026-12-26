@@ -77,6 +77,7 @@ func (m *Manager) deleteRecordUnpublishedWithOptions(ctx context.Context, kind d
 		m.coordMu.Unlock()
 		return nil, err
 	}
+	m.forgetFrontLocked(recordKey{kind, id})
 	m.pendingTrack.onRecordDeleted(recordKey{kind, id})
 	m.stateMu.Lock()
 	delete(m.backoff, recordKey{kind, id})

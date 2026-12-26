@@ -127,6 +127,11 @@ func (m *Manager) stopRun(ctx context.Context, jobID string, cause error) error 
 		delete(m.finalizing, jobID)
 	}
 	m.stateMu.Unlock()
+	if persistErr == nil && m.startedAtomic.Load() {
+		// Refill before releasing coordMu, even with every worker busy.
+		// Before Start, leave scheduling to the next admission or claim.
+		m.fillFrontLocked(ctx)
+	}
 	m.coordMu.Unlock()
 
 	// Only report success and dispatch hooks once the terminal status is

@@ -83,6 +83,20 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 		out.RemovedPending = n
 	}
 
+	// A deferred retry can have historical runs and no active one, so it
+	// appears in neither ListOverflowQueuedRecords nor ListActiveJobs. Pause
+	// these requests before the snapshot so none can be admitted behind it.
+	m.coordMu.Lock()
+	deferred := m.deferredFront
+	for _, r := range deferred {
+		if err := m.store.SetPaused(ctx, r.key.kind, r.key.id, true, time.Now().UTC()); err != nil && !errors.Is(err, db.ErrRecordNotFound) {
+			m.coordMu.Unlock()
+			return out, err
+		}
+	}
+	m.deferredFront = nil
+	m.coordMu.Unlock()
+
 	active, err := m.store.ListActiveJobs(ctx, true)
 	if err != nil {
 		return out, err
@@ -114,6 +128,10 @@ func (m *Manager) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQ
 			seenRecords[key] = true
 			touchedRecords = append(touchedRecords, key)
 		}
+	}
+
+	for _, r := range deferred {
+		addRecord(r.key.kind, r.key.id)
 	}
 
 	// Pause every targeted record before stopping runs so the picker cannot
