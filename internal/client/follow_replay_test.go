@@ -55,4 +55,7 @@ func TestFollowFeedMessageOnlyReplaysAfterEmptyStreams(t *testing.T) {
 	if !slices.Equal(ids, []int64{11, 12}) {
 		t.Errorf("stream cursors %v got event ids %v, want [11 12]", cursors, ids)
 	}
+	if !slices.Equal(cursors, []string{"10", "10", "10"}) {
+		t.Errorf("stream cursors %v, want [10 10 10]", cursors)
+	}
 }
