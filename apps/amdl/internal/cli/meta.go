@@ -120,6 +120,9 @@ func cliSearchCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		if len(args) == 0 {
 			return usageErr(`usage: amdl cli search "<what you want to do>"`)
 		}
+		if *limit < 1 {
+			return usageErr("--limit must be at least 1")
+		}
 		type hit struct {
 			Command string `json:"command"`
 			Summary string `json:"summary"`

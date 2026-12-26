@@ -990,3 +990,35 @@ func TestUpdateConfigRejectsInvalidOrUnwritableStorageDirs(t *testing.T) {
 		t.Fatalf("unrelated update status = %d, body = %s", other.Code, other.Body.String())
 	}
 }
+
+func TestPutConfigPreservesMaskedALACRepairRemoteToken(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.ALACRepairRemoteToken = "real-alac-secret"
+	store := config.NewStore(cfg)
+	srv := newServer(t, Deps{Config: store})
+	routes := srv.Routes()
+
+	redacted, err := redactedConfigView(store.Get())
+	if err != nil {
+		t.Fatalf("redactedConfigView: %v", err)
+	}
+	dl, _ := redacted["download"].(map[string]any)
+	if dl["alac_repair_remote_token"] != secretMask {
+		t.Fatalf("redactedConfigView alac_repair_remote_token = %v, want %q", dl["alac_repair_remote_token"], secretMask)
+	}
+
+	// Sending the redacted placeholder ("...") back alongside another field must not overwrite the real token.
+	putRec := requestJSON(t, routes, http.MethodPut, "/api/v1/config",
+		`{"download":{"alac_repair_remote_token":"...","embed_lyrics":false}}`)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/config status = %d, body = %s", putRec.Code, putRec.Body.String())
+	}
+	saved := store.Get()
+	if saved.Download.ALACRepairRemoteToken != "real-alac-secret" {
+		t.Fatalf("saved ALACRepairRemoteToken = %q, want preserved %q", saved.Download.ALACRepairRemoteToken, "real-alac-secret")
+	}
+	if saved.Download.EmbedLyrics {
+		t.Fatalf("saved EmbedLyrics = true, want false")
+	}
+}

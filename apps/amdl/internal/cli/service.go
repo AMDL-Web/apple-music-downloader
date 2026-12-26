@@ -62,6 +62,7 @@ var (
 	serviceQuery     = service.Query
 	serviceInstall   = service.Install
 	serviceUninstall = service.Uninstall
+	serviceStart     = service.Start
 	serviceStop      = service.Stop
 )
 
@@ -304,7 +305,7 @@ func serviceStartCmd(*flag.FlagSet) func(e *env, args []string) error {
 		if len(args) > 0 {
 			return usageErr("usage: amdl service start")
 		}
-		if err := service.Start(); err != nil {
+		if err := serviceStart(); err != nil {
 			return serviceErr(err)
 		}
 		return e.awaitRunning(true, serviceStatus{})

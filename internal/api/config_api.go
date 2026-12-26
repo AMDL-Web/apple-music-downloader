@@ -328,6 +328,9 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		if tokenWasMasked {
 			merged.Wrapper.Token = current.Wrapper.Token
 		}
+		if merged.Download.ALACRepairRemoteToken == secretMask {
+			merged.Download.ALACRepairRemoteToken = current.Download.ALACRepairRemoteToken
+		}
 		if current.Wrapper.Address != "" && merged.Wrapper.Address == config.RedactWrapperAddress(current.Wrapper.Address) {
 			merged.Wrapper.Address = current.Wrapper.Address
 		}
