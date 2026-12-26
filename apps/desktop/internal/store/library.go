@@ -1019,7 +1019,7 @@ func appleListAccount(st client.AppleLibraryStatus, current string) (id string, 
 // of cloning the accumulated slice on every batch.
 func (l *Library) readApple(s *Store, gen, maxPages int) {
 	l.stopRead()
-	c, kind, account := s.client, l.AppleKind, l.AppleAccount
+	c, epoch, kind, account := s.client, s.dbEpoch, l.AppleKind, l.AppleAccount
 	startMarkGen := l.markGen
 	ctx, cancel := context.WithCancel(s.ctx)
 	l.cancelRead = cancel
@@ -1034,7 +1034,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 	}
 	s.markDirty(DirtyLibrary)
 	go func() {
-		// UI-goroutine-only accumulator state; accessed strictly inside s.postIf.
+		// UI-goroutine-only accumulator state; accessed strictly inside s.postEpoch.
 		var (
 			accAccount    string
 			accPage       client.AppleLibraryPage
@@ -1070,7 +1070,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 		}
 
 		beginPage := func(id string, first client.AppleLibraryPage) {
-			s.postIf(ctx, func() {
+			s.postEpoch(ctx, epoch, func() {
 				if l.gen != gen || l.AppleKind != kind {
 					return
 				}
@@ -1104,7 +1104,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 			if len(chunks) == 0 {
 				return
 			}
-			s.postIf(ctx, func() {
+			s.postEpoch(ctx, epoch, func() {
 				if l.gen != gen || l.AppleKind != kind || accAccount != id {
 					return
 				}
@@ -1155,7 +1155,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 			if resolved != account {
 				stopFirst()
 			}
-			s.postIf(ctx, func() {
+			s.postEpoch(ctx, epoch, func() {
 				if l.gen != gen {
 					return
 				}
@@ -1180,7 +1180,7 @@ func (l *Library) readApple(s *Store, gen, maxPages int) {
 			})
 		}
 
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if l.gen != gen {
 				return
 			}
@@ -1280,10 +1280,10 @@ func (s *Store) maybeAutoSyncApple() {
 		return
 	}
 	l.autoSynced[id] = true
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	go func() {
 		st, err := c.SyncAppleLibrary(ctx, "full", id)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.Code == "apple_library_sync_running" {
@@ -1376,11 +1376,11 @@ func (s *Store) PollAppleSync() {
 	if !l.open || s.client == nil || l.syncPolling {
 		return
 	}
-	c, ctx, gen := s.client, s.ctx, l.gen
+	c, ctx, epoch, gen := s.client, s.ctx, s.dbEpoch, l.gen
 	l.syncPolling = true
 	go func() {
 		st, err := c.AppleLibraryStatus(ctx)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			l.syncPolling = false
 			if err != nil || l.gen != gen {
 				return
@@ -1424,13 +1424,13 @@ func (s *Store) PollAppleSync() {
 // again. If a sync is already running, it attaches to the active sync status
 // instead of surfacing an error toast.
 func (s *Store) SyncApple() {
-	c, ctx, account := s.client, s.ctx, s.Library.AppleAccount
+	c, ctx, epoch, account := s.client, s.ctx, s.dbEpoch, s.Library.AppleAccount
 	if c == nil {
 		return
 	}
 	go func() {
 		st, err := c.SyncAppleLibrary(ctx, "", account)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.Code == "apple_library_sync_running" {
@@ -1461,7 +1461,7 @@ func (s *Store) SyncApple() {
 // runs a dry-run against POST /api/v1/apple-library/download to count eligible
 // and skipped items before queueing anything.
 func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	b := &s.Library.Bulk
 	if c == nil || b.Submitting {
 		return
@@ -1485,7 +1485,7 @@ func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
 	}
 	go func() {
 		res, err := c.DownloadAppleLibrary(ctx, req)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if b.gen != gen || !b.Open {
 				return
 			}
@@ -1503,7 +1503,7 @@ func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
 
 // ConfirmAppleBulkDownload submits the previewed bulk library download.
 func (s *Store) ConfirmAppleBulkDownload() {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	b := &s.Library.Bulk
 	if c == nil || !b.Open || b.Loading || b.SubmitInFlight() || b.Preview == nil || b.Preview.Eligible == 0 {
 		return
@@ -1523,7 +1523,7 @@ func (s *Store) ConfirmAppleBulkDownload() {
 	}
 	go func() {
 		res, err := c.DownloadAppleLibrary(ctx, req)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if b.submitGen == submitGen {
 				b.inFlight = false
 			}

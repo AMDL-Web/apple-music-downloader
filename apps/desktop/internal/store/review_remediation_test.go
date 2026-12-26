@@ -1306,15 +1306,12 @@ func TestStaleRecoveryDetailVerifyDoesNotResurrectJobRemovedByFullSnapshot(t *te
 	}
 
 	// Release stale detail 200 OK from cursor 11: must NOT resurrect job-201!
+	posts := wrapPostCounter(s)
+	before := posts.Load()
 	closeDetail.Do(func() { close(releaseDetail) })
 	settle(func() bool {
-		return !s.Queue.countBusy && !s.Queue.tabs[TabAll].busy
+		return posts.Load() >= before+1 && !s.Queue.countBusy && !s.Queue.tabs[TabAll].busy
 	})
-	// Force a drain round-trip through the UI thread so any queued postEpoch has run.
-	time.Sleep(25 * time.Millisecond)
-	var drained atomic.Bool
-	s.post(func() { drained.Store(true) })
-	settle(func() bool { return drained.Load() })
 
 	if s.Job("job-201") != nil || len(s.Jobs) != 200 || s.Counts.Total != 200 || s.DetailID != "" {
 		t.Fatalf("stale recovery detail verify resurrected job-201: job=%+v len=%d total=%d detail=%q",
@@ -1405,11 +1402,10 @@ func TestCursorResetDbEpochDropsOldDBDelayedResetAndSubmit(t *testing.T) {
 	settle(func() bool { return !s.Queue.countBusy && !s.Queue.tabs[TabAll].busy })
 
 	// Now release both old-DB HTTP responses: dbEpoch MUST drop them completely!
+	posts := wrapPostCounter(s)
+	before := posts.Load()
 	closeOldDB.Do(func() { close(releaseOldDB) })
-	time.Sleep(30 * time.Millisecond)
-	var drained atomic.Bool
-	s.post(func() { drained.Store(true) })
-	settle(func() bool { return drained.Load() })
+	settle(func() bool { return posts.Load() >= before+2 })
 
 	if s.Job("job-old-reset") != nil || s.Job("job-old-submit") != nil || len(s.Jobs) != 0 {
 		t.Fatalf("old-DB HTTP responses resurrected jobs across CursorReset: jobs=%+v", s.Jobs)
@@ -1580,12 +1576,10 @@ func TestMoveJobReadQueueAndLoadVideoRunNeverResurrectDeletedJobs(t *testing.T) 
 	})
 
 	// Release all three blocked HTTP responses.
+	posts := wrapPostCounter(s)
+	before := posts.Load()
 	closeAll.Do(func() { close(releaseAll) })
-	settle(func() bool { return videoDone.Load() && s.move == nil })
-	time.Sleep(25 * time.Millisecond)
-	var drained atomic.Bool
-	s.post(func() { drained.Store(true) })
-	settle(func() bool { return drained.Load() })
+	settle(func() bool { return videoDone.Load() && s.move == nil && posts.Load() >= before+3 })
 
 	if s.Job("j2") != nil || s.Job("j-mv") != nil {
 		t.Fatalf("deleted jobs resurrected: j2=%+v j-mv=%+v", s.Job("j2"), s.Job("j-mv"))
@@ -1595,5 +1589,396 @@ func TestMoveJobReadQueueAndLoadVideoRunNeverResurrectDeletedJobs(t *testing.T) 
 	}
 	if gotVideoJob == nil || !gotVideoJob.RecordOnly || gotVideoJob.ID == "j-mv" {
 		t.Fatalf("LoadVideoRun returned deleted run instead of RecordOnly fallback: %+v", gotVideoJob)
+	}
+}
+
+func wrapPostCounter(s *Store) *atomic.Int32 {
+	var n atomic.Int32
+	orig := s.post
+	s.post = func(fn func()) {
+		orig(func() {
+			fn()
+			n.Add(1)
+		})
+	}
+	return &n
+}
+
+func TestSnapshotOmissionDoesNotTombstoneSubmittedJobFollowedBySSE(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	s, _ := newTestStore(t)
+
+	// Establish baseline snapshot at cursor 9 (Live phase: submittedBeforeSnap == nil).
+	s.ApplyRecoverySnapshot(client.DownloadList{EventCursor: 9})
+
+	// Submit creates j-fresh before cursor 10 recovery snapshot arrives.
+	freshJob := domain.Job{ID: "j-fresh", Type: "album", Status: domain.JobQueued, CreatedAt: now, UpdatedAt: now}
+	if _, ok := s.acceptJob(freshJob); !ok {
+		t.Fatal("initial acceptJob failed")
+	}
+
+	// Cursor 10 empty recovery snapshot omits j-fresh (submitted concurrently after cursor 10 was built).
+	// Absence from snapshot MUST NOT tombstone j-fresh!
+	s.ApplyRecoverySnapshot(client.DownloadList{EventCursor: 10})
+
+	// Live SSE download_upserted(j-fresh)@11 arrives: must be accepted cleanly (not swallowed!).
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		EventID:      11,
+		Type:         "download_upserted",
+		Job:          &freshJob,
+		StatusCounts: domain.JobStatusCounts{Queued: 1, Total: 1},
+	})
+
+	if got := s.Job("j-fresh"); got == nil || got.Status != domain.JobQueued {
+		t.Fatalf("download_upserted@11 swallowed by false snapshot tombstone: job=%+v counts=%+v", got, s.Counts)
+	}
+	if s.Counts.Queued != 1 || len(s.Jobs) != 1 {
+		t.Fatalf("unexpected queue state: len(Jobs)=%d Counts=%+v", len(s.Jobs), s.Counts)
+	}
+}
+
+func TestConcurrentMoreQueueDuringRecoveryNeverSticksInPageLoading(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	items := make([]client.AlbumRecord, 201)
+	for i := range items {
+		items[i] = client.AlbumRecord{
+			ID: fmt.Sprintf("alb-%03d", i+1), Name: fmt.Sprintf("Album %d", i+1),
+			WantedAll: true, ReleaseTrackCount: 10, ActivityAt: now.Add(-time.Duration(i) * time.Minute),
+			Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 10, TracksWanted: 10},
+		}
+	}
+
+	var phase atomic.Int32 // 0=initial, 1=block MoreQueue #1, 2=recovery readTab + MoreQueue #2 blocked, 3=post-recovery
+	more1Entered := make(chan struct{}, 1)
+	releaseMore1 := make(chan struct{})
+	more2Entered := make(chan struct{}, 1)
+	releaseMore2 := make(chan struct{})
+	recoveryReadEntered := make(chan struct{}, 1)
+	releaseRecoveryRead := make(chan struct{})
+	var closeMore1, closeMore2, closeRec sync.Once
+	t.Cleanup(func() {
+		closeMore1.Do(func() { close(releaseMore1) })
+		closeMore2.Do(func() { close(releaseMore2) })
+		closeRec.Do(func() { close(releaseRecoveryRead) })
+	})
+	var more2Seen atomic.Bool
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10})
+	})
+	mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.LibrarySummary{
+			Albums: client.RecordCounts{Total: 201, States: map[domain.RecordState]int{domain.RecordComplete: 201}},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit == 1 {
+			testkit.Reply(w, http.StatusOK, client.AlbumRecords{Total: 0})
+			return
+		}
+		switch offset {
+		case 0:
+			if phase.Load() == 2 {
+				select {
+				case recoveryReadEntered <- struct{}{}:
+				default:
+				}
+				<-releaseRecoveryRead
+			}
+			testkit.Reply(w, http.StatusOK, client.AlbumRecords{Total: 201, Items: items[:100]})
+		case 100:
+			p := phase.Load()
+			if p == 1 {
+				select {
+				case more1Entered <- struct{}{}:
+				default:
+				}
+				<-releaseMore1
+			} else if p == 2 && more2Seen.CompareAndSwap(false, true) {
+				select {
+				case more2Entered <- struct{}{}:
+				default:
+				}
+				<-releaseMore2
+			}
+			testkit.Reply(w, http.StatusOK, client.AlbumRecords{Total: 201, Items: items[100:200]})
+		case 200:
+			testkit.Reply(w, http.StatusOK, client.AlbumRecords{Total: 201, Items: items[200:]})
+		default:
+			testkit.Reply(w, http.StatusOK, client.AlbumRecords{Total: 201})
+		}
+	})
+
+	s, settle := live(t, mux)
+	settle(func() bool { return s.Loaded })
+	posts := wrapPostCounter(s)
+
+	// 1. Block first page-2 MoreQueue.
+	phase.Store(1)
+	s.MoreQueue(TabAll)
+	testkit.Await(t, more1Entered)
+
+	// 2. Recovery snapshot starts readTab (blocked on offset 0) and resets More=PageIdle.
+	phase.Store(2)
+	s.ApplyRecoverySnapshot(client.DownloadList{EventCursor: 11})
+	testkit.Await(t, recoveryReadEntered)
+
+	// 3. While readTab is still in flight, start a second concurrent page-2 MoreQueue (blocked).
+	s.MoreQueue(TabAll)
+	testkit.Await(t, more2Entered)
+
+	// 4. Let recovery readTab complete FIRST (writes 200 items and increments views).
+	phase.Store(3)
+	closeRec.Do(func() { close(releaseRecoveryRead) })
+	settle(func() bool {
+		return !s.Queue.tabs[TabAll].busy && len(s.Queue.tabs[TabAll].streams[streamAlbums].items) == 200
+	})
+
+	// 5. Now release BOTH stale MoreQueue callbacks (#1 and #2).
+	before := posts.Load()
+	closeMore1.Do(func() { close(releaseMore1) })
+	closeMore2.Do(func() { close(releaseMore2) })
+	settle(func() bool { return posts.Load() >= before+2 })
+
+	if got := s.Queue.List(TabAll).More; got != PageIdle {
+		t.Fatalf("MoreQueue stuck in %v after recovery + dual pagination, want PageIdle", got)
+	}
+
+	// 6. Loading page 3 (item #201) must now succeed cleanly!
+	s.MoreQueue(TabAll)
+	settle(func() bool {
+		return s.Queue.List(TabAll).More == PageIdle && len(s.Queue.tabs[TabAll].streams[streamAlbums].items) == 201
+	})
+	if got := len(s.Queue.tabs[TabAll].streams[streamAlbums].items); got != 201 {
+		t.Fatalf("final album count = %d, want 201", got)
+	}
+}
+
+func TestCursorResetDbEpochDropsInFlightOldDBSearchResponse(t *testing.T) {
+	t.Parallel()
+	searchEntered := make(chan struct{}, 1)
+	releaseSearch := make(chan struct{})
+	var closeSearch sync.Once
+	t.Cleanup(func() { closeSearch.Do(func() { close(releaseSearch) }) })
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10})
+	})
+	mux.HandleFunc("GET /api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case searchEntered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-releaseSearch:
+		case <-r.Context().Done():
+			return
+		}
+		testkit.Reply(w, http.StatusOK, client.SearchResult{
+			Term: "old-db-album",
+			Albums: &client.HitGroup{Items: []client.SearchHit{{
+				Type: "album", ID: "alb-s", Name: "Old DB Album", TrackCount: 8,
+				Resource: &domain.ResourceMark{
+					Kind: domain.ResourceAlbum, ID: "alb-s",
+					State: domain.RecordPartial, TracksDone: 2, TracksWanted: 8, WantedAll: true,
+					ActiveJobID: "j-search",
+				},
+			}}},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.LibrarySummary{})
+	})
+	mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AlbumRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+	})
+
+	s, settle := live(t, mux)
+	settle(func() bool { return s.Loaded })
+	posts := wrapPostCounter(s)
+
+	// Start search against old DB and hold response carrying active_job_id=j-search.
+	oldEpoch := s.DBEpoch()
+	s.SearchNow("old-db-album")
+	testkit.Await(t, searchEntered)
+
+	// Job finishes & deletes on old DB, then CursorReset switches to an empty new DB.
+	s.ApplyMessage(domain.DownloadFeedMessage{EventID: 11, Type: "download_deleted", JobID: "j-search"})
+	s.applySnapshot(client.DownloadList{EventCursor: 1}, true, true)
+	settle(func() bool { return !s.Queue.countBusy && !s.Queue.tabs[TabAll].busy })
+
+	// Release blocked old-DB search handler and also verify an already-queued
+	// old-epoch applySearch callback is dropped by postEpoch even if it beat ctx cancel.
+	before := posts.Load()
+	closeSearch.Do(func() { close(releaseSearch) })
+	s.postEpoch(s.ctx, oldEpoch, func() {
+		s.applySearch(s.Search.gen, "old-db-album", client.SearchResult{
+			Term: "old-db-album",
+			Albums: &client.HitGroup{Items: []client.SearchHit{{
+				Type: "album", ID: "alb-s", Name: "Old DB Album", TrackCount: 8,
+				Resource: &domain.ResourceMark{
+					Kind: domain.ResourceAlbum, ID: "alb-s",
+					State: domain.RecordPartial, TracksDone: 2, TracksWanted: 8, WantedAll: true,
+					ActiveJobID: "j-search",
+				},
+			}}},
+		}, nil)
+	})
+	settle(func() bool { return posts.Load() >= before+1 })
+
+	if s.Search.Result != nil {
+		t.Fatalf("old-DB search response leaked across CursorReset: %+v", s.Search.Result)
+	}
+	if s.Search.Status == SearchLoading {
+		t.Fatal("Search remained stuck in SearchLoading after CursorReset")
+	}
+	if got, activeID := s.HitMark(client.SearchHit{Type: "album", ID: "alb-s", TrackCount: 8}); got != MarkNone || activeID != "" {
+		t.Fatalf("HitMark = (%v, %q), want (MarkNone, \"\")", got, activeID)
+	}
+}
+
+func TestStationDownloadDeletedDuringTabAllReadDoesNotResurrectRow(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	stJob := domain.Job{
+		ID: "st-1", Type: "station", Status: domain.JobCompleted,
+		Title: "Night Station", CreatedAt: now, UpdatedAt: now, FinishedAt: &now,
+	}
+
+	var phase atomic.Int32 // 0=initial with st-1, 1=block recovery station read returning st-1, 2=deleted (empty)
+	stationReadEntered := make(chan struct{}, 1)
+	releaseStationRead := make(chan struct{})
+	var closeStation sync.Once
+	t.Cleanup(func() { closeStation.Do(func() { close(releaseStationRead) }) })
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("resource_kind") == "none" {
+			if phase.Load() == 2 {
+				testkit.Reply(w, http.StatusOK, client.DownloadList{Total: 0})
+				return
+			}
+			if phase.Load() == 1 && q.Get("limit") != "1" {
+				select {
+				case stationReadEntered <- struct{}{}:
+				default:
+				}
+				<-releaseStationRead
+			}
+			testkit.Reply(w, http.StatusOK, client.DownloadList{Downloads: []domain.Job{stJob}, Total: 1})
+			return
+		}
+		if phase.Load() == 2 {
+			testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 12})
+			return
+		}
+		testkit.Reply(w, http.StatusOK, client.DownloadList{
+			EventCursor:  10,
+			Total:        1,
+			StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+			Downloads:    []domain.Job{stJob},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/library/pending", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("GET /api/v1/library/summary", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.LibrarySummary{})
+	})
+	mux.HandleFunc("GET /api/v1/library/albums", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AlbumRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/playlists", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.PlaylistRecords{})
+	})
+	mux.HandleFunc("GET /api/v1/library/music-videos", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.MusicVideoRecords{})
+	})
+
+	s, settle := live(t, mux)
+	settle(func() bool { return s.Loaded })
+	if rows, _ := s.QueueRows(TabAll); len(rows) != 1 || rows[0].Key() != "run:st-1" {
+		t.Fatalf("initial TabAll rows = %+v, want [run:st-1]", rows)
+	}
+
+	// Start recovery snapshot so TabAll readTab blocks on no_record=true returning st-1.
+	phase.Store(1)
+	s.ApplyRecoverySnapshot(client.DownloadList{
+		EventCursor:  11,
+		Total:        1,
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+		Downloads:    []domain.Job{stJob},
+	})
+	testkit.Await(t, stationReadEntered)
+
+	// While TabAll read is blocked, st-1 is deleted on backend and download_deleted@12 arrives.
+	phase.Store(2)
+	s.ApplyMessage(domain.DownloadFeedMessage{
+		EventID:      12,
+		Type:         "download_deleted",
+		JobID:        "st-1",
+		StatusCounts: domain.JobStatusCounts{},
+	})
+
+	// Release stale TabAll station read; must be discarded/filtered and re-read cleanly.
+	closeStation.Do(func() { close(releaseStationRead) })
+	settle(func() bool {
+		return !s.Queue.countBusy && !s.Queue.tabs[TabAll].busy && !s.Queue.tabs[TabDone].busy && !s.Queue.tabs[TabFailed].busy
+	})
+
+	if s.Job("st-1") != nil || s.Counts.Total != 0 {
+		t.Fatalf("station job state corrupted: job=%+v counts=%+v", s.Job("st-1"), s.Counts)
+	}
+	if rows, _ := s.QueueRows(TabAll); len(rows) != 0 {
+		t.Fatalf("stale TabAll read resurrected deleted station row: %+v", rows)
 	}
 }

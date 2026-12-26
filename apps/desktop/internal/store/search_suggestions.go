@@ -15,7 +15,7 @@ const (
 // than the catalog query: losing focus cancels only this read. A backend
 // without the optional endpoint leaves the ordinary search untouched.
 func (s *Store) Suggest(term string, show func([]string)) context.CancelFunc {
-	c, sf := s.client, s.searchStorefront()
+	c, sf, epoch := s.client, s.searchStorefront(), s.dbEpoch
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.after(suggestionDelay, func() {
 		if ctx.Err() != nil {
@@ -38,7 +38,7 @@ func (s *Store) Suggest(term string, show func([]string)) context.CancelFunc {
 				}
 			}
 			if len(items) > 0 {
-				s.postIf(ctx, func() { show(items) })
+				s.postEpoch(ctx, epoch, func() { show(items) })
 			}
 		}()
 	})

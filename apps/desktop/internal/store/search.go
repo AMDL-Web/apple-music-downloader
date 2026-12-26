@@ -250,9 +250,9 @@ func (s *Store) wantSearch(term string, immediate bool) {
 	// The list keeps its height while typing pauses.
 	q.Term, q.Status, q.Stale, q.Err, q.ErrKind, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", ErrKindUnknown, nil, time.Time{}
 	s.markDirty(DirtySearch)
-	gen, ctx := q.gen, s.searchContext()
+	gen, ctx, epoch := q.gen, s.searchContext(), s.dbEpoch
 	s.after(searchDelay, func() {
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if s.Search.gen == gen {
 				s.startSearch(term)
 			}
@@ -277,10 +277,10 @@ func (s *Store) startSearch(term string) {
 		q.Status, q.Stale, q.Err, q.ErrKind = SearchFailed, false, locales.StoreNotConnected(), ErrKindUnreachable
 		return
 	}
-	c, ctx, gen, storefront := s.client, s.searchContext(), q.gen, s.searchStorefrontFor(term)
+	c, ctx, epoch, gen, storefront := s.client, s.searchContext(), s.dbEpoch, q.gen, s.searchStorefrontFor(term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Limit: SearchFirst})
-		s.postIf(ctx, func() { s.applySearch(gen, term, r, err) })
+		s.postEpoch(ctx, epoch, func() { s.applySearch(gen, term, r, err) })
 	}()
 }
 
@@ -367,10 +367,10 @@ func (s *Store) MoreSearch(group string) {
 	}
 	q.More[group] = PageLoading
 	s.markDirty(DirtySearch)
-	c, ctx, gen, term, offset, storefront := s.client, s.searchContext(), q.gen, q.Term, g.NextOffset, s.searchStorefrontFor(q.Term)
+	c, ctx, epoch, gen, term, offset, storefront := s.client, s.searchContext(), s.dbEpoch, q.gen, q.Term, g.NextOffset, s.searchStorefrontFor(q.Term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Types: []string{group}, Offset: offset, Limit: SearchMore})
-		s.postIf(ctx, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
+		s.postEpoch(ctx, epoch, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
 	}()
 }
 
@@ -488,10 +488,10 @@ func (s *Store) ensureMusicVideos() {
 	}
 	q.More[group] = PageLoading
 	s.markDirty(DirtySearch)
-	c, ctx, gen, term, storefront := s.client, s.searchContext(), q.gen, q.Term, s.searchStorefrontFor(q.Term)
+	c, ctx, epoch, gen, term, storefront := s.client, s.searchContext(), s.dbEpoch, q.gen, q.Term, s.searchStorefrontFor(q.Term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Types: []string{group}, Limit: SearchMore})
-		s.postIf(ctx, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
+		s.postEpoch(ctx, epoch, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
 	}()
 }
 
@@ -755,15 +755,35 @@ func (s *Store) MoreArtist() {
 
 func (s *Store) readArtistPage(offset int) {
 	a := &s.Search.Artist
-	c, gen, id, storefront, include, reqKey := s.client, a.gen, a.ID, a.Storefront, a.Include, a.key
+	c, epoch, gen, id, storefront, include, reqKey := s.client, s.dbEpoch, a.gen, a.ID, a.Storefront, a.Include, a.key
 	reqRegion := cmp.Or(storefront, s.SearchRegion())
 	sf := cmp.Or(storefront, s.searchStorefront())
 	ctx, cancel := context.WithCancel(s.ctx)
 	a.cancel = cancel
 	go func() {
 		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: sf, Include: include, Limit: ArtistPage, Offset: offset})
-		s.postIf(ctx, func() { s.applyArtistWith(gen, id, storefront, include, reqKey, reqRegion, r, err, offset > 0) })
+		s.postEpoch(ctx, epoch, func() { s.applyArtistWith(gen, id, storefront, include, reqKey, reqRegion, r, err, offset > 0) })
 	}()
+}
+
+func stripHitGroupResources(g *client.HitGroup) {
+	if g == nil {
+		return
+	}
+	for i := range g.Items {
+		g.Items[i].Resource = nil
+	}
+}
+
+func stripSearchResultResources(r *client.SearchResult) {
+	if r == nil {
+		return
+	}
+	stripHitGroupResources(r.Songs)
+	stripHitGroupResources(r.Albums)
+	stripHitGroupResources(r.Playlists)
+	stripHitGroupResources(r.Artists)
+	stripHitGroupResources(r.MusicVideos)
 }
 
 func (a *ArtistPages) putArtistCache(key string, gen int, entry artistEntry) {

@@ -259,8 +259,8 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 				// Bump stream view so any in-flight MoreQueue page started
 				// before this deletion is discarded.
 				l.views[idx]++
-				if l.More == PageLoading {
-					l.More = PageIdle
+				if l.More == PageLoading && l.moreStream == idx {
+					l.cancelMoreLoading()
 				}
 			}
 			if l.busy {

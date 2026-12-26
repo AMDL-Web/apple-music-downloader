@@ -475,11 +475,14 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	preserveNewer := !allowCursorReset && enforceCursor
 	if allowCursorReset {
 		// Confirmed database replacement: fence out every in-flight HTTP
-		// callback from the old DB, drop stale tombstones/cursors/followers,
-		// and clear in-flight UI flags whose old-epoch callbacks will be
-		// dropped.
+		// callback from the old DB, drop stale tombstones/cursors/followers/
+		// caches/resource marks, and clear in-flight UI flags whose old-epoch
+		// callbacks will be dropped.
 		s.dbEpoch++
 		s.clearDeletedJobs()
+		clear(s.Records.marks)
+		clear(s.Records.releaseTracks)
+		clear(s.Records.staleMarks)
 		clear(s.Records.eventCursor)
 		clear(s.Records.gone)
 		for id, cancel := range s.followers {
@@ -493,17 +496,82 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 			s.Queue.tabs[t].busy = false
 			s.Queue.tabs[t].again = false
 			s.Queue.tabs[t].More = PageIdle
+			s.Queue.tabs[t].moreGen++
 		}
 		s.Omni.Submitting = false
+		for _, link := range s.Omni.Links {
+			if link != nil {
+				if link.cancel != nil {
+					link.cancel()
+					link.cancel = nil
+				}
+				link.lookingUp = false
+				link.Lookup.Resource = nil
+			}
+		}
+		for _, link := range s.Omni.cache {
+			if link != nil && link.cancel != nil {
+				link.cancel()
+				link.cancel = nil
+				link.lookingUp = false
+			}
+		}
+		clear(s.Omni.cache)
+		s.Search.stopReads()
+		if s.Search.Status == SearchLoading {
+			s.Search.Status = SearchIdle
+		}
+		s.Search.More = nil
+		if s.Search.cache != nil {
+			s.Search.cache.dropIf(func(string) bool { return true })
+		}
+		if s.Search.emptyProbed != nil {
+			s.Search.emptyProbed.dropIf(func(string) bool { return true })
+		}
+		stripSearchResultResources(s.Search.Result)
+		s.Search.Artist.stopRead()
+		if s.Search.Artist.Status == SearchLoading {
+			s.Search.Artist.Status = SearchIdle
+		}
+		s.Search.Artist.Switching = false
+		s.Search.Artist.More = PageIdle
+		if s.Search.Artist.cache != nil {
+			s.Search.Artist.cache.dropIf(func(string) bool { return true })
+		}
+		stripHitGroupResources(&s.Search.Artist.Albums)
+		s.Search.Album.stopRead()
+		if s.Search.Album.Status == SearchLoading {
+			s.Search.Album.Status = SearchIdle
+		}
+		if s.Search.Album.cache != nil {
+			s.Search.Album.cache.dropIf(func(string) bool { return true })
+		}
+		s.Search.Album.Hit.Resource = nil
+		s.Search.Album.Album.Resource = nil
+		clear(s.Search.Album.items)
+		clear(s.Search.Album.read)
+		s.Search.Album.Run.Key = ""
 		clear(s.Search.Starting)
 		clear(s.Search.sent)
 		clear(s.Search.gone)
+		clear(s.Search.songWatch)
+		s.Library.stopRead()
+		s.Library.syncPolling = false
+		s.Library.Bulk.Loading = false
+		s.Library.Bulk.Submitting = false
+		s.Library.Bulk.inFlight = false
 		clear(s.Library.Added)
+		clear(s.Library.Marks)
+		clear(s.Library.Kept)
+		clear(s.Library.appleRead)
+		clear(s.Library.appleReadMarkGen)
+		for i := range s.Library.Apple.Items {
+			s.Library.Apple.Items[i].Resource = nil
+		}
 		s.Library.songReading = nil
-		s.Search.Album.Run.Key = ""
-		clear(s.Search.Album.read)
 		s.move = nil
 		s.submittedBeforeSnap = nil
+		s.markDirty(DirtySearch | DirtyArtist | DirtyAlbum | DirtyOmni | DirtyLibrary)
 	} else if !enforceCursor {
 		s.clearDeletedJobs()
 	}
@@ -606,18 +674,6 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 				if recovery {
 					verifyOutOfWindowDetail = s.DetailID
 				}
-			}
-		}
-	}
-	if !truncated && enforceCursor && !allowCursorReset {
-		// On a complete, non-truncated snapshot of the same DB, any previously
-		// known non-synthetic job absent from keep (which already retains
-		// submittedBeforeSnap and jobs with stateCursor > l.EventCursor) was
-		// deleted on the server. Tombstone it so delayed HTTP detail/move/read
-		// responses cannot resurrect it.
-		for id, j := range s.byID {
-			if keep[id] == nil && j != nil && !j.RecordOnly {
-				s.markJobDeleted(id)
 			}
 		}
 	}
@@ -1090,12 +1146,18 @@ func (s *Store) remove(id string) {
 	delete(s.submittedBeforeSnap, id)
 	j := s.byID[id]
 	if j == nil {
+		s.Queue.invalidateStationReads(s)
 		s.batch.forget(id)
 		s.batch.resetIfIdle(s.Count(TabActive))
-		s.Queue.runGone(s, id)
+		if !s.Queue.runGone(s, id) && s.Queue.open {
+			s.Queue.count(s)
+		}
 		s.notifyBatch.remove(id)
 		s.flushNotifyBatchIfIdle()
 		return
+	}
+	if j.ResourceID == "" {
+		s.Queue.invalidateStationReads(s)
 	}
 	s.Queue.runFeed(s, j, true)
 	delete(s.byID, id)

@@ -469,6 +469,10 @@ func (s *Store) Client() *client.Client { return s.client }
 // its backend connection via Connect or Close.
 func (s *Store) ConnGen() uint64 { return s.connGen }
 
+// DBEpoch returns a monotonic counter incremented on reset, Connect, and
+// confirmed backend database replacement (CursorReset).
+func (s *Store) DBEpoch() uint64 { return s.dbEpoch }
+
 // Connect starts following c, dropping everything known about the previous
 // backend. A nil c only disconnects.
 func (s *Store) Connect(c *client.Client) {

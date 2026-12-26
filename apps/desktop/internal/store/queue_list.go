@@ -201,7 +201,9 @@ type tabList struct {
 	Status      SearchStatus
 	Err         string
 	// More is the next page being read, or the last that failed.
-	More PageState
+	More       PageState
+	moreGen    uint64
+	moreStream int
 	// views count the fresh reads of each stream that landed, so a next
 	// page read before one is dropped.
 	views [streamCount]int
@@ -210,6 +212,15 @@ type tabList struct {
 	busy, again bool
 	readGen     uint64
 	minReadGen  uint64
+}
+
+func (l *tabList) cancelMoreLoading() bool {
+	if l.More != PageLoading {
+		return false
+	}
+	l.More = PageIdle
+	l.moreGen++
+	return true
 }
 
 // QueueList is what the queue lists below Up next, per tab: amdl's records
@@ -1100,14 +1111,24 @@ func (s *Store) MoreQueue(t Tab) {
 	}
 	st := &l.streams[pick]
 	offset := len(st.items)
+	l.moreGen++
+	mgen := l.moreGen
+	l.moreStream = pick
 	l.More, st.want = PageLoading, offset+queuePage
 	s.markDirty(DirtyQueue)
 	c, ctx, epoch, view := s.client, s.ctx, s.dbEpoch, l.views[pick]
 	go func() {
 		items, total, err := readStream(ctx, c, pick, t, offset, queuePage)
 		s.postEpoch(ctx, epoch, func() {
+			if pick == streamStations && err == nil {
+				filtered, dropped := s.filterDeletedStationRows(items)
+				if dropped > 0 {
+					items = filtered
+					total = max(len(l.streams[pick].items)+len(filtered), total-dropped)
+				}
+			}
 			prevLen := len(l.streams[pick].items)
-			applied, dirty := l.applyMore(view, pick, offset, items, total, err)
+			applied, dirty := l.applyMore(mgen, view, pick, offset, items, total, err)
 			if !applied {
 				if dirty {
 					s.markDirty(DirtyQueue)
@@ -1138,8 +1159,16 @@ func (s *Store) MoreQueue(t Tab) {
 // applyMore adds a next page read at offset of stream i, unless a fresh
 // read of it landed meanwhile. It reports whether the page was merged into
 // stream i and whether visible pagination state changed.
-func (l *tabList) applyMore(view, i, offset int, items []QueueRow, total int, err error) (applied, dirty bool) {
+func (l *tabList) applyMore(mgen uint64, view, i, offset int, items []QueueRow, total int, err error) (applied, dirty bool) {
+	if mgen != l.moreGen {
+		return false, false
+	}
 	if view != l.views[i] {
+		if l.More == PageLoading {
+			l.More = PageIdle
+			l.moreGen++
+			return false, true
+		}
 		return false, false
 	}
 	st := &l.streams[i]
@@ -1244,8 +1273,19 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 						l.again = true
 						continue
 					}
+					if i == streamStations {
+						filtered, dropped := s.filterDeletedStationRows(streams[i].items)
+						if dropped > 0 {
+							streams[i].items = filtered
+							streams[i].total = max(len(filtered), streams[i].total-dropped)
+							streams[i].rebuildIndex()
+						}
+					}
 					l.streams[i] = streams[i]
 					l.views[i]++
+					if l.More == PageLoading && l.moreStream == i {
+						l.cancelMoreLoading()
+					}
 					if i != streamStations {
 						for _, row := range streams[i].items {
 							if row.Record == nil {
@@ -1668,7 +1708,7 @@ func (s *Store) reconcileRecordsAfterSnapshot() {
 			for i := range l.views {
 				l.views[i]++
 			}
-			l.More = PageIdle
+			l.cancelMoreLoading()
 			l.minReadGen = l.readGen + 1
 			l.stale = true
 			q.readTab(s, t)
@@ -1694,7 +1734,7 @@ func (s *Store) recordsChanged() {
 			for i := range l.views {
 				l.views[i]++
 			}
-			l.More = PageIdle
+			l.cancelMoreLoading()
 			if l.read {
 				l.minReadGen = l.readGen + 1
 				q.readTab(s, t)
@@ -1827,15 +1867,57 @@ func (q *QueueList) runFeedWith(s *Store, j *Job, gone, hadPrev bool, prevUpdate
 	}
 }
 
+// filterDeletedStationRows removes any station run rows already tombstoned via
+// download_deleted so in-flight or stale queue reads never resurrect deleted
+// station jobs.
+func (s *Store) filterDeletedStationRows(rows []QueueRow) ([]QueueRow, int) {
+	if len(rows) == 0 || len(s.deletedJobs) == 0 {
+		return rows, 0
+	}
+	kept := rows[:0]
+	dropped := 0
+	for _, row := range rows {
+		if row.Run != nil && s.isJobDeleted(row.Run.ID) {
+			dropped++
+			continue
+		}
+		kept = append(kept, row)
+	}
+	return kept, dropped
+}
+
+// invalidateStationReads fences in-flight queue tab and pagination reads on
+// streamStations after a download_deleted event so an older TabAll/TabDone/
+// TabFailed read cannot re-insert the deleted station job.
+func (q *QueueList) invalidateStationReads(s *Store) {
+	if !q.open {
+		return
+	}
+	q.minCountGen = q.countGen + 1
+	for _, t := range []Tab{TabAll, TabDone, TabFailed} {
+		l := &q.tabs[t]
+		l.views[streamStations]++
+		if l.More == PageLoading && l.moreStream == streamStations {
+			l.cancelMoreLoading()
+		}
+		if l.busy {
+			l.minReadGen = l.readGen + 1
+			l.stale = true
+			l.again = true
+		}
+	}
+}
+
 // runGone drops a deleted run of no record the store held only in a list.
-func (q *QueueList) runGone(s *Store, id string) {
+func (q *QueueList) runGone(s *Store, id string) bool {
 	for t := range q.tabs {
 		st := &q.tabs[t].streams[streamStations]
 		if at, ok := st.index[id]; ok {
 			q.runFeed(s, st.items[at].Run, true)
-			return
+			return true
 		}
 	}
+	return false
 }
 
 // dropRecord takes a removed record out of every tab's list.

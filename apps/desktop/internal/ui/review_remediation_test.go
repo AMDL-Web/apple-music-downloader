@@ -3,9 +3,13 @@ package ui
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,7 +24,10 @@ import (
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
+	"amdl/internal/hooks"
 	"amdl/internal/outputrule"
 	"amdl/internal/themes"
 )
@@ -1303,4 +1310,286 @@ func TestHookConflictConsecutiveSamePresetReloadUpdatesRenderedOrigin(t *testing
 	if a.hookAsk.baseRev != "rev-3" {
 		t.Fatalf("second Reload baseRev = %q, want rev-3", a.hookAsk.baseRev)
 	}
+}
+
+type uiTestSQLiteHooksStore struct{ s *db.Store }
+
+func (a uiTestSQLiteHooksStore) LoadHooksState(ctx context.Context) (bool, bool, []hooks.StoredWebhook, error) {
+	enabled, set, rows, err := a.s.LoadHooksState(ctx)
+	if err != nil {
+		return false, false, nil, err
+	}
+	out := make([]hooks.StoredWebhook, len(rows))
+	for i, r := range rows {
+		out[i] = hooks.StoredWebhook{Name: r.Name, Position: r.Position, EntryJSON: r.EntryJSON}
+	}
+	return enabled, set, out, nil
+}
+func (a uiTestSQLiteHooksStore) SetHooksEnabled(ctx context.Context, enabled bool) error {
+	return a.s.SetHooksEnabled(ctx, enabled)
+}
+func (a uiTestSQLiteHooksStore) UpsertWebhookHook(ctx context.Context, name string, entryJSON []byte) error {
+	return a.s.UpsertWebhookHook(ctx, name, entryJSON)
+}
+func (a uiTestSQLiteHooksStore) DeleteWebhookHook(ctx context.Context, name string) (bool, error) {
+	return a.s.DeleteWebhookHook(ctx, name)
+}
+
+func TestHookConflict409And404WithFollowUpGET503LocksExactConflictBanner(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	newSQLiteEditor := func(t *testing.T) (*db.Store, *hooks.Editor, *hooks.Dispatcher) {
+		t.Helper()
+		dbStore := dbtest.Open(t)
+		cfg, _ := hooks.MergeConfig(true, nil, nil)
+		disp := hooks.NewDispatcher(cfg, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		ed := hooks.NewEditor(uiTestSQLiteHooksStore{s: dbStore}, nil, disp)
+		return dbStore, ed, disp
+	}
+
+	makeHandlers := func(ed *hooks.Editor, disp *hooks.Dispatcher, failGet503 *atomic.Bool, onPreSaveGet func()) map[string]http.HandlerFunc {
+		var getCalls atomic.Int32
+		return map[string]http.HandlerFunc{
+			"GET /api/v1/hooks": func(w http.ResponseWriter, r *http.Request) {
+				if failGet503.Load() {
+					testkit.Reply(w, http.StatusServiceUnavailable, map[string]any{
+						"error": map[string]string{"code": "service_unavailable", "message": "backend temporarily unavailable"},
+					})
+					return
+				}
+				listing := disp.List()
+				if getCalls.Add(1) == 1 && onPreSaveGet != nil {
+					onPreSaveGet()
+				}
+				testkit.Reply(w, http.StatusOK, listing)
+			},
+			"PUT /api/v1/hooks/{name}": func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Preset string            `json:"preset"`
+					Values map[string]string `json:"values"`
+					Events []string          `json:"events"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				patch := hooks.WebhookPatch{
+					CreateOnly: strings.TrimSpace(r.Header.Get("If-None-Match")) == "*",
+				}
+				if raw := strings.TrimSpace(r.Header.Get("If-Match")); raw != "" && raw != "*" {
+					raw = strings.TrimPrefix(strings.TrimPrefix(raw, "W/"), "w/")
+					patch.ExpectedRevision = strings.Trim(raw, `"`)
+				}
+				if len(req.Events) > 0 {
+					ev := req.Events
+					patch.Events = &ev
+				}
+				if req.Preset != "" {
+					p := req.Preset
+					patch.Preset = &p
+					u := req.Values["url"]
+					patch.URL = &u
+				}
+				name := strings.TrimPrefix(r.URL.Path, "/api/v1/hooks/")
+				entry, err := ed.PutWebhook(name, patch)
+				switch {
+				case err == nil:
+					testkit.Reply(w, http.StatusOK, entry)
+				case errors.Is(err, hooks.ErrAlreadyExists):
+					testkit.Reply(w, http.StatusConflict, map[string]any{
+						"error": map[string]string{"code": "hook_exists", "message": "already exists"},
+					})
+				case errors.Is(err, hooks.ErrConflict):
+					testkit.Reply(w, http.StatusConflict, map[string]any{
+						"error": map[string]string{"code": "hook_conflict", "message": "modified externally"},
+					})
+				case errors.Is(err, hooks.ErrNotFound):
+					testkit.Reply(w, http.StatusNotFound, map[string]any{
+						"error": map[string]string{"code": "hook_not_found", "message": "not found"},
+					})
+				default:
+					testkit.Reply(w, http.StatusUnprocessableEntity, map[string]any{
+						"error": map[string]string{"code": "invalid_hook", "message": err.Error()},
+					})
+				}
+			},
+		}
+	}
+
+	toClientEntry := func(e hooks.ListedEntry) client.HookEntry {
+		raw, _ := json.Marshal(e)
+		var out client.HookEntry
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+
+	t.Run("409_hook_conflict_then_503_locks_changed_banner_and_reload_recovers", func(t *testing.T) {
+		dbStore, ed, disp := newSQLiteEditor(t)
+		ev := []string{"job_finished"}
+		u0 := "https://ntfy.example/initial"
+		p0 := "ntfy"
+		created, err := ed.PutWebhook("alerts", hooks.WebhookPatch{CreateOnly: true, Preset: &p0, URL: &u0, Events: &ev})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var failGet503 atomic.Bool
+		a, run := demoOver(t, makeHandlers(ed, disp, &failGet503, func() {
+			// Between pre-save GET and PUT, Client B adds a signing secret in SQLite
+			// and subsequent GET /api/v1/hooks returns 503.
+			sec := "b-signing-key"
+			if _, err := ed.PutWebhook("alerts", hooks.WebhookPatch{Secret: &sec}); err != nil {
+				t.Errorf("Client B secret update: %v", err)
+			}
+			failGet503.Store(true)
+		}))
+		run(func() bool { return a.Store.Loaded })
+		a.Store.Server.HookPresets = []client.HookPreset{{
+			ID: "ntfy", Name: "ntfy", Kind: "notify", Events: []string{"job_finished"},
+			Fields: []client.HookField{{Key: "url", Label: "Topic URL"}},
+		}}
+		orig := toClientEntry(created)
+		a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{orig}}
+
+		tt := stillTester(a.View, 1280, 840)
+		defer tt.Close()
+		tt.Frame()
+
+		a.openHookSheet(&orig, "")
+		a.hookAsk.replace = true
+		a.choosePreset(a.hookAsk, "ntfy")
+		a.hookAsk.fieldSigs["url"].Set("https://ntfy.example/a-replace")
+		tt.Frame()
+
+		a.saveHook(a.hookAsk)
+		run(func() bool { return !a.hookAsk.busy })
+		tt.Frame()
+		// Extra Sync/Frame must NOT wipe the locked conflict banner with stale cache!
+		a.Sync()
+		tt.Frame()
+
+		if a.hookAsk == nil || !a.hookAsk.open || a.hookAsk.conflictKind != "changed" || !a.hookAsk.conflictLocked {
+			t.Fatalf("409+503 did not lock changed conflict banner: %+v", a.hookAsk)
+		}
+		if !tt.HasText(locales.ActionReload()) || !tt.HasText(locales.ActionOverwrite()) {
+			t.Fatalf("409+503 missing Reload/Overwrite actions; texts=%v", tt.Texts())
+		}
+		// Verify SQLite still holds Client B's secret intact.
+		_, _, rows, err := dbStore.LoadHooksState(context.Background())
+		if err != nil || len(rows) != 1 || !strings.Contains(string(rows[0].EntryJSON), "b-signing-key") {
+			t.Fatalf("Client B secret lost in SQLite: %+v (err=%v)", rows, err)
+		}
+
+		// Once backend GET recovers, clicking Reload fetches fresh SQLite entry and updates baseRev.
+		failGet503.Store(false)
+		if err := tt.Click(locales.ActionReload()); err != nil {
+			t.Fatalf("click Reload after 503 recovery: %v", err)
+		}
+		run(func() bool { return !a.hookAsk.busy && a.hookAsk.conflictKind == "" })
+		tt.Frame()
+		if a.hookAsk.conflictLocked || a.hookAsk.baseRev == created.Revision || a.hookAsk.baseRev == "" {
+			t.Fatalf("Reload after 503 recovery did not refresh revision: locked=%v baseRev=%q old=%q", a.hookAsk.conflictLocked, a.hookAsk.baseRev, created.Revision)
+		}
+	})
+
+	t.Run("404_hook_not_found_then_503_locks_deleted_banner", func(t *testing.T) {
+		dbStore, ed, disp := newSQLiteEditor(t)
+		ev := []string{"job_finished"}
+		u0 := "https://ntfy.example/initial"
+		p0 := "ntfy"
+		created, err := ed.PutWebhook("alerts", hooks.WebhookPatch{CreateOnly: true, Preset: &p0, URL: &u0, Events: &ev})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var failGet503 atomic.Bool
+		a, run := demoOver(t, makeHandlers(ed, disp, &failGet503, func() {
+			// Between pre-save GET and PUT, Client B deletes "alerts" from SQLite
+			// and subsequent GET /api/v1/hooks returns 503.
+			if err := ed.Delete("alerts"); err != nil {
+				t.Errorf("Client B delete: %v", err)
+			}
+			failGet503.Store(true)
+		}))
+		run(func() bool { return a.Store.Loaded })
+		a.Store.Server.HookPresets = []client.HookPreset{{
+			ID: "ntfy", Name: "ntfy", Kind: "notify", Events: []string{"job_finished"},
+			Fields: []client.HookField{{Key: "url", Label: "Topic URL"}},
+		}}
+		orig := toClientEntry(created)
+		a.Store.Server.Hooks = &client.Hooks{Enabled: true, Entries: []client.HookEntry{orig}}
+
+		tt := stillTester(a.View, 1280, 840)
+		defer tt.Close()
+		tt.Frame()
+
+		a.openHookSheet(&orig, "")
+		a.hookAsk.events["job_failed"] = true
+		tt.Frame()
+
+		a.saveHook(a.hookAsk)
+		run(func() bool { return !a.hookAsk.busy })
+		tt.Frame()
+		a.Sync()
+		tt.Frame()
+
+		if a.hookAsk == nil || !a.hookAsk.open || a.hookAsk.conflictKind != "deleted" || !a.hookAsk.conflictLocked {
+			t.Fatalf("404+503 did not lock deleted conflict banner (must not clear or misreport as changed): %+v", a.hookAsk)
+		}
+		if !tt.HasText(locales.ActionRecreate()) || !tt.HasText(locales.EditorConflictDeleted()) {
+			t.Fatalf("404+503 missing deleted conflict copy / Recreate button; texts=%v", tt.Texts())
+		}
+		if tt.HasText(locales.ActionOverwrite()) {
+			t.Fatalf("404+503 unexpectedly rendered Overwrite instead of Recreate; texts=%v", tt.Texts())
+		}
+		_, _, rows, err := dbStore.LoadHooksState(context.Background())
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("deleted hook was resurrected in SQLite: %+v (err=%v)", rows, err)
+		}
+	})
+
+	t.Run("409_hook_exists_then_503_locks_create_collision_banner", func(t *testing.T) {
+		dbStore, ed, disp := newSQLiteEditor(t)
+		var failGet503 atomic.Bool
+		a, run := demoOver(t, makeHandlers(ed, disp, &failGet503, func() {
+			ev := []string{"job_finished"}
+			uB := "https://ntfy.example/client-b"
+			p0 := "ntfy"
+			if _, err := ed.PutWebhook("alerts", hooks.WebhookPatch{CreateOnly: true, Preset: &p0, URL: &uB, Events: &ev}); err != nil {
+				t.Errorf("Client B create: %v", err)
+			}
+			failGet503.Store(true)
+		}))
+		run(func() bool { return a.Store.Loaded })
+		a.Store.Server.HookPresets = []client.HookPreset{{
+			ID: "ntfy", Name: "ntfy", Kind: "notify", Events: []string{"job_finished"},
+			Fields: []client.HookField{{Key: "url", Label: "Topic URL"}},
+		}}
+		a.Store.Server.Hooks = &client.Hooks{Enabled: true}
+
+		tt := stillTester(a.View, 1280, 840)
+		defer tt.Close()
+		tt.Frame()
+
+		a.openHookSheet(nil, "ntfy")
+		a.hookAsk.name = "alerts"
+		a.hookAsk.nameSig.Set("alerts")
+		a.hookAsk.fieldSigs["url"].Set("https://ntfy.example/client-a")
+		tt.Frame()
+
+		a.saveHook(a.hookAsk)
+		run(func() bool { return !a.hookAsk.busy })
+		tt.Frame()
+		a.Sync()
+		tt.Frame()
+
+		if a.hookAsk == nil || !a.hookAsk.open || a.hookAsk.editing != "alerts" || a.hookAsk.conflictKind != "changed" || !a.hookAsk.conflictLocked {
+			t.Fatalf("409 hook_exists + 503 did not lock conflict banner: %+v", a.hookAsk)
+		}
+		if !tt.HasText(locales.ActionReload()) || !tt.HasText(locales.ActionOverwrite()) {
+			t.Fatalf("409 hook_exists + 503 missing Reload/Overwrite buttons; texts=%v", tt.Texts())
+		}
+		_, _, rows, err := dbStore.LoadHooksState(context.Background())
+		if err != nil || len(rows) != 1 || !strings.Contains(string(rows[0].EntryJSON), "client-b") {
+			t.Fatalf("Client B row overwritten in SQLite: %+v (err=%v)", rows, err)
+		}
+	})
 }

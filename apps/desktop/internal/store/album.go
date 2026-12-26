@@ -280,10 +280,10 @@ func (s *Store) readAlbum(background bool) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	p.cancel = cancel
-	read, gen, id, storefront := s.pageRead(p), p.gen, p.ID, p.Storefront
+	read, epoch, gen, id, storefront := s.pageRead(p), s.dbEpoch, p.gen, p.ID, p.Storefront
 	go func() {
 		a, err := read(ctx, id, storefront)
-		s.postIf(ctx, func() { s.applyAlbum(gen, id, a, err) })
+		s.postEpoch(ctx, epoch, func() { s.applyAlbum(gen, id, a, err) })
 	}()
 }
 
@@ -295,11 +295,11 @@ func (s *Store) ReadPlaybackPage(h client.SearchHit, from PageSource, done func(
 		return nil
 	}
 	p := &AlbumPage{ID: h.ID, Hit: h, Storefront: s.PlaybackStorefront(h.URL, from.Account), From: from}
-	read := s.pageRead(p)
+	read, epoch := s.pageRead(p), s.dbEpoch
 	ctx, cancel := context.WithCancel(s.ctx)
 	go func() {
 		album, err := read(ctx, p.ID, p.Storefront)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			defer cancel()
 			if err == nil {
 				p.Album, p.Status = album, SearchReady

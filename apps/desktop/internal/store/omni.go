@@ -262,9 +262,9 @@ func (s *Store) SetOmniText(text string) {
 		return
 	}
 	o.gen++
-	gen, c, ctx := o.gen, s.client, s.ctx
+	gen, c, ctx, epoch := o.gen, s.client, s.ctx, s.dbEpoch
 	s.after(lookupDelay, func() {
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if s.Omni.gen != gen {
 				return // the text changed again; that change looks them up
 			}
@@ -313,6 +313,7 @@ func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
 	}
 	// Manual retries and delayed lookups share the same in-flight entry.
 	lookupCtx, cancel := context.WithCancel(ctx)
+	epoch := s.dbEpoch
 	s.Omni.cache[l.URL] = l
 	l.lookingUp = true
 	l.cancel = cancel
@@ -321,7 +322,7 @@ func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
 		if lookupCtx.Err() != nil {
 			return
 		}
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if l.cancel == nil || lookupCtx.Err() != nil {
 				cancel()
 				return
@@ -390,13 +391,13 @@ func parseLink(u string) (typ, id string, ok bool) {
 // LookupOne previews a dropped link and reports whether the lookup started.
 // The caller checks that the drop is still current before showing errors.
 func (s *Store) LookupOne(url string, then func(client.Lookup, error)) bool {
-	c, ctx := s.client, s.ctx
+	c, ctx, epoch := s.client, s.ctx, s.dbEpoch
 	if c == nil {
 		return false
 	}
 	go func() {
 		res, err := c.Lookup(ctx, url)
-		s.postIf(ctx, func() {
+		s.postEpoch(ctx, epoch, func() {
 			if then != nil {
 				then(res, err)
 			}
