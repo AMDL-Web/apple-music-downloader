@@ -209,7 +209,7 @@ COMMON_CHECKS = vet i18n-check lint
 verify: fmt-check $(COMMON_CHECKS) test node-test lint-workflows lint-shell lint-release-notes ## Run local checks, including GPU tests when available
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
-.PHONY: verify-gpu verify-gpu-publish gpu-diff
+.PHONY: verify-gpu verify-gpu-publish gpu-diff ui-geometry-audit
 verify-gpu: ## Require hardware GPU motion tests, spatial banding checks, and strict desktop GPU visual diff parity (scoped opt-out: AMDL_GPU_DIFF_ALLOW=<scene-or-tag>)
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
@@ -217,9 +217,9 @@ verify-gpu: ## Require hardware GPU motion tests, spatial banding checks, and st
 # against BASE (default: origin/main) without checked-in golden PNG maintenance.
 # Set STRICT=1 or STRICT_DESKTOP=1 to fail on any diff; SELF_ONLY=1 skips base.
 BASE ?= origin/main
-SCENES ?= all
+gpu-diff: SCENES ?= all
 THEME ?= dark
-SCALE ?= 1
+gpu-diff: SCALE ?= 1
 LOCALE ?= en
 IGNORE ?=
 MIN_DIFF_COV ?=
@@ -234,6 +234,14 @@ gpu-diff: ## Run hardware-GPU visual, layout, accessibility, and coverage diff a
 		$(if $(OUT),--out "$(OUT)",) \
 		$(if $(STRICT),--strict,) \
 		$(if $(STRICT_DESKTOP),--strict-desktop,)
+
+ui-geometry-audit: SCENES ?= desktop
+ui-geometry-audit: SCALE ?= 2
+ui-geometry-audit: OUT ?= build/geometry-audit
+ui-geometry-audit: ## Inspect settled desktop layouts for review hints (SCENES, LOCALE, SCALE, THEME, OUT)
+	AMDL_GEOMETRY_AUDIT_OUT="$(if $(filter /%,$(OUT)),$(OUT),$(CURDIR)/$(OUT))" AMDL_GPU_DIFF_SCENES="$(SCENES)" \
+		AMDL_GPU_DIFF_LOCALE="$(LOCALE)" AMDL_GPU_DIFF_SCALE="$(SCALE)" AMDL_GPU_DIFF_THEME="$(THEME)" \
+		$(GO) test $(GO_BUILD_FLAGS) -count=1 -v -run '^TestGeometryAudit$$' ./apps/desktop/internal/ui
 
 verify-gpu-publish: ## Verify hardware GPU checks (if needed) and publish "GPU Visual Gate" commit status
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" STATICCHECK_VERSION="$(STATICCHECK_VERSION)" \

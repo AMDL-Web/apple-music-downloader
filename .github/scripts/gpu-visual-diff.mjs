@@ -931,11 +931,12 @@ function canonicalPath(p) {
   }
 }
 
-function listProbeFiles(rootDir) {
+function listProbeFiles(rootDir, { includeAudit = false } = {}) {
   const uiDir = path.join(rootDir, PROBE_UI_REL_DIR);
   if (!existsSync(uiDir)) return [];
   return readdirSync(uiDir, { withFileTypes: true })
-    .filter((e) => (e.isFile() || e.isSymbolicLink()) && PROBE_FILE_RE.test(e.name))
+    .filter((e) => e.isFile() || e.isSymbolicLink())
+    .filter((e) => PROBE_FILE_RE.test(e.name) || (includeAudit && /^geometry_audit(?:_.+)?_test\.go$/.test(e.name)))
     .map((e) => `${PROBE_UI_REL_DIR}/${e.name}`)
     .sort();
 }
@@ -986,7 +987,9 @@ function buildProbeOverlay(dir, probeSourceRoot, rawFlags, overlayPath) {
     const dst = path.join(realDir, rel), src = path.join(realSrc, rel);
     if (!Object.hasOwn(replace, dst)) replace[dst] = Object.hasOwn(replace, src) ? replace[src] : src;
   }
-  for (const rel of listProbeFiles(realDir)) {
+  // Audit tests depend on their own revision's probe internals and app
+  // fixtures. Omit them only from the temporary cross-revision GPU build.
+  for (const rel of listProbeFiles(realDir, { includeAudit: true })) {
     const dst = path.join(realDir, rel);
     if (!desired.has(rel) && !Object.hasOwn(replace, dst)) replace[dst] = '';
   }

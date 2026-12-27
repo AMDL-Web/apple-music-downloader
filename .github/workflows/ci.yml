@@ -339,12 +339,31 @@ jobs:
         if: ${{ matrix.target == 'cover' }}
         run: test -n "$(fc-list :lang=ja)" || sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk)
 
+      # Sample the existing UI scenes once in the coverage binary. Only a
+      # broken capture fails the test. Inferred alignments are review hints.
+      - name: Enable desktop geometry audit
+        if: github.event_name == 'pull_request' && needs.changes.outputs.gpu_visual == 'true' && matrix.target == 'cover'
+        run: echo "AMDL_GEOMETRY_AUDIT_OUT=$RUNNER_TEMP/desktop-geometry" >> "$GITHUB_ENV"
+
       - name: Test
         env:
           RACE_SHARD: ${{ matrix.race_shard }}
           GO_TEST_RERUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
           AMDL_SKIP_GPU_TESTS: '1'
         run: make ${{ matrix.target }} RACE_SHARD="$RACE_SHARD" GO_TEST_RERUN="$GO_TEST_RERUN"
+
+      - name: Summarize desktop geometry
+        if: env.AMDL_GEOMETRY_AUDIT_OUT != ''
+        run: cat "$AMDL_GEOMETRY_AUDIT_OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload desktop geometry report
+        if: env.AMDL_GEOMETRY_AUDIT_OUT != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-geometry
+          path: ${{ env.AMDL_GEOMETRY_AUDIT_OUT }}
+          if-no-files-found: error
+          retention-days: 7
 
   # The console's browser tests (apps/console/e2e): Playwright against the real
   # embedded console and the in-memory demo backend, with axe accessibility

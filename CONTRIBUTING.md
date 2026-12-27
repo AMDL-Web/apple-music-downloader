@@ -244,6 +244,38 @@ each failing title-bar case. Red marks reserved edges and cyan marks the
 expected toolbar axis. Headless CI still runs the geometry and input checks.
 Use `make gpu-diff` to compare whole scenes against the base.
 
+### Desktop geometry audit
+
+Pull requests that trigger desktop GPU checks also run a headless
+[geometry audit](apps/desktop/internal/ui/geometry_audit_test.go) in the
+**Tests** job. The Actions summary lists up to eight groups of hints.
+Download the `desktop-geometry` artifact and open `index.html` for diagrams
+or `report.json` for the measurements and scene IDs. The artifact lasts
+seven days. Hints never fail a check. A broken capture fails the test.
+
+To inspect a checkout with GPU crops, run one of these commands.
+
+```sh
+make ui-geometry-audit
+make ui-geometry-audit SCENES=home-links-1280,home-links-hover-1280 LOCALE=ja THEME=both
+AMDL_SKIP_GPU_TESTS=1 make ui-geometry-audit SCENES=caption OUT=build/geometry-audit/caption
+```
+
+Open `build/geometry-audit/index.html` unless you set `OUT`. The default run
+uses settled desktop scenes in English at 2× in dark mode, plus simulated
+title bars on setup and two player widths. Use `SCENES` for scene IDs, tags
+or `caption` alone. `SCALE` sets the device scale. The headless option
+`AMDL_SKIP_GPU_TESTS=1` draws the same bounds without the screenshots.
+
+Review cyan reference and orange subject bounds in window DIPs. The audit
+infers relationships from access targets, line boxes and rounded paint
+operations. It skips clipped targets and motion samples. For painted edges
+it tolerates at least half a DIP and one physical pixel. A hint can reflect
+intentional spacing or an existing issue. Check the base in the same state
+before attributing a regression. Simulated band centers are especially
+uncertain and listed separately. Use a focused test for confirmed design
+intent, glyph placement or motion.
+
 ## Pull requests
 
 Fill in [the template](.github/pull_request_template.md): what and why, contract
