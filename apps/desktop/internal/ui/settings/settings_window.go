@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	uitheme "amdl/apps/desktop/internal/ui/theme"
 	"amdl/apps/desktop/internal/ui/uikit"
 )
 
@@ -96,6 +95,11 @@ func (a View) openSettingsWindow(sc uikit.ScrollViewport, available func() bool)
 	}
 	m := &settingsWindow{app: a, sc: sc, St: st, anchor: anchor, order: order, span: ui.NewSignal(initial)}
 	sc.OnScroll(m.scroll)
+	if sc.More != nil {
+		ui.Watch(m.span.Get, func(r, _ settingsSpan) {
+			sc.More.Set(uikit.ScrollExtent{Before: r.start > 0, After: r.end < len(order)})
+		})
+	}
 	if m.complete(initial) {
 		return m
 	}
@@ -494,16 +498,6 @@ func (m *settingsWindow) Place(_, h float32) {
 		if !m.touched {
 			m.app.ScrollSeen()["settings"] = max(0, min(y, maxY))
 		}
-	}
-	if !m.landed {
-		y = max(0, min(y, maxY))
-		if r.start > 0 {
-			// A missing section above is taller than the entire top
-			// fade. Preserve the measured distance to the bottom.
-			y += uitheme.ScrollFade
-			maxY += uitheme.ScrollFade
-		}
-		m.sc.Edges(y, maxY)
 	}
 	m.top, m.landed, m.crossing = top, true, false
 	m.held = settingsBurst{}

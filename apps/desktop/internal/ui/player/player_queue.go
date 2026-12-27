@@ -194,7 +194,7 @@ func (p *Playback) queueRows(pitch float32, index func() int, opts queueRowsOpts
 			focusRow(target, keyed)
 		})
 	}
-	return rows.Style(s.Grow(1), s.MinHeight(0)).Element
+	return uikit.FadeScroll(rows.Style(s.Grow(1), s.MinHeight(0)).Element)
 }
 
 const miniQueuePitch, miniQueueInset = 32, 6
@@ -218,7 +218,7 @@ func (a View) miniQueueWithHeight(heightFn func() float32, keyed bool, openTabSe
 		numberWidth := ui.NewMemo(func() s.Length {
 			return s.Px(7 * float32(max(2, len(strconv.Itoa(len(p.Order.Get()))))))
 		})
-		rows := p.queueRows(miniQueuePitch, index.Get, queueRowsOpts{
+		p.queueRows(miniQueuePitch, index.Get, queueRowsOpts{
 			initialFocus:  true,
 			initialKeyed:  keyed,
 			initialTabSeq: openTabSeq,
@@ -242,8 +242,6 @@ func (a View) miniQueueWithHeight(heightFn func() float32, keyed bool, openTabSe
 				}
 			})
 		})
-		st := ui.NewScrollState()
-		a.FadeEdges(rows.TrackScroll(st), st)
 	})
 }
 

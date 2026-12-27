@@ -89,8 +89,6 @@ func (h playerHost) EnsureSettingsSignals() { h.App.set.EnsureSignals() }
 
 func (h playerHost) EnsureSignals() { h.App.ensureSignals() }
 
-func (h playerHost) FadeEdges(sc ui.Element, st *ui.ScrollState) { h.App.fadeEdges(sc, st) }
-
 func (h playerHost) FadeMotion(phases style.Attr) style.Attr { return h.App.fadeMotion(phases) }
 
 func (h playerHost) FadePresence() style.Attr { return h.App.fadePresence() }

@@ -1411,7 +1411,7 @@ func (a View) videoStreamMoreMenu(open *ui.Signal[bool], goBack func()) {
 		).Children(func() {
 			a.deckStreamMoreHeader("player-video-more-back", goBack)
 			ui.Box().Style(s.Height(1), s.Margin(2, 6), s.Background(DeckWhite.Alpha(.10)))
-			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
+			uikit.FadeScroll(ui.ScrollView()).Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 					for _, opt := range streams {
 						item := opt

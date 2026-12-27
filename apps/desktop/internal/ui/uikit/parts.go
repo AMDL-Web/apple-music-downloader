@@ -376,7 +376,7 @@ func ScrollXStrip(key string, children func()) ui.Element {
 		style.Shrink(1),
 	).ScrollbarStyle(ui.ScrollbarStyle{Thumb: style.Transparent, ThumbWidth: 0})
 	sc.Children(children)
-	return sc
+	return fadeScroll(sc, true, 0)
 }
 
 // SegmentedTips is segmentedRoom with a tooltip on each segment that has

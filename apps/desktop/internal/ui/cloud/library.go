@@ -2282,6 +2282,7 @@ func (a View) cloudTracksDialog(d *cloudTracksDraft, open *ui.Signal[bool]) {
 				style.Shrink(1),
 				style.MinHeight(0),
 			)
+			uikit.FadeScroll(list.Element)
 			d.ListEl = list
 			ui.OnCleanup(func() {
 				if d.ListEl == list {

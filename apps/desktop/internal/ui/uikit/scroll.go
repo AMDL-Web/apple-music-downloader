@@ -28,21 +28,30 @@ var Top float
 var Bottom float
 ` + edgeProfile + `
 
-func faded(pos vec2, color vec4) vec4 {
+func faded(d, span float, color vec4) vec4 {
 	k := 1.0
 	if Top > 0 {
-		k *= edgeInk(pos.y, Top)
+		k *= edgeInk(d, Top)
 	}
 	if Bottom > 0 {
-		k *= edgeInk(rectSize().y-pos.y, Bottom)
+		k *= edgeInk(span-d, Bottom)
 	}
 	return color * k
 }
 `
 
 var EdgeFade = widgets.MustPrepareShader(edgeFadeSource + `
+var TopReduction float
+var Horizontal float
+
 func ColorEffect(pos vec2, color vec4) vec4 {
-	return faded(pos, color)
+	if Horizontal > 0 {
+		return faded(pos.x, rectSize().x, color)
+	}
+	if pos.y < Top {
+		color *= 1.0 - TopReduction
+	}
+	return faded(pos.y, rectSize().y, color)
 }
 `)
 
@@ -52,7 +61,7 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 // Transpose the noise so it is not correlated with the wallpaper's own.
 var WallpaperGlass = widgets.MustCompileBackdrop(edgeFadeSource + `
 func ColorEffect(pos vec2, color vec4) vec4 {
-	fg := faded(pos, color)
+	fg := faded(pos.y, rectSize().y, color)
 	if fg.a <= 0 || fg.a >= 1 {
 		return fg
 	}
@@ -162,19 +171,35 @@ func DialogScroll(key any, extra ...s.Attr) ui.Element {
 	attrs := make([]s.Attr, 0, len(extra)+2)
 	attrs = append(attrs, s.Margin(-DialogFocusRingBleed), s.Padding(DialogFocusRingBleed))
 	attrs = append(attrs, extra...)
-	return withOptionalKey(ui.ScrollView(), key).Style(attrs...)
+	return fadeScroll(withOptionalKey(ui.ScrollView(), key).Style(attrs...), false, DialogFocusRingBleed)
+}
+
+// FadeScroll keeps the ink of a compact list inside its scrolling
+// viewport. It can be used on both ScrollView and virtual List.
+func FadeScroll(sc ui.Element) ui.Element {
+	return fadeScroll(sc, false, 0)
+}
+
+func fadeScroll(sc ui.Element, horizontal bool, pad float32) ui.Element {
+	if app := windowApp(ui.Current()); app != nil {
+		app.BindScrollEdges(sc, horizontal, pad)
+	}
+	return sc
 }
 
 var (
-	EdgeFadeTop    = EdgeFade.Uniform("Top")
-	EdgeFadeBottom = EdgeFade.Uniform("Bottom")
+	EdgeFadeHorizontal   = EdgeFade.Uniform("Horizontal")
+	EdgeFadeTopReduction = EdgeFade.Uniform("TopReduction")
+	EdgeFadeTop          = EdgeFade.Uniform("Top")
+	EdgeFadeBottom       = EdgeFade.Uniform("Bottom")
 )
+
+// ScrollExtent accounts for sections not mounted in a staged viewport.
+type ScrollExtent struct{ Before, After bool }
 
 type ScrollViewport struct {
 	ui.Element
-	// ScrollState reports the position after presentation. A view that
-	// anchors during layout can also set the edges for this first paint.
-	Edges func(y, maxY float32)
+	More *ui.Signal[ScrollExtent]
 }
 
 // ScrollEdgeBands returns top and bottom edge-fade heights, excluding static

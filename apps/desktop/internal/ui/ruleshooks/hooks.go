@@ -1092,7 +1092,6 @@ func (a View) HookDialog() {
 		sheetScroll := uikit.DialogScroll("hook-sheet-scroll", style.Shrink(1), style.MinHeight(0)).TrackScroll(sheetScrollSt)
 		a.BindScrollbar(sheetScroll)
 		a.WatchScroll("hook-sheet-scroll", sheetScrollSt)
-		a.FadeEdges(sheetScroll, sheetScrollSt)
 		sheetScroll.Children(func() {
 			ui.DynamicOn(func() hookBodyKey {
 				picking := isPicking()

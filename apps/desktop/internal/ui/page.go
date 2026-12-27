@@ -560,6 +560,7 @@ func (a *App) albumScreenMobile(c *ui.Context, layoutFn func() heroLayout, hcLiv
 	).TrackScroll(st)
 	a.bindScrollbar(sc)
 	a.watchScroll("album-mobile", st)
+	uikit.FadeScroll(sc)
 
 	type mobileHeroMountKey struct {
 		albumID string

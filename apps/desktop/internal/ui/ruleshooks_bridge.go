@@ -35,8 +35,6 @@ func (h ruleshooksHost) Editors() *ruleshooks.EditorState { return &h.App.Editor
 
 func (h ruleshooksHost) EnsureSignals() { h.App.ensureSignals() }
 
-func (h ruleshooksHost) FadeEdges(sc ui.Element, st *ui.ScrollState) { h.App.fadeEdges(sc, st) }
-
 func (h ruleshooksHost) HookOpen() *ui.Signal[bool] { return h.App.sig.hookOpen }
 
 func (h ruleshooksHost) HooksListStore() *ui.Store[[]hookSnap] { return h.App.hooksListStore() }

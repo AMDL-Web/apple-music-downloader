@@ -32,7 +32,6 @@ type Host interface {
 	EffectiveUIFont() string
 	EnsureSettingsSignals()
 	EnsureSignals()
-	FadeEdges(sc ui.Element, st *ui.ScrollState)
 	FadeMotion(phases style.Attr) style.Attr
 	FadePresence() style.Attr
 	FilterAppleItems(items []domain.AppleLibraryItem, q string) []domain.AppleLibraryItem

@@ -1364,7 +1364,7 @@ func (a View) spatialHeadModelPicker(headSig *ui.Signal[string], open *ui.Signal
 				s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(0, 0, 0, 0.34)}),
 			)
 			a.deckPopoverSurface(panel)
-			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(328)).Children(func() {
+			uikit.FadeScroll(ui.ScrollView()).Style(s.Width(s.Fill), s.MaxHeight(328)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
 					for _, m := range models {
 						model := m

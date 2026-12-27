@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	uitheme "amdl/apps/desktop/internal/ui/theme"
 	"amdl/apps/desktop/internal/ui/uikit"
 	"amdl/internal/client"
 )
@@ -13,6 +14,14 @@ func (a *App) ControlMotion(label string, anim ui.Animation) ui.Animation {
 		a.beginMotionCapture(label, anim.Duration)
 	}
 	return a.tune.slowed(anim)
+}
+
+func (a *App) BindScrollEdges(sc ui.Element, horizontal bool, pad float32) {
+	opts := scrollEdgeOptions{depth: uitheme.ScrollFade, padTop: pad, padBottom: pad, horizontal: horizontal}
+	if horizontal {
+		opts.depth = 12
+	}
+	a.bindScrollEdges(sc, opts)
 }
 
 func (a *App) SettingsContentWidth() float32 {

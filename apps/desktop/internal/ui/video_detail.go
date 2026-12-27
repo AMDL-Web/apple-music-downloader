@@ -282,7 +282,7 @@ func (a *App) videoDetailScreen() {
 				})
 			})
 		})
-		a.fadeEdgesSolid(sc, st)
+		a.fadeEdgesSolid(sc)
 	})
 }
 
