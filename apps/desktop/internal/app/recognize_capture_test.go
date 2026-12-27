@@ -23,7 +23,7 @@ func TestRecognizeQuitReleasesCapture(t *testing.T) {
 	a.view.Art = artwork.New(func(fn func()) { fn() })
 	a.view.Screen, a.view.Theme, a.store.Conn.Phase = appui.ScreenRecognize, "dark", client.Live
 	closes := 0
-	a.view.StartAudioCapture = func(_ appui.AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+	a.view.StartAudioCapture = func(_ appui.AudioCaptureSource, _ func(appui.AudioCaptureChunk), _ func(string)) (func(), error) {
 		return func() { closes++ }, nil
 	}
 	tt := ui.NewTesterWith(a.view.View, 1280, 800, ui.TesterOptions{ReduceMotion: true})

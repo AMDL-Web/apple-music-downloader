@@ -264,7 +264,7 @@ func TestRecognizeSourceSwitchClearsErrorAndDropYieldsCloudUpload(t *testing.T) 
 	a.Screen = ScreenRecognize
 	a.Store.Conn.Phase = client.Live
 	a.Store.Server.Accounts = []client.Account{{ID: "a1", Enabled: true, State: client.AccountActive}}
-	a.StartAudioCapture = func(AudioCaptureSource, func([]int16, float32), func(string)) (func(), error) {
+	a.StartAudioCapture = func(AudioCaptureSource, func(AudioCaptureChunk), func(string)) (func(), error) {
 		return func() {}, nil
 	}
 	a.CanCaptureSystemAudio = func() bool { return true }

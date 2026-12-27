@@ -14,6 +14,7 @@ import (
 
 type RecognizeFile = recognizeui.File
 type RecognizeFileReady = recognizeui.FileReady
+type AudioCaptureChunk = recognizeui.AudioCaptureChunk
 type AudioCaptureSource = recognizeui.AudioCaptureSource
 
 const AudioCaptureMic = recognizeui.AudioCaptureMic
@@ -150,7 +151,7 @@ func (h recognizeHost) StageSwitchMotion(enter stageEnterMode, blurSelf bool) st
 	return h.App.stageSwitchMotion(enter, blurSelf)
 }
 
-func (h recognizeHost) StartAudioCapture() func(source AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (stop func(), err error) {
+func (h recognizeHost) StartAudioCapture() func(source AudioCaptureSource, onChunk func(AudioCaptureChunk), onError func(msg string)) (stop func(), err error) {
 	return h.App.StartAudioCapture
 }
 

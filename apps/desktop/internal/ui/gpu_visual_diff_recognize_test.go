@@ -32,7 +32,7 @@ func gpuDiffNewRecognizeApp(theme string, matched bool) (*App, *gpuDiffArtTracke
 	a.Store.SetClock(func() time.Time { return gpuDiffFixedNow })
 	gpuDiffCancelPicker(&a.PickRecognizeFile)
 	a.CanCaptureSystemAudio = func() bool { return true }
-	a.StartAudioCapture = func(AudioCaptureSource, func([]int16, float32), func(string)) (func(), error) {
+	a.StartAudioCapture = func(AudioCaptureSource, func(AudioCaptureChunk), func(string)) (func(), error) {
 		return func() {}, nil
 	}
 	if !matched {

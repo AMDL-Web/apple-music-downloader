@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/SyngUp/amcore-hiro-go/player"
+	"github.com/SyngUp/amcore-hiro-go/player/audio"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -23,6 +24,8 @@ type File struct {
 }
 
 type FileReady = func(file File, err string)
+
+type AudioCaptureChunk = audio.CaptureChunk
 
 // Host provides live state and shell operations to the recognize view.
 type Host interface {
@@ -73,7 +76,7 @@ type Host interface {
 	SongLine(h client.SearchHit) string
 	SongStorefront(h client.SearchHit, account string, fallback string) string
 	StageSwitchMotion(enter uikit.StageEnterMode, blurSelf bool) style.Attr
-	StartAudioCapture() func(source AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (stop func(), err error)
+	StartAudioCapture() func(source AudioCaptureSource, onChunk func(AudioCaptureChunk), onError func(msg string)) (stop func(), err error)
 	StartLiveRecognition(source AudioCaptureSource)
 	StopMicRecognition()
 	Store() *store.Store

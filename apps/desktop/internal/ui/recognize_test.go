@@ -240,12 +240,12 @@ func TestRecognizeMicProgressiveMatchAndAutoStop(t *testing.T) {
 	})
 
 	var (
-		pushChunk func(pcm []int16, level float32)
+		pushChunk func(AudioCaptureChunk)
 		gotSource AudioCaptureSource
 		stopped   atomic.Int32
 	)
 	a.CanCaptureSystemAudio = func() bool { return true }
-	a.StartAudioCapture = func(source AudioCaptureSource, onChunk func(pcm []int16, level float32), _ func(string)) (func(), error) {
+	a.StartAudioCapture = func(source AudioCaptureSource, onChunk func(AudioCaptureChunk), _ func(string)) (func(), error) {
 		gotSource = source
 		pushChunk = onChunk
 		return func() { stopped.Add(1) }, nil
@@ -282,7 +282,7 @@ func TestRecognizeMicProgressiveMatchAndAutoStop(t *testing.T) {
 		ts := float64(i) / float64(recognize.TargetSampleRate)
 		tone[i] = int16((0.4*math.Sin(2*math.Pi*440*ts) + 0.3*math.Sin(2*math.Pi*1200*ts)) * 20000)
 	}
-	pushChunk(tone, 0.72)
+	pushChunk(AudioCaptureChunk{PCM: tone, Level: 0.72})
 	run(func() bool {
 		tt.Frame()
 		return probes.Load() == 1 && !a.Store.Recognize.ProbeInFlight
@@ -291,7 +291,7 @@ func TestRecognizeMicProgressiveMatchAndAutoStop(t *testing.T) {
 		t.Fatalf("capture should stay active after first miss: listening=%v stopped=%d", a.Store.Recognize.Listening, stopped.Load())
 	}
 
-	pushChunk(tone, 0.85)
+	pushChunk(AudioCaptureChunk{PCM: tone, Level: 0.85})
 	run(func() bool {
 		tt.Frame()
 		return a.Store.Recognize.Result != nil && a.Store.Recognize.Result.Matched && tt.HasText("紅蓮華")
@@ -310,7 +310,7 @@ func TestRecognizeMicReleasesOnScreenLeave(t *testing.T) {
 	ui.TakeTurn(t)
 	a, run := demoOver(t, nil)
 	var stopped atomic.Int32
-	a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+	a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), _ func(string)) (func(), error) {
 		return func() { stopped.Add(1) }, nil
 	}
 
@@ -389,8 +389,8 @@ func TestRecognizeMicPausesAndResumesPlayer(t *testing.T) {
 	p.Begin([]listening.Track{{ID: "9001", Title: "Background Track"}}, listening.Start{})
 	p.Update(listening.Status{ID: "9001", Playing: true})
 
-	var pushChunk func([]int16, float32)
-	a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+	var pushChunk func(AudioCaptureChunk)
+	a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func(AudioCaptureChunk), _ func(string)) (func(), error) {
 		pushChunk = onChunk
 		return func() {}, nil
 	}
@@ -418,7 +418,7 @@ func TestRecognizeMicPausesAndResumesPlayer(t *testing.T) {
 	for i := range tone {
 		tone[i] = int16(18000 * math.Sin(2*math.Pi*440*float64(i)/float64(recognize.TargetSampleRate)))
 	}
-	pushChunk(tone, 0.7)
+	pushChunk(AudioCaptureChunk{PCM: tone, Level: 0.7})
 	run(func() bool {
 		tt.Frame()
 		return a.Store.Recognize.Result != nil && a.Store.Recognize.Result.Matched
@@ -457,6 +457,15 @@ func TestRecognizeMicPausesAndResumesPlayer(t *testing.T) {
 
 func TestRecognizeAutoPlayContinuesSyncedAfterPrefetch(t *testing.T) {
 	t.Parallel()
+	t.Run("device timestamp", func(t *testing.T) { testRecognizeAfterPrefetch(t, true, 0) })
+	t.Run("no device clock", func(t *testing.T) { testRecognizeAfterPrefetch(t, false, 0) })
+	t.Run("last chunk crosses capture limit", func(t *testing.T) {
+		testRecognizeAfterPrefetch(t, true, 25*time.Millisecond)
+	})
+}
+
+func testRecognizeAfterPrefetch(t *testing.T, timed bool, excess time.Duration) {
+	t.Helper()
 	ui.TakeTurn(t)
 	releasePrefetch := make(chan struct{})
 	prefetchStarted := make(chan playerrpc.ResolveRequest, 1)
@@ -518,8 +527,8 @@ func TestRecognizeAutoPlayContinuesSyncedAfterPrefetch(t *testing.T) {
 	p.Begin([]listening.Track{{ID: "9001", Title: "Previous"}}, listening.Start{})
 	p.Update(listening.Status{ID: "9001", Playing: true})
 
-	var pushChunk func([]int16, float32)
-	a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+	var pushChunk func(AudioCaptureChunk)
+	a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func(AudioCaptureChunk), _ func(string)) (func(), error) {
 		pushChunk = onChunk
 		return func() {}, nil
 	}
@@ -555,11 +564,24 @@ func TestRecognizeAutoPlayContinuesSyncedAfterPrefetch(t *testing.T) {
 		t.Fatalf("expected previous track paused, got cmds=%v", cmds)
 	}
 
-	tone := make([]int16, 4*recognize.TargetSampleRate)
+	n := 4 * recognize.TargetSampleRate
+	window := 4 * time.Second
+	if excess > 0 {
+		n = recognizeMaxMicSamples + int(excess*recognize.TargetSampleRate/time.Second)
+		window = recognize.WindowSeconds * time.Second
+	}
+	tone := make([]int16, n)
 	for i := range tone {
 		tone[i] = int16(18000 * math.Sin(2*math.Pi*440*float64(i)/float64(recognize.TargetSampleRate)))
 	}
-	pushChunk(tone, 0.75)
+	chunk := AudioCaptureChunk{PCM: tone, Level: 0.75}
+	if timed {
+		// Dispatch is late. The device timestamp must survive both UI dispatch and prefetch.
+		chunk.End = time.Now().Add(-150 * time.Millisecond)
+	}
+	before := time.Now()
+	pushChunk(chunk)
+	after := time.Now()
 
 	run(func() bool {
 		tt.Frame()
@@ -604,11 +626,20 @@ func TestRecognizeAutoPlayContinuesSyncedAfterPrefetch(t *testing.T) {
 	if !startedStart.SyncAnchor.IsLive() {
 		t.Fatalf("expected live SyncAnchor, got %+v", startedStart.SyncAnchor)
 	}
+	end := startedStart.SyncAnchor.At.Add(window)
+	if timed {
+		if want := chunk.End.Add(-excess); !end.Equal(want) {
+			t.Fatalf("anchor is %s late relative to the retained samples", end.Sub(want))
+		}
+	} else if dispatch := end.Add(recognizeCaptureLead); dispatch.Before(before) || dispatch.After(after) {
+		t.Fatalf("fallback anchor implies dispatch at %v outside %v..%v", dispatch, before, after)
+	}
 	if startedStart.SyncAnchor.Offset != 61500*time.Millisecond {
 		t.Fatalf("SyncAnchor.Offset = %v, want 61.5s", startedStart.SyncAnchor.Offset)
 	}
-	if startedStart.Position < 65*time.Second || startedStart.Position > 70*time.Second {
-		t.Fatalf("initial live Position = %v, want ~65.5s (61.5s offset + 4s window)", startedStart.Position)
+	want := startedStart.SyncAnchor.Offset + window
+	if startedStart.Position < want-500*time.Millisecond || startedStart.Position > want+4500*time.Millisecond {
+		t.Fatalf("initial live Position = %v, want near %v", startedStart.Position, want)
 	}
 	assertNoTesterDiagnostics(t, tt)
 }
@@ -631,7 +662,7 @@ func TestRecognizeMicImmediateFailureResumesAsyncPausedPlayerAndStopsBeforeResum
 	p.Update(listening.Status{ID: "9001", Playing: true})
 
 	var triggerErr func(string)
-	a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), onError func(string)) (func(), error) {
+	a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), onError func(string)) (func(), error) {
 		triggerErr = onError
 		return func() { events = append(events, "capture:stop") }, nil
 	}
@@ -743,7 +774,7 @@ func TestRecognizeLateFileCallbacksAndErrorReset(t *testing.T) {
 		p = playingRecognizePlayer(a, func(cmd string) { p.Update(listening.Status{ID: "9001", Playing: cmd == "resume"}) })
 		var finishPick RecognizeFileReady
 		a.PickRecognizeFile = func(done RecognizeFileReady) { finishPick = done }
-		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), _ func(string)) (func(), error) {
 			return func() { stopped.Add(1) }, nil
 		}
 		defer a.stopMicRecognition()
@@ -774,7 +805,7 @@ func TestRecognizeLateFileCallbacksAndErrorReset(t *testing.T) {
 			},
 		})
 		var finishRead RecognizeFileReady
-		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), _ func(string)) (func(), error) {
 			return func() {}, nil
 		}
 		a.ReadRecognizePath = func(_ string, done RecognizeFileReady) { finishRead = done }
@@ -804,7 +835,7 @@ func TestRecognizeLateFileCallbacksAndErrorReset(t *testing.T) {
 		a.Screen, a.Store.Conn.Phase = ScreenRecognize, client.Live
 		var cmds []string
 		playingRecognizePlayer(a, func(cmd string) { cmds = append(cmds, cmd) })
-		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), _ func(string)) (func(), error) {
 			return nil, errors.New("NotAllowedError: Permission denied")
 		}
 		a.PickRecognizeFile = func(done RecognizeFileReady) { done(RecognizeFile{}, locales.RecognizeInvalidFile()) }
@@ -860,15 +891,15 @@ func TestRecognizeHistoryAutoPlayAndAsyncRestartRaces(t *testing.T) {
 		a.Store.Recognize.History = []store.RecognizeHistoryEntry{{
 			Source: "mic", Result: client.RecognizeResult{Matched: true, Match: client.RecognizeMatch{Matched: true, ShazamKey: "old", Title: "Old Unmapped", Artist: "Indie"}},
 		}}
-		var pushChunk func([]int16, float32)
-		a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+		var pushChunk func(AudioCaptureChunk)
+		a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func(AudioCaptureChunk), _ func(string)) (func(), error) {
 			pushChunk = onChunk
 			return func() {}, nil
 		}
 
 		tt := openRecognizeScreen(t, a, run)
 		clickAll(t, tt, locales.RecognizeAutoPlay(), locales.RecognizeListen())
-		pushChunk(recognizeTone(4), 0.75)
+		pushChunk(AudioCaptureChunk{PCM: recognizeTone(4), Level: 0.75})
 		run(func() bool { tt.Frame(); return a.Store.Recognize.Result != nil && a.Store.Recognize.Result.Matched })
 		select {
 		case <-started:
@@ -894,7 +925,7 @@ func TestRecognizeHistoryAutoPlayAndAsyncRestartRaces(t *testing.T) {
 		a, run := demoOver(t, nil)
 		var events []string
 		p := playingRecognizePlayer(a, func(cmd string) { events = append(events, "player:"+cmd) })
-		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), _ func(string)) (func(), error) {
 			return func() { events = append(events, "capture:stop") }, nil
 		}
 		defer a.stopMicRecognition()
@@ -936,10 +967,10 @@ func TestRecognizeSourceDownloadStateAndSearchFallback(t *testing.T) {
 		act, _ := a.Act.(*fakeActions)
 		var sysOK atomic.Bool
 		sysOK.Store(true)
-		var pushChunk func([]int16, float32)
+		var pushChunk func(AudioCaptureChunk)
 		var got []AudioCaptureSource
 		a.CanCaptureSystemAudio = sysOK.Load
-		a.StartAudioCapture = func(src AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+		a.StartAudioCapture = func(src AudioCaptureSource, onChunk func(AudioCaptureChunk), _ func(string)) (func(), error) {
 			got = append(got, src)
 			pushChunk = onChunk
 			return func() {}, nil
@@ -948,7 +979,7 @@ func TestRecognizeSourceDownloadStateAndSearchFallback(t *testing.T) {
 
 		tt := openRecognizeScreen(t, a, run)
 		clickAll(t, tt, locales.RecognizeSourceSystem(), locales.NavQueue(), locales.NavRecognize(), locales.RecognizeListen())
-		pushChunk(recognizeTone(4), 0.8)
+		pushChunk(AudioCaptureChunk{PCM: recognizeTone(4), Level: 0.8})
 		run(func() bool { tt.Frame(); return a.Store.Recognize.Result != nil && a.Store.Recognize.Result.Matched })
 		clickAll(t, tt, locales.NavQueue(), locales.NavRecognize(), locales.RecognizeListenAgain())
 		a.stopMicRecognition()
@@ -1073,7 +1104,7 @@ func TestRecognizeInterruptedCapture(t *testing.T) {
 			a.Screen, a.Store.Conn.Phase = ScreenRecognize, client.Live
 			var stopped int
 			var fail func(string)
-			a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), onError func(string)) (func(), error) {
+			a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), onError func(string)) (func(), error) {
 				fail = onError
 				return func() { stopped++ }, nil
 			}
@@ -1137,8 +1168,8 @@ func TestRecognizeRateLimitStorefrontBusyCancelAndSettingsWarm(t *testing.T) {
 			events = append(events, "player:"+cmd)
 			a.Player.Update(listening.Status{ID: "9001", Playing: cmd == "resume"})
 		})
-		var pushChunk func([]int16, float32)
-		a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+		var pushChunk func(AudioCaptureChunk)
+		a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func(AudioCaptureChunk), _ func(string)) (func(), error) {
 			pushChunk = onChunk
 			return func() { events = append(events, "capture:stop") }, nil
 		}
@@ -1147,13 +1178,13 @@ func TestRecognizeRateLimitStorefrontBusyCancelAndSettingsWarm(t *testing.T) {
 		tt := openRecognizeScreen(t, a, run)
 		step.Store(1)
 		clickAll(t, tt, locales.RecognizeListen())
-		pushChunk(silence4, 0)
+		pushChunk(AudioCaptureChunk{PCM: silence4, Level: 0})
 		run(func() bool { tt.Frame(); return reqs.Load() == 1 && !a.Store.Recognize.ProbeInFlight })
 		if !a.Store.Recognize.Listening {
 			t.Fatalf("non-429 502 aborted listening: err=%q", a.Store.Recognize.Err)
 		}
 		step.Store(2)
-		pushChunk(silence4, 0)
+		pushChunk(AudioCaptureChunk{PCM: silence4, Level: 0})
 		run(func() bool { tt.Frame(); return !a.Store.Recognize.Listening && a.Store.Recognize.Err != "" })
 		if strings.Join(events, ",") != "player:pause,capture:stop,player:resume" || a.Store.Recognize.Err != locales.RecognizeRateLimited() || !p.Playing() {
 			t.Fatalf("bare 429 failed: events=%v err=%q playing=%v", events, a.Store.Recognize.Err, p.Playing())
@@ -1200,15 +1231,15 @@ func TestRecognizeRateLimitStorefrontBusyCancelAndSettingsWarm(t *testing.T) {
 			p.Begin(q, s)
 		}
 		a.Player = p
-		var pushChunk func([]int16, float32)
-		a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+		var pushChunk func(AudioCaptureChunk)
+		a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func(AudioCaptureChunk), _ func(string)) (func(), error) {
 			pushChunk = onChunk
 			return func() {}, nil
 		}
 
 		tt := openRecognizeScreen(t, a, run)
 		clickAll(t, tt, locales.RecognizeAutoPlay(), locales.RecognizeListen())
-		pushChunk(silence4, 0)
+		pushChunk(AudioCaptureChunk{PCM: silence4, Level: 0})
 		run(func() bool {
 			tt.Frame()
 			playMu.Lock()
@@ -1240,7 +1271,7 @@ func TestRecognizeRateLimitStorefrontBusyCancelAndSettingsWarm(t *testing.T) {
 			"GET /api/v1/server": func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
 			"GET /api/v1/config": func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
 		})
-		a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+		a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), _ func(string)) (func(), error) {
 			return func() { stopped.Add(1) }, nil
 		}
 		a.ReadRecognizePath = func(_ string, ready RecognizeFileReady) {
@@ -1317,8 +1348,8 @@ func TestRecognizeUICancelDecodeAndRequests(t *testing.T) {
 
 	var decodeCtxs []context.Context
 	var stopped atomic.Int32
-	var emitChunk func([]int16, float32)
-	a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func([]int16, float32), _ func(string)) (func(), error) {
+	var emitChunk func(AudioCaptureChunk)
+	a.StartAudioCapture = func(_ AudioCaptureSource, onChunk func(AudioCaptureChunk), _ func(string)) (func(), error) {
 		emitChunk = onChunk
 		return func() { stopped.Add(1) }, nil
 	}
@@ -1389,7 +1420,7 @@ func TestRecognizeUICancelDecodeAndRequests(t *testing.T) {
 
 	// 4. Account switch cancels an in-flight live probe POST and releases audio capture.
 	clickAll(t, tt, locales.NavRecognize(), locales.RecognizeListen())
-	emitChunk(make([]int16, 4*recognize.TargetSampleRate), 0.1) // pure silence chunk
+	emitChunk(AudioCaptureChunk{PCM: make([]int16, 4*recognize.TargetSampleRate), Level: 0.1}) // pure silence chunk
 	tt.Frame()
 	select {
 	case <-probeStarted:
