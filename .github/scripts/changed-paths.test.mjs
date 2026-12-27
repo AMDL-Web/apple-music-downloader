@@ -156,3 +156,12 @@ test('push CI uses the delivery comparison and cannot reuse an incomplete or lig
   assert.deepEqual(pushPlan(flags, true), classify(files, 'push', { forceFull: true }));
   assert.throws(() => pushPlan('{"go":"false"}', false), /Invalid push plan/);
 });
+
+test('the console is embedded while browser-only and Windows launcher inputs stay separate', () => {
+  for (const path of ['apps/amdl/web/main.go', 'apps/desktop/web/backend/main.go',
+    'apps/desktop/cmd/amdl-stub/main.go', 'apps/desktop/internal/app/browser_app_on.go',
+    'apps/desktop/internal/app/material.go', 'apps/desktop/internal/testkit/gputest.go']) {
+    assert.equal(classify([path], 'push').desktop_main, false, path);
+  }
+  assert.equal(classify(['apps/console/static/css/base.css'], 'push').desktop_main, true);
+});

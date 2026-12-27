@@ -36,10 +36,12 @@ export const light = [
 // Desktop embeds the local CLI, Console and server. Keep this independent
 // of the PR light-check policy (a static console edit ships in both apps).
 function desktopInput(file) {
-  if (/^(?:apps\/(?:desktop\/web|site)|workers)\//.test(file) ||
+  if (/^(?:apps\/(?:(?:amdl|desktop)\/web|desktop\/(?:cmd\/amdl-stub|internal\/testkit)|site)|workers)\//.test(file) ||
       /(?:^|\/)testdata\/|_test\.go$|\.(?:test|spec)\.m?js$/.test(file)) return false;
   if (/^(?:apps\/(?:desktop|console|amdl)|internal|configs)\/.*\.go$/.test(file)) {
-    return !/_(?:windows|js|freebsd|android|ios)(?:_\w+)?\.go$/.test(file);
+    // A few platform-specific files use build tags instead of GOOS suffixes.
+    if (/^apps\/desktop\/internal\/(?:app\/(?:browser_app_on|material|demo_backend_off)|credvault\/vault_other)\.go$/.test(file)) return false;
+    return !/_(?:windows|js|freebsd|android|ios)(?:_(?:arm64|amd64|386|wasm))?\.go$/.test(file);
   }
   return [
     /^apps\/desktop\/(?:macos\/|AppIcon\.icon\/|icon\.png$|internal\/brand\/assets\/|internal\/ui\/fonts\/|locales\/.*\.json$|mygo\.config\.ts$)/,
