@@ -245,6 +245,16 @@ if [[ -z "$BASE_REF" && -z "$BEFORE_DIR" ]]; then
   AFTER_DIR="$OUT_DIR"
 fi
 
+run_desktop_bin() {
+  local bin="$1"
+  shift
+  if [[ "$IS_WINDOWS_BASH" == "true" ]] && [[ -n "${DXGI_GPU_PREFERENCE:-}" ]] && [[ -f "$ROOT_DIR/.github/scripts/win-gpu-pref.mjs" ]] && command -v node >/dev/null 2>&1; then
+    node "$(to_host_path "$ROOT_DIR/.github/scripts/win-gpu-pref.mjs")" "$bin" "$@"
+  else
+    "$bin" "$@"
+  fi
+}
+
 T_CAP_START="$(now_ms)"
 if [[ -n "$BASE_REF" ]]; then
   BEFORE_DIR="$OUT_DIR/before"
@@ -252,9 +262,9 @@ if [[ -n "$BASE_REF" ]]; then
     echo "ui-preview: base ref ${BASE_REF} (${BASE_SHORT}) does not support -preview yet; pass --before-dir <dir> or compare against a base with -preview." >&2
     exit 2
   fi
-  "$BEFORE_BIN" -preview "$BEFORE_DIR" "${COMMON_FLAGS[@]}" &
+  run_desktop_bin "$BEFORE_BIN" -preview "$BEFORE_DIR" "${COMMON_FLAGS[@]}" &
   PID_CAP_B=$!
-  "$AFTER_BIN" -preview "$AFTER_DIR" "${COMMON_FLAGS[@]}" &
+  run_desktop_bin "$AFTER_BIN" -preview "$AFTER_DIR" "${COMMON_FLAGS[@]}" &
   PID_CAP_A=$!
   RC_CAP_B=0; wait "$PID_CAP_B" || RC_CAP_B=$?
   RC_CAP_A=0; wait "$PID_CAP_A" || RC_CAP_A=$?
@@ -262,7 +272,7 @@ if [[ -n "$BASE_REF" ]]; then
     exit 1
   fi
 else
-  "$AFTER_BIN" -preview "$AFTER_DIR" "${COMMON_FLAGS[@]}"
+  run_desktop_bin "$AFTER_BIN" -preview "$AFTER_DIR" "${COMMON_FLAGS[@]}"
 fi
 T_CAP_END="$(now_ms)"
 
