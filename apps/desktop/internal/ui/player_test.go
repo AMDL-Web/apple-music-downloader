@@ -1489,9 +1489,7 @@ func TestPlaybackPaneToggleCentersCoverAndTransport(t *testing.T) {
 		tt.Advance(time.Second)
 		checkEdges()
 		for _, name := range []string{locales.AlbumArtworkLabel(), locales.PlayerPause(), locales.PlayerSeek()} {
-			if x := find(name).Center().X; x < w/2-.51 || x > w/2+.51 {
-				t.Fatalf("%s at %.1f instead of %.1f", name, x, w/2)
-			}
+			assertCenterX(t, name, find(name), w/2)
 		}
 		for _, name := range []string{locales.PlayerNoLyrics(), "Next song"} {
 			if _, ok := tt.Find(name); ok {
