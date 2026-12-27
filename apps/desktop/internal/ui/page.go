@@ -480,11 +480,18 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 							videoFade = 0
 						}
 						previewImg := a.cachedArt(artwork)
+						previewArt := artwork
 						if previewImg == nil {
-							previewImg = handoffImg
-						}
-						if previewImg == nil && p.Hit.ArtworkURL != "" {
-							previewImg = a.cachedArt(p.Hit.ArtworkURL)
+							if handoffImg != nil {
+								previewImg = handoffImg
+								previewArt = a.fly.src[partCover].Art
+								if previewArt == "" {
+									previewArt = p.Hit.ArtworkURL
+								}
+							} else if p.Hit.ArtworkURL != "" {
+								previewImg = a.cachedArt(p.Hit.ArtworkURL)
+								previewArt = p.Hit.ArtworkURL
+							}
 						}
 						entityKey := p.ID
 						if entityKey == "" && j != nil {
@@ -494,6 +501,7 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 							ArtTemplate:     artwork,
 							ArtPx:           max(512, int(size*2)),
 							Image:           previewImg,
+							ImageTemplate:   previewArt,
 							HoldArt:         holdArt,
 							ArtKey:          artKey,
 							UpdateArtSource: a.updateArtSource,
@@ -642,10 +650,17 @@ func (a *App) albumScreenMobile(c *ui.Context, layoutFn func() heroLayout, hcLiv
 						if entityKey == "" && j != nil {
 							entityKey = "job:" + j.ID
 						}
+						previewImg := a.cachedArt(artwork)
+						previewArt := artwork
+						if previewImg == nil && p.Hit.ArtworkURL != "" {
+							previewImg = a.cachedArt(p.Hit.ArtworkURL)
+							previewArt = p.Hit.ArtworkURL
+						}
 						return widgets.Cover{
 							ArtTemplate:     artwork,
 							ArtPx:           512,
-							Image:           a.Art.Preview(artwork),
+							Image:           previewImg,
+							ImageTemplate:   previewArt,
 							HoldArt:         holdArt,
 							ArtKey:          artKey,
 							UpdateArtSource: a.updateArtSource,

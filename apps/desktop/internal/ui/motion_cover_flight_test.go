@@ -663,12 +663,32 @@ func TestFlightCoverCrossfadesDirectlyToDifferentSourceArt(t *testing.T) {
 				t.Fatal("never observed ready takeoff frame")
 			}
 
-			// Finish decoding catalog artwork and settle on the album detail page.
-			drainArt(func() bool { return a.Art.Peek(catArtURL, 512) != nil })
-			for range 40 {
-				tt.Advance(25 * time.Millisecond)
-				if !a.fly.moving {
-					break
+			// Finish decoding catalog artwork and verify smooth crossfade from
+			// the green source fallback to the blue catalog still (not a 1-frame snap)
+			// when no motion video covers it.
+			if !tc.withVideo {
+				// Let takeoff flight finish first while catalog still is still decoding
+				// (or settle on the detail page) so we observe the still-to-still swap cleanly.
+				for range 30 {
+					tt.Advance(20 * time.Millisecond)
+					if !a.fly.moving {
+						break
+					}
+				}
+				drainArt(func() bool { return a.Art.Peek(catArtURL, 512) != nil })
+				tt.Advance(110 * time.Millisecond)
+				dstRect := a.fly.coverEl.Bounds()
+				midSwap := testImage(t, tt).RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
+				if midSwap.G < 65 || midSwap.G > 205 || midSwap.B < 65 || midSwap.B > 205 {
+					t.Fatalf("cold-open catalog decode snapped without crossfade: mid pixel=%v, want green/blue blend", midSwap)
+				}
+			} else {
+				drainArt(func() bool { return a.Art.Peek(catArtURL, 512) != nil })
+				for range 40 {
+					tt.Advance(25 * time.Millisecond)
+					if !a.fly.moving {
+						break
+					}
 				}
 			}
 			tt.Advance(600 * time.Millisecond)
