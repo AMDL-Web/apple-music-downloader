@@ -24457,6 +24457,18 @@ func (msgs Messages) ReplayReelTopAlbumSub(minutes string, albums int) string {
 	return Catalog.Format(msgs.locale, "replayReelTopAlbumSub", map[string]any{"minutes": minutes, "albums": albums})
 }
 
+// ReplayAlbumOnLoop says "On loop: {song}"
+// in the language the app shows.
+func ReplayAlbumOnLoop(song string) string {
+	return Catalog.Say("replayAlbumOnLoop", map[string]any{"song": song})
+}
+
+// ReplayAlbumOnLoop says "On loop: {song}"
+// in the language of msgs.
+func (msgs Messages) ReplayAlbumOnLoop(song string) string {
+	return Catalog.Format(msgs.locale, "replayAlbumOnLoop", map[string]any{"song": song})
+}
+
 // ReplayReelMilestonesTitle says "Milestones Unlocked"
 // in the language the app shows.
 func ReplayReelMilestonesTitle() string {

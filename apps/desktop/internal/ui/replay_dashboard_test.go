@@ -280,3 +280,306 @@ func TestReplayDashboardShelvesRoutesMilestonesAndShare(t *testing.T) {
 		t.Fatal("share modal stayed open after closeReplayShare")
 	}
 }
+
+func TestReplayDashboardPolishRegressions(t *testing.T) {
+	// Uses tt.SetLocale (process-wide); serialized via ui.TakeTurn.
+	ui.TakeTurn(t)
+
+	idx := client.ReplayIndex{
+		AccountID:       "a1",
+		Storefront:      "cn",
+		DefaultPeriodID: "year-2026",
+		LatestYear:      2026,
+		HasAllTime:      true,
+		FirstYear:       2019,
+		IsEndOfYear:     false,
+		Years:           []int{2026, 2025},
+		Items: []domain.ReplayIndexItem{
+			{ID: "all-time", Period: "all-time", Name: "All Time"},
+			{ID: "year-2026", Period: "year", Year: 2026, Name: "2026", Default: true},
+			{ID: "year-2025", Period: "year", Year: 2025, Name: "2025"},
+		},
+	}
+	period2026 := client.ReplayPeriod{
+		AccountID:                       "a1",
+		Storefront:                      "cn",
+		ID:                              "year-2026",
+		Period:                          "year",
+		Year:                            2026,
+		ListenTimeInMinutes:             126483,
+		DailyAverageListenTimeInMinutes: 347,
+		UniqueSongCount:                 1439,
+		UniqueArtistCount:               533,
+		UniqueAlbumCount:                218,
+		EditorialTags: []domain.ReplayEditorialTag{
+			{Tag: "workout", Frequency: 0.4},
+			{Tag: "family-time", Frequency: 0.3},
+			{Tag: "party", Frequency: 0.25},
+			{Tag: "romantic-in-love", Frequency: 0.2},
+			{Tag: "fitness", Frequency: 0.15},
+		},
+		ViewOrder: []string{"top-songs", "year-summary-comparison", "milestones"},
+		TopSongs: &domain.ReplayView{
+			Name:  "top-songs",
+			Count: 1,
+			Items: []domain.ReplayEntry{
+				{Rank: 1, PlayCount: 300, Item: domain.ReplayMediaRef{ID: "s-y", Type: "songs", Name: "Year Track", ArtistName: "Artist Y"}},
+			},
+		},
+		YearComparison: &domain.ReplayYearComparison{
+			Title:     `<mark>年度</mark>\n对比`,
+			Year:      2026,
+			PriorYear: 2025,
+			Cards: []domain.ReplayComparisonCard{
+				{
+					Type:    "song-period-summaries",
+					Title:   "<mark>最爱歌曲</mark>\n比较",
+					Current: &domain.ReplayEntry{PlayCount: 300, Item: domain.ReplayMediaRef{ID: "s-y", Type: "songs", Name: "Year Track"}},
+					Prior:   &domain.ReplayEntry{PlayCount: 210, Item: domain.ReplayMediaRef{ID: "s-p", Type: "songs", Name: "Prior Track"}},
+				},
+			},
+		},
+		Milestones: &domain.ReplayView{
+			Name: "achieved-and-in-progress-milestones",
+			Milestones: []domain.ReplayMilestone{
+				{ID: "ms-100k", Kind: "listen-time", Status: "achieved", Value: "100000", DateReached: "2026-10-29"},
+				{ID: "ms-1k-songs", Kind: "song", Status: "achieved", Value: "1000", DateReached: "2026-08-10"},
+				{ID: "ms-500-art", Kind: "artist", Status: "in-progress", Value: "500"},
+			},
+		},
+	}
+	months2026 := client.ReplayMonthIndex{
+		AccountID:   "a1",
+		Storefront:  "cn",
+		Year:        2026,
+		LatestYear:  2026,
+		IsEndOfYear: false,
+		Months: []domain.ReplayMonthSummary{
+			// Server-returned Chinese names must NOT leak into English UI mode.
+			{ID: "month-2026-11", Year: 2026, Month: 11, Name: "十一月", ListenTimeInMinutes: 4321},
+			{ID: "month-2026-12", Year: 2026, Month: 12, Name: "十二月", Description: "Keep listening to unlock December."},
+		},
+	}
+	monthNov := client.ReplayPeriod{
+		AccountID:           "a1",
+		Storefront:          "cn",
+		ID:                  "month-2026-11",
+		Period:              "month",
+		Year:                2026,
+		Month:               11,
+		Name:                "十一月",
+		ListenTimeInMinutes: 4321,
+		UniqueSongCount:     198,
+		UniqueArtistCount:   64,
+		UniqueAlbumCount:    22,
+		UniqueGenreCount:    7,
+		TopSongs: &domain.ReplayView{
+			Name:  "top-songs-for-months",
+			Count: 1,
+			Items: []domain.ReplayEntry{
+				{Rank: 1, PlayCount: 77, Item: domain.ReplayMediaRef{ID: "s-nov", Type: "songs", Name: "November Track", ArtistName: "Artist Nov"}},
+			},
+		},
+	}
+	monthDec := client.ReplayPeriod{
+		AccountID:           "a1",
+		Storefront:          "cn",
+		ID:                  "month-2026-12",
+		Period:              "month",
+		Year:                2026,
+		Month:               12,
+		Name:                "十二月",
+		Description:         "Keep listening to unlock December.",
+		ListenTimeInMinutes: 0,
+		Playlist:            &domain.ReplayPlaylistRef{ID: "pl.rp-2026", Title: "Replay 2026"},
+	}
+	allTime := client.ReplayPeriod{
+		AccountID:           "a1",
+		Storefront:          "cn",
+		ID:                  "all-time",
+		Period:              "all-time",
+		Name:                "All Time",
+		ListenTimeInMinutes: 450123,
+		UniqueSongCount:     2779,
+		TopSongCount:        295,
+		UniqueArtistCount:   812,
+		UniqueAlbumCount:    410,
+	}
+	milestones2026 := client.ReplayMilestones{
+		AccountID:  "a1",
+		Storefront: "cn",
+		Year:       2026,
+		Milestones: []domain.ReplayMilestoneSnapshot{
+			{
+				ReplayMilestone: domain.ReplayMilestone{ID: "ms-100k", Kind: "listen-time", Status: "achieved", Value: "100000", DateReached: "2026-10-29"},
+			},
+		},
+	}
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AccountList{
+				Accounts: []client.Account{{ID: "a1", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}},
+			})
+		},
+		"GET /api/v1/replay/index": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, idx)
+		},
+		"GET /api/v1/replay/periods/year-2026": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, period2026)
+		},
+		"GET /api/v1/replay/periods/month-2026-11": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, monthNov)
+		},
+		"GET /api/v1/replay/periods/month-2026-12": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, monthDec)
+		},
+		"GET /api/v1/replay/periods/all-time": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, allTime)
+		},
+		"GET /api/v1/replay/years/2026/months": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, months2026)
+		},
+		"GET /api/v1/replay/years/2026/milestones": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, milestones2026)
+		},
+	})
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	defer tt.SetLocale("")
+	tt.SetLocale("en")
+
+	until := func(cond func() bool) {
+		t.Helper()
+		run(func() bool { tt.Frame(); return cond() })
+	}
+
+	until(func() bool { return a.Store.ReplayAvailable() })
+	a.Go(ScreenReplay)
+	until(func() bool {
+		return tt.HasText("126,483") && tt.HasText("Nov") && tt.HasText("Dec")
+	})
+
+	// 1) Month Strip uses locale-aware English labels ("Nov"/"Dec"), NOT server "十一月"/"十二月".
+	if tt.HasText("十一月") || tt.HasText("十二月") {
+		t.Fatalf("Chinese server month names leaked into English UI: %q", tt.Texts())
+	}
+
+	// 2) Editorial mood tags prettified in English (no raw lowercase hyphenated slugs).
+	if !tt.HasText("Workout · Family Time · Party · Romantic · Fitness") {
+		t.Fatalf("missing prettified editorial tags in %q", tt.Texts())
+	}
+	if tt.HasText("family-time") || tt.HasText("romantic-in-love") {
+		t.Fatalf("raw editorial tag slugs leaked into UI: %q", tt.Texts())
+	}
+
+	// 3) Milestone titles formatted with commas + localized units, and YoY titles stripped of <mark>/\n.
+	for _, want := range []string{"100,000 min", "1,000 songs", "500 artists", "年度 对比", "最爱歌曲 比较"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing formatted title %q in %q", want, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "<mark>") || strings.Contains(txt, "</mark>") || strings.Contains(txt, `\n`) {
+			t.Fatalf("raw HTML/escape leaked into rendered text: %q", txt)
+		}
+	}
+
+	// 4) Switching year-2026 -> month-2026-11 renders November and MUST NOT revert to year-2026!
+	a.selectReplayPeriod("month-2026-11", true)
+	until(func() bool {
+		return tt.HasText("4,321") && tt.HasText("November Track")
+	})
+	for range 3 {
+		tt.Frame()
+	}
+	if got := a.activeReplayPeriodID(); got != "month-2026-11" {
+		t.Fatalf("month-2026-11 reverted to %q", got)
+	}
+	if !tt.HasText("4,321") || tt.HasText("126,483") {
+		t.Fatalf("month-2026-11 did not stay on November summary: %q", tt.Texts())
+	}
+
+	// 5) Switching month-2026-11 -> month-2026-12 via Month Strip click shows in-progress notice and MUST NOT revert!
+	if err := tt.Click("Dec"); err != nil {
+		t.Fatalf("click Dec pill: %v", err)
+	}
+	until(func() bool {
+		return tt.HasText("Keep listening to unlock December.")
+	})
+	for range 3 {
+		tt.Frame()
+	}
+	if got := a.activeReplayPeriodID(); got != "month-2026-12" {
+		t.Fatalf("month-2026-12 reverted to %q", got)
+	}
+
+	// 6) Clicking Full Year pill returns cleanly to year-2026.
+	if err := tt.Click(locales.ReplayFullYear()); err != nil {
+		t.Fatalf("click Full Year pill: %v", err)
+	}
+	until(func() bool {
+		return a.activeReplayPeriodID() == "year-2026" && tt.HasText("126,483")
+	})
+
+	// 7) Milestones timeline drill-in formats milestone title with commas + units.
+	a.openReplayMilestones("year-2026")
+	until(func() bool { return tt.HasText("100,000 min") })
+	a.closeReplaySubView()
+	until(func() bool { return tt.HasText("126,483") })
+
+	// 8) Locale switch to zh-Hans localizes Month Strip ("11月"/"12月"), mood tags, and milestone units!
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	for _, want := range []string{"11月", "12月", "100,000 分钟", "1,000 首歌曲", "500 位艺人", "健身 · 家庭时光 · 派对 · 浪漫心动 · 运动"} {
+		if !tt.HasText(want) {
+			t.Fatalf("zh-Hans UI missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	// 9) All-Time displays UniqueSongCount (2,779), NOT TopSongCount (295).
+	tt.SetLocale("en")
+	tt.Frame()
+	a.selectReplayPeriod("all-time", true)
+	until(func() bool {
+		return a.activeReplayPeriodID() == "all-time" && tt.HasText("450,123")
+	})
+	if !tt.HasText("2,779") {
+		t.Fatalf("All-Time missing UniqueSongCount 2,779 in %q", tt.Texts())
+	}
+	if tt.HasText("295") {
+		t.Fatalf("All-Time displayed TopSongCount 295 instead of UniqueSongCount 2,779 in %q", tt.Texts())
+	}
+}
+
+func TestReplayFormattingHelpers(t *testing.T) {
+	t.Parallel()
+
+	tagCases := []struct {
+		tag    string
+		locale string
+		want   string
+	}{
+		{"workout", "en", "Workout"},
+		{"family-time", "en", "Family Time"},
+		{"romantic-in-love", "en", "Romantic"},
+		{"workout", "zh-Hans", "健身"},
+		{"family-time", "zh-Hans", "家庭时光"},
+		{"party", "zh-Hant", "派對"},
+		{"fitness", "ja", "フィットネス"},
+		{"coffee-shop", "en", "Coffee Shop"},
+		{"J-Pop", "en", "J-Pop"},
+	}
+	for _, tc := range tagCases {
+		if got := formatReplayEditorialTag(tc.tag, tc.locale); got != tc.want {
+			t.Errorf("formatReplayEditorialTag(%q, %q) = %q, want %q", tc.tag, tc.locale, got, tc.want)
+		}
+	}
+
+	if got := cleanReplayDisplayText("<mark>最爱歌曲</mark>\n比较"); got != "最爱歌曲 比较" {
+		t.Errorf("cleanReplayDisplayText newline = %q", got)
+	}
+	if got := cleanReplayDisplayText(`<mark>年度</mark>\n对比`); got != "年度 对比" {
+		t.Errorf("cleanReplayDisplayText escaped newline = %q", got)
+	}
+}

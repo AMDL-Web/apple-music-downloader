@@ -3,6 +3,7 @@ package ui
 import (
 	"cmp"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -12,6 +13,33 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/domain"
 )
+
+// formatReplayMilestoneTitle formats a Replay milestone's threshold value with
+// comma separators and localized unit labels across all shipped locales.
+func formatReplayMilestoneTitle(m domain.ReplayMilestone) string {
+	rawVal := strings.TrimSpace(m.Value)
+	name := strings.TrimSpace(m.Name)
+	kind := strings.ToLower(strings.TrimSpace(m.Kind))
+	n, err := strconv.Atoi(strings.ReplaceAll(rawVal, ",", ""))
+	if err != nil || n <= 0 {
+		if (kind == "listen-time" || kind == "minutes") && m.ListenTimeInMinutes > 0 {
+			return locales.ReplayCountMinutes(m.ListenTimeInMinutes)
+		}
+		return cmp.Or(name, rawVal)
+	}
+	switch kind {
+	case "listen-time", "minutes":
+		return locales.ReplayCountMinutes(n)
+	case "song", "songs":
+		return locales.CountSongs(n)
+	case "artist", "artists":
+		return locales.CountArtists(n)
+	case "album", "albums":
+		return locales.CountAlbums(n)
+	default:
+		return cmp.Or(name, formatCommaInt(n), rawVal)
+	}
+}
 
 // replayMilestonesScreen renders the chronological Milestones Timeline and
 // 3-column historical Top-3 snapshot (Artists / Songs / Albums at the exact
@@ -139,7 +167,7 @@ func (a *App) replayMilestoneTimelineItem(
 			ui.Row().Style(style.Width(style.Fill), style.Gap(14), style.Align(style.Center)).Children(func() {
 				a.replayMilestoneArtwork(snap.ReplayMilestone, 64, periodID, year)
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-					ui.Text(cmp.Or(strings.TrimSpace(snap.Name), strings.TrimSpace(snap.Value))).Style(
+					ui.Text(formatReplayMilestoneTitle(snap.ReplayMilestone)).Style(
 						style.FontSize(17), style.FontWeight(700),
 						style.TextColor(adaptiveInk.Fg),
 						style.SingleLine(true), style.Ellipsis("…"),

@@ -3,6 +3,8 @@ package ui
 import (
 	"cmp"
 	"fmt"
+	"html"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -819,7 +821,7 @@ func (a *App) replayMonthlyRhythmSection(p *domain.ReplayPeriod, months *domain.
 		for _, m := range months.Months {
 			month := m
 			label := replayShortMonth(month.Month)
-			fullName := cmp.Or(strings.TrimSpace(month.Name), label)
+			fullName := cmp.Or(replayFullMonth(month.Month), strings.TrimSpace(month.Name), label)
 			tip := fullName
 			if month.ListenTimeInMinutes > 0 {
 				tip = fmt.Sprintf("%s · %s", fullName, locales.ReplayCountMinutes(month.ListenTimeInMinutes))
@@ -1046,11 +1048,27 @@ func (a *App) replayTopGenresSection(p *domain.ReplayPeriod, view *domain.Replay
 	})
 }
 
+var replayHTMLTagRe = regexp.MustCompile(`<[^>]*>`)
+
+// cleanReplayDisplayText defensively strips HTML tags (such as Apple's <mark>)
+// and literal or actual newlines from server-supplied Replay headings.
+func cleanReplayDisplayText(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, `\n`, " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = replayHTMLTagRe.ReplaceAllString(s, "")
+	s = html.UnescapeString(s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
 func (a *App) replayYearComparisonSection(p *domain.ReplayPeriod, yc *domain.ReplayYearComparison) {
 	if len(yc.Cards) == 0 {
 		return
 	}
-	a.replaySectionHeader(cmp.Or(yc.Title, locales.ReplaySectionYoY()), nil, nil)
+	a.replaySectionHeader(cmp.Or(cleanReplayDisplayText(yc.Title), locales.ReplaySectionYoY()), nil, nil)
 
 	curYear := cmp.Or(yc.Year, p.Year)
 	priorYear := yc.PriorYear
@@ -1071,7 +1089,7 @@ func (a *App) replayYearComparisonSection(p *domain.ReplayPeriod, yc *domain.Rep
 				style.BorderColor(adaptiveInk.Line),
 				style.BorderWidth(0, 0, 1, 0),
 			).Children(func() {
-				if lbl := cmp.Or(strings.TrimSpace(card.Title), replayComparisonTitle(kind)); lbl != "" {
+				if lbl := cmp.Or(cleanReplayDisplayText(card.Title), replayComparisonTitle(kind)); lbl != "" {
 					uikit.Label(lbl)
 				}
 				ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Stretch)).Children(func() {
@@ -1221,8 +1239,9 @@ func (a *App) replayMilestonesShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 			for i, item := range ms {
 				m := item
 				inProgress := strings.Contains(strings.ToLower(m.Status), "progress") || m.DateReached == ""
+				title := formatReplayMilestoneTitle(m)
 				card := ui.ButtonBase().Key(fmt.Sprintf("ms-%d-%s", i, m.ID)).
-					Label(cmp.Or(m.Name, m.Value)).
+					Label(title).
 					Style(
 						style.Width(214),
 						style.Padding(12),
@@ -1241,7 +1260,7 @@ func (a *App) replayMilestonesShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 				card.Children(func() {
 					a.replayMilestoneArtwork(m, 64, p.ID, p.Year)
 					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-						ui.Text(cmp.Or(strings.TrimSpace(m.Name), strings.TrimSpace(m.Value))).Style(
+						ui.Text(title).Style(
 							style.FontSize(13), style.FontWeight(650),
 							style.TextColor(adaptiveInk.Fg),
 							style.MaxLines(2), style.Ellipsis("…"),

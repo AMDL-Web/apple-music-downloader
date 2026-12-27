@@ -5031,6 +5031,14 @@
       }
     }
   },
+  "replayAlbumOnLoop": "On loop: {song}",
+  "@replayAlbumOnLoop": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "replayReelMilestonesTitle": "Milestones Unlocked",
   "replayReelMilestonesSub": "{count, plural, one {# milestone reached} other {# milestones reached}}",
   "@replayReelMilestonesSub": {

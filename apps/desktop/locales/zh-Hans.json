@@ -2036,6 +2036,7 @@
   "replayReelTopSongSub": "播放 {plays} 次 · 共听过 {songs} 首歌曲",
   "replayReelTopAlbumTitle": "年度最常聆听专辑",
   "replayReelTopAlbumSub": "聆听 {minutes} 分钟 · 共听过 {albums} 张专辑",
+  "replayAlbumOnLoop": "单曲循环：{song}",
   "replayReelMilestonesTitle": "达成里程碑",
   "replayReelMilestonesSub": "已达成 {count} 项里程碑",
   "replayReelOutroTitle": "你的 {year}",

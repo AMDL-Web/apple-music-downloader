@@ -2036,6 +2036,7 @@
   "replayReelTopSongSub": "{plays} 回再生 · 全 {songs} 曲",
   "replayReelTopAlbumTitle": "あなたのトップアルバム",
   "replayReelTopAlbumSub": "{minutes} 分再生 · 全 {albums} アルバム",
+  "replayAlbumOnLoop": "リピート再生：{song}",
   "replayReelMilestonesTitle": "達成したマイルストーン",
   "replayReelMilestonesSub": "{count} 個のマイルストーンを達成",
   "replayReelOutroTitle": "あなたの {year}",

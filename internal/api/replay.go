@@ -26,7 +26,7 @@ type ReplayService interface {
 	PurgeAccount(accountID string)
 }
 
-const replayTimeout = 25 * time.Second
+const replayTimeout = 45 * time.Second
 
 func (s *Server) purgeReplayAccount(accountID string) {
 	if s == nil || s.replay == nil || strings.TrimSpace(accountID) == "" {

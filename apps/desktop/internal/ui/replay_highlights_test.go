@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -700,9 +701,12 @@ func TestReplayHighlightOverlayRenderAndKeyboardNav(t *testing.T) {
 	}, 1280, 800)
 	defer tt.Close()
 
-	// Slide 0: Cover.
+	// Slide 0: Cover must hide outer Share button.
 	if !tt.HasText("2026") {
 		t.Fatalf("cover slide missing year numeral 2026 in %q", tt.Texts())
+	}
+	if slices.Contains(tt.Texts(), locales.ReplayShare()) {
+		t.Errorf("cover slide must hide outer Share button, found %q in %q", locales.ReplayShare(), tt.Texts())
 	}
 
 	// Step through every slide via Down arrow and verify key slide landmarks.
@@ -726,10 +730,50 @@ func TestReplayHighlightOverlayRenderAndKeyboardNav(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("slide %d missing expected text %q in %q", i+1, want, tt.Texts())
 		}
+		if i+1 == len(wantPerSlide) {
+			// Outro must hide the redundant floating outer Share button (it has in-card Export Share Card).
+			if slices.Contains(tt.Texts(), locales.ReplayShare()) {
+				t.Errorf("outro slide must hide duplicate outer Share button, found %q in %q", locales.ReplayShare(), tt.Texts())
+			}
+		} else if !slices.Contains(tt.Texts(), locales.ReplayShare()) {
+			t.Errorf("slide %d missing outer Share button %q in %q", i+1, locales.ReplayShare(), tt.Texts())
+		}
+	}
+
+	// Verify localized zh-Hans album loop copy & formatted raw numeric milestones.
+	period.HighestMilestones = []client.ReplayMilestone{
+		{ID: "year-2026-listen-time-minutes-100000", Kind: "listen-time", Value: "100000", DateReached: "2026-10-29"},
+		{ID: "year-2026-songs-1000", Kind: "song", Value: "1000", DateReached: "2026-08-03"},
+		{ID: "year-2026-artists-500", Kind: "artist", Value: "500", DateReached: "2026-11-22"},
+	}
+	tt.SetLocale("zh-Hans")
+	a.bumpReplayUI()
+	tt.Advance(20 * time.Millisecond)
+
+	// Step back to slide 7 (Milestones) and verify formatted commas + localized units.
+	tt.Key(0, ui.KeyUp) // 8
+	tt.Key(0, ui.KeyUp) // 7
+	tt.Advance(20 * time.Millisecond)
+	for _, wantMS := range []string{"100,000 分钟", "1,000 首歌曲", "500 位艺人"} {
+		if !tt.HasText(wantMS) {
+			t.Errorf("milestones slide (zh-Hans) missing formatted title %q in %q", wantMS, tt.Texts())
+		}
+	}
+
+	// Step back to slide 6 (Top Album) and verify localized "单曲循环：" copy (never hardcoded English).
+	tt.Key(0, ui.KeyUp) // 6
+	tt.Advance(20 * time.Millisecond)
+	if !tt.HasText("单曲循环：ミッドナイト・リフレクション") {
+		t.Errorf("top album slide (zh-Hans) missing localized loop copy in %q", tt.Texts())
+	}
+	if tt.HasText("On loop:") {
+		t.Errorf("top album slide (zh-Hans) leaked hardcoded English 'On loop:' in %q", tt.Texts())
 	}
 
 	// Verify exclusive-output notice appears cleanly on musical slides.
-	tt.Key(0, ui.KeyUp) // back to slide 8 (musical)
+	tt.SetLocale("en")
+	tt.Key(0, ui.KeyDown) // 7
+	tt.Key(0, ui.KeyDown) // 8 (musical)
 	a.replay.highlightsExcl = true
 	a.bumpReplayUI()
 	tt.Advance(20 * time.Millisecond)
@@ -742,6 +786,65 @@ func TestReplayHighlightOverlayRenderAndKeyboardNav(t *testing.T) {
 	tt.Advance(20 * time.Millisecond)
 	if a.replay.highlightsOpen {
 		t.Fatal("expected Escape to close Highlight Reel overlay")
+	}
+}
+
+func TestReplayHighlightNeutralSampledColorFallsBackToVibrantPalette(t *testing.T) {
+	t.Parallel()
+	a, _ := newTestApp(mode.Settings{})
+	const artURL = "https://example.invalid/art/gray-studio/{w}x{h}.jpg"
+	a.replay.sampledColors = map[string][3]uint8{
+		artURL: {0x52, 0x54, 0x55}, // neutral gray studio portrait border
+	}
+	fallback := [3]uint8{0xFF, 0x3B, 0x3B}
+	slide := replayHighlightSlide{
+		Kind:           slideTopArtist,
+		FixedColor:     false,
+		FallbackRGB:    fallback,
+		PrimaryArtwork: artURL,
+	}
+	r, g, b := a.resolveReplaySlideRGB("year-2026", nil, slide)
+	if [3]uint8{r, g, b} != fallback {
+		t.Fatalf("neutral gray sampled color returned (%d,%d,%d), want vibrant fallback %v", r, g, b, fallback)
+	}
+}
+
+func TestReplayHighlightNarrowViewportRendersAllSlides(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(mode.Settings{})
+	a.Art = nil
+	period, abridged := makeFull2026ReplayFixture()
+	a.Store.Replay.Periods = map[string]store.ReplayPeriodState{
+		"year-2026": {PeriodID: "year-2026", Loaded: true, Data: period},
+	}
+	a.Store.Replay.Abridged = map[int]store.ReplayAbridgedState{
+		2026: {Year: 2026, Loaded: true, Data: abridged},
+	}
+	a.replay.highlightsOpen = true
+	a.replay.periodID = "year-2026"
+	a.replay.section = "highlights"
+	a.replay.highlightsMuted = true
+	a.replay.highlightsSlide = 0
+
+	tt := stillTester(func() {
+		a.attachCtx(ui.Current())
+		a.replayHighlightsOverlay()
+	}, 640, 760)
+	defer tt.Close()
+
+	if !tt.HasText("2026") {
+		t.Fatalf("narrow cover slide missing 2026 in %q", tt.Texts())
+	}
+	for step := 1; step <= 9; step++ {
+		tt.Key(0, ui.KeyDown)
+		tt.Advance(20 * time.Millisecond)
+		if a.replay.highlightsSlide != step {
+			t.Fatalf("narrow viewport step %d: got slide %d", step, a.replay.highlightsSlide)
+		}
+	}
+	if !tt.HasText("Replay 2026") || slices.Contains(tt.Texts(), locales.ReplayShare()) {
+		t.Fatalf("narrow outro slide unexpected chrome texts: %q", tt.Texts())
 	}
 }
 

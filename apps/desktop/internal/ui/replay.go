@@ -370,7 +370,7 @@ func (a *App) replayView() {
 					offline     bool
 					unavailable bool
 					section     string
-					periodID    string
+					subPeriodID string
 					locale      string
 				}
 				ui.DynamicOn(func() replayModeKey {
@@ -384,10 +384,14 @@ func (a *App) replayView() {
 					}
 					idxSt := a.Store.Replay.Index
 					unavail := !a.Store.ReplayAvailable() || idxSt.ErrCode == "replay_unavailable"
+					subPeriodID := ""
+					if a.replay.section != "" {
+						subPeriodID = a.activeReplayPeriodID()
+					}
 					return replayModeKey{
 						unavailable: unavail,
 						section:     a.replay.section,
-						periodID:    a.activeReplayPeriodID(),
+						subPeriodID: subPeriodID,
 						locale:      loc,
 					}
 				}, func(mk replayModeKey) {
@@ -400,14 +404,14 @@ func (a *App) replayView() {
 						return
 					}
 					if mk.section == "milestones" {
-						a.replayMilestonesScreen(mk.periodID)
+						a.replayMilestonesScreen(mk.subPeriodID)
 						return
 					}
 					if viewName, ok := strings.CutPrefix(mk.section, "view:"); ok && viewName != "" {
-						a.replaySeeAllScreen(mk.periodID, viewName)
+						a.replaySeeAllScreen(mk.subPeriodID, viewName)
 						return
 					}
-					a.replayDashboard(mk.periodID)
+					a.replayDashboard()
 				})
 			})
 		})
@@ -440,9 +444,9 @@ func (a *App) replayEmptyState(message string, showSettings bool) {
 	})
 }
 
-func (a *App) replayDashboard(periodID string) {
-	a.replayHeaderBar(periodID)
-	a.replayPeriodStrip(periodID)
+func (a *App) replayDashboard() {
+	a.replayHeaderBar()
+	a.replayPeriodStrip()
 
 	type dashStateKey struct {
 		periodID     string
@@ -458,6 +462,7 @@ func (a *App) replayDashboard(periodID string) {
 	ui.DynamicOn(func() dashStateKey {
 		_ = a.sig.revReplay.Get()
 		_ = a.sig.revReplayUI.Get()
+		periodID := a.activeReplayPeriodID()
 		if a.Store == nil {
 			return dashStateKey{periodID: periodID}
 		}
@@ -524,7 +529,7 @@ func (a *App) replayErrorState(errMsg string) {
 	})
 }
 
-func (a *App) replayHeaderBar(periodID string) {
+func (a *App) replayHeaderBar() {
 	ui.Row().Key("replay-header").Style(
 		style.Width(style.Fill),
 		style.Padding(12, 0, 10, 0),
@@ -539,6 +544,7 @@ func (a *App) replayHeaderBar(periodID string) {
 		})
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true), style.Wrap(true)).Children(func() {
 			type actionState struct {
+				periodID  string
 				canReel   bool
 				reelLabel string
 				canShare  bool
@@ -548,13 +554,14 @@ func (a *App) replayHeaderBar(periodID string) {
 			ui.DynamicOn(func() actionState {
 				_ = a.sig.revReplay.Get()
 				_ = a.sig.revReplayUI.Get()
+				periodID := a.activeReplayPeriodID()
 				if a.Store == nil || periodID == "" {
 					return actionState{}
 				}
 				pSt := a.Store.Replay.Periods[periodID]
 				p := pSt.Data
 				if p == nil {
-					return actionState{loading: pSt.Loading || a.Store.Replay.Index.Loading}
+					return actionState{periodID: periodID, loading: pSt.Loading || a.Store.Replay.Index.Loading}
 				}
 				isYear := strings.HasPrefix(periodID, "year-") || strings.EqualFold(p.Period, "year")
 				canReel := isYear && (p.HighlightReel != nil || p.ListenTimeInMinutes > 0)
@@ -566,6 +573,7 @@ func (a *App) replayHeaderBar(periodID string) {
 				}
 				canShare := p.ListenTimeInMinutes > 0 || p.TopSongs != nil || p.TopArtists != nil
 				return actionState{
+					periodID:  periodID,
 					canReel:   canReel,
 					reelLabel: reelLabel,
 					canShare:  canShare,
@@ -586,14 +594,14 @@ func (a *App) replayHeaderBar(periodID string) {
 						style.Height(34), style.Padding(0, 18),
 					)
 					reelBtn.OnClick(func() {
-						a.openReplayHighlights(periodID, true)
+						a.openReplayHighlights(as.periodID, true)
 					})
 				}
 				if as.canShare {
 					button(buttonPlain, locales.ReplayShare(), icUpload).Key("replay-share-btn").
 						Style(style.Height(32), style.Radius(radiusFull), style.Padding(0, 14)).
 						OnClick(func() {
-							a.openReplayShare(periodID, as.kind)
+							a.openReplayShare(as.periodID, as.kind)
 						})
 				}
 				// Bare icon-only refresh control (U-12: no rectangular hover background box).
@@ -747,7 +755,7 @@ func buildReplayPeriodTabs(idx *domain.ReplayIndex) []replayPeriodTab {
 	return tabs
 }
 
-func (a *App) replayPeriodStrip(periodID string) {
+func (a *App) replayPeriodStrip() {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(2, 0, 6, 0)).Children(func() {
 		// Top segmented period strip: All Time, 2026, 2025, 2024...
 		ui.DynamicOn(func() string {
@@ -811,8 +819,8 @@ func (a *App) replayPeriodStrip(periodID string) {
 					return
 				}
 				if want.year > 0 && parseReplayPeriodYear(cur) == want.year && strings.HasPrefix(cur, "month-") {
-					// Already on a month inside this year: clicking the year tab returns to Full Year.
-					a.selectReplayPeriod(want.id, true)
+					// Never overwrite an active monthly period back to full-year when the
+					// year tab is already highlighted; users return via the Full Year pill.
 					return
 				}
 				a.selectReplayPeriod(want.id, true)
@@ -823,42 +831,54 @@ func (a *App) replayPeriodStrip(periodID string) {
 		})
 
 		// Month Strip directly beneath when viewing a Yearly or Monthly period.
-		year := parseReplayPeriodYear(periodID)
-		if year <= 0 {
-			return
+		type monthStripKey struct {
+			year        int
+			count       int
+			curID       string
+			isEndOfYear bool
+			locale      string
 		}
-		ui.DynamicOn(func() string {
+		ui.DynamicOn(func() monthStripKey {
 			_ = a.sig.revReplay.Get()
 			_ = a.sig.revReplayUI.Get()
+			loc := ui.Current().Locale()
 			if a.Store == nil {
-				return ""
+				return monthStripKey{locale: loc}
+			}
+			curID := a.activeReplayPeriodID()
+			year := parseReplayPeriodYear(curID)
+			if year <= 0 {
+				return monthStripKey{locale: loc}
 			}
 			mSt := a.Store.Replay.Months[year]
 			if mSt.Data == nil || len(mSt.Data.Months) == 0 {
-				return ""
+				return monthStripKey{locale: loc}
 			}
-			return fmt.Sprintf("%d:%d:%s:%t", year, len(mSt.Data.Months), a.activeReplayPeriodID(), mSt.Data.IsEndOfYear)
-		}, func(mKey string) {
-			if mKey == "" || a.Store == nil {
+			return monthStripKey{
+				year:        year,
+				count:       len(mSt.Data.Months),
+				curID:       curID,
+				isEndOfYear: mSt.Data.IsEndOfYear,
+				locale:      loc,
+			}
+		}, func(mk monthStripKey) {
+			if mk.year <= 0 || mk.count == 0 || a.Store == nil {
 				return
 			}
-			mIdx := a.Store.Replay.Months[year].Data
+			mIdx := a.Store.Replay.Months[mk.year].Data
 			if mIdx == nil || len(mIdx.Months) == 0 {
 				return
 			}
-			curID := a.activeReplayPeriodID()
-			yearID := fmt.Sprintf("year-%d", year)
-			showFullYear := mIdx.IsEndOfYear || mIdx.LatestYear == 0 || year < mIdx.LatestYear || curID == yearID
+			curID := mk.curID
+			yearID := fmt.Sprintf("year-%d", mk.year)
 			uikit.ScrollXStrip("replay-month-scroll", func() {
 				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-					if showFullYear {
-						a.replayMonthPill("month-full", locales.ReplayFullYear(), curID == yearID, false, func() {
-							a.selectReplayPeriod(yearID, true)
-						})
-					}
+					a.replayMonthPill("month-full", locales.ReplayFullYear(), curID == yearID, false, func() {
+						a.selectReplayPeriod(yearID, true)
+					})
 					for _, m := range mIdx.Months {
 						month := m
-						label := cmp.Or(strings.TrimSpace(month.Name), replayShortMonth(month.Month))
+						label := cmp.Or(replayShortMonth(month.Month), strings.TrimSpace(month.Name))
 						active := curID == month.ID
 						dimmed := month.ListenTimeInMinutes == 0 && !active
 						a.replayMonthPill("month-"+month.ID, label, active, dimmed, func() {
@@ -1016,7 +1036,7 @@ func (a *App) replayHeroBand(p *domain.ReplayPeriod, idx *domain.ReplayIndex) {
 		}
 
 		// Understated editorial mood/highlight line (hairline text, never noisy rainbow pills).
-		if moodLine := formatReplayEditorialTags(p.EditorialTags); moodLine != "" {
+		if moodLine := formatReplayEditorialTags(p.EditorialTags, c.Locale()); moodLine != "" {
 			ui.Text(moodLine).Style(
 				style.FontSize(12),
 				style.TextColor(adaptiveInk.Muted),
@@ -1067,9 +1087,9 @@ func buildReplayHeroStats(p *domain.ReplayPeriod) []replayHeroStat {
 		}
 	}
 	if isAllTime {
-		songs := p.TopSongCount
+		songs := p.UniqueSongCount
 		if songs <= 0 {
-			songs = p.UniqueSongCount
+			songs = p.TopSongCount
 		}
 		artists := p.UniqueArtistCount
 		if artists <= 0 {
@@ -1119,16 +1139,128 @@ func shortStreakRange(st domain.ReplayStreak) string {
 	return start + " – " + end
 }
 
-func formatReplayEditorialTags(tags []domain.ReplayEditorialTag) string {
+type replayEditorialTagLabel struct {
+	en     string
+	zhHans string
+	zhHant string
+	ja     string
+}
+
+var replayEditorialTagLabels = map[string]replayEditorialTagLabel{
+	"workout":          {en: "Workout", zhHans: "健身", zhHant: "健身", ja: "ワークアウト"},
+	"fitness":          {en: "Fitness", zhHans: "运动", zhHant: "運動", ja: "フィットネス"},
+	"party":            {en: "Party", zhHans: "派对", zhHant: "派對", ja: "パーティー"},
+	"family-time":      {en: "Family Time", zhHans: "家庭时光", zhHant: "家庭時光", ja: "ファミリー"},
+	"family":           {en: "Family", zhHans: "家庭", zhHant: "家庭", ja: "ファミリー"},
+	"romantic-in-love": {en: "Romantic", zhHans: "浪漫心动", zhHant: "浪漫心動", ja: "ロマンチック"},
+	"in-love":          {en: "In Love", zhHans: "热恋", zhHant: "熱戀", ja: "恋心"},
+	"romance":          {en: "Romance", zhHans: "浪漫", zhHant: "浪漫", ja: "ロマンス"},
+	"romantic":         {en: "Romantic", zhHans: "浪漫", zhHant: "浪漫", ja: "ロマンチック"},
+	"gaming":           {en: "Gaming", zhHans: "游戏", zhHant: "遊戲", ja: "ゲーム"},
+	"chill":            {en: "Chill", zhHans: "惬意", zhHant: "愜意", ja: "チル"},
+	"chilling":         {en: "Chill", zhHans: "惬意", zhHant: "愜意", ja: "チル"},
+	"focus":            {en: "Focus", zhHans: "专注", zhHant: "專注", ja: "集中"},
+	"focusing":         {en: "Focus", zhHans: "专注", zhHant: "專注", ja: "集中"},
+	"happy":            {en: "Happy", zhHans: "愉悦", zhHant: "愉悅", ja: "ハッピー"},
+	"sad":              {en: "Sad", zhHans: "伤感", zhHant: "傷感", ja: "切ない"},
+	"feeling-blue":     {en: "Feeling Blue", zhHans: "忧郁", zhHant: "憂鬱", ja: "ブルー"},
+	"heartbreak":       {en: "Heartbreak", zhHans: "心碎", zhHant: "心碎", ja: "失恋"},
+	"sleep":            {en: "Sleep", zhHans: "助眠", zhHant: "助眠", ja: "スリープ"},
+	"bedtime":          {en: "Bedtime", zhHans: "睡前", zhHant: "睡前", ja: "おやすみ"},
+	"commute":          {en: "Commute", zhHans: "通勤", zhHant: "通勤", ja: "通勤・通学"},
+	"driving":          {en: "Driving", zhHans: "驾车", zhHant: "駕車", ja: "ドライブ"},
+	"motivation":       {en: "Motivation", zhHans: "激励", zhHant: "激勵", ja: "モチベーション"},
+	"motivational":     {en: "Motivation", zhHans: "激励", zhHant: "激勵", ja: "モチベーション"},
+	"feel-good":        {en: "Feel Good", zhHans: "好心情", zhHant: "好心情", ja: "フィールグッド"},
+	"relax":            {en: "Relax", zhHans: "放松", zhHant: "放鬆", ja: "リラックス"},
+	"relaxing":         {en: "Relax", zhHans: "放松", zhHant: "放鬆", ja: "リラックス"},
+	"calm":             {en: "Calm", zhHans: "平静", zhHant: "平靜", ja: "穏やか"},
+	"energy":           {en: "Energy", zhHans: "活力", zhHant: "活力", ja: "エナジー"},
+	"energetic":        {en: "Energetic", zhHans: "活力", zhHant: "活力", ja: "エネルギッシュ"},
+	"high-energy":      {en: "High Energy", zhHans: "高能", zhHant: "高能", ja: "ハイエナジー"},
+	"study":            {en: "Study", zhHans: "学习", zhHant: "學習", ja: "勉強"},
+	"studying":         {en: "Study", zhHans: "学习", zhHant: "學習", ja: "勉強"},
+	"running":          {en: "Running", zhHans: "跑步", zhHant: "跑步", ja: "ランニング"},
+	"cardio":           {en: "Cardio", zhHans: "有氧", zhHant: "有氧", ja: "有酸素運動"},
+	"yoga":             {en: "Yoga", zhHans: "瑜伽", zhHant: "瑜伽", ja: "ヨガ"},
+	"mindfulness":      {en: "Mindfulness", zhHans: "正念", zhHant: "正念", ja: "マインドフルネス"},
+	"meditation":       {en: "Meditation", zhHans: "冥想", zhHant: "冥想", ja: "瞑想"},
+	"cooking":          {en: "Cooking", zhHans: "烹饪", zhHant: "烹飪", ja: "クッキング"},
+	"dinner-party":     {en: "Dinner Party", zhHans: "晚宴", zhHant: "晚宴", ja: "ディナー"},
+	"wake-up":          {en: "Wake Up", zhHans: "晨起", zhHant: "晨起", ja: "目覚め"},
+	"morning":          {en: "Morning", zhHans: "晨间", zhHant: "晨間", ja: "モーニング"},
+	"late-night":       {en: "Late Night", zhHans: "深夜", zhHant: "深夜", ja: "レイトナイト"},
+	"nostalgia":        {en: "Nostalgia", zhHans: "怀旧", zhHant: "懷舊", ja: "ノスタルジー"},
+	"throwback":        {en: "Throwback", zhHans: "复古怀旧", zhHant: "復古懷舊", ja: "スローバック"},
+	"upbeat":           {en: "Upbeat", zhHans: "欢快", zhHant: "歡快", ja: "アップビート"},
+	"mellow":           {en: "Mellow", zhHans: "舒缓", zhHant: "舒緩", ja: "メロウ"},
+	"confidence":       {en: "Confidence", zhHans: "自信", zhHant: "自信", ja: "自信"},
+	"confident":        {en: "Confident", zhHans: "自信", zhHant: "自信", ja: "自信"},
+	"rainy-day":        {en: "Rainy Day", zhHans: "雨天", zhHant: "雨天", ja: "雨の日"},
+	"road-trip":        {en: "Road Trip", zhHans: "公路旅行", zhHant: "公路旅行", ja: "ロードトリップ"},
+	"spring":           {en: "Spring", zhHans: "春日", zhHant: "春日", ja: "春"},
+	"summer":           {en: "Summer", zhHans: "夏日", zhHant: "夏日", ja: "夏"},
+	"autumn":           {en: "Autumn", zhHans: "秋日", zhHant: "秋日", ja: "秋"},
+	"fall":             {en: "Fall", zhHans: "秋日", zhHant: "秋日", ja: "秋"},
+	"winter":           {en: "Winter", zhHans: "冬日", zhHant: "冬日", ja: "冬"},
+	"holiday":          {en: "Holiday", zhHans: "假日", zhHant: "假日", ja: "ホリデー"},
+}
+
+// formatReplayEditorialTag turns Apple's lowercase hyphenated mood/activity tag
+// slugs (e.g. "family-time", "romantic-in-love") into crisp localized labels
+// in zh-Hans/zh-Hant/ja and clean Title Case in English.
+func formatReplayEditorialTag(tag string, locale string) string {
+	raw := strings.TrimSpace(tag)
+	if raw == "" {
+		return ""
+	}
+	loc := strings.ToLower(strings.TrimSpace(locale))
+	if loc == "" {
+		loc = strings.ToLower(strings.TrimSpace(locales.Current()))
+	}
+	slug := strings.ToLower(strings.ReplaceAll(raw, "_", "-"))
+	if lbl, ok := replayEditorialTagLabels[slug]; ok {
+		switch {
+		case strings.HasPrefix(loc, "zh-hant") || strings.HasPrefix(loc, "zh-tw") || strings.HasPrefix(loc, "zh-hk") || strings.HasPrefix(loc, "zh-mo"):
+			return lbl.zhHant
+		case strings.HasPrefix(loc, "zh"):
+			return lbl.zhHans
+		case strings.HasPrefix(loc, "ja"):
+			return lbl.ja
+		default:
+			return lbl.en
+		}
+	}
+	// Preserve already-capitalized or non-ASCII tags (e.g. "J-Pop", "R&B").
+	if raw != strings.ToLower(raw) {
+		return raw
+	}
+	words := strings.Fields(strings.NewReplacer("-", " ", "_", " ").Replace(raw))
+	for i, w := range words {
+		if len(w) > 0 && w[0] >= 'a' && w[0] <= 'z' {
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+func formatReplayEditorialTags(tags []domain.ReplayEditorialTag, locale string) string {
 	if len(tags) == 0 {
 		return ""
 	}
 	limit := min(len(tags), 6)
 	parts := make([]string, 0, limit)
+	seen := make(map[string]struct{}, limit)
 	for _, t := range tags[:limit] {
-		if s := strings.TrimSpace(t.Tag); s != "" {
-			parts = append(parts, s)
+		s := formatReplayEditorialTag(t.Tag, locale)
+		if s == "" {
+			continue
 		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		parts = append(parts, s)
 	}
 	return strings.Join(parts, " · ")
 }
@@ -1141,8 +1273,7 @@ func replayPeriodHasContent(p *domain.ReplayPeriod) bool {
 		(p.TopSongs != nil && len(p.TopSongs.Items) > 0) ||
 		(p.TopAlbums != nil && len(p.TopAlbums.Items) > 0) ||
 		(p.TopGenres != nil && len(p.TopGenres.Items) > 0) ||
-		len(p.AllTimeTopArtists) > 0 ||
-		p.Playlist != nil
+		len(p.AllTimeTopArtists) > 0
 }
 
 func replayPeriodEyebrow(p *domain.ReplayPeriod) string {
@@ -1153,10 +1284,9 @@ func replayPeriodEyebrow(p *domain.ReplayPeriod) string {
 		return locales.ReplayAllTime()
 	}
 	if p.Month > 0 && p.Year > 0 {
-		if name := strings.TrimSpace(p.Name); name != "" {
+		if name := cmp.Or(replayShortMonth(p.Month), strings.TrimSpace(p.Name)); name != "" {
 			return fmt.Sprintf("%d · %s", p.Year, name)
 		}
-		return fmt.Sprintf("%d · %s", p.Year, replayShortMonth(p.Month))
 	}
 	if p.Year > 0 {
 		return strconv.Itoa(p.Year)
@@ -1167,6 +1297,11 @@ func replayPeriodEyebrow(p *domain.ReplayPeriod) string {
 func replayPeriodTitleText(p *domain.ReplayPeriod) string {
 	if p == nil {
 		return locales.ReplayTitle()
+	}
+	if p.Month > 0 {
+		if name := cmp.Or(replayFullMonth(p.Month), strings.TrimSpace(p.Name)); name != "" {
+			return name
+		}
 	}
 	if name := strings.TrimSpace(p.Name); name != "" {
 		return name
@@ -1182,7 +1317,7 @@ func replayHeroEditorialSubtitle(p *domain.ReplayPeriod, idx *domain.ReplayIndex
 		return locales.ReplayEditorialMinutesSince(formatCommaInt(p.ListenTimeInMinutes), strconv.Itoa(idx.FirstYear))
 	}
 	if p.Month > 0 {
-		monthName := cmp.Or(strings.TrimSpace(p.Name), replayShortMonth(p.Month))
+		monthName := cmp.Or(replayFullMonth(p.Month), strings.TrimSpace(p.Name))
 		return locales.ReplayEditorialMinutesMonth(formatCommaInt(p.ListenTimeInMinutes), monthName)
 	}
 	return ""
@@ -1264,7 +1399,8 @@ func formatCommaInt(n int) string {
 }
 
 var (
-	replayMonthsEN = [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	replayMonthsEN     = [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	replayMonthsFullEN = [12]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
 )
 
 func replayShortMonth(m int) string {
@@ -1275,4 +1411,14 @@ func replayShortMonth(m int) string {
 		return strconv.Itoa(m) + "月"
 	}
 	return replayMonthsEN[m-1]
+}
+
+func replayFullMonth(m int) string {
+	if m < 1 || m > 12 {
+		return ""
+	}
+	if isCJK() {
+		return strconv.Itoa(m) + "月"
+	}
+	return replayMonthsFullEN[m-1]
 }
