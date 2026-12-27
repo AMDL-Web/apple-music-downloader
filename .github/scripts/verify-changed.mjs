@@ -51,6 +51,7 @@ import {
   parseGpuBandingResult,
   readVerifiedGpuCacheEntry,
   resolveDefaultBaseRef,
+  resolveExecutableInPath,
   resolveVerifyGpuCacheDir,
   VERIFY_GPU_CACHE_SCHEMA,
   writeVerifiedGpuCacheEntry,
@@ -94,6 +95,7 @@ const FULL_VERIFY_PATTERNS = [
   /^\.github\/scripts\/cover-ui\.sh$/,
   /^\.github\/scripts\/gpu-visual-diff\.mjs$/,
   /^\.github\/scripts\/gpu-visual-gate\.mjs$/,
+  /^\.github\/scripts\/select-z16-runner\.mjs$/,
   /^\.github\/scripts\/test-ui-split\.sh$/,
   /^\.github\/scripts\/verify-changed\.mjs$/,
   /^\.github\/scripts\/verify-gpu-cache\.mjs$/,
@@ -1197,7 +1199,10 @@ export async function runVerifyGpu(required, opts = {}) {
   log(`  ok gpu-motion (8 transitions on ${gpuRenderer}, ${(motion.ms / 1000).toFixed(2)}s)`);
 
   const outDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-banding-'));
-  const r = await runCmd('gpu-banding', 'bash', [
+  const bashCmd = process.platform === 'win32'
+    ? (resolveExecutableInPath('bash', stepEnv, cwd)?.resolvedPath || 'bash')
+    : 'bash';
+  const r = await runCmd('gpu-banding', bashCmd, [
     'scripts/ui-preview.sh', '--demo', '--data', path.join(outDir, 'data'),
     '--scenes', 'banding', '--frames', '1', '--trigger', '0', '--scale', '2',
     '--renderer', 'auto', '--no-player', '--lint', '--out', outDir,
@@ -1395,9 +1400,7 @@ function hasLocalGPUEnv(cwd = process.cwd(), env = process.env) {
   if (!existsSync(path.join(cwd, 'scripts/ui-preview.sh'))) {
     return { ok: false, reason: 'scripts/ui-preview.sh missing' };
   }
-  try {
-    execFileSync('which', ['motion-lint'], { cwd, env, stdio: 'ignore' });
-  } catch {
+  if (!resolveExecutableInPath('motion-lint', env, cwd)) {
     return { ok: false, reason: 'motion-lint not in PATH' };
   }
   if (process.platform === 'linux' && globSync('/dev/dri/renderD*').length === 0) {

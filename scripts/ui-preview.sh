@@ -124,8 +124,29 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+PYTHON_BIN="python3"
+if ! "$PYTHON_BIN" -c 'import sys' >/dev/null 2>&1; then
+  if command -v python >/dev/null 2>&1 && python -c 'import sys' >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+  fi
+fi
+
 now_ms() {
-  python3 -c 'import time; print(int(time.monotonic() * 1000))'
+  "$PYTHON_BIN" -c 'import time; print(int(time.monotonic() * 1000))'
+}
+
+IS_WINDOWS_BASH=false
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) IS_WINDOWS_BASH=true ;;
+esac
+
+to_host_path() {
+  local p="$1"
+  if [[ "$IS_WINDOWS_BASH" == "true" ]] && command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$p"
+  else
+    printf '%s\n' "$p"
+  fi
 }
 
 T_START="$(now_ms)"
@@ -136,11 +157,16 @@ if [[ -z "$OUT_DIR" ]]; then
   OUT_DIR="/tmp/amdl-preview-$(date +%Y%m%d-%H%M%S)"
 fi
 mkdir -p "$OUT_DIR"
-OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+if [[ "$IS_WINDOWS_BASH" == "true" ]]; then
+  OUT_DIR="$(cd "$OUT_DIR" && pwd -W)"
+else
+  OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+fi
 
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 RUN_TMP_DIR="$(mktemp -d "${TMP_BASE}/amdl-preview-run.XXXXXX")"
+RUN_TMP_HOST="$(to_host_path "$RUN_TMP_DIR")"
 BASE_WT=""
 cleanup() {
   if [[ -n "$BASE_WT" && -e "$BASE_WT" ]]; then
@@ -152,8 +178,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-AFTER_BIN="$RUN_TMP_DIR/amdl-desktop-after"
-BEFORE_BIN="$RUN_TMP_DIR/amdl-desktop-before"
+BIN_EXT=""
+[[ "$IS_WINDOWS_BASH" == "true" ]] && BIN_EXT=".exe"
+AFTER_BIN="$RUN_TMP_HOST/amdl-desktop-after${BIN_EXT}"
+BEFORE_BIN="$RUN_TMP_HOST/amdl-desktop-before${BIN_EXT}"
 
 build_bin() {
   local dir="$1"
@@ -241,7 +269,7 @@ T_CAP_END="$(now_ms)"
 MANIFEST_PATH="$AFTER_DIR/manifest.json"
 if [[ -n "$BEFORE_DIR" ]]; then
   MANIFEST_PATH="$OUT_DIR/compare-manifest.json"
-  python3 - "$BEFORE_DIR/manifest.json" "$AFTER_DIR/manifest.json" "$MANIFEST_PATH" "${BEFORE_LABEL:-Before}" "$AFTER_LABEL" "$TITLE" "$PLAYER_SPEED" <<'PY'
+  "$PYTHON_BIN" - "$BEFORE_DIR/manifest.json" "$AFTER_DIR/manifest.json" "$MANIFEST_PATH" "${BEFORE_LABEL:-Before}" "$AFTER_LABEL" "$TITLE" "$PLAYER_SPEED" <<'PY'
 import json, sys
 
 before_path, after_path, out_path, before_label, after_label, title, speed_s = sys.argv[1:8]

@@ -75,7 +75,7 @@ export const GPU_CACHE_ENV_KEYS = [
   'AMDL_GPU_DIFF_SCALE', 'AMDL_GPU_DIFF_SCENES', 'AMDL_GPU_DIFF_THEME',
   'AMDL_SKIP_GPU_BANDING', 'AMDL_SKIP_GPU_TESTS', 'AMDL_VERIFY_UI_REGIONS',
   'CC', 'CGO_CFLAGS', 'CGO_CPPFLAGS', 'CGO_CXXFLAGS', 'CGO_ENABLED', 'CGO_LDFLAGS',
-  'CUDA_VISIBLE_DEVICES', 'CXX', 'DRI_PRIME', 'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_LIBRARY_PATH',
+  'CUDA_VISIBLE_DEVICES', 'CXX', 'DRI_PRIME', 'DXGI_GPU_PREFERENCE', 'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_LIBRARY_PATH',
   'FONTCONFIG_FILE', 'FONTCONFIG_PATH', 'GALLIUM_DRIVER',
   'GOARCH', 'GOEXPERIMENT', 'GOFLAGS', 'GOOS', 'GOTOOLCHAIN', 'GOWORK',
   'LD_LIBRARY_PATH', 'LIBGL_ALWAYS_SOFTWARE', 'MESA_LOADER_DRIVER_OVERRIDE', 'MESA_VK_DEVICE_SELECT',
@@ -83,7 +83,7 @@ export const GPU_CACHE_ENV_KEYS = [
   'VK_ADD_LAYER_PATH', 'VK_DRIVER_FILES', 'VK_ICD_FILENAMES', 'VK_INSTANCE_LAYERS',
   'VK_LAYER_PATH', 'VK_LOADER_DRIVERS_DISABLE', 'VK_LOADER_DRIVERS_SELECT',
   'VK_LOADER_LAYERS_DISABLE', 'VK_LOADER_LAYERS_ENABLE',
-  'XDG_DATA_DIRS', 'XDG_DATA_HOME',
+  'XDG_DATA_DIRS', 'XDG_DATA_HOME', 'Z16_GPU',
   '__NV_PRIME_RENDER_OFFLOAD', '__VK_LAYER_NV_optimus',
 ];
 
@@ -156,23 +156,47 @@ export function resolveVerifyGpuCacheDir(cwd = process.cwd(), env = process.env)
   }
 }
 
-export function resolveExecutableInPath(cmd, env = process.env, cwd = process.cwd()) {
+export function resolveExecutableInPath(cmd, env = process.env, cwd = process.cwd(), { platform = process.platform } = {}) {
   const name = String(cmd || '').trim();
   if (!name) return null;
   const check = (candidate) => {
     try {
       const abs = path.resolve(cwd, candidate);
       if (!statSync(abs).isFile()) return null;
-      if (process.platform !== 'win32') accessSync(abs, fsConstants.X_OK);
+      if (platform !== 'win32') accessSync(abs, fsConstants.X_OK);
       return { resolvedPath: abs, realPath: realpathSync(abs) };
     } catch {
       return null;
     }
   };
-  if (name.includes('/') || (process.platform === 'win32' && name.includes('\\'))) return check(name);
-  for (const dir of String(env?.PATH || '').split(path.delimiter)) {
+  const winExts = platform === 'win32'
+    ? Array.from(new Set(
+        String(env?.PATHEXT ?? env?.PathExt ?? '.EXE;.CMD;.BAT;.COM')
+          .split(';')
+          .map((e) => e.trim())
+          .filter(Boolean)
+          .flatMap((e) => [e.toLowerCase(), e.toUpperCase()]),
+      ))
+    : [];
+  const checkWithExts = (base) => {
+    const direct = check(base);
+    if (direct) return direct;
+    if (platform === 'win32' && !path.extname(base)) {
+      for (const ext of winExts) {
+        const hit = check(`${base}${ext}`);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  if (name.includes('/') || (platform === 'win32' && name.includes('\\'))) return checkWithExts(name);
+  const pathVal = platform === 'win32'
+    ? (env?.PATH ?? env?.Path ?? env?.path ?? '')
+    : (env?.PATH ?? '');
+  const sep = platform === 'win32' ? ';' : path.delimiter;
+  for (const dir of String(pathVal).split(sep)) {
     if (!dir) continue;
-    const hit = check(path.join(dir, name));
+    const hit = checkWithExts(path.join(dir, name));
     if (hit) return hit;
   }
   return null;
@@ -258,10 +282,14 @@ function extractStableVulkanSummary(stdout) {
   return kept;
 }
 
-export async function probeLocalGpuDriverEnv({ env = process.env } = {}) {
-  const info = { platform: process.platform, arch: process.arch, release: os.release() };
+export async function probeLocalGpuDriverEnv({
+  env = process.env,
+  platform = process.platform,
+  execFileFn = execFileAsync,
+} = {}) {
+  const info = { platform, arch: process.arch, release: os.release() };
 
-  if (process.platform === 'linux') {
+  if (platform === 'linux') {
     let renderNodes = [];
     try {
       if (existsSync('/dev/dri')) {
@@ -399,11 +427,11 @@ export async function probeLocalGpuDriverEnv({ env = process.env } = {}) {
     return { ok: true, fingerprint: sha256Json(info) };
   }
 
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     try {
       const [{ stdout: swVers }, { stdout: displays }] = await Promise.all([
-        execFileAsync('sw_vers', [], { env, timeout: 5000 }),
-        execFileAsync('system_profiler', ['SPDisplaysDataType'], { env, timeout: 10000, maxBuffer: 4 * 1024 * 1024 }),
+        execFileFn('sw_vers', [], { env, timeout: 5000 }),
+        execFileFn('system_profiler', ['SPDisplaysDataType'], { env, timeout: 10000, maxBuffer: 4 * 1024 * 1024 }),
       ]);
       if (!swVers.trim() || !displays.trim()) return { ok: false, reason: 'empty macOS GPU/OS profile' };
       info.swVers = swVers.trim();
@@ -414,7 +442,54 @@ export async function probeLocalGpuDriverEnv({ env = process.env } = {}) {
     }
   }
 
-  return { ok: false, reason: `unsupported platform for auto GPU cache: ${process.platform}` };
+  if (platform === 'win32') {
+    const psScript = [
+      '$ErrorActionPreference = "Stop"',
+      '$os = Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber',
+      '$gpus = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Status -eq "OK" -or -not $_.Status } | Select-Object Name, DriverVersion, PNPDeviceID, Status)',
+      '$pref = Get-ItemProperty "HKCU:\\Software\\Microsoft\\DirectX\\UserGpuPreferences" -Name DirectXUserGlobalSettings -ErrorAction SilentlyContinue',
+      '[ordered]@{ os = $os; gpus = $gpus; globalGpuPref = if ($pref) { $pref.DirectXUserGlobalSettings } else { $null } } | ConvertTo-Json -Depth 4 -Compress',
+    ].join('; ');
+    try {
+      const { stdout } = await execFileFn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        { env, timeout: 10000, maxBuffer: 4 * 1024 * 1024 },
+      );
+      const parsed = JSON.parse(String(stdout || '').trim() || 'null');
+      const rawGpus = Array.isArray(parsed?.gpus)
+        ? parsed.gpus
+        : parsed?.gpus && typeof parsed.gpus === 'object'
+          ? [parsed.gpus]
+          : [];
+      const gpus = rawGpus
+        .filter((g) => g && typeof g === 'object' && String(g.Name || '').trim())
+        .map((g) => ({
+          name: String(g.Name || '').trim(),
+          driverVersion: String(g.DriverVersion || '').trim(),
+          pnpDeviceId: String(g.PNPDeviceID || '').trim(),
+          status: String(g.Status || '').trim(),
+        }))
+        .sort((a, b) => (a.pnpDeviceId < b.pnpDeviceId ? -1 : a.pnpDeviceId > b.pnpDeviceId ? 1 : a.name.localeCompare(b.name)));
+      if (gpus.length === 0) return { ok: false, reason: 'Windows GPU probe reported no active display adapters' };
+      info.os = parsed?.os
+        ? {
+            caption: String(parsed.os.Caption || '').trim(),
+            version: String(parsed.os.Version || '').trim(),
+            buildNumber: String(parsed.os.BuildNumber || '').trim(),
+          }
+        : null;
+      info.gpus = gpus;
+      info.globalGpuPref = parsed?.globalGpuPref ?? null;
+      info.dxgiGpuPreference = String(env?.DXGI_GPU_PREFERENCE || '').trim();
+      info.z16Gpu = String(env?.Z16_GPU || '').trim();
+      return { ok: true, fingerprint: sha256Json(info) };
+    } catch (err) {
+      return { ok: false, reason: `Windows GPU probe failed: ${err.message}` };
+    }
+  }
+
+  return { ok: false, reason: `unsupported platform for auto GPU cache: ${platform}` };
 }
 
 const MAX_WRAPPER_SCRIPT_BYTES = 64 * 1024;
