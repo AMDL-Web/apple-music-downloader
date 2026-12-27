@@ -896,6 +896,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
@@ -914,6 +915,11 @@ jobs:
           tar -xzf "dist/amdl-web_${VERSION}.tar.gz" -C "$extract_dir"
           node workers/web/publish.mjs --profile demo publish "$channel" "$extract_dir"
           node workers/web/publish.mjs --profile demo cleanup --apply
+          if [ "$PRERELEASE" = "true" ]; then
+            node workers/web/publish.mjs --profile demo publish-badges --only downloads
+          else
+            node workers/web/publish.mjs --profile demo publish-badges --only release,downloads --release "$VERSION"
+          fi
 
       - name: Record GitHub deployment and commit status
         env:

@@ -22,9 +22,9 @@ name: Main
 #        Homebrew/Scoop, Docker, Web Demo, and issue callbacks.
 #
 # Manual `workflow_dispatch` provides maintenance actions for the demo R2
-# archive and GitHub Pages (`publish-web-demo`, `purge-web-demo`,
-# `cleanup-web-demo`, `deploy-pages`). Manual release overrides remain on
-# `.github/workflows/release.yml`.
+# archive, README badges, and GitHub Pages (`publish-web-demo`,
+# `purge-web-demo`, `cleanup-web-demo`, `publish-badges`, `deploy-pages`).
+# Manual release overrides remain on `.github/workflows/release.yml`.
 
 on:
   push:
@@ -40,6 +40,7 @@ on:
           - publish-web-demo
           - purge-web-demo
           - cleanup-web-demo
+          - publish-badges
           - deploy-pages
 
 # Every push to main gets its own group so each commit keeps its full CI and
@@ -299,6 +300,70 @@ jobs:
             --arg desc "Live on demo.amdl.dev (main · ${short_sha})" \
             '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
             | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null
+
+  # Publish self-hosted README badges (Release, Downloads, Go, CI) to R2 so
+  # amdl.dev/badge/*.svg stays fast and independent of Shields.io. Runs on push
+  # even when CI fails so the CI badge reflects failing main runs accurately.
+  badges:
+    name: Publish README badges
+    needs: [plan, ci]
+    if: >-
+      ${{
+        !cancelled() &&
+        vars.WEB_DEMO_PUBLISH == 'true' &&
+        (
+          (github.event_name == 'workflow_dispatch' && inputs.action == 'publish-badges') ||
+          (github.event_name == 'push' &&
+           needs.plan.result == 'success' &&
+           (needs.ci.result == 'success' || needs.ci.result == 'failure'))
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: amdl-web-badges-r2
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Install Cloudflare CLI (workers/web)
+        run: npm --prefix workers/web ci
+
+      - name: Render and upload README badges to R2
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CI_RESULT: ${{ needs.ci.result }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::WEB_DEMO_PUBLISH is enabled, but CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
+            exit 1
+          fi
+          export PATH="$PWD/workers/web/node_modules/.bin:$PATH"
+          if [ "$EVENT_NAME" = "push" ]; then
+            ci_status="failing"
+            if [ "$CI_RESULT" = "success" ]; then
+              ci_status="passing"
+            fi
+            node workers/web/publish.mjs --profile demo publish-badges --ci "$ci_status"
+          else
+            node workers/web/publish.mjs --profile demo publish-badges
+          fi
 
   # Build the website (make site) in parallel with CI whenever site files
   # changed on main (or via manual workflow_dispatch deploy-pages), then deploy

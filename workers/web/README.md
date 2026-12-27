@@ -172,16 +172,26 @@ node publish.mjs --config ./my-instance.json cleanup [--apply]
 - **`profiles/self-hosted.json`** (default): personal production web app (`AMDL`, zero demo branding), single-step launch, tracks `stable` releases via `upstreamOrigin`, zero R2 required, `album-glass` default theme, built-in same-origin `/wisp/` relay.
 - **`profiles/demo.json`**: official `demo.amdl.dev` configuration backed by `amdl-demo-builds` R2 bucket with 4-step privacy & relay walkthrough, `main` (default) / `stable` / `rc` channels, pre-filled demo wrapper URL, and `seedConfig`.
 
-### Desktop download links on amdl.dev
+### Desktop download links and README badges on amdl.dev
 
 The official `amdl-demo` deployment also handles `amdl.dev/dl/*` for the
-[desktop download table](../../README.md#quick-start). The rest of the site
-stays on GitHub Pages. Personal deployments do not register this route.
+[desktop download table](../../README.md#quick-start) and `amdl.dev/badge/*`
+for the dynamic README status badges (`release.svg`, `downloads.svg`, `go.svg`,
+and `ci.svg`). The rest of the site stays on GitHub Pages. Personal deployments
+do not register these routes.
 
 The Worker uses a HEAD request to read GitHub's latest stable tag, then
 redirects to the versioned release asset. GitHub serves the file. If the
 lookup fails or returns an unexpected tag, the browser opens the latest
 release page. Unknown package names return 404.
+
+Dynamic README badges are rendered in GitHub Actions via
+`node workers/web/publish.mjs --profile demo publish-badges` and stored in R2
+under `v1/badges/<name>.svg`. The Worker serves them from edge cache and R2
+(`Cache-Control: public, max-age=300, s-maxage=300`) without calling the GitHub
+API at request time, while `publish-badges` purges the Cloudflare edge cache
+immediately after uploading. Static badges (`UI` and `License`) live directly
+in `docs/assets/`.
 
 When changing the package names or adding shortcuts, update both READMEs
 and the router together. Check the route with
