@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/SyngUp/amcore-hiro-go/player/audio"
 	"github.com/egoist/mygo/wasm"
@@ -128,35 +129,13 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 	wasmFile := wasmPrefix + "." + wasmSumHex[:12] + ".wasm"
 	wasmGzipFile := wasmFile + ".gz"
 
-	var gzBuf bytes.Buffer
-	zw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
+	gzBytes, brBytes, err := compressWASM(rawWASM, withBrotli, "wasm")
 	if err != nil {
 		return err
 	}
-	if _, err := zw.Write(rawWASM); err != nil {
-		_ = zw.Close()
-		return err
-	}
-	if err := zw.Close(); err != nil {
-		return err
-	}
-	gzBytes := gzBuf.Bytes()
-
 	var brFile string
-	var brBytes []byte
 	if withBrotli {
-		brBin, err := exec.LookPath("brotli")
-		if err != nil {
-			return fmt.Errorf("brotli CLI not found on PATH (required for -brotli): %w", err)
-		}
-		brCmd := exec.Command(brBin, "-q", "9", "-c")
-		brCmd.Stdin = bytes.NewReader(rawWASM)
-		out, err := brCmd.Output()
-		if err != nil {
-			return fmt.Errorf("brotli compress wasm: %w", err)
-		}
 		brFile = wasmFile + ".br"
-		brBytes = out
 	}
 
 	goroot, err := goEnv("GOROOT")
@@ -232,33 +211,12 @@ func run(outDir, mode, wispURL, archivePath, version, commit, buildDate, extraLD
 		backendWASMFile = "amdl-backend." + backendWASMSumHex[:12] + ".wasm"
 		backendWASMGzipFile = backendWASMFile + ".gz"
 
-		var bgz bytes.Buffer
-		bzw, err := gzip.NewWriterLevel(&bgz, gzip.BestCompression)
+		backendWASMGzipBytes, backendWASMBrotliBytes, err = compressWASM(backendRawWASM, withBrotli, "backend wasm")
 		if err != nil {
 			return err
 		}
-		if _, err := bzw.Write(backendRawWASM); err != nil {
-			_ = bzw.Close()
-			return err
-		}
-		if err := bzw.Close(); err != nil {
-			return err
-		}
-		backendWASMGzipBytes = bgz.Bytes()
-
 		if withBrotli {
-			brBin, err := exec.LookPath("brotli")
-			if err != nil {
-				return fmt.Errorf("brotli CLI not found on PATH (required for -brotli): %w", err)
-			}
-			bbrCmd := exec.Command(brBin, "-q", "9", "-c")
-			bbrCmd.Stdin = bytes.NewReader(backendRawWASM)
-			out, err := bbrCmd.Output()
-			if err != nil {
-				return fmt.Errorf("brotli compress backend wasm: %w", err)
-			}
 			backendWASMBrotliFile = backendWASMFile + ".br"
-			backendWASMBrotliBytes = out
 		}
 
 		workerTmpl, err := pageAssets.ReadFile("page/backend-worker.js")
@@ -584,6 +542,72 @@ func writeTarGz(archivePath string, files map[string][]byte) error {
 		return err
 	}
 	return zw.Close()
+}
+
+// compressWASM produces the gzip-9 stream and, when withBrotli is set, the
+// brotli-9 sibling stream concurrently over the same read-only WASM buffer.
+func compressWASM(raw []byte, withBrotli bool, label string) ([]byte, []byte, error) {
+	var brBin string
+	if withBrotli {
+		var err error
+		brBin, err = exec.LookPath("brotli")
+		if err != nil {
+			return nil, nil, fmt.Errorf("brotli CLI not found on PATH (required for -brotli): %w", err)
+		}
+	}
+
+	compressGzip := func() ([]byte, error) {
+		var gzBuf bytes.Buffer
+		zw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := zw.Write(raw); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if err := zw.Close(); err != nil {
+			return nil, err
+		}
+		return gzBuf.Bytes(), nil
+	}
+
+	if !withBrotli {
+		gzBytes, err := compressGzip()
+		return gzBytes, nil, err
+	}
+
+	var (
+		gzBytes []byte
+		gzErr   error
+		brBytes []byte
+		brErr   error
+		wg      sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		gzBytes, gzErr = compressGzip()
+	}()
+	go func() {
+		defer wg.Done()
+		brCmd := exec.Command(brBin, "-q", "9", "-c")
+		brCmd.Stdin = bytes.NewReader(raw)
+		out, err := brCmd.Output()
+		if err != nil {
+			brErr = fmt.Errorf("brotli compress %s: %w", label, err)
+			return
+		}
+		brBytes = out
+	}()
+	wg.Wait()
+	if gzErr != nil {
+		return nil, nil, gzErr
+	}
+	if brErr != nil {
+		return nil, nil, brErr
+	}
+	return gzBytes, brBytes, nil
 }
 
 func goEnv(key string) (string, error) {

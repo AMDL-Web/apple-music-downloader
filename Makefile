@@ -336,41 +336,22 @@ DIST_TARGETS = linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 w
 
 dist: ## Cross-compile amdl for every release platform into dist/, one archive each plus SHA256SUMS
 	@rm -rf dist && mkdir -p dist
-	@set -e; \
-	pids=""; active=0; rc=0; \
-	for t in $(DIST_TARGETS); do \
-		( \
-			os=$${t%/*}; arch=$${t#*/}; name=amdl_$(VERSION)_$${os}_$${arch}; ext=; \
-			if [ "$$os" = windows ]; then ext=.exe; fi; \
-			echo "dist: $$name"; \
-			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "-s -w $(LDFLAGS)" -o dist/$$name/amdl$$ext ./apps/amdl || exit 1; \
-			cp LICENSE README.md dist/$$name/ || exit 1; \
-			if [ "$$os" = windows ]; then (cd dist && zip -qr $$name.zip $$name) || exit 1; \
-			else tar -C dist -czf dist/$$name.tar.gz $$name || exit 1; fi; \
-			rm -rf dist/$$name; \
-		) & \
-		pids="$$pids $$!"; \
-		active=$$((active + 1)); \
-		if [ "$$active" -ge 4 ]; then \
-			for p in $$pids; do wait "$$p" || rc=1; done; \
-			pids=""; active=0; \
-		fi; \
-	done; \
-	for p in $$pids; do wait "$$p" || rc=1; done; \
-	[ "$$rc" -eq 0 ] || exit "$$rc"; \
-	( \
-		echo "dist: amdl-wasm_$(VERSION)"; \
-		$(GO) run ./apps/desktop/web/build -out dist/.wasm-stage -archive dist/amdl-wasm_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"; \
-		rm -rf dist/.wasm-stage; \
-	) & p_wasm=$$!; \
-	( \
-		echo "dist: amdl-web_$(VERSION)"; \
-		$(GO) run ./apps/desktop/web/build -mode app -brotli -out dist/.web-stage -archive dist/amdl-web_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"; \
-		rm -rf dist/.web-stage; \
-	) & p_web=$$!; \
-	wait "$$p_wasm" || rc=1; \
-	wait "$$p_web" || rc=1; \
-	[ "$$rc" -eq 0 ] || exit "$$rc"
+	@set -e; for t in $(DIST_TARGETS); do \
+		os=$${t%/*}; arch=$${t#*/}; name=amdl_$(VERSION)_$${os}_$${arch}; ext=; \
+		if [ "$$os" = windows ]; then ext=.exe; fi; \
+		echo "dist: $$name"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "-s -w $(LDFLAGS)" -o dist/$$name/amdl$$ext ./apps/amdl; \
+		cp LICENSE README.md dist/$$name/; \
+		if [ "$$os" = windows ]; then (cd dist && zip -qr $$name.zip $$name); \
+		else tar -C dist -czf dist/$$name.tar.gz $$name; fi; \
+		rm -rf dist/$$name; \
+	done
+	@echo "dist: amdl-wasm_$(VERSION)"
+	@$(GO) run ./apps/desktop/web/build -out dist/.wasm-stage -archive dist/amdl-wasm_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
+	@rm -rf dist/.wasm-stage
+	@echo "dist: amdl-web_$(VERSION)"
+	@$(GO) run ./apps/desktop/web/build -mode app -brotli -out dist/.web-stage -archive dist/amdl-web_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
+	@rm -rf dist/.web-stage
 	@cd dist && { sha256sum *.tar.gz *.zip 2>/dev/null || shasum -a 256 *.tar.gz *.zip; } > SHA256SUMS
 
 # What a release attaches: six CLI archives, the WebAssembly console archive,

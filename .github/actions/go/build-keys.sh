@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 goversion=$1 hash=$2 day=$3 save=$5
-family="go-build-v3-$RUNNER_OS-$RUNNER_ARCH-$goversion-$BUILD_FAMILY-"
+family="go-build-v2-$RUNNER_OS-$RUNNER_ARCH-$goversion-$BUILD_FAMILY-"
 generation=$family
 case "$BUILD_FAMILY" in
   # Rotate writer generations daily so high-velocity main merges never snowball
