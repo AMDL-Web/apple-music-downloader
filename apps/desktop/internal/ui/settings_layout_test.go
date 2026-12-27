@@ -617,9 +617,9 @@ func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
 	}
 	// Closing at the scroll limit moves the switch down. The row below
 	// it should remain on exactly the same pixels.
-	label, ok := tt.Find(locales.UpdatesPrereleasesTitle())
+	label, ok := tt.Find(locales.UpdatesChannelTitle())
 	if !ok || label.Y > 1020 || label.Y < 0 {
-		t.Fatalf("prereleases not in view: %v", label)
+		t.Fatalf("update channel row not in view: %v", label)
 	}
 	region := image.Rect(int(label.X)-2, int(label.Y)-2, int(label.X+label.W)+2, int(label.Y+label.H)+2)
 	before := captureForPixelCheck(t, tt, region)
@@ -627,8 +627,8 @@ func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
 	var closing [19]*image.RGBA
 	for i := range closing {
 		tt.Advance(time.Second / 60)
-		if got, ok := tt.Find(locales.UpdatesPrereleasesTitle()); !ok || got != label {
-			t.Fatalf("closing frame %d: prerelease label moved from %v to %v", i, label, got)
+		if got, ok := tt.Find(locales.UpdatesChannelTitle()); !ok || got != label {
+			t.Fatalf("closing frame %d: update channel label moved from %v to %v", i, label, got)
 		}
 		closing[i] = captureForPixelCheck(t, tt, region)
 	}
@@ -636,7 +636,7 @@ func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
 		skipHeadlessPixelProbe(t)
 		for i, img := range closing {
 			if n := regionDiffPixels(t, before, img, label); n != 0 {
-				t.Fatalf("closing frame %d: prerelease label changed by %d pixels", i, n)
+				t.Fatalf("closing frame %d: update channel label changed by %d pixels", i, n)
 			}
 		}
 	})
@@ -645,9 +645,9 @@ func TestSettingsUpdatesAtScrollEnd(t *testing.T) {
 	last := label.Y
 	for i := range 19 {
 		tt.Advance(time.Second / 60)
-		next, found := tt.Find(locales.UpdatesPrereleasesTitle())
+		next, found := tt.Find(locales.UpdatesChannelTitle())
 		if !found || next.Y < last {
-			t.Fatalf("reopening frame %d: prerelease label reversed from %v to %v", i, last, next.Y)
+			t.Fatalf("reopening frame %d: update channel label reversed from %v to %v", i, last, next.Y)
 		}
 		last = next.Y
 	}

@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"runtime"
 	"strings"
 	"time"
 
@@ -16,6 +17,17 @@ import (
 	"amdl/internal/format"
 )
 
+func updateChannelLabel(ch updater.Channel) string {
+	switch ch {
+	case updater.ChannelMain:
+		return locales.UpdatesChannelMain()
+	case updater.ChannelRC:
+		return locales.UpdatesChannelRC()
+	default:
+		return locales.UpdatesChannelStable()
+	}
+}
+
 // updatesSettings is Settings → Updates: the app's version, manual check and
 // install controls, and the user's automatic update preferences.
 func (a View) updatesSettings() {
@@ -23,11 +35,17 @@ func (a View) updatesSettings() {
 	type updateCardKey struct {
 		hasUpdater  bool
 		version     string
+		channel     updater.Channel
+		waiting     bool
 		state       updater.Phase
 		slow        bool
 		justNow     bool
 		checkedAt   int64
 		availVer    string
+		availDL     string
+		availCommit string
+		availRelURL string
+		availEmpty  bool
 		hasInstall  bool
 		canInstall  bool
 		canCheck    bool
@@ -55,6 +73,8 @@ func (a View) updatesSettings() {
 			uk := updateCardKey{
 				hasUpdater: true,
 				version:    version,
+				channel:    cur.Channel(),
+				waiting:    cur.WaitingForChannel(),
 				state:      cur.State,
 				canInstall: cur.CanInstall,
 				canCheck:   cur.CanCheck(),
@@ -65,6 +85,10 @@ func (a View) updatesSettings() {
 			}
 			if cur.Available != nil {
 				uk.availVer = cur.Available.Version
+				uk.availDL = cur.Available.DownloadURL
+				uk.availCommit = cur.Available.CommitURL
+				uk.availRelURL = cur.Available.ReleaseURL
+				uk.availEmpty = cur.Available.ParsedNotes().Empty()
 				uk.hasInstall = cur.Available.Install != nil
 				uk.level = cur.Available.EffectiveLevel()
 				uk.manualOnly = cur.Available.RequiresManualInstall()
@@ -139,7 +163,7 @@ func (a View) updatesSettings() {
 				if v := skippedVer(); v != "" {
 					lastSkipped = v
 				}
-				return locales.UpdatesSkippedMsg(lastSkipped)
+				return locales.UpdatesSkippedMsg(updater.DisplayLabel(lastSkipped))
 			}).Style(style.FontSize(12.5), style.TextColor(uitheme.AdaptiveInk.Muted), style.Grow(1), style.Shrink(1))
 			uikit.Button(uikit.ButtonGhost, locales.ActionClear(), nil).OnClick(func() {
 				next := a.Settings()
@@ -156,6 +180,30 @@ func (a View) updatesSettings() {
 
 func (a View) updatePreferences() {
 	u := a.Updater()
+	supportsMain := updater.SupportsMainTarget(runtime.GOOS, runtime.GOARCH)
+	if u != nil {
+		supportsMain = u.SupportsMain()
+	}
+	channels := []updater.Channel{updater.ChannelStable, updater.ChannelRC}
+	channelLabels := []string{locales.UpdatesChannelStable(), locales.UpdatesChannelRC()}
+	if supportsMain {
+		channels = append(channels, updater.ChannelMain)
+		channelLabels = append(channelLabels, locales.UpdatesChannelMain())
+	}
+	channelIndex := func(raw string) int {
+		ch := updater.Channel(strings.ToLower(strings.TrimSpace(raw)))
+		for i, c := range channels {
+			if c == ch {
+				return i
+			}
+		}
+		return 0
+	}
+	currentChannel := func() updater.Channel {
+		_ = a.RuntimeSettings()
+		return channels[channelIndex(a.Settings().UpdateChannel)]
+	}
+
 	autoCheckSig := ui.NewSignal(a.Settings().AutoCheckUpdates)
 	ui.Watch(func() bool {
 		_ = a.RuntimeSettings()
@@ -163,10 +211,20 @@ func (a View) updatePreferences() {
 	}, func(v, _ bool) {
 		autoCheckSig.Set(v)
 	})
+	autoCheckHelp := func() string {
+		switch currentChannel() {
+		case updater.ChannelMain:
+			return locales.UpdatesAutoCheckHelpMain()
+		case updater.ChannelRC:
+			return locales.UpdatesAutoCheckHelpRC()
+		default:
+			return locales.UpdatesAutoCheckHelp()
+		}
+	}
 	ui.Column().Children(func() {
-		uikit.SettingsSwitch("auto-check-updates", autoCheckSig,
+		uikit.SettingsSwitchDynamic("auto-check-updates", autoCheckSig,
 			locales.UpdatesAutoCheckTitle(),
-			locales.UpdatesAutoCheckHelp()).OnChange(func() {
+			autoCheckHelp, nil).OnChange(func() {
 			on := autoCheckSig.Peek()
 			// When Updates cannot reach the top, keep the switch under the
 			// pointer as the list grows instead of chasing the new end.
@@ -198,7 +256,7 @@ func (a View) updatePreferences() {
 		}
 		// At the end of the scroll view the row and scroll offset change
 		// together. Snap the single help row and its divider to pixels so
-		// the prerelease label below it stays on its original baseline.
+		// the channel row below it stays on its original baseline.
 		c := ui.Current()
 		const height = uikit.SettingsHelpHeight + 1
 		tr := uikit.InlineTransition(func(t float32) float32 {
@@ -216,35 +274,92 @@ func (a View) updatePreferences() {
 			})
 		})
 	})
-	preSig := ui.NewSignal(a.Settings().IncludePrereleases)
-	ui.Watch(func() bool {
+
+	chSig := ui.NewSignal(channelIndex(a.Settings().UpdateChannel))
+	ui.Watch(func() int {
 		_ = a.RuntimeSettings()
-		return a.Settings().IncludePrereleases
-	}, func(v, _ bool) {
-		preSig.Set(v)
+		return channelIndex(a.Settings().UpdateChannel)
+	}, func(v, _ int) {
+		chSig.Set(v)
 	})
-	uikit.SettingsSwitch("include-prereleases", preSig,
-		locales.UpdatesPrereleasesTitle(),
-		locales.UpdatesPrereleasesHelp()).OnChange(func() {
-		on := preSig.Peek()
-		next := a.Settings()
-		next.IncludePrereleases = on
-		a.Form().Draft.IncludePrereleases = on
-		a.Actions().ApplySettings(next)
-		a.Sync()
+	channelLocked := func() bool {
+		_ = a.RevUpdater().Get()
+		return u != nil && !u.CanSwitchChannel()
+	}
+	channelHelp := func() string {
+		if channelLocked() {
+			return locales.UpdatesChannelLockedHelp()
+		}
+		switch currentChannel() {
+		case updater.ChannelMain:
+			return locales.UpdatesChannelMainHelp()
+		case updater.ChannelRC:
+			return locales.UpdatesChannelRCHelp()
+		default:
+			return locales.UpdatesChannelStableHelp()
+		}
+	}
+	row := uikit.SettingsRow(locales.UpdatesChannelTitle(), channelHelp, func() {
+		track := uikit.SettingsSegmentsDisabled("update-channel", chSig, channelLabels, channelLocked)
+		track.Label(locales.UpdatesChannelTitle()).OnChange(func() {
+			if u != nil && !u.CanSwitchChannel() {
+				chSig.Set(channelIndex(a.Settings().UpdateChannel))
+				return
+			}
+			idx := chSig.Peek()
+			if idx < 0 || idx >= len(channels) {
+				return
+			}
+			ch := string(channels[idx])
+			if a.Settings().UpdateChannel == ch {
+				return
+			}
+			next := a.Settings()
+			next.UpdateChannel = ch
+			a.Form().Draft.UpdateChannel = ch
+			a.Actions().ApplySettings(next)
+			a.Sync()
+		})
 	})
+	row.Style(uikit.SettingsLabelOpacity(channelLocked))
 }
 
 func (a View) updateStatusCard(u *updater.Updater) {
 	c := ui.Current()
-	version := buildinfo.Get().Version
+	rawVer := buildinfo.Get().Version
 	if u != nil && u.Current != "" {
-		version = u.Current
+		rawVer = u.Current
 	}
-	title := "AMDL " + updater.DisplayVersion(version)
+	title := "AMDL " + updater.DisplayVersion(rawVer)
+	var titleLink func()
+	if sha, ok := updater.ParseMainVersion(rawVer); ok {
+		title = "AMDL"
+		commitURL := updater.CommitURL(updater.DefaultRepo, sha)
+		if u != nil && u.CurrentCommitURL() != "" {
+			commitURL = u.CurrentCommitURL()
+		}
+		shortSHA := updater.ShortMainCommit(sha)
+		label := updater.DisplayLabel(rawVer)
+		titleLink = func() {
+			ui.ButtonBase().Key("update-current-commit").Label(label).Tooltip(locales.UpdatesOpenCommitTooltip(shortSHA)).Style(
+				style.Padding(0, 6), style.Height(20), style.Radius(uitheme.RadiusFull),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.NoShrink(true), uikit.StPointerCursor,
+				style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
+				style.Pressed(style.Background(uitheme.AdaptiveInk.TrackPressed)),
+			).OnClick(func() {
+				a.Actions().OpenURL(commitURL)
+			}).Children(func() {
+				ui.Text(label).Style(
+					style.FontSize(13.5), style.FontWeight(600),
+					style.TextColor(uitheme.AdaptiveInk.Accent), style.SingleLine(true),
+				)
+			})
+		}
+	}
 
 	if u == nil {
-		updateRow(updateGlyphIdle, title, locales.UpdatesReady(), func() {
+		updateRowTitle(updateGlyphIdle, title, titleLink, nil, locales.UpdatesReady(), func() {
 			uikit.Button(uikit.ButtonPlain, locales.ActionReleases(), nil).OnClick(func() {
 				a.Actions().OpenURL(updater.ReleaseURL(updater.DefaultRepo, ""))
 			})
@@ -263,20 +378,24 @@ func (a View) updateStatusCard(u *updater.Updater) {
 			label = locales.UpdatesCheckNow()
 			glyph = updateGlyphIdle
 		}
-		updateRow(glyph, title, status, func() {
+		updateRowTitle(glyph, title, titleLink, nil, status, func() {
 			uikit.ButtonRooms(uikit.ButtonPlain, label, nil, true, locales.UpdatesCheckNow(), locales.UpdatesCheckingShort())
 		})
 
 	case updater.PhaseUpToDate:
 		status := locales.UpdatesUpToDate()
-		if !u.CheckedAt.IsZero() {
+		glyph := updateGlyphOK
+		if u.WaitingForChannel() {
+			status = locales.UpdatesWaitingForChannel(updateChannelLabel(u.Channel()))
+			glyph = updateGlyphIdle
+		} else if !u.CheckedAt.IsZero() {
 			if c.Now().Sub(u.CheckedAt) < time.Minute {
 				status = locales.UpdatesUpToDateJustNow()
 			} else {
 				status = locales.UpdatesUpToDateAt(format.Clock(u.CheckedAt))
 			}
 		}
-		updateRow(updateGlyphOK, title, status, func() {
+		updateRowTitle(glyph, title, titleLink, nil, status, func() {
 			uikit.ButtonRooms(uikit.ButtonPlain, locales.UpdatesCheckNow(), nil, false, locales.UpdatesCheckNow(), locales.UpdatesCheckingShort()).OnClick(func() {
 				u.CheckNow()
 				a.Sync()
@@ -286,31 +405,45 @@ func (a View) updateStatusCard(u *updater.Updater) {
 	case updater.PhaseAvailable:
 		rel := u.Available
 		ver := ""
+		verLabel := ""
 		level := updater.LevelStandard
 		manualOnly := false
+		hasDownload := false
+		isMainRel := false
+		notesEmpty := true
+		commitURL := ""
 		if rel != nil {
 			ver = rel.Version
+			verLabel = updater.DisplayLabel(ver)
 			level = rel.EffectiveLevel()
 			manualOnly = rel.RequiresManualInstall()
+			hasDownload = rel.DownloadURL != ""
+			isMainRel = updater.IsMainVersion(rel.Version)
+			notesEmpty = rel.ParsedNotes().Empty()
+			commitURL = rel.CommitURL
 		}
 		skipped := ver != "" && strings.TrimPrefix(strings.TrimSpace(a.Settings().SkippedVersion), "v") == ver
 		autoBlocked := u.AutoInstallBlocked || (a.Settings().AutoDownloadUpdates && u.CanInstall && manualOnly)
 		var status string
 		switch {
+		case skipped && !u.CanInstall && hasDownload:
+			status = locales.UpdatesAvailableSkippedDownload(verLabel)
 		case skipped && !u.CanInstall:
-			status = locales.UpdatesAvailableSkippedManual(ver)
+			status = locales.UpdatesAvailableSkippedManual(verLabel)
 		case skipped:
-			status = locales.UpdatesAvailableSkipped(ver)
+			status = locales.UpdatesAvailableSkipped(verLabel)
 		case level == updater.LevelBreaking && autoBlocked:
-			status = locales.UpdatesAvailableBreakingAutoPaused(ver)
+			status = locales.UpdatesAvailableBreakingAutoPaused(verLabel)
 		case level == updater.LevelBreaking:
-			status = locales.UpdatesAvailableBreaking(ver)
+			status = locales.UpdatesAvailableBreaking(verLabel)
+		case !u.CanInstall && hasDownload:
+			status = locales.UpdatesAvailableDownload(verLabel)
 		case !u.CanInstall:
-			status = locales.UpdatesAvailableManual(ver)
+			status = locales.UpdatesAvailableManual(verLabel)
 		case level == updater.LevelImportant:
-			status = locales.UpdatesAvailableImportant(ver)
+			status = locales.UpdatesAvailableImportant(verLabel)
 		default:
-			status = locales.UpdatesAvailable(ver)
+			status = locales.UpdatesAvailable(verLabel)
 		}
 		glyph := updateGlyphNew
 		var badge func()
@@ -321,7 +454,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 		case updater.LevelImportant:
 			badge = func() { setupupgrade.ReleaseLevelPill(updater.LevelImportant).Style(style.NoShrink(true)) }
 		}
-		updateRowBadge(glyph, title, badge, status, func() {
+		updateRowTitle(glyph, title, titleLink, badge, status, func() {
 			if u.CanInstall && rel != nil && rel.Install != nil {
 				if manualOnly {
 					btn := uikit.Button(uikit.ButtonPrimary, locales.UpdatesReviewAndInstall(), uitheme.IcWarn)
@@ -334,6 +467,23 @@ func (a View) updateStatusCard(u *updater.Updater) {
 						u.Install()
 						a.Sync()
 					})
+					if isMainRel && notesEmpty && commitURL != "" {
+						uikit.Button(uikit.ButtonPlain, locales.UpdatesViewCommit(), nil).OnClick(func() {
+							a.Actions().OpenURL(commitURL)
+						})
+					} else {
+						uikit.Button(uikit.ButtonPlain, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
+					}
+				}
+			} else if hasDownload {
+				uikit.Button(uikit.ButtonPrimary, locales.UpdatesDownloadPackage(), nil).OnClick(func() {
+					a.Actions().OpenURL(rel.DownloadURL)
+				})
+				if isMainRel && notesEmpty && commitURL != "" {
+					uikit.Button(uikit.ButtonPlain, locales.UpdatesViewCommit(), nil).OnClick(func() {
+						a.Actions().OpenURL(commitURL)
+					})
+				} else {
 					uikit.Button(uikit.ButtonPlain, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
 				}
 			} else {
@@ -351,16 +501,16 @@ func (a View) updateStatusCard(u *updater.Updater) {
 		})
 
 	case updater.PhaseDownloading:
-		ver := ""
+		verLabel := ""
 		if u.Available != nil {
-			ver = u.Available.Version
+			verLabel = updater.DisplayLabel(u.Available.Version)
 		}
-		updateRowFn(updateGlyphSpin, title, func() string {
+		updateRowFnTitle(updateGlyphSpin, title, titleLink, nil, func() string {
 			_ = a.RevUpdater().Get()
 			if u.Total > 0 {
-				return locales.UpdatesDownloadingProgress(ver, format.Bytes(u.Downloaded), format.Bytes(u.Total))
+				return locales.UpdatesDownloadingProgress(verLabel, format.Bytes(u.Downloaded), format.Bytes(u.Total))
 			}
-			return locales.UpdatesDownloading(ver)
+			return locales.UpdatesDownloading(verLabel)
 		}, func() {
 			uikit.Button(uikit.ButtonGhost, locales.ActionCancel(), nil).OnClick(func() {
 				u.Cancel()
@@ -369,14 +519,20 @@ func (a View) updateStatusCard(u *updater.Updater) {
 		})
 
 	case updater.PhaseReadyToRestart:
-		status := locales.UpdatesInstalledRestart(u.Installed)
-		updateRow(updateGlyphOK, title, status, func() {
+		status := locales.UpdatesInstalledRestart(updater.DisplayLabel(u.Installed))
+		updateRowTitle(updateGlyphOK, title, titleLink, nil, status, func() {
 			uikit.Button(uikit.ButtonPrimary, locales.UpdatesRestartNow(), nil).OnClick(func() {
 				u.Restart()
 				a.Sync()
 			})
 			if u.Available != nil {
-				uikit.Button(uikit.ButtonPlain, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
+				if updater.IsMainVersion(u.Available.Version) && u.Available.ParsedNotes().Empty() && u.Available.CommitURL != "" {
+					uikit.Button(uikit.ButtonPlain, locales.UpdatesViewCommit(), nil).OnClick(func() {
+						a.Actions().OpenURL(u.Available.CommitURL)
+					})
+				} else {
+					uikit.Button(uikit.ButtonPlain, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
+				}
 			}
 		})
 
@@ -385,7 +541,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 		if status == "" {
 			status = locales.UpdatesCheckFailed()
 		}
-		updateRow(updateGlyphBad, title, status, func() {
+		updateRowTitle(updateGlyphBad, title, titleLink, nil, status, func() {
 			switch {
 			case u.Available != nil && u.CanInstall && u.Available.Install != nil:
 				uikit.Button(uikit.ButtonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
@@ -398,9 +554,15 @@ func (a View) updateStatusCard(u *updater.Updater) {
 					a.Sync()
 				})
 			}
-			uikit.Button(uikit.ButtonGhost, locales.ActionReleases(), nil).OnClick(func() {
-				a.Actions().OpenURL(u.ReleaseURL())
-			})
+			if u.Available != nil && u.Available.ReleaseURL == "" && u.Available.CommitURL != "" {
+				uikit.Button(uikit.ButtonGhost, locales.UpdatesViewCommit(), nil).OnClick(func() {
+					a.Actions().OpenURL(u.Available.CommitURL)
+				})
+			} else if u.Channel() != updater.ChannelMain {
+				uikit.Button(uikit.ButtonGhost, locales.ActionReleases(), nil).OnClick(func() {
+					a.Actions().OpenURL(u.ReleaseURL())
+				})
+			}
 		})
 
 	default: // PhaseIdle
@@ -410,12 +572,14 @@ func (a View) updateStatusCard(u *updater.Updater) {
 			status = locales.UpdatesDemoUnavailable()
 		case u.IsDev():
 			status = locales.UpdatesDevUnavailable()
+		case u.WaitingForChannel():
+			status = locales.UpdatesWaitingForChannel(updateChannelLabel(u.Channel()))
 		case !u.CanInstall:
 			status = locales.UpdatesReadOnlyFolder()
 		default:
 			status = locales.UpdatesReady()
 		}
-		updateRow(updateGlyphIdle, title, status, func() {
+		updateRowTitle(updateGlyphIdle, title, titleLink, nil, status, func() {
 			if u.CanCheck() {
 				uikit.ButtonRooms(uikit.ButtonPlain, locales.UpdatesCheckNow(), nil, false, locales.UpdatesCheckNow(), locales.UpdatesCheckingShort()).OnClick(func() {
 					u.CheckNow()
@@ -441,23 +605,15 @@ const (
 	updateGlyphBad
 )
 
-func updateRow(kind updateGlyphKind, title, status string, action func()) {
-	updateRowBadge(kind, title, nil, status, action)
-}
-
-func updateRowBadge(kind updateGlyphKind, title string, badge func(), status string, action func()) {
+func updateRowTitle(kind updateGlyphKind, title string, titleLink, badge func(), status string, action func()) {
 	var statusFn func() string
 	if status != "" {
 		statusFn = func() string { return status }
 	}
-	updateRowFnBadge(kind, title, badge, statusFn, action)
+	updateRowFnTitle(kind, title, titleLink, badge, statusFn, action)
 }
 
-func updateRowFn(kind updateGlyphKind, title string, statusFn func() string, action func()) {
-	updateRowFnBadge(kind, title, nil, statusFn, action)
-}
-
-func updateRowFnBadge(kind updateGlyphKind, title string, badge func(), statusFn func() string, action func()) {
+func updateRowFnTitle(kind updateGlyphKind, title string, titleLink, badge func(), statusFn func() string, action func()) {
 	renderGlyph := func() {
 		box := ui.Box().Style(style.Width(20), style.Height(20), style.Radius(uitheme.RadiusFull), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 		switch kind {
@@ -487,10 +643,15 @@ func updateRowFnBadge(kind updateGlyphKind, title string, badge func(), statusFn
 	}
 	renderText := func(stacked bool) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			if badge != nil {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			if badge != nil || titleLink != nil {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!stacked))
-					badge()
+					if titleLink != nil {
+						titleLink()
+					}
+					if badge != nil {
+						badge()
+					}
 				})
 			} else {
 				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(!stacked))

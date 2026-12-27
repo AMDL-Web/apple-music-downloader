@@ -39,7 +39,7 @@ func isPrerelease(v string) bool {
 
 // formatUpdateError maps raw updater and HTTP errors into concise,
 // user-friendly messages without internal prefixes or raw feed URLs.
-func formatUpdateError(err error, stage errStage, current string, prereleases bool) string {
+func formatUpdateError(err error, stage errStage, current string, channel Channel) string {
 	if err == nil {
 		return ""
 	}
@@ -78,7 +78,10 @@ func formatUpdateError(err error, stage errStage, current string, prereleases bo
 		if stage == stageInstall {
 			return locales.UpdaterErrPackageNotFound()
 		}
-		if isPrerelease(current) && !prereleases {
+		if channel == ChannelMain {
+			return locales.UpdaterErrMainNoManifest()
+		}
+		if isPrerelease(current) && channel == ChannelStable {
 			return locales.UpdaterErrNoStableManifest()
 		}
 		return locales.UpdaterErrNoManifest()
@@ -119,9 +122,15 @@ func formatUpdateError(err error, stage errStage, current string, prereleases bo
 	case strings.Contains(lower, "tls:") ||
 		strings.Contains(lower, "x509:") ||
 		strings.Contains(lower, "certificate"):
+		if channel == ChannelMain {
+			return locales.UpdaterErrServerTLSFailed()
+		}
 		return locales.UpdaterErrTLSFailed()
 
 	case isNetworkError(err, lower):
+		if channel == ChannelMain {
+			return locales.UpdaterErrServerNetworkFailed()
+		}
 		return locales.UpdaterErrNetworkFailed()
 	}
 

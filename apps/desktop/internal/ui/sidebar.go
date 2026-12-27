@@ -402,12 +402,12 @@ func (a *App) updateSlot() {
 			available := u.State == updater.PhaseAvailable && u.Available != nil
 			if u.State == updater.PhaseReadyToRestart {
 				title = locales.SidebarUpdateReady()
-				sub = locales.SidebarRestartForVersion(u.Installed)
+				sub = locales.SidebarRestartForVersion(updater.DisplayLabel(u.Installed))
 			} else if u.Available != nil {
 				if breaking {
 					title = locales.SidebarBreakingUpdate()
 				}
-				sub = "v" + u.Available.Version
+				sub = updater.DisplayLabel(u.Available.Version)
 			}
 			return updateKey{title: title, sub: sub, breaking: breaking, available: available}, true
 		}

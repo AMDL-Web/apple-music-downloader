@@ -41,7 +41,7 @@ const (
 type Preferences struct {
 	AutoCheck      bool
 	AutoDownload   bool
-	Prereleases    bool
+	Channel        Channel
 	SkippedVersion string
 }
 
@@ -52,6 +52,12 @@ type Release struct {
 	Parsed     *ParsedReleaseNotes
 	Date       time.Time
 	ReleaseURL string
+	// CommitURL links to the GitHub commit for Main builds (which have no
+	// GitHub Release tag).
+	CommitURL string
+	// DownloadURL is the direct downloadable package URL for read-only
+	// installations (such as a Linux .deb package or Main archive).
+	DownloadURL string
 	// Install downloads and applies the update in place; nil when the
 	// running build cannot update itself (for example a .deb package).
 	Install func(ctx context.Context, progress func(downloaded, total int64)) error
@@ -93,24 +99,26 @@ type Deps struct {
 	Enabled func() bool
 	// CurrentVersion returns the running build's version string.
 	CurrentVersion func() string
-	// SetPrereleases toggles prereleases on the underlying updater.
-	SetPrereleases func(bool)
-	// Check asks the signed update feed for a newer version.
-	Check func(ctx context.Context) (*Release, error)
-	// CheckFallback checks GitHub Releases when Enabled is false on a
+	// SetChannel selects the underlying update source/channel.
+	SetChannel func(Channel)
+	// Check asks the signed update feed for a newer version on channel.
+	Check func(ctx context.Context, channel Channel) (*Release, error)
+	// CheckFallback checks for newer versions when Enabled is false on a
 	// packaged release build (for instance a Linux .deb package).
-	CheckFallback func(ctx context.Context, current string, prereleases bool) (*Release, error)
+	CheckFallback func(ctx context.Context, current string, channel Channel) (*Release, error)
 	// Relaunch restarts the application into the installed update.
 	Relaunch func()
 	// Now returns the current time.
 	Now func() time.Time
-	// Repo is the GitHub repository ("owner/name") used for release links.
+	// Repo is the GitHub repository ("owner/name") used for release/commit links.
 	Repo string
-	// GOOS is the operating system name, defaulting to runtime.GOOS.
-	GOOS string
+	// GOOS and GOARCH identify the running target, defaulting to runtime.
+	GOOS   string
+	GOARCH string
 	// Demo disables network checks for demo and screenshot runs.
 	Demo bool
-	// Intervals for background checks.
+	// Intervals for background checks. When CheckInterval is 0, per-channel
+	// defaults (15m Main / 30m RC / 120m Stable) are used.
 	FirstDelay    time.Duration
 	CheckInterval time.Duration
 	RetryInterval time.Duration
@@ -118,16 +126,32 @@ type Deps struct {
 
 const (
 	defaultFirstDelay    = 10 * time.Second
-	defaultCheckInterval = 24 * time.Hour
 	defaultRetryInterval = time.Hour
 	checkTimeout         = 30 * time.Second
 )
 
-// SystemDeps returns Deps backed by mygo.Updater and GitHub Releases.
+// SystemDeps returns Deps backed by mygo.Updater, GitHub Releases, and the
+// signed Main update feed.
 func SystemDeps() Deps {
 	tr := newUpdateTransport()
 	hc := &http.Client{Transport: tr, Timeout: checkTimeout}
-	mygo.Updater.SetSource(newGitHubUpdateSource(DefaultGitHubAPI, DefaultGitHubBase, DefaultRepo, runtime.GOOS, runtime.GOARCH, tr))
+	ghSrc := newGitHubUpdateSource(DefaultGitHubAPI, DefaultGitHubBase, DefaultRepo, runtime.GOOS, runtime.GOARCH, tr)
+	mainSrc := newMainUpdateSource(DefaultMainFeedBase, runtime.GOOS, runtime.GOARCH, tr)
+	setChannel := func(ch Channel) {
+		eff := NormalizeChannelForTarget(ch, runtime.GOOS, runtime.GOARCH)
+		switch eff {
+		case ChannelMain:
+			mygo.Updater.SetSource(mainSrc)
+			mygo.Updater.SetPrereleases(true)
+		case ChannelRC:
+			mygo.Updater.SetSource(ghSrc)
+			mygo.Updater.SetPrereleases(true)
+		default:
+			mygo.Updater.SetSource(ghSrc)
+			mygo.Updater.SetPrereleases(false)
+		}
+	}
+	setChannel(ChannelStable)
 	return Deps{
 		Enabled: mygo.Updater.Enabled,
 		CurrentVersion: func() string {
@@ -136,44 +160,56 @@ func SystemDeps() Deps {
 			}
 			return buildinfo.Get().Version
 		},
-		SetPrereleases: mygo.Updater.SetPrereleases,
-		Check: func(ctx context.Context) (*Release, error) {
+		SetChannel: setChannel,
+		Check: func(ctx context.Context, ch Channel) (*Release, error) {
+			setChannel(ch)
 			up, err := mygo.Updater.Check(ctx)
 			if err != nil || up == nil {
 				return nil, err
 			}
+			ver := strings.TrimPrefix(strings.TrimSpace(up.Version), "v")
 			notes := up.Notes
-			relURL := ReleaseURL(DefaultRepo, up.Version)
-			if strings.TrimSpace(notes) == "" {
-				notesCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-				body, htmlURL, ferr := FetchGitHubReleaseNotes(notesCtx, hc, DefaultGitHubAPI, DefaultRepo, up.Version)
-				cancel()
-				if ferr == nil {
-					if strings.TrimSpace(body) != "" {
-						notes = body
-					}
-					if htmlURL != "" {
-						relURL = htmlURL
+			var relURL, commitURL string
+			if commit, ok := ParseMainVersion(ver); ok {
+				commitURL = CommitURL(DefaultRepo, commit)
+			} else {
+				relURL = ReleaseURL(DefaultRepo, ver)
+				if strings.TrimSpace(notes) == "" {
+					notesCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+					body, htmlURL, ferr := FetchGitHubReleaseNotes(notesCtx, hc, DefaultGitHubAPI, DefaultRepo, ver)
+					cancel()
+					if ferr == nil {
+						if strings.TrimSpace(body) != "" {
+							notes = body
+						}
+						if htmlURL != "" {
+							relURL = htmlURL
+						}
 					}
 				}
 			}
-			ver := strings.TrimPrefix(strings.TrimSpace(up.Version), "v")
 			return &Release{
 				Version:    ver,
 				Notes:      notes,
 				Parsed:     ParseReleaseNotes(ver, notes),
 				Date:       up.Date,
 				ReleaseURL: relURL,
+				CommitURL:  commitURL,
 				Install:    up.Install,
 			}, nil
 		},
-		CheckFallback: func(ctx context.Context, current string, prereleases bool) (*Release, error) {
-			return CheckGitHubRelease(ctx, hc, DefaultGitHubAPI, DefaultRepo, current, prereleases)
+		CheckFallback: func(ctx context.Context, current string, ch Channel) (*Release, error) {
+			eff := NormalizeChannelForTarget(ch, runtime.GOOS, runtime.GOARCH)
+			if eff == ChannelMain {
+				return CheckMainManifestForTarget(ctx, hc, DefaultMainFeedBase, DefaultGitHubAPI, DefaultRepo, current, runtime.GOOS, runtime.GOARCH)
+			}
+			return CheckGitHubReleaseForTarget(ctx, hc, DefaultGitHubAPI, DefaultRepo, current, eff == ChannelRC, runtime.GOOS, runtime.GOARCH)
 		},
 		Relaunch: func() { mygo.App.Relaunch() },
 		Now:      time.Now,
 		Repo:     DefaultRepo,
 		GOOS:     runtime.GOOS,
+		GOARCH:   runtime.GOARCH,
 	}
 }
 
@@ -186,11 +222,12 @@ func DemoDeps(version string) Deps {
 	return Deps{
 		Enabled:        func() bool { return false },
 		CurrentVersion: func() string { return version },
-		SetPrereleases: func(bool) {},
+		SetChannel:     func(Channel) {},
 		Relaunch:       func() {},
 		Now:            time.Now,
 		Repo:           DefaultRepo,
 		GOOS:           runtime.GOOS,
+		GOARCH:         runtime.GOARCH,
 		Demo:           true,
 	}
 }
@@ -207,6 +244,7 @@ type Updater struct {
 	Demo               bool
 	Available          *Release
 	AutoInstallBlocked bool
+	TargetVersion      string
 	Installed          string
 	Downloaded         int64
 	Total              int64
@@ -237,26 +275,23 @@ func New(post func(func()), deps Deps) *Updater {
 	if deps.GOOS == "" {
 		deps.GOOS = runtime.GOOS
 	}
+	if deps.GOARCH == "" {
+		deps.GOARCH = runtime.GOARCH
+	}
 	if deps.Enabled == nil {
 		deps.Enabled = func() bool { return false }
 	}
 	if deps.CurrentVersion == nil {
 		deps.CurrentVersion = func() string { return "dev" }
 	}
-	if deps.SetPrereleases == nil {
-		deps.SetPrereleases = func(bool) {}
+	if deps.SetChannel == nil {
+		deps.SetChannel = func(Channel) {}
 	}
 	if deps.Relaunch == nil {
 		deps.Relaunch = func() {}
 	}
 	if deps.FirstDelay <= 0 {
 		deps.FirstDelay = defaultFirstDelay
-	}
-	if deps.CheckInterval <= 0 {
-		deps.CheckInterval = defaultCheckInterval
-	}
-	if deps.RetryInterval <= 0 {
-		deps.RetryInterval = defaultRetryInterval
 	}
 	rawVer := strings.TrimSpace(deps.CurrentVersion())
 	canInstall := !deps.Demo && deps.Enabled()
@@ -266,7 +301,77 @@ func New(post func(func()), deps Deps) *Updater {
 		Current:    DisplayVersion(rawVer),
 		CanInstall: canInstall,
 		Demo:       deps.Demo,
+		Prefs:      Preferences{Channel: ChannelStable},
 	}
+}
+
+// SupportsMain reports whether the running platform supports the Main channel.
+func (u *Updater) SupportsMain() bool {
+	if u == nil {
+		return SupportsMainTarget(runtime.GOOS, runtime.GOARCH)
+	}
+	return SupportsMainTarget(u.deps.GOOS, u.deps.GOARCH)
+}
+
+// Channel returns the effective subscribed update channel for this platform.
+func (u *Updater) Channel() Channel {
+	if u == nil {
+		return ChannelStable
+	}
+	return NormalizeChannelForTarget(u.Prefs.Channel, u.deps.GOOS, u.deps.GOARCH)
+}
+
+// CanSwitchChannel reports whether switching update channels is currently safe.
+// Switching is disallowed while an update is downloading or already installed
+// and waiting for a restart.
+func (u *Updater) CanSwitchChannel() bool {
+	if u == nil {
+		return true
+	}
+	return u.State != PhaseDownloading && u.State != PhaseReadyToRestart
+}
+
+// CurrentCommitURL returns the GitHub commit URL for the running Main build,
+// or "" when the running build is not a Main build.
+func (u *Updater) CurrentCommitURL() string {
+	if u == nil {
+		return ""
+	}
+	if commit, ok := ParseMainVersion(u.Current); ok {
+		return CommitURL(u.deps.Repo, commit)
+	}
+	return ""
+}
+
+// WaitingForChannel reports whether the running build is newer than (or from a
+// faster stream than) the currently subscribed channel and must wait for a
+// newer release because MyGo never downgrades automatically.
+func (u *Updater) WaitingForChannel() bool {
+	if u == nil || u.Demo || u.IsDev() {
+		return false
+	}
+	if u.State != PhaseIdle && u.State != PhaseUpToDate {
+		return false
+	}
+	sub := u.Channel()
+	if run := VersionChannel(u.Current); run != "" && channelRank(run) > channelRank(sub) {
+		return true
+	}
+	return u.State == PhaseUpToDate && u.TargetVersion != "" && CompareVersions(u.TargetVersion, u.Current) < 0
+}
+
+func (u *Updater) checkInterval() time.Duration {
+	if u.deps.CheckInterval > 0 {
+		return u.deps.CheckInterval
+	}
+	return CheckIntervalForChannel(u.Channel())
+}
+
+func (u *Updater) retryInterval() time.Duration {
+	if u.deps.RetryInterval > 0 {
+		return u.deps.RetryInterval
+	}
+	return min(CheckIntervalForChannel(u.Channel()), defaultRetryInterval)
 }
 
 // IsDev reports whether the running build is a development build.
@@ -286,12 +391,16 @@ func (u *Updater) CanCheck() bool {
 	return !u.IsDev() && u.deps.CheckFallback != nil
 }
 
-// ReleaseURL returns the GitHub release page for the available update, or the
-// repository's releases page when none is known.
+// ReleaseURL returns the GitHub release page for the available update, the
+// commit page for Main builds, or the repository's releases page when none is
+// known.
 func (u *Updater) ReleaseURL() string {
 	if u.Available != nil {
 		if u.Available.ReleaseURL != "" {
 			return u.Available.ReleaseURL
+		}
+		if u.Available.CommitURL != "" {
+			return u.Available.CommitURL
 		}
 		return ReleaseURL(u.deps.Repo, u.Available.Version)
 	}
@@ -348,7 +457,7 @@ func (u *Updater) Start() {
 	}
 	u.started = true
 	u.mu.Unlock()
-	u.deps.SetPrereleases(u.Prefs.Prereleases)
+	u.deps.SetChannel(u.Channel())
 	if u.Prefs.AutoCheck && u.CanCheck() {
 		u.schedule(u.deps.FirstDelay)
 	}
@@ -372,18 +481,36 @@ func (u *Updater) Close() {
 }
 
 // ApplyPreferences updates the user's preferences on the UI thread and
-// adjusts background scheduling immediately.
+// adjusts background scheduling immediately. Channel switches are ignored while
+// an update is downloading or already installed and waiting for a restart.
 func (u *Updater) ApplyPreferences(p Preferences) {
 	prev := u.Prefs
+	prevCh := u.Channel()
+	nextCh := NormalizeChannelForTarget(p.Channel, u.deps.GOOS, u.deps.GOARCH)
+	if !u.CanSwitchChannel() && nextCh != prevCh {
+		nextCh = prevCh
+	}
+	p.Channel = nextCh
 	u.Prefs = p
-	if p.Prereleases != prev.Prereleases {
-		u.deps.SetPrereleases(p.Prereleases)
-		if u.State == PhaseUpToDate || u.State == PhaseAvailable || u.State == PhaseFailed {
-			u.State = PhaseIdle
-			u.Available = nil
-			u.AutoInstallBlocked = false
-			u.Err = ""
+	channelChanged := nextCh != prevCh
+	if channelChanged {
+		// Cancel any in-flight check and invalidate its generation so stale
+		// responses from the previous channel can never overwrite state.
+		u.mu.Lock()
+		u.opGen++
+		cancel := u.cancel
+		u.cancel = nil
+		u.mu.Unlock()
+		if cancel != nil {
+			cancel()
 		}
+		u.deps.SetChannel(nextCh)
+		u.State = PhaseIdle
+		u.Available = nil
+		u.AutoInstallBlocked = false
+		u.TargetVersion = ""
+		u.Err = ""
+		u.CheckedAt = time.Time{}
 	}
 	u.syncAutoInstallBlocked()
 	u.mu.Lock()
@@ -398,12 +525,16 @@ func (u *Updater) ApplyPreferences(p Preferences) {
 		u.stopTimer()
 		return
 	}
+	if channelChanged {
+		u.schedule(u.checkInterval())
+		return
+	}
 	if !prev.AutoCheck {
 		delay := u.deps.FirstDelay
 		if autoChecked {
-			delay = u.deps.CheckInterval
+			delay = u.checkInterval()
 			if lastFail {
-				delay = u.deps.RetryInterval
+				delay = u.retryInterval()
 			}
 		}
 		u.schedule(delay)
@@ -466,7 +597,7 @@ func (u *Updater) Cancel() {
 	}
 	u.syncAutoInstallBlocked()
 	if u.Prefs.AutoCheck && u.CanCheck() {
-		u.schedule(u.deps.CheckInterval)
+		u.schedule(u.checkInterval())
 	}
 }
 
@@ -502,7 +633,7 @@ func (u *Updater) schedule(d time.Duration) {
 				return
 			}
 			if u.State == PhaseChecking || u.State == PhaseDownloading || u.State == PhaseReadyToRestart {
-				u.schedule(u.deps.CheckInterval)
+				u.schedule(u.checkInterval())
 				return
 			}
 			u.beginCheck(false)
@@ -512,7 +643,8 @@ func (u *Updater) schedule(d time.Duration) {
 }
 
 func (u *Updater) beginCheck(manual bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+	slot := &feedVersionSlot{}
+	ctx, cancel := context.WithTimeout(withFeedVersionSlot(context.Background(), slot), checkTimeout)
 	u.mu.Lock()
 	if u.closed {
 		u.mu.Unlock()
@@ -540,7 +672,7 @@ func (u *Updater) beginCheck(manual bool) {
 
 	canInstall := u.CanInstall
 	current := u.Current
-	pre := u.Prefs.Prereleases
+	ch := u.Channel()
 
 	go func() {
 		defer cancel()
@@ -549,17 +681,18 @@ func (u *Updater) beginCheck(manual bool) {
 			err error
 		)
 		if canInstall {
-			rel, err = u.deps.Check(ctx)
+			rel, err = u.deps.Check(ctx, ch)
 		} else {
-			rel, err = u.deps.CheckFallback(ctx, current, pre)
+			rel, err = u.deps.CheckFallback(ctx, current, ch)
 		}
+		targetVer := slot.get()
 		u.deliver(gen, func() {
-			u.finishCheck(manual, rel, err)
+			u.finishCheck(manual, ch, rel, targetVer, err)
 		})
 	}()
 }
 
-func (u *Updater) finishCheck(manual bool, rel *Release, err error) {
+func (u *Updater) finishCheck(manual bool, ch Channel, rel *Release, targetVer string, err error) {
 	u.mu.Lock()
 	u.cancel = nil
 	if !manual {
@@ -570,33 +703,42 @@ func (u *Updater) finishCheck(manual bool, rel *Release, err error) {
 	if err != nil {
 		if manual {
 			u.State = PhaseFailed
-			u.Err = formatUpdateError(err, stageCheck, u.Current, u.Prefs.Prereleases)
+			u.Err = formatUpdateError(err, stageCheck, u.Current, ch)
 		}
 		if u.Prefs.AutoCheck && u.CanCheck() {
-			u.schedule(u.deps.RetryInterval)
+			u.schedule(u.retryInterval())
 		}
 		return
 	}
 
 	u.CheckedAt = u.deps.Now()
 	u.Err = ""
+	u.TargetVersion = targetVer
 
 	if rel == nil {
 		u.Available = nil
 		u.AutoInstallBlocked = false
 		u.State = PhaseUpToDate
 		if u.Prefs.AutoCheck && u.CanCheck() {
-			u.schedule(u.deps.CheckInterval)
+			u.schedule(u.checkInterval())
 		}
 		return
 	}
 
 	// Normalize URL, version, and structured release notes.
 	rel.Version = strings.TrimPrefix(strings.TrimSpace(rel.Version), "v")
-	if rel.ReleaseURL == "" {
+	if commit, ok := ParseMainVersion(rel.Version); ok {
+		if rel.CommitURL == "" {
+			rel.CommitURL = CommitURL(u.deps.Repo, commit)
+		}
+		if strings.Contains(rel.ReleaseURL, "/releases/tag/") {
+			rel.ReleaseURL = ""
+		}
+	} else if rel.ReleaseURL == "" {
 		rel.ReleaseURL = ReleaseURL(u.deps.Repo, rel.Version)
 	}
 	rel.Parsed = ParseReleaseNotes(rel.Version, rel.Notes)
+	u.TargetVersion = rel.Version
 	u.Available = rel
 
 	manualOnly := rel.RequiresManualInstall()
@@ -604,7 +746,7 @@ func (u *Updater) finishCheck(manual bool, rel *Release, err error) {
 		u.State = PhaseAvailable
 		u.syncAutoInstallBlocked()
 		if u.Prefs.AutoCheck && u.CanCheck() {
-			u.schedule(u.deps.CheckInterval)
+			u.schedule(u.checkInterval())
 		}
 		return
 	}
@@ -618,7 +760,7 @@ func (u *Updater) finishCheck(manual bool, rel *Release, err error) {
 		return
 	}
 	if u.Prefs.AutoCheck && u.CanCheck() {
-		u.schedule(u.deps.CheckInterval)
+		u.schedule(u.checkInterval())
 	}
 }
 
@@ -678,14 +820,14 @@ func (u *Updater) beginInstall(rel *Release) {
 					u.State = PhaseAvailable
 					u.syncAutoInstallBlocked()
 					if u.Prefs.AutoCheck && u.CanCheck() {
-						u.schedule(u.deps.CheckInterval)
+						u.schedule(u.checkInterval())
 					}
 					return
 				}
 				u.State = PhaseFailed
-				u.Err = formatUpdateError(err, stageInstall, u.Current, u.Prefs.Prereleases)
+				u.Err = formatUpdateError(err, stageInstall, u.Current, u.Channel())
 				if u.Prefs.AutoCheck && u.CanCheck() {
-					u.schedule(u.deps.RetryInterval)
+					u.schedule(u.retryInterval())
 				}
 				return
 			}

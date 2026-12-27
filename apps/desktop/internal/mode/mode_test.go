@@ -13,13 +13,13 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if err != nil || s != DefaultSettings() {
 		t.Fatalf("first launch: %+v, %v", s, err)
 	}
-	if !s.AutoCheckUpdates || s.AutoDownloadUpdates || s.IncludePrereleases || s.SkippedVersion != "" {
+	if !s.AutoCheckUpdates || s.AutoDownloadUpdates || s.UpdateChannel != UpdateChannelStable || s.SkippedVersion != "" {
 		t.Fatalf("unexpected update defaults: %+v", s)
 	}
 	s.Mode, s.RemoteURL = Remote, "http://192.168.3.5:18570"
 	s.AutoCheckUpdates = false
 	s.AutoDownloadUpdates = true
-	s.IncludePrereleases = true
+	s.UpdateChannel = UpdateChannelRC
 	s.SkippedVersion = "2.2.0"
 	if s.ListeningHistory || !s.SoundCheck || s.Stream.Normalized().Level != "hires" {
 		t.Fatalf("initial audio preferences: %+v", s.AudioPreferences)
@@ -81,7 +81,7 @@ func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.AutoCheckUpdates || got.AutoDownloadUpdates || got.IncludePrereleases || got.SkippedVersion != "" {
+	if !got.AutoCheckUpdates || got.AutoDownloadUpdates || got.UpdateChannel != UpdateChannelStable || got.SkippedVersion != "" {
 		t.Fatalf("upgraded settings lost update defaults: %+v", got)
 	}
 	p := got.AudioPreferences.Normalized()
@@ -141,5 +141,52 @@ func TestReleaseWelcomeVersionLifecycle(t *testing.T) {
 	existing.MarkReleaseWelcomeSeen("v2.5.0")
 	if existing.PendingWelcomeVersion != "" || existing.ShouldShowReleaseWelcome("v2.5.0") {
 		t.Fatalf("MarkReleaseWelcomeSeen did not clear pending welcome: %+v", existing)
+	}
+}
+
+func TestUpdateChannelPlatformGuardAndNormalization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		goos, goarch string
+		wantMain     bool
+	}{
+		{"darwin", "arm64", true},
+		{"linux", "amd64", true},
+		{"darwin", "amd64", false},
+		{"linux", "arm64", false},
+		{"windows", "amd64", false},
+		{"windows", "arm64", false},
+	} {
+		if got := SupportsMainUpdateChannel(tc.goos, tc.goarch); got != tc.wantMain {
+			t.Errorf("SupportsMainUpdateChannel(%q, %q) = %v, want %v", tc.goos, tc.goarch, got, tc.wantMain)
+		}
+		wantMainNorm := UpdateChannelStable
+		if tc.wantMain {
+			wantMainNorm = UpdateChannelMain
+		}
+		if got := NormalizeUpdateChannelForTarget("MAIN", tc.goos, tc.goarch); got != wantMainNorm {
+			t.Errorf("NormalizeUpdateChannelForTarget(MAIN, %s, %s) = %q, want %q", tc.goos, tc.goarch, got, wantMainNorm)
+		}
+		if got := NormalizeUpdateChannelForTarget("rc", tc.goos, tc.goarch); got != UpdateChannelRC {
+			t.Errorf("NormalizeUpdateChannelForTarget(rc, %s, %s) = %q, want rc", tc.goos, tc.goarch, got)
+		}
+		if got := NormalizeUpdateChannelForTarget("unknown", tc.goos, tc.goarch); got != UpdateChannelStable {
+			t.Errorf("NormalizeUpdateChannelForTarget(unknown, %s, %s) = %q, want stable", tc.goos, tc.goarch, got)
+		}
+	}
+
+	strPtr := func(s string) *string { return &s }
+	boolPtr := func(b bool) *bool { return &b }
+	if got := ResolveSavedUpdateChannel(strPtr("main"), boolPtr(true), "windows", "amd64"); got != UpdateChannelStable {
+		t.Fatalf("explicit main on unsupported platform = %q, want stable", got)
+	}
+	if got := ResolveSavedUpdateChannel(strPtr("main"), boolPtr(false), "darwin", "arm64"); got != UpdateChannelMain {
+		t.Fatalf("explicit main on darwin/arm64 = %q, want main", got)
+	}
+	if got := ResolveSavedUpdateChannel(nil, boolPtr(false), "linux", "amd64"); got != UpdateChannelStable {
+		t.Fatalf("legacy false = %q, want stable", got)
+	}
+	if got := ResolveSavedUpdateChannel(nil, boolPtr(true), "windows", "amd64"); got != UpdateChannelRC {
+		t.Fatalf("legacy true = %q, want rc", got)
 	}
 }

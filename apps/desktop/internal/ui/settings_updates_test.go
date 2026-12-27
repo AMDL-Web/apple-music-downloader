@@ -60,7 +60,7 @@ func testSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	u := updater.New(post, updater.Deps{
 		Enabled:        func() bool { return true },
 		CurrentVersion: func() string { return "2.1.2" },
-		Check: func(context.Context) (*updater.Release, error) {
+		Check: func(context.Context, updater.Channel) (*updater.Release, error) {
 			return &updater.Release{
 				Version: "2.2.0",
 				Notes: `<!-- amdl-release: {"schema":1,"version":"v2.2.0","level":"standard","auto_install":true} -->
@@ -198,7 +198,7 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 	u.ApplyPreferences(updater.Preferences{
 		AutoCheck:      a.Settings.AutoCheckUpdates,
 		AutoDownload:   a.Settings.AutoDownloadUpdates,
-		Prereleases:    a.Settings.IncludePrereleases,
+		Channel:        updater.Channel(a.Settings.UpdateChannel),
 		SkippedVersion: a.Settings.SkippedVersion,
 	})
 	a.Sync()
@@ -226,11 +226,11 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 	a.Sync()
 	tt.Frame()
 
-	if err := tt.Click("Include prereleases"); err != nil {
+	if err := tt.Click(locales.UpdatesChannelRC()); err != nil {
 		t.Fatal(err)
 	}
-	if !act.applied.IncludePrereleases {
-		t.Fatalf("Include prereleases did not toggle on: %+v", act.applied)
+	if act.applied.UpdateChannel != mode.UpdateChannelRC {
+		t.Fatalf("Update channel did not switch to rc: %+v", act.applied)
 	}
 	a.Settings = *act.applied
 	a.Sync()
@@ -245,7 +245,7 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 	a.Settings = *act.applied
 	a.Sync()
 	tt.Frame()
-	if tt.HasText(locales.UpdatesAutoDownloadTitle()) || !tt.HasText(locales.UpdatesPrereleasesTitle()) || !a.Settings.AutoDownloadUpdates {
+	if tt.HasText(locales.UpdatesAutoDownloadTitle()) || !tt.HasText(locales.UpdatesChannelTitle()) || !a.Settings.AutoDownloadUpdates {
 		t.Fatal("turning off automatic checks must only hide the download option and retain preferences")
 	}
 }
@@ -259,7 +259,7 @@ func TestSettingsUpdatesReadOnlyInstallOpensRelease(t *testing.T) {
 	u := updater.New(func(fn func()) { fn() }, updater.Deps{
 		Enabled:        func() bool { return false }, // e.g. Linux .deb package
 		CurrentVersion: func() string { return "2.1.2" },
-		CheckFallback: func(context.Context, string, bool) (*updater.Release, error) {
+		CheckFallback: func(context.Context, string, updater.Channel) (*updater.Release, error) {
 			return &updater.Release{Version: "2.2.0", ReleaseURL: "https://example.test/v2.2.0"}, nil
 		},
 	})
@@ -378,5 +378,198 @@ Major breaking upgrade.
 			tt.Frame()
 			return
 		}
+	}
+}
+
+func TestSettingsUpdatesChannelSelectorPlatformVisibilityAndLocking(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Supported platform (darwin/arm64): shows Stable, RC, Main and switches cleanly.
+	a, act := newTestApp(remoteSettings())
+	u := updater.New(func(fn func()) { fn() }, updater.Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.8.1" },
+		GOOS:           "darwin",
+		GOARCH:         "arm64",
+	})
+	t.Cleanup(u.Close)
+	a.Updater = u
+	a.GoSettings("updates")
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	for range 4 {
+		tt.Frame()
+	}
+
+	if !tt.HasText(locales.UpdatesChannelStable()) || !tt.HasText(locales.UpdatesChannelRC()) || !tt.HasText(locales.UpdatesChannelMain()) {
+		t.Fatalf("expected all 3 channels on darwin/arm64: %q", tt.Texts())
+	}
+	if !tt.HasText(locales.UpdatesAutoCheckHelp()) {
+		t.Fatalf("expected 2h stable auto-check help: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.UpdatesChannelMain()); err != nil {
+		t.Fatal(err)
+	}
+	if act.applied == nil || act.applied.UpdateChannel != mode.UpdateChannelMain {
+		t.Fatalf("expected update_channel=main, got %+v", act.applied)
+	}
+	a.Settings = *act.applied
+	u.ApplyPreferences(updater.Preferences{AutoCheck: true, Channel: updater.ChannelMain})
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.UpdatesAutoCheckHelpMain()) || !tt.HasText(locales.UpdatesChannelMainHelp()) {
+		t.Fatalf("expected Main 15m and channel help: %q", tt.Texts())
+	}
+
+	// Downloading locks channel switching in UI.
+	u.State = updater.PhaseDownloading
+	u.Available = &updater.Release{Version: "2.8.2-main.763.g4da745a4"}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.UpdatesChannelLockedHelp()) {
+		t.Fatalf("expected locked channel help while downloading: %q", tt.Texts())
+	}
+	act.applied = nil
+	_ = tt.Click(locales.UpdatesChannelStable())
+	tt.Frame()
+	if act.applied != nil {
+		t.Fatalf("channel switch must be blocked while downloading, got %+v", act.applied)
+	}
+
+	// Ready to restart also locks channel switching in UI.
+	u.State = updater.PhaseReadyToRestart
+	u.Installed = "2.8.2-main.763.g4da745a4"
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Main · 4da745a4") || !tt.HasText(locales.UpdatesChannelLockedHelp()) {
+		t.Fatalf("expected Main label and locked channel help while ready to restart: %q", tt.Texts())
+	}
+	_ = tt.Click(locales.UpdatesChannelRC())
+	tt.Frame()
+	if act.applied != nil {
+		t.Fatalf("channel switch must be blocked while ready to restart, got %+v", act.applied)
+	}
+
+	// Unsupported platform (windows/amd64): Main is hidden.
+	aWin, _ := newTestApp(remoteSettings())
+	uWin := updater.New(func(fn func()) { fn() }, updater.Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.8.1" },
+		GOOS:           "windows",
+		GOARCH:         "amd64",
+	})
+	t.Cleanup(uWin.Close)
+	aWin.Updater = uWin
+	aWin.GoSettings("updates")
+	ttWin := stillTester(aWin.View, 1280, 900)
+	defer ttWin.Close()
+	for range 4 {
+		ttWin.Frame()
+	}
+	if ttWin.HasText(locales.UpdatesChannelMain()) {
+		t.Fatalf("Main channel must be hidden on windows/amd64: %q", ttWin.Texts())
+	}
+	if !ttWin.HasText(locales.UpdatesChannelStable()) || !ttWin.HasText(locales.UpdatesChannelRC()) {
+		t.Fatalf("expected Stable and RC on windows/amd64: %q", ttWin.Texts())
+	}
+}
+
+func TestSettingsUpdatesMainBuildCommitLinkWaitingAndReadOnlyPackage(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Running Main build subscribed to Stable: shows clickable Main · shortSHA + waiting hint.
+	a, act := newTestApp(remoteSettings())
+	u := updater.New(func(fn func()) { fn() }, updater.Deps{
+		Enabled:        func() bool { return false }, // e.g. read-only Linux .deb
+		CurrentVersion: func() string { return "2.8.2-main.763.g4da745a4" },
+		GOOS:           "linux",
+		GOARCH:         "amd64",
+		CheckFallback:  func(context.Context, string, updater.Channel) (*updater.Release, error) { return nil, nil },
+	})
+	t.Cleanup(u.Close)
+	u.ApplyPreferences(updater.Preferences{AutoCheck: true, Channel: updater.ChannelStable})
+	a.Updater = u
+	a.GoSettings("updates")
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	for range 4 {
+		tt.Frame()
+	}
+
+	if !tt.HasText("Main · 4da745a4") || !tt.HasText(locales.UpdatesWaitingForChannel(locales.UpdatesChannelStable())) {
+		t.Fatalf("expected running Main label and waiting hint: %q", tt.Texts())
+	}
+	if err := tt.Click("Main · 4da745a4"); err != nil {
+		t.Fatal(err)
+	}
+	if act.openedURL != "https://github.com/AMDL-Web/apple-music-downloader/commit/4da745a4" {
+		t.Fatalf("clicking running Main build opened %q", act.openedURL)
+	}
+
+	// 2. Read-only .deb on Main channel receives a newer Main build with direct archive URL + commit link (no fake GitHub Release).
+	dlURL := "https://amdl.dev/updates/desktop/builds/560fe9bf/amdl-desktop-2.8.2-rc.1.main.766.g560fe9bf-linux-amd64.tar.gz"
+	commitURL := "https://github.com/AMDL-Web/apple-music-downloader/commit/560fe9bf"
+	a.Settings.UpdateChannel = mode.UpdateChannelMain
+	u.ApplyPreferences(updater.Preferences{AutoCheck: true, Channel: updater.ChannelMain})
+	u.State = updater.PhaseAvailable
+	u.Available = &updater.Release{
+		Version:     "2.8.2-rc.1.main.766.g560fe9bf",
+		CommitURL:   commitURL,
+		DownloadURL: dlURL,
+	}
+	a.Sync()
+	tt.Frame()
+
+	if !tt.HasText(locales.UpdatesAvailableDownload("Main · 560fe9bf")) || !tt.HasText(locales.UpdatesDownloadPackage()) || !tt.HasText(locales.UpdatesViewCommit()) {
+		t.Fatalf("expected direct package download and View commit for read-only Main update: %q", tt.Texts())
+	}
+	act.openedURL = ""
+	if err := tt.Click(locales.UpdatesDownloadPackage()); err != nil {
+		t.Fatal(err)
+	}
+	if act.openedURL != dlURL {
+		t.Fatalf("Download package opened %q, want %q", act.openedURL, dlURL)
+	}
+	act.openedURL = ""
+	if err := tt.Click(locales.UpdatesViewCommit()); err != nil {
+		t.Fatal(err)
+	}
+	if act.openedURL != commitURL {
+		t.Fatalf("View commit opened %q, want %q", act.openedURL, commitURL)
+	}
+}
+
+func TestSettingsUpdatesDevBuildKeepsPreferencesAndSkipsWaiting(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, act := newTestApp(remoteSettings())
+	u := updater.New(func(fn func()) { fn() }, updater.Deps{
+		Enabled:        func() bool { return false },
+		CurrentVersion: func() string { return "dev" },
+		GOOS:           "linux",
+		GOARCH:         "amd64",
+	})
+	t.Cleanup(u.Close)
+	a.Updater = u
+	a.GoSettings("updates")
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	for range 4 {
+		tt.Frame()
+	}
+
+	if !tt.HasText("AMDL dev") || !tt.HasText(locales.UpdatesDevUnavailable()) {
+		t.Fatalf("dev build status missing: %q", tt.Texts())
+	}
+	if tt.HasText(locales.UpdatesWaitingForChannel(locales.UpdatesChannelStable())) {
+		t.Fatalf("dev build must not show lower-channel waiting message: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.UpdatesChannelRC()); err != nil {
+		t.Fatal(err)
+	}
+	if act.applied == nil || act.applied.UpdateChannel != mode.UpdateChannelRC {
+		t.Fatalf("dev build channel switch did not persist: %+v", act.applied)
 	}
 }

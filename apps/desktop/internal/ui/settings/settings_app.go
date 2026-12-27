@@ -1230,12 +1230,15 @@ func (a View) hasWebConsoleURL() bool {
 
 func (a View) AboutSettings() {
 	info := buildinfo.Get()
-	ver := updater.DisplayVersion(info.Version)
+	rawVer := info.Version
 	if a.Updater() != nil && a.Updater().Current != "" {
-		ver = a.Updater().Current
+		rawVer = a.Updater().Current
 	}
-	if commit := uikit.ShortCommit(info.Commit); commit != "" {
-		ver += " (" + commit + ")"
+	ver := updater.DisplayLabel(rawVer)
+	if !updater.IsMainVersion(rawVer) {
+		if commit := uikit.ShortCommit(info.Commit); commit != "" {
+			ver += " (" + commit + ")"
+		}
 	}
 	uikit.SettingsCard().Style(style.Gap(6)).Children(func() {
 		uikit.Display("AMDL", 28)

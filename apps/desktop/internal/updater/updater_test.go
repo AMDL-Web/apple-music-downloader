@@ -345,7 +345,7 @@ func TestGitHubUpdateSourceAPIFallbackSurfaces403RateLimit(t *testing.T) {
 	if !errors.Is(err, errGitHubRateLimit) {
 		t.Fatalf("err = %v, want errGitHubRateLimit", err)
 	}
-	msg := formatUpdateError(err, stageCheck, "v2.6.0", true)
+	msg := formatUpdateError(err, stageCheck, "v2.6.0", ChannelRC)
 	if !strings.Contains(strings.ToLower(msg), "rate limit") && !strings.Contains(msg, "频率限制") {
 		t.Fatalf("formatUpdateError(%v) = %q, want rate limit message", err, msg)
 	}
@@ -472,7 +472,7 @@ func TestManualCheckInstallCancelAndRestart(t *testing.T) {
 	h := newHarness(t, Deps{
 		Enabled:        func() bool { return true },
 		CurrentVersion: func() string { return "2.1.2" },
-		Check: func(context.Context) (*Release, error) {
+		Check: func(context.Context, Channel) (*Release, error) {
 			return &Release{
 				Version: "2.2.0",
 				Install: func(ctx context.Context, progress func(downloaded, total int64)) error {
@@ -535,7 +535,7 @@ func TestAutoCheckAndAutoDownloadRespectSkippedVersion(t *testing.T) {
 		CurrentVersion: func() string { return "2.1.2" },
 		FirstDelay:     5 * time.Millisecond,
 		CheckInterval:  time.Hour,
-		Check: func(context.Context) (*Release, error) {
+		Check: func(context.Context, Channel) (*Release, error) {
 			return &Release{
 				Version: "2.2.0",
 				Install: func(context.Context, func(int64, int64)) error {
@@ -577,14 +577,14 @@ func TestAutoCheckAndAutoDownloadRespectSkippedVersion(t *testing.T) {
 
 func TestFallbackCheckForReadOnlyInstall(t *testing.T) {
 	t.Parallel()
-	var preSeen atomic.Bool
+	var chSeen atomic.Value
 	h := newHarness(t, Deps{
 		Enabled:        func() bool { return false }, // e.g. Linux .deb in /opt
 		CurrentVersion: func() string { return "2.1.2" },
-		SetPrereleases: func(on bool) { preSeen.Store(on) },
-		CheckFallback: func(_ context.Context, current string, pre bool) (*Release, error) {
-			if current != "v2.1.2" || !pre {
-				return nil, fmt.Errorf("unexpected args current=%q pre=%v", current, pre)
+		SetChannel:     func(ch Channel) { chSeen.Store(ch) },
+		CheckFallback: func(_ context.Context, current string, ch Channel) (*Release, error) {
+			if current != "v2.1.2" || ch != ChannelRC {
+				return nil, fmt.Errorf("unexpected args current=%q ch=%q", current, ch)
 			}
 			return &Release{Version: "2.2.0-rc.1", ReleaseURL: "https://example.test/rc1"}, nil
 		},
@@ -594,13 +594,13 @@ func TestFallbackCheckForReadOnlyInstall(t *testing.T) {
 		if u.CanInstall || !u.CanCheck() {
 			t.Fatalf("expected read-only check capability: CanInstall=%v CanCheck=%v", u.CanInstall, u.CanCheck())
 		}
-		u.ApplyPreferences(Preferences{Prereleases: true})
+		u.ApplyPreferences(Preferences{Channel: ChannelRC})
 		u.CheckNow()
 	})
 	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseAvailable })
 	h.onUI(func(u *Updater) {
-		if !preSeen.Load() {
-			t.Fatal("SetPrereleases was not called")
+		if got, _ := chSeen.Load().(Channel); got != ChannelRC {
+			t.Fatalf("SetChannel got %q, want rc", got)
 		}
 		if u.ReleaseURL() != "https://example.test/rc1" {
 			t.Fatalf("ReleaseURL = %q", u.ReleaseURL())
@@ -622,7 +622,7 @@ func TestCancelReschedulesAutomaticChecks(t *testing.T) {
 		CurrentVersion: func() string { return "2.1.2" },
 		FirstDelay:     5 * time.Millisecond,
 		CheckInterval:  10 * time.Millisecond,
-		Check: func(context.Context) (*Release, error) {
+		Check: func(context.Context, Channel) (*Release, error) {
 			n := checks.Add(1)
 			if n == 1 {
 				return &Release{
@@ -657,7 +657,7 @@ func TestDevBuildSkipsChecksAndExplainsOnManualCheck(t *testing.T) {
 	h := newHarness(t, Deps{
 		Enabled:        func() bool { return false },
 		CurrentVersion: func() string { return "dev" },
-		CheckFallback: func(context.Context, string, bool) (*Release, error) {
+		CheckFallback: func(context.Context, string, Channel) (*Release, error) {
 			return nil, errors.New("should not run for dev builds")
 		},
 	})
@@ -687,7 +687,7 @@ func TestBreakingUpdateOverridesAutoDownload(t *testing.T) {
 		CurrentVersion: func() string { return "2.7.0" },
 		FirstDelay:     5 * time.Millisecond,
 		CheckInterval:  time.Hour,
-		Check: func(context.Context) (*Release, error) {
+		Check: func(context.Context, Channel) (*Release, error) {
 			return &Release{
 				Version: "3.0.0",
 				Notes:   breakingNotes,
@@ -748,7 +748,7 @@ func TestImportantNonBreakingUpdateStillAutoDownloads(t *testing.T) {
 		CurrentVersion: func() string { return "2.7.0" },
 		FirstDelay:     5 * time.Millisecond,
 		CheckInterval:  time.Hour,
-		Check: func(context.Context) (*Release, error) {
+		Check: func(context.Context, Channel) (*Release, error) {
 			return &Release{
 				Version: "2.8.0",
 				Notes:   notes,
@@ -788,4 +788,381 @@ func TestFetchGitHubReleaseNotes(t *testing.T) {
 	if !strings.Contains(body, "New Features") || htmlURL != "https://github.com/org/app/releases/tag/v2.8.0" {
 		t.Fatalf("got body=%q url=%q", body, htmlURL)
 	}
+}
+
+func TestMainVersionParsingDisplayAndLinks(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		ver       string
+		wantOK    bool
+		wantSHA   string
+		wantLabel string
+		wantCh    Channel
+	}{
+		{"2.8.2-main.763.g4da745a4", true, "4da745a4", "Main · 4da745a4", ChannelMain},
+		{"v2.8.2-rc.1.main.766.g560fe9bf", true, "560fe9bf", "Main · 560fe9bf", ChannelMain},
+		{"2.8.2-rc.1.main.766.g560fe9bf3f716754e86d02e66f9d1f2c15f402c6", true, "560fe9bf3f716754e86d02e66f9d1f2c15f402c6", "Main · 560fe9bf", ChannelMain},
+		{"2.8.2-rc.1", false, "", "v2.8.2-rc.1", ChannelRC},
+		{"2.8.2", false, "", "v2.8.2", ChannelStable},
+		{"dev", false, "", "dev", ""},
+		{"v2.8.2-3-g601edd34", false, "", "v2.8.2-3-g601edd34", ""},
+	}
+	for _, tc := range cases {
+		sha, ok := ParseMainVersion(tc.ver)
+		if ok != tc.wantOK || sha != tc.wantSHA {
+			t.Errorf("ParseMainVersion(%q) = (%q, %v), want (%q, %v)", tc.ver, sha, ok, tc.wantSHA, tc.wantOK)
+		}
+		if got := DisplayLabel(tc.ver); got != tc.wantLabel {
+			t.Errorf("DisplayLabel(%q) = %q, want %q", tc.ver, got, tc.wantLabel)
+		}
+		if got := VersionChannel(tc.ver); got != tc.wantCh {
+			t.Errorf("VersionChannel(%q) = %q, want %q", tc.ver, got, tc.wantCh)
+		}
+		if tc.wantOK {
+			u := ReleaseURL("org/app", tc.ver)
+			if strings.Contains(u, "/releases/tag/") || !strings.Contains(u, "/commit/"+tc.wantSHA) {
+				t.Errorf("ReleaseURL(%q) = %q, must link to commit and never fabricate /releases/tag/", tc.ver, u)
+			}
+		}
+	}
+	// Semver ordering between Main, RC, and Stable.
+	if CompareVersions("2.8.2-main.763.g4da745a4", "2.8.2-rc.1") >= 0 {
+		t.Fatal("2.8.2-main.763 should sort before 2.8.2-rc.1")
+	}
+	if CompareVersions("2.8.2-rc.1.main.766.g560fe9bf", "2.8.2-rc.1") <= 0 {
+		t.Fatal("2.8.2-rc.1.main.766 should sort after 2.8.2-rc.1")
+	}
+	if CompareVersions("2.8.2-rc.1.main.766.g560fe9bf", "2.8.2") >= 0 {
+		t.Fatal("2.8.2-rc.1.main.766 should sort before 2.8.2")
+	}
+}
+
+func TestCheckIntervalForChannel(t *testing.T) {
+	t.Parallel()
+	if got := CheckIntervalForChannel(ChannelMain); got != 15*time.Minute {
+		t.Fatalf("Main interval = %v, want 15m", got)
+	}
+	if got := CheckIntervalForChannel(ChannelRC); got != 30*time.Minute {
+		t.Fatalf("RC interval = %v, want 30m", got)
+	}
+	if got := CheckIntervalForChannel(ChannelStable); got != 120*time.Minute {
+		t.Fatalf("Stable interval = %v, want 120m", got)
+	}
+}
+
+func TestMainUpdateSourceManifestAndAbsoluteDownloadURL(t *testing.T) {
+	t.Parallel()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/updates/desktop/main/update-linux-amd64.json":
+			fmt.Fprintf(w, `{"version":"2.8.2-rc.1.main.766.g560fe9bf","url":"%s/updates/desktop/builds/560fe9bf/amdl-desktop-2.8.2-rc.1.main.766.g560fe9bf-linux-amd64.tar.gz","size":5}`, srv.URL)
+		case "/updates/desktop/builds/560fe9bf/amdl-desktop-2.8.2-rc.1.main.766.g560fe9bf-linux-amd64.tar.gz":
+			fmt.Fprint(w, "hello")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	src := newMainUpdateSource(srv.URL+"/updates/desktop/main", "linux", "amd64", srv.Client().Transport)
+	slot := &feedVersionSlot{}
+	ctx := withFeedVersionSlot(context.Background(), slot)
+	rc, err := src.Manifest(ctx, false)
+	if err != nil {
+		t.Fatalf("Manifest: %v", err)
+	}
+	body, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !strings.Contains(string(body), "2.8.2-rc.1.main.766.g560fe9bf") {
+		t.Fatalf("manifest body = %q, err=%v", string(body), err)
+	}
+	if got := slot.get(); got != "2.8.2-rc.1.main.766.g560fe9bf" {
+		t.Fatalf("recorded feed version = %q", got)
+	}
+
+	dl, err := src.Open(context.Background(), srv.URL+"/updates/desktop/builds/560fe9bf/amdl-desktop-2.8.2-rc.1.main.766.g560fe9bf-linux-amd64.tar.gz")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	b, err := io.ReadAll(dl)
+	dl.Close()
+	if err != nil || string(b) != "hello" {
+		t.Fatalf("archive = %q, err=%v", string(b), err)
+	}
+
+	if _, err := src.Open(context.Background(), "http://amdl.dev/insecure.tar.gz"); err == nil || !strings.Contains(err.Error(), "updates need HTTPS") {
+		t.Fatalf("expected HTTPS rejection, got %v", err)
+	}
+}
+
+func TestCheckMainManifestReadOnlyAndReusedRelease(t *testing.T) {
+	t.Parallel()
+	var githubHits atomic.Int32
+	var manifestBody atomic.Value
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/updates/desktop/main/update-linux-amd64.json":
+			fmt.Fprint(w, manifestBody.Load().(string))
+		case "/repos/org/app/releases/tags/v2.8.2":
+			githubHits.Add(1)
+			fmt.Fprint(w, `{"tag_name":"v2.8.2","html_url":"https://github.com/org/app/releases/tag/v2.8.2","body":"<!-- amdl-release: {\"schema\":1,\"version\":\"v2.8.2\",\"level\":\"breaking\",\"auto_install\":false} -->\n## English\n\n### Breaking Changes\n\n- Changed schema."}`)
+		default:
+			if strings.HasPrefix(r.URL.Path, "/repos/") {
+				githubHits.Add(1)
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Main synthetic build: returns direct DownloadURL + CommitURL, empty ReleaseURL, ZERO GitHub API calls.
+	dlMain := srv.URL + "/updates/desktop/builds/560fe9bf/amdl-desktop-2.8.2-rc.1.main.766.g560fe9bf-linux-amd64.tar.gz"
+	manifestBody.Store(fmt.Sprintf(`{"version":"2.8.2-rc.1.main.766.g560fe9bf","date":"2026-12-27T12:00:00Z","url":%q,"size":1024}`, dlMain))
+	rel, err := CheckMainManifestForTarget(context.Background(), srv.Client(), srv.URL+"/updates/desktop/main", srv.URL, "org/app", "v2.8.2-rc.1", "linux", "amd64")
+	if err != nil || rel == nil {
+		t.Fatalf("main manifest check: rel=%+v err=%v", rel, err)
+	}
+	if rel.Version != "2.8.2-rc.1.main.766.g560fe9bf" || rel.DownloadURL != dlMain {
+		t.Fatalf("unexpected main release: %+v", rel)
+	}
+	if rel.ReleaseURL != "" || rel.CommitURL != "https://github.com/org/app/commit/560fe9bf" {
+		t.Fatalf("main release URLs wrong: release=%q commit=%q", rel.ReleaseURL, rel.CommitURL)
+	}
+	if githubHits.Load() != 0 {
+		t.Fatalf("must not query GitHub for synthetic main version, got %d hits", githubHits.Load())
+	}
+
+	// 2. Main feed reuses official Stable release v2.8.2: keeps real ReleaseURL, DownloadURL, and fetches GitHub notes (preserving breaking gate).
+	dlStable := srv.URL + "/org/app/releases/download/v2.8.2/amdl-desktop-2.8.2-linux-amd64.tar.gz"
+	manifestBody.Store(fmt.Sprintf(`{"version":"2.8.2","date":"2026-12-27T12:00:00Z","url":%q,"size":2048}`, dlStable))
+	rel, err = CheckMainManifestForTarget(context.Background(), srv.Client(), srv.URL+"/updates/desktop/main", srv.URL, "org/app", "v2.8.2-rc.1.main.766.g560fe9bf", "linux", "amd64")
+	if err != nil || rel == nil {
+		t.Fatalf("reused stable manifest check: rel=%+v err=%v", rel, err)
+	}
+	if rel.Version != "2.8.2" || rel.DownloadURL != dlStable || rel.ReleaseURL != "https://github.com/org/app/releases/tag/v2.8.2" {
+		t.Fatalf("unexpected reused release: %+v", rel)
+	}
+	if !rel.RequiresManualInstall() || rel.EffectiveLevel() != LevelBreaking {
+		t.Fatalf("reused breaking release lost breaking gate: level=%v manual=%v", rel.EffectiveLevel(), rel.RequiresManualInstall())
+	}
+	if githubHits.Load() != 1 {
+		t.Fatalf("expected 1 GitHub notes fetch for reused official release, got %d", githubHits.Load())
+	}
+
+	// 3. No downgrade when current is already newer than Main manifest.
+	slot := &feedVersionSlot{}
+	rel, err = CheckMainManifestForTarget(withFeedVersionSlot(context.Background(), slot), srv.Client(), srv.URL+"/updates/desktop/main", srv.URL, "org/app", "v2.9.0", "linux", "amd64")
+	if err != nil || rel != nil {
+		t.Fatalf("expected nil (no downgrade), got rel=%+v err=%v", rel, err)
+	}
+	if slot.get() != "2.8.2" {
+		t.Fatalf("expected recorded feed version 2.8.2, got %q", slot.get())
+	}
+}
+
+func TestCheckGitHubReleaseReadOnlyIncludesDirectDownloadURL(t *testing.T) {
+	t.Parallel()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/org/app/releases/latest" {
+			fmt.Fprintf(w, `{
+				"tag_name": "v2.8.2",
+				"html_url": "https://github.com/org/app/releases/tag/v2.8.2",
+				"assets": [
+					{"name": "amdl-desktop_2.8.2_amd64.deb", "browser_download_url": "%s/org/app/releases/download/v2.8.2/amdl-desktop_2.8.2_amd64.deb"},
+					{"name": "amdl-desktop-2.8.2-linux-amd64.tar.gz", "browser_download_url": "%s/org/app/releases/download/v2.8.2/amdl-desktop-2.8.2-linux-amd64.tar.gz"}
+				]
+			}`, srv.URL, srv.URL)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	rel, err := CheckGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, "org/app", "v2.8.1", false, "linux", "amd64")
+	if err != nil || rel == nil {
+		t.Fatalf("CheckGitHubReleaseForTarget: rel=%+v err=%v", rel, err)
+	}
+	wantDL := srv.URL + "/org/app/releases/download/v2.8.2/amdl-desktop_2.8.2_amd64.deb"
+	if rel.DownloadURL != wantDL {
+		t.Fatalf("DownloadURL = %q, want %q", rel.DownloadURL, wantDL)
+	}
+}
+
+func TestChannelSwitchCancelsInFlightCheckAndDropsStaleResponse(t *testing.T) {
+	t.Parallel()
+	started := make(chan Channel, 2)
+	canceled := make(chan Channel, 2)
+	releaseStale := make(chan struct{})
+
+	h := newHarness(t, Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.8.1" },
+		GOOS:           "linux",
+		GOARCH:         "amd64",
+		Check: func(ctx context.Context, ch Channel) (*Release, error) {
+			started <- ch
+			if ch == ChannelStable {
+				<-ctx.Done()
+				canceled <- ch
+				<-releaseStale
+				// Return a stale response even after ctx cancel to verify opGen drops it.
+				return &Release{Version: "2.8.2"}, nil
+			}
+			return &Release{
+				Version:   "2.8.2-main.763.g4da745a4",
+				CommitURL: "https://github.com/AMDL-Web/apple-music-downloader/commit/4da745a4",
+				Install:   func(context.Context, func(int64, int64)) error { return nil },
+			}, nil
+		},
+	})
+
+	h.onUI(func(u *Updater) { u.CheckNow() })
+	if ch := <-started; ch != ChannelStable {
+		t.Fatalf("first check channel = %q, want stable", ch)
+	}
+
+	// Switch to Main while Stable check is in-flight: must cancel Stable check and reset to idle.
+	h.onUI(func(u *Updater) {
+		u.ApplyPreferences(Preferences{Channel: ChannelMain})
+		if u.State != PhaseIdle || u.Channel() != ChannelMain {
+			t.Fatalf("after switch: state=%v channel=%q", u.State, u.Channel())
+		}
+	})
+	if ch := <-canceled; ch != ChannelStable {
+		t.Fatalf("canceled channel = %q, want stable", ch)
+	}
+	close(releaseStale)
+
+	// New check on Main returns the Main build and is never clobbered by stale Stable result.
+	h.onUI(func(u *Updater) { u.CheckNow() })
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseAvailable })
+	h.onUI(func(u *Updater) {
+		if u.Available == nil || u.Available.Version != "2.8.2-main.763.g4da745a4" {
+			t.Fatalf("unexpected available release: %+v", u.Available)
+		}
+		if u.Available.ReleaseURL != "" || !strings.Contains(u.Available.CommitURL, "/commit/4da745a4") {
+			t.Fatalf("main release URLs wrong: %+v", u.Available)
+		}
+	})
+}
+
+func TestChannelSwitchBlockedWhileDownloadingOrReadyToRestart(t *testing.T) {
+	t.Parallel()
+	installStarted := make(chan struct{}, 1)
+	finishInstall := make(chan struct{})
+	var channelSets []Channel
+	var mu sync.Mutex
+
+	h := newHarness(t, Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.8.1" },
+		GOOS:           "darwin",
+		GOARCH:         "arm64",
+		SetChannel: func(ch Channel) {
+			mu.Lock()
+			channelSets = append(channelSets, ch)
+			mu.Unlock()
+		},
+		Check: func(context.Context, Channel) (*Release, error) {
+			return &Release{
+				Version: "2.8.2",
+				Install: func(_ context.Context, _ func(int64, int64)) error {
+					installStarted <- struct{}{}
+					<-finishInstall
+					return nil
+				},
+			}, nil
+		},
+	})
+
+	h.onUI(func(u *Updater) { u.CheckNow() })
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseAvailable })
+
+	h.onUI(func(u *Updater) { u.Install() })
+	<-installStarted
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseDownloading })
+
+	// Attempt to switch to Main while downloading -> must be rejected.
+	h.onUI(func(u *Updater) {
+		if u.CanSwitchChannel() {
+			t.Fatal("CanSwitchChannel should be false while downloading")
+		}
+		u.ApplyPreferences(Preferences{Channel: ChannelMain})
+		if u.Channel() != ChannelStable || u.State != PhaseDownloading {
+			t.Fatalf("channel switch leaked during download: ch=%q state=%v", u.Channel(), u.State)
+		}
+	})
+
+	close(finishInstall)
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseReadyToRestart })
+
+	// Attempt to switch to RC while ready to restart -> must be rejected.
+	h.onUI(func(u *Updater) {
+		if u.CanSwitchChannel() {
+			t.Fatal("CanSwitchChannel should be false while ready to restart")
+		}
+		u.ApplyPreferences(Preferences{Channel: ChannelRC})
+		if u.Channel() != ChannelStable || u.State != PhaseReadyToRestart {
+			t.Fatalf("channel switch leaked while ready to restart: ch=%q state=%v", u.Channel(), u.State)
+		}
+	})
+}
+
+func TestWaitingForLowerChannelAndUnsupportedMainGuard(t *testing.T) {
+	t.Parallel()
+
+	// Running a Main build but subscribed to Stable: must show WaitingForChannel without downgrading.
+	h := newHarness(t, Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.8.2-main.763.g4da745a4" },
+		GOOS:           "darwin",
+		GOARCH:         "arm64",
+		Check: func(ctx context.Context, _ Channel) (*Release, error) {
+			recordFeedVersion(ctx, "2.8.1")
+			return nil, nil
+		},
+	})
+	h.onUI(func(u *Updater) {
+		if !u.SupportsMain() {
+			t.Fatal("darwin/arm64 should support Main")
+		}
+		if u.CurrentCommitURL() != "https://github.com/AMDL-Web/apple-music-downloader/commit/4da745a4" {
+			t.Fatalf("CurrentCommitURL = %q", u.CurrentCommitURL())
+		}
+		if !u.WaitingForChannel() {
+			t.Fatal("running Main while subscribed to Stable should report WaitingForChannel")
+		}
+		u.CheckNow()
+	})
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseUpToDate })
+	h.onUI(func(u *Updater) {
+		if !u.WaitingForChannel() || u.TargetVersion != "2.8.1" {
+			t.Fatalf("after check: waiting=%v target=%q", u.WaitingForChannel(), u.TargetVersion)
+		}
+		// Switching back to Main clears WaitingForChannel (since running build IS Main).
+		u.ApplyPreferences(Preferences{Channel: ChannelMain})
+		if u.WaitingForChannel() {
+			t.Fatal("running Main while subscribed to Main should not report WaitingForChannel")
+		}
+	})
+
+	// Unsupported target (windows/amd64) hides and clamps Main to Stable.
+	hWin := newHarness(t, Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.8.1" },
+		GOOS:           "windows",
+		GOARCH:         "amd64",
+	})
+	hWin.onUI(func(u *Updater) {
+		if u.SupportsMain() {
+			t.Fatal("windows/amd64 must not support Main")
+		}
+		u.ApplyPreferences(Preferences{Channel: ChannelMain})
+		if u.Channel() != ChannelStable {
+			t.Fatalf("windows/amd64 channel = %q, want stable", u.Channel())
+		}
+	})
 }

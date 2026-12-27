@@ -59,7 +59,7 @@ func (a View) UpdateNotesDialog() {
 		panel.Key("update-notes-dialog").Label(func() string {
 			_ = a.RevUpdater().Get()
 			if a.Updater() != nil && a.Updater().Available != nil && a.Updater().Available.Version != "" {
-				return "AMDL v" + a.Updater().Available.Version
+				return "AMDL " + updater.DisplayLabel(a.Updater().Available.Version)
 			}
 			return locales.SettingsNavUpdates()
 		}).Style(
@@ -103,6 +103,9 @@ func (a View) UpdateNotesDialog() {
 			state       updater.Phase
 			canInstall  bool
 			hasInstall  bool
+			downloadURL string
+			releaseURL  string
+			commitURL   string
 			skipped     bool
 			autoBlocked bool
 			level       updater.ReleaseLevel
@@ -126,6 +129,9 @@ func (a View) UpdateNotesDialog() {
 				state:       u.State,
 				canInstall:  u.CanInstall,
 				hasInstall:  rel.Install != nil,
+				downloadURL: rel.DownloadURL,
+				releaseURL:  rel.ReleaseURL,
+				commitURL:   rel.CommitURL,
 				skipped:     skipped,
 				autoBlocked: u.AutoInstallBlocked || (a.Settings().AutoDownloadUpdates && u.CanInstall && parsed.RequiresManualInstall()),
 				level:       parsed.Level,
@@ -163,13 +169,13 @@ func (a View) UpdateNotesDialog() {
 			).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-						ui.Text("AMDL v"+rel.Version).Role(ui.RoleHeading).Level(2).Style(
+						ui.Text("AMDL "+updater.DisplayLabel(rel.Version)).Role(ui.RoleHeading).Level(2).Style(
 							style.FontSize(17), style.FontWeight(700), style.SingleLine(true),
 						)
 						ReleaseLevelPill(parsed.Level)
 					})
 					var metaParts []string
-					metaParts = append(metaParts, updater.DisplayVersion(curVer)+" → v"+rel.Version)
+					metaParts = append(metaParts, updater.DisplayLabel(curVer)+" → "+updater.DisplayLabel(rel.Version))
 					if !rel.Date.IsZero() {
 						metaParts = append(metaParts, rel.Date.Local().Format("2006-01-02"))
 					}
@@ -253,13 +259,17 @@ func (a View) UpdateNotesDialog() {
 						return idx
 					}, func(idx int) {
 						if parsed.Empty() || idx < 0 || idx >= len(availLocs) {
+							emptyMsg := locales.UpdatesNotesEmpty()
+							if updater.IsMainVersion(rel.Version) {
+								emptyMsg = locales.UpdatesNotesEmptyMain()
+							}
 							uikit.InlineBanner("update-notes-empty", uikit.BannerNeutral,
 								style.Padding(14, 16),
 								style.BorderWidth(1),
 								style.BorderColor(uitheme.AdaptiveInk.Line),
 							).Children(func() {
 								ui.Icon(uitheme.IcInfo).Style(style.FontSize(15), style.TextColor(uitheme.AdaptiveInk.Muted), style.NoShrink(true))
-								ui.Text(locales.UpdatesNotesEmpty()).Style(
+								ui.Text(emptyMsg).Style(
 									style.FontSize(12.5), style.LineHeight(1.45),
 									style.TextColor(uitheme.AdaptiveInk.Muted), style.Grow(1), style.Shrink(1), style.MinWidth(0),
 								)
@@ -296,6 +306,13 @@ func (a View) UpdateNotesDialog() {
 			// 4. Footer actions
 			canInstallNow := k.state == updater.PhaseAvailable && k.canInstall && k.hasInstall
 			readOnlyAvailable := k.state == updater.PhaseAvailable && !canInstallNow
+			externalURL, externalLabel := "", ""
+			switch {
+			case k.releaseURL != "":
+				externalURL, externalLabel = k.releaseURL, locales.UpdatesViewOnGitHub()
+			case k.commitURL != "":
+				externalURL, externalLabel = k.commitURL, locales.UpdatesViewCommit()
+			}
 			ui.Row().Style(
 				style.Width(style.Fill),
 				style.Padding(12, padX, 14, padX),
@@ -306,9 +323,9 @@ func (a View) UpdateNotesDialog() {
 				style.BorderWidth(1, 0, 0, 0),
 				style.BorderColor(uitheme.AdaptiveInk.Line),
 			).Children(func() {
-				if !readOnlyAvailable {
-					uikit.Button(uikit.ButtonGhost, locales.UpdatesViewOnGitHub(), uitheme.IcLink).Key("update-notes-github").OnClick(func() {
-						a.Actions().OpenURL(u.ReleaseURL())
+				if externalURL != "" && (!readOnlyAvailable || k.downloadURL != "") {
+					uikit.Button(uikit.ButtonGhost, externalLabel, uitheme.IcLink).Key("update-notes-github").OnClick(func() {
+						a.Actions().OpenURL(externalURL)
 					})
 				}
 				ui.Spacer()
@@ -342,6 +359,14 @@ func (a View) UpdateNotesDialog() {
 								a.GoSettings("updates")
 							})
 						}
+					} else if k.downloadURL != "" {
+						uikit.Button(uikit.ButtonPrimary, locales.UpdatesDownloadPackage(), uitheme.IcDown).Key("update-notes-download-package").OnClick(func() {
+							a.Actions().OpenURL(k.downloadURL)
+						})
+					} else if k.releaseURL == "" && k.commitURL != "" {
+						uikit.Button(uikit.ButtonPrimary, locales.UpdatesViewCommit(), uitheme.IcLink).Key("update-notes-open-commit").OnClick(func() {
+							a.Actions().OpenURL(k.commitURL)
+						})
 					} else {
 						uikit.Button(uikit.ButtonPrimary, locales.UpdatesOpenOnGitHub(), uitheme.IcLink).Key("update-notes-open-github").OnClick(func() {
 							a.Actions().OpenURL(u.ReleaseURL())

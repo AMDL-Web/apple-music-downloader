@@ -710,14 +710,25 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"updates-breaking-banner":        locales.UpdatesBreakingBanner(),
 				"updates-manual-banner-paused":   locales.UpdatesManualInstallBannerAutoPaused(),
 				"updates-notes-empty":            locales.UpdatesNotesEmpty(),
+				"updates-notes-empty-main":       locales.UpdatesNotesEmptyMain(),
 			} {
 				assertOneLineInBox(name, txt, 550, 12.5, 1.45)
 			}
 			// Settings -> Updates status line (~430 DIP left of buttons on 1280 DIP desktop).
 			for name, txt := range map[string]string{
-				"updates-avail-breaking":        locales.UpdatesAvailableBreaking("3.0.0"),
-				"updates-avail-breaking-paused": locales.UpdatesAvailableBreakingAutoPaused("3.0.0"),
-				"updates-avail-important":       locales.UpdatesAvailableImportant("2.8.0"),
+				"updates-avail-breaking":        locales.UpdatesAvailableBreaking("v3.0.0"),
+				"updates-avail-breaking-paused": locales.UpdatesAvailableBreakingAutoPaused("v3.0.0"),
+				"updates-avail-important":       locales.UpdatesAvailableImportant("v2.8.0"),
+				"updates-avail-download-main":   locales.UpdatesAvailableDownload("Main · 560fe9bf"),
+				"updates-waiting-stable":        locales.UpdatesWaitingForChannel(locales.UpdatesChannelStable()),
+				"updates-waiting-rc":            locales.UpdatesWaitingForChannel(locales.UpdatesChannelRC()),
+				"updates-channel-stable-help":   locales.UpdatesChannelStableHelp(),
+				"updates-channel-rc-help":       locales.UpdatesChannelRCHelp(),
+				"updates-channel-main-help":     locales.UpdatesChannelMainHelp(),
+				"updates-channel-locked-help":   locales.UpdatesChannelLockedHelp(),
+				"updates-autocheck-stable-help": locales.UpdatesAutoCheckHelp(),
+				"updates-autocheck-rc-help":     locales.UpdatesAutoCheckHelpRC(),
+				"updates-autocheck-main-help":   locales.UpdatesAutoCheckHelpMain(),
 			} {
 				assertOneLineInBox(name, txt, 430, 12, 1.4)
 			}

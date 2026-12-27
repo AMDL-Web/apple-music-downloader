@@ -258,7 +258,22 @@ func SettingsSwitchDynamic(key string, on *ui.Signal[bool], title string, help f
 // A bounded slide avoids a spring's fractional last step once the
 // surrounding form has finished expanding or collapsing.
 func SettingsSegments(key string, selected *ui.Signal[int], labels []string) ui.Element {
-	track, _ := SegmentedWithMotion(key, selected, labels, nil, nil, nil, ControlSlide)
+	return SettingsSegmentsDisabled(key, selected, labels, nil)
+}
+
+func SettingsSegmentsDisabled(key string, selected *ui.Signal[int], labels []string, disabled func() bool) ui.Element {
+	labelFns := make([]func() string, len(labels))
+	for i, l := range labels {
+		s := l
+		labelFns[i] = func() string { return s }
+	}
+	track, segs := BuildSegments(key, selected, labelFns, nil, nil, nil, ControlSlide)
+	if disabled != nil {
+		track.Disabled(disabled).DimDisabled(false)
+		for _, seg := range segs {
+			seg.Disabled(disabled)
+		}
+	}
 	return track
 }
 

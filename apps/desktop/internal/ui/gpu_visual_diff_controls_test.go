@@ -237,7 +237,7 @@ func gpuDiffSafeControlKey(role ui.AccessRole, norm string) (string, bool) {
 		{"hooks-run", locales.HookRunHooks()}, {"hook-skip-empty", locales.HookSkipEmpty()},
 		{"app-language", locales.SettingsLanguageLabel()}, {"settings-notify", locales.SettingsNotifyTitle()},
 		{"settings-keep-awake", locales.SettingsKeepAwakeTitle()}, {"updates-auto-check", locales.UpdatesAutoCheckTitle()},
-		{"updates-auto-download", locales.UpdatesAutoDownloadTitle()}, {"updates-include-prereleases", locales.UpdatesPrereleasesTitle()},
+		{"updates-auto-download", locales.UpdatesAutoDownloadTitle()}, {"updates-channel", locales.UpdatesChannelTitle()},
 		{"theme-system-accent", locales.SettingsThemeFollowOSAccent()}, {"theme-unified-tiles", locales.SettingsThemeUnifiedTiles()},
 		{"sync-guide-also-master", locales.SyncGuideAlsoEnableMaster()}, {"recognize-autoplay", locales.RecognizeAutoPlay()},
 		{"lyrics-save-ttml", locales.FieldLyricsTTML()}, {"lyrics-save-lrc", locales.FieldLyricsLRC()},

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,64 @@ const (
 	Remote     Kind = "remote"
 	Standalone Kind = "standalone"
 )
+
+// Update channel identifiers persisted in settings.json.
+const (
+	UpdateChannelStable = "stable"
+	UpdateChannelRC     = "rc"
+	UpdateChannelMain   = "main"
+)
+
+// SupportsMainUpdateChannel reports whether goos/goarch receives signed Main
+// desktop update builds. Only Apple Silicon macOS and Linux x86_64 ship Main
+// desktop archives; other platforms hide and disallow Main.
+func SupportsMainUpdateChannel(goos, goarch string) bool {
+	return (goos == "darwin" && goarch == "arm64") || (goos == "linux" && goarch == "amd64")
+}
+
+// ParseUpdateChannel parses a canonical update channel name (case-insensitive).
+func ParseUpdateChannel(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case UpdateChannelStable:
+		return UpdateChannelStable, true
+	case UpdateChannelRC:
+		return UpdateChannelRC, true
+	case UpdateChannelMain:
+		return UpdateChannelMain, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeUpdateChannelForTarget returns a valid update channel for
+// goos/goarch, defaulting invalid values to stable and clamping main to stable
+// on platforms without signed Main builds.
+func NormalizeUpdateChannelForTarget(raw, goos, goarch string) string {
+	ch, ok := ParseUpdateChannel(raw)
+	if !ok {
+		return UpdateChannelStable
+	}
+	if ch == UpdateChannelMain && !SupportsMainUpdateChannel(goos, goarch) {
+		return UpdateChannelStable
+	}
+	return ch
+}
+
+// ResolveSavedUpdateChannel migrates persisted update channel preferences for
+// goos/goarch: an explicit update_channel takes precedence over the legacy
+// include_prereleases boolean (true -> rc, false/absent -> stable), and main
+// is restricted to supported platforms.
+func ResolveSavedUpdateChannel(explicit *string, legacyPrereleases *bool, goos, goarch string) string {
+	if explicit != nil {
+		if ch, ok := ParseUpdateChannel(*explicit); ok {
+			return NormalizeUpdateChannelForTarget(ch, goos, goarch)
+		}
+	}
+	if legacyPrereleases != nil && *legacyPrereleases {
+		return UpdateChannelRC
+	}
+	return UpdateChannelStable
+}
 
 // Settings are the app's own preferences, kept in settings.json in the user
 // data directory. The embedded backend's config.yaml is generated from them.
@@ -84,9 +143,9 @@ type Settings struct {
 	// AutoDownloadUpdates downloads and installs updates found in the
 	// background without asking; they apply on the next launch.
 	AutoDownloadUpdates bool `json:"auto_download_updates"`
-	// IncludePrereleases offers prerelease builds (such as -rc.1) alongside
-	// final releases.
-	IncludePrereleases bool `json:"include_prereleases,omitempty"`
+	// UpdateChannel selects which desktop release stream updates follow:
+	// "stable", "rc", or (on darwin/arm64 and linux/amd64) "main".
+	UpdateChannel string `json:"update_channel"`
 	// SkippedVersion is a version the user asked background update checks
 	// not to prompt for again.
 	SkippedVersion string `json:"skipped_version,omitempty"`
@@ -347,7 +406,8 @@ func LyricSizePercent(raw string) int {
 // DefaultSettings are a first launch's settings.
 func DefaultSettings() Settings {
 	return Settings{
-		KeepAwake: true, Notify: true, Theme: "system", AutoCheckUpdates: true,
+		KeepAwake: true, Notify: true, Theme: "system",
+		AutoCheckUpdates: true, UpdateChannel: UpdateChannelStable,
 		NotchActivity: true,
 		AudioPreferences: playerstate.AudioPreferences{
 			SoundCheck: true,
@@ -369,6 +429,12 @@ func LoadSettings(dir string) (Settings, error) {
 		return s, err
 	}
 	err = json.Unmarshal(raw, &s)
+	var channelRaw struct {
+		UpdateChannel      *string `json:"update_channel"`
+		IncludePrereleases *bool   `json:"include_prereleases"`
+	}
+	_ = json.Unmarshal(raw, &channelRaw)
+	s.UpdateChannel = ResolveSavedUpdateChannel(channelRaw.UpdateChannel, channelRaw.IncludePrereleases, runtime.GOOS, runtime.GOARCH)
 	if s.LyricDetail != "translation" && s.LyricDetail != "pronunciation" {
 		s.LyricDetail = ""
 	}
@@ -382,6 +448,7 @@ func LoadSettings(dir string) (Settings, error) {
 
 // SaveSettings writes s to dir.
 func SaveSettings(dir string, s Settings) error {
+	s.UpdateChannel = NormalizeUpdateChannelForTarget(s.UpdateChannel, runtime.GOOS, runtime.GOARCH)
 	raw, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
