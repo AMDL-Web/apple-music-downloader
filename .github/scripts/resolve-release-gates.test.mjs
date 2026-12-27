@@ -136,7 +136,7 @@ test('main.yml push runs strip the CI / caller prefix and ignore downstream deli
   assert.equal(inspect(mainPlanRunning, inProgress, 'main.yml').state, 'pending');
 });
 
-test('parallelCI skips redundant inner gates while main.yml push CI is pending, but still gates publication on full pass', () => {
+test('manual dispatch avoids redundant gates while main.yml push CI is pending, but still gates publication on full pass', () => {
   const inProgress = { ...push, status: 'in_progress', conclusion: null };
   const pending = inspect([{ ...success('Plan delivery') }, { ...success('CI / Tests'), status: 'in_progress', conclusion: null }], inProgress, 'main.yml');
   const fullMain = inspect([success('Plan delivery'), ...fullChecks.map(name => success(`CI / ${name}`))], inProgress, 'main.yml');
@@ -144,7 +144,7 @@ test('parallelCI skips redundant inner gates while main.yml push CI is pending, 
   const failedMain = inspect([success('Plan delivery'), { ...success('CI / Tests'), conclusion: 'failure' }], inProgress, 'main.yml');
 
   for (const prerelease of [false, true]) {
-    const opts = { sha, prerelease, mode: 'auto', parallelCI: true };
+    const opts = { sha, prerelease, mode: 'auto' };
     // Pending parallel push CI skips duplicate inner gates, then publication still requires full CI.
     assert.equal(planRelease(pending, opts), false);
     assert.throws(() => requireRelease(pending, opts), /pending/);

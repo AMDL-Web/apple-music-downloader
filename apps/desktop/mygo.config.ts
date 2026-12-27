@@ -43,14 +43,44 @@ export function resolveUpdaterDeltas(
   return isPrereleaseVersion(version) ? 0 : undefined;
 }
 
+export function resolveUpdaterURL(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const raw = env.MYGO_UPDATER_URL?.trim();
+  if (!raw) return "";
+  if (/[?#\s]/.test(raw)) {
+    throw new Error(
+      `MYGO_UPDATER_URL must be an https URL without query, fragment, or whitespace, got ${JSON.stringify(raw)}`,
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`MYGO_UPDATER_URL is not a valid https URL: ${JSON.stringify(raw)}`);
+  }
+  if (parsed.protocol !== "https:" || !parsed.host) {
+    throw new Error(`MYGO_UPDATER_URL must use https:// with a host, got ${JSON.stringify(raw)}`);
+  }
+  return raw.replace(/\/+$/, "");
+}
+
 export function buildConfig(
   env: Record<string, string | undefined> = process.env,
 ) {
   // The Makefile sets it from VERSION, without the leading v.
   const version = env.DESKTOP_VERSION?.trim() || "0.0.0";
   const updaterPublicKey = resolveUpdaterPublicKey(env);
+  const updaterURL = resolveUpdaterURL(env);
+  if (updaterURL && !updaterPublicKey) {
+    throw new Error(
+      "MYGO_UPDATER_URL requires MYGO_UPDATER_PUBLIC_KEY or MYGO_UPDATER_PRIVATE_KEY",
+    );
+  }
   const updaterDeltas = updaterPublicKey
-    ? resolveUpdaterDeltas(version, env)
+    ? updaterURL && !env.MYGO_UPDATER_DELTAS?.trim()
+      ? 0
+      : resolveUpdaterDeltas(version, env)
     : undefined;
 
   const macosEntitlements = env.MACOS_ENTITLEMENTS?.trim() || "";
@@ -116,7 +146,9 @@ export function buildConfig(
       ? {
           updates: {
             publicKey: updaterPublicKey,
-            github: "AMDL-Web/apple-music-downloader",
+            ...(updaterURL
+              ? { url: updaterURL }
+              : { github: "AMDL-Web/apple-music-downloader" }),
             ...(updaterDeltas !== undefined ? { deltas: updaterDeltas } : {}),
           },
         }
@@ -125,8 +157,8 @@ export function buildConfig(
     linux: {
       comment: "Download music from Apple Music",
       categories: ["AudioVideo", "Audio"],
-      // Ship only .deb + update .tar.gz; skip unused .rpm and PKGBUILD generation.
-      formats: ["deb"],
+      // Main ships the signed update archive only. Releases also include a Debian package.
+      formats: updaterURL ? [] : ["deb"],
       // Native UI only: the package needs GTK, not WebKitGTK.
       webview: false,
     },

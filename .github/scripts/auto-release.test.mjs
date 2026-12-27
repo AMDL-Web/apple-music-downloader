@@ -295,13 +295,16 @@ test('main.yml, ci.yml, and release.yml keep the unified main pipeline contracts
   const ciYml = readNormalizedUtf8(new URL('../workflows/ci.yml', import.meta.url));
   const releaseYml = readNormalizedUtf8(new URL('../workflows/release.yml', import.meta.url));
 
+  const publisher = readNormalizedUtf8(new URL('../workflows/publish-release.yml', import.meta.url));
+  const demo = readNormalizedUtf8(new URL('../workflows/publish-web.yml', import.meta.url));
+  const desktop = readNormalizedUtf8(new URL('../workflows/publish-desktop.yml', import.meta.url));
   assert.match(mainYml, /uses:\s*\.\/\.github\/workflows\/ci\.yml/);
-  assert.match(mainYml, /uses:\s*\.\/\.github\/workflows\/release\.yml/);
+  assert.match(mainYml, /uses:\s*\.\/\.github\/workflows\/publish-release\.yml/);
   assert.doesNotMatch(mainYml, /secrets:\s*inherit/, 'main.yml must not use secrets: inherit');
   assert.doesNotMatch(mainYml, /^\s+contents:\s*write\b/m, 'main.yml must not grant contents: write');
-  assert.match(mainYml, /group:\s*amdl-web-demo-r2/);
+  assert.match(demo, /group:\s*amdl-web-demo-r2/);
   assert.match(mainYml, /name:\s*github-pages/);
-  assert.match(mainYml, /context:\s*"Web Demo \/ demo\.amdl\.dev"/);
+  assert.match(demo, /context:\s*"Web Demo \/ demo\.amdl\.dev"/);
   assert.match(mainYml, /context:\s*"Pages \/ amdl\.dev"/);
   for (const perm of ['contents: read', 'actions: write', 'packages: write', 'deployments: write', 'statuses: write']) {
     assert.ok(mainYml.includes(perm), `main.yml missing caller permission: ${perm}`);
@@ -310,12 +313,25 @@ test('main.yml, ci.yml, and release.yml keep the unified main pipeline contracts
   assert.doesNotMatch(ciYml, /^\s*push:\s*$/m, 'ci.yml should not duplicate push: main now orchestrated by main.yml');
   assert.match(ciYml, /^\s*force_full:/m, 'ci.yml must expose workflow_call input force_full');
 
-  assert.match(releaseYml, /^\s*workflow_call:/m);
+  assert.match(mainYml, /^\s*workflow_call:/m);
   assert.match(releaseYml, /^\s*workflow_dispatch:/m);
-  assert.match(releaseYml, /^\s*parallel_ci:/m, 'release.yml must accept parallel_ci workflow_call input');
-  assert.match(releaseYml, /PARALLEL_CI:\s*\$\{\{\s*inputs\.parallel_ci\s*\}\}/);
-  assert.doesNotMatch(releaseYml, /github\.event\.inputs\./, 'release.yml must use inputs.* for workflow_call compatibility');
-  assert.match(releaseYml, /context:\s*"Release \/ GitHub Release"/, 'release.yml must record Release commit status');
+  assert.match(releaseYml, /uses: \.\/\.github\/workflows\/main\.yml/);
+  assert.doesNotMatch(releaseYml + mainYml, /parallel_ci|PARALLEL_CI/);
+  assert.doesNotMatch(releaseYml, /runs-on:|secrets:\s*inherit/);
+  assert.match(publisher, /context:\s*"Release \/ GitHub Release"/);
+  assert.match(publisher, /needs\.publish\.result == 'success' && inputs\.draft != 'true'/);
+  assert.match(publisher, /inputs\.signed_updates && !\(inputs\.prerelease == 'true' && inputs\.run_gates == 'false'\)/);
+  for (const body of [publisher, desktop, demo]) {
+    assert.match(body, /queue: max/);
+    assert.doesNotMatch(body, /^\s+contents:\s*write\b|secrets:\s*inherit/m);
+  }
+  assert.match(desktop, /group: amdl-desktop-main-r2/);
+  assert.match(desktop, /pattern: main-desktop-\*/);
+  assert.match(mainYml, /force_full: .*needs\.plan\.outputs\.desktop_main == 'true'/);
+  const publishMain = mainYml.slice(mainYml.indexOf('\n  publish_main:\n'), mainYml.indexOf('\n  web_demo_build:\n'));
+  assert.match(publishMain, /needs\.desktop_main\.result == 'success'/);
+  assert.match(publishMain, /needs\.ci\.outputs\.full_passed == 'true' && needs\.ci\.outputs\.passed_sha == github\.sha/);
+  assert.match(publishMain, /uses: .*publish-desktop\.yml/);
 
   // Build and packaging jobs run in parallel with CI after plan, while every
   // external publish remains gated on CI succeeding.
@@ -345,6 +361,9 @@ test('main.yml, ci.yml, and release.yml keep the unified main pipeline contracts
   assert.match(pagesBuildBlock, /needs:\s*\[plan\]/);
   assert.match(pagesDeployBlock, /needs:\s*\[ci,\s*pages_build\]/);
   assert.match(pagesDeployBlock, /needs\.ci\.result == 'success'/);
-  assert.match(releaseBlock, /needs:\s*\[plan\]/);
-  assert.match(releaseBlock, /parallel_ci:\s*true/);
+  assert.match(releaseBlock, /needs:\s*\[prepare, reuse, ci, binaries, desktop\]/);
+  assert.match(releaseBlock, /needs\.ci\.outputs\.full_passed == 'true'/);
+  assert.match(releaseBlock, /needs\.ci\.outputs\.passed_sha == github\.sha/);
+  assert.match(releaseBlock, /needs\.reuse\.outputs\.run_gates == 'false'/);
+  assert.match(ciYml, /uses: .*actions\/release-files/);
 });

@@ -233,6 +233,13 @@ test('resolveDesktopReleasePlan supports opting into the full 6-platform matrix 
   assert.equal(stable.expectedCounts.manifests, 6);
 });
 
+test('only stable and numbered RC releases can promote their archives to Main', () => {
+  for (const tag of ['v2.8.1', 'v2.8.2-rc.1', 'v2.8.2-rc.109', 'v2.8.2-beta.1', 'v2.8.2-rc.01']) {
+    const eligible = ['v2.8.1', 'v2.8.2-rc.1', 'v2.8.2-rc.109'].includes(tag);
+    assert.ok(formatGitHubOutputs(resolveDesktopReleasePlan(tag)).includes(`channel_release=${eligible}\n`), tag);
+  }
+});
+
 test('only an exact numbered RC from the current source uses Linux for macOS', () => {
   for (const fullMatrix of [false, true]) {
     for (const suffix of ['rc', 'rc1', 'RC.1', 'rc.x', 'rc.1.2', 'rc.1-extra', 'beta-rc.1']) {
@@ -330,9 +337,10 @@ test('desktop.yml gates the probe and race together and isolates Darwin signing 
   assert.doesNotMatch(job('build'), /secrets\.(?:APPLE_|MACOS_)/);
 });
 
-test('desktop.yml and release.yml wire desktop-release-matrix outputs consistently', () => {
+test('desktop.yml, main.yml and publish-release.yml wire desktop-release-matrix outputs consistently', () => {
   const desktopYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/desktop.yml'));
-  const releaseYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/release.yml'));
+  const releaseYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/publish-release.yml'));
+  const mainYml = readNormalizedUtf8(path.join(repoRoot, '.github/workflows/main.yml'));
 
   assert.match(desktopYml, /\.github\/scripts\/desktop-release-matrix\.mjs/);
   assert.match(desktopYml, /FULL_DESKTOP_MATRIX:\s+\$\{\{\s*inputs\.full_desktop_matrix\s*\}\}/);
@@ -341,10 +349,10 @@ test('desktop.yml and release.yml wire desktop-release-matrix outputs consistent
 
   assert.match(releaseYml, /\.github\/scripts\/desktop-release-matrix\.mjs/);
   assert.doesNotMatch(releaseYml, /^\s+source_ref:/m);
-  assert.match(releaseYml, /FULL_DESKTOP_MATRIX:\s+\$\{\{\s*steps\.meta\.outputs\.full_desktop_matrix\s*\}\}/);
-  assert.match(releaseYml, /full_desktop_matrix:\s+\$\{\{\s*needs\.prepare\.outputs\.full_desktop_matrix == 'true'\s*\}\}/);
-  assert.match(releaseYml, /DESKTOP_ARTIFACT_DIRS:\s+\$\{\{\s*needs\.prepare\.outputs\.desktop_artifact_dirs\s*\}\}/);
-  assert.match(releaseYml, /DESKTOP_UPDATE_TARGETS:\s+\$\{\{\s*needs\.prepare\.outputs\.desktop_update_targets\s*\}\}/);
+  assert.match(releaseYml, /FULL_DESKTOP_MATRIX:\s+\$\{\{\s*inputs\.full_desktop_matrix\s*\}\}/);
+  assert.match(mainYml, /full_desktop_matrix:\s+\$\{\{\s*needs\.prepare\.outputs\.full_desktop_matrix == 'true'\s*\}\}/);
+  assert.match(releaseYml, /DESKTOP_ARTIFACT_DIRS:\s+\$\{\{\s*steps\.desktop_plan\.outputs\.artifact_dirs\s*\}\}/);
+  assert.match(releaseYml, /DESKTOP_UPDATE_TARGETS:\s+\$\{\{\s*steps\.desktop_plan\.outputs\.update_targets\s*\}\}/);
   assert.doesNotMatch(
     releaseYml,
     /for os_dir in desktop-macOS-arm64 desktop-macOS-amd64/,
@@ -374,10 +382,11 @@ function extractWorkflowStepScript(relPath, stepName) {
 }
 
 function extractReleaseScript(stepName) {
-  return extractWorkflowStepScript('.github/workflows/release.yml', stepName);
+  const workflow = stepName === 'Resolve version and release track' ? 'main' : 'publish-release';
+  return extractWorkflowStepScript(`.github/workflows/${workflow}.yml`, stepName);
 }
 
-test('release.yml publishes Docker by default without expanding the RC desktop matrix', (t) => {
+test('main.yml publishes Docker by default without expanding the RC desktop matrix', (t) => {
   const script = extractReleaseScript('Resolve version and release track');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-release-meta-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -564,7 +573,7 @@ test('without signed updates, staging accepts just the installers and CLI/WASM b
   }
 });
 
-test('release.yml publish stage step accepts RC 3-platform assets and rejects unexpected extra arch', () => {
+test('publish-release.yml stage step accepts RC 3-platform assets and rejects unexpected extra arch', () => {
   const version = 'v2.5.4-rc.1';
   const plan = resolveDesktopReleasePlan(version);
 
@@ -592,7 +601,7 @@ test('release.yml publish stage step accepts RC 3-platform assets and rejects un
   }
 });
 
-test('release.yml publish stage step accepts full 6-platform assets for stable and full-matrix RC releases', () => {
+test('publish-release.yml stage step accepts full 6-platform assets for stable and full-matrix RC releases', () => {
   for (const [version, opts] of [
     ['v2.5.4', {}],
     ['v2.5.4-rc.1', { fullMatrix: true }],

@@ -88,14 +88,18 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/player/player_queue.go", "fadeEdges"}: 1, // miniQueue over translucent sidebar card (tiny 180px height)
 		{"ui/setupupgrade_bridge.go", "fadeEdges"}: 1, // Host forwards the call below to App
 		{"ui/setupupgrade/setup.go", "fadeEdges"}:  1, // short-viewport (<640 DIP) upgrade wizard body only (skipped on wallpaper themes)
-		{"ui/home.go", "scrollArea"}:               2, // home-body links/too-long (edgeFade skipped on js flights)
-		{"ui/home_search.go", "scrollArea"}:        2, // home-body search & home-artist (edgeFade skipped on js flights)
-		{"ui/settings_bridge.go", "scrollArea"}:    1, // Host forwards the call below to App
-		{"ui/settings/settings.go", "scrollArea"}:  2, // phone Settings index & drill-down detail scroll views (LayoutPhone only; desktop keeps scrollPane)
-		{"ui/settings_bridge.go", "scrollPane"}:    1, // Host forwards the call below to App
-		{"ui/settings/settings.go", "scrollPane"}:  1, // settings uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
-		{"ui/recognize_bridge.go", "scrollPane"}:   1, // Host forwards the call below to App
-		{"ui/recognize/screen.go", "scrollPane"}:   1, // recognize uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
+		// Desktop release notes only. The scrollable body is bounded by the
+		// modal on both solid and wallpaper themes. No effect for short notes
+		// or during GPU preparation. The browser demo has a separate update UI.
+		{"ui/setupupgrade/update_notes_dialog.go", "fadeEdges"}: 1,
+		{"ui/home.go", "scrollArea"}:                            2, // home-body links/too-long (edgeFade skipped on js flights)
+		{"ui/home_search.go", "scrollArea"}:                     2, // home-body search & home-artist (edgeFade skipped on js flights)
+		{"ui/settings_bridge.go", "scrollArea"}:                 1, // Host forwards the call below to App
+		{"ui/settings/settings.go", "scrollArea"}:               2, // phone Settings index & drill-down detail scroll views (LayoutPhone only; desktop keeps scrollPane)
+		{"ui/settings_bridge.go", "scrollPane"}:                 1, // Host forwards the call below to App
+		{"ui/settings/settings.go", "scrollPane"}:               1, // settings uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
+		{"ui/recognize_bridge.go", "scrollPane"}:                1, // Host forwards the call below to App
+		{"ui/recognize/screen.go", "scrollPane"}:                1, // recognize uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
 
 		// --- MustCompileBackdrop (backdrop-sampling fragment shaders) ---
 		{"ui/player/player_backdrop.go", "MustCompileBackdrop"}: 1, // albumLight (30fps capped on GPU/Wasm, static in Spatial)

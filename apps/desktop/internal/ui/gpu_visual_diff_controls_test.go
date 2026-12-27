@@ -237,7 +237,9 @@ func gpuDiffSafeControlKey(role ui.AccessRole, norm string) (string, bool) {
 		{"hooks-run", locales.HookRunHooks()}, {"hook-skip-empty", locales.HookSkipEmpty()},
 		{"app-language", locales.SettingsLanguageLabel()}, {"settings-notify", locales.SettingsNotifyTitle()},
 		{"settings-keep-awake", locales.SettingsKeepAwakeTitle()}, {"updates-auto-check", locales.UpdatesAutoCheckTitle()},
-		{"updates-auto-download", locales.UpdatesAutoDownloadTitle()}, {"updates-include-prereleases", locales.UpdatesPrereleasesTitle()},
+		{"updates-auto-download", locales.UpdatesAutoDownloadTitle()},
+		// The baseline uses a switch for the same opt-in as the RC segment.
+		{"updates-include-prereleases", locales.Catalog.Say("updatesPrereleasesTitle", nil)},
 		{"theme-system-accent", locales.SettingsThemeFollowOSAccent()}, {"theme-unified-tiles", locales.SettingsThemeUnifiedTiles()},
 		{"sync-guide-also-master", locales.SyncGuideAlsoEnableMaster()}, {"recognize-autoplay", locales.RecognizeAutoPlay()},
 		{"lyrics-save-ttml", locales.FieldLyricsTTML()}, {"lyrics-save-lrc", locales.FieldLyricsLRC()},
@@ -454,7 +456,9 @@ func gpuDiffDiscoverControlCandidates(nodes []gpuDiffLiveNode, prefix string, ta
 		info := n.Info
 		okRole := info.Role == ui.RoleSwitch || info.Role == ui.RoleCheckBox || info.Role == ui.RolePopUpButton || info.Role == ui.RoleComboBox || (info.Role == ui.RoleToggleButton && !info.Segment)
 		norm := gpuDiffNormalizeLabel(info.Name)
-		if !gpuDiffIsVisibleNode(info) || info.Disabled || info.Bounds.X < minX || !band.contains(info) || !okRole || norm == "" {
+		// Keep exercising the prerelease opt-in on both sides of the migration.
+		rcSegment := info.Segment && slices.Contains(tags, "updates") && norm == locales.Catalog.Say("updatesChannelRC", nil)
+		if !gpuDiffIsVisibleNode(info) || info.Disabled || info.Bounds.X < minX || !band.contains(info) || !(okRole || rcSegment) || norm == "" {
 			continue
 		}
 		occ := occByKey[rnKey{info.Role, norm}]
@@ -463,7 +467,9 @@ func gpuDiffDiscoverControlCandidates(nodes []gpuDiffLiveNode, prefix string, ta
 			continue
 		}
 		sem, ok := gpuDiffSafeControlKey(info.Role, norm)
-		if !ok {
+		if rcSegment {
+			sem = "updates-include-prereleases"
+		} else if !ok {
 			sem = gpuDiffNormalizeRegionLabel(norm)
 		}
 		tok := gpuDiffStableToken(sem, gpuDiffMaxControlStemLen, "ctrl")

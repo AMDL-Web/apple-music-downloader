@@ -4,11 +4,11 @@ name: Docker Publish
 #   ghcr.io/amdl-web/apple-music-downloader
 #
 # Triggers (one of three):
-#   - workflow_call: called by release.yml after the release is published; the
+#   - workflow_call: called by publish-release.yml after the release is published; the
 #     main path, respecting publish_docker and passing buildinfo commit/date.
 #   - release published: a release created or published by hand on GitHub (for
 #     example publishing a draft=true release). Events sent by `lyjw131[bot]`
-#     are skipped here because release.yml publishes as `lyjw131[bot]` and
+#     are skipped here because publish-release.yml publishes as `lyjw131[bot]` and
 #     already orchestrates Docker publishing via workflow_call (preventing both
 #     duplicate stable pushes and unintended RC pushes when publish_docker=false).
 #   - workflow_dispatch: build or rebuild the image for an existing tag by hand.
@@ -94,7 +94,7 @@ jobs:
 
       # GET /api/v1/system reports the build identity. The build context has no
       # .git (.dockerignore), so it goes in as build args. The commit is read
-      # after the tag checkout when not passed by release.yml.
+      # after the tag checkout when not passed by publish-release.yml.
       - name: Build info
         id: build
         env:
@@ -195,7 +195,7 @@ jobs:
       # Apple Music provisioning/auth/DRM now runs natively in-process, this
       # single multi-arch image is all-in-one and also receives the legacy
       # -allinone tags so existing NAS deployments upgrade seamlessly.
-      # When release.yml supplies cli-dist, package those already-compiled
+      # When publish-release.yml supplies cli-dist, package those already-compiled
       # static binaries directly via Dockerfile.prebuilt to skip redundant Go
       # compilation; manual/release-event runs still build from source via
       # deploy/server/Dockerfile.

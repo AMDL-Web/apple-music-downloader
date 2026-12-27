@@ -109,10 +109,9 @@ export function planRelease(ci, opts) {
     throw new Error(`Release blocked for ${opts.sha}: push CI ${ci.state} ${ci.jobs?.join(', ') ?? ''}; resolve push CI before packaging`);
   }
   if (fastRC(opts)) return false;
-  // When invoked by main.yml in parallel with push CI, skip redundant inner
-  // gates while push CI is still running; --publish will wait for and verify
-  // the full push CI gate before publishing.
-  if (opts.parallelCI && opts.mode !== 'true' && ci.state === 'pending') return false;
+  // Manual dispatch can race a push of the same revision. Use the pending
+  // result, then run our own full checks only if that push was light.
+  if (ci.state === 'pending' && opts.mode !== 'true') return false;
   return opts.mode === 'true' || ci.state !== 'full';
 }
 
@@ -130,22 +129,23 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     prerelease: process.env.PRERELEASE === 'true',
     mode: process.env.INPUT_RUN_GATES || 'auto',
     passedSHA: process.env.PASSED_SHA,
-    parallelCI: process.env.PARALLEL_CI === 'true',
   };
   const inspect = () => inspectPush(process.env.GITHUB_REPOSITORY, opts.sha);
   let ci = inspect();
-  console.log(`Push CI at ${opts.sha}: ${ci.state}; mode=${opts.mode}, fast RC=${fastRC(opts)}, parallel CI=${opts.parallelCI}`);
+  console.log(`Push CI at ${opts.sha}: ${ci.state}; mode=${opts.mode}, fast RC=${fastRC(opts)}`);
   const publish = process.argv[2] === '--publish';
-  // Retry transient reads at both checkpoints. Only wait on running jobs
-  // at publication; packaging can already start in parallel. Allow longer
-  // polling when main.yml runs release packaging in parallel with push CI.
-  const maxPolls = publish && opts.parallelCI ? 48 : 12;
+  // A push and a manual release have separate runs. Give the former up to
+  // 15 minutes to finish. Never turn an API error or timeout into a pass.
+  const maxPolls = 60;
   for (let i = 0; i < maxPolls; i++) {
-    const waitForPush = publish && ci.state === 'pending' && !fastRC(opts);
+    const waitForPush = ci.state === 'pending' && !fastRC(opts) && (publish || opts.mode !== 'true');
     if (!waitForPush && !(ci.state === 'unknown' && i < 2)) break;
     await delay(15000);
     ci = inspect();
     console.log(`Push CI: ${ci.state}`);
+  }
+  if (ci.state === 'pending' && !fastRC(opts) && opts.mode !== 'true') {
+    throw new Error('Timed out waiting for main push CI. Retry the release once the gate finishes.');
   }
   if (publish) {
     requireRelease(ci, opts);

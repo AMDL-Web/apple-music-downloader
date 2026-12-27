@@ -27,7 +27,7 @@ func updaterPrefs(s mode.Settings) updater.Preferences {
 	return updater.Preferences{
 		AutoCheck:      s.AutoCheckUpdates,
 		AutoDownload:   s.AutoDownloadUpdates,
-		Prereleases:    s.IncludePrereleases,
+		Channel:        updater.Channel(s.UpdateChannel),
 		SkippedVersion: s.SkippedVersion,
 	}
 }
@@ -38,6 +38,10 @@ func updaterPrefs(s mode.Settings) updater.Preferences {
 // run changed. The demo keeps them in memory.
 func (a *App) ApplySettings(s mode.Settings) {
 	prev := a.settings
+	s.UpdateChannel = mode.NormalizeUpdateChannelForTarget(s.UpdateChannel, runtime.GOOS, runtime.GOARCH)
+	if a.updater != nil && !a.updater.CanSwitchChannel() && s.UpdateChannel != prev.UpdateChannel {
+		s.UpdateChannel = prev.UpdateChannel
+	}
 	if prev.Mode == "" && s.Mode != "" && s.LastSeenVersion == "" {
 		s.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
 	}
@@ -74,7 +78,7 @@ func (a *App) ApplySettings(s mode.Settings) {
 	}
 	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||
 		s.AutoDownloadUpdates != prev.AutoDownloadUpdates ||
-		s.IncludePrereleases != prev.IncludePrereleases ||
+		s.UpdateChannel != prev.UpdateChannel ||
 		s.SkippedVersion != prev.SkippedVersion) {
 		a.updater.ApplyPreferences(updaterPrefs(s))
 	}

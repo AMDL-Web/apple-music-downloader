@@ -108,7 +108,7 @@
   "sidebarConnectionSettings": "Connection settings",
   "sidebarUpdateAvailable": "Update available",
   "sidebarUpdateReady": "Update ready",
-  "sidebarRestartForVersion": "Restart for v{version}",
+  "sidebarRestartForVersion": "Restart for {version}",
   "@sidebarRestartForVersion": {
     "placeholders": {
       "version": {
@@ -2498,7 +2498,7 @@
   "loginErrExpired": "The login expired. Start again.",
   "loginErrLocalOnly": "This server does not support signing in here.",
   "loginErrWrapperStopped": "The Apple Music engine is unavailable. Check the server logs.",
-  "updatesSkippedMsg": "Skipped v{version} for background checks",
+  "updatesSkippedMsg": "Skipped {version} for background checks",
   "@updatesSkippedMsg": {
     "placeholders": {
       "version": {
@@ -2507,12 +2507,39 @@
     }
   },
   "updatesAutoCheckTitle": "Check for updates automatically",
-  "updatesAutoCheckHelp": "Checks shortly after launch and once a day in the background.",
+  "updatesAutoCheckHelp": "Checks after launch and every 2 hours in the background.",
+  "updatesAutoCheckHelpRC": "Checks after launch and every 30 minutes in the background.",
+  "updatesAutoCheckHelpMain": "Checks after launch and every 15 minutes in the background.",
   "updatesAutoDownloadTitle": "Download updates automatically",
   "updatesAutoDownloadHelp": "Downloads and installs updates found in the background; they apply on the next launch.",
   "updatesAutoDownloadUnavailableHelp": "Available for writable installs (Windows installer, Linux tarball, macOS app).",
-  "updatesPrereleasesTitle": "Include prereleases",
-  "updatesPrereleasesHelp": "Offer release candidates and beta builds before final releases.",
+  "updatesChannelTitle": "Update channel",
+  "updatesChannelStable": "Stable",
+  "updatesChannelRC": "RC",
+  "updatesChannelMain": "Main",
+  "updatesChannelStableHelp": "Final releases only.",
+  "updatesChannelRCHelp": "Latest compatible release candidate or stable release.",
+  "updatesChannelMainHelp": "Signed builds from the main branch as commits land.",
+  "updatesChannelConfirm": "Switch to {channel}?",
+  "@updatesChannelConfirm": {
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
+  "updatesChannelRCWarning": "RC may be unstable. Switching back won’t downgrade the app.",
+  "updatesChannelMainWarning": "Main updates often and may crash. No automatic downgrade.",
+  "updatesSwitchChannel": "Switch channel",
+  "updatesChannelLockedHelp": "Finish or cancel the current update before switching channels.",
+  "updatesWaitingForChannel": "Waiting for a newer {channel} release. No automatic downgrade.",
+  "@updatesWaitingForChannel": {
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
   "updatesReady": "Ready to check for updates.",
   "updatesChecking": "Checking for updates…",
   "updatesCheckingShort": "Checking…",
@@ -2527,7 +2554,7 @@
       }
     }
   },
-  "updatesAvailable": "v{version} is available",
+  "updatesAvailable": "{version} is available",
   "@updatesAvailable": {
     "placeholders": {
       "version": {
@@ -2535,7 +2562,7 @@
       }
     }
   },
-  "updatesAvailableSkipped": "v{version} is available · skipped",
+  "updatesAvailableSkipped": "{version} is available · skipped",
   "@updatesAvailableSkipped": {
     "placeholders": {
       "version": {
@@ -2543,7 +2570,7 @@
       }
     }
   },
-  "updatesAvailableManual": "v{version} available · update via package manager or Releases",
+  "updatesAvailableManual": "{version} available · update via package manager or Releases",
   "@updatesAvailableManual": {
     "placeholders": {
       "version": {
@@ -2551,7 +2578,7 @@
       }
     }
   },
-  "updatesAvailableSkippedManual": "v{version} available (skipped) · update via package manager or Releases",
+  "updatesAvailableSkippedManual": "{version} available (skipped) · update via package manager or Releases",
   "@updatesAvailableSkippedManual": {
     "placeholders": {
       "version": {
@@ -2559,8 +2586,34 @@
       }
     }
   },
+  "updatesAvailableDownload": "{version} available · download package to update",
+  "@updatesAvailableDownload": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updatesAvailableSkippedDownload": "{version} available (skipped) · download package to update",
+  "@updatesAvailableSkippedDownload": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updatesDownloadPackage": "Download package",
+  "updatesViewCommit": "View commit",
+  "updatesOpenCommitTooltip": "Open commit {sha} on GitHub",
+  "@updatesOpenCommitTooltip": {
+    "placeholders": {
+      "sha": {
+        "type": "String"
+      }
+    }
+  },
   "updatesInstall": "Install update",
-  "updatesDownloading": "Downloading v{version}…",
+  "updatesDownloading": "Downloading {version}…",
   "@updatesDownloading": {
     "placeholders": {
       "version": {
@@ -2568,7 +2621,7 @@
       }
     }
   },
-  "updatesDownloadingProgress": "Downloading v{version} · {done} of {total}",
+  "updatesDownloadingProgress": "Downloading {version} · {done} of {total}",
   "@updatesDownloadingProgress": {
     "placeholders": {
       "version": {
@@ -2582,7 +2635,7 @@
       }
     }
   },
-  "updatesInstalledRestart": "v{version} is installed · restart AMDL to finish updating",
+  "updatesInstalledRestart": "{version} is installed · restart AMDL to finish updating",
   "@updatesInstalledRestart": {
     "placeholders": {
       "version": {
@@ -3385,8 +3438,9 @@
   "updaterErrInvalidManifest": "Received an invalid update manifest. Try again later or open Releases.",
   "updaterErrNoDiskSpace": "Not enough free disk space to install the update. Free some space and try again.",
   "updaterErrPackageNotFound": "Update package was not found (HTTP 404). Open Releases to download manually.",
-  "updaterErrNoStableManifest": "The latest stable release has no auto-update manifest. Enable Include prereleases or open Releases.",
+  "updaterErrNoStableManifest": "The latest stable release has no auto-update manifest. Switch to RC or open Releases.",
   "updaterErrNoManifest": "No auto-update manifest found for this release (HTTP 404). Open Releases to check manually.",
+  "updaterErrMainNoManifest": "No Main update manifest is available for this platform (HTTP 404). Try again later.",
   "updaterErrRateLimit": "GitHub rate limit reached (HTTP 429). Try again later or open Releases.",
   "updaterErrRefused": "Update request was refused by GitHub (HTTP 403). Try again later or open Releases.",
   "updaterErrServerUnavailable": "Update server is temporarily unavailable. Try again later.",
@@ -3395,7 +3449,9 @@
   "updaterErrCannotSelfUpdate": "This installation cannot update itself. Download the new version from Releases.",
   "updaterErrHTTPSRequired": "Update feed must use HTTPS.",
   "updaterErrTLSFailed": "Secure connection to GitHub failed. Check your system clock or proxy.",
+  "updaterErrServerTLSFailed": "Secure connection to the update server failed. Check your system clock or proxy.",
   "updaterErrNetworkFailed": "Could not reach GitHub. Check your internet connection or proxy and try again.",
+  "updaterErrServerNetworkFailed": "Could not reach the update server. Check your internet connection or proxy and try again.",
   "updaterErrInstallGeneric": "Could not install the update.",
   "updaterErrCheckGeneric": "Could not check for updates.",
   "updaterErrDemoUnavailable": "Update checks are unavailable in the demo.",
@@ -4424,17 +4480,26 @@
   "updatesLevelBreaking": "Breaking",
   "updatesLevelImportant": "Important",
   "updatesLevelStandard": "Update",
-  "updatesAvailableBreaking": "v{version} has breaking changes · review before installing",
-  "updatesAvailableBreakingAutoPaused": "v{version} has breaking changes · auto-install paused",
-  "updatesAvailableImportant": "v{version} is available · includes upgrade notes",
+  "updatesAvailableBreaking": "{version} has breaking changes · review before installing",
+  "updatesAvailableBreakingAutoPaused": "{version} has breaking changes · auto-install paused",
+  "updatesAvailableImportant": "{version} is available · includes upgrade notes",
   "updatesReviewAndInstall": "Review & install",
   "updatesInstallManually": "Install manually",
   "updatesBreakingBannerAutoPaused": "Auto-install paused for this breaking update. Review and install manually.",
   "updatesBreakingBanner": "This release includes breaking changes. Review them before installing.",
   "updatesManualInstallBannerAutoPaused": "Auto-install paused for this release. Review notes and install manually.",
   "updatesNotesEmpty": "Release notes are unavailable. Open GitHub to read the full changelog.",
+  "updatesNotesEmptyMain": "No notes for this Main build. Open the commit on GitHub to view changes.",
   "updatesViewOnGitHub": "View on GitHub",
   "updatesOpenOnGitHub": "Open on GitHub",
+  "updatesNotesCurrentVersion": "Current version {version}",
+  "@updatesNotesCurrentVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
   "updatesNotesMultiVersion": "Includes {count} releases",
   "accountProtectionKeychain": "Credentials encrypted with macOS Keychain",
   "accountProtectionWinCred": "Credentials encrypted with Windows Credential Manager",

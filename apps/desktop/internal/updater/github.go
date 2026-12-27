@@ -44,11 +44,15 @@ func mygoUserAgent() string {
 
 var errGitHubRateLimit = errors.New("GitHub API rate limit exceeded")
 
-// ReleaseURL returns the GitHub release page for version, or the repository's
-// releases index when version is empty.
+// ReleaseURL returns the GitHub release page for version, the commit page for
+// Main builds (never fabricating a fake /releases/tag/ link), or the
+// repository's releases index when version is empty.
 func ReleaseURL(repo, version string) string {
 	if repo == "" {
 		repo = DefaultRepo
+	}
+	if commit, ok := ParseMainVersion(version); ok {
+		return CommitURL(repo, commit)
 	}
 	v := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	if v == "" {
@@ -233,6 +237,46 @@ func hasDesktopAssetForTarget(assets []githubAsset, goos, goarch string) bool {
 	return false
 }
 
+// selectDownloadAssetURL picks the best direct package download URL for
+// goos/goarch from a GitHub Release's assets (preferring .deb on Linux, .dmg
+// on macOS, and installer .exe on Windows, falling back to portable archives).
+func selectDownloadAssetURL(assets []githubAsset, goos, goarch string) string {
+	var primary, fallback string
+	for _, a := range assets {
+		raw := strings.TrimSpace(a.BrowserDownloadURL)
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || requireHTTPSOrLoopback(u) != nil {
+			continue
+		}
+		name := a.Name
+		switch goos {
+		case "linux":
+			if strings.HasPrefix(name, "amdl-desktop_") && strings.HasSuffix(name, "_"+goarch+".deb") {
+				primary = raw
+			} else if strings.HasPrefix(name, "amdl-desktop-") && strings.HasSuffix(name, "-linux-"+goarch+".tar.gz") && fallback == "" {
+				fallback = raw
+			}
+		case "darwin":
+			if strings.HasPrefix(name, "amdl-desktop-") && strings.HasSuffix(name, "-"+goarch+".dmg") {
+				primary = raw
+			}
+		case "windows":
+			if strings.HasPrefix(name, "amdl-desktop-setup-") && strings.HasSuffix(name, "-"+goarch+".exe") {
+				primary = raw
+			} else if strings.HasPrefix(name, "amdl-desktop-") && strings.HasSuffix(name, "-windows-"+goarch+".tar.gz") && fallback == "" {
+				fallback = raw
+			}
+		}
+	}
+	if primary != "" {
+		return primary
+	}
+	return fallback
+}
+
 // FetchGitHubReleaseNotes fetches the markdown body and HTML URL for a tagged
 // GitHub release (e.g. "2.7.0" -> tag "v2.7.0"). Used as a best-effort fallback
 // when a signed update manifest has no embedded release notes.
@@ -363,6 +407,7 @@ func checkGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 		return nil, nil
 	}
 	ver := strings.TrimPrefix(strings.TrimSpace(best.TagName), "v")
+	recordFeedVersion(ctx, ver)
 	if !IsDevVersion(current) && CompareVersions(ver, current) <= 0 {
 		return nil, nil
 	}
@@ -371,10 +416,11 @@ func checkGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 		relURL = ReleaseURL(repo, ver)
 	}
 	return &Release{
-		Version:    ver,
-		Notes:      best.Body,
-		Date:       best.PublishedAt,
-		ReleaseURL: relURL,
+		Version:     ver,
+		Notes:       best.Body,
+		Date:        best.PublishedAt,
+		ReleaseURL:  relURL,
+		DownloadURL: selectDownloadAssetURL(best.Assets, goos, goarch),
 	}, nil
 }
 
@@ -403,9 +449,6 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 		}
 		for _, entry := range entries {
 			ver := strings.TrimPrefix(strings.TrimSpace(entry.Tag), "v")
-			if !IsDevVersion(current) && CompareVersions(ver, current) <= 0 {
-				break
-			}
 			manifestURL := tagAssetURL(downloadBase, repo, entry.Tag, manifestName)
 			exists, err := assetExists(ctx, &noRedirectClient, manifestURL)
 			if err != nil {
@@ -413,6 +456,10 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 			}
 			if !exists {
 				continue
+			}
+			recordFeedVersion(ctx, ver)
+			if !IsDevVersion(current) && CompareVersions(ver, current) <= 0 {
+				return nil, nil
 			}
 			relURL := entry.Link
 			if relURL == "" {
@@ -431,6 +478,7 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 		return nil, err
 	}
 	ver := strings.TrimPrefix(strings.TrimSpace(latestTag), "v")
+	recordFeedVersion(ctx, ver)
 	if !IsDevVersion(current) && CompareVersions(ver, current) <= 0 {
 		return nil, nil
 	}
@@ -508,6 +556,14 @@ func (s *githubUpdateSource) releasesAtomURL() string {
 }
 
 func (s *githubUpdateSource) Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error) {
+	rc, err := s.manifest(ctx, prereleases)
+	if err != nil {
+		return nil, err
+	}
+	return peekManifestVersion(ctx, rc)
+}
+
+func (s *githubUpdateSource) manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error) {
 	manifestName := manifestAssetName(s.goos, s.goarch)
 	if !prereleases {
 		return s.Open(ctx, s.latestManifestURL(manifestName))

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Decides whether a push to `main` (in `.github/workflows/main.yml`) should
-// trigger `release.yml` via `workflow_call`, enforces maintainer authorization
+// trigger a release in the same run, enforces maintainer authorization
 // and release-notes policy, and parses optional `Release-*` trailers from the
 // commit or merged PR body.
 import { execFileSync } from 'node:child_process';

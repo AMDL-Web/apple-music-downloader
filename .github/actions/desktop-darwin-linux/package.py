@@ -1,5 +1,6 @@
-"""Build RCs only. MyGo must archive the *stapled* bundle before signing updates."""
+"""Build RC and main macOS updates on Linux. MyGo must archive the *stapled* bundle before signing updates."""
 import base64
+from datetime import datetime
 import json
 import os
 import plistlib
@@ -14,6 +15,8 @@ from verify import EXT, check_bundle, check_update, require
 DESKTOP = Path(__file__).resolve().parents[3] / "apps/desktop"
 APPLE = ("MACOS_CERTIFICATE", "MACOS_CERTIFICATE_PASSWORD", "MACOS_SIGNING_IDENTITY",
          "APPLE_NOTARY_KEY", "APPLE_NOTARY_KEY_ID", "APPLE_NOTARY_ISSUER_ID")
+RC_VERSION_RE = re.compile(r"v\d+\.\d+\.\d+-rc\.\d+")
+MAIN_VERSION_RE = re.compile(r"v\d+\.\d+\.\d+-(?:rc\.\d+\.)?main\.\d+\.g([0-9a-f]{8})")
 
 
 def required(name):
@@ -21,6 +24,24 @@ def required(name):
     if not value:
         raise SystemExit(f"Missing {name}")
     return value
+
+
+def parse_main_flag():
+    raw = os.environ.pop("MAIN", "false").strip().lower()
+    if raw in ("", "false", "0"):
+        return False
+    if raw in ("true", "1"):
+        return True
+    raise SystemExit(f"Invalid MAIN flag: {raw!r}")
+
+
+def validate_build_date(date):
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", date):
+        raise SystemExit("Invalid build identity")
+    try:
+        datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as err:
+        raise SystemExit(f"Invalid build identity: {err}") from err
 
 
 def sign(work, apple, target, *options):
@@ -40,12 +61,29 @@ def sign_app(app):
 
 
 def build():
+    is_main = parse_main_flag()
+    # Never inherit an ambient update URL across build modes.
+    os.environ.pop("MYGO_UPDATER_URL", None)
     arch, version = required("ARCH"), required("VERSION")
-    if arch not in ("arm64", "amd64") or not re.fullmatch(r"v\d+\.\d+\.\d+-rc\.\d+", version):
-        raise SystemExit("Expected darwin arm64/amd64 and vX.Y.Z-rc.N")
     commit, date = required("COMMIT"), required("BUILD_DATE")
-    if not re.fullmatch("[0-9a-f]{7,40}", commit) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", date):
-        raise SystemExit("Invalid build identity")
+    validate_build_date(date)
+    updates_url = None
+    if is_main:
+        if arch != "arm64":
+            raise SystemExit("Main macOS builds only support darwin arm64")
+        match = MAIN_VERSION_RE.fullmatch(version)
+        if not match:
+            raise SystemExit("Expected main version vX.Y.Z-[rc.N.]main.<N>.g<8hex>")
+        if not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise SystemExit("Main macOS builds require a 40-char lowercase hex commit SHA")
+        if not commit.startswith(match.group(1)):
+            raise SystemExit(f"Commit {commit} does not match version suffix .g{match.group(1)}")
+        updates_url = f"https://amdl.dev/updates/desktop/builds/{commit}"
+    else:
+        if arch not in ("arm64", "amd64") or not RC_VERSION_RE.fullmatch(version):
+            raise SystemExit("Expected darwin arm64/amd64 and vX.Y.Z-rc.N")
+        if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+            raise SystemExit("Invalid build identity")
     work = Path(required("WORK")).resolve(strict=True)
     apple = {name: required(name) for name in APPLE}
     private = required("MYGO_UPDATER_PRIVATE_KEY").strip()
@@ -72,27 +110,38 @@ def build():
                    DESKTOP_VERSION=version[1:], MYGO_LDFLAGS=flags, MYGO_UPDATER_DELTAS="0",
                    MYGO_UPDATER_PRIVATE_KEY=private, MACOS_PROVISIONING_PROFILE=str(profile),
                    MACOS_SHARE_EXTENSION=str(work / EXT))
+        if updates_url is not None:
+            env["MYGO_UPDATER_URL"] = updates_url
         subprocess.run(["go", "tool", "mygo", "build", "-platform", f"darwin/{arch}"],
                        cwd=DESKTOP, env=env, check=True)
 
     stage = DESKTOP / "build" / f"darwin-{arch}"
     app = stage / "AMDL.app"
-    dmg = stage / f"amdl-desktop-{version[1:]}-{arch}.dmg"
-    layout = dict(fileName=dmg, title="AMDL", icon=app / "Contents/Resources/AppIcon.icns",
-                  labelSize=14, iconSize=128, windowWidth=660, windowHeight=400,
-                  background=work / "background.png", contents=[
-                      dict(type="dir", path=app, x=180, y=190),
-                      dict(type="link", path="/Applications", x=480, y=185)])
-    subprocess.run([work / "mkdmg"], input=json.dumps(layout, default=str), text=True, check=True)
-    sign(work, apple, dmg)
+    dmg = None
+    if not is_main:
+        dmg = stage / f"amdl-desktop-{version[1:]}-{arch}.dmg"
+        layout = dict(fileName=dmg, title="AMDL", icon=app / "Contents/Resources/AppIcon.icns",
+                      labelSize=14, iconSize=128, windowWidth=660, windowHeight=400,
+                      background=work / "background.png", contents=[
+                          dict(type="dir", path=app, x=180, y=190),
+                          dict(type="link", path="/Applications", x=480, y=185)])
+        subprocess.run([work / "mkdmg"], input=json.dumps(layout, default=str), text=True, check=True)
+        sign(work, apple, dmg)
+
+    require(not list(stage.glob("*.delta")), "Unexpected delta files")
+    if is_main:
+        require(not list(stage.glob("*.dmg")), "Unexpected DMG in main build")
 
     target = f"darwin-{arch}"
     archive = stage / f"amdl-desktop-{version[1:]}-{target}.tar.gz"
     manifest = stage / f"update-{target}.json"
     check_bundle(work, app, dmg, arch, version[1:], team[1])
-    check_update(work, app, archive, manifest, raw[32:], target, version[1:])
+    check_update(work, app, archive, manifest, raw[32:], target, version[1:], url_base=updates_url)
     out = DESKTOP / "out"
-    for folder, files in (("packages", (dmg, archive)), ("manifests", (manifest,))):
+    if out.exists():
+        shutil.rmtree(out)
+    packages = (archive,) if is_main else (dmg, archive)
+    for folder, files in (("packages", packages), ("manifests", (manifest,))):
         (out / folder).mkdir(parents=True, exist_ok=True)
         for file in files:
             shutil.copyfile(file, out / folder / file.name)

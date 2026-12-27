@@ -20,6 +20,34 @@ Choose the trigger path based on whether the release itself carries a real commi
   - `Release-Gates: auto|true|false`
 - **Manual dispatch**: `gh workflow run release.yml --ref main ...` is the standard path for no-change RCs, explicitly curated RCs, one-off `notes` overrides, or re-runs.
 
+## Continuous desktop updates
+
+`main.yml` handles both push and manual release builds. `release.yml` keeps
+the existing dispatch command. A normal push never creates a tag or GitHub
+Release. When desktop code, embedded files or packaging inputs change, the
+Linux runners build a signed Linux x86-64 archive and a signed, notarized
+and stapled Apple Silicon app archive. Main skips installers and deltas.
+Both packages and full CI on the same SHA must succeed before publication.
+
+The version follows the latest published stable or RC ancestor. For example,
+`v2.8.1` leads to `v2.8.2-main.763.g4da745a4`, while `v2.8.2-rc.1` leads to
+`v2.8.2-rc.1.main.766.g560fe9bf`. The build number is the first-parent
+commit count. Public releases advance Main using their existing signed
+GitHub downloads. Draft assets and expedited RCs stay out of the desktop
+Main feed. Only stable releases and numbered RCs can advance the Web and
+desktop channels. If a new release overtakes an in-flight Main build, the
+same commit is rebuilt and signed once against that release.
+
+Deploy the official demo Worker with its `amdl.dev/updates/desktop/*` route
+before enabling the feed. It uses the demo R2 bucket and existing Cloudflare
+credentials. Set the repository variable `DESKTOP_MAIN_PUBLISH=false` to
+pause new builds and promotions while retaining the last published update.
+After rollout, check `https://amdl.dev/updates/desktop/main/update-darwin-arm64.json`
+and `https://amdl.dev/updates/desktop/main/update-linux-amd64.json` for the
+same version, then verify both signed downloads. The Web Demo and desktop
+publishers have separate queues. Self-hosted Web Workers do not serve desktop
+updates.
+
 ## Release candidates
 
 Use the generated changelog by default. Both a non-empty version file and
@@ -105,7 +133,7 @@ Verify all five external delivery channels before closing the release:
    updated to the new version.
 4. **Web Demo**: `https://demo.amdl.dev/?version=<version>` serves the new
    build cleanly.
-5. **Issue callbacks**: `release.yml`'s `issue_release_callback` job succeeded.
+5. **Issue callbacks**: `publish-release.yml`'s `issue_release_callback` job succeeded.
 
 ## Structured Format & Impact Levels
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { test } from 'node:test';
-import { classify } from './changed-paths.mjs';
+import { classify, pushPlan } from './changed-paths.mjs';
 
 test('a potentially truncated API response cannot downgrade the gate', () => {
   const files = Array.from({ length: 3000 }, (_, i) => `docs/${i}.md`);
@@ -42,8 +42,8 @@ test('the console browser tests run for the console, the API spec and the CI fil
 });
 
 test('an unknown change list runs every job', () => {
-  assert.deepEqual(classify([]), { go: true, windows_os: true, console: true, pages: true, gpu_visual: true });
-  assert.deepEqual(classify(['', '\n']), { go: true, windows_os: true, console: true, pages: true, gpu_visual: true });
+  assert.deepEqual(classify([]), { go: true, windows_os: true, console: true, pages: true, desktop_main: true, gpu_visual: true });
+  assert.deepEqual(classify(['', '\n']), { go: true, windows_os: true, console: true, pages: true, desktop_main: true, gpu_visual: true });
 });
 
 test('gpu_visual runs only when desktop UI/motion/rendering/theme paths change', () => {
@@ -87,6 +87,7 @@ test('pages runs only when website, shared screenshots, Makefile, or main.yml ch
     windows_os: true,
     console: true,
     pages: false,
+    desktop_main: false,
     gpu_visual: false,
   });
   assert.deepEqual(classify(['apps/site/build.mjs'], 'push', { forceFull: true }), {
@@ -94,6 +95,7 @@ test('pages runs only when website, shared screenshots, Makefile, or main.yml ch
     windows_os: true,
     console: true,
     pages: true,
+    desktop_main: false,
     gpu_visual: false,
   });
 });
@@ -144,4 +146,22 @@ test('anything else, embedded Markdown included, runs the Go jobs', () => {
     assert.equal(classify([f]).go, true, f);
   }
   assert.equal(classify(['docs/api.md', 'internal/jobs/jobs.go']).go, true);
+});
+
+test('push CI uses the delivery comparison and cannot reuse an incomplete or light desktop gate', () => {
+  const files = ['apps/console/static/js/api.js'];
+  const plan = classify(files, 'push');
+  const flags = JSON.stringify(plan, (_, x) => typeof x === 'boolean' ? String(x) : x);
+  assert.deepEqual(pushPlan(flags, false), plan);
+  assert.deepEqual(pushPlan(flags, true), classify(files, 'push', { forceFull: true }));
+  assert.throws(() => pushPlan('{"go":"false"}', false), /Invalid push plan/);
+});
+
+test('the console is embedded while browser-only and Windows launcher inputs stay separate', () => {
+  for (const path of ['apps/amdl/web/main.go', 'apps/desktop/web/backend/main.go',
+    'apps/desktop/cmd/amdl-stub/main.go', 'apps/desktop/internal/app/browser_app_on.go',
+    'apps/desktop/internal/app/material.go', 'apps/desktop/internal/testkit/gputest.go']) {
+    assert.equal(classify([path], 'push').desktop_main, false, path);
+  }
+  assert.equal(classify(['apps/console/static/css/base.css'], 'push').desktop_main, true);
 });

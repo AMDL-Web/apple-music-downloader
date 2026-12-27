@@ -14,7 +14,16 @@ import (
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
+	"amdl/internal/format"
 )
+
+// DownloadStatus describes the same live transfer in Settings and the notes dialog.
+func DownloadStatus(label string, u *updater.Updater) string {
+	if u.Total > 0 {
+		return locales.UpdatesDownloadingProgress(label, format.Bytes(u.Downloaded), format.Bytes(u.Total))
+	}
+	return locales.UpdatesDownloading(label)
+}
 
 // OpenUpdateNotes opens the in-app structured release notes modal for the
 // currently available (or staged) desktop update.
@@ -59,7 +68,7 @@ func (a View) UpdateNotesDialog() {
 		panel.Key("update-notes-dialog").Label(func() string {
 			_ = a.RevUpdater().Get()
 			if a.Updater() != nil && a.Updater().Available != nil && a.Updater().Available.Version != "" {
-				return "AMDL v" + a.Updater().Available.Version
+				return "AMDL " + updater.DisplayLabel(a.Updater().Available.Version)
 			}
 			return locales.SettingsNavUpdates()
 		}).Style(
@@ -103,6 +112,9 @@ func (a View) UpdateNotesDialog() {
 			state       updater.Phase
 			canInstall  bool
 			hasInstall  bool
+			downloadURL string
+			releaseURL  string
+			commitURL   string
 			skipped     bool
 			autoBlocked bool
 			level       updater.ReleaseLevel
@@ -126,6 +138,9 @@ func (a View) UpdateNotesDialog() {
 				state:       u.State,
 				canInstall:  u.CanInstall,
 				hasInstall:  rel.Install != nil,
+				downloadURL: rel.DownloadURL,
+				releaseURL:  rel.ReleaseURL,
+				commitURL:   rel.CommitURL,
 				skipped:     skipped,
 				autoBlocked: u.AutoInstallBlocked || (a.Settings().AutoDownloadUpdates && u.CanInstall && parsed.RequiresManualInstall()),
 				level:       parsed.Level,
@@ -147,46 +162,58 @@ func (a View) UpdateNotesDialog() {
 				curVer = buildinfo.Get().Version
 			}
 
-			// 1. Header
+			languagePicker := func() {
+				labels := make([]string, len(availLocs))
+				for i, code := range availLocs {
+					labels[i] = NotesLocaleLabel(code)
+				}
+				uikit.Segmented("update-notes-lang", langIdx, labels, nil)
+			}
 			padX := float32(20)
+			headerAlign := style.Center
 			if k.phone {
 				padX = 16
+				headerAlign = style.Start
 			}
 			ui.Row().Style(
 				style.Width(style.Fill),
 				style.Padding(16, padX, 14, padX),
 				style.Gap(12),
-				style.Align(style.Center),
+				style.Align(headerAlign),
 				style.NoShrink(true),
 				style.BorderWidth(0, 0, 1, 0),
 				style.BorderColor(uitheme.AdaptiveInk.Line),
 			).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-						ui.Text("AMDL v"+rel.Version).Role(ui.RoleHeading).Level(2).Style(
-							style.FontSize(17), style.FontWeight(700), style.SingleLine(true),
+						ui.Text("AMDL "+updater.DisplayLabel(rel.Version)).Role(ui.RoleHeading).Level(2).Style(
+							style.FontSize(18), style.FontWeight(700), style.SingleLine(true),
 						)
-						ReleaseLevelPill(parsed.Level)
+						switch {
+						case parsed.Level == updater.LevelImportant:
+							ui.Text(locales.UpdatesLevelImportant()).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(uitheme.AdaptiveInk.Warn))
+						case parsed.HasBreaking() && k.state != updater.PhaseAvailable:
+							ui.Text(locales.UpdatesLevelBreaking()).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(uitheme.AdaptiveInk.Bad))
+						}
 					})
-					var metaParts []string
-					metaParts = append(metaParts, updater.DisplayVersion(curVer)+" → v"+rel.Version)
+					metaParts := []string{locales.UpdatesNotesCurrentVersion(updater.DisplayLabel(curVer))}
 					if !rel.Date.IsZero() {
 						metaParts = append(metaParts, rel.Date.Local().Format("2006-01-02"))
 					}
 					if len(parsed.Versions) > 1 {
 						metaParts = append(metaParts, locales.UpdatesNotesMultiVersion(fmt.Sprint(len(parsed.Versions))))
 					}
-					uikit.MetaText(strings.Join(metaParts, " · "), 11.5).Style(
-						style.TextColor(uitheme.AdaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"),
+					ui.Text(strings.Join(metaParts, " · ")).Style(
+						style.FontSize(12), style.TextColor(uitheme.AdaptiveInk.Muted),
+						style.SingleLine(true), style.Ellipsis("…"),
 					)
+					if k.phone && len(availLocs) > 1 {
+						ui.Row().Style(style.Padding(6, 0, 0, 0)).Children(languagePicker)
+					}
 				})
 				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					if len(availLocs) > 1 {
-						labels := make([]string, len(availLocs))
-						for i, code := range availLocs {
-							labels[i] = NotesLocaleLabel(code)
-						}
-						uikit.Segmented("update-notes-lang", langIdx, labels, nil)
+					if !k.phone && len(availLocs) > 1 {
+						languagePicker()
 					}
 					ui.ButtonBase().Key("update-notes-close").Label(locales.ActionClose()).Style(
 						style.Width(28), style.Height(28), style.Radius(uitheme.RadiusControl),
@@ -200,37 +227,35 @@ func (a View) UpdateNotesDialog() {
 				})
 			})
 
-			// 2. Breaking / auto-install-paused callout banner
-			if parsed.RequiresManualInstall() {
-				tone, border, iconCol, ic := uikit.BannerBad, uitheme.AdaptiveInk.Bad.Alpha(0.28), uitheme.AdaptiveInk.Bad, uitheme.IcWarn
-				bannerText := locales.UpdatesBreakingBanner()
-				switch {
-				case parsed.HasBreaking() && k.autoBlocked:
-					bannerText = locales.UpdatesBreakingBannerAutoPaused()
-				case parsed.HasBreaking():
-					bannerText = locales.UpdatesBreakingBanner()
-				default:
-					tone, border, iconCol, ic = uikit.BannerWarn, uitheme.AdaptiveInk.Warn.Alpha(0.28), uitheme.AdaptiveInk.Warn, uitheme.IcInfo
-					bannerText = locales.UpdatesManualInstallBannerAutoPaused()
+			// Leave some of the gap below the pinned notice outside the scroll view.
+			bodyTop := float32(16)
+			if k.manualOnly && k.state == updater.PhaseAvailable {
+				bodyTop = 8
+				ink, icon := uitheme.AdaptiveInk.Warn, uitheme.IcInfo
+				notice := locales.UpdatesManualInstallBannerAutoPaused()
+				if parsed.HasBreaking() {
+					ink, icon = uitheme.AdaptiveInk.Bad, uitheme.IcWarn
+					notice = locales.UpdatesBreakingBanner()
+					if k.autoBlocked {
+						notice = locales.UpdatesBreakingBannerAutoPaused()
+					}
 				}
-				ui.Box().Style(style.Width(style.Fill), style.Padding(12, padX, 0, padX), style.NoShrink(true)).Children(func() {
-					uikit.InlineBanner("update-notes-breaking-banner", tone,
-						style.Padding(10, 12),
-						style.BorderWidth(1),
-						style.BorderColor(border),
-					).Children(func() {
-						ui.Icon(ic).Style(style.FontSize(15), style.TextColor(iconCol), style.NoShrink(true))
-						ui.Text(bannerText).Style(
-							style.FontSize(12.5), style.FontWeight(550), style.LineHeight(1.45),
-							style.TextColor(uitheme.AdaptiveInk.Fg), style.Grow(1), style.Shrink(1), style.MinWidth(0),
-						)
-					})
+				ui.Row().Key("update-notes-breaking-banner").Style(
+					style.Width(style.Fill), style.Padding(16, padX, 8, padX),
+					style.Align(style.Center), style.Gap(6), style.NoShrink(true),
+				).Children(func() {
+					ui.Icon(icon).Style(style.FontSize(15), style.TextColor(ink), style.NoShrink(true))
+					ui.Text(notice).Style(
+						style.FontSize(12.5), style.FontWeight(550), style.LineHeight(1.45),
+						style.TextColor(ink), style.Grow(1), style.Shrink(1), style.MinWidth(0),
+					)
 				})
 			}
 
-			// 3. Scrollable structured release notes body
+			// Scrollable structured release notes body
 			mdOpts := a.releaseNotesMarkdownOptions()
-			sc := ui.ScrollView().Key("update-notes-scroll").Style(
+			scroll := ui.NewScrollState()
+			sc := ui.ScrollView().Key("update-notes-scroll").TrackScroll(scroll).Style(
 				style.Width(style.Fill),
 				style.Shrink(1),
 				style.MinHeight(0),
@@ -239,8 +264,8 @@ func (a View) UpdateNotesDialog() {
 			sc.Children(func() {
 				ui.Column().Style(
 					style.Width(style.Fill),
-					style.Padding(14, padX, 18, padX),
-					style.Gap(12),
+					style.Padding(bodyTop, padX, 20, padX),
+					style.Gap(20),
 				).Children(func() {
 					ui.DynamicOn(func() int {
 						if len(availLocs) == 0 {
@@ -253,17 +278,14 @@ func (a View) UpdateNotesDialog() {
 						return idx
 					}, func(idx int) {
 						if parsed.Empty() || idx < 0 || idx >= len(availLocs) {
-							uikit.InlineBanner("update-notes-empty", uikit.BannerNeutral,
-								style.Padding(14, 16),
-								style.BorderWidth(1),
-								style.BorderColor(uitheme.AdaptiveInk.Line),
-							).Children(func() {
-								ui.Icon(uitheme.IcInfo).Style(style.FontSize(15), style.TextColor(uitheme.AdaptiveInk.Muted), style.NoShrink(true))
-								ui.Text(locales.UpdatesNotesEmpty()).Style(
-									style.FontSize(12.5), style.LineHeight(1.45),
-									style.TextColor(uitheme.AdaptiveInk.Muted), style.Grow(1), style.Shrink(1), style.MinWidth(0),
-								)
-							})
+							emptyMsg := locales.UpdatesNotesEmpty()
+							if updater.IsMainVersion(rel.Version) {
+								emptyMsg = locales.UpdatesNotesEmptyMain()
+							}
+							ui.Text(emptyMsg).Key("update-notes-empty").Style(
+								style.Width(style.Fill), style.FontSize(12.5), style.LineHeight(1.45),
+								style.TextColor(uitheme.AdaptiveInk.Muted),
+							)
 							return
 						}
 						loc := parsed.Locales[availLocs[idx]]
@@ -271,44 +293,58 @@ func (a View) UpdateNotesDialog() {
 							return
 						}
 						if strings.TrimSpace(loc.Summary) != "" {
-							ui.Box().Style(style.Width(style.Fill), style.Padding(0, 2, 2, 2)).Children(func() {
-								markdown.View(loc.Summary, mdOpts)
-							})
+							markdown.View(loc.Summary, mdOpts)
+						} else if len(loc.Sections) == 0 {
+							markdown.View(loc.Raw, mdOpts)
 						}
-						if len(loc.Sections) > 0 {
-							for i, sec := range loc.Sections {
-								renderReleaseSectionCard(i, sec, mdOpts)
-							}
-						} else if strings.TrimSpace(loc.Raw) != "" && strings.TrimSpace(loc.Summary) == "" {
-							uikit.InsetWell("update-notes-raw",
-								style.Width(style.Fill),
-								style.Padding(12, 14),
-								style.BorderWidth(1),
-								style.BorderColor(uitheme.AdaptiveInk.Line),
-							).Children(func() {
-								markdown.View(loc.Raw, mdOpts)
-							})
+						for i, sec := range loc.Sections {
+							renderReleaseSection(i, sec, mdOpts)
 						}
 					})
 				})
 			})
 
-			// 4. Footer actions
+			a.FadeEdges(sc, scroll)
+
+			// Keep the notes and the current screen visible throughout installation.
+			install := func() {
+				u.Install()
+				a.Sync()
+			}
+			switch k.state {
+			case updater.PhaseDownloading:
+				ui.Text(func() string {
+					_ = a.RevUpdater().Get()
+					return DownloadStatus(updater.DisplayLabel(k.version), u)
+				}).Style(style.Padding(0, padX, 10, padX), style.FontSize(12.5), style.TextColor(uitheme.AdaptiveInk.Muted), style.NoShrink(true))
+			case updater.PhaseFailed:
+				ui.Text(u.Err).Style(style.Padding(0, padX, 10, padX), style.FontSize(12.5), style.TextColor(uitheme.AdaptiveInk.Bad), style.NoShrink(true))
+			}
+
+			// Footer actions
 			canInstallNow := k.state == updater.PhaseAvailable && k.canInstall && k.hasInstall
 			readOnlyAvailable := k.state == updater.PhaseAvailable && !canInstallNow
+			externalURL, externalLabel := "", ""
+			switch {
+			case k.releaseURL != "":
+				externalURL, externalLabel = k.releaseURL, locales.UpdatesViewOnGitHub()
+			case k.commitURL != "":
+				externalURL, externalLabel = k.commitURL, locales.UpdatesViewCommit()
+			}
 			ui.Row().Style(
 				style.Width(style.Fill),
 				style.Padding(12, padX, 14, padX),
 				style.Gap(8),
 				style.Wrap(true),
 				style.Align(style.Center),
+				style.Justify(style.End),
 				style.NoShrink(true),
 				style.BorderWidth(1, 0, 0, 0),
 				style.BorderColor(uitheme.AdaptiveInk.Line),
 			).Children(func() {
-				if !readOnlyAvailable {
-					uikit.Button(uikit.ButtonGhost, locales.UpdatesViewOnGitHub(), uitheme.IcLink).Key("update-notes-github").OnClick(func() {
-						a.Actions().OpenURL(u.ReleaseURL())
+				if externalURL != "" && (!readOnlyAvailable || k.downloadURL != "") {
+					uikit.Button(uikit.ButtonGhost, externalLabel, uitheme.IcLink).Key("update-notes-github").OnClick(func() {
+						a.Actions().OpenURL(externalURL)
 					})
 				}
 				ui.Spacer()
@@ -330,18 +366,18 @@ func (a View) UpdateNotesDialog() {
 							if parsed.HasBreaking() {
 								btn.Style(style.Background(uitheme.AdaptiveInk.Bad))
 							}
-							btn.OnClick(func() {
-								u.Install()
-								a.SetNotesVisible(false)
-								a.GoSettings("updates")
-							})
+							btn.OnClick(install)
 						} else {
-							uikit.Button(uikit.ButtonPrimary, locales.UpdatesInstall(), uitheme.IcDown).Key("update-notes-install").OnClick(func() {
-								u.Install()
-								a.SetNotesVisible(false)
-								a.GoSettings("updates")
-							})
+							uikit.Button(uikit.ButtonPrimary, locales.UpdatesInstall(), uitheme.IcDown).Key("update-notes-install").OnClick(install)
 						}
+					} else if k.downloadURL != "" {
+						uikit.Button(uikit.ButtonPrimary, locales.UpdatesDownloadPackage(), uitheme.IcDown).Key("update-notes-download-package").OnClick(func() {
+							a.Actions().OpenURL(k.downloadURL)
+						})
+					} else if k.releaseURL == "" && k.commitURL != "" {
+						uikit.Button(uikit.ButtonPrimary, locales.UpdatesViewCommit(), uitheme.IcLink).Key("update-notes-open-commit").OnClick(func() {
+							a.Actions().OpenURL(k.commitURL)
+						})
 					} else {
 						uikit.Button(uikit.ButtonPrimary, locales.UpdatesOpenOnGitHub(), uitheme.IcLink).Key("update-notes-open-github").OnClick(func() {
 							a.Actions().OpenURL(u.ReleaseURL())
@@ -353,6 +389,11 @@ func (a View) UpdateNotesDialog() {
 						a.Sync()
 					})
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
+				case updater.PhaseFailed:
+					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
+					if k.canInstall && k.hasInstall {
+						uikit.Button(uikit.ButtonPrimary, locales.ActionTryAgain(), uitheme.IcDown).OnClick(install)
+					}
 				case updater.PhaseReadyToRestart:
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
 					uikit.Button(uikit.ButtonPrimary, locales.UpdatesRestartNow(), nil).OnClick(func() {
@@ -378,57 +419,27 @@ func ReleaseLevelPill(level updater.ReleaseLevel) ui.Element {
 	}
 }
 
-func renderReleaseSectionCard(idx int, sec updater.ReleaseSection, mdOpts *markdown.Options) {
-	var (
-		tone    = uikit.BannerNeutral
-		border  = uitheme.AdaptiveInk.Line
-		titleFg = uitheme.AdaptiveInk.Fg
-		iconFg  = uitheme.AdaptiveInk.Muted
-		ic      = uitheme.IcInfo
-		weight  = style.Weight(650)
-	)
+func renderReleaseSection(idx int, sec updater.ReleaseSection, mdOpts *markdown.Options) {
+	ink := uitheme.AdaptiveInk.Fg
 	switch sec.Kind {
 	case updater.ChangeBreaking:
-		tone = uikit.BannerBad
-		border = uitheme.AdaptiveInk.Bad.Alpha(0.28)
-		titleFg = uitheme.AdaptiveInk.Bad
-		iconFg = uitheme.AdaptiveInk.Bad
-		ic = uitheme.IcWarn
-		weight = 700
+		ink = uitheme.AdaptiveInk.Bad
 	case updater.ChangeMigration:
-		tone = uikit.BannerWarn
-		border = uitheme.AdaptiveInk.Warn.Alpha(0.28)
-		titleFg = uitheme.AdaptiveInk.Warn
-		iconFg = uitheme.AdaptiveInk.Warn
-		ic = uitheme.IcBolt
-	case updater.ChangeSecurity:
-		iconFg = uitheme.AdaptiveInk.Accent
-		ic = uitheme.IcLock
-	case updater.ChangeFeatures:
-		iconFg = uitheme.AdaptiveInk.Accent
-		ic = uitheme.IcPlus
-	case updater.ChangeImprovements:
-		iconFg = uitheme.AdaptiveInk.Muted
-		ic = uitheme.IcSliders
-	case updater.ChangeFixes:
-		iconFg = uitheme.AdaptiveInk.OK
-		ic = uitheme.IcCheck
+		ink = uitheme.AdaptiveInk.Warn
 	}
 
-	uikit.InlineBannerColumn(fmt.Sprintf("notes-sec-%d-%s", idx, sec.Kind), tone,
-		style.Padding(12, 14),
-		style.Gap(8),
-		style.BorderWidth(1),
-		style.BorderColor(border),
+	ui.Column().Key(fmt.Sprintf("notes-sec-%d-%s", idx, sec.Kind)).Style(
+		style.Width(style.Fill), style.Gap(8),
 	).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Icon(ic).Style(style.FontSize(14), style.TextColor(iconFg), style.NoShrink(true))
-			ui.Text(sec.Title).Style(
-				style.FontSize(13.5), style.FontWeight(weight), style.TextColor(titleFg),
-				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+			ui.Text(sec.Title).Role(ui.RoleHeading).Level(3).Style(
+				style.FontSize(15), style.FontWeight(700), style.TextColor(ink),
+				style.Shrink(1), style.MinWidth(0),
 			)
 			if sec.Version != "" {
-				uikit.Chip("v"+sec.Version, titleFg)
+				uikit.MetaText(updater.DisplayLabel(sec.Version), 12).Style(
+					style.TextColor(uitheme.AdaptiveInk.Muted), style.NoShrink(true),
+				)
 			}
 		})
 		markdown.View(sec.Markdown, mdOpts)
@@ -453,7 +464,7 @@ func (a View) releaseNotesMarkdownOptions() *markdown.Options {
 			CodeSize:            0.88,
 			InlineCodeMargin:    0.125,
 			BlockSpacing:        0.5,
-			ItemSpacing:         0.28,
+			ItemSpacing:         0.5,
 			ListIndent:          1.5,
 			QuoteBar:            uitheme.AdaptiveInk.Line2,
 			QuoteText:           uitheme.AdaptiveInk.Muted,

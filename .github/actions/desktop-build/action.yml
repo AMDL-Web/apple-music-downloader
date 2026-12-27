@@ -31,6 +31,10 @@ inputs:
     description: 'Optional git ref (SHA or tag) to check out before building'
     required: false
     default: ''
+  main:
+    description: 'Main-branch signed update build (Linux amd64 tarball + manifest only, no .deb, no deltas)'
+    required: false
+    default: 'false'
   cache-scope:
     description: 'Optional Go build cache scope override (defaults to desktop-<target-os>)'
     required: false
@@ -95,11 +99,54 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
+        MAIN: ${{ inputs.main }}
+        TARGET_OS: ${{ inputs.target-os }}
+        PLATFORMS: ${{ inputs.platforms }}
+        COMMIT: ${{ inputs.commit }}
+        BUILD_DATE: ${{ inputs.build-date }}
+        SOURCE_REF: ${{ inputs.source-ref }}
+        HAS_UPDATER_KEY: ${{ inputs.mygo-updater-private-key != '' }}
       run: |
-        # The shape release.yml accepts.
+        set -euo pipefail
+        # The shape main.yml accepts.
         if ! printf '%s' "$VERSION" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
           echo "::error::Version \"$VERSION\" is not vX.Y.Z (an optional suffix like -pre.1 or -rc.1 is allowed)."
           exit 1
+        fi
+        if [ "$MAIN" != "false" ] && [ "$MAIN" != "true" ]; then
+          echo "::error::Invalid main input \"$MAIN\" (want true or false)."
+          exit 1
+        fi
+        if [ "$MAIN" = "true" ]; then
+          if ! printf '%s' "$VERSION" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+-(rc\.[0-9]+\.)?main\.[0-9]+\.g[0-9a-f]{8}'; then
+            echo "::error::Main desktop build version \"$VERSION\" must match vX.Y.Z-[rc.N.]main.<N>.g<8hex>."
+            exit 1
+          fi
+          if [ "$TARGET_OS" != "Linux" ] || [ "$PLATFORMS" != "linux/amd64" ]; then
+            echo "::error::Main desktop-build only supports Linux linux/amd64 (got TARGET_OS=\"$TARGET_OS\", PLATFORMS=\"$PLATFORMS\")."
+            exit 1
+          fi
+          if [ -n "$SOURCE_REF" ]; then
+            echo "::error::Main desktop build does not allow source-ref."
+            exit 1
+          fi
+          if ! printf '%s' "$COMMIT" | grep -qxE '[0-9a-f]{40}'; then
+            echo "::error::Main desktop build requires a 40-char lowercase hex commit SHA."
+            exit 1
+          fi
+          short_sha="${VERSION##*.g}"
+          if [ "${COMMIT:0:8}" != "$short_sha" ]; then
+            echo "::error::Main desktop build commit \"$COMMIT\" does not match version suffix \".g$short_sha\"."
+            exit 1
+          fi
+          if ! printf '%s' "$BUILD_DATE" | grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'; then
+            echo "::error::Main desktop build requires UTC RFC3339 build-date (YYYY-MM-DDTHH:MM:SSZ)."
+            exit 1
+          fi
+          if [ "$HAS_UPDATER_KEY" != "true" ]; then
+            echo "::error::Main desktop build requires MYGO_UPDATER_PRIVATE_KEY."
+            exit 1
+          fi
         fi
 
     - name: Checkout target source
@@ -253,6 +300,7 @@ runs:
         COMMIT: ${{ inputs.commit }}
         BUILD_DATE: ${{ inputs.build-date }}
         PLATFORMS: ${{ inputs.platforms }}
+        MAIN: ${{ inputs.main }}
         GH_TOKEN: ${{ inputs.gh-token }}
         MYGO_UPDATER_PUBLIC_KEY: ${{ inputs.mygo-updater-public-key }}
         MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.mygo-updater-private-key }}
@@ -264,6 +312,11 @@ runs:
       run: |
         set -euo pipefail
         rm -rf apps/desktop/build apps/desktop/out
+        unset MYGO_UPDATER_URL
+        if [ "$MAIN" = "true" ]; then
+          export MYGO_UPDATER_URL="https://amdl.dev/updates/desktop/builds/${COMMIT}"
+          export MYGO_UPDATER_DELTAS="0"
+        fi
         args=(VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS")
         if [ -n "$COMMIT" ]; then args+=(COMMIT="$COMMIT"); fi
         if [ -n "$BUILD_DATE" ]; then args+=(BUILD_DATE="$BUILD_DATE"); fi
@@ -276,6 +329,8 @@ runs:
         FILES: ${{ inputs.files }}
         COUNT: ${{ inputs.count }}
         PLATFORMS: ${{ inputs.platforms }}
+        VERSION: ${{ inputs.version }}
+        MAIN: ${{ inputs.main }}
         SIGNED_UPDATES: ${{ inputs.mygo-updater-private-key != '' }}
       run: |
         set -eu
@@ -312,10 +367,36 @@ runs:
             fi
             for delta in "$target"/*.delta; do
               if [ -f "$delta" ]; then
+                if [ "$MAIN" = "true" ]; then
+                  echo "::error::unexpected delta patch in main build: $delta"
+                  exit 1
+                fi
                 cp "$delta" ../out/packages/
               fi
             done
           done
+        fi
+        if [ "$MAIN" = "true" ]; then
+          if find ../out/packages -maxdepth 1 -name '*.deb' | grep -q .; then
+            echo "::error::main Linux artifact must not include .deb packages"
+            exit 1
+          fi
+          if find ../out/packages -maxdepth 1 -name '*.delta' | grep -q .; then
+            echo "::error::main Linux artifact must not include .delta patches"
+            exit 1
+          fi
+          expected_archive="../out/packages/amdl-desktop-${VERSION#v}-linux-amd64.tar.gz"
+          expected_manifest="../out/manifests/update-linux-amd64.json"
+          pkg_count=$(find ../out/packages -type f | wc -l)
+          man_count=$(find ../out/manifests -type f | wc -l)
+          if [ "$pkg_count" -ne 1 ] || [ ! -f "$expected_archive" ]; then
+            echo "::error::main Linux packages must contain only $(basename "$expected_archive")"
+            exit 1
+          fi
+          if [ "$man_count" -ne 1 ] || [ ! -f "$expected_manifest" ]; then
+            echo "::error::main Linux manifests must contain only $(basename "$expected_manifest")"
+            exit 1
+          fi
         fi
         ls -l ../out/packages ../out/manifests
 
@@ -324,7 +405,12 @@ runs:
       env:
         TARGET_OS: ${{ inputs.target-os }}
         PLATFORMS: ${{ inputs.platforms }}
+        VERSION: ${{ inputs.version }}
+        COMMIT: ${{ inputs.commit }}
+        MAIN: ${{ inputs.main }}
         SIGNED_UPDATES: ${{ inputs.mygo-updater-private-key != '' }}
+        MYGO_UPDATER_PUBLIC_KEY: ${{ inputs.mygo-updater-public-key }}
+        MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.main == 'true' && inputs.mygo-updater-private-key || '' }}
         MACOS_SIGNED: ${{ steps.macos-sign.outputs.enabled == 'true' }}
         MACOS_PROVISIONING_ENABLED: ${{ steps.macos-sign.outputs.provisioning_profile != '' }}
       run: |
@@ -439,13 +525,28 @@ runs:
             for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
               arch="${plat#*/}"
               tgz=$(find apps/desktop/out/packages -maxdepth 1 -name "*-linux-${arch}.tar.gz" | head -n 1)
-              deb=$(find apps/desktop/out/packages -maxdepth 1 -name "*_${arch}.deb" | head -n 1)
               test -f "$tgz"
-              test -f "$deb"
-              listing=$(dpkg-deb -c "$deb")
-              if grep -q '/bin/ffmpeg$' <<< "$listing"; then
-                echo "::error::$deb unexpectedly bundles ffmpeg"
-                exit 1
+              if [ "$MAIN" = "true" ]; then
+                if find apps/desktop/out/packages -maxdepth 1 -name '*.deb' | grep -q .; then
+                  echo "::error::main Linux packages unexpectedly contain a .deb file"
+                  exit 1
+                fi
+                if find apps/desktop/out/packages -maxdepth 1 -name '*.delta' | grep -q .; then
+                  echo "::error::main Linux packages unexpectedly contain a .delta file"
+                  exit 1
+                fi
+                manifest="apps/desktop/out/manifests/update-linux-${arch}.json"
+                test -f "$manifest"
+                VERIFY_ARCHIVE="$tgz" VERIFY_MANIFEST="$manifest" VERIFY_TARGET="linux-${arch}" \
+                  node "$GITHUB_ACTION_PATH/verify-main.mjs"
+              else
+                deb=$(find apps/desktop/out/packages -maxdepth 1 -name "*_${arch}.deb" | head -n 1)
+                test -f "$deb"
+                listing=$(dpkg-deb -c "$deb")
+                if grep -q '/bin/ffmpeg$' <<< "$listing"; then
+                  echo "::error::$deb unexpectedly bundles ffmpeg"
+                  exit 1
+                fi
               fi
             done
             ;;

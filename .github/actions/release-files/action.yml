@@ -1,0 +1,42 @@
+name: Build release files
+description: Build, render and verify CLI, Web, Homebrew and Scoop files in the checked-out repository.
+inputs:
+  version:
+    required: true
+    description: Version to stamp
+  commit:
+    required: true
+    description: Short revision
+  build_date:
+    required: true
+    description: Release timestamp
+runs:
+  using: composite
+  steps:
+    - name: Build every platform
+      env:
+        VERSION: ${{ inputs.version }}
+        COMMIT: ${{ inputs.commit }}
+        BUILD_DATE: ${{ inputs.build_date }}
+      shell: bash
+      run: make dist VERSION="$VERSION" COMMIT="$COMMIT" BUILD_DATE="$BUILD_DATE"
+
+    - name: Render the Homebrew formula and the Scoop manifest
+      env:
+        VERSION: ${{ inputs.version }}
+      shell: bash
+      run: node deploy/packaging/render.mjs "$VERSION" dist/SHA256SUMS dist
+
+    - name: Verify CLI artifact count
+      shell: bash
+      run: |
+        set -eu
+        ls -la dist
+        test "$(find dist -mindepth 1 -maxdepth 1 | wc -l)" -eq 11
+
+    - name: Upload CLI release files
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: cli-dist
+        path: dist
+        if-no-files-found: error

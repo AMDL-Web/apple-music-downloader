@@ -44,31 +44,49 @@ func TestFormatUpdateError(t *testing.T) {
 	errJSONv2Trunc := jsonv2.UnmarshalRead(strings.NewReader("{"), &struct{}{})
 
 	tests := []struct {
-		name        string
-		err         error
-		stage       errStage
-		current     string
-		prereleases bool
-		wantSub     string
-		forbid      []string
+		name    string
+		err     error
+		stage   errStage
+		current string
+		channel Channel
+		wantSub string
+		forbid  []string
 	}{
 		{
-			name:        "404 on prerelease with prereleases off",
-			err:         errors.New(raw404),
-			stage:       stageCheck,
-			current:     "v2.2.0-rc.2",
-			prereleases: false,
-			wantSub:     "Enable Include prereleases",
-			forbid:      []string{"mygo:", "https://"},
+			name:    "404 on prerelease with stable channel",
+			err:     errors.New(raw404),
+			stage:   stageCheck,
+			current: "v2.2.0-rc.2",
+			channel: ChannelStable,
+			wantSub: "Switch to RC",
+			forbid:  []string{"Include prereleases", "mygo:", "https://"},
 		},
 		{
-			name:        "404 on stable release",
-			err:         errors.New(raw404),
-			stage:       stageCheck,
-			current:     "v2.1.2",
-			prereleases: false,
-			wantSub:     "HTTP 404",
-			forbid:      []string{"Include prereleases", "mygo:", "https://"},
+			name:    "404 on stable release",
+			err:     errors.New(raw404),
+			stage:   stageCheck,
+			current: "v2.1.2",
+			channel: ChannelStable,
+			wantSub: "HTTP 404",
+			forbid:  []string{"Switch to RC", "mygo:", "https://"},
+		},
+		{
+			name:    "404 on main channel uses main manifest message without GitHub Releases",
+			err:     errors.New("mygo: checking for updates: GET https://amdl.dev/updates/desktop/main/update-linux-amd64.json: 404 Not Found"),
+			stage:   stageCheck,
+			current: "v2.8.2-main.763.g4da745a4",
+			channel: ChannelMain,
+			wantSub: "Main update manifest",
+			forbid:  []string{"Releases", "GitHub", "mygo:", "https://"},
+		},
+		{
+			name:    "network error on main channel mentions update server not GitHub",
+			err:     errors.New("dial tcp: no such host"),
+			stage:   stageCheck,
+			current: "v2.8.2-main.763.g4da745a4",
+			channel: ChannelMain,
+			wantSub: "update server",
+			forbid:  []string{"GitHub"},
 		},
 		{
 			name:    "invalid json manifest",
@@ -133,7 +151,11 @@ func TestFormatUpdateError(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := formatUpdateError(tc.err, tc.stage, tc.current, tc.prereleases)
+			ch := tc.channel
+			if ch == "" {
+				ch = ChannelStable
+			}
+			got := formatUpdateError(tc.err, tc.stage, tc.current, ch)
 			if got == "" {
 				t.Fatal("got empty error message")
 			}

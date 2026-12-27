@@ -1321,13 +1321,13 @@ func (msgs Messages) SidebarUpdateReady() string {
 	return Catalog.Format(msgs.locale, "sidebarUpdateReady", nil)
 }
 
-// SidebarRestartForVersion says "Restart for v{version}"
+// SidebarRestartForVersion says "Restart for {version}"
 // in the language the app shows.
 func SidebarRestartForVersion(version string) string {
 	return Catalog.Say("sidebarRestartForVersion", map[string]any{"version": version})
 }
 
-// SidebarRestartForVersion says "Restart for v{version}"
+// SidebarRestartForVersion says "Restart for {version}"
 // in the language of msgs.
 func (msgs Messages) SidebarRestartForVersion(version string) string {
 	return Catalog.Format(msgs.locale, "sidebarRestartForVersion", map[string]any{"version": version})
@@ -11773,13 +11773,13 @@ func (msgs Messages) LoginErrWrapperStopped() string {
 	return Catalog.Format(msgs.locale, "loginErrWrapperStopped", nil)
 }
 
-// UpdatesSkippedMsg says "Skipped v{version} for background checks"
+// UpdatesSkippedMsg says "Skipped {version} for background checks"
 // in the language the app shows.
 func UpdatesSkippedMsg(version string) string {
 	return Catalog.Say("updatesSkippedMsg", map[string]any{"version": version})
 }
 
-// UpdatesSkippedMsg says "Skipped v{version} for background checks"
+// UpdatesSkippedMsg says "Skipped {version} for background checks"
 // in the language of msgs.
 func (msgs Messages) UpdatesSkippedMsg(version string) string {
 	return Catalog.Format(msgs.locale, "updatesSkippedMsg", map[string]any{"version": version})
@@ -11797,16 +11797,40 @@ func (msgs Messages) UpdatesAutoCheckTitle() string {
 	return Catalog.Format(msgs.locale, "updatesAutoCheckTitle", nil)
 }
 
-// UpdatesAutoCheckHelp says "Checks shortly after launch and once a day in the background."
+// UpdatesAutoCheckHelp says "Checks after launch and every 2 hours in the background."
 // in the language the app shows.
 func UpdatesAutoCheckHelp() string {
 	return Catalog.Say("updatesAutoCheckHelp", nil)
 }
 
-// UpdatesAutoCheckHelp says "Checks shortly after launch and once a day in the background."
+// UpdatesAutoCheckHelp says "Checks after launch and every 2 hours in the background."
 // in the language of msgs.
 func (msgs Messages) UpdatesAutoCheckHelp() string {
 	return Catalog.Format(msgs.locale, "updatesAutoCheckHelp", nil)
+}
+
+// UpdatesAutoCheckHelpRC says "Checks after launch and every 30 minutes in the background."
+// in the language the app shows.
+func UpdatesAutoCheckHelpRC() string {
+	return Catalog.Say("updatesAutoCheckHelpRC", nil)
+}
+
+// UpdatesAutoCheckHelpRC says "Checks after launch and every 30 minutes in the background."
+// in the language of msgs.
+func (msgs Messages) UpdatesAutoCheckHelpRC() string {
+	return Catalog.Format(msgs.locale, "updatesAutoCheckHelpRC", nil)
+}
+
+// UpdatesAutoCheckHelpMain says "Checks after launch and every 15 minutes in the background."
+// in the language the app shows.
+func UpdatesAutoCheckHelpMain() string {
+	return Catalog.Say("updatesAutoCheckHelpMain", nil)
+}
+
+// UpdatesAutoCheckHelpMain says "Checks after launch and every 15 minutes in the background."
+// in the language of msgs.
+func (msgs Messages) UpdatesAutoCheckHelpMain() string {
+	return Catalog.Format(msgs.locale, "updatesAutoCheckHelpMain", nil)
 }
 
 // UpdatesAutoDownloadTitle says "Download updates automatically"
@@ -11845,28 +11869,160 @@ func (msgs Messages) UpdatesAutoDownloadUnavailableHelp() string {
 	return Catalog.Format(msgs.locale, "updatesAutoDownloadUnavailableHelp", nil)
 }
 
-// UpdatesPrereleasesTitle says "Include prereleases"
+// UpdatesChannelTitle says "Update channel"
 // in the language the app shows.
-func UpdatesPrereleasesTitle() string {
-	return Catalog.Say("updatesPrereleasesTitle", nil)
+func UpdatesChannelTitle() string {
+	return Catalog.Say("updatesChannelTitle", nil)
 }
 
-// UpdatesPrereleasesTitle says "Include prereleases"
+// UpdatesChannelTitle says "Update channel"
 // in the language of msgs.
-func (msgs Messages) UpdatesPrereleasesTitle() string {
-	return Catalog.Format(msgs.locale, "updatesPrereleasesTitle", nil)
+func (msgs Messages) UpdatesChannelTitle() string {
+	return Catalog.Format(msgs.locale, "updatesChannelTitle", nil)
 }
 
-// UpdatesPrereleasesHelp says "Offer release candidates and beta builds before final releases."
+// UpdatesChannelStable says "Stable"
 // in the language the app shows.
-func UpdatesPrereleasesHelp() string {
-	return Catalog.Say("updatesPrereleasesHelp", nil)
+func UpdatesChannelStable() string {
+	return Catalog.Say("updatesChannelStable", nil)
 }
 
-// UpdatesPrereleasesHelp says "Offer release candidates and beta builds before final releases."
+// UpdatesChannelStable says "Stable"
 // in the language of msgs.
-func (msgs Messages) UpdatesPrereleasesHelp() string {
-	return Catalog.Format(msgs.locale, "updatesPrereleasesHelp", nil)
+func (msgs Messages) UpdatesChannelStable() string {
+	return Catalog.Format(msgs.locale, "updatesChannelStable", nil)
+}
+
+// UpdatesChannelRC says "RC"
+// in the language the app shows.
+func UpdatesChannelRC() string {
+	return Catalog.Say("updatesChannelRC", nil)
+}
+
+// UpdatesChannelRC says "RC"
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelRC() string {
+	return Catalog.Format(msgs.locale, "updatesChannelRC", nil)
+}
+
+// UpdatesChannelMain says "Main"
+// in the language the app shows.
+func UpdatesChannelMain() string {
+	return Catalog.Say("updatesChannelMain", nil)
+}
+
+// UpdatesChannelMain says "Main"
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelMain() string {
+	return Catalog.Format(msgs.locale, "updatesChannelMain", nil)
+}
+
+// UpdatesChannelStableHelp says "Final releases only."
+// in the language the app shows.
+func UpdatesChannelStableHelp() string {
+	return Catalog.Say("updatesChannelStableHelp", nil)
+}
+
+// UpdatesChannelStableHelp says "Final releases only."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelStableHelp() string {
+	return Catalog.Format(msgs.locale, "updatesChannelStableHelp", nil)
+}
+
+// UpdatesChannelRCHelp says "Latest compatible release candidate or stable release."
+// in the language the app shows.
+func UpdatesChannelRCHelp() string {
+	return Catalog.Say("updatesChannelRCHelp", nil)
+}
+
+// UpdatesChannelRCHelp says "Latest compatible release candidate or stable release."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelRCHelp() string {
+	return Catalog.Format(msgs.locale, "updatesChannelRCHelp", nil)
+}
+
+// UpdatesChannelMainHelp says "Signed builds from the main branch as commits land."
+// in the language the app shows.
+func UpdatesChannelMainHelp() string {
+	return Catalog.Say("updatesChannelMainHelp", nil)
+}
+
+// UpdatesChannelMainHelp says "Signed builds from the main branch as commits land."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelMainHelp() string {
+	return Catalog.Format(msgs.locale, "updatesChannelMainHelp", nil)
+}
+
+// UpdatesChannelConfirm says "Switch to {channel}?"
+// in the language the app shows.
+func UpdatesChannelConfirm(channel string) string {
+	return Catalog.Say("updatesChannelConfirm", map[string]any{"channel": channel})
+}
+
+// UpdatesChannelConfirm says "Switch to {channel}?"
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelConfirm(channel string) string {
+	return Catalog.Format(msgs.locale, "updatesChannelConfirm", map[string]any{"channel": channel})
+}
+
+// UpdatesChannelRCWarning says "RC may be unstable. Switching back won’t downgrade the app."
+// in the language the app shows.
+func UpdatesChannelRCWarning() string {
+	return Catalog.Say("updatesChannelRCWarning", nil)
+}
+
+// UpdatesChannelRCWarning says "RC may be unstable. Switching back won’t downgrade the app."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelRCWarning() string {
+	return Catalog.Format(msgs.locale, "updatesChannelRCWarning", nil)
+}
+
+// UpdatesChannelMainWarning says "Main updates often and may crash. No automatic downgrade."
+// in the language the app shows.
+func UpdatesChannelMainWarning() string {
+	return Catalog.Say("updatesChannelMainWarning", nil)
+}
+
+// UpdatesChannelMainWarning says "Main updates often and may crash. No automatic downgrade."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelMainWarning() string {
+	return Catalog.Format(msgs.locale, "updatesChannelMainWarning", nil)
+}
+
+// UpdatesSwitchChannel says "Switch channel"
+// in the language the app shows.
+func UpdatesSwitchChannel() string {
+	return Catalog.Say("updatesSwitchChannel", nil)
+}
+
+// UpdatesSwitchChannel says "Switch channel"
+// in the language of msgs.
+func (msgs Messages) UpdatesSwitchChannel() string {
+	return Catalog.Format(msgs.locale, "updatesSwitchChannel", nil)
+}
+
+// UpdatesChannelLockedHelp says "Finish or cancel the current update before switching channels."
+// in the language the app shows.
+func UpdatesChannelLockedHelp() string {
+	return Catalog.Say("updatesChannelLockedHelp", nil)
+}
+
+// UpdatesChannelLockedHelp says "Finish or cancel the current update before switching channels."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelLockedHelp() string {
+	return Catalog.Format(msgs.locale, "updatesChannelLockedHelp", nil)
+}
+
+// UpdatesWaitingForChannel says "Waiting for a newer {channel} release. No automatic downgrade."
+// in the language the app shows.
+func UpdatesWaitingForChannel(channel string) string {
+	return Catalog.Say("updatesWaitingForChannel", map[string]any{"channel": channel})
+}
+
+// UpdatesWaitingForChannel says "Waiting for a newer {channel} release. No automatic downgrade."
+// in the language of msgs.
+func (msgs Messages) UpdatesWaitingForChannel(channel string) string {
+	return Catalog.Format(msgs.locale, "updatesWaitingForChannel", map[string]any{"channel": channel})
 }
 
 // UpdatesReady says "Ready to check for updates."
@@ -11953,52 +12109,112 @@ func (msgs Messages) UpdatesUpToDateAt(clock string) string {
 	return Catalog.Format(msgs.locale, "updatesUpToDateAt", map[string]any{"clock": clock})
 }
 
-// UpdatesAvailable says "v{version} is available"
+// UpdatesAvailable says "{version} is available"
 // in the language the app shows.
 func UpdatesAvailable(version string) string {
 	return Catalog.Say("updatesAvailable", map[string]any{"version": version})
 }
 
-// UpdatesAvailable says "v{version} is available"
+// UpdatesAvailable says "{version} is available"
 // in the language of msgs.
 func (msgs Messages) UpdatesAvailable(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailable", map[string]any{"version": version})
 }
 
-// UpdatesAvailableSkipped says "v{version} is available · skipped"
+// UpdatesAvailableSkipped says "{version} is available · skipped"
 // in the language the app shows.
 func UpdatesAvailableSkipped(version string) string {
 	return Catalog.Say("updatesAvailableSkipped", map[string]any{"version": version})
 }
 
-// UpdatesAvailableSkipped says "v{version} is available · skipped"
+// UpdatesAvailableSkipped says "{version} is available · skipped"
 // in the language of msgs.
 func (msgs Messages) UpdatesAvailableSkipped(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailableSkipped", map[string]any{"version": version})
 }
 
-// UpdatesAvailableManual says "v{version} available · update via package manager or Releases"
+// UpdatesAvailableManual says "{version} available · update via package manager or Releases"
 // in the language the app shows.
 func UpdatesAvailableManual(version string) string {
 	return Catalog.Say("updatesAvailableManual", map[string]any{"version": version})
 }
 
-// UpdatesAvailableManual says "v{version} available · update via package manager or Releases"
+// UpdatesAvailableManual says "{version} available · update via package manager or Releases"
 // in the language of msgs.
 func (msgs Messages) UpdatesAvailableManual(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailableManual", map[string]any{"version": version})
 }
 
-// UpdatesAvailableSkippedManual says "v{version} available (skipped) · update via package manager or Releases"
+// UpdatesAvailableSkippedManual says "{version} available (skipped) · update via package manager or Releases"
 // in the language the app shows.
 func UpdatesAvailableSkippedManual(version string) string {
 	return Catalog.Say("updatesAvailableSkippedManual", map[string]any{"version": version})
 }
 
-// UpdatesAvailableSkippedManual says "v{version} available (skipped) · update via package manager or Releases"
+// UpdatesAvailableSkippedManual says "{version} available (skipped) · update via package manager or Releases"
 // in the language of msgs.
 func (msgs Messages) UpdatesAvailableSkippedManual(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailableSkippedManual", map[string]any{"version": version})
+}
+
+// UpdatesAvailableDownload says "{version} available · download package to update"
+// in the language the app shows.
+func UpdatesAvailableDownload(version string) string {
+	return Catalog.Say("updatesAvailableDownload", map[string]any{"version": version})
+}
+
+// UpdatesAvailableDownload says "{version} available · download package to update"
+// in the language of msgs.
+func (msgs Messages) UpdatesAvailableDownload(version string) string {
+	return Catalog.Format(msgs.locale, "updatesAvailableDownload", map[string]any{"version": version})
+}
+
+// UpdatesAvailableSkippedDownload says "{version} available (skipped) · download package to update"
+// in the language the app shows.
+func UpdatesAvailableSkippedDownload(version string) string {
+	return Catalog.Say("updatesAvailableSkippedDownload", map[string]any{"version": version})
+}
+
+// UpdatesAvailableSkippedDownload says "{version} available (skipped) · download package to update"
+// in the language of msgs.
+func (msgs Messages) UpdatesAvailableSkippedDownload(version string) string {
+	return Catalog.Format(msgs.locale, "updatesAvailableSkippedDownload", map[string]any{"version": version})
+}
+
+// UpdatesDownloadPackage says "Download package"
+// in the language the app shows.
+func UpdatesDownloadPackage() string {
+	return Catalog.Say("updatesDownloadPackage", nil)
+}
+
+// UpdatesDownloadPackage says "Download package"
+// in the language of msgs.
+func (msgs Messages) UpdatesDownloadPackage() string {
+	return Catalog.Format(msgs.locale, "updatesDownloadPackage", nil)
+}
+
+// UpdatesViewCommit says "View commit"
+// in the language the app shows.
+func UpdatesViewCommit() string {
+	return Catalog.Say("updatesViewCommit", nil)
+}
+
+// UpdatesViewCommit says "View commit"
+// in the language of msgs.
+func (msgs Messages) UpdatesViewCommit() string {
+	return Catalog.Format(msgs.locale, "updatesViewCommit", nil)
+}
+
+// UpdatesOpenCommitTooltip says "Open commit {sha} on GitHub"
+// in the language the app shows.
+func UpdatesOpenCommitTooltip(sha string) string {
+	return Catalog.Say("updatesOpenCommitTooltip", map[string]any{"sha": sha})
+}
+
+// UpdatesOpenCommitTooltip says "Open commit {sha} on GitHub"
+// in the language of msgs.
+func (msgs Messages) UpdatesOpenCommitTooltip(sha string) string {
+	return Catalog.Format(msgs.locale, "updatesOpenCommitTooltip", map[string]any{"sha": sha})
 }
 
 // UpdatesInstall says "Install update"
@@ -12013,37 +12229,37 @@ func (msgs Messages) UpdatesInstall() string {
 	return Catalog.Format(msgs.locale, "updatesInstall", nil)
 }
 
-// UpdatesDownloading says "Downloading v{version}…"
+// UpdatesDownloading says "Downloading {version}…"
 // in the language the app shows.
 func UpdatesDownloading(version string) string {
 	return Catalog.Say("updatesDownloading", map[string]any{"version": version})
 }
 
-// UpdatesDownloading says "Downloading v{version}…"
+// UpdatesDownloading says "Downloading {version}…"
 // in the language of msgs.
 func (msgs Messages) UpdatesDownloading(version string) string {
 	return Catalog.Format(msgs.locale, "updatesDownloading", map[string]any{"version": version})
 }
 
-// UpdatesDownloadingProgress says "Downloading v{version} · {done} of {total}"
+// UpdatesDownloadingProgress says "Downloading {version} · {done} of {total}"
 // in the language the app shows.
 func UpdatesDownloadingProgress(version string, done string, total string) string {
 	return Catalog.Say("updatesDownloadingProgress", map[string]any{"version": version, "done": done, "total": total})
 }
 
-// UpdatesDownloadingProgress says "Downloading v{version} · {done} of {total}"
+// UpdatesDownloadingProgress says "Downloading {version} · {done} of {total}"
 // in the language of msgs.
 func (msgs Messages) UpdatesDownloadingProgress(version string, done string, total string) string {
 	return Catalog.Format(msgs.locale, "updatesDownloadingProgress", map[string]any{"version": version, "done": done, "total": total})
 }
 
-// UpdatesInstalledRestart says "v{version} is installed · restart AMDL to finish updating"
+// UpdatesInstalledRestart says "{version} is installed · restart AMDL to finish updating"
 // in the language the app shows.
 func UpdatesInstalledRestart(version string) string {
 	return Catalog.Say("updatesInstalledRestart", map[string]any{"version": version})
 }
 
-// UpdatesInstalledRestart says "v{version} is installed · restart AMDL to finish updating"
+// UpdatesInstalledRestart says "{version} is installed · restart AMDL to finish updating"
 // in the language of msgs.
 func (msgs Messages) UpdatesInstalledRestart(version string) string {
 	return Catalog.Format(msgs.locale, "updatesInstalledRestart", map[string]any{"version": version})
@@ -14425,13 +14641,13 @@ func (msgs Messages) UpdaterErrPackageNotFound() string {
 	return Catalog.Format(msgs.locale, "updaterErrPackageNotFound", nil)
 }
 
-// UpdaterErrNoStableManifest says "The latest stable release has no auto-update manifest. Enable Include prereleases or open Releases."
+// UpdaterErrNoStableManifest says "The latest stable release has no auto-update manifest. Switch to RC or open Releases."
 // in the language the app shows.
 func UpdaterErrNoStableManifest() string {
 	return Catalog.Say("updaterErrNoStableManifest", nil)
 }
 
-// UpdaterErrNoStableManifest says "The latest stable release has no auto-update manifest. Enable Include prereleases or open Releases."
+// UpdaterErrNoStableManifest says "The latest stable release has no auto-update manifest. Switch to RC or open Releases."
 // in the language of msgs.
 func (msgs Messages) UpdaterErrNoStableManifest() string {
 	return Catalog.Format(msgs.locale, "updaterErrNoStableManifest", nil)
@@ -14447,6 +14663,18 @@ func UpdaterErrNoManifest() string {
 // in the language of msgs.
 func (msgs Messages) UpdaterErrNoManifest() string {
 	return Catalog.Format(msgs.locale, "updaterErrNoManifest", nil)
+}
+
+// UpdaterErrMainNoManifest says "No Main update manifest is available for this platform (HTTP 404). Try again later."
+// in the language the app shows.
+func UpdaterErrMainNoManifest() string {
+	return Catalog.Say("updaterErrMainNoManifest", nil)
+}
+
+// UpdaterErrMainNoManifest says "No Main update manifest is available for this platform (HTTP 404). Try again later."
+// in the language of msgs.
+func (msgs Messages) UpdaterErrMainNoManifest() string {
+	return Catalog.Format(msgs.locale, "updaterErrMainNoManifest", nil)
 }
 
 // UpdaterErrRateLimit says "GitHub rate limit reached (HTTP 429). Try again later or open Releases."
@@ -14545,6 +14773,18 @@ func (msgs Messages) UpdaterErrTLSFailed() string {
 	return Catalog.Format(msgs.locale, "updaterErrTLSFailed", nil)
 }
 
+// UpdaterErrServerTLSFailed says "Secure connection to the update server failed. Check your system clock or proxy."
+// in the language the app shows.
+func UpdaterErrServerTLSFailed() string {
+	return Catalog.Say("updaterErrServerTLSFailed", nil)
+}
+
+// UpdaterErrServerTLSFailed says "Secure connection to the update server failed. Check your system clock or proxy."
+// in the language of msgs.
+func (msgs Messages) UpdaterErrServerTLSFailed() string {
+	return Catalog.Format(msgs.locale, "updaterErrServerTLSFailed", nil)
+}
+
 // UpdaterErrNetworkFailed says "Could not reach GitHub. Check your internet connection or proxy and try again."
 // in the language the app shows.
 func UpdaterErrNetworkFailed() string {
@@ -14555,6 +14795,18 @@ func UpdaterErrNetworkFailed() string {
 // in the language of msgs.
 func (msgs Messages) UpdaterErrNetworkFailed() string {
 	return Catalog.Format(msgs.locale, "updaterErrNetworkFailed", nil)
+}
+
+// UpdaterErrServerNetworkFailed says "Could not reach the update server. Check your internet connection or proxy and try again."
+// in the language the app shows.
+func UpdaterErrServerNetworkFailed() string {
+	return Catalog.Say("updaterErrServerNetworkFailed", nil)
+}
+
+// UpdaterErrServerNetworkFailed says "Could not reach the update server. Check your internet connection or proxy and try again."
+// in the language of msgs.
+func (msgs Messages) UpdaterErrServerNetworkFailed() string {
+	return Catalog.Format(msgs.locale, "updaterErrServerNetworkFailed", nil)
 }
 
 // UpdaterErrInstallGeneric says "Could not install the update."
@@ -19645,37 +19897,37 @@ func (msgs Messages) UpdatesLevelStandard() string {
 	return Catalog.Format(msgs.locale, "updatesLevelStandard", nil)
 }
 
-// UpdatesAvailableBreaking says "v{version} has breaking changes · review before installing"
+// UpdatesAvailableBreaking says "{version} has breaking changes · review before installing"
 // in the language the app shows.
 func UpdatesAvailableBreaking(version string) string {
 	return Catalog.Say("updatesAvailableBreaking", map[string]any{"version": version})
 }
 
-// UpdatesAvailableBreaking says "v{version} has breaking changes · review before installing"
+// UpdatesAvailableBreaking says "{version} has breaking changes · review before installing"
 // in the language of msgs.
 func (msgs Messages) UpdatesAvailableBreaking(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailableBreaking", map[string]any{"version": version})
 }
 
-// UpdatesAvailableBreakingAutoPaused says "v{version} has breaking changes · auto-install paused"
+// UpdatesAvailableBreakingAutoPaused says "{version} has breaking changes · auto-install paused"
 // in the language the app shows.
 func UpdatesAvailableBreakingAutoPaused(version string) string {
 	return Catalog.Say("updatesAvailableBreakingAutoPaused", map[string]any{"version": version})
 }
 
-// UpdatesAvailableBreakingAutoPaused says "v{version} has breaking changes · auto-install paused"
+// UpdatesAvailableBreakingAutoPaused says "{version} has breaking changes · auto-install paused"
 // in the language of msgs.
 func (msgs Messages) UpdatesAvailableBreakingAutoPaused(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailableBreakingAutoPaused", map[string]any{"version": version})
 }
 
-// UpdatesAvailableImportant says "v{version} is available · includes upgrade notes"
+// UpdatesAvailableImportant says "{version} is available · includes upgrade notes"
 // in the language the app shows.
 func UpdatesAvailableImportant(version string) string {
 	return Catalog.Say("updatesAvailableImportant", map[string]any{"version": version})
 }
 
-// UpdatesAvailableImportant says "v{version} is available · includes upgrade notes"
+// UpdatesAvailableImportant says "{version} is available · includes upgrade notes"
 // in the language of msgs.
 func (msgs Messages) UpdatesAvailableImportant(version string) string {
 	return Catalog.Format(msgs.locale, "updatesAvailableImportant", map[string]any{"version": version})
@@ -19753,6 +20005,18 @@ func (msgs Messages) UpdatesNotesEmpty() string {
 	return Catalog.Format(msgs.locale, "updatesNotesEmpty", nil)
 }
 
+// UpdatesNotesEmptyMain says "No notes for this Main build. Open the commit on GitHub to view changes."
+// in the language the app shows.
+func UpdatesNotesEmptyMain() string {
+	return Catalog.Say("updatesNotesEmptyMain", nil)
+}
+
+// UpdatesNotesEmptyMain says "No notes for this Main build. Open the commit on GitHub to view changes."
+// in the language of msgs.
+func (msgs Messages) UpdatesNotesEmptyMain() string {
+	return Catalog.Format(msgs.locale, "updatesNotesEmptyMain", nil)
+}
+
 // UpdatesViewOnGitHub says "View on GitHub"
 // in the language the app shows.
 func UpdatesViewOnGitHub() string {
@@ -19775,6 +20039,18 @@ func UpdatesOpenOnGitHub() string {
 // in the language of msgs.
 func (msgs Messages) UpdatesOpenOnGitHub() string {
 	return Catalog.Format(msgs.locale, "updatesOpenOnGitHub", nil)
+}
+
+// UpdatesNotesCurrentVersion says "Current version {version}"
+// in the language the app shows.
+func UpdatesNotesCurrentVersion(version string) string {
+	return Catalog.Say("updatesNotesCurrentVersion", map[string]any{"version": version})
+}
+
+// UpdatesNotesCurrentVersion says "Current version {version}"
+// in the language of msgs.
+func (msgs Messages) UpdatesNotesCurrentVersion(version string) string {
+	return Catalog.Format(msgs.locale, "updatesNotesCurrentVersion", map[string]any{"version": version})
 }
 
 // UpdatesNotesMultiVersion says "Includes {count} releases"

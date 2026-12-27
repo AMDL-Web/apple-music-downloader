@@ -1,0 +1,525 @@
+name: Publish release
+
+# Invoked only with the artifacts and gate decision of this same run.
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      prerelease:
+        type: string
+        required: true
+      draft:
+        type: string
+        required: true
+      publish_docker:
+        type: string
+        required: true
+      full_desktop_matrix:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
+      build_date:
+        type: string
+        required: true
+      run_gates:
+        type: string
+        required: true
+      passed_sha:
+        type: string
+      signed_updates:
+        type: boolean
+        required: true
+    secrets:
+      BOT_PRIVATE_KEY:
+        required: true
+      CLOUDFLARE_API_TOKEN:
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Create a Draft release as lyjw131[bot], verify every staged CLI, desktop,
+  # and signed-update artifact, upload packages first and update-*.json
+  # manifests last, then publish atomically once every required dependency
+  # succeeds.
+  publish:
+    name: Verify and publish GitHub Release
+    outputs:
+      channel_release: ${{ steps.desktop_plan.outputs.channel_release }}
+    concurrency:
+      group: release-${{ inputs.version }}
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            .github/scripts
+            .github/release-notes
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Resolve desktop release matrix
+        id: desktop_plan
+        env:
+          VERSION: ${{ inputs.version }}
+          FULL_DESKTOP_MATRIX: ${{ inputs.full_desktop_matrix }}
+        run: node .github/scripts/desktop-release-matrix.mjs
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: '{cli-dist,release-notes,desktop-*}'
+          path: staged
+
+      - name: Stage and verify all release assets
+        env:
+          VERSION: ${{ inputs.version }}
+          SIGNED_UPDATES: ${{ inputs.signed_updates }}
+          DESKTOP_ARTIFACT_DIRS: ${{ steps.desktop_plan.outputs.artifact_dirs }}
+          DESKTOP_UPDATE_TARGETS: ${{ steps.desktop_plan.outputs.update_targets }}
+          EXPECTED_DMG: ${{ steps.desktop_plan.outputs.expected_dmg }}
+          EXPECTED_EXE: ${{ steps.desktop_plan.outputs.expected_exe }}
+          EXPECTED_LINUX_TGZ: ${{ steps.desktop_plan.outputs.expected_linux_tgz }}
+          EXPECTED_LINUX_DEB: ${{ steps.desktop_plan.outputs.expected_linux_deb }}
+          EXPECTED_MANIFESTS: ${{ steps.desktop_plan.outputs.expected_manifests }}
+        run: |
+          set -eu
+          mkdir -p upload/packages upload/manifests
+
+          cp staged/cli-dist/* upload/packages/
+          cli_count=$(find staged/cli-dist -maxdepth 1 -type f | wc -l)
+          if [ "$cli_count" -ne 11 ]; then
+            echo "::error::expected 11 CLI/WASM/Web release files, got $cli_count"
+            exit 1
+          fi
+
+          # Ensure staged desktop artifacts match the exact planned directories
+          # (6 platforms for stable; linux/amd64, windows/amd64, darwin/arm64 for RC).
+          staged_desktop_dirs=$(find staged -mindepth 1 -maxdepth 1 -type d -name 'desktop-*' -exec basename {} \; | sort | tr '\n' ' ' | sed 's/ $//')
+          read -ra desktop_dirs <<< "$DESKTOP_ARTIFACT_DIRS"
+          expected_desktop_dirs=$(printf '%s\n' "${desktop_dirs[@]}" | sort | tr '\n' ' ' | sed 's/ $//')
+          if [ "$staged_desktop_dirs" != "$expected_desktop_dirs" ]; then
+            echo "::error::staged desktop artifact dirs ($staged_desktop_dirs) != expected ($expected_desktop_dirs)"
+            exit 1
+          fi
+
+          for os_dir in "${desktop_dirs[@]}"; do
+            for pkg in "staged/$os_dir/packages/"*; do
+              case "${pkg##*/}" in
+                amdl-desktop-*.dmg|amdl-desktop-setup-*.exe|amdl-desktop_*_*.deb|amdl-desktop-*.tar.gz|amdl-desktop-*.delta)
+                  cp "$pkg" upload/packages/
+                  ;;
+                *)
+                  echo "::error::unexpected desktop package $pkg"
+                  exit 1
+                  ;;
+              esac
+            done
+            if [ -d "staged/$os_dir/manifests" ]; then
+              for m in "staged/$os_dir/manifests/"*.json; do
+                if [ -f "$m" ]; then cp "$m" upload/manifests/; fi
+              done
+            fi
+          done
+
+          # Verify expected desktop installers are present for every planned target
+          # and total counts match.
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*.dmg' | wc -l)" -eq "$EXPECTED_DMG"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-setup-*.exe' | wc -l)" -eq "$EXPECTED_EXE"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*-linux-*.tar.gz' | wc -l)" -eq "$EXPECTED_LINUX_TGZ"
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop_*_*.deb' | wc -l)" -eq "$EXPECTED_LINUX_DEB"
+          read -ra targets <<< "$DESKTOP_UPDATE_TARGETS"
+          for target in "${targets[@]}"; do
+            os="${target%-*}"
+            arch="${target#*-}"
+            case "$os" in
+              darwin)
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-*-${arch}.dmg" | wc -l)" -eq 1
+                ;;
+              windows)
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-setup-*-${arch}.exe" | wc -l)" -eq 1
+                ;;
+              linux)
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop-*-linux-${arch}.tar.gz" | wc -l)" -eq 1
+                test "$(find upload/packages -maxdepth 1 -name "amdl-desktop_*_${arch}.deb" | wc -l)" -eq 1
+                ;;
+              *)
+                echo "::error::unexpected desktop target $target"
+                exit 1
+                ;;
+            esac
+          done
+
+          if [ "$SIGNED_UPDATES" = "true" ]; then
+            expected_ver="${VERSION#v}"
+            manifest_count=$(find upload/manifests -maxdepth 1 -name 'update-*.json' | wc -l)
+            if [ "$manifest_count" -ne "$EXPECTED_MANIFESTS" ]; then
+              echo "::error::expected $EXPECTED_MANIFESTS signed update manifests, got $manifest_count"
+              exit 1
+            fi
+            node .github/scripts/inject-manifest-notes.mjs \
+              --version "$VERSION" \
+              --notes-file staged/release-notes/release-notes.md \
+              --notes-dir .github/release-notes \
+              --manifests-dir upload/manifests
+            for target in "${targets[@]}"; do
+              manifest="upload/manifests/update-${target}.json"
+              if [ ! -f "$manifest" ]; then
+                echo "::error::missing signed update manifest $manifest"
+                exit 1
+              fi
+              # JS template literals inside single-quoted node -e script.
+              # shellcheck disable=SC2016
+              node -e '
+                const fs = require("node:fs");
+                const path = require("node:path");
+                const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                const wantVer = process.argv[2];
+                const pkgDir = process.argv[3];
+                const gotVer = String(m.version || "").replace(/^v/, "");
+                if (gotVer !== wantVer) throw new Error(`manifest version ${gotVer} != ${wantVer}`);
+                if (!m.signature || typeof m.signature !== "string") throw new Error("manifest missing signature");
+                const urls = [];
+                if (m.url) urls.push(m.url);
+                if (Array.isArray(m.deltas)) {
+                  for (const d of m.deltas) {
+                    if (d && d.url) urls.push(d.url);
+                  }
+                }
+                if (urls.length === 0) throw new Error("manifest lists no download URL");
+                for (const u of urls) {
+                  const base = path.basename(new URL(u, "https://example.invalid/").pathname);
+                  if (!fs.existsSync(path.join(pkgDir, base))) {
+                    throw new Error(`manifest references missing asset ${base}`);
+                  }
+                }
+              ' "$manifest" "$expected_ver" upload/packages
+            done
+          fi
+
+          echo "=== Staged packages ==="
+          ls -la upload/packages
+          echo "=== Staged manifests ==="
+          ls -la upload/manifests
+
+      - name: Mint minimal lyjw131[bot] token (contents:write)
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Create draft and verify uploaded assets
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          if gh api "repos/$REPO/git/ref/tags/$VERSION" >/dev/null 2>&1; then
+            echo "::error::Tag $VERSION already exists; refusing to overwrite."
+            exit 1
+          fi
+
+          # Reuse a matching draft only if it targets the exact same commit.
+          existing_draft=$(gh api "repos/$REPO/releases?per_page=30" \
+            | jq -c --arg tag "$VERSION" '[.[] | select(.draft == true and .tag_name == $tag)][0] // empty')
+
+          if [ -n "$existing_draft" ]; then
+            draft_sha=$(printf '%s' "$existing_draft" | jq -r '.target_commitish')
+            if [ "$draft_sha" != "$SOURCE_SHA" ]; then
+              echo "::error::Existing draft for $VERSION targets $draft_sha, expected $SOURCE_SHA."
+              exit 1
+            fi
+            echo "Reusing matching draft for $VERSION ($SOURCE_SHA)"
+            gh release edit "$VERSION" --repo "$REPO" \
+              --title "AMDL $VERSION" \
+              --notes-file staged/release-notes/release-notes.md
+          else
+            create_args=(
+              "$VERSION"
+              --repo "$REPO"
+              --draft
+              --target "$SOURCE_SHA"
+              --title "AMDL $VERSION"
+              --notes-file staged/release-notes/release-notes.md
+            )
+            if [ "$PRERELEASE" = "true" ]; then
+              create_args+=(--prerelease)
+            fi
+            gh release create "${create_args[@]}"
+          fi
+
+          # Upload binaries, installers, and update archives/deltas first.
+          gh release upload "$VERSION" upload/packages/* --clobber --repo "$REPO"
+
+          # Upload update-*.json manifests last so updaters never observe a
+          # manifest before its referenced archive is available.
+          manifests=()
+          for m in upload/manifests/*.json; do
+            if [ -f "$m" ]; then manifests+=("$m"); fi
+          done
+          if [ "${#manifests[@]}" -gt 0 ]; then
+            gh release upload "$VERSION" "${manifests[@]}" --clobber --repo "$REPO"
+          fi
+
+          expected_total=$(( $(find upload/packages -maxdepth 1 -type f | wc -l) + ${#manifests[@]} ))
+          uploaded_total=$(gh release view "$VERSION" --repo "$REPO" --json assets --jq '.assets | length')
+          echo "Verified uploaded assets: $uploaded_total (expected >= $expected_total)"
+          if [ "$uploaded_total" -lt "$expected_total" ]; then
+            echo "::error::Uploaded asset count $uploaded_total < expected $expected_total"
+            exit 1
+          fi
+
+      # A normal push already depends directly on the exact full CI result.
+      - name: Revalidate external CI for manual releases and fast RCs
+        if: github.event_name != 'push' || (inputs.prerelease == 'true' && inputs.run_gates == 'false')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_RUN_GATES: ${{ inputs.run_gates }}
+          PASSED_SHA: ${{ inputs.passed_sha }}
+        run: node .github/scripts/resolve-release-gates.mjs --publish
+
+      - name: Publish verified draft
+        id: publish_release
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -eu
+          if [ "$DRAFT" = "true" ]; then
+            echo "Keeping $VERSION as a Draft release (draft=true)."
+            release_url=$(gh release view "$VERSION" --repo "$REPO" --json url --jq '.url // empty' 2>/dev/null || true)
+            release_url="${release_url:-https://github.com/${REPO}/releases}"
+          elif [ "$PRERELEASE" = "true" ]; then
+            gh release edit "$VERSION" --repo "$REPO" --draft=false --prerelease --latest=false
+            release_url="https://github.com/${REPO}/releases/tag/${VERSION}"
+          else
+            gh release edit "$VERSION" --repo "$REPO" --draft=false --prerelease=false --latest
+            release_url="https://github.com/${REPO}/releases/tag/${VERSION}"
+          fi
+          echo "release_url=$release_url" >> "$GITHUB_OUTPUT"
+
+      - name: Record GitHub Release deployment and commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+          RELEASE_URL: ${{ steps.publish_release.outputs.release_url }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          release_url="${RELEASE_URL:-https://github.com/${REPO}/releases/tag/${VERSION}}"
+          if [ "$DRAFT" = "true" ]; then
+            desc="Draft ${VERSION} (not yet public)"
+          else
+            if [ "$PRERELEASE" = "true" ]; then
+              env_name="release-rc"
+              desc="Published ${VERSION} (RC)"
+            else
+              env_name="release"
+              desc="Published ${VERSION} (Stable)"
+            fi
+            dep_id=$(jq -n \
+              --arg ref "$HEAD_SHA" \
+              --arg env "$env_name" \
+              --arg desc "$desc" \
+              '{ref: $ref, environment: $env, auto_merge: false, required_contexts: [], description: $desc}' \
+              | gh api -X POST "repos/${REPO}/deployments" --input - --jq '.id')
+            jq -n \
+              --arg url "$release_url" \
+              --arg log "$RUN_URL" \
+              --arg env "$env_name" \
+              --arg desc "$desc" \
+              '{state: "success", environment: $env, environment_url: $url, log_url: $log, description: $desc, auto_inactive: true}' \
+              | gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" --input - >/dev/null
+          fi
+          jq -n \
+            --arg url "$release_url" \
+            --arg desc "$desc" \
+            '{state: "success", context: "Release / GitHub Release", target_url: $url, description: $desc}' \
+            | gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}" --input - >/dev/null
+
+  # Copy the formula and the manifest into AMDL-Web/homebrew-tap and
+  # AMDL-Web/scoop-bucket using a short-lived lyjw131[bot] installation token
+  # scoped strictly to those two repositories (deploy/packaging/README.md).
+  packaging:
+    name: Publish to the Homebrew tap and the Scoop bucket
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' && vars.PACKAGING_PUBLISH == 'true' && inputs.prerelease != 'true' && inputs.draft != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Mint minimal lyjw131[bot] token (contents:write on tap & bucket)
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: AMDL-Web
+          repositories: |
+            homebrew-tap
+            scoop-bucket
+          permission-contents: write
+
+      - name: Fetch the rendered files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern amdl.rb --pattern amdl.json --dir out
+
+      - name: Push them
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          publish() {
+            repo=$1 src=$2 dst=$3 dir=work-${1#*/}
+            git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/$repo.git" "$dir"
+            mkdir -p "$dir/$(dirname "$dst")"
+            cp "$src" "$dir/$dst"
+            git -C "$dir" add "$dst"
+            if git -C "$dir" diff --cached --quiet; then echo "$repo already has $VERSION"; return; fi
+            git -C "$dir" -c user.name='lyjw131[bot]' -c user.email='338272049+lyjw131[bot]@users.noreply.github.com' \
+              commit -m "amdl $VERSION"
+            git -C "$dir" push
+          }
+          publish AMDL-Web/homebrew-tap out/amdl.rb Formula/amdl.rb
+          publish AMDL-Web/scoop-bucket out/amdl.json bucket/amdl.json
+
+  # Build and push the multi-arch image to GHCR once the release is published
+  # (always on for stable releases; RCs can opt out with publish_docker=false).
+  # Use !cancelled() + explicit needs results so intentionally skipped RC gates
+  # upstream of publish do not transitively skip the Docker build.
+  docker:
+    name: Publish Docker image
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' && inputs.publish_docker == 'true' }}
+    uses: ./.github/workflows/docker-publish.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      tag: ${{ inputs.version }}
+      latest: ${{ inputs.prerelease != 'true' }}
+      commit: ${{ inputs.commit }}
+      build_date: ${{ inputs.build_date }}
+      prebuilt_artifact: cli-dist
+
+  # Notify issues labeled `intake: merged-pending-release` whose closing PR
+  # commit is an ancestor of the newly published stable tag. `publish` mints a
+  # `lyjw131[bot]` token, so `issue-intake.yml`'s `on: release` listener skips
+  # releases published by `lyjw131[bot]` to avoid racing with this in-graph
+  # callback while still handling manually published draft releases.
+  issue_release_callback:
+    name: Notify released issues
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' && inputs.prerelease != 'true' && inputs.draft != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: issue-intake-${{ inputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main with full history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch release tags
+        run: git fetch --tags --quiet
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Mint minimal lyjw131[bot] token (issues:write, pull_requests:read)
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: read
+
+      - name: Verify merge-base ancestry and post release callbacks
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          node .github/scripts/issue-intake/publish.mjs \
+            --mode release \
+            --repo-dir "$GITHUB_WORKSPACE" \
+            --tag "$VERSION"
+
+  web_demo:
+    needs: publish
+    if: >-
+      needs.publish.result == 'success' && inputs.draft != 'true' &&
+      needs.publish.outputs.channel_release == 'true' && vars.WEB_DEMO_PUBLISH == 'true'
+    uses: ./.github/workflows/publish-web.yml
+    permissions:
+      contents: read
+      deployments: write
+      statuses: write
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    with:
+      version: ${{ inputs.version }}
+      channel: ${{ inputs.prerelease == 'true' && 'rc' || 'stable' }}
+
+  # Never advertise a draft or a fast-tracked RC on the verified Main feed.
+  desktop_main:
+    needs: publish
+    if: >-
+      needs.publish.result == 'success' && inputs.draft != 'true' &&
+      needs.publish.outputs.channel_release == 'true' &&
+      inputs.signed_updates && !(inputs.prerelease == 'true' && inputs.run_gates == 'false') &&
+      github.event.forced != true && vars.DESKTOP_MAIN_PUBLISH != 'false'
+    uses: ./.github/workflows/publish-desktop.yml
+    with:
+      version: ${{ inputs.version }}
+      release: true
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

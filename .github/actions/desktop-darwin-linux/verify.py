@@ -54,14 +54,19 @@ def check_bundle(work, app, dmg, arch, version, team):
     check_signature(work, main, "me.lyjw.amdl", "RUNTIME", team, "keychain-access-groups",
                     f"<string>{team}.me.lyjw.amdl</string>")
     check_signature(work, share, "me.lyjw.amdl.share", "RUNTIME", team, "com.apple.security.app-sandbox")
-    check_signature(work, dmg, dmg.stem, "0x0", team, "slot: Ticket (65538)")
+    if dmg is not None:
+        check_signature(work, dmg, dmg.stem, "0x0", team, "slot: Ticket (65538)")
 
 
-def check_update(work, app, archive, manifest, public_key, target, version):
+def check_update(work, app, archive, manifest, public_key, target, version, url_base=None):
     metadata = json.loads(manifest.read_bytes())
-    url = f"https://github.com/AMDL-Web/apple-music-downloader/releases/download/v{version}/{archive.name}"
+    if url_base is not None:
+        url = f"{url_base.rstrip('/')}/{archive.name}"
+    else:
+        url = f"https://github.com/AMDL-Web/apple-music-downloader/releases/download/v{version}/{archive.name}"
     require(metadata["version"] == version and metadata["url"] == url and
             metadata["size"] == archive.stat().st_size, "Wrong update metadata")
+    require(not metadata.get("deltas"), "Unexpected delta updates")
 
     # MyGo verifies the digest and the signed, target-bound update.File statement.
     with archive.open("rb") as stream:

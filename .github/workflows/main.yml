@@ -1,31 +1,8 @@
 name: Main
 
-# Unified CI, continuous delivery, and release pipeline for every push to `main`:
-#   1. `plan` inspects the push head commit/PR via `.github/scripts/auto-release.mjs`
-#      to detect `release: vX.Y.Z` / `vX.Y.Z-rc.N` triggers (direct commit,
-#      squash-merged PR, or merge-commit PR), enforce maintainer authorization
-#      and release-notes policy, classify whether website files changed (`pages`),
-#      and force full CI on release commits.
-#   2. After `plan` succeeds, `ci` runs `.github/workflows/ci.yml` on this exact
-#      SHA IN PARALLEL with build/packaging jobs, while every external publish
-#      remains strictly gated on `ci` passing:
-#      - `web_demo_build` + `web_demo`: compiles the standalone dual-WASM `main`
-#        bundle alongside `ci`, then publishes to `demo.amdl.dev` only after `ci`
-#        succeeds (skipped on public release commits, where `release.yml`
-#        publishes the versioned `stable`/`rc` WASM bundle).
-#      - `pages_build` + `pages_deploy`: builds `amdl.dev` alongside `ci` when
-#        site files changed, then deploys to GitHub Pages only after `ci` passes.
-#      - `release`: calls `.github/workflows/release.yml` with `parallel_ci: true`
-#        so CLI/desktop packaging overlaps with `ci`, skips duplicate inner
-#        `gates`, and revalidates (polling if needed) that `ci` passed full
-#        checks on this exact SHA before publishing the GitHub Release,
-#        Homebrew/Scoop, Docker, Web Demo, and issue callbacks.
-#
-# Manual `workflow_dispatch` provides maintenance actions for the demo R2
-# archive, README badges, and GitHub Pages (`publish-web-demo`,
-# `purge-web-demo`, `cleanup-web-demo`, `publish-badges`, `deploy-pages`).
-# Manual release overrides remain on `.github/workflows/release.yml`.
-
+# One delivery graph for main pushes and manual release.yml calls.
+# A release shares CI's real dist build. Ordinary desktop pushes sign just
+# two update archives. Only the publisher jobs write to external channels.
 on:
   push:
     branches: [main]
@@ -42,6 +19,70 @@ on:
           - cleanup-web-demo
           - publish-badges
           - deploy-pages
+
+  workflow_call:
+    inputs:
+      version:
+        description: 'Version to release (e.g. v2.2.0 or v2.2.0-rc.3)'
+        required: true
+        type: string
+      base_tag:
+        description: 'Base tag for the changelog (optional; defaults to latest release/tag)'
+        required: false
+        type: string
+        default: ''
+      run_gates:
+        description: 'CI on this commit (auto, true, or false; false allows pending/missing only on RC)'
+        required: false
+        type: string
+        default: auto
+      publish_docker:
+        description: 'Publish multi-arch Docker image (auto, true, or false; false skips prereleases only)'
+        required: false
+        type: string
+        default: auto
+      full_desktop_matrix:
+        description: 'Build full 6-platform desktop matrix (auto, true, or false; stable always builds full)'
+        required: false
+        type: string
+        default: auto
+      notes:
+        description: 'Optional release notes override when .github/release-notes/<version>.md does not exist'
+        required: false
+        type: string
+        default: ''
+      draft:
+        description: 'Keep the GitHub Release as a Draft (skips public publish, Homebrew/Scoop, Docker, and issue callbacks)'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      BLACKSMITH_ORG_TOKEN:
+        required: false
+      BOT_PRIVATE_KEY:
+        required: false
+      CLOUDFLARE_API_TOKEN:
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      MACOS_RUNNER_PROBE_TOKEN:
+        required: false
+      MYGO_UPDATER_PRIVATE_KEY:
+        required: false
+      MACOS_SIGNING_IDENTITY:
+        required: false
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      MACOS_PROVISIONING_PROFILE:
+        required: false
+      APPLE_NOTARY_KEY:
+        required: false
+      APPLE_NOTARY_KEY_ID:
+        required: false
+      APPLE_NOTARY_ISSUER_ID:
+        required: false
 
 # Every push to main gets its own group so each commit keeps its full CI and
 # delivery record without being cancelled by newer pushes.
@@ -73,6 +114,12 @@ jobs:
       draft: ${{ steps.detect.outputs.draft }}
       force_full_ci: ${{ steps.detect.outputs.force_full_ci }}
       pages: ${{ steps.paths.outputs.pages }}
+      push_paths: ${{ toJSON(steps.paths.outputs) }}
+      desktop_main: >-
+        ${{ steps.paths.outputs.desktop_main == 'true' &&
+            github.repository == 'AMDL-Web/apple-music-downloader' && !github.event.forced &&
+            vars.DESKTOP_MAIN_PUBLISH != 'false' &&
+            (steps.detect.outputs.should_release != 'true' || steps.detect.outputs.draft == 'true') }}
     steps:
       - name: Checkout release scripts and notes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -95,7 +142,7 @@ jobs:
           AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
         run: node .github/scripts/auto-release.mjs
 
-      - name: Classify website changes
+      - name: Classify website and desktop changes
         id: paths
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,7 +155,7 @@ jobs:
           if [ -n "$BASE" ] && [ "${BASE#0000000}" = "$BASE" ]; then
             files=$(timeout 120 gh api --paginate "repos/$REPO/compare/$BASE...$HEAD?per_page=100" --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null) || files=
           fi
-          [ -n "$files" ] || echo "the changed paths are unknown; website build will run"
+          [ -n "$files" ] || echo "the changed paths are unknown; all builds will run"
           printf '%s\n' "$files" | node .github/scripts/changed-paths.mjs
 
       - name: Carry over GPU Visual Gate status from merged PR
@@ -118,17 +165,375 @@ jobs:
           AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
         run: node .github/scripts/gpu-visual-gate.mjs --carry-over-main
 
+  prepare:
+    name: Prepare release
+    needs: plan
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && needs.plan.result == 'success' && needs.plan.outputs.should_release == 'true') ||
+       (github.event_name == 'workflow_dispatch' && inputs.version != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      draft: ${{ steps.meta.outputs.draft }}
+      run_gates: ${{ needs.plan.outputs.run_gates || inputs.run_gates }}
+      publish_docker: ${{ steps.meta.outputs.publish_docker }}
+      full_desktop_matrix: ${{ steps.meta.outputs.full_desktop_matrix }}
+      commit: ${{ steps.meta.outputs.commit }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+      signed_updates: ${{ steps.signing.outputs.enabled }}
+      fast_rc: ${{ steps.meta.outputs.prerelease == 'true' && (needs.plan.outputs.run_gates || inputs.run_gates) == 'false' }}
+    steps:
+      - name: Resolve version and release track
+        id: meta
+        env:
+          INPUT_VERSION: ${{ needs.plan.outputs.version || inputs.version }}
+          INPUT_DRAFT: ${{ needs.plan.outputs.draft || inputs.draft }}
+          INPUT_PUBLISH_DOCKER: ${{ needs.plan.outputs.publish_docker || inputs.publish_docker }}
+          INPUT_FULL_DESKTOP_MATRIX: ${{ needs.plan.outputs.full_desktop_matrix || inputs.full_desktop_matrix }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          VERSION="$INPUT_VERSION"
+          if [[ ! "$VERSION" =~ $PATTERN ]]; then
+            echo "::error::Version input \"$VERSION\" is not vX.Y.Z (an optional suffix like -rc.1 is allowed)."
+            exit 1
+          fi
+          case "$VERSION" in
+            *-*) PRERELEASE=true ;;
+            *) PRERELEASE=false ;;
+          esac
+
+          PUBLISH_DOCKER=true
+          if [ "$INPUT_PUBLISH_DOCKER" = "false" ]; then
+            if [ "$PRERELEASE" = "true" ]; then
+              PUBLISH_DOCKER=false
+            else
+              echo "::notice::Stable releases always publish the Docker image; ignoring publish_docker=false."
+            fi
+          fi
+
+          if [ "$PRERELEASE" = "false" ]; then
+            if [ "$INPUT_FULL_DESKTOP_MATRIX" = "false" ]; then
+              echo "::notice::Stable releases always build the full 6-platform desktop matrix; ignoring full_desktop_matrix=false."
+            fi
+            FULL_DESKTOP_MATRIX=true
+          elif [ "$INPUT_FULL_DESKTOP_MATRIX" = "true" ]; then
+            FULL_DESKTOP_MATRIX=true
+          else
+            FULL_DESKTOP_MATRIX=false
+          fi
+
+          if [ "$INPUT_DRAFT" = "true" ]; then
+            DRAFT=true
+            PUBLISH_DOCKER=false
+          else
+            DRAFT=false
+          fi
+
+          BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          {
+            echo "version=$VERSION"
+            echo "prerelease=$PRERELEASE"
+            echo "draft=$DRAFT"
+            echo "publish_docker=$PUBLISH_DOCKER"
+            echo "full_desktop_matrix=$FULL_DESKTOP_MATRIX"
+            echo "commit=${SOURCE_SHA:0:8}"
+            echo "build_date=$BUILD_DATE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Preparing $VERSION (prerelease=$PRERELEASE, publish_docker=$PUBLISH_DOCKER, full_desktop_matrix=$FULL_DESKTOP_MATRIX, sha=$SOURCE_SHA)"
+
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Fail if tag already exists
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
+            echo "::error::Tag $VERSION already exists; release cancelled. To republish the image, run Docker Publish by hand."
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Check whether signed updates are configured
+        id: signing
+        env:
+          ENABLED: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
+        run: echo "enabled=$ENABLED" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve base tag and verify new commits
+        id: base
+        env:
+          INPUT_BASE_TAG: ${{ needs.plan.outputs.base_tag || inputs.base_tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          BASE_TAG=""
+          if [ -n "$INPUT_BASE_TAG" ]; then
+            BASE_TAG="$INPUT_BASE_TAG"
+          elif [ "$PRERELEASE" = "true" ]; then
+            # For prereleases, compare against the newest reachable v* tag so
+            # rc.2 diffs cleanly against rc.1 (and rc.1 diffs against the
+            # previous stable release).
+            BASE_TAG=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          fi
+          if [ -z "$BASE_TAG" ]; then
+            BASE_TAG=$(gh api "repos/$REPO/releases/latest" --jq '.tag_name // empty' 2>/dev/null || true)
+          fi
+
+          if [ -n "$BASE_TAG" ]; then
+            COMMIT_COUNT=$(git rev-list --count "$BASE_TAG..HEAD")
+          else
+            COMMIT_COUNT=$(git rev-list --count HEAD)
+          fi
+          echo "Base tag: ${BASE_TAG:-none} ($COMMIT_COUNT new commits)"
+          if [ "$COMMIT_COUNT" -eq 0 ]; then
+            echo "::error::No new commits since ${BASE_TAG:-root}; release cancelled."
+            exit 1
+          fi
+          echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Render bilingual release notes
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BASE_TAG: ${{ steps.base.outputs.base_tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          PUBLISH_DOCKER: ${{ steps.meta.outputs.publish_docker }}
+          FULL_DESKTOP_MATRIX: ${{ steps.meta.outputs.full_desktop_matrix }}
+          INPUT_NOTES: ${{ inputs.notes }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          args=(
+            --version "$VERSION"
+            --prerelease "$PRERELEASE"
+            --docker "$PUBLISH_DOCKER"
+            --full-desktop-matrix "$FULL_DESKTOP_MATRIX"
+            --repo "$REPO"
+            --out release-notes.md
+          )
+          if [ -n "$BASE_TAG" ]; then
+            args+=(--base "$BASE_TAG")
+          fi
+          if [ -n "$INPUT_NOTES" ]; then
+            args+=(--notes "$INPUT_NOTES")
+          fi
+          node .github/scripts/render-release-notes.mjs "${args[@]}"
+          cat release-notes.md
+
+      - name: Upload rendered release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  # Only a manual release may need another run's CI. Look it up while building.
+  reuse:
+    name: Resolve manual release gates
+    needs: prepare
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run_gates: ${{ steps.gates.outputs.run_gates }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Resolve release CI gates
+        id: gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          INPUT_RUN_GATES: ${{ inputs.run_gates }}
+        run: node .github/scripts/resolve-release-gates.mjs
+
   ci:
     name: CI
-    needs: plan
-    if: github.event_name == 'push' && needs.plan.result == 'success'
+    needs: [plan, prepare, reuse]
+    if: >-
+      !cancelled() &&
+      ((github.event_name == 'push' && needs.plan.result == 'success') ||
+       (needs.reuse.result == 'success' && needs.reuse.outputs.run_gates == 'true'))
     uses: ./.github/workflows/ci.yml
     with:
-      force_full: ${{ needs.plan.outputs.force_full_ci == 'true' }}
+      push_paths: ${{ needs.plan.outputs.push_paths }}
+      force_full: ${{ github.event_name != 'push' || needs.plan.outputs.force_full_ci == 'true' || needs.plan.outputs.desktop_main == 'true' }}
+      release_version: ${{ needs.prepare.outputs.fast_rc != 'true' && needs.prepare.outputs.version || '' }}
+      release_commit: ${{ needs.prepare.outputs.commit }}
+      release_date: ${{ needs.prepare.outputs.build_date }}
     secrets:
       BLACKSMITH_ORG_TOKEN: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
     permissions:
       contents: read
+
+  # Only reused CI or an explicitly expedited RC needs a separate dist build.
+  binaries:
+    name: Build amdl binaries
+    needs: [prepare, reuse]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      ((github.event_name == 'push' && needs.prepare.outputs.fast_rc == 'true') ||
+       (needs.reuse.result == 'success' && needs.reuse.outputs.run_gates == 'false'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: ./.github/actions/go
+        with:
+          name: dist
+          scope: dist
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Install brotli for standalone web WASM archive
+        run: command -v brotli >/dev/null || (sudo apt-get update -qq && sudo apt-get install -yq --no-install-recommends brotli)
+
+      - uses: ./.github/actions/release-files
+        with:
+          version: ${{ needs.prepare.outputs.version }}
+          commit: ${{ needs.prepare.outputs.commit }}
+          build_date: ${{ needs.prepare.outputs.build_date }}
+
+  desktop:
+    name: Build desktop app
+    needs: prepare
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      commit: ${{ needs.prepare.outputs.commit }}
+      build_date: ${{ needs.prepare.outputs.build_date }}
+      full_desktop_matrix: ${{ needs.prepare.outputs.full_desktop_matrix == 'true' }}
+    secrets: &desktop-secrets
+      MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
+      APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+
+  snapshot:
+    name: Resolve Main desktop version
+    needs: plan
+    if: needs.plan.outputs.desktop_main == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build_date: ${{ steps.version.outputs.build_date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/main-version.mjs
+
+  desktop_main:
+    name: Build Main desktop
+    needs: snapshot
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      main: true
+      version: ${{ needs.snapshot.outputs.version }}
+      commit: ${{ github.sha }}
+      build_date: ${{ needs.snapshot.outputs.build_date }}
+    secrets: *desktop-secrets
+
+  publish_main:
+    name: Publish Main desktop
+    needs: [ci, snapshot, desktop_main]
+    if: >-
+      !cancelled() && needs.snapshot.result == 'success' && needs.desktop_main.result == 'success' &&
+      needs.ci.result == 'success' && needs.ci.outputs.full_passed == 'true' && needs.ci.outputs.passed_sha == github.sha
+    uses: ./.github/workflows/publish-desktop.yml
+    with:
+      version: ${{ needs.snapshot.outputs.version }}
+      allow_rebuild: true
+    secrets: &feed-secrets
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  # A release can overtake a descendant that signed against the previous
+  # public version. Reuse the exact-SHA CI result, but sign both archives
+  # again with the new version. A second collision fails explicitly.
+  rebuild_main:
+    name: Rebuild Main after a concurrent release
+    needs: [snapshot, publish_main]
+    if: >-
+      !cancelled() && needs.publish_main.result == 'success' &&
+      needs.publish_main.outputs.rebuild_version != ''
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      main: true
+      version: ${{ needs.publish_main.outputs.rebuild_version }}
+      commit: ${{ github.sha }}
+      build_date: ${{ needs.snapshot.outputs.build_date }}
+    secrets: *desktop-secrets
+
+  publish_rebuilt_main:
+    needs: [publish_main, rebuild_main]
+    if: "!cancelled() && needs.rebuild_main.result == 'success'"
+    uses: ./.github/workflows/publish-desktop.yml
+    with:
+      version: ${{ needs.publish_main.outputs.rebuild_version }}
+    secrets: *feed-secrets
 
   # Build the main-branch standalone dual-WASM bundle in parallel with CI so
   # publishing to Cloudflare R2 only waits on the upload step once CI is green.
@@ -140,7 +545,7 @@ jobs:
         !cancelled() &&
         vars.WEB_DEMO_PUBLISH == 'true' &&
         (
-          (github.event_name == 'workflow_dispatch' && inputs.action == 'publish-web-demo') ||
+          (github.event_name == 'workflow_dispatch' && inputs.version == '' && inputs.action == 'publish-web-demo') ||
           (github.event_name == 'push' &&
            needs.plan.result == 'success' &&
            (needs.plan.outputs.should_release != 'true' || needs.plan.outputs.draft == 'true'))
@@ -190,10 +595,6 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # Publish verified main-branch standalone dual-WASM builds to the Cloudflare
-  # R2 archive backing demo.amdl.dev, or run manual maintenance actions. Shares
-  # the amdl-web-demo-r2 concurrency group with release.yml so all R2 writes
-  # remain strictly serialized, while holding the lock only during upload.
   web_demo:
     name: Publish main web demo build
     needs: [plan, ci, web_demo_build]
@@ -202,7 +603,7 @@ jobs:
         !cancelled() &&
         vars.WEB_DEMO_PUBLISH == 'true' &&
         (
-          (github.event_name == 'workflow_dispatch' &&
+          (github.event_name == 'workflow_dispatch' && inputs.version == '' &&
            ((inputs.action == 'publish-web-demo' && needs.web_demo_build.result == 'success') ||
             inputs.action == 'purge-web-demo' ||
             inputs.action == 'cleanup-web-demo')) ||
@@ -213,93 +614,16 @@ jobs:
            (needs.plan.outputs.should_release != 'true' || needs.plan.outputs.draft == 'true'))
         )
       }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    concurrency:
-      group: amdl-web-demo-r2
-      cancel-in-progress: false
+    uses: ./.github/workflows/publish-web.yml
     permissions:
       contents: read
       deployments: write
       statuses: write
-    steps:
-      - name: Checkout verified commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
-
-      - name: Install Cloudflare CLI (workers/web)
-        run: npm --prefix workers/web ci
-
-      - name: Download prebuilt main web demo artifact
-        if: ${{ github.event_name == 'push' || inputs.action == 'publish-web-demo' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: web-demo-main
-          path: ${{ runner.temp }}/amdl-web-main
-
-      - name: Run demo archive action
-        env:
-          ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'publish-web-demo' }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -eu
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::WEB_DEMO_PUBLISH is enabled, but CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
-            exit 1
-          fi
-          export PATH="$PWD/workers/web/node_modules/.bin:$PATH"
-          case "$ACTION" in
-            publish-web-demo)
-              node workers/web/publish.mjs --profile demo publish main "$RUNNER_TEMP/amdl-web-main"
-              node workers/web/publish.mjs --profile demo cleanup --apply
-              ;;
-            purge-web-demo)
-              node workers/web/publish.mjs --profile demo purge
-              ;;
-            cleanup-web-demo)
-              node workers/web/publish.mjs --profile demo cleanup --apply
-              ;;
-            *)
-              echo "::error::Unknown action: $ACTION"
-              exit 1
-              ;;
-          esac
-
-      - name: Record GitHub deployment and commit status
-        if: ${{ github.event_name == 'push' || inputs.action == 'publish-web-demo' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -eu
-          head_sha=$(git rev-parse HEAD)
-          short_sha=${head_sha:0:8}
-          deploy_url="https://demo.amdl.dev/?commit=${short_sha}"
-          dep_id=$(jq -n \
-            --arg ref "$head_sha" \
-            --arg desc "Publish main web demo build (${short_sha})" \
-            '{ref: $ref, environment: "web-demo", auto_merge: false, required_contexts: [], description: $desc}' \
-            | gh api -X POST "repos/${REPO}/deployments" --input - --jq '.id')
-          jq -n \
-            --arg url "$deploy_url" \
-            --arg log "$RUN_URL" \
-            --arg desc "Live on demo.amdl.dev (main · ${short_sha})" \
-            '{state: "success", environment: "web-demo", environment_url: $url, log_url: $log, description: $desc, auto_inactive: true}' \
-            | gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" --input - >/dev/null
-          jq -n \
-            --arg url "$deploy_url" \
-            --arg desc "Live on demo.amdl.dev (main · ${short_sha})" \
-            '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
-            | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    with:
+      action: ${{ inputs.action || 'publish-web-demo' }}
 
   # Publish self-hosted README badges (Release, Downloads, Go, CI) to R2 so
   # amdl.dev/badge/*.svg stays fast and independent of Shields.io. Runs on push
@@ -375,7 +699,7 @@ jobs:
       ${{
         !cancelled() &&
         (
-          (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy-pages') ||
+          (github.event_name == 'workflow_dispatch' && inputs.version == '' && inputs.action == 'deploy-pages') ||
           (github.event_name == 'push' &&
            needs.plan.result == 'success' &&
            needs.plan.outputs.pages == 'true')
@@ -462,40 +786,55 @@ jobs:
 
   release:
     name: Release
-    needs: [plan]
+    needs: [prepare, reuse, ci, binaries, desktop]
     if: >-
-      ${{
-        !cancelled() &&
-        github.event_name == 'push' &&
-        needs.plan.result == 'success' &&
-        needs.plan.outputs.should_release == 'true'
-      }}
-    uses: ./.github/workflows/release.yml
-    permissions:
+      !cancelled() && needs.prepare.result == 'success' && needs.desktop.result == 'success' &&
+      needs.prepare.outputs.fast_rc != 'true' &&
+      ((needs.ci.result == 'success' && needs.ci.outputs.full_passed == 'true' &&
+        needs.ci.outputs.passed_sha == github.sha && needs.binaries.result == 'skipped') ||
+       (needs.reuse.result == 'success' && needs.reuse.outputs.run_gates == 'false' &&
+        needs.ci.result == 'skipped' && needs.binaries.result == 'success'))
+    uses: ./.github/workflows/publish-release.yml
+    permissions: &release-permissions
       contents: read
-      actions: write
+      actions: read
       packages: write
       deployments: write
       statuses: write
-    secrets:
-      BLACKSMITH_ORG_TOKEN: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
+    secrets: &release-secrets
       BOT_PRIVATE_KEY: ${{ secrets.BOT_PRIVATE_KEY }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
-      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-      MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
-      APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
     with:
-      version: ${{ needs.plan.outputs.version }}
-      base_tag: ${{ needs.plan.outputs.base_tag }}
-      run_gates: ${{ needs.plan.outputs.run_gates }}
-      publish_docker: ${{ needs.plan.outputs.publish_docker }}
-      full_desktop_matrix: ${{ needs.plan.outputs.full_desktop_matrix }}
-      draft: ${{ needs.plan.outputs.draft == 'true' }}
-      parallel_ci: true
+      passed_sha: ${{ needs.ci.outputs.passed_sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      prerelease: ${{ needs.prepare.outputs.prerelease }}
+      draft: ${{ needs.prepare.outputs.draft }}
+      publish_docker: ${{ needs.prepare.outputs.publish_docker }}
+      full_desktop_matrix: ${{ needs.prepare.outputs.full_desktop_matrix }}
+      commit: ${{ needs.prepare.outputs.commit }}
+      build_date: ${{ needs.prepare.outputs.build_date }}
+      run_gates: ${{ needs.prepare.outputs.run_gates }}
+      signed_updates: ${{ needs.prepare.outputs.signed_updates == 'true' }}
+
+  # Preserve the explicit RC-only escape hatch. The publisher still rejects
+  # known CI failures before taking the draft public.
+  fast_rc:
+    name: Expedited RC
+    needs: [prepare, binaries, desktop]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.fast_rc == 'true' &&
+      needs.binaries.result == 'success' && needs.desktop.result == 'success'
+    uses: ./.github/workflows/publish-release.yml
+    permissions: *release-permissions
+    secrets: *release-secrets
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      prerelease: ${{ needs.prepare.outputs.prerelease }}
+      draft: ${{ needs.prepare.outputs.draft }}
+      publish_docker: ${{ needs.prepare.outputs.publish_docker }}
+      full_desktop_matrix: ${{ needs.prepare.outputs.full_desktop_matrix }}
+      commit: ${{ needs.prepare.outputs.commit }}
+      build_date: ${{ needs.prepare.outputs.build_date }}
+      run_gates: ${{ needs.prepare.outputs.run_gates }}
+      signed_updates: ${{ needs.prepare.outputs.signed_updates == 'true' }}

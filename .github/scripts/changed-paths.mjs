@@ -33,6 +33,25 @@ export const light = [
   /(^|\/)(AGENTS|CLAUDE|REVIEW)\.md$/,
 ];
 
+// Desktop embeds the local CLI, Console and server. Keep this independent
+// of the PR light-check policy (a static console edit ships in both apps).
+function desktopInput(file) {
+  if (/^(?:apps\/(?:(?:amdl|desktop)\/web|desktop\/(?:cmd\/amdl-stub|internal\/testkit)|site)|workers)\//.test(file) ||
+      /(?:^|\/)testdata\/|_test\.go$|\.(?:test|spec)\.m?js$/.test(file)) return false;
+  if (/^(?:apps\/(?:desktop|console|amdl)|internal|configs)\/.*\.go$/.test(file)) {
+    // A few platform-specific files use build tags instead of GOOS suffixes.
+    if (/^apps\/desktop\/internal\/(?:app\/(?:browser_app_on|material|demo_backend_off)|credvault\/vault_other)\.go$/.test(file)) return false;
+    return !/_(?:windows|js|freebsd|android|ios)(?:_(?:arm64|amd64|386|wasm))?\.go$/.test(file);
+  }
+  return [
+    /^apps\/desktop\/(?:macos\/|AppIcon\.icon\/|icon\.png$|internal\/brand\/assets\/|internal\/ui\/fonts\/|locales\/.*\.json$|mygo\.config\.ts$)/,
+    /^apps\/(?:console\/static\/|amdl\/skill\/SKILL\.md$)/,
+    /^(?:configs\/.*\.yaml|internal\/(?:api\/openapi\.yaml|demo\/rule_samples\.json|outputrule\/guide\.md\.tmpl))$/,
+    /^(?:Makefile|go\.(?:mod|sum))$/,
+    /^\.github\/(?:actions\/(?:go|desktop-build|desktop-darwin-linux)\/|workflows\/(?:main|desktop|publish-desktop)\.yml$|scripts\/(?:desktop-release-matrix|main-version|changed-paths)\.mjs$)/,
+  ].some(pattern => pattern.test(file));
+}
+
 // The jobs. `any` runs a job when a changed path matches one of its patterns;
 // `unless` when a changed path matches none (so a change to only light files
 // skips it). Windows covers shared code in native test packages as well as
@@ -42,6 +61,7 @@ export const light = [
 // and the CI files.
 export const rules = {
   go: { unless: light },
+  desktop_main: { match: desktopInput },
   windows_os: {
     any: [
       /(^|\/).*_windows(_\w+)?\.go$/,
@@ -94,12 +114,28 @@ export function classify(files, event, { forceFull = false } = {}) {
       rule.any ? known.some(hit(rule.any)) :
       known.some((f) => !hit(rule.unless)(f))
     )]));
+  return applyFull(result, forceFull);
+}
+
+function applyFull(result, forceFull) {
   if (forceFull) {
     result.go = true;
     result.windows_os = true;
     result.console = true;
   }
   return result;
+}
+
+// Main and CI must act on the same comparison. A partial plan can never
+// skip a check. Force-full overrides apply even when reusing light results.
+export function pushPlan(raw, forceFull) {
+  const plan = JSON.parse(raw);
+  const result = classify([]);
+  for (const job of Object.keys(result)) {
+    if (!['true', 'false'].includes(plan?.[job])) throw new Error(`Invalid push plan for ${job}`);
+    result[job] = plan[job] === 'true';
+  }
+  return applyFull(result, forceFull);
 }
 
 function isMainModule(metaUrl) {
@@ -116,7 +152,10 @@ if (isMainModule(import.meta.url)) {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
   const forceFull = process.env.FORCE_FULL === 'true';
-  const out = Object.entries(classify(input.split('\n'), process.env.GITHUB_EVENT_NAME, { forceFull }))
+  const paths = process.env.GITHUB_EVENT_NAME === 'push' && process.env.PUSH_PATHS
+    ? pushPlan(process.env.PUSH_PATHS, forceFull)
+    : classify(input.split('\n'), process.env.GITHUB_EVENT_NAME, { forceFull });
+  const out = Object.entries(paths)
     .map(([job, on]) => `${job}=${on}`).join('\n') + '\n';
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, out);
   process.stdout.write(out);

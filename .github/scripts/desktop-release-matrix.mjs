@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Single source of truth for the AMDL Desktop release matrix and publish
-// verification expectations shared by desktop.yml and release.yml.
+// verification expectations shared by desktop.yml and publish-release.yml.
 //
 // Tracks:
 //   - Stable releases (vX.Y.Z): full 6-platform matrix
@@ -11,7 +11,14 @@
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+export const RELEASE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-rc\.(?:0|[1-9]\d*))?$/;
 export const VERSION_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
+export const MAIN_VERSION_RE =
+  /^v[0-9]+\.[0-9]+\.[0-9]+-(?:rc\.[0-9]+\.)?main\.[0-9]+\.g([0-9a-f]{8})$/;
+
+const FULL_SHA_RE = /^[0-9a-f]{40}$/;
+const UTC_RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const OFFICIAL_REPOSITORY = 'AMDL-Web/apple-music-downloader';
 
 export const DESKTOP_TARGETS_STABLE = Object.freeze({
   darwin: Object.freeze(['arm64', 'amd64']),
@@ -25,6 +32,12 @@ export const DESKTOP_TARGETS_PRERELEASE = Object.freeze({
   linux: Object.freeze(['amd64']),
 });
 
+export const DESKTOP_TARGETS_MAIN = Object.freeze({
+  darwin: Object.freeze(['arm64']),
+  windows: Object.freeze([]),
+  linux: Object.freeze(['amd64']),
+});
+
 export function isPrereleaseVersion(version) {
   if (typeof version !== 'string' || !VERSION_RE.test(version)) {
     throw new Error(
@@ -34,13 +47,89 @@ export function isPrereleaseVersion(version) {
   return version.includes('-');
 }
 
-export function resolveDesktopReleasePlan(version, { fullMatrix = false, sourceRef = '' } = {}) {
+export function isMainVersion(version) {
+  return typeof version === 'string' && MAIN_VERSION_RE.test(version);
+}
+
+export function validateMainDesktopContext({
+  version,
+  commit = '',
+  buildDate = '',
+  sourceRef = '',
+  eventName = '',
+  ref = '',
+  sha = '',
+  repository = '',
+} = {}) {
+  const match = typeof version === 'string' ? MAIN_VERSION_RE.exec(version) : null;
+  if (!match) {
+    throw new Error(
+      `Main desktop builds require version vX.Y.Z-[rc.N.]main.<N>.g<8hex> (got "${version}").`,
+    );
+  }
+  if (repository !== OFFICIAL_REPOSITORY) {
+    throw new Error(
+      `Main desktop builds are restricted to ${OFFICIAL_REPOSITORY} (got "${repository}").`,
+    );
+  }
+  if (eventName !== 'push' || ref !== 'refs/heads/main') {
+    throw new Error(
+      `Main desktop builds require a push to refs/heads/main (got event="${eventName}", ref="${ref}").`,
+    );
+  }
+  if (sourceRef !== '') {
+    throw new Error('Main desktop builds do not allow source_ref.');
+  }
+  if (!FULL_SHA_RE.test(sha) || !FULL_SHA_RE.test(commit) || commit !== sha) {
+    throw new Error(
+      `Main desktop builds require 40-char commit matching github.sha (got commit="${commit}", sha="${sha}").`,
+    );
+  }
+  if (!commit.startsWith(match[1])) {
+    throw new Error(
+      `Main desktop build commit "${commit}" does not match version suffix ".g${match[1]}".`,
+    );
+  }
+  if (
+    !UTC_RFC3339_RE.test(buildDate) ||
+    Number.isNaN(Date.parse(buildDate)) ||
+    new Date(buildDate).toISOString().replace(/\.\d{3}Z$/, 'Z') !== buildDate
+  ) {
+    throw new Error(
+      `Main desktop builds require a valid UTC RFC3339 build_date (got "${buildDate}").`,
+    );
+  }
+}
+
+export function resolveDesktopReleasePlan(
+  version,
+  { fullMatrix = false, sourceRef = '', main = false } = {},
+) {
   const prerelease = isPrereleaseVersion(version);
-  const useFullMatrix = !prerelease || Boolean(fullMatrix);
-  const targets = useFullMatrix ? DESKTOP_TARGETS_STABLE : DESKTOP_TARGETS_PRERELEASE;
-  // Historical sources may predate the Linux packaging tools. Keep those on
-  // native macOS regardless of the version or the requested target matrix.
-  const macosOnLinux = sourceRef === '' && /^v\d+\.\d+\.\d+-rc\.\d+$/.test(version);
+  const isMain = Boolean(main);
+  let useFullMatrix;
+  let targets;
+  let macosOnLinux;
+
+  if (isMain) {
+    if (!isMainVersion(version)) {
+      throw new Error(
+        `Main desktop builds require version vX.Y.Z-[rc.N.]main.<N>.g<8hex> (got "${version}").`,
+      );
+    }
+    if (sourceRef !== '') {
+      throw new Error('Main desktop builds do not allow source_ref.');
+    }
+    useFullMatrix = false;
+    targets = DESKTOP_TARGETS_MAIN;
+    macosOnLinux = true;
+  } else {
+    useFullMatrix = !prerelease || Boolean(fullMatrix);
+    targets = useFullMatrix ? DESKTOP_TARGETS_STABLE : DESKTOP_TARGETS_PRERELEASE;
+    // Historical sources may predate the Linux packaging tools. Keep those on
+    // native macOS regardless of the version or the requested target matrix.
+    macosOnLinux = sourceRef === '' && /^v\d+\.\d+\.\d+-rc\.\d+$/.test(version);
+  }
 
   const buildMatrix = {
     include: [
@@ -61,8 +150,8 @@ export function resolveDesktopReleasePlan(version, { fullMatrix = false, sourceR
         arch,
         os: 'ubuntu-latest',
         platforms: `linux/${arch}`,
-        files: '*/*.tar.gz */*.deb',
-        count: 2,
+        files: isMain ? '*/*.tar.gz' : '*/*.tar.gz */*.deb',
+        count: isMain ? 1 : 2,
         artifact_name: `desktop-Linux-${arch}`,
         cache_scope: `desktop-Linux-${arch}`,
       })),
@@ -82,16 +171,17 @@ export function resolveDesktopReleasePlan(version, { fullMatrix = false, sourceR
   ];
 
   const expectedCounts = {
-    dmg: targets.darwin.length,
+    dmg: isMain ? 0 : targets.darwin.length,
     exe: targets.windows.length,
     linuxTarGz: targets.linux.length,
-    linuxDeb: targets.linux.length,
+    linuxDeb: isMain ? 0 : targets.linux.length,
     manifests: updateTargets.length,
   };
 
   return {
     version,
     prerelease,
+    main: isMain,
     fullMatrix: useFullMatrix,
     targets,
     buildMatrix,
@@ -106,6 +196,7 @@ export function resolveDesktopReleasePlan(version, { fullMatrix = false, sourceR
 export function formatGitHubOutputs(plan) {
   return (
     [
+      `channel_release=${RELEASE_TAG_RE.test(plan.version)}`,
       `prerelease=${plan.prerelease ? 'true' : 'false'}`,
       `full_matrix=${plan.fullMatrix ? 'true' : 'false'}`,
       `build_matrix=${JSON.stringify(plan.buildMatrix)}`,
@@ -135,6 +226,8 @@ function parseBoolFlag(raw, name) {
 function parseCliArgs(argv, env = process.env) {
   let version = env.VERSION || '';
   let fullMatrix = parseBoolFlag(env.FULL_DESKTOP_MATRIX, 'FULL_DESKTOP_MATRIX');
+  let main = parseBoolFlag(env.MAIN, 'MAIN');
+  let checkMainContext = false;
 
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--version') {
@@ -152,21 +245,43 @@ function parseCliArgs(argv, env = process.env) {
       } else {
         fullMatrix = true;
       }
+    } else if (argv[i] === '--main') {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('-')) {
+        main = parseBoolFlag(next, '--main');
+        i++;
+      } else {
+        main = true;
+      }
+    } else if (argv[i] === '--check-main-context') {
+      checkMainContext = true;
     }
   }
-  return { version, fullMatrix, sourceRef: env.SOURCE_REF };
+  return { version, fullMatrix, main, sourceRef: env.SOURCE_REF || '', checkMainContext };
 }
 
 if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const { version, ...options } = parseCliArgs(process.argv.slice(2));
+    const { version, checkMainContext, ...options } = parseCliArgs(process.argv.slice(2));
+    if (checkMainContext && options.main) {
+      validateMainDesktopContext({
+        version,
+        commit: process.env.COMMIT || '',
+        buildDate: process.env.BUILD_DATE || '',
+        sourceRef: options.sourceRef,
+        eventName: process.env.GITHUB_EVENT_NAME || '',
+        ref: process.env.GITHUB_REF || '',
+        sha: process.env.GITHUB_SHA || '',
+        repository: process.env.GITHUB_REPOSITORY || '',
+      });
+    }
     const plan = resolveDesktopReleasePlan(version, options);
     const out = formatGitHubOutputs(plan);
     if (process.env.GITHUB_OUTPUT) {
       appendFileSync(process.env.GITHUB_OUTPUT, out);
     }
     console.log(
-      `desktop-release-matrix: version=${plan.version} prerelease=${plan.prerelease} full_matrix=${plan.fullMatrix} targets=${plan.updateTargets.join(',')}`,
+      `desktop-release-matrix: version=${plan.version} prerelease=${plan.prerelease} main=${plan.main} full_matrix=${plan.fullMatrix} targets=${plan.updateTargets.join(',')}`,
     );
   } catch (err) {
     console.error(`::error::${err instanceof Error ? err.message : String(err)}`);
