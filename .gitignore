@@ -10,8 +10,9 @@
 data/
 # make build output.
 /bin/
-# make cover and make wasm-console output.
+# Test reports and web builds.
 /build/cover/
+/build/geometry-audit/
 /build/wasm/
 /build/browser-app/
 /dist/
