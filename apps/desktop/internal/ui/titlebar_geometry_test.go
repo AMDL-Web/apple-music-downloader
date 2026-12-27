@@ -48,6 +48,9 @@ func exerciseTitleBars(t *testing.T, tt *ui.Tester, width, restY float32, check 
 // SetTitleBar changes occupied space, but the host still owns hover policy.
 func assertCaptionClearance(t *testing.T, name string, r ui.Rect, width float32, bar ui.TitleBar) {
 	t.Helper()
+	if r.Empty() {
+		t.Fatalf("%s: cannot measure caption clearance of empty bounds %v", name, r)
+	}
 	minGap := float32(8)
 	if runtime.GOOS == "windows" {
 		minGap = 16 // The entire native caption button is a hover target.
@@ -57,6 +60,18 @@ func assertCaptionClearance(t *testing.T, name string, r ui.Rect, width float32,
 	}
 	if bar.Right > 0 {
 		assertMinGap(t, name+" right", width-bar.Right-r.X-r.W, minGap)
+	}
+}
+
+func assertToolbarDrag(t *testing.T, tt *ui.Tester, blank ui.Point, controls map[string]ui.Rect) {
+	t.Helper()
+	if !tt.DragRegionAt(blank) {
+		t.Errorf("empty toolbar at %v should drag the window", blank)
+	}
+	for name, r := range controls {
+		if tt.DragRegionAt(r.Center()) {
+			t.Errorf("%s at %v unexpectedly drags the window", name, r.Center())
+		}
 	}
 }
 
@@ -92,6 +107,9 @@ func TestAlbumTitleBarClearance(t *testing.T) {
 		assertCenterY(t, "Back", back, axis)
 		assertCenterY(t, "Copy", copyLink, axis)
 		assertCenterY(t, "Download", download, axis)
+		assertToolbarDrag(t, tt, ui.Point{X: width / 2, Y: axis}, map[string]ui.Rect{
+			"sidebar": toggle, "Back": back, "Copy": copyLink, "Download": download,
+		})
 		// The sidebar toggle follows the native band even when the
 		// app's toolbar is taller.
 		if bar.Height > 0 {
@@ -124,6 +142,33 @@ func TestAlbumTitleBarClearance(t *testing.T) {
 	})
 }
 
+// The glass extends past the hit target. Measure the enclosing painted border
+// in window DIPs so padding changes cannot hide a collision with native buttons.
+func playerToolbarCapsule(t *testing.T, tt *ui.Tester, width float32, name string, target ui.Rect) ui.Rect {
+	t.Helper()
+	scene := tt.Scene()
+	scale := float32(scene.Width) / width
+	var capsule ui.Rect
+	for _, op := range scene.Ops {
+		if op.Border[0] == 0 {
+			continue
+		}
+		r := op.Transform.Bounds(op.Rect)
+		box := ui.Rect{X: r.X / scale, Y: r.Y / scale, W: r.W / scale, H: r.H / scale}
+		if !box.Contains(target.Center()) || box.H <= target.H {
+			continue
+		}
+		if !capsule.Empty() {
+			t.Fatalf("%s: ambiguous borders %v and %v around %v DIP", name, capsule, box, target)
+		}
+		capsule = box
+	}
+	if capsule.Empty() {
+		t.Fatalf("%s: missing glass border around %v DIP", name, target)
+	}
+	return capsule
+}
+
 func TestPlayerTitleBarClearance(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -133,23 +178,32 @@ func TestPlayerTitleBarClearance(t *testing.T) {
 	a.Player.TogglePortraitPane(closedPane)
 	tt.Frame()
 	start := visibleTarget(t, tt, ui.RoleButton, locales.PlayerCollapse())
-	exerciseTitleBars(t, tt, width, start.Center().Y, func(t *testing.T, bar ui.TitleBar, axis float32) {
+	// The player's resting header is 60 DIP tall. An axis sampled from its own
+	// buttons would follow a displaced row and miss a broken height response.
+	exerciseTitleBars(t, tt, width, 30, func(t *testing.T, bar ui.TitleBar, axis float32) {
 		collapse := visibleTarget(t, tt, ui.RoleButton, locales.PlayerCollapse())
 		mute := visibleTarget(t, tt, ui.RoleButton, locales.PlayerUnmute())
 		volume := visibleTarget(t, tt, ui.RoleSlider, locales.PlayerVolume())
-		assertCaptionClearance(t, "Collapse", collapse, width, bar)
-		assertCaptionClearance(t, "Volume", volume, width, bar)
+		left := playerToolbarCapsule(t, tt, width, "Collapse", collapse)
+		right := playerToolbarCapsule(t, tt, width, "Volume", volume)
+		assertCaptionClearance(t, "Collapse capsule", left, width, bar)
+		assertCaptionClearance(t, "Volume capsule", right, width, bar)
+		assertCaptionClearance(t, "Collapse target", collapse, width, bar)
+		assertCaptionClearance(t, "Volume target", volume, width, bar)
+		assertNoHorizontalOverlap(t, left, right, "Collapse capsule", "Volume capsule")
 		assertNoHorizontalOverlap(t, collapse, mute, "Collapse", "Mute")
 		assertNoHorizontalOverlap(t, mute, volume, "Mute", "Volume")
+		assertCenterY(t, "Collapse capsule", left, axis)
+		assertCenterY(t, "Volume capsule", right, axis)
 		assertCenterY(t, "Collapse", collapse, axis)
 		assertCenterY(t, "Mute", mute, axis)
 		assertCenterY(t, "Volume", volume, axis)
 		if bar.Height == 0 {
 			assertStableBounds(t, "Collapse after removing decorations", start, collapse)
 		}
-		if !tt.DragRegionAt(ui.Point{X: width / 2, Y: axis}) || tt.DragRegionAt(volume.Center()) || tt.DragRegionAt(collapse.Center()) {
-			t.Errorf("wrong drag regions: collapse=%v volume=%v row Y=%g", collapse, volume, axis)
-		}
+		assertToolbarDrag(t, tt, ui.Point{X: width / 2, Y: axis}, map[string]ui.Rect{
+			"Collapse": collapse, "Mute": mute, "Volume": volume,
+		})
 		if t.Failed() {
 			return
 		}
@@ -186,7 +240,11 @@ func titleBarFailureStrip(t *testing.T, tt *ui.Tester, width float32, bar ui.Tit
 	for x := 0; x < scene.Width; x += 4 {
 		img.SetRGBA(x, px(axis), color.RGBA{G: 230, B: 255, A: 255})
 	}
-	for y := 0; y < px(bar.Bottom); y++ {
+	bottom := bar.Bottom
+	if bottom == 0 {
+		bottom = bar.Height
+	}
+	for y := 0; y < px(bottom); y++ {
 		if bar.Left > 0 {
 			img.SetRGBA(px(bar.Left)-1, y, color.RGBA{R: 255, A: 255})
 		}

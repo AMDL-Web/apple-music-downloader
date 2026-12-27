@@ -230,6 +230,8 @@ different primitive. Test the behavior that makes the control distinct.
 Choose the controls and states that share an axis, gap or fixed hit box.
 Use the [layout helpers](apps/desktop/internal/ui/layout_guard_test.go) on
 those targets. Allow deliberate overlays, optical offsets and scrolling clips.
+When a control sits inside a larger painted capsule, check the outer border
+for clearance and the hit target for input.
 MyGo access bounds and pointer positions use window DIPs, including zoom.
 Convert scene pixels using the device scale. Check both sides of a changed
 breakpoint and add locales, zoom or intermediate frames where they affect the
