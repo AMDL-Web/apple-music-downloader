@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,42 @@ func TestHomeShortcutConcentricWithField(t *testing.T) {
 		}
 	}
 	assertConcentricTrailingInset(t, "search shortcut (device px)", field, hint)
+}
+
+func TestHomeSearchFieldAlignment(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenHome
+	tt := stillTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetScale(2)
+	tt.Frame()
+
+	setText := func(text string) (ui.Rect, ui.Rect) {
+		t.Helper()
+		a.Store.SetOmniText(text)
+		a.Sync()
+		tt.Advance(time.Second)
+		tt.Frame()
+		return visibleTarget(t, tt, ui.RoleTextField, locales.HomePlaceholder()),
+			visibleTarget(t, tt, ui.RoleButton, locales.HomeClearField())
+	}
+	for _, text := range []string{"meisekiha", "周杰伦"} {
+		input, clear := setText(text)
+		assertCenterY(t, "single-line search "+text, input, clear.Center().Y)
+		outer := enclosingGlassBorder(t, tt, 1280, "search field", clear)
+		assertConcentricTrailingInset(t, "clear button for "+text, outer, clear)
+	}
+
+	// Wrapping without a newline must keep the controls at the top, just
+	// like pasting two separate lines.
+	lines, top := setText("Tycho\nSimulcast")
+	wrapped, clear := setText(strings.Repeat("Simulcast ", 12))
+	if lines.H <= top.H || wrapped.H <= clear.H {
+		t.Fatalf("expected multiline inputs, got %v and %v", lines, wrapped)
+	}
+	assertStableBounds(t, "clear on wrapped search", top, clear)
 }
 
 func TestHomeDownloadDockConcentric(t *testing.T) {

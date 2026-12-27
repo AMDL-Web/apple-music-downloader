@@ -336,6 +336,7 @@ func (a *App) dockMotion() style.Attr {
 // Left/Right edit text normally. It grows with its text, and its bottom
 // edge drags it taller or shorter.
 func (a *App) homeField(width func() float32) {
+	const desktopWell = fieldHeight - 2*padField - 2 // padding and a 1 DIP border on each side
 	c := ui.Current()
 	s := a.Store
 	o := &s.Omni
@@ -365,6 +366,11 @@ func (a *App) homeField(width func() float32) {
 			return mobileFieldTextY
 		}
 		return 9
+	}
+	// Soft wraps grow the text area without adding a newline. A line that
+	// fits in the icon well can share its axis without growing the field.
+	fitsDesktopWell := func(h float32) bool {
+		return !a.isPhone() && h > 0 && h <= desktopWell
 	}
 	tallest := func() float32 {
 		if isMultiLinks() {
@@ -554,7 +560,7 @@ func (a *App) homeField(width func() float32) {
 					// exact equal 8 DIP padding (9 DIP outer inset) on top,
 					// left, and bottom, concentric with the outer capsule or
 					// expanded card radius (U-02).
-					well := fieldHeight - 2*padField - 2
+					well := desktopWell
 					rad := well / 2
 					if isExpandedDesktop() {
 						rad = radiusCard - padField - 1
@@ -674,6 +680,8 @@ func (a *App) homeField(width func() float32) {
 							attrs = append(attrs, style.Height(d-2*fieldPad()-2*ty))
 						} else if isMultiLinks() {
 							attrs = append(attrs, style.MaxHeight(mobileLinksMaxH-2*fieldPad()-2*ty))
+						} else if h := in.Size().Get().Height; fitsDesktopWell(h) {
+							attrs = append(attrs, style.MarginY((desktopWell-h)/2))
 						}
 						return style.Of(attrs...)
 					}),
@@ -710,7 +718,7 @@ func (a *App) homeField(width func() float32) {
 							well := mobileFieldHeight - 2*mobileFieldPad - 2
 							return style.Of(style.Width(well), style.Height(well), style.Radius(well/2), style.Margin(0))
 						}
-						well := fieldHeight - 2*padField - 2
+						well := desktopWell
 						rad := well / 2
 						if isExpandedDesktop() {
 							rad = radiusCard - padField - 1
@@ -752,6 +760,9 @@ func (a *App) homeField(width func() float32) {
 				return bh
 			}
 			fits := inSize.Get().Height
+			if fitsDesktopWell(fits) {
+				return bh
+			}
 			return min(max(fits+2*fieldPad()+2*fieldTextY(), bh), tallest())
 		}, func(target, _ float32) {
 			if dragging.Peek() || !a.PageMotion {
