@@ -5,8 +5,11 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"math"
+	"net/http"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -482,6 +485,275 @@ func TestMotionCoverQueueHeroFlightMatchesSourceVideoState(t *testing.T) {
 			}
 			if !tc.wantFadePeak && maxFade > 0.001 {
 				t.Fatalf("wide hero collapse faded motion cover (max videoFade = %.3f), want 0", maxFade)
+			}
+		})
+	}
+}
+
+type routedArtRT struct {
+	bySubstr map[string][]byte
+}
+
+func (rt routedArtRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	u := req.URL.String()
+	for sub, data := range rt.bySubstr {
+		if strings.Contains(u, sub) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/png"}},
+				Body:       io.NopCloser(bytes.NewReader(data)),
+				Request:    req,
+			}, nil
+		}
+	}
+	return &http.Response{
+		StatusCode: http.StatusNotFound,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader("not found")),
+		Request:    req,
+	}, nil
+}
+
+// TestFlightCoverCrossfadesDirectlyToDifferentSourceArt verifies that when a
+// source card displays a different static cover from the album detail page
+// (such as an Apple Library Video PreviewImage or an alternate sleeve), the
+// flying cover:
+//  1. takes off with the source card's already-decoded artwork (zero dark
+//     placeholder flash even before the catalog artwork decodes),
+//  2. collapses directly from the playing motion video (or detail still when
+//     no video exists) into the source card's artwork without bleeding the
+//     unrelated catalog still or hard-cutting on landing handoff.
+func TestFlightCoverCrossfadesDirectlyToDifferentSourceArt(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, tc := range []struct {
+		name      string
+		withVideo bool
+	}{
+		{name: "with-motion-video", withVideo: true},
+		{name: "still-alternate-sleeve", withVideo: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sourceGreen := color.RGBA{R: 32, G: 214, B: 72, A: 255}
+			catalogBlue := color.RGBA{R: 28, G: 84, B: 232, A: 255}
+			videoRed := color.RGBA{R: 236, G: 44, B: 32, A: 255}
+
+			const libArtURL = "https://art.test/Video221/PreviewImage/{w}x{h}bb.png"
+			const catArtURL = "https://art.test/Music116/CatalogStill/{w}x{h}bb.png"
+			const motionURL = "https://mvod.test/diff-art-motion/master.m3u8"
+
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = "dark"
+			a.PageMotion = true
+			a.FlatBackdrop = true
+
+			artPost := make(chan func(), 64)
+			a.Art = artwork.NewWith(func(fn func()) {
+				artPost <- fn
+			}, routedArtRT{bySubstr: map[string][]byte{
+				"PreviewImage": encodeSolidPNG(t, sourceGreen),
+				"CatalogStill": encodeSolidPNG(t, catalogBlue),
+			}})
+			a.Motion = motion.New(func(fn func()) { fn() }, t.TempDir(), nil)
+			defer a.Motion.Close()
+
+			albHit := client.SearchHit{
+				Type: "album", ID: "1728495604", Name: "Euphoria - Single", ArtistName: "Robert Grace",
+				URL:            "https://music.apple.com/cn/album/euphoria-single/1728495604",
+				ArtworkURL:     libArtURL,
+				ArtworkBgColor: "101218",
+			}
+			a.Screen = ScreenHome
+			a.Store.SetOmniText("euphoria")
+			a.Store.WantSearch("euphoria")
+			a.Store.Search.Status = store.SearchReady
+			a.Store.Search.Result = &client.SearchResult{
+				Albums: &client.HitGroup{Items: []client.SearchHit{albHit}},
+			}
+			a.Sync()
+
+			tt := ui.NewTester(a.View, 1280, 800)
+			defer tt.Close()
+			tt.SetScale(1)
+			tt.SetDark(true)
+			tt.Frame()
+
+			drainArt := func(waitFor func() bool) {
+				deadline := time.After(2 * time.Second)
+				for !waitFor() {
+					select {
+					case fn := <-artPost:
+						fn()
+						a.Sync()
+						tt.Frame()
+					case <-deadline:
+						t.Fatal("timed out waiting for routed artwork decode")
+					}
+				}
+				for {
+					select {
+					case fn := <-artPost:
+						fn()
+					default:
+						a.Sync()
+						return
+					}
+				}
+			}
+
+			// Decode ONLY the source card artwork before opening the detail page
+			// so catalog artwork is still cold on frame 0 (regression check for
+			// the opening dark-placeholder flash).
+			drainArt(func() bool { return a.cachedArt(libArtURL) != nil })
+			tt.Advance(400 * time.Millisecond)
+
+			from := "hit:" + a.hitKey(albHit)
+			var srcRect ui.Rect
+			for _, reg := range a.fly.sources {
+				if reg.part == partCover && reg.from == from && reg.el.Valid() {
+					srcRect = reg.el.Bounds()
+					break
+				}
+			}
+			if srcRect.W <= 0 {
+				t.Fatalf("source card rect invalid: %+v", srcRect)
+			}
+
+			if tc.withVideo {
+				player, err := ui.NewVideoPlayer(solidVideo{c: videoRed})
+				if err != nil {
+					t.Fatalf("new video player: %v", err)
+				}
+				defer player.Close()
+				a.Motion.Seed(motionURL, 2*pageCover, player)
+			}
+
+			// Open album detail whose resolved catalog artwork differs from the source card.
+			a.openingFrom(from)
+			a.OpenAlbum(albHit)
+			a.Store.Search.Album.Status = store.SearchReady
+			a.Store.Search.Album.Album = client.Album{
+				ID:             albHit.ID,
+				Title:          albHit.Name,
+				ArtistName:     albHit.ArtistName,
+				ArtworkURL:     catArtURL,
+				ArtworkBgColor: "101218",
+			}
+			if tc.withVideo {
+				a.Store.Search.Album.Album.MotionArtworkURL = motionURL
+			}
+			a.Sync()
+
+			// Advance to the first visible flight frame: must show the green
+			// source card artwork, never the dark #101218 placeholder.
+			checkedTakeoff := false
+			for range 10 {
+				tt.Advance(16 * time.Millisecond)
+				if a.fly.ready && a.fly.moving {
+					px := sampleFlyingCoverCenter(t, a, tt, srcRect)
+					if px.G < 140 {
+						t.Fatalf("takeoff frame flashed placeholder/wrong cover: pixel=%v (q=%.3f), want green source cover", px, a.fly.q)
+					}
+					checkedTakeoff = true
+					break
+				}
+			}
+			if !checkedTakeoff {
+				t.Fatal("never observed ready takeoff frame")
+			}
+
+			// Finish decoding catalog artwork and verify smooth crossfade from
+			// the green source fallback to the blue catalog still (not a 1-frame snap)
+			// when no motion video covers it.
+			if !tc.withVideo {
+				// Let takeoff flight finish first while catalog still is still decoding
+				// (or settle on the detail page) so we observe the still-to-still swap cleanly.
+				for range 30 {
+					tt.Advance(20 * time.Millisecond)
+					if !a.fly.moving {
+						break
+					}
+				}
+				drainArt(func() bool { return a.Art.Peek(catArtURL, 512) != nil })
+				tt.Advance(110 * time.Millisecond)
+				dstRect := a.fly.coverEl.Bounds()
+				midSwap := testImage(t, tt).RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
+				if midSwap.G < 65 || midSwap.G > 205 || midSwap.B < 65 || midSwap.B > 205 {
+					t.Fatalf("cold-open catalog decode snapped without crossfade: mid pixel=%v, want green/blue blend", midSwap)
+				}
+			} else {
+				drainArt(func() bool { return a.Art.Peek(catArtURL, 512) != nil })
+				for range 40 {
+					tt.Advance(25 * time.Millisecond)
+					if !a.fly.moving {
+						break
+					}
+				}
+			}
+			tt.Advance(600 * time.Millisecond)
+			if a.fly.moving || a.Screen != ScreenAlbum {
+				t.Fatalf("album open did not settle: screen=%v moving=%v", a.Screen, a.fly.moving)
+			}
+
+			dstRect := a.fly.coverEl.Bounds()
+			settledPx := testImage(t, tt).RGBAAt(int(dstRect.X+dstRect.W/2), int(dstRect.Y+dstRect.H/2))
+			if tc.withVideo {
+				if settledPx.R < 200 || settledPx.G > 70 {
+					t.Fatalf("settled album cover = %v, want red motion video", settledPx)
+				}
+			} else {
+				if settledPx.B < 200 || settledPx.G > 110 {
+					t.Fatalf("settled album cover = %v, want blue catalog still", settledPx)
+				}
+			}
+
+			// Collapse back to the green source card.
+			a.Back()
+			a.Sync()
+
+			sawBlended := false
+			var lastMovingPx color.RGBA
+			hasLastMoving := false
+			for range 60 {
+				tt.Advance(16 * time.Millisecond)
+				if !a.fly.moving {
+					break
+				}
+				px := sampleFlyingCoverCenter(t, a, tt, srcRect)
+				if tc.withVideo {
+					// Must dissolve directly from red video to green source card
+					// without bleeding blue catalog still pixels in between.
+					if px.B > 95 {
+						t.Fatalf("motion-to-source collapse bled unrelated blue catalog still: pixel=%v (q=%.3f)", px, a.fly.q)
+					}
+					if px.R > 60 && px.R < 195 && px.G > 75 && px.G < 190 {
+						sawBlended = true
+					}
+				} else {
+					if px.B > 65 && px.B < 195 && px.G > 105 && px.G < 195 {
+						sawBlended = true
+					}
+				}
+				lastMovingPx = px
+				hasLastMoving = true
+			}
+			if a.fly.moving || !hasLastMoving {
+				t.Fatalf("collapse did not settle cleanly: moving=%v samples=%v", a.fly.moving, hasLastMoving)
+			}
+			if !sawBlended {
+				t.Fatalf("collapse never showed an intermediate crossfade frame toward the source card")
+			}
+
+			landedPx := testImage(t, tt).RGBAAt(int(srcRect.X+srcRect.W/2), int(srcRect.Y+srcRect.H/2))
+			if landedPx.G < 190 || landedPx.R > 60 || landedPx.B > 90 {
+				t.Fatalf("landed source card pixel = %v, want green source artwork", landedPx)
+			}
+			diffR := math.Abs(float64(int(lastMovingPx.R) - int(landedPx.R)))
+			diffG := math.Abs(float64(int(lastMovingPx.G) - int(landedPx.G)))
+			diffB := math.Abs(float64(int(lastMovingPx.B) - int(landedPx.B)))
+			if diffR > 15 || diffG > 15 || diffB > 15 {
+				t.Fatalf("hard cut on landing handoff to different source artwork: lastMoving=%v landed=%v (delta R=%.0f G=%.0f B=%.0f)", lastMovingPx, landedPx, diffR, diffG, diffB)
 			}
 		})
 	}

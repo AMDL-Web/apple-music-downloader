@@ -31,6 +31,7 @@ type FlightSrc struct {
 	Tone, Dim, Shadow float32
 	Border            style.Color
 	HasVideo          bool
+	Art               string
 }
 
 // FlightText is where a text of the page that morphs is laid out, its

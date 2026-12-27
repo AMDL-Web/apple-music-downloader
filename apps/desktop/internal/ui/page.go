@@ -475,6 +475,24 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 						master, _ := a.pageMotion()
 						video := a.motionPlayer(master)
 						tone, dim, _, border, videoFade, jump := a.flyCover()
+						handoffImg, handoffMix := a.flyCoverHandoff(artwork, p.Hit.ArtworkURL, videoFade)
+						if handoffImg != nil {
+							videoFade = 0
+						}
+						previewImg := a.cachedArt(artwork)
+						previewArt := artwork
+						if previewImg == nil {
+							if handoffImg != nil {
+								previewImg = handoffImg
+								previewArt = a.fly.src[partCover].Art
+								if previewArt == "" {
+									previewArt = p.Hit.ArtworkURL
+								}
+							} else if p.Hit.ArtworkURL != "" {
+								previewImg = a.cachedArt(p.Hit.ArtworkURL)
+								previewArt = p.Hit.ArtworkURL
+							}
+						}
 						entityKey := p.ID
 						if entityKey == "" && j != nil {
 							entityKey = "job:" + j.ID
@@ -482,7 +500,8 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 						return widgets.Cover{
 							ArtTemplate:     artwork,
 							ArtPx:           max(512, int(size*2)),
-							Image:           a.Art.Preview(artwork),
+							Image:           previewImg,
+							ImageTemplate:   previewArt,
 							HoldArt:         holdArt,
 							ArtKey:          artKey,
 							UpdateArtSource: a.updateArtSource,
@@ -497,6 +516,8 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 							Border:          border,
 							Video:           video,
 							VideoFadeOut:    videoFade,
+							HandoffImage:    handoffImg,
+							HandoffMix:      handoffMix,
 							HoldVideo:       holdMotion,
 							Place:           place,
 						}
@@ -629,10 +650,17 @@ func (a *App) albumScreenMobile(c *ui.Context, layoutFn func() heroLayout, hcLiv
 						if entityKey == "" && j != nil {
 							entityKey = "job:" + j.ID
 						}
+						previewImg := a.cachedArt(artwork)
+						previewArt := artwork
+						if previewImg == nil && p.Hit.ArtworkURL != "" {
+							previewImg = a.cachedArt(p.Hit.ArtworkURL)
+							previewArt = p.Hit.ArtworkURL
+						}
 						return widgets.Cover{
 							ArtTemplate:     artwork,
 							ArtPx:           512,
-							Image:           a.Art.Preview(artwork),
+							Image:           previewImg,
+							ImageTemplate:   previewArt,
 							HoldArt:         holdArt,
 							ArtKey:          artKey,
 							UpdateArtSource: a.updateArtSource,

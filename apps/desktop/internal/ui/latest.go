@@ -335,7 +335,7 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 		a.inScreen(ScreenQueue, func() {
 			a.flySourceCoverFn(frame, source, radiusControl, nil, nil, lift.Peek, func() bool {
 				return (hover.Peek() || (a.fly.moving && a.fly.from == source)) && a.motionActive(coverMemo.Peek().motionURL)
-			})
+			}, func() string { return coverMemo.Peek().artURL })
 		})
 		// The real cover and its flight copy share the same inputs. Only
 		// entering or leaving this tile's flight can change its player.

@@ -51,6 +51,18 @@ func (a *App) peekArt(template string, px int) ui.ImageSource {
 	return a.Art.Peek(template, px)
 }
 
+// cachedArt returns an already-decoded cover for template at any cached size
+// without starting a fetch (handling both templated and fixed URLs).
+func (a *App) cachedArt(template string) ui.ImageSource {
+	if a.Art == nil || template == "" {
+		return nil
+	}
+	if img := a.Art.Preview(template); img != nil {
+		return img
+	}
+	return a.Art.Peek(template, 0)
+}
+
 // motionPlayer is the motion cover whose master playlist is master, or
 // nil: before it opens, while the desktop asks for less motion (no player
 // opens for a frame that would not move), and in a render without a window,

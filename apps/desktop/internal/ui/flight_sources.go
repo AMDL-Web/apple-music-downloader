@@ -88,6 +88,10 @@ func (a *App) evalSourceReg(reg *flightSourceReg) bool {
 	if reg.hasVideoFn != nil {
 		hasVideo = ui.Untrack(reg.hasVideoFn)
 	}
+	art := ""
+	if reg.artFn != nil {
+		art = ui.Untrack(reg.artFn)
+	}
 	size := reg.size
 	ink := float32(0)
 	if reg.hasSpan && box.W > 0 {
@@ -121,6 +125,7 @@ func (a *App) evalSourceReg(reg *flightSourceReg) bool {
 		Shadow:     shadow,
 		Border:     reg.border,
 		HasVideo:   hasVideo,
+		Art:        art,
 	}
 	return true
 }
@@ -219,7 +224,7 @@ func (a *App) evalBadgeReg(reg *flightBadgeReg) {
 // radius, as flySource does, with its tone, dim, hero shadow and optional
 // light-mode hairline border (widgets.Cover's Color, Dim, Shadow and Border):
 // the page's cover leaves and lands with them (flyCover), not with its own.
-func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shadow float32, border s.Color) {
+func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shadow float32, border s.Color, artFn func() string) {
 	a.registerSource(&flightSourceReg{
 		el:     el,
 		from:   from,
@@ -230,13 +235,14 @@ func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shad
 		dim:    dim,
 		shadow: shadow,
 		border: border,
+		artFn:  artFn,
 	})
 }
 
-// flySourceCoverFn is flySourceCover whose tone, dim, shadow and motion-video
-// state are read live on each flight frame (for heroes, retained rows and
-// lifted wall covers).
-func (a *App) flySourceCoverFn(el ui.Element, from string, radius float32, toneFn, dimFn, shadowFn func() float32, hasVideoFn func() bool) {
+// flySourceCoverFn is flySourceCover whose tone, dim, shadow, motion-video
+// state and artwork URL are read live on each flight frame (for heroes,
+// retained rows and lifted wall covers).
+func (a *App) flySourceCoverFn(el ui.Element, from string, radius float32, toneFn, dimFn, shadowFn func() float32, hasVideoFn func() bool, artFn func() string) {
 	a.registerSource(&flightSourceReg{
 		el:         el,
 		from:       from,
@@ -248,6 +254,7 @@ func (a *App) flySourceCoverFn(el ui.Element, from string, radius float32, toneF
 		dimFn:      dimFn,
 		shadowFn:   shadowFn,
 		hasVideoFn: hasVideoFn,
+		artFn:      artFn,
 	})
 }
 
@@ -318,14 +325,15 @@ func (a *App) flySourcePillFn(el ui.Element, from string, part flightPart, textF
 // flySourceCoverShown is flySourceCover for a cover that stays in view
 // beside the page, the sidebar card's: the page's cover leaves it and lands
 // on it, and it shows all the while.
-func (a *App) flySourceCoverShown(el ui.Element, from string, radius float32) {
+func (a *App) flySourceCoverShown(el ui.Element, from string, radius float32, artFn func() string) {
 	a.registerSource(&flightSourceReg{
-		el:   el,
-		from: from,
-		part: partCover,
-		size: radius,
-		hide: false,
-		tone: 1,
+		el:    el,
+		from:  from,
+		part:  partCover,
+		size:  radius,
+		hide:  false,
+		tone:  1,
+		artFn: artFn,
 	})
 }
 

@@ -409,9 +409,14 @@ func TestShowCoverSameEntityURLChangeKeepsOldImageUntilNewDecodes(t *testing.T) 
 		t.Fatalf("during same-entity cover replacement pixel = %v, flashed placeholder instead of holding old cover", c)
 	}
 
-	// Once the new cover finishes decoding, it replaces the old cover cleanly.
+	// Once the new cover finishes decoding, it crossfades smoothly from the old
+	// cover (never flashing the blue placeholder) and settles on green.
 	sigs["https://cdn.test/cover-new"].Set(solidBitmap(color.RGBA{30, 210, 40, 255}))
-	tt.Frame()
+	tt.Advance(coverReveal / 2)
+	if mid := testkit.RenderImage(t, tt).RGBAAt(20, 20); mid.R < 60 || mid.G < 60 || mid.B > 80 {
+		t.Fatalf("mid-replacement crossfade pixel = %v, want red/green blend with no blue placeholder flash", mid)
+	}
+	tt.Advance(coverReveal)
 	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.G < 180 || c.R > 80 {
 		t.Fatalf("after replacement decoded pixel = %v, want green", c)
 	}
@@ -725,6 +730,210 @@ func TestShowCoverVideoFadeOutCrossfadesToStill(t *testing.T) {
 	tt.Frame()
 	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 245 || c.B > 10 {
 		t.Fatalf("fade restored to 0 pixel = %v, want full red video again", c)
+	}
+}
+
+// TestShowCoverHandoffImageCrossfadesDirectlyOverVideoAndStill verifies that
+// HandoffImage + HandoffMix crossfades cleanly directly from a playing motion
+// video (or from a still image when no video plays) to the source card's static
+// artwork without bleeding an unrelated intermediate still image underneath.
+func TestShowCoverHandoffImageCrossfadesDirectlyOverVideoAndStill(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	makeSolid := func(col color.RGBA) ui.ImageSource {
+		img := image.NewRGBA(image.Rect(0, 0, 40, 40))
+		for y := range 40 {
+			for x := range 40 {
+				img.SetRGBA(x, y, col)
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		src, err := ui.DecodeImage(buf.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+
+	p, err := ui.NewVideoPlayer(redVideo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	blueStill := makeSolid(color.RGBA{0, 0, 255, 255})
+	greenSource := makeSolid(color.RGBA{0, 255, 0, 255})
+
+	mix := ui.NewSignal[float32](0)
+	useVideo := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			var vid *ui.VideoPlayer
+			if useVideo.Get() {
+				vid = p
+			}
+			return Cover{
+				Image:        blueStill,
+				Placeholder:  style.Hex("#111111"),
+				Size:         40,
+				Color:        1,
+				Video:        vid,
+				HandoffImage: greenSource,
+				HandoffMix:   mix.Get(),
+			}
+		})
+	}, 40, 40)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+
+	// 1) With video playing: red video -> green handoff directly (blue must not bleed in).
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 245 || c.G > 10 || c.B > 10 {
+		t.Fatalf("mix=0 with video pixel = %v, want full red video", c)
+	}
+	mix.Set(0.5)
+	tt.Frame()
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 90 || c.R > 165 || c.G < 90 || c.G > 165 || c.B > 15 {
+		t.Fatalf("mix=0.5 with video pixel = %v, want direct red/green blend with zero blue bleed", c)
+	}
+	mix.Set(1)
+	tt.Frame()
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.G < 245 || c.R > 10 || c.B > 10 {
+		t.Fatalf("mix=1 with video pixel = %v, want full green source artwork", c)
+	}
+	if !p.Playing() {
+		t.Fatalf("video player stopped while covered by HandoffImage; expected playback to continue")
+	}
+
+	// 2) Without video: blue detail still -> green handoff directly.
+	useVideo.Set(false)
+	mix.Set(0)
+	tt.Advance(time.Second)
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.B < 245 || c.G > 10 {
+		t.Fatalf("mix=0 without video pixel = %v, want full blue detail still", c)
+	}
+	mix.Set(0.5)
+	tt.Frame()
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.B < 90 || c.B > 165 || c.G < 90 || c.G > 165 {
+		t.Fatalf("mix=0.5 without video pixel = %v, want blended blue/green", c)
+	}
+	mix.Set(1)
+	tt.Frame()
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.G < 245 || c.B > 10 {
+		t.Fatalf("mix=1 without video pixel = %v, want full green source artwork", c)
+	}
+}
+
+// TestShowCoverCrossfadesDifferentArtworkOnSameEntity verifies that when a
+// cover initially displays a fallback image from a different artwork URL on
+// the same entity (e.g. a library PreviewImage while catalog artwork decodes),
+// resolving the new artwork crossfades smoothly instead of snapping in 1 frame,
+// while same-artwork resolution upgrades stay instant.
+func TestShowCoverCrossfadesDifferentArtworkOnSameEntity(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	makeSolid := func(col color.RGBA) ui.ImageSource {
+		img := image.NewRGBA(image.Rect(0, 0, 40, 40))
+		for y := range 40 {
+			for x := range 40 {
+				img.SetRGBA(x, y, col)
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		src, err := ui.DecodeImage(buf.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+
+	greenLib := makeSolid(color.RGBA{0, 255, 0, 255})
+	blueCat := makeSolid(color.RGBA{0, 0, 255, 255})
+	redHiRes := makeSolid(color.RGBA{255, 0, 0, 255})
+
+	// 1) Different artwork on same entity: crossfades smoothly over coverReveal.
+	held := ui.NewSignal[ui.ImageSource](nil)
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{
+				ArtTemplate:   "https://art.test/catalog/{w}x{h}bb.jpg",
+				ArtPx:         512,
+				Image:         greenLib,
+				ImageTemplate: "https://art.test/library-preview/{w}x{h}bb.jpg",
+				EntityKey:     "alb-1728495604",
+				HoldArt: func(string, int) (*ui.Signal[ui.ImageSource], func()) {
+					return held, func() {}
+				},
+				ArtKey: func(tmpl string, px int) (string, int) {
+					return tmpl, px
+				},
+				Placeholder: style.Hex("#111111"),
+				Size:        40,
+				Color:       1,
+			}
+		})
+	}, 40, 40)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Frame()
+
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.G < 245 || c.B > 10 {
+		t.Fatalf("initial fallback pixel = %v, want full green library preview", c)
+	}
+
+	// Catalog artwork finishes decoding: must crossfade smoothly (not snap in 1 frame).
+	held.Set(blueCat)
+	tt.Advance(coverReveal / 2)
+	mid := testkit.RenderImage(t, tt).RGBAAt(20, 20)
+	if mid.G < 60 || mid.G > 200 || mid.B < 60 || mid.B > 200 || mid.R > 15 {
+		t.Fatalf("mid-crossfade pixel = %v, want green/blue blend with zero dark dip", mid)
+	}
+	// Total opaque coverage (G + B) stays near 255 with no dip toward #111111 placeholder.
+	if int(mid.G)+int(mid.B) < 235 {
+		t.Fatalf("mid-crossfade dipped toward dark placeholder: pixel=%v (G+B=%d)", mid, int(mid.G)+int(mid.B))
+	}
+
+	tt.Advance(coverReveal)
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.B < 245 || c.G > 10 {
+		t.Fatalf("settled pixel = %v, want full blue catalog artwork", c)
+	}
+
+	// 2) Same artwork (empty ImageTemplate defaults to ArtTemplate): snaps immediately.
+	heldSame := ui.NewSignal[ui.ImageSource](nil)
+	tt2 := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{
+				ArtTemplate: "https://art.test/catalog/{w}x{h}bb.jpg",
+				ArtPx:       512,
+				Image:       blueCat,
+				EntityKey:   "alb-1728495604",
+				HoldArt: func(string, int) (*ui.Signal[ui.ImageSource], func()) {
+					return heldSame, func() {}
+				},
+				ArtKey: func(tmpl string, px int) (string, int) {
+					return tmpl, px
+				},
+				Placeholder: style.Hex("#111111"),
+				Size:        40,
+				Color:       1,
+			}
+		})
+	}, 40, 40)
+	defer tt2.Close()
+	tt2.SetScale(1)
+	tt2.Frame()
+	heldSame.Set(redHiRes)
+	tt2.Frame()
+	if c := testkit.RenderImage(t, tt2).RGBAAt(20, 20); c.R < 245 || c.B > 10 {
+		t.Fatalf("same-artwork upgrade pixel = %v, want instant full red hi-res", c)
 	}
 }
 

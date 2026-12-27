@@ -12,6 +12,12 @@ import (
 // shows it in grayscale, 1 in full color.
 type Cover struct {
 	Image ui.ImageSource
+	// ImageTemplate, when set alongside Image, identifies the artwork URL that
+	// Image came from when it differs from ArtTemplate (e.g. a source card
+	// fallback shown during a cold open before the detail artwork decodes).
+	// When the held ArtTemplate resolves to a different artwork key on the same
+	// entity, ShowCover crossfades smoothly from Image instead of snapping.
+	ImageTemplate string
 	// ArtTemplate and ArtPx, when paired with HoldArt, make ShowCover / Show
 	// retain the artwork entry directly via a per-entry Signal and release it
 	// on unmount or key change. When set, Image acts as an optional fallback
@@ -63,6 +69,14 @@ type Cover struct {
 	// underneath (0 shows the video at full opacity; 1 hides it completely),
 	// e.g. while a cover flies back to or from a static card.
 	VideoFadeOut float32
+	// HandoffImage, when set alongside HandoffMix > 0, crossfades the cover
+	// smoothly to or from a source card's already-decoded static artwork during
+	// a shared-element flight (e.g. when a library tile and catalog detail page
+	// resolve to different static artwork URLs).
+	HandoffImage ui.ImageSource
+	// HandoffMix controls the opacity of HandoffImage over the cover (0 hides
+	// it; 1 shows HandoffImage at full opacity and covers any video beneath).
+	HandoffMix float32
 	// HoldVideo, when set, is called when a VideoPlayer is mounted in the
 	// cover and returns a release callback run on unmount (keeping active
 	// motion covers alive past idleClose in retained mode).
@@ -269,7 +283,14 @@ func showStaticCover(cv Cover, resolvedImage func() ui.ImageSource) ui.Element {
 		s.Background(bg),
 		s.Shadow(shadows[0], shadows[1:]...),
 	}
+	handoffOp := float32(0)
+	if cv.HandoffImage != nil {
+		handoffOp = min(max(cv.HandoffMix, 0), 1)
+	}
 	videoScale := 1 - min(max(cv.VideoFadeOut, 0), 1)
+	if handoffOp >= 0.999 {
+		videoScale = 0
+	}
 	videoOpacity := func() float32 {
 		if videoAnim == nil {
 			return 0
@@ -354,6 +375,21 @@ func showStaticCover(cv Cover, resolvedImage func() ui.ImageSource) ui.Element {
 				)
 			})
 		}
+		if cv.HandoffImage != nil && handoffOp > 0.001 {
+			hAttrs := []s.Attr{
+				s.Width(s.Fill), s.Height(s.Fill),
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+			}
+			if shownPlayer != nil {
+				hAttrs = append(hAttrs, s.Radius(roundRadius))
+			} else {
+				hAttrs = append(hAttrs, s.Radius(cv.Radius))
+			}
+			if handoffOp < 0.999 {
+				hAttrs = append(hAttrs, s.Opacity(handoffOp))
+			}
+			ui.Image(func() ui.ImageSource { return cv.HandoffImage }).Fit(ui.Cover).Style(hAttrs...)
+		}
 		if cv.Border.IsSet() && cv.Border.A > 0 {
 			ui.Box().Style(
 				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
@@ -437,11 +473,32 @@ type artWatch struct {
 	template string
 }
 
+type coverImageSnap struct {
+	img    ui.ImageSource
+	key    string
+	entity string
+}
+
 // coverImage holds a changing artwork source for either a fixed or a
 // reactive cover. A larger bucket of the same artwork — or an updated URL for
 // the same EntityKey — keeps the previous picture visible until the new image
 // decodes. Another item must never inherit that picture.
 func coverImage(read func() Cover, cv0 Cover) func() ui.ImageSource {
+	snap := coverImageWithKey(read, cv0)
+	return func() ui.ImageSource { return snap().img }
+}
+
+func coverImageWithKey(read func() Cover, cv0 Cover) func() coverImageSnap {
+	keyOf := func(cv Cover, tmpl string) string {
+		if tmpl == "" {
+			return ""
+		}
+		if cv.ArtKey != nil {
+			k, _ := cv.ArtKey(tmpl, cv.ArtPx)
+			return k
+		}
+		return tmpl
+	}
 	artWatchOf := func(cv Cover) artWatch {
 		if cv.ArtTemplate == "" || cv.HoldArt == nil {
 			return artWatch{}
@@ -460,7 +517,8 @@ func coverImage(read func() Cover, cv0 Cover) func() ui.ImageSource {
 	}
 
 	var heldSig *ui.Signal[*ui.Signal[ui.ImageSource]]
-	var prevImg *ui.Signal[ui.ImageSource]
+	var heldMeta *ui.Signal[artIdentity]
+	var prevImg *ui.Signal[coverImageSnap]
 	if cv0.HoldArt != nil {
 		// Acquire the initial artwork hold synchronously during mount so covers
 		// already decoded in cache start at revealAnim=1 with zero 1-frame
@@ -472,7 +530,8 @@ func coverImage(read func() Cover, cv0 Cover) func() ui.ImageSource {
 			initSig, holdRel = cv0.HoldArt(cv0.ArtTemplate, cv0.ArtPx)
 		}
 		heldSig = ui.NewSignal[*ui.Signal[ui.ImageSource]](initSig)
-		prevImg = ui.NewSignal[ui.ImageSource](nil)
+		heldMeta = ui.NewSignal(cur.id)
+		prevImg = ui.NewSignal(coverImageSnap{})
 		ui.OnCleanup(func() {
 			if holdRel != nil {
 				holdRel()
@@ -496,14 +555,16 @@ func coverImage(read func() Cover, cv0 Cover) func() ui.ImageSource {
 			}
 			prev := cur.id
 			cur = next
-			var carry ui.ImageSource
+			var carry coverImageSnap
 			sameArtwork := next.id.hasArt && prev.hasArt && next.id.key == prev.key
 			sameEntity := next.id.hasArt && prev.hasArt && next.id.entity != "" && next.id.entity == prev.entity
 			if sameArtwork || sameEntity {
 				if s := heldSig.Peek(); s != nil {
-					carry = s.Peek()
+					if im := s.Peek(); im != nil {
+						carry = coverImageSnap{img: im, key: prev.key, entity: prev.entity}
+					}
 				}
-				if carry == nil {
+				if carry.img == nil {
 					carry = prevImg.Peek()
 				}
 			}
@@ -520,36 +581,46 @@ func coverImage(read func() Cover, cv0 Cover) func() ui.ImageSource {
 			}
 			holdRel = newRel
 			if newSig != nil && newSig.Peek() != nil {
-				carry = nil
+				carry = coverImageSnap{}
 			}
 			prevImg.Set(carry)
+			heldMeta.Set(next.id)
 			heldSig.Set(newSig)
 		})
 		ui.Watch(func() bool {
-			if prevImg.Get() == nil {
+			if prevImg.Get().img == nil {
 				return false
 			}
 			sig := heldSig.Get()
 			return sig != nil && sig.Get() != nil
 		}, func(clear, _ bool) {
 			if clear {
-				prevImg.Set(nil)
+				prevImg.Set(coverImageSnap{})
 			}
 		})
 	}
 
-	return func() ui.ImageSource {
+	return func() coverImageSnap {
 		if heldSig != nil {
 			if sig := heldSig.Get(); sig != nil {
 				if img := sig.Get(); img != nil {
-					return img
+					meta := heldMeta.Get()
+					return coverImageSnap{img: img, key: meta.key, entity: meta.entity}
 				}
-				if p := prevImg.Get(); p != nil {
+				if p := prevImg.Get(); p.img != nil {
 					return p
 				}
 			}
 		}
-		return read().Image
+		cv := read()
+		if cv.Image == nil {
+			return coverImageSnap{entity: cv.EntityKey}
+		}
+		k := keyOf(cv, cv.ImageTemplate)
+		if k == "" {
+			k = keyOf(cv, cv.ArtTemplate)
+		}
+		return coverImageSnap{img: cv.Image, key: k, entity: cv.EntityKey}
 	}
 }
 
@@ -575,11 +646,43 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 	colorAnim := ui.NewAnimated(initColor, ui.Smooth)
 	shownPlayer := ui.NewSignal(initPlayer)
 
-	resolvedImage := coverImage(read, cv0)
+	resolvedSnap := coverImageWithKey(read, cv0)
+	resolvedImage := func() ui.ImageSource { return resolvedSnap().img }
+
+	initSnap := ui.Untrack(resolvedSnap)
+	swapBase := ui.NewSignal[ui.ImageSource](nil)
+	swapAnim := ui.NewAnimated(1, ui.Animation{Duration: coverReveal, Ease: ui.EaseInOut})
+	lastSnap := initSnap
+	ui.Watch(resolvedSnap, func(next, _ coverImageSnap) {
+		prev := lastSnap
+		lastSnap = next
+		if prev.img == nil || next.img == nil || prev.img == next.img {
+			if next.img == nil {
+				swapBase.Set(nil)
+				swapAnim.Jump(1)
+			}
+			return
+		}
+		if prev.entity == next.entity && prev.key != "" && next.key != "" && prev.key != next.key {
+			swapBase.Set(prev.img)
+			swapAnim.Jump(0)
+			swapAnim.Animate(1, scaleAnim(c, ui.Animation{Duration: coverReveal, Ease: ui.EaseInOut}))
+			return
+		}
+		swapBase.Set(nil)
+		swapAnim.Jump(1)
+	})
+	ui.Watch(func() bool {
+		return swapBase.Get() != nil && swapAnim.Get() >= 0.999
+	}, func(clear, _ bool) {
+		if clear {
+			swapBase.Set(nil)
+		}
+	})
 
 	hasImg := func() bool { return resolvedImage() != nil }
 	initReveal := float32(0)
-	if ui.Untrack(hasImg) {
+	if initSnap.img != nil {
 		initReveal = 1
 	}
 	revealAnim := ui.NewAnimated(initReveal, ui.Animation{Duration: coverReveal, Ease: ui.EaseOut})
@@ -640,8 +743,20 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		}
 	})
 
+	handoffImg := func() ui.ImageSource { return read().HandoffImage }
+	handoffOpacity := func() float32 {
+		cv := read()
+		if cv.HandoffImage == nil {
+			return 0
+		}
+		return min(max(cv.HandoffMix, 0), 1)
+	}
 	videoOpacity := func() float32 {
-		fade := min(max(read().VideoFadeOut, 0), 1)
+		cv := read()
+		if cv.HandoffImage != nil && min(max(cv.HandoffMix, 0), 1) >= 0.999 {
+			return 0
+		}
+		fade := min(max(cv.VideoFadeOut, 0), 1)
 		return videoAnim.Get() * (1 - fade)
 	}
 	clipped := func() bool {
@@ -691,9 +806,9 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 
 	box.Children(func() {
 		ui.Show(func() bool {
-			return colorAnim.Get() < 0.999 && resolvedImage() != nil
+			return colorAnim.Get() < 0.999 && swapBase.Get() != nil && swapAnim.Get() < 0.999
 		}, func() {
-			ui.Image(resolvedImage).Fit(ui.Cover).Grayscale(true).Style(
+			ui.Image(swapBase.Get).Fit(ui.Cover).Grayscale(true).Style(
 				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
 				s.Position(s.Absolute), s.Top(0), s.Left(0),
 				ui.LiveOpacity(func() float32 {
@@ -706,13 +821,39 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 			)
 		})
 		ui.Show(func() bool {
+			return colorAnim.Get() < 0.999 && resolvedImage() != nil
+		}, func() {
+			ui.Image(resolvedImage).Fit(ui.Cover).Grayscale(true).Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+				ui.LiveOpacity(func() float32 {
+					op := float32(1)
+					if dim := read().Dim; dim > 0 {
+						op = 1 - dim*(1-colorAnim.Get())
+					}
+					return op * revealAnim.Get() * swapAnim.Get()
+				}),
+			)
+		})
+		ui.Show(func() bool {
+			return colorAnim.Get() > 0.001 && swapBase.Get() != nil && swapAnim.Get() < 0.999
+		}, func() {
+			ui.Image(swapBase.Get).Fit(ui.Cover).Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+				ui.LiveOpacity(func() float32 {
+					return colorAnim.Get() * revealAnim.Get()
+				}),
+			)
+		})
+		ui.Show(func() bool {
 			return colorAnim.Get() > 0.001 && resolvedImage() != nil
 		}, func() {
 			ui.Image(resolvedImage).Fit(ui.Cover).Style(
 				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
 				s.Position(s.Absolute), s.Top(0), s.Left(0),
 				ui.LiveOpacity(func() float32 {
-					return colorAnim.Get() * revealAnim.Get()
+					return colorAnim.Get() * revealAnim.Get() * swapAnim.Get()
 				}),
 			)
 		})
@@ -729,6 +870,15 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 				s.Width(s.Fill), s.Height(s.Fill),
 				s.Position(s.Absolute), s.Top(0), s.Left(0),
 				ui.LiveOpacity(videoOpacity),
+			)
+		})
+		ui.Show(func() bool {
+			return handoffImg() != nil && handoffOpacity() > 0.001
+		}, func() {
+			ui.Image(handoffImg).Fit(ui.Cover).Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+				ui.LiveOpacity(handoffOpacity),
 			)
 		})
 		ui.Show(func() bool {
