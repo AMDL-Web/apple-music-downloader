@@ -74,8 +74,9 @@ The [CI workflow](.github/workflows/ci.yml) (run directly on PRs and called by t
 unified [Main workflow](.github/workflows/main.yml) on every `main` push) also checks release files, Docker and
 upgrades on full runs. It selects Windows and browser tests by changed path
 on PRs. Every `main` push runs browser tests; every full push also tests Windows,
-and then automatically publishes the `main` Web Demo, deploys Pages when site files
-changed, or runs `release.yml` on `release: v...` commits.
+then Main publishes the Web Demo and deploys Pages when site files changed.
+Desktop inputs (including embedded Console files) trigger the full gate and
+two signed Main updates. Public release commits reuse the versioned assets.
 Unknown or capped file lists run everything.
 Register Windows-only tests in [the native test plan](.github/scripts/windows-tests.mjs);
 the same plan selects shared Go code for native testing.
@@ -255,7 +256,14 @@ follow [REVIEW.md](REVIEW.md); resolve every review thread before merging.
 Before a major upgrade, run the [media compatibility checklist](docs/media-compatibility.md)
 and record the tool versions, results and any untested cases.
 
-Maintainers cut releases from `main` by default via the unified **Main** pipeline (`.github/workflows/main.yml` -> `ci.yml` + `release.yml`), or manually via `workflow_dispatch` on `release.yml` as a fallback:
+Both automatic releases and manual [Release](.github/workflows/release.yml)
+dispatches use [Main](.github/workflows/main.yml). On a normal release CI
+tests the actual CLI and Web distribution once, then
+[publish-release.yml](.github/workflows/publish-release.yml) verifies the
+staged files and publishes them. Manual dispatch waits up to 15 minutes
+for pending push CI on the same SHA before deciding whether to reuse it.
+The [delivery guide](.github/release-notes/README.md#continuous-desktop-updates)
+covers the desktop feed and its rollout.
 
 - **Default trigger**: push a maintainer commit to `main` whose first line is `release: vX.Y.Z` (or `release: vX.Y.Z-rc.N`), or merge a Release PR with that exact title (Squash or Merge commit). Optional trailers (`Release-Draft`, `Release-Base`, `Release-Docker`, `Release-Full-Matrix`, `Release-Gates`) are accepted in the commit body or PR description. Stable auto-releases require a non-empty `.github/release-notes/<version>.md`; RC auto-releases forbid one. Keep prep-only commits prefixed with `docs(release): ...`.
 - **Stable releases (`vX.Y.Z`)**: reuse a completed full `main` push CI run

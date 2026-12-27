@@ -134,6 +134,8 @@ AMDL’s pure-Go engine supports multiple accounts and two-factor authentication
 
 Find other versions and `SHA256SUMS` on [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases). The desktop app supports in-app updates. The macOS builds are notarized by Apple. Windows installers are unsigned, and a portable `.tar.gz` is also available. See the [desktop installation guide](docs/install.md#the-desktop-app) for system requirements and package names.
 
+Choose Stable (default), RC, or Main in **Settings › Updates**. Main builds are available for Apple Silicon and Linux x86-64. Switching channels keeps your data and never downgrades the app.
+
 <a id="linux-install"></a>
 
 ### Linux CLI

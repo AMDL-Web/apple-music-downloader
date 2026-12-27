@@ -1,0 +1,133 @@
+name: Web Demo
+
+on:
+  workflow_call:
+    inputs:
+      action:
+        type: string
+        default: publish-web-demo
+      channel:
+        type: string
+        default: main
+      version:
+        type: string
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: amdl-web-demo-r2
+      queue: max
+    permissions:
+      contents: read
+      deployments: write
+      statuses: write
+    steps:
+      - name: Checkout verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Install Cloudflare CLI (workers/web)
+        run: npm --prefix workers/web ci
+
+      - name: Download prebuilt CLI/Web release artifact
+        if: inputs.channel != 'main'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: cli-dist
+          path: dist
+
+      - name: Extract versioned web bundle
+        if: inputs.channel != 'main'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/amdl-web-main"
+          tar -xzf "dist/amdl-web_${VERSION}.tar.gz" -C "$RUNNER_TEMP/amdl-web-main"
+
+      - name: Download prebuilt main web demo artifact
+        if: ${{ inputs.channel == 'main' && inputs.action == 'publish-web-demo' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: web-demo-main
+          path: ${{ runner.temp }}/amdl-web-main
+
+      - name: Run demo archive action
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          ACTION: ${{ inputs.action }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::WEB_DEMO_PUBLISH is enabled, but CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
+            exit 1
+          fi
+          export PATH="$PWD/workers/web/node_modules/.bin:$PATH"
+          case "$ACTION" in
+            publish-web-demo)
+              node workers/web/publish.mjs --profile demo publish "$CHANNEL" "$RUNNER_TEMP/amdl-web-main"
+              node workers/web/publish.mjs --profile demo cleanup --apply
+              ;;
+            purge-web-demo)
+              node workers/web/publish.mjs --profile demo purge
+              ;;
+            cleanup-web-demo)
+              node workers/web/publish.mjs --profile demo cleanup --apply
+              ;;
+            *)
+              echo "::error::Unknown action: $ACTION"
+              exit 1
+              ;;
+          esac
+
+      - name: Record GitHub deployment and commit status
+        if: ${{ inputs.action == 'publish-web-demo' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          head_sha=$(git rev-parse HEAD)
+          short_sha=${head_sha:0:8}
+          label="main · ${short_sha}"
+          deploy_url="https://demo.amdl.dev/?commit=${short_sha}"
+          if [ -n "$VERSION" ]; then
+            label="$VERSION"
+            deploy_url="https://demo.amdl.dev/?version=${VERSION}"
+          fi
+          dep_id=$(jq -n \
+            --arg ref "$head_sha" \
+            --arg desc "Publish web demo build (${label})" \
+            '{ref: $ref, environment: "web-demo", auto_merge: false, required_contexts: [], description: $desc}' \
+            | gh api -X POST "repos/${REPO}/deployments" --input - --jq '.id')
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg log "$RUN_URL" \
+            --arg desc "Live on demo.amdl.dev (${label})" \
+            '{state: "success", environment: "web-demo", environment_url: $url, log_url: $log, description: $desc, auto_inactive: true}' \
+            | gh api -X POST "repos/${REPO}/deployments/${dep_id}/statuses" --input - >/dev/null
+          jq -n \
+            --arg url "$deploy_url" \
+            --arg desc "Live on demo.amdl.dev (${label})" \
+            '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
+            | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null

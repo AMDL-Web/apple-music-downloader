@@ -145,8 +145,15 @@ installations:
 Because `amdl` dispatches directly into the desktop binary, in-place desktop updates
 keep the CLI on the same version automatically.
 
-The desktop app checks for updates under Settings › Updates, with options to check
-automatically, download updates in the background, and include prereleases. Releases
+In **Settings › Updates**, choose a channel and whether to check and download
+automatically. **Stable** is the default. **RC** follows release candidates and
+final releases. Existing installations with **Include prereleases** enabled
+keep following RC. **Main** follows signed builds from relevant changes on
+the main branch on Apple Silicon and Linux x86-64. The channels share one
+installation and data directory. Switching to a channel with an older build
+leaves the current version installed until a newer one is available.
+
+Releases
 built with an Ed25519 update signing key (`MYGO_UPDATER_PRIVATE_KEY` from
 `go tool mygo keygen`) attach signed update archives, delta patches (on stable releases), and per-platform
 `update-<os>-<arch>.json` manifests so writable installs (the Windows installer, Linux

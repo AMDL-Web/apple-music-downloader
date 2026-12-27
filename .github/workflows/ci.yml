@@ -1,7 +1,7 @@
 name: CI
 
 # Build, test and scan every pull request (and every push to main / release
-# gate via workflow_call from main.yml and release.yml). Setup steps
+# gate via workflow_call from main.yml). Setup steps
 # install the toolchain README.md lists (Go, Node.js, plus test-only ffmpeg for
 # internal/media golden reference parity). CI substitutes cover for test, running it
 # and the race shards alongside ci-go-checks and node-test. The
@@ -16,6 +16,13 @@ name: CI
 on:
   workflow_call:
     inputs:
+      release_version:
+        description: Build and stage the real release files in the full gate
+        type: string
+      release_commit:
+        type: string
+      release_date:
+        type: string
       force_full:
         description: Run the full release gate even when changed paths only touch light files
         required: false
@@ -524,9 +531,7 @@ jobs:
           echo "passed_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "full_passed=$full_passed" >> "$GITHUB_OUTPUT"
 
-  # The release's binaries job runs during Release, so a broken cross-build or
-  # render would fail a release. This builds and renders them for a made-up
-  # version on every push and warms the shared `dist` build cache.
+  # Normal releases use the same cross-build as CI and publish its verified files.
   dist:
     name: Release files
     needs: changes
@@ -554,7 +559,16 @@ jobs:
         run: command -v brotli >/dev/null || (sudo apt-get update -qq && sudo apt-get install -yq --no-install-recommends brotli)
 
       - name: Build and render the release files
+        if: inputs.release_version == ''
         run: make dist-check
+
+      - name: Build and stage the release files
+        if: inputs.release_version != ''
+        uses: ./.github/actions/release-files
+        with:
+          version: ${{ inputs.release_version }}
+          commit: ${{ inputs.release_commit }}
+          build_date: ${{ inputs.release_date }}
 
   # Starts the build on the files the newest release wrote, as an upgrade does:
   # a server install, the embedded backend, and a desktop install whose local

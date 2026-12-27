@@ -134,6 +134,8 @@ AMDL 是一款纯 Go 编写的 Apple Music 下载器，支持多账号和双重�
 
 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases) 提供各版本的安装包及 `SHA256SUMS` 校验文件。桌面端支持应用内更新。macOS 版已通过 Apple 公证。Windows 安装包尚未签名，也可选择便携版 `.tar.gz`。各平台的安装步骤与系统要求见[安装指南](docs/install.md#the-desktop-app)。
 
+在**设置 › 更新**里可以选择正式版（默认）、RC 或 Main。Main 支持 Apple Silicon 和 Linux x86-64。切换通道会保留数据，应用不会自动降级。
+
 <a id="linux-install"></a>
 
 ### Linux 命令行
