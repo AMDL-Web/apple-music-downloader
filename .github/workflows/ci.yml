@@ -67,6 +67,9 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       go: ${{ steps.paths.outputs.go }}
       windows_os: ${{ steps.paths.outputs.windows_os }}
@@ -74,6 +77,7 @@ jobs:
       pages: ${{ steps.paths.outputs.pages }}
       gpu_visual: ${{ steps.paths.outputs.gpu_visual }}
       heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
+      use_gcp: ${{ steps.runner.outputs.use_gcp }}
       use_blacksmith: ${{ steps.runner.outputs.use_blacksmith }}
       windows_runner: ${{ steps.z16.outputs.windows_runner }}
       use_z16_windows: ${{ steps.z16.outputs.use_z16_windows }}
@@ -83,16 +87,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
-
-      - name: Select heavy Linux runner
-        id: runner
-        uses: ./.github/actions/runner-select
-        with:
-          enabled: ${{ vars.BLACKSMITH_ENABLED }}
-          budget-minutes: ${{ vars.BLACKSMITH_BUDGET_MINUTES }}
-          org: ${{ github.repository_owner }}
-          org-token: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
-          is-fork: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
 
       - name: Classify the changed paths
         id: paths
@@ -112,6 +106,50 @@ jobs:
           [ -n "$PUSH_PATHS$files" ] || echo "the changed paths are unknown; every optional job runs"
           printf '%s\n' "$files" | node .github/scripts/changed-paths.mjs
 
+      - name: Probe self-hosted runners
+        id: probe
+        env:
+          IS_OFFICIAL_REPO: ${{ github.repository == 'AMDL-Web/apple-music-downloader' }}
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          HAS_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN != '' }}
+          RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
+        run: |
+          set -eu
+          runners_file=""
+          probe_error=false
+          if [ "$IS_OFFICIAL_REPO" = "true" ] && [ "$IS_FORK" != "true" ] && [ "$HAS_TOKEN" = "true" ]; then
+            runners_file="$RUNNER_TEMP/self-hosted-runners.json"
+            if ! curl -fsS --connect-timeout 5 --max-time 15 \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $RUNNER_PROBE_TOKEN" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+              -o "$runners_file"; then
+              rm -f "$runners_file"
+              runners_file=""
+              probe_error=true
+            fi
+          fi
+          {
+            echo "runners_file=$runners_file"
+            echo "probe_error=$probe_error"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Select heavy Linux runner
+        id: runner
+        uses: ./.github/actions/runner-select
+        with:
+          event-name: ${{ github.event_name }}
+          is-official-repo: ${{ github.repository == 'AMDL-Web/apple-music-downloader' }}
+          is-fork: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          gcp-enabled: ${{ vars.GCP_RUNNER_ENABLED }}
+          runners-file: ${{ steps.probe.outputs.runners_file }}
+          runners-probe-error: ${{ steps.probe.outputs.probe_error }}
+          enabled: ${{ vars.BLACKSMITH_ENABLED }}
+          budget-minutes: ${{ vars.BLACKSMITH_BUDGET_MINUTES }}
+          org: ${{ github.repository_owner }}
+          org-token: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
+
       - name: Select Z16 Windows and GPU runner
         id: z16
         env:
@@ -119,35 +157,61 @@ jobs:
           IS_OFFICIAL_REPO: ${{ github.repository == 'AMDL-Web/apple-music-downloader' }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           HAS_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN != '' }}
-          RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           GPU_VISUAL: ${{ steps.paths.outputs.gpu_visual }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
+          RUNNERS_FILE: ${{ steps.probe.outputs.runners_file }}
+          PROBE_ERROR: ${{ steps.probe.outputs.probe_error }}
         run: |
           set -eu
-          runners_file=""
-          probe_error=false
           gpu_already_signed=false
-          if [ "$IS_OFFICIAL_REPO" = "true" ] && [ "$IS_FORK" != "true" ] && [ "$HAS_TOKEN" = "true" ]; then
-            runners_file=$(mktemp)
-            if ! curl -fsS --connect-timeout 5 --max-time 15 \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer $RUNNER_PROBE_TOKEN" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
-              -o "$runners_file"; then
-              probe_error=true
-            fi
-          fi
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$GPU_VISUAL" = "true" ] && [ -n "$HEAD_SHA" ] && [ "$IS_OFFICIAL_REPO" = "true" ] && [ "$IS_FORK" != "true" ]; then
             gpu_already_signed=$(node .github/scripts/gpu-visual-gate.mjs --check-pr-signed 2>/dev/null || echo false)
           fi
-          RUNNERS_FILE="$runners_file" PROBE_ERROR="$probe_error" GPU_ALREADY_SIGNED="$gpu_already_signed" \
+          GPU_ALREADY_SIGNED="$gpu_already_signed" \
             node .github/scripts/select-z16-runner.mjs
-          rm -f "$runners_file"
+          rm -f "$RUNNERS_FILE"
+
+      - name: Authenticate to GCP for async runner wake
+        id: gcp-auth
+        if: >-
+          steps.paths.outputs.go == 'true' &&
+          steps.runner.outputs.need_gcp_wake == 'true' &&
+          github.event_name == 'pull_request' &&
+          github.repository == 'AMDL-Web/apple-music-downloader' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          vars.GCP_WIF_PROVIDER != '' &&
+          vars.GCP_CI_RUNNER_SA != '' &&
+          vars.GCP_CI_RUNNER_INSTANCE != '' &&
+          vars.GCP_CI_RUNNER_ZONE != '' &&
+          vars.GCP_PROJECT_ID != ''
+        continue-on-error: true
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_RUNNER_SA }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/compute
+
+      - name: Wake GCP C4D runner asynchronously
+        if: steps.gcp-auth.outcome == 'success' && steps.gcp-auth.outputs.access_token != ''
+        continue-on-error: true
+        env:
+          GCP_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
+          GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          GCP_ZONE: ${{ vars.GCP_CI_RUNNER_ZONE }}
+          GCP_INSTANCE: ${{ vars.GCP_CI_RUNNER_INSTANCE }}
+        run: |
+          set -eu
+          curl -fsS --connect-timeout 3 --max-time 8 -X POST \
+            -H "Authorization: Bearer $GCP_TOKEN" \
+            -H "Content-Length: 0" \
+            "https://compute.googleapis.com/compute/v1/projects/${GCP_PROJECT}/zones/${GCP_ZONE}/instances/${GCP_INSTANCE}/start" \
+            >/dev/null
+          echo "Triggered async start for GCP runner ${GCP_INSTANCE} (${GCP_ZONE}); this run proceeds immediately on fallback."
 
   # On official non-fork PRs touching UI/rendering paths, automatically run the
   # hardware GPU verification suite on the self-hosted Z16 Windows GPU runner
@@ -260,6 +324,185 @@ jobs:
           AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
         run: node .github/scripts/gpu-visual-gate.mjs --verify-pr
 
+  # Dispatch the heaviest test/race matrix first so critical-path jobs claim
+  # runners ahead of lighter checks whenever concurrency is busy.
+  #
+  # On pull requests, `Tests` runs plain `make test` (avoiding the ~90s
+  # `-coverpkg=./...` compile overhead and 1.8 GiB cover cache; main/release
+  # pushes still run `make cover` for full cross-package coverage summaries).
+  # Desktop UI race tests run dynamically 4-way balanced on a single heavy
+  # runner (GCP C4D → Blacksmith PR-only → ubuntu-latest), and all non-UI race
+  # packages (including internal/api) balance across three ubuntu-latest shards.
+  test:
+    name: ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ${{ fromJSON(matrix.heavy && needs.changes.outputs.heavy_runner || '["ubuntu-latest"]') }}
+    timeout-minutes: 25
+    strategy:
+      # Keep the other jobs running so one run shows every failure.
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Tests, target: tests, race_shard: '', heavy: true }
+          - { name: 'Race detector (desktop UI)', target: race-ui, race_shard: 'ui', heavy: true }
+          - { name: 'Race detector (other 1/3)', target: race, race_shard: '1/3', heavy: false }
+          - { name: 'Race detector (other 2/3)', target: race, race_shard: '2/3', heavy: false }
+          - { name: 'Race detector (other 3/3)', target: race, race_shard: '3/3', heavy: false }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare preinstalled toolchain on GCP C4D runner
+        if: ${{ matrix.heavy && needs.changes.outputs.use_gcp == 'true' }}
+        run: |
+          set -eu
+          go version
+          node -v
+          ffmpeg -version | head -n 1
+          test -n "$(fc-list :lang=ja)"
+          go mod download
+
+      - name: Install test-only ffmpeg oracle
+        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && (matrix.target == 'tests' || matrix.target == 'race') }}
+        uses: ./.github/actions/ffmpeg
+        with:
+          phase: start
+
+      # Overlap CJK font install with Go cache restore on race-ui (no ffmpeg dpkg contention).
+      - name: Install CJK font in the background
+        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && matrix.target == 'race-ui' }}
+        run: |
+          rm -f "$RUNNER_TEMP/cjk-font.rc" "$RUNNER_TEMP/cjk-font.log" "$RUNNER_TEMP/cjk-font.sh"
+          if [ -n "$(fc-list :lang=ja)" ]; then
+            echo 0 > "$RUNNER_TEMP/cjk-font.rc"
+            exit 0
+          fi
+          cat <<'EOF' > "$RUNNER_TEMP/cjk-font.sh"
+          set -u
+          export DEBIAN_FRONTEND=noninteractive
+          if sudo -E apt-get -o Dpkg::Lock::Timeout=60 update -qq &&
+            sudo -E apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk; then
+            echo 0 > "$RUNNER_TEMP/cjk-font.rc"
+          else
+            echo 1 > "$RUNNER_TEMP/cjk-font.rc"
+          fi
+          EOF
+          nohup setsid bash "$RUNNER_TEMP/cjk-font.sh" </dev/null > "$RUNNER_TEMP/cjk-font.log" 2>&1 &
+
+      - name: Set up Go
+        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') }}
+        uses: ./.github/actions/go
+        with:
+          name: ${{ matrix.target == 'tests' && (github.event_name == 'pull_request' && 'plain' || 'cover') || matrix.target }}
+          scope: ${{ matrix.target == 'tests' && (github.event_name == 'pull_request' && 'native' || 'cover') || matrix.target }}
+          save: ${{ (matrix.target == 'tests' || matrix.target == 'race-ui' || matrix.race_shard == '1/3') && 'auto' || 'false' }}
+
+      - name: Set up Node.js
+        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      # AMDL has zero runtime ffmpeg dependency, but internal/media/*_test.go
+      # synthesizes real codec fixtures and cross-checks pure-Go .m4a outputs
+      # against ffmpeg as an external golden oracle (skipping when absent).
+      - name: Wait for test-only ffmpeg oracle
+        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && (matrix.target == 'tests' || matrix.target == 'race') }}
+        uses: ./.github/actions/ffmpeg
+        with:
+          phase: wait
+          save: ${{ (matrix.target == 'tests' || matrix.race_shard == '1/3') && 'auto' || 'false' }}
+
+      - name: Wait for CJK font for desktop UI text-layout tests
+        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && matrix.target == 'race-ui' }}
+        run: |
+          for _ in $(seq 180); do
+            [ -f "$RUNNER_TEMP/cjk-font.rc" ] && break
+            sleep 1
+          done
+          if [ "$(cat "$RUNNER_TEMP/cjk-font.rc" 2>/dev/null)" != 0 ]; then
+            echo "::error::fonts-noto-cjk did not install within three minutes, or failed"
+            tail -40 "$RUNNER_TEMP/cjk-font.log" || true
+            exit 1
+          fi
+
+      - name: Install CJK font for desktop UI text-layout tests
+        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && matrix.target == 'tests' }}
+        run: test -n "$(fc-list :lang=ja)" || sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk)
+
+      # Sample the existing UI scenes once in the Tests binary. Only a broken
+      # capture fails the test. Inferred alignments are review hints.
+      - name: Enable desktop geometry audit
+        if: github.event_name == 'pull_request' && needs.changes.outputs.gpu_visual == 'true' && matrix.target == 'tests'
+        run: echo "AMDL_GEOMETRY_AUDIT_OUT=$RUNNER_TEMP/desktop-geometry" >> "$GITHUB_ENV"
+
+      - name: Test
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          RACE_SHARD: ${{ matrix.race_shard }}
+          EVENT_NAME: ${{ github.event_name }}
+          GO_TEST_RERUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
+          AMDL_SKIP_GPU_TESTS: '1'
+        run: |
+          set -eu
+          if [ "$MATRIX_TARGET" = "tests" ]; then
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              make test GO_TEST_FLAGS="-count=1"
+            else
+              make cover GO_TEST_RERUN="$GO_TEST_RERUN"
+            fi
+          else
+            make "$MATRIX_TARGET" RACE_SHARD="$RACE_SHARD" GO_TEST_RERUN="$GO_TEST_RERUN"
+          fi
+
+      - name: Summarize desktop geometry
+        if: env.AMDL_GEOMETRY_AUDIT_OUT != ''
+        run: cat "$AMDL_GEOMETRY_AUDIT_OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # Reproduce candidates on the exact base with the same runner and
+      # fonts. A clean audit needs no second build to clear an old comment.
+      - name: Identify geometry candidates
+        id: geometry
+        if: env.AMDL_GEOMETRY_AUDIT_OUT != ''
+        run: |
+          jq '{number, base: .pull_request.base.sha, head: .pull_request.head.sha}' "$GITHUB_EVENT_PATH" > "$AMDL_GEOMETRY_AUDIT_OUT/context.json"
+          if jq -e 'any(.Groups[]?; .Rule != "caption-axis")' "$AMDL_GEOMETRY_AUDIT_OUT/report.json" >/dev/null; then
+            echo 'compare=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out the PR base for geometry comparison
+        if: steps.geometry.outputs.compare == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        continue-on-error: true
+        id: baseline
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .geometry-base
+          persist-credentials: false
+
+      - name: Measure the same desktop scenes on the base
+        if: steps.baseline.outcome == 'success'
+        continue-on-error: true
+        working-directory: .geometry-base
+        env:
+          AMDL_SKIP_GPU_TESTS: '1'
+        run: |
+          AMDL_GEOMETRY_AUDIT_OUT="$RUNNER_TEMP/base-audit" go test -count=1 -run '^TestGeometryAudit$' ./apps/desktop/internal/ui
+          cp "$RUNNER_TEMP/base-audit/report.json" "$AMDL_GEOMETRY_AUDIT_OUT/base.json"
+
+      - name: Upload desktop geometry report
+        if: env.AMDL_GEOMETRY_AUDIT_OUT != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-geometry
+          path: ${{ env.AMDL_GEOMETRY_AUDIT_OUT }}
+          if-no-files-found: error
+          retention-days: 7
+
   # Split make ci-checks across four independent runners on full builds:
   # `unit` (fmt, native build, native/mygo vet, i18n), `cross` (windows/darwin/wasm
   # vet, tui-web), `lint` (staticcheck, govulncheck), and `scripts` (node-test,
@@ -362,163 +605,6 @@ jobs:
 
       - name: Lint release notes
         run: make lint-release-notes
-
-  # Every Go test (`make test`: unit, integration and the amdl end-to-end
-  # scripts) with a coverage summary on the run page (display only: no
-  # threshold, and it never fails a run), and the same tests under the race
-  # detector split across seven shards (two balanced desktop UI halves with a
-  # dedicated `race-ui` build cache on Blacksmith 4vCPU, two test-level halves
-  # of amdl/internal/api, and three package shards of the rest on free GitHub
-  # ubuntu-latest), all running in parallel.
-  test:
-    name: ${{ matrix.name }}
-    needs: changes
-    if: needs.changes.outputs.go == 'true'
-    runs-on: ${{ matrix.heavy && needs.changes.outputs.heavy_runner || 'ubuntu-latest' }}
-    timeout-minutes: 25
-    strategy:
-      # Keep the other jobs running so one run shows every failure.
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Tests, target: cover, cache_name: cover, cache_scope: cover, cache_save: auto, race_shard: '', heavy: true }
-          - { name: 'Race detector (desktop UI 1/2)', target: race-ui, cache_name: race-ui, cache_scope: race-ui, cache_save: 'false', race_shard: 'ui:1/2', heavy: true }
-          - { name: 'Race detector (desktop UI 2/2)', target: race-ui, cache_name: race-ui, cache_scope: race-ui, cache_save: auto, race_shard: 'ui:2/2', heavy: true }
-          - { name: 'Race detector (api 1/2)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'api:1/2', heavy: false }
-          - { name: 'Race detector (api 2/2)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'api:2/2', heavy: false }
-          - { name: 'Race detector (other 1/3)', target: race, cache_name: race, cache_scope: race, cache_save: auto, race_shard: 'other:1/3', heavy: false }
-          - { name: 'Race detector (other 2/3)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'other:2/3', heavy: false }
-          - { name: 'Race detector (other 3/3)', target: race, cache_name: race, cache_scope: race, cache_save: 'false', race_shard: 'other:3/3', heavy: false }
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 1
-
-      - name: Install test-only ffmpeg oracle
-        if: ${{ matrix.target == 'cover' || startsWith(matrix.race_shard, 'other:') }}
-        uses: ./.github/actions/ffmpeg
-        with:
-          phase: start
-
-      # Overlap CJK font install with Go cache restore on race-ui legs (no ffmpeg dpkg contention).
-      - name: Install CJK font in the background
-        if: ${{ matrix.target == 'race-ui' }}
-        run: |
-          rm -f "$RUNNER_TEMP/cjk-font.rc" "$RUNNER_TEMP/cjk-font.log" "$RUNNER_TEMP/cjk-font.sh"
-          if [ -n "$(fc-list :lang=ja)" ]; then
-            echo 0 > "$RUNNER_TEMP/cjk-font.rc"
-            exit 0
-          fi
-          cat <<'EOF' > "$RUNNER_TEMP/cjk-font.sh"
-          set -u
-          export DEBIAN_FRONTEND=noninteractive
-          if sudo -E apt-get -o Dpkg::Lock::Timeout=60 update -qq &&
-            sudo -E apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk; then
-            echo 0 > "$RUNNER_TEMP/cjk-font.rc"
-          else
-            echo 1 > "$RUNNER_TEMP/cjk-font.rc"
-          fi
-          EOF
-          nohup setsid bash "$RUNNER_TEMP/cjk-font.sh" </dev/null > "$RUNNER_TEMP/cjk-font.log" 2>&1 &
-
-      - name: Set up Go
-        uses: ./.github/actions/go
-        with:
-          name: ${{ matrix.cache_name }}
-          scope: ${{ matrix.cache_scope }}
-          save: ${{ matrix.cache_save }}
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
-
-      # AMDL has zero runtime ffmpeg dependency, but internal/media/*_test.go
-      # synthesizes real codec fixtures and cross-checks pure-Go .m4a outputs
-      # against ffmpeg as an external golden oracle (skipping when absent).
-      # Only coverage and other-package shards run internal/media; save on one heavy leg (Blacksmith)
-      # and one ubuntu-latest leg so both runner caches stay warm.
-      - name: Wait for test-only ffmpeg oracle
-        if: ${{ matrix.target == 'cover' || startsWith(matrix.race_shard, 'other:') }}
-        uses: ./.github/actions/ffmpeg
-        with:
-          phase: wait
-          save: ${{ (matrix.target == 'cover' || matrix.race_shard == 'other:1/3') && 'auto' || 'false' }}
-
-      - name: Wait for CJK font for desktop UI text-layout tests
-        if: ${{ matrix.target == 'race-ui' }}
-        run: |
-          for _ in $(seq 180); do
-            [ -f "$RUNNER_TEMP/cjk-font.rc" ] && break
-            sleep 1
-          done
-          if [ "$(cat "$RUNNER_TEMP/cjk-font.rc" 2>/dev/null)" != 0 ]; then
-            echo "::error::fonts-noto-cjk did not install within three minutes, or failed"
-            tail -40 "$RUNNER_TEMP/cjk-font.log" || true
-            exit 1
-          fi
-
-      - name: Install CJK font for desktop UI text-layout tests
-        if: ${{ matrix.target == 'cover' }}
-        run: test -n "$(fc-list :lang=ja)" || sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk)
-
-      # Sample the existing UI scenes once in the coverage binary. Only a
-      # broken capture fails the test. Inferred alignments are review hints.
-      - name: Enable desktop geometry audit
-        if: github.event_name == 'pull_request' && needs.changes.outputs.gpu_visual == 'true' && matrix.target == 'cover'
-        run: echo "AMDL_GEOMETRY_AUDIT_OUT=$RUNNER_TEMP/desktop-geometry" >> "$GITHUB_ENV"
-
-      - name: Test
-        env:
-          RACE_SHARD: ${{ matrix.race_shard }}
-          GO_TEST_RERUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
-          AMDL_SKIP_GPU_TESTS: '1'
-        run: make ${{ matrix.target }} RACE_SHARD="$RACE_SHARD" GO_TEST_RERUN="$GO_TEST_RERUN"
-
-      - name: Summarize desktop geometry
-        if: env.AMDL_GEOMETRY_AUDIT_OUT != ''
-        run: cat "$AMDL_GEOMETRY_AUDIT_OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
-
-      # Reproduce candidates on the exact base with the same runner and
-      # fonts. A clean audit needs no second build to clear an old comment.
-      - name: Identify geometry candidates
-        id: geometry
-        if: env.AMDL_GEOMETRY_AUDIT_OUT != ''
-        run: |
-          jq '{number, base: .pull_request.base.sha, head: .pull_request.head.sha}' "$GITHUB_EVENT_PATH" > "$AMDL_GEOMETRY_AUDIT_OUT/context.json"
-          if jq -e 'any(.Groups[]?; .Rule != "caption-axis")' "$AMDL_GEOMETRY_AUDIT_OUT/report.json" >/dev/null; then
-            echo 'compare=true' >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check out the PR base for geometry comparison
-        if: steps.geometry.outputs.compare == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        continue-on-error: true
-        id: baseline
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .geometry-base
-          persist-credentials: false
-
-      - name: Measure the same desktop scenes on the base
-        if: steps.baseline.outcome == 'success'
-        continue-on-error: true
-        working-directory: .geometry-base
-        env:
-          AMDL_SKIP_GPU_TESTS: '1'
-        run: |
-          AMDL_GEOMETRY_AUDIT_OUT="$RUNNER_TEMP/base-audit" go test -count=1 -run '^TestGeometryAudit$' ./apps/desktop/internal/ui
-          cp "$RUNNER_TEMP/base-audit/report.json" "$AMDL_GEOMETRY_AUDIT_OUT/base.json"
-
-      - name: Upload desktop geometry report
-        if: env.AMDL_GEOMETRY_AUDIT_OUT != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: desktop-geometry
-          path: ${{ env.AMDL_GEOMETRY_AUDIT_OUT }}
-          if-no-files-found: error
-          retention-days: 7
 
   # The console's browser tests (apps/console/e2e): Playwright against the real
   # embedded console and the in-memory demo backend, with axe accessibility

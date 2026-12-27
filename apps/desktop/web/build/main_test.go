@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -80,5 +82,45 @@ func TestPublishBundleDirReplacesOwnedBundle(t *testing.T) {
 	}
 	if m, err := wasmconsole.LoadManifest(outDir); err != nil || m.Version != "v2.7.0" {
 		t.Fatalf("loaded manifest = %+v, err=%v", m, err)
+	}
+}
+
+func TestCompressWASMRoundTripsGzipAndBrotli(t *testing.T) {
+	t.Parallel()
+	payload := bytes.Repeat([]byte("amdl-wasm-payload-0123456789"), 256)
+
+	gzOnly, brNil, err := compressWASM(payload, false, "test")
+	if err != nil {
+		t.Fatalf("compressWASM(gzip only): %v", err)
+	}
+	if brNil != nil {
+		t.Fatalf("expected nil brotli output when withBrotli=false, got %d bytes", len(brNil))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gzOnly))
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	gotGz, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || !bytes.Equal(gotGz, payload) {
+		t.Fatalf("gzip roundtrip mismatch: err=%v len=%d", err, len(gotGz))
+	}
+
+	brBin, err := exec.LookPath("brotli")
+	if err != nil {
+		t.Skip("brotli CLI not installed")
+	}
+	gzBoth, brBoth, err := compressWASM(payload, true, "test")
+	if err != nil {
+		t.Fatalf("compressWASM(gzip+brotli): %v", err)
+	}
+	if !bytes.Equal(gzBoth, gzOnly) {
+		t.Fatalf("gzip output differed under concurrent brotli mode")
+	}
+	dec := exec.Command(brBin, "-d", "-c")
+	dec.Stdin = bytes.NewReader(brBoth)
+	gotBr, err := dec.Output()
+	if err != nil || !bytes.Equal(gotBr, payload) {
+		t.Fatalf("brotli roundtrip mismatch: err=%v len=%d", err, len(gotBr))
 	}
 }

@@ -217,17 +217,31 @@ test('desktop UI race jobs (legacy single and 2-way shards), CI wall speed, and 
       ],
     },
   };
+  const consolidatedMain = {
+    id: 'suite-33',
+    checkRuns: {
+      totalCount: 5,
+      nodes: [
+        mk('CI / Tests', 120),
+        mk('CI / Race detector (desktop UI)', 110),
+        mk('CI / Race detector (other 1/3)', 105),
+        mk('CI / Race detector (other 2/3)', 100),
+        mk('CI / Race detector (other 3/3)', 115),
+      ],
+    },
+  };
   const { api } = fixture({
-    mainUnified: [run(31, 'success'), run(32, 'success')],
-    suites: [legacyMain, splitMain],
+    mainUnified: [run(31, 'success'), run(32, 'success'), run(33, 'success')],
+    suites: [legacyMain, splitMain, consolidatedMain],
     cacheUsage: { active_caches_size_in_bytes: Math.round(9.2 * 1024 * 1024 * 1024), active_caches_count: 60 },
   });
   const summary = render(await collect(api, now), repo);
   assert.match(summary, /Actions cache: 9\.20 \/ 10\.00 GiB \(92\.0%, 60 caches\) — \*\*WARNING: near 10 GiB eviction limit\*\*/);
-  assert.match(summary, /main · desktop UI \| 2 \| 140 \/ 420 \| 155 \/ 420 \| 0 \/ 15 \| 0 \/ 1/);
+  assert.match(summary, /main · desktop UI \| 3 \|/);
   assert.match(summary, /main · api \| 2 \|/);
-  assert.match(summary, /main · full CI \| 2 \| 185 \/ 420/);
-  assert.match(summary, /\| Race detector \(desktop UI\) \| 1 \| 420 \| 420 \|/);
+  assert.match(summary, /main · other \| 3 \|/);
+  assert.match(summary, /main · full CI \| 3 \|/);
+  assert.match(summary, /\| Race detector \(desktop UI\) \| 2 \| 110 \| 420 \|/);
   assert.doesNotMatch(summary, /Build main web demo/);
 });
 

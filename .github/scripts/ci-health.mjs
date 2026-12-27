@@ -162,7 +162,7 @@ export function isSetupFailure(name = '') {
 }
 
 const raceGroups = ['desktop UI', 'api', 'other'];
-const requiredRaceGroups = ['api', 'other'];
+const requiredRaceGroups = ['other'];
 const raceShardName = /^Race detector \((desktop UI|api|other)(?: (\d+)\/(\d+))?\)$/;
 const MAX_RED_SCANS = 30;
 const MAX_PR_TIMING_SUITES = 200;

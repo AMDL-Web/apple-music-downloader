@@ -132,6 +132,39 @@ func TestUpdateItemAndAddEventGroupCommitCoalescing(t *testing.T) {
 		records[w] = make([]callRecord, perWorker)
 	}
 
+	type callInput struct {
+		item  domain.JobItem
+		event domain.Event
+	}
+	inputs := make([][]callInput, workers)
+	for w := range workers {
+		inputs[w] = make([]callInput, perWorker)
+		local := items[w]
+		for step := 1; step <= perWorker; step++ {
+			local.Progress.Download = float64(step) / float64(perWorker)
+			local.Progress.DownloadBytes = int64(step * 4096)
+			if step == perWorker {
+				local.Status = domain.ItemCompleted
+				local.Progress.Saved = true
+			}
+			local.UpdatedAt = now()
+			msg := fmt.Sprintf("w%02d-s%02d", w, step)
+			payload, err := json.Marshal(map[string]any{"worker": w, "step": step})
+			must(t, err)
+			inputs[w][step-1] = callInput{
+				item: local,
+				event: domain.Event{
+					JobID:   job.ID,
+					ItemID:  local.ID,
+					Type:    domain.EventItemProgress,
+					Phase:   string(local.Status),
+					Message: msg,
+					Payload: payload,
+				},
+			}
+		}
+	}
+
 	txBefore := s.itemProgressTxCount()
 	startGate := make(chan struct{})
 	var ready, wg sync.WaitGroup
@@ -139,31 +172,11 @@ func TestUpdateItemAndAddEventGroupCommitCoalescing(t *testing.T) {
 
 	for w := range workers {
 		wg.Go(func() {
-			local := items[w]
 			ready.Done()
 			<-startGate
 			for step := 1; step <= perWorker; step++ {
-				local.Progress.Download = float64(step) / float64(perWorker)
-				local.Progress.DownloadBytes = int64(step * 4096)
-				if step == perWorker {
-					local.Status = domain.ItemCompleted
-					local.Progress.Saved = true
-				}
-				local.UpdatedAt = now()
-				msg := fmt.Sprintf("w%02d-s%02d", w, step)
-				payload, err := json.Marshal(map[string]any{"worker": w, "step": step})
-				if err != nil {
-					t.Errorf("marshal payload: %v", err)
-					return
-				}
-				ev, err := s.UpdateItemAndAddEvent(ctx, local, domain.Event{
-					JobID:   job.ID,
-					ItemID:  local.ID,
-					Type:    domain.EventItemProgress,
-					Phase:   string(local.Status),
-					Message: msg,
-					Payload: payload,
-				})
+				in := inputs[w][step-1]
+				ev, err := s.UpdateItemAndAddEvent(ctx, in.item, in.event)
 				if err != nil {
 					t.Errorf("worker %d step %d: %v", w, step, err)
 					return
@@ -173,10 +186,10 @@ func TestUpdateItemAndAddEventGroupCommitCoalescing(t *testing.T) {
 					return
 				}
 				records[w][step-1] = callRecord{
-					itemID:  local.ID,
+					itemID:  in.item.ID,
 					step:    step,
 					eventID: ev.ID,
-					msg:     msg,
+					msg:     in.event.Message,
 				}
 			}
 		})

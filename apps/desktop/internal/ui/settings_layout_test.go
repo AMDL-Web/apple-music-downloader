@@ -1,3 +1,7 @@
+// Pure single-threaded layout/copy checks; covered by make test.
+
+//go:build !race
+
 package ui
 
 import (

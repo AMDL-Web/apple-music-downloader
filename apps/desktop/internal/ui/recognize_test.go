@@ -504,6 +504,7 @@ func testRecognizeAfterPrefetch(t *testing.T, timed bool, excess time.Duration) 
 	var cmds []string
 	var startedTracks []listening.Track
 	var startedStart listening.Start
+	var playedAt time.Time
 	playCalled := make(chan struct{}, 1)
 	p.Send = func(cmd string, _ float64) {
 		cmds = append(cmds, cmd)
@@ -515,6 +516,7 @@ func testRecognizeAfterPrefetch(t *testing.T, timed bool, excess time.Duration) 
 		}
 	}
 	p.Play = func(q []listening.Track, start listening.Start) {
+		playedAt = time.Now()
 		startedTracks = q
 		startedStart = start
 		p.Begin(q, start)
@@ -637,9 +639,10 @@ func testRecognizeAfterPrefetch(t *testing.T, timed bool, excess time.Duration) 
 	if startedStart.SyncAnchor.Offset != 61500*time.Millisecond {
 		t.Fatalf("SyncAnchor.Offset = %v, want 61.5s", startedStart.SyncAnchor.Offset)
 	}
-	want := startedStart.SyncAnchor.Offset + window
-	if startedStart.Position < want-500*time.Millisecond || startedStart.Position > want+4500*time.Millisecond {
-		t.Fatalf("initial live Position = %v, want near %v", startedStart.Position, want)
+	minPos := startedStart.SyncAnchor.Offset + window - 500*time.Millisecond
+	want := startedStart.SyncAnchor.PositionAt(playedAt)
+	if startedStart.Position < minPos || startedStart.Position < want-500*time.Millisecond || startedStart.Position > want+500*time.Millisecond {
+		t.Fatalf("initial live Position = %v, want near %v (min %v)", startedStart.Position, want, minPos)
 	}
 	assertNoTesterDiagnostics(t, tt)
 }

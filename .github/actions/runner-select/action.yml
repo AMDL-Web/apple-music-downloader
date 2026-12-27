@@ -1,15 +1,37 @@
 name: Select heavy Linux runner
 description: >-
-  Routes heavy Linux CI/Release jobs to Blacksmith 4vCPU runners while monthly
-  free-tier quota remains, and automatically falls back to GitHub's free
-  ubuntu-latest runner on fork PRs, manual kill switch, quota exhaustion, or
-  quota check failure.
+  Routes heavy Linux PR jobs across a 3-tier fail-safe cascade:
+  1) Self-hosted GCP C4D Linux runner (when online on same-repo PRs),
+  2) Blacksmith 4vCPU runner (same-repo PRs only while monthly quota remains),
+  3) GitHub's free ubuntu-latest runner (fallback for non-PR runs, forks,
+     offline GCP, kill switches, or exhausted quota).
 
 inputs:
+  event-name:
+    description: GitHub event name (only pull_request may use GCP or Blacksmith).
+    default: ''
+  is-official-repo:
+    description: "'true' when running inside the official repository."
+    default: 'true'
+  is-fork:
+    description: "'true' for pull requests from external forks."
+    default: 'false'
+  gcp-enabled:
+    description: Optional repo variable (vars.GCP_RUNNER_ENABLED).
+    default: ''
+  gcp-label:
+    description: Self-hosted runner label identifying GCP C4D Linux runners.
+    default: gcp-c4d
+  runners-file:
+    description: Path to a pre-fetched /actions/runners JSON payload.
+    default: ''
+  runners-probe-error:
+    description: "'true' if probing /actions/runners failed."
+    default: 'false'
   enabled:
     description: >-
       Optional repo variable (vars.BLACKSMITH_ENABLED). Set to 'false' to
-      force ubuntu-latest without editing workflows.
+      disable Blacksmith without editing workflows.
     default: ''
   budget-minutes:
     description: >-
@@ -25,17 +47,20 @@ inputs:
       Optional Blacksmith organization token (secrets.BLACKSMITH_ORG_TOKEN)
       for automatic month-to-date usage checks via `blacksmith usage`.
     default: ''
-  is-fork:
-    description: "'true' for pull requests from external forks."
-    default: 'false'
 
 outputs:
   heavy_runner:
-    description: Runner label for heavy Linux jobs.
+    description: JSON array of runner labels for heavy Linux jobs.
     value: ${{ steps.decide.outputs.heavy_runner }}
+  use_gcp:
+    description: "'true' when routing heavy Linux PR jobs to GCP C4D."
+    value: ${{ steps.decide.outputs.use_gcp }}
   use_blacksmith:
-    description: "'true' when routing heavy Linux jobs to Blacksmith."
+    description: "'true' when routing heavy Linux PR jobs to Blacksmith."
     value: ${{ steps.decide.outputs.use_blacksmith }}
+  need_gcp_wake:
+    description: "'true' when GCP C4D is enabled on a same-repo PR but currently offline."
+    value: ${{ steps.decide.outputs.need_gcp_wake }}
   reason:
     description: Human-readable routing reason.
     value: ${{ steps.decide.outputs.reason }}
@@ -43,8 +68,27 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Check GCP C4D runner availability
+      id: gcp
+      shell: bash
+      env:
+        EVENT_NAME: ${{ inputs.event-name || github.event_name }}
+        IS_OFFICIAL_REPO: ${{ inputs.is-official-repo }}
+        IS_FORK: ${{ inputs.is-fork }}
+        GCP_RUNNER_ENABLED: ${{ inputs.gcp-enabled }}
+        GCP_RUNNER_LABEL: ${{ inputs.gcp-label }}
+        RUNNERS_FILE: ${{ inputs.runners-file }}
+        RUNNERS_PROBE_ERROR: ${{ inputs.runners-probe-error }}
+      run: node .github/scripts/select-runner.mjs --check-gcp-online
+
     - name: Restore Blacksmith CLI cache
-      if: inputs.org-token != '' && inputs.enabled != 'false' && inputs.is-fork != 'true'
+      if: >-
+        steps.gcp.outputs.gcp_online != 'true' &&
+        (inputs.event-name == 'pull_request' || (inputs.event-name == '' && github.event_name == 'pull_request')) &&
+        inputs.is-official-repo == 'true' &&
+        inputs.is-fork != 'true' &&
+        inputs.org-token != '' &&
+        inputs.enabled != 'false'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ~/.local/share/blacksmith-cli
@@ -52,7 +96,13 @@ runs:
 
     - name: Query Blacksmith month-to-date usage
       id: usage
-      if: inputs.org-token != '' && inputs.enabled != 'false' && inputs.is-fork != 'true'
+      if: >-
+        steps.gcp.outputs.gcp_online != 'true' &&
+        (inputs.event-name == 'pull_request' || (inputs.event-name == '' && github.event_name == 'pull_request')) &&
+        inputs.is-official-repo == 'true' &&
+        inputs.is-fork != 'true' &&
+        inputs.org-token != '' &&
+        inputs.enabled != 'false'
       shell: bash
       env:
         BLACKSMITH_DISABLE_AUTO_UPDATE: '1'
@@ -111,9 +161,15 @@ runs:
       id: decide
       shell: bash
       env:
+        EVENT_NAME: ${{ inputs.event-name || github.event_name }}
+        IS_OFFICIAL_REPO: ${{ inputs.is-official-repo }}
+        IS_FORK: ${{ inputs.is-fork }}
+        GCP_RUNNER_ENABLED: ${{ inputs.gcp-enabled }}
+        GCP_RUNNER_LABEL: ${{ inputs.gcp-label }}
+        RUNNERS_FILE: ${{ inputs.runners-file }}
+        RUNNERS_PROBE_ERROR: ${{ inputs.runners-probe-error }}
         BLACKSMITH_ENABLED: ${{ inputs.enabled }}
         BLACKSMITH_BUDGET_MINUTES: ${{ inputs.budget-minutes }}
-        IS_FORK: ${{ inputs.is-fork }}
         HAS_TOKEN: ${{ inputs.org-token != '' }}
         USAGE_FILE: ${{ steps.usage.outputs.file }}
         USAGE_ERROR: ${{ steps.usage.outputs.error == 'true' }}

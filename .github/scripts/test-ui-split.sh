@@ -10,11 +10,12 @@ set -f
 
 go_bin="${GO:-go}"
 build_flags="${GO_BUILD_FLAGS:-}"
+test_flags="${GO_TEST_FLAGS:-}"
 split="${TEST_UI_SPLIT:-1}"
 
 if [ "$split" = "0" ]; then
   # shellcheck disable=SC2086
-  exec "$go_bin" test $build_flags ./...
+  exec "$go_bin" test $build_flags $test_flags ./...
 fi
 
 all_pkgs=$("$go_bin" list ./...)
@@ -40,7 +41,7 @@ done
 
 if [ -z "$ui_pkg" ]; then
   # shellcheck disable=SC2086
-  exec "$go_bin" test $build_flags ./...
+  exec "$go_bin" test $build_flags $test_flags ./...
 fi
 
 # MyGo serializes frames per process. Keep the exact same 4-way RE2-safe
@@ -66,23 +67,23 @@ trap 'rm -rf "$tmp"' EXIT
 trap '[ -n "$pid1" ] && kill "$pid1" 2>/dev/null || true; [ -n "$pid2" ] && kill "$pid2" 2>/dev/null || true; [ -n "$pid3" ] && kill "$pid3" 2>/dev/null || true; [ -n "$pid4" ] && kill "$pid4" 2>/dev/null || true; rm -rf "$tmp"; exit 130' INT TERM
 
 # shellcheck disable=SC2086
-"$go_bin" test $build_flags -run="$shard1" "$ui_pkg" >"$tmp/ui-1" 2>&1 &
+"$go_bin" test $build_flags $test_flags -run="$shard1" "$ui_pkg" >"$tmp/ui-1" 2>&1 &
 pid1=$!
 # shellcheck disable=SC2086
-"$go_bin" test $build_flags -run="$shard2" "$ui_pkg" >"$tmp/ui-2" 2>&1 &
+"$go_bin" test $build_flags $test_flags -run="$shard2" "$ui_pkg" >"$tmp/ui-2" 2>&1 &
 pid2=$!
 # shellcheck disable=SC2086
-"$go_bin" test $build_flags -run="$shard3" "$ui_pkg" >"$tmp/ui-3" 2>&1 &
+"$go_bin" test $build_flags $test_flags -run="$shard3" "$ui_pkg" >"$tmp/ui-3" 2>&1 &
 pid3=$!
 # shellcheck disable=SC2086
-"$go_bin" test $build_flags -skip="$shard4_skip" "$ui_pkg" >"$tmp/ui-4" 2>&1 &
+"$go_bin" test $build_flags $test_flags -skip="$shard4_skip" "$ui_pkg" >"$tmp/ui-4" 2>&1 &
 pid4=$!
 
 result=0
 if [ -n "$other_pkgs" ]; then
   other_status=0
   # shellcheck disable=SC2086
-  "$go_bin" test $build_flags $other_pkgs || other_status=$?
+  "$go_bin" test $build_flags $test_flags $other_pkgs || other_status=$?
   if [ "$other_status" -ne 0 ]; then
     result=1
   fi
