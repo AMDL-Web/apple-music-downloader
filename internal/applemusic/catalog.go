@@ -320,6 +320,19 @@ func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids [
 	return out, err
 }
 
+// CachedAlbum returns a cloned catalog album if it is already warm in the
+// process-wide cache, without performing any network I/O.
+func (c *CatalogClient) CachedAlbum(storefront, id string) (Collection, bool) {
+	if c == nil || c.cache == nil || storefront == "" || id == "" {
+		return Collection{}, false
+	}
+	val, ok := c.cache.Get(c.catalogKey("album", storefront, id))
+	if !ok {
+		return Collection{}, false
+	}
+	return cloneCollection(val.(Collection)), true
+}
+
 // Album reads a catalog album with every page of its tracks, each carrying the
 // album-level fields (album artist, release, label, disc and track totals).
 func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Collection, error) {
@@ -408,6 +421,19 @@ func (c *CatalogClient) PlaylistSummary(ctx context.Context, storefront, id, med
 		return Collection{}, cleanAMPAPIError(err)
 	}
 	return col, nil
+}
+
+// CachedStation returns a cached station summary if it is already warm in the
+// process-wide cache, without performing any network I/O.
+func (c *CatalogClient) CachedStation(storefront, id string) (StationInfo, bool) {
+	if c == nil || c.cache == nil || storefront == "" || id == "" {
+		return StationInfo{}, false
+	}
+	val, ok := c.cache.Get(c.catalogKey("station", storefront, id))
+	if !ok {
+		return StationInfo{}, false
+	}
+	return val.(StationInfo), true
 }
 
 // Station shares the short-lived catalog read between preview, live-stream

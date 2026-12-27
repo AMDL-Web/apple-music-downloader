@@ -219,6 +219,7 @@ func (a *App) start(d *downloadAsk) {
 			replaceSlots = &confirmed
 		}
 	}
+	s.RememberHitPreview(d.hit)
 	s.ResetWithReplaceSlots(ref, songs, d.codecOrder(), replaceSlots, uikit.HitName(d.hit))
 }
 

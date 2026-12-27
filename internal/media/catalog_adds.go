@@ -13,10 +13,17 @@ import (
 )
 
 var (
-	_ jobs.Catalog                 = (*Downloader)(nil)
-	_ jobs.JobMetadataCatalog      = (*Downloader)(nil)
-	_ jobs.JobMetadataBatchCatalog = (*Downloader)(nil)
+	_ jobs.Catalog                  = (*Downloader)(nil)
+	_ jobs.JobMetadataCatalog       = (*Downloader)(nil)
+	_ jobs.JobMetadataBatchCatalog  = (*Downloader)(nil)
+	_ jobs.CachedJobMetadataCatalog = (*Downloader)(nil)
 )
+
+type cachedPreviewCatalog interface {
+	CachedAlbum(storefront, id string) (applemusic.Collection, bool)
+	CachedMusicVideo(storefront, id string) (applemusic.Song, bool)
+	CachedStation(storefront, id string) (applemusic.StationInfo, bool)
+}
 
 type playlistSummaryCatalog interface {
 	PlaylistSummary(ctx context.Context, storefront, id, mediaUserToken string) (applemusic.Collection, error)
@@ -229,6 +236,75 @@ func (d *Downloader) AlbumMetadataBatch(ctx context.Context, storefront string, 
 		out[id] = albumPreviewMetadata(col, storefront)
 	}
 	return out, nil
+}
+
+// CachedJobMetadata implements jobs.CachedJobMetadataCatalog: it returns
+// already-warm display metadata from the process-wide catalog cache without
+// performing any network I/O.
+func (d *Downloader) CachedJobMetadata(target jobs.JobMetadataTarget) (jobs.JobMetadata, bool) {
+	if target.ID == "" || d.catalog == nil {
+		return jobs.JobMetadata{}, false
+	}
+	cc, ok := d.catalog.(cachedPreviewCatalog)
+	if !ok {
+		return jobs.JobMetadata{}, false
+	}
+	sf := strings.ToLower(strings.TrimSpace(target.Storefront))
+	if sf == "" {
+		sf = strings.ToLower(strings.TrimSpace(d.tokens.DefaultRegion()))
+	}
+	if sf == "" {
+		sf = strings.ToLower(strings.TrimSpace(d.baseConfig().Catalog.DefaultStorefront))
+	}
+	candidates := make([]string, 0, 4)
+	if sf != "" {
+		candidates = append(candidates, sf)
+		candidates = append(candidates, d.otherStorefronts(sf)...)
+	}
+	switch target.Kind {
+	case string(domain.ResourceAlbum):
+		if applemusic.IsLibraryAlbumID(target.ID) {
+			return jobs.JobMetadata{}, false
+		}
+		for _, region := range candidates {
+			if album, hit := cc.CachedAlbum(region, target.ID); hit {
+				return albumPreviewMetadata(album, region), true
+			}
+		}
+	case string(domain.ResourceMusicVideo):
+		for _, region := range candidates {
+			if mv, hit := cc.CachedMusicVideo(region, target.ID); hit {
+				artworkURL, colors := mv.DisplayArtwork()
+				return jobs.JobMetadata{
+					Storefront:    region,
+					Title:         mv.Name,
+					ArtworkURL:    artworkURL,
+					ArtistName:    mv.ArtistName,
+					ArtistID:      mv.ArtistID,
+					ArtistURL:     mv.ArtistURL,
+					AlbumName:     mv.AlbumName,
+					ReleaseDate:   mv.ReleaseDate,
+					Genre:         applemusic.PrimaryGenre(mv.GenreNames),
+					DurationMS:    mv.DurationInMillis,
+					ContentRating: mv.ContentRating,
+					ArtworkColors: artworkColors(colors),
+				}, true
+			}
+		}
+	case string(applemusic.TypeStation):
+		for _, region := range candidates {
+			if info, hit := cc.CachedStation(region, target.ID); hit {
+				return jobs.JobMetadata{
+					Storefront:    region,
+					Title:         info.Name,
+					ArtworkURL:    info.ArtworkURL,
+					CuratorName:   applemusic.StationCuratorName,
+					ArtworkColors: artworkColors(info.ArtworkColors),
+				}, true
+			}
+		}
+	}
+	return jobs.JobMetadata{}, false
 }
 
 // JobMetadata implements jobs.JobMetadataCatalog: it fetches basic display

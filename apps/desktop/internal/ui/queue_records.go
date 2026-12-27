@@ -377,6 +377,7 @@ func (a *App) rowCover(read func() rowCoverState) ui.Element {
 				ground = adaptiveInk.Track
 			}
 			return widgets.Cover{
+				Image:           a.Art.Preview(st.url),
 				ArtTemplate:     st.url,
 				ArtPx:           88,
 				HoldArt:         a.holdArt,

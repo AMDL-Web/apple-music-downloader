@@ -131,6 +131,12 @@ func (m *Manager) queueRecordRunAtLocked(ctx context.Context, kind domain.Resour
 	}
 	if rec.preview != nil {
 		applyPreviewToJob(&job, *rec.preview)
+	} else if meta, ok := m.cachedJobMetadata(JobMetadataTarget{
+		Kind:       string(kind),
+		ID:         id,
+		Storefront: m.readStorefront(rec.pin),
+	}); ok {
+		applyPreviewToJob(&job, meta)
 	}
 	if plan != nil {
 		if job.Plan, err = encodePlan(*plan); err != nil {

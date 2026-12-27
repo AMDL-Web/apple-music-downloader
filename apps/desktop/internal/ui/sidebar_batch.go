@@ -87,10 +87,23 @@ func (a *App) batchCovers(read func() store.Batch) {
 				ui.Box().Style(style.Position(style.Absolute), style.Top(offset), style.Right(offset)).Children(func() {
 					widgets.ShowCover(func() widgets.Cover {
 						_ = a.sig.revJobStatus.Get()
+						cur := a.Store.Job(j.ID)
+						if cur == nil {
+							cur = j
+						}
 						return widgets.Cover{
-							ArtTemplate: j.ArtworkURL, ArtPx: 80, HoldArt: a.holdArt, ArtKey: artKey,
-							Placeholder: jobPalette(j, false).Bg, Border: adaptiveInk.SidebarBg,
-							Size: 32, Radius: radiusInner, Color: 1,
+							Image:           a.Art.Preview(cur.ArtworkURL),
+							ArtTemplate:     cur.ArtworkURL,
+							ArtPx:           80,
+							HoldArt:         a.holdArt,
+							ArtKey:          artKey,
+							UpdateArtSource: a.updateArtSource,
+							EntityKey:       "job:" + j.ID,
+							Placeholder:     jobPalette(cur, false).Bg,
+							Border:          adaptiveInk.SidebarBg,
+							Size:            32,
+							Radius:          radiusInner,
+							Color:           1,
 						}
 					})
 				})

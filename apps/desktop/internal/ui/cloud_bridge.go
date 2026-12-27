@@ -36,6 +36,10 @@ func (h cloudHost) HoldArt(template string, px int) (*ui.Signal[ui.ImageSource],
 	return h.App.holdArt(template, px)
 }
 
+func (h cloudHost) PreviewArt(template string) ui.ImageSource {
+	return h.App.Art.Preview(template)
+}
+
 func (h cloudHost) IsPhone() bool { return h.App.isPhone() }
 
 func (h cloudHost) PageURL(p *store.AlbumPage, j *store.Job) string { return h.App.pageURL(p, j) }
