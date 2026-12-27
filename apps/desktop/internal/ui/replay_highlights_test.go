@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
@@ -1140,5 +1141,113 @@ func TestReplayHighlightDualLayerSlideTransition(t *testing.T) {
 	}
 	if slices.Contains(tt.Texts(), locales.ReplayShare()) {
 		t.Errorf("Outro settled must unmount outer Share pill, found in %q", tt.Texts())
+	}
+}
+
+func TestReplayHighlightPrismBackdrop(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	stops := replayPaletteStops("year-2026", 2026, true)
+	samples := []struct {
+		name string
+		col  s.Color
+		deep s.Color
+	}{
+		{
+			name: "cover",
+			col:  s.RGB(replayCoverFallbackRGB[0], replayCoverFallbackRGB[1], replayCoverFallbackRGB[2]),
+			deep: replayHeroColors(replayCoverFallbackRGB[0], replayCoverFallbackRGB[1], replayCoverFallbackRGB[2]).Text4,
+		},
+		{
+			name: "milestones",
+			col:  s.RGB(replayMilestoneRGB[0], replayMilestoneRGB[1], replayMilestoneRGB[2]),
+			deep: s.RGB(replayMilestoneDeepRGB[0], replayMilestoneDeepRGB[1], replayMilestoneDeepRGB[2]),
+		},
+		{
+			name: "sampled-crimson",
+			col:  s.RGB(0x8A, 0x22, 0x56),
+			deep: replayHeroColors(0x8A, 0x22, 0x56).Text4,
+		},
+	}
+	for _, tc := range samples {
+		outer := replayPrismColors(tc.col, tc.deep, stops, true)
+		inner := replayPrismColors(tc.col, tc.deep, stops, false)
+		seenOuter := make(map[s.Color]struct{}, 5)
+		seenInner := make(map[s.Color]struct{}, 5)
+		for i := range 5 {
+			if outer[i].A == 0 {
+				t.Errorf("%s outer[%d] has zero alpha: %v", tc.name, i, outer[i])
+			}
+			if inner[i].A == 0 {
+				t.Errorf("%s inner[%d] has zero alpha: %v", tc.name, i, inner[i])
+			}
+			if inner[i].A >= outer[i].A {
+				t.Errorf("%s inner[%d] alpha %d not softer than outer %d", tc.name, i, inner[i].A, outer[i].A)
+			}
+			if inner[i].A > 62 { // <= 0.24 * 255
+				t.Errorf("%s inner[%d] alpha %d exceeds 0.24 contrast cap", tc.name, i, inner[i].A)
+			}
+			seenOuter[outer[i]] = struct{}{}
+			seenInner[inner[i]] = struct{}{}
+		}
+		if len(seenOuter) != 5 {
+			t.Errorf("%s outer produced %d distinct colors, want 5: %v", tc.name, len(seenOuter), outer)
+		}
+		if len(seenInner) != 5 {
+			t.Errorf("%s inner produced %d distinct colors, want 5: %v", tc.name, len(seenInner), inner)
+		}
+	}
+
+	for _, flat := range []bool{true, false} {
+		t.Run(fmt.Sprintf("flat=%v", flat), func(t *testing.T) {
+			a, _ := newTestApp(mode.Settings{})
+			a.Art = nil
+			a.FlatBackdrop = flat
+			period, abridged := makeFull2026ReplayFixture()
+			a.Store.Replay.Periods = map[string]store.ReplayPeriodState{
+				"year-2026": {PeriodID: "year-2026", Loaded: true, Data: period},
+			}
+			a.Store.Replay.Abridged = map[int]store.ReplayAbridgedState{
+				2026: {Year: 2026, Loaded: true, Data: abridged},
+			}
+			a.replay.highlightsOpen = true
+			a.replay.periodID = "year-2026"
+			a.replay.section = "highlights"
+			a.replay.highlightsMuted = true
+			a.replay.highlightsSlide = 0
+
+			tt := ui.NewTester(func() {
+				a.attachCtx(ui.Current())
+				a.replayHighlightsOverlay()
+			}, 1280, 800)
+			defer tt.Close()
+
+			tt.Frame()
+			if !tt.HasText("2026") {
+				t.Fatalf("flat=%v cover slide missing 2026 in %q", flat, tt.Texts())
+			}
+			if flat {
+				if td, ok := tt.NextTimer(); ok {
+					t.Fatalf("flat=true Highlight Reel scheduled prism animation timer (%v)", td)
+				}
+			} else {
+				if _, ok := tt.NextTimer(); !ok {
+					t.Fatal("flat=false Highlight Reel did not schedule 30 fps prism aurora timer")
+				}
+			}
+
+			// Step slides and ensure backdrop color transitions & rendering stay healthy.
+			tt.Key(0, ui.KeyDown)
+			tt.Advance(80 * time.Millisecond)
+			if a.replay.highlightsSlide != 1 || !tt.HasText("126,483") {
+				t.Fatalf("flat=%v failed stepping to Intro slide: idx=%d texts=%q", flat, a.replay.highlightsSlide, tt.Texts())
+			}
+			tt.Key(0, ui.KeyEscape)
+			tt.Advance(20 * time.Millisecond)
+			if a.replay.highlightsOpen {
+				t.Fatalf("flat=%v Escape did not close Highlight Reel", flat)
+			}
+		})
 	}
 }

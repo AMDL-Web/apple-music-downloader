@@ -11,13 +11,12 @@ import (
 )
 
 // prismGlow renders an asymmetric, slowly flowing five-color ambient mesh
-// using AMDL's signature five-member MyGO!!!!! icon spectrum (coral rose, warm
-// amber gold, sky blue, emerald mint, twilight violet). A low-frequency domain
-// warp turns the soft Gaussian light pools into organic liquid folds,
-// evaluated in floating point and dithered once so dark grounds stay
-// completely free of 8-bit banding.
+// using a low-frequency domain warp that turns soft Gaussian light pools into
+// organic liquid folds, plus an optional float32-composited rounded-rectangle
+// drop shadow, evaluated in floating point and dithered once so dark grounds
+// stay completely free of 8-bit banding.
 var prismGlow = MustCompileBackdrop(`package main
-
+` + boxShadowGLSL + `
 var Ground vec4
 var C0 vec4
 var C1 vec4
@@ -27,6 +26,10 @@ var C4 vec4
 
 var Size vec2
 var Time float
+
+var ShadowRect vec4
+var ShadowParams vec2
+var ShadowColor vec4
 
 func softBlob(p vec2, center vec2, radius vec2) float {
 	d := (p - center) / radius
@@ -88,19 +91,27 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	c = mix(c, C3.rgb, mMint)
 	c = mix(c, C4.rgb, mIndigo)
 
+	if ShadowColor.a > 0.001 && ShadowParams.x > 0.001 {
+		sa := ShadowColor.a * boxShadow(pos, ShadowRect, ShadowParams.x, ShadowParams.y)
+		c = mix(c, ShadowColor.rgb, sa)
+	}
+
 	return finishBackdrop(vec4(c, 1), dst.xy)
 }
 `)
 
 var (
-	prismGround = prismGlow.Uniform("Ground")
-	prismC0     = prismGlow.Uniform("C0")
-	prismC1     = prismGlow.Uniform("C1")
-	prismC2     = prismGlow.Uniform("C2")
-	prismC3     = prismGlow.Uniform("C3")
-	prismC4     = prismGlow.Uniform("C4")
-	prismSize   = prismGlow.Uniform("Size")
-	prismTime   = prismGlow.Uniform("Time")
+	prismGround       = prismGlow.Uniform("Ground")
+	prismC0           = prismGlow.Uniform("C0")
+	prismC1           = prismGlow.Uniform("C1")
+	prismC2           = prismGlow.Uniform("C2")
+	prismC3           = prismGlow.Uniform("C3")
+	prismC4           = prismGlow.Uniform("C4")
+	prismSize         = prismGlow.Uniform("Size")
+	prismTime         = prismGlow.Uniform("Time")
+	prismShadowRect   = prismGlow.Uniform("ShadowRect")
+	prismShadowParams = prismGlow.Uniform("ShadowParams")
+	prismShadowColor  = prismGlow.Uniform("ShadowColor")
 )
 
 // AMDL icon spectrum colors sourced from brand (MyGO!!!!! five-member palette).
@@ -112,30 +123,67 @@ var (
 	IconIndigo = brand.IconIndigo
 )
 
-const prismBackdropFrameRate float32 = 30
+const (
+	prismBackdropFrameRate float32 = 30
+	defaultPrismPhase      float32 = 2.4
+)
 
-// ShowPrismBackdrop renders an asymmetric, slowly flowing five-color ambient
-// wash over ground using AMDL's icon palette. Motion is paced at 30 fps via
-// Painter.AnimationFrameRate so ProMotion displays can step down instead of
-// running at full refresh rate, pauses automatically when the window is hidden
-// or Reduce Motion is enabled, and follows the active theme live.
-func ShowPrismBackdrop(ground s.Color, flat bool) {
-	if flat {
+// PrismBackdrop configures a full-screen, slowly flowing five-color
+// ambient mesh rendered with the shared prismGlow shader (float32 +
+// single IGN dither -> zero 8-bit banding).
+type PrismBackdrop struct {
+	Ground       s.Color
+	Colors       [5]s.Color // each color's Alpha controls its blend strength
+	InitialPhase float32    // defaults to 2.4 when <= 0
+	Shadow       *BackdropShadowSource
+	Flat         bool
+}
+
+// ShowPrismBackdropWith renders a reactive full-screen, slowly flowing
+// five-color ambient mesh configured by read. Motion is paced at 30 fps via
+// Painter.AnimationFrameRate when visible and Reduce Motion is off, while
+// reactive palette/ground updates trigger immediate repaints even between ticks
+// or under Reduce Motion.
+func ShowPrismBackdropWith(read func() PrismBackdrop) {
+	if read == nil {
 		return
 	}
 	c := ui.Current()
 	hidden := c.WindowHidden()
 
-	const initialPhase = float32(2.4)
-	phase := initialPhase
+	cur := ui.Untrack(read)
+	phase := cur.InitialPhase
+	if phase <= 0 {
+		phase = defaultPrismPhase
+	}
 	lastTick := time.Time{}
 	moving := false
 	v := prismGlow.NewValues()
+	var solidVals, bgVals *shader.Values
 
-	layer := ui.Box().Key("prism-backdrop").Style(
+	var layer ui.Element
+	hostBounds := func() ui.Rect {
+		if layer.Valid() {
+			return layer.Bounds()
+		}
+		return ui.Rect{}
+	}
+
+	layer = ui.Box().Key("prism-backdrop").Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 	).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		b := cur
+		if b.Flat {
+			if b.Shadow.hasSource() {
+				if solidVals == nil {
+					solidVals = softShadowSolid.NewValues()
+					bgVals = softShadowBackdrop.NewValues()
+				}
+				drawFlatBackdropShadows(p, r, b.Shadow.eval(hostBounds()), b.Ground, solidVals, bgVals)
+			}
 			return
 		}
 		if moving && !p.ReduceMotion() {
@@ -149,23 +197,66 @@ func ShowPrismBackdrop(ground s.Color, flat bool) {
 			lastTick = now
 			p.AnimationFrameRate(prismBackdropFrameRate)
 		}
-		aRose, aAmber, aSky, aMint, aIndigo := float32(0.15), float32(0.10), float32(0.16), float32(0.12), float32(0.17)
-		if !p.Theme().Dark {
-			aRose, aAmber, aSky, aMint, aIndigo = 0.11, 0.09, 0.12, 0.09, 0.12
-		}
-		v.Color(prismGround, ground)
-		v.Color(prismC0, IconRose.Alpha(aRose)).
-			Color(prismC1, IconAmber.Alpha(aAmber)).
-			Color(prismC2, IconSky.Alpha(aSky)).
-			Color(prismC3, IconMint.Alpha(aMint)).
-			Color(prismC4, IconIndigo.Alpha(aIndigo))
+		v.Color(prismGround, b.Ground)
+		v.Color(prismC0, b.Colors[0]).
+			Color(prismC1, b.Colors[1]).
+			Color(prismC2, b.Colors[2]).
+			Color(prismC3, b.Colors[3]).
+			Color(prismC4, b.Colors[4])
 		v.Vec2(prismSize, r.W, r.H).Float(prismTime, phase)
+		var sh BackdropShadow
+		if b.Shadow.hasSource() {
+			sh = b.Shadow.eval(hostBounds())[0]
+		}
+		setBackdropShadowUniforms(v, prismShadowRect, prismShadowParams, prismShadowColor, sh)
 		prismGlow.Draw(p, r, shader.Options{Values: v})
 	})
 
 	ui.Effect(func() {
-		moving = !hidden.Get() && !c.Preferences().ReduceMotion
-		lastTick = time.Time{}
-		layer.Repaint()
+		next := read()
+		isHidden := hidden.Get()
+		reduceMotion := c.Preferences().ReduceMotion
+		nextMoving := !next.Flat && !isHidden && !reduceMotion
+		wasMoving := moving
+		wasFlatNoShadow := cur.Flat && !cur.Shadow.hasSource()
+		isFlatNoShadow := next.Flat && !next.Shadow.hasSource()
+		cur = next
+		moving = nextMoving
+		if nextMoving != wasMoving {
+			lastTick = time.Time{}
+		}
+		if !(wasFlatNoShadow && isFlatNoShadow) {
+			layer.Repaint()
+		}
+	})
+}
+
+// ShowPrismBackdrop renders an asymmetric, slowly flowing five-color ambient
+// wash over ground using AMDL's icon palette. Motion is paced at 30 fps via
+// Painter.AnimationFrameRate so ProMotion displays can step down instead of
+// running at full refresh rate, pauses automatically when the window is hidden
+// or Reduce Motion is enabled, and follows the active theme live.
+func ShowPrismBackdrop(ground s.Color, flat bool) {
+	if flat {
+		return
+	}
+	c := ui.Current()
+	ShowPrismBackdropWith(func() PrismBackdrop {
+		aRose, aAmber, aSky, aMint, aIndigo := float32(0.15), float32(0.10), float32(0.16), float32(0.12), float32(0.17)
+		if th := c.Theme(); th != nil && !th.Dark {
+			aRose, aAmber, aSky, aMint, aIndigo = 0.11, 0.09, 0.12, 0.09, 0.12
+		}
+		return PrismBackdrop{
+			Ground: ground,
+			Colors: [5]s.Color{
+				IconRose.Alpha(aRose),
+				IconAmber.Alpha(aAmber),
+				IconSky.Alpha(aSky),
+				IconMint.Alpha(aMint),
+				IconIndigo.Alpha(aIndigo),
+			},
+			InitialPhase: defaultPrismPhase,
+			Flat:         flat,
+		}
 	})
 }

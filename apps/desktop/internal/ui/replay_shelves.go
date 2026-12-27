@@ -1462,16 +1462,38 @@ func (a *App) replaySeeAllScreen(periodID, viewName string) {
 		}
 		vSt := a.Store.ReplayState().View(periodID, viewName)
 		if st.loading && vSt.Data == nil {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(12, 0)).Children(func() {
+			key := canonicalReplaySectionKey(viewName)
+			artRadius := float32(radiusInner)
+			if key == "top-artists" || key == "top-artist-by-month" {
+				artRadius = radiusFull
+			}
+			isGenre := key == "top-genres"
+			ui.Column().Key("replay-view-skeleton").Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 				for i := range 8 {
-					ui.Row().Key(i).Style(style.Height(trackRowHeight), style.Align(style.Center), style.Gap(12), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0)).Children(func() {
-						uikit.Skeleton(20, 11)
-						uikit.Skeleton(40, 40)
-						ui.Column().Style(style.Grow(1), style.Gap(6)).Children(func() {
-							uikit.Skeleton(float32(160+(i*43)%150), 12)
-							uikit.Skeleton(100, 10)
+					ui.Column().Key(i).Style(
+						style.Width(style.Fill),
+						style.Padding(trackInset, 0, trackInset, 0),
+						style.BorderColor(adaptiveInk.Line),
+						style.BorderWidth(0, 0, 1, 0),
+					).Children(func() {
+						ui.Row().Style(
+							uikit.StTrackRow,
+							style.Width(style.Fill),
+							style.MinHeight(trackRowHeight-2*trackInset),
+							style.Gap(12),
+						).Children(func() {
+							ui.Row().Style(style.Width(28), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+								uikit.Skeleton(14, 12)
+							})
+							if !isGenre {
+								uikit.Skeleton(40, 40).Style(style.Radius(artRadius), style.NoShrink(true))
+							}
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+								uikit.Skeleton(float32(160+(i*43)%150), 15)
+								uikit.Skeleton(100, 12)
+							})
+							uikit.Skeleton(64, 13).Style(style.NoShrink(true))
 						})
-						uikit.Skeleton(64, 11)
 					})
 				}
 			})

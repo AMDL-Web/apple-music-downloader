@@ -4,8 +4,10 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -642,8 +644,8 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 	if tt.HasText("295") {
 		t.Fatalf("All-Time displayed TopSongCount 295 instead of UniqueSongCount 2,779 in %q", tt.Texts())
 	}
-	if !tt.HasText("ALL TIME · 2019–2026") {
-		t.Fatalf("All-Time eyebrow missing %q in %q", "ALL TIME · 2019–2026", tt.Texts())
+	if !tt.HasText("2019–2026") || !tt.HasText("ALL TIME") {
+		t.Fatalf("All-Time missing year-span sub-pill or eyebrow in %q", tt.Texts())
 	}
 	if n := countOccurrences("450,123"); n != 1 {
 		t.Fatalf("All-Time hero minutes duplicated (%d occurrences of 450,123) in %q", n, tt.Texts())
@@ -653,8 +655,8 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 	}
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
-	if !tt.HasText("历年精选 · 2019–2026") {
-		t.Fatalf("zh-Hans All-Time eyebrow missing %q in %q", "历年精选 · 2019–2026", tt.Texts())
+	if !tt.HasText("2019–2026") || !tt.HasText("历年精选") {
+		t.Fatalf("zh-Hans All-Time missing year-span sub-pill or eyebrow in %q", tt.Texts())
 	}
 	if n := countOccurrences("450,123"); n != 1 {
 		t.Fatalf("zh-Hans All-Time hero minutes duplicated (%d occurrences of 450,123) in %q", n, tt.Texts())
@@ -718,9 +720,11 @@ func TestReplayFormattingHelpers(t *testing.T) {
 	if got := replayPeriodEyebrow(&domain.ReplayPeriod{ID: "year-2026", Period: "year", Year: 2026}, idx); got != "2026" {
 		t.Errorf("replayPeriodEyebrow(year) = %q, want %q", got, "2026")
 	}
-	wantAllTime := locales.ReplayAllTime() + " · 2019–2026"
-	if got := replayPeriodEyebrow(&domain.ReplayPeriod{ID: "all-time", Period: "all-time"}, idx); got != wantAllTime {
-		t.Errorf("replayPeriodEyebrow(all-time) = %q, want %q", got, wantAllTime)
+	if got := replayPeriodEyebrow(&domain.ReplayPeriod{ID: "all-time", Period: "all-time"}, idx); got != locales.ReplayAllTime() {
+		t.Errorf("replayPeriodEyebrow(all-time) = %q, want %q", got, locales.ReplayAllTime())
+	}
+	if got := replayAllTimeYearSpan(idx); got != "2019–2026" {
+		t.Errorf("replayAllTimeYearSpan = %q, want %q", got, "2019–2026")
 	}
 	if got := replayPeriodEyebrow(&domain.ReplayPeriod{ID: "month-2026-11", Period: "month", Year: 2026, Month: 11, ListenTimeInMinutes: 9702}, idx); strings.Contains(got, "9,702") || !strings.HasPrefix(got, "2026 · ") {
 		t.Errorf("replayPeriodEyebrow(month) = %q, want '2026 · <month>' without minutes", got)
@@ -816,4 +820,324 @@ func TestReplayDashboardTrackpadScrollAxisAndSquarePlaylistHero(t *testing.T) {
 	if st.Y() <= y0 {
 		t.Fatalf("vertical trackpad swipe over horizontal artist shelf was hijacked: page scrollY stayed at %v", st.Y())
 	}
+}
+
+func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	idx := client.ReplayIndex{
+		AccountID:       "a1",
+		Storefront:      "jp",
+		DefaultPeriodID: "year-2026",
+		LatestYear:      2026,
+		HasAllTime:      true,
+		FirstYear:       2021,
+		IsEndOfYear:     true,
+		Years:           []int{2026, 2025},
+		Items: []domain.ReplayIndexItem{
+			{ID: "all-time", Period: "all-time", Name: "All Time"},
+			{ID: "year-2026", Period: "year", Year: 2026, Name: "2026", Default: true},
+			{ID: "year-2025", Period: "year", Year: 2025, Name: "2025"},
+		},
+	}
+	period2026 := client.ReplayPeriod{
+		AccountID:                       "a1",
+		Storefront:                      "jp",
+		ID:                              "year-2026",
+		Period:                          "year",
+		Year:                            2026,
+		ListenTimeInMinutes:             126483,
+		DailyAverageListenTimeInMinutes: 347,
+		UniqueSongCount:                 1439,
+		UniqueArtistCount:               533,
+		UniqueAlbumCount:                218,
+		ListeningStreaks:                []domain.ReplayStreak{{LengthInDays: 226, StartDate: "2026-05-15", EndDate: "2026-12-26"}},
+		EditorialTags:                   []domain.ReplayEditorialTag{{Tag: "workout", Frequency: 0.4}, {Tag: "party", Frequency: 0.3}},
+		HighlightReel:                   &domain.ReplayHighlightReelMeta{Title: "Replay 2026"},
+		ViewOrder:                       []string{"top-artists", "top-songs"},
+		TopArtists: &domain.ReplayView{
+			Name:       "top-artists",
+			Count:      15,
+			Highlights: []domain.ReplayViewHighlight{{Kind: "loyalty"}},
+			Items: []domain.ReplayEntry{
+				{
+					Rank:                1,
+					ListenTimeInMinutes: 10406,
+					FirstListenYear:     2024,
+					Item:                domain.ReplayMediaRef{ID: "art-1", Type: "artists", Name: "Aimer"},
+				},
+			},
+		},
+		TopSongs: &domain.ReplayView{
+			Name:  "top-songs",
+			Count: 50,
+			Items: []domain.ReplayEntry{
+				{Rank: 1, PlayCount: 1126, Item: domain.ReplayMediaRef{ID: "song-1", Type: "songs", Name: "Zankyosanka", ArtistName: "Aimer"}},
+			},
+		},
+	}
+	months2026 := client.ReplayMonthIndex{
+		AccountID:   "a1",
+		Storefront:  "jp",
+		Year:        2026,
+		LatestYear:  2026,
+		IsEndOfYear: true,
+		Months: []domain.ReplayMonthSummary{
+			{ID: "month-2026-1", Year: 2026, Month: 1, Name: "Jan", ListenTimeInMinutes: 12000},
+			{ID: "month-2026-2", Year: 2026, Month: 2, Name: "Feb", ListenTimeInMinutes: 9800},
+		},
+	}
+	allTime := client.ReplayPeriod{
+		AccountID:           "a1",
+		Storefront:          "jp",
+		ID:                  "all-time",
+		Period:              "all-time",
+		Name:                "All Time",
+		ListenTimeInMinutes: 450123,
+		UniqueSongCount:     2779,
+		UniqueArtistCount:   812,
+		UniqueAlbumCount:    410,
+	}
+
+	indexGate := make(chan struct{})
+	period2026Gate := make(chan struct{})
+	months2026Gate := make(chan struct{})
+	year2025Gate := make(chan struct{})
+	allTimeGate := make(chan struct{})
+	// Ensure blocked handlers always unblock when the test finishes.
+	var closeOnce struct {
+		idx, p26, m26, y25, at sync.Once
+	}
+	release := func(once *sync.Once, ch chan struct{}) {
+		once.Do(func() { close(ch) })
+	}
+	t.Cleanup(func() {
+		release(&closeOnce.idx, indexGate)
+		release(&closeOnce.p26, period2026Gate)
+		release(&closeOnce.m26, months2026Gate)
+		release(&closeOnce.y25, year2025Gate)
+		release(&closeOnce.at, allTimeGate)
+	})
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AccountList{
+				Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, Enabled: true, State: client.AccountActive}},
+			})
+		},
+		"GET /api/v1/replay/index": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-indexGate:
+			case <-r.Context().Done():
+				return
+			}
+			testkit.Reply(w, http.StatusOK, idx)
+		},
+		"GET /api/v1/replay/periods/year-2026": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-period2026Gate:
+			case <-r.Context().Done():
+				return
+			}
+			testkit.Reply(w, http.StatusOK, period2026)
+		},
+		"GET /api/v1/replay/years/2026/months": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-months2026Gate:
+			case <-r.Context().Done():
+				return
+			}
+			testkit.Reply(w, http.StatusOK, months2026)
+		},
+		"GET /api/v1/replay/periods/year-2025": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-year2025Gate:
+			case <-r.Context().Done():
+				return
+			}
+			testkit.Reply(w, http.StatusOK, period2026)
+		},
+		"GET /api/v1/replay/years/2025/months": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-year2025Gate:
+			case <-r.Context().Done():
+				return
+			}
+			testkit.Reply(w, http.StatusOK, months2026)
+		},
+		"GET /api/v1/replay/periods/all-time": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-allTimeGate:
+			case <-r.Context().Done():
+				return
+			}
+			testkit.Reply(w, http.StatusOK, allTime)
+		},
+	})
+
+	var mu sync.Mutex
+	els := map[string]ui.Element{}
+	replayLayoutProbes.Store(a, func(key string, el ui.Element) {
+		mu.Lock()
+		els[key] = el
+		mu.Unlock()
+	})
+	t.Cleanup(func() { replayLayoutProbes.Delete(a) })
+
+	elBounds := func(key string) (ui.Rect, bool) {
+		mu.Lock()
+		el, ok := els[key]
+		mu.Unlock()
+		if !ok || !el.Valid() {
+			return ui.Rect{}, false
+		}
+		return el.LayoutBounds(), true
+	}
+	assertNear := func(name string, got, want, tol float32) {
+		t.Helper()
+		if float32(math.Abs(float64(got-want))) > tol {
+			t.Errorf("%s: got %.2f, want %.2f (±%.2f)", name, got, want, tol)
+		}
+	}
+
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	until := func(cond func() bool) {
+		t.Helper()
+		run(func() bool { tt.Frame(); return cond() })
+	}
+
+	until(func() bool { return a.Store.ReplayAvailable() })
+	a.Go(ScreenReplay)
+	until(func() bool {
+		_, hasSeg := elBounds("replay-period-seg-skeleton")
+		_, hasMonth := elBounds("replay-month-skeleton")
+		_, hasSkel := elBounds("replay-skeleton")
+		return hasSeg && hasMonth && hasSkel
+	})
+	tt.Frame()
+
+	// Phase 1: Initial loading mounts period segmented skeleton, month pill skeleton,
+	// and hero/shelf skeleton simultaneously with zero vertical collapse.
+	hdrLoad, ok := elBounds("replay-header")
+	if !ok {
+		t.Fatal("replay-header missing during initial load")
+	}
+	segLoad, ok := elBounds("replay-period-seg-skeleton")
+	if !ok || segLoad.H <= 0 {
+		t.Fatalf("replay-period-seg-skeleton missing or empty during initial load: %+v ok=%v", segLoad, ok)
+	}
+	monthLoad, ok := elBounds("replay-month-skeleton")
+	if !ok || monthLoad.H <= 0 {
+		t.Fatalf("replay-month-skeleton missing or empty during initial load: %+v ok=%v", monthLoad, ok)
+	}
+	heroLoad, ok := elBounds("replay-hero-skeleton")
+	if !ok || heroLoad.H <= 0 {
+		t.Fatalf("replay-hero-skeleton missing or empty during initial load: %+v ok=%v", heroLoad, ok)
+	}
+
+	// Phase 2: Index resolves while year-2026 period & months are still loading.
+	// Year segmented strip swaps in at the exact same Y & height, while month
+	// skeleton stays mounted so the hero never collapses upward by 38px.
+	release(&closeOnce.idx, indexGate)
+	until(func() bool {
+		_, hasSeg := elBounds("replay-period-scroll")
+		return hasSeg
+	})
+	tt.Frame()
+
+	segLoaded, ok := elBounds("replay-period-scroll")
+	if !ok {
+		t.Fatal("replay-period-scroll not mounted after index load")
+	}
+	assertNear("period strip Y (skeleton vs loaded)", segLoad.Y, segLoaded.Y, 1)
+	assertNear("period strip H (skeleton vs loaded)", segLoad.H, segLoaded.H, 1)
+	monthStill, ok := elBounds("replay-month-skeleton")
+	if !ok || monthStill.H <= 0 {
+		t.Fatalf("replay-month-skeleton disappeared before months finished loading: %+v ok=%v", monthStill, ok)
+	}
+	assertNear("month skeleton Y while months still loading", monthStill.Y, monthLoad.Y, 1)
+
+	// Phase 3: Period + Months finish loading. Header, month strip, and hero band
+	// must align tightly with their loading skeletons.
+	release(&closeOnce.p26, period2026Gate)
+	release(&closeOnce.m26, months2026Gate)
+	until(func() bool {
+		return tt.HasText("126,483") && tt.HasText("Aimer") && tt.HasText("Jan")
+	})
+	tt.Frame()
+
+	hdrLoaded, ok := elBounds("replay-header")
+	if !ok {
+		t.Fatal("replay-header missing after load")
+	}
+	monthLoaded, ok := elBounds("replay-month-scroll")
+	if !ok {
+		t.Fatal("replay-month-scroll missing after load")
+	}
+	heroLoaded, ok := elBounds("replay-hero")
+	if !ok {
+		t.Fatal("replay-hero missing after load")
+	}
+
+	t.Logf("year-2026 geometry: header load=%+v loaded=%+v | seg load=%+v loaded=%+v | month load=%+v loaded=%+v | hero load=%+v loaded=%+v",
+		hdrLoad, hdrLoaded, segLoad, segLoaded, monthLoad, monthLoaded, heroLoad, heroLoaded)
+
+	assertNear("header height (before vs after Watch Reel/Share)", hdrLoad.H, hdrLoaded.H, 1)
+	assertNear("month strip Y (skeleton vs loaded)", monthLoad.Y, monthLoaded.Y, 1)
+	assertNear("month strip H (skeleton vs loaded)", monthLoad.H, monthLoaded.H, 1)
+	assertNear("hero top Y (skeleton vs loaded)", heroLoad.Y, heroLoaded.Y, 2)
+	assertNear("hero height (skeleton vs loaded)", heroLoad.H, heroLoaded.H, 8)
+
+	// Phase 4: Switching to another year (year-2025) whose months haven't loaded
+	// yet must keep the month strip height via replay-month-skeleton.
+	a.selectReplayPeriod("year-2025", true)
+	until(func() bool {
+		_, hasM := elBounds("replay-month-skeleton")
+		_, hasH := elBounds("replay-hero-skeleton")
+		return hasM && hasH
+	})
+	tt.Frame()
+	if m25, ok := elBounds("replay-month-skeleton"); !ok || m25.H != 28 {
+		t.Fatalf("switching to year-2025 missing 28px month skeleton: %+v ok=%v", m25, ok)
+	}
+
+	// Phase 5: Switching to all-time keeps the exact 28px sub-range strip slot
+	// via replay-alltime-scope ("2019–2026") so header, sub-strip, and hero top Y
+	// have 0px vertical displacement when switching All Time <-> Year 2026!
+	a.selectReplayPeriod("all-time", true)
+	until(func() bool {
+		_, hasSkel := elBounds("replay-skeleton")
+		_, hasScope := elBounds("replay-alltime-scope")
+		return hasSkel && hasScope
+	})
+	tt.Frame()
+	allTimeScope, ok := elBounds("replay-alltime-scope")
+	if !ok || allTimeScope.H != 28 {
+		t.Fatalf("all-time missing 28px scope sub-row: %+v ok=%v", allTimeScope, ok)
+	}
+	assertNear("sub-range strip Y (year-2026 vs all-time)", allTimeScope.Y, monthLoaded.Y, 1)
+	allTimeHeroLoad, ok := elBounds("replay-hero-skeleton")
+	if !ok {
+		t.Fatal("all-time loading missing replay-hero-skeleton")
+	}
+
+	release(&closeOnce.at, allTimeGate)
+	until(func() bool { return tt.HasText("450,123") })
+	tt.Frame()
+
+	allTimeHdrLoaded, ok := elBounds("replay-header")
+	if !ok {
+		t.Fatal("all-time loaded missing replay-header")
+	}
+	allTimeHeroLoaded, ok := elBounds("replay-hero")
+	if !ok {
+		t.Fatal("all-time loaded missing replay-hero")
+	}
+	t.Logf("all-time geometry: header=%+v scope=%+v hero load=%+v loaded=%+v", allTimeHdrLoaded, allTimeScope, allTimeHeroLoad, allTimeHeroLoaded)
+	assertNear("header height (year-2026 vs all-time)", allTimeHdrLoaded.H, hdrLoaded.H, 1)
+	assertNear("hero top Y (year-2026 vs all-time — 0px tab switch jitter)", allTimeHeroLoaded.Y, heroLoaded.Y, 1)
+	assertNear("all-time hero top Y (skeleton vs loaded)", allTimeHeroLoad.Y, allTimeHeroLoaded.Y, 2)
+	assertNear("all-time hero height (skeleton vs loaded)", allTimeHeroLoad.H, allTimeHeroLoaded.H, 8)
 }

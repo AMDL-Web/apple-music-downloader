@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,6 +18,17 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
+
+// replayLayoutProbes lets tests register a per-App callback to inspect mounted
+// Replay layout bounds (header, period/month strips, hero, skeletons) without
+// polluting accessibility labels or production App state.
+var replayLayoutProbes sync.Map // *App -> func(key string, el ui.Element)
+
+func (a *App) noteReplayLayoutEl(key string, el ui.Element) {
+	if fn, ok := replayLayoutProbes.Load(a); ok {
+		fn.(func(string, ui.Element))(key, el)
+	}
+}
 
 func (a *App) activeReplayAccount() string {
 	if acct := strings.TrimSpace(a.replay.account); acct != "" {
@@ -492,7 +504,7 @@ func (a *App) replayDashboard() {
 		}
 		pSt := st.Period(dk.periodID)
 		if (dk.idxLoading && st.Index.Data == nil) || (dk.pLoading && pSt.Data == nil) || (dk.periodID == "" && !dk.idxLoaded) {
-			a.replayLoadingSkeleton()
+			a.replayLoadingSkeleton(dk.periodID)
 			return
 		}
 		if dk.pErr != "" && pSt.Data == nil {
@@ -530,14 +542,21 @@ func (a *App) replayErrorState(errMsg string) {
 }
 
 func (a *App) replayHeaderBar() {
-	ui.Row().Key("replay-header").Style(
+	hdr := ui.Row().Key("replay-header").Style(
 		style.Width(style.Fill),
+		// Border-box min height: 12px top + 36px content + 10px bottom = 58px so
+		// header geometry stays identical before/after right-side Watch Reel (34px)
+		// and Share (34px) buttons appear or disappear across periods.
+		style.MinHeight(58),
 		style.Padding(12, 0, 10, 0),
 		style.Gap(12),
 		style.Align(style.Center),
+		style.AlignContent(style.Center),
 		style.Justify(style.SpaceBetween),
 		style.Wrap(true),
-	).Children(func() {
+	)
+	a.noteReplayLayoutEl("replay-header", hdr)
+	hdr.Children(func() {
 		ui.Row().Style(style.Gap(14), style.Align(style.Center), style.MinWidth(0), style.Shrink(1), style.Wrap(true)).Children(func() {
 			uikit.Display(locales.ReplayTitle(), 28).Style(style.SingleLine(true), style.NoShrink(true))
 			a.replayAccountSwitcher()
@@ -597,7 +616,7 @@ func (a *App) replayHeaderBar() {
 				}
 				if as.canShare {
 					button(buttonPlain, locales.ReplayShare(), icUpload).Key("replay-share-btn").
-						Style(style.Height(32), style.Radius(radiusFull), style.Padding(0, 14)).
+						Style(style.Height(34), style.Radius(radiusFull), style.Padding(0, 14)).
 						OnClick(func() {
 							a.openReplayShare(as.periodID, as.kind)
 						})
@@ -734,20 +753,44 @@ func buildReplayPeriodTabs(idx *domain.ReplayIndex) []replayPeriodTab {
 func (a *App) replayPeriodStrip() {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(2, 0, 6, 0)).Children(func() {
 		// Top segmented period strip: All Time, 2026, 2025, 2024...
-		ui.DynamicOn(func() string {
+		type periodSegKey struct {
+			tabKey  string
+			loading bool
+		}
+		ui.DynamicOn(func() periodSegKey {
 			_ = a.sig.revReplay.Get()
-			if a.Store == nil || a.Store.Replay.Index.Data == nil {
-				return ""
+			if a.Store == nil {
+				return periodSegKey{}
 			}
-			tabs := buildReplayPeriodTabs(a.Store.Replay.Index.Data)
+			idxSt := a.Store.Replay.Index
+			if idxSt.Data == nil {
+				return periodSegKey{loading: (idxSt.Loading || !idxSt.Loaded) && idxSt.Err == ""}
+			}
+			tabs := buildReplayPeriodTabs(idxSt.Data)
 			var sb strings.Builder
 			for _, t := range tabs {
 				sb.WriteString(t.id)
 				sb.WriteByte(',')
 			}
-			return sb.String()
-		}, func(tabKey string) {
-			if tabKey == "" || a.Store == nil || a.Store.Replay.Index.Data == nil {
+			return periodSegKey{tabKey: sb.String()}
+		}, func(pk periodSegKey) {
+			if pk.tabKey == "" {
+				if pk.loading {
+					sk := uikit.Skeleton(392, uikit.GroupRow).Key("replay-period-seg-skeleton").Style(
+						style.Height(func() style.Length {
+							if uikit.PhoneLayout() {
+								return style.Px(38)
+							}
+							return style.Px(uikit.GroupRow)
+						}),
+						style.MaxWidth(style.Percent(100)),
+						style.Radius(radiusFull),
+					)
+					a.noteReplayLayoutEl("replay-period-seg-skeleton", sk)
+				}
+				return
+			}
+			if a.Store == nil || a.Store.Replay.Index.Data == nil {
 				return
 			}
 			tabs := buildReplayPeriodTabs(a.Store.Replay.Index.Data)
@@ -801,18 +844,25 @@ func (a *App) replayPeriodStrip() {
 				}
 				a.selectReplayPeriod(want.id, true)
 			})
-			uikit.ScrollXStrip("replay-period-scroll", func() {
+			strip := uikit.ScrollXStrip("replay-period-scroll", func() {
 				uikit.Segmented("replay-period-seg", selSig, labels, nil)
 			}).Style(style.Width(style.Fill))
+			a.noteReplayLayoutEl("replay-period-scroll", strip)
 		})
 
-		// Month Strip directly beneath when viewing a Yearly or Monthly period.
+		// Secondary 28px sub-range strip directly beneath the period bar:
+		//   - Yearly / Monthly: Full Year + Jan..Dec month selector pills
+		//   - All Time: active year-span scope pill (e.g. "2019–2026") so
+		//     switching between All Time and Yearly produces 0px vertical shift
+		//   - Loading: 28px capsule-row skeleton matching exact row geometry
 		type monthStripKey struct {
 			year        int
 			count       int
 			curID       string
 			isEndOfYear bool
 			locale      string
+			loading     bool
+			allTimeSpan string
 		}
 		ui.DynamicOn(func() monthStripKey {
 			_ = a.sig.revReplay.Get()
@@ -822,12 +872,26 @@ func (a *App) replayPeriodStrip() {
 				return monthStripKey{locale: loc}
 			}
 			curID := a.activeReplayPeriodID()
+			if curID == "all-time" {
+				span := cmp.Or(replayAllTimeYearSpan(a.Store.Replay.Index.Data), locales.ReplayAllTime())
+				return monthStripKey{allTimeSpan: span, locale: loc}
+			}
+			idxSt := a.Store.Replay.Index
+			if idxSt.Data == nil {
+				if (idxSt.Loading || !idxSt.Loaded) && idxSt.Err == "" {
+					return monthStripKey{loading: true}
+				}
+				return monthStripKey{locale: loc}
+			}
 			year := parseReplayPeriodYear(curID)
 			if year <= 0 {
 				return monthStripKey{locale: loc}
 			}
 			mSt := a.Store.Replay.Months[year]
 			if mSt.Data == nil || len(mSt.Data.Months) == 0 {
+				if mSt.Data == nil && (mSt.Loading || !mSt.Loaded) && mSt.Err == "" {
+					return monthStripKey{loading: true}
+				}
 				return monthStripKey{locale: loc}
 			}
 			return monthStripKey{
@@ -838,7 +902,49 @@ func (a *App) replayPeriodStrip() {
 				locale:      loc,
 			}
 		}, func(mk monthStripKey) {
-			if mk.year <= 0 || mk.count == 0 || a.Store == nil {
+			if mk.allTimeSpan != "" {
+				scope := ui.Row().Key("replay-alltime-scope").Style(
+					style.Width(style.Fill),
+					style.Height(28),
+					style.Align(style.Center),
+				)
+				a.noteReplayLayoutEl("replay-alltime-scope", scope)
+				scope.Children(func() {
+					uikit.Pill(uikit.PillWait, nil, mk.allTimeSpan).Style(
+						style.Height(28),
+						style.Padding(0, 12),
+						style.Radius(radiusFull),
+						style.Background(adaptiveInk.Track),
+						style.Justify(style.Center),
+						style.NoShrink(true),
+						style.FontSize(12.5),
+						style.FontWeight(650),
+						style.FontFeatures("tnum"),
+						style.TextColor(adaptiveInk.Fg),
+					)
+				})
+				return
+			}
+			if mk.count == 0 {
+				if mk.loading {
+					sk := ui.Box().Key("replay-month-skeleton").Style(
+						style.Width(style.Fill),
+						style.Height(28),
+						style.Overflow(style.Clip),
+					)
+					a.noteReplayLayoutEl("replay-month-skeleton", sk)
+					sk.Children(func() {
+						ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+							uikit.Skeleton(52, 28).Key("sk-month-full").Style(style.Radius(radiusFull), style.NoShrink(true))
+							for i := range 12 {
+								uikit.Skeleton(42, 28).Key(i).Style(style.Radius(radiusFull), style.NoShrink(true))
+							}
+						})
+					})
+				}
+				return
+			}
+			if mk.year <= 0 || a.Store == nil {
 				return
 			}
 			mIdx := a.Store.Replay.Months[mk.year].Data
@@ -847,7 +953,7 @@ func (a *App) replayPeriodStrip() {
 			}
 			curID := mk.curID
 			yearID := fmt.Sprintf("year-%d", mk.year)
-			uikit.ScrollXStrip("replay-month-scroll", func() {
+			strip := uikit.ScrollXStrip("replay-month-scroll", func() {
 				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 					a.replayMonthPill("month-full", locales.ReplayFullYear(), curID == yearID, false, func() {
 						a.selectReplayPeriod(yearID, true)
@@ -863,6 +969,7 @@ func (a *App) replayPeriodStrip() {
 					}
 				})
 			}).Style(style.Width(style.Fill))
+			a.noteReplayLayoutEl("replay-month-scroll", strip)
 		})
 	})
 }
@@ -928,13 +1035,15 @@ func (a *App) replayHeroBand(p *domain.ReplayPeriod, idx *domain.ReplayIndex) {
 		return
 	}
 
-	ui.Column().Key("replay-hero").Style(
+	hero := ui.Column().Key("replay-hero").Style(
 		style.Width(style.Fill),
 		style.Padding(16, 0, 20, 0),
 		style.Gap(14),
 		style.BorderColor(adaptiveInk.Line),
 		style.BorderWidth(0, 0, 1, 0),
-	).Children(func() {
+	)
+	a.noteReplayLayoutEl("replay-hero", hero)
+	hero.Children(func() {
 		// Kicker + subtle period accent dot (U-08: non-redundant contextual copy, no duplicate minutes).
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(radiusFull), style.Background(accent))
@@ -1278,14 +1387,13 @@ func replayAllTimeYearSpan(idx *domain.ReplayIndex) string {
 	return strconv.Itoa(first)
 }
 
-func replayPeriodEyebrow(p *domain.ReplayPeriod, idx *domain.ReplayIndex) string {
+func replayPeriodEyebrow(p *domain.ReplayPeriod, _ *domain.ReplayIndex) string {
 	if p == nil {
 		return locales.ReplayTitle()
 	}
 	if p.ID == "all-time" || strings.EqualFold(p.Period, "all-time") {
-		if span := replayAllTimeYearSpan(idx); span != "" {
-			return fmt.Sprintf("%s · %s", locales.ReplayAllTime(), span)
-		}
+		// Year span ("2019–2026") is shown in the 28px sub-range pill directly
+		// above, keeping the eyebrow concise with zero duplicate range text (U-08).
 		return locales.ReplayAllTime()
 	}
 	if p.Month > 0 && p.Year > 0 {
@@ -1314,46 +1422,167 @@ func replayPeriodTitleText(p *domain.ReplayPeriod) string {
 	return replayPeriodEyebrow(p, nil)
 }
 
-func (a *App) replayLoadingSkeleton() {
-	ui.Column().Key("replay-skeleton").Style(style.Width(style.Fill), style.Gap(24), style.Padding(16, 0, 12, 0)).Children(func() {
-		ui.Column().Style(style.Gap(12), style.Padding(0, 0, 18, 0), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0)).Children(func() {
-			uikit.Skeleton(88, 11)
-			uikit.Skeleton(240, 46)
-			ui.Row().Style(style.Width(style.Fill), style.MaxWidth(900), style.Gap(24), style.Padding(6, 0, 0, 0)).Children(func() {
-				for i := range 4 {
-					ui.Column().Key(i).Style(style.Grow(1), style.Basis(0), style.Gap(6)).Children(func() {
-						uikit.Skeleton(68, 10)
-						uikit.Skeleton(96, 22)
+func (a *App) replayLoadingSkeleton(periodID string) {
+	isAllTime := periodID == "all-time"
+	isMonth := strings.HasPrefix(periodID, "month-")
+	isYear := !isAllTime && !isMonth
+
+	eyebrowW := float32(44)
+	if isMonth {
+		eyebrowW = 88
+	} else if isAllTime {
+		eyebrowW = 64
+	}
+	numW, numH := float32(232), float32(56)
+	numR := float32(radiusMenu)
+	if a.isPhone() {
+		numW, numH = 172, 42
+		numR = radiusControl
+	}
+	statCols := 4
+	if isAllTime {
+		statCols = 3
+	}
+
+	root := ui.Column().Key("replay-skeleton").Style(style.Width(style.Fill))
+	a.noteReplayLayoutEl("replay-skeleton", root)
+	root.Children(func() {
+		// Hero band skeleton mirroring replayHeroBand container & typography line heights.
+		heroSk := ui.Column().Key("replay-hero-skeleton").Style(
+			style.Width(style.Fill),
+			style.Padding(16, 0, 20, 0),
+			style.Gap(14),
+			style.BorderColor(adaptiveInk.Line),
+			style.BorderWidth(0, 0, 1, 0),
+		)
+		a.noteReplayLayoutEl("replay-hero-skeleton", heroSk)
+		heroSk.Children(func() {
+			// Eyebrow row (7x7 accent dot + label).
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				uikit.Skeleton(7, 7).Style(style.Radius(radiusFull))
+				uikit.Skeleton(eyebrowW, 13)
+			})
+			// Giant numeral + unit + approximate hours row.
+			ui.Row().Style(style.Align(style.End), style.Gap(10), style.Wrap(true)).Children(func() {
+				uikit.Skeleton(numW, numH).Style(style.Radius(numR))
+				uikit.Skeleton(40, 20).Style(style.Margin(0, 0, 4, 0))
+				uikit.Skeleton(86, 14).Style(style.Margin(0, 0, 5, 4))
+			})
+			// Stat band matching replayHeroBand (3 cols all-time, 4 cols year/month).
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.MaxWidth(900),
+				style.Gap(24),
+				style.Padding(4, 0, 0, 0),
+				style.Align(style.Start),
+				style.Wrap(true),
+			).Children(func() {
+				for i := range statCols {
+					ui.Column().Key(i).Style(style.Grow(1), style.Basis(0), style.MinWidth(132), style.Gap(3)).Children(func() {
+						uikit.Skeleton(56, 13)
+						ui.Row().Style(style.Align(style.End), style.Gap(4)).Children(func() {
+							uikit.Skeleton(74, 26)
+							if isYear && i == 0 {
+								uikit.Skeleton(52, 14).Style(style.Margin(0, 0, 3, 0))
+							} else if isYear && i == 3 {
+								uikit.Skeleton(24, 14).Style(style.Margin(0, 0, 3, 0))
+							}
+						})
+						if isYear && i == 3 {
+							uikit.Skeleton(84, 13)
+						}
 					})
 				}
 			})
+			// Editorial mood tags line (yearly summaries only).
+			if isYear {
+				uikit.Skeleton(228, 15)
+			}
 		})
-		ui.Column().Style(style.Gap(14)).Children(func() {
-			uikit.Skeleton(120, 18)
-			ui.Row().Style(style.Gap(18), style.Overflow(style.Clip)).Children(func() {
-				for i := range 5 {
-					ui.Column().Key(i).Style(style.Width(128), style.Align(style.Center), style.Gap(8)).Children(func() {
-						uikit.Skeleton(128, 128).Style(style.Radius(radiusFull))
-						uikit.Skeleton(88, 12)
-						uikit.Skeleton(56, 10)
-					})
+
+		// Top Artists shelf skeleton mirroring replaySectionHeader + replayTopArtistsShelf.
+		ui.Row().Style(
+			style.Width(style.Fill),
+			style.Padding(26, 0, 12, 0),
+			style.Gap(12),
+			style.Align(style.Center),
+			style.Justify(style.SpaceBetween),
+		).Children(func() {
+			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+				uikit.Skeleton(124, 22)
+				if isYear {
+					uikit.Skeleton(48, 20).Style(style.Radius(radiusFull))
 				}
 			})
+			ui.Row().Style(style.Height(28), style.Align(style.Center)).Children(func() {
+				uikit.Skeleton(64, 14)
+			})
 		})
-		ui.Column().Style(style.Gap(6)).Children(func() {
-			uikit.Skeleton(112, 18)
-			for i := range 5 {
-				ui.Row().Key(i).Style(style.Height(trackRowHeight), style.Align(style.Center), style.Gap(12), style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0)).Children(func() {
-					uikit.Skeleton(18, 11)
-					uikit.Skeleton(40, 40)
-					ui.Column().Style(style.Grow(1), style.Gap(6)).Children(func() {
-						uikit.Skeleton(float32(150+(i*47)%140), 12)
-						uikit.Skeleton(float32(90+(i*31)%80), 10)
+		ui.Row().Style(
+			style.Width(style.Fill),
+			style.Gap(18),
+			style.Padding(4, 2, 8, 2),
+			style.Align(style.Start),
+			style.Overflow(style.Clip),
+		).Children(func() {
+			for i := range 7 {
+				ui.Column().Key(i).Style(
+					style.Width(136),
+					style.Padding(6, 4),
+					style.Gap(8),
+					style.Align(style.Center),
+					style.NoShrink(true),
+				).Children(func() {
+					uikit.Skeleton(128, 128).Style(style.Radius(radiusFull))
+					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
+						uikit.Skeleton(86, 15)
+						uikit.Skeleton(62, 13)
+						if isYear {
+							uikit.Skeleton(78, 12)
+						}
 					})
-					uikit.Skeleton(60, 11)
 				})
 			}
 		})
+
+		// Top Songs section skeleton mirroring replaySectionHeader + replayTopSongsSection.
+		ui.Row().Style(
+			style.Width(style.Fill),
+			style.Padding(26, 0, 12, 0),
+			style.Gap(12),
+			style.Align(style.Center),
+			style.Justify(style.SpaceBetween),
+		).Children(func() {
+			uikit.Skeleton(124, 22)
+			ui.Row().Style(style.Height(28), style.Align(style.Center)).Children(func() {
+				uikit.Skeleton(64, 14)
+			})
+		})
+		for i := range 5 {
+			ui.Column().Key(i).Style(
+				style.Width(style.Fill),
+				style.Padding(trackInset, 0, trackInset, 0),
+				style.BorderColor(adaptiveInk.Line),
+				style.BorderWidth(0, 0, 1, 0),
+			).Children(func() {
+				ui.Row().Style(
+					uikit.StTrackRow,
+					style.Width(style.Fill),
+					style.MinHeight(trackRowHeight-2*trackInset),
+					style.Gap(12),
+				).Children(func() {
+					ui.Row().Style(style.Width(28), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+						uikit.Skeleton(14, 12)
+					})
+					uikit.Skeleton(40, 40).Style(style.Radius(radiusInner), style.NoShrink(true))
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+						uikit.Skeleton(float32(150+(i*47)%140), 15)
+						uikit.Skeleton(float32(90+(i*31)%80), 12)
+					})
+					uikit.Skeleton(64, 13).Style(style.NoShrink(true))
+				})
+			})
+		}
 	})
 }
 

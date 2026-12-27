@@ -264,19 +264,59 @@ func (a *App) replaySnapshotColumn(
 }
 
 func (a *App) replayMilestonesSkeleton() {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(24), style.Padding(12, 0)).Children(func() {
+	ui.Column().Key("replay-milestones-skeleton").Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
 		for i := range 3 {
-			ui.Row().Key(i).Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Start)).Children(func() {
-				uikit.Skeleton(64, 64).Style(style.Radius(radiusControl))
-				ui.Column().Style(style.Grow(1), style.Gap(10)).Children(func() {
-					uikit.Skeleton(180, 18)
-					uikit.Skeleton(120, 12)
-					ui.Row().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+			isLast := i == 2
+			ui.Row().Key(i).Style(style.Width(style.Fill), style.Gap(18), style.Align(style.Stretch)).Children(func() {
+				// Left timeline rail matching replayMilestoneTimelineItem (16px wide, 10x10 dot + hairline spine).
+				ui.Column().Style(style.Width(16), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					uikit.Skeleton(10, 10).Style(
+						style.Margin(26, 0, 0, 0),
+						style.Radius(radiusFull),
+						style.NoShrink(true),
+					)
+					if !isLast {
+						ui.Box().Style(
+							style.Width(1),
+							style.Grow(1),
+							style.Margin(6, 0, 0, 0),
+							style.Background(adaptiveInk.Line2),
+						)
+					}
+				})
+				// Right milestone content + 3-column historical Top-3 snapshot.
+				ui.Column().Style(
+					style.Grow(1), style.Shrink(1), style.MinWidth(0),
+					style.Padding(12, 0, 28, 0),
+					style.Gap(14),
+					style.When(func() bool { return !isLast }, style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 0, 1, 0)),
+				).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(14), style.Align(style.Center)).Children(func() {
+						uikit.Skeleton(64, 64).Style(style.Radius(radiusControl), style.NoShrink(true))
+						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6)).Children(func() {
+							uikit.Skeleton(180, 20)
+							uikit.Skeleton(132, 14)
+						})
+					})
+					ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start), style.Wrap(true)).Children(func() {
 						for j := range 3 {
-							ui.Column().Key(j).Style(style.Grow(1), style.Basis(0), style.Gap(6)).Children(func() {
-								uikit.Skeleton(72, 10)
-								uikit.Skeleton(0, 28)
-								uikit.Skeleton(0, 28)
+							ui.Column().Key(j).Style(style.Grow(1), style.Basis(0), style.MinWidth(200), style.Gap(6)).Children(func() {
+								uikit.Skeleton(76, 13)
+								for k := range 3 {
+									artRad := float32(radiusInner)
+									if j == 0 {
+										artRad = radiusFull
+									}
+									ui.Row().Key(k).Style(style.Width(style.Fill), style.Padding(5, 6), style.Gap(8), style.Align(style.Center)).Children(func() {
+										uikit.Skeleton(30, 30).Style(style.Radius(artRad), style.NoShrink(true))
+										ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+											uikit.Skeleton(float32(92+(k*23)%44), 14)
+											if j != 0 {
+												uikit.Skeleton(float32(64+(k*19)%32), 12)
+											}
+										})
+									})
+								}
 							})
 						}
 					})

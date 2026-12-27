@@ -1663,6 +1663,29 @@ func (a *App) resolveReplaySlideDeepColor(periodID string, period *client.Replay
 	return replayHeroColors(r, g, b).Text4
 }
 
+// replayPrismColors expands a slide's primary and deep colors plus the period's
+// three Replay stops into the five-orbit flowing aurora spectrum for either the
+// full-viewport outer stage (outer=true) or the inner floating editorial card
+// (outer=false, capped <= 0.24 alpha over dark RGB(18,20,28) for WCAG AA+ text).
+func replayPrismColors(col, deep s.Color, stops [3]s.Color, outer bool) [5]s.Color {
+	if outer {
+		return [5]s.Color{
+			col.Alpha(0.42),
+			deep.Alpha(0.38),
+			col.Mix(stops[0], 0.45).Alpha(0.28),
+			deep.Mix(stops[2], 0.50).Alpha(0.36),
+			col.Mix(stops[1], 0.40).Alpha(0.34),
+		}
+	}
+	return [5]s.Color{
+		col.Alpha(0.24),
+		deep.Alpha(0.20),
+		col.Mix(stops[0], 0.45).Alpha(0.15),
+		deep.Mix(stops[2], 0.50).Alpha(0.20),
+		col.Mix(stops[1], 0.40).Alpha(0.18),
+	}
+}
+
 // trySampleReplayArtworkColor reads already-cached compressed bytes from a.Art
 // (zero extra network fetches), runs artwork.ExtractReplayColor off the UI
 // thread, caches the RGB result on a.replay.sampledColors, and smoothly
@@ -2276,22 +2299,29 @@ func (a *App) replayHighlightsOverlay() {
 			})
 
 			stageRoot.Children(func() {
-				// Full-stage float32 IGN-dithered ambient glow + card drop shadow.
-				widgets.ShowBackdrop(func() widgets.Backdrop {
+				replayStops := func() [3]s.Color {
+					a.watchReplayRevs()
+					pid := a.replay.periodID
+					year := parseReplayPeriodYear(pid)
+					if year <= 0 {
+						if p, _ := a.replayPeriodData(pid); p != nil {
+							year = p.Year
+						}
+					}
+					return replayPaletteStops(pid, year, true)
+				}
+
+				// Full-stage slowly flowing five-color float32 IGN-dithered aurora
+				// + single-pass card drop shadow (opaque Ground -> zero 8-bit banding).
+				widgets.ShowPrismBackdropWith(func() widgets.PrismBackdrop {
+					_ = winSize.Get()
 					col := a.replay.slideColor.Get()
 					deep := slideDeepColor.Get()
-					pal := replayHeroColors(col.R, col.G, col.B)
-					sz := winSize.Get()
-					rev := uint64(sz.Width)<<16 | uint64(sz.Height)
-					return widgets.Backdrop{
-						Ground:    s.RGB(10, 11, 16),
-						Light:     pal.Bg,
-						Deep:      deep,
-						Strength:  0.48,
-						Height:    max(float32(560), sz.Height),
-						Shadow:    cardShadowSrc,
-						ShadowRev: rev,
-						Flat:      a.FlatBackdrop,
+					return widgets.PrismBackdrop{
+						Ground: s.RGB(10, 11, 16),
+						Colors: replayPrismColors(col, deep, replayStops(), true),
+						Shadow: cardShadowSrc,
+						Flat:   a.FlatBackdrop,
 					}
 				})
 
@@ -2329,18 +2359,16 @@ func (a *App) replayHighlightsOverlay() {
 					)
 
 					storyCardEl.Children(func() {
-						// Subtle internal float32 IGN-dithered glow bathing the dark elevated card surface.
-						widgets.ShowBackdrop(func() widgets.Backdrop {
+						// Subtle internal five-color flowing float32 IGN-dithered wash
+						// bathing the dark elevated card surface (shifted phase from outer stage).
+						widgets.ShowPrismBackdropWith(func() widgets.PrismBackdrop {
 							col := a.replay.slideColor.Get()
 							deep := slideDeepColor.Get()
-							pal := replayHeroColors(col.R, col.G, col.B)
-							return widgets.Backdrop{
-								Ground:   s.RGB(18, 20, 28),
-								Light:    pal.Bg,
-								Deep:     deep,
-								Strength: 0.28,
-								Height:   cardH(),
-								Flat:     a.FlatBackdrop,
+							return widgets.PrismBackdrop{
+								Ground:       s.RGB(18, 20, 28),
+								Colors:       replayPrismColors(col, deep, replayStops(), false),
+								InitialPhase: 4.1,
+								Flat:         a.FlatBackdrop,
 							}
 						})
 
