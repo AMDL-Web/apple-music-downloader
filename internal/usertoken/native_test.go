@@ -118,47 +118,57 @@ func TestNativeRefreshSoonAndLogoutClearsCache(t *testing.T) {
 
 func TestNativeSingleflightDeduplicatesConcurrentFetches(t *testing.T) {
 	t.Parallel()
-	var calls atomic.Int32
-	started := make(chan struct{}, 1)
-	release := make(chan struct{})
-
-	p := New()
-	p.UseNative(NativeSource{
-		Fetch: func(_ context.Context, _ string, _ bool) (wrapper.TokenReply, error) {
-			calls.Add(1)
-			select {
-			case started <- struct{}{}:
-			default:
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		released := false
+		defer func() {
+			if !released {
+				close(release)
 			}
-			<-release
-			return wrapper.TokenReply{MusicToken: nativeTok1, NextRefreshAt: time.Now().Add(time.Hour).Unix()}, nil
-		},
-		Logger: slog.New(slog.DiscardHandler),
-	})
-	p.SetAccounts([]Account{{ID: "us-id", Region: "us", Active: true}})
+		}()
 
-	var wg sync.WaitGroup
-	results := make([]Token, 8)
-	for i := range 8 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			results[idx] = p.Account(cfg0(), "us-id")
-		}(i)
-	}
-	<-started
-	time.Sleep(10 * time.Millisecond)
-	close(release)
-	wg.Wait()
+		p := New()
+		defer p.Close()
+		p.UseNative(NativeSource{
+			Fetch: func(_ context.Context, _ string, _ bool) (wrapper.TokenReply, error) {
+				calls.Add(1)
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				<-release
+				return wrapper.TokenReply{MusicToken: nativeTok1, NextRefreshAt: time.Now().Add(time.Hour).Unix()}, nil
+			},
+			Logger: slog.New(slog.DiscardHandler),
+		})
+		p.SetAccounts([]Account{{ID: "us-id", Region: "us", Active: true}})
 
-	if calls.Load() != 1 {
-		t.Fatalf("native fetch called %d times, want 1", calls.Load())
-	}
-	for i, got := range results {
-		if got.Value != nativeTok1 || got.Source != SourceWrapper {
-			t.Fatalf("caller %d got %+v", i, got)
+		var wg sync.WaitGroup
+		results := make([]Token, 8)
+		for i := range 8 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				results[idx] = p.Account(cfg0(), "us-id")
+			}(i)
 		}
-	}
+		<-started
+		synctest.Wait()
+		released = true
+		close(release)
+		wg.Wait()
+
+		if calls.Load() != 1 {
+			t.Fatalf("native fetch called %d times, want 1", calls.Load())
+		}
+		for i, got := range results {
+			if got.Value != nativeTok1 || got.Source != SourceWrapper {
+				t.Fatalf("caller %d got %+v", i, got)
+			}
+		}
+	})
 }
 
 func TestNativeTransientErrorRespectsCooldownAndFallsBackToManual(t *testing.T) {

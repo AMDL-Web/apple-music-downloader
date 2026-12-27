@@ -181,8 +181,8 @@ func TestStoreEvictionAndFilteredSubscription(t *testing.T) {
 		if entry.Message != "live" {
 			t.Fatalf("live entry = %#v", entry)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for filtered live entry")
+	default:
+		t.Fatal("filtered live entry was not delivered synchronously on append")
 	}
 }
 
@@ -331,8 +331,8 @@ func TestStoreQueryMatchesMessageAndAttributes(t *testing.T) {
 		if entry.Message != "hit" || entry.Sequence != 5 {
 			t.Fatalf("live entry = %#v, want hit with sequence 5", entry)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for the matching live entry")
+	default:
+		t.Fatal("matching live entry was not delivered synchronously on append")
 	}
 }
 
@@ -372,8 +372,8 @@ func TestSubscribeConcurrentAppendsHaveNoGapsOrDuplicates(t *testing.T) {
 				t.Fatalf("live sequence jump: prev=%d got=%d", last, e.Sequence)
 			}
 			last = e.Sequence
-		case <-time.After(time.Second):
-			t.Fatalf("timed out at seq %d, want 250", last)
+		default:
+			t.Fatalf("missing live entry after concurrent appends finished at seq %d, want 250", last)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/db"
@@ -286,62 +287,84 @@ func (s *blockingMetaStore) SetConfigMeta(ctx context.Context, key, value string
 
 func TestManagerPersistsInOrderWithBlockingMetaStore(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	meta := &blockingMetaStore{
-		firstEntered: make(chan struct{}),
-		releaseFirst: make(chan struct{}),
-	}
-	tool := &FaststartTool{DownloadsDir: func() string { return dir }}
-	mgr := NewManager(meta, nil, tool)
-	defer mgr.Close()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		meta := &blockingMetaStore{
+			firstEntered: make(chan struct{}),
+			releaseFirst: make(chan struct{}),
+		}
+		released := false
+		release := func() {
+			if !released {
+				released = true
+				close(meta.releaseFirst)
+			}
+		}
+		tool := &FaststartTool{DownloadsDir: func() string { return dir }}
+		mgr := NewManager(meta, nil, tool)
+		defer func() {
+			release()
+			mgr.Close()
+		}()
 
-	if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDir}); err != nil {
-		t.Fatalf("StartScan: %v", err)
-	}
-	select {
-	case <-meta.firstEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for StartScan SetConfigMeta")
-	}
+		if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDir}); err != nil {
+			t.Fatalf("StartScan: %v", err)
+		}
+		select {
+		case <-meta.firstEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for StartScan SetConfigMeta")
+		}
 
-	// Dismiss arrives while StartScan's SetConfigMeta is in flight.
-	dismissDone := make(chan error, 1)
-	go func() {
-		_, err := mgr.Dismiss(t.Context(), ToolIDFaststartM4A, true)
-		dismissDone <- err
-	}()
+		// Dismiss arrives while StartScan's SetConfigMeta is in flight.
+		dismissDone := make(chan error, 1)
+		dismissDrained := false
+		defer func() {
+			release()
+			if !dismissDrained {
+				<-dismissDone
+			}
+		}()
+		go func() {
+			_, err := mgr.Dismiss(t.Context(), ToolIDFaststartM4A, true)
+			dismissDone <- err
+		}()
 
-	// Readers must remain unblocked while persistence is in flight.
-	if _, err := mgr.Get(ToolIDFaststartM4A); err != nil {
-		t.Fatalf("Manager.Get blocked or failed: %v", err)
-	}
+		// Readers must remain unblocked while persistence is in flight.
+		if _, err := mgr.Get(ToolIDFaststartM4A); err != nil {
+			t.Fatalf("Manager.Get blocked or failed: %v", err)
+		}
 
-	// Dismiss must wait for StartScan's SetConfigMeta rather than racing ahead.
-	select {
-	case err := <-dismissDone:
-		close(meta.releaseFirst)
-		t.Fatalf("Dismiss bypassed in-flight StartScan persistence (err=%v)", err)
-	case <-time.After(25 * time.Millisecond):
-	}
-	close(meta.releaseFirst)
+		// Dismiss must wait for StartScan's SetConfigMeta rather than racing ahead.
+		synctest.Wait()
+		select {
+		case err := <-dismissDone:
+			dismissDrained = true
+			t.Fatalf("Dismiss bypassed in-flight StartScan persistence (err=%v)", err)
+		default:
+		}
+		release()
 
-	if err := <-dismissDone; err != nil {
-		t.Fatalf("Dismiss: %v", err)
-	}
-	waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
+		err := <-dismissDone
+		dismissDrained = true
+		if err != nil {
+			t.Fatalf("Dismiss: %v", err)
+		}
+		waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
 
-	reloaded := NewManager(meta, nil, tool)
-	defer reloaded.Close()
-	snap, err := reloaded.Get(ToolIDFaststartM4A)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !snap.Dismissed {
-		t.Fatalf("stale StartScan persist overwrote Dismissed=true in config_meta: %+v", snap)
-	}
-	if snap.Probe == nil {
-		t.Fatalf("persisted Probe lost after concurrent Dismiss: %+v", snap)
-	}
+		reloaded := NewManager(meta, nil, tool)
+		defer reloaded.Close()
+		snap, err := reloaded.Get(ToolIDFaststartM4A)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !snap.Dismissed {
+			t.Fatalf("stale StartScan persist overwrote Dismissed=true in config_meta: %+v", snap)
+		}
+		if snap.Probe == nil {
+			t.Fatalf("persisted Probe lost after concurrent Dismiss: %+v", snap)
+		}
+	})
 }
 
 func TestManagerDismissDoesNotDivergeMemoryOnPersistError(t *testing.T) {
@@ -610,65 +633,87 @@ func (s *versionedBlockingMetaStore) FilesVersion() (uint64, uint64) {
 // StartScan's SetConfigMeta holds persistSem and the files revision advances.
 func TestManagerReadsNeverBlockOnPersistWithFingerprintChange(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	base := &blockingMetaStore{
-		firstEntered: make(chan struct{}),
-		releaseFirst: make(chan struct{}),
-	}
-	meta := &versionedBlockingMetaStore{blockingMetaStore: base}
-	tool := &FaststartTool{DownloadsDir: func() string { return dir }}
-	mgr := NewManager(meta, nil, tool)
-	defer mgr.Close()
-
-	if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDir}); err != nil {
-		t.Fatalf("StartScan: %v", err)
-	}
-	select {
-	case <-base.firstEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for StartScan SetConfigMeta")
-	}
-
-	// Advance external file version while SetConfigMeta holds persistSem.
-	meta.extRev.Add(1)
-
-	readDone := make(chan []ToolSnapshot, 1)
-	go func() {
-		readDone <- mgr.List()
-	}()
-	select {
-	case snaps := <-readDone:
-		if len(snaps) != 1 || snaps[0].Probe != nil {
-			close(base.releaseFirst)
-			t.Fatalf("List() with advanced version = %+v, want Probe=nil", snaps)
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		base := &blockingMetaStore{
+			firstEntered: make(chan struct{}),
+			releaseFirst: make(chan struct{}),
 		}
-	case <-time.After(200 * time.Millisecond):
-		close(base.releaseFirst)
-		t.Fatal("Manager.List blocked on persistSem after fingerprint change")
-	}
+		released := false
+		release := func() {
+			if !released {
+				released = true
+				close(base.releaseFirst)
+			}
+		}
+		meta := &versionedBlockingMetaStore{blockingMetaStore: base}
+		tool := &FaststartTool{DownloadsDir: func() string { return dir }}
+		mgr := NewManager(meta, nil, tool)
+		defer func() {
+			release()
+			mgr.Close()
+		}()
 
-	// Verify #757 F5: Dismiss still waits for StartScan's SetConfigMeta in order.
-	dismissDone := make(chan error, 1)
-	go func() {
-		_, err := mgr.Dismiss(t.Context(), ToolIDFaststartM4A, true)
-		dismissDone <- err
-	}()
-	select {
-	case err := <-dismissDone:
-		close(base.releaseFirst)
-		t.Fatalf("Dismiss finished before StartScan SetConfigMeta released (err=%v)", err)
-	case <-time.After(40 * time.Millisecond):
-	}
-	close(base.releaseFirst)
-	if err := <-dismissDone; err != nil {
-		t.Fatalf("Dismiss after release: %v", err)
-	}
-	reloaded := NewManager(meta, nil, tool)
-	defer reloaded.Close()
-	snap, err := reloaded.Get(ToolIDFaststartM4A)
-	if err != nil || !snap.Dismissed {
-		t.Fatalf("reloaded snap after ordered Dismiss = (%+v, %v), want Dismissed=true", snap, err)
-	}
+		if _, err := mgr.StartScan(ToolIDFaststartM4A, Options{Scope: ScopeDir}); err != nil {
+			t.Fatalf("StartScan: %v", err)
+		}
+		select {
+		case <-base.firstEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for StartScan SetConfigMeta")
+		}
+
+		// Advance external file version while SetConfigMeta holds persistSem.
+		meta.extRev.Add(1)
+
+		readDone := make(chan []ToolSnapshot, 1)
+		go func() {
+			readDone <- mgr.List()
+		}()
+		select {
+		case snaps := <-readDone:
+			if len(snaps) != 1 || snaps[0].Probe != nil {
+				t.Fatalf("List() with advanced version = %+v, want Probe=nil", snaps)
+			}
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("Manager.List blocked on persistSem after fingerprint change")
+		}
+
+		// Verify #757 F5: Dismiss still waits for StartScan's SetConfigMeta in order.
+		dismissDone := make(chan error, 1)
+		dismissDrained := false
+		defer func() {
+			release()
+			if !dismissDrained {
+				<-dismissDone
+			}
+		}()
+		go func() {
+			_, err := mgr.Dismiss(t.Context(), ToolIDFaststartM4A, true)
+			dismissDone <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-dismissDone:
+			dismissDrained = true
+			t.Fatalf("Dismiss finished before StartScan SetConfigMeta released (err=%v)", err)
+		default:
+		}
+		release()
+		err := <-dismissDone
+		dismissDrained = true
+		if err != nil {
+			t.Fatalf("Dismiss after release: %v", err)
+		}
+		waitUntilIdleOrDone(t, mgr, ToolIDFaststartM4A)
+
+		reloaded := NewManager(meta, nil, tool)
+		defer reloaded.Close()
+		snap, err := reloaded.Get(ToolIDFaststartM4A)
+		if err != nil || !snap.Dismissed {
+			t.Fatalf("reloaded snap after ordered Dismiss = (%+v, %v), want Dismissed=true", snap, err)
+		}
+	})
 }
 
 type hookableTool struct {
