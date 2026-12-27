@@ -1438,7 +1438,7 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 					style.Width(style.Fill), style.Height(style.Fill),
 				)
 				a.inScreen(ScreenLibrary, func() {
-					a.flySourceCover(cover, a.appleFrom(kind, it), radiusCover, 1, 0, 0, coverBorder)
+					a.flySourceCover(cover, a.appleFrom(kind, it), radiusCover, 1, 0, 0, coverBorder, func() string { return curItem().ArtworkURL })
 				})
 				ui.Show(func() bool { return curItem().ArtworkURL == "" }, func() {
 					ui.Box().Style(

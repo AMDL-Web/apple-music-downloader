@@ -475,6 +475,17 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 						master, _ := a.pageMotion()
 						video := a.motionPlayer(master)
 						tone, dim, _, border, videoFade, jump := a.flyCover()
+						handoffImg, handoffMix := a.flyCoverHandoff(artwork, p.Hit.ArtworkURL, videoFade)
+						if handoffImg != nil {
+							videoFade = 0
+						}
+						previewImg := a.cachedArt(artwork)
+						if previewImg == nil {
+							previewImg = handoffImg
+						}
+						if previewImg == nil && p.Hit.ArtworkURL != "" {
+							previewImg = a.cachedArt(p.Hit.ArtworkURL)
+						}
 						entityKey := p.ID
 						if entityKey == "" && j != nil {
 							entityKey = "job:" + j.ID
@@ -482,7 +493,7 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 						return widgets.Cover{
 							ArtTemplate:     artwork,
 							ArtPx:           max(512, int(size*2)),
-							Image:           a.Art.Preview(artwork),
+							Image:           previewImg,
 							HoldArt:         holdArt,
 							ArtKey:          artKey,
 							UpdateArtSource: a.updateArtSource,
@@ -497,6 +508,8 @@ func (a *App) collectionAlbumScreen(c *ui.Context, winSize ui.Reader[ui.Size], h
 							Border:          border,
 							Video:           video,
 							VideoFadeOut:    videoFade,
+							HandoffImage:    handoffImg,
+							HandoffMix:      handoffMix,
 							HoldVideo:       holdMotion,
 							Place:           place,
 						}

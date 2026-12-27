@@ -2098,7 +2098,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 			return rowCoverState{url: j.ArtworkURL, pal: jobPalette(j, false), color: 1, dim: 0}
 		})
 		a.inScreen(ScreenQueue, func() {
-			a.flySourceCover(cover, "row:"+jobID, radiusInner, 1, 0, 0, style.Color{})
+			a.flySourceCover(cover, "row:"+jobID, radiusInner, 1, 0, 0, style.Color{}, func() string { return curJob().ArtworkURL })
 		})
 		ui.DynamicOn(a.isPhone, func(phone bool) {
 			if phone {

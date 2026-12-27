@@ -728,6 +728,101 @@ func TestShowCoverVideoFadeOutCrossfadesToStill(t *testing.T) {
 	}
 }
 
+// TestShowCoverHandoffImageCrossfadesDirectlyOverVideoAndStill verifies that
+// HandoffImage + HandoffMix crossfades cleanly directly from a playing motion
+// video (or from a still image when no video plays) to the source card's static
+// artwork without bleeding an unrelated intermediate still image underneath.
+func TestShowCoverHandoffImageCrossfadesDirectlyOverVideoAndStill(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	makeSolid := func(col color.RGBA) ui.ImageSource {
+		img := image.NewRGBA(image.Rect(0, 0, 40, 40))
+		for y := range 40 {
+			for x := range 40 {
+				img.SetRGBA(x, y, col)
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		src, err := ui.DecodeImage(buf.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+
+	p, err := ui.NewVideoPlayer(redVideo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	blueStill := makeSolid(color.RGBA{0, 0, 255, 255})
+	greenSource := makeSolid(color.RGBA{0, 255, 0, 255})
+
+	mix := ui.NewSignal[float32](0)
+	useVideo := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			var vid *ui.VideoPlayer
+			if useVideo.Get() {
+				vid = p
+			}
+			return Cover{
+				Image:        blueStill,
+				Placeholder:  style.Hex("#111111"),
+				Size:         40,
+				Color:        1,
+				Video:        vid,
+				HandoffImage: greenSource,
+				HandoffMix:   mix.Get(),
+			}
+		})
+	}, 40, 40)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+
+	// 1) With video playing: red video -> green handoff directly (blue must not bleed in).
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 245 || c.G > 10 || c.B > 10 {
+		t.Fatalf("mix=0 with video pixel = %v, want full red video", c)
+	}
+	mix.Set(0.5)
+	tt.Frame()
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.R < 90 || c.R > 165 || c.G < 90 || c.G > 165 || c.B > 15 {
+		t.Fatalf("mix=0.5 with video pixel = %v, want direct red/green blend with zero blue bleed", c)
+	}
+	mix.Set(1)
+	tt.Frame()
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.G < 245 || c.R > 10 || c.B > 10 {
+		t.Fatalf("mix=1 with video pixel = %v, want full green source artwork", c)
+	}
+	if !p.Playing() {
+		t.Fatalf("video player stopped while covered by HandoffImage; expected playback to continue")
+	}
+
+	// 2) Without video: blue detail still -> green handoff directly.
+	useVideo.Set(false)
+	mix.Set(0)
+	tt.Advance(time.Second)
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.B < 245 || c.G > 10 {
+		t.Fatalf("mix=0 without video pixel = %v, want full blue detail still", c)
+	}
+	mix.Set(0.5)
+	tt.Frame()
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.B < 90 || c.B > 165 || c.G < 90 || c.G > 165 {
+		t.Fatalf("mix=0.5 without video pixel = %v, want blended blue/green", c)
+	}
+	mix.Set(1)
+	tt.Frame()
+	if c := testkit.RenderImage(t, tt).RGBAAt(20, 20); c.G < 245 || c.B > 10 {
+		t.Fatalf("mix=1 without video pixel = %v, want full green source artwork", c)
+	}
+}
+
 // A fractional size change near the end of a flight must still resample
 // the artwork. Snapping layout edges instead leaves several identical
 // frames followed by a full-pixel jump across the entire image.

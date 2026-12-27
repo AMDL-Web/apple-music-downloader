@@ -726,7 +726,12 @@ func (a *App) nowCard(j *store.Job) {
 				Color:           1,
 			}
 		})
-		a.flySourceCoverShown(cover, "now:"+j.ID, radiusInner)
+		a.flySourceCoverShown(cover, "now:"+j.ID, radiusInner, func() string {
+			if cur := a.Store.Job(j.ID); cur != nil {
+				return cur.ArtworkURL
+			}
+			return j.ArtworkURL
+		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.revJobStatus.Get()

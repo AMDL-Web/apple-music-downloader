@@ -63,6 +63,14 @@ type Cover struct {
 	// underneath (0 shows the video at full opacity; 1 hides it completely),
 	// e.g. while a cover flies back to or from a static card.
 	VideoFadeOut float32
+	// HandoffImage, when set alongside HandoffMix > 0, crossfades the cover
+	// smoothly to or from a source card's already-decoded static artwork during
+	// a shared-element flight (e.g. when a library tile and catalog detail page
+	// resolve to different static artwork URLs).
+	HandoffImage ui.ImageSource
+	// HandoffMix controls the opacity of HandoffImage over the cover (0 hides
+	// it; 1 shows HandoffImage at full opacity and covers any video beneath).
+	HandoffMix float32
 	// HoldVideo, when set, is called when a VideoPlayer is mounted in the
 	// cover and returns a release callback run on unmount (keeping active
 	// motion covers alive past idleClose in retained mode).
@@ -269,7 +277,14 @@ func showStaticCover(cv Cover, resolvedImage func() ui.ImageSource) ui.Element {
 		s.Background(bg),
 		s.Shadow(shadows[0], shadows[1:]...),
 	}
+	handoffOp := float32(0)
+	if cv.HandoffImage != nil {
+		handoffOp = min(max(cv.HandoffMix, 0), 1)
+	}
 	videoScale := 1 - min(max(cv.VideoFadeOut, 0), 1)
+	if handoffOp >= 0.999 {
+		videoScale = 0
+	}
 	videoOpacity := func() float32 {
 		if videoAnim == nil {
 			return 0
@@ -353,6 +368,21 @@ func showStaticCover(cv Cover, resolvedImage func() ui.ImageSource) ui.Element {
 					ui.LiveOpacity(videoOpacity),
 				)
 			})
+		}
+		if cv.HandoffImage != nil && handoffOp > 0.001 {
+			hAttrs := []s.Attr{
+				s.Width(s.Fill), s.Height(s.Fill),
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+			}
+			if shownPlayer != nil {
+				hAttrs = append(hAttrs, s.Radius(roundRadius))
+			} else {
+				hAttrs = append(hAttrs, s.Radius(cv.Radius))
+			}
+			if handoffOp < 0.999 {
+				hAttrs = append(hAttrs, s.Opacity(handoffOp))
+			}
+			ui.Image(func() ui.ImageSource { return cv.HandoffImage }).Fit(ui.Cover).Style(hAttrs...)
 		}
 		if cv.Border.IsSet() && cv.Border.A > 0 {
 			ui.Box().Style(
@@ -640,8 +670,20 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		}
 	})
 
+	handoffImg := func() ui.ImageSource { return read().HandoffImage }
+	handoffOpacity := func() float32 {
+		cv := read()
+		if cv.HandoffImage == nil {
+			return 0
+		}
+		return min(max(cv.HandoffMix, 0), 1)
+	}
 	videoOpacity := func() float32 {
-		fade := min(max(read().VideoFadeOut, 0), 1)
+		cv := read()
+		if cv.HandoffImage != nil && min(max(cv.HandoffMix, 0), 1) >= 0.999 {
+			return 0
+		}
+		fade := min(max(cv.VideoFadeOut, 0), 1)
 		return videoAnim.Get() * (1 - fade)
 	}
 	clipped := func() bool {
@@ -729,6 +771,15 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 				s.Width(s.Fill), s.Height(s.Fill),
 				s.Position(s.Absolute), s.Top(0), s.Left(0),
 				ui.LiveOpacity(videoOpacity),
+			)
+		})
+		ui.Show(func() bool {
+			return handoffImg() != nil && handoffOpacity() > 0.001
+		}, func() {
+			ui.Image(handoffImg).Fit(ui.Cover).Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+				ui.LiveOpacity(handoffOpacity),
 			)
 		})
 		ui.Show(func() bool {

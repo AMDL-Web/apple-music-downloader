@@ -171,6 +171,7 @@ type flightSourceReg struct {
 	shadowFn   func() float32
 	border     style.Color
 	hasVideoFn func() bool
+	artFn      func() string
 	trunc      ui.Reader[bool]
 	hidden     bool
 }
@@ -1366,4 +1367,35 @@ func (a *App) flyCover() (tone, dim, shadow float32, border style.Color, videoFa
 		}
 	}
 	return textmorph.Lerp(src.Tone, 1, t), textmorph.Lerp(src.Dim, 0, t), shadow, border, videoFade, true
+}
+
+// flyCoverHandoff returns an already-decoded source card image and its
+// crossfade mix when the flying cover's static source artwork differs from the
+// album page's resolved artwork (for example an Apple Library video PreviewImage
+// or alternate sleeve vs the Catalog album cover). When non-nil, the caller
+// renders HandoffImage over the cover at HandoffMix so both video and still
+// detail covers dissolve directly into the landing card with zero hard cut.
+func (a *App) flyCoverHandoff(dstArt, hitArt string, fade float32) (ui.ImageSource, float32) {
+	f := &a.fly
+	src := f.src[partCover]
+	if !f.moving || f.still || !src.Ok || src.HasVideo || f.lostAt > 0 {
+		return nil, 0
+	}
+	srcArt := src.Art
+	if srcArt == "" {
+		srcArt = hitArt
+	}
+	if srcArt == "" {
+		return nil, 0
+	}
+	srcKey, _ := artKey(srcArt, 512)
+	dstKey, _ := artKey(dstArt, 512)
+	if srcKey == "" || srcKey == dstKey {
+		return nil, 0
+	}
+	img := a.cachedArt(srcArt)
+	if img == nil {
+		return nil, 0
+	}
+	return img, fade
 }
