@@ -3,9 +3,9 @@ import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-function keys(family, week, hash = 'sum', save = true) {
+function keys(family, day, week = '2027-W01', hash = 'sum', save = true) {
   const script = fileURLToPath(new URL('../actions/go/build-keys.sh', import.meta.url));
-  const [key, , ...prefixes] = execFileSync('bash', [script, 'go1', hash, 'day', week, String(save)], {
+  const [key, , ...prefixes] = execFileSync('bash', [script, 'go1', hash, day, week, String(save)], {
     encoding: 'utf8',
     env: { ...process.env, RUNNER_OS: 'Linux', RUNNER_ARCH: 'X64', BUILD_FAMILY: family, BUILD_SCOPE: family },
   }).trim().split(/\r?\n/);
@@ -15,20 +15,20 @@ function keys(family, week, hash = 'sum', save = true) {
   };
 }
 
-test('a writer cannot carry old Go objects across generations; PRs stay warm', {
+test('a writer cannot carry old Go objects across daily generations; PRs stay warm', {
   skip: process.platform === 'win32',
 }, () => {
   for (const family of ['plain', 'cover', 'race', 'race-ui', 'dist', 'lint']) {
-    const previous = keys(family, '2026-W53').key;
-    const writer = keys(family, '2027-W01');
-    const reader = keys(family, '2027-W01', 'sum', false);
+    const previous = keys(family, '2026-12-27', '2026-W52').key;
+    const writer = keys(family, '2026-12-28', '2026-W52');
+    const reader = keys(family, '2026-12-28', '2026-W52', 'sum', false);
     assert.equal(writer.key, reader.key);
-    assert.ok(!writer.accepts(previous));
-    assert.ok(reader.accepts(previous));
-    assert.ok(writer.accepts(keys(family, '2027-W01', 'other-sum').key));
-    assert.ok(!reader.accepts(keys('desktop', '2027-W01').key));
+    assert.ok(!writer.accepts(previous), `${family}: writer must not inherit previous day cache`);
+    assert.ok(reader.accepts(previous), `${family}: PR reader must stay warm across day rollover`);
+    assert.ok(writer.accepts(keys(family, '2026-12-28', '2026-W52', 'other-sum').key));
+    assert.ok(!reader.accepts(keys('desktop', '2026-12-28', '2026-W52').key));
   }
   for (const family of ['desktop']) {
-    assert.equal(keys(family, '2026-W53').key, keys(family, '2027-W01').key);
+    assert.equal(keys(family, '2026-12-28', '2026-W52').key, keys(family, '2026-12-28', '2027-W01').key);
   }
 });

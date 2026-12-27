@@ -57,8 +57,6 @@ on:
         type: boolean
         default: false
     secrets:
-      BLACKSMITH_ORG_TOKEN:
-        required: false
       BOT_PRIVATE_KEY:
         required: false
       CLOUDFLARE_API_TOKEN:
@@ -391,10 +389,10 @@ jobs:
       release_commit: ${{ needs.prepare.outputs.commit }}
       release_date: ${{ needs.prepare.outputs.build_date }}
     secrets:
-      BLACKSMITH_ORG_TOKEN: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
       MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
     permissions:
       contents: read
+      id-token: write
       statuses: write
 
   # Only reused CI or an explicitly expedited RC needs a separate dist build.

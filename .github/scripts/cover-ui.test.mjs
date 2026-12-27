@@ -134,4 +134,37 @@ func TestQueue(t *testing.T) { queue(); probe(t) }
     cwd, encoding: 'utf8', env: { ...baseEnv, UI_SHARD_GROUP: '3/2' },
   });
   assert.notEqual(badGroup.status, 0);
+
+  // UI_DYNAMIC_SHARDS=4 distributes compiled Test* names round-robin across 4
+  // balanced PIDs with exact union, full coverage, failure/crash isolation,
+  // and fail-closed validation.
+  const dynData = join(root, 'data-dyn');
+  mkdirSync(dynData);
+  const dyn = run('', '', { extraEnv: { UI_DYNAMIC_SHARDS: '4' }, coverData: dynData });
+  assert.deepEqual([...dyn.pidByTest.keys()].sort(), [...allNames].sort());
+  assert.equal(new Set(dyn.pidByTest.values()).size, 4, 'expected 4 distinct dynamic shard PIDs');
+  assert.equal(readdirSync(dynData).filter(name => name.startsWith('covcounters.')).length, 4);
+  assert.match(execFileSync('go', ['tool', 'covdata', 'percent', `-i=${dynData}`], { cwd, env: baseEnv, encoding: 'utf8' }), /100\.0%/);
+
+  assert.deepEqual(
+    run('TestAlbum,TestQueue', '', { extraEnv: { UI_DYNAMIC_SHARDS: '4' }, coverData: dynData }).rerunPlan.map(r => r.tests),
+    [['TestAlbum', 'TestQueue']],
+  );
+  assert.equal(
+    run('TestAlbum', 'TestQueue', { extraEnv: { UI_DYNAMIC_SHARDS: '4' }, coverData: dynData }).unrerunnablePackages.length,
+    1,
+  );
+  const dynRetry = run('TestQueue', '', { extraEnv: { UI_DYNAMIC_SHARDS: '4' }, args: ['-run', '^TestQueue$'], coverData: dynData });
+  assert.equal(dynRetry.pidByTest.size, 1);
+
+  for (const extraEnv of [
+    { UI_DYNAMIC_SHARDS: '1' },
+    { UI_DYNAMIC_SHARDS: 'abc' },
+    { UI_DYNAMIC_SHARDS: '4', UI_SHARD_GROUP: '1/2' },
+  ]) {
+    const bad = spawnSync('go', ['test', '-count=1', `-exec=sh "${wrapper}"`, '.'], {
+      cwd, encoding: 'utf8', env: { ...baseEnv, ...extraEnv },
+    });
+    assert.notEqual(bad.status, 0);
+  }
 });

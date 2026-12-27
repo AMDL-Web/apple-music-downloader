@@ -93,8 +93,9 @@ tui-web: ## Build the terminal interface's browser demo into apps/amdl/build/web
 # real amdl binary through testscript and run with the rest.
 # Set TEST_UI_SPLIT=0 for the single-process UI baseline.
 TEST_UI_SPLIT ?= 1
+GO_TEST_FLAGS ?=
 test: ## Run every Go test: unit, integration and the amdl end-to-end scripts
-	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" TEST_UI_SPLIT="$(TEST_UI_SPLIT)" sh .github/scripts/test-ui-split.sh
+	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" GO_TEST_FLAGS="$(GO_TEST_FLAGS)" TEST_UI_SPLIT="$(TEST_UI_SPLIT)" sh .github/scripts/test-ui-split.sh
 
 .PHONY: media-interop
 media-interop: ## Exercise real M4A/FLAC editors and decoders (see docs/media-compatibility.md)
@@ -128,11 +129,12 @@ cover: ## Run the Go tests with coverage across packages and print a summary
 # wrapper shards the root binary and runs each feature package exactly once.
 # Set RACE_SHARD=ui:1/2 (root shards 1+3) or ui:2/2 (root shards 2+4 plus all
 # UI feature subpackages) to split across two CI runners without overlap.
+UI_RACE_SHARDS ?= 4
 .PHONY: race-ui
 race-ui: ## Run the desktop UI and its feature packages under the race detector
 	@case "$(RACE_SHARD)" in \
 		""|ui) \
-			$(GO_TEST) $(COVER_EXEC) -race -timeout=20m ./apps/desktop/internal/ui/... ;; \
+			UI_DYNAMIC_SHARDS="$(UI_RACE_SHARDS)" $(GO_TEST) $(COVER_EXEC) -race -timeout=20m ./apps/desktop/internal/ui/... ;; \
 		ui:1/2) \
 			UI_SHARD_GROUP=1/2 $(GO_TEST) $(COVER_EXEC) -race -timeout=20m ./apps/desktop/internal/ui ;; \
 		ui:2/2) \
@@ -304,9 +306,24 @@ upgradecheck: build-amdl ## Start this build on the previous release's files (ne
 		fi; \
 	fi; \
 	rc=0; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	pids=""; logs=""; idx=0; \
 	for tag in $$tags; do \
-		echo "=== upgradecheck: $$tag ==="; \
-		tools/upgradecheck/run.sh "$$tag" bin/amdl || rc=1; \
+		idx=$$((idx + 1)); \
+		port=$$((22000 + idx * 500 + ($$$$ % 400))); \
+		log="$$tmp/$$idx.log"; \
+		( \
+			echo "=== upgradecheck: $$tag ==="; \
+			UPGRADECHECK_PORT="$$port" tools/upgradecheck/run.sh "$$tag" bin/amdl \
+		) >"$$log" 2>&1 & \
+		pids="$$pids $$!"; \
+		logs="$$logs $$log"; \
+	done; \
+	set -- $$logs; \
+	for pid in $$pids; do \
+		wait "$$pid" || rc=1; \
+		cat "$$1"; \
+		shift; \
 	done; \
 	exit $$rc
 
@@ -319,22 +336,41 @@ DIST_TARGETS = linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 w
 
 dist: ## Cross-compile amdl for every release platform into dist/, one archive each plus SHA256SUMS
 	@rm -rf dist && mkdir -p dist
-	@for t in $(DIST_TARGETS); do \
-		os=$${t%/*}; arch=$${t#*/}; name=amdl_$(VERSION)_$${os}_$${arch}; ext=; \
-		if [ "$$os" = windows ]; then ext=.exe; fi; \
-		echo "dist: $$name"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "-s -w $(LDFLAGS)" -o dist/$$name/amdl$$ext ./apps/amdl || exit 1; \
-		cp LICENSE README.md dist/$$name/ || exit 1; \
-		if [ "$$os" = windows ]; then (cd dist && zip -qr $$name.zip $$name) || exit 1; \
-		else tar -C dist -czf dist/$$name.tar.gz $$name || exit 1; fi; \
-		rm -rf dist/$$name; \
-	done
-	@echo "dist: amdl-wasm_$(VERSION)"
-	@$(GO) run ./apps/desktop/web/build -out dist/.wasm-stage -archive dist/amdl-wasm_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
-	@rm -rf dist/.wasm-stage
-	@echo "dist: amdl-web_$(VERSION)"
-	@$(GO) run ./apps/desktop/web/build -mode app -brotli -out dist/.web-stage -archive dist/amdl-web_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"
-	@rm -rf dist/.web-stage
+	@set -e; \
+	pids=""; active=0; rc=0; \
+	for t in $(DIST_TARGETS); do \
+		( \
+			os=$${t%/*}; arch=$${t#*/}; name=amdl_$(VERSION)_$${os}_$${arch}; ext=; \
+			if [ "$$os" = windows ]; then ext=.exe; fi; \
+			echo "dist: $$name"; \
+			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "-s -w $(LDFLAGS)" -o dist/$$name/amdl$$ext ./apps/amdl || exit 1; \
+			cp LICENSE README.md dist/$$name/ || exit 1; \
+			if [ "$$os" = windows ]; then (cd dist && zip -qr $$name.zip $$name) || exit 1; \
+			else tar -C dist -czf dist/$$name.tar.gz $$name || exit 1; fi; \
+			rm -rf dist/$$name; \
+		) & \
+		pids="$$pids $$!"; \
+		active=$$((active + 1)); \
+		if [ "$$active" -ge 4 ]; then \
+			for p in $$pids; do wait "$$p" || rc=1; done; \
+			pids=""; active=0; \
+		fi; \
+	done; \
+	for p in $$pids; do wait "$$p" || rc=1; done; \
+	[ "$$rc" -eq 0 ] || exit "$$rc"; \
+	( \
+		echo "dist: amdl-wasm_$(VERSION)"; \
+		$(GO) run ./apps/desktop/web/build -out dist/.wasm-stage -archive dist/amdl-wasm_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"; \
+		rm -rf dist/.wasm-stage; \
+	) & p_wasm=$$!; \
+	( \
+		echo "dist: amdl-web_$(VERSION)"; \
+		$(GO) run ./apps/desktop/web/build -mode app -brotli -out dist/.web-stage -archive dist/amdl-web_$(VERSION).tar.gz -version "$(VERSION)" -commit "$(COMMIT)" -build-date "$(BUILD_DATE)"; \
+		rm -rf dist/.web-stage; \
+	) & p_web=$$!; \
+	wait "$$p_wasm" || rc=1; \
+	wait "$$p_web" || rc=1; \
+	[ "$$rc" -eq 0 ] || exit "$$rc"
 	@cd dist && { sha256sum *.tar.gz *.zip 2>/dev/null || shasum -a 256 *.tar.gz *.zip; } > SHA256SUMS
 
 # What a release attaches: six CLI archives, the WebAssembly console archive,
