@@ -112,12 +112,28 @@ export function classify(files, event, { forceFull = false } = {}) {
       rule.any ? known.some(hit(rule.any)) :
       known.some((f) => !hit(rule.unless)(f))
     )]));
+  return applyFull(result, forceFull);
+}
+
+function applyFull(result, forceFull) {
   if (forceFull) {
     result.go = true;
     result.windows_os = true;
     result.console = true;
   }
   return result;
+}
+
+// Main and CI must act on the same comparison. A partial plan can never
+// skip a check. Force-full overrides apply even when reusing light results.
+export function pushPlan(raw, forceFull) {
+  const plan = JSON.parse(raw);
+  const result = classify([]);
+  for (const job of Object.keys(result)) {
+    if (!['true', 'false'].includes(plan?.[job])) throw new Error(`Invalid push plan for ${job}`);
+    result[job] = plan[job] === 'true';
+  }
+  return applyFull(result, forceFull);
 }
 
 function isMainModule(metaUrl) {
@@ -134,7 +150,10 @@ if (isMainModule(import.meta.url)) {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
   const forceFull = process.env.FORCE_FULL === 'true';
-  const out = Object.entries(classify(input.split('\n'), process.env.GITHUB_EVENT_NAME, { forceFull }))
+  const paths = process.env.GITHUB_EVENT_NAME === 'push' && process.env.PUSH_PATHS
+    ? pushPlan(process.env.PUSH_PATHS, forceFull)
+    : classify(input.split('\n'), process.env.GITHUB_EVENT_NAME, { forceFull });
+  const out = Object.entries(paths)
     .map(([job, on]) => `${job}=${on}`).join('\n') + '\n';
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, out);
   process.stdout.write(out);

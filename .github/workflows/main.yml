@@ -113,6 +113,7 @@ jobs:
       draft: ${{ steps.detect.outputs.draft }}
       force_full_ci: ${{ steps.detect.outputs.force_full_ci }}
       pages: ${{ steps.paths.outputs.pages }}
+      push_paths: ${{ toJSON(steps.paths.outputs) }}
       desktop_main: >-
         ${{ steps.paths.outputs.desktop_main == 'true' &&
             github.repository == 'AMDL-Web/apple-music-downloader' && !github.event.forced &&
@@ -383,6 +384,7 @@ jobs:
        (needs.reuse.result == 'success' && needs.reuse.outputs.run_gates == 'true'))
     uses: ./.github/workflows/ci.yml
     with:
+      push_paths: ${{ needs.plan.outputs.push_paths }}
       force_full: ${{ github.event_name != 'push' || needs.plan.outputs.force_full_ci == 'true' || needs.plan.outputs.desktop_main == 'true' }}
       release_version: ${{ needs.prepare.outputs.fast_rc != 'true' && needs.prepare.outputs.version || '' }}
       release_commit: ${{ needs.prepare.outputs.commit }}

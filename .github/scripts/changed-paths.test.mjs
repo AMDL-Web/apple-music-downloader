@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { test } from 'node:test';
-import { classify } from './changed-paths.mjs';
+import { classify, pushPlan } from './changed-paths.mjs';
 
 test('a potentially truncated API response cannot downgrade the gate', () => {
   const files = Array.from({ length: 3000 }, (_, i) => `docs/${i}.md`);
@@ -146,4 +146,13 @@ test('anything else, embedded Markdown included, runs the Go jobs', () => {
     assert.equal(classify([f]).go, true, f);
   }
   assert.equal(classify(['docs/api.md', 'internal/jobs/jobs.go']).go, true);
+});
+
+test('push CI uses the delivery comparison and cannot reuse an incomplete or light desktop gate', () => {
+  const files = ['apps/console/static/js/api.js'];
+  const plan = classify(files, 'push');
+  const flags = JSON.stringify(plan, (_, x) => typeof x === 'boolean' ? String(x) : x);
+  assert.deepEqual(pushPlan(flags, false), plan);
+  assert.deepEqual(pushPlan(flags, true), classify(files, 'push', { forceFull: true }));
+  assert.throws(() => pushPlan('{"go":"false"}', false), /Invalid push plan/);
 });
