@@ -1,9 +1,10 @@
-name: Do Not Merge
+name: PR Policy
 
 on:
   pull_request:
     types:
       - opened
+      - edited
       - reopened
       - synchronize
       - labeled
@@ -14,7 +15,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: do-not-merge-${{ github.event.pull_request.number }}
+  group: pr-policy-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -26,7 +27,9 @@ jobs:
   #    (carried over across verified `lyjw131[bot]` / maintainer follow-up
   #    commits such as review fixes or main syncs, while still blocking any
   #    CHANGES_REQUESTED, manual DISMISSED, force-push, or untrusted commits).
-  do-not-merge:
+  # 3. Ensures Ready PRs touching visible UI surfaces embed real visual
+  #    evidence in the PR description (or declare a `no-visual-change` waiver).
+  pr-policy:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -52,3 +55,9 @@ jobs:
             echo "::error::This PR carries the do-not-merge label. Remove the label before merging."
             exit 1
           fi
+
+      - name: Check UI visual evidence
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/pr-ui-evidence.mjs
