@@ -33,6 +33,23 @@ export const light = [
   /(^|\/)(AGENTS|CLAUDE|REVIEW)\.md$/,
 ];
 
+// Desktop embeds the local CLI, Console and server. Keep this independent
+// of the PR light-check policy (a static console edit ships in both apps).
+function desktopInput(file) {
+  if (/^(?:apps\/(?:desktop\/web|site)|workers)\//.test(file) ||
+      /(?:^|\/)testdata\/|_test\.go$|\.(?:test|spec)\.m?js$/.test(file)) return false;
+  if (/^(?:apps\/(?:desktop|console|amdl)|internal|configs)\/.*\.go$/.test(file)) {
+    return !/_(?:windows|js|freebsd|android|ios)(?:_\w+)?\.go$/.test(file);
+  }
+  return [
+    /^apps\/desktop\/(?:macos\/|AppIcon\.icon\/|icon\.png$|internal\/brand\/assets\/|internal\/ui\/fonts\/|locales\/.*\.json$|mygo\.config\.ts$)/,
+    /^apps\/(?:console\/static\/|amdl\/skill\/SKILL\.md$)/,
+    /^(?:configs\/.*\.yaml|internal\/(?:api\/openapi\.yaml|demo\/rule_samples\.json|outputrule\/guide\.md\.tmpl))$/,
+    /^(?:Makefile|go\.(?:mod|sum))$/,
+    /^\.github\/(?:actions\/(?:go|desktop-build|desktop-darwin-linux)\/|workflows\/(?:main|desktop|publish-desktop)\.yml$|scripts\/(?:desktop-release-matrix|main-version|changed-paths)\.mjs$)/,
+  ].some(pattern => pattern.test(file));
+}
+
 // The jobs. `any` runs a job when a changed path matches one of its patterns;
 // `unless` when a changed path matches none (so a change to only light files
 // skips it). Windows covers shared code in native test packages as well as
@@ -42,6 +59,7 @@ export const light = [
 // and the CI files.
 export const rules = {
   go: { unless: light },
+  desktop_main: { match: desktopInput },
   windows_os: {
     any: [
       /(^|\/).*_windows(_\w+)?\.go$/,
