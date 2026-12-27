@@ -217,11 +217,16 @@ func TestUpdateDownloadsDirInvalidatesUpgradeProbes(t *testing.T) {
 	s := newServer(t, Deps{Config: cfgStore, Store: store, Upgrades: mgr})
 	h := s.Routes()
 
+	scanChanged := make(chan struct{}, 16)
+	mgr.SetOnChange(func() {
+		select {
+		case scanChanged <- struct{}{}:
+		default:
+		}
+	})
 	if _, err := mgr.StartScan(upgrade.ToolIDFaststartM4A, upgrade.Options{Scope: upgrade.ScopeDir}); err != nil {
 		t.Fatal(err)
 	}
-	sub, unsub := s.hub.SubscribeAll()
-	defer unsub()
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	for {
@@ -229,8 +234,7 @@ func TestUpdateDownloadsDirInvalidatesUpgradeProbes(t *testing.T) {
 			break
 		}
 		select {
-		case <-sub:
-		case <-time.After(10 * time.Millisecond):
+		case <-scanChanged:
 		case <-timer.C:
 			t.Fatal("timed out waiting for initial upgrade scan")
 		}

@@ -522,6 +522,8 @@ func TestFlightRecorderConcurrentAppendAndIdempotentClose(t *testing.T) {
 
 	var wg sync.WaitGroup
 	start := make(chan struct{})
+	firstAppends := make(chan struct{})
+	var firstOnce sync.Once
 	now := time.Now().UTC()
 
 	for g := range 4 {
@@ -540,6 +542,9 @@ func TestFlightRecorderConcurrentAppendAndIdempotentClose(t *testing.T) {
 						Message: fmt.Sprintf("race-err-g%d-i%d", g, i),
 					})
 				}
+				if i == 10 {
+					firstOnce.Do(func() { close(firstAppends) })
+				}
 			}
 		})
 	}
@@ -553,8 +558,7 @@ func TestFlightRecorderConcurrentAppendAndIdempotentClose(t *testing.T) {
 	}
 	for range 2 {
 		wg.Go(func() {
-			<-start
-			time.Sleep(time.Millisecond)
+			<-firstAppends
 			if err := fr.Close(); err != nil {
 				t.Errorf("concurrent Close() error = %v", err)
 			}

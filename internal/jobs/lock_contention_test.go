@@ -86,7 +86,7 @@ func TestDeleteRecordCleanupDoesNotBlockInMemoryState(t *testing.T) {
 
 	select {
 	case <-inMemoryDone:
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		t.Fatal("QueueStats, FinalizeInFlight, or slotFinished blocked while DeleteRecord was inside CleanupRecordArtifacts")
 	}
 

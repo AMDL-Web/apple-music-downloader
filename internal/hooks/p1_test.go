@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/domain"
@@ -20,155 +21,173 @@ import (
 )
 
 func TestDebounceCoalescesBatchWithEmptyJobIDAndNoPendingLock(t *testing.T) {
-	origUnit := debounceUnit
-	debounceUnit = 20 * time.Millisecond
-	t.Cleanup(func() { debounceUnit = origUnit })
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var payloads []Payload
+		var events []domain.Event
+		rec := func(_ context.Context, ev domain.Event) error {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+			return nil
+		}
+		delivered := make(chan struct{}, 4)
+		d := NewDispatcher(Config{Enabled: true, Entries: []Entry{{
+			Name:            "plex",
+			Type:            "webhook",
+			Preset:          "plex",
+			Events:          []string{"job_finished"},
+			DebounceSeconds: 3,
+			URL:             "http://example.test/library/sections/all/refresh",
+			Method:          http.MethodGet,
+		}}}, rec, discardLogger())
+		d.runner = runnerFunc(func(_ context.Context, _ Entry, p Payload) error {
+			mu.Lock()
+			payloads = append(payloads, p)
+			mu.Unlock()
+			delivered <- struct{}{}
+			return nil
+		})
 
-	var mu sync.Mutex
-	var payloads []Payload
-	var events []domain.Event
-	rec := func(_ context.Context, ev domain.Event) error {
+		for _, id := range []string{"j1", "j2", "j3"} {
+			d.Dispatch("job_finished", domain.Job{ID: id, Type: "album", CompletedItems: 5}, nil)
+			// Debounced hooks must NOT hold per-job Pending (which would block SSE/delete).
+			if d.Pending(id) {
+				t.Fatalf("debounced hook marked job %s Pending=true", id)
+			}
+			synctest.Sleep(time.Second)
+		}
+
+		// After j3, 1s has elapsed; delivery must wait until the full 3s window expires.
+		synctest.Sleep(2*time.Second - time.Nanosecond)
+		select {
+		case <-delivered:
+			t.Fatal("debounced batch fired before debounce window expired")
+		default:
+		}
+		synctest.Sleep(time.Nanosecond)
+
+		select {
+		case <-delivered:
+		case <-time.After(time.Second):
+			t.Fatal("debounced batch did not fire")
+		}
+		if err := d.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+
 		mu.Lock()
-		events = append(events, ev)
-		mu.Unlock()
-		return nil
-	}
-	delivered := make(chan struct{}, 4)
-	d := NewDispatcher(Config{Enabled: true, Entries: []Entry{{
-		Name:            "plex",
-		Type:            "webhook",
-		Preset:          "plex",
-		Events:          []string{"job_finished"},
-		DebounceSeconds: 3, // 60ms with test unit
-		URL:             "http://example.test/library/sections/all/refresh",
-		Method:          http.MethodGet,
-	}}}, rec, discardLogger())
-	d.runner = runnerFunc(func(_ context.Context, _ Entry, p Payload) error {
-		mu.Lock()
-		payloads = append(payloads, p)
-		mu.Unlock()
-		delivered <- struct{}{}
-		return nil
+		defer mu.Unlock()
+		if len(payloads) != 1 {
+			t.Fatalf("deliveries = %d, want 1 coalesced batch", len(payloads))
+		}
+		if payloads[0].CoalescedCount != 3 || payloads[0].Job.ID != "j3" {
+			t.Fatalf("batch payload = %+v, want coalesced_count=3 last job=j3", payloads[0])
+		}
+		for _, ev := range events {
+			if ev.JobID != "" {
+				t.Errorf("debounced audit event has non-empty job_id %q: %+v", ev.JobID, ev)
+			}
+		}
 	})
-
-	for _, id := range []string{"j1", "j2", "j3"} {
-		d.Dispatch("job_finished", domain.Job{ID: id, Type: "album", CompletedItems: 5}, nil)
-		// Debounced hooks must NOT hold per-job Pending (which would block SSE/delete).
-		if d.Pending(id) {
-			t.Fatalf("debounced hook marked job %s Pending=true", id)
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-
-	select {
-	case <-delivered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("debounced batch did not fire")
-	}
-	if err := d.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(payloads) != 1 {
-		t.Fatalf("deliveries = %d, want 1 coalesced batch", len(payloads))
-	}
-	if payloads[0].CoalescedCount != 3 || payloads[0].Job.ID != "j3" {
-		t.Fatalf("batch payload = %+v, want coalesced_count=3 last job=j3", payloads[0])
-	}
-	for _, ev := range events {
-		if ev.JobID != "" {
-			t.Errorf("debounced audit event has non-empty job_id %q: %+v", ev.JobID, ev)
-		}
-	}
 }
 
 func TestDebounceCancelsOnTargetReplaceOrDisableAndFlushesOnShutdown(t *testing.T) {
-	origUnit := debounceUnit
-	debounceUnit = 25 * time.Millisecond
-	t.Cleanup(func() { debounceUnit = origUnit })
+	t.Parallel()
 
 	t.Run("retarget cancels stale batch", func(t *testing.T) {
-		var calls int32
-		d := NewDispatcher(Config{Enabled: true, Entries: []Entry{{
-			Name: "plex", Type: "webhook", Preset: "plex", Events: []string{"job_finished"},
-			DebounceSeconds: 4, URL: "http://old.local/refresh", Method: http.MethodGet,
-		}}}, nil, discardLogger())
-		d.runner = runnerFunc(func(_ context.Context, e Entry, _ Payload) error {
-			atomic.AddInt32(&calls, 1)
-			t.Errorf("unexpected delivery to %s", e.URL)
-			return nil
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var calls int32
+			d := NewDispatcher(Config{Enabled: true, Entries: []Entry{{
+				Name: "plex", Type: "webhook", Preset: "plex", Events: []string{"job_finished"},
+				DebounceSeconds: 4, URL: "http://old.local/refresh", Method: http.MethodGet,
+			}}}, nil, discardLogger())
+			d.runner = runnerFunc(func(_ context.Context, e Entry, _ Payload) error {
+				atomic.AddInt32(&calls, 1)
+				t.Errorf("unexpected delivery to %s", e.URL)
+				return nil
+			})
+			d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "album", CompletedItems: 1}, nil)
+			// Replace target with same name during debounce window.
+			d.SetConfig(Config{Enabled: true, Entries: []Entry{{
+				Name: "plex", Type: "webhook", Preset: "plex", Events: []string{"job_finished"},
+				DebounceSeconds: 4, URL: "http://new.local/refresh", Method: http.MethodGet,
+			}}})
+			synctest.Sleep(5 * time.Second)
+			if err := d.Shutdown(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if atomic.LoadInt32(&calls) != 0 {
+				t.Fatalf("stale batch delivered %d times after retarget", calls)
+			}
 		})
-		d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "album", CompletedItems: 1}, nil)
-		// Replace target with same name during debounce window.
-		d.SetConfig(Config{Enabled: true, Entries: []Entry{{
-			Name: "plex", Type: "webhook", Preset: "plex", Events: []string{"job_finished"},
-			DebounceSeconds: 4, URL: "http://new.local/refresh", Method: http.MethodGet,
-		}}})
-		time.Sleep(150 * time.Millisecond)
-		if err := d.Shutdown(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if atomic.LoadInt32(&calls) != 0 {
-			t.Fatalf("stale batch delivered %d times after retarget", calls)
-		}
 	})
 
 	t.Run("shutdown flushes pending batch once", func(t *testing.T) {
-		var calls int32
-		var gotCount int32
-		d := NewDispatcher(Config{Enabled: true, Entries: []Entry{{
-			Name: "plex", Type: "webhook", Preset: "plex", Events: []string{"job_finished"},
-			DebounceSeconds: 60, URL: "http://plex.local/refresh", Method: http.MethodGet,
-		}}}, nil, discardLogger())
-		d.runner = runnerFunc(func(_ context.Context, _ Entry, p Payload) error {
-			atomic.AddInt32(&calls, 1)
-			atomic.StoreInt32(&gotCount, int32(p.CoalescedCount))
-			return nil
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var calls int32
+			var gotCount int32
+			d := NewDispatcher(Config{Enabled: true, Entries: []Entry{{
+				Name: "plex", Type: "webhook", Preset: "plex", Events: []string{"job_finished"},
+				DebounceSeconds: 60, URL: "http://plex.local/refresh", Method: http.MethodGet,
+			}}}, nil, discardLogger())
+			d.runner = runnerFunc(func(_ context.Context, _ Entry, p Payload) error {
+				atomic.AddInt32(&calls, 1)
+				atomic.StoreInt32(&gotCount, int32(p.CoalescedCount))
+				return nil
+			})
+			d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "album", CompletedItems: 1}, nil)
+			d.Dispatch("job_finished", domain.Job{ID: "j2", Type: "album", CompletedItems: 2}, nil)
+			if err := d.Shutdown(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if atomic.LoadInt32(&calls) != 1 || atomic.LoadInt32(&gotCount) != 2 {
+				t.Fatalf("shutdown flush calls=%d count=%d, want 1 and 2", calls, gotCount)
+			}
 		})
-		d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "album", CompletedItems: 1}, nil)
-		d.Dispatch("job_finished", domain.Job{ID: "j2", Type: "album", CompletedItems: 2}, nil)
-		if err := d.Shutdown(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if atomic.LoadInt32(&calls) != 1 || atomic.LoadInt32(&gotCount) != 2 {
-			t.Fatalf("shutdown flush calls=%d count=%d, want 1 and 2", calls, gotCount)
-		}
 	})
 }
 
 func TestDebounceTimerShutdownSetConfigRace(t *testing.T) {
-	origUnit := debounceUnit
-	debounceUnit = 2 * time.Millisecond
-	t.Cleanup(func() { debounceUnit = origUnit })
-
-	for range 20 {
-		var calls int32
-		cfg := Config{Enabled: true, Entries: []Entry{{
-			Name: "plex", Type: "webhook", Preset: "plex", Events: []string{"job_finished"},
-			DebounceSeconds: 1, URL: "http://plex.local/refresh", Method: http.MethodGet,
-		}}}
-		d := NewDispatcher(cfg, nil, discardLogger())
-		d.runner = runnerFunc(func(_ context.Context, _ Entry, _ Payload) error {
-			atomic.AddInt32(&calls, 1)
-			return nil
+	t.Parallel()
+	for i := range 20 {
+		raceAtExpiry := i%2 == 1
+		synctest.Test(t, func(t *testing.T) {
+			var calls int32
+			cfg := Config{Enabled: true, Entries: []Entry{{
+				Name: "plex", Type: "webhook", Preset: "plex", Events: []string{"job_finished"},
+				DebounceSeconds: 1, URL: "http://plex.local/refresh", Method: http.MethodGet,
+			}}}
+			d := NewDispatcher(cfg, nil, discardLogger())
+			d.runner = runnerFunc(func(_ context.Context, _ Entry, _ Payload) error {
+				atomic.AddInt32(&calls, 1)
+				return nil
+			})
+			d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "album", CompletedItems: 1}, nil)
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				if raceAtExpiry {
+					time.Sleep(time.Second)
+				}
+				d.SetConfig(Config{Enabled: false})
+			}()
+			go func() {
+				defer wg.Done()
+				if raceAtExpiry {
+					time.Sleep(time.Second)
+				}
+				_ = d.Shutdown(context.Background())
+			}()
+			wg.Wait()
+			if got := atomic.LoadInt32(&calls); got > 1 {
+				t.Fatalf("batch executed %d times, want at most 1", got)
+			}
 		})
-		d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "album", CompletedItems: 1}, nil)
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			d.SetConfig(Config{Enabled: false})
-		}()
-		go func() {
-			defer wg.Done()
-			_ = d.Shutdown(context.Background())
-		}()
-		wg.Wait()
-		if got := atomic.LoadInt32(&calls); got > 1 {
-			t.Fatalf("batch executed %d times, want at most 1", got)
-		}
 	}
 }
 
@@ -293,45 +312,44 @@ func TestWebhookHeaderTemplateAndHMACSignature(t *testing.T) {
 }
 
 func TestDebounceRetainsBatchAcrossUnrelatedConfigUpdateAndShutsDownCleanly(t *testing.T) {
-	origUnit := debounceUnit
-	debounceUnit = 20 * time.Millisecond
-	t.Cleanup(func() { debounceUnit = origUnit })
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var got []Payload
+		plex := Entry{
+			Name:            "plex",
+			Type:            "webhook",
+			Preset:          "plex",
+			Events:          []string{"job_finished"},
+			URL:             "https://plex.example/library/sections/all/refresh",
+			DebounceSeconds: 5,
+		}
+		d := NewDispatcher(Config{Enabled: true, Entries: []Entry{plex}}, nil, discardLogger())
+		d.runner = runnerFunc(func(_ context.Context, _ Entry, p Payload) error {
+			mu.Lock()
+			got = append(got, p)
+			mu.Unlock()
+			return nil
+		})
 
-	var mu sync.Mutex
-	var got []Payload
-	plex := Entry{
-		Name:            "plex",
-		Type:            "webhook",
-		Preset:          "plex",
-		Events:          []string{"job_finished"},
-		URL:             "https://plex.example/library/sections/all/refresh",
-		DebounceSeconds: 5,
-	}
-	d := NewDispatcher(Config{Enabled: true, Entries: []Entry{plex}}, nil, discardLogger())
-	d.runner = runnerFunc(func(_ context.Context, _ Entry, p Payload) error {
+		d.DispatchRun("job_finished", domain.Job{ID: "j1", Type: "album", Status: domain.JobCompleted, CompletedItems: 1}, nil, RunContext{})
+
+		// Update an unrelated hook: plex batch must keep version sync and NOT leak WaitGroup.
+		other := Entry{Name: "notify", Type: "webhook", Events: []string{"job_failed"}, URL: "https://ntfy.example/a"}
+		d.SetConfig(Config{Enabled: true, Entries: []Entry{plex, other}})
+
+		d.DispatchRun("job_finished", domain.Job{ID: "j2", Type: "album", Status: domain.JobCompleted, CompletedItems: 1}, nil, RunContext{})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := d.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown timed out (WaitGroup leak): %v", err)
+		}
+
 		mu.Lock()
-		got = append(got, p)
-		mu.Unlock()
-		return nil
+		defer mu.Unlock()
+		if len(got) != 1 || got[0].CoalescedCount != 2 || got[0].Job.ID != "j2" {
+			t.Fatalf("deliveries = %+v, want 1 coalesced batch with count=2 and last job j2", got)
+		}
 	})
-
-	d.DispatchRun("job_finished", domain.Job{ID: "j1", Type: "album", Status: domain.JobCompleted, CompletedItems: 1}, nil, RunContext{})
-
-	// Update an unrelated hook: plex batch must keep version sync and NOT leak WaitGroup.
-	other := Entry{Name: "notify", Type: "webhook", Events: []string{"job_failed"}, URL: "https://ntfy.example/a"}
-	d.SetConfig(Config{Enabled: true, Entries: []Entry{plex, other}})
-
-	d.DispatchRun("job_finished", domain.Job{ID: "j2", Type: "album", Status: domain.JobCompleted, CompletedItems: 1}, nil, RunContext{})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := d.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown timed out (WaitGroup leak): %v", err)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(got) != 1 || got[0].CoalescedCount != 2 || got[0].Job.ID != "j2" {
-		t.Fatalf("deliveries = %+v, want 1 coalesced batch with count=2 and last job j2", got)
-	}
 }

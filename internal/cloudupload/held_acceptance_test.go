@@ -366,23 +366,16 @@ func TestHeldJobCancelDeleteAndConcurrentRace(t *testing.T) {
 	t.Parallel()
 
 	store := dbtest.Open(t)
-	usCloud := newFakeCloudClient()
-	entered := make(chan struct{}, 1)
-	release := make(chan struct{})
-	usCloud.uploadErrFn = func(cloudlibrary.UploadRequest) error {
-		select {
-		case entered <- struct{}{}:
-		default:
-		}
-		<-release
-		return context.Canceled
+	cl := &blockingCloud{
+		fakeCloudClient: newFakeCloudClient(),
+		started:         make(chan struct{}),
 	}
 
 	svc := cloudupload.New(cloudupload.Deps{
 		Store:        store,
 		Hub:          events.NewHub(),
 		Accounts:     &fakeAccounts{accounts: []domain.Account{{ID: "acct-us", Region: "us", Enabled: true, State: domain.AccountActive}}},
-		CloudClients: &fakeCloudProvider{clients: map[string]*fakeCloudClient{"acct-us": usCloud}},
+		CloudClients: cl,
 		TempDir:      t.TempDir,
 	})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -405,7 +398,7 @@ func TestHeldJobCancelDeleteAndConcurrentRace(t *testing.T) {
 		t.Fatalf("StartUpload: %v", err)
 	}
 	select {
-	case <-entered:
+	case <-cl.started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("upload worker did not start")
 	}
@@ -416,8 +409,11 @@ func TestHeldJobCancelDeleteAndConcurrentRace(t *testing.T) {
 	}
 
 	// Concurrent reads while cancelling must be race-free.
-	var wg sync.WaitGroup
-	wg.Add(3)
+	var (
+		wg        sync.WaitGroup
+		cancelErr error
+	)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for range 5 {
@@ -427,15 +423,12 @@ func TestHeldJobCancelDeleteAndConcurrentRace(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = svc.CancelJob(t.Context(), job.ID)
-	}()
-	go func() {
-		defer wg.Done()
-		// Fake Upload does not observe ctx; unblock it once cancel is in flight.
-		time.Sleep(50 * time.Millisecond)
-		close(release)
+		_, cancelErr = svc.CancelJob(t.Context(), job.ID)
 	}()
 	wg.Wait()
+	if cancelErr != nil {
+		t.Fatalf("CancelJob: %v", cancelErr)
+	}
 
 	done := waitJobTerminal(t, svc, job.ID)
 	if done.Status != cloudupload.JobCancelled {

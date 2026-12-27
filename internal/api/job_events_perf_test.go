@@ -143,12 +143,17 @@ func TestRunJobEventStreamSkipsExhaustedOnNonTerminalAndClosesOnTerminal(t *test
 		readCalls  int
 		deliveredN int
 	)
+	delivered := make(chan int, 32)
 	server.readEvents = func(ctx context.Context, jobID string, after int64, limit int) ([]domain.Event, error) {
 		evs, err := store.ListEventsAfterLimit(ctx, jobID, after, limit)
 		mu.Lock()
 		readCalls++
 		deliveredN += len(evs)
+		got := deliveredN
 		mu.Unlock()
+		if len(evs) > 0 {
+			delivered <- got
+		}
 		return evs, err
 	}
 
@@ -195,19 +200,19 @@ func TestRunJobEventStreamSkipsExhaustedOnNonTerminalAndClosesOnTerminal(t *test
 		hub.Publish(ev)
 		// Wait until this progress event is drained before sending the next so
 		// each wake delivers a single non-terminal event.
-		deadline := time.Now().Add(2 * time.Second)
 		for {
-			mu.Lock()
-			got := deliveredN
-			mu.Unlock()
-			if got >= step+1 {
-				break
-			}
-			if time.Now().After(deadline) {
+			select {
+			case got := <-delivered:
+				if got >= step+1 {
+					goto nextStep
+				}
+			case <-done:
+				t.Fatalf("stream exited early while waiting for progress event %d", step+1)
+			case <-time.After(5 * time.Second):
 				t.Fatalf("timed out waiting for progress event %d", step+1)
 			}
-			time.Sleep(time.Millisecond)
 		}
+	nextStep:
 	}
 
 	// Stream must still be open after non-terminal progress wakes.

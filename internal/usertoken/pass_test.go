@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/wrapper"
@@ -13,54 +14,56 @@ import (
 
 func TestPassCoalescesRejectionAndPinsLogin(t *testing.T) {
 	t.Parallel()
-	p := New()
-	defer p.Close()
-	var forced atomic.Int32
-	p.UseNative(NativeSource{Fetch: func(_ context.Context, id string, force bool) (wrapper.TokenReply, error) {
-		if id != "jp" {
-			t.Errorf("wrong login %q", id)
-		}
-		if force {
-			forced.Add(1)
-			return wrapper.TokenReply{MusicToken: nativeTok2}, nil
-		}
-		return wrapper.TokenReply{MusicToken: nativeTok1}, nil
-	}})
-	account := Account{ID: "jp", Active: true, Region: "jp"}
-	p.SetAccounts([]Account{account})
-	pass := p.BeginPass(t.Context(), "jp")
-	if pass == nil {
-		t.Fatal("missing initial credential")
-	}
-	ctx, cancel := pass.Bind(t.Context())
-	defer cancel()
-	account.Position = 1
-	p.SetAccounts([]Account{{ID: "us", Active: true, Region: "us"}, account})
-	if !pass.Current() || BoundPass(ctx, nativeTok2) != nil {
-		t.Fatal("unrelated account change retargeted a pass")
-	}
-	var group sync.WaitGroup
-	for range 8 {
-		group.Go(func() {
-			next, err := pass.Refresh(ctx, nativeTok1)
-			if err != nil || next != nativeTok2 {
-				t.Errorf("renewal failed: %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		p := New()
+		defer p.Close()
+		var forced atomic.Int32
+		p.UseNative(NativeSource{Fetch: func(_ context.Context, id string, force bool) (wrapper.TokenReply, error) {
+			if id != "jp" {
+				t.Errorf("wrong login %q", id)
 			}
-		})
-	}
-	group.Wait()
-	if next, err := pass.Refresh(ctx, nativeTok2); err != nil || next != "" || forced.Load() != 1 {
-		t.Fatalf("second refusal replayed; forced=%d err=%v", forced.Load(), err)
-	}
-	p.RefreshSoon()
-	select {
-	case <-ctx.Done():
-	case <-time.After(time.Second):
-		t.Fatal("login change did not cancel pass")
-	}
-	if _, err := pass.Refresh(ctx, nativeTok1); !errors.Is(err, context.Canceled) || pass.Reject() {
-		t.Fatal("old pass accepted after relogin")
-	}
+			if force {
+				forced.Add(1)
+				return wrapper.TokenReply{MusicToken: nativeTok2}, nil
+			}
+			return wrapper.TokenReply{MusicToken: nativeTok1}, nil
+		}})
+		account := Account{ID: "jp", Active: true, Region: "jp"}
+		p.SetAccounts([]Account{account})
+		pass := p.BeginPass(t.Context(), "jp")
+		if pass == nil {
+			t.Fatal("missing initial credential")
+		}
+		ctx, cancel := pass.Bind(t.Context())
+		defer cancel()
+		account.Position = 1
+		p.SetAccounts([]Account{{ID: "us", Active: true, Region: "us"}, account})
+		if !pass.Current() || BoundPass(ctx, nativeTok2) != nil {
+			t.Fatal("unrelated account change retargeted a pass")
+		}
+		var group sync.WaitGroup
+		for range 8 {
+			group.Go(func() {
+				next, err := pass.Refresh(ctx, nativeTok1)
+				if err != nil || next != nativeTok2 {
+					t.Errorf("renewal failed: %v", err)
+				}
+			})
+		}
+		group.Wait()
+		if next, err := pass.Refresh(ctx, nativeTok2); err != nil || next != "" || forced.Load() != 1 {
+			t.Fatalf("second refusal replayed; forced=%d err=%v", forced.Load(), err)
+		}
+		p.RefreshSoon()
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+			t.Fatal("login change did not cancel pass")
+		}
+		if _, err := pass.Refresh(ctx, nativeTok1); !errors.Is(err, context.Canceled) || pass.Reject() {
+			t.Fatal("old pass accepted after relogin")
+		}
+	})
 }
 
 func TestManualPassNeverFallsThroughToAnotherIdentity(t *testing.T) {
@@ -97,29 +100,31 @@ func TestManualPassNeverFallsThroughToAnotherIdentity(t *testing.T) {
 
 func TestPassCancellationAbandonsRenewalWait(t *testing.T) {
 	t.Parallel()
-	started := make(chan struct{})
-	p := New()
-	defer p.Close()
-	p.UseNative(NativeSource{Fetch: func(ctx context.Context, _ string, force bool) (wrapper.TokenReply, error) {
-		if force {
-			close(started)
-			<-ctx.Done()
-			return wrapper.TokenReply{}, ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		p := New()
+		defer p.Close()
+		p.UseNative(NativeSource{Fetch: func(ctx context.Context, _ string, force bool) (wrapper.TokenReply, error) {
+			if force {
+				close(started)
+				<-ctx.Done()
+				return wrapper.TokenReply{}, ctx.Err()
+			}
+			return wrapper.TokenReply{MusicToken: nativeTok1}, nil
+		}})
+		pass := p.BeginPass(t.Context(), "a")
+		ctx, release := pass.Bind(t.Context())
+		done := make(chan error, 1)
+		go func() { _, err := pass.Refresh(ctx, nativeTok1); done <- err }()
+		<-started
+		release()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("blocked on detached renewal")
 		}
-		return wrapper.TokenReply{MusicToken: nativeTok1}, nil
-	}})
-	pass := p.BeginPass(t.Context(), "a")
-	ctx, release := pass.Bind(t.Context())
-	done := make(chan error, 1)
-	go func() { _, err := pass.Refresh(ctx, nativeTok1); done <- err }()
-	<-started
-	release()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("got %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("blocked on detached renewal")
-	}
+	})
 }

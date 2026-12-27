@@ -37,9 +37,6 @@ const retryDelay = time.Second
 // records its outcome.
 const recordTimeout = 5 * time.Second
 
-// debounceUnit is the time unit of Entry.DebounceSeconds; tests shrink it.
-var debounceUnit = time.Second
-
 type debounceBatch struct {
 	entry          Entry
 	version        uint64
@@ -529,8 +526,8 @@ func (d *Dispatcher) DispatchSystem(event string, sys SystemPayload) {
 }
 
 func (d *Dispatcher) enqueueDebounceLocked(entry Entry, payload Payload, now time.Time) {
-	debounce := time.Duration(entry.DebounceSeconds) * debounceUnit
-	maxWait := min(4*debounce, time.Duration(maxDebounceSeconds)*debounceUnit)
+	debounce := time.Duration(entry.DebounceSeconds) * time.Second
+	maxWait := min(4*debounce, time.Duration(maxDebounceSeconds)*time.Second)
 	if b, ok := d.batches[entry.Name]; ok && b.version == d.cfgVersion {
 		b.coalescedCount++
 		b.lastJob = payload.Job

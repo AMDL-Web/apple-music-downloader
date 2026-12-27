@@ -149,29 +149,36 @@ func TestMediaCDNPoolSample(t *testing.T) {
 
 func TestMediaCDNOptimizeExplicitDNS(t *testing.T) {
 	t.Parallel()
-	cfg := config.Default()
-	cfg.Download.MediaCDNIP = "192.0.2.1"
-	s := newServer(t, Deps{Config: config.NewStore(cfg)})
-	input := make(chan string, 1)
-	s.mediaCDNOpt.discover = func(_ context.Context, current string) []mediaCDNCandidate {
-		input <- current
-		return nil
-	}
-	path := "/api/v1/config/media-cdn/optimize"
-	if rec := requestJSON(t, s.Routes(), http.MethodPost, path, `{"current_value":"oops"}`); rec.Code != 422 {
-		t.Fatal(rec.Code)
-	}
-	if rec := requestJSON(t, s.Routes(), http.MethodPost, path, `{"current_value":""}`); rec.Code != 202 {
-		t.Fatal(rec.Code)
-	}
-	select {
-	case val := <-input:
-		if val != "" || s.currentConfig().Download.MediaCDNIP != cfg.Download.MediaCDNIP {
-			t.Fatal("explicit DNS replaced by saved value or persisted")
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Download.MediaCDNIP = "192.0.2.1"
+		s := newServer(t, Deps{Config: config.NewStore(cfg)})
+		s.mediaCDNOpt.network = func(netip.Addr) mediaCDNNetwork {
+			return mediaCDNNetwork{v4: netip.MustParseAddr("192.0.2.1")}
 		}
-	case <-time.After(time.Second):
-		t.Fatal("optimizer not started")
-	}
+		s.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr { return nil }
+		input := make(chan string, 1)
+		s.mediaCDNOpt.discover = func(_ context.Context, current string) []mediaCDNCandidate {
+			input <- current
+			return nil
+		}
+		path := "/api/v1/config/media-cdn/optimize"
+		if rec := requestJSON(t, s.Routes(), http.MethodPost, path, `{"current_value":"oops"}`); rec.Code != 422 {
+			t.Fatal(rec.Code)
+		}
+		if rec := requestJSON(t, s.Routes(), http.MethodPost, path, `{"current_value":""}`); rec.Code != 202 {
+			t.Fatal(rec.Code)
+		}
+		select {
+		case val := <-input:
+			if val != "" || s.currentConfig().Download.MediaCDNIP != cfg.Download.MediaCDNIP {
+				t.Fatal("explicit DNS replaced by saved value or persisted")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("optimizer not started")
+		}
+		synctest.Wait()
+	})
 }
 
 func TestMediaCDNFailedControlStaysVisible(t *testing.T) {
