@@ -160,6 +160,7 @@ type ReplayPlaylistRef struct {
 	ArtworkColors    *ArtworkColors `json:"artwork_colors,omitempty"`
 	SuperHeroWideURL string         `json:"super_hero_wide_url,omitempty"`
 	SuperHeroTallURL string         `json:"super_hero_tall_url,omitempty"`
+	SquareVideoURL   string         `json:"square_video_url,omitempty"`
 	WideVideoURL     string         `json:"wide_video_url,omitempty"`
 	TallVideoURL     string         `json:"tall_video_url,omitempty"`
 	VideoPreviewURL  string         `json:"video_preview_url,omitempty"`

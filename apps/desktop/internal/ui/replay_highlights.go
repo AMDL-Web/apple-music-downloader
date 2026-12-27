@@ -480,14 +480,16 @@ func (a *App) replayReduceMotion() bool {
 }
 
 // handleReplayHighlightsScroll enforces a strict 1-slide-per-gesture discrete
-// vertical pager with a 150ms cooldown so inertial trackpad momentum never
-// skips multiple slides at once.
+// vertical pager with a 150ms cooldown so inertial trackpad momentum and
+// predominantly horizontal trackpad swipes never skip slides unintentionally.
 func (a *App) handleReplayHighlightsScroll(ev ui.ScrollEvent, now time.Time) bool {
 	if !a.replay.highlightsOpen {
 		return false
 	}
-	_, dy := ev.Distance()
-	if dy == 0 {
+	dx, dy := ev.Distance()
+	absX := float32(math.Abs(float64(dx)))
+	absY := float32(math.Abs(float64(dy)))
+	if dy == 0 || absX > absY || (ev.Precise && absY < 2) {
 		return true
 	}
 	if !a.replay.prevSlideAt.IsZero() && now.Sub(a.replay.prevSlideAt) < replayWheelCooldown {

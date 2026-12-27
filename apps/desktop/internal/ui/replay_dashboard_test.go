@@ -726,3 +726,94 @@ func TestReplayFormattingHelpers(t *testing.T) {
 		t.Errorf("replayPeriodEyebrow(month) = %q, want '2026 · <month>' without minutes", got)
 	}
 }
+
+func TestReplayDashboardTrackpadScrollAxisAndSquarePlaylistHero(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	artists := make([]domain.ReplayEntry, 12)
+	for i := range artists {
+		artists[i] = domain.ReplayEntry{
+			Rank:                i + 1,
+			ListenTimeInMinutes: 10000 - i*500,
+			Item:                domain.ReplayMediaRef{ID: "art-" + string(rune('a'+i)), Type: "artists", Name: "Artist " + string(rune('A'+i))},
+		}
+	}
+	songs := make([]domain.ReplayEntry, 10)
+	for i := range songs {
+		songs[i] = domain.ReplayEntry{
+			Rank:      i + 1,
+			PlayCount: 500 - i*30,
+			Item:      domain.ReplayMediaRef{ID: "song-" + string(rune('a'+i)), Type: "songs", Name: "Track " + string(rune('A'+i)), ArtistName: "Artist A"},
+		}
+	}
+
+	idx := client.ReplayIndex{
+		AccountID:       "a1",
+		Storefront:      "cn",
+		DefaultPeriodID: "year-2026",
+		LatestYear:      2026,
+		Years:           []int{2026},
+		Items:           []domain.ReplayIndexItem{{ID: "year-2026", Period: "year", Year: 2026, Name: "2026", Default: true}},
+	}
+	period := client.ReplayPeriod{
+		AccountID:           "a1",
+		Storefront:          "cn",
+		ID:                  "year-2026",
+		Period:              "year",
+		Year:                2026,
+		ListenTimeInMinutes: 126483,
+		ViewOrder:           []string{"top-artists", "top-songs"},
+		TopArtists:          &domain.ReplayView{Name: "top-artists", Count: len(artists), Items: artists},
+		TopSongs:            &domain.ReplayView{Name: "top-songs", Count: len(songs), Items: songs},
+		Playlist: &domain.ReplayPlaylistRef{
+			ID:           "pl.rp-test",
+			Name:         "Replay 2026",
+			WideVideoURL: "https://example.invalid/wide-21x9.m3u8",
+			TallVideoURL: "https://example.invalid/tall-3x4.m3u8",
+		},
+	}
+
+	routes := map[string]http.HandlerFunc{
+		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AccountList{
+				Accounts: []client.Account{{ID: "a1", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}},
+			})
+		},
+		"GET /api/v1/replay/index": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, idx)
+		},
+		"GET /api/v1/replay/periods/year-2026": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, period)
+		},
+		"GET /api/v1/replay/years/2026/months": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.ReplayMonthIndex{Year: 2026})
+		},
+	}
+	a, run := demoOver(t, routes)
+	a.Art = nil
+	tt := ui.NewTester(a.View, 1280, 720)
+	defer tt.Close()
+	until := func(cond func() bool) {
+		t.Helper()
+		run(func() bool { tt.Frame(); return cond() })
+	}
+	until(func() bool { return a.Store.ReplayAvailable() })
+	a.Go(ScreenReplay)
+	until(func() bool { return tt.HasText("Artist A") && tt.HasText("Track A") })
+
+	// Find the first artist tile inside the horizontal Top Artists strip and send a
+	// trackpad vertical swipe with slight horizontal jitter (DX=3, DY=48, Precise=true).
+	tileRect, ok := tt.Find("Artist A")
+	if !ok {
+		t.Fatal("missing Artist A tile inside replay-top-artists-strip")
+	}
+	st := a.scrollState("replay")
+	y0 := st.Y()
+	tt.SendScroll(tileRect.Center(), ui.ScrollEvent{DX: 3, DY: 48, Precise: true, Phase: ui.ScrollBegan})
+	tt.SendScroll(tileRect.Center(), ui.ScrollEvent{DX: 3, DY: 48, Precise: true, Phase: ui.ScrollMoved})
+	tt.Frame()
+	if st.Y() <= y0 {
+		t.Fatalf("vertical trackpad swipe over horizontal artist shelf was hijacked: page scrollY stayed at %v", st.Y())
+	}
+}

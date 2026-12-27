@@ -342,6 +342,7 @@ func toPeriodDTO(accountID, storefront string, in applemusic.ReplayPeriod) domai
 			ArtworkColors:    toArtworkColors(in.Playlist.ArtworkColors),
 			SuperHeroWideURL: in.Playlist.SuperHeroWideURL,
 			SuperHeroTallURL: in.Playlist.SuperHeroTallURL,
+			SquareVideoURL:   in.Playlist.SquareVideoURL,
 			WideVideoURL:     in.Playlist.WideVideoURL,
 			TallVideoURL:     in.Playlist.TallVideoURL,
 			VideoPreviewURL:  in.Playlist.VideoPreviewURL,

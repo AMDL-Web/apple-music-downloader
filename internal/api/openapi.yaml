@@ -13199,6 +13199,7 @@ components:
           $ref: '#/components/schemas/ArtworkColors'
         super_hero_wide_url: {type: string}
         super_hero_tall_url: {type: string}
+        square_video_url: {type: string}
         wide_video_url: {type: string}
         tall_video_url: {type: string}
         video_preview_url: {type: string}

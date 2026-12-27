@@ -1329,7 +1329,9 @@ func (a *App) replayMilestonesShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 
 func (a *App) replayPlaylistSuperHero(p *domain.ReplayPeriod, pl *domain.ReplayPlaylistRef) {
 	title := cmp.Or(strings.TrimSpace(pl.Title), strings.TrimSpace(pl.Name), locales.ReplaySectionPlaylist())
-	motionURL := cmp.Or(strings.TrimSpace(pl.WideVideoURL), strings.TrimSpace(pl.TallVideoURL), strings.TrimSpace(pl.VideoPreviewURL))
+	// The playlist hero renders inside a 1:1 square cover slot, so ONLY mount
+	// Apple's 1:1 square motion video (never 21:9 wide or 3:4 tall variants).
+	motionURL := strings.TrimSpace(pl.SquareVideoURL)
 	coverRef := domain.ReplayMediaRef{
 		ID:                 pl.ID,
 		Type:               "playlist",

@@ -550,6 +550,19 @@ func TestReplayHighlightDiscreteWheelCooldown(t *testing.T) {
 	if a.replay.highlightsSlide != 1 {
 		t.Fatalf("wheel up after cooldown: slide = %d, want 1", a.replay.highlightsSlide)
 	}
+
+	// 6. Predominantly horizontal trackpad swipe or tiny vertical jitter must NOT flip slides.
+	a.handleReplayHighlightsScroll(ui.ScrollEvent{DX: 28, DY: 5, Precise: true}, t0.Add(800*time.Millisecond))
+	a.handleReplayHighlightsScroll(ui.ScrollEvent{DX: 0, DY: 1.2, Precise: true}, t0.Add(1100*time.Millisecond))
+	if a.replay.highlightsSlide != 1 {
+		t.Fatalf("horizontal swipe or sub-2px jitter flipped slide to %d, want 1", a.replay.highlightsSlide)
+	}
+
+	// 7. Predominantly vertical trackpad swipe with small horizontal jitter steps cleanly.
+	a.handleReplayHighlightsScroll(ui.ScrollEvent{DX: 4, DY: 24, Precise: true}, t0.Add(1400*time.Millisecond))
+	if a.replay.highlightsSlide != 2 {
+		t.Fatalf("vertical trackpad swipe with minor dx jitter: slide = %d, want 2", a.replay.highlightsSlide)
+	}
 }
 
 // Note: not t.Parallel() because this test temporarily hooks package-level
