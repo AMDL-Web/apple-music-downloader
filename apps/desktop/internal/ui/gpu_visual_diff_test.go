@@ -146,6 +146,7 @@ type gpuDiffSession struct {
 	records                 []gpuDiffSceneRecord
 	seenIDs                 map[string]bool
 	listing                 bool
+	inspect                 func(*ui.Tester, gpuDiffCaptureOpts)
 	localeCleanupRegistered bool
 }
 
@@ -242,6 +243,9 @@ func (s *gpuDiffSession) capture(tt *ui.Tester, opts gpuDiffCaptureOpts) {
 	}
 	s.seenIDs[id] = true
 	if s.listing {
+		if s.inspect != nil {
+			s.inspect(tt, opts)
+		}
 		s.records = append(s.records, gpuDiffSceneRecord{
 			ID: id, BaseID: opts.ID, Group: opts.Group, Kind: opts.Kind, Tags: opts.Tags,
 			Width: opts.Width, Height: opts.Height, ParityPeer: peer, Description: opts.Description,
@@ -321,15 +325,7 @@ func TestGPUVisualDiffProbe(t *testing.T) {
 	}
 	ui.TakeTurn(t)
 
-	scale := float32(1)
-	if raw := strings.TrimSpace(os.Getenv(gpuDiffScaleEnv)); raw != "" {
-		parsed, err := strconv.ParseFloat(raw, 32)
-		if err != nil || math.IsNaN(parsed) || parsed < 0.5 || parsed > 3 {
-			t.Fatalf("invalid %s=%q", gpuDiffScaleEnv, raw)
-		}
-		scale = float32(parsed)
-	}
-
+	scale := gpuDiffScale(t, 1)
 	filter := parseGPUDiffSceneFilter(os.Getenv(gpuDiffScenesEnv))
 	themes := parseGPUDiffThemes(os.Getenv(gpuDiffThemeEnv))
 
@@ -1469,6 +1465,18 @@ func unmatchedGPUDiffFilters(filter map[string]bool, rows []gpuDiffSceneRecord) 
 	}
 	slices.Sort(missing)
 	return missing
+}
+
+func gpuDiffScale(t *testing.T, scale float32) float32 {
+	t.Helper()
+	if raw := strings.TrimSpace(os.Getenv(gpuDiffScaleEnv)); raw != "" {
+		parsed, err := strconv.ParseFloat(raw, 32)
+		if err != nil || math.IsNaN(parsed) || parsed < 0.5 || parsed > 3 {
+			t.Fatalf("invalid %s=%q", gpuDiffScaleEnv, raw)
+		}
+		scale = float32(parsed)
+	}
+	return scale
 }
 
 func parseGPUDiffSceneFilter(raw string) map[string]bool {

@@ -244,6 +244,32 @@ each failing title-bar case. Red marks reserved edges and cyan marks the
 expected toolbar axis. Headless CI still runs the geometry and input checks.
 Use `make gpu-diff` to compare whole scenes against the base.
 
+### Optional desktop geometry audit
+
+To look for alignments that have no dedicated test yet, run the
+[audit](apps/desktop/internal/ui/geometry_audit_test.go) on one checkout.
+Use an absolute output directory so the Go test and your shell agree.
+
+```sh
+out=$(mktemp -d)
+AMDL_GEOMETRY_AUDIT_OUT="$out" go test -count=1 -v -run '^TestGeometryAudit$' ./apps/desktop/internal/ui
+printf '%s\n' "$out/index.html" "$out/report.json"
+```
+
+The default run uses settled desktop scenes in English at 2× in dark mode,
+plus simulated title bars on setup and two player widths. Use
+`AMDL_GPU_DIFF_SCENES` for scene IDs, tags or `caption` alone. The same
+`AMDL_GPU_DIFF_LOCALE`, `AMDL_GPU_DIFF_SCALE` and `AMDL_GPU_DIFF_THEME`
+options work here. Set `AMDL_SKIP_GPU_TESTS=1` to omit image crops.
+
+Review cyan reference and orange subject bounds in window DIPs. The audit
+infers relationships from access targets, line boxes and rounded paint
+operations. It skips clipped targets and motion samples. For painted edges
+it tolerates at least half a DIP and one physical pixel. A hint can reflect
+intentional spacing or an existing issue. Check the base in the same state
+before attributing a regression. Use a focused test for confirmed design
+intent, glyph placement or motion. Hints do not fail the run.
+
 ## Pull requests
 
 Fill in [the template](.github/pull_request_template.md): what and why, contract
