@@ -20041,6 +20041,18 @@ func (msgs Messages) UpdatesOpenOnGitHub() string {
 	return Catalog.Format(msgs.locale, "updatesOpenOnGitHub", nil)
 }
 
+// UpdatesNotesCurrentVersion says "Current version {version}"
+// in the language the app shows.
+func UpdatesNotesCurrentVersion(version string) string {
+	return Catalog.Say("updatesNotesCurrentVersion", map[string]any{"version": version})
+}
+
+// UpdatesNotesCurrentVersion says "Current version {version}"
+// in the language of msgs.
+func (msgs Messages) UpdatesNotesCurrentVersion(version string) string {
+	return Catalog.Format(msgs.locale, "updatesNotesCurrentVersion", map[string]any{"version": version})
+}
+
 // UpdatesNotesMultiVersion says "Includes {count} releases"
 // in the language the app shows.
 func UpdatesNotesMultiVersion(count string) string {

@@ -703,17 +703,17 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			assertOneLineInBox("player-notch-greet-hint", locales.PlayerNotchGreetHint(), 240, 11.5, 1.4)
 			assertOneLineInBox("player-notch-greet-top-hint", locales.PlayerNotchGreetTopHint(), 240, 11.5, 1.4)
 
-			// --- 10. Structured Update Notices & Release Notes Dialog Banners ---
-			// Inside the 640 DIP release notes dialog (640 - 40 pad - 24 banner pad - 25 icon+gap = 551 DIP).
+			// --- 10. Update notices and release notes ---
+			// Keep the 550 DIP text budget even with the extra room from removing the cards.
 			for name, txt := range map[string]string{
 				"updates-breaking-banner-paused": locales.UpdatesBreakingBannerAutoPaused(),
 				"updates-breaking-banner":        locales.UpdatesBreakingBanner(),
 				"updates-manual-banner-paused":   locales.UpdatesManualInstallBannerAutoPaused(),
-				"updates-notes-empty":            locales.UpdatesNotesEmpty(),
-				"updates-notes-empty-main":       locales.UpdatesNotesEmptyMain(),
 			} {
-				assertOneLineInBox(name, txt, 550, 12.5, 1.45)
+				assertOneLineInBoxWeight(name, txt, 550, 12.5, 1.45, 550)
 			}
+			assertOneLineInBox("updates-notes-empty", locales.UpdatesNotesEmpty(), 550, 12.5, 1.45)
+			assertOneLineInBox("updates-notes-empty-main", locales.UpdatesNotesEmptyMain(), 550, 12.5, 1.45)
 			// 460 DIP confirmation dialog, with 16 DIP padding and a 1 DIP border.
 			assertOneLineInBox("updates-rc-warning", locales.UpdatesChannelRCWarning(), 426, 12.5, 1.5)
 			assertOneLineInBox("updates-main-warning", locales.UpdatesChannelMainWarning(), 426, 12.5, 1.5)

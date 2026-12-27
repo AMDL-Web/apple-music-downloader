@@ -1666,6 +1666,7 @@
   "updatesNotesEmptyMain": "此 Main 构建未附带说明，可打开 GitHub 提交查看改动。",
   "updatesViewOnGitHub": "在 GitHub 查看",
   "updatesOpenOnGitHub": "前往 GitHub 下载",
+  "updatesNotesCurrentVersion": "当前版本 {version}",
   "updatesNotesMultiVersion": "包含 {count} 个版本的更新",
   "accountProtectionKeychain": "凭据已通过 macOS 钥匙串加密",
   "accountProtectionWinCred": "凭据已通过 Windows 凭据管理器加密",

@@ -1666,6 +1666,7 @@
   "updatesNotesEmptyMain": "此 Main 建置未附帶說明，可開啟 GitHub 提交檢視變更。",
   "updatesViewOnGitHub": "在 GitHub 檢視",
   "updatesOpenOnGitHub": "前往 GitHub 下載",
+  "updatesNotesCurrentVersion": "目前版本 {version}",
   "updatesNotesMultiVersion": "包含 {count} 個版本的更新",
   "accountProtectionKeychain": "憑證已透過 macOS 鑰匙圈加密",
   "accountProtectionWinCred": "憑證已透過 Windows 認證管理員加密",

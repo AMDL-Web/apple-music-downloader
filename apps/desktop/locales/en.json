@@ -4492,6 +4492,14 @@
   "updatesNotesEmptyMain": "No notes for this Main build. Open the commit on GitHub to view changes.",
   "updatesViewOnGitHub": "View on GitHub",
   "updatesOpenOnGitHub": "Open on GitHub",
+  "updatesNotesCurrentVersion": "Current version {version}",
+  "@updatesNotesCurrentVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
   "updatesNotesMultiVersion": "Includes {count} releases",
   "accountProtectionKeychain": "Credentials encrypted with macOS Keychain",
   "accountProtectionWinCred": "Credentials encrypted with Windows Credential Manager",

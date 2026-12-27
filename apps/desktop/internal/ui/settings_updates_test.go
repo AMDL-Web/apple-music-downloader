@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,51 @@ import (
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 )
+
+func TestUpdateNotesReadingLayout(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Go(ScreenQueue)
+	a.Updater = &updater.Updater{
+		Current: "2.8.0", State: updater.PhaseAvailable, CanInstall: true, AutoInstallBlocked: true,
+		Available: &updater.Release{
+			Version: "2.8.1",
+			Notes: "## English\n\n### Breaking Changes\n\n" + strings.Repeat("- Check the old configuration before migrating.\n", 32) +
+				"\n### Upgrade & Migration\n\n- Back up the database.",
+			Install: func(context.Context, func(int64, int64)) error { return nil },
+		},
+	}
+	a.OpenUpdateNotes()
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Frame()
+	heading := func(name string) ui.Rect {
+		t.Helper()
+		h, ok := tt.AccessByRole(ui.RoleHeading, name)
+		if !ok || h.Offscreen {
+			t.Fatalf("missing visible heading %q", name)
+		}
+		return h.Bounds
+	}
+	title := heading("AMDL v2.8.1")
+	first := heading("Breaking Changes")
+	warning := mustFindY(t, tt, locales.UpdatesBreakingBannerAutoPaused())
+	install := mustFindY(t, tt, locales.UpdatesInstallManually())
+	if first.X != title.X || !(title.Y < warning && warning < first.Y && first.Y < install) {
+		t.Fatalf("notes layout: title %v, warning y=%g, first section %v, install y=%g", title, warning, first, install)
+	}
+
+	tt.Scroll(ui.Point{X: 640, Y: 400}, 0, 1600)
+	tt.Frame()
+	last := heading("Upgrade & Migration")
+	if last.X != title.X || last.Y <= warning || last.Y+last.H >= install ||
+		mustFindY(t, tt, locales.UpdatesBreakingBannerAutoPaused()) != warning ||
+		mustFindY(t, tt, locales.UpdatesInstallManually()) != install {
+		t.Fatalf("scroll should move only the notes between the notice and actions: last section %v", last)
+	}
+}
 
 func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	t.Parallel()

@@ -1666,6 +1666,7 @@
   "updatesNotesEmptyMain": "この Main ビルドにメモはありません。GitHub のコミットで変更を確認できます。",
   "updatesViewOnGitHub": "GitHub で見る",
   "updatesOpenOnGitHub": "GitHub で開く",
+  "updatesNotesCurrentVersion": "現在のバージョン {version}",
   "updatesNotesMultiVersion": "{count} 件のリリースを含む",
   "accountProtectionKeychain": "認証情報は macOS キーチェーンで暗号化",
   "accountProtectionWinCred": "認証情報は Windows 資格情報マネージャーで暗号化",
