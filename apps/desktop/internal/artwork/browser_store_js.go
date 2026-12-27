@@ -40,6 +40,7 @@ type browserPendingPut struct {
 type browserStore struct {
 	dbName       string
 	limit        int64
+	onReady      func()
 	ready        chan struct{}
 	db           js.Value
 	mu           sync.RWMutex
@@ -61,10 +62,18 @@ func (c *Cache) WithBrowserCache() *Cache {
 	if c == nil {
 		return nil
 	}
-	return c.withStore(newBrowserStore(browserArtworkDBName, browserCacheLimit))
+	var onReady func()
+	if c.post != nil {
+		onReady = func() { c.post(c.next) }
+	}
+	return c.withStore(newBrowserStoreWithReady(browserArtworkDBName, browserCacheLimit, onReady))
 }
 
 func newBrowserStore(dbName string, limit int64) *browserStore {
+	return newBrowserStoreWithReady(dbName, limit, nil)
+}
+
+func newBrowserStoreWithReady(dbName string, limit int64, onReady func()) *browserStore {
 	if dbName == "" {
 		dbName = browserArtworkDBName
 	}
@@ -74,6 +83,7 @@ func newBrowserStore(dbName string, limit int64) *browserStore {
 	s := &browserStore{
 		dbName:       dbName,
 		limit:        limit,
+		onReady:      onReady,
 		ready:        make(chan struct{}),
 		meta:         make(map[string]browserMeta),
 		pendingPut:   make(map[string]browserPendingPut),
@@ -141,6 +151,12 @@ func catchJS(err *error) {
 }
 
 func (s *browserStore) init() {
+	hydrated := false
+	defer func() {
+		if hydrated && s.onReady != nil {
+			s.onReady()
+		}
+	}()
 	defer close(s.ready)
 	db, err := openArtworkIDB(s.dbName)
 	if err != nil || !db.Truthy() {
@@ -154,6 +170,7 @@ func (s *browserStore) init() {
 	s.db = db
 	entries, err := readAllBrowserMeta(db)
 	if err == nil && len(entries) > 0 {
+		hydrated = true
 		s.mu.Lock()
 		for k, v := range entries {
 			if _, exists := s.meta[k]; !exists {
@@ -527,6 +544,45 @@ func (s *browserStore) touch(key string) {
 		s.meta[key] = m
 		if p, pending := s.pendingPut[key]; pending {
 			p.meta.used = nowMs
+			s.pendingPut[key] = p
+		} else {
+			s.pendingTouch[key] = m
+		}
+		s.signalWakeLocked()
+	}
+	s.mu.Unlock()
+}
+
+func (s *browserStore) refreshMeta(key string, blob cachedBlob) {
+	if s == nil || key == "" {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	m, ok := s.meta[key]
+	if ok {
+		m.used = nowMs
+		if !blob.storedAt.IsZero() {
+			m.storedAt = blob.storedAt.UnixMilli()
+		}
+		if blob.expiresAt.IsZero() {
+			m.expiresAt = 0
+		} else {
+			m.expiresAt = blob.expiresAt.UnixMilli()
+		}
+		if blob.etag != "" {
+			m.etag = blob.etag
+		}
+		if blob.lastModified != "" {
+			m.lastModified = blob.lastModified
+		}
+		s.meta[key] = m
+		if p, pending := s.pendingPut[key]; pending {
+			p.meta = m
 			s.pendingPut[key] = p
 		} else {
 			s.pendingTouch[key] = m

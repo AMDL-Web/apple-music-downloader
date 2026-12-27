@@ -207,6 +207,21 @@ func TestBrowserStorePersistsReopensAndProtectsSignedEntriesOnTrim(t *testing.T)
 	if !ok || !bytes.Equal(got.data, signedBytes) || got.etag != `"s1"` {
 		t.Fatalf("reopened s2.get(signed) = (ok=%v len=%d etag=%q)", ok, len(got.data), got.etag)
 	}
+
+	// refreshMeta updates expiry/etag in IndexedDB without rewriting cover bytes.
+	past := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	s2.refreshMeta(signedKey, cachedBlob{storedAt: past, expiresAt: past, etag: `"s2"`})
+	s2.flush()
+	s2.refreshMeta(signedKey, cachedBlob{storedAt: time.Now(), expiresAt: time.Time{}, etag: `"s3"`})
+	s2.flush()
+
+	s3 := newBrowserStore("test-artwork-db", 200)
+	defer s3.close()
+	<-s3.ready
+	got3, ok3 := s3.get(context.Background(), signedKey)
+	if !ok3 || !bytes.Equal(got3.data, signedBytes) || !got3.expiresAt.IsZero() || got3.etag != `"s3"` {
+		t.Fatalf("after refreshMeta reopen: ok=%v expiresAt=%v etag=%q", ok3, got3.expiresAt, got3.etag)
+	}
 }
 
 func TestBrowserStoreDegradesCleanlyWhenIndexedDBMissing(t *testing.T) {

@@ -33,7 +33,12 @@ type persistentStore interface {
 	has(key string) bool
 	get(ctx context.Context, key string) (cachedBlob, bool)
 	put(key string, blob cachedBlob, signed bool)
-	touch(key string)
+	refreshMeta(key string, blob cachedBlob)
+}
+
+func strongETagMatch(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	return a != "" && a == b && !strings.HasPrefix(a, "W/")
 }
 
 // blobstoreObjectUUID extracts the stable lowercase UUID object name from an

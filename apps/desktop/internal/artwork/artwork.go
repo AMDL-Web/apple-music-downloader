@@ -78,9 +78,10 @@ const (
 // covers it asked for first as no longer shown: they lose a load or their
 // place, and are asked for again the next frame.
 const (
-	slots        = 6
-	signedNetCap = 4
-	sameFrame    = 4 * time.Millisecond
+	slots           = 6
+	signedNetCap    = 4
+	revalidateSlots = 2
+	sameFrame       = 4 * time.Millisecond
 )
 
 // A download gives up once no byte came for stallAfter, response headers
@@ -114,6 +115,7 @@ type Cache struct {
 	disk       *diskCache
 	persist    persistentStore
 	staleAfter time.Duration
+	revalSem   chan struct{}
 	entries    map[coverKey]*entry
 	uploads    uploads
 	previews   previews
@@ -298,6 +300,7 @@ func NewWith(post func(func()), rt http.RoundTripper) *Cache {
 	return &Cache{
 		post:        post,
 		http:        &http.Client{Transport: rt},
+		revalSem:    make(chan struct{}, revalidateSlots),
 		entries:     map[coverKey]*entry{},
 		keep:        limit,
 		maxReleased: maxReleasedEntries,
@@ -1089,36 +1092,43 @@ func (c *Cache) startRevalidate(key coverKey, e *entry, want int, prev cachedBlo
 	load := coverLoad{Cache: c, fit: e.fit, startedAt: startedAt}
 	go func() {
 		defer cancel()
+		clearReval := func() {
+			c.post(func() {
+				if c.entries[key] == e && e.gen == gen {
+					e.revalidating = false
+					e.revalCancel = nil
+				}
+			})
+		}
+		if c.revalSem != nil {
+			select {
+			case c.revalSem <- struct{}{}:
+				defer func() { <-c.revalSem }()
+			case <-ctx.Done():
+				clearReval()
+				return
+			}
+		}
 		u := URL(template, want)
 		res, err := c.downloadWithMeta(ctx, u, prev.etag, prev.lastModified)
 		if err != nil {
-			c.post(func() {
-				if c.entries[key] == e && e.gen == gen {
-					e.revalidating = false
-					e.revalCancel = nil
-				}
-			})
+			clearReval()
 			return
 		}
 		diskKey := keyOf(u)
-		if res.notModified || (len(prev.data) > 0 && bytes.Equal(res.data, prev.data)) {
-			c.diskTouch(diskKey)
-			c.post(func() {
-				if c.entries[key] == e && e.gen == gen {
-					e.revalidating = false
-					e.revalCancel = nil
-				}
+		if res.notModified || strongETagMatch(res.etag, prev.etag) || (len(prev.data) > 0 && bytes.Equal(res.data, prev.data)) {
+			c.diskRefreshMeta(diskKey, cachedBlob{
+				etag:         res.etag,
+				lastModified: res.lastModified,
+				storedAt:     startedAt,
+				expiresAt:    parseResponseExpiry(u, res.header, startedAt),
 			})
+			clearReval()
 			return
 		}
 		pic, err := load.decodeCover(ctx, u, res.data, want)
 		if err != nil || ctx.Err() != nil {
-			c.post(func() {
-				if c.entries[key] == e && e.gen == gen {
-					e.revalidating = false
-					e.revalCancel = nil
-				}
-			})
+			clearReval()
 			return
 		}
 		stored := res.data
@@ -1309,7 +1319,7 @@ func (c *Cache) diskPut(key string, blob cachedBlob, signed bool) {
 	}
 }
 
-func (c *Cache) diskTouch(key string) {
+func (c *Cache) diskRefreshMeta(key string, blob cachedBlob) {
 	if c == nil || key == "" {
 		return
 	}
@@ -1317,7 +1327,7 @@ func (c *Cache) diskTouch(key string) {
 		c.disk.touch(key)
 	}
 	if c.persist != nil {
-		c.persist.touch(key)
+		c.persist.refreshMeta(key, blob)
 	}
 }
 

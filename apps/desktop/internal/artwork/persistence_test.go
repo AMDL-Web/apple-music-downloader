@@ -22,17 +22,17 @@ import (
 )
 
 type memPersistentStore struct {
-	mu      sync.RWMutex
-	entries map[string]cachedBlob
-	signed  map[string]bool
-	touches map[string]int
+	mu        sync.RWMutex
+	entries   map[string]cachedBlob
+	signed    map[string]bool
+	refreshes map[string]int
 }
 
 func newMemPersistentStore() *memPersistentStore {
 	return &memPersistentStore{
-		entries: make(map[string]cachedBlob),
-		signed:  make(map[string]bool),
-		touches: make(map[string]int),
+		entries:   make(map[string]cachedBlob),
+		signed:    make(map[string]bool),
+		refreshes: make(map[string]int),
 	}
 }
 
@@ -62,12 +62,21 @@ func (m *memPersistentStore) put(key string, blob cachedBlob, signed bool) {
 	m.mu.Unlock()
 }
 
-func (m *memPersistentStore) touch(key string) {
+func (m *memPersistentStore) refreshMeta(key string, blob cachedBlob) {
 	m.mu.Lock()
-	m.touches[key]++
+	m.refreshes[key]++
 	if b, ok := m.entries[key]; ok {
 		b.stale = false
-		b.expiresAt = time.Time{}
+		if !blob.storedAt.IsZero() {
+			b.storedAt = blob.storedAt
+		}
+		b.expiresAt = blob.expiresAt
+		if blob.etag != "" {
+			b.etag = blob.etag
+		}
+		if blob.lastModified != "" {
+			b.lastModified = blob.lastModified
+		}
 		m.entries[key] = b
 	}
 	m.mu.Unlock()
@@ -310,9 +319,9 @@ func TestStaleRevalidationFailureOr304KeepsOldCoverIntact(t *testing.T) {
 
 	redBytes := solidPNGBytes(t, 64, color.RGBA{220, 30, 30, 255})
 	cases := []struct {
-		name      string
-		handler   http.HandlerFunc
-		wantTouch bool
+		name        string
+		handler     http.HandlerFunc
+		wantRefresh bool
 	}{
 		{
 			name: "403 forbidden keeps old cover",
@@ -327,11 +336,21 @@ func TestStaleRevalidationFailureOr304KeepsOldCoverIntact(t *testing.T) {
 			},
 		},
 		{
-			name: "304 not modified keeps bitmap and touches cache",
+			name: "304 not modified keeps bitmap and refreshes expiry metadata",
 			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "max-age=3600")
 				w.WriteHeader(http.StatusNotModified)
 			},
-			wantTouch: true,
+			wantRefresh: true,
+		},
+		{
+			name: "identical 200 body keeps bitmap and refreshes expiry metadata",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("ETag", `"v1"`)
+				w.Header().Set("Cache-Control", "max-age=3600")
+				_, _ = w.Write(redBytes)
+			},
+			wantRefresh: true,
 		},
 	}
 
@@ -346,8 +365,10 @@ func TestStaleRevalidationFailureOr304KeepsOldCoverIntact(t *testing.T) {
 				expiresAt: time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC),
 			}, false)
 
-			doneCh := make(chan struct{}, 1)
+			var hits atomic.Int32
+			doneCh := make(chan struct{}, 2)
 			cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
 				tc.handler(w, r)
 				select {
 				case doneCh <- struct{}{}:
@@ -383,13 +404,110 @@ func TestStaleRevalidationFailureOr304KeepsOldCoverIntact(t *testing.T) {
 			if px := renderCenterPixel(t, sig.Peek()); px.R < 200 || px.G > 60 {
 				t.Fatalf("pixel after revalidation = %v, want red", px)
 			}
-			if blob, ok := store.get(context.Background(), keyOf(u)); !ok || !bytes.Equal(blob.data, redBytes) {
+			blob, ok := store.get(context.Background(), keyOf(u))
+			if !ok || !bytes.Equal(blob.data, redBytes) {
 				t.Fatal("persistent store lost old cover bytes after failed revalidation")
 			}
-			if tc.wantTouch && store.touches[keyOf(u)] == 0 {
-				t.Fatal("304 Not Modified did not touch persistent cache entry")
+			if tc.wantRefresh {
+				if store.refreshes[keyOf(u)] == 0 {
+					t.Fatal("unchanged revalidation did not refresh persistent metadata")
+				}
+				if !blob.expiresAt.After(w.clock) {
+					t.Fatalf("refreshed expiresAt = %v, want after %v", blob.expiresAt, w.clock)
+				}
+				// Reopening the cache must NOT re-trigger revalidation once metadata refreshed.
+				w2 := newWindow(t, cdn)
+				w2.clock = w.clock.Add(5 * time.Minute)
+				w2.c.withStore(store)
+				sig2, rel2 := w2.c.Hold(u, 128)
+				defer rel2()
+				for sig2.Peek() == nil || w2.c.running != 0 {
+					(<-w2.posted)()
+				}
+				if got := hits.Load(); got != 1 {
+					t.Fatalf("reopened session re-validated refreshed cover: hits=%d, want 1", got)
+				}
 			}
 		})
+	}
+}
+
+// Background stale-while-revalidate must stay bounded by revalidateSlots so a
+// grid of stale covers never floods the network or starves foreground loads.
+func TestBackgroundRevalidationBoundedConcurrency(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	redBytes := solidPNGBytes(t, 32, color.RGBA{220, 30, 30, 255})
+	store := newMemPersistentStore()
+	urls := make([]string, 6)
+	for i := range urls {
+		urls[i] = fmt.Sprintf("%s/mutable/bounded-%d.png", cdnURL, i)
+		store.put(keyOf(urls[i]), cachedBlob{
+			data:      redBytes,
+			etag:      `"v1"`,
+			storedAt:  time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC),
+			expiresAt: time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC),
+		}, false)
+	}
+
+	var cur, peak, done atomic.Int32
+	gate := make(chan struct{})
+	started := make(chan struct{}, 6)
+	cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := cur.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		started <- struct{}{}
+		<-gate
+		cur.Add(-1)
+		done.Add(1)
+		w.WriteHeader(http.StatusNotModified)
+	})}
+
+	w := newWindow(t, cdn)
+	w.clock = time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	w.c.withStore(store)
+
+	sigs := make([]*ui.Signal[ui.ImageSource], len(urls))
+	for i, u := range urls {
+		s, rel := w.c.Hold(u, 128)
+		defer rel()
+		sigs[i] = s
+	}
+	for {
+		allReady := true
+		for _, s := range sigs {
+			if s.Peek() == nil {
+				allReady = false
+				break
+			}
+		}
+		if allReady && w.c.running == 0 {
+			break
+		}
+		(<-w.posted)()
+	}
+	for range revalidateSlots {
+		<-started
+	}
+	// Release all gated revalidations and verify peak concurrency never exceeded revalidateSlots.
+	close(gate)
+	deadline := time.After(5 * time.Second)
+	for done.Load() < int32(len(urls)) {
+		select {
+		case fn := <-w.posted:
+			fn()
+		case <-deadline:
+			t.Fatalf("timed out waiting for bounded revalidations: done=%d/%d", done.Load(), len(urls))
+		}
+	}
+	if p := peak.Load(); p > revalidateSlots {
+		t.Fatalf("background revalidation peak concurrency = %d, want <= %d", p, revalidateSlots)
 	}
 }
 
