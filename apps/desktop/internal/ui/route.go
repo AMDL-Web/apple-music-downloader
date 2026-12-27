@@ -371,7 +371,14 @@ func (a *App) CurrentRoute() (Route, bool) {
 	case ScreenRecognize:
 		return Route{Kind: RouteRecognize}, true
 	case ScreenReplay:
-		return Route{Kind: RouteReplay}, true
+		_ = a.sig.revReplayUI.Get()
+		_ = a.sig.revReplay.Get()
+		id := a.activeReplayPeriodID()
+		sec := a.replay.section
+		if a.replay.highlightsOpen {
+			sec = "highlights"
+		}
+		return Route{Kind: RouteReplay, ID: id, Section: sec}, true
 	case ScreenSettings:
 		sec := a.set.PageSig.Get()
 		if a.isPhone() {
@@ -483,7 +490,7 @@ func (a *App) VideoReturnRoute() Route {
 	case ScreenRecognize:
 		return Route{Kind: RouteRecognize}
 	case ScreenReplay:
-		return Route{Kind: RouteReplay}
+		return Route{Kind: RouteReplay, ID: a.activeReplayPeriodID()}
 	}
 	return Route{Kind: RouteHome}
 }
@@ -514,15 +521,13 @@ func (a *App) ApplyHistoryRoute(r Route, fromBrowser bool, stateKey string, vide
 	}
 
 	switch r.Kind {
-	case RouteQueue, RouteLibrary, RouteLibraryDetail, RouteRecognize, RouteReplay:
+	case RouteQueue, RouteLibrary, RouteLibraryDetail, RouteRecognize:
 		target := ScreenQueue
 		switch r.Kind {
 		case RouteLibrary, RouteLibraryDetail:
 			target = ScreenLibrary
 		case RouteRecognize:
 			target = ScreenRecognize
-		case RouteReplay:
-			target = ScreenReplay
 		}
 		if a.Screen == target {
 			return RouteApplied
@@ -540,6 +545,53 @@ func (a *App) ApplyHistoryRoute(r Route, fromBrowser bool, stateKey string, vide
 			}
 		}
 		a.goScreen(target, false)
+		return RouteApplied
+
+	case RouteReplay:
+		if a.Screen != ScreenReplay {
+			handled := false
+			if fromBrowser && a.backTo() == ScreenReplay {
+				if a.Screen == ScreenAlbum {
+					a.fly.instant = true
+					a.Back()
+					handled = true
+				} else if a.Screen == ScreenHome && s != nil && s.Search.Artist.ID != "" {
+					a.artistFly.instant = true
+					a.closeArtist(false)
+					handled = true
+				}
+			}
+			if !handled {
+				a.goScreen(ScreenReplay, false)
+			}
+		}
+		periodID := strings.TrimSpace(r.ID)
+		if periodID != "" {
+			a.selectReplayPeriod(periodID, false)
+		} else {
+			a.ensureReplayLoaded()
+			periodID = a.activeReplayPeriodID()
+		}
+		switch {
+		case r.Section == "highlights":
+			a.openReplayHighlights(periodID, false)
+		case r.Section == "milestones":
+			if a.replay.highlightsOpen {
+				a.closeReplayHighlights(false)
+			}
+			a.openReplayMilestones(periodID)
+		case strings.HasPrefix(r.Section, "view:"):
+			if a.replay.highlightsOpen {
+				a.closeReplayHighlights(false)
+			}
+			a.openReplayView(periodID, strings.TrimPrefix(r.Section, "view:"))
+		default:
+			if a.replay.highlightsOpen {
+				a.closeReplayHighlights(false)
+			}
+			a.replay.section = ""
+			a.bumpReplayUI()
+		}
 		return RouteApplied
 
 	case RouteSettings:

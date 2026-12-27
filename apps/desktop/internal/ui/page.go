@@ -297,6 +297,8 @@ func (a *App) backLabel() string {
 		return locales.NavSettings()
 	case ScreenLibrary:
 		return locales.NavLibrary()
+	case ScreenReplay:
+		return locales.NavReplay()
 	case ScreenRecognize:
 		return locales.NavRecognize()
 	}

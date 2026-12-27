@@ -156,6 +156,7 @@ type PreviewDeck struct {
 	fadeDur     time.Duration
 	fadeTick    time.Duration
 	onExclusive func()
+	waitOut     func(context.Context) error
 	newVoice    func([]byte) (previewVoice, error)
 	prefetchSem chan struct{}
 
@@ -201,8 +202,10 @@ func NewPreviewDeck(opts PreviewDeckOptions) *PreviewDeck {
 		fadeTick = defaultPreviewFadeTick
 	}
 	voiceFn := opts.newVoice
+	var waitFn func(context.Context) error
 	if voiceFn == nil {
 		voiceFn = decodePreviewVoice
+		waitFn = waitOutput
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &PreviewDeck{
@@ -213,6 +216,7 @@ func NewPreviewDeck(opts PreviewDeckOptions) *PreviewDeck {
 		fadeDur:     fadeDur,
 		fadeTick:    fadeTick,
 		onExclusive: opts.OnExclusive,
+		waitOut:     waitFn,
 		newVoice:    voiceFn,
 		prefetchSem: make(chan struct{}, previewPrefetchParallel),
 		cache:       newPreviewLRU(cacheBytes),
@@ -351,6 +355,11 @@ func (d *PreviewDeck) loadAndStart(ctx context.Context, u string, seq uint64) {
 	d.mu.Unlock()
 	if stale {
 		return
+	}
+	if d.waitOut != nil {
+		if err := d.waitOut(ctx); err != nil {
+			return
+		}
 	}
 
 	voice, err := d.newVoice(compressed)

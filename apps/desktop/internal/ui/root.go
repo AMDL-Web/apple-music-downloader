@@ -73,6 +73,7 @@ func (a *App) View() {
 	// Pause high-frequency Store domain fanout while the main window is hidden.
 	ui.Watch(hidden.Get, func(h, _ bool) {
 		a.SetWindowHidden(h)
+		a.setReplayWindowHidden(h)
 	})
 	a.watchRecognizePlayback()
 
@@ -80,6 +81,16 @@ func (a *App) View() {
 	ui.Watch(func() bool {
 		_ = a.sig.revServer.Get()
 		return a.sig.screen.Get() == ScreenLibrary && a.Store.Server.Accounts != nil && !a.Store.AppleLibraryOn()
+	}, func(leave, _ bool) {
+		if leave {
+			a.Go(ScreenHome)
+		}
+	})
+
+	// Redirect away from Replay if no Replay-eligible account remains.
+	ui.Watch(func() bool {
+		_ = a.sig.revServer.Get()
+		return a.sig.screen.Get() == ScreenReplay && a.Store.Server.Accounts != nil && !a.Store.ReplayAvailable()
 	}, func(leave, _ bool) {
 		if leave {
 			a.Go(ScreenHome)
@@ -414,6 +425,7 @@ func (a *App) View() {
 		a.drmDragGhost()
 		a.queueDragGhost()
 		a.playerOverlay(shell)
+		a.replayHighlightsOverlay()
 	})
 	a.cloudDialog()
 	a.deleteDialog()
@@ -425,6 +437,7 @@ func (a *App) View() {
 	a.ruleDialog()
 	a.updateNotesDialog()
 	a.wrapperConnectDialog()
+	a.replayShareDialog()
 	a.toast()
 	a.tunePanel()
 	a.scrollbars()

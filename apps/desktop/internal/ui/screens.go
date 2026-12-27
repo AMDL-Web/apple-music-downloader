@@ -197,6 +197,8 @@ func (a *App) screen(s Screen, page func() float32) {
 		a.libraryScreen(a.compact)
 	case ScreenRecognize:
 		a.recognizeScreen()
+	case ScreenReplay:
+		a.replayView()
 	default:
 		a.home(page)
 	}

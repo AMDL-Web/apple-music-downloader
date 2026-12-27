@@ -62,7 +62,12 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 		col := ui.Column().Style(
 			style.Position(style.Absolute),
 			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-			style.Padding(0, 10, 12, 10),
+			style.Dynamic(func() style.Attr {
+				if a.sidebarCompact() {
+					return style.Padding(0, 10, 8, 10)
+				}
+				return style.Padding(0, 10, 12, 10)
+			}),
 			style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
 			style.Dynamic(func() style.Attr {
 				_ = a.sig.revThemes.Get()
@@ -102,7 +107,12 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 			// (sidebarToggle), which drags the window.
 			ui.Box().Style(
 				style.Height(func() style.Length { return style.Px(controlsBand(bar.Get())) }),
-				style.Margin(0, -10, 4, -10),
+				style.Dynamic(func() style.Attr {
+					if a.sidebarCompact() {
+						return style.Margin(0, -10, 0, -10)
+					}
+					return style.Margin(0, -10, 4, -10)
+				}),
 			).DragWindow()
 			navSel := ui.NewSelector(ui.NewMemo(func() Screen {
 				_ = a.sig.screen.Get()
@@ -122,12 +132,25 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 						a.navItem(navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
 					})
 				})
+				ui.Show(func() bool {
+					_ = a.sig.revServer.Get()
+					return a.Store != nil && a.Store.ReplayAvailable()
+				}, func() {
+					ui.Column().Style(a.revealMotion()).Children(func() {
+						a.navItem(navSel, ScreenReplay, icReplay, "replay", locales.NavReplay(), nil)
+					})
+				})
 				a.navItem(navSel, ScreenRecognize, icRecognize, "recognize", locales.NavRecognize(), nil)
 				a.navItem(navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
 			})
 			// Let this gap contract at minimum height when a download,
 			// maintenance and an update share the sidebar with the player.
-			gap := ui.Spacer().Style(style.MinHeight(4))
+			gap := ui.Spacer().Style(style.Dynamic(func() style.Attr {
+				if a.sidebarCompact() {
+					return style.MinHeight(2)
+				}
+				return style.MinHeight(4)
+			}))
 			// A fading player leaves layout immediately. Keep it relative to
 			// the full sidebar, not the footer that shrinks beneath it.
 			a.playerSlot(gap)
@@ -429,7 +452,7 @@ func (a *App) updateSlot() {
 		ui.Box().Key("update-slot-wrap").Style(
 			style.Dynamic(func() style.Attr {
 				if a.sidebarCompact() {
-					return style.Padding(0, 0, 6, 0)
+					return style.Padding(0, 0, 4, 0)
 				}
 				return style.Padding(0, 0, 8, 0)
 			}),
@@ -605,7 +628,7 @@ func (a *App) serverCard() {
 
 // sidebarCompact reports when the window is near its 560 DIP minimum height
 // so the footer cards (connection, update, maintenance) trim vertical padding
-// and keep the worst-case 5-nav + mini-player + 4-card stack inside 560 DIP
+// and keep the worst-case 6-nav + mini-player + 4-card stack inside 560 DIP
 // across taller DirectWrite and CJK fonts without altering taller windows.
 func (a *App) sidebarCompact() bool {
 	h := a.winHeight()
@@ -615,7 +638,7 @@ func (a *App) sidebarCompact() bool {
 func (a *App) sidebarCardPadding() style.Attr {
 	return style.Dynamic(func() style.Attr {
 		if a.sidebarCompact() {
-			return style.Padding(5, 10)
+			return style.Padding(4, 10)
 		}
 		return style.Padding(9, 10)
 	})
