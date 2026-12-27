@@ -98,8 +98,9 @@ type Downloader struct {
 	// motion-artwork backfill and detached standalone covers). A pointer, so
 	// every withConfig clone adds to the one Wait drains.
 	background *sync.WaitGroup
-	// standaloneCoverGrace overrides the 2s grace window before an audio run
-	// detaches slow standalone cover writes into background (tests only).
+	// standaloneCoverGrace overrides the post-audio grace window used when a
+	// job_completed hook is configured before detaching slow primary cover
+	// writes into background (tests only).
 	standaloneCoverGrace time.Duration
 	// standaloneCoverBackground overrides the 30s timeout applied after a
 	// standalone cover write detaches into background (tests only).

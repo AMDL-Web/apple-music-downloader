@@ -33,6 +33,10 @@ const DefaultCoverMaxTotalBudget = cdnhttp.DefaultCoverMaxTotalBudget
 // requested resolution.
 var ErrCoverTimeout = cdnhttp.ErrCoverTimeout
 
+// ErrCoverTooLarge reports that an artwork response exceeded the maximum
+// accepted byte limit.
+var ErrCoverTooLarge = cdnhttp.ErrCoverTooLarge
+
 // CoverEventKind classifies live progress notifications emitted by FetchCover
 // when a cover fetch triggers slow-edge hedging or exhausts its budget.
 type CoverEventKind = cdnhttp.CoverEventKind

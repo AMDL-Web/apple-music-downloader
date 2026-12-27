@@ -55,6 +55,16 @@ func (d *Downloader) savePlaylistCover(ctx context.Context, artworkURL, playlist
 }
 
 func (d *Downloader) saveStandaloneCovers(ctx context.Context, song applemusic.Song, collectionType applemusic.URLType, storefront, albumDir, artistDir string) error {
+	return d.saveStandaloneCoversWithNotify(ctx, song, collectionType, storefront, albumDir, artistDir, nil)
+}
+
+func (d *Downloader) saveStandaloneCoversWithNotify(ctx context.Context, song applemusic.Song, collectionType applemusic.URLType, storefront, albumDir, artistDir string, onPrimaryDone func()) error {
+	signalPrimary := sync.OnceFunc(func() {
+		if onPrimaryDone != nil {
+			onPrimaryDone()
+		}
+	})
+	defer signalPrimary()
 	if !inLibrary(collectionType) {
 		return nil
 	}
@@ -72,6 +82,7 @@ func (d *Downloader) saveStandaloneCovers(ctx context.Context, song applemusic.S
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer signalPrimary()
 			span := logging.BeginPerfSpan(ctx, d.logger, "save_album_cover")
 			if err := d.saveAlbumCover(ctx, song, albumDir, false); err != nil {
 				recordErr(standaloneCoverPhaseError{phase: "album_cover", err: err})
@@ -80,6 +91,8 @@ func (d *Downloader) saveStandaloneCovers(ctx context.Context, song applemusic.S
 				span.End()
 			}
 		}()
+	} else {
+		signalPrimary()
 	}
 	if d.cfg.Download.SaveArtistCover && artistDir != "" {
 		wg.Add(1)

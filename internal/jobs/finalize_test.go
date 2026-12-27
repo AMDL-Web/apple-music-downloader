@@ -1762,3 +1762,41 @@ func TestResetManyReportsQualityConflict(t *testing.T) {
 		t.Fatalf("ResetMany(all conflict) = (%+v, %v), want SkippedConflict=1 and ErrQualityPresent", res, err)
 	}
 }
+
+func TestManagerHasCompletionHook(t *testing.T) {
+	t.Parallel()
+	job := domain.Job{ID: "job-1", Type: "album", ResourceKind: domain.ResourceAlbum}
+
+	var nilMgr *Manager
+	if nilMgr.HasCompletionHook(job) {
+		t.Fatal("nil Manager must report false")
+	}
+
+	store := dbtest.Open(t)
+	m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if m.HasCompletionHook(job) {
+		t.Fatal("Manager without hooks must report false")
+	}
+
+	m.SetHooks(hooks.NewDispatcher(hooks.Config{
+		Enabled: true,
+		Entries: []hooks.Entry{
+			{Name: "failed-only", Type: "webhook", Events: []string{"job_failed"}, URL: "http://example.test"},
+		},
+	}, m.Event, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	if m.HasCompletionHook(job) {
+		t.Fatal("job_failed-only hook must report false")
+	}
+
+	// SkipEmpty hooks still match in-memory ProcessJob snapshots whose
+	// CompletedItems has not been reloaded from SQLite yet.
+	m.SetHooks(hooks.NewDispatcher(hooks.Config{
+		Enabled: true,
+		Entries: []hooks.Entry{
+			{Name: "library-scan", Type: "webhook", Events: []string{"job_finished"}, URL: "http://example.test", SkipEmpty: true},
+		},
+	}, m.Event, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	if !m.HasCompletionHook(job) {
+		t.Fatal("enabled SkipEmpty job_finished hook must report true even when CompletedItems == 0")
+	}
+}
