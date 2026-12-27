@@ -5,6 +5,7 @@ package ui
 import (
 	"image"
 	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -238,6 +239,16 @@ func titleBarFailureStrip(t *testing.T, tt *ui.Tester, width float32, bar ui.Tit
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, strings.ReplaceAll(t.Name(), "/", "-")+".png")
-	writeGPUDiffPNG(t, path, img)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("title bar strip: %s", path)
 }
