@@ -298,6 +298,7 @@ type Store struct {
 	// A non-nil set tracks accepted jobs while a feed snapshot can still
 	// replace the list. It belongs to this connection attempt only.
 	submittedBeforeSnap map[string]struct{}
+	previewHints        jobPreviewHints
 	// deletedJobs tombstones job IDs removed via download_deleted or absent
 	// from a complete non-truncated snapshot (bounded FIFO) along with the
 	// monotonic deleteSeq at which each was removed, so delayed HTTP
@@ -434,6 +435,7 @@ func (s *Store) reset() {
 	s.resetRecognizeView()
 	s.pendingDirectSubmits = nil
 	s.submittedBeforeSnap = nil
+	s.previewHints.reset()
 	s.connGen++
 	s.advanceDBEpoch()
 	s.artistMultiInclude = artistMultiIncludeUnknown

@@ -35,6 +35,25 @@ type JobMetadataBatchCatalog interface {
 	AlbumMetadataBatch(ctx context.Context, storefront string, albumIDs []string) (map[string]JobMetadata, error)
 }
 
+// CachedJobMetadataCatalog is an optional extension of Catalog that returns
+// already-warm in-memory display metadata without performing network I/O.
+type CachedJobMetadataCatalog interface {
+	CachedJobMetadata(target JobMetadataTarget) (JobMetadata, bool)
+}
+
+func (m *Manager) cachedJobMetadata(target JobMetadataTarget) (JobMetadata, bool) {
+	if target.ID == "" || target.Kind == "" {
+		return JobMetadata{}, false
+	}
+	catalog := m.catalogReads()
+	cc, ok := catalog.(CachedJobMetadataCatalog)
+	if !ok {
+		return JobMetadata{}, false
+	}
+	target.Storefront = strings.ToLower(strings.TrimSpace(target.Storefront))
+	return cc.CachedJobMetadata(target)
+}
+
 const (
 	prefetchBatchLimit   = 24
 	prefetchItemTimeout  = 15 * time.Second

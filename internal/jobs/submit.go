@@ -321,6 +321,13 @@ func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid Valid
 		Overrides: overrides, Status: domain.JobQueued, QueueOrder: frontOrder, CreatedAt: now, UpdatedAt: now,
 		Trigger: domain.TriggerManual, Priority: priority,
 	}
+	if meta, ok := m.cachedJobMetadata(JobMetadataTarget{
+		Kind:       valid.Type,
+		ID:         valid.ID,
+		Storefront: valid.Storefront,
+	}); ok {
+		applyPreviewToJob(&job, meta)
+	}
 	order, existing, err := m.store.QueueOneOff(ctx, job)
 	if err != nil {
 		return storeFailure(url, "create job", err)

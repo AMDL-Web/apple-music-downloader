@@ -124,6 +124,22 @@ func (c *fakePreviewCatalog) Station(_ context.Context, _, _ string) (applemusic
 	return c.stationInfo, nil
 }
 
+func (c *fakePreviewCatalog) CachedAlbum(storefront, id string) (applemusic.Collection, bool) {
+	col, ok := c.albumsBySF[storefront+":"+id]
+	return col, ok
+}
+
+func (c *fakePreviewCatalog) CachedMusicVideo(storefront, id string) (applemusic.Song, bool) {
+	return applemusic.Song{}, false
+}
+
+func (c *fakePreviewCatalog) CachedStation(storefront, id string) (applemusic.StationInfo, bool) {
+	if c.stationInfo.ID == id {
+		return c.stationInfo, true
+	}
+	return applemusic.StationInfo{}, false
+}
+
 func TestDownloaderJobMetadataAndBatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -190,5 +206,15 @@ func TestDownloaderJobMetadataAndBatch(t *testing.T) {
 	}
 	if batch["101"].Title != "Batch Album" || batch["101"].ArtistName != "ReoNa" {
 		t.Fatalf("batch metadata = %+v", batch)
+	}
+
+	// CachedJobMetadata returns warm album and station entries without network I/O.
+	cachedAlb, ok := d.CachedJobMetadata(jobs.JobMetadataTarget{Kind: "album", ID: "6839489816"})
+	if !ok || cachedAlb.Storefront != "jp" || cachedAlb.ArtworkURL != "https://art.example/al.jpg" {
+		t.Fatalf("CachedJobMetadata(album) = (%+v, %v)", cachedAlb, ok)
+	}
+	cachedSt, ok := d.CachedJobMetadata(jobs.JobMetadataTarget{Kind: "station", ID: "ra.9", Storefront: "cn"})
+	if !ok || cachedSt.ArtworkURL != "https://art.example/ra.jpg" || cachedSt.CuratorName != applemusic.StationCuratorName {
+		t.Fatalf("CachedJobMetadata(station) = (%+v, %v)", cachedSt, ok)
 	}
 }

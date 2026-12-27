@@ -293,6 +293,56 @@ func (c *previewQueueCatalog) JobMetadata(ctx context.Context, _ JobMetadataTarg
 	return JobMetadata{}, nil
 }
 
+func TestSubmitPrefillsJobFromCachedMetadataWithoutNetwork(t *testing.T) {
+	t.Parallel()
+	m := newTestManager(t)
+	cat := &cachedTestCatalog{
+		entries: map[string]JobMetadata{
+			"album:cn:alb-warm": {
+				Storefront:    "cn",
+				Title:         "Warm Album",
+				ArtworkURL:    "https://cdn.test/warm/{w}x{h}bb.jpg",
+				ArtistName:    "Warm Artist",
+				ArtworkColors: domain.ArtworkColors{Bg: "102030"},
+			},
+			"station:us:ra.99": {
+				Storefront:    "us",
+				Title:         "Warm Radio",
+				ArtworkURL:    "https://cdn.test/radio/{w}x{h}bb.jpg",
+				CuratorName:   "Apple Music",
+				ArtworkColors: domain.ArtworkColors{Bg: "302010"},
+			},
+		},
+	}
+	m.SetCatalog(cat)
+
+	albResp := m.SubmitBatch(t.Context(), []string{"album|us|alb-warm"}, nil)
+	if albResp.Accepted != 1 || albResp.Results[0].Job == nil {
+		t.Fatalf("album SubmitBatch = %+v", albResp)
+	}
+	if got := albResp.Results[0].Job; got.Title != "Warm Album" || got.ArtworkURL != "https://cdn.test/warm/{w}x{h}bb.jpg" || got.ArtworkBgColor != "102030" {
+		t.Fatalf("cached album job = %+v, want prefilled metadata", got)
+	}
+
+	stResp := m.SubmitBatch(t.Context(), []string{"station|us|ra.99"}, nil)
+	if stResp.Accepted != 1 || stResp.Results[0].Job == nil {
+		t.Fatalf("station SubmitBatch = %+v", stResp)
+	}
+	if got := stResp.Results[0].Job; got.Title != "Warm Radio" || got.ArtworkURL != "https://cdn.test/radio/{w}x{h}bb.jpg" || got.CuratorName != "Apple Music" {
+		t.Fatalf("cached station job = %+v, want prefilled metadata", got)
+	}
+}
+
+type cachedTestCatalog struct {
+	fakeCatalog
+	entries map[string]JobMetadata
+}
+
+func (c *cachedTestCatalog) CachedJobMetadata(target JobMetadataTarget) (JobMetadata, bool) {
+	m, ok := c.entries[target.Kind+":"+target.Storefront+":"+target.ID]
+	return m, ok
+}
+
 func TestQueuedPreviewsYieldToRunningDownloads(t *testing.T) {
 	t.Parallel()
 	m := newTestManager(t)
