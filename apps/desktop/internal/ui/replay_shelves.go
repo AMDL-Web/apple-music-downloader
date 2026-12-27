@@ -184,16 +184,18 @@ func (a *App) replayMilestoneArtwork(m domain.ReplayMilestone, size float32, per
 
 func replayMediaTypeNormalized(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "songs", "song":
+	case "songs", "song", "song-period-summaries", "monthly-song-period-summaries":
 		return "song"
-	case "artists", "artist":
+	case "artists", "artist", "artist-period-summaries":
 		return "artist"
-	case "albums", "album":
+	case "albums", "album", "album-period-summaries":
 		return "album"
-	case "playlists", "playlist":
+	case "playlists", "playlist", "playlist-period-summaries":
 		return "playlist"
-	case "stations", "station":
+	case "stations", "station", "station-period-summaries":
 		return "station"
+	case "genres", "genre", "genre-period-summaries":
+		return "genre"
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
@@ -379,15 +381,15 @@ func (a *App) replayShelves(p *domain.ReplayPeriod, months *domain.ReplayMonthIn
 			}
 		case "top-artist-by-month":
 			if p.TopArtistByMonth != nil && len(p.TopArtistByMonth.Items) > 0 {
-				a.replayMonthlyChampionsSection(p, cmp.Or(p.TopArtistByMonth.Title, locales.ReplaySectionTopArtistByMonth()), p.TopArtistByMonth, "artist")
+				a.replayMonthlyChampionsSection(p, replayShelfTitle(p.TopArtistByMonth, locales.ReplaySectionTopArtistByMonth()), p.TopArtistByMonth, "artist")
 			}
 		case "top-song-by-month":
 			if p.TopSongByMonth != nil && len(p.TopSongByMonth.Items) > 0 {
-				a.replayMonthlyChampionsSection(p, cmp.Or(p.TopSongByMonth.Title, locales.ReplaySectionTopSongByMonth()), p.TopSongByMonth, "song")
+				a.replayMonthlyChampionsSection(p, replayShelfTitle(p.TopSongByMonth, locales.ReplaySectionTopSongByMonth()), p.TopSongByMonth, "song")
 			}
 		case "top-album-by-month":
 			if p.TopAlbumByMonth != nil && len(p.TopAlbumByMonth.Items) > 0 {
-				a.replayMonthlyChampionsSection(p, cmp.Or(p.TopAlbumByMonth.Title, locales.ReplaySectionTopAlbumByMonth()), p.TopAlbumByMonth, "album")
+				a.replayMonthlyChampionsSection(p, replayShelfTitle(p.TopAlbumByMonth, locales.ReplaySectionTopAlbumByMonth()), p.TopAlbumByMonth, "album")
 			}
 		case "top-genres":
 			if p.TopGenres != nil && len(p.TopGenres.Items) > 0 {
@@ -399,11 +401,11 @@ func (a *App) replayShelves(p *domain.ReplayPeriod, months *domain.ReplayMonthIn
 			}
 		case "top-playlists":
 			if p.TopPlaylists != nil && len(p.TopPlaylists.Items) > 0 {
-				a.replayTopMediaShelf(p, cmp.Or(p.TopPlaylists.Title, locales.ReplaySectionTopPlaylists()), p.TopPlaylists, "playlist")
+				a.replayTopMediaShelf(p, replayShelfTitle(p.TopPlaylists, locales.ReplaySectionTopPlaylists()), p.TopPlaylists, "playlist")
 			}
 		case "top-stations":
 			if p.TopStations != nil && len(p.TopStations.Items) > 0 {
-				a.replayTopMediaShelf(p, cmp.Or(p.TopStations.Title, locales.ReplaySectionTopStations()), p.TopStations, "station")
+				a.replayTopMediaShelf(p, replayShelfTitle(p.TopStations, locales.ReplaySectionTopStations()), p.TopStations, "station")
 			}
 		case "milestones":
 			if p.Milestones != nil && len(p.Milestones.Milestones) > 0 {
@@ -504,6 +506,38 @@ func replayTopListenerTier(kinds []string) string {
 	return ""
 }
 
+// replayShelfTitle returns amdl's 4-locale section heading for every known
+// standard Replay view so storefront-language server titles never leak across
+// UI locales, falling back to view.Title only for unknown/unmapped views.
+func replayShelfTitle(view *domain.ReplayView, fallback string) string {
+	if view != nil {
+		if key := canonicalReplaySectionKey(view.Name); key != "" {
+			return replayViewTitleFor(key)
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	if view != nil {
+		return cleanReplayDisplayText(view.Title)
+	}
+	return ""
+}
+
+// replayHighlightKindBadge renders a borderless full-capsule pill for section
+// insight labels (Discovery / Loyalty / Comeback) matching amdl's capsule
+// vocabulary with zero hard outline (U-01).
+func replayHighlightKindBadge(label string) ui.Element {
+	return uikit.Pill(uikit.PillWait, nil, label).Style(
+		style.Height(style.Auto),
+		style.Padding(2, 9),
+		style.Radius(radiusFull),
+		style.Background(adaptiveInk.Wash),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+	)
+}
+
 func (a *App) replaySectionHeader(title string, highlights []domain.ReplayViewHighlight, onSeeAll func()) {
 	ui.Row().Style(
 		style.Width(style.Fill),
@@ -516,7 +550,7 @@ func (a *App) replaySectionHeader(title string, highlights []domain.ReplayViewHi
 			uikit.Display(title, 18).Style(style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 			for i, h := range highlights {
 				if lbl := replayHighlightLabel(h.Kind); lbl != "" {
-					uikit.TagFn(lbl, false, func() style.Color { return adaptiveInk.Muted }).Key(i)
+					replayHighlightKindBadge(lbl).Key(i)
 					break
 				}
 			}
@@ -553,7 +587,7 @@ func (a *App) replayTopArtistsShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 	if view.Name != "" && (view.Next != "" || view.Count > len(shown) || len(items) > 10) {
 		seeAll = func() { a.openReplayView(p.ID, view.Name) }
 	}
-	a.replaySectionHeader(cmp.Or(view.Title, locales.ReplaySectionTopArtists()), view.Highlights, seeAll)
+	a.replaySectionHeader(replayShelfTitle(view, locales.ReplaySectionTopArtists()), view.Highlights, seeAll)
 
 	uikit.ScrollXStrip("replay-top-artists-strip", func() {
 		ui.Row().Style(style.Gap(18), style.Padding(4, 2, 8, 2), style.Align(style.Start)).Children(func() {
@@ -621,7 +655,7 @@ func (a *App) replayTopSongsSection(p *domain.ReplayPeriod, view *domain.ReplayV
 	if view.Name != "" && (view.Next != "" || view.Count > limit || len(items) > limit) {
 		seeAll = func() { a.openReplayView(p.ID, view.Name) }
 	}
-	a.replaySectionHeader(cmp.Or(view.Title, locales.ReplaySectionTopSongs()), view.Highlights, seeAll)
+	a.replaySectionHeader(replayShelfTitle(view, locales.ReplaySectionTopSongs()), view.Highlights, seeAll)
 
 	ui.Column().Key("replay-top-songs").Style(style.Width(style.Fill)).Children(func() {
 		for i := range limit {
@@ -757,7 +791,7 @@ func (a *App) replayTopAlbumsShelf(p *domain.ReplayPeriod, view *domain.ReplayVi
 	if view.Name != "" && (view.Next != "" || view.Count > len(shown) || len(items) > 10) {
 		seeAll = func() { a.openReplayView(p.ID, view.Name) }
 	}
-	a.replaySectionHeader(cmp.Or(view.Title, locales.ReplaySectionTopAlbums()), view.Highlights, seeAll)
+	a.replaySectionHeader(replayShelfTitle(view, locales.ReplaySectionTopAlbums()), view.Highlights, seeAll)
 
 	uikit.ScrollXStrip("replay-top-albums-strip", func() {
 		ui.Row().Style(style.Gap(16), style.Padding(4, 2, 8, 2), style.Align(style.Start)).Children(func() {
@@ -965,7 +999,7 @@ func (a *App) replayTopGenresSection(p *domain.ReplayPeriod, view *domain.Replay
 	if view.Name != "" && (view.Next != "" || view.Count > limit || len(items) > limit) {
 		seeAll = func() { a.openReplayView(p.ID, view.Name) }
 	}
-	a.replaySectionHeader(cmp.Or(view.Title, locales.ReplaySectionTopGenres()), view.Highlights, seeAll)
+	a.replaySectionHeader(replayShelfTitle(view, locales.ReplaySectionTopGenres()), view.Highlights, seeAll)
 
 	totalWeight := 0
 	for _, e := range items {
@@ -1068,7 +1102,7 @@ func (a *App) replayYearComparisonSection(p *domain.ReplayPeriod, yc *domain.Rep
 	if len(yc.Cards) == 0 {
 		return
 	}
-	a.replaySectionHeader(cmp.Or(cleanReplayDisplayText(yc.Title), locales.ReplaySectionYoY()), nil, nil)
+	a.replaySectionHeader(locales.ReplaySectionYoY(), nil, nil)
 
 	curYear := cmp.Or(yc.Year, p.Year)
 	priorYear := yc.PriorYear
@@ -1082,6 +1116,13 @@ func (a *App) replayYearComparisonSection(p *domain.ReplayPeriod, yc *domain.Rep
 				continue
 			}
 			kind := replayMediaTypeNormalized(card.Type)
+			if replayComparisonTitle(kind) == "" {
+				if card.Current != nil {
+					kind = replayMediaTypeNormalized(card.Current.Item.Type)
+				} else if card.Prior != nil {
+					kind = replayMediaTypeNormalized(card.Prior.Item.Type)
+				}
+			}
 			ui.Column().Key(i).Style(
 				style.Width(style.Fill),
 				style.Padding(12, 0),
@@ -1089,7 +1130,7 @@ func (a *App) replayYearComparisonSection(p *domain.ReplayPeriod, yc *domain.Rep
 				style.BorderColor(adaptiveInk.Line),
 				style.BorderWidth(0, 0, 1, 0),
 			).Children(func() {
-				if lbl := cmp.Or(cleanReplayDisplayText(card.Title), replayComparisonTitle(kind)); lbl != "" {
+				if lbl := cmp.Or(replayComparisonTitle(kind), cleanReplayDisplayText(card.Title)); lbl != "" {
 					uikit.Label(lbl)
 				}
 				ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Stretch)).Children(func() {
@@ -1103,13 +1144,19 @@ func (a *App) replayYearComparisonSection(p *domain.ReplayPeriod, yc *domain.Rep
 }
 
 func replayComparisonTitle(kind string) string {
-	switch kind {
+	switch replayMediaTypeNormalized(kind) {
 	case "artist":
 		return locales.ReplaySectionTopArtists()
 	case "album":
 		return locales.ReplaySectionTopAlbums()
 	case "song":
 		return locales.ReplaySectionTopSongs()
+	case "playlist":
+		return locales.ReplaySectionTopPlaylists()
+	case "station":
+		return locales.ReplaySectionTopStations()
+	case "genre":
+		return locales.ReplaySectionTopGenres()
 	default:
 		return ""
 	}
@@ -1232,7 +1279,7 @@ func (a *App) replayMilestonesShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 	if p.Year > 0 {
 		seeAll = func() { a.openReplayMilestones(p.ID) }
 	}
-	a.replaySectionHeader(cmp.Or(view.Title, locales.ReplaySectionMilestones()), view.Highlights, seeAll)
+	a.replaySectionHeader(replayShelfTitle(view, locales.ReplaySectionMilestones()), view.Highlights, seeAll)
 
 	uikit.ScrollXStrip("replay-milestones-strip", func() {
 		ui.Row().Style(style.Gap(12), style.Padding(2, 2, 8, 2), style.Align(style.Stretch)).Children(func() {
@@ -1578,6 +1625,10 @@ func replayViewTitleFor(viewName string) string {
 		return locales.ReplaySectionTopSongByMonth()
 	case "top-album-by-month":
 		return locales.ReplaySectionTopAlbumByMonth()
+	case "monthly-rhythm":
+		return locales.ReplaySectionMonthlyHighlights()
+	case "year-comparison":
+		return locales.ReplaySectionYoY()
 	case "milestones":
 		return locales.ReplaySectionMilestones()
 	default:

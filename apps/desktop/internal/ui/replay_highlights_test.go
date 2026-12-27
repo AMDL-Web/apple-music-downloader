@@ -271,9 +271,35 @@ func makeFull2026ReplayFixture() (*client.ReplayPeriod, *client.ReplayMonthsAbri
 			},
 		},
 		HighestMilestones: []client.ReplayMilestone{
-			{ID: "ms-min", Name: "100,000 min", Value: "100000", DateReached: "2026-10-14", ArtworkDarkURL: "https://example.invalid/ms/100k.png"},
-			{ID: "ms-songs", Name: "1,000 songs", Value: "1000", DateReached: "2026-08-03", ArtworkDarkURL: "https://example.invalid/ms/1k.png"},
-			{ID: "ms-artists", Name: "500 artists", Value: "500", DateReached: "2026-11-22", ArtworkDarkURL: "https://example.invalid/ms/500.png"},
+			{ID: "ms-min", Kind: "listen-time", Name: "100,000 min", Value: "100000", DateReached: "2026-10-14", ListenTimeInMinutes: 100063, ArtworkDarkURL: "https://example.invalid/ms/100k.png"},
+			{ID: "ms-songs", Kind: "song", Name: "1,000 songs", Value: "1000", DateReached: "2026-08-03", ListenTimeInMinutes: 69891, ArtworkDarkURL: "https://example.invalid/ms/1k.png"},
+			{ID: "ms-artists", Kind: "artist", Name: "500 artists", Value: "500", DateReached: "2026-11-22", ListenTimeInMinutes: 108769, ArtworkDarkURL: "https://example.invalid/ms/500.png"},
+		},
+		Milestones: &client.ReplayView{
+			Name:  "milestones",
+			Count: 20,
+			Milestones: []client.ReplayMilestone{
+				{ID: "m-1", Kind: "listen-time", DateReached: "2026-01-15"},
+				{ID: "m-2", Kind: "listen-time", DateReached: "2026-03-01"},
+				{ID: "m-3", Kind: "listen-time", DateReached: "2026-05-10"},
+				{ID: "m-4", Kind: "listen-time", DateReached: "2026-07-20"},
+				{ID: "m-5", Kind: "listen-time", DateReached: "2026-10-14"},
+				{ID: "m-6", Kind: "listen-time", Status: "in-progress"},
+				{ID: "m-7", Kind: "listen-time", Status: "in-progress"},
+				{ID: "m-8", Kind: "listen-time", Status: "in-progress"},
+				{ID: "s-1", Kind: "song", DateReached: "2026-02-01"},
+				{ID: "s-2", Kind: "song", DateReached: "2026-04-12"},
+				{ID: "s-3", Kind: "song", DateReached: "2026-06-18"},
+				{ID: "s-4", Kind: "song", DateReached: "2026-08-03"},
+				{ID: "s-5", Kind: "song", Status: "in-progress"},
+				{ID: "s-6", Kind: "song", Status: "in-progress"},
+				{ID: "a-1", Kind: "artist", DateReached: "2026-02-14"},
+				{ID: "a-2", Kind: "artist", DateReached: "2026-05-22"},
+				{ID: "a-3", Kind: "artist", DateReached: "2026-09-09"},
+				{ID: "a-4", Kind: "artist", DateReached: "2026-11-22"},
+				{ID: "a-5", Kind: "artist", Status: "in-progress"},
+				{ID: "a-6", Kind: "artist", Status: "in-progress"},
+			},
 		},
 		Playlist: &client.ReplayPlaylistRef{
 			ID:         "pl.rp-2026test",
@@ -337,6 +363,9 @@ func TestReplayHighlightSlidesFull2026Deck(t *testing.T) {
 	if slides[0].FallbackRGB != replayCoverFallbackRGB || len(slides[0].CoverArtworks) != 3 {
 		t.Errorf("cover slide = %+v, want fallback #F28D09 and 3 collage covers", slides[0])
 	}
+	if wantTrio := []string{"LiSA", "crossing field", "HALO - EP"}; !slices.Equal(slides[0].CoverTrio, wantTrio) {
+		t.Errorf("cover slide CoverTrio = %v, want %v", slides[0].CoverTrio, wantTrio)
+	}
 	if slides[1].TotalMinutes != 126483 || slides[1].DailyMinutes != 347 || slides[1].MoodTag != "Late Night" {
 		t.Errorf("intro slide = %+v", slides[1])
 	}
@@ -357,6 +386,9 @@ func TestReplayHighlightSlidesFull2026Deck(t *testing.T) {
 	}
 	if !slides[7].FixedColor || slides[7].FallbackRGB != replayMilestoneRGB || slides[7].AchievedCount != 13 || len(slides[7].Milestones) != 3 {
 		t.Errorf("milestones slide = %+v", slides[7])
+	}
+	if slides[7].MilestoneTotal != 20 || len(slides[7].MilestoneBreakdown) != 3 {
+		t.Errorf("milestones summary = total=%d breakdown=%+v, want total=20 and 3 breakdown rows", slides[7].MilestoneTotal, slides[7].MilestoneBreakdown)
 	}
 	if slides[8].Streak == nil || slides[8].Streak.LengthInDays != 226 || len(slides[8].GenreBars) != 5 {
 		t.Errorf("streak/genres slide = %+v", slides[8])
@@ -701,9 +733,12 @@ func TestReplayHighlightOverlayRenderAndKeyboardNav(t *testing.T) {
 	}, 1280, 800)
 	defer tt.Close()
 
-	// Slide 0: Cover must hide outer Share button.
+	// Slide 0: Cover must show year + Top Trio preview and hide outer Share button.
 	if !tt.HasText("2026") {
 		t.Fatalf("cover slide missing year numeral 2026 in %q", tt.Texts())
+	}
+	if !tt.HasText("LiSA · crossing field · HALO - EP") {
+		t.Errorf("cover slide missing Top Trio preview in %q", tt.Texts())
 	}
 	if slices.Contains(tt.Texts(), locales.ReplayShare()) {
 		t.Errorf("cover slide must hide outer Share button, found %q in %q", locales.ReplayShare(), tt.Texts())
@@ -742,21 +777,21 @@ func TestReplayHighlightOverlayRenderAndKeyboardNav(t *testing.T) {
 
 	// Verify localized zh-Hans album loop copy & formatted raw numeric milestones.
 	period.HighestMilestones = []client.ReplayMilestone{
-		{ID: "year-2026-listen-time-minutes-100000", Kind: "listen-time", Value: "100000", DateReached: "2026-10-29"},
-		{ID: "year-2026-songs-1000", Kind: "song", Value: "1000", DateReached: "2026-08-03"},
-		{ID: "year-2026-artists-500", Kind: "artist", Value: "500", DateReached: "2026-11-22"},
+		{ID: "year-2026-listen-time-minutes-100000", Kind: "listen-time", Value: "100000", DateReached: "2026-10-29", ListenTimeInMinutes: 100063},
+		{ID: "year-2026-songs-1000", Kind: "song", Value: "1000", DateReached: "2026-08-03", ListenTimeInMinutes: 69891},
+		{ID: "year-2026-artists-500", Kind: "artist", Value: "500", DateReached: "2026-11-22", ListenTimeInMinutes: 108769},
 	}
 	tt.SetLocale("zh-Hans")
 	a.bumpReplayUI()
 	tt.Advance(20 * time.Millisecond)
 
-	// Step back to slide 7 (Milestones) and verify formatted commas + localized units.
+	// Step back to slide 7 (Milestones) and verify formatted commas + localized units + progress/cumulative minutes.
 	tt.Key(0, ui.KeyUp) // 8
 	tt.Key(0, ui.KeyUp) // 7
 	tt.Advance(20 * time.Millisecond)
-	for _, wantMS := range []string{"100,000 分钟", "1,000 首歌曲", "500 位艺人"} {
+	for _, wantMS := range []string{"100,000 分钟", "1,000 首歌曲", "500 位艺人", "13 / 20", "65%", "100,063 分钟"} {
 		if !tt.HasText(wantMS) {
-			t.Errorf("milestones slide (zh-Hans) missing formatted title %q in %q", wantMS, tt.Texts())
+			t.Errorf("milestones slide (zh-Hans) missing %q in %q", wantMS, tt.Texts())
 		}
 	}
 
@@ -912,5 +947,185 @@ func TestReplayHighlightEdgeSampledColorFromCache(t *testing.T) {
 	}
 	if rgb[0] <= rgb[1] || rgb[0] <= rgb[2] {
 		t.Errorf("expected crimson-dominant edge-sampled RGB, got %v", rgb)
+	}
+}
+
+func TestReplayHighlightGenreBarsTruthfulShares(t *testing.T) {
+	t.Parallel()
+	genres := []client.ReplayEntry{
+		{Rank: 1, GenreName: "Anime", ListenTimeInMinutes: 42600},
+		{Rank: 2, GenreName: "J-Pop", ListenTimeInMinutes: 42000},
+		{Rank: 3, GenreName: "Rock", ListenTimeInMinutes: 7000},
+		{Rank: 4, GenreName: "Electronic", ListenTimeInMinutes: 6900},
+		{Rank: 5, GenreName: "Soundtrack", ListenTimeInMinutes: 1500},
+	}
+
+	bars := replayHighlightGenreBars(genres, 5)
+	if len(bars) != 5 {
+		t.Fatalf("len(bars) = %d, want 5", len(bars))
+	}
+
+	assertClose := func(name string, got, want float32) {
+		t.Helper()
+		diff := got - want
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 0.002 {
+			t.Errorf("%s = %.4f, want %.4f", name, got, want)
+		}
+	}
+
+	// #1 genre at 42.6% must have Ratio ~0.426 (NEVER normalized to 1.0!).
+	assertClose("bars[0].Share", bars[0].Share, 42.6)
+	assertClose("bars[0].Ratio", bars[0].Ratio, 0.426)
+	if bars[0].Ratio >= 0.9 {
+		t.Fatalf("bars[0].Ratio = %.3f, must not normalize #1 genre to 100%%", bars[0].Ratio)
+	}
+	assertClose("bars[1].Ratio", bars[1].Ratio, 0.420)
+	assertClose("bars[2].Ratio", bars[2].Ratio, 0.070)
+	assertClose("bars[3].Ratio", bars[3].Ratio, 0.069)
+	// Tiny 1.5% genre gets a 2% minimum visible sliver (Ratio == 0.02).
+	assertClose("bars[4].Share", bars[4].Share, 1.5)
+	assertClose("bars[4].Ratio", bars[4].Ratio, 0.020)
+
+	// Top-3 subset preserves truthful shares summing to 91.6% (< 100%, leaving 8.4% trailing track).
+	top3 := replayHighlightGenreBars(genres, 3)
+	sum3 := top3[0].Share + top3[1].Share + top3[2].Share
+	assertClose("top3 share sum", sum3, 91.6)
+}
+
+func TestReplayHighlightDualLayerSlideTransition(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Minimal valid 8x8 PNG served instantaneously by an in-memory RoundTripper
+	// so overlay-scope pre-holding populates a.Art before any slide flip.
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 210, G: 80, B: 60, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("png encode: %v", err)
+	}
+	pngBytes := pngBuf.Bytes()
+
+	artPosted := make(chan func(), 128)
+	rt := replayTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/png"}},
+			Body:       io.NopCloser(bytes.NewReader(pngBytes)),
+			Request:    r,
+		}, nil
+	})
+
+	a, _ := newTestApp(mode.Settings{})
+	a.Art = artwork.NewWith(func(fn func()) { artPosted <- fn }, rt)
+	period, abridged := makeFull2026ReplayFixture()
+	a.Store.Replay.Periods = map[string]store.ReplayPeriodState{
+		"year-2026": {PeriodID: "year-2026", Loaded: true, Data: period},
+	}
+	a.Store.Replay.Abridged = map[int]store.ReplayAbridgedState{
+		2026: {Year: 2026, Loaded: true, Data: abridged},
+	}
+	a.replay.sampledColors = map[string][3]uint8{
+		"https://example.invalid/art/lisa/{w}x{h}.jpg":  {0x8A, 0x22, 0x56},
+		"https://example.invalid/art/song1/{w}x{h}.jpg": {0x1E, 0x4E, 0x8C},
+		"https://example.invalid/art/alb1/{w}x{h}.jpg":  {0x2B, 0x5B, 0x44},
+	}
+	a.replay.highlightsOpen = true
+	a.replay.periodID = "year-2026"
+	a.replay.section = "highlights"
+	a.replay.highlightsMuted = true
+	a.replay.highlightsSlide = 0
+	a.replay.slideFrom = 0
+
+	// Use NewTester (ReduceMotion=false) so slideAnim runs across frames.
+	tt := ui.NewTester(func() {
+		a.attachCtx(ui.Current())
+		a.replayHighlightsOverlay()
+	}, 1280, 800)
+	defer tt.Close()
+
+	// Drain artwork callbacks until Slide 3's 720px full-bleed cover is already
+	// resident in a.Art while still viewing Slide 0 (proving overlay-scope pre-hold).
+	const slide3Art = "https://example.invalid/art/lisa/{w}x{h}.jpg"
+	deadline := time.After(3 * time.Second)
+	for a.Art.Peek(slide3Art, 720) == nil {
+		select {
+		case fn := <-artPosted:
+			fn()
+		case <-deadline:
+			t.Fatal("timed out waiting for overlay-scope pre-hold to decode Slide 3 full-bleed artwork")
+		}
+	}
+
+	// Transition Slide 0 (Cover) -> Slide 1 (Intro): verify smooth outer controls fade-in.
+	tt.Key(0, ui.KeyDown)
+	tt.Advance(60 * time.Millisecond)
+	if !a.replaySlideTransitionActive() {
+		t.Fatal("expected dual-layer transition active at 60ms after Cover -> Intro")
+	}
+	isInner := func(sl replayHighlightSlide) bool { return sl.Kind != slideCover && sl.Kind != slideOutro }
+	mountedMid, opMid := a.replayControlPresence(isInner)
+	if !mountedMid || opMid <= 0 || opMid >= 1 {
+		t.Fatalf("Cover -> Intro mid-transition bottom controls = (mounted=%v, op=%.3f), want mounted=true and 0 < op < 1", mountedMid, opMid)
+	}
+	// Wait for Cover -> Intro to settle cleanly.
+	tt.Advance(320 * time.Millisecond)
+	if a.replaySlideTransitionActive() {
+		t.Fatal("expected Cover -> Intro transition settled after 380ms")
+	}
+
+	// Transition Slide 1 (Intro: "126,483") -> Slide 2 (Top Artist: "10,406 min out of 312 artists").
+	tt.Key(0, ui.KeyDown)
+	tt.Advance(60 * time.Millisecond)
+	if a.replay.slideFrom != 1 || a.replay.highlightsSlide != 2 {
+		t.Fatalf("slide transition state = from:%d to:%d, want from:1 to:2", a.replay.slideFrom, a.replay.highlightsSlide)
+	}
+	if !a.replaySlideTransitionActive() {
+		t.Fatal("expected dual-layer transition active at 60ms after Intro -> Top Artist")
+	}
+	// While slideAnim < 1, BOTH outgoing (Intro: "126,483") and incoming (Top Artist: "10,406") must be mounted.
+	if !tt.HasText("126,483") {
+		t.Errorf("mid-transition missing outgoing Intro slide text '126,483' in %q", tt.Texts())
+	}
+	if !tt.HasText("10,406") {
+		t.Errorf("mid-transition missing incoming Top Artist slide text '10,406' in %q", tt.Texts())
+	}
+
+	// Once slideAnim reaches 1, outgoing layer must unmount cleanly while incoming stays mounted.
+	tt.Advance(320 * time.Millisecond)
+	if a.replaySlideTransitionActive() {
+		t.Fatal("expected outgoing layer unmounted once slideAnim == 1")
+	}
+	if tt.HasText("126,483") {
+		t.Errorf("settled Top Artist slide still mounted outgoing Intro text '126,483' in %q", tt.Texts())
+	}
+	if !tt.HasText("10,406") {
+		t.Errorf("settled Top Artist slide missing active text '10,406' in %q", tt.Texts())
+	}
+
+	// Jump to Slide 8 (Streak & Genres) then step to Slide 9 (Outro) and verify smooth Share fade-out + unmount.
+	slides := buildReplayHighlightSlides(period, abridged)
+	a.goToReplayHighlightSlide(slides, period, 8)
+	tt.Advance(350 * time.Millisecond)
+	tt.Key(0, ui.KeyDown)
+	tt.Advance(60 * time.Millisecond)
+	mountedOut, opOut := a.replayControlPresence(isInner)
+	if !mountedOut || opOut <= 0 || opOut >= 1 {
+		t.Fatalf("Streak -> Outro mid-transition bottom controls = (mounted=%v, op=%.3f), want mounted=true and 0 < op < 1", mountedOut, opOut)
+	}
+	tt.Advance(320 * time.Millisecond)
+	mountedDone, opDone := a.replayControlPresence(isInner)
+	if mountedDone || opDone != 0 {
+		t.Fatalf("Outro settled bottom controls = (mounted=%v, op=%.3f), want mounted=false and op=0", mountedDone, opDone)
+	}
+	if slices.Contains(tt.Texts(), locales.ReplayShare()) {
+		t.Errorf("Outro settled must unmount outer Share pill, found in %q", tt.Texts())
 	}
 }

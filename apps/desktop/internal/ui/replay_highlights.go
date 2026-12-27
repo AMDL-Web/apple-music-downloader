@@ -33,8 +33,8 @@ import (
 
 const (
 	replayWheelCooldown   = 150 * time.Millisecond
-	replaySlideAnimDur    = 280 * time.Millisecond
-	replayColorAnimDur    = 280 * time.Millisecond
+	replaySlideAnimDur    = 300 * time.Millisecond
+	replayColorAnimDur    = 300 * time.Millisecond
 	replayStoryCardRadius = float32(28)
 	replayWideBreakpoint  = float32(920)
 	replayStageWideMaxW   = float32(920)
@@ -105,6 +105,12 @@ type replayGenreBar struct {
 	Share   float32 // 0..100 percentage of total genre listening minutes
 }
 
+type replayMilestoneBreakdown struct {
+	Category string // "minutes" | "songs" | "artists" | "albums"
+	Achieved int
+	Total    int
+}
+
 // replayHighlightSlide holds the normalized view model for one native 2026
 // Highlight Reel slide, decoupled from MyGo rendering for deterministic testing.
 type replayHighlightSlide struct {
@@ -125,45 +131,49 @@ type replayHighlightSlide struct {
 	Track             *client.ReplayMediaRef
 
 	// Slide-specific structured fields.
-	YearLabel      string
-	PeriodName     string
-	CoverArtworks  []string
-	OutroArtworks  []string
-	TotalMinutes   int
-	DailyMinutes   int
-	UniqueCount    int
-	UniqueSongs    int
-	UniqueArtists  int
-	UniqueAlbums   int
-	StreakDays     int
-	PrimaryName    string
-	SecondaryName  string
-	ArtworkURL     string
-	TopArtistBadge string
-	AllTimeArtist  *client.ReplayEntry
-	TopGenreNames  []string
-	MoodTag        string
-	PlayCount      int
-	Minutes        int
-	FirstYear      int
-	PeakMonth      int
-	LoopSongName   string
-	ListenerTier   string
-	ListenerNum    string
-	ListenerHist   string
-	ListenerCount  int
-	OtherListeners []replayRankRow
-	MiniList       []replayRankRow
-	MonthlyArtists []replayMonthlyArtistItem
-	Milestones     []client.ReplayMilestone
-	AchievedCount  int
-	Streak         *client.ReplayStreak
-	GenreBars      []replayGenreBar
-	OutroArtist    string
-	OutroSong      string
-	OutroAlbum     string
-	OutroGenre     string
-	Playlist       *client.ReplayPlaylistRef
+	YearLabel          string
+	PeriodName         string
+	CoverArtworks      []string
+	CoverTrio          []string
+	EditorialTags      []client.ReplayEditorialTag
+	OutroArtworks      []string
+	TotalMinutes       int
+	DailyMinutes       int
+	UniqueCount        int
+	UniqueSongs        int
+	UniqueArtists      int
+	UniqueAlbums       int
+	StreakDays         int
+	PrimaryName        string
+	SecondaryName      string
+	ArtworkURL         string
+	TopArtistBadge     string
+	AllTimeArtist      *client.ReplayEntry
+	TopGenreNames      []string
+	MoodTag            string
+	PlayCount          int
+	Minutes            int
+	FirstYear          int
+	PeakMonth          int
+	LoopSongName       string
+	ListenerTier       string
+	ListenerNum        string
+	ListenerHist       string
+	ListenerCount      int
+	OtherListeners     []replayRankRow
+	MiniList           []replayRankRow
+	MonthlyArtists     []replayMonthlyArtistItem
+	Milestones         []client.ReplayMilestone
+	AchievedCount      int
+	MilestoneTotal     int
+	MilestoneBreakdown []replayMilestoneBreakdown
+	Streak             *client.ReplayStreak
+	GenreBars          []replayGenreBar
+	OutroArtist        string
+	OutroSong          string
+	OutroAlbum         string
+	OutroGenre         string
+	Playlist           *client.ReplayPlaylistRef
 }
 
 func (a *App) unlockReplayAudio() {
@@ -578,7 +588,7 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 	topAlbums := viewItems(period.TopAlbums)
 	topGenres := viewItems(period.TopGenres)
 	longestStreak := pickLongestStreak(period.ListeningStreaks)
-	genreBars := buildGenreBars(topGenres, 5)
+	genreBars := replayHighlightGenreBars(topGenres, 5)
 	streakDays := 0
 	if longestStreak != nil {
 		streakDays = longestStreak.LengthInDays
@@ -606,6 +616,23 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 	if len(coverArts) > 0 {
 		coverPrimary = coverArts[0]
 	}
+	var coverTrio []string
+	addTrio := func(raw string) {
+		name := strings.TrimSpace(raw)
+		if name == "" || slices.Contains(coverTrio, name) {
+			return
+		}
+		coverTrio = append(coverTrio, name)
+	}
+	if len(topArtists) > 0 {
+		addTrio(topArtists[0].Item.Name)
+	}
+	if len(topSongs) > 0 {
+		addTrio(topSongs[0].Item.Name)
+	}
+	if len(topAlbums) > 0 {
+		addTrio(topAlbums[0].Item.Name)
+	}
 	slides = append(slides, replayHighlightSlide{
 		Key:            "cover",
 		Kind:           slideCover,
@@ -617,6 +644,8 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 		YearLabel:      yearLabel,
 		PeriodName:     strings.TrimSpace(period.Name),
 		CoverArtworks:  coverArts,
+		CoverTrio:      coverTrio,
+		EditorialTags:  slices.Clone(period.EditorialTags),
 		TotalMinutes:   period.ListenTimeInMinutes,
 		UniqueSongs:    period.UniqueSongCount,
 		UniqueArtists:  period.UniqueArtistCount,
@@ -887,17 +916,20 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 		if len(ms) > 3 {
 			ms = ms[:3]
 		}
+		msTotal, msBreakdown := buildMilestoneSummary(period.Milestones, achieved)
 		slides = append(slides, replayHighlightSlide{
-			Key:               "milestones",
-			Kind:              slideMilestones,
-			FixedColor:        true,
-			FallbackRGB:       replayMilestoneRGB,
-			DeepRGB:           replayMilestoneDeepRGB,
-			ShareAssetKind:    "milestone",
-			PreviewCandidates: allSongCandidates,
-			YearLabel:         yearLabel,
-			Milestones:        ms,
-			AchievedCount:     achieved,
+			Key:                "milestones",
+			Kind:               slideMilestones,
+			FixedColor:         true,
+			FallbackRGB:        replayMilestoneRGB,
+			DeepRGB:            replayMilestoneDeepRGB,
+			ShareAssetKind:     "milestone",
+			PreviewCandidates:  allSongCandidates,
+			YearLabel:          yearLabel,
+			Milestones:         ms,
+			AchievedCount:      achieved,
+			MilestoneTotal:     msTotal,
+			MilestoneBreakdown: msBreakdown,
 		})
 	}
 
@@ -1370,7 +1402,7 @@ func pickLongestStreak(streaks []client.ReplayStreak) *client.ReplayStreak {
 	return &cp
 }
 
-func buildGenreBars(genres []client.ReplayEntry, limit int) []replayGenreBar {
+func replayHighlightGenreBars(genres []client.ReplayEntry, limit int) []replayGenreBar {
 	if len(genres) == 0 {
 		return nil
 	}
@@ -1381,27 +1413,17 @@ func buildGenreBars(genres []client.ReplayEntry, limit int) []replayGenreBar {
 		}
 	}
 	n := min(len(genres), limit)
-	maxMin := 0
-	for i := 0; i < n; i++ {
-		if genres[i].ListenTimeInMinutes > maxMin {
-			maxMin = genres[i].ListenTimeInMinutes
-		}
-	}
 	out := make([]replayGenreBar, 0, n)
 	for i := 0; i < n; i++ {
 		name := replayGenreDisplayName(genres[i])
 		if name == "" {
 			continue
 		}
-		ratio := float32(1)
-		if maxMin > 0 {
-			ratio = max(0.10, float32(genres[i].ListenTimeInMinutes)/float32(maxMin))
-		} else {
-			ratio = max(0.20, 1-float32(i)*0.16)
-		}
 		share := float32(0)
+		ratio := max(float32(0.08), 0.40-float32(i)*0.07)
 		if totalMin > 0 && genres[i].ListenTimeInMinutes > 0 {
 			share = float32(genres[i].ListenTimeInMinutes) * 100 / float32(totalMin)
+			ratio = min(float32(1), max(float32(0.02), share/100))
 		}
 		out = append(out, replayGenreBar{
 			Name:    name,
@@ -1411,6 +1433,59 @@ func buildGenreBars(genres []client.ReplayEntry, limit int) []replayGenreBar {
 		})
 	}
 	return out
+}
+
+func classifyReplayMilestoneCategory(m client.ReplayMilestone) string {
+	hint := strings.ToLower(strings.TrimSpace(m.Kind) + " " + strings.TrimSpace(m.ID) + " " + strings.TrimSpace(m.Href))
+	switch {
+	case strings.Contains(hint, "minute") || strings.Contains(hint, "listen-time") || strings.Contains(hint, "time") || strings.Contains(hint, "ms-min"):
+		return "minutes"
+	case strings.Contains(hint, "song") || strings.Contains(hint, "track"):
+		return "songs"
+	case strings.Contains(hint, "artist"):
+		return "artists"
+	case strings.Contains(hint, "album"):
+		return "albums"
+	default:
+		return ""
+	}
+}
+
+func isReplayMilestoneAchieved(m client.ReplayMilestone) bool {
+	return !strings.Contains(strings.ToLower(m.Status), "progress") && strings.TrimSpace(m.DateReached) != ""
+}
+
+func buildMilestoneSummary(view *client.ReplayView, achieved int) (int, []replayMilestoneBreakdown) {
+	if view == nil || len(view.Milestones) == 0 {
+		return 0, nil
+	}
+	total := max(len(view.Milestones), view.Count)
+	if total < achieved {
+		total = achieved
+	}
+	order := [...]string{"minutes", "songs", "artists", "albums"}
+	counts := make(map[string]*replayMilestoneBreakdown, len(order))
+	for _, cat := range order {
+		counts[cat] = &replayMilestoneBreakdown{Category: cat}
+	}
+	for _, m := range view.Milestones {
+		cat := classifyReplayMilestoneCategory(m)
+		if cat == "" {
+			continue
+		}
+		b := counts[cat]
+		b.Total++
+		if isReplayMilestoneAchieved(m) {
+			b.Achieved++
+		}
+	}
+	var breakdown []replayMilestoneBreakdown
+	for _, cat := range order {
+		if b := counts[cat]; b.Total > 0 {
+			breakdown = append(breakdown, *b)
+		}
+	}
+	return total, breakdown
 }
 
 func replayGenreDisplayName(e client.ReplayEntry) string {
@@ -1782,6 +1857,188 @@ func replayStageMetrics(sz ui.Size) (wide bool, cardW, cardH float32) {
 	return false, cardW, cardH
 }
 
+type replayArtHoldReq struct {
+	url string
+	px  int
+}
+
+// collectReplayHighlightArtHolds enumerates every unique (url, px) artwork used
+// across the current Highlight Reel deck, ordered starting from activeIdx and
+// expanding outward so adjacent slides decode first and stay resident in a.Art
+// for the lifetime of the open overlay (zero 1-frame placeholder flash on flip).
+func collectReplayHighlightArtHolds(slides []replayHighlightSlide, activeIdx int, wide bool) []replayArtHoldReq {
+	if len(slides) == 0 {
+		return nil
+	}
+	if activeIdx < 0 || activeIdx >= len(slides) {
+		activeIdx = 0
+	}
+	order := make([]int, 0, len(slides))
+	order = append(order, activeIdx)
+	for dist := 1; len(order) < len(slides); dist++ {
+		if i := activeIdx + dist; i < len(slides) {
+			order = append(order, i)
+		}
+		if i := activeIdx - dist; i >= 0 {
+			order = append(order, i)
+		}
+	}
+
+	type holdKey struct {
+		key    string
+		bucket int
+	}
+	seen := make(map[holdKey]struct{}, len(slides)*4)
+	var out []replayArtHoldReq
+	add := func(raw string, px int) {
+		u := strings.TrimSpace(raw)
+		if u == "" || px <= 0 {
+			return
+		}
+		k, b := artwork.ViewKey(u, px)
+		if k == "" {
+			return
+		}
+		hk := holdKey{key: k, bucket: b}
+		if _, dup := seen[hk]; dup {
+			return
+		}
+		seen[hk] = struct{}{}
+		out = append(out, replayArtHoldReq{url: u, px: px})
+	}
+
+	for _, idx := range order {
+		sl := slides[idx]
+		if sl.PrimaryArtwork != "" && !sl.FixedColor {
+			add(sl.PrimaryArtwork, 256)
+		}
+		switch sl.Kind {
+		case slideCover:
+			if len(sl.CoverArtworks) >= 3 {
+				if wide {
+					add(sl.CoverArtworks[0], 392)
+					add(sl.CoverArtworks[1], 320)
+					add(sl.CoverArtworks[2], 320)
+				} else {
+					for _, u := range sl.CoverArtworks[:3] {
+						add(u, 256)
+					}
+				}
+			} else {
+				px := 320
+				if !wide {
+					px = 256
+				}
+				for _, u := range sl.CoverArtworks {
+					add(u, px)
+				}
+			}
+		case slideIntro:
+			px := 256
+			if !wide {
+				px = 128
+			}
+			add(sl.ArtworkURL, px)
+			if sl.AllTimeArtist != nil {
+				add(replayMediaArtwork(sl.AllTimeArtist.Item), px)
+			}
+		case slideTopArtist, slideTopListener, slideTopSong, slideTopAlbum:
+			add(sl.ArtworkURL, 720)
+			for _, r := range sl.MiniList {
+				add(r.ArtworkURL, 128)
+			}
+			for _, r := range sl.OtherListeners {
+				add(r.ArtworkURL, 128)
+			}
+		case slideMonthlyArtists:
+			for _, m := range sl.MonthlyArtists {
+				add(m.ArtworkURL, 128)
+			}
+		case slideMilestones:
+			for _, m := range sl.Milestones {
+				add(cmp.Or(strings.TrimSpace(m.ArtworkDarkURL), strings.TrimSpace(m.ArtworkLightURL)), 128)
+			}
+		case slideOutro:
+			arts := sl.OutroArtworks
+			if len(arts) == 0 {
+				arts = sl.CoverArtworks
+			}
+			switch {
+			case len(arts) == 1:
+				add(arts[0], 720)
+			case len(arts) > 1 && len(arts) < 4:
+				for _, u := range arts[:min(2, len(arts))] {
+					add(u, 480)
+				}
+			case len(arts) >= 4:
+				px := 320
+				if !wide {
+					px = 256
+				}
+				for _, u := range arts[:4] {
+					add(u, px)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (a *App) peekArtOrPreview(artURL string, px int) ui.ImageSource {
+	if artURL == "" || a.Art == nil {
+		return nil
+	}
+	if img := a.Art.Peek(artURL, px); img != nil {
+		return img
+	}
+	return a.Art.Preview(artURL)
+}
+
+func (a *App) replaySlideTransitionActive() bool {
+	a.watchReplayRevs()
+	if a.replay.slideAnim == nil {
+		return false
+	}
+	return a.replay.slideAnim.Get() < 0.999 &&
+		a.replay.slideDir != 0 &&
+		a.replay.slideFrom >= 0 &&
+		a.replay.slideFrom != a.replay.highlightsSlide
+}
+
+func (a *App) replayControlPresence(match func(replayHighlightSlide) bool) (mounted bool, opacity float32) {
+	_, sls, idx := a.activeHighlightSlide()
+	if len(sls) == 0 {
+		return false, 0
+	}
+	curMatch := idx >= 0 && idx < len(sls) && match(sls[idx])
+	if a.replay.slideAnim == nil {
+		if curMatch {
+			return true, 1
+		}
+		return false, 0
+	}
+	t := a.replay.slideAnim.Get()
+	from := a.replay.slideFrom
+	inFlight := t < 0.999 && a.replay.slideDir != 0 && from >= 0 && from < len(sls) && from != idx
+	if !inFlight {
+		if curMatch {
+			return true, 1
+		}
+		return false, 0
+	}
+	fromMatch := match(sls[from])
+	switch {
+	case fromMatch && curMatch:
+		return true, 1
+	case !fromMatch && curMatch:
+		return true, min(float32(1), max(float32(0), t))
+	case fromMatch && !curMatch:
+		return true, min(float32(1), max(float32(0), 1-t))
+	default:
+		return false, 0
+	}
+}
+
 // replayHighlightsOverlay renders the 2026 vertical-snap Highlight Reel inside
 // a full-window ui.Overlay strictly while a.replay.highlightsOpen is true.
 func (a *App) replayHighlightsOverlay() {
@@ -1791,6 +2048,7 @@ func (a *App) replayHighlightsOverlay() {
 		return a.replay.highlightsOpen
 	}, func() {
 		c := ui.Current()
+		winSize := c.Size()
 		samplingInFlight := map[string]bool{}
 
 		// Initialize smooth transition tracks for this overlay session.
@@ -1811,8 +2069,77 @@ func (a *App) replayHighlightsOverlay() {
 			Duration: replayColorAnimDur, Ease: uikit.RevealEase, NonMotion: true,
 		})
 
-		// Ensure PreviewDeck is always torn down cleanly if the view unmounts.
+		// Pre-hold every unique slide artwork across the current deck at the
+		// persistent overlay scope (outside per-slide DynamicOn) so decoded
+		// ui.ImageSources stay resident in a.Art before the user flips slides,
+		// eliminating 1-frame blank placeholder flashes on transition.
+		type artPreholdKey struct {
+			key    string
+			bucket int
+		}
+		preheld := map[artPreholdKey]func(){}
+		syncPreholds := func() {
+			if a.Art == nil {
+				return
+			}
+			p, ab := a.replayPeriodData(a.replay.periodID)
+			sls := buildReplayHighlightSlides(p, ab)
+			if len(sls) == 0 {
+				return
+			}
+			wide, _, _ := replayStageMetrics(winSize.Peek())
+			reqs := collectReplayHighlightArtHolds(sls, a.replay.highlightsSlide, wide)
+			wanted := make(map[artPreholdKey]struct{}, len(reqs))
+			for _, req := range reqs {
+				k, b := artwork.ViewKey(req.url, req.px)
+				if k == "" {
+					continue
+				}
+				pk := artPreholdKey{key: k, bucket: b}
+				wanted[pk] = struct{}{}
+				if _, exists := preheld[pk]; !exists {
+					if sig, rel := a.holdArt(req.url, req.px); sig != nil && rel != nil {
+						preheld[pk] = rel
+						if req.px == 256 && sig.Peek() != nil {
+							a.trySampleReplayArtworkColor(req.url, samplingInFlight)
+						}
+					}
+				}
+			}
+			for pk, rel := range preheld {
+				if _, keep := wanted[pk]; !keep {
+					rel()
+					delete(preheld, pk)
+				}
+			}
+		}
+		syncPreholds()
+
+		type preholdWatchKey struct {
+			periodID string
+			dataRev  uint64
+			wide     bool
+		}
+		ui.Watch(func() preholdWatchKey {
+			_ = a.sig.revReplay.Get()
+			wide, _, _ := replayStageMetrics(winSize.Get())
+			return preholdWatchKey{
+				periodID: a.replay.periodID,
+				dataRev:  a.sig.revReplay.Peek(),
+				wide:     wide,
+			}
+		}, func(_, _ preholdWatchKey) {
+			if a.replay.highlightsOpen {
+				syncPreholds()
+			}
+		})
+
+		// Ensure PreviewDeck and all pre-held artworks are torn down cleanly on unmount.
 		ui.OnCleanup(func() {
+			for pk, rel := range preheld {
+				rel()
+				delete(preheld, pk)
+			}
 			if a.replay.preview != nil {
 				a.replay.preview.Close()
 				a.replay.preview = nil
@@ -1905,7 +2232,6 @@ func (a *App) replayHighlightsOverlay() {
 		ui.Shortcut(0, ui.KeyM, func() { a.toggleReplayHighlightsMute() })
 
 		ui.Overlay(func() {
-			winSize := c.Size()
 			var storyCardEl ui.Element
 			cardShadowSrc := &widgets.BackdropShadowSource{
 				Fn: func(host ui.Rect) widgets.BackdropShadow {
@@ -2026,24 +2352,77 @@ func (a *App) replayHighlightsOverlay() {
 							wide      bool
 						}
 
-						// Stably mounted motion wrapper applying one-shot ease-out
-						// vertical glide + subtle fade on slide changes.
+						// Dual-layer vertical cross-glide: outgoing slide glides smoothly
+						// out of frame while fading to 0, then unmounts cleanly at t >= 0.999
+						// with 0px / 0-alpha handover pop.
+						ui.Show(a.replaySlideTransitionActive, func() {
+							ui.Box().Key("replay-slide-outgoing").PassThrough(true).AccessHidden(true).Style(
+								s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+								ui.LivePose(func() s.Transform {
+									t := a.replay.slideAnim.Get()
+									dy := -float32(a.replay.slideDir) * t * 44
+									return s.Transform{Y: uikit.SnapAnimatedOffset(c, dy)}
+								}),
+								ui.LiveOpacity(func() float32 {
+									t := a.replay.slideAnim.Get()
+									return max(float32(0), 1-t*1.35)
+								}),
+							).Children(func() {
+								ui.DynamicOn(func() slideRenderKey {
+									a.watchReplayRevs()
+									loc := c.Locale()
+									p, ab := a.replayPeriodData(a.replay.periodID)
+									sls := buildReplayHighlightSlides(p, ab)
+									idx := a.replay.slideFrom
+									sk := ""
+									if idx >= 0 && idx < len(sls) {
+										sk = sls[idx].Key
+									}
+									wide, _, _ := replayStageMetrics(winSize.Get())
+									return slideRenderKey{
+										periodID:  a.replay.periodID,
+										slideIdx:  idx,
+										slideKey:  sk,
+										dataRev:   a.sig.revReplay.Peek(),
+										locale:    loc,
+										shareBusy: a.replay.shareLoading,
+										wide:      wide,
+									}
+								}, func(rk slideRenderKey) {
+									p, ab := a.replayPeriodData(rk.periodID)
+									sls := buildReplayHighlightSlides(p, ab)
+									if rk.slideIdx < 0 || rk.slideIdx >= len(sls) {
+										return
+									}
+									sl := sls[rk.slideIdx]
+									// Avoid VideoPlayer contention if outgoing and incoming share the same motion URL.
+									if curIdx := a.replay.highlightsSlide; curIdx >= 0 && curIdx < len(sls) &&
+										sl.MotionVideoURL != "" && sl.MotionVideoURL == sls[curIdx].MotionVideoURL {
+										sl.MotionVideoURL = ""
+									}
+									a.renderReplayHighlightSlide(p, sl, rk.slideIdx, len(sls), rk.wide)
+								})
+							})
+						})
+
+						// Stably mounted incoming/active slide layer gliding smoothly into
+						// rest (Y=0, Opacity=1) with zero remount on handover.
 						ui.Box().Key("replay-slide-motion").Style(
-							s.Width(s.Fill), s.Height(s.Fill),
+							s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 							ui.LivePose(func() s.Transform {
 								t := a.replay.slideAnim.Get()
 								if t >= 0.999 || a.replay.slideDir == 0 {
 									return s.Transform{}
 								}
-								dy := float32(a.replay.slideDir) * (1 - t) * 28
+								dy := float32(a.replay.slideDir) * (1 - t) * 44
 								return s.Transform{Y: uikit.SnapAnimatedOffset(c, dy)}
 							}),
 							ui.LiveOpacity(func() float32 {
 								t := a.replay.slideAnim.Get()
-								if t >= 0.999 {
+								if t >= 0.999 || a.replay.slideDir == 0 {
 									return 1
 								}
-								return 0.24 + 0.76*t
+								return min(float32(1), max(float32(0), t*1.15))
 							}),
 						).Children(func() {
 							ui.DynamicOn(func() slideRenderKey {
@@ -2076,7 +2455,7 @@ func (a *App) replayHighlightsOverlay() {
 								idx := max(0, min(rk.slideIdx, len(sls)-1))
 								sl := sls[idx]
 
-								// Hold primary artwork so edge-sampling fires once bytes arrive.
+								// Watch active slide primary artwork so edge-sampling fires once bytes arrive.
 								if sl.PrimaryArtwork != "" && !sl.FixedColor && a.Art != nil {
 									if sig, rel := a.holdArt(sl.PrimaryArtwork, 256); sig != nil {
 										if rel != nil {
@@ -2161,6 +2540,9 @@ func replayFrostedPill(key, label string, ic *ui.SVG, onClick func()) ui.Element
 }
 
 func (a *App) replayHighlightsBottomBar() {
+	isMusical := func(sl replayHighlightSlide) bool { return !sl.Silent }
+	isInner := func(sl replayHighlightSlide) bool { return sl.Kind != slideCover && sl.Kind != slideOutro }
+
 	ui.Row().Key("replay-highlights-bottom-bar").Style(
 		s.Width(s.Fill),
 		s.Height(replayBottomBarHeight),
@@ -2168,63 +2550,74 @@ func (a *App) replayHighlightsBottomBar() {
 		s.Justify(s.SpaceBetween),
 		s.Gap(12),
 	).Children(func() {
-		// Left-aligned with card's left edge: Mute/Unmute (hidden on Cover & Outro)
+		// Left-aligned with card's left edge: Mute/Unmute (fades smoothly to 0 on Cover/Outro)
 		// + calm 1-line exclusive-audio pill ONLY when highlightsExcl is true.
 		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Shrink(1), s.MinWidth(0)).Children(func() {
 			ui.Show(func() bool {
-				_, sls, idx := a.activeHighlightSlide()
-				return len(sls) > 0 && !sls[idx].Silent
+				mounted, _ := a.replayControlPresence(isMusical)
+				return mounted
 			}, func() {
-				muteLabel := func() string {
-					a.watchReplayRevs()
-					if a.replay.highlightsMuted {
-						return locales.ReplayReelUnmute()
+				ui.Row().Style(
+					s.Align(s.Center), s.Gap(10), s.Shrink(1), s.MinWidth(0),
+					ui.LiveOpacity(func() float32 {
+						_, op := a.replayControlPresence(isMusical)
+						return op
+					}),
+				).Children(func() {
+					muteLabel := func() string {
+						a.watchReplayRevs()
+						if a.replay.highlightsMuted {
+							return locales.ReplayReelUnmute()
+						}
+						return locales.ReplayReelMute()
 					}
-					return locales.ReplayReelMute()
-				}
-				b := ui.ButtonBase().Key("replay-highlights-mute").Label(muteLabel).Tooltip(muteLabel).Style(
-					s.Width(40), s.Height(40), s.Radius(radiusFull), s.NoShrink(true),
-					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(replayWhite.Alpha(0.12)),
-					s.BorderWidth(1), s.BorderColor(replayWhite.Alpha(0.20)),
-					s.Hover(s.Background(replayWhite.Alpha(0.22))),
-					s.Pressed(s.Background(replayWhite.Alpha(0.28))),
-					uikit.StPointerCursor,
-				).OnClick(func() {
-					a.toggleReplayHighlightsMute()
-				})
-				b.Children(func() {
-					ui.Box().Style(s.Width(17), s.Height(17)).Children(func() {
-						layer := s.Of(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(17), s.TextColor(replayWhite))
-						ui.Icon(uitheme.IcSpeaker).Style(layer)
-						ui.Show(func() bool {
-							a.watchReplayRevs()
-							return a.replay.highlightsMuted
-						}, func() {
-							ui.Icon(uitheme.IcMuteMark).Style(layer)
-						}, func() {
-							ui.Icon(uitheme.IcWaveNear).Style(layer)
-							ui.Icon(uitheme.IcWaveFar).Style(layer)
+					b := ui.ButtonBase().Key("replay-highlights-mute").Label(muteLabel).Tooltip(muteLabel).Style(
+						s.Width(40), s.Height(40), s.Radius(radiusFull), s.NoShrink(true),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.Background(replayWhite.Alpha(0.12)),
+						s.BorderWidth(1), s.BorderColor(replayWhite.Alpha(0.20)),
+						s.Hover(s.Background(replayWhite.Alpha(0.22))),
+						s.Pressed(s.Background(replayWhite.Alpha(0.28))),
+						uikit.StPointerCursor,
+					).OnClick(func() {
+						_, sls, idx := a.activeHighlightSlide()
+						if idx >= 0 && idx < len(sls) && !sls[idx].Silent {
+							a.toggleReplayHighlightsMute()
+						}
+					})
+					b.Children(func() {
+						ui.Box().Style(s.Width(17), s.Height(17)).Children(func() {
+							layer := s.Of(s.Position(s.Absolute), s.Left(0), s.Top(0), s.FontSize(17), s.TextColor(replayWhite))
+							ui.Icon(uitheme.IcSpeaker).Style(layer)
+							ui.Show(func() bool {
+								a.watchReplayRevs()
+								return a.replay.highlightsMuted
+							}, func() {
+								ui.Icon(uitheme.IcMuteMark).Style(layer)
+							}, func() {
+								ui.Icon(uitheme.IcWaveNear).Style(layer)
+								ui.Icon(uitheme.IcWaveFar).Style(layer)
+							})
 						})
 					})
-				})
 
-				ui.Show(func() bool {
-					a.watchReplayRevs()
-					return a.replay.highlightsExcl
-				}, func() {
-					ui.Box().Key("replay-highlights-excl-notice").Style(
-						s.Shrink(1), s.MinWidth(0),
-						s.Radius(radiusFull),
-						s.Background(s.RGBA(18, 20, 28, 0.78)),
-						s.BorderWidth(1), s.BorderColor(replayWhite.Alpha(0.16)),
-					).Children(func() {
-						ui.Row().Style(s.Height(34), s.Padding(0, 12), s.Gap(7), s.Align(s.Center)).Children(func() {
-							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(radiusFull), s.NoShrink(true), s.Background(s.Hex("#f3b75e")))
-							ui.Text(locales.ReplayPreviewExclusiveNotice).Style(
-								s.FontSize(12), s.FontWeight(500), s.TextColor(replayWhite.Alpha(0.92)),
-								s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-							)
+					ui.Show(func() bool {
+						a.watchReplayRevs()
+						return a.replay.highlightsExcl
+					}, func() {
+						ui.Box().Key("replay-highlights-excl-notice").Style(
+							s.Shrink(1), s.MinWidth(0),
+							s.Radius(radiusFull),
+							s.Background(s.RGBA(18, 20, 28, 0.78)),
+							s.BorderWidth(1), s.BorderColor(replayWhite.Alpha(0.16)),
+						).Children(func() {
+							ui.Row().Style(s.Height(34), s.Padding(0, 12), s.Gap(7), s.Align(s.Center)).Children(func() {
+								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(radiusFull), s.NoShrink(true), s.Background(s.Hex("#f3b75e")))
+								ui.Text(locales.ReplayPreviewExclusiveNotice).Style(
+									s.FontSize(12), s.FontWeight(500), s.TextColor(replayWhite.Alpha(0.92)),
+									s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+								)
+							})
 						})
 					})
 				})
@@ -2232,28 +2625,36 @@ func (a *App) replayHighlightsBottomBar() {
 		})
 
 		// Right-aligned with card's right edge: "Play Full Track" + "Share"
-		// (HIDDEN on BOTH Cover AND Outro so Outro never shows a duplicate Share button).
+		// (fades smoothly to 0 and unmounts on Cover & Outro so Outro never shows a duplicate Share button).
 		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
 			ui.Show(func() bool {
-				_, sls, idx := a.activeHighlightSlide()
-				return len(sls) > 0 && sls[idx].Kind != slideCover && sls[idx].Kind != slideOutro
+				mounted, _ := a.replayControlPresence(isInner)
+				return mounted
 			}, func() {
-				ui.Show(func() bool {
-					_, sls, idx := a.activeHighlightSlide()
-					return len(sls) > 0 && !sls[idx].Silent && a.canPlayReplayTrack(sls[idx].Track)
-				}, func() {
-					replayFrostedPill("replay-highlights-play-full", locales.ReplayActionPlayFull(), icPlayerPlay, func() {
+				ui.Row().Style(
+					s.Align(s.Center), s.Gap(10), s.NoShrink(true),
+					ui.LiveOpacity(func() float32 {
+						_, op := a.replayControlPresence(isInner)
+						return op
+					}),
+				).Children(func() {
+					ui.Show(func() bool {
+						_, sls, idx := a.activeHighlightSlide()
+						return len(sls) > 0 && !sls[idx].Silent && a.canPlayReplayTrack(sls[idx].Track)
+					}, func() {
+						replayFrostedPill("replay-highlights-play-full", locales.ReplayActionPlayFull(), icPlayerPlay, func() {
+							p, sls, idx := a.activeHighlightSlide()
+							if idx >= 0 && idx < len(sls) && !sls[idx].Silent {
+								a.playReplayFullTrack(p, sls[idx].Track)
+							}
+						})
+					})
+					replayFrostedPill("replay-highlights-share", locales.ReplayShare(), icUpload, func() {
 						p, sls, idx := a.activeHighlightSlide()
-						if idx >= 0 && idx < len(sls) {
-							a.playReplayFullTrack(p, sls[idx].Track)
+						if idx >= 0 && idx < len(sls) && isInner(sls[idx]) {
+							a.requestReplayHighlightShare(p, sls[idx])
 						}
 					})
-				})
-				replayFrostedPill("replay-highlights-share", locales.ReplayShare(), icUpload, func() {
-					p, sls, idx := a.activeHighlightSlide()
-					if idx >= 0 && idx < len(sls) {
-						a.requestReplayHighlightShare(p, sls[idx])
-					}
 				})
 			})
 		})
@@ -2397,7 +2798,7 @@ func (a *App) renderReplayHighlightSlide(period *client.ReplayPeriod, sl replayH
 		case slideTopArtist:
 			a.renderSlideTopArtist(sl, idx, total, wide)
 		case slideMonthlyArtists:
-			a.renderSlideMonthlyArtists(sl, idx, total, wide)
+			a.renderSlideMonthlyArtists(period, sl, idx, total, wide)
 		case slideTopListener:
 			a.renderSlideTopListener(sl, idx, total, wide)
 		case slideTopSong:
@@ -2465,10 +2866,13 @@ func (a *App) replaySlideArtwork(artURL, videoURL string, size, radius float32, 
 		placeholder = replayWhite.Alpha(0.12)
 	}
 	if videoURL != "" && a.Motion != nil && !a.NoMotion {
+		artPx := max(128, int(size*2))
+		fallbackImg := a.peekArtOrPreview(artURL, artPx)
 		widgets.ShowCover(func() widgets.Cover {
 			return widgets.Cover{
+				Image:           fallbackImg,
 				ArtTemplate:     artURL,
-				ArtPx:           max(128, int(size*2)),
+				ArtPx:           artPx,
 				HoldArt:         a.holdArt,
 				ArtKey:          artKey,
 				UpdateArtSource: a.updateArtSource,
@@ -2483,9 +2887,11 @@ func (a *App) replaySlideArtwork(artURL, videoURL string, size, radius float32, 
 		})
 		return
 	}
+	artPx := max(96, int(size*2))
 	widgets.Cover{
+		Image:           a.peekArtOrPreview(artURL, artPx),
 		ArtTemplate:     artURL,
-		ArtPx:           max(96, int(size*2)),
+		ArtPx:           artPx,
 		HoldArt:         a.holdArt,
 		ArtKey:          artKey,
 		UpdateArtSource: a.updateArtSource,
@@ -2516,12 +2922,37 @@ func (a *App) replayFullBleedMedia(artURL, videoURL string, fallbackBg s.Color, 
 				ui.OnCleanup(rel)
 			}
 			if sig != nil {
-				ui.Show(func() bool { return sig.Get() != nil }, func() {
-					ui.Image(sig.Get).Fit(ui.Cover).Style(
+				initialImg := sig.Peek()
+				if initialImg == nil {
+					initialImg = a.Art.Preview(artURL)
+				}
+				resolveImg := func() ui.ImageSource {
+					if img := sig.Get(); img != nil {
+						return img
+					}
+					if a.Art != nil {
+						if prev := a.Art.Preview(artURL); prev != nil {
+							return prev
+						}
+					}
+					return initialImg
+				}
+				// When already resident in a.Art (pre-held at overlay scope),
+				// mount ui.Image directly so frame 0 paints real pixels with
+				// zero 1-frame blank placeholder flash.
+				if initialImg != nil {
+					ui.Image(resolveImg).Fit(ui.Cover).Style(
 						s.Position(s.Absolute), s.Top(0), s.Left(0),
 						s.Width(s.Fill), s.Height(s.Fill),
 					)
-				})
+				} else {
+					ui.Show(func() bool { return resolveImg() != nil }, func() {
+						ui.Image(resolveImg).Fit(ui.Cover).Style(
+							s.Position(s.Absolute), s.Top(0), s.Left(0),
+							s.Width(s.Fill), s.Height(s.Fill),
+						)
+					})
+				}
 			}
 		} else {
 			ui.Icon(icReplay).Style(s.FontSize(42), s.TextColor(replayWhite.Alpha(0.24)))
@@ -2554,6 +2985,7 @@ func (a *App) replayFullBleedMedia(artURL, videoURL string, fallbackBg s.Color, 
 
 func (a *App) replayMilestoneBadgeArt(m client.ReplayMilestone, size float32) {
 	artURL := cmp.Or(strings.TrimSpace(m.ArtworkDarkURL), strings.TrimSpace(m.ArtworkLightURL))
+	fallbackImg := a.peekArtOrPreview(artURL, 128)
 	ui.Box().Style(
 		s.Width(size), s.Height(size), s.NoShrink(true),
 		s.Radius(radiusTile), s.Overflow(s.Clip),
@@ -2566,6 +2998,7 @@ func (a *App) replayMilestoneBadgeArt(m client.ReplayMilestone, size float32) {
 			ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0)).Children(func() {
 				widgets.ShowCover(func() widgets.Cover {
 					return widgets.Cover{
+						Image:           fallbackImg,
 						ArtTemplate:     artURL,
 						ArtPx:           128,
 						HoldArt:         a.holdArt,
@@ -2765,45 +3198,68 @@ func (a *App) renderSlideCover(sl replayHighlightSlide, wide bool) {
 				}
 			})
 
-			// Right 54%: Crisp editorial hero typography, 2×2 metrics, calm scroll cue.
+			// Right 54%: Tightly balanced editorial hero + Top Trio + 2×2 metrics,
+			// vertically centered above the bottom-anchored scroll cue (zero vertical void).
+			trioLine := strings.Join(sl.CoverTrio, " · ")
+			moodTags := sl.EditorialTags
+			if len(moodTags) > 3 {
+				moodTags = moodTags[:3]
+			}
+			moodLine := formatReplayEditorialTags(moodTags, locales.Current())
+
 			ui.Column().Style(
 				s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
-				s.Padding(44, 42, 36, 16),
-				s.Justify(s.SpaceBetween), s.Gap(18),
+				s.Padding(36, 42, 32, 16),
+				s.Gap(14),
 			).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
-						ui.Icon(icReplay).Style(s.FontSize(15), s.TextColor(replayWhite.Alpha(0.86)))
-						kicker := locales.ReplayReelCoverKicker()
-						if !isCJK() {
-							kicker = strings.ToUpper(kicker)
+				ui.Column().Style(
+					s.Width(s.Fill), s.Grow(1), s.Justify(s.Center), s.Gap(20),
+				).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
+							ui.Icon(icReplay).Style(s.FontSize(15), s.TextColor(replayWhite.Alpha(0.86)))
+							kicker := locales.ReplayReelCoverKicker()
+							if !isCJK() {
+								kicker = strings.ToUpper(kicker)
+							}
+							ui.Text(kicker).Style(
+								s.FontSize(12.5), s.FontWeight(700), s.LetterSpacing(1.6),
+								s.TextColor(replayWhite.Alpha(0.84)), s.SingleLine(true),
+							)
+						})
+						// Crisp monumental year numeral — ZERO offset ghost duplicate.
+						ui.Text(sl.YearLabel).Style(
+							s.FontSize(88), s.FontWeight(800), s.LetterSpacing(-3), s.LineHeight(0.95),
+							s.FontFeatures("tnum"), s.TextColor(replayWhite), s.SingleLine(true),
+						)
+						if trioLine != "" {
+							ui.Text(trioLine).Style(
+								s.FontSize(14.5), s.FontWeight(600), s.TextColor(replayWhite.Alpha(0.84)),
+								s.SingleLine(true), s.Ellipsis("…"),
+							)
+						} else if sl.PeriodName != "" && !strings.EqualFold(sl.PeriodName, sl.YearLabel) {
+							ui.Text(sl.PeriodName).Style(
+								s.FontSize(15), s.FontWeight(600), s.TextColor(replayWhite.Alpha(0.76)),
+								s.SingleLine(true), s.Ellipsis("…"),
+							)
 						}
-						ui.Text(kicker).Style(
-							s.FontSize(12.5), s.FontWeight(700), s.LetterSpacing(1.6),
-							s.TextColor(replayWhite.Alpha(0.84)), s.SingleLine(true),
-						)
+						if moodLine != "" {
+							ui.Text(moodLine).Style(
+								s.FontSize(12.5), s.FontWeight(600), s.TextColor(replayWhite.Alpha(0.64)),
+								s.SingleLine(true), s.Ellipsis("…"),
+							)
+						}
 					})
-					// Crisp monumental year numeral — ZERO offset ghost duplicate.
-					ui.Text(sl.YearLabel).Style(
-						s.FontSize(88), s.FontWeight(800), s.LetterSpacing(-3), s.LineHeight(0.95),
-						s.FontFeatures("tnum"), s.TextColor(replayWhite), s.SingleLine(true),
-					)
-					if sl.PeriodName != "" && !strings.EqualFold(sl.PeriodName, sl.YearLabel) {
-						ui.Text(sl.PeriodName).Style(
-							s.FontSize(15), s.FontWeight(600), s.TextColor(replayWhite.Alpha(0.76)),
-							s.SingleLine(true), s.Ellipsis("…"),
-						)
+
+					if len(metrics) > 0 {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
+							replaySlideHairline()
+							renderMetricsGrid()
+						})
 					}
 				})
 
-				if len(metrics) > 0 {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
-						replaySlideHairline()
-						renderMetricsGrid()
-					})
-				}
-
-				renderCue()
+				ui.Box().Style(s.NoShrink(true)).Children(renderCue)
 			})
 		})
 		return
@@ -2867,33 +3323,62 @@ func (a *App) renderSlideIntro(period *client.ReplayPeriod, sl replayHighlightSl
 		if len(sl.GenreBars) == 0 {
 			return
 		}
-		var sum float32
+		hasShare := false
 		for _, g := range sl.GenreBars {
 			if g.Share > 0 {
-				sum += g.Share
-			} else {
-				sum += g.Ratio
+				hasShare = true
+				break
 			}
 		}
-		if sum <= 0 {
-			return
+		segs := make([]float32, len(sl.GenreBars))
+		var usedPct float32
+		if hasShare {
+			for i, g := range sl.GenreBars {
+				pct := max(float32(2), g.Share)
+				segs[i] = pct
+				usedPct += pct
+			}
+			if usedPct > 100 {
+				scale := 100 / usedPct
+				for i := range segs {
+					segs[i] *= scale
+				}
+				usedPct = 100
+			}
+		} else {
+			var sum float32
+			for _, g := range sl.GenreBars {
+				sum += g.Ratio
+			}
+			if sum <= 0 {
+				return
+			}
+			for i, g := range sl.GenreBars {
+				segs[i] = max(float32(8), g.Ratio*100/sum)
+			}
+			usedPct = 100
 		}
+		remPct := max(float32(0), 100-usedPct)
+
 		barColors := [3]s.Color{stops[0], stops[1], stops[2]}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-			// Frameless continuous proportional bar (U-11).
+			// Frameless continuous proportional bar truthful to 100% (U-11):
+			// top 3 genres fill their true share (e.g. 43%+42%+7% = 92%) and
+			// any remaining share renders as a subtle muted trailing track.
 			ui.Row().Style(
 				s.Width(s.Fill), s.Height(8), s.Radius(radiusFull),
-				s.Background(replayWhite.Alpha(0.16)), s.Overflow(s.Clip), s.Gap(2),
+				s.Background(replayWhite.Alpha(0.08)), s.Overflow(s.Clip), s.Gap(2),
 			).Children(func() {
-				for i, g := range sl.GenreBars {
-					weight := g.Share
-					if weight <= 0 {
-						weight = g.Ratio
-					}
-					pct := max(float32(8), weight*100/sum)
+				for i, seg := range segs {
 					ui.Box().Style(
-						s.Width(s.Percent(pct)), s.Height(s.Fill),
+						s.Grow(seg), s.Basis(0), s.Height(s.Fill),
 						s.Background(barColors[i%len(barColors)]),
+					)
+				}
+				if remPct > 0.5 {
+					ui.Box().Style(
+						s.Grow(remPct), s.Basis(0), s.Height(s.Fill),
+						s.Background(replayWhite.Alpha(0.16)),
 					)
 				}
 			})
@@ -2951,13 +3436,13 @@ func (a *App) renderSlideIntro(period *client.ReplayPeriod, sl replayHighlightSl
 				renderProportionalGenreBar()
 			}
 
-		if sl.MoodTag != "" {
-			moodText := formatReplayEditorialTag(sl.MoodTag, locales.Current())
-			ui.Text(moodText).Style(
-				s.FontSize(13), s.FontWeight(600), s.TextColor(replayWhite.Alpha(0.72)),
-				s.SingleLine(true), s.Ellipsis("…"),
-			)
-		}
+			if sl.MoodTag != "" {
+				moodText := formatReplayEditorialTag(sl.MoodTag, locales.Current())
+				ui.Text(moodText).Style(
+					s.FontSize(13), s.FontWeight(600), s.TextColor(replayWhite.Alpha(0.72)),
+					s.SingleLine(true), s.Ellipsis("…"),
+				)
+			}
 		})
 	}
 
@@ -3110,12 +3595,25 @@ func (a *App) renderSlideTopArtist(sl replayHighlightSlide, idx, total int, wide
 // Slide 4 — Monthly Top Artists (4×3 Dense Visual Tile Grid)
 // ---------------------------------------------------------------------------
 
-func (a *App) renderSlideMonthlyArtists(sl replayHighlightSlide, idx, total int, wide bool) {
+func (a *App) renderSlideMonthlyArtists(period *client.ReplayPeriod, sl replayHighlightSlide, idx, total int, wide bool) {
+	var stops [3]s.Color
+	if period != nil {
+		stops = replayPaletteStops(period.ID, period.Year, true)
+	} else {
+		stops = replayPaletteStops(a.replay.periodID, 0, true)
+	}
+	maxMonthMin := 0
+	for _, it := range sl.MonthlyArtists {
+		if it.Minutes > maxMonthMin {
+			maxMonthMin = it.Minutes
+		}
+	}
+
 	padY, padX := float32(26), float32(34)
 	if !wide {
 		padY, padX = 20, 22
 	}
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(padY, padX, padY, padX), s.Gap(14)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(padY, padX, padY, padX), s.Gap(12)).Children(func() {
 		renderReplaySlideHeader(sl.YearLabel, idx, total)
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
@@ -3140,12 +3638,12 @@ func (a *App) renderSlideMonthlyArtists(sl replayHighlightSlide, idx, total int,
 		replaySlideHairline()
 
 		if wide {
-			// 4-column × 3-row dense visual tile grid.
+			// 4-column × 3-row tightly proportioned spark-grid (no vertical Grow stretch).
 			const cols = 4
 			rows := (len(sl.MonthlyArtists) + cols - 1) / cols
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Justify(s.Center), s.Gap(10)).Children(func() {
 				for r := 0; r < rows; r++ {
-					ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Gap(10), s.Align(s.Stretch)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Stretch)).Children(func() {
 						for col := 0; col < cols; col++ {
 							i := r*cols + col
 							if i >= len(sl.MonthlyArtists) {
@@ -3153,33 +3651,73 @@ func (a *App) renderSlideMonthlyArtists(sl replayHighlightSlide, idx, total int,
 								continue
 							}
 							it := sl.MonthlyArtists[i]
+							isPeak := maxMonthMin > 0 && it.Minutes == maxMonthMin
+							pct := float32(0)
+							if maxMonthMin > 0 && it.Minutes > 0 {
+								pct = min(float32(100), max(float32(4), float32(it.Minutes)*100/float32(maxMonthMin)))
+							}
+							barFill := stops[0].Alpha(0.82)
+							if isPeak {
+								barFill = stops[0]
+							}
 							ui.Box().Style(
-								s.Grow(1), s.Basis(0), s.MinWidth(0),
+								s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(118),
 								s.Radius(radiusTile),
 								s.Background(replayWhite.Alpha(0.08)),
-								s.BorderWidth(1), s.BorderColor(replayWhite.Alpha(0.11)),
+								s.BorderWidth(1), s.BorderColor(replayWhite.Alpha(0.12)),
 							).Children(func() {
-								ui.Row().Style(
+								ui.Column().Style(
 									s.Width(s.Fill), s.Height(s.Fill),
-									s.Padding(10, 12), s.Align(s.Center), s.Gap(10),
+									s.Padding(14, 14), s.Justify(s.SpaceBetween), s.Gap(10),
 								).Children(func() {
-									a.replaySlideArtwork(it.ArtworkURL, "", 38, radiusFull, replayWhite.Alpha(0.14))
-									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-										ui.Text(replayHighlightMonthName(it.Month, true)).Style(
-											s.FontSize(10.5), s.FontWeight(700), s.FontFeatures("tnum"),
-											s.TextColor(replayWhite.Alpha(0.62)), s.SingleLine(true),
-										)
-										ui.Text(it.ArtistName).Style(
-											s.FontSize(13), s.FontWeight(700), s.TextColor(replayWhite),
-											s.SingleLine(true), s.Ellipsis("…"),
-										)
-										if it.Minutes > 0 {
-											ui.Text(replayFormatMinutes(it.Minutes)).Style(
-												s.FontSize(11), s.FontWeight(600), s.FontFeatures("tnum"),
-												s.TextColor(replayWhite.Alpha(0.72)), s.SingleLine(true),
+									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(11)).Children(func() {
+										a.replaySlideArtwork(it.ArtworkURL, "", 44, radiusFull, replayWhite.Alpha(0.14))
+										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+											ui.Text(replayHighlightMonthName(it.Month, true)).Style(
+												s.FontSize(11), s.FontWeight(700), s.FontFeatures("tnum"),
+												s.TextColor(replayWhite.Alpha(0.66)), s.SingleLine(true),
 											)
-										}
+											ui.Text(it.ArtistName).Style(
+												s.FontSize(13.5), s.FontWeight(700), s.TextColor(replayWhite),
+												s.SingleLine(true), s.Ellipsis("…"),
+											)
+										})
 									})
+									if maxMonthMin > 0 {
+										ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+											ui.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+												minLbl := "—"
+												if it.Minutes > 0 {
+													minLbl = replayFormatMinutes(it.Minutes)
+												}
+												ui.Text(minLbl).Style(
+													s.FontSize(11.5), s.FontWeight(600), s.FontFeatures("tnum"),
+													s.TextColor(replayWhite.Alpha(0.84)), s.SingleLine(true), s.Ellipsis("…"),
+													s.Shrink(1), s.MinWidth(0),
+												)
+												pctCol := replayWhite.Alpha(0.58)
+												if isPeak {
+													pctCol = replayWhite.Alpha(0.92)
+												}
+												ui.Text(fmt.Sprintf("%.0f%%", pct)).Style(
+													s.FontSize(11), s.FontWeight(700), s.FontFeatures("tnum"),
+													s.TextColor(pctCol), s.SingleLine(true), s.NoShrink(true),
+												)
+											})
+											// Crisp continuous proportional spark-bar vs peak month (U-11).
+											ui.Box().Style(
+												s.Width(s.Fill), s.Height(4), s.Radius(radiusFull),
+												s.Background(replayWhite.Alpha(0.14)), s.Overflow(s.Clip),
+											).Children(func() {
+												if pct > 0 {
+													ui.Box().Style(
+														s.Width(s.Percent(pct)), s.Height(s.Fill),
+														s.Radius(radiusFull), s.Background(barFill),
+													)
+												}
+											})
+										})
+									}
 								})
 							})
 						}
@@ -3193,6 +3731,10 @@ func (a *App) renderSlideMonthlyArtists(sl replayHighlightSlide, idx, total int,
 				renderCol := func(items []replayMonthlyArtistItem) {
 					ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8)).Children(func() {
 						for _, it := range items {
+							pct := float32(0)
+							if maxMonthMin > 0 && it.Minutes > 0 {
+								pct = min(float32(100), max(float32(4), float32(it.Minutes)*100/float32(maxMonthMin)))
+							}
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 								ui.Text(replayHighlightMonthName(it.Month, true)).Style(
 									s.Width(28), s.NoShrink(true),
@@ -3200,7 +3742,7 @@ func (a *App) renderSlideMonthlyArtists(sl replayHighlightSlide, idx, total int,
 									s.TextColor(replayWhite.Alpha(0.64)), s.SingleLine(true),
 								)
 								a.replaySlideArtwork(it.ArtworkURL, "", 28, radiusFull, replayWhite.Alpha(0.14))
-								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 									ui.Text(it.ArtistName).Style(
 										s.FontSize(12.5), s.FontWeight(600), s.TextColor(replayWhite),
 										s.SingleLine(true), s.Ellipsis("…"),
@@ -3210,6 +3752,17 @@ func (a *App) renderSlideMonthlyArtists(sl replayHighlightSlide, idx, total int,
 											s.FontSize(10.5), s.FontWeight(500), s.FontFeatures("tnum"),
 											s.TextColor(replayWhite.Alpha(0.68)), s.SingleLine(true),
 										)
+									}
+									if pct > 0 {
+										ui.Box().Style(
+											s.Width(s.Fill), s.Height(3), s.Radius(radiusFull),
+											s.Background(replayWhite.Alpha(0.14)), s.Overflow(s.Clip),
+										).Children(func() {
+											ui.Box().Style(
+												s.Width(s.Percent(pct)), s.Height(s.Fill),
+												s.Radius(radiusFull), s.Background(stops[0].Alpha(0.84)),
+											)
+										})
 									}
 								})
 							})
@@ -3406,24 +3959,83 @@ func (a *App) renderSlideTopAlbum(sl replayHighlightSlide, idx, total int, wide 
 // Slide 8 — Highest Milestones
 // ---------------------------------------------------------------------------
 
+func replayMilestoneCategoryLabel(cat string) string {
+	switch cat {
+	case "minutes":
+		return locales.ReplayKpiMinutes()
+	case "songs":
+		return locales.ReplayKpiSongs()
+	case "artists":
+		return locales.ReplayKpiArtists()
+	case "albums":
+		return locales.ReplayKpiAlbums()
+	default:
+		return cat
+	}
+}
+
 func (a *App) renderSlideMilestones(sl replayHighlightSlide, idx, total int, wide bool) {
 	renderLeft := func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Justify(s.Center)).Children(func() {
-			replaySlideEyebrow(locales.ReplayReelMilestonesTitle(), s.Color{})
-			numSize := float32(76)
-			if !wide {
-				numSize = 56
+		ui.Column().Style(s.Width(s.Fill), s.Gap(16), s.Justify(s.Center)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				replaySlideEyebrow(locales.ReplayReelMilestonesTitle(), s.Color{})
+				numSize := float32(76)
+				if !wide {
+					numSize = 54
+				}
+				ui.Text(replayHighlightFormatInt(sl.AchievedCount)).Style(
+					s.FontSize(numSize), s.FontWeight(800), s.LetterSpacing(-2.5), s.LineHeight(0.95),
+					s.FontFeatures("tnum"), s.TextColor(replayWhite), s.SingleLine(true),
+				)
+				sub := locales.ReplayReelMilestonesSub(sl.AchievedCount)
+				ui.Text(sub).Style(
+					displayStyleFor(sub, 18), s.TextColor(replayWhite.Alpha(0.90)),
+					s.SingleLine(true), s.Ellipsis("…"),
+				)
+			})
+
+			if sl.MilestoneTotal > 0 {
+				pct := min(float32(100), max(float32(4), float32(sl.AchievedCount)*100/float32(sl.MilestoneTotal)))
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.Box().Style(
+						s.Width(s.Fill), s.Height(7), s.Radius(radiusFull),
+						s.Background(replayWhite.Alpha(0.20)), s.Overflow(s.Clip),
+					).Children(func() {
+						ui.Box().Style(
+							s.Width(s.Percent(pct)), s.Height(s.Fill),
+							s.Radius(radiusFull), s.Background(replayWhite),
+						)
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+						ui.Text(fmt.Sprintf("%d / %d", sl.AchievedCount, sl.MilestoneTotal)).Style(
+							s.FontSize(12.5), s.FontWeight(600), s.FontFeatures("tnum"),
+							s.TextColor(replayWhite.Alpha(0.78)), s.SingleLine(true),
+						)
+						ui.Text(fmt.Sprintf("%.0f%%", pct)).Style(
+							s.FontSize(12.5), s.FontWeight(700), s.FontFeatures("tnum"),
+							s.TextColor(replayWhite), s.SingleLine(true),
+						)
+					})
+				})
 			}
-			ui.Text(replayHighlightFormatInt(sl.AchievedCount)).Style(
-				s.FontSize(numSize), s.FontWeight(800), s.LetterSpacing(-2.5), s.LineHeight(0.95),
-				s.FontFeatures("tnum"), s.TextColor(replayWhite), s.SingleLine(true),
-			)
-			sub := locales.ReplayReelMilestonesSub(sl.AchievedCount)
-			ui.Text(sub).Style(
-				displayStyleFor(sub, 18), s.TextColor(replayWhite.Alpha(0.90)),
-				s.SingleLine(true), s.Ellipsis("…"),
-			)
-			if sl.YearLabel != "" {
+
+			if len(sl.MilestoneBreakdown) > 0 {
+				replaySlideHairline()
+				ui.Column().Style(s.Width(s.Fill), s.Gap(9)).Children(func() {
+					for _, b := range sl.MilestoneBreakdown {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+							ui.Text(replayMilestoneCategoryLabel(b.Category)).Style(
+								s.FontSize(13), s.FontWeight(600), s.TextColor(replayWhite.Alpha(0.76)),
+								s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+							)
+							ui.Text(fmt.Sprintf("%d / %d", b.Achieved, b.Total)).Style(
+								s.FontSize(13), s.FontWeight(700), s.FontFeatures("tnum"),
+								s.TextColor(replayWhite), s.SingleLine(true), s.NoShrink(true),
+							)
+						})
+					}
+				})
+			} else if sl.YearLabel != "" {
 				ui.Text(fmt.Sprintf("%s %s", locales.ReplayTitle(), sl.YearLabel)).Style(
 					s.FontSize(13), s.FontWeight(600), s.TextColor(replayWhite.Alpha(0.66)),
 					s.SingleLine(true),
@@ -3433,11 +4045,11 @@ func (a *App) renderSlideMilestones(sl replayHighlightSlide, idx, total int, wid
 	}
 
 	renderRight := func() {
-		badgeSz := float32(72)
+		badgeSz := float32(84)
 		if !wide {
 			badgeSz = 60
 		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(16), s.Justify(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(18), s.Justify(s.Center)).Children(func() {
 			for i, m := range sl.Milestones {
 				if i > 0 {
 					replaySlideHairline()
@@ -3452,8 +4064,14 @@ func (a *App) renderSlideMilestones(sl replayHighlightSlide, idx, total int, wid
 						)
 						if d := strings.TrimSpace(m.DateReached); d != "" {
 							ui.Text(locales.ReplayMilestoneReached(d)).Style(
-								s.FontSize(13), s.FontWeight(600), s.FontFeatures("tnum"),
-								s.TextColor(replayWhite.Alpha(0.78)), s.SingleLine(true),
+								s.FontSize(13.5), s.FontWeight(600), s.FontFeatures("tnum"),
+								s.TextColor(replayWhite.Alpha(0.84)), s.SingleLine(true),
+							)
+						}
+						if m.ListenTimeInMinutes > 0 {
+							ui.Text(locales.ReplayKpiMinutes()+" · "+replayFormatMinutes(m.ListenTimeInMinutes)).Style(
+								s.FontSize(12.5), s.FontWeight(600), s.FontFeatures("tnum"),
+								s.TextColor(replayWhite.Alpha(0.68)), s.SingleLine(true), s.Ellipsis("…"),
 							)
 						}
 					})
@@ -3470,7 +4088,7 @@ func (a *App) renderSlideMilestones(sl replayHighlightSlide, idx, total int, wid
 		renderReplaySlideHeader(sl.YearLabel, idx, total)
 		if wide {
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Gap(32), s.Align(s.Stretch)).Children(func() {
-				ui.Column().Style(s.Width(s.Percent(38)), s.Justify(s.Center)).Children(renderLeft)
+				ui.Column().Style(s.Width(s.Percent(40)), s.Justify(s.Center)).Children(renderLeft)
 				replaySlideVerticalHairline()
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Justify(s.Center)).Children(renderRight)
 			})
@@ -3590,13 +4208,17 @@ func (a *App) renderSlideStreakGenres(period *client.ReplayPeriod, sl replayHigh
 							}
 						})
 					})
-					// Frameless continuous proportional bar (U-11).
+					// Frameless continuous proportional bar truthful to 100% share (U-11).
+					pct := ratio * 100
+					if g.Share > 0 {
+						pct = min(float32(100), max(float32(2), g.Share))
+					}
 					ui.Box().Style(
 						s.Width(s.Fill), s.Height(6), s.Radius(radiusFull),
 						s.Background(replayWhite.Alpha(0.18)), s.Overflow(s.Clip),
 					).Children(func() {
 						ui.Box().Style(
-							s.Width(s.Percent(ratio*100)), s.Height(s.Fill),
+							s.Width(s.Percent(pct)), s.Height(s.Fill),
 							s.Radius(radiusFull), s.Background(barTints[i%len(barTints)]),
 						)
 					})

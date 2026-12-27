@@ -549,7 +549,6 @@ func (a *App) replayHeaderBar() {
 				reelLabel string
 				canShare  bool
 				kind      string
-				loading   bool
 			}
 			ui.DynamicOn(func() actionState {
 				_ = a.sig.revReplay.Get()
@@ -561,7 +560,7 @@ func (a *App) replayHeaderBar() {
 				pSt := a.Store.Replay.Periods[periodID]
 				p := pSt.Data
 				if p == nil {
-					return actionState{periodID: periodID, loading: pSt.Loading || a.Store.Replay.Index.Loading}
+					return actionState{periodID: periodID}
 				}
 				isYear := strings.HasPrefix(periodID, "year-") || strings.EqualFold(p.Period, "year")
 				canReel := isYear && (p.HighlightReel != nil || p.ListenTimeInMinutes > 0)
@@ -578,7 +577,6 @@ func (a *App) replayHeaderBar() {
 					reelLabel: reelLabel,
 					canShare:  canShare,
 					kind:      p.Period,
-					loading:   pSt.Loading || a.Store.Replay.Index.Loading,
 				}
 			}, func(as actionState) {
 				if as.canReel {
@@ -604,28 +602,6 @@ func (a *App) replayHeaderBar() {
 							a.openReplayShare(as.periodID, as.kind)
 						})
 				}
-				// Bare icon-only refresh control (U-12: no rectangular hover background box).
-				refreshBtn := ui.ButtonBase().Key("replay-refresh-btn").
-					Label(locales.ReplayRefresh()).
-					Tooltip(locales.ReplayRefresh()).
-					Disabled(as.loading).
-					Group().
-					Style(
-						style.Width(30), style.Height(30),
-						style.Radius(radiusFull),
-						style.Align(style.Center), style.Justify(style.Center),
-						uikit.StPointerCursor,
-						style.Pressed(style.Opacity(0.6)),
-					)
-				refreshBtn.OnClick(func() {
-					a.refreshReplay()
-				})
-				refreshBtn.Children(func() {
-					ui.Icon(icSync).Style(
-						style.FontSize(14),
-						uikit.StGhostChildInk,
-					)
-				})
 			})
 		})
 	})
@@ -936,7 +912,7 @@ func (a *App) replayHeroBand(p *domain.ReplayPeriod, idx *domain.ReplayIndex) {
 			style.BorderColor(adaptiveInk.Line),
 			style.BorderWidth(0, 0, 1, 0),
 		).Children(func() {
-			uikit.Label(replayPeriodEyebrow(p))
+			uikit.Label(replayPeriodEyebrow(p, idx))
 			uikit.Display(replayPeriodTitleText(p), 34)
 			msg := strings.TrimSpace(p.Description)
 			if msg == "" {
@@ -959,21 +935,10 @@ func (a *App) replayHeroBand(p *domain.ReplayPeriod, idx *domain.ReplayIndex) {
 		style.BorderColor(adaptiveInk.Line),
 		style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
-		// Kicker + subtle period accent dot.
+		// Kicker + subtle period accent dot (U-08: non-redundant contextual copy, no duplicate minutes).
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(radiusFull), style.Background(accent))
-			uikit.Label(replayPeriodEyebrow(p))
-			if line := replayHeroEditorialSubtitle(p, idx); line != "" {
-				ui.Text("·").Style(style.FontSize(11), style.TextColor(adaptiveInk.Faint))
-				ui.Text(line).Style(
-					style.FontSize(12),
-					style.TextColor(adaptiveInk.Muted),
-					style.SingleLine(true),
-					style.Ellipsis("…"),
-					style.Shrink(1),
-					style.MinWidth(0),
-				)
-			}
+			uikit.Label(replayPeriodEyebrow(p, idx))
 		})
 
 		// Frameless giant listening-time numeral over the soft ambient backdrop.
@@ -1276,15 +1241,55 @@ func replayPeriodHasContent(p *domain.ReplayPeriod) bool {
 		len(p.AllTimeTopArtists) > 0
 }
 
-func replayPeriodEyebrow(p *domain.ReplayPeriod) string {
+func replayAllTimeYearSpan(idx *domain.ReplayIndex) string {
+	if idx == nil {
+		return ""
+	}
+	first := idx.FirstYear
+	latest := idx.LatestYear
+	for _, y := range idx.Years {
+		if y <= 0 {
+			continue
+		}
+		if first == 0 || y < first {
+			first = y
+		}
+		if y > latest {
+			latest = y
+		}
+	}
+	for _, it := range idx.Items {
+		if it.Year <= 0 {
+			continue
+		}
+		if first == 0 || it.Year < first {
+			first = it.Year
+		}
+		if it.Year > latest {
+			latest = it.Year
+		}
+	}
+	if first <= 0 {
+		return ""
+	}
+	if latest > first {
+		return fmt.Sprintf("%d–%d", first, latest)
+	}
+	return strconv.Itoa(first)
+}
+
+func replayPeriodEyebrow(p *domain.ReplayPeriod, idx *domain.ReplayIndex) string {
 	if p == nil {
 		return locales.ReplayTitle()
 	}
 	if p.ID == "all-time" || strings.EqualFold(p.Period, "all-time") {
+		if span := replayAllTimeYearSpan(idx); span != "" {
+			return fmt.Sprintf("%s · %s", locales.ReplayAllTime(), span)
+		}
 		return locales.ReplayAllTime()
 	}
 	if p.Month > 0 && p.Year > 0 {
-		if name := cmp.Or(replayShortMonth(p.Month), strings.TrimSpace(p.Name)); name != "" {
+		if name := cmp.Or(replayFullMonth(p.Month), strings.TrimSpace(p.Name)); name != "" {
 			return fmt.Sprintf("%d · %s", p.Year, name)
 		}
 	}
@@ -1306,21 +1311,7 @@ func replayPeriodTitleText(p *domain.ReplayPeriod) string {
 	if name := strings.TrimSpace(p.Name); name != "" {
 		return name
 	}
-	return replayPeriodEyebrow(p)
-}
-
-func replayHeroEditorialSubtitle(p *domain.ReplayPeriod, idx *domain.ReplayIndex) string {
-	if p == nil || p.ListenTimeInMinutes <= 0 {
-		return ""
-	}
-	if (p.ID == "all-time" || strings.EqualFold(p.Period, "all-time")) && idx != nil && idx.FirstYear > 0 {
-		return locales.ReplayEditorialMinutesSince(formatCommaInt(p.ListenTimeInMinutes), strconv.Itoa(idx.FirstYear))
-	}
-	if p.Month > 0 {
-		monthName := cmp.Or(replayFullMonth(p.Month), strings.TrimSpace(p.Name))
-		return locales.ReplayEditorialMinutesMonth(formatCommaInt(p.ListenTimeInMinutes), monthName)
-	}
-	return ""
+	return replayPeriodEyebrow(p, nil)
 }
 
 func (a *App) replayLoadingSkeleton() {

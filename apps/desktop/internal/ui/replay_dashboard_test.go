@@ -318,12 +318,32 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 			{Tag: "romantic-in-love", Frequency: 0.2},
 			{Tag: "fitness", Frequency: 0.15},
 		},
-		ViewOrder: []string{"top-songs", "year-summary-comparison", "milestones"},
+		ViewOrder: []string{"top-artists", "top-songs", "top-albums", "year-summary-comparison", "milestones"},
+		TopArtists: &domain.ReplayView{
+			Name:  "top-artists",
+			Title: "你的2026年度最爱艺人",
+			Count: 1,
+			Highlights: []domain.ReplayViewHighlight{
+				{Kind: "discovery"},
+			},
+			Items: []domain.ReplayEntry{
+				{Rank: 1, ListenTimeInMinutes: 10406, Item: domain.ReplayMediaRef{ID: "a-y", Type: "artists", Name: "Artist Y"}},
+			},
+		},
 		TopSongs: &domain.ReplayView{
 			Name:  "top-songs",
+			Title: "你的2026年度最爱歌曲",
 			Count: 1,
 			Items: []domain.ReplayEntry{
 				{Rank: 1, PlayCount: 300, Item: domain.ReplayMediaRef{ID: "s-y", Type: "songs", Name: "Year Track", ArtistName: "Artist Y"}},
+			},
+		},
+		TopAlbums: &domain.ReplayView{
+			Name:  "top-albums",
+			Title: "你的2026年度最爱专辑",
+			Count: 1,
+			Items: []domain.ReplayEntry{
+				{Rank: 1, ListenTimeInMinutes: 4200, Item: domain.ReplayMediaRef{ID: "alb-y", Type: "albums", Name: "Year Album", ArtistName: "Artist Y"}},
 			},
 		},
 		YearComparison: &domain.ReplayYearComparison{
@@ -332,15 +352,28 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 			PriorYear: 2025,
 			Cards: []domain.ReplayComparisonCard{
 				{
+					Type:    "artist-period-summaries",
+					Title:   "<mark>最爱艺人</mark>\n比较",
+					Current: &domain.ReplayEntry{ListenTimeInMinutes: 10406, Item: domain.ReplayMediaRef{ID: "a-y", Type: "artists", Name: "Artist Y"}},
+					Prior:   &domain.ReplayEntry{ListenTimeInMinutes: 8200, Item: domain.ReplayMediaRef{ID: "a-p", Type: "artists", Name: "Artist P"}},
+				},
+				{
 					Type:    "song-period-summaries",
 					Title:   "<mark>最爱歌曲</mark>\n比较",
 					Current: &domain.ReplayEntry{PlayCount: 300, Item: domain.ReplayMediaRef{ID: "s-y", Type: "songs", Name: "Year Track"}},
 					Prior:   &domain.ReplayEntry{PlayCount: 210, Item: domain.ReplayMediaRef{ID: "s-p", Type: "songs", Name: "Prior Track"}},
 				},
+				{
+					Type:    "album-period-summaries",
+					Title:   "<mark>最爱专辑</mark>\n比较",
+					Current: &domain.ReplayEntry{ListenTimeInMinutes: 4200, Item: domain.ReplayMediaRef{ID: "alb-y", Type: "albums", Name: "Year Album"}},
+					Prior:   &domain.ReplayEntry{ListenTimeInMinutes: 3100, Item: domain.ReplayMediaRef{ID: "alb-p", Type: "albums", Name: "Prior Album"}},
+				},
 			},
 		},
 		Milestones: &domain.ReplayView{
-			Name: "achieved-and-in-progress-milestones",
+			Name:  "achieved-and-in-progress-milestones",
+			Title: "成就里程碑",
 			Milestones: []domain.ReplayMilestone{
 				{ID: "ms-100k", Kind: "listen-time", Status: "achieved", Value: "100000", DateReached: "2026-10-29"},
 				{ID: "ms-1k-songs", Kind: "song", Status: "achieved", Value: "1000", DateReached: "2026-08-10"},
@@ -473,10 +506,24 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 		t.Fatalf("raw editorial tag slugs leaked into UI: %q", tt.Texts())
 	}
 
-	// 3) Milestone titles formatted with commas + localized units, and YoY titles stripped of <mark>/\n.
-	for _, want := range []string{"100,000 min", "1,000 songs", "500 artists", "年度 对比", "最爱歌曲 比较"} {
+	// 3) Milestone titles formatted with commas + localized units; ALL standard
+	// Dashboard section & YoY comparison headers use amdl's English locale rather
+	// than leaking Chinese cn-storefront server titles!
+	for _, want := range []string{
+		"100,000 min", "1,000 songs", "500 artists",
+		"Top Artists", "Top Songs", "Top Albums", "Year-over-Year", "Milestones", "Discovery",
+		"TOP ARTISTS", "TOP SONGS", "TOP ALBUMS",
+	} {
 		if !tt.HasText(want) {
-			t.Fatalf("missing formatted title %q in %q", want, tt.Texts())
+			t.Fatalf("missing localized title %q in %q", want, tt.Texts())
+		}
+	}
+	for _, leaked := range []string{
+		"你的2026年度最爱艺人", "你的2026年度最爱歌曲", "你的2026年度最爱专辑", "成就里程碑",
+		"年度 对比", "最爱艺人 比较", "最爱歌曲 比较", "最爱专辑 比较",
+	} {
+		if tt.HasText(leaked) {
+			t.Fatalf("Chinese server title %q leaked into English UI: %q", leaked, tt.Texts())
 		}
 	}
 	for _, txt := range tt.Texts() {
@@ -485,7 +532,26 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 		}
 	}
 
-	// 4) Switching year-2026 -> month-2026-11 renders November and MUST NOT revert to year-2026!
+	// 3b) U-09: No explicit manual Refresh icon button in the Replay header bar.
+	if _, ok := tt.AccessNamed(locales.ReplayRefresh()); ok {
+		t.Fatalf("unexpected header Refresh button %q present in Replay header", locales.ReplayRefresh())
+	}
+	if _, ok := tt.Find(locales.ReplayRefresh()); ok {
+		t.Fatalf("unexpected Refresh control %q found in Replay header", locales.ReplayRefresh())
+	}
+
+	countOccurrences := func(needle string) int {
+		n := 0
+		for _, txt := range tt.Texts() {
+			if strings.Contains(txt, needle) {
+				n++
+			}
+		}
+		return n
+	}
+
+	// 4) Switching year-2026 -> month-2026-11 renders November, uses non-redundant
+	// eyebrow ("2026 · NOVEMBER", no duplicate minutes), and MUST NOT revert!
 	a.selectReplayPeriod("month-2026-11", true)
 	until(func() bool {
 		return tt.HasText("4,321") && tt.HasText("November Track")
@@ -499,6 +565,26 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 	if !tt.HasText("4,321") || tt.HasText("126,483") {
 		t.Fatalf("month-2026-11 did not stay on November summary: %q", tt.Texts())
 	}
+	if !tt.HasText("2026 · NOVEMBER") {
+		t.Fatalf("monthly eyebrow missing %q in %q", "2026 · NOVEMBER", tt.Texts())
+	}
+	if n := countOccurrences("4,321"); n != 1 {
+		t.Fatalf("monthly hero minutes duplicated (%d occurrences of 4,321) in %q", n, tt.Texts())
+	}
+	if tt.HasText("You listened for") {
+		t.Fatalf("redundant monthly minutes sentence leaked into eyebrow: %q", tt.Texts())
+	}
+	// Verify zh-Hans monthly eyebrow is "2026 · 11月" with zero duplicate minutes.
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	if !tt.HasText("2026 · 11月") {
+		t.Fatalf("zh-Hans monthly eyebrow missing %q in %q", "2026 · 11月", tt.Texts())
+	}
+	if n := countOccurrences("4,321"); n != 1 {
+		t.Fatalf("zh-Hans monthly hero minutes duplicated (%d occurrences of 4,321) in %q", n, tt.Texts())
+	}
+	tt.SetLocale("en")
+	tt.Frame()
 
 	// 5) Switching month-2026-11 -> month-2026-12 via Month Strip click shows in-progress notice and MUST NOT revert!
 	if err := tt.Click("Dec"); err != nil {
@@ -528,16 +614,22 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 	a.closeReplaySubView()
 	until(func() bool { return tt.HasText("126,483") })
 
-	// 8) Locale switch to zh-Hans localizes Month Strip ("11月"/"12月"), mood tags, and milestone units!
+	// 8) Locale switch to zh-Hans localizes Month Strip, section titles, mood tags, and milestone units!
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
-	for _, want := range []string{"11月", "12月", "100,000 分钟", "1,000 首歌曲", "500 位艺人", "健身 · 家庭时光 · 派对 · 浪漫心动 · 运动"} {
+	for _, want := range []string{
+		"11月", "12月", "100,000 分钟", "1,000 首歌曲", "500 位艺人",
+		"健身 · 家庭时光 · 派对 · 浪漫心动 · 运动",
+		"最常聆听的艺人", "最常聆听的歌曲", "最常聆听的专辑", "年度对比", "里程碑", "新发现",
+	} {
 		if !tt.HasText(want) {
 			t.Fatalf("zh-Hans UI missing %q in %q", want, tt.Texts())
 		}
 	}
 
-	// 9) All-Time displays UniqueSongCount (2,779), NOT TopSongCount (295).
+	// 9) All-Time displays UniqueSongCount (2,779), NOT TopSongCount (295),
+	// and uses non-redundant eyebrow ("ALL TIME · 2019–2026" / "历年精选 · 2019–2026")
+	// with zero duplicate minute counts.
 	tt.SetLocale("en")
 	tt.Frame()
 	a.selectReplayPeriod("all-time", true)
@@ -550,10 +642,28 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 	if tt.HasText("295") {
 		t.Fatalf("All-Time displayed TopSongCount 295 instead of UniqueSongCount 2,779 in %q", tt.Texts())
 	}
+	if !tt.HasText("ALL TIME · 2019–2026") {
+		t.Fatalf("All-Time eyebrow missing %q in %q", "ALL TIME · 2019–2026", tt.Texts())
+	}
+	if n := countOccurrences("450,123"); n != 1 {
+		t.Fatalf("All-Time hero minutes duplicated (%d occurrences of 450,123) in %q", n, tt.Texts())
+	}
+	if tt.HasText("since 2019") {
+		t.Fatalf("redundant All-Time minutes sentence leaked into eyebrow: %q", tt.Texts())
+	}
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	if !tt.HasText("历年精选 · 2019–2026") {
+		t.Fatalf("zh-Hans All-Time eyebrow missing %q in %q", "历年精选 · 2019–2026", tt.Texts())
+	}
+	if n := countOccurrences("450,123"); n != 1 {
+		t.Fatalf("zh-Hans All-Time hero minutes duplicated (%d occurrences of 450,123) in %q", n, tt.Texts())
+	}
 }
 
 func TestReplayFormattingHelpers(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 
 	tagCases := []struct {
 		tag    string
@@ -581,5 +691,38 @@ func TestReplayFormattingHelpers(t *testing.T) {
 	}
 	if got := cleanReplayDisplayText(`<mark>年度</mark>\n对比`); got != "年度 对比" {
 		t.Errorf("cleanReplayDisplayText escaped newline = %q", got)
+	}
+
+	// Standard views must always resolve to amdl's localized titles rather than
+	// storefront-language server titles; unknown views fall back to cleaned view.Title.
+	if got := replayShelfTitle(&domain.ReplayView{Name: "top-artists", Title: "你的2026年度最爱艺人"}, locales.ReplaySectionTopArtists()); got != locales.ReplaySectionTopArtists() {
+		t.Errorf("replayShelfTitle(top-artists) = %q, want %q", got, locales.ReplaySectionTopArtists())
+	}
+	if got := replayShelfTitle(&domain.ReplayView{Name: "custom-future-view", Title: "<mark>Custom</mark>\nView"}, ""); got != "Custom View" {
+		t.Errorf("replayShelfTitle(unknown) = %q, want %q", got, "Custom View")
+	}
+
+	// Standard comparison summary types map cleanly to localized section titles.
+	if got := replayComparisonTitle("artist-period-summaries"); got != locales.ReplaySectionTopArtists() {
+		t.Errorf("replayComparisonTitle(artist-period-summaries) = %q, want %q", got, locales.ReplaySectionTopArtists())
+	}
+	if got := replayComparisonTitle("song-period-summaries"); got != locales.ReplaySectionTopSongs() {
+		t.Errorf("replayComparisonTitle(song-period-summaries) = %q, want %q", got, locales.ReplaySectionTopSongs())
+	}
+	if got := replayComparisonTitle("album-period-summaries"); got != locales.ReplaySectionTopAlbums() {
+		t.Errorf("replayComparisonTitle(album-period-summaries) = %q, want %q", got, locales.ReplaySectionTopAlbums())
+	}
+
+	// Eyebrow helper produces concise non-redundant period context with no minutes.
+	idx := &domain.ReplayIndex{FirstYear: 2019, LatestYear: 2026, Years: []int{2026, 2025}}
+	if got := replayPeriodEyebrow(&domain.ReplayPeriod{ID: "year-2026", Period: "year", Year: 2026}, idx); got != "2026" {
+		t.Errorf("replayPeriodEyebrow(year) = %q, want %q", got, "2026")
+	}
+	wantAllTime := locales.ReplayAllTime() + " · 2019–2026"
+	if got := replayPeriodEyebrow(&domain.ReplayPeriod{ID: "all-time", Period: "all-time"}, idx); got != wantAllTime {
+		t.Errorf("replayPeriodEyebrow(all-time) = %q, want %q", got, wantAllTime)
+	}
+	if got := replayPeriodEyebrow(&domain.ReplayPeriod{ID: "month-2026-11", Period: "month", Year: 2026, Month: 11, ListenTimeInMinutes: 9702}, idx); strings.Contains(got, "9,702") || !strings.HasPrefix(got, "2026 · ") {
+		t.Errorf("replayPeriodEyebrow(month) = %q, want '2026 · <month>' without minutes", got)
 	}
 }
