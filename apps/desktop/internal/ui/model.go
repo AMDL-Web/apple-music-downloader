@@ -239,7 +239,7 @@ type App struct {
 	// StartAudioCapture begins live 16 kHz mono capture from either the
 	// microphone or system loopback audio and returns an idempotent stop
 	// function that immediately releases the hardware input.
-	StartAudioCapture func(source AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (stop func(), err error)
+	StartAudioCapture func(source AudioCaptureSource, onChunk func(AudioCaptureChunk), onError func(msg string)) (stop func(), err error)
 	// CanCaptureSystemAudio reports whether system (or browser tab) audio
 	// loopback capture is supported on the current platform/OS version.
 	CanCaptureSystemAudio func() bool

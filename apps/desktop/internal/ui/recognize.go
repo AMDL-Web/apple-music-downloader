@@ -148,6 +148,7 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 
 	var (
 		pcmBuf      []int16
+		pcmEnd      time.Time
 		nextProbe   int
 		lastUIAt    time.Time
 		lastSec     int
@@ -177,7 +178,8 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		}
 	}
 
-	stopFn, err := a.StartAudioCapture(source, func(chunk []int16, level float32) {
+	stopFn, err := a.StartAudioCapture(source, func(c AudioCaptureChunk) {
+		chunk, level := c.PCM, c.Level
 		if stoppedOut || a.micSeq != seq || !s.Recognize.Listening {
 			return
 		}
@@ -186,7 +188,11 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 		}
 		if len(pcmBuf) < recognizeMaxMicSamples {
 			remain := recognizeMaxMicSamples - len(pcmBuf)
+			pcmEnd = c.End
 			if len(chunk) > remain {
+				if !pcmEnd.IsZero() {
+					pcmEnd = pcmEnd.Add(-time.Duration(len(chunk)-remain) * time.Second / recognize.TargetSampleRate)
+				}
 				chunk = chunk[:remain]
 			}
 			pcmBuf = append(pcmBuf, chunk...)
@@ -218,7 +224,12 @@ func (a *App) startLiveRecognition(source AudioCaptureSource) {
 				window = window[len(window)-winMax:]
 			}
 			winDur := time.Duration(len(window)) * time.Second / recognize.TargetSampleRate
-			windowStartWall := time.Now().Add(-winDur - recognizeCaptureLead)
+			// A hardware timestamp already accounts for input and UI dispatch delay.
+			end := pcmEnd
+			if end.IsZero() {
+				end = time.Now().Add(-recognizeCaptureLead)
+			}
+			windowStartWall := end.Add(-winDur)
 			sig := recognize.Generate(window)
 			uri, encErr := sig.EncodeURI()
 			if encErr != nil {

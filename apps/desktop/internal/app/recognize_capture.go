@@ -13,21 +13,17 @@ func (a *App) canCaptureSystemAudio() bool { return audio.CanCaptureSystemAudio(
 
 func (a *App) systemAudioIsTabOnly() bool { return audio.SystemAudioIsTabOnly() }
 
-func (a *App) startAudioCapture(source appui.AudioCaptureSource, onChunk func(pcm []int16, level float32), onError func(msg string)) (func(), error) {
+func (a *App) startAudioCapture(source appui.AudioCaptureSource, onChunk func(appui.AudioCaptureChunk), onError func(msg string)) (func(), error) {
 	src := audio.CaptureMic
 	if source == appui.AudioCaptureSystem {
 		src = audio.CaptureSystem
 	}
 
-	type pcmChunk struct {
-		pcm   []int16
-		level float32
-	}
 	var (
 		stopped  atomic.Bool
 		stopOnce sync.Once
 		doneCh   = make(chan struct{})
-		chunks   = make(chan pcmChunk, 64)
+		chunks   = make(chan audio.CaptureChunk, 64)
 	)
 	if onChunk != nil {
 		go func() {
@@ -41,7 +37,7 @@ func (a *App) startAudioCapture(source appui.AudioCaptureSource, onChunk func(pc
 					}
 					a.post(func() {
 						if !stopped.Load() {
-							onChunk(c.pcm, c.level)
+							onChunk(c)
 						}
 					})
 				}
@@ -52,12 +48,12 @@ func (a *App) startAudioCapture(source appui.AudioCaptureSource, onChunk func(pc
 	stopCapture, err := audio.StartCapture(audio.CaptureOptions{
 		Source:  src,
 		AppName: "AMDL",
-		OnChunk: func(pcm []int16, level float32) {
+		OnTimedChunk: func(c audio.CaptureChunk) {
 			if stopped.Load() || onChunk == nil {
 				return
 			}
 			select {
-			case chunks <- pcmChunk{pcm: pcm, level: level}:
+			case chunks <- c:
 			default:
 			}
 		},

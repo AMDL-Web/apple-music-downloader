@@ -24,7 +24,7 @@ func TestRecognizeControlStaysAnchored(t *testing.T) {
 			a.Store.Conn.Phase = client.Live
 			a.PickRecognizeFile = func(RecognizeFileReady) {}
 			a.CanCaptureSystemAudio = func() bool { return true }
-			a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+			a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), _ func(string)) (func(), error) {
 				return func() {}, nil
 			}
 			tt := stillTester(a.View, 1280, 800)
@@ -171,7 +171,7 @@ func TestRecognizeFirstFrameMatchesSettledLayout(t *testing.T) {
 			a.Store.Conn.Phase = client.Live
 			a.PickRecognizeFile = func(RecognizeFileReady) {}
 			a.CanCaptureSystemAudio = func() bool { return true }
-			a.StartAudioCapture = func(_ AudioCaptureSource, _ func([]int16, float32), _ func(string)) (func(), error) {
+			a.StartAudioCapture = func(_ AudioCaptureSource, _ func(AudioCaptureChunk), _ func(string)) (func(), error) {
 				return func() {}, nil
 			}
 			tt := ui.NewTester(a.View, tc.w, tc.h)
