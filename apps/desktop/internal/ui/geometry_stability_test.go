@@ -373,6 +373,19 @@ func TestSettingsStateTransitionHeightStability(t *testing.T) {
 	})
 }
 
+// Equal insets alone do not prove concentric corners. Check both painted
+// capsules in device pixels. Oversized radii are clamped by the renderer.
+func assertCapsuleCorners(t testing.TB, name string, r ui.Rect, radii [4]float32) {
+	t.Helper()
+	if r.Empty() || r.W < r.H {
+		t.Errorf("%s: want horizontal capsule, got %v px", name, r)
+		return
+	}
+	if radius := min(radii[0], radii[1], radii[2], radii[3]); radius < r.H/2 {
+		t.Errorf("%s: corner radii %v px, want each >= %.2f (short %.2f, rect %v)", name, radii, r.H/2, r.H/2-radius, r)
+	}
+}
+
 // checkCapsuleInsets verifies that a pill/capsule container's outer bounds and
 // its first/last nested items share an equal visual inset (border + padding)
 // on all four sides (top, bottom, left, right) within tol DIPs.

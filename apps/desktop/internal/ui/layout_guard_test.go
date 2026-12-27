@@ -22,6 +22,13 @@ func assertWithinWindow(t *testing.T, r ui.Rect, label string, winW, winH float3
 	}
 }
 
+func assertMinGap(t *testing.T, name string, gap, want float32) {
+	t.Helper()
+	if gap < want-0.5 {
+		t.Errorf("%s: gap %.2f DIP, want >= %.2f (short %.2f)", name, gap, want, want-gap)
+	}
+}
+
 func assertNoHorizontalOverlap(t *testing.T, a, b ui.Rect, labelA, labelB string) {
 	t.Helper()
 	// Only enforce horizontal separation when vertical bands overlap.
@@ -29,7 +36,44 @@ func assertNoHorizontalOverlap(t *testing.T, a, b ui.Rect, labelA, labelB string
 		return
 	}
 	if a.X+a.W > b.X+1 {
-		t.Errorf("%q (right=%.1f) overlaps %q (left=%.1f) on the same row", labelA, a.X+a.W, labelB, b.X)
+		t.Errorf("%q → %q: horizontal overlap %.2f DIP, want <= 1 (right %.2f, left %.2f)", labelA, labelB, a.X+a.W-b.X, a.X+a.W, b.X)
+	}
+}
+
+// visibleTarget is for actions expected to be fully exposed in this state.
+// A partially scrolled item can have nonempty Bounds even when clipped.
+func visibleTarget(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) ui.Rect {
+	t.Helper()
+	n, ok := tt.AccessByRole(role, name)
+	r, full := n.Bounds, n.UnclippedBounds
+	if !ok || n.Offscreen || n.Disabled || r.Empty() || full.Empty() || full.W-r.W > 0.5 || full.H-r.H > 0.5 {
+		t.Fatalf("%q: want fully visible enabled target, found=%v disabled=%v visible=%v full=%v DIP", name, ok, n.Disabled, r, full)
+	}
+	return full
+}
+
+// Allow half a window DIP for layout snapping.
+const centerTolerance = .5
+
+func assertCenterY(t *testing.T, name string, r ui.Rect, axis float32) {
+	t.Helper()
+	if delta := r.Center().Y - axis; r.Empty() || abs32(delta) > centerTolerance {
+		t.Errorf("%s: center Y %.2f DIP, want %.2f (delta %+.2f, tolerance %.2f, rect %v)", name, r.Center().Y, axis, delta, centerTolerance, r)
+	}
+}
+
+func assertCenterX(t *testing.T, name string, r ui.Rect, axis float32) {
+	t.Helper()
+	if delta := r.Center().X - axis; r.Empty() || abs32(delta) > centerTolerance {
+		t.Errorf("%s: center X %.2f DIP, want %.2f (delta %+.2f, tolerance %.2f, rect %v)", name, r.Center().X, axis, delta, centerTolerance, r)
+	}
+}
+
+// Only compare targets that must keep exactly the same hit box across states.
+func assertStableBounds(t *testing.T, name string, before, after ui.Rect) {
+	t.Helper()
+	if before.Empty() || before != after {
+		t.Errorf("%s: bounds %v DIP, want %v (delta x %+.2f y %+.2f w %+.2f h %+.2f)", name, after, before, after.X-before.X, after.Y-before.Y, after.W-before.W, after.H-before.H)
 	}
 }
 

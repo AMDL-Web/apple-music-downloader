@@ -17,7 +17,6 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
-	"amdl/apps/desktop/internal/ui/uikit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/accounts"
 	"amdl/internal/api"
@@ -32,15 +31,6 @@ import (
 )
 
 var gtkRightTitleBar = ui.TitleBar{Height: 52, Right: 112, ControlsRight: 10, Bottom: 52}
-
-func assertClearsRightWindowButtons(t *testing.T, label string, b ui.Rect, winW float32, bar ui.TitleBar) {
-	t.Helper()
-	maxRight := winW - (bar.Right + uikit.CaptionGap)
-	if b.X+b.W > maxRight+0.5 {
-		t.Fatalf("%s overlaps right window buttons: right=%.1f > %.1f (bounds=%+v winW=%.0f bar=%+v)",
-			label, b.X+b.W, maxRight, b, winW, bar)
-	}
-}
 
 func TestGTKTitleBarSetupCloseAndSkipClearWindowButtons(t *testing.T) {
 	t.Parallel()
@@ -57,7 +47,7 @@ func TestGTKTitleBarSetupCloseAndSkipClearWindowButtons(t *testing.T) {
 		if !ok || closeNode.Offscreen {
 			t.Fatalf("missing setup Close button")
 		}
-		assertClearsRightWindowButtons(t, "setup-close", closeNode.Bounds, winW, gtkRightTitleBar)
+		assertCaptionClearance(t, "setup-close", closeNode.Bounds, winW, gtkRightTitleBar)
 
 		// Without right-side controls (macOS), Close keeps its 18 DIP trailing pad.
 		tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78})
@@ -99,7 +89,7 @@ func TestGTKTitleBarSetupCloseAndSkipClearWindowButtons(t *testing.T) {
 		if !ok || skipNode.Offscreen {
 			t.Fatalf("missing release welcome Skip button: texts=%q", tt.Texts())
 		}
-		assertClearsRightWindowButtons(t, "skip-welcome", skipNode.Bounds, winW, gtkRightTitleBar)
+		assertCaptionClearance(t, "skip-welcome", skipNode.Bounds, winW, gtkRightTitleBar)
 	})
 }
 
@@ -148,7 +138,7 @@ func TestGTKTitleBarNarrowDesktopWindowClearsControls(t *testing.T) {
 				continue
 			}
 			if node.Bounds.Y < gtkRightTitleBar.Height && node.Bounds.X > winW/2 {
-				assertClearsRightWindowButtons(t, "album-action:"+node.Name, node.Bounds, winW, gtkRightTitleBar)
+				assertCaptionClearance(t, "album-action:"+node.Name, node.Bounds, winW, gtkRightTitleBar)
 				checked++
 			}
 		}
@@ -181,13 +171,13 @@ func TestGTKTitleBarNarrowNowPlayingClearsControls(t *testing.T) {
 	if !ok || collapse.Offscreen {
 		t.Fatalf("missing portrait collapse button in narrow Now Playing")
 	}
-	assertClearsRightWindowButtons(t, "portrait-collapse", collapse.Bounds, winW, gtkRightTitleBar)
+	assertCaptionClearance(t, "portrait-collapse", collapse.Bounds, winW, gtkRightTitleBar)
 
 	toggle, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerPause())
 	if !ok || toggle.Offscreen {
 		t.Fatalf("missing portrait pause button in narrow Now Playing")
 	}
-	assertClearsRightWindowButtons(t, "portrait-toggle", toggle.Bounds, winW, gtkRightTitleBar)
+	assertCaptionClearance(t, "portrait-toggle", toggle.Bounds, winW, gtkRightTitleBar)
 }
 
 func TestGTKTitleBarDialogStaysBelowTitleBar(t *testing.T) {
@@ -392,15 +382,18 @@ func TestGTKTitleBarNarrowNowPlayingArtworkHandleCentered(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	const winW = float32(640)
 	cases := []struct {
-		name string
-		bar  ui.TitleBar
+		name              string
+		w, h, scale, zoom float32
+		bar               ui.TitleBar
+		insets            ui.Insets
 	}{
-		{name: "no controls", bar: ui.TitleBar{}},
-		{name: "GTK right", bar: gtkRightTitleBar},
-		{name: "GTK left", bar: ui.TitleBar{Height: 52, Left: 112}},
-		{name: "macOS left", bar: ui.TitleBar{Height: 52, Left: 78}},
+		{"no controls", 640, 560, 1, 1, ui.TitleBar{}, ui.Insets{}},
+		{"GTK right", 640, 560, 1, 1, gtkRightTitleBar, ui.Insets{}},
+		{"GTK left", 640, 560, 1, 1, ui.TitleBar{Height: 52, Left: 112, Bottom: 52}, ui.Insets{}},
+		{"macOS left", 640, 560, 1, 1, ui.TitleBar{Height: 52, Left: 78, Bottom: 33, ControlsLeft: 14}, ui.Insets{}},
+		{"asymmetric safe area", 699, 900, 2, 1, ui.TitleBar{}, ui.Insets{Top: 40, Left: 36, Right: 12, Bottom: 30}},
+		{"zoom into portrait", 820, 650, 2, 1.25, ui.TitleBar{}, ui.Insets{Top: 40, Left: 12, Right: 36, Bottom: 30}},
 	}
 
 	for _, tc := range cases {
@@ -413,51 +406,50 @@ func TestGTKTitleBarNarrowNowPlayingArtworkHandleCentered(t *testing.T) {
 			p.Update(listening.Status{ID: "t1", Playing: true, Duration: 3 * time.Minute})
 			p.Expanded.Set(true)
 
-			tt := stillTester(a.View, winW, 560)
+			tt := stillTester(a.View, tc.w, tc.h)
 			defer tt.Close()
-			tt.SetScale(1)
+			tt.SetScale(tc.scale)
+			tt.SetZoom(tc.zoom)
+			in := tc.insets
+			tt.SetInsets(in.Top, in.Right, in.Bottom, in.Left)
 			tt.SetTitleBar(tc.bar)
 			tt.Advance(400 * time.Millisecond)
 
-			collapse, ok := tt.AccessByRole(ui.RoleButton, locales.PlayerCollapse())
-			if !ok || collapse.Offscreen {
-				t.Fatalf("missing portrait collapse button in narrow artwork view")
+			collapse := visibleTarget(t, tt, ui.RoleButton, locales.PlayerCollapse())
+			assertCaptionClearance(t, "portrait-collapse", collapse, tc.w, tc.bar)
+			assertMinGap(t, "Collapse above safe top", collapse.Y-in.Top, 0)
+			assertMinGap(t, "Collapse from safe left", collapse.X-in.Left, 0)
+			art, ok := tt.Find(locales.AlbumArtworkLabel())
+			if !ok || art.Empty() {
+				t.Fatal("missing portrait artwork")
 			}
-			if tc.bar.Left > 0 {
-				minLeft := tc.bar.Left + uikit.CaptionGap
-				if collapse.Bounds.X < minLeft-0.5 {
-					t.Fatalf("portrait-collapse overlaps left window buttons: X=%.1f < %.1f (bounds=%+v)",
-						collapse.Bounds.X, minLeft, collapse.Bounds)
-				}
-			}
-
-			// At 1x the decorative handle's painted bounds are in the same
-			// coordinates as the collapse button. No pixel readback is needed.
+			// The decorative handle has no accessible label. Compare its
+			// painted box to the controls in window DIPs, which include zoom.
 			var handle ui.Rect
 			for _, op := range tt.Scene().Ops {
-				r := ui.Rect(op.Rect)
-				if r.W < 35.5 || r.W > 36.5 || r.H < 3.5 || r.H > 4.5 {
+				if op.Kind != 0 || op.Color.A == 0 {
 					continue
 				}
-				if dy := r.Center().Y - collapse.Bounds.Center().Y; dy < -0.5 || dy > 0.5 {
+				r := op.Transform.Bounds(op.Rect)
+				box := ui.Rect{X: r.X / tc.scale, Y: r.Y / tc.scale, W: r.W / tc.scale, H: r.H / tc.scale}
+				if abs32(box.W-36*tc.zoom) > .5 || abs32(box.H-4*tc.zoom) > .5 || box.Y < collapse.Y || box.Y+box.H > collapse.Y+collapse.H {
 					continue
 				}
-				if handle.W != 0 {
-					t.Fatalf("multiple artwork handles in top bar: %+v and %+v", handle, r)
+				if !handle.Empty() {
+					t.Fatalf("multiple artwork handles in top bar: %v and %v", handle, box)
 				}
-				handle = r
+				handle = box
 			}
-			if handle.W == 0 {
-				t.Fatalf("missing 36x4 artwork handle next to collapse button %+v", collapse.Bounds)
+			if handle.Empty() {
+				t.Fatalf("missing 36x4 artwork handle at zoom %g next to %v", tc.zoom, collapse)
 			}
-			center := handle.Center().X
-			if diff := center - winW/2; diff < -0.5 || diff > 0.5 {
-				t.Fatalf("artwork handle center=%.1f, want %.1f (handle=%+v bar=%+v)",
-					center, winW/2, handle, tc.bar)
-			}
-			if collapse.Bounds.X+collapse.Bounds.W > handle.X+0.5 {
-				t.Fatalf("portrait-collapse overlaps handle: collapseRight=%.1f > handleX=%.1f",
-					collapse.Bounds.X+collapse.Bounds.W, handle.X)
+			axis := (in.Left + tc.w - in.Right) / 2
+			assertCenterX(t, "handle", handle, axis)
+			assertCenterX(t, "cover", art, axis)
+			assertCenterY(t, "handle", handle, collapse.Center().Y)
+			assertMinGap(t, "Collapse to handle", handle.X-collapse.X-collapse.W, 0)
+			if !p.Expanded.Peek() {
+				t.Fatal("player already collapsed before swipe")
 			}
 			from := handle.Center()
 			tt.Drag(from, ui.Point{X: from.X, Y: from.Y + 100})

@@ -204,6 +204,9 @@ that the test builds and fails on the intended behavior. Keep the fault out of C
 | A backend update after an optimistic UI change | [TestTheKeyboardAndMenuMoveAQueuedJob](apps/desktop/internal/ui/queueorder_test.go) | Wait for persisted order, then lay out the next frame. |
 | A canceled drag | [TestAQueueDragGivenUpMovesNothing](apps/desktop/internal/ui/queueorder_test.go) | Prove the preview reordered first. After Escape, check both the visible order and the backend. |
 | A drag animation | [TestQueuedJobDragPreservesGrabAndLandsWithoutDoubleOffset](apps/desktop/internal/ui/queueorder_test.go) | `ui.NewTester` + `tt.Advance` + geometry at release. |
+| A toolbar beside native controls | [TestAlbumTitleBarClearance and TestPlayerTitleBarClearance](apps/desktop/internal/ui/titlebar_geometry_test.go) | Change reservations on a mounted view. Check visible bounds, gaps, drag regions and the effect of an actual click. |
+| A centered control with asymmetric safe areas | [TestGTKTitleBarNarrowNowPlayingArtworkHandleCentered](apps/desktop/internal/ui/gtk_titlebar_regression_test.go) | Compare the painted handle and cover with the usable center, then swipe from the handle. |
+| Nested capsules | [TestHomeShortcutConcentricWithField](apps/desktop/internal/ui/home_test.go) | Check both painted radii and the clear insets, including the border. |
 | A transition that could jump straight to its destination | [TestQueueParallelCompletionSlidesMonotonicallyWithoutCrossing](apps/desktop/internal/ui/queue_motion_test.go) | Check distinct intermediate positions, ordering and the final destination. |
 | An interaction with a visual effect | [TestTabLeavesOneFocusRing](apps/desktop/internal/ui/search_keys_test.go) | Use `captureForPixelCheck` to keep focus checks running without a GPU. Call `skipHeadlessPixelProbe` inside the pixel subtest before reading the capture. |
 | A one-frame flash | [TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass](apps/desktop/internal/ui/custom_theme_test.go) | `testPixel` / `testRegion` in device pixels; compare against the full frame with `AMDL_VERIFY_UI_REGIONS=1`. |
@@ -213,8 +216,33 @@ that the test builds and fails on the intended behavior. Keep the fault out of C
 
 ```sh
 go test -race -shuffle=on -count=20 -run '^TestSingleSongRunsFillDownloadWindow$' ./internal/jobs
+go test -trimpath -count=1 -run '^Test((Album|Player)TitleBarClearance|GTKTitleBarNarrowNowPlayingArtworkHandleCentered|HomeShortcutConcentricWithField|PlaybackPaneToggleCentersCoverAndTransport)$' ./apps/desktop/internal/ui
 AMDL_VERIFY_UI_REGIONS=1 go test -count=1 ./apps/desktop/internal/ui
 ```
+
+### Desktop layout checks
+
+Before rebuilding a standard button with `ButtonBase` or repeating a window
+inset calculation, check [uikit](apps/desktop/internal/ui/uikit) and sibling
+screens for a shared implementation. Custom gestures and hit areas can need a
+different primitive. Test the behavior that makes the control distinct.
+
+Choose the controls and states that share an axis, gap or fixed hit box.
+Use the [layout helpers](apps/desktop/internal/ui/layout_guard_test.go) on
+those targets. Allow deliberate overlays, optical offsets and scrolling clips.
+When a control sits inside a larger painted capsule, check the outer border
+for clearance and the hit target for input.
+MyGo access bounds and pointer positions use window DIPs, including zoom.
+Convert scene pixels using the device scale. Check both sides of a changed
+breakpoint and add locales, zoom or intermediate frames where they affect the
+behavior. Keep the [four-locale copy check](apps/desktop/internal/ui/explanatory_single_line_test.go).
+
+`SetTitleBar` supplies synthetic reservations in DIPs. Native button placement,
+hover and input interception still need the target OS. On a GPU workstation,
+set `AMDL_VISUAL_PROOF_DIR` for the focused command above to save a strip for
+each failing title-bar case. Red marks reserved edges and cyan marks the
+expected toolbar axis. Headless CI still runs the geometry and input checks.
+Use `make gpu-diff` to compare whole scenes against the base.
 
 ## Pull requests
 

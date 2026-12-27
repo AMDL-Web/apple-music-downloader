@@ -40,14 +40,13 @@ func TestHomeShortcutConcentricWithField(t *testing.T) {
 		}
 		if r.H == fieldHeight*scene.Scale {
 			field = ui.Rect(r)
+			assertCapsuleCorners(t, "search field", field, op.Radii)
 		} else if r.H < fieldHeight*scene.Scale {
 			hint = ui.Rect(r)
-			if op.Radii[1] < r.H/2 || op.Radii[2] < r.H/2 {
-				t.Errorf("shortcut is not a capsule: height=%g radii=%v", r.H, op.Radii)
-			}
+			assertCapsuleCorners(t, "search shortcut", hint, op.Radii)
 		}
 	}
-	assertConcentricTrailingInset(t, "search shortcut", field, hint)
+	assertConcentricTrailingInset(t, "search shortcut (device px)", field, hint)
 }
 
 func TestFieldShortcutCommandHeight(t *testing.T) {
