@@ -4,6 +4,8 @@ self-hosted-runner:
   labels:
     - avrea-macos-latest-8-vcpu
     - amdl-macos
+    - z16
+    - z16-gpu
 
 # actionlint 1.7.12 predates Actions' concurrency.queue. Only suppress this
 # exact parser diagnostic for the three serialized publication workflows.

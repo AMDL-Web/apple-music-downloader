@@ -34,6 +34,8 @@ on:
     secrets:
       BLACKSMITH_ORG_TOKEN:
         required: false
+      MACOS_RUNNER_PROBE_TOKEN:
+        required: false
     outputs:
       passed_sha:
         description: Exact commit verified by the full release gate
@@ -73,6 +75,9 @@ jobs:
       gpu_visual: ${{ steps.paths.outputs.gpu_visual }}
       heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
       use_blacksmith: ${{ steps.runner.outputs.use_blacksmith }}
+      windows_runner: ${{ steps.z16.outputs.windows_runner }}
+      use_z16_windows: ${{ steps.z16.outputs.use_z16_windows }}
+      use_z16_gpu: ${{ steps.z16.outputs.use_z16_gpu }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -107,17 +112,113 @@ jobs:
           [ -n "$PUSH_PATHS$files" ] || echo "the changed paths are unknown; every optional job runs"
           printf '%s\n' "$files" | node .github/scripts/changed-paths.mjs
 
+      - name: Select Z16 Windows and GPU runner
+        id: z16
+        env:
+          Z16_RUNNER_ENABLED: ${{ vars.Z16_RUNNER_ENABLED }}
+          IS_OFFICIAL_REPO: ${{ github.repository == 'AMDL-Web/apple-music-downloader' }}
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          HAS_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN != '' }}
+          RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          GPU_VISUAL: ${{ steps.paths.outputs.gpu_visual }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
+        run: |
+          set -eu
+          runners_file=""
+          probe_error=false
+          gpu_already_signed=false
+          if [ "$IS_OFFICIAL_REPO" = "true" ] && [ "$IS_FORK" != "true" ] && [ "$HAS_TOKEN" = "true" ]; then
+            runners_file=$(mktemp)
+            if ! curl -fsS --connect-timeout 5 --max-time 15 \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $RUNNER_PROBE_TOKEN" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+              -o "$runners_file"; then
+              probe_error=true
+            fi
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$GPU_VISUAL" = "true" ] && [ -n "$HEAD_SHA" ] && [ "$IS_OFFICIAL_REPO" = "true" ] && [ "$IS_FORK" != "true" ]; then
+            gpu_already_signed=$(node .github/scripts/gpu-visual-gate.mjs --check-pr-signed 2>/dev/null || echo false)
+          fi
+          RUNNERS_FILE="$runners_file" PROBE_ERROR="$probe_error" GPU_ALREADY_SIGNED="$gpu_already_signed" \
+            node .github/scripts/select-z16-runner.mjs
+          rm -f "$runners_file"
+
+  # On official non-fork PRs touching UI/rendering paths, automatically run the
+  # hardware GPU verification suite on the self-hosted Z16 Windows GPU runner
+  # when online (zero write permissions or secrets on Z16). If Z16 is offline,
+  # skipped, or fails, `gpu-gate` still allows a maintainer-signed local GPU
+  # status from another workstation (e.g. `make verify-gpu-publish`).
+  gpu-gate-z16:
+    name: GPU visual gate (Z16)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.gpu_visual == 'true' && needs.changes.outputs.use_z16_gpu == 'true'
+    runs-on: [self-hosted, Windows, X64, z16-gpu]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout PR head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fetch PR base ref and Go modules
+        shell: powershell
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git fetch --no-tags --depth=1 origin "+refs/heads/${env:BASE_REF}:refs/remotes/origin/${env:BASE_REF}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go version
+          node -v
+          go mod download
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run hardware GPU visual verification on Z16
+        shell: powershell
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue
+          node .github/scripts/verify-changed.mjs --gpu --base "origin/${env:BASE_REF}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:VERIFY_BASE = "origin/${env:BASE_REF}"
+          node .github/scripts/gpu-visual-gate.mjs --export-stamp (Join-Path $env:RUNNER_TEMP 'gpu-gate-result.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload verified GPU gate receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gpu-gate-z16-result
+          path: ${{ runner.temp }}/gpu-gate-result.json
+          retention-days: 1
+          if-no-files-found: error
+
   # Hardware GPU pixel, golden, motion, and banding suites run on a local GPU
-  # workstation (skipped on headless cloud runners via AMDL_SKIP_GPU_TESTS=1).
-  # Pull requests touching desktop UI/motion/rendering/theme paths must carry a
-  # maintainer-signed "GPU Visual Gate" commit status whose ui-tree fingerprint
-  # matches the PR head commit before "Build and test" can pass.
+  # workstation or the self-hosted Z16 GPU runner (skipped on headless cloud
+  # runners via AMDL_SKIP_GPU_TESTS=1). Pull requests touching desktop
+  # UI/motion/rendering/theme paths must carry a trusted "GPU Visual Gate"
+  # commit status whose ui-tree fingerprint matches the PR head commit before
+  # "Build and test" can pass.
   gpu-gate:
     name: GPU visual gate
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.gpu_visual == 'true'
+    needs: [changes, gpu-gate-z16]
+    if: always() && github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.gpu_visual == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
     steps:
       # Check out the PR merge ref (depth 2 brings both base and head^2 trees,
       # including fork PRs and branches created before gpu-visual-gate.mjs
@@ -133,6 +234,22 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
+
+      - name: Download verified Z16 GPU gate receipt
+        if: needs.gpu-gate-z16.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: gpu-gate-z16-result
+          path: ${{ runner.temp }}/gpu-gate-z16
+
+      - name: Publish GPU Visual Gate status from verified Z16 receipt
+        if: needs.gpu-gate-z16.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github/scripts/gpu-visual-gate.mjs --publish-from-artifact "$RUNNER_TEMP/gpu-gate-z16/gpu-gate-result.json"
 
       - name: Verify hardware GPU commit status and ui-tree fingerprint
         env:
@@ -516,11 +633,13 @@ jobs:
 
   # Path-select on PRs. A full main push must qualify for release reuse
   # even when a transitive dependency, not a Windows file, changed.
+  # Routes official non-fork runs to the self-hosted Z16 Windows runner when
+  # online, automatically falling back to hosted windows-latest otherwise.
   windows-os:
     name: Windows OS tests
     needs: changes
     if: needs.changes.outputs.windows_os == 'true' || (github.event_name != 'pull_request' && needs.changes.outputs.go == 'true')
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON(needs.changes.outputs.windows_runner) }}
     timeout-minutes: 15
     steps:
       - name: Checkout repository
@@ -529,19 +648,36 @@ jobs:
           fetch-depth: 1
 
       - name: Set up Go
+        if: needs.changes.outputs.use_z16_windows != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Set up Node.js
+        if: needs.changes.outputs.use_z16_windows != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
           package-manager-cache: false
 
+      - name: Fetch Go modules on Z16
+        if: needs.changes.outputs.use_z16_windows == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go version
+          node -v
+          go mod download
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run Windows OS-boundary unit tests
-        run: node .github/scripts/windows-tests.mjs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:http_proxy,Env:https_proxy,Env:all_proxy -ErrorAction SilentlyContinue
+          node .github/scripts/windows-tests.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # Branch protection on main requires a check named "Build and test". This job
   # carries that name and fails unless every needed job succeeded, so the

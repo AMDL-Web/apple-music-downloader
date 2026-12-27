@@ -392,8 +392,10 @@ jobs:
       release_date: ${{ needs.prepare.outputs.build_date }}
     secrets:
       BLACKSMITH_ORG_TOKEN: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
+      MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
     permissions:
       contents: read
+      statuses: write
 
   # Only reused CI or an explicitly expedited RC needs a separate dist build.
   binaries:

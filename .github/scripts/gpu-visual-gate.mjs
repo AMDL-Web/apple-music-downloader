@@ -490,6 +490,7 @@ export async function verifyPullRequestGpuGate({
   }
   const allowed = parseAllowedActors(allowedActorsRaw);
   allowed.add('lyjw131[bot]');
+  allowed.add('github-actions[bot]');
 
   const deadline = Date.now() + Math.max(0, pollTimeoutMs);
   let lastReason;
@@ -571,7 +572,7 @@ export async function carryOverMainGpuStatus({
   const prHeadSha = mergedPr.head.sha;
   const prVerdict = findTrustedGpuVisualStatus(await fetchStatuses(prHeadSha), {
     expectedFp16: null,
-    allowedActors: allowedMaintainers,
+    allowedActors: allowedMainCreators,
   });
   if (!prVerdict.ok) {
     return {
@@ -908,6 +909,159 @@ async function runCliCarryOverMain() {
   }
 }
 
+export async function exportLocalGpuStamp({
+  shaArg = '',
+  outPath = '',
+  cwd = process.cwd(),
+  env = process.env,
+  baseRef = undefined,
+  snapshotOpts = null,
+  cacheMod = null,
+} = {}) {
+  if (!outPath) throw new Error('Missing output path for --export-stamp');
+  const policy = resolvePublishPolicy(env);
+  const targetSha = execFileSync('git', ['rev-parse', shaArg || 'HEAD'], {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const commitFp = computeCommitUiGpuFingerprint(targetSha, cwd);
+  if (!commitFp) throw new Error(`Unable to compute UI/GPU tree fingerprint for ${targetSha}`);
+  const workingFp = computeWorkingTreeUiGpuFingerprint(cwd);
+  if (targetSha !== headSha || workingFp !== commitFp) {
+    throw new Error(`Working tree does not match target commit ${targetSha.slice(0, 12)}`);
+  }
+  const stamps = readUiGpuVerificationStamps(cwd);
+  const candidate = stamps.find((s) =>
+    isValidUiGpuStamp(s) &&
+    s.fingerprint === commitFp &&
+    s.minDiffCoverage === policy.minDiffCoverage &&
+    sameStringArray(canonicalizeGpuDiffAllowList(s.allowDesktopDiff), policy.allowDesktopDiff),
+  );
+  if (!candidate) {
+    throw new Error(`No valid local GPU verification stamp found for ${targetSha.slice(0, 12)} (ui-tree=${shortUiTree(commitFp)})`);
+  }
+  const cacheApi = cacheMod || await import('./verify-gpu-cache.mjs');
+  const snap = await cacheApi.computeVerifyGpuSnapshot({
+    cwd, env, ...(baseRef !== undefined ? { baseRef } : {}), ...(snapshotOpts || {}),
+  });
+  if (!snap?.ok || snap.uiTreeFingerprint !== commitFp || !stampMatchesVerifySnapshot(candidate, snap)) {
+    throw new Error(`Local GPU stamp does not match current verification snapshot (${snap?.reason || 'mismatch'})`);
+  }
+  const cached = cacheApi.readVerifiedGpuCacheEntry(cacheApi.resolveVerifyGpuCacheDir(cwd, env), snap, { stamps: [candidate] });
+  if (!cached) {
+    throw new Error(`Verified GPU cache entry missing or invalid for ${targetSha.slice(0, 12)}`);
+  }
+  if (!isHardwareRenderer(candidate.gpu)) {
+    throw new Error(`Refusing to export GPU stamp for non-hardware renderer "${candidate.gpu || ''}"`);
+  }
+  const payload = {
+    version: 1,
+    sha: targetSha,
+    uiTreeFp16: shortUiTree(commitFp),
+    gpu: candidate.gpu,
+    verifiedAt: candidate.at,
+  };
+  writeFileSync(outPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  return payload;
+}
+
+export async function publishGpuStatusFromArtifact({
+  artifactPath = '',
+  repo = '',
+  headSha = '',
+  prNumber = null,
+  expectedFp16 = '',
+  postStatus = null,
+} = {}) {
+  if (!artifactPath || !existsSync(artifactPath)) {
+    throw new Error(`GPU gate artifact missing: ${artifactPath}`);
+  }
+  if (!repo || !headSha) {
+    throw new Error('Missing repository or PR head SHA for --publish-from-artifact');
+  }
+  if (!/^[0-9a-f]{16}$/.test(expectedFp16 || '')) {
+    throw new Error(`Invalid expected ui-tree fingerprint "${expectedFp16}"`);
+  }
+  const parsed = JSON.parse(readFileSync(artifactPath, 'utf8'));
+  const artSha = String(parsed?.sha || '').trim().toLowerCase();
+  const artFp16 = shortUiTree(parsed?.uiTreeFp16);
+  const artGpu = String(parsed?.gpu || '').trim();
+  if (artSha !== headSha.toLowerCase()) {
+    throw new Error(`GPU gate artifact SHA mismatch (artifact=${artSha.slice(0, 12)}, expected=${headSha.slice(0, 12)})`);
+  }
+  if (artFp16 !== expectedFp16) {
+    throw new Error(`GPU gate artifact ui-tree mismatch (artifact=${artFp16}, expected=${expectedFp16})`);
+  }
+  if (!isHardwareRenderer(artGpu)) {
+    throw new Error(`Refusing to publish GPU Visual Gate for non-hardware renderer "${artGpu}"`);
+  }
+  const description = formatGpuVisualStatusDescription({
+    gpu: artGpu,
+    fingerprint: expectedFp16,
+    prNumber: prNumber != null && prNumber !== '' ? Number.parseInt(String(prNumber), 10) : null,
+  });
+  await (postStatus || postCommitStatus)(repo, headSha, {
+    state: 'success',
+    context: GPU_VISUAL_STATUS_CONTEXT,
+    description,
+  });
+  return { repo, sha: headSha, gpu: artGpu, fp16: expectedFp16, description };
+}
+
+async function runCliExportStamp(outPath) {
+  const payload = await exportLocalGpuStamp({
+    outPath,
+    baseRef: process.env.VERIFY_BASE || undefined,
+  });
+  console.log(`Exported GPU Visual Gate stamp for ${payload.sha.slice(0, 12)} on ${payload.gpu} (ui-tree=${payload.uiTreeFp16}) -> ${outPath}`);
+}
+
+async function runCliPublishFromArtifact(artifactPath) {
+  const repo = process.env.REPO || process.env.GITHUB_REPOSITORY;
+  const headSha = process.env.HEAD_SHA || '';
+  const prNumber = process.env.PR_NUMBER || '';
+  const targetSha = headSha || execFileSync('git', ['rev-parse', 'HEAD'], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  let fp = computeCommitUiGpuFingerprint(targetSha);
+  if (!fp && headSha) {
+    spawnSync('git', ['fetch', '--no-tags', '--depth=1', 'origin', headSha], {
+      stdio: 'ignore', timeout: 30000,
+    });
+    fp = computeCommitUiGpuFingerprint(targetSha);
+  }
+  if (!fp) throw new Error(`Failed to compute ui-tree fingerprint for ${targetSha}`);
+  const res = await publishGpuStatusFromArtifact({
+    artifactPath,
+    repo,
+    headSha: targetSha,
+    prNumber: prNumber || null,
+    expectedFp16: shortUiTree(fp),
+  });
+  console.log(`Published "${GPU_VISUAL_STATUS_CONTEXT}" from runner artifact on ${res.repo}@${res.sha.slice(0, 12)}: ${res.description}`);
+}
+
+async function runCliCheckPrSigned() {
+  const repo = process.env.REPO || process.env.GITHUB_REPOSITORY;
+  const headSha = process.env.HEAD_SHA || '';
+  if (!repo || !headSha) {
+    console.log('false');
+    return;
+  }
+  const allowed = parseAllowedActors(process.env.AUTO_RELEASE_ACTORS || '');
+  allowed.add('lyjw131[bot]');
+  allowed.add('github-actions[bot]');
+  try {
+    const statuses = ghApiJson(['--paginate', `repos/${repo}/commits/${headSha}/statuses?per_page=100`]) || [];
+    const verdict = findTrustedGpuVisualStatus(statuses, { expectedFp16: null, allowedActors: allowed });
+    console.log(verdict.ok ? 'true' : 'false');
+  } catch {
+    console.log('false');
+  }
+}
+
 async function runCliMain() {
   const mode = process.argv[2];
   try {
@@ -917,8 +1071,14 @@ async function runCliMain() {
       await runCliVerifyPr();
     } else if (mode === '--carry-over-main') {
       await runCliCarryOverMain();
+    } else if (mode === '--export-stamp') {
+      await runCliExportStamp(process.argv[3]);
+    } else if (mode === '--publish-from-artifact') {
+      await runCliPublishFromArtifact(process.argv[3]);
+    } else if (mode === '--check-pr-signed') {
+      await runCliCheckPrSigned();
     } else {
-      throw new Error(`Usage: gpu-visual-gate.mjs <--publish [sha] | --verify-pr | --carry-over-main>`);
+      throw new Error(`Usage: gpu-visual-gate.mjs <--publish [sha] | --verify-pr | --carry-over-main | --export-stamp <path> | --publish-from-artifact <path> | --check-pr-signed>`);
     }
   } catch (err) {
     console.error(`::error::${err.message}`);

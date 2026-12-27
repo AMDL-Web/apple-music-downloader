@@ -16,6 +16,7 @@ import {
   isUiGpuStampFile,
   parseGitHubRepoSlug,
   parseGpuVisualStatusDescription,
+  publishGpuStatusFromArtifact,
   readUiGpuVerificationStamps,
   recordUiGpuVerificationStamp,
   UI_GPU_STAMP_FILENAME,
@@ -552,4 +553,57 @@ test('isHardwareRenderer, v2 stamps, and publishGpuVisualStatus block software/s
   }
   await seedValid(baseEnv);
   await assert.rejects(() => runPub(baseEnv, { shaArg: git(['rev-parse', 'HEAD~1']) }), /working tree does not match/i);
+});
+
+test('publishGpuStatusFromArtifact validates sha, ui-tree fingerprint, and hardware renderer before posting', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'amdl-gpu-art-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = 'a'.repeat(40);
+  const fp16 = '1234567890abcdef';
+  const artPath = join(dir, 'gpu-gate-result.json');
+
+  writeFileSync(artPath, JSON.stringify({
+    version: 1,
+    sha,
+    uiTreeFp16: fp16,
+    gpu: 'Direct3D 11 (NVIDIA GeForce RTX 3060 Laptop GPU)',
+    verifiedAt: '2026-12-28T00:00:00Z',
+  }));
+  const posted = [];
+  const res = await publishGpuStatusFromArtifact({
+    artifactPath: artPath,
+    repo: 'AMDL-Web/apple-music-downloader',
+    headSha: sha,
+    prNumber: 900,
+    expectedFp16: fp16,
+    postStatus: async (r, s, p) => { posted.push({ r, s, p }); },
+  });
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].p.state, 'success');
+  assert.match(res.description, /Direct3D 11 \(NVIDIA GeForce RTX 3060 Laptop GPU\).*ui-tree=1234567890abcdef, PR #900/);
+
+  await assert.rejects(() => publishGpuStatusFromArtifact({
+    artifactPath: artPath,
+    repo: 'AMDL-Web/apple-music-downloader',
+    headSha: 'b'.repeat(40),
+    expectedFp16: fp16,
+    postStatus: async () => {},
+  }), /SHA mismatch/);
+
+  await assert.rejects(() => publishGpuStatusFromArtifact({
+    artifactPath: artPath,
+    repo: 'AMDL-Web/apple-music-downloader',
+    headSha: sha,
+    expectedFp16: 'fedcba0987654321',
+    postStatus: async () => {},
+  }), /ui-tree mismatch/);
+
+  writeFileSync(artPath, JSON.stringify({ version: 1, sha, uiTreeFp16: fp16, gpu: 'WARP' }));
+  await assert.rejects(() => publishGpuStatusFromArtifact({
+    artifactPath: artPath,
+    repo: 'AMDL-Web/apple-music-downloader',
+    headSha: sha,
+    expectedFp16: fp16,
+    postStatus: async () => {},
+  }), /non-hardware renderer/);
 });

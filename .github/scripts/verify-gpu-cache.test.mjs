@@ -19,6 +19,7 @@ import {
   probeLocalGpuDriverEnv,
   probeLocalToolsEnv,
   readVerifiedGpuCacheEntry,
+  resolveExecutableInPath,
   resolveVerifyGpuCacheDir,
   VERIFY_GPU_CACHE_SCHEMA,
   writeVerifiedGpuCacheEntry,
@@ -1198,4 +1199,55 @@ test('ui-preview.sh isolates per-run builds/GO flags; probes handle shims, wrapp
   const tk1 = (await computeVerifyGpuSnapshot({ cwd: tagRepo, env: te, ...tp })).key;
   writeFileSync(join(tagRepo, 'internal/td/d.go'), 'package td\nconst V = 2\n');
   assert.notEqual((await computeVerifyGpuSnapshot({ cwd: tagRepo, env: te, ...tp })).key, tk1);
+});
+
+test('probeLocalGpuDriverEnv supports win32 display adapters and fails closed on empty/error output', async () => {
+  const payload = (driverVersion) => JSON.stringify({
+    os: { Caption: 'Microsoft Windows 11 Pro', Version: '10.0.26200', BuildNumber: '26200' },
+    gpus: [
+      { Name: 'NVIDIA GeForce RTX 3060 Laptop GPU', DriverVersion: driverVersion, PNPDeviceID: 'PCI\\VEN_10DE', Status: 'OK' },
+      { Name: 'Intel(R) UHD Graphics', DriverVersion: '31.0.101.5333', PNPDeviceID: 'PCI\\VEN_8086', Status: 'OK' },
+    ],
+    globalGpuPref: null,
+  });
+
+  const r1 = await probeLocalGpuDriverEnv({
+    platform: 'win32',
+    env: { DXGI_GPU_PREFERENCE: 'high-performance' },
+    execFileFn: async () => ({ stdout: payload('32.0.15.8157') }),
+  });
+  assert.equal(r1.ok, true, r1.reason);
+  assert.match(r1.fingerprint, /^[0-9a-f]{64}$/);
+
+  const r2 = await probeLocalGpuDriverEnv({
+    platform: 'win32',
+    env: { DXGI_GPU_PREFERENCE: 'high-performance' },
+    execFileFn: async () => ({ stdout: payload('32.0.15.9999') }),
+  });
+  assert.equal(r2.ok, true);
+  assert.notEqual(r2.fingerprint, r1.fingerprint);
+
+  const empty = await probeLocalGpuDriverEnv({
+    platform: 'win32',
+    execFileFn: async () => ({ stdout: JSON.stringify({ os: null, gpus: [] }) }),
+  });
+  assert.equal(empty.ok, false);
+  assert.match(empty.reason, /no active display adapters/);
+
+  const failed = await probeLocalGpuDriverEnv({
+    platform: 'win32',
+    execFileFn: async () => { throw new Error('powershell unavailable'); },
+  });
+  assert.equal(failed.ok, false);
+  assert.match(failed.reason, /Windows GPU probe failed/);
+});
+
+test('resolveExecutableInPath matches Windows PATHEXT extensions and case-insensitive Path', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'amdl-win-path-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const exe = join(dir, 'motion-lint.exe');
+  writeFileSync(exe, 'stub');
+  const hit = resolveExecutableInPath('motion-lint', { Path: dir, PATHEXT: '.EXE;.CMD' }, dir, { platform: 'win32' });
+  assert.ok(hit);
+  assert.equal(hit.resolvedPath, exe);
 });
