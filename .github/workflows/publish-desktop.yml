@@ -59,5 +59,10 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -eu
+          if [ "$RELEASE" = false ]; then
+            for artifact in staged/main-desktop-*; do
+              mv "$artifact" "staged/${artifact#staged/main-}"
+            done
+          fi
           export PATH="$PWD/workers/web/node_modules/.bin:$PATH"
           node workers/web/publish-desktop.mjs

@@ -10,7 +10,7 @@ name: Desktop
 #   - Prereleases: darwin/arm64, windows/amd64 and linux/amd64 by default.
 #     Set full_desktop_matrix to include all 6 targets.
 #
-# release.yml calls this in parallel with the release gates (building
+# main.yml calls this in parallel with the release gates (building
 # github.sha), then verifies and uploads all platform artifacts atomically in
 # its publish job. Run by hand via workflow_dispatch to rehearse a read-only
 # build; to build and upload directly to an existing release tag, run
@@ -189,7 +189,8 @@ jobs:
           source-ref: ${{ inputs.source_ref }}
           main: ${{ inputs.main == true }}
           cache-scope: ${{ matrix.cache_scope }}
-          artifact-name: ${{ matrix.artifact_name }}
+          # A draft release and a public Main snapshot may share this workflow run.
+          artifact-name: ${{ inputs.main && format('main-{0}', matrix.artifact_name) || matrix.artifact_name }}
           artifact-retention-days: ${{ inputs.main == true && '1' || '0' }}
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}

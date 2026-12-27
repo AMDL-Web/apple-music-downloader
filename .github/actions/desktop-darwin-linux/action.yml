@@ -109,7 +109,7 @@ runs:
         python3 -B "$GITHUB_ACTION_PATH/package.py"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
-        name: desktop-macOS-${{ inputs.arch }}
+        name: ${{ inputs.main == 'true' && 'main-' || '' }}desktop-macOS-${{ inputs.arch }}
         path: apps/desktop/out
         if-no-files-found: error
         overwrite: true

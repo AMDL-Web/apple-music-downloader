@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildConfig,
-  resolveLinuxFormats,
   resolveUpdaterURL,
 } from './mygo.config.ts';
 
@@ -17,7 +16,6 @@ test('buildConfig switches updates to updates.url with deltas=0 when MYGO_UPDATE
       DESKTOP_VERSION: version,
       MYGO_UPDATER_PRIVATE_KEY: DUMMY_PRIV_KEY,
       MYGO_UPDATER_URL: MAIN_URL,
-      MYGO_LINUX_FORMATS: 'none',
     });
     assert.deepEqual(cfg.updates, {
       publicKey: DUMMY_PUB_KEY,
@@ -66,19 +64,4 @@ test('MYGO_UPDATER_URL strips trailing slashes and keeps RC/Stable default githu
     deltas: 0,
   });
   assert.deepEqual(rc.linux.formats, ['deb']);
-});
-
-test('resolveLinuxFormats supports default deb, none for tarball-only main builds, and rejects unknown formats', () => {
-  assert.deepEqual(resolveLinuxFormats({}), ['deb']);
-  assert.deepEqual(resolveLinuxFormats({ MYGO_LINUX_FORMATS: '' }), ['deb']);
-  assert.deepEqual(resolveLinuxFormats({ MYGO_LINUX_FORMATS: 'none' }), []);
-  assert.deepEqual(resolveLinuxFormats({ MYGO_LINUX_FORMATS: 'deb' }), ['deb']);
-  assert.throws(
-    () => resolveLinuxFormats({ MYGO_LINUX_FORMATS: 'msi' }),
-    /MYGO_LINUX_FORMATS/,
-  );
-  assert.throws(
-    () => resolveLinuxFormats({ MYGO_LINUX_FORMATS: 'none,deb' }),
-    /MYGO_LINUX_FORMATS/,
-  );
 });

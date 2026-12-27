@@ -43,8 +43,6 @@ export function resolveUpdaterDeltas(
   return isPrereleaseVersion(version) ? 0 : undefined;
 }
 
-const LINUX_PACKAGE_FORMATS = new Set(["deb", "rpm", "pkgbuild", "appimage"]);
-
 export function resolveUpdaterURL(
   env: Record<string, string | undefined> = process.env,
 ): string {
@@ -67,23 +65,6 @@ export function resolveUpdaterURL(
   return raw.replace(/\/+$/, "");
 }
 
-export function resolveLinuxFormats(
-  env: Record<string, string | undefined> = process.env,
-): string[] {
-  const raw = env.MYGO_LINUX_FORMATS?.trim();
-  if (!raw) return ["deb"];
-  if (raw === "none") return [];
-  const formats = raw.split(",").map((item) => item.trim());
-  for (const format of formats) {
-    if (!LINUX_PACKAGE_FORMATS.has(format)) {
-      throw new Error(
-        `MYGO_LINUX_FORMATS must be "none" or a comma-separated subset of deb,rpm,pkgbuild,appimage (got ${JSON.stringify(raw)})`,
-      );
-    }
-  }
-  return formats;
-}
-
 export function buildConfig(
   env: Record<string, string | undefined> = process.env,
 ) {
@@ -101,7 +82,7 @@ export function buildConfig(
       ? 0
       : resolveUpdaterDeltas(version, env)
     : undefined;
-  const linuxFormats = resolveLinuxFormats(env);
+
 
   const macosEntitlements = env.MACOS_ENTITLEMENTS?.trim() || "";
   const macosProvisioningProfile =
@@ -177,8 +158,8 @@ export function buildConfig(
     linux: {
       comment: "Download music from Apple Music",
       categories: ["AudioVideo", "Audio"],
-      // Ship only .deb + update .tar.gz by default (or tarball-only when MYGO_LINUX_FORMATS=none).
-      formats: linuxFormats,
+      // Main ships the signed update archive only. Releases also include a Debian package.
+      formats: updaterURL ? [] : ["deb"],
       // Native UI only: the package needs GTK, not WebKitGTK.
       webview: false,
     },

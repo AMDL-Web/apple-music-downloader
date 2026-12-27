@@ -339,6 +339,7 @@ test('desktop-build action enforces main inputs, rejects .deb/.delta/bad manifes
       SIGNED_UPDATES: 'true',
       MACOS_SIGNED: 'false',
       MACOS_PROVISIONING_ENABLED: 'false',
+      GITHUB_ACTION_PATH: path.join(repoRoot, '.github/actions/desktop-build'),
       MYGO_UPDATER_PUBLIC_KEY: keys.pubB64,
       MYGO_UPDATER_PRIVATE_KEY: keys.privB64,
       ...envPatch,
