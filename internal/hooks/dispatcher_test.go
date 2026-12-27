@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/config"
@@ -391,28 +392,42 @@ func TestShutdownRejectsDispatchAfterClose(t *testing.T) {
 
 func TestShutdownCanBeWaitedAgainAfterTimeout(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-release
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		released := false
+		defer func() {
+			if !released {
+				close(release)
+			}
+		}()
 
-	d := NewDispatcher(Config{Enabled: true, Entries: []Entry{{
-		Name: "blocking", Type: "webhook", Events: []string{"job_finished"}, URL: server.URL,
-	}}}, nil, discardLogger())
-	d.Dispatch("job_finished", domain.Job{ID: "job-1", Type: "song"}, nil)
+		d := NewDispatcher(Config{Enabled: true, Entries: []Entry{{
+			Name: "blocking", Type: "webhook", Events: []string{"job_finished"}, URL: "http://blocking.test/hook",
+		}}}, nil, discardLogger())
+		d.runner = runnerFunc(func(_ context.Context, _ Entry, _ Payload) error {
+			close(started)
+			<-release
+			return nil
+		})
+		d.Dispatch("job_finished", domain.Job{ID: "job-1", Type: "song"}, nil)
+		<-started
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	if err := d.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Shutdown error = %v, want deadline exceeded", err)
-	}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+		if err := d.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			released = true
+			close(release)
+			_ = d.Wait(t.Context())
+			t.Fatalf("Shutdown error = %v, want deadline exceeded", err)
+		}
 
-	close(release)
-	if err := d.Wait(context.Background()); err != nil {
-		t.Fatalf("Wait after timed-out Shutdown: %v", err)
-	}
+		released = true
+		close(release)
+		if err := d.Wait(t.Context()); err != nil {
+			t.Fatalf("Wait after timed-out Shutdown: %v", err)
+		}
+	})
 }
 
 // TestConcurrentDispatchAndShutdownDoesNotRace fuzzes the exact race the
