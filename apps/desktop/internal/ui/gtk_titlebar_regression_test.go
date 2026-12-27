@@ -100,7 +100,8 @@ func TestGTKTitleBarNarrowDesktopWindowClearsControls(t *testing.T) {
 	t.Run("non-album screen starts below titlebar", func(t *testing.T) {
 		a, _ := newTestApp(remoteSettings())
 		a.Go(ScreenRecognize)
-		tt := stillTester(a.View, 580, 700)
+		const winW = 580
+		tt := stillTester(a.View, winW, 700)
 		defer tt.Close()
 		tt.SetTitleBar(gtkRightTitleBar)
 		tt.Frame()
@@ -112,6 +113,15 @@ func TestGTKTitleBarNarrowDesktopWindowClearsControls(t *testing.T) {
 		if heading.Y < gtkRightTitleBar.Height-0.5 {
 			t.Fatalf("Recognize heading under GTK titlebar: Y=%.1f < %.1f (bounds=%+v)",
 				heading.Y, gtkRightTitleBar.Height, heading)
+		}
+
+		// Content padding alone cannot keep the empty title bar draggable.
+		pt := ui.Point{X: winW / 2, Y: gtkRightTitleBar.Height / 2}
+		before := tt.WindowDrags()
+		tt.PressButton(pt, 0, 1)
+		tt.ReleaseButton(pt, 0)
+		if got := tt.WindowDrags() - before; got != 1 {
+			t.Fatalf("empty title bar at %+v started %d window drags, want 1", pt, got)
 		}
 	})
 
@@ -178,6 +188,35 @@ func TestGTKTitleBarNarrowNowPlayingClearsControls(t *testing.T) {
 		t.Fatalf("missing portrait pause button in narrow Now Playing")
 	}
 	assertCaptionClearance(t, "portrait-toggle", toggle.Bounds, winW, gtkRightTitleBar)
+}
+
+func TestGTKTitleBarFloatingVideoCloseClearsWindowButtons(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	const width = 420
+	p := NewPlayback()
+	closed := 0
+	p.ToggleVideoWindow = func() { closed++ }
+	tt := stillTester(p.FloatingVideo, width, 175)
+	defer tt.Close()
+	tt.MoveTo(ui.Point{X: 175, Y: 70})
+	// Exercise both sides on the same mounted window.
+	bar := ui.TitleBar{Height: 52, Left: 112}
+	tt.SetTitleBar(bar)
+	tt.Frame()
+	left := visibleTarget(t, tt, ui.RoleButton, locales.ActionClose())
+	assertCaptionClearance(t, "floating Close", left, width, bar)
+	tt.SetTitleBar(gtkRightTitleBar)
+	tt.Frame()
+	right := visibleTarget(t, tt, ui.RoleButton, locales.ActionClose())
+	assertCaptionClearance(t, "floating Close", right, width, gtkRightTitleBar)
+	if right.X >= left.X-0.5 {
+		t.Fatalf("floating Close kept obsolete left inset, before %.1f after %.1f", left.X, right.X)
+	}
+	tt.ClickAt(right.Center())
+	if closed != 1 {
+		t.Fatalf("floating Close fired %d times, want 1", closed)
+	}
 }
 
 func TestGTKTitleBarDialogStaysBelowTitleBar(t *testing.T) {

@@ -299,6 +299,17 @@ func TestSidebarFollowsTheUserThenTheWidth(t *testing.T) {
 	if !a.SidebarShown() || act.applied.HideSidebar {
 		t.Fatalf("after showing: shown %v, saved %+v", a.SidebarShown(), act.applied)
 	}
+	// Check the boundary before the user overrides the narrow layout.
+	tt.Resize(sidebarFits, 800)
+	tt.Frame()
+	if !a.SidebarShown() {
+		t.Fatalf("sidebar closed at its minimum fitting width of %d DIP", sidebarFits)
+	}
+	tt.Resize(sidebarFits-1, 800)
+	tt.Frame()
+	if a.SidebarShown() {
+		t.Fatalf("sidebar stayed open one DIP below %d", sidebarFits)
+	}
 	// Narrowed, the window closes it; opened there, it stays until the
 	// window is wide again, which keeps the user's choice.
 	tt.Resize(820, 560)

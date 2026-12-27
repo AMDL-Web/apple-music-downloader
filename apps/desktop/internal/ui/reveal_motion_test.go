@@ -509,7 +509,8 @@ func TestDrawerRevealEndpointsInterruptsAndReduceMotion(t *testing.T) {
 				}
 				prevY = curY
 			}
-			if openY := siblingY(); openY-baseY < tc.minShift || mid < 3 {
+			openY := siblingY()
+			if openY-baseY < tc.minShift || mid < 3 {
 				t.Fatalf("open did not glide: base=%.2f open=%.2f mid=%d", baseY, openY, mid)
 			}
 
@@ -558,6 +559,17 @@ func TestDrawerRevealEndpointsInterruptsAndReduceMotion(t *testing.T) {
 			tt.Frame()
 			if got := siblingY(); abs32(got-baseY) > 0.5 {
 				t.Fatalf("ReduceMotion mid-close did not snap: got %.2f want %.2f", got, baseY)
+			}
+
+			// When motion is already reduced, the next open must reserve the
+			// full drawer height immediately, even on the first visible frame.
+			trigger(true)
+			if got := siblingY(); abs32(got-openY) > 0.5 {
+				t.Fatalf("ReduceMotion opened at %.2f, want settled position %.2f on the first frame", got, openY)
+			}
+			trigger(false)
+			if got := siblingY(); abs32(got-baseY) > 0.5 {
+				t.Fatalf("ReduceMotion closed at %.2f, want %.2f on the first frame", got, baseY)
 			}
 			tt.SetReduceMotion(false)
 			tt.Frame()
