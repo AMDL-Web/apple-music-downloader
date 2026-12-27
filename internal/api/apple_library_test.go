@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/applelibrary"
@@ -657,46 +658,60 @@ func TestAppleLibraryDownloadSinglePassScanMultiPage(t *testing.T) {
 
 func TestPublicSearchDoesNotWaitForColdLogin(t *testing.T) {
 	t.Parallel()
-	p := usertoken.New()
-	defer p.Close()
-	started, release := make(chan struct{}), make(chan struct{})
-	p.UseNative(usertoken.NativeSource{Fetch: func(ctx context.Context, _ string, _ bool) (wrapper.TokenReply, error) {
-		close(started)
+	synctest.Test(t, func(t *testing.T) {
+		p := usertoken.New()
+		started, release := make(chan struct{}), make(chan struct{})
+		released := false
+		releaseToken := func() {
+			if !released {
+				released = true
+				close(release)
+			}
+		}
+		defer func() {
+			releaseToken()
+			p.Close()
+		}()
+		p.UseNative(usertoken.NativeSource{Fetch: func(ctx context.Context, _ string, _ bool) (wrapper.TokenReply, error) {
+			close(started)
+			select {
+			case <-release:
+				return wrapper.TokenReply{MusicToken: mutToken}, nil
+			case <-ctx.Done():
+				return wrapper.TokenReply{}, ctx.Err()
+			}
+		}})
+		catalog := &fakeCatalog{t: t, search: sampleSearch()}
+		cfg := config.Default()
+		cfg.Catalog.DefaultStorefront = "us"
+		s := newServer(t, Deps{Config: config.NewStore(cfg), Catalog: catalog, Tokens: p, AppleLibrary: &fakeAppleLibrary{}}).Routes()
+		done := make(chan int, 1)
+		go func() { done <- requestJSON(t, s, http.MethodGet, "/api/v1/search?term=cold", "").Code }()
 		select {
-		case <-release:
-			return wrapper.TokenReply{MusicToken: mutToken}, nil
-		case <-ctx.Done():
-			return wrapper.TokenReply{}, ctx.Err()
+		case <-started:
+		case <-time.After(time.Second):
+			releaseToken()
+			<-done
+			t.Fatal("cold search did not warm token")
 		}
-	}})
-	catalog := &fakeCatalog{t: t, search: sampleSearch()}
-	cfg := config.Default()
-	cfg.Catalog.DefaultStorefront = "us"
-	s := newServer(t, Deps{Config: config.NewStore(cfg), Catalog: catalog, Tokens: p, AppleLibrary: &fakeAppleLibrary{}}).Routes()
-	done := make(chan int, 1)
-	go func() { done <- requestJSON(t, s, http.MethodGet, "/api/v1/search?term=cold", "").Code }()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("cold search did not warm token")
-	}
-	select {
-	case status := <-done:
-		if status != 200 || catalog.searchToken != "" {
-			t.Fatalf("cold search returned %d or waited for credentials", status)
+		select {
+		case status := <-done:
+			if status != 200 || catalog.searchToken != "" {
+				t.Fatalf("cold search returned %d or waited for credentials", status)
+			}
+		case <-time.After(time.Second):
+			releaseToken()
+			<-done
+			t.Fatal("public search blocked on optional account")
 		}
-	case <-time.After(time.Second):
-		close(release)
-		<-done
-		t.Fatal("public search blocked on optional account")
-	}
-	close(release)
-	if p.Token(cfg).Value == "" {
-		t.Fatal("credential never warmed")
-	}
-	if status := requestJSON(t, s, http.MethodGet, "/api/v1/search?term=warm", "").Code; status != 200 || catalog.searchToken != mutToken {
-		t.Fatalf("warm search returned %d or lost credential", status)
-	}
+		releaseToken()
+		if p.Token(cfg).Value == "" {
+			t.Fatal("credential never warmed")
+		}
+		if status := requestJSON(t, s, http.MethodGet, "/api/v1/search?term=warm", "").Code; status != 200 || catalog.searchToken != mutToken {
+			t.Fatalf("warm search returned %d or lost credential", status)
+		}
+	})
 }
 
 func TestSearchStopsOfferingRefusedManualCredential(t *testing.T) {

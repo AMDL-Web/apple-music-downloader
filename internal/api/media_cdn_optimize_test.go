@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -165,186 +166,182 @@ func TestSynthesizeMediaCDNPresets(t *testing.T) {
 
 func TestMediaCDNOptimizeLifecycleAndCancel(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		srv := newServer(t, Deps{})
+		routes := srv.Routes()
 
-	srv := newServer(t, Deps{})
-	routes := srv.Routes()
-
-	rec := requestJSON(t, routes, http.MethodGet, "/api/v1/config/media-cdn/optimize", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("initial GET status = %d", rec.Code)
-	}
-	var snap MediaCDNOptimizeSnapshot
-	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
-		t.Fatal(err)
-	}
-	if snap.State != mediaCDNOptimizeStateIdle {
-		t.Fatalf("initial state = %q, want idle", snap.State)
-	}
-
-	srv.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr {
-		return []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10")}
-	}
-	srv.mediaCDNOpt.discover = func(_ context.Context, _ string) []mediaCDNCandidate {
-		return []mediaCDNCandidate{
-			{Addr: netip.MustParseAddr("221.231.47.26"), CNAME: "aod.itunes.apple.com.w.alikunlun.com.", Region: "CN", Configured: true},
-			{Addr: netip.MustParseAddr("36.156.19.195"), CNAME: "k128-iosapps-all.gslb.ksyuncdn.com.", Region: "CN"},
-			{Addr: netip.MustParseAddr("17.253.85.137"), CNAME: "aod.itunes.g.aaplimg.com.", Region: "HK"},
-			{Addr: netip.MustParseAddr("121.17.122.56"), CNAME: "aod.itunes.apple.com.w.alikunlun.com.", Region: "CN"},
+		rec := requestJSON(t, routes, http.MethodGet, "/api/v1/config/media-cdn/optimize", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("initial GET status = %d", rec.Code)
 		}
-	}
-	srv.mediaCDNOpt.triage = func(_ context.Context, c mediaCDNCandidate) mediaCDNTriageOutcome {
-		switch c.Addr.String() {
-		case "221.231.47.26":
-			return mediaCDNTriageOutcome{OK: true, LatencyMS: 19, Via: "ens-cache14.cn7444", Server: "Tengine"}
-		case "36.156.19.195":
-			return mediaCDNTriageOutcome{OK: true, LatencyMS: 22, Server: "nginx", XCache: "MISS KS-CLOUD"}
-		case "17.253.85.137":
-			return mediaCDNTriageOutcome{OK: true, LatencyMS: 45, Via: "1.1 hkhkg1-edge-fx-014.ts.apple.com"}
-		case "121.17.122.56":
-			return mediaCDNTriageOutcome{OK: true, LatencyMS: 15, Via: "ens-cache2.cn1234", Server: "Tengine"}
-		default:
-			return mediaCDNTriageOutcome{}
+		var snap MediaCDNOptimizeSnapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+			t.Fatal(err)
 		}
-	}
-	srv.mediaCDNOpt.resolveHot = func(_ context.Context, _ bool) (mediaCDNProbeAsset, error) {
-		return mediaCDNProbeAsset{URL: "https://aod.itunes.apple.com/hot.mp4", Host: "aod.itunes.apple.com", Label: "Hot Song · CN"}, nil
-	}
-	srv.mediaCDNOpt.resolveCold = func(_ context.Context, _ uint64) (mediaCDNProbeAsset, error) {
-		return mediaCDNProbeAsset{URL: "https://aod.itunes.apple.com/cold.mp4", Host: "aod.itunes.apple.com", Label: "Cold Track", RangeStart: 4 << 20, RangeLen: 4 << 20}, nil
-	}
-	srv.mediaCDNOpt.bench = func(_ context.Context, c mediaCDNCandidate, asset mediaCDNProbeAsset, _ time.Duration) mediaCDNBenchOutcome {
-		isCold := asset.RangeStart > 0
-		switch c.Addr.String() {
-		case "221.231.47.26":
-			if isCold {
-				return mediaCDNBenchOutcome{OK: true, LatencyMS: 120, SpeedMBps: 7.4, CacheStatus: "hit", BytesTested: 4 << 20}
+		if snap.State != mediaCDNOptimizeStateIdle {
+			t.Fatalf("initial state = %q, want idle", snap.State)
+		}
+
+		srv.mediaCDNOpt.network = func(netip.Addr) mediaCDNNetwork {
+			return mediaCDNNetwork{v4: netip.MustParseAddr("192.0.2.1")}
+		}
+		srv.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr {
+			return []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10")}
+		}
+		srv.mediaCDNOpt.discover = func(_ context.Context, _ string) []mediaCDNCandidate {
+			return []mediaCDNCandidate{
+				{Addr: netip.MustParseAddr("221.231.47.26"), CNAME: "aod.itunes.apple.com.w.alikunlun.com.", Region: "CN", Configured: true},
+				{Addr: netip.MustParseAddr("36.156.19.195"), CNAME: "k128-iosapps-all.gslb.ksyuncdn.com.", Region: "CN"},
+				{Addr: netip.MustParseAddr("17.253.85.137"), CNAME: "aod.itunes.g.aaplimg.com.", Region: "HK"},
+				{Addr: netip.MustParseAddr("121.17.122.56"), CNAME: "aod.itunes.apple.com.w.alikunlun.com.", Region: "CN"},
 			}
-			return mediaCDNBenchOutcome{OK: true, LatencyMS: 20, SpeedMBps: 58.2, CacheStatus: "hit", BytesTested: 6 << 20}
-		case "36.156.19.195":
-			if isCold {
-				return mediaCDNBenchOutcome{OK: true, LatencyMS: 140, SpeedMBps: 6.5, CacheStatus: "miss", BytesTested: 4 << 20}
+		}
+		srv.mediaCDNOpt.triage = func(_ context.Context, c mediaCDNCandidate) mediaCDNTriageOutcome {
+			switch c.Addr.String() {
+			case "221.231.47.26":
+				return mediaCDNTriageOutcome{OK: true, LatencyMS: 19, Via: "ens-cache14.cn7444", Server: "Tengine"}
+			case "36.156.19.195":
+				return mediaCDNTriageOutcome{OK: true, LatencyMS: 22, Server: "nginx", XCache: "MISS KS-CLOUD"}
+			case "17.253.85.137":
+				return mediaCDNTriageOutcome{OK: true, LatencyMS: 45, Via: "1.1 hkhkg1-edge-fx-014.ts.apple.com"}
+			case "121.17.122.56":
+				return mediaCDNTriageOutcome{OK: true, LatencyMS: 15, Via: "ens-cache2.cn1234", Server: "Tengine"}
+			default:
+				return mediaCDNTriageOutcome{}
 			}
-			return mediaCDNBenchOutcome{OK: true, LatencyMS: 24, SpeedMBps: 73.4, CacheStatus: "hit", BytesTested: 6 << 20}
-		case "17.253.85.137":
-			if isCold {
-				return mediaCDNBenchOutcome{OK: true, LatencyMS: 65, SpeedMBps: 24.8, CacheStatus: "miss", BytesTested: 4 << 20}
+		}
+		srv.mediaCDNOpt.resolveHot = func(_ context.Context, _ bool) (mediaCDNProbeAsset, error) {
+			return mediaCDNProbeAsset{URL: "https://aod.itunes.apple.com/hot.mp4", Host: "aod.itunes.apple.com", Label: "Hot Song · CN"}, nil
+		}
+		srv.mediaCDNOpt.resolveCold = func(_ context.Context, _ uint64) (mediaCDNProbeAsset, error) {
+			return mediaCDNProbeAsset{URL: "https://aod.itunes.apple.com/cold.mp4", Host: "aod.itunes.apple.com", Label: "Cold Track", RangeStart: 4 << 20, RangeLen: 4 << 20}, nil
+		}
+		srv.mediaCDNOpt.bench = func(_ context.Context, c mediaCDNCandidate, asset mediaCDNProbeAsset, _ time.Duration) mediaCDNBenchOutcome {
+			isCold := asset.RangeStart > 0
+			switch c.Addr.String() {
+			case "221.231.47.26":
+				if isCold {
+					return mediaCDNBenchOutcome{OK: true, LatencyMS: 120, SpeedMBps: 7.4, CacheStatus: "hit", BytesTested: 4 << 20}
+				}
+				return mediaCDNBenchOutcome{OK: true, LatencyMS: 20, SpeedMBps: 58.2, CacheStatus: "hit", BytesTested: 6 << 20}
+			case "36.156.19.195":
+				if isCold {
+					return mediaCDNBenchOutcome{OK: true, LatencyMS: 140, SpeedMBps: 6.5, CacheStatus: "miss", BytesTested: 4 << 20}
+				}
+				return mediaCDNBenchOutcome{OK: true, LatencyMS: 24, SpeedMBps: 73.4, CacheStatus: "hit", BytesTested: 6 << 20}
+			case "17.253.85.137":
+				if isCold {
+					return mediaCDNBenchOutcome{OK: true, LatencyMS: 65, SpeedMBps: 24.8, CacheStatus: "miss", BytesTested: 4 << 20}
+				}
+				return mediaCDNBenchOutcome{OK: true, LatencyMS: 46, SpeedMBps: 34.1, CacheStatus: "hit", BytesTested: 6 << 20}
+			case "121.17.122.56":
+				return mediaCDNBenchOutcome{OK: true, LatencyMS: 16, SpeedMBps: 3.2, CacheStatus: "miss", BytesTested: 2 << 20}
+			default:
+				return mediaCDNBenchOutcome{}
 			}
-			return mediaCDNBenchOutcome{OK: true, LatencyMS: 46, SpeedMBps: 34.1, CacheStatus: "hit", BytesTested: 6 << 20}
-		case "121.17.122.56":
-			return mediaCDNBenchOutcome{OK: true, LatencyMS: 16, SpeedMBps: 3.2, CacheStatus: "miss", BytesTested: 2 << 20}
-		default:
-			return mediaCDNBenchOutcome{}
 		}
-	}
 
-	srv.mediaCDNOpt.benchPool = func(_ context.Context, _ mediaCDNProbeAsset, ips []netip.Addr, _ int64) float64 {
-		if len(ips) == 0 {
-			return 51.24
+		srv.mediaCDNOpt.benchPool = func(_ context.Context, _ mediaCDNProbeAsset, ips []netip.Addr, _ int64) float64 {
+			if len(ips) == 0 {
+				return 51.24
+			}
+			return 35
 		}
-		return 35
-	}
 
-	srv.mediaCDNOpt.resolveValidation = func(_ context.Context, _ uint64, hot, cold mediaCDNProbeAsset) []mediaCDNProbeAsset {
-		if hot.Label != "Hot Song · CN" || cold.Label != "Cold Track" {
-			return nil
+		srv.mediaCDNOpt.resolveValidation = func(_ context.Context, _ uint64, hot, cold mediaCDNProbeAsset) []mediaCDNProbeAsset {
+			if hot.Label != "Hot Song · CN" || cold.Label != "Cold Track" {
+				return nil
+			}
+			return []mediaCDNProbeAsset{{Label: "Third"}, {Label: "Fourth"}, {Label: "Fifth"}, {Label: "Sixth"}}
 		}
-		return []mediaCDNProbeAsset{{Label: "Third"}, {Label: "Fourth"}, {Label: "Fifth"}, {Label: "Sixth"}}
-	}
-	srv.mediaCDNOpt.benchValidation = func(_ context.Context, _ []mediaCDNProbeAsset, ips []netip.Addr, _ int64) (float64, map[string][]netip.Addr) {
-		if len(ips) == 0 {
-			return 70, map[string][]netip.Addr{mediaCDNProbeHost: {netip.MustParseAddr("192.0.2.10")}}
+		srv.mediaCDNOpt.benchValidation = func(_ context.Context, _ []mediaCDNProbeAsset, ips []netip.Addr, _ int64) (float64, map[string][]netip.Addr) {
+			if len(ips) == 0 {
+				return 70, map[string][]netip.Addr{mediaCDNProbeHost: {netip.MustParseAddr("192.0.2.10")}}
+			}
+			return 50, nil
 		}
-		return 50, nil
-	}
-	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize", `{"current_value":"221.231.47.26"}`)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("POST start status = %d, body = %s", rec.Code, rec.Body.String())
-	}
+		rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize", `{"current_value":"221.231.47.26"}`)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("POST start status = %d, body = %s", rec.Code, rec.Body.String())
+		}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+		synctest.Wait()
 		rec = requestJSON(t, routes, http.MethodGet, "/api/v1/config/media-cdn/optimize", "")
 		snap = MediaCDNOptimizeSnapshot{}
 		if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
 			t.Fatal(err)
 		}
-		if snap.State == mediaCDNOptimizeStateCompleted {
-			break
+		if snap.State != mediaCDNOptimizeStateCompleted {
+			t.Fatalf("final state = %q (%+v), want completed", snap.State, snap)
 		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if snap.State != mediaCDNOptimizeStateCompleted {
-		t.Fatalf("final state = %q (%+v), want completed", snap.State, snap)
-	}
-	if !snap.ThroughputTested || !snap.ColdTested || len(snap.Nodes) != 4 {
-		t.Fatalf("snap = %+v, want throughput_tested=true cold_tested=true and 4 nodes", snap)
-	}
-	if snap.Nodes[0].IP != "36.156.19.195" || snap.Nodes[0].HotCache != "hit" || snap.Nodes[3].IP != "121.17.122.56" {
-		t.Fatalf("node ranking = %+v", snap.Nodes)
-	}
-	if snap.Validation != "passed" || len(snap.Presets) != 3 || len(snap.Presets[0].ValidationMBps) != 2 || snap.Presets[0].ID != "dns" || snap.Presets[0].Value != "" || !snap.Presets[0].Recommended || snap.Presets[0].PoolMBps != 51.2 {
-		t.Fatalf("faster DNS should beat both the original and proposed pools: %+v", snap.Presets)
-	}
-	if snap.Nodes[2].ColdMBps != 24.8 || snap.Nodes[2].ColdCache != "miss" {
-		t.Fatalf("cold sample missing: %+v", snap.Nodes[2])
-	}
-	if snap.Nodes[1].ColdCache != "hit" || snap.Nodes[1].ColdMBps != 0 {
-		t.Fatalf("already cached sample counted as a cache miss: %+v", snap.Nodes[1])
-	}
-	srv.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.99")} }
-	if got := readCDNSnapshot(t, srv); got.State != "completed" {
-		t.Fatal("ordinary DNS rotation invalidated the measurement")
-	}
-	srv.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr {
-		return []netip.Addr{netip.MustParseAddr("203.0.113.11"), netip.MustParseAddr("2001:db8::10")}
-	}
-	if got := readCDNSnapshot(t, srv); got.State != "stale" || got.Note != "dns_changed" || len(got.Presets) != 0 {
-		t.Fatal("recommended removing a pin after losing all measured DNS subnets", got)
-	}
+		if !snap.ThroughputTested || !snap.ColdTested || len(snap.Nodes) != 4 {
+			t.Fatalf("snap = %+v, want throughput_tested=true cold_tested=true and 4 nodes", snap)
+		}
+		if snap.Nodes[0].IP != "36.156.19.195" || snap.Nodes[0].HotCache != "hit" || snap.Nodes[3].IP != "121.17.122.56" {
+			t.Fatalf("node ranking = %+v", snap.Nodes)
+		}
+		if snap.Validation != "passed" || len(snap.Presets) != 3 || len(snap.Presets[0].ValidationMBps) != 2 || snap.Presets[0].ID != "dns" || snap.Presets[0].Value != "" || !snap.Presets[0].Recommended || snap.Presets[0].PoolMBps != 51.2 {
+			t.Fatalf("faster DNS should beat both the original and proposed pools: %+v", snap.Presets)
+		}
+		if snap.Nodes[2].ColdMBps != 24.8 || snap.Nodes[2].ColdCache != "miss" {
+			t.Fatalf("cold sample missing: %+v", snap.Nodes[2])
+		}
+		if snap.Nodes[1].ColdCache != "hit" || snap.Nodes[1].ColdMBps != 0 {
+			t.Fatalf("already cached sample counted as a cache miss: %+v", snap.Nodes[1])
+		}
+		srv.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.99")} }
+		if got := readCDNSnapshot(t, srv); got.State != "completed" {
+			t.Fatal("ordinary DNS rotation invalidated the measurement")
+		}
+		srv.mediaCDNOpt.lookupDNS = func(context.Context, string) []netip.Addr {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.11"), netip.MustParseAddr("2001:db8::10")}
+		}
+		if got := readCDNSnapshot(t, srv); got.State != "stale" || got.Note != "dns_changed" || len(got.Presets) != 0 {
+			t.Fatal("recommended removing a pin after losing all measured DNS subnets", got)
+		}
 
-	// Verify RTT-only graceful fallback when probe asset lookup fails.
-	srv.mediaCDNOpt.resolveHot = func(_ context.Context, _ bool) (mediaCDNProbeAsset, error) {
-		return mediaCDNProbeAsset{}, errors.New("offline")
-	}
-	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize", `{}`)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("second POST status = %d", rec.Code)
-	}
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+		// Verify RTT-only graceful fallback when probe asset lookup fails.
+		srv.mediaCDNOpt.resolveHot = func(_ context.Context, _ bool) (mediaCDNProbeAsset, error) {
+			return mediaCDNProbeAsset{}, errors.New("offline")
+		}
+		rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize", `{}`)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("second POST status = %d", rec.Code)
+		}
+		synctest.Wait()
 		rec = requestJSON(t, routes, http.MethodGet, "/api/v1/config/media-cdn/optimize", "")
 		snap = MediaCDNOptimizeSnapshot{}
 		_ = json.Unmarshal(rec.Body.Bytes(), &snap)
-		if snap.State == mediaCDNOptimizeStateCompleted {
-			break
+		if snap.State != mediaCDNOptimizeStateCompleted {
+			t.Fatalf("rtt fallback state = %q (%+v), want completed", snap.State, snap)
 		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if snap.ThroughputTested || snap.Note != "rtt_only" || len(snap.Presets) == 0 || snap.Presets[0].Recommended {
-		t.Fatalf("rtt fallback snap = %+v, want throughput_tested=false note=rtt_only with presets", snap)
-	}
+		if snap.ThroughputTested || snap.Note != "rtt_only" || len(snap.Presets) == 0 || snap.Presets[0].Recommended {
+			t.Fatalf("rtt fallback snap = %+v, want throughput_tested=false note=rtt_only with presets", snap)
+		}
 
-	// Verify cancellation mid-run releases cleanly.
-	started := make(chan struct{})
-	srv.mediaCDNOpt.discover = func(ctx context.Context, _ string) []mediaCDNCandidate {
-		close(started)
-		<-ctx.Done()
-		return nil
-	}
-	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize", `{}`)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("cancel test POST status = %d", rec.Code)
-	}
-	<-started
-	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize/cancel", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("cancel POST status = %d", rec.Code)
-	}
-	snap = MediaCDNOptimizeSnapshot{}
-	_ = json.Unmarshal(rec.Body.Bytes(), &snap)
-	if snap.State != mediaCDNOptimizeStateCancelled {
-		t.Fatalf("after cancel state = %q, want cancelled", snap.State)
-	}
+		// Verify cancellation mid-run releases cleanly.
+		started := make(chan struct{})
+		srv.mediaCDNOpt.discover = func(ctx context.Context, _ string) []mediaCDNCandidate {
+			close(started)
+			<-ctx.Done()
+			return nil
+		}
+		rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize", `{}`)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("cancel test POST status = %d", rec.Code)
+		}
+		<-started
+		rec = requestJSON(t, routes, http.MethodPost, "/api/v1/config/media-cdn/optimize/cancel", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("cancel POST status = %d", rec.Code)
+		}
+		synctest.Wait()
+		snap = MediaCDNOptimizeSnapshot{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &snap)
+		if snap.State != mediaCDNOptimizeStateCancelled {
+			t.Fatalf("after cancel state = %q, want cancelled", snap.State)
+		}
+	})
 }
 
 func TestMediaCDNProposalsRequirePoolEvidence(t *testing.T) {
