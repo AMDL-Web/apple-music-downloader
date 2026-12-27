@@ -4,7 +4,7 @@ name: Desktop macOS Worker
 # (`avrea-macos-latest-8-vcpu`), GitHub's hosted `macos-latest`, or the
 # repository's self-hosted macOS runner (`[self-hosted, macOS, amdl-macos]`).
 # Running Avrea in an isolated worker run guarantees that an Avrea free-tier
-# quota cancellation only cancels this worker (never release.yml), letting the
+# quota cancellation only cancels this worker (never the parent release), letting the
 # coordinator fall back immediately to GitHub's hosted `macos-latest`.
 run-name: Desktop macOS (${{ inputs.runner }} · ${{ inputs.arch }} · ${{ inputs.version }} · ${{ inputs.race_id }})
 

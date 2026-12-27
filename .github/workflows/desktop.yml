@@ -5,6 +5,7 @@ name: Desktop
 # installer(s), and Linux archive(s) and Debian package(s).
 #
 # Target matrix (resolved by .github/scripts/desktop-release-matrix.mjs):
+#   - Main snapshots: signed darwin/arm64 and linux/amd64 update archives.
 #   - Stable releases (vX.Y.Z): full 6-platform matrix
 #     (darwin/{arm64,amd64}, windows/{amd64,arm64}, linux/{amd64,arm64}).
 #   - Prereleases: darwin/arm64, windows/amd64 and linux/amd64 by default.

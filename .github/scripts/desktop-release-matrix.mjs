@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Single source of truth for the AMDL Desktop release matrix and publish
-// verification expectations shared by desktop.yml and release.yml.
+// verification expectations shared by desktop.yml and publish-release.yml.
 //
 // Tracks:
 //   - Stable releases (vX.Y.Z): full 6-platform matrix

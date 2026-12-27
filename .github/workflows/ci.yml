@@ -48,7 +48,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 # Pull requests share a group per ref and cancel superseded runs; workflow_call
-# inherits concurrency control from its caller (`main.yml` / `release.yml`).
+# inherits concurrency control from its caller (`main.yml`).
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

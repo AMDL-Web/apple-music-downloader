@@ -83,7 +83,6 @@ export function buildConfig(
       : resolveUpdaterDeltas(version, env)
     : undefined;
 
-
   const macosEntitlements = env.MACOS_ENTITLEMENTS?.trim() || "";
   const macosProvisioningProfile =
     env.MACOS_PROVISIONING_PROFILE?.trim() || "";
