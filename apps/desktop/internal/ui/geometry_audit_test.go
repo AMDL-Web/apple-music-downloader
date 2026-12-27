@@ -3,10 +3,7 @@
 package ui
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"html/template"
 	"image"
 	"math"
 	"os"
@@ -20,9 +17,10 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
 )
 
-// TestGeometryAudit is an optional single-revision review tool. It reuses
+// TestGeometryAudit is a single-revision review tool. It reuses
 // the live GPU scene inventory without changing its manifest or pass/fail
 // policy. Findings are advisory. A broken capture must still fail the run.
 func TestGeometryAudit(t *testing.T) {
@@ -40,10 +38,21 @@ func TestGeometryAudit(t *testing.T) {
 		selector = "desktop"
 	}
 	filter := parseGPUDiffSceneFilter(selector)
+	allCaptions := len(filter) == 0 || filter["desktop"] || filter["caption"]
 	themes := parseGPUDiffThemes(os.Getenv(gpuDiffThemeEnv))
-	report := auditReport{Scale: scale, Locale: gpuDiffLocale(), Themes: themes}
+	report := auditReport{
+		Scale: scale, Locale: gpuDiffLocale(), Themes: themes,
+		// Keep both JSON arrays iterable even on a clean, single-scene run.
+		SkippedMotion: []string{}, Groups: []auditGroup{},
+	}
+	if !slices.Contains(locales.Supported, report.Locale) {
+		t.Fatalf("unsupported locale %q", report.Locale)
+	}
 	var records []gpuDiffSceneRecord
 	for _, th := range themes {
+		if th != "dark" && th != "light" {
+			t.Fatalf("unsupported theme %q", th)
+		}
 		s := &gpuDiffSession{t: t, listing: true, scale: scale, filter: filter, seenIDs: map[string]bool{}}
 		if len(themes) > 1 {
 			s.themeSuffix = "-" + th
@@ -58,10 +67,13 @@ func TestGeometryAudit(t *testing.T) {
 		}
 		s.run(th)
 		records = append(records, s.records...)
-		if len(filter) == 0 || filter["desktop"] || filter["caption"] {
+		if allCaptions || strings.Contains(selector, "caption-") {
 			auditTitleBars(t, th, scale, func(id string, tt *ui.Tester, bar ui.TitleBar) {
-				report.scan(t, dir, id+s.themeSuffix, tt, bar)
-				records = append(records, gpuDiffSceneRecord{ID: id + s.themeSuffix, Group: "caption"})
+				full := id + s.themeSuffix
+				if allCaptions || filter[id] || filter[full] {
+					report.scan(t, dir, full, tt, bar)
+					records = append(records, gpuDiffSceneRecord{ID: full, BaseID: id, Group: "caption"})
+				}
 			})
 		}
 	}
@@ -136,93 +148,34 @@ func (r *auditReport) scan(t *testing.T, dir, id string, tt *ui.Tester, bar ui.T
 			continue
 		}
 		g := auditGroup{auditHit: h, Scenes: []string{id}}
+		pixelBox := h.region(f.Scale, tt.Scene().Width, tt.Scene().Height)
+		g.Crop = ui.Rect{X: float32(pixelBox.Min.X) / f.Scale, Y: float32(pixelBox.Min.Y) / f.Scale,
+			W: float32(pixelBox.Dx()) / f.Scale, H: float32(pixelBox.Dy()) / f.Scale}
 		if os.Getenv(testkit.SkipGPUTestsEnv) != "1" {
 			g.PNG = fmt.Sprintf("region-%03d.png", len(r.Groups)+1)
-			a, b := h.Reference, h.Subject
-			// Keep enough of the enclosing shell to see the end and both
-			// adjacent edges at native detail, even on very wide fields.
-			if h.Rule == "nested-insets" {
-				if b.Center().X > a.Center().X {
-					x := max(a.X, b.X-a.H)
-					a.W, a.X = a.X+a.W-x, x
-				} else {
-					a.W = min(a.W, b.X+b.W+a.H-a.X)
-				}
-			}
-			scale := f.Scale
-			pixelBox := image.Rect(
-				int(math.Floor(float64((min(a.X, b.X)-12)*scale))),
-				int(math.Floor(float64((min(a.Y, b.Y)-12)*scale))),
-				int(math.Ceil(float64((max(a.X+a.W, b.X+b.W)+12)*scale))),
-				int(math.Ceil(float64((max(a.Y+a.H, b.Y+b.H)+12)*scale))),
-			).Intersect(image.Rect(0, 0, tt.Scene().Width, tt.Scene().Height))
 			img := testkit.RenderRegion(t, tt, pixelBox)
 			writeGPUDiffPNG(t, filepath.Join(dir, g.PNG), img)
-			g.Crop = ui.Rect{X: float32(pixelBox.Min.X) / scale, Y: float32(pixelBox.Min.Y) / scale, W: float32(pixelBox.Dx()) / scale, H: float32(pixelBox.Dy()) / scale}
 		}
 		r.Groups = append(r.Groups, g)
 	}
 }
 
-func (r *auditReport) write(t *testing.T, dir string) {
-	t.Helper()
-	data, err := json.MarshalIndent(r, "", "  ")
-	if err != nil {
-		t.Fatal(err)
+func (h auditHit) region(scale float32, width, height int) image.Rectangle {
+	a, b := h.Reference, h.Subject
+	// Keep enough of the enclosing shell to see the end and both
+	// adjacent edges at native detail, even on very wide fields.
+	if h.Rule == "nested-insets" {
+		if b.Center().X > a.Center().X {
+			x := max(a.X, b.X-a.H)
+			a.W, a.X = a.X+a.W-x, x
+		} else {
+			a.W = min(a.W, b.X+b.W+a.H-a.X)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "report.json"), append(data, '\n'), 0644); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	tmpl, err := template.New("audit").Funcs(template.FuncMap{
-		"join": strings.Join,
-		"add":  func(a, b float32) float32 { return a + b },
-		"px":   func(dip float32) float32 { return dip * r.Scale },
-	}).Parse(auditHTML)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tmpl.Execute(&out, r); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "index.html")
-	if err := os.WriteFile(path, out.Bytes(), 0644); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("%d scenes, %d motion frames skipped, %d observations in %d groups: %s", len(r.Frames), len(r.SkippedMotion), r.Findings, len(r.Groups), path)
-	for _, g := range r.Groups {
-		t.Logf("%s [%s] %.2f DIP — %s (%d scenes)", g.Scenes[0], g.Rule, g.DeltaDIP, g.Detail, len(g.Scenes))
-	}
+	return image.Rect(
+		int(math.Floor(float64((min(a.X, b.X)-12)*scale))),
+		int(math.Floor(float64((min(a.Y, b.Y)-12)*scale))),
+		int(math.Ceil(float64((max(a.X+a.W, b.X+b.W)+12)*scale))),
+		int(math.Ceil(float64((max(a.Y+a.H, b.Y+b.H)+12)*scale))),
+	).Intersect(image.Rect(0, 0, width, height))
 }
-
-const auditHTML = `<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AMDL · Geometry review</title>
-<style>
-body{font:15px/1.5 system-ui;background:#151619;color:#efeff3;max-width:940px;margin:3em auto;padding:0 20px}
-article{padding:1em 0 2em;border-top:1px solid #46484d}h1,h2{letter-spacing:-.02em}h2{font-size:19px}
-p,summary{color:#c4c5ce}small{color:#9ea4af}svg{display:block;max-width:100%;overflow:hidden;max-height:480px;background:#24262a}
-line{stroke-dasharray:4 4}rect,line{fill:none;stroke-width:1;vector-effect:non-scaling-stroke}summary{cursor:pointer}
-label{display:block;margin-bottom:1em}body:has(input:not(:checked)) :is(rect,line){display:none}
-</style>
-<h1>Geometry review</h1>
-<p>{{len .Frames}} scenes at {{.Scale}}× · {{.Locale}} · {{join .Themes " / "}} · {{len .SkippedMotion}} motion frames skipped · {{.Findings}} observations in {{len .Groups}} groups</p>
-<p>Review hints only. Bounds are in window DIPs. Title bar regions are simulated. Each crop shows the first occurrence.</p>
-{{if and .Groups (index .Groups 0).PNG}}<label><input type=checkbox checked> Mark <span style="color:#44edff">reference</span> and <span style="color:#ff9872">subject</span></label>{{end}}
-{{range .Groups}}<article>
-<h2>{{.Rule}} · {{printf "%.2f" .DeltaDIP}} DIP</h2>
-<p>{{.Detail}}</p>
-{{if .PNG}}<svg width="{{px .Crop.W}}" viewBox="{{.Crop.X}} {{.Crop.Y}} {{.Crop.W}} {{.Crop.H}}" role="img" aria-label="{{.Detail}}">
-<image href="{{.PNG}}" x="{{.Crop.X}}" y="{{.Crop.Y}}" width="{{.Crop.W}}" height="{{.Crop.H}}"/>
-<rect rx="{{.ReferenceRadius}}" x="{{.Reference.X}}" y="{{.Reference.Y}}" width="{{.Reference.W}}" height="{{.Reference.H}}" stroke="#44edff"/>
-<rect rx="{{.SubjectRadius}}" x="{{.Subject.X}}" y="{{.Subject.Y}}" width="{{.Subject.W}}" height="{{.Subject.H}}" stroke="#ff9872"/>
-{{if or (eq .Rule "row-axis") (eq .Rule "caption-axis")}}
-<line x1="{{.Crop.X}}" x2="{{add .Crop.X .Crop.W}}" y1="{{.Reference.Center.Y}}" y2="{{.Reference.Center.Y}}" stroke="#44edff"/>
-<line x1="{{.Crop.X}}" x2="{{add .Crop.X .Crop.W}}" y1="{{.Subject.Center.Y}}" y2="{{.Subject.Center.Y}}" stroke="#ff9872"/>
-{{else if or (eq .Rule "strip-axis") (eq .Rule "handle-axis")}}
-<line x1="{{.Reference.Center.X}}" x2="{{.Reference.Center.X}}" y1="{{.Crop.Y}}" y2="{{add .Crop.Y .Crop.H}}" stroke="#44edff"/>
-<line x1="{{.Subject.Center.X}}" x2="{{.Subject.Center.X}}" y1="{{.Crop.Y}}" y2="{{add .Crop.Y .Crop.H}}" stroke="#ff9872"/>
-{{end}}</svg>
-{{else}}<p>Reference {{.Reference}} · Subject {{.Subject}}</p>{{end}}
-<details><summary>{{index .Scenes 0}} · {{len .Scenes}} {{if eq (len .Scenes) 1}}occurrence{{else}}occurrences{{end}}</summary>{{join .Scenes " · "}}</details>
-</article>{{else}}<p>No candidates in this selection.</p>{{end}}</html>`

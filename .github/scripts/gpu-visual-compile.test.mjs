@@ -95,6 +95,28 @@ test('compileProbeBinary: same-source overlay sync, read-only trees, MV omission
   }
 });
 
+test('cross-revision GPU builds isolate the geometry audit tied to each revision', async (t) => {
+  const root = mkTmp(t), head = path.join(root, 'head'), base = path.join(root, 'base');
+  const bin = path.join(root, 'probe.test');
+  // Each audit compiles against its own app and probe. Mixing either audit
+  // into the HEAD probe + base app would require a symbol that does not exist.
+  writePkg(base, 'base', {
+    'gpu_visual_diff_test.go': makeProbe('old') + '\nfunc oldProbeHook() {}\n',
+    'geometry_audit_test.go': 'package ui\nfunc audit() { oldProbeHook() }\n',
+    'geometry_audit_checks_test.go': 'package ui\nvar _ = audit\n',
+  });
+  writePkg(head, 'head', {
+    'gpu_visual_diff_test.go': makeProbe('current'),
+    'feature.go': 'package ui\nfunc newFeature() {}\n',
+    'geometry_audit_test.go': 'package ui\nfunc audit() { newFeature() }\n',
+  });
+  await withEnv({ GOWORK: 'off', GOMAXPROCS: '2', GO_BUILD_FLAGS: '-trimpath' },
+    () => gpuDiff.compileProbeBinary(base, bin, { probeSourceRoot: head }));
+  const { manifest } = await gpuDiff.executeProbeBinary(bin, base, path.join(root, 'out'), RUN);
+  assert.equal(manifest.scenes[0].id, 'current');
+  assert.equal(manifest.scenes[0].texts[0], 'app=base');
+});
+
 test('base compiler can match exported selectors without replacing HEAD assertions or scene data', async (t) => {
   const root = mkTmp(t), head = path.join(root, 'head'), base = path.join(root, 'base');
   const name = 'gpu_visual_diff_test.go', bin = path.join(root, 'base.test');

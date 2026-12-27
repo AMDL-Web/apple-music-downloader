@@ -167,3 +167,38 @@ func TestAuditIgnoresSinglePixelRounding(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditHeadlessReportSeparatesSimulatedAxes(t *testing.T) {
+	t.Parallel()
+	r := auditReport{Scale: 2}
+	add := func(rule, label string) {
+		hit := auditHit{Rule: rule, Detail: label, DeltaDIP: 2,
+			Reference: ui.Rect{W: 240, H: 60}, Subject: ui.Rect{X: 170, Y: 10, W: 58, H: 40}}
+		r.Groups = append(r.Groups, auditGroup{auditHit: hit, Scenes: []string{"idle", "hover"}, Crop: hit.Reference})
+	}
+	add("caption-axis", "uncertain")
+	add("nested-insets", "</pre><img src=x>")
+	for range 8 {
+		add("row-axis", "nearby")
+	}
+	dir := t.TempDir()
+	r.write(t, dir)
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	summary := read("summary.md")
+	if strings.Contains(summary, "uncertain") || strings.Contains(summary, "<img") ||
+		strings.Count(summary, "idle (2)") != 8 || !strings.Contains(summary, "nested-insets") {
+		t.Fatalf("unexpected Actions summary: %s", summary)
+	}
+	html := read("index.html")
+	if strings.Contains(html, "<image ") || !strings.Contains(html, "uncertain") ||
+		strings.Count(html, "<rect ") != 2*len(r.Groups) || !strings.Contains(html, "hover") {
+		t.Fatalf("headless report omitted geometry or pointed to a missing crop: %s", html)
+	}
+}
