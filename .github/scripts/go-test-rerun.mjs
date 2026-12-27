@@ -69,6 +69,7 @@ export function parseGoTestJson(stdoutText, stderrText = '') {
   const failedPackages = new Set();
   const passedPackages = [];
   const failedTestsByPkg = new Map();
+  const passedTestsByPkg = new Map();
   const pendingTestsByPkg = new Map();
   const outputsByPkg = new Map();
   const nonJsonLines = [];
@@ -110,21 +111,14 @@ export function parseGoTestJson(stdoutText, stderrText = '') {
         pendingTestsByPkg.get(pkg)?.delete(testName);
       }
     }
-    if (action === 'pass' && !testName && pkg) {
+    if (testName && pkg && (action === 'pass' || action === 'fail')) {
+      const results = action === 'pass' ? passedTestsByPkg : failedTestsByPkg;
+      if (!results.has(pkg)) results.set(pkg, new Set());
+      results.get(pkg).add(testName);
+    } else if (!testName && pkg && action === 'pass') {
       passedPackages.push({ pkg, elapsed: Number(ev.Elapsed || 0) });
-    } else if (action === 'fail') {
-      if (testName) {
-        if (!testName.includes('/')) {
-          let set = failedTestsByPkg.get(pkg);
-          if (!set) {
-            set = new Set();
-            failedTestsByPkg.set(pkg, set);
-          }
-          set.add(testName);
-        }
-      } else if (pkg) {
-        failedPackages.add(pkg);
-      }
+    } else if (!testName && pkg && action === 'fail') {
+      failedPackages.add(pkg);
     }
   }
 
@@ -136,7 +130,9 @@ export function parseGoTestJson(stdoutText, stderrText = '') {
   const unrerunnableReasons = new Map();
   const rerunPlan = [];
   for (const pkg of [...failedPackages].sort()) {
-    const tests = [...(failedTestsByPkg.get(pkg) || [])].sort();
+    // Select whole top-level tests, but verify every failing path including subtests.
+    const required = [...(failedTestsByPkg.get(pkg) || [])].sort();
+    const tests = required.filter(name => !name.includes('/'));
     const incompleteTests = [...(pendingTestsByPkg.get(pkg) || [])].sort();
     const pkgOut = (outputsByPkg.get(pkg) || []).join('');
     const diagMatch = pkgOut.match(NON_RETRYABLE_DIAGNOSTIC_RE);
@@ -155,12 +151,13 @@ export function parseGoTestJson(stdoutText, stderrText = '') {
       unrerunnableReasons.set(pkg, 'package-level failure without named test');
     } else {
       const regex = `^(${tests.map(escapeRegex).join('|')})$`;
-      rerunPlan.push({ pkg, tests, regex });
+      rerunPlan.push({ pkg, tests, regex, required });
     }
   }
 
   return {
     passedPackages,
+    passedTestsByPkg,
     failedPackages: [...failedPackages].sort(),
     unrerunnablePackages,
     unrerunnableReasons,
@@ -243,14 +240,26 @@ export function runGoTestWithRerun(argv, options = {}) {
       writeOut(
         `[go-test-rerun] rerunning failed test(s) in ${item.pkg} (attempt ${attempt}/${rerunFails}): ${item.tests.join(', ')}\n`
       );
-      const rerunArgs = ['test', ...preArgs, '-count=1', '-run', item.regex, item.pkg, ...postArgs];
-      const rerunRes = exec(goBin, rerunArgs);
-      if (rerunRes.stdout) writeOut(rerunRes.stdout);
-      if (rerunRes.stderr) writeErr(rerunRes.stderr);
-      if ((rerunRes.status ?? 1) === 0) {
-        passed = true;
+      const rerunArgs = ['test', '-json', ...preArgs, '-count=1', '-run', item.regex, item.pkg, ...postArgs];
+      const res = exec(goBin, rerunArgs);
+      const retry = parseGoTestJson(res.stdout, res.stderr);
+      if (res.stderr) writeErr(res.stderr);
+      for (const line of retry.nonJsonLines) writeOut(line + '\n');
+      for (const chunks of retry.outputsByPkg.values()) {
+        for (const chunk of chunks) writeOut(chunk);
+      }
+      if (res.status !== 0) {
+        if (!retry.failedPackages.length || retry.unrerunnablePackages.length) break;
+        continue;
+      }
+      // A green parent can hide a skip or an entirely different set of children.
+      const missing = item.required.filter(name => !retry.passedTestsByPkg.get(item.pkg)?.has(name));
+      if (missing.length || !retry.passedPackages.some(p => p.pkg === item.pkg)) {
+        writeErr(`[go-test-rerun] missing pass in ${item.pkg}: ${missing.join(', ') || 'package'}\n`);
         break;
       }
+      passed = true;
+      break;
     }
     if (!passed) {
       writeErr(`[go-test-rerun] rerun still failed in ${item.pkg}: ${item.tests.join(', ')}\n`);

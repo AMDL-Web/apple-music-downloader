@@ -17,8 +17,11 @@ test('CLI flushes the original assertion even when a large failing package passe
   // Use Node as the go binary so `go test` runs this fixture with the real
   // CLI's piped stdout/stderr. A short write can lose the entire failure.
   writeFileSync(join(cwd, 'test'), `
-    if (process.argv.includes('-json')) {
-      const Package = 'example/ui', Test = 'TestLate';
+    const Package = 'example/ui', Test = 'TestLate';
+    if (process.argv.includes('-run')) {
+      console.log(JSON.stringify({ Package, Test, Action: 'pass' }));
+      console.log(JSON.stringify({ Package, Action: 'pass' }));
+    } else {
       console.log(JSON.stringify({ Package, Action: 'output', Output: 'x'.repeat(2 ** 20) }));
       console.log(JSON.stringify({ Package, Test, Action: 'output', Output: 'detail.go:12: missing row\\n' }));
       console.log(JSON.stringify({ Package, Test, Action: 'fail' }));
@@ -83,7 +86,7 @@ test('parseGoTestJson separates test-level failures from package-level build/Tes
   assert.deepEqual(parsed.passedPackages, [{ pkg: 'amdl/internal/ok', elapsed: 0.5 }]);
   assert.deepEqual(parsed.unrerunnablePackages, ['amdl/internal/broken']);
   assert.deepEqual(parsed.rerunPlan, [
-    { pkg: 'amdl/internal/media', tests: ['TestFlaky'], regex: '^(TestFlaky)$' },
+    { pkg: 'amdl/internal/media', tests: ['TestFlaky'], regex: '^(TestFlaky)$', required: ['TestFlaky', 'TestFlaky/sub'] },
   ]);
 });
 
@@ -110,13 +113,20 @@ test('runGoTestWithRerun recovers a flaky test with ::warning:: and fails on per
             stderr: '',
           };
         }
-        return { status: 0, stdout: 'ok amdl/internal/media 0.1s\n', stderr: '' };
+        return {
+          status: 0,
+          stdout: [
+            JSON.stringify({ Action: 'pass', Package: 'amdl/internal/media', Test: 'TestFlaky' }),
+            JSON.stringify({ Action: 'pass', Package: 'amdl/internal/media' }),
+          ].join('\n'),
+          stderr: '',
+        };
       },
     }
   );
   assert.equal(rc1, 0);
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1], ['test', '-race', '-count=1', '-run', '^(TestFlaky)$', 'amdl/internal/media']);
+  assert.deepEqual(calls[1], ['test', '-json', '-race', '-count=1', '-run', '^(TestFlaky)$', 'amdl/internal/media']);
   assert.match(out, /::warning title=Flaky test on main::Reran flaky test\(s\) passed: amdl\/internal\/media:TestFlaky/);
   assert.match(err, /boom/);
 
@@ -127,7 +137,7 @@ test('runGoTestWithRerun recovers a flaky test with ::warning:: and fails on per
       writeOut: () => {},
       writeErr: () => {},
       exec: (_cmd, args) => {
-        if (args.includes('-json')) {
+        if (!args.includes('-run')) {
           return {
             status: 1,
             stdout: [
@@ -162,6 +172,51 @@ test('runGoTestWithRerun recovers a flaky test with ::warning:: and fails on per
   );
   assert.equal(rc3, 1);
   assert.equal(buildExecs, 1);
+});
+
+test('a zero exit only recovers tests that passed again in their original package', () => {
+  const pkg = 'amdl/internal/queue';
+  const event = (Action, Test, Package = pkg) => JSON.stringify({ Package, Action, Test });
+  const leaf = 'TestQueue/priority/move,up';
+  const initial = [leaf, 'TestQueue/priority', 'TestQueue', undefined].map(name => event('fail', name));
+  const other = event('pass', 'TestQueue/priority/other');
+  const parent = [event('pass', 'TestQueue/priority'), event('pass', 'TestQueue')];
+  const ok = event('pass');
+  for (const [name, events, expected] of [
+    ['skipped', [event('skip', leaf), ...parent, ok], 1],
+    ['replaced by sibling', [other, ...parent, ok], 1],
+    ['wrong package', [event('pass', leaf, 'unrelated'), ...parent, ok], 1],
+    ['no matches', [ok], 1],
+    ['no JSON events', ['ok amdl/internal/queue 0.1s'], 1],
+    ['incomplete package', [event('pass', leaf), ...parent], 1],
+    ['optional sibling skipped', [event('skip', 'TestQueue/optional'), event('pass', leaf), ...parent, ok], 0],
+  ]) {
+    let output = '';
+    const runs = [{ status: 1, stdout: initial.join('\n') }, { status: 0, stdout: events.join('\n') }];
+    const rc = runGoTestWithRerun(['--rerun-fails=1', '--', 'go', 'test', './...'], {
+      exec: () => runs.shift(),
+      writeOut: s => { output += s; },
+      writeErr: s => { output += s; },
+    });
+    assert.equal(rc, expected, name);
+    assert.equal(output.includes('::warning'), expected === 0, name);
+    if (name === 'skipped' || name === 'replaced by sibling') assert.ok(output.includes(leaf), output);
+  }
+});
+
+test('examples and fuzz seeds can recover without an unrelated Test function', () => {
+  for (const names of [['ExampleQueue'], ['FuzzQueue/seed#0', 'FuzzQueue']]) {
+    const events = Action => [...names, undefined].map(Test =>
+      JSON.stringify({ Package: 'amdl/internal/queue', Test, Action })).join('\n');
+    const runs = [{ status: 1, stdout: events('fail') }, { status: 0, stdout: events('pass') }];
+    const rc = runGoTestWithRerun(['--rerun-fails=1', '--', 'go', 'test', './...'], {
+      exec: () => runs.shift(),
+      writeOut: () => {},
+      writeErr: () => {},
+    });
+    assert.equal(rc, 0);
+    assert.equal(runs.length, 0);
+  }
 });
 
 test('a named test ending in a panic is a crash, not a retryable assertion', () => {
