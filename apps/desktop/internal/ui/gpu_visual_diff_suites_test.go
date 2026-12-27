@@ -24,6 +24,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/testwait"
 	"amdl/internal/themes"
 )
 
@@ -581,12 +582,14 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write(raw)
 		}))
+		defer srv.Close()
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
 		a.Store.Conn.Phase = client.Live
 		a.Store.Server.Read = gpuDiffFixedNow
 		a.GoSettings("appearance")
 		tt := ui.NewTester(a.View, 1280, 800)
+		defer tt.Close()
 		gpuDiffConfigureTester(tt, theme, scale, true)
 		gpuDiffSettle(tt, 5)
 		a.openThemeEditor(BuiltinThemeByID("default"), false, a.uiCtx())
@@ -594,14 +597,35 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		wpURL := srv.URL + "/wallpaper.png"
 		a.ensureThemeEditor().Draft.Background = &themes.Background{Mode: "image", ImageURL: wpURL, Blur: &blur}
 		bumpSignal(a.sig.revThemeDraft)
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			tt.Frame()
-			tt.Advance(16 * time.Millisecond)
-			if ent, _ := a.wallpapers.GetCached(wpURL); ent != nil && a.wallpapers.HasImage(ent) && a.wallpapers.BlurPair(ent, 12) != nil {
-				break
+		// A decoded image (or a populated blur cache) may still be waiting
+		// for its presentation callback. Avoid capturing an empty background.
+		waitPresented := func(sharp bool) {
+			t.Helper()
+			type snapshot struct {
+				Ready, Settled, Sharp, Target bool
+				Err                           string
+			}
+			got := testwait.Until(t, 5*time.Second, fmt.Sprintf("wallpaper presented (sharp=%t)", sharp), func() snapshot {
+				tt.Frame()
+				tt.Advance(16 * time.Millisecond)
+				p := a.wallpaperPresented
+				ent, err := a.wallpapers.GetCached(wpURL)
+				s := snapshot{Ready: p.Ready, Settled: p.Settled, Sharp: p.IsSharp, Err: err}
+				if ent != nil && sharp {
+					s.Target = p.Hi != nil && p.Hi == a.wallpapers.EntryBitmap(ent)
+					s.Err = a.wallpapers.EntryFullErr(ent)
+				} else if pair := a.wallpapers.PeekBlur(ent, blur); pair != nil {
+					s.Target = p.Hi == pair.Hi && p.Lo == pair.Lo
+				}
+				return s
+			}, func(s snapshot) bool {
+				return s.Err != "" || (s.Ready && s.Settled && s.Sharp == sharp && s.Target)
+			})
+			if got.Err != "" {
+				t.Fatalf("wallpaper load failed: %s", got.Err)
 			}
 		}
+		waitPresented(false)
 		gpuDiffSettle(tt, 5)
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "settings-wallpaper-image-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "appearance", "wallpaper"},
@@ -610,27 +634,13 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		})
 		blur = 0
 		bumpSignal(a.sig.revThemeDraft)
-		deadline = time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			tt.Frame()
-			tt.Advance(16 * time.Millisecond)
-			if ent, _ := a.wallpapers.GetCached(wpURL); ent != nil {
-				a.wallpapers.Mu.Lock()
-				hasFull := ent.Bmp != nil
-				a.wallpapers.Mu.Unlock()
-				if hasFull {
-					break
-				}
-			}
-		}
+		waitPresented(true)
 		gpuDiffSettle(tt, 5)
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "settings-wallpaper-sharp-1280", Group: "desktop", Kind: "screen", Tags: []string{"settings", "appearance", "wallpaper"},
 			Description: "Desktop 1280x800 Settings with sharp (blur=0) custom image wallpaper via ensureFull",
 			Width:       1280, Height: 800, Theme: theme,
 		})
-		tt.Close()
-		srv.Close()
 	}
 	if sess.wantSuite("desktop", []string{"core", "queue", "modals", "actions"}, "queue-records-1280", "queue-clear-modal-1280") {
 		a, _ := newTestApp(remoteSettings())
