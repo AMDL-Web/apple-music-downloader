@@ -506,6 +506,7 @@ func TestManualCheckInstallCancelAndRestart(t *testing.T) {
 
 	// Cancelling returns cleanly to PhaseAvailable.
 	h.onUI(func(u *Updater) { u.Cancel() })
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseAvailable })
 	h.onUI(func(u *Updater) {
 		if u.State != PhaseAvailable || u.Downloaded != 0 {
 			t.Fatalf("after cancel: state=%v downloaded=%d", u.State, u.Downloaded)
@@ -1164,4 +1165,24 @@ func TestWaitingForLowerChannelAndUnsupportedMainGuard(t *testing.T) {
 			t.Fatalf("windows/amd64 channel = %q, want stable", u.Channel())
 		}
 	})
+}
+
+func TestCancelAfterInstallCompletedPreservesRestart(t *testing.T) {
+	t.Parallel()
+	posted := make(chan func(), 1)
+	u := New(func(fn func()) { posted <- fn }, Deps{Enabled: func() bool { return true }})
+	t.Cleanup(u.Close)
+	u.ApplyPreferences(Preferences{Channel: ChannelRC})
+	u.Available = &Release{
+		Version: "2.8.2-rc.1",
+		Install: func(context.Context, func(int64, int64)) error { return nil },
+	}
+	u.Install()
+	finish := <-posted // The install committed, but the UI has not yet received the result.
+	u.Cancel()
+	u.ApplyPreferences(Preferences{Channel: ChannelStable})
+	finish()
+	if u.Installed != "2.8.2-rc.1" || u.State != PhaseReadyToRestart || u.Channel() != ChannelRC || u.CanSwitchChannel() {
+		t.Fatalf("lost completed install: installed=%q state=%v channel=%v", u.Installed, u.State, u.Channel())
+	}
 }

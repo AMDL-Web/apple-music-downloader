@@ -576,29 +576,18 @@ func (u *Updater) Install() {
 	u.beginInstall(u.Available)
 }
 
-// Cancel aborts an in-flight download and returns to PhaseAvailable.
+// Cancel requests cancellation. Keep switching and retries locked until the
+// installer acknowledges it. It may already have replaced the application and
+// posted a successful result, in which case we must still prompt for restart.
 func (u *Updater) Cancel() {
 	if u.State != PhaseDownloading {
 		return
 	}
 	u.mu.Lock()
-	u.opGen++
 	cancel := u.cancel
-	u.cancel = nil
 	u.mu.Unlock()
 	if cancel != nil {
 		cancel()
-	}
-	u.Downloaded, u.Total = 0, 0
-	u.Err = ""
-	if u.Available != nil {
-		u.State = PhaseAvailable
-	} else {
-		u.State = PhaseIdle
-	}
-	u.syncAutoInstallBlocked()
-	if u.Prefs.AutoCheck && u.CanCheck() {
-		u.schedule(u.checkInterval())
 	}
 }
 

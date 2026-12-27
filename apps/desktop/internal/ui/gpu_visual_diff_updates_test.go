@@ -4,11 +4,11 @@ package ui
 
 import (
 	"context"
+	"reflect"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/internal/client"
 )
@@ -110,23 +110,29 @@ AMDL 3.0.0 升级了配置结构并引入桌面端内置结构化发版日志。
 	if sess.wantSuite("desktop", []string{"core", "settings", "updates"}, "settings-updates-channels-1280") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
-		a.Settings.UpdateChannel = mode.UpdateChannelMain
+		// The same probe runs against the pre-channel revision. Only that
+		// revision lacks these fields and renders the old prerelease switch.
+		setChannel := func(dst any, field string) {
+			if v := reflect.ValueOf(dst).Elem().FieldByName(field); v.IsValid() {
+				v.SetString("main")
+			}
+		}
+		setChannel(&a.Settings, "UpdateChannel")
 		a.Store.Conn.Phase = client.Live
 		a.Store.Server.Read = gpuDiffFixedNow
 		u := updater.New(func(fn func()) { fn() }, updater.Deps{
 			Enabled:        func() bool { return true },
 			CurrentVersion: func() string { return "2.8.2-main.763.g4da745a4" },
-			GOOS:           "darwin",
-			GOARCH:         "arm64",
 		})
 		sess.t.Cleanup(u.Close)
-		u.ApplyPreferences(updater.Preferences{AutoCheck: true, Channel: updater.ChannelMain})
+		prefs := updater.Preferences{AutoCheck: true}
+		setChannel(&prefs, "Channel")
+		u.ApplyPreferences(prefs)
 		u.State = updater.PhaseAvailable
 		u.Available = &updater.Release{
-			Version:   "2.8.2-rc.1.main.766.g560fe9bf",
-			Date:      time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
-			CommitURL: "https://github.com/AMDL-Web/apple-music-downloader/commit/560fe9bf",
-			Install:   func(context.Context, func(int64, int64)) error { return nil },
+			Version: "2.8.2-rc.1.main.766.g560fe9bf",
+			Date:    time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
+			Install: func(context.Context, func(int64, int64)) error { return nil },
 		}
 		a.Updater = u
 		a.GoSettings("updates")
