@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -977,141 +978,172 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 
 	t.Run("waits for oldPath lock before removing old file and live part file", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		oldM4A := filepath.Join(dir, "01. Track.m4a")
-		newFLAC := filepath.Join(dir, "01. Track.flac")
-		livePart := oldM4A + ".1234567890" + partSuffix
-		orphanPart := oldM4A + ".9999999999" + partSuffix
-		for path, body := range map[string]string{
-			oldM4A:     "old-alac",
-			newFLAC:    "new-flac",
-			livePart:   "live-staging",
-			orphanPart: "orphan-staging",
-		} {
-			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		synctest.Test(t, func(t *testing.T) {
+			dir := t.TempDir()
+			oldM4A := filepath.Join(dir, "01. Track.m4a")
+			newFLAC := filepath.Join(dir, "01. Track.flac")
+			livePart := oldM4A + ".1234567890" + partSuffix
+			orphanPart := oldM4A + ".9999999999" + partSuffix
+			for path, body := range map[string]string{
+				oldM4A:     "old-alac",
+				newFLAC:    "new-flac",
+				livePart:   "live-staging",
+				orphanPart: "orphan-staging",
+			} {
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			expectedOld := snapshotSupersededFile(oldM4A)
+			if expectedOld == nil {
+				t.Fatal("expected non-nil snapshot for oldM4A")
+			}
+
+			unlockOld, err := processOutputLocks.acquireContext(t.Context(), oldM4A)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
+			unlocked := false
+			releaseOld := func() {
+				if !unlocked {
+					unlocked = true
+					unlockOld()
+				}
+			}
+			done := make(chan error, 1)
+			drained := false
+			defer func() {
+				releaseOld()
+				if !drained {
+					<-done
+				}
+			}()
+			go func() {
+				done <- removeSupersededOutputPath(t.Context(), oldM4A, expectedOld, newFLAC)
+			}()
 
-		expectedOld := snapshotSupersededFile(oldM4A)
-		if expectedOld == nil {
-			t.Fatal("expected non-nil snapshot for oldM4A")
-		}
+			synctest.Wait()
+			select {
+			case err := <-done:
+				drained = true
+				t.Fatalf("removeSupersededOutputPath bypassed oldPath output lock (err=%v)", err)
+			default:
+			}
 
-		unlockOld, err := processOutputLocks.acquireContext(t.Context(), oldM4A)
-		if err != nil {
-			t.Fatal(err)
-		}
+			// While the concurrent writer holds oldPath's lock, both oldPath and its
+			// live staging file MUST remain untouched.
+			if got, err := os.ReadFile(livePart); err != nil || string(got) != "live-staging" {
+				t.Fatalf("live .part file was swept while oldPath lock was held: (%q, %v)", got, err)
+			}
+			if _, err := os.Stat(oldM4A); err != nil {
+				t.Fatalf("oldPath was removed while lock was held: %v", err)
+			}
 
-		done := make(chan error, 1)
-		go func() {
-			done <- removeSupersededOutputPath(t.Context(), oldM4A, expectedOld, newFLAC)
-		}()
+			// Concurrent writer finishes its staging file and releases the lock.
+			if err := os.Remove(livePart); err != nil {
+				t.Fatal(err)
+			}
+			releaseOld()
 
-		select {
-		case err := <-done:
-			unlockOld()
-			t.Fatalf("removeSupersededOutputPath bypassed oldPath output lock (err=%v)", err)
-		case <-time.After(50 * time.Millisecond):
-		}
-
-		// While the concurrent writer holds oldPath's lock, both oldPath and its
-		// live staging file MUST remain untouched.
-		if got, err := os.ReadFile(livePart); err != nil || string(got) != "live-staging" {
-			unlockOld()
-			t.Fatalf("live .part file was swept while oldPath lock was held: (%q, %v)", got, err)
-		}
-		if _, err := os.Stat(oldM4A); err != nil {
-			unlockOld()
-			t.Fatalf("oldPath was removed while lock was held: %v", err)
-		}
-
-		// Concurrent writer finishes its staging file and releases the lock.
-		if err := os.Remove(livePart); err != nil {
-			unlockOld()
-			t.Fatal(err)
-		}
-		unlockOld()
-
-		if err := <-done; err != nil {
-			t.Fatalf("removeSupersededOutputPath: %v", err)
-		}
-		if _, err := os.Stat(oldM4A); !os.IsNotExist(err) {
-			t.Fatalf("oldPath survived after lock release: err=%v", err)
-		}
-		if _, err := os.Stat(orphanPart); !os.IsNotExist(err) {
-			t.Fatalf("orphan .part survived after lock release: err=%v", err)
-		}
-		if got, err := os.ReadFile(newFLAC); err != nil || string(got) != "new-flac" {
-			t.Fatalf("newPath damaged: (%q, %v)", got, err)
-		}
+			err = <-done
+			drained = true
+			if err != nil {
+				t.Fatalf("removeSupersededOutputPath: %v", err)
+			}
+			if _, err := os.Stat(oldM4A); !os.IsNotExist(err) {
+				t.Fatalf("oldPath survived after lock release: err=%v", err)
+			}
+			if _, err := os.Stat(orphanPart); !os.IsNotExist(err) {
+				t.Fatalf("orphan .part survived after lock release: err=%v", err)
+			}
+			if got, err := os.ReadFile(newFLAC); err != nil || string(got) != "new-flac" {
+				t.Fatalf("newPath damaged: (%q, %v)", got, err)
+			}
+		})
 	})
 
 	t.Run("preserves concurrently-written copyIntoPlace replacement at oldPath", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		oldM4A := filepath.Join(dir, "01. Track.m4a")
-		newFLAC := filepath.Join(dir, "01. Track.flac")
-		replacementSrc := filepath.Join(t.TempDir(), "staged-replacement.m4a")
-		siblingPart := oldM4A + ".7777777777" + partSuffix
-		for path, body := range map[string]string{
-			oldM4A:         "old-alac",
-			newFLAC:        "new-flac",
-			replacementSrc: "concurrent-replacement-alac",
-		} {
-			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		synctest.Test(t, func(t *testing.T) {
+			dir := t.TempDir()
+			oldM4A := filepath.Join(dir, "01. Track.m4a")
+			newFLAC := filepath.Join(dir, "01. Track.flac")
+			replacementSrc := filepath.Join(t.TempDir(), "staged-replacement.m4a")
+			siblingPart := oldM4A + ".7777777777" + partSuffix
+			for path, body := range map[string]string{
+				oldM4A:         "old-alac",
+				newFLAC:        "new-flac",
+				replacementSrc: "concurrent-replacement-alac",
+			} {
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Snapshot oldPath BEFORE committing newPath, as codec_attempt/upload/mv do.
+			expectedOld := snapshotSupersededFile(oldM4A)
+			if expectedOld == nil {
+				t.Fatal("expected non-nil snapshot for oldM4A")
+			}
+
+			// Concurrent writer holds oldPath's output lock and replaces oldPath via
+			// copyIntoPlace while removeSupersededOutputPath waits on the lock.
+			unlockOld, err := processOutputLocks.acquireContext(t.Context(), oldM4A)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
+			unlocked := false
+			releaseOld := func() {
+				if !unlocked {
+					unlocked = true
+					unlockOld()
+				}
+			}
+			done := make(chan error, 1)
+			drained := false
+			defer func() {
+				releaseOld()
+				if !drained {
+					<-done
+				}
+			}()
+			go func() {
+				done <- removeSupersededOutputPath(t.Context(), oldM4A, expectedOld, newFLAC)
+			}()
 
-		// Snapshot oldPath BEFORE committing newPath, as codec_attempt/upload/mv do.
-		expectedOld := snapshotSupersededFile(oldM4A)
-		if expectedOld == nil {
-			t.Fatal("expected non-nil snapshot for oldM4A")
-		}
+			synctest.Wait()
+			select {
+			case err := <-done:
+				drained = true
+				t.Fatalf("removeSupersededOutputPath bypassed oldPath output lock (err=%v)", err)
+			default:
+			}
 
-		// Concurrent writer holds oldPath's output lock and replaces oldPath via
-		// copyIntoPlace while removeSupersededOutputPath waits on the lock.
-		unlockOld, err := processOutputLocks.acquireContext(t.Context(), oldM4A)
-		if err != nil {
-			t.Fatal(err)
-		}
+			if _, _, err := copyIntoPlace(t.Context(), replacementSrc, oldM4A, commitFileOps{}); err != nil {
+				t.Fatalf("copyIntoPlace replacement: %v", err)
+			}
+			if err := os.WriteFile(siblingPart, []byte("keep-sibling-part"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			releaseOld()
 
-		done := make(chan error, 1)
-		go func() {
-			done <- removeSupersededOutputPath(t.Context(), oldM4A, expectedOld, newFLAC)
-		}()
-
-		select {
-		case err := <-done:
-			unlockOld()
-			t.Fatalf("removeSupersededOutputPath bypassed oldPath output lock (err=%v)", err)
-		case <-time.After(50 * time.Millisecond):
-		}
-
-		if _, _, err := copyIntoPlace(t.Context(), replacementSrc, oldM4A, commitFileOps{}); err != nil {
-			unlockOld()
-			t.Fatalf("copyIntoPlace replacement: %v", err)
-		}
-		if err := os.WriteFile(siblingPart, []byte("keep-sibling-part"), 0o644); err != nil {
-			unlockOld()
-			t.Fatal(err)
-		}
-		unlockOld()
-
-		if err := <-done; err != nil {
-			t.Fatalf("removeSupersededOutputPath: %v", err)
-		}
-		got, err := os.ReadFile(oldM4A)
-		if err != nil || string(got) != "concurrent-replacement-alac" {
-			t.Fatalf("concurrent replacement at oldPath was clobbered or deleted: (%q, %v)", got, err)
-		}
-		if gotPart, err := os.ReadFile(siblingPart); err != nil || string(gotPart) != "keep-sibling-part" {
-			t.Fatalf("sibling .part was swept despite mismatched oldPath identity: (%q, %v)", gotPart, err)
-		}
-		if gotNew, err := os.ReadFile(newFLAC); err != nil || string(gotNew) != "new-flac" {
-			t.Fatalf("newPath damaged: (%q, %v)", gotNew, err)
-		}
+			err = <-done
+			drained = true
+			if err != nil {
+				t.Fatalf("removeSupersededOutputPath: %v", err)
+			}
+			got, err := os.ReadFile(oldM4A)
+			if err != nil || string(got) != "concurrent-replacement-alac" {
+				t.Fatalf("concurrent replacement at oldPath was clobbered or deleted: (%q, %v)", got, err)
+			}
+			if gotPart, err := os.ReadFile(siblingPart); err != nil || string(gotPart) != "keep-sibling-part" {
+				t.Fatalf("sibling .part was swept despite mismatched oldPath identity: (%q, %v)", gotPart, err)
+			}
+			if gotNew, err := os.ReadFile(newFLAC); err != nil || string(gotNew) != "new-flac" {
+				t.Fatalf("newPath damaged: (%q, %v)", gotNew, err)
+			}
+		})
 	})
 
 	t.Run("re-verifies newPath exists and skips same-path aliases and nil snapshot", func(t *testing.T) {
@@ -1184,74 +1216,85 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 
 	t.Run("reportSlot serializes cross-extension replaceOldPath cleanup via processOutputLocks", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		oldM4A := filepath.Join(dir, "01. Reset.m4a")
-		newFLAC := filepath.Join(dir, "01. Reset.flac")
-		livePart := oldM4A + ".5555555555" + partSuffix
-		for path, body := range map[string]string{
-			oldM4A:   "old",
-			newFLAC:  "new",
-			livePart: "live",
-		} {
-			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		synctest.Test(t, func(t *testing.T) {
+			dir := t.TempDir()
+			oldM4A := filepath.Join(dir, "01. Reset.m4a")
+			newFLAC := filepath.Join(dir, "01. Reset.flac")
+			livePart := oldM4A + ".5555555555" + partSuffix
+			for path, body := range map[string]string{
+				oldM4A:   "old",
+				newFLAC:  "new",
+				livePart: "live",
+			} {
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg := config.Default()
+			cfg.Download.TempDir = t.TempDir()
+			d := newTestDownloader(&Downloader{cfg: cfg})
+			run := d.newTrackRun(
+				domain.Job{ID: "job-reset-lock"},
+				domain.JobItem{ID: "item-1", Status: domain.ItemCompleted, OutputPath: newFLAC, Codec: "flac", FileSize: 3},
+				applemusic.Song{ID: "s1", Name: "Reset"},
+				trackTarget{},
+				nil,
+				&recordingReporter{},
+			)
+			run.slot = &jobs.PlannedSlot{FileKey: domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-1", SongID: "s1", Slot: domain.SlotMain}}
+			run.record = &detachTestRecordReporter{}
+			run.replaceOldPath = oldM4A
+			run.replaceOldInfo = snapshotSupersededFile(oldM4A)
+
+			unlockOld, err := processOutputLocks.acquireContext(t.Context(), oldM4A)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
+			unlocked := false
+			releaseOld := func() {
+				if !unlocked {
+					unlocked = true
+					unlockOld()
+				}
+			}
+			done := make(chan struct{})
+			defer func() {
+				releaseOld()
+				<-done
+			}()
+			go func() {
+				defer close(done)
+				run.reportSlot(t.Context(), nil)
+			}()
 
-		cfg := config.Default()
-		cfg.Download.TempDir = t.TempDir()
-		d := newTestDownloader(&Downloader{cfg: cfg})
-		run := d.newTrackRun(
-			domain.Job{ID: "job-reset-lock"},
-			domain.JobItem{ID: "item-1", Status: domain.ItemCompleted, OutputPath: newFLAC, Codec: "flac", FileSize: 3},
-			applemusic.Song{ID: "s1", Name: "Reset"},
-			trackTarget{},
-			nil,
-			&recordingReporter{},
-		)
-		run.slot = &jobs.PlannedSlot{FileKey: domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "alb-1", SongID: "s1", Slot: domain.SlotMain}}
-		run.record = &detachTestRecordReporter{}
-		run.replaceOldPath = oldM4A
-		run.replaceOldInfo = snapshotSupersededFile(oldM4A)
+			synctest.Wait()
+			select {
+			case <-done:
+				t.Fatal("reportSlot deleted replaceOldPath without acquiring processOutputLocks")
+			default:
+			}
 
-		unlockOld, err := processOutputLocks.acquireContext(t.Context(), oldM4A)
-		if err != nil {
-			t.Fatal(err)
-		}
+			if _, err := os.Stat(livePart); err != nil {
+				t.Fatalf("reportSlot swept live .part while oldPath lock was held: %v", err)
+			}
+			releaseOld()
 
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			run.reportSlot(t.Context(), nil)
-		}()
-
-		select {
-		case <-done:
-			unlockOld()
-			t.Fatal("reportSlot deleted replaceOldPath without acquiring processOutputLocks")
-		case <-time.After(50 * time.Millisecond):
-		}
-
-		if _, err := os.Stat(livePart); err != nil {
-			unlockOld()
-			t.Fatalf("reportSlot swept live .part while oldPath lock was held: %v", err)
-		}
-		unlockOld()
-
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("reportSlot did not complete after lock release")
-		}
-		if _, err := os.Stat(oldM4A); !os.IsNotExist(err) {
-			t.Fatalf("oldM4A remained after reportSlot cleanup: %v", err)
-		}
-		if _, err := os.Stat(livePart); !os.IsNotExist(err) {
-			t.Fatalf("part file remained after reportSlot cleanup: %v", err)
-		}
-		if _, err := os.Stat(newFLAC); err != nil {
-			t.Fatalf("newFLAC disappeared: %v", err)
-		}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("reportSlot did not complete after lock release")
+			}
+			if _, err := os.Stat(oldM4A); !os.IsNotExist(err) {
+				t.Fatalf("oldM4A remained after reportSlot cleanup: %v", err)
+			}
+			if _, err := os.Stat(livePart); !os.IsNotExist(err) {
+				t.Fatalf("part file remained after reportSlot cleanup: %v", err)
+			}
+			if _, err := os.Stat(newFLAC); err != nil {
+				t.Fatalf("newFLAC disappeared: %v", err)
+			}
+		})
 	})
 
 	t.Run("reset snapshots fixedPathInfo before download so concurrent copyIntoPlace survives", func(t *testing.T) {
