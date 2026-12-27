@@ -727,9 +727,12 @@ func (a *App) homeField(width func() float32) {
 				})
 			}, func() {
 				ui.Show(func() bool { return !a.isTouch() }, func() {
+					// Match the vertical inset, including the field's padding and border.
+					const hintHeight = 24
+					const rightMargin = (fieldHeight-hintHeight)/2 - padField - 1
 					ui.Row().Style(
-						style.Padding(3, 7, 3, 7), style.Margin(0, 6, 0, 0),
-						style.Radius(radiusInner), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
+						style.Height(hintHeight), style.Align(style.Center), style.PaddingX(9), style.MarginRight(rightMargin),
+						style.Radius(hintHeight/2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 					).Children(func() {
 						uikit.Mono(shortcutLabel, 11).Style(style.TextColor(adaptiveInk.Muted))
 					})

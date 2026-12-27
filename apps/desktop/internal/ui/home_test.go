@@ -14,6 +14,41 @@ import (
 
 const fieldLabel = "Paste links or search Apple Music"
 
+func TestHomeShortcutConcentricWithField(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenHome
+	tt := stillTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetScale(2)
+	tt.Frame()
+
+	label, ok := tt.Find(shortcutLabel)
+	if !ok {
+		t.Fatal("missing shortcut in empty search field")
+	}
+	// The two borders enclosing the label are the field and its shortcut.
+	// Exclude the focus ring outside the field.
+	scene := tt.Scene()
+	var field, hint ui.Rect
+	for _, op := range scene.Ops {
+		r := op.Rect
+		if op.Border[0] == 0 || !r.Contains(label.Center().X*scene.Scale, label.Center().Y*scene.Scale) {
+			continue
+		}
+		if r.H == fieldHeight*scene.Scale {
+			field = ui.Rect(r)
+		} else if r.H < fieldHeight*scene.Scale {
+			hint = ui.Rect(r)
+			if op.Radii[1] < r.H/2 || op.Radii[2] < r.H/2 {
+				t.Errorf("shortcut is not a capsule: height=%g radii=%v", r.H, op.Radii)
+			}
+		}
+	}
+	assertConcentricTrailingInset(t, "search shortcut", field, hint)
+}
+
 func TestFocusFieldOpensHomeFromAnotherScreen(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
