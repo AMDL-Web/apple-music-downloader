@@ -62,6 +62,7 @@ type TitleClearance struct {
 
 // Window supplies window-specific behavior to shared controls.
 type Window interface {
+	BindScrollEdges(sc ui.Element, horizontal bool, pad float32)
 	SettingsContentWidth() float32
 	ObserveUserInput(ev ui.InputEvent)
 	InputSeq() uint64

@@ -19,7 +19,6 @@ type Host interface {
 	DialogBase(open *ui.Signal[bool], fn func(back ui.Element, panel ui.Element))
 	Editors() *EditorState
 	EnsureSignals()
-	FadeEdges(sc ui.Element, st *ui.ScrollState)
 	HookOpen() *ui.Signal[bool]
 	HooksListStore() *ui.Store[[]HookSnap]
 	IsDesktop() bool

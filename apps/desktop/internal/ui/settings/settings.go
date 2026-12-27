@@ -990,7 +990,7 @@ func (a View) settingsNavigation(available func() bool) {
 					})
 				})
 			})
-			a.ScrollGlassEdgeFade(nav, navSt, navPadTop, navPadBottom)
+			a.ScrollGlassEdgeFade(nav, navPadTop, navPadBottom)
 		})
 	})
 	a.WatchScroll("settings-nav", navSt)

@@ -90,14 +90,12 @@ func checkToolbarList(t *testing.T, inset, rowPad float32) {
 		c.Root().Style(s.Background(adaptiveInk.Ground))
 		rows := ui.NewSignalFunc([]int{1, 2, 3, 4, 5}, nil)
 		ui.Box().Style(s.MarginTop(50), s.Height(160), s.Width(160)).Children(func() {
-			glass := toolbarGlass{inset: inset}
 			l := ui.List(rows, func(v int) int { return v }, func(v int, r ui.ListRow) {
-				glass.track(r)
 				r.Element().OnClick(func() { clicked = v })
 				ui.Box().Style(s.Width(s.Fill), s.MarginTop(rowPad), s.Height(64-rowPad), s.Background(s.RGB(225, 55, 50)))
 			}).RowHeight(64)
 			sc := l.Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Right(0)).TrackScroll(st)
-			a.toolbarListEdges(sc, st, uitheme.ScrollFadeGrid, &glass)
+			a.toolbarListEdges(sc, uitheme.ScrollFadeGrid, inset)
 		})
 	}, 160, 210)
 	defer tt.Close()
@@ -149,6 +147,17 @@ func checkToolbarList(t *testing.T, inset, rowPad float32) {
 				}
 			}
 		}
+		// The underlying rows remain visible when a cover starts moving.
+		before := testImage(t, tt).RGBAAt(x, y)
+		a.fly = flight{moving: true, under: ScreenQueue}
+		a.bumpFly()
+		tt.Frame()
+		if got := testImage(t, tt).RGBAAt(x, y); colorDeltaMax(got, before) > 2 {
+			t.Errorf("%dx toolbar glass changed on opening: %v -> %v", scale, before, got)
+		}
+		a.fly = flight{}
+		a.bumpFly()
+		tt.Frame()
 		clicked = 0
 		tt.ClickAt(ui.Point{X: 40, Y: 46})
 		if clicked != 0 {
@@ -193,7 +202,7 @@ func TestDetailFadePreservesBackdrop(t *testing.T) {
 			list.Children(func() {
 				ui.Box().Style(s.Width(50), s.Height(400), s.Background(s.RGB(240, 240, 240)))
 			})
-			a.fadeEdgesPanel(list, st)
+			a.fadeEdgesPanel(list)
 		})
 	}, 120, 200)
 	defer tt.Close()
@@ -248,10 +257,10 @@ func TestListFadesSurviveAlbumFlight(t *testing.T) {
 			}
 			ui.Box().Style(s.Width(60), s.Height(200)).Children(func() {
 				st := ui.NewScrollState()
-				a.toolbarListEdges(list(st), st, uitheme.ScrollFadeRow, &toolbarGlass{})
+				a.toolbarListEdges(list(st), uitheme.ScrollFadeRow, 0)
 			})
 			ui.Box().Style(s.Width(60), s.Height(200)).Children(func() {
-				a.fadeEdgesPanel(list(logScroll), logScroll)
+				a.fadeEdgesPanel(list(logScroll))
 			})
 		})
 	}, 120, 240)
@@ -320,9 +329,9 @@ func TestScrollbarFadeFollowsFrames(t *testing.T) {
 	}
 }
 
-// Regression test: on solid themes, album/activity scroll lists must keep using
-// lightweight solid scrims during album flights instead of falling back to the
-// full-viewport WebGL2 edgeFade ColorEffect FBO when a.fly.moving is true.
+// A solid panel keeps its lightweight strip through the flight. When the
+// hero shadow covers a very short panel, fade the ink against that shadow
+// with the same single layer used at rest.
 func TestSolidDetailScrollEdgeFadeAvoidsEffectDuringFlight(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -343,6 +352,8 @@ func TestSolidDetailScrollEdgeFadeAvoidsEffectDuringFlight(t *testing.T) {
 	// cannot be drawn there. A tall panel can use its normal bottom
 	// strip as soon as the ground covers the queue.
 	for _, height := range []int{100, 240} {
+		a.ensureSignals()
+		a.sig.edgeFades.Set(true)
 		a.fly = flight{moving: true, under: ScreenQueue, q: 0.5}
 		st := ui.NewScrollState()
 		tt := ui.NewTester(func() {
@@ -354,7 +365,7 @@ func TestSolidDetailScrollEdgeFadeAvoidsEffectDuringFlight(t *testing.T) {
 				sc.Children(func() {
 					ui.Box().Style(s.Width(200), s.Height(400), s.Background(s.RGB(200, 200, 200)))
 				})
-				a.fadeEdgesPanel(sc, st)
+				a.fadeEdgesPanel(sc)
 			})
 		}, 200, float32(height))
 		defer tt.Close()
@@ -364,20 +375,14 @@ func TestSolidDetailScrollEdgeFadeAvoidsEffectDuringFlight(t *testing.T) {
 			t.Fatalf("expected scrollable content, got MaxY=%v", st.MaxY())
 		}
 		mid := testImage(t, tt)
-		if n := tt.Stats().Layers; n != 0 {
+		if n := tt.Stats().Layers; n > 1 || height == 240 && n != 0 {
 			t.Fatalf("height %d: solid list repainted %d layers during flight", height, n)
-		}
-		if height == 100 {
-			if px := mid.RGBAAt(100, 98); px.G < 180 {
-				t.Fatalf("solid strip painted over the hero feather: %v", px)
-			}
-			continue
 		}
 		a.fly = flight{}
 		a.bumpFly()
 		tt.Frame()
 		rest := testImage(t, tt)
-		for _, y := range []int{height - 3, height - 24} {
+		for _, y := range []int{height - 3, height - min(24, height/8)} {
 			got, want := mid.RGBAAt(100, y), rest.RGBAAt(100, y)
 			if want.G >= 180 || colorDeltaMax(got, want) > 2 {
 				t.Errorf("bottom fade lagged visible rows at y=%d: flight %v, rest %v", y, got, want)
@@ -442,7 +447,7 @@ func TestSolidScrollEdgeFadeUpdatesOnThemeSwitch(t *testing.T) {
 			listEl.Children(func() {
 				ui.Box().Style(s.Width(100), s.Height(400), s.Background(s.RGB(255, 0, 0)))
 			})
-			a.fadeEdgesSolid(listEl, st)
+			a.fadeEdgesSolid(listEl)
 		})
 	}, 100, 100)
 	defer tt.Close()
@@ -706,7 +711,7 @@ func TestWallpaperPresentedEdgeAndSidebarParity(t *testing.T) {
 			ui.Box().Style(s.Width(100), s.Height(100)).Children(func() {
 				list := ui.ScrollView().Style(s.Width(100), s.Height(100)).TrackScroll(st)
 				list.Children(func() { ui.Box().Style(s.Width(80), s.Height(500)) })
-				a.fadeEdgesSolid(list, st)
+				a.fadeEdgesSolid(list)
 			})
 		}, 160, 120)
 		defer tt.Close()
@@ -767,7 +772,7 @@ func TestWallpaperPresentedEdgeAndSidebarParity(t *testing.T) {
 			ui.Box().Style(s.Width(100), s.Height(100)).Children(func() {
 				list := ui.ScrollView().Style(s.Width(100), s.Height(100)).TrackScroll(st)
 				list.Children(func() { ui.Box().Style(s.Width(80), s.Height(500)) })
-				a.fadeEdgesSolid(list, st)
+				a.fadeEdgesSolid(list)
 			})
 		}, 160, 120)
 		defer tt.Close()
@@ -820,7 +825,7 @@ func TestWallpaperPresentedEdgeAndSidebarParity(t *testing.T) {
 			ui.Box().Style(s.Width(100), s.Height(100)).Children(func() {
 				list := ui.ScrollView().Style(s.Width(100), s.Height(100)).TrackScroll(st)
 				list.Children(func() { ui.Box().Style(s.Width(80), s.Height(500)) })
-				a.fadeEdgesSolid(list, st)
+				a.fadeEdgesSolid(list)
 			})
 		}, 160, 120)
 		defer tt.Close()
@@ -863,7 +868,7 @@ func TestWallpaperPresentedEdgeAndSidebarParity(t *testing.T) {
 			ui.Box().Style(s.Width(100), s.Height(100)).Children(func() {
 				list := ui.ScrollView().Style(s.Width(100), s.Height(100)).TrackScroll(st)
 				list.Children(func() { ui.Box().Style(s.Width(80), s.Height(500)) })
-				a.fadeEdgesSolid(list, st)
+				a.fadeEdgesSolid(list)
 			})
 		}, 160, 120)
 		defer tt.Close()
@@ -907,14 +912,14 @@ func TestWallpaperPresentedEdgeAndSidebarParity(t *testing.T) {
 			ui.Box().Style(s.Width(100), s.Height(100)).Children(func() {
 				list := ui.ScrollView().Style(s.Width(100), s.Height(100)).TrackScroll(st)
 				list.Children(func() { ui.Box().Style(s.Width(80), s.Height(500)) })
-				a.fadeEdgesSolid(list, st)
+				a.fadeEdgesSolid(list)
 			})
 			// A fading group gets a local paint origin. Its strip must
 			// sample the right (red) half of the window, not the left.
 			ui.Box().Style(s.Position(s.Absolute), s.Left(190), s.Top(0), s.Width(100), s.Height(100), s.Opacity(0.8)).Children(func() {
 				list := ui.ScrollView().Style(s.Width(100), s.Height(100)).TrackScroll(st2)
 				list.Children(func() { ui.Box().Style(s.Width(80), s.Height(500), s.Background(s.RGB(0, 0, 0))) })
-				a.fadeEdgesSolid(list, st2)
+				a.fadeEdgesSolid(list)
 			})
 			sb := ui.Box().Style(s.Position(s.Absolute), s.Left(120), s.Top(0), s.Width(20), s.Height(100))
 			a.glassTintSurface(sb, func() s.Color { return adaptiveInk.SidebarBg })
@@ -942,4 +947,134 @@ func TestWallpaperPresentedEdgeAndSidebarParity(t *testing.T) {
 			t.Fatalf("post-resize sidebar at x=130 still sampled stale right (red) half instead of left (blue) half: %v", sbPx)
 		}
 	})
+}
+
+// A cover can start moving while the search grid is still fully visible.
+// Inspect the very frame that changed, before ScrollState can wake a repaint.
+func TestSearchEdgesFollowPaintedRows(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.EdgeFades = true
+	a.Theme = "light"
+	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
+	a.ensureSignals()
+	a.wallpaperPresented.Settled = true
+	st := a.scrollState("home-body")
+	height := ui.NewSignal(float32(620))
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		a.syncTheme(c)
+		ui.OnCleanup(func() { a.forgetTheme(c) })
+		c.Root().Style(s.Background(adaptiveInk.Ground))
+		a.scrollArea("home-body", 0, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(height.Get()) }), s.Background(s.RGB(200, 40, 40)))
+		}).Style(s.Width(100), s.Height(200))
+	}, 100, 200)
+	defer tt.Close()
+	tt.SetScale(2)
+	check := func(label string, top, bottom bool) {
+		t.Helper()
+		im := testImage(t, tt)
+		if got := im.RGBAAt(80, 190).G; got != 40 {
+			t.Fatalf("%s: middle %d", label, got)
+		}
+		for y, fade := range map[int]bool{4: top, 395: bottom} {
+			if got := im.RGBAAt(80, y).G; fade && got < 180 || !fade && got != 40 {
+				t.Errorf("%s at %g/%g, y=%d: green=%d, want fade=%t", label, st.Y(), st.MaxY(), y, got, fade)
+			}
+		}
+	}
+	tt.Frame()
+	check("mount", false, true)
+	tt.Frame()
+	a.fly = flight{moving: true, under: ScreenHome}
+	a.bumpFly()
+	tt.Frame()
+	check("open", false, true)
+	a.fly = flight{}
+	a.bumpFly()
+	tt.Frame()
+	pt := ui.Point{X: 40, Y: 120}
+	tt.Scroll(pt, 0, st.MaxY())
+	check("end", true, false)
+	tt.Scroll(pt, 0, -80)
+	check("reverse", true, true)
+	a.artistFly.moving = true
+	a.bumpFly()
+	a.wallpaperPresented.Settled = false
+	bumpSignal(a.sig.revWallpaperPresented)
+	tt.Frame()
+	check("artist while scrolling", true, true)
+	a.artistFly.moving = false
+	a.bumpFly()
+	st.ScrollTo(0, 0)
+	tt.Frame()
+	check("restore", false, true)
+	height.Set(200)
+	tt.Frame()
+	check("fits", false, false)
+}
+
+// Tabs and dialog controls are drawn over translucent surfaces. Only the
+// end with more content beyond it may fade, including on a direction change.
+func TestCompactScrollEdges(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.EdgeFades = true
+	a.ensureSignals()
+	for _, horizontal := range []bool{false, true} {
+		st := ui.NewScrollState()
+		size := ui.NewSignal(float32(100))
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			uikit.BindWindowApp(c, a)
+			c.Root().Style(s.Background(s.RGB(0, 0, 0)))
+			ink := s.Background(s.RGB(255, 255, 255))
+			extent := func() s.Length { return s.Px(size.Get()) }
+			if horizontal {
+				uikit.ScrollXStrip("pills", func() {
+					ui.Box().Style(s.Width(extent), s.Height(100), s.NoShrink(true), ink)
+				}).Style(s.Width(100), s.Height(100)).TrackScroll(st)
+			} else {
+				uikit.DialogScroll("dialog", s.Height(106)).TrackScroll(st).Children(func() {
+					ui.Box().Style(s.Width(100), s.Height(extent), ink)
+				})
+			}
+		}, 100, 100)
+		tt.SetScale(2)
+		check := func(label string, first, last bool) {
+			t.Helper()
+			im := testImage(t, tt)
+			for i, fade := range map[int]bool{1: first, 100: false, 198: last} {
+				x, y := 100, i
+				if horizontal {
+					x, y = i, 100
+				}
+				if got := im.RGBAAt(x, y).R; fade && got > 20 || !fade && got < 250 {
+					t.Errorf("horizontal=%t, %s at %d: ink=%d, want fade=%t (x %g/%g y %g/%g)", horizontal, label, i, got, fade, st.X(), st.MaxX(), st.Y(), st.MaxY())
+				}
+			}
+		}
+		tt.Frame()
+		check("fits", false, false)
+		if tt.Stats().Layers != 0 {
+			t.Error("short content used a layer")
+		}
+		size.Set(300)
+		tt.Frame()
+		check("overflow", false, true)
+		st.ScrollTo(500, 500)
+		tt.Frame()
+		check("end", true, false)
+		st.ScrollTo(50, 50)
+		tt.Frame()
+		check("middle", true, true)
+		a.sig.edgeFades.Set(false)
+		tt.Frame()
+		check("disabled", false, false)
+		tt.Close()
+		a.sig.edgeFades.Set(true)
+	}
 }

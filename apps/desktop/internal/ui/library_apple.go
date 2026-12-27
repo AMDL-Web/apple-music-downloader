@@ -1171,9 +1171,8 @@ func (a *App) appleSongsFor(acct string, curFilter func() string, filterCache *a
 	area := ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0))
 	a.inScreen(ScreenLibrary, func() { a.noteView(area) })
 	area.Children(func() {
-		var glass toolbarGlass
+
 		list := ui.List(ids, func(id string) string { return id }, func(id string, lr ui.ListRow) {
-			glass.track(lr)
 			if id == "\x00bottom-pad" {
 				ui.Box().Key("bottom-pad").Style(style.Height(func() style.Length { return style.Px(a.pageBottomInset() + 16) }))
 				return
@@ -1186,7 +1185,7 @@ func (a *App) appleSongsFor(acct string, curFilter func() string, filterCache *a
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
-		a.toolbarListEdges(listEl, st, uitheme.ScrollFadeRow, &glass)
+		a.toolbarListEdges(listEl, uitheme.ScrollFadeRow, 0)
 	})
 }
 
@@ -1296,9 +1295,8 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 	area := ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0))
 	a.inScreen(ScreenLibrary, func() { a.noteView(area) })
 	area.Children(func() {
-		glass := toolbarGlass{inset: appleGridTopInset(kind)}
+
 		list := ui.List(rows, func(r appleGridRow) string { return r.key }, func(r appleGridRow, lr ui.ListRow) {
-			glass.track(lr)
 			if r.count < 0 {
 				ui.Box().Key("bottom-pad").Style(style.Height(func() style.Length { return style.Px(a.pageBottomInset() + 16) }))
 				return
@@ -1321,7 +1319,7 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
 		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
-		a.toolbarListEdges(listEl, st, uitheme.ScrollFadeGrid, &glass)
+		a.toolbarListEdges(listEl, uitheme.ScrollFadeGrid, appleGridTopInset(kind))
 	})
 }
 

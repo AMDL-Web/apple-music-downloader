@@ -323,7 +323,7 @@ func (a View) setupFLACReviewFindings(probe *client.UpgradeProbeSummary) {
 			listAttrs = append(listAttrs, style.MaxHeight(180))
 		}
 
-		ui.ScrollView().Key("flac-review-list-" + active).Style(listAttrs...).Children(func() {
+		uikit.FadeScroll(ui.ScrollView()).Key("flac-review-list-" + active).Style(listAttrs...).Children(func() {
 			ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: uitheme.AdaptiveInk.Line.Alpha(0.55)}).Children(func() {
 				switch active {
 				case FlacReviewTabDamaged:

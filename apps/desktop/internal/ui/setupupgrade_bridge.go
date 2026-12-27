@@ -93,8 +93,6 @@ func (h setupupgradeHost) EnsureSettingsSignals() { h.App.set.EnsureSignals() }
 
 func (h setupupgradeHost) EnsureSignals() { h.App.ensureSignals() }
 
-func (h setupupgradeHost) FadeEdges(sc ui.Element, st *ui.ScrollState) { h.App.fadeEdges(sc, st) }
-
 func (h setupupgradeHost) FlatBackdrop() bool { return h.App.FlatBackdrop }
 
 func (h setupupgradeHost) FolderPickSeq() *uint64 { return &h.App.folderPickSeq }

@@ -21,7 +21,7 @@ import (
 //   - Element.Material (Liquid Glass backdrop capture + 2-pass blur)
 //   - Element.Effect (non-nil offscreen ColorEffect / shader layer)
 //   - Element.Cache (retained offscreen bitmap FBO)
-//   - fadeEdges (non-solid scroll edgeFade offscreen FBO)
+//   - FadeScroll (compact, overflowing view on a layered surface)
 //   - MustCompileBackdrop (backdrop-sampling fragment shader)
 //
 // Any new site must be explicitly audited for solid vs wallpaper branches and
@@ -73,7 +73,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		// --- Element.Effect (non-nil offscreen ColorEffect / shader layer) ---
 		{"ui/flight_clip.go", "Element.Effect"}:          1, // coverClip shader during active cover flight only
 		{"ui/player/player_lyrics.go", "Element.Effect"}: 1, // lyrics edgeFade over animated albumLight backdrop (not solid ground)
-		{"ui/scroll.go", "Element.Effect"}:               3, // glassSurface (wallpaper only), wallpaperScrimSurface (wallpaper only), scrollEffect (wallpaperGlass or non-solid edgeFade; skipped on js flights)
+		{"ui/scroll.go", "Element.Effect"}:               3, // glassSurface (wallpaper only), wallpaperScrimSurface (wallpaper only), scrollEffect (glass or layered background only)
 		{"widgets/cover.go", "Element.Effect"}:           1, // host-supplied coverClip pass-through
 
 		// --- Element.Cache (retained GPU offscreen bitmap) ---
@@ -81,25 +81,26 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/wallpaper/layer.go", "Element.Cache"}:      2, // settled blurred wallpaper only (fades draw direct float32 shader)
 		{"widgets/backdrop.go", "Element.Cache"}:        2, // static opaque radial glow layer (invalidated only on palette change)
 
-		// --- fadeEdges / scrollArea / scrollPane (non-solid scroll FBO audit) ---
-		{"ui/ruleshooks_bridge.go", "fadeEdges"}:   1, // Host forwards the call below to App
-		{"ui/ruleshooks/hooks.go", "fadeEdges"}:    1, // bounded hook modal sheet body (skipped on wallpaper themes; rare edit modal)
-		{"ui/player_bridge.go", "fadeEdges"}:       1, // Host forwards the call below to App
-		{"ui/player/player_queue.go", "fadeEdges"}: 1, // miniQueue over translucent sidebar card (tiny 180px height)
-		{"ui/setupupgrade_bridge.go", "fadeEdges"}: 1, // Host forwards the call below to App
-		{"ui/setupupgrade/setup.go", "fadeEdges"}:  1, // short-viewport (<640 DIP) upgrade wizard body only (skipped on wallpaper themes)
-		// Desktop release notes only. The scrollable body is bounded by the
-		// modal on both solid and wallpaper themes. No effect for short notes
-		// or during GPU preparation. The browser demo has a separate update UI.
-		{"ui/setupupgrade/update_notes_dialog.go", "fadeEdges"}: 1,
-		{"ui/home.go", "scrollArea"}:                            2, // home-body links/too-long (edgeFade skipped on js flights)
-		{"ui/home_search.go", "scrollArea"}:                     2, // home-body search & home-artist (edgeFade skipped on js flights)
-		{"ui/settings_bridge.go", "scrollArea"}:                 1, // Host forwards the call below to App
-		{"ui/settings/settings.go", "scrollArea"}:               2, // phone Settings index & drill-down detail scroll views (LayoutPhone only; desktop keeps scrollPane)
-		{"ui/settings_bridge.go", "scrollPane"}:                 1, // Host forwards the call below to App
-		{"ui/settings/settings.go", "scrollPane"}:               1, // settings uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
-		{"ui/recognize_bridge.go", "scrollPane"}:                1, // Host forwards the call below to App
-		{"ui/recognize/screen.go", "scrollPane"}:                1, // recognize uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
+		// --- FadeScroll / scrollArea / scrollPane (non-solid scroll FBO audit) ---
+		// Compact controls allocate a layer only when they actually overflow.
+		{"ui/uikit/scroll.go", "fadeScroll"}: 1, // dialogs, compact lists and horizontal strips
+
+		{"ui/player/player_queue.go", "fadeScroll"}:               1, // mini and expanded queue share a list
+		{"ui/player/player_spatial.go", "fadeScroll"}:             1, // head model menu
+		{"ui/player/player_video_deck.go", "fadeScroll"}:          1, // video streams menu
+		{"ui/setupupgrade/setup.go", "fadeScroll"}:                1, // short setup window
+		{"ui/setupupgrade/setup_upgrade_review.go", "fadeScroll"}: 1, // FLAC review
+		{"ui/setupupgrade/update_notes_dialog.go", "fadeScroll"}:  1, // release notes
+		{"ui/page.go", "fadeScroll"}:                              1, // phone only
+		{"ui/cloud/library.go", "fadeScroll"}:                     1, // cloud track selector
+		{"ui/home.go", "scrollArea"}:                              2, // home-body links/too-long
+		{"ui/home_search.go", "scrollArea"}:                       2, // home-body search & home-artist
+		{"ui/settings_bridge.go", "scrollArea"}:                   1, // Host forwards the call below to App
+		{"ui/settings/settings.go", "scrollArea"}:                 2, // phone Settings index & drill-down detail scroll views (LayoutPhone only; desktop keeps scrollPane)
+		{"ui/settings_bridge.go", "scrollPane"}:                   1, // Host forwards the call below to App
+		{"ui/settings/settings.go", "scrollPane"}:                 1, // settings uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
+		{"ui/recognize_bridge.go", "scrollPane"}:                  1, // Host forwards the call below to App
+		{"ui/recognize/screen.go", "scrollPane"}:                  1, // recognize uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
 
 		// --- MustCompileBackdrop (backdrop-sampling fragment shaders) ---
 		{"ui/player/player_backdrop.go", "MustCompileBackdrop"}: 1, // albumLight (30fps capped on GPU/Wasm, static in Spatial)
@@ -231,8 +232,8 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 						}
 						found[siteKey{rel, "Element.Effect"}]++
 					}
-				case "fadeEdges", "FadeEdges":
-					found[siteKey{rel, "fadeEdges"}]++
+				case "BindScrollEdges", "FadeScroll", "fadeEdges", "FadeEdges":
+					found[siteKey{rel, "fadeScroll"}]++
 				case "scrollArea", "ScrollArea":
 					found[siteKey{rel, "scrollArea"}]++
 				case "scrollPane", "ScrollPane":

@@ -403,10 +403,9 @@ func (a View) SetupScreen() {
 					})
 					ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
 						ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
-							st := ui.NewScrollState()
 							sc := uikit.DialogScroll("setup-scroll",
 								style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-							).TrackScroll(st)
+							)
 							a.BindScrollbar(sc)
 							sc.Children(func() {
 								ui.Column().Style(
@@ -422,7 +421,6 @@ func (a View) SetupScreen() {
 									})
 								})
 							})
-							a.FadeEdges(sc, st)
 						})
 						ui.Column().Key("setup-pinned-footer").Style(
 							style.NoShrink(true),
@@ -441,8 +439,7 @@ func (a View) SetupScreen() {
 					return
 				}
 				if vm.scrollable {
-					st := ui.NewScrollState()
-					sc := ui.ScrollView().Key("setup-scroll").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).TrackScroll(st)
+					sc := uikit.FadeScroll(ui.ScrollView().Key("setup-scroll").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)))
 					a.BindScrollbar(sc)
 					sc.Children(func() {
 						renderSetupContent(16, 24)

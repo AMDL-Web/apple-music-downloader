@@ -596,7 +596,7 @@ func (a *App) trackList(accent func() s.Color, bar *ui.Animated) {
 		}
 		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
-		a.fadeEdgesPanel(listEl, st)
+		a.fadeEdgesPanel(listEl)
 	})
 }
 
@@ -1148,7 +1148,7 @@ func (a *App) activity(jobID string, width func() float32) {
 			}
 			a.bindScrollbar(listEl)
 			a.watchScroll("activity", st)
-			a.fadeEdgesPanel(listEl, st)
+			a.fadeEdgesPanel(listEl)
 		})
 		ui.Show(func() bool {
 			_ = a.jobRev(jobID)
