@@ -281,21 +281,22 @@ jobs:
       - name: Install CJK font in the background
         if: ${{ matrix.target == 'race-ui' }}
         run: |
-          rm -f "$RUNNER_TEMP/cjk-font.rc" "$RUNNER_TEMP/cjk-font.log"
+          rm -f "$RUNNER_TEMP/cjk-font.rc" "$RUNNER_TEMP/cjk-font.log" "$RUNNER_TEMP/cjk-font.sh"
           if [ -n "$(fc-list :lang=ja)" ]; then
             echo 0 > "$RUNNER_TEMP/cjk-font.rc"
             exit 0
           fi
-          nohup setsid bash -c '
-            set -u
-            export DEBIAN_FRONTEND=noninteractive
-            if sudo -E apt-get -o Dpkg::Lock::Timeout=60 update -qq &&
-              sudo -E apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk; then
-              echo 0 > "$RUNNER_TEMP/cjk-font.rc"
-            else
-              echo 1 > "$RUNNER_TEMP/cjk-font.rc"
-            fi
-          ' > "$RUNNER_TEMP/cjk-font.log" 2>&1 &
+          cat <<'EOF' > "$RUNNER_TEMP/cjk-font.sh"
+          set -u
+          export DEBIAN_FRONTEND=noninteractive
+          if sudo -E apt-get -o Dpkg::Lock::Timeout=60 update -qq &&
+            sudo -E apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk; then
+            echo 0 > "$RUNNER_TEMP/cjk-font.rc"
+          else
+            echo 1 > "$RUNNER_TEMP/cjk-font.rc"
+          fi
+          EOF
+          nohup setsid bash "$RUNNER_TEMP/cjk-font.sh" </dev/null > "$RUNNER_TEMP/cjk-font.log" 2>&1 &
 
       - name: Set up Go
         uses: ./.github/actions/go
