@@ -11965,25 +11965,25 @@ func (msgs Messages) UpdatesChannelConfirm(channel string) string {
 	return Catalog.Format(msgs.locale, "updatesChannelConfirm", map[string]any{"channel": channel})
 }
 
-// UpdatesChannelRCWarning says "RC builds are still being tested and may be unstable. Switching back to Stable won't downgrade the app."
+// UpdatesChannelRCWarning says "RC may be unstable. Switching back won’t downgrade the app."
 // in the language the app shows.
 func UpdatesChannelRCWarning() string {
 	return Catalog.Say("updatesChannelRCWarning", nil)
 }
 
-// UpdatesChannelRCWarning says "RC builds are still being tested and may be unstable. Switching back to Stable won't downgrade the app."
+// UpdatesChannelRCWarning says "RC may be unstable. Switching back won’t downgrade the app."
 // in the language of msgs.
 func (msgs Messages) UpdatesChannelRCWarning() string {
 	return Catalog.Format(msgs.locale, "updatesChannelRCWarning", nil)
 }
 
-// UpdatesChannelMainWarning says "Main updates frequently and may introduce crashes or broken features. Switching channels won't downgrade the app."
+// UpdatesChannelMainWarning says "Main updates often and may crash. No automatic downgrade."
 // in the language the app shows.
 func UpdatesChannelMainWarning() string {
 	return Catalog.Say("updatesChannelMainWarning", nil)
 }
 
-// UpdatesChannelMainWarning says "Main updates frequently and may introduce crashes or broken features. Switching channels won't downgrade the app."
+// UpdatesChannelMainWarning says "Main updates often and may crash. No automatic downgrade."
 // in the language of msgs.
 func (msgs Messages) UpdatesChannelMainWarning() string {
 	return Catalog.Format(msgs.locale, "updatesChannelMainWarning", nil)

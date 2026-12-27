@@ -245,7 +245,8 @@ func (a View) UpdateNotesDialog() {
 
 			// 3. Scrollable structured release notes body
 			mdOpts := a.releaseNotesMarkdownOptions()
-			sc := ui.ScrollView().Key("update-notes-scroll").Style(
+			scroll := ui.NewScrollState()
+			sc := ui.ScrollView().Key("update-notes-scroll").TrackScroll(scroll).Style(
 				style.Width(style.Fill),
 				style.Shrink(1),
 				style.MinHeight(0),
@@ -311,6 +312,8 @@ func (a View) UpdateNotesDialog() {
 					})
 				})
 			})
+
+			a.FadeEdges(sc, scroll)
 
 			// Keep the notes and the current screen visible throughout installation.
 			install := func() {

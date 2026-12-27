@@ -714,6 +714,10 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 			} {
 				assertOneLineInBox(name, txt, 550, 12.5, 1.45)
 			}
+			// 460 DIP confirmation dialog, with 16 DIP padding and a 1 DIP border.
+			assertOneLineInBox("updates-rc-warning", locales.UpdatesChannelRCWarning(), 426, 12.5, 1.5)
+			assertOneLineInBox("updates-main-warning", locales.UpdatesChannelMainWarning(), 426, 12.5, 1.5)
+
 			// Settings -> Updates status line (~430 DIP left of buttons on 1280 DIP desktop).
 			for name, txt := range map[string]string{
 				"updates-avail-breaking":        locales.UpdatesAvailableBreaking("v3.0.0"),

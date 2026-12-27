@@ -2528,8 +2528,8 @@
       }
     }
   },
-  "updatesChannelRCWarning": "RC builds are still being tested and may be unstable. Switching back to Stable won't downgrade the app.",
-  "updatesChannelMainWarning": "Main updates frequently and may introduce crashes or broken features. Switching channels won't downgrade the app.",
+  "updatesChannelRCWarning": "RC may be unstable. Switching back won’t downgrade the app.",
+  "updatesChannelMainWarning": "Main updates often and may crash. No automatic downgrade.",
   "updatesSwitchChannel": "Switch channel",
   "updatesChannelLockedHelp": "Finish or cancel the current update before switching channels.",
   "updatesWaitingForChannel": "Waiting for a newer {channel} release. Your current version will stay installed.",
