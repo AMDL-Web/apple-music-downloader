@@ -444,7 +444,6 @@ jobs:
         env:
           MATRIX_TARGET: ${{ matrix.target }}
           RACE_SHARD: ${{ matrix.race_shard }}
-          UI_RACE_SHARDS: ${{ needs.changes.outputs.use_gcp == 'true' && '6' || '4' }}
           EVENT_NAME: ${{ github.event_name }}
           GO_TEST_RERUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
           AMDL_SKIP_GPU_TESTS: '1'
