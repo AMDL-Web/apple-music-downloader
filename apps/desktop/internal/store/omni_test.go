@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/apps/desktop/internal/testkit"
@@ -1039,91 +1040,94 @@ func TestSubmitMultiGroupAbortsRemainingPostsAfterCursorReset(t *testing.T) {
 	for iter := range 8 {
 		t.Run(fmt.Sprintf("iter-%d", iter), func(t *testing.T) {
 			t.Parallel()
-			firstStarted := make(chan struct{}, 1)
-			releaseFirst := make(chan struct{})
-			var closeFirst sync.Once
-			t.Cleanup(func() { closeFirst.Do(func() { close(releaseFirst) }) })
+			synctest.Test(t, func(t *testing.T) {
+				firstStarted := make(chan struct{}, 1)
+				releaseFirst := make(chan struct{})
+				var closeFirst sync.Once
 
-			var singlesPosts atomic.Int32
-			var totalPosts atomic.Int32
-			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.Method + " " + r.URL.Path {
-				case "GET /api/v1/downloads":
-					testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10})
-				case "POST /api/v1/downloads":
-					var req domain.DownloadRequest
-					_ = json.NewDecoder(r.Body).Decode(&req)
-					n := totalPosts.Add(1)
-					if req.Include == domain.ArtistIncludeSingles {
-						singlesPosts.Add(1)
-					}
-					if n == 1 {
-						select {
-						case firstStarted <- struct{}{}:
-						default:
+				var singlesPosts atomic.Int32
+				var totalPosts atomic.Int32
+				s, th := liveInProc(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.Method + " " + r.URL.Path {
+					case "GET /api/v1/downloads":
+						testkit.Reply(w, http.StatusOK, client.DownloadList{EventCursor: 10})
+					case "POST /api/v1/downloads":
+						var req domain.DownloadRequest
+						_ = json.NewDecoder(r.Body).Decode(&req)
+						n := totalPosts.Add(1)
+						if req.Include == domain.ArtistIncludeSingles {
+							singlesPosts.Add(1)
 						}
-						select {
-						case <-releaseFirst:
-						case <-r.Context().Done():
-							return
+						if n == 1 {
+							select {
+							case firstStarted <- struct{}{}:
+							default:
+							}
+							select {
+							case <-releaseFirst:
+							case <-r.Context().Done():
+								return
+							}
 						}
+						testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+							Accepted: len(req.URLs),
+							Results:  []domain.SubmitResult{{URL: req.URLs[0], Status: domain.SubmitPending}},
+						})
+					default:
+						http.NotFound(w, r)
 					}
-					testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
-						Accepted: len(req.URLs),
-						Results:  []domain.SubmitResult{{URL: req.URLs[0], Status: domain.SubmitPending}},
-					})
-				default:
-					http.NotFound(w, r)
+				}))
+				t.Cleanup(func() { closeFirst.Do(func() { close(releaseFirst) }) })
+				th.Until(func() bool { return s.Loaded })
+
+				linkA := &Link{
+					URL:   artistA,
+					State: LinkReady,
+					Lookup: client.Lookup{
+						Type: "artist", ID: "101", Title: "Alpha", Storefront: "us",
+					},
 				}
-			}))
-			settle(func() bool { return s.Loaded })
+				linkA.InitArtistShelves([]client.ArtistSection{
+					{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+					{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 2},
+				}, 2, 12)
+				linkA.ToggleArtistShelf(domain.ArtistIncludeSingles) // albums only
 
-			linkA := &Link{
-				URL:   artistA,
-				State: LinkReady,
-				Lookup: client.Lookup{
-					Type: "artist", ID: "101", Title: "Alpha", Storefront: "us",
-				},
-			}
-			linkA.InitArtistShelves([]client.ArtistSection{
-				{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
-				{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 2},
-			}, 2, 12)
-			linkA.ToggleArtistShelf(domain.ArtistIncludeSingles) // albums only
+				linkB := &Link{
+					URL:   artistB,
+					State: LinkReady,
+					Lookup: client.Lookup{
+						Type: "artist", ID: "102", Title: "Beta", Storefront: "us",
+					},
+				}
+				linkB.InitArtistShelves([]client.ArtistSection{
+					{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
+					{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 2},
+				}, 2, 12)
+				linkB.ToggleArtistShelf(domain.ArtistIncludeAlbums) // singles only
 
-			linkB := &Link{
-				URL:   artistB,
-				State: LinkReady,
-				Lookup: client.Lookup{
-					Type: "artist", ID: "102", Title: "Beta", Storefront: "us",
-				},
-			}
-			linkB.InitArtistShelves([]client.ArtistSection{
-				{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1, TrackCount: 10},
-				{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 1, TrackCount: 2},
-			}, 2, 12)
-			linkB.ToggleArtistShelf(domain.ArtistIncludeAlbums) // singles only
+				s.Omni.Text = artistA + "\n" + artistB
+				s.Omni.Links = []*Link{linkA, linkB}
 
-			s.Omni.Text = artistA + "\n" + artistB
-			s.Omni.Links = []*Link{linkA, linkB}
+				s.Submit()
+				testkit.Await(t, firstStarted)
 
-			s.Submit()
-			testkit.Await(t, firstStarted)
+				// Trigger confirmed DB replacement while group 1 POST is in flight.
+				s.applySnapshot(client.DownloadList{EventCursor: 1}, true, true)
+				if s.Omni.Submitting {
+					t.Fatal("Omni.Submitting stayed true after CursorReset")
+				}
 
-			// Trigger confirmed DB replacement while group 1 POST is in flight.
-			s.applySnapshot(client.DownloadList{EventCursor: 1}, true, true)
-			if s.Omni.Submitting {
-				t.Fatal("Omni.Submitting stayed true after CursorReset")
-			}
-
-			// Release group 1 POST and allow any stray goroutine work to flush.
-			closeFirst.Do(func() { close(releaseFirst) })
-			// Issue a lightweight sentinel snapshot so the goroutine has ample time
-			// to exit; group 2 (include=singles) must NEVER be sent to the new DB.
-			time.Sleep(30 * time.Millisecond)
-			if got := singlesPosts.Load(); got != 0 {
-				t.Fatalf("old submit loop leaked %d second-group POST(s) into new DB after CursorReset (totalPosts=%d)", got, totalPosts.Load())
-			}
+				// Release group 1 POST and wait for any stray goroutine work to settle;
+				// group 2 (include=singles) must NEVER be sent to the new DB.
+				closeFirst.Do(func() { close(releaseFirst) })
+				synctest.Wait()
+				th.Drain()
+				synctest.Wait()
+				if got := singlesPosts.Load(); got != 0 {
+					t.Fatalf("old submit loop leaked %d second-group POST(s) into new DB after CursorReset (totalPosts=%d)", got, totalPosts.Load())
+				}
+			})
 		})
 	}
 }
