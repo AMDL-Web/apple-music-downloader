@@ -12013,13 +12013,13 @@ func (msgs Messages) UpdatesChannelLockedHelp() string {
 	return Catalog.Format(msgs.locale, "updatesChannelLockedHelp", nil)
 }
 
-// UpdatesWaitingForChannel says "Waiting for a newer {channel} release. Your current version will stay installed."
+// UpdatesWaitingForChannel says "Waiting for a newer {channel} release. No automatic downgrade."
 // in the language the app shows.
 func UpdatesWaitingForChannel(channel string) string {
 	return Catalog.Say("updatesWaitingForChannel", map[string]any{"channel": channel})
 }
 
-// UpdatesWaitingForChannel says "Waiting for a newer {channel} release. Your current version will stay installed."
+// UpdatesWaitingForChannel says "Waiting for a newer {channel} release. No automatic downgrade."
 // in the language of msgs.
 func (msgs Messages) UpdatesWaitingForChannel(channel string) string {
 	return Catalog.Format(msgs.locale, "updatesWaitingForChannel", map[string]any{"channel": channel})
