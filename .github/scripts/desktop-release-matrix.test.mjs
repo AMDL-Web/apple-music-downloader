@@ -233,6 +233,13 @@ test('resolveDesktopReleasePlan supports opting into the full 6-platform matrix 
   assert.equal(stable.expectedCounts.manifests, 6);
 });
 
+test('only stable and numbered RC releases can promote their archives to Main', () => {
+  for (const tag of ['v2.8.1', 'v2.8.2-rc.1', 'v2.8.2-rc.109', 'v2.8.2-beta.1', 'v2.8.2-rc.01']) {
+    const eligible = ['v2.8.1', 'v2.8.2-rc.1', 'v2.8.2-rc.109'].includes(tag);
+    assert.ok(formatGitHubOutputs(resolveDesktopReleasePlan(tag)).includes(`promote_main=${eligible}\n`), tag);
+  }
+});
+
 test('only an exact numbered RC from the current source uses Linux for macOS', () => {
   for (const fullMatrix of [false, true]) {
     for (const suffix of ['rc', 'rc1', 'RC.1', 'rc.x', 'rc.1.2', 'rc.1-extra', 'beta-rc.1']) {

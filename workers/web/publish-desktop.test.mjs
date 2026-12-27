@@ -225,6 +225,10 @@ test("normal Main publish validates Ed25519 signatures, adds git commit notes, u
 
   const staged1 = stageMainBuild(t, { version: ver1, sha: sha1, keypair: kp });
   const staged2 = stageMainBuild(t, { version: ver2, sha: sha2, keypair: kp });
+  const notesDir = join(gitRepo.dir, ".github", "release-notes");
+  mkdirSync(notesDir, { recursive: true });
+  const breaking = readFileSync(new URL("../../.github/release-notes/v2.8.1.md", import.meta.url));
+  writeFileSync(join(notesDir, "v2.8.1.md"), breaking);
   const envMock = makeMockEnv();
 
   // First publish (bootstrap): uploads both archives BEFORE single desktop/main/index.json put, purges only amdl.dev desktop URLs.
@@ -275,6 +279,10 @@ test("normal Main publish validates Ed25519 signatures, adds git commit notes, u
     `https://amdl.dev/updates/desktop/builds/${sha2}/amdl-desktop-${ver2.slice(1)}-darwin-arm64.tar.gz`,
   );
   assert.equal(macManifest.deltas, undefined, "normal main build must not leak broken GitHub delta URLs");
+  for (const manifest of Object.values(idx.current.manifests)) {
+    assert.equal(manifest.changelog?.[0].version, "2.8.1");
+    assert.match(manifest.changelog[0].notes, /"level":"breaking","auto_install":false/);
+  }
   assert.match(macManifest.notes, /feat: add unified desktop channel/);
   assert.match(macManifest.notes, /fix: polish update prompt spacing/);
   assert.doesNotMatch(macManifest.notes, /chore: baseline commit/);
@@ -431,7 +439,7 @@ test("out-of-order jobs cannot roll back, duplicate runs are idempotent, and con
   assert.equal(mock.purges.length, 0);
   assert.equal(mock.readIndex().current.version, ver2.slice(1));
 
-  // Duplicate re-run of exact same build -> idempotent no-op.
+  // Retry after the index PUT must refresh caches without rewriting the archives.
   mock.calls.length = 0;
   const dup = await publishDesktop({
     env: { VERSION: ver2, GITHUB_SHA: sha2 },
@@ -441,7 +449,8 @@ test("out-of-order jobs cannot roll back, duplicate runs are idempotent, and con
     now: atDays(10),
   });
   assert.equal(dup.action, "noop");
-  assert.deepEqual(mock.calls, [["get", DESKTOP_INDEX_KEY]]);
+  assert.deepEqual(mock.calls.map(([action]) => action), ["get", "purge"]);
+  assert.ok(mock.purges.includes("https://amdl.dev/updates/desktop/main/update-linux-amd64.json"));
 
   // A release may finish after a newer commit whose snapshot used the
   // previous tag. A higher version must not move Main back in git history.
@@ -568,6 +577,18 @@ test("RELEASE=true references GH Release manifests without staged dir or uploads
 
   // Step 3: Post-RC main v2.8.2-rc.1.main.766 advances past v2.8.2-rc.1 and diffs commits since shaRc1.
   const vMainPostRc = `v2.8.2-rc.1.main.766.g${shaPostRc.slice(0, 8)}`;
+  // This descendant started building before rc.1 was published. Its signature
+  // binds its old version, so only a rebuild can safely advance the feed.
+  const early = `v2.8.2-main.766.g${shaPostRc.slice(0, 8)}`;
+  const oldBuild = stageMainBuild(t, { version: early, sha: shaPostRc });
+  mock.calls.length = 0;
+  const collision = await publishDesktop({
+    env: { VERSION: early, GITHUB_SHA: shaPostRc, GITHUB_REPOSITORY: repo },
+    cwd: gitRepo.dir, stagedDir: oldBuild.stagedDir, spawn: mock.spawn,
+  });
+  assert.equal(collision.action, "rebuild");
+  assert.equal(collision.version, vMainPostRc);
+  assert.deepEqual(mock.calls, [["get", DESKTOP_INDEX_KEY]]);
   const stPostRc = stageMainBuild(t, { version: vMainPostRc, sha: shaPostRc });
   await publishDesktop({
     env: { VERSION: vMainPostRc, GITHUB_SHA: shaPostRc, GITHUB_REPOSITORY: repo },
@@ -647,7 +668,8 @@ test("7-day retention preserves active builds indefinitely, keeps retired builds
   await publishDesktop({ env: { VERSION: v1, GITHUB_SHA: sha1 }, cwd: gitRepo.dir, stagedDir: st1.stagedDir, spawn: mock.spawn, now: atDays(1) });
 
   // Even 30 days later, explicit cleanup MUST NOT delete v1 because v1 is still active!
-  const dryStillActive = await runDesktopCLI(["cleanup", "--apply"], { spawn: mock.spawn, now: atDays(31) });
+  await assert.rejects(runDesktopCLI(["cleanup", "--apply"], { spawn: mock.spawn }), /Usage/);
+  const dryStillActive = await runDesktopCLI(["cleanup"], { spawn: mock.spawn, now: atDays(31) });
   assert.deepEqual(dryStillActive.deletedVersions, []);
   assert.ok([...mock.objects.keys()].some(k => k.startsWith(`desktop/builds/${sha1}/`)));
 
@@ -676,7 +698,8 @@ test("7-day retention preserves active builds indefinitely, keeps retired builds
     return mock.spawn(bin, args, opts);
   };
   await assert.rejects(
-    runDesktopCLI(["cleanup", "--apply"], { spawn: retrySpawn, now: atDays(38) }),
+    publishDesktop({ env: { VERSION: v3, GITHUB_SHA: sha3 }, cwd: gitRepo.dir,
+      stagedDir: st3.stagedDir, spawn: retrySpawn, now: atDays(38) }),
     /transient delete error/,
   );
   assert.equal(mock.readIndex().builds.length, 3, "partial delete must keep entry in index for retry");
@@ -767,7 +790,7 @@ test("commit notes cap at 20 entries and corrupted index entries pointing outsid
   mock.objects.set(DESKTOP_INDEX_KEY, Buffer.from(JSON.stringify(corrupted)));
   mock.calls.length = 0;
   await assert.rejects(
-    runDesktopCLI(["cleanup", "--apply"], { spawn: mock.spawn, now: atDays(20) }),
+    runDesktopCLI(["cleanup"], { spawn: mock.spawn, now: atDays(20) }),
     /Invalid desktop index/,
   );
   assert.deepEqual(mock.calls, [["get", DESKTOP_INDEX_KEY]]);

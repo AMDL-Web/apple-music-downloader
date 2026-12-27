@@ -2,7 +2,14 @@ name: Main desktop feed
 
 on:
   workflow_call:
+    outputs:
+      rebuild_version:
+        description: 'New signing version when a release overtook this build'
+        value: ${{ jobs.publish.outputs.rebuild_version }}
     inputs:
+      allow_rebuild:
+        type: boolean
+        default: false
       version:
         type: string
         required: true
@@ -23,6 +30,8 @@ jobs:
     if: github.repository == 'AMDL-Web/apple-music-downloader' && github.ref == 'refs/heads/main' && vars.DESKTOP_MAIN_PUBLISH != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      rebuild_version: ${{ steps.advance.outputs.rebuild_version }}
     # Serialize only the index read/advance and retention sweep, never the build.
     concurrency:
       group: amdl-desktop-main-r2
@@ -51,7 +60,9 @@ jobs:
           path: staged
 
       - name: Advance Main after verifying both targets
+        id: advance
         env:
+          ALLOW_MAIN_REBUILD: ${{ inputs.allow_rebuild }}
           VERSION: ${{ inputs.version }}
           RELEASE: ${{ inputs.release }}
           MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}

@@ -220,8 +220,8 @@ GITHUB_SHA="<40-char-sha>" \
 GITHUB_REPOSITORY="AMDL-Web/apple-music-downloader" \
   node workers/web/publish-desktop.mjs
 
-# Dry-run or apply 7-day cleanup of retired desktop main archives
-node workers/web/publish-desktop.mjs cleanup [--apply]
+# Preview expired archives. Only the serialized publisher performs cleanup.
+node workers/web/publish-desktop.mjs cleanup
 ```
 
 `publish-desktop.mjs` validates both archives and MyGo signature fields before
@@ -229,7 +229,13 @@ uploading, adds concise git commit notes since the previous `main` build,
 uploads archives before atomically switching `desktop/main/index.json` in a
 single R2 PUT, rejects stale out-of-order rollbacks, stays idempotent on
 retries, and retains superseded `main` archives for 7 days without ever
-deleting the currently active build.
+deleting the currently active build. Only run writes inside the
+`amdl-desktop-main-r2` concurrency group. Retrying an already published build
+repeats cache invalidation and expiry cleanup without rewriting its packages.
+If a release overtakes an in-flight descendant, Main rebuilds that commit once
+with a fresh version and signatures. A second collision fails visibly.
+Snapshots include the same bounded release history as RCs so upgrades across
+breaking releases require manual confirmation.
 
 ## Tests
 

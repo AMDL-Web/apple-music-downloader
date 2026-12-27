@@ -51,6 +51,8 @@ jobs:
   # succeeds.
   publish:
     name: Verify and publish GitHub Release
+    outputs:
+      promote_main: ${{ steps.desktop_plan.outputs.promote_main }}
     concurrency:
       group: release-${{ inputs.version }}
       queue: max
@@ -509,6 +511,7 @@ jobs:
     needs: publish
     if: >-
       needs.publish.result == 'success' && inputs.draft != 'true' &&
+      needs.publish.outputs.promote_main == 'true' &&
       inputs.signed_updates && !(inputs.prerelease == 'true' && inputs.run_gates == 'false') &&
       github.event.forced != true && vars.DESKTOP_MAIN_PUBLISH != 'false'
     uses: ./.github/workflows/publish-desktop.yml

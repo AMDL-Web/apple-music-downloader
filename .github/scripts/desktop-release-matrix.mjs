@@ -11,6 +11,7 @@
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+export const RELEASE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-rc\.(?:0|[1-9]\d*))?$/;
 export const VERSION_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
 export const MAIN_VERSION_RE =
   /^v[0-9]+\.[0-9]+\.[0-9]+-(?:rc\.[0-9]+\.)?main\.[0-9]+\.g([0-9a-f]{8})$/;
@@ -195,6 +196,7 @@ export function resolveDesktopReleasePlan(
 export function formatGitHubOutputs(plan) {
   return (
     [
+      `promote_main=${RELEASE_TAG_RE.test(plan.version)}`,
       `prerelease=${plan.prerelease ? 'true' : 'false'}`,
       `full_matrix=${plan.fullMatrix ? 'true' : 'false'}`,
       `build_matrix=${JSON.stringify(plan.buildMatrix)}`,

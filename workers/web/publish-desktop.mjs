@@ -14,10 +14,13 @@
 // `desktop/main/index.json` pointer.
 import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { injectNotesIntoManifestObject, loadReleaseHistory } from "../../.github/scripts/inject-manifest-notes.mjs";
+import { RELEASE_TAG_RE } from "../../.github/scripts/desktop-release-matrix.mjs";
+import { mainVersion } from "../../.github/scripts/main-version.mjs";
 import { r2, purgeCache } from "./r2.mjs";
 import { loadInstanceConfig } from "./config.mjs";
 
@@ -38,7 +41,6 @@ const MAX_NOTE_COMMITS = 20;
 const SHA40_RE = /^[a-f0-9]{40}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MAIN_VERSION_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-(?:rc\.(0|[1-9]\d*)\.)?main\.(0|[1-9]\d*)\.g([a-f0-9]{8})$/;
-const RELEASE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/;
 const DESKTOP_ARCHIVE_KEY_RE = /^desktop\/builds\/([a-f0-9]{40})\/amdl-desktop-[A-Za-z0-9._-]+-(?:darwin-arm64|linux-amd64)\.tar\.gz$/;
 const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]+$/;
 const SEMVER_NO_V_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
@@ -46,7 +48,7 @@ const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 const USAGE = `Usage: node workers/web/publish-desktop.mjs [--profile <name> | --config <file>]
   (default)        Publish desktop main channel from env (VERSION, GITHUB_SHA, ...)
-  cleanup [--apply] Dry-run or apply 7-day cleanup of retired desktop builds`;
+  cleanup          List expired builds (only the serialized publisher may prune them)`;
 
 function requireValid(ok, message) {
   if (!ok) throw new Error(message);
@@ -651,9 +653,10 @@ function pruneExpiredBuilds(index, { spawn, instance, now, apply = true }) {
     }
   }
 
+  // Leave the tombstones available for a retry until cache purging also succeeds.
+  purgeCache(spawn, desktopArchivePurgeURLs(deletedFiles), instance.zone);
   index.builds = kept;
   writeDesktopIndex(spawn, instance.bucket, index);
-  purgeCache(spawn, desktopArchivePurgeURLs(deletedFiles), instance.zone);
   return {
     deletedVersions: expired.map(b => b.version),
     deletedFiles,
@@ -717,6 +720,9 @@ export async function publishDesktop({
 
   const buildManifestMap = notes => {
     if (isRelease) return releaseManifests;
+    // MyGo merges these notes for upgrades spanning multiple versions. Retain
+    // the same breaking-change and manual-install policy as the release feed.
+    const history = loadReleaseHistory(version, join(cwd, ".github", "release-notes"));
     const out = {};
     for (const { target } of DESKTOP_TARGETS) {
       const art = stagedArtifacts.get(target);
@@ -726,12 +732,7 @@ export async function publishDesktop({
       delete next.appImage;
       next.url = art.publicUrl;
       if (!next.date) next.date = commitDate;
-      if (notes) next.notes = notes;
-      requireValid(
-        Buffer.byteLength(JSON.stringify(next), "utf8") <= MAX_MANIFEST_BYTES,
-        `Final update-${target}.json exceeds ${MAX_MANIFEST_BYTES} bytes`,
-      );
-      out[target] = next;
+      out[target] = injectNotesIntoManifestObject(next, notes, history);
     }
     return out;
   };
@@ -741,10 +742,23 @@ export async function publishDesktop({
     // A delayed release can have a higher version than a newer snapshot
     // built before its tag was public. Advancing requires BOTH orders.
     let behind = cmp < 0;
-    if (cmp > 0 && current.sha !== sha) {
+    if ((cmp > 0 || (!isRelease && cmp < 0)) && current.sha !== sha) {
       const check = execGit(spawn, cwd, ["merge-base", "--is-ancestor", current.sha, sha]);
       requireValid(check.status === 0 || check.status === 1,
         `Cannot verify Main ancestry for ${current.sha}..${sha}. Check out the full history.`);
+      if (check.status === 0 && cmp < 0) {
+        // A release became public while this descendant was being signed.
+        // Rebuild both packages against the observed floor. Never relabel a
+        // signed archive or advance the index to a lower version.
+        const seq = MAIN_VERSION_RE.exec(version)[5];
+        const floor = "v" + current.version;
+        const retry = current.kind === "release"
+          ? mainVersion([floor], sha, Number(seq))
+          : floor.replace(/main\.\d+\.g[a-f0-9]{8}$/, `main.${seq}.g${sha.slice(0, 8)}`);
+        validateMainVersion(retry, sha);
+        requireValid(compareSemver(retry, floor) > 0, "Cannot advance Main sequence on this revision");
+        return { action: "rebuild", version: retry, sha };
+      }
       behind = check.status === 1;
     }
     if (behind) {
@@ -765,6 +779,9 @@ export async function publishDesktop({
         exactSame,
         `Desktop version ${parsedVersion.versionNoV} (${sha}) is already published with different archive metadata`,
       );
+      // A previous attempt may have committed the index and then failed.
+      purgeCache(spawn, desktopManifestPurgeURLs(), instance.zone);
+      pruneExpiredBuilds(index, { spawn, instance, now });
       return {
         action: "noop",
         kind,
@@ -840,8 +857,7 @@ export async function publishDesktop({
   };
 }
 
-export async function cleanupDesktop({
-  apply = false,
+async function previewDesktopCleanup({
   instance: instanceOverride,
   profile = "demo",
   configPath = "",
@@ -851,10 +867,10 @@ export async function cleanupDesktop({
   const instance = instanceOverride || loadInstanceConfig({ profile, configPath });
   requireValid(Boolean(instance.bucket), "Instance config requires bucket for desktop R2 cleanup");
   const index = readDesktopIndex(spawn, instance.bucket);
-  const result = pruneExpiredBuilds(index, { spawn, instance, now, apply });
+  const result = pruneExpiredBuilds(index, { spawn, instance, now, apply: false });
   return {
     action: "cleanup",
-    apply,
+    apply: false,
     ...result,
   };
 }
@@ -878,8 +894,8 @@ export async function runDesktopCLI(rawArgs = [], options = {}) {
   if (positionals.length === 0) {
     return publishDesktop({ ...options, profile, configPath });
   }
-  if (positionals[0] === "cleanup" && (positionals.length === 1 || (positionals.length === 2 && positionals[1] === "--apply"))) {
-    return cleanupDesktop({ ...options, profile, configPath, apply: positionals[1] === "--apply" });
+  if (positionals[0] === "cleanup" && positionals.length === 1) {
+    return previewDesktopCleanup({ ...options, profile, configPath });
   }
   throw new Error(USAGE);
 }
@@ -887,6 +903,12 @@ export async function runDesktopCLI(rawArgs = [], options = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   runDesktopCLI(process.argv.slice(2))
     .then(result => {
+      if (result.action === "rebuild") {
+        if (!process.env.GITHUB_OUTPUT || process.env.ALLOW_MAIN_REBUILD !== "true") {
+          throw new Error(`Release advanced during signing. Rebuild Main as ${result.version}.`);
+        }
+        appendFileSync(process.env.GITHUB_OUTPUT, `rebuild_version=${result.version}\n`);
+      }
       console.log(JSON.stringify(result));
     })
     .catch(err => {

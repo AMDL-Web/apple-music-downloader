@@ -4,16 +4,15 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { compareSemver } from './inject-manifest-notes.mjs';
-
-const release = /^v(\d+)\.(\d+)\.(\d+)(-rc\.\d+)?$/;
+import { RELEASE_TAG_RE } from './desktop-release-matrix.mjs';
 
 export function mainVersion(tags, sha, sequence) {
   if (!/^[a-f0-9]{40}$/.test(sha) || !Number.isSafeInteger(sequence) || sequence <= 0) {
     throw new Error('Invalid Main build identity');
   }
-  const base = tags.filter(tag => release.test(tag)).sort(compareSemver).at(-1);
+  const base = tags.filter(tag => RELEASE_TAG_RE.test(tag)).sort(compareSemver).at(-1);
   if (!base) throw new Error('No published stable or RC ancestor of this commit');
-  const [, major, minor, patch, rc] = base.match(release);
+  const [, major, minor, patch, rc] = base.match(RELEASE_TAG_RE);
   const prefix = rc ? base + '.' : `v${major}.${minor}.${Number(patch) + 1}-`;
   return `${prefix}main.${sequence}.g${sha.slice(0, 8)}`;
 }

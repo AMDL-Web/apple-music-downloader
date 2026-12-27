@@ -501,9 +501,35 @@ jobs:
     uses: ./.github/workflows/publish-desktop.yml
     with:
       version: ${{ needs.snapshot.outputs.version }}
-    secrets:
+      allow_rebuild: true
+    secrets: &feed-secrets
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  # A release can overtake a descendant that signed against the previous
+  # public version. Reuse the exact-SHA CI result, but sign both archives
+  # again with the new version. A second collision fails explicitly.
+  rebuild_main:
+    name: Rebuild Main after a concurrent release
+    needs: [snapshot, publish_main]
+    if: needs.publish_main.outputs.rebuild_version != ''
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      main: true
+      version: ${{ needs.publish_main.outputs.rebuild_version }}
+      commit: ${{ github.sha }}
+      build_date: ${{ needs.snapshot.outputs.build_date }}
+    secrets: *desktop-secrets
+
+  publish_rebuilt_main:
+    needs: [publish_main, rebuild_main]
+    uses: ./.github/workflows/publish-desktop.yml
+    with:
+      version: ${{ needs.publish_main.outputs.rebuild_version }}
+    secrets: *feed-secrets
 
   # Build the main-branch standalone dual-WASM bundle in parallel with CI so
   # publishing to Cloudflare R2 only waits on the upload step once CI is green.
