@@ -22,6 +22,14 @@ func gpuDiffCancelPicker[T any](pick *func(T)) {
 	*pick = func(T) {}
 }
 
+// The probe exposes capture controls without recording. Infer the callback
+// type so the same probe builds before and after timed capture was added.
+func gpuDiffStubCapture[T any](start *func(AudioCaptureSource, T, func(string)) (func(), error)) {
+	*start = func(AudioCaptureSource, T, func(string)) (func(), error) {
+		return func() {}, nil
+	}
+}
+
 func gpuDiffNewRecognizeApp(theme string, matched bool) (*App, *gpuDiffArtTracker) {
 	a, _ := newTestApp(remoteSettings())
 	a.Theme = theme
@@ -32,9 +40,7 @@ func gpuDiffNewRecognizeApp(theme string, matched bool) (*App, *gpuDiffArtTracke
 	a.Store.SetClock(func() time.Time { return gpuDiffFixedNow })
 	gpuDiffCancelPicker(&a.PickRecognizeFile)
 	a.CanCaptureSystemAudio = func() bool { return true }
-	a.StartAudioCapture = func(AudioCaptureSource, func(AudioCaptureChunk), func(string)) (func(), error) {
-		return func() {}, nil
-	}
+	gpuDiffStubCapture(&a.StartAudioCapture)
 	if !matched {
 		return a, art
 	}
