@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -26,18 +27,42 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
-func TestDownloadPublishesWaitingUntilGlobalPermitIsGranted(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("media"))
-	}))
-	defer server.Close()
-
+func mediaLimitConfig(t *testing.T) config.Config {
+	t.Helper()
 	cfg := config.Default()
 	cfg.Download.TempDir = t.TempDir()
+	// On early failure, let workers observe t.Context cancellation and close
+	// open files before TempDir removes them on Windows.
+	t.Cleanup(synctest.Wait)
+	return cfg
+}
+
+// Run the handler in the caller's synctest bubble so requests can block on
+// test gates without a real socket or a server goroutine outside the bubble.
+func mediaLimitClient(handler http.HandlerFunc) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		return rec.Result(), nil
+	})}
+}
+
+const mediaLimitURL = "https://cdn.example.test/media"
+
+func TestDownloadPublishesWaitingUntilGlobalPermitIsGranted(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, testDownloadPermitTransitions)
+}
+
+func testDownloadPermitTransitions(t *testing.T) {
+	client := mediaLimitClient(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("media"))
+	})
+
+	cfg := mediaLimitConfig(t)
 	cfg.Download.MaxParallelDownloads = 1
-	d := (newTestDownloader(&Downloader{cfg: cfg, http: server.Client()})).withConfig(cfg)
-	releaseHeldPermit, err := d.downloadLimit.Acquire(context.Background())
+	d := (newTestDownloader(&Downloader{cfg: cfg, http: client})).withConfig(cfg)
+	releaseHeldPermit, err := d.downloadLimit.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,8 +76,8 @@ func TestDownloadPublishesWaitingUntilGlobalPermitIsGranted(t *testing.T) {
 	done := make(chan result, 1)
 	go func() {
 		media, downloadErr := d.downloadSelectedEnhancedMedia(
-			context.Background(),
-			selectedDownloadMedia{info: selectedMediaInfo{MediaURI: server.URL}},
+			t.Context(),
+			selectedDownloadMedia{info: selectedMediaInfo{MediaURI: mediaLimitURL}},
 			"alac",
 			"job-waiting",
 			"out.m4a",
@@ -100,10 +125,14 @@ func TestDownloadPublishesWaitingUntilGlobalPermitIsGranted(t *testing.T) {
 
 func TestMediaDownloadLimitSharedAcrossJobClones(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testSharedDownloadLimit)
+}
+
+func testSharedDownloadLimit(t *testing.T) {
 	entered := make(chan struct{}, 2)
 	allow := make(chan struct{}, 2)
 	var active, peak atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	client := mediaLimitClient(func(w http.ResponseWriter, r *http.Request) {
 		n := active.Add(1)
 		for {
 			old := peak.Load()
@@ -112,16 +141,18 @@ func TestMediaDownloadLimitSharedAcrossJobClones(t *testing.T) {
 			}
 		}
 		entered <- struct{}{}
-		<-allow
+		select {
+		case <-allow:
+		case <-r.Context().Done():
+			return
+		}
 		active.Add(-1)
 		_, _ = w.Write([]byte("media"))
-	}))
-	defer server.Close()
+	})
 
-	cfg := config.Default()
-	cfg.Download.TempDir = t.TempDir()
+	cfg := mediaLimitConfig(t)
 	cfg.Download.MaxParallelDownloads = 1
-	base := newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, http: server.Client()}, 1)).withConfig(cfg)
+	base := newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, http: client}, 1)).withConfig(cfg)
 	a, b := base.withConfig(cfg), base.withConfig(cfg)
 	if a.downloadLimit != b.downloadLimit || a.decryptLimit != b.decryptLimit || a.inFlightLimit != b.inFlightLimit {
 		t.Fatal("withConfig clones did not share process-wide media limiters")
@@ -133,7 +164,7 @@ func TestMediaDownloadLimitSharedAcrossJobClones(t *testing.T) {
 			// Distinct output paths: the resume checkpoint is keyed by output
 			// path, and in production the output lock keeps same-output
 			// downloads from running concurrently.
-			got, err := d.downloadSelectedEnhancedMedia(context.Background(), selectedDownloadMedia{info: selectedMediaInfo{MediaURI: server.URL}}, "alac", "job-pool", fmt.Sprintf("out-%d.m4a", i), &keyPrefetch{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {})
+			got, err := d.downloadSelectedEnhancedMedia(t.Context(), selectedDownloadMedia{info: selectedMediaInfo{MediaURI: mediaLimitURL}}, "alac", "job-pool", fmt.Sprintf("out-%d.m4a", i), &keyPrefetch{}, noStage)
 			if err != nil {
 				t.Errorf("download: %v", err)
 			}
@@ -145,6 +176,7 @@ func TestMediaDownloadLimitSharedAcrossJobClones(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("first media request did not start")
 	}
+	synctest.Wait() // Let both clones contend before the first transfer finishes.
 	allow <- struct{}{}
 	select {
 	case <-entered:
@@ -168,24 +200,26 @@ func TestMediaDownloadLimitSharedAcrossJobClones(t *testing.T) {
 
 func TestMediaInFlightBackpressureAndDownloadFailureRelease(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testInFlightBackpressure)
+}
+
+func testInFlightBackpressure(t *testing.T) {
 	var hits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	client := mediaLimitClient(func(w http.ResponseWriter, _ *http.Request) {
 		n := hits.Add(1)
 		if n == 1 {
 			http.Error(w, "retry", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = w.Write([]byte("media"))
-	}))
-	defer server.Close()
-	cfg := config.Default()
-	cfg.Download.TempDir = t.TempDir()
+	})
+	cfg := mediaLimitConfig(t)
 	d := newTestDownloader(&Downloader{
-		cfg: cfg, http: server.Client(),
+		cfg: cfg, http: client,
 		downloadLimit: limits.NewSemaphore(2), decryptLimit: limits.NewSemaphore(1), inFlightLimit: limits.NewSemaphore(3),
 	})
-	input := selectedDownloadMedia{info: selectedMediaInfo{MediaURI: server.URL}}
-	if _, err := d.downloadSelectedEnhancedMedia(context.Background(), input, "alac", "job-backpressure", "out-first.m4a", &keyPrefetch{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}); err == nil {
+	input := selectedDownloadMedia{info: selectedMediaInfo{MediaURI: mediaLimitURL}}
+	if _, err := d.downloadSelectedEnhancedMedia(t.Context(), input, "alac", "job-backpressure", "out-first.m4a", &keyPrefetch{}, noStage); err == nil {
 		t.Fatal("first failed media response unexpectedly succeeded")
 	}
 
@@ -195,7 +229,7 @@ func TestMediaInFlightBackpressureAndDownloadFailureRelease(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			got, err := d.downloadSelectedEnhancedMedia(context.Background(), input, "alac", "job-backpressure", fmt.Sprintf("out-%d.m4a", i), &keyPrefetch{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {})
+			got, err := d.downloadSelectedEnhancedMedia(t.Context(), input, "alac", "job-backpressure", fmt.Sprintf("out-%d.m4a", i), &keyPrefetch{}, noStage)
 			if err != nil {
 				t.Errorf("download after failure: %v", err)
 				return
@@ -212,6 +246,7 @@ func TestMediaInFlightBackpressureAndDownloadFailureRelease(t *testing.T) {
 			t.Fatal("three in-flight downloads did not complete")
 		}
 	}
+	synctest.Wait()                   // Give the fourth request a chance to run before checking backpressure.
 	if got := hits.Load(); got != 4 { // one failure + three admitted successes
 		t.Fatalf("requests before backpressure release = %d, want 4", got)
 	}
@@ -256,8 +291,11 @@ func minimalFragmentedMP4(t *testing.T) []byte {
 
 func TestDecryptLimitIsGlobalAndCanceledWaiterDoesNotEnter(t *testing.T) {
 	t.Parallel()
-	cfg := config.Default()
-	cfg.Download.TempDir = t.TempDir()
+	synctest.Test(t, testCanceledDecryptWaiter)
+}
+
+func testCanceledDecryptWaiter(t *testing.T) {
+	cfg := mediaLimitConfig(t)
 	rawPath := cfg.Download.TempDir + "/raw.mp4"
 	if err := os.WriteFile(rawPath, minimalFragmentedMP4(t), 0o600); err != nil {
 		t.Fatal(err)
@@ -280,23 +318,28 @@ func TestDecryptLimitIsGlobalAndCanceledWaiterDoesNotEnter(t *testing.T) {
 	}
 	call := func(ctx context.Context, d *Downloader) error {
 		return d.downloadEnhancedCodec(ctx, domain.Job{ID: "job"}, &domain.JobItem{ID: "item"}, applemusic.Song{ID: "song"},
-			"alac", nil, cfg.Download.TempDir+"/out.m4a", selected, nil, &recordingReporter{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}, nil)
+			"alac", nil, cfg.Download.TempDir+"/out.m4a", selected, nil, &recordingReporter{}, noStage, nil)
 	}
 	firstDone := make(chan error, 1)
-	go func() { firstDone <- call(context.Background(), base.withConfig(cfg)) }()
+	go func() { firstDone <- call(t.Context(), base.withConfig(cfg)) }()
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
 		t.Fatal("first decrypt did not enter")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	secondDone := make(chan error, 1)
 	go func() { secondDone <- call(ctx, base.withConfig(cfg)) }()
+	synctest.Wait()
+	if n := base.decryptLimit.Load(); n != 2 {
+		t.Fatalf("decrypt load before cancellation = %d, want one holder and one waiter", n)
+	}
 	cancel()
 	select {
 	case err := <-secondDone:
-		if err == nil {
-			t.Fatal("canceled decrypt waiter returned nil")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled decrypt waiter returned %v, want context.Canceled", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("canceled decrypt waiter did not exit")
@@ -319,17 +362,21 @@ func TestDecryptLimitIsGlobalAndCanceledWaiterDoesNotEnter(t *testing.T) {
 // waiting_decrypt without a decrypt slot instead of showing as decrypting.
 func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T) {
 	t.Parallel()
-	releaseMedia, testDone := make(chan struct{}), make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	synctest.Test(t, testKeyPrefetchDuringDownload)
+}
+
+func testKeyPrefetchDuringDownload(t *testing.T) {
+	var transferStarted bool
+	releaseMedia := make(chan struct{})
+	client := mediaLimitClient(func(w http.ResponseWriter, r *http.Request) {
+		transferStarted = true
 		select {
 		case <-releaseMedia:
-		case <-testDone:
+		case <-r.Context().Done():
 			return
 		}
 		_, _ = w.Write([]byte("media"))
-	}))
-	defer server.Close()
-	defer close(testDone) // a failed test must not leave Close waiting on the handler
+	})
 
 	asked := make(chan []string, 4)
 	keysReady := make(chan struct{})
@@ -342,9 +389,8 @@ func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T)
 			return ctx.Err()
 		}
 	}}
-	cfg := config.Default()
-	cfg.Download.TempDir = t.TempDir()
-	d := (newTestDownloader(&Downloader{cfg: cfg, wrapper: w, http: server.Client()})).withConfig(cfg)
+	cfg := mediaLimitConfig(t)
+	d := (newTestDownloader(&Downloader{cfg: cfg, wrapper: w, http: client})).withConfig(cfg)
 	d.decryptLimit = limits.NewSemaphore(1)
 
 	type result struct {
@@ -355,9 +401,7 @@ func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T)
 	defer keys.end()
 	downloaded := make(chan result, 1)
 	go func() {
-		media, err := d.downloadSelectedEnhancedMedia(context.Background(),
-			selectedDownloadMedia{info: selectedMediaInfo{MediaURI: server.URL, Keys: []string{"skd://k"}}, songID: "song"},
-			"alac", "job-keys", "out.m4a", keys, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {})
+		media, err := d.downloadSelectedEnhancedMedia(t.Context(), keyedMedia(mediaLimitURL), "alac", "job-keys", "out.m4a", keys, noStage)
 		downloaded <- result{media, err}
 	}()
 	select {
@@ -367,6 +411,10 @@ func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("the keys were not asked for while the media downloaded")
+	}
+	synctest.Wait()
+	if !transferStarted {
+		t.Fatal("media transfer did not start while the key prefetch was pending")
 	}
 	close(releaseMedia)
 	var got result
@@ -384,7 +432,7 @@ func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T)
 	var seen []string
 	decryptDone := make(chan error, 1)
 	go func() {
-		decryptDone <- d.downloadEnhancedCodec(context.Background(), domain.Job{ID: "job-keys"}, &domain.JobItem{ID: "item"},
+		decryptDone <- d.downloadEnhancedCodec(t.Context(), domain.Job{ID: "job-keys"}, &domain.JobItem{ID: "item"},
 			applemusic.Song{ID: "song"}, "alac", nil, cfg.Download.TempDir+"/out.m4a", got.media, keys, &recordingReporter{},
 			func(status domain.ItemStatus, message string, _ func(*domain.ItemProgress)) {
 				mu.Lock()
@@ -406,11 +454,9 @@ func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T)
 	if before != "[waiting_decrypt: waiting for decryption key]" {
 		t.Fatalf("statuses while the keys are missing = %s, want only waiting_decrypt", before)
 	}
-	slotCtx, cancelSlot := context.WithTimeout(context.Background(), time.Second)
-	release, err := d.decryptLimit.Acquire(slotCtx)
-	cancelSlot()
-	if err != nil {
-		t.Fatalf("the decrypt slot is held while the track waits for its keys: %v", err)
+	release, ok := d.decryptLimit.TryAcquire()
+	if !ok {
+		t.Fatal("the decrypt slot is held while the track waits for its keys")
 	}
 	release()
 	close(keysReady)
@@ -606,24 +652,26 @@ func waitForPrefetches(t *testing.T, rec *prefetchRecorder, n int) {
 // waiting_download or waiting_decrypt transitions between active stages.
 func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	synctest.Test(t, testUncontendedStages)
+}
+
+func testUncontendedStages(t *testing.T) {
+	client := mediaLimitClient(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("media"))
-	}))
-	defer server.Close()
+	})
 
 	w := fakeDownloaderWrapper{}
-	cfg := config.Default()
-	cfg.Download.TempDir = t.TempDir()
+	cfg := mediaLimitConfig(t)
 	cfg.Download.MaxParallelDownloads = 2
-	d := (newTestDownloader(&Downloader{cfg: cfg, wrapper: w, http: server.Client()})).withConfig(cfg)
+	d := (newTestDownloader(&Downloader{cfg: cfg, wrapper: w, http: client})).withConfig(cfg)
 	d.decryptLimit = limits.NewSemaphore(2)
 
 	var dlStatuses []domain.ItemStatus
 	keys := &keyPrefetch{}
 	defer keys.end()
 	got, err := d.downloadSelectedEnhancedMedia(
-		context.Background(),
-		selectedDownloadMedia{info: selectedMediaInfo{MediaURI: server.URL, Keys: []string{"skd://k"}}, songID: "song"},
+		t.Context(),
+		keyedMedia(mediaLimitURL),
 		"alac", "job-uncontended", "out.m4a", keys,
 		func(status domain.ItemStatus, _ string, _ func(*domain.ItemProgress)) {
 			dlStatuses = append(dlStatuses, status)
@@ -657,7 +705,7 @@ func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
 	// The bytes are not a real stream; reaching decrypt without waiting_decrypt
 	// is what this verifies.
 	_ = d.downloadEnhancedCodec(
-		context.Background(), domain.Job{ID: "job-uncontended"}, &domain.JobItem{ID: "item"},
+		t.Context(), domain.Job{ID: "job-uncontended"}, &domain.JobItem{ID: "item"},
 		applemusic.Song{ID: "song"}, "alac", nil, cfg.Download.TempDir+"/out.m4a",
 		got, keys, &recordingReporter{},
 		func(status domain.ItemStatus, _ string, _ func(*domain.ItemProgress)) {
@@ -673,11 +721,11 @@ func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
 
 	// When the decrypt pool IS contended, waiting_decrypt must still be published
 	// even if keys are already warmed.
-	held, err := d.decryptLimit.Acquire(context.Background())
+	held, err := d.decryptLimit.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	held2, err := d.decryptLimit.Acquire(context.Background())
+	held2, err := d.decryptLimit.Acquire(t.Context())
 	if err != nil {
 		held()
 		t.Fatal(err)
@@ -687,7 +735,7 @@ func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
 	go func() {
 		defer close(done)
 		_ = d.downloadEnhancedCodec(
-			context.Background(), domain.Job{ID: "job-uncontended"}, &domain.JobItem{ID: "item2"},
+			t.Context(), domain.Job{ID: "job-uncontended"}, &domain.JobItem{ID: "item2"},
 			applemusic.Song{ID: "song"}, "alac", nil, cfg.Download.TempDir+"/out2.m4a",
 			got, keys, &recordingReporter{},
 			func(status domain.ItemStatus, _ string, _ func(*domain.ItemProgress)) {
