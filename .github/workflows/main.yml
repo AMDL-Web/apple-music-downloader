@@ -513,7 +513,9 @@ jobs:
   rebuild_main:
     name: Rebuild Main after a concurrent release
     needs: [snapshot, publish_main]
-    if: needs.publish_main.outputs.rebuild_version != ''
+    if: >-
+      !cancelled() && needs.publish_main.result == 'success' &&
+      needs.publish_main.outputs.rebuild_version != ''
     uses: ./.github/workflows/desktop.yml
     permissions:
       contents: read
@@ -527,6 +529,7 @@ jobs:
 
   publish_rebuilt_main:
     needs: [publish_main, rebuild_main]
+    if: "!cancelled() && needs.rebuild_main.result == 'success'"
     uses: ./.github/workflows/publish-desktop.yml
     with:
       version: ${{ needs.publish_main.outputs.rebuild_version }}
