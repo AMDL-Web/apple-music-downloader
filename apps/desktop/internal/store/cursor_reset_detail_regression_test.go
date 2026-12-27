@@ -23,12 +23,14 @@ func TestCursorResetSameIDOpenDetailDiscardsOldItemsAndResubscribesNewDB(t *test
 		phase              atomic.Int32 // 0 = old DB (cursor 100), 1 = rolled-back DB (cursor 10)
 		feedStreamNum      atomic.Int32
 		oldFeedClose       = make(chan struct{})
+		oldLiveOpen        = make(chan struct{})
 		oldJobSSEOpen      = make(chan struct{})
 		oldJobSSECanceled  = make(chan struct{})
 		newDetailEntered   = make(chan struct{}, 4)
 		allowNewDetail     = make(chan struct{})
 		newJobSSEOpen      = make(chan struct{}, 4)
 		closeOldFeedOnce   sync.Once
+		closeOldLiveOnce   sync.Once
 		closeOldJobOnce    sync.Once
 		closeOldCancelOnce sync.Once
 		closeAllowNewOnce  sync.Once
@@ -167,6 +169,8 @@ func TestCursorResetSameIDOpenDetailDiscardsOldItemsAndResubscribesNewDB(t *test
 			isHistory := r.URL.Query().Get("cursor") == "0"
 			if isHistory {
 				closeOldJobOnce.Do(func() { close(oldJobSSEOpen) })
+			} else {
+				closeOldLiveOnce.Do(func() { close(oldLiveOpen) })
 			}
 			<-r.Context().Done()
 			if isHistory {
@@ -202,6 +206,9 @@ func TestCursorResetSameIDOpenDetailDiscardsOldItemsAndResubscribesNewDB(t *test
 
 	s, settle := live(t, mux)
 	settle(func() bool { return s.Loaded && s.Job("job-1") != nil })
+	// Let the running job's initial detail GET finish before OpenDetail
+	// replaces the live follower with a history replay.
+	testkit.Await(t, oldLiveOpen)
 
 	// Open job-1 detail on old DB (cursor 100): running, 1/2 done, /old-db/Track 1.flac.
 	s.OpenDetail("job-1")
@@ -255,9 +262,11 @@ func TestCursorResetAbsentOpenDetailClosesEvenWhenTruncated(t *testing.T) {
 		phase              atomic.Int32
 		feedStreamNum      atomic.Int32
 		oldFeedClose       = make(chan struct{})
+		oldLiveOpen        = make(chan struct{})
 		oldJobSSEOpen      = make(chan struct{})
 		oldJobSSECanceled  = make(chan struct{})
 		closeOldFeedOnce   sync.Once
+		closeOldLiveOnce   sync.Once
 		closeOldJobOnce    sync.Once
 		closeOldCancelOnce sync.Once
 		newDBDetailLookups atomic.Int32
@@ -340,6 +349,8 @@ func TestCursorResetAbsentOpenDetailClosesEvenWhenTruncated(t *testing.T) {
 		isHistory := r.URL.Query().Get("cursor") == "0"
 		if isHistory {
 			closeOldJobOnce.Do(func() { close(oldJobSSEOpen) })
+		} else {
+			closeOldLiveOnce.Do(func() { close(oldLiveOpen) })
 		}
 		<-r.Context().Done()
 		if isHistory {
@@ -364,6 +375,9 @@ func TestCursorResetAbsentOpenDetailClosesEvenWhenTruncated(t *testing.T) {
 
 	s, settle := live(t, mux)
 	settle(func() bool { return s.Loaded && s.Job("job-only-old") != nil })
+	// Otherwise a cancelled live GET can reach the handler after phase
+	// changes and be counted as a lookup against the new database.
+	testkit.Await(t, oldLiveOpen)
 	s.OpenDetail("job-only-old")
 	testkit.Await(t, oldJobSSEOpen)
 	settle(func() bool {
