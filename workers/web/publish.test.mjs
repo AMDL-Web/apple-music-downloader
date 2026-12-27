@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { brotliCompressSync } from "node:zlib";
 import { loadInstanceConfig } from "./config.mjs";
-import { publishRelease, run } from "./publish.mjs";
+import { publishBadges, publishRelease, run } from "./publish.mjs";
 
 const key = "v1/index.json";
 const day = 86400000;
@@ -360,4 +360,79 @@ test("lean Brotli-only release archive with 8-char commit SHA validates via Brot
   assert.equal(build.version, "v2.7.1");
   assert.equal(build.commit, m.commit.slice(0, 8));
   assert.ok(build.files.includes(m.wasm_brotli_file));
+});
+
+test("publishBadges paginates GitHub releases, uploads 4 SVGs to R2, and purges amdl.dev badge cache", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "badge-go-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const goModPath = join(dir, "go.mod");
+  writeFileSync(goModPath, "module amdl\n\ngo 1.27.5\n");
+
+  const { objects, purges, spawn } = archive();
+  const requestedUrls = [];
+  const fetchFn = async url => {
+    requestedUrls.push(url);
+    if (url.endsWith("/releases/latest")) {
+      return Response.json({ tag_name: "v2.8.1" });
+    }
+    if (url.endsWith("/releases?per_page=100")) {
+      return new Response(JSON.stringify([
+        { assets: [{ download_count: 10000 }, { download_count: 2000 }] },
+      ]), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          Link: '<https://api.github.com/repos/AMDL-Web/apple-music-downloader/releases?per_page=100&page=2>; rel="next"',
+        },
+      });
+    }
+    if (url.endsWith("/releases?per_page=100&page=2")) {
+      return Response.json([{ assets: [{ download_count: 1540 }] }]);
+    }
+    if (url.includes("/actions/workflows/main.yml/runs")) {
+      return Response.json({ workflow_runs: [{ conclusion: "success" }] });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const out = await publishBadges({ goModPath, spawn, fetchFn });
+  assert.deepEqual(out.published, ["release", "downloads", "go", "ci"]);
+  assert.equal(out.metrics.release, "v2.8.1");
+  assert.equal(out.metrics.downloads, 13540);
+  assert.equal(out.metrics.downloadsFormatted, "14k");
+  assert.equal(out.metrics.go, "1.27.5");
+  assert.equal(out.metrics.ci, "passing");
+
+  assert.ok(objects.get("v1/badges/release.svg").toString("utf8").includes(">v2.8.1</text>"));
+  assert.ok(objects.get("v1/badges/downloads.svg").toString("utf8").includes(">14k</text>"));
+  assert.ok(objects.get("v1/badges/go.svg").toString("utf8").includes(">1.27.5</text>"));
+  assert.ok(objects.get("v1/badges/ci.svg").toString("utf8").includes(">passing</text>"));
+  assert.equal(objects.has(key), false, "publishBadges must not touch v1/index.json");
+
+  const purgeSet = new Set(purges);
+  for (const name of ["release", "downloads", "go", "ci"]) {
+    assert.ok(purgeSet.has(`https://amdl.dev/_badges/${name}.svg`));
+    assert.ok(purgeSet.has(`https://amdl.dev/badge/${name}.svg`));
+  }
+
+  // Subset publish with explicit release avoids querying workflow runs or latest release.
+  requestedUrls.length = 0;
+  purges.length = 0;
+  const subset = await publishBadges({
+    only: "release,ci",
+    releaseTag: "v2.9.0",
+    ciStatus: "failure",
+    spawn,
+    fetchFn,
+  });
+  assert.deepEqual(subset.published, ["release", "ci"]);
+  assert.equal(requestedUrls.length, 0);
+  assert.ok(objects.get("v1/badges/release.svg").toString("utf8").includes(">v2.9.0</text>"));
+  assert.ok(objects.get("v1/badges/ci.svg").toString("utf8").includes(">failing</text>"));
+  assert.deepEqual(purges, [
+    "https://amdl.dev/_badges/release.svg",
+    "https://amdl.dev/badge/release.svg",
+    "https://amdl.dev/_badges/ci.svg",
+    "https://amdl.dev/badge/ci.svg",
+  ]);
 });

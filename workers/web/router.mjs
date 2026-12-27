@@ -1,3 +1,4 @@
+import { DYNAMIC_BADGE_NAMES } from "./badges.mjs";
 import { renderStaticPage, serializeBuilds } from "./page.mjs";
 import { locales } from "./public/strings.js";
 import { classifyBuildFileKind, recordHttpTelemetry } from "./telemetry.mjs";
@@ -11,8 +12,10 @@ const types = {
 };
 
 const UPSTREAM_INDEX_TTL = 60;
+const BADGE_CACHE_TTL = 300;
 const BUILD_ID_RE = /^[a-f0-9]{16,64}$/;
 const VALID_CHANNELS = new Set(["stable", "rc", "main"]);
+const VALID_BADGES = new Set(DYNAMIC_BADGE_NAMES);
 
 function pickLocaleTag(raw) {
   if (!raw || typeof raw !== "string") return "en";
@@ -175,6 +178,68 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
   if (url.pathname.startsWith("/dl/")) {
     if (url.origin !== "https://amdl.dev" || instance?.mode !== "demo") return unavailable();
     return desktopDownload(url.pathname.slice(4), fetchFn);
+  }
+
+  if (url.pathname.startsWith("/badge/")) {
+    if (url.origin !== "https://amdl.dev" || instance?.mode !== "demo") return unavailable();
+    const match = /^\/badge\/([a-z0-9-]+)\.svg$/.exec(url.pathname);
+    if (!match || !VALID_BADGES.has(match[1])) return unavailable();
+    const name = match[1];
+    const key = `${url.origin}/_badges/${name}.svg`;
+    let cached = cache ? await cache.match(key) : null;
+    const cacheStatus = cached ? "HIT" : "MISS";
+    let byteLen = 0;
+    if (!cached) {
+      if (!bucket) {
+        recordHttpTelemetry(telemetryEnv, request, {
+          eventType: "badge",
+          detail: name,
+          cacheStatus,
+          status: 503,
+          durationMs: Date.now() - startedAt,
+        });
+        return unavailable(503);
+      }
+      const asset = await bucket.get(`v1/badges/${name}.svg`);
+      if (!asset) {
+        recordHttpTelemetry(telemetryEnv, request, {
+          eventType: "badge",
+          detail: name,
+          cacheStatus,
+          status: 404,
+          durationMs: Date.now() - startedAt,
+        });
+        return unavailable();
+      }
+      byteLen = Number(asset.size) || 0;
+      const storeHeaders = new Headers({
+        "Content-Type": "image/svg+xml; charset=utf-8",
+        "Cache-Control": `public, max-age=${BADGE_CACHE_TTL}, s-maxage=${BADGE_CACHE_TTL}`,
+        "X-Content-Type-Options": "nosniff",
+      });
+      if (asset.httpEtag) storeHeaders.set("ETag", asset.httpEtag);
+      if (byteLen > 0) storeHeaders.set("X-Demo-Bytes", String(byteLen));
+      cached = new Response(asset.body, { headers: storeHeaders });
+      if (cache) {
+        if (ctx?.waitUntil) ctx.waitUntil(cache.put(key, cached.clone()));
+        else await cache.put(key, cached.clone());
+      }
+    } else {
+      byteLen = Number(cached.headers.get("X-Demo-Bytes") || cached.headers.get("Content-Length") || 0) || 0;
+    }
+    const headers = new Headers(cached.headers);
+    headers.delete("X-Demo-Bytes");
+    headers.set("Content-Type", "image/svg+xml; charset=utf-8");
+    headers.set("X-Demo-Cache", cacheStatus);
+    recordHttpTelemetry(telemetryEnv, request, {
+      eventType: "badge",
+      detail: name,
+      cacheStatus,
+      status: 200,
+      durationMs: Date.now() - startedAt,
+      bytes: request.method === "HEAD" ? 0 : byteLen,
+    });
+    return new Response(request.method === "HEAD" ? null : cached.body, { headers });
   }
 
   if (url.pathname === "/" || url.pathname === "/index.html") {

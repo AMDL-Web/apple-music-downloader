@@ -6,11 +6,21 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
+import {
+  DYNAMIC_BADGE_NAMES,
+  formatDownloads,
+  normalizeCiStatus,
+  parseGoVersion,
+  renderDynamicBadge,
+} from "./badges.mjs";
 import { loadInstanceConfig } from "./config.mjs";
 import { locales } from "./public/strings.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const defaultGoModPath = resolve(here, "../../go.mod");
 
 const indexKey = "v1/index.json";
 const purgeBatchSize = 30; // Cloudflare purge_cache files limit per request
@@ -23,6 +33,7 @@ const defaultReleaseRepo = "AMDL-Web/apple-music-downloader";
 const usage = `Usage: node workers/web/publish.mjs [--profile <self-hosted|demo> | --config <file>]
   check|publish <main|rc|stable> <bundle-dir>
   publish-release <latest|vX.Y.Z|vX.Y.Z-rc.N> [--repo <owner/repo>]
+  publish-badges [--repo <owner/repo>] [--go-mod <path>] [--only <names>] [--release <vX.Y.Z>] [--downloads <n>] [--go-version <x.y.z>] [--ci <passing|failing|unknown>]
   revoke|restore <id>
   purge
   cleanup [--apply]`;
@@ -211,6 +222,17 @@ export function buildPurgeURLs(build, origin) {
   return urls;
 }
 
+export function badgePurgeURLs(zone, names = DYNAMIC_BADGE_NAMES) {
+  if (!zone) return [];
+  const base = `https://${zone}`;
+  const urls = [];
+  for (const name of names) {
+    urls.push(`${base}/_badges/${name}.svg`);
+    urls.push(`${base}/badge/${name}.svg`);
+  }
+  return urls;
+}
+
 function purgeCache(spawn, urls, zone) {
   if (!zone) return;
   const unique = [...new Set(urls)];
@@ -228,6 +250,12 @@ export function parseCLIOptions(rawArgs) {
   let profile = "";
   let configPath = "";
   let repo = defaultReleaseRepo;
+  let goModPath = "";
+  let only = "";
+  let releaseTag = "";
+  let downloads = "";
+  let goVersion = "";
+  let ciStatus = "";
   const positionals = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
@@ -240,11 +268,29 @@ export function parseCLIOptions(rawArgs) {
     } else if (arg === "--repo") {
       requireValid(i + 1 < rawArgs.length, "Missing value for --repo");
       repo = rawArgs[++i];
+    } else if (arg === "--go-mod") {
+      requireValid(i + 1 < rawArgs.length, "Missing value for --go-mod");
+      goModPath = rawArgs[++i];
+    } else if (arg === "--only") {
+      requireValid(i + 1 < rawArgs.length, "Missing value for --only");
+      only = rawArgs[++i];
+    } else if (arg === "--release") {
+      requireValid(i + 1 < rawArgs.length, "Missing value for --release");
+      releaseTag = rawArgs[++i];
+    } else if (arg === "--downloads") {
+      requireValid(i + 1 < rawArgs.length, "Missing value for --downloads");
+      downloads = rawArgs[++i];
+    } else if (arg === "--go-version") {
+      requireValid(i + 1 < rawArgs.length, "Missing value for --go-version");
+      goVersion = rawArgs[++i];
+    } else if (arg === "--ci") {
+      requireValid(i + 1 < rawArgs.length, "Missing value for --ci");
+      ciStatus = rawArgs[++i];
     } else {
       positionals.push(arg);
     }
   }
-  return { profile, configPath, repo, positionals };
+  return { profile, configPath, repo, goModPath, only, releaseTag, downloads, goVersion, ciStatus, positionals };
 }
 
 export function parseSHA256Sums(text) {
@@ -322,6 +368,159 @@ export async function publishRelease(tagArg, { repo = defaultReleaseRepo, instan
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+}
+
+function parseNextLink(linkHeader) {
+  if (typeof linkHeader !== "string" || !linkHeader) return "";
+  for (const part of linkHeader.split(",")) {
+    const m = /<([^>]+)>\s*;\s*rel="next"/i.exec(part.trim());
+    if (m) return m[1];
+  }
+  return "";
+}
+
+function githubApiHeaders() {
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": "amdl-web-publish" };
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+export async function fetchBadgeMetrics({
+  repo = defaultReleaseRepo,
+  names = DYNAMIC_BADGE_NAMES,
+  goModPath = defaultGoModPath,
+  releaseTag = "",
+  downloads = "",
+  goVersion = "",
+  ciStatus = "",
+  fetchFn = fetch,
+} = {}) {
+  requireValid(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo), `Invalid GitHub repo: ${repo}`);
+  const wanted = new Set(names);
+  const headers = githubApiHeaders();
+  const metrics = {};
+
+  if (wanted.has("release")) {
+    if (releaseTag) {
+      metrics.release = releaseTag.trim();
+    } else {
+      const res = await fetchFn(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+      requireValid(res.ok, `GitHub latest release fetch failed: HTTP ${res.status}`);
+      const rel = await res.json();
+      metrics.release = String(rel?.tag_name || "").trim();
+    }
+  }
+
+  if (wanted.has("downloads")) {
+    if (downloads !== "" && downloads !== undefined && downloads !== null) {
+      const parsed = Number(downloads);
+      requireValid(Number.isFinite(parsed) && parsed >= 0, `Invalid downloads count: ${downloads}`);
+      metrics.downloads = Math.floor(parsed);
+    } else {
+      let total = 0;
+      let nextUrl = `https://api.github.com/repos/${repo}/releases?per_page=100`;
+      for (let page = 0; page < 50 && nextUrl; page++) {
+        const res = await fetchFn(nextUrl, { headers });
+        requireValid(res.ok, `GitHub releases list fetch failed: HTTP ${res.status}`);
+        const batch = await res.json();
+        requireValid(Array.isArray(batch), "GitHub releases response must be an array");
+        for (const rel of batch) {
+          if (!Array.isArray(rel?.assets)) continue;
+          for (const asset of rel.assets) {
+            if (Number.isFinite(asset?.download_count) && asset.download_count > 0) {
+              total += asset.download_count;
+            }
+          }
+        }
+        nextUrl = parseNextLink(res.headers?.get?.("link") || "");
+      }
+      metrics.downloads = total;
+    }
+  }
+
+  if (wanted.has("go")) {
+    if (goVersion) {
+      metrics.go = goVersion.trim();
+    } else {
+      metrics.go = parseGoVersion(readFileSync(goModPath, "utf8"));
+    }
+  }
+
+  if (wanted.has("ci")) {
+    if (ciStatus) {
+      metrics.ci = normalizeCiStatus(ciStatus);
+    } else {
+      const res = await fetchFn(
+        `https://api.github.com/repos/${repo}/actions/workflows/main.yml/runs?branch=main&status=completed&per_page=1`,
+        { headers },
+      );
+      requireValid(res.ok, `GitHub workflow runs fetch failed: HTTP ${res.status}`);
+      const data = await res.json();
+      const conclusion = data?.workflow_runs?.[0]?.conclusion || "";
+      metrics.ci = normalizeCiStatus(conclusion);
+    }
+  }
+
+  return metrics;
+}
+
+export async function publishBadges({
+  repo = defaultReleaseRepo,
+  only = "",
+  goModPath = defaultGoModPath,
+  releaseTag = "",
+  downloads = "",
+  goVersion = "",
+  ciStatus = "",
+  instance,
+  spawn = spawnSync,
+  fetchFn = fetch,
+} = {}) {
+  const targetInstance = instance || loadInstanceConfig({ profile: "demo" });
+  requireValid(Boolean(targetInstance.bucket), "Instance config requires bucket for R2 publishing; set bucket in your config or AMDL_WEB_BUCKET");
+  const names = only
+    ? only.split(",").map(s => s.trim()).filter(Boolean)
+    : [...DYNAMIC_BADGE_NAMES];
+  requireValid(names.length > 0 && names.every(n => DYNAMIC_BADGE_NAMES.includes(n)), `Invalid badge names: ${only}`);
+
+  const metrics = await fetchBadgeMetrics({
+    repo,
+    names,
+    goModPath: goModPath || defaultGoModPath,
+    releaseTag,
+    downloads,
+    goVersion,
+    ciStatus,
+    fetchFn,
+  });
+
+  const svgs = new Map();
+  for (const name of names) {
+    svgs.set(name, renderDynamicBadge(name, metrics[name]));
+  }
+
+  const temp = mkdtempSync(join(tmpdir(), "amdl-badges-"));
+  try {
+    for (const [name, svg] of svgs) {
+      const file = join(temp, `${name}.svg`);
+      writeFileSync(file, svg, "utf8");
+      r2(spawn, targetInstance.bucket, "put", `v1/badges/${name}.svg`, file);
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+
+  const purgeTargets = badgePurgeURLs(targetInstance.zone, names);
+  purgeCache(spawn, purgeTargets, targetInstance.zone);
+  return {
+    published: names,
+    metrics: {
+      ...metrics,
+      ...(metrics.downloads !== undefined ? { downloadsFormatted: formatDownloads(metrics.downloads) } : {}),
+    },
+    purged: purgeTargets,
+  };
 }
 
 export function run(rawArgs, spawn = spawnSync, now, instanceOverride) {
@@ -412,11 +611,21 @@ export function run(rawArgs, spawn = spawnSync, now, instanceOverride) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   (async () => {
     const rawArgs = process.argv.slice(2);
-    const { profile, configPath, repo, positionals } = parseCLIOptions(rawArgs);
+    const {
+      profile, configPath, repo, goModPath, only, releaseTag, downloads, goVersion, ciStatus, positionals,
+    } = parseCLIOptions(rawArgs);
     if (positionals[0] === "publish-release") {
       requireValid(positionals.length === 2, usage);
       const instance = loadInstanceConfig({ profile: profile || "self-hosted", configPath });
       console.log(JSON.stringify(await publishRelease(positionals[1], { repo, instance })));
+      return;
+    }
+    if (positionals[0] === "publish-badges") {
+      requireValid(positionals.length === 1, usage);
+      const instance = loadInstanceConfig({ profile: profile || "demo", configPath });
+      console.log(JSON.stringify(await publishBadges({
+        repo, goModPath, only, releaseTag, downloads, goVersion, ciStatus, instance,
+      })));
       return;
     }
     console.log(JSON.stringify(run(rawArgs)));
