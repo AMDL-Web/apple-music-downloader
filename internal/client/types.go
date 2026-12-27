@@ -275,6 +275,7 @@ type Lookup struct {
 	ArtistURL           string   `json:"artist_url,omitempty"`
 	CuratorName         string   `json:"curator_name,omitempty"`
 	AlbumName           string   `json:"album_name,omitempty"`
+	AlbumID             string   `json:"album_id,omitempty"`
 	ArtworkURL          string   `json:"artwork_url,omitempty"`
 	ArtworkBgColor      string   `json:"artwork_bg_color,omitempty"`
 	ArtworkTextColor1   string   `json:"artwork_text_color1,omitempty"`

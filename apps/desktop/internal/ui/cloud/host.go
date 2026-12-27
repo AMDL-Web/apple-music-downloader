@@ -17,6 +17,7 @@ type Host interface {
 	DialogBase(open *ui.Signal[bool], fn func(back ui.Element, panel ui.Element))
 	HasBrowserDemo() bool
 	HoldArt(template string, px int) (*ui.Signal[ui.ImageSource], func())
+	PreviewArt(template string) ui.ImageSource
 	IsPhone() bool
 	PageURL(p *store.AlbumPage, j *store.Job) string
 	PickAudioFiles() func(done func(AudioSelection))

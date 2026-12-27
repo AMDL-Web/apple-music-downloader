@@ -5,6 +5,19 @@ import (
 	"slices"
 )
 
+// CachedMusicVideo returns a cloned music video if it is already warm in the
+// process-wide cache, without performing any network I/O.
+func (c *CatalogClient) CachedMusicVideo(storefront, id string) (Song, bool) {
+	if c == nil || c.cache == nil || storefront == "" || id == "" {
+		return Song{}, false
+	}
+	val, ok := c.cache.Get(c.catalogKey("music-video", storefront, id))
+	if !ok {
+		return Song{}, false
+	}
+	return cloneSong(val.(Song)), true
+}
+
 // MusicVideo reads catalog metadata for a single Apple Music music video via
 // GET /v1/catalog/{storefront}/music-videos/{id}, served through the
 // process-wide catalog metadata cache.

@@ -961,7 +961,11 @@ func (s *Store) SubmitHitWith(h client.SearchHit, overrides *config.DownloadOver
 	if h.Type == "music-video" && h.ID != "" {
 		s.BeginVideoPreviewDownload(h.ID)
 	}
-	s.submit([]string{h.URL}, overrides, client.SubmitOptions{Include: include}, func(res domain.BatchSubmitResponse, err error) {
+	var hints map[string]jobPreviewHint
+	if hint, ok := s.rememberHitPreview(h); ok {
+		hints = map[string]jobPreviewHint{canonicalLinkMatch(strings.TrimSpace(h.URL)): hint}
+	}
+	s.submitWithHints([]string{h.URL}, overrides, client.SubmitOptions{Include: include}, hints, func(res domain.BatchSubmitResponse, err error) {
 		delete(q.Starting, key)
 		s.markDirty(DirtySearch)
 		promoted := false

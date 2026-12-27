@@ -1,13 +1,20 @@
 package ui
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
@@ -590,5 +597,155 @@ func TestAlbumGlassSidebarStageBarAvoidsFullSidebarFBO(t *testing.T) {
 	if layers := after.Layers - before.Layers; layers != 0 {
 		t.Fatalf("expected 0 offscreen FBO layers when sidebar StageBar ticks under Album Glass, got Layers=%d (Painted=%d)",
 			layers, after.Painted-before.Painted)
+	}
+}
+
+func solidJPEGBytes(t *testing.T, col color.RGBA, side int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, side, side))
+	for y := range side {
+		for x := range side {
+			img.SetRGBA(x, y, col)
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// Regression test: adding a task whose cover is already decoded at a larger
+// page/tile bucket must render that cover on the very first frame of the
+// sidebar download progress card (both single nowCard and batchCard), even
+// when the backend's newly created job has empty ArtworkURL and the card's
+// smaller 128px bucket has not finished decoding yet.
+func TestSidebarDownloadCardShowsCachedArtworkOnFirstFrame(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	redArt := "https://cdn.test/first-frame-red/{w}x{h}bb.jpg"
+	greenArt := "https://cdn.test/first-frame-green/{w}x{h}bb.jpg"
+	redJPEG := solidJPEGBytes(t, color.RGBA{235, 30, 30, 255}, 512)
+	greenJPEG := solidJPEGBytes(t, color.RGBA{30, 220, 60, 255}, 512)
+
+	blockSmall := make(chan struct{})
+	defer close(blockSmall)
+
+	th := testkit.NewThread(t)
+
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "128x128") {
+			select {
+			case <-blockSmall:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		var body []byte
+		switch {
+		case strings.Contains(r.URL.Path, "first-frame-red"):
+			body = redJPEG
+		case strings.Contains(r.URL.Path, "first-frame-green"):
+			body = greenJPEG
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(bytes.NewReader(nil)), Header: make(http.Header)}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(body)),
+			Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+		}, nil
+	})
+
+	a, _ := newTestApp(remoteSettings())
+	a.Art = artwork.NewWith(th.Post, rt)
+	a.Screen = ScreenHome
+	a.Theme = "dark"
+
+	// Pre-warm the 512px bucket (as Search / Album page does), while 128px stays uncached.
+	_, relRed := a.Art.Hold(redArt, 512)
+	defer relRed()
+	_, relGreen := a.Art.Hold(greenArt, 512)
+	defer relGreen()
+	th.Until(func() bool {
+		return a.Art.Peek(redArt, 512) != nil && a.Art.Peek(greenArt, 512) != nil
+	})
+	if a.Art.Peek(redArt, 80) != nil || a.Art.Peek(greenArt, 80) != nil {
+		t.Fatal("expected 128px bucket to remain uncached before sidebar card mounts")
+	}
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.SetDark(true)
+	tt.Frame()
+
+	// 1. Single active job: client knew hit artwork + blue placeholder palette,
+	// backend emits a running job with empty ArtworkURL/Title (unresolved).
+	a.Store.RememberHitPreview(client.SearchHit{
+		ID: "alb-red", Type: "album", Name: "Red Album", ArtistName: "Band",
+		URL: "https://music.apple.com/us/album/red/alb-red", ArtworkURL: redArt,
+		ArtworkBgColor: "0000ff",
+	})
+	now := time.Now()
+	a.Store.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+		Job: &domain.Job{
+			ID: "job-red", Type: "album", Status: domain.JobRunning,
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb-red",
+			Input: "https://music.apple.com/us/album/alb-red", CreatedAt: now, StartedAt: &now,
+		},
+	})
+	a.SyncStore()
+	// First visible frame as the sidebar card slides open (128px fetch is still blocked).
+	tt.Advance(sidebarSlide)
+	tt.Frame()
+
+	card, ok := tt.Find(locales.SidebarDownloadingNow())
+	if !ok {
+		t.Fatalf("nowCard did not render: %q", tt.Texts())
+	}
+	img := testkit.RenderImage(t, tt)
+	// Cover sits at card padding (8,8) with 40x40 DIP size; sample its center.
+	cx, cy := int(card.X+8+20), int(card.Y+8+20)
+	px := img.RGBAAt(cx, cy)
+	if px.R < 180 || px.B > 80 {
+		t.Fatalf("nowCard first-frame cover pixel at (%d,%d) = %v, want red artwork (not blue placeholder)", cx, cy, px)
+	}
+
+	// 2. Adding a second job switches the card to batchCard with stacked covers.
+	a.Store.RememberHitPreview(client.SearchHit{
+		ID: "alb-green", Type: "album", Name: "Green Album", ArtistName: "Band",
+		URL: "https://music.apple.com/us/album/green/alb-green", ArtworkURL: greenArt,
+		ArtworkBgColor: "0000ff",
+	})
+	a.Store.ApplyMessage(domain.DownloadFeedMessage{
+		Type:         "download_upserted",
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 1, Total: 2},
+		Job: &domain.Job{
+			ID: "job-green", Type: "album", Status: domain.JobQueued,
+			ResourceKind: domain.ResourceAlbum, ResourceID: "alb-green",
+			Input: "https://music.apple.com/us/album/alb-green", CreatedAt: now.Add(time.Second),
+		},
+	})
+	a.SyncStore()
+	tt.Frame()
+
+	batchRect, ok := tt.Find(locales.SidebarDownloadingNow())
+	if !ok {
+		t.Fatalf("batchCard did not render: %q", tt.Texts())
+	}
+	batchImg := testkit.RenderImage(t, tt)
+	// Lead cover (index 0, top-right of the 40x40 stack: x+8+8..x+8+40, y+8..y+8+32) is red;
+	// second cover (index 1, offset 4 DIP down-left: x+8+4, y+8+34) exposes a green strip below.
+	leadPx := batchImg.RGBAAt(int(batchRect.X+8+24), int(batchRect.Y+8+16))
+	secondPx := batchImg.RGBAAt(int(batchRect.X+8+6), int(batchRect.Y+8+34))
+	if leadPx.R < 180 || leadPx.B > 80 {
+		t.Fatalf("batchCard lead cover first-frame pixel = %v, want red artwork", leadPx)
+	}
+	if secondPx.G < 160 || secondPx.B > 90 {
+		t.Fatalf("batchCard second cover first-frame pixel = %v, want green artwork", secondPx)
 	}
 }

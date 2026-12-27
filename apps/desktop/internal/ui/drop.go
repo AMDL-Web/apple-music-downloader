@@ -161,12 +161,16 @@ func lookupHit(url string, l client.Lookup, resource *domain.ResourceMark) clien
 	if l.Type == "song" && l.TrackID != "" {
 		id = l.TrackID
 	}
+	artistName := l.ArtistName
+	if artistName == "" {
+		artistName = l.CuratorName
+	}
 	return client.SearchHit{
 		ID: id, Type: l.Type, Name: l.Title, URL: url,
 		ArtworkURL: l.ArtworkURL, ArtworkBgColor: l.ArtworkBgColor,
 		ArtworkTextColor1: l.ArtworkTextColor1, ArtworkTextColor2: l.ArtworkTextColor2,
 		ArtworkTextColor3: l.ArtworkTextColor3, ArtworkTextColor4: l.ArtworkTextColor4,
-		ArtistName: l.ArtistName, AlbumName: l.AlbumName, ReleaseDate: l.ReleaseDate, Genre: l.Genre,
+		ArtistName: artistName, AlbumName: l.AlbumName, AlbumID: l.AlbumID, ReleaseDate: l.ReleaseDate, Genre: l.Genre,
 		TrackCount: l.TrackCount, DurationMS: l.DurationMS, ContentRating: l.ContentRating,
 		AppleDigitalMaster: l.AppleDigitalMaster, AudioTraits: l.AudioTraits, Resource: resource,
 	}
