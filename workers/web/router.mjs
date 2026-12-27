@@ -171,218 +171,73 @@ async function putEdgeCache(cache, ctx, key, response) {
 
 async function serveDesktopUpdate(request, url, bucket, cache, ctx, { desktopManifestCacheTTL, telemetryEnv, startedAt }) {
   if (request.method !== "GET" && request.method !== "HEAD") return unavailable(405);
+  const head = request.method === "HEAD";
+  const manifest = DESKTOP_MANIFEST_RE.exec(url.pathname);
+  const archive = DESKTOP_ARCHIVE_RE.exec(url.pathname);
+  if (!manifest && (!archive || archive[3] !== archive[1].slice(0, 8))) return unavailable();
 
-  const manifestMatch = DESKTOP_MANIFEST_RE.exec(url.pathname);
-  if (manifestMatch) {
-    const target = manifestMatch[1];
-    const cacheKey = `${url.origin}/_desktop/main/update-${target}.json`;
-    let cached = cache ? await cache.match(cacheKey) : null;
-    const cacheStatus = cached ? "HIT" : "MISS";
-    let byteLen = 0;
+  const target = manifest ? manifest[1] : archive[4];
+  const key = url.pathname.slice("/updates/".length);
+  const cacheKey = `${url.origin}/_${key}`;
+  let response = await cache?.match(cacheKey);
+  const cacheStatus = response ? "HIT" : "MISS";
+  function record(status, bytes = 0) {
+    recordHttpTelemetry(telemetryEnv, request, {
+      eventType: manifest ? "desktop_manifest" : "desktop_archive",
+      detail: target, cacheStatus, buildId: archive?.[1],
+      status, durationMs: Date.now() - startedAt, bytes: head ? 0 : bytes,
+    });
+  }
+  function fail(status) {
+    record(status);
+    return unavailable(status);
+  }
 
-    if (!cached) {
-      if (!bucket) {
-        recordHttpTelemetry(telemetryEnv, request, {
-          eventType: "desktop_manifest",
-          detail: target,
-          cacheStatus,
-          status: 503,
-          durationMs: Date.now() - startedAt,
-        });
-        return unavailable(503);
-      }
+  if (!response) {
+    if (!bucket) return fail(503);
+    const headers = new Headers({ "X-Content-Type-Options": "nosniff" });
+    let body;
+    if (manifest) {
+      // Both targets live in a single object, so clients never observe a half-uploaded pair.
       const obj = await bucket.get(DESKTOP_INDEX_KEY);
-      if (!obj) {
-        recordHttpTelemetry(telemetryEnv, request, {
-          eventType: "desktop_manifest",
-          detail: target,
-          cacheStatus,
-          status: 404,
-          durationMs: Date.now() - startedAt,
-        });
-        return unavailable(404);
-      }
-      let parsed;
+      if (!obj) return fail(404);
+      let index;
       try {
-        parsed = typeof obj.json === "function"
-          ? await obj.json()
-          : JSON.parse(await new Response(obj.body).text());
+        index = obj.json ? await obj.json() : await new Response(obj.body).json();
       } catch {
-        recordHttpTelemetry(telemetryEnv, request, {
-          eventType: "desktop_manifest",
-          detail: target,
-          cacheStatus,
-          status: 502,
-          durationMs: Date.now() - startedAt,
-        });
-        return unavailable(502);
+        return fail(502);
       }
-      const manifest = parsed?.schema === 1 && parsed?.current?.manifests?.[target];
-      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)
-        || typeof manifest.version !== "string" || typeof manifest.url !== "string") {
-        recordHttpTelemetry(telemetryEnv, request, {
-          eventType: "desktop_manifest",
-          detail: target,
-          cacheStatus,
-          status: 404,
-          durationMs: Date.now() - startedAt,
-        });
-        return unavailable(404);
-      }
-      const bodyText = JSON.stringify(manifest);
-      byteLen = new TextEncoder().encode(bodyText).byteLength;
-      const rawEtag = typeof obj.httpEtag === "string"
-        ? obj.httpEtag.replace(/^W\//, "").replace(/^"|"$/g, "")
-        : "";
-      const etag = `"${rawEtag || fnv1aHex(bodyText)}-${target}"`;
-      const storeHeaders = new Headers({
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": `public, max-age=${desktopManifestCacheTTL}`,
-        "X-Content-Type-Options": "nosniff",
-        "Content-Length": String(byteLen),
-        "X-Demo-Bytes": String(byteLen),
-        ETag: etag,
-      });
-      cached = new Response(bodyText, { headers: storeHeaders });
-      await putEdgeCache(cache, ctx, cacheKey, cached.clone());
+      const entry = index?.schema === 1 && index.current?.manifests?.[target];
+      if (typeof entry?.version !== "string" || typeof entry?.url !== "string") return fail(404);
+      body = JSON.stringify(entry);
+      const etag = obj.httpEtag?.replace(/^W\//, "").replace(/^"|"$/g, "") || fnv1aHex(body);
+      headers.set("ETag", `"${etag}-${target}"`);
+      headers.set("Content-Type", "application/json; charset=utf-8");
+      headers.set("Content-Length", String(new TextEncoder().encode(body).byteLength));
+      headers.set("Cache-Control", `public, max-age=${desktopManifestCacheTTL}`);
     } else {
-      byteLen = Number(cached.headers.get("X-Demo-Bytes") || cached.headers.get("Content-Length") || 0) || 0;
+      const asset = head && bucket.head ? await bucket.head(key) : await bucket.get(key);
+      if (!asset) return fail(404);
+      if (head) await asset.body?.cancel?.();
+      body = head ? null : asset.body;
+      if (asset.httpEtag) headers.set("ETag", asset.httpEtag);
+      if (Number.isSafeInteger(asset.size) && asset.size >= 0) headers.set("Content-Length", String(asset.size));
+      headers.set("Content-Type", "application/gzip");
+      headers.set("Cache-Control", "public, max-age=31536000, immutable, no-transform");
     }
-
-    const headers = new Headers(cached.headers);
-    headers.delete("X-Demo-Bytes");
-    headers.set("Content-Type", "application/json; charset=utf-8");
-    headers.set("Cache-Control", "public, max-age=0, must-revalidate");
-    headers.set("X-Content-Type-Options", "nosniff");
-    headers.set("X-Demo-Cache", cacheStatus);
-    if (byteLen > 0) headers.set("Content-Length", String(byteLen));
-    recordHttpTelemetry(telemetryEnv, request, {
-      eventType: "desktop_manifest",
-      detail: target,
-      cacheStatus,
-      status: 200,
-      durationMs: Date.now() - startedAt,
-      bytes: request.method === "HEAD" ? 0 : byteLen,
-    });
-    return new Response(request.method === "HEAD" ? null : cached.body, { status: 200, headers });
+    // Edge caches can drop Content-Length. Keep the original length for HEAD.
+    if (headers.has("Content-Length")) headers.set("X-Demo-Bytes", headers.get("Content-Length"));
+    response = new Response(body, { headers });
+    if (cache && (manifest || !head)) await putEdgeCache(cache, ctx, cacheKey, response.clone());
   }
 
-  const archiveMatch = DESKTOP_ARCHIVE_RE.exec(url.pathname);
-  if (!archiveMatch) return unavailable();
-  const [, sha, name, shortSha, target] = archiveMatch;
-  if (shortSha !== sha.slice(0, 8)) return unavailable();
-
-  const r2Key = `desktop/builds/${sha}/${name}`;
-  const cacheKey = `${url.origin}/_desktop/builds/${sha}/${name}`;
-  const cached = cache ? await cache.match(cacheKey) : null;
-  if (cached) {
-    const byteLen = Number(cached.headers.get("X-Demo-Bytes") || cached.headers.get("Content-Length") || 0) || 0;
-    const headers = new Headers(cached.headers);
-    headers.delete("X-Demo-Bytes");
-    headers.set("X-Demo-Cache", "HIT");
-    recordHttpTelemetry(telemetryEnv, request, {
-      eventType: "desktop_archive",
-      detail: target,
-      cacheStatus: "HIT",
-      buildId: sha,
-      status: 200,
-      durationMs: Date.now() - startedAt,
-      bytes: request.method === "HEAD" ? 0 : byteLen,
-    });
-    return new Response(request.method === "HEAD" ? null : cached.body, { status: 200, headers });
-  }
-
-  if (!bucket) {
-    recordHttpTelemetry(telemetryEnv, request, {
-      eventType: "desktop_archive",
-      detail: target,
-      cacheStatus: "MISS",
-      buildId: sha,
-      status: 503,
-      durationMs: Date.now() - startedAt,
-    });
-    return unavailable(503);
-  }
-
-  if (request.method === "HEAD") {
-    const asset = typeof bucket.head === "function" ? await bucket.head(r2Key) : await bucket.get(r2Key);
-    if (!asset) {
-      recordHttpTelemetry(telemetryEnv, request, {
-        eventType: "desktop_archive",
-        detail: target,
-        cacheStatus: "MISS",
-        buildId: sha,
-        status: 404,
-        durationMs: Date.now() - startedAt,
-      });
-      return unavailable(404);
-    }
-    if (asset.body && typeof asset.body.cancel === "function") {
-      asset.body.cancel().catch(() => {});
-    }
-    const headers = new Headers({
-      "Content-Type": "application/gzip",
-      "X-Content-Type-Options": "nosniff",
-      "Cache-Control": "public, max-age=31536000, immutable, no-transform",
-      "X-Demo-Cache": "MISS",
-    });
-    if (asset.httpEtag) headers.set("ETag", asset.httpEtag);
-    if (Number.isSafeInteger(asset.size) && asset.size >= 0) {
-      headers.set("Content-Length", String(asset.size));
-    }
-    recordHttpTelemetry(telemetryEnv, request, {
-      eventType: "desktop_archive",
-      detail: target,
-      cacheStatus: "MISS",
-      buildId: sha,
-      status: 200,
-      durationMs: Date.now() - startedAt,
-      bytes: 0,
-    });
-    return new Response(null, { status: 200, headers });
-  }
-
-  const asset = await bucket.get(r2Key);
-  if (!asset) {
-    recordHttpTelemetry(telemetryEnv, request, {
-      eventType: "desktop_archive",
-      detail: target,
-      cacheStatus: "MISS",
-      buildId: sha,
-      status: 404,
-      durationMs: Date.now() - startedAt,
-    });
-    return unavailable(404);
-  }
-  const byteLen = Number(asset.size) || 0;
-  const storeHeaders = new Headers({
-    "Content-Type": "application/gzip",
-    "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "public, max-age=31536000, immutable, no-transform",
-  });
-  if (asset.httpEtag) storeHeaders.set("ETag", asset.httpEtag);
-  if (Number.isSafeInteger(asset.size) && asset.size >= 0) {
-    storeHeaders.set("Content-Length", String(asset.size));
-  }
-  if (byteLen > 0) storeHeaders.set("X-Demo-Bytes", String(byteLen));
-
-  const stored = new Response(asset.body, { status: 200, headers: storeHeaders });
-  if (cache) {
-    await putEdgeCache(cache, ctx, cacheKey, stored.clone());
-  }
-  const clientHeaders = new Headers(storeHeaders);
-  clientHeaders.delete("X-Demo-Bytes");
-  clientHeaders.set("X-Demo-Cache", "MISS");
-  recordHttpTelemetry(telemetryEnv, request, {
-    eventType: "desktop_archive",
-    detail: target,
-    cacheStatus: "MISS",
-    buildId: sha,
-    status: 200,
-    durationMs: Date.now() - startedAt,
-    bytes: byteLen,
-  });
-  return new Response(stored.body, { status: 200, headers: clientHeaders });
+  const headers = new Headers(response.headers);
+  if (headers.has("X-Demo-Bytes")) headers.set("Content-Length", headers.get("X-Demo-Bytes"));
+  headers.delete("X-Demo-Bytes");
+  headers.set("X-Demo-Cache", cacheStatus);
+  if (manifest) headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+  record(200, Number(headers.get("Content-Length")) || 0);
+  return new Response(head ? null : response.body, { headers });
 }
 
 export async function serveBuild(request, bucket, cache, ctx, options = {}) {

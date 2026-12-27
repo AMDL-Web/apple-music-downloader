@@ -207,7 +207,7 @@ Publish from the repository root using `cf` credentials already in the
 environment (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `GH_TOKEN`):
 
 ```bash
-# Normal main build (reads staged/desktop-macOS-arm64 and staged/desktop-Linux-amd64)
+# Normal main build (reads staged/main-desktop-macOS-arm64 and staged/main-desktop-Linux-amd64)
 VERSION="v2.8.2-main.763.g4da745a4" \
 GITHUB_SHA="<40-char-sha>" \
 GITHUB_REPOSITORY="AMDL-Web/apple-music-downloader" \

@@ -18,18 +18,18 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { r2, purgeCache } from "./r2.mjs";
 import { loadInstanceConfig } from "./config.mjs";
 
 export const DESKTOP_INDEX_KEY = "desktop/main/index.json";
 export const DESKTOP_ORIGIN = "https://amdl.dev";
 export const DESKTOP_TARGETS = Object.freeze([
-  Object.freeze({ target: "darwin-arm64", stageDir: "desktop-macOS-arm64" }),
-  Object.freeze({ target: "linux-amd64", stageDir: "desktop-Linux-amd64" }),
+  Object.freeze({ target: "darwin-arm64", stageDir: "main-desktop-macOS-arm64" }),
+  Object.freeze({ target: "linux-amd64", stageDir: "main-desktop-Linux-amd64" }),
 ]);
 
 const DEFAULT_REPO = "AMDL-Web/apple-music-downloader";
 const APP_IDENTIFIER = "me.lyjw.amdl";
-const PURGE_BATCH_SIZE = 30;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 1 << 20; // 1 MiB (mygo internal/update.MaxManifestSize)
 const MAX_ARCHIVE_BYTES = 1 << 30; // 1 GiB (mygo internal/update.MaxArchiveSize)
@@ -474,15 +474,8 @@ function readGitCommitDate(spawn, cwd, sha, fallbackDate) {
 }
 
 function generateCommitNotes({ spawn, cwd, sha, prevSha, repo }) {
-  let hasRange = false;
-  if (prevSha && SHA40_RE.test(prevSha) && prevSha !== sha) {
-    const exists = execGit(spawn, cwd, ["cat-file", "-e", `${prevSha}^{commit}`]);
-    if (exists.status === 0) {
-      const anc = execGit(spawn, cwd, ["merge-base", "--is-ancestor", prevSha, sha]);
-      if (anc.status === 0) hasRange = true;
-    }
-  }
-
+  // The publisher has already checked that prevSha is an ancestor.
+  const hasRange = prevSha && prevSha !== sha;
   let lines = [];
   if (hasRange) {
     const range = `${prevSha}..${sha}`;
@@ -518,39 +511,6 @@ function generateCommitNotes({ spawn, cwd, sha, prevSha, repo }) {
   return shown.join("\n").trim();
 }
 
-function missingObject(stderr) {
-  if (stderr.trimStart().startsWith("{")) {
-    try {
-      const { error } = JSON.parse(stderr);
-      return error?.kind === "api" && error.status === 404 && error.errors?.[0]?.code === 10007;
-    } catch {
-      return false;
-    }
-  }
-  return stderr.includes("[10007] The specified key does not exist") && stderr.includes("404 Not Found");
-}
-
-function execCF(spawn, args) {
-  let result;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    result = spawn("cf", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 << 20 });
-    if (result.status === 0 || !/fetch failed|ECONNRESET|ETIMEDOUT/.test(result.stderr || "") || attempt === 2) break;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000 * (attempt + 1));
-  }
-  if (result.error) throw result.error;
-  return result;
-}
-
-function r2(spawn, bucket, action, key, file) {
-  const args = ["r2", "objects", action, key, "--bucket-name", bucket];
-  if (action === "put") args.push("--file", file);
-  if (action === "delete") args.push("--force");
-  const result = execCF(spawn, args);
-  if (result.status === 0) return result.stdout;
-  if (action !== "put" && result.status === 1 && missingObject(result.stderr || "")) return null;
-  throw new Error(`cf ${action} ${key} failed: ${result.stderr || result.signal || result.status}`);
-}
-
 export function desktopManifestPurgeURLs() {
   const urls = [];
   for (const { target } of DESKTOP_TARGETS) {
@@ -570,19 +530,6 @@ export function desktopArchivePurgeURLs(files) {
     urls.push(`${DESKTOP_ORIGIN}/_desktop/${rel}`);
   }
   return urls;
-}
-
-function purgeCache(spawn, urls, zone) {
-  if (!zone) return;
-  const unique = [...new Set(urls)];
-  if (!unique.length) return;
-  for (let i = 0; i < unique.length; i += PURGE_BATCH_SIZE) {
-    const files = unique.slice(i, i + PURGE_BATCH_SIZE);
-    const result = execCF(spawn, ["cache", "purge", "-z", zone, "-f", "--body", JSON.stringify({ files })]);
-    if (result.status !== 0) {
-      throw new Error(`cf cache purge failed: ${result.stderr || result.signal || result.status}`);
-    }
-  }
 }
 
 function validateDesktopIndex(index) {
@@ -791,7 +738,16 @@ export async function publishDesktop({
 
   if (current) {
     const cmp = compareSemver(parsedVersion.versionNoV, current.version);
-    if (cmp < 0) {
+    // A delayed release can have a higher version than a newer snapshot
+    // built before its tag was public. Advancing requires BOTH orders.
+    let behind = cmp < 0;
+    if (cmp > 0 && current.sha !== sha) {
+      const check = execGit(spawn, cwd, ["merge-base", "--is-ancestor", current.sha, sha]);
+      requireValid(check.status === 0 || check.status === 1,
+        `Cannot verify Main ancestry for ${current.sha}..${sha}. Check out the full history.`);
+      behind = check.status === 1;
+    }
+    if (behind) {
       return {
         action: "skipped-stale",
         kind,

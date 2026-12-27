@@ -54,15 +54,11 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           RELEASE: ${{ inputs.release }}
+          MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -eu
-          if [ "$RELEASE" = false ]; then
-            for artifact in staged/main-desktop-*; do
-              mv "$artifact" "staged/${artifact#staged/main-}"
-            done
-          fi
           export PATH="$PWD/workers/web/node_modules/.bin:$PATH"
           node workers/web/publish-desktop.mjs

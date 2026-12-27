@@ -1,4 +1,4 @@
-// Serialize all writers to this bucket (including manual maintenance) with CI.
+// Serialize all writers to the Web prefix (including manual maintenance) with CI.
 // Objects go first; replacing the single index and actively purging Cloudflare
 // edge cache completes publication or revocation. Homepage HTML is rendered by
 // the Worker directly from v1/index.json and cached at the edge.
@@ -9,11 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
+import { r2, purgeCache } from "./r2.mjs";
 import { loadInstanceConfig } from "./config.mjs";
 import { locales } from "./public/strings.js";
 
 const indexKey = "v1/index.json";
-const purgeBatchSize = 30; // Cloudflare purge_cache files limit per request
 const mainLimit = 2;
 const grace = 7 * 24 * 60 * 60 * 1000;
 const tagPattern = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/;
@@ -156,36 +156,6 @@ function activate(builds, build, now) {
   return [...group, ...builds.filter(b => b.channel !== build.channel)];
 }
 
-function missingObject(stderr) {
-  // cf 1.2 emits a JSON error when piped; 1.0 beta uses a text diagnostic.
-  if (stderr.trimStart().startsWith("{")) {
-    const { error } = JSON.parse(stderr);
-    return error?.kind === "api" && error.status === 404 && error.errors?.[0]?.code === 10007;
-  }
-  return stderr.includes("[10007] The specified key does not exist") && stderr.includes("404 Not Found");
-}
-
-function execCF(spawn, args) {
-  let result;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    result = spawn("cf", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 << 20 });
-    if (result.status === 0 || !/fetch failed|ECONNRESET|ETIMEDOUT/.test(result.stderr || "") || attempt === 2) break;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000 * (attempt + 1));
-  }
-  if (result.error) throw result.error;
-  return result;
-}
-
-function r2(spawn, bucket, action, key, file) {
-  const args = ["r2", "objects", action, key, "--bucket-name", bucket];
-  if (action === "put") args.push("--file", file);
-  if (action === "delete") args.push("--force");
-  const result = execCF(spawn, args);
-  if (result.status === 0) return result.stdout;
-  if (action !== "put" && result.status === 1 && missingObject(result.stderr || "")) return null;
-  throw new Error(`cf ${action} ${key} failed: ${result.stderr || result.signal || result.status}`);
-}
-
 export function pagePurgeURLs(origin) {
   if (!origin) return [];
   const base = origin.replace(/\/+$/, "");
@@ -211,18 +181,6 @@ export function buildPurgeURLs(build, origin) {
   return urls;
 }
 
-function purgeCache(spawn, urls, zone) {
-  if (!zone) return;
-  const unique = [...new Set(urls)];
-  if (!unique.length) return;
-  for (let i = 0; i < unique.length; i += purgeBatchSize) {
-    const files = unique.slice(i, i + purgeBatchSize);
-    const result = execCF(spawn, ["cache", "purge", "-z", zone, "-f", "--body", JSON.stringify({ files })]);
-    if (result.status !== 0) {
-      throw new Error(`cf cache purge failed: ${result.stderr || result.signal || result.status}`);
-    }
-  }
-}
 
 export function parseCLIOptions(rawArgs) {
   let profile = "";

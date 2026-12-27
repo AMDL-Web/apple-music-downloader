@@ -76,8 +76,8 @@ function stageMainBuild(t, { version, sha, keypair, patch = "", repo = "AMDL-Web
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const versionNoV = version.replace(/^v/, "");
   const targets = [
-    { target: "darwin-arm64", stageDir: "desktop-macOS-arm64" },
-    { target: "linux-amd64", stageDir: "desktop-Linux-amd64" },
+    { target: "darwin-arm64", stageDir: "main-desktop-macOS-arm64" },
+    { target: "linux-amd64", stageDir: "main-desktop-Linux-amd64" },
   ];
   const archives = new Map();
   for (const { target, stageDir } of targets) {
@@ -324,7 +324,7 @@ test("invalid staged inputs, tampered signatures, R2 read errors, and partial up
 
   // 2) Staged mutations: missing target, bad gzip, wrong size, swapped target, bad sig, symlink, invalid Ed25519 sig.
   const mutations = [
-    root => rmSync(join(root, "desktop-Linux-amd64"), { recursive: true, force: true }),
+    root => rmSync(join(root, "main-desktop-Linux-amd64"), { recursive: true, force: true }),
     (_root, arcs) => writeFileSync(arcs.get("darwin-arm64").archivePath, Buffer.from("not gzip data")),
     (_root, arcs) => {
       const m = { ...arcs.get("darwin-arm64").manifest, size: 999999 };
@@ -442,6 +442,21 @@ test("out-of-order jobs cannot roll back, duplicate runs are idempotent, and con
   });
   assert.equal(dup.action, "noop");
   assert.deepEqual(mock.calls, [["get", DESKTOP_INDEX_KEY]]);
+
+  // A release may finish after a newer commit whose snapshot used the
+  // previous tag. A higher version must not move Main back in git history.
+  const late = `v2.8.2-rc.1.main.763.g${sha1.slice(0, 8)}`;
+  const older = stageMainBuild(t, { version: late, sha: sha1 });
+  mock.calls.length = 0;
+  const outdated = await publishDesktop({
+    env: { VERSION: late, GITHUB_SHA: sha1 },
+    cwd: gitRepo.dir,
+    stagedDir: older.stagedDir,
+    spawn: mock.spawn,
+  });
+  assert.equal(outdated.action, "skipped-stale");
+  assert.deepEqual(mock.calls, [["get", DESKTOP_INDEX_KEY]]);
+  assert.equal(mock.readIndex().current.sha, sha2);
 
   // Same version+SHA with mutated archive bytes/size -> rejected before touching R2.
   const conflicting = stageMainBuild(t, { version: ver2, sha: sha2, patch: "different-bytes" });
@@ -767,7 +782,7 @@ test("CLI entry point runs from repo root using staged/ and PATH cf without touc
   const staged = stageMainBuild(t, { version, sha });
   const repoStaged = join(gitRepo.dir, "staged");
   mkdirSync(repoStaged, { recursive: true });
-  for (const sub of ["desktop-macOS-arm64", "desktop-Linux-amd64"]) {
+  for (const sub of ["main-desktop-macOS-arm64", "main-desktop-Linux-amd64"]) {
     const res = spawnSync("cp", ["-r", join(staged.stagedDir, sub), join(repoStaged, sub)], { encoding: "utf8" });
     assert.equal(res.status, 0);
   }
