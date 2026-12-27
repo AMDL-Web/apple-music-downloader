@@ -42,8 +42,8 @@ test('the console browser tests run for the console, the API spec and the CI fil
 });
 
 test('an unknown change list runs every job', () => {
-  assert.deepEqual(classify([]), { go: true, windows_os: true, console: true, pages: true, web_worker: true, gpu_visual: true });
-  assert.deepEqual(classify(['', '\n']), { go: true, windows_os: true, console: true, pages: true, web_worker: true, gpu_visual: true });
+  assert.deepEqual(classify([]), { go: true, windows_os: true, console: true, pages: true, gpu_visual: true });
+  assert.deepEqual(classify(['', '\n']), { go: true, windows_os: true, console: true, pages: true, gpu_visual: true });
 });
 
 test('gpu_visual runs only when desktop UI/motion/rendering/theme paths change', () => {
@@ -87,7 +87,6 @@ test('pages runs only when website, shared screenshots, Makefile, or main.yml ch
     windows_os: true,
     console: true,
     pages: false,
-    web_worker: false,
     gpu_visual: false,
   });
   assert.deepEqual(classify(['apps/site/build.mjs'], 'push', { forceFull: true }), {
@@ -95,11 +94,8 @@ test('pages runs only when website, shared screenshots, Makefile, or main.yml ch
     windows_os: true,
     console: true,
     pages: true,
-    web_worker: false,
     gpu_visual: false,
   });
-  assert.equal(classify(['workers/web/router.mjs']).web_worker, true);
-  assert.equal(classify(['README.md']).web_worker, false);
 });
 
 test('the windows OS boundary tests run only for Windows/OS-boundary paths', () => {

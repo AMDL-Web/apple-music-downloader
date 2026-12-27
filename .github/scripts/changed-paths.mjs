@@ -72,11 +72,6 @@ export const rules = {
       /^\.github\/workflows\/main\.yml$/,
     ],
   },
-  web_worker: {
-    any: [
-      /^workers\/web\//,
-    ],
-  },
   gpu_visual: {
     match: isUiGpuStampFile,
   },

@@ -22,9 +22,9 @@ name: Main
 #        Homebrew/Scoop, Docker, Web Demo, and issue callbacks.
 #
 # Manual `workflow_dispatch` provides maintenance actions for the demo R2
-# archive, Cloudflare Worker, README badges, and GitHub Pages (`publish-web-demo`,
-# `purge-web-demo`, `cleanup-web-demo`, `deploy-web-worker`, `publish-badges`,
-# `deploy-pages`). Manual release overrides remain on `.github/workflows/release.yml`.
+# archive, README badges, and GitHub Pages (`publish-web-demo`,
+# `purge-web-demo`, `cleanup-web-demo`, `publish-badges`, `deploy-pages`).
+# Manual release overrides remain on `.github/workflows/release.yml`.
 
 on:
   push:
@@ -40,7 +40,6 @@ on:
           - publish-web-demo
           - purge-web-demo
           - cleanup-web-demo
-          - deploy-web-worker
           - publish-badges
           - deploy-pages
 
@@ -74,7 +73,6 @@ jobs:
       draft: ${{ steps.detect.outputs.draft }}
       force_full_ci: ${{ steps.detect.outputs.force_full_ci }}
       pages: ${{ steps.paths.outputs.pages }}
-      web_worker: ${{ steps.paths.outputs.web_worker }}
     steps:
       - name: Checkout release scripts and notes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -302,59 +300,6 @@ jobs:
             --arg desc "Live on demo.amdl.dev (main · ${short_sha})" \
             '{state: "success", context: "Web Demo / demo.amdl.dev", target_url: $url, description: $desc}' \
             | gh api -X POST "repos/${REPO}/statuses/${head_sha}" --input - >/dev/null
-
-  # Deploy the official amdl-demo Cloudflare Worker (demo.amdl.dev, amdl.dev/dl/*,
-  # amdl.dev/badge/*) automatically after CI passes whenever workers/web/** changes
-  # on main, or via manual workflow_dispatch deploy-web-worker.
-  web_worker_deploy:
-    name: Deploy web demo Worker
-    needs: [plan, ci]
-    if: >-
-      ${{
-        !cancelled() &&
-        vars.WEB_DEMO_PUBLISH == 'true' &&
-        (
-          (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy-web-worker') ||
-          (github.event_name == 'push' &&
-           needs.plan.result == 'success' &&
-           needs.ci.result == 'success' &&
-           needs.plan.outputs.web_worker == 'true')
-        )
-      }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: amdl-web-worker-deploy
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout verified commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
-
-      - name: Install Cloudflare CLI (workers/web)
-        run: npm --prefix workers/web ci
-
-      - name: Deploy amdl-demo Worker
-        env:
-          AMDL_WEB_PROFILE: demo
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -eu
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::WEB_DEMO_PUBLISH is enabled, but CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret is missing."
-            exit 1
-          fi
-          npm --prefix workers/web run deploy
 
   # Publish self-hosted README badges (Release, Downloads, Go, CI) to R2 so
   # amdl.dev/badge/*.svg stays fast and independent of Shields.io. Runs on push
