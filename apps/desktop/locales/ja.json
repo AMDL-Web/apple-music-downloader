@@ -995,7 +995,7 @@
   "updatesChannelRCHelp": "対応する最新の候補版または安定版を受け取ります。",
   "updatesChannelMainHelp": "main ブランチの最新コミット署名ビルドを受け取ります。",
   "updatesChannelLockedHelp": "チャンネルを切り替える前に現在の更新を完了または中止してください。",
-  "updatesWaitingForChannel": "新しい {channel} を待機中（自動ダウングレードなし）",
+  "updatesWaitingForChannel": "{channel} の更新を待っています。自動でダウングレードしません。",
   "updatesReady": "アップデートの確認ができます。",
   "updatesChecking": "アップデートを確認中…",
   "updatesCheckingShort": "確認中…",

@@ -995,7 +995,7 @@
   "updatesChannelRCHelp": "跟踪当前平台可用的最新候选版或正式版。",
   "updatesChannelMainHelp": "跟踪主线分支最新提交的签名构建。",
   "updatesChannelLockedHelp": "请先完成或取消当前更新，再切换更新渠道。",
-  "updatesWaitingForChannel": "等待更新的 {channel} 版本（不会自动降级）",
+  "updatesWaitingForChannel": "「{channel}」有新版本后再更新，不会自动降级。",
   "updatesReady": "可以检查更新。",
   "updatesChecking": "正在检查更新…",
   "updatesCheckingShort": "检查中…",

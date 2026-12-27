@@ -900,8 +900,7 @@ func TestCheckMainManifestReadOnlyAndReusedRelease(t *testing.T) {
 	t.Parallel()
 	var githubHits atomic.Int32
 	var manifestBody atomic.Value
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/updates/desktop/main/update-linux-amd64.json":
 			fmt.Fprint(w, manifestBody.Load().(string))

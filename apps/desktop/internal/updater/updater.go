@@ -161,8 +161,9 @@ func SystemDeps() Deps {
 			return buildinfo.Get().Version
 		},
 		SetChannel: setChannel,
-		Check: func(ctx context.Context, ch Channel) (*Release, error) {
-			setChannel(ch)
+		Check: func(ctx context.Context, _ Channel) (*Release, error) {
+			// Only the UI thread sets MyGo's process-wide source. A cancelled
+			// worker may start late and must never restore an old channel.
 			up, err := mygo.Updater.Check(ctx)
 			if err != nil || up == nil {
 				return nil, err
