@@ -33,7 +33,10 @@ The version follows the latest published stable or RC ancestor. For example,
 `v2.8.1` leads to `v2.8.2-main.763.g4da745a4`, while `v2.8.2-rc.1` leads to
 `v2.8.2-rc.1.main.766.g560fe9bf`. The build number is the first-parent
 commit count. Public releases advance Main using their existing signed
-GitHub downloads. Draft assets and expedited RCs stay out of the feed.
+GitHub downloads. Draft assets and expedited RCs stay out of the desktop
+Main feed. Only stable releases and numbered RCs can advance the Web and
+desktop channels. If a new release overtakes an in-flight Main build, the
+same commit is rebuilt and signed once against that release.
 
 Deploy the official demo Worker with its `amdl.dev/updates/desktop/*` route
 before enabling the feed. It uses the demo R2 bucket and existing Cloudflare

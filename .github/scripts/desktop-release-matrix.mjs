@@ -196,7 +196,7 @@ export function resolveDesktopReleasePlan(
 export function formatGitHubOutputs(plan) {
   return (
     [
-      `promote_main=${RELEASE_TAG_RE.test(plan.version)}`,
+      `channel_release=${RELEASE_TAG_RE.test(plan.version)}`,
       `prerelease=${plan.prerelease ? 'true' : 'false'}`,
       `full_matrix=${plan.fullMatrix ? 'true' : 'false'}`,
       `build_matrix=${JSON.stringify(plan.buildMatrix)}`,

@@ -52,7 +52,7 @@ jobs:
   publish:
     name: Verify and publish GitHub Release
     outputs:
-      promote_main: ${{ steps.desktop_plan.outputs.promote_main }}
+      channel_release: ${{ steps.desktop_plan.outputs.channel_release }}
     concurrency:
       group: release-${{ inputs.version }}
       queue: max
@@ -493,7 +493,9 @@ jobs:
 
   web_demo:
     needs: publish
-    if: needs.publish.result == 'success' && inputs.draft != 'true' && vars.WEB_DEMO_PUBLISH == 'true'
+    if: >-
+      needs.publish.result == 'success' && inputs.draft != 'true' &&
+      needs.publish.outputs.channel_release == 'true' && vars.WEB_DEMO_PUBLISH == 'true'
     uses: ./.github/workflows/publish-web.yml
     permissions:
       contents: read
@@ -511,7 +513,7 @@ jobs:
     needs: publish
     if: >-
       needs.publish.result == 'success' && inputs.draft != 'true' &&
-      needs.publish.outputs.promote_main == 'true' &&
+      needs.publish.outputs.channel_release == 'true' &&
       inputs.signed_updates && !(inputs.prerelease == 'true' && inputs.run_gates == 'false') &&
       github.event.forced != true && vars.DESKTOP_MAIN_PUBLISH != 'false'
     uses: ./.github/workflows/publish-desktop.yml
