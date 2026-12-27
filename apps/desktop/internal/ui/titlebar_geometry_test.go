@@ -142,33 +142,6 @@ func TestAlbumTitleBarClearance(t *testing.T) {
 	})
 }
 
-// The glass extends past the hit target. Measure the enclosing painted border
-// in window DIPs so padding changes cannot hide a collision with native buttons.
-func playerToolbarCapsule(t *testing.T, tt *ui.Tester, width float32, name string, target ui.Rect) ui.Rect {
-	t.Helper()
-	scene := tt.Scene()
-	scale := float32(scene.Width) / width
-	var capsule ui.Rect
-	for _, op := range scene.Ops {
-		if op.Border[0] == 0 {
-			continue
-		}
-		r := op.Transform.Bounds(op.Rect)
-		box := ui.Rect{X: r.X / scale, Y: r.Y / scale, W: r.W / scale, H: r.H / scale}
-		if !box.Contains(target.Center()) || box.H <= target.H {
-			continue
-		}
-		if !capsule.Empty() {
-			t.Fatalf("%s: ambiguous borders %v and %v around %v DIP", name, capsule, box, target)
-		}
-		capsule = box
-	}
-	if capsule.Empty() {
-		t.Fatalf("%s: missing glass border around %v DIP", name, target)
-	}
-	return capsule
-}
-
 func TestPlayerTitleBarClearance(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -184,8 +157,8 @@ func TestPlayerTitleBarClearance(t *testing.T) {
 		collapse := visibleTarget(t, tt, ui.RoleButton, locales.PlayerCollapse())
 		mute := visibleTarget(t, tt, ui.RoleButton, locales.PlayerUnmute())
 		volume := visibleTarget(t, tt, ui.RoleSlider, locales.PlayerVolume())
-		left := playerToolbarCapsule(t, tt, width, "Collapse", collapse)
-		right := playerToolbarCapsule(t, tt, width, "Volume", volume)
+		left := enclosingGlassBorder(t, tt, width, "Collapse", collapse)
+		right := enclosingGlassBorder(t, tt, width, "Volume", volume)
 		assertCaptionClearance(t, "Collapse capsule", left, width, bar)
 		assertCaptionClearance(t, "Volume capsule", right, width, bar)
 		assertCaptionClearance(t, "Collapse target", collapse, width, bar)

@@ -70,6 +70,7 @@ export default defineConfig({
           triggers: [
             triggers.fetch({ pattern: "amdl.dev/dl/*", zone: cfg.zone }),
             triggers.fetch({ pattern: "amdl.dev/updates/desktop/*", zone: cfg.zone }),
+            triggers.fetch({ pattern: "amdl.dev/badge/*", zone: cfg.zone }),
           ],
         }
       : {}),

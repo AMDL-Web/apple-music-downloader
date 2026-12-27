@@ -13,12 +13,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/github/v/release/AMDL-Web/apple-music-downloader?label=Release&amp;logo=github&amp;logoColor=white&amp;labelColor=24292F&amp;color=D63863" alt="Latest stable release"></a>
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases"><img src="https://img.shields.io/github/downloads/AMDL-Web/apple-music-downloader/total?label=Downloads&amp;labelColor=24292F&amp;color=B46A05" alt="Total GitHub release downloads"></a>
-  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/AMDL-Web/apple-music-downloader?labelColor=24292F&amp;color=087CB8" alt="Go version"></a>
-  <a href="https://mygo.run/zh"><img src="https://img.shields.io/badge/UI-MyGo-007F89?labelColor=24292F" alt="Desktop UI built with MyGo"></a>
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml"><img src="https://img.shields.io/github/actions/workflow/status/AMDL-Web/apple-music-downloader/main.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white&amp;labelColor=24292F" alt="Main workflow status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-7460D8?labelColor=24292F" alt="AGPL-3.0 license"></a>
+  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://amdl.dev/badge/release.svg" alt="Latest stable release"></a>
+  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases"><img src="https://amdl.dev/badge/downloads.svg" alt="Total GitHub release downloads"></a>
+  <a href="go.mod"><img src="https://amdl.dev/badge/go.svg" alt="Go version"></a>
+  <a href="https://mygo.run/zh"><img src="./docs/assets/badge-ui-mygo.svg" alt="Desktop UI built with MyGo"></a>
+  <a href="https://github.com/AMDL-Web/apple-music-downloader/actions/workflows/main.yml"><img src="https://amdl.dev/badge/ci.svg" alt="Main workflow status"></a>
+  <a href="LICENSE"><img src="./docs/assets/badge-license.svg" alt="AGPL-3.0 license"></a>
 </p>
 
 <p align="center">

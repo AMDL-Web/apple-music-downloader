@@ -71,6 +71,8 @@ jobs:
       - name: Run demo archive action
         env:
           CHANNEL: ${{ inputs.channel }}
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
           ACTION: ${{ inputs.action }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -85,6 +87,11 @@ jobs:
             publish-web-demo)
               node workers/web/publish.mjs --profile demo publish "$CHANNEL" "$RUNNER_TEMP/amdl-web-main"
               node workers/web/publish.mjs --profile demo cleanup --apply
+              if [ "$CHANNEL" = "rc" ]; then
+                node workers/web/publish.mjs --profile demo publish-badges --only downloads
+              elif [ "$CHANNEL" = "stable" ]; then
+                node workers/web/publish.mjs --profile demo publish-badges --only release,downloads --release "$VERSION"
+              fi
               ;;
             purge-web-demo)
               node workers/web/publish.mjs --profile demo purge

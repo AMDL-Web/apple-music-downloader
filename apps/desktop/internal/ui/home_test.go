@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -47,6 +48,28 @@ func TestHomeShortcutConcentricWithField(t *testing.T) {
 		}
 	}
 	assertConcentricTrailingInset(t, "search shortcut (device px)", field, hint)
+}
+
+func TestHomeDownloadDockConcentric(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenHome
+	a.Store.SetOmniText("https://music.apple.com/jp/album/simulcast/1494184995")
+	link := a.Store.Omni.Links[0]
+	link.State = store.LinkReady
+	link.Lookup = client.Lookup{Type: "album", ID: "1494184995", Title: "Simulcast", ArtistName: "Tycho", Storefront: "jp", TrackCount: 8}
+	tt := stillTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetScale(2)
+	for _, width := range []float32{1280, 390, 1048} {
+		tt.Resize(width, 800)
+		tt.Frame()
+		button := visibleTarget(t, tt, ui.RoleButton, locales.LinkDownloadWithNoun(locales.CountByType("album", 1)))
+		name := fmt.Sprintf("download dock at %g DIP", width)
+		dock := enclosingGlassBorder(t, tt, width, name, button)
+		assertConcentricTrailingInset(t, name, dock, button)
+	}
 }
 
 func TestFieldShortcutCommandHeight(t *testing.T) {

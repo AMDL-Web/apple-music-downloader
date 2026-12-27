@@ -550,3 +550,58 @@ test("SSR homepage emits localized Open Graph & Twitter card metadata and ships 
   assert.equal(ogBuf.readUInt32BE(16), 1200);
   assert.equal(ogBuf.readUInt32BE(20), 630);
 });
+
+test("amdl.dev/badge/*.svg serves R2 SVGs through edge cache and rejects unknown or non-official requests", async () => {
+  const demo = loadInstanceConfig({ profile: "demo" });
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="90" height="20"></svg>\n';
+  const cache = new Map();
+  let reads = 0;
+  const bucket = {
+    async get(key) {
+      reads++;
+      if (key === "v1/badges/release.svg") {
+        return { body: svg, size: Buffer.byteLength(svg), httpEtag: '"badge-rel-1"' };
+      }
+      return null;
+    },
+  };
+  const edgeCache = {
+    match: key => cache.get(key)?.clone(),
+    put: async (key, value) => { cache.set(key, value); },
+  };
+  const ctx = { waitUntil(p) { return p; } };
+
+  const first = await serveBuild(new Request("https://amdl.dev/badge/release.svg"), bucket, edgeCache, ctx, { instance: demo });
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("Content-Type"), "image/svg+xml; charset=utf-8");
+  assert.equal(first.headers.get("Cache-Control"), "public, max-age=300, s-maxage=300");
+  assert.equal(first.headers.get("X-Demo-Cache"), "MISS");
+  assert.equal(first.headers.get("ETag"), '"badge-rel-1"');
+  assert.equal(await first.text(), svg);
+  assert.equal(reads, 1);
+
+  const second = await serveBuild(new Request("https://amdl.dev/badge/release.svg", { method: "HEAD" }), bucket, edgeCache, ctx, { instance: demo });
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get("X-Demo-Cache"), "HIT");
+  assert.equal(second.body, null);
+  assert.equal(reads, 1);
+
+  const missing = await serveBuild(new Request("https://amdl.dev/badge/ci.svg"), bucket, edgeCache, ctx, { instance: demo });
+  assert.equal(missing.status, 404);
+
+  const noBucket = await serveBuild(new Request("https://amdl.dev/badge/ci.svg"), null, edgeCache, ctx, { instance: demo });
+  assert.equal(noBucket.status, 503);
+
+  const readsBeforeReject = reads;
+  for (const [url, mode] of [
+    ["https://amdl.dev/badge/unknown.svg", "demo"],
+    ["https://amdl.dev/badge/release", "demo"],
+    ["https://amdl.dev/badge/../index.json", "demo"],
+    ["https://demo.amdl.dev/badge/release.svg", "demo"],
+    ["https://amdl.dev/badge/release.svg", "self-hosted"],
+  ]) {
+    const res = await serveBuild(new Request(url), bucket, edgeCache, ctx, { instance: { mode } });
+    assert.equal(res.status, 404, `${url} (${mode})`);
+  }
+  assert.equal(reads, readsBeforeReject);
+});

@@ -23,8 +23,9 @@ const (
 	dockHeight = 64
 	// dockBottom is the room under it.
 	dockBottom = 20
-	// dockPad is the room inside it around its pill button.
-	dockPad = 8
+	// The visible inset around the button includes the glass border.
+	dockBorder = 1
+	dockPad    = 8
 
 	// Compact phone dock geometry leaving balanced room for covers, summary
 	// text, and CTA inside winW - 32 (328..358 DIP).
@@ -918,19 +919,19 @@ func (a *App) dock(width func() float32) {
 				style.Dynamic(func() style.Attr {
 					if a.isPhone() {
 						return style.Of(
-							style.Padding(mobileDockPad),
+							style.Padding(mobileDockPad-dockBorder),
 							style.PaddingStart(10),
 							style.Gap(8),
 						)
 					}
 					return style.Of(
-						style.Padding(dockPad),
+						style.Padding(dockPad-dockBorder),
 						style.PaddingStart(14),
 						style.Gap(12),
 					)
 				}),
 				style.Radius(radiusFull), style.Align(style.Center),
-				style.BorderWidth(1), style.BorderColor(adaptiveInk.Line),
+				style.BorderWidth(dockBorder), style.BorderColor(adaptiveInk.Line),
 			).Material(glass.Glass{})
 			bar.Children(func() {
 				ui.Row().Style(style.NoShrink(true)).Children(func() {
@@ -1038,18 +1039,16 @@ func (a *App) dock(width func() float32) {
 				// On desktop a minimum width keeps the button's edge still as its
 				// words change; on phone drop it so summary counts stay readable.
 				b := ui.ButtonBase().Key("go").Style(
-					style.NoShrink(true),
+					style.Height(style.Fill), style.NoShrink(true),
 					style.Dynamic(func() style.Attr {
 						if a.isPhone() {
 							return style.Of(
-								style.Height(mobileDockHeight-2*mobileDockPad),
 								style.MinWidth(0),
 								style.Padding(0, 14, 0, 14),
 								style.Gap(6),
 							)
 						}
 						return style.Of(
-							style.Height(dockHeight-2*dockPad),
 							style.MinWidth(180),
 							style.Padding(0, 20, 0, 20),
 							style.Gap(10),
