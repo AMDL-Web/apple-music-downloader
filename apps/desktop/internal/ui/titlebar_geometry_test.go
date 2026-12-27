@@ -192,6 +192,15 @@ func TestPlayerTitleBarClearance(t *testing.T) {
 		if command != "volume" || level < .9 || level > 1 {
 			t.Errorf("click at %v sent %q %.2f, want volume near maximum", at, command, level)
 		}
+		// The far end of the padded rail must still reach the maximum.
+		// Move away first so the next click always changes the value.
+		tt.ClickAt(volume.Center())
+		command, level = "", 0
+		at.X = volume.X + volume.W - 1
+		tt.ClickAt(at)
+		if command != "volume" || level != 1 {
+			t.Errorf("click at slider end %v sent %q %.2f, want volume 1", at, command, level)
+		}
 	})
 }
 
