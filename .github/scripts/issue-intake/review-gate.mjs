@@ -396,16 +396,16 @@ async function runSyncCli() {
 
   for (let attempt = 1; attempt <= 9; attempt += 1) {
     const runsRes = await ghApi(
-      `https://api.github.com/repos/${repo}/actions/workflows/do-not-merge.yml/runs?head_sha=${encodeURIComponent(headSha)}&event=pull_request&per_page=5`,
+      `https://api.github.com/repos/${repo}/actions/workflows/pr-policy.yml/runs?head_sha=${encodeURIComponent(headSha)}&event=pull_request&per_page=5`,
       { token },
     );
     if (!runsRes.ok) {
-      throw new Error(`Failed to list do-not-merge runs for ${headSha} (HTTP ${runsRes.status}).`);
+      throw new Error(`Failed to list pr-policy runs for ${headSha} (HTTP ${runsRes.status}).`);
     }
     const runs = Array.isArray(runsRes.data?.workflow_runs) ? runsRes.data.workflow_runs : [];
     const latest = runs[0];
     if (!latest) {
-      console.log(`[review-gate-sync] No do-not-merge run found for ${headSha.slice(0, 12)} (attempt ${attempt}).`);
+      console.log(`[review-gate-sync] No pr-policy run found for ${headSha.slice(0, 12)} (attempt ${attempt}).`);
       if (attempt < 9) {
         await sleep(5000);
         continue;
@@ -419,9 +419,9 @@ async function runSyncCli() {
         { method: 'POST', token },
       );
       if (!rerun.ok) {
-        throw new Error(`Failed to rerun do-not-merge run ${latest.id} (HTTP ${rerun.status}).`);
+        throw new Error(`Failed to rerun pr-policy run ${latest.id} (HTTP ${rerun.status}).`);
       }
-      console.log(`[review-gate-sync] Triggered rerun of do-not-merge run ${latest.id} for PR #${pr.number} (${headSha.slice(0, 12)}).`);
+      console.log(`[review-gate-sync] Triggered rerun of pr-policy run ${latest.id} for PR #${pr.number} (${headSha.slice(0, 12)}).`);
       return;
     }
 
