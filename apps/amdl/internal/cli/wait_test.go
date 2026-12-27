@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -51,6 +53,54 @@ func TestJobsWaitReturnsAtTheFinishWhileHooksRun(t *testing.T) {
 	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &got) != nil || got["status"] != "completed" || got["hooks_running"] != true {
 		t.Fatalf("got %+v", r)
 	}
+}
+
+// Break the stream after a complete event. Only a subsequent subscription
+// can observe the end of the stream and fetch the completed job.
+type interruptedJobStream struct{ cursors []string }
+
+func (s *interruptedJobStream) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(r.URL.Path, "/events") {
+		status := "running"
+		if len(s.cursors) >= 2 {
+			status = "completed"
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(detailJSON(status, "[]")))}, nil
+	}
+	s.cursors = append(s.cursors, r.URL.Query().Get("cursor"))
+	if len(s.cursors) > 1 {
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	}
+	const event = "id: 10\nevent: job_started\ndata: " + `{"id":10,"job_id":"job_a","type":"job_started"}` + "\n\n"
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(io.MultiReader(strings.NewReader(event), iotest.ErrReader(io.ErrUnexpectedEOF))),
+	}, nil
+}
+
+func TestJobsWaitResumesSingleJobAfterInterruptedEventStream(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		stream := &interruptedJobStream{}
+		c, err := client.NewWith("http://backend.test", stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stdout strings.Builder
+		e := &env{ctx: t.Context(), c: c, out: &printer{w: &stdout}}
+		wait := jobsWaitCmd(flag.NewFlagSet("wait", flag.ContinueOnError))
+		if err := wait(e, []string{"job_a"}); err != nil {
+			t.Fatalf("wait after cursors %v: %v", stream.cursors, err)
+		}
+		if !slices.Equal(stream.cursors, []string{"9", "10"}) {
+			t.Fatalf("stream cursors = %v, want 9 then 10", stream.cursors)
+		}
+		var job struct{ Status string }
+		if err := json.Unmarshal([]byte(stdout.String()), &job); err != nil || job.Status != "completed" {
+			t.Fatalf("final job = %s, err = %v", stdout.String(), err)
+		}
+	})
 }
 
 func TestJobsWaitWithoutTimeoutIsASingleLook(t *testing.T) {

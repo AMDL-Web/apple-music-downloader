@@ -233,13 +233,17 @@ func TestHubPublishInvalidatesStatsOnTerminalAndHookEvents(t *testing.T) {
 	}
 
 	// Hook completion is not an overview milestone, yet must wake allSubs via StateStats.
-	hub.Publish(domain.Event{ID: 2, JobID: "j1", Type: domain.EventHookSucceeded})
-	if !received(ch) {
-		t.Fatal("overview subscriber not woken by hook_succeeded stats invalidation")
-	}
-	changed := hub.ChangedState(seen)
-	if len(changed) != 1 || changed[0] != (domain.StateInvalidation{Domain: domain.StateStats, Rev: 1}) {
-		t.Fatalf("ChangedState after hook_succeeded = %+v, want stats@1", changed)
+	for i, kind := range []domain.EventType{domain.EventHookSucceeded, domain.EventHookFailed} {
+		hub.Publish(domain.Event{ID: int64(i + 2), JobID: "j1", Type: kind})
+		if !received(ch) {
+			t.Fatalf("overview subscriber not woken by %s", kind)
+		}
+		changed := hub.ChangedState(seen)
+		want := domain.StateInvalidation{Domain: domain.StateStats, Rev: uint64(i + 1)}
+		if len(changed) != 1 || changed[0] != want {
+			t.Fatalf("ChangedState after %s = %+v, want %+v", kind, changed, want)
+		}
+		seen[domain.StateStats] = want.Rev
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -129,6 +130,29 @@ func TestMoveQueuedJobPlacements(t *testing.T) {
 				t.Fatalf("job_moved payload = %s, want the job with queue_order %d", events[0].Payload, after[tc.job])
 			}
 		})
+	}
+}
+
+func TestMoveQueuedJobBeforeHigherPriorityAnchorChangesNextClaim(t *testing.T) {
+	t.Parallel()
+	store := queueStore(t, 3)
+	ctx := t.Context()
+	for _, id := range []string{"q1", "q2"} {
+		if err := store.SetRunPriority(ctx, id, domain.PriorityNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetRunPriority(ctx, "q3", domain.PriorityManual); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.MoveQueuedJob(ctx, "q3", Placement{Before: "q1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := queuedIDs(t, store); !slices.Equal(got, []string{"q3", "q1", "q2"}) {
+		t.Errorf("run order after move = %v, want q3 first", got)
+	}
+	if id, ok, err := store.NextQueuedJobID(ctx, nil); err != nil || !ok || id != "q3" {
+		t.Fatalf("next queued job = %q, ok=%v, err=%v, want q3", id, ok, err)
 	}
 }
 
