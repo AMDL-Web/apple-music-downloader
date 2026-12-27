@@ -2520,6 +2520,17 @@
   "updatesChannelStableHelp": "Final releases only.",
   "updatesChannelRCHelp": "Latest compatible release candidate or stable release.",
   "updatesChannelMainHelp": "Signed builds from the main branch as commits land.",
+  "updatesChannelConfirm": "Switch to {channel}?",
+  "@updatesChannelConfirm": {
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
+  "updatesChannelRCWarning": "RC builds are still being tested and may be unstable. Switching back to Stable won't downgrade the app.",
+  "updatesChannelMainWarning": "Main updates frequently and may introduce crashes or broken features. Switching channels won't downgrade the app.",
+  "updatesSwitchChannel": "Switch channel",
   "updatesChannelLockedHelp": "Finish or cancel the current update before switching channels.",
   "updatesWaitingForChannel": "Waiting for a newer {channel} release. Your current version will stay installed.",
   "@updatesWaitingForChannel": {

@@ -146,16 +146,41 @@ AMDL 2.2.0 优化了播放体验。
 	}
 	tt.Frame()
 
+	// The sidebar shortcut keeps the original screen under the modal for
+	// review, installation and restart.
+	a.Go(ScreenQueue)
+	tt.Frame()
+	if err := tt.Click(locales.SidebarUpdateAvailable()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.Screen != ScreenQueue || !a.updateNotesOpen || !tt.HasText("New Features") || u.State != updater.PhaseAvailable {
+		t.Fatalf("sidebar prompt changed screen or failed to open notes: screen=%v, open=%v", a.Screen, a.updateNotesOpen)
+	}
 	if err := tt.Click("Install update"); err != nil {
 		t.Fatal(err)
 	}
 	drain(tt, func() bool { return tt.HasText("Cancel") })
 
+	if a.Screen != ScreenQueue || !a.updateNotesOpen || !tt.HasText(locales.UpdatesDownloadingProgress("v2.2.0", "2.1 MB", "4.2 MB")) {
+		t.Fatalf("install should show progress over the queue: %q", tt.Texts())
+	}
 	close(installGate)
 	drain(tt, func() bool { return tt.HasText("Restart now") })
 
 	if !tt.HasText("Update ready") {
 		t.Fatalf("expected sidebar ready prompt: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.ActionClose()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(locales.SidebarUpdateReady()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.Screen != ScreenQueue || !a.updateNotesOpen {
+		t.Fatal("ready prompt did not reopen the notes over the queue")
 	}
 	if err := tt.Click("Restart now"); err != nil {
 		t.Fatal(err)
@@ -229,6 +254,11 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 	if err := tt.Click(locales.UpdatesChannelRC()); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
+	if err := tt.Click(locales.UpdatesSwitchChannel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if act.applied.UpdateChannel != mode.UpdateChannelRC {
 		t.Fatalf("Update channel did not switch to rc: %+v", act.applied)
 	}
@@ -411,6 +441,11 @@ func TestSettingsUpdatesChannelSelectorPlatformVisibilityAndLocking(t *testing.T
 	if err := tt.Click(locales.UpdatesChannelMain()); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
+	if err := tt.Click(locales.UpdatesSwitchChannel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if act.applied == nil || act.applied.UpdateChannel != mode.UpdateChannelMain {
 		t.Fatalf("expected update_channel=main, got %+v", act.applied)
 	}
@@ -569,7 +604,80 @@ func TestSettingsUpdatesDevBuildKeepsPreferencesAndSkipsWaiting(t *testing.T) {
 	if err := tt.Click(locales.UpdatesChannelRC()); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame()
+	if err := tt.Click(locales.UpdatesSwitchChannel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if act.applied == nil || act.applied.UpdateChannel != mode.UpdateChannelRC {
 		t.Fatalf("dev build channel switch did not persist: %+v", act.applied)
+	}
+}
+
+func TestSettingsUpdatesChannelConfirmation(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, act := newTestApp(remoteSettings())
+	a.Settings.UpdateChannel = mode.UpdateChannelStable
+	u := updater.New(func(fn func()) { fn() }, updater.Deps{GOOS: "linux", GOARCH: "amd64"})
+	t.Cleanup(u.Close)
+	a.Updater = u
+	a.GoSettings("updates")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	for _, choice := range []struct{ label, warning string }{
+		{locales.UpdatesChannelRC(), locales.UpdatesChannelRCWarning()},
+		{locales.UpdatesChannelMain(), locales.UpdatesChannelMainWarning()},
+	} {
+		click(choice.label)
+		if act.applied != nil || !tt.HasText(choice.warning) {
+			t.Fatalf("%s changed before warning was accepted", choice.label)
+		}
+		click(locales.ActionCancel())
+		if act.applied != nil || tt.HasText(choice.warning) || u.Channel() != updater.ChannelStable {
+			t.Fatal("cancel must keep the original channel")
+		}
+	}
+	click(locales.UpdatesChannelMain())
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if act.applied != nil || tt.HasText(locales.UpdatesChannelMainWarning()) {
+		t.Fatal("Escape must dismiss the warning without applying")
+	}
+	click(locales.UpdatesChannelMain())
+	click(locales.UpdatesSwitchChannel())
+	if act.applied == nil || act.applied.UpdateChannel != mode.UpdateChannelMain {
+		t.Fatal("confirmed Main was not applied")
+	}
+	a.Settings = *act.applied
+	u.ApplyPreferences(updater.Preferences{Channel: updater.ChannelMain})
+	a.Sync()
+	tt.Frame()
+	act.applied = nil
+	click(locales.UpdatesChannelRC())
+	if act.applied != nil || !tt.HasText(locales.UpdatesChannelRCWarning()) {
+		t.Fatal("switching from Main to RC also needs confirmation")
+	}
+	// Automatic downloading may start while the confirmation is open.
+	u.State = updater.PhaseDownloading
+	a.SyncUpdater()
+	tt.Frame()
+	click(locales.UpdatesSwitchChannel())
+	if act.applied != nil {
+		t.Fatal("stale confirmation changed a locked channel")
+	}
+	u.State = updater.PhaseIdle
+	a.SyncUpdater()
+	tt.Frame()
+	click(locales.UpdatesChannelStable())
+	if act.applied == nil || act.applied.UpdateChannel != mode.UpdateChannelStable || tt.HasText(locales.UpdatesSwitchChannel()) {
+		t.Fatal("returning to Stable should apply immediately")
 	}
 }

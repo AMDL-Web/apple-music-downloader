@@ -35,7 +35,6 @@ type Host interface {
 	FadeEdges(sc ui.Element, st *ui.ScrollState)
 	FlatBackdrop() bool
 	FolderPickSeq() *uint64
-	GoSettings(page string)
 	GoSettingsAllowed(page string)
 	Guide() *GuideFields
 	HasWrapperURL() bool

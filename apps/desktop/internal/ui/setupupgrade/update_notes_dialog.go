@@ -14,7 +14,16 @@ import (
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
+	"amdl/internal/format"
 )
+
+// DownloadStatus describes the same live transfer in Settings and the notes dialog.
+func DownloadStatus(label string, u *updater.Updater) string {
+	if u.Total > 0 {
+		return locales.UpdatesDownloadingProgress(label, format.Bytes(u.Downloaded), format.Bytes(u.Total))
+	}
+	return locales.UpdatesDownloading(label)
+}
 
 // OpenUpdateNotes opens the in-app structured release notes modal for the
 // currently available (or staged) desktop update.
@@ -207,7 +216,7 @@ func (a View) UpdateNotesDialog() {
 			})
 
 			// 2. Breaking / auto-install-paused callout banner
-			if parsed.RequiresManualInstall() {
+			if parsed.RequiresManualInstall() && k.state == updater.PhaseAvailable {
 				tone, border, iconCol, ic := uikit.BannerBad, uitheme.AdaptiveInk.Bad.Alpha(0.28), uitheme.AdaptiveInk.Bad, uitheme.IcWarn
 				bannerText := locales.UpdatesBreakingBanner()
 				switch {
@@ -303,6 +312,21 @@ func (a View) UpdateNotesDialog() {
 				})
 			})
 
+			// Keep the notes and the current screen visible throughout installation.
+			install := func() {
+				u.Install()
+				a.Sync()
+			}
+			switch k.state {
+			case updater.PhaseDownloading:
+				ui.Text(func() string {
+					_ = a.RevUpdater().Get()
+					return DownloadStatus(updater.DisplayLabel(k.version), u)
+				}).Style(style.Padding(0, padX, 10, padX), style.FontSize(12.5), style.TextColor(uitheme.AdaptiveInk.Muted), style.NoShrink(true))
+			case updater.PhaseFailed:
+				ui.Text(u.Err).Style(style.Padding(0, padX, 10, padX), style.FontSize(12.5), style.TextColor(uitheme.AdaptiveInk.Bad), style.NoShrink(true))
+			}
+
 			// 4. Footer actions
 			canInstallNow := k.state == updater.PhaseAvailable && k.canInstall && k.hasInstall
 			readOnlyAvailable := k.state == updater.PhaseAvailable && !canInstallNow
@@ -347,17 +371,9 @@ func (a View) UpdateNotesDialog() {
 							if parsed.HasBreaking() {
 								btn.Style(style.Background(uitheme.AdaptiveInk.Bad))
 							}
-							btn.OnClick(func() {
-								u.Install()
-								a.SetNotesVisible(false)
-								a.GoSettings("updates")
-							})
+							btn.OnClick(install)
 						} else {
-							uikit.Button(uikit.ButtonPrimary, locales.UpdatesInstall(), uitheme.IcDown).Key("update-notes-install").OnClick(func() {
-								u.Install()
-								a.SetNotesVisible(false)
-								a.GoSettings("updates")
-							})
+							uikit.Button(uikit.ButtonPrimary, locales.UpdatesInstall(), uitheme.IcDown).Key("update-notes-install").OnClick(install)
 						}
 					} else if k.downloadURL != "" {
 						uikit.Button(uikit.ButtonPrimary, locales.UpdatesDownloadPackage(), uitheme.IcDown).Key("update-notes-download-package").OnClick(func() {
@@ -378,6 +394,11 @@ func (a View) UpdateNotesDialog() {
 						a.Sync()
 					})
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
+				case updater.PhaseFailed:
+					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
+					if k.canInstall && k.hasInstall {
+						uikit.Button(uikit.ButtonPrimary, locales.ActionTryAgain(), uitheme.IcDown).OnClick(install)
+					}
 				case updater.PhaseReadyToRestart:
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
 					uikit.Button(uikit.ButtonPrimary, locales.UpdatesRestartNow(), nil).OnClick(func() {

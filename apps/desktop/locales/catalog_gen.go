@@ -11953,6 +11953,54 @@ func (msgs Messages) UpdatesChannelMainHelp() string {
 	return Catalog.Format(msgs.locale, "updatesChannelMainHelp", nil)
 }
 
+// UpdatesChannelConfirm says "Switch to {channel}?"
+// in the language the app shows.
+func UpdatesChannelConfirm(channel string) string {
+	return Catalog.Say("updatesChannelConfirm", map[string]any{"channel": channel})
+}
+
+// UpdatesChannelConfirm says "Switch to {channel}?"
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelConfirm(channel string) string {
+	return Catalog.Format(msgs.locale, "updatesChannelConfirm", map[string]any{"channel": channel})
+}
+
+// UpdatesChannelRCWarning says "RC builds are still being tested and may be unstable. Switching back to Stable won't downgrade the app."
+// in the language the app shows.
+func UpdatesChannelRCWarning() string {
+	return Catalog.Say("updatesChannelRCWarning", nil)
+}
+
+// UpdatesChannelRCWarning says "RC builds are still being tested and may be unstable. Switching back to Stable won't downgrade the app."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelRCWarning() string {
+	return Catalog.Format(msgs.locale, "updatesChannelRCWarning", nil)
+}
+
+// UpdatesChannelMainWarning says "Main updates frequently and may introduce crashes or broken features. Switching channels won't downgrade the app."
+// in the language the app shows.
+func UpdatesChannelMainWarning() string {
+	return Catalog.Say("updatesChannelMainWarning", nil)
+}
+
+// UpdatesChannelMainWarning says "Main updates frequently and may introduce crashes or broken features. Switching channels won't downgrade the app."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelMainWarning() string {
+	return Catalog.Format(msgs.locale, "updatesChannelMainWarning", nil)
+}
+
+// UpdatesSwitchChannel says "Switch channel"
+// in the language the app shows.
+func UpdatesSwitchChannel() string {
+	return Catalog.Say("updatesSwitchChannel", nil)
+}
+
+// UpdatesSwitchChannel says "Switch channel"
+// in the language of msgs.
+func (msgs Messages) UpdatesSwitchChannel() string {
+	return Catalog.Format(msgs.locale, "updatesSwitchChannel", nil)
+}
+
 // UpdatesChannelLockedHelp says "Finish or cancel the current update before switching channels."
 // in the language the app shows.
 func UpdatesChannelLockedHelp() string {

@@ -302,23 +302,45 @@ func (a View) updatePreferences() {
 	row := uikit.SettingsRow(locales.UpdatesChannelTitle(), channelHelp, func() {
 		track := uikit.SettingsSegmentsDisabled("update-channel", chSig, channelLabels, channelLocked)
 		track.Label(locales.UpdatesChannelTitle()).OnChange(func() {
-			if u != nil && !u.CanSwitchChannel() {
-				chSig.Set(channelIndex(a.Settings().UpdateChannel))
-				return
-			}
 			idx := chSig.Peek()
-			if idx < 0 || idx >= len(channels) {
+			previous := channelIndex(a.Settings().UpdateChannel)
+			if idx == previous {
 				return
 			}
-			ch := string(channels[idx])
-			if a.Settings().UpdateChannel == ch {
+			if idx < 0 || idx >= len(channels) || channelLocked() {
+				chSig.Set(previous)
 				return
 			}
-			next := a.Settings()
-			next.UpdateChannel = ch
-			a.Form().Draft.UpdateChannel = ch
-			a.Actions().ApplySettings(next)
-			a.Sync()
+			ch := channels[idx]
+			apply := func() {
+				// An automatic download can start while the warning is open.
+				next := a.Settings()
+				if channelLocked() || channelIndex(next.UpdateChannel) != previous {
+					return
+				}
+				next.UpdateChannel = string(ch)
+				a.Form().Draft.UpdateChannel = next.UpdateChannel
+				chSig.Set(idx)
+				a.Actions().ApplySettings(next)
+				a.Sync()
+			}
+			if ch == updater.ChannelStable {
+				apply()
+				return
+			}
+			// The segmented control changes its signal before OnChange runs.
+			// Keep the saved channel selected until the user confirms.
+			chSig.Set(previous)
+			warning := locales.UpdatesChannelRCWarning()
+			if ch == updater.ChannelMain {
+				warning = locales.UpdatesChannelMainWarning()
+			}
+			a.OpenConfirm(&uikit.PendingChange{
+				Title: locales.UpdatesChannelConfirm(channelLabels[idx]),
+				Body:  warning,
+				Verb:  locales.UpdatesSwitchChannel(),
+				Apply: apply,
+			})
 		})
 	})
 	row.Style(uikit.SettingsLabelOpacity(channelLocked))
@@ -507,10 +529,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 		}
 		updateRowFnTitle(updateGlyphSpin, title, titleLink, nil, func() string {
 			_ = a.RevUpdater().Get()
-			if u.Total > 0 {
-				return locales.UpdatesDownloadingProgress(verLabel, format.Bytes(u.Downloaded), format.Bytes(u.Total))
-			}
-			return locales.UpdatesDownloading(verLabel)
+			return setupupgrade.DownloadStatus(verLabel, u)
 		}, func() {
 			uikit.Button(uikit.ButtonGhost, locales.ActionCancel(), nil).OnClick(func() {
 				u.Cancel()
