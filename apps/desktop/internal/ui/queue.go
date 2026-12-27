@@ -1703,6 +1703,7 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 	area := ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0))
 	qf.listGen = stageGen
 	qf.listArea = area
+	a.inScreen(ScreenQueue, func() { a.noteView(area) })
 	a.qd.rows = area
 	qf.listScroll = st
 	qf.rowEls = localRows
@@ -1954,7 +1955,6 @@ func (a *App) queueList(stageGen int, mountTab store.Tab, compact func() bool) {
 		a.bindScrollbar(listEl)
 		a.watchScroll(key, st)
 		a.toolbarListEdges(listEl, st, uitheme.ScrollFadeRow, &glass)
-		a.inScreen(ScreenQueue, func() { a.noteView(listEl) })
 		a.bindQueueDrop(listEl)
 		// The next page is read as the end of the list comes near.
 		ui.Effect(func() {

@@ -589,8 +589,9 @@ func (a *App) bindScrollEdges(sc ui.Element, st *ui.ScrollState, opts scrollEdge
 	return paint
 }
 
-// noteView notes sc, a scroll container of a screen the album page flies
-// from or to, for flightClip: the page's own containers are not noted.
+// noteView registers the visible viewport for cover flights. A list that
+// scrolls behind toolbar glass registers its outer area so the moving cover
+// stays clipped at the toolbar's lower edge.
 func (a *App) noteView(sc ui.Element) {
 	f := &a.fly
 	f.viewEls = append(f.viewEls, screenEl{el: sc, screen: f.mountScreen, hasScreen: f.hasMountScreen})

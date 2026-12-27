@@ -1168,7 +1168,9 @@ func (a *App) appleSongsFor(acct string, curFilter func() string, filterCache *a
 		}
 		return ids
 	}, slices.Equal)
-	ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+	area := ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0))
+	a.inScreen(ScreenLibrary, func() { a.noteView(area) })
+	area.Children(func() {
 		var glass toolbarGlass
 		list := ui.List(ids, func(id string) string { return id }, func(id string, lr ui.ListRow) {
 			glass.track(lr)
@@ -1185,7 +1187,6 @@ func (a *App) appleSongsFor(acct string, curFilter func() string, filterCache *a
 		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
 		a.toolbarListEdges(listEl, st, uitheme.ScrollFadeRow, &glass)
-		a.inScreen(ScreenLibrary, func() { a.noteView(listEl) })
 	})
 }
 
@@ -1292,7 +1293,9 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 		return rows
 	}, slices.Equal)
 
-	ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+	area := ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0))
+	a.inScreen(ScreenLibrary, func() { a.noteView(area) })
+	area.Children(func() {
 		glass := toolbarGlass{inset: appleGridTopInset(kind)}
 		list := ui.List(rows, func(r appleGridRow) string { return r.key }, func(r appleGridRow, lr ui.ListRow) {
 			glass.track(lr)
@@ -1319,7 +1322,6 @@ func (a *App) appleGridFor(acct, kind string, curFilter func() string, filterCac
 		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
 		a.toolbarListEdges(listEl, st, uitheme.ScrollFadeGrid, &glass)
-		a.inScreen(ScreenLibrary, func() { a.noteView(listEl) })
 	})
 }
 
