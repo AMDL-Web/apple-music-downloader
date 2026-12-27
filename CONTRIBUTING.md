@@ -253,6 +253,14 @@ Download the `desktop-geometry` artifact and open `index.html` for diagrams
 or `report.json` for the measurements and scene IDs. The artifact lasts
 seven days. Hints never fail a check. A broken capture fails the test.
 
+After CI, `lyjw131[bot]` keeps one advisory comment on open PRs to main
+when a sampled scene has a new hint or a deviation grows by more than
+0.5 DIP (one physical pixel at 2×) compared with the PR base. The bot
+updates the same comment when the hints clear. Simulated title-bar axis
+hints stay in the report. Matching uses the rule, scene and quoted control
+names, so renaming a control or adding a scene can surface an old issue.
+If a required baseline is missing, the publisher leaves any comment alone.
+
 To inspect a checkout with GPU crops, run one of these commands.
 
 ```sh

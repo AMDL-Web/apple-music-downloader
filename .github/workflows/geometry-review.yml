@@ -1,0 +1,78 @@
+name: Desktop geometry review
+
+# The CI run can come from a fork. Only run publisher code from the default
+# branch, and read reports as data. Never check out a PR with the App key.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: geometry-review-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  comment:
+    if: >-
+      github.repository == 'AMDL-Web/apple-music-downloader' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download geometry data when available
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: desktop-geometry
+          path: ${{ runner.temp }}/geometry/desktop-geometry
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Check for an audit from this CI run
+        id: audit
+        run: |
+          if test -f "$RUNNER_TEMP/geometry/desktop-geometry/context.json"; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.audit.outputs.present == 'true'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: steps.audit.outputs.present == 'true'
+        with:
+          node-version: '26'
+
+      - name: Check the PR and prepare a bounded comment
+        if: steps.audit.outputs.present == 'true'
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/geometry-review.mjs prepare
+
+      - name: Mint an issues-only token for lyjw131[bot]
+        if: steps.prepare.outputs.publish == 'true'
+        id: bot
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Recheck the current head and update the bot's review
+        if: steps.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.bot.outputs.token }}
+        run: node .github/scripts/geometry-review.mjs publish
