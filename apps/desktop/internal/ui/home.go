@@ -734,7 +734,7 @@ func (a *App) homeField(width func() float32) {
 						style.Height(hintHeight), style.Align(style.Center), style.PaddingX(9), style.MarginRight(rightMargin),
 						style.Radius(hintHeight/2), style.BorderWidth(1), style.BorderColor(adaptiveInk.Line2),
 					).Children(func() {
-						uikit.Mono(shortcutLabel, 11).Style(style.TextColor(adaptiveInk.Muted))
+						fieldShortcutHint(shortcutLabel).Style(style.TextColor(adaptiveInk.Muted))
 					})
 				})
 			})
@@ -823,6 +823,21 @@ func (a *App) homeField(width func() float32) {
 			})
 		})
 	})
+}
+
+func fieldShortcutHint(label string) ui.Element {
+	const size = 11
+	key, mac := strings.CutPrefix(label, "⌘")
+	if !mac {
+		return uikit.Mono(label, size)
+	}
+	// In the bundled JetBrains Mono, ⌘ spans 71..670 and L spans
+	// 0..730 in a 1000-unit em. Match both ink edges on one baseline.
+	const commandSize = size * 730.0 / (670 - 71)
+	return ui.RichText(func() {
+		ui.Text("⌘").Style(style.FontSize(commandSize), style.BaselineShift(-commandSize*71/1000))
+		ui.Text(key)
+	}).Style(uikit.MonoStyle(size), style.TextBoxTrim(style.TrimBoth), style.TextBoxEdge(style.EdgeCap, style.EdgeAlphabetic))
 }
 
 // focusRingWhen paints MyGo's focus ring around el whenever show reports true.

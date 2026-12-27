@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -47,6 +48,35 @@ func TestHomeShortcutConcentricWithField(t *testing.T) {
 		}
 	}
 	assertConcentricTrailingInset(t, "search shortcut", field, hint)
+}
+
+func TestFieldShortcutCommandHeight(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	// Use the app's face without changing font selection for other tests.
+	const family = "Field Shortcut Test"
+	data, err := fonts.ReadFile("fonts/JetBrainsMono-Medium.ttf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ui.RegisterFont(data, family); err != nil {
+		t.Fatal(err)
+	}
+	tt := stillTester(func() {
+		fieldShortcutHint("⌘L").Style(style.Font(family))
+	}, 80, 24)
+	t.Cleanup(tt.Close)
+	tt.SetScale(2)
+	tt.Frame()
+	glyphs := tt.Scene().Glyphs
+	if len(glyphs) != 2 {
+		t.Fatalf("got %d glyphs for ⌘L", len(glyphs))
+	}
+	// Rasterized glyph boxes can include a pixel of antialiasing.
+	cmd, key := glyphs[0], glyphs[1]
+	if abs32(cmd.Y-key.Y) > 1 || abs32((cmd.Y+cmd.H)-(key.Y+key.H)) > 1 {
+		t.Errorf("vertical bounds at 2x: ⌘ %g..%g, L %g..%g", cmd.Y, cmd.Y+cmd.H, key.Y, key.Y+key.H)
+	}
 }
 
 func TestFocusFieldOpensHomeFromAnotherScreen(t *testing.T) {
