@@ -310,11 +310,12 @@ upgradecheck: build-amdl ## Start this build on the previous release's files (ne
 	pids=""; logs=""; idx=0; \
 	for tag in $$tags; do \
 		idx=$$((idx + 1)); \
-		port=$$((22000 + idx * 500 + ($$$$ % 400))); \
+		port=$$((22000 + idx * 500 + ($$$$ % 300))); \
+		legacy_port=$$((port + 100)); \
 		log="$$tmp/$$idx.log"; \
 		( \
 			echo "=== upgradecheck: $$tag ==="; \
-			UPGRADECHECK_PORT="$$port" tools/upgradecheck/run.sh "$$tag" bin/amdl \
+			UPGRADECHECK_PORT="$$port" LEGACY_PORT="$$legacy_port" tools/upgradecheck/run.sh "$$tag" bin/amdl \
 		) >"$$log" 2>&1 & \
 		pids="$$pids $$!"; \
 		logs="$$logs $$log"; \

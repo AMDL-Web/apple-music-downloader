@@ -62,11 +62,13 @@ test('partition covers every package once with zero overlap and zero gaps', () =
 test('multi-way split spreads the longest packages without pinning shard numbers', () => {
   const first = selectShard(SAMPLE_PKGS, '1/2');
   assert.notEqual(first.includes('amdl/internal/db'), first.includes('amdl/internal/jobs'));
-  // 3-way split across all packages places db, jobs, and api on three distinct shards.
+  // 3-way split across all packages places db, jobs, and api first on three distinct shards
+  // so `go test` starts the longest package on each shard immediately at t=0.
   const all3 = partition(SAMPLE_PKGS, 3);
   const allOwners = ['amdl/internal/db', 'amdl/internal/jobs', 'amdl/internal/api']
-    .map((pkg) => all3.findIndex((shard) => shard.includes(pkg)));
-  assert.equal(new Set(allOwners).size, 3, `expected top 3 packages on 3 distinct shards, got ${allOwners}`);
+    .map((pkg) => all3.findIndex((shard) => shard[0] === pkg));
+  assert.equal(new Set(allOwners).size, 3, `expected top 3 packages first on 3 distinct shards, got ${allOwners}`);
+  assert.ok(allOwners.every((idx) => idx >= 0), `expected top 3 packages at index 0 of their shards, got ${allOwners}`);
   const otherPkgs = SAMPLE_PKGS.filter((pkg) => pkg !== 'amdl/internal/api');
   const other2 = selectShard(otherPkgs, '1/2');
   assert.notEqual(other2.includes('amdl/internal/db'), other2.includes('amdl/internal/jobs'));

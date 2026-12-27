@@ -99,12 +99,15 @@ function lptPartition(items, total, weights, defaultWeight) {
     shards[best].load += entry.weight;
   }
 
-  return shards.map((s) => s.items.sort());
+  // Preserve deterministic heaviest-first (LPT) order within each shard so
+  // `go test -race` launches slow packages (db, jobs, api) immediately at t=0
+  // instead of waiting until alphabetically earlier `apps/*` packages finish.
+  return shards.map((s) => s.items);
 }
 
 // partition returns `total` deterministic, disjoint arrays whose union is the
-// deduplicated sorted set of input packages, balanced by longest-processing-
-// time-first (LPT) scheduling.
+// deduplicated set of input packages, balanced by longest-processing-time-first
+// (LPT) scheduling with heaviest items emitted first in each shard.
 export function partition(packages, total) {
   return lptPartition(packages, total, PACKAGE_WEIGHTS, DEFAULT_WEIGHT);
 }
