@@ -26,6 +26,7 @@ import (
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/testwait"
 	"amdl/internal/themes"
 )
 
@@ -343,20 +344,6 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	tt.Resize(480, 300)
 	const sampleX, sampleY = 360, 180
 
-	waitWallKey := func(key string) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			a.wallpapers.Mu.Lock()
-			ent := a.wallpapers.Entries[key]
-			a.wallpapers.Mu.Unlock()
-			if ent != nil && ent.Loaded {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		t.Fatalf("timed out waiting for wallpaper cache key %q", key)
-	}
 	drainArt := func() {
 		for {
 			select {
@@ -368,14 +355,33 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 		}
 	}
 
+	// Decode and blur run separately. Sample the crossfade only once this
+	// cover's blurred image can be presented, even with GOMAXPROCS=1.
+	waitAlbumCover := func(tpl string) {
+		t.Helper()
+		key := "album:" + tpl
+		blur := ThemeBackgroundBlurFor(a.activeThemeDef(), true) // dark fixture
+		type coverState struct {
+			Decoded, Blurred bool
+			Err              string
+		}
+		got := testwait.Until(t, 5*time.Second, "Album Glass "+key, func() coverState {
+			drainArt()
+			tt.Frame()
+			ent, err := a.wallpapers.GetCached(key)
+			return coverState{Decoded: ent != nil, Blurred: a.wallpapers.PeekBlur(ent, blur) != nil, Err: err}
+		}, func(s coverState) bool { return s.Blurred || s.Err != "" })
+		if got.Err != "" {
+			t.Fatalf("loading %s: %s", key, got.Err)
+		}
+	}
+
 	hero.ArtworkURL = "https://example.test/cover-red/{w}x{h}bb.png"
 	rowJob.ArtworkURL = "https://example.test/cover-blue/{w}x{h}bb.png"
 	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
 	a.SyncStore()
 	tt.Frame()
-	waitWallKey("album:" + hero.ArtworkURL)
-	drainArt()
-	tt.Frame()
+	waitAlbumCover(hero.ArtworkURL)
 	// Advance across the 460ms crossfade from previous custom wallpaper to red cover.
 	for range 6 {
 		tt.Advance(100 * time.Millisecond)
@@ -390,9 +396,7 @@ func TestCustomWallpaperPreservedAcrossAlbumGrowHeroFlightAndAlbumGlass(t *testi
 	a.openingFrom("row:" + rowJob.ID)
 	a.OpenJob(rowJob.ID)
 	tt.Frame()
-	waitWallKey("album:" + rowJob.ArtworkURL)
-	drainArt()
-	tt.Frame()
+	waitAlbumCover(rowJob.ArtworkURL)
 	// Sample every 32ms (~2 display frames) across the 460ms EaseInOut crossfade
 	// so phase offsets from async blur completion cannot straddle the steep
 	// midpoint on adjacent 80ms samples.
