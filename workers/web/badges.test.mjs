@@ -93,7 +93,18 @@ test("committed static badges match Shields.io 1:1 and both READMEs use self-hos
 
   for (const readmeFile of ["README.md", "README.zh-CN.md"]) {
     const text = readFileSync(new URL(readmeFile, repoRoot), "utf8");
-    assert.equal(text.includes("img.shields.io"), false, `${readmeFile} should not depend on shields.io`);
+    const imgHosts = Array.from(text.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g), ([, src]) => {
+      try {
+        return new URL(src).hostname.toLowerCase();
+      } catch {
+        return "";
+      }
+    }).filter(Boolean);
+    assert.equal(
+      imgHosts.some(host => host === "shields.io" || host.endsWith(".shields.io")),
+      false,
+      `${readmeFile} should not depend on shields.io`,
+    );
     const dynamicMatches = Array.from(text.matchAll(/https:\/\/amdl\.dev\/badge\/([a-z0-9-]+)\.svg/g), m => m[1]);
     assert.deepEqual(new Set(dynamicMatches), new Set(DYNAMIC_BADGE_NAMES), readmeFile);
     for (const { file } of staticBadges.values()) {
