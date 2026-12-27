@@ -32,6 +32,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
 
+import { withWindowsGpuPreference } from './win-gpu-pref.mjs';
+
 const PROBE_UI_REL_DIR = 'apps/desktop/internal/ui';
 const PROBE_ENTRY_REL_PATH = `${PROBE_UI_REL_DIR}/gpu_visual_diff_test.go`;
 const PROBE_FILE_RE = /^gpu_visual_diff.*_test\.go$/;
@@ -1119,7 +1121,12 @@ export async function executeProbeBinary(binPath, cwd, outDir, { scenes, theme, 
     }
 
     const args = ['-test.v', '-test.count=1', `-test.run=${PROBE_TEST_REGEX}`, ...(stageCover ? [`-test.coverprofile=${stageCover}`] : [])];
-    const res = await runCommandAsync(path.resolve(binPath), args, { cwd: path.join(cwd, PROBE_UI_REL_DIR), env });
+    const resolvedBin = path.resolve(binPath);
+    const res = await withWindowsGpuPreference(
+      resolvedBin,
+      () => runCommandAsync(resolvedBin, args, { cwd: path.join(cwd, PROBE_UI_REL_DIR), env }),
+      { env: process.env },
+    );
     const fail = (msg) => { throw new Error(`${msg} in ${cwd}:\n${res.output.trim()}`); };
     if (res.spawnError || res.signal || res.code !== 0) fail(`GPU probe execution failed (${cmdStatus(res)}, ${(res.ms / 1000).toFixed(2)}s)`);
     if (/^testing:\s+warning:\s+no tests to run\b/m.test(res.output)) fail('GPU probe matched no tests');

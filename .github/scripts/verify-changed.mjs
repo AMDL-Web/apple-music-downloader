@@ -14,7 +14,7 @@
 //   node .github/scripts/verify-changed.mjs --files a.go,b.md --dry-run
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, globSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, globSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +56,7 @@ import {
   VERIFY_GPU_CACHE_SCHEMA,
   writeVerifiedGpuCacheEntry,
 } from './verify-gpu-cache.mjs';
+import { resolveWindowsGpuPrefValue } from './win-gpu-pref.mjs';
 
 export {
   computeCommitUiGpuFingerprint,
@@ -99,6 +100,7 @@ const FULL_VERIFY_PATTERNS = [
   /^\.github\/scripts\/test-ui-split\.sh$/,
   /^\.github\/scripts\/verify-changed\.mjs$/,
   /^\.github\/scripts\/verify-gpu-cache\.mjs$/,
+  /^\.github\/scripts\/win-gpu-pref\.mjs$/,
   /^scripts\/ui-preview\.sh$/,
 ];
 
@@ -1166,9 +1168,25 @@ export async function runVerifyGpu(required, opts = {}) {
     if (coverageDegraded && cacheDir) invalidateVerifiedGpuCacheByUiFingerprint(cacheDir, preUiFp);
   }
 
-  const motion = await runCmd('gpu-motion', goBin, [
-    'test', ...goBuildFlags, '-count=1', '-json', '-run', '^TestGPUMotion$', './apps/desktop/internal/app',
-  ], { capture: true });
+  let motionExecArgs = [];
+  let motionExecTmpDir = null;
+  if (process.platform === 'win32' && resolveWindowsGpuPrefValue(stepEnv)) {
+    const helperScript = fileURLToPath(new URL('./win-gpu-pref.mjs', import.meta.url));
+    if (existsSync(helperScript)) {
+      motionExecTmpDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-exec-'));
+      const wrapperCmd = path.join(motionExecTmpDir, 'exec-gpu.cmd');
+      writeFileSync(wrapperCmd, `@echo off\r\n"${process.execPath}" "${helperScript}" %*\r\n`, 'utf8');
+      motionExecArgs = [`-exec=${wrapperCmd}`];
+    }
+  }
+  let motion;
+  try {
+    motion = await runCmd('gpu-motion', goBin, [
+      'test', ...goBuildFlags, ...motionExecArgs, '-count=1', '-json', '-run', '^TestGPUMotion$', './apps/desktop/internal/app',
+    ], { capture: true });
+  } finally {
+    if (motionExecTmpDir) rmSync(motionExecTmpDir, { recursive: true, force: true });
+  }
   let passed = false;
   let motionSkipped = false;
   let motionFailed = false;

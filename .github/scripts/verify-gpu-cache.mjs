@@ -64,6 +64,7 @@ const GATE_PROBE_CONFIG_FILES = new Set([
   'scripts/ui-preview.sh',
   '.github/scripts/verify-changed.mjs',
   '.github/scripts/verify-gpu-cache.mjs',
+  '.github/scripts/win-gpu-pref.mjs',
   '.github/scripts/gpu-visual-diff.mjs',
   '.github/scripts/gpu-visual-gate.mjs',
   '.github/scripts/changed-paths.mjs',
