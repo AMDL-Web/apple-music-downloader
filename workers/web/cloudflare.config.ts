@@ -65,7 +65,14 @@ export default defineConfig({
     entrypoint,
     compatibilityDate: "2026-11-04",
     ...(domain ? { domains: [domain], workersDev: false, previewUrls: false } : {}),
-    ...(official ? { triggers: [triggers.fetch({ pattern: "amdl.dev/dl/*", zone: cfg.zone })] } : {}),
+    ...(official
+      ? {
+          triggers: [
+            triggers.fetch({ pattern: "amdl.dev/dl/*", zone: cfg.zone }),
+            triggers.fetch({ pattern: "amdl.dev/updates/desktop/*", zone: cfg.zone }),
+          ],
+        }
+      : {}),
     observability: {
       enabled: true,
       headSamplingRate: 1,

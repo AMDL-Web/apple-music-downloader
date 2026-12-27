@@ -11,8 +11,12 @@ const types = {
 };
 
 const UPSTREAM_INDEX_TTL = 60;
+const DESKTOP_MANIFEST_CACHE_TTL = 60;
 const BUILD_ID_RE = /^[a-f0-9]{16,64}$/;
 const VALID_CHANNELS = new Set(["stable", "rc", "main"]);
+const DESKTOP_MANIFEST_RE = /^\/updates\/desktop\/main\/update-(darwin-arm64|linux-amd64)\.json$/;
+const DESKTOP_ARCHIVE_RE = /^\/updates\/desktop\/builds\/([a-f0-9]{40})\/(amdl-desktop-(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-(?:rc\.(?:0|[1-9]\d*)\.)?main\.(?:0|[1-9]\d*)\.g([a-f0-9]{8})-(darwin-arm64|linux-amd64)\.tar\.gz)$/;
+const DESKTOP_INDEX_KEY = "desktop/main/index.json";
 
 function pickLocaleTag(raw) {
   if (!raw || typeof raw !== "string") return "en";
@@ -158,10 +162,236 @@ async function readLiveIndex(bucket, { upstreamOrigin = "", fetchFn = fetch, cac
   return { live, rawEtag: `up-${fnv1aHex(cachedText)}` };
 }
 
+async function putEdgeCache(cache, ctx, key, response) {
+  if (!cache) return;
+  const op = cache.put(key, response);
+  if (ctx?.waitUntil) ctx.waitUntil(op);
+  else await op;
+}
+
+async function serveDesktopUpdate(request, url, bucket, cache, ctx, { desktopManifestCacheTTL, telemetryEnv, startedAt }) {
+  if (request.method !== "GET" && request.method !== "HEAD") return unavailable(405);
+
+  const manifestMatch = DESKTOP_MANIFEST_RE.exec(url.pathname);
+  if (manifestMatch) {
+    const target = manifestMatch[1];
+    const cacheKey = `${url.origin}/_desktop/main/update-${target}.json`;
+    let cached = cache ? await cache.match(cacheKey) : null;
+    const cacheStatus = cached ? "HIT" : "MISS";
+    let byteLen = 0;
+
+    if (!cached) {
+      if (!bucket) {
+        recordHttpTelemetry(telemetryEnv, request, {
+          eventType: "desktop_manifest",
+          detail: target,
+          cacheStatus,
+          status: 503,
+          durationMs: Date.now() - startedAt,
+        });
+        return unavailable(503);
+      }
+      const obj = await bucket.get(DESKTOP_INDEX_KEY);
+      if (!obj) {
+        recordHttpTelemetry(telemetryEnv, request, {
+          eventType: "desktop_manifest",
+          detail: target,
+          cacheStatus,
+          status: 404,
+          durationMs: Date.now() - startedAt,
+        });
+        return unavailable(404);
+      }
+      let parsed;
+      try {
+        parsed = typeof obj.json === "function"
+          ? await obj.json()
+          : JSON.parse(await new Response(obj.body).text());
+      } catch {
+        recordHttpTelemetry(telemetryEnv, request, {
+          eventType: "desktop_manifest",
+          detail: target,
+          cacheStatus,
+          status: 502,
+          durationMs: Date.now() - startedAt,
+        });
+        return unavailable(502);
+      }
+      const manifest = parsed?.schema === 1 && parsed?.current?.manifests?.[target];
+      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)
+        || typeof manifest.version !== "string" || typeof manifest.url !== "string") {
+        recordHttpTelemetry(telemetryEnv, request, {
+          eventType: "desktop_manifest",
+          detail: target,
+          cacheStatus,
+          status: 404,
+          durationMs: Date.now() - startedAt,
+        });
+        return unavailable(404);
+      }
+      const bodyText = JSON.stringify(manifest);
+      byteLen = new TextEncoder().encode(bodyText).byteLength;
+      const rawEtag = typeof obj.httpEtag === "string"
+        ? obj.httpEtag.replace(/^W\//, "").replace(/^"|"$/g, "")
+        : "";
+      const etag = `"${rawEtag || fnv1aHex(bodyText)}-${target}"`;
+      const storeHeaders = new Headers({
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": `public, max-age=${desktopManifestCacheTTL}`,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Length": String(byteLen),
+        "X-Demo-Bytes": String(byteLen),
+        ETag: etag,
+      });
+      cached = new Response(bodyText, { headers: storeHeaders });
+      await putEdgeCache(cache, ctx, cacheKey, cached.clone());
+    } else {
+      byteLen = Number(cached.headers.get("X-Demo-Bytes") || cached.headers.get("Content-Length") || 0) || 0;
+    }
+
+    const headers = new Headers(cached.headers);
+    headers.delete("X-Demo-Bytes");
+    headers.set("Content-Type", "application/json; charset=utf-8");
+    headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("X-Demo-Cache", cacheStatus);
+    if (byteLen > 0) headers.set("Content-Length", String(byteLen));
+    recordHttpTelemetry(telemetryEnv, request, {
+      eventType: "desktop_manifest",
+      detail: target,
+      cacheStatus,
+      status: 200,
+      durationMs: Date.now() - startedAt,
+      bytes: request.method === "HEAD" ? 0 : byteLen,
+    });
+    return new Response(request.method === "HEAD" ? null : cached.body, { status: 200, headers });
+  }
+
+  const archiveMatch = DESKTOP_ARCHIVE_RE.exec(url.pathname);
+  if (!archiveMatch) return unavailable();
+  const [, sha, name, shortSha, target] = archiveMatch;
+  if (shortSha !== sha.slice(0, 8)) return unavailable();
+
+  const r2Key = `desktop/builds/${sha}/${name}`;
+  const cacheKey = `${url.origin}/_desktop/builds/${sha}/${name}`;
+  const cached = cache ? await cache.match(cacheKey) : null;
+  if (cached) {
+    const byteLen = Number(cached.headers.get("X-Demo-Bytes") || cached.headers.get("Content-Length") || 0) || 0;
+    const headers = new Headers(cached.headers);
+    headers.delete("X-Demo-Bytes");
+    headers.set("X-Demo-Cache", "HIT");
+    recordHttpTelemetry(telemetryEnv, request, {
+      eventType: "desktop_archive",
+      detail: target,
+      cacheStatus: "HIT",
+      buildId: sha,
+      status: 200,
+      durationMs: Date.now() - startedAt,
+      bytes: request.method === "HEAD" ? 0 : byteLen,
+    });
+    return new Response(request.method === "HEAD" ? null : cached.body, { status: 200, headers });
+  }
+
+  if (!bucket) {
+    recordHttpTelemetry(telemetryEnv, request, {
+      eventType: "desktop_archive",
+      detail: target,
+      cacheStatus: "MISS",
+      buildId: sha,
+      status: 503,
+      durationMs: Date.now() - startedAt,
+    });
+    return unavailable(503);
+  }
+
+  if (request.method === "HEAD") {
+    const asset = typeof bucket.head === "function" ? await bucket.head(r2Key) : await bucket.get(r2Key);
+    if (!asset) {
+      recordHttpTelemetry(telemetryEnv, request, {
+        eventType: "desktop_archive",
+        detail: target,
+        cacheStatus: "MISS",
+        buildId: sha,
+        status: 404,
+        durationMs: Date.now() - startedAt,
+      });
+      return unavailable(404);
+    }
+    if (asset.body && typeof asset.body.cancel === "function") {
+      asset.body.cancel().catch(() => {});
+    }
+    const headers = new Headers({
+      "Content-Type": "application/gzip",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "public, max-age=31536000, immutable, no-transform",
+      "X-Demo-Cache": "MISS",
+    });
+    if (asset.httpEtag) headers.set("ETag", asset.httpEtag);
+    if (Number.isSafeInteger(asset.size) && asset.size >= 0) {
+      headers.set("Content-Length", String(asset.size));
+    }
+    recordHttpTelemetry(telemetryEnv, request, {
+      eventType: "desktop_archive",
+      detail: target,
+      cacheStatus: "MISS",
+      buildId: sha,
+      status: 200,
+      durationMs: Date.now() - startedAt,
+      bytes: 0,
+    });
+    return new Response(null, { status: 200, headers });
+  }
+
+  const asset = await bucket.get(r2Key);
+  if (!asset) {
+    recordHttpTelemetry(telemetryEnv, request, {
+      eventType: "desktop_archive",
+      detail: target,
+      cacheStatus: "MISS",
+      buildId: sha,
+      status: 404,
+      durationMs: Date.now() - startedAt,
+    });
+    return unavailable(404);
+  }
+  const byteLen = Number(asset.size) || 0;
+  const storeHeaders = new Headers({
+    "Content-Type": "application/gzip",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "public, max-age=31536000, immutable, no-transform",
+  });
+  if (asset.httpEtag) storeHeaders.set("ETag", asset.httpEtag);
+  if (Number.isSafeInteger(asset.size) && asset.size >= 0) {
+    storeHeaders.set("Content-Length", String(asset.size));
+  }
+  if (byteLen > 0) storeHeaders.set("X-Demo-Bytes", String(byteLen));
+
+  const stored = new Response(asset.body, { status: 200, headers: storeHeaders });
+  if (cache) {
+    await putEdgeCache(cache, ctx, cacheKey, stored.clone());
+  }
+  const clientHeaders = new Headers(storeHeaders);
+  clientHeaders.delete("X-Demo-Bytes");
+  clientHeaders.set("X-Demo-Cache", "MISS");
+  recordHttpTelemetry(telemetryEnv, request, {
+    eventType: "desktop_archive",
+    detail: target,
+    cacheStatus: "MISS",
+    buildId: sha,
+    status: 200,
+    durationMs: Date.now() - startedAt,
+    bytes: byteLen,
+  });
+  return new Response(stored.body, { status: 200, headers: clientHeaders });
+}
+
 export async function serveBuild(request, bucket, cache, ctx, options = {}) {
   const pageCacheTTL = Number.isInteger(options.pageCacheTTL) && options.pageCacheTTL > 0
     ? options.pageCacheTTL
     : 60;
+  const desktopManifestCacheTTL = Number.isInteger(options.desktopManifestCacheTTL) && options.desktopManifestCacheTTL > 0
+    ? options.desktopManifestCacheTTL
+    : DESKTOP_MANIFEST_CACHE_TTL;
   const instance = options.instance;
   const templateRev = typeof options.templateRev === "string" ? options.templateRev.trim() : "";
   const upstreamOrigin = typeof options.upstreamOrigin === "string"
@@ -175,6 +405,11 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
   if (url.pathname.startsWith("/dl/")) {
     if (url.origin !== "https://amdl.dev" || instance?.mode !== "demo") return unavailable();
     return desktopDownload(url.pathname.slice(4), fetchFn);
+  }
+
+  if (url.pathname.startsWith("/updates/desktop/")) {
+    if (url.origin !== "https://amdl.dev" || instance?.mode !== "demo") return unavailable();
+    return serveDesktopUpdate(request, url, bucket, cache, ctx, { desktopManifestCacheTTL, telemetryEnv, startedAt });
   }
 
   if (url.pathname === "/" || url.pathname === "/index.html") {
