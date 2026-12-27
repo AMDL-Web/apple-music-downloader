@@ -782,8 +782,9 @@ func testRecordRunDetachesSlowArtistCover(t *testing.T) {
 	if err := d.processRecordRun(t.Context(), rec.job, rec); err != nil {
 		t.Fatalf("processRecordRun() error = %v", err)
 	}
-	if elapsed := time.Since(start); elapsed != d.standaloneCoverGrace {
-		t.Fatalf("audio returned after %v, want grace window %v", elapsed, d.standaloneCoverGrace)
+	// Artist covers never block job completion even when a grace window is set.
+	if elapsed := time.Since(start); elapsed != 0 {
+		t.Fatalf("audio returned after %v, want 0s (artist cover must not block completion)", elapsed)
 	}
 	// processRecordRun returned while releaseArtist is still open, proving slow
 	// saveArtistCover was detached instead of blocking job completion.
@@ -801,14 +802,125 @@ func testRecordRunDetachesSlowArtistCover(t *testing.T) {
 	}
 }
 
+func TestRecordRunStandaloneCoverGraceByCompletionHook(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		hasCompletionHook bool
+		wantElapsed       time.Duration
+	}{
+		{name: "without completion hook detaches slow album cover immediately", hasCompletionHook: false, wantElapsed: 0},
+		{name: "with completion hook waits grace for slow album cover", hasCompletionHook: true, wantElapsed: standaloneCoverHookGraceTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				albumStarted := make(chan struct{})
+				releaseAlbum := make(chan struct{})
+				catalog := fakeDownloaderCatalog{
+					albums: map[string]applemusic.Collection{
+						"alb-1": {
+							ID: "alb-1", Name: "After Hours", Artist: "The Weeknd", ArtistID: "art-1",
+							ArtworkURL: "https://art.test/album/{w}x{h}bb.jpg",
+							Tracks: []applemusic.Song{{
+								ID: "song-1", Name: "Alone Again", ArtistName: "The Weeknd",
+								AlbumID: "alb-1", AlbumName: "After Hours", AlbumArtist: "The Weeknd",
+								AlbumArtistID: "art-1", TrackNumber: 1, DiscNumber: 1,
+								ArtworkURL: "https://art.test/album/{w}x{h}bb.jpg",
+							}},
+						},
+					},
+					cover: func(ctx context.Context, url, _, _ string) ([]byte, error) {
+						if url == "https://art.test/album/{w}x{h}bb.jpg" {
+							select {
+							case <-albumStarted:
+							default:
+								close(albumStarted)
+							}
+							select {
+							case <-releaseAlbum:
+								return []byte("album-bytes"), nil
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							}
+						}
+						return []byte("other"), nil
+					},
+				}
+
+				cfg := config.Default()
+				cfg.Download.DownloadsDir = t.TempDir()
+				cfg.Download.TempDir = t.TempDir()
+				cfg.Download.SaveAlbumCover = true
+				cfg.Download.SaveArtistCover = false
+
+				d := newTestDownloader(&Downloader{
+					cfg:        cfg,
+					catalog:    catalog,
+					wrapper:    &fakeDownloaderWrapper{status: wrapper.Status{Ready: true, LoggedIn: true, Regions: []string{"jp"}}},
+					background: &sync.WaitGroup{},
+				})
+				d.standaloneCoverState = newStandaloneCoverState()
+
+				existingTrack := filepath.Join(cfg.Download.DownloadsDir, "existing.m4a")
+				if err := os.WriteFile(existingTrack, []byte("existing"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				rec := &detachTestRecordReporter{
+					recordingReporter: recordingReporter{},
+					hasCompletionHook: tc.hasCompletionHook,
+					job: domain.Job{
+						ID: "job-hook-grace", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-1",
+						Input: "https://music.apple.com/jp/album/alb-1", Storefront: "jp",
+					},
+					items: []domain.JobItem{{ID: "item-1", JobID: "job-hook-grace", AdamID: "song-1", Index: 1, Title: "Alone Again"}},
+					plan: jobs.Plan{
+						Scope: jobs.ScopeAudio,
+						Slots: []jobs.PlannedSlot{{
+							ItemID: "item-1", Position: 1, FixedPath: existingTrack,
+							FileKey: domain.FileKey{SongID: "song-1", Slot: domain.SlotMain},
+						}},
+					},
+				}
+
+				start := time.Now()
+				if err := d.processRecordRun(t.Context(), rec.job, rec); err != nil {
+					t.Fatalf("processRecordRun() error = %v", err)
+				}
+				if elapsed := time.Since(start); elapsed != tc.wantElapsed {
+					t.Fatalf("audio returned after %v, want %v", elapsed, tc.wantElapsed)
+				}
+				<-albumStarted
+				close(releaseAlbum)
+				waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				if err := d.Wait(waitCtx); err != nil {
+					t.Fatalf("Downloader.Wait() error = %v", err)
+				}
+				rec.mu.Lock()
+				defer rec.mu.Unlock()
+				if rec.cover != domain.CoverDone {
+					t.Fatalf("detached album cover state = %q, want done", rec.cover)
+				}
+			})
+		})
+	}
+}
+
 type detachTestRecordReporter struct {
 	recordingReporter
-	mu     sync.Mutex
-	job    domain.Job
-	items  []domain.JobItem
-	plan   jobs.Plan
-	cover  domain.CoverState
-	artist domain.CoverState
+	mu                sync.Mutex
+	job               domain.Job
+	items             []domain.JobItem
+	plan              jobs.Plan
+	cover             domain.CoverState
+	artist            domain.CoverState
+	hasCompletionHook bool
+}
+
+func (r *detachTestRecordReporter) HasCompletionHook(domain.Job) bool {
+	return r.hasCompletionHook
 }
 
 func (r *detachTestRecordReporter) ListItems(context.Context, string) ([]domain.JobItem, error) {
@@ -1811,8 +1923,8 @@ func TestOneOffLibraryJobDetachesSlowStandaloneCover(t *testing.T) {
 		if err := d.processJob(t.Context(), job, &recordingReporter{}); err != nil {
 			t.Fatalf("processJob() error = %v", err)
 		}
-		if elapsed := time.Since(start); elapsed != d.standaloneCoverGrace {
-			t.Fatalf("one-off library processJob() blocked for %v on slow standalone cover, want grace %v", elapsed, d.standaloneCoverGrace)
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("one-off library processJob() blocked for %v on slow artist cover, want 0s", elapsed)
 		}
 		<-coverStarted
 		released = true

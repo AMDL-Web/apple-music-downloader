@@ -21,13 +21,14 @@ import (
 )
 
 const (
-	// standaloneCoverGraceTimeout is how long an audio run waits for its
-	// parallel standalone cover writes (cover.<ext>, artist.<ext>, motion
-	// covers) after all audio tracks have finished before detaching the
-	// remaining cover work into d.background. Normal cover writes finish in
-	// <1s while audio is still transferring; a slow CDN edge on artist artwork
-	// must never stall job completion.
-	standaloneCoverGraceTimeout = 2 * time.Second
+	// standaloneCoverHookGraceTimeout is how long an audio run with a
+	// subscribed job_completed hook waits for its primary album/playlist
+	// cover.<ext> write after all audio tracks have finished before detaching
+	// remaining cover work into d.background. Runs without a completion hook
+	// detach immediately (0ms) so job completion and UI progress collapse the
+	// instant the final track saves; artist.<ext> and motion covers never block
+	// job completion.
+	standaloneCoverHookGraceTimeout = 500 * time.Millisecond
 	// standaloneCoverBackgroundTimeout bounds detached standalone cover writes
 	// after an audio run completes and detaches them so a wedged upstream
 	// cannot hold a background goroutine indefinitely. Aligned with
@@ -38,11 +39,18 @@ const (
 
 var errStandaloneCoverTimeout = errors.New("standalone cover background timeout")
 
-func (d *Downloader) coverGraceTimeout() time.Duration {
+type completionHookChecker interface {
+	HasCompletionHook(job domain.Job) bool
+}
+
+func (d *Downloader) coverGraceTimeout(job domain.Job, reporter jobs.Reporter) time.Duration {
+	if hc, ok := reporter.(completionHookChecker); !ok || !hc.HasCompletionHook(job) {
+		return 0
+	}
 	if d.standaloneCoverGrace > 0 {
 		return d.standaloneCoverGrace
 	}
-	return standaloneCoverGraceTimeout
+	return standaloneCoverHookGraceTimeout
 }
 
 func (d *Downloader) coverBackgroundTimeout() time.Duration {
@@ -142,11 +150,12 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		return err
 	}
 	var (
-		coverDone       chan error
-		cancelCover     context.CancelCauseFunc
-		coverDetached   bool
-		stopCoverWarmup func()
-		alreadyOnDisk   []bool
+		coverDone        chan error
+		primaryCoverDone chan struct{}
+		cancelCover      context.CancelCauseFunc
+		coverDetached    bool
+		stopCoverWarmup  func()
+		alreadyOnDisk    []bool
 	)
 	if plan.Scope != jobs.ScopeLyrics {
 		alreadyOnDisk = make([]bool, len(runs))
@@ -187,8 +196,11 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 				}
 			}()
 			coverDone = make(chan error, 1)
+			primaryCoverDone = make(chan struct{})
+			signalPrimary := sync.OnceFunc(func() { close(primaryCoverDone) })
 			go func() {
-				coverDone <- d.saveRecordCovers(coverCtx, job, parsed, resolved, record, reporter, false)
+				defer signalPrimary()
+				coverDone <- d.saveRecordCoversWithNotify(coverCtx, job, parsed, resolved, record, reporter, false, signalPrimary)
 			}()
 		}
 	}
@@ -258,40 +270,77 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 			<-coverDone
 			return runErr
 		}
-		grace := time.NewTimer(d.coverGraceTimeout())
+		d.finishOrDetachRecordCovers(log, job, reporter, primaryCoverDone, coverDone, cancelCover, &coverDetached)
+	}
+	return runErr
+}
+
+func (d *Downloader) finishOrDetachRecordCovers(
+	log *slog.Logger,
+	job domain.Job,
+	reporter jobs.Reporter,
+	primaryCoverDone <-chan struct{},
+	coverDone <-chan error,
+	cancelCover context.CancelCauseFunc,
+	coverDetached *bool,
+) {
+	select {
+	case coverErr := <-coverDone:
+		cancelCover(nil)
+		if coverErr != nil {
+			log.Warn("standalone cover writes ended with error", "job_id", job.ID, "error", coverErr)
+		}
+		return
+	default:
+	}
+
+	grace := d.coverGraceTimeout(job, reporter)
+	if grace > 0 && primaryCoverDone != nil {
+		timer := time.NewTimer(grace)
 		select {
 		case coverErr := <-coverDone:
-			grace.Stop()
+			timer.Stop()
 			cancelCover(nil)
 			if coverErr != nil {
 				log.Warn("standalone cover writes ended with error", "job_id", job.ID, "error", coverErr)
 			}
-		case <-grace.C:
-			// Audio tracks have all finished; do not stall job completion on a
-			// slow standalone cover. Hand ownership to d.background with a
-			// bounded post-detach timeout so shutdown drains it cleanly while
-			// the job completes immediately.
-			log.Info("standalone cover writes still in flight after audio completed; detaching to background",
-				"job_id", job.ID, "grace", d.coverGraceTimeout())
-			coverDetached = true
-			doneCh, cancelFn := coverDone, cancelCover
-			bgTimeout := d.coverBackgroundTimeout()
-			detach := func() {
-				timer := time.AfterFunc(bgTimeout, func() {
-					cancelFn(errStandaloneCoverTimeout)
-				})
-				defer timer.Stop()
-				defer cancelFn(nil)
-				<-doneCh
+			return
+		case <-primaryCoverDone:
+			timer.Stop()
+		case <-timer.C:
+		}
+		select {
+		case coverErr := <-coverDone:
+			cancelCover(nil)
+			if coverErr != nil {
+				log.Warn("standalone cover writes ended with error", "job_id", job.ID, "error", coverErr)
 			}
-			if d.background != nil {
-				d.background.Go(detach)
-			} else {
-				go detach()
-			}
+			return
+		default:
 		}
 	}
-	return runErr
+
+	// Audio tracks have all finished; hand remaining standalone cover work to
+	// d.background with a bounded post-detach timeout so shutdown drains it
+	// cleanly while the job completes promptly.
+	log.Info("standalone cover writes still in flight after audio completed; detaching to background",
+		"job_id", job.ID, "grace", grace)
+	*coverDetached = true
+	doneCh, cancelFn := coverDone, cancelCover
+	bgTimeout := d.coverBackgroundTimeout()
+	detach := func() {
+		timer := time.AfterFunc(bgTimeout, func() {
+			cancelFn(errStandaloneCoverTimeout)
+		})
+		defer timer.Stop()
+		defer cancelFn(nil)
+		<-doneCh
+	}
+	if d.background != nil {
+		d.background.Go(detach)
+	} else {
+		go detach()
+	}
 }
 
 // resolveRecord makes the run's required read of its record and stores it
@@ -411,6 +460,16 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 // stat); a covers reset writes over it. A failed cover never fails the run;
 // the error is ctx's.
 func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parsed applemusic.ParsedURL, resolved resolvedCollection, record jobs.RecordReporter, reporter jobs.Reporter, replace bool) error {
+	return d.saveRecordCoversWithNotify(ctx, job, parsed, resolved, record, reporter, replace, nil)
+}
+
+func (d *Downloader) saveRecordCoversWithNotify(ctx context.Context, job domain.Job, parsed applemusic.ParsedURL, resolved resolvedCollection, record jobs.RecordReporter, reporter jobs.Reporter, replace bool, onPrimaryDone func()) error {
+	signalPrimary := sync.OnceFunc(func() {
+		if onPrimaryDone != nil {
+			onPrimaryDone()
+		}
+	})
+	defer signalPrimary()
 	cfg := d.cfg.Download
 	failed := func(phase string, err error) domain.CoverState {
 		eventCtx := ctx
@@ -447,6 +506,7 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
+					defer signalPrimary()
 					span := logging.BeginPerfSpan(ctx, d.logger, "save_playlist_cover")
 					if err := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, replace); err != nil {
 						cover = failed("playlist_cover", err)
@@ -455,6 +515,8 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 						span.End()
 					}
 				}()
+			} else {
+				signalPrimary()
 			}
 			if len(cfg.MotionCoverFiles) > 0 {
 				wg.Add(1)
@@ -482,6 +544,7 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				defer signalPrimary()
 				span := logging.BeginPerfSpan(ctx, d.logger, "save_album_cover")
 				if err := d.saveAlbumCover(ctx, song, albumDir, replace); err != nil {
 					cover = failed("album_cover", err)
@@ -490,6 +553,8 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 					span.End()
 				}
 			}()
+		} else {
+			signalPrimary()
 		}
 		if cfg.SaveArtistCover && artistDir != "" {
 			artist = domain.CoverDone

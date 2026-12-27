@@ -753,3 +753,41 @@ func TestFetchCoverExtendsBudgetOnActiveBodyProgress(t *testing.T) {
 		t.Fatalf("FetchCover() = (%d bytes, %v), want (%d, nil)", len(data), err, totalBytes)
 	}
 }
+
+func TestFetchCoverOriginalOversizedFallsBackTo5000(t *testing.T) {
+	t.Parallel()
+	var origHits, fallbackHits atomic.Int32
+	client := newTestClient(t, config.CatalogConfig{}, func(req *http.Request) *http.Response {
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/0x0ss.png"):
+			origHits.Add(1)
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Status:        "200 OK",
+				Header:        http.Header{"Content-Type": []string{"image/png"}},
+				ContentLength: maxArtworkBytes + 1,
+				Body:          io.NopCloser(strings.NewReader("")),
+				Request:       req,
+			}
+		case strings.HasSuffix(req.URL.Path, "/5000x5000bb.png"):
+			fallbackHits.Add(1)
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Status:        "200 OK",
+				Header:        http.Header{"Content-Type": []string{"image/png"}},
+				ContentLength: int64(len("png-5000")),
+				Body:          io.NopCloser(strings.NewReader("png-5000")),
+				Request:       req,
+			}
+		default:
+			return jsonResponse(http.StatusNotFound, "")
+		}
+	})
+	data, err := client.FetchCover(t.Context(), []string{"https://is1-ssl.mzstatic.com/image/thumb/artist/{w}x{h}bb.jpg"}, "png", "original")
+	if err != nil || string(data) != "png-5000" {
+		t.Fatalf("FetchCover(original oversized) = (%q, %v), want (png-5000, nil)", data, err)
+	}
+	if origHits.Load() != 1 || fallbackHits.Load() != 1 {
+		t.Fatalf("hits = (orig:%d, 5000:%d), want (1, 1)", origHits.Load(), fallbackHits.Load())
+	}
+}

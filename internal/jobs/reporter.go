@@ -9,6 +9,20 @@ import (
 	"amdl/internal/ids"
 )
 
+// HasCompletionHook reports whether any enabled post-download hook is
+// subscribed to job_finished for job. ProcessJob's in-memory job snapshot does
+// not carry SQLite-derived CompletedItems, so CompletedItems is treated as at
+// least 1 when evaluating SkipEmpty hooks right after audio completion.
+func (m *Manager) HasCompletionHook(job domain.Job) bool {
+	if m == nil {
+		return false
+	}
+	if job.CompletedItems <= 0 {
+		job.CompletedItems = 1
+	}
+	return m.hooks.WouldDispatch(hookEventForStatus(domain.JobCompleted), job)
+}
+
 func (m *Manager) SetJob(ctx context.Context, job *domain.Job) error {
 	job.UpdatedAt = time.Now().UTC()
 	return m.store.UpdateJob(ctx, *job)

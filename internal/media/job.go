@@ -378,9 +378,10 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	// library (song/album/artist) one-off runs so a slow artwork CDN never
 	// delays resolving items or starting audio downloads.
 	var (
-		coverDone     chan struct{}
-		cancelCover   context.CancelCauseFunc
-		coverDetached bool
+		coverDone        chan struct{}
+		primaryCoverDone chan struct{}
+		cancelCover      context.CancelCauseFunc
+		coverDetached    bool
 	)
 	reportCoverErr := func(coverCtx context.Context, phase string, coverErr error) {
 		if coverErr == nil {
@@ -411,9 +412,12 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 				}
 			}()
 			coverDone = make(chan struct{})
+			primaryCoverDone = make(chan struct{})
+			signalPrimary := sync.OnceFunc(func() { close(primaryCoverDone) })
 			first := tracks[0]
 			go func() {
 				defer close(coverDone)
+				defer signalPrimary()
 				if parsed.Type == applemusic.TypePlaylist && playlistFolderNeedsAlbumArtist(d.cfg.Download.PlaylistPathFormat) && first.AlbumArtist == "" && len(first.AlbumArtists) == 0 && first.ID != "" {
 					if enriched, err := newTrackMetadataResolver(d, parsed.Storefront).song(coverCtx, first, applemusic.TypePlaylist); err == nil && enriched.ID != "" {
 						first = enriched
@@ -425,8 +429,11 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 					wg.Add(1)
 					go func() {
 						defer wg.Done()
+						defer signalPrimary()
 						reportCoverErr(coverCtx, "playlist_cover", d.savePlaylistCover(coverCtx, resolved.ArtworkURL, folder, false))
 					}()
+				} else {
+					signalPrimary()
 				}
 				if needMotion {
 					wg.Add(1)
@@ -475,14 +482,28 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 					}
 				}()
 				coverDone = make(chan struct{})
+				primaryCoverDone = make(chan struct{})
+				signalPrimary := sync.OnceFunc(func() { close(primaryCoverDone) })
 				go func() {
 					defer close(coverDone)
+					defer signalPrimary()
 					const maxParallelLibraryCovers = 4
 					var sem chan struct{}
 					if len(tasks) > maxParallelLibraryCovers {
 						sem = make(chan struct{}, maxParallelLibraryCovers)
 					}
 					var wg sync.WaitGroup
+					var primaryWG sync.WaitGroup
+					if cfg.SaveAlbumCover {
+						primaryWG.Add(len(tasks))
+						go func() {
+							primaryWG.Wait()
+							signalPrimary()
+						}()
+					} else {
+						signalPrimary()
+					}
+					launched := 0
 				coverLoop:
 					for _, task := range tasks {
 						if coverCtx.Err() != nil {
@@ -495,16 +516,26 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 								break coverLoop
 							}
 						}
+						launched++
 						wg.Add(1)
 						go func(task libraryCoverTask) {
 							defer wg.Done()
 							if sem != nil {
 								defer func() { <-sem }()
 							}
-							if err := d.saveStandaloneCovers(coverCtx, task.song, parsed.Type, parsed.Storefront, task.albumDir, task.artistDir); err != nil {
+							var onPrimary func()
+							if cfg.SaveAlbumCover {
+								onPrimary = primaryWG.Done
+							}
+							if err := d.saveStandaloneCoversWithNotify(coverCtx, task.song, parsed.Type, parsed.Storefront, task.albumDir, task.artistDir, onPrimary); err != nil {
 								reportCoverErr(coverCtx, standaloneCoverErrorPhase(err), err)
 							}
 						}(task)
+					}
+					if cfg.SaveAlbumCover {
+						for range len(tasks) - launched {
+							primaryWG.Done()
+						}
 					}
 					wg.Wait()
 				}()
@@ -520,28 +551,46 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 			<-coverDone
 			return
 		}
-		grace := time.NewTimer(d.coverGraceTimeout())
 		select {
 		case <-coverDone:
-			grace.Stop()
 			cancelCover(nil)
-		case <-grace.C:
-			coverDetached = true
-			doneCh, cancelFn := coverDone, cancelCover
-			bgTimeout := d.coverBackgroundTimeout()
-			detach := func() {
-				timer := time.AfterFunc(bgTimeout, func() {
-					cancelFn(errStandaloneCoverTimeout)
-				})
-				defer timer.Stop()
-				defer cancelFn(nil)
-				<-doneCh
+			return
+		default:
+		}
+		grace := d.coverGraceTimeout(job, reporter)
+		if grace > 0 && primaryCoverDone != nil {
+			timer := time.NewTimer(grace)
+			select {
+			case <-coverDone:
+				timer.Stop()
+				cancelCover(nil)
+				return
+			case <-primaryCoverDone:
+				timer.Stop()
+			case <-timer.C:
 			}
-			if d.background != nil {
-				d.background.Go(detach)
-			} else {
-				go detach()
+			select {
+			case <-coverDone:
+				cancelCover(nil)
+				return
+			default:
 			}
+		}
+		coverDetached = true
+		doneCh, cancelFn := coverDone, cancelCover
+		bgTimeout := d.coverBackgroundTimeout()
+		detach := func() {
+			timer := time.AfterFunc(bgTimeout, func() {
+				cancelFn(errStandaloneCoverTimeout)
+			})
+			defer timer.Stop()
+			defer cancelFn(nil)
+			<-doneCh
+		}
+		if d.background != nil {
+			d.background.Go(detach)
+		} else {
+			go detach()
 		}
 	}
 	// Emit after title/total_items/artwork are persisted so the overview feed
